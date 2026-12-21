@@ -4,8 +4,8 @@
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["search", "popular", "toplist", "gallery", "page"],
-        "description": "操作类型：search=搜索画廊列表，popular=查看当前热门榜，toplist=查看 e-hentai 排行榜，gallery=查看画廊详情/标签/封面，page=下载指定页原图"
+        "enum": ["search", "popular", "toplist", "gallery", "page", "pack"],
+        "description": "操作类型：search=搜索画廊列表，popular=查看当前热门榜，toplist=查看 e-hentai 排行榜，gallery=查看画廊详情/标签/封面，page=下载指定页原图，pack=一次抓多页原图并打包成 zip/cbz（单次最多 40 页、单卷约 30MB，1 轮搞定，返回 eh/…zip 成品路径由宿主直接发文件）"
       },
       "site": {
         "type": "string",
@@ -42,13 +42,29 @@
       },
       "url": {
         "type": "string",
-        "description": "action=gallery 时传画廊 /g/<gid>/<token>/ 网址；action=page 时传画廊 /g/... 或阅读页 /s/<ptoken>/<gid>-<page> 网址"
+        "description": "action=gallery / page / pack 时传画廊 /g/<gid>/<token>/ 网址；action=page / pack 也可传阅读页 /s/<ptoken>/<gid>-<page> 网址"
       },
       "page": {
         "type": "integer",
         "minimum": 1,
         "maximum": 2000,
         "description": "仅 action=page 且 url 为画廊地址时生效，指定页码（从 1 开始，默认 1）"
+      },
+      "startPage": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2000,
+        "description": "仅 action=pack 使用：起始页码（默认 1；url 为阅读页时默认从该页开始，且只能从该页开始，要换起点请传画廊链接）"
+      },
+      "endPage": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2000,
+        "description": "仅 action=pack 使用：结束页码（可选，不能小于 startPage；缺省抓到画廊末页或单次 40 页上限为止）"
+      },
+      "filename": {
+        "type": "string",
+        "description": "仅 action=pack 使用：可选文件名（只保留字母、数字、点、下划线、短横线，最长 64 字符，须以 .zip 或 .cbz 结尾；缺省 eh-<gid>-p<起始>-<结束>.zip）"
       },
       "limit": {
         "type": "integer",

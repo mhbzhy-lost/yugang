@@ -289,6 +289,10 @@ test("extractQuotedEhUrls / buildEhQuotedContext / stripSandboxPrefix：候选�
   assert.equal(stripSandboxPrefix("sandbox/1734170000000-a1b2c3-pack.cbz"), "pack.cbz");
   assert.equal(stripSandboxPrefix("sandbox/noprefix.zip"), "sandbox/noprefix.zip", "形状不符原样返回");
   assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef.jpg"), "eh/1734170000000-deadbeef.jpg");
+  // eh_browse(action="pack") 打出的单卷：同样剥掉 `eh/<13 位毫秒>-<8hex>-` 前缀，群友收到干净的安全名
+  assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef-eh-4404649-p1-20.zip"), "eh-4404649-p1-20.zip");
+  assert.equal(stripSandboxPrefix("eh/1734170000000-cafebabe-fries-part1.cbz"), "fries-part1.cbz");
+  assert.equal(stripSandboxPrefix("eh/noprefix-pack.zip"), "eh/noprefix-pack.zip", "形状不符原样返回");
 });
 
 test("stripInternalPaths：整行只是内部路径的行删掉、行内残留路径只删 token，空代码块与空列表符号收掉，正文其余保留", () => {
@@ -312,6 +316,19 @@ test("stripInternalPaths：整行只是内部路径的行删掉、行内残留�
   assert.equal(stripInternalPaths("前\n```python\n\n```\n后"), "前\n\n后");
   // 删掉 token 后只剩「图片 2：」空标签的行一并删；带其它字样的句子保留
   assert.equal(stripInternalPaths("图片 2：eh/1734170000002-0a0b0c0d.webp\n压缩包已导出：sandbox/1734170000000-a1b2c3-a.zip"), "压缩包已导出：");
+  // pack 单卷 `eh/<ts>-<8hex>-<安全名>.zip|cbz`：整行只是路径（可带「压缩包：」标签 / 列表符 / 序号）整行删，行内残留只删 token
+  const packBody = [
+    "打包好了：第 1–20 页",
+    "压缩包：eh/1734170000000-deadbeef-eh-4404649-p1-20.zip",
+    "- eh/1734170000001-cafebabe-fries-part1.cbz",
+    "2. eh/1734170000002-0a0b0c0d-eh-4404649-p21-40.zip",
+    "成品在 eh/1734170000003-feedface-pack.zip 这个文件",
+    "文件：eh/1734170000004-abcdef01-x.cbz",
+  ].join("\n");
+  assert.equal(stripInternalPaths(packBody), "打包好了：第 1–20 页\n成品在 这个文件", "带路径的整行删、行内 token 删、「文件：」空标签删");
+  assert.doesNotMatch(stripInternalPaths(packBody), /eh\/\d{13}-/);
+  // 原图路径（没有安全名段）照旧只认旧形状，不被误当成 pack 单卷
+  assert.equal(stripInternalPaths("eh/1734170000005-deadbeef.png"), "");
 });
 
 test("filterDirectEhLinks：保留 verifiedUrls（含 Markdown 与括号包裹），剥离未核验外链（含大写 HTTPS://）", () => {
@@ -720,5 +737,77 @@ test("/eh 端到端文件出站：导出 .zip 时 outbox 入队 file（干净 fi
     assert.deepEqual(only.enqueued.map((e) => String(e.payload.key)), [...WORK_KEYS, `cmd-eh-file:${GROUP}:100:0`, `cmd-eh-file:${GROUP}:100:1`], "空正文不发 cmd-eh 文本条；最多 2 个文件");
   } finally {
     only.cleanup();
+  }
+});
+
+test("/eh 端到端 pack 单卷直发：eh_browse(action=\"pack\") 打出的 eh/<ts>-<8hex>-<安全名>.zip 以 file 入队（展示名剥掉内部前缀）、正文剥离内部路径、不再刷散图；第二卷 cbz 同样直发", async () => {
+  const WORK_KEYS = [`cmd-eh-work:${GROUP}:100`];
+  const rig = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    mkdirSync(join(rig.mediaRoot, "eh"), { recursive: true });
+    const zip = "eh/1734170000000-deadbeef-eh-4404649-p1-20.zip";
+    const cbz = "eh/1734170000001-cafebabe-eh-4404649-p21-40.cbz";
+    // 真实 ZIP 字节（EOCD-only 空归档即可通过出口围栏：只看后缀 / 普通文件 / 不超限）
+    writeFileSync(join(rig.mediaRoot, zip), Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+    writeFileSync(join(rig.mediaRoot, cbz), Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+    rig.setRunSubagent(async () => ({
+      filePaths: [zip, cbz],
+      outcome: {
+        status: "ok",
+        summary: [
+          `${SUBAGENT_RESULT_OPEN_TAG}`,
+          "打包好了：https://exhentai.org/g/4404649/5a3d4b93de/",
+          `压缩包：${zip}`,
+          `第二卷：${cbz}`,
+          "",
+          `${EH_MEDIA_FOOTER}`,
+          "eh/1734170000002-0a0b0c0d.jpg",
+          `${SUBAGENT_RESULT_CLOSE_TAG}`,
+        ].join("\n"),
+        mediaPaths: ["eh/1734170000002-0a0b0c0d.jpg"],
+        verifiedUrls: ["https://exhentai.org/g/4404649/5a3d4b93de/"],
+        steps: 2,
+        usage: SAMPLE_USAGE,
+      },
+    }));
+    const out = await rig.handler(makeMsg("/eh 把这本前 40 页打包"));
+    assert.ok(out, "有正文回执");
+    assert.match(out!, /打包好了/);
+    assert.match(out!, /https:\/\/exhentai\.org\/g\/4404649\/5a3d4b93de\//, "核验链接照旧保留");
+    assert.doesNotMatch(out!, /eh\/\d{13}-|```|^\s*[-·]\s*$/m, "直发正文不泄内部 eh/ 路径");
+    assert.equal(out!.includes(EH_MEDIA_FOOTER), false);
+    assert.equal(rig.enqueued.some((e) => e.payload.media !== undefined), false, "有 pack 成品时不再刷 eh/* 散图");
+    assert.deepEqual(
+      rig.enqueued.map((e) => String(e.payload.key)),
+      [...WORK_KEYS, `cmd-eh:${GROUP}:100`, `cmd-eh-file:${GROUP}:100:0`, `cmd-eh-file:${GROUP}:100:1`],
+      "working + 正文 + 2 卷文件；没有 cmd-eh-media",
+    );
+    assert.deepEqual(
+      rig.enqueued.slice(2).map((e) => ({ file: e.payload.file, fileName: e.payload.fileName, items: e.payload.items, quote: e.payload.quote })),
+      [
+        { file: zip, fileName: "eh-4404649-p1-20.zip", items: [], quote: false },
+        { file: cbz, fileName: "eh-4404649-p21-40.cbz", items: [], quote: false },
+      ],
+      "file 入队：file 为媒体根相对路径，fileName 剥掉 eh/<ts>-<8hex>- 内部前缀",
+    );
+    assert.equal(rig.recordedUsage.length, 1, "用量照旧记账");
+  } finally {
+    rig.cleanup();
+  }
+
+  // pack 单卷超过 DIRECT_FILE_MAX：只发前 2 卷（与 sandbox 导出件同一口径，不刷屏）
+  const many = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    mkdirSync(join(many.mediaRoot, "eh"), { recursive: true });
+    const rels = ["a", "b", "c"].map((k) => `eh/1734170000000-abcdef01-${k}.zip`);
+    for (const rel of rels) writeFileSync(join(many.mediaRoot, rel), Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+    many.setRunSubagent(async () => ({
+      filePaths: rels,
+      outcome: { status: "ok", summary: `${SUBAGENT_RESULT_OPEN_TAG}\n${SUBAGENT_RESULT_CLOSE_TAG}`, mediaPaths: [], verifiedUrls: [], steps: 1, usage: [] },
+    }));
+    assert.equal(await many.handler(makeMsg("/eh 打包")), "[eh-file]");
+    assert.deepEqual(many.enqueued.map((e) => String(e.payload.key)), [`cmd-eh-work:${GROUP}:100`, `cmd-eh-file:${GROUP}:100:0`, `cmd-eh-file:${GROUP}:100:1`], "最多直发 2 卷");
+  } finally {
+    many.cleanup();
   }
 });

@@ -21,6 +21,8 @@
  *     （会把别的群同时抓的图算进来），只认本次调用文本里的那几条。
  *   - filePaths（非图片成品）：`sandbox_export` 导出的 zip / cbz / pdf / txt 等（后缀在出口 FILE_EXT 白名单内）记入 tracker.filePaths，
  *     由 `/eh` 命令经 outbox `file` 直发；后缀既非图片也不在白名单的导出件不记（出口也发不出，不占位）。
+ *     2026-12-21 增补 `eh_browse(action="pack")` 直接打出的单卷压缩包 `eh/<13 位毫秒>-<8 位十六进制>-<安全名>.zip|cbz`
+ *     （`extractEhPackFiles` 按固定格式识别 + 复核真实存在）同样进 filePaths、绝不进 mediaPaths（它不是图，say_media 发不出）。
  *   - 内核抛错（含总开关关闭、509 限流、链接不合法、沙盒不可用）：按 isError 回子代理，不上报任何核验结果，`tracker.lastError` 记最近一次错误。
  *
  * 2026-12-21 增补辅助联网搜索 `search`（紧跟 `eh_browse`，`tools[0]` 仍是 eh_browse）：直接复用主鱼 / 调研子代理同一份纯内核
@@ -52,6 +54,12 @@ export interface EhKernelOptions {
   readonly searchFetch?: typeof fetch;
   readonly searchRedirectFetch?: typeof fetch;
   readonly searchProxyUrl?: string;
+  /** eh_browse pack 内核覆写（线上不传）：第 2 页起每页前延迟毫秒（单测传 0）。 */
+  readonly packDelayMs?: number;
+  /** eh_browse pack 内核覆写：单卷体积上限（字节）。 */
+  readonly packMaxBytes?: number;
+  /** eh_browse pack 内核覆写：单次最多抓页数。 */
+  readonly packMaxPages?: number;
 }
 
 /** agents/eh/tools.json 的工具名（声明集必须与它严格相等）：eh_browse + search + 5 个受控沙盒操作（无 edit / grep，打包用不上）。 */
@@ -88,10 +96,13 @@ const IMAGE_EXT: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".gif",
 /** 内核落盘文件名格式（writeEhImage：`${Date.now()}-${randomBytes(4).hex}.${ext}`，ext ∈ detectImageExtFromBytes）。 */
 const EH_MEDIA_RE = /eh\/\d{13}-[0-9a-f]{8}\.(?:png|jpg|webp|gif)/g;
 
+/** pack 成品落盘格式（writeEhPackFile：`${Date.now()}-${randomBytes(4).hex}-${安全名}`，安全名以 .zip / .cbz 结尾）。 */
+export const EH_PACK_FILE_RE = /eh\/\d{13}-[0-9a-f]{8}-[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(?:zip|cbz)/g;
+
 /** 本次任务的证据账本：落盘图 / 导出文件按出现顺序累积；`calls` / `okCalls` 供结局判定（全部失败 → 按 failed 回注）。 */
 export interface EhEvidenceTracker {
   readonly mediaPaths: readonly string[];
-  /** sandbox_export 导出的非图片成品（`sandbox/<安全名>`，后缀在 FILE_EXT 白名单内），供 /eh 经 outbox file 直发。 */
+  /** 非图片成品：sandbox_export 导出的 `sandbox/<安全名>` 与 eh_browse pack 打出的 `eh/<ts>-<8hex>-<安全名>.zip|cbz`，供 /eh 经 outbox file 直发。 */
   readonly filePaths: readonly string[];
   readonly calls: number;
   readonly okCalls: number;
@@ -116,6 +127,18 @@ export interface EhSubagentToolsInput {
 export function extractEhMediaPaths(textOutput: string, mediaRoot: string): string[] {
   const out: string[] = [];
   for (const match of textOutput.matchAll(EH_MEDIA_RE)) {
+    const rel = match[0];
+    if (out.includes(rel)) continue;
+    if (!existsSync(join(mediaRoot, rel))) continue;
+    out.push(rel);
+  }
+  return out;
+}
+
+/** 从内核观测文本里识别 pack 成品压缩包（固定格式 + 文件必须真实存在于 mediaRoot 下），按出现顺序去重；与 EH_MEDIA_RE 互不重叠。 */
+export function extractEhPackFiles(textOutput: string, mediaRoot: string): string[] {
+  const out: string[] = [];
+  for (const match of textOutput.matchAll(EH_PACK_FILE_RE)) {
     const rel = match[0];
     if (out.includes(rel)) continue;
     if (!existsSync(join(mediaRoot, rel))) continue;
@@ -221,12 +244,17 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
             scope: { conversationId: input.conversationId, scopeKey: jobId, round: jobId },
             deps: input.deps,
             signal: toolCtx.signal,
+            ...(input.kernelOptions?.packDelayMs !== undefined ? { packDelayMs: input.kernelOptions.packDelayMs } : {}),
+            ...(input.kernelOptions?.packMaxBytes !== undefined ? { packMaxBytes: input.kernelOptions.packMaxBytes } : {}),
+            ...(input.kernelOptions?.packMaxPages !== undefined ? { packMaxPages: input.kernelOptions.packMaxPages } : {}),
           });
           tracker.okCalls += 1;
           const textOutput = result.output.map((item) => item.text).join("\n");
           const verifiedUrls = [...seenLinksOf(jobId)].filter((url) => !before.has(url));
           const mediaPaths = extractEhMediaPaths(textOutput, mediaRoot);
           for (const rel of mediaPaths) if (!tracker.mediaPaths.includes(rel)) tracker.mediaPaths.push(rel);
+          // pack 成品压缩包只进 filePaths 供 /eh 直发文件，绝不进 mediaPaths（zip 不是图，say_media 发不出）
+          for (const rel of extractEhPackFiles(textOutput, mediaRoot)) if (!tracker.filePaths.includes(rel)) tracker.filePaths.push(rel);
           return { text: textOutput, verifiedUrls, mediaPaths };
         } catch (error) {
           const text = error instanceof Error ? error.message : String(error);

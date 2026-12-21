@@ -23,9 +23,10 @@
  *    （`EH_QUOTED_CONTEXT_MAX` 码点独立截断）、从中抽出的合法 EH 画廊 / 阅读页链接（`canonicalEhUrl` 校验去重，≤12 条，
  *    只作候选参考、绝不写入 verifiedUrls）、引用图的安全 `inbound/*` 路径（≤6 条，供子代理需要时 sandbox_import）。
  *
- * 文件出站（2026-12-21）：子代理经受控沙盒导出的 zip / cbz 等成品（`result.filePaths`）以 `OutboundPayload.file`
- * 直发（≤ `DIRECT_FILE_MAX` 个，展示名剥掉 `sandbox/<时间戳>-<随机>-` 前缀）；本次已导出文件时不再把 `eh/…` 原始抓取页
- * 逐张刷进群，没导出文件则照旧发最多 `DIRECT_MEDIA_MAX` 张图。
+ * 文件出站（2026-12-21）：子代理经受控沙盒导出的 zip / cbz 等成品（`result.filePaths`，含 `eh_browse(action="pack")` 直接打出的
+ * `eh/<时间戳>-<随机>-<安全名>.zip|cbz` 单卷）以 `OutboundPayload.file` 直发（≤ `DIRECT_FILE_MAX` 个，展示名剥掉
+ * `sandbox/<时间戳>-<随机>-` / `eh/<时间戳>-<随机>-` 前缀）；本次已导出文件时不再把 `eh/…` 原始抓取页逐张刷进群，
+ * 没导出文件则照旧发最多 `DIRECT_MEDIA_MAX` 张图。
  */
 import { randomUUID } from "node:crypto";
 import type { Conversation } from "@earendil-works/pi-durable";
@@ -70,12 +71,12 @@ export const EH_QUOTED_IMAGES_MAX = 6;
 const URL_TOKEN_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/gi;
 /** 引用图只收安全形状的 `inbound/` 直系文件（与 /avscan 同口径：拒 `..`、子目录、`gen/`、`browser/` 与非图片后缀）。 */
 const QUOTED_IMAGE_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp)$/i;
-/** 正文里残留的内部落盘路径 token：`eh/<13 位毫秒>-<8 位十六进制>.<ext>` 原图与 `sandbox/<毫秒>-<6 位十六进制>-<安全名>` 导出件。 */
-const INTERNAL_EH_PATH_RE = /\beh\/\d{13}-[0-9a-f]{8}\.\w+/g;
+/** 正文里残留的内部落盘路径 token：`eh/<13 位毫秒>-<8 位十六进制>.<ext>` 原图、`eh/<13 位毫秒>-<8 位十六进制>-<安全名>.zip|cbz` pack 单卷与 `sandbox/<毫秒>-<6 位十六进制>-<安全名>` 导出件。 */
+const INTERNAL_EH_PATH_RE = /\beh\/\d{13}-[0-9a-f]{8}(?:-[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(?:zip|cbz)|\.\w+)/g;
 const INTERNAL_SANDBOX_PATH_RE = /\bsandbox\/\d+-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}/g;
 /** 整行只是一个内部路径（可带列表符号 / 序号 / 「图片 1：」这类短前缀）的行：整行删。 */
 const INTERNAL_PATH_LINE_RE =
-  /^[ \t]*(?:[-*·•]|\d+[.、)])?[ \t]*(?:(?:图片|文件|成品|压缩包|图|封面)\s*\d*[：:]\s*)?(?:eh\/\d{13}-[0-9a-f]{8}\.\w+|sandbox\/\d+-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95})[ \t]*$/;
+  /^[ \t]*(?:[-*·•]|\d+[.、)])?[ \t]*(?:(?:图片|文件|成品|压缩包|图|封面)\s*\d*[：:]\s*)?(?:eh\/\d{13}-[0-9a-f]{8}\.\w+|eh\/\d{13}-[0-9a-f]{8}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}\.(?:zip|cbz)|sandbox\/\d+-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95})[ \t]*$/;
 /** 剥掉路径后可能留下的空代码块、只剩列表符号的空行与只剩「图片 2：」空标签的行（「压缩包已导出：」这类带其它字样的句子不删）。 */
 const EMPTY_CODE_BLOCK_RE = /```[a-zA-Z]*[ \t]*\n[ \t\n]*```/g;
 const DANGLING_LIST_MARK_RE = /^[ \t]*[-*·•][ \t]*$/gm;
@@ -206,9 +207,12 @@ function cleanDirectBody(raw: string, verifiedUrls: readonly string[]): string {
   return cps.length <= DIRECT_TEXT_MAX ? body : `${cps.slice(0, DIRECT_TEXT_MAX).join("")}…`;
 }
 
-/** `sandbox/<13 位毫秒>-<6 位十六进制>-<安全名>` → `<安全名>`（发给对端展示的干净文件名）；形状不符原样返回。 */
+/**
+ * 剥掉内部落盘前缀，得到发给对端展示的干净文件名：`sandbox/<毫秒>-<6 位十六进制>-<安全名>` 与 `eh/<13 位毫秒>-<8 位十六进制>-<安全名>`
+ * → `<安全名>`；形状不符（如没有安全名段的 `eh/<ts>-<8hex>.jpg` 原图）原样返回。
+ */
 export function stripSandboxPrefix(path: string): string {
-  return path.replace(/^sandbox\/\d+-[0-9a-f]{6}-/, "");
+  return path.replace(/^(?:sandbox\/\d+-[0-9a-f]{6}-|eh\/\d{13}-[0-9a-f]{8}-)/, "");
 }
 
 /** 引用原文清洗：中和伪造宿主标签 → 剔 bidi / 零宽 → 脱敏 → 去控制字符 → 按码点独立截断（保留换行， gallery 清单一行一本）。 */

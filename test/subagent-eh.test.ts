@@ -35,8 +35,9 @@ import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { SandboxClientError, type SandboxClient, type SandboxExecRequest } from "../src/sandbox/client.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
 import type { SubagentToolContext } from "../src/subagents/types.ts";
-import { EH_SANDBOX_NAMESPACE_SUFFIX, EH_SUBAGENT_TOOL_NAMES, ehSandboxConversationIdOf, createEhSubagentTools } from "../src/subagents/eh/tools.ts";
+import { EH_PACK_FILE_RE, EH_SANDBOX_NAMESPACE_SUFFIX, EH_SUBAGENT_TOOL_NAMES, ehSandboxConversationIdOf, createEhSubagentTools, extractEhMediaPaths, extractEhPackFiles } from "../src/subagents/eh/tools.ts";
 import {
+  EH_MEDIA_FOOTER,
   EH_QUOTED_CONTEXT_HEADER,
   EH_SUBAGENT_MAX_STEPS,
   EH_SUBAGENT_KIND,
@@ -456,10 +457,24 @@ test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核
   assert.equal(tool.parameters.type, "object");
   assert.deepEqual(
     Object.keys(tool.parameters.properties ?? {}).sort(),
-    ["action", "downloadCover", "excludeCategories", "limit", "minRating", "next", "page", "period", "query", "site", "url"],
+    ["action", "downloadCover", "endPage", "excludeCategories", "filename", "limit", "minRating", "next", "page", "period", "query", "site", "startPage", "url"],
   );
   assert.deepEqual(tool.parameters.required, ["action"]);
   assert.equal(tool.parameters.additionalProperties, false);
+  // pack 动作：action enum 收口 pack，startPage / endPage / filename 三个参数与内核 schema 同形（下面 shapeOf 逐字比对已覆盖）
+  assert.deepEqual(tool.parameters.properties!.action!.enum, ["search", "popular", "toplist", "gallery", "page", "pack"]);
+  assert.match(tool.parameters.properties!.startPage!.description!, /仅 action=pack/);
+  assert.match(tool.parameters.properties!.endPage!.description!, /不能小于 startPage/);
+  assert.match(tool.parameters.properties!.filename!.description!, /\.zip 或 \.cbz/);
+  assert.match(tool.description, /pack/);
+  // system.md 讲清 pack 是「看多页 / 整本 / 打包」的直通路径、page 只用于看几张图，且沙盒保留给自定义处理
+  assert.match(bundle.systemPrompt, /\*\*`pack`\*\*：一次抓多页原图并打包/);
+  assert.match(bundle.systemPrompt, /直接用 `eh_browse\(action="pack"\)`/);
+  assert.match(bundle.systemPrompt, /单次最多 40 页/);
+  assert.match(bundle.systemPrompt, /最多发 2 卷压缩包/);
+  assert.match(bundle.systemPrompt, /散图单次任务\*\*最多发 3 张\*\*/);
+  assert.match(bundle.systemPrompt, /`eh\/…zip` 路径，一行一个/);
+  assert.doesNotMatch(bundle.systemPrompt, /最多抓 5 页/, "旧的「最多抓 5 页」口径已退役");
   // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面
   const kernel = JSON.parse(readFileSync(join(ROOT, "src", "tools", "eh_browse", "schema.json"), "utf8")).parameters as ParamsShape;
   assert.deepEqual(shapeOf(tool.parameters as ParamsShape), shapeOf(kernel));
@@ -622,6 +637,153 @@ test("createEhSubagentTools：不认识的 action / 内核报错按 isError 回�
   assert.equal(tracker.lastError, badUrl.text);
   assert.equal(tracker.calls, 2);
   assert.equal(tracker.okCalls, 0);
+});
+
+// ───────────────────────── eh_browse(action="pack")：单卷 zip 成品走 filePaths 直发文件 ─────────────────────────
+
+/** pack 专用阅读页：页码 / 24 + `#i3` 内 `<a href=下一页><img id="img">`；ptoken 与 GALLERY_HTML 的前 3 页阅读链接对齐（abc123def0/1/2）。 */
+function packReaderHtml(page: number, totalPages = 24): string {
+  const img = `<img id="img" src="https://abcd.hath.network:12345/h/pack/${String(page).padStart(3, "0")}.jpg" />`;
+  const next = page < totalPages ? `<a href="https://exhentai.org/s/abc123def${page}/4404649-${page + 1}">${img}</a>` : img;
+  return `<html><body><div class="sn"><span>${page}</span> / <span>${totalPages}</span></div><div id="i3">${next}</div></body></html>`;
+}
+
+/** 按页分发画廊 / 阅读页 / 原图的 ehFetch 桩（fixture 缺省桩对所有 /s/ 都回同一页，pack 需要页码会前进的）。 */
+function packFetch(requests: EhHttpFetchOptions[]): EhHttpFetch {
+  return async (req) => {
+    requests.push(req);
+    if (req.mode === "html") {
+      if (req.url.includes("/g/")) return { finalUrl: req.url, status: 200, contentType: "text/html", html: GALLERY_HTML };
+      const page = Number(/-(\d+)$/.exec(req.url)![1]);
+      return { finalUrl: req.url, status: 200, contentType: "text/html", html: packReaderHtml(page) };
+    }
+    return { finalUrl: req.url, status: 200, contentType: "image/png", bytes: PNG };
+  };
+}
+
+test("extractEhPackFiles / EH_PACK_FILE_RE：只认 eh/<13 位毫秒>-<8hex>-<安全名>.zip|cbz 且文件真实存在，去重保序；原图路径与不存在的路径不收，与 extractEhMediaPaths 互不重叠", () => {
+  const root = mkdtempSync(join(WORK, "pack-extract-"));
+  mkdirSync(join(root, "eh"), { recursive: true });
+  const a = "eh/1734170000000-deadbeef-eh-4404649-p1-20.zip";
+  const b = "eh/1734170000001-cafebabe-pack.cbz";
+  const jpg = "eh/1734170000003-0a0b0c0d.jpg";
+  writeFileSync(join(root, a), "PK");
+  writeFileSync(join(root, b), "PK");
+  writeFileSync(join(root, jpg), Buffer.from([0xff, 0xd8, 0xff]));
+  const text = [
+    `压缩包：${a}`,
+    `再提一次 ${a}（重复）`,
+    `- ${b}`,
+    // 以下都不该被当成成品：不存在的 zip、原图 jpg、沙盒导出件、路径拼接的伪文件、缺随机段 / 缺安全名段的地址
+    "eh/1734170000002-0a0b0c0d-missing.zip",
+    `图：${jpg}`,
+    "sandbox/1734170000000-a1b2c3-x.zip",
+    "../eh/1734170000000-deadbeef-eh-4404649-p1-20.zip",
+    "eh/1734170000000-deadbeef.zip",
+  ].join("\n");
+  assert.deepEqual(extractEhPackFiles(text, root), [a, b]);
+  assert.deepEqual(extractEhMediaPaths(text, root), [jpg], "原图正则只收真实存在的原图，不吞 zip");
+  assert.deepEqual(extractEhPackFiles("", root), []);
+  assert.deepEqual(extractEhPackFiles("eh/1734170000000-deadbeef-x.zip", root), [], "文件不存在不收");
+});
+
+test("createEhSubagentTools：eh_browse(action=\"pack\") 一次调用打出的 eh/<ts>-<8hex>-<安全名>.zip 进 tracker.filePaths（供 /eh 直发文件），绝不进 mediaPaths；verifiedUrls 只含画廊 / 阅读页规范链接", async () => {
+  const fixture = makeFixture();
+  const jobId = "job-pack";
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const requests: EhHttpFetchOptions[] = [];
+  const { tools, tracker } = createEhSubagentTools({
+    deps: { ...fixture.deps, ehFetch: packFetch(requests) },
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId,
+    kernelOptions: { packDelayMs: 0, packMaxPages: 2 },
+  });
+  const toEHentai = (u: string) => u.replace("https://exhentai.org/", "https://e-hentai.org/");
+
+  const pack = await tools[0]!.execute({ action: "pack", url: GALLERY_URL }, ctx());
+  assert.equal(pack.isError, undefined, pack.text);
+  const zipRel = pack.text.match(EH_PACK_FILE_RE)![0];
+  assert.match(zipRel, /^eh\/\d{13}-[0-9a-f]{8}-eh-4404649-p1-2\.zip$/, "缺省安全名 eh-<gid>-p<起始>-<结束>.zip");
+  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true, "成品真实落盘");
+  assert.deepEqual([...tracker.filePaths], [zipRel], "压缩包进 filePaths");
+  assert.deepEqual([...tracker.mediaPaths], [], "zip 不是图，不进 mediaPaths");
+  assert.deepEqual(pack.mediaPaths, [], "工具结果 mediaPaths 同样为空（say_media 发不出 zip）");
+  assert.equal(tracker.okCalls, 1);
+  assert.equal(tracker.lastError, undefined);
+  // verifiedUrls = 画廊双站 + 走过的阅读页 1/2 双站 + 续抓页 3 双站（packMaxPages=2 截断）；HATH 图片节点绝不进入
+  assert.deepEqual(pack.verifiedUrls, [GALLERY_URL, E_HENTAI_GALLERY_URL, PAGE_LINKS[0], toEHentai(PAGE_LINKS[0]!), PAGE_LINKS[1], toEHentai(PAGE_LINKS[1]!), PAGE_LINKS[2], toEHentai(PAGE_LINKS[2]!)]);
+  assert.deepEqual([...seenLinksOf(jobId)], pack.verifiedUrls);
+  for (const bad of UNVERIFIED_URLS) {
+    assert.equal((pack.verifiedUrls ?? []).includes(bad), false, `${bad} 未核验，绝不进 verifiedUrls`);
+    assert.equal(seenLinksOf(jobId).has(bad), false);
+  }
+  assert.match(pack.text, /已打包：第 1–2 页，共 2 页/);
+  assert.match(pack.text, /续抓建议：.*startPage=3/);
+  // 子代理工具层只经内核调用 ehFetch：选项永远只有 url / mode / timeoutMs / signal，不塞 stateFilePath / proxyUrl / 任何头
+  assert.deepEqual(requests.map((r) => r.mode), ["html", "html", "image", "html", "image"], "画廊 1 + 阅读页 2 + 原图 2（第 3 页没真抓）");
+  for (const req of requests) assert.deepEqual(Object.keys(req).sort(), ["mode", "signal", "timeoutMs", "url"]);
+
+  // 再打一卷（自定义 cbz 名）：filePaths 追加、不重复；同一批链接已登记过，verifiedUrls 差分为空
+  const again = await tools[0]!.execute({ action: "pack", url: GALLERY_URL, filename: "fries-part1.CBZ" }, ctx());
+  assert.equal(again.isError, undefined);
+  const zip2 = again.text.match(EH_PACK_FILE_RE)![0];
+  assert.match(zip2, /^eh\/\d{13}-[0-9a-f]{8}-fries-part1\.cbz$/);
+  assert.notEqual(zip2, zipRel, "每次 pack 落新文件");
+  assert.deepEqual([...tracker.filePaths], [zipRel, zip2], "按出现顺序累积（去重）");
+  assert.deepEqual([...tracker.mediaPaths], []);
+  assert.deepEqual(again.verifiedUrls, [], "全部地址已登记过，差分为空");
+  assert.equal(tracker.okCalls, 2);
+
+  // 内核报错（endPage < startPage）照旧 isError、不记任何成品
+  const bad = await tools[0]!.execute({ action: "pack", url: GALLERY_URL, startPage: 5, endPage: 2 }, ctx());
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /endPage（2）不能小于 startPage（5）/);
+  assert.equal(tracker.filePaths.length, 2);
+  assert.equal(tracker.lastError, bad.text);
+});
+
+test("runEhSubagent：eh_browse(action=\"pack\") 一次调用打出的 zip 经 result.filePaths 回给命令层直发文件，mediaPaths 为空（不刷散图），回注摘要不带落盘图尾巴，Cookie 零可见", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "pack", url: GALLERY_URL } }], usage(10, 1)),
+      textMsg("打包好了，压缩包见上。", usage(5, 1)),
+    ],
+  });
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const requests: EhHttpFetchOptions[] = [];
+  const result = await runEhSubagent({
+    conversationId: fixture.conversationId,
+    jobId: "job-run-pack",
+    task: "把前两页打包",
+    url: GALLERY_URL,
+    signal: new AbortController().signal,
+    deps: { ...fixture.deps, ehFetch: packFetch(requests) },
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: fixture.deps.models as never,
+    candidates: [EH_REF],
+    kernelOptions: { packDelayMs: 0, packMaxPages: 2 },
+  });
+  assert.equal(result.failure, undefined);
+  assert.equal(result.outcome.status, "ok");
+  assert.equal(result.filePaths.length, 1, "一卷压缩包回给命令层");
+  const zipRel = result.filePaths[0]!;
+  assert.match(zipRel, /^eh\/\d{13}-[0-9a-f]{8}-eh-4404649-p1-2\.zip$/);
+  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true);
+  assert.deepEqual(result.outcome.mediaPaths, [], "没有散图");
+  assert.equal(result.outcome.summary.includes(EH_MEDIA_FOOTER), false, "无落盘图时摘要不追加「已落盘图片」尾巴");
+  assert.match(result.outcome.summary, /打包好了/);
+  // 起点 + 内核核验的画廊 / 阅读页双站规范链接
+  assert.deepEqual(result.outcome.verifiedUrls, [GALLERY_URL, E_HENTAI_GALLERY_URL, ...PAGE_LINKS.flatMap((u) => [u, u.replace("https://exhentai.org/", "https://e-hentai.org/")])]);
+  // 子代理看到的工具观测里带成品路径（供它逐字抄进结论）；全程无 Cookie
+  const observed = toolResultsOf(fixture.calls[1]!.context.messages);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0]!.isError, false);
+  assert.ok(observed[0]!.text.includes(zipRel));
+  const modelSaw = fixture.calls.map(visibleText).join("\n");
+  for (const mark of SECRET_MARKS) assert.equal(modelSaw.includes(mark), false, `子代理上下文不得出现 ${mark}`);
+  assert.equal(seenLinksOf("job-run-pack").size, 0, "任务结束清 jobId 键");
 });
 
 // =====================================================================================
