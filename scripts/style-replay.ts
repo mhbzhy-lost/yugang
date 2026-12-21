@@ -170,6 +170,10 @@ export interface ReplayChatlogLine {
   readonly userId?: string;
   readonly nickname?: string;
   readonly msgId?: string;
+  /** 发送者群内身份（原话簿 v2 `role`）。 */
+  readonly senderRole?: "owner" | "admin" | "member";
+  /** 发送者群专属头衔（原话簿 v2 `title`）。 */
+  readonly senderTitle?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -195,6 +199,8 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
     ...(typeof parsed.userId === "string" ? { userId: parsed.userId } : {}),
     ...(typeof parsed.nickname === "string" ? { nickname: parsed.nickname } : {}),
     ...(parsed.msgId !== undefined ? { msgId: String(parsed.msgId) } : {}),
+    ...(parsed.role === "owner" || parsed.role === "admin" || parsed.role === "member" ? { senderRole: parsed.role } : {}),
+    ...(typeof parsed.title === "string" ? { senderTitle: parsed.title } : {}),
   };
 }
 
@@ -253,6 +259,8 @@ export interface ReplayMessage {
   readonly nickname: string;
   readonly text: string;
   readonly at: number;
+  readonly senderRole?: "owner" | "admin" | "member";
+  readonly senderTitle?: string;
 }
 
 export interface ReplayBeat {
@@ -322,6 +330,8 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
       nickname: nickname.length > 0 ? nickname : userId,
       text: line.text,
       at: line.at,
+      ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
+      ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
     });
   }
   flush();
@@ -636,7 +646,15 @@ async function runReplay(args: ReplayArgs): Promise<number> {
     for (let beatPos = 0; beatPos < beats.length; beatPos++) {
       const beat = beats[beatPos]!;
       replayNow = beat.at;
-      const beatItems: PolicyChatMessage[] = beat.messages.map((m) => ({ messageId: m.messageId, userId: m.userId, nickname: m.nickname, text: m.text, at: m.at }));
+      const beatItems: PolicyChatMessage[] = beat.messages.map((m) => ({
+        messageId: m.messageId,
+        userId: m.userId,
+        nickname: m.nickname,
+        text: m.text,
+        at: m.at,
+        ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
+        ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
+      }));
       const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);
       for (const m of beat.messages) engagePolicy.onInbound(chatKey, { at: m.at, userId: m.userId });
       const driftBefore = computeStyleDrift(styleSamples, profileOf(), {
@@ -673,7 +691,14 @@ async function runReplay(args: ReplayArgs): Promise<number> {
 
       currentTrigger = { messageId: beat.messages[beat.messages.length - 1]!.messageId, userId: beat.messages[beat.messages.length - 1]!.userId };
       const list = renderOpenMessageList(
-        items.map((m) => ({ messageId: m.messageId, userId: m.userId, nickname: m.nickname, text: m.text })),
+        items.map((m) => ({
+          messageId: m.messageId,
+          userId: m.userId,
+          nickname: m.nickname,
+          text: m.text,
+          ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
+          ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
+        })),
         messages,
         (userId) => userId === master,
         () => false,

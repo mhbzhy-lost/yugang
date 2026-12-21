@@ -18,7 +18,7 @@ import { createModelCircuitBreaker } from "../src/model/fallback.ts";
 import { getStreamTiming, wrapStreamWithIdleTimeout } from "../src/model/models.ts";
 import { sanitizeSubagentSummary } from "../src/external/sanitize.ts";
 import { captureForkSnapshot, trimIncompleteToolUseTail, type ConversationSnapshotSource } from "../src/subagents/fork-context.ts";
-import { runCleanSubagent, runForkSubagent } from "../src/subagents/runner.ts";
+import { downgradeStrippedImageTags, runCleanSubagent, runForkSubagent } from "../src/subagents/runner.ts";
 import type { SubagentTool } from "../src/subagents/types.ts";
 
 const CTX = BACKGROUND_CONTEXT;
@@ -957,4 +957,79 @@ test("Clean / Fork：streamSimple 返回带 getStreamTiming 的消息时，usage
   assert.equal(fork.status, "ok");
   assert.equal(fork.usage[0]!.ttftMs, getStreamTiming(forkTimed)!.ttftMs);
   assert.equal(fork.ttftMs, fork.usage[0]!.ttftMs);
+});
+
+// ───────────────────────── 纯文本兜底：裁判任务帧降级（F-2534c14bb205） ─────────────────────────
+
+test("downgradeStrippedImageTags：剥除尾部 [本拍附图] 段，[图片#N inbound/…]（含 ·GIFKf 后缀）回退裸 [图片 inbound/…]；摘要形态与非 inbound 标签不动", () => {
+  const task = [
+    "[近期旁听]",
+    "[m:9] 甲(1): 早先 [图片#3 inbound/old.jpg]",
+    "",
+    "[本拍新消息]",
+    "[m:1] 乙(2): 看 [图片#1 inbound/err.png] 和 [图片#2 inbound/s.gif ·GIF2f] 还有 [图片 inbound/a.png：摘要] 与 [图片#1 压缩图]",
+    "",
+    "[客观场感]",
+    "统计",
+    "",
+    "[本拍附图]",
+    "[图片#1 压缩图]",
+    "[图片#2 ·GIF2f]",
+    "[图片#3 压缩图]",
+  ].join("\n");
+  assert.equal(
+    downgradeStrippedImageTags(task),
+    [
+      "[近期旁听]",
+      "[m:9] 甲(1): 早先 [图片 inbound/old.jpg]",
+      "",
+      "[本拍新消息]",
+      "[m:1] 乙(2): 看 [图片 inbound/err.png] 和 [图片 inbound/s.gif] 还有 [图片 inbound/a.png：摘要] 与 [图片#1 压缩图]",
+      "",
+      "[客观场感]",
+      "统计",
+    ].join("\n"),
+  );
+  assert.equal(downgradeStrippedImageTags("普通任务 [图片#1 压缩图] [图片 inbound/a.png]"), "普通任务 [图片#1 压缩图] [图片 inbound/a.png]", "非 inbound 编号与裸占位不碰");
+  assert.equal(downgradeStrippedImageTags("无附图"), "无附图");
+  assert.equal(downgradeStrippedImageTags(""), "");
+  // 段落头只剥宿主自己追加的尾段：中间出现的同名字面（群友手打的已被裁判层全角化，不会出现在这里）不动
+  assert.equal(downgradeStrippedImageTags("[本拍附图]\n甲\n\n[客观场感]\n统计"), "[本拍附图]\n甲\n\n[客观场感]\n统计");
+});
+
+test("Clean：主识图候选 503 切纯文本兜底时，裁判任务帧的 [图片#N inbound/…] 回退裸占位、尾部 [本拍附图] 段剥除——纯文本候选不得看到指向不存在缩略图的标签", async () => {
+  const circuit = createModelCircuitBreaker({ log: () => {} });
+  const { models, calls } = makeFakeModels(
+    [
+      () => {
+        throw new Error("HTTP 503 Service Unavailable");
+      },
+      textMsg("ok from backup", usage(10, 2)),
+    ],
+    { fallbackRef: FALLBACK_REF, mainInput: ["text", "image"] },
+  );
+  const taskText = "[本拍新消息]\n[m:1] 甲(1): 看 [图片#1 inbound/err.png] 和 [图片#2 inbound/s.gif ·GIF2f]\n\n[客观场感]\n统计\n\n[本拍附图]\n[图片#1 压缩图]\n[图片#2 ·GIF2f]";
+  const task: UserMessage = { role: "user", timestamp: 1, content: [{ type: "text", text: taskText }, IMAGE_BLOCK, IMAGE_BLOCK] } as unknown as UserMessage;
+  const outcome = await runCleanSubagent({
+    agentName: "engage-planner",
+    role: "planner",
+    systemPrompt: "p",
+    tools: [],
+    task,
+    candidates: [MAIN_REF, FALLBACK_REF],
+    models,
+    circuit,
+  });
+  assert.equal(outcome.status, "ok");
+  assert.equal(calls.length, 2);
+  // 主候选仍多模态：原任务帧（含编号标签与尾段）与原图
+  assert.deepEqual(blockTypes(calls[0]!.context.messages[0]), ["text", "image", "image"]);
+  assert.equal(textBlockOf(calls[0]!.context.messages[0]), taskText);
+  // 纯文本兜底：零 image block，编号标签回退裸占位（裁判按「不可见」处理）、尾段整体剥除、其余正文逐字不变
+  assert.deepEqual(blockTypes(calls[1]!.context.messages[0]), ["text"]);
+  assert.equal(textBlockOf(calls[1]!.context.messages[0]), "[本拍新消息]\n[m:1] 甲(1): 看 [图片 inbound/err.png] 和 [图片 inbound/s.gif]\n\n[客观场感]\n统计");
+  assert.doesNotMatch(textBlockOf(calls[1]!.context.messages[0]), /\[本拍附图\]|\[图片#/);
+  // 传入的 task 对象与循环内历史不被改写
+  assert.deepEqual(task.content, [{ type: "text", text: taskText }, IMAGE_BLOCK, IMAGE_BLOCK]);
+  assert.equal(circuit.snapshot(MAIN_REF).state, "open");
 });

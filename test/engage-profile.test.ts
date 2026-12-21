@@ -1152,6 +1152,21 @@ test("style-replay：parseChatlogLine / excludeRegexOf / groupOfFileName / chatK
   assert.equal(parseChatlogLine("{bad"), undefined);
   assert.equal(parseChatlogLine(JSON.stringify({ at: 1, chat: "c", text: "t", kind: "weird" })), undefined);
   assert.equal(parseChatlogLine(JSON.stringify({ at: "1", chat: "c", text: "t", kind: "in" })), undefined);
+  // 原话簿 v2 的 role / title 透传为 senderRole / senderTitle（F-6436e42e1ae7）：回放裁判与主鱼才能看到 [群主] / [头衔:…]
+  assert.deepEqual(
+    parseChatlogLine(JSON.stringify({ at: 1, chat: "c", from: "f", text: "t", kind: "in", role: "admin", title: "谷孝子" })),
+    { at: 1, chat: "c", from: "f", text: "t", kind: "in", senderRole: "admin", senderTitle: "谷孝子" },
+  );
+  assert.deepEqual(
+    parseChatlogLine(JSON.stringify({ at: 1, chat: "c", text: "t", kind: "in", role: "robot", title: 42, nickname: "" })),
+    { at: 1, chat: "c", from: "", text: "t", kind: "in", nickname: "" },
+    "非法 role / 非 string title 忽略",
+  );
+  const replay = buildReplayBeatsFromChatlog(
+    [{ at: 1, chat: "c", from: "f", text: "t", kind: "in", senderRole: "owner", senderTitle: "谷孝子" }],
+    { gapMs: 1000 },
+  );
+  assert.deepEqual(replay[0]!.messages[0], { messageId: "1-f-0", userId: "f", nickname: "f", text: "t", at: 1, senderRole: "owner", senderTitle: "谷孝子" }, "回放消息透传身份与头衔");
   assert.equal(excludeRegexOf("大肥鱼|怀特")!.test("大肥鱼"), true);
   assert.equal(excludeRegexOf("大肥鱼, 阿蓝，能工智人")!.test("能工智人"), true);
   assert.equal(excludeRegexOf("大肥鱼, 阿蓝，能工智人")!.test("群友甲"), false);

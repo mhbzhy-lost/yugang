@@ -24,6 +24,7 @@ import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/ind
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { gifTagOf, groupTitleText, imageTagOf } from "../channel/model-input.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { extractGifFramesAsync, type GifFramePlan } from "../media/gif-frames.ts";
 import { isInboundImageRef, sanitizeImageDigest } from "../media/image-digest-cache.ts";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
@@ -194,31 +195,60 @@ export function cleanPlannerLine(text: string, maxLen: number): string {
 
 /** 群友手打的宿主图片标签形态：`[图片#N …]`（缩略图编号）、带 `:` / `：` 摘要分隔的 `[图片 …：…]`（已看图摘要）、段落头 `[本拍附图]`。 */
 const PEER_IMAGE_NUMBER_PREFIX_RE = /\[图片#([^\]\r\n]*)\]?/g;
-const PEER_IMAGE_DIGEST_TAG_RE = /\[图片 ([^\]\r\n]*[:：][^\]\r\n]*)\]?/g;
+/**
+ * 伪造摘要：`[图片 ` 之后到首个冒号之间**允许出现 `]`**（`[图片 a]b：c]` / `[图片 [x]：y]` 这类「冒号前内嵌 `]`」的单趟形态
+ * 同样长得像宿主摘要，F-033e03d6c56c），冒号后到首个 `]` 或行尾；惰性量词只吞到首个闭合，且不得跨越哨兵 `\u0001`（合法占位受保护）。
+ */
+const PEER_IMAGE_DIGEST_TAG_RE = /\[图片 ([^\u0001\r\n]*?[:：][^\u0001\r\n]*?)(?:\]|$)/g;
 const PEER_ATTACH_SECTION_RE = /\[本拍附图\]/g;
+/** 兜底：三种形态都没命中、且本行再无闭合 `]` 的半角 `[图片 ` 开头（无闭合的 `[图片 a`、包着合法占位的 `[图片 a [占位]：哈` 外层）
+ *  一律全角化开头。合法占位此时已是哨兵，不会误伤 `[图片 meme-inbox/x.png]` 这类规范闭合的裸占位（裁判按「不可见」处理的
+ *  平台形态，原样保留）。 */
+const PEER_UNCLOSED_IMAGE_OPEN_RE = /\[图片 (?![^\]\r\n]*\])/g;
 /** 合法裸占位 `[图片 inbound/…]`（ref 内无空白 / 冒号 / `]`；是否规范再由 isInboundImageRef 判）。 */
 const INLINE_IMAGE_PLACEHOLDER_RE = /\[图片 (inbound\/[^\]\s：]+)\]/g;
 const STATIC_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
-/** 引用原文里合法占位的哨兵（`\u0001` 已被 sanitizeExternalText 从群友文本中清除，插入后不再过清洗，绝不会撞车）。 */
+/** 正文 / 引用原文里合法占位的哨兵（`\u0001` 已被 sanitizeExternalText 从群友文本中清除，插入后不再过清洗，绝不会撞车）。 */
 const REF_SENTINEL = "\u0001";
+const REF_SENTINEL_RE = /\u0001(\d+)\u0001/g;
+
+function fullWidthBrackets(text: string): string {
+  return text.replace(/\[/g, "［").replace(/\]/g, "］");
+}
 
 /**
  * 群友正文（`m.text` / `quoted.text`）进裁判任务的清洗：`cleanPeerText` 之上再把群友手打的宿主图片标签形态中和为全角，
  * 使其与宿主自己渲染的 `[图片#N inbound/…]` 缩略图编号、`[图片 inbound/…：…]` 已看图摘要、`[本拍附图]` 段落头绝不同形；
- * 裸 `[图片 inbound/…]` 是合法平台附件占位符（prompt-guard 同样放行），原样保留供摘要展开 / 附图收集识别。
+ * 裸 `[图片 inbound/…]` 是合法平台附件占位符（prompt-guard 同样放行），先换哨兵保护、清洗后原样还原供摘要展开 / 附图收集识别。
+ * 中和回调把 `inner` 里残存的半角方括号一并全角化：单趟替换后不得再嵌套出半角 `[图片#N]` / `[图片 …：…]`（F-033e03d6c56c）。
  */
 export function cleanPlannerPeerBody(text: string, maxLen = PLANNER_LINE_TEXT_MAX): string {
-  return cleanPeerText(text, maxLen)
-    .replace(PEER_IMAGE_NUMBER_PREFIX_RE, (_match, inner: string) => `［图片#${inner}］`)
-    .replace(PEER_IMAGE_DIGEST_TAG_RE, (_match, inner: string) => `［图片 ${inner}］`)
-    .replace(PEER_ATTACH_SECTION_RE, "［本拍附图］");
+  const refs: string[] = [];
+  const guarded = cleanPeerText(text, maxLen).replace(INLINE_IMAGE_PLACEHOLDER_RE, (match, ref: string) => {
+    if (!isInboundImageRef(ref)) return match;
+    refs.push(ref);
+    return `${REF_SENTINEL}${refs.length - 1}${REF_SENTINEL}`;
+  });
+  const neutralized = guarded
+    .replace(PEER_IMAGE_NUMBER_PREFIX_RE, (_match, inner: string) => `［图片#${fullWidthBrackets(inner)}］`)
+    .replace(PEER_IMAGE_DIGEST_TAG_RE, (_match, inner: string) => `［图片 ${fullWidthBrackets(inner)}］`)
+    .replace(PEER_ATTACH_SECTION_RE, "［本拍附图］")
+    .replace(PEER_UNCLOSED_IMAGE_OPEN_RE, "［图片 ");
+  return refs.length === 0 ? neutralized : neutralized.replace(REF_SENTINEL_RE, (_match, index: string) => `[图片 ${refs[Number(index)]}]`);
+}
+
+/** 昵称进裁判任务的清洗（行头 / 引用作者）：`cleanPlannerPeerBody` 截 40 后把残留半角方括号全部全角化——昵称里没有任何需要保留的
+ *  宿主标签形态，`[图片#N …]` / `[图片 …：…]` / `[本拍附图]` / 裸 `[图片 inbound/…]`（附图收集不扫昵称，留下就是孤儿附图）/ `[m:id]`
+ *  一律不可从昵称伪造（F-c50d811cfe09）。 */
+function plannerNickname(raw: string): string {
+  return fullWidthBrackets(cleanPlannerPeerBody(raw, 40));
 }
 
 function isStaticImageRef(ref: string): boolean {
   return STATIC_IMAGE_EXT_RE.test(ref);
 }
 
-/** 正文里出现的规范 `inbound/*` 图片占位（按出现顺序去重；作用在清洗前的原文上，带冒号 / 编号形态天然不匹配）。 */
+/** 正文里出现的规范 `inbound/*` 图片占位（按出现顺序去重；作用在 cleanPlannerPeerBody 之后的正文上，带冒号 / 编号形态已被中和、天然不匹配）。 */
 function inboundRefsInText(text: string): string[] {
   const refs: string[] = [];
   for (const match of text.matchAll(INLINE_IMAGE_PLACEHOLDER_RE)) {
@@ -296,7 +326,7 @@ function renderInlineImagePlaceholders(text: string, renderRef: ImageRefRenderer
 function renderQuotedOriginal(m: PolicyChatMessage, renderRef: ImageRefRenderer): string {
   const quoted = m.quoted;
   if (quoted === undefined) return "";
-  const name = cleanPeerText(quoted.nickname, 40) || String(quoted.userId);
+  const name = plannerNickname(quoted.nickname) || String(quoted.userId);
   const who = quoted.fromSelf === true ? `你自己（${name}）` : name;
   if (quoted.forward !== undefined) return ` [引用原文] ${who}: [转发合集]`;
   let body = cleanPlannerPeerBody(quoted.text).replace(/「/g, "『").replace(/」/g, "』");
@@ -317,7 +347,7 @@ function renderQuotedOriginal(m: PolicyChatMessage, renderRef: ImageRefRenderer)
 
 function peerLine(m: PolicyChatMessage, renderRef: ImageRefRenderer, isWatched?: (userId: string | number) => boolean): string {
   const id = messageIdOf(m);
-  const nickname = cleanPeerText(m.nickname, 40) || String(m.userId);
+  const nickname = plannerNickname(m.nickname) || String(m.userId);
   // 行头标签（三组正交并列）：[特别关注] → [群主]/[管理员]（互斥，member 无标签）→ [头衔:…]（清洗后非空才打，方括号全角化防越狱）
   const safeTitle = m.senderTitle !== undefined ? groupTitleText(m.senderTitle) : "";
   const speakerTags = [
@@ -464,6 +494,8 @@ function plannerRecentPeers(items: readonly PolicyChatMessage[], recent: readonl
  * 收集裁判可能要直读的 `inbound/*` 附图（去重、按优先级排序）：① 本拍 items 正文 → ② 本拍 items 的被引消息图 →
  * ③ 近期旁听（由新到旧）；每层内静态图（png / jpg / jpeg / webp）先于 gif 表情包。只认 `isInboundImageRef` 的规范引用——
  * `meme-inbox/*`（主人待收目录）/ 穿越 / 手打的编号形态一律不进，绝不送进 planInlineImages。
+ * 正文按 `cleanPlannerPeerBody(m.text)` 扫描：与 `peerLine` 渲染的 300 字截断正文完全同口径，截断后看不到的占位绝不收集——
+ * 否则 >300 字消息里的附图会变成没有 `[m:id]` 归属的孤儿 `[本拍附图]`（F-a93b316698e6）。
  */
 export function collectPlannerImageRefs(items: readonly PolicyChatMessage[], recent: readonly PolicyChatMessage[]): string[] {
   const seen = new Set<string>();
@@ -475,9 +507,9 @@ export function collectPlannerImageRefs(items: readonly PolicyChatMessage[], rec
       out.push(ref);
     }
   };
-  pushLayer(items.flatMap((m) => inboundRefsInText(m.text)));
+  pushLayer(items.flatMap((m) => inboundRefsInText(cleanPlannerPeerBody(m.text))));
   pushLayer(items.flatMap(quotedInboundRefsOf));
-  pushLayer([...plannerRecentPeers(items, recent)].reverse().flatMap((m) => [...inboundRefsInText(m.text), ...quotedInboundRefsOf(m)]));
+  pushLayer([...plannerRecentPeers(items, recent)].reverse().flatMap((m) => [...inboundRefsInText(cleanPlannerPeerBody(m.text)), ...quotedInboundRefsOf(m)]));
   return out;
 }
 
@@ -487,18 +519,44 @@ export type PlannerImagePlanner = (
   options: { readonly mediaRoot: string; readonly signal: AbortSignal; readonly limits: Readonly<InlineImageLimits> },
 ) => Promise<InlineImagePlan>;
 
-const defaultPlanImages: PlannerImagePlanner = (refs, { mediaRoot, signal, limits }) =>
-  planInlineImages(refs, mediaRoot, true, {}, (input) => shrinkForModelAsync({ file: input.file, signal: input.signal ?? signal }), undefined, limits);
+/** 缺省规划器的 GIF 抽帧：把准备阶段的合并 signal（外部 abort ∥ 独立超时）透传给 `extractGifFramesAsync`——超时 / 取消时
+ *  spawnCapture 据此杀掉在途 ffprobe / ffmpeg 子进程，不留孤儿；`planInlineImages` 自带的缺省兜底拿不到 signal（F-7f25f6aeb0d6）。 */
+export function plannerGifFramesOf(signal: AbortSignal): (file: string, maxFrames: number) => Promise<GifFramePlan | null> {
+  return (file, maxFrames) => extractGifFramesAsync(file, maxFrames, { signal });
+}
 
-/** 候选链里是否至少有一个识图模型（`activeModelSupportsImage` 与 runner 同源判定；getModel 抛错按不识图）。 */
-function chainSupportsImage(chain: readonly SubagentModelRef[], models: SubagentModels): boolean {
-  return chain.some((ref) => {
+const defaultPlanImages: PlannerImagePlanner = (refs, { mediaRoot, signal, limits }) =>
+  planInlineImages(
+    refs,
+    mediaRoot,
+    true,
+    {},
+    (input) => shrinkForModelAsync({ file: input.file, signal: input.signal ?? signal }),
+    plannerGifFramesOf(signal),
+    limits,
+  );
+
+/**
+ * 候选链里首个**可尝试**候选是否识图（`activeModelSupportsImage` 与 runner 同源判定；getModel 抛错按不识图）：
+ *  - 传了 `circuit` 时跳过 `open` 熔断候选（runner 根本不会把请求发给它们，压了图也白压，F-1cbb7c1ea2ce）；
+ *  - 只看首个可尝试候选：它不识图时 runner 会把整条历史剥图送纯文本，后续兜底候选即便识图也不值得为其白压图。
+ */
+function chainSupportsImage(chain: readonly SubagentModelRef[], models: SubagentModels, circuit?: ModelCircuitBreaker): boolean {
+  const tryable = chain.filter((ref) => {
+    if (circuit === undefined) return true;
     try {
-      return activeModelSupportsImage(models.getModel(ref.provider, ref.modelId));
+      return circuit.snapshot({ provider: ref.provider, modelId: ref.modelId }).state !== "open";
     } catch {
       return false;
     }
   });
+  const first = tryable[0];
+  if (first === undefined) return false;
+  try {
+    return activeModelSupportsImage(models.getModel(first.provider, first.modelId));
+  } catch {
+    return false;
+  }
 }
 
 /** 等待附图准备：signal 中止立即以中止原因拒绝（底层压缩经同一 signal 取消），正常返回时摘掉监听不留 handle。 */
@@ -532,7 +590,7 @@ async function preparePlannerTask(options: EngagePlannerOptions): Promise<string
   let imagePlan: InlineImagePlan | undefined;
   if (options.mediaRoot !== undefined) {
     const uncachedRefs = collectPlannerImageRefs(options.items, options.recent).filter((ref) => memoDigestOf(ref) === undefined);
-    if (uncachedRefs.length > 0 && chainSupportsImage(options.modelChain, options.models)) {
+    if (uncachedRefs.length > 0 && chainSupportsImage(options.modelChain, options.models, options.circuit)) {
       const prepMs = Math.min(PLANNER_IMAGE_PREP_MAX_MS, Math.max(500, Math.floor((options.timeoutMs ?? PLANNER_TIMEOUT_MS) / 2)));
       const budget = AbortSignal.timeout(prepMs);
       const signal = options.signal !== undefined ? AbortSignal.any([options.signal, budget]) : budget;

@@ -120,6 +120,17 @@ export function activeModelSupportsImage(model: unknown): boolean {
   return isRecord(model) && isSupportedProviderApi(model.api) && Array.isArray(model.input) && model.input.includes("image");
 }
 
+/**
+ * 纯文本兜底剥图时的任务帧降级（裁判 `[本拍附图]` 协议，F-2534c14bb205）：缩略图 block 已被剥离，正文里宿主渲染的
+ * `[图片#N inbound/…]`（可带 `·GIFKf` 后缀）必须回退为裸 `[图片 inbound/…]`（裁判按「不可见」处理、不脑补），尾部
+ * `\n\n[本拍附图]\n…` 段整体剥除——否则纯文本候选会看到指向不存在缩略图的编号标签与段落头。非裁判任务帧不含这些形态，零影响。
+ */
+export function downgradeStrippedImageTags(text: string): string {
+  return text
+    .replace(/\n\n\[本拍附图\]\n[\s\S]*$/, "")
+    .replace(/\[图片#\d+ (inbound\/[^\s\]]+?)(?:\s*·GIF\d+f)?\]/g, "[图片 $1]");
+}
+
 function truncateChars(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return [...text].slice(0, maxChars).join("");
@@ -325,10 +336,11 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
           }
           // 多模态能力按候选模型实时判定（2026-12-21 群聊裁判视觉直读）：识图候选原样透传含 image block 的历史；
           // 切到纯文本兜底候选（input 无 image / 省略 input / 协议不受支持）时整条历史（含 messages[0] 的任务帧）
-          // 剥离 image block 只留 text。只剥发给本次 streamSimple 的视图，循环内 `messages` 原样保留（不改写历史）。
+          // 剥离 image block 只留 text，并把裁判任务帧里的 `[图片#N inbound/…]` / `[本拍附图]` 段降级回裸占位（否则纯文本候选
+          // 会看到指向不存在缩略图的编号标签）。只剥发给本次 streamSimple 的视图，循环内 `messages` 原样保留（不改写历史）。
           const outboundMessages: Message[] = activeModelSupportsImage(activeModel)
             ? [...messages]
-            : stripImagesFromMessages(messages).messages;
+            : stripImagesFromMessages(messages, { replaceText: downgradeStrippedImageTags }).messages;
           const msg = await options.models
             .streamSimple(
               activeModel as never,

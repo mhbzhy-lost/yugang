@@ -508,6 +508,8 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   },
   onReconnect: () => {
     void drainLoop().catch(() => {});
+    // 重连后立刻重预热群成员角色 / 头衔缓存（断线期间的头衔 / 任免变动靠群通知补不回来）；非阻塞、失败由缓存层吞掉
+    void groupMemberMeta.prewarm(config.groups);
   },
   // 出站配速下沉到 onebot 发送层（终验 #3）：每条物理消息实际发送前按会话等待，
   // 热读取 fishConfig（改配置下一拍生效）；0 = 关闭
@@ -530,7 +532,8 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
 
 /** 群成员角色 / 专属头衔缓存（Task 5）：给每条群聊入站消息补齐 `[群主]` / `[管理员]` / `[头衔:…]` 所需事实。
  *  拉取经 `onebot.groupMembersFull(groupId, signal)`（get_group_member_list, no_cache），热命中同步返回、冷缓存单飞、失败负缓存冷却；
- *  群通知（title / group_admin / group_decrease）在上方 onGroupNotice 里原地增量更新；`startEngage` 预热 `.env GROUPS` 白名单群。
+ *  群通知（title / group_admin / group_decrease）在上方 onGroupNotice 里原地增量更新；`connectAdapters`（协议端连上后，经 runtime
+ *  的 `prewarmGroupMemberMeta`）与上方 `onReconnect` 预热 `.env GROUPS` 白名单群。
  *  闭包只在运行时调用，所以这里能引用上方 onebot（与 screenshotGroupNames 同模式）。 */
 export const groupMemberMeta = createGroupMemberMetaCache({
   fetchMembers: (groupId, signal) => onebot.groupMembersFull(groupId, signal),

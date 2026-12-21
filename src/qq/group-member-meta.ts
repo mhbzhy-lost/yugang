@@ -8,12 +8,14 @@
  *
  * 不变量：
  *  - 只认 QQ 群聊且群号为纯数字的会话键（`parseChatAddress` fail closed：私聊 / 微信 / 非法键同步返回 undefined，零拉取）；
- *  - 热命中与失败冷却期内一律**同步**返回；只有冷启动 / 过期才返回 Promise，且同群并发共享同一次拉取（单飞，保 FIFO）；
+ *  - 热命中与失败冷却期内一律**同步**返回；只有冷启动 / 过期才返回 Promise，且同群并发共享同一次拉取（单飞，保 FIFO）——
+ *    同群拉取在途的微任务窗口内后到消息也搭在途 Promise 排队，绝不同步命中超车；
  *  - 任何异常、超时、非法响应一律静默降级（绝不向入站链路抛错）：记 failedAt 进入负缓存冷却，并保留旧快照；
+ *    但「请求根本没发出去」（错误带 `notSent === true`，如 OneBot 未连接）不算探测失败，不进负缓存；
  *  - 群通知只对**已缓存**的群做原地更新（不为未缓存的群凭空造数据），`userId` 为空一律忽略。
  *
  * 零 IO、零宿主状态依赖：`src/app/state.ts` 持有唯一实例（fetchMembers 接 `onebot.groupMembersFull`），
- * `onGroupNotice` 收到头衔 / 管理员任免 / 退群时调 `applyNotice`，`startEngage` 调 `prewarm` 预热白名单群。
+ * `onGroupNotice` 收到头衔 / 管理员任免 / 退群时调 `applyNotice`；`connectAdapters`（协议端连上后）与 `onReconnect` 调 `prewarm` 预热白名单群。
  */
 import { parseChatAddress } from "../channel/address.ts";
 import type { GroupMemberRecord, GroupNoticeEvent } from "./types.ts";
@@ -102,7 +104,7 @@ export function createGroupMemberMetaCache(deps: GroupMemberMetaCacheDeps): Grou
   /** 群级单飞：同群并发消息共享同一次拉取（按注册顺序完成，保 FIFO）。 */
   const inFlight = new Map<string, Promise<Map<string, GroupSenderMeta> | undefined>>();
 
-  /** 拉取某群（单飞）：成功写快照；异常 / 超时静默记 failedAt 并保留旧快照，返回当时的 byUser（无则 undefined）。绝不抛错。 */
+  /** 拉取某群（单飞）：成功写快照；异常 / 超时静默记 failedAt 并保留旧快照（请求未发出的 notSent 错误不记 failedAt），返回当时的 byUser（无则 undefined）。绝不抛错。 */
   function loadGroup(groupId: string): Promise<Map<string, GroupSenderMeta> | undefined> {
     const pending = inFlight.get(groupId);
     if (pending !== undefined) return pending;
@@ -123,10 +125,14 @@ export function createGroupMemberMetaCache(deps: GroupMemberMetaCacheDeps): Grou
           ? await deps.fetchMembers(Number(groupId), controller.signal)
           : await Promise.race([deps.fetchMembers(Number(groupId), controller.signal), timeout]);
         entries.set(groupId, { at: now(), byUser: buildByUser(members ?? []) });
-      } catch {
-        // 失败：保留旧快照（若有），只盖 failedAt 进负缓存冷却
-        const previous = entries.get(groupId);
-        entries.set(groupId, { ...(previous ?? { byUser: new Map() }), failedAt: now() });
+      } catch (error) {
+        // 「请求根本没发出去」（OneBot 未连接等 notSent）不算探测失败：不写 failedAt——否则连上后的前 30s 仍被负缓存锁死、
+        // 全群丢 [头衔:…]（F-82e41f5f8d60）；旧快照（若有）原样保留，下一次 resolve / 重连预热直接重试
+        if ((error as { notSent?: boolean } | null | undefined)?.notSent !== true) {
+          // 失败：保留旧快照（若有），只盖 failedAt 进负缓存冷却
+          const previous = entries.get(groupId);
+          entries.set(groupId, { ...(previous ?? { byUser: new Map() }), failedAt: now() });
+        }
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
@@ -143,12 +149,16 @@ export function createGroupMemberMetaCache(deps: GroupMemberMetaCacheDeps): Grou
       const groupId = groupIdOf(chatKey);
       if (groupId === undefined) return undefined;
       const uid = String(userId);
+      // 0) 同群拉取在途：一律搭同一条 Promise 排在先到者之后（严格 FIFO）。快照写入与 inFlight 清理之间隔着一个微任务
+      //    （iife 内 entries.set 先于 finally 清 inFlight），此时若放行热命中同步返回，后到消息会超车仍在 await 的前一条消息（F-9abe7156e5f5）
+      const active = inFlight.get(groupId);
+      if (active !== undefined) return active.then((byUser) => byUser?.get(uid));
       const t = now();
       const entry = entries.get(groupId);
       // 1) 热命中：同步直接返回（零 await / 零微任务切换）
       if (entry?.at !== undefined && t - entry.at <= ttlMs) return entry.byUser.get(uid);
-      // 2) 失败冷却期且无在途拉取：同步直接返回旧值（无旧快照即 undefined）
-      if (entry?.failedAt !== undefined && t - entry.failedAt < failureCooldownMs && !inFlight.has(groupId)) return entry.byUser.get(uid);
+      // 2) 失败冷却期：同步直接返回旧值（无旧快照即 undefined）
+      if (entry?.failedAt !== undefined && t - entry.failedAt < failureCooldownMs) return entry.byUser.get(uid);
       // 3) 冷启动 / 过期：单飞拉取后取该用户
       return loadGroup(groupId).then((byUser) => byUser?.get(uid));
     },

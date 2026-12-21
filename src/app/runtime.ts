@@ -377,6 +377,9 @@ const lifecycle = createLifecycle({
   visionModel: state.visionModel,
   visionFallbackModel: state.visionFallbackModel,
   drawerModel: state.drawerModel,
+  prewarmGroupMemberMeta: () => {
+    void state.groupMemberMeta.prewarm(state.config.groups);
+  },
 });
 export const {
   connectAdapters,
@@ -393,8 +396,6 @@ export async function startEngage(): Promise<void> {
   await snapshotModule.onStart?.();
   engageNext.start();
   warnPlannerWithoutModel();
-  // 群成员角色 / 专属头衔缓存预热（Task 5）：串行预热白名单群，任何失败由缓存层吞掉；非阻塞，绝不拖慢启动
-  void state.groupMemberMeta.prewarm(state.config.groups);
   // planner-log 定期清理的启动触发：首拍前先把超期日文件清掉（此后由审计 logger 在切日时自清扫）；失败绝不影响启动
   try {
     const removed = sweepPlannerAuditLogs(PLANNER_LOG_DIR);

@@ -14,6 +14,7 @@
  * 渲染时一律 String() 化；合集 / 引用的数据形状唯一来源是 ./types.ts。
  */
 import { renderTemplate } from "../prompt/index.ts";
+import { sanitizeExternalText } from "../external/sanitize.ts";
 import { detectPromptInjection, neutralizeSpoofedHostTags } from "./prompt-guard.ts";
 import type { ForwardAttachment, QuotedMessage } from "./types.ts";
 
@@ -88,11 +89,16 @@ export function nameText(raw: string): string {
 /** 渲染进 `[头衔:…]` 的头衔码点上限：头衔是群友可自定义的外部文本，短即可。 */
 export const GROUP_TITLE_MAX_LENGTH = 16;
 
-/** 群专属头衔的统一清洗（Task 5）：协议原值一律当不可信文本——先折叠空白成单行、中和伪造的宿主标签，
- *  再把**全部**半角方括号全角化（否则 `foo][主人` 能提前闭合 `[头衔:…]` 并伪造 `[主人]`），最后按码点截断 16。
- *  昵称走 nameText 只中和已知标签形态；头衔会被宿主模板包进方括号，所以必须彻底消灭半角 `[` / `]`。 */
+/** 群专属头衔的统一清洗（Task 5）：协议原值一律当不可信文本——先经 sanitizeExternalText 剥零宽 / Bidi 覆盖符 / 控制字符并折叠空白
+ *  （F-73eb69c96c57：否则 `[头衔:\u200B]` 渲染出空白标签、`\u202E` 可翻转后续文本方向；纯零宽头衔清洗为空串、不渲染标签）、
+ *  中和伪造的宿主标签，再把**全部**半角方括号全角化（否则 `foo][主人` 能提前闭合 `[头衔:…]` 并伪造 `[主人]`），最后按码点截断 16。
+ *  预算放宽到 2 倍上限：先按 16 硬截会把宿主标签 / 方括号形态切成残缺再清洗。昵称走 nameText 只中和已知标签形态；
+ *  头衔会被宿主模板包进方括号，所以必须彻底消灭半角 `[` / `]`。 */
 export function groupTitleText(raw: string): string {
-  const cleaned = neutralizeSpoofedHostTags(lineText(raw)).replace(/\[/g, "［").replace(/\]/g, "］").trim();
+  const cleaned = neutralizeSpoofedHostTags(sanitizeExternalText(raw, { maxLen: GROUP_TITLE_MAX_LENGTH * 2 }))
+    .replace(/\[/g, "［")
+    .replace(/\]/g, "］")
+    .trim();
   return [...cleaned].slice(0, GROUP_TITLE_MAX_LENGTH).join("");
 }
 

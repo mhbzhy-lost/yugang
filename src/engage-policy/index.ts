@@ -64,6 +64,7 @@ export {
   cleanPlannerPeerBody,
   collectPlannerImageRefs,
   loadEngagePlannerBundle,
+  plannerGifFramesOf,
   renderObjectiveState,
   renderPlannerSystemPrompt,
   runEngagePlanner,
