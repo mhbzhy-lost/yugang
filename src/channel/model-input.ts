@@ -227,10 +227,11 @@ export function renderQuotedOriginal(
   // 被引消息 id 与正文行 [m:id] 同一清洗（协议原值不可信）
   const id = nameText(String(quoted.id));
   if (quoted.forward) {
-    return renderTemplate(messages["quoted_original_forward"] ?? "[引用原文][m:{{id}}] {{who}}: [转发合集]", {
-      id,
-      who,
-    });
+    const tpl =
+      quoted.fromSelf === true
+        ? (messages["quoted_original_forward_self"] ?? "[引用原文][m:{{id}}] 你自己（{{who}}）: [转发合集]")
+        : (messages["quoted_original_forward"] ?? "[引用原文][m:{{id}}] {{who}}: [转发合集]");
+    return renderTemplate(tpl, { id, who });
   }
   // 防御：旧库 / 外部夹具可能缺 images（videos 同样可选），缺失时按无图渲染而不是抛错
   const images = (quoted.images ?? [])
@@ -248,11 +249,11 @@ export function renderQuotedOriginal(
   if (!who && !text) {
     return renderTemplate(messages["quoted_read_failed"] ?? "[引用原文][m:{{id}}]（读取失败）", { id });
   }
-  return renderTemplate(messages["quoted_original"] ?? "[引用原文][m:{{id}}] {{who}}：「{{text}}」", {
-    id,
-    who,
-    text,
-  });
+  const tpl =
+    quoted.fromSelf === true
+      ? (messages["quoted_original_self"] ?? "[引用原文][m:{{id}}] 你自己（{{who}}）：「{{text}}」")
+      : (messages["quoted_original"] ?? "[引用原文][m:{{id}}] {{who}}：「{{text}}」");
+  return renderTemplate(tpl, { id, who, text });
 }
 
 /**

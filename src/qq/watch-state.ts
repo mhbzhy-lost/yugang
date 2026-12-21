@@ -8,6 +8,8 @@
  *
  * 纯函数，不碰存储：装载、watch 工具变更通知、测试都用同一套规则。
  */
+import { baseChatKey } from "../channel/address.ts";
+import { DEFAULT_PERSONA_NAME } from "./voice-route.ts";
 import type { WatchedPerson } from "../store.ts";
 
 export interface WatchedEntry {
@@ -47,4 +49,40 @@ export function replaceWatched(
   const next = watchedMapFor(people);
   if (next) store.set(chatKey, next);
   else store.delete(chatKey);
+}
+
+/**
+ * 按各会话当前活跃人格装载特别关注名单：
+ * 同一群若同时存在默认与多个 `#人格` 历史会话，只装载活跃人格对应的 WatchDoc，
+ * 避免旧历史人格把当前名单覆盖掉；活跃人格尚无会话时显式清空。
+ */
+export async function loadActiveWatches(
+  chats: { chats?: Record<string, number>; personas?: Record<string, string> } | undefined,
+  knownPersonas: readonly string[],
+  snapshotWatch: (conversationId: number) => Promise<{ people?: WatchedPerson[] } | undefined>,
+  apply: (chatKey: string, people: readonly WatchedPerson[]) => void,
+): Promise<void> {
+  const entries = chats?.chats ?? {};
+  const bases = new Set<string>();
+  for (const rawKey of Object.keys(entries)) {
+    const base = baseChatKey(rawKey);
+    if (base.startsWith("worker:")) continue;
+    bases.add(base);
+  }
+  const personaSet = new Set(knownPersonas);
+  for (const base of bases) {
+    const configured = chats?.personas?.[base] ?? DEFAULT_PERSONA_NAME;
+    const effective =
+      configured !== DEFAULT_PERSONA_NAME && !personaSet.has(configured)
+        ? DEFAULT_PERSONA_NAME
+        : configured;
+    const activeMapKey = effective === DEFAULT_PERSONA_NAME ? base : `${base}#${effective}`;
+    const activeConvId = entries[activeMapKey];
+    if (typeof activeConvId === "number" && Number.isFinite(activeConvId)) {
+      const watch = await snapshotWatch(activeConvId);
+      apply(base, watch?.people ?? []);
+    } else {
+      apply(base, []);
+    }
+  }
 }

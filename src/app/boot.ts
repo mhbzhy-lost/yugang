@@ -19,6 +19,7 @@ import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { createRecentMessagesOf } from "../fish/tool-surface.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
+import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
@@ -476,8 +477,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       const idKey = String(conversationId);
       if (!chatKeys.has(idKey)) chatKeys.set(idKey, baseChatKey(chatKey));
       if (!mappingKeys.has(idKey)) mappingKeys.set(idKey, chatKey);
-      const watch = await fish.harness.snapshot(WatchDoc, Number(conversationId) as never, ctx);
-      applyWatched(chatKey, watch?.people ?? []);
     }
+    await loadActiveWatches(
+      chats,
+      fish.personas,
+      (conversationId) => fish.harness.snapshot(WatchDoc, conversationId as never, ctx),
+      (chatKey, people) => applyWatched(chatKey, people),
+    );
   };
 }

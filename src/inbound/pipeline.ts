@@ -130,6 +130,8 @@ export interface InboundPipelineDeps {
   renderQqScreenshot?: RenderQqScreenshot;
   /** 截图顶栏群名（可选；缺省由取材层省略）。 */
   groupNameOf?: (chatKey: string) => string | undefined;
+  /** 可选：`/切换人格` 落盘后同步刷新宿主内存里的活跃人格特别关注名单。 */
+  onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
 }
 
 export interface InboundPipeline {
@@ -187,6 +189,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     screenshotConfig,
     renderQqScreenshot,
     groupNameOf,
+    onPersonaSwitched,
   } = deps;
 
   const gate = createGate({
@@ -365,6 +368,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(screenshotConfig ? { screenshotConfig } : {}),
       ...(renderQqScreenshot ? { renderQqScreenshot } : {}),
       ...(groupNameOf ? { groupNameOf } : {}),
+      ...(onPersonaSwitched ? { onPersonaSwitched } : {}),
     });
     return commandHandler(msg, bypass);
   }

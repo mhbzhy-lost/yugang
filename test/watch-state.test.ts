@@ -141,3 +141,57 @@ test("watch remove 不依赖群成员名单：退群的人照样能撤销", asyn
     await open.close();
   }
 });
+
+test("loadActiveWatches：同群多历史人格并发存量下只装载当前活跃人格 WatchDoc（含空名单与悬空回退）", async () => {
+  const { loadActiveWatches } = await import("../src/qq/watch-state.ts");
+  const mirror = new Map<string, WatchedMap>();
+  const watchDocs = new Map<number, WatchedPerson[]>([
+    [10, [person("1001", "默认关注张三")]],
+    [20, [person("1002", "qwen关注李四")]],
+    [30, [person("1003", "grok关注王五")]],
+    [40, [person("1004", "其他群默认")]],
+    [50, [person("1005", "未注册人格")]],
+  ]);
+
+  await loadActiveWatches(
+    {
+      chats: {
+        "qq:group:659": 10,
+        "qq:group:659#qwen": 20,
+        "qq:group:659#grok": 30,
+        "qq:group:700": 40,
+        "qq:group:700#deleted": 50,
+        "worker:bg:1": 99,
+      },
+      personas: {
+        "qq:group:659": "grok",
+        "qq:group:700": "deleted",
+      },
+    },
+    ["默认", "qwen", "grok"],
+    async (convId) => ({ people: watchDocs.get(convId) ?? [] }),
+    (chatKey, people) => replaceWatched(mirror, chatKey, people),
+  );
+
+  // 659 群活跃人格为 grok -> 仅含 1003（绝不含默认的 1001 或 qwen 的 1002）
+  assert.deepEqual([...(mirror.get("qq:group:659")?.keys() ?? [])], ["1003"]);
+  // 700 群配置了已删除人格 -> 回退默认 -> 仅含 1004
+  assert.deepEqual([...(mirror.get("qq:group:700")?.keys() ?? [])], ["1004"]);
+  // worker 会话不进 mirror
+  assert.equal(mirror.has("worker:bg:1"), false);
+
+  // 活跃人格尚无历史会话 -> 必须清空旧名单
+  await loadActiveWatches(
+    {
+      chats: {
+        "qq:group:659": 10,
+        "qq:group:659#qwen": 20,
+      },
+      personas: { "qq:group:659": "grok" },
+    },
+    ["默认", "qwen", "grok"],
+    async (convId) => ({ people: watchDocs.get(convId) ?? [] }),
+    (chatKey, people) => replaceWatched(mirror, chatKey, people),
+  );
+  assert.equal(mirror.has("qq:group:659"), false, "活跃人格无会话时必须清空旧名单");
+});

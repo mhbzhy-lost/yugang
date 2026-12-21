@@ -29,6 +29,8 @@ forward_parent_placeholder: [转发合集]
 # 用半角冒号 + 占位，不重复展开；水合失败保留显式读取失败标记，不伪造昵称/QQ。
 quoted_original: [引用原文][m:{{id}}] {{who}}：「{{text}}」
 quoted_original_forward: [引用原文][m:{{id}}] {{who}}: [转发合集]
+quoted_original_self: [引用原文][m:{{id}}] 你自己（{{who}}）：「{{text}}」
+quoted_original_forward_self: [引用原文][m:{{id}}] 你自己（{{who}}）: [转发合集]
 quoted_read_failed: [引用原文][m:{{id}}]（读取失败）
 # 合集附件（消息列表后）：header 的 {{source}} 是 [来自m:id]（最近合集补展开没有可确认
 # 来源时为空，不伪造）；子消息 [合集#N] 保持 OneBot 返回顺序，仅渲染真实存在的子消息

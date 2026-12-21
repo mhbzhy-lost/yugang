@@ -25,6 +25,8 @@ export interface AdminCommandDeps {
   conversationBusy: (convId: ConversationId) => boolean;
   /** 强制换页当前会话（无视阈值）；换页内部已按会话串行排班。 */
   compactWithGuard: (conv: Conversation, force: boolean, chatKey: string) => Promise<CompactResult>;
+  /** 可选：`/切换人格` 落盘后刷新宿主内存里的活跃人格特别关注名单。 */
+  onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
 }
 
 export interface AdminCommandResult {
@@ -87,6 +89,17 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
         doc.personas ??= {};
         doc.personas[msg.chatKey] = persona;
       }, deps.ctx);
+      // 同步刷新宿主特别关注名单（异常仅告警，绝不中断已落库的切换回执）
+      try {
+        await deps.onPersonaSwitched?.(msg.chatKey, persona);
+      } catch (err) {
+        console.warn(
+          "[fish] onPersonaSwitched failed",
+          msg.chatKey,
+          persona,
+          err instanceof Error ? err.message : err,
+        );
+      }
       // 人设图存在才带；默认人格不配图。开场白由路由器在回执之后补发。
       const opener = fish.openers[persona];
       return {
