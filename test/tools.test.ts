@@ -28,7 +28,7 @@ import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
 import { WECHAT_ILINK_CAPABILITIES } from "../src/adapters/wechat/index.ts";
 import { QQ_CAPABILITIES } from "../src/adapters/qq/index.ts";
-import { isFreeSpeakRound } from "../src/tools/say-shared.ts";
+import { isFreeSpeakRound, SAY_ROUND_LIMIT } from "../src/tools/say-shared.ts";
 import type { FishOptions } from "../src/fish/types.ts";
 import type { FishBase } from "../src/fish/base.ts";
 import { createRecentMessagesOf, installToolSurface, skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
@@ -592,36 +592,41 @@ test("react：非法表情名 / 多条消息缺 quoteMsgId / quoteMsgId 不在�
   assert.deepEqual(wechatCalls, ["x"], "微信会话绝不触达宿主 react");
 });
 
-test("say_* 每轮硬上限 3 次调用：四工具任意组合第 4 次拒，下一轮恢复", async () => {
+test("say_* 每轮硬上限 SAY_ROUND_LIMIT（6）次静默熔断：四工具任意组合第 7 次拒，下一轮恢复", async () => {
   const { faux, mediaRoot, outbox, fish } = boot();
   const open = await fish;
   try {
+    const prompts = loadPrompts(PROMPTS);
     const root = await open.harness.root(ctx, {
       agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
     });
     mkdirSync(join(mediaRoot, "gen"), { recursive: true });
     writeFileSync(join(mediaRoot, "gen", "a.png"), PNG);
 
-    // 同一轮四个出口工具混合调用三次（words+media+words），第四次以 tool 错误拒绝，不 emit
+    assert.equal(SAY_ROUND_LIMIT, 6);
+    // 同一轮四个出口工具混合调用满 SAY_ROUND_LIMIT 次均落进 outbox，第 7 次以 say_once 拒绝，不 emit
+    const texts = ["头一句", "", "第三句", "第四句", "第五句", "第六句"];
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("say_words", { text: "头一句" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("say_media", { media: "gen/a.png" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("say_words", { text: "第三句" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("say_words", { text: "第四句" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { text: "第五句" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { text: "第六句" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { text: "第七句" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("说完了"),
     ]);
     const settled = await (await root.submit({ type: "input", content: "说两句" }, ctx)).wait(ctx);
     assert.equal(settled.status, "done");
     await open.drain([root.id]);
-    assert.deepEqual(outbox.map((o) => o.text), ["头一句", "", "第三句"], "一轮内前三次开口落进 outbox（纯图那条无字）");
+    assert.deepEqual(outbox.map((o) => o.text), texts, "一轮内前 SAY_ROUND_LIMIT 次开口落进 outbox（纯图那条无字）");
     assert.equal(outbox[1]?.media, "gen/a.png", "say_media 那次应带图");
 
     const view = await root.context(ctx);
     const results = view.entries.filter((e) => e.kind === "pi.tool-result");
     assert.ok(
-      results.some((e) => JSON.stringify(e.model ?? "").includes("开口 3 次") ||
-        JSON.stringify(e.model ?? "").includes("就此打住")),
-      "第 4 次调用的拒绝没有以 tool 错误回给模型（say_once 文案）",
+      results.some((e) => JSON.stringify(e.model ?? "").includes(prompts.messages["say_once"]!)),
+      "第 7 次调用的拒绝没有以 tool 错误回给模型（say_once 文案）",
     );
 
     // 下一轮（新的一轮）恢复：上限按轮计，不株连。
@@ -631,7 +636,7 @@ test("say_* 每轮硬上限 3 次调用：四工具任意组合第 4 次拒，�
     ]);
     await (await root.submit({ type: "input", content: "再说" }, ctx)).wait(ctx);
     await open.drain([root.id]);
-    assert.deepEqual(outbox.map((o) => o.text), ["头一句", "", "第三句", "新一轮"]);
+    assert.deepEqual(outbox.map((o) => o.text), [...texts, "新一轮"]);
   } finally {
     await open.close();
   }
@@ -646,7 +651,7 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   mergeToolMessages(manifests, prompts.messages);
   const manifest = manifests.get("say_words")!;
 
-  // 轮标识可切换（say_* 的 3 次开口额度按轮计）；outbox 收集入队结果
+  // 轮标识可切换（say_* 的静默熔断上限按轮计）；outbox 收集入队结果
   let round: string | undefined = "r1";
   const outbox: { items: string[]; voice?: string }[] = [];
   const api = {
@@ -687,13 +692,22 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   const injection = say({ mentionsBot: false, kind: "injection" }, "qq:group:123");
   await assert.rejects(() => run(injection, FIVE, "a2"), rejectedTooMany(5));
   assert.equal(outbox.length, 0, "被拒的尝试不入队");
-  // ③ 被拒不占额度：同一轮内连拒两次后，仍能连续成功开口满 3 次，第 4 次才撞 say_once
+  // ③ 被拒不占额度：同一轮内连拒两次后，仍能连续成功开口满 SAY_ROUND_LIMIT 次，第 SAY_ROUND_LIMIT+1 次才撞 say_once
   await assert.rejects(() => run(ambient, FIVE, "a3"), rejectedTooMany(5));
-  await run(ambient, "一。二。三。四", "ok-0");
-  await run(ambient, "甲。乙。丙。丁", "ok-1");
-  await run(ambient, "春。夏。秋。冬", "ok-2");
-  assert.deepEqual(sent(), ["一。二。三。四", "甲。乙。丙。丁", "春。夏。秋。冬"], "改短到 4 段重试成功，恰好 4 段放行");
-  await assert.rejects(() => run(ambient, "天。地。玄。黄", "once"), sayOnce, "第 4 次成功开口才撞额度，证明前两次被拒没计数");
+  const okSamples = [
+    "一。二。三。四",
+    "甲。乙。丙。丁",
+    "春。夏。秋。冬",
+    "子。丑。寅。卯",
+    "琴。棋。书。画",
+    "风。花。雪。月",
+  ];
+  assert.equal(okSamples.length, SAY_ROUND_LIMIT);
+  for (let i = 0; i < SAY_ROUND_LIMIT; i++) {
+    await run(ambient, okSamples[i]!, `ok-${i}`);
+  }
+  assert.deepEqual(sent(), okSamples, "改短到 4 段重试成功，恰好 4 段放行");
+  await assert.rejects(() => run(ambient, "天。地。玄。黄", "once"), sayOnce, "第 SAY_ROUND_LIMIT+1 次成功开口才撞熔断，证明前两次被拒没计数");
   // ④ 换行 / 空格同样是分隔符：4 行放行，5 截被拒（文本避开已发内容的去标点归一化形式，不触发 duplicate）
   round = "r2";
   await run(ambient, "东\n南\n西\n北", "b1");
@@ -727,7 +741,7 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   assert.equal(isFreeSpeakRound({ mentionsBot: false, kind: "injection" }, "qq:group:123"), true, "injection 主动交流机会仍受限");
   await run(subagentResult, "查到了 three things: one two three four five six seven eight", "g1");
   assert.equal(outbox.at(-1)?.items[0], "查到了 three things: one two three four five six seven eight", "回注轮多段正文完整入队不被压短");
-  assert.equal(outbox.length, 3 + 1 + 1 + 2 + 1 + 1 + 1, "③×3 ④×1 ⑤×1 ⑥×2 ⑦×1 ⑧×1 ⑨×1 全部入队，被拒的 4 次一条都没入队");
+  assert.equal(outbox.length, SAY_ROUND_LIMIT + 1 + 1 + 2 + 1 + 1 + 1, "③×SAY_ROUND_LIMIT ④×1 ⑤×1 ⑥×2 ⑦×1 ⑧×1 ⑨×1 全部入队，被拒的 4 次一条都没入队");
 });
 
 test("say_voice 不受自由接话段数限制（仍只受 200 字台词上限）", async (t) => {

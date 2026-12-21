@@ -21,7 +21,7 @@ import { openFish } from "../src/harness.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
-import { chargeSayRound } from "../src/tools/say-shared.ts";
+import { chargeSayRound, SAY_ROUND_LIMIT } from "../src/tools/say-shared.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
@@ -665,15 +665,15 @@ test("say_voice 额度已满时在 ttsSynthesize 之前拒并零落盘；入队�
     },
   } as never;
 
-  // 1. 满 3 次额度后调用 say_voice：必须在 ttsSynthesize 前抛 say_once
-  chargeSayRound(convId, round, prompts.messages["say_once"]!);
-  chargeSayRound(convId, round, prompts.messages["say_once"]!);
-  chargeSayRound(convId, round, prompts.messages["say_once"]!);
+  // 1. 满 SAY_ROUND_LIMIT 次熔断上限后调用 say_voice：必须在 ttsSynthesize 前抛 say_once
+  for (let i = 0; i < SAY_ROUND_LIMIT; i++) {
+    chargeSayRound(convId, round, prompts.messages["say_once"]!);
+  }
   await assert.rejects(
-    () => say.execute({ text: "第四句" } as never, api, ctx),
+    () => say.execute({ text: "超额那句" } as never, api, ctx),
     new RegExp(prompts.messages["say_once"]!),
   );
-  assert.equal(synthCalls, 0, "额度满后不得调 ttsSynthesize");
+  assert.equal(synthCalls, 0, "熔断后不得调 ttsSynthesize");
   assert.equal(readdirSync(join(mediaRoot, "voice")).length, 0, "不得残留 .wav");
 
   // 2. 新一轮但 enqueueOutbound 失败：刚生成的 .wav 必须被清理

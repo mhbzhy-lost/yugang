@@ -19,8 +19,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DATA_HOME, PLANNER_LOG_DIR, PROMPT_ROOT } from "../src/paths.ts";
 import { loadPrompts, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
-import { hitSignatureTokens, medianOf, STYLE_DRIFT_MIN_SAMPLES } from "../src/engage-policy/style-drift.ts";
-import { LONG_MSG_THRESHOLD_CHARS } from "../src/prompt/engage-profile.ts";
+import { hitSignatureTokens, iqrRatioOf, medianOf, STYLE_DRIFT_MIN_SAMPLES } from "../src/engage-policy/style-drift.ts";
+import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS } from "../src/prompt/engage-profile.ts";
 import { loadPlannerAuditRecords, plannerWindowDays } from "../src/engage-policy/audit-report.ts";
 import type { PlannerDecisionRecord, PlannerOutcomeRecord } from "../src/engage-policy/audit-log.ts";
 import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../src/engage-policy/types.ts";
@@ -71,6 +71,12 @@ export interface StyleEvalGroup {
   readonly moves: Readonly<Record<EngageReplyMove, StyleMetric>>;
   readonly signatureTokens: readonly string[];
   readonly signature: StyleMetric;
+  /** 可选：仅当人格声明 shortRatio 时计算并渲染。 */
+  readonly shortRatio?: { readonly actual: number; readonly target: number };
+  /** 纯观测：仅当人格声明 shortRatio 时一并记录实测字数参差度（IQR 比），不作控制旋钮、无 target。 */
+  readonly lengthIqrRatio?: number;
+  /** 可选：仅当人格声明 multiMsgRatio 且提供了 roundSpokeCounts 时计算并渲染。 */
+  readonly multiMsgRatio?: { readonly actual: number; readonly target: number; readonly burstMean: number };
 }
 
 export interface StyleEvalReport {
@@ -373,7 +379,13 @@ export function lightOfRatio(actual: number, target: number | undefined): StyleM
   return { actual, target, light: diff <= 0.1 ? "green" : diff <= 0.2 ? "yellow" : "red" };
 }
 
-export function evaluateStyleGroup(samples: readonly StyleEvalSample[], profile: PersonaStyleProfile | undefined, chatKey: string, persona: string): StyleEvalGroup {
+export function evaluateStyleGroup(
+  samples: readonly StyleEvalSample[],
+  profile: PersonaStyleProfile | undefined,
+  chatKey: string,
+  persona: string,
+  options: { readonly roundSpokeCounts?: readonly number[] } = {},
+): StyleEvalGroup {
   const chars = samples.map((s) => s.chars);
   const p50 = medianOf(chars);
   const longRatio = chars.length === 0 ? 0 : chars.filter((n) => n > LONG_MSG_THRESHOLD_CHARS).length / chars.length;
@@ -390,6 +402,21 @@ export function evaluateStyleGroup(samples: readonly StyleEvalSample[], profile:
   const signature = samples.length === 0 || tokens.length === 0
     ? 0
     : samples.filter((s) => hitSignatureTokens(s.text, tokens)).length / samples.length;
+  const shortRatio = profile?.shortRatio !== undefined
+    ? {
+        actual: chars.length === 0 ? 0 : chars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length / chars.length,
+        target: profile.shortRatio,
+      }
+    : undefined;
+  const lengthIqrRatio = profile?.shortRatio !== undefined ? iqrRatioOf(chars) : undefined;
+  const spokeCounts = (options.roundSpokeCounts ?? []).filter((n) => n > 0);
+  const multiMsgRatio = profile?.multiMsgRatio !== undefined && spokeCounts.length > 0
+    ? {
+        actual: spokeCounts.filter((n) => n >= 2).length / spokeCounts.length,
+        target: profile.multiMsgRatio,
+        burstMean: spokeCounts.reduce((sum, n) => sum + n, 0) / spokeCounts.length,
+      }
+    : undefined;
   return {
     chatKey,
     persona,
@@ -406,6 +433,9 @@ export function evaluateStyleGroup(samples: readonly StyleEvalSample[], profile:
     signature: profile === undefined || tokens.length === 0
       ? { actual: signature, light: "none" }
       : lightOfRatio(signature, profile.signatureRatio),
+    ...(shortRatio !== undefined ? { shortRatio } : {}),
+    ...(lengthIqrRatio !== undefined ? { lengthIqrRatio } : {}),
+    ...(multiMsgRatio !== undefined ? { multiMsgRatio } : {}),
   };
 }
 
@@ -494,6 +524,15 @@ export function renderStyleEvalReport(report: StyleEvalReport): string {
     out.push(row("单段占比", g.singleParagraph));
     for (const move of ENGAGE_REPLY_MOVES) out.push(row(`${move} 占比${g.moveSamples < STYLE_DRIFT_MIN_SAMPLES ? "(样本不足)" : ""}`, g.moves[move]));
     out.push(row(`招牌词占比${g.signatureTokens.length > 0 ? `(${g.signatureTokens.join("/")})` : "(无)"}`, g.signature));
+    if (g.shortRatio !== undefined) {
+      out.push(row(`极短句占比(≤${SHORT_MSG_THRESHOLD_CHARS}字)`, lightOfRatio(g.shortRatio.actual, g.shortRatio.target)));
+    }
+    if (g.lengthIqrRatio !== undefined) {
+      out.push(row("字数参差度(IQR比)", { actual: g.lengthIqrRatio, light: "none" }, (n) => n.toFixed(2)));
+    }
+    if (g.multiMsgRatio !== undefined) {
+      out.push(row(`多条率(均${g.multiMsgRatio.burstMean.toFixed(2)}条)`, lightOfRatio(g.multiMsgRatio.actual, g.multiMsgRatio.target)));
+    }
   }
   return out.join("\n");
 }

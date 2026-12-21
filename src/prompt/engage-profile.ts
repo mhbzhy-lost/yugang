@@ -2,8 +2,9 @@
  * 人格量化资产：`prompt/personas/<名>/engage.md` 顶部 frontmatter（单行 `key: value`）→ `PersonaStyleProfile`。
  *
  * 契约（2026-12-20「半描述 + 半量化人格资产」）：
- *  - frontmatter 只有 9 个合法键：`length_p50` / `long_ratio` / `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` /
- *    `answer_ratio` / `signature_ratio` / `signature_tokens`。未知键、缺键、坏格式、越界、五个 move ratio 之和偏离 1、
+ *  - frontmatter 只有 9 个必填键：`length_p50` / `long_ratio` / `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` /
+ *    `answer_ratio` / `signature_ratio` / `signature_tokens`，以及 2 个正交可选控制键：`short_ratio` / `multi_msg_ratio`。
+ *    未知键、缺必填键、坏格式、越界、五个 move ratio 之和偏离 1、`short_ratio + long_ratio > 1`、
  *    缺闭合 `---` 一律抛错拒启（错误带 `sourceLabel`），绝不静默忽略；
  *  - 没有 frontmatter 的 engage.md 向后兼容：正文原样返回、不带 profile（人格差异零硬编码进 src/，全由各人格 frontmatter 驱动）；
  *  - frontmatter 绝不进主鱼 system prompt，也不把原始数字拼进裁判的 `{{engage}}`：剥离后只剩正文给旁听裁判读，
@@ -16,6 +17,8 @@ import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../engage-policy/types
 
 /** 常规闲聊「偏长」阈值（Unicode 码点）：超出即计入 long_ratio 分子。 */
 export const LONG_MSG_THRESHOLD_CHARS = 28;
+/** 常规闲聊「极短」阈值（Unicode 码点）：不超过即计入 short_ratio 分子。 */
+export const SHORT_MSG_THRESHOLD_CHARS = 10;
 
 /** 五种说话动作倾向的目标占比（与 EngageReplyMove 一一对应，和为 1）。 */
 export type PersonaMoveTargets = Readonly<Record<EngageReplyMove, number>>;
@@ -32,6 +35,10 @@ export interface PersonaStyleProfile {
   readonly signatureRatio: number;
   /** 招牌口吻词（中英文逗号切分、trim、去空、按 `~`/`～` 归一去重；可为空）。 */
   readonly signatureTokens: readonly string[];
+  /** 可选：不超过 `SHORT_MSG_THRESHOLD_CHARS` 的极短消息占比目标（[0, 1]）。 */
+  readonly shortRatio?: number;
+  /** 可选：单轮拆发多条（`spokeCount >= 2`）轮次占比目标（[0, 1]）。 */
+  readonly multiMsgRatio?: number;
 }
 
 /** engage.md 解析结果：`profile` 仅在带合法 frontmatter 时存在。 */
@@ -49,7 +56,7 @@ const MOVE_RATIO_KEYS: Readonly<Record<EngageReplyMove, string>> = {
   answer: "answer_ratio",
 };
 
-/** 合法键白名单（顺序即报错提示顺序）。 */
+/** 合法必填键白名单（顺序即报错提示顺序）。 */
 export const ENGAGE_PROFILE_KEYS: readonly string[] = [
   "length_p50",
   "long_ratio",
@@ -58,7 +65,13 @@ export const ENGAGE_PROFILE_KEYS: readonly string[] = [
   "signature_tokens",
 ];
 
-const ALLOWED_KEYS = new Set<string>(ENGAGE_PROFILE_KEYS);
+/** 正交可选控制键白名单（未声明者绝不出现在返回对象上）。 */
+export const ENGAGE_PROFILE_OPTIONAL_KEYS: readonly string[] = [
+  "short_ratio",
+  "multi_msg_ratio",
+];
+
+const ALLOWED_KEYS = new Set<string>([...ENGAGE_PROFILE_KEYS, ...ENGAGE_PROFILE_OPTIONAL_KEYS]);
 /** 五个 move ratio 之和的容差（两侧对称）。 */
 const MOVE_RATIO_SUM_TOLERANCE = 0.011;
 const LENGTH_P50_MIN = 5;
@@ -120,7 +133,9 @@ function parseProfileFrontmatter(lines: readonly string[], firstLineIndex: numbe
     }
     const [, key, value] = kv as unknown as [string, string, string];
     if (!ALLOWED_KEYS.has(key)) {
-      throw new Error(`${sourceLabel} frontmatter 不认识的键「${key}」（只允许：${ENGAGE_PROFILE_KEYS.join(" / ")}）`);
+      throw new Error(
+        `${sourceLabel} frontmatter 不认识的键「${key}」（只允许：${[...ENGAGE_PROFILE_KEYS, ...ENGAGE_PROFILE_OPTIONAL_KEYS].join(" / ")}）`,
+      );
     }
     if (raws.has(key)) throw new Error(`${sourceLabel} frontmatter 键重复：「${key}」`);
     raws.set(key, value.trim());
@@ -140,12 +155,24 @@ function parseProfileFrontmatter(lines: readonly string[], firstLineIndex: numbe
       `${sourceLabel} frontmatter 的五个 *_ratio 之和必须约为 1（容差 ±${MOVE_RATIO_SUM_TOLERANCE}），收到 ${moveSum.toFixed(3)}`,
     );
   }
+  const longRatio = parseRatio("long_ratio", raws.get("long_ratio")!, sourceLabel);
+  const shortRatio = raws.has("short_ratio") ? parseRatio("short_ratio", raws.get("short_ratio")!, sourceLabel) : undefined;
+  const multiMsgRatio = raws.has("multi_msg_ratio")
+    ? parseRatio("multi_msg_ratio", raws.get("multi_msg_ratio")!, sourceLabel)
+    : undefined;
+  if (shortRatio !== undefined && shortRatio + longRatio > 1 + 1e-9) {
+    throw new Error(
+      `${sourceLabel} frontmatter 的 short_ratio（${shortRatio}）与 long_ratio（${longRatio}）之和不得超过 1`,
+    );
+  }
   return {
     lengthP50: parseLengthP50(raws.get("length_p50")!, sourceLabel),
-    longRatio: parseRatio("long_ratio", raws.get("long_ratio")!, sourceLabel),
+    longRatio,
     moves,
     signatureRatio: parseRatio("signature_ratio", raws.get("signature_ratio")!, sourceLabel),
     signatureTokens: parseSignatureTokens(raws.get("signature_tokens")!, sourceLabel),
+    ...(shortRatio !== undefined ? { shortRatio } : {}),
+    ...(multiMsgRatio !== undefined ? { multiMsgRatio } : {}),
   };
 }
 

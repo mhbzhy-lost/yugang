@@ -65,14 +65,20 @@ export {
 export type { EngageDecisionValidation, EngagePlannerDecision, EngagePlannerBundle } from "./planner-agent.ts";
 export { classifyGuideMood, renderGuideGuidance, renderPlannerGuidance } from "./guidance.ts";
 export {
+  STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES,
+  STYLE_DRIFT_FISH_MAX_LINES,
   STYLE_DRIFT_LENGTH_FACTOR,
   STYLE_DRIFT_LONG_MARGIN,
   STYLE_DRIFT_MIN_SAMPLES,
   STYLE_DRIFT_MOVE_MARGIN,
+  STYLE_DRIFT_MULTI_MARGIN,
+  STYLE_DRIFT_SHORT_MARGIN,
   STYLE_DRIFT_SIGNATURE_MARGIN,
   computeStyleDrift,
   hitSignatureTokens,
+  iqrRatioOf,
   lengthDriftAppliesTo,
+  quantileOf,
   renderFishDriftLines,
   renderPlannerDriftNotes,
 } from "./style-drift.ts";
@@ -214,7 +220,9 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
   /** 滑窗偏差（纯统计）：tracker 未实现 recentStyleSamples / 统计抛错一律按冷启动处理，绝不影响决策。 */
   const driftOf = (chatKey: string, profile: PersonaStyleProfile | undefined): StyleDriftReport => {
     try {
-      return computeStyleDrift(tracker.recentStyleSamples?.(chatKey) ?? [], profile);
+      return computeStyleDrift(tracker.recentStyleSamples?.(chatKey) ?? [], profile, {
+        roundSpokeCounts: tracker.recentRoundSpokeCounts?.(chatKey),
+      });
     } catch {
       return { active: false };
     }

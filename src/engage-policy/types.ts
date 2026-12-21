@@ -56,11 +56,13 @@ export type EngageRoundKind = "answer" | "ambient" | "injection" | "news";
  */
 export interface StyleSample {
   readonly at: number;
-  /** 码点数。 */
+  /** 首条有效短文本的码点数。 */
   readonly chars: number;
   /** 该轮 Planner 放行时的说话动作倾向（@ 轮 / guide 放行 / 裁判未给时缺省）。 */
   readonly move?: EngageReplyMove;
   readonly text: string;
+  /** 仅单轮拆成 ≥ 2 条合格短文本时附带：各条有效文本的码点数（单条时不挂该键，保既有形状）。 */
+  readonly messageChars?: readonly number[];
 }
 
 export interface BotRoundEvent {
@@ -98,6 +100,8 @@ export interface SocialStateTracker {
   recordPlannerMove?(chatKey: string, move: EngageReplyMove): void;
   /** 最近若干条常规闲聊风格样本（旧 → 新，最多 `STYLE_WINDOW_KEEP` 条；可选：旧 tracker / 测试桩不实现时偏差闭环按冷启动处理）。 */
   recentStyleSamples?(chatKey: string): readonly StyleSample[];
+  /** 最近若干轮 ambient 非 answer 开口轮的 spokeCount（含纯图/纯表情包轮，旧 → 新，最多 `STYLE_WINDOW_KEEP` 条）。 */
+  recentRoundSpokeCounts?(chatKey: string): readonly number[];
   snapshot(chatKey: string, now?: number): SocialStateSnapshot;
   /** 最近出站摘要（时间升序，最多 `limit` 条、保最新）。 */
   recentBotSpeaks(chatKey: string, limit?: number): readonly BotSpeakRecord[];

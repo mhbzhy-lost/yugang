@@ -6,9 +6,9 @@
  * 一份，不得在各工具里各自漂移。本模块不暴露任何模型可调工具（manifest 扫描只认目录，
  * 平铺 .ts 不构成工具包，参照 fs-shared.ts 先例）。
  *
- * 轮闸：四个工具共享「每轮 3 次调用」额度（轮标识 = LiveDoc 的 run.inputs[0]，与压缩/
- * 引用绑定同源）；任何组合第 4 次以 say_once 拒，无豁免（配图、语音都计数）。计数点在
- * 全部校验通过后、入队前——被拒的尝试不消耗额度。
+ * 轮闸：四个工具共享静默防刷屏熔断上限（SAY_ROUND_LIMIT，默认 6；轮标识 = LiveDoc 的
+ * run.inputs[0]，与压缩/引用绑定同源）；任何组合超过上限以 say_once 拒，无豁免（配图、语音都计数）。
+ * 计数点在全部校验通过后、入队前——被拒的尝试不计数。
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -225,10 +225,12 @@ export function normalizeTextInput(raw: unknown): string {
   return t;
 }
 
+/** 四个 say_* 出口工具共享的每轮静默防刷屏熔断上限（平时对模型隐藏，仅撞墙才返回 say_once）。 */
+export const SAY_ROUND_LIMIT = 6;
+
 // 轮计数：会话 → { 轮标识, 已开口次数 }（pi.live.run 的 inputs[0]，一次 agent loop 一个）。
-// 四个 say_* 工具共享这一份（模块级），任何组合都吃同一个额度。上限 3 次只是闸门：
-// 不鼓励多说，一句能说完的事别拆三条（人格书仍这么引导）。轮标识由 pi-durable 自己维护，
-// 执行时现读，不需要外部重置信号；只在内存，重启丢一次不致命。
+// 四个 say_* 工具共享这一份（模块级），仅作防刷屏静默熔断闸门。
+// 轮标识由 pi-durable 自己维护，执行时现读，不需要外部重置信号；只在内存，重启丢一次不致命。
 const saidIn = new Map<string, { round: unknown; count: number }>();
 
 /**
@@ -237,7 +239,12 @@ const saidIn = new Map<string, { round: unknown; count: number }>();
  * 轮标识用 run.inputs[0]（本轮要 settle 的输入任务）：整轮跨 generation 不变；
  * run.taskId 每代都会换，不能用。轮结束后 run 整个移除，下一轮自然换新标识。
  */
-export function chargeSayRound(conversationId: string, round: unknown, onceMessage: string, max = 3): void {
+export function chargeSayRound(
+  conversationId: string,
+  round: unknown,
+  onceMessage: string,
+  max = SAY_ROUND_LIMIT,
+): void {
   if (round === undefined) return;
   const said = saidIn.get(conversationId);
   if (said?.round === round && said.count >= max) throw new Error(onceMessage);
@@ -245,12 +252,17 @@ export function chargeSayRound(conversationId: string, round: unknown, onceMessa
 }
 
 /**
- * 额度 peek（E5 外部弹药链路专用）：判定口径与 chargeSayRound 完全一致但**不记账**——
+ * 熔断 peek（E5 外部弹药链路专用）：判定口径与 chargeSayRound 完全一致但**不记账**——
  * claim 前先问「这次开口会不会超」，超额先拒，避免 claim 成功后 chargeSayRound 再抛
  * say_once 把条目卡在 claimed（只能等 TTL）。单轮内工具调用顺序执行，peek 过了 charge
  * 就不会再抛；未登记的轮（round undefined）与 charge 同口径直接放行。
  */
-export function peekSayRound(conversationId: string, round: unknown, onceMessage: string, max = 3): void {
+export function peekSayRound(
+  conversationId: string,
+  round: unknown,
+  onceMessage: string,
+  max = SAY_ROUND_LIMIT,
+): void {
   if (round === undefined) return;
   const said = saidIn.get(conversationId);
   if (said?.round === round && said.count >= max) throw new Error(onceMessage);

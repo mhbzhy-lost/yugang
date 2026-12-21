@@ -65,6 +65,9 @@ engage_policy_move_answer: 说话方式倾向：这次需要把话说清楚、�
 # 超标才追加一行（追加在 move / angle / target 之后，同样无空行）；篇幅提示绝不对 answer 触发，招牌词提示只在最新一条也命中时出。
 engage_policy_drift_length: 近期常规闲聊偏长，这次控制在 {{targetP50}} 字上下顺口说完，有明显停顿、补刀、强调或转折时直接拆成两条短消息连发，否则只留最核心一句。
 engage_policy_drift_signature: 最近招牌口吻「{{tokens}}」出现偏密，这句先自然换个说法。
+engage_policy_drift_short: 最近极短句偏少；这拍直接回一条 2–8 字脱口短反应（若要拆条连发，首条也压在 2–8 字），别每条都写成二三十字长句。
+engage_policy_drift_multi_low: 最近好几轮都只发了一条消息；这拍把第一反应和后面的补刀、展开或追问拆开，连续调用两次 say_words 分两条短消息发，别用逗号挤成一条。
+engage_policy_drift_multi_high: 最近几轮连发偏密，这拍能一句说完就干脆一条发完。
 # 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
 style_hint_closer: 最近两句都带「{{token}}」收尾，这句换种干脆收口。
 style_hint_opener: 最近两句都以「{{token}}」起头，这句换个自然起手直接聊。
@@ -75,10 +78,10 @@ engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且当前人�
 
 # 出口共享：四个 say_* 的策略码、回执与轮内状态
 say_sent: 已发到群里
-say_once: 这一轮已经开口 3 次了，就此打住
+say_once: 这一轮发得太密了，先停一下
 empty: 空消息，没什么可说的
 too_long: 太长了（{{length}} 字，上限 {{limit}}），压成一句群里的话
-too_many_segments: 没被 @ 自由接话时单条最多 {{limit}} 段（按标点、换行、空格切成了 {{count}} 段），精简到 {{limit}} 段以内再发，这次不占开口额度
+too_many_segments: 没被 @ 自由接话时单条最多 {{limit}} 段（按标点、换行、空格切成了 {{count}} 段），精简到 {{limit}} 段以内再发即可
 markdown: 不要用 {{what}}
 secret: {{what}}
 duplicate: 刚说过一样的话，换个说法或者别说
@@ -90,13 +93,13 @@ media_big: 图片太大了（{{size}}MB）
 media_magic: 文件头不是图片，拒绝发送
 voice_with_media: 语音不能和图片、表情包一起发，选一个
 file_with_media: 文件不能和图片、语音、表情包一起发，选一个
-quote_msg_invalid: quoteMsgId 对不上这一轮里的任何消息（要用 [m:…] 里的数字），这次没发出去，也不占这轮开口额度
+quote_msg_invalid: quoteMsgId 对不上这一轮里的任何消息（要用 [m:…] 里的数字），这次没发出去，修正后重发即可
 say_link_not_allowed: 这个链接不是你这轮工具结果里出现过的（{{url}}），不要自己编链接；要看某个视频就先用 video 打开，链接会由它返回
 busy_reply: 正在忙，稍等一下再叫我
 
 # 平台能力显式拒绝（多平台）：会话所在平台没有该能力时以工具错误返回，不静默降级、不拖出 TypeError
 platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
-platform_unsupported_voice: 这个平台不支持发语音，这次没发也不占开口额度；想说的改用文字说，不要再试语音
+platform_unsupported_voice: 这个平台不支持发语音，这次没发出去；想说的改用文字说，不要再试语音
 
 # fs 工具共用（read / grep / tree / write）的拒绝文案
 fs_locked: 这些工具只在主人让你动手改自己时可用

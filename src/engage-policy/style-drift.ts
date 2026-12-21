@@ -14,6 +14,7 @@
  */
 import {
   LONG_MSG_THRESHOLD_CHARS,
+  SHORT_MSG_THRESHOLD_CHARS,
   normalizeSignatureText,
   type PersonaStyleProfile,
 } from "../prompt/engage-profile.ts";
@@ -31,6 +32,14 @@ export const STYLE_DRIFT_LONG_MARGIN = 0.20;
 export const STYLE_DRIFT_LENGTH_FACTOR = 1.5;
 /** 招牌词实际占比超出目标的幅度（且最新一条也命中才判）。 */
 export const STYLE_DRIFT_SIGNATURE_MARGIN = 0.15;
+/** 触发参差度 / 多条拆发分布判定的最少样本数。 */
+export const STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES = 5;
+/** 极短句占比低于目标的容忍幅度（对齐 style-eval 绿/黄门槛，低于目标 12pp 即唤醒闭环）。 */
+export const STYLE_DRIFT_SHORT_MARGIN = 0.12;
+/** 单轮多条拆发占比偏离目标的容忍幅度（与 move/signature 0.15 同宽，避免滑到红灯才唤醒）。 */
+export const STYLE_DRIFT_MULTI_MARGIN = 0.15;
+/** 单拍给主鱼注入的风格偏差提醒上限（按优先级封顶，避免注意力稀释）。 */
+export const STYLE_DRIFT_FISH_MAX_LINES = 2;
 /** riff 超标时优先推荐的候选动作（按目标 − 实际差值排序取前 2）。 */
 export const STYLE_DRIFT_UNDERUSED_CANDIDATES: readonly EngageReplyMove[] = ["react", "ask", "chime"];
 export const STYLE_DRIFT_UNDERUSED_MAX = 2;
@@ -51,6 +60,20 @@ export interface StyleDriftReport {
   readonly signatureOver?: boolean;
   /** riff 超标时欠缺的动作（react / ask / chime 里差值 > 0 的前 2 个，按差值降序）。 */
   readonly underusedMoves?: readonly EngageReplyMove[];
+  /** 不超过 SHORT_MSG_THRESHOLD_CHARS 的极短句占比。 */
+  readonly actualShortRatio?: number;
+  /** 字数四分位距比 `(p75 - p25) / p50`（R-7 线性插值）。 */
+  readonly actualIqrRatio?: number;
+  /** 单轮多条拆发（`spokeCount >= 2`）轮次占比。 */
+  readonly actualMultiMsgRatio?: number;
+  /** 单轮平均开口条数。 */
+  readonly actualBurstMean?: number;
+  /** 极短句占比偏低（仅配置了 shortRatio 且展开样本 ≥ 5 时可能为 true）。 */
+  readonly shortLow?: boolean;
+  /** 单轮拆发偏少（仅配置了 multiMsgRatio 且轮样本 ≥ 5 时可能为 true）。 */
+  readonly multiMsgLow?: boolean;
+  /** 单轮拆发偏密（仅配置了 multiMsgRatio 且轮样本 ≥ 5 时可能为 true）。 */
+  readonly multiMsgHigh?: boolean;
 }
 
 /** 文本是否命中任一招牌词（`~` / `～` 归一、英文不区分大小写）；白名单为空恒 false。 */
@@ -71,6 +94,26 @@ export function medianOf(values: readonly number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 }
 
+/** 精确 R-7 线性插值分位数（q ∈ [0, 1]）。 */
+export function quantileOf(values: readonly number[], q: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0]!;
+  const clamped = Math.max(0, Math.min(1, q));
+  const pos = (sorted.length - 1) * clamped;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
+/** 字数四分位距比 `(p75 - p25) / p50`（分母 ≤ 0 返回 0）。 */
+export function iqrRatioOf(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const p50 = quantileOf(values, 0.5);
+  if (p50 <= 0) return 0;
+  return (quantileOf(values, 0.75) - quantileOf(values, 0.25)) / p50;
+}
+
 function ratioOf(part: number, whole: number): number {
   return whole === 0 ? 0 : part / whole;
 }
@@ -80,39 +123,94 @@ export function lengthDriftAppliesTo(move: EngageReplyMove | undefined): boolean
   return move === "react" || move === "ask" || move === "chime";
 }
 
-export function computeStyleDrift(samples: readonly StyleSample[], profile: PersonaStyleProfile | undefined): StyleDriftReport {
-  if (profile === undefined || samples.length < STYLE_DRIFT_MIN_SAMPLES) return { active: false };
-  const chars = samples.map((sample) => sample.chars);
-  const actualP50 = medianOf(chars);
-  const actualLongRatio = ratioOf(chars.filter((n) => n > LONG_MSG_THRESHOLD_CHARS).length, chars.length);
+export function computeStyleDrift(
+  samples: readonly StyleSample[],
+  profile: PersonaStyleProfile | undefined,
+  options: { readonly roundSpokeCounts?: readonly number[] } = {},
+): StyleDriftReport {
+  if (profile === undefined) return { active: false };
+  const hasTextSamples = samples.length >= STYLE_DRIFT_MIN_SAMPLES;
+  const spokeCounts = (options.roundSpokeCounts ?? []).filter((n) => n > 0);
+  const hasMultiSamples = profile.multiMsgRatio !== undefined && spokeCounts.length >= STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES;
+  if (!hasTextSamples && !hasMultiSamples) return { active: false };
 
-  const moved = samples.filter((sample) => sample.move !== undefined);
-  const riffOver = moved.length >= STYLE_DRIFT_MIN_SAMPLES
-    && ratioOf(moved.filter((sample) => sample.move === "riff").length, moved.length) > profile.moves.riff + STYLE_DRIFT_MOVE_MARGIN;
-  const underusedMoves: EngageReplyMove[] = riffOver
-    ? STYLE_DRIFT_UNDERUSED_CANDIDATES
-        .map((move) => ({ move, gap: profile.moves[move] - ratioOf(moved.filter((sample) => sample.move === move).length, moved.length) }))
-        .filter((x) => x.gap > 0)
-        .sort((a, b) => b.gap - a.gap)
-        .slice(0, STYLE_DRIFT_UNDERUSED_MAX)
-        .map((x) => x.move)
-    : [];
+  let actualP50: number | undefined;
+  let actualLongRatio: number | undefined;
+  let actualShortRatio: number | undefined;
+  let actualIqrRatio: number | undefined;
+  let shortLow = false;
+  let riffOver = false;
+  let lengthOver = false;
+  let signatureOver = false;
+  let underusedMoves: EngageReplyMove[] = [];
 
-  const lengthOver = actualLongRatio > profile.longRatio + STYLE_DRIFT_LONG_MARGIN
-    || actualP50 > Math.round(profile.lengthP50 * STYLE_DRIFT_LENGTH_FACTOR);
+  if (hasTextSamples) {
+    const chars = samples.map((sample) => sample.chars);
+    actualP50 = medianOf(chars);
+    actualLongRatio = ratioOf(chars.filter((n) => n > LONG_MSG_THRESHOLD_CHARS).length, chars.length);
 
-  const tokens = profile.signatureTokens;
-  const signatureOver = tokens.length > 0
-    && ratioOf(samples.filter((sample) => hitSignatureTokens(sample.text, tokens)).length, samples.length) > profile.signatureRatio + STYLE_DRIFT_SIGNATURE_MARGIN
-    && hitSignatureTokens(samples.at(-1)!.text, tokens);
+    const allChars = samples.flatMap((sample) =>
+      sample.messageChars && sample.messageChars.length > 0 ? sample.messageChars : [sample.chars],
+    );
+    actualShortRatio = ratioOf(
+      allChars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length,
+      allChars.length,
+    );
+    actualIqrRatio = iqrRatioOf(allChars);
+    shortLow = profile.shortRatio !== undefined
+      && allChars.length >= STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES
+      && actualShortRatio < profile.shortRatio - STYLE_DRIFT_SHORT_MARGIN;
+
+    const moved = samples.filter((sample) => sample.move !== undefined);
+    riffOver = moved.length >= STYLE_DRIFT_MIN_SAMPLES
+      && ratioOf(moved.filter((sample) => sample.move === "riff").length, moved.length) > profile.moves.riff + STYLE_DRIFT_MOVE_MARGIN;
+    underusedMoves = riffOver
+      ? STYLE_DRIFT_UNDERUSED_CANDIDATES
+          .map((move) => ({ move, gap: profile.moves[move] - ratioOf(moved.filter((sample) => sample.move === move).length, moved.length) }))
+          .filter((x) => x.gap > 0)
+          .sort((a, b) => b.gap - a.gap)
+          .slice(0, STYLE_DRIFT_UNDERUSED_MAX)
+          .map((x) => x.move)
+      : [];
+
+    lengthOver = actualLongRatio > profile.longRatio + STYLE_DRIFT_LONG_MARGIN
+      || actualP50 > Math.round(profile.lengthP50 * STYLE_DRIFT_LENGTH_FACTOR);
+
+    const tokens = profile.signatureTokens;
+    signatureOver = tokens.length > 0
+      && ratioOf(samples.filter((sample) => hitSignatureTokens(sample.text, tokens)).length, samples.length) > profile.signatureRatio + STYLE_DRIFT_SIGNATURE_MARGIN
+      && hitSignatureTokens(samples.at(-1)!.text, tokens);
+  }
+
+  let actualMultiMsgRatio: number | undefined;
+  let actualBurstMean: number | undefined;
+  let multiMsgLow = false;
+  let multiMsgHigh = false;
+  if (hasMultiSamples) {
+    actualMultiMsgRatio = ratioOf(spokeCounts.filter((n) => n >= 2).length, spokeCounts.length);
+    actualBurstMean = spokeCounts.reduce((sum, n) => sum + n, 0) / spokeCounts.length;
+    multiMsgLow = actualMultiMsgRatio < profile.multiMsgRatio! - STYLE_DRIFT_MULTI_MARGIN;
+    multiMsgHigh = actualMultiMsgRatio > profile.multiMsgRatio! + STYLE_DRIFT_MULTI_MARGIN;
+  }
 
   return {
     active: true,
-    sampleCount: samples.length,
-    actualP50,
-    actualLongRatio,
+    ...(hasTextSamples
+      ? {
+          sampleCount: samples.length,
+          actualP50,
+          actualLongRatio,
+          actualShortRatio,
+          actualIqrRatio,
+        }
+      : {}),
+    ...(actualMultiMsgRatio !== undefined ? { actualMultiMsgRatio } : {}),
+    ...(actualBurstMean !== undefined ? { actualBurstMean } : {}),
     riffOver,
     lengthOver,
+    shortLow,
+    multiMsgLow,
+    multiMsgHigh,
     signatureOver,
     underusedMoves,
   };
@@ -155,9 +253,21 @@ export function renderFishDriftLines(
   if (!drift.active || profile === undefined) return [];
   const lines: string[] = [];
   try {
-    if (drift.lengthOver && lengthDriftAppliesTo(move)) {
-      const tpl = messages["engage_policy_drift_length"];
-      if (tpl) lines.push(renderTemplate(tpl, { targetP50: String(profile.lengthP50) }));
+    if (lengthDriftAppliesTo(move)) {
+      if (drift.lengthOver) {
+        const tpl = messages["engage_policy_drift_length"];
+        if (tpl) lines.push(renderTemplate(tpl, { targetP50: String(profile.lengthP50) }));
+      } else if (drift.shortLow) {
+        const tpl = messages["engage_policy_drift_short"];
+        if (tpl) lines.push(tpl);
+      }
+      if (drift.multiMsgLow) {
+        const tpl = messages["engage_policy_drift_multi_low"];
+        if (tpl) lines.push(tpl);
+      } else if (drift.multiMsgHigh) {
+        const tpl = messages["engage_policy_drift_multi_high"];
+        if (tpl) lines.push(tpl);
+      }
     }
     if (drift.signatureOver && profile.signatureTokens.length > 0) {
       const tpl = messages["engage_policy_drift_signature"];
@@ -166,5 +276,5 @@ export function renderFishDriftLines(
   } catch {
     return [];
   }
-  return lines;
+  return lines.slice(0, STYLE_DRIFT_FISH_MAX_LINES);
 }

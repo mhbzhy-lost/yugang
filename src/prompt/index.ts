@@ -28,7 +28,9 @@ import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 export {
   ENGAGE_PROFILE_KEYS,
+  ENGAGE_PROFILE_OPTIONAL_KEYS,
   LONG_MSG_THRESHOLD_CHARS,
+  SHORT_MSG_THRESHOLD_CHARS,
   SIGNATURE_TOKENS_MAX,
   normalizeSignatureText,
   parseEngageDoc,

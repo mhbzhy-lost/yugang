@@ -36,11 +36,19 @@ import {
   type PolicyChatMessage,
   type StyleSample,
 } from "../src/engage-policy/index.ts";
-import { STYLE_DRIFT_MIN_SAMPLES } from "../src/engage-policy/style-drift.ts";
+import {
+  iqrRatioOf,
+  quantileOf,
+  STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES,
+  STYLE_DRIFT_FISH_MAX_LINES,
+  STYLE_DRIFT_MIN_SAMPLES,
+} from "../src/engage-policy/style-drift.ts";
 import { detectStyleHint } from "../src/egress/style-hint.ts";
 import {
   ENGAGE_PROFILE_KEYS,
+  ENGAGE_PROFILE_OPTIONAL_KEYS,
   LONG_MSG_THRESHOLD_CHARS,
+  SHORT_MSG_THRESHOLD_CHARS,
   parseEngageDoc,
   personaStyleProfileOf,
   type PersonaStyleProfile,
@@ -64,11 +72,14 @@ import {
 } from "../scripts/style-eval.ts";
 import {
   buildReplayBeatsFromChatlog,
+  buildReplayStyleSample,
   chatKeyOfGroup,
+  createReplayRoundCollector,
   excludeRegexOf,
   groupOfFileName,
   parseChatlogLine,
   parseReplayArgs,
+  renderReplayReport,
   type ReplayChatlogLine,
 } from "../scripts/style-replay.ts";
 
@@ -191,6 +202,66 @@ test("parseEngageDoc：数值校验——length_p50 为 5..120 整数、ratio �
   assert.equal(ENGAGE_PROFILE_KEYS.length, 9);
 });
 
+test("parseEngageDoc：支持正交可选 2 键（short_ratio / multi_msg_ratio）与越界/互斥校验", () => {
+  const label = "x.md";
+  assert.equal(SHORT_MSG_THRESHOLD_CHARS, 10);
+  assert.equal(ENGAGE_PROFILE_KEYS.length, 9);
+  assert.deepEqual(ENGAGE_PROFILE_OPTIONAL_KEYS, ["short_ratio", "multi_msg_ratio"]);
+
+  // 未声明可选 2 键时，返回对象不得挂 undefined 属性键
+  const base = parseEngageDoc(`---\n${FRONT}\n---\n正文`, label).profile!;
+  assert.equal(Object.hasOwn(base, "shortRatio"), false);
+  assert.equal(Object.hasOwn(base, "multiMsgRatio"), false);
+
+  // 完整写入 2 键时精确解析
+  const full = parseEngageDoc(
+    `---\n${FRONT}\nshort_ratio: 0.30\nmulti_msg_ratio: 0.45\n---\n正文`,
+    label,
+  ).profile!;
+  assert.equal(full.shortRatio, 0.3);
+  assert.equal(full.multiMsgRatio, 0.45);
+
+  // 仅写单个可选键也合法，未写者仍不挂属性键
+  const partial = parseEngageDoc(`---\n${FRONT}\nshort_ratio: 0.25\n---\n正文`, label).profile!;
+  assert.equal(partial.shortRatio, 0.25);
+  assert.equal(Object.hasOwn(partial, "multiMsgRatio"), false);
+
+  // 边界合法值
+  const boundary = parseEngageDoc(
+    `---\n${FRONT}\nshort_ratio: 0.85\nmulti_msg_ratio: 1\n---\n正文`,
+    label,
+  ).profile!;
+  assert.equal(boundary.shortRatio, 0.85);
+  assert.equal(boundary.multiMsgRatio, 1);
+
+  // 越界、废弃键与互斥拒启
+  assert.throws(
+    () => parseEngageDoc(`---\n${FRONT}\nshort_ratio: 1.1\n---\n正文`, label),
+    /short_ratio 必须在 \[0, 1\]/,
+  );
+  assert.throws(
+    () => parseEngageDoc(`---\n${FRONT}\nmulti_msg_ratio: 1.2\n---\n正文`, label),
+    /multi_msg_ratio 必须在 \[0, 1\]/,
+  );
+  assert.throws(
+    () => parseEngageDoc(`---\n${FRONT}\nlength_iqr_ratio: 0.55\n---\n正文`, label),
+    /不认识的键「length_iqr_ratio」/,
+  );
+  const long30 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.30");
+  assert.throws(
+    () => parseEngageDoc(`---\n${long30}\nshort_ratio: 0.80\n---\n正文`, label),
+    /short_ratio.*long_ratio/,
+  );
+  // F-3b28cea27518：严格容差 1e-9，拒绝 0.5005 + 0.50 = 1.0005，放行 0.30 + 0.70 = 1.0
+  const long50 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.50");
+  assert.throws(
+    () => parseEngageDoc(`---\n${long50}\nshort_ratio: 0.5005\n---\n正文`, label),
+    /short_ratio.*long_ratio/,
+  );
+  const long70 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.70");
+  assert.equal(parseEngageDoc(`---\n${long70}\nshort_ratio: 0.30\n---\n正文`, label).profile?.shortRatio, 0.3);
+});
+
 test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontmatter、personaStyleProfileOf 逐个非空且回退默认", () => {
   const prompts = loadPrompts(PROMPTS);
   const names = ["默认", ...Object.keys(prompts.personas)];
@@ -207,8 +278,12 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
     assert.ok(Math.abs(sum - 1) <= 0.011, `${name}：五个 move ratio 之和约为 1，收到 ${sum}`);
     assert.ok(profile.lengthP50 >= 5 && profile.lengthP50 <= 120);
   }
-  // 规格：9 份的具体数值（防手滑改错）
-  const expected: Record<string, [number, number, number, number, number, number, number, number, string[]]> = {
+  // 规格：9 份的具体数值（防手滑改错）；仅 gemini 首批试点带正交可选 2 键
+  type ExpectedRow = [
+    number, number, number, number, number, number, number, number, string[],
+    { readonly shortRatio?: number; readonly multiMsgRatio?: number }?,
+  ];
+  const expected: Record<string, ExpectedRow> = {
     鲸鱼娘: [15, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.3, ["哼", "本鱼"]],
     爱莉希雅: [32, 0.55, 0.2, 0.15, 0.35, 0.15, 0.15, 0.45, ["♪", "～"]],
     grok: [16, 0.18, 0.25, 0.15, 0.2, 0.35, 0.05, 0.35, ["卧槽", "妈的", "草"]],
@@ -216,10 +291,10 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
     长征机: [18, 0.2, 0.25, 0.2, 0.25, 0.2, 0.1, 0.15, ["征酱"]],
     qwen: [20, 0.25, 0.2, 0.2, 0.3, 0.15, 0.15, 0.15, ["小千千"]],
     claude: [20, 0.25, 0.2, 0.25, 0.25, 0.2, 0.1, 0, []],
-    gemini: [22, 0.3, 0.25, 0.2, 0.3, 0.15, 0.1, 0.3, ["～", "喵", "诶", "嘿嘿", "哼哼"]],
+    gemini: [22, 0.3, 0.25, 0.2, 0.3, 0.15, 0.1, 0.3, ["～", "喵", "诶", "嘿嘿", "哼哼"], { shortRatio: 0.3, multiMsgRatio: 0.45 }],
     默认: [16, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.15, ["本鱼"]],
   };
-  for (const [name, [p50, long, react, ask, chime, riff, answer, sig, tokens]] of Object.entries(expected)) {
+  for (const [name, [p50, long, react, ask, chime, riff, answer, sig, tokens, extra]] of Object.entries(expected)) {
     const profile = personaStyleProfileOf(prompts, name);
     assert.deepEqual(profile, {
       lengthP50: p50,
@@ -227,7 +302,12 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
       moves: { react, ask, chime, riff, answer },
       signatureRatio: sig,
       signatureTokens: tokens,
+      ...(extra ?? {}),
     }, `${name} 的量化资产`);
+  }
+  const geminiEngage = personaEngageOf(prompts, "gemini");
+  for (const key of ["short_ratio", "multi_msg_ratio"]) {
+    assert.equal(geminiEngage.includes(key), false, `gemini：${key} 绝不泄入 {{engage}}`);
   }
   // 回退：未登记人格名 / 未给名 → 默认人格；没有 personaStyleProfiles 的字面量 → undefined
   assert.equal(personaStyleProfileOf(prompts, "不存在的人格"), personaStyleProfileOf(prompts, "默认"));
@@ -301,6 +381,53 @@ test("SocialStateTracker：只收 ambient 非 answer 的单行首句为风格样
   // 返回拷贝：调用方改不到内部状态
   samples.push({ at: 0, chars: 0, text: "篡改" });
   assert.equal(tracker.recentStyleSamples?.(CHAT)?.length, STYLE_WINDOW_KEEP);
+});
+
+test("SocialStateTracker：过滤 [图片] 与 [表情包:...] 占位符，多条拆发记 messageChars，recentRoundSpokeCounts 不漏纯非文字轮", () => {
+  const tracker = createSocialStateTracker();
+  assert.deepEqual(tracker.recentRoundSpokeCounts?.(CHAT) ?? [], []);
+  const ev = (over: Partial<Parameters<typeof tracker.recordBotRound>[1]>): Parameters<typeof tracker.recordBotRound>[1] =>
+    ({ at: NOW, kind: "ambient", spokeCount: 1, spokenTexts: [], ...over }) as Parameters<typeof tracker.recordBotRound>[1];
+
+  // 1 轮拆发 2 条短文本
+  tracker.recordBotRound(CHAT, ev({ at: NOW, spokeCount: 2, spokenTexts: ["啊？", "真的假的你别骗我"], move: "chime" }));
+  assert.deepEqual(tracker.recentStyleSamples?.(CHAT), [
+    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8] },
+  ]);
+  assert.deepEqual(tracker.recentRoundSpokeCounts?.(CHAT), [2]);
+
+  // 1 轮「1 条文字 + 1 张图 + 1 张表情包」→ 样本无 messageChars（仅 1 条有效文字），轮计数仍记 3
+  tracker.recordBotRound(CHAT, ev({ at: NOW + 1, spokeCount: 3, spokenTexts: ["笑死我了", "[图片]", "[表情包:无语]"] }));
+  const sample2 = tracker.recentStyleSamples?.(CHAT)?.at(-1)!;
+  assert.equal(sample2.chars, 4);
+  assert.equal(sample2.text, "笑死我了");
+  assert.equal(Object.hasOwn(sample2, "messageChars"), false);
+  assert.deepEqual(tracker.recentRoundSpokeCounts?.(CHAT), [2, 3]);
+
+  // 1 轮纯表情包 & 1 轮纯双图 → 不污染 styleSamples，但 recentRoundSpokeCounts 照记
+  tracker.recordBotRound(CHAT, ev({ at: NOW + 2, spokeCount: 1, spokenTexts: ["[表情包:无语]"] }));
+  tracker.recordBotRound(CHAT, ev({ at: NOW + 3, spokeCount: 2, spokenTexts: ["[图片]", "[图片]"] }));
+  assert.equal(tracker.recentStyleSamples?.(CHAT)?.length, 2);
+  assert.deepEqual(tracker.recentRoundSpokeCounts?.(CHAT), [2, 3, 1, 2]);
+
+  // answer 轮 / 沉默轮 / @ 轮不进 recentRoundSpokeCounts
+  tracker.recordBotRound(CHAT, ev({ at: NOW + 4, spokeCount: 2, spokenTexts: ["正经回答", "补充"], move: "answer" }));
+  tracker.recordBotRound(CHAT, ev({ at: NOW + 5, kind: "answer", spokeCount: 2, spokenTexts: ["被@回复", "第二条"] }));
+  tracker.recordBotRound(CHAT, ev({ at: NOW + 6, spokeCount: 0, spokenTexts: [] }));
+  assert.deepEqual(tracker.recentRoundSpokeCounts?.(CHAT), [2, 3, 1, 2]);
+
+  // 裁剪：保最新 STYLE_WINDOW_KEEP 条，且返回拷贝
+  for (let i = 0; i < 12; i++) {
+    tracker.recordBotRound(CHAT, ev({ at: NOW + 10 + i, spokeCount: (i % 3) + 1, spokenTexts: ["[图片]"] }));
+  }
+  const counts = [...(tracker.recentRoundSpokeCounts?.(CHAT) ?? [])];
+  assert.equal(counts.length, STYLE_WINDOW_KEEP);
+  counts.push(99);
+  assert.equal(tracker.recentRoundSpokeCounts?.(CHAT)?.length, STYLE_WINDOW_KEEP);
+
+  // recentStyleSamples 返回拷贝时 messageChars 也需独立拷贝
+  const copied = tracker.recentStyleSamples?.(CHAT) ?? [];
+  assert.deepEqual(copied[0]?.messageChars, [2, 8]);
 });
 
 // ───────────────────────── 3. 偏差闭环纯函数 ─────────────────────────
@@ -428,6 +555,141 @@ test("renderFishDriftLines：篇幅提示只对 react / ask / chime 触发且按
   assert.deepEqual(renderFishDriftLines(both, PROFILE, "chime", {}), []);
   // 模板坏（缺变量）→ 只返回空数组，不抛
   assert.deepEqual(renderFishDriftLines(both, PROFILE, "chime", { engage_policy_drift_length: "缺变量 {{targetP50}} 与 {{other}}" }), []);
+});
+
+test("quantileOf 与 iqrRatioOf：R-7 精确分位且抗单条离群长句", () => {
+  assert.equal(quantileOf([], 0.5), 0);
+  assert.equal(quantileOf([7], 0.25), 7);
+  assert.equal(iqrRatioOf([]), 0);
+  assert.equal(iqrRatioOf([0, 0, 0]), 0);
+  const uniform = [18, 19, 20, 20, 21, 21, 22, 22, 23, 80];
+  assert.equal(quantileOf(uniform, 0.25), 20);
+  assert.equal(quantileOf(uniform, 0.5), 21);
+  assert.equal(quantileOf(uniform, 0.75), 22);
+  assert.ok(Math.abs(iqrRatioOf(uniform) - 2 / 21) < 1e-6);
+
+  const varied = [3, 5, 8, 14, 18, 22, 26, 31, 40, 48];
+  assert.ok(Math.abs(iqrRatioOf(varied) - 1.0125) < 1e-6);
+});
+
+test("computeStyleDrift：shortLow 单义独立触发、actualIqrRatio 纯观测、multiMsgLow / multiMsgHigh 与冷启动/未配置不触发", () => {
+  assert.equal(STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES, 5);
+  assert.equal(STYLE_DRIFT_FISH_MAX_LINES, 2);
+  const GEMINI_PROFILE: PersonaStyleProfile = {
+    lengthP50: 22,
+    longRatio: 0.3,
+    moves: { react: 0.25, ask: 0.2, chime: 0.3, riff: 0.15, answer: 0.1 },
+    signatureRatio: 0.3,
+    signatureTokens: ["～", "喵"],
+    shortRatio: 0.3,
+    multiMsgRatio: 0.45,
+  };
+  const makeByLens = (lens: readonly number[], move: EngageReplyMove = "chime"): StyleSample[] =>
+    lens.map((len, i) => ({ at: NOW + i, chars: len, move, text: "字".repeat(len) }));
+
+  // 未配可选 2 键 → 3 项均为 false
+  const plain = computeStyleDrift(makeByLens([18, 19, 20, 21, 22]), PROFILE, { roundSpokeCounts: [1, 1, 1, 1, 1] });
+  assert.equal(plain.shortLow, false);
+  assert.equal(plain.multiMsgLow, false);
+  assert.equal(plain.multiMsgHigh, false);
+
+  // 配了但样本仅 4 条（< 5）→ 3 项均为 false
+  const cold = computeStyleDrift(makeByLens([18, 19, 20, 21]), GEMINI_PROFILE, { roundSpokeCounts: [1, 1, 1, 1] });
+  assert.equal(cold.shortLow, false);
+  assert.equal(cold.multiMsgLow, false);
+  assert.equal(cold.multiMsgHigh, false);
+
+  // 5 条无极短句 + 5 轮单发 → shortLow: true, multiMsgLow: true, multiMsgHigh: false
+  const noShort = computeStyleDrift(makeByLens([18, 19, 20, 21, 22]), GEMINI_PROFILE, { roundSpokeCounts: [1, 1, 1, 1, 1] });
+  assert.equal(noShort.shortLow, true);
+  assert.equal(noShort.multiMsgLow, true);
+  assert.equal(noShort.multiMsgHigh, false);
+  assert.equal(noShort.actualMultiMsgRatio, 0);
+  assert.equal(noShort.actualBurstMean, 1);
+
+  // 1 指标 ⇄ 1 动作：无 ≤10 字句（shortRatio=0 < 0.30-0.12）即单义触发 shortLow，同时仍输出实测 actualIqrRatio 供观测
+  const variedNoShort = computeStyleDrift(makeByLens([11, 12, 22, 35, 45]), GEMINI_PROFILE, { roundSpokeCounts: [1, 2, 1, 2, 1] });
+  assert.equal(variedNoShort.shortLow, true);
+  assert.equal(variedNoShort.actualShortRatio, 0);
+  assert.ok((variedNoShort.actualIqrRatio ?? 0) >= 0.55);
+
+  // 5 轮高频连发 → multiMsgHigh: true, multiMsgLow: false
+  const highBurst = computeStyleDrift(makeByLens([4, 8, 18, 28, 36]), GEMINI_PROFILE, { roundSpokeCounts: [3, 2, 3, 2, 2] });
+  assert.equal(highBurst.multiMsgHigh, true);
+  assert.equal(highBurst.multiMsgLow, false);
+  assert.equal(highBurst.actualMultiMsgRatio, 1);
+  assert.equal(highBurst.actualBurstMean, 2.4);
+
+  // 健康样本（含 2/5=0.40 极短句）+ 多条率 40% → 全 false
+  const healthy = computeStyleDrift(makeByLens([4, 8, 18, 28, 36]), GEMINI_PROFILE, { roundSpokeCounts: [1, 2, 1, 2, 1] });
+  assert.equal(healthy.shortLow, false);
+  assert.equal(healthy.multiMsgLow, false);
+  assert.equal(healthy.multiMsgHigh, false);
+
+  // 多条拆发 messageChars 展开统计
+  const multiSamples: StyleSample[] = [
+    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8] },
+    { at: NOW + 1, chars: 20, move: "chime", text: "字".repeat(20), messageChars: [20, 35] },
+    { at: NOW + 2, chars: 40, move: "chime", text: "字".repeat(40) },
+  ];
+  const expanded = computeStyleDrift(multiSamples, GEMINI_PROFILE);
+  assert.equal(expanded.active, true);
+  assert.equal(expanded.actualShortRatio, 0.4);
+  assert.equal(expanded.shortLow, false);
+
+  // F-413367df049a：纯非文字滑窗（0 条文字样本 + 5 轮单发）仍激活 multiMsgLow，不误报文字侧偏差
+  const nonTextOnly = computeStyleDrift([], GEMINI_PROFILE, { roundSpokeCounts: [1, 1, 1, 1, 1] });
+  assert.equal(nonTextOnly.active, true);
+  assert.equal(nonTextOnly.multiMsgLow, true);
+  assert.equal(nonTextOnly.multiMsgHigh, false);
+  assert.equal(nonTextOnly.actualMultiMsgRatio, 0);
+  assert.equal(nonTextOnly.actualBurstMean, 1);
+  assert.equal(nonTextOnly.lengthOver, false);
+  assert.equal(nonTextOnly.shortLow, false);
+  assert.equal(nonTextOnly.riffOver, false);
+  assert.equal(nonTextOnly.signatureOver, false);
+  assert.deepEqual(renderFishDriftLines(nonTextOnly, GEMINI_PROFILE, "chime", messages), [
+    messages["engage_policy_drift_multi_low"]!,
+  ]);
+});
+
+test("renderFishDriftLines：新模板按 move 门控（绝不对 answer 触发），lengthOver 优先于 shortLow，单拍最多 2 条封顶", () => {
+  const GEMINI_PROFILE: PersonaStyleProfile = {
+    lengthP50: 22,
+    longRatio: 0.3,
+    moves: { react: 0.25, ask: 0.2, chime: 0.3, riff: 0.15, answer: 0.1 },
+    signatureRatio: 0.3,
+    signatureTokens: ["～", "喵"],
+    shortRatio: 0.3,
+    multiMsgRatio: 0.45,
+  };
+  const shortAndLow = { active: true, shortLow: true, multiMsgLow: true };
+  assert.deepEqual(renderFishDriftLines(shortAndLow, GEMINI_PROFILE, "chime", messages), [
+    messages["engage_policy_drift_short"]!,
+    messages["engage_policy_drift_multi_low"]!,
+  ]);
+  // lengthOver 优先于 shortLow 互斥
+  const bothLen = { active: true, lengthOver: true, shortLow: true, multiMsgHigh: true };
+  const bothLines = renderFishDriftLines(bothLen, GEMINI_PROFILE, "chime", messages);
+  assert.equal(bothLines.length, 2);
+  assert.match(bothLines[0]!, /近期常规闲聊偏长.*22 字/);
+  assert.equal(bothLines[1], messages["engage_policy_drift_multi_high"]!);
+  // 优先级封顶：lengthOver + multiMsgLow + signatureOver 同时命中时仅输出前 2 条（length + multi_low）
+  const triple = { active: true, lengthOver: true, multiMsgLow: true, signatureOver: true };
+  const tripleLines = renderFishDriftLines(triple, GEMINI_PROFILE, "chime", messages);
+  assert.equal(tripleLines.length, STYLE_DRIFT_FISH_MAX_LINES);
+  assert.match(tripleLines[0]!, /近期常规闲聊偏长.*22 字/);
+  assert.equal(tripleLines[1], messages["engage_policy_drift_multi_low"]!);
+  // answer 与未给 move 一律不触发篇幅、极短句、多条提醒
+  assert.deepEqual(renderFishDriftLines({ active: true, lengthOver: true, shortLow: true, multiMsgLow: true, multiMsgHigh: true }, GEMINI_PROFILE, "answer", messages), []);
+  assert.deepEqual(renderFishDriftLines({ active: true, shortLow: true, multiMsgLow: true }, GEMINI_PROFILE, undefined, messages), []);
+  // 每条新模板码点数 ≤ 120 且正交（multi_low 不再混提表情包）
+  assert.equal(messages["engage_policy_drift_multi_low"]?.includes("表情包"), false);
+  for (const key of ["engage_policy_drift_short", "engage_policy_drift_multi_low", "engage_policy_drift_multi_high"] as const) {
+    const tpl = messages[key] ?? "";
+    assert.ok(tpl.length > 0 && [...tpl].length <= 120, `${key} 长度必须在 1..120 码点`);
+    assert.equal(tpl.includes("\n"), false, `${key} 必须是单行模板`);
+  }
 });
 
 test("buildPlannerTask：driftNotes 非空时以「；」接在 [客观场感] 末尾并压成单行；缺省不追加", () => {
@@ -964,6 +1226,9 @@ test("接线守卫：runtime.ts 注入 personaStyleProfileOf；rounds.ts 把 all
   const drift = readFileSync(join(REPO_ROOT, "src", "engage-policy", "style-drift.ts"), "utf8");
   assert.ok(drift.includes('messages["engage_policy_drift_length"]'));
   assert.ok(drift.includes('messages["engage_policy_drift_signature"]'));
+  assert.ok(drift.includes('messages["engage_policy_drift_short"]'));
+  assert.ok(drift.includes('messages["engage_policy_drift_multi_low"]'));
+  assert.ok(drift.includes('messages["engage_policy_drift_multi_high"]'));
   // src/ 零硬编码人格名（engage 差异全部由各人格 frontmatter 驱动）
   for (const file of ["src/engage-policy/style-drift.ts", "src/engage-policy/index.ts", "src/egress/style-hint.ts", "src/prompt/engage-profile.ts", "src/app/rounds.ts"]) {
     const src = readFileSync(join(REPO_ROOT, file), "utf8");
@@ -973,12 +1238,19 @@ test("接线守卫：runtime.ts 注入 personaStyleProfileOf；rounds.ts 把 all
       assert.equal(new RegExp(`["'\`]${name}["'\`]\\s*(?::|===|!==|\\|\\||&&)`).test(code), false, `${file} 不得以人格名「${name}」作分支`);
     }
   }
-  // messages.md 两条模板放在 engage_policy_move_answer 之后
+  // messages.md 五条 drift 模板紧跟在 engage_policy_move_answer 之后
   const messagesSrc = readFileSync(join(PROMPTS, "messages.md"), "utf8");
   const moveAnswer = messagesSrc.indexOf("engage_policy_move_answer:");
   const driftLength = messagesSrc.indexOf("engage_policy_drift_length:");
   const driftSig = messagesSrc.indexOf("engage_policy_drift_signature:");
-  assert.ok(moveAnswer > 0 && driftLength > moveAnswer && driftSig > driftLength, "drift 模板紧跟在 move_answer 之后");
+  const driftShort = messagesSrc.indexOf("engage_policy_drift_short:");
+  const driftMultiLow = messagesSrc.indexOf("engage_policy_drift_multi_low:");
+  const driftMultiHigh = messagesSrc.indexOf("engage_policy_drift_multi_high:");
+  assert.ok(
+    moveAnswer > 0 && driftLength > moveAnswer && driftSig > driftLength
+      && driftShort > driftSig && driftMultiLow > driftShort && driftMultiHigh > driftMultiLow,
+    "全部 5 条 drift 模板紧跟在 move_answer 之后",
+  );
   assert.match(messages["engage_policy_drift_length"] ?? "", /\{\{targetP50\}\}/);
   assert.match(messages["engage_policy_drift_signature"] ?? "", /\{\{tokens\}\}/);
 });
@@ -989,5 +1261,127 @@ test("validateEngageDecision 仍然只认五种 move（与量化资产的五个 
   }
   assert.equal(validateEngageDecision({ action: "reply", reason: "r", move: "shout" }, new Set()).ok, false);
   assert.deepEqual(Object.keys(PROFILE.moves).sort(), ["answer", "ask", "chime", "react", "riff"]);
+});
+
+test("evaluateStyleGroup 与 renderStyleEvalReport：配置正交可选 2 键时输出极短句/参差度(纯观测)/多条率指标，未配置时保持既有输出", () => {
+  const GEMINI_PROFILE: PersonaStyleProfile = {
+    lengthP50: 22,
+    longRatio: 0.3,
+    moves: { react: 0.25, ask: 0.2, chime: 0.3, riff: 0.15, answer: 0.1 },
+    signatureRatio: 0.3,
+    signatureTokens: ["～", "喵"],
+    shortRatio: 0.3,
+    multiMsgRatio: 0.45,
+  };
+  const lens = [3, 5, 8, 14, 18, 22, 26, 31, 40, 48];
+  const samples: StyleEvalSample[] = lens.map((len, i) => ({
+    at: NOW + i,
+    chars: len,
+    singleParagraph: true,
+    zeroPunct: true,
+    move: "chime",
+    text: "字".repeat(len),
+  }));
+  const g = evaluateStyleGroup(samples, GEMINI_PROFILE, CHAT, "gemini", { roundSpokeCounts: [1, 2, 1, 2, 1] });
+  assert.deepEqual(g.shortRatio, { actual: 0.3, target: 0.3 });
+  assert.equal(typeof g.lengthIqrRatio, "number");
+  assert.ok(Math.abs(g.lengthIqrRatio! - 1.0125) < 1e-6);
+  assert.deepEqual(g.multiMsgRatio, { actual: 0.4, target: 0.45, burstMean: 1.4 });
+
+  const rendered = renderStyleEvalReport({
+    window: { fromDay: "2026-12-21", toDay: "2026-12-21", days: 1 },
+    chatlogDir: "(test)",
+    plannerLogDir: "(test)",
+    warnings: [],
+    groups: [g],
+  });
+  assert.match(rendered, /极短句/);
+  assert.match(rendered, /参差度/);
+  assert.match(rendered, /多条率/);
+
+  // 未配置可选 3 键的普通人格：字段为 undefined 且输出不含这些标签
+  const plain = evaluateStyleGroup(samples, PROFILE, CHAT, "鲸鱼娘", { roundSpokeCounts: [1, 2, 1, 2, 1] });
+  assert.equal(plain.shortRatio, undefined);
+  assert.equal(plain.lengthIqrRatio, undefined);
+  assert.equal(plain.multiMsgRatio, undefined);
+  const plainText = renderStyleEvalReport({
+    window: { fromDay: "2026-12-21", toDay: "2026-12-21", days: 1 },
+    chatlogDir: "(test)",
+    plannerLogDir: "(test)",
+    warnings: [],
+    groups: [plain],
+  });
+  assert.doesNotMatch(plainText, /极短句|参差度|多条率/);
+});
+
+test("style-replay：createReplayRoundCollector 按 emit 调用计数（含纯非文字消息），buildReplayStyleSample 按轮合并并过滤占位符", () => {
+  const collector = createReplayRoundCollector();
+  collector.onEmit({ items: ["啊？"] });
+  collector.onEmit({ items: [] }); // say_meme / say_media / say_voice
+  collector.onEmit({ items: ["真的假的"] });
+  const round = collector.drain();
+  assert.equal(round.spokeCount, 3, "空 items 的 emit 调用同样计 1 次开口");
+  assert.deepEqual(round.spokenTexts, ["啊？", "真的假的"]);
+  assert.equal(collector.drain().spokeCount, 0, "drain 后复位");
+
+  // 合并多条文本并过滤占位符
+  assert.deepEqual(
+    buildReplayStyleSample(NOW, ["啊？", "[图片]", "[表情包:无语]", "真的假的你别骗我"], "chime"),
+    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8] },
+  );
+  // 单条有效文字不挂 messageChars
+  const single = buildReplayStyleSample(NOW, ["笑死我了", "[图片]"], "react")!;
+  assert.equal(single.chars, 4);
+  assert.equal(Object.hasOwn(single, "messageChars"), false);
+  // 纯非文字占位符返回 undefined
+  assert.equal(buildReplayStyleSample(NOW, ["[图片]", "[表情包:无语]"], "react"), undefined);
+
+  // F-99b43ec4454a + F-0af72bab0c1d：onSayCall 捕获 say_voice 台词与占位符，且已记账时不与 onEmit 重复计数
+  collector.onSayCall(undefined); // resolveSayContext 入口钩子（被拒也可能触发），不计 spokeCount
+  collector.onSayCall("哈哈"); // say_voice 真实入队台词
+  collector.onSayCall("[图片]"); // say_media
+  collector.onSayCall("[表情包:无语]"); // say_meme
+  collector.onEmit({ items: ["不应重复计数的兜底文本"] });
+  const viaSayCall = collector.drain();
+  assert.equal(viaSayCall.spokeCount, 3);
+  assert.deepEqual(viaSayCall.spokenTexts, ["哈哈", "[图片]", "[表情包:无语]"]);
+  const voiceSample = buildReplayStyleSample(NOW, viaSayCall.spokenTexts, "chime")!;
+  assert.equal(voiceSample.chars, 2);
+  assert.equal(voiceSample.text, "哈哈");
+  assert.equal(Object.hasOwn(voiceSample, "messageChars"), false);
+
+  // F-a5e0eaaf4954 + F-7d63eaef9736：renderReplayReport 对纯媒体轮输出「非文字消息 ×2」而非「沉默」
+  const emptyGroup = evaluateStyleGroup([], PROFILE, CHAT, "鲸鱼娘");
+  const reportText = renderReplayReport({
+    persona: "鲸鱼娘",
+    chatKey: CHAT,
+    profile: PROFILE,
+    beats: [{ index: 1, at: NOW, messages: [{ messageId: "m1", userId: "u1", nickname: "甲", text: "看图", at: NOW }] }],
+    runs: [
+      {
+        beat: { index: 1, at: NOW, messages: [{ messageId: "m1", userId: "u1", nickname: "甲", text: "看图", at: NOW }] },
+        decision: { action: "allow", mode: "planner", reason: "ok", move: "react" },
+        driftActive: false,
+        styleHint: undefined,
+        spoken: [],
+        spokeCount: 2,
+        status: "done",
+      },
+      {
+        beat: { index: 2, at: NOW + 1_000, messages: [{ messageId: "m2", userId: "u1", nickname: "甲", text: "没人", at: NOW + 1_000 }] },
+        decision: { action: "allow", mode: "planner", reason: "ok", move: "react" },
+        driftActive: false,
+        styleHint: undefined,
+        spoken: [],
+        spokeCount: 0,
+        status: "done",
+      },
+    ],
+    group: emptyGroup,
+    files: 1,
+    badLines: 0,
+  });
+  assert.match(reportText, /主鱼：非文字消息 ×2（done）/);
+  assert.match(reportText, /主鱼：沉默（done）/);
 });
 

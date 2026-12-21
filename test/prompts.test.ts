@@ -770,7 +770,7 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   // 差异信息保留：口吻篇幅 / 被 @ 应答示范 / 熟领域 / 攻防底线（凯尔希保留极克制、冷评与医嘱）
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/);
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /在呢，怎么啦|请讲/);
-  assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /压成一两句利落口语/);
+  assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /长短随兴错落/);
   assert.match(prompts.personas["grok"]!.scenes?.group ?? "", /短促口语/);
   assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /大小姐的体面与锋利/);
   assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /利落爽快/);
@@ -1221,6 +1221,29 @@ test("表情与特别关注表达意愿提升：engage_policy_move_* / scenes/gr
   assert.match(sayVoiceToolMd, /say_voice/);
   assert.match(sayVoiceToolMd, /支持语音/);
   assert.match(sayVoiceToolMd, /已配音色/);
+});
+
+test("模型可见面零开口额度/3 次泄漏：runtime / scenes/group / messages / say_* 工具说明均隐藏熔断上限", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const banned = /开口额度|最多开口|3 次|留出额度/;
+  const sayOnce = prompts.messages["say_once"] ?? "";
+  assert.ok(sayOnce.length > 0, "say_once 文案不得为空");
+
+  const targets: { label: string; text: string }[] = [
+    { label: "prompt/runtime.md", text: prompts.runtime },
+    { label: "prompt/scenes/group.md", text: prompts.scenes.group },
+    { label: "messages.say_once", text: sayOnce },
+    { label: "messages.too_many_segments", text: prompts.messages["too_many_segments"] ?? "" },
+    { label: "messages.quote_msg_invalid", text: prompts.messages["quote_msg_invalid"] ?? "" },
+    { label: "messages.platform_unsupported_voice", text: prompts.messages["platform_unsupported_voice"] ?? "" },
+    { label: "src/tools/say_words/TOOL.md", text: readFileSync(join(TOOL_ROOT, "say_words/TOOL.md"), "utf8") },
+    { label: "src/tools/say_words/schema.json", text: readFileSync(join(TOOL_ROOT, "say_words/schema.json"), "utf8") },
+    { label: "src/tools/say_meme/schema.json", text: readFileSync(join(TOOL_ROOT, "say_meme/schema.json"), "utf8") },
+    { label: "src/tools/say_media/schema.json", text: readFileSync(join(TOOL_ROOT, "say_media/schema.json"), "utf8") },
+  ];
+  for (const { label, text } of targets) {
+    assert.doesNotMatch(text, banned, `${label} 不得出现开口额度 / 最多开口 / 3 次 / 留出额度`);
+  }
 });
 
 function sourceLiterals(dir: string): string[] {

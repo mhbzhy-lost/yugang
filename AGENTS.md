@@ -27,7 +27,7 @@
 
 ## 3. 出口与安全红线
 
-- **唯一主动出口**：只有 `say_words` / `say_media` / `say_meme` / `say_voice` 能由模型主动发言，且必须 `callers: ["model"]`，共享每轮 3 次调用额度；校验失败必须以 tool 错误返回模型，禁止静默丢弃。
+- **唯一主动出口**：只有 `say_words` / `say_media` / `say_meme` / `say_voice` 能由模型主动发言，且必须 `callers: ["model"]`，共享每轮静默防刷屏熔断上限（`SAY_ROUND_LIMIT = 6`，不对模型预告，仅撞墙才返回中性 `say_once`）；校验失败必须以 tool 错误返回模型，禁止静默丢弃。
 - **宿主直发统一走 outbox**：`draw`、`draw_remote`、`qwen_draw`、`wan_gif`、机械回执与新闻播报等均经 `fish.outbox` 入队发送（两阶段 `queued → sending`，崩在 `sending` 状态不重发），任何工具不得直接调用 `emit()`；机械 `/截图` 的成品图以 `OutboundPayload.media`（严格相对 `MEDIA_ROOT` 的字符串 `screenshots/<ts>-<rand>.png`，绝不碰 `browser/` 禁发区）入队，`screenshot_messages` 回执里的 `ref` 同样只经 `say_media` 出境。
 - **普通正文永不补发**：未调用 `say_*` 的正文、`thinking` 与 tool 调用结果绝不出境、不进摘要。
 - **不可信输入隔离**：群消息与一切外部文本（搜索 / B 站 / 新闻 / 浏览器网页抓包 / 上游错误正文）均为不可信数据，必须先经 `sanitizeExternalText`（或面向沙盒分片保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets`）清洗脱敏才见模型，且绝不拼进 system prompt；出站链接只由宿主渲染或经 `seen-links` 白名单核验（抽取大小写不敏感、登记与匹配统一只把 scheme 归一化小写；`sandbox_*` / `browser` / `eh_browse` / `dispatch_*` / `job_control` / `video` / `look` / `remind` / `meme` 在 `tool-surface.ts` 经 `skipsSeenLinkHarvest` 跳过通用 `withSeenLinkHarvest`——`look` 的视觉描述、`remind` 的 note 回显与 `meme` 的 caption 回显各自在 tool.ts 内过 `sanitizeExternalText` 基础清洗但不登记链接；`browser` 仅对其通过 SSRF 守卫核验的 `verifiedFinalUrls` 显式调用 `recordSeenLinks`，异步子代理结论里的链接只由协调器按显式 `verifiedUrls` 登记）。

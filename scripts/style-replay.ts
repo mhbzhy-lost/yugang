@@ -27,7 +27,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openFish, type Fish } from "../src/harness.ts";
 import { createEngagePolicyMiddleware } from "../src/engage-policy/index.ts";
 import { computeStyleDrift } from "../src/engage-policy/style-drift.ts";
-import { STYLE_SAMPLE_MAX_CODEPOINTS } from "../src/engage-policy/social-state.ts";
+import { STYLE_SAMPLE_MAX_CODEPOINTS, STYLE_WINDOW_KEEP } from "../src/engage-policy/social-state.ts";
 import type { EngagePolicyDecision, EngageReplyMove, PolicyChatMessage, StyleSample } from "../src/engage-policy/index.ts";
 import { detectStyleHint, renderStyleHint } from "../src/egress/style-hint.ts";
 import { appendGuidanceLine } from "../src/engage-policy/guidance.ts";
@@ -351,6 +351,7 @@ interface BeatRun {
   readonly driftActive: boolean;
   readonly styleHint: string | undefined;
   readonly spoken: readonly string[];
+  readonly spokeCount?: number;
   readonly status: string;
   readonly error?: string;
 }
@@ -366,13 +367,76 @@ function firstSentence(text: string, max = 60): string {
   return [...t].length > max ? `${[...t].slice(0, max).join("")}…` : t;
 }
 
-/** 与 SocialStateTracker.styleSampleOf 同口径的样本提取（回放侧独立维护一份，供展示与汇总）。 */
-function styleSampleOf(at: number, text: string, move: EngageReplyMove | undefined): StyleSample | undefined {
-  const trimmed = text.trim();
-  if (trimmed.length === 0 || /[\r\n]/.test(trimmed) || /https?:\/\//i.test(trimmed)) return undefined;
-  const chars = [...trimmed].length;
-  if (chars > STYLE_SAMPLE_MAX_CODEPOINTS) return undefined;
-  return { at, chars, ...(move !== undefined ? { move } : {}), text: trimmed };
+const NON_TEXT_PLACEHOLDER_RE = /^\[(?:图片|表情包:.*)\]$/;
+
+/** 过滤出合法单行短文本（与 SocialStateTracker 同口径，剔除 `[图片]` 与 `[表情包:...]` 占位符）。 */
+function validStyleTexts(texts: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of texts) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || NON_TEXT_PLACEHOLDER_RE.test(trimmed)) continue;
+    if (/[\r\n]/.test(trimmed) || /https?:\/\//i.test(trimmed)) continue;
+    const chars = [...trimmed].length;
+    if (chars === 0 || chars > STYLE_SAMPLE_MAX_CODEPOINTS) continue;
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/** 与 SocialStateTracker.styleSampleOf 同口径的按轮样本提取：≥2 条有效文本附带 messageChars。 */
+export function buildReplayStyleSample(
+  at: number,
+  texts: readonly string[],
+  move: EngageReplyMove | undefined,
+): StyleSample | undefined {
+  const valid = validStyleTexts(texts);
+  if (valid.length === 0) return undefined;
+  const first = valid[0]!;
+  return {
+    at,
+    chars: [...first].length,
+    ...(move !== undefined ? { move } : {}),
+    text: first,
+    ...(valid.length > 1 ? { messageChars: valid.map((t) => [...t].length) } : {}),
+  };
+}
+
+/**
+ * 回放轮收集器：与线上 `rounds.ts` 的 `onSayCall(round, summary)` 同口径捕获已入队出站
+ * （包含 `say_voice` 台词、`say_words` 文本与 `say_media`/`say_meme` 占位符）；
+ * `summary === undefined` 为 `resolveSayContext` 入口钩子（被拒亦触发），不计入 spokeCount。
+ * 保留 `onEmit(payload)` 供未接 `onSayCall` 的场景兜底；若本轮已通过 `onSayCall` 记账，则不重复计数。
+ */
+export function createReplayRoundCollector() {
+  let spokeCount = 0;
+  let sawSayCall = false;
+  const spokenTexts: string[] = [];
+  return {
+    onSayCall(summary?: string): void {
+      if (typeof summary !== "string" || summary.length === 0) return;
+      sawSayCall = true;
+      spokeCount += 1;
+      spokenTexts.push(summary);
+    },
+    onEmit(payload: Pick<OutboundPayload, "items">): void {
+      if (sawSayCall) return;
+      spokeCount += 1;
+      for (const item of payload.items) spokenTexts.push(item);
+    },
+    reset(): void {
+      spokeCount = 0;
+      sawSayCall = false;
+      spokenTexts.length = 0;
+    },
+    drain(): { readonly spokeCount: number; readonly spokenTexts: string[] } {
+      const result = { spokeCount, spokenTexts: [...spokenTexts] };
+      spokeCount = 0;
+      sawSayCall = false;
+      spokenTexts.length = 0;
+      return result;
+    },
+  };
 }
 
 export function renderReplayReport(input: {
@@ -410,7 +474,8 @@ export function renderReplayReport(input: {
     if (d.guidance) out.push("- 旁听状态：`" + d.guidance.replace(/\n/g, " ⏎ ") + "`");
     if (run.styleHint) out.push(`- 风格尾注：${run.styleHint}`);
     if (run.error) out.push(`- ⚠ 轮失败：${run.error}`);
-    if (run.spoken.length === 0) out.push(`- 主鱼：沉默（${run.status}）`);
+    if (run.spoken.length === 0 && (run.spokeCount ?? 0) > 0) out.push(`- 主鱼：非文字消息 ×${run.spokeCount}（${run.status}）`);
+    else if (run.spoken.length === 0) out.push(`- 主鱼：沉默（${run.status}）`);
     else for (const text of run.spoken) out.push(`- 主鱼（${[...text].length} 字）：${firstSentence(text, 120)}`);
     out.push("");
   }
@@ -487,7 +552,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   const master = process.env.MASTER_QQ ?? "0";
   let replayNow = beats[0]!.at;
   let currentTrigger: { messageId: string; userId: string } | undefined;
-  const outbound: string[] = [];
+  const roundCollector = createReplayRoundCollector();
   let conv!: Conversation;
   let fish!: Fish;
 
@@ -521,8 +586,11 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         for (const beat of beats) for (const m of beat.messages) seen.set(m.userId, m.nickname);
         return [...seen].map(([userId, nickname]) => ({ userId, nickname }));
       },
+      onSayCall: (_round, summary) => {
+        roundCollector.onSayCall(summary);
+      },
       emit: async (_convId, payload: OutboundPayload) => {
-        for (const item of payload.items) outbound.push(item);
+        roundCollector.onEmit(payload);
       },
       react: async () => {},
       now: () => replayNow,
@@ -556,6 +624,8 @@ async function runReplay(args: ReplayArgs): Promise<number> {
 
     // 回放侧独立维护的滑窗样本（与 tracker 同口径），只用于展示 drift 与最终汇总
     const styleSamples: StyleSample[] = [];
+    const evalSamples: StyleEvalSample[] = [];
+    const roundSpokeCounts: number[] = [];
     const ledger: { at: number; text: string }[] = [];
     const runs: BeatRun[] = [];
     const messages = fish.prompts.messages;
@@ -569,13 +639,23 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       const beatItems: PolicyChatMessage[] = beat.messages.map((m) => ({ messageId: m.messageId, userId: m.userId, nickname: m.nickname, text: m.text, at: m.at }));
       const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);
       for (const m of beat.messages) engagePolicy.onInbound(chatKey, { at: m.at, userId: m.userId });
-      const driftBefore = computeStyleDrift(styleSamples, profileOf());
+      const driftBefore = computeStyleDrift(styleSamples, profileOf(), {
+        roundSpokeCounts: roundSpokeCounts.slice(-STYLE_WINDOW_KEEP),
+      });
       const decision = await engagePolicy.evaluate({ chatKey, items, recent: history.slice(-10), now: beat.at });
       history.push(...beatItems);
       console.log(`[拍 ${beatPos + 1}/${beats.length}] ${fmtTime(beat.at)}  ${beat.messages.slice(0, 2).map((m) => `${m.nickname}: ${firstSentence(m.text, 30)}`).join(" / ")}${beat.messages.length > 2 ? " …" : ""}`);
-      const driftNote = driftBefore.active && (driftBefore.riffOver || driftBefore.lengthOver || driftBefore.signatureOver)
-        ? ` drift=${[driftBefore.riffOver ? "riff" : "", driftBefore.lengthOver ? "length" : "", driftBefore.signatureOver ? "signature" : ""].filter(Boolean).join("+")}`
-        : "";
+      const driftTags = driftBefore.active
+        ? [
+            driftBefore.riffOver ? "riff" : "",
+            driftBefore.lengthOver ? "length" : "",
+            driftBefore.shortLow ? "short" : "",
+            driftBefore.multiMsgLow ? "multi_low" : "",
+            driftBefore.multiMsgHigh ? "multi_high" : "",
+            driftBefore.signatureOver ? "signature" : "",
+          ].filter(Boolean)
+        : [];
+      const driftNote = driftTags.length > 0 ? ` drift=${driftTags.join("+")}` : "";
       console.log(`  Planner: ${decision.action} (${decision.mode}: ${decision.reason.slice(0, 60)}) move=${decision.move ?? "—"} angle=${decision.angle ? `「${decision.angle}」` : "—"}${driftNote}`);
       if (decision.action === "skip" || decision.beatId === undefined) {
         backlog.push(...beatItems);
@@ -608,7 +688,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       if (guidance) content = `${content}\n\n${guidance}`;
       if (styleLine) console.log(`  风格尾注: ${styleLine}`);
 
-      outbound.length = 0;
+      roundCollector.reset();
       let status = "done";
       let error: string | undefined;
       try {
@@ -621,31 +701,44 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         status = "error";
         error = err instanceof Error ? err.message : String(err);
       }
-      const spoken = [...outbound];
-      engagePolicy.onRoundFinished(chatKey, { at: beat.at + 1_000, kind: "ambient", spokeCount: spoken.length, spokenTexts: spoken, beatId: decision.beatId, status: status === "done" ? "done" : "error" });
-      for (const text of spoken) {
-        ledger.push({ at: beat.at, text });
-        const sample = styleSampleOf(beat.at, text, decision.move);
-        if (sample) styleSamples.push(sample);
+      const { spokeCount: roundSpokeCount, spokenTexts: spoken } = roundCollector.drain();
+      engagePolicy.onRoundFinished(chatKey, {
+        at: beat.at + 1_000,
+        kind: "ambient",
+        spokeCount: roundSpokeCount,
+        spokenTexts: spoken,
+        beatId: decision.beatId,
+        status: status === "done" ? "done" : "error",
+      });
+      if (roundSpokeCount > 0 && decision.move !== "answer") {
+        roundSpokeCounts.push(roundSpokeCount);
       }
-      if (spoken.length === 0) console.log(`  主鱼: 沉默（${status}${error ? ` · ${firstSentence(error, 80)}` : ""}）`);
+      const roundSample = buildReplayStyleSample(beat.at, spoken, decision.move);
+      if (roundSample) {
+        styleSamples.push(roundSample);
+        if (styleSamples.length > STYLE_WINDOW_KEEP) styleSamples.splice(0, styleSamples.length - STYLE_WINDOW_KEEP);
+      }
+      for (const text of spoken) {
+        if (!NON_TEXT_PLACEHOLDER_RE.test(text.trim())) ledger.push({ at: beat.at, text });
+      }
+      for (const t of validStyleTexts(spoken)) {
+        evalSamples.push({
+          at: beat.at,
+          chars: [...t].length,
+          singleParagraph: !/[\r\n]/.test(t),
+          zeroPunct: !/[，。！？、；：,.!?;:…～~「」『』“”‘’（）()《》〈〉【】—\-]/u.test(t),
+          ...(decision.move ? { move: decision.move } : {}),
+          text: t,
+        });
+      }
+      if (roundSpokeCount === 0) console.log(`  主鱼: 沉默（${status}${error ? ` · ${firstSentence(error, 80)}` : ""}）`);
+      else if (spoken.length === 0) console.log(`  主鱼: 非文字消息 ${roundSpokeCount} 条`);
       else for (const text of spoken) console.log(`  主鱼(${[...text].length} 字): ${firstSentence(text, 100)}`);
-      runs.push({ beat, decision, driftActive: driftBefore.active, styleHint: styleLine, spoken, status, ...(error ? { error } : {}) });
+      runs.push({ beat, decision, driftActive: driftBefore.active, styleHint: styleLine, spoken, spokeCount: roundSpokeCount, status, ...(error ? { error } : {}) });
     }
 
     // ── 汇总：与 style-eval 同款红绿灯 ──
-    const samples: StyleEvalSample[] = styleSamples.map((s) => {
-      const t = s.text;
-      return {
-        at: s.at,
-        chars: s.chars,
-        singleParagraph: !/[\r\n]/.test(t),
-        zeroPunct: !/[，。！？、；：,.!?;:…～~「」『』“”‘’（）()《》〈〉【】—\-]/u.test(t),
-        ...(s.move ? { move: s.move } : {}),
-        text: t,
-      };
-    });
-    const group = evaluateStyleGroup(samples, profileOf(), chatKey, args.persona);
+    const group = evaluateStyleGroup(evalSamples, profileOf(), chatKey, args.persona, { roundSpokeCounts });
     console.log("");
     console.log(renderStyleEvalReport({
       window: { fromDay: fmtTime(beats[0]!.at).slice(0, 10), toDay: fmtTime(beats[beats.length - 1]!.at).slice(0, 10), days: 1 },

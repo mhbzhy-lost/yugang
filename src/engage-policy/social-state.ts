@@ -31,6 +31,8 @@ export const STYLE_WINDOW_KEEP = 10;
 export const STYLE_SAMPLE_MAX_CODEPOINTS = 180;
 
 const STYLE_SAMPLE_URL_RE = /https?:\/\//i;
+/** 纯非文字出站占位符（say_media 的 `[图片]`、say_meme 的 `[表情包:…]`）：不污染字数分布，仍计入轮级 spokeCount。 */
+const NON_TEXT_PLACEHOLDER_RE = /^\[(?:图片|表情包:.*)\]$/;
 
 type InteractionTurn =
   | { readonly kind: "peer"; readonly userId: string; readonly at: number; readonly seq?: number }
@@ -50,6 +52,8 @@ interface ChatState {
   recentMoves: EngageReplyMove[];
   /** 最近若干条常规闲聊风格样本（旧 → 新，最多 STYLE_WINDOW_KEEP 条）。 */
   styleSamples: StyleSample[];
+  /** 最近若干轮 ambient 非 answer 开口轮的 spokeCount（含纯图/纯表情包轮，旧 → 新，最多 STYLE_WINDOW_KEEP 条）。 */
+  roundSpokeCounts: number[];
 }
 
 function freshState(): ChatState {
@@ -64,6 +68,7 @@ function freshState(): ChatState {
     outbound: [],
     recentMoves: [],
     styleSamples: [],
+    roundSpokeCounts: [],
   };
 }
 
@@ -72,16 +77,29 @@ function truncate(text: string, max: number): string {
   return chars.length <= max ? chars.join("") : chars.slice(0, max).join("");
 }
 
-/** 是否是可进滑窗的常规闲聊样本：ambient 轮、真实开口、非 answer、首句非空且单行、无链接、码点 ≤ 180。 */
+/** 是否是可进滑窗的常规闲聊样本：ambient 轮、真实开口、非 answer，过滤占位符/多行/链接/超长；≥2 条时附带 messageChars。 */
 function styleSampleOf(event: BotRoundEvent): StyleSample | undefined {
   if (event.kind !== "ambient" || event.spokeCount <= 0 || event.move === "answer") return undefined;
-  const first = (event.spokenTexts ?? []).find((text) => typeof text === "string" && text.trim().length > 0);
-  if (first === undefined) return undefined;
-  const text = first.trim();
-  if (text.includes("\n") || text.includes("\r") || STYLE_SAMPLE_URL_RE.test(text)) return undefined;
-  const chars = [...text].length;
-  if (chars === 0 || chars > STYLE_SAMPLE_MAX_CODEPOINTS) return undefined;
-  return { at: event.at, chars, ...(event.move !== undefined ? { move: event.move } : {}), text };
+  const validTexts: string[] = [];
+  for (const raw of event.spokenTexts ?? []) {
+    if (typeof raw !== "string") continue;
+    const text = raw.trim();
+    if (text.length === 0 || NON_TEXT_PLACEHOLDER_RE.test(text)) continue;
+    if (text.includes("\n") || text.includes("\r") || STYLE_SAMPLE_URL_RE.test(text)) continue;
+    const chars = [...text].length;
+    if (chars === 0 || chars > STYLE_SAMPLE_MAX_CODEPOINTS) continue;
+    validTexts.push(text);
+  }
+  if (validTexts.length === 0) return undefined;
+  const first = validTexts[0]!;
+  const chars = [...first].length;
+  return {
+    at: event.at,
+    chars,
+    ...(event.move !== undefined ? { move: event.move } : {}),
+    text: first,
+    ...(validTexts.length > 1 ? { messageChars: validTexts.map((t) => [...t].length) } : {}),
+  };
 }
 
 export function createSocialStateTracker(options: { windowMs?: number } = {}): SocialStateTracker {
@@ -218,7 +236,14 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
           state.outbound.push({ at: event.at, text: truncate(text, BOT_SPEAK_TEXT_MAX) });
         }
         if (state.outbound.length > BOT_SPEAK_KEEP) state.outbound = state.outbound.slice(-BOT_SPEAK_KEEP);
-        // 滑窗风格样本：只收常规闲聊（ambient 非 answer）的单行首句，供偏差闭环对照人格量化资产
+        // 滑窗轮级开口条数：ambient 非 answer 开口轮全记（含纯图/纯表情包轮），供 multi_msg_ratio 统计
+        if (event.kind === "ambient" && event.move !== "answer") {
+          state.roundSpokeCounts.push(event.spokeCount);
+          if (state.roundSpokeCounts.length > STYLE_WINDOW_KEEP) {
+            state.roundSpokeCounts = state.roundSpokeCounts.slice(-STYLE_WINDOW_KEEP);
+          }
+        }
+        // 滑窗风格样本：只收常规闲聊（ambient 非 answer）的单行短文本，供偏差闭环对照人格量化资产
         const sample = styleSampleOf(event);
         if (sample !== undefined) {
           state.styleSamples.push(sample);
@@ -244,7 +269,16 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
     recentStyleSamples(chatKey) {
       const state = states.get(chatKey);
       if (!state) return [];
-      return state.styleSamples.map((sample) => ({ ...sample }));
+      return state.styleSamples.map((sample) => ({
+        ...sample,
+        ...(sample.messageChars !== undefined ? { messageChars: [...sample.messageChars] } : {}),
+      }));
+    },
+
+    recentRoundSpokeCounts(chatKey) {
+      const state = states.get(chatKey);
+      if (!state) return [];
+      return [...state.roundSpokeCounts];
     },
 
     snapshot(chatKey, now = Date.now()) {
