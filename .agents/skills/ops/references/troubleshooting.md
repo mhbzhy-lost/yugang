@@ -97,9 +97,9 @@ scripts/fish.sh npm run creds show   # 每个 provider 有没有 key、多少字
 1. 鱼日志 / 模型侧 `voice_off`（「现在还没有语音能力」）：该会话人格在 `fish.config.json` 的 `voices` 里没条目。**没配就是没语音**，不兜底。
 2. `voice_too_long`：单条 > 200 字（`VOICE_MAX_CHARS`），模型应改用文字。
 3. `[鱼缸] 语音合成失败` → 模型收到 `voice_failed`：
-   - `qwen-tts`（主路径）：`config/auth.json` 缺 `provider`（缺省 `qwen-token-plan-cn`）的 key → 运行时 `readAuthKey` 取不到，合成 401/403；`url` / `model` / `voice` 缺一在热加载时就被 `checkVoices` 拒。云端 URL 不受容器网络影响。
+   - `qwen-tts`（主路径）：`config/auth.json` 缺 `provider`（缺省 `qwen-token-plan-cn`）的 key → 运行时 `readAuthKey` 取不到，合成 401/403；`url` / `model` / `voice` 缺一在热加载时就被 `checkVoices` 拒；上游返回的阿里云公网 OSS 默认端口 `http://` 链接会自动安全升级为 `https://` 再走 DNS + TLS 校验，非公网阿里云 OSS 的 `http://` 仍以 `tts_download_blocked:blocked_scheme` 拒收。云端 URL 不受容器网络影响。
    - `gpt-sovits`（兼容引擎）：`lsof -i :9884` 看服务在不在，`launchctl kickstart -k gui/$(id -u)/com.yugang.tts.elysia4`；`~/tts/tts.log` 有 `LookupError … Resource 'cmudict' not found` = NLTK 数据丢了：`~/tts/GPT-SoVITS/.venv/bin/python -m nltk.downloader -d ~/nltk_data cmudict`（症状是 200 + 0 字节空音频）。
-4. 合成成功但没发出：出口闸错误码（`validateOutbound`）——`say_once`（本轮 3 次额度用尽）、结构 / 溯源校验拒绝，与 `say_words` 同一套；入队后按 §2.5 看 outbox。
+4. 合成成功但没发出：出口闸错误码（`validateOutbound`）——`say_once`（本轮静默防刷屏上限 `SAY_ROUND_LIMIT = 6` 触顶）、结构 / 溯源校验拒绝，与 `say_words` 同一套；入队后按 §2.5 看 outbox。
 
 配置缺字段在热加载时告警并拒掉该音色（`tts_profile_incomplete` / `tts_reference_incomplete`），不会让服务端沿用上一人格状态。
 

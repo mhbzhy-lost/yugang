@@ -11,8 +11,8 @@
 | 聊天日志 | **原话簿**（按本地时区切日） | `var/chatlog/<YYYY-MM-DD>/qq_group_<群号>.jsonl` |
 | 上游决策器 / Planner | **群聊旁听裁判**（`engage.policy: "planner"`） | `agents/engage-planner/{system.md,tool.json}` + `src/engage-policy/`；独立角色 `models.planner`，绝不偷跑 `main` |
 | 是否开口的自判套话 | **开拍自判套话** | `prompt/scenes/group.md` 与 `personas/*/group.md` 严禁写「不必每条都回 / 沉默是默认」；`engage.md` 绝不进主鱼任何 system section |
-| 9 键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺键、未知键、重复键或 5 动作之和不为 1 直接拒启 |
-| 滑窗偏差闭环 | `computeStyleDrift` | `src/engage-policy/style-drift.ts`（`STYLE_DRIFT_MIN_SAMPLES = 3`、窗口 10 条、仅对 `react/ask/chime` 触发篇幅提示，`answer` 与 `riff` 豁免） |
+| 9 必填 + 2 可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、或 `short_ratio + long_ratio > 1` 直接拒启 |
+| 滑窗偏差闭环 | `computeStyleDrift` | `src/engage-policy/style-drift.ts`（文字冷启动 3 条、分布/多条冷启动 5 条、窗口 10 条、单拍最多 2 条封顶；仅对 `react/ask/chime` 触发篇幅/极短句/多条提示，`answer` 与 `riff` 豁免） |
 | 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
 | 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
 | 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
@@ -42,7 +42,7 @@
 | **grok** | 直球毒舌损友、吃瓜反讽 | 16 | 0.18 | `0.25 / 0.15 / 0.20 / 0.35 / 0.05` | 0.35 | `卧槽, 妈的, 草` |
 | **鲸鱼娘** | 嘴硬心软傲娇女仆、先硬后软护短 | 15 | 0.15 | `0.30 / 0.20 / 0.25 / 0.20 / 0.05` | 0.30 | `哼, 本鱼` |
 | **claude** | 外冷内热书卷姑娘、礼貌带冷幽默（已锁定） | 20 | 0.25 | `0.20 / 0.25 / 0.25 / 0.20 / 0.10` | 0.00 | *(无，靠语感辨识)* |
-| **gemini** | 可爱带点小恶魔猫娘 ↔ 利落 Carbon 双形态反差（已锁定） | 22 | 0.30 | `0.25 / 0.20 / 0.30 / 0.15 / 0.10` | 0.30 | `～, 喵, 诶, 嘿嘿, 哼哼` |
+| **gemini** | 可爱带点小恶魔猫娘 ↔ 利落 Carbon 双形态反差（首批试点 `short_ratio: 0.30` / `multi_msg_ratio: 0.45`） | 22 | 0.30 | `0.25 / 0.20 / 0.30 / 0.15 / 0.10` | 0.30 | `～, 喵, 诶, 嘿嘿, 哼哼` |
 | 其余 4 份 | 凯尔希（18/冷静长答）/ 长征机（18/征酱）/ qwen（20/小千千）/ 默认（16/本鱼） | 16–20 | 0.15–0.30 | 见 `prompt/personas/*/engage.md` | 0–0.15 | 见各 `engage.md` |
 
 ### 3. 仓内多轮调优真实踩坑实录（禁止重踩）
@@ -50,7 +50,8 @@
 2. **过度去口癖与抹平反差**：把 `grok` 的 `卧槽/妈的/草` 改成「接地气吐槽」、把 `鲸鱼娘` 写成「像身边的普通朋友一样」，导致口癖跌到 0%、傲娇女仆变成普通路人 → 正解是**在 `persona.md` 第一条用正向例句写活核心反差，用 `signature_ratio` + `style-drift` 管频次而非删口癖**；
 3. **「初来乍到」导致日常群隐身**：`claude/engage.md` 写了「它初来乍到，不抢别人的戏」，导致日常群（`174408629`）18 拍被 Planner 跳过 14 拍（78%）→ 去掉「初来乍到」，明确列出可自然搭腔的日常话题；
 4. **语感锚点过泛导致串味**：`claude` 放宽日常发言后冒出「我瞅瞅」「可不嘛」这类豪爽口吻，偏离书卷客气底色 → 用角色专属语境微句钉死用词质感，不靠堆禁词表；
-5. **事后挪目标不复测**：某轮调 `gemini` 看到 R3 主场 `P50=33 / >28字=53%` 红灯后直接放宽 `engage.md` 到 `24/35%` 并删掉 `group.md` 短句锚点，却未补跑 R4 → 9 键同时是 `style-drift` 触发阈值，任何改动后都必须重跑回放并完整贴出红黄绿灯汇总表。
+5. **事后挪目标不复测**：某轮调 `gemini` 看到 R3 主场 `P50=33 / >28字=53%` 红灯后直接放宽 `engage.md` 到 `24/35%` 并删掉 `group.md` 短句锚点，却未补跑 R4 → 量化键同时是 `style-drift` 触发阈值，任何改动后都必须重跑回放并完整贴出红黄绿灯汇总表；
+6. **前馈与闭环左右互搏**：静态 `group.md` 写死窄带字数（如「一句话十几二十字点到位就收」）会把模型钉在等长句区间，与 `short_ratio` / `multi_msg_ratio` 闭环对着拉 → 启用 `short_ratio` / `multi_msg_ratio` 时务必同步松绑 `group.md`，允许两三字脱口而出与自然拆条连发，同时保持 `say_*` 硬上限（`SAY_ROUND_LIMIT = 6`）对模型完全静默。
 
 ---
 
