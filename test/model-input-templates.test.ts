@@ -229,7 +229,8 @@ const notMaster = (): boolean => false;
 
 /** 自由拍 shard（2026-11-06 合并）：真状态机 collectShard → 拍到期 onShard（submitShardRound 的渲染入口）。 */
 function triggerFreeShard(): Triggered & { collected: boolean } {
-  const clock = fakeClock(1_000);
+  // 白天（2026-11-04 10:00）：宵禁（本地 02:00–09:00）内不提交自由拍，显式本地时刻避免 `new Date(1_000)` 的时区巧合
+  const clock = fakeClock(stamp(10, 0));
   let text = "";
   const engage = createEngageNext({
     groups: () => [GROUP],
@@ -255,7 +256,7 @@ function triggerFreeShard(): Triggered & { collected: boolean } {
 
 /** 自由拍静默自主轮（2026-12-15 按小时期望改造）：纯安静累计到 freeBrowsePerHour 抖动区间采样点到点 → onFreeIdle。 */
 function triggerFreeBrowse(): Triggered & { gateOpen: boolean; gateOpenEarly: boolean } {
-  // 白天（2026-11-04 10:00）：宵禁（本地 00:00–08:00）内静默计时暂停，不到点
+  // 白天（2026-11-04 10:00）：宵禁（本地 02:00–09:00）内静默计时暂停，不到点
   const clock = fakeClock(stamp(10, 0));
   let text = "";
   let gateOpen = false;

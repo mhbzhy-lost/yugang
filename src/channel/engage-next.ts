@@ -22,8 +22,8 @@
  * （onShard 非 "skipped"）、yieldTo 让行、宿主经 noteActivity 报告的 @ 轮 / ambient 轮等一切
  * 非自主浏览轮——顺手清零静默计时并作废浏览门；非 @ 消息在 shard 缓冲等待拍到期及 onShard
  * 评估期间只暂停静默计时不重置，若策略判 skip（onShard 返回 "skipped"）则保留已累计静默继续
- * 计时，不被零星跳拍消息反复打断。会话忙与禁言时段（本地 00:00–08:00 / 12:00–14:00 /
- * 18:00–19:00）同样只暂停不重置（不欠账也不补发）；单次 tick 的 dt 封顶 10 秒，休眠跳跃 /
+ * 计时，不被零星跳拍消息反复打断。会话忙与宵禁时段（本地 02:00–09:00）同样只暂停不重置
+ * （不欠账也不补发）；单次 tick 的 dt 封顶 10 秒，休眠跳跃 /
  * 解忙首 tick 不会一次性累满。windowId 用 free- 前缀（chatKey+时刻 sha256 派生），语义只是
  * 「此刻的浏览授权」，下一次群聊活跃即作废；宿主与工具侧经 videoBrowseGateOf 查询（纯观测，
  * fail closed）。
@@ -300,7 +300,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
   /** 消息拍（由 1 秒 tick 比对 lastBeatAt 驱动，热改下一拍生效）：只负责非空 shard 的提交。
    *  - 在途（轮 / 换页 / 收图）→ 本拍作废，消息留到下一拍；
    *  - 有正在攒的 @ 组 → 让行，不提交；
-   *  - 禁言时段（本地 00:00–08:00 宵禁 / 12:00–14:00 午休 / 18:00–19:00 晚饭）→ 不提交拍
+   *  - 宵禁时段（本地 02:00–09:00）→ 不提交拍
    *    （消息留收集器顺延到解禁第一拍；拍间可能超上限丢最旧）；@ 必答不经这里，照常；
    *  - 空拍 → 什么都不做（不掷骰、不回调、不作废门）；静默自主计时由 tickIdle 独立推进；
    *  - 有消息 → 顺手作废浏览门、清零静默计时后提交一拍 ambient（背压与失败回收沿用 flushShard），
@@ -310,7 +310,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     state.lastBeatAt = at;
     if (deps.busy(chatKey)) return false;
     if (deps.yieldTo?.(chatKey) === true) return false;
-    // 禁言时段（宵禁/午休/晚饭）：不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
+    // 宵禁时段（本地 02:00–09:00）：不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
     if (isCurfewAt(at)) return false;
     if ((state.shard?.messages.length ?? 0) === 0) return false;
     const dropped = state.droppedSinceBeat ?? 0;
