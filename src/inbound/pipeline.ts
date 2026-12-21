@@ -4,7 +4,7 @@
  * 零加载期副作用：不创建全局定时器、不读 env；注册顺序仍由 src/index.ts 显式排列。
  */
 import type { Context } from "@earendil-works/chord/context";
-import type { Conversation, SettledSubmissionRecord } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, SettledSubmissionRecord } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
 import type { Middleware } from "../app/app.ts";
 import type { SubmitRoundInput } from "../app/rounds.ts";
@@ -136,6 +136,8 @@ export interface InboundPipelineDeps {
   groupNameOf?: (chatKey: string) => string | undefined;
   /** 可选：`/切换人格` 落盘后同步刷新宿主内存里的活跃人格特别关注名单。 */
   onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
+  /** 可选：私聊 `/new` 重置会话后联动销毁该会话绑定的宿主工作区（主鱼会话沙盒 `conv:<id>`）。 */
+  onConversationReset?: (convId: ConversationId) => Promise<void> | void;
   /** `/eh` 闸前直通命令：白名单群 / 热开关 / 模型链 / 运行器 / 熔断器 / 用量回调。 */
   ehGroups?: ReadonlySet<string>;
   /** 非主人可用 `/avscan` 的 QQ 群号白名单（宿主注入 `.env GROUPS`，与 screenshotGroups 同口径）；缺省空集 = 任意 QQ 群（私聊非主人一律不放行）。 */
@@ -212,6 +214,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     renderQqScreenshot,
     groupNameOf,
     onPersonaSwitched,
+    onConversationReset,
     ehGroups,
     avscanGroups,
     browserEnabled,
@@ -404,6 +407,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(renderQqScreenshot ? { renderQqScreenshot } : {}),
       ...(groupNameOf ? { groupNameOf } : {}),
       ...(onPersonaSwitched ? { onPersonaSwitched } : {}),
+      ...(onConversationReset ? { onConversationReset } : {}),
       ...(ehGroups ? { ehGroups } : {}),
       // `/avscan` 截图搜番机械命令：非主人白名单 = .env GROUPS（与 /截图 同口径透传）
       ...(avscanGroups ? { avscanGroups } : {}),

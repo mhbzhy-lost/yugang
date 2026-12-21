@@ -395,7 +395,9 @@ test("私聊 /new：reset 与工具面落库后触发 onConversationReset 销毁
     setLookDisabled: () => {},
     conversationBusy: () => false,
     compactWithGuard: async () => ({ compacted: false, entries: 0, chars: 0 }),
-    onConversationReset: (convId) => destroySandboxScope(sandbox.client, mainSandboxScopeOf(convId)),
+    onConversationReset: (convId) => {
+      void destroySandboxScope(sandbox.client, mainSandboxScopeOf(convId));
+    },
   });
   const msg = { chatKey: "qq:private:10001", text: "/new", messageId: "500" } as ChannelMessage;
 
@@ -431,11 +433,16 @@ test("私聊 /new：reset 与工具面落库后触发 onConversationReset 销毁
   assert.deepEqual(events, ["reset", "commit", "sessionToolChangeFor"]);
 });
 
-test("runtime 装配：/new 的 onConversationReset 调 newsSandboxClient() 取实例（而非传工厂）并销毁 mainSandboxScopeOf(convId)", () => {
+test("runtime 装配：/new 的 onConversationReset 调 newsSandboxClient() 取实例（而非传工厂）并销毁 mainSandboxScopeOf(convId)，且经入站管线透传到命令路由", () => {
   const src = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
   assert.match(
     src,
-    /onConversationReset:\s*\((\w+)\)\s*=>\s*destroySandboxScope\(\s*newsSandboxClient\(\)\s*,\s*mainSandboxScopeOf\(\1\)\s*\)/,
+    /onConversationReset:\s*\((\w+)\)\s*=>\s*\{\s*void destroySandboxScope\(\s*newsSandboxClient\(\)\s*,\s*mainSandboxScopeOf\(\1\)\s*\);\s*\}/,
     "runtime.ts 必须以 newsSandboxClient() 的返回值（实例）调 destroySandboxScope",
   );
+  // createInboundPipeline 是 runtime → createCommandHandler 的唯一桥：钩子必须声明、解构并透传，否则 /new 的销毁会被静默丢掉
+  const pipeline = readFileSync(join(ROOT, "src", "inbound", "pipeline.ts"), "utf8");
+  assert.match(pipeline, /onConversationReset\?:\s*\(convId: ConversationId\)\s*=>\s*Promise<void>\s*\|\s*void/, "InboundPipelineDeps 必须声明 onConversationReset");
+  assert.match(pipeline, /^\s*onConversationReset,\s*$/m, "createInboundPipeline 必须解构 onConversationReset");
+  assert.match(pipeline, /\.\.\.\(onConversationReset \? \{ onConversationReset \} : \{\}\),/, "命令路由 deps 必须透传 onConversationReset");
 });
