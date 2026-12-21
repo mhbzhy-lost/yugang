@@ -217,6 +217,45 @@ test("整组自身只按 messageId / arrivalSeq 精确剔除；缺 seq/id 的背
   );
 });
 
+test("整组单侧缺 messageId 时仍按 arrivalSeq 精确去重：bucket 行同时带 id 与 seq、整组同行只带 seq，不得把整组自己重复拼进背景", () => {
+  // 生产入站的 bucket 行一律同时带 messageId 与 arrivalSeq；整组消息可能只带其中一侧（早期快照 / 外部构造）。
+  // 匹配必须「任一侧精确命中即整组自己」：先查 id 不命中就放弃，会把整组自己当真背景重复拼进去。
+  const anchor = msg({ userId: 7, text: "整组第二句", messageId: 3, arrivalSeq: 3 });
+  const bucket = [
+    { arrivalSeq: 1, messageId: 1, userId: 7, nickname: "A", text: "整组第一句", at: 0 },
+    { arrivalSeq: 2, messageId: 2, userId: 7, nickname: "A", text: "真背景", at: 0 },
+    { arrivalSeq: 3, messageId: 3, userId: 7, nickname: "A", text: "整组第二句", at: 0 },
+  ];
+  // 整组只带 arrivalSeq：seq 1 / seq 3 必须按序号精确剔除，只剩 seq 2
+  const seqOnlyBurst: BurstMessage[] = [
+    { userId: 7, nickname: "A", text: "整组第一句", at: 0, mentionsBot: false, replyIds: [], arrivalSeq: 1 },
+    { userId: 7, nickname: "A", text: "整组第二句", at: 0, mentionsBot: false, replyIds: [], arrivalSeq: 3 },
+  ];
+  assert.deepEqual(
+    backgroundFor(anchor, bucket, seqOnlyBurst).map((line) => line.messageId),
+    [2],
+    "整组自己必须按 arrivalSeq 精确剔除，不得重复拼进背景",
+  );
+  assert.deepEqual(
+    senderHistoryFor(anchor, bucket, seqOnlyBurst, 5).map((line) => line.messageId),
+    [2],
+    "发送者历史补读走同一套匹配",
+  );
+  // 镜像：整组只带 messageId → 按 id 精确剔除
+  const idOnlyBurst: BurstMessage[] = [
+    { userId: 7, nickname: "A", text: "整组第一句", at: 0, mentionsBot: false, replyIds: [], messageId: 1 },
+    { userId: 7, nickname: "A", text: "整组第二句", at: 0, mentionsBot: false, replyIds: [], messageId: 3 },
+  ];
+  assert.deepEqual(backgroundFor(anchor, bucket, idOnlyBurst).map((line) => line.messageId), [2]);
+  // 两者都不命中的行（seq / id 都不在整组里）仍然是真背景
+  const otherLine = { arrivalSeq: 4, messageId: 4, userId: 8, nickname: "B", text: "插话", at: 0 };
+  assert.deepEqual(
+    backgroundFor(anchor, [...bucket, otherLine], seqOnlyBurst).map((line) => line.messageId),
+    [2],
+    "锚点之后的行照旧不进背景，与去重无关",
+  );
+});
+
 test("bypass 直通段整组合并：指令落在中间不丢、pos 与 neg 同时保留、多条同类逗号拼接", () => {
   const burst: BurstMessage[] = [
     { userId: 7, nickname: "A", text: "画一只猫", at: 0, mentionsBot: false, replyIds: [], payload: { pos: "1girl, cat", neg: "blurry" } },

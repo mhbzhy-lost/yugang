@@ -203,6 +203,26 @@ test("isAgentConfigAligned：只有 model / thinkingLevel / maxTurns / tools 全
   assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { remove: ["watch", "config"] } }, sorted), true);
 });
 
+test("isAgentConfigAligned：tools 为 null / { add } / 字符串 remove / 多余键等异常或旧形态一律安全判为不一致（交 configure 自愈），绝不抛 TypeError", () => {
+  const target = { model: MODEL, thinkingLevel: null, maxTurns: AGENT_MAX_TURNS, tools: { remove: [{ name: "config" } as ToolRegistration] } };
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: null }, target), false, "旧库 tools: null");
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { add: ["read"] } }, target), false, "旧库 { add } 形态");
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { remove: "config" } }, target), false, "remove 不是字符串数组");
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { remove: ["config"], extra: 1 } }, target), false, "多余键：configure 重写后字段不会逐字相同");
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { remove: [1] } }, target), false, "非字符串名字");
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: {} }, target), false, "空对象（无 remove）");
+  // 目标数组形态 / null 形态遇到同样的异常值同样安全
+  const asArray = { ...target, tools: [{ name: "look" } as ToolRegistration] };
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: null }, asArray), false);
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { add: ["read"] } }, asArray), false);
+  const nullTools = { ...target, tools: null };
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: null }, nullTools), false, "目标 null 要求字段不存在，库中显式 null 不算不存在");
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { add: ["read"] } }, nullTools), false);
+  // 口径对称：目标与库中重复项数量不同即不一致（configure 原样落盘不去重）
+  const dupTarget = { ...target, tools: { remove: [{ name: "config" } as ToolRegistration, { name: "config" } as ToolRegistration] } };
+  assert.equal(isAgentConfigAligned({ ...alignedDraft(), tools: { remove: ["config"] } }, dupTarget), false, "目标有重复项而库中没有：configure 会写出不同内容");
+});
+
 test("installStartupMigrations：AgentDoc 与目标全字段一致时跳过 configure，但仍预热 conversationModelCache", async () => {
   // 私聊 remove 集合故意与 sessionToolChangeFor 的字典序相反：集合一致即视为对齐
   const registered = new Map([reg("config"), reg("watch"), reg("remind"), reg("dispatch_research")]);

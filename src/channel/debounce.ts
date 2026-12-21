@@ -55,7 +55,10 @@ export interface DebounceMessage {
 
 /** 最近流水里的一条（背景栏与 burst 共用同一套字段）。 */
 export interface RecentChatMessage {
-  /** 收到这一帧时分配的单调序号（生产入站一律带）。没有序号的旧流水无法被定位与去重：背景匹配一律保守保留。 */
+  /**
+   * 收到这一帧时分配的单调序号（生产入站一律带）。背景定位按序号过滤（只取锚点之前的行）；
+   * 整组去重按 arrivalSeq 或 messageId 任一精确命中——两者都没有的旧流水无法被定位与去重，一律保守保留。
+   */
   arrivalSeq?: number;
   messageId?: number | string;
   userId: string | number;
@@ -300,11 +303,11 @@ function burstMatcher(burst: readonly BurstMessage[]): (line: RecentChatMessage)
   }
   // 既没 id 也没序号的行绝不按「同人同话」剔除：同一个人隔一会儿再说一次同一句话是两件事，
   // 按文本删会把真背景误删（丢上下文）；证明不了「就是整组里那一条」就保留。
-  return (line) => {
-    if (line.messageId !== undefined) return ids.has(String(line.messageId));
-    if (line.arrivalSeq !== undefined) return seqs.has(line.arrivalSeq);
-    return false;
-  };
+  // 任一侧精确命中即为整组自己：bucket 行通常同时带 id 与 seq，而整组消息可能只带其中一侧，
+  // 先查 id 不命中就放弃会把整组自己当真背景重复拼进去。
+  return (line) =>
+    (line.arrivalSeq !== undefined && seqs.has(line.arrivalSeq))
+    || (line.messageId !== undefined && ids.has(String(line.messageId)));
 }
 
 /**

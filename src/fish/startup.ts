@@ -36,9 +36,12 @@ export interface TargetAgentConfig {
   readonly tools: AgentChange["tools"];
 }
 
-/** 名字集合的规范形：去重后字典序（sessionToolChangeFor 的落盘顺序）。 */
-function canonicalNames(names: readonly string[]): string[] {
-  return [...new Set(names)].sort();
+/**
+ * 名字数组的比较形：仅排序、不去重（pi-durable `configure()` 对 `{ remove }` 按 `tools.remove.map((t) => t.name)` 原样落盘，
+ * 不去重不排序）；比较时两侧同一口径，目标与库中的重复项数量不同即不一致。
+ */
+function sortedNames(names: readonly string[]): string[] {
+  return [...names].sort();
 }
 
 /**
@@ -46,8 +49,9 @@ function canonicalNames(names: readonly string[]): string[] {
  *  - model：按 provider / modelId 判等（ModelRef 的全部字段）；
  *  - thinkingLevel：目标 null 要求字段不存在（库中残留 "high" 即漂移），否则字面相等；
  *  - maxTurns：缺失或不等都不一致；
- *  - tools：目标 null 要求字段不存在；目标 { remove } 要求库中同为 { remove } 且名字集合一致（顺序无关，
- *    库中有重复项视为不一致）；目标数组要求库中同为数组且逐项同序；目标 undefined 不约束；
+ *  - tools：目标 null 要求字段不存在；目标 { remove } 要求库中恰为只含 remove 字符串数组的 `{ remove }` 且名字数组仅顺序无关地一致
+ *    （库中为 null / { add } / 字符串 / 非字符串项 / 多余键 / 重复项数量不同均不一致，且一律安全返回 false 交 configure 自愈，绝不抛 TypeError）；
+ *    目标数组要求库中同为数组且逐项同序；目标 undefined 不约束；
  *  - modelTools：目标恒为清除，库中残留任何非 undefined 值（string[] / { add } / { remove }）都不一致。
  */
 export function isAgentConfigAligned(current: AgentStateLike | undefined, target: TargetAgentConfig): boolean {
@@ -72,9 +76,16 @@ export function isAgentConfigAligned(current: AgentStateLike | undefined, target
       tools.every((tool, index) => currentTools[index] === tool.name)
     );
   }
-  if (currentTools === undefined || Array.isArray(currentTools)) return false;
-  const expected = canonicalNames(tools.remove.map((tool) => tool.name));
-  const actual = [...currentTools.remove].sort();
+  // 结构守卫：库中 tools 必须是「只含 remove 一个键、remove 为字符串数组」的对象，其它任何形态（null / { add } / 字符串 /
+  // 非字符串项 / 多余键）都不是 configure 会写出的内容，安全判为不一致交 configure 自愈，绝不抛 TypeError
+  if (!currentTools || typeof currentTools !== "object" || Array.isArray(currentTools)) return false;
+  const rawRemove = (currentTools as { remove?: unknown }).remove;
+  if (!Array.isArray(rawRemove) || Object.keys(currentTools).length !== 1 || !rawRemove.every((x): x is string => typeof x === "string")) {
+    return false;
+  }
+  // 与 configure() 落盘同口径：不去重、仅排序（sessionToolChangeFor 的注册表来源本身无重复，去重只会掩盖目标与库中的差异）
+  const expected = sortedNames(tools.remove.map((tool) => tool.name));
+  const actual = sortedNames(rawRemove);
   return expected.length === actual.length && expected.every((name, index) => actual[index] === name);
 }
 

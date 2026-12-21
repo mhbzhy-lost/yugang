@@ -9,7 +9,8 @@
  * 不变量：
  * - **绝不创建、绝不写入、绝不改 WAL**：`openFishDbReadOnly` 只是 `readOnly: true` 打开的薄封装，
  *   不做 `existsSync`、不吞「库不存在」异常、不建空库——缺文件该报错还是降级，由各调用方自己决定
- *   （`browser-audit` / `slang report` 抛错，`lore-report` / `prompt-inspect` / `memory report` 附 warnings 降级）；
+ *   （`browser-audit` / `slang report` / `memory report` 直接抛错：前两者先 `existsSync` 再抛带路径的说明，memory report 由 `node:sqlite`
+ *   抛 `SQLITE_CANTOPEN`；`lore-report` / `prompt-inspect` 先 `existsSync` 探测后附 warnings 降级）；
  * - **缺表降级只限文档查询**：`querySessionDocs` / `queryConversationDoc` / `queryAllConversationDocs`
  *   遇缺 `documents` / `document_revisions` 表安全返回 `[]` / `undefined`（保留 memory/report 的降级语义）；
  *   `queryWindowEntries` 不吞缺 `entries` 表的错，由调用方按各自语义先探测；

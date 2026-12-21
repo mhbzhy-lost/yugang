@@ -68,7 +68,7 @@ import {
 } from "../qq/round-input.ts";
 import { personaOf } from "../qq/voice-route.ts";
 import { modelSupportsImage, resolveThinking } from "../model/config.ts";
-import { classifyFallbackError, modelKey, type FallbackErrorClassification } from "../model/fallback.ts";
+import { classifyFallbackError, modelKey, type FallbackErrorClassification, type RecordFailureOptions } from "../model/fallback.ts";
 import { stripLoreMentionTargets } from "../prompt/lore.ts";
 import type { RoundEnrichInput } from "./module.ts";
 import type { BootRoundView } from "./boot.ts";
@@ -645,19 +645,22 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       let lastPlacedEntryId: EntryId | undefined;
       let forcedCompactRan = false;
       try {
-        // ── 候选环：单候选与多候选共用同一循环；两模式的刻意差异全部写成显式策略，不得静默抹平 ──────
-        const isSingleCandidate = candidates.length === 1;
-        /** 跨候选累计的提交次数（首个候选的第 1 次提交 = 1）；单候选下与轮内尝试序号 attempt 同值。 */
+        // ── 候选环：单模型链与多模型链共用同一循环；两模式的刻意差异全部写成显式策略，不得静默抹平 ──────
+        // 单 / 多模型链只看配置链长度，不看本轮过滤后剩下的候选数：双模型链 [M1, M2] 在 M1 熔断打开（冷却 / 探针占位）
+        // 时 selectCandidates / 忙态过滤只剩 [M2]，仍是有兜底的链——不得退化成无兜底单模型的 3 次重试 + 预置强制换页，
+        // 也不得让忙态沿用 M1 的轮把记账对象从实际生效的 M1 换成候选 M2。
+        const isSingleModelChain = chainRefs.length <= 1;
+        /** 跨候选累计的提交次数（首个候选的第 1 次提交 = 1）；单模型链下与轮内尝试序号 attempt 同值。 */
         let totalSubmits = 0;
-        /** 多候选：末级候选遇 normal 权重瞬态错误只同模型重试一次；切到新候选时重置。 */
+        /** 多模型链：末级候选遇 normal 权重瞬态错误只同模型重试一次；切到新候选时重置。 */
         let sameModelRetried = false;
-        /** 单候选：末次尝试前是否预置强制换页的判定依据（上一次 model_error 的分类）。 */
+        /** 单模型链：末次尝试前是否预置强制换页的判定依据（上一次 model_error 的分类）。 */
         let lastClassification: FallbackErrorClassification | undefined;
         /**
          * 单次提交（两模式共用的执行体）：
          *  - 非首次提交先查原 entry 是否仍在活跃页（canContinueOnEntry），在则 continue 不重复落盘；
          *  - continue 的 nothing_to_answer / ConversationBusy 回退 input；
-         *  - input 的 recordEntry：单候选仅首次尝试且尚无落盘 entry 才记（attempt === 1），多候选只要没有落盘 entry 就重记。
+         *  - input 的 recordEntry：单模型链仅首次尝试且尚无落盘 entry 才记（attempt === 1），多模型链只要没有落盘 entry 就重记。
          */
         const submitOnce = async (): Promise<void> => {
           const stillOnPage = totalSubmits > 1 && await canContinueOnEntry(conv, lastPlacedEntryId, ctx);
@@ -680,7 +683,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             run = await runSubmission(
               "input",
               activeSubmitContent,
-              isSingleCandidate ? totalSubmits === 1 && lastPlacedEntryId === undefined : lastPlacedEntryId === undefined,
+              isSingleModelChain ? totalSubmits === 1 && lastPlacedEntryId === undefined : lastPlacedEntryId === undefined,
             );
           }
           settled = run.result;
@@ -695,9 +698,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
         candidateLoop: for (let idx = 0; idx < candidates.length; idx++) {
           const cand = candidates[idx]!;
-          // 切模权限：忙态入场的轮沿用在用的候选；只有本会话已无其它在途轮且不在换页时才允许切到下一候选
+          // 切模权限：忙态入场的轮沿用在用的候选；只有本会话已无其它在途轮且不在换页时才允许切到下一候选。
+          // 首候选按入场口径（空闲入场才配置首选模型），后续候选一律按实时在途状态裁定：空闲入场的轮在等待首选模型期间
+          // 可能有并发轮进入，不能用 stale 的 !wasBusyOnEntry 放行切模。
           const canSwitchNow = !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1;
-          const canConfigureModel = !wasBusyOnEntry || (idx > 0 && canSwitchNow);
+          const canConfigureModel = idx === 0 ? !wasBusyOnEntry : canSwitchNow;
           if (idx > 0 && !canConfigureModel) {
             // 仍有并发轮在途，无法安全改写 AgentDoc.model：中止切换，绝不拿旧模型结果污染兜底模型熔断器
             break candidateLoop;
@@ -720,16 +725,27 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             imageFallbackStripped = true;
             await stripRetainedImagesForTextModel("纯文本候选开跑前剥离滞留历史图片");
           }
-          // 熔断器记账对象：单候选记候选本身（含忙态沿用 active 的情形，与合并前的单候选实现一致），多候选记当前生效模型
-          const circuitRef = isSingleCandidate ? cand.candidate : activeRef;
+          // 熔断器记账对象：永远记到实际发起请求的模型（activeRef）。忙态入场的轮沿用在用的 M1 时，候选里可能只剩健康的 M2，
+          // 但请求仍打向 M1——若按候选记账，M1 的故障会污染从未被调用的 M2 熔断器。
+          const circuitRef = activeRef;
+          /**
+           * 半开探针租约只随「候选即实际生效模型」透传（与 runWithModelFallback 一致）：忙态沿用 M1 时，
+           * 候选 M2 的探针令牌绝不交给 M1 的记账。
+           */
+          const failureOptions = (): RecordFailureOptions | undefined => {
+            const probeToken: symbol | undefined = "probeToken" in cand ? cand.probeToken : undefined;
+            if (probeToken === undefined) return undefined;
+            const sameModel = circuitRef.provider === cand.candidate.provider && circuitRef.modelId === cand.candidate.modelId;
+            return sameModel ? { probeToken } : undefined;
+          };
 
           try {
             for (;;) {
               totalSubmits += 1;
-              /** 单候选的轮内尝试序号：单候选下每次提交即一次尝试，与 totalSubmits 同值（多候选不使用）。 */
+              /** 单模型链的轮内尝试序号：单模型链下每次提交即一次尝试，与 totalSubmits 同值（多模型链不使用）。 */
               const attempt = totalSubmits;
-              // 单候选：末次尝试前预置一次强制换页（硬不可用类不换页；只清 lastPlacedEntryId，不动 placedImageEntries）
-              if (isSingleCandidate && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
+              // 单模型链：末次尝试前预置一次强制换页（硬不可用类不换页；只清 lastPlacedEntryId，不动 placedImageEntries）
+              if (isSingleModelChain && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
                 forcedCompactRan = true;
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
@@ -746,16 +762,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               const reason = (settled as { reason?: string }).reason;
               const detail = (settled as { detail?: string }).detail ?? "";
               const aborted = submissionAborted(settled);
-              // 多候选：本轮已开口后收尾异常只记失败、绝不切下一候选也不重试；非 model_error 直接中止候选环
-              if (!isSingleCandidate && totalSayCount > 0) {
+              // 多模型链：本轮已开口后收尾异常只记失败、绝不切下一候选也不重试；非 model_error 直接中止候选环
+              if (!isSingleModelChain && totalSayCount > 0) {
                 if (reason === "model_error") {
-                  modelCircuit.recordFailure(circuitRef, classifyFallbackError(detail, undefined, { aborted }));
+                  modelCircuit.recordFailure(circuitRef, classifyFallbackError(detail, undefined, { aborted }), failureOptions());
                 }
                 break candidateLoop;
               }
               if (reason !== "model_error") {
-                // 单候选：是否重试交给 shouldRetryRoundAttempt 裁定（多候选已在上方中止）
-                if (!isSingleCandidate || !shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+                // 单模型链：是否重试交给 shouldRetryRoundAttempt 裁定（多模型链已在上方中止）
+                if (!isSingleModelChain || !shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
                   break candidateLoop;
                 }
                 continue;
@@ -763,8 +779,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
               const classification = classifyFallbackError(detail, undefined, { aborted });
               lastClassification = classification;
-              // context_overflow：还没强制换页过就先换页再由同候选重试（单候选要求本轮尚未开口，且仅非末次尝试才继续）
-              if (classification.kind === "context_overflow" && !forcedCompactRan && (!isSingleCandidate || totalSayCount === 0)) {
+              // context_overflow：还没强制换页过就先换页再由同候选重试（单模型链要求本轮尚未开口，且仅非末次尝试才继续）
+              if (classification.kind === "context_overflow" && !forcedCompactRan && (!isSingleModelChain || totalSayCount === 0)) {
                 forcedCompactRan = true;
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
@@ -773,10 +789,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                   placedImageEntries.length = 0;
                   console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
-                if (!isSingleCandidate || attempt < MAX_MODEL_ATTEMPTS) continue;
+                if (!isSingleModelChain || attempt < MAX_MODEL_ATTEMPTS) continue;
               }
-              modelCircuit.recordFailure(circuitRef, classification);
-              if (isSingleCandidate) {
+              modelCircuit.recordFailure(circuitRef, classification, failureOptions());
+              if (isSingleModelChain) {
                 if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
                   break candidateLoop;
                 }
@@ -784,10 +800,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 continue;
               }
 
-              // 多候选：按分类切下一候选 / 末级同模型重试一次 / 中止
+              // 多模型链：按分类切下一候选 / 末级同模型重试一次 / 中止
               const next = candidates[idx + 1];
-              const canSwitchToNext = !wasBusyOnEntry
-                || (!compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1);
+              // 在 await submitOnce() 之后按实时状态现算：空闲入场的轮在等待首选模型期间可能有并发轮进入（activeSubmitRounds ≥ 2），
+              // 此时切模会让并发轮拿着旧模型的预期跑在兜底上、纯文本兜底前的剥图还会剥掉并发轮的图——绝不用 stale 的 !wasBusyOnEntry 短路
+              const canSwitchToNext = !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1;
               if (classification.failover && next && canSwitchToNext) {
                 // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
                 // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
