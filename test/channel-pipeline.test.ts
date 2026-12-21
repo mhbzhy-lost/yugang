@@ -168,7 +168,9 @@ test("engage-mode / engage-next：QQ 与微信群键都识别，平台隔离", (
 
 test("engage-next：字符串 userId 的微信 shard 照常收集并在拍到期提交", async () => {
   const shards: { chatKey: string; messages: readonly EngageShardItem[] }[] = [];
-  let now = 0;
+  // 显式白天本地时间：宵禁判定按本机时区取小时，不能再依赖 `new Date(0)` 的时区巧合
+  const base = new Date(2026, 11, 8, 10, 0).getTime();
+  let now = base;
   let timer: { flush: () => void } | undefined;
   const engage = createEngageNext({
     groups: () => ["qq:group:123", "wechat:group:room1@chatroom"],
@@ -191,7 +193,7 @@ test("engage-next：字符串 userId 的微信 shard 照常收集并在拍到期
   engage.start();
   assert.equal(engage.collectShard("wechat:group:room1@chatroom", { userId: "wxid_abc", nickname: "A", text: "hi", at: 100 }), true);
   assert.equal(engage.collectShard("qq:group:123", { userId: 10001, nickname: "B", text: "yo", at: 200 }), true);
-  now = 1_001;
+  now = base + 1_001;
   timer!.flush();
   await Promise.resolve();
   assert.deepEqual(shards.map((s) => [s.chatKey, s.messages.map((m) => String(m.userId))]), [

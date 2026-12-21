@@ -110,14 +110,14 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   设 N = 最近 N 条再剔已读。主人 `/` 指令与私聊不走这条回复延时。
 - **自由拍（非 @ 消息）**：按 `engage.freeSeconds`（缺省 60 秒）一拍合并全部发送者成一轮 ambient；
   空拍不提交；另有一条与拍长解耦的静默计时：纯安静累计到 `engage.freeBrowsePerHour`（缺省 1 次/小时，间隔 ±30% 抖动）
-  的采样间隔即起 `[主动交流机会]`；禁言时段（宵禁 00:00–08:00、午休 12:00–14:00、晚饭 18:00–19:00）拍不提交、静默计时暂停。
+  的采样间隔即起 `[主动交流机会]`；宵禁时段（本地 02:00–09:00，左闭右开）拍不提交、静默计时暂停，其余时段全面放开。
 - **门内还可以沉默**：模型可以选择不调用 `say_*`——沉默是合法终态。
 
 ## 外部信息源两管线
 
 鱼不止被动接话，还有自主浏览与定时新闻两条外部链路：
 
-- **会话自主浏览**：自由活动群按 `engage.freeBrowsePerHour`（缺省 1 次/小时，0 = 恒关，禁言时段暂停）
+- **会话自主浏览**：自由活动群按 `engage.freeBrowsePerHour`（缺省 1 次/小时，0 = 恒关，宵禁 02:00–09:00 暂停）
   的静默计时（间隔 ±30% 抖动，群聊活跃即重置、不欠账）到点开门，才给当前（群 × 人格）会话一个零新增主动交流机会。会话用 `bili_search`
   按自由关键词经 DeepSeek Search 检索 B 站视频候选（默认近 60 天、不足自动放宽，零 B 站配额），
   用 `video` 实际观看（每轮最多 `video.browseMaxViewsPerRound`，缺省 5），再通过
@@ -221,7 +221,7 @@ src/
     gate.ts         门外规则闸（enter / skip 枚举）
     debounce.ts     15 秒静默合并状态机 + 整组上下文渲染（背景 / 锚点 / 整组标记）
     engage-next.ts  自由拍收集器与空拍自主门
-    curfew.ts       禁言时段表
+    curfew.ts       宵禁时段表（本地 02:00–09:00）
   tools/
     manifest.ts     四件套严格解析器（TOOL.md + schema.json + 可选 messages.json + 动态词表）
     loader.ts       工具包发现注册：manifest ↔ factory 一一对应，全静态工具面在这里装配

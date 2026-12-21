@@ -257,8 +257,8 @@ async function f4(): Promise<void> {
   curfew.engage.collectShard(GROUP, shardItem(1));
   curfew.clock.advance(60_000);
   assert.equal(curfew.submits.length, 0, "宵禁内不提交 ambient 拍");
-  // 整段宵禁（到 08:00 前）零随机零触发
-  curfew.clock.advance(5 * 3_600_000 - 122_000);
+  // 整段宵禁（03:00 起到 09:00 前，已走 61s + 60s）零随机零触发
+  curfew.clock.advance(6 * 3_600_000 - 122_000);
   assert.equal(curfew.randomCalls(), 0, "整段宵禁不消耗随机数");
   assert.equal(curfew.idles.length, 0, "整段宵禁零触发");
   curfew.engage.stop();

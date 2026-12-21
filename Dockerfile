@@ -21,7 +21,7 @@ FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d18
 #   socat           ComfyUI 端点只认 127.0.0.1（防 SSRF 的安全不变量），靠它转发到宿主机隧道
 #   python3+venv    scripts/video-frames.py 需要 av + Pillow
 #   procps          pgrep：scripts/memory.ts 的活鱼护栏、运维排查
-#   tzdata          TZ=Asia/Shanghai（宵禁 00:00–08:00 与 localDay() 切日都依赖本地时区）
+#   tzdata          TZ=Asia/Shanghai（宵禁 02:00–09:00 与 localDay() 切日都依赖本地时区）
 #   ca-certificates HTTPS 出站
 #   libheif-examples + libheif-plugin-libde265
 #                   HEIC 解码。sharp 预编译包的 libheif **只带 AV1、没有 libde265**，

@@ -20,7 +20,7 @@
 #     代码的 tmp+rename 原子写天然可用（单文件 bind mount 才会 EBUSY）
 #   • user 501:501 与宿主用户一致，否则写出的文件宿主机侧动不了
 #   • init: true 收僵尸（socat fork / 子进程）
-#   • TZ 必须是 Asia/Shanghai：宵禁 00:00–08:00 与 localDay() 切日都按本地时区
+#   • TZ 必须是 Asia/Shanghai：宵禁 02:00–09:00 与 localDay() 切日都按本地时区
 #   • 不写 extra_hosts: host-gateway —— 那会覆盖 OrbStack 自带的
 #     host.docker.internal 映射（实测它本就直达宿主 loopback）
 

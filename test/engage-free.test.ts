@@ -120,34 +120,44 @@ test("宵禁拍：有消息也不提交，消息保留到白天第一拍（2026-
   r.engage.collectShard(GROUP, shardItem(2));
   r.clock.advance(60_000);
   assert.equal(r.submits.length, 0, "宵禁内不提交 ambient 拍");
-  // 推进到早上 8 点后（localAt(3) + 5h = 8 点）
-  r.clock.advance(5 * 3_600_000 - 62_000);
+  // 推进到早上 8 点：仍在宵禁 [2, 9) 内，再走一拍也不提交
+  r.clock.advance(5 * 3_600_000 - 62_000); // 03:00 → 08:00 前一拍边界
   r.clock.advance(60_000);
-  assert.equal(r.submits.length, 1, "白天第一拍要把夜里攒的消息提交");
+  assert.equal(r.submits.length, 0, "08:00 仍在宵禁内，不提交 ambient 拍");
+  // 推进到 09:00 解禁：第一拍把夜里攒下的消息提交
+  r.clock.advance(3_600_000);
+  assert.equal(r.submits.length, 1, "09:00 解禁后第一拍要把夜里攒的消息提交");
   assert.deepEqual(r.submits[0]?.items.map((m) => m.arrivalSeq), [1, 2], "夜里保留的消息不能丢");
   r.stop();
 });
 
-test("禁言时段边界：宵禁 00:00–08:00、午休 12:00–14:00、晚饭 18:00–19:00", () => {
-  assert.equal(isCurfewAt(localAt(0, 0)), true);
-  assert.equal(isCurfewAt(localAt(7, 59)), true);
-  assert.equal(isCurfewAt(localAt(8, 0)), false);
+test("禁言时段边界：仅宵禁 02:00–09:00（左闭右开），原午休 / 晚饭时段已全面放开", () => {
+  // 宵禁前：00:00–01:59 不禁言
+  assert.equal(isCurfewAt(localAt(0, 0)), false);
+  assert.equal(isCurfewAt(localAt(1, 59)), false);
+  // 宵禁内：02:00–08:59
+  assert.equal(isCurfewAt(localAt(2, 0)), true);
+  assert.equal(isCurfewAt(localAt(8, 59)), true);
+  // 09:00 解禁，其后全天放开（含原午休 12:00–14:00 与晚饭 18:00–19:00）
+  assert.equal(isCurfewAt(localAt(9, 0)), false);
   assert.equal(isCurfewAt(localAt(11, 59)), false);
-  assert.equal(isCurfewAt(localAt(12, 0)), true);
-  assert.equal(isCurfewAt(localAt(13, 59)), true);
+  assert.equal(isCurfewAt(localAt(12, 0)), false);
+  assert.equal(isCurfewAt(localAt(13, 59)), false);
   assert.equal(isCurfewAt(localAt(14, 0)), false);
   assert.equal(isCurfewAt(localAt(17, 59)), false);
-  assert.equal(isCurfewAt(localAt(18, 0)), true);
-  assert.equal(isCurfewAt(localAt(18, 59)), true);
+  assert.equal(isCurfewAt(localAt(18, 0)), false);
+  assert.equal(isCurfewAt(localAt(18, 59)), false);
   assert.equal(isCurfewAt(localAt(19, 0)), false);
+  assert.equal(isCurfewAt(localAt(23, 59)), false);
 });
 
-test("午休与晚饭禁言拍：不提交自由拍也不推进静默自主计时，解禁第一拍顺延提交", () => {
-  for (const [label, startHour, endHour] of [
-    ["午休", 12, 14],
-    ["晚饭", 18, 19],
+test("回归：原午休 / 晚饭 / 凌晨宵禁前段不再禁言，正常提交自由拍并推进静默自主计时", () => {
+  for (const [label, hour, minute] of [
+    ["原午休", 12, 10],
+    ["原晚饭", 18, 10],
+    ["原凌晨宵禁前段", 0, 10],
   ] as const) {
-    const clock = fakeClock(localAt(startHour, 10));
+    const clock = fakeClock(localAt(hour, minute));
     const submits: { chatKey: string; items: readonly EngageShardItem[] }[] = [];
     let idleCount = 0;
     const engage = createEngageNext({
@@ -159,8 +169,8 @@ test("午休与晚饭禁言拍：不提交自由拍也不推进静默自主计�
       onFreeIdle: () => {
         idleCount += 1;
       },
-      // 最高速率 12/h（下界 3.5 分钟）配下界随机数：若禁言期不暂停，解禁前一定会触发
-      config: () => ({ freeSeconds: 60, freeBrowsePerHour: 12, freeBatchMax: 50 }),
+      // 4 次/小时（下界 10.5 分钟）配下界随机数：纯安静时应正常推进静默计时并触发自主门
+      config: () => ({ freeSeconds: 60, freeBrowsePerHour: 4, freeBatchMax: 50 }),
       now: clock.now,
       setTimer: clock.setTimer,
       clearTimer: clock.clearTimer,
@@ -168,20 +178,17 @@ test("午休与晚饭禁言拍：不提交自由拍也不推进静默自主计�
       random: () => 0,
     });
     engage.start();
-    // 禁言期：静默计时暂停
-    clock.advance(61_000);
-    assert.equal(idleCount, 0, `${label}内不得触发自主门`);
-    // 有消息也不提交自由拍
+    // 有消息：一拍到期即正常提交自由拍
     engage.collectShard(GROUP, shardItem(1));
     engage.collectShard(GROUP, shardItem(2));
-    clock.advance(60_000);
-    assert.equal(submits.length, 0, `${label}内不得提交自由拍`);
-    // 推进到解禁时刻（endHour:00）后再走一拍
-    const remainMs = localAt(endHour, 0) - clock.now();
-    clock.advance(remainMs + 60_000);
-    assert.equal(submits.length, 1, `${label}解禁后第一拍应提交攒下的消息`);
+    clock.advance(61_000);
+    assert.equal(submits.length, 1, `${label}不得禁言：第一拍应提交消息`);
     assert.deepEqual(submits[0]?.items.map((m) => m.arrivalSeq), [1, 2]);
-    assert.equal(idleCount, 0, `${label}解禁后首拍（拍提交顺手重置）前不得触发自主门`);
+    // 纯安静：静默计时正常推进，满下界 10.5 分钟触发自主门
+    clock.advance(10 * 60_000);
+    assert.equal(idleCount, 0, `${label}纯安静未满下界不得触发`);
+    clock.advance(31_000);
+    assert.equal(idleCount, 1, `${label}纯安静满下界应触发自主门`);
     engage.stop();
   }
 });
@@ -601,31 +608,31 @@ test("noteActivity：已建相位的群清零静默计时并清浏览门；未�
   r.stop();
 });
 
-test("禁言时段暂停与解禁防齐射：跨午休 2 小时零触发零累加，解禁后只补足剩余静默（14:05:01）", () => {
-  const r = rig({ base: localAt(11, 50), config: IDLE_4_PER_HOUR, random: () => 0.5 });
-  r.clock.advance(10 * 60_000); // 11:50 → 12:00:00，已安静累计约 10 分钟
+test("禁言时段暂停与解禁防齐射：跨宵禁 02:00–09:00 零触发零累加，解禁后只补足剩余静默（09:05:01）", () => {
+  const r = rig({ base: localAt(1, 50), config: IDLE_4_PER_HOUR, random: () => 0.5 });
+  r.clock.advance(10 * 60_000); // 01:50 → 02:00:00，已安静累计约 10 分钟
   assert.equal(r.idles.length, 0);
-  r.clock.advance(2 * 3_600_000); // 跨午休 12:00–14:00
-  assert.equal(r.idles.length, 0, "午休内零触发");
-  assert.equal(r.randomCalls(), 1, "午休内不重抽（只有入睡前那一次采样）");
-  r.clock.advance(4 * 60_000); // 14:04:00
+  r.clock.advance(7 * 3_600_000); // 跨宵禁 02:00–09:00
+  assert.equal(r.idles.length, 0, "宵禁内零触发");
+  assert.equal(r.randomCalls(), 1, "宵禁内不重抽（只有入睡前那一次采样）");
+  r.clock.advance(4 * 60_000); // 09:04:00
   assert.equal(r.idles.length, 0, "解禁后不得瞬间齐射（累计被暂停而非清零，仍差 5 分钟）");
-  r.clock.advance(2 * 60_000); // 14:06:00
+  r.clock.advance(2 * 60_000); // 09:06:00
   assert.equal(r.idles.length, 1, "解禁后补足剩余静默恰好触发 1 次");
-  assert.equal(r.idles[0]!.at, localAt(14, 5) + 1_000, "触发点 = 解禁 + (15 分钟 − 入睡前累计)");
+  assert.equal(r.idles[0]!.at, localAt(9, 5) + 1_000, "触发点 = 解禁 + (15 分钟 − 入睡前累计)");
   r.stop();
 });
 
-test("宵禁中启动：到 08:00 解禁前零随机零触发，解禁后满 15 分钟才触发第 1 次", () => {
+test("宵禁中启动：到 09:00 解禁前零随机零触发，解禁后满 15 分钟才触发第 1 次", () => {
   const r = rig({ base: localAt(3), config: IDLE_4_PER_HOUR, random: () => 0.5 });
-  r.clock.advance(5 * 3_600_000 - 1_000); // 03:00 → 07:59:59
+  r.clock.advance(6 * 3_600_000 - 1_000); // 03:00 → 08:59:59
   assert.equal(r.randomCalls(), 0, "宵禁内不采样");
   assert.equal(r.idles.length, 0, "宵禁内零触发");
-  r.clock.advance(1_000 + 14 * 60_000); // 08:14:00
+  r.clock.advance(1_000 + 14 * 60_000); // 09:14:00
   assert.equal(r.idles.length, 0, "解禁后 14 分钟不得触发");
-  r.clock.advance(60_000 + 2_000); // 08:15:02
+  r.clock.advance(60_000 + 2_000); // 09:15:02
   assert.equal(r.idles.length, 1, "解禁后满 15 分钟才触发");
-  assert.equal(r.idles[0]!.at, localAt(8, 14) + 59_000);
+  assert.equal(r.idles[0]!.at, localAt(9, 14) + 59_000);
   r.stop();
 });
 
