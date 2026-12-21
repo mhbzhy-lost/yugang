@@ -37,6 +37,7 @@ import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
 import type { Fish } from "../harness.ts";
+import { createGroupMemberMetaCache } from "../qq/group-member-meta.ts";
 import { OneBot } from "../qq/onebot.ts";
 import {
   baseChatKey,
@@ -70,6 +71,7 @@ import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import { createScreenshotGroupNameCache } from "../screenshot/group-name.ts";
+import { createImageDigestCache } from "../media/image-digest-cache.ts";
 import { createScreenshotServiceFromEnv } from "./screenshot-wiring.ts";
 import { AsrUnavailableError, createAsrClient, type AsrClient } from "../asr.ts";
 import { createInFlightTracker } from "../round-guard.ts";
@@ -490,6 +492,8 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   // 群数据采集（Phase 1）：12 类群 notice 先于既有链路落流水（旁路：回调抛错只记日志，不阻断视频转消息与回戳）
   onGroupNotice: (event) => {
     eventLog.append(event);
+    // 群成员角色 / 专属头衔缓存原地增量更新（Task 5）：头衔 / 管理员任免 / 退群；未缓存的群与空 userId 由缓存层自行忽略
+    groupMemberMeta.applyNotice(event);
     // 群名变更即时刷新截图顶栏群名缓存：新名经清洗才写，空名 / 兜底假名让缓存失效（下次截图重新懒取）
     if (event.kind === "group_name") {
       const chatKey = formatChatKey("qq", "group", event.groupId);
@@ -504,6 +508,8 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   },
   onReconnect: () => {
     void drainLoop().catch(() => {});
+    // 重连后立刻重预热群成员角色 / 头衔缓存（断线期间的头衔 / 任免变动靠群通知补不回来）；非阻塞、失败由缓存层吞掉
+    void groupMemberMeta.prewarm(config.groups);
   },
   // 出站配速下沉到 onebot 发送层（终验 #3）：每条物理消息实际发送前按会话等待，
   // 热读取 fishConfig（改配置下一拍生效）；0 = 关闭
@@ -522,6 +528,15 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
         }
       }
     : undefined,
+});
+
+/** 群成员角色 / 专属头衔缓存（Task 5）：给每条群聊入站消息补齐 `[群主]` / `[管理员]` / `[头衔:…]` 所需事实。
+ *  拉取经 `onebot.groupMembersFull(groupId, signal)`（get_group_member_list, no_cache），热命中同步返回、冷缓存单飞、失败负缓存冷却；
+ *  群通知（title / group_admin / group_decrease）在上方 onGroupNotice 里原地增量更新；`connectAdapters`（协议端连上后，经 runtime
+ *  的 `prewarmGroupMemberMeta`）与上方 `onReconnect` 预热 `.env GROUPS` 白名单群。
+ *  闭包只在运行时调用，所以这里能引用上方 onebot（与 screenshotGroupNames 同模式）。 */
+export const groupMemberMeta = createGroupMemberMetaCache({
+  fetchMembers: (groupId, signal) => onebot.groupMembersFull(groupId, signal),
 });
 
 // ── QQ 消息截图（2026-12-19 Phase 2）：无网渲染 sidecar（yugang-renderer）客户端 ──
@@ -641,6 +656,13 @@ export function waitAmbientClear(id: string | number, timeoutMs: number): Promis
 
 export const conversations = new Map<string, Conversation>();
 export const conversationLoading = new Map<string, Promise<Conversation>>();
+
+/**
+ * 看图摘要进程级 LRU（2026-12-21 群聊裁判视觉直读）：主鱼 look 看成的 `inbound/*` 群图摘要回写于此
+ * （boot.ts 的 FishOptions.onImageDescribed → record），旁听裁判按 ref 展开（runtime.ts 的 imageDigestOf → get）。
+ * 纯内存、零落盘、有界 500 条，重启即空。
+ */
+export const imageDigestCache = createImageDigestCache();
 
 // 群内存流水（inbound 写、rounds 读，集中于此切断双向耦合）
 export const recent = new Map<string, RecentChatMessage[]>();

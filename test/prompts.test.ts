@@ -769,7 +769,16 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   assert.match(freeSection, /1–2 个/);
   assert.match(freeSection, /\[群聊旁听状态\]/);
   assert.match(freeSection, /\[主动交流机会\]/);
+  // 实看事实纠偏权（2026-12-21）：切入提示只是建议，与主鱼实看到的图片 / 视频 / 上文脉络不符时以真实内容为准
+  assert.match(freeSection, /分清话题后只挑最值得接的 1–2 个自然回应/);
+  assert.match(freeSection, /可顺着其中的切入提示自然回应/);
+  assert.match(freeSection, /若切入提示与你实看到的图片、视频或上文脉络不符，直接以真实内容为准/);
   assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
+  // 同一护栏同步到裁判给主鱼的切入提示模板（engage_policy_planner_line）：angle 只是建议，实看事实优先
+  assert.equal(
+    loadPrompts(PROMPTS).messages["engage_policy_planner_line"],
+    "建议切入：{{angle}}（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
+  );
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
     prompts.personaScenes.group ?? "",
@@ -843,6 +852,14 @@ test("人格开口策略 engage.md：9 份各自独立加载进 personaEngages�
   // ④ 迁移证据：凯尔希的「沉默是默认」只住在 engage.md（F-0bbce4a9da40）；grok 爱主动毒舌接茬、纯无字刷图才跳过
   assert.doesNotMatch(prompts.personas["凯尔希"]!.scenes?.group ?? "", /沉默是默认|都不开口/);
   assert.match(personaEngageOf(prompts, "grok"), /无字/);
+  // ⑤ 看图及切入边界校准（2026-12-21）：9 份开口策略的沉默条件只限定在「纯无字表情包 / 无信息量贴图刷屏」，
+  //    报错 / 面板 / 聊天记录等有实质信息量的无配文截图必须豁免；未见实内容的视频 / 外链只给开放切入，不替主鱼编内容
+  for (const name of names) {
+    const engage = personaEngageOf(prompts, name);
+    assert.match(engage, /无字/, `personas/${name}/engage.md 沉默条件须限定为纯无字表情包刷屏`);
+    assert.match(engage, /有实质信息量的截图/, `personas/${name}/engage.md 须豁免有实质信息量的无配文截图`);
+    assert.match(engage, /开放方向/, `personas/${name}/engage.md 未见实内容的视频 / 外链须只给开放切入`);
+  }
 });
 
 test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312529f1）", () => {

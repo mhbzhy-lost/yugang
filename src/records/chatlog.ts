@@ -55,6 +55,8 @@ export interface ChatlogEntry {
   card?: string;
   /** 发送者群内身份（入站）。 */
   role?: "owner" | "admin" | "member";
+  /** 发送者群专属头衔（入站；协议帧 sender.title 或入站管线经群成员缓存补齐的值）。 */
+  title?: string;
   /** 入站：被引用的消息 id；出站：首条文本附带的引用 id。 */
   quotedMsgId?: string;
   /** 入站：@ 目标 QQ 号（含 @鱼 与 all）；出站：首条文本附带的主动 @ 列表。 */

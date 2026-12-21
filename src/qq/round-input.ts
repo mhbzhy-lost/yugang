@@ -28,6 +28,9 @@ export interface OpenMessage {
   quoted?: QuotedMessage;
   /** 这条 @ 的其他人（不含 @鱼/@全体）：渲染「接收对象是…，不是你」。 */
   mentionTargets?: readonly string[];
+  /** 发言人在本群的管理身份 / 专属头衔：渲染 `[群主]` / `[管理员]` / `[头衔:…]`（injection 与 shard 共用）。 */
+  senderRole?: "owner" | "admin" | "member";
+  senderTitle?: string;
 }
 
 /** 批内引用原文附加段：把各条 quoted 用 @ 轮同款渲染器渲染成 `[引用原文]` 行，按 id 去重；
@@ -76,6 +79,8 @@ export function renderOpenMessageList(
     master: masterOf(item.userId),
     watched: watchedOf(item.userId),
     ...(item.mentionTargets !== undefined ? { mentionTargets: item.mentionTargets } : {}),
+    ...(item.senderRole !== undefined ? { senderRole: item.senderRole } : {}),
+    ...(item.senderTitle !== undefined ? { senderTitle: item.senderTitle } : {}),
     // quoted 只用于「接收对象」标签（引用原文由 renderOpenQuotedText 在列表后另渲染）：
     // 行内不重复输出被引内容，只借 nickname / fromSelf 判断这句话是不是在回鱼
     ...(item.quoted !== undefined ? { quoted: item.quoted } : {}),

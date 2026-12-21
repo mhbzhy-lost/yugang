@@ -33,6 +33,9 @@ export interface LifecycleDeps {
   visionModel: { provider: string; modelId: string };
   visionFallbackModel?: { provider: string; modelId: string };
   drawerModel: { provider: string; modelId: string };
+  /** 协议端连上后的非阻塞预热（群成员角色 / 头衔缓存）：只在 `connectAdapters` 的 `registry.startAll()` 之后触发，保证 OneBot 已连接；
+   *  抛错 / 拒绝不影响启动（可选，缺省不预热）。 */
+  readonly prewarmGroupMemberMeta?: () => void;
 }
 
 export interface Lifecycle {
@@ -86,6 +89,9 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
         printPlatformHints(adapter.platform);
       }
     }
+    // 群成员角色 / 头衔缓存预热（Task 5）：必须等协议端连上（startAll 之后）——此前放在 startEngage 里早于 connectAdapters 运行，
+    // OneBot 未连接时整轮 get_group_member_list 根本没发出去（F-82e41f5f8d60）；非阻塞，任何失败由缓存层吞掉
+    deps.prewarmGroupMemberMeta?.();
     if (!hasAnyMaster(masters)) {
       console.error("[鱼缸] 没设 MASTER_QQ / MASTER_WECHAT");
       console.error("  私聊会被当成陌生人");

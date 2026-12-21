@@ -26,6 +26,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
+import { isInboundImageRef } from "../../media/image-digest-cache.ts";
 import { readBoundedFile, sniffImageMagic } from "../../media/image-ops.ts";
 import { shrinkForModelAsync } from "../../media/shrink-image.ts";
 import { checkMemeSource } from "../../media/meme-store.ts";
@@ -280,6 +281,15 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         const describedText = sanitizeExternalText(described.text, { maxLen: DESCRIBED_TEXT_MAX });
         if (describedText.length === 0) {
           return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
+        }
+        // 看图摘要回写（2026-12-21 群聊裁判视觉直读）：普通 view 模式看成了 inbound/* 群图，把进主会话的清洗后描述交给宿主
+        // 内存 LRU（后续拍旁听裁判直接展开摘要、不重复发图）；meme-inbox 导入轮不是群图不回写；钩子异常绝不影响 look 主返回。
+        if (!importing && isInboundImageRef(localRef)) {
+          try {
+            deps.onImageDescribed?.(localRef, describedText);
+          } catch {
+            /* 回写只是旁听加速，炸了也不影响本次看图结果 */
+          }
         }
         // 真的看成了才打标（导入轮清单额度）：没描述成功不算「看过」（否则清单里的图永远 meme_add 不了）
         if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);

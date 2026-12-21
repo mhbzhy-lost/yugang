@@ -31,6 +31,11 @@
  * 相位与收集器都只活在内存里：重启丢弃在途拍（宁少说一句，不补陈年旧话），
  * stop 清掉全部并留日志。
  *
+ * 拍末尾静默防硬切（2026-12-21）：满 freeSeconds 准备出拍时，若收集器里最近 FREE_BEAT_SETTLE_MS（缺省 8 秒，受拍长 / 3
+ * 封顶）内刚收到消息，本 tick 顺延不切拍（唯一不推进 lastBeatAt 的早退路径），等静默满 settleMs 再切，把「先发图、几秒后
+ * 补配文」或连发拆句留在同一拍；自满拍起顺延触达 FREE_BEAT_MAX_SETTLE_DELAY_MS（缺省 20 秒，受拍长封顶）硬上限即准时
+ * 出拍，热聊持续来消息也不会饿死。判据只用状态机 now() 记的 lastCollectAt，绝不读 message.at。
+ *
  * 平台无关（src/channel/）：群白名单经 engageGroupsIncludes 按 parseChatAddress 解析，
  * `qq:group:123` 与 `wechat:group:room1@chatroom` 同样识别，userId 接受 string | number。
  */
@@ -46,6 +51,10 @@ export const FREE_BROWSE_JITTER = 0.3;
 export const DEFAULT_FREE_BROWSE_PER_HOUR = 1;
 /** 单次 tick 可累计的静默时长上限（毫秒）：封顶休眠跳跃 / 解忙首 tick 的时钟步进。 */
 const MAX_TICK_DT_MS = 10_000;
+/** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍（缺省受拍长 / 3 封顶）。 */
+export const FREE_BEAT_SETTLE_MS = 8_000;
+/** 顺延硬上限（毫秒）：自满拍起最多顺延这么久，热聊里持续来消息也必须准时出拍不饿死（缺省受拍长封顶）。 */
+export const FREE_BEAT_MAX_SETTLE_DELAY_MS = 20_000;
 
 /** 群白名单：旧形态 readonly string[] 只认 QQ 群；多平台形态按平台各看各的名单。 */
 export type EngageGroups = readonly string[] | Partial<Record<PlatformId, readonly string[]>>;
@@ -85,6 +94,9 @@ export interface EngageShardItem {
   videoRefs?: readonly string[];
   /** 这条 @ 的其他人（不含 @鱼/@全体）：批内渲染「接收对象是…，不是你」。 */
   mentionTargets?: readonly string[];
+  /** 发言人在本群的管理身份 / 专属头衔（入站管线补齐后透传；渲染 `[群主]` / `[管理员]` / `[头衔:…]`）。 */
+  senderRole?: "owner" | "admin" | "member";
+  senderTitle?: string;
 }
 
 /** 每 tick 现读的拍参数（宿主从 fishConfig().config 现取）。 */
@@ -129,6 +141,11 @@ export interface EngageNextDeps {
   tickMs?: number;
   /** 拍长覆盖（毫秒）；缺省每 tick 现读 config().freeSeconds（缺省 60 秒）。留参数只为验证时注入。 */
   freeMs?: number;
+  /** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍；
+   *  缺省 min(FREE_BEAT_SETTLE_MS, 拍长 / 3)，传 0 即禁用顺延。留参数只为验证时注入。 */
+  settleMs?: number;
+  /** 顺延硬上限（毫秒）：自满拍起最多顺延这么久，触达即准时出拍；缺省 min(FREE_BEAT_MAX_SETTLE_DELAY_MS, 拍长)。留参数只为验证时注入。 */
+  maxSettleDelayMs?: number;
   /** 随机数注入（静默间隔采样与话题抽取用；内联验证用）；缺省 Math.random。 */
   random?: () => number;
   /** 启动/停止等状态机自身事件的日志出口；缺省静默。 */
@@ -164,6 +181,8 @@ interface GroupPhase {
   shard?: { messages: EngageShardItem[] };
   /** 上一次拍时刻（毫秒）：拍长由 1 秒 tick 现读配置比对，热改下一拍生效。 */
   lastBeatAt?: number;
+  /** 最近一次 collectShard 的状态机时刻（毫秒，取 now() 而非 message.at）：拍末尾静默防硬切的判据；拍清空 / 丢弃时清零。 */
+  lastCollectAt?: number;
   /** 本拍因超限被丢弃的最旧消息条数（flush 时打一行日志后归零）。 */
   droppedSinceBeat?: number;
   /** 最近一次开的自主门（free- 前缀）；下一次群聊活跃即作废。 */
@@ -233,6 +252,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       deps.log?.(`自由拍丢弃 ${chatKey} ${state.shard.messages.length} 条（${why}）`);
     }
     state.shard = undefined;
+    state.lastCollectAt = undefined;
   };
 
   /** 拍到期：会话忙就不提交（消息累积并入下一拍，背压）。
@@ -245,6 +265,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     if (deps.busy(chatKey)) return;
     const messages = shard.messages;
     shard.messages = [];
+    state.lastCollectAt = undefined;
     const onAccepted = (): void => {
       if (phases.get(chatKey) !== state) return;
       resetIdle(state);
@@ -306,12 +327,31 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
    *  - 有消息 → 顺手作废浏览门、清零静默计时后提交一拍 ambient（背压与失败回收沿用 flushShard），
    *    超限丢弃条数留日志。
    *  返回 true 表示本拍刚提交了消息拍（调用方跳过本 tick 的静默累计，避免同 tick 累计或提前消耗随机数）。 */
+  /** 拍末尾静默防硬切判定（仅在满拍且能出拍时调用）：收集器非空、最近一次收消息距今不足 settleMs、且自满拍起顺延不足
+   *  maxDelayMs——硬上限优先于静默阈值（settleMs 配得再大也按时出拍）。两者缺省分别受拍长 / 3 与拍长封顶。 */
+  const shouldSettleBeat = (state: GroupPhase, at: number, baseFreeMs: number): boolean => {
+    const lastCollectAt = state.lastCollectAt;
+    const lastBeatAt = state.lastBeatAt;
+    if (lastCollectAt === undefined || lastBeatAt === undefined) return false;
+    if ((state.shard?.messages.length ?? 0) === 0) return false;
+    const settleMs = deps.settleMs ?? Math.min(FREE_BEAT_SETTLE_MS, Math.floor(baseFreeMs / 3));
+    const maxDelayMs = deps.maxSettleDelayMs ?? Math.min(FREE_BEAT_MAX_SETTLE_DELAY_MS, baseFreeMs);
+    return at - lastCollectAt < settleMs && at - (lastBeatAt + baseFreeMs) < maxDelayMs;
+  };
+
   const freeBeat = (chatKey: string, state: GroupPhase, at: number, cfg: EngageTickConfig): boolean => {
-    state.lastBeatAt = at;
-    if (deps.busy(chatKey)) return false;
-    if (deps.yieldTo?.(chatKey) === true) return false;
+    const baseFreeMs = freeMsOf(cfg);
+    const busy = deps.busy(chatKey);
+    const yielding = deps.yieldTo?.(chatKey) === true;
     // 宵禁时段（本地 02:00–09:00）：不主动起 ambient 轮、不自起话题；@ 必答与 pending 组合并不受影响
-    if (isCurfewAt(at)) return false;
+    const curfew = isCurfewAt(at);
+    // 拍末尾静默防硬切：满拍且能出拍，但收集器里最近 settleMs 内刚收到消息 → 本 tick 顺延不切拍、不推进 lastBeatAt
+    // （唯一例外；下一 tick 仍按原拍边界比对），直到静默满 settleMs 或顺延触达 maxDelayMs 硬上限
+    if (!busy && !yielding && !curfew && shouldSettleBeat(state, at, baseFreeMs)) return false;
+    state.lastBeatAt = at;
+    if (busy) return false;
+    if (yielding) return false;
+    if (curfew) return false;
     if ((state.shard?.messages.length ?? 0) === 0) return false;
     const dropped = state.droppedSinceBeat ?? 0;
     const size = state.shard?.messages.length ?? 0;
@@ -409,7 +449,10 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     },
     collectShard(chatKey, message) {
       if (!shardEnabled) return false;
-      const state = ensureState(chatKey, now());
+      const at = now();
+      const state = ensureState(chatKey, at);
+      // 拍末尾静默防硬切的判据：只认状态机时刻（message.at 是平台时间戳，可被伪造或有时钟漂移）
+      state.lastCollectAt = at;
       const shard = (state.shard ??= { messages: [] });
       shard.messages.push(message);
       // 拍有界：超出上限丢最旧并计数（flush 时留一行日志）——唯一的有损点

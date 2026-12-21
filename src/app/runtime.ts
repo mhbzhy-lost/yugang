@@ -79,6 +79,9 @@ const engagePolicy = createEngagePolicyMiddleware({
   personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
   // 特别关注名单（已过滤主人，与 rounds.ts 同源）：仅向裁判透传 `[特别关注]` 行头标签
   isWatched: (chatKey, userId) => state.watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
+  // 裁判视觉直读（2026-12-21）：主鱼 look 看过的 inbound 图摘要回写展开（进程内 LRU，零 DB）；未缓存的本拍附图按预算直读压缩缩略图
+  mediaRoot: state.config.mediaRoot,
+  imageDigestOf: (ref) => state.imageDigestCache.get(ref),
   onAudit: createPlannerAuditLogger(PLANNER_LOG_DIR),
   models: state.models,
   messages: () => state.getFish().prompts.messages,
@@ -321,6 +324,8 @@ const inbound = createInboundPipeline({
   onFlushBurst: roundEngine.flushBurst,
   // 群聊入站观测（社交场感统计）：仅群聊会话回调，失败不影响入站
   onPolicyInbound: (chatKey, event) => engagePolicy.onInbound(chatKey, event),
+  // 群内身份 / 专属头衔补齐（Task 5）：热命中同步、冷缓存单飞 await；缓存层绝不抛错
+  resolveGroupSenderMeta: (chatKey, userId) => state.groupMemberMeta.resolve(chatKey, userId),
   // 消息截图机械命令（2026-12-19 Phase 2，解析与权限判定都在 src/commands）：非主人白名单 = .env GROUPS；热配置懒取值；
   // 渲染服务按 RENDERER_URL 构造（未配置即 undefined → 回未配置提示）；顶栏群名懒取缓存
   screenshotGroups: new Set(state.config.groups),
@@ -382,6 +387,9 @@ const lifecycle = createLifecycle({
   visionModel: state.visionModel,
   visionFallbackModel: state.visionFallbackModel,
   drawerModel: state.drawerModel,
+  prewarmGroupMemberMeta: () => {
+    void state.groupMemberMeta.prewarm(state.config.groups);
+  },
 });
 export const {
   connectAdapters,

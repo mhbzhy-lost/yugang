@@ -153,6 +153,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.slangLookup ? { slangLookup: options.slangLookup } : {}),
     ...(options.onSlangLookupGap ? { onSlangLookupGap: options.onSlangLookupGap } : {}),
     ...(options.onSearchSuccess ? { onSearchSuccess: options.onSearchSuccess } : {}),
+    // 主鱼 look 看图摘要回写（2026-12-21 群聊裁判视觉直读）：宿主接进程级 imageDigestCache，缺省不注入即不回写
+    ...(options.onImageDescribed ? { onImageDescribed: options.onImageDescribed } : {}),
     ...(options.restartDataDir === undefined ? {} : { restartDataDir: options.restartDataDir }),
     ...(options.sandboxUrl === undefined ? {} : { sandboxUrl: options.sandboxUrl }),
     ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),

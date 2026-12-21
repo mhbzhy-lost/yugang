@@ -126,6 +126,14 @@ export interface InboundPipelineDeps {
   onFlushBurst: (burst: PendingBurst) => Promise<void>;
   /** 群聊发言策略的入站观测（仅群聊会话回调，排除合集父消息；统计失败不影响入站）：at 为入站时刻，userId 为发言人，repliedToBot 为「引用鱼且未 @ 别人」。 */
   onPolicyInbound?: (chatKey: string, event: { at: number; userId?: string; repliedToBot?: boolean }) => void;
+  /**
+   * 群成员角色 / 专属头衔缓存（Task 5）：群聊消息在 `isAuthorizedChatSource` 通过后查一次，帧自带的 senderRole / senderTitle 优先、
+   * 缺失字段才由缓存补齐（热命中同步返回；冷缓存返回 Promise 则 await，同群单飞保 FIFO）。任何异常一律不补齐、不阻断入站。
+   */
+  resolveGroupSenderMeta?: (
+    chatKey: string,
+    userId: string | number,
+  ) => { role?: "owner" | "admin" | "member"; title?: string } | undefined | Promise<{ role?: "owner" | "admin" | "member"; title?: string } | undefined>;
   /** 非主人可用 `/截图` 的 QQ 群号白名单（宿主注入 `.env GROUPS`）；缺省空集 = 任意 QQ 群（主人判定仍在命令内）。 */
   screenshotGroups?: ReadonlySet<string>;
   /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */
@@ -255,6 +263,22 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
   const normalizeInbound: Middleware<MessageCtx> = async (mctx, next) => {
     const msg = mctx.msg;
     if (!isAuthorizedChatSource(msg.chatKey, msg.userId, msg.groupId)) return;
+    // 群内身份 / 专属头衔补齐（Task 5）：线上 NapCat 消息帧自带 sender.role 但不带 sender.title，头衔由群成员缓存补齐；
+    // 帧自带字段优先（缺失才补）。缓存层自身不抛；这里只兜底绝不阻断入站（旁路不能成为入站链路的单点）
+    if (isGroupChatKey(msg.chatKey) && deps.resolveGroupSenderMeta !== undefined) {
+      try {
+        const resolved = deps.resolveGroupSenderMeta(msg.chatKey, msg.userId);
+        const meta = resolved !== null && typeof resolved === "object" && typeof (resolved as PromiseLike<unknown>).then === "function"
+          ? await resolved
+          : resolved;
+        if (meta !== undefined && meta !== null) {
+          if (msg.senderRole === undefined && meta.role !== undefined) msg.senderRole = meta.role;
+          if (msg.senderTitle === undefined && meta.title !== undefined) msg.senderTitle = meta.title;
+        }
+      } catch {
+        // 任何失败：不补齐，消息照常入站
+      }
+    }
     // 记忆 entry 的原始文本：必须在卡片渲染（就地改写 msg.text）与 bypass 剥离之前取，
     // 只去掉 [卡片#N] 占位与 bypass 指令，不携带任何宿主渲染文案
     rawMemoryText.set(msg, memoryTextOf(msg.text));
@@ -296,6 +320,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       // 策略层补齐跳拍未读要还原 [引用原文] 与「是不是合集父消息」（合集父消息不进裁判旁白、不补齐）
       ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
       ...(msg.repliedForward === true || (msg.forwardIds?.length ?? 0) > 0 ? { hasForward: true } : {}),
+      ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}),
+      ...(msg.senderTitle !== undefined ? { senderTitle: msg.senderTitle } : {}),
     };
     if (isGroupChatKey(msg.chatKey) && recentEntry.hasForward !== true && msg.forward === undefined) {
       deps.onPolicyInbound?.(msg.chatKey, {
@@ -344,6 +370,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(msg.senderNickname ? { nickname: msg.senderNickname } : {}),
       ...(msg.senderCard ? { card: msg.senderCard } : {}),
       ...(msg.senderRole ? { role: msg.senderRole } : {}),
+      ...(msg.senderTitle ? { title: msg.senderTitle } : {}),
       ...(quotedMsgId !== undefined ? { quotedMsgId } : {}),
       ...(mentionIds.length > 0 ? { mentions: mentionIds } : {}),
       ...(msg.faces && msg.faces.length > 0 ? { faces: msg.faces } : {}),
@@ -475,6 +502,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
         ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
+        ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}),
+        ...(msg.senderTitle !== undefined ? { senderTitle: msg.senderTitle } : {}),
       });
       if (!collected) {
         console.log("[fish] gate " + msg.chatKey + " " + msg.nickname.slice(0, 12) + " -> shard:closed_drop");

@@ -135,7 +135,11 @@ const INLINE_REF_ROOTS: ReadonlySet<string> = new Set(["inbound", "meme-inbox"])
  *  所以引用一律当不可信——① 必须是 `<root>/<path>` 且 root ∈ INLINE_REF_ROOTS；② 必须是 posix 规范形
  *  （不含 `.` / `..` / 空段 / 反斜杠 / NUL）；③ realpath 后必须落在 `mediaRoot/<root>` 的 realpath 之内且是普通文件
  *  （挡符号链接逃逸与目录）。返回可直接打开的真实路径；任何一步不满足返回 null（不读、不编号）。 */
-function resolveInlineImageRef(ref: string, mediaRoot: string): string | null {
+/**
+ * 导出供群聊裁判在展开主鱼 `look` 看图摘要前同步核验文件仍在围栏内（2026-12-21）：缓存可能已过期（图被清理 / 穿越），
+ * 核验失败即不展开。只做词法 + realpath 判定，不读文件内容。
+ */
+export function resolveInlineImageRef(ref: string, mediaRoot: string): string | null {
   if (!ref || ref.includes("\\") || ref.includes("\0")) return null;
   const slash = ref.indexOf("/");
   const root = slash > 0 ? ref.slice(0, slash) : "";
