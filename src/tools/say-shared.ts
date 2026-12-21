@@ -30,6 +30,10 @@ export interface OutboundPayload {
   media?: string;
   /** 语音文件（相对 mediaRoot），与 media 互斥。 */
   voice?: string;
+  /** 通用文件（相对 mediaRoot，如 `sandbox/<导出名>.zip`）：与 media / voice 互斥，经 emit 的 file 分支走 adapter.sendFile。 */
+  file?: string;
+  /** 发给对端展示的文件名（可选；缺省由适配器取路径末段）。 */
+  fileName?: string;
   /** 是否引用（quoteMsgId 命中窗口 / 旧 quote:true 兼容时置位；emit 层四条件之一）。 */
   quote: boolean;
   /** 主动 @ 的用户 id（已去重的平台用户 id，出口层验过群成员身份；QQ 为号码串）；只挂在第一条文本（或唯一一条附件消息）上。 */

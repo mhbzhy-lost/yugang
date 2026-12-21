@@ -4,8 +4,8 @@
  * 出口是「一条消息序列」而不是一段文本：模型一次可以连说几句，每句都要单独过检。
  * 这里只做机械判定，返回错误码；给模型看的文案在 prompt/messages.md 里。
  */
-import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { resolve, sep, extname } from "node:path";
+import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { extname, relative, resolve, sep } from "node:path";
 import { fenceReadablePath } from "../tools/fs-shared.ts";
 
 export interface EgressLimits {
@@ -30,6 +30,8 @@ export interface EgressIntent {
   media?: string;
   /** 语音文件（相对 mediaRoot）；与 media 互斥。 */
   voice?: string;
+  /** 通用文件（相对 mediaRoot，如 `sandbox/<导出名>.zip`）；与 media / voice 互斥。只有机械命令（/eh）会出站文件，模型工具面没有它。 */
+  file?: string;
 }
 
 export interface RecentMessage {
@@ -70,6 +72,7 @@ export const REJECTION_CODES = [
   "media_big",
   "media_magic",
   "voice_with_media",
+  "file_with_media",
 ] as const;
 
 export type RejectionCode = (typeof REJECTION_CODES)[number];
@@ -189,9 +192,9 @@ export function countSpeakSegments(text: string): number {
 export function validateOutbound(intent: EgressIntent, ctx: EgressContext): Rejection | null {
   const messages = (intent.messages ?? []).map((m) => (m ?? "").trim());
 
-  // 出口拆成四个工具后，无字发图/发语音是常态：只有「无字 && 无 media && 无 voice」才算空消息。
+  // 出口拆成四个工具后，无字发图/发语音/发文件是常态：只有「无字 && 无 media && 无 voice && 无 file」才算空消息。
   // 每轮开口次数的门禁不在这里（quota 已删），由 say-shared 的轮闸统一管。
-  if (messages.length === 0 && intent.media === undefined && intent.voice === undefined) return { code: "empty" };
+  if (messages.length === 0 && intent.media === undefined && intent.voice === undefined && intent.file === undefined) return { code: "empty" };
 
   for (const [index, text] of messages.entries()) {
     const single = validateOne(text, ctx);
@@ -200,6 +203,7 @@ export function validateOutbound(intent: EgressIntent, ctx: EgressContext): Reje
   }
 
   if (intent.media !== undefined && intent.voice !== undefined) return { code: "voice_with_media" };
+  if (intent.file !== undefined && (intent.media !== undefined || intent.voice !== undefined)) return { code: "file_with_media" };
   if (intent.media !== undefined) {
     const media = validateMedia(intent.media, ctx.limits);
     if (media) return media;
@@ -207,6 +211,10 @@ export function validateOutbound(intent: EgressIntent, ctx: EgressContext): Reje
   if (intent.voice !== undefined) {
     const voice = validateVoice(intent.voice, ctx.limits);
     if (voice) return voice;
+  }
+  if (intent.file !== undefined) {
+    const file = validateFile(intent.file, ctx.limits);
+    if (file) return file;
   }
 
   return null;
@@ -279,14 +287,17 @@ function fencedMediaOrOutside(root: string, full: string): boolean {
   return !fence.ok && fence.reason !== "missing";
 }
 
+/** 文件围栏校验只用得到这两个上限：媒体根与单文件大小上限（validateFile 的入参形状）。 */
+export type FileFenceLimits = Pick<EgressLimits, "mediaRoot" | "maxMediaBytes">;
+
 /**
- * 媒体与语音共用的文件围栏校验，按固定顺序判定：
+ * 媒体 / 语音 / 文件共用的文件围栏校验，按固定顺序判定：
  * lexical 围栏 → 符号链接复检 → 后缀白名单（`opts.exts`）→ `statSync`（必须是普通文件、不超 `maxMediaBytes`）
  * → `opts.checkMagic` 为真时再读文件头 16B 校验图片 magic；`stat` / `open` / `read` 任一失败一律归 `media_missing`。
  */
 function validateFencedFile(
   rawPath: string,
-  limits: EgressLimits,
+  limits: FileFenceLimits,
   opts: { exts: ReadonlySet<string>; checkMagic?: boolean },
 ): Rejection | null {
   const root = resolve(limits.mediaRoot);
@@ -332,6 +343,42 @@ export function validateMedia(rawPath: string, limits: EgressLimits): Rejection 
 /** 语音文件校验：必须在 mediaRoot 内、是允许的音频后缀、存在且不超上限；不校验图片 magic。 */
 export function validateVoice(rawPath: string, limits: EgressLimits): Rejection | null {
   return validateFencedFile(rawPath, limits, { exts: VOICE_EXT });
+}
+
+/** 可发文件的后缀白名单：压缩包 / 漫画包 / 归档 / 文档 / 数据（可执行、脚本、安装包与媒体一律不在此列）。 */
+export const FILE_EXT = new Set([".zip", ".cbz", ".tar", ".gz", ".tgz", ".txt", ".md", ".json", ".csv", ".pdf"]);
+/** 媒体根内只进不出的禁区（相对首段）：浏览器截屏与待收表情包目录，与 sandbox_import 的硬封禁同口径。 */
+const FILE_FORBIDDEN_DIRS: ReadonlySet<string> = new Set(["browser", "meme-inbox"]);
+
+/** `full` 是否落在 `root` 下的禁区首段内（root 之外一律 false，交给越界判定）；小写折叠——macOS / OrbStack 默认大小写不敏感，`BROWSER/x` 与 `browser/x` 是同一个文件。 */
+function insideForbiddenMediaDir(root: string, full: string): boolean {
+  const first = relative(root, full).split(sep)[0]?.toLowerCase();
+  return first !== undefined && first !== ".." && FILE_FORBIDDEN_DIRS.has(first);
+}
+
+/**
+ * 禁区判定按词法 + realpath 双侧比：`browser/x` 这类字面路径一眼可见；媒体根内的符号链接指向禁区时
+ * realpath 仍在媒体根内（fenceReadablePath 不拒），必须再按 realpath 比一次。根或目标不可解算时交给后续存在性检查。
+ */
+function landsInForbiddenMediaDir(root: string, full: string): boolean {
+  if (insideForbiddenMediaDir(root, full)) return true;
+  try {
+    return insideForbiddenMediaDir(realpathSync(root), realpathSync(full));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 通用文件（zip / cbz / pdf 等）能否发出去：媒体根 lexical 围栏 → `browser/` / `meme-inbox/` 禁区（词法 + realpath 双侧）
+ * → 符号链接复检 → 后缀白名单（FILE_EXT）→ 普通文件且不超 `maxMediaBytes`；不校验图片 magic。
+ */
+export function validateFile(rawPath: string, limits: FileFenceLimits): Rejection | null {
+  const root = resolve(limits.mediaRoot);
+  const full = resolve(root, rawPath);
+  if (full !== root && !full.startsWith(root + sep)) return { code: "media_outside" };
+  if (landsInForbiddenMediaDir(root, full)) return { code: "media_outside" };
+  return validateFencedFile(rawPath, limits, { exts: FILE_EXT });
 }
 
 /**

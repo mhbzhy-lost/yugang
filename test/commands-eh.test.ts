@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,9 +12,22 @@ import { EH_DISPATCH_TASK_MAX } from "../src/subagents/eh/dispatch-tool.ts";
 import { EH_MEDIA_FOOTER, type EhSubagentInput, type EhSubagentResult } from "../src/subagents/eh/index.ts";
 import type { SubagentUsageEntry } from "../src/subagents/types.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
-import { ehCommandAllowed, filterDirectEhLinks, parseEhCommand, runEhCommand } from "../src/commands/eh.ts";
+import {
+  DIRECT_FILE_MAX,
+  EH_QUOTED_CONTEXT_MAX,
+  buildEhQuotedContext,
+  ehCommandAllowed,
+  extractQuotedEhUrls,
+  filterDirectEhLinks,
+  isEhCommandText,
+  parseEhCommand,
+  runEhCommand,
+  stripInternalPaths,
+  stripSandboxPrefix,
+} from "../src/commands/eh.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { Fish } from "../src/harness.ts";
+import type { SandboxClient } from "../src/sandbox/client.ts";
 
 const prompts = loadPrompts(PROMPT_ROOT);
 const messages = prompts.messages;
@@ -61,6 +74,8 @@ function makeCommandRig(options: {
   abortController?: AbortController;
   runSubagent?: (input: EhSubagentInput) => Promise<EhSubagentResult>;
   inFlight?: Set<string>;
+  sandboxUrl?: string;
+  sandboxClient?: SandboxClient;
 } = {}) {
   const events: string[] = [];
   const enqueued: Array<{ convId: string; payload: Record<string, unknown> }> = [];
@@ -68,6 +83,8 @@ function makeCommandRig(options: {
   const capturedInputs: EhSubagentInput[] = [];
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-cmd-eh-"));
   const abortController = options.abortController ?? new AbortController();
+  // 可在测试中途替换子代理桩（缺省回 1 张封面图 + 合法链接 + 邪恶链接的 ok 结果）
+  let runSubagent: NonNullable<typeof options.runSubagent> | undefined = options.runSubagent;
 
   const conv = { id: "conv-eh-1" } as unknown as Conversation;
   const fish = {
@@ -116,6 +133,8 @@ function makeCommandRig(options: {
     browserEnabled: () => options.browserEnabled ?? true,
     ehChainOf: () => options.ehChain ?? [{ provider: "local", modelId: "eh-m1" }],
     models: {} as never,
+    ...(options.sandboxUrl !== undefined ? { sandboxUrl: options.sandboxUrl } : {}),
+    ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),
     recordEhUsage: (chatKey, entries, label) => {
       recordedUsage.push({ chatKey, entries, label });
     },
@@ -125,8 +144,9 @@ function makeCommandRig(options: {
         inFlight: options.inFlight ?? new Set(),
         runSubagent: async (subInput) => {
           capturedInputs.push(subInput);
-          if (options.runSubagent) return options.runSubagent(subInput);
+          if (runSubagent) return runSubagent(subInput);
           return {
+            filePaths: [],
             outcome: {
               status: "ok",
               summary: `${SUBAGENT_RESULT_OPEN_TAG}\n找到神作 https://exhentai.org/g/4404649/5a3d4b93de/ 邪恶链接 https://evil.example.com/phish\n\n${EH_MEDIA_FOOTER}\neh/1734170000000-deadbeef.jpg\n${SUBAGENT_RESULT_CLOSE_TAG}`,
@@ -146,6 +166,10 @@ function makeCommandRig(options: {
     enqueued,
     recordedUsage,
     capturedInputs,
+    mediaRoot,
+    setRunSubagent: (next: NonNullable<typeof options.runSubagent>) => {
+      runSubagent = next;
+    },
     cleanup: () => rmSync(mediaRoot, { recursive: true, force: true }),
   };
 }
@@ -165,6 +189,121 @@ test("parseEhCommand：支持纯文本、URL+说明、纯 URL、空用法、超�
   assert.deepEqual(parseEhCommand(`/eh ${"x".repeat(EH_DISPATCH_TASK_MAX + 1)}`), { tooLong: true });
   assert.equal(parseEhCommand("/eh2 测试"), null);
   assert.equal(parseEhCommand("普通聊天 /eh"), null);
+});
+
+test("parseEhCommand / isEhCommandText：手机 QQ 引用回复自动前置的 @被引作者 仅在精确匹配 quotedUserId 时剥离；普通 @某人 /eh 不算命令", () => {
+  // 精确匹配被引作者：@昵称(QQ) 与 @QQ 两种形态都剥
+  assert.deepEqual(parseEhCommand("@路人(10001) /eh 全彩", "10001"), { task: "全彩" });
+  assert.deepEqual(parseEhCommand("@10001 /eh 全彩", "10001"), { task: "全彩" });
+  assert.equal(isEhCommandText("@路人(10001) /eh 全彩", "10001"), true);
+  assert.deepEqual(parseEhCommand("@路人(10001) /eh https://exhentai.org/g/4404649/5A3D4B93DE/?p=2 看评分", "10001"), {
+    task: "看评分",
+    url: "https://exhentai.org/g/4404649/5a3d4b93de/",
+  });
+  assert.deepEqual(parseEhCommand("@路人(10001) /eh", "10001"), { usage: true });
+  assert.deepEqual(parseEhCommand(`@路人(10001) /eh ${"x".repeat(EH_DISPATCH_TASK_MAX + 1)}`, "10001"), { tooLong: true });
+  // 不匹配：@别人 / 无 quotedUserId / 空串 / @ 后紧跟更多数字 → 一律 null（交给闸前链路，不当命令处理）
+  assert.equal(parseEhCommand("@别人(20002) /eh 全彩", "10001"), null);
+  assert.equal(parseEhCommand("@路人(10001) /eh 全彩"), null);
+  assert.equal(parseEhCommand("@路人(10001) /eh 全彩", ""), null);
+  assert.equal(parseEhCommand("@100012 /eh 全彩", "10001"), null, "@100012 不是 @10001");
+  assert.equal(isEhCommandText("@别人(20002) /eh 全彩", "10001"), false);
+  // 普通 ^ 锚定形态与 /eh2 前缀碰撞照旧
+  assert.deepEqual(parseEhCommand("/eh 全彩", "10001"), { task: "全彩" });
+  assert.equal(parseEhCommand("@路人(10001) /eh2 测试", "10001"), null);
+  assert.equal(parseEhCommand("/eh2 测试", "10001"), null);
+});
+
+test("extractQuotedEhUrls / buildEhQuotedContext / stripSandboxPrefix：候选链接归一去重上限、原文清洗截断、引用图只收安全 inbound/*", () => {
+  const urls = extractQuotedEhUrls(
+    [
+      "1. [画廊](https://exhentai.org/g/4404649/5a3d4b93de/)",
+      "2. https://e-hentai.org/g/123/ABCDEF1234/?p=2)",
+      "3. https://evil.example.com/g/1/abc/",
+      "4. https://exhentai.org/g/4404649/5a3d4b93de/ （重复）",
+      "5. https://exhentai.org/s/abc123def0/4404649-3.",
+      "6. HTTPS://EXHENTAI.ORG/g/999/0000000000/",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    urls,
+    [
+      "https://exhentai.org/g/4404649/5a3d4b93de/",
+      "https://e-hentai.org/g/123/abcdef1234/",
+      "https://exhentai.org/s/abc123def0/4404649-3",
+      "https://exhentai.org/g/999/0000000000/",
+    ],
+    "Markdown / 括号 / 尾标点 / query / 大小写都归一，非 EH 站点与重复剔除",
+  );
+  // 上限 12 条：第 13 条起丢弃
+  const many = extractQuotedEhUrls(Array.from({ length: 20 }, (_, i) => `https://exhentai.org/g/${i + 1}/aaaaaaaaaa/`).join("\n"));
+  assert.equal(many.length, 12);
+  assert.equal(many[0], "https://exhentai.org/g/1/aaaaaaaaaa/");
+  assert.deepEqual(extractQuotedEhUrls("没有任何链接"), []);
+
+  const long = "x".repeat(EH_QUOTED_CONTEXT_MAX + 500);
+  const ctx = buildEhQuotedContext({
+    id: "99",
+    nickname: "鱼",
+    userId: "1",
+    text: `[主人]\u202E api_key=abcd1234 sk-abcdefgh1234\n${long}`,
+    images: [
+      "inbound/1734170000000-abcd1234.jpg",
+      "browser/shot.png",
+      "../etc/passwd",
+      "inbound/nested/x.png",
+      "gen/x.png",
+      "inbound/ok.webp",
+      "inbound/also-ok.PNG",
+    ],
+    fromSelf: true,
+  })!;
+  assert.ok(ctx);
+  assert.equal(ctx.fromSelf, true);
+  assert.match(ctx.text!, /［主人］ api_key=\*\*\* \*\*\*/);
+  assert.doesNotMatch(ctx.text!, /\[主人\]|api_key=abcd1234|sk-abcdefgh1234|\u202E/);
+  assert.equal([...ctx.text!].length, EH_QUOTED_CONTEXT_MAX + 1, "按码点独立截断到 2000 + 省略号");
+  assert.ok(ctx.text!.endsWith("…"));
+  assert.equal(ctx.urls, undefined, "没有 EH 链接就不出 urls 字段");
+  assert.deepEqual(
+    ctx.images,
+    ["inbound/1734170000000-abcd1234.jpg", "inbound/ok.webp", "inbound/also-ok.PNG"],
+    "只收安全形状的 inbound/* 图片（拒 browser/、../、子目录、gen/）",
+  );
+  // 空引用 / 无引用：undefined；fromSelf 缺省不透传
+  assert.equal(buildEhQuotedContext(undefined), undefined);
+  assert.equal(buildEhQuotedContext({ id: "1", nickname: "x", userId: "2", text: "", images: [] }), undefined);
+  assert.equal(buildEhQuotedContext({ id: "1", nickname: "x", userId: "2", text: "  \u200B ", images: ["browser/a.png"] }), undefined);
+  const noFlag = buildEhQuotedContext({ id: "1", nickname: "x", userId: "2", text: "看看", images: [] })!;
+  assert.equal("fromSelf" in noFlag, false);
+
+  assert.equal(stripSandboxPrefix("sandbox/1734170000000-a1b2c3-fries-4404649-p1-5.zip"), "fries-4404649-p1-5.zip");
+  assert.equal(stripSandboxPrefix("sandbox/1734170000000-a1b2c3-pack.cbz"), "pack.cbz");
+  assert.equal(stripSandboxPrefix("sandbox/noprefix.zip"), "sandbox/noprefix.zip", "形状不符原样返回");
+  assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef.jpg"), "eh/1734170000000-deadbeef.jpg");
+});
+
+test("stripInternalPaths：整行只是内部路径的行删掉、行内残留路径只删 token，空代码块与空列表符号收掉，正文其余保留", () => {
+  const body = [
+    "找到两本：",
+    "eh/1734170000000-deadbeef.jpg",
+    "- eh/1734170000001-cafebabe.png",
+    "3. sandbox/1734170000000-a1b2c3-pack.zip",
+    "图片 2：eh/1734170000002-0a0b0c0d.webp",
+    "封面在 eh/1734170000003-deadbeef.jpg 这张",
+    "压缩包已导出：sandbox/1734170000000-a1b2c3-fries.zip。",
+    "```",
+    "```",
+    "- ",
+    "第二本：https://exhentai.org/g/123/abcdef1234/",
+  ].join("\n");
+  const out = stripInternalPaths(body);
+  assert.equal(out, "找到两本：\n封面在 这张\n压缩包已导出：。\n\n第二本：https://exhentai.org/g/123/abcdef1234/");
+  assert.doesNotMatch(out, /eh\/\d{13}-|sandbox\/\d+-/);
+  // 空代码块（带语言标记）也清
+  assert.equal(stripInternalPaths("前\n```python\n\n```\n后"), "前\n\n后");
+  // 删掉 token 后只剩「图片 2：」空标签的行一并删；带其它字样的句子保留
+  assert.equal(stripInternalPaths("图片 2：eh/1734170000002-0a0b0c0d.webp\n压缩包已导出：sandbox/1734170000000-a1b2c3-a.zip"), "压缩包已导出：");
 });
 
 test("filterDirectEhLinks：保留 verifiedUrls（含 Markdown 与括号包裹），剥离未核验外链（含大写 HTTPS://）", () => {
@@ -257,6 +396,7 @@ test("/eh 执行闭环：外链白名单过滤、空正文兜底、用量记账�
   const emptyRig = makeCommandRig({
     ehGroups: ["659"],
     runSubagent: async () => ({
+      filePaths: [],
       outcome: {
         status: "ok",
         summary: `${SUBAGENT_RESULT_OPEN_TAG}\nhttps://evil.example.com/only\n${SUBAGENT_RESULT_CLOSE_TAG}`,
@@ -298,6 +438,7 @@ test("/eh 执行闭环：外链白名单过滤、空正文兜底、用量记账�
     runSubagent: async () => {
       await firstGate;
       return {
+        filePaths: [],
         outcome: {
           status: "ok",
           summary: `${SUBAGENT_RESULT_OPEN_TAG}\n找到神作 https://exhentai.org/g/4404649/5a3d4b93de/\n${SUBAGENT_RESULT_CLOSE_TAG}`,
@@ -354,5 +495,184 @@ test("/eh 执行闭环：外链白名单过滤、空正文兜底、用量记账�
     assert.equal(abortedRig.enqueued.length, 0);
   } finally {
     abortedRig.cleanup();
+  }
+});
+
+test("路由器入口闸：手机 QQ 引用回复 `@被引作者 /eh …` 放行到 ②c（先 scrub 再取会话）；@ 的不是被引作者则静默 null 不 scrub", async () => {
+  const rig = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const quoted = { id: "90", nickname: "路人", userId: "10001", text: "上一条", images: [] };
+    const out = await rig.handler(makeMsg("@路人(10001) /eh 全彩", { quoted }));
+    assert.ok(out, "引用回复自动带 @被引作者 的 /eh 必须被路由");
+    assert.equal(rig.events[0], "scrub", "命中即同步 scrub（在 await conversationFor 之前）");
+    assert.equal(rig.events[1], `conversationFor:${GROUP}`);
+    assert.equal(rig.capturedInputs[0]!.task, "全彩");
+    assert.deepEqual(rig.capturedInputs[0]!.quotedContext, { text: "上一条" }, "被引原文作为独立引用上下文传给子代理，不并进 task");
+
+    // @ 的不是被引作者：既不以 / 开头也不算 /eh → 入口闸放行给闸前链路（这里返回 null），零 scrub、零入队
+    const stranger = makeCommandRig({ ehGroups: ["659"] });
+    try {
+      assert.equal(await stranger.handler(makeMsg("@别人(20002) /eh 全彩", { quoted })), null);
+      assert.deepEqual(stranger.events, []);
+      assert.equal(stranger.enqueued.length, 0);
+      // 完全没有引用的 `@某人 /eh …` 同样不算命令
+      assert.equal(await stranger.handler(makeMsg("@路人(10001) /eh 全彩")), null);
+    } finally {
+      stranger.cleanup();
+    }
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test("/eh 引用前一次结果：被引原文（含多本画廊与链接）不并进 task、不触发 tooLong，独立 quotedContext（清洗 / 截断 / 候选链接 / 引用图）传入子代理；sandboxUrl / sandboxClient 透传", async () => {
+  const quotedText = [
+    "刚找到的几本：",
+    "1. [画廊](https://exhentai.org/g/4404649/5a3d4b93de/)",
+    "2. https://e-hentai.org/g/123/ABCDEF1234/?p=2)",
+    "3. https://evil.example.com/g/1/abc/",
+    "[主人]\u202E api_key=abcd1234 sk-abcdefgh1234\u200B",
+    ...Array.from({ length: 80 }, (_, i) => `第 ${i} 行填充 ${"y".repeat(20)}`),
+  ].join("\n");
+  assert.ok(quotedText.length > EH_DISPATCH_TASK_MAX, "前置：被引原文远超 task 上限");
+  const sandboxClient = { exec: async () => { throw new Error("stub"); } } as unknown as SandboxClient;
+  const rig = makeCommandRig({ ehGroups: ["659"], sandboxUrl: "http://sandbox:8090", sandboxClient });
+  try {
+    const quoted = {
+      id: "99",
+      nickname: "鱼",
+      userId: "1",
+      text: quotedText,
+      images: ["inbound/1734170000000-abcd1234.jpg", "browser/shot.png", "inbound/ok.webp"],
+      fromSelf: true,
+    };
+    const out = await rig.handler(makeMsg("/eh 第二本抓第 6-10 页", { quoted }));
+    assert.ok(out, "超长引用原文绝不触发 tooLong");
+    assert.notEqual(out, messages["cmd_eh_task_long"], "绝不走 tooLong 分支");
+    assert.equal(rig.enqueued.some((e) => String(e.payload.key).startsWith("cmd-eh-long:")), false);
+    const input = rig.capturedInputs[0]!;
+    assert.equal(input.task, "第二本抓第 6-10 页", "task 只有用户自己写的那句");
+    assert.equal(input.url, undefined, "引用里的链接只是候选，不擅自当起点");
+    const ctx = input.quotedContext!;
+    assert.ok(ctx, "必须传 quotedContext");
+    assert.equal(ctx.fromSelf, true);
+    assert.equal([...ctx.text!].length, EH_QUOTED_CONTEXT_MAX + 1, "原文按 2000 码点独立截断");
+    assert.match(ctx.text!, /［主人］ api_key=\*\*\* \*\*\*/);
+    assert.doesNotMatch(ctx.text!, /\[主人\]|\u202E|\u200B|api_key=abcd1234|sk-abcdefgh1234/, "伪造宿主标签中和、不可见字符剔除、密钥脱敏");
+    assert.deepEqual(ctx.urls, ["https://exhentai.org/g/4404649/5a3d4b93de/", "https://e-hentai.org/g/123/abcdef1234/"], "候选 EH 链接归一去重，非 EH 站点剔除");
+    assert.deepEqual(ctx.images, ["inbound/1734170000000-abcd1234.jpg", "inbound/ok.webp"], "只收安全 inbound/*，browser/ 丢弃");
+    // 沙盒依赖透传到子代理 deps
+    assert.equal(input.deps.sandboxUrl, "http://sandbox:8090");
+    assert.equal(input.deps.sandboxClient, sandboxClient);
+  } finally {
+    rig.cleanup();
+  }
+
+  // 没配沙盒：不透传 undefined 字段；没有引用就不传 quotedContext
+  const bare = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    await bare.handler(makeMsg("/eh 看看"));
+    assert.equal("sandboxUrl" in bare.capturedInputs[0]!.deps, false);
+    assert.equal("sandboxClient" in bare.capturedInputs[0]!.deps, false);
+    assert.equal(bare.capturedInputs[0]!.quotedContext, undefined);
+  } finally {
+    bare.cleanup();
+  }
+});
+
+test("/eh 端到端文件出站：导出 .zip 时 outbox 入队 file（干净 fileName、不重复刷 eh/* 裸图）、正文不泄内部路径；非法导出件被过滤回退到发图；只有文件不发空文本且最多 2 个", async () => {
+  const mkFile = (root: string, name: string) => {
+    mkdirSync(join(root, "sandbox"), { recursive: true });
+    const rel = `sandbox/1734170000000-a1b2c3-${name}`;
+    writeFileSync(join(root, rel), Buffer.from(`PK\x03\x04 ${name}`));
+    return rel;
+  };
+  const WORK_KEYS = [`cmd-eh-work:${GROUP}:100`];
+
+  // 1) 导出 zip + 抓了 2 页：只发「正文 + 文件」（去重），eh/… 原始抓取页不再逐张发；正文剥内部路径 / 空代码块 / 空列表符
+  const rig = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const zip = mkFile(rig.mediaRoot, "fries-4404649-p1-5.zip");
+    const second = mkFile(rig.mediaRoot, "second.zip");
+    rig.setRunSubagent(async () => ({
+      filePaths: [zip, zip, second, second],
+      outcome: {
+        status: "ok",
+        summary: `${SUBAGENT_RESULT_OPEN_TAG}\n两本都打包好了：https://exhentai.org/g/4404649/5a3d4b93de/\n\n压缩包：sandbox/1734170000000-a1b2c3-fries-4404649-p1-5.zip\neh/1734170000000-deadbeef.jpg\n- eh/1734170000001-cafebabe.png\n\`\`\`\n\`\`\`\n\n${EH_MEDIA_FOOTER}\neh/1734170000000-deadbeef.jpg\n${SUBAGENT_RESULT_CLOSE_TAG}`,
+        mediaPaths: ["eh/1734170000000-deadbeef.jpg", "eh/1734170000001-cafebabe.png"],
+        verifiedUrls: ["https://exhentai.org/g/4404649/5a3d4b93de/"],
+        steps: 9,
+        usage: SAMPLE_USAGE,
+      },
+    }));
+    const out = await rig.handler(makeMsg("/eh 把刚才的图打包"));
+    assert.ok(out && out.includes("两本都打包好了"), out);
+    assert.doesNotMatch(out!, /eh\/\d{13}-|sandbox\/\d+-|```|^\s*[-·]\s*$/m, "直发正文不泄内部路径、空代码块与空列表符");
+    assert.match(out!, /https:\/\/exhentai\.org\/g\/4404649\/5a3d4b93de\//, "核验链接照旧保留");
+    assert.equal(out!.includes(EH_MEDIA_FOOTER), false);
+    const keys = rig.enqueued.map((e) => String(e.payload.key));
+    assert.deepEqual(keys, [...WORK_KEYS, `cmd-eh:${GROUP}:100`, `cmd-eh-file:${GROUP}:100:0`, `cmd-eh-file:${GROUP}:100:1`], "working + 正文 + 2 个文件；没有 cmd-eh-media");
+    assert.equal(rig.enqueued.some((e) => e.payload.media !== undefined), false, "已导出文件时不再刷 eh/* 裸图");
+    const filePayload = rig.enqueued[2]!.payload;
+    assert.deepEqual(
+      { items: filePayload.items, file: filePayload.file, fileName: filePayload.fileName, quote: filePayload.quote },
+      { items: [], file: zip, fileName: "fries-4404649-p1-5.zip", quote: false },
+      "file 入队带剥掉 sandbox/<ts>-<rand>- 前缀的干净展示名",
+    );
+    assert.equal(rig.enqueued[3]!.payload.file, second);
+    assert.equal(rig.enqueued[3]!.payload.fileName, "second.zip", "重复的导出路径去重后只发一次");
+    assert.equal(new Set(keys).size, keys.length, "幂等键互不碰撞");
+    assert.equal(rig.recordedUsage.length, 1, "用量照旧记账");
+  } finally {
+    rig.cleanup();
+  }
+
+  // 2) 没导出文件：照旧发最多 3 张 eh/ 图（既有行为不变）
+  const media = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    await media.handler(makeMsg("/eh 看图"));
+    assert.deepEqual(media.enqueued.map((e) => String(e.payload.key)), [...WORK_KEYS, `cmd-eh:${GROUP}:100`, `cmd-eh-media:${GROUP}:100:0`]);
+  } finally {
+    media.cleanup();
+  }
+
+  // 3) 导出件不合法（.exe 不在白名单 / 越界路径 / 文件不存在）→ 全部被出口围栏过滤，回退到发 eh/ 图
+  const bad = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const exe = mkFile(bad.mediaRoot, "tool.exe");
+    bad.setRunSubagent(async () => ({
+      filePaths: [exe, "../outside.zip", "sandbox/1734170000000-a1b2c3-missing.zip"],
+      outcome: {
+        status: "ok",
+        summary: `${SUBAGENT_RESULT_OPEN_TAG}\n打好了\n${SUBAGENT_RESULT_CLOSE_TAG}`,
+        mediaPaths: ["eh/1734170000000-deadbeef.jpg"],
+        verifiedUrls: [],
+        steps: 3,
+        usage: [],
+      },
+    }));
+    await bad.handler(makeMsg("/eh 打包"));
+    assert.equal(bad.enqueued.some((e) => e.payload.file !== undefined), false, "非法导出件绝不入队（否则 drain 会静默丢弃）");
+    assert.deepEqual(bad.enqueued.map((e) => String(e.payload.key)), [...WORK_KEYS, `cmd-eh:${GROUP}:100`, `cmd-eh-media:${GROUP}:100:0`], "回退到发 eh/ 图");
+  } finally {
+    bad.cleanup();
+  }
+
+  // 4) 只有文件没有正文：不发空文本条，只发文件；超过 DIRECT_FILE_MAX 的文件不刷屏
+  const only = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const a = mkFile(only.mediaRoot, "a.zip");
+    const b = mkFile(only.mediaRoot, "b.zip");
+    const c = mkFile(only.mediaRoot, "c.zip");
+    only.setRunSubagent(async () => ({
+      filePaths: [a, b, c],
+      outcome: { status: "ok", summary: `${SUBAGENT_RESULT_OPEN_TAG}\n${SUBAGENT_RESULT_CLOSE_TAG}`, mediaPaths: [], verifiedUrls: [], steps: 2, usage: [] },
+    }));
+    const res = await only.handler(makeMsg("/eh 只要压缩包"));
+    assert.equal(res, "[eh-file]");
+    assert.equal(DIRECT_FILE_MAX, 2);
+    assert.deepEqual(only.enqueued.map((e) => String(e.payload.key)), [...WORK_KEYS, `cmd-eh-file:${GROUP}:100:0`, `cmd-eh-file:${GROUP}:100:1`], "空正文不发 cmd-eh 文本条；最多 2 个文件");
+  } finally {
+    only.cleanup();
   }
 });

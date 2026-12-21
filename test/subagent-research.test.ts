@@ -36,6 +36,7 @@ import type { EhHttpFetch, EhHttpFetchOptions } from "../src/tools/eh_browse/eh-
 import type { ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
 import type { SubagentToolContext, SubagentToolResult } from "../src/subagents/types.ts";
 import { EH_MEDIA_FOOTER, runEhSubagent } from "../src/subagents/eh/index.ts";
+import { EH_SUBAGENT_TOOL_NAMES } from "../src/subagents/eh/tools.ts";
 import type { EhJobSettledEvent } from "../src/subagents/eh/dispatch-tool.ts";
 import {
   RESEARCH_SUBAGENT_TOOL_NAMES,
@@ -1424,11 +1425,11 @@ test("dispatch_research EH 分流：mode: eh 走 EH 路径（热闸 / ehChainOf 
   assert.match(event!.mediaPaths[0]!, /eh\/\d{13}-[0-9a-f]{8}\.png$/);
   assert.ok(event!.verifiedUrls.includes(EH_READER_URL));
 
-  // 后台跑的是 EH 管家：agents/eh 装配包 + 唯一工具 eh_browse；调研模型一次都没被叫；用量按 eh 角色落账
+  // 后台跑的是 EH 管家：agents/eh 装配包（eh_browse + 5 个受控沙盒工具）；调研模型一次都没被叫；用量按 eh 角色落账
   const ehCalls = fixture.calls.filter((call) => call.agent === "eh");
   assert.equal(ehCalls.length, 2);
   assert.equal(ehCalls[0]!.systemPrompt, loadAgentBundle(join(ROOT, "agents"), "eh").systemPrompt);
-  assert.deepEqual(ehCalls[0]!.tools!.map((t) => t.name), ["eh_browse"]);
+  assert.deepEqual(ehCalls[0]!.tools!.map((t) => t.name), [...EH_SUBAGENT_TOOL_NAMES]);
   assert.match(String((ehCalls[0]!.messages[0] as { content: unknown }).content), /找 stockings 的本子/);
   assert.equal(fixture.calls.filter((call) => call.agent === "research").length, 0, "EH 分支不起调研模型");
   assert.deepEqual(fixture.ehFetchOptions.map((req) => req.mode), ["html", "image"]);

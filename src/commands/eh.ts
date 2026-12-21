@@ -9,29 +9,46 @@
  *
  * 出口与安全：
  *  - 全程直调本地 `runEhSubagent`，不经过主鱼会话 / gate；
- *  - 所有回执与封面图经 `fish.enqueue` 入 outbox + `drainLoop()`；
- *  - 直发正文强制经 `filterDirectEhLinks(text, outcome.verifiedUrls)` 剥离任何未核验外链；
+ *  - 所有回执、封面图与导出文件经 `fish.enqueue` 入 outbox + `drainLoop()`；
+ *  - 直发正文强制经 `filterDirectEhLinks(text, outcome.verifiedUrls)` 剥离任何未核验外链，
+ *    并清掉残留的 `eh/…` / `sandbox/…` 内部落盘路径与空代码块（内部路径绝不透到群聊）；
  *  - 使用全局唯一 `jobId = cmd-eh-${randomUUID()}` 与含 `chatKey` 的幂等键防跨群同 messageId 碰撞；
  *  - 同群 per-chat 单飞锁，并发第二条拒绝回 `cmd_eh_busy`；
  *  - 用量经 `recordUsage(chatKey, usage, "subagent:eh:cmd")` 记账。
+ *
+ * 引用续做（2026-12-21）：
+ *  - 手机 QQ 引用回复群友消息时默认前置 `@昵称(QQ)` / `@QQ`，仅当精确匹配被引作者 `msg.quoted.userId` 时剥离（与 /avscan 同款），
+ *    否则 `@某人 /eh …` 会被路由器入口闸漏掉；
+ *  - `msg.quoted` 不并进 `task`（避免撞 `EH_DISPATCH_TASK_MAX` 上限），而是独立构造引用上下文传给子代理：清洗后的原文
+ *    （`EH_QUOTED_CONTEXT_MAX` 码点独立截断）、从中抽出的合法 EH 画廊 / 阅读页链接（`canonicalEhUrl` 校验去重，≤12 条，
+ *    只作候选参考、绝不写入 verifiedUrls）、引用图的安全 `inbound/*` 路径（≤6 条，供子代理需要时 sandbox_import）。
+ *
+ * 文件出站（2026-12-21）：子代理经受控沙盒导出的 zip / cbz 等成品（`result.filePaths`）以 `OutboundPayload.file`
+ * 直发（≤ `DIRECT_FILE_MAX` 个，展示名剥掉 `sandbox/<时间戳>-<随机>-` 前缀）；本次已导出文件时不再把 `eh/…` 原始抓取页
+ * 逐张刷进群，没导出文件则照旧发最多 `DIRECT_MEDIA_MAX` 张图。
  */
 import { randomUUID } from "node:crypto";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { AGENTS_ROOT } from "../paths.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
-import type { ChannelMessage } from "../channel/types.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
+import type { ChannelMessage, QuotedMessage } from "../channel/types.ts";
+import { DEFAULT_LIMITS, validateFile } from "../egress/policy.ts";
 import { normalizeSeenUrl } from "../egress/seen-links.ts";
 import { stripSubagentSummaryWrapper } from "../external/sanitize.ts";
 import { BIDI_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import { cleanUpstreamText } from "../media/draw-remote/redact.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { SandboxClient } from "../sandbox/client.ts";
 import type { Fish } from "../harness.ts";
 import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
+import { stripQuotedAuthorAt } from "./avscan.ts";
 import { EH_DISPATCH_TASK_MAX, canonicalEhUrl } from "../subagents/eh/dispatch-tool.ts";
 import {
   EH_MEDIA_FOOTER,
   runEhSubagent,
+  type EhQuotedContext,
   type EhSubagentInput,
   type EhSubagentResult,
 } from "../subagents/eh/index.ts";
@@ -41,18 +58,42 @@ const COMMAND_RE = /^\/eh(?=$|[\s\u3000])/i;
 const DEFAULT_URL_TASK = "查看这个画廊的详情、评分、标签并下载封面";
 const DIRECT_TEXT_MAX = 1200;
 const DIRECT_MEDIA_MAX = 3;
+/** 本次导出了文件（zip 等）时最多直发的文件个数（超过的只在正文里提示，不刷屏）。 */
+export const DIRECT_FILE_MAX = 2;
+/** 引用原文进子代理上下文的独立上限（码点）；与 `task` 的 1000 字上限互不占用。 */
+export const EH_QUOTED_CONTEXT_MAX = 2000;
+/** 引用原文里最多提取的候选 EH 链接数。 */
+export const EH_QUOTED_URLS_MAX = 12;
+/** 引用消息里最多收集的附图数。 */
+export const EH_QUOTED_IMAGES_MAX = 6;
 const URL_TOKEN_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/gi;
+/** 引用图只收安全形状的 `inbound/` 直系文件（与 /avscan 同口径：拒 `..`、子目录、`gen/`、`browser/` 与非图片后缀）。 */
+const QUOTED_IMAGE_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp)$/i;
+/** 正文里残留的内部落盘路径 token：`eh/<13 位毫秒>-<8 位十六进制>.<ext>` 原图与 `sandbox/<毫秒>-<6 位十六进制>-<安全名>` 导出件。 */
+const INTERNAL_EH_PATH_RE = /\beh\/\d{13}-[0-9a-f]{8}\.\w+/g;
+const INTERNAL_SANDBOX_PATH_RE = /\bsandbox\/\d+-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}/g;
+/** 整行只是一个内部路径（可带列表符号 / 序号 / 「图片 1：」这类短前缀）的行：整行删。 */
+const INTERNAL_PATH_LINE_RE =
+  /^[ \t]*(?:[-*·•]|\d+[.、)])?[ \t]*(?:(?:图片|文件|成品|压缩包|图|封面)\s*\d*[：:]\s*)?(?:eh\/\d{13}-[0-9a-f]{8}\.\w+|sandbox\/\d+-[0-9a-f]{6}-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95})[ \t]*$/;
+/** 剥掉路径后可能留下的空代码块、只剩列表符号的空行与只剩「图片 2：」空标签的行（「压缩包已导出：」这类带其它字样的句子不删）。 */
+const EMPTY_CODE_BLOCK_RE = /```[a-zA-Z]*[ \t]*\n[ \t\n]*```/g;
+const DANGLING_LIST_MARK_RE = /^[ \t]*[-*·•][ \t]*$/gm;
+const DANGLING_LABEL_RE = /^[ \t]*(?:[-*·•]|\d+[.、)])?[ \t]*(?:图片|文件|成品|压缩包|图|封面)\s*\d*[：:][ \t]*$/gm;
 
 export type ParsedEhCommand =
   | { readonly task: string; readonly url?: string }
   | { readonly usage: true }
   | { readonly tooLong: true };
 
-/** 解析 `/eh` 指令；非 `/eh` 或前缀碰撞（如 `/eh2`）返回 null。 */
-export function parseEhCommand(text: string): ParsedEhCommand | null {
-  const match = COMMAND_RE.exec(text);
+/**
+ * 解析 `/eh` 指令；非 `/eh` 或前缀碰撞（如 `/eh2`）返回 null。
+ * 手机 QQ 引用回复时正文默认带 `@被引作者` 前缀：仅当它精确匹配 `quotedUserId` 时剥离后再识别（不误伤普通 `@某人 /eh`）。
+ */
+export function parseEhCommand(text: string, quotedUserId?: string): ParsedEhCommand | null {
+  const stripped = stripQuotedAuthorAt(text, quotedUserId).trimStart();
+  const match = COMMAND_RE.exec(stripped);
   if (!match) return null;
-  const body = text.slice(match[0].length).trim();
+  const body = stripped.slice(match[0].length).trim();
   if (body.length === 0) return { usage: true };
 
   const spaceIdx = body.search(/[\s\u3000]/);
@@ -66,6 +107,11 @@ export function parseEhCommand(text: string): ParsedEhCommand | null {
   }
   if (body.length > EH_DISPATCH_TASK_MAX) return { tooLong: true };
   return { task: body };
+}
+
+/** 是否 `/eh` 命令文本（与 parseEhCommand 同口径，含手机 QQ 引用回复自动带上的被引作者 `@` 前缀）。 */
+export function isEhCommandText(text: string, quotedUserId?: string): boolean {
+  return parseEhCommand(text, quotedUserId) !== null;
 }
 
 /** 权限闸：平台严格主人校验，或非主人在 EH_GROUPS 白名单群内。 */
@@ -124,11 +170,31 @@ export function filterDirectEhLinks(text: string, verifiedUrls: readonly string[
     .trim();
 }
 
+/**
+ * 清掉正文里残留的内部落盘路径：整行只是路径（可带列表符号 / 「图片 1：」前缀）的行整行删，行内残留的路径 token 只删 token，
+ * 最后收掉空代码块与只剩列表符号的空行。内部路径对群友没有意义，只会把媒体目录结构透出去。
+ */
+export function stripInternalPaths(body: string): string {
+  let out = body
+    .split("\n")
+    .filter((line) => !INTERNAL_PATH_LINE_RE.test(line))
+    .join("\n");
+  out = out.replace(INTERNAL_EH_PATH_RE, "").replace(INTERNAL_SANDBOX_PATH_RE, "");
+  out = out.replace(EMPTY_CODE_BLOCK_RE, "").replace(DANGLING_LIST_MARK_RE, "").replace(DANGLING_LABEL_RE, "");
+  // 删行 / 删 token 留下的连续空行与双空格收一遍，交给后续 cleanDirectBody 的排版链
+  return out
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function cleanDirectBody(raw: string, verifiedUrls: readonly string[]): string {
   let body = stripSubagentSummaryWrapper(raw);
   const footerIdx = body.indexOf(EH_MEDIA_FOOTER);
   if (footerIdx >= 0) body = body.slice(0, footerIdx);
   body = filterDirectEhLinks(body, verifiedUrls);
+  body = stripInternalPaths(body);
   body = redactSecrets(body.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, ""))
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
     .replace(/\r\n?/g, "\n")
@@ -137,6 +203,63 @@ function cleanDirectBody(raw: string, verifiedUrls: readonly string[]): string {
     .trim();
   const cps = [...body];
   return cps.length <= DIRECT_TEXT_MAX ? body : `${cps.slice(0, DIRECT_TEXT_MAX).join("")}…`;
+}
+
+/** `sandbox/<13 位毫秒>-<6 位十六进制>-<安全名>` → `<安全名>`（发给对端展示的干净文件名）；形状不符原样返回。 */
+export function stripSandboxPrefix(path: string): string {
+  return path.replace(/^sandbox\/\d+-[0-9a-f]{6}-/, "");
+}
+
+/** 引用原文清洗：中和伪造宿主标签 → 剔 bidi / 零宽 → 脱敏 → 去控制字符 → 按码点独立截断（保留换行， gallery 清单一行一本）。 */
+function cleanQuotedText(raw: string): string {
+  if (typeof raw !== "string" || raw.length === 0) return "";
+  const cleaned = redactSecrets(neutralizeSpoofedHostTags(raw).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, ""))
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+    .trim();
+  const cps = [...cleaned];
+  return cps.length <= EH_QUOTED_CONTEXT_MAX ? cleaned : `${cps.slice(0, EH_QUOTED_CONTEXT_MAX).join("")}…`;
+}
+
+/**
+ * 从被引原文里抽候选 EH 链接：`URL_TOKEN_RE` 粗抽 → Markdown `[url](url)` 拆开 → 去首部 `( [` 与尾部标点 / 未配对闭合括号
+ * → `canonicalEhUrl` 只认画廊（/g/）与阅读页（/s/）并规范化 → 去重保序，最多 `EH_QUOTED_URLS_MAX` 条。
+ * 这些只是候选参考，子代理仍须 `eh_browse` 核验，命令层绝不把它们写进 verifiedUrls。
+ */
+export function extractQuotedEhUrls(raw: string): string[] {
+  const out: string[] = [];
+  for (const match of raw.matchAll(URL_TOKEN_RE)) {
+    for (const piece of match[0].split(/\]\(/)) {
+      const { core } = splitTrailingUrlDelimiters(piece.replace(/^[([\s]+/, ""));
+      const canonical = canonicalEhUrl(core);
+      if (canonical === undefined || out.includes(canonical)) continue;
+      out.push(canonical);
+      if (out.length >= EH_QUOTED_URLS_MAX) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * 由 `msg.quoted` 构造传给子代理的引用上下文：清洗原文 + 候选 EH 链接 + 安全形状的 `inbound/*` 引用图（去重、各带上限）。
+ * 被引消息为空（无正文、无合法链接、无可用附图）时返回 undefined，任务帧不出引用块。
+ */
+export function buildEhQuotedContext(quoted: QuotedMessage | undefined): EhQuotedContext | undefined {
+  if (!quoted) return undefined;
+  const text = cleanQuotedText(quoted.text);
+  const urls = extractQuotedEhUrls(typeof quoted.text === "string" ? quoted.text : "");
+  const images: string[] = [];
+  for (const ref of quoted.images ?? []) {
+    if (typeof ref !== "string" || !QUOTED_IMAGE_REF_RE.test(ref) || images.includes(ref)) continue;
+    if (images.length >= EH_QUOTED_IMAGES_MAX) break;
+    images.push(ref);
+  }
+  if (!text && urls.length === 0 && images.length === 0) return undefined;
+  return {
+    ...(text ? { text } : {}),
+    ...(urls.length > 0 ? { urls } : {}),
+    ...(images.length > 0 ? { images } : {}),
+    ...(quoted.fromSelf !== undefined ? { fromSelf: quoted.fromSelf } : {}),
+  };
 }
 
 const defaultInFlight = new Set<string>();
@@ -171,9 +294,15 @@ export interface EhCommandDeps {
   readonly runSubagent?: (input: EhSubagentInput) => Promise<EhSubagentResult>;
   readonly inFlight?: Set<string>;
   readonly now?: () => number;
+  /** 受控沙盒 sidecar 地址（与主鱼 sandbox_* 同源取 SANDBOX_URL）；缺省时子代理的 sandbox_* 工具执行期报不可用。 */
+  readonly sandboxUrl?: string;
+  /** 测试桩：替代按 sandboxUrl 现建的 HTTP 客户端。 */
+  readonly sandboxClient?: SandboxClient;
 }
 
-/** 执行 `/eh` 闸前直通命令：单飞 → 直调 runEhSubagent → 过滤未核验外链 → outbox 直发文本与封面图。 */
+/**
+ * 执行 `/eh` 闸前直通命令：单飞 → 直调 runEhSubagent（带引用上下文）→ 过滤未核验外链与内部路径 → outbox 直发文本、导出文件与封面图。
+ */
 export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): Promise<string> {
   const { msg, conv, command, signal } = input;
   if (signal?.aborted) return "[eh-aborted]";
@@ -184,6 +313,10 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
   const runId = randomUUID();
   const jobId = `cmd-eh-${runId}`;
   const outboxKeyBase = `${msg.chatKey}:${msg.messageId ?? runId}`;
+  // 引用续做：被引原文不并进 task，独立成引用上下文（原文 / 候选 EH 链接 / 引用图）交给子代理
+  const quotedContext = buildEhQuotedContext(msg.quoted);
+  const startedAt = now();
+  console.log(`[fish] /eh start chatKey=${msg.chatKey} jobId=${jobId} quoted=${quotedContext ? 1 : 0}`);
 
   const replyText = async (text: string, key: string): Promise<string> => {
     await fish.enqueue(conv.id, {
@@ -197,11 +330,16 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     await deps.drainLoop();
     return text;
   };
+  const done = (status: string, extra = ""): void => {
+    console.log(`[fish] /eh done chatKey=${msg.chatKey} jobId=${jobId} status=${status} ms=${now() - startedAt}${extra}`);
+  };
 
   if ("usage" in command) {
+    done("usage");
     return replyText(messages["cmd_eh_usage"] ?? "用法：/eh <描述>", `cmd-eh-usage:${outboxKeyBase}`);
   }
   if ("tooLong" in command) {
+    done("too_long");
     return replyText(
       renderTemplate(messages["cmd_eh_task_long"] ?? "任务描述超过 {{max}} 字上限", {
         max: String(EH_DISPATCH_TASK_MAX),
@@ -210,16 +348,19 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     );
   }
   if (deps.browserEnabled?.() === false) {
+    done("disabled");
     return replyText(messages["cmd_eh_disabled"] ?? "EH 浏览总开关已关闭", `cmd-eh-disabled:${outboxKeyBase}`);
   }
   const candidates = deps.ehChainOf?.(msg.chatKey) ?? [];
   if (!deps.models || candidates.length === 0) {
+    done("no_model");
     return replyText(messages["cmd_eh_no_model"] ?? "未配置 EH 子代理模型", `cmd-eh-nomodel:${outboxKeyBase}`);
   }
 
   const inFlight = deps.inFlight ?? defaultInFlight;
   if (inFlight.has(msg.chatKey)) {
     // 忙碌回执使用独立 runId 幂等键，绝不占用首任务的 cmd-eh:${outboxKeyBase}
+    done("busy");
     return replyText(messages["cmd_eh_busy"] ?? "已有 /eh 任务进行中", `cmd-eh-busy:${msg.chatKey}:${runId}`);
   }
   inFlight.add(msg.chatKey);
@@ -241,12 +382,15 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       jobId,
       task: command.task,
       ...(command.url !== undefined ? { url: command.url } : {}),
+      ...(quotedContext !== undefined ? { quotedContext } : {}),
       signal: signal ?? new AbortController().signal,
       deps: {
         prompts: fish.prompts,
         mediaRoot: deps.mediaRoot,
         ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled } : {}),
         ...(deps.ehFetch ? { ehFetch: deps.ehFetch } : {}),
+        ...(deps.sandboxUrl !== undefined ? { sandboxUrl: deps.sandboxUrl } : {}),
+        ...(deps.sandboxClient ? { sandboxClient: deps.sandboxClient } : {}),
         react: () => {},
       },
       systemPrompt: bundle.systemPrompt,
@@ -265,6 +409,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     if (result.outcome.status !== "ok") {
       const reasonRaw = result.failure ?? result.outcome.error ?? "";
       const safeReason = filterDirectEhLinks(cleanUpstreamText(reasonRaw, [], 300), []) || "未知错误";
+      done("failed", ` fail=${cleanUpstreamText(safeReason, [], 60)}`);
       return replyText(
         renderTemplate(messages["cmd_eh_failed"] ?? "EH 检索失败：{{reason}}", { reason: safeReason }),
         `cmd-eh:${outboxKeyBase}`,
@@ -272,8 +417,14 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     }
 
     const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls);
-    const mediaPaths = result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
-    if (!cleanedText && mediaPaths.length === 0) {
+    // 导出文件先过一遍出口围栏（越界 / 非白名单类型 / 超限的不入队，避免 drain 静默丢弃），去重后最多直发 DIRECT_FILE_MAX 个
+    const filePaths = [...new Set(result.filePaths)]
+      .filter((path) => validateFile(path, { mediaRoot: deps.mediaRoot, maxMediaBytes: DEFAULT_LIMITS.maxMediaBytes }) === null)
+      .slice(0, DIRECT_FILE_MAX);
+    // 已导出文件（zip 等）就只发文件 + 正文：不再把 eh/… 原始抓取页逐张刷进群；没导出文件照旧发最多 DIRECT_MEDIA_MAX 张图
+    const mediaPaths = filePaths.length > 0 ? [] : result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
+    if (!cleanedText && mediaPaths.length === 0 && filePaths.length === 0) {
+      done("empty", ` steps=${result.outcome.steps}`);
       return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", `cmd-eh:${outboxKeyBase}`);
     }
 
@@ -287,6 +438,17 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
         key: `cmd-eh:${outboxKeyBase}`,
       });
     }
+    for (let i = 0; i < filePaths.length; i += 1) {
+      const file = filePaths[i]!;
+      await fish.enqueue(conv.id, {
+        items: [],
+        file,
+        fileName: stripSandboxPrefix(file),
+        quote: false,
+        at: now(),
+        key: `cmd-eh-file:${outboxKeyBase}:${i}`,
+      });
+    }
     for (let i = 0; i < mediaPaths.length; i += 1) {
       await fish.enqueue(conv.id, {
         items: [],
@@ -297,7 +459,8 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       });
     }
     await deps.drainLoop();
-    return cleanedText || "[eh-media]";
+    done("ok", ` steps=${result.outcome.steps} media=${result.outcome.mediaPaths.length} files=${filePaths.length}`);
+    return cleanedText || (filePaths.length > 0 ? "[eh-file]" : "[eh-media]");
   } finally {
     inFlight.delete(msg.chatKey);
   }

@@ -46,6 +46,8 @@ export interface ChannelAdapter {
   sendImage(chatKey: string, filePath: string, options?: OutboundSendOptions): Promise<string | undefined>;
   /** 发语音（voice: false 的适配器不实现）。 */
   sendVoice?(chatKey: string, bytes: Uint8Array): Promise<void>;
+  /** 发文件（file 能力缺省 / false 的适配器不实现）：filePath 为宿主绝对路径，name 为对端展示的文件名（可选）。 */
+  sendFile?(chatKey: string, filePath: string, name?: string): Promise<void>;
   /** 给某条消息贴表情回应（react: false 的适配器不实现）。 */
   react?(chatKey: string, messageId: string, emoji: string): Promise<void>;
   /** 戳一戳（poke: false 的适配器不实现）。 */

@@ -578,6 +578,7 @@ test("WECHAT_ILINK_CAPABILITIES 形态与 createWeChatAdapter 的平台 / selfId
     groupMembers: false,
     poke: false,
     forward: false,
+    file: false,
   });
   const h = harness((call, init) => (isGetUpdates(call) ? hangUntilAbort(init) : json({ ret: 0 }, 404)));
   const adapter = createWeChatAdapter(h.transport);

@@ -225,6 +225,7 @@ export async function executeEhDispatch(
       result = {
         outcome: { status: "failed", summary: sanitizeSubagentSummary(failure), verifiedUrls: [], mediaPaths: [], usage: [], steps: 0, durationMs: 0 },
         failure,
+        filePaths: [],
       };
     }
     const status = result.outcome.status;

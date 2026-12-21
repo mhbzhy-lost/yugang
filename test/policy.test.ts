@@ -11,6 +11,7 @@ import {
   findProvenanceLeak,
   longestCommonSubstring,
   splitSpeakSegments,
+  validateFile,
   validateMedia,
   validateOutbound,
   validateVoice,
@@ -233,6 +234,102 @@ test("validateOutbound：同时传 media 与 voice 先返回 voice_with_media，
   assert.equal(validateOutbound({ messages: [], voice: "a.mp3" }, ctx({ limits })), null);
   assert.deepEqual(validateOutbound({ messages: [], voice: "a.png" }, ctx({ limits })), { code: "media_type", vars: { ext: ".png" } });
   assert.deepEqual(validateOutbound({ messages: [], voice: "missing.mp3" }, ctx({ limits })), { code: "media_missing" });
+});
+
+test("validateFile：lexical 越界、符号链接穿越与指向媒体根外的目录链接一律 media_outside，且先于后缀判定", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-file-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-file-out-"));
+  writeFileSync(join(outside, "a.zip"), Buffer.from("PK\x03\x04"));
+  symlinkSync(join(outside, "a.zip"), join(root, "link.zip"));
+  symlinkSync(outside, join(root, "dirlink"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+
+  assert.deepEqual(validateFile("../a.zip", limits), { code: "media_outside" });
+  assert.deepEqual(validateFile(join(outside, "a.zip"), limits), { code: "media_outside" });
+  assert.deepEqual(validateFile("/etc/passwd", limits), { code: "media_outside" });
+  // 媒体根内的符号链接：最终分量是链接 → link；中间目录链接指向根外 → outside（都归 media_outside）
+  assert.deepEqual(validateFile("link.zip", limits), { code: "media_outside" });
+  assert.deepEqual(validateFile("dirlink/a.zip", limits), { code: "media_outside" });
+  // 越界判定先于后缀：越界的 .exe 也报 media_outside 而不是 media_type
+  assert.deepEqual(validateFile("../evil.exe", limits), { code: "media_outside" });
+});
+
+test("validateFile：browser/ 与 meme-inbox/ 禁区硬拒（词法 + 指向禁区的符号链接双侧），哪怕后缀合法", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-file-fenced-"));
+  mkdirSync(join(root, "browser"));
+  mkdirSync(join(root, "meme-inbox"));
+  writeFileSync(join(root, "browser", "shot.zip"), Buffer.from("PK\x03\x04"));
+  writeFileSync(join(root, "meme-inbox", "pending.zip"), Buffer.from("PK\x03\x04"));
+  mkdirSync(join(root, "sandbox"));
+  symlinkSync(join(root, "browser", "shot.zip"), join(root, "sandbox", "1734170000000-a1b2c3-shot.zip"));
+  symlinkSync(join(root, "browser"), join(root, "dirlink"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  for (const path of ["browser/shot.zip", "meme-inbox/pending.zip", "./browser/shot.zip", "BROWSER/shot.zip"]) {
+    assert.deepEqual(validateFile(path, limits), { code: "media_outside" }, `${path} 应被禁区拒`);
+  }
+  assert.deepEqual(validateFile("sandbox/1734170000000-a1b2c3-shot.zip", limits), { code: "media_outside" }, "媒体根内符号链接指向 browser/ 禁区：realpath 侧再比一次");
+  assert.deepEqual(validateFile("dirlink/shot.zip", limits), { code: "media_outside" }, "目录链接指向禁区同样拒");
+});
+
+test("validateFile：后缀白名单——.zip/.cbz/.tar/.gz/.tgz/.txt/.md/.json/.csv/.pdf（大小写不敏感）放行，.exe/.sh/.png/.mp3/无后缀 media_type 带 vars.ext", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-file-ext-"));
+  for (const name of ["a.zip", "b.cbz", "c.tar", "d.gz", "e.tgz", "f.txt", "g.md", "h.json", "i.csv", "j.pdf", "K.ZIP", "evil.exe", "run.sh", "img.png", "voice.mp3", "noext"]) {
+    writeFileSync(join(root, name), Buffer.from("x"));
+  }
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  for (const name of ["a.zip", "b.cbz", "c.tar", "d.gz", "e.tgz", "f.txt", "g.md", "h.json", "i.csv", "j.pdf", "K.ZIP"]) {
+    assert.equal(validateFile(name, limits), null, `${name} 应放行`);
+  }
+  for (const [name, ext] of [["evil.exe", ".exe"], ["run.sh", ".sh"], ["img.png", ".png"], ["voice.mp3", ".mp3"]] as const) {
+    assert.deepEqual(validateFile(name, limits), { code: "media_type", vars: { ext } }, `${name} 应拒`);
+  }
+  assert.deepEqual(validateFile("noext", limits), { code: "media_type", vars: { ext: "(无)" } });
+  assert.deepEqual(validateFile("missing.exe", limits), { code: "media_type", vars: { ext: ".exe" } }, "后缀白名单先于存在性判定");
+  assert.deepEqual(validateFile("voice/3-test.wav", limits), { code: "media_type", vars: { ext: ".wav" } }, "图片 / 语音不是文件白名单");
+});
+
+test("validateFile：不存在或不是普通文件一律 media_missing；超过 maxMediaBytes 报 media_big（MiB 一位小数），恰好等于上限放行；不校验图片 magic", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-file-size-"));
+  mkdirSync(join(root, "dir.zip"));
+  writeFileSync(join(root, "small.zip"), Buffer.from("not a real zip, no magic check"));
+  writeFileSync(join(root, "big.zip"), Buffer.alloc(1_572_865));
+  writeFileSync(join(root, "edge.zip"), Buffer.alloc(1_572_864));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root, maxMediaBytes: 1_048_576 };
+  assert.equal(validateFile("small.zip", limits), null, "不校验 magic");
+  assert.deepEqual(validateFile("missing.zip", limits), { code: "media_missing" });
+  assert.deepEqual(validateFile("dir.zip", limits), { code: "media_missing" });
+  assert.deepEqual(validateFile("big.zip", limits), { code: "media_big", vars: { size: "1.5" } });
+  assert.equal(validateFile("big.zip", { ...limits, maxMediaBytes: 32 * 1024 * 1024 }), null, "默认上限 32 MiB 下放行");
+  assert.equal(validateFile("edge.zip", { ...limits, maxMediaBytes: 1_572_864 }), null, "恰好等于上限放行");
+  assert.equal(DEFAULT_LIMITS.maxMediaBytes, 32 * 1024 * 1024, "文件大小上限与媒体一致 = 32 MiB");
+  // 只要 Pick<EgressLimits, mediaRoot | maxMediaBytes>（emit 层就这么调）
+  assert.equal(validateFile("small.zip", { mediaRoot: root, maxMediaBytes: 1024 }), null);
+  assert.deepEqual(validateFile("small.zip", { mediaRoot: root, maxMediaBytes: 10 }), { code: "media_big", vars: { size: "0.0" } });
+});
+
+test("validateOutbound：file 与 media / voice 互斥（file_with_media），只传 file 时走 validateFile；无字只传 file 不算空消息", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-file-both-"));
+  writeFileSync(join(root, "a.png"), PNG);
+  writeFileSync(join(root, "a.mp3"), Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt "));
+  writeFileSync(join(root, "a.zip"), Buffer.from("PK\x03\x04"));
+  writeFileSync(join(root, "a.exe"), Buffer.from("MZ"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  assert.ok(REJECTION_CODES.includes("file_with_media"), "file_with_media 必须是注册过的出口错误码");
+  // 三者都合法 → 互斥拒绝；media + voice 仍是既有的 voice_with_media
+  assert.deepEqual(validateOutbound({ messages: [], media: "a.png", voice: "a.mp3", file: "a.zip" }, ctx({ limits })), { code: "voice_with_media" });
+  assert.deepEqual(validateOutbound({ messages: [], media: "a.png", file: "a.zip" }, ctx({ limits })), { code: "file_with_media" });
+  assert.deepEqual(validateOutbound({ messages: [], voice: "a.mp3", file: "a.zip" }, ctx({ limits })), { code: "file_with_media" });
+  // 互斥先于各自文件校验：越界 / 非法类型也先报互斥
+  assert.deepEqual(validateOutbound({ messages: [], media: "/etc/passwd", file: "evil.exe" }, ctx({ limits })), { code: "file_with_media" });
+  // 只传 file：合法放行、非法按 validateFile 的码回
+  assert.equal(validateOutbound({ messages: [], file: "a.zip" }, ctx({ limits })), null);
+  assert.equal(validateOutbound({ messages: ["看"], file: "a.zip" }, ctx({ limits })), null);
+  assert.deepEqual(validateOutbound({ messages: [], file: "a.exe" }, ctx({ limits })), { code: "media_type", vars: { ext: ".exe" } });
+  assert.deepEqual(validateOutbound({ messages: [], file: "../a.zip" }, ctx({ limits })), { code: "media_outside" });
+  assert.deepEqual(validateOutbound({ messages: [], file: "missing.zip" }, ctx({ limits })), { code: "media_missing" });
+  // 无字只传 file 不算空消息；但 file 为空串 / undefined 时照旧 empty
+  assert.notEqual(validateOutbound({ messages: [], file: "a.zip" }, ctx({ limits }))?.code, "empty");
+  assert.deepEqual(validateOutbound({ messages: [], file: undefined }, ctx({ limits })), { code: "empty" });
 });
 
 test("splitSpeakSegments：按标点 / 换行 / 空格 / ~ ～ 切段，首尾与连续分隔符不产生空段", () => {

@@ -293,6 +293,31 @@ test("createQqAdapter：sendImage 体积 ≤ 阈值走图片消息；> 阈值仅
   }
 });
 
+test("createQqAdapter：sendFile 群聊委托 sendFileGroup、私聊委托 sendFilePrivate（人格后缀剥掉、name 原样透传、每条触发 onSent）；file 能力为 true；未连接 notSent", async () => {
+  assert.equal(QQ_CAPABILITIES.file, true, "QQ 协议端有现成的 upload_group_file / upload_private_file");
+  const mock = mockOnebot();
+  const adapter = createQqAdapter(mock.client);
+  assert.equal(typeof adapter.sendFile, "function");
+  const sentKeys: string[] = [];
+  adapter.onSent((chatKey) => sentKeys.push(chatKey));
+
+  const zip = join(IMG_DIR, "pack.zip");
+  writeFileSync(zip, Buffer.from("PK\x03\x04"));
+  await adapter.sendFile!("qq:group:42#鲸鱼娘", zip, "fries-4404649-p1-5.zip");
+  assert.deepEqual(mock.calls["sendFileGroup"], [[42, zip, "fries-4404649-p1-5.zip"]], "群号取数字、展示名原样透传");
+  await adapter.sendFile!("qq:private:2000", zip);
+  assert.deepEqual(mock.calls["sendFilePrivate"], [[2000, zip, undefined]], "私聊走 sendFilePrivate；不传 name 由客户端取路径末段");
+  assert.deepEqual(sentKeys, ["qq:group:42", "qq:private:2000"], "每条物理消息触发一次 onSent");
+  assert.equal(mock.calls["sendImageGroup"], undefined, "发文件绝不当图片消息发");
+
+  // 非法键 fail closed（notSent，不产 NaN）；群号非数字同样拒绝
+  await assert.rejects(adapter.sendFile!("wechat:private:1", zip), (error: unknown) => (error as { notSent?: boolean }).notSent === true);
+  await assert.rejects(adapter.sendFile!("qq:group:abc", zip), (error: unknown) => (error as { notSent?: boolean }).notSent === true);
+
+  const offline = createQqAdapter(mockOnebot({ connected: false }).client);
+  await assert.rejects(offline.sendFile!("qq:group:42", zip), (error: unknown) => (error as { notSent?: boolean }).notSent === true, "未连接 → notSent（drain 丢队首不卡死）");
+});
+
 test("createQqAdapter：sendText 精确透传 itemIntervalMs（未传则不含该键）；sendImage 绝不透传 itemIntervalMs", async () => {
   const mock = mockOnebot();
   const adapter = createQqAdapter(mock.client);

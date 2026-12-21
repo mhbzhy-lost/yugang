@@ -193,6 +193,8 @@ export interface AdapterCapabilities {
   groupMembers: boolean;
   poke: boolean;
   forward: boolean;
+  /** 以文件形式发送非媒体成品（zip / cbz / pdf 等，QQ 走 upload_*_file）；缺省视为 false，file 不为 true 的适配器不实现 sendFile。 */
+  file?: boolean;
 }
 
 /** 出站附加项：quote 为被引用的消息 id（字符串），mentions 为主动 @ 的用户 id 列表。 */

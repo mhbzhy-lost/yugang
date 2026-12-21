@@ -132,8 +132,10 @@ const recordSubagentUsage = (chatKey: string, entry: SubagentUsageEntry, label: 
 
 // 新闻改写是宿主定时的独立 Clean Subagent（agents/news/）：不借用主鱼会话、不冻结群聊，成品经 outbox 直发。
 // 沙盒自主翻阅模式与主鱼 sandbox_* 工具共用同一个 sidecar（SANDBOX_URL）；联网核实腿与主鱼 search 工具同源取凭据。
+/** sidecar 地址唯一读法：主鱼 sandbox_* 工具由 boot.ts 同源读 SANDBOX_URL，这里只做透传（新闻沙盒与 /eh 子代理受控沙盒共用）。 */
+const sandboxUrlOf = (): string | undefined => process.env.SANDBOX_URL?.trim() || undefined;
 const newsSandboxClient = (): SandboxClient | undefined => {
-  const url = process.env.SANDBOX_URL?.trim();
+  const url = sandboxUrlOf();
   return url ? createSandboxClient({ baseUrl: url }) : undefined;
 };
 const newsModule = createNewsModule({
@@ -333,6 +335,8 @@ const inbound = createInboundPipeline({
   models: state.models,
   modelCircuit: state.modelCircuit,
   recordEhUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
+  // /eh 子代理的受控沙盒（打包 zip 等）：与主鱼 sandbox_* 同源取 SANDBOX_URL，子代理内部按 `${conversationId}#eh` 隔离命名空间
+  sandboxUrl: sandboxUrlOf(),
 });
 export const {
   debouncer,

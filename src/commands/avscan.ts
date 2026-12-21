@@ -53,7 +53,8 @@ function escapeRegExp(s: string): string {
  * 手机 QQ 引用回复群友消息时默认会自动前置 `@昵称(QQ)`（或 `@QQ`）；
  * 仅当开头的 `@` 精确匹配被引消息的 `quotedUserId` 时才剥离，不误伤普通 `@某人 /avscan`。
  */
-function stripQuotedAuthorAt(text: string, quotedUserId?: string): string {
+// /eh 同样是引用续做的高频命令，复用这唯一一份实现（src/commands/eh.ts 的 parseEhCommand / isEhCommandText）。
+export function stripQuotedAuthorAt(text: string, quotedUserId?: string): string {
   const id = quotedUserId?.trim();
   if (!id) return text;
   const escaped = escapeRegExp(id);

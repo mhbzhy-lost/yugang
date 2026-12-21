@@ -29,7 +29,7 @@ import type { QqVideoSource } from "../../media/inbound-video.ts";
 import type { IncomingMessage, OneBotSendFailure, SendOptions } from "../../qq/types.ts";
 
 /** QQ 协议端能力：与下面实现的 send* / groupInfo / groupMembers / react / sendPoke / resolveVideoUrl 严格一一对应
- *  （出站 video 本期无实现，故为 false）。 */
+ *  （出站 video 本期无实现，故为 false；file = sendFile 走 OneBot 现成的 upload_group_file / upload_private_file）。 */
 export const QQ_CAPABILITIES: AdapterCapabilities = {
   groupChat: true,
   privateChat: true,
@@ -42,6 +42,7 @@ export const QQ_CAPABILITIES: AdapterCapabilities = {
   groupMembers: true,
   poke: true,
   forward: true,
+  file: true,
 };
 
 /** 大图改发文件的体积阈值（字节）：严格大于才算大图。默认 6 MiB——QQ 对超过它的图片消息会二次压缩，改走文件形式原样发出。 */
@@ -232,6 +233,18 @@ export function createQqAdapter(client: QqOneBotClient, options: QqAdapterOption
       try {
         if (address.kind === "group") await client.sendVoiceGroup(qqNumberOf(address.id, "群号"), buffer);
         else await client.sendVoicePrivate(qqNumberOf(address.id, "账号"), buffer);
+      } catch (error) {
+        throw toChannelFailure(error);
+      }
+    },
+
+    /** 以文件形式发送（zip / cbz / pdf 等成品）：群聊走 sendFileGroup、私聊走 sendFilePrivate；name 原样透传（缺省由客户端取路径末段）。 */
+    async sendFile(chatKey, filePath, name) {
+      const address = qqAddressOf(chatKey);
+      assertConnected();
+      try {
+        if (address.kind === "group") await client.sendFileGroup(qqNumberOf(address.id, "群号"), filePath, name);
+        else await client.sendFilePrivate(qqNumberOf(address.id, "账号"), filePath, name);
       } catch (error) {
         throw toChannelFailure(error);
       }

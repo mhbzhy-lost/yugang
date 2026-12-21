@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import type { Fish, FishOptions } from "../harness.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
 import { createSendFailure, isChannelSendFailure } from "../channel/types.ts";
+import { DEFAULT_LIMITS, validateFile } from "../egress/policy.ts";
 import type { createChatlog } from "../records/chatlog.ts";
 import type { createSentStore } from "./runtime-helpers.ts";
 
@@ -74,6 +75,22 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
       }
       try {
         await sendVoice!(chatKey, new Uint8Array(readFileSync(resolve(mediaRoot, payload.voice))));
+      } catch (error) {
+        bail(error);
+      }
+    }
+    // 文件成品（/eh 导出的 zip 等）：适配器必须声明 file 能力且实现 sendFile；越界 / 非白名单类型 / 超限一律 notSent（防御纵深，哪怕入队方已校验过）
+    if (payload.file) {
+      const sendFile = adapter.sendFile;
+      if (!sendFile || !adapter.capabilities.file) {
+        bail(createSendFailure(`${adapter.platform} 不支持发送文件`, sentIds.length === 0 ? { notSent: true } : {}));
+      }
+      const rejected = validateFile(payload.file, { mediaRoot, maxMediaBytes: DEFAULT_LIMITS.maxMediaBytes });
+      if (rejected) {
+        bail(createSendFailure(`文件未通过出口校验：${rejected.code}`, sentIds.length === 0 ? { notSent: true } : {}));
+      }
+      try {
+        await sendFile!(chatKey, resolve(mediaRoot, payload.file), payload.fileName);
       } catch (error) {
         bail(error);
       }

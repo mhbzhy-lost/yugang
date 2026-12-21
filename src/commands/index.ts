@@ -2,11 +2,12 @@
  * 机械 `/` 指令统一路由器（闸前通道，不进模型、不进 gate、不进 conversation）。
  *
  * 拦截顺序本身就是权限闸（Review Focus #3），不得调换：
- *   ① 非 `/` 且非 /meta、非带 [图片 ...] 占位符前缀的 /draw → 放行给闸前链路；
+ *   ① 非 `/` 且非 /meta、非带 [图片 ...] 占位符前缀的 /draw、非引用回复自动带 `@被引作者 /eh …` 前缀的 /eh → 放行给闸前链路；
  *   ② /draw → 主人或 DRAW_GROUPS 白名单群放行（命中即同步剔除 recent，再取回执会话，防敏感描述泄入云端）；非白名单非主人 null；
  *   ②b /截图（别名 /screenshot）→ 仅 QQ 群聊：主人或 GROUPS 白名单群放行（同槽位同步剔除 recent）；
  *      私聊 / 微信 / 非白名单群静默 null；
- *   ②c /eh → 主人或 EH_GROUPS 白名单群放行（同步剔除 recent，直调本地 EH 子代理，绕开主鱼审查）；
+ *   ②c /eh → 主人或 EH_GROUPS 白名单群放行（同步剔除 recent，直调本地 EH 子代理，绕开主鱼审查；引用回复时把被引原文
+ *      作为独立引用上下文交给子代理，不并进 task）；
  *      非白名单非主人静默 null；
  *   ②d /avscan → 主人任意会话、非主人仅 GROUPS 白名单群放行（同步剔除 recent，压图后直调 avscan.cc 截图搜番，
  *      经 outbox 回纯文字 + 链接）；私聊 / 非白名单群非主人静默 null；
@@ -45,7 +46,14 @@ import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
 import { parseScreenshotCommand, runScreenshotCommand, screenshotCommandAllowed, type ScreenshotCooldown } from "./screenshot.ts";
-import { ehCommandAllowed, parseEhCommand, runEhCommand as defaultRunEhCommand, type EhCommandDeps, type EhCommandInput } from "./eh.ts";
+import {
+  ehCommandAllowed,
+  isEhCommandText,
+  parseEhCommand,
+  runEhCommand as defaultRunEhCommand,
+  type EhCommandDeps,
+  type EhCommandInput,
+} from "./eh.ts";
 import {
   AVSCAN_DEFAULT_COOLDOWN_SECONDS,
   avscanCommandAllowed,
@@ -63,6 +71,7 @@ import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { ScreenshotConfig } from "../fish-config.ts";
+import type { SandboxClient } from "../sandbox/client.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 
@@ -132,6 +141,9 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   agentsRoot?: string;
   ehFetch?: EhHttpFetch;
   recordEhUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
+  /** `/eh` 子代理的受控沙盒（`${conversationId}#eh` 命名空间，按群复用）：与主鱼 sandbox_* 同源取 SANDBOX_URL；测试注入 sandboxClient 桩。 */
+  sandboxUrl?: string;
+  sandboxClient?: SandboxClient;
 }
 
 /** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
@@ -227,12 +239,14 @@ async function sendDrawResult(
 /** 统一机械命令入口（平台无关消息）：返回回执文本表示已拦截（不再进闸前链路），返回 null 表示放行。 */
 export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
   return async function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
-    // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）、非带占位符前缀的 /draw、非带占位符前缀的 /avscan：放行。
-    //   /draw-direct 保持 ^ 锚定不剥占位符，带图前缀的 /draw-direct 不在此被拦。
+    // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）、非带占位符前缀的 /draw、非带占位符前缀的 /avscan、
+   //   /draw-direct 保持 ^ 锚定不剥占位符，带图前缀的 /draw-direct 不在此被拦。
+    //   手机 QQ 引用回复群友再发 `/eh …` 时正文是 `@被引作者 /eh …`（不以 / 开头）：只有 @ 精确匹配被引作者才算 /eh，放行到 ②c。
     const isMetaCmd = isMetaCommand(msg.text);
     const isDrawCmd = isDrawCommandText(msg.text);
     const isAvscanCmd = isAvscanCommandText(msg.text, msg.quoted?.userId);
-    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd) return null;
+    const isEhCmd = isEhCommandText(msg.text, msg.quoted?.userId);
+    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isEhCmd) return null;
     // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
@@ -285,7 +299,8 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
 
     // ②c /eh 机械直通命令（主人或 EH_GROUPS 白名单群）：命中且放行时在 await conversationFor 前同步 scrub，
     //   直调本地 EH 子代理经 outbox 直发，绕开云端主鱼审查；非白名单非主人静默 null（不 scrub、不入队）。
-    const ehCommand = parseEhCommand(msg.text);
+    // 手机 QQ 引用回复自动带上的被引作者 @ 前缀：仅精确匹配 msg.quoted.userId 时剥离（普通 `@某人 /eh` 不算本命令）
+    const ehCommand = parseEhCommand(msg.text, msg.quoted?.userId);
     if (ehCommand) {
       if (!ehCommandAllowed(msg.userId, msg.groupId, deps.master, deps.ehGroups ?? EMPTY_GROUPS, platformOfChatKey(msg.chatKey))) return null;
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
@@ -303,6 +318,8 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           ...(deps.modelCircuit ? { modelCircuit: deps.modelCircuit } : {}),
           ...(deps.ehFetch ? { ehFetch: deps.ehFetch } : {}),
           ...(deps.recordEhUsage ? { recordUsage: deps.recordEhUsage } : {}),
+          ...(deps.sandboxUrl !== undefined ? { sandboxUrl: deps.sandboxUrl } : {}),
+          ...(deps.sandboxClient ? { sandboxClient: deps.sandboxClient } : {}),
         },
       );
     }

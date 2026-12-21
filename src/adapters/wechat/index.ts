@@ -14,7 +14,7 @@ import { parseChatAddress } from "../../channel/address.ts";
 import { createSendFailure, type AdapterCapabilities, type ChannelMessage } from "../../channel/types.ts";
 import type { WeChatInboundMessage, WeChatTransport } from "./transport.ts";
 
-/** iLink 协议能力声明：私聊文本 / 图片 / 语音 / 平台 ASR 转写；无群聊、无表情回应、无引用与 @。 */
+/** iLink 协议能力声明：私聊文本 / 图片 / 语音 / 平台 ASR 转写；无群聊、无表情回应、无引用与 @、无文件发送。 */
 export const WECHAT_ILINK_CAPABILITIES: AdapterCapabilities = {
   groupChat: false,
   privateChat: true,
@@ -27,6 +27,7 @@ export const WECHAT_ILINK_CAPABILITIES: AdapterCapabilities = {
   groupMembers: false,
   poke: false,
   forward: false,
+  file: false,
 };
 
 function toChannelMessage(message: WeChatInboundMessage, kind: "group" | "private", groupId: string | undefined): ChannelMessage {

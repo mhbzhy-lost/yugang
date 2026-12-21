@@ -110,6 +110,9 @@ export function installDrain(state: FishBase & { harness: Harness }): DrainParts
           ...(head.media === undefined ? {} : { media: head.media }),
           // voice 也要透传：和 quoteId 一样，漏一个字段就等于整条消息丢一半
           ...(head.voice === undefined ? {} : { voice: head.voice }),
+          // 文件成品（zip 等）同理：file 与展示名 fileName 漏传一个，群友收到的就是裸路径名或整条丢掉
+          ...(head.file === undefined ? {} : { file: head.file }),
+          ...(head.fileName === undefined ? {} : { fileName: head.fileName }),
           // 主动 @ 跟 outbox 一起持久化：重启后补发必须还是同一条 @，不能静默降级成裸消息
           ...(head.mentions === undefined ? {} : { mentions: head.mentions }),
           quote: head.quote,

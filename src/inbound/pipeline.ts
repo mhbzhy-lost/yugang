@@ -17,6 +17,7 @@ import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
+import type { SandboxClient } from "../sandbox/client.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { isDrawDirectCommandText } from "../commands/draw.ts";
@@ -143,6 +144,9 @@ export interface InboundPipelineDeps {
   models?: SubagentModels;
   modelCircuit?: ModelCircuitBreaker;
   recordEhUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
+  /** `/eh` 子代理受控沙盒（`${conversationId}#eh` 命名空间，按群复用）：与主鱼 sandbox_* 同源取 SANDBOX_URL；测试注入 sandboxClient 桩。 */
+  sandboxUrl?: string;
+  sandboxClient?: SandboxClient;
 }
 
 export interface InboundPipeline {
@@ -208,6 +212,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     models,
     modelCircuit,
     recordEhUsage,
+    sandboxUrl,
+    sandboxClient,
   } = deps;
 
   const gate = createGate({
@@ -395,6 +401,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(models ? { models } : {}),
       ...(modelCircuit ? { modelCircuit } : {}),
       ...(recordEhUsage ? { recordEhUsage } : {}),
+      ...(sandboxUrl !== undefined ? { sandboxUrl } : {}),
+      ...(sandboxClient ? { sandboxClient } : {}),
     });
     return commandHandler(msg, bypass);
   }
