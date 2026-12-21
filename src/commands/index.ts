@@ -11,12 +11,16 @@
  *      非白名单非主人静默 null；
  *   ②d /avscan → 主人任意会话、非主人仅 GROUPS 白名单群放行（同步剔除 recent，压图后直调 avscan.cc 截图搜番，
  *      经 outbox 回纯文字 + 链接）；私聊 / 非白名单群非主人静默 null；
+ *   ②e /coding → 主人任意会话、非主人仅 QQ 平台 GROUPS 白名单群放行：命中即同步剔除 recent 并原子抢占 chatKey 单飞锁
+ *      （抢不到：取回执会话后回 coding_in_flight，不碰在途会话），再取回执会话直通 Coding 运行器（闸前直通，不进主鱼上下文）；
+ *      微信群同 ID / 私聊非主人静默 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
  *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
  *   ⑦ 主人 /记忆、管理命令与未知 `/xxx`。
  * 全部回执经 fish.enqueue 入 outbox（唯一出口），幂等键前缀：cmd-draw（-work / -stage）/
- * cmd-draw-direct（-work / -stage）/ cmd-screenshot（-note）/ cmd-meta / cmd / opener。宿主 runtime 只做懒取值依赖装配。
+ * cmd-draw-direct（-work / -stage）/ cmd-screenshot（-note）/ cmd-coding（-lead / -card / -text）/ cmd-meta / cmd / opener。
+ * 宿主 runtime 只做懒取值依赖装配。
  */
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -75,6 +79,18 @@ import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
+import {
+  codingCommandAllowed,
+  isCodingCommandText,
+  parseCodingCommand,
+  releaseCodingLock,
+  replyCodingInFlight,
+  runCodingCommand as defaultRunCodingCommand,
+  sharedCodingInFlight,
+  tryAcquireCodingLock,
+  type CodingCommandDeps,
+  type CodingHostDeps,
+} from "./coding.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
@@ -151,6 +167,14 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
+  /** 非主人可用 `/coding` 的 QQ 群号白名单（宿主注入 `.env GROUPS`；缺省空集 = 没有群可用，fail-closed）。 */
+  codingGroups?: ReadonlySet<string>;
+  /** `/coding` 宿主依赖（热配置 / 会话存储 / 模型链 / 渲染 / 表情状态灯）；缺省不注入即不执行运行器。 */
+  coding?: CodingHostDeps;
+  /** `/coding` 单飞锁（缺省模块级）。 */
+  codingInFlight?: Set<string>;
+  /** 测试注入：替换默认 runCodingCommand。 */
+  runCodingCommand?: typeof defaultRunCodingCommand;
 }
 
 /** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
@@ -252,8 +276,9 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     const isMetaCmd = isMetaCommand(msg.text);
     const isDrawCmd = isDrawCommandText(msg.text);
     const isAvscanCmd = isAvscanCommandText(msg.text, msg.quoted?.userId);
+    const isCodingCmd = isCodingCommandText(msg.text, msg.quoted?.userId, msg.mentionsBot);
     const isEhCmd = isEhCommandText(msg.text, msg.quoted?.userId);
-    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isEhCmd) return null;
+    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isCodingCmd && !isEhCmd) return null;
     // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
@@ -356,6 +381,29 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           ...(deps.shrinkAvscanImage ? { shrink: deps.shrinkAvscanImage } : {}),
         },
       );
+    }
+
+    // ②e /coding 闸前直通命令（主人任意会话、非主人仅 QQ 平台 GROUPS 白名单群）：命中且放行时在首个 await 前同步依次
+    //   scrub（命令原文与图片占位符不进云端）与原子抢占 chatKey 单飞锁；抢不到锁时取回执会话后回 coding_in_flight，
+    //   绝不碰在途会话历史；抢到则取回执会话直通 Coding 运行器，finally 释放锁。微信群同 ID / 私聊非主人静默 null。
+    const codingCommand = parseCodingCommand(msg.text, msg.quoted?.userId, msg.mentionsBot);
+    if (codingCommand) {
+      if (!codingCommandAllowed(msg, deps.master, deps.codingGroups ?? EMPTY_GROUPS)) return null;
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const inFlight = deps.codingInFlight ?? sharedCodingInFlight();
+      const locked = tryAcquireCodingLock(msg.chatKey, inFlight);
+      const conv = await deps.conversationFor(msg.chatKey);
+      if (!locked) return replyCodingInFlight({ msg, conv, command: codingCommand, signal: deps.drawRemoteAbort().signal }, { getFish: () => fish, drainLoop: deps.drainLoop });
+      try {
+        const host = deps.coding;
+        if (!host) return null;
+        return await (deps.runCodingCommand ?? defaultRunCodingCommand)(
+          { msg, conv, command: codingCommand, signal: deps.drawRemoteAbort().signal },
+          { ...host, getFish: () => fish, drainLoop: deps.drainLoop, master: deps.master },
+        );
+      } finally {
+        releaseCodingLock(msg.chatKey, inFlight);
+      }
     }
 
     // ③ 非主人其余一律静默（不剔除 recent、不写任何状态）

@@ -16,6 +16,7 @@ import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts"
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
+import type { CodingHostDeps } from "../commands/coding.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
@@ -156,6 +157,9 @@ export interface InboundPipelineDeps {
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
+  /** `/coding` 闸前直通命令：非主人白名单（`.env GROUPS`，仅 QQ 平台群聊生效）与宿主依赖（解析、权限、单飞与回执都在 src/commands）。 */
+  codingGroups?: ReadonlySet<string>;
+  coding?: CodingHostDeps;
 }
 
 export interface InboundPipeline {
@@ -228,6 +232,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     geminiSearch,
     xSearchProxy,
     sauceNaoKey,
+    codingGroups,
+    coding,
   } = deps;
 
   const gate = createGate({
@@ -423,6 +429,9 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(geminiSearch ? { geminiSearch } : {}),
       ...(xSearchProxy !== undefined ? { xSearchProxy } : {}),
       ...(sauceNaoKey !== undefined ? { sauceNaoKey } : {}),
+      // `/coding` 闸前直通命令：白名单与宿主依赖透传（解析、权限闸、单飞锁与回执都在 src/commands/coding.ts）
+      ...(codingGroups ? { codingGroups } : {}),
+      ...(coding ? { coding } : {}),
     });
     return commandHandler(msg, bypass);
   }

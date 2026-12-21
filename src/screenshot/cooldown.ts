@@ -12,6 +12,8 @@ export interface ScreenshotCooldown {
   /** 距解冻还剩多少秒（向上取整，≥1）；0 表示可发。 */
   remainingSeconds: (groupId: string, cooldownSeconds: number) => number;
   mark: (groupId: string) => void;
+  /** 回滚一次 mark（如 `/coding` 执行失败不该占群友的冷却窗口）；缺省实现支持，手写桩可省略。 */
+  clear?: (groupId: string) => void;
 }
 
 export function createScreenshotCooldown(now: () => number = Date.now): ScreenshotCooldown {
@@ -26,6 +28,9 @@ export function createScreenshotCooldown(now: () => number = Date.now): Screensh
     },
     mark: (groupId) => {
       lastAt.set(groupId, now());
+    },
+    clear: (groupId) => {
+      lastAt.delete(groupId);
     },
   };
 }

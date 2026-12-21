@@ -326,6 +326,11 @@ coding_cooldown: /coding 太频繁了，{{seconds}} 秒后再试。
 coding_reset_done: 已重置本会话的 /coding 上下文，下一条从全新会话开始。
 coding_failed: /coding 没跑成：{{reason}}
 coding_empty: 这次 /coding 没有拿到可发送的回答，换个问法再试。
+coding_reason_timeout: 超时了，没跑完
+coding_reason_max_steps: 步数超限，问题太复杂
+coding_reason_aborted: 被中止了
+coding_reason_model_missing: 没有可用的模型
+coding_reason_unknown: 出了点问题
 cmd_meta_usage: 请引用一张 PNG 图片发 /meta，或发 PNG 图时附带 /meta，即可直接提取正向 prompt（不经过主模型）。
 # 机械 /eh 直通命令回执（src/commands/eh.ts 消费；绕开主鱼审查直调本地 EH 子代理，经 outbox 直发）：
 cmd_eh_usage: 用法：/eh <检索描述> 或 /eh <画廊/阅读页链接> [说明]（直通 EH 检索子代理，不经过主鱼审查）。

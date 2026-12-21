@@ -12,15 +12,24 @@ export const CODING_MESSAGE_KEYS = Object.freeze([
   "coding_reset_done",
   "coding_failed",
   "coding_empty",
+  "coding_reason_timeout",
+  "coding_reason_max_steps",
+  "coding_reason_aborted",
+  "coding_reason_model_missing",
+  "coding_reason_unknown",
 ] as const);
 
 export type CodingMessageKey = (typeof CODING_MESSAGE_KEYS)[number];
+
+/** `coding_failed` 的原因短句键（{{reason}} 只能取这几条，不外泄上游错误文本）。 */
+export type CodingReasonKey = "coding_reason_timeout" | "coding_reason_max_steps" | "coding_reason_aborted" | "coding_reason_model_missing" | "coding_reason_unknown";
 
 /** 各回执允许的模板变量（缺变量直接抛错，避免半渲染的回执偷偷上线）。 */
 export type CodingMessageVars =
   | { readonly key: "coding_cooldown"; readonly vars: { seconds: string } }
   | { readonly key: "coding_failed"; readonly vars: { reason: string } }
-  | { readonly key: Exclude<CodingMessageKey, "coding_cooldown" | "coding_failed">; readonly vars?: Record<never, never> };
+  | { readonly key: CodingReasonKey; readonly vars?: Record<never, never> }
+  | { readonly key: Exclude<CodingMessageKey, "coding_cooldown" | "coding_failed" | CodingReasonKey>; readonly vars?: Record<never, never> };
 
 type Messages = Readonly<Record<string, string>>;
 
@@ -41,6 +50,16 @@ function take(messages: Messages, key: CodingMessageKey): string {
       return messages["coding_failed"];
     case "coding_empty":
       return messages["coding_empty"];
+    case "coding_reason_timeout":
+      return messages["coding_reason_timeout"];
+    case "coding_reason_max_steps":
+      return messages["coding_reason_max_steps"];
+    case "coding_reason_aborted":
+      return messages["coding_reason_aborted"];
+    case "coding_reason_model_missing":
+      return messages["coding_reason_model_missing"];
+    case "coding_reason_unknown":
+      return messages["coding_reason_unknown"];
     default:
       throw new Error(`未知的 /coding 回执键：${String(key)}`);
   }

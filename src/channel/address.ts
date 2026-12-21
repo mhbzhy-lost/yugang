@@ -71,6 +71,12 @@ export function isPrivateChatKey(key: string): boolean {
   return parseChatAddress(key)?.kind === "private";
 }
 
+/** 群聊键里的裸群号（`qq:group:123` → `123`）；非群聊或非法键返回 undefined（权限闸据它查白名单，fail-closed）。 */
+export function groupOfChatKey(key: string): string | undefined {
+  const address = parseChatAddress(key);
+  return address?.kind === "group" ? address.id : undefined;
+}
+
 /** 记忆主体 id：`qq:10001` / `wechat:wxid_abc`（记忆抽取与召回三处统一从这里派生）。 */
 export function formatSubjectId(platform: PlatformId, userId: string | number): string {
   return `${platform}:${userId}`;
