@@ -63,7 +63,9 @@ function codeOfStatus(status: number): string {
   return "screenshot_renderer_failed";
 }
 
-/** 请求 / 读流阶段的取消类异常统一映射：外部取消 → aborted，否则（硬超时）→ timeout。 */
+/**
+ * 请求 / 读流阶段的取消类异常统一映射：外部取消 → aborted，否则（硬超时）→ timeout。
+ */
 function abortCodeOf(err: unknown, caller?: AbortSignal): string {
   if (caller?.aborted) return "screenshot_renderer_aborted";
   const name = err instanceof Error ? err.name : "";
@@ -71,14 +73,25 @@ function abortCodeOf(err: unknown, caller?: AbortSignal): string {
   return "screenshot_renderer_unreachable";
 }
 
-/** 渲染并把 PNG 原子落到截图目录；返回成品绝对路径与文件名（mediaRef 由上层拼 `screenshots/<fileName>`）。 */
-export async function renderQqMessagesPng(
-  payload: RenderPayload,
+/** 某个渲染路由的请求参数：路径、缺省硬超时与响应体上限（均可被 `deps.timeoutMs` / `deps.maxBytes` 覆盖）。 */
+export interface RendererRouteSpec {
+  readonly path: string;
+  readonly timeoutMs: number;
+  readonly maxBytes: number;
+}
+
+/**
+ * 所有渲染路由共用的客户端核心：POST JSON → 鉴权 / 状态码 / Content-Type / 响应体上限 / PNG 魔数逐层不信渲染端，
+ * 成功后原子落到截图目录并顺手滚动清理。`/render/qq-messages` 与 `/render/markdown` 只是 `RendererRouteSpec` 不同。
+ */
+export async function requestRenderPng(
+  spec: RendererRouteSpec,
+  payload: unknown,
   deps: RendererClientDeps,
   signal?: AbortSignal,
 ): Promise<RenderedPng> {
-  const url = `${deps.rendererUrl.replace(/\/+$/, "")}${RENDER_PATH}`;
-  const timeout = AbortSignal.timeout(deps.timeoutMs ?? RENDER_TIMEOUT_MS);
+  const url = `${deps.rendererUrl.replace(/\/+$/, "")}${spec.path}`;
+  const timeout = AbortSignal.timeout(deps.timeoutMs ?? spec.timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (deps.rendererToken) headers["authorization"] = `Bearer ${deps.rendererToken}`;
@@ -103,7 +116,7 @@ export async function renderQqMessagesPng(
 
   let bytes: Buffer;
   try {
-    bytes = await readResponseBytes(response, deps.maxBytes ?? RENDER_RESPONSE_MAX_BYTES, "screenshot_renderer_too_large");
+    bytes = await readResponseBytes(response, deps.maxBytes ?? spec.maxBytes, "screenshot_renderer_too_large");
   } catch (err) {
     if (err instanceof Error && err.message === "screenshot_renderer_too_large") {
       throw new ScreenshotRenderError("screenshot_renderer_too_large");
@@ -118,6 +131,20 @@ export async function renderQqMessagesPng(
   const absPath = writeAtomically(deps.screenshotsRoot, fileName, bytes);
   cleanupScreenshots(deps.screenshotsRoot, now());
   return { absPath, fileName, truncated };
+}
+
+/** 渲染 QQ 消息截图并把 PNG 原子落到截图目录；返回成品绝对路径与文件名（mediaRef 由上层拼 `screenshots/<fileName>`）。 */
+export async function renderQqMessagesPng(
+  payload: RenderPayload,
+  deps: RendererClientDeps,
+  signal?: AbortSignal,
+): Promise<RenderedPng> {
+  return requestRenderPng(
+    { path: RENDER_PATH, timeoutMs: RENDER_TIMEOUT_MS, maxBytes: RENDER_RESPONSE_MAX_BYTES },
+    payload,
+    deps,
+    signal,
+  );
 }
 
 function writeAtomically(root: string, fileName: string, bytes: Buffer): string {

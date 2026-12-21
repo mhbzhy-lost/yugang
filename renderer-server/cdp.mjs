@@ -3,10 +3,10 @@
  *
  * 关键顺序（2026-12-19 Phase 2 设计 §3.2，Stage ① 修订 #6，阶段③审查修复 #1/#2/#3）：
  *   1. 独立进程组启动 Chromium（`detached: true`）；
- *   2. **先设** 440px 逻辑宽视口（`Emulation.setDeviceMetricsOverride`）；
+ *   2. **先设**逻辑宽视口（QQ 消息截图 440 / Markdown 代码卡片 680，`opts.width` 参数化；`Emulation.setDeviceMetricsOverride`）；
  *   3. `Page.setDocumentContent` 注入模板 HTML；
  *   4. `Runtime.evaluate(awaitPromise)` 等待 `document.fonts.ready` 与全部 `<img>.decode()`；
- *   5. 在最终排版下精确测 body 高度（`getBoundingClientRect().height` 与 `scrollHeight` 取大），夹紧 `80..8000`（超 8000 标注 truncated）；
+ *   5. 在最终排版下精确测 body 高度（`getBoundingClientRect().height` 与 `scrollHeight` 取大），夹紧 `80..封顶`（QQ 截图 8000 / Markdown 10000，超封顶标注 truncated）；
  *      首屏探针视口与下限同源（80），短图不会被视口撑出大段留白；
  *   6. 再设最终视口高度；超长时把 body 夹到封顶高度并叠一条 fixed 贴底的截断提示；
  *   7. `Page.captureScreenshot({ captureBeyondViewport: true, clip: 440 × height, scale: 1 })` 得 2× DPR PNG——显式 clip
@@ -99,15 +99,35 @@ export function buildWaitExpression() {
 }
 
 /** 夹紧表达式（文档化口径；实际夹紧由 Node 侧 `clampRenderHeight` 执行）。 */
-export function buildClampHeightExpression() {
-  return `Math.min(Math.max(Math.ceil(height), ${MIN_RENDER_HEIGHT}), ${MAX_RENDER_HEIGHT}) /* truncated = height > ${MAX_RENDER_HEIGHT} */`;
+export function buildClampHeightExpression(maxHeight = MAX_RENDER_HEIGHT) {
+  return `Math.min(Math.max(Math.ceil(height), ${MIN_RENDER_HEIGHT}), ${maxHeight}) /* truncated = height > ${maxHeight} */`;
 }
 
-/** 在 Node 侧夹紧高度。 */
-export function clampRenderHeight(measured) {
+/**
+ * 渲染尺寸参数化：宽 / 封顶高必须是有界正整数，否则回退缺省（调用方传 JSON 之外的任何值都不得把 Chromium 带到异常视口）。
+ * @param {unknown} value
+ * @param {number} fallback
+ * @param {number} min
+ * @param {number} max
+ */
+export function sanitizeRenderDim(value, fallback, min, max) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < min || n > max) return fallback;
+  return n;
+}
+
+/** 宽度合法区间（Markdown 卡片 680、QQ 截图 440 均在内）。 */
+export const MIN_RENDER_WIDTH_CSS = 200;
+export const MAX_RENDER_WIDTH_CSS = 2000;
+/** 封顶高度合法区间上限。 */
+export const MAX_RENDER_HEIGHT_CEILING = 20_000;
+
+/** 在 Node 侧夹紧高度（`maxHeight` 缺省 8000，Markdown 卡片传 10000）。 */
+export function clampRenderHeight(measured, maxHeight = MAX_RENDER_HEIGHT) {
+  const cap = sanitizeRenderDim(maxHeight, MAX_RENDER_HEIGHT, MIN_RENDER_HEIGHT, MAX_RENDER_HEIGHT_CEILING);
   const h = Math.ceil(Number(measured) || 0);
   if (!Number.isFinite(h) || h <= 0) return { height: MIN_RENDER_HEIGHT, truncated: false };
-  if (h > MAX_RENDER_HEIGHT) return { height: MAX_RENDER_HEIGHT, truncated: true };
+  if (h > cap) return { height: cap, truncated: true };
   return { height: Math.max(h, MIN_RENDER_HEIGHT), truncated: false };
 }
 
@@ -116,11 +136,13 @@ export const TRUNCATED_TIP_TEXT = "内容过长，已截断显示";
 
 /**
  * 截断叠加表达式：把 body 夹到封顶高度并隐藏溢出，再叠一条 fixed 贴底（left/right/bottom: 0，z-index 999）的提示条——
- * 与最终视口同高，提示条落在 8000px 可见底边内而不是被裁掉。高度在表达式内再夹一次，杜绝越界值进入页面脚本。
+ * 与最终视口同高，提示条落在封顶高度可见底边内而不是被裁掉。高度在表达式内再夹一次，杜绝越界值进入页面脚本。
  * @param {number} height 已夹紧的最终高度
+ * @param {number} [maxHeight] 封顶高度（缺省 8000）
  */
-export function buildTruncateOverlayExpression(height) {
-  const h = Math.max(MIN_RENDER_HEIGHT, Math.min(MAX_RENDER_HEIGHT, Math.ceil(Number(height) || 0)));
+export function buildTruncateOverlayExpression(height, maxHeight = MAX_RENDER_HEIGHT) {
+  const cap = sanitizeRenderDim(maxHeight, MAX_RENDER_HEIGHT, MIN_RENDER_HEIGHT, MAX_RENDER_HEIGHT_CEILING);
+  const h = Math.max(MIN_RENDER_HEIGHT, Math.min(cap, Math.ceil(Number(height) || 0)));
   return `(() => {
   document.body.style.maxHeight = '${h}px';
   document.body.style.overflow = 'hidden';
@@ -138,14 +160,21 @@ export function buildTruncateOverlayExpression(height) {
 }
 
 /**
- * 截图参数：`captureBeyondViewport` + 显式 `clip`（440 × 夹紧后高度，scale 1）严格裁切，使 8000 封顶真实生效。
+ * 截图参数：`captureBeyondViewport` + 显式 `clip`（width × 夹紧后高度，scale 1）严格裁切，使封顶真实生效。
  * @param {number} height 已夹紧的最终高度
+ * @param {number} [width] 逻辑宽（缺省 440）
  */
-export function buildCaptureScreenshotParams(height) {
+export function buildCaptureScreenshotParams(height, width = RENDER_WIDTH_CSS) {
   return {
     format: "png",
     captureBeyondViewport: true,
-    clip: { x: 0, y: 0, width: RENDER_WIDTH_CSS, height: Math.max(MIN_RENDER_HEIGHT, Math.ceil(Number(height) || 0)), scale: 1 },
+    clip: {
+      x: 0,
+      y: 0,
+      width: sanitizeRenderDim(width, RENDER_WIDTH_CSS, MIN_RENDER_WIDTH_CSS, MAX_RENDER_WIDTH_CSS),
+      height: Math.max(MIN_RENDER_HEIGHT, Math.ceil(Number(height) || 0)),
+      scale: 1,
+    },
   };
 }
 
@@ -356,13 +385,15 @@ export class CdpConnection {
 /**
  * 构造渲染指令计划（单测用：锁定顺序与参数）。
  * `heightFromMeasure` = 该参数由测高夹紧结果填充；`whenTruncated` = 仅截断时执行。
+ * @param {number} [width] 逻辑宽（缺省 440）
  * @returns {Array<{method: string, params?: object, heightFromMeasure?: true, whenTruncated?: true}>}
  */
-export function buildCdpRenderPlan() {
+export function buildCdpRenderPlan(width = RENDER_WIDTH_CSS) {
+  const w = sanitizeRenderDim(width, RENDER_WIDTH_CSS, MIN_RENDER_WIDTH_CSS, MAX_RENDER_WIDTH_CSS);
   return [
     {
       method: "Emulation.setDeviceMetricsOverride",
-      params: { width: RENDER_WIDTH_CSS, height: PROBE_HEIGHT_CSS, deviceScaleFactor: DEVICE_SCALE_FACTOR, mobile: false },
+      params: { width: w, height: PROBE_HEIGHT_CSS, deviceScaleFactor: DEVICE_SCALE_FACTOR, mobile: false },
     },
     { method: "Page.getFrameTree" },
     { method: "Page.setDocumentContent" },
@@ -371,7 +402,7 @@ export function buildCdpRenderPlan() {
     { method: "Runtime.evaluate", whenTruncated: true },
     {
       method: "Page.captureScreenshot",
-      params: { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: RENDER_WIDTH_CSS, scale: 1, heightFromMeasure: true } },
+      params: { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, scale: 1, heightFromMeasure: true } },
     },
   ];
 }
@@ -484,11 +515,15 @@ function launchChromium({ executablePath, userDataDir, signal, onSpawn }) {
  * 执行完整 CDP 渲染步骤（已连接 page target）。
  * @param {CdpConnection} conn
  * @param {string} html
+ * @param {number} [width] 逻辑宽（缺省 440）
+ * @param {number} [maxHeight] 封顶高度（缺省 8000）
  */
-async function runCdpRenderSteps(conn, html) {
-  // 1. 先设 440px 逻辑宽视口（高度先给探针值）
+async function runCdpRenderSteps(conn, html, width = RENDER_WIDTH_CSS, maxHeight = MAX_RENDER_HEIGHT) {
+  const w = sanitizeRenderDim(width, RENDER_WIDTH_CSS, MIN_RENDER_WIDTH_CSS, MAX_RENDER_WIDTH_CSS);
+  const cap = sanitizeRenderDim(maxHeight, MAX_RENDER_HEIGHT, MIN_RENDER_HEIGHT, MAX_RENDER_HEIGHT_CEILING);
+  // 1. 先设逻辑宽视口（高度先给探针值）
   await conn.send("Emulation.setDeviceMetricsOverride", {
-    width: RENDER_WIDTH_CSS,
+    width: w,
     height: PROBE_HEIGHT_CSS,
     deviceScaleFactor: DEVICE_SCALE_FACTOR,
     mobile: false,
@@ -509,19 +544,19 @@ async function runCdpRenderSteps(conn, html) {
     throw new Error("CDP 测高失败：Runtime.evaluate 未返回数值");
   }
   // 4. 夹紧并设定最终视口
-  const { height, truncated } = clampRenderHeight(measuredHeight);
+  const { height, truncated } = clampRenderHeight(measuredHeight, cap);
   await conn.send("Emulation.setDeviceMetricsOverride", {
-    width: RENDER_WIDTH_CSS,
+    width: w,
     height,
     deviceScaleFactor: DEVICE_SCALE_FACTOR,
     mobile: false,
   });
   // 5. 超长时显式叠加截断提示条并夹住 body（不静默截断，提示条落在可见底边内）
   if (truncated) {
-    await conn.send("Runtime.evaluate", { expression: buildTruncateOverlayExpression(height) });
+    await conn.send("Runtime.evaluate", { expression: buildTruncateOverlayExpression(height, cap) });
   }
-  // 6. 2× DPR 截 PNG：显式 clip 到 440 × height，封顶真实生效
-  const shot = await conn.send("Page.captureScreenshot", buildCaptureScreenshotParams(height));
+  // 6. 2× DPR 截 PNG：显式 clip 到 width × height，封顶真实生效
+  const shot = await conn.send("Page.captureScreenshot", buildCaptureScreenshotParams(height, w));
   if (typeof shot?.data !== "string" || shot.data.length === 0) {
     throw new Error("CDP 截图返回空数据");
   }
@@ -531,8 +566,9 @@ async function runCdpRenderSteps(conn, html) {
 /**
  * 把 HTML 渲染为 PNG。`opts.signal` 绑定全生命周期：abort 时立即关 WS、SIGTERM 整个进程组并 reject（不等任何在途 CDP 命令）；
  * 进程彻底退出与临时目录清理在后台按序完成，不拖慢本次 settle。
+ * `opts.width` / `opts.maxHeight` 按路由参数化（QQ 消息截图 440 / 8000，Markdown 卡片 680 / 10000），非法值回退缺省。
  * @param {string} html
- * @param {{ executablePath?: string, signal?: AbortSignal, maxTimeoutMs?: number }} [opts]
+ * @param {{ executablePath?: string, width?: number, maxHeight?: number, signal?: AbortSignal, maxTimeoutMs?: number }} [opts]
  * @returns {Promise<{ png: Buffer, height: number, truncated: boolean }>}
  */
 export async function renderHtmlToPngViaCdp(html, opts = {}) {
@@ -559,7 +595,7 @@ export async function renderHtmlToPngViaCdp(html, opts = {}) {
     // 硬超时兜底：到点关 WS 让未决命令全部失败（调用方的 signal 超时另有 abort 路径）
     const timer = setTimeout(() => conn?.close(), opts.maxTimeoutMs ?? 30_000);
     try {
-      const result = await raceAbort(runCdpRenderSteps(conn, html), signal);
+      const result = await raceAbort(runCdpRenderSteps(conn, html, opts.width, opts.maxHeight), signal);
       return { png: Buffer.from(result.pngBase64, "base64"), height: result.height, truncated: result.truncated };
     } finally {
       clearTimeout(timer);
