@@ -173,10 +173,11 @@ export function cleanPlannerLine(text: string, maxLen: number): string {
   return cleanPeerText(text.replace(/[\r\n]+/g, " "), maxLen).trim();
 }
 
-function peerLine(m: PolicyChatMessage): string {
+function peerLine(m: PolicyChatMessage, isWatched?: (userId: string | number) => boolean): string {
   const id = messageIdOf(m);
   const nickname = cleanPeerText(m.nickname, 40) || String(m.userId);
-  const head = `${nickname}(${String(m.userId)}): `;
+  const watchedTag = isWatched?.(m.userId) === true ? "[特别关注] " : "";
+  const head = `${watchedTag}${nickname}(${String(m.userId)}): `;
   // 同时兼容本拍 fresh shard（quoted.fromSelf）与近期 recent（quotedAuthorIsSelf），且 @ 别人时不标
   const repliedToBot = (m.quoted?.fromSelf === true || m.quotedAuthorIsSelf === true) && m.mentionTargets === undefined;
   const replyTag = repliedToBot ? "[回复了你] " : "";
@@ -222,6 +223,8 @@ export function buildPlannerTask(input: {
   readonly botSpeaks: readonly BotSpeakRecord[];
   /** 滑窗偏差闭环给裁判的客观事实（renderPlannerDriftNotes 产出，宿主可信文本；缺省不追加）。 */
   readonly driftNotes?: readonly string[];
+  /** 当前群是否对指定 userId 开了特别关注；命中时在行头标注 `[特别关注] `。 */
+  readonly isWatched?: (userId: string | number) => boolean;
 }): string {
   const itemIds = new Set<string>(input.items.flatMap((m) => {
     const id = messageIdOf(m);
@@ -236,14 +239,14 @@ export function buildPlannerTask(input: {
     })
     .slice(-PLANNER_RECENT_CONTEXT_MAX);
   const timeline: { at: number; line: string }[] = [
-    ...recentPeers.map((m) => ({ at: m.at, line: peerLine(m) })),
+    ...recentPeers.map((m) => ({ at: m.at, line: peerLine(m, input.isWatched) })),
     ...input.botSpeaks.slice(-PLANNER_BOT_CONTEXT_MAX).map((record) => ({ at: record.at, line: botLine(record) })),
   ].sort((a, b) => a.at - b.at);
   const objective = renderObjectiveState(input.snapshot);
   const driftNotes = (input.driftNotes ?? []).flatMap((note) => cleanPlannerLine(note, PLANNER_LINE_TEXT_MAX)).filter((note) => note.length > 0);
   const sections = [
     `[近期旁听]${timeline.length > 0 ? `\n${timeline.map((x) => x.line).join("\n")}` : "\n（暂无）"}`,
-    `[本拍新消息]\n${input.items.map((m) => peerLine(m)).join("\n")}`,
+    `[本拍新消息]\n${input.items.map((m) => peerLine(m, input.isWatched)).join("\n")}`,
     `[客观场感]\n${driftNotes.length > 0 ? `${objective}；${driftNotes.join("；")}` : objective}`,
   ];
   return sections.join("\n\n");
@@ -267,6 +270,8 @@ export interface EngagePlannerOptions {
   readonly botSpeaks: readonly BotSpeakRecord[];
   /** 滑窗偏差闭环给裁判的客观事实（缺省不追加）。 */
   readonly driftNotes?: readonly string[];
+  /** 当前群是否对指定 userId 开了特别关注；命中时在行头标注 `[特别关注] `。 */
+  readonly isWatched?: (userId: string | number) => boolean;
 }
 
 /** 成功 / 降级两种结果都带 `model`（真实命中模型，可能缺省）、逐次 LLM 用量 `usage` 与首个有效首包时延 `ttftMs`（取自 `outcome.ttftMs`，无时序观测时省略、绝不伪造 0）。 */
@@ -320,6 +325,7 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
       snapshot: options.snapshot,
       botSpeaks: options.botSpeaks.slice(-BOT_SPEAK_KEEP),
       ...(options.driftNotes !== undefined && options.driftNotes.length > 0 ? { driftNotes: options.driftNotes } : {}),
+      ...(options.isWatched !== undefined ? { isWatched: options.isWatched } : {}),
     });
     const outcome = await runCleanSubagent({
       agentName: ENGAGE_PLANNER_AGENT_NAME,

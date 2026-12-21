@@ -130,6 +130,8 @@ export interface EngagePolicyDeps {
   readonly onUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[]) => void;
   /** 当前群生效人格名（审计记录用）；只在装配了 `onAudit` 且该拍要落审计时才读，读失败按未知处理。 */
   readonly personaNameOf?: (chatKey: string) => string | Promise<string>;
+  /** 判定某群友是否命中本群特别关注；仅透传 `[特别关注]` 行头标签给裁判，读失败降级为 false。 */
+  readonly isWatched?: (chatKey: string, userId: string | number) => boolean;
   /** 决策审计回调（宿主接 `createPlannerAuditLogger(PLANNER_LOG_DIR)`）；纯注入，不传则零副作用。 */
   readonly onAudit?: (record: PlannerAuditRecord) => void;
   readonly log?: (line: string) => void;
@@ -329,6 +331,9 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
         recent: input.recent,
         snapshot,
         botSpeaks: tracker.recentBotSpeaks(input.chatKey, BOT_SPEAK_KEEP),
+        ...(deps.isWatched !== undefined
+          ? { isWatched: (userId: string | number) => safeRead(() => deps.isWatched!(input.chatKey, userId), false) }
+          : {}),
       });
       const plannerCtx = {
         snapshot,

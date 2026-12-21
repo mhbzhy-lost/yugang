@@ -5,7 +5,7 @@
  */
 import { MEDIA_ROOT, PLANNER_LOG_DIR, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
-import { formatChatKey, type PlatformId } from "../channel/address.ts";
+import { baseChatKey, formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
 import { personaEngageOf, personaStyleProfileOf } from "../prompt/index.ts";
@@ -75,6 +75,8 @@ const engagePolicy = createEngagePolicyMiddleware({
   // 决策审计：每拍 decision / 放行拍 outcome 追加写 <PLANNER_LOG_DIR>/<YYYY-MM-DD>.jsonl（写失败静默，绝不影响群聊）；
   // 人格名同源于会话快照，只在落审计时懒读
   personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
+  // 特别关注名单（已过滤主人，与 rounds.ts 同源）：仅向裁判透传 `[特别关注]` 行头标签
+  isWatched: (chatKey, userId) => state.watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
   onAudit: createPlannerAuditLogger(PLANNER_LOG_DIR),
   models: state.models,
   messages: () => state.getFish().prompts.messages,
