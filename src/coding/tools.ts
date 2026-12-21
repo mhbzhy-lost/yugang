@@ -1,0 +1,370 @@
+/**
+ * `/coding` 直通运行器的工具面装配（Task 4）。
+ *
+ *  - 固定 7 工具：共享五件套 `read` / `write` / `edit` / `grep` / `bash`（`createBaseSandboxTools` 单一真源，作用域
+ *    `coding:<chatKey>:<epoch>`，本轮附图在首次 bash 时透明懒同步进沙盒）+ `search`（`execSearchKernel`，额度锁按 scopeKey）
+ *    + `browser`（`runBrowserSubagent` 嵌套隔离浏览器子代理，抓包经 `createBrowserSandboxSink` 写进**当前 scopeKey** 的沙盒会话）；
+ *  - 纯文本模型动态补挂第 8 个 `look`：清单内媒体路径走媒体根围栏直读，沙盒相对路径经当前 scopeKey `readBinary` 落临时文件，
+ *    两者都过 `shrinkForModelAsync` 压图后交 `describeImage`，描述文本经 `sanitizeExternalText(text, { maxLen: 2000 })` 清洗、
+ *    绝不登记 URL；临时目录在 `finally` 用 `rmSync` 清理；
+ *  - 可出站链接只从工具显式返回值收集（`execSearchKernel.verifiedUrls` / 浏览器 `verifiedFinalUrls`，均过 `sanitizeUrl`），
+ *    五件套与 look 一条都不上报，沙盒文件 / 网页正文里的链接对模型只是资料；
+ *  - 工具说明与 Schema 唯一来源 `agents/coding/tools.json`（search / browser / look），五件套说明来自各自工具包；
+ *    代码里的 snake_case 短码（browser_unavailable 等）是回给模型的机器错误码，不是用户回执。
+ */
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import type { Usage } from "@earendil-works/pi-ai";
+import type { PromptSet } from "../prompt/index.ts";
+import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent.ts";
+import type { BrowserClient } from "../browser/client.ts";
+import { createBrowserSandboxSink } from "../browser/sandbox-sink.ts";
+import { sanitizeExternalText, sanitizeUrl } from "../external/sanitize.ts";
+import type { GeminiSearchConfig } from "../external/x-search.ts";
+import { redactSecretsTwice } from "../lib/redact.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import { describeImage, isDescribeFiltered } from "../media/describe.ts";
+import { shrinkForModelAsync } from "../media/shrink-image.ts";
+import type { SandboxClient } from "../sandbox/client.ts";
+import { sanitizeSandboxOutput } from "../sandbox/client.ts";
+import { createBaseSandboxTools } from "../subagents/sandbox-base.ts";
+import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolContext, SubagentToolResult, SubagentToolSpec, SubagentUsageEntry } from "../subagents/types.ts";
+import { tryAcquireBrowserLock } from "../tools/browser-shared.ts";
+import { fenceReadablePath } from "../tools/fs-shared.ts";
+import { execSearchKernel } from "../tools/search/tool.ts";
+import { sandboxSessionIdOf, validateExportPath } from "../tools/sandbox-shared.ts";
+import type { ToolPackageDeps } from "../tools/types.ts";
+
+/** 视觉模型固定 7 工具的送模顺序（五件套 + search + browser）。 */
+export const CODING_TOOL_ORDER = Object.freeze(["read", "write", "edit", "grep", "bash", "search", "browser"] as const);
+/** 纯文本模型动态补挂的第 8 工具。 */
+export const CODING_TEXT_ONLY_TOOL = "look";
+/** 浏览器侧车单次会话结束 close 的超时。 */
+const BROWSER_CLOSE_TIMEOUT_MS = 5_000;
+/** browser 单次调用允许的最大动作步数封顶（与主鱼同口径 30）。 */
+const BROWSER_MAX_STEPS_CAP = 30;
+const BROWSER_MAX_STEPS_DEFAULT = 12;
+/** 单次 /coding 回合 look 的调用上限：每张图看一次就够，防模型反复看图刷视觉模型。 */
+export const CODING_LOOK_MAX_CALLS = 8;
+/** look 读沙盒图的单张上限（与主鱼 look 的 maxBytes 同量级）。 */
+const CODING_LOOK_MAX_BYTES = 8 * 1024 * 1024;
+/** search / browser 观测回给模型的上限（码点）。 */
+const CODING_OBSERVATION_MAX_CHARS = 6_000;
+/** 出口围栏目录首段（沙盒里由宿主写入的抓包 / 收件箱，不可当图片读）。 */
+const FENCED_FIRST_SEGMENTS: ReadonlySet<string> = new Set(["browser", "meme-inbox"]);
+
+/** 保留换行的观测清洗：脱敏 → 剔 bidi / 零宽 / 控制字符（保留 \n \t）并按码点截断 → 再脱敏。 */
+function cleanObservation(text: string, secrets: readonly string[]): string {
+  if (typeof text !== "string" || text.length === 0) return "";
+  return redactSecretsTwice(text, (input) => sanitizeSandboxOutput(input, CODING_OBSERVATION_MAX_CHARS), secrets);
+}
+
+function shortError(err: unknown, secrets: readonly string[]): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return cleanObservation(raw, secrets).slice(0, 300) || "tool_error";
+}
+
+/** 任务期观察：只收集工具显式上报的链接与嵌套浏览器用量。 */
+export interface CodingToolTracker {
+  readonly verifiedUrls: string[];
+  /** 嵌套浏览器子代理的 LLM 用量（按实际命中模型）。 */
+  readonly usage: SubagentUsageEntry[];
+  searchCalls: number;
+  lookCalls: number;
+}
+
+export function createCodingToolTracker(): CodingToolTracker {
+  return { verifiedUrls: [], usage: [], searchCalls: 0, lookCalls: 0 };
+}
+
+function recordVerifiedUrl(tracker: CodingToolTracker, url: string | undefined): void {
+  if (!url) return;
+  if (!tracker.verifiedUrls.includes(url)) tracker.verifiedUrls.push(url);
+}
+
+export interface CodingToolsOptions {
+  /** `agents/coding/tools.json` 的 3 个非基座工具声明（search / browser / look）。 */
+  readonly specs: readonly SubagentToolSpec[];
+  readonly chatKey: string;
+  readonly scopeKey: string;
+  readonly mediaRoot: string;
+  readonly sandboxClient?: SandboxClient;
+  /** 本轮附图与引用图的媒体相对路径：首次 bash 时透明懒同步进 coding 沙盒。 */
+  readonly initialMediaRefs?: readonly string[];
+  /** 纯文本模型：true 时补挂 look。 */
+  readonly textOnly: boolean;
+  /** 允许 look 直读的媒体相对路径白名单（本轮附图 + 引用图，宿主已围栏）。 */
+  readonly viewableMediaRefs?: readonly string[];
+  readonly prompts: PromptSet;
+  readonly models: SubagentModels;
+  readonly visionModel?: SubagentModelRef;
+  readonly visionFallbacks?: readonly SubagentModelRef[];
+  readonly circuit?: ModelCircuitBreaker;
+  readonly searchKey?: string;
+  readonly geminiSearch?: GeminiSearchConfig;
+  readonly xSearchProxy?: string;
+  /** 测试注入：替换 search 内核的 fetch。 */
+  readonly searchFetch?: typeof fetch;
+  readonly browserEnabled?: boolean;
+  readonly browserClient?: BrowserClient;
+  readonly browserChain?: readonly SubagentModelRef[];
+  readonly browserMaxSteps?: number;
+  readonly extraSecrets?: readonly string[];
+  readonly tracker: CodingToolTracker;
+}
+
+/** 沙盒客户端缺失时的占位：五件套照常声明，调用即回 sandbox_unavailable（不抛出、不中断回合）。 */
+function unavailableSandboxClient(): SandboxClient {
+  const reject = async (): Promise<never> => {
+    throw new Error("sandbox_unavailable");
+  };
+  return {
+    exec: reject,
+    read: reject,
+    write: reject,
+    edit: reject,
+    grep: reject,
+    writeBinary: reject,
+    readBinary: reject,
+  } as unknown as SandboxClient;
+}
+
+function normalizeMediaRef(ref: string): string {
+  return ref.trim().replace(/^\.\//, "").replace(/^sandbox:/, "").replace(/^\/+/, "");
+}
+
+/** 沙盒相对路径形态的 ref 归一：只剥 `./` 与 `sandbox:` 前缀；绝对路径保持原样交给 validateExportPath 拒绝。 */
+function normalizeSandboxRef(ref: string): string {
+  return ref.trim().replace(/^\.\//, "").replace(/^sandbox:/, "");
+}
+
+/**
+ * 装配 /coding 的送模工具面：`[...五件套, search, browser]`（+ 纯文本模型的 `look`），顺序固定。
+ * 每个候选模型 attempt 都重新调用一次（工具闭包绑定当前 scopeKey / 额度 / 观察器，不复用上一个 attempt 的实例）。
+ */
+export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
+  const specOf = new Map<string, SubagentToolSpec>();
+  for (const spec of options.specs) specOf.set(spec.name, spec);
+  const secrets = options.extraSecrets ?? [];
+  const tracker = options.tracker;
+  const kernelDeps: ToolPackageDeps = {
+    prompts: options.prompts,
+    mediaRoot: options.mediaRoot,
+    ...(options.searchKey !== undefined ? { searchKey: options.searchKey } : {}),
+    ...(options.geminiSearch !== undefined ? { geminiSearch: options.geminiSearch } : {}),
+    ...(options.xSearchProxy !== undefined ? { xSearchProxy: options.xSearchProxy } : {}),
+  };
+  const scope = { conversationId: options.chatKey, scopeKey: options.scopeKey, round: options.scopeKey };
+
+  const base = createBaseSandboxTools({
+    client: options.sandboxClient ?? unavailableSandboxClient(),
+    scopeKey: options.scopeKey,
+    mediaRoot: options.mediaRoot,
+    ...(options.initialMediaRefs !== undefined && options.initialMediaRefs.length > 0 ? { initialMediaRefs: options.initialMediaRefs } : {}),
+  });
+
+  const search: SubagentTool = {
+    ...(specOf.get("search") ?? { name: "search", description: "联网搜索", parameters: { type: "object" } }),
+    execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
+      tracker.searchCalls += 1;
+      try {
+        const res = await execSearchKernel({
+          args: args as { query: string; scope?: "cn" | "global" },
+          scope,
+          deps: kernelDeps,
+          signal: ctx.signal,
+          ...(options.searchFetch !== undefined ? { fetch: options.searchFetch } : {}),
+        });
+        for (const url of res.verifiedUrls) recordVerifiedUrl(tracker, sanitizeUrl(url));
+        return { text: cleanObservation(res.output.map((part) => part.text).join("\n"), secrets) };
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+        return { text: shortError(err, secrets), isError: true };
+      }
+    },
+  };
+
+  const browser: SubagentTool = {
+    ...(specOf.get("browser") ?? { name: "browser", description: "隔离浏览器", parameters: { type: "object" } }),
+    execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
+      const client = options.browserEnabled ? options.browserClient : undefined;
+      const chain = options.browserChain ?? [];
+      if (!client || chain.length === 0) return { text: "browser_unavailable", isError: true };
+      const task = typeof args["task"] === "string" ? args["task"].trim() : "";
+      if (!task) return { text: "browser_task_missing", isError: true };
+      const startUrl = typeof args["startUrl"] === "string" && args["startUrl"].trim() ? args["startUrl"].trim() : undefined;
+      // 侧车全局单飞：被拒不消耗额度、不 close
+      const release = tryAcquireBrowserLock();
+      if (!release) return { text: "browser_busy", isError: true };
+
+      const runId = randomUUID();
+      let closeWarning: string | undefined;
+      let closed = false;
+      const closeSession = async (): Promise<void> => {
+        if (closed) return;
+        closed = true;
+        try {
+          await client.close(runId, AbortSignal.timeout(BROWSER_CLOSE_TIMEOUT_MS));
+        } catch (error) {
+          closeWarning = `client_close_failed: ${shortError(error, secrets)}`;
+        }
+      };
+
+      try {
+        // 抓包写进本次 /coding 会话自己的沙盒作用域（与五件套同源），会话换帖时随 CodingSessionStore 一并销毁
+        const sandboxSink = createBrowserSandboxSink({
+          runId,
+          conversationId: options.scopeKey,
+          ...(options.sandboxClient ? { sandboxClient: options.sandboxClient } : {}),
+          extraSecrets: secrets,
+        });
+        const [primary, ...fallbacks] = chain;
+        const maxSteps = Math.max(1, Math.min(BROWSER_MAX_STEPS_CAP, Math.floor(options.browserMaxSteps ?? BROWSER_MAX_STEPS_DEFAULT)));
+        const result = await runBrowserSubagent({
+          runId,
+          persona: "coding",
+          task,
+          ...(startUrl !== undefined ? { startUrl } : {}),
+          maxSteps,
+          models: options.models as never,
+          modelRef: primary,
+          ...(fallbacks.length > 0 ? { fallbackModelRefs: fallbacks } : {}),
+          ...(options.circuit ? { circuit: options.circuit } : {}),
+          prompts: options.prompts,
+          client,
+          sandboxSink,
+          extraSecrets: secrets,
+          signal: ctx.signal,
+        });
+        // 用量在 abort 分支同样归集；provider / model 按实际命中模型（含兜底链接管）
+        const usedModel = result.model ?? primary;
+        if (result.usage) {
+          const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+          const usage = result.usage as Usage;
+          tracker.usage.push({
+            provider: usedModel.provider,
+            model: usedModel.modelId,
+            input: num(usage.input),
+            output: num(usage.output),
+            cacheRead: num(usage.cacheRead),
+            cacheWrite: num(usage.cacheWrite),
+          });
+        }
+        if (ctx.signal.aborted) {
+          throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error("aborted");
+        }
+        // 成功拿到结果：先清场再回执（close 失败只记告警）
+        await closeSession();
+        // 仅上报浏览器经 SSRF 守卫核验过的 finalUrl；页面正文里的链接一概不入
+        for (const url of result.verifiedFinalUrls) recordVerifiedUrl(tracker, sanitizeUrl(url));
+        const empty = result.aborted && result.steps.length === 0;
+        return {
+          text: renderBrowserObservation(result, closeWarning, secrets),
+          ...(empty ? { isError: true } : {}),
+        };
+      } finally {
+        await closeSession();
+        release();
+      }
+    },
+  };
+
+  const tools: SubagentTool[] = [...base.tools, search, browser];
+
+  if (options.textOnly) {
+    const viewable = new Set((options.viewableMediaRefs ?? []).map(normalizeMediaRef));
+    const look: SubagentTool = {
+      ...(specOf.get("look") ?? { name: "look", description: "看一张图", parameters: { type: "object" } }),
+      execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
+        tracker.lookCalls += 1;
+        if (tracker.lookCalls > CODING_LOOK_MAX_CALLS) return { text: "look_used", isError: true };
+        const rawRef = typeof args["ref"] === "string" ? args["ref"].trim() : "";
+        const question = typeof args["question"] === "string" ? args["question"].trim().slice(0, 200) : "";
+        if (!rawRef) return { text: "look_missing", isError: true };
+        const mediaRef = normalizeMediaRef(rawRef);
+        const sandboxRef = normalizeSandboxRef(rawRef);
+        let tempDir: string | undefined;
+        try {
+          let file: string;
+          if (viewable.has(mediaRef)) {
+            // 清单内媒体路径：媒体根围栏直读（符号链接 / 越界 / 仓库敏感路径一律拒绝）
+            const fence = fenceReadablePath(options.mediaRoot, join(options.mediaRoot, mediaRef));
+            if (!fence.ok) return { text: fence.reason === "missing" ? "look_missing" : "look_outside", isError: true };
+            file = fence.real;
+          } else {
+            // 其余一律当当前 coding 沙盒里的相对路径：结构校验 + 禁区前缀 + 当前 scopeKey 会话读取
+            const sandboxClient = options.sandboxClient;
+            if (!sandboxClient) return { text: "sandbox_unavailable", isError: true };
+            let path: string;
+            try {
+              path = validateExportPath(sandboxRef);
+            } catch {
+              return { text: "look_outside", isError: true };
+            }
+            const firstSegment = path.split("/")[0] ?? "";
+            // 出口围栏目录与不在【可看图片】清单里的媒体路径都不碰沙盒：前者是宿主写入的禁区，后者根本没同步进沙盒
+            if (FENCED_FIRST_SEGMENTS.has(firstSegment) || (firstSegment === "inbound" && !viewable.has(path))) {
+              return { text: "look_outside", isError: true };
+            }
+            let data: Buffer;
+            try {
+              data = (await sandboxClient.readBinary({ sessionId: sandboxSessionIdOf(options.scopeKey), path }, ctx.signal)).data as Buffer;
+            } catch {
+              if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error("aborted");
+              return { text: "look_missing", isError: true };
+            }
+            if (data.byteLength === 0 || data.byteLength > CODING_LOOK_MAX_BYTES) return { text: "media_big", isError: true };
+            // shrinkForModelAsync 只吃文件路径：沙盒字节落临时文件，finally 整目录清理，宿主磁盘不留残留
+            tempDir = mkdtempSync(join(tmpdir(), "yg-coding-look-"));
+            file = join(tempDir, `look${extname(path) || ".png"}`);
+            writeFileSync(file, data);
+          }
+          const shrunk = await shrinkForModelAsync({ file, signal: ctx.signal });
+          if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error("aborted");
+          if (!shrunk.ok) return { text: "look_type", isError: true };
+          if (!options.visionModel) return { text: "look_novision", isError: true };
+          const basePrompt = options.prompts.messages["look_describe"] ?? "描述这张图";
+          const described = await describeImage(
+            {
+              models: options.models as never,
+              visionModel: options.visionModel,
+              ...(options.visionFallbacks !== undefined ? { visionFallbacks: options.visionFallbacks } : {}),
+              ...(options.circuit ? { circuit: options.circuit } : {}),
+              prompts: options.prompts,
+            },
+            shrunk.buffer.toString("base64"),
+            shrunk.mimeType,
+            ctx.signal,
+            question ? `${basePrompt}\n重点确认：${question}` : undefined,
+          );
+          if (!described.ok) return { text: isDescribeFiltered(described) ? "look_filtered" : "look_failed", isError: true };
+          // 视觉模型的描述是外部文本：基础清洗 + 2000 码点截断，绝不登记其中的 URL
+          const text = sanitizeExternalText(described.text, { maxLen: 2000 });
+          if (!text) return { text: "look_failed", isError: true };
+          return { text };
+        } finally {
+          if (tempDir !== undefined) rmSync(tempDir, { recursive: true, force: true });
+        }
+      },
+    };
+    tools.push(look);
+  }
+
+  return tools;
+}
+
+/** 回给 coding 模型的浏览器观测：摘要 + 已核验停留网址 + 沙盒抓包文件（供 read / grep 翻看）。 */
+function renderBrowserObservation(result: BrowserSubagentResult, closeWarning: string | undefined, secrets: readonly string[]): string {
+  const lines = [`[浏览器结果] steps=${result.steps.length}${result.aborted ? "（已中止 / 未完全结束）" : ""}`];
+  if (result.error) lines.push(`状态说明：${result.error}`);
+  if (result.summary) lines.push(`摘要：\n${result.summary}`);
+  if (result.verifiedFinalUrls.length > 0) lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((url) => `- ${url}`).join("\n")}`);
+  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
+  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 grep / read 读取上述沙盒文件核对完整正文、表格或长列表。");
+  const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
+  if (warnings.length > 0) lines.push(`告警：${warnings.join("；")}`);
+  return cleanObservation(lines.join("\n"), secrets);
+}

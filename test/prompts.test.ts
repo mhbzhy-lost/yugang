@@ -246,7 +246,7 @@ test("agents/coding 极简提示词包：loadAgentBundle 装配 search / browser
   assert.ok(!bundle.tools.some((tool) => BASE_SANDBOX_TOOL_NAMES.includes(tool.name as never)), "tools.json 不得重复抄写五件套");
 
   const system = readFileSync(join(AGENTS_ROOT, "coding", "system.md"), "utf8");
-  const vars = [...system.matchAll(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi)].map((match) => match[1]).sort();
+  const vars = [...new Set([...system.matchAll(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi)].map((match) => match[1]))].sort();
   assert.deepEqual(vars, ["currentDate", "modelLabel", "visionNote"], "模板变量恰好三个");
   assert.doesNotMatch(system, /\bsay_[a-z]+\b/, "不得出现主鱼出口工具名");
   assert.doesNotMatch(system, /\b(?:dispatch_[a-z_]+|sandbox_[a-z]+|tool_search|tool_catalog)\b/, "不得出现旧沙盒 / 派单工具名");
@@ -254,7 +254,11 @@ test("agents/coding 极简提示词包：loadAgentBundle 装配 search / browser
   assert.match(system, /!\[[^\]]*\]\(plot\.png\)/, "沙盒产图用相对路径写进 Markdown");
   assert.match(system, /`search`/);
   assert.match(system, /`browser`/);
-  assert.doesNotMatch(system, /`look`/, "look 是纯文本模型动态补挂的第 8 工具，说明放 visionNote 而不是固定正文");
+  // look 是纯文本模型动态补挂的第 8 工具：说明只在「## 视觉说明」节的 vision:look 块里，视觉模型送模时不会看到
+  const visionSection = system.slice(system.indexOf("## 视觉说明"));
+  assert.match(visionSection, /<!-- vision:native -->[\s\S]*<!-- \/vision:native -->/);
+  assert.match(visionSection, /<!-- vision:look -->[\s\S]*`look`[\s\S]*<!-- \/vision:look -->/);
+  assert.doesNotMatch(system.slice(0, system.indexOf("## 视觉说明")), /`look`/, "固定正文不含 look 说明");
   assert.doesNotMatch(renderTemplate(system, { modelLabel: "M", currentDate: "2026-12-21", visionNote: "" }), /\{\{/, "全变量替换后不得残留占位符");
 
   const prompts = loadPrompts(PROMPTS);

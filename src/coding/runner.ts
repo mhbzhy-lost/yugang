@@ -1,0 +1,601 @@
+/**
+ * `/coding` 核心推理运行器（Task 4）：直接基于 `@earendil-works/pi-ai` `streamSimple` 的多步工具循环。
+ *
+ *  - 不经主鱼人格与 `say_*` JSON 束缚：system prompt 来自 `agents/coding/system.md`，工具面 = 共享五件套 + `search` + `browser`
+ *    （纯文本模型动态补 `look`），每个候选模型 attempt 都按其 `supportsImage` 重建 `tools` 与 `UserMessage.content`
+ *    （视觉模型：附图经围栏 + `shrinkForModelAsync` 压图后直传 `ImageContent`；纯文本模型：user 帧附【可看图片】清单）；
+ *  - 候选链熔断严格复用 `runWithModelFallback`（共享 `ModelCircuitBreaker`）；一旦执行过任意工具就禁止 failover——
+ *    换模型重跑会让沙盒里的副作用做两遍；
+ *  - 流式首段早发：首个文本段在 `\n\n` 处截断即回调 `onLeadParagraph`（单次回合最多 1 次）；首段含围栏代码块或超长时不早发；
+ *  - 纯文本出站（早发 / 降级）走保留换行与缩进的清洗（脱敏 + 剔 bidi / 零宽 / 控制字符 + 中和伪造宿主标签），
+ *    再按 `verifiedUrls` 白名单过滤链接：只放行用户原消息自带的 URL 与本轮 `search` / `browser` 显式返回的 URL；
+ *  - 沙盒产图：`extractInlineSandboxImages` 只从当前 `scopeKey` 沙盒按结构合法的相对路径 `readBinary`，`sniffImageMagic`
+ *    核验真实图片魔数后转 `data:image/...;base64` 内嵌（去重 ≤ 8 张、单张 ≤ 4 MiB、累计 ≤ 8 MiB），宿主磁盘零残留。
+ */
+import type { AssistantMessage, ImageContent, Message, Tool, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { join } from "node:path";
+import type { BrowserClient } from "../browser/client.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
+import { extractLinks, normalizeSeenUrl } from "../egress/seen-links.ts";
+import type { GeminiSearchConfig } from "../external/x-search.ts";
+import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecretsTwice } from "../lib/redact.ts";
+import { classifyFallbackError, runWithModelFallback, type FallbackErrorClassification, type ModelCircuitBreaker } from "../model/fallback.ts";
+import { getStreamTiming } from "../model/models.ts";
+import { shrinkForModelAsync } from "../media/shrink-image.ts";
+import { sniffImageMagic } from "../media/image-ops.ts";
+import { AGENTS_ROOT } from "../paths.ts";
+import { localDay } from "../records/usage.ts";
+import type { SandboxClient } from "../sandbox/client.ts";
+import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
+import { fenceReadablePath } from "../tools/fs-shared.ts";
+import { sandboxSessionIdOf, validateExportPath } from "../tools/sandbox-shared.ts";
+import { loadAgentBundle, renderTemplate, type AgentBundle, type PromptSet } from "../prompt/index.ts";
+import { buildCodingTools, createCodingToolTracker } from "./tools.ts";
+
+/** 最大工具步数：超出即 failed(max_steps)，不再发下一轮 LLM。 */
+export const CODING_MAX_STEPS = 12;
+/** 单回合总超时（含所有模型步与工具执行）。 */
+export const CODING_TIMEOUT_MS = 180_000;
+/** 首段早发的单段上限（码点）：超过说明模型在一口气写长文，不切半截。 */
+export const CODING_LEAD_MAX_CHARS = 600;
+/** 回答里可内嵌进卡片的沙盒产图上限（与渲染端 MARKDOWN_MAX_IMAGES 一致）。 */
+export const CODING_INLINE_IMAGES_MAX = 8;
+export const CODING_INLINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+export const CODING_INLINE_IMAGES_TOTAL_BYTES = 8 * 1024 * 1024;
+/** 降级纯文本出站上限（码点）：足够容纳一屏长代码回答。 */
+export const CODING_PLAIN_TEXT_MAX_CHARS = 12_000;
+/** 无需渲染卡片的纯文本字数阈值（码点）。 */
+export const CODING_CARD_CHARS_THRESHOLD = 320;
+/** 单条工具观测回给模型的上限（码点）。 */
+const MAX_TOOL_RESULT_CHARS = 16_000;
+/** 推理固定档位。 */
+const CODING_REASONING = "low" as const;
+/** 未核验链接的中和标记。 */
+const UNVERIFIED_LINK_MARK = "[链接已移除]";
+/** Markdown 图片语法里的相对路径提取（不含空白；忽略可选 title）。 */
+const MD_IMAGE_RE = /!\[[^\]\n]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
+/** 与 egress/seen-links 的 extractLinks 同款 URL 原子。 */
+const URL_ATOM_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/gi;
+const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const FENCED_FIRST_SEGMENTS: ReadonlySet<string> = new Set(["browser", "meme-inbox"]);
+const MIME_OF_EXT: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+const VISION_NOTE_SECTION_RE = /\n## 视觉说明[\s\S]*$/;
+const VISION_BLOCK_RE = /<!-- vision:(native|look) -->\n([\s\S]*?)\n<!-- \/vision:\1 -->/g;
+
+export type CodingPhase = "thinking" | "tooling" | "rendering" | "done" | "error";
+
+export interface CodingQuotedInput {
+  readonly sender?: string;
+  readonly text?: string;
+  readonly images?: readonly string[];
+}
+
+export interface RunCodingTurnInput {
+  readonly chatKey: string;
+  readonly scopeKey: string;
+  readonly prompt: string;
+  readonly ownImages?: readonly string[];
+  readonly quoted?: CodingQuotedInput;
+  readonly history: readonly Message[];
+  readonly candidates: readonly SubagentModelRef[];
+  readonly models: SubagentModels & { readonly supportsImage?: (ref: SubagentModelRef) => boolean };
+  readonly prompts: PromptSet;
+  readonly agentsRoot?: string;
+  readonly mediaRoot: string;
+  readonly sandboxClient?: SandboxClient;
+  readonly browserEnabled?: boolean;
+  readonly browserClient?: BrowserClient;
+  readonly browserChain?: readonly SubagentModelRef[];
+  readonly visionModel?: SubagentModelRef;
+  readonly visionFallbacks?: readonly SubagentModelRef[];
+  readonly searchKey?: string;
+  readonly geminiSearch?: GeminiSearchConfig;
+  readonly xSearchProxy?: string;
+  readonly modelCircuit?: ModelCircuitBreaker;
+  readonly extraSecrets?: readonly string[];
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+  readonly onPhase?: (phase: CodingPhase) => void | Promise<void>;
+  readonly onLeadParagraph?: (leadText: string) => void | Promise<void>;
+  /** 测试注入口：替换 search 内核的 fetch；限制嵌套浏览器子代理步数。 */
+  readonly searchFetch?: typeof fetch;
+  readonly browserMaxSteps?: number;
+}
+
+export interface RunCodingTurnResult {
+  readonly status: "ok" | "failed" | "aborted";
+  /** 模型最终回答的完整 GFM Markdown（未清洗，供渲染端严格转义后出卡片）。 */
+  readonly fullMarkdown: string;
+  /** 无渲染器降级用的纯文本：保留换行与缩进的清洗 + 链接白名单过滤。 */
+  readonly sanitizedPlainText: string;
+  /** 已经早发出去的首段文本（清洗后）。 */
+  readonly leadSentText?: string;
+  readonly shouldRenderCard: boolean;
+  /** 沙盒产图：相对路径 → data URL（渲染端按键内嵌）。 */
+  readonly inlineImages: Readonly<Record<string, string>>;
+  readonly verifiedUrls: readonly string[];
+  /** 本轮追加的消息（user + 中间 assistant(toolCall) / toolResult + 最终 assistant），可直接 commitTurn；失败回合为空。 */
+  readonly appendedMessages: readonly Message[];
+  readonly activeModel?: SubagentModelRef;
+  readonly usage: readonly SubagentUsageEntry[];
+  readonly steps: number;
+  readonly error?: string;
+}
+
+interface PromptPack {
+  readonly systemTemplate: string;
+  readonly visionNotes: { readonly native: string; readonly look: string };
+  readonly bundle: AgentBundle;
+}
+
+const promptPackCache = new Map<string, PromptPack>();
+
+/**
+ * 装配 agents/coding 提示词包：`loadAgentBundle` 校验 system.md / tools.json，再把「## 视觉说明」整节从正文剥离，
+ * 抽出 `vision:native` / `vision:look` 两段说明（送模前二选一替换 `{{visionNote}}`）。按 agentsRoot 缓存一次。
+ */
+export function loadCodingPromptPack(agentsRoot: string = "."): PromptPack {
+  const cached = promptPackCache.get(agentsRoot);
+  if (cached) return cached;
+  const bundle = loadAgentBundle(agentsRoot, "coding");
+  const match = VISION_NOTE_SECTION_RE.exec(bundle.systemPrompt);
+  if (!match) throw new Error("agents/coding/system.md 缺少「## 视觉说明」节");
+  const section = match[0];
+  const visionNotes: Partial<Record<"native" | "look", string>> = {};
+  for (const block of section.matchAll(VISION_BLOCK_RE)) {
+    const body = block[2]?.trim();
+    if (body) visionNotes[block[1] as "native" | "look"] = body;
+  }
+  if (!visionNotes.native || !visionNotes.look) {
+    throw new Error("agents/coding/system.md 的视觉说明必须同时含 vision:native 与 vision:look 两段");
+  }
+  const pack: PromptPack = {
+    systemTemplate: (bundle.systemPrompt.slice(0, match.index) + bundle.systemPrompt.slice(match.index + section.length)).trimEnd() + "\n",
+    visionNotes: { native: visionNotes.native, look: visionNotes.look },
+    bundle,
+  };
+  promptPackCache.set(agentsRoot, pack);
+  return pack;
+}
+
+/* ───────────── 清洗与链接白名单 ───────────── */
+
+/** 纯文本出站清洗：脱敏 → 剔 bidi / 零宽 / 控制字符（保留 \n \t 与缩进）→ 中和伪造宿主标签 → 按码点截断 → 再脱敏。 */
+export function sanitizeCodingPlainText(text: string, secrets?: readonly string[]): string {
+  if (typeof text !== "string" || text.length === 0) return "";
+  const cleaned = redactSecretsTwice(
+    text,
+    (input) => neutralizeSpoofedHostTags(input.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").replace(CONTROL_KEEP_NEWLINE_RE, "").replace(/\r\n/g, "\n")),
+    secrets,
+  ).trimEnd();
+  const points = [...cleaned];
+  return points.length > CODING_PLAIN_TEXT_MAX_CHARS ? points.slice(0, CODING_PLAIN_TEXT_MAX_CHARS).join("") : cleaned;
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return [...text].slice(0, maxChars).join("");
+}
+
+/** 链接白名单：只放行 allowed 里的 URL（归一化比较），其余链接原子整体替换为中和标记。 */
+export function filterUnverifiedUrls(text: string, allowed: ReadonlySet<string>): string {
+  return text.replace(URL_ATOM_RE, (atom) => {
+    const url = normalizeSeenUrl(atom.replace(/[.,;:!?]+$/, ""));
+    return allowed.has(url) ? atom : UNVERIFIED_LINK_MARK;
+  });
+}
+
+function allowedUrlSet(input: RunCodingTurnInput, verifiedUrls: readonly string[]): Set<string> {
+  const userText = [input.prompt, input.quoted?.text ?? ""].join("\n");
+  const allowed = new Set(extractLinks(userText));
+  for (const url of verifiedUrls) {
+    const normalized = normalizeSeenUrl(url);
+    if (normalized) allowed.add(normalized);
+  }
+  return allowed;
+}
+
+/* ───────────── 首段早发 ───────────── */
+
+/**
+ * 流式首段探测：累计当前文本块的 delta，遇到第一个 `\n\n` 即判定首段——
+ * 首段为空白则丢弃继续看下一段；首段含围栏代码块（含未闭合）或超过 CODING_LEAD_MAX_CHARS 则本回合不再早发；
+ * 一旦出现过 toolCall 也停止（工具前的过渡语不是结论）。每回合最多触发一次（跨 attempt 共享）。
+ */
+class LeadDetector {
+  private text = "";
+  private settled = false;
+  private readonly shouldSuppress: () => boolean;
+  private readonly emit: (lead: string) => void | Promise<void>;
+
+  constructor(shouldSuppress: () => boolean, emit: (lead: string) => void | Promise<void>) {
+    this.shouldSuppress = shouldSuppress;
+    this.emit = emit;
+  }
+
+  onDelta(delta: string): void {
+    if (this.settled || delta.length === 0) return;
+    this.text += delta;
+    for (;;) {
+      const index = this.text.indexOf("\n\n");
+      if (index < 0) return;
+      const lead = this.text.slice(0, index).trim();
+      this.text = this.text.slice(index + 2);
+      if (!lead) continue;
+      this.settled = true;
+      if (lead.includes("```") || [...lead].length > CODING_LEAD_MAX_CHARS || this.shouldSuppress()) return;
+      void this.emit(lead);
+      return;
+    }
+  }
+
+  onToolCallStart(): void {
+    this.settled = true;
+  }
+}
+
+/* ───────────── 卡片判定与产图内嵌 ───────────── */
+
+export function shouldRenderMarkdownCard(markdown: string, hasInlineImages: boolean): boolean {
+  if (hasInlineImages) return true;
+  if (!markdown) return false;
+  if (markdown.includes("```")) return true;
+  // GFM 表格：表头行 + 分隔行
+  if (/^\s*\|[^\n]*\|\s*$/m.test(markdown) && /^\s*\|?\s*:?-{3,}[\s:|-]*\|?\s*$/m.test(markdown)) return true;
+  if (/^#{1,6}\s+\S/m.test(markdown)) return true;
+  const listItems = markdown.match(/^\s*(?:[-*+]|\d+[.)])\s+\S/gm) ?? [];
+  if (listItems.length >= 2 || /^\s{2,}(?:[-*+]|\d+[.)])\s+\S/m.test(markdown)) return true;
+  return [...markdown].length > CODING_CARD_CHARS_THRESHOLD;
+}
+
+/**
+ * 从回答 Markdown 里收集沙盒产图：只认结构合法的沙盒相对路径（拒绝绝对路径 / `..` / 反斜杠 / 带 scheme /
+ * `sandbox:` 前缀 / 出口围栏目录 browser、meme-inbox），仅从当前 scopeKey 的沙盒会话 `readBinary`，
+ * `sniffImageMagic` 核验真实图片魔数后才转 data URL；去重 ≤ 8 张、单张 ≤ 4 MiB、累计 ≤ 8 MiB，超限与不合法一律静默丢弃。
+ */
+export async function extractInlineSandboxImages(
+  markdown: string,
+  client: SandboxClient | undefined,
+  scopeKey: string,
+  signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!client || !markdown) return out;
+  const sessionId = sandboxSessionIdOf(scopeKey);
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  for (const match of markdown.matchAll(MD_IMAGE_RE)) {
+    const raw = match[1] ?? "";
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    if (Object.keys(out).length >= CODING_INLINE_IMAGES_MAX) break;
+    if (SCHEME_RE.test(raw) || raw.startsWith("/")) continue;
+    let path: string;
+    try {
+      path = validateExportPath(raw);
+    } catch {
+      continue;
+    }
+    if (FENCED_FIRST_SEGMENTS.has(path.split("/")[0] ?? "")) continue;
+    let data: Buffer;
+    try {
+      data = (await client.readBinary({ sessionId, path }, signal)).data as Buffer;
+    } catch {
+      continue;
+    }
+    if (data.byteLength === 0 || data.byteLength > CODING_INLINE_IMAGE_MAX_BYTES || totalBytes + data.byteLength > CODING_INLINE_IMAGES_TOTAL_BYTES) continue;
+    const sniffed = sniffImageMagic(data.subarray(0, 32));
+    const mime = sniffed ? MIME_OF_EXT[sniffed.ext] : undefined;
+    if (!mime) continue;
+    totalBytes += data.byteLength;
+    out[raw] = `data:${mime};base64,${Buffer.from(data).toString("base64")}`;
+  }
+  return out;
+}
+
+/* ───────────── 视觉桥接 ───────────── */
+
+/** 围栏 + 压图：媒体相对路径 → 直传 ImageContent；任一步失败返回 undefined（调用方在 user 帧标注）。 */
+async function loadImageContent(mediaRoot: string, ref: string, signal?: AbortSignal): Promise<ImageContent | undefined> {
+  const rel = ref.trim().replace(/^\.\//, "").replace(/^sandbox:/, "").replace(/^\/+/, "");
+  if (!rel) return undefined;
+  const fence = fenceReadablePath(mediaRoot, join(mediaRoot, rel));
+  if (!fence.ok) return undefined;
+  const shrunk = await shrinkForModelAsync({ file: fence.real, ...(signal ? { signal } : {}) });
+  return shrunk.ok ? { type: "image", data: shrunk.buffer.toString("base64"), mimeType: shrunk.mimeType } : undefined;
+}
+
+interface UserFrame {
+  readonly content: string | Array<{ type: "text"; text: string } | ImageContent>;
+  readonly failedImages: readonly string[];
+  readonly viewableRefs: readonly string[];
+}
+
+/** 本轮可看的媒体相对路径（当条附图 + 引用图，去重保序）。 */
+function viewableRefsOf(input: RunCodingTurnInput): string[] {
+  return [...new Set([...(input.ownImages ?? []), ...(input.quoted?.images ?? [])])];
+}
+
+/** 本轮 user 帧：问题 + 引用消息 +（纯文本模型）【可看图片】清单 +（视觉模型）ImageContent。 */
+async function buildUserFrame(input: RunCodingTurnInput, viewableRefs: readonly string[], supportsImage: boolean, signal?: AbortSignal): Promise<UserFrame> {
+  const quoted = input.quoted;
+  const quotedImages = quoted?.images ?? [];
+  const ownImages = input.ownImages ?? [];
+  const lines: string[] = ["[用户问题]", input.prompt.trim()];
+  if (quoted && ((quoted.text ?? "").trim() || quotedImages.length > 0)) {
+    lines.push("", "[引用消息]", quoted.sender ? `发送者：${quoted.sender}` : "", (quoted.text ?? "").trim() || "（无文字）");
+    if (quotedImages.length > 0) lines.push(`（引用附图 ${quotedImages.length} 张）`);
+  }
+  const failedImages: string[] = [];
+  const images: ImageContent[] = [];
+  if (supportsImage) {
+    for (const ref of viewableRefs) {
+      const image = await loadImageContent(input.mediaRoot, ref, signal);
+      if (image) images.push(image);
+      else failedImages.push(ref);
+    }
+    if (failedImages.length > 0) lines.push("", `（以下附图无法读取，已忽略：${failedImages.join(", ")}）`);
+  } else if (viewableRefs.length > 0) {
+    lines.push("", "【可看图片】（用 look 工具查看）");
+    for (const ref of viewableRefs) lines.push(`- ${ref}${ownImages.includes(ref) ? "（当条附图）" : "（引用图）"}`);
+  }
+  const text = lines.join("\n");
+  if (images.length === 0) return { content: text, failedImages, viewableRefs };
+  return { content: [{ type: "text", text }, ...images], failedImages, viewableRefs };
+}
+
+/* ───────────── 运行器 ───────────── */
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+function abortError(): Error {
+  const err = new Error("coding aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+async function emitPhase(input: RunCodingTurnInput, phase: CodingPhase): Promise<void> {
+  if (!input.onPhase) return;
+  try {
+    await input.onPhase(phase);
+  } catch {
+    // 状态灯只是观感，绝不影响回合
+  }
+}
+
+function contentText(message: AssistantMessage): string {
+  return message.content
+    .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+function toPiTools(tools: readonly SubagentTool[]): Tool[] {
+  return tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }) as Tool);
+}
+
+async function runAttempt(
+  input: RunCodingTurnInput,
+  pack: PromptPack,
+  ref: SubagentModelRef,
+  tracker: ReturnType<typeof createCodingToolTracker>,
+  shared: { leadSent: boolean; usage: SubagentUsageEntry[]; steps: number; toolsExecuted: number; signal: AbortSignal; now: () => number },
+  emitLead: (lead: string) => Promise<void>,
+): Promise<{ fullMarkdown: string; appended: Message[] }> {
+  const model = input.models.getModel(ref.provider, ref.modelId);
+  if (!model) throw new Error(`coding 模型未挂载：${ref.provider}/${ref.modelId}`);
+  const supportsImage = input.models.supportsImage?.(ref) ?? false;
+  const viewableRefs = viewableRefsOf(input);
+  const systemPrompt = renderTemplate(pack.systemTemplate, {
+    modelLabel: ref.modelId,
+    currentDate: localDay(shared.now()),
+    visionNote: supportsImage ? pack.visionNotes.native : pack.visionNotes.look,
+  });
+  // 每个 attempt 按当前模型能力重建工具面与 user 帧（视觉 → 文本 / 文本 → 视觉异构兜底）
+  const tools = buildCodingTools({
+    specs: pack.bundle.tools,
+    chatKey: input.chatKey,
+    scopeKey: input.scopeKey,
+    mediaRoot: input.mediaRoot,
+    ...(input.sandboxClient ? { sandboxClient: input.sandboxClient } : {}),
+    initialMediaRefs: viewableRefs,
+    textOnly: !supportsImage,
+    viewableMediaRefs: viewableRefs,
+    prompts: input.prompts,
+    models: input.models,
+    ...(input.visionModel ? { visionModel: input.visionModel } : {}),
+    ...(input.visionFallbacks !== undefined ? { visionFallbacks: input.visionFallbacks } : {}),
+    ...(input.modelCircuit ? { circuit: input.modelCircuit } : {}),
+    ...(input.searchKey !== undefined ? { searchKey: input.searchKey } : {}),
+    ...(input.geminiSearch !== undefined ? { geminiSearch: input.geminiSearch } : {}),
+    ...(input.xSearchProxy !== undefined ? { xSearchProxy: input.xSearchProxy } : {}),
+    ...(input.searchFetch !== undefined ? { searchFetch: input.searchFetch } : {}),
+    ...(input.browserEnabled !== undefined ? { browserEnabled: input.browserEnabled } : {}),
+    ...(input.browserClient ? { browserClient: input.browserClient } : {}),
+    ...(input.browserChain !== undefined ? { browserChain: input.browserChain } : {}),
+    ...(input.browserMaxSteps !== undefined ? { browserMaxSteps: input.browserMaxSteps } : {}),
+    ...(input.extraSecrets !== undefined ? { extraSecrets: input.extraSecrets } : {}),
+    tracker,
+  });
+  const frame = await buildUserFrame(input, viewableRefs, supportsImage, shared.signal);
+  const userMessage: UserMessage = { role: "user", content: frame.content, timestamp: shared.now() };
+  const messages: Message[] = [...input.history, userMessage];
+  const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
+  const piTools = toPiTools(tools);
+  const secrets = input.extraSecrets ?? [];
+
+  for (;;) {
+    if (shared.signal.aborted) throw abortError();
+    await emitPhase(input, "thinking");
+    const detector = new LeadDetector(() => shared.leadSent, emitLead);
+    const stream = input.models.streamSimple(
+      model,
+      { systemPrompt, messages, tools: piTools },
+      { reasoning: CODING_REASONING, signal: shared.signal },
+    );
+    for await (const event of stream) {
+      if (event.type === "text_delta") detector.onDelta(event.delta);
+      else if (event.type === "toolcall_start") detector.onToolCallStart();
+    }
+    const message = await stream.result();
+    const ttftMs = getStreamTiming(message)?.ttftMs;
+    shared.usage.push({
+      provider: ref.provider,
+      model: ref.modelId,
+      input: message.usage?.input ?? 0,
+      output: message.usage?.output ?? 0,
+      cacheRead: message.usage?.cacheRead ?? 0,
+      cacheWrite: message.usage?.cacheWrite ?? 0,
+      ...(ttftMs !== undefined ? { ttftMs } : {}),
+    });
+    if (shared.signal.aborted || message.stopReason === "aborted") throw abortError();
+    if (message.stopReason === "error") {
+      throw new Error(message.errorMessage ?? "coding upstream error");
+    }
+    messages.push(message);
+    const toolCalls = message.content.filter((part): part is Extract<typeof part, { type: "toolCall" }> => part.type === "toolCall");
+    if (toolCalls.length === 0) {
+      return { fullMarkdown: contentText(message), appended: messages.slice(input.history.length) };
+    }
+    if (shared.steps >= CODING_MAX_STEPS) {
+      throw Object.assign(new Error("coding max_steps"), { code: "max_steps" });
+    }
+    shared.steps += 1;
+    await emitPhase(input, "tooling");
+    for (const call of toolCalls) {
+      if (shared.signal.aborted) throw abortError();
+      const tool = toolMap.get(call.name);
+      let result: SubagentToolResult;
+      if (!tool) {
+        result = { text: `unknown_tool: ${call.name}`, isError: true };
+      } else {
+        try {
+          result = await tool.execute(call.arguments as Record<string, unknown>, { signal: shared.signal, step: shared.steps });
+        } catch (err) {
+          if (shared.signal.aborted || isAbortError(err)) throw abortError();
+          result = { text: truncateChars(`tool_error: ${err instanceof Error ? err.message : String(err)}`, 600), isError: true };
+        }
+      }
+      shared.toolsExecuted += 1;
+      const toolResult: ToolResultMessage = {
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: "text", text: truncateChars(result.text ?? "", MAX_TOOL_RESULT_CHARS) }],
+        isError: Boolean(result.isError),
+        timestamp: shared.now(),
+      };
+      messages.push(toolResult);
+    }
+  }
+}
+
+/** 剥掉 user 帧里的 ImageContent：历史只留文本（base64 不进 CodingSessionStore，预算与内存都不吃图）。 */
+function stripHistoryImages(messages: readonly Message[]): Message[] {
+  return messages.map((message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) return message;
+    const text = message.content
+      .filter((part): part is { type: "text"; text: string } => part.type === "text")
+      .map((part) => part.text)
+      .join("\n");
+    return { ...message, content: text } as Message;
+  });
+}
+
+/**
+ * 跑一次 `/coding` 回合：候选链经 `runWithModelFallback`（共享熔断器），单回合总超时 CODING_TIMEOUT_MS，
+ * 工具已执行后不再 failover；外部 abort → aborted，超时 / 上游错误 / 超步数 / 空回答 → failed（appendedMessages 为空）。
+ */
+export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodingTurnResult> {
+  const now = input.now ?? (() => Date.now());
+  const secrets = input.extraSecrets ?? [];
+  const timeout = AbortSignal.timeout(CODING_TIMEOUT_MS);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  const pack = loadCodingPromptPack(input.agentsRoot ?? AGENTS_ROOT);
+  const tracker = createCodingToolTracker();
+  const shared = { leadSent: false, usage: [] as SubagentUsageEntry[], steps: 0, toolsExecuted: 0, signal, now };
+  let leadSentText: string | undefined;
+
+  const emitLead = async (lead: string): Promise<void> => {
+    if (shared.leadSent) return;
+    shared.leadSent = true;
+    const text = filterUnverifiedUrls(sanitizeCodingPlainText(lead, secrets), allowedUrlSet(input, tracker.verifiedUrls));
+    if (!text) return;
+    leadSentText = text;
+    if (input.onLeadParagraph) {
+      try {
+        await input.onLeadParagraph(text);
+      } catch {
+        // 早发失败不影响回合
+      }
+    }
+  };
+
+  const classifyError = (err: unknown): FallbackErrorClassification => {
+    const detail = err instanceof Error ? err.message : String(err);
+    const status = typeof (err as { status?: unknown } | null)?.status === "number" ? (err as { status: number }).status : undefined;
+    const classification = classifyFallbackError(detail, status, { aborted: Boolean(signal.aborted) });
+    // 已执行过工具：换模型重跑会让沙盒副作用做两遍，禁止 failover（熔断记账照旧）
+    return shared.toolsExecuted > 0 ? { ...classification, failover: false } : classification;
+  };
+
+  /** 失败 / 中止 / 空回答的收口：不写回历史，已早发的首段如实上报。 */
+  const finish = (status: "failed" | "aborted", error: string): RunCodingTurnResult => ({
+    status,
+    fullMarkdown: "",
+    sanitizedPlainText: "",
+    ...(leadSentText !== undefined ? { leadSentText } : {}),
+    shouldRenderCard: false,
+    inlineImages: {},
+    verifiedUrls: [...tracker.verifiedUrls],
+    appendedMessages: [],
+    usage: [...shared.usage, ...tracker.usage],
+    steps: shared.steps,
+    error,
+  });
+
+  if (input.candidates.length === 0) {
+    return finish("failed", "model_missing");
+  }
+
+  try {
+    const outcome = await runWithModelFallback(
+      { role: "coding", candidates: input.candidates, ...(input.modelCircuit ? { circuit: input.modelCircuit } : {}), signal, label: "coding", classifyError },
+      (ref) => runAttempt(input, pack, ref, tracker, shared, emitLead),
+    );
+    const fullMarkdown = outcome.value.fullMarkdown.trim();
+    if (!fullMarkdown) {
+      return finish("failed", "empty_answer");
+    }
+    const inlineImages = await extractInlineSandboxImages(fullMarkdown, input.sandboxClient, input.scopeKey, signal);
+    const sanitizedPlainText = filterUnverifiedUrls(sanitizeCodingPlainText(fullMarkdown, secrets), allowedUrlSet(input, tracker.verifiedUrls));
+    return {
+      status: "ok",
+      fullMarkdown,
+      sanitizedPlainText,
+      ...(leadSentText !== undefined ? { leadSentText } : {}),
+      shouldRenderCard: shouldRenderMarkdownCard(fullMarkdown, Object.keys(inlineImages).length > 0),
+      inlineImages,
+      verifiedUrls: [...tracker.verifiedUrls],
+      appendedMessages: stripHistoryImages(outcome.value.appended),
+      activeModel: outcome.model,
+      usage: [...shared.usage, ...tracker.usage],
+      steps: shared.steps,
+    };
+  } catch (err) {
+    const externallyAborted = input.signal?.aborted === true;
+    const code = (err as { code?: string })?.code;
+    if (isAbortError(err)) {
+      return timeout.aborted && !externallyAborted ? finish("failed", "timeout") : finish("aborted", "aborted");
+    }
+    return finish("failed", code === "max_steps" ? "max_steps" : truncateChars(err instanceof Error ? err.message : String(err), 300));
+  }
+}
