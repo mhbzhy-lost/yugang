@@ -86,3 +86,47 @@ export async function loadActiveWatches(
     }
   }
 }
+
+export interface PersonaSwitchWatchRefresherDeps {
+  getPersonas: () => readonly string[];
+  snapshotChats: () => Promise<{ chats?: Record<string, number> } | undefined>;
+  snapshotWatch: (conversationId: number) => Promise<{ people?: WatchedPerson[] } | undefined>;
+  apply: (chatKey: string, people: readonly WatchedPerson[]) => void;
+}
+
+/**
+ * 构造带 per-baseChatKey 代次守卫的 `/切换人格` 特别关注刷新回调：
+ * 快速连续 A→B 乱序完成时，慢返回的旧回调（含异常）直接跳过，绝不覆盖或清空新活跃人格的名单。
+ */
+export function createPersonaSwitchWatchRefresher(
+  deps: PersonaSwitchWatchRefresherDeps,
+): (chatKey: string, persona: string) => Promise<void> {
+  const generations = new Map<string, number>();
+  return async (chatKey: string, persona: string): Promise<void> => {
+    const base = baseChatKey(chatKey);
+    const gen = (generations.get(base) ?? 0) + 1;
+    generations.set(base, gen);
+    const isCurrent = () => generations.get(base) === gen;
+    try {
+      const chats = await deps.snapshotChats();
+      if (!isCurrent()) return;
+      const effective =
+        persona !== DEFAULT_PERSONA_NAME && !deps.getPersonas().includes(persona)
+          ? DEFAULT_PERSONA_NAME
+          : persona;
+      const activeMapKey = effective === DEFAULT_PERSONA_NAME ? base : `${base}#${effective}`;
+      const convId = chats?.chats?.[activeMapKey];
+      if (typeof convId === "number" && Number.isFinite(convId)) {
+        const watch = await deps.snapshotWatch(convId);
+        if (!isCurrent()) return;
+        deps.apply(base, watch?.people ?? []);
+      } else {
+        deps.apply(base, []);
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      deps.apply(base, []);
+      throw err;
+    }
+  };
+}

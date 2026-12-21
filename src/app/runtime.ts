@@ -28,6 +28,7 @@ import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, loadDeliveredDrawImageBlocks, type AsyncJobCoordinator } from "./async-jobs.ts";
 import { resolveDeepSeekSearchKey } from "./boot.ts";
 import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
+import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
 import * as state from "./state.ts";
@@ -317,27 +318,12 @@ const inbound = createInboundPipeline({
   screenshotConfig: () => state.fishConfig().config.screenshot,
   renderQqScreenshot: state.qqScreenshotService,
   groupNameOf: state.groupNameOf,
-  onPersonaSwitched: async (chatKey, persona) => {
-    const fish = state.getFish();
-    try {
-      const chats = await fish.harness.snapshot(ChatsDoc, state.ctx);
-      const effective =
-        persona !== DEFAULT_PERSONA_NAME && !fish.personas.includes(persona)
-          ? DEFAULT_PERSONA_NAME
-          : persona;
-      const activeMapKey = effective === DEFAULT_PERSONA_NAME ? chatKey : `${chatKey}#${effective}`;
-      const convId = chats?.chats?.[activeMapKey];
-      if (typeof convId === "number" && Number.isFinite(convId)) {
-        const watch = await fish.harness.snapshot(WatchDoc, convId as never, state.ctx);
-        state.applyWatched(chatKey, watch?.people ?? []);
-      } else {
-        state.applyWatched(chatKey, []);
-      }
-    } catch (err) {
-      state.applyWatched(chatKey, []);
-      throw err;
-    }
-  },
+  onPersonaSwitched: createPersonaSwitchWatchRefresher({
+    getPersonas: () => state.getFish().personas,
+    snapshotChats: () => state.getFish().harness.snapshot(ChatsDoc, state.ctx),
+    snapshotWatch: (convId) => state.getFish().harness.snapshot(WatchDoc, convId as never, state.ctx),
+    apply: (chatKey, people) => state.applyWatched(chatKey, people),
+  }),
   // `/eh` 闸前直通命令接线：白名单 / 热开关 / eh 模型链 / 运行器 / 熔断器 / 用量记账
   ehGroups: state.config.ehGroups,
   browserEnabled: () => state.fishConfig().config.browserEnabled,

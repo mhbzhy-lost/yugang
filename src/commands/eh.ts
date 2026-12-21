@@ -81,9 +81,31 @@ export function ehCommandAllowed(
   return ehGroups.has(String(groupId));
 }
 
+function splitTrailingUrlDelimiters(raw: string): { core: string; trailing: string } {
+  let core = raw;
+  let trailing = "";
+  const countChar = (s: string, ch: string): number => {
+    let n = 0;
+    for (let i = 0; i < s.length; i += 1) if (s[i] === ch) n += 1;
+    return n;
+  };
+  while (core.length > 0) {
+    const last = core[core.length - 1]!;
+    const isPunct = last === "." || last === "," || last === ";" || last === ":" || last === "!" || last === "?";
+    const isAngle = last === ">";
+    const isUnbalancedParen = last === ")" && countChar(core, ")") > countChar(core, "(");
+    const isUnbalancedBracket = last === "]" && countChar(core, "]") > countChar(core, "[");
+    if (!isPunct && !isAngle && !isUnbalancedParen && !isUnbalancedBracket) break;
+    trailing = last + trailing;
+    core = core.slice(0, -1);
+  }
+  return { core, trailing };
+}
+
 /**
  * 直发正文外链白名单过滤：复用 seen-links 的 scheme 归一化规则，
- * 保留 `verifiedUrls` 中的核验链接，剥离一切未核验 `http(s)://` 外链（大小写不敏感）。
+ * 保留 `verifiedUrls` 中的核验链接（剥离末尾多余标点与未配对闭合括号后再校验，
+ * 避免误删 `[画廊](https://...)` 与 `(https://...)`），剥离一切未核验 `http(s)://` 外链（大小写不敏感）。
  */
 export function filterDirectEhLinks(text: string, verifiedUrls: readonly string[]): string {
   const allowed = new Set(
@@ -92,9 +114,7 @@ export function filterDirectEhLinks(text: string, verifiedUrls: readonly string[
       .map((u) => normalizeSeenUrl(u)),
   );
   const replaced = text.replace(URL_TOKEN_RE, (fullMatch) => {
-    const trailingMatch = /[.,;:!?]+$/.exec(fullMatch);
-    const trailing = trailingMatch ? trailingMatch[0] : "";
-    const core = trailing ? fullMatch.slice(0, -trailing.length) : fullMatch;
+    const { core, trailing } = splitTrailingUrlDelimiters(fullMatch);
     if (allowed.has(normalizeSeenUrl(core))) return fullMatch;
     return trailing;
   });
@@ -165,41 +185,42 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
   const jobId = `cmd-eh-${runId}`;
   const outboxKeyBase = `${msg.chatKey}:${msg.messageId ?? runId}`;
 
-  const replyText = async (text: string, keySuffix: string): Promise<string> => {
+  const replyText = async (text: string, key: string): Promise<string> => {
     await fish.enqueue(conv.id, {
       items: [text],
       quote: true,
       ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
       quoteForce: true,
       at: now(),
-      key: `${keySuffix}:${outboxKeyBase}`,
+      key,
     });
     await deps.drainLoop();
     return text;
   };
 
   if ("usage" in command) {
-    return replyText(messages["cmd_eh_usage"] ?? "用法：/eh <描述>", "cmd-eh");
+    return replyText(messages["cmd_eh_usage"] ?? "用法：/eh <描述>", `cmd-eh-usage:${outboxKeyBase}`);
   }
   if ("tooLong" in command) {
     return replyText(
       renderTemplate(messages["cmd_eh_task_long"] ?? "任务描述超过 {{max}} 字上限", {
         max: String(EH_DISPATCH_TASK_MAX),
       }),
-      "cmd-eh",
+      `cmd-eh-long:${outboxKeyBase}`,
     );
   }
   if (deps.browserEnabled?.() === false) {
-    return replyText(messages["cmd_eh_disabled"] ?? "EH 浏览总开关已关闭", "cmd-eh");
+    return replyText(messages["cmd_eh_disabled"] ?? "EH 浏览总开关已关闭", `cmd-eh-disabled:${outboxKeyBase}`);
   }
   const candidates = deps.ehChainOf?.(msg.chatKey) ?? [];
   if (!deps.models || candidates.length === 0) {
-    return replyText(messages["cmd_eh_no_model"] ?? "未配置 EH 子代理模型", "cmd-eh");
+    return replyText(messages["cmd_eh_no_model"] ?? "未配置 EH 子代理模型", `cmd-eh-nomodel:${outboxKeyBase}`);
   }
 
   const inFlight = deps.inFlight ?? defaultInFlight;
   if (inFlight.has(msg.chatKey)) {
-    return replyText(messages["cmd_eh_busy"] ?? "已有 /eh 任务进行中", "cmd-eh");
+    // 忙碌回执使用独立 runId 幂等键，绝不占用首任务的 cmd-eh:${outboxKeyBase}
+    return replyText(messages["cmd_eh_busy"] ?? "已有 /eh 任务进行中", `cmd-eh-busy:${msg.chatKey}:${runId}`);
   }
   inFlight.add(msg.chatKey);
 
@@ -246,14 +267,14 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       const safeReason = filterDirectEhLinks(cleanUpstreamText(reasonRaw, [], 300), []) || "未知错误";
       return replyText(
         renderTemplate(messages["cmd_eh_failed"] ?? "EH 检索失败：{{reason}}", { reason: safeReason }),
-        "cmd-eh",
+        `cmd-eh:${outboxKeyBase}`,
       );
     }
 
     const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls);
     const mediaPaths = result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
     if (!cleanedText && mediaPaths.length === 0) {
-      return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", "cmd-eh");
+      return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", `cmd-eh:${outboxKeyBase}`);
     }
 
     if (cleanedText) {

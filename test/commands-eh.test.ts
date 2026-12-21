@@ -167,8 +167,8 @@ test("parseEhCommand：支持纯文本、URL+说明、纯 URL、空用法、超�
   assert.equal(parseEhCommand("普通聊天 /eh"), null);
 });
 
-test("filterDirectEhLinks：保留 verifiedUrls，剥离未核验外链（含大写 HTTPS://）", () => {
-  const verified = ["https://exhentai.org/g/4404649/5a3d4b93de/"];
+test("filterDirectEhLinks：保留 verifiedUrls（含 Markdown 与括号包裹），剥离未核验外链（含大写 HTTPS://）", () => {
+  const verified = ["https://exhentai.org/g/4404649/5a3d4b93de/", "https://e-hentai.org/g/123/abcdef1234/"];
   const filtered = filterDirectEhLinks(
     "推荐 https://exhentai.org/g/4404649/5a3d4b93de/ 和恶意 https://evil.example.com/phish 以及 HTTPS://bad.example.org/x",
     verified,
@@ -176,6 +176,25 @@ test("filterDirectEhLinks：保留 verifiedUrls，剥离未核验外链（含大
   assert.ok(filtered.includes("https://exhentai.org/g/4404649/5a3d4b93de/"));
   assert.equal(filtered.includes("evil.example.com"), false);
   assert.equal(filtered.includes("bad.example.org"), false);
+
+  // Markdown 与圆括号包裹的已核验链接：不得把末尾 ')' 误吃进 core 而整段误删
+  assert.equal(
+    filterDirectEhLinks("看这个 [画廊](https://e-hentai.org/g/123/abcdef1234/)", verified),
+    "看这个 [画廊](https://e-hentai.org/g/123/abcdef1234/)",
+  );
+  assert.equal(
+    filterDirectEhLinks("看这个 (https://e-hentai.org/g/123/abcdef1234/)", verified),
+    "看这个 (https://e-hentai.org/g/123/abcdef1234/)",
+  );
+  // Markdown 包裹的未核验链接：必须剥离恶意 URL
+  const mdBad = filterDirectEhLinks("点 [坏链](https://evil.example.com/phish)", verified);
+  assert.equal(mdBad.includes("evil.example.com"), false);
+  assert.ok(mdBad.endsWith(")"), `应保留闭合括号，实得: ${mdBad}`);
+  // 平衡括号的已核验 URL：不得误剥 URL 内部的成对括号
+  assert.equal(
+    filterDirectEhLinks("条目 (https://e-hentai.org/g/123/foo_(bar))", ["https://e-hentai.org/g/123/foo_(bar)"]),
+    "条目 (https://e-hentai.org/g/123/foo_(bar))",
+  );
 });
 
 test("权限闸与防泄密：非主人非白名单静默 null 且不 scrub；主人或 EH_GROUPS 白名单在 await conversationFor 前同步 scrub", async () => {
@@ -267,13 +286,49 @@ test("/eh 执行闭环：外链白名单过滤、空正文兜底、用量记账�
     crossGroup.cleanup();
   }
 
-  // 4) 同群并发第二条被单飞锁拒绝回 cmd_eh_busy
-  const sharedInFlight = new Set<string>([GROUP]);
-  const busyRig = makeCommandRig({ ehGroups: ["659"], inFlight: sharedInFlight });
+  // 4) 同群并发第二条（甚至相同 messageId 重投）被单飞锁拒绝回 cmd_eh_busy，且其 outbox key 不与首任务最终正文碰撞
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const sharedInFlight = new Set<string>();
+  const raceRig = makeCommandRig({
+    ehGroups: ["659"],
+    inFlight: sharedInFlight,
+    runSubagent: async () => {
+      await firstGate;
+      return {
+        outcome: {
+          status: "ok",
+          summary: `${SUBAGENT_RESULT_OPEN_TAG}\n找到神作 https://exhentai.org/g/4404649/5a3d4b93de/\n${SUBAGENT_RESULT_CLOSE_TAG}`,
+          mediaPaths: [],
+          verifiedUrls: ["https://exhentai.org/g/4404649/5a3d4b93de/"],
+          steps: 1,
+          usage: SAMPLE_USAGE,
+        },
+      };
+    },
+  });
   try {
-    assert.equal(await busyRig.handler(makeMsg("/eh 并发测试")), messages["cmd_eh_busy"]);
+    const firstPromise = raceRig.handler(makeMsg("/eh 首个任务", { messageId: "888" }));
+    await new Promise((r) => setTimeout(r, 10));
+    const busyRes = await raceRig.handler(makeMsg("/eh 重投并发", { messageId: "888" }));
+    assert.equal(busyRes, messages["cmd_eh_busy"]);
+    const busyEntry = raceRig.enqueued.find((e) => e.payload.items?.[0] === messages["cmd_eh_busy"]);
+    assert.ok(busyEntry, "busy 回执必须已入队");
+    releaseFirst();
+    const firstRes = await firstPromise;
+    assert.ok(firstRes && firstRes.includes("https://exhentai.org/g/4404649/5a3d4b93de/"));
+    const finalEntry = raceRig.enqueued.find((e) => String(e.payload.items?.[0] ?? "").includes("找到神作"));
+    assert.ok(finalEntry, "首任务最终正文必须已入队");
+    assert.notEqual(
+      String(busyEntry.payload.key),
+      String(finalEntry.payload.key),
+      "cmd_eh_busy 的 outbox key 绝不能与首任务最终正文的 cmd-eh:<chatKey>:<messageId> 碰撞",
+    );
+    assert.equal(String(finalEntry.payload.key), `cmd-eh:${GROUP}:888`);
   } finally {
-    busyRig.cleanup();
+    raceRig.cleanup();
   }
 
   // 5) 热开关关闭 / 缺模型链 / 停机中止
