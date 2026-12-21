@@ -23,6 +23,7 @@ import type {
   SubagentModelRef,
   SubagentModels,
   SubagentTool,
+  SubagentToolContext,
   SubagentToolResult,
   SubagentUsageEntry,
 } from "../subagents/types.ts";
