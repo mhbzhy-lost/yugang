@@ -1125,3 +1125,53 @@ test("fs-shared/read/grep/tree 堵死仓内中间软链绕过与 var/cliproxyapi
   });
   assert.equal(run.status, 0, `子进程断言失败:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
 });
+
+test("say_words：pi-durable 合并提交时按 live.run.inputs 全部 roundIds 并集查 seen-links，放行合法链接且拒绝未核验外链", async () => {
+  const { prompts, manifests } = loadMergedManifests();
+  const sayWords = createSayWordsTool(manifests.get("say_words")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-say-union-")),
+    limits: DEFAULT_LIMITS,
+    react: () => {},
+  })!;
+  const msgRound = "msg-union-1";
+  const subagentRound = "subagent-union-2";
+  clearSeenLinks(msgRound);
+  clearSeenLinks(subagentRound);
+  recordSeenLinks(subagentRound, ["https://e-hentai.org/g/4415007/7e0efc9fbd/"]);
+  const api = {
+    conversationId: "conv-union-1",
+    callId: "call-union-1",
+    snapshot: async (doc: unknown) =>
+      doc === LiveDoc ? { run: { inputs: [msgRound, subagentRound] } } : undefined,
+    commit: async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({
+        appendEntry: async () => {},
+        doc: async () => ({ queue: [] }),
+      }),
+  } as never;
+
+  try {
+    // 合法链接登记在 inputs[1] 上，必须放行
+    const ok = await sayWords.execute(
+      { text: "找到了 https://e-hentai.org/g/4415007/7e0efc9fbd/" } as never,
+      api,
+      ctx,
+    );
+    assert.equal(ok.output[0]?.text, prompts.messages["say_sent"]);
+
+    // 未核验外链仍必须被拒绝
+    await assert.rejects(
+      () =>
+        sayWords.execute(
+          { text: "点这个 https://evil.example.com/phish" } as never,
+          { ...(api as object), callId: "call-union-2" } as never,
+          ctx,
+        ),
+      /不是你这轮工具结果里出现过的/,
+    );
+  } finally {
+    clearSeenLinks(msgRound);
+    clearSeenLinks(subagentRound);
+  }
+});

@@ -55,7 +55,7 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
     callers: ["model"], // 脚本 / 嵌套调用不能绕过校验
     parameters: manifestParameters<SayWordsArgs>(manifest),
     execute: async (args, api, context) => {
-      const { round, trigger } = await resolveSayContext(api, deps, context);
+      const { round, roundIds, trigger } = await resolveSayContext(api, deps, context);
       const chatKey = deps.chatKeyOf?.(String(api.conversationId));
 
       const text = normalizeTextInput(args.text);
@@ -100,7 +100,12 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       const links = extractLinks(text);
       const sharedBvids: string[] = [];
       if (links.length > 0) {
-        const allowed = seenLinksOf(round);
+        // pi-durable 合并提交时 LiveDoc.run.inputs 可能包含多个 submissionId；按全部 roundIds 并集查 seen-links
+        const allowed = new Set<string>();
+        const lookupIds = roundIds && roundIds.length > 0 ? roundIds : round !== undefined ? [round] : [];
+        for (const id of lookupIds) {
+          for (const seenUrl of seenLinksOf(id)) allowed.add(seenUrl);
+        }
         const viewed = viewedVideoOf(round);
         const denied = links.filter((url) => {
           if (allowed.has(url)) return false;

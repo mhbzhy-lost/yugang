@@ -22,6 +22,7 @@ import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import { sanitizeSubagentSummary, stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
+import { ehEquivalentUrls } from "../../tools/eh_browse/tool.ts";
 import { runCleanSubagent } from "../runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
 import { createEhSubagentTools, releaseEhSeenLinks, type EhEvidenceTracker } from "./tools.ts";
@@ -105,7 +106,7 @@ function failureOf(outcome: SubagentOutcome, tracker: EhEvidenceTracker, message
   }
   let raw: string | undefined;
   if (outcome.status === "ok") {
-    if (tracker.calls === 0 || tracker.okCalls > 0) return undefined;
+    if (tracker.okCalls > 0) return undefined;
     raw = unwrapSubagentSummary(outcome.summary) || tracker.lastError;
   } else {
     raw = tracker.lastError ?? outcome.error;
@@ -142,7 +143,15 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
   }
   const failure = failureOf(outcome, tracker, input.deps.prompts.messages);
   if (failure === undefined) {
-    return { outcome: { ...outcome, summary: renderEhSummary(outcome.summary, outcome.mediaPaths) } };
+    const startUrls = input.url ? ehEquivalentUrls(input.url) : [];
+    const verifiedUrls = [...new Set([...outcome.verifiedUrls, ...startUrls])];
+    return {
+      outcome: {
+        ...outcome,
+        summary: renderEhSummary(outcome.summary, outcome.mediaPaths),
+        verifiedUrls,
+      },
+    };
   }
   return {
     // 失败降级显式清空核验链接：运行器已从工具结果收集到的 verifiedUrls 不得随失败回注登进主鱼 seen-links

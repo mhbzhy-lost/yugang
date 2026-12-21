@@ -169,7 +169,22 @@ export interface EhBrowseKernelInput {
 }
 
 /**
- * eh_browse 纯内核：总开关、三个 action（search / gallery / page）、清洗与落盘、verifiedUrls 按 scope.round 登记
+ * 双站规范链接等价展开：仅对合法的 EH 画廊（/g/…）或阅读页（/s/…）链接返回
+ * `[parsed.canonicalUrl, counterpartCanonicalUrl]`（exhentai.org ↔ e-hentai.org 同路径，
+ * 绝不透传原始 query / port / hash）；其余链接原样返回 `[url]`。
+ */
+export function ehEquivalentUrls(url: string): string[] {
+  const ref = parseEhGalleryUrl(url) ?? parseEhReaderUrl(url);
+  if (!ref) return [url];
+  const primary = ref.canonicalUrl;
+  const alt = primary.startsWith("https://exhentai.org/")
+    ? primary.replace("https://exhentai.org/", "https://e-hentai.org/")
+    : primary.replace("https://e-hentai.org/", "https://exhentai.org/");
+  return alt === primary ? [primary] : [primary, alt];
+}
+
+/**
+ * eh_browse 纯内核：总开关、各 action、清洗与落盘、verifiedUrls 按 scope.round 登记
  * seen-links；全靠显式 scopeKey，不读 LiveDoc。
  */
 export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOption, signal }: EhBrowseKernelInput): Promise<KernelTextOutput> {
@@ -221,7 +236,7 @@ export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOp
         );
       }
     }
-    if (round !== undefined) recordSeenLinks(round, verifiedUrls);
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }
 
@@ -274,7 +289,7 @@ export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOp
       lines.push(`封面已保存（可直接传给 say_media 发送）：${coverRelPath}`);
     }
 
-    if (round !== undefined) recordSeenLinks(round, verifiedUrls);
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }
 
@@ -346,7 +361,7 @@ export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOp
     if (reader.nextUrl) {
       verifiedUrls.push(reader.nextUrl);
     }
-    if (round !== undefined) recordSeenLinks(round, verifiedUrls);
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     const lines: string[] = [
       `[eh_browse page]${galleryTitle ? ` ${cleanText(galleryTitle, 140)}` : ""}`,
       `阅读页：${targetReaderUrl}`,

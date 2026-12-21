@@ -1447,7 +1447,8 @@ test("dispatch_research EH 自动识别：未传 mode 但 urls 命中 EH 域名 
   );
   assert.equal(text(result), EH_RECEIPTS["research_eh_accepted"]);
   await waitFor(() => fixture.harness.submitted.length === 1 && fixture.ehSettled.length === 1, "EH 任务收尾");
-  assert.equal(fixture.ehSettled[0]!.status, "ok");
+  assert.equal(fixture.ehSettled[0]!.status, "failed", "EH 子代理零工具调用直接编文本必须降级为 failed");
+  assert.deepEqual(fixture.ehSettled[0]!.verifiedUrls, []);
   assert.deepEqual(fixture.ehSettled[0]!.mediaPaths, []);
   assert.equal(fixture.settled.length, 0);
   const frame = String((fixture.calls.find((call) => call.agent === "eh")!.messages[0] as { content: unknown }).content);

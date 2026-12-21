@@ -61,6 +61,8 @@ export interface SayTx {
 export interface SayRound {
   /** LiveDoc 的 run.inputs[0]；拿不到轮标识时为 undefined（计数与引用绑定都跳过）。 */
   round: unknown;
+  /** LiveDoc 的 run.inputs 全部 id（pi-durable 合并提交时链接白名单按并集查找）。 */
+  readonly roundIds?: readonly unknown[];
   /** 本轮触发消息：主动 @ 的身份闸、轮类型与引用窗口都钉在它上面。 */
   trigger: RoundTrigger | undefined;
 }
@@ -109,7 +111,8 @@ export async function resolveSayContext(api: SayApi, deps: ToolPackageDeps, cont
   const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
     | { run?: { inputs?: unknown[] } }
     | undefined;
-  const round = live?.run?.inputs?.[0];
+  const inputs = live?.run?.inputs ?? [];
+  const round = inputs[0];
   // 出口计数：进了 execute 就算模型开了口（成败都算一次），宿主据此识别「零出口轮」。
   // 未登记的轮（如收图轮）由宿主回调自行忽略，不产生孤儿计数；只加计数，不改校验与出口语义。
   if (round !== undefined) deps.onSayCall?.(round);
@@ -119,7 +122,7 @@ export async function resolveSayContext(api: SayApi, deps: ToolPackageDeps, cont
   if (trigger?.kind === "worker") {
     throw new Error(deps.prompts.messages["say_worker_round"] ?? "say_worker_round");
   }
-  return { round, trigger };
+  return { round, roundIds: inputs, trigger };
 }
 
 /**
