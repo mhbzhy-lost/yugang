@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BROWSE_JITTER, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
+import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
 import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -49,6 +49,9 @@ interface RigOptions {
   /** 每 tick 现读的配置；缺省 freeBrowsePerHour=0（自主门恒关，shard 用例不受静默计时干扰）。 */
   config?: EngageTickConfig | ((chatKey: string) => EngageTickConfig);
   random?: () => number;
+  /** 拍末尾静默防硬切注入：静默阈值 / 顺延硬上限（毫秒）；缺省走状态机缺省（8s / 20s，受拍长封顶）。 */
+  settleMs?: number;
+  maxSettleDelayMs?: number;
 }
 
 const IDLE_OFF: EngageTickConfig = { freeSeconds: 60, freeBrowsePerHour: 0, freeBatchMax: 50 };
@@ -77,6 +80,8 @@ function rig(options: RigOptions = {}): Rig {
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     tickMs: 1_000,
+    ...(options.settleMs !== undefined ? { settleMs: options.settleMs } : {}),
+    ...(options.maxSettleDelayMs !== undefined ? { maxSettleDelayMs: options.maxSettleDelayMs } : {}),
     random: () => {
       randomCalls += 1;
       return options.random?.() ?? 0.9;
@@ -110,6 +115,88 @@ test("自由拍：到期一次性提交收集器全部消息，保到达序", ()
   assert.equal(r.submits.length, 1);
   assert.deepEqual(r.submits[0]?.items.map((m) => m.arrivalSeq), [1, 2, 3]);
   r.stop();
+});
+
+test("拍末尾静默防硬切：拍边界前 2 秒发图、5 秒后补字，图与字合并进同一拍，顺延不推进 lastBeatAt", () => {
+  assert.equal(FREE_BEAT_SETTLE_MS, 8_000);
+  assert.equal(FREE_BEAT_MAX_SETTLE_DELAY_MS, 20_000);
+  const r = rig();
+  r.engage.collectShard(GROUP, shardItem(1)); // t=0 建相位：拍边界 t=60
+  r.clock.advance(58_000); // t=58
+  r.engage.collectShard(GROUP, { ...shardItem(2), text: "[图片 inbound/a.png]", mediaOnly: "image" }); // 拍边界前 2 秒发图
+  r.clock.advance(2_000); // t=60 拍边界：2 秒前刚收图 → 顺延不切拍
+  assert.equal(r.submits.length, 0, "拍边界前 2 秒内刚收到消息不得硬切");
+  r.clock.advance(3_000); // t=63：5 秒后补字
+  r.engage.collectShard(GROUP, shardItem(3));
+  r.clock.advance(7_000); // t=70：补字后静默 7 秒 < 8 秒 → 仍顺延
+  assert.equal(r.submits.length, 0, "补字后静默未满 8 秒不得切拍");
+  r.clock.advance(1_000); // t=71：静默满 8 秒 → 出拍
+  assert.equal(r.submits.length, 1);
+  assert.deepEqual(r.submits[0]?.items.map((m) => m.arrivalSeq), [1, 2, 3], "图与 5 秒后的补字应合并进同一拍");
+  // 顺延期间不推进 lastBeatAt：新拍从出拍时刻（t=71）起算，下一边界 t=131
+  r.engage.collectShard(GROUP, shardItem(4));
+  r.clock.advance(59_000); // t=130
+  assert.equal(r.submits.length, 1, "新拍从出拍时刻起算，60 秒内不重复提交");
+  r.clock.advance(1_000); // t=131
+  assert.equal(r.submits.length, 2, "新拍从出拍时刻起算满 60 秒提交");
+  assert.deepEqual(r.submits[1]?.items.map((m) => m.arrivalSeq), [4]);
+  r.stop();
+});
+
+test("拍末尾静默防硬切：持续每 3 秒发消息的热聊在 60s + 20s 硬上限准时出拍，不饿死", () => {
+  const r = rig();
+  let seq = 0;
+  const drop = (): void => {
+    seq += 1;
+    r.engage.collectShard(GROUP, shardItem(seq));
+  };
+  drop(); // t=0 建相位：拍边界 t=60，硬上限 t=80
+  let firedAt: number | undefined;
+  for (let t = 1; t <= 83; t += 1) {
+    r.clock.advance(1_000); // tick @ t
+    if (r.submits.length === 1 && firedAt === undefined) firedAt = t;
+    if (t % 3 === 0) drop(); // t=3,6,…：每 3 秒一条（tick 之后同刻落消息），任何 tick 前 8 秒内都有新消息
+  }
+  assert.equal(r.submits.length, 1);
+  assert.equal(firedAt, 80, "顺延触达 20s 硬上限（60s + 20s）必须准时出拍，不得被持续来消息饿死");
+  assert.equal(r.submits[0]?.items.length, 27, "t=0,3,…,78 共 27 条全部并入这一拍");
+  r.stop();
+});
+
+test("拍末尾静默防硬切：settleMs=0 禁用顺延；注入 settleMs / maxSettleDelayMs 覆盖缺省且硬上限优先", () => {
+  // settleMs=0：拍边界前 2 秒收图仍在边界准时出拍
+  const off = rig({ settleMs: 0 });
+  off.engage.collectShard(GROUP, shardItem(1)); // t=0 建相位
+  off.clock.advance(58_000);
+  off.engage.collectShard(GROUP, shardItem(2)); // t=58
+  off.clock.advance(2_000); // t=60
+  assert.equal(off.submits.length, 1, "settleMs=0 禁用顺延，拍边界准时出拍");
+  off.stop();
+
+  // 注入 settleMs=4s / maxSettleDelayMs=6s：静默满 4 秒即出拍（未触硬上限）
+  const custom = rig({ settleMs: 4_000, maxSettleDelayMs: 6_000 });
+  custom.engage.collectShard(GROUP, shardItem(1)); // t=0 建相位
+  custom.clock.advance(58_000);
+  custom.engage.collectShard(GROUP, shardItem(2)); // t=58
+  custom.clock.advance(3_000); // t=61：静默 3 秒 < 4 秒 → 顺延
+  assert.equal(custom.submits.length, 0);
+  custom.clock.advance(1_000); // t=62：静默满 4 秒 → 出拍
+  assert.equal(custom.submits.length, 1, "注入的 settleMs 生效：静默满 4 秒即出拍");
+  custom.stop();
+
+  // 硬上限优先于 settleMs：settleMs=10s 但持续每 3 秒来消息，maxSettleDelayMs=5s → 60s + 5s 准时出拍
+  const capped = rig({ settleMs: 10_000, maxSettleDelayMs: 5_000 });
+  let seq = 0;
+  capped.engage.collectShard(GROUP, shardItem((seq += 1))); // t=0 建相位
+  let firedAt: number | undefined;
+  for (let t = 1; t <= 68; t += 1) {
+    capped.clock.advance(1_000);
+    if (capped.submits.length === 1 && firedAt === undefined) firedAt = t;
+    if (t % 3 === 0) capped.engage.collectShard(GROUP, shardItem((seq += 1)));
+  }
+  assert.equal(firedAt, 65, "注入的硬上限生效：60s + 5s 准时出拍");
+  assert.equal(capped.submits.length, 1);
+  capped.stop();
 });
 
 test("宵禁拍：有消息也不提交，消息保留到白天第一拍（2026-11-06 合并语义）", () => {

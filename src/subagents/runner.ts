@@ -116,7 +116,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 候选模型是否识图：`api` 必须是受支持的标准协议、`input` 是数组且含 `"image"`。
  * `input` 缺失 / 非数组 / 协议不受支持一律按纯文本处理（fail-closed：宁可剥图也不把 base64 图发给收不了的通道）。
  */
-function activeModelSupportsImage(model: unknown): boolean {
+export function activeModelSupportsImage(model: unknown): boolean {
   return isRecord(model) && isSupportedProviderApi(model.api) && Array.isArray(model.input) && model.input.includes("image");
 }
 

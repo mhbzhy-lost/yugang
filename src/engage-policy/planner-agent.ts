@@ -11,15 +11,24 @@
  * 安全不变量：
  *  - 候选链只来自 `resolvePlannerModelChain`（空链不调用本模块；本模块自身也不追加任何模型）；
  *  - 群友消息是不可信输入：进任务前经 `sanitizeExternalText` + `neutralizeSpoofedHostTags` 清洗，`[m:id]` 锚由宿主在清洗后前置；
+ *  - 视觉直读（2026-12-21）：主鱼 `look` 过的 `inbound/*` 图经 `imageDigestOf` 回写展开为 `[图片 ref：摘要]`（展开前 `isInboundImageRef`
+ *    词法校验 + 可选 `resolveInlineImageRef` 围栏复核，摘要再过 `sanitizeImageDigest`）；未缓存的 `inbound/*` 附图（本拍正文 → 本拍
+ *    被引图 → 近期旁听，静态图先于 gif，`meme-inbox/*` 绝不进）仅在宿主给了 `mediaRoot` 且候选链里有识图模型时按 3 张 / GIF 2 帧
+ *    预算读盘压缩成 `[本拍附图]`，准备阶段独立超时、任何失败一律降级纯文本任务；
  *  - `targetMsgId` 必须是本拍 / 近期出现过的真实消息 id，幻觉 id 直接忽略字段不报错；
  *  - 任何异常、超时、未调工具、参数非法且轮次耗尽仍未拿到 `draft`，一律返回降级信号（调用方安全降级为 guide 放行）。
  */
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { AGENTS_ROOT } from "../paths.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
+import { gifTagOf, imageTagOf } from "../channel/model-input.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { isInboundImageRef, sanitizeImageDigest } from "../media/image-digest-cache.ts";
+import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
-import { runCleanSubagent } from "../subagents/runner.ts";
+import { planInlineImages, resolveInlineImageRef, type InlineImageLimits, type InlineImagePlan } from "../qq/round-images.ts";
+import { activeModelSupportsImage, runCleanSubagent } from "../subagents/runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
 import { BOT_SPEAK_KEEP, BOT_SPEAK_TEXT_MAX } from "./social-state.ts";
 import { ENGAGE_REPLY_MOVES, type BotSpeakRecord, type EngageReplyMove, type PolicyChatMessage, type SocialStateSnapshot } from "./types.ts";
@@ -45,6 +54,16 @@ const PLANNER_LINE_TEXT_MAX = 300;
 const PLANNER_REASON_MAX = 120;
 /** angle 上限（原始 trim 长度校验 + 清洗后截断，两层渲染共用）。 */
 export const PLANNER_ANGLE_MAX = 60;
+/** 裁判直读附图预算：一拍最多附 3 张（本拍正文 → 本拍被引图 → 近期旁听，静态截图先于 gif 表情包）。 */
+export const PLANNER_INLINE_IMAGE_MAX = 3;
+/** 裁判直读单张 GIF 抽帧上限。 */
+export const PLANNER_GIF_MAX_FRAMES = 2;
+/** 附图准备（读盘 / 压缩 / 抽帧）独立超时上限（毫秒）：超时降级纯文本任务，绝不拖慢裁判。 */
+export const PLANNER_IMAGE_PREP_MAX_MS = 5_000;
+export const PLANNER_INLINE_IMAGE_LIMITS: Readonly<InlineImageLimits> = Object.freeze({
+  maxImages: PLANNER_INLINE_IMAGE_MAX,
+  maxGifFrames: PLANNER_GIF_MAX_FRAMES,
+});
 const DECISION_KEYS = new Set(["action", "reason", "targetMsgId", "angle", "move"]);
 /** `move` 非法时的校验失败原因（与 ENGAGE_REPLY_MOVES 同源，不另写一份字面量）。 */
 export const PLANNER_MOVE_INVALID_REASON = `move 只能是 ${ENGAGE_REPLY_MOVES.join(" / ")}`;
@@ -173,7 +192,130 @@ export function cleanPlannerLine(text: string, maxLen: number): string {
   return cleanPeerText(text.replace(/[\r\n]+/g, " "), maxLen).trim();
 }
 
-function peerLine(m: PolicyChatMessage, isWatched?: (userId: string | number) => boolean): string {
+/** 群友手打的宿主图片标签形态：`[图片#N …]`（缩略图编号）、带 `:` / `：` 摘要分隔的 `[图片 …：…]`（已看图摘要）、段落头 `[本拍附图]`。 */
+const PEER_IMAGE_NUMBER_PREFIX_RE = /\[图片#([^\]\r\n]*)\]?/g;
+const PEER_IMAGE_DIGEST_TAG_RE = /\[图片 ([^\]\r\n]*[:：][^\]\r\n]*)\]?/g;
+const PEER_ATTACH_SECTION_RE = /\[本拍附图\]/g;
+/** 合法裸占位 `[图片 inbound/…]`（ref 内无空白 / 冒号 / `]`；是否规范再由 isInboundImageRef 判）。 */
+const INLINE_IMAGE_PLACEHOLDER_RE = /\[图片 (inbound\/[^\]\s：]+)\]/g;
+const STATIC_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+/** 引用原文里合法占位的哨兵（`\u0001` 已被 sanitizeExternalText 从群友文本中清除，插入后不再过清洗，绝不会撞车）。 */
+const REF_SENTINEL = "\u0001";
+
+/**
+ * 群友正文（`m.text` / `quoted.text`）进裁判任务的清洗：`cleanPeerText` 之上再把群友手打的宿主图片标签形态中和为全角，
+ * 使其与宿主自己渲染的 `[图片#N inbound/…]` 缩略图编号、`[图片 inbound/…：…]` 已看图摘要、`[本拍附图]` 段落头绝不同形；
+ * 裸 `[图片 inbound/…]` 是合法平台附件占位符（prompt-guard 同样放行），原样保留供摘要展开 / 附图收集识别。
+ */
+export function cleanPlannerPeerBody(text: string, maxLen = PLANNER_LINE_TEXT_MAX): string {
+  return cleanPeerText(text, maxLen)
+    .replace(PEER_IMAGE_NUMBER_PREFIX_RE, (_match, inner: string) => `［图片#${inner}］`)
+    .replace(PEER_IMAGE_DIGEST_TAG_RE, (_match, inner: string) => `［图片 ${inner}］`)
+    .replace(PEER_ATTACH_SECTION_RE, "［本拍附图］");
+}
+
+function isStaticImageRef(ref: string): boolean {
+  return STATIC_IMAGE_EXT_RE.test(ref);
+}
+
+/** 正文里出现的规范 `inbound/*` 图片占位（按出现顺序去重；作用在清洗前的原文上，带冒号 / 编号形态天然不匹配）。 */
+function inboundRefsInText(text: string): string[] {
+  const refs: string[] = [];
+  for (const match of text.matchAll(INLINE_IMAGE_PLACEHOLDER_RE)) {
+    const ref = match[1]!;
+    if (isInboundImageRef(ref) && !refs.includes(ref)) refs.push(ref);
+  }
+  return refs;
+}
+
+/** 被引消息自带的 `inbound/*` 图（引用一张图问「这是什么」时，图只存在于 quoted.images 里）。 */
+function quotedInboundRefsOf(m: PolicyChatMessage): string[] {
+  const refs: string[] = [];
+  for (const ref of m.quoted?.images ?? []) {
+    if (isInboundImageRef(ref) && !refs.includes(ref)) refs.push(ref);
+  }
+  return refs;
+}
+
+/** 宿主渲染一张 inbound 图的标签：摘要 / 编号 / 裸占位三选一（由 makeRefRenderer 按附图计划与摘要表决定）。 */
+type ImageRefRenderer = (ref: string) => string;
+
+/** 看图摘要查表：`isInboundImageRef` 词法校验 → 传了 mediaRoot 再过 `resolveInlineImageRef` 围栏（缓存可能已过期）→ `imageDigestOf`
+ *  包 try/catch（抛错按未命中）→ 再过一遍 `sanitizeImageDigest`（注入方未必清洗过；幂等）。 */
+function makeDigestLookup(
+  imageDigestOf: ((ref: string) => string | undefined) | undefined,
+  mediaRoot: string | undefined,
+): (ref: string) => string | undefined {
+  return (ref) => {
+    if (!isInboundImageRef(ref)) return undefined;
+    if (mediaRoot !== undefined) {
+      try {
+        if (resolveInlineImageRef(ref, mediaRoot) === null) return undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    try {
+      const digest = imageDigestOf?.(ref);
+      if (typeof digest !== "string" || digest.length === 0) return undefined;
+      const cleaned = sanitizeImageDigest(digest);
+      return cleaned.length > 0 ? cleaned : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+function makeRefRenderer(
+  imagePlan: Pick<InlineImagePlan, "numbers" | "gifFrames"> | undefined,
+  digestOf: (ref: string) => string | undefined,
+): ImageRefRenderer {
+  return (ref) => {
+    const digest = digestOf(ref);
+    if (digest !== undefined) return `[图片 ${ref}：${digest}]`;
+    const n = imagePlan?.numbers.get(ref);
+    if (n !== undefined && imagePlan !== undefined) {
+      const frames = imagePlan.gifFrames.get(ref);
+      return frames !== undefined ? gifTagOf(n, ref, frames, {}) : imageTagOf(n, ref, {});
+    }
+    return `[图片 ${ref}]`;
+  };
+}
+
+/** 正文里的合法 inbound 占位换成宿主渲染标签；不合规的 `[图片 …]` 原样保留（裁判按「不可见」处理，不脑补）。 */
+function renderInlineImagePlaceholders(text: string, renderRef: ImageRefRenderer): string {
+  return text.replace(INLINE_IMAGE_PLACEHOLDER_RE, (match, ref: string) => (isInboundImageRef(ref) ? renderRef(ref) : match));
+}
+
+/**
+ * 行尾的引用原文（对齐 prompt/messages.md 的 `quoted_original*`）：`[引用原文] 谁：「正文」`——正文经 cleanPlannerPeerBody 中和群友
+ * 手打的伪造形态、内部 `「」` 转 `『』`、除宿主渲染的合法 `[图片 …]` 占位外的方括号全部全角化（无嵌套方括号），并自动补齐
+ * `quoted.images` 里的 `inbound/*`（文本没写占位的引用图也能走摘要 / 附图）；被引的是合集父消息时只给 `[转发合集]`、不重复展开。
+ * 没有 `quoted`（近期流水只有 quotedAuthor 指向性标签）时不渲染。
+ */
+function renderQuotedOriginal(m: PolicyChatMessage, renderRef: ImageRefRenderer): string {
+  const quoted = m.quoted;
+  if (quoted === undefined) return "";
+  const name = cleanPeerText(quoted.nickname, 40) || String(quoted.userId);
+  const who = quoted.fromSelf === true ? `你自己（${name}）` : name;
+  if (quoted.forward !== undefined) return ` [引用原文] ${who}: [转发合集]`;
+  let body = cleanPlannerPeerBody(quoted.text).replace(/「/g, "『").replace(/」/g, "』");
+  // 合法占位先换成哨兵，剩余方括号全角化后再还原为宿主标签
+  const refs = inboundRefsInText(body);
+  body = body.replace(INLINE_IMAGE_PLACEHOLDER_RE, (match, ref: string) =>
+    isInboundImageRef(ref) ? `${REF_SENTINEL}${refs.indexOf(ref)}${REF_SENTINEL}` : match);
+  body = body.replace(/\[/g, "［").replace(/\]/g, "］");
+  for (const ref of quotedInboundRefsOf(m)) {
+    if (refs.includes(ref)) continue;
+    refs.push(ref);
+    body = `${body} ${REF_SENTINEL}${refs.length - 1}${REF_SENTINEL}`;
+  }
+  if (body.length === 0) return "";
+  body = body.replace(/\u0001(\d+)\u0001/g, (_match, index: string) => renderRef(refs[Number(index)]!)).trim();
+  return ` [引用原文] ${who}：「${body}」`;
+}
+
+function peerLine(m: PolicyChatMessage, renderRef: ImageRefRenderer, isWatched?: (userId: string | number) => boolean): string {
   const id = messageIdOf(m);
   const nickname = cleanPeerText(m.nickname, 40) || String(m.userId);
   const watchedTag = isWatched?.(m.userId) === true ? "[特别关注] " : "";
@@ -181,8 +323,9 @@ function peerLine(m: PolicyChatMessage, isWatched?: (userId: string | number) =>
   // 同时兼容本拍 fresh shard（quoted.fromSelf）与近期 recent（quotedAuthorIsSelf），且 @ 别人时不标
   const repliedToBot = (m.quoted?.fromSelf === true || m.quotedAuthorIsSelf === true) && m.mentionTargets === undefined;
   const replyTag = repliedToBot ? "[回复了你] " : "";
-  const body = `${replyTag}${cleanPeerText(m.text)}`;
-  return id === undefined ? head + body : `[m:${id}] ${head}${body}`;
+  const body = `${replyTag}${renderInlineImagePlaceholders(cleanPlannerPeerBody(m.text), renderRef)}`;
+  const line = id === undefined ? head + body : `[m:${id}] ${head}${body}`;
+  return line + renderQuotedOriginal(m, renderRef);
 }
 
 function botLine(record: BotSpeakRecord): string {
@@ -225,30 +368,30 @@ export function buildPlannerTask(input: {
   readonly driftNotes?: readonly string[];
   /** 当前群是否对指定 userId 开了特别关注；命中时在行头标注 `[特别关注] `。 */
   readonly isWatched?: (userId: string | number) => boolean;
+  /** 主鱼 look 看图摘要查表（`state.imageDigestCache.get`）；命中展开为 `[图片 ref：摘要]`，抛错 / 非法 ref 按未命中。缺省不展开。 */
+  readonly imageDigestOf?: (ref: string) => string | undefined;
+  /** 传了就在展开摘要前同步过 `resolveInlineImageRef` 围栏（文件已删 / 越界的过期缓存不展开）。 */
+  readonly mediaRoot?: string;
+  /** 已规划的本拍附图（planInlineImages 产出）：正文占位换 `[图片#N ref]` 编号、尾附 `[本拍附图]` 标签段；缺省 / 零附图不追加。 */
+  readonly imagePlan?: Pick<InlineImagePlan, "numbers" | "gifFrames" | "tags">;
 }): string {
-  const itemIds = new Set<string>(input.items.flatMap((m) => {
-    const id = messageIdOf(m);
-    return id === undefined ? [] : [id];
-  }));
-  // 近期旁白：不含本拍已列的消息、不含合集父消息（合集由主鱼自己展开看），按时间升序取最近 10 条
-  const recentPeers = input.recent
-    .filter((m) => !isForward(m))
-    .filter((m) => {
-      const id = messageIdOf(m);
-      return id === undefined || !itemIds.has(id);
-    })
-    .slice(-PLANNER_RECENT_CONTEXT_MAX);
+  const recentPeers = plannerRecentPeers(input.items, input.recent);
+  const renderRef = makeRefRenderer(input.imagePlan, makeDigestLookup(input.imageDigestOf, input.mediaRoot));
   const timeline: { at: number; line: string }[] = [
-    ...recentPeers.map((m) => ({ at: m.at, line: peerLine(m, input.isWatched) })),
+    ...recentPeers.map((m) => ({ at: m.at, line: peerLine(m, renderRef, input.isWatched) })),
     ...input.botSpeaks.slice(-PLANNER_BOT_CONTEXT_MAX).map((record) => ({ at: record.at, line: botLine(record) })),
   ].sort((a, b) => a.at - b.at);
   const objective = renderObjectiveState(input.snapshot);
   const driftNotes = (input.driftNotes ?? []).flatMap((note) => cleanPlannerLine(note, PLANNER_LINE_TEXT_MAX)).filter((note) => note.length > 0);
   const sections = [
     `[近期旁听]${timeline.length > 0 ? `\n${timeline.map((x) => x.line).join("\n")}` : "\n（暂无）"}`,
-    `[本拍新消息]\n${input.items.map((m) => peerLine(m, input.isWatched)).join("\n")}`,
+    `[本拍新消息]\n${input.items.map((m) => peerLine(m, renderRef, input.isWatched)).join("\n")}`,
     `[客观场感]\n${driftNotes.length > 0 ? `${objective}；${driftNotes.join("；")}` : objective}`,
   ];
+  // 缩略图 image block 紧跟文本之后：标签行与 block 同序，正文占位已换成同编号的 [图片#N ref]
+  if (input.imagePlan !== undefined && input.imagePlan.tags.length > 0) {
+    sections.push(`[本拍附图]\n${input.imagePlan.tags.join("\n")}`);
+  }
   return sections.join("\n\n");
 }
 
@@ -272,6 +415,12 @@ export interface EngagePlannerOptions {
   readonly driftNotes?: readonly string[];
   /** 当前群是否对指定 userId 开了特别关注；命中时在行头标注 `[特别关注] `。 */
   readonly isWatched?: (userId: string | number) => boolean;
+  /** 媒体根目录（`state.config.mediaRoot`）：传了才允许裁判直读未缓存的 inbound 附图（读盘压缩，3 张 / GIF 2 帧预算）。 */
+  readonly mediaRoot?: string;
+  /** 主鱼 look 看图摘要查表（`state.imageDigestCache.get`）：命中的图展开为摘要、不再附图；抛错按未命中。 */
+  readonly imageDigestOf?: (ref: string) => string | undefined;
+  /** 测试注入：覆盖缺省的 `planInlineImages` + `shrinkForModelAsync` 附图规划器。 */
+  readonly planImages?: PlannerImagePlanner;
 }
 
 /** 成功 / 降级两种结果都带 `model`（真实命中模型，可能缺省）、逐次 LLM 用量 `usage` 与首个有效首包时延 `ttftMs`（取自 `outcome.ttftMs`，无时序观测时省略、绝不伪造 0）。 */
@@ -287,6 +436,131 @@ export function knownMessageIdsOf(items: readonly PolicyChatMessage[], recent: r
     if (id !== undefined) ids.add(id);
   }
   return ids;
+}
+
+/** 近期旁白里的群友消息：不含本拍已列的消息、不含合集父消息（合集由主鱼自己展开看），按时间升序取最近 10 条。 */
+function plannerRecentPeers(items: readonly PolicyChatMessage[], recent: readonly PolicyChatMessage[]): PolicyChatMessage[] {
+  const itemIds = new Set<string>();
+  for (const m of items) {
+    const id = messageIdOf(m);
+    if (id !== undefined) itemIds.add(id);
+  }
+  return recent
+    .filter((m) => !isForward(m))
+    .filter((m) => {
+      const id = messageIdOf(m);
+      return id === undefined || !itemIds.has(id);
+    })
+    .slice(-PLANNER_RECENT_CONTEXT_MAX);
+}
+
+/**
+ * 收集裁判可能要直读的 `inbound/*` 附图（去重、按优先级排序）：① 本拍 items 正文 → ② 本拍 items 的被引消息图 →
+ * ③ 近期旁听（由新到旧）；每层内静态图（png / jpg / jpeg / webp）先于 gif 表情包。只认 `isInboundImageRef` 的规范引用——
+ * `meme-inbox/*`（主人待收目录）/ 穿越 / 手打的编号形态一律不进，绝不送进 planInlineImages。
+ */
+export function collectPlannerImageRefs(items: readonly PolicyChatMessage[], recent: readonly PolicyChatMessage[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushLayer = (refs: readonly string[]): void => {
+    for (const ref of [...refs.filter(isStaticImageRef), ...refs.filter((ref) => !isStaticImageRef(ref))]) {
+      if (seen.has(ref)) continue;
+      seen.add(ref);
+      out.push(ref);
+    }
+  };
+  pushLayer(items.flatMap((m) => inboundRefsInText(m.text)));
+  pushLayer(items.flatMap(quotedInboundRefsOf));
+  pushLayer([...plannerRecentPeers(items, recent)].reverse().flatMap((m) => [...inboundRefsInText(m.text), ...quotedInboundRefsOf(m)]));
+  return out;
+}
+
+/** 附图规划器（缺省 planInlineImages + shrinkForModelAsync）：拿到未缓存 refs、mediaRoot、合并后的准备 signal 与预算。 */
+export type PlannerImagePlanner = (
+  refs: readonly string[],
+  options: { readonly mediaRoot: string; readonly signal: AbortSignal; readonly limits: Readonly<InlineImageLimits> },
+) => Promise<InlineImagePlan>;
+
+const defaultPlanImages: PlannerImagePlanner = (refs, { mediaRoot, signal, limits }) =>
+  planInlineImages(refs, mediaRoot, true, {}, (input) => shrinkForModelAsync({ file: input.file, signal: input.signal ?? signal }), undefined, limits);
+
+/** 候选链里是否至少有一个识图模型（`activeModelSupportsImage` 与 runner 同源判定；getModel 抛错按不识图）。 */
+function chainSupportsImage(chain: readonly SubagentModelRef[], models: SubagentModels): boolean {
+  return chain.some((ref) => {
+    try {
+      return activeModelSupportsImage(models.getModel(ref.provider, ref.modelId));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** 等待附图准备：signal 中止立即以中止原因拒绝（底层压缩经同一 signal 取消），正常返回时摘掉监听不留 handle。 */
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * 组装裁判任务（2026-12-21 视觉直读）：先按 `imageDigestOf` 回写主鱼看过的图摘要；未缓存的 `inbound/*` 附图只在
+ * ① 宿主给了 `mediaRoot`、② 候选链里有识图模型、③ 确有未缓存图 三个条件同时成立时才读盘压缩（`planImages`），准备阶段合并
+ * 外部 signal 与独立超时（`min(5s, max(500ms, timeoutMs / 2))`）；任何失败 / 超时 / 零附图一律退回纯文本任务，裁判照常跑。
+ */
+async function preparePlannerTask(options: EngagePlannerOptions): Promise<string | UserMessage> {
+  // 同一 ref 只查一次摘要表（收集时过滤一次、渲染时还要用）：按 ref 记忆化，宿主的 LRU get 不被重复触发
+  const digestMemo = new Map<string, string | undefined>();
+  const digestOf = makeDigestLookup(options.imageDigestOf, options.mediaRoot);
+  const memoDigestOf = (ref: string): string | undefined => {
+    if (!digestMemo.has(ref)) digestMemo.set(ref, digestOf(ref));
+    return digestMemo.get(ref);
+  };
+  let imagePlan: InlineImagePlan | undefined;
+  if (options.mediaRoot !== undefined) {
+    const uncachedRefs = collectPlannerImageRefs(options.items, options.recent).filter((ref) => memoDigestOf(ref) === undefined);
+    if (uncachedRefs.length > 0 && chainSupportsImage(options.modelChain, options.models)) {
+      const prepMs = Math.min(PLANNER_IMAGE_PREP_MAX_MS, Math.max(500, Math.floor((options.timeoutMs ?? PLANNER_TIMEOUT_MS) / 2)));
+      const budget = AbortSignal.timeout(prepMs);
+      const signal = options.signal !== undefined ? AbortSignal.any([options.signal, budget]) : budget;
+      try {
+        const planning = (options.planImages ?? defaultPlanImages)(uncachedRefs, { mediaRoot: options.mediaRoot, signal, limits: PLANNER_INLINE_IMAGE_LIMITS });
+        // 竞速落败后迟到的 rejection 结果已丢弃：先挂一个空 catch，绝不让它变成 unhandledRejection
+        planning.catch(() => {});
+        const plan = await raceAbort(planning, signal);
+        if (plan.blocks.length > 0) imagePlan = plan;
+      } catch {
+        imagePlan = undefined; // 附图失败只是少看几张图：任务退回纯文本，裁判照常跑
+      }
+    }
+  }
+  const text = buildPlannerTask({
+    items: options.items,
+    recent: options.recent,
+    snapshot: options.snapshot,
+    botSpeaks: options.botSpeaks.slice(-BOT_SPEAK_KEEP),
+    ...(options.driftNotes !== undefined && options.driftNotes.length > 0 ? { driftNotes: options.driftNotes } : {}),
+    ...(options.isWatched !== undefined ? { isWatched: options.isWatched } : {}),
+    // 围栏校验与摘要查表已在 memoDigestOf 里做过，这里不再传 mediaRoot 以免重复 realpath
+    imageDigestOf: memoDigestOf,
+    imagePlan,
+  });
+  if (imagePlan === undefined) return text;
+  return {
+    role: "user",
+    content: [
+      { type: "text", text },
+      ...imagePlan.blocks.map((block) => ({ type: "image" as const, data: block.data, mimeType: block.mimeType })),
+    ],
+    timestamp: Date.now(),
+  };
 }
 
 /**
@@ -319,14 +593,7 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
         return { text: "ok", stop: true };
       },
     };
-    const task = buildPlannerTask({
-      items: options.items,
-      recent: options.recent,
-      snapshot: options.snapshot,
-      botSpeaks: options.botSpeaks.slice(-BOT_SPEAK_KEEP),
-      ...(options.driftNotes !== undefined && options.driftNotes.length > 0 ? { driftNotes: options.driftNotes } : {}),
-      ...(options.isWatched !== undefined ? { isWatched: options.isWatched } : {}),
-    });
+    const task = await preparePlannerTask(options);
     const outcome = await runCleanSubagent({
       agentName: ENGAGE_PLANNER_AGENT_NAME,
       role: "planner",

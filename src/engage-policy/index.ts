@@ -53,16 +53,23 @@ export { createSocialStateTracker, RECENT_MOVES_KEEP, SOCIAL_WINDOW_MS } from ".
 export {
   ENGAGE_PLANNER_AGENT_NAME,
   ENGAGE_PLANNER_TOOL_NAME,
+  PLANNER_GIF_MAX_FRAMES,
+  PLANNER_IMAGE_PREP_MAX_MS,
+  PLANNER_INLINE_IMAGE_LIMITS,
+  PLANNER_INLINE_IMAGE_MAX,
   PLANNER_MAX_STEPS,
   PLANNER_TIMEOUT_MS,
   buildPlannerTask,
+  cleanPeerText,
+  cleanPlannerPeerBody,
+  collectPlannerImageRefs,
   loadEngagePlannerBundle,
   renderObjectiveState,
   renderPlannerSystemPrompt,
   runEngagePlanner,
   validateEngageDecision,
 } from "./planner-agent.ts";
-export type { EngageDecisionValidation, EngagePlannerDecision, EngagePlannerBundle } from "./planner-agent.ts";
+export type { EngageDecisionValidation, EngagePlannerDecision, EngagePlannerBundle, PlannerImagePlanner } from "./planner-agent.ts";
 export { classifyGuideMood, renderGuideGuidance, renderPlannerGuidance } from "./guidance.ts";
 export {
   STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES,
@@ -142,6 +149,10 @@ export interface EngagePolicyDeps {
   readonly onAudit?: (record: PlannerAuditRecord) => void;
   readonly log?: (line: string) => void;
   readonly agentsRoot?: string;
+  /** 媒体根目录（`state.config.mediaRoot`）：传了裁判才能直读未缓存的本拍 inbound 附图（3 张 / GIF 2 帧预算，准备阶段独立超时）。 */
+  readonly mediaRoot?: string;
+  /** 主鱼 look 看图摘要查表（`state.imageDigestCache.get`）：命中展开为 `[图片 ref：摘要]` 且不再附图；抛错按未命中。 */
+  readonly imageDigestOf?: (ref: string) => string | undefined;
   /** 测试注入：覆盖 20s 缺省超时。 */
   readonly plannerTimeoutMs?: number;
   /** 测试注入：覆盖审计落盘前读人格名的 500ms 缺省超时护栏。 */
@@ -335,6 +346,8 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
         timeoutMs: deps.plannerTimeoutMs,
         ...(deps.agentsRoot !== undefined ? { agentsRoot: deps.agentsRoot } : {}),
+        ...(deps.mediaRoot !== undefined ? { mediaRoot: deps.mediaRoot } : {}),
+        ...(deps.imageDigestOf !== undefined ? { imageDigestOf: deps.imageDigestOf } : {}),
         items: input.items,
         recent: input.recent,
         snapshot,

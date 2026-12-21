@@ -78,6 +78,9 @@ const engagePolicy = createEngagePolicyMiddleware({
   personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
   // 特别关注名单（已过滤主人，与 rounds.ts 同源）：仅向裁判透传 `[特别关注]` 行头标签
   isWatched: (chatKey, userId) => state.watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
+  // 裁判视觉直读（2026-12-21）：主鱼 look 看过的 inbound 图摘要回写展开（进程内 LRU，零 DB）；未缓存的本拍附图按预算直读压缩缩略图
+  mediaRoot: state.config.mediaRoot,
+  imageDigestOf: (ref) => state.imageDigestCache.get(ref),
   onAudit: createPlannerAuditLogger(PLANNER_LOG_DIR),
   models: state.models,
   messages: () => state.getFish().prompts.messages,
