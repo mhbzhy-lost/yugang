@@ -27,6 +27,11 @@ export interface AdminCommandDeps {
   compactWithGuard: (conv: Conversation, force: boolean, chatKey: string) => Promise<CompactResult>;
   /** 可选：`/切换人格` 落盘后刷新宿主内存里的活跃人格特别关注名单。 */
   onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
+  /**
+   * 可选：`/new` 重置会话并重写工具面之后的联动钩子——宿主借此销毁该会话绑定的工作区
+   * （当前为主鱼会话沙盒 `conv:<id>`，装配见 src/app/runtime.ts）。抛错只告警，绝不影响回执。
+   */
+  onConversationReset?: (convId: ConversationId) => Promise<void> | void;
 }
 
 export interface AdminCommandResult {
@@ -77,6 +82,12 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
     await fish.harness.commit(async (tx) => {
       await configure(tx, conv.id, { tools: fish.sessionToolChangeFor(msg.chatKey), modelTools: null });
     }, deps.ctx);
+    // 新会话不继承旧会话的沙盒工作区：宿主联动销毁（异常仅告警，绝不中断已落库的重置回执）
+    try {
+      await deps.onConversationReset?.(conv.id);
+    } catch (err) {
+      console.warn("[fish] onConversationReset failed", String(conv.id), err instanceof Error ? err.message : err);
+    }
     return { text: fish.prompts.messages["cmd_new_ok"] ?? "" };
   }
   const target = /^\/切换人格\s+(\S+)/.exec(msg.text);

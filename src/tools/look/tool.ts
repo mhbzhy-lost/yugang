@@ -35,6 +35,7 @@ import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { fenceReadablePath, isTriggeredByMaster } from "../fs-shared.ts";
+import { exportSandboxFileToMedia, mainSandboxScopeOf, resolveSandboxClient, splitSandboxRef } from "../sandbox-shared.ts";
 import { DATA_HOME } from "../../paths.ts";
 import { MEME_IMPORT_MAX, memeImportHas, memeImportLookLimit, memeImportLooked, memeImportLookedCount, memeImportMarkLooked } from "../meme_import/shared.ts";
 
@@ -102,8 +103,10 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (!metadata && lookDisabled) {
         return { output: [{ type: "text", text: deps.prompts.messages["look_cmd_off"] ?? "看图已关" }] };
       }
-      const ref = args.ref.trim().replace(/^\[|\]$/g, "");
-      const full = resolve(root, ref);
+      // 可选 `sandbox:` 前缀 = 显式指向当前会话沙盒里的图；先剥前缀再做越界 / browser/ 围栏，
+      // 防止 `sandbox:browser/…` 这类变体经沙盒洗白（错误码与普通路径完全一致）
+      const { ref, explicit: explicitSandbox } = splitSandboxRef(args.ref.trim().replace(/^\[|\]$/g, ""));
+      let full = resolve(root, ref);
       const outside = full !== root && !full.startsWith(root + sep);
       if (outside) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
 
@@ -129,143 +132,162 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         throw new Error(renderTemplate(deps.prompts.messages["look_metadata_invalid"] ?? "{{ref}}", { ref }));
       }
 
-      // 导入轮：只认本轮 meme_import 清单里、且本轮触发是主人的 inbox 图，额度按清单张数（上限 50）；
-      // 其余一律按普通轮 2 张。inbox 不是普通媒体，那两张额度不能拿来授权读它。
-      const live = await api.snapshot(LiveDoc, api.conversationId, context);
-      const round = live?.run?.inputs?.[0];
-      const roundId = round === undefined ? undefined : String(round);
-      const trigger = round === undefined ? undefined : deps.triggerOf?.(round);
-      const byMaster = isTriggeredByMaster(deps, String(api.conversationId), trigger);
-
-      if (inInbox) {
-        // 两道闸都是机械判定：主人与否看本轮触发，清单看当前 LiveDoc 的 round
-        if (!byMaster) throw new Error(renderTemplate(deps.prompts.messages["look_inbox_master"] ?? "{{ref}}", { ref }));
-        if (roundId === undefined || !memeImportHas(roundId, localRef)) {
-          throw new Error(renderTemplate(deps.prompts.messages["look_inbox_outside"] ?? "{{ref}}", { ref }));
-        }
-        // 读之前再把来源验一遍（lstat/realpath/大小/文件头）：登记后被换成链接也读不到
-        if (!checkMemeSource(root, localRef, maxBytes).ok) {
-          throw new Error(renderTemplate(deps.prompts.messages["look_missing"] ?? "{{ref}}", { ref }));
-        }
+      // 沙盒兜底：本地不存在（或显式 `sandbox:`）→ 从当前会话沙盒按原始字节拉回落盘 sandbox/<ts>-<hex>-<name>，
+      // 再与普通图走同一道 readLookImage（realpath 围栏 / 大小 / 魔数）。look 只回文字，临时文件无论成败一律删除。
+      let exportedRel: string | undefined;
+      const client = resolveSandboxClient(deps);
+      if (client && (explicitSandbox || !existsSync(full))) {
+        exportedRel = (await exportSandboxFileToMedia({
+          client,
+          scopeKey: mainSandboxScopeOf(api.conversationId),
+          sandboxPath: ref,
+          mediaRoot: root,
+          signal: context.abortSignal,
+        }))?.relMediaPath;
+        if (exportedRel) full = resolve(root, exportedRel);
       }
+      try {
+        // 导入轮：只认本轮 meme_import 清单里、且本轮触发是主人的 inbox 图，额度按清单张数（上限 50）；
+        // 其余一律按普通轮 2 张。inbox 不是普通媒体，那两张额度不能拿来授权读它。
+        const live = await api.snapshot(LiveDoc, api.conversationId, context);
+        const round = live?.run?.inputs?.[0];
+        const roundId = round === undefined ? undefined : String(round);
+        const trigger = round === undefined ? undefined : deps.triggerOf?.(round);
+        const byMaster = isTriggeredByMaster(deps, String(api.conversationId), trigger);
 
-      if (metadata) {
-        // 与普通 look 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数（这里只认 PNG）。
-        const { bytes } = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, true);
-        const text = formatPngMetadata(
-          bytes,
-          localRef,
-          deps.prompts.messages["look_metadata_empty"] ?? "PNG 没有可读的文本元数据",
-          deps.prompts.messages["look_metadata_invalid"] ?? "不是可解析的 PNG 文件",
-        );
-        const items = splitOutboundText(text);
-        const hash = createHash("sha256").update(bytes).digest("hex");
-        const ts = Date.now();
-        // 幂等键不依赖 api.callId（每次调用/每代都换，重放会重复发）：
-        // 会话 + 本轮轮标识（run.inputs[0]，跨 generation 不变）+ 内容 hash 稳定派生。
-        const key = `${api.conversationId}:look-metadata:${roundId === undefined ? "-" : String(roundId)}:${hash.slice(0, 32)}`;
-        const payload: OutboundPayload = {
-          items,
-          quote: true,
-          ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
-          ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-          at: ts,
-          key,
-        };
-        // 机械直发（同宿主 fish.enqueue 语义，src/fish/output.ts）：只入 outbox，不写
-        // fish.outbound transcript entry——正文不进 active context / compact / memory / 普通历史；
-        // 不经 say_*、不占开口额度。发送仍走唯一出口 drain → emit（幂等表按 key 去重）。
-        throwIfSayCancelled(context);
-        await api.commit(async (tx) => {
-          throwIfSayCancelled(context);
-          const box = await tx.doc(OutboxDoc, api.conversationId);
-          box.queue.push({ ...payload, status: "queued", attempts: 0 });
-        }, context);
-        throwIfSayCancelled(context);
-        // 机械审计摘要：只有 ref/条数/长度/hash/key，正文不落 transcript、也不进日志。
-        console.log(`[鱼缸] look metadata ref=${localRef} items=${items.length} chars=${text.length} hash=${hash.slice(0, 32)} key=${key}`);
-        return { output: [{ type: "text", text: deps.prompts.messages["look_metadata_sent"] ?? "metadata_sent" }] };
-      }
-
-      const importing = inInbox && roundId !== undefined && memeImportHas(roundId, localRef);
-      // 导入轮：只认本轮 meme_import 清单里、且本轮触发是主人的 inbox 图，额度按清单张数（上限 50）；
-      // 普通看图没有额度
-      if (importing && roundId !== undefined) {
-        // 看过的重复看不占额度（也不重复花视觉调用）：直接让它去 meme_add
-        if (memeImportLooked(roundId, localRef)) {
-          throw new Error(renderTemplate(deps.prompts.messages["look_import_seen"] ?? "{{ref}}", { ref: localRef }));
+        if (inInbox) {
+          // 两道闸都是机械判定：主人与否看本轮触发，清单看当前 LiveDoc 的 round
+          if (!byMaster) throw new Error(renderTemplate(deps.prompts.messages["look_inbox_master"] ?? "{{ref}}", { ref }));
+          if (roundId === undefined || !memeImportHas(roundId, localRef)) {
+            throw new Error(renderTemplate(deps.prompts.messages["look_inbox_outside"] ?? "{{ref}}", { ref }));
+          }
+          // 读之前再把来源验一遍（lstat/realpath/大小/文件头）：登记后被换成链接也读不到
+          if (!checkMemeSource(root, localRef, maxBytes).ok) {
+            throw new Error(renderTemplate(deps.prompts.messages["look_missing"] ?? "{{ref}}", { ref }));
+          }
         }
-        const importCap = Math.min(memeImportLookLimit(roundId) ?? MEME_IMPORT_MAX, MEME_IMPORT_MAX);
-        if (memeImportLookedCount(roundId) >= importCap) {
-          throw new Error(
-            renderTemplate(deps.prompts.messages["look_import_used"] ?? "{{count}}", {
-              count: String(importCap),
-              limit: String(importCap),
-              ref: localRef,
-            }),
+
+        if (metadata) {
+          // 与普通 look 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数（这里只认 PNG）。
+          const { bytes } = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, true);
+          const text = formatPngMetadata(
+            bytes,
+            localRef,
+            deps.prompts.messages["look_metadata_empty"] ?? "PNG 没有可读的文本元数据",
+            deps.prompts.messages["look_metadata_invalid"] ?? "不是可解析的 PNG 文件",
           );
+          const items = splitOutboundText(text);
+          const hash = createHash("sha256").update(bytes).digest("hex");
+          const ts = Date.now();
+          // 幂等键不依赖 api.callId（每次调用/每代都换，重放会重复发）：
+          // 会话 + 本轮轮标识（run.inputs[0]，跨 generation 不变）+ 内容 hash 稳定派生。
+          const key = `${api.conversationId}:look-metadata:${roundId === undefined ? "-" : String(roundId)}:${hash.slice(0, 32)}`;
+          const payload: OutboundPayload = {
+            items,
+            quote: true,
+            ...(trigger?.messageId !== undefined ? { quoteId: trigger.messageId } : {}),
+            ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+            at: ts,
+            key,
+          };
+          // 机械直发（同宿主 fish.enqueue 语义，src/fish/output.ts）：只入 outbox，不写
+          // fish.outbound transcript entry——正文不进 active context / compact / memory / 普通历史；
+          // 不经 say_*、不占开口额度。发送仍走唯一出口 drain → emit（幂等表按 key 去重）。
+          throwIfSayCancelled(context);
+          await api.commit(async (tx) => {
+            throwIfSayCancelled(context);
+            const box = await tx.doc(OutboxDoc, api.conversationId);
+            box.queue.push({ ...payload, status: "queued", attempts: 0 });
+          }, context);
+          throwIfSayCancelled(context);
+          // 机械审计摘要：只有 ref/条数/长度/hash/key，正文不落 transcript、也不进日志。
+          console.log(`[鱼缸] look metadata ref=${localRef} items=${items.length} chars=${text.length} hash=${hash.slice(0, 32)} key=${key}`);
+          return { output: [{ type: "text", text: deps.prompts.messages["look_metadata_sent"] ?? "metadata_sent" }] };
         }
-      }
 
-      // 与 metadata 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数核对扩展名。
-      const read = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, false);
-      // 复用统一静态图压缩管线（inline & look 共用：≤1280 原字节直通，>1280 按像素预算等比缩至 q88 JPEG）。
-      // 压缩件只用于观看，不回写原文件。
-      const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });
-      let data: string;
-      let outMime: string;
-      if (shrunk.ok) {
-        data = shrunk.buffer.toString("base64");
-        outMime = shrunk.mimeType;
-      } else if (shrunk.reason === "too_large") {
-        throw new Error(renderTemplate(deps.prompts.messages["look_type"] ?? "{{ref}}", { ref }));
-      } else {
-        data = read.bytes.toString("base64");
-        outMime = mime;
-      }
+        const importing = inInbox && roundId !== undefined && memeImportHas(roundId, localRef);
+        // 导入轮：只认本轮 meme_import 清单里、且本轮触发是主人的 inbox 图，额度按清单张数（上限 50）；
+        // 普通看图没有额度
+        if (importing && roundId !== undefined) {
+          // 看过的重复看不占额度（也不重复花视觉调用）：直接让它去 meme_add
+          if (memeImportLooked(roundId, localRef)) {
+            throw new Error(renderTemplate(deps.prompts.messages["look_import_seen"] ?? "{{ref}}", { ref: localRef }));
+          }
+          const importCap = Math.min(memeImportLookLimit(roundId) ?? MEME_IMPORT_MAX, MEME_IMPORT_MAX);
+          if (memeImportLookedCount(roundId) >= importCap) {
+            throw new Error(
+              renderTemplate(deps.prompts.messages["look_import_used"] ?? "{{count}}", {
+                count: String(importCap),
+                limit: String(importCap),
+                ref: localRef,
+              }),
+            );
+          }
+        }
 
-      // 图不进主会话：独立请求让模型把图描述成文字，只返回描述。
-      // 描述失败（网关视觉管线间歇不稳）也不退回原图块——那会让图永久留在 transcript，
-      // 拖垮之后每一轮；宁可这次看不了，让模型告诉用户稍后再看。
-      throwIfSayCancelled(context);
-      // 视觉角色按会话现解析（models.byGroup）：回调给了就盖过静态值。兜底必须用三元而不是 ??——
-      // 回调返回 undefined 表示该群显式禁用兜底（vision_fallback: null），?? 会被静态全局值顶回来。
-      const visionModel = deps.visionModelOf?.(convId) ?? deps.visionModel;
-      const visionFallbackModel = deps.visionFallbackModelOf ? deps.visionFallbackModelOf(convId) : deps.visionFallbackModel;
-      const visionFallbacks = deps.visionFallbacksOf ? deps.visionFallbacksOf(convId) : deps.visionFallbacks;
-      const described = await describeImage(
-        {
-          models: deps.models,
-          prompts: deps.prompts,
-          visionModel,
-          visionFallbackModel,
-          ...(visionFallbacks !== undefined ? { visionFallbacks } : {}),
-          ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
-        },
-        data,
-        outMime,
-        context.abortSignal,
-        // 主鱼聊天看图：先标图片类型（表情包 / 截图 / 照片插画）再描述，帮主鱼判断该不该顺着情绪接话；
-        // draw 子代理 look 与 video 抽帧走同一 describeImage 内核但不传 override，仍用 look_describe
-        deps.prompts.messages["look_describe_chat"],
-      );
-      throwIfSayCancelled(context);
-      if (isDescribeFiltered(described)) {
-        // 内容审核拒（主模型或兜底）：确定性失败，明确说这张看不了、可换一张，别让人等重试
-        throw new Error(deps.prompts.messages["look_filtered"] ?? "这张图被内容审核拦下了");
+        // 与 metadata 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数核对扩展名。
+        const read = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, false);
+        // 复用统一静态图压缩管线（inline & look 共用：≤1280 原字节直通，>1280 按像素预算等比缩至 q88 JPEG）。
+        // 压缩件只用于观看，不回写原文件。
+        const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });
+        let data: string;
+        let outMime: string;
+        if (shrunk.ok) {
+          data = shrunk.buffer.toString("base64");
+          outMime = shrunk.mimeType;
+        } else if (shrunk.reason === "too_large") {
+          throw new Error(renderTemplate(deps.prompts.messages["look_type"] ?? "{{ref}}", { ref }));
+        } else {
+          data = read.bytes.toString("base64");
+          outMime = mime;
+        }
+
+        // 图不进主会话：独立请求让模型把图描述成文字，只返回描述。
+        // 描述失败（网关视觉管线间歇不稳）也不退回原图块——那会让图永久留在 transcript，
+        // 拖垮之后每一轮；宁可这次看不了，让模型告诉用户稍后再看。
+        throwIfSayCancelled(context);
+        // 视觉角色按会话现解析（models.byGroup）：回调给了就盖过静态值。兜底必须用三元而不是 ??——
+        // 回调返回 undefined 表示该群显式禁用兜底（vision_fallback: null），?? 会被静态全局值顶回来。
+        const visionModel = deps.visionModelOf?.(convId) ?? deps.visionModel;
+        const visionFallbackModel = deps.visionFallbackModelOf ? deps.visionFallbackModelOf(convId) : deps.visionFallbackModel;
+        const visionFallbacks = deps.visionFallbacksOf ? deps.visionFallbacksOf(convId) : deps.visionFallbacks;
+        const described = await describeImage(
+          {
+            models: deps.models,
+            prompts: deps.prompts,
+            visionModel,
+            visionFallbackModel,
+            ...(visionFallbacks !== undefined ? { visionFallbacks } : {}),
+            ...(deps.modelCircuit ? { circuit: deps.modelCircuit } : {}),
+          },
+          data,
+          outMime,
+          context.abortSignal,
+          // 主鱼聊天看图：先标图片类型（表情包 / 截图 / 照片插画）再描述，帮主鱼判断该不该顺着情绪接话；
+          // draw 子代理 look 与 video 抽帧走同一 describeImage 内核但不传 override，仍用 look_describe
+          deps.prompts.messages["look_describe_chat"],
+        );
+        throwIfSayCancelled(context);
+        if (isDescribeFiltered(described)) {
+          // 内容审核拒（主模型或兜底）：确定性失败，明确说这张看不了、可换一张，别让人等重试
+          throw new Error(deps.prompts.messages["look_filtered"] ?? "这张图被内容审核拦下了");
+        }
+        if (!described.ok) {
+          return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
+        }
+        // 视觉描述是外部不可信文本（图里 OCR 出的第三方 URL / 零宽 / bidi 都可能夹带）：进主会话前过基础清洗；
+        // 链接不做登记（look 在 skipsSeenLinkHarvest 名单内），清洗不掉的 URL 也进不了出站白名单（F-493e7a68ff93）
+        const describedText = sanitizeExternalText(described.text, { maxLen: DESCRIBED_TEXT_MAX });
+        if (describedText.length === 0) {
+          return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
+        }
+        // 真的看成了才打标（导入轮清单额度）：没描述成功不算「看过」（否则清单里的图永远 meme_add 不了）
+        if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
+        return { output: [{ type: "text", text: describedText }] };
+      } finally {
+        // 沙盒导出的临时文件只服务于这一次看图：成功 / 校验失败 / 取消 / 视觉描述抛错都不留在 sandbox/
+        if (exportedRel) rmSync(resolve(root, exportedRel), { force: true });
       }
-      if (!described.ok) {
-        return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
-      }
-      // 视觉描述是外部不可信文本（图里 OCR 出的第三方 URL / 零宽 / bidi 都可能夹带）：进主会话前过基础清洗；
-      // 链接不做登记（look 在 skipsSeenLinkHarvest 名单内），清洗不掉的 URL 也进不了出站白名单（F-493e7a68ff93）
-      const describedText = sanitizeExternalText(described.text, { maxLen: DESCRIBED_TEXT_MAX });
-      if (describedText.length === 0) {
-        return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
-      }
-      // 真的看成了才打标（导入轮清单额度）：没描述成功不算「看过」（否则清单里的图永远 meme_add 不了）
-      if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
-      return { output: [{ type: "text", text: describedText }] };
     },
   });
 }

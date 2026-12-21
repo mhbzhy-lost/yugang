@@ -2,15 +2,19 @@
  * say_media 工具包 —— 图片出口。
  *
  * media 是相对 mediaRoot 的图片路径；meme-inbox/ 禁直发（先 look + meme_add 进库），
- * 每轮开口计数在共享实现里。
+ * 每轮开口计数在共享实现里。当前会话沙盒（bash 生成的图）里的文件可直接传沙盒内相对路径
+ * （可带 `sandbox:` 前缀）：宿主按原始字节拉回落盘 sandbox/<ts>-<hex>-<name> 再走同一套出口校验，
+ * 模型零感知；校验或入队失败时该临时文件绝不残留。
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
+import { existsSync, rmSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recordMemeSent } from "../../egress/ledger.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { exportSandboxFileToMedia, mainSandboxScopeOf, resolveSandboxClient, splitSandboxRef } from "../sandbox-shared.ts";
 import {
   assertMentions,
   chargeSayRound,
@@ -49,7 +53,9 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
     execute: async (args, api, context) => {
       const { round, trigger } = await resolveSayContext(api, deps, context);
 
-      const media = args.media;
+      // 可选 `sandbox:` 前缀 = 显式指向当前会话沙盒里的文件；先剥前缀再做禁区硬拦截，
+      // 防止 `sandbox:browser/…` / `sandbox:meme-inbox/…` 这类变体绕过原错误码或经沙盒洗白
+      const { ref: media, explicit: explicitSandbox } = splitSandboxRef(args.media);
       // 本地待收目录（meme-inbox/）不是出口的图源：它里面的图必须先 look + meme_add 进库，
       // 否则「主人把图放进目录」就成了一条绕过审核的直达出口
       if (inMemeInbox(limits.mediaRoot, media)) {
@@ -71,38 +77,65 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
       const mentions = [...new Set((args.mentions ?? []).map((qq) => qq.trim()))];
       await assertMentions(deps, api, trigger, mentions);
 
-      const ts = now();
-      const rejection = validateOutbound(
-        { messages: [], media },
-        { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets },
-      );
-      if (rejection) throwSayRejection(deps.prompts.messages, rejection);
-
-      chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
-
-      const payload: OutboundPayload = {
-        items: [],
-        media,
-        ...(mentions.length === 0 ? {} : { mentions }),
-        quote: quoteArg.quote,
-        ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
-        ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-        at: ts,
-        key: `${api.conversationId}:${api.callId}`,
-      };
-      await enqueueOutbound(api, payload, context);
-      // 真正入队成功：出站摘要交给宿主
-      noteSayEnqueued(deps, round, "[图片]");
-      // meme → say_media 闭环记账：发的是表情包库里的图时记入近期发送队列，供后续选图避重（不改 say_media 无冷却语义）
-      const memesDir = resolve(limits.mediaRoot, "memes");
-      const fullMedia = resolve(limits.mediaRoot, media);
-      if (fullMedia.startsWith(memesDir + sep)) {
-        const relFile = relative(memesDir, fullMedia);
-        if (relFile && !relFile.startsWith("..")) {
-          recordMemeSent(String(api.conversationId), relFile, ts);
-        }
+      // 沙盒兜底：本地不存在（或显式 `sandbox:`）→ 从当前会话沙盒按原始字节拉回落盘 sandbox/<ts>-<hex>-<name>。
+      // 拉回的文件与普通媒体走完全相同的 validateOutbound（围栏 / 大小 / 魔数），不是第二条出口。
+      let exportedRel: string | undefined;
+      let effectiveMedia = media;
+      const client = resolveSandboxClient(deps);
+      if (client && (explicitSandbox || !existsSync(resolve(limits.mediaRoot, media)))) {
+        // 先按本地路径过一遍围栏：除「文件不存在」外的拒绝（越界 / 后缀不在白名单）无需惊动沙盒
+        const pre = validateOutbound({ messages: [], media }, { limits, now: now(), recent: ledger.recent, secrets: ledger.secrets });
+        if (pre && pre.code !== "media_missing") throwSayRejection(deps.prompts.messages, pre);
+        exportedRel = (await exportSandboxFileToMedia({
+          client,
+          scopeKey: mainSandboxScopeOf(api.conversationId),
+          sandboxPath: media,
+          mediaRoot: limits.mediaRoot,
+          ...(context?.abortSignal ? { signal: context.abortSignal } : {}),
+        }))?.relMediaPath;
+        if (exportedRel) effectiveMedia = exportedRel;
       }
-      return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+
+      let enqueued = false;
+      try {
+        const ts = now();
+        const rejection = validateOutbound(
+          { messages: [], media: effectiveMedia },
+          { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets },
+        );
+        if (rejection) throwSayRejection(deps.prompts.messages, rejection);
+
+        chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
+
+        const payload: OutboundPayload = {
+          items: [],
+          media: effectiveMedia,
+          ...(mentions.length === 0 ? {} : { mentions }),
+          quote: quoteArg.quote,
+          ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
+          ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+          at: ts,
+          key: `${api.conversationId}:${api.callId}`,
+        };
+        await enqueueOutbound(api, payload, context);
+        enqueued = true;
+        // 真正入队成功：出站摘要交给宿主
+        noteSayEnqueued(deps, round, "[图片]");
+        // meme → say_media 闭环记账：发的是表情包库里的图时记入近期发送队列，供后续选图避重（不改 say_media 无冷却语义）
+        const memesDir = resolve(limits.mediaRoot, "memes");
+        const fullMedia = resolve(limits.mediaRoot, effectiveMedia);
+        if (fullMedia.startsWith(memesDir + sep)) {
+          const relFile = relative(memesDir, fullMedia);
+          if (relFile && !relFile.startsWith("..")) {
+            recordMemeSent(String(api.conversationId), relFile, ts);
+          }
+        }
+        return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+      } catch (error) {
+        // 沙盒导出的临时文件：没有成功入队就绝不残留（伪造魔数 / 超限 / 轮闸 / 取消等一律清理后原样重抛）
+        if (exportedRel && !enqueued) rmSync(resolve(limits.mediaRoot, exportedRel), { force: true });
+        throw error;
+      }
     },
   });
 }

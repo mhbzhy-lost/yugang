@@ -60,6 +60,20 @@ export function sandboxSessionIdOf(scopeKey: ConversationId | string): string {
   return createHash("sha256").update(String(scopeKey)).digest("hex").slice(0, 32);
 }
 
+/**
+ * `say_media` / `look` 入参的显式沙盒引用前缀：`"sandbox:out/chart.png"` 恒指当前会话沙盒内的相对路径
+ * （即便媒体根下恰有同名文件也从沙盒取），不带前缀则本地优先、本地不存在才回退沙盒。
+ * 注意与媒体根下真实存在的 `sandbox/<ts>-<hex>-<name>` 导出目录（无冒号）不是一回事。
+ */
+export const SANDBOX_REF_PREFIX = "sandbox:";
+
+/** 剥除可选 `sandbox:` 前缀：返回规范化的沙盒内相对路径与是否显式指定沙盒。 */
+export function splitSandboxRef(raw: string): { ref: string; explicit: boolean } {
+  return raw.startsWith(SANDBOX_REF_PREFIX)
+    ? { ref: raw.slice(SANDBOX_REF_PREFIX.length), explicit: true }
+    : { ref: raw, explicit: false };
+}
+
 /** 优先使用注入的测试桩 sandboxClient；否则按 sandboxUrl 创建 HTTP 客户端；均缺失返回 undefined。 */
 export function resolveSandboxClient(deps: ToolPackageDeps): SandboxClient | undefined {
   if (deps.sandboxClient) return deps.sandboxClient;

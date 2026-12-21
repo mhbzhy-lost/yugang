@@ -32,6 +32,7 @@ import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
 import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
+import { destroySandboxScope, mainSandboxScopeOf } from "../tools/sandbox-shared.ts";
 import * as state from "./state.ts";
 
 export {
@@ -135,7 +136,10 @@ const recordSubagentUsage = (chatKey: string, entry: SubagentUsageEntry, label: 
 
 // 新闻改写是宿主定时的独立 Clean Subagent（agents/news/）：不借用主鱼会话、不冻结群聊，成品经 outbox 直发。
 // 沙盒自主翻阅模式与主鱼 sandbox_* 工具共用同一个 sidecar（SANDBOX_URL）；联网核实腿与主鱼 search 工具同源取凭据。
-/** sidecar 地址唯一读法：主鱼 sandbox_* 工具由 boot.ts 同源读 SANDBOX_URL，这里只做透传（新闻沙盒与 /eh 子代理受控沙盒共用）。 */
+/**
+ * sidecar 地址唯一读法：主鱼五件套工具由 boot.ts 同源读 SANDBOX_URL，这里只做透传。
+ * 工厂函数——消费方必须调用取实例（新闻沙盒、/eh 子代理受控沙盒与私聊 /new 的会话沙盒销毁共用）。
+ */
 const sandboxUrlOf = (): string | undefined => process.env.SANDBOX_URL?.trim() || undefined;
 const newsSandboxClient = (): SandboxClient | undefined => {
   const url = sandboxUrlOf();
@@ -331,6 +335,9 @@ const inbound = createInboundPipeline({
     snapshotWatch: (convId) => state.getFish().harness.snapshot(WatchDoc, convId as never, state.ctx),
     apply: (chatKey, people) => state.applyWatched(chatKey, people),
   }),
+  // 私聊 /new 重置后销毁该会话绑定的主鱼沙盒工作区 conv:<id>：新会话不继承旧文件；
+  // newsSandboxClient() 每次现取实例（未配 SANDBOX_URL 即 undefined → 不销毁只返回 false），失败只告警不阻断回执
+  onConversationReset: (convId) => destroySandboxScope(newsSandboxClient(), mainSandboxScopeOf(convId)),
   // `/eh` 闸前直通命令接线：白名单 / 热开关 / eh 模型链 / 运行器 / 熔断器 / 用量记账
   ehGroups: state.config.ehGroups,
   browserEnabled: () => state.fishConfig().config.browserEnabled,
