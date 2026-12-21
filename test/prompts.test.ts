@@ -757,7 +757,16 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   assert.match(freeSection, /1–2 个/);
   assert.match(freeSection, /\[群聊旁听状态\]/);
   assert.match(freeSection, /\[主动交流机会\]/);
+  // 实看事实纠偏权（2026-12-21）：切入提示只是建议，与主鱼实看到的图片 / 视频 / 上文脉络不符时以真实内容为准
+  assert.match(freeSection, /分清话题后只挑最值得接的 1–2 个自然回应/);
+  assert.match(freeSection, /可顺着其中的切入提示自然回应/);
+  assert.match(freeSection, /若切入提示与你实看到的图片、视频或上文脉络不符，直接以真实内容为准/);
   assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
+  // 同一护栏同步到裁判给主鱼的切入提示模板（engage_policy_planner_line）：angle 只是建议，实看事实优先
+  assert.equal(
+    loadPrompts(PROMPTS).messages["engage_policy_planner_line"],
+    "建议切入：{{angle}}（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
+  );
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
     prompts.personaScenes.group ?? "",

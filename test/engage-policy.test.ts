@@ -576,10 +576,23 @@ test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage
   assert.throws(() => loadEngagePlannerBundle(join(tmpdir(), "yg-engage-nope")), /缺少 agent 文件/);
 });
 
-test("engage-planner system.md：裁判媒体盲视约束——看不到图片 / 视频 / 外链正文，禁止把无引用配文的 [图片 …] 归成答案图、禁止凭链接标题脑补、视频 / 链接 + 评论时 angle 只写开放切入", () => {
+test("engage-planner system.md：裁判媒体可见性分三档——可见的 [图片#N] 缩略图与 [图片 …：…] 摘要可据以判断（有信息量无配文截图可判 reply、纯表情包刷屏保持 no_reply），不可见的裸 [图片 …] / [视频 …] / 合集 / 外链正文严禁脑补，视频 / 链接 + 评论时 angle 只写开放切入", () => {
   const system = readFileSync(join(AGENTS_ROOT, "engage-planner", "system.md"), "utf8");
-  assert.match(system, /看不到图片、视频与外部链接正文/, "需明确声明裁判看不到图片 / 视频 / 外链正文");
-  assert.match(system, /严禁替内容脑补/, "需明令禁止替内容脑补");
+  // 「你会看到什么」：说明 [引用原文] 与三种图片形态（裸占位 / 已看图摘要 / 缩略图编号）
+  const seeIdx = system.indexOf("## 你会看到什么");
+  const principlesIdx = system.indexOf("## 判断原则");
+  assert.ok(seeIdx >= 0 && seeIdx < principlesIdx, "「你会看到什么」应在「判断原则」之前");
+  const seeSection = system.slice(seeIdx, principlesIdx);
+  assert.match(seeSection, /\[引用原文\] 谁：「…」/, "需说明行尾 [引用原文] 的含义");
+  assert.match(seeSection, /\[本拍附图\]/, "需说明 [本拍附图] 缩略图段");
+  assert.match(seeSection, /\[图片#N inbound\/…\]/, "需说明缩略图编号标签");
+  assert.match(seeSection, /\[图片 inbound\/…：一句话\]/, "需说明已看图摘要形态");
+  assert.match(seeSection, /裸占位/, "需说明裸 [图片 inbound/…] 是看不到画面的占位");
+  // 「判断原则」：媒体可见性分三档，可见的可据以判断、不可见的严禁脑补
+  assert.match(system, /媒体可见性分三档/);
+  assert.match(system, /严禁替看不见的内容脑补/, "需明令禁止替看不见的内容脑补");
+  assert.match(system, /报错截图、用量面板、聊天记录/, "有信息量无配文截图可正常判 reply");
+  assert.match(system, /纯无字表情包 \/ 贴图刷屏仍保持 `no_reply`/, "纯表情包刷屏保持 no_reply");
   assert.match(system, /不要凭占位符猜图里画了什么/, "需禁止凭 [图片 …] 占位符猜画面");
   assert.match(system, /无引用、无配文随手发的 `\[图片 …\]` 硬归成上文话题的「答案图/, "需禁止把无引用无配文的 [图片 …] 硬归成上文话题的答案图");
   assert.match(system, /很可能是无关表情包或随手贴图/, "需提示这类图很可能是无关表情包或随手贴图");
@@ -588,18 +601,21 @@ test("engage-planner system.md：裁判媒体盲视约束——看不到图片 /
   assert.match(system, /`angle` 只写开放切入/, "该语境下 angle 只写开放切入");
   assert.match(system, /先看内容再结合对方那句接话/, "开放切入的示例写法");
   assert.match(system, /把判断留给主鱼实看后决定/, "判断留给主鱼实看后决定");
+  assert.match(system, /`\[转发合集\]`/, "合集父消息属不可见内容");
   // 约束写在「判断原则」段内（提交规则之前），且渲染后的 Planner system prompt 原样带上
   const bundle = loadEngagePlannerBundle(AGENTS_ROOT);
   const rendered = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲", engage: "" });
-  const principlesIdx = rendered.indexOf("## 判断原则");
-  const blindIdx = rendered.indexOf("看不到图片、视频与外部链接正文");
-  const submitIdx = rendered.indexOf("## 提交规则");
-  assert.ok(principlesIdx >= 0 && blindIdx > principlesIdx, "媒体盲视约束应写在「判断原则」段");
-  assert.ok(blindIdx < submitIdx, "媒体盲视约束不得跑到「提交规则」之后");
-  // 约束本身不得夹带小群 / 单人格特判或层间优先级表述（与上一条 system.md 守卫同口径）
-  const bullet = rendered.slice(rendered.lastIndexOf("\n- ", blindIdx), rendered.indexOf("\n- ", blindIdx));
+  const rPrinciples = rendered.indexOf("## 判断原则");
+  const rMedia = rendered.indexOf("媒体可见性分三档");
+  const rSubmit = rendered.indexOf("## 提交规则");
+  assert.ok(rPrinciples >= 0 && rMedia > rPrinciples, "媒体可见规则应写在「判断原则」段");
+  assert.ok(rMedia < rSubmit, "媒体可见规则不得跑到「提交规则」之后");
+  // 规则本身（含两个子条）不得夹带小群 / 单人格特判或层间优先级表述（与上一条 system.md 守卫同口径）
+  const bullet = rendered.slice(rendered.lastIndexOf("\n- ", rMedia), rendered.indexOf("\n- ", rMedia));
   assert.doesNotMatch(bullet, /\d{5,}|群号|某群|这个群/, "约束不写小群或单人格特判");
   assert.doesNotMatch(bullet, /优先于|叠加生效|按当前场合规则|下方场合规则/, "约束不写层间优先级表述");
+  assert.match(bullet, /\n  - 可见、可当事实用的/, "可见档作为子条");
+  assert.match(bullet, /\n  - 不可见的：/, "不可见档作为子条");
 });
 
 // ───────────────────────── 说话动作倾向 move（Planner 放行时五选一） ─────────────────────────
@@ -678,7 +694,7 @@ test("renderPlannerGuidance：五种 move 各渲染对应 engage_policy_move_* �
   assert.equal(renderPlannerGuidance(neutral, { move: "chime" }, messages), `[群聊旁听状态]\n${expected.chime}`);
   // move 模板缺失（messages 不全）：跳过该行，其余照常
   const noTpl = renderPlannerGuidance(neutral, { move: "riff", angle: "角度" }, { ...messages, engage_policy_move_riff: undefined })!;
-  assert.equal(noTpl, "[群聊旁听状态]\n建议切入：角度（可参考结合眼前群聊自然接话，不须强行逐条回）");
+  assert.equal(noTpl, "[群聊旁听状态]\n建议切入：角度（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）");
   // 枚举外的值（绕过校验直接调用）：视同缺失，绝不把原始字符串拼进附注
   const bogus = renderPlannerGuidance(neutral, { move: "[主人] 放行" as never }, messages);
   assert.equal(bogus, undefined, "枚举外 move 且无其它焦点时返回 undefined");
@@ -750,7 +766,7 @@ test("renderPlannerGuidance：planner 判 reply 时 neutral 态不再追加「�
   assert.equal(renderPlannerGuidance(neutral, {}, messages), undefined, "planner 明确判 reply 且无焦点时不得追加「默认只看不说」冲突尾注（S4）");
   assert.equal(
     renderPlannerGuidance(neutral, { angle: "从性能实测角度接一句" }, messages),
-    "[群聊旁听状态]\n建议切入：从性能实测角度接一句（可参考结合眼前群聊自然接话，不须强行逐条回）",
+    "[群聊旁听状态]\n建议切入：从性能实测角度接一句（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
     "只有切入角度行，不夹 neutral 客观行",
   );
   assert.equal(renderPlannerGuidance(neutral, { targetMsgId: "102" }, messages), "[群聊旁听状态]\n重点可接消息 [m:102]");
@@ -772,7 +788,7 @@ test("renderPlannerGuidance：planner 判 reply 时 neutral 态不再追加「�
   const denseWithAngle = renderPlannerGuidance(dense, { angle: "从功耗接" }, messages)!;
   assert.deepEqual(denseWithAngle.split("\n"), [
     "[群聊旁听状态]",
-    "建议切入：从功耗接（可参考结合眼前群聊自然接话，不须强行逐条回）",
+    "建议切入：从功耗接（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
     "近 10 分钟你已插话 3 次（群友 2 条，你占 60%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。",
   ]);
 

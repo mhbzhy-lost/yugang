@@ -718,7 +718,7 @@ test("renderPlannerGuidance：extraLines 追加在 move / angle / target 之后�
   const lines = g!.split("\n");
   assert.equal(lines[0], "[群聊旁听状态]");
   assert.match(lines[1]!, /^说话方式倾向：用大白话/);
-  assert.equal(lines[2], "建议切入：顺着接一句（可参考结合眼前群聊自然接话，不须强行逐条回）");
+  assert.equal(lines[2], "建议切入：顺着接一句（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）");
   assert.equal(lines[3], "重点可接消息 [m:m1]");
   assert.equal(lines[4], "近期常规闲聊偏长，这次大约 16 字上下顺口说完就行。");
   assert.equal(lines[5], "多行 第二行");
