@@ -395,17 +395,21 @@ function mfaceRefOf(data: Record<string, unknown> | undefined): MfaceSegmentRef 
   return ref;
 }
 
-/** 发送者角色 / 群名片 / 昵称分列与 message_seq / time（eventTime = time * 1000）：只收协议帧给出且有值的项。 */
-function collectSenderMeta(frame: OneBotEvent): Pick<IncomingMessage, "senderRole" | "senderCard" | "senderNickname" | "messageSeq" | "eventTime"> {
+/** 发送者角色 / 群名片 / 昵称 / 群专属头衔分列与 message_seq / time（eventTime = time * 1000）：只收协议帧给出且有值的项。 */
+function collectSenderMeta(frame: OneBotEvent): Pick<IncomingMessage, "senderRole" | "senderTitle" | "senderCard" | "senderNickname" | "messageSeq" | "eventTime"> {
   const role = frame.sender?.role;
   const card = frame.sender?.card;
   const nickname = frame.sender?.nickname;
+  // 群专属头衔：协议帧给出非空字符串才收（trim + 32 码点）；线上 NapCat 消息帧通常不带，留给入站管线经群成员缓存补齐
+  const rawTitle = typeof frame.sender?.title === "string" ? frame.sender.title.trim() : "";
+  const title = rawTitle ? truncateCodePoints(rawTitle, 32) : "";
   const messageSeq = hasValue(frame.message_seq) && strOf(frame.message_seq) !== "" ? numOf(frame.message_seq, Number.NaN) : Number.NaN;
   const eventTime = typeof frame.time === "number" && Number.isFinite(frame.time) && frame.time > 0 ? frame.time * 1000 : Number.NaN;
   return {
     ...(role === "owner" || role === "admin" || role === "member" ? { senderRole: role } : {}),
     ...(card ? { senderCard: card } : {}),
     ...(nickname ? { senderNickname: nickname } : {}),
+    ...(title ? { senderTitle: title } : {}),
     ...(Number.isFinite(messageSeq) ? { messageSeq } : {}),
     ...(Number.isFinite(eventTime) ? { eventTime } : {}),
   };
@@ -432,6 +436,7 @@ export function normalizeRawMessage(raw: Record<string, unknown>): RawOneBotMess
             ...(hasValue(sender["user_id"]) ? { user_id: strOf(sender["user_id"]) } : {}),
             ...(hasValue(sender["nickname"]) ? { nickname: strOf(sender["nickname"]) } : {}),
             ...(hasValue(sender["card"]) ? { card: strOf(sender["card"]) } : {}),
+            ...(hasValue(sender["title"]) ? { title: strOf(sender["title"]) } : {}),
             ...(role === "owner" || role === "admin" || role === "member" ? { role } : {}),
           },
         }

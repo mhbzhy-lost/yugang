@@ -134,6 +134,8 @@ export interface ChannelMessage {
   /** 群数据采集（Phase 1）：以下元数据只采集不消费，由 QQ 适配器 toChannelMessage 的 ...rest 透传，均只在协议帧给出且有值时出现。 */
   /** 发送者在群里的身份（owner / admin / member）。 */
   senderRole?: "owner" | "admin" | "member";
+  /** 发送者的群专属头衔（协议帧 sender.title 或入站管线经群成员缓存补齐；渲染成 `[头衔:…]`）。 */
+  senderTitle?: string;
   /** 发送者的群名片原文（与展示名 nickname 的「card 优先」口径分开）。 */
   senderCard?: string;
   /** 发送者的 QQ 昵称原文。 */

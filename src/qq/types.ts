@@ -122,7 +122,7 @@ export interface OneBotEvent {
   raw_info?: unknown;
   raw_message?: string;
   message?: string | OneBotSegment[];
-  sender?: { nickname?: string; card?: string; role?: string };
+  sender?: { nickname?: string; card?: string; role?: string; title?: string };
 }
 
 export type IncomingMessage = {
@@ -172,6 +172,8 @@ export type IncomingMessage = {
   /** 群数据采集（Phase 1）：以下字段只采集不消费，均只在协议帧给出且有值时写入。 */
   /** 发送者在群里的身份（owner / admin / member）。 */
   senderRole?: "owner" | "admin" | "member";
+  /** 发送者的群专属头衔（协议帧 sender.title，trim + 32 码点；线上 NapCat 消息帧通常不带，由入站管线经群成员缓存补齐）。 */
+  senderTitle?: string;
   /** 发送者的群名片原文（与展示名 nickname 的「card 优先」口径分开，改名片即断链的问题由此解决）。 */
   senderCard?: string;
   /** 发送者的 QQ 昵称原文。 */
@@ -224,6 +226,7 @@ export interface RawOneBotMessage {
     nickname?: string;
     card?: string;
     role?: "owner" | "admin" | "member";
+    title?: string;
   };
   message: OneBotSegment[] | string;
   raw_message?: string;

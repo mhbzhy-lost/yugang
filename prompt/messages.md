@@ -23,6 +23,11 @@ message_replied_to_bot: [这条消息回复了你]
 message_target_other: [此消息的接收对象是{{who}}，不是你]
 message_master: [主人]
 message_watched: [特别关注]
+# 群内身份与专属头衔：与 [主人] / [特别关注] 正交并列（主人可能是群主也可能是普通群员而别人是群主）；
+# [群主] / [管理员] 内部互斥（member 无标签），[头衔:…] 只在头衔非空时打（头衔已全角化方括号并截断 16 码点）
+message_group_owner: [群主]
+message_group_admin: [管理员]
+message_group_title: [头衔:{{title}}]
 # 合集父消息没有附带文字时的内容占位（消息列表内）；背景栏里的合集短标记仍是 forward_collapsed
 forward_parent_placeholder: [转发合集]
 # 引用原文（消息列表后的附加段）：普通文字引用用全角冒号 + 「原文」；被引的是合集父消息时

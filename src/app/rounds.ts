@@ -281,6 +281,8 @@ export function mergeSkippedRecentItems(
       ...(line.quoted !== undefined ? { quoted: line.quoted } : {}),
       ...(line.videoRefs !== undefined ? { videoRefs: line.videoRefs } : {}),
       ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
+      ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
+      ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
     });
   }
   const merged = [...skipped, ...fresh];
