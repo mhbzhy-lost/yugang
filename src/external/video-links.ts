@@ -45,3 +45,47 @@ export function biliVideoBvidOfUrl(url: string): string | undefined {
   if (host !== "bilibili.com" && !host.endsWith(".bilibili.com")) return undefined;
   return parsed.pathname.match(/^\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/)?.[1];
 }
+
+/**
+ * 从一段不可信正文里抽出全部严格 http(s) URL（已剥离末尾中英文标点、经 URL 解析归一 scheme / host 大小写）。
+ *
+ * 为什么先剥标点再解析：群友贴链接时常带句号 / 逗号 / 全角标点收尾（`https://b23.tv/abc。`、`…BV1u6URz5Em4，`），
+ * 直接丢给 new URL 会把标点算进 pathname 而认不出。裸域名（无 scheme）不匹配，不猜 scheme。
+ */
+function extractHttpUrls(text: string): URL[] {
+  const out: URL[] = [];
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"')\]）】]+/gi)) {
+    const raw = match[0].replace(/[.,;:!?，。！？；：、”’"'》」』]+$/u, "");
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") out.push(parsed);
+  }
+  return out;
+}
+
+/**
+ * 严格 B 站视频链接判定：只认 `b23.tv/<非空路径>` 短链与 `*.bilibili.com/video/BV…`（经 biliVideoBvidOfUrl）。
+ * av 号 / 专栏 / 图文动态 / 伪造域（query 或路径里夹带 b23 / BV 字样）一律不算——
+ * 它们不是 video 工具能直接打开的 BV 链接，应落为普通外链。
+ */
+function isBiliVideoUrl(parsed: URL): boolean {
+  if (parsed.hostname === "b23.tv" && /^\/[0-9A-Za-z_-]+(?:\/.*)?$/.test(parsed.pathname)) return true;
+  return biliVideoBvidOfUrl(parsed.href) !== undefined;
+}
+
+/** 正文是否含 B 站视频链接（b23.tv 短链或 bilibili.com/video/BV…；大小写不敏感、先剥离末尾中英文标点）。 */
+export function hasBiliVideoLink(text: string): boolean {
+  return extractHttpUrls(text).some(isBiliVideoUrl);
+}
+
+/**
+ * 正文是否含「非 B 站视频」的严格 http(s) 外链（抖音 / YouTube / av 号 / 专栏等）。
+ * B 站视频链接（hasBiliVideoLink 认可的那种）不算外链；无 scheme 的裸域名不算。
+ */
+export function hasOtherExternalHttpLink(text: string): boolean {
+  return extractHttpUrls(text).some((url) => !isBiliVideoUrl(url));
+}

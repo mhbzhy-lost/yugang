@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import type { AsrClient } from "../src/asr.ts";
-import { biliOpusUrl, biliVideoBvidOfUrl, biliVideoUrl, bvidOfUrl } from "../src/external/video-links.ts";
+import { biliOpusUrl, biliVideoBvidOfUrl, biliVideoUrl, bvidOfUrl, hasBiliVideoLink, hasOtherExternalHttpLink } from "../src/external/video-links.ts";
 import { clearViewedVideos, recordViewedVideo, viewedResourceCount, viewedVideoOf } from "../src/external/video-browse.ts";
 import type { BiliClient } from "../src/external/bili-client.ts";
 import { viewedVideoTitleOf } from "../src/external/video-pool.ts";
@@ -94,6 +94,56 @@ test("biliVideoBvidOfUrl 仅认 bilibili.com/video/BV 路径并拦截 av/opus/qu
 
 test("图文动态也有 canonical 链接", () => {
   assert.equal(biliOpusUrl("12345"), "https://www.bilibili.com/opus/12345");
+});
+
+test("hasBiliVideoLink 只认 b23.tv/<非空路径> 与 *.bilibili.com/video/BV…：大小写不敏感、先剥离末尾中英文标点、不认 av 号 / 裸域 / 伪造域", () => {
+  for (const text of [
+    "https://b23.tv/z16YfC3",
+    "【你以为的老师压迫感-哔哩哔哩】 https://b23.tv/z16YfC3",
+    "https://b23.tv/z16YfC3。",
+    "https://www.bilibili.com/video/BV1u6URz5Em4，",
+    "HTTPS://B23.TV/z16YfC3",
+    "https://m.bilibili.com/video/BV1u6URz5Em4?p=1",
+  ]) {
+    assert.equal(hasBiliVideoLink(text), true, `${text} 应被认成 B 站视频链接`);
+  }
+  for (const text of [
+    // 无 scheme 的裸域名不算
+    "b23.tv/z16YfC3",
+    // 空路径不算（无法解析到具体视频）
+    "https://b23.tv/",
+    // 伪造域：query / 路径里夹带 b23 / BV 字样不算
+    "https://evil.example/?u=b23.tv/z16YfC3",
+    "https://evil.example/video/BV1u6URz5Em4",
+    // av 号不是 video 工具支持的 BV 链接（落为普通外链）
+    "https://m.bilibili.com/video/av170001",
+    // 专栏不是视频
+    "https://www.bilibili.com/read/cv12345",
+    "",
+  ]) {
+    assert.equal(hasBiliVideoLink(text), false, `${text} 不该被认成 B 站视频链接`);
+  }
+});
+
+test("hasOtherExternalHttpLink 只认严格 http(s):// 外链；B 站视频链接不算外链，裸域名与空串不算", () => {
+  for (const text of [
+    "https://v.douyin.com/abc123/",
+    "https://youtu.be/dQw4w9WgXcQ。",
+    "https://example.com/post",
+    // av 号链接是合法外链（可经 dispatch_research 尝试查看），但不是 video 工具支持的 BV 链接
+    "https://m.bilibili.com/video/av170001",
+  ]) {
+    assert.equal(hasOtherExternalHttpLink(text), true, `${text} 应被认成非 B 站视频外链`);
+  }
+  for (const text of [
+    "https://b23.tv/z16YfC3",
+    "https://www.bilibili.com/video/BV1u6URz5Em4",
+    // 无 http(s):// 的裸文本不算
+    "example.com/post",
+    "",
+  ]) {
+    assert.equal(hasOtherExternalHttpLink(text), false, `${text} 不该被认成外链`);
+  }
 });
 
 test("机械回执只在有人等的 answer 轮发", () => {
