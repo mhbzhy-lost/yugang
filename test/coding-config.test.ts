@@ -3,7 +3,8 @@
  *
  *  - models.coding 与其它子代理对话角色同口径：可选、缺省回退 main、支持 models.fallbacks.coding 与 byGroup[g].coding 覆盖，
  *    候选链经 resolveSubagentModelChain(resolved, "coding") 解析（coding → … → main）；
- *  - fish.config.json 的 coding 块（enabled / groups / timeoutSeconds / maxImages）四处同步：fish-config.ts / TOOL.md / fish.config.example / 消费链路。
+ *  - fish.config.json 的 coding 块（enabled / cooldownSeconds / idleResetMinutes / defaultTheme）四处同步：fish-config.ts / TOOL.md / fish.config.example / 消费链路；
+ *    权限不在这里（codingGroups 直接取 .env GROUPS），单次硬超时与内嵌图上限是代码常量。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -34,8 +35,8 @@ const { createConfigTool } = await import("../src/tools/config/tool.ts");
 
 const { loadFishModels, resolveGroupModels, resolveSubagentModelChain } = modelConfig;
 const { FISH_CONFIG_FIELDS, loadFishConfig } = fishConfig;
-type CodingDefaults = { enabled: boolean; groups: readonly string[]; timeoutSeconds: number; maxImages: number };
-const CODING_DEFAULTS = (fishConfig as { CODING_DEFAULTS?: CodingDefaults }).CODING_DEFAULTS;
+type CodingDefaults = { enabled: boolean; cooldownSeconds: number; idleResetMinutes: number; defaultTheme: string };
+const DEFAULT_CODING_CONFIG = (fishConfig as { DEFAULT_CODING_CONFIG?: CodingDefaults }).DEFAULT_CODING_CONFIG;
 
 /* ───────────── 固定夹具 ───────────── */
 
@@ -112,7 +113,7 @@ function spec(name: string) {
 }
 
 async function runSet(exec: ReturnType<typeof makeConfigTool>, field: string, value: unknown): Promise<string> {
-  return exec({ action: "set", field, value: typeof value === "string" && (field === "coding" || field.endsWith("groups")) ? value : value });
+  return exec({ action: "set", field, value });
 }
 
 async function setRejection(exec: ReturnType<typeof makeConfigTool>, field: string, value: unknown): Promise<string | undefined> {
@@ -264,14 +265,14 @@ test("config 工具：models_switch / models_fallbacks_set 接受 role=coding �
 
 /* ───────────── fish.config.json 的 coding 块 ───────────── */
 
-test("coding 热配置：CODING_DEFAULTS 为 enabled=true / groups=[] / timeoutSeconds=300 / maxImages=8，且已登记为 hot 字段；未建档时整块回落默认", () => {
-  assert.deepEqual({ ...CODING_DEFAULTS, groups: [...(CODING_DEFAULTS?.groups ?? [])] }, { enabled: true, groups: [], timeoutSeconds: 300, maxImages: 8 });
-  assert.ok(Object.isFrozen(CODING_DEFAULTS), "默认表应冻结");
+test("coding 热配置：DEFAULT_CODING_CONFIG 为 enabled=true / cooldownSeconds=30 / idleResetMinutes=30 / defaultTheme=dark，且已登记为 hot 字段；未建档时整块回落默认", () => {
+  assert.deepEqual({ ...DEFAULT_CODING_CONFIG }, { enabled: true, cooldownSeconds: 30, idleResetMinutes: 30, defaultTheme: "dark" });
+  assert.ok(Object.isFrozen(DEFAULT_CODING_CONFIG), "默认表应冻结");
   const field = spec("coding");
   assert.ok(field, "coding 必须登记在 FISH_CONFIG_FIELDS");
   assert.equal(field.effect, "hot", "coding 必须热生效");
   rmSync(CONFIG_PATH, { force: true });
-  assert.deepEqual(loadFishConfig().config.coding, CODING_DEFAULTS);
+  assert.deepEqual(loadFishConfig().config.coding, DEFAULT_CODING_CONFIG);
 });
 
 test("coding 热配置：合法值整块落盘 + 点路径局部更新保留同块其它字段，均热生效；数字串兼容", async () => {
@@ -279,83 +280,82 @@ test("coding 热配置：合法值整块落盘 + 点路径局部更新保留同�
   const exec = makeConfigTool(join(WORK, "models.json"), join(WORK, "auth.json"));
   writeFileSync(join(WORK, "models.json"), JSON.stringify({ providers: {} }));
   writeFileSync(join(WORK, "auth.json"), "{}");
-  const out = await runSet(exec, "coding", '{"enabled":true,"groups":["123456","654321"],"timeoutSeconds":120,"maxImages":4}');
+  const out = await runSet(exec, "coding", '{"enabled":true,"cooldownSeconds":10,"idleResetMinutes":45,"defaultTheme":"light"}');
   assert.match(out, /已把 coding 改成/);
   assert.match(out, /热加载/);
   assert.doesNotMatch(out, /需重启/);
   assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), {
-    coding: { enabled: true, groups: ["123456", "654321"], timeoutSeconds: 120, maxImages: 4 },
+    coding: { enabled: true, cooldownSeconds: 10, idleResetMinutes: 45, defaultTheme: "light" },
   });
-  assert.deepEqual(loadFishConfig().config.coding, { enabled: true, groups: ["123456", "654321"], timeoutSeconds: 120, maxImages: 4 });
+  assert.deepEqual(loadFishConfig().config.coding, { enabled: true, cooldownSeconds: 10, idleResetMinutes: 45, defaultTheme: "light" });
 
   // 点路径：只改目标键，其余保留
-  const partial = await runSet(exec, "coding.timeoutSeconds", "180");
+  const partial = await runSet(exec, "coding.cooldownSeconds", "60");
   assert.match(partial, /热加载/);
-  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).coding, { enabled: true, groups: ["123456", "654321"], timeoutSeconds: 180, maxImages: 4 });
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).coding, { enabled: true, cooldownSeconds: 60, idleResetMinutes: 45, defaultTheme: "light" });
   assert.match(await runSet(exec, "coding.enabled", false), /热加载/);
-  assert.match(await runSet(exec, "coding.maxImages", 0), /热加载/);
-  assert.match(await runSet(exec, "coding.groups", '["999"]'), /热加载/);
-  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).coding, { enabled: false, groups: ["999"], timeoutSeconds: 180, maxImages: 0 });
-  assert.deepEqual(loadFishConfig().config.coding, { enabled: false, groups: ["999"], timeoutSeconds: 180, maxImages: 0 });
+  assert.match(await runSet(exec, "coding.idleResetMinutes", 240), /热加载/);
+  assert.match(await runSet(exec, "coding.defaultTheme", "dark"), /热加载/);
+  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).coding, { enabled: false, cooldownSeconds: 60, idleResetMinutes: 240, defaultTheme: "dark" });
+  assert.deepEqual(loadFishConfig().config.coding, { enabled: false, cooldownSeconds: 60, idleResetMinutes: 240, defaultTheme: "dark" });
 
-  // 区间端点合法：timeoutSeconds 30..900、maxImages 0..8
+  // 区间端点合法：cooldownSeconds 0..600、idleResetMinutes 5..240
   rmSync(CONFIG_PATH, { force: true });
-  assert.match(await runSet(exec, "coding.timeoutSeconds", 30), /热加载/);
-  assert.match(await runSet(exec, "coding.timeoutSeconds", 900), /热加载/);
-  assert.match(await runSet(exec, "coding.maxImages", 8), /热加载/);
-  assert.match(await runSet(exec, "coding.groups", []), /热加载/, "空数组 = 没有群可用，合法");
-  assert.deepEqual(loadFishConfig().config.coding, { enabled: true, groups: [], timeoutSeconds: 900, maxImages: 8 });
+  assert.match(await runSet(exec, "coding.cooldownSeconds", 0), /热加载/, "0 = 不限，合法");
+  assert.match(await runSet(exec, "coding.cooldownSeconds", 600), /热加载/);
+  assert.match(await runSet(exec, "coding.idleResetMinutes", 5), /热加载/);
+  assert.match(await runSet(exec, "coding.idleResetMinutes", 240), /热加载/);
+  assert.deepEqual(loadFishConfig().config.coding, { enabled: true, cooldownSeconds: 600, idleResetMinutes: 240, defaultTheme: "dark" });
   rmSync(CONFIG_PATH, { force: true });
 });
 
-test("coding 热配置：非法值（29 / 901 / 9 / -1 / 3.5 / yes）点路径精准命中拒盘不落盘", async () => {
+test("coding 热配置：非法值（601 / -1 / 3.5 / 4 / 241 / blue / yes）点路径精准命中拒盘不落盘", async () => {
   rmSync(CONFIG_PATH, { force: true });
   const exec = makeConfigTool(join(WORK, "models.json"), join(WORK, "auth.json"));
   writeFileSync(join(WORK, "models.json"), JSON.stringify({ providers: {} }));
   writeFileSync(join(WORK, "auth.json"), "{}");
   assert.match(await runSet(exec, "coding.enabled", true), /热加载/);
   const before = readFileSync(CONFIG_PATH, "utf8");
-  assert.equal(await setRejection(exec, "coding.timeoutSeconds", 29), "coding.timeoutSeconds 的值不合法：coding.timeoutSeconds 必须是 30–900 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.timeoutSeconds", 901), "coding.timeoutSeconds 的值不合法：coding.timeoutSeconds 必须是 30–900 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.timeoutSeconds", 3.5), "coding.timeoutSeconds 的值不合法：coding.timeoutSeconds 必须是 30–900 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.maxImages", 9), "coding.maxImages 的值不合法：coding.maxImages 必须是 0–8 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.maxImages", -1), "coding.maxImages 的值不合法：coding.maxImages 必须是 0–8 的整数，已回默认");
+  assert.equal(await setRejection(exec, "coding.cooldownSeconds", 601), "coding.cooldownSeconds 的值不合法：coding.cooldownSeconds 必须是 0–600 的整数，已回默认");
+  assert.equal(await setRejection(exec, "coding.cooldownSeconds", -1), "coding.cooldownSeconds 的值不合法：coding.cooldownSeconds 必须是 0–600 的整数，已回默认");
+  assert.equal(await setRejection(exec, "coding.cooldownSeconds", 3.5), "coding.cooldownSeconds 的值不合法：coding.cooldownSeconds 必须是 0–600 的整数，已回默认");
+  assert.equal(await setRejection(exec, "coding.idleResetMinutes", 4), "coding.idleResetMinutes 的值不合法：coding.idleResetMinutes 必须是 5–240 的整数，已回默认");
+  assert.equal(await setRejection(exec, "coding.idleResetMinutes", 241), "coding.idleResetMinutes 的值不合法：coding.idleResetMinutes 必须是 5–240 的整数，已回默认");
+  assert.equal(await setRejection(exec, "coding.defaultTheme", "blue"), "coding.defaultTheme 的值不合法：coding.defaultTheme 仅支持 light / dark，已回默认");
   assert.equal(await setRejection(exec, "coding.enabled", "yes"), "coding.enabled 的值不合法：coding.enabled 必须是 true/false");
-  // groups：非数组整键拒绝；含非群号项的数组同样拒绝（白名单不做静默剔除，避免主人以为加成功了）
-  assert.equal(await setRejection(exec, "coding.groups", '"123456"'), "coding.groups 的值不合法：coding.groups 必须是群号字符串数组，已回默认");
-  assert.equal(await setRejection(exec, "coding.groups", '["abc"]'), "coding.groups 的值不合法：coding.groups 含非法群号「abc」，已回默认");
-  assert.equal(await setRejection(exec, "coding.groups", '[123456]'), "coding.groups 的值不合法：coding.groups 含非法群号「123456」，已回默认");
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法值被拒后文件不得改动");
   rmSync(CONFIG_PATH, { force: true });
 });
 
-test("coding 热配置：文件内非法子值告警并回默认（合法子值照用），重复群号去重，凭据键整块拒绝，全部非法整块回默认，非对象告警", () => {
+test("coding 热配置：文件内非法子值告警并回默认（合法子值照用），凭据键整块拒绝，全部非法整块回默认，非对象告警，已退役的 groups 键告警忽略", () => {
   rmSync(CONFIG_PATH, { force: true });
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { timeoutSeconds: 10, maxImages: 3, groups: ["123", "123", "456"] } }));
+  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { cooldownSeconds: 10, idleResetMinutes: 5, defaultTheme: "neon" } }));
   const partial = loadFishConfig();
-  assert.deepEqual(partial.config.coding, { enabled: true, groups: ["123", "456"], timeoutSeconds: 300, maxImages: 3 });
-  assert.ok(partial.problems.some((p) => p.includes("coding.timeoutSeconds 必须是 30–900 的整数，已回默认")), partial.problems.join("；"));
-  assert.ok(!partial.problems.some((p) => p.includes("groups")), "重复群号静默去重，不算告警");
+  assert.deepEqual(partial.config.coding, { enabled: true, cooldownSeconds: 10, idleResetMinutes: 5, defaultTheme: "dark" });
+  assert.ok(partial.problems.some((p) => p.includes("coding.defaultTheme 仅支持 light / dark，已回默认")), partial.problems.join("；"));
+  assert.ok(!partial.problems.some((p) => p.includes("cooldownSeconds") || p.includes("idleResetMinutes")), "合法子值不该有告警");
 
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { timeoutSeconds: 10, maxImages: 99 } }));
+  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { cooldownSeconds: 700, idleResetMinutes: 1 } }));
   const allBad = loadFishConfig();
-  assert.deepEqual(allBad.config.coding, CODING_DEFAULTS);
+  assert.deepEqual(allBad.config.coding, DEFAULT_CODING_CONFIG);
   assert.ok(allBad.problems.some((p) => p.includes("coding 至少要有一个合法字段")), allBad.problems.join("；"));
 
   writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { enabled: true, apiKey: "sk-xxx" } }));
   const cred = loadFishConfig();
-  assert.deepEqual(cred.config.coding, CODING_DEFAULTS, "含凭据键时整块回默认");
+  assert.deepEqual(cred.config.coding, DEFAULT_CODING_CONFIG, "含凭据键时整块回默认");
   assert.ok(cred.problems.some((p) => p.includes("coding") && /凭据|apiKey|credential/i.test(p)), cred.problems.join("；"));
 
   writeFileSync(CONFIG_PATH, JSON.stringify({ coding: "yes" }));
   const notObj = loadFishConfig();
-  assert.deepEqual(notObj.config.coding, CODING_DEFAULTS);
+  assert.deepEqual(notObj.config.coding, DEFAULT_CODING_CONFIG);
   assert.ok(notObj.problems.some((p) => p.includes("coding")), "非对象必须有告警");
 
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { groups: "123", maxImages: 2 } }));
-  const badGroups = loadFishConfig();
-  assert.deepEqual(badGroups.config.coding, { enabled: true, groups: [], timeoutSeconds: 300, maxImages: 2 }, "groups 非数组回默认 [] 但合法的 maxImages 照用");
-  assert.ok(badGroups.problems.some((p) => p.includes("coding.groups 必须是群号字符串数组，已回默认")), badGroups.problems.join("；"));
+  // 权限不走配置：旧版 coding.groups 键只是未知键，告警忽略、不当权限闸
+  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { enabled: false, groups: ["123"] } }));
+  const legacy = loadFishConfig();
+  assert.deepEqual(legacy.config.coding, { enabled: false, cooldownSeconds: 30, idleResetMinutes: 30, defaultTheme: "dark" }, "未知键忽略，合法子值照用");
+  assert.ok(legacy.problems.some((p) => p.includes("groups")), "未知键必须有告警");
+  assert.equal(legacy.config.coding && typeof (legacy.config.coding as Record<string, unknown>)["groups"], "undefined", "不得把 groups 合并进配置");
   rmSync(CONFIG_PATH, { force: true });
 });
 
@@ -363,14 +363,18 @@ test("coding 热配置四处同步：fish.config.example 与 config TOOL.md 白�
   const example = readFileSync(join(ROOT, "fish.config.example"), "utf8");
   assert.match(example, /"coding":\s*\{/);
   assert.match(example, /"enabled":\s*true/);
-  assert.match(example, /"groups":\s*\[\]/);
-  assert.match(example, /"timeoutSeconds":\s*300/);
-  assert.match(example, /"maxImages":\s*8/);
+  assert.match(example, /"cooldownSeconds":\s*30/);
+  assert.match(example, /"idleResetMinutes":\s*30/);
+  assert.match(example, /"defaultTheme":\s*"dark"/);
   assert.match(example, /"_coding":\s*"/, "必须有 _coding 注释键");
+  const codingBlock = example.slice(example.indexOf('"coding": {'), example.indexOf('"_coding"'));
+  assert.doesNotMatch(codingBlock, /"groups"|timeoutSeconds|maxImages/, "coding 块不得再有 groups / timeoutSeconds / maxImages");
 
   const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
   assert.match(toolMd, /^\| coding \| 对象 \| 热加载 \|/m, "TOOL.md 白名单表必须有 coding 行");
-  for (const key of ["enabled", "groups", "timeoutSeconds", "maxImages"]) {
+  for (const key of ["enabled", "cooldownSeconds", "idleResetMinutes", "defaultTheme"]) {
     assert.ok(toolMd.includes(key), `TOOL.md coding 行必须说明 ${key}`);
   }
+  const toolRow = toolMd.split("\n").find((line) => line.startsWith("| coding |")) ?? "";
+  assert.doesNotMatch(toolRow, /groups|timeoutSeconds|maxImages/, "TOOL.md coding 行不得再有 groups / timeoutSeconds / maxImages");
 });
