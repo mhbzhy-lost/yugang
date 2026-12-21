@@ -318,6 +318,14 @@ cmd_screenshot_cooldown: 截图太频繁了，{{seconds}} 秒后再试。
 cmd_screenshot_busy: 这个群的截图正在进行中，稍等一下再发。
 cmd_screenshot_failed: 截图失败（{{code}}），稍后再试。
 cmd_screenshot_truncated: 内容过长，截图底部已被截断。
+# 机械 /coding 直通命令回执（src/commands/coding.ts 消费；编程问答直通、不进主鱼上下文与长期记忆）：
+coding_disabled: /coding 直通助手已关闭，暂不可用。
+coding_usage_hint: 用法：/coding <问题或代码>（或 /coding new 重置会话）。也可以引用消息或附带图片（如报错截图）再发 /coding 让它分析。
+coding_in_flight: 这个会话的 /coding 还在跑，等它回完再发。
+coding_cooldown: /coding 太频繁了，{{seconds}} 秒后再试。
+coding_reset_done: 已重置本会话的 /coding 上下文，下一条从全新会话开始。
+coding_failed: /coding 没跑成：{{reason}}
+coding_empty: 这次 /coding 没有拿到可发送的回答，换个问法再试。
 cmd_meta_usage: 请引用一张 PNG 图片发 /meta，或发 PNG 图时附带 /meta，即可直接提取正向 prompt（不经过主模型）。
 # 机械 /eh 直通命令回执（src/commands/eh.ts 消费；绕开主鱼审查直调本地 EH 子代理，经 outbox 直发）：
 cmd_eh_usage: 用法：/eh <检索描述> 或 /eh <画廊/阅读页链接> [说明]（直通 EH 检索子代理，不经过主鱼审查）。

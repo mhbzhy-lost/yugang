@@ -39,7 +39,7 @@ export {
   type PersonaStyleProfile,
 } from "./engage-profile.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：8 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 4 个异步子代理；独立沙盒 sandbox 已于 2026-12-21 随统一沙盒基座删除），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：9 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判、4 个异步子代理与 `/coding` 直通助手；独立沙盒 sandbox 已于 2026-12-21 随统一沙盒基座删除），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -63,6 +63,8 @@ const AGENT_FILES = [
   "eh/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
+  "coding/system.md",
+  "coding/tools.json",
 ];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
