@@ -12,6 +12,7 @@ import {
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, platformOfChatKey } from "../channel/address.ts";
+import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
@@ -59,6 +60,7 @@ import {
   appendConditionalRoundHints,
   applyGroupInjectionGuard,
   assembleRoundContent,
+  detectRoundVideoContext,
   prependRoundTimeHint,
   renderBrowseOpportunity,
   renderOpenMessageList,
@@ -129,6 +131,14 @@ export interface SubmitRoundInput {
   videoRefs?: readonly string[];
   /** 宿主在 gifAutoCollect=true 且本轮真实标注了直发 GIF 候选项时传 true。 */
   hasGifAutoCollect?: boolean;
+  /** 本轮有需经 look 才能看的非内联图（宿主事实，与 image_look_hint 同源；缺省不提示，绝不扫描正文）。 */
+  hasLookImages?: boolean;
+  /** 本轮含 B 站视频链接（b23.tv 短链 / BV 链接；宿主从结构化消息判定，缺省不提示）。 */
+  hasBiliVideoLinks?: boolean;
+  /** B 站链接旁有群友评论/吐槽（同语境；宿主从结构化消息判定，缺省不提示）。 */
+  hasVideoCommentary?: boolean;
+  /** 本轮含非 B 站外部链接（仅群聊轮输出 [外链提示]，dispatch_research 为群聊专属工具）。 */
+  hasOtherExternalLinks?: boolean;
   /**
    * 本轮覆盖的最大 arrivalSeq（群聊 flushBurst / submitShardRound 传入）：有值的群聊带图轮按 Planner 10 条窗口延迟剥离
    * image block（滑出 recent 末尾 PLANNER_RECENT_WINDOW 条或滞留超 3 个 block 才剥）；私聊 / 未传（自主浏览、回注轮）当轮立刻剥离。
@@ -468,13 +478,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       await absorbSecrets(conv);
 
       const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages);
+      // 回注轮（subagent_result）帧里自带结论，四类媒体/链接提示与 GIF 收图提示一律关闭；[外链提示] 仅群聊轮输出
+      const isSubagentResult = roundKind === "subagent_result";
+      const isGroup = isGroupChatKey(chatKey);
       const hintedContent = appendConditionalRoundHints(timedContent, {
         messages: fish.prompts.messages,
-        hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && roundKind !== "subagent_result",
-        hasVideoAttachments: (input.videoRefs?.length ?? 0) > 0,
-        hasGifAutoCollect: input.hasGifAutoCollect === true,
+        hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && !isSubagentResult,
+        hasLookImages: input.hasLookImages === true && !isSubagentResult,
+        hasVideoAttachments: (input.videoRefs?.length ?? 0) > 0 && !isSubagentResult,
+        hasBiliVideoLinks: input.hasBiliVideoLinks === true && !isSubagentResult,
+        hasVideoCommentary: input.hasVideoCommentary === true && !isSubagentResult,
+        hasOtherExternalLinks: isGroup && input.hasOtherExternalLinks === true && !isSubagentResult,
+        hasGifAutoCollect: input.hasGifAutoCollect === true && !isSubagentResult,
       });
-      let content = isGroupChatKey(chatKey)
+      let content = isGroup
         ? applyGroupInjectionGuard(hintedContent, {
             messages: fish.prompts.messages,
             persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
@@ -1023,6 +1040,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         undefined,
         background,
       );
+      // 视频 / 链接语境从结构化消息按到达顺序判定（背景未读 + 本组），绝不拿 roundContext.seen（渲染正文）去猜：
+      // 同人先发 B 站视频、紧接着评论一句，两条紧邻才算「在聊这个视频」
+      const videoCtx = detectRoundVideoContext(orderByArrival([...background, ...burst.messages]));
       const roundContext = withContext(anchor, recentBucket, plan.messages, {
         master: masters,
         messages: fish.prompts.messages,
@@ -1124,6 +1144,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
+        ...(plan.lookHint ? { hasLookImages: true } : {}),
+        ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
+        ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
+        ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
         maxArrivalSeq: maxArrivalSeq([...burst.messages, ...roundContext.seen]),
         memory: { inbound: memoryInbound, speakers },
       });
@@ -1226,6 +1250,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         maxImages: SHARD_INLINE_IMAGE_MAX,
         maxGifFrames: SHARD_GIF_MAX_FRAMES,
       });
+      // look 兜底判定与 planRoundImages 同口径：非内联模式下，直发非 GIF 图或被引图没有编号（看不了）才需要 look；
+      // 直发 GIF 有静默收图轮负责，不出 look 提示（与 answer 轮一致）；inline 模式下 look 已被机械锁死
+      const hasLookImages = !inline && fresh.some((item) =>
+        [...item.text.matchAll(IMAGE_REF_PATTERN)].some((match) => {
+          const ref = match[1] ?? "";
+          return ref !== "" && !ref.toLowerCase().endsWith(".gif") && !imagePlan.numbers.has(ref);
+        }) || (item.quoted?.images ?? []).some((ref) => ref !== "" && !imagePlan.numbers.has(ref)),
+      );
+      // 视频 / 链接语境从本拍结构化消息判定（不解析渲染后的正文，群友手打标签 / 裸域名无法伪触发）
+      const videoCtx = detectRoundVideoContext(fresh);
       const collectHint = fishConfig().config.gifAutoCollect ? (fish.prompts.messages["image_gif_collect_hint"] ?? "") : "";
       let hasGifAutoCollect = false;
       const renderFresh = inline
@@ -1277,9 +1311,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ]);
       if (memoryHint !== undefined) sections.push(memoryHint);
       if (personaLoreHint !== undefined) sections.push(personaLoreHint);
-      if (!inline && imagePlan.numbers.size < refs.length) {
-        sections.push(fish.prompts.messages["image_look_hint"] ?? "");
-      }
+      if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
       // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
       const styleHint = isGroupChatKey(chatKey)
@@ -1301,6 +1333,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         quoteIds: quoteIdsOf(fresh),
         videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
         ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
+        ...(hasLookImages ? { hasLookImages: true } : {}),
+        ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
+        ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
+        ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
         ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
         ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),

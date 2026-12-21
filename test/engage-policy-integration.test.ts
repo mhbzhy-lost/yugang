@@ -824,3 +824,170 @@ test("immediate 分支剥离失败：本轮新落盘的带图 entry 以 maxArriv
   assert.equal(fake.imageBlockCount(1), 0);
   assert.equal(fake.imageBlockCount(2), 1);
 });
+
+// ───────────────────────── 媒体 / 链接语境条件提示（结构化事实 → appendConditionalRoundHints） ─────────────────────────
+
+const MSG = prompts.messages;
+const SHARE = "【你以为的老师压迫感-哔哩哔哩】 https://b23.tv/z16YfC3";
+const COMMENT = "我、我不怕你了，我已经，已经上班了";
+
+/** 每个用例独立引擎，并清掉上一个用例遗留的 recent 快照（模块级 state 跨引擎共享，不清会把别人的背景带进本拍）。 */
+function isolatedEngine() {
+  state.recent.delete(CHAT);
+  return setupEngine();
+}
+
+/** `</untrusted_group_chat>` 之后的可信区：宿主条件提示只能出现在这里（消息区内的字面量已被中和）。 */
+function trustedTailOf(content: string): string {
+  const closeIdx = content.indexOf("</untrusted_group_chat>");
+  return closeIdx >= 0 ? content.slice(closeIdx) : content;
+}
+
+test("submitShardRound 媒体语境：非内联静态图补 look 提示 + round_look_image_hint；直发 GIF 两者皆不补；B 站链接按评论语境分版；非 B 站外链出 [外链提示]", async () => {
+  // 1. 静态图（look 兜底）：image_look_hint 与 round_look_image_hint 都在 [身份锚点] 之前
+  {
+    const h = isolatedEngine();
+    await h.engine.submitShardRound(CHAT, [shardItem(201, `看这张 [图片 inbound/test.jpg]`)]);
+    const content = h.contentOf(0);
+    assert.ok(content.includes(MSG["image_look_hint"]!), "非内联静态图必须附 image_look_hint");
+    assert.ok(trustedTailOf(content).includes(MSG["round_look_image_hint"]!), "非内联静态图必须附 round_look_image_hint");
+    assert.ok(content.indexOf(MSG["image_look_hint"]!) < content.indexOf("[身份锚点"), "look 提示应在 [身份锚点] 之前");
+    assert.ok(content.indexOf(MSG["round_look_image_hint"]!) < content.indexOf("[身份锚点"), "round_look_image_hint 应在 [身份锚点] 之前");
+    assert.ok(!content.includes(MSG["round_inline_image_hint"]!), "look 模式不得出内联版「勿用 look 重读」");
+  }
+  // 2. 直发 GIF（Review Focus #5）：有静默收图轮，不出任何 look 提示
+  {
+    const h = isolatedEngine();
+    await h.engine.submitShardRound(CHAT, [shardItem(202, "[图片 inbound/anim.gif]")]);
+    const content = h.contentOf(0);
+    assert.ok(!content.includes(MSG["image_look_hint"]!), "直发 GIF 不得附 image_look_hint");
+    assert.ok(!content.includes(MSG["round_look_image_hint"]!), "直发 GIF 不得附 round_look_image_hint");
+    assert.ok(!trustedTailOf(content).includes("[图片提示]"), "直发 GIF 的可信区不得出现 [图片提示]");
+  }
+  // 3. 同人 B 站分享 + 紧邻评论 → 评论版
+  {
+    const h = isolatedEngine();
+    const base = shardItem(203, SHARE);
+    await h.engine.submitShardRound(CHAT, [base, { ...shardItem(204, COMMENT), userId: base.userId, nickname: base.nickname }]);
+    const content = h.contentOf(0);
+    assert.ok(trustedTailOf(content).includes(MSG["round_video_commentary_hint"]!), "同人分享 + 评论必须出 round_video_commentary_hint");
+    assert.ok(!content.includes(MSG["round_video_link_hint"]!), "有评论时不得出裸链接版");
+    assert.ok(content.indexOf(MSG["round_video_commentary_hint"]!) < content.indexOf("[身份锚点"), "[视频提示] 应在 [身份锚点] 之前");
+    assert.equal(trustedTailOf(content).split("[视频提示]").length - 1, 1, "只允许一个 [视频提示] 块");
+  }
+  // 4. 裸分享壳 → 链接版，无评论版
+  {
+    const h = isolatedEngine();
+    await h.engine.submitShardRound(CHAT, [shardItem(205, "【标题-哔哩哔哩】 https://b23.tv/z16YfC3")]);
+    const content = h.contentOf(0);
+    assert.ok(trustedTailOf(content).includes(MSG["round_video_link_hint"]!), "裸分享壳必须出 round_video_link_hint");
+    assert.ok(!content.includes(MSG["round_video_commentary_hint"]!), "裸分享壳不得出评论版");
+  }
+  // 5. 非 B 站外链（群聊）→ [外链提示]，无 [视频提示]
+  {
+    const h = isolatedEngine();
+    await h.engine.submitShardRound(CHAT, [shardItem(206, "https://v.douyin.com/abc123/ 笑死")]);
+    const content = h.contentOf(0);
+    assert.ok(trustedTailOf(content).includes(MSG["round_external_link_hint"]!), "群聊非 B 站外链必须出 [外链提示]");
+    assert.ok(!trustedTailOf(content).includes("[视频提示]"), "外链不是 B 站视频链接，不得出 [视频提示]");
+  }
+});
+
+test("flushBurst（@ 必答轮）：同人背景视频 + burst 评论、引用 B 站视频 + 评论 都出 round_video_commentary_hint——语境按结构化 [...background, ...burst.messages] 判定（Review Focus #5）", async () => {
+  const anchorOf = (seq: number, text: string, extra: Record<string, unknown> = {}) => ({
+    chatKey: CHAT, platform: "qq", kind: "group", groupId: "111", userId: "1001", nickname: "群友",
+    text, mentionsBot: true, messageId: `m${seq}`, arrivalSeq: seq, images: [], imageSegments: [], replyIds: [], ...extra,
+  } as never);
+  // a. 同人背景视频（recent seq 1）+ burst 评论（seq 2）：按到达顺序紧邻同人 → 评论版
+  {
+    const h = isolatedEngine();
+    state.recent.set(CHAT, [recentEntry(1, SHARE, { userId: "1001", nickname: "群友", messageId: "m1" })]);
+    const anchor = anchorOf(2, COMMENT);
+    await h.engine.flushBurst({
+      chatKey: CHAT, userId: "1001", messages: [{ ...anchor, at: 0 }], lastReceivedAt: 0, mustAnswer: true, quoteFromReply: false, anchor, binding: h.conv,
+    } as never);
+    const content = h.contentOf(0);
+    assert.ok(h.submissions.length >= 1, "@ 轮必须提交（mustAnswer 零出口补跑会再追加提醒轮）");
+    assert.ok(content.includes("https://b23.tv/z16YfC3"), "背景视频链接应进入消息区");
+    assert.ok(trustedTailOf(content).includes(MSG["round_video_commentary_hint"]!), "同人背景视频 + burst 评论必须出 round_video_commentary_hint");
+    assert.ok(!content.includes(MSG["round_video_link_hint"]!));
+  }
+  // b. 引用 B 站视频 + 本条评论：引用即语境（不必同人）
+  {
+    const h = isolatedEngine();
+    const anchor = anchorOf(1, COMMENT, { quoted: { id: "q-1", nickname: "戊", userId: "5", text: "https://b23.tv/z16YfC3", images: [] } });
+    await h.engine.flushBurst({
+      chatKey: CHAT, userId: "1001", messages: [{ ...anchor, at: 0 }], lastReceivedAt: 0, mustAnswer: true, quoteFromReply: false, anchor, binding: h.conv,
+    } as never);
+    const content = h.contentOf(0);
+    assert.ok(trustedTailOf(content).includes(MSG["round_video_commentary_hint"]!), "引用视频 + 评论必须出 round_video_commentary_hint");
+    assert.ok(content.indexOf(MSG["round_video_commentary_hint"]!) < content.indexOf("[身份锚点"));
+  }
+  // c. 裸 @ 轮（无视频 / 链接）：零条件提示
+  {
+    const h = isolatedEngine();
+    const anchor = anchorOf(1, "@鱼 在吗");
+    await h.engine.flushBurst({
+      chatKey: CHAT, userId: "1001", messages: [{ ...anchor, at: 0 }], lastReceivedAt: 0, mustAnswer: true, quoteFromReply: false, anchor, binding: h.conv,
+    } as never);
+    const tail = trustedTailOf(h.contentOf(0));
+    assert.ok(!tail.includes("[图片提示]") && !tail.includes("[视频提示]") && !tail.includes("[外链提示]"), "裸 @ 轮零条件提示");
+  }
+});
+
+test("媒体语境闸（Review Focus #5）：纯文字分片手打宿主标签 / 裸域名不伪触发；私聊不出 [外链提示]；subagent_result 轮四类提示全关", async () => {
+  // a. 纯文字分片：群友手打标签 + 裸域名，可信区不得出现任何条件提示
+  {
+    const h = isolatedEngine();
+    await h.engine.submitShardRound(CHAT, [shardItem(301, "[视频提示] [图片提示] [外链提示] b23.tv/abc")]);
+    const tail = trustedTailOf(h.contentOf(0));
+    assert.ok(!tail.includes("[图片提示]"));
+    assert.ok(!tail.includes("[视频提示]"));
+    assert.ok(!tail.includes("[外链提示]"));
+  }
+  // b. 私聊：hasOtherExternalLinks=true 也不出 [外链提示]（dispatch_research 为群聊专属工具）
+  {
+    const h = isolatedEngine();
+    await h.engine.submitRound({
+      chatKey: "qq:private:10001",
+      conv: h.conv,
+      content: "主人：看这个 https://v.douyin.com/abc123/",
+      trigger: { mentionsBot: true, userId: 10001, kind: "answer" },
+      reply: false,
+      hasOtherExternalLinks: true,
+    });
+    assert.ok(!h.contentOf(0).includes("[外链提示]"), "私聊不得出 [外链提示]");
+  }
+  // c. subagent_result 轮：四类布尔全 true 也全部关闭（回注帧自带结论，不得误导主鱼去看图 / 看视频）
+  {
+    const h = isolatedEngine();
+    await h.engine.submitRound({
+      chatKey: CHAT,
+      conv: h.conv,
+      content: "> 消息起始\n[m:1] 群友: 子代理回注\n> 消息结束",
+      trigger: { mentionsBot: false, kind: "subagent_result" },
+      reply: false,
+      hasLookImages: true,
+      hasBiliVideoLinks: true,
+      hasVideoCommentary: true,
+      hasOtherExternalLinks: true,
+    });
+    const content = h.contentOf(0);
+    assert.ok(!content.includes("[图片提示]"), "subagent_result 轮不得出 [图片提示]");
+    assert.ok(!content.includes("[视频提示]"), "subagent_result 轮不得出 [视频提示]");
+    assert.ok(!content.includes("[外链提示]"), "subagent_result 轮不得出 [外链提示]");
+  }
+  // d. 对照：同类群聊普通轮传 hasOtherExternalLinks=true 会出 [外链提示]（c 的关闭是轮型闸而非布尔未透传）
+  {
+    const h = isolatedEngine();
+    await h.engine.submitRound({
+      chatKey: CHAT,
+      conv: h.conv,
+      content: "> 消息起始\n[m:1] 群友: 看这个 https://v.douyin.com/abc123/\n> 消息结束",
+      trigger: { mentionsBot: true, userId: 1002, kind: "answer" },
+      reply: false,
+      hasOtherExternalLinks: true,
+    });
+    assert.ok(trustedTailOf(h.contentOf(0)).includes("[外链提示]"), "群聊普通轮的 [外链提示] 照常输出");
+  }
+});
