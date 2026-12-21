@@ -2,23 +2,47 @@
   "tools": [
     {
       "name": "eh_browse",
-      "description": "E-Hentai / ExHentai 专用浏览：search 按关键词搜画廊列表，gallery 看一本画廊的详情 / 标签 / 评分（可选下载封面），page 抓指定页的原图并落盘（返回 eh/… 图片路径）。所有链接只认 e-hentai.org / exhentai.org 的画廊（/g/…）与阅读页（/s/…）地址",
+      "description": "E-Hentai / ExHentai 专用浏览：search 按关键词/评分/分类搜画廊列表（支持 next 翻页），popular 看当前热门榜，toplist 看 e-hentai 排行榜，gallery 看一本画廊的详情 / 标签 / 评分（可选下载封面），page 抓指定页的原图并落盘（返回 eh/… 图片路径）。所有链接只认 e-hentai.org / exhentai.org 的画廊（/g/…）与阅读页（/s/…）地址",
       "parameters": {
         "type": "object",
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["search", "gallery", "page"],
-            "description": "操作类型：search=搜索画廊列表，gallery=查看画廊详情/标签/封面，page=下载指定页原图"
+            "enum": ["search", "popular", "toplist", "gallery", "page"],
+            "description": "操作类型：search=搜索画廊列表，popular=查看当前热门榜，toplist=查看 e-hentai 排行榜，gallery=查看画廊详情/标签/封面，page=下载指定页原图"
           },
           "site": {
             "type": "string",
             "enum": ["exhentai", "e-hentai"],
-            "description": "仅 action=search 使用，缺省 exhentai；exhentai 被挡就换 e-hentai"
+            "description": "仅 action=search 或 popular 使用，缺省 exhentai；exhentai 被挡就换 e-hentai"
           },
           "query": {
             "type": "string",
             "description": "仅 action=search 使用的搜索关键词（空格分隔的英文标签最稳），留空返回首页列表"
+          },
+          "period": {
+            "type": "string",
+            "enum": ["day", "month", "year", "all"],
+            "description": "仅 action=toplist 使用，榜单周期（默认 day）"
+          },
+          "minRating": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 5,
+            "description": "仅 action=search 使用，最低星级筛选（2–5）"
+          },
+          "excludeCategories": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "enum": ["Doujinshi", "Manga", "Artist CG", "Game CG", "Western", "Non-H", "Image Set", "Cosplay", "Asian Porn", "Misc"]
+            },
+            "description": "仅 action=search 使用，要排除的画廊分类"
+          },
+          "next": {
+            "type": "string",
+            "description": "仅 action=search 使用，翻下一页的纯数字 gid 游标（来自上一页返回的 next=<cursor>）"
           },
           "url": {
             "type": "string",
@@ -34,11 +58,11 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 20,
-            "description": "仅 action=search 使用，返回条数上限（1–20，默认 10）"
+            "description": "search / popular / toplist 使用，返回条数上限（1–20，默认 10）"
           },
           "downloadCover": {
             "type": "boolean",
-            "description": "仅 action=gallery 使用，true 时下载封面图到 eh/ 目录供主鱼发送"
+            "description": "仅 action=gallery 使用，true 时下载封面图到 eh/ 目录供宿主发送"
           }
         },
         "required": ["action"],

@@ -124,6 +124,7 @@ interface RigOptions {
   publicize?: "ok" | "failed" | "missing";
   runLocalDraw?: typeof runLocalDrawCommand;
   runLocalDrawDirect?: typeof runLocalDrawDirectCommand;
+  onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
 }
 
 /** 最小 fake Fish / harness / 会话：只记录调用顺序与 outbox 入队，不触碰任何真实存储。 */
@@ -226,6 +227,7 @@ function makeRig(options: RigOptions = {}) {
     },
     ...(options.runLocalDraw ? { runLocalDraw: options.runLocalDraw } : {}),
     ...(options.runLocalDrawDirect ? { runLocalDrawDirect: options.runLocalDrawDirect } : {}),
+    ...(options.onPersonaSwitched ? { onPersonaSwitched: options.onPersonaSwitched } : {}),
   };
 
   return { events, enqueued, scrubs, chats, pending, appended, memoryReplies, mediaRoot, handler: createCommandHandler(deps) };
@@ -428,6 +430,39 @@ test("主人 /切换人格：先取旧会话再写 ChatsDoc，回执（带人设
   assert.equal(reply, renderTemplate(messages["cmd_bad_persona"] ?? "", { persona: "不存在", list: "默认、傲娇" }));
   assert.deepEqual(bad.chats, {});
   assert.deepEqual(bad.events, ["conversationFor:" + GROUP, "enqueue:cmd:100", "drain"]);
+});
+
+test("主人 /切换人格：调用 onPersonaSwitched 刷新活跃人格 watch，异常仅告警不中断回执，未知人格不触发", async () => {
+  const calls: Array<[string, string]> = [];
+  const rig = makeRig({
+    onPersonaSwitched: async (chatKey, persona) => {
+      calls.push([chatKey, persona]);
+    },
+  });
+  const ok = await rig.handler(makeMsg("/切换人格 傲娇", { userId: MASTER }));
+  assert.equal(ok, renderTemplate(messages["cmd_switched"] ?? "", { persona: "傲娇" }));
+  assert.deepEqual(calls, [[GROUP, "傲娇"]]);
+
+  // 回调抛错不得中断已落库的切换回执
+  const failing = makeRig({
+    onPersonaSwitched: async () => {
+      throw new Error("watch snapshot boom");
+    },
+  });
+  const okAfterErr = await failing.handler(makeMsg("/切换人格 傲娇", { userId: MASTER }));
+  assert.equal(okAfterErr, renderTemplate(messages["cmd_switched"] ?? "", { persona: "傲娇" }));
+  assert.equal(failing.chats.personas?.[GROUP], "傲娇");
+  assert.equal(lastOf(failing, "cmd:100").items?.[0], okAfterErr);
+
+  // 未知人格不得触发 onPersonaSwitched
+  const badCalls: Array<[string, string]> = [];
+  const bad = makeRig({
+    onPersonaSwitched: async (chatKey, persona) => {
+      badCalls.push([chatKey, persona]);
+    },
+  });
+  await bad.handler(makeMsg("/切换人格 不存在", { userId: MASTER }));
+  assert.deepEqual(badCalls, []);
 });
 
 test("主人 /压缩：会话在途回 busy_reply 且不换页；空闲时经 compactWithGuard 回 cmd_compacted", async () => {

@@ -10,15 +10,18 @@ import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../src/tools/browser-shared.ts";
 import {
+  buildEhPopularUrl,
   buildEhSearchUrl,
+  buildEhToplistUrl,
   detectImageExtFromBytes,
   parseEhGalleryHtml,
   parseEhGalleryUrl,
+  parseEhRatingFromStyle,
   parseEhReaderHtml,
   parseEhReaderUrl,
   parseEhSearchHtml,
 } from "../src/tools/eh_browse/parser.ts";
-import { createEhBrowseTool } from "../src/tools/eh_browse/tool.ts";
+import { createEhBrowseTool, execEhBrowseKernel } from "../src/tools/eh_browse/tool.ts";
 import { EhHttpFetchError, type EhHttpFetch, type EhHttpFetchResult } from "../src/tools/eh_browse/eh-http.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -482,4 +485,163 @@ test("eh_browse 审查回归：评论区链接不串画廊、上游 4xx/5xx 必�
     release();
   }
   assert.equal(isBrowserBusy(), false, "eh_browse 执行完后不得占用锁");
+});
+
+test("eh_browse 升级：封禁页变体、星级评分、popular/toplist 专用 fixture、过滤参数与 next 游标", async (t) => {
+  // 1) 封禁页与异常页识别
+  const tempBan = parseEhSearchHtml(
+    "This IP address has been temporarily banned due to an excessive request rate. The ban expires in 19 minutes and 34 seconds.",
+    10,
+  );
+  assert.ok(tempBan.blocked);
+  assert.match(tempBan.blocked, /封禁/);
+  assert.match(tempBan.blocked, /19 minutes and 34 seconds/);
+
+  const yourBan = parseEhSearchHtml("Your IP address has been temporarily banned", 10);
+  assert.ok(yourBan.blocked);
+  const tooFast = parseEhSearchHtml("You are opening pages too fast. Please slow down.", 10);
+  assert.ok(tooFast.blocked);
+  assert.match(tooFast.blocked, /频繁|限速/);
+  const badToplist = parseEhSearchHtml("Non-existing toplist", 10);
+  assert.ok(badToplist.blocked);
+  assert.match(badToplist.blocked, /榜单/);
+
+  // 2) 星级评分解析
+  assert.equal(parseEhRatingFromStyle("background-position:0px -1px;opacity:1"), 5);
+  assert.equal(parseEhRatingFromStyle("background-position: 0px -21px; opacity: 1"), 4.5);
+  assert.equal(parseEhRatingFromStyle("background-position:-16px -1px"), 4);
+  assert.equal(parseEhRatingFromStyle("background-position:-32px -21px"), 2.5);
+  assert.equal(parseEhRatingFromStyle("background-position:-80px -1px"), 0);
+  assert.equal(parseEhRatingFromStyle("opacity:1"), undefined);
+
+  // 3) URL 构造
+  const filteredUrl = buildEhSearchUrl("exhentai", "full color", {
+    minRating: 4,
+    excludeCategories: ["Non-H", "Cosplay"],
+    next: "4420576",
+  });
+  assert.match(filteredUrl, /^https:\/\/exhentai\.org\/\?/);
+  assert.match(filteredUrl, /f_search=full\+color/);
+  assert.match(filteredUrl, /f_sr=on/);
+  assert.match(filteredUrl, /f_srdd=4/);
+  assert.match(filteredUrl, /f_cats=320/);
+  assert.match(filteredUrl, /next=4420576/);
+  assert.equal(buildEhPopularUrl("exhentai"), "https://exhentai.org/popular");
+  assert.equal(buildEhPopularUrl("e-hentai"), "https://e-hentai.org/popular");
+  assert.equal(buildEhToplistUrl("day"), "https://e-hentai.org/toplist.php?tl=15");
+  assert.equal(buildEhToplistUrl("month"), "https://e-hentai.org/toplist.php?tl=13");
+  assert.equal(buildEhToplistUrl("year"), "https://e-hentai.org/toplist.php?tl=12");
+  assert.equal(buildEhToplistUrl("all"), "https://e-hentai.org/toplist.php?tl=11");
+
+  // 4) 模拟真实 /popular 与 /toplist.php?tl=15 页面 HTML fixture
+  const POPULAR_HTML = `<!doctype html><html><head><title>Popular - ExHentai.org</title></head><body>
+  <table class="itg gltc">
+    <tr>
+      <td class="gl1c glcat"><div class="cn">Doujinshi</div></td>
+      <td class="gl2c">
+        <div class="glthumb"><img data-src="https://s.ehgt.org/t/22/33/pop.jpg" /></div>
+        <div class="ir" style="background-position:0px -21px;opacity:1"></div>
+        <div id="posted_5500111">2026-12-20 18:00</div>
+      </td>
+      <td class="gl3c glname">
+        <a href="https://exhentai.org/g/5500111/aabbccddee/">
+          <div class="glink">[Popular] High Rated Work</div>
+          <div><div class="gt" title="language:chinese">chinese</div><div class="gt" title="other:full color">full color</div></div>
+        </a>
+      </td>
+      <td class="gl4c glhide"><div><a href="https://exhentai.org/uploader/Bob">Bob</a></div><div>42 pages</div></td>
+    </tr>
+  </table>
+  <div class="searchnav"><a id="unext" href="https://exhentai.org/?f_search=full+color&amp;next=4420576">Next &gt;</a></div>
+  </body></html>`;
+
+  const TOPLIST_HTML = `<!doctype html><html><head><title>E-Hentai.org - Top Lists</title></head><body>
+  <table class="itg gltc">
+    <tr>
+      <td class="gl1c glcat"><div class="cn">Manga</div></td>
+      <td class="gl2c">
+        <div class="ir" style="background-position:0px -1px;opacity:1"></div>
+        <div id="posted_6600222">2026-12-21 08:00</div>
+      </td>
+      <td class="gl3c glname">
+        <a href="https://e-hentai.org/g/6600222/1122334455/">
+          <div class="glink">[Toplist] Daily #1</div>
+          <div><div class="gt" title="language:chinese">chinese</div></div>
+        </a>
+      </td>
+      <td class="gl4c glhide"><div><a href="https://e-hentai.org/uploader/Carol">Carol</a></div><div>30 pages</div></td>
+    </tr>
+  </table>
+  </body></html>`;
+
+  const popParsed = parseEhSearchHtml(POPULAR_HTML, 10);
+  assert.equal(popParsed.items.length, 1);
+  assert.equal(popParsed.items[0]?.rating, 4.5);
+  assert.equal(popParsed.nextCursor, "4420576");
+
+  const topParsed = parseEhSearchHtml(TOPLIST_HTML, 10);
+  assert.equal(topParsed.items.length, 1);
+  assert.equal(topParsed.items[0]?.rating, 5);
+  assert.equal(topParsed.items[0]?.url, "https://e-hentai.org/g/6600222/1122334455/");
+  assert.equal(topParsed.nextCursor, undefined);
+
+  // 5) execEhBrowseKernel：popular / toplist / search 过滤与评分展示 + 非法 next 校验
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-eh-upgrade-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const requested: string[] = [];
+  const ehFetch: EhHttpFetch = async (req) => {
+    requested.push(req.url);
+    if (req.url.includes("toplist.php")) {
+      return { finalUrl: req.url, status: 200, contentType: "text/html", html: TOPLIST_HTML };
+    }
+    return { finalUrl: req.url, status: 200, contentType: "text/html", html: POPULAR_HTML };
+  };
+  const deps = {
+    prompts,
+    mediaRoot,
+    ehFetch,
+    browserEnabled: () => true,
+    react: () => {},
+  };
+
+  const popOut = await execEhBrowseKernel({
+    args: { action: "popular", site: "exhentai" },
+    scope: { conversationId: "c1", scopeKey: "r-pop", round: "r-pop" },
+    deps,
+  });
+  const popText = popOut.output[0]!.text;
+  assert.equal(requested.at(-1), "https://exhentai.org/popular");
+  assert.match(popText, /★4\.5/);
+  assert.equal(seenLinksOf("r-pop").has("https://exhentai.org/g/5500111/aabbccddee/"), true);
+
+  const topOut = await execEhBrowseKernel({
+    args: { action: "toplist", period: "day" },
+    scope: { conversationId: "c1", scopeKey: "r-top", round: "r-top" },
+    deps,
+  });
+  const topText = topOut.output[0]!.text;
+  assert.equal(requested.at(-1), "https://e-hentai.org/toplist.php?tl=15");
+  assert.match(topText, /★5/);
+  assert.equal(seenLinksOf("r-top").has("https://e-hentai.org/g/6600222/1122334455/"), true);
+
+  const searchOut = await execEhBrowseKernel({
+    args: { action: "search", site: "exhentai", query: "full color", minRating: 4, excludeCategories: ["Non-H"], next: "4420576" },
+    scope: { conversationId: "c1", scopeKey: "r-srch", round: "r-srch" },
+    deps,
+  });
+  const searchText = searchOut.output[0]!.text;
+  assert.match(requested.at(-1)!, /f_sr=on.*f_srdd=4.*f_cats=256.*next=4420576|f_cats=256/);
+  assert.match(searchText, /★4\.5/);
+  assert.match(searchText, /next=4420576/);
+
+  await assert.rejects(
+    () =>
+      execEhBrowseKernel({
+        args: { action: "search", next: "not-a-number" },
+        scope: { conversationId: "c1", scopeKey: "r-bad", round: "r-bad" },
+        deps,
+      }),
+    /next/,
+  );
 });

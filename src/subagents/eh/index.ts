@@ -22,6 +22,7 @@ import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import { sanitizeSubagentSummary, stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
+import { ehEquivalentUrls } from "../../tools/eh_browse/tool.ts";
 import { runCleanSubagent } from "../runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
 import { createEhSubagentTools, releaseEhSeenLinks, type EhEvidenceTracker } from "./tools.ts";
@@ -30,8 +31,8 @@ export { EH_SUBAGENT_TOOL_NAMES, extractEhMediaPaths, type EhEvidenceTracker, ty
 
 /** 异步任务 kind（AsyncJobCoordinator 按 (chatKey, kind) 单飞：一群同时最多一个 EH 任务在跑）。 */
 export const EH_SUBAGENT_KIND = "eh";
-/** EH 管家最多 8 个工具轮：search → gallery → page ×N →（报错修正后）再试一次 → 收尾。 */
-export const EH_SUBAGENT_MAX_STEPS = 8;
+/** EH 管家最多 12 个工具轮：榜单/search → 翻页/筛选 → gallery ×N（下封面）→ page ×N → 收尾。 */
+export const EH_SUBAGENT_MAX_STEPS = 12;
 /** 运行器硬超时：每轮最多三跳受控 HTTPS（画廊 → 阅读页 → 原图，各 25s）；短于派单层作业硬超时，超时才能按失败回注而非被当作停机中止。 */
 export const EH_SUBAGENT_TIMEOUT_MS = 480_000;
 /** 失败回注文案上限（码点），清洗后生效。 */
@@ -105,7 +106,7 @@ function failureOf(outcome: SubagentOutcome, tracker: EhEvidenceTracker, message
   }
   let raw: string | undefined;
   if (outcome.status === "ok") {
-    if (tracker.calls === 0 || tracker.okCalls > 0) return undefined;
+    if (tracker.okCalls > 0) return undefined;
     raw = unwrapSubagentSummary(outcome.summary) || tracker.lastError;
   } else {
     raw = tracker.lastError ?? outcome.error;
@@ -142,7 +143,15 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
   }
   const failure = failureOf(outcome, tracker, input.deps.prompts.messages);
   if (failure === undefined) {
-    return { outcome: { ...outcome, summary: renderEhSummary(outcome.summary, outcome.mediaPaths) } };
+    const startUrls = input.url ? ehEquivalentUrls(input.url) : [];
+    const verifiedUrls = [...new Set([...outcome.verifiedUrls, ...startUrls])];
+    return {
+      outcome: {
+        ...outcome,
+        summary: renderEhSummary(outcome.summary, outcome.mediaPaths),
+        verifiedUrls,
+      },
+    };
   }
   return {
     // 失败降级显式清空核验链接：运行器已从工具结果收集到的 verifiedUrls 不得随失败回注登进主鱼 seen-links

@@ -15,6 +15,7 @@ import { createInboundPipeline, createMessageCtx, gifIngestRetired, type Message
 import { getBiliClient } from "../external/bili-client.ts";
 import { createNewsModule } from "../external/news-runtime.ts";
 import { resolveSubagentModelChain } from "../model/config.ts";
+import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
@@ -27,6 +28,8 @@ import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, loadDeliveredDrawImageBlocks, type AsyncJobCoordinator } from "./async-jobs.ts";
 import { resolveDeepSeekSearchKey } from "./boot.ts";
 import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
+import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
+import { ChatsDoc, WatchDoc } from "../store.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
 import * as state from "./state.ts";
 
@@ -315,6 +318,19 @@ const inbound = createInboundPipeline({
   screenshotConfig: () => state.fishConfig().config.screenshot,
   renderQqScreenshot: state.qqScreenshotService,
   groupNameOf: state.groupNameOf,
+  onPersonaSwitched: createPersonaSwitchWatchRefresher({
+    getPersonas: () => state.getFish().personas,
+    snapshotChats: () => state.getFish().harness.snapshot(ChatsDoc, state.ctx),
+    snapshotWatch: (convId) => state.getFish().harness.snapshot(WatchDoc, convId as never, state.ctx),
+    apply: (chatKey, people) => state.applyWatched(chatKey, people),
+  }),
+  // `/eh` 闸前直通命令接线：白名单 / 热开关 / eh 模型链 / 运行器 / 熔断器 / 用量记账
+  ehGroups: state.config.ehGroups,
+  browserEnabled: () => state.fishConfig().config.browserEnabled,
+  ehChainOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "eh")),
+  models: state.models,
+  modelCircuit: state.modelCircuit,
+  recordEhUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
 });
 export const {
   debouncer,

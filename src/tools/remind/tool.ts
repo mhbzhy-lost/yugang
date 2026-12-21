@@ -11,11 +11,14 @@
  * 依赖不满足（宿主没给 reminderTask）时 factory 返回 undefined，不注册。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { baseChatKey } from "../../channel/address.ts";
+import { personaOf } from "../../qq/voice-route.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
+import { ChatsDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, RemindersDoc } from "./task.ts";
+import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, RemindersDoc, type ReminderItem } from "./task.ts";
 
 interface RemindArgs {
   action: "add" | "list" | "cancel";
@@ -55,6 +58,56 @@ function formatAt(at: number): string {
 /** 回显 / 落库前的基础清洗：note / by / target 由模型按群聊写入，不是可信文本——剔 bidi / 零宽 / 控制字符、收敛空白。 */
 const cleanEcho = (text: string): string => sanitizeExternalText(text);
 
+/** 模块级 per-baseChatKey 串行互斥队列：防止同群跨会话并发 add 穿透 REMIND_CAP。 */
+const groupAddLocks = new Map<string, Promise<unknown>>();
+async function withGroupLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = groupAddLocks.get(key) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  groupAddLocks.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (groupAddLocks.get(key) === run) groupAddLocks.delete(key);
+  }
+}
+
+interface GroupConvRef {
+  convId: number;
+  persona?: string;
+}
+
+/** 从 ChatsDoc.chats 枚举同群（同 baseChatKey）全部合法会话（保序去重且必含当前 convId）。 */
+async function groupConversationsOf(
+  api: { snapshot?: (...args: never[]) => Promise<unknown> },
+  convId: number,
+  deps: ToolPackageDeps,
+  context: unknown,
+): Promise<GroupConvRef[]> {
+  const scope = deps.sessionScopeOf?.(String(convId));
+  const currentPersona = scope?.persona?.trim() || undefined;
+  const targetBase = scope?.chatKey ? baseChatKey(scope.chatKey) : undefined;
+  const out: GroupConvRef[] = [];
+  const seen = new Set<number>();
+
+  if (targetBase && typeof api.snapshot === "function") {
+    const chats = (await api.snapshot(ChatsDoc as never, context as never)) as
+      | { chats?: Record<string, unknown> }
+      | undefined;
+    for (const [mapKey, rawId] of Object.entries(chats?.chats ?? {})) {
+      if (typeof rawId !== "number" || !Number.isFinite(rawId)) continue;
+      if (baseChatKey(mapKey) !== targetBase) continue;
+      if (seen.has(rawId)) continue;
+      seen.add(rawId);
+      out.push({ convId: rawId, persona: personaOf(mapKey) });
+    }
+  }
+
+  if (!seen.has(convId)) {
+    out.push({ convId, ...(currentPersona ? { persona: currentPersona } : {}) });
+  }
+  return out;
+}
+
 export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
   // 宿主没装 fish.reminder 任务定义就不注册（factory 返回 undefined 的既定约定）
   const task = deps.reminderTask;
@@ -92,21 +145,50 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
         if (at <= now + 30_000) throw new Error(messages["remind_time_past"] ?? "remind_time_past");
         if (at - now > REMIND_MAX_AHEAD_MS) throw new Error(messages["remind_time_far"] ?? "remind_time_far");
 
-        // 上限校验 + 建任务 + 进清单：同一个 commit，原子
-        const id = await api.commit(async (tx) => {
-          const doc = await tx.doc(RemindersDoc, convId);
-          const live = doc.items.filter((i) => i.canceledAt === undefined).length;
-          if (live >= REMIND_CAP) {
-            throw new Error(renderTemplate(messages["remind_cap"] ?? "remind_cap", { cap: String(REMIND_CAP) }));
-          }
-          const taskId = await tx.createTask(
-            task,
-            { note, at, repeat, by, ...(target.length > 0 ? { target } : {}) },
-            { ownership: { kind: "conversation" }, conversationId: convId, background: true },
-          );
-          doc.items.push({ id: String(taskId), at, note, repeat, by, ...(target.length > 0 ? { target } : {}), createdAt: now });
-          return String(taskId);
-        }, context);
+        const scope = deps.sessionScopeOf?.(String(convId));
+        const persona = scope?.persona?.trim() || undefined;
+        const lockKey = scope?.chatKey ? baseChatKey(scope.chatKey) : String(convId);
+
+        // 同群串行互斥 + 跨同群会话聚合上限校验 + 建任务 + 进清单：防并发穿透 REMIND_CAP
+        const id = await withGroupLock(lockKey, async () => {
+          const members = await groupConversationsOf(api as never, convId, deps, context);
+          return api.commit(async (tx) => {
+            let live = 0;
+            let targetDoc: { items: ReminderItem[] } | undefined;
+            for (const member of members) {
+              const d = await tx.doc(RemindersDoc, member.convId);
+              if (member.convId === convId) targetDoc = d;
+              live += (d?.items ?? []).filter((i) => i.canceledAt === undefined).length;
+            }
+            if (!targetDoc) targetDoc = await tx.doc(RemindersDoc, convId);
+            if (live >= REMIND_CAP) {
+              throw new Error(renderTemplate(messages["remind_cap"] ?? "remind_cap", { cap: String(REMIND_CAP) }));
+            }
+            const taskId = await tx.createTask(
+              task,
+              {
+                note,
+                at,
+                repeat,
+                by,
+                ...(target.length > 0 ? { target } : {}),
+                ...(persona ? { persona } : {}),
+              },
+              { ownership: { kind: "conversation" }, conversationId: convId, background: true },
+            );
+            targetDoc.items.push({
+              id: String(taskId),
+              at,
+              note,
+              repeat,
+              by,
+              ...(target.length > 0 ? { target } : {}),
+              ...(persona ? { persona } : {}),
+              createdAt: now,
+            });
+            return String(taskId);
+          }, context);
+        });
         return {
           output: [{
             type: "text",
@@ -116,12 +198,21 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
       }
 
       if (args.action === "list") {
-        const doc = await api.snapshot(RemindersDoc, convId, context);
-        const live = (doc?.items ?? []).filter((i) => i.canceledAt === undefined).sort((x, y) => x.at - y.at);
-        if (live.length === 0) {
+        const members = await groupConversationsOf(api as never, convId, deps, context);
+        const aggregated: Array<{ item: ReminderItem; ownerPersona?: string }> = [];
+        for (const member of members) {
+          const doc = await api.snapshot(RemindersDoc, member.convId, context);
+          for (const item of doc?.items ?? []) {
+            if (item.canceledAt === undefined) {
+              aggregated.push({ item, ownerPersona: member.persona });
+            }
+          }
+        }
+        aggregated.sort((x, y) => x.item.at - y.item.at);
+        if (aggregated.length === 0) {
           return { output: [{ type: "text", text: messages["remind_list_empty"] ?? "remind_list_empty" }] };
         }
-        const lines = live.map((i) => {
+        const lines = aggregated.map(({ item: i, ownerPersona }) => {
           const when = i.repeat === "none"
             ? formatAt(i.at)
             : `${i.repeat === "daily" ? "每天" : "每周"}${formatAt(i.at).slice(10)}`;
@@ -130,7 +221,20 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
             : "";
           // 存量条目也过一遍清洗（旧库里的 note 可能早于入口清洗）
           const noteText = i.target ? `${cleanEcho(i.note)}（提醒对象：${cleanEcho(i.target)}）` : cleanEcho(i.note);
-          return renderTemplate(messages["remind_list_item"] ?? "remind_list_item", { id: i.id, when, note: noteText, left });
+          const itemPersona = (i.persona ?? "").trim() || (ownerPersona ?? "").trim();
+          const personaSuffix = itemPersona
+            ? renderTemplate(messages["remind_list_persona"] ?? "（由 {{persona}} 设定）", {
+                persona: cleanEcho(itemPersona),
+              })
+            : "";
+          return (
+            renderTemplate(messages["remind_list_item"] ?? "remind_list_item", {
+              id: i.id,
+              when,
+              note: noteText,
+              left,
+            }) + personaSuffix
+          );
         });
         return {
           output: [{ type: "text", text: (messages["remind_list_header"] ?? "remind_list_header") + "\n" + lines.join("\n") }],
@@ -141,11 +245,24 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
         throw new Error(messages["remind_bad_action"] ?? "remind_bad_action");
       }
 
-      // cancel：打取消标记，任务到点看见标记就静默了结并自清
+      // cancel：跨同群会话定位未取消条目并打取消标记，任务到点看见标记就静默了结并自清
       const id = (args.id ?? "").trim();
       if (id.length === 0) throw new Error(messages["remind_cancel_missing"] ?? "remind_cancel_missing");
+      const members = await groupConversationsOf(api as never, convId, deps, context);
+      let ownerConvId: number | undefined;
+      for (const member of members) {
+        const doc = await api.snapshot(RemindersDoc, member.convId, context);
+        if (doc?.items?.some((i) => i.id === id && i.canceledAt === undefined)) {
+          ownerConvId = member.convId;
+          break;
+        }
+      }
+      if (ownerConvId === undefined) {
+        throw new Error(messages["remind_cancel_missing"] ?? "remind_cancel_missing");
+      }
+      const targetConvId = ownerConvId;
       await api.commit(async (tx) => {
-        const doc = await tx.doc(RemindersDoc, convId);
+        const doc = await tx.doc(RemindersDoc, targetConvId);
         const item = doc.items.find((i) => i.id === id && i.canceledAt === undefined);
         if (!item) throw new Error(messages["remind_cancel_missing"] ?? "remind_cancel_missing");
         item.canceledAt = now;

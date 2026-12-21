@@ -19,6 +19,7 @@ import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { createRecentMessagesOf } from "../fish/tool-surface.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
+import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
 import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
@@ -124,8 +125,8 @@ export interface BootRoundView {
 export interface BootRuntimeDeps {
   runtimeRegistry: RuntimeRegistry;
   chatKeyFor: (conversationId: string | number) => string | undefined;
-  /** chatKey → 当前活跃会话（画师直发时现解析成品落哪个会话）；生产传 sessions.conversationFor。 */
-  conversationFor?: (chatKey: string) => Promise<{ id: ConversationId }>;
+  /** chatKey → 当前活跃会话（画师直发与提醒跨人格唤醒时现解析落哪个会话）；生产传 sessions.conversationFor。 */
+  conversationFor?: (chatKey: string) => Promise<Pick<Conversation, "id"> & Partial<Pick<Conversation, "submit">>>;
   roundView: BootRoundView;
   /**
    * 异步任务协调器（完整 AsyncJobCoordinator，不只控制面）：既是 job_control 的查/取消面，也是 4 个 dispatch_*
@@ -336,6 +337,28 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           await drainLoop();
         },
         log: (message) => console.log(message),
+        ...(deps.conversationFor
+          ? {
+              resolveTarget: async (originConversationId) => {
+                const chatKey = chatKeyFor(originConversationId);
+                if (!chatKey) return undefined;
+                const targetConv = await deps.conversationFor!(chatKey);
+                if (!targetConv || typeof targetConv.submit !== "function") return undefined;
+                const originPersona = personaOf(mappingKeys.get(String(originConversationId)) ?? chatKey);
+                const activePersona = personaOf(mappingKeys.get(String(targetConv.id)) ?? chatKey);
+                return {
+                  conversation: targetConv as {
+                    submit: (
+                      input: { type: "input"; content: string; entry: { kind: string } },
+                      context: unknown,
+                    ) => Promise<{ wait: (context: unknown) => Promise<{ status: string }> }>;
+                  },
+                  originPersona,
+                  activePersona,
+                };
+              },
+            }
+          : {}),
       }),
       inlineVisionOn: (chatKey) => inlineVisionOn(chatKey),
       triggerOf: (roundId) => roundView.triggerOf(String(roundId)),
@@ -454,8 +477,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       const idKey = String(conversationId);
       if (!chatKeys.has(idKey)) chatKeys.set(idKey, baseChatKey(chatKey));
       if (!mappingKeys.has(idKey)) mappingKeys.set(idKey, chatKey);
-      const watch = await fish.harness.snapshot(WatchDoc, Number(conversationId) as never, ctx);
-      applyWatched(chatKey, watch?.people ?? []);
     }
+    await loadActiveWatches(
+      chats,
+      fish.personas,
+      (conversationId) => fish.harness.snapshot(WatchDoc, conversationId as never, ctx),
+      (chatKey, people) => applyWatched(chatKey, people),
+    );
   };
 }

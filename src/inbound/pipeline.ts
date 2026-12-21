@@ -17,6 +17,8 @@ import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { isDrawDirectCommandText } from "../commands/draw.ts";
 import { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
 import { setLookDisabled } from "../tools/look/tool.ts";
@@ -130,6 +132,15 @@ export interface InboundPipelineDeps {
   renderQqScreenshot?: RenderQqScreenshot;
   /** 截图顶栏群名（可选；缺省由取材层省略）。 */
   groupNameOf?: (chatKey: string) => string | undefined;
+  /** 可选：`/切换人格` 落盘后同步刷新宿主内存里的活跃人格特别关注名单。 */
+  onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
+  /** `/eh` 闸前直通命令：白名单群 / 热开关 / 模型链 / 运行器 / 熔断器 / 用量回调。 */
+  ehGroups?: ReadonlySet<string>;
+  browserEnabled?: () => boolean;
+  ehChainOf?: (chatKey: string) => readonly SubagentModelRef[];
+  models?: SubagentModels;
+  modelCircuit?: ModelCircuitBreaker;
+  recordEhUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
 }
 
 export interface InboundPipeline {
@@ -187,6 +198,13 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     screenshotConfig,
     renderQqScreenshot,
     groupNameOf,
+    onPersonaSwitched,
+    ehGroups,
+    browserEnabled,
+    ehChainOf,
+    models,
+    modelCircuit,
+    recordEhUsage,
   } = deps;
 
   const gate = createGate({
@@ -365,6 +383,13 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(screenshotConfig ? { screenshotConfig } : {}),
       ...(renderQqScreenshot ? { renderQqScreenshot } : {}),
       ...(groupNameOf ? { groupNameOf } : {}),
+      ...(onPersonaSwitched ? { onPersonaSwitched } : {}),
+      ...(ehGroups ? { ehGroups } : {}),
+      ...(browserEnabled ? { browserEnabled } : {}),
+      ...(ehChainOf ? { ehChainOf } : {}),
+      ...(models ? { models } : {}),
+      ...(modelCircuit ? { modelCircuit } : {}),
+      ...(recordEhUsage ? { recordEhUsage } : {}),
     });
     return commandHandler(msg, bypass);
   }

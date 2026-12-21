@@ -30,6 +30,8 @@ export interface ReminderItem {
   by: string;
   /** 可选：有明确人物指向时的被提醒对象（昵称/QQ号），到点在提醒文案中软约束 @ 对应的人。 */
   target?: string;
+  /** 可选：设定该提醒时所在的人格名（兼容存量无此字段的历史条目）。 */
+  persona?: string;
   /** 创建时间（epoch ms）。 */
   createdAt: number;
   /** 取消时间（epoch ms）；没有 = 还活着。 */
@@ -65,6 +67,7 @@ export interface ReminderInput {
   repeat: "none" | "daily" | "weekly";
   by: string;
   target?: string;
+  persona?: string;
 }
 
 /** 相位：wait=睡到 at；due=触发（周期任务触发后再睡回 due）。 */
@@ -78,6 +81,18 @@ export interface ReminderResult extends JsonObject {
   canceledAt?: number;
 }
 
+/** 跨人格到点投递目标：解析原提醒所在群当前活跃会话与来源/活跃人格名。 */
+export interface ReminderTargetResolution {
+  conversation: {
+    submit: (
+      input: { type: "input"; content: string; entry: { kind: string } },
+      context: unknown,
+    ) => Promise<{ wait: (context: unknown) => Promise<{ status: string }> }>;
+  };
+  originPersona?: string;
+  activePersona?: string;
+}
+
 /** 任务运行需要的宿主回调（runtime 注入，全部懒取）。 */
 export interface ReminderHost {
   /** 到点注入轮的文案模板（prompt/messages.md 的 reminder_due）。 */
@@ -86,6 +101,8 @@ export interface ReminderHost {
   drain: () => Promise<void>;
   /** 日志。 */
   log: (message: string) => void;
+  /** 可选：到点时解析当前群活跃人格会话；缺省或返回 undefined 时回退原会话。 */
+  resolveTarget?: (originConversationId: number) => Promise<ReminderTargetResolution | undefined>;
 }
 
 /** 周期任务的下一次到点：从原始 at 按周期推进到 now 之后（不按时钟漂移）。 */
@@ -96,15 +113,39 @@ export function nextDueAt(at: number, repeat: "daily" | "weekly", now: number): 
   return next;
 }
 
-/** 渲染定时任务到点注入轮的文案：有 target 时走 reminder_due_targeted 附带 @ 软约束。 */
+/** 渲染定时任务到点注入轮的文案：有 target 附带 @ 软约束，跨人格接手时走 reminder_due_cross*。 */
 export function renderReminderDue(
   messages: Record<string, string>,
-  input: Pick<ReminderInput, "note" | "by" | "target">,
+  input: Pick<ReminderInput, "note" | "by" | "target" | "persona">,
+  options?: { activePersona?: string; originPersona?: string },
 ): string {
   const by = input.by.length > 0 ? input.by : "大家";
   const target = (input.target ?? "").trim();
-  const raw =
-    target.length > 0
+  const originPersona = (input.persona ?? options?.originPersona ?? "").trim();
+  const activePersona = (options?.activePersona ?? "").trim();
+  const crossPersona = originPersona.length > 0 && activePersona.length > 0 && originPersona !== activePersona;
+  const raw = crossPersona
+    ? target.length > 0
+      ? renderTemplate(
+          messages["reminder_due_cross_targeted"] ??
+            "[定时任务到点] 「{{persona}}」留下的提醒（{{by}}提的）：{{note}}（请 @ {{target}}）",
+          {
+            note: input.note,
+            by,
+            target,
+            persona: originPersona,
+          },
+        )
+      : renderTemplate(
+          messages["reminder_due_cross"] ??
+            "[定时任务到点] 「{{persona}}」留下的提醒（{{by}}提的）：{{note}}",
+          {
+            note: input.note,
+            by,
+            persona: originPersona,
+          },
+        )
+    : target.length > 0
       ? renderTemplate(messages["reminder_due_targeted"] ?? "[定时任务到点] {{note}}（请 @ {{target}}）", {
           note: input.note,
           by,
@@ -150,9 +191,14 @@ export function makeReminderTask(host: ReminderHost): Task<ReminderInput, Remind
           return;
         }
 
+        // 到点动态解析当前群活跃人格会话；缺省或返回 undefined 时平稳回退原会话
+        const resolved = await host.resolveTarget?.(runtime.conversationId);
         // 到点注入一轮：文案模板来自 prompt/messages.md，缺了用硬兜底（不阻塞触发）
-        const content = renderReminderDue(host.messages(), input);
-        const conv = await runtime.conversation(runtime.conversationId, context);
+        const content = renderReminderDue(host.messages(), input, {
+          activePersona: resolved?.activePersona,
+          originPersona: resolved?.originPersona,
+        });
+        const conv = resolved?.conversation ?? (await runtime.conversation(runtime.conversationId, context));
         if (!conv) {
           host.log(`[鱼缸] reminder ${selfId} no conversation`);
           await runtime.commit(async (tx) => {

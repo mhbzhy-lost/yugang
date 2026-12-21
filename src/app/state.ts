@@ -233,6 +233,7 @@ export const config = {
   groups: (process.env.GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   bypassGroups: (process.env.BYPASS_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   drawGroups: (process.env.DRAW_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  ehGroups: new Set((process.env.EH_GROUPS ?? "").split(",").map((s) => s.trim()).filter(Boolean)),
   // 周报群：每周日 21 点把这一周的群画像发到这个群（留空 = 不发）
   weeklyGroupId: process.env.WEEKLY_GROUP_ID ?? "",
   /** 平台开关：QQ 默认开（显式 false 才关）；微信默认关，开之前先 npm run wechat login。 */

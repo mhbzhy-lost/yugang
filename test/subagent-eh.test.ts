@@ -389,7 +389,10 @@ test("agents/eh：loadAgentBundle 装配唯一工具 eh_browse（参数形状与
   const tool = bundle.tools[0]!;
   assert.ok(tool.description.length > 0);
   assert.equal(tool.parameters.type, "object");
-  assert.deepEqual(Object.keys(tool.parameters.properties ?? {}).sort(), ["action", "downloadCover", "limit", "page", "query", "site", "url"]);
+  assert.deepEqual(
+    Object.keys(tool.parameters.properties ?? {}).sort(),
+    ["action", "downloadCover", "excludeCategories", "limit", "minRating", "next", "page", "period", "query", "site", "url"],
+  );
   assert.deepEqual(tool.parameters.required, ["action"]);
   assert.equal(tool.parameters.additionalProperties, false);
   // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面
@@ -454,22 +457,25 @@ test("createEhSubagentTools：search / page / gallery 的 verifiedUrls 恰为内
   assert.deepEqual(tools.map((t) => t.name), ["eh_browse"]);
   assert.deepEqual(tools.map((t) => t.parameters), [bundle.tools[0]!.parameters], "参数 Schema 原样来自 agents/eh/tools.json");
 
+  const toEHentai = (u: string) => u.replace("https://exhentai.org/", "https://e-hentai.org/");
+  const pagePairs = PAGE_LINKS.flatMap((u) => [u, toEHentai(u)]);
+
   const search = await tools[0]!.execute({ action: "search", site: "exhentai", query: "stockings" }, ctx());
   assert.equal(search.isError, undefined);
   assert.match(search.text, /4404649/);
-  assert.deepEqual(search.verifiedUrls, [SEARCH_FINAL_URL, GALLERY_URL], "search：finalUrl + 画廊规范链接");
+  assert.deepEqual(search.verifiedUrls, [SEARCH_FINAL_URL, GALLERY_URL, E_HENTAI_GALLERY_URL], "search：finalUrl + 双站画廊规范链接");
   assert.deepEqual(search.mediaPaths, []);
-  assert.deepEqual([...seenLinksOf(jobId)], [SEARCH_FINAL_URL, GALLERY_URL], "内核按 jobId 登记 seen-links");
+  assert.deepEqual([...seenLinksOf(jobId)], [SEARCH_FINAL_URL, GALLERY_URL, E_HENTAI_GALLERY_URL], "内核按 jobId 登记 seen-links（含双站规范等价链接）");
 
   const page = await tools[0]!.execute({ action: "page", url: GALLERY_URL, page: 1 }, ctx());
   assert.equal(page.isError, undefined);
-  assert.deepEqual(page.verifiedUrls, [PAGE_LINKS[0], PAGE_LINKS[1]], "page：画廊链接已登记过，本次新增命中的阅读页 + nextUrl");
+  assert.deepEqual(page.verifiedUrls, [PAGE_LINKS[0], toEHentai(PAGE_LINKS[0]!), PAGE_LINKS[1], toEHentai(PAGE_LINKS[1]!)], "page：画廊链接已登记过，本次新增命中的双站阅读页 + nextUrl");
   assert.equal(page.mediaPaths?.length, 1);
   assert.equal(existsSync(join(fixture.mediaRoot, page.mediaPaths![0]!)), true);
 
   const gallery = await tools[0]!.execute({ action: "gallery", url: GALLERY_URL, downloadCover: true }, ctx());
   assert.equal(gallery.isError, undefined);
-  assert.deepEqual(gallery.verifiedUrls, [PAGE_LINKS[2]], "gallery：画廊链接与前两页阅读链接已登记过，本次只新增第三页");
+  assert.deepEqual(gallery.verifiedUrls, [PAGE_LINKS[2], toEHentai(PAGE_LINKS[2]!)], "gallery：画廊链接与前两页阅读链接已登记过，本次只新增第三页双站链接");
   assert.equal(gallery.mediaPaths?.length, 1);
   assert.match(gallery.mediaPaths![0]!, /^eh\/\d{13}-[0-9a-f]{8}\.png$/);
   assert.equal(existsSync(join(fixture.mediaRoot, gallery.mediaPaths![0]!)), true);
@@ -482,7 +488,7 @@ test("createEhSubagentTools：search / page / gallery 的 verifiedUrls 恰为内
 
   // 内核显式登记的全集 = 三次调用新增项之并；未核验地址一个都不在里面
   const all = [...new Set([...(search.verifiedUrls ?? []), ...(page.verifiedUrls ?? []), ...(gallery.verifiedUrls ?? [])])];
-  assert.deepEqual(all, [SEARCH_FINAL_URL, GALLERY_URL, ...PAGE_LINKS]);
+  assert.deepEqual(all, [SEARCH_FINAL_URL, GALLERY_URL, E_HENTAI_GALLERY_URL, ...pagePairs]);
   for (const bad of UNVERIFIED_URLS) {
     assert.equal(all.includes(bad), false, `${bad} 未核验，绝不进 verifiedUrls`);
     assert.equal(seenLinksOf(jobId).has(bad), false);
@@ -555,7 +561,13 @@ test("编排闭环：search → gallery（下封面）→ page 抓原图落 medi
     assert.match(rel, EH_MEDIA_RE);
     assert.equal(existsSync(join(fixture.mediaRoot, rel)), true);
   }
-  assert.deepEqual([...event.verifiedUrls], [SEARCH_FINAL_URL, GALLERY_URL, ...PAGE_LINKS]);
+  const expectedPairs = [
+    SEARCH_FINAL_URL,
+    GALLERY_URL,
+    E_HENTAI_GALLERY_URL,
+    ...PAGE_LINKS.flatMap((u) => [u, u.replace("https://exhentai.org/", "https://e-hentai.org/")]),
+  ];
+  assert.deepEqual([...event.verifiedUrls], expectedPairs);
   for (const bad of UNVERIFIED_URLS) assert.equal(event.verifiedUrls.includes(bad), false, `未核验链接 ${bad} 绝不进 verifiedUrls`);
   assert.equal(readdirSync(join(fixture.mediaRoot, "eh")).length, 2);
 
@@ -570,7 +582,7 @@ test("编排闭环：search → gallery（下封面）→ page 抓原图落 medi
   assert.equal(round.entryKind, MEMORY_SUBAGENT_RESULT_KIND);
   assert.equal(round.reply, false);
   assert.equal(round.registerInFlight, true);
-  assert.deepEqual([...(round.pendingSeenUrls ?? [])], [SEARCH_FINAL_URL, GALLERY_URL, ...PAGE_LINKS]);
+  assert.deepEqual([...(round.pendingSeenUrls ?? [])], expectedPairs);
   for (const bad of UNVERIFIED_URLS) assert.equal((round.pendingSeenUrls ?? []).includes(bad), false, `模型总结里的编造链接 ${bad} 不进回注轮 seen-links`);
 
   // 3) 回注帧：子代理回执 + 简述 + 模型总结 + 宿主追加的落盘图路径；单层 untrusted 边界
@@ -617,7 +629,14 @@ test("派单时 url 规范化为白名单规范链接进任务帧；只给 task 
   assert.match(taskFrame, /起点：https:\/\/e-hentai\.org\/g\/4404649\/5a3d4b93de\//);
   assert.doesNotMatch(taskFrame, /http:\/\/|\?p=1|#comments/, "任务帧只放规范链接");
   assert.equal(fixture.settled[0]!.status, "ok");
-  assert.deepEqual([...fixture.settled[0]!.verifiedUrls], [E_HENTAI_GALLERY_URL, ...PAGE_LINKS]);
+  assert.deepEqual(
+    [...fixture.settled[0]!.verifiedUrls],
+    [
+      E_HENTAI_GALLERY_URL,
+      GALLERY_URL,
+      ...PAGE_LINKS.flatMap((u) => [u, u.replace("https://exhentai.org/", "https://e-hentai.org/")]),
+    ],
+  );
 });
 
 test("拿不到本轮 round 不拒单（起点只是锦上添花）：任务照跑，回注不带 originMsgId / quoteIds", async () => {
@@ -754,7 +773,8 @@ test("热开关 / 模型链 / 并发槽 / 停机态：关闭回 eh_dispatch_disa
   await tool.execute({ task: "找本子" } as never, apiFor(fixture.conversationId), ctx() as never);
   assert.equal(await rejection(() => tool.execute({ task: "再找一个" } as never, apiFor(fixture.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_inflight"]);
   await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "首个任务收尾");
-  assert.equal(fixture.settled[0]!.status, "ok", "模型只回文本也算跑完");
+  assert.equal(fixture.settled[0]!.status, "failed", "一次工具都没调直接编文本必须降级为 failed");
+  assert.deepEqual(fixture.settled[0]!.verifiedUrls, [], "零工具调用失败不得留 verifiedUrls");
   assert.equal(fixture.harness.submitted[0]!.pendingSeenUrls, undefined);
   await fixture.harness.coordinator.stop();
   assert.equal(await rejection(() => tool.execute({ task: "停机后" } as never, apiFor(fixture.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_stopped"]);
@@ -843,8 +863,40 @@ test("派单 chatKey fail-closed：chatKeyOf 未注入 / 返回空 / 吐回裸 c
     assert.equal(fixture.harness.coordinator.listForChat(fixture.conversationId).length, 0, "裸 conversationId 绝不成为协调器 chatKey（幽灵群会话）");
     assert.equal(fixture.calls.length, 0, "拒单不起 EH 管家");
   }
-  // 合法三段式 chatKey 照常受理
+  // 合法三段式 chatKey 照常受理；零工具调用降级 failed
   const ok = makeFixture({ replies: [textMsg("x")] });
   assert.equal(text(await createDispatchEhTool(DISPATCH_MANIFEST, ok.deps)!.execute({ task: "找 stockings 的本子" } as never, apiFor(ok.conversationId), ctx() as never)), RECEIPTS["eh_dispatch_accepted"]);
   await waitFor(() => ok.settled.length === 1, "合法 chatKey 任务收尾");
+});
+
+test("runEhSubagent：传入起点 url 且至少一次工具成功时，verifiedUrls 必含起点双站规范链接；ehEquivalentUrls 不透传非规范 query/port", async () => {
+  const { ehEquivalentUrls } = await import("../src/tools/eh_browse/tool.ts");
+  assert.deepEqual(
+    ehEquivalentUrls("http://exhentai.org:8443/g/4404649/5A3D4B93DE/?p=2#comments"),
+    ["https://exhentai.org/g/4404649/5a3d4b93de/", "https://e-hentai.org/g/4404649/5a3d4b93de/"],
+  );
+  assert.deepEqual(
+    ehEquivalentUrls("https://evil.example.com/g/1/abc/"),
+    ["https://evil.example.com/g/1/abc/"],
+  );
+
+  // 子代理成功执行 search 后，传入的起点 url 必须被显式并入 outcome.verifiedUrls（去重）
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }]),
+      textMsg("找到了"),
+    ],
+  });
+  const startUrl = "https://e-hentai.org/g/9999999/0123456789/";
+  const res = await runEhSubagent(subagentInput(fixture, { url: startUrl, jobId: "job-eh-start-url" }));
+  assert.equal(res.outcome.status, "ok");
+  assert.ok(res.outcome.verifiedUrls.includes(startUrl));
+  assert.ok(res.outcome.verifiedUrls.includes("https://exhentai.org/g/9999999/0123456789/"));
+  assert.equal(res.outcome.verifiedUrls.filter((u) => u === startUrl).length, 1, "应去重");
+
+  // 零工具调用直接回文本 -> 必须 failed 且 verifiedUrls 为空
+  const zero = makeFixture({ replies: [textMsg("我猜是某本")] });
+  const zeroRes = await runEhSubagent(subagentInput(zero, { url: startUrl, jobId: "job-eh-zero-calls" }));
+  assert.equal(zeroRes.outcome.status, "failed");
+  assert.deepEqual(zeroRes.outcome.verifiedUrls, []);
 });
