@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -232,6 +232,25 @@ test("scripts/memory.ts --report CLI 子进程输出合法 JSON 且拦截冲突�
         stdio: "pipe",
       });
     });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scripts/memory.ts 只读查看：空 SQLite 库（无任何表）不抛 no such table，缺表按 0 条处理并以退出码 0 收尾", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-mem-cli-empty-"));
+  try {
+    // 只有文件、没有任何表：从未被 pi-durable 初始化过的空库（部署首启 / 手工建错位置都会遇到）
+    new DatabaseSync(join(dir, "fish.db")).close();
+    const env = { ...process.env, YUGANG_HOME: dir };
+    const view = spawnSync(process.execPath, [SCRIPT_PATH], { env, encoding: "utf8" });
+    assert.equal(view.status, 0, `无参数只读查看应以退出码 0 结束：${view.stderr}`);
+    assert.doesNotMatch(`${view.stdout}${view.stderr}`, /no such table/i, "空库只读查看不得抛 no such table");
+    assert.match(view.stdout, /还没有任何人格的记忆/);
+    const pending = spawnSync(process.execPath, [SCRIPT_PATH, "--pending"], { env, encoding: "utf8" });
+    assert.equal(pending.status, 0, `--pending 应以退出码 0 结束：${pending.stderr}`);
+    assert.doesNotMatch(`${pending.stdout}${pending.stderr}`, /no such table/i);
+    assert.match(pending.stdout, /还没有任何待审记忆/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

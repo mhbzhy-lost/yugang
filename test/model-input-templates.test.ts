@@ -44,7 +44,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { DISABLED_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 import { withContext, type BurstMessage, type RecentChatMessage } from "../src/qq/debounce.ts";
 import { planRoundImages, rewriteRoundForwardImages } from "../src/qq/round-images.ts";
 import {
@@ -78,12 +78,11 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = join(ROOT, "src", "tools");
 
-/** 文案表 = 生产的合并视图（prompt/messages.md + active 工具包 messages，同 loader.ts L119-125）。 */
+/** 文案表 = prompt/messages.md + 全部工具包 messages（历史停用包已删除，不再需要过滤；撞车由 mergeToolMessages 抛错）。 */
 function productionMessages(): Record<string, string> {
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  const active = new Map([...manifests].filter(([name]) => !DISABLED_TOOL_PACKAGES.has(name)));
-  mergeToolMessages(active, prompts.messages);
+  mergeToolMessages(manifests, prompts.messages);
   return prompts.messages;
 }
 
@@ -116,6 +115,9 @@ function incoming(partial: Omit<Partial<IncomingMessage>, "chatKey" | "userId" |
   messageId: number;
 }): IncomingMessage {
   return {
+    // 锚点缺省与单条整组（burstLine(1, …)）同序号：背景匹配只认 arrivalSeq / messageId，不再有同人同话兜底；
+    // 显式传了 arrivalSeq 的用例经下面的展开覆盖
+    arrivalSeq: 1,
     mentionsBot: false,
     mentions: [],
     images: [],

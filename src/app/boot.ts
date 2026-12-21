@@ -211,20 +211,13 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         };
       },
       toolTimeoutSeconds: fishConfig().config.toolTimeoutSeconds,
-      // sandbox_import / sandbox_export 走原生二进制流（HTTP 超时 45s），给到 60s 以容纳读盘与传输
-      // 单次工具超时覆盖（秒）：draw / qwen_draw / wan_gif / browser / eh_browse / sandbox_import / sandbox_export 已下沉为
-      // 子代理内核（主鱼面不再经 withToolTimeout 包装它们），条目仅为测试开关暴露内部包时保留；
-      // screenshot_messages 取材预取（≤8s）+ 渲染（≤20s）+ 余量 = 45s（缺省 toolTimeoutSeconds 不够一次慢渲染）
+      // 单次工具超时覆盖（秒）：只列主鱼工具面真实注册的工具（按 tool.name 匹配，经 installToolSurface 的 wrapSurfaceTool 生效）；
+      // draw / qwen_draw / wan_gif / browser / eh_browse / sandbox_import / sandbox_export 已下沉为子代理内核，主鱼面不再经
+      // withToolTimeout 包装它们（也没有任何测试开关能把它们挂回主鱼面），不得在此保留死条目。
+      // say_voice：TTS 合成慢；video：卡片取材 / 下载；screenshot_messages：取材预取（≤8s）+ 渲染（≤20s）+ 余量 = 45s（缺省不够一次慢渲染）
       toolTimeoutOverrides: {
         say_voice: 250,
         video: 90,
-        draw: 1800,
-        qwen_draw: 600,
-        wan_gif: 1200,
-        browser: 420,
-        eh_browse: 90,
-        sandbox_import: 60,
-        sandbox_export: 60,
         screenshot_messages: 45,
       },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
@@ -294,7 +287,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onSandboxJobSettled: (event) => console.log(`[鱼缸] 沙盒后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
-      onRepoJobSettled: (event) => console.log(`[鱼缸] 代码助理后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),

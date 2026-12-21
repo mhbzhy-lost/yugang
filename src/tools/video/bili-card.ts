@@ -1,5 +1,5 @@
 /**
- * bili_video —— 终选核实一条 B 站视频（外部计划 Task E3）。
+ * B 站视频核实卡片内核（video 工具 `mode: "card"` 的唯一实现，2026-12-21 从已删除的 bili_video 工具包迁出）。
  *
  * bili_search 的漏斗给出候选后，深看/分享前用这条把最后疑点核掉：
  *   1. 完整数据卡片：播放/弹幕/赞/币/收藏/分享、时长、发布时间、简介、分区（view 端点）；
@@ -12,30 +12,23 @@
  * bili-client 映射的就是它，其余分段的弹幕不拉（终选核实不需要逐段）。
  *
  * 不可信数据边界：B 站返回的一切文本（标题/简介/UP 名/分区/认证描述/评论/弹幕）都是
- * 陌生人输入，出本工具前统一过 sanitizeExternalText（bidi/零宽剔除、控制字符收敛、
+ * 陌生人输入，出本内核前统一过 sanitizeExternalText（bidi/零宽剔除、控制字符收敛、
  * 按码点截断）；数字字段由 bili-client 映射成 number，原始 JSON 不出客户端。
- *
- * 全部 B 站请求经 bili-client 共享单例（频控/预算/熔断与 video 共用一份）。
- * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
  */
-import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { getBiliClient, isValidBvid, type BiliClient } from "../../external/bili-client.ts";
+import { type BiliClient } from "../../external/bili-client.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
-import { renderTemplate } from "../../prompt/index.ts";
-import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-
-/** args 静态类型：与 TOOL.md 的参数 Schema 一一对应；运行时 Schema 只有 manifest 这一份。 */
-interface BiliVideoArgs {
-  bvid: string;
-  withComments?: boolean;
-  withDanmaku?: boolean;
-}
 
 /** 文本字段各自的清洗上限（字）：卡片紧凑可读，口碑信号按合同收窄。 */
 const LIMITS = { title: 80, name: 30, tname: 20, desc: 200, officialDesc: 60, reply: 50, danmaku: 40 };
 const HOT_REPLIES = 5;
 const HIGH_ENERGY = 10;
+
+/** card 模式的入参（与 video TOOL.md 的 bvid / withComments / withDanmaku 三字段一一对应）。 */
+export interface BiliCardArgs {
+  bvid: string;
+  withComments?: boolean;
+  withDanmaku?: boolean;
+}
 
 function fmtDuration(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -102,7 +95,7 @@ function pickHighEnergy(danmaku: { time: number; text: string }[], limit: number
  */
 export async function buildBiliVideoReport(
   client: BiliClient,
-  args: { bvid: string; withComments?: boolean; withDanmaku?: boolean },
+  args: BiliCardArgs,
   signal?: AbortSignal,
 ): Promise<string> {
   const isCancelled = (error: unknown): boolean =>
@@ -177,39 +170,4 @@ export async function buildBiliVideoReport(
   }
 
   return lines.join("\n");
-}
-
-export function createBiliVideoTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
-  return defineTool({
-    name: manifest.name,
-    description: toolFullDescription(manifest),
-    callers: ["model"],
-    parameters: manifestParameters<BiliVideoArgs>(manifest),
-    execute: async (args, _api, context) => {
-      const bvid = args.bvid.trim();
-      if (!isValidBvid(bvid)) {
-        throw new Error(deps.prompts.messages["bili_video_invalid"] ?? "这不是合法的 BV 号");
-      }
-      const signal = context?.abortSignal;
-      let text: string;
-      try {
-        text = await buildBiliVideoReport(
-          getBiliClient(),
-          {
-            bvid,
-            withComments: args.withComments === true,
-            withDanmaku: args.withDanmaku === true,
-          },
-          signal,
-        );
-      } catch (error) {
-        if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          renderTemplate(deps.prompts.messages["bili_video_failed"] ?? "视频卡片没取到", { bvid, detail }),
-        );
-      }
-      return { output: [{ type: "text", text }] };
-    },
-  });
 }

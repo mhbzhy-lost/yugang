@@ -17,7 +17,7 @@ import { AGENTS_ROOT } from "../src/paths.ts";
 import { auditAgents, auditPrompts, loadAgentBundle, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, renderTemplate } from "../src/prompt/index.ts";
 import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
-import { mergeToolMessages, DISABLED_TOOL_PACKAGES, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
@@ -56,14 +56,12 @@ const AGENT_FILES = [
   "eh/tools.json",
   "sandbox/system.md",
   "sandbox/tools.json",
-  "repo/system.md",
-  "repo/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
 ];
-/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、沙盒、代码助理、Clean 多轮表情包管理）。 */
+/** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、沙盒、Clean 多轮表情包管理；代码助理 repo 已于 2026-12-21 删除）。 */
 const AGENT_DIRS = [
-  "browser", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "repo", "research", "sandbox",
+  "browser", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "research", "sandbox",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -481,11 +479,11 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     const defined = new Set(Object.keys(fish.prompts.messages));
     assert.deepEqual([...defined].filter((k) => !referenced.has(k)), [], "合并视图里有没人用的文案（中心或工具块）");
     // 两处定义的 key 不许重复：合并视图条数 = 中心条数 + 各 active 工具块条数
-    //（disabled 包（DISABLED_TOOL_PACKAGES，2026-11-04 T3）与子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，
-    // 2026-12-15 工具全面异步化）的 tool-messages 都不并入主鱼中心视图，完整性校验照旧但不计入 active 断言）
+    //（子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化）的 tool-messages 不并入主鱼中心视图，
+    // 完整性校验照旧但不计入 active 断言；8 个历史停用包已整目录删除，不再有 disabled 过滤）
     const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
     const internalManifests = new Map([...manifests].filter(([name]) => SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
-    const activeManifests = new Map([...manifests].filter(([name]) => !DISABLED_TOOL_PACKAGES.has(name) && !SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
+    const activeManifests = new Map([...manifests].filter(([name]) => !SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
     const toolKeys = [...activeManifests.values()].flatMap((m) => Object.keys(m.messages));
     assert.equal(new Set(toolKeys).size, toolKeys.length, "不同工具的 tool-messages 里有重复 key");
     assert.equal(
@@ -503,7 +501,7 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
       for (const file of ["schema.json", "tool.ts"]) assert.ok(existsSync(join(TOOL_ROOT, name, file)), `src/tools/${name}/${file} 缺失`);
     }
 
-    // 工具包：每个 active TOOL.md 都要对应一个真实注册的工具（disabled / 子代理内部包不进工具面）
+    // 工具包：每个 active TOOL.md 都要对应一个真实注册的工具（子代理内部包不进工具面）
     assert.deepEqual(
       [...activeManifests.keys()].filter((name) => !fish.toolNames.includes(name)),
       [],

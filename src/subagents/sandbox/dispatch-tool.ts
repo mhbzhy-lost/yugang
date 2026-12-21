@@ -21,16 +21,14 @@
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它）；回执文案逐 key 字面取（prompt 审查的死文案扫描
  * 只认 messages["…"] 这种写法），缺 key 退化成 key 名——与其它工具 `messages["x"] ?? "x"` 的容错一致。
  */
-import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
-import { AGENTS_ROOT } from "../../paths.ts";
-import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
-import { parseChatAddress } from "../../channel/address.ts";
+import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import type { AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentModelRef } from "../types.ts";
+import { enqueueOrMapError, loadDispatchBoilerplate, logSubagentCrash, readCurrentRound, resolveDispatchChatKey } from "../dispatch-common.ts";
 import { SANDBOX_SUBAGENT_KIND, SANDBOX_SUBAGENT_TIMEOUT_MS, runSandboxSubagent, type SandboxSubagentResult } from "./index.ts";
 
 export { SANDBOX_SUBAGENT_KIND };
@@ -76,25 +74,11 @@ export interface DispatchSandboxExtraDeps {
 
 export type DispatchSandboxDeps = ToolPackageDeps & DispatchSandboxExtraDeps;
 
-/**
- * 当前会话所属 chatKey：sessionScope 优先（与 browser 工具同口径），其次 chatKeyOf；两者都给不出合法三段式地址
- * （platform:kind:id）时返回 undefined，由调用方 fail-closed 拒单——绝不回退裸 conversationId（回注阶段会按它新建幽灵群会话）。
- */
-function chatKeyOf(deps: DispatchSandboxDeps, conversationId: string): string | undefined {
-  for (const raw of [deps.sessionScopeOf?.(conversationId)?.chatKey, deps.chatKeyOf?.(conversationId)]) {
-    if (typeof raw === "string" && parseChatAddress(raw) !== undefined) return raw;
-  }
-  return undefined;
-}
-
 export function createDispatchSandboxTool(manifest: ToolManifest, deps: DispatchSandboxDeps): ToolRegistration | undefined {
-  const coordinator = deps.asyncJobCoordinator;
-  if (!coordinator) return undefined;
   // 装配包在工厂期读一次（缺文件 / 空文件 / Schema 不合法直接抛错拒启，与 loadPrompts 同口径）
-  const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, "sandbox");
-  const messages = deps.prompts.messages;
-  const say = (key: string, vars: Record<string, string> = {}): string =>
-    renderTemplate(manifest.messages[key] ?? messages[key] ?? key, vars);
+  const boilerplate = loadDispatchBoilerplate(manifest, deps, "sandbox");
+  if (!boilerplate) return undefined;
+  const { coordinator, bundle, say } = boilerplate;
 
   return defineTool({
     name: manifest.name,
@@ -122,10 +106,7 @@ export function createDispatchSandboxTool(manifest: ToolManifest, deps: Dispatch
 
       // 2. 引用锚点：能拿到本轮 round 就冻结 trigger 快照；拿不到不阻止派单
       const convKey = String(api.conversationId);
-      const live = (await api.snapshot(LiveDoc, api.conversationId, context).catch(() => undefined)) as
-        | { run?: { inputs?: unknown[] } }
-        | undefined;
-      const round = live?.run?.inputs?.[0];
+      const round = await readCurrentRound(api, api.conversationId, context, { swallowError: true });
       const originMsgId = round !== undefined ? deps.triggerOf?.(round)?.messageId : undefined;
 
       // 3. 沙盒可用性（注入桩或 sandboxUrl 二选一；都没有 fail closed，不起子代理）
@@ -137,27 +118,22 @@ export function createDispatchSandboxTool(manifest: ToolManifest, deps: Dispatch
       if (candidates.length === 0 || !deps.models) throw new Error(say("sandbox_dispatch_no_model"));
 
       // 5. 并发槽：同群同 kind 单飞；停机后拒绝
-      const chatKey = chatKeyOf(deps, convKey);
+      const chatKey = resolveDispatchChatKey(deps, convKey, { preferScope: true });
       if (chatKey === undefined) {
         const text = say(CHAT_UNKNOWN_KEY);
         throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
       }
-      let handle: ReturnType<typeof coordinator.enqueue>;
-      try {
-        handle = coordinator.enqueue({
-          chatKey,
-          kind: SANDBOX_SUBAGENT_KIND,
-          brief: task.slice(0, BRIEF_MAX),
-          ...(originMsgId !== undefined ? { originMsgId } : {}),
-          timeoutMs: SANDBOX_DISPATCH_JOB_TIMEOUT_MS,
-        });
-      } catch (error) {
-        if (error instanceof AsyncJobBusyError) {
-          throw new Error(say(error.reason === "slot_busy" ? "sandbox_dispatch_inflight" : "sandbox_dispatch_group_busy"));
-        }
-        if (error instanceof AsyncJobsStoppedError) throw new Error(say("sandbox_dispatch_stopped"));
-        throw error;
-      }
+      const handle = enqueueOrMapError(coordinator, {
+        chatKey,
+        kind: SANDBOX_SUBAGENT_KIND,
+        brief: task.slice(0, BRIEF_MAX),
+        ...(originMsgId !== undefined ? { originMsgId } : {}),
+        timeoutMs: SANDBOX_DISPATCH_JOB_TIMEOUT_MS,
+      }, {
+        inflight: () => say("sandbox_dispatch_inflight"),
+        groupBusy: () => say("sandbox_dispatch_group_busy"),
+        stopped: () => say("sandbox_dispatch_stopped"),
+      });
       const jobId = handle.jobId;
       const models = deps.models;
       const circuit = deps.modelCircuit;
@@ -206,7 +182,7 @@ export function createDispatchSandboxTool(manifest: ToolManifest, deps: Dispatch
           }
         }
       })().catch((error: unknown) => {
-        console.error(`[fish] sandbox subagent job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+        logSubagentCrash("sandbox", error);
       });
 
       return { output: [{ type: "text", text: say("sandbox_dispatch_accepted") }] };

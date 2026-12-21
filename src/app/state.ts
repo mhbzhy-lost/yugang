@@ -131,11 +131,6 @@ export function getFish(): Fish {
   return fishInstance;
 }
 
-/** 已装配的运行时 Fish：本地生产宿主 smoke 与运维适配共用，不增加第二个实例。 */
-export function runtimeFish(): Fish {
-  return getFish();
-}
-
 /**
  * 重耗时工具的「正在执行」文案（prompt/messages.md 的 working_*）：逐个显式取，
  * key 拼错只会拿到空文案不发，不报错。

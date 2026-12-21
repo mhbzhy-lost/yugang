@@ -39,13 +39,14 @@ import { DATA_HOME as HOME, MEMORY_VECTORS_PATH, PROMPT_ROOT } from "../src/path
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, type Session } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels } from "../src/model/models.ts";
+import { dbHasTables, encodeIndexedText, openFishDbReadOnly, querySessionDocs } from "../src/records/fish-db-readonly.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { isPrivateChatKey } from "../src/channel/address.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
@@ -196,29 +197,16 @@ if (writeMode) {
 
 /** 只读查看：审批写操作之外的一切都走这条通道。 */
 function readDb(): DatabaseSync {
-  return new DatabaseSync(DB_PATH, { readOnly: true });
+  return openFishDbReadOnly(DB_PATH);
 }
 
 /**
- * session 级文档的当前值：documents 表的最新 incarnation join 最新 base 版本。
- * kind / key_value 都是 JSON 编码存储（encodeIndexedString），session 的 owner 是 0；
- * checkpointWhen 恒真，最新 base 就是完整值，不需要回放 delta。
+ * session 级文档的当前值：复用共享只读层 `querySessionDocs`（最新 incarnation 的最新 base 版本；
+ * pi-durable 的 kind / key_value 都是 JSON 编码的索引字符串，session 的 owner 是 0）。
+ * 本脚本的 key 都是人格名 / chatKey，`NULL` 键（手工库形态）按空串处理。
  */
 function sessionDocs(db: DatabaseSync, kind: string, family: number): { key: string; value: unknown }[] {
-  const rows = db
-    .prepare(
-      `SELECT d.key_value AS key_value, r.content AS content
-       FROM documents d
-       JOIN document_revisions r
-         ON r.document_id = d.id AND r.kind = 'base'
-         AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                      WHERE r2.document_id = d.id AND r2.kind = 'base')
-       WHERE d.kind = ? AND d.scope_kind = 'session' AND d.owner_id = 0
-         AND d.family = ? AND d.retired_at IS NULL
-       ORDER BY d.id`,
-    )
-    .all(JSON.stringify(kind), family) as { key_value: string; content: string }[];
-  return rows.map((row) => ({ key: JSON.parse(row.key_value) as string, value: JSON.parse(row.content) }));
+  return querySessionDocs(db, kind, family).map((doc) => ({ key: doc.key ?? "", value: doc.value }));
 }
 
 /** chatKey 形状（scheme:… 前缀）：用来识别旧 chatKey 级 memory key 与剥离映射键后缀。 */
@@ -420,167 +408,173 @@ if (rawDeleteId !== undefined) {
 } else {
   // ---------------------------------------------------------------- 只读查看
   const db = readDb();
+  try {
+    // 会话映射：chats 的键是映射键（chatKey 或 chatKey#人格，同群多人格会有多个），
+    // personas 的键是原始 chatKey → 当前人格名。记忆 key 与两者都无关，这里只用于
+    // 「该人格当前在哪些会话活跃」的展示与 --chat 解析。
+    const chatsDoc = sessionDocs(db, "fish.chats", 0).map((doc) => doc.value as { chats?: Record<string, number>; personas?: Record<string, string> }).at(0);
+    const personas: Record<string, string> = chatsDoc?.personas ?? {};
+    const personaOfChat = (chatKey: string): string => personas[chatKey] ?? DEFAULT_PERSONA_KEY;
 
-  // 会话映射：chats 的键是映射键（chatKey 或 chatKey#人格，同群多人格会有多个），
-  // personas 的键是原始 chatKey → 当前人格名。记忆 key 与两者都无关，这里只用于
-  // 「该人格当前在哪些会话活跃」的展示与 --chat 解析。
-  const chatsDoc = sessionDocs(db, "fish.chats", 0).map((doc) => doc.value as { chats?: Record<string, number>; personas?: Record<string, string> }).at(0);
-  const personas: Record<string, string> = chatsDoc?.personas ?? {};
-  const personaOfChat = (chatKey: string): string => personas[chatKey] ?? DEFAULT_PERSONA_KEY;
-
-  // 人格 → 当前活跃的会话（原始 chatKey，按字母序）
-  const chatsByPersona = new Map<string, string[]>();
-  for (const mappingKey of Object.keys(chatsDoc?.chats ?? {})) {
-    const base = baseChatKeyOf(mappingKey);
-    const persona = personaOfChat(base);
-    const list = chatsByPersona.get(persona) ?? [];
-    if (!list.includes(base)) list.push(base);
-    chatsByPersona.set(persona, list);
-  }
-  for (const list of chatsByPersona.values()) list.sort();
-
-  const publicMemories = sessionDocs(db, "fish.memory", 1).map((doc) => ({
-    persona: doc.key,
-    state: doc.value as MemoryState,
-  }));
-  // 私有层 doc：key = 人格名@chatKey（从最后一个 @ 拆；人格名含 @ 会拆错，起人格名时避开）
-  const privateMemories = sessionDocs(db, "fish.memory.private", 1).map((doc) => {
-    const at = doc.key.lastIndexOf("@");
-    return { persona: doc.key.slice(0, at), chatKey: doc.key.slice(at + 1), key: doc.key, state: doc.value as MemoryState };
-  });
-
-  // EXPIRE 待审展示用的 factId → 原文表（公共层 + 全部私有层，只读）
-  const factTextById = new Map<string, string>();
-  for (const memory of [...publicMemories, ...privateMemories]) {
-    for (const person of Object.values(memory.state.people)) {
-      for (const fact of person.facts) if (!factTextById.has(fact.id)) factTextById.set(fact.id, fact.text);
+    // 人格 → 当前活跃的会话（原始 chatKey，按字母序）
+    const chatsByPersona = new Map<string, string[]>();
+    for (const mappingKey of Object.keys(chatsDoc?.chats ?? {})) {
+      const base = baseChatKeyOf(mappingKey);
+      const persona = personaOfChat(base);
+      const list = chatsByPersona.get(persona) ?? [];
+      if (!list.includes(base)) list.push(base);
+      chatsByPersona.set(persona, list);
     }
-  }
+    for (const list of chatsByPersona.values()) list.sort();
 
-  // 旧版按 chatKey 隔离的 fish.memory（session family 的 key 是 chatKey 形状）与更早的
-  // 会话级（conversation scope）fish.memory：明确报迁移/冲突，本脚本不静默选择任何一份
-  const legacyKeys = publicMemories.filter((m) => CHAT_KEY_RE.test(m.persona));
-  const legacyConversation = db
-    .prepare(`SELECT COUNT(*) AS n FROM documents WHERE kind = ? AND scope_kind = 'conversation' AND retired_at IS NULL`)
-    .get(JSON.stringify("fish.memory")) as { n: number };
-  if (legacyKeys.length > 0 || legacyConversation.n > 0) {
-    const parts = [
-      ...(legacyKeys.length > 0 ? [`${legacyKeys.length} 个 chatKey 级 fish.memory（${legacyKeys.map((m) => m.persona).slice(0, 3).join("、")}${legacyKeys.length > 3 ? " 等" : ""}）`] : []),
-      ...(legacyConversation.n > 0 ? [`${legacyConversation.n} 个会话级 fish.memory`] : []),
-    ];
-    console.error(`发现旧版${parts.join("、")}，与当前按人格隔离的语义不兼容，本脚本不读取；如需合并请按 ops 文档停机备份后人工迁移`);
-  }
+    const publicMemories = sessionDocs(db, "fish.memory", 1).map((doc) => ({
+      persona: doc.key,
+      state: doc.value as MemoryState,
+    }));
+    // 私有层 doc：key = 人格名@chatKey（从最后一个 @ 拆；人格名含 @ 会拆错，起人格名时避开）
+    const privateMemories = sessionDocs(db, "fish.memory.private", 1).map((doc) => {
+      const at = doc.key.lastIndexOf("@");
+      return { persona: doc.key.slice(0, at), chatKey: doc.key.slice(at + 1), key: doc.key, state: doc.value as MemoryState };
+    });
 
-  const formatTime = (t: number | undefined) => (t === undefined ? "-" : new Date(t).toISOString());
-  const summaryLine = (persona: string, state: MemoryState) => {
-    const chats = chatsByPersona.get(persona) ?? [];
-    const chatNote = chats.length > 0 ? `  会话：${chats.join("、")}` : "  会话：（当前没有活跃会话）";
-    return `${persona}  people=${Object.keys(state.people).length} lore=${state.lore.length} cards=${state.cards.length} lastExtractAt=${formatTime(state.lastExtractAt)}${chatNote}`;
-  };
-
-  if (pending) {
-    // 待审队列（fish.memory.pending）：全人格单视图，最旧在前；--json 时输出原始 doc
-    const docs = sessionDocs(db, "fish.memory.pending", 1)
-      .map((doc) => ({ persona: doc.key, state: doc.value as PendingMemoryState }))
-      .filter((doc) => doc.state.entries.length > 0);
-    if (json) {
-      console.log(JSON.stringify(docs.map((doc) => ({ persona: doc.persona, ...doc.state })), null, 2));
-    } else if (docs.length === 0) {
-      console.log("还没有任何待审记忆（发生过一次有内容的成功压缩才会进待审）");
-    } else {
-      console.log(`待审队列（上限 MEMORY_PENDING_CAP，当前观察期不设限）：`);
-      for (const { persona, state } of docs) {
-        const entries = [...state.entries]
-          .filter((entry) => !isPatchEmpty(effectivePendingPatch(entry)))
-          .sort((a, b) => a.at - b.at);
-        if (entries.length === 0) continue;
-        console.log(`${persona}  ${entries.length} 条  最早 ${formatAgeShort(Date.now() - entries[0].at)}前`);
-        for (const entry of entries) {
-          // 建议轨道只看来源：私聊来的最小可见面默认私有，群聊来的公共也合理（最终由主人定）；
-          // signal 标签（T11）是机械重算的计数：已知人物/事实冲突
-          const suggest = isPrivateChatKey(entry.originChatKey ?? "") ? "私有" : "公共或私有";
-          const items = pendingItems(entry);
-          console.log(`  [${entry.id}] ${entry.originChatKey || "（无来源）"} · ${formatAgeShort(Date.now() - entry.at)}前 · 剩余 ${items.length} 项 · ${summarizePatch(effectivePendingPatch(entry))}${signalsSuffix(entry.signals)} · 建议 ${suggest}`);
-          for (const item of items) {
-            console.log(`    [${item.id}] ${summarizePendingItem(item)}`);
-            for (const note of item.patch.supersede ?? []) {
-              const label = pendingItemHasReplacement(item) ? "将随本项失效" : "仅失效、无替代";
-              for (const id of note.ids) console.log(`       ${label}：${id} ${factTextById.get(id) ?? "-"}`);
-            }
-            // 淘汰子项必须带原事实与依据原话：主人靠这两样判断语义相关性
-            for (const note of item.patch.expire ?? []) {
-              console.log(`       淘汰：${note.id} ${factTextById.get(note.id) ?? "-"}（依据「${note.quote}」）`);
-            }
-          }
-        }
+    // EXPIRE 待审展示用的 factId → 原文表（公共层 + 全部私有层，只读）
+    const factTextById = new Map<string, string>();
+    for (const memory of [...publicMemories, ...privateMemories]) {
+      for (const person of Object.values(memory.state.people)) {
+        for (const fact of person.facts) if (!factTextById.has(fact.id)) factTextById.set(fact.id, fact.text);
       }
     }
-  } else if (rawPersona === undefined && rawChat === undefined) {
-    if (publicMemories.length === 0 && privateMemories.length === 0) {
-      console.log("还没有任何人格的记忆（待审被批准后才会写入记忆 doc）");
+
+    // 旧版按 chatKey 隔离的 fish.memory（session family 的 key 是 chatKey 形状）与更早的
+    // 会话级（conversation scope）fish.memory：明确报迁移/冲突，本脚本不静默选择任何一份
+    const legacyKeys = publicMemories.filter((m) => CHAT_KEY_RE.test(m.persona));
+    // 空 SQLite 库（从未被 pi-durable 初始化）没有 documents 表：与 sessionDocs 的缺表降级同语义，按 0 条处理，不抛 no such table
+    const legacyConversation = dbHasTables(db, ["documents"])
+      ? (db
+          .prepare(`SELECT COUNT(*) AS n FROM documents WHERE kind = ? AND scope_kind = 'conversation' AND retired_at IS NULL`)
+          .get(encodeIndexedText("fish.memory")) as { n: number })
+      : { n: 0 };
+    if (legacyKeys.length > 0 || legacyConversation.n > 0) {
+      const parts = [
+        ...(legacyKeys.length > 0 ? [`${legacyKeys.length} 个 chatKey 级 fish.memory（${legacyKeys.map((m) => m.persona).slice(0, 3).join("、")}${legacyKeys.length > 3 ? " 等" : ""}）`] : []),
+        ...(legacyConversation.n > 0 ? [`${legacyConversation.n} 个会话级 fish.memory`] : []),
+      ];
+      console.error(`发现旧版${parts.join("、")}，与当前按人格隔离的语义不兼容，本脚本不读取；如需合并请按 ops 文档停机备份后人工迁移`);
     }
-    for (const { persona, state } of publicMemories) {
-      console.log(summaryLine(persona, state));
-      for (const priv of privateMemories.filter((item) => item.persona === persona)) {
-        console.log(`  私有 ${priv.chatKey}  people=${Object.keys(priv.state.people).length} lore=${priv.state.lore.length} cards=${priv.state.cards.length}`);
-      }
-    }
-    const knownPersonas = new Set(publicMemories.map((m) => m.persona));
-    for (const priv of privateMemories) {
-      if (!knownPersonas.has(priv.persona)) {
-        console.log(`${priv.persona}（只有私有层）`);
-        console.log(`  私有 ${priv.chatKey}  people=${Object.keys(priv.state.people).length} lore=${priv.state.lore.length} cards=${priv.state.cards.length}`);
-      }
-    }
-  } else {
-    // --persona 直接是 memory doc key（人格名）；--chat 先剥 #人格 后缀，再经
-    // fish.chats 的 personas 解析该会话当前人格（缺省「默认」）
-    const chatKey = rawChat === undefined ? undefined : baseChatKeyOf(rawChat);
-    const persona = rawPersona !== undefined ? memoryKeyOf(rawPersona) : personaOfChat(chatKey as string);
-    if (rawChat !== undefined) console.log(`${chatKey} 当前人格：${persona}`);
-    const entry = publicMemories.find((m) => m.persona === persona);
-    const privs = privateMemories.filter((item) => item.persona === persona);
-    if (!entry && privs.length === 0) {
-      console.log(`人格「${persona}」没有记忆（待审被批准后才会写入）`);
+
+    const formatTime = (t: number | undefined) => (t === undefined ? "-" : new Date(t).toISOString());
+    const summaryLine = (persona: string, state: MemoryState) => {
       const chats = chatsByPersona.get(persona) ?? [];
-      if (chats.length > 0) console.log(`该人格当前活跃会话：${chats.join("、")}`);
-    } else if (json) {
-      console.log(JSON.stringify({ memoryKey: persona, ...(entry?.state ?? { version: 1, people: {}, lore: [], cards: [] } as MemoryState), private: privs.map((priv) => ({ key: priv.key, ...priv.state })) }, null, 2));
-    } else {
-      if (entry) {
-        console.log(summaryLine(persona, entry.state));
-        for (const person of Object.values(entry.state.people)) {
-          console.log(`  ${person.subject}  ${person.names.join("/") || "（无别名）"}`);
-          for (const fact of person.facts) {
-            const status = fact.invalidAt === undefined
-              ? "有效"
-              : `失效@${formatTime(fact.invalidAt)}${fact.supersededBy ? ` → ${fact.supersededBy}` : ""}`;
-            const from = fact.fromChat ? `，来自 ${fact.fromChat}` : "";
-            console.log(`    [${fact.id}] ${fact.text}（来源 ${fact.source}${fact.by ? `，转述人 ${fact.by}` : ""}${from}，${status}，命中 ${fact.hits}）`);
-          }
-          if (person.style) console.log(`    风格：${person.style}`);
-          if (person.catchphrases.length > 0) console.log(`    口头禅：${person.catchphrases.join(" / ")}`);
-        }
-        for (const lore of entry.state.lore) {
-          console.log(`  说法 [${lore.kind}] ${lore.keys.join("/")} → ${lore.text}（命中 ${lore.hits}）`);
-        }
-        for (const card of entry.state.cards) {
-          const subjects = card.subjects.length > 0 ? `；subjects: ${card.subjects.join("/")}` : "";
-          console.log(`  卡片 [${card.importance}] ${card.text}（keys: ${card.keys.join("/")}${subjects}）`);
-        }
+      const chatNote = chats.length > 0 ? `  会话：${chats.join("、")}` : "  会话：（当前没有活跃会话）";
+      return `${persona}  people=${Object.keys(state.people).length} lore=${state.lore.length} cards=${state.cards.length} lastExtractAt=${formatTime(state.lastExtractAt)}${chatNote}`;
+    };
+
+    if (pending) {
+      // 待审队列（fish.memory.pending）：全人格单视图，最旧在前；--json 时输出原始 doc
+      const docs = sessionDocs(db, "fish.memory.pending", 1)
+        .map((doc) => ({ persona: doc.key, state: doc.value as PendingMemoryState }))
+        .filter((doc) => doc.state.entries.length > 0);
+      if (json) {
+        console.log(JSON.stringify(docs.map((doc) => ({ persona: doc.persona, ...doc.state })), null, 2));
+      } else if (docs.length === 0) {
+        console.log("还没有任何待审记忆（发生过一次有内容的成功压缩才会进待审）");
       } else {
-        console.log(`${persona}  （公共层还没有内容）`);
-      }
-      for (const priv of privs) {
-        console.log(`  私有 ${priv.chatKey}  people=${Object.keys(priv.state.people).length} lore=${priv.state.lore.length} cards=${priv.state.cards.length}`);
-        for (const lore of priv.state.lore) {
-          console.log(`    说法 [${lore.kind}] ${lore.keys.join("/")} → ${lore.text}（命中 ${lore.hits}）`);
+        console.log(`待审队列（上限 MEMORY_PENDING_CAP，当前观察期不设限）：`);
+        for (const { persona, state } of docs) {
+          const entries = [...state.entries]
+            .filter((entry) => !isPatchEmpty(effectivePendingPatch(entry)))
+            .sort((a, b) => a.at - b.at);
+          if (entries.length === 0) continue;
+          console.log(`${persona}  ${entries.length} 条  最早 ${formatAgeShort(Date.now() - entries[0].at)}前`);
+          for (const entry of entries) {
+            // 建议轨道只看来源：私聊来的最小可见面默认私有，群聊来的公共也合理（最终由主人定）；
+            // signal 标签（T11）是机械重算的计数：已知人物/事实冲突
+            const suggest = isPrivateChatKey(entry.originChatKey ?? "") ? "私有" : "公共或私有";
+            const items = pendingItems(entry);
+            console.log(`  [${entry.id}] ${entry.originChatKey || "（无来源）"} · ${formatAgeShort(Date.now() - entry.at)}前 · 剩余 ${items.length} 项 · ${summarizePatch(effectivePendingPatch(entry))}${signalsSuffix(entry.signals)} · 建议 ${suggest}`);
+            for (const item of items) {
+              console.log(`    [${item.id}] ${summarizePendingItem(item)}`);
+              for (const note of item.patch.supersede ?? []) {
+                const label = pendingItemHasReplacement(item) ? "将随本项失效" : "仅失效、无替代";
+                for (const id of note.ids) console.log(`       ${label}：${id} ${factTextById.get(id) ?? "-"}`);
+              }
+              // 淘汰子项必须带原事实与依据原话：主人靠这两样判断语义相关性
+              for (const note of item.patch.expire ?? []) {
+                console.log(`       淘汰：${note.id} ${factTextById.get(note.id) ?? "-"}（依据「${note.quote}」）`);
+              }
+            }
+          }
         }
-        for (const card of priv.state.cards) {
-          console.log(`    卡片 [${card.importance}] ${card.text}（keys: ${card.keys.join("/")}）`);
+      }
+    } else if (rawPersona === undefined && rawChat === undefined) {
+      if (publicMemories.length === 0 && privateMemories.length === 0) {
+        console.log("还没有任何人格的记忆（待审被批准后才会写入记忆 doc）");
+      }
+      for (const { persona, state } of publicMemories) {
+        console.log(summaryLine(persona, state));
+        for (const priv of privateMemories.filter((item) => item.persona === persona)) {
+          console.log(`  私有 ${priv.chatKey}  people=${Object.keys(priv.state.people).length} lore=${priv.state.lore.length} cards=${priv.state.cards.length}`);
+        }
+      }
+      const knownPersonas = new Set(publicMemories.map((m) => m.persona));
+      for (const priv of privateMemories) {
+        if (!knownPersonas.has(priv.persona)) {
+          console.log(`${priv.persona}（只有私有层）`);
+          console.log(`  私有 ${priv.chatKey}  people=${Object.keys(priv.state.people).length} lore=${priv.state.lore.length} cards=${priv.state.cards.length}`);
+        }
+      }
+    } else {
+      // --persona 直接是 memory doc key（人格名）；--chat 先剥 #人格 后缀，再经
+      // fish.chats 的 personas 解析该会话当前人格（缺省「默认」）
+      const chatKey = rawChat === undefined ? undefined : baseChatKeyOf(rawChat);
+      const persona = rawPersona !== undefined ? memoryKeyOf(rawPersona) : personaOfChat(chatKey as string);
+      if (rawChat !== undefined) console.log(`${chatKey} 当前人格：${persona}`);
+      const entry = publicMemories.find((m) => m.persona === persona);
+      const privs = privateMemories.filter((item) => item.persona === persona);
+      if (!entry && privs.length === 0) {
+        console.log(`人格「${persona}」没有记忆（待审被批准后才会写入）`);
+        const chats = chatsByPersona.get(persona) ?? [];
+        if (chats.length > 0) console.log(`该人格当前活跃会话：${chats.join("、")}`);
+      } else if (json) {
+        console.log(JSON.stringify({ memoryKey: persona, ...(entry?.state ?? { version: 1, people: {}, lore: [], cards: [] } as MemoryState), private: privs.map((priv) => ({ key: priv.key, ...priv.state })) }, null, 2));
+      } else {
+        if (entry) {
+          console.log(summaryLine(persona, entry.state));
+          for (const person of Object.values(entry.state.people)) {
+            console.log(`  ${person.subject}  ${person.names.join("/") || "（无别名）"}`);
+            for (const fact of person.facts) {
+              const status = fact.invalidAt === undefined
+                ? "有效"
+                : `失效@${formatTime(fact.invalidAt)}${fact.supersededBy ? ` → ${fact.supersededBy}` : ""}`;
+              const from = fact.fromChat ? `，来自 ${fact.fromChat}` : "";
+              console.log(`    [${fact.id}] ${fact.text}（来源 ${fact.source}${fact.by ? `，转述人 ${fact.by}` : ""}${from}，${status}，命中 ${fact.hits}）`);
+            }
+            if (person.style) console.log(`    风格：${person.style}`);
+            if (person.catchphrases.length > 0) console.log(`    口头禅：${person.catchphrases.join(" / ")}`);
+          }
+          for (const lore of entry.state.lore) {
+            console.log(`  说法 [${lore.kind}] ${lore.keys.join("/")} → ${lore.text}（命中 ${lore.hits}）`);
+          }
+          for (const card of entry.state.cards) {
+            const subjects = card.subjects.length > 0 ? `；subjects: ${card.subjects.join("/")}` : "";
+            console.log(`  卡片 [${card.importance}] ${card.text}（keys: ${card.keys.join("/")}${subjects}）`);
+          }
+        } else {
+          console.log(`${persona}  （公共层还没有内容）`);
+        }
+        for (const priv of privs) {
+          console.log(`  私有 ${priv.chatKey}  people=${Object.keys(priv.state.people).length} lore=${priv.state.lore.length} cards=${priv.state.cards.length}`);
+          for (const lore of priv.state.lore) {
+            console.log(`    说法 [${lore.kind}] ${lore.keys.join("/")} → ${lore.text}（命中 ${lore.hits}）`);
+          }
+          for (const card of priv.state.cards) {
+            console.log(`    卡片 [${card.importance}] ${card.text}（keys: ${card.keys.join("/")}）`);
+          }
         }
       }
     }
+  } finally {
+    // 只读连接无论正常结束还是中途抛错都必须关闭（空库 / 旧库形态同样走这里）
+    db.close();
   }
-  db.close();
 }

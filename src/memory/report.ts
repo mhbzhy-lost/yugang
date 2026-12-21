@@ -1,14 +1,15 @@
 /**
  * 长期记忆召回效果只读观测与离线近似回放报表（严格只读，零网络请求）。
  *
- * - 全程仅用 `new DatabaseSync(fishDbPath, { readOnly: true })` 打开库，绝不写入或触发 WAL；
+ * - 全程仅经 `openFishDbReadOnly`（`readOnly: true`）打开库，绝不写入或触发 WAL；
  * - 切日统一走本地时区 `localDay()`，与 `src/slang/report.ts` 保持同一口径；
  * - 离线回放基于 `fish.inbound` 持久化的锚点用户与原话做单锚点纯规则对比（`approximate: true`），
  *   不复现线上多 speaker 背景桶与语义向量补位，用于低成本量化冷却去重与预算收益。
  */
 import { existsSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { formatSubjectId, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
+import { dbHasTables, openFishDbReadOnly, querySessionDocs, queryWindowEntries } from "../records/fish-db-readonly.ts";
 import { localDay } from "../records/usage.ts";
 import type { ChatsState } from "../store.ts";
 import { DEFAULT_MEMORY_COOLDOWN_TURNS, MemoryRecallCooldown } from "./cooldown.ts";
@@ -159,30 +160,6 @@ function extractRecallBlock(userText: string): string | undefined {
   return undefined;
 }
 
-function sessionDocs(db: DatabaseSync, kind: string, family: number): { key: string; value: unknown }[] {
-  const hasDocs = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'documents'")
-    .get();
-  if (!hasDocs) return [];
-  const rows = db
-    .prepare(
-      `SELECT d.key_value AS key_value, r.content AS content
-       FROM documents d
-       JOIN document_revisions r
-         ON r.document_id = d.id AND r.kind = 'base'
-         AND r.seq = (SELECT MAX(r2.seq) FROM document_revisions r2
-                      WHERE r2.document_id = d.id AND r2.kind = 'base')
-       WHERE d.kind = ? AND d.scope_kind = 'session' AND d.owner_id = 0
-         AND d.family = ? AND d.retired_at IS NULL
-       ORDER BY d.id`,
-    )
-    .all(JSON.stringify(kind), family) as { key_value: string; content: string }[];
-  return rows.map((row) => ({
-    key: JSON.parse(row.key_value) as string,
-    value: JSON.parse(row.content) as unknown,
-  }));
-}
-
 interface ParsedEntryRow {
   conversationId: number;
   kind: string;
@@ -192,13 +169,8 @@ interface ParsedEntryRow {
 }
 
 function readWindowEntries(db: DatabaseSync, sinceMs: number, daySet: Set<string>): ParsedEntryRow[] {
-  const hasEntries = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'entries'")
-    .get();
-  if (!hasEntries) return [];
-  const rows = db
-    .prepare("SELECT id, conversation_id, record FROM entries WHERE json_extract(record, ?) >= ? ORDER BY id ASC")
-    .all("$.model[0].timestamp", sinceMs) as { id: number; conversation_id: number; record: string }[];
+  if (!dbHasTables(db, ["entries"])) return [];
+  const rows = queryWindowEntries(db, sinceMs);
 
   const out: ParsedEntryRow[] = [];
   for (const row of rows) {
@@ -220,7 +192,7 @@ function readWindowEntries(db: DatabaseSync, sinceMs: number, daySet: Set<string
       kind === MEMORY_INBOUND_KIND && parsed.data && typeof parsed.data === "object"
         ? (parsed.data as MemoryInbound)
         : undefined;
-    out.push({ conversationId: row.conversation_id, kind, at, userText, inbound });
+    out.push({ conversationId: row.conversationId, kind, at, userText, inbound });
   }
   return out;
 }
@@ -275,16 +247,16 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
   const cooldownTurns = options.cooldownTurns ?? DEFAULT_MEMORY_COOLDOWN_TURNS;
   const win = buildDayWindow(nowMs, days);
 
-  const db = new DatabaseSync(options.fishDbPath, { readOnly: true });
+  const db = openFishDbReadOnly(options.fishDbPath);
   let entries: ParsedEntryRow[];
   let chatsDoc: ChatsState | undefined;
   let pubDocs: { key: string; value: MemoryState }[];
   let privDocs: { key: string; value: MemoryState }[];
   try {
     entries = readWindowEntries(db, win.sinceMs, win.daySet);
-    chatsDoc = sessionDocs(db, "fish.chats", 0)[0]?.value as ChatsState | undefined;
-    pubDocs = sessionDocs(db, "fish.memory", 1) as { key: string; value: MemoryState }[];
-    privDocs = sessionDocs(db, "fish.memory.private", 1) as { key: string; value: MemoryState }[];
+    chatsDoc = querySessionDocs(db, "fish.chats", 0)[0]?.value as ChatsState | undefined;
+    pubDocs = querySessionDocs(db, "fish.memory", 1) as { key: string; value: MemoryState }[];
+    privDocs = querySessionDocs(db, "fish.memory.private", 1) as { key: string; value: MemoryState }[];
   } finally {
     db.close();
   }

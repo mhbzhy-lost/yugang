@@ -4,9 +4,9 @@
  * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
  *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown，不混 .json；
  *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json（本地 local-draw 画图 Agent、
- *    浏览器 browser、新闻 news、群聊旁听裁判 engage-planner 与 6 个异步子代理 draw / research / eh / sandbox / repo /
+ *    浏览器 browser、新闻 news、群聊旁听裁判 engage-planner 与 5 个异步子代理 draw / research / eh / sandbox /
  *    meme-ingest），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
- *    异步子代理（news / draw / research / eh / sandbox / repo / meme-ingest）统一经通用 loadAgentBundle(agentsRoot, name)
+ *    异步子代理（news / draw / research / eh / sandbox / meme-ingest）统一经通用 loadAgentBundle(agentsRoot, name)
  *    装配 `{ systemPrompt, tools }`；Context-Fork 尾部任务模板读取器 loadAgentForkTemplate 只是通用工具（当前无生产 fork.md）；
  *  - agents/draw-model-guides.md：底模专属使用指南（`## <底模 key>` 一节一个底模），渲染进两个画图 Agent 的
  *    底模目录，让「某底模只吃纯 Danbooru tag」这类差异不必写死在通用提示词或 src/ 代码里。
@@ -37,7 +37,7 @@ export {
   type PersonaStyleProfile,
 } from "./engage-profile.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：10 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 6 个异步子代理），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：9 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判与 5 个异步子代理），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -61,8 +61,6 @@ const AGENT_FILES = [
   "eh/tools.json",
   "sandbox/system.md",
   "sandbox/tools.json",
-  "repo/system.md",
-  "repo/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
 ];

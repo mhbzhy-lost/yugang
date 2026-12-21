@@ -2,15 +2,15 @@
  * 隔离浏览器（browser）工具的只读审计查询与格式化。
  *
  * 从 pi-durable 的 SQLite（var/fish.db）只读抽取 `pi.tool-result`（toolName === "browser"）记录：
- * - 严格使用 `new DatabaseSync(dbPath, { readOnly: true })` 打开，绝不写库；
+ * - 严格经 `openFishDbReadOnly`（`readOnly: true`）打开，绝不写库；
  * - 只读 `entries` 表、不按 `head` 截断，完整保留换页（reset）前的历史记录；不读取 `pi.session-doc` /
  *   `documents.record` 的 `fish.chats` 映射，也不再手工重放 pi-durable 的 delta 编码；
  * - 群 / 人格信息只取审计条目自带的 `details.chatKey` / `details.persona`，缺省直接回退 `conversation_id` 与「默认」；
  * - 切日口径统一使用本地时区 `localDay()`。
  */
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import type { BrowserToolAuditDetails } from "../tools/browser/tool.ts";
+import { dbHasTables, openFishDbReadOnly } from "./fish-db-readonly.ts";
 import { localDay } from "./usage.ts";
 
 export const BROWSER_AUDIT_DEFAULT_DAYS = 7;
@@ -283,12 +283,9 @@ export function queryBrowserAudit(dbPath: string, opts: BrowserAuditQueryOptions
   const effectiveDays = opts.days ?? (opts.runId ? undefined : BROWSER_AUDIT_DEFAULT_DAYS);
   const sinceMs = effectiveDays !== undefined ? windowStartMs(now, effectiveDays) : undefined;
 
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openFishDbReadOnly(dbPath);
   try {
-    const tables = new Set(
-      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name),
-    );
-    if (!tables.has("entries")) {
+    if (!dbHasTables(db, ["entries"])) {
       throw new Error(`fish.db 缺少 entries 表：${dbPath}`);
     }
 

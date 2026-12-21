@@ -28,15 +28,12 @@
  * `agents/meme-ingest/{system.md,tools.json}`；回执文案逐 key 字面取，缺 key 退化成 key 名。
  */
 import { extname, relative, resolve, sep } from "node:path";
-import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
-import { AGENTS_ROOT } from "../../paths.ts";
-import { parseChatAddress } from "../../channel/address.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { checkMemeSource, MEME_EXT } from "../../media/meme-store.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
-import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
+import type { AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import { isTriggeredByMaster } from "../../tools/fs-shared.ts";
@@ -45,6 +42,7 @@ import type { describeImage } from "../../media/describe.ts";
 import { MEME_IMPORT_MAX, clearMemeImportJob, registerMemeImportJob } from "../../tools/meme_import/shared.ts";
 import { MEME_INGEST_AGENT_NAME, MEME_INGEST_RECENT_LINES, MEME_INGEST_SUBAGENT_KIND, MEME_INGEST_TIMEOUT_MS, runMemeIngestSubagent } from "./index.ts";
 import { normalizeMemeIngestRef } from "./tools.ts";
+import { enqueueOrMapError, loadDispatchBoilerplate, logSubagentCrash, readCurrentRound, resolveDispatchChatKey } from "../dispatch-common.ts";
 
 export {
   MEME_MANAGER_MASTER_ONLY_TOOLS,
@@ -135,14 +133,13 @@ function crashFailureOf(error: unknown, say: (key: string, vars?: Record<string,
 }
 
 export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: DispatchMemeIngestDeps): ToolRegistration | undefined {
-  const coordinator = deps.asyncJobCoordinator;
-  if (!coordinator) return undefined;
-  // 装配包在工厂期读一次（缺文件 / 空文件直接抛错拒启，与其它 Clean 子代理同口径）
-  const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, MEME_INGEST_AGENT_NAME);
+  // 装配包在工厂期读一次（缺文件 / 空文件直接抛错拒启，与其它 Clean 子代理同口径）；本入口把 manifest 文案并入
+  // messages 视图整份交给子代理（runMemeIngestSubagent 直读），所以 mergeManifestMessages
+  const boilerplate = loadDispatchBoilerplate(manifest, deps, MEME_INGEST_AGENT_NAME, { mergeManifestMessages: true });
+  if (!boilerplate) return undefined;
+  const { coordinator, bundle, messages, say } = boilerplate;
   const root = resolve(deps.mediaRoot);
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
-  const messages: Readonly<Record<string, string>> = { ...deps.prompts.messages, ...manifest.messages };
-  const say = (key: string, vars: Record<string, string> = {}): string => renderTemplate(messages[key] ?? key, vars);
 
   return defineTool({
     name: manifest.name,
@@ -153,8 +150,7 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       const convKey = String(api.conversationId);
 
       // 1. 轮次：拿不到 round 就取不到本轮 trigger 与媒体凭据，不派单
-      const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-      const round = live?.run?.inputs?.[0];
+      const round = await readCurrentRound(api, api.conversationId, context);
       if (round === undefined) throw new Error(say("dispatch_meme_ingest_round_missing"));
 
       // 2. 参数
@@ -189,8 +185,9 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       }
 
       // 5. 会话归属：解析不出合法三段式 chatKey 一律 fail-closed，绝不回退裸 conversationId
-      const chatKey = deps.chatKeyOf?.(convKey);
-      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) throw new Error(say("dispatch_meme_ingest_no_conv"));
+      //    只认 chatKeyOf（不看 sessionScopeOf），与既有口径一致
+      const chatKey = resolveDispatchChatKey(deps, convKey);
+      if (chatKey === undefined) throw new Error(say("dispatch_meme_ingest_no_conv"));
       // 模型面缺失必须在占槽与登记清单之前同步拒绝：否则抛错后槽位与 jobId 清单已留下（幽灵在途任务）
       const models = deps.models;
       if (!models) throw new Error(say("dispatch_meme_ingest_no_model"));
@@ -201,22 +198,17 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
       const recentMessages = [...(deps.recentMessagesOf?.(chatKey, MEME_INGEST_RECENT_LINES) ?? [])];
 
       // 7. 并发槽：同群同 kind 单飞；停机后拒绝
-      let handle: ReturnType<typeof coordinator.enqueue>;
-      try {
-        handle = coordinator.enqueue({
-          chatKey,
-          kind: MEME_INGEST_SUBAGENT_KIND,
-          brief: task.slice(0, BRIEF_MAX),
-          ...(trigger?.messageId !== undefined ? { originMsgId: trigger.messageId } : {}),
-          timeoutMs: MEME_INGEST_DISPATCH_JOB_TIMEOUT_MS,
-        });
-      } catch (error) {
-        if (error instanceof AsyncJobBusyError) {
-          throw new Error(say(error.reason === "slot_busy" ? "dispatch_meme_ingest_inflight" : "dispatch_meme_ingest_group_busy"));
-        }
-        if (error instanceof AsyncJobsStoppedError) throw new Error(say("dispatch_meme_ingest_stopped"));
-        throw error;
-      }
+      const handle = enqueueOrMapError(coordinator, {
+        chatKey,
+        kind: MEME_INGEST_SUBAGENT_KIND,
+        brief: task.slice(0, BRIEF_MAX),
+        ...(trigger?.messageId !== undefined ? { originMsgId: trigger.messageId } : {}),
+        timeoutMs: MEME_INGEST_DISPATCH_JOB_TIMEOUT_MS,
+      }, {
+        inflight: () => say("dispatch_meme_ingest_inflight"),
+        groupBusy: () => say("dispatch_meme_ingest_group_busy"),
+        stopped: () => say("dispatch_meme_ingest_stopped"),
+      });
       const jobId = handle.jobId;
       // 显式 refs 的 jobId 清单同步登记（可观测：任务期宿主据此知道本批授权了哪些 ref）；fromInbox 由子代理扫描后登记
       if (refs.length > 0) registerMemeImportJob(jobId, refs);
@@ -275,7 +267,7 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
           }
         }
       })().catch((error: unknown) => {
-        console.error(`[fish] meme-ingest subagent job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+        logSubagentCrash("meme-ingest", error);
         clearMemeImportJob(jobId);
       });
 

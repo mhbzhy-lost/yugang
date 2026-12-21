@@ -192,7 +192,7 @@ function formatSingleReport(report: PromptInspectReport): string {
     `汇总：systemPrompt=${collapsed.totalChars} 字（约 ${collapsed.approxTokens} tokens），前导 content=${collapsed.leadingContent.chars} 字（${collapsed.leadingContent.sharePct}%），sections=${collapsed.sections.length} 段`,
   );
   lines.push(
-    `工具：eager=${tools.eager.length} 个（${tools.eagerTotalChars} 字），deferred=${tools.deferred.length} 个（全静态 eager 下必须为 0），privateOnly=${tools.privateOnlyTools.length} 个（${tools.privateOnlyTools.join(",") || "无"}），disabled=${tools.disabledPackages.join(",") || "无"}，subagentInternal=${tools.subagentInternalPackages.length} 个（经 dispatch_* 间接触达）`,
+    `工具：eager=${tools.eager.length} 个（${tools.eagerTotalChars} 字），deferred=${tools.deferred.length} 个（全静态 eager 下必须为 0），privateOnly=${tools.privateOnlyTools.length} 个（${tools.privateOnlyTools.join(",") || "无"}），subagentInternal=${tools.subagentInternalPackages.length} 个（经 dispatch_* 间接触达）`,
   );
   lines.push(`首轮 User：round=${userMessage.round}，${userMessage.chars} 字`);
 

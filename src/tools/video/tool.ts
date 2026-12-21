@@ -62,7 +62,7 @@ import {
   type VideoAudioDeps,
   type VideoAudioResult,
 } from "../../media/video-audio.ts";
-import { buildBiliVideoReport } from "../bili_video/tool.ts";
+import { buildBiliVideoReport } from "./bili-card.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 

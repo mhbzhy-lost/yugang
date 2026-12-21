@@ -15,7 +15,7 @@ import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../src/slang/types.ts";
-import { mergeToolMessages } from "../src/tools/loader.ts";
+import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { createSearchTool } from "../src/tools/search/tool.ts";
 import { createSlangLookupTool, execSlangLookupKernel, SLANG_MAX_PER_ROUND } from "../src/tools/slang_lookup/tool.ts";
@@ -62,7 +62,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-test("C1 注册契约：slang_lookup 已下沉为子代理内部包——主鱼 root 会话不注册，仅 exposeSubagentInternalTools 的子代理视图可见；执行期抛 slang_unavailable / slang_disabled", async () => {
+test("C1 注册契约：slang_lookup 已下沉为子代理内部包——主鱼 root 会话不注册、没有测试开关能挂回去；内核由 factory 静态注册供调研子代理装配；执行期抛 slang_unavailable / slang_disabled", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -86,31 +86,21 @@ test("C1 注册契约：slang_lookup 已下沉为子代理内部包——主鱼 
     await fish.close();
   }
 
-  // 子代理视图（测试开关 exposeSubagentInternalTools）：内部包照旧静态注册，供派单内核单测直测
-  const internalModels = createModels();
-  internalModels.setProvider(faux.provider);
-  const internal = await openFish({
-    storage: new MemoryStorage(),
-    models: internalModels,
-    model: { provider: faux.provider.id, modelId: faux.models[0].id },
-    promptRoot: PROMPTS,
-    mediaRoot: mkdtempSync(join(WORK, "media-internal-")),
-    workspaceRoot: mkdtempSync(join(WORK, "ws-internal-")),
-    emit: () => {},
-    react: () => {},
-    exposeSubagentInternalTools: true,
-  });
-  try {
-    const root = await internal.harness.root(ctx);
-    const agent = await root.agent(ctx);
-    assert.ok(agent.tools.some((t) => t.name === "slang_lookup"), "子代理视图中 slang_lookup 必须静态注册");
-    assert.ok(!agent.deferred.some((t) => t.name === "slang_lookup"), "全静态 eager：slang_lookup 不得在 deferred 中");
-  } finally {
-    await internal.close();
-  }
-
   const { prompts, manifests } = loadMerged();
   const manifest = manifests.get("slang_lookup")!;
+  // 子代理视图（2026-12-21 起 exposeSubagentInternalTools 测试开关已删除）：slang_lookup 登记在 SUBAGENT_INTERNAL_TOOL_PACKAGES、
+  // 四件套完整，factory 产出静态 eager 注册（无 deferred），由 dispatch_research 的调研子代理 bundle 装配
+  //（test/subagent-research.test.ts 守卫 7 个内部工具齐全）；主鱼任何会话都拿不到它
+  assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.has("slang_lookup"), true);
+  const registered = createSlangLookupTool(manifest, {
+    prompts,
+    mediaRoot: WORK,
+    react: () => {},
+    slangEnabled: () => true,
+    slangLookup: async () => ({ hits: [], matchLevel: "none", bridgeMatched: false, suggestedSearchQueries: [], degraded: false }),
+  });
+  assert.equal(registered.name, "slang_lookup", "子代理视图：slang_lookup 内核必须能被 factory 静态注册");
+  assert.notEqual(registered.deferred, true, "全静态 eager：slang_lookup 不得打 deferred");
   const api = makeApi("conv-c1", { r: 1 });
 
   const unavailTool = createSlangLookupTool(manifest, {

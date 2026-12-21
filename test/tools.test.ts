@@ -2,7 +2,7 @@
  * 工具即扩展：
  *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 8 个同步直通工具（共 15 个，群聊 14 / 私聊 11），全部静态 eager
  *    （无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
- *  - 24 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）与 8 个停用包（DISABLED_TOOL_PACKAGES）不进主鱼任何工具面；
+ *  - 24 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）不进主鱼任何工具面；8 个历史停用包已整目录删除（loader 共 40 包）；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
  */
 import test from "node:test";
@@ -22,7 +22,7 @@ import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../src/egress/seen
 import { VideoPoolDoc } from "../src/external/video-pool.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
-import { DISABLED_TOOL_PACKAGES, mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
 import { isFreeSpeakRound } from "../src/tools/say-shared.ts";
@@ -38,6 +38,8 @@ import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
+/** 2026-12-21 整目录删除的 8 个历史停用包：目录不存在、loader 不再登记、主鱼任何工具面都不得出现。 */
+const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "react", "restart"];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
 
 /** 协调器桩：只满足 6 个 dispatch_* 的注册前提；真派单 / 结算闭环由 test/subagent-*.test.ts 与 test/async-jobs.test.ts 覆盖。 */
@@ -258,20 +260,24 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     assert.ok(!names.includes("bash"), "bash 必须不存在");
     assert.ok(!names.includes("shell"), "shell 必须不存在");
     assert.ok(!names.includes("tool_search"), "tool_search 已移除");
-    // deferred 归零：ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo / react 已进 loader 的
-    // DISABLED_TOOL_PACKAGES，24 个旧重工具已下沉为子代理内核（SUBAGENT_INTERNAL_TOOL_PACKAGES，经 dispatch_* 间接触达）：两类都不进工具面。
+    // deferred 归零：24 个旧重工具已下沉为子代理内核（SUBAGENT_INTERNAL_TOOL_PACKAGES，经 dispatch_* 间接触达），不进工具面；
+    // 8 个历史停用包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo / react）已整目录删除。
     assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager，不得有任何 deferred 工具");
     // 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）：screenshot_messages 不注册，工具面零回归
     assert.ok(!names.includes("screenshot_messages"), "未注入截图服务时 screenshot_messages 不得注册");
-    for (const name of [...SUBAGENT_INTERNAL_TOOL_PACKAGES, ...DISABLED_TOOL_PACKAGES]) {
-      assert.ok(!names.includes(name), `${name} 已停用或是子代理内核，不得回到主鱼工具面`);
+    for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
+      assert.ok(!names.includes(name), `${name} 是子代理内核，不得回到主鱼工具面`);
+    }
+    for (const name of DELETED_TOOL_PACKAGES) {
+      assert.ok(!names.includes(name), `${name} 已删除，不得回到主鱼工具面`);
+      assert.equal(existsSync(join(TOOL_ROOT, name)), false, `src/tools/${name}/ 已整目录删除`);
     }
   } finally {
     await open.close();
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 40 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
     "bili_search", "browser", "draw", "draw_remote", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
     "read", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write",
@@ -290,17 +296,20 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧�
     assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
     assert.ok(!parts.surface.manifests.some((m) => m.name === name), `${name} 不得出现在 manifests 里`);
   }
-  // 全量合并（含 24 个内部包与 8 个停用包，共 47 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义，
-  // 停用包不再持有 tool-messages（restart_done / react_no_target 已迁入中心 prompt/messages.md）
+  // 全量合并（含 24 个内部包，共 40 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
+  // 历史停用包的宿主回执 restart_done / react_no_target 住在中心 prompt/messages.md
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   // screenshot_messages（2026-12-19 Phase 2）按宿主是否注入 renderQqScreenshot 取舍：未注入时不进 names，但四件套仍被扫描
   const optionalScreenshot = names.includes("screenshot_messages") ? 0 : 1;
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + 8 + optionalScreenshot, "内部 24 + 主鱼 15/16 + 停用 8 + 可选 screenshot_messages = 48 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 24 + 主鱼 15/16 + 可选 screenshot_messages = 40 包");
+  for (const name of DELETED_TOOL_PACKAGES) {
+    assert.equal(manifests.has(name), false, `${name} 已删除，manifest 扫描不得再出现`);
+  }
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（16 个），全静态 eager；manifests 仍 48 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（16 个），全静态 eager；manifests 仍 40 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -316,7 +325,7 @@ test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 48, "内部 24 + 主鱼 16 + 停用 8 = 48 包");
+  assert.equal(manifests.size, 40, "内部 24 + 主鱼 16 = 40 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);

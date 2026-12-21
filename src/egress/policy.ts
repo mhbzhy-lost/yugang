@@ -279,15 +279,23 @@ function fencedMediaOrOutside(root: string, full: string): boolean {
   return !fence.ok && fence.reason !== "missing";
 }
 
-/** 判断一个媒体路径能否发出去；look 工具也复用它。 */
-export function validateMedia(rawPath: string, limits: EgressLimits): Rejection | null {
+/**
+ * 媒体与语音共用的文件围栏校验，按固定顺序判定：
+ * lexical 围栏 → 符号链接复检 → 后缀白名单（`opts.exts`）→ `statSync`（必须是普通文件、不超 `maxMediaBytes`）
+ * → `opts.checkMagic` 为真时再读文件头 16B 校验图片 magic；`stat` / `open` / `read` 任一失败一律归 `media_missing`。
+ */
+function validateFencedFile(
+  rawPath: string,
+  limits: EgressLimits,
+  opts: { exts: ReadonlySet<string>; checkMagic?: boolean },
+): Rejection | null {
   const root = resolve(limits.mediaRoot);
   const full = resolve(root, rawPath);
   if (full !== root && !full.startsWith(root + sep)) return { code: "media_outside" };
   if (fencedMediaOrOutside(root, full)) return { code: "media_outside" };
 
   const ext = extname(full).toLowerCase();
-  if (!IMAGE_EXT.has(ext)) return { code: "media_type", vars: { ext: ext || "(无)" } };
+  if (!opts.exts.has(ext)) return { code: "media_type", vars: { ext: ext || "(无)" } };
 
   try {
     const st = statSync(full);
@@ -295,43 +303,35 @@ export function validateMedia(rawPath: string, limits: EgressLimits): Rejection 
     if (st.size > limits.maxMediaBytes) {
       return { code: "media_big", vars: { size: (st.size / 1048576).toFixed(1) } };
     }
-    const buf = Buffer.alloc(16);
-    const fd = openSync(full, "r");
-    let bytesRead = 0;
-    try {
-      bytesRead = readSync(fd, buf, 0, 16, 0);
-    } finally {
-      closeSync(fd);
+    if (opts.checkMagic) {
+      const buf = Buffer.alloc(16);
+      const fd = openSync(full, "r");
+      let bytesRead = 0;
+      try {
+        bytesRead = readSync(fd, buf, 0, 16, 0);
+      } finally {
+        closeSync(fd);
+      }
+      const head = buf.subarray(0, bytesRead);
+      const isImage =
+        MAGIC.some((sig) => head.subarray(0, sig.length).equals(sig)) ||
+        (head.subarray(0, 4).toString("ascii") === "RIFF" && head.subarray(8, 12).toString("ascii") === "WEBP");
+      if (!isImage) return { code: "media_magic" };
     }
-    const head = buf.subarray(0, bytesRead);
-    const isImage =
-      MAGIC.some((sig) => head.subarray(0, sig.length).equals(sig)) ||
-      (head.subarray(0, 4).toString("ascii") === "RIFF" && head.subarray(8, 12).toString("ascii") === "WEBP");
-    if (!isImage) return { code: "media_magic" };
   } catch {
     return { code: "media_missing" };
   }
   return null;
 }
 
-/** 语音文件校验：必须在 mediaRoot 内、是允许的音频后缀、存在且不超上限。 */
+/** 判断一个媒体（图片）路径能否发出去：围栏 + 图片后缀白名单 + 文件头 magic。look 工具读图走自己的 `fenceReadablePath` 围栏，不经这里。 */
+export function validateMedia(rawPath: string, limits: EgressLimits): Rejection | null {
+  return validateFencedFile(rawPath, limits, { exts: IMAGE_EXT, checkMagic: true });
+}
+
+/** 语音文件校验：必须在 mediaRoot 内、是允许的音频后缀、存在且不超上限；不校验图片 magic。 */
 export function validateVoice(rawPath: string, limits: EgressLimits): Rejection | null {
-  const root = resolve(limits.mediaRoot);
-  const full = resolve(root, rawPath);
-  if (full !== root && !full.startsWith(root + sep)) return { code: "media_outside" };
-  if (fencedMediaOrOutside(root, full)) return { code: "media_outside" };
-  const ext = extname(full).toLowerCase();
-  if (!VOICE_EXT.has(ext)) return { code: "media_type", vars: { ext: ext || "(无)" } };
-  try {
-    const st = statSync(full);
-    if (!st.isFile()) return { code: "media_missing" };
-    if (st.size > limits.maxMediaBytes) {
-      return { code: "media_big", vars: { size: (st.size / 1048576).toFixed(1) } };
-    }
-  } catch {
-    return { code: "media_missing" };
-  }
-  return null;
+  return validateFencedFile(rawPath, limits, { exts: VOICE_EXT });
 }
 
 /**

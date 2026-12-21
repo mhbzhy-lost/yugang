@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   splitSpeakSegments,
   validateMedia,
   validateOutbound,
+  validateVoice,
   type EgressContext,
 } from "../src/egress/policy.ts";
 import {
@@ -147,6 +148,91 @@ test("longestCommonSubstring 支持早退与超长输入不溢出，validateMedi
   PNG.copy(bigTail, 0);
   writeFileSync(file, bigTail);
   assert.equal(validateMedia(file, { ...DEFAULT_LIMITS, mediaRoot: root }), null);
+});
+
+test("validateVoice：lexical 越界与指向 mediaRoot 之外的符号链接一律 media_outside，且先于后缀判定", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-voice-fence-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-voice-outside-"));
+  writeFileSync(join(outside, "a.mp3"), Buffer.from("RIFF\x00\x00\x00\x00WAVE"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+
+  // ../ 逃出 mediaRoot：即使后缀合法也按越界拒
+  assert.deepEqual(validateVoice("../a.mp3", limits), { code: "media_outside" });
+  // 越界先于后缀：越界 + 非音频后缀仍报 media_outside 而不是 media_type
+  assert.deepEqual(validateVoice("../a.png", limits), { code: "media_outside" });
+  // 绝对路径落在 mediaRoot 之外同样拒
+  assert.deepEqual(validateVoice(join(outside, "a.mp3"), limits), { code: "media_outside" });
+
+  // 最终分量是符号链接（指向 mediaRoot 之外）→ link；中间目录是链接 → realpath outside；两者都归 media_outside
+  symlinkSync(join(outside, "a.mp3"), join(root, "link.mp3"));
+  assert.deepEqual(validateVoice("link.mp3", limits), { code: "media_outside" });
+  symlinkSync(outside, join(root, "dirlink"));
+  assert.deepEqual(validateVoice("dirlink/a.mp3", limits), { code: "media_outside" });
+});
+
+test("validateVoice：非音频后缀 media_type 带 vars.ext，后缀白名单先于存在性判定", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-voice-type-"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  writeFileSync(join(root, "a.png"), PNG);
+  // 图片后缀对语音不合格：validateMedia 放行的同一文件 validateVoice 必须拒
+  assert.equal(validateMedia(join(root, "a.png"), limits), null);
+  assert.deepEqual(validateVoice("a.png", limits), { code: "media_type", vars: { ext: ".png" } });
+  // 无后缀 → (无)
+  writeFileSync(join(root, "noext"), Buffer.from("x"));
+  assert.deepEqual(validateVoice("noext", limits), { code: "media_type", vars: { ext: "(无)" } });
+  // 后缀先于 stat：不存在的 .txt 报 media_type 而不是 media_missing
+  assert.deepEqual(validateVoice("missing.txt", limits), { code: "media_type", vars: { ext: ".txt" } });
+  // 后缀比对大小写不敏感，vars.ext 回报小写
+  assert.deepEqual(validateVoice("A.PNG", limits), { code: "media_type", vars: { ext: ".png" } });
+});
+
+test("validateVoice：不存在或不是普通文件一律 media_missing", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-voice-missing-"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  assert.deepEqual(validateVoice("missing.mp3", limits), { code: "media_missing" });
+  // 同名目录：后缀合法、围栏通过，但不是普通文件
+  mkdirSync(join(root, "dir.mp3"));
+  assert.deepEqual(validateVoice("dir.mp3", limits), { code: "media_missing" });
+});
+
+test("validateVoice：超过 maxMediaBytes 报 media_big，vars.size 为 MiB 一位小数；恰好等于上限放行", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-voice-big-"));
+  writeFileSync(join(root, "big.mp3"), Buffer.alloc(1_572_864, 0x00)); // 1.5 MiB
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root, maxMediaBytes: 1_048_576 };
+  assert.deepEqual(validateVoice("big.mp3", limits), { code: "media_big", vars: { size: "1.5" } });
+  assert.equal(validateVoice("big.mp3", { ...limits, maxMediaBytes: 1_572_864 }), null);
+});
+
+test("validateVoice：合法音频后缀且未超限放行，不校验图片 magic", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-voice-ok-"));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  // 全部白名单后缀 + 大写变体；内容是非图片头（含 RIFF/WAVE），走 validateMedia 会被 media_magic / media_type 拒
+  for (const name of ["a.wav", "b.mp3", "c.silk", "d.amr", "E.MP3"]) {
+    writeFileSync(join(root, name), Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt "));
+    assert.equal(validateVoice(name, limits), null, `${name} 应放行`);
+  }
+  assert.equal(validateMedia(join(root, "a.wav"), limits)?.code, "media_type");
+  // say_voice 的真实形态：相对 mediaRoot 的子目录路径
+  mkdirSync(join(root, "voice"));
+  writeFileSync(join(root, "voice", "3-test.wav"), Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt "));
+  assert.equal(validateVoice("voice/3-test.wav", limits), null);
+  assert.equal(validateVoice(join(root, "voice", "3-test.wav"), limits), null);
+});
+
+test("validateOutbound：同时传 media 与 voice 先返回 voice_with_media，不进入任一文件校验", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-voice-both-"));
+  const good = join(root, "a.png");
+  writeFileSync(good, PNG);
+  writeFileSync(join(root, "a.mp3"), Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt "));
+  const limits = { ...DEFAULT_LIMITS, mediaRoot: root };
+  // 两者各自都合法 → 互斥拒绝
+  assert.deepEqual(validateOutbound({ messages: [], media: good, voice: "a.mp3" }, ctx({ limits })), { code: "voice_with_media" });
+  // 即便 media 越界、voice 不存在，也先报互斥而不是 media_outside / media_missing
+  assert.deepEqual(validateOutbound({ messages: [], media: "/etc/passwd", voice: "missing.mp3" }, ctx({ limits })), { code: "voice_with_media" });
+  // 只传 voice 时正常走 validateVoice
+  assert.equal(validateOutbound({ messages: [], voice: "a.mp3" }, ctx({ limits })), null);
+  assert.deepEqual(validateOutbound({ messages: [], voice: "a.png" }, ctx({ limits })), { code: "media_type", vars: { ext: ".png" } });
+  assert.deepEqual(validateOutbound({ messages: [], voice: "missing.mp3" }, ctx({ limits })), { code: "media_missing" });
 });
 
 test("splitSpeakSegments：按标点 / 换行 / 空格 / ~ ～ 切段，首尾与连续分隔符不产生空段", () => {
