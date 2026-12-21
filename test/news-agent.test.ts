@@ -9,6 +9,8 @@
  *  3. 10 分钟窗口、`newsFreezeStage`、`news_prepare`、`silentOf`、`preparationMinutes` 彻底拆除；
  *  4. 2026-12-17 新闻编辑升级：原始源料落沙盒 `news/` 目录，子代理自己 `sandbox_grep` / `sandbox_read` 翻阅、
  *     `search` 联网核实后 `submit_news_digest` 交稿；沙盒不可用 / 写失败降级内联清单，绝不阻塞早报。
+ *  5. 2026-12-21 分板块配额：沙盒索引 / 初始任务 / 内联清单（含预构建 candidates 的降级路径）都必须让编辑看到
+ *     各板块独立上限与重点来源，`submit_news_digest` 按板块独立上限校验；成品按非空板块拆成多条独立消息入队。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -690,13 +692,14 @@ test("发布走 fish.enqueue(..., { recordTranscript: true })：同事务写 fis
 
   const broadcast = renderNewsBroadcast(DAY, VALID_DIGEST, buildNewsCandidateInput(FEEDS).index, loadPrompts(join(REPO_ROOT, "prompt")).messages);
   assert.ok(broadcast.text.length > 0 && broadcast.links.length === 2);
+  assert.equal(broadcast.messages?.length, 2, "两个非空板块 → 两条独立消息");
 
   await publisher.enqueue({ conversationId: String(conv.id), key: newsOutboxKeyOf(DAY, GROUP), broadcast });
   assert.equal(await publisher.outbox(String(conv.id), newsOutboxKeyOf(DAY, GROUP)), "queued");
   const view = await conv.context(ctx);
   const outbounds = view.entries.filter((entry) => entry.kind === "fish.outbound");
   assert.equal(outbounds.length, 1, "recordTranscript 必须写 fish.outbound");
-  assert.deepEqual((outbounds[0]?.data as OutboundPayload).items, [broadcast.text]);
+  assert.deepEqual((outbounds[0]?.data as OutboundPayload).items, broadcast.messages, "多板块 messages 作为多条 items 入队");
 
   const sent = await publisher.drain(String(conv.id));
   assert.equal(sent, 1);
@@ -871,14 +874,15 @@ test("沙盒自主模式端到端：feeds 落沙盒 news/（不含 URL、含来�
     const index = fs.get("news/index.md")!;
     assert.ok(index.includes(`播报日期：${DAY}`) && index.includes("news/topic-1.md（3 条）") && index.includes("news/topic-2.md（1 条）"), index);
     assert.ok(index.includes("日期：2026-12-15") && index.includes("日期未知 1 条（[2]）"), index);
-    assert.ok(index.includes("每个板块最多 3 条") && index.includes("来源：60秒 1 · 36氪 1 · 微博热搜 1"), index);
+    assert.ok(index.includes("- 上限：最多 3 条") && index.includes("来源：60秒 1 · 36氪 1 · 微博热搜 1"), index);
+    assert.equal(index.includes("\n- 重点来源："), false, "未配重点来源时各板块下不出现该行");
 
     // 2. 初始任务极度清爽：播报日期 + 板块与上限 + 文件入口，不塞全量清单，不含 URL
     const task = taskOf(calls[0]!);
     assert.ok(task.startsWith(`播报日期：${DAY}\n`), task);
     assert.ok(task.includes("sandbox_read") && task.includes("news/index.md"), task);
-    assert.ok(task.includes("- AI：news/topic-1.md（共 3 条）") && task.includes("- 科技数码：news/topic-2.md（共 1 条）"), task);
-    assert.ok(task.includes("每个板块最多 3 条"), task);
+    assert.ok(task.includes("- AI（最多 3 条）：news/topic-1.md（共 3 条）") && task.includes("- 科技数码（最多 3 条）：news/topic-2.md（共 1 条）"), task);
+    assert.equal(task.includes("\n重点来源："), false, "未配重点来源时不出现该行");
     assert.ok(!task.includes("虚构芯片开始量产") && !task.includes("https://"), "全量清单与 URL 都不进任务正文");
     assert.deepEqual(toolNamesOf(calls[0]!), [...NEWS_AGENT_TOOL_NAMES], "沙盒模式四件套全部挂载");
 
@@ -937,6 +941,186 @@ test("未注入 sandboxClient 的旧调用方零破坏：只带提交工具，�
   assert.equal(result.ok, true);
   assert.deepEqual(toolNamesOf(calls[0]!), [NEWS_AGENT_TOOL_NAME]);
   assert.equal(taskOf(calls[0]!), buildNewsCandidateInput(FEEDS).prompt);
+});
+
+// ───────────────────────── 分板块配额与重点来源（2026-12-21） ─────────────────────────
+
+/** 分板块配额夹具：AI 5 条（含 1 条 GitHub 直通）+ 科技数码 3 条。 */
+const LIMIT_FEEDS: NewsTopicFeed[] = [
+  {
+    topic: "AI",
+    items: [
+      { title: "虚构开源推理引擎发布", url: "https://example.com/gh-1", source: "github", publishedAt: "2026-12-15T00:00:00Z" },
+      { title: "虚构模型开放新能力", url: "https://example.com/ai-1", source: "60s", publishedAt: "2026-12-15T00:00:00Z" },
+      { title: "虚构芯片开始量产", url: "https://example.com/ai-2", source: "36kr", publishedAt: "2026-12-14T16:00:00Z" },
+      { title: "虚构 Agent 框架走红", url: "https://example.com/ai-3", source: "ithome", publishedAt: "2026-12-15T01:00:00Z" },
+      { title: "虚构公司完成融资", url: "https://example.com/ai-4", source: "36kr", publishedAt: "2026-12-15T02:00:00Z" },
+    ],
+  },
+  {
+    topic: "科技数码",
+    items: [
+      { title: "虚构手机发布", url: "https://example.com/gadget-1", source: "ithome", publishedAt: "2026-12-14T10:00:00Z" },
+      { title: "虚构相机评测", url: "https://example.com/gadget-2", source: "dgtle", publishedAt: "2026-12-14T11:00:00Z" },
+      { title: "虚构笔记本上新", url: "https://example.com/gadget-3", source: "ifanr", publishedAt: "2026-12-14T12:00:00Z" },
+    ],
+  },
+];
+const TOPIC_LIMITS = new Map([["AI", 4], ["科技数码", 2]]);
+const PRIORITY_SOURCES = new Map([["AI", ["github"]]]);
+const sectionOf = (topic: string, refs: readonly string[]) => ({ topic, items: refs.map((sourceRef) => ({ summary: `摘要 ${sourceRef}`, sourceRef })) });
+const LIMIT_DIGEST = {
+  sections: [sectionOf("AI", ["0", "1", "2", "3"]), sectionOf("科技数码", ["5", "6"])],
+  closing: "今天就聊到这",
+};
+const receiptTextOf = (call: { context: StreamCall }, index = 0): string => {
+  const receipt = toolResultsOf(call)[index];
+  assert.ok(receipt, "缺少工具回执");
+  return String((receipt!.content[0] as { text: string }).text);
+};
+
+test("沙盒模式透传分板块配额：索引与初始任务逐板块标注专属上限 / 重点来源 / 真实排序口径，submit_news_digest 按板块独立上限校验并同轮自纠", async () => {
+  const sandbox = new FakeSandbox();
+  const overAi = { sections: [sectionOf("AI", ["0", "1", "2", "3", "4"]), sectionOf("科技数码", ["5"])], closing: "今天就聊到这" };
+  const overGadget = { sections: [sectionOf("AI", ["0", "1", "2", "3"]), sectionOf("科技数码", ["5", "6", "7"])], closing: "今天就聊到这" };
+  const { models, calls } = makeFakeModels([
+    toolCall("c1", NEWS_AGENT_TOOL_NAME, overAi, usageOf(1, 1)),
+    toolCall("c2", NEWS_AGENT_TOOL_NAME, overGadget, usageOf(2, 2)),
+    toolCall("c3", NEWS_AGENT_TOOL_NAME, LIMIT_DIGEST, usageOf(3, 3)),
+  ]);
+  const result = await runNewsSubagent({
+    ...agentOptions(models),
+    feeds: LIMIT_FEEDS,
+    perTopicOutput: 5,
+    localDay: DAY,
+    sandboxClient: sandbox,
+    topicLimits: TOPIC_LIMITS,
+    prioritySourcesByTopic: PRIORITY_SOURCES,
+  });
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  assert.deepEqual(result.digest, LIMIT_DIGEST);
+  assert.equal(calls.length, 3, "两次超限自纠后第三次交付早退");
+  // 校验按板块独立上限：AI 5 条 > 4 被拒；科技数码 3 条 > 2 被拒（而不是按全局 perTopicOutput=5 放行）
+  assert.equal(toolResultsOf(calls[1]!)[0]!.isError, true);
+  const first = receiptTextOf(calls[1]!);
+  assert.ok(first.includes("AI") && first.includes("4") && first.includes("上限"), first);
+  assert.equal(toolResultsOf(calls[2]!).length, 2);
+  assert.equal(toolResultsOf(calls[2]!)[1]!.isError, true);
+  const second = receiptTextOf(calls[2]!, 1);
+  assert.ok(second.includes("科技数码") && second.includes("2"), second);
+
+  // 索引：各板块下标注专属上限与重点来源；排序说明换成真实口径，不再有与分板块上限冲突的全局句
+  const fs = sandbox.files.get([...new Set(sandbox.ops.map((op) => op.sessionId))][0]!)!;
+  const index = fs.get("news/index.md")!;
+  assert.ok(index.includes("## 1. AI\n- 文件：news/topic-1.md（5 条）\n- 上限：最多 4 条\n- 重点来源：GitHub\n"), index);
+  assert.ok(index.includes("## 2. 科技数码\n- 文件：news/topic-2.md（3 条）\n- 上限：最多 2 条\n"), index);
+  assert.ok(index.includes("条目排序：配置了重点来源的板块优先置顶该来源条目，其余普通来源按关键词命中优先并跨源轮转兜底。"), index);
+  assert.equal(index.includes("源序追加"), false, index);
+  assert.equal(index.includes("每个板块最多"), false, index);
+
+  // 初始任务：板块列表逐行标明各自上限，重点来源单独一行
+  const task = taskOf(calls[0]!);
+  assert.ok(task.startsWith(`播报日期：${DAY}\n`), task);
+  assert.ok(task.includes("- AI（最多 4 条）：news/topic-1.md（共 5 条）"), task);
+  assert.ok(task.includes("- 科技数码（最多 2 条）：news/topic-2.md（共 3 条）"), task);
+  assert.ok(task.includes("重点来源：AI 优先看 GitHub 的条目（已置顶）"), task);
+  assert.equal(task.includes("每个板块最多"), false, task);
+  assert.deepEqual(toolNamesOf(calls[0]!), ["sandbox_read", "sandbox_grep", NEWS_AGENT_TOOL_NAME], "沙盒两腿 + 提交（无搜索凭据）");
+});
+
+test("内联模式（无沙盒）：即使调用方预构建 candidates 传入，任务顶部仍带各板块专属上限与重点来源，校验按独立上限执行", async () => {
+  const candidates = buildNewsCandidateInput(LIMIT_FEEDS, { localDay: DAY });
+  const overAi = { sections: [sectionOf("AI", ["0", "1", "2", "3", "4"]), sectionOf("科技数码", ["5"])], closing: "今天就聊到这" };
+  const { models, calls } = makeFakeModels([
+    toolCall("c1", NEWS_AGENT_TOOL_NAME, overAi, usageOf(1, 1)),
+    toolCall("c2", NEWS_AGENT_TOOL_NAME, LIMIT_DIGEST, usageOf(2, 2)),
+  ]);
+  const result = await runNewsSubagent({
+    ...agentOptions(models),
+    feeds: LIMIT_FEEDS,
+    perTopicOutput: 5,
+    candidates,
+    localDay: DAY,
+    topicLimits: TOPIC_LIMITS,
+    prioritySourcesByTopic: PRIORITY_SOURCES,
+  });
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(toolNamesOf(calls[0]!), [NEWS_AGENT_TOOL_NAME]);
+  const task = taskOf(calls[0]!);
+  // 导览行夹在播报日期与候选清单之间：日期 → 板块配额 / 重点来源 → 清单本体
+  assert.ok(task.startsWith(`播报日期：${DAY}\n\n板块配额：`), task);
+  const listAt = task.indexOf("\n\n## AI\n");
+  assert.ok(task.indexOf("AI（最多 4 条）") > 0 && task.indexOf("AI（最多 4 条）") < listAt, task);
+  assert.ok(task.includes("AI（最多 4 条）") && task.includes("科技数码（最多 2 条）"), task);
+  assert.ok(task.includes("重点来源：AI 优先看 GitHub 的条目（已置顶）"), task);
+  assert.ok(task.endsWith(candidates.prompt.slice(candidates.prompt.indexOf("## AI\n"))), "清单本体原样保留在导览之后");
+  assert.ok(!task.includes("https://"), "URL 不出现");
+  assert.ok(receiptTextOf(calls[1]!).includes("4"), "AI 5 条按专属上限 4 被拒");
+
+  // 未预构建 candidates（宿主内部现算）时导览完全一致
+  const inner = makeFakeModels([toolCall("c1", NEWS_AGENT_TOOL_NAME, LIMIT_DIGEST, usageOf(1, 1))]);
+  const result2 = await runNewsSubagent({
+    ...agentOptions(inner.models),
+    feeds: LIMIT_FEEDS,
+    perTopicOutput: 5,
+    localDay: DAY,
+    topicLimits: TOPIC_LIMITS,
+    prioritySourcesByTopic: PRIORITY_SOURCES,
+  });
+  assert.equal(result2.ok, true, result2.ok ? "" : result2.reason);
+  assert.equal(taskOf(inner.calls[0]!), task);
+
+  // buildNewsAgentTask 无 options 仍原样返回（向后兼容）；清单自带其它日期头时导览也插在日期头之后
+  assert.equal(buildNewsAgentTask(candidates), candidates.prompt);
+  const stale = buildNewsCandidateInput(LIMIT_FEEDS, { localDay: "2026-12-14" });
+  assert.ok(
+    buildNewsAgentTask(stale, { feeds: LIMIT_FEEDS, perTopicOutput: 5, topicLimits: TOPIC_LIMITS, prioritySourcesByTopic: PRIORITY_SOURCES })
+      .startsWith("播报日期：2026-12-14\n\n板块配额："),
+  );
+});
+
+test("沙盒写盘失败降级内联：预构建 candidates 的任务同样带分板块配额与重点来源，仍只告警一行并照常交付", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.failWrites = true;
+  const warnings: string[] = [];
+  const candidates = buildNewsCandidateInput(LIMIT_FEEDS, { localDay: DAY });
+  const { models, calls } = makeFakeModels([toolCall("c1", NEWS_AGENT_TOOL_NAME, LIMIT_DIGEST, usageOf(1, 1))]);
+  const result = await runNewsSubagent({
+    ...agentOptions(models),
+    feeds: LIMIT_FEEDS,
+    perTopicOutput: 5,
+    candidates,
+    localDay: DAY,
+    sandboxClient: sandbox,
+    topicLimits: TOPIC_LIMITS,
+    prioritySourcesByTopic: PRIORITY_SOURCES,
+    log: (message) => warnings.push(message),
+  });
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  assert.deepEqual(result.digest, LIMIT_DIGEST);
+  assert.deepEqual(warnings, ["新闻源料落沙盒失败，降级为内联清单：connect ECONNREFUSED 127.0.0.1:8090"]);
+  assert.deepEqual(toolNamesOf(calls[0]!), [NEWS_AGENT_TOOL_NAME], "沙盒两腿被裁剪");
+  const task = taskOf(calls[0]!);
+  assert.ok(task.startsWith(`播报日期：${DAY}\n\n板块配额：`), task);
+  assert.ok(task.includes("AI（最多 4 条）") && task.includes("科技数码（最多 2 条）"), task);
+  assert.ok(task.includes("重点来源：AI 优先看 GitHub 的条目（已置顶）"), task);
+  assert.ok(task.includes("\n\n## AI\n[0] (GitHub · 2026-12-15) 虚构开源推理引擎发布"), "清单本体保留");
+});
+
+test("agents/news/system.md：保留 4 个工具名与 {{persona}}/{{max}}，写明 GitHub 开源优先、过滤财报 / 估值 / 股价噪音、分板块上限与 ≤60 字摘要", () => {
+  const raw = readFileSync(join(AGENTS_ROOT, "news", "system.md"), "utf8");
+  assert.ok(raw.includes("{{persona}}") && raw.includes("{{max}}"), "占位符必须保留");
+  for (const name of NEWS_AGENT_TOOL_NAMES) assert.ok(raw.includes(name), `system.md 必须提到 ${name}`);
+  assert.ok(raw.includes("GitHub") && raw.includes("开源"), "AI 板块优先看 GitHub 开源热点");
+  for (const noise of ["财报", "估值", "股价"]) assert.ok(raw.includes(noise), `须写明过滤商业财务噪音：${noise}`);
+  assert.ok(raw.includes("航天") && raw.includes("军事"), "军事宁缺毋滥，不把普通航天 / 科考硬塞进军事");
+  assert.ok(raw.includes("各自条数上限"), "按任务标注的板块独立上限交稿");
+  assert.ok(raw.includes("60 字"), "每条 summary 不超过 60 字");
+  // 渲染后仍无残留占位符（{{max}} 渲染为缺省上限）
+  const rendered = renderNewsAgentSystemPrompt(raw, { persona: PERSONA, max: 5 });
+  assert.doesNotMatch(rendered, /\{\{[a-z]+\}\}/);
+  assert.ok(rendered.includes("最多 5 条"));
 });
 
 test("search 每期上限 4 次：第 5 次以 isError 回执退回且不触达 DeepSeek，模型随后交稿仍成功", async () => {
@@ -1009,7 +1193,7 @@ test("沙盒落盘：单 topic 超 15KB 按 UTF-8 字节安全切分 -p1/-p2…�
   assert.ok(index.includes("原神 75 · AcFun 75") && index.includes("日期：2026-12-15；日期未知 50 条（[0] [3]"), index);
 
   const task = buildNewsSandboxTask(layout, { perTopicOutput: 5 });
-  assert.ok(task.includes(`- 趣闻二次元：${first.files.map((file) => file.path).join("、")}（共 150 条）`), task);
+  assert.ok(task.includes(`- 趣闻二次元（最多 5 条）：${first.files.map((file) => file.path).join("、")}（共 150 条）`), task);
   assert.ok(!task.includes("https://") && !task.includes("虚构标题"));
 });
 

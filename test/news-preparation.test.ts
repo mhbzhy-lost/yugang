@@ -5,8 +5,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildNewsCandidateInput,
-  NEWS_BROADCAST_MAX_CHARS,
+  NEWS_ITEM_SUMMARY_MAX_CHARS,
+  NEWS_SECTION_INTERVAL_MS,
+  prioritySourcesByTopicOf,
   renderNewsBroadcast,
+  topicLimitsOf,
+  topicOutputLimitOf,
   validateNewsDigest,
 } from "../src/external/news-broadcast.ts";
 import {
@@ -15,7 +19,8 @@ import {
   newsRunKeyOf,
   type NewsRunRecord,
 } from "../src/external/news-runs.ts";
-import { createNewsClient, type NewsTopicFeed } from "../src/external/news-client.ts";
+import { createNewsClient, newsSourceLabelOf, type NewsTopicFeed } from "../src/external/news-client.ts";
+import { NEWS_DEFAULTS } from "../src/news-config.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { createSession, MemoryStorage } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -74,7 +79,8 @@ test("新闻配置已无准备窗口；候选成品校验与渲染合同不变",
   assert.equal(valid.ok, true);
   if (valid.ok) {
     const rendered = renderNewsBroadcast(DAY, valid.digest, input.index, BROADCAST_MESSAGES);
-    assert.ok(rendered.text.length <= NEWS_BROADCAST_MAX_CHARS);
+    assert.deepEqual(rendered.messages, [rendered.text], "单板块成品就是一条独立消息");
+    assert.ok(rendered.text.startsWith(`「${DAY} 新闻速递」\n▸ AI\n· 模型发布新能力（`) && rendered.text.endsWith("\n——今天先聊这些"), rendered.text);
     assert.deepEqual(rendered.links, ["https://example.com/ai"]);
   }
   const unknownRef = reasonOf(validateNewsDigest({
@@ -292,64 +298,154 @@ test("validateNewsDigest：不同 sourceRef 指向同篇新闻（同 url+title�
   assert.equal(near.ok, true, near.ok ? "" : near.reason);
 });
 
-test("renderNewsBroadcast：单条超预算只跳过该条，不连坐截断后续板块，无条目板块不留孤立标题", () => {
-  const longUrl = "https://example.com/mil/" + "m".repeat(196);
-  assert.equal(longUrl.length, 220);
+test("validateNewsDigest 支持按 topic 独立上限：topicLimits 优先，未登记板块回落 perTopicOutput", () => {
+  assert.equal(NEWS_ITEM_SUMMARY_MAX_CHARS, 60);
+  assert.equal(NEWS_SECTION_INTERVAL_MS, 3_000, "多板块独立消息之间固定 3 秒间隔");
+  const topicLimits = new Map([["AI", 4], ["军事", 2]]);
+  const urlsOf = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `https://example.com/${prefix}/${i}`);
+  const feeds = [feedOf("AI", urlsOf("ai", 5)), feedOf("军事", urlsOf("mil", 3)), feedOf("时政", urlsOf("pol", 6))];
+  const input = buildNewsCandidateInput(feeds);
+  const sectionsOf = (counts: Record<string, number>) =>
+    feeds.map((feed) => ({
+      topic: feed.topic,
+      items: [...input.refsByTopic.get(feed.topic)!].slice(0, counts[feed.topic] ?? 0).map((sourceRef) => ({ summary: `摘要 ${sourceRef}`, sourceRef })),
+    }));
+  const check = (counts: Record<string, number>) =>
+    validateNewsDigest({ sections: sectionsOf(counts), closing: "今天先聊这些" }, feeds, input, 5, topicLimits);
+
+  // AI 专属上限 4：4 条通过、5 条拒绝；军事专属上限 2：2 条通过、3 条拒绝
+  const ok = check({ AI: 4, 军事: 2 });
+  assert.equal(ok.ok, true, ok.ok ? "" : ok.reason);
+  const aiFive = reasonOf(check({ AI: 5, 军事: 1 }));
+  assert.ok(aiFive.includes("AI") && aiFive.includes("上限") && aiFive.includes("4"), aiFive);
+  const milThree = reasonOf(check({ AI: 1, 军事: 3 }));
+  assert.ok(milThree.includes("军事") && milThree.includes("2"), milThree);
+
+  // 未登记在 topicLimits 的板块回落 perTopicOutput（5）：时政 5 条通过、6 条拒绝
+  assert.equal(check({ AI: 1, 军事: 1, 时政: 5 }).ok, true);
+  const polSix = reasonOf(check({ 时政: 6 }));
+  assert.ok(polSix.includes("时政") && polSix.includes("5"), polSix);
+  // 不传 topicLimits 时所有板块统一按 perTopicOutput
+  assert.equal(validateNewsDigest({ sections: sectionsOf({ AI: 5 }), closing: "" }, feeds, input, 5).ok, true);
+
+  // 单条 summary 超 60 字仍被拒绝，错因定位到板块与条序
+  const longSummary = reasonOf(validateNewsDigest({
+    sections: [{ topic: "AI", items: [{ summary: "长".repeat(NEWS_ITEM_SUMMARY_MAX_CHARS + 1), sourceRef: "0" }] }],
+    closing: "",
+  }, feeds, input, 5, topicLimits));
+  assert.ok(longSummary.includes("AI") && longSummary.includes("第 1 条"), longSummary);
+
+  // 非法 / 缺失的上限一律回落，不放大也不锁死
+  assert.equal(topicOutputLimitOf("军事", 5, topicLimits), 2);
+  assert.equal(topicOutputLimitOf("时政", 5, topicLimits), 5);
+  assert.equal(topicOutputLimitOf("AI", 5), 5);
+  assert.equal(topicOutputLimitOf("AI", 5, new Map([["AI", 0], ["军事", 2.5], ["时政", Number.NaN]])), 5);
+
+  // 缺省配置：五个板块的 maxOutput 与 AI 的重点来源进映射，未配置的板块不挂键
+  assert.deepEqual([...topicLimitsOf(NEWS_DEFAULTS.topics)], [["AI", 4], ["科技数码", 2], ["时政", 2], ["军事", 2], ["趣闻二次元", 2]]);
+  assert.deepEqual([...prioritySourcesByTopicOf(NEWS_DEFAULTS.topics)], [["AI", ["github"]]]);
+  assert.equal(topicLimitsOf([{ name: "甲", sources: [] }]).size, 0);
+  assert.equal(prioritySourcesByTopicOf([{ name: "甲", sources: [], prioritySources: [] }]).size, 0, "空数组不挂键");
+});
+
+test("renderNewsBroadcast：sourceRef 无效的条目跳过、无条目板块不留孤立标题，全部无效返回空三元组", () => {
   const feeds = [
     feedOf("AI", ["https://example.com/ai"]),
-    feedOf("军事", [longUrl]),
+    feedOf("军事", ["https://example.com/mil"]),
     feedOf("趣闻", ["https://example.com/fun"]),
   ];
   const index = buildNewsCandidateInput(feeds).index;
 
-  // 1. 第 2 板块唯一条目放不下：跳过它继续渲染第 3 板块，且不留孤立「▸ 军事」
+  // 1. 中间板块唯一条目 sourceRef 无效：整个板块跳过且不留孤立「▸ 军事」，日期头落首板块、收尾语落末板块
   const rendered = renderNewsBroadcast(DAY, {
     sections: [
       { topic: "AI", items: [{ summary: "模型发布新能力", sourceRef: "0" }] },
-      { topic: "军事", items: [{ summary: "超长链接放不下", sourceRef: "1" }] },
+      { topic: "军事", items: [{ summary: "引用了无效编号", sourceRef: "999" }] },
       { topic: "趣闻", items: [{ summary: "趣闻一则", sourceRef: "2" }] },
     ],
     closing: "今天先聊这些",
-  }, index, BROADCAST_MESSAGES, 260);
-  assert.ok(rendered.text.includes("https://example.com/ai"), rendered.text);
-  assert.ok(rendered.text.includes("https://example.com/fun"), rendered.text);
+  }, index, BROADCAST_MESSAGES);
+  assert.equal(rendered.messages.length, 2, rendered.text);
+  assert.ok(rendered.messages[0]!.startsWith(`「${DAY} 新闻速递」\n▸ AI\n· 模型发布新能力（`), rendered.text);
+  assert.equal(rendered.messages[0]!.includes("——"), false, rendered.text);
+  assert.ok(rendered.messages[1]!.startsWith("▸ 趣闻\n· 趣闻一则（") && rendered.messages[1]!.endsWith("\n——今天先聊这些"), rendered.text);
   assert.equal(rendered.text.includes("▸ 军事"), false, rendered.text);
   assert.deepEqual(rendered.links, ["https://example.com/ai", "https://example.com/fun"]);
-  assert.ok(rendered.text.length <= 260, String(rendered.text.length));
 
-  // 2. 同板块第 1 条超预算、第 2 条放得下：板块标题与第 2 条都要保留
+  // 2. 同板块第 1 条无效、第 2 条有效：板块标题与第 2 条都要保留
   const sameSection = renderNewsBroadcast(DAY, {
-    sections: [{ topic: "军事", items: [{ summary: "超长链接", sourceRef: "0" }, { summary: "短讯", sourceRef: "1" }] }],
+    sections: [{ topic: "军事", items: [{ summary: "无效引用", sourceRef: "999" }, { summary: "短讯", sourceRef: "1" }] }],
     closing: "",
-  }, buildNewsCandidateInput([feedOf("军事", [longUrl, "https://example.com/short"])]).index, BROADCAST_MESSAGES, 200);
-  assert.ok(sameSection.text.includes("▸ 军事"), sameSection.text);
-  assert.deepEqual(sameSection.links, ["https://example.com/short"]);
+  }, buildNewsCandidateInput([feedOf("军事", ["https://example.com/mil", "https://example.com/short"])]).index, BROADCAST_MESSAGES);
+  assert.deepEqual(sameSection.messages, [`「${DAY} 新闻速递」\n▸ 军事\n· 短讯（${newsSourceLabelOf("ithome")}）https://example.com/short`]);
 
-  // 3. 全篇一条也放不下：返回空成品，不发只有头部与收尾的空早报
+  // 3. 全部 sourceRef 无效：返回空三元组，不发只有头部与收尾的空早报
   const empty = renderNewsBroadcast(DAY, {
-    sections: [{ topic: "军事", items: [{ summary: "超长链接", sourceRef: "0" }] }],
+    sections: [{ topic: "军事", items: [{ summary: "无效引用", sourceRef: "999" }] }],
     closing: "今天先聊这些",
-  }, buildNewsCandidateInput([feedOf("军事", [longUrl])]).index, BROADCAST_MESSAGES, 60);
-  assert.deepEqual(empty, { text: "", links: [] });
+  }, buildNewsCandidateInput([feedOf("军事", ["https://example.com/mil"])]).index, BROADCAST_MESSAGES);
+  assert.deepEqual(empty, { text: "", messages: [], links: [] });
 });
 
-test("renderNewsBroadcast：默认预算放宽到 1200 字，多板块 6 条正常新闻不被旧 500 上限腰斩", () => {
-  assert.equal(NEWS_BROADCAST_MAX_CHARS, 1200);
-  const url = (n: number) => `https://example.com/news/${n}/` + "n".repeat(45);
-  const feeds = [feedOf("AI", [url(1), url(2)]), feedOf("时政", [url(3), url(4)]), feedOf("趣闻", [url(5), url(6)])];
+test("renderNewsBroadcast 取消总长截断并按非空板块输出独立 messages", () => {
+  const quota: Record<string, number> = { AI: 4, 科技数码: 2, 时政: 2, 军事: 2, 趣闻二次元: 2 };
+  let seq = 0;
+  const url = () => `https://example.com/news/${seq}/` + "n".repeat(90);
+  const feeds = Object.keys(quota).map((topic) => feedOf(topic, Array.from({ length: quota[topic]! }, url)));
   const input = buildNewsCandidateInput(feeds);
-  const digest = {
-    sections: feeds.map((feed, s) => ({
+  let ref = 0;
+  const raw = {
+    sections: feeds.map((feed) => ({
       topic: feed.topic,
-      items: feed.items.map((_, i) => ({ summary: `${feed.topic}摘要${s}${i}`.padEnd(50, "字"), sourceRef: String(s * 2 + i) })),
+      items: feed.items.map((_, i) => ({ summary: `${feed.topic}摘要${i}`.padEnd(50, "字"), sourceRef: String(ref++) })),
     })),
     closing: "今天先聊这些",
   };
-  const rendered = renderNewsBroadcast(DAY, digest, input.index, BROADCAST_MESSAGES);
-  assert.equal(rendered.links.length, 6);
+  // 先过校验：每条摘要均 ≤60 字、板块条数在各自上限内
+  const checked = validateNewsDigest(raw, feeds, input, 5, topicLimitsOf(NEWS_DEFAULTS.topics));
+  assert.equal(checked.ok, true, checked.ok ? "" : checked.reason);
+  if (!checked.ok) return;
+
+  const rendered = renderNewsBroadcast(DAY, checked.digest, input.index, BROADCAST_MESSAGES);
+  assert.ok(rendered.text.length > 1800, `夹具总字数应远超旧 1200 上限：${rendered.text.length}`);
+  assert.equal(rendered.messages.length, 5, "5 个非空板块 → 5 条独立消息，全部完整保留");
+  assert.equal(rendered.links.length, 12);
   assert.deepEqual(rendered.links, feeds.flatMap((feed) => feed.items.map((item) => item.url)));
-  assert.ok(rendered.text.length > 500, String(rendered.text.length));
-  assert.ok(rendered.text.length <= NEWS_BROADCAST_MAX_CHARS, String(rendered.text.length));
+  // 首板块：日期头 + 板块标题 + 4 条，不带收尾语
+  assert.ok(rendered.messages[0]!.startsWith(`「${DAY} 新闻速递」\n▸ AI\n`), rendered.messages[0]);
+  assert.equal(rendered.messages[0]!.includes("——"), false, rendered.messages[0]);
+  assert.equal(rendered.messages[0]!.split("\n").length, 1 + 1 + 4);
+  // 中间板块：只含自己的板块标题与 2 条，不带日期头也不带收尾语
+  for (const [index, topic] of [[1, "科技数码"], [2, "时政"], [3, "军事"]] as const) {
+    const message = rendered.messages[index]!;
+    assert.ok(message.startsWith(`▸ ${topic}\n`), message);
+    assert.equal(message.includes("新闻速递"), false, message);
+    assert.equal(message.includes("——"), false, message);
+    assert.equal(message.split("\n").length, 1 + 2, message);
+  }
+  // 末板块：板块标题 + 2 条 + 收尾语
+  assert.ok(rendered.messages[4]!.startsWith("▸ 趣闻二次元\n") && rendered.messages[4]!.endsWith("\n——今天先聊这些"), rendered.messages[4]);
+  // text 就是各板块消息以空行相连
+  assert.equal(rendered.text, rendered.messages.join("\n\n"));
+
+  // 仅有 1 个非空板块：一条消息同时含日期头与收尾语
+  const single = renderNewsBroadcast(DAY, { sections: [checked.digest.sections[0]!], closing: "今天先聊这些" }, input.index, BROADCAST_MESSAGES);
+  assert.equal(single.messages.length, 1);
+  assert.ok(single.messages[0]!.startsWith(`「${DAY} 新闻速递」\n▸ AI\n`) && single.messages[0]!.endsWith("\n——今天先聊这些"), single.text);
+
+  // 全空 / 全部 sourceRef 无效 / 缺核心模板：空三元组
+  assert.deepEqual(renderNewsBroadcast(DAY, { sections: [], closing: "今天先聊这些" }, input.index, BROADCAST_MESSAGES), { text: "", messages: [], links: [] });
+  assert.deepEqual(
+    renderNewsBroadcast(DAY, { sections: [{ topic: "AI", items: [{ summary: "无效引用", sourceRef: "999" }] }], closing: "" }, input.index, BROADCAST_MESSAGES),
+    { text: "", messages: [], links: [] },
+  );
+  assert.deepEqual(renderNewsBroadcast(DAY, checked.digest, input.index, { ...BROADCAST_MESSAGES, news_header: "" }), { text: "", messages: [], links: [] });
+  assert.deepEqual(renderNewsBroadcast(DAY, checked.digest, input.index, { ...BROADCAST_MESSAGES, news_topic: "" }), { text: "", messages: [], links: [] });
+  assert.deepEqual(renderNewsBroadcast(DAY, checked.digest, input.index, { ...BROADCAST_MESSAGES, news_item: "" }), { text: "", messages: [], links: [] });
+  // 收尾模板缺失只是不渲染收尾语，其余板块照常
+  const noClosing = renderNewsBroadcast(DAY, checked.digest, input.index, { ...BROADCAST_MESSAGES, news_closing: "" });
+  assert.equal(noClosing.messages.length, 5);
+  assert.equal(noClosing.text.includes("——"), false);
 });
 
 test("news-client：!res.ok 与 content-length 超限均 cancel body；parseRss 混合节点 textOf 与 GBK 编码解码", async () => {

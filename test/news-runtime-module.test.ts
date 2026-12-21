@@ -64,7 +64,17 @@ test("createNewsPublisher：enqueue 走 recordTranscript，drain 只冲目标会
   } as unknown as Fish;
   const publisher = createNewsPublisher({ ctx: {} as never, getFish: () => fish, conversationDrainable: () => true });
   await publisher.enqueue({ conversationId: "7", key: "news:2026-12-15:100", broadcast: { text: "早报", links: ["https://example.com/a"] } });
-  assert.deepEqual(calls, ["enqueue:7:news:2026-12-15:100:早报:true"]);
+  assert.deepEqual(calls, ["enqueue:7:news:2026-12-15:100:早报:true"], "旧账本只有 text + links 时回退单条");
+  // 多板块成品：messages 原样作为多条 items 入队
+  await publisher.enqueue({
+    conversationId: "7",
+    key: "news:2026-12-16:100",
+    broadcast: { text: "「速递」\n\n▸ 趣闻", messages: ["「速递」", "▸ 趣闻"], links: ["https://example.com/a"] },
+  });
+  assert.equal(calls.at(-1), "enqueue:7:news:2026-12-16:100:「速递」|▸ 趣闻:true");
+  // 空 messages 视同未提供，回退 text
+  await publisher.enqueue({ conversationId: "7", key: "news:2026-12-17:100", broadcast: { text: "空消息回退", messages: [], links: [] } });
+  assert.equal(calls.at(-1), "enqueue:7:news:2026-12-17:100:空消息回退:true");
   assert.equal(await publisher.drain("7"), 1);
   assert.deepEqual(drained, [7]);
   assert.equal(await publisher.outbox("7", "news:2026-12-15:100"), "absent");
@@ -251,7 +261,13 @@ test("沙盒模式接线：注入沙盒客户端后候选池放宽到 60 条、�
     const mod = createNewsModule({
       ctx: BACKGROUND_CONTEXT,
       getFish: () => fish,
-      getNewsConfig: () => ({ topics: [{ name: "原神", sources: ["genshin"], keywords: ["原神"], exclude: [] }], perTopicInput: 10, perTopicOutput: 3, at: slot, targetGroup: GROUP }),
+      getNewsConfig: () => ({
+        topics: [{ name: "原神", sources: ["genshin"], keywords: ["原神"], exclude: [], maxOutput: 2, prioritySources: ["genshin"] }],
+        perTopicInput: 10,
+        perTopicOutput: 3,
+        at: slot,
+        targetGroup: GROUP,
+      }),
       qqGroupAllowed: () => true,
       conversationFor: async () => ({ id: 7 }) as never,
       personaOfChatKey: async () => ({ persona: "默认", effective: "默认" }),
@@ -304,7 +320,9 @@ test("沙盒模式接线：注入沙盒客户端后候选池放宽到 60 条、�
     // 编辑任务：播报日期 + 四件套工具面（沙盒两腿 + search + submit）
     assert.equal(llmCalls.length, 1);
     assert.ok(llmCalls[0]!.task.startsWith(`播报日期：${DAY}\n`), llmCalls[0]!.task);
+    assert.ok(llmCalls[0]!.task.includes("- 原神（最多 2 条）：news/topic-1.md（共 45 条）"), `分板块上限透传到编辑任务：${llmCalls[0]!.task}`);
     assert.deepEqual(llmCalls[0]!.tools, ["sandbox_read", "sandbox_grep", "search", "submit_news_digest"]);
+    assert.ok(writes[1]!.content.includes("- 上限：最多 2 条") && writes[1]!.content.includes("- 重点来源：原神"), `索引标注上限与重点来源：${writes[1]!.content}`);
     assert.equal(searchDepsResolved, 1, "搜索凭据在改写期才解析一次");
     assert.equal(enqueued.length, 1);
     assert.ok(enqueued[0]!.includes("原神新版本热帖汇总（原神）") && enqueued[0]!.includes("https://acg.test/0"), `出站链接仍唯一由宿主索引渲染：${enqueued[0]}`);

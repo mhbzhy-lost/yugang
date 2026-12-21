@@ -16,6 +16,8 @@ import {
   NEWS_DAY_HEADER_PREFIX,
   formatNewsCandidateLine,
   newsDateLabelOf,
+  newsPriorityHintOf,
+  topicOutputLimitOf,
   type NewsCandidateEntry,
   type NewsCandidateInput,
 } from "./news-broadcast.ts";
@@ -64,8 +66,12 @@ export interface NewsSandboxLayout {
 export interface NewsSandboxWriteOptions {
   /** 播报日期（YYYY-MM-DD）。 */
   readonly localDay?: string;
-  /** 每 topic 输出上限（写进索引，提醒编辑宁缺毋滥）。 */
+  /** 未单独标注上限的板块的缺省输出上限（写进索引，提醒编辑宁缺毋滥）。 */
   readonly perTopicOutput?: number;
+  /** 各板块独立输出上限（`news.topics[].maxOutput`）：写在索引各板块下；未登记的板块回落 perTopicOutput。 */
+  readonly topicLimits?: ReadonlyMap<string, number>;
+  /** 各板块重点来源（`news.topics[].prioritySources`）：写在索引各板块下，提示编辑优先翻看。 */
+  readonly prioritySourcesByTopic?: ReadonlyMap<string, readonly string[]>;
   readonly signal?: AbortSignal;
 }
 
@@ -116,21 +122,28 @@ function renderTopicFile(group: TopicGroup, localDay: string | undefined): strin
   return [...head, "", ...group.entries.map((entry) => formatNewsCandidateLine(entry.item, entry.ref))].join("\n");
 }
 
-/** 索引正文：每个 topic 的文件 / 条数 / 日期范围 / 来源分布 / 日期未知条目。 */
-function renderIndexFile(layout: Omit<NewsSandboxLayout, "indexFile">, perTopicOutput: number | undefined): string {
+/** 索引正文：每个 topic 的文件 / 专属上限 / 重点来源 / 日期范围 / 来源分布 / 日期未知条目。 */
+function renderIndexFile(layout: Omit<NewsSandboxLayout, "indexFile">, options: NewsSandboxWriteOptions): string {
+  // 上限未知（既没登记也没给缺省值）时不写上限行，绝不写成「最多 0 条」误导编辑
+  const limitOf = (topic: string): number | undefined => {
+    const limit = topicOutputLimitOf(topic, options.perTopicOutput ?? Number.NaN, options.topicLimits);
+    return Number.isInteger(limit) && limit >= 1 ? limit : undefined;
+  };
   const lines = ["# 新闻源料索引"];
   if (layout.localDay) lines.push(`${NEWS_DAY_HEADER_PREFIX}${layout.localDay}`);
-  const limit = perTopicOutput !== undefined && perTopicOutput > 0 ? `每个板块最多 ${perTopicOutput} 条。` : "";
   lines.push(
     [
       `每条格式：[编号] (来源 · 日期) 标题 — 简介；共 ${layout.total} 条，本目录不含链接。`,
-      "条目排序：命中所配关键词的在前，其余为各来源热榜兜底。",
-      limit,
-    ].filter(Boolean).join(" "),
+      "条目排序：配置了重点来源的板块优先置顶该来源条目，其余普通来源按关键词命中优先并跨源轮转兜底。",
+    ].join(" "),
   );
   for (const topic of layout.topics) {
     lines.push("", `## ${topic.order}. ${topic.topic}`);
     lines.push(`- 文件：${topic.files.map((file) => `${file.path}（${file.count} 条）`).join("、")}`);
+    const limit = limitOf(topic.topic);
+    if (limit !== undefined) lines.push(`- 上限：最多 ${limit} 条`);
+    const priority = options.prioritySourcesByTopic?.get(topic.topic);
+    if (priority && priority.length > 0) lines.push(`- 重点来源：${priority.map(newsSourceLabelOf).join(" / ")}`);
     if (topic.dateFrom !== undefined && topic.dateTo !== undefined) {
       const unknown = topic.unknownDateRefs.length > 0
         ? `；日期未知 ${topic.unknownDateRefs.length} 条（${topic.unknownDateRefs.map((ref) => `[${ref}]`).join(" ")}），拿不准时间线可 search 核实`
@@ -193,23 +206,38 @@ export async function writeNewsCandidatesToSandbox(
     topics,
     total: topics.reduce((sum, topic) => sum + topic.count, 0),
   };
-  await write(INDEX_FILE, renderIndexFile(layout, options.perTopicOutput));
+  await write(INDEX_FILE, renderIndexFile(layout, options));
   return layout;
 }
 
-/** 沙盒模式下子代理的初始任务：只有播报日期、板块与上限、文件入口——极度清爽，不塞全量清单。 */
-export function buildNewsSandboxTask(layout: NewsSandboxLayout, options: { perTopicOutput: number }): string {
+export interface NewsSandboxTaskOptions {
+  /** 未单独标注上限的板块的缺省输出上限。 */
+  readonly perTopicOutput: number;
+  /** 各板块独立输出上限（`news.topics[].maxOutput`）：逐板块标在任务里；未登记的板块回落 perTopicOutput。 */
+  readonly topicLimits?: ReadonlyMap<string, number>;
+  /** 各板块重点来源（`news.topics[].prioritySources`）：单独一行提示编辑优先翻看。 */
+  readonly prioritySourcesByTopic?: ReadonlyMap<string, readonly string[]>;
+}
+
+/** 沙盒模式下子代理的初始任务：只有播报日期、板块与各自上限、重点来源、文件入口——极度清爽，不塞全量清单。 */
+export function buildNewsSandboxTask(layout: NewsSandboxLayout, options: NewsSandboxTaskOptions): string {
   const lines: string[] = [];
   if (layout.localDay) lines.push(`${NEWS_DAY_HEADER_PREFIX}${layout.localDay}`, "");
   lines.push(
     `今天的新闻原始源料已放进沙盒 news/ 目录（共 ${layout.total} 条）。先 sandbox_read 读 ${layout.indexFile} 看全貌，`,
     "再用 sandbox_grep / sandbox_read 按需翻阅筛选。",
     "",
-    `板块（顺序即提交 sections 的顺序，每个板块最多 ${options.perTopicOutput} 条）：`,
+    "板块（顺序即提交 sections 的顺序，括号内为该板块的条数上限）：",
   );
   for (const topic of layout.topics) {
-    lines.push(`- ${topic.topic}：${topic.files.map((file) => file.path).join("、")}（共 ${topic.count} 条）`);
+    const limit = topicOutputLimitOf(topic.topic, options.perTopicOutput, options.topicLimits);
+    lines.push(`- ${topic.topic}（最多 ${limit} 条）：${topic.files.map((file) => file.path).join("、")}（共 ${topic.count} 条）`);
   }
+  const hints = layout.topics.flatMap((topic) => {
+    const sources = options.prioritySourcesByTopic?.get(topic.topic);
+    return sources && sources.length > 0 ? [newsPriorityHintOf(topic.topic, sources)] : [];
+  });
+  if (hints.length > 0) lines.push("", `重点来源：${hints.join("；")}。`);
   lines.push("", "选材改写好后调用 submit_news_digest 交稿。");
   return lines.join("\n");
 }
