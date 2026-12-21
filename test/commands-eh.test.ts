@@ -13,10 +13,12 @@ import { EH_MEDIA_FOOTER, type EhSubagentInput, type EhSubagentResult } from "..
 import type { SubagentUsageEntry } from "../src/subagents/types.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
 import {
+  DEFAULT_IMAGE_TASK,
   DIRECT_FILE_MAX,
   EH_QUOTED_CONTEXT_MAX,
   buildEhQuotedContext,
   ehCommandAllowed,
+  extractOwnEhImages,
   extractQuotedEhUrls,
   filterDirectEhLinks,
   isEhCommandText,
@@ -81,6 +83,8 @@ function makeCommandRig(options: {
   searchKey?: string;
   geminiSearch?: GeminiSearchConfig;
   xSearchProxy?: string;
+  /** `/eh` 子代理以图反查 saucenao 凭据（有则透传，未配置时键不存在）。 */
+  sauceNaoKey?: string;
 } = {}) {
   const events: string[] = [];
   const enqueued: Array<{ convId: string; payload: Record<string, unknown> }> = [];
@@ -143,6 +147,7 @@ function makeCommandRig(options: {
     ...(options.searchKey !== undefined ? { searchKey: options.searchKey } : {}),
     ...(options.geminiSearch ? { geminiSearch: options.geminiSearch } : {}),
     ...(options.xSearchProxy !== undefined ? { xSearchProxy: options.xSearchProxy } : {}),
+    ...(options.sauceNaoKey !== undefined ? { sauceNaoKey: options.sauceNaoKey } : {}),
     recordEhUsage: (chatKey, entries, label) => {
       recordedUsage.push({ chatKey, entries, label });
     },
@@ -809,5 +814,170 @@ test("/eh 端到端 pack 单卷直发：eh_browse(action=\"pack\") 打出的 eh/
     assert.deepEqual(many.enqueued.map((e) => String(e.payload.key)), [`cmd-eh-work:${GROUP}:100`, `cmd-eh-file:${GROUP}:100:0`, `cmd-eh-file:${GROUP}:100:1`], "最多直发 2 卷");
   } finally {
     many.cleanup();
+  }
+});
+
+// =====================================================================================
+// 本条附图：发图配 /eh（剥 [图片 …] 占位符）、纯图 + /eh 自动缺省反查任务、附图抽取、sauceNaoKey 透传
+// =====================================================================================
+
+const OWN_IMAGE = "inbound/1734170000000-abcd1234.jpg";
+
+test("parseEhCommand / isEhCommandText：发图配命令时先剥掉 [图片 inbound/…] 占位符再识别——命令前 / 命令后 / 中间 / 紧贴都认，只剥占位符、保留命令与自然语言描述", () => {
+  // 占位符在命令前（手机 QQ 发图 + 文字的常见形态）
+  assert.deepEqual(parseEhCommand(`[图片 ${OWN_IMAGE}] /eh 找出处并打包`), { task: "找出处并打包" });
+  assert.equal(isEhCommandText(`[图片 ${OWN_IMAGE}] /eh 找出处并打包`), true);
+  // 占位符在命令后 / 紧贴命令 / 夹在中间
+  assert.deepEqual(parseEhCommand(`/eh 找出处 [图片 ${OWN_IMAGE}]`), { task: "找出处" });
+  assert.deepEqual(parseEhCommand(`[图片 ${OWN_IMAGE}]/eh`), { usage: true }, "剥完只剩 /eh 仍是 usage（是否改按反查任务由 runEhCommand 看图决定）");
+  assert.deepEqual(parseEhCommand(`/eh [图片 ${OWN_IMAGE}]`), { usage: true });
+  assert.deepEqual(parseEhCommand(`/eh 找[图片 ${OWN_IMAGE}]出处`), { task: "找出处", }, "中间的占位符剥掉后两侧文字拼回描述");
+  // 多张图
+  assert.deepEqual(parseEhCommand(`[图片 ${OWN_IMAGE}] [图片 inbound/1734170000001-cafebabe.png] /eh 全彩`), { task: "全彩" });
+  // 带起点链接 + 占位符
+  assert.deepEqual(parseEhCommand(`[图片 ${OWN_IMAGE}] /eh https://exhentai.org/g/4404649/5A3D4B93DE/ 看评分`), {
+    task: "看评分",
+    url: "https://exhentai.org/g/4404649/5a3d4b93de/",
+  });
+  // 引用回复自动前置的 @被引作者 + 占位符：先剥 @ 再剥占位符
+  assert.deepEqual(parseEhCommand(`@路人(10001) [图片 ${OWN_IMAGE}] /eh 打包这本`, "10001"), { task: "打包这本" });
+  assert.equal(parseEhCommand(`@别人(20002) [图片 ${OWN_IMAGE}] /eh 打包这本`, "10001"), null, "不匹配的 @ 照旧不算命令");
+  // 占位符不是命令：剥完不以 /eh 开头一律 null；只剥 [图片 …]，其它方括号标签原样保留
+  assert.equal(parseEhCommand(`[图片 ${OWN_IMAGE}] 看这张图`), null);
+  assert.equal(parseEhCommand(`/eh2 [图片 ${OWN_IMAGE}]`), null, "前缀碰撞照旧忽略");
+  assert.deepEqual(parseEhCommand(`/eh [转发合集#12] 找这本`), { task: "[转发合集#12] 找这本" }, "非图片占位符不剥");
+  // 超长判定按剥完占位符后的描述算
+  assert.deepEqual(parseEhCommand(`/eh [图片 ${OWN_IMAGE}] ${"x".repeat(EH_DISPATCH_TASK_MAX + 1)}`), { tooLong: true });
+});
+
+test("extractOwnEhImages：从正文 [图片 inbound/…] 占位符与 msg.images 收集安全形状的 inbound/* 附图（去重保序、≤6 张），越界 / browser/ / 子目录 / 非图片一律丢弃", () => {
+  const msg = makeMsg(`[图片 ${OWN_IMAGE}] /eh 找出处 [图片 inbound/1734170000001-cafebabe.png]`, {
+    images: [
+      { ref: OWN_IMAGE } as never,
+      { ref: "inbound/1734170000002-0a0b0c0d.webp" } as never,
+      { ref: "browser/shot.png" } as never,
+      { ref: "../etc/passwd.jpg" } as never,
+      { ref: "inbound/nested/x.png" } as never,
+      { ref: "gen/a.png" } as never,
+      { ref: "inbound/x.txt" } as never,
+    ],
+  });
+  assert.deepEqual(extractOwnEhImages(msg), [OWN_IMAGE, "inbound/1734170000001-cafebabe.png", "inbound/1734170000002-0a0b0c0d.webp"], "占位符先、images 后，去重保序，只收安全形状");
+  // 上限 6 张
+  const many = makeMsg("", {
+    images: Array.from({ length: 10 }, (_, i) => ({ ref: `inbound/${String(1734170000000 + i).padStart(13, "0")}-a${i}.jpg` }) as never),
+  });
+  const refs = extractOwnEhImages(many);
+  assert.equal(refs.length, 6);
+  assert.equal(refs[0], "inbound/1734170000000-a0.jpg");
+  // 没有图 / 字段缺省
+  assert.deepEqual(extractOwnEhImages(makeMsg("/eh")), []);
+  assert.deepEqual(extractOwnEhImages({ text: undefined as never, images: undefined as never }), []);
+  // 大小写不敏感的后缀
+  assert.deepEqual(extractOwnEhImages(makeMsg("[图片 inbound/ABC.PNG]")), ["inbound/ABC.PNG"]);
+});
+
+test("/eh 本条附图：发图配 `/eh 找出处并打包`（带 [图片 inbound/…] 占位符）走完整路由——命令与描述照常识别、附图以 images 传给子代理、描述不进任务文本", async () => {
+  const rig = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const out = await rig.handler(makeMsg(`[图片 ${OWN_IMAGE}] /eh 找出处并打包`, { images: [{ ref: OWN_IMAGE } as never] }));
+    assert.ok(out);
+    assert.ok(out.includes("https://exhentai.org/g/4404649/5a3d4b93de/"));
+    assert.equal(rig.capturedInputs.length, 1);
+    const input = rig.capturedInputs[0]!;
+    assert.equal(input.task, "找出处并打包", "占位符不进任务描述");
+    assert.equal(input.url, undefined);
+    assert.deepEqual([...input.images!], [OWN_IMAGE], "附图以 images 传给子代理（任务帧出「附图」块供 saucenao 反查）");
+    assert.equal(input.quotedContext, undefined);
+    assert.equal("sauceNaoKey" in input.deps, false, "未配置 sauceNaoKey 时键不出现");
+    // 闸前链路照旧：scrub 严格先于 conversationFor（命令原文与图片占位符不进云端）
+    assert.equal(rig.events[0], "scrub");
+    assert.equal(rig.events[1], `conversationFor:${GROUP}`);
+    assert.ok(rig.enqueued.length >= 2, "working + 正文");
+  } finally {
+    rig.cleanup();
+  }
+});
+
+test("/eh 本条附图：纯图 + `/eh`（不带文字）不回用法，自动改按缺省以图反查任务——本条附图 / 被引消息的图 / 占位符紧贴命令三种形态；既没文字又没图才回用法", async () => {
+  // 1) 本条消息自带图（msg.images），正文只有 /eh
+  const rig = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const out = await rig.handler(makeMsg("/eh", { images: [{ ref: OWN_IMAGE } as never] }));
+    assert.ok(out);
+    assert.notEqual(out, messages["cmd_eh_usage"], "带图不回用法");
+    assert.equal(rig.capturedInputs.length, 1);
+    const input = rig.capturedInputs[0]!;
+    assert.equal(input.task, DEFAULT_IMAGE_TASK);
+    assert.match(input.task, /saucenao/);
+    assert.deepEqual([...input.images!], [OWN_IMAGE]);
+    assert.equal(input.url, undefined);
+    assert.equal(rig.enqueued[0]!.payload.items?.[0], messages["cmd_eh_working"], "照旧先回 working 再跑任务");
+  } finally {
+    rig.cleanup();
+  }
+  // 2) 占位符紧贴命令（正文只有 [图片 …]/eh）
+  const tight = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const out = await tight.handler(makeMsg(`[图片 ${OWN_IMAGE}]/eh`, { images: [{ ref: OWN_IMAGE } as never] }));
+    assert.notEqual(out, messages["cmd_eh_usage"]);
+    assert.equal(tight.capturedInputs[0]!.task, DEFAULT_IMAGE_TASK);
+    assert.deepEqual([...tight.capturedInputs[0]!.images!], [OWN_IMAGE]);
+  } finally {
+    tight.cleanup();
+  }
+  // 3) 引用着一张图发 /eh：被引消息的图也算「带图」→ 缺省反查任务，图在引用上下文里（不在 images）
+  const quoted = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const out = await quoted.handler(
+      makeMsg("/eh", { quoted: { id: "90", nickname: "路人", userId: "10001", text: "", images: [OWN_IMAGE] } as never }),
+    );
+    assert.notEqual(out, messages["cmd_eh_usage"]);
+    const input = quoted.capturedInputs[0]!;
+    assert.equal(input.task, DEFAULT_IMAGE_TASK);
+    assert.deepEqual([...input.quotedContext!.images!], [OWN_IMAGE]);
+    assert.equal(input.images, undefined, "引用图走引用上下文，不重复进 images");
+  } finally {
+    quoted.cleanup();
+  }
+  // 4) 既没文字又没图：照旧回用法说明，不起子代理
+  const bare = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const out = await bare.handler(makeMsg("/eh   "));
+    assert.equal(out, messages["cmd_eh_usage"]);
+    assert.equal(bare.capturedInputs.length, 0);
+    assert.equal(bare.enqueued.length, 1, "只入队用法说明，没有 working");
+  } finally {
+    bare.cleanup();
+  }
+  // 5) 引用的消息没有可用图（越界路径）：不算带图，回用法
+  const badQuoted = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const out = await badQuoted.handler(makeMsg("/eh", { quoted: { id: "90", nickname: "路人", userId: "10001", text: "", images: ["../x.jpg"] } as never }));
+    assert.equal(out, messages["cmd_eh_usage"]);
+  } finally {
+    badQuoted.cleanup();
+  }
+});
+
+test("/eh sauceNaoKey 透传：有则原样透传给子代理 deps（与 searchKey 同风格），未配置时键不出现；不进任何回执文本", async () => {
+  const withKey = makeCommandRig({ ehGroups: ["659"], sauceNaoKey: "sn-key-never-print-0123456789" });
+  try {
+    const out = await withKey.handler(makeMsg(`[图片 ${OWN_IMAGE}] /eh 找出处`));
+    assert.ok(out);
+    assert.equal(withKey.capturedInputs[0]!.deps.sauceNaoKey, "sn-key-never-print-0123456789");
+    // key 绝不进任何入队文本
+    assert.equal(JSON.stringify(withKey.enqueued.map((e) => e.payload)).includes("sn-key-never-print"), false);
+  } finally {
+    withKey.cleanup();
+  }
+  // 未配置：键不存在（而不是 undefined 值 / 空串）
+  const without = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    await without.handler(makeMsg("/eh 全彩"));
+    assert.equal("sauceNaoKey" in without.capturedInputs[0]!.deps, false);
+    assert.equal(without.capturedInputs[0]!.deps.sauceNaoKey, undefined);
+  } finally {
+    without.cleanup();
   }
 });

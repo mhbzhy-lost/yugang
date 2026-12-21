@@ -34,16 +34,25 @@
  *
  * 参数 Schema 与说明文字唯一来自 `agents/eh/tools.json`（`loadAgentBundle` 装配，这里原样透传；沙盒 5 件与 `agents/sandbox/tools.json` 严格对齐，
  * `search` 的参数与 `src/tools/search/schema.json` / `agents/research/tools.json` 同形）。
+ *
+ * 2026-12-21 增补以图反查出处 `saucenao`（紧跟 `search`，`tools[0]` / `tools[1]` 仍是 eh_browse / search）：客户端在 `src/external/saucenao.ts`
+ * （凭据只认 auth.json 的 `saucenao.key`，经 `deps.sauceNaoKey` 透传；围栏读图 → 去截屏纯色边 → 压成 JPEG → multipart POST）。
+ * `image` 剥掉 `[图片#N …]` 壳后必须匹配安全形状 `inbound/*` / `eh/*` 直系图片（绝对路径、`..`、`browser/`、`meme-inbox/`、`sandbox/`、
+ * 非图片后缀一律硬拒）。**外链安全红线与 `search` 同款：绝不返回 `verifiedUrls`、绝不登记 seen-links**（只回 `{ text }`），回给子代理的文本
+ * 只给相似度、库名、日文 / 英文原名、来源、作者 / 社团、页码 / 话数与剩余额度，不吐站外原始 URL（避免模型误抄进正文）。同一任务
+ * （jobId）最多成功 2 次（`EH_SAUCENAO_MAX_PER_JOB`，防烧干每日免费额度；失败 / 未配置 / 被拒不扣成功次数）。失败按 isError 回
+ * `cleanUpstreamText` 脱敏（再把 sauceNaoKey 字面量一并抹掉）截断 ≤300 字并记 `tracker.lastError`。
  */
 import { existsSync } from "node:fs";
 import { extname, join } from "node:path";
 import { FILE_EXT } from "../../egress/policy.ts";
 import { clearSeenLinks, seenLinksOf } from "../../egress/seen-links.ts";
+import { preprocessForSauceNao, searchSauceNao, type SauceNaoSearchResult } from "../../external/saucenao.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { SandboxClient } from "../../sandbox/client.ts";
 import { execEhBrowseKernel, type EhBrowseKernelInput } from "../../tools/eh_browse/tool.ts";
-import { execSandboxOpKernel, resolveSandboxClient, type SandboxOp } from "../../tools/sandbox-shared.ts";
+import { execSandboxOpKernel, normalizeImportSource, resolveSandboxClient, type SandboxOp } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { exportedMediaRefOf, sanitizeSandboxToolText } from "../sandbox/tools.ts";
@@ -54,6 +63,12 @@ export interface EhKernelOptions {
   readonly searchFetch?: typeof fetch;
   readonly searchRedirectFetch?: typeof fetch;
   readonly searchProxyUrl?: string;
+  /** saucenao 内核覆写：注入 fetch（单测不碰网络）；线上不传，由客户端按代理配置走 createProxyFetch。 */
+  readonly sauceNaoFetch?: typeof fetch;
+  /** saucenao 内核覆写：图片预处理桩（单测跳过 sharp）；线上不传，走 preprocessForSauceNao。 */
+  readonly sauceNaoPreprocess?: (imagePath: string, mediaRoot: string, signal?: AbortSignal) => Promise<Buffer>;
+  /** saucenao 内核覆写：代理地址；线上不传，客户端按 resolveXSearchProxy() 回退。 */
+  readonly sauceNaoProxyUrl?: string;
   /** eh_browse pack 内核覆写（线上不传）：第 2 页起每页前延迟毫秒（单测传 0）。 */
   readonly packDelayMs?: number;
   /** eh_browse pack 内核覆写：单卷体积上限（字节）。 */
@@ -62,10 +77,11 @@ export interface EhKernelOptions {
   readonly packMaxPages?: number;
 }
 
-/** agents/eh/tools.json 的工具名（声明集必须与它严格相等）：eh_browse + search + 5 个受控沙盒操作（无 edit / grep，打包用不上）。 */
+/** agents/eh/tools.json 的工具名（声明集必须与它严格相等）：eh_browse + search + saucenao + 5 个受控沙盒操作（无 edit / grep，打包用不上）。 */
 export const EH_SUBAGENT_TOOL_NAMES = [
   "eh_browse",
   "search",
+  "saucenao",
   "sandbox_import",
   "sandbox_exec",
   "sandbox_read",
@@ -73,6 +89,15 @@ export const EH_SUBAGENT_TOOL_NAMES = [
   "sandbox_export",
 ] as const;
 export type EhSubagentToolName = (typeof EH_SUBAGENT_TOOL_NAMES)[number];
+
+/** 单次任务最多成功调用 `saucenao` 的次数（同一 jobId 计数）：SauceNAO 免费额度每天 100 次，防一张图反复反查烧干额度；失败 / 未配置不扣。 */
+export const EH_SAUCENAO_MAX_PER_JOB = 2;
+
+/**
+ * `saucenao` 的 `image` 可接受形状（剥掉 `[图片#N …]` 壳后）：只认媒体根直系的 `inbound/*`（群友附图 / 引用图）与 `eh/*`（eh_browse 落盘的
+ * 原图 / 封面）图片文件；绝对路径、`..`、子目录、`browser/`、`meme-inbox/`、`sandbox/`、非图片后缀一律硬拒（真正的围栏仍由 readLookImage 做）。
+ */
+const EH_SAUCENAO_IMAGE_REF_RE = /^(?:inbound|eh)\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp)$/i;
 
 /** EH 管家专用沙盒命名空间后缀：`${conversationId}#eh` 经 sha256 派生独立 sessionId（sidecar 按 sessionId 分工作目录与 UID，1h TTL 按群复用）。 */
 export const EH_SANDBOX_NAMESPACE_SUFFIX = "#eh";
@@ -147,6 +172,33 @@ export function extractEhPackFiles(textOutput: string, mediaRoot: string): strin
   return out;
 }
 
+/**
+ * `saucenao` 回给子代理的观测文本：只有相似度、库名、日文 / 英文原名、来源、作者 / 社团、页码 / 话数与剩余额度——
+ * 刻意不吐 ext_urls 里的站外原始 URL（Pixiv / Twitter / Danbooru 等），避免模型把未经核验的链接抄进正文；空字段的行不出。
+ */
+export function formatSauceNaoResult(result: SauceNaoSearchResult): string {
+  const quota: string[] = [];
+  if (result.shortRemaining !== undefined) quota.push(`短窗 ${result.shortRemaining} 次`);
+  if (result.longRemaining !== undefined) quota.push(`今日 ${result.longRemaining} 次`);
+  const quotaText = quota.length > 0 ? `；剩余额度：${quota.join(" / ")}` : "";
+  const { candidates } = result;
+  if (candidates.length === 0) return `SauceNAO 没有找到任何候选${quotaText}`;
+  const lines = [`SauceNAO 反查到 ${candidates.length} 条候选（按相似度降序${quotaText}）：`];
+  candidates.forEach((c, i) => {
+    lines.push(`${i + 1}. 相似度 ${c.similarity.toFixed(2)}%${c.indexName ? `｜${c.indexName}` : ""}`);
+    const row = (label: string, value: string | undefined): void => {
+      if (value) lines.push(`   ${label}：${value}`);
+    };
+    row("日文名", c.jpName);
+    row("英文名", c.engName);
+    row("标题", c.title);
+    row("来源作品", c.source);
+    row("作者 / 社团", c.creator);
+    row("页码 / 话数", c.part);
+  });
+  return lines.join("\n");
+}
+
 interface MutableTracker {
   mediaPaths: string[];
   filePaths: string[];
@@ -163,6 +215,13 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
   const messages = input.deps.prompts.messages;
   // search 的代理回退读 deps.xSearchProxy（与主鱼 search 工具、调研子代理同口径）；内核级桩只给测试用
   const searchProxyUrl = input.kernelOptions?.searchProxyUrl ?? input.deps.xSearchProxy;
+  // saucenao：凭据只在内存里从 deps 取（绝不进观测文本）；预处理 / fetch / 代理三项内核级桩只给测试用
+  const sauceNaoKey = typeof input.deps.sauceNaoKey === "string" && input.deps.sauceNaoKey.trim().length > 0 ? input.deps.sauceNaoKey.trim() : undefined;
+  const sauceNaoPreprocess = input.kernelOptions?.sauceNaoPreprocess ?? preprocessForSauceNao;
+  const sauceNaoFetch = input.kernelOptions?.sauceNaoFetch;
+  const sauceNaoProxyUrl = input.kernelOptions?.sauceNaoProxyUrl;
+  // 同一任务（jobId = 本工具表）成功反查次数：runEhSubagent 每 job 只建一张表，所以这个闭包计数就是 jobId 计数
+  let sauceNaoOk = 0;
   // 沙盒命名空间严格与主鱼隔离：`${conversationId}#eh`，sidecar 据此派生另一套 sessionId / UID / 工作目录
   const sandboxConversationId = ehSandboxConversationIdOf(input.conversationId);
   // 声明集必须与期望集完全相等：多出的声明在下面逐条拒启；缺声明（tools.json 为空 / 漏写任一工具）同样拒启，
@@ -232,6 +291,35 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
             return { text: output.output.map((item) => item.text).join("\n") };
           } catch (error) {
             const body = cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 300) || "unknown error";
+            tracker.lastError = body;
+            return { text: body, isError: true };
+          }
+        }
+        if (name === "saucenao") {
+          // 以图反查出处：与 search 同款外链红线——只回候选文本，绝不返回 verifiedUrls、绝不登记 seen-links（站外来源链与未核验 EH 链接都不洗白）
+          try {
+            // 1) 路径形状：剥掉 [图片#N …] 壳后只认 inbound/* 与 eh/* 直系图片文件（绝对路径 / .. / browser/ / meme-inbox/ / sandbox/ / 非图片后缀硬拒）
+            const ref = normalizeImportSource(typeof args.image === "string" ? args.image : "");
+            if (!EH_SAUCENAO_IMAGE_REF_RE.test(ref)) throw new Error(messages["research_eh_saucenao_image"] ?? "research_eh_saucenao_image");
+            // 2) 凭据：没配 sauceNaoKey 就连网都不出
+            if (sauceNaoKey === undefined) throw new Error(messages["research_eh_saucenao_nokey"] ?? "research_eh_saucenao_nokey");
+            // 3) 配额：同一任务最多成功 EH_SAUCENAO_MAX_PER_JOB 次（被拒不扣成功次数）
+            if (sauceNaoOk >= EH_SAUCENAO_MAX_PER_JOB) throw new Error(messages["research_eh_saucenao_used"] ?? "research_eh_saucenao_used");
+            // 4) 围栏读图 → 去截屏纯色边 → 压成 JPEG → multipart POST（api_key 只在 URL 里，错误文案由客户端先抹掉）
+            const image = await sauceNaoPreprocess(ref, mediaRoot, toolCtx.signal);
+            const result = await searchSauceNao({
+              apiKey: sauceNaoKey,
+              image,
+              signal: toolCtx.signal,
+              ...(sauceNaoFetch !== undefined ? { fetch: sauceNaoFetch } : {}),
+              ...(sauceNaoProxyUrl !== undefined ? { proxyUrl: sauceNaoProxyUrl } : {}),
+            });
+            sauceNaoOk += 1;
+            tracker.okCalls += 1;
+            return { text: formatSauceNaoResult(result) };
+          } catch (error) {
+            // 失败文案脱敏（已知秘密字面量 + 通用凭证形态）→ 清洗 → 截断 ≤300 字；sauceNaoKey 字面量再抹一遍，绝不回显
+            const body = cleanUpstreamText(error instanceof Error ? error.message : String(error), sauceNaoKey ? [sauceNaoKey] : [], 300) || "unknown error";
             tracker.lastError = body;
             return { text: body, isError: true };
           }

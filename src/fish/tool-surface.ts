@@ -109,6 +109,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     // x_search 融合版：境外请求统一经 xSearchProxy（7897），关键词搜索走 Gemini Google Search 通道
     ...(options.xSearchProxy === undefined ? {} : { xSearchProxy: options.xSearchProxy }),
     ...(options.geminiSearch ? { geminiSearch: options.geminiSearch } : {}),
+    ...(options.sauceNaoKey === undefined ? {} : { sauceNaoKey: options.sauceNaoKey }),
     ...(options.master === undefined ? {} : { master: options.master }),
     // 多平台主人映射与平台能力声明：工具面按会话平台取主人号（平台隔离），能力为 false 的调用显式拒绝
     ...(options.masters === undefined ? {} : { masters: options.masters }),

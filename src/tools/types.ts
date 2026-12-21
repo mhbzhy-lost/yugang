@@ -190,6 +190,8 @@ export interface ToolPackageDeps {
   xSearchProxy?: string;
   /** x_search 关键词分支的 Gemini Google Search 通道（resolveGeminiSearchConfig 现读 models.json + auth.json）；缺了关键词分支报 x_search_noconfig。 */
   geminiSearch?: import("../external/x-search.ts").GeminiSearchConfig;
+  /** SauceNAO 以图反查凭据（auth.json 的 `saucenao.key`，resolveSauceNaoKey 现读）；EH 子代理 `saucenao` 工具消费，缺了按 isError 回未配置。 */
+  sauceNaoKey?: string;
   /** search 成功返回非空结果后的通用只读观察回调（异常隔离，不影响工具主返回）。 */
   onSearchSuccess?: (event: SearchSuccessEvent) => void;
   /** 主人 QQ（旧形态）：主人专属工具的身份闸；等价于 masters: { qq }。缺省且无 masters 时这些 factory 返回 undefined。 */

@@ -27,6 +27,12 @@
  * `eh/<时间戳>-<随机>-<安全名>.zip|cbz` 单卷）以 `OutboundPayload.file` 直发（≤ `DIRECT_FILE_MAX` 个，展示名剥掉
  * `sandbox/<时间戳>-<随机>-` / `eh/<时间戳>-<随机>-` 前缀）；本次已导出文件时不再把 `eh/…` 原始抓取页逐张刷进群，
  * 没导出文件则照旧发最多 `DIRECT_MEDIA_MAX` 张图。
+ *
+ * 本条附图（2026-12-21）：发图时附带命令的形态（`[图片 inbound/…] /eh 找出处并打包`）先剥掉正文里的 `[图片 …]` 占位符再识别
+ * `/eh`，只剥占位符、保留命令与自然语言描述；`extractOwnEhImages` 从正文占位符与 `msg.images` 收集安全形状的 `inbound/*` 附图
+ * （去重 ≤ `EH_QUOTED_IMAGES_MAX`）传给子代理的 `images`。纯 `/eh` 不带文字但本条消息或被引消息带了可用图片时不回用法，
+ * 自动按缺省以图反查任务（`DEFAULT_IMAGE_TASK`，子代理用 saucenao 反查出处 → EX 站内确定画廊 → 核验 / 封面 / 按需打包）处理；
+ * 既没文字又没图才回用法说明。`sauceNaoKey`（auth.json 的 `saucenao.key`）与 `searchKey` 同风格条件透传，未配置时键不出现。
  */
 import { randomUUID } from "node:crypto";
 import type { Conversation } from "@earendil-works/pi-durable";
@@ -45,7 +51,8 @@ import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { Fish } from "../harness.ts";
 import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
-import { stripQuotedAuthorAt } from "./avscan.ts";
+import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
+import { IMAGE_PLACEHOLDER_RE, stripQuotedAuthorAt } from "./avscan.ts";
 import { EH_DISPATCH_TASK_MAX, canonicalEhUrl } from "../subagents/eh/dispatch-tool.ts";
 import {
   EH_MEDIA_FOOTER,
@@ -58,6 +65,8 @@ import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../su
 
 const COMMAND_RE = /^\/eh(?=$|[\s\u3000])/i;
 const DEFAULT_URL_TASK = "查看这个画廊的详情、评分、标签并下载封面";
+/** 纯 `/eh` 只带图（本条附图或被引消息的图）时的缺省任务：以图反查出处 → EX 站内确定画廊 → 详情 / 核验链接 / 封面（打包由用户另行说明）。 */
+export const DEFAULT_IMAGE_TASK = "用 saucenao 反查这张图的本子出处，并在 EX 站内找到对应画廊的详情、核验链接与封面";
 const DIRECT_TEXT_MAX = 1200;
 const DIRECT_MEDIA_MAX = 3;
 /** 本次导出了文件（zip 等）时最多直发的文件个数（超过的只在正文里提示，不刷屏）。 */
@@ -90,9 +99,12 @@ export type ParsedEhCommand =
 /**
  * 解析 `/eh` 指令；非 `/eh` 或前缀碰撞（如 `/eh2`）返回 null。
  * 手机 QQ 引用回复时正文默认带 `@被引作者` 前缀：仅当它精确匹配 `quotedUserId` 时剥离后再识别（不误伤普通 `@某人 /eh`）。
+ * 发图配命令时正文里夹着 `[图片 inbound/…]` 占位符（命令前 / 命令后 / 中间都一样）：先剥掉占位符再识别，只剥占位符、保留命令与
+ * 自然语言描述；剥完只剩 `/eh` 时仍返回 `{ usage: true }`——是否改按缺省以图反查任务处理由 runEhCommand 看本条 / 被引消息有没有图决定。
  */
 export function parseEhCommand(text: string, quotedUserId?: string): ParsedEhCommand | null {
-  const stripped = stripQuotedAuthorAt(text, quotedUserId).trimStart();
+  const withoutAt = stripQuotedAuthorAt(text, quotedUserId);
+  const stripped = withoutAt.replace(IMAGE_PLACEHOLDER_RE, "").trimStart();
   const match = COMMAND_RE.exec(stripped);
   if (!match) return null;
   const body = stripped.slice(match[0].length).trim();
@@ -270,6 +282,23 @@ export function buildEhQuotedContext(quoted: QuotedMessage | undefined): EhQuote
 const defaultInFlight = new Set<string>();
 const bundleCache = new Map<string, AgentBundle>();
 
+/**
+ * 从本条消息收集可用附图：正文里的 `[图片 inbound/…]` 占位符（IMAGE_REF_PATTERN）与 `msg.images` 的 ref，只收安全形状的
+ * `inbound/*` 直系文件（`../`、子目录、`browser/`、`meme-inbox/` 与非图片后缀一律丢弃），去重保序，最多 `EH_QUOTED_IMAGES_MAX` 张。
+ */
+export function extractOwnEhImages(msg: Pick<ChannelMessage, "text" | "images">): string[] {
+  const out: string[] = [];
+  const push = (ref: unknown): void => {
+    if (typeof ref !== "string" || !QUOTED_IMAGE_REF_RE.test(ref) || out.includes(ref)) return;
+    if (out.length >= EH_QUOTED_IMAGES_MAX) return;
+    out.push(ref);
+  };
+  const text = typeof msg.text === "string" ? msg.text : "";
+  for (const match of text.matchAll(IMAGE_REF_PATTERN)) push(match[1]);
+  for (const image of msg.images ?? []) push(image?.ref);
+  return out;
+}
+
 function cachedEhBundle(agentsRoot: string): AgentBundle {
   const existing = bundleCache.get(agentsRoot);
   if (existing) return existing;
@@ -309,6 +338,8 @@ export interface EhCommandDeps {
   readonly geminiSearch?: GeminiSearchConfig;
   /** `search` 内核的境外请求代理；缺省由内核按配置走直连。 */
   readonly xSearchProxy?: string;
+  /** `saucenao` 以图反查凭据（auth.json 的 `saucenao.key`，与 searchKey 同源取法）；缺省即无反查能力，子代理执行期按 isError 回未配置。 */
+  readonly sauceNaoKey?: string;
 }
 
 /**
@@ -326,8 +357,10 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
   const outboxKeyBase = `${msg.chatKey}:${msg.messageId ?? runId}`;
   // 引用续做：被引原文不并进 task，独立成引用上下文（原文 / 候选 EH 链接 / 引用图）交给子代理
   const quotedContext = buildEhQuotedContext(msg.quoted);
+  // 本条附图（发图配命令 / 纯图 + /eh）：安全形状的 inbound/* 传给子代理反查出处或按需导入
+  const ownImages = extractOwnEhImages(msg);
   const startedAt = now();
-  console.log(`[fish] /eh start chatKey=${msg.chatKey} jobId=${jobId} quoted=${quotedContext ? 1 : 0}`);
+  console.log(`[fish] /eh start chatKey=${msg.chatKey} jobId=${jobId} quoted=${quotedContext ? 1 : 0} images=${ownImages.length}`);
 
   const replyText = async (text: string, key: string): Promise<string> => {
     await fish.enqueue(conv.id, {
@@ -345,7 +378,11 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     console.log(`[fish] /eh done chatKey=${msg.chatKey} jobId=${jobId} status=${status} ms=${now() - startedAt}${extra}`);
   };
 
-  if ("usage" in command) {
+  // 纯 `/eh`（不带文字）但本条消息或被引消息带了可用图片：不回用法，自动改按缺省以图反查任务处理；既没文字又没图才回用法说明
+  const hasImages = ownImages.length > 0 || (quotedContext?.images?.length ?? 0) > 0;
+  const task = "task" in command ? command.task : DEFAULT_IMAGE_TASK;
+  const url = "url" in command ? command.url : undefined;
+  if ("usage" in command && !hasImages) {
     done("usage");
     return replyText(messages["cmd_eh_usage"] ?? "用法：/eh <描述>", `cmd-eh-usage:${outboxKeyBase}`);
   }
@@ -391,9 +428,10 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     const result = await (deps.runSubagent ?? runEhSubagent)({
       conversationId: String(conv.id),
       jobId,
-      task: command.task,
-      ...(command.url !== undefined ? { url: command.url } : {}),
+      task,
+      ...(url !== undefined ? { url } : {}),
       ...(quotedContext !== undefined ? { quotedContext } : {}),
+      ...(ownImages.length > 0 ? { images: ownImages } : {}),
       signal: signal ?? new AbortController().signal,
       deps: {
         prompts: fish.prompts,
@@ -405,6 +443,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
         ...(deps.searchKey !== undefined ? { searchKey: deps.searchKey } : {}),
         ...(deps.geminiSearch ? { geminiSearch: deps.geminiSearch } : {}),
         ...(deps.xSearchProxy !== undefined ? { xSearchProxy: deps.xSearchProxy } : {}),
+        ...(deps.sauceNaoKey !== undefined ? { sauceNaoKey: deps.sauceNaoKey } : {}),
         react: () => {},
       },
       systemPrompt: bundle.systemPrompt,

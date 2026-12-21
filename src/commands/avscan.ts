@@ -36,8 +36,8 @@ export const AVSCAN_DEFAULT_COOLDOWN_SECONDS = 20;
 export const AVSCAN_INPUT_MAX_BYTES = 25 * 1024 * 1024;
 
 const COMMAND_RE = /^\/avscan(?=$|[\s\u3000])/i;
-/** 入站 `[图片 xxx]` 占位符（含正文中间的）；剥掉后再识别命令。 */
-const IMAGE_PLACEHOLDER_RE = /\[图片\s+[^\]]+\]/g;
+/** 入站 `[图片 xxx]` 占位符（含正文中间的）；剥掉后再识别命令（/eh 同样复用这一份）。 */
+export const IMAGE_PLACEHOLDER_RE = /\[图片\s+[^\]]+\]/g;
 /** 可上传的入站图：inbound/ 直系文件、文件名以字母数字开头、图片后缀（杜绝 `..`、子目录、`gen/`、`browser/` 与非图片）。 */
 const AVSCAN_IMAGE_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)$/i;
 

@@ -149,6 +149,8 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps 
   searchKey?: string;
   geminiSearch?: GeminiSearchConfig;
   xSearchProxy?: string;
+  /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
+  sauceNaoKey?: string;
 }
 
 /** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
@@ -328,6 +330,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           ...(deps.searchKey !== undefined ? { searchKey: deps.searchKey } : {}),
           ...(deps.geminiSearch ? { geminiSearch: deps.geminiSearch } : {}),
           ...(deps.xSearchProxy !== undefined ? { xSearchProxy: deps.xSearchProxy } : {}),
+          ...(deps.sauceNaoKey !== undefined ? { sauceNaoKey: deps.sauceNaoKey } : {}),
         },
       );
     }

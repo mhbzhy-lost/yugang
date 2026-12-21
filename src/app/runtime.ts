@@ -11,6 +11,7 @@ import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAud
 import { personaEngageOf, personaStyleProfileOf } from "../prompt/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
+import { resolveSauceNaoKey } from "../external/saucenao.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
 import { createNewsModule } from "../external/news-runtime.ts";
@@ -342,6 +343,8 @@ const inbound = createInboundPipeline({
   // /eh 子代理辅助联网搜索（反查中文译名 → EH tag）：凭据与主鱼 search 工具 / 新闻模块同源取 auth.json / models.json，未配置即无搜索能力
   searchKey: resolveDeepSeekSearchKey(state.modelSelection.main.credentialsPath),
   geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
+  // `/eh` 子代理以图反查 `saucenao`：凭据同源取 auth.json 的 saucenao.key，未配置即无反查能力（工具执行期按 isError 回未配置）
+  sauceNaoKey: resolveSauceNaoKey(state.modelSelection.main.credentialsPath),
 });
 export const {
   debouncer,

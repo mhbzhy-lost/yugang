@@ -76,6 +76,8 @@ export interface FishOptions {
   xSearchProxy?: string;
   /** x_search 关键词分支的 Gemini Google Search 通道；缺了关键词分支报 x_search_noconfig。 */
   geminiSearch?: GeminiSearchConfig;
+  /** SauceNAO 以图反查凭据（auth.json 的 `saucenao.key`）；EH 子代理 `saucenao` 工具用，未配置即无以图反查能力。 */
+  sauceNaoKey?: string;
   /** 百炼 Token Plan Wan 通道（models.wan_image）：apiKey 只在内存中使用；wan_gif（视频转 GIF）消费，远程静态生图已收归 draw_remote。 */
   wanImage?: {
     apiKey: string;

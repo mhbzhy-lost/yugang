@@ -152,6 +152,8 @@ export interface InboundPipelineDeps {
   searchKey?: string;
   geminiSearch?: GeminiSearchConfig;
   xSearchProxy?: string;
+  /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
+  sauceNaoKey?: string;
 }
 
 export interface InboundPipeline {
@@ -222,6 +224,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     searchKey,
     geminiSearch,
     xSearchProxy,
+    sauceNaoKey,
   } = deps;
 
   const gate = createGate({
@@ -415,6 +418,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(searchKey !== undefined ? { searchKey } : {}),
       ...(geminiSearch ? { geminiSearch } : {}),
       ...(xSearchProxy !== undefined ? { xSearchProxy } : {}),
+      ...(sauceNaoKey !== undefined ? { sauceNaoKey } : {}),
     });
     return commandHandler(msg, bypass);
   }

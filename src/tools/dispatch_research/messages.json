@@ -22,5 +22,8 @@
   "research_eh_stopped": "后台任务已停机，EH 任务没派出去",
   "research_eh_timeout": "EH 管家跑超时了",
   "research_eh_no_output": "EH 管家没有产出任何结果",
-  "research_eh_accepted": "已交给 EH 管家后台去找，找到会把结果送来"
+  "research_eh_accepted": "已交给 EH 管家后台去找，找到会把结果送来",
+  "research_eh_saucenao_nokey": "还没配置 SauceNAO 反查凭据，以图反查用不了：改用 search 反查作品名 / 作者，或按画面特征描述后用 eh_browse 搜",
+  "research_eh_saucenao_used": "这个任务已经反查过 2 次了，先用拿到的候选继续，不要换图重试",
+  "research_eh_saucenao_image": "image 得是任务「附图」或「引用图片」里给出的图片路径（inbound/… 或 eh/… 开头的图片文件），其它路径一律不认"
 }

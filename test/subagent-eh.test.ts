@@ -13,6 +13,9 @@
  *  - 辅助联网搜索 `search`（2026-12-21）：紧跟 eh_browse 之后声明，参数与 src/tools/search/schema.json / agents/research/tools.json 同形；
  *    它是「反查中文译名 → EH tag」的资料腿，**绝不返回 verifiedUrls、绝不登记 seen-links**——搜索摘要里的站外链接与未经 eh_browse
  *    核验的 EH 链接对模型可见但不进成果；每任务最多成功 3 次，失败按 isError 回脱敏文本并记 lastError。
+ *  - 以图反查出处 `saucenao`（2026-12-21）：紧跟 search 之后声明（image 必填、严格声明），客户端在 src/external/saucenao.ts；凭据经
+ *    deps.sauceNaoKey 透传；`image` 剥 [图片#N …] 壳后必须匹配 inbound/* | eh/* 安全形状；**绝不返回 verifiedUrls、绝不登记 seen-links**，
+ *    观测文本不吐站外原始 URL；同一任务最多成功 2 次（EH_SAUCENAO_MAX_PER_JOB），失败 / 未配置不扣；报错脱敏不漏 key。
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -35,8 +38,9 @@ import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { SandboxClientError, type SandboxClient, type SandboxExecRequest } from "../src/sandbox/client.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
 import type { SubagentToolContext } from "../src/subagents/types.ts";
-import { EH_PACK_FILE_RE, EH_SANDBOX_NAMESPACE_SUFFIX, EH_SUBAGENT_TOOL_NAMES, ehSandboxConversationIdOf, createEhSubagentTools, extractEhMediaPaths, extractEhPackFiles } from "../src/subagents/eh/tools.ts";
+import { EH_PACK_FILE_RE, EH_SAUCENAO_MAX_PER_JOB, EH_SANDBOX_NAMESPACE_SUFFIX, EH_SUBAGENT_TOOL_NAMES, ehSandboxConversationIdOf, createEhSubagentTools, extractEhMediaPaths, extractEhPackFiles } from "../src/subagents/eh/tools.ts";
 import {
+  EH_IMAGES_HEADER,
   EH_MEDIA_FOOTER,
   EH_QUOTED_CONTEXT_HEADER,
   EH_SUBAGENT_MAX_STEPS,
@@ -112,6 +116,8 @@ const PNG = Buffer.from([
   0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
   0x42, 0x60, 0x82,
 ]);
+/** 最小 JPEG 字节（预处理桩的返回值：模拟 preprocessForSauceNao 已压好的上传图）。 */
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
 
 /** 模拟内核内存里持有的 Cookie（真实链路由 ehHttpFetch 从 browser profile 的 storage-state.json 拼装）；全程绝不可见。 */
 const COOKIE_SENTINEL = "ipb_member_id=1234567; ipb_pass_hash=deadbeefcafe; igneous=xyz";
@@ -392,13 +398,26 @@ function visibleText(call: { context: StreamCall }): string {
 /** agents/eh/tools.json 里的 5 个受控沙盒工具：Schema 必须与 agents/sandbox/tools.json 逐字相同（同一内核 execSandboxOpKernel）。 */
 const EH_SANDBOX_TOOL_NAMES = ["sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_export"] as const;
 
-test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核 schema 同形）+ search（与主鱼 / 调研子代理 search 声明同形）+ 5 个受控沙盒工具（与 agents/sandbox/tools.json 逐字相同），派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
+test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核 schema 同形）+ search（与主鱼 / 调研子代理 search 声明同形）+ saucenao（以图反查，image 必填严格声明）+ 5 个受控沙盒工具（与 agents/sandbox/tools.json 逐字相同），派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   assert.ok(bundle.systemPrompt.length > 0);
   assert.match(bundle.systemPrompt, /eh_browse/);
   assert.deepEqual(bundle.tools.map((tool) => tool.name), [...EH_SUBAGENT_TOOL_NAMES]);
-  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", "search", ...EH_SANDBOX_TOOL_NAMES], "search 紧跟 eh_browse，tools[0] 仍是 eh_browse");
+  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", "search", "saucenao", ...EH_SANDBOX_TOOL_NAMES], "search 紧跟 eh_browse、saucenao 紧跟 search，tools[0] 仍是 eh_browse");
   assert.equal(bundle.tools[0]!.name, "eh_browse");
+  // saucenao：image 必填、additionalProperties 显式收口，描述说明用途 / 每任务 2 次 / 不返回核验链接
+  const saucenao = bundle.tools.find((tool) => tool.name === "saucenao");
+  assert.ok(saucenao, "缺少 saucenao 声明");
+  assert.equal(saucenao!.parameters.type, "object");
+  assert.deepEqual(Object.keys(saucenao!.parameters.properties ?? {}), ["image"]);
+  assert.equal(saucenao!.parameters.properties!.image!.type, "string");
+  assert.deepEqual(saucenao!.parameters.required, ["image"]);
+  assert.equal(saucenao!.parameters.additionalProperties, false);
+  assert.match(saucenao!.description, /SauceNAO/);
+  assert.match(saucenao!.description, /每(?:个)?任务最多成功 2 次/);
+  assert.match(saucenao!.description, /不返回核验链接/);
+  assert.match(saucenao!.description, /黑.*白边|纯黑/);
+  assert.match(saucenao!.parameters.properties!.image!.description!, /inbound|eh\//);
   // search 的参数 Schema 与主鱼 search 工具 / 调研子代理完全一致（query 必填、scope enum cn|global、additionalProperties false），描述贴合反查 EH tag
   const search = bundle.tools.find((tool) => tool.name === "search");
   assert.ok(search, "缺少 search 声明");
@@ -478,6 +497,15 @@ test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核
   // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面
   const kernel = JSON.parse(readFileSync(join(ROOT, "src", "tools", "eh_browse", "schema.json"), "utf8")).parameters as ParamsShape;
   assert.deepEqual(shapeOf(tool.parameters as ParamsShape), shapeOf(kernel));
+  // system.md 讲清 saucenao 的角色与「一张图 → 反查 → EX 确定画廊 → pack 召回整本」工作流：高置信度门槛、站内搜 + gallery 核验、不盲目打包、不返回核验链接
+  assert.match(bundle.systemPrompt, /## 以图反查出处 `saucenao`/);
+  assert.match(bundle.systemPrompt, /附图（可用 saucenao 反查出处，需要时也可 sandbox_import 导入）：/);
+  assert.match(bundle.systemPrompt, /相似度 ≥ 60%/);
+  assert.match(bundle.systemPrompt, /≥ 40% 且来自 H-Misc/);
+  assert.match(bundle.systemPrompt, /eh_browse\(action="pack"\)` 打包 `\.zip` 交付/);
+  assert.match(bundle.systemPrompt, /绝不盲目打包错本子/);
+  assert.match(bundle.systemPrompt, /`saucenao` \*\*不返回核验链接\*\*/);
+  assert.match(bundle.systemPrompt, /先用 `saucenao\(image=<路径>\)` 反查/);
   // 人格书 / 任务书不写场合规则，不转指别的层
   assert.doesNotMatch(bundle.systemPrompt, /优先于|叠加生效|system prompt|personas\/|scenes\//);
 
@@ -1347,6 +1375,7 @@ test("createEhSubagentTools：声明集必须与期望集完全相等——缺 e
   assert.throws(() => createEhSubagentTools({ ...base, specs: [] }), /缺少工具声明：eh_browse/, "空 tools.json 不得静默零工具运行");
   assert.throws(() => createEhSubagentTools({ ...base, specs: [alien] }), /缺少工具声明：eh_browse/, "只有未知声明同样算缺声明");
   assert.throws(() => createEhSubagentTools({ ...base, specs: bundle.tools.filter((t) => t.name !== "search") }), /缺少工具声明：search/, "缺 search 声明同样拒启，不得静默少一个工具运行");
+  assert.throws(() => createEhSubagentTools({ ...base, specs: bundle.tools.filter((t) => t.name !== "saucenao") }), /缺少工具声明：saucenao/, "缺 saucenao 声明同样拒启");
   assert.throws(() => createEhSubagentTools({ ...base, specs: [...bundle.tools, alien] }), /未知工具：not_a_tool/, "多出的声明照旧拒启");
   assert.deepEqual(createEhSubagentTools({ ...base, specs: bundle.tools }).tools.map((t) => t.name), [...EH_SUBAGENT_TOOL_NAMES]);
 });
@@ -1571,4 +1600,388 @@ test("runEhSubagent：传入起点 url 且至少一次工具成功时，verified
   const zeroRes = await runEhSubagent(subagentInput(zero, { url: startUrl, jobId: "job-eh-zero-calls" }));
   assert.equal(zeroRes.outcome.status, "failed");
   assert.deepEqual(zeroRes.outcome.verifiedUrls, []);
+});
+
+// =====================================================================================
+// 以图反查出处 saucenao：附图块、路径围栏、凭据 / 配额、外链红线、报错脱敏，以及「一张图 → 反查 → EX 画廊 → pack」编排闭环
+// =====================================================================================
+
+const SAUCENAO_KEY = "sn-key-never-print-0123456789";
+const OWN_IMAGE = "inbound/1734170000000-abcd1234.png";
+/** SauceNAO 上游典型响应：一条 H-Misc 高置信度候选（日文原名 + 画师）+ ext_urls 里混着 Pixiv 与未核验 EH 链接。 */
+const SAUCENAO_UPSTREAM = {
+  header: { status: 0, account_type: 3, short_limit: "4", long_limit: "100", long_remaining: 95, short_remaining: 3, results_requested: 5 },
+  results: [
+    {
+      header: { similarity: "87.31", index_id: 38, index_name: "H-Misc", dupes: 0, hidden: 0 },
+      data: {
+        source: "original",
+        creator: ["tamano kedama"],
+        eng_name: "Sample Title",
+        jp_name: "[毛玉牛乳] サンプルタイトル",
+        group: "kedama milk",
+        part: "",
+        ext_urls: ["https://www.pixiv.net/artworks/12345", SEARCH_UNVERIFIED_EH_URL],
+      },
+    },
+  ],
+};
+const SAUCENAO_OUTSIDE_URLS = ["https://www.pixiv.net/artworks/12345", SEARCH_UNVERIFIED_EH_URL] as const;
+
+/** SauceNAO 桩：记录请求 URL 与 multipart 的 file 字段，回给定载荷。 */
+function makeSauceNaoStub(requests: Array<{ url: string; file: File | null }>, payload: unknown = SAUCENAO_UPSTREAM, status = 200): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const form = init?.body;
+    requests.push({ url: String(input), file: form instanceof FormData ? (form.get("file") as File) : null });
+    return jsonResponse(payload, status);
+  }) as never as typeof fetch;
+}
+
+/** 注入（或显式剔除）saucenao 凭据的 EH 宿主 deps；key 传 null = 不配（键不出现）。 */
+function withSauceNaoDeps(fixture: Fixture, key: string | null = SAUCENAO_KEY): DispatchEhDeps {
+  return { ...fixture.deps, ...(key !== null ? { sauceNaoKey: key } : {}) } as DispatchEhDeps;
+}
+
+/** 在媒体根下放一张真实的小 PNG（1×1，readLookImage 围栏 + 预处理都能走通）。 */
+function putOwnImage(fixture: Fixture, ref: string = OWN_IMAGE): string {
+  const full = join(fixture.mediaRoot, ref);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, PNG);
+  return full;
+}
+
+test("renderEhTask：附图在「要求」之前独立成块（去重保序、空值剔除），引用块之后；无附图时任务帧格式 100% 不变", () => {
+  const withImages = renderEhTask({ task: "找出处", images: ["inbound/a.jpg", "inbound/a.jpg", "", 3 as never, "inbound/b.png"] });
+  assert.equal(withImages, `EH 任务\n${EH_IMAGES_HEADER}\n- inbound/a.jpg\n- inbound/b.png\n要求：\n找出处`);
+  assert.equal(withImages.includes("引用上下文"), false, "没有引用上下文就不出该块");
+  // 与起点 / 引用上下文共存：起点 → 引用块 → 附图块 → 要求
+  const both = renderEhTask({
+    task: "打包这本",
+    url: GALLERY_URL,
+    quotedContext: { text: "看这本", urls: [GALLERY_URL], images: ["inbound/q.jpg"] },
+    images: ["inbound/o.jpg"],
+  });
+  const order = [both.indexOf(`起点：${GALLERY_URL}`), both.indexOf(EH_QUOTED_CONTEXT_HEADER), both.indexOf("引用图片（需要时用 sandbox_import 导入）："), both.indexOf(EH_IMAGES_HEADER), both.indexOf("要求：")];
+  assert.ok(order.every((idx) => idx >= 0) && order.every((idx, i) => i === 0 || idx > order[i - 1]!), `块顺序应为 起点 → 引用 → 附图 → 要求：${both}`);
+  assert.equal(both.split("- inbound/o.jpg").length, 2, "附图行只出一次");
+  // 无附图：与旧格式逐字相同
+  assert.equal(renderEhTask({ task: "t", images: [] }), "EH 任务\n要求：\nt");
+  assert.equal(renderEhTask({ task: "t", images: ["", ""] }), "EH 任务\n要求：\nt");
+  assert.equal(renderEhTask({ task: "t" }), "EH 任务\n要求：\nt");
+  assert.equal(EH_SAUCENAO_MAX_PER_JOB, 2, "单次任务最多成功反查 2 次");
+});
+
+test("createEhSubagentTools：saucenao 以图反查——[图片#N inbound/…] 壳剥离后围栏读图 → 预处理 JPEG → POST；回相似度 / 原名 / 作者 / 额度且 okCalls 递增；verifiedUrls 缺省、seen-links 零登记、ext_urls 不进观测、key 零回显", async () => {
+  const fixture = makeFixture();
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  putOwnImage(fixture);
+  const jobId = "job-eh-sauce-ok";
+  const requests: Array<{ url: string; file: File | null }> = [];
+  const { tools, tracker } = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId,
+    // 不注入 sauceNaoPreprocess：走真实 preprocessForSauceNao（readLookImage 围栏 + sharp 转 JPEG）
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests) },
+  });
+  assert.deepEqual(tools.slice(0, 3).map((t) => t.name), ["eh_browse", "search", "saucenao"], "saucenao 紧跟 search，tools[0] / [1] 不变");
+  const saucenao = tools.find((t) => t.name === "saucenao")!;
+  assert.ok(saucenao, "工具面必须含 saucenao");
+  assert.deepEqual(Object.keys((saucenao.parameters as { properties: Record<string, unknown> }).properties), ["image"]);
+
+  const res = await saucenao.execute({ image: `[图片#1 ${OWN_IMAGE}]` }, ctx());
+  assert.equal(res.isError, undefined, res.text);
+  assert.match(res.text, /^SauceNAO 反查到 1 条候选（按相似度降序；剩余额度：短窗 3 次 \/ 今日 95 次）：\n/);
+  assert.match(res.text, /1\. 相似度 87\.31%｜H-Misc/);
+  assert.match(res.text, /日文名：\[毛玉牛乳\] サンプルタイトル/);
+  assert.match(res.text, /英文名：Sample Title/);
+  assert.match(res.text, /来源作品：original/);
+  assert.match(res.text, /作者 \/ 社团：tamano kedama/);
+  assert.equal(res.text.includes("页码 / 话数"), false, "空字段的行不出");
+  // 外链安全红线：ext_urls 里的 Pixiv 与未核验 EH 链接都不进观测文本（避免模型误抄进正文），verifiedUrls 缺省、seen-links 零登记
+  for (const outside of SAUCENAO_OUTSIDE_URLS) {
+    assert.equal(res.text.includes(outside), false, `站外 / 未核验链接 ${outside} 不进 saucenao 观测`);
+    assert.equal(seenLinksOf(jobId).has(outside), false);
+  }
+  assert.equal(res.verifiedUrls, undefined, "saucenao 绝不返回 verifiedUrls");
+  assert.equal(res.mediaPaths, undefined);
+  assert.equal(seenLinksOf(jobId).size, 0, "saucenao 绝不登记 seen-links");
+  assert.equal(res.text.includes(SAUCENAO_KEY), false, "api_key 绝不回显");
+  assert.equal(tracker.okCalls, 1);
+  assert.equal(tracker.calls, 1);
+  assert.equal(tracker.lastError, undefined);
+  // 请求形状：URL 带 api_key、multipart 只有一个 image/jpeg 的 query.jpg，字节是预处理后的 JPEG 而非原图 PNG
+  assert.equal(requests.length, 1, "只反查一次");
+  assert.ok(requests[0]!.url.startsWith("https://saucenao.com/search.php?output_type=2&db=999&numres=5&api_key="));
+  assert.equal(requests[0]!.file?.name, "query.jpg");
+  assert.equal(requests[0]!.file?.type, "image/jpeg");
+  const sent = Buffer.from(await requests[0]!.file!.arrayBuffer());
+  assert.equal(sent.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])), true, "上传的是 JPEG（PNG 原图已经预处理）");
+  // 不经 ehFetch（零 EH 站内请求）
+  assert.equal(fixture.fetchOptions.length, 0);
+});
+
+test("createEhSubagentTools：saucenao 路径围栏——../ / 绝对路径 / browser/ / meme-inbox/ / sandbox/ / 子目录 / 非图片后缀 / eh 目录外的内部路径一律 isError 且连网都不出；eh/ 落盘原图可反查", async () => {
+  const fixture = makeFixture();
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  putOwnImage(fixture);
+  mkdirSync(join(fixture.mediaRoot, "eh"), { recursive: true });
+  writeFileSync(join(fixture.mediaRoot, "eh", "1734170000000-deadbeef.jpg"), PNG);
+  const requests: Array<{ url: string; file: File | null }> = [];
+  const { tools, tracker } = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-sauce-path",
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests), sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)) },
+  });
+  const saucenao = tools.find((t) => t.name === "saucenao")!;
+  const bad = [
+    "../etc/passwd.jpg",
+    `..${"/"}${"/".repeat(0)}inbound/x.png`,
+    "/etc/passwd",
+    join(fixture.mediaRoot, OWN_IMAGE), // 绝对路径（哪怕真实存在）
+    "browser/shot.png",
+    "meme-inbox/a.png",
+    "sandbox/1734170000000-abc123-a.png",
+    "inbound/nested/x.png",
+    "inbound/x.txt",
+    "inbound/.hidden.png",
+    "inbound/",
+    "",
+    "var/fish.db.png",
+  ];
+  for (const image of bad) {
+    const res = await saucenao.execute({ image }, ctx());
+    assert.equal(res.isError, true, `${image} 应被拒`);
+    assert.equal(res.text, MESSAGES["research_eh_saucenao_image"], `${image} → research_eh_saucenao_image`);
+    assert.equal(res.verifiedUrls, undefined);
+  }
+  assert.equal(requests.length, 0, "路径不合法连网都不出");
+  assert.equal(tracker.okCalls, 0, "被拒不扣成功次数");
+  assert.equal(tracker.lastError, MESSAGES["research_eh_saucenao_image"]);
+  // eh/ 落盘原图（eh_browse 抓到的图）同样可反查
+  const ok = await saucenao.execute({ image: "eh/1734170000000-deadbeef.jpg" }, ctx());
+  assert.equal(ok.isError, undefined, ok.text);
+  assert.equal(requests.length, 1);
+  assert.equal(tracker.okCalls, 1);
+});
+
+test("createEhSubagentTools：saucenao 每任务最多成功 2 次——第 3 次按 isError 回 research_eh_saucenao_used 且不再发请求、不记 okCalls；失败 / 未配置不扣成功次数", async () => {
+  const fixture = makeFixture();
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const requests: Array<{ url: string; file: File | null }> = [];
+  const { tools, tracker } = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-sauce-quota",
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests), sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)) },
+  });
+  const saucenao = tools.find((t) => t.name === "saucenao")!;
+  assert.equal((await saucenao.execute({ image: OWN_IMAGE }, ctx())).isError, undefined);
+  assert.equal((await saucenao.execute({ image: "inbound/1734170000001-cafebabe.png" }, ctx())).isError, undefined);
+  assert.equal(requests.length, 2);
+  const third = await saucenao.execute({ image: "inbound/1734170000002-0a0b0c0d.png" }, ctx());
+  assert.equal(third.isError, true);
+  assert.equal(third.text, MESSAGES["research_eh_saucenao_used"], "第 3 次按 isError 回 research_eh_saucenao_used");
+  assert.equal(third.verifiedUrls, undefined);
+  assert.equal(requests.length, 2, "被配额拒绝的那次连网都不出");
+  assert.equal(tracker.okCalls, 2, "成功 2 次");
+  assert.equal(tracker.calls, 3);
+  assert.equal(tracker.lastError, MESSAGES["research_eh_saucenao_used"]);
+  // 失败不扣成功次数：上游 429 两次后仍可再成功 1 次（此时成功计数才到上限）
+  const failing = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-sauce-quota-2",
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub([], {}, 429), sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)) },
+  });
+  for (let i = 0; i < 3; i += 1) {
+    const res = await failing.tools.find((t) => t.name === "saucenao")!.execute({ image: OWN_IMAGE }, ctx());
+    assert.equal(res.isError, true);
+    assert.match(res.text, /HTTP 429/);
+    assert.notEqual(res.text, MESSAGES["research_eh_saucenao_used"], "失败不会触发配额拒绝");
+  }
+  assert.equal(failing.tracker.okCalls, 0, "失败不计成功");
+  assert.equal(failing.tracker.calls, 3);
+});
+
+test("createEhSubagentTools：saucenao 未配置凭据（缺 sauceNaoKey / 空白）→ isError 回 research_eh_saucenao_nokey 且连网都不出；报错脱敏不漏 key、预处理失败按 isError 回", async () => {
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  // 1) 缺 key
+  const noKey = makeFixture();
+  const requests: Array<{ url: string; file: File | null }> = [];
+  const noKeyTools = createEhSubagentTools({
+    deps: withSauceNaoDeps(noKey, null),
+    specs: bundle.tools,
+    conversationId: noKey.conversationId,
+    jobId: "job-eh-sauce-nokey",
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests), sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)) },
+  });
+  const res = await noKeyTools.tools.find((t) => t.name === "saucenao")!.execute({ image: OWN_IMAGE }, ctx());
+  assert.equal(res.isError, true);
+  assert.equal(res.text, MESSAGES["research_eh_saucenao_nokey"]);
+  assert.equal(noKeyTools.tracker.lastError, MESSAGES["research_eh_saucenao_nokey"]);
+  assert.equal(noKeyTools.tracker.okCalls, 0);
+  assert.equal(requests.length, 0, "未配置连网都不出");
+  // 空白 key 视为未配置
+  const blankKey = makeFixture();
+  const blank = createEhSubagentTools({
+    deps: { ...blankKey.deps, sauceNaoKey: "   " } as DispatchEhDeps,
+    specs: bundle.tools,
+    conversationId: blankKey.conversationId,
+    jobId: "job-eh-sauce-blank",
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests), sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)) },
+  });
+  assert.equal((await blank.tools.find((t) => t.name === "saucenao")!.execute({ image: OWN_IMAGE }, ctx())).text, MESSAGES["research_eh_saucenao_nokey"]);
+  assert.equal(requests.length, 0);
+
+  // 2) 上游传输层异常：undici 风格 message 里带整条 URL（含 api_key）→ 脱敏清洗后回子代理，key 绝不回显
+  const fixture = makeFixture();
+  const leaky = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-sauce-leak",
+    kernelOptions: {
+      sauceNaoFetch: (async () => {
+        throw new Error(`getaddrinfo ENOTFOUND saucenao.com https://saucenao.com/search.php?output_type=2&db=999&numres=5&api_key=${SAUCENAO_KEY} Bearer ${SAUCENAO_KEY}`);
+      }) as never as typeof fetch,
+      sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)),
+    },
+  });
+  const leakyRes = await leaky.tools.find((t) => t.name === "saucenao")!.execute({ image: OWN_IMAGE }, ctx());
+  assert.equal(leakyRes.isError, true);
+  assert.match(leakyRes.text, /SauceNAO 网络错误/);
+  assert.match(leakyRes.text, /ENOTFOUND/);
+  assert.equal(leakyRes.text.includes(SAUCENAO_KEY), false, "错误文案绝不泄露 api_key");
+  assert.equal(leakyRes.text.includes("api_key="), false, "api_key= 形态也被脱敏");
+  assert.equal(leakyRes.text.includes("saucenao.com/search.php"), false, "整条 URL 被清洗掉");
+  assert.equal(leaky.tracker.lastError, leakyRes.text);
+  assert.equal(leaky.tracker.okCalls, 0);
+  // 上游 header.status < 0（额度用完）：可读错误、不带 key
+  const exhausted = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-sauce-exhausted",
+    kernelOptions: {
+      sauceNaoFetch: makeSauceNaoStub([], { header: { status: -2, message: `Daily Search Limit Exceeded. key=${SAUCENAO_KEY}` } }),
+      sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)),
+    },
+  });
+  const exhaustedRes = await exhausted.tools.find((t) => t.name === "saucenao")!.execute({ image: OWN_IMAGE }, ctx());
+  assert.equal(exhaustedRes.isError, true);
+  assert.match(exhaustedRes.text, /status -2/);
+  assert.match(exhaustedRes.text, /Daily Search Limit Exceeded/);
+  assert.equal(exhaustedRes.text.includes(SAUCENAO_KEY), false);
+  // 3) 预处理失败（文件不存在）：不注入 sauceNaoPreprocess，走真实 readLookImage 围栏
+  const missing = createEhSubagentTools({
+    deps: withSauceNaoDeps(fixture),
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-sauce-missing",
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests) },
+  });
+  const missingRes = await missing.tools.find((t) => t.name === "saucenao")!.execute({ image: "inbound/0000000000000-00000000.png" }, ctx());
+  assert.equal(missingRes.isError, true);
+  assert.match(missingRes.text, /不存在或不可读/);
+  assert.equal(requests.length, 0, "读不到图就不发请求");
+  assert.equal(missing.tracker.okCalls, 0);
+});
+
+test("编排闭环：附图 → saucenao 反查出日文原名和画师 → eh_browse search 拿到确定 EX 画廊 → eh_browse pack 打包 .zip；verifiedUrls 只含 EX 核验链接、filePaths 含 .zip，saucenao 的站外链一条不进", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "saucenao", arguments: { image: `[图片#1 ${OWN_IMAGE}]` } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "artist:kedama milk" } }], usage(20, 2)),
+      toolCalls([{ id: "c3", name: "eh_browse", arguments: { action: "pack", url: GALLERY_URL, endPage: 2 } }], usage(30, 3)),
+      textMsg(`反查到《サンプルタイトル》（画师 tamano kedama），前两页已打包。画师资料页 ${SAUCENAO_OUTSIDE_URLS[0]}`, usage(40, 4)),
+    ],
+  });
+  putOwnImage(fixture);
+  const requests: Array<{ url: string; file: File | null }> = [];
+  const ehRequests: EhHttpFetchOptions[] = [];
+  // 站内桩：search → SEARCH_HTML；/g/ → GALLERY_HTML；/s/<n> → 页码会前进的阅读页；原图 → PNG
+  const flowFetch: EhHttpFetch = async (req) => {
+    ehRequests.push(req);
+    if (req.mode === "html") {
+      if (req.url.includes("/g/")) return { finalUrl: req.url, status: 200, contentType: "text/html", html: GALLERY_HTML };
+      if (req.url.includes("/s/")) {
+        const page = Number(/-(\d+)$/.exec(req.url)![1]);
+        return { finalUrl: req.url, status: 200, contentType: "text/html", html: packReaderHtml(page) };
+      }
+      return { finalUrl: req.url, status: 200, contentType: "text/html", html: SEARCH_HTML };
+    }
+    return { finalUrl: req.url, status: 200, contentType: "image/png", bytes: PNG };
+  };
+  const jobId = "job-eh-sauce-flow";
+  const res = await runEhSubagent({
+    ...subagentInput(fixture, { jobId, task: "找这张图的本子出处并打包前两页", images: [OWN_IMAGE] }),
+    deps: { ...fixture.deps, sauceNaoKey: SAUCENAO_KEY, ehFetch: flowFetch },
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub(requests), packDelayMs: 0, packMaxPages: 2 },
+  });
+  assert.equal(res.failure, undefined);
+  assert.equal(res.outcome.status, "ok");
+  assert.equal(requests.length, 1, "saucenao 只反查一次（一张图 → 一次反查）");
+  assert.equal(requests[0]!.file?.type, "image/jpeg");
+  // 任务帧带「附图」块，子代理据此把路径原样传给 saucenao
+  const frame = String((fixture.calls[0]!.context.messages[0] as { content: unknown }).content);
+  assert.match(frame, new RegExp(`${EH_IMAGES_HEADER.replace(/[()（）]/g, "\\$&")}\\n- ${OWN_IMAGE.replace(/[.]/g, "\\.")}\\n要求：\\n找这张图的本子出处并打包前两页`));
+  assert.equal(fixture.calls[0]!.context.tools?.map((t) => t.name)[2], "saucenao", "子代理工具面里 saucenao 紧跟 search");
+  // 工具观测顺序：saucenao（含画师名）→ eh_browse search → eh_browse pack（fake 模型第 4 次调用 = 最终总结那次，它看得到全部 3 条观测）
+  const observed = toolResultsOf(fixture.calls[3]!.context.messages);
+  assert.deepEqual(observed.map((r) => r.toolName), ["saucenao", "eh_browse", "eh_browse"]);
+  assert.equal(observed.every((r) => r.isError === false), true);
+  assert.match(observed[0]!.text, /サンプルタイトル/);
+  assert.match(observed[0]!.text, /tamano kedama/);
+  assert.equal(observed[0]!.text.includes(SAUCENAO_OUTSIDE_URLS[0]), false);
+  // eh_browse 用反查到的画师 tag 站内检索
+  assert.equal(ehRequests.some((r) => String(r.url).includes("f_search=artist%3Akedama+milk")), true, "eh_browse search 用反查到的准确 tag 站内检索");
+  assert.equal(ehRequests.every((r) => Object.keys(r).sort().join() === "mode,signal,timeoutMs,url"), true, "ehFetch 选项照旧只有 url / mode / timeoutMs / signal");
+  // 成品：pack 打出的 .zip 进 filePaths（供 /eh 直发文件），真实落盘
+  assert.equal(res.filePaths.length, 1);
+  const zipRel = res.filePaths[0]!;
+  assert.match(zipRel, /^eh\/\d{13}-[0-9a-f]{8}-eh-4404649-p1-2\.zip$/);
+  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true);
+  assert.match(res.outcome.summary, /前两页已打包/);
+  // verifiedUrls 只含 eh_browse 核验的 EX 链接（搜索 finalUrl + 双站画廊 + 双站阅读页），saucenao 的 Pixiv / 未核验 EH 链接一条不进
+  const verified = [...res.outcome.verifiedUrls];
+  assert.equal(verified.length > 0, true);
+  for (const url of verified) assert.match(url, /^https:\/\/(?:exhentai\.org|e-hentai\.org)\//, `核验链接只应在 EH 站内：${url}`);
+  assert.equal(verified.includes("https://exhentai.org/?f_search=artist%3Akedama+milk"), true);
+  assert.ok(verified.includes(GALLERY_URL) && verified.includes(E_HENTAI_GALLERY_URL));
+  for (const bad of SAUCENAO_OUTSIDE_URLS) {
+    assert.equal(verified.includes(bad), false, `saucenao 返回的 ${bad} 未经 eh_browse 核验，绝不进 verifiedUrls`);
+    assert.equal(seenLinksOf(jobId).has(bad), false);
+  }
+  assert.equal(seenLinksOf(jobId).size, 0, "任务结束清 jobId 键");
+  // 全程零 Cookie、零 api_key 可见
+  const modelSaw = fixture.calls.map(visibleText).join("\n");
+  for (const mark of [...SECRET_MARKS, SAUCENAO_KEY]) assert.equal(modelSaw.includes(mark), false, `子代理上下文不得出现 ${mark}`);
+});
+
+test("编排闭环：saucenao 没配凭据时按 isError 回未配置，子代理仍可用 eh_browse search 站内检索完成任务（反查腿缺位不拖垮整条链）", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "saucenao", arguments: { image: OWN_IMAGE } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }], usage(20, 2)),
+      textMsg("没配 SauceNAO，按描述搜到了 [Artist] Sample Title", usage(30, 3)),
+    ],
+  });
+  const res = await runEhSubagent({
+    ...subagentInput(fixture, { jobId: "job-eh-sauce-nokey-flow", task: "找这张图的出处", images: [OWN_IMAGE] }),
+    deps: withSauceNaoDeps(fixture, null),
+    kernelOptions: { sauceNaoFetch: makeSauceNaoStub([]), sauceNaoPreprocess: (async () => Buffer.from(JPEG_BYTES)) },
+  });
+  assert.equal(res.outcome.status, "ok", "saucenao 失败但 eh_browse 成功 → ok");
+  const observed = toolResultsOf(fixture.calls[2]!.context.messages);
+  assert.deepEqual(observed.map((r) => r.toolName), ["saucenao", "eh_browse"]);
+  assert.equal(observed[0]!.isError, true);
+  assert.equal(observed[0]!.text, MESSAGES["research_eh_saucenao_nokey"]);
+  assert.equal(observed[1]!.isError, false);
+  assert.deepEqual([...res.outcome.verifiedUrls], ["https://exhentai.org/?f_search=stockings", GALLERY_URL, E_HENTAI_GALLERY_URL]);
 });

@@ -28,6 +28,7 @@ import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
+import { resolveSauceNaoKey } from "../external/saucenao.ts";
 import { createEmbeddingClient, type EmbeddingUsageEvent } from "../slang/embed.ts";
 import { shouldSendWorkingReceipt } from "../working-receipt.ts";
 import { runDrawRemote } from "../media/draw-remote/index.ts";
@@ -269,6 +270,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       tagsCsv: join(HOME, "danbooru.csv"),
       searchKey: resolveDeepSeekSearchKey(modelSelection.main.credentialsPath),
       geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
+      sauceNaoKey: resolveSauceNaoKey(modelSelection.main.credentialsPath),
       ...(process.env.SANDBOX_URL?.trim() ? { sandboxUrl: process.env.SANDBOX_URL.trim() } : {}),
       browserModel,
       browserFallbacks: modelSelection.fallbacks.browser.map(modelRefOf),

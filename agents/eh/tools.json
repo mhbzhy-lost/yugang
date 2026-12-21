@@ -108,6 +108,23 @@
       }
     },
     {
+      "name": "saucenao",
+      "description": "以图反查出处（SauceNAO）：给本条附图或引用图的路径，返回按相似度降序的候选——相似度、库名、日文 / 英文原名、来源作品、作者 / 社团、页码 / 话数与剩余额度，用来把一张图对回 EH 上的具体本子。上传前自动去掉手机截屏的纯黑 / 纯白边并压缩；每个任务最多成功 2 次，拿不到高置信度候选时改用 search 反查或如实说明，不要换图反复重试。它不返回核验链接：作品名、作者、来源都只是线索，确定画廊仍要经 eh_browse 站内搜索与 gallery 核验",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "要反查的图片路径：任务「附图」或「引用图片」里给出的路径原样（[图片#N inbound/xxx.jpg] 占位可整段传入）；只认 inbound/… 与 eh/… 开头的图片文件，其它路径一律不认"
+          }
+        },
+        "required": [
+          "image"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "sandbox_import",
       "description": "把外部可读文件（任务「输入文件」里列出的 inbound 图片等）按原始字节复制进会话沙盒供脚本处理。source 填任务给出的路径原样即可（[图片#N inbound/xxx.jpg] 占位可整段传入）；dest 可选，默认取来源文件名。凭据 / 备份 / 伪文件系统 / 其它群的数据文件 / 浏览器截屏与待收表情包目录一律硬封禁，被拒就如实汇报，不要换写法绕",
       "parameters": {
