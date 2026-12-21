@@ -1,0 +1,7 @@
+{
+  "bash_unavailable": "隔离工作区当前不可用，暂时不能执行脚本",
+  "bash_command": "command 不能为空且长度不能超过上限",
+  "bash_timeout": "timeoutSeconds 必须是 1 到 20 之间的整数",
+  "bash_busy": "隔离工作区当前正忙，稍后再试或直接整理已有结果",
+  "bash_failed": "隔离工作区执行失败，请检查命令或脚本写法"
+}

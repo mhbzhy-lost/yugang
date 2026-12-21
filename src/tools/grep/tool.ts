@@ -1,33 +1,25 @@
 /**
- * grep —— 在仓库或 /tmp/yugang 草稿区里搜文本，返回「路径:行号:内容」（仅主人）。
- *
- * 只搜文本文件：.env、config/auth.json、.git、node_modules、.trash、.pi 与二进制一律跳过，
- * 单文件超 2MB 跳过，目录最深 6 层。相对路径搜仓库，绝对路径只认 /tmp/yugang。
- * 路径围栏、封禁、审计、主人身份闸与执行本体集中在 ../fs-shared.ts 的纯内核 execRepoFsKernel("grep")，这里不恢复任何 shell / MCP 能力。
- *
- * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
+ * grep —— 在当前会话隔离工作区（无网 sidecar）里检索文本或正则匹配行；五件套之一，100% 经 HTTP 发往 yugang-sandbox。
  */
-
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import { execRepoFsKernel, hasAnyMasterConfigured, snapshotTrigger, type RepoFsGrepArgs } from "../fs-shared.ts";
+import { execSandboxOpKernel, mainSandboxScopeOf, resolveSandboxClient, type SandboxGrepArgs } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
-/** 薄包装：主人闸是硬前提（无主人配置时 factory 返回 undefined，由注册方跳过）；执行与围栏全在 fs-shared 的纯内核。 */
-export function createGrepTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!hasAnyMasterConfigured(deps)) return undefined;
-
+/** 薄包装：解析客户端后交给纯内核 execSandboxOpKernel（校验 / 错误映射只在内核一份）；群聊与私聊同权，不依赖 master。 */
+export function createGrepTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
-    parameters: manifestParameters<RepoFsGrepArgs>(manifest),
+    parameters: manifestParameters<SandboxGrepArgs>(manifest),
     execute: async (args, api, context) =>
-      execRepoFsKernel("grep", {
+      execSandboxOpKernel("grep", {
         args,
-        conversationId: api.conversationId,
-        trigger: await snapshotTrigger(deps, api as never, context),
-        deps,
+        conversationId: mainSandboxScopeOf(api.conversationId),
+        client: resolveSandboxClient(deps),
+        messages: deps.prompts.messages,
+        signal: context?.abortSignal,
       }),
   });
 }

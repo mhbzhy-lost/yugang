@@ -11,7 +11,7 @@ import { join, relative } from "node:path";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxWriteRequest } from "../src/sandbox/types.ts";
 import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
-import { resolveInside } from "../src/tools/fs-shared.ts";
+import { isBlockedRepoPath } from "../src/tools/fs-shared.ts";
 import { BROWSER_PROFILES_ROOT, REPO_ROOT } from "../src/paths.ts";
 import {
   createBrowserSandboxSink,
@@ -541,19 +541,19 @@ test("redactAuditUrl 剥离敏感 query/hash 参数并保留正常参数与路�
   assert.equal(hashBang, "https://app.example.com/#!/cb?secret=***&page=1");
 });
 
-test("resolveInside 封禁 var/cliproxyapi 与 BROWSER_PROFILES_ROOT", () => {
-  assert.equal(resolveInside(REPO_ROOT, "var/cliproxyapi"), null);
-  assert.equal(resolveInside(REPO_ROOT, "var/cliproxyapi/config.yaml"), null);
-  assert.equal(resolveInside(REPO_ROOT, "var/browser-profiles"), null);
-  assert.equal(resolveInside(REPO_ROOT, "var/browser-profiles/fish/Cookies"), null);
+test("isBlockedRepoPath 封禁 var/cliproxyapi 与 BROWSER_PROFILES_ROOT（旧宿主 fs 工具已退役，封禁基线不变）", () => {
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/cliproxyapi")), true);
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/cliproxyapi/config.yaml")), true);
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/browser-profiles")), true);
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/browser-profiles/fish/Cookies")), true);
 
   const relProfiles = relative(REPO_ROOT, BROWSER_PROFILES_ROOT);
   if (relProfiles && !relProfiles.startsWith("..")) {
-    assert.equal(resolveInside(REPO_ROOT, join(relProfiles, "fish", "Default")), null);
+    assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, relProfiles, "fish", "Default")), true);
   }
 
   // 非敏感路径与相似前缀不误杀
-  assert.notEqual(resolveInside(REPO_ROOT, "src/tools/fs-shared.ts"), null);
-  assert.notEqual(resolveInside(REPO_ROOT, "var/chatlog/2026-12-08.jsonl"), null);
-  assert.notEqual(resolveInside(REPO_ROOT, "var/cliproxyapi-backup/notes.txt"), null);
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "src/tools/fs-shared.ts")), false);
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/chatlog/2026-12-08.jsonl")), false);
+  assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/cliproxyapi-backup/notes.txt")), false);
 });

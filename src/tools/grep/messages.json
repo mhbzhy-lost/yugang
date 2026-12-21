@@ -1,5 +1,5 @@
 {
-  "grep_bad_regex": "正则写错了，检查一下括号和转义",
-  "grep_none": "没搜到",
-  "grep_done_hint": "（结果带行号，可直接按行号精读命中的那一段）"
+  "grep_unavailable": "隔离工作区当前不可用，暂时不能检索工作区文件",
+  "grep_pattern": "pattern 长度必须在 1 到 200 字之间",
+  "grep_failed": "检索隔离工作区文件失败"
 }

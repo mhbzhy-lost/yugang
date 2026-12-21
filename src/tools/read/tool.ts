@@ -1,33 +1,25 @@
 /**
- * read —— 读仓库或 /tmp/yugang 草稿区里的一个文件（仅主人）。
- *
- * 可读两个地方：仓库工作区，以及 /tmp/yugang（鱼的草稿区）。整文件受大小上限保护，
- * 大文件给 startLine / endLine 分段读。路径围栏、敏感目录封禁、二进制判定、审计与
- * 主人身份闸（含执行本体）集中在 ../fs-shared.ts 的纯内核 execRepoFsKernel("read")，这里不恢复任何 shell / MCP / 通用文件能力。
- *
- * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
+ * read —— 读取当前会话隔离工作区（无网 sidecar）里的文本文件；五件套之一，100% 经 HTTP 发往 yugang-sandbox。
  */
-
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import { execRepoFsKernel, hasAnyMasterConfigured, snapshotTrigger, type RepoFsReadArgs } from "../fs-shared.ts";
+import { execSandboxOpKernel, mainSandboxScopeOf, resolveSandboxClient, type SandboxReadArgs } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
-/** 薄包装：主人闸是硬前提（无主人配置时 factory 返回 undefined，由注册方跳过）；执行与围栏全在 fs-shared 的纯内核。 */
-export function createReadTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!hasAnyMasterConfigured(deps)) return undefined;
-
+/** 薄包装：解析客户端后交给纯内核 execSandboxOpKernel（校验 / 错误映射只在内核一份）；群聊与私聊同权，不依赖 master。 */
+export function createReadTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
-    parameters: manifestParameters<RepoFsReadArgs>(manifest),
+    parameters: manifestParameters<SandboxReadArgs>(manifest),
     execute: async (args, api, context) =>
-      execRepoFsKernel("read", {
+      execSandboxOpKernel("read", {
         args,
-        conversationId: api.conversationId,
-        trigger: await snapshotTrigger(deps, api as never, context),
-        deps,
+        conversationId: mainSandboxScopeOf(api.conversationId),
+        client: resolveSandboxClient(deps),
+        messages: deps.prompts.messages,
+        signal: context?.abortSignal,
       }),
   });
 }

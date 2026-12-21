@@ -18,17 +18,14 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { buildShardRecallScope } from "../src/memory/scope.ts";
 import { renderMemoryTranscriptFromView } from "../src/compact.ts";
 import { createConfigTool } from "../src/tools/config/tool.ts";
-import { createWriteTool } from "../src/tools/write/tool.ts";
 import { createReadTool } from "../src/tools/read/tool.ts";
-import { createGrepTool } from "../src/tools/grep/tool.ts";
-import { createTreeTool } from "../src/tools/tree/tool.ts";
 import { createWatchTool } from "../src/tools/watch/tool.ts";
 import { createLookTool } from "../src/tools/look/tool.ts";
 import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
 import { createMemeAddTool } from "../src/tools/meme_add/tool.ts";
 import { createReactTool } from "../src/tools/react/tool.ts";
 import { WECHAT_ILINK_CAPABILITIES } from "../src/adapters/wechat/index.ts";
-import { resolveReadable, SAND_ROOT } from "../src/tools/fs-shared.ts";
+import { isBlockedRepoPath, SAND_ROOT } from "../src/tools/fs-shared.ts";
 import { drawCommandAllowed } from "../src/commands/draw.ts";
 import { InboundVideoStore } from "../src/media/inbound-video.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -105,24 +102,20 @@ test("多平台主人闸：只配微信主人时全部主人工具照常注册",
   };
   for (const [name, create] of [
     ["watch", createWatchTool],
-    ["write", createWriteTool],
-    ["tree", createTreeTool],
     ["config", createConfigTool],
-    ["grep", createGrepTool],
-    ["read", createReadTool],
     ["meme_import", createMemeImportTool],
     ["meme_add", createMemeAddTool],
     ["look", createLookTool],
   ] as const) {
     assert.ok(create(manifests.get(name)!, base as never), `${name} 在只有微信主人时也必须注册`);
   }
+  // 五件套不依赖 master：没有任何主人配置时照样注册（群聊与私聊同权）
   const none = { ...base, masters: {} as Record<string, never> };
-  assert.equal(createWriteTool(manifests.get("write")!, none as never), undefined, "没有任何主人配置时不注册主人工具");
-  assert.equal(createReadTool(manifests.get("read")!, none as never), undefined);
+  assert.ok(createReadTool(manifests.get("read")!, none as never), "read 不依赖主人配置");
   assert.equal(createWatchTool(manifests.get("watch")!, none as never), undefined);
 });
 
-test("多平台主人闸：config / write 对微信主人私聊放行，跨平台冒用与非主人拒绝（restart 的双闸由下方 config(action=restart) 用例覆盖）", async () => {
+test("多平台主人闸：config 对微信主人私聊放行，跨平台冒用与非主人拒绝（restart 的双闸由下方 config(action=restart) 用例覆盖）", async () => {
   const { prompts, manifests } = loadMergedManifests();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-gate-"));
   const modelsPath = join(mediaRoot, "models.json");
@@ -136,28 +129,18 @@ test("多平台主人闸：config / write 对微信主人私聊放行，跨平�
     triggerOf: () => ({ mentionsBot: false, userId }),
     chatKeyOf: () => chatKey,
   });
-  // 工具抛出的是渲染后的文案（fs_locked / config_locked / watch_no_master 三个 key 之一）
-  const lockedTexts = [prompts.messages["fs_locked"], prompts.messages["config_locked"], prompts.messages["watch_no_master"]].filter((t): t is string => typeof t === "string");
+  // 工具抛出的是渲染后的文案（config_locked / watch_no_master 两个 key 之一）
+  const lockedTexts = [prompts.messages["config_locked"], prompts.messages["watch_no_master"]].filter((t): t is string => typeof t === "string");
   const locked = (error: unknown): boolean => error instanceof Error && lockedTexts.some((text) => error.message.includes(text));
 
   // 放行：微信主人在微信私聊
   const config = createConfigTool(manifests.get("config")!, depsFor("wechat:private:wx_master", "wx_master") as never)!;
   const read = await config.execute({ action: "read" } as never, masterApi("conv-wx"), ctx);
   assert.ok(JSON.stringify(read).length > 0, "config read 对微信主人放行");
-  const write = createWriteTool(manifests.get("write")!, depsFor("wechat:private:wx_master", "wx_master") as never)!;
-  const scratch = `yg-wechat-master-${Date.now()}.txt`;
-  try {
-    await write.execute({ path: scratch, content: "ok" } as never, masterApi("conv-wx"), ctx);
-    assert.ok(existsSync(join(SAND_ROOT, scratch)), "write 对微信主人放行并落在草稿区");
-  } finally {
-    rmSync(join(SAND_ROOT, scratch), { force: true });
-  }
 
   // 拒绝：QQ 主人号出现在微信会话（平台隔离）
   for (const [create, manifest, action] of [
     [createConfigTool, "config", { action: "read" }],
-    [createWriteTool, "write", { path: "x.txt", content: "x" }],
-    [createReadTool, "read", { path: "package.json" }],
     [createWatchTool, "watch", { action: "list" }],
   ] as const) {
     const tool = create(manifests.get(manifest)!, depsFor("wechat:private:1001", "1001") as never)!;
@@ -167,8 +150,6 @@ test("多平台主人闸：config / write 对微信主人私聊放行，跨平�
   // 拒绝：微信群聊——config 连主人也拒（只认主人私聊）；write / watch 对非主人触发拒绝
   const configGroup = createConfigTool(manifests.get("config")!, depsFor("wechat:group:room_1", "wx_master") as never)!;
   await assert.rejects(() => configGroup.execute({ action: "read" } as never, masterApi("conv-wx-group"), ctx), locked);
-  const writeStranger = createWriteTool(manifests.get("write")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
-  await assert.rejects(() => writeStranger.execute({ path: "x.txt", content: "x" } as never, masterApi("conv-wx-group"), ctx), locked);
   const watchStranger = createWatchTool(manifests.get("watch")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
   await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
 });
@@ -390,7 +371,7 @@ test("drawCommandAllowed：按会话平台判主人（跨平台值不匹配）�
   assert.equal(drawCommandAllowed("1001", undefined, "1001", [], undefined), true, "单平台主人 + 平台未知按它比对");
 });
 
-test("read / grep / tree 对 var/wechat 返回越界拒绝（与 .env 同列硬封禁；封禁是纯路径判定，不往真实仓库 var/ 写东西）", async (t) => {
+test("var/wechat 与 .env 同列硬封禁（封禁基线不变；旧宿主 read / grep / tree 已退役，五件套不读宿主文件）", async (t) => {
   const { prompts, manifests } = loadMergedManifests();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-block-"));
   // 独立临时目录充当仓库根验证围栏：绝不直写并 rmSync 真实仓库的 var/wechat（那是线上微信状态目录）
@@ -408,23 +389,14 @@ test("read / grep / tree 对 var/wechat 返回越界拒绝（与 .env 同列硬�
     triggerOf: () => ({ mentionsBot: false, userId: "wx_master" }),
     chatKeyOf: () => "wechat:private:wx_master",
   };
-  const outside = (error: unknown) => error instanceof Error && error.message.includes(prompts.messages["fs_outside"]!);
-  assert.equal(resolveReadable(fakeRoot, "var/wechat/state.json"), null, "fs 围栏直接拒绝");
-  assert.equal(resolveReadable(fakeRoot, "var/wechat"), null);
-  assert.equal(resolveReadable(fakeRoot, "var/wechat/../wechat/state.json"), null, "归一化后仍拒绝");
-  // 工具内 root 钉死真实仓库：相对路径的封禁在 existsSync 之前，仓库里有没有 var/wechat 都同样拒绝
+  assert.equal(isBlockedRepoPath(fakeRoot, join(fakeRoot, "var/wechat/state.json")), true, "fs 封禁基线直接拒绝");
+  assert.equal(isBlockedRepoPath(fakeRoot, join(fakeRoot, "var/wechat")), true);
+  assert.equal(isBlockedRepoPath(fakeRoot, join(fakeRoot, "var/wechat/../wechat/state.json")), true, "归一化后仍拒绝");
+  // 五件套只经 sidecar：没有客户端时 read 对任何路径都是 unavailable，宿主 var/wechat 里的内容绝不可经 read 触达
   const read = createReadTool(manifests.get("read")!, deps as never)!;
-  assert.ok(prompts.messages["fs_outside"], "fs_outside 文案存在");
-  await assert.rejects(() => read.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), outside);
-  const tree = createTreeTool(manifests.get("tree")!, deps as never)!;
-  await assert.rejects(() => tree.execute({ path: "var/wechat" } as never, masterApi("c"), ctx), outside);
-  await assert.rejects(() => tree.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), outside);
-  // grep：越界路径以 fs_outside 工具错误返回（而不是 JSON.stringify(Error) === "{}" 的恒真断言）
-  const grep = createGrepTool(manifests.get("grep")!, deps as never)!;
-  await assert.rejects(() => grep.execute({ pattern: "probe", path: "var/wechat" } as never, masterApi("c"), ctx), outside);
-  await assert.rejects(() => grep.execute({ pattern: "probe", path: "var/wechat/state.json" } as never, masterApi("c"), ctx), outside);
-  assert.ok(readFileSync(join(REPO_ROOT, "src/tools/read/TOOL.md"), "utf8").includes("var/wechat"), "read TOOL.md 同步列出封禁");
-  assert.ok(readFileSync(join(REPO_ROOT, "src/tools/grep/TOOL.md"), "utf8").includes("var/wechat"), "grep TOOL.md 同步列出封禁");
+  const unavailable = (error: unknown) => error instanceof Error && error.message === prompts.messages["read_unavailable"];
+  await assert.rejects(() => read.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), unavailable);
+  await assert.rejects(() => read.execute({ path: "/tmp/yugang/notes.txt" } as never, masterApi("c"), ctx), unavailable);
   assert.equal(SAND_ROOT, join("/tmp", "yugang"));
 });
 

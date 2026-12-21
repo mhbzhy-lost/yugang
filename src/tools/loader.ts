@@ -39,9 +39,11 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { loadToolManifests } from "./manifest.ts";
 import type { ToolPackageDeps, ToolPackageFactory, ToolManifest } from "./types.ts";
 import { createBiliSearchTool } from "./bili_search/tool.ts";
+import { createBashTool } from "./bash/tool.ts";
 import { createBrowserTool } from "./browser/tool.ts";
 import { createConfigTool } from "./config/tool.ts";
 import { createDrawTool } from "./draw/tool.ts";
+import { createEditTool } from "./edit/tool.ts";
 import { createQwenDrawTool } from "./qwen_draw/tool.ts";
 import { createDrawRemoteTool } from "./draw_remote/tool.ts";
 import { createDispatchDrawTool } from "./dispatch_draw/tool.ts";
@@ -73,7 +75,6 @@ import { createSayWordsTool } from "./say_words/tool.ts";
 import { createSearchTool } from "./search/tool.ts";
 import { createSlangLookupTool } from "./slang_lookup/tool.ts";
 import { createTagsTool } from "./tags/tool.ts";
-import { createTreeTool } from "./tree/tool.ts";
 import { createVideoTool } from "./video/tool.ts";
 import { createWatchTool } from "./watch/tool.ts";
 import { createWriteTool } from "./write/tool.ts";
@@ -83,6 +84,7 @@ import { createXSearchTool } from "./x_search/tool.ts";
 /** 全部工具包的 Node factory（主鱼 16 + 按需 1 + 子代理内部 24 = 41）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。
  *  screenshot_messages 按宿主是否注入 renderQqScreenshot 取舍（未注入时 factory 返回 undefined，不进工具面）。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
+  bash: createBashTool,
   bili_search: createBiliSearchTool,
   browser: createBrowserTool,
   config: createConfigTool,
@@ -93,6 +95,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   dispatch_research: createDispatchResearchTool,
   dispatch_sandbox: createDispatchSandboxTool,
   eh_browse: createEhBrowseTool,
+  edit: createEditTool,
   grep: createGrepTool,
   job_control: createJobControlTool,
   look: createLookTool,
@@ -118,7 +121,6 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   search: createSearchTool,
   slang_lookup: createSlangLookupTool,
   tags: createTagsTool,
-  tree: createTreeTool,
   video: createVideoTool,
   watch: createWatchTool,
   write: createWriteTool,
@@ -138,7 +140,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  *  - 调研：search / x_search / bili_search / browser / slang_lookup（梗百科只由 dispatch_research 内部调用，每轮 [梗参考] 预匹配注入不受影响）
  *  - EH：eh_browse
  *  - 沙盒：sandbox_exec / sandbox_read / sandbox_write / sandbox_edit / sandbox_grep / sandbox_import / sandbox_export
- *  - 代码助理：read / grep / tree / write
+ *  - 隔离工作区五件套（过渡期先留在内部名单，Task 5 随 sandbox_* 裁撤一并升为主鱼活跃工具）：read / write / edit / grep / bash
  *  - 表情入库：meme_import / meme_add
  */
 export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
@@ -146,7 +148,7 @@ export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "search", "x_search", "bili_search", "browser", "slang_lookup",
   "eh_browse",
   "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_import", "sandbox_export",
-  "read", "grep", "tree", "write",
+  "read", "write", "edit", "grep", "bash",
   "meme_import", "meme_add",
 ]);
 

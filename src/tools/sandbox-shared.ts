@@ -1,11 +1,21 @@
 /**
- * sandbox_* 工具组共享：会话匿名哈希派生、客户端解析，以及 7 个工具共用的纯内核 execSandboxOpKernel
- * （2026-12-15 异步子代理 Wave 1 Task 4）。
+ * 标准五件套（read / write / edit / grep / bash）共享层 + 沙盒操作纯内核 execSandboxOpKernel
+ * （2026-12-15 异步子代理 Wave 1 Task 4；2026-12-21 统一 Agent 沙盒基座）。
  *
- * 内核不读 LiveDoc、不碰 api：主鱼由各 createSandbox*Tool 传 api.conversationId / resolveSandboxClient(deps)
- * 后薄调用；异步子代理（sandbox 工程师 Agent）传任务所属会话与自己的客户端直接复用，校验、错误映射、
- * import 的宿主侧封禁（凭据 / 备份 / 伪文件系统 / 跨群 DATA_HOME / 草稿区，词法 + realpath 双侧小写折叠硬封禁；
- * 非主人触发的来源只认媒体根内相对路径、绝对路径硬拒）与 export 的原子落盘只有这一份实现。
+ * 本文件是宿主与无网 sidecar 之间唯一的一层：
+ *  - 作用域键（主鱼 `conv:<id>` / 子代理 `job:<agent>:<id>`）→ 匿名 sessionId 派生，不向 sidecar 暴露原始群号 / QQ 号；
+ *  - 透明入站媒体懒同步 autoStageMediaForSandbox：文本里出现的媒体根相对引用（inbound/… 等）在 write / edit / bash
+ *    前按原始字节写进会话工作区，同一引用每会话只同步一次；任何失败静默跳过，绝不中断主流程；
+ *  - 成品提取 exportSandboxFileToMedia：把沙盒里的产物按原始字节原子落到 <mediaRoot>/sandbox/ 供 say_media / look；
+ *  - 作用域销毁 destroySandboxScope：独立 5s 超时、409 session_busy 退避重试 1 次、绝不抛错；
+ *  - 纯内核 execSandboxOpKernel：参数校验（失败不触达 sidecar）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc、不碰 api。
+ *
+ * 内核不读 LiveDoc、不碰 api：主鱼由各 create*Tool 传作用域键 / resolveSandboxClient(deps) 后薄调用；异步子代理
+ * 传自己的作用域键与客户端直接复用，校验、错误映射、import 的宿主侧封禁（凭据 / 备份 / 伪文件系统 / 跨群 DATA_HOME /
+ * 草稿区，词法 + realpath 双侧小写折叠硬封禁；非主人触发的来源只认媒体根内相对路径、绝对路径硬拒）与 export 的
+ * 原子落盘只有这一份实现。
+ *
+ * 过渡期（Task 5 删除旧 sandbox_* 包前）：`"import"` / `"export"` / `"exec"` 旧分支与 `sandbox_*` 回执 key 兜底仍保留。
  *
  * 平铺 `.ts` 不构成工具包（manifest 扫描只认子目录，参照 `fs-shared.ts` / `say-shared.ts` / `kernel-scope.ts`）。
  */
@@ -13,6 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../paths.ts";
 import { createSandboxClient, SandboxClientError, type SandboxClient } from "../sandbox/client.ts";
 import type { KernelTextOutput } from "./kernel-scope.ts";
@@ -26,9 +37,27 @@ import type { RoundTrigger, ToolPackageDeps } from "./types.ts";
  */
 export const SANDBOX_MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
 
-/** 由 conversationId 派生匿名 32 位小写十六进制 sessionId，不向 sidecar 暴露原始群号/QQ 号。 */
-export function sandboxSessionIdOf(conversationId: ConversationId | string): string {
-  return createHash("sha256").update(String(conversationId)).digest("hex").slice(0, 32);
+// =====================================================================================
+// 作用域键与匿名 sessionId
+// =====================================================================================
+
+/** 标准五件套工具名（= src/tools/<name>/ 包名 = 内核 op 名）；task 媒体引用与子代理工具表按此对齐。 */
+export const BASE_SANDBOX_TOOL_NAMES = Object.freeze(["read", "write", "edit", "grep", "bash"] as const);
+export type BaseSandboxToolName = (typeof BASE_SANDBOX_TOOL_NAMES)[number];
+
+/** 主鱼会话作用域键：一群一 Conversation 一工作区，`/new` 开新会话即新作用域。 */
+export function mainSandboxScopeOf(conversationId: ConversationId | string): string {
+  return `conv:${String(conversationId)}`;
+}
+
+/** 子代理任务作用域键：每个 Clean 多轮任务独立工作区，任务结束即销毁。 */
+export function subagentSandboxScopeOf(agentName: string, runId: string): string {
+  return `job:${agentName}:${runId}`;
+}
+
+/** 由作用域键派生匿名 32 位小写十六进制 sessionId，不向 sidecar 暴露原始群号/QQ 号。 */
+export function sandboxSessionIdOf(scopeKey: ConversationId | string): string {
+  return createHash("sha256").update(String(scopeKey)).digest("hex").slice(0, 32);
 }
 
 /** 优先使用注入的测试桩 sandboxClient；否则按 sandboxUrl 创建 HTTP 客户端；均缺失返回 undefined。 */
@@ -39,6 +68,247 @@ export function resolveSandboxClient(deps: ToolPackageDeps): SandboxClient | und
   return createSandboxClient({ baseUrl: url });
 }
 
+/** defineTool execute 里取本轮附图所需的最小 api 形状（LiveDoc 快照）。 */
+interface RoundApi {
+  readonly conversationId: string;
+  readonly snapshot: (doc: unknown, id: string, context: unknown) => Promise<unknown>;
+}
+
+/**
+ * 主鱼 execute 里取本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径）：快照拿不到本轮时返回空数组——
+ * 本轮附图同步只是锦上添花，拿不到不阻止 write / edit / bash 主流程。
+ */
+export async function sandboxRoundMediaRefs(
+  deps: Pick<ToolPackageDeps, "roundMediaRefsOf">,
+  api: RoundApi,
+  context: unknown,
+): Promise<readonly string[]> {
+  const refsOf = deps.roundMediaRefsOf;
+  if (!refsOf) return [];
+  let round: unknown;
+  try {
+    const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
+      | { run?: { inputs?: unknown[] } }
+      | undefined;
+    round = live?.run?.inputs?.[0];
+  } catch {
+    return [];
+  }
+  return refsOf(round) ?? [];
+}
+
+// =====================================================================================
+// 透明入站媒体懒同步
+// =====================================================================================
+
+/** 文本里的媒体根相对引用：inbound / gen / eh / screenshots 下的单层文件名（与 say_media / look 的围栏口径一致）。 */
+const MEDIA_REF_RE = /\b(?:inbound|gen|eh|screenshots)\/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\b/;
+
+/** 从一段文本里抽出全部媒体根相对引用（去重、保序）。 */
+export function extractReferencedMediaPaths(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(new RegExp(MEDIA_REF_RE.source, "g"))) {
+    const ref = match[0];
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    out.push(ref);
+  }
+  return out;
+}
+
+/** 每会话最多记住多少个已同步引用（FIFO 淘汰最旧者）；上限按单会话工作区文件数封顶的量级设定。 */
+const MAX_STAGED_PER_SESSION = 16;
+/** 全进程最多记住多少个会话的同步记录（LRU 淘汰）。 */
+const MAX_STAGED_SESSIONS = 256;
+const stagedBySession = new Map<string, Set<string>>();
+
+export interface StageMediaOptions {
+  readonly client: SandboxClient | undefined;
+  readonly scopeKey: string;
+  readonly mediaRoot: string;
+  /** 可能含媒体引用的文本（write 的 content / edit 的 newText / bash 的 command）。 */
+  readonly texts?: readonly string[];
+  /** 本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与文本抽取结果合并。 */
+  readonly extraRefs?: readonly string[];
+  /** 显式传入的已同步集合（子代理任务级）；缺省用模块级每会话缓存。 */
+  readonly staged?: Set<string>;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * 透明入站媒体懒同步：把文本 / 本轮附图里出现的媒体根相对引用按原始字节写进作用域工作区（路径与媒体根内一致）。
+ *  - 同一引用每会话只同步一次（命中缓存零 writeBinary）；
+ *  - 任何 SandboxImportError（文件不存在 / 封禁路径）静默跳过，不中断主流程；sidecar 不可用时提前结束；
+ *  - 没有 client 时直接返回空（主操作的 unavailable 回执由内核统一给出）。
+ * 返回本次真正同步成功的引用列表。
+ */
+export async function autoStageMediaForSandbox(options: StageMediaOptions): Promise<string[]> {
+  const { client, scopeKey, mediaRoot, signal } = options;
+  if (!client) return [];
+  const sessionId = sandboxSessionIdOf(scopeKey);
+  const done = options.staged ?? stagedSetOf(sessionId);
+  const candidates = new Set<string>();
+  for (const ref of options.extraRefs ?? []) {
+    const normalized = normalizeImportSource(ref);
+    if (MEDIA_REF_RE.test(normalized)) candidates.add(normalized);
+  }
+  for (const text of options.texts ?? []) {
+    for (const ref of extractReferencedMediaPaths(text)) candidates.add(ref);
+  }
+
+  const stagedNow: string[] = [];
+  for (const ref of candidates) {
+    if (signal?.aborted) break;
+    if (done.has(ref)) continue;
+    try {
+      // 永远按非主人档解析：只认媒体根内相对路径，绝对路径与 `..` 逃逸在触达 sidecar 之前就被封禁
+      const { realPath } = resolveImportSource(ref, mediaRoot, false);
+      const data = readBoundedRegularFile(realPath, MAX_SANDBOX_IMPORT_BYTES);
+      await client.writeBinary({ sessionId, path: ref, data }, signal);
+    } catch (err) {
+      if (err instanceof SandboxClientError) {
+        // sidecar 不可用：后续引用也必然失败，提前结束；其余 sidecar 侧拒绝（如配额）按引用跳过
+        if (err.kind === "unavailable") break;
+        continue;
+      }
+      if (err instanceof SandboxImportError) continue;
+      throw err;
+    }
+    if (done.size >= MAX_STAGED_PER_SESSION) {
+      const oldest = done.values().next().value;
+      if (oldest !== undefined) done.delete(oldest);
+    }
+    done.add(ref);
+    stagedNow.push(ref);
+  }
+  return stagedNow;
+}
+
+function stagedSetOf(sessionId: string): Set<string> {
+  let set = stagedBySession.get(sessionId);
+  if (set === undefined) {
+    while (stagedBySession.size >= MAX_STAGED_SESSIONS) {
+      const oldest = stagedBySession.keys().next().value;
+      if (oldest === undefined) break;
+      stagedBySession.delete(oldest);
+    }
+    set = new Set<string>();
+    stagedBySession.set(sessionId, set);
+  } else {
+    // 刷新 LRU 顺序
+    stagedBySession.delete(sessionId);
+    stagedBySession.set(sessionId, set);
+  }
+  return set;
+}
+
+/** 测试用：清空模块级同步缓存。 */
+export function resetStagedMediaCacheForTest(): void {
+  stagedBySession.clear();
+}
+
+// =====================================================================================
+// 成品提取与作用域销毁
+// =====================================================================================
+
+export interface SandboxExportToMediaOptions {
+  readonly client: SandboxClient | undefined;
+  readonly scopeKey: string;
+  /** 沙盒内相对路径（可带 `sandbox:` 前缀）。 */
+  readonly sandboxPath: string;
+  readonly mediaRoot: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * 把沙盒里的一个文件按原始字节原子写到 <mediaRoot>/sandbox/<ts>-<rand6>-<安全名>，返回媒体根相对路径与字节数。
+ * 以下情形返回 undefined（不是可导出的文件，调用方按普通媒体引用继续处理）：
+ *  - 路径结构非法（绝对路径 / `..` / 反斜杠 / 以 / 结尾）；
+ *  - 首段为 browser / meme-inbox（出口围栏目录，防经沙盒洗白）；
+ *  - basename 不符合 SAFE_EXPORT_NAME_RE；
+ *  - sidecar 报 not_found / bad_path（文件不存在或是目录）。
+ * 宿主侧仍按 MAX_SANDBOX_EXPORT_BYTES 兜底一次，超限抛错且不落盘。
+ */
+export async function exportSandboxFileToMedia(
+  options: SandboxExportToMediaOptions,
+): Promise<{ relMediaPath: string; bytes: number } | undefined> {
+  const { client, scopeKey, mediaRoot, signal } = options;
+  if (!client) return undefined;
+  const sessionId = sandboxSessionIdOf(scopeKey);
+  const raw = typeof options.sandboxPath === "string" ? options.sandboxPath.trim().replace(/^sandbox:/, "") : "";
+  let path: string;
+  try {
+    path = validateExportPath(raw);
+  } catch {
+    return undefined;
+  }
+  const firstSegment = path.split("/")[0] ?? "";
+  if (firstSegment === "browser" || firstSegment === "meme-inbox") return undefined;
+  const safeName = basename(path);
+  if (!SAFE_EXPORT_NAME_RE.test(safeName)) return undefined;
+
+  let res: { readonly data: Buffer; readonly bytes: number };
+  try {
+    res = await client.readBinary({ sessionId, path }, signal);
+  } catch (err) {
+    if (err instanceof SandboxClientError && (err.remoteCode === "not_found" || err.remoteCode === "bad_path")) {
+      return undefined;
+    }
+    throw err;
+  }
+  if (res.data.byteLength > MAX_SANDBOX_EXPORT_BYTES || res.bytes > MAX_SANDBOX_EXPORT_BYTES) {
+    throw new Error("sandbox_export_too_big");
+  }
+  const outName = `${Date.now()}-${randomBytes(3).toString("hex")}-${safeName}`;
+  try {
+    writeExportedFile(join(mediaRoot, EXPORT_DIR), outName, res.data);
+  } catch {
+    throw new Error("sandbox_export_failed");
+  }
+  return { relMediaPath: `${EXPORT_DIR}/${outName}`, bytes: res.bytes };
+}
+
+/** destroy 的独立超时：不复用调用方可能已 aborted 的 signal。 */
+const DESTROY_TIMEOUT_MS = 5_000;
+/** 遇 409 session_busy 的退避时长与最大重试次数。 */
+const DESTROY_BUSY_BACKOFF_MS = 250;
+const DESTROY_MAX_ATTEMPTS = 2;
+
+/**
+ * 销毁一个作用域的沙盒会话（目录 + UID 槽位一并回收）并清掉其同步缓存。
+ * 绝不抛错：sidecar 不可用 / 超时 / 两次仍 busy 一律返回 false（下一次调用或 TTL 回收兜底）。
+ * 每次尝试都用独立 5s 超时 signal；调用方 signal 若已 aborted 则忽略（销毁是清理动作，不随本轮取消）。
+ */
+export async function destroySandboxScope(
+  client: SandboxClient | undefined,
+  scopeKey: string,
+  signal?: AbortSignal,
+  onError?: (err: unknown) => void,
+): Promise<boolean> {
+  const sessionId = sandboxSessionIdOf(scopeKey);
+  stagedBySession.delete(sessionId);
+  if (!client?.destroy) return false;
+  const base = signal && !signal.aborted ? signal : undefined;
+  for (let attempt = 1; attempt <= DESTROY_MAX_ATTEMPTS; attempt += 1) {
+    const timeout = AbortSignal.timeout(DESTROY_TIMEOUT_MS);
+    const combined = base === undefined ? timeout : AbortSignal.any([base, timeout]);
+    try {
+      const res = await client.destroy({ sessionId }, combined);
+      return res.destroyed;
+    } catch (err) {
+      const busy = err instanceof SandboxClientError && err.status === 409 && err.remoteCode === "session_busy";
+      if (busy && attempt < DESTROY_MAX_ATTEMPTS) {
+        await new Promise<void>((resolveSleep) => setTimeout(resolveSleep, DESTROY_BUSY_BACKOFF_MS));
+        continue;
+      }
+      onError?.(err);
+      return false;
+    }
+  }
+  return false;
+}
+
 // =====================================================================================
 // args 静态类型：各工具的 schema.json 一一对应；运行时 Schema 只有 manifest 那一份
 // =====================================================================================
@@ -47,6 +317,8 @@ export interface SandboxReadArgs { path: string; startLine?: number; endLine?: n
 export interface SandboxWriteArgs { path: string; content: string }
 export interface SandboxEditArgs { path: string; oldText: string; newText: string; replaceAll?: boolean }
 export interface SandboxExecArgs { command: string; files?: { name: string; content: string }[]; timeoutSeconds?: number }
+/** bash（主鱼五件套）：只收 command 与 timeoutSeconds，不暴露 files（脚本用 write 落盘后 python3 运行）。 */
+export interface SandboxBashArgs { command: string; timeoutSeconds?: number }
 export interface SandboxGrepArgs { pattern: string; path?: string; isRegex?: boolean; maxMatches?: number }
 export interface SandboxImportArgs { source: string; dest?: string }
 export interface SandboxExportArgs { path: string; name?: string }
@@ -434,16 +706,17 @@ function writeExportedFile(dir: string, outName: string, data: Buffer): void {
 
 
 // =====================================================================================
-// 纯内核：7 个 sandbox_* 操作
+// 纯内核：五件套 + 过渡期 sandbox_* 旧操作
 // =====================================================================================
 
-export type SandboxOp = "read" | "write" | "edit" | "exec" | "grep" | "import" | "export";
+export type SandboxOp = "read" | "write" | "edit" | "exec" | "bash" | "grep" | "import" | "export";
 
 export interface SandboxOpArgs {
   read: SandboxReadArgs;
   write: SandboxWriteArgs;
   edit: SandboxEditArgs;
   exec: SandboxExecArgs;
+  bash: SandboxBashArgs;
   grep: SandboxGrepArgs;
   import: SandboxImportArgs;
   export: SandboxExportArgs;
@@ -451,20 +724,22 @@ export interface SandboxOpArgs {
 
 export interface SandboxKernelInput<Op extends SandboxOp> {
   args: SandboxOpArgs[Op];
-  /** 会话 id：派生沙盒 sessionId（主鱼 = api.conversationId；子代理 = 任务所属会话）。 */
+  /** 作用域键（主鱼 = mainSandboxScopeOf(api.conversationId)；子代理 = subagentSandboxScopeOf(...)），派生沙盒 sessionId。 */
   conversationId: ConversationId | string;
   /** 沙盒客户端；undefined = 服务不可用（抛 <op>_unavailable，fail closed，不触达 sidecar）。 */
   client: SandboxClient | undefined;
   /** 工具回执文案（deps.prompts.messages，已并入 TOOL.md 的 messages.json）。 */
   messages: Record<string, string>;
-  /** 仅 import（来源解析根之一）/ export（落盘根）需要。 */
+  /** 仅 bash（透明入站媒体懒同步的媒体根）/ import（来源解析根之一）/ export（落盘根）需要。 */
   mediaRoot?: string;
+  /** 仅 bash：本轮附图（roundMediaRefsOf 围栏后的媒体根相对路径），与 command 文本里的引用一并懒同步。 */
+  mediaRefs?: readonly string[];
   /** 仅 import：调用者身份；缺省（子代理工具面）按非主人处理（fail closed）——绝对路径与媒体根外的相对路径一律拒绝。 */
   importer?: SandboxImporterIdentity;
   signal?: AbortSignal;
 }
 
-/** sandbox_import 的调用者身份：由内核亲自机械核对主人（isTriggeredByMaster，与 execRepoFsKernel 同源），调用方声称不算数。 */
+/** sandbox_import 的调用者身份：由内核亲自机械核对主人（isTriggeredByMaster），调用方声称不算数。 */
 export interface SandboxImporterIdentity {
   /** 本轮触发：主鱼 = 快照里的本轮 trigger；子代理 = 任务所属轮的 trigger。undefined / subagent_result 回注轮一律非主人。 */
   trigger: RoundTrigger | undefined;
@@ -479,15 +754,20 @@ function privilegedImporter(input: SandboxKernelInput<"import">): boolean {
 }
 
 const FILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const EXEC_MAX_COMMAND_BYTES = 32_768;
+const EXEC_DEFAULT_TIMEOUT_MS = 10_000;
+const EXEC_MAX_TIMEOUT_SECONDS = 20;
 
-/** 各操作的「服务不可用」文案 key：必须写字面量（prompt 死文案审查按字面量统计 messages[...] 引用，不能拼 key）。 */
+/** 各操作的「服务不可用」文案 key：必须写字面量（prompt 死文案审查按字面量统计 messages[...] 引用，不能拼 key）。
+ *  过渡期五件套的新 key 优先，旧 sandbox_* 包的 key 兜底。 */
 function unavailableMessage(op: SandboxOp, messages: Record<string, string>): string | undefined {
   switch (op) {
-    case "read": return messages["sandbox_read_unavailable"];
-    case "write": return messages["sandbox_write_unavailable"];
-    case "edit": return messages["sandbox_edit_unavailable"];
+    case "read": return messages["read_unavailable"] ?? messages["sandbox_read_unavailable"];
+    case "write": return messages["write_unavailable"] ?? messages["sandbox_write_unavailable"];
+    case "edit": return messages["edit_unavailable"] ?? messages["sandbox_edit_unavailable"];
     case "exec": return messages["sandbox_exec_unavailable"];
-    case "grep": return messages["sandbox_grep_unavailable"];
+    case "bash": return messages["bash_unavailable"];
+    case "grep": return messages["grep_unavailable"] ?? messages["sandbox_grep_unavailable"];
     case "import": return messages["sandbox_import_unavailable"];
     case "export": return messages["sandbox_export_unavailable"];
   }
@@ -496,18 +776,28 @@ function unavailableMessage(op: SandboxOp, messages: Record<string, string>): st
 /** 各操作的「操作失败」文案 key（同上，写字面量）。 */
 function failedMessage(op: SandboxOp, messages: Record<string, string>): string | undefined {
   switch (op) {
-    case "read": return messages["sandbox_read_failed"];
-    case "write": return messages["sandbox_write_failed"];
-    case "edit": return messages["sandbox_edit_failed"];
+    case "read": return messages["read_failed"] ?? messages["sandbox_read_failed"];
+    case "write": return messages["write_failed"] ?? messages["sandbox_write_failed"];
+    case "edit": return messages["edit_failed"] ?? messages["sandbox_edit_failed"];
     case "exec": return messages["sandbox_exec_failed"];
-    case "grep": return messages["sandbox_grep_failed"];
+    case "bash": return messages["bash_failed"];
+    case "grep": return messages["grep_failed"] ?? messages["sandbox_grep_failed"];
     case "import": return messages["sandbox_import_failed"];
     case "export": return messages["sandbox_export_failed"];
   }
 }
 
+/** 校验类文案 key 的过渡期解析：五件套新 key 优先，旧 sandbox_* 包 key 兜底。 */
+function textOf(messages: Record<string, string>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = Object.hasOwn(messages, key) ? messages[key] : undefined;
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
 /**
- * sandbox_* 纯内核：参数校验（失败不触达 sidecar）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc。
+ * 沙盒纯内核：参数校验（失败不触达 sidecar）→（bash：透明入站媒体懒同步）→ 调 sidecar → 错误映射与回执渲染，不读 LiveDoc。
  * import / export 额外走宿主侧封禁 / 原子落盘；主鱼与异步子代理共用这一份实现。
  */
 export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: SandboxKernelInput<Op>): Promise<KernelTextOutput> {
@@ -524,13 +814,13 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxReadArgs;
         const path = typeof a.path === "string" ? a.path.trim() : "";
         if (path.length === 0) {
-          throw new Error(messages["sandbox_read_path"] ?? "path 不能为空");
+          throw new Error(textOf(messages, "read_path", "sandbox_read_path") ?? "path 不能为空");
         }
         if (
           (a.startLine !== undefined && (!Number.isInteger(a.startLine) || a.startLine < 1)) ||
           (a.endLine !== undefined && (!Number.isInteger(a.endLine) || a.endLine < 1))
         ) {
-          throw new Error(messages["sandbox_read_range"] ?? "行号必须是正整数");
+          throw new Error(textOf(messages, "read_range", "sandbox_read_range") ?? "行号必须是正整数");
         }
         const res = await client.read(
           {
@@ -548,10 +838,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxWriteArgs;
         const path = typeof a.path === "string" ? a.path.trim() : "";
         if (path.length === 0) {
-          throw new Error(messages["sandbox_write_path"] ?? "path 不能为空");
+          throw new Error(textOf(messages, "write_path", "sandbox_write_path") ?? "path 不能为空");
         }
         if (typeof a.content !== "string") {
-          throw new Error(messages["sandbox_write_content"] ?? "content 必须是字符串");
+          throw new Error(textOf(messages, "write_content", "sandbox_write_content") ?? "content 必须是字符串");
         }
         const res = await client.write({ sessionId, path, content: a.content }, signal);
         return { output: [{ type: "text", text: `已写入沙盒文件 ${res.path}（${res.bytes} 字节）` }] };
@@ -560,10 +850,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxEditArgs;
         const path = typeof a.path === "string" ? a.path.trim() : "";
         if (path.length === 0) {
-          throw new Error(messages["sandbox_edit_path"] ?? "path 不能为空");
+          throw new Error(textOf(messages, "edit_path", "sandbox_edit_path") ?? "path 不能为空");
         }
         if (typeof a.oldText !== "string" || a.oldText.length === 0 || typeof a.newText !== "string") {
-          throw new Error(messages["sandbox_edit_args"] ?? "oldText/newText 参数不合法");
+          throw new Error(textOf(messages, "edit_args", "sandbox_edit_args") ?? "oldText/newText 参数不合法");
         }
         const res = await client.edit(
           {
@@ -579,14 +869,20 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
           output: [{ type: "text", text: `已编辑沙盒文件 ${res.path}（替换 ${res.replacements} 处，共 ${res.bytes} 字节）` }],
         };
       }
-      case "exec": {
+      case "exec":
+      case "bash": {
         const a = args as SandboxExecArgs;
         const command = typeof a.command === "string" ? a.command.trim() : "";
-        if (command.length === 0 || Buffer.byteLength(command, "utf8") > 32_768) {
-          throw new Error(messages["sandbox_exec_command"] ?? "command 不合法");
+        if (command.length === 0 || Buffer.byteLength(command, "utf8") > EXEC_MAX_COMMAND_BYTES) {
+          throw new Error(
+            op === "bash"
+              ? (messages["bash_command"] ?? "command 不能为空且长度不能超过上限")
+              : (messages["sandbox_exec_command"] ?? "command 不合法"),
+          );
         }
 
-        if (a.files !== undefined) {
+        // bash 不暴露 files；exec（过渡期旧包）才接受 files
+        if (op === "exec" && a.files !== undefined) {
           if (!Array.isArray(a.files) || a.files.length > 8) {
             throw new Error(messages["sandbox_exec_files"] ?? "files 不合法");
           }
@@ -603,24 +899,40 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
           }
         }
 
-        let timeoutMs = 10_000;
+        let timeoutMs = EXEC_DEFAULT_TIMEOUT_MS;
         if (a.timeoutSeconds !== undefined) {
           if (
             typeof a.timeoutSeconds !== "number" ||
             !Number.isInteger(a.timeoutSeconds) ||
             a.timeoutSeconds < 1 ||
-            a.timeoutSeconds > 20
+            a.timeoutSeconds > EXEC_MAX_TIMEOUT_SECONDS
           ) {
-            throw new Error(messages["sandbox_exec_timeout"] ?? "timeoutSeconds 不合法");
+            throw new Error(
+              op === "bash"
+                ? (messages["bash_timeout"] ?? "timeoutSeconds 必须是 1 到 20 之间的整数")
+                : (messages["sandbox_exec_timeout"] ?? "timeoutSeconds 必须是 1 到 20 之间的整数"),
+            );
           }
           timeoutMs = a.timeoutSeconds * 1000;
+        }
+
+        // 透明入站媒体懒同步：command 文本与本轮附图里出现的媒体根相对引用先按原始字节进工作区（失败静默，不中断执行）
+        if (op === "bash" && input.mediaRoot !== undefined) {
+          await autoStageMediaForSandbox({
+            client,
+            scopeKey: String(conversationId),
+            mediaRoot: input.mediaRoot,
+            texts: [command],
+            extraRefs: input.mediaRefs,
+            signal,
+          });
         }
 
         const res = await client.exec(
           {
             sessionId,
             command,
-            ...(a.files ? { files: a.files } : {}),
+            ...(op === "exec" && a.files ? { files: a.files } : {}),
             timeoutMs,
           },
           signal,
@@ -643,7 +955,7 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
         const a = args as SandboxGrepArgs;
         const pattern = typeof a.pattern === "string" ? a.pattern : "";
         if (pattern.length === 0 || pattern.length > 200) {
-          throw new Error(messages["sandbox_grep_pattern"] ?? "pattern 长度不合法");
+          throw new Error(textOf(messages, "grep_pattern", "sandbox_grep_pattern") ?? "pattern 长度不合法");
         }
         const res = await client.grep(
           {
@@ -682,8 +994,10 @@ export async function execSandboxOpKernel<Op extends SandboxOp>(op: Op, input: S
       if (err.kind === "unavailable") {
         throw new Error(unavailableMessage(op, messages) ?? "沙盒服务不可用");
       }
-      if (op === "exec" && err.kind === "busy") {
-        throw new Error(messages["sandbox_exec_busy"] ?? "沙盒正忙");
+      if ((op === "exec" || op === "bash") && err.kind === "busy") {
+        throw new Error(
+          op === "bash" ? (messages["bash_busy"] ?? "沙盒正忙") : (messages["sandbox_exec_busy"] ?? "沙盒正忙"),
+        );
       }
       throw new Error(`${failedMessage(op, messages) ?? "操作失败"}（${err.message}）`);
     }

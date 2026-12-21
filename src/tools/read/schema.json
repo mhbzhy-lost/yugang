@@ -4,15 +4,15 @@
     "properties": {
       "path": {
         "type": "string",
-        "description": "仓库内的相对路径（如 prompt/personas/默认/persona.md），或 /tmp/yugang 下的绝对路径"
+        "description": "隔离工作区内的相对文件路径"
       },
       "startLine": {
-        "type": "number",
-        "description": "可选：从第几行开始读（1 起）"
+        "type": "integer",
+        "description": "可选：起始行号（从 1 开始）"
       },
       "endLine": {
-        "type": "number",
-        "description": "可选：读到第几行（含）"
+        "type": "integer",
+        "description": "可选：结束行号（含，从 1 开始）"
       }
     },
     "required": [

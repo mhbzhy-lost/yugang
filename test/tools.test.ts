@@ -2,7 +2,8 @@
  * 工具即扩展：
  *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 9 个同步直通工具（共 16 个，群聊 15 / 私聊 12；2026-12-21 恢复 react），全部静态 eager
  *    （无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
- *  - 24 个已下沉为子代理内核的旧工具包（SUBAGENT_INTERNAL_TOOL_PACKAGES）不进主鱼任何工具面；7 个历史停用包已整目录删除（loader 共 41 包）；
+ *  - 25 个子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个已下沉内核 + 过渡期的隔离工作区五件套 read / write / edit / grep / bash）
+ *    不进主鱼任何工具面；7 个历史停用包与旧宿主 tree 已整目录删除（loader 共 42 包）；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
  */
 import test from "node:test";
@@ -263,7 +264,7 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
     assert.ok(!names.includes("bash"), "bash 必须不存在");
     assert.ok(!names.includes("shell"), "shell 必须不存在");
     assert.ok(!names.includes("tool_search"), "tool_search 已移除");
-    // deferred 归零：24 个旧重工具已下沉为子代理内核（SUBAGENT_INTERNAL_TOOL_PACKAGES，经 dispatch_* 间接触达），不进工具面；
+    // deferred 归零：25 个内部包（24 个已下沉内核 + 过渡期五件套）不进工具面；
     // 7 个历史停用包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo）已整目录删除。
     assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager，不得有任何 deferred 工具");
     // 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）：screenshot_messages 不注册，工具面零回归
@@ -280,11 +281,11 @@ test("工具面为窄接口：无 bash，自改工具已注册", async () => {
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 41 包", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：25 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 42 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
-    "bili_search", "browser", "draw", "draw_remote", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
+    "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
     "read", "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write",
-    "search", "slang_lookup", "tags", "tree", "wan_gif", "write", "x_search",
+    "search", "slang_lookup", "tags", "wan_gif", "write", "x_search",
   ]);
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
     for (const file of ["TOOL.md", "schema.json", "tool.ts"]) {
@@ -299,20 +300,21 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个下沉包四件套完整性照旧�
     assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
     assert.ok(!parts.surface.manifests.some((m) => m.name === name), `${name} 不得出现在 manifests 里`);
   }
-  // 全量合并（含 24 个内部包，共 41 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
+  // 全量合并（含 25 个内部包，共 42 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
   // 历史停用包 restart 的宿主回执 restart_done 住在中心 prompt/messages.md；react_no_target 已迁回 src/tools/react/messages.json
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   // screenshot_messages（2026-12-19 Phase 2）按宿主是否注入 renderQqScreenshot 取舍：未注入时不进 names，但四件套仍被扫描
   const optionalScreenshot = names.includes("screenshot_messages") ? 0 : 1;
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 24 + 主鱼 16 + 按需 screenshot_messages = 41 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 25 + 主鱼 16 + 按需 screenshot_messages = 42 包");
+  assert.equal(existsSync(join(TOOL_ROOT, "tree")), false, "旧宿主 tree 已整目录删除");
   for (const name of DELETED_TOOL_PACKAGES) {
     assert.equal(manifests.has(name), false, `${name} 已删除，manifest 扫描不得再出现`);
   }
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（17 个），全静态 eager；manifests 仍 41 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（17 个），全静态 eager；manifests 仍 42 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -328,7 +330,7 @@ test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 41, "内部 24 + 主鱼 17 = 41 包");
+  assert.equal(manifests.size, 42, "内部 25 + 主鱼 17 = 42 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
@@ -802,10 +804,9 @@ function loadMergedManifests() {
   return { prompts, manifests };
 }
 
-test("grep 跳过 var/ 并拦截嵌套量词 ReDoS；read 分段模式超限报 fs_too_big", async () => {
+test("五件套 read / grep 不再读宿主：没有沙盒客户端即 unavailable，仓库 var/ 与草稿区大文件均不可触达；参数校验失败不触达 sidecar", async () => {
   const { createGrepTool } = await import("../src/tools/grep/tool.ts");
   const { createReadTool } = await import("../src/tools/read/tool.ts");
-  const { SAND_ROOT } = await import("../src/tools/fs-shared.ts");
   const { prompts, manifests } = loadMergedManifests();
   const masterDeps = {
     prompts,
@@ -820,28 +821,43 @@ test("grep 跳过 var/ 并拦截嵌套量词 ReDoS；read 分段模式超限报 
     snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
   } as never;
 
+  // 没有沙盒客户端：五件套一律 unavailable（fail closed），绝不回落到宿主仓库 / 草稿区读取
   const grep = createGrepTool(manifests.get("grep")!, masterDeps)!;
-  // 嵌套量词 ReDoS 拦截
-  await assert.rejects(
-    () => grep.execute({ pattern: "(a+)+b", path: "src/tools/grep" } as never, api, ctx),
-    new RegExp(prompts.messages["grep_bad_regex"]!),
-  );
-  // 验证 grep 默认跳过 var/（实现已迁入 fs-shared 的纯内核 execRepoFsKernel，grep/tool.ts 只剩薄包装）
-  const grepSrc = readFileSync(fileURLToPath(new URL("../src/tools/fs-shared.ts", import.meta.url)), "utf8");
-  assert.match(grepSrc, /"var"/);
-
-  // read 分段模式超 READ_CAP 报 fs_too_big
   const read = createReadTool(manifests.get("read")!, masterDeps)!;
-  const bigFile = join(SAND_ROOT, `yg-big-read-${Date.now()}.txt`);
-  writeFileSync(bigFile, `${"x".repeat(100)}\n`.repeat(600)); // ~60KB > READ_CAP(32KB)
-  try {
-    await assert.rejects(
-      () => read.execute({ path: bigFile, startLine: 1 } as never, api, ctx),
-      new RegExp(prompts.messages["fs_too_big"]!),
-    );
-  } finally {
-    rmSync(bigFile, { force: true });
+  const unavailable = (key: string) => (err: unknown) => err instanceof Error && err.message.includes(prompts.messages[key]!);
+  await assert.rejects(() => read.execute({ path: "package.json" } as never, api, ctx), unavailable("read_unavailable"));
+  await assert.rejects(() => read.execute({ path: "/tmp/yugang/notes.txt" } as never, api, ctx), unavailable("read_unavailable"));
+  await assert.rejects(() => grep.execute({ pattern: "name", path: "src/tools" } as never, api, ctx), unavailable("grep_unavailable"));
+
+  // 注入记录桩：五件套只经 client 出境；参数校验失败在触达 sidecar 之前抛错
+  const calls: string[] = [];
+  const deps = {
+    ...masterDeps,
+    sandboxClient: {
+      read: async (req: { path: string }) => {
+        calls.push(`read:${req.path}`);
+        return { path: req.path, content: "", totalLines: 0, startLine: 1, endLine: 0, truncated: false };
+      },
+      grep: async (req: { pattern: string; path?: string }) => {
+        calls.push(`grep:${req.pattern}@${req.path ?? ""}`);
+        return { matches: [], truncated: false };
+      },
+    },
+  };
+  const stubbedRead = createReadTool(manifests.get("read")!, deps as never)!;
+  const stubbedGrep = createGrepTool(manifests.get("grep")!, deps as never)!;
+  await stubbedRead.execute({ path: "var/wechat/state.json" } as never, api, ctx);
+  await stubbedGrep.execute({ pattern: "(a+)+b", path: "var" } as never, api, ctx);
+  assert.deepEqual(calls, ["read:var/wechat/state.json", "grep:(a+)+b@var"], "路径与正则原样交给 sidecar 围栏裁定，宿主不读任何文件");
+  for (const [tool, args, key] of [
+    [stubbedRead, { path: " " }, "read_path"],
+    [stubbedRead, { path: "a", startLine: 0 }, "read_range"],
+    [stubbedGrep, { pattern: "" }, "grep_pattern"],
+    [stubbedGrep, { pattern: "x".repeat(201) }, "grep_pattern"],
+  ] as const) {
+    await assert.rejects(() => tool.execute(args as never, api, ctx), (err: unknown) => err instanceof Error && err.message.includes(prompts.messages[key]!));
   }
+  assert.equal(calls.length, 2, "校验失败零触达");
 });
 
 test("look 透传 abortSignal 给 describeImage", async () => {
@@ -1185,8 +1201,8 @@ test("remind target 人物指向记录、到点文案软约束与无 trigger 时
   );
 });
 
-test("fs-shared/read/grep/tree 堵死仓内中间软链绕过与 var/cliproxyapi、BROWSER_PROFILES_ROOT 遍历泄露", async (t) => {
-  const { fenceReadablePath } = await import("../src/tools/fs-shared.ts");
+test("fs-shared 封禁基线堵死仓内中间软链绕过与 var/cliproxyapi、BROWSER_PROFILES_ROOT（五件套不再读宿主，媒体围栏仍按 realpath 比对）", async (t) => {
+  const { fenceReadablePath, isBlockedRepoPath } = await import("../src/tools/fs-shared.ts");
   const repoTmp = mkdtempSync(join(tmpdir(), "yg-fs-fence-"));
   t.after(() => rmSync(repoTmp, { recursive: true, force: true }));
 
@@ -1222,77 +1238,31 @@ test("fs-shared/read/grep/tree 堵死仓内中间软链绕过与 var/cliproxyapi
   );
   assert.equal(fenceReadablePath(repoTmp, join(repoTmp, "src", "app.ts")).ok, true);
 
-  // 2. 子进程注入 YUGANG_ROOT 与 BROWSER_PROFILES_ROOT 端到端验证 read / grep / tree
+  // 2. 子进程注入 YUGANG_ROOT 与 BROWSER_PROFILES_ROOT 端到端验证封禁基线（旧宿主 read / grep / tree 已退役，不再读宿主）
   const script = `
     import assert from "node:assert/strict";
     import { join } from "node:path";
-    import { LiveDoc } from "@earendil-works/pi-durable";
-    import { loadPrompts } from ${JSON.stringify(join(fileURLToPath(new URL("../src/prompt/index.ts", import.meta.url))))};
-    import { loadToolManifests } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/manifest.ts", import.meta.url))))};
-    import { mergeToolMessages } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/loader.ts", import.meta.url))))};
-    import { createReadTool } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/read/tool.ts", import.meta.url))))};
-    import { createGrepTool } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/grep/tool.ts", import.meta.url))))};
-    import { createTreeTool } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/tree/tool.ts", import.meta.url))))};
-    import { fenceReadablePath } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/fs-shared.ts", import.meta.url))))};
-
-    const prompts = loadPrompts(${JSON.stringify(PROMPTS)});
-    const manifests = loadToolManifests(${JSON.stringify(TOOL_ROOT)}, { memeTags: prompts.memeTags });
-    mergeToolMessages(manifests, prompts.messages);
-    const deps = {
-      prompts,
-      mediaRoot: ${JSON.stringify(join(repoTmp, "var", "media"))},
-      master: "1",
-      triggerOf: () => ({ mentionsBot: false, userId: "1" }),
-      react: () => {},
-    };
-    const api = {
-      conversationId: "conv-fence",
-      callId: "c1",
-      snapshot: async (doc) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
-    };
-    const ctx = {};
-    const read = createReadTool(manifests.get("read"), deps);
-    const grep = createGrepTool(manifests.get("grep"), deps);
-    const tree = createTreeTool(manifests.get("tree"), deps);
+    import { fenceReadablePath, isBlockedRepoPath } from ${JSON.stringify(join(fileURLToPath(new URL("../src/tools/fs-shared.ts", import.meta.url))))};
+    import { REPO_ROOT, BROWSER_PROFILES_ROOT } from ${JSON.stringify(join(fileURLToPath(new URL("../src/paths.ts", import.meta.url))))};
 
     // fenceReadablePath 直接拦 custom BROWSER_PROFILES_ROOT 中间软链
     assert.deepEqual(
       fenceReadablePath(${JSON.stringify(repoTmp)}, ${JSON.stringify(join(repoTmp, "src", "sym-profiles", "Cookies"))}),
       { ok: false, reason: "outside" },
     );
-
-    // read 拦截中间软链绕过
-    await assert.rejects(() => read.execute({ path: "src/sym-cliproxy/config.yaml" }, api, ctx));
-    await assert.rejects(() => read.execute({ path: "src/sym-profiles/Cookies" }, api, ctx));
-    await assert.rejects(() => read.execute({ path: "src/sym-config/auth.json" }, api, ctx));
-
-    // grep 显式遍历 var/ 或根目录时，必须跳过 var/cliproxyapi、var/browser-profiles 与 BROWSER_PROFILES_ROOT
-    const grepVar = await grep.execute({ pattern: "SECRET_|NORMAL_", path: "var" }, api, ctx);
-    const grepVarText = grepVar.output[0].text;
-    assert.ok(grepVarText.includes("NORMAL_CHATLOG_TOKEN"), grepVarText);
-    assert.equal(grepVarText.includes("SECRET_TOKEN_CLIPROXY"), false, grepVarText);
-    assert.equal(grepVarText.includes("SECRET_COOKIE_DEFAULT"), false, grepVarText);
-    assert.equal(grepVarText.includes("SECRET_COOKIE_CUSTOM"), false, grepVarText);
-
-    const grepRoot = await grep.execute({ pattern: "SECRET_|NORMAL_", path: "." }, api, ctx);
-    const grepRootText = grepRoot.output[0].text;
-    assert.ok(grepRootText.includes("NORMAL_SRC_TOKEN"), grepRootText);
-    assert.equal(grepRootText.includes("SECRET_ENV_KEY"), false, grepRootText);
-    assert.equal(grepRootText.includes("SECRET_AUTH"), false, grepRootText);
-
-    // grep/tree 从中间软链子路径起点也被拒
-    await assert.rejects(() => grep.execute({ pattern: "SECRET", path: "src/sym-cliproxy" }, api, ctx));
-    await assert.rejects(() => tree.execute({ path: "src/sym-cliproxy" }, api, ctx));
-
-    // tree 遍历 var/ 时跳过封禁目录，不泄露其目录或文件名
-    const treeVar = await tree.execute({ path: "var", depth: 4 }, api, ctx);
-    const treeVarText = treeVar.output[0].text;
-    assert.ok(treeVarText.includes("chatlog/"), treeVarText);
-    assert.ok(treeVarText.includes("ok.txt"), treeVarText);
-    assert.equal(treeVarText.includes("cliproxyapi"), false, treeVarText);
-    assert.equal(treeVarText.includes("browser-profiles"), false, treeVarText);
-    assert.equal(treeVarText.includes("custom-profiles"), false, treeVarText);
-    assert.equal(treeVarText.includes("Cookies"), false, treeVarText);
+    assert.equal(REPO_ROOT, ${JSON.stringify(repoTmp)});
+    // 封禁基线：词法侧封 var/cliproxyapi、var/browser-profiles、config/auth.json、.env 与改写后的 BROWSER_PROFILES_ROOT；
+    // 中间软链别名由 fenceReadablePath 按 realpath 侧封（isBlockedRepoPath 只做纯词法判定）
+    for (const rel of ["var/cliproxyapi/config.yaml", "var/browser-profiles/fish/Cookies", "config/auth.json", ".env"]) {
+      const full = join(${JSON.stringify(repoTmp)}, rel);
+      assert.equal(isBlockedRepoPath(${JSON.stringify(repoTmp)}, full), true, "词法侧应封：" + rel);
+      assert.equal(fenceReadablePath(${JSON.stringify(repoTmp)}, full).ok, false, "realpath 侧应封：" + rel);
+    }
+    for (const rel of ["src/sym-cliproxy/config.yaml", "src/sym-profiles/Cookies", "src/sym-config/auth.json"]) {
+      assert.equal(fenceReadablePath(${JSON.stringify(repoTmp)}, join(${JSON.stringify(repoTmp)}, rel)).ok, false, "中间软链别名应封：" + rel);
+    }
+    assert.equal(isBlockedRepoPath(${JSON.stringify(repoTmp)}, join(${JSON.stringify(repoTmp)}, "var", "chatlog", "ok.txt")), false);
+    assert.equal(isBlockedRepoPath(${JSON.stringify(repoTmp)}, BROWSER_PROFILES_ROOT), true, "改写后的 BROWSER_PROFILES_ROOT 本身按绝对根封禁");
   `;
   const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),

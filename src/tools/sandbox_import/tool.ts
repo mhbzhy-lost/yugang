@@ -12,8 +12,11 @@
  */
 
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import { snapshotTrigger } from "../fs-shared.ts";
+import type { RoundTrigger } from "../types.ts";
+import type { MasterGateDeps } from "../fs-shared.ts";
+import type { SnapshotApi } from "../fs-shared.ts";
 import { execSandboxOpKernel, resolveSandboxClient, type SandboxImportArgs } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -26,6 +29,15 @@ export {
   normalizeImportSource,
   type ImportPathRoots,
 } from "../sandbox-shared.ts";
+
+/** 过渡期：旧 fs-shared.snapshotTrigger 已随宿主 fs 内核退役，sandbox_import 自己取本轮 trigger（Task 5 随包删除）。 */
+async function snapshotTrigger(gate: MasterGateDeps, api: SnapshotApi, context: unknown): Promise<RoundTrigger | undefined> {
+  const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
+    | { run?: { inputs?: unknown[] } }
+    | undefined;
+  const round = live?.run?.inputs?.[0];
+  return round !== undefined ? gate.triggerOf?.(round) : undefined;
+}
 
 /**
  * 薄包装：解析客户端后交给纯内核 execSandboxOpKernel（校验 / 错误映射 / 封禁只在内核一份）。

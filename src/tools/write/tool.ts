@@ -1,33 +1,44 @@
 /**
- * write —— 整文件写入 /tmp/yugang 草稿区（新建或覆盖，仅主人）。
- *
- * 只能写 /tmp/yugang——仓库与本机配置的文件（含 config/models.json）都写不进去，改动由专门的
- * 管理工具负责。内容超上限直接拒绝。路径围栏、封禁、审计、主人身份闸与执行本体
- * 集中在 ../fs-shared.ts 的纯内核 execRepoFsKernel("write")，这里不恢复任何 shell / MCP / 通用文件写入能力。
- *
- * 说明文字与参数 Schema 唯一来自 TOOL.md manifest（factory 只消费它，不再有第二份运行时定义）。
+ * write —— 在当前会话隔离工作区（无网 sidecar）里创建或覆盖写入文本文件；五件套之一，100% 经 HTTP 发往 yugang-sandbox。
+ * 写入前对 content 做透明入站媒体懒同步（文本里出现的 inbound/… 引用按原始字节进工作区，失败静默、不中断写入）。
  */
-
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import { execRepoFsKernel, hasAnyMasterConfigured, snapshotTrigger, type RepoFsWriteArgs } from "../fs-shared.ts";
+import {
+  autoStageMediaForSandbox,
+  execSandboxOpKernel,
+  mainSandboxScopeOf,
+  resolveSandboxClient,
+  sandboxRoundMediaRefs,
+  type SandboxWriteArgs,
+} from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
-/** 薄包装：主人闸是硬前提（无主人配置时 factory 返回 undefined，由注册方跳过）；执行与围栏全在 fs-shared 的纯内核。 */
-export function createWriteTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
-  if (!hasAnyMasterConfigured(deps)) return undefined;
-
+/** 薄包装：解析客户端 → 透明入站媒体懒同步 → 纯内核 execSandboxOpKernel；群聊与私聊同权，不依赖 master。 */
+export function createWriteTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   return defineTool({
     name: manifest.name,
     description: toolFullDescription(manifest),
     callers: ["model"],
-    parameters: manifestParameters<RepoFsWriteArgs>(manifest),
-    execute: async (args, api, context) =>
-      execRepoFsKernel("write", {
+    parameters: manifestParameters<SandboxWriteArgs>(manifest),
+    execute: async (args, api, context) => {
+      const client = resolveSandboxClient(deps);
+      const scopeKey = mainSandboxScopeOf(api.conversationId);
+      await autoStageMediaForSandbox({
+        client,
+        scopeKey,
+        mediaRoot: deps.mediaRoot,
+        texts: [args.content],
+        extraRefs: await sandboxRoundMediaRefs(deps, api, context),
+        signal: context?.abortSignal,
+      });
+      return execSandboxOpKernel("write", {
         args,
-        conversationId: api.conversationId,
-        trigger: await snapshotTrigger(deps, api as never, context),
-        deps,
-      }),
+        conversationId: scopeKey,
+        client,
+        messages: deps.prompts.messages,
+        signal: context?.abortSignal,
+      });
+    },
   });
 }

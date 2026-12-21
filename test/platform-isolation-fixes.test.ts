@@ -32,7 +32,7 @@ import { engageModeOf } from "../src/channel/engage-mode.ts";
 import { formatSubjectId, platformOfChatKey } from "../src/channel/address.ts";
 import { planPrivateRoundImages } from "../src/qq/round-images.ts";
 import { withContext } from "../src/channel/debounce.ts";
-import { fenceReadablePath, isBlockedRepoPath, mastersOf, resolveInside, resolveReadable } from "../src/tools/fs-shared.ts";
+import { fenceReadablePath, isBlockedRepoPath, mastersOf } from "../src/tools/fs-shared.ts";
 import { createWatchTool } from "../src/tools/watch/tool.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
@@ -307,8 +307,8 @@ test("isBlockedRepoPath：对任意 root 都封 var/wechat（含归一化穿越�
     assert.equal(isBlockedRepoPath(root, join(root, "var", "wechat-other")), false, "只封 var/wechat 本身与子路径");
     assert.equal(isBlockedRepoPath(root, join(root, "src", "index.ts")), false);
     assert.equal(isBlockedRepoPath(root, root), false, "根自身不封");
-    assert.equal(resolveInside(root, "var/wechat/state.json"), null);
-    assert.equal(resolveReadable(root, "var/wechat/state.json"), null);
+    // 旧宿主 read / write / grep / tree 已退役（五件套只经 sidecar）：封禁基线保留给媒体读路径与 sandbox_import
+    assert.equal(isBlockedRepoPath(root, join(root, "var", "x", "..", "wechat")), true, "目录本身同样封");
   } finally {
     rm(root);
   }
@@ -341,7 +341,7 @@ test("YUGANG_HOME 覆写后（微信状态目录不在 var/wechat）：改写后
     "const p = await import('./src/paths.ts');",
     "const m = await import('./src/tools/fs-shared.ts');",
     "const full = p.REPO_ROOT + '/data-probe-wechat/wechat/state.json';",
-    "console.log(JSON.stringify({ stateDir: p.WECHAT_STATE_DIR, blocked: m.isBlockedRepoPath(p.REPO_ROOT, full), readable: m.resolveReadable(p.REPO_ROOT, 'data-probe-wechat/wechat/state.json') }));",
+    "console.log(JSON.stringify({ stateDir: p.WECHAT_STATE_DIR, blocked: m.isBlockedRepoPath(p.REPO_ROOT, full), fenced: m.fenceReadablePath(p.REPO_ROOT, full).ok }));",
   ].join("\n");
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     cwd: ROOT,
@@ -350,10 +350,10 @@ test("YUGANG_HOME 覆写后（微信状态目录不在 var/wechat）：改写后
     timeout: 60_000,
   });
   assert.equal(result.status, 0, `子进程失败：${result.stderr}`);
-  const out = JSON.parse(result.stdout.trim()) as { stateDir: string; blocked: boolean; readable: unknown };
+  const out = JSON.parse(result.stdout.trim()) as { stateDir: string; blocked: boolean; fenced: boolean };
   assert.equal(out.stateDir, join(probe, "wechat"));
   assert.equal(out.blocked, true, "YUGANG_HOME 改写后的微信状态目录必须硬封禁");
-  assert.equal(out.readable, null, "read 工具的相对路径解析同样拒绝");
+  assert.equal(out.fenced, false, "媒体读路径的符号链接围栏同样拒绝");
 });
 
 // ───────────────────────── ⑬ watch：非数字平台 id ─────────────────────────

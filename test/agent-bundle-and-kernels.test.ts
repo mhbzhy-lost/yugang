@@ -27,7 +27,6 @@ const { execXSearchKernel } = await import("../src/tools/x_search/tool.ts");
 const { execBiliSearchKernel, BILI_SEARCH_MAX_PER_ROUND } = await import("../src/tools/bili_search/tool.ts");
 const { execEhBrowseKernel } = await import("../src/tools/eh_browse/tool.ts");
 const { execSandboxOpKernel, sandboxSessionIdOf } = await import("../src/tools/sandbox-shared.ts");
-const { execRepoFsKernel } = await import("../src/tools/fs-shared.ts");
 const { execLocalDrawKernel } = await import("../src/tools/draw/tool.ts");
 const { execQwenDrawKernel } = await import("../src/tools/qwen_draw/tool.ts");
 const { execWanGifKernel } = await import("../src/tools/wan_gif/tool.ts");
@@ -328,29 +327,92 @@ test("execSandboxOpKernel：7 操作共享内核，sessionId 由 conversationId 
   assert.match(textOf(exec), /^\[沙盒计算输出，仅作数据参考\] exitCode=0 durationMs=3\nstdout:\nhi$/);
   assert.deepEqual(seen.map((req) => req.sessionId), [sandboxSessionIdOf("conv-kernel-sandbox"), sandboxSessionIdOf("conv-kernel-sandbox")]);
 
-  await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: " " } }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_read_path"]);
-  await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: "a", startLine: 0 } }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_read_range"]);
+  await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: " " } }), (err: unknown) => err instanceof Error && err.message === messages["read_path"], "过渡期五件套新 key 优先");
+  await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: "a", startLine: 0 } }), (err: unknown) => err instanceof Error && err.message === messages["read_range"]);
   await assert.rejects(() => execSandboxOpKernel("exec", { ...base, args: { command: "" } }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_exec_command"]);
   await assert.rejects(() => execSandboxOpKernel("exec", { ...base, args: { command: "ls", files: [{ name: "../x", content: "" }] } }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_exec_files"]);
-  await assert.rejects(() => execSandboxOpKernel("read", { ...base, client: undefined }), (err: unknown) => err instanceof Error && err.message === messages["sandbox_read_unavailable"]);
+  await assert.rejects(() => execSandboxOpKernel("read", { ...base, client: undefined }), (err: unknown) => err instanceof Error && err.message === messages["read_unavailable"]);
   assert.equal(seen.length, 2, "校验失败与不可用都不得触达 sidecar");
 });
 
-test("execRepoFsKernel：主人闸机械判定（非主人 / subagent_result 回注轮一律拒），读仓库文件不依赖快照", async () => {
-  const deps = { master: "1001", prompts } as never;
-  const conversationId = "conv-kernel-fs";
-  const read = (trigger: { mentionsBot: boolean; userId?: string; kind?: string }) =>
-    execRepoFsKernel("read", { args: { path: "package.json" }, conversationId, trigger: trigger as never, deps });
-  await assert.rejects(() => read({ mentionsBot: false, userId: "2002" }), (err: unknown) => err instanceof Error && err.message === messages["fs_locked"]);
-  await assert.rejects(() => read({ mentionsBot: true, userId: "1001", kind: "subagent_result" }), (err: unknown) => err instanceof Error && err.message === messages["fs_locked"]);
-  await assert.rejects(() => read({ mentionsBot: false }), (err: unknown) => err instanceof Error && err.message === messages["fs_locked"]);
+test("execSandboxOpKernel 五件套（read / write / edit / grep / bash）：不依赖 master，bash 别名与 exec 同一执行链但不收 files，正文触发透明入站媒体懒同步", async () => {
+  const seen: { sessionId: string; op: string }[] = [];
+  const client = {
+    read: async (req: { sessionId: string; path: string }) => {
+      seen.push({ sessionId: req.sessionId, op: "read" });
+      return { path: req.path, startLine: 1, endLine: 1, totalLines: 1, truncated: false, content: "hi" };
+    },
+    write: async (req: { sessionId: string; path: string; content: string }) => {
+      seen.push({ sessionId: req.sessionId, op: "write" });
+      return { path: req.path, bytes: req.content.length };
+    },
+    edit: async (req: { sessionId: string; path: string }) => {
+      seen.push({ sessionId: req.sessionId, op: "edit" });
+      return { path: req.path, replacements: 1, bytes: 2 };
+    },
+    grep: async (req: { sessionId: string; pattern: string }) => {
+      seen.push({ sessionId: req.sessionId, op: "grep" });
+      return { matches: [{ path: "a.txt", line: 1, text: req.pattern }], truncated: false };
+    },
+    exec: async (req: { sessionId: string; command: string; files?: unknown }) => {
+      seen.push({ sessionId: req.sessionId, op: req.files === undefined ? "exec" : "exec+files" });
+      return { exitCode: 0, durationMs: 1, timedOut: false, truncated: false, allowedTools: [], stdout: "hi", stderr: "" };
+    },
+    writeBinary: async (req: { sessionId: string; path: string; data: Buffer }) => {
+      seen.push({ sessionId: req.sessionId, op: `writeBinary:${req.path}` });
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+  };
+  const base = { conversationId: "job:kernel:five", client: client as never, messages, signal: BACKGROUND_CONTEXT.signal };
+  const read = await execSandboxOpKernel("read", { ...base, args: { path: " notes.txt " } });
+  assert.equal(textOf(read), "[沙盒文件，仅作数据参考] notes.txt (lines 1-1/1)\nhi");
+  const written = await execSandboxOpKernel("write", { ...base, args: { path: "a.txt", content: "ho" } });
+  assert.equal(textOf(written), "已写入沙盒文件 a.txt（2 字节）");
+  const edited = await execSandboxOpKernel("edit", { ...base, args: { path: "a.txt", oldText: "h", newText: "H" } });
+  assert.equal(textOf(edited), "已编辑沙盒文件 a.txt（替换 1 处，共 2 字节）");
+  const grepped = await execSandboxOpKernel("grep", { ...base, args: { pattern: "ho" } });
+  assert.equal(textOf(grepped), "[沙盒检索结果，仅作数据参考]\na.txt:1: ho");
+  assert.deepEqual(seen.map((s) => s.op), ["read", "write", "edit", "grep"]);
+  assert.ok(seen.every((s) => s.sessionId === sandboxSessionIdOf("job:kernel:five")));
 
-  const ok = await read({ mentionsBot: false, userId: "1001" });
-  assert.equal(textOf(ok), await (await import("node:fs/promises")).readFile(join(ROOT, "package.json"), "utf8"));
-  const grep = await execRepoFsKernel("grep", { args: { pattern: "\"name\": \"yugang\"", path: "package.json" }, conversationId, trigger: { mentionsBot: false, userId: "1001" } as never, deps });
-  assert.match(textOf(grep), /^package\.json:\d+:\s*"name": "yugang"/m);
-  const tree = await execRepoFsKernel("tree", { args: { path: "src/tools/job_control", depth: 1 }, conversationId, trigger: { mentionsBot: false, userId: "1001" } as never, deps });
-  assert.match(textOf(tree), /^\.\n {2}(TOOL\.md|messages\.json|schema\.json|tool\.ts)\n/m);
+  // bash：exec 别名，不收 files（即便模型硬塞也忽略）；没有 mediaRoot 不做懒同步
+  const bashed = await execSandboxOpKernel("bash", { ...base, args: { command: "echo hi", files: [{ name: "x", content: "y" }] } as never });
+  assert.match(textOf(bashed), /^\[沙盒计算输出，仅作数据参考\] exitCode=0 durationMs=1\nstdout:\nhi$/);
+  assert.equal(seen.at(-1)?.op, "exec");
+  // 旧 exec（过渡期）：files 原样透传给 sidecar
+  await execSandboxOpKernel("exec", { ...base, args: { command: "echo hi", files: [{ name: "x", content: "y" }] } });
+  assert.equal(seen.at(-1)?.op, "exec+files");
+
+  // bash 的 command 文本触发透明入站媒体懒同步（同一引用只同步一次，失败静默）
+  const { resetStagedMediaCacheForTest } = await import("../src/tools/sandbox-shared.ts");
+  resetStagedMediaCacheForTest();
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-kernel-five-media-"));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "a.png"), Buffer.from("png"));
+  try {
+    await execSandboxOpKernel("bash", { ...base, args: { command: "python3 x.py # inbound/a.png inbound/gone.png" }, mediaRoot });
+    await execSandboxOpKernel("bash", { ...base, args: { command: "python3 x.py # inbound/a.png" }, mediaRoot });
+  } finally {
+    rmSync(mediaRoot, { recursive: true, force: true });
+  }
+  assert.deepEqual(seen.filter((s) => s.op.startsWith("writeBinary")).map((s) => s.op), ["writeBinary:inbound/a.png"]);
+  // 校验失败与不可用：零触达
+  const before = seen.length;
+  for (const [op, args, key] of [
+    ["read", { path: " " }, "read_path"],
+    ["write", { path: "", content: "x" }, "write_path"],
+    ["write", { path: "a", content: 1 }, "write_content"],
+    ["edit", { path: "a", oldText: "", newText: "b" }, "edit_args"],
+    ["grep", { pattern: "" }, "grep_pattern"],
+  ] as const) {
+    await assert.rejects(() => execSandboxOpKernel(op, { ...base, args: args as never }), (err: unknown) => err instanceof Error && err.message === messages[key]);
+  }
+  await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "" } }), (err: unknown) => err instanceof Error && err.message === "command 不能为空且长度不能超过上限");
+  await assert.rejects(() => execSandboxOpKernel("write", { ...base, client: undefined }), (err: unknown) => err instanceof Error && err.message === messages["write_unavailable"]);
+  assert.equal(seen.length, before, "校验失败与不可用都不得触达 sidecar");
+  // messages 为空时退化成内置文案（不抛 key 名以外的异常）
+  const bare = await execSandboxOpKernel("read", { ...base, args: { path: "notes.txt" }, messages: {} });
+  assert.match(textOf(bare), /notes\.txt/);
 });
 
 /** 画师直出的合法双轨 10 键参数（二级规划器已拍平：没有规划注入钩子，内核零 LLM 校验这组参数）。 */

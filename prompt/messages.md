@@ -101,14 +101,6 @@ busy_reply: 正在忙，稍等一下再叫我
 platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
 platform_unsupported_voice: 这个平台不支持发语音，这次没发出去；想说的改用文字说，不要再试语音
 
-# fs 工具共用（read / grep / tree / write）的拒绝文案
-fs_locked: 这些工具只在主人让你动手改自己时可用
-fs_outside: 路径不在可读范围内（仓库或 /tmp/yugang）
-fs_missing: 找不到这个文件
-fs_binary: 二进制文件不读
-fs_link: 路径里有符号链接，不跟（链接可能指到允许范围外），换成真实文件的路径再试
-fs_too_big: 文件太大
-
 # watch 工具（特别关注）的主人闸拒绝（终审 #8 补 key 化；其余 watch_* 文案在
 # src/tools/watch/TOOL.md 的 ---tool-messages 块）
 watch_is_master: 你是我的主人，不入特别关注名单——名单只收群友
