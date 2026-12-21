@@ -389,7 +389,10 @@ test("agents/eh：loadAgentBundle 装配唯一工具 eh_browse（参数形状与
   const tool = bundle.tools[0]!;
   assert.ok(tool.description.length > 0);
   assert.equal(tool.parameters.type, "object");
-  assert.deepEqual(Object.keys(tool.parameters.properties ?? {}).sort(), ["action", "downloadCover", "limit", "page", "query", "site", "url"]);
+  assert.deepEqual(
+    Object.keys(tool.parameters.properties ?? {}).sort(),
+    ["action", "downloadCover", "excludeCategories", "limit", "minRating", "next", "page", "period", "query", "site", "url"],
+  );
   assert.deepEqual(tool.parameters.required, ["action"]);
   assert.equal(tool.parameters.additionalProperties, false);
   // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面

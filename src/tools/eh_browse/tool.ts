@@ -25,7 +25,11 @@ import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { EhHttpFetchError, ehHttpFetch, type EhHttpFetch } from "./eh-http.ts";
 import {
+  EH_CATEGORY_BITS,
+  EH_TOPLIST_CODES,
+  buildEhPopularUrl,
   buildEhSearchUrl,
+  buildEhToplistUrl,
   detectImageExtFromBytes,
   isEhPlaceholderImage,
   parseEhGalleryHtml,
@@ -33,13 +37,20 @@ import {
   parseEhReaderHtml,
   parseEhReaderUrl,
   parseEhSearchHtml,
+  type EhCategory,
+  type EhSearchItem,
   type EhSite,
+  type EhToplistPeriod,
 } from "./parser.ts";
 
 interface EhBrowseArgs {
-  action: "search" | "gallery" | "page";
+  action: "search" | "popular" | "toplist" | "gallery" | "page";
   site?: EhSite;
   query?: string;
+  period?: EhToplistPeriod;
+  minRating?: number;
+  excludeCategories?: EhCategory[];
+  next?: string;
   url?: string;
   page?: number;
   limit?: number;
@@ -168,6 +179,41 @@ export interface EhBrowseKernelInput {
   signal?: AbortSignal;
 }
 
+function formatGalleryListLines(
+  header: string,
+  parsed: { totalResultsText?: string; nextCursor?: string; items: EhSearchItem[] },
+  verifiedUrls: string[],
+  includeNext: boolean,
+): string[] {
+  const lines: string[] = [header];
+  if (parsed.totalResultsText) {
+    lines.push(`统计：${cleanText(parsed.totalResultsText, 80)}`);
+  }
+  if (parsed.items.length === 0) {
+    lines.push("未找到匹配的画廊条目。");
+  } else {
+    for (let i = 0; i < parsed.items.length; i += 1) {
+      const item = parsed.items[i]!;
+      verifiedUrls.push(item.url);
+      const meta = [
+        item.rating !== undefined ? `★${item.rating}` : "",
+        item.category ? cleanText(item.category, 30) : "",
+        item.pages !== null ? `${item.pages}p` : "",
+        item.uploader ? `by ${cleanText(item.uploader, 40)}` : "",
+        item.posted ? cleanText(item.posted, 25) : "",
+      ].filter(Boolean);
+      const tagLine = item.tags.length > 0 ? ` | tags: ${item.tags.slice(0, 8).map((t) => cleanText(t, 40)).join(", ")}` : "";
+      lines.push(
+        `${i + 1}. ${cleanText(item.title, 140)} (${meta.join(" / ") || "gallery"})\n   url: ${item.url}${tagLine}`,
+      );
+    }
+  }
+  if (includeNext && parsed.nextCursor) {
+    lines.push(`下一页游标：next=${parsed.nextCursor}`);
+  }
+  return lines;
+}
+
 /**
  * 双站规范链接等价展开：仅对合法的 EH 画廊（/g/…）或阅读页（/s/…）链接返回
  * `[parsed.canonicalUrl, counterpartCanonicalUrl]`（exhentai.org ↔ e-hentai.org 同路径，
@@ -203,7 +249,21 @@ export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOp
       typeof args.limit === "number" && Number.isFinite(args.limit)
         ? Math.max(1, Math.min(20, Math.floor(args.limit)))
         : 10;
-    const targetUrl = buildEhSearchUrl(site, query);
+    const minRating =
+      typeof args.minRating === "number" && Number.isInteger(args.minRating) && args.minRating >= 2 && args.minRating <= 5
+        ? args.minRating
+        : undefined;
+    const excludeCategories = Array.isArray(args.excludeCategories)
+      ? args.excludeCategories.filter((c): c is EhCategory => typeof c === "string" && c in EH_CATEGORY_BITS)
+      : undefined;
+    let next: string | undefined;
+    if (args.next !== undefined && args.next !== "") {
+      if (typeof args.next !== "string" || !/^\d{1,12}$/.test(args.next.trim())) {
+        throw new Error("非法 next 游标：必须是 1–12 位纯数字 gid");
+      }
+      next = args.next.trim();
+    }
+    const targetUrl = buildEhSearchUrl(site, query, { minRating, excludeCategories, next });
     const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
     const parsed = parseEhSearchHtml(html, limit);
     if (parsed.blocked) {
@@ -212,30 +272,51 @@ export async function execEhBrowseKernel({ args, scope, deps, ehFetch: ehFetchOp
     assertHtmlStatusOk(status, `访问 ${site}`);
 
     const verifiedUrls: string[] = [finalUrl];
-    const lines: string[] = [
-      `[eh_browse search] site=${site} status=${status}${query ? ` query=${cleanText(query, 80)}` : " (首页)"}`,
-    ];
-    if (parsed.totalResultsText) {
-      lines.push(`统计：${cleanText(parsed.totalResultsText, 80)}`);
+    const header = `[eh_browse search] site=${site} status=${status}${query ? ` query=${cleanText(query, 80)}` : " (首页)"}${minRating ? ` minRating=${minRating}` : ""}${excludeCategories?.length ? ` exclude=${excludeCategories.join(",")}` : ""}`;
+    const lines = formatGalleryListLines(header, parsed, verifiedUrls, true);
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
+    return { output: [{ type: "text", text: lines.join("\n") }] };
+  }
+
+  if (args.action === "popular") {
+    const site: EhSite = args.site === "e-hentai" ? "e-hentai" : "exhentai";
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(20, Math.floor(args.limit)))
+        : 10;
+    const targetUrl = buildEhPopularUrl(site);
+    const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
+    const parsed = parseEhSearchHtml(html, limit);
+    if (parsed.blocked) {
+      throw new Error(`访问 ${site} 热门榜受阻（HTTP ${status}）：${parsed.blocked}`);
     }
-    if (parsed.items.length === 0) {
-      lines.push("未找到匹配的画廊条目。");
-    } else {
-      for (let i = 0; i < parsed.items.length; i += 1) {
-        const item = parsed.items[i]!;
-        verifiedUrls.push(item.url);
-        const meta = [
-          item.category ? cleanText(item.category, 30) : "",
-          item.pages !== null ? `${item.pages}p` : "",
-          item.uploader ? `by ${cleanText(item.uploader, 40)}` : "",
-          item.posted ? cleanText(item.posted, 25) : "",
-        ].filter(Boolean);
-        const tagLine = item.tags.length > 0 ? ` | tags: ${item.tags.slice(0, 8).map((t) => cleanText(t, 40)).join(", ")}` : "";
-        lines.push(
-          `${i + 1}. ${cleanText(item.title, 140)} (${meta.join(" / ") || "gallery"})\n   url: ${item.url}${tagLine}`,
-        );
-      }
+    assertHtmlStatusOk(status, `访问 ${site} 热门榜`);
+
+    const verifiedUrls: string[] = [finalUrl];
+    const lines = formatGalleryListLines(`[eh_browse popular] site=${site} status=${status}`, parsed, verifiedUrls, false);
+    if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
+    return { output: [{ type: "text", text: lines.join("\n") }] };
+  }
+
+  if (args.action === "toplist") {
+    const period: EhToplistPeriod =
+      typeof args.period === "string" && args.period in EH_TOPLIST_CODES
+        ? (args.period as EhToplistPeriod)
+        : "day";
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(20, Math.floor(args.limit)))
+        : 10;
+    const targetUrl = buildEhToplistUrl(period);
+    const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
+    const parsed = parseEhSearchHtml(html, limit);
+    if (parsed.blocked) {
+      throw new Error(`访问 e-hentai 排行榜受阻（HTTP ${status}）：${parsed.blocked}`);
     }
+    assertHtmlStatusOk(status, "访问 e-hentai 排行榜");
+
+    const verifiedUrls: string[] = [finalUrl];
+    const lines = formatGalleryListLines(`[eh_browse toplist] period=${period} status=${status}`, parsed, verifiedUrls, false);
     if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }

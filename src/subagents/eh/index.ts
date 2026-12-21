@@ -31,8 +31,8 @@ export { EH_SUBAGENT_TOOL_NAMES, extractEhMediaPaths, type EhEvidenceTracker, ty
 
 /** 异步任务 kind（AsyncJobCoordinator 按 (chatKey, kind) 单飞：一群同时最多一个 EH 任务在跑）。 */
 export const EH_SUBAGENT_KIND = "eh";
-/** EH 管家最多 8 个工具轮：search → gallery → page ×N →（报错修正后）再试一次 → 收尾。 */
-export const EH_SUBAGENT_MAX_STEPS = 8;
+/** EH 管家最多 12 个工具轮：榜单/search → 翻页/筛选 → gallery ×N（下封面）→ page ×N → 收尾。 */
+export const EH_SUBAGENT_MAX_STEPS = 12;
 /** 运行器硬超时：每轮最多三跳受控 HTTPS（画廊 → 阅读页 → 原图，各 25s）；短于派单层作业硬超时，超时才能按失败回注而非被当作停机中止。 */
 export const EH_SUBAGENT_TIMEOUT_MS = 480_000;
 /** 失败回注文案上限（码点），清洗后生效。 */

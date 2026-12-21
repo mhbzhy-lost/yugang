@@ -10,6 +10,46 @@
 
 export type EhSite = "exhentai" | "e-hentai";
 
+export type EhCategory =
+  | "Doujinshi"
+  | "Manga"
+  | "Artist CG"
+  | "Game CG"
+  | "Western"
+  | "Non-H"
+  | "Image Set"
+  | "Cosplay"
+  | "Asian Porn"
+  | "Misc";
+
+export type EhToplistPeriod = "day" | "month" | "year" | "all";
+
+export const EH_CATEGORY_BITS: Readonly<Record<EhCategory, number>> = {
+  Misc: 1,
+  Doujinshi: 2,
+  Manga: 4,
+  "Artist CG": 8,
+  "Game CG": 16,
+  "Image Set": 32,
+  Cosplay: 64,
+  "Asian Porn": 128,
+  "Non-H": 256,
+  Western: 512,
+};
+
+export const EH_TOPLIST_CODES: Readonly<Record<EhToplistPeriod, string>> = {
+  day: "15",
+  month: "13",
+  year: "12",
+  all: "11",
+};
+
+export interface EhSearchUrlOptions {
+  readonly minRating?: number;
+  readonly excludeCategories?: readonly EhCategory[];
+  readonly next?: string;
+}
+
 export interface EhGalleryRef {
   readonly site: EhSite;
   readonly gid: string;
@@ -35,12 +75,14 @@ export interface EhSearchItem {
   readonly posted: string;
   readonly pages: number | null;
   readonly tags: string[];
+  readonly rating?: number;
   readonly thumbUrl?: string;
 }
 
 export interface EhSearchResult {
   readonly blocked?: string;
   readonly totalResultsText?: string;
+  readonly nextCursor?: string;
   readonly items: EhSearchItem[];
 }
 
@@ -111,12 +153,49 @@ function stripTags(html: string): string {
     .trim();
 }
 
-export function buildEhSearchUrl(site: EhSite, query?: string): string {
+export function buildEhSearchUrl(site: EhSite, query?: string, options?: EhSearchUrlOptions): string {
   const origin = SITE_ORIGINS[site];
+  const params = new URLSearchParams();
   const trimmed = (query ?? "").trim();
-  if (!trimmed) return `${origin}/`;
-  const params = new URLSearchParams({ f_search: trimmed });
-  return `${origin}/?${params.toString()}`;
+  if (trimmed) params.set("f_search", trimmed);
+  if (options?.minRating !== undefined && Number.isInteger(options.minRating) && options.minRating >= 2 && options.minRating <= 5) {
+    params.set("f_sr", "on");
+    params.set("f_srdd", String(options.minRating));
+  }
+  if (options?.excludeCategories && options.excludeCategories.length > 0) {
+    let mask = 0;
+    for (const cat of options.excludeCategories) {
+      const bit = EH_CATEGORY_BITS[cat];
+      if (bit) mask |= bit;
+    }
+    if (mask > 0) params.set("f_cats", String(mask));
+  }
+  if (options?.next && /^\d{1,12}$/.test(options.next)) {
+    params.set("next", options.next);
+  }
+  const qs = params.toString();
+  return qs ? `${origin}/?${qs}` : `${origin}/`;
+}
+
+export function buildEhPopularUrl(site: EhSite): string {
+  return `${SITE_ORIGINS[site]}/popular`;
+}
+
+export function buildEhToplistUrl(period: EhToplistPeriod = "day"): string {
+  const tl = EH_TOPLIST_CODES[period] ?? EH_TOPLIST_CODES.day;
+  return `${SITE_ORIGINS["e-hentai"]}/toplist.php?tl=${tl}`;
+}
+
+/** 从列表项 `<div class="ir" style="background-position:...">` 解析 0.0–5.0 星级评分。 */
+export function parseEhRatingFromStyle(style: string): number | undefined {
+  const m = /background-position:\s*(-?\d+)(?:px)?\s+(-?\d+)(?:px)?/i.exec(style);
+  if (!m) return undefined;
+  const x = Number.parseInt(m[1]!, 10);
+  const y = Number.parseInt(m[2]!, 10);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  const raw = 5 + x / 16 - (y <= -16 ? 0.5 : 0);
+  const clamped = Math.max(0, Math.min(5, Math.round(raw * 2) / 2));
+  return clamped;
 }
 
 export function parseEhGalleryUrl(rawUrl: string): EhGalleryRef | null {
@@ -169,8 +248,15 @@ export function parseEhReaderUrl(rawUrl: string): EhReaderRef | null {
 function detectBlockedPage(html: string): string | undefined {
   const trimmed = html.trim();
   if (!trimmed) return "页面为空（可能是 ExHentai 未登录或被限流）";
-  if (/Your IP address has been temporarily banned/i.test(trimmed)) {
-    return "出口 IP 被站点临时封禁";
+  if (/(?:Your|This) IP address has been temporarily banned/i.test(trimmed)) {
+    const expiry = /The ban expires in ([^.<]+)/i.exec(trimmed)?.[1]?.trim();
+    return expiry ? `出口 IP 被站点临时封禁（剩余 ${expiry}）` : "出口 IP 被站点临时封禁";
+  }
+  if (/You are opening pages too fast/i.test(trimmed)) {
+    return "请求过于频繁（触发站点限速），请稍后再试";
+  }
+  if (/Non-existing toplist/i.test(trimmed)) {
+    return "榜单参数无效或该榜单暂不可用";
   }
   if (/You have exceeded your image viewing limits/i.test(trimmed)) {
     return "账号或出口 IP 已达看图配额上限";
@@ -228,6 +314,9 @@ export function parseEhSearchHtml(html: string, limit = 10): EhSearchResult {
     const thumbMatch = /(?:data-src|src)="(https?:\/\/[^"]+\.(?:jpg|jpeg|png|webp))"/i.exec(rowHtml);
     const thumbUrl = thumbMatch ? decodeHtmlEntities(thumbMatch[1]!) : undefined;
 
+    const ratingStyleMatch = /<div[^>]*class="[^"]*\bir\b[^"]*"[^>]*style="([^"]+)"/i.exec(rowHtml);
+    const rating = ratingStyleMatch ? parseEhRatingFromStyle(ratingStyleMatch[1]!) : undefined;
+
     const tags: string[] = [];
     const tagRe = /<div[^>]*class="[^"]*\bgt\b[^"]*"[^>]*title="([^"]+)"/gi;
     let tagMatch: RegExpExecArray | null;
@@ -246,6 +335,7 @@ export function parseEhSearchHtml(html: string, limit = 10): EhSearchResult {
       posted,
       pages,
       tags,
+      ...(rating !== undefined ? { rating } : {}),
       ...(thumbUrl ? { thumbUrl } : {}),
     });
   }
@@ -264,6 +354,8 @@ export function parseEhSearchHtml(html: string, limit = 10): EhSearchResult {
       const titleMatch = /<span[^>]*class="[^"]*\bglink\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(cardHtml)
         ?? /<div[^>]*class="[^"]*\bglink\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(cardHtml);
       const pagesMatch = /(\d+)\s+pages?\b/i.exec(cardHtml);
+      const ratingStyleMatch = /<div[^>]*class="[^"]*\bir\b[^"]*"[^>]*style="([^"]+)"/i.exec(cardHtml);
+      const rating = ratingStyleMatch ? parseEhRatingFromStyle(ratingStyleMatch[1]!) : undefined;
       items.push({
         gid: ref.gid,
         token: ref.token,
@@ -274,12 +366,20 @@ export function parseEhSearchHtml(html: string, limit = 10): EhSearchResult {
         posted: "",
         pages: pagesMatch ? Number.parseInt(pagesMatch[1]!, 10) : null,
         tags: [],
+        ...(rating !== undefined ? { rating } : {}),
       });
     }
   }
 
+  const unextHref = /<a[^>]*\bid="unext"[^>]*\bhref="([^"]+)"/i.exec(html)?.[1];
+  const nextCursorMatch = unextHref
+    ? /[?&]next=(\d{1,12})\b/.exec(decodeHtmlEntities(unextHref))
+    : undefined;
+  const nextCursor = nextCursorMatch ? nextCursorMatch[1] : undefined;
+
   return {
     ...(totalResultsText ? { totalResultsText } : {}),
+    ...(nextCursor ? { nextCursor } : {}),
     items,
   };
 }
