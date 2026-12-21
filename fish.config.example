@@ -130,6 +130,13 @@
     "defaultTheme": "light"
   },
   "_screenshot": "注释：QQ 消息截图热配置（/截图 命令与 screenshot_messages 工具共用），改完下一次截图即生效不重启。enabled=总开关（true 缺省；false 时群聊 /截图 与 screenshot_messages 一律拒绝）；maxMessages=单张截图最多渲染的消息条数（1–15 的整数，缺省 12）；cooldownSeconds=同一群两次截图最短间隔秒数（0–600 的整数，缺省 30，0 = 不限）；defaultTheme=缺省主题（light / dark，缺省 light）。渲染端点与令牌（RENDERER_URL / RENDERER_TOKEN）只读 .env，严禁把 apiKey / key / token / access / refresh / secret 之类的凭据键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
+  "coding": {
+    "enabled": true,
+    "groups": [],
+    "timeoutSeconds": 300,
+    "maxImages": 8
+  },
+  "_coding": "注释：/coding 直通助手热配置（群聊编程问答：回答直通群、不进长期记忆），改完下一条 /coding 即生效不重启。enabled=总开关（true 缺省；false 时 /coding 一律回未开启提示）；groups=允许使用 /coding 的 QQ 群号白名单（纯数字字符串数组，缺省 [] = 没有群可用；真正生效范围还必须同时落在 .env GROUPS 内）；timeoutSeconds=单次 /coding 会话硬超时（30–900 的整数，缺省 300，超时回超时提示）；maxImages=回答里可内嵌进卡片的沙盒产图上限（0–8 的整数，缺省 8，0 = 不内嵌）。模型在 config/models.json 的 models.coding（可选，缺省回退 main），凭据只读 config/auth.json，严禁把 apiKey / key / token / access / refresh / secret 之类的键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
   "browserEnabled": false,
   "browserMaxSteps": 12,
   "browserMaxPerRound": 2,

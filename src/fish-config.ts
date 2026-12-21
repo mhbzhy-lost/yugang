@@ -340,6 +340,37 @@ export const SCREENSHOT_DEFAULTS: ScreenshotConfig = Object.freeze<ScreenshotCon
   defaultTheme: "light",
 });
 
+/**
+ * `/coding` 直通助手热配置（2026-12-21）：群聊 `/coding` 机械命令（回答直通、不进长期记忆）的权限白名单与资源上限。
+ * enabled 是总开关；groups 是允许使用 `/coding` 的 QQ 群号白名单（空数组 = 没有群可用，与 GROUPS 取交集后才真正生效）；
+ * timeoutSeconds 为单次会话硬超时；maxImages 为回答里可内嵌进卡片的沙盒产图上限（0 = 不内嵌）。
+ * 模型在 config/models.json 的 models.coding，凭据不在这里，块内出现凭据样键名整块拒绝。
+ */
+export interface CodingConfig {
+  /** 总开关：false 时 `/coding` 一律回未开启提示，热生效。 */
+  enabled: boolean;
+  /** 允许使用 `/coding` 的 QQ 群号（纯数字字符串，去重保序；缺省 [] = 没有群可用）。 */
+  groups: readonly string[];
+  /** 单次 `/coding` 会话硬超时秒数（整数 30–900，缺省 300）。 */
+  timeoutSeconds: number;
+  /** 回答里可内嵌进卡片的沙盒产图上限（整数 0–8，缺省 8；0 = 不内嵌）。 */
+  maxImages: number;
+}
+
+export const CODING_TIMEOUT_MIN = 30;
+export const CODING_TIMEOUT_MAX = 900;
+export const CODING_MAX_IMAGES_MIN = 0;
+export const CODING_MAX_IMAGES_MAX = 8;
+/** 群号形态：纯数字串（QQ 群号），长度封顶 20 位防溢出。 */
+export const CODING_GROUP_ID_RE = /^\d{1,20}$/;
+
+export const CODING_DEFAULTS: CodingConfig = Object.freeze<CodingConfig>({
+  enabled: true,
+  groups: Object.freeze([]) as readonly string[],
+  timeoutSeconds: 300,
+  maxImages: 8,
+});
+
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
@@ -401,6 +432,8 @@ export interface FishConfig {
   asr: AsrConfig;
   /** QQ 消息截图热配置：总开关、单张条数上限、同群冷却与缺省主题；渲染端点与令牌只读 .env。 */
   screenshot: ScreenshotConfig;
+  /** `/coding` 直通助手热配置：总开关、群号白名单、单次会话硬超时与内嵌图上限；模型在 models.coding，凭据不在这里。 */
+  coding: CodingConfig;
   /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
   browserEnabled: boolean;
   /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
@@ -1054,6 +1087,60 @@ export const checkScreenshotBlock: (raw: unknown) => FieldCheck<ScreenshotConfig
   scanCredentials: true,
 });
 
+/** coding.groups 的逐项校验：非数组整键回默认 []；含任一非法群号（非字符串 / 非纯数字 / 超长）整键拒绝而非静默剔除——
+ *  白名单是权限闸，主人不能以为「加成功了」却少了一个群；合法时去重保序。 */
+function checkCodingGroups(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: readonly string[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是群号字符串数组，已回默认`);
+    return { valid: false };
+  }
+  for (const item of raw) {
+    if (typeof item !== "string" || !CODING_GROUP_ID_RE.test(item)) {
+      problems.push(`${prefix} 含非法群号「${String(item).slice(0, 32)}」，已回默认`);
+      return { valid: false };
+    }
+  }
+  return { valid: true, value: [...new Set(raw as string[])] };
+}
+
+function mergeCoding(override: Partial<CodingConfig>): CodingConfig {
+  return Object.freeze<CodingConfig>({
+    enabled: override.enabled ?? CODING_DEFAULTS.enabled,
+    groups: Object.freeze([...(override.groups ?? CODING_DEFAULTS.groups)]) as readonly string[],
+    timeoutSeconds: override.timeoutSeconds ?? CODING_DEFAULTS.timeoutSeconds,
+    maxImages: override.maxImages ?? CODING_DEFAULTS.maxImages,
+  });
+}
+
+/**
+ * coding 块（`/coding` 直通助手热配置）：enabled 布尔 strict，timeoutSeconds 整数 30–900，maxImages 整数 0–8
+ * （均为安全闸，小数视为非法回默认而非悄悄取整），groups 走 checkCodingGroups；未知键告警忽略，全部非法才整块拒绝。
+ * 模型与凭据不在这里（models.coding 读 config/models.json，key 读 config/auth.json），块内任何一层出现凭据样键名整块拒绝。
+ * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
+ */
+export const checkCodingBlock: (raw: unknown) => FieldCheck<CodingConfig> = checkSoftObjectBlock<CodingConfig, CodingConfig>("coding", {
+  enabled: { schema: bool(), reason: "coding.enabled 必须是 true/false" },
+  groups: { schema: arr(str()), reason: "coding.groups 必须是群号字符串数组，已回默认" },
+  timeoutSeconds: {
+    schema: int({ minimum: CODING_TIMEOUT_MIN, maximum: CODING_TIMEOUT_MAX }),
+    reason: `coding.timeoutSeconds 必须是 ${CODING_TIMEOUT_MIN}–${CODING_TIMEOUT_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+  maxImages: {
+    schema: int({ minimum: CODING_MAX_IMAGES_MIN, maximum: CODING_MAX_IMAGES_MAX }),
+    reason: `coding.maxImages 必须是 ${CODING_MAX_IMAGES_MIN}–${CODING_MAX_IMAGES_MAX} 的整数，已回默认`,
+    preprocess: coerceNumericInput,
+  },
+}, {
+  finalize: mergeCoding,
+  requireAtLeastOne: {
+    emptyReason: "coding 至少要有一个合法字段（enabled / groups / timeoutSeconds / maxImages）",
+    withProblemsPrefix: "coding 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+  customFields: { groups: checkCodingGroups },
+});
+
 /**
  * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
  * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
@@ -1086,6 +1173,8 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "asr", effect: "hot", check: checkAsrBlock },
   // screenshot：QQ 消息截图（/截图 与 screenshot_messages）总开关、单张条数、同群冷却与缺省主题，热生效
   { name: "screenshot", effect: "hot", check: checkScreenshotBlock },
+  // coding：/coding 直通助手总开关、群号白名单、单次会话硬超时与内嵌图上限，热生效
+  { name: "coding", effect: "hot", check: checkCodingBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
@@ -1156,6 +1245,7 @@ const DEFAULTS: FishConfig = {
   slang: SLANG_DEFAULTS,
   asr: ASR_DEFAULTS,
   screenshot: SCREENSHOT_DEFAULTS,
+  coding: CODING_DEFAULTS,
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
@@ -1190,6 +1280,7 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     drawRemote: mergeDrawRemote(fromFile.drawRemote),
     slang: fromFile.slang ?? SLANG_DEFAULTS,
     screenshot: fromFile.screenshot ?? SCREENSHOT_DEFAULTS,
+    coding: fromFile.coding ?? CODING_DEFAULTS,
   };
 
   // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget

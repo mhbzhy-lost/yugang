@@ -4,12 +4,12 @@
  * 两份受控配置、一个入口：
  *   ① fish.config.json 受控字段（白名单制）：校验规格与 parseFile 同源（../../fish-config.ts 的
  *      FISH_CONFIG_FIELDS），逐字段标注热加载 / 需重启，非法或越界的值直接拒绝、不落盘；
- *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image + 子代理 worker / news / research / eh / sandbox / repo
+ *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image + 子代理 worker / news / research / eh / sandbox / repo / coding
  *      + 可选群聊策略裁判 planner）与 models.byGroup 按会话覆盖
  *      （群键 = QQ 裸群号 / <platform>:<id>；私聊统一用 "private"，所有平台的主人私聊共用）：
  *      写盘后由 action=restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
  *      角色级有序兜底链（全局 models.fallbacks[role] / 按会话 byGroup[g].fallbacks[role]）由 models_fallbacks_set 整条改写、
- *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 11 个角色，每项 {provider, model} 须在 providers 清单里，
+ *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 12 个角色，每项 {provider, model} 须在 providers 清单里，
  *      [] = 清空全局链或在指定会话显式禁用（不回落全局）；同作用域 vision_fallback 与 fallbacks.vision 互斥（口径与 loadFishModels 一致：
  *      全局 vision_fallback: null 等同省略，按会话则只要键在就算冲突），清空后逐级裁掉空容器，绝不留下重启拒启的空对象；
  *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）；
@@ -75,6 +75,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "slang",
   "asr",
   "screenshot",
+  "coding",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */
