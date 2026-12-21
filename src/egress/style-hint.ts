@@ -331,3 +331,91 @@ export function renderStyleHint(hint: StyleHint, messages: StyleHintMessages): s
       return messages["style_hint_dash"];
   }
 }
+
+/** 连续多少条常规短文字期间没有发过表情包/贴表情，才轻推一次 `style_hint_meme_dry`。 */
+export const MEME_DRY_MIN_TEXTS = 5;
+
+export interface MemeDryState {
+  readonly lastMemeAt?: number;
+  /** 最近一次经 say_media 发出的库内表情包时间戳：仅用于窗口内阻断冷场判定，不触发冷却分支。 */
+  readonly lastMediaMemeAt?: number;
+  readonly lastReactAt?: number;
+  /** 上一次实际注入 style_hint_meme_dry 尾注的时间：同一干燥窗口内不再重复触发。 */
+  readonly lastHintAt?: number;
+  readonly memeCooldownMs?: number;
+}
+
+/**
+ * 零成本检测最近 2 小时内是否已连续发了 MEME_DRY_MIN_TEXTS 条常规短文字且期间无表情包/贴表情；
+ * 冷却期内不提示，避免和表情包冷却打架。
+ */
+export function shouldHintMemeDry(recent: readonly LedgerEntry[], state: MemeDryState, now: number): boolean {
+  const eligible: LedgerEntry[] = [];
+  for (let i = recent.length - 1; i >= 0 && eligible.length < MEME_DRY_MIN_TEXTS; i--) {
+    const entry = recent[i]!;
+    if (isEligibleEntry(entry, now)) eligible.push(entry);
+  }
+  if (eligible.length < MEME_DRY_MIN_TEXTS) return false;
+  if (
+    state.memeCooldownMs !== undefined
+    && state.memeCooldownMs > 0
+    && state.lastMemeAt !== undefined
+    && now - state.lastMemeAt < state.memeCooldownMs
+  ) {
+    return false;
+  }
+  const oldestAt = eligible[eligible.length - 1]!.at;
+  if (state.lastMemeAt !== undefined && state.lastMemeAt >= oldestAt) return false;
+  if (state.lastMediaMemeAt !== undefined && state.lastMediaMemeAt >= oldestAt) return false;
+  if (state.lastReactAt !== undefined && state.lastReactAt >= oldestAt) return false;
+  if (state.lastHintAt !== undefined && state.lastHintAt >= oldestAt) return false;
+  return true;
+}
+
+/** 按字面量 key 渲染表情冷场轻推（供死文案守卫识别）。 */
+export function renderMemeDryHint(messages: StyleHintMessages): string | undefined {
+  return messages["style_hint_meme_dry"];
+}
+
+/** 仅群聊 + 有语音能力 + 本轮含 [特别关注] 发言者时提示优先语音搭话。 */
+export function shouldHintWatchedVoice(input: {
+  readonly isGroup: boolean;
+  readonly hasVoiceCapability: boolean;
+  readonly hasWatchedSpeaker: boolean;
+}): boolean {
+  return input.isGroup && input.hasVoiceCapability && input.hasWatchedSpeaker;
+}
+
+/** 按字面量 key 渲染特别关注语音提示（供死文案守卫识别）。 */
+export function renderWatchedVoiceHint(messages: StyleHintMessages): string | undefined {
+  return messages["engage_policy_watched_voice"];
+}
+
+/**
+ * 组合本轮表达意愿尾注（非群聊恒为空数组）：顺序固定为「特别关注语音提示 → 表情冷场轻推」。
+ */
+export function buildExpressionHintLines(input: {
+  readonly isGroup: boolean;
+  readonly hasVoiceCapability: boolean;
+  readonly hasWatchedSpeaker: boolean;
+  readonly recent: readonly LedgerEntry[];
+  readonly memeState: MemeDryState;
+  readonly now: number;
+  readonly messages: StyleHintMessages;
+}): string[] {
+  if (!input.isGroup) return [];
+  const lines: string[] = [];
+  if (shouldHintWatchedVoice({
+    isGroup: input.isGroup,
+    hasVoiceCapability: input.hasVoiceCapability,
+    hasWatchedSpeaker: input.hasWatchedSpeaker,
+  })) {
+    const line = renderWatchedVoiceHint(input.messages);
+    if (line) lines.push(line);
+  }
+  if (shouldHintMemeDry(input.recent, input.memeState, input.now)) {
+    const line = renderMemeDryHint(input.messages);
+    if (line) lines.push(line);
+  }
+  return lines;
+}

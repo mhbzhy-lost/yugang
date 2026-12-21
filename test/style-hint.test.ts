@@ -3,15 +3,22 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   LATEST_BURST_SPAN_MS,
+  MEME_DRY_MIN_TEXTS,
   STYLE_HINT_WINDOW_MS,
+  buildExpressionHintLines,
   detectStyleHint,
   extractAiCliche,
   extractCloserToken,
   extractOpenerToken,
+  renderMemeDryHint,
   renderStyleHint,
+  renderWatchedVoiceHint,
+  shouldHintMemeDry,
+  shouldHintWatchedVoice,
 } from "../src/egress/style-hint.ts";
 import { appendGuidanceLine } from "../src/engage-policy/guidance.ts";
 import { stripHostRecallTail } from "../src/compact.ts";
+import { ledgerOf, recordMemeDryHint, recordMemeSent } from "../src/egress/ledger.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 
 const MESSAGES = {
@@ -528,4 +535,183 @@ test("appendGuidanceLine: 复用 [群聊旁听状态] 单段且可被 stripHostR
   // 无 extraLine 时原样返回
   assert.equal(appendGuidanceLine("[群聊旁听状态]\n原有", undefined, MESSAGES), "[群聊旁听状态]\n原有");
   assert.equal(appendGuidanceLine(undefined, undefined, MESSAGES), undefined);
+});
+
+test("shouldHintMemeDry：近 2 小时连续 5 条常规短文字期间无表情包/贴表情且未在冷却期时触发，否则不触发", () => {
+  assert.equal(MEME_DRY_MIN_TEXTS, 5);
+  const fiveTexts = [
+    entry("第一句", 50_000),
+    entry("第二句", 40_000),
+    entry("第三句", 30_000),
+    entry("第四句", 20_000),
+    entry("第五句", 10_000),
+  ];
+
+  assert.equal(shouldHintMemeDry(fiveTexts.slice(1), { memeCooldownMs: 0 }, NOW), false, "仅 4 条不触发");
+  assert.equal(shouldHintMemeDry(fiveTexts, { lastMemeAt: undefined, memeCooldownMs: 0 }, NOW), true, "5 条无冷却无表情触发");
+  assert.equal(shouldHintMemeDry(fiveTexts, { lastMemeAt: NOW - 30_000, memeCooldownMs: 0 }, NOW), false, "第 3 条之后发过 say_meme 不触发");
+  assert.equal(shouldHintMemeDry(fiveTexts, { lastReactAt: NOW - 30_000, memeCooldownMs: 0 }, NOW), false, "第 3 条之后贴过 react 不触发");
+  assert.equal(
+    shouldHintMemeDry(fiveTexts, { lastMemeAt: NOW - 60_000, memeCooldownMs: 8 * 60_000 }, NOW),
+    false,
+    "仍在 memeCooldownMs 冷却期内不触发",
+  );
+  // 5 条中 1 条超窗口 / 含 URL / 换行 / 超 180 字，合格数不足 5
+  assert.equal(
+    shouldHintMemeDry([entry("旧消息", STYLE_HINT_WINDOW_MS + 1), ...fiveTexts.slice(1)], { memeCooldownMs: 0 }, NOW),
+    false,
+  );
+  assert.equal(
+    shouldHintMemeDry([entry("带链接 https://example.com", 50_000), ...fiveTexts.slice(1)], { memeCooldownMs: 0 }, NOW),
+    false,
+  );
+  assert.equal(
+    shouldHintMemeDry([entry("多行\n消息", 50_000), ...fiveTexts.slice(1)], { memeCooldownMs: 0 }, NOW),
+    false,
+  );
+  assert.equal(
+    shouldHintMemeDry([entry("啊".repeat(181), 50_000), ...fiveTexts.slice(1)], { memeCooldownMs: 0 }, NOW),
+    false,
+  );
+});
+
+test("shouldHintWatchedVoice：仅群聊 + 有语音能力 + 本轮含特别关注发言者时触发", () => {
+  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: true }), true);
+  assert.equal(shouldHintWatchedVoice({ isGroup: false, hasVoiceCapability: true, hasWatchedSpeaker: true }), false);
+  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: false, hasWatchedSpeaker: true }), false);
+  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: false }), false);
+});
+
+test("buildExpressionHintLines：组合输出顺序稳定，非群聊直接空数组", () => {
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const fiveTexts = [
+    entry("一", 50_000),
+    entry("二", 40_000),
+    entry("三", 30_000),
+    entry("四", 20_000),
+    entry("五", 10_000),
+  ];
+  const expectedWatched = renderWatchedVoiceHint(realMessages)!;
+  const expectedMemeDry = renderMemeDryHint(realMessages)!;
+  assert.deepEqual(
+    buildExpressionHintLines({
+      isGroup: true,
+      hasVoiceCapability: true,
+      hasWatchedSpeaker: true,
+      recent: fiveTexts,
+      memeState: { memeCooldownMs: 0 },
+      now: NOW,
+      messages: realMessages,
+    }),
+    [expectedWatched, expectedMemeDry],
+  );
+  assert.deepEqual(
+    buildExpressionHintLines({
+      isGroup: true,
+      hasVoiceCapability: false,
+      hasWatchedSpeaker: true,
+      recent: fiveTexts,
+      memeState: { memeCooldownMs: 0 },
+      now: NOW,
+      messages: realMessages,
+    }),
+    [expectedMemeDry],
+  );
+  assert.deepEqual(
+    buildExpressionHintLines({
+      isGroup: false,
+      hasVoiceCapability: true,
+      hasWatchedSpeaker: true,
+      recent: fiveTexts,
+      memeState: { memeCooldownMs: 0 },
+      now: NOW,
+      messages: realMessages,
+    }),
+    [],
+  );
+});
+
+test("renderMemeDryHint 与 renderWatchedVoiceHint 拼入 appendGuidanceLine 后无空行且可被 stripHostRecallTail 完整剥离", () => {
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const watchedLine = renderWatchedVoiceHint(realMessages);
+  const memeDryLine = renderMemeDryHint(realMessages);
+  assert.ok(watchedLine && watchedLine.length > 0 && !watchedLine.includes("\n"), "engage_policy_watched_voice 必须为非空单行");
+  assert.ok(memeDryLine && memeDryLine.length > 0 && !memeDryLine.includes("\n"), "style_hint_meme_dry 必须为非空单行");
+
+  let guidance: string | undefined = "[群聊旁听状态]\n建议切入：顺着聊";
+  guidance = appendGuidanceLine(guidance, watchedLine, realMessages);
+  guidance = appendGuidanceLine(guidance, memeDryLine, realMessages);
+  assert.ok(guidance?.startsWith("[群聊旁听状态]\n"), "仍以 engage_policy_header 开头");
+  assert.ok(!guidance?.includes("\n\n"), "内部不得出现空行");
+
+  const sampleInput = `> 消息起始\n[m:1] 群友(1): 你好\n> 消息结束\n\n${guidance}`;
+  assert.equal(stripHostRecallTail(sampleInput), "> 消息起始\n[m:1] 群友(1): 你好\n> 消息结束");
+});
+
+test("shouldHintMemeDry：say_media 写入 recentMemes 经 lastMediaMemeAt 阻断冷场判定且不触发冷却分支", () => {
+  const convId = "test-media-meme-dry";
+  const fiveTexts = [
+    entry("一", 50_000),
+    entry("二", 40_000),
+    entry("三", 30_000),
+    entry("四", 20_000),
+    entry("五", 10_000),
+  ];
+  // 第 3 条之后经 say_media 发了一张表情包（只写 recentMemes，不写 lastMemeAt）
+  recordMemeSent(convId, "memes/cat.png", NOW - 25_000);
+  const ledger = ledgerOf(convId);
+  assert.equal(ledger.lastMemeAt, undefined, "say_media 不应写入 lastMemeAt");
+  assert.equal(
+    shouldHintMemeDry(
+      fiveTexts,
+      { lastMediaMemeAt: ledger.recentMemes?.at(-1)?.at, memeCooldownMs: 8 * 60_000 },
+      NOW,
+    ),
+    false,
+    "窗口内已有 say_media 发出的表情包时不再误判纯文字冷场",
+  );
+  // 若该 say_media 表情包早于这 5 条文字（即使仍在 8 分钟冷却窗口内），不触发冷却分支，仍正常提示
+  assert.equal(
+    shouldHintMemeDry(
+      fiveTexts,
+      { lastMediaMemeAt: NOW - 60_000, memeCooldownMs: 8 * 60_000 },
+      NOW,
+    ),
+    true,
+    "lastMediaMemeAt 不得触发 memeCooldownMs 冷却语义",
+  );
+});
+
+test("shouldHintMemeDry：lastHintAt 防止同一干燥窗口逐轮重复施压，累计 5 条全新短文字后才重新提示", () => {
+  const convId = "test-meme-dry-hint-cooldown";
+  const baseTexts = [
+    entry("1", 50_000),
+    entry("2", 40_000),
+    entry("3", 30_000),
+    entry("4", 20_000),
+    entry("5", 10_000),
+  ];
+  assert.equal(shouldHintMemeDry(baseTexts, { memeCooldownMs: 0 }, NOW), true);
+
+  recordMemeDryHint(convId, NOW);
+  const lastHintAt = ledgerOf(convId).lastMemeDryHintAt;
+  assert.equal(lastHintAt, NOW);
+
+  // 追加第 6..9 条全新纯文字：最近 5 条中最早一条仍早于 lastHintAt → 全部返回 false
+  const texts = [...baseTexts];
+  for (let i = 1; i <= 4; i++) {
+    texts.push({ text: `新${i}`, at: NOW + i * 1_000 });
+    assert.equal(
+      shouldHintMemeDry(texts, { lastHintAt, memeCooldownMs: 0 }, NOW + i * 1_000),
+      false,
+      `第 ${5 + i} 条时仍应抑制重复轻推`,
+    );
+  }
+  // 追加第 10 条：最近 5 条全部严格晚于 lastHintAt → 重新返回 true
+  texts.push({ text: "新5", at: NOW + 5_000 });
+  assert.equal(
+    shouldHintMemeDry(texts, { lastHintAt, memeCooldownMs: 0 }, NOW + 5_000),
+    true,
+    "累计满 5 条全新合格短文字后应允许再次轻推",
+  );
 });

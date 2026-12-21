@@ -21,8 +21,8 @@ import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
-import { ledgerOf } from "../egress/ledger.ts";
-import { detectStyleHint, renderStyleHint } from "../egress/style-hint.ts";
+import { ledgerOf, recordMemeDryHint } from "../egress/ledger.ts";
+import { buildExpressionHintLines, detectStyleHint, renderMemeDryHint, renderStyleHint } from "../egress/style-hint.ts";
 import { appendGuidanceLine } from "../engage-policy/guidance.ts";
 import { personaStyleProfileOf } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -102,9 +102,52 @@ import {
   registry,
   senderHistoryKey,
   usage,
+  voiceConfigFor,
   waitAmbientClear,
   watchedByChat,
 } from "./state.ts";
+
+/** 在 [群聊旁听状态] 尾段按需追加「特别关注有音色语音提示」与「表情冷场轻推」（单段无空行，换页自动剥离）。 */
+function appendExpressionHints(
+  chatKey: string,
+  convId: string,
+  hasWatchedSpeaker: boolean,
+  existingGuidance: string | undefined,
+  now: number,
+  messages: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const isGroup = isGroupChatKey(chatKey);
+  const hasVoiceCapability = isGroup
+    && registry.forChatKey(chatKey)?.capabilities.voice !== false
+    && Boolean(voiceConfigFor(mappingKeys.get(convId) ?? chatKey)?.url);
+  const ledger = ledgerOf(convId);
+  const memeCooldownMs = fishConfig().config.memeCooldownMinutes * 60_000;
+  const memeDryLine = renderMemeDryHint(messages);
+  const lines = buildExpressionHintLines({
+    isGroup,
+    hasVoiceCapability,
+    hasWatchedSpeaker,
+    recent: ledger.recent,
+    memeState: {
+      lastMemeAt: ledger.lastMemeAt,
+      lastMediaMemeAt: ledger.recentMemes?.at(-1)?.at,
+      lastReactAt: ledger.lastReact?.at,
+      lastHintAt: ledger.lastMemeDryHintAt,
+      memeCooldownMs,
+    },
+    now,
+    messages,
+  });
+  let acc = existingGuidance;
+  for (const line of lines) {
+    const prev = acc;
+    acc = appendGuidanceLine(acc, line, messages);
+    if (memeDryLine !== undefined && line === memeDryLine && acc !== prev) {
+      recordMemeDryHint(convId, now);
+    }
+  }
+  return acc;
+}
 
 /** @ 轮遇在途 ambient（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
@@ -1128,11 +1171,25 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(personaLoreHint ? { personaLoreHint } : {}),
         lookHint: plan.lookHint,
       }, fish.prompts.messages);
+      const now = Date.now();
+      const convId = String(conv.id);
+      const actualPlatform = platformOfChatKey(anchor.chatKey);
+      const hasWatchedSpeaker = burst.messages.some((m) =>
+        !(actualPlatform !== undefined && isMasterUser(masters, actualPlatform, m.userId))
+        && watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(m.userId)) === true,
+      );
       const styleHint = isGroupChatKey(anchor.chatKey)
-        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now(), { allowSignatureTokens: signatureAllowlistOf(anchor.chatKey, conv) })
+        ? detectStyleHint(ledgerOf(convId).recent, now, { allowSignatureTokens: signatureAllowlistOf(anchor.chatKey, conv) })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
-      const styleTail = appendGuidanceLine(undefined, styleLine, fish.prompts.messages);
+      const styleTail = appendExpressionHints(
+        anchor.chatKey,
+        convId,
+        hasWatchedSpeaker,
+        appendGuidanceLine(undefined, styleLine, fish.prompts.messages),
+        now,
+        fish.prompts.messages,
+      );
       const content = styleTail ? `${baseContent}\n\n${styleTail}` : baseContent;
 
       await submitRound({
@@ -1318,11 +1375,24 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
       // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
+      const now = Date.now();
+      const convId = String(conv.id);
+      const hasWatchedSpeaker = fresh.some((item) =>
+        !(shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId))
+        && watchedByChat.get(baseChatKey(chatKey))?.has(String(item.userId)) === true,
+      );
       const styleHint = isGroupChatKey(chatKey)
-        ? detectStyleHint(ledgerOf(String(conv.id)).recent, Date.now(), { allowSignatureTokens: signatureAllowlistOf(chatKey, conv) })
+        ? detectStyleHint(ledgerOf(convId).recent, now, { allowSignatureTokens: signatureAllowlistOf(chatKey, conv) })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
-      const mergedGuidance = appendGuidanceLine(policyGuidance, styleLine, fish.prompts.messages);
+      const mergedGuidance = appendExpressionHints(
+        chatKey,
+        convId,
+        hasWatchedSpeaker,
+        appendGuidanceLine(policyGuidance, styleLine, fish.prompts.messages),
+        now,
+        fish.prompts.messages,
+      );
       if (mergedGuidance !== undefined && mergedGuidance.length > 0) sections.push(mergedGuidance);
       const content = sections.filter((s) => s.length > 0).join("\n\n");
       // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）

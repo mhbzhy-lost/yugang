@@ -1197,6 +1197,32 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   rmSync(defaultLorePath);
 });
 
+test("表情与特别关注表达意愿提升：engage_policy_move_* / scenes/group.md / say_voice TOOL.md 保持正向引导且不丢拆条连发", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const moveReact = prompts.messages["engage_policy_move_react"] ?? "";
+  const moveChime = prompts.messages["engage_policy_move_chime"] ?? "";
+  const moveRiff = prompts.messages["engage_policy_move_riff"] ?? "";
+  assert.match(moveReact, /say_meme/);
+  assert.match(moveReact, /react/);
+  assert.match(moveReact, /拆成两条短消息连发/);
+  assert.match(moveChime, /say_meme/);
+  assert.match(moveChime, /react/);
+  assert.match(moveChime, /拆成两条短消息连发/);
+  assert.match(moveRiff, /say_meme/);
+  assert.match(moveRiff, /拆成两条短消息连发/);
+
+  const group = prompts.scenes.group;
+  assert.match(group, /say_meme/);
+  assert.match(group, /react/);
+  assert.doesNotMatch(group, /无需引用指定消息/, "特别关注语音句不再要求无需引用指定消息");
+
+  const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");
+  assert.match(sayVoiceToolMd, /\[特别关注\]/);
+  assert.match(sayVoiceToolMd, /say_voice/);
+  assert.match(sayVoiceToolMd, /支持语音/);
+  assert.match(sayVoiceToolMd, /已配音色/);
+});
+
 function sourceLiterals(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
