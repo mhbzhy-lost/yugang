@@ -288,7 +288,8 @@ const engageNext = createEngageNext({
 // ── `/coding` 闸前直通命令宿主装配（解析、权限闸、单飞与回执都在 src/commands/coding.ts，这里只做懒取值依赖）──
 // 会话存储进程级单例：换帖 / 重置 / 淘汰时异步销毁旧沙盒作用域（destroySandboxScope 自带 5s 超时与 409 退避，永不抛错）
 const codingSandboxClientOf = (): SandboxClient | undefined => newsSandboxClient();
-const codingStore = new CodingSessionStore({ onDestroyScope: (scopeKey) => void destroySandboxScope(codingSandboxClientOf(), scopeKey) });
+// 销毁 Promise 原样交给 store（它会挂 catch 兜底、不阻断会话生命周期），绝不 void 丢弃——与 /new 的会话沙盒销毁同口径
+const codingStore = new CodingSessionStore({ onDestroyScope: (scopeKey) => destroySandboxScope(codingSandboxClientOf(), scopeKey) });
 // 浏览器侧车客户端按需现建（与主鱼 browser 工具同源取 BROWSER_SERVER_URL / BROWSER_SERVER_TOKEN；未配即 undefined → 工具回 browser_unavailable）
 const codingBrowserClientOf = (): BrowserClient | undefined => {
   const baseUrl = process.env.BROWSER_SERVER_URL?.trim();
