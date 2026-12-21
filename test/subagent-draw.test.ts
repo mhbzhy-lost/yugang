@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { SandboxClient } from "../src/sandbox/client.ts";
+import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { loadAgentBundle, loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -1440,4 +1442,55 @@ test("自主轮（injection / ambient）画图直发成品后回注主鱼补一�
       assert.equal(fixture.harness.submitted.length, 0, "answer 点名画图当轮已预告，成品直发后不再回注");
     }
   }
+});
+
+// ───────────────────────── 统一五件套沙盒基座（src/subagents/sandbox-base.ts） ─────────────────────────
+
+/** 极简内存 sidecar 桩：只记 writeBinary（懒同步）与 destroy（销毁）。 */
+function makeSandboxStubLite() {
+  const writes: Array<{ sessionId: string; path: string }> = [];
+  const destroyCalls: string[] = [];
+  const client = {
+    exec: async () => ({ signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "", stderr: "", exitCode: 0 }),
+    read: async () => ({ path: "x", content: "", totalLines: 0, startLine: 0, endLine: 0, truncated: false }),
+    write: async (req: { path: string; content: string }) => ({ path: req.path, bytes: Buffer.byteLength(req.content) }),
+    edit: async () => ({ path: "x", replacements: 0 }),
+    grep: async () => ({ matches: [], truncated: false }),
+    writeBinary: async (req: { sessionId: string; path: string; data: Uint8Array }) => {
+      writes.push({ sessionId: req.sessionId, path: req.path });
+      return { path: req.path, bytes: req.data.byteLength };
+    },
+    readBinary: async () => {
+      throw new Error("not used");
+    },
+    destroy: async (req: { sessionId: string }) => {
+      destroyCalls.push(req.sessionId);
+      return { sessionId: req.sessionId, destroyed: true };
+    },
+  } as unknown as SandboxClient;
+  return { client, writes, destroyCalls };
+}
+
+test("runDrawSubagent + 五件套基座：deps.sandboxClient 存在时在画图工具之后追加 read / write / edit / grep / bash（job:draw:<jobId>），参考图在首次 bash 时按原路径懒同步；任务结束无论成败销毁沙盒；没配沙盒则一件都不追加", async () => {
+  const expectedSession = sandboxSessionIdOf("job:draw:job-sandbox");
+  // ① 有沙盒：bash 一次 → 总结；参考图 inbound/ref.png 懒同步进 job:draw 沙盒；退出 destroy 一次
+  const fixture = makeFixture({ replies: [toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 -c 'print(1)'" } }]), textMsg("不用画了。")] });
+  writeFileSync(join(fixture.mediaRoot, "inbound", "ref.png"), Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
+  const stub = makeSandboxStubLite();
+  const result = await runDrawSubagent(subagentInput(fixture, { jobId: "job-sandbox", refs: ["inbound/ref.png"], deps: { ...fixture.deps, sandboxClient: stub.client } as never }));
+  const names = fixture.calls[0]!.context.tools?.map((t) => t.name) ?? [];
+  assert.deepEqual(names.slice(-5), ["read", "write", "edit", "grep", "bash"], "基座五件套固定顺序追加在画图工具之后");
+  assert.equal(names.filter((n) => n === "bash").length, 1, "不重复挂载");
+  assert.ok(stub.writes.length > 0 && stub.writes.every((w) => w.sessionId === expectedSession && w.path === "inbound/ref.png"), `参考图按原路径懒同步进 job:draw 沙盒：${JSON.stringify(stub.writes)}`);
+  assert.deepEqual(stub.destroyCalls, [expectedSession], "退出时销毁 job:draw:<jobId> 沙盒");
+  assert.equal(result.outcome.mediaPaths.includes("inbound/ref.png"), false, "参考图不是产物，不收获");
+  // ② 失败结局同样销毁（步数耗尽）
+  const failing = makeFixture({ replies: [toolCalls([{ id: "c1", name: "bash", arguments: { command: "true" } }]), toolCalls([{ id: "c2", name: "bash", arguments: { command: "true" } }])] });
+  const stub2 = makeSandboxStubLite();
+  await runDrawSubagent(subagentInput(failing, { jobId: "job-sandbox-2", deps: { ...failing.deps, sandboxClient: stub2.client } as never, maxSteps: 1 }));
+  assert.deepEqual(stub2.destroyCalls, [sandboxSessionIdOf("job:draw:job-sandbox-2")], "失败退出同样销毁");
+  // ③ 没配沙盒：一件都不追加
+  const plain = makeFixture({ replies: [textMsg("不用画了。")] });
+  await runDrawSubagent(subagentInput(plain));
+  assert.equal((plain.calls[0]!.context.tools ?? []).some((t) => t.name === "bash"), false, "没有 sandboxClient / sandboxUrl 时五件套整体裁剪");
 });

@@ -4,8 +4,9 @@
  * 零 `Conversation` 依赖：不借用目标群主鱼会话，不冻结群聊，不调 `say_*`。
  * 2026-12-17 起从「对着一份塞死的候选清单传声」升级为沙盒自主编辑：
  *  - 宿主把按 topic 分文件的原始源料落进本次独占的沙盒 `news/` 目录（`writeNewsCandidatesToSandbox`，绝不写 URL），
- *    子代理自己 `sandbox_grep` 定位、`sandbox_read` 翻阅，拿不准的条目用 `search` 联网核实，最后 `submit_news_digest` 交稿；
- *  - 沙盒不可用 / 落盘失败 → 打一行告警并优雅降级为内联清单（裁剪沙盒两腿），绝不阻塞当日早报；
+ *    子代理自己用 `runCleanSubagent` 基座挂载的标准五件套 `grep` 定位、`read` 翻阅（作用域 `run:news:<uuid>`，任务结束即销毁），
+ *    拿不准的条目用 `search` 联网核实，最后 `submit_news_digest` 交稿；
+ *  - 沙盒不可用 / 落盘失败 → 销毁半成品沙盒、打一行告警并优雅降级为内联清单（不挂五件套），绝不阻塞当日早报；
  *  - 交付只认 `submit_news_digest`：宿主在工具内用 `validateNewsDigest` 严格校验，首次结构错误以 isError 回执让模型同轮自纠，
  *    校验通过即 `stop: true` 终结早退（不再多跑一轮收尾文本）。
  * 提示词与 Schema 只来自 `agents/news/`。
@@ -22,11 +23,10 @@ import type {
   SubagentModelRef,
   SubagentModels,
   SubagentTool,
-  SubagentToolContext,
   SubagentToolResult,
   SubagentUsageEntry,
 } from "../subagents/types.ts";
-import { execSandboxOpKernel } from "../tools/sandbox-shared.ts";
+import { destroySandboxScope } from "../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../tools/search/tool.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { NewsTopicFeed } from "./news-client.ts";
@@ -44,10 +44,8 @@ import { buildNewsSandboxTask, writeNewsCandidatesToSandbox, type NewsSandboxLay
 
 export const NEWS_AGENT_NAME = "news";
 export const NEWS_AGENT_TOOL_NAME = "submit_news_digest";
-/** 沙盒只读两腿 + 联网核实：agents/news/tools.json 必须精确声明这 4 个工具（顺序不限）。 */
-export const NEWS_AGENT_TOOL_NAMES = ["sandbox_read", "sandbox_grep", "search", NEWS_AGENT_TOOL_NAME] as const;
-/** 沙盒只读工具（落盘成功才挂载）。 */
-const SANDBOX_READ_TOOLS = [["sandbox_read", "read"], ["sandbox_grep", "grep"]] as const;
+/** 领域工具：联网核实 + 交稿（标准五件套由 runCleanSubagent 基座挂载，不在 tools.json）：agents/news/tools.json 必须精确声明这 2 个工具（顺序不限）。 */
+export const NEWS_AGENT_TOOL_NAMES = ["search", NEWS_AGENT_TOOL_NAME] as const;
 /** 单次改写硬超时（Spec §2.3：保留单次运行硬超时 180s）。 */
 export const NEWS_AGENT_TIMEOUT_MS = 180_000;
 /**
@@ -57,12 +55,12 @@ export const NEWS_AGENT_TIMEOUT_MS = 180_000;
 export const NEWS_AGENT_MAX_STEPS = 12;
 /** 每期联网核实上限（独立 scopeKey，不占主鱼轮额度）。 */
 export const NEWS_SEARCH_MAX_PER_RUN = 4;
-/** 搜索额度表的 owner：固定常量而非每期一个新会话，额度态按 scopeKey（= 本次 sessionId）LRU 有界。 */
+/** 搜索额度表的 owner：固定常量而非每期一个新会话，额度态按 scopeKey（= 本次沙盒作用域）LRU 有界。 */
 const NEWS_SEARCH_SCOPE_OWNER = "news";
 
 export interface NewsAgentBundle {
   readonly systemPrompt: string;
-  /** 4 个工具 Schema（与 tools.json 同序）。 */
+  /** 2 个领域工具 Schema（与 tools.json 同序）。 */
   readonly tools: readonly AgentBundle["tools"][number];
 }
 
@@ -137,7 +135,7 @@ export interface NewsSubagentOptions {
   readonly candidates?: NewsCandidateInput;
   /** 播报日期（YYYY-MM-DD）：内联清单顶部与沙盒索引 / 任务各标一行，供编辑对照剔除旧闻。 */
   readonly localDay?: string;
-  /** 沙盒客户端：给了且源料落盘成功才挂载 sandbox_read / sandbox_grep；缺省或写失败降级内联清单。 */
+  /** 沙盒客户端：给了且源料落盘成功才给子代理挂载五件套基座（run:news:<uuid>，结束即销毁）；缺省或写失败降级内联清单。 */
   readonly sandboxClient?: SandboxClient;
   /** DeepSeek Search key（cn 腿）；与 geminiSearch 任一可用才挂载 search。 */
   readonly searchKey?: string;
@@ -175,12 +173,12 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
   if (modelChain.length === 0) return { ok: false, reason: "model_missing: news 角色无可用模型", usage: [], steps: 0 };
 
   const specs = new Map(bundle.tools.map((tool) => [tool.name, tool] as const));
-  // 本次独占的匿名会话：源料落盘与之后的 sandbox_read / sandbox_grep 按同一 id 派生沙盒工作区，不与任何群会话共用
-  const newsSessionId = `news-${randomUUID()}`;
+  // 本次独占的沙盒作用域：源料落盘与之后基座五件套按同一 scopeKey 派生沙盒工作区，不与任何群会话共用；任务结束由运行器销毁
+  const newsScopeKey = `run:news:${randomUUID()}`;
   let layout: NewsSandboxLayout | undefined;
   if (options.sandboxClient) {
     try {
-      layout = await writeNewsCandidatesToSandbox(options.sandboxClient, newsSessionId, candidates, {
+      layout = await writeNewsCandidatesToSandbox(options.sandboxClient, newsScopeKey, candidates, {
         ...(options.localDay !== undefined ? { localDay: options.localDay } : {}),
         perTopicOutput,
         ...(options.topicLimits ? { topicLimits: options.topicLimits } : {}),
@@ -188,7 +186,8 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
         ...(options.signal ? { signal: options.signal } : {}),
       });
     } catch (error) {
-      // 已在停机 / 硬超时中止途中：不告警，交给运行器按中止收口；否则降级内联清单，绝不阻塞当日早报
+      // 预写半途失败：先销毁半成品沙盒（独立超时 signal，不随本次中止），再降级内联清单；已在停机 / 硬超时中止途中不告警
+      await destroySandboxScope(options.sandboxClient, newsScopeKey);
       if (!options.signal?.aborted) log(`新闻源料落沙盒失败，降级为内联清单：${errorText(error)}`);
     }
   }
@@ -198,30 +197,7 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
   const tools: SubagentTool[] = [];
   const toolMessages = options.toolMessages ?? {};
 
-  // ---- 沙盒只读腿：复用主鱼 sandbox_read / sandbox_grep 同一内核，绑定本次独占会话；内容里的任何链接都只是资料，绝不上报 ----
-  if (layout !== undefined && options.sandboxClient) {
-    const client = options.sandboxClient;
-    for (const [name, op] of SANDBOX_READ_TOOLS) {
-      const spec = specs.get(name)!;
-      tools.push({
-        name,
-        description: spec.description,
-        parameters: spec.parameters,
-        execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
-          const out = await execSandboxOpKernel(op, {
-            args: args as never,
-            conversationId: newsSessionId,
-            client,
-            messages: toolMessages,
-            signal: ctx.signal,
-          });
-          return { text: out.output.map((block) => block.text).join("\n") };
-        },
-      });
-    }
-  }
-
-  // ---- 联网核实腿：复用主鱼 search 内核，独立 scopeKey（= 本次 sessionId）、每期 NEWS_SEARCH_MAX_PER_RUN 次；不接 onSearchSuccess，不进群聊 seen-links ----
+  // ---- 联网核实腿：复用主鱼 search 内核，独立 scopeKey（= 本次沙盒作用域）、每期 NEWS_SEARCH_MAX_PER_RUN 次；不接 onSearchSuccess，不进群聊 seen-links ----
   // 空白 key（auth.json 里 deepseek.key 为空串）视同未配置
   const searchKey = options.searchKey !== undefined && options.searchKey.trim().length > 0 ? options.searchKey : undefined;
   if (searchKey !== undefined || options.geminiSearch !== undefined) {
@@ -239,7 +215,7 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
       execute: async (args, ctx): Promise<SubagentToolResult> => {
         const out = await execSearchKernel({
           args: args as never,
-          scope: { conversationId: NEWS_SEARCH_SCOPE_OWNER, scopeKey: newsSessionId, round: newsSessionId },
+          scope: { conversationId: NEWS_SEARCH_SCOPE_OWNER, scopeKey: newsScopeKey, round: newsScopeKey },
           deps: kernelDeps,
           maxCalls: NEWS_SEARCH_MAX_PER_RUN,
           signal: ctx.signal,
@@ -291,6 +267,8 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
     maxSteps: NEWS_AGENT_MAX_STEPS,
     timeoutMs: options.timeoutMs ?? NEWS_AGENT_TIMEOUT_MS,
     ...(options.signal ? { signal: options.signal } : {}),
+    // 源料落盘成功才挂五件套基座（run:news:<uuid>）：编辑用 read / grep 翻阅 news/，任务结束无论成败一律销毁；不收获产物（新闻只认交稿）
+    ...(layout !== undefined && options.sandboxClient ? { sandbox: { client: options.sandboxClient, scopeKey: newsScopeKey } } : {}),
   });
   const base = { usage: outcome.usage, steps: outcome.steps };
   // 有通过校验的 draft 就按交付成功处理（早退后 status 必为 ok；只认 draft，不认收尾文本）

@@ -21,12 +21,12 @@
  *    否则 `@某人 /eh …` 会被路由器入口闸漏掉；
  *  - `msg.quoted` 不并进 `task`（避免撞 `EH_DISPATCH_TASK_MAX` 上限），而是独立构造引用上下文传给子代理：清洗后的原文
  *    （`EH_QUOTED_CONTEXT_MAX` 码点独立截断）、从中抽出的合法 EH 画廊 / 阅读页链接（`canonicalEhUrl` 校验去重，≤12 条，
- *    只作候选参考、绝不写入 verifiedUrls）、引用图的安全 `inbound/*` 路径（≤6 条，供子代理需要时 sandbox_import）。
+ *    只作候选参考、绝不写入 verifiedUrls）、引用图的安全 `inbound/*` 路径（≤6 条，供子代理沙盒脚本按原路径直接读取）。
  *
- * 文件出站（2026-12-21）：子代理经受控沙盒导出的 zip / cbz 等成品（`result.filePaths`，含 `eh_browse(action="pack")` 直接打出的
+ * 文件出站（2026-12-21）：子代理沙盒基座自动收获的 zip / cbz 等成品（`result.filePaths`，含 `eh_browse(action="pack")` 直接打出的
  * `eh/<时间戳>-<随机>-<安全名>.zip|cbz` 单卷）以 `OutboundPayload.file` 直发（≤ `DIRECT_FILE_MAX` 个，展示名剥掉
- * `sandbox/<时间戳>-<随机>-` / `eh/<时间戳>-<随机>-` 前缀）；本次已导出文件时不再把 `eh/…` 原始抓取页逐张刷进群，
- * 没导出文件则照旧发最多 `DIRECT_MEDIA_MAX` 张图。
+ * `sandbox/<时间戳>-<随机>-` / `eh/<时间戳>-<随机>-` 前缀）；本次有文件成品时不再把 `eh/…` 原始抓取页逐张刷进群，
+ * 没有文件成品则照旧发最多 `DIRECT_MEDIA_MAX` 张图。
  *
  * 本条附图（2026-12-21）：发图时附带命令的形态（`[图片 inbound/…] /eh 找出处并打包`）先剥掉正文里的 `[图片 …]` 占位符再识别
  * `/eh`，只剥占位符、保留命令与自然语言描述；`extractOwnEhImages` 从正文占位符与 `msg.images` 收集安全形状的 `inbound/*` 附图
@@ -328,7 +328,7 @@ export interface EhCommandDeps {
   readonly runSubagent?: (input: EhSubagentInput) => Promise<EhSubagentResult>;
   readonly inFlight?: Set<string>;
   readonly now?: () => number;
-  /** 受控沙盒 sidecar 地址（与主鱼 sandbox_* 同源取 SANDBOX_URL）；缺省时子代理的 sandbox_* 工具执行期报不可用。 */
+  /** 受控沙盒 sidecar 地址（与主鱼五件套同源取 SANDBOX_URL）；缺省时子代理不挂五件套基座。 */
   readonly sandboxUrl?: string;
   /** 测试桩：替代按 sandboxUrl 现建的 HTTP 客户端。 */
   readonly sandboxClient?: SandboxClient;

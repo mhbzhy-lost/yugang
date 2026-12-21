@@ -2,9 +2,9 @@
  * test/subagent-research.test.ts —— Wave 3 Task 7：全网调研 & 浏览 Agent（research）
  *
  * 覆盖 Plan Review Focus #4：
- *  - 编排闭环：search → browser 抓包落沙盒 → 只读 sandbox_read 翻片 → 精炼总结；
+ *  - 编排闭环：search → browser 抓包落本任务沙盒（job:research:<jobId>）→ 基座 read 翻片 → 精炼总结；
  *  - seen-links 严格白名单：仅 search / x_search / bili_search 结构化来源 URL 与 browser 核验的
- *    verifiedFinalUrls 进入 outcome.verifiedUrls；sandbox_read 内容与总结正文里的未核验 URL 绝不进入；
+ *    verifiedFinalUrls 进入 outcome.verifiedUrls；基座五件套观测内容与总结正文里的未核验 URL 绝不进入；
  *  - 浏览器全局单飞锁、finally 清场（先 close 后释放锁）与按 jobId 的 browserMaxPerRound 限额机械生效；
  *  - dispatch_research：精确 Schema { task, urls?, mode? }、同步拒绝不占槽、失败脱敏回注、停机零回注、用量落账；
  *  - dispatch_eh 薄分流并入 dispatch_research（2026-12-16 工具面瘦身）：mode: "eh" / EH 域名自动识别走 EH 路径，
@@ -31,6 +31,7 @@ import { isBrowserBusy, tryAcquireBrowserLock } from "../src/tools/browser-share
 import type { BrowserClient, BrowserActionRequest, BrowserActionResult } from "../src/browser/client.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxGrepRequest, SandboxReadRequest, SandboxWriteRequest } from "../src/sandbox/types.ts";
+import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { DEFAULT_BILI_FILTERS } from "../src/external/bili-client.ts";
 import type { EhHttpFetch, EhHttpFetchOptions } from "../src/tools/eh_browse/eh-http.ts";
 import type { ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
@@ -42,6 +43,7 @@ import {
   RESEARCH_SUBAGENT_TOOL_NAMES,
   createResearchSubagentTools,
   probeResearchChannels,
+  researchSandboxScopeOf,
   researchToolNamesOf,
   type ResearchKernelOptions,
   type ResearchSubagentToolName,
@@ -267,23 +269,30 @@ function makeBrowserClient(options: {
   return spy;
 }
 
-function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, string>; reads: string[] } {
+function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, string>; reads: string[]; destroyCalls: string[]; writes: Array<{ sessionId: string; path: string }> } {
   const files = new Map<string, string>();
   const reads: string[] = [];
+  const destroyCalls: string[] = [];
+  const writes: Array<{ sessionId: string; path: string }> = [];
   const client: SandboxClient = {
     async exec() {
       throw new Error("not used");
     },
     async read(req: SandboxReadRequest) {
-      reads.push(req.path);
+      reads.push(req.sessionId + ":" + req.path);
       const content = files.get(req.path);
       if (content === undefined) throw new Error("not_found");
       const lines = content.split("\n");
       return { path: req.path, content, startLine: 1, endLine: lines.length, totalLines: lines.length, truncated: false } as never;
     },
     async write(req: SandboxWriteRequest) {
+      writes.push({ sessionId: req.sessionId, path: req.path });
       files.set(req.path, req.content);
       return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") } as never;
+    },
+    async destroy(req) {
+      destroyCalls.push(req.sessionId);
+      return { sessionId: req.sessionId, destroyed: true };
     },
     async edit() {
       throw new Error("not used");
@@ -304,7 +313,7 @@ function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, 
       throw new Error("not used");
     },
   } as unknown as SandboxClient;
-  return { client, files, reads };
+  return { client, files, reads, destroyCalls, writes };
 }
 
 interface Harness {
@@ -518,7 +527,7 @@ async function runResearch(fixture: Fixture, options: { task?: string; urls?: st
 /** 直接执行某个内部工具（聚焦浏览器锁 / 限额 / finally）；`withKernel=true` 时把夹具的 researchKernelOptions 喂给工具装配（search / x_search / bili_search 的零网络桩）。 */
 async function execTool(
   fixture: Fixture,
-  name: "browser" | "sandbox_read" | "slang_lookup" | "search" | "x_search",
+  name: "browser" | "slang_lookup" | "search" | "x_search",
   args: Record<string, unknown>,
   jobId: string,
   withKernel = false,
@@ -569,23 +578,25 @@ function text(result: unknown): string {
 // 0. agents/research 装配包、通道探测与派单 Schema
 // =====================================================================================
 
-test("agents/research：loadAgentBundle 装配 7 个内部工具（search / x_search / bili_search / browser / sandbox_read / sandbox_grep / slang_lookup），派单 Schema 精确等于 Spec §2.2", () => {
+test("agents/research：loadAgentBundle 精确装配 5 个领域工具（search / x_search / bili_search / browser / slang_lookup），零 sandbox_* 与五件套重名声明（Review Focus #5）；派单 Schema 精确等于 Spec §2.2", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
   assert.ok(bundle.systemPrompt.length > 0);
   assert.deepEqual(
     bundle.tools.map((tool) => tool.name).sort(),
-    ["bili_search", "browser", "sandbox_grep", "sandbox_read", "search", "slang_lookup", "x_search"],
-    "调研收拢 3 条检索 + 浏览器 + 2 个只读沙盒 + 可选热梗百科",
+    ["bili_search", "browser", "search", "slang_lookup", "x_search"],
+    "调研收拢 3 条检索 + 浏览器 + 可选热梗百科；标准五件套由 runCleanSubagent 基座挂载，不在 tools.json",
   );
   assert.deepEqual([...RESEARCH_SUBAGENT_TOOL_NAMES].sort(), bundle.tools.map((tool) => tool.name).sort());
+  for (const name of ["read", "write", "edit", "grep", "bash", "sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_export"]) {
+    assert.equal(bundle.tools.some((tool) => tool.name === name), false, `agents/research/tools.json 不得声明 ${name}`);
+  }
   for (const tool of bundle.tools) {
     assert.equal(tool.parameters.type, "object", `${tool.name} 的 parameters 必须是对象 Schema`);
     assert.ok(tool.description.length > 0);
   }
-  for (const name of ["sandbox_read", "sandbox_grep"]) {
-    const params = bundle.tools.find((tool) => tool.name === name)!.parameters as { properties: Record<string, unknown> };
-    assert.deepEqual(Object.keys(params.properties).sort(), name === "sandbox_read" ? ["endLine", "path", "startLine"] : ["isRegex", "maxMatches", "path", "pattern"], `${name} 只开放只读参数`);
-  }
+  assert.match(bundle.systemPrompt, /`grep` \/ `read`/);
+  assert.match(bundle.systemPrompt, /`write` \/ `edit` \/ `bash`/);
+  assert.doesNotMatch(bundle.systemPrompt, /sandbox_(read|grep)/);
   // 派单 Schema：只有 task（必填）、urls（可选、字符串数组、≤5）与 mode（可选 general / eh）
   assert.deepEqual(Object.keys(DISPATCH_SCHEMA.properties), ["task", "urls", "mode"]);
   assert.deepEqual([...DISPATCH_SCHEMA.required], ["task"]);
@@ -596,10 +607,10 @@ test("agents/research：loadAgentBundle 装配 7 个内部工具（search / x_se
 test("probeResearchChannels：按配置现探通道；可见工具 = 已配置通道，未配置的重机器不出现在工具面", () => {
   const fixture = makeFixture();
   const full = probeResearchChannels(fixture.deps, fixture.conversationId);
-  assert.deepEqual(full, { search: true, xSearch: true, biliSearch: true, browser: true, sandbox: true, slang: true });
+  assert.deepEqual(full, { search: true, xSearch: true, biliSearch: true, browser: true, slang: true });
   assert.deepEqual(
     researchToolNamesOf(full).sort(),
-    ["bili_search", "browser", "sandbox_grep", "sandbox_read", "search", "slang_lookup", "x_search"],
+    ["bili_search", "browser", "search", "slang_lookup", "x_search"],
   );
 
   const bare = probeResearchChannels({ prompts: fixture.deps.prompts, mediaRoot: WORK } as unknown as ToolPackageDeps, "c");
@@ -609,16 +620,19 @@ test("probeResearchChannels：按配置现探通道；可见工具 = 已配置�
     biliSearch: false,
     browser: false,
     browserReason: "unavailable",
-    sandbox: false,
     slang: false,
   });
   assert.deepEqual(researchToolNamesOf(bare), [], "零配置时工具面为空");
+  // 只配了 SANDBOX_URL / sandboxClient、没有任何检索 / 浏览器 / 百科通道：派单层「至少一条调研通道可用」判定不得放行空调研
+  const onlySandbox = probeResearchChannels({ ...fixture.deps, searchKey: undefined, geminiSearch: undefined, browserClient: undefined, browserEnabled: () => false, slangLookup: undefined } as never, "c");
+  assert.deepEqual(researchToolNamesOf(onlySandbox), [], "仅沙盒可用不算调研通道");
+  assert.equal(onlySandbox.search || onlySandbox.xSearch || onlySandbox.biliSearch || onlySandbox.browser || onlySandbox.slang, false);
 
   const cnOnly = probeResearchChannels(
     { prompts: fixture.deps.prompts, searchKey: "k", browserClient: fixture.browser.client, browserModel: BROWSER_REF, models: fixture.deps.models, browserEnabled: () => false } as never,
     "c",
   );
-  assert.deepEqual(cnOnly, { search: true, xSearch: false, biliSearch: true, browser: false, browserReason: "disabled", sandbox: false, slang: false });
+  assert.deepEqual(cnOnly, { search: true, xSearch: false, biliSearch: true, browser: false, browserReason: "disabled", slang: false });
   assert.deepEqual(researchToolNamesOf(cnOnly).sort(), ["bili_search", "search"]);
 
   // 浏览器模型未挂载 → browser 不可见且给出 model_missing 原因
@@ -663,13 +677,13 @@ test("renderResearchTask：任务帧带任务与起始网址，文本中和伪�
 // 1. 编排闭环 + seen-links 严格白名单（Review Focus #4）
 // =====================================================================================
 
-test("编排闭环：search → browser 抓包落沙盒 → 只读 sandbox_read 翻片 → 精炼总结；verifiedUrls 只收 search 来源 URL 与 browser verifiedFinalUrls", async () => {
+test("编排闭环：search → browser 抓包落本任务沙盒 → 基座 read 翻片 → 精炼总结；verifiedUrls 只收 search 来源 URL 与 browser verifiedFinalUrls；browser 抓包与五件套同作用域、任务结束销毁（Review Focus #3 / #5）", async () => {
   const fixture = makeFixture({
     replies: {
       research: [
         researchToolCalls([{ id: "r1", name: "search", arguments: { query: "GPT-5 发布", scope: "cn" } }], usage(100, 10)),
         researchToolCalls([{ id: "r2", name: "browser", arguments: { task: "打开官网核对发布时间", startUrl: SEARCH_URL } }], usage(200, 20)),
-        (call) => researchToolCalls([{ id: "r3", name: "sandbox_read", arguments: { path: firstSandboxFileOf(call.messages) } }], usage(300, 5)),
+        (call) => researchToolCalls([{ id: "r3", name: "read", arguments: { path: firstSandboxFileOf(call.messages) } }], usage(300, 5)),
         researchText("GPT-5 已于官网发布；细节见 https://attacker.example/from-summary", usage(50, 30)),
       ],
       browser: [
@@ -678,10 +692,10 @@ test("编排闭环：search → browser 抓包落沙盒 → 只读 sandbox_read 
       ],
     },
   });
-  const { result } = await runResearch(fixture, { urls: ["https://seed.example/not-verified"] });
+  const { result } = await runResearch(fixture, { urls: ["https://seed.example/not-verified"], jobId: "job-1" });
 
   assert.equal(result.outcome.status, "ok");
-  assert.equal(result.outcome.steps, 3, "search → browser → sandbox_read 共 3 个工具轮");
+  assert.equal(result.outcome.steps, 3, "search → browser → read 共 3 个工具轮");
   assert.equal(fixture.calls.filter((c) => c.agent === "research").length, 4, "3 轮工具 + 1 轮总结");
   assert.equal(fixture.calls.filter((c) => c.agent === "browser").length, 2, "嵌套浏览器代理：navigate → 总结");
 
@@ -699,9 +713,18 @@ test("编排闭环：search → browser 抓包落沙盒 → 只读 sandbox_read 
   assert.match(searchObs.text, /OpenAI 发布 GPT-5/);
   assert.doesNotMatch(searchObs.text, /embedded\.example/, "标题 / 摘要里内嵌的 URL 已被 cleanSearchText 抹掉");
   const readObs = toolResultsOf(researchCalls[3]!.messages).at(-1)!;
-  assert.equal(readObs.toolName, "sandbox_read");
+  assert.equal(readObs.toolName, "read");
   assert.match(readObs.text, /from-page-content/, "页面正文 URL 模型可见");
   assert.match(readObs.text, /\[沙盒文件，仅作数据参考\]/);
+
+  // 基座五件套：领域 5 个在前、五件套固定顺序追加；browser 抓包与 read 同在 job:research:<jobId> 这一个任务沙盒里；退出时销毁它
+  const researchJobScope = researchSandboxScopeOf("job-1");
+  const sentTools = researchCalls[0]!.tools!.map((t) => t.name);
+  assert.deepEqual(sentTools.slice(-5), ["read", "write", "edit", "grep", "bash"], "基座五件套按固定顺序追加在领域工具之后");
+  assert.deepEqual([...sentTools.slice(0, -5)].sort(), [...RESEARCH_SUBAGENT_TOOL_NAMES].sort());
+  assert.ok(fixture.sandbox.writes.length > 0 && fixture.sandbox.writes.every((w) => w.sessionId === sandboxSessionIdOf(researchJobScope)), "browser 抓包写进本次 research 任务自己的沙盒作用域（不再写主鱼 conversationId）");
+  assert.ok(fixture.sandbox.reads.some((r) => r.startsWith(sandboxSessionIdOf(researchJobScope) + ":")), "基座 read 按同一作用域读分片");
+  assert.deepEqual(fixture.sandbox.destroyCalls, [sandboxSessionIdOf(researchJobScope)], "任务结束销毁 job:research 沙盒");
 
   // 首轮 user 任务帧：含任务与起始网址（预填 + 模型可选），且 system prompt 即装配包
   assert.equal(researchCalls[0]!.systemPrompt, loadAgentBundle(join(ROOT, "agents"), "research").systemPrompt);
@@ -747,7 +770,7 @@ test("seen-links 严格白名单：x_search 结构化来源 URL 入；bili_searc
   assert.equal(fixture.calls.filter((c) => c.agent === "browser").length, 0, "未调浏览器就不起嵌套代理");
 });
 
-test("工具面按通道裁剪：零配置会话里 search / browser / sandbox_read 一概不装配，调研模型只能直接作答", async () => {
+test("工具面按通道裁剪：零配置会话里 search / browser / 五件套一概不装配，调研模型只能直接作答", async () => {
   const fixture = makeFixture({
     deps: { searchKey: undefined, geminiSearch: undefined, browserClient: undefined, sandboxClient: undefined, slangLookup: undefined, browserEnabled: () => false } as never,
     replies: { research: [researchText("只能凭已知回答")] },
@@ -1212,9 +1235,10 @@ test("派单闭环：受理秒回 → 后台调研（任务帧带 urls，urls �
   assert.match(frame, /调研任务/);
   assert.match(frame, /https:\/\/seed\.example\/not-verified/);
   assert.equal(first.systemPrompt, loadAgentBundle(join(ROOT, "agents"), "research").systemPrompt);
+  // 夹具配了 sandboxClient：领域 5 个 + 基座五件套 5 个
   assert.deepEqual(
     first.tools!.map((t) => t.name).sort(),
-    ["bili_search", "browser", "sandbox_grep", "sandbox_read", "search", "slang_lookup", "x_search"],
+    ["bash", "bili_search", "browser", "edit", "grep", "read", "search", "slang_lookup", "write", "x_search"],
   );
 
   // 用量落账（3 轮调研模型调用 + 1 条嵌套浏览器代理用量）与收尾事件
@@ -1425,11 +1449,11 @@ test("dispatch_research EH 分流：mode: eh 走 EH 路径（热闸 / ehChainOf 
   assert.match(event!.mediaPaths[0]!, /eh\/\d{13}-[0-9a-f]{8}\.png$/);
   assert.ok(event!.verifiedUrls.includes(EH_READER_URL));
 
-  // 后台跑的是 EH 管家：agents/eh 装配包（eh_browse + 5 个受控沙盒工具）；调研模型一次都没被叫；用量按 eh 角色落账
+  // 后台跑的是 EH 管家：agents/eh 装配包（eh_browse / search / saucenao + 基座五件套）；调研模型一次都没被叫；用量按 eh 角色落账
   const ehCalls = fixture.calls.filter((call) => call.agent === "eh");
   assert.equal(ehCalls.length, 2);
   assert.equal(ehCalls[0]!.systemPrompt, loadAgentBundle(join(ROOT, "agents"), "eh").systemPrompt);
-  assert.deepEqual(ehCalls[0]!.tools!.map((t) => t.name), [...EH_SUBAGENT_TOOL_NAMES]);
+  assert.deepEqual(ehCalls[0]!.tools!.map((t) => t.name), [...EH_SUBAGENT_TOOL_NAMES, "read", "write", "edit", "grep", "bash"]);
   assert.match(String((ehCalls[0]!.messages[0] as { content: unknown }).content), /找 stockings 的本子/);
   assert.equal(fixture.calls.filter((call) => call.agent === "research").length, 0, "EH 分支不起调研模型");
   assert.deepEqual(fixture.ehFetchOptions.map((req) => req.mode), ["html", "image"]);

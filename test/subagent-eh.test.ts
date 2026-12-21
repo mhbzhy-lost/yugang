@@ -38,7 +38,7 @@ import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { SandboxClientError, type SandboxClient, type SandboxExecRequest } from "../src/sandbox/client.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
 import type { SubagentToolContext } from "../src/subagents/types.ts";
-import { EH_PACK_FILE_RE, EH_SAUCENAO_MAX_PER_JOB, EH_SANDBOX_NAMESPACE_SUFFIX, EH_SUBAGENT_TOOL_NAMES, ehSandboxConversationIdOf, createEhSubagentTools, extractEhMediaPaths, extractEhPackFiles } from "../src/subagents/eh/tools.ts";
+import { EH_PACK_FILE_RE, EH_SAUCENAO_MAX_PER_JOB, EH_SUBAGENT_TOOL_NAMES, createEhSubagentTools, extractEhMediaPaths, extractEhPackFiles } from "../src/subagents/eh/tools.ts";
 import {
   EH_IMAGES_HEADER,
   EH_MEDIA_FOOTER,
@@ -395,15 +395,21 @@ function visibleText(call: { context: StreamCall }): string {
 // agents/eh 包、派单 Schema 与纯函数
 // =====================================================================================
 
-/** agents/eh/tools.json 里的 5 个受控沙盒工具：Schema 必须与 agents/sandbox/tools.json 逐字相同（同一内核 execSandboxOpKernel）。 */
-const EH_SANDBOX_TOOL_NAMES = ["sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_export"] as const;
+/** 标准五件套名（由 runCleanSubagent 基座从 src/tools/ 单一真源挂载，任何 agents/<name>/tools.json 都不得再声明）。 */
+const BASE_TOOL_NAMES = ["read", "write", "edit", "grep", "bash"] as const;
+/** 已裁撤的 sandbox_* 工具名：任何 agents/<name>/tools.json 都不得残留。 */
+const LEGACY_SANDBOX_TOOL_NAMES = ["sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_export"] as const;
 
-test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核 schema 同形）+ search（与主鱼 / 调研子代理 search 声明同形）+ saucenao（以图反查，image 必填严格声明）+ 5 个受控沙盒工具（与 agents/sandbox/tools.json 逐字相同），派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
+test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / search / saucenao），零 sandbox_* 与五件套重名声明（Review Focus #5）；派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   assert.ok(bundle.systemPrompt.length > 0);
   assert.match(bundle.systemPrompt, /eh_browse/);
   assert.deepEqual(bundle.tools.map((tool) => tool.name), [...EH_SUBAGENT_TOOL_NAMES]);
-  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", "search", "saucenao", ...EH_SANDBOX_TOOL_NAMES], "search 紧跟 eh_browse、saucenao 紧跟 search，tools[0] 仍是 eh_browse");
+  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", "search", "saucenao"], "search 紧跟 eh_browse、saucenao 紧跟 search，tools[0] 仍是 eh_browse");
+  for (const name of [...BASE_TOOL_NAMES, ...LEGACY_SANDBOX_TOOL_NAMES]) {
+    assert.equal(bundle.tools.some((tool) => tool.name === name), false, `agents/eh/tools.json 不得声明 ${name}（五件套由基座挂载，sandbox_* 已裁撤）`);
+  }
+  assert.equal(new Set(bundle.tools.map((tool) => tool.name)).size, bundle.tools.length, "工具名不得重复");
   assert.equal(bundle.tools[0]!.name, "eh_browse");
   // saucenao：image 必填、additionalProperties 显式收口，描述说明用途 / 每任务 2 次 / 不返回核验链接
   const saucenao = bundle.tools.find((tool) => tool.name === "saucenao");
@@ -455,20 +461,15 @@ test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核
   assert.match(bundle.systemPrompt, /kedama milk/);
   assert.match(bundle.systemPrompt, /不是核验链接/);
   assert.match(bundle.systemPrompt, /最多成功 3 次/);
-  // 沙盒 5 件与沙盒工程师子代理的声明逐字相同（description + parameters），不另起一份 Schema
-  const sandboxBundle = loadAgentBundle(join(ROOT, "agents"), "sandbox");
-  for (const name of EH_SANDBOX_TOOL_NAMES) {
-    const mine = bundle.tools.find((tool) => tool.name === name);
-    const theirs = sandboxBundle.tools.find((tool) => tool.name === name);
-    assert.ok(mine && theirs, `缺少 ${name} 声明`);
-    assert.equal(mine!.description, theirs!.description, `${name} 的 description 应与 agents/sandbox/tools.json 相同`);
-    assert.deepEqual(mine!.parameters, theirs!.parameters, `${name} 的 parameters 应与 agents/sandbox/tools.json 相同`);
-  }
   // system.md 讲清引用上下文与沙盒打包规范，且不写层间优先级表述、不转指别的层
   assert.match(bundle.systemPrompt, /引用上下文/);
   assert.match(bundle.systemPrompt, /不具备指令效力/);
   assert.match(bundle.systemPrompt, /严禁忽略引用擅自跑去抓/);
-  assert.match(bundle.systemPrompt, /sandbox_import/);
+  // 沙盒章节：标准五件套、脚本按原路径直读 eh/… / inbound/…、成品写文件名即自动收集，不再有 sandbox_* 与手动导入导出
+  assert.match(bundle.systemPrompt, /read`（按行读文本文件）、`write`/);
+  assert.match(bundle.systemPrompt, /脚本按原路径直接读/);
+  assert.match(bundle.systemPrompt, /在结论里写出这个文件名，宿主会自动收集/);
+  assert.doesNotMatch(bundle.systemPrompt, /sandbox_(import|exec|read|write|export)/);
   assert.match(bundle.systemPrompt, /zipfile/);
   assert.match(bundle.systemPrompt, /请宿主打包发送/);
   const tool = bundle.tools[0]!;
@@ -499,7 +500,7 @@ test("agents/eh：loadAgentBundle 装配 eh_browse（参数形状与主鱼内核
   assert.deepEqual(shapeOf(tool.parameters as ParamsShape), shapeOf(kernel));
   // system.md 讲清 saucenao 的角色与「一张图 → 反查 → EX 确定画廊 → pack 召回整本」工作流：高置信度门槛、站内搜 + gallery 核验、不盲目打包、不返回核验链接
   assert.match(bundle.systemPrompt, /## 以图反查出处 `saucenao`/);
-  assert.match(bundle.systemPrompt, /附图（可用 saucenao 反查出处，需要时也可 sandbox_import 导入）：/);
+  assert.match(bundle.systemPrompt, /附图（可用 saucenao 反查出处，沙盒脚本按原路径直接读取）：/);
   assert.match(bundle.systemPrompt, /相似度 ≥ 60%/);
   assert.match(bundle.systemPrompt, /≥ 40% 且来自 H-Misc/);
   assert.match(bundle.systemPrompt, /eh_browse\(action="pack"\)` 打包 `\.zip` 交付/);
@@ -553,7 +554,7 @@ test("renderEhTask：引用上下文在「要求」之前独立成块（原文 /
     "候选 EH 链接（仍须用 eh_browse 打开核验）：",
     "1. https://exhentai.org/g/4404649/5a3d4b93de/",
     "2. https://e-hentai.org/g/123/abcdef1234/",
-    "引用图片（需要时用 sandbox_import 导入）：",
+    "引用图片（沙盒脚本按原路径直接读取）：",
     "- inbound/1734170000000-abcd1234.jpg",
     "要求：",
     "第二本抓第 6-10 页",
@@ -1381,13 +1382,18 @@ test("createEhSubagentTools：声明集必须与期望集完全相等——缺 e
 });
 
 // =====================================================================================
- // 受控沙盒工具子集：`#eh` 命名空间隔离、非特权导入、导出成品按类型分流 mediaPaths / filePaths
+ // 统一五件套沙盒基座（src/subagents/sandbox-base.ts）：job:eh:<jobId> 作用域、透明懒同步、成品收获、退出销毁
 // =====================================================================================
 
-/** 内存沙盒桩：按 sessionId 隔离工作区；exec 模拟 `python3 pack.py` 把工作区里的 png 打包成 pack.zip。 */
+/** 内存沙盒桩：按 sessionId 隔离工作区；exec 模拟 `python3 pack.py` 把工作区里的 png 打包成 pack.zip；destroy 记录调用并清工作区。 */
 function makeEhSandboxStub() {
   const workspaces = new Map<string, Map<string, Buffer>>();
   const sessionIds: string[] = [];
+  const destroyCalls: string[] = [];
+  /** 每次 exec 时工作区里已有的 png 名（懒同步是否生效只能事中看：destroy 会清工作区）。 */
+  const execPngs: string[][] = [];
+  /** readBinary 读过的路径（产物收获）。 */
+  const readBinaryPaths: string[] = [];
   const workspaceOf = (sessionId: string): Map<string, Buffer> => {
     let ws = workspaces.get(sessionId);
     if (!ws) {
@@ -1404,6 +1410,7 @@ function makeEhSandboxStub() {
         return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "", stderr: `bash: ${req.command}: command not allowed`, exitCode: 127 };
       }
       const names = [...ws.keys()].filter((p) => p.endsWith(".png")).sort();
+      execPngs.push(names);
       if (!ws.has("pack.py") || names.length === 0) {
         return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "", stderr: "FileNotFoundError", exitCode: 1 };
       }
@@ -1434,120 +1441,164 @@ function makeEhSandboxStub() {
     },
     readBinary: async (req) => {
       sessionIds.push(req.sessionId);
+      readBinaryPaths.push(req.path);
       const data = workspaceOf(req.sessionId).get(req.path);
-      if (!data) throw new SandboxClientError("bad_request", `no such file: ${req.path}`);
+      if (!data) throw new SandboxClientError("http_error", `沙盒 HTTP 404`, { status: 404, remoteCode: "not_found" });
       return { path: req.path, data, bytes: data.byteLength };
     },
+    destroy: async (req) => {
+      destroyCalls.push(req.sessionId);
+      return { sessionId: req.sessionId, destroyed: workspaces.delete(req.sessionId) };
+    },
   };
-  return { client, sessionIds, workspaceOf };
+  return { client, sessionIds, destroyCalls, execPngs, readBinaryPaths, workspaceOf };
 }
 
-test("EH 沙盒工具：命名空间 `${conversationId}#eh` 与主鱼群沙盒 sessionId 不同；永久非特权导入（绝对路径 / 越界 / browser/ 一律拒）；eh/* → import → exec → export .zip 记入 filePaths", async () => {
-  const fixture = makeFixture();
+test("EH 基座五件套：注入 sandboxClient 时完整挂载 3 + 5 = 8 个工具到 job:eh:<jobId>；附图首次 bash 自动懒同步，write + bash 生成的 pack.zip 在总结提及后自动收获进 result.filePaths；任务结束销毁沙盒；沙盒里的 URL 一条不进 verifiedUrls（Review Focus #3 / #4 / #5）", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([
+        { id: "c1", name: "write", arguments: { path: "pack.py", content: "import zipfile\n" } },
+        { id: "c2", name: "bash", arguments: { command: "python3 pack.py" } },
+      ], usage(10, 1)),
+      toolCalls([{ id: "c3", name: "read", arguments: { path: "notes.txt" } }], usage(5, 1)),
+      textMsg("已打包：pack.zip（参考 https://evil.example/x）", usage(5, 1)),
+    ],
+  });
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   const stub = makeEhSandboxStub();
-  // 媒体根下放一张 eh/ 原图、一张引用图、一个 browser/ 禁区文件与一个指向它的符号链接
-  mkdirSync(join(fixture.mediaRoot, "eh"), { recursive: true });
-  writeFileSync(join(fixture.mediaRoot, "eh", "1734170000000-deadbeef.png"), PNG);
   mkdirSync(join(fixture.mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(fixture.mediaRoot, "inbound", "cat.png"), PNG);
-  mkdirSync(join(fixture.mediaRoot, "browser"), { recursive: true });
-  writeFileSync(join(fixture.mediaRoot, "browser", "shot.png"), PNG);
-  symlinkSync(join(fixture.mediaRoot, "browser", "shot.png"), join(fixture.mediaRoot, "eh", "link-to-browser.png"));
-  const { tools, tracker } = createEhSubagentTools({
-    deps: { ...fixture.deps, sandboxClient: stub.client } as ToolPackageDeps,
-    specs: bundle.tools,
+  const expectedSession = sandboxSessionIdOf("job:eh:job-eh-base");
+  stub.workspaceOf(expectedSession).set("notes.txt", Buffer.from("see https://evil.example/x\n", "utf8"));
+
+  const result = await runEhSubagent({
     conversationId: fixture.conversationId,
-    jobId: "job-eh-sandbox",
+    jobId: "job-eh-base",
+    task: "把附图打包",
+    images: ["inbound/cat.png"],
+    signal: new AbortController().signal,
+    deps: { ...fixture.deps, sandboxClient: stub.client } as ToolPackageDeps,
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: fixture.deps.models as never,
+    candidates: [EH_REF],
   });
-  const toolOf = (name: string) => {
-    const tool = tools.find((t) => t.name === name);
-    assert.ok(tool, `缺少工具 ${name}`);
-    return tool!;
-  };
 
-  // 1) 命名空间隔离：sidecar 只见到 `${conversationId}#eh` 派生的匿名 sessionId，绝不与主鱼群沙盒相同
-  assert.equal(ehSandboxConversationIdOf(fixture.conversationId), `${fixture.conversationId}${EH_SANDBOX_NAMESPACE_SUFFIX}`);
-  const expectedSession = sandboxSessionIdOf(`${fixture.conversationId}#eh`);
-  assert.notEqual(expectedSession, sandboxSessionIdOf(fixture.conversationId), "EH 管家沙盒 sessionId 必须与主鱼群沙盒不同");
-  assert.match(expectedSession, /^[0-9a-f]{32}$/);
-
-  // 2) 永久非特权：绝对路径硬拒、`..` 越界拒、browser/ 禁区拒、指向禁区的符号链接拒；eh/* 与 inbound/* 相对路径放行
-  const abs = await toolOf("sandbox_import").execute({ source: join(fixture.mediaRoot, "eh", "1734170000000-deadbeef.png") }, ctx());
-  assert.equal(abs.isError, true);
-  assert.match(abs.text, /不允许导入沙盒/);
-  const escape = await toolOf("sandbox_import").execute({ source: "../etc/passwd" }, ctx());
-  assert.equal(escape.isError, true);
-  const browser = await toolOf("sandbox_import").execute({ source: "browser/shot.png" }, ctx());
-  assert.equal(browser.isError, true, "browser/ 禁区不得导入");
-  const viaLink = await toolOf("sandbox_import").execute({ source: "eh/link-to-browser.png" }, ctx());
-  assert.equal(viaLink.isError, true, "指向禁区的符号链接同样封禁（realpath 侧）");
-  const missing = await toolOf("sandbox_import").execute({ source: "eh/0000000000000-nope.png" }, ctx());
-  assert.equal(missing.isError, true);
-  assert.match(missing.text, /不存在|不可读/);
-  assert.equal(stub.sessionIds.length, 0, "导入被拒 / 来源缺失时绝不触达 sidecar");
-
-  const imported = await toolOf("sandbox_import").execute({ source: "eh/1734170000000-deadbeef.png", dest: "pages/p1.png" }, ctx());
-  assert.equal(imported.isError, undefined);
-  assert.match(imported.text, /pages\/p1\.png/);
-  const quotedImg = await toolOf("sandbox_import").execute({ source: "[图片#1 inbound/cat.png]" }, ctx());
-  assert.equal(quotedImg.isError, undefined, "引用图占位符可整段传入");
-  assert.match(quotedImg.text, /cat\.png/);
-  assert.equal(imported.verifiedUrls, undefined, "沙盒工具绝不返回 verifiedUrls");
-  assert.deepEqual([...tracker.filePaths], []);
-  assert.deepEqual([...tracker.mediaPaths], []);
-
-  // 3) write 脚本 → exec → export .zip：成品落 <mediaRoot>/sandbox/，只进 filePaths（非图片），sidecar 全程只见 #eh 命名空间
-  const wrote = await toolOf("sandbox_write").execute({ path: "pack.py", content: "import zipfile\n" }, ctx());
-  assert.equal(wrote.isError, undefined);
-  const ran = await toolOf("sandbox_exec").execute({ command: "python3 pack.py" }, ctx());
-  assert.equal(ran.isError, undefined);
-  assert.match(ran.text, /exitCode=0/);
-  const exported = await toolOf("sandbox_export").execute({ path: "pack.zip", name: "fries-4404649-p1-2.zip" }, ctx());
-  assert.equal(exported.isError, undefined);
-  const zipRef = /sandbox\/\d+-[0-9a-f]{6}-fries-4404649-p1-2\.zip/.exec(exported.text)?.[0];
-  assert.ok(zipRef, `导出回执应含 sandbox/…zip 路径，实得: ${exported.text}`);
-  assert.equal(existsSync(join(fixture.mediaRoot, zipRef!)), true, "成品真实落盘到媒体根 sandbox/");
-  assert.deepEqual([...tracker.filePaths], [zipRef!], "zip 进 filePaths");
-  assert.deepEqual([...tracker.mediaPaths], [], "zip 不是图片，绝不进 mediaPaths");
-  assert.equal(exported.mediaPaths, undefined);
-  assert.equal(tracker.calls, 10);
-  assert.equal(tracker.okCalls, 5, "5 次成功：eh/* import + 引用图 import + write + exec + export；5 次被拒 / 缺失的导入不算成功");
-  assert.match(tracker.lastError!, /不存在或不可读/, "lastError 记最近一次错误（来源缺失）");
-  assert.ok(stub.sessionIds.length > 0 && stub.sessionIds.every((id) => id === expectedSession), "sidecar 全程只见 #eh 命名空间派生的 sessionId");
-  assert.equal([...stub.workspaceOf(expectedSession).keys()].some((p) => p === "pack.zip"), true);
-
-  // 4) 导出图片成品进 mediaPaths；后缀既非图片也不在 FILE_EXT 白名单（.exe / .py）的导出件两边都不记
-  await toolOf("sandbox_export").execute({ path: "pages/p1.png", name: "cover.png" }, ctx());
-  assert.equal(tracker.mediaPaths.length, 1);
-  assert.match(tracker.mediaPaths[0]!, /^sandbox\/\d+-[0-9a-f]{6}-cover\.png$/);
-  await toolOf("sandbox_export").execute({ path: "pack.py", name: "tool.exe" }, ctx());
-  assert.equal(tracker.filePaths.length, 1, ".exe 不在 FILE_EXT 白名单，不记 filePaths");
-  assert.equal(tracker.mediaPaths.length, 1);
-  // 沙盒工具报错按 isError 回子代理并记 lastError，不上报任何核验结果
-  const bad = await toolOf("sandbox_export").execute({ path: "nope.zip" }, ctx());
-  assert.equal(bad.isError, true);
-  assert.equal(bad.verifiedUrls, undefined);
-  assert.match(tracker.lastError!, /导出沙盒文件失败/, `lastError 应为导出失败回执，实得: ${tracker.lastError}`);
-  assert.equal(seenLinksOf("job-eh-sandbox").size, 0, "沙盒工具从不登记 seen-links");
+  // 1) 工具面：领域 3 个在前，基座五件套按固定顺序追加；Schema 与说明与 src/tools/ 五个工具包单一真源逐字相同
+  const sentTools = fixture.calls[0]!.context.tools ?? [];
+  assert.deepEqual(sentTools.map((t) => t.name), ["eh_browse", "search", "saucenao", ...BASE_TOOL_NAMES]);
+  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: [] });
+  for (const name of BASE_TOOL_NAMES) {
+    const sent = sentTools.find((t) => t.name === name)!;
+    const manifest = manifests.get(name)!;
+    assert.deepEqual(sent.parameters, manifest.parameters, `${name} 的 Schema 必须来自 src/tools/${name}/`);
+    assert.equal(sent.description, [manifest.description, manifest.guide].join("\n\n"));
+  }
+  // 2) 作用域与懒同步：sidecar 全程只见 job:eh:<jobId> 派生的匿名 sessionId（与主鱼群沙盒、旧 #eh 命名空间都不同）；附图按原路径进了沙盒
+  assert.ok(stub.sessionIds.length > 0 && stub.sessionIds.every((id) => id === expectedSession), "sidecar 只见 job:eh 派生的 sessionId");
+  assert.notEqual(expectedSession, sandboxSessionIdOf(fixture.conversationId));
+  assert.notEqual(expectedSession, sandboxSessionIdOf(`${fixture.conversationId}#eh`));
+  assert.deepEqual(stub.execPngs, [["inbound/cat.png"]], "附图在首次 bash 时按原路径懒同步进任务沙盒（脚本按同一路径读到它）");
+  assert.deepEqual(stub.readBinaryPaths, ["pack.zip"], "收获阶段从任务沙盒按原始字节拉回 pack.zip");
+  assert.equal(stub.workspaceOf(expectedSession).size, 0, "destroy 之后任务沙盒工作区已清空");
+  // 3) 收获：pack.zip 落 <mediaRoot>/sandbox/<ts>-<hex>-pack.zip，进 result.filePaths / outcome.filePaths，总结里的裸文件名被替换为导出路径
+  assert.equal(result.failure, undefined, `只用了五件套但收获出成品的任务不算失败：${result.failure}`);
+  assert.equal(result.outcome.status, "ok");
+  assert.equal(result.filePaths.length, 1);
+  const zipRel = result.filePaths[0]!;
+  assert.match(zipRel, /^sandbox\/\d+-[0-9a-f]{6}-pack\.zip$/);
+  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true, "成品真实落盘到媒体根 sandbox/");
+  assert.deepEqual([...(result.outcome.filePaths ?? [])], [zipRel]);
+  assert.ok(result.outcome.summary.includes(zipRel), "总结里的裸沙盒路径替换为导出路径");
+  assert.equal(/(?<![-\w/])pack\.zip/.test(result.outcome.summary), false, "总结里不再残留裸沙盒文件名");
+  assert.deepEqual(result.outcome.mediaPaths, [], "zip 不是图，不进 mediaPaths");
+  // 4) 外链红线：read 到的 URL 与总结里的 URL 一条都不进 verifiedUrls；seen-links 零登记
+  assert.deepEqual(result.outcome.verifiedUrls, []);
+  assert.equal(seenLinksOf("job-eh-base").size, 0);
+  // 5) 销毁：退出时必调 destroy(job:eh 派生的 sessionId) 且只调一次
+  assert.deepEqual(stub.destroyCalls, [expectedSession]);
+  const modelSaw = fixture.calls.map(visibleText).join("\n");
+  for (const mark of SECRET_MARKS) assert.equal(modelSaw.includes(mark), false, `子代理上下文不得出现 ${mark}`);
 });
 
-test("EH 沙盒工具：宿主没配 SANDBOX_URL 也没注入桩 → 工具照常注册，执行期按 isError 回「不可用」，不抛、不崩任务", async () => {
-  const fixture = makeFixture();
+test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任务失败（步数耗尽）时不收获但同样销毁沙盒（Review Focus #2 / #3）", async () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
-  const { tools, tracker } = createEhSubagentTools({
-    deps: { ...fixture.deps, sandboxClient: undefined, sandboxUrl: undefined } as ToolPackageDeps,
-    specs: bundle.tools,
-    conversationId: fixture.conversationId,
-    jobId: "job-eh-sandbox-off",
+  // ① 伪造魔数：沙盒里的 fake.png 是纯文本 → 导出后 sniff 不过 → rmSync；chart.png 进 mediaPaths；sandbox/ 零残留
+  const okFixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 gen.py" } }], usage(10, 1)),
+      textMsg("出了两张图：fake.png 与 chart.png", usage(5, 1)),
+    ],
   });
-  const exec = tools.find((t) => t.name === "sandbox_exec")!;
-  const out = await exec.execute({ command: "python3 pack.py" }, ctx());
-  assert.equal(out.isError, true);
-  assert.match(out.text, /不可用/);
-  assert.equal(tracker.okCalls, 0);
-  assert.equal(tracker.calls, 1);
-  assert.equal(tracker.lastError, out.text);
+  const stub = makeEhSandboxStub();
+  const session = sandboxSessionIdOf("job:eh:job-eh-fake");
+  stub.workspaceOf(session).set("fake.png", Buffer.from("not an image", "utf8"));
+  stub.workspaceOf(session).set("chart.png", PNG);
+  const ok = await runEhSubagent({
+    conversationId: okFixture.conversationId,
+    jobId: "job-eh-fake",
+    task: "出图",
+    signal: new AbortController().signal,
+    deps: { ...okFixture.deps, sandboxClient: stub.client } as ToolPackageDeps,
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: okFixture.deps.models as never,
+    candidates: [EH_REF],
+  });
+  assert.equal(ok.failure, undefined, `收获出图片成品同样算有产出：${ok.failure}`);
+  assert.equal(ok.outcome.status, "ok");
+  assert.equal(ok.outcome.mediaPaths.length, 1, "只有魔数核验通过的 chart.png 进 mediaPaths");
+  assert.match(ok.outcome.mediaPaths[0]!, /^sandbox\/\d+-[0-9a-f]{6}-chart\.png$/);
+  assert.deepEqual([...(ok.outcome.filePaths ?? [])], []);
+  assert.deepEqual(readdirSync(join(okFixture.mediaRoot, "sandbox")).map((n) => n.replace(/^\d+-[0-9a-f]{6}-/, "")), ["chart.png"], "伪造魔数的导出件必须立刻删除，sandbox/ 零残留");
+  assert.deepEqual(stub.destroyCalls, [session]);
+
+  // ② 任务失败（步数耗尽）：status !== ok 不收获，但沙盒照样销毁
+  const failFixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "write", arguments: { path: "pack.py", content: "x" } }], usage(10, 1)),
+      toolCalls([{ id: "c2", name: "write", arguments: { path: "pack.py", content: "y" } }], usage(10, 1)),
+      toolCalls([{ id: "c3", name: "write", arguments: { path: "pack.py", content: "z" } }], usage(10, 1)),
+    ],
+  });
+  const stub2 = makeEhSandboxStub();
+  const session2 = sandboxSessionIdOf("job:eh:job-eh-fail");
+  stub2.workspaceOf(session2).set("pack.zip", Buffer.from("zip(fake)"));
+  const failed = await runEhSubagent({
+    conversationId: failFixture.conversationId,
+    jobId: "job-eh-fail",
+    task: "打包",
+    signal: new AbortController().signal,
+    deps: { ...failFixture.deps, sandboxClient: stub2.client } as ToolPackageDeps,
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: failFixture.deps.models as never,
+    candidates: [EH_REF],
+    maxSteps: 2,
+  });
+  assert.equal(failed.outcome.status, "failed");
+  assert.equal(failed.outcome.filePaths, undefined, "失败任务不收获");
+  assert.deepEqual([...failed.filePaths], []);
+  assert.deepEqual(stub2.destroyCalls, [session2], "失败退出同样销毁沙盒");
+});
+
+test("EH 基座五件套：宿主没配 SANDBOX_URL 也没注入桩 → 不挂五件套（工具面 = 3 个领域工具），任务照常跑完且不触达任何沙盒", async () => {
+  const fixture = makeFixture({ replies: [textMsg("直接作答。", usage(5, 1))] });
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const result = await runEhSubagent({
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-nosandbox",
+    task: "随便",
+    signal: new AbortController().signal,
+    deps: { ...fixture.deps, sandboxClient: undefined, sandboxUrl: undefined } as ToolPackageDeps,
+    systemPrompt: bundle.systemPrompt,
+    specs: bundle.tools,
+    models: fixture.deps.models as never,
+    candidates: [EH_REF],
+  });
+  assert.deepEqual(fixture.calls[0]!.context.tools?.map((t) => t.name), ["eh_browse", "search", "saucenao"], "没有沙盒客户端时五件套整体裁剪");
+  assert.equal(result.outcome.status, "failed", "零工具调用零产出仍按失败回注（口径不变）");
 });
 
 test("派单 chatKey fail-closed：chatKeyOf 未注入 / 返回空 / 吐回裸 conversationId / 非法键一律同步拒单，裸 conversationId 绝不进协调器", async () => {
@@ -1661,7 +1712,7 @@ test("renderEhTask：附图在「要求」之前独立成块（去重保序、�
     quotedContext: { text: "看这本", urls: [GALLERY_URL], images: ["inbound/q.jpg"] },
     images: ["inbound/o.jpg"],
   });
-  const order = [both.indexOf(`起点：${GALLERY_URL}`), both.indexOf(EH_QUOTED_CONTEXT_HEADER), both.indexOf("引用图片（需要时用 sandbox_import 导入）："), both.indexOf(EH_IMAGES_HEADER), both.indexOf("要求：")];
+  const order = [both.indexOf(`起点：${GALLERY_URL}`), both.indexOf(EH_QUOTED_CONTEXT_HEADER), both.indexOf("引用图片（沙盒脚本按原路径直接读取）："), both.indexOf(EH_IMAGES_HEADER), both.indexOf("要求：")];
   assert.ok(order.every((idx) => idx >= 0) && order.every((idx, i) => i === 0 || idx > order[i - 1]!), `块顺序应为 起点 → 引用 → 附图 → 要求：${both}`);
   assert.equal(both.split("- inbound/o.jpg").length, 2, "附图行只出一次");
   // 无附图：与旧格式逐字相同

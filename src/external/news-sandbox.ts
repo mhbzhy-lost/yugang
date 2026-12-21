@@ -1,9 +1,9 @@
 /**
- * 新闻源料 → 沙盒工作区 `news/` 目录：给新闻编辑子代理一份能 `sandbox_grep` / `sandbox_read` 自主翻阅的原始料
+ * 新闻源料 → 沙盒工作区 `news/` 目录：给新闻编辑子代理一份能用标准五件套 `grep` / `read` 自主翻阅的原始料
  * （2026-12-17 新闻编辑升级：容器拉回什么就落什么，编辑自己在沙盒里翻、筛、核，而不是对着宿主塞死的一份清单传声）。
  *
  *  - 源料按 topic 落 `news/topic-<n>.md`，单文件超过 NEWS_SANDBOX_MAX_FILE_BYTES 按 UTF-8 字节安全切分成 `-p1` / `-p2` …
- *    （与 browser 抓包落盘同一把切分刀，对齐 sandbox_read 单次读取上限）；
+ *    （与 browser 抓包落盘同一把切分刀，对齐 `read` 单次读取上限）；
  *  - 另写 `news/index.md`：播报日期、每 topic 上限、各文件路径 / 条数 / 日期范围 / 来源分布 / 日期未知条目，供编辑定位；
  *  - 每条与内联清单同源（`formatNewsCandidateLine`）：`[ref] (来源 · 日期) 标题 — 简介`，**绝不写 URL**
  *    （出站链接唯一由宿主 `index.get(sourceRef).url` 渲染，零洗白风险）；
@@ -23,7 +23,7 @@ import {
 } from "./news-broadcast.ts";
 import { newsSourceLabelOf, type NewsItem } from "./news-client.ts";
 
-/** 单文件 UTF-8 字节上限（与 browser 抓包一致，对齐 sandbox_read 单次 16K 字符读取上限）。 */
+/** 单文件 UTF-8 字节上限（与 browser 抓包一致，对齐 `read` 单次 16K 字符读取上限）。 */
 export const NEWS_SANDBOX_MAX_FILE_BYTES = 15_000;
 /** 沙盒模式下每个 topic 的候选池上限：放大到单源上限量级，让沙盒里拿到更全的容器原始料（内联模式仍用配置值）。 */
 export const NEWS_SANDBOX_PER_TOPIC_INPUT = 60;
@@ -159,17 +159,17 @@ function renderIndexFile(layout: Omit<NewsSandboxLayout, "indexFile">, options: 
 }
 
 /**
- * 把候选源料写进沙盒 `news/` 目录。`sessionId` 是本次独占的匿名会话标识（如 `news-<uuid>`），内部按
- * `sandboxSessionIdOf` 哈希成 sidecar sessionId——与之后 `sandbox_read` / `sandbox_grep` 走 `execSandboxOpKernel`
- * 时按同一 conversationId 派生的沙盒工作区完全一致。任一文件写失败即抛错（已写入的残留文件随会话工作区 TTL 回收）。
+ * 把候选源料写进沙盒 `news/` 目录。`scopeKey` 是本次新闻任务独占的沙盒作用域键（`run:news:<uuid>`），内部按
+ * `sandboxSessionIdOf` 哈希成 sidecar sessionId——与之后 `runCleanSubagent` 基座五件套（read / grep …）按同一 scopeKey
+ * 派生的沙盒工作区完全一致。任一文件写失败即抛错，由 news-agent 调 `destroySandboxScope` 清掉半成品后降级内联清单。
  */
 export async function writeNewsCandidatesToSandbox(
   sandboxClient: SandboxClient,
-  sessionId: string,
+  scopeKey: string,
   candidates: NewsCandidateInput,
   options: NewsSandboxWriteOptions = {},
 ): Promise<NewsSandboxLayout> {
-  const sidecarSessionId = sandboxSessionIdOf(sessionId);
+  const sidecarSessionId = sandboxSessionIdOf(scopeKey);
   const write = async (path: string, content: string): Promise<void> => {
     await sandboxClient.write({ sessionId: sidecarSessionId, path, content }, options.signal);
   };
@@ -224,8 +224,8 @@ export function buildNewsSandboxTask(layout: NewsSandboxLayout, options: NewsSan
   const lines: string[] = [];
   if (layout.localDay) lines.push(`${NEWS_DAY_HEADER_PREFIX}${layout.localDay}`, "");
   lines.push(
-    `今天的新闻原始源料已放进沙盒 news/ 目录（共 ${layout.total} 条）。先 sandbox_read 读 ${layout.indexFile} 看全貌，`,
-    "再用 sandbox_grep / sandbox_read 按需翻阅筛选。",
+    `今天的新闻原始源料已放进沙盒 news/ 目录（共 ${layout.total} 条）。先 read 读 ${layout.indexFile} 看全貌，`,
+    "再用 grep / read 按需翻阅筛选。",
     "",
     "板块（顺序即提交 sections 的顺序，括号内为该板块的条数上限）：",
   );

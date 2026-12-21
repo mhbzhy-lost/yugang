@@ -324,11 +324,11 @@ test("沙盒模式接线：注入沙盒客户端后候选池放宽到 60 条、�
     assert.equal(writes[0]!.content.split("\n").filter((line) => line.startsWith("[")).length, 45, "候选池放宽到 45 条而不是配置的 10 条");
     assert.ok(writes.every((write) => !write.content.includes("https://")), "沙盒源料绝不含 URL");
     assert.match(writes[0]!.sessionId, /^[0-9a-f]{32}$/);
-    // 编辑任务：播报日期 + 四件套工具面（沙盒两腿 + search + submit）
+    // 编辑任务：播报日期 + 工具面（search + submit + 基座五件套）
     assert.equal(llmCalls.length, 1);
     assert.ok(llmCalls[0]!.task.startsWith(`播报日期：${DAY}\n`), llmCalls[0]!.task);
     assert.ok(llmCalls[0]!.task.includes("- 原神（最多 2 条）：news/topic-1.md（共 45 条）"), `分板块上限透传到编辑任务：${llmCalls[0]!.task}`);
-    assert.deepEqual(llmCalls[0]!.tools, ["sandbox_read", "sandbox_grep", "search", "submit_news_digest"]);
+    assert.deepEqual(llmCalls[0]!.tools, ["search", "submit_news_digest", "read", "write", "edit", "grep", "bash"]);
     assert.ok(writes[1]!.content.includes("- 上限：最多 2 条") && writes[1]!.content.includes("- 重点来源：原神"), `索引标注上限与重点来源：${writes[1]!.content}`);
     assert.equal(searchDepsResolved, 1, "搜索凭据在改写期才解析一次");
     assert.equal(enqueued.length, 1);

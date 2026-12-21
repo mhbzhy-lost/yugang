@@ -16,6 +16,7 @@
  * 只读快照深拷贝初始化，命中仅标提示不阻断；宿主也可经 kernelOptions.biliPool 显式透传）。
  */
 import { runCleanSubagent } from "../runner.ts";
+import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
@@ -26,6 +27,7 @@ import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types
 import {
   createResearchSubagentTools,
   probeResearchChannels,
+  researchSandboxScopeOf,
   researchToolNamesOf,
   type ResearchKernelOptions,
   type ResearchSubagentToolName,
@@ -156,6 +158,14 @@ export async function runResearchSubagent(input: ResearchSubagentInput): Promise
     maxSteps: input.maxSteps ?? RESEARCH_SUBAGENT_MAX_STEPS,
     timeoutMs: input.timeoutMs ?? RESEARCH_SUBAGENT_TIMEOUT_MS,
     signal: input.signal,
+    // 统一五件套基座：沙盒可用即挂载 read / write / edit / grep / bash（browser 抓包也写进这同一个 job:research:<jobId>），
+    // 结算前自动提取沙盒成品（research 结论可带图 / 文件回注），退出时销毁
+    sandbox: {
+      client: resolveSandboxClient(input.deps),
+      scopeKey: researchSandboxScopeOf(input.jobId),
+      mediaRoot: input.deps.mediaRoot,
+      harvestArtifacts: true,
+    },
   });
   const failure = failureSummaryOf(outcome, tracker, input.deps.prompts.messages);
   // 嵌套浏览器代理的用量并入本任务账本（按浏览器模型 provider/model 区分），随 settle 统一写进 var/usage/<day>/

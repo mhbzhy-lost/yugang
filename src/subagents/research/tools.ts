@@ -1,15 +1,16 @@
 /**
  * 调研子代理的内部工具面（Plan Wave 3 Task 7；Spec §2.2 / §3.2）。
  *
- *  - 7 个内部工具：`search` / `x_search` / `bili_search`（三条检索腿，直接复用 Wave 1 Task 4 抽出的纯内核，
+ *  - 5 个领域工具：`search` / `x_search` / `bili_search`（三条检索腿，直接复用 Wave 1 Task 4 抽出的纯内核，
  *    scopeKey = jobId，每任务额度锁按 jobId 生效）、`browser`（嵌套隔离浏览器子代理 `runBrowserSubagent`）、
- *    `sandbox_read` / `sandbox_grep`（只读翻看浏览器抓进沙盒的分片，绝不开放写 / 执行）、可选只读 `slang_lookup`；
+ *    可选只读 `slang_lookup`；标准五件套 `read` / `write` / `edit` / `grep` / `bash` 由 `runCleanSubagent` 基座统一挂载
+ *    （`src/subagents/sandbox-base.ts`，作用域 `job:research:<jobId>`，`browser` 抓包直接写进这同一个任务沙盒）；
  *  - **seen-links 严格防洗白（Review Focus #4）**：只有工具**显式**核验过的 URL 才以 `verifiedUrls` 交给运行器——
  *      • `search` / `x_search` / `bili_search`：对内核输出文本跑 `extractLinks`，与主鱼 `withSeenLinkHarvest` 同口径
  *        （内核已用 `cleanSearchText` 抹掉标题 / 摘要 / 推文正文里内嵌的 URL，输出里只剩结构化来源行；
  *        `bili_search` 内核刻意零 URL，所以天然不贡献任何链接，这里也绝不合成 BV 链接）；
  *      • `browser`：只上报 `runBrowserSubagent` 经 `validateBrowserUrl` 守卫核验过的 `verifiedFinalUrls`；
- *      • `sandbox_read` / `sandbox_grep` / `slang_lookup`：**永不**上报——页面正文里的链接对模型可见但只是资料，
+ *      • 五件套 / `slang_lookup`：**永不**上报——页面正文里的链接对模型可见但只是资料，
  *        总结正文里的 URL 同样不入白名单（运行器只收 `verifiedUrls`，绝不从文本正则提取）；
  *      • **EH 域名一律过滤**（2026-12-16 审查修复 F-8ad6c6386e48）：search / x_search 来源行与 browser verifiedFinalUrls 里
  *        命中 `isEhDomainUrl` 的链接绝不进 `verifiedUrls`（EH 只能由主鱼以 `mode: "eh"` 派单，普通调研绝不把 EH 链接洗进主鱼 seen-links），
@@ -40,7 +41,7 @@ import { execBiliSearchKernel, type BiliSearchPoolAccess } from "../../tools/bil
 import { tryAcquireBrowserLock } from "../../tools/browser-shared.ts";
 import { ScopeStateTable } from "../../tools/kernel-scope.ts";
 import type { KernelScope } from "../../tools/kernel-scope.ts";
-import { execSandboxOpKernel, resolveSandboxClient } from "../../tools/sandbox-shared.ts";
+import { resolveSandboxClient, subagentSandboxScopeOf } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import { execXSearchKernel } from "../../tools/x_search/tool.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
@@ -49,8 +50,13 @@ import { isEhDomainUrl } from "../eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../types.ts";
 
 /** 调研子代理的全部内部工具名（与 `agents/research/tools.json` 一一对应）。 */
-export const RESEARCH_SUBAGENT_TOOL_NAMES = Object.freeze(["search", "x_search", "bili_search", "browser", "sandbox_read", "sandbox_grep", "slang_lookup"] as const);
+export const RESEARCH_SUBAGENT_TOOL_NAMES = Object.freeze(["search", "x_search", "bili_search", "browser", "slang_lookup"] as const);
 export type ResearchSubagentToolName = (typeof RESEARCH_SUBAGENT_TOOL_NAMES)[number];
+
+/** 调研任务的一次性沙盒作用域：五件套基座与 browser 抓包落盘共用（`runCleanSubagent` 退出时销毁）。 */
+export function researchSandboxScopeOf(jobId: string): string {
+  return subagentSandboxScopeOf("research", jobId);
+}
 
 export type ResearchBrowserBlockReason = "disabled" | "unavailable" | "model_missing";
 
@@ -66,8 +72,6 @@ export interface ResearchChannels {
   readonly browser: boolean;
   /** browser 为 false 时的原因。 */
   readonly browserReason?: ResearchBrowserBlockReason;
-  /** 沙盒客户端可用。 */
-  readonly sandbox: boolean;
   /** 热开关开 + `deps.slangLookup` 已装配。 */
   readonly slang: boolean;
 }
@@ -121,12 +125,11 @@ export function probeResearchChannels(deps: ToolPackageDeps, conversationId: str
     biliSearch: hasSearchKey,
     browser,
     ...(browserReason !== undefined ? { browserReason } : {}),
-    sandbox: resolveSandboxClient(deps) !== undefined,
     slang: deps.slangEnabled?.() !== false && Boolean(deps.slangLookup),
   };
 }
 
-/** 由通道探测裁剪工具面：只装配已就绪的通道；`available` 缺省为全部 7 个。 */
+/** 由通道探测裁剪工具面：只装配已就绪的通道；`available` 缺省为全部 5 个。 */
 export function researchToolNamesOf(
   channels: ResearchChannels,
   available: readonly ResearchSubagentToolName[] = RESEARCH_SUBAGENT_TOOL_NAMES,
@@ -136,8 +139,6 @@ export function researchToolNamesOf(
     x_search: channels.xSearch,
     bili_search: channels.biliSearch,
     browser: channels.browser,
-    sandbox_read: channels.sandbox,
-    sandbox_grep: channels.sandbox,
     slang_lookup: channels.slang,
   };
   return available.filter((name) => gate[name]);
@@ -210,12 +211,12 @@ function searchObservation(output: KernelTextOutput["output"]): SubagentToolResu
   return verifiedUrls.length > 0 ? { text, verifiedUrls } : { text };
 }
 
-/** 沙盒只读观测：内容里的任何链接都只是资料，绝不上报。 */
-function sandboxObservation(output: KernelTextOutput["output"]): SubagentToolResult {
+/** 纯文本观测（slang_lookup 等）：内容里的任何链接都只是资料，绝不上报。 */
+function plainObservation(output: KernelTextOutput["output"]): SubagentToolResult {
   return { text: textOf(output) };
 }
 
-/** 浏览器观测回执（单轨抓包，无截屏提示）；沙盒路径供 sandbox_grep / sandbox_read 翻看。 */
+/** 浏览器观测回执（单轨抓包，无截屏提示）；沙盒路径供基座 grep / read 翻看。 */
 function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: string): string {
   const lines = [`[浏览器子代理结果] runId=${result.runId} steps=${result.steps.length}${result.aborted ? " (已中止/未完全结束)" : ""}`];
   if (result.error) lines.push(`状态说明：${result.error}`);
@@ -223,7 +224,7 @@ function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: 
   if (result.verifiedFinalUrls.length > 0) lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((u) => `- ${u}`).join("\n")}`);
   if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
   if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
-  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 sandbox_grep / sandbox_read 读取上述沙盒文件，核对完整正文、表格或长列表。");
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 grep / read 读取上述沙盒文件，核对完整正文、表格或长列表。");
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
   if (warnings.length > 0) lines.push(`告警：${warnings.join("；")}`);
   return lines.join("\n");
@@ -234,7 +235,8 @@ function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: 
 // =====================================================================================
 
 /**
- * 装配调研子代理的工具面。零网络、零 DB：浏览器客户端按需现建，沙盒客户端复用 `resolveSandboxClient`。
+ * 装配调研子代理的工具面。零网络、零 DB：浏览器客户端按需现建；沙盒客户端复用 `resolveSandboxClient`，
+ * 只给 browser 抓包落盘用（写进 `researchSandboxScopeOf(jobId)` 这同一个任务沙盒，五件套由运行器基座挂载）。
  */
 export function createResearchSubagentTools(input: ResearchSubagentToolsInput): { tools: SubagentTool[]; tracker: ResearchTracker } {
   const deps = input.deps;
@@ -248,6 +250,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
   const extraSecrets: readonly string[] = [];
   const browserClient = researchBrowserClientOf(deps);
   const sandboxClient = resolveSandboxClient(deps);
+  const researchScopeKey = researchSandboxScopeOf(input.jobId);
 
   const runIds: string[] = [];
   const verifiedByBrowser: string[] = [];
@@ -365,21 +368,6 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
       return searchObservation(output.output);
     }, ctx));
 
-  // ---- 只读沙盒：只开 read / grep，内容里的链接绝不上报 ----
-  add("sandbox_read", (args, ctx) =>
-    tracked(async () => {
-      if (!sandboxClient) throw new Error(messages["sandbox_read_unavailable"] ?? "sandbox_unavailable");
-      const output = await execSandboxOpKernel("read", { args: argsOf(args) as never, conversationId: input.conversationId, client: sandboxClient, messages, signal: ctx.signal });
-      return sandboxObservation(output.output);
-    }, ctx));
-
-  add("sandbox_grep", (args, ctx) =>
-    tracked(async () => {
-      if (!sandboxClient) throw new Error(messages["sandbox_grep_unavailable"] ?? "sandbox_unavailable");
-      const output = await execSandboxOpKernel("grep", { args: argsOf(args) as never, conversationId: input.conversationId, client: sandboxClient, messages, signal: ctx.signal });
-      return sandboxObservation(output.output);
-    }, ctx));
-
   // ---- 可选只读热梗百科：复用主鱼注册体（工厂期建一次），轮标识换成 jobId（每任务 3 次上限由 SLANG_MAX_PER_ROUND 机械生效） ----
   const slangRegistration = visible.has("slang_lookup")
     ? createSlangLookupTool(
@@ -405,7 +393,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
       if (!slangRegistration) return { text: "slang_unavailable", isError: true };
       const result = await slangRegistration.execute(argsOf(args) as never, slangApi as never, { abortSignal: ctx.signal } as never);
       if (!("output" in result) || !Array.isArray(result.output)) return { text: "slang_unavailable", isError: true };
-      return sandboxObservation(result.output as KernelTextOutput["output"]);
+      return plainObservation(result.output as KernelTextOutput["output"]);
     }, ctx));
 
   // ---- 隔离浏览器：热开关 → 参数 → jobId 限额 → 全局单飞锁 → 嵌套代理 → finally 先 close 再释放锁 ----
@@ -456,7 +444,8 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         runIds.push(runId);
         const sandboxSink = createBrowserSandboxSink({
           runId,
-          conversationId: input.conversationId,
+          // 抓包写进本次 research 任务自己的沙盒作用域（与五件套基座同源），任务结束随 runCleanSubagent 一并销毁
+          conversationId: researchScopeKey,
           ...(sandboxClient ? { sandboxClient } : {}),
           extraSecrets,
         });

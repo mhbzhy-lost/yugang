@@ -27,7 +27,10 @@ import {
 import { sanitizeExternalText, sanitizeSubagentSummary, sanitizeUrl } from "../external/sanitize.ts";
 import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import { getStreamTiming } from "../model/models.ts";
+import { destroySandboxScope } from "../tools/sandbox-shared.ts";
+import { harvestSubagentSandboxArtifacts, prepareBaseSandbox } from "./sandbox-base.ts";
 import type {
+  CleanSubagentSandboxOptions,
   ForkContextSnapshot,
   SubagentModelRef,
   SubagentModels,
@@ -80,6 +83,8 @@ export interface CleanSubagentOptions {
   readonly reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   readonly maxTokens?: number;
   readonly extraSecrets?: readonly string[];
+  /** 统一五件套沙盒基座（可选）：给了 `sandbox.client` 即自动挂载 read / write / edit / grep / bash 并在退出时销毁任务沙盒。 */
+  readonly sandbox?: CleanSubagentSandboxOptions;
 }
 
 export interface ForkSubagentOptions {
@@ -273,9 +278,9 @@ function finish(
 }
 
 /**
- * Clean 模式：独立 system prompt 的多步工具循环。
+ * Clean 模式：独立 system prompt 的多步工具循环（不含沙盒基座接入，入口见 `runCleanSubagent`）。
  */
-export async function runCleanSubagent(options: CleanSubagentOptions): Promise<SubagentOutcome> {
+async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutcome> {
   const run: RunContext = { startedAt: Date.now(), secrets: options.extraSecrets ?? [] };
   const maxSteps = Math.max(1, options.maxSteps ?? DEFAULT_CLEAN_MAX_STEPS);
   const runSignal = combineSignal(options.signal, options.timeoutMs ?? DEFAULT_CLEAN_TIMEOUT_MS);
@@ -362,6 +367,44 @@ export async function runCleanSubagent(options: CleanSubagentOptions): Promise<S
     if (turn.stopped) {
       // 工具已自行交付：不再发总结轮 LLM；缺省 summary 为空串而非 empty_summary 失败
       return finish("ok", turn.terminalSummary ? sanitizeSubagentSummary(turn.terminalSummary, { secrets: run.secrets }) : "", verifiedUrls, mediaPaths, usage, steps, run);
+    }
+  }
+}
+
+/**
+ * Clean 模式入口：独立 system prompt 的多步工具循环 + 统一五件套沙盒基座。
+ *  - 有 `sandbox.client` 时自动追加 `read` / `write` / `edit` / `grep` / `bash`（Schema 与说明单一真源是 src/tools/ 下五个工具包；
+ *    领域工具与之重名直接抛 `sandbox_base_tool_conflict`），没有则整体裁剪，离线降级与纯领域单测零破坏；
+ *  - 无论 ok / failed / aborted / 抛错，退出时 finally 必 `destroySandboxScope` 回收任务沙盒（`destroyOnExit` 缺省 true）；
+ *  - `sandbox.harvestArtifacts` 开启（仅 eh / research）且本次调用过 write / edit / bash 并成功收口时，销毁前自动把沙盒成品
+ *    提取落盘 `<mediaRoot>/sandbox/` 并回填 `mediaPaths` / `filePaths`，总结里的裸沙盒路径同步替换为导出路径。
+ */
+export async function runCleanSubagent(options: CleanSubagentOptions): Promise<SubagentOutcome> {
+  const base = prepareBaseSandbox(options);
+  try {
+    const outcome = await runCleanLoop(base ? { ...options, tools: [...options.tools, ...base.tools] } : options);
+    const sandbox = options.sandbox;
+    if (!base || !sandbox || sandbox.harvestArtifacts !== true || outcome.status !== "ok" || !base.tracker.mutated || sandbox.mediaRoot === undefined) {
+      return outcome;
+    }
+    const harvested = await harvestSubagentSandboxArtifacts({
+      client: base.client,
+      scopeKey: base.scopeKey,
+      mediaRoot: sandbox.mediaRoot,
+      summary: outcome.summary,
+    }).catch(() => undefined);
+    if (!harvested) return outcome;
+    return {
+      ...outcome,
+      summary: harvested.summary,
+      mediaPaths: [...outcome.mediaPaths, ...harvested.mediaPaths],
+      ...(harvested.filePaths.length > 0 ? { filePaths: harvested.filePaths } : {}),
+    };
+  } finally {
+    if (base && (options.sandbox?.destroyOnExit ?? true)) {
+      await destroySandboxScope(base.client, base.scopeKey, undefined, (err) =>
+        console.warn(`[subagent:${options.agentName}] sandbox destroy failed`, err instanceof Error ? err.message : err),
+      );
     }
   }
 }

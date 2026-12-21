@@ -19,6 +19,8 @@ import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
 import { loadAgentBundle, loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
+import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
+import type { SandboxClient } from "../src/sandbox/client.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import type { SubmitRoundInput } from "../src/app/rounds.ts";
 import { MEMORY_SUBAGENT_RESULT_KIND } from "../src/compact.ts";
@@ -1109,4 +1111,93 @@ test("normalizeMemeIngestRef：去括号 / 反斜杠转正斜杠 / 去前导 ./"
   assert.equal(normalizeMemeIngestRef("inbound\\a.gif"), "inbound/a.gif");
   assert.equal(normalizeMemeIngestRef("./inbound/a.gif"), "inbound/a.gif");
   assert.equal(normalizeMemeIngestRef(""), "");
+});
+
+// ───────────────────────── 统一五件套沙盒基座（src/subagents/sandbox-base.ts） ─────────────────────────
+
+test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 meme_* 工具之后追加 read / write / edit / grep / bash（job:meme-ingest:<jobId>），任务结束无论成败销毁沙盒；没配沙盒则一件都不追加", async () => {
+  const expectedSession = sandboxSessionIdOf("job:meme-ingest:job-sandbox");
+  const destroyCalls: string[] = [];
+  const client = {
+    exec: async () => ({ signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: [], stdout: "", stderr: "", exitCode: 0 }),
+    read: async () => ({ path: "x", content: "", totalLines: 0, startLine: 0, endLine: 0, truncated: false }),
+    write: async () => ({ path: "x", bytes: 0 }),
+    edit: async () => ({ path: "x", replacements: 0 }),
+    grep: async () => ({ matches: [], truncated: false }),
+    writeBinary: async () => ({ path: "x", bytes: 0 }),
+    readBinary: async () => {
+      throw new Error("not used");
+    },
+    destroy: async (req: { sessionId: string }) => {
+      destroyCalls.push(req.sessionId);
+      return { sessionId: req.sessionId, destroyed: true };
+    },
+  } as unknown as SandboxClient;
+  // ① 有沙盒：挂载 + 销毁
+  const fixture = makeFixture({ replies: [textMsg("库里没有。")] });
+  const result = await runMemeIngestSubagent({
+    conversationId: CONV,
+    jobId: "job-sandbox",
+    task: "查库",
+    refs: [],
+    fromInbox: false,
+    isMaster: false,
+    signal: new AbortController().signal,
+    deps: { ...fixture.deps, sandboxClient: client } as ToolPackageDeps,
+    messages: MESSAGES,
+    systemPrompt: BUNDLE.systemPrompt,
+    specs: BUNDLE.tools,
+    models: fixture.deps.models as never,
+    candidates: [MAIN_REF],
+    recentMessages: [],
+  });
+  const names = toolNamesOf(fixture.calls[0]!);
+  assert.deepEqual(names.slice(-5), ["read", "write", "edit", "grep", "bash"], "基座五件套固定顺序追加在 meme_* 工具之后");
+  assert.ok(names.slice(0, -5).every((n) => !["read", "write", "edit", "grep", "bash"].includes(n)), "领域工具（按权限裁剪）在前、五件套在后，互不重名");
+  assert.deepEqual(destroyCalls, [expectedSession], "退出时销毁 job:meme-ingest:<jobId> 沙盒");
+  assert.deepEqual(result.outcome.mediaPaths, []);
+  // ② 中止结局同样销毁
+  const hanging = makeFixture({
+    replies: [({ signal }) => new Promise<AssistantMessage>((resolve) => { signal?.addEventListener("abort", () => resolve(asst([], "aborted")), { once: true }); })],
+  });
+  const controller = new AbortController();
+  const pending = runMemeIngestSubagent({
+    conversationId: CONV,
+    jobId: "job-sandbox-2",
+    task: "查库",
+    refs: [],
+    fromInbox: false,
+    isMaster: false,
+    signal: controller.signal,
+    deps: { ...hanging.deps, sandboxClient: client } as ToolPackageDeps,
+    messages: MESSAGES,
+    systemPrompt: BUNDLE.systemPrompt,
+    specs: BUNDLE.tools,
+    models: hanging.deps.models as never,
+    candidates: [MAIN_REF],
+    recentMessages: [],
+  });
+  setTimeout(() => controller.abort(), 5);
+  const aborted = await pending;
+  assert.equal(aborted.outcome.status, "aborted");
+  assert.deepEqual(destroyCalls, [expectedSession, sandboxSessionIdOf("job:meme-ingest:job-sandbox-2")], "中止退出同样销毁");
+  // ③ 没配沙盒：一件都不追加
+  const plain = makeFixture({ replies: [textMsg("库里没有。")] });
+  await runMemeIngestSubagent({
+    conversationId: CONV,
+    jobId: "job-plain",
+    task: "查库",
+    refs: [],
+    fromInbox: false,
+    isMaster: false,
+    signal: new AbortController().signal,
+    deps: plain.deps as ToolPackageDeps,
+    messages: MESSAGES,
+    systemPrompt: BUNDLE.systemPrompt,
+    specs: BUNDLE.tools,
+    models: plain.deps.models as never,
+    candidates: [MAIN_REF],
+    recentMessages: [],
+  });
+  assert.equal(toolNamesOf(plain.calls[0]!).includes("bash"), false, "没有 sandboxClient / sandboxUrl 时五件套整体裁剪");
 });

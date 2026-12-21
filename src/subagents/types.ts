@@ -6,6 +6,7 @@
  * 本文件零运行时依赖，只放类型。
  */
 import type { Message, Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { SandboxClient } from "../sandbox/client.ts";
 
 export type SubagentStatus = "ok" | "failed" | "aborted";
 
@@ -73,11 +74,36 @@ export interface SubagentOutcome {
   readonly summary: string;
   readonly verifiedUrls: readonly string[];
   readonly mediaPaths: readonly string[];
+  /**
+   * 子代理沙盒自动收获的非图片可出站文件（`sandbox/<ts>-<hex>-pack.zip` 等，相对 mediaRoot，后缀在出口 FILE_EXT 白名单内）；
+   * 仅 `sandbox.harvestArtifacts` 开启且本次真的产出了文件时存在。
+   */
+  readonly filePaths?: readonly string[];
   readonly usage: readonly SubagentUsageEntry[];
   readonly error?: string;
   readonly steps: number;
   readonly durationMs: number;
   readonly ttftMs?: number;
+}
+
+/**
+ * `runCleanSubagent` 的统一五件套沙盒基座配置（src/subagents/sandbox-base.ts）：给了 `client` 才挂载
+ * `read` / `write` / `edit` / `grep` / `bash`（Schema 单一真源是 src/tools/ 下五个工具包），否则整体裁剪、零破坏离线单测。
+ */
+export interface CleanSubagentSandboxOptions {
+  readonly client?: SandboxClient;
+  /** 任务作用域键；缺省 `subagentSandboxScopeOf(agentName, randomUUID())`（`job:<agent>:<runId>`，news 为 `run:news:<runId>`）。 */
+  readonly scopeKey?: string;
+  readonly mediaRoot?: string;
+  /** 任务帧附带的初始合法媒体相对路径（如 inbound/*、eh/*），在首次 bash 时懒同步进任务沙盒。 */
+  readonly initialMediaRefs?: readonly string[];
+  /**
+   * 默认 true：runCleanSubagent 退出时 finally 自动 `destroySandboxScope`（独立 5s 超时 signal，不复用已 aborted 的 runSignal，
+   * 遇 409 session_busy 退避 250ms 重试 1 次）；无论 ok / failed / aborted / 抛错都回收。
+   */
+  readonly destroyOnExit?: boolean;
+  /** 默认 false：仅对需要回注 / 交付沙盒成品的子代理（eh / research）开启结算前自动产物收获，draw / meme-ingest / news 不开启，避免无消费方孤儿文件落盘。 */
+  readonly harvestArtifacts?: boolean;
 }
 
 /** pi-ai `ModelRef` 子集：provider + modelId，经 `models.getModel()` 解析成带凭据与代理的 `Model`。 */
