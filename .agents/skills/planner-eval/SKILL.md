@@ -24,6 +24,16 @@ description: Use when evaluating, observing, or auditing 鱼缸's group-chat eng
 | 降级率 | `guide_fallback` / (`planner` + `guide_fallback`)，健康应接近 0 |
 | 放行开口率 | 放行后 `outcome.spokeCount > 0` / 已回报的放行拍；`silent_allow` = 放行却沉默（主鱼自己选了不说话或出口被拒），`未回报` = 在途 / 尚未落盘 |
 | 裁判耗时 | 只统计触碰裁判的拍（`planner` + `guide_fallback`）的 `elapsedMs`，P50 / P95 nearest-rank |
+| 拍晚切 | 拍满 `freeSeconds` 后若最近约 `min(8s, 拍长/3)` 内刚收到消息，`engage-next` 会顺延等静默再切拍（把「先发图、几秒后补配文」留在同一拍），自满拍起最多顺延 `min(20s, 拍长)`；主鱼忙、被让行或宵禁时不顺延。`decision` 的 `at` 因此可能比「上一拍 + freeSeconds」晚最多 20s——是设计行为不是裁判卡顿，`elapsedMs` 不含顺延 |
+
+## 裁判能看到什么（判读 skip / allow 前先对齐可见面）
+
+- **可见、可当事实**：`[本拍附图]` 段里的缩略图（正文对应 `[图片#N inbound/…]`，最多 3 张、GIF 最多 2 帧，仅当 `models.planner` 配了识图候选时才附，附图准备有独立 5s 超时，超时降级纯文本）；`[图片 inbound/…：一句话]`（主鱼此前 `look` 过这张群图后回写的摘要，内存 LRU、进程重启即空）；行尾 `[引用原文] 谁：「…」`（引用的原始消息，方括号已全角化）。
+- **不可见**：裸 `[图片 …]`（无 `#N` 也无摘要冒号）、`[视频 …]`、`[转发合集]`、外部链接正文——裁判只有占位符或标题。
+- **对判读的影响**：
+  - skip 抽样里群友发的是裸 `[图片 …]`（裁判看不见）→ 裁判 skip 属正常，不计假阴性；若群里频繁出现「群友贴图求助但裁判盲」，先查 `models.planner` 是否配了识图候选、主鱼此前是否 `look` 过（摘要回写），不要先改裁判提示词；
+  - skip 抽样里群友贴的是**可见**的报错截图 / 面板 / 聊天记录（带缩略图或摘要）且明显在求助 → 记假阴性，对照该人格 `prompt/personas/<名>/engage.md` 是否把沉默条件写成「无配文截图一律跳过」；
+  - allow 抽样里 `angle` 写出了视频 / 外链的具体剧情、或「图里画了什么」而材料里只有占位符 → 记**越界脑补**，对照 `agents/engage-planner/system.md` 的媒体三档规则与 `prompt/messages.md` 的 `engage_policy_planner_line` 纠偏文案是否生效。
 
 ## 标准执行步骤（3 步）
 
@@ -39,7 +49,7 @@ description: Use when evaluating, observing, or auditing 鱼缸's group-chat eng
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/planner.ts --cases skip --days 3 --limit 20 </dev/null
    ```
 
-3. 查**假阳性**（不该接却放行、放行后主鱼又沉默）：先看 `silent_allow`（放行却沉默，主鱼用脚投票的「不该接」），再看 `allow`（planner 放行的 reason / angle 是否站得住、主鱼接得是否自然）：
+3. 查**假阳性**（不该接却放行、放行后主鱼又沉默）：先看 `silent_allow`（放行却沉默，主鱼用脚投票的「不该接」），再看 `allow`（planner 放行的 reason / angle 是否站得住、`angle` 是否只写 4–15 字选点锚而没有替主鱼写台词或对不可见的视频 / 外链编内容、主鱼接得是否自然）：
 
    ```bash
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/planner.ts --cases silent_allow --days 3 --limit 15 </dev/null
@@ -55,7 +65,7 @@ description: Use when evaluating, observing, or auditing 鱼缸's group-chat eng
 | 通过率 / 拒绝率 | planner 通过率落在群活跃度相称的区间（日常闲聊为主、被点名 / 追问 / 熟领域话题能放行），skip 抽样里的原话大多是「确实不必接」 | skip 抽样里频繁出现明显对主鱼说话 / 追问 / 熟领域原话 → 先核对 `models.planner` 是否就是预期模型（报表「模型」行），再评估润色 `agents/engage-planner/system.md` 的 reply 依据（另行决策，改后跑 `npm run prompts`）；通过率极高且群友嫌刷屏 → 评估 `engage.byGroup.<群号>.freeSeconds` 降频而非改裁判 |
 | 放行开口转化 | 放行开口率高，`silent_allow` 占放行拍比例低；silent_allow 抽样里的原话确实是「接不接都行」 | silent_allow 偏高且原话本该好接 → 多半是主鱼层问题（人格 / 场合规则 / 出口被拒），转 `yugang-prompt-eval` 或看 `零出口轮` 日志，不要改裁判；silent_allow 的原话明显不该放行 → 同「假阳性」处理 |
 | 降级率与延迟 | 降级率接近 0；裁判耗时 P95 远低于 20s 超时；token 以 cacheRead 为主（system prompt 命中前缀缓存） | `planner_model_missing` → `fish.sh ping` 核 `planner` 角色与 `models.byGroup`；`planner_failed` / `planner_aborted` 持续 → 查 `models.planner` 连通性 / 额度（`fish.sh quota`）与熔断日志；`planner_no_decision` 频繁 → 裁判未调 `submit_engage_decision`，核对模型工具调用能力或换 `planner` 模型；P95 逼近 20s → 换更快的 `planner` 模型 |
-| 假阴性 / 假阳性抽检 | skip 与 allow 抽样各看 15–20 条，判错（明显该接却 skip / 明显不该接却放行）占比低且无系统性偏向 | 单群系统性偏向 → 先看按群明细的 Top 拒绝原因是否同一类套话（如一律「闲聊无需介入」），对应补 system.md 的 reply 依据；全局偏向 → 对比换 `planner` 模型前后的报表 |
+| 假阴性 / 假阳性抽检 | skip 与 allow 抽样各看 15–20 条，判错（明显该接却 skip / 明显不该接却放行）占比低且无系统性偏向，allow 的 `angle` 无对不可见视频 / 外链的越界脑补 | 单群系统性偏向 → 先看按群明细的 Top 拒绝原因是否同一类套话（如一律「闲聊无需介入」），对应补 system.md 的 reply 依据；全局偏向 → 对比换 `planner` 模型前后的报表；`angle` 频繁脑补不可见内容 → 核对 `agents/engage-planner/system.md` 的媒体三档规则是否仍在、`models.planner` 是否换成了不遵守长指令的模型 |
 
 ## 固定输出模板
 
@@ -78,7 +88,7 @@ description: Use when evaluating, observing, or auditing 鱼缸's group-chat eng
 ### 假阴性 / 假阳性抽检
 - skip 抽样（近 3 天 K 条）：<明显该接却被拒的条数与原话摘录；无则写「未发现」>
 - silent_allow 抽样（K 条）：<原话是否本该好接、偏向主鱼层还是裁判层；无则写「未发现」>
-- allow 抽样（K 条）：<reason / angle 是否站得住、主鱼接话是否自然；无则写「未发现」>
+- allow 抽样（K 条）：<reason / angle 是否站得住、有无对不可见视频 / 外链的越界脑补、主鱼接话是否自然；无则写「未发现」>
 - 降级归因：<Top 降级原因前缀与对应处置；降级率 0 则写「无降级」>
 
 ### 下一步建议

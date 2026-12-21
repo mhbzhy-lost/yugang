@@ -16,6 +16,8 @@
 | 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
 | 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
 | 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
+| 裁判能看到什么 | **裁判媒体可见面三档** | `src/engage-policy/planner-agent.ts`：可见可当事实 = `[图片#N inbound/…]` 本拍缩略图（`[本拍附图]` 段，≤ 3 张、GIF ≤ 2 帧，仅 `models.planner` 有识图候选时附、独立 5s 准备超时）+ `[图片 inbound/…：摘要]`（主鱼此前 `look` 回写的看图摘要，进程级内存 LRU `src/media/image-digest-cache.ts`，重启即空）+ 行尾 `[引用原文] 谁：「…」`；不可见 = 裸 `[图片 …]`、`[视频 …]`、`[转发合集]`、外链正文 |
+| 拍末尾静默防硬切 | `engage-next` 尾静默结算 | `src/channel/engage-next.ts`：满 `freeSeconds` 时若最近 `min(8s, 拍长/3)` 内刚收到消息则顺延等静默再切拍（把「先发图、几秒后补配文」留在同一拍），自满拍起最多顺延 `min(20s, 拍长)`；判据用状态机 `now()` 记的 `lastCollectAt`，不读 `message.at` |
 | 离线回放 / 红绿灯评测 | `style:replay` / `style:eval` | `scripts/style-replay.ts`（纯 `MemoryStorage`，不碰库、不发 QQ）/ `scripts/style-eval.ts`（关联 `chatlog` 与 `planner-log`） |
 
 ### 仓内硬约束（守卫测试直接拦截）
@@ -52,6 +54,7 @@
 4. **语感锚点过泛导致串味**：`claude` 放宽日常发言后冒出「我瞅瞅」「可不嘛」这类豪爽口吻，偏离书卷客气底色 → 用角色专属语境微句钉死用词质感，不靠堆禁词表；
 5. **事后挪目标不复测**：某轮调 `gemini` 看到 R3 主场 `P50=33 / >28字=53%` 红灯后直接放宽 `engage.md` 到 `24/35%` 并删掉 `group.md` 短句锚点，却未补跑 R4 → 量化键同时是 `style-drift` 触发阈值，任何改动后都必须重跑回放并完整贴出红黄绿灯汇总表；
 6. **前馈与闭环左右互搏**：静态 `group.md` 写死窄带字数（如「一句话十几二十字点到位就收」）会把模型钉在等长句区间，与 `short_ratio` / `multi_msg_ratio` 闭环对着拉 → 启用 `short_ratio` / `multi_msg_ratio` 时务必同步松绑 `group.md`，允许两三字脱口而出与自然拆条连发，同时保持 `say_*` 硬上限（`SAY_ROUND_LIMIT = 6`）对模型完全静默。
+7. **「纯无字刷图跳过」一刀切 + `angle` 越界脑补**：曾在 `engage.md` 把沉默条件写成「纯无字刷图 / 无配文截图一律不接」，裁判连报错截图、用量面板、聊天记录这类有实质信息量的无配文截图也一并跳过（群友贴报错求救命没人理）；另一头，裁判对只见标题的 B 站链接 / 视频占位凭字面编具体段子塞进 `angle`，主鱼照着演说错了内容 → 正解是**沉默条件只限定在「纯无字表情包或无信息量贴图刷屏（有实质信息量的截图除外）」，`angle` 只写 4–15 字选点锚（绝不替主鱼写台词、绝不对未见实内容的视频 / 外链 / 未附图编造事实，只给开放切入如「先看内容再接他那句话」）**；复盘时先分清裁判媒体可见面三档（见第一节），并把「切入提示与实看事实不符时以真实内容为准」的纠偏权落在 `prompt/messages.md` 的 `engage_policy_planner_line` 与 `prompt/scenes/group.md`，而不是在 `engage.md` 堆禁令。
 
 ---
 
