@@ -14,11 +14,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryStorage } from "@earendil-works/pi-durable";
-import { openFish } from "../src/harness.ts";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
+import { openFish, type Fish } from "../src/harness.ts";
+import { parseWatchCommand, runWatchCommand } from "../src/commands/watch.ts";
 import { replaceWatched, watchedMapFor, type WatchedMap } from "../src/qq/watch-state.ts";
 import type { WatchedPerson } from "../src/store.ts";
+import type { ChannelMessage } from "../src/channel/types.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -70,10 +72,6 @@ function boot() {
     // 每一轮都当成主人触发（本轮身份闸只认 triggerOf）
     triggerOf: () => ({ messageId: 1, mentionsBot: true, userId: 1 }),
     groupMembersOf: async () => members,
-    onWatchChanged: (_conversationId, people) => {
-      changed.push(people.map((p) => p.userId));
-      replaceWatched(mirror, "qq:group:42", people);
-    },
   });
   return {
     faux,
@@ -81,62 +79,66 @@ function boot() {
     mirror,
     changed,
     model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    // `/关注` 机械命令的依赖：与宿主 runtime 同款接线（名单变更整份交给宿主镜像）
+    commandDeps(open: Fish, conversationId: string) {
+      return {
+        getFish: () => open,
+        ctx,
+        master: "1",
+        groupMembersOf: async () => members,
+        onWatchChanged: (id: string, people: readonly WatchedPerson[]) => {
+          assert.equal(id, conversationId, "名单变更通知必须带回发生变更的会话");
+          changed.push(people.map((p) => p.userId));
+          replaceWatched(mirror, "qq:group:42", [...people]);
+        },
+      };
+    },
     dropMember(userId: string) {
       members = members.filter((m) => m.userId !== userId);
     },
   };
 }
 
-test("watch add→remove：内存镜像立即撤权，退群的人也能被移除", async () => {
-  const { faux, fish, mirror, changed, model, dropMember } = boot();
-  const open = await fish;
-  try {
-    await open.group("qq:group:42");
-    const root = await open.harness.root(ctx, { agent: { model } });
+const MASTER_MSG = { chatKey: "qq:group:42", userId: "1", text: "/关注", mentionsBot: false, messageId: 1 } as ChannelMessage;
 
-    faux.setResponses([
-      // watch 是静态 eager 工具，工具面上直接可见可调
-      fauxAssistantMessage([fauxToolCall("watch", { action: "add", userId: "2000", note: "叫他宝宝" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("记住了"),
-    ]);
-    await (await root.submit({ type: "input", content: "关注张三" }, ctx)).wait(ctx);
-    assert.equal(mirror.get("qq:group:42")?.has("2000"), true);
+function mustParse(text: string) {
+  const cmd = parseWatchCommand(text);
+  assert.ok(cmd !== null, `${text} 必须被识别为 /关注 命令`);
+  return cmd;
+}
+
+test("/关注 → /取消关注：内存镜像立即撤权，退群的人也能被移除", async () => {
+  const rig = boot();
+  const open = await rig.fish;
+  try {
+    const conv = (await open.group("qq:group:42")) as Conversation;
+    const deps = rig.commandDeps(open, String(conv.id));
+    assert.equal(await runWatchCommand(deps, conv, MASTER_MSG, mustParse("/关注 2000 叫他宝宝")), "记住了：张三(2000)——叫他宝宝");
+    assert.equal(rig.mirror.get("qq:group:42")?.has("2000"), true);
 
     // 张三退群：群成员名单里已经没有他，remove 仍然必须成功
-    dropMember("2000");
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("watch", { action: "remove", userId: "2000" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("不记了"),
-    ]);
-    await (await root.submit({ type: "input", content: "别关注了" }, ctx)).wait(ctx);
+    rig.dropMember("2000");
+    assert.equal(await runWatchCommand(deps, conv, MASTER_MSG, mustParse("/取消关注 2000")), "不再关注 2000 了");
 
-    assert.equal(mirror.has("qq:group:42"), false, "撤销后内存镜像还留着人 → 同进程内他仍能让鱼主动 @");
-    assert.deepEqual(changed.at(-1), [], "onChanged 必须推整份名单（这里应该已经空了）");
+    assert.equal(rig.mirror.has("qq:group:42"), false, "撤销后内存镜像还留着人 → 同进程内他仍能让鱼主动 @");
+    assert.deepEqual(rig.changed.at(-1), [], "onChanged 必须推整份名单（这里应该已经空了）");
   } finally {
     await open.close();
   }
 });
 
-test("watch remove 不依赖群成员名单：退群的人照样能撤销", async () => {
-  const { faux, fish, mirror, model, dropMember } = boot();
-  const open = await fish;
+test("/取消关注 不依赖群成员名单：退群的人照样能撤销", async () => {
+  const rig = boot();
+  const open = await rig.fish;
   try {
-    const root = await open.harness.root(ctx, { agent: { model } });
-    await open.group("qq:group:42");
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("watch", { action: "add", userId: "2001", note: "留意" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("好"),
-    ]);
-    await (await root.submit({ type: "input", content: "关注李四" }, ctx)).wait(ctx);
-    assert.equal(mirror.get("qq:group:42")?.has("2001"), true);
+    const conv = (await open.group("qq:group:42")) as Conversation;
+    const deps = rig.commandDeps(open, String(conv.id));
+    await runWatchCommand(deps, conv, MASTER_MSG, mustParse("/关注 2001 留意"));
+    assert.equal(rig.mirror.get("qq:group:42")?.has("2001"), true);
 
-    dropMember("2001");
-    faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("watch", { action: "remove", userId: "2001" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage("好"),
-    ]);
-    await (await root.submit({ type: "input", content: "不关注了" }, ctx)).wait(ctx);
-    assert.equal(mirror.get("qq:group:42")?.has("2001") ?? false, false);
+    rig.dropMember("2001");
+    await runWatchCommand(deps, conv, MASTER_MSG, mustParse("/取消关注 2001"));
+    assert.equal(rig.mirror.get("qq:group:42")?.has("2001") ?? false, false);
   } finally {
     await open.close();
   }

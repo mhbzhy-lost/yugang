@@ -219,9 +219,9 @@ test("ref 可直接通过 say_media 校验并入 outbox（相对 MEDIA_ROOT 的 
 
 // ─── 静态隔离 ───
 
-test("screenshot_messages 归入 GROUP_ONLY_TOOL_NAMES（4 个，2026-12-21 裁撤 dispatch_sandbox）且在 skipsSeenLinkHarvest 豁免名单", () => {
+test("screenshot_messages 归入 GROUP_ONLY_TOOL_NAMES（3 个，2026-12-22 watch 迁出工具面）且在 skipsSeenLinkHarvest 豁免名单", () => {
   assert.ok(GROUP_ONLY_TOOL_NAMES.has("screenshot_messages"));
-  assert.equal(GROUP_ONLY_TOOL_NAMES.size, 4);
+  assert.equal(GROUP_ONLY_TOOL_NAMES.size, 3);
   assert.equal(skipsSeenLinkHarvest("screenshot_messages"), true, "回执里的 URL 绝不进本轮 seen-links 白名单");
 });
 

@@ -5,8 +5,9 @@
  *    在建会话时静态剔除（`{ remove: [configReg] }`，零加载，不靠提示词）；
  *  - `GROUP_ONLY_TOOL_NAMES`：仅群聊可见的工具（2026-12-16 工具面瘦身 §2.5）——私聊建会话时静态剔除
  *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 13 个（2026-12-22 主鱼瘦身：五件套 read / write / edit / grep / bash 下沉为
- *    子代理内部包、新增群聊与私聊共用的 dispatch_coding；2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合）。
- *    screenshot_messages（2026-12-19 Phase 2 消息截图）按宿主是否注入渲染服务按需注册，注册时群聊 16 个；
+ *    子代理内部包、新增群聊与私聊共用的 dispatch_coding；2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合；
+ *    2026-12-22 回溯瘦身：meme 下沉为子代理内部包、watch 迁出为 /关注 机械命令、新增群聊与私聊共用的 recall_messages，私聊仍 13 个）。
+ *    screenshot_messages（2026-12-19 Phase 2 消息截图）按宿主是否注入渲染服务按需注册，注册时群聊 15 个；
  *    react（2026-12-21 恢复的贴表情工具）对群聊与私聊共用，不在任何一个隔离集合里。
  *    （2026-12-21 清理：dispatch_repo 工具包与 repo 子代理内核、dispatch_sandbox 与独立 sandbox 子代理均已整目录删除。）
  *
@@ -26,18 +27,17 @@ import { isPrivateChatKey } from "../channel/address.ts";
  */
 export const MASTER_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "config",
-  "watch",
 ]);
 
 /**
  * 仅私聊可见的工具：群聊会话（含 worker / 未知键）建会话时按注册对象静态剔除，模型零加载。
- * 其余主人工具（watch）注册即可见，由入口执行期核主人。
+ * config 同时属于主人专属集合：群聊会话里先被「主人 + 私聊」双闸拦下（静态剔除只是更早一层）。
  */
 export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
 
 /**
- * 仅群聊可见的工具（4 个）：私聊建会话时按注册对象静态剔除。
- *  - remind / watch：主人在群里点名 / 关注群友，私聊没有对象；
+ * 仅群聊可见的工具（3 个）：私聊建会话时按注册对象静态剔除。
+ *  - remind：主人在群里点名群友，私聊没有对象（特别关注名单已于 2026-12-22 迁出为 /关注 机械命令）；
  *  - dispatch_research（含 EH 薄分流）：重活派单面向群聊场景；
  *  - screenshot_messages：只能截当前 QQ 群的聊天记录，私聊没有对象（按需注册，未注入渲染服务时不在注册面）；
  *  - dispatch_meme_ingest 不在此列（2026-12-17 表情包管理改造 Wave 0）：主人私聊可派表情入库（Meme Manager），
@@ -45,7 +45,6 @@ export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
  */
 export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "remind",
-  "watch",
   "dispatch_research",
   "screenshot_messages",
 ]);

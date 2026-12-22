@@ -56,7 +56,7 @@ loopback `look`，只把围栏读到的图发给本机模型）；表情包管�
   `TOOL.md` 是唯一例外——它本来就是模型侧文字，只是随工具包放在 `src/tools/<name>/` 里
 - **加一个工具 = `src/tools/<name>/` 放四件套 `TOOL.md` + `schema.json` + `tool.ts`（+ 可选 `messages.json`），
   并在 `src/tools/loader.ts` 的 factory 名单加一行**，没有第三种位置；主鱼工具面全静态 eager（没有 deferred / tool_search / tool_catalog），
-  会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊静态剔除 4 个群聊专属工具，群聊与未知会话 fail-closed 剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
+  会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊静态剔除 3 个群聊专属工具，群聊与未知会话 fail-closed 剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
 - 想要看到实际渲染结果（含全部工具包、runtime 与会话路由矩阵）：`npm run prompts`
 
 ## 三层拼接：runtime → persona → scene
@@ -108,7 +108,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - **system prompt 的 section 全部来自本项目扩展**。pi-durable 不添加任何内置 section，
   transcript 里的 `pi.system` 只会出现 `runtime` / `persona` / `scene` / `ops` / `people`
   / `group_profile` / `memory` / `watched` / `conduct`（后五者按需占位，`conduct` 置于群聊末尾）。表情包库存不进 system：动态库存提前注入会让
-  openai-completions 前缀缓存整轮失效，改为引导模型直接调 `meme` 检索（见其 TOOL.md）。
+  openai-completions 前缀缓存整轮失效，改由 `say_meme` 与表情入库子代理内部的 `meme_search` / `meme_list` 经共用检索内核 `src/tools/meme/shared.ts` 完成（`meme` 已于 2026-12-22 下沉为子代理内部包）。
 - 剩下两处库内固定文本无法覆盖，已记录在此以备审查：
   - `Tool result unavailable: history ends before this call completed.`（上下文被截断时的占位）
   - 工具被 harness 拦下时写入的 `<harness>[error] ...</harness>` 包裹格式

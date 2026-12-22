@@ -19,7 +19,6 @@ import { buildShardRecallScope } from "../src/memory/scope.ts";
 import { renderMemoryTranscriptFromView } from "../src/compact.ts";
 import { createConfigTool } from "../src/tools/config/tool.ts";
 import { createReadTool } from "../src/tools/read/tool.ts";
-import { createWatchTool } from "../src/tools/watch/tool.ts";
 import { createLookTool } from "../src/tools/look/tool.ts";
 import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
 import { createMemeAddTool } from "../src/tools/meme_add/tool.ts";
@@ -101,7 +100,6 @@ test("多平台主人闸：只配微信主人时全部主人工具照常注册",
     chatKeyOf: () => "wechat:private:wx_master",
   };
   for (const [name, create] of [
-    ["watch", createWatchTool],
     ["config", createConfigTool],
     ["meme_import", createMemeImportTool],
     ["meme_add", createMemeAddTool],
@@ -112,7 +110,7 @@ test("多平台主人闸：只配微信主人时全部主人工具照常注册",
   // 五件套不依赖 master：没有任何主人配置时照样注册（群聊与私聊同权）
   const none = { ...base, masters: {} as Record<string, never> };
   assert.ok(createReadTool(manifests.get("read")!, none as never), "read 不依赖主人配置");
-  assert.equal(createWatchTool(manifests.get("watch")!, none as never), undefined);
+  assert.equal(createConfigTool(manifests.get("config")!, none as never), undefined, "config 没有主人配置时不注册");
 });
 
 test("多平台主人闸：config 对微信主人私聊放行，跨平台冒用与非主人拒绝（restart 的双闸由下方 config(action=restart) 用例覆盖）", async () => {
@@ -129,8 +127,8 @@ test("多平台主人闸：config 对微信主人私聊放行，跨平台冒用�
     triggerOf: () => ({ mentionsBot: false, userId }),
     chatKeyOf: () => chatKey,
   });
-  // 工具抛出的是渲染后的文案（config_locked / watch_no_master 两个 key 之一）
-  const lockedTexts = [prompts.messages["config_locked"], prompts.messages["watch_no_master"]].filter((t): t is string => typeof t === "string");
+  // 工具抛出的是渲染后的文案（config_locked）
+  const lockedTexts = [prompts.messages["config_locked"]].filter((t): t is string => typeof t === "string");
   const locked = (error: unknown): boolean => error instanceof Error && lockedTexts.some((text) => error.message.includes(text));
 
   // 放行：微信主人在微信私聊
@@ -141,17 +139,14 @@ test("多平台主人闸：config 对微信主人私聊放行，跨平台冒用�
   // 拒绝：QQ 主人号出现在微信会话（平台隔离）
   for (const [create, manifest, action] of [
     [createConfigTool, "config", { action: "read" }],
-    [createWatchTool, "watch", { action: "list" }],
   ] as const) {
     const tool = create(manifests.get(manifest)!, depsFor("wechat:private:1001", "1001") as never)!;
     await assert.rejects(() => tool.execute(action as never, masterApi("conv-impersonate"), ctx), locked, `${manifest} 拒绝 QQ 主人号冒用微信会话`);
   }
 
-  // 拒绝：微信群聊——config 连主人也拒（只认主人私聊）；write / watch 对非主人触发拒绝
+  // 拒绝：微信群聊——config 连主人也拒（只认主人私聊）
   const configGroup = createConfigTool(manifests.get("config")!, depsFor("wechat:group:room_1", "wx_master") as never)!;
   await assert.rejects(() => configGroup.execute({ action: "read" } as never, masterApi("conv-wx-group"), ctx), locked);
-  const watchStranger = createWatchTool(manifests.get("watch")!, depsFor("wechat:group:room_1", "wx_other") as never)!;
-  await assert.rejects(() => watchStranger.execute({ action: "list" } as never, masterApi("conv-wx-group"), ctx), locked);
 });
 
 test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触发 onLongWork、落盘 restart.notice.json 并回 ok: restarting（落盘目录经 restartDataDir 隔离，不触碰仓库 var/）", async (t) => {

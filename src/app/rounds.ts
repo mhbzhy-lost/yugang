@@ -456,6 +456,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundConv = new Map<string, Conversation>();
   const roundGifRefs = new Map<string, readonly string[]>();
   const roundMediaRefs = new Map<string, readonly string[]>();
+  // 本轮 recall_messages 命中的历史消息 id（screenshot_messages 锚点白名单凭据）：随轮登记、轮 finally 清理
+  const roundRecalledMsgIds = new Map<string, Set<string>>();
   const workingSent = new Map<string, Set<string>>();
   const drawStageSent = new Map<string, Set<string>>();
   const activeSubmitRounds = new Map<string, number>();
@@ -487,6 +489,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     roundConvOf: (roundId) => roundConv.get(roundId),
     gifRefsOf: (roundId) => roundGifRefs.get(roundId),
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
+    noteRecalledMessageIds: (roundId, ids) => {
+      const bucket = roundRecalledMsgIds.get(roundId) ?? new Set<string>();
+      for (const id of ids) bucket.add(id);
+      roundRecalledMsgIds.set(roundId, bucket);
+    },
+    recalledMessageIdsOf: (roundId) => roundRecalledMsgIds.get(roundId),
     workingSent,
     drawStageSent,
   };
@@ -638,6 +646,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           bypassOf.delete(subId);
           roundGifRefs.delete(subId);
           roundMediaRefs.delete(subId);
+          roundRecalledMsgIds.delete(subId);
           sayCalled.delete(subId);
           roundConv.delete(subId);
           workingSent.delete(subId);

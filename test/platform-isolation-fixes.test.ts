@@ -24,22 +24,21 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { MemoryStorage } from "@earendil-works/pi-durable";
-import { openFish } from "../src/harness.ts";
-import { WatchDoc } from "../src/store.ts";
+import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
+import { openFish, type Fish } from "../src/harness.ts";
+import type { WatchedPerson } from "../src/store.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import { engageModeOf } from "../src/channel/engage-mode.ts";
 import { formatSubjectId, platformOfChatKey } from "../src/channel/address.ts";
 import { planPrivateRoundImages } from "../src/qq/round-images.ts";
 import { withContext } from "../src/channel/debounce.ts";
 import { fenceReadablePath, isBlockedRepoPath, mastersOf } from "../src/tools/fs-shared.ts";
-import { createWatchTool } from "../src/tools/watch/tool.ts";
+import { runWatchCommand, type WatchCommandDeps } from "../src/commands/watch.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { ShrinkResult } from "../src/media/shrink-image.ts";
-import { LiveDoc } from "@earendil-works/pi-durable";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STATE_SRC = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
@@ -356,69 +355,66 @@ test("YUGANG_HOME 覆写后（微信状态目录不在 var/wechat）：改写后
   assert.equal(out.fenced, false, "媒体读路径的符号链接围栏同样拒绝");
 });
 
-// ───────────────────────── ⑬ watch：非数字平台 id ─────────────────────────
+// ───────────────────────── ⑬ /关注 命令：非数字平台 id ─────────────────────────
 
-function watchApi(conversationId: string, people: { userId: string; note: string; name?: string; at?: number }[] = []) {
-  const live = { run: { inputs: [{ round: 1 }] } };
-  const watch = { people };
-  return {
-    conversationId,
-    callId: "c1",
-    snapshot: async (doc: unknown) => (doc === LiveDoc ? live : doc === WatchDoc ? watch : undefined),
-    commit: async () => undefined,
-  } as never;
+function watchRig(members: { userId: string; nickname: string }[]) {
+  const watch = { people: [] as WatchedPerson[] };
+  const fish = {
+    prompts: { messages: prompts.messages },
+    harness: {
+      snapshot: async () => watch,
+      commit: async (fn: (tx: { doc: () => Promise<typeof watch> }) => Promise<void>) => {
+        await fn({ doc: async () => watch });
+      },
+    },
+  } as unknown as Fish;
+  const conv = { id: "conv-watch" } as unknown as Conversation;
+  const deps: WatchCommandDeps = {
+    getFish: () => fish,
+    ctx,
+    master: { qq: "1001", wechat: "wx_master" },
+    groupMembersOf: async () => members,
+  };
+  return { watch, conv, deps };
 }
 
-test("watch：微信 ilink 用户 id（含字母 / 下划线）可加入特别关注，非法 id 拒绝，主人按平台拦截", async (t) => {
-  const mediaRoot = tempDir("yg-watch-wx-");
-  t.after(() => rm(mediaRoot));
-  const deps = {
-    prompts,
-    mediaRoot,
-    masters: { qq: "1001", wechat: "wx_master" },
-    triggerOf: () => ({ mentionsBot: false, userId: "wx_master" }),
-    chatKeyOf: (conversationId: string) => (conversationId === "conv-wx-group" ? "wechat:group:room_1" : "qq:group:42"),
-    groupMembersOf: async (conversationId: string) =>
-      conversationId === "conv-wx-group"
-        ? [{ userId: "wx_friend_01", nickname: "朋友" }, { userId: "wx_master", nickname: "主人" }]
-        : [{ userId: "2000", nickname: "群友" }],
-  };
-  const watch = createWatchTool(manifests.get("watch")!, deps as never)!;
+const watchMsg = (chatKey: string, userId: string): ChannelMessage =>
+  ({ chatKey, userId, text: "/关注", mentionsBot: false, messageId: "m-1" }) as ChannelMessage;
 
-  // 微信群：字母下划线 id 通过形态校验，且在成员名单内 → 入名单
-  const added = (await watch.execute(
-    { action: "add", userId: "wx_friend_01", name: "朋友", note: "下次叫他宝宝" } as never,
-    watchApi("conv-wx-group"),
-    ctx,
-  )) as { output: { text: string }[] };
-  assert.doesNotMatch(added.output[0]?.text ?? "", /watch_need_id/);
-  // QQ 群仍可按数字号加（触发者是 QQ 主人）
-  const qqDeps = { ...deps, triggerOf: () => ({ mentionsBot: false, userId: "1001" }) };
-  const qqWatch = createWatchTool(manifests.get("watch")!, qqDeps as never)!;
-  await qqWatch.execute({ action: "add", userId: "2000", note: "群友" } as never, watchApi("conv-qq-group"), ctx);
+test("/关注 命令：微信 ilink 用户 id（含字母 / 下划线）可加入特别关注，非法 id 拒绝，主人按平台拦截", async () => {
+  // 微信群：字母下划线 id 由引用 / @ 机器给出（targetToken），通过形态校验且在成员名单内 → 入名单
+  const wx = watchRig([{ userId: "wx_friend_01", nickname: "朋友" }, { userId: "wx_master", nickname: "主人" }]);
+  const wxMsg = watchMsg("wechat:group:room_1", "wx_master");
+  const added = await runWatchCommand(wx.deps, wx.conv, wxMsg, { action: "add", targetToken: "wx_friend_01", note: "下次叫他宝宝" });
+  assert.doesNotMatch(added, /得给我那个人的号/);
+  assert.deepEqual(
+    wx.watch.people.map((p) => p.userId),
+    ["wx_friend_01"],
+  );
 
   // 形态校验：空、含空白、含会话键分隔符的 id 机械拒绝（这些会让 platform:kind:id 地址拒解）
   const needId = prompts.messages["watch_need_id"]!;
   for (const bad of ["", "  ", "wx 1", "wx#1", "wx:1"]) {
-    await assert.rejects(
-      () => watch.execute({ action: "add", userId: bad, note: "n" } as never, watchApi("conv-wx-group"), ctx),
-      (error: unknown) => error instanceof Error && error.message === needId,
+    assert.equal(
+      await runWatchCommand(wx.deps, wx.conv, wxMsg, { action: "add", targetToken: bad, note: "n" }),
+      needId,
       `id ${JSON.stringify(bad)} 应被拒绝`,
     );
   }
   // 不在当前群成员名单的 id 拒绝（抄错号）
-  await assert.rejects(
-    () => watch.execute({ action: "add", userId: "wx_nobody", note: "n" } as never, watchApi("conv-wx-group"), ctx),
-    /不在这个群里/,
-  );
+  assert.match(await runWatchCommand(wx.deps, wx.conv, wxMsg, { action: "add", targetToken: "wx_nobody", note: "n" }), /不在这个群里/);
   // 主人不入名单：按会话平台判主人（微信主人在微信群被拦；QQ 主人的号出现在微信群不算主人）
-  await assert.rejects(
-    () => watch.execute({ action: "add", userId: "wx_master", note: "n" } as never, watchApi("conv-wx-group"), ctx),
-    /你是我的主人|watch_is_master/,
-  );
-  await assert.rejects(
-    () => watch.execute({ action: "add", userId: "1001", note: "n" } as never, watchApi("conv-wx-group"), ctx),
+  assert.match(await runWatchCommand(wx.deps, wx.conv, wxMsg, { action: "add", targetToken: "wx_master", note: "n" }), /你是我的主人/);
+  assert.match(
+    await runWatchCommand(wx.deps, wx.conv, wxMsg, { action: "add", targetToken: "1001", note: "n" }),
     /不在这个群里/,
     "QQ 主人的号在微信群不是主人，按成员名单校验拒绝",
+  );
+
+  // QQ 群仍可按数字号加（触发者是 QQ 主人）
+  const qq = watchRig([{ userId: "2000", nickname: "群友" }]);
+  assert.equal(
+    await runWatchCommand(qq.deps, qq.conv, watchMsg("qq:group:42", "1001"), { action: "add", targetToken: "2000", note: "群友" }),
+    "记住了：群友(2000)——群友",
   );
 });

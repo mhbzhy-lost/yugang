@@ -21,11 +21,11 @@
 ```
 
 主鱼工具面全静态 eager，2026-12-22 主鱼瘦身后共 16 个注册工具（群聊 15 / 私聊 13）= 11 直通 + 4 派单 + 1 控制
-（群聊专属为 `remind` / `watch` / `dispatch_research` / `screenshot_messages` 4 个，后者仅在配了 `RENDERER_URL` 时注册；`dispatch_meme_ingest` 对主人私聊开放）：
-  直通  say_* ×4 / look / meme / video（`mode: "card"` 并入原 bili_video 核实）/ remind / react（贴表情，表情名经 `src/screenshot/faces.ts` 真源解析）/ config（含 `action: "restart"`）/ watch
+（群聊专属为 `remind` / `dispatch_research` / `screenshot_messages` 3 个，后者仅在配了 `RENDERER_URL` 时注册；`dispatch_meme_ingest` 对主人私聊开放）：
+  直通  say_* ×4 / look / video（`mode: "card"` 并入原 bili_video 核实）/ remind / react（贴表情，表情名经 `src/screenshot/faces.ts` 真源解析）/ config（含 `action: "restart"`）/ recall_messages（历史消息回溯）
   派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_meme_ingest / dispatch_coding（2026-12-22 主鱼瘦身：五件套 read / write / edit / grep / bash 下沉为子代理内部包，编程排错 / 精确计算 / 数据处理 / 统计图表 / 裁图 / 临时草稿这类沙盒活一律派 coding 专家，五件套仍 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar）
   控制  job_control
-群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `watch` / `dispatch_research` / `screenshot_messages` 仅群聊可见。
+群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `dispatch_research` / `screenshot_messages` 仅群聊可见。
 原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
 `meme_add` / `meme_import` 与 2026-12-22 下沉的沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 共 18 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
 `bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除；

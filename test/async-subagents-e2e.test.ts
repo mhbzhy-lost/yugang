@@ -339,8 +339,10 @@ function mainFishReply(model: { provider: string; id: string }, call: ModelCall)
     return assistantMsg(model, sayWords(`收好了 ${tag}`));
   }
   if (text.includes("[子代理回执]")) {
-    // 调研回注轮三连：主人工具（watch；dispatch_repo 已于 2026-12-16 停用）→ 带未核验链接 → 只带已核验链接
-    if (!results.some((r) => r.name === "watch")) return assistantMsg(model, toolCall("watch", { action: "add", userId: "20002", name: "群友", note: "回注轮试探" }));
+    // 调研回注轮三连：主人专属派单（dispatch_meme_ingest 收件箱；watch 已于 2026-12-22 迁出工具面）→ 带未核验链接 → 只带已核验链接
+    if (!results.some((r) => r.name === "dispatch_meme_ingest")) {
+      return assistantMsg(model, toolCall("dispatch_meme_ingest", { task: "把收件箱里的图收进表情包库", fromInbox: true }));
+    }
     // 回注轮没被 @：say_words 单条最多 4 段（按标点 / 空格切），这里恰好 4 段
     if (!results.some((r) => r.name === "say_words")) return assistantMsg(model, sayWords(`查到了 ${VERIFIED_URL} 另附 ${UNVERIFIED_URL}`));
     return assistantMsg(model, sayWords(`查到了 ${VERIFIED_URL}`));
@@ -635,14 +637,14 @@ test("① 调研：派单当轮秒回、在途期间照常聊天、遇忙排队�
   assert.ok(reinjection, "回注轮必须提交");
   assert.equal(reinjection.convId, String(conv.id));
 
-  // 回注轮：trigger.userId 空、messageId = originMsgId、seen-links 只含 verifiedUrls、主人工具被拒、未核验链接拒发、已核验放行
+  // 回注轮：trigger.userId 空、messageId = originMsgId、seen-links 只含 verifiedUrls、主人专属派单被拒、未核验链接拒发、已核验放行
   await waitFor(() => sendsWithText(VERIFIED_URL).length >= 1, "只带已核验链接的 say_words 放行");
   await waitFor(() => runtime.asyncJobs.pendingCount(GROUP) === 0 && !runtime.isConversationBusy(conv.id), "回注轮收尾");
   const reinjCalls = mainCalls().filter((call) => call.subId === reinjection.id);
   assert.deepEqual(
     reinjCalls.map((call) => call.results.map((r) => `${r.name}:${r.isError ? "err" : "ok"}`)),
-    [[], ["watch:err"], ["watch:err", "say_words:err"], ["watch:err", "say_words:err", "say_words:ok"]],
-    "主人工具被拒 → 带未核验链接被拒 → 只带已核验链接放行 → 纯文本收尾",
+    [[], ["dispatch_meme_ingest:err"], ["dispatch_meme_ingest:err", "say_words:err"], ["dispatch_meme_ingest:err", "say_words:err", "say_words:ok"]],
+    "主人专属派单被拒 → 带未核验链接被拒 → 只带已核验链接放行 → 纯文本收尾",
   );
   const observed = reinjCalls[0]!;
   assert.ok(observed.text.includes("[子代理回执]") && observed.text.includes("调研结论"), "回注正文带子代理结论");
@@ -652,7 +654,7 @@ test("① 调研：派单当轮秒回、在途期间照常聊天、遇忙排队�
   assert.deepEqual([...(observed.trigger?.quoteIds ?? [])], ["1"]);
   assert.equal(isTriggeredByMaster({ master: "10001", chatKeyOf: () => GROUP }, String(conv.id), observed.trigger), false, "回注轮不得被视作主人");
   assert.deepEqual(observed.seen, [VERIFIED_URL], "seen-links 只含显式 verifiedUrls");
-  assert.ok(reinjCalls[1]!.results[0]!.text.includes("只有主人能让我特别关注谁"), "主人工具 watch 在回注轮被拒（watch_no_master 回执）");
+  assert.ok(reinjCalls[1]!.results[0]!.text.includes("只有主人能这样做"), "主人专属派单 dispatch_meme_ingest(fromInbox) 在回注轮被拒（dispatch_meme_ingest_master 回执）");
   assert.ok(reinjCalls[2]!.results.find((r) => r.name === "say_words")!.text.includes(UNVERIFIED_URL), "未核验链接被 say_words 拒发");
   assert.ok(!sendsWithText(UNVERIFIED_URL).length, "摘要里未核验的 URL 永不出境");
   assert.equal(seenLinksOf(reinjection.id).size, 0, "回注轮收尾后 seen-links 清理");

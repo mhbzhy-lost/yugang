@@ -204,10 +204,8 @@ export interface ToolPackageDeps {
   modelsPath?: string;
   /** conversationId → 原始 chatKey（不带人格后缀）；config 工具用它判定「会话为主人私聊」，缺省时 fail closed。 */
   chatKeyOf?: (conversationId: string) => string | undefined;
-  /** 会话 → 群成员名单；watch 用它校验被关注人真的在群里。 */
+  /** 会话 → 群成员名单；say_* 用它校验主动 @ 的目标真的在群里。 */
   groupMembersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;
-  /** watch 名单变更回调。 */
-  onWatchChanged?: (conversationId: string, people: import("../store.ts").WatchedPerson[]) => void;
   /** 百炼 Token Plan Wan 通道（models.wan_image）：密钥只在内存中使用；wan_gif（视频转 GIF）消费，远程静态生图已收归 draw_remote。 */
   wanImage?: {
     apiKey: string;
@@ -248,7 +246,7 @@ export interface ToolPackageDeps {
   bypassOf?: (roundId: unknown) => BypassPayload | undefined;
   /** 贴表情实现（src/app/emit.ts 的 createReact）：react 工具包必需，缺省时 createReactTool 返回 undefined、工具面不注册。 */
   react?: (conversationId: ConversationId, emoji: string, messageId?: number | string) => void | Promise<void>;
-  /** 出口工具主动 @ 用的群成员名单（宿主从当前群现拉）；与 watch 的 groupMembersOf 同源，字段名保持原样。 */
+  /** 出口工具主动 @ 用的群成员名单（宿主从当前群现拉）；与 groupMembersOf 同源，字段名保持原样。 */
   membersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;
   /** 语音合成配置（按会话现取：一个会话一个人格，音色跟着人格走）。 */
   ttsOf?: (conversationId: string) => import("../tts.ts").TtsConfig | undefined;
@@ -385,6 +383,14 @@ export interface ToolPackageDeps {
    * 逐行过 `sanitizeExternalText({ maxLen: 300 })`；群聊 / 私聊通用，零 DB 读取）：Meme Manager 判断「梗的用法」的只读语境。
    */
   recentMessagesOf?: (chatKey: string, limit?: number) => readonly string[];
+  /** 原话簿根目录（records/chatlog 的日分区目录）：recall_messages 的注册不受它取舍，执行期缺省即 fail-closed。 */
+  chatlogRoot?: string;
+  /** 撤回墓碑根目录（records/recall-tombstones）：回溯与截图锚点都据此剔除已撤回消息；缺省不剔除墓碑。 */
+  recallTombstonesRoot?: string;
+  /** 把本轮 recall_messages 命中的历史消息 id 登记到所属轮（roundId 即本轮提交号）；screenshot_messages 的锚点白名单凭据。 */
+  noteRecalledMessageIds?: (roundId: unknown, ids: readonly string[]) => void;
+  /** 读取某轮已登记的历史消息 id；没登记过的轮为 undefined。 */
+  recalledMessageIdsOf?: (roundId: unknown) => ReadonlySet<string> | undefined;
   /** 消息截图服务（2026-12-19 Phase 2）：screenshot_messages 的注册前提，缺省不注册；与机械 /截图 共用同一实例（群级单飞锁）。 */
   renderQqScreenshot?: (req: import("../screenshot/index.ts").ScreenshotRequest, signal?: AbortSignal) => Promise<import("../screenshot/index.ts").ScreenshotResult>;
   /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */

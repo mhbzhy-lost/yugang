@@ -254,7 +254,7 @@ export function buildDiagnostics(params: {
       message: `${kind === "group" ? "群聊" : kind}会话工具面暴露私聊专属工具（${privateOnlyTools.length} 个：${privateOnlyTools.join(", ")}）。`,
     });
   }
-  // 群聊专属工具（remind / watch / dispatch_research / screenshot_messages）同样由 sessionToolChangeFor
+  // 群聊专属工具（remind / dispatch_research / screenshot_messages）同样由 sessionToolChangeFor
   // 在私聊建会话时静态剔除（2026-12-16 工具面瘦身 §2.5）：私聊路由一个都不能出现，与上一条对称
   const groupOnlyTools = params.groupOnlyTools ?? [];
   if (kind === "private" && groupOnlyTools.length > 0) {

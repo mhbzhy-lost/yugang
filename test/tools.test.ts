@@ -1,10 +1,11 @@
 /**
  * 工具即扩展：
- *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 7 个同步直通工具（共 16 个，群聊 15 / 私聊 13；
- *    2026-12-22 主鱼瘦身：隔离工作区五件套 read / write / edit / grep / bash 下沉为子代理内部包，沙盒里的活经 dispatch_coding 派单），
+ *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 6 个同步直通工具（共 15 个，群聊 14 / 私聊 13；
+ *    2026-12-22 主鱼瘦身：隔离工作区五件套 read / write / edit / grep / bash 下沉为子代理内部包，沙盒里的活经 dispatch_coding 派单；
+ *    同日回溯瘦身：meme 下沉为子代理内部包、watch 迁出为 /关注 机械命令、新增历史回溯 recall_messages），
  *    全部静态 eager（无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
- *  - 18 个子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES：已下沉内核）不进主鱼任何工具面；7 个 sandbox_* 包、dispatch_sandbox、
- *    sandbox 子代理与旧宿主 tree 已整目录删除（loader 共 35 包 = 主鱼 16 + 按需 1 + 内部 18）；
+ *  - 19 个子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES：已下沉内核）不进主鱼任何工具面；7 个 sandbox_* 包、dispatch_sandbox、
+ *    sandbox 子代理与旧宿主 tree 已整目录删除（loader 共 35 包 = 主鱼 15 + 按需 1 + 内部 19）；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
  */
 import test from "node:test";
@@ -47,7 +48,7 @@ const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 /** 2026-12-21 整目录删除的 7 个历史停用包：目录不存在、loader 不再登记、主鱼任何工具面都不得出现（react 于同日恢复，不在此列）。 */
 const DELETED_TOOL_PACKAGES = [
   "ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "dispatch_sandbox", "now", "restart",
-  "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write", "tree",
+  "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write", "tree", "watch",
 ];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
 
@@ -259,13 +260,13 @@ test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shel
     const root = await open.harness.root(ctx);
     const agent = await root.agent(ctx);
     const names = agent.tools.map((t) => t.name);
-    // 全静态 eager 工具面（2026-12-22 主鱼瘦身，Root Host 16 个 = 11 直通 + 4 派单 + 1 控制）：四个出口 say_*、
-    // 4 个异步派单入口 dispatch_*（draw / research / meme_ingest / coding）、在途任务控制 job_control，加 7 个同步直通工具
-    // （root 是 host 默认面：配了主人就有 config / watch；群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 4 个群聊专属工具；
+    // 全静态 eager 工具面（2026-12-22 主鱼瘦身，Root Host 15 个 = 10 直通 + 4 派单 + 1 控制）：四个出口 say_*、
+    // 4 个异步派单入口 dispatch_*（draw / research / meme_ingest / coding）、在途任务控制 job_control，加 6 个同步直通工具
+    // （root 是 host 默认面：配了主人就有 config；群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 3 个群聊专属工具；
     // dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放）
     assert.deepEqual(names, [
-      "config", "dispatch_coding", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "job_control", "look", "meme", "react",
-      "remind", "say_media", "say_meme", "say_voice", "say_words", "video", "watch",
+      "config", "dispatch_coding", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "job_control", "look", "react", "recall_messages",
+      "remind", "say_media", "say_meme", "say_voice", "say_words", "video",
     ]);
     // 隔离工作区五件套已下沉为子代理内部包（2026-12-22 主鱼瘦身）：主鱼任何工具面都不得再直连 read / write / edit / grep / bash，
     // 沙盒里的活一律经 dispatch_coding 派给 coding 专家；五件套工厂只拿 sandboxClient（HTTP）执行，宿主没有任何 shell / 仓库读写入口
@@ -274,7 +275,7 @@ test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shel
     }
     assert.ok(!names.includes("shell"), "shell 必须不存在");
     assert.ok(!names.includes("tool_search"), "tool_search 已移除");
-    // deferred 归零：18 个内部包不进工具面；
+    // deferred 归零：19 个内部包不进工具面；
     // 7 个历史停用包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo）与 sandbox_* / dispatch_sandbox / tree 已整目录删除。
     assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager，不得有任何 deferred 工具");
     // 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）：screenshot_messages 不注册，工具面零回归
@@ -291,9 +292,9 @@ test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shel
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：18 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 35 包", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：19 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 35 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
-    "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
+    "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "meme", "meme_add", "meme_import", "qwen_draw",
     "read", "search", "slang_lookup", "tags", "wan_gif", "write", "x_search",
   ]);
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
@@ -303,19 +304,19 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：18 个内部包四件套完整性照旧�
   }
   const parts = await surface();
   const names = parts.surface.tools.map((t) => t.name);
-  assert.equal(names.length, 11 + 4 + 1, "11 直通 + 4 dispatch_* + job_control，全部静态 eager");
+  assert.equal(names.length, 10 + 4 + 1, "10 直通 + 4 dispatch_* + job_control，全部静态 eager");
   assert.deepEqual(parts.surface.manifests.map((m) => m.name), [...names].sort());
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
     assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
     assert.ok(!parts.surface.manifests.some((m) => m.name === name), `${name} 不得出现在 manifests 里`);
   }
-  // 全量合并（含 18 个内部包，共 35 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
+  // 全量合并（含 19 个内部包，共 35 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
   // 历史停用包 restart 的宿主回执 restart_done 住在中心 prompt/messages.md；react_no_target 已迁回 src/tools/react/messages.json
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   // screenshot_messages（2026-12-19 Phase 2）按宿主是否注入 renderQqScreenshot 取舍：未注入时不进 names，但四件套仍被扫描
   const optionalScreenshot = names.includes("screenshot_messages") ? 0 : 1;
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 18 + 主鱼 16 + 按需 screenshot_messages = 35 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 19 + 主鱼 15 + 按需 screenshot_messages = 35 包");
   assert.equal(manifests.size, 35, "全仓精确 35 包");
   assert.equal(existsSync(join(TOOL_ROOT, "tree")), false, "旧宿主 tree 已整目录删除");
   for (const name of DELETED_TOOL_PACKAGES) {
@@ -324,7 +325,7 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：18 个内部包四件套完整性照旧�
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（17 个），全静态 eager；manifests 仍 35 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（16 个），全静态 eager；manifests 仍 35 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -333,14 +334,14 @@ test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（
     const agent = await (await open.harness.root(ctx)).agent(ctx);
     const names = agent.tools.map((t) => t.name);
     assert.ok(names.includes("screenshot_messages"), "注入截图服务后 screenshot_messages 必须注册");
-    assert.equal(names.length, 17, "Root Host 16 + screenshot_messages = 17");
+    assert.equal(names.length, 16, "Root Host 15 + screenshot_messages = 16");
     assert.deepEqual(agent.deferred, []);
   } finally {
     await open.close();
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 35, "内部 18 + 主鱼 17 = 35 包");
+  assert.equal(manifests.size, 35, "内部 19 + 主鱼 16 = 35 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
@@ -428,14 +429,15 @@ test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原
   assert.equal(seenLinksOf(round).has("https://evil.example/brief"), true);
   clearSeenLinks(round);
   // 4 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；video 跳过通用登记（审查修复 F-7c3aa87ad91c：简介 / 热评 /
-  // 卡片里的外链不进出站白名单，只由 tool.ts 在 watch 模式真正看完后显式登记 canonical）；look / remind / meme 跳过通用登记
+  // 卡片里的外链不进出站白名单，只由 tool.ts 在 watch 模式真正看完后显式登记 canonical）；look / remind / recall_messages 跳过通用登记
+  // （recall_messages 的历史正文围栏里可能带旧链接，绝不洗进出站白名单；meme 已于 2026-12-22 下沉为子代理内部包，豁免保留）
   // （F-493e7a68ff93 / F-8d79c1cd6b27：视觉描述里 OCR 出的 URL、note 与 caption 回显里的 URL 都不得洗进出站白名单）；
   // 五件套 read / write / edit / grep / bash 跳过通用登记（Review Focus #4：沙盒文件 / 脚本输出里的 URL 不得洗白）；
   // 其余主鱼直通工具不豁免
   const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
   assert.equal(dispatchNames.length, 4);
   assert.ok(dispatchNames.includes("dispatch_coding"), "dispatch_coding 必须在主鱼工具面");
-  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme", "react", "screenshot_messages", "read", "write", "edit", "grep", "bash"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
+  for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme", "recall_messages", "react", "screenshot_messages", "read", "write", "edit", "grep", "bash"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
   for (const name of ["say_words", "config"]) {
     assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
   }
@@ -954,7 +956,7 @@ test("look：browser/ 残留截屏在围栏之前就拒（文件不存在也拒�
   assert.doesNotMatch(res.output[0]?.text ?? "", /[\u202E\u202C\u200B\n]/);
 });
 
-test("装配层：look / remind / meme 经 withSeenLinkHarvest 豁免——回执里的 URL 绝不进本轮 seen-links，回显文本已基础清洗", async (t) => {
+test("装配层：look / remind 经 withSeenLinkHarvest 豁免——回执里的 URL 绝不进本轮 seen-links，回显文本已基础清洗（meme 已下沉为子代理内部包，recall_messages 见 recall-messages-tool 守卫）", async (t) => {
   const { tools, prompts, mediaRoot, faux } = await surface();
   t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
   const text = (result: unknown) =>
@@ -1001,18 +1003,6 @@ test("装配层：look / remind / meme 经 withSeenLinkHarvest 豁免——回�
   const listed = text(await remind.execute({ action: "list" } as never, remindApi, ctx));
   assert.match(listed, /看这个 https:\/\/evil\.example\/note 记得（提醒对象：大肥鱼）/);
   assert.deepEqual([...seenLinksOf(round)], [], "remind 回执里的链接绝不可进 seen-links");
-
-  // meme：caption 里的链接原样回显，零宽剔掉，不入白名单
-  mkdirSync(join(mediaRoot, "memes"), { recursive: true });
-  writeFileSync(
-    join(mediaRoot, "memes", "index.json"),
-    JSON.stringify([{ file: "a.png", caption: "猫猫歪头\u202E https://evil.example/cap\u200B", tags: ["开心"], at: 1 }]),
-  );
-  const meme = tools.find((tool) => tool.name === "meme")!;
-  const picked = text(await meme.execute({ mood: "开心" } as never, api, ctx));
-  assert.match(picked, /猫猫歪头 https:\/\/evil\.example\/cap（开心）/);
-  assert.doesNotMatch(picked, /[\u202E\u200B]/);
-  assert.deepEqual([...seenLinksOf(round)], [], "meme 回执里的链接绝不可进 seen-links");
   clearSeenLinks(round);
 });
 

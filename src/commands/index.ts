@@ -70,6 +70,7 @@ import {
   type AvscanSearchFn,
   type AvscanShrinkFn,
 } from "./avscan.ts";
+import { parseWatchCommand, runWatchCommand, type WatchCommandDeps } from "./watch.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
@@ -94,7 +95,7 @@ import {
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
-export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps {
+export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps, WatchCommandDeps {
   /** DATA_HOME：缺省 Danbooru 词表路径（<homeDir>/danbooru.csv）。 */
   homeDir: string;
   /** 主人账号：身份闸唯一来源（执行期每次比较）。旧形态为 MASTER_QQ 单字符串（视作 QQ 主人）；
@@ -278,7 +279,9 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     const isAvscanCmd = isAvscanCommandText(msg.text, msg.quoted?.userId);
     const isCodingCmd = isCodingCommandText(msg.text, msg.quoted?.userId, msg.mentionsBot);
     const isEhCmd = isEhCommandText(msg.text, msg.quoted?.userId);
-    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isCodingCmd && !isEhCmd) return null;
+    // `/关注` 机械命令（2026-12-22 自 watch 工具迁出）：解析与执行在 src/commands/watch.ts
+    const watchCmd = parseWatchCommand(msg.text, msg.quoted?.userId);
+    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isCodingCmd && !isEhCmd && watchCmd === null) return null;
     // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
@@ -410,6 +413,11 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     // ③ 非主人其余一律静默（不剔除 recent、不写任何状态）
     if (!isMaster) return null;
 
+    // `/关注` / `/取消关注` 写库类命令同步 scrub（与 /coding 同款，命令原文不进旁听簿）；`/关注列表` 只读不 scrub
+    if (watchCmd !== null && watchCmd.action !== "list") {
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+    }
+
     // ④ 切换人格前先定回执落点
     const conv = await deps.conversationFor(msg.chatKey);
 
@@ -449,13 +457,15 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       return items[0] ?? "[meta]";
     }
 
-    // ⑦ 主人 /记忆（审批调度见 memory.ts）、管理命令与未知 /xxx（admin.ts）：统一经下方通用尾部入 outbox
+    // ⑦ 主人 /记忆（审批调度见 memory.ts）、/关注（watch.ts）、管理命令与未知 /xxx（admin.ts）：统一经下方通用尾部入 outbox
     let text: string;
     let media: string | undefined;
     let opener: string | undefined;
     const memoryCommand = parseMemoryCommand(msg.text);
     if (memoryCommand) {
       text = await runMemoryCommand(deps, msg, memoryCommand);
+    } else if (watchCmd !== null) {
+      text = await runWatchCommand(deps, conv, msg, watchCmd);
     } else {
       const admin = await runAdminCommand(deps, conv, msg);
       text = admin.text;

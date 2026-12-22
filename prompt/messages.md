@@ -108,9 +108,18 @@ busy_reply: 正在忙，稍等一下再叫我
 platform_unsupported_react: 这个平台不支持贴表情回应，这次没贴，也不要再试
 platform_unsupported_voice: 这个平台不支持发语音，这次没发出去；想说的改用文字说，不要再试语音
 
-# watch 工具（特别关注）的主人闸拒绝（终审 #8 补 key 化；其余 watch_* 文案在
-# src/tools/watch/TOOL.md 的 ---tool-messages 块）
+# `/关注`（特别关注）机械命令回执（2026-12-22 自 src/tools/watch 迁入工具面之外；仅主人、仅群聊）
 watch_is_master: 你是我的主人，不入特别关注名单——名单只收群友
+watch_group_only: 特别关注只管群里的群友，私聊里没有可关注的人
+watch_need_id: 得给我那个人的号（QQ 号或微信 id），空的或带空格的不算
+watch_need_note: 说说要我记什么——怎么称呼他、该留意什么
+watch_added: 记住了：{{who}}——{{note}}
+watch_removed: 不再关注 {{userId}} 了
+watch_not_found: 本来就没记过 {{userId}}
+watch_empty: 现在没特别关注的人
+watch_unknown_member: {{userId}} 不在这个群里，号可能抄错了，先核准再记
+watch_no_members: 拿不到群成员名单，暂时没法校验号码，稍后再试
+watch_section_header: 下面是主人指名要你特别关注的人（主人钦点，长期有效）：
 
 # 合集（静默收图轮已于 2026-11-06 退役：GIF 随 ambient 轮进上下文，双边标记引导收录）
 forward_collapsed: [转发合集（内容略）]

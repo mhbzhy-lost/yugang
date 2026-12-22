@@ -26,7 +26,6 @@ import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation, MemoryCommand, PendingMemoryEntry } from "../memory/index.ts";
 import type { RoundScope } from "../memory/scope.ts";
-import type { WatchedPerson } from "../store.ts";
 import type { TtsConfig } from "../tts.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { FishModelConfig, SubagentModelRole } from "../model/config.ts";
@@ -135,12 +134,10 @@ export interface FishOptions {
    */
   inlineVisionOn?: (chatKey?: string) => boolean;
   /**
-   * 会话 → 当前群成员名单：say_*（主动 @ 目标校验）与 watch（关注对象校验）共用同一条链路。
-   * 群号必须由宿主自己从映射键解析，不能采信模型给的号码。
+   * 会话 → 当前群成员名单：say_* 主动 @ 的目标校验（`/关注` 机械命令的名单校验由宿主 runtime 直接注入命令路由，
+   * 不再经工具面）。群号必须由宿主自己从映射键解析，不能采信模型给的号码。
    */
   groupMembersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;
-  /** 特别关注名单变更后通知宿主（整份新名单，宿主据此替换内存镜像与随机门概率）。 */
-  onWatchChanged?: (conversationId: string, people: WatchedPerson[]) => void;
   /** 表情包跨轮冷却（毫秒）；传函数则每次现取，改配置立即生效。 */
   memeCooldownMs?: number | (() => number);
   /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */
@@ -221,6 +218,12 @@ export interface FishOptions {
   roundMediaRefsOf?: ToolPackageDeps["roundMediaRefsOf"];
   /** chatKey → 末尾 limit 条最近原话（按 baseChatKey 取桶，已清洗；零 DB 读取）。 */
   recentMessagesOf?: ToolPackageDeps["recentMessagesOf"];
+  /** 历史消息回溯（2026-12-22）：原话簿与撤回墓碑根目录常驻注入；recall_messages 执行期缺原话簿根即 fail-closed。 */
+  chatlogRoot?: ToolPackageDeps["chatlogRoot"];
+  recallTombstonesRoot?: ToolPackageDeps["recallTombstonesRoot"];
+  /** 本轮 recall_messages 命中的历史消息 id 登记与读取（screenshot_messages 的锚点白名单凭据）；按轮存活。 */
+  noteRecalledMessageIds?: ToolPackageDeps["noteRecalledMessageIds"];
+  recalledMessageIdsOf?: ToolPackageDeps["recalledMessageIdsOf"];
   /** 消息截图服务（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造 createQqScreenshotService 注入；缺省 screenshot_messages 不注册。 */
   renderQqScreenshot?: ToolPackageDeps["renderQqScreenshot"];
   /** 懒取值 `screenshot` 热配置（fish.config.json）。 */

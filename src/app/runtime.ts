@@ -9,7 +9,7 @@ import { CodingSessionStore } from "../coding/session-store.ts";
 import type { CodingHostDeps } from "../coding/host.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
-import { baseChatKey, formatChatKey, type PlatformId } from "../channel/address.ts";
+import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
 import { personaEngageOf, personaStyleProfileOf } from "../prompt/index.ts";
@@ -367,6 +367,16 @@ const inbound = createInboundPipeline({
   conversationBusy: roundEngine.isConversationBusy,
   sendBusyReplies: sessions.sendBusyReplies,
   compactWithGuard: roundEngine.compactWithGuard,
+  // `/关注` 机械命令（2026-12-22 自 watch 工具迁出）：号码校验用当前群的现拉名单，名单变更整份替换内存镜像
+  groupMembersOf: async (conversationId) => {
+    const chatKey = sessions.chatKeyFor(conversationId);
+    if (!chatKey || !isGroupChatKey(chatKey)) return [];
+    return state.registry.forChatKey(chatKey)?.groupMembers?.(chatKey, 10_000) ?? [];
+  },
+  onWatchChanged: (conversationId, people) => {
+    const chatKey = sessions.chatKeyFor(conversationId);
+    if (chatKey) state.applyWatched(chatKey, [...people]);
+  },
   drainLoop: state.drainLoop,
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   inlineVisionOn: state.inlineVisionOn,

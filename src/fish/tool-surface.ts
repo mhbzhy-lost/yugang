@@ -35,6 +35,8 @@ import type { SubagentModelRef } from "../subagents/types.ts";
   *    同样没有任何可登记的 URL，跳过无意义的快照扫描。
  *  - screenshot_messages（2026-12-19 Phase 2）：回执只含 ref 与条数，错误码文案来自工具自己的 messages.json；
  *    渲染服务 / 取材层的任何错误文本都不得洗进白名单（与 dispatch_* 同款结构化豁免）。
+ *  - recall_messages（2026-12-22 回溯瘦身）：返回的是 `<untrusted_chat_history>` 围栏内的历史原话，正文逐行清洗 + 中和；
+ *    群友过去贴过的 URL 不得借回溯洗进本轮出站白名单。
  * 返回文本里出现的 URL 一律不进本轮 say_* 出站白名单。
  */
 export function skipsSeenLinkHarvest(name: string): boolean {
@@ -49,7 +51,8 @@ export function skipsSeenLinkHarvest(name: string): boolean {
     name === "remind" ||
     name === "meme" ||
     name === "react" ||
-    name === "screenshot_messages"
+    name === "screenshot_messages" ||
+    name === "recall_messages"
   );
 }
 
@@ -118,9 +121,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.capabilitiesOf ? { capabilitiesOf: options.capabilitiesOf } : {}),
     ...(options.modelsPath === undefined ? {} : { modelsPath: options.modelsPath }),
     ...(options.chatKeyOf ? { chatKeyOf: options.chatKeyOf } : {}),
-    // 同一条链路两用：watch 校验关注对象、say_* 校验主动 @ 的目标
+    // say_* 校验主动 @ 的目标（`/关注` 命令的名单校验由宿主 runtime 直接注入命令路由，不再经工具面）
     ...(options.groupMembersOf ? { groupMembersOf: options.groupMembersOf, membersOf: options.groupMembersOf } : {}),
-    ...(options.onWatchChanged ? { onWatchChanged: options.onWatchChanged } : {}),
     // 远程生图（draw_remote）：热配置现读 + 适配器本体 + 异步投递与停机信号；wanImage 通道留给 wan_gif（视频转 GIF）
     ...(options.drawRemote ? { drawRemote: options.drawRemote } : {}),
     ...(options.drawRemoteRun ? { drawRemoteRun: options.drawRemoteRun } : {}),
@@ -189,6 +191,11 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     // 2026-12-17 表情包管理改造 Wave 0：围栏后的本轮媒体凭据与最近原话只读视图（Meme Manager）
     ...(options.roundMediaRefsOf ? { roundMediaRefsOf: options.roundMediaRefsOf } : {}),
     ...(options.recentMessagesOf ? { recentMessagesOf: options.recentMessagesOf } : {}),
+    // 历史消息回溯（2026-12-22）：原话簿 / 撤回墓碑根目录与轮级命中登记，缺省不注入即 fail-closed
+    ...(options.chatlogRoot === undefined ? {} : { chatlogRoot: options.chatlogRoot }),
+    ...(options.recallTombstonesRoot === undefined ? {} : { recallTombstonesRoot: options.recallTombstonesRoot }),
+    ...(options.noteRecalledMessageIds ? { noteRecalledMessageIds: options.noteRecalledMessageIds } : {}),
+    ...(options.recalledMessageIdsOf ? { recalledMessageIdsOf: options.recalledMessageIdsOf } : {}),
     // 消息截图（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造的服务、热配置懒取值与群名解析；缺省不注入即不注册
     ...(options.renderQqScreenshot ? { renderQqScreenshot: options.renderQqScreenshot } : {}),
     ...(options.screenshotConfig ? { screenshotConfig: options.screenshotConfig } : {}),
@@ -270,7 +277,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
  */
 export function wrapSurfaceTool<T extends ToolRegistration>(tool: T, timeoutMs: number, timeoutMessage: string): T {
   const wrapped = withToolTimeout(tool, timeoutMs, timeoutMessage);
-  // 安全红线（skipsSeenLinkHarvest）：五件套 / dispatch_* / job_control / browser / eh_browse / video / look / remind / meme / react / screenshot_messages 的返回文本不进 seen-links 出站白名单；
+  // 安全红线（skipsSeenLinkHarvest）：五件套 / dispatch_* / job_control / browser / eh_browse / video / look / remind / meme / react / screenshot_messages / recall_messages 的返回文本不进 seen-links 出站白名单；
   // 其余工具返回后把文本里的 URL 登记进本轮白名单（say_words 出口校验消费）。
   const linkHarvested = skipsSeenLinkHarvest(tool.name)
     ? wrapped

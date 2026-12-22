@@ -329,11 +329,11 @@ test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system pro
   }
 });
 
-test("双向静态隔离：私聊剔除 4 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
+test("双向静态隔离：私聊剔除 3 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   const names = priv.tools.eager.map((t) => t.name);
   // 2026-12-19 Phase 2：screenshot_messages（按需注册的群聊专属直通工具）加入集合；2026-12-21 统一沙盒基座：dispatch_sandbox 删除
-  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "remind", "screenshot_messages", "watch"]);
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "remind", "screenshot_messages"]);
   for (const name of GROUP_ONLY_TOOL_NAMES) {
     assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
   }
@@ -348,7 +348,7 @@ test("双向静态隔离：私聊剔除 4 个群聊专属工具后 deferred 归�
   assert.ok(!names.includes("dispatch_sandbox"), "dispatch_sandbox 已随统一沙盒基座删除，不得回到私聊工具面");
   const grp = await inspectInitialSessionPrompt({ kind: "group" });
   const groupNames = grp.tools.eager.map((t) => t.name);
-  assert.equal(groupNames.length, 15, `群聊工具面必须恰好 15 个（未配 RENDERER_URL 时 screenshot_messages 不注册；2026-12-22 主鱼瘦身），实际：${groupNames.join(",")}`);
+  assert.equal(groupNames.length, 14, `群聊工具面必须恰好 14 个（未配 RENDERER_URL 时 screenshot_messages 不注册；2026-12-22 主鱼瘦身与回溯瘦身），实际：${groupNames.join(",")}`);
   assert.ok(groupNames.includes("dispatch_coding"), `群聊工具面必须含派单入口 dispatch_coding，实际：${groupNames.join(",")}`);
   for (const name of ["read", "write", "edit", "grep", "bash"]) {
     assert.ok(!groupNames.includes(name), `沙盒五件套 ${name} 已下沉，不得出现在群聊工具面，实际：${groupNames.join(",")}`);

@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
-import { MEMORY_VECTORS_PATH, PERSONA_LORE_VECTORS_PATH } from "../paths.ts";
+import { CHATLOG_DIR, MEMORY_VECTORS_PATH, PERSONA_LORE_VECTORS_PATH, RECALL_TOMBSTONES_DIR } from "../paths.ts";
 import { modelsGroupOverrideKey, resolveSubagentModelChain, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
@@ -121,6 +121,10 @@ export interface BootRoundView {
   gifRefsOf: (roundId: string) => readonly string[] | undefined;
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（dispatch_meme_ingest 群友路径「本轮」机械凭据）；没附过图的轮为 undefined。 */
   mediaRefsOf?: (roundId: string) => readonly string[] | undefined;
+  /** 本轮 recall_messages 命中的历史消息 id 登记（screenshot_messages 锚点白名单凭据）：随轮合并、轮 finally 清理。 */
+  noteRecalledMessageIds?: (roundId: string, ids: readonly string[]) => void;
+  /** 读取某轮已登记的历史消息 id；没登记过的轮为 undefined。 */
+  recalledMessageIdsOf?: (roundId: string) => ReadonlySet<string> | undefined;
   workingSent: Map<string, Set<string>>;
   drawStageSent: Map<string, Set<string>>;
 }
@@ -294,6 +298,15 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       roundMediaRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.mediaRefsOf?.(String(roundId))),
       // Meme Manager 只读最近原话：按 baseChatKey 取 recent 桶、nickname 格式化、逐行 sanitizeExternalText({ maxLen: 300 })
       recentMessagesOf: createRecentMessagesOf(recent),
+      // 历史消息回溯（2026-12-22）：原话簿与撤回墓碑根目录常驻注入；命中的历史消息 id 按轮登记，供 screenshot_messages 锚点白名单放行
+      chatlogRoot: CHATLOG_DIR,
+      recallTombstonesRoot: RECALL_TOMBSTONES_DIR,
+      noteRecalledMessageIds: (roundId, ids) => {
+        if (roundId === undefined || roundId === null) return;
+        roundView.noteRecalledMessageIds?.(String(roundId), ids);
+      },
+      recalledMessageIdsOf: (roundId) =>
+        roundId === undefined || roundId === null ? undefined : roundView.recalledMessageIdsOf?.(String(roundId)),
       onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
@@ -434,11 +447,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         void drainLoop().catch(() => {});
       },
       drainableOf: (conversationId) => conversationDrainable(Number(conversationId)),
-      onWatchChanged: (conversationId, people) => {
-        const chatKey = chatKeyFor(conversationId);
-        if (!chatKey) return;
-        applyWatched(chatKey, people);
-      },
       groupMembersOf: async (conversationId) => {
         const chatKey = chatKeyFor(conversationId);
         if (!chatKey || !isGroupChatKey(chatKey)) return [];

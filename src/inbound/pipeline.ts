@@ -16,6 +16,7 @@ import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts"
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
+import type { WatchCommandDeps } from "../commands/watch.ts";
 import type { CodingHostDeps } from "../commands/coding.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
@@ -119,6 +120,10 @@ export interface InboundPipelineDeps {
   conversationBusy: (id: string | number) => boolean;
   sendBusyReplies: (conv: Conversation, messageIds: readonly (number | string | undefined)[]) => Promise<void>;
   compactWithGuard: (conv: Conversation, force?: boolean, chatKey?: string) => Promise<CompactResult>;
+  /** `/关注` 机械命令：按会话 id 现拉群成员名单校验号码；未注入一律回 watch_no_members。 */
+  groupMembersOf?: WatchCommandDeps["groupMembersOf"];
+  /** `/关注` 名单变更通知（整份新名单），宿主据此整份替换内存镜像。 */
+  onWatchChanged?: WatchCommandDeps["onWatchChanged"];
   drainLoop: () => Promise<void>;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   /** 该会话是否 inline 直读（models.byGroup 按群比对生效的 main 与 vision）；入参为会话的原始 chatKey。 */
@@ -216,6 +221,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     conversationBusy,
     sendBusyReplies,
     compactWithGuard,
+    groupMembersOf,
+    onWatchChanged,
     drainLoop,
     collectShard,
     inlineVisionOn,
@@ -434,6 +441,9 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       setLookDisabled,
       conversationBusy,
       compactWithGuard,
+      // `/关注` 机械命令：群成员名单校验与名单变更通知，缺省不注入即回 watch_no_members
+      ...(groupMembersOf ? { groupMembersOf } : {}),
+      ...(onWatchChanged ? { onWatchChanged } : {}),
       // `/截图`（Phase 2 · Task 6）：白名单 / 热配置 / 渲染服务 / 群名四件透传，缺省不注入即回未配置提示
       ...(screenshotGroups ? { screenshotGroups } : {}),
       ...(screenshotConfig ? { screenshotConfig } : {}),

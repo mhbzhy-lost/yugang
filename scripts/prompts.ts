@@ -92,7 +92,7 @@ for (const manifest of surface.manifests) {
 const deferredNames = surface.tools.filter((t) => t.deferred === true).map((t) => t.name);
 if (deferredNames.length > 0) throw new Error(`主鱼工具面必须全静态 eager，发现 deferred：${deferredNames.join(", ")}`);
 console.log(`\n  全部静态 eager（${surface.tools.length} 个，无 deferred / tool_search / tool_catalog）：${surface.tools.map((t) => t.name).join(", ")}`);
-console.log("  注：生产未配 MASTER_QQ 时，主人专属工具（config / watch）不进任何工具面；会话级双向静态隔离（sessionToolChangeFor）：私聊建会话时剔除 4 个群聊专属工具（remind / watch / dispatch_research / screenshot_messages），群聊 / worker / 未知会话 fail-closed 剔除 config。");
+console.log("  注：生产未配 MASTER_QQ 时，主人专属工具（config）不进任何工具面；会话级双向静态隔离（sessionToolChangeFor）：私聊建会话时剔除 3 个群聊专属工具（remind / dispatch_research / screenshot_messages），群聊 / worker / 未知会话 fail-closed 剔除 config。");
 
 console.log("\n== runtime section（prompt/runtime.md，人格无关的运行时协议）\n");
 for (const paragraph of prompts.runtime.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
