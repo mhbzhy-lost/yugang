@@ -679,6 +679,21 @@ export const conversationLoading = new Map<string, Promise<Conversation>>();
 // 群内存流水（inbound 写、rounds 读，集中于此切断双向耦合）
 export const recent = new Map<string, RecentChatMessage[]>();
 export const recentBySender = new Map<string, RecentChatMessage[]>();
+
+/**
+ * 本群近期流水里出现过的消息 id（含群友引用过的 `quoted.id`）：screenshot_messages 锚点白名单的第二层凭据
+ * （第一层是本轮 [m:…] 注入窗口 trigger.quoteIds，第三层是本轮经 recall_messages 查出的历史消息）。
+ * 按 baseChatKey 取桶（与 createRecentMessagesOf 同口径）；每次现算、零缓存，空桶 / 未知群返回空集。
+ */
+export function recentMessageIdsOf(chatKey: string): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const m of recent.get(baseChatKey(chatKey)) ?? []) {
+    if (m.messageId !== undefined && m.messageId !== null && String(m.messageId) !== "") ids.add(String(m.messageId));
+    const quotedId = m.quoted?.id;
+    if (quotedId !== undefined && quotedId !== null && String(quotedId) !== "") ids.add(String(quotedId));
+  }
+  return ids;
+}
 const SENDER_HISTORY_CAP = 20;
 const SENDER_HISTORY_MAX_KEYS = 2000;
 

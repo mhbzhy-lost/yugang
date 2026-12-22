@@ -395,6 +395,8 @@ export interface ToolPackageDeps {
   noteRecalledMessageIds?: (roundId: unknown, ids: readonly string[]) => void;
   /** 读取某轮已登记的历史消息 id；没登记过的轮为 undefined。 */
   recalledMessageIdsOf?: (roundId: unknown) => ReadonlySet<string> | undefined;
+  /** 本群近期流水里出现过的消息 id（含被引用的 quoted.id）：screenshot_messages 锚点白名单的第二层凭据，按会话 chatKey 取。 */
+  recentMessageIdsOf?: (chatKey: string) => ReadonlySet<string>;
   /** 消息截图服务（2026-12-19 Phase 2）：screenshot_messages 的注册前提，缺省不注册；与机械 /截图 共用同一实例（群级单飞锁）。 */
   renderQqScreenshot?: (req: import("../screenshot/index.ts").ScreenshotRequest, signal?: AbortSignal) => Promise<import("../screenshot/index.ts").ScreenshotResult>;
   /** 懒取值 `screenshot` 热配置（enabled / maxMessages / cooldownSeconds / defaultTheme）。 */

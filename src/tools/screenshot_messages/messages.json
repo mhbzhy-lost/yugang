@@ -1,7 +1,7 @@
 {
   "screenshot_messages_disabled": "消息截图功能已被主人关闭，暂时用不了。",
   "screenshot_messages_group_only": "只能截当前 QQ 群的聊天记录，这里没有可截的群。",
-  "screenshot_messages_anchor_not_in_window": "anchor_message_id 只能填本轮 [m:…] 锚点里出现过的消息 id（{{id}} 不在窗口内）。",
+  "screenshot_messages_anchor_not_in_window": "anchor_message_id 只能填本轮 [m:…] 锚点里出现过的消息 id、本群近期聊天里出现过的消息 id，或本轮你刚用 recall_messages 查到的历史消息 id（{{id}} 不在可截范围内）；更早的对话先用 recall_messages 查清起点再截。",
   "screenshot_messages_in_flight": "这个群的截图正在进行中，等它发完再试。",
   "screenshot_messages_cooldown": "这个群的截图刚发过，{{seconds}} 秒后才能再截；先用文字转述，别重复截图。",
   "screenshot_messages_failed": "截图失败（{{code}}），稍后再试或先用文字转述。",

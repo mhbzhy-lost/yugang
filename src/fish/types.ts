@@ -227,6 +227,8 @@ export interface FishOptions {
   /** 本轮 recall_messages 命中的历史消息 id 登记与读取（screenshot_messages 的锚点白名单凭据）；按轮存活。 */
   noteRecalledMessageIds?: ToolPackageDeps["noteRecalledMessageIds"];
   recalledMessageIdsOf?: ToolPackageDeps["recalledMessageIdsOf"];
+  /** 本群近期流水里出现过的消息 id（screenshot_messages 锚点白名单凭据）；宿主直接读内存流水，无需轮级中转。 */
+  recentMessageIdsOf?: ToolPackageDeps["recentMessageIdsOf"];
   /** 消息截图服务（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造 createQqScreenshotService 注入；缺省 screenshot_messages 不注册。 */
   renderQqScreenshot?: ToolPackageDeps["renderQqScreenshot"];
   /** 懒取值 `screenshot` 热配置（fish.config.json）。 */

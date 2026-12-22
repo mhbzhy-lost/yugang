@@ -66,6 +66,7 @@ import {
   onebot,
   qqScreenshotService,
   recent,
+  recentMessageIdsOf,
   registry,
   sentStore,
   setFish,
@@ -311,6 +312,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       recalledMessageIdsOf: (roundId) =>
         roundId === undefined || roundId === null ? undefined : roundView.recalledMessageIdsOf?.(String(roundId)),
+      // 消息截图锚点白名单：本群近期流水（含群友引用过的消息）直接读内存流水，无需轮级中转
+      recentMessageIdsOf,
       onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),

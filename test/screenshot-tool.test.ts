@@ -29,6 +29,7 @@ import { ScreenshotInFlightError, type RenderQqScreenshot, type ScreenshotReques
 import { ScreenshotRenderError } from "../src/screenshot/client.ts";
 import { createScreenshotCooldown } from "../src/commands/screenshot.ts";
 import { resetSharedScreenshotCooldownForTest, sharedScreenshotCooldown, type ScreenshotCooldown } from "../src/screenshot/cooldown.ts";
+import { recent, recentMessageIdsOf } from "../src/app/state.ts";
 
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
@@ -179,6 +180,71 @@ test("锚点 anchor_message_id 只认本轮 quoteIds 窗口（支持 [m:123] 包
   const t2 = toolNamed(noTrigger.surface.tools, "screenshot_messages");
   await assert.rejects(t2.execute({ anchor_message_id: "88" }, makeApi(), freshCtx()), new RegExp(escapeRe(noTrigger.prompts.messages["screenshot_messages_anchor_not_in_window"].replace("{{id}}", "88"))));
   assert.equal((await t2.execute({ count: 2 }, makeApi(), freshCtx())).output!.length, 1);
+});
+
+test("锚点白名单扩充：命中本群近期流水（recentMessageIdsOf）或本轮 recall_messages 查出的历史消息（recalledMessageIdsOf）时放行渲染", async () => {
+  const calls: ScreenshotRequest[] = [];
+  const render: RenderQqScreenshot = async (req) => {
+    calls.push(req);
+    return okResult();
+  };
+  // ① 上一拍群友引用过的鱼出站 1264750191：不在本轮 quoteIds（88 / 89），但在本群近期流水里 → 放行
+  const recentRig = await surface(render, { recentMessageIdsOf: (chatKey) => (chatKey === GROUP ? new Set(["1264750191"]) : new Set<string>()) });
+  await toolNamed(recentRig.surface.tools, "screenshot_messages").execute({ anchor_message_id: "[m:1264750191]", count: 4 }, makeApi(), freshCtx());
+  assert.deepEqual(calls[0], { groupId: "100", anchorMessageId: "1264750191", count: 4, theme: "light" });
+
+  // ② 刚经 recall_messages 查出的 20 分钟前消息：本轮 quoteIds 里没有，靠本轮登记的回溯 id 放行
+  const recalledRig = await surface(render, { recalledMessageIdsOf: (r) => (r === round ? new Set(["555"]) : undefined) });
+  await toolNamed(recalledRig.surface.tools, "screenshot_messages").execute({ anchor_message_id: "555" }, makeApi(), freshCtx());
+  assert.equal(calls[1]?.anchorMessageId, "555");
+
+  // ③ 陌生 id / 跨群 id（只在别的群的近期流水里）/ 上一轮残留的回溯 id（本轮 recalledMessageIdsOf 为 undefined）一律拒绝且不调渲染器
+  const strangerRig = await surface(render, {
+    recentMessageIdsOf: (chatKey) => (chatKey === GROUP ? new Set(["1264750191"]) : new Set(["999"])),
+    recalledMessageIdsOf: (r) => (r === round ? undefined : new Set(["777"])),
+  });
+  const t3 = toolNamed(strangerRig.surface.tools, "screenshot_messages");
+  const renderedBefore = calls.length;
+  const reject = (id: string) =>
+    new RegExp(escapeRe(strangerRig.prompts.messages["screenshot_messages_anchor_not_in_window"].replace("{{id}}", id)));
+  await assert.rejects(t3.execute({ anchor_message_id: "777" }, makeApi(), freshCtx()), reject("777"));
+  await assert.rejects(t3.execute({ anchor_message_id: "999" }, makeApi(), freshCtx()), reject("999"));
+  await assert.rejects(t3.execute({ anchor_message_id: "888888" }, makeApi(), freshCtx()), reject("888888"));
+  // 没有 trigger（旧调用形态）：即便近期流水 / 回溯名单里有也 fail closed
+  const noTriggerRig = await surface(render, {
+    triggerOf: () => undefined,
+    recentMessageIdsOf: () => new Set(["88"]),
+    recalledMessageIdsOf: () => new Set(["555"]),
+  });
+  await assert.rejects(toolNamed(noTriggerRig.surface.tools, "screenshot_messages").execute({ anchor_message_id: "555" }, makeApi(), freshCtx()), reject("555"));
+  assert.equal(calls.length, renderedBefore, "被拒的锚点不得触达渲染器");
+});
+
+test("state.recentMessageIdsOf：按 baseChatKey 收集本群近期流水的 messageId 与 quoted.id（空桶 / 未知群为空集）", () => {
+  const saved = new Map(recent);
+  try {
+    recent.clear();
+    recent.set("qq:group:100", [
+      { messageId: 1264750188, userId: "1", nickname: "甲", text: "在吗", at: 1 },
+      {
+        messageId: "77",
+        userId: "20002",
+        nickname: "乙",
+        text: "这是谁说的",
+        at: 2,
+        quoted: { id: "1264750191", userId: "1", nickname: "鱼", text: "鱼出站", images: [] },
+      },
+      { userId: "3", nickname: "丙", text: "没有 id 的旧流水", at: 3 },
+    ]);
+    const expected = ["1264750188", "1264750191", "77"];
+    assert.deepEqual([...recentMessageIdsOf("qq:group:100")].sort(), expected);
+    // 带人格后缀的会话键与基键同桶
+    assert.deepEqual([...recentMessageIdsOf("qq:group:100#傲娇")].sort(), expected);
+    assert.equal(recentMessageIdsOf("qq:group:200").size, 0);
+  } finally {
+    recent.clear();
+    for (const [key, value] of saved) recent.set(key, value);
+  }
 });
 
 test("截断时回执附截断提示；同群在途回进行中提示；渲染 / 取材失败回带错误码的失败提示——均不崩", async () => {

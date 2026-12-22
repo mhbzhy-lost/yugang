@@ -198,6 +198,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.recallTombstonesRoot === undefined ? {} : { recallTombstonesRoot: options.recallTombstonesRoot }),
     ...(options.noteRecalledMessageIds ? { noteRecalledMessageIds: options.noteRecalledMessageIds } : {}),
     ...(options.recalledMessageIdsOf ? { recalledMessageIdsOf: options.recalledMessageIdsOf } : {}),
+    ...(options.recentMessageIdsOf ? { recentMessageIdsOf: options.recentMessageIdsOf } : {}),
     // 消息截图（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造的服务、热配置懒取值与群名解析；缺省不注入即不注册
     ...(options.renderQqScreenshot ? { renderQqScreenshot: options.renderQqScreenshot } : {}),
     ...(options.screenshotConfig ? { screenshotConfig: options.screenshotConfig } : {}),
