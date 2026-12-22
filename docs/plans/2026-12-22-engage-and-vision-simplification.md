@@ -10,6 +10,8 @@
 
 **Spec:** 本对话已锁定架构减法决议（对照 `docs/plans/2026-12-16-engage-policy-middleware-design.md` 初版极简边界与 `Mai-with-u/MaiBot` 演进复盘）。
 
+**Stage ① Plan Review:** 已由 `pi-worker heavy`（`Kimi-K3.1-Pro`）完成独立只读审查并全部吸收 3 项 Critical（① 引用去重改为入队前只读计算 + `commit` 成功后记账，防失败重试丢引用；② 轮末剥图失败/`unanswered` 保留轻量 `pendingStripEntries` 兜底集合，防后续纯文本候选吃到残留 base64 图；③ Task 3 补齐 `test/engage-policy-integration.test.ts`）与 3 项 Suggestion（Task 1 补 commit 失败重试边界用例、Task 2 把 `isInboundImageRef` 安全围栏测试迁入 `test/engage-policy.test.ts` 或 `test/round-images.test.ts`）。
+
 ## Global Constraints
 
 - **隔离工作区**：仅在 `/tmp/yugang-engage-simplify`（分支 `refactor/engage-vision-simplify`）内修改，严禁改动 `/Users/leshi.zhy/yugang` 主工作树、未跟踪文件或旁路 worktree；严禁读取/打印 `.env` / `config/auth.json`；严禁启动本地鱼实例或触碰 `var/fish.db`。
@@ -45,23 +47,31 @@
 - Consumes: `resolveQuoteArg`, `isQuoteForced`, `chargeSayRound` (`src/tools/say-shared.ts`)
 - Produces:
   ```ts
-  export function claimRoundQuote(
+  export function resolveDedupedRoundQuote(
     conversationId: string,
     round: unknown,
     quoteArg: { readonly quote: boolean; readonly quoteId?: number | string },
     quoteForce: boolean,
     hasTrigger: boolean,
-  ): { quote: boolean; quoteId?: number | string; quoteForce?: boolean }
+  ): { quote: boolean; quoteId?: number | string; quoteForce?: boolean; claimedTarget?: string }
+
+  export function recordRoundQuoteSent(
+    conversationId: string,
+    round: unknown,
+    targetKey: string | undefined,
+  ): void
   ```
 
 - [ ] **Step 1: 编写失败单测 `test/say-quote-dedupe.test.ts`**
-  覆盖：① 同轮连续两次 `say_words` 传相同 `quoteMsgId` → 首条 `quote: true, quoteId: "101"`、次条 `quote: false`；② `@` 必答轮（`mentionsBot: true`）连调两次 `say_words` 不传 `quoteMsgId` → 首条 `quoteForce: true, quoteId: anchor`、次条 `quoteForce: false, quote: false`；③ 同轮两次 `say_words` 分别传 `"101"` 与 `"102"` → 两条各自保留引用；④ 首条因 `validateOutbound`（如超 4 段）被拒后重试同 `quoteMsgId` → 重试首条仍带引用；⑤ `say_words` + `say_meme` 同轮同目标组合仅首条带引用。
+  覆盖：① 同轮连续两次 `say_words` 传相同 `quoteMsgId` → 首条 `quote: true, quoteId: "101"`、次条 `quote: false`；② `@` 必答轮（`mentionsBot: true`）连调两次 `say_words` 不传 `quoteMsgId` → 首条 `quoteForce: true, quoteId: anchor`、次条 `quoteForce: false, quote: false`；③ 同轮两次 `say_words` 分别传 `"101"` 与 `"102"` → 两条各自保留引用；④ 首条因 `validateOutbound` 被拒或 `api.commit` 抛错/中止后重试同 `quoteMsgId` → 重试首条仍正常带引用（不提前消耗首引名额）；⑤ `say_words` + `say_meme` 同轮同目标组合仅首条带引用。
 - [ ] **Step 2: 运行测试确认失败**
   Run: `node --test test/say-quote-dedupe.test.ts`
-  Expected: FAIL（`claimRoundQuote` 未导出或次条仍带重复引用）。
-- [ ] **Step 3: 实现 `claimRoundQuote` 并接入 `say_words` / `say_media` / `say_meme` 与 `TOOL.md`**
-  - `src/tools/say-shared.ts`：`saidIn` 扩展为 `{ round: unknown; count: number; quotedTargets: Set<string> }`，`chargeSayRound` 复用同轮 `quotedTargets`、换轮新建空集合；实现并导出 `claimRoundQuote`（同轮同 `String(quoteId)` 第二次触发引用时返回 `{ quote: false, ...(hasTrigger ? { quoteForce: false } : {}) }` 省略 `quoteId`）。
-  - `src/tools/say_words/tool.ts`（常规 `ammoId.length === 0` 路径）、`src/tools/say_media/tool.ts`、`src/tools/say_meme/tool.ts`：在 `chargeSayRound(...)` 之后用 `claimRoundQuote(...)` 生成最终 `payload` 的 `quote` / `quoteId` / `quoteForce`。
+  Expected: FAIL（`resolveDedupedRoundQuote` 未导出或次条仍带重复引用）。
+- [ ] **Step 3: 实现只读计算 + 提交后记账的引用去重并接入 `say_words` / `say_media` / `say_meme` 与 `TOOL.md`**
+  - `src/tools/say-shared.ts`：`saidIn` 扩展为 `{ round: unknown; count: number; quotedTargets: Set<string> }`，`chargeSayRound` 复用同轮 `quotedTargets`、换轮新建空集合；实现并导出：
+    - `resolveDedupedRoundQuote(...)`（**纯只读**）：检查 `saidIn.get(conversationId)` 若同 `round` 且 `quotedTargets.has(String(quoteId))` → 返回 `{ quote: false, ...(hasTrigger ? { quoteForce: false } : {}) }`；否则原样返回引用字段并附 `claimedTarget: String(quoteId)`（仅 `willQuote && round !== undefined` 时）；
+    - `recordRoundQuoteSent(conversationId, round, claimedTarget)`：仅在 `enqueueOutbound` / `api.commit` **成功后**（与 `noteSayEnqueued` / `recordSent` 同位）把 `claimedTarget` 写入 `quotedTargets`，确保 `commit` 失败或中止时绝不提前污染首引名额。
+  - `src/tools/say_words/tool.ts`（常规 `ammoId.length === 0` 路径）、`src/tools/say_media/tool.ts`、`src/tools/say_meme/tool.ts`：在 `chargeSayRound(...)` 之后用 `resolveDedupedRoundQuote(...)` 生成 `payload` 引用字段，在 `enqueueOutbound` / `api.commit` 成功后调 `recordRoundQuoteSent(...)`。
   - `src/tools/say_words/TOOL.md:10`：明确同话题拆条连发时仅首条按需传 `quoteMsgId`，次条不传（更不填同拍其它消息 id）；分别回复不同人不同话题时才各自传对应 `quoteMsgId`。
 - [ ] **Step 4: 运行测试与 prompt 审查确认通过**
   Run: `node --test test/say-quote-dedupe.test.ts && npm run prompts && npm run typecheck`
@@ -100,7 +110,7 @@
   - `src/tools/types.ts`、`src/tools/look/tool.ts`、`src/fish/types.ts`、`src/fish/tool-surface.ts`、`src/app/boot.ts`、`src/app/runtime.ts`、`src/engage-policy/index.ts`：移除 `onImageDescribed` 与 `imageDigestOf` 透传。
   - `src/engage-policy/planner-agent.ts`：从 `../qq/round-images.ts` 导入 `isInboundImageRef`；删除 `makeDigestLookup`、`digestMemo`、`memoDigestOf`、`imageDigestOf` 与 `[图片 ref：摘要]` 分支；`preparePlannerTask` 直接对 `collectPlannerImageRefs(options.items, options.recent)` 调 `planImages`（保留 3 图 / GIF 2 帧预算、静态图优先、独立超时与伪造标签中和）。
   - `agents/engage-planner/system.md`：移除 `[图片 inbound/…：一句话]` 摘要形态描述，明确只有 `[图片#N inbound/…]` 缩略图与裸 `[图片 …]` 两档。
-  - 同步更新 `test/look-metadata.test.ts` 与 `test/engage-policy.test.ts`。
+  - 同步更新 `test/look-metadata.test.ts` 与 `test/engage-policy.test.ts`（将 `isInboundImageRef` 词法安全围栏测试迁入 `test/engage-policy.test.ts` 或 `test/round-images.test.ts` 保留守卫，防止 `meme-inbox/*` / `browser/*` / `..` / 冒号 / 零宽字符回归）。
 - [ ] **Step 4: 运行测试与类型检查确认通过**
   Run: `node --test test/group-model-routing.test.ts test/look-metadata.test.ts test/engage-policy.test.ts && npm run typecheck`
   Expected: PASS（0 失败）。
@@ -119,23 +129,25 @@
 **Files:**
 - Modify: `src/round-image-strip.ts`
 - Modify: `src/app/rounds.ts`
-- Test: `test/round-image-strip.test.ts`, `test/model-fallback-rounds.test.ts`
+- Test: `test/round-image-strip.test.ts`, `test/model-fallback-rounds.test.ts`, `test/engage-policy-integration.test.ts`
 
-- [ ] **Step 1: 更新 `test/round-image-strip.test.ts` 源码契约断言（先红）**
-  移除 `createWindowImageRetention` / `PLANNER_RECENT_WINDOW` 用例；断言 `src/app/rounds.ts` 不含 `createWindowImageRetention` / `PLANNER_RECENT_WINDOW`，群聊与私聊统一在 `finally` 释放在途前立即剥离 `placedImageEntries`，保留 `context_overflow` 清空 `placedImageEntries`、纯文本 failover 剥离本轮 `placedImageEntries` 与 `skippedBacklog` 联动断言。
+- [ ] **Step 1: 更新 `test/round-image-strip.test.ts` 与 `test/engage-policy-integration.test.ts` 契约断言（先红）**
+  移除 `createWindowImageRetention` / `PLANNER_RECENT_WINDOW` 滑窗用例；断言 `src/app/rounds.ts` 不含 `createWindowImageRetention` / `PLANNER_RECENT_WINDOW`，群聊与私聊统一在 `finally` 释放在途前立即用 `stripRoundImagesWithStatus` 剥离 `placedImageEntries`（仅在剥离失败/`unanswered` 时记入轻量 `pendingStripEntries` 兜底集合，供下轮或纯文本候选前重试，绝不跨拍刻意滞留图片）；保留 `context_overflow` 清空 `placedImageEntries`、纯文本 failover 剥离本轮 `placedImageEntries` 与 `skippedBacklog` 联动断言。
 - [ ] **Step 2: 运行测试确认失败**
-  Run: `node --test test/round-image-strip.test.ts`
+  Run: `node --test test/round-image-strip.test.ts test/engage-policy-integration.test.ts`
   Expected: FAIL。
-- [ ] **Step 3: 退役 `WindowImageRetention` 并统一 `rounds.ts` 轮末立即剥图**
+- [ ] **Step 3: 退役 `WindowImageRetention` 并统一 `rounds.ts` 轮末立即剥图 + 失败重试兜底**
   - `src/round-image-strip.ts`：删除 `PLANNER_RECENT_WINDOW`、`RetainedImageEntry`、`WindowImageRetention`、`createWindowImageRetention`。
-  - `src/app/rounds.ts`：删除 `imageRetention`、`minArrivalSeq`、`SubmitRoundInput.maxArrivalSeq`（保留 `maxArrivalSeq` 辅助函数供 `advanceSeenSeq` 使用）、`imageFallbackStripped`、`stripRetainedImages`、`stripRetainedImagesForTextModel`、`settleImageRetention` 与 `compactWithGuard` 的 `imageRetention.clear`。候选开跑前若 `!modelSupportsImage(activeCfg)` 且 `activeImageBlocks.length > 0` 按 failover 同口径剥本轮图并改写提示；failover 切纯文本候选前剥离本轮 `placedImageEntries`（失败则 `break candidateLoop`）；`finally` 中（`releaseTrackedInFlight()` 之前）若 `placedImageEntries.length > 0` 立即 `await stripRoundImages(conv, placedImageEntries, ctx)`（`try/catch` 告警不抛错）。
-  - 同步更新 `test/model-fallback-rounds.test.ts`。
+  - `src/app/rounds.ts`：删除 `imageRetention`、`minArrivalSeq`、`SubmitRoundInput.maxArrivalSeq`（保留 `maxArrivalSeq` 辅助函数供 `advanceSeenSeq` 使用）、`imageFallbackStripped`；新增极简纯内存 `pendingStripEntries = new Map<string, Set<EntryId>>()`（**仅**在 `stripRoundImagesWithStatus` 抛错或返回 `unanswered` 时记录失败未剥离的 entryId，`ok`/`noop` 后删除，`compactWithGuard` 换页成功时 `pendingStripEntries.delete(String(conv.id))`）。
+    - 纯文本候选开跑前或 failover 切纯文本候选前：若 `pendingStripEntries` 有上次失败残留 entry 先补剥（failover 时补剥失败则 `break candidateLoop`）；若本轮 `activeImageBlocks.length > 0` 再剥本轮 `placedImageEntries` 并改写 `[图片提示]` 为 `look` 提示；
+    - `finally` 中（`releaseTrackedInFlight()` 之前）：对 `[...placedImageEntries, ...(pendingStripEntries.get(convKey) ?? [])]` 立即执行 `stripRoundImagesWithStatus(conv, targets, ctx)`，成功（`ok`/`noop`）即清零，仅失败/`unanswered` 时留入 `pendingStripEntries` 等下轮兜底。
+  - 同步更新 `test/model-fallback-rounds.test.ts` 与 `test/engage-policy-integration.test.ts`。
 - [ ] **Step 4: 运行测试与类型检查确认通过**
-  Run: `node --test test/round-image-strip.test.ts test/model-fallback-rounds.test.ts && npm run typecheck`
+  Run: `node --test test/round-image-strip.test.ts test/model-fallback-rounds.test.ts test/engage-policy-integration.test.ts && npm run typecheck`
   Expected: PASS（0 失败）。
 - [ ] **Step 5: 提交**
   ```bash
-  git1 add src/round-image-strip.ts src/app/rounds.ts test/round-image-strip.test.ts test/model-fallback-rounds.test.ts
+  git1 add src/round-image-strip.ts src/app/rounds.ts test/round-image-strip.test.ts test/model-fallback-rounds.test.ts test/engage-policy-integration.test.ts
   git1 commit -m "refactor(rounds): 退役群聊历史图片滞留滑窗并统一轮末立即剥图"
   ```
 
