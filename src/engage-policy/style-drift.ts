@@ -339,44 +339,9 @@ export function scheduleBeatStylePlan(input: {
   const drift = computeStyleDrift(samples, profile, { roundSpokeCounts });
   const tightSingle = tier === "single" && lengthDriftAppliesTo(move) && drift.lengthOver === true;
 
-  let envelope: BeatEgressEnvelope | undefined;
-  if (tier === "warm") {
-    envelope = picked.forbidBubbles.length > 0
-      ? { tier: "warm", forbidBubbles: picked.forbidBubbles }
-      : undefined;
-  } else if (tier === "micro") {
-    envelope = {
-      tier: "micro",
-      maxSegments: 1,
-      maxChars: SHORT_MSG_THRESHOLD_CHARS,
-      ...(blockRhetoric ? { blockRhetoric: true } : {}),
-      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
-      ...(picked.forbidBubbles.length > 0 ? { forbidBubbles: picked.forbidBubbles } : {}),
-    };
-  } else if (tier === "burst") {
-    envelope = {
-      tier: "burst",
-      splitBurstMinChars: Math.max(12, Math.round((profile?.lengthP50 ?? 16) * 0.75)),
-      ...(blockRhetoric ? { blockRhetoric: true } : {}),
-      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
-      ...(picked.forbidBubbles.length > 0 ? { forbidBubbles: picked.forbidBubbles } : {}),
-    };
-  } else if (tightSingle || blockRhetoric || picked.forbidBubbles.length > 0) {
-    envelope = {
-      tier: "single",
-      ...(tightSingle
-        ? {
-            maxSegments: 2,
-            maxChars: Math.max(12, Math.min(LONG_MSG_THRESHOLD_CHARS, Math.round((profile?.lengthP50 ?? 16) * 1.35))),
-          }
-        : {}),
-      ...(blockRhetoric ? { blockRhetoric: true } : {}),
-      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
-      ...(picked.forbidBubbles.length > 0 ? { forbidBubbles: picked.forbidBubbles } : {}),
-    };
-  }
-
   const guidanceLines: string[] = [];
+  const keptExampleIndices: number[] = [];
+  let renderFailed = false;
   try {
     if (tier === "micro") {
       const tpl = messages["engage_policy_slot_micro"];
@@ -394,16 +359,18 @@ export function scheduleBeatStylePlan(input: {
       if (tpl) guidanceLines.push(tpl);
     }
 
-    if (picked.formatted.length > 0) {
+    if (picked.formatted.length > 0 && guidanceLines.length < STYLE_PLAN_MAX_LINES) {
       const tpl = messages["engage_policy_examples_line"];
       if (tpl) {
         const joined = picked.formatted.join(" / ");
         const combined = renderTemplate(tpl, { examples: joined });
         if ([...combined].length <= PLANNER_EXTRA_LINE_MAX || picked.formatted.length === 1) {
           guidanceLines.push(combined);
+          for (let i = 0; i < picked.formatted.length; i++) keptExampleIndices.push(i);
         } else {
-          for (const item of picked.formatted) {
-            guidanceLines.push(renderTemplate(tpl, { examples: item }));
+          for (let i = 0; i < picked.formatted.length && guidanceLines.length < STYLE_PLAN_MAX_LINES; i++) {
+            guidanceLines.push(renderTemplate(tpl, { examples: picked.formatted[i]! }));
+            keptExampleIndices.push(i);
           }
         }
       }
@@ -414,14 +381,62 @@ export function scheduleBeatStylePlan(input: {
       if (tpl) guidanceLines.push(renderTemplate(tpl, { tokens: profile.signatureTokens.join("、") }));
     }
   } catch {
-    return { tier, ...(envelope !== undefined ? { envelope } : {}), guidanceLines: [], pickedRawExamples: picked.raws };
+    renderFailed = true;
+    guidanceLines.length = 0;
+    keptExampleIndices.length = 0;
+  }
+
+  const bubblesOfTier = new Map<string, readonly string[]>();
+  for (const entry of matrix?.byTier[tier] ?? []) bubblesOfTier.set(entry.raw, entry.bubbles);
+  const keptRaws = keptExampleIndices.map((i) => picked.raws[i]!);
+  const keptForbidSet = new Set<string>();
+  for (const raw of keptRaws) {
+    for (const bubble of bubblesOfTier.get(raw) ?? []) keptForbidSet.add(bubble);
+  }
+  const keptForbidBubbles = [...keptForbidSet];
+
+  let envelope: BeatEgressEnvelope | undefined;
+  if (tier === "warm") {
+    envelope = keptForbidBubbles.length > 0
+      ? { tier: "warm", forbidBubbles: keptForbidBubbles }
+      : undefined;
+  } else if (tier === "micro") {
+    envelope = {
+      tier: "micro",
+      maxSegments: 1,
+      maxChars: SHORT_MSG_THRESHOLD_CHARS,
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
+    };
+  } else if (tier === "burst") {
+    envelope = {
+      tier: "burst",
+      splitBurstMinChars: Math.max(12, Math.round((profile?.lengthP50 ?? 16) * 0.75)),
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
+    };
+  } else if (tightSingle || blockRhetoric || keptForbidBubbles.length > 0) {
+    envelope = {
+      tier: "single",
+      ...(tightSingle
+        ? {
+            maxSegments: 2,
+            maxChars: Math.max(12, Math.min(LONG_MSG_THRESHOLD_CHARS, Math.round((profile?.lengthP50 ?? 16) * 1.35))),
+          }
+        : {}),
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
+    };
   }
 
   return {
     tier,
     ...(envelope !== undefined ? { envelope } : {}),
-    guidanceLines: guidanceLines.slice(0, STYLE_PLAN_MAX_LINES),
-    pickedRawExamples: picked.raws,
+    guidanceLines: renderFailed ? [] : guidanceLines.slice(0, STYLE_PLAN_MAX_LINES),
+    pickedRawExamples: keptRaws,
   };
 }
 

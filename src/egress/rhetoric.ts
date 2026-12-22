@@ -25,7 +25,7 @@ const DEMONSTRATIVE_POINTER_RE =
 const DEMONSTRATIVE_JUDGE_RE =
   /(?:倒挺|倒是|看来|合着|敢情|怪不得|难怪|不愧是|属实|硬是|愣是|怕不是|算是[\u4e00-\u9fff]{1,6}了|反倒)/u;
 const FORCED_SIMILE_RE =
-  /(?:这[\u4e00-\u9fff]{1,6}比[\u4e00-\u9fffA-Za-z0-9]{1,10}还|都要被?[\u4e00-\u9fff]{1,5}了|快赶上[\u4e00-\u9fff]{2,8}了|活像个?[\u4e00-\u9fff]{2,8}|[\u4e00-\u9fff]{1,4}成个寂寞|了个寂寞)/u;
+  /(?:这(?:胆子|排面|格局|架势|操作|脑回路|心理|气场|场面|嘴)比[\u4e00-\u9fffA-Za-z0-9]{1,10}还|都要被?[\u4e00-\u9fff]{1,5}了|快赶上[\u4e00-\u9fff]{2,8}了|活像个?[\u4e00-\u9fff]{2,8}|[\u4e00-\u9fff]{1,4}成个寂寞|了个寂寞)/u;
 const NORM_STRIP_RE = /[\s\p{P}~～]+/gu;
 
 function cjkOf(text: string): string {
@@ -90,7 +90,7 @@ export function detectFishEightLegged(
   peerTexts?: readonly string[],
 ): FishRhetoricKind | null {
   if (isQuotedEcho(text, peerTexts)) return "quoted_echo";
-  if (DEMONSTRATIVE_POINTER_RE.test(text) && DEMONSTRATIVE_JUDGE_RE.test(text)) {
+  if (splitSpeakSegments(text).some((seg) => DEMONSTRATIVE_POINTER_RE.test(seg) && DEMONSTRATIVE_JUDGE_RE.test(seg))) {
     return "demonstrative_judge";
   }
   if (FORCED_SIMILE_RE.test(text)) return "forced_simile";

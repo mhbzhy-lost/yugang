@@ -61,12 +61,17 @@ test("detectFishEightLegged：四子项正反例与 +1 复读队形豁免", () =
   assert.equal(detectFishEightLegged("这自我安慰属实到位"), "demonstrative_judge");
   assert.equal(detectFishEightLegged("这个多少钱"), null);
   assert.equal(detectFishEightLegged("今天这天气真冷"), null);
+  // F-e66b2764c58d：跨无关分句不得误拼指示词与评委词
+  assert.equal(detectFishEightLegged("这个给我，看来今天运气不错"), null);
 
   // forced_simile：收窄为明确喻体/夸张结构，绝不误杀日常比较
   assert.equal(detectFishEightLegged("密码记备忘录 这胆子比养龟还大"), "forced_simile");
+  assert.equal(detectFishEightLegged("这胆子比养龟还大"), "forced_simile");
   assert.equal(detectFishEightLegged("这兔耳朵都要被揉熟了"), "forced_simile");
   assert.equal(detectFishEightLegged("存证存成个寂寞"), "forced_simile");
   assert.equal(detectFishEightLegged("今天比昨天还冷"), null);
+  assert.equal(detectFishEightLegged("这件衣服比那件还便宜"), null);
+  assert.equal(detectFishEightLegged("这天气比昨天还冷"), null);
   assert.equal(detectFishEightLegged("比昨天暖和一点"), null);
   assert.equal(detectFishEightLegged("比他高一点"), null);
 

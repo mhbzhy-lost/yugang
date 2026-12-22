@@ -1847,3 +1847,132 @@ test("Task 4：evaluateStyleLogs 归因 multiMsgRatio；evaluateStyleGroup 鱼�
   assert.equal(drained.gateRejections[0]!.code, "style_gate_micro");
 });
 
+test("审查修复回归：scheduleBeatStylePlan 截断同步、style-eval skip backlog 与指纹时间窗/多气泡归因、style-replay allow 后合入 backlog", () => {
+  // 1. F-7b020deb42d3：burst + blockRhetoric 超 3 行截断时，被截掉的第 2 条例句不得进入 forbidBubbles / pickedRawExamples
+  const longBurstMatrix = parsePersonaExamples(
+    [
+      "## burst · chime",
+      "- 这是一条足够长用来触发单行长度超限拆行的第一气泡甲 → 这是一条足够长用来触发单行长度超限拆行的第二气泡乙",
+      "- 这是另一条足够长用来触发单行长度超限拆行的第三气泡丙 → 这是另一条足够长用来触发单行长度超限拆行的第四气泡丁",
+    ].join("\n"),
+    "test-burst-truncate.md",
+  );
+  const burstTruncProfile: PersonaStyleProfile = {
+    ...PROFILE,
+    multiMsgRatio: 0.8,
+    rhetoricRatio: 0,
+  };
+  const burstTruncPlan = scheduleBeatStylePlan({
+    samples: [{ at: NOW, chars: 10, move: "chime", text: "短一点" }],
+    roundSpokeCounts: [1, 1, 1],
+    profile: burstTruncProfile,
+    move: "chime",
+    matrix: longBurstMatrix,
+    messages,
+  });
+  assert.equal(burstTruncPlan.tier, "burst");
+  assert.equal(burstTruncPlan.envelope?.blockRhetoric, true);
+  assert.equal(burstTruncPlan.guidanceLines.length, 3);
+  assert.equal(burstTruncPlan.pickedRawExamples.length, 1);
+  assert.deepEqual(burstTruncPlan.envelope?.forbidBubbles, [
+    "这是一条足够长用来触发单行长度超限拆行的第一气泡甲",
+    "这是一条足够长用来触发单行长度超限拆行的第二气泡乙",
+  ]);
+  assert.ok(!burstTruncPlan.envelope?.forbidBubbles?.includes("这是另一条足够长用来触发单行长度超限拆行的第三气泡丙"));
+
+  // 2. F-7be8d99c4926：buildBeatAttributions 把此前连续 skip 拍的 items 合并进后续 allow 拍 peerTexts（上限 20 条）并清空 pending
+  const baseDec = (beatId: string, ts: number, action: "allow" | "skip", itemTexts: string[], move?: EngageReplyMove) => ({
+    v: 1 as const,
+    kind: "decision" as const,
+    beatId,
+    ts,
+    at: "2026-12-20 12:00:00",
+    chatKey: CHAT,
+    persona: "试作",
+    mode: "planner" as const,
+    action,
+    reason: "r",
+    ...(move !== undefined ? { move } : {}),
+    elapsedMs: 10,
+    snapshot: { botSpeaksInWindow: 0, peerMsgsInWindow: 1, botSharePercent: 0, consecutiveQuietBeats: 0, peerMsgsSinceLastBotSpeak: 1 },
+    recentCount: itemTexts.length,
+    items: itemTexts.map((text, idx) => ({ userId: `u${idx}`, nickname: `甲${idx}`, text })),
+  });
+  const baseOut = (beatId: string, ts: number, spokeCount: number, firstSpoken: string) => ({
+    v: 1 as const,
+    kind: "outcome" as const,
+    beatId,
+    ts,
+    at: "2026-12-20 12:00:01",
+    chatKey: CHAT,
+    spokeCount,
+    firstSpoken,
+    status: "done" as const,
+  });
+  const skipTexts = Array.from({ length: 22 }, (_, i) => `跳拍${i}`);
+  const backlogBeats = buildBeatAttributions([
+    // 故意乱序输入，验证按 chatKey 时间升序处理
+    baseDec("allow-2", NOW + 30_000, "allow", ["第二轮本拍"], "react"),
+    baseOut("allow-2", NOW + 31_000, 1, "回第二轮"),
+    baseDec("allow-1", NOW + 10_000, "allow", ["第一轮本拍"], "chime"),
+    baseOut("allow-1", NOW + 11_000, 1, "回第一轮"),
+    baseDec("skip-1", NOW + 1_000, "skip", skipTexts.slice(0, 12)),
+    baseDec("skip-2", NOW + 2_000, "skip", skipTexts.slice(12)),
+  ]);
+  assert.deepEqual(
+    backlogBeats.get("allow-1")?.peerTexts,
+    [...skipTexts.slice(2), "第一轮本拍"],
+    "pending 队列上限 20 条，保留最新 20 条 + 本拍 items",
+  );
+  assert.deepEqual(
+    backlogBeats.get("allow-2")?.peerTexts,
+    ["第二轮本拍"],
+    "allow 消费后清空 pending，不泄漏到下一拍",
+  );
+
+  // 3. F-717a3ce4dbb9：指纹匹配必须受时间窗 [fromTs - 2000, toTs + 3000] 约束，防止跨天重复短句错绑
+  const DAY_MS = 86_400_000;
+  const dupBeats = buildBeatAttributions([
+    baseDec("d1", NOW, "allow", ["天一"], "react"),
+    baseOut("d1", NOW + 1_000, 1, "确实"),
+    baseDec("d2", NOW + DAY_MS, "allow", ["天二"], "chime"),
+    baseOut("d2", NOW + DAY_MS + 1_000, 1, "确实"),
+  ]);
+  const dupSamples = buildStyleSamples(
+    [
+      { at: NOW + DAY_MS + 500, chat: CHAT, text: "确实", kind: "out" },
+      { at: NOW + 2 * DAY_MS, chat: CHAT, text: "确实", kind: "out" },
+    ],
+    CHAT,
+    new Map([[CHAT, [...dupBeats.values()]]]),
+  );
+  assert.equal(dupSamples[0]?.move, "chime", "第二天同文应命中第二天拍而非错绑第一天");
+  assert.deepEqual(dupSamples[0]?.peerTexts, ["天二"]);
+  assert.equal(dupSamples[1]?.move, undefined, "时间窗外的同文不得错绑历史拍");
+
+  // 4. F-b2b64c5347c7：多气泡拍（spokeCount > 1）的后续气泡在时间窗内归因到同一拍并继承 move 与 peerTexts
+  const multiBeats = buildBeatAttributions([
+    baseDec("m1", NOW, "allow", ["群友说了个梗"], "ask"),
+    baseOut("m1", NOW + 2_000, 2, "第一句"),
+  ]);
+  const multiSamples = buildStyleSamples(
+    [
+      { at: NOW + 500, chat: CHAT, text: "第一句", kind: "out" },
+      { at: NOW + 1_500, chat: CHAT, text: "第二句补刀", kind: "out" },
+    ],
+    CHAT,
+    new Map([[CHAT, [...multiBeats.values()]]]),
+  );
+  assert.equal(multiSamples[0]?.move, "ask");
+  assert.deepEqual(multiSamples[0]?.peerTexts, ["群友说了个梗"]);
+  assert.equal(multiSamples[1]?.move, "ask", "同一多气泡拍的后续气泡应归因到同一拍");
+  assert.deepEqual(multiSamples[1]?.peerTexts, ["群友说了个梗"]);
+
+  // 5. F-b8b608a3f18a：style-replay 传给 evaluate 的是当拍 beatItems，allow 后才合并 backlog 喂给主鱼
+  const replaySrc = readFileSync(join(REPO_ROOT, "scripts", "style-replay.ts"), "utf8");
+  const evalCallIdx = replaySrc.indexOf("engagePolicy.evaluate({ chatKey, items: beatItems,");
+  const mergeIdx = replaySrc.indexOf("const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);");
+  assert.ok(evalCallIdx > 0, "style-replay evaluate 必须只传当拍 beatItems");
+  assert.ok(mergeIdx > evalCallIdx, "backlog 必须在 evaluate 返回 allow 后才与 beatItems 合并");
+});
+

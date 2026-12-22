@@ -735,12 +735,11 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
         ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
       }));
-      const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);
       for (const m of beat.messages) engagePolicy.onInbound(chatKey, { at: m.at, userId: m.userId, repliedToBot: m.quoted?.fromSelf === true });
       const driftBefore = computeStyleDrift(styleSamples, profileOf(), {
         roundSpokeCounts: roundSpokeCounts.slice(-STYLE_WINDOW_KEEP),
       });
-      const decision = await engagePolicy.evaluate({ chatKey, items, recent: history.slice(-10), now: beat.at });
+      const decision = await engagePolicy.evaluate({ chatKey, items: beatItems, recent: history.slice(-10), now: beat.at });
       history.push(...beatItems);
       console.log(`[拍 ${beatPos + 1}/${beats.length}] ${fmtTime(beat.at)}  ${beat.messages.slice(0, 2).map((m) => `${m.nickname}: ${firstSentence(m.text, 30)}`).join(" / ")}${beat.messages.length > 2 ? " …" : ""}`);
       const driftTags = driftBefore.active
@@ -763,6 +762,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         runs.push({ beat, decision, driftActive: false, styleHint: undefined, spoken: [], status: "skipped" });
         continue;
       }
+      const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);
       backlog.length = 0;
 
       // 事前风格尾注：与 rounds.ts 同口径（招牌词白名单经中间件按当前滑窗裁定）

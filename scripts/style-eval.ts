@@ -293,14 +293,41 @@ export interface BeatAttribution {
   readonly fingerprints: readonly string[];
 }
 
+const PENDING_PEER_TEXTS_MAX = 20;
+
 /**
  * 把 planner-log 的 decision / outcome 按 beatId 关联成「放行拍」：有 move / persona / 决策时刻 / 轮结束时刻 / 首句指纹，
- * 供 chatlog 出站行归因（文本指纹优先，时间窗兜底）。只收 spokeCount > 0 且非 error / aborted 的轮。
+ * 供 chatlog 出站行归因（指纹优先 + 时间窗约束，多气泡拍后续句时间窗兜底）。只收 spokeCount > 0 且非 error / aborted 的轮。
+ * 同时按 chatKey 时间升序补齐跳拍 backlog：skip 拍 items 暂存 pending（上限 20），allow 拍合并 pending + 本拍 items 后清空 pending。
  */
 export function buildBeatAttributions(records: readonly (PlannerDecisionRecord | PlannerOutcomeRecord)[]): Map<string, BeatAttribution> {
   const decisions = new Map<string, PlannerDecisionRecord>();
+  const orderedDecisions: PlannerDecisionRecord[] = [];
   for (const record of records) {
-    if (record.kind === "decision") decisions.set(record.beatId, record);
+    if (record.kind === "decision") {
+      decisions.set(record.beatId, record);
+      orderedDecisions.push(record);
+    }
+  }
+  orderedDecisions.sort((a, b) => a.ts - b.ts);
+  const pendingByChat = new Map<string, string[]>();
+  const mergedPeerTextsByBeat = new Map<string, string[]>();
+  for (const decision of orderedDecisions) {
+    const ownTexts = decision.items?.map((item) => item.text).filter((text) => text.length > 0) ?? [];
+    if (decision.action === "skip") {
+      if (ownTexts.length === 0) continue;
+      const pending = pendingByChat.get(decision.chatKey) ?? [];
+      pending.push(...ownTexts);
+      if (pending.length > PENDING_PEER_TEXTS_MAX) {
+        pending.splice(0, pending.length - PENDING_PEER_TEXTS_MAX);
+      }
+      pendingByChat.set(decision.chatKey, pending);
+    } else if (decision.action === "allow") {
+      const pending = pendingByChat.get(decision.chatKey);
+      const merged = pending && pending.length > 0 ? [...pending, ...ownTexts] : ownTexts;
+      pendingByChat.delete(decision.chatKey);
+      if (merged.length > 0) mergedPeerTextsByBeat.set(decision.beatId, merged);
+    }
   }
   const beats = new Map<string, BeatAttribution>();
   for (const record of records) {
@@ -308,7 +335,7 @@ export function buildBeatAttributions(records: readonly (PlannerDecisionRecord |
     if (record.status !== undefined && record.status !== "done") continue;
     const decision = decisions.get(record.beatId);
     if (decision === undefined) continue;
-    const peerTexts = decision.items?.map((item) => item.text).filter((text) => text.length > 0);
+    const peerTexts = mergedPeerTextsByBeat.get(record.beatId);
     beats.set(record.beatId, {
       chatKey: decision.chatKey,
       ...(decision.move !== undefined ? { move: decision.move } : {}),
@@ -323,14 +350,16 @@ export function buildBeatAttributions(records: readonly (PlannerDecisionRecord |
   return beats;
 }
 
-/** 给一条 chatlog 出站行找归因拍：先按文本指纹（任意拍），再按时间窗（fromTs − 2s, toTs + 3s] 且该拍无指纹。 */
+/** 给一条 chatlog 出站行找归因拍：指纹与兜底均受时间窗 [fromTs − 2s, toTs + 3s] 约束；允许无指纹拍或多气泡拍后续句走时间窗归因。 */
 function attributeBeat(entry: ChatlogLine, beatsByChat: ReadonlyMap<string, BeatAttribution[]>, chatKey: string): BeatAttribution | undefined {
   const beats = beatsByChat.get(chatKey);
   if (!beats || beats.length === 0) return undefined;
+  const inWindow = (beat: BeatAttribution): boolean =>
+    entry.at >= beat.fromTs - 2_000 && entry.at <= beat.toTs + 3_000;
   const fp = fingerprintOf(entry.text);
-  const byPrint = beats.find((beat) => beat.fingerprints.some((x) => x.length > 0 && x === fp));
+  const byPrint = beats.find((beat) => inWindow(beat) && beat.fingerprints.some((x) => x.length > 0 && x === fp));
   if (byPrint) return byPrint;
-  return beats.find((beat) => beat.fingerprints.length === 0 && entry.at > beat.fromTs - 2_000 && entry.at <= beat.toTs + 3_000);
+  return beats.find((beat) => (beat.fingerprints.length === 0 || beat.spokeCount > 1) && inWindow(beat));
 }
 
 /** 把 chatlog 出站行变成样本（带 move 归因）。 */
