@@ -10,6 +10,8 @@
 
 **Spec:** 本对话已锁定架构减法决议（对照 `docs/plans/2026-12-16-engage-policy-middleware-design.md` 初版极简边界与 `Mai-with-u/MaiBot` 演进复盘）。
 
+**Offline Replay Ruling (2026-12-22):** 经今日下午飞行雪绒歌友会真实语料多模态离线回放验证，仅采纳 Task 1–3（`4ee0fb5..3aebca6`）；Task 4–5（`move` 与 `style-drift` 退役）因导致篇幅膨胀、招牌词飙升与主动追问归零不予采纳，保持现行运行时机制不变。
+
 **Stage ① Plan Review:** 已由 `pi-worker heavy`（`Kimi-K3.1-Pro`）完成独立只读审查并全部吸收 3 项 Critical（① 引用去重改为入队前只读计算 + `commit` 成功后记账，防失败重试丢引用；② 轮末剥图失败/`unanswered` 保留轻量 `pendingStripEntries` 兜底集合，防后续纯文本候选吃到残留 base64 图；③ Task 3 补齐 `test/engage-policy-integration.test.ts`）与 3 项 Suggestion（Task 1 补 commit 失败重试边界用例、Task 2 把 `isInboundImageRef` 安全围栏测试迁入 `test/engage-policy.test.ts` 或 `test/round-images.test.ts`）。
 
 ## Global Constraints
