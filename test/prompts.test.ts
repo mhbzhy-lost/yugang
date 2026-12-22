@@ -387,6 +387,7 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键
   assert.match(bundle.systemPrompt, /DeltaMix 3\.8B V8/);
   assert.match(bundle.systemPrompt, /无卡角色 LoRA 兜底/);
   assert.deepEqual(bundle.tools.map((tool) => tool.name), ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
+  assert.doesNotMatch(bundle.systemPrompt, /\b(?:bash|grep)\b/, "画师不再挂载沙盒五件套");
 
   const schema = bundle.tools.find((tool) => tool.name === "draw") as {
     description?: string;

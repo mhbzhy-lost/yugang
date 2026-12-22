@@ -29,7 +29,6 @@ import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { describeImage } from "../../media/describe.ts";
 import { runCleanSubagent } from "../runner.ts";
-import { resolveSandboxClient, subagentSandboxScopeOf } from "../../tools/sandbox-shared.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
 import { createMemeManagerTools, type MemeManagerToolTracker } from "./tools.ts";
 
@@ -263,14 +262,6 @@ export async function runMemeIngestSubagent(input: MemeIngestInput): Promise<Mem
     maxSteps: input.maxSteps ?? memeIngestMaxStepsOf(input),
     timeoutMs: input.timeoutMs ?? MEME_INGEST_TIMEOUT_MS,
     signal: input.signal,
-    // 统一五件套基座（与其它 Clean 子代理同源）：本任务专属沙盒 job:meme-ingest:<jobId>，本轮图在首次 bash 时自动懒同步；
-    // 入库只走 meme_* 工具，不收获沙盒产物；沙盒未配置即整体裁剪，任务结束无论成败一律销毁
-    sandbox: {
-      client: resolveSandboxClient(input.deps),
-      scopeKey: subagentSandboxScopeOf(MEME_INGEST_AGENT_NAME, input.jobId),
-      mediaRoot: input.deps.mediaRoot,
-      initialMediaRefs: input.refs,
-    },
   });
   // 整组工具从不返回 verifiedUrls / mediaPaths：显式清空，运行器收集到的也只可能是空
   const verifiedUrls: readonly string[] = [];

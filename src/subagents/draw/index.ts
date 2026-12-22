@@ -35,7 +35,6 @@ import {
 import { renderDrawModelGuideLines } from "../../tools/draw/models.ts";
 import { activeMainDrawBackendId, snapshotDrawSession } from "../../tools/draw/tool.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
-import { resolveSandboxClient, subagentSandboxScopeOf } from "../../tools/sandbox-shared.ts";
 import { runCleanSubagent } from "../runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
 import {
@@ -229,14 +228,6 @@ export async function runDrawSubagent(input: DrawSubagentInput): Promise<DrawSub
     maxSteps: input.maxSteps ?? DRAW_SUBAGENT_MAX_STEPS,
     timeoutMs: input.timeoutMs ?? DRAW_SUBAGENT_TIMEOUT_MS,
     signal: input.signal,
-    // 统一五件套基座（与其它 Clean 子代理同源）：本任务专属沙盒 job:draw:<jobId>，参考图在首次 bash 时自动懒同步；
-    // 出图只走 draw_* 工具，不收获沙盒产物；沙盒未配置即整体裁剪，任务结束无论成败一律销毁
-    sandbox: {
-      client: resolveSandboxClient(input.deps),
-      scopeKey: subagentSandboxScopeOf(DRAW_SUBAGENT_KIND, input.jobId),
-      mediaRoot: input.deps.mediaRoot,
-      initialMediaRefs: normalizedRefs,
-    },
   });
   const failure = failureSummaryOf(outcome, tracker, input.deps.prompts.messages);
   if (failure === undefined) return { outcome, delivered: [...tracker.delivered] };

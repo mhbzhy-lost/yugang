@@ -1,7 +1,7 @@
 /**
  * 子代理统一五件套沙盒基座（统一 Agent 沙盒基座 Task 4）。
  *
- * 所有 `runCleanSubagent` 多轮子代理（research / eh / draw / meme-ingest / news）在运行器基座层自动挂载与主鱼同源的标准五件套
+ * 所有 `runCleanSubagent` 需沙盒的多轮子代理（research / eh / news；draw 与 meme-ingest 无沙盒需求不传 sandbox）在运行器基座层自动挂载与主鱼同源的标准五件套
  * `read` / `write` / `edit` / `grep` / `bash`：Schema 与说明的单一真源是 `src/tools/{read,write,edit,grep,bash}/` 五个工具包
  * （模块级惰性缓存一次），执行 100% 经 HTTP 发往无网 yugang-sandbox sidecar；作用域为一次性任务沙盒 `job:<agent>:<runId>`
  * （`subagentSandboxScopeOf`），任务结束由运行器 `finally` 调 `destroySandboxScope` 立即回收目录与 UID 槽位。

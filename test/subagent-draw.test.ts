@@ -18,7 +18,6 @@ import { fileURLToPath } from "node:url";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { SandboxClient } from "../src/sandbox/client.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { loadAgentBundle, loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -1446,6 +1445,9 @@ test("自主轮（injection / ambient）画图直发成品后回注主鱼补一�
 
 // ───────────────────────── 统一五件套沙盒基座（src/subagents/sandbox-base.ts） ─────────────────────────
 
+/** 画师无沙盒需求：负向守卫用，五件套任何一个名字出现在工具面即失败。 */
+const BASE_SANDBOX_TOOL_NAMES_FOR_GUARD: readonly string[] = ["read", "write", "edit", "grep", "bash"];
+
 /** 极简内存 sidecar 桩：只记 writeBinary（懒同步）与 destroy（销毁）。 */
 function makeSandboxStubLite() {
   const writes: Array<{ sessionId: string; path: string }> = [];
@@ -1471,26 +1473,33 @@ function makeSandboxStubLite() {
   return { client, writes, destroyCalls };
 }
 
-test("runDrawSubagent + 五件套基座：deps.sandboxClient 存在时在画图工具之后追加 read / write / edit / grep / bash（job:draw:<jobId>），参考图在首次 bash 时按原路径懒同步；任务结束无论成败销毁沙盒；没配沙盒则一件都不追加", async () => {
-  const expectedSession = sandboxSessionIdOf("job:draw:job-sandbox");
-  // ① 有沙盒：bash 一次 → 总结；参考图 inbound/ref.png 懒同步进 job:draw 沙盒；退出 destroy 一次
-  const fixture = makeFixture({ replies: [toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 -c 'print(1)'" } }]), textMsg("不用画了。")] });
+test("runDrawSubagent 不挂五件套：即便 deps.sandboxClient 已注入，也绝不向 context.tools 追加 read / write / edit / grep / bash、绝不经 writeBinary 懒同步 inbound/ref.png、也绝不调用 sandboxClient.destroy", async () => {
+  // ① 有沙盒客户端 + 参考图在任务里：工具面只剩画图领域工具，参考图不懒同步，沙盒从不创建 / 销毁
+  const fixture = makeFixture({ replies: [textMsg("不用画了。")] });
   writeFileSync(join(fixture.mediaRoot, "inbound", "ref.png"), Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
   const stub = makeSandboxStubLite();
   const result = await runDrawSubagent(subagentInput(fixture, { jobId: "job-sandbox", refs: ["inbound/ref.png"], deps: { ...fixture.deps, sandboxClient: stub.client } as never }));
   const names = fixture.calls[0]!.context.tools?.map((t) => t.name) ?? [];
-  assert.deepEqual(names.slice(-5), ["read", "write", "edit", "grep", "bash"], "基座五件套固定顺序追加在画图工具之后");
-  assert.equal(names.filter((n) => n === "bash").length, 1, "不重复挂载");
-  assert.ok(stub.writes.length > 0 && stub.writes.every((w) => w.sessionId === expectedSession && w.path === "inbound/ref.png"), `参考图按原路径懒同步进 job:draw 沙盒：${JSON.stringify(stub.writes)}`);
-  assert.deepEqual(stub.destroyCalls, [expectedSession], "退出时销毁 job:draw:<jobId> 沙盒");
+  assert.ok(names.length > 0, "画图领域工具照常挂载");
+  assert.equal(names.some((n) => BASE_SANDBOX_TOOL_NAMES_FOR_GUARD.includes(n)), false, `工具面绝不含五件套：${names.join(", ")}`);
+  assert.ok(names.every((n) => (DRAW_SUBAGENT_TOOL_NAMES as readonly string[]).includes(n)), `工具面只剩画图领域工具：${names.join(", ")}`);
+  assert.deepEqual(stub.writes, [], "参考图不经 writeBinary 懒同步进任务沙盒");
+  assert.deepEqual(stub.destroyCalls, [], "从不调用 sandboxClient.destroy（从未创建任务沙盒）");
   assert.equal(result.outcome.mediaPaths.includes("inbound/ref.png"), false, "参考图不是产物，不收获");
-  // ② 失败结局同样销毁（步数耗尽）
+  // ② 失败结局（步数耗尽）：模型硬调 bash 只得到 unknown_tool 工具错误（证明五件套确实没挂），同样不碰沙盒
   const failing = makeFixture({ replies: [toolCalls([{ id: "c1", name: "bash", arguments: { command: "true" } }]), toolCalls([{ id: "c2", name: "bash", arguments: { command: "true" } }])] });
   const stub2 = makeSandboxStubLite();
-  await runDrawSubagent(subagentInput(failing, { jobId: "job-sandbox-2", deps: { ...failing.deps, sandboxClient: stub2.client } as never, maxSteps: 1 }));
-  assert.deepEqual(stub2.destroyCalls, [sandboxSessionIdOf("job:draw:job-sandbox-2")], "失败退出同样销毁");
-  // ③ 没配沙盒：一件都不追加
+  const failed = await runDrawSubagent(subagentInput(failing, { jobId: "job-sandbox-2", deps: { ...failing.deps, sandboxClient: stub2.client } as never, maxSteps: 1 }));
+  assert.equal(failed.outcome.status, "failed", "步数耗尽照常失败");
+  assert.deepEqual(
+    toolResultsOf(failing.calls[1]!.context.messages).filter((r) => r.toolName === "bash").map((r) => [r.isError, /unknown_tool/.test(r.text)]),
+    [[true, true]],
+    "硬调 bash 只得到 unknown_tool 工具错误",
+  );
+  assert.deepEqual(stub2.writes, [], "失败路径同样不经 writeBinary 懒同步");
+  assert.deepEqual(stub2.destroyCalls, [], "失败退出同样不销毁（从未创建）");
+  // ③ 没配沙盒：同样一件都不追加（与 ① 行为一致，不因 sandboxClient 缺席而改变）
   const plain = makeFixture({ replies: [textMsg("不用画了。")] });
   await runDrawSubagent(subagentInput(plain));
-  assert.equal((plain.calls[0]!.context.tools ?? []).some((t) => t.name === "bash"), false, "没有 sandboxClient / sandboxUrl 时五件套整体裁剪");
+  assert.equal((plain.calls[0]!.context.tools ?? []).some((t) => BASE_SANDBOX_TOOL_NAMES_FOR_GUARD.includes(t.name)), false, "没配 sandboxClient 时同样没有五件套");
 });

@@ -19,7 +19,6 @@ import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
 import { loadAgentBundle, loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import type { SubmitRoundInput } from "../src/app/rounds.ts";
@@ -1115,8 +1114,9 @@ test("normalizeMemeIngestRef：去括号 / 反斜杠转正斜杠 / 去前导 ./"
 
 // ───────────────────────── 统一五件套沙盒基座（src/subagents/sandbox-base.ts） ─────────────────────────
 
-test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 meme_* 工具之后追加 read / write / edit / grep / bash（job:meme-ingest:<jobId>），任务结束无论成败销毁沙盒；没配沙盒则一件都不追加", async () => {
-  const expectedSession = sandboxSessionIdOf("job:meme-ingest:job-sandbox");
+test("runMemeIngestSubagent 不挂五件套：即便 deps.sandboxClient 已注入，也绝不向模型工具列表追加 read / write / edit / grep / bash，也绝不调用 sandboxClient.destroy", async () => {
+  const base: readonly string[] = ["read", "write", "edit", "grep", "bash"];
+  const writes: Array<{ sessionId: string; path: string }> = [];
   const destroyCalls: string[] = [];
   const client = {
     exec: async () => ({ signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: [], stdout: "", stderr: "", exitCode: 0 }),
@@ -1124,7 +1124,10 @@ test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 
     write: async () => ({ path: "x", bytes: 0 }),
     edit: async () => ({ path: "x", replacements: 0 }),
     grep: async () => ({ matches: [], truncated: false }),
-    writeBinary: async () => ({ path: "x", bytes: 0 }),
+    writeBinary: async (req: { sessionId: string; path: string }) => {
+      writes.push({ sessionId: req.sessionId, path: req.path });
+      return { path: req.path, bytes: 0 };
+    },
     readBinary: async () => {
       throw new Error("not used");
     },
@@ -1133,7 +1136,7 @@ test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 
       return { sessionId: req.sessionId, destroyed: true };
     },
   } as unknown as SandboxClient;
-  // ① 有沙盒：挂载 + 销毁
+  // ① 正常结束：工具面只剩 meme 领域工具，沙盒从不创建 / 销毁
   const fixture = makeFixture({ replies: [textMsg("库里没有。")] });
   const result = await runMemeIngestSubagent({
     conversationId: CONV,
@@ -1152,11 +1155,13 @@ test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 
     recentMessages: [],
   });
   const names = toolNamesOf(fixture.calls[0]!);
-  assert.deepEqual(names.slice(-5), ["read", "write", "edit", "grep", "bash"], "基座五件套固定顺序追加在 meme_* 工具之后");
-  assert.ok(names.slice(0, -5).every((n) => !["read", "write", "edit", "grep", "bash"].includes(n)), "领域工具（按权限裁剪）在前、五件套在后，互不重名");
-  assert.deepEqual(destroyCalls, [expectedSession], "退出时销毁 job:meme-ingest:<jobId> 沙盒");
+  assert.ok(names.length > 0, "meme 领域工具照常挂载");
+  assert.equal(names.some((n) => base.includes(n)), false, `工具面绝不含五件套：${names.join(", ")}`);
+  assert.ok(names.every((n) => (MEME_MANAGER_TOOL_NAMES as readonly string[]).includes(n)), `工具面只剩 meme 领域工具：${names.join(", ")}`);
+  assert.deepEqual(writes, [], "绝不经 writeBinary 懒同步任何文件进沙盒");
+  assert.deepEqual(destroyCalls, [], "从不调用 sandboxClient.destroy（从未创建任务沙盒）");
   assert.deepEqual(result.outcome.mediaPaths, []);
-  // ② 中止结局同样销毁
+  // ② 中止结局：同样不碰沙盒
   const hanging = makeFixture({
     replies: [({ signal }) => new Promise<AssistantMessage>((resolve) => { signal?.addEventListener("abort", () => resolve(asst([], "aborted")), { once: true }); })],
   });
@@ -1180,8 +1185,9 @@ test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 
   setTimeout(() => controller.abort(), 5);
   const aborted = await pending;
   assert.equal(aborted.outcome.status, "aborted");
-  assert.deepEqual(destroyCalls, [expectedSession, sandboxSessionIdOf("job:meme-ingest:job-sandbox-2")], "中止退出同样销毁");
-  // ③ 没配沙盒：一件都不追加
+  assert.deepEqual(writes, []);
+  assert.deepEqual(destroyCalls, [], "中止退出同样不销毁（从未创建）");
+  // ③ 没配沙盒：同样一件都不追加（与 ① 行为一致）
   const plain = makeFixture({ replies: [textMsg("库里没有。")] });
   await runMemeIngestSubagent({
     conversationId: CONV,
@@ -1199,5 +1205,5 @@ test("runMemeIngestSubagent + 五件套基座：deps.sandboxClient 存在时在 
     candidates: [MAIN_REF],
     recentMessages: [],
   });
-  assert.equal(toolNamesOf(plain.calls[0]!).includes("bash"), false, "没有 sandboxClient / sandboxUrl 时五件套整体裁剪");
+  assert.equal(toolNamesOf(plain.calls[0]!).some((n) => base.includes(n)), false, "没配 sandboxClient 时同样没有五件套");
 });

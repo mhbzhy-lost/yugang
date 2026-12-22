@@ -29,7 +29,7 @@
 原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
 `meme_add` / `meme_import` 与 2026-12-22 下沉的沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 共 18 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
 `bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除；
-`dispatch_sandbox` 子代理、7 个 `sandbox_*` 包与宿主磁盘包 `tree` 及旧 `read` / `write` / `grep` 同日随统一沙盒基座退役（五个 Clean 子代理 `research` / `eh` / `draw` / `meme-ingest` / `news`
+`dispatch_sandbox` 子代理、7 个 `sandbox_*` 包与宿主磁盘包 `tree` 及旧 `read` / `write` / `grep` 同日随统一沙盒基座退役（三个需沙盒的 Clean 子代理 `research` / `eh` / `news`（draw 与 meme-ingest 不挂五件套）
 改经 `src/subagents/sandbox-base.ts` 共用五件套，作用域 `job:<agent>:<id>`，跑完提取产物并销毁）；`react` 贴表情工具于同日恢复（表情表按腾讯 NTQQ 实机 `face_config.json`
 全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 35 包 = 主鱼 16 + 按需 1 + 子代理内部 18）。
 完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
