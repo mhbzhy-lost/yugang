@@ -288,12 +288,12 @@ test("接线守卫：state.ts 基于 EVENTS_DIR + config.groups 创建 eventLog 
   assert.match(stateSrc, /import \{ createEventLog \} from "\.\.\/records\/events\.ts";/, "state.ts 引入 createEventLog");
   assert.match(stateSrc, /const eventLog = createEventLog\(\s*EVENTS_DIR,\s*config\.groups\.length > 0 \? new Set\(config\.groups\) : undefined,?\s*\)/, "白名单非空才过滤（空 = 单测 / 无配置口径）");
   const onebotBlock = stateSrc.slice(stateSrc.indexOf("export const onebot = new OneBot("));
-  // 首句必须是 eventLog.append（流水先于一切），其后只允许两条明确的旁路：群成员角色 / 头衔缓存的增量更新
-  //（Task 5：groupMemberMeta.applyNotice，未缓存的群与空 userId 由缓存层自行忽略）与截图顶栏群名缓存的刷新
-  //（group_name 分支，不抛错、不阻断）
+  // 首句必须是 eventLog.append（流水先于一切），其后只允许三条明确的旁路：群成员角色 / 头衔缓存的增量更新
+  //（Task 5：groupMemberMeta.applyNotice，未缓存的群与空 userId 由缓存层自行忽略）、截图顶栏群名缓存的刷新
+  //（group_name 分支，不抛错、不阻断）与撤回墓碑落账（group_recall 分支，recall_messages 计划）
   assert.match(
     onebotBlock,
-    /onGroupNotice: \(event\) => \{\s*eventLog\.append\(event\);\s*(?:\/\/[^\n]*\n\s*groupMemberMeta\.applyNotice\(event\);\s*)?(?:\/\/[^\n]*\n\s*if \(event\.kind === "group_name"\) \{\s*const chatKey = formatChatKey\("qq", "group", event\.groupId\);\s*if \(!screenshotGroupNames\.remember\(chatKey, event\.nameNew\)\) screenshotGroupNames\.invalidate\(chatKey\);\s*\}\s*)?\},/,
+    /onGroupNotice: \(event\) => \{\s*eventLog\.append\(event\);\s*(?:\/\/[^\n]*\n\s*groupMemberMeta\.applyNotice\(event\);\s*)?(?:\/\/[^\n]*\n\s*if \(event\.kind === "group_name"\) \{\s*const chatKey = formatChatKey\("qq", "group", event\.groupId\);\s*if \(!screenshotGroupNames\.remember\(chatKey, event\.nameNew\)\) screenshotGroupNames\.invalidate\(chatKey\);\s*\}\s*)?(?:\/\/[^\n]*\n\s*if \(event\.kind === "group_recall" && qqGroupAllowed\(event\.groupId\) && event\.messageId\) \{[\s\S]*?\n\s*\}\s*)?\},/,
     "OneBot 挂上 onGroupNotice 采集回调",
   );
   assert.ok(stateSrc.indexOf("const eventLog = createEventLog(") < stateSrc.indexOf("export const onebot = new OneBot("), "eventLog 必须先于 OneBot 构造（避免 TDZ）");

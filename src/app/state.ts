@@ -11,15 +11,18 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import {
   AVATARS_MEDIA_ROOT,
   AUTH_PATH,
+  CHATLOG_DIR,
   DATA_HOME,
   EVENTS_DIR,
   MEDIA_ROOT,
   PROMPT_ROOT,
+  RECALL_TOMBSTONES_DIR,
   REPO_ROOT,
   SCREENSHOTS_MEDIA_ROOT,
   WORKSPACE_ROOT,
 } from "../paths.ts";
 import { createEventLog } from "../records/events.ts";
+import { createRecallTombstones } from "../records/recall-tombstones.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import {
   FALLBACK_ROLES,
@@ -480,6 +483,8 @@ export function isAuthorizedChatSource(chatKey: string, userId: number | string,
  *  仍由宿主直接持有；跨平台的收发一律经下方 registry（src/app/adapters.ts）路由，不再直调 onebot.send*。 */
 /** 群 notice 事件流水（群数据采集 Phase 1）：白名单非空才过滤；写入失败只记日志，绝不影响入站链路。 */
 const eventLog = createEventLog(EVENTS_DIR, config.groups.length > 0 ? new Set(config.groups) : undefined);
+/** 消息撤回墓碑账本（recall_messages）：与原话簿同目录结构、只追加；写入失败只记日志，绝不影响入站链路。 */
+const recallTombstones = createRecallTombstones(RECALL_TOMBSTONES_DIR);
 
 export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.mediaRoot, {
   videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),
@@ -493,6 +498,26 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
       const chatKey = formatChatKey("qq", "group", event.groupId);
       if (!screenshotGroupNames.remember(chatKey, event.nameNew)) screenshotGroupNames.invalidate(chatKey);
     }
+    // 撤回墓碑（recall_messages 回溯时剔除已撤回原话）：白名单口径与入站授权 / 媒体下载一致
+    if (event.kind === "group_recall" && qqGroupAllowed(event.groupId) && event.messageId) {
+      recallTombstones.append({
+        at: event.at,
+        chat: formatChatKey("qq", "group", event.groupId),
+        msgId: event.messageId,
+        ...(event.userId ? { userId: event.userId } : {}),
+        ...(event.operatorId ? { operatorId: event.operatorId } : {}),
+      });
+    }
+  },
+  // 私聊撤回墓碑：只认主人私聊（非主人的私聊本就不入原话簿）
+  onFriendRecall: (event) => {
+    if (!isMasterUser(masters, "qq", event.userId)) return;
+    recallTombstones.append({
+      at: event.at,
+      chat: formatChatKey("qq", "private", event.userId),
+      msgId: event.messageId,
+      userId: event.userId,
+    });
   },
   // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
   shouldDownloadMedia: (frame) => {
@@ -619,7 +644,7 @@ registry.onPoke(({ chatKey, userId }) => {
   });
 });
 
-export const chatlog = createChatlog(join(HOME, "chatlog"));
+export const chatlog = createChatlog(CHATLOG_DIR);
 export const usage = createUsageLedger(join(HOME, "usage"));
 
 // 幂等表：崩溃重放时不重复发同一句（损坏安全回退、原子落盘、内存封顶 5000）

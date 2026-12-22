@@ -291,8 +291,8 @@ test("出站落盘 v2：多条文本逐条映射 textSentIds[i]，quote / mentio
     } as never);
     assert.deepEqual(ids, ["m1", "m2", "m3"], "返回给 drain 的 sentIds 仍为全部成功条（文本 + 图片）");
     assert.equal(appended.length, 2, "两条文本 → 两行；纯图不额外拼伪文本行");
-    assert.deepEqual(appended[0], { at: 1_700_000_000_000, chat: "qq:group:9", from: "fish", text: "第一句", kind: "out", msgId: "m1", quotedMsgId: "900", mentions: ["10001"] });
-    assert.deepEqual(appended[1], { at: 1_700_000_000_000, chat: "qq:group:9", from: "fish", text: "第二句", kind: "out", msgId: "m2" });
+    assert.deepEqual(appended[0], { at: 1_700_000_000_000, chat: "qq:group:9", from: "fish", text: "第一句", kind: "out", origin: "say", msgId: "m1", quotedMsgId: "900", mentions: ["10001"] });
+    assert.deepEqual(appended[1], { at: 1_700_000_000_000, chat: "qq:group:9", from: "fish", text: "第二句", kind: "out", origin: "say", msgId: "m2" });
     assert.ok(!appended.some((e) => e.msgId === "m3"), "图片 id 绝不写进文本行");
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
@@ -321,8 +321,8 @@ test("出站落盘 v2：无 quote 无 @ 时只写 msgId；sendText 少回 id 时
     });
     await emit("1" as never, { items: ["a", "b"], at: 1, key: "k" } as never);
     assert.deepEqual(appended, [
-      { at: 1, chat: "qq:group:9", from: "fish", text: "a", kind: "out", msgId: "m1" },
-      { at: 1, chat: "qq:group:9", from: "fish", text: "b", kind: "out", msgId: "m2" },
+      { at: 1, chat: "qq:group:9", from: "fish", text: "a", kind: "out", origin: "say", msgId: "m1" },
+      { at: 1, chat: "qq:group:9", from: "fish", text: "b", kind: "out", origin: "say", msgId: "m2" },
     ]);
 
     // 适配器少回一个 id：第 2 行省略 msgId，不越界读别人的 id
@@ -330,8 +330,8 @@ test("出站落盘 v2：无 quote 无 @ 时只写 msgId；sendText 少回 id 时
     textIds = ["only"];
     await emit("1" as never, { items: ["a", "b"], at: 1, key: "k2" } as never);
     assert.deepEqual(appended, [
-      { at: 1, chat: "qq:group:9", from: "fish", text: "a", kind: "out", msgId: "only" },
-      { at: 1, chat: "qq:group:9", from: "fish", text: "b", kind: "out" },
+      { at: 1, chat: "qq:group:9", from: "fish", text: "a", kind: "out", origin: "say", msgId: "only" },
+      { at: 1, chat: "qq:group:9", from: "fish", text: "b", kind: "out", origin: "say" },
     ]);
 
     // 纯图无文本：维持现有行为，不拼伪文本行

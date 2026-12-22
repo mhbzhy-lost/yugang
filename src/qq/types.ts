@@ -97,6 +97,17 @@ export interface GroupNoticeEvent {
   rawInfo?: string;
 }
 
+/** 私聊撤回通知的结构化形态（notice_type = friend_recall）；宿主据此落撤回墓碑（src/records/recall-tombstones.ts）。 */
+export interface FriendRecallEvent {
+  /** 宿主收到该帧的本地时钟（毫秒）。 */
+  at: number;
+  kind: "friend_recall";
+  /** 撤回者（即私聊对方）的 QQ 号；纯数字。 */
+  userId: string;
+  /** 被撤回的消息 id。 */
+  messageId: string;
+}
+
 /** OneBot v11 上行事件帧（消息 / 戳一戳 / 文件上传等 notice）。 */
 export interface OneBotEvent {
   post_type?: string;

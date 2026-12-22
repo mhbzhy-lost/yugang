@@ -2,10 +2,12 @@
  * 原话簿：按群按天把流水写进 var/chatlog/。
  *
  * 只记「谁说了什么」和「鱼说了什么」，不记 thinking 和 tool 结果。
- * 这是给运维 skill 做 digest 用的，鱼自己看不到（它没有读文件的工具）。
+ * 这是给运维 skill 做 digest 用的；鱼没有读文件的工具，只能经历史检索内核（./chatlog-query.ts）
+ * 读到按会话过滤、清洗后的片段（recall_messages）。
  *
  * v2（群数据采集 Phase 1）：在原 5 个必填字段之外追加全部可选的结构化字段，只有有值的才进 JSON
  * （undefined / 空数组 / 空对象一律省略），v1 旧行与 v1 调用方写出的行逐字节不变，weeklyStats 零感知。
+ * v3（recall_messages 计划）：出站行追加 origin（按 outbox key 前缀机械标注），历史检索只放行模型的 say_* 出站。
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +35,13 @@ export interface ChatlogAttachments {
   voiceTranscript?: string;
   cards?: { title: string; url?: string }[];
 }
+
+/**
+ * 出站来源（按 outbox key 前缀机械判定，见 outboundOriginOf）：
+ * say = 模型 say_* 发言；cmd = `/命令` 机械回执与开场白；metadata = look 图片元数据回执；
+ * coding = dispatch_coding 派单产物；subagent = 其它派单产物与画图 / 动图成品；system = 在途 / 阶段 / 重启 / 周报等宿主机械提示。
+ */
+export type ChatlogOrigin = "say" | "cmd" | "metadata" | "coding" | "subagent" | "system";
 
 export interface ChatlogEntry {
   at: number;
@@ -64,6 +73,23 @@ export interface ChatlogEntry {
   faces?: ChatlogFaceRef[];
   mfaces?: ChatlogMfaceRef[];
   attachments?: ChatlogAttachments;
+  /** 出站来源（v3；入站不写）。本次字段上线前的出站行没有该字段，历史检索视同模型发言。 */
+  origin?: ChatlogOrigin;
+}
+
+/** 会话键 → 原话簿 / 撤回墓碑共用的文件名主干：连续的非 `[A-Za-z0-9._-]` 字符折叠成一个 `_`（不同会话键可能同名，读取端须逐行强校验 chat）。 */
+export function chatlogFileNameOf(chat: string): string {
+  return chat.replace(/[^A-Za-z0-9._-]+/g, "_");
+}
+
+/** outbox 幂等键 → 出站来源。键形态：模型 say_* 为 `<conversationId>:<callId>`；其余前缀见 src/commands、src/app/boot、src/app/lifecycle 与各派单工具。 */
+export function outboundOriginOf(key: string): ChatlogOrigin {
+  if (/^(?:cmd[-:]|opener:)/.test(key)) return "cmd";
+  if (key.includes(":look-metadata:")) return "metadata";
+  if (key.startsWith("dispatch-coding:")) return "coding";
+  if (/^dispatch-/.test(key) || /:(?:draw_remote(?:_fail)?|qwengen|wangif):/.test(key)) return "subagent";
+  if (/^(?:busy|working|stage|restart-done|weekly):/.test(key)) return "system";
+  return "say";
 }
 
 /** 空值判定：undefined / null / 空数组 / 空对象都算没值。 */
@@ -101,7 +127,7 @@ export function createChatlog(root: string) {
         const dir = join(root, day);
         mkdirSync(dir, { recursive: true });
         appendFileSync(
-          join(dir, `${entry.chat.replace(/[^A-Za-z0-9._-]+/g, "_")}.jsonl`),
+          join(dir, `${chatlogFileNameOf(entry.chat)}.jsonl`),
           `${JSON.stringify(compactEntry(entry))}\n`,
         );
       } catch (error) {

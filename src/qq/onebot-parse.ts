@@ -10,6 +10,7 @@ import { formatQqFace, formatQqMface } from "../screenshot/faces.ts";
 import type {
   EssenceMessageRecord,
   FaceSegmentRef,
+  FriendRecallEvent,
   GroupEmojiLike,
   GroupMemberRecord,
   GroupNoticeEvent,
@@ -639,6 +640,29 @@ export function parseGroupNotice(frame: Record<string, unknown>, now: number = D
     ...(likes ? { likes: likes.filter(isRecord).slice(0, NOTICE_LIKES_MAX).map(parseEmojiLike) } : {}),
     ...(rawInfo !== undefined ? { rawInfo } : {}),
   };
+}
+
+/** 纯数字 id（协议端的 message_id 常是负数 int32）：有限整数或纯数字串原样，其余 undefined。 */
+function numericIdOf(value: unknown): string | undefined {
+  if (typeof value === "number") return Number.isSafeInteger(value) ? String(value) : undefined;
+  if (typeof value === "string") return /^-?\d+$/.test(value.trim()) ? value.trim() : undefined;
+  return undefined;
+}
+
+/**
+ * 私聊撤回帧 → FriendRecallEvent。只认 notice_type = friend_recall 且 user_id / message_id 为纯数字的帧
+ * （message_id 可为负数）；带 group_id 的（那是群撤回）、post_type 不是 notice 的、字段缺失或类型错乱的畸形帧
+ * 一律 null，绝不抛错。
+ */
+export function parseFriendRecallNotice(frame: unknown, now: number = Date.now()): FriendRecallEvent | null {
+  if (!isRecord(frame)) return null;
+  if (frame["post_type"] !== undefined && frame["post_type"] !== "notice") return null;
+  if (frame["notice_type"] !== "friend_recall") return null;
+  if (hasValue(frame["group_id"])) return null;
+  const userId = numericIdOf(frame["user_id"]);
+  const messageId = numericIdOf(frame["message_id"]);
+  if (!userId || !messageId) return null;
+  return { at: now, kind: "friend_recall", userId, messageId };
 }
 
 export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage | null {

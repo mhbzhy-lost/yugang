@@ -8,7 +8,7 @@ import type { Fish, FishOptions } from "../harness.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
 import { createSendFailure, isChannelSendFailure } from "../channel/types.ts";
 import { DEFAULT_LIMITS, validateFile } from "../egress/policy.ts";
-import type { createChatlog } from "../records/chatlog.ts";
+import { outboundOriginOf, type createChatlog } from "../records/chatlog.ts";
 import type { createSentStore } from "./runtime-helpers.ts";
 
 export interface EmitDeps {
@@ -119,6 +119,7 @@ export function createEmit(deps: EmitDeps): FishOptions["emit"] {
         from: "fish",
         text,
         kind: "out",
+        origin: outboundOriginOf(payload.key),
         ...(msgId !== undefined ? { msgId } : {}),
         ...(index === 0 && quote !== undefined ? { quotedMsgId: quote } : {}),
         ...(index === 0 && mentions ? { mentions: [...mentions] } : {}),

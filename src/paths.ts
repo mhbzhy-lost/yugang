@@ -32,6 +32,12 @@ export const PLANNER_LOG_DIR = resolve(process.env.PLANNER_LOG_DIR ?? join(DATA_
 /** 群 notice 事件流水（按本地日一目录 `<day>/qq_group_<groupId>.jsonl`，只追加；仅纯数字群号、仅白名单群）。 */
 export const EVENTS_DIR = join(DATA_HOME, "events");
 
+/** 原话簿（按本地日一目录 `<day>/<chatKey 转义>.jsonl`，只追加）；recall_messages 的历史检索源。 */
+export const CHATLOG_DIR = join(DATA_HOME, "chatlog");
+
+/** 消息撤回墓碑账本（与原话簿同目录结构，只追加）；recall_messages 回溯时据此剔除已撤回原话。 */
+export const RECALL_TOMBSTONES_DIR = join(DATA_HOME, "chatlog-recalled");
+
 /** 每日低频群快照（按本地日一目录 `<day>/<groupId>.json`，原子写；成员 / 精华 / 相册三项只读采集）。 */
 export const SNAPSHOTS_DIR = join(DATA_HOME, "snapshots");
 

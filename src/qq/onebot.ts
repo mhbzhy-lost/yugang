@@ -33,6 +33,7 @@ import {
   parseCqSegments,
   parseEssenceRecord,
   parseEvent,
+  parseFriendRecallNotice,
   parseGroupMemberRecord,
   parseGroupNotice,
   parseShareCard,
@@ -54,6 +55,7 @@ export {
   parseShareCard,
   parseCqSegments,
   parseEvent,
+  parseFriendRecallNotice,
   promoteDegradedSelfMentions,
   fillAtName,
   completeAtNames,
@@ -85,6 +87,7 @@ import type { IncomingImage, IncomingMessage, OneBotEvent, OneBotSegment, OneBot
 export type { IncomingImage, IncomingMention, IncomingMessage, OneBotEvent, OneBotSegment, OneBotSendFailure, SendOptions, ShareCard } from "./types.ts";
 import type {
   EssenceMessageRecord,
+  FriendRecallEvent,
   GroupAlbumRecord,
   GroupMemberRecord,
   GroupNoticeEvent,
@@ -93,6 +96,7 @@ import type {
 export type {
   EssenceMessageRecord,
   FaceSegmentRef,
+  FriendRecallEvent,
   GroupAlbumRecord,
   GroupEmojiLike,
   GroupMemberRecord,
@@ -119,6 +123,9 @@ export interface OneBotOptions {
   /** 群数据采集（Phase 1）：每条可解析的群 notice（12 类）先于既有链路回调一次；回调抛错只记日志，绝不阻断同帧的
    *  group_upload 视频转消息与 poke 回戳。宿主负责白名单过滤与落盘（src/records/events.ts）。 */
   onGroupNotice?: (event: GroupNoticeEvent) => void | Promise<void>;
+  /** 私聊撤回采集（recall_messages）：每条可解析的 friend_recall 帧回调一次；该帧没有既有链路，回调后即返回。
+   *  回调抛错只记日志。宿主负责主人校验与落撤回墓碑（src/records/recall-tombstones.ts）。 */
+  onFriendRecall?: (event: FriendRecallEvent) => void | Promise<void>;
   /** 是否允许下载入站图片（未传兼容原行为：全部下载）。 */
   shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
   /** 入站语音转写（窄回调，不让本文件耦合 src/asr.ts）：拿到音频字节返回 ok:true；任何失败返回 ok:false，
@@ -213,6 +220,8 @@ export class OneBot {
   #onPoke?: OneBotOptions["onPoke"];
   /** 群 notice 采集回调；缺省无（采集是旁路）。 */
   #onGroupNotice?: OneBotOptions["onGroupNotice"];
+  /** 私聊撤回采集回调；缺省无（采集是旁路）。 */
+  #onFriendRecall?: OneBotOptions["onFriendRecall"];
   /** 适配器层订阅（src/adapters/qq）：与构造期回调并行触发，返回退订函数。 */
   #sentListeners = new Set<(chatKey: string) => void>();
   #pokeListeners = new Set<NonNullable<OneBotOptions["onPoke"]>>();
@@ -258,6 +267,7 @@ export class OneBot {
     this.#onSent = options.onSent;
     this.#onPoke = options.onPoke;
     this.#onGroupNotice = options.onGroupNotice;
+    this.#onFriendRecall = options.onFriendRecall;
     this.#shouldDownloadMedia = options.shouldDownloadMedia;
     this.#transcribeVoice = options.transcribeVoice;
     this.#voiceAsrEnabled = options.voiceAsrEnabled;
@@ -491,6 +501,20 @@ export class OneBot {
     }
     const upload = frame.post_type === "notice" && frame.notice_type === "group_upload";
     if (frame.post_type === "notice") {
+      // 私聊撤回采集（recall_messages）：friend_recall 帧旁路回调，失败只记日志；该帧没有既有链路，回调后直接返回
+      if (frame.notice_type === "friend_recall") {
+        try {
+          const event = parseFriendRecallNotice(frame as unknown as Record<string, unknown>);
+          if (event && this.#onFriendRecall) {
+            void Promise.resolve(this.#onFriendRecall(event)).catch((error: unknown) => {
+              console.error("[鱼缸] 私聊撤回采集失败", error instanceof Error ? error.message : error);
+            });
+          }
+        } catch (error) {
+          console.error("[鱼缸] 私聊撤回采集失败", error instanceof Error ? error.message : error);
+        }
+        return;
+      }
       // 群数据采集（Phase 1）：12 类群 notice 先于既有链路回调；解析 / 回调的任何失败只记日志，
       // 绝不阻断同帧的 group_upload 视频转消息与 poke 回戳（采集是旁路，不能成为入站链路的单点）。
       try {
