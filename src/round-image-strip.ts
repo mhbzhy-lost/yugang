@@ -13,9 +13,24 @@ import type { ContextEdit, Conversation, EntryId, SettledSubmissionRecord } from
 
 export const IMAGE_STRIP_ENTRY_KIND = "fish.image_strip";
 
+/** pi.tool-result 按 toolCallId 定位：look 直返图块的 tool-result 没有宿主提前登记的 entry id，只能按调用 id 找。 */
+function matchesToolResult(entry: { id: EntryId; kind?: string }, messages: readonly unknown[], callIds: ReadonlySet<string>): boolean {
+  if (callIds.size === 0 || entry.kind !== "pi.tool-result") return false;
+  return messages.some((message) => {
+    if (message === null || typeof message !== "object") return false;
+    const role = (message as { role?: unknown }).role;
+    const toolCallId = (message as { toolCallId?: unknown }).toolCallId;
+    return role === "toolResult" && typeof toolCallId === "string" && callIds.has(toolCallId);
+  });
+}
+
 export interface StripImagesOptions {
   /** 可选：剥离 image block 时同步改写同条消息的 text block（如多模态降级纯文本兜底时将 [图片提示] 切换为 look 提示）。 */
   replaceText?: (text: string) => string;
+  /** 可选：look 直返图块的 toolCallId——这些图块落在 pi.tool-result 里、没有 entry id 可提前跟踪，按调用 id 定位一并剥离（文字标签保留）。 */
+  toolCallIds?: readonly string[];
+  /** 可选：本次真正写入替换 edit 的 entry 回报（含按 toolCallId 定位到的），调用方据此结算自己的兜底集合。 */
+  onMatchedEntries?: (entryIds: readonly EntryId[]) => void;
 }
 
 /**
@@ -73,19 +88,23 @@ export async function stripRoundImagesWithStatus(
   options?: StripImagesOptions,
 ): Promise<StripImagesOutcome> {
   const targets = new Set(entryIds);
-  if (targets.size === 0) return { status: "noop", stripped: 0 };
+  const callIds = new Set(options?.toolCallIds ?? []);
+  if (targets.size === 0 && callIds.size === 0) return { status: "noop", stripped: 0 };
 
   const view = await conv.context(context);
   const edits: ContextEdit[] = [];
+  const matched: EntryId[] = [];
   for (let i = 0; i < view.entries.length; i++) {
     const entry = view.entries[i];
-    if (!targets.has(entry.id)) continue;
+    if (!targets.has(entry.id) && !matchesToolResult(entry, view.contributions[i] ?? [], callIds)) continue;
     const effective = view.contributions[i] ?? [];
     const stripped = stripImagesFromMessages(effective, options);
     if (!stripped.changed) continue;
     edits.push({ target: entry.id, action: "replace", messages: stripped.messages });
+    matched.push(entry.id);
   }
   if (edits.length === 0) return { status: "noop", stripped: 0 };
+  options?.onMatchedEntries?.(matched);
 
   const sub = await conv.submit(
     {

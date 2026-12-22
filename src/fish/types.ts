@@ -129,10 +129,13 @@ export interface FishOptions {
   reminderTask?: AnyTask;
   /**
    * 主模型直读图（vision==main 且通道在白名单且未 /关看图）的宿主事实，每轮现算。
-   * 为 true 时 inline 附图生效、look 机械锁死；缺省 = 恒按 fallback（look 转述）。
+   * 为 true 时 inline 附图生效、look 把压缩图块直接附在工具结果里；缺省 = 恒按 fallback（look 转述）。
    * 入参为该轮会话的原始 chatKey（按群比对该会话生效的 vision 与 main）。
    */
   inlineVisionOn?: (chatKey?: string) => boolean;
+  /** 本轮已 inline 附图的 ref 与 look 直返图块的 toolCallId 登记（轮末剥图凭据）。 */
+  roundInlineRefsOf?: ToolPackageDeps["roundInlineRefsOf"];
+  noteRoundToolImage?: ToolPackageDeps["noteRoundToolImage"];
   /**
    * 会话 → 当前群成员名单：say_* 主动 @ 的目标校验（`/关注` 机械命令的名单校验由宿主 runtime 直接注入命令路由，
    * 不再经工具面）。群号必须由宿主自己从映射键解析，不能采信模型给的号码。

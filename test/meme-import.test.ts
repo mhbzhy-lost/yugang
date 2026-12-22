@@ -93,7 +93,16 @@ function setup(over: { master?: string; userId?: number; maxBytes?: number; inli
     master,
     triggerOf,
     limits: { ...DEFAULT_LIMITS, mediaRoot },
-    ...(over.inline ? { inlineVisionOn: () => true } : {}),
+    // inline 模式下本轮已附过的图（meme_import 清单）经 roundInlineRefsOf 告知 look：再 look 同一张会被 look_already_inline 拒
+    ...(over.inline
+      ? {
+          inlineVisionOn: () => true,
+          roundInlineRefsOf: (round: unknown) => {
+            const refs = memeImportRefs(String(round));
+            return refs.length === 0 ? undefined : new Set(refs);
+          },
+        }
+      : {}),
   });
   const cappedLimits = { ...DEFAULT_LIMITS, mediaRoot, ...(over.maxBytes === undefined ? {} : { maxMediaBytes: over.maxBytes }) };
   const baseAddDeps = {
@@ -417,7 +426,7 @@ test("逐张配额：清单 1 张就是 1 张，20 张按 20，51 张按 50 + cu
   }
 });
 
-test("inline 模式：登记即附图 + 全部记已看过，批次缩到 12；look 被机械锁死", async () => {
+test("inline 模式：登记即附图 + 全部记已看过，批次缩到 12；look 不再锁死——已 inline 的图被拒、没附过的图直返", async () => {
   const { mediaRoot, memeImport, memeAdd, look, conversationId, cleanup } = setup({ inline: true });
   try {
     // 15 张：inline 批次 12，cursor 提示续批
@@ -437,11 +446,19 @@ test("inline 模式：登记即附图 + 全部记已看过，批次缩到 12；l
     for (const ref of memeImportRefs("round-inline")) assert.ok(memeImportLooked("round-inline", ref));
     const add = await textOf(memeAdd, { ...CAPTION, ref: "meme-inbox/h00.png" }, api);
     assert.ok(add.length > 0, "meme_add 放行");
-    // look 已被机械锁死（inline 模式）
+    // look 不再机械锁死：本轮已 inline 的图（meme_import 清单）再 look 会被拒——模型看消息里的附图即可
     await assert.rejects(
-      () => look.execute({ ref: "inbound/a.png" } as never, api as never, {} as never),
-      /不需要 look|look_inline_locked/,
+      () => look.execute({ ref: "meme-inbox/h00.png" } as never, api as never, {} as never),
+      (err: unknown) => err instanceof Error && err.message.includes("本轮已经直接附在上下文里"),
     );
+    // 没附进本轮的图照常直返图块（文本标签在前）
+    writeFileSync(join(mediaRoot, "inbound", "a.png"), PNG);
+    const direct = (await look.execute({ ref: "inbound/a.png" } as never, api as never, {} as never)) as {
+      output: Array<{ type: string }>;
+    };
+    assert.equal(direct.output.length, 2, "look 直返：文本标签 + 1 个图块");
+    assert.equal(direct.output[0]!.type, "text");
+    assert.equal(direct.output[1]!.type, "image");
     clearMemeImportRound("round-inline");
   } finally {
     cleanup();

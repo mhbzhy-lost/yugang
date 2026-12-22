@@ -604,6 +604,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       },
       reply: (msg.replyIds?.length ?? 0) > 0,
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
+      inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
       ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
       ...(mctx.bypass ? { bypass: payloadOf(mctx.bypass) } : {}),
       memory: { inbound: memoryInbound, speakers },

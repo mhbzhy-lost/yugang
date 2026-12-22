@@ -28,12 +28,14 @@ import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { readBoundedFile, sniffImageMagic } from "../../media/image-ops.ts";
 import { shrinkForModelAsync } from "../../media/shrink-image.ts";
+import { extractGifFramesAsync } from "../../media/gif-frames.ts";
 import { checkMemeSource } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { inBrowserMedia, isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say-shared.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { ScopeStateTable, scopeOf, type ScopeState } from "../kernel-scope.ts";
 import { fenceReadablePath, isTriggeredByMaster } from "../fs-shared.ts";
 import { exportSandboxFileToMedia, mainSandboxScopeOf, resolveSandboxClient, splitSandboxRef } from "../sandbox-shared.ts";
 import { DATA_HOME } from "../../paths.ts";
@@ -47,6 +49,21 @@ interface LookArgs {
 
 /** 视觉描述进主会话前的清洗上限（码点）：describe 的 maxTokens 为 1500，正常两三句话远到不了，只防失控长文。 */
 const DESCRIBED_TEXT_MAX = 2000;
+
+/** 主模型直读模式下 look 直返图块的单轮额度：调用次数与图块数各计一次，超出即拒（不消耗额度）。 */
+export const LOOK_ROUND_MAX = 4;
+export const LOOK_ROUND_MAX_BLOCKS = 8;
+
+let gifFramesForTest: typeof extractGifFramesAsync | null = null;
+/** 仅测试用：替换动图抽帧实现（本机不一定有 ffmpeg，单测需要确定性）。 */
+export function setLookGifFramesForTest(fn: typeof extractGifFramesAsync | null): void {
+  gifFramesForTest = fn;
+}
+
+interface DirectBudget extends ScopeState {
+  calls: number;
+  blocks: number;
+}
 
 /** 看图快捷开关：主人 /关看图 后置位（var/look-off.marker），重启保持；网关视觉管线不稳时止损用。 */
 const LOOK_OFF_MARKER = join(DATA_HOME, "look-off.marker");
@@ -83,6 +100,7 @@ const SNIFF_EXT: Record<string, string> = {
 
 export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration {
   const root = resolve(deps.mediaRoot);
+  const directScopes = new ScopeStateTable<DirectBudget>();
   const inboxDir = resolve(root, "meme-inbox");
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
 
@@ -94,12 +112,6 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     execute: async (args, api, context) => {
       const metadata = args.mode === "metadata";
       const convId = String(api.conversationId);
-      // 机械锁（2026-11-06 主人裁定）：主模型直读模式下普通看图由 inline 附上，
-      // 但 metadata 是纯本地 PNG 头解析，不经过视觉模型，因此不受此锁影响。
-      // inline 与否按该会话生效的 main / vision 比对（models.byGroup）：锁跟着会话的 chatKey 走。
-      if (!metadata && deps.inlineVisionOn?.(deps.chatKeyOf?.(convId))) {
-        throw new Error(deps.prompts.messages["look_inline_locked"] ?? "look_inline_locked");
-      }
       if (!metadata && lookDisabled) {
         return { output: [{ type: "text", text: deps.prompts.messages["look_cmd_off"] ?? "看图已关" }] };
       }
@@ -154,6 +166,14 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         const roundId = round === undefined ? undefined : String(round);
         const trigger = round === undefined ? undefined : deps.triggerOf?.(round);
         const byMaster = isTriggeredByMaster(deps, String(api.conversationId), trigger);
+        // 主模型直读（2026-12-22 回溯瘦身，替代原先的机械锁）：普通看图把压缩图块直接附在工具结果里；
+        // 本轮已经 inline 附上的图不必再看。metadata 是纯本地 PNG 头解析，不经过视觉模型，不走这条路。
+        // inline 与否按该会话生效的 main / vision 比对（models.byGroup）：跟着会话的 chatKey 走。
+        const inlineOn = !metadata && deps.inlineVisionOn?.(deps.chatKeyOf?.(convId)) === true;
+        const scope = round === undefined ? undefined : scopeOf(String(api.conversationId), round);
+        if (inlineOn && scope !== undefined && deps.roundInlineRefsOf?.(round)?.has(localRef)) {
+          throw new Error(renderTemplate(deps.prompts.messages["look_already_inline"] ?? "look_already_inline", { ref }));
+        }
 
         if (inInbox) {
           // 两道闸都是机械判定：主人与否看本轮触发，清单看当前 LiveDoc 的 round
@@ -225,8 +245,57 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           }
         }
 
+        // 直返额度按轮计（拿不到轮标识就不计）：先占次数再做事，后面因图块数被拒时退回。
+        const budget =
+          inlineOn && scope !== undefined
+            ? directScopes.resolve(String(api.conversationId), scope.scopeKey, () => ({ scopeKey: scope.scopeKey, calls: 0, blocks: 0 }))
+            : undefined;
+        if (budget !== undefined && budget.calls >= LOOK_ROUND_MAX) {
+          throw new Error(
+            renderTemplate(deps.prompts.messages["look_round_limit"] ?? "look_round_limit", {
+              calls: String(LOOK_ROUND_MAX),
+              blocks: String(LOOK_ROUND_MAX_BLOCKS),
+            }),
+          );
+        }
+        if (budget !== undefined) budget.calls += 1;
         // 与 metadata 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数核对扩展名。
         const read = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, false);
+        if (inlineOn) {
+          const images: { type: "image"; data: string; mimeType: string }[] = [];
+          let label = "";
+          if (read.mime === "image/gif") {
+            const plan = await (gifFramesForTest ?? extractGifFramesAsync)(read.real, 4, { shrink: shrinkForModelAsync, signal: context.abortSignal });
+            for (const frame of plan?.frames ?? []) images.push({ type: "image", data: frame, mimeType: "image/jpeg" });
+            if (images.length > 0) label = renderTemplate(deps.prompts.messages["look_direct_gif"] ?? "look_direct_gif", { ref, count: String(images.length) });
+          }
+          if (images.length === 0) {
+            const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });
+            if (shrunk.ok) {
+              images.push({ type: "image", data: shrunk.buffer.toString("base64"), mimeType: shrunk.mimeType });
+            } else if (shrunk.reason === "too_large") {
+              throw new Error(deps.prompts.messages["look_type"] ?? "look_type");
+            } else {
+              images.push({ type: "image", data: read.bytes.toString("base64"), mimeType: read.mime });
+            }
+            label = renderTemplate(deps.prompts.messages["look_direct"] ?? "look_direct", { ref });
+          }
+          if (budget !== undefined) {
+            if (budget.blocks + images.length > LOOK_ROUND_MAX_BLOCKS) {
+              budget.calls -= 1;
+              throw new Error(
+                renderTemplate(deps.prompts.messages["look_round_limit"] ?? "look_round_limit", {
+                  calls: String(LOOK_ROUND_MAX),
+                  blocks: String(LOOK_ROUND_MAX_BLOCKS),
+                }),
+              );
+            }
+            budget.blocks += images.length;
+          }
+          if (scope !== undefined) deps.noteRoundToolImage?.(round, String(api.callId));
+          if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
+          return { output: [{ type: "text", text: label }, ...images] };
+        }
         // 复用统一静态图压缩管线（inline & look 共用：≤1280 原字节直通，>1280 按像素预算等比缩至 q88 JPEG）。
         // 压缩件只用于观看，不回写原文件。
         const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });

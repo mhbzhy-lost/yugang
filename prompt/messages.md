@@ -183,7 +183,7 @@ subagent_result_files_hint: \n这次任务还产出了文件，宿主已落盘�
 
 # 图片输入（decisions §5.4 fallback-image）：[图片#N inbound/…] 编号标签始终带路径——
 # 模型可直接把路径填给 dispatch_draw 等吃图片引用的工具；读图本身走 inline 压缩图，
-# 不需要 look。inline 开启时不加 look 提示（look 已机械锁死）；inline 关闭（fallback 模式）
+# 不需要 look。inline 开启时不加 look 提示（look 直接附图块，不必再提示）；inline 关闭（fallback 模式）
 # 时，消息列表与附加段之后追加 image_look_hint 引导模型用 look 读。
 # 引用原文里的图走同一套：inline 时渲染 [图片#N inbound/…]（answer 轮与开窗批共用），
 # 否则保留 [图片 inbound/…] 供 look。

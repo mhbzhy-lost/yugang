@@ -151,6 +151,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.drawMainBackend ? { drawMainBackend: options.drawMainBackend } : {}),
     ...(options.reminderTask ? { reminderTask: options.reminderTask } : {}),
     ...(options.inlineVisionOn ? { inlineVisionOn: options.inlineVisionOn } : {}),
+    ...(options.roundInlineRefsOf ? { roundInlineRefsOf: options.roundInlineRefsOf } : {}),
+    ...(options.noteRoundToolImage ? { noteRoundToolImage: options.noteRoundToolImage } : {}),
     ...(options.slangEnabled ? { slangEnabled: options.slangEnabled } : {}),
     ...(options.slangLookup ? { slangLookup: options.slangLookup } : {}),
     ...(options.onSlangLookupGap ? { onSlangLookupGap: options.onSlangLookupGap } : {}),

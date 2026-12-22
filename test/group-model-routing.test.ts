@@ -1,6 +1,6 @@
 /**
  * models.byGroup 的工具面动态解析：会话级角色按群现解析，未覆盖回落全局静态值（重启生效，不热切）。
- *  - look：inline 锁按该会话的 chatKey 判定（A 群锁死、B 群放行）；视觉 / 兜底走 visionModelOf / visionFallbackModelOf，
+ *  - look：inline 判定按该会话的 chatKey 走（A 群直读——本轮已 inline 的图被 look_already_inline 拒；B 群 look 模式照常转述）；视觉 / 兜底走 visionModelOf / visionFallbackModelOf，
  *    visionFallbackModelOf 返回 undefined（该群显式 vision_fallback: null）时绝不回落静态 visionFallbackModel
  *  - meme_import：把 chatKeyOf(conversationId) 传给 inlineVisionOn(chatKey)
  *  - draw（画师子代理）：模型链经 drawerChainOf(conversationId) 预解析后作为 candidates 透传 runDrawSubagent；browser：browserModelOf 按会话解析，未给回调时回落静态值
@@ -73,7 +73,7 @@ function messageIs(expected: string | undefined): (error: unknown) => boolean {
   return (error) => error instanceof Error && error.message === expected;
 }
 
-test("look：inline 锁按该会话的 chatKey 判定——A 群锁死、B 群放行", async (t) => {
+test("look：inline 判定按该会话的 chatKey 走——A 群直读（本轮已 inline 的图被拒）、B 群放行转述", async (t) => {
   const { prompts, manifests } = loadMerged();
   const mediaRoot = tempMediaRoot(t);
   const look = createLookTool(manifests.get("look")!, {
@@ -85,14 +85,22 @@ test("look：inline 锁按该会话的 chatKey 判定——A 群锁死、B 群�
     } as never,
     visionModel: { provider: "mock", modelId: "v-1" },
     chatKeyOf: (conversationId) => (conversationId === "conv-a" ? "qq:group:111" : "qq:group:222"),
-    // A 群生效的 main == vision 走 inline 直读（look 锁死）；B 群两者不同，look 照常
+    // A 群生效的 main == vision 走 inline 直读（look 直返图块；本轮已 inline 的图不再重复附）；B 群两者不同，look 照常转述
     inlineVisionOn: (chatKey) => chatKey === "qq:group:111",
+    roundInlineRefsOf: (round) => (String(round) === "round-inline-a" ? new Set(["inbound/small.png"]) : undefined),
     react: () => {},
   });
+  const apiA = {
+    conversationId: "conv-a",
+    callId: "call-conv-a",
+    submissionId: "sub-conv-a",
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["round-inline-a"] } } : undefined),
+    details: async () => {},
+  } as never;
 
   await assert.rejects(
-    () => look.execute({ ref: "inbound/small.png" } as never, apiFor("conv-a"), ctx),
-    messageIs(prompts.messages["look_inline_locked"]),
+    () => look.execute({ ref: "inbound/small.png" } as never, apiA, ctx),
+    messageIs(prompts.messages["look_already_inline"]?.replace("{{ref}}", "inbound/small.png")),
   );
   const res = (await look.execute({ ref: "inbound/small.png" } as never, apiFor("conv-b"), ctx)) as {
     output: Array<{ type: string; text?: string }>;

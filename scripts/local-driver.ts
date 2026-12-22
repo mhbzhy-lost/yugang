@@ -9,7 +9,7 @@
  *      （结构化：{at, items, media, quote, mentions, key}），另有每轮的
  *      transcript 摘要与 token 用量写 rounds.jsonl。
  *
- * 覆盖：模型行为、工具调用（say_words 等出口、draw、look 锁死、remind）、出口闸、
+ * 覆盖：模型行为、工具调用（say_words 等出口、draw、look 直返图块、remind）、出口闸、
  * inline 附图（剧本可带 images 路径，真实压缩/抽帧管线）。
  * 不覆盖：gate / 开窗 / shard / debounce 状态机（纯逻辑层，另有 146 项单测）。
  *

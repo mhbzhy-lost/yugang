@@ -125,6 +125,10 @@ export interface BootRoundView {
   noteRecalledMessageIds?: (roundId: string, ids: readonly string[]) => void;
   /** 读取某轮已登记的历史消息 id；没登记过的轮为 undefined。 */
   recalledMessageIdsOf?: (roundId: string) => ReadonlySet<string> | undefined;
+  /** 读取某轮已 inline 附上的图片 ref；没登记过的轮为 undefined。 */
+  roundInlineRefsOf?: (roundId: string) => ReadonlySet<string> | undefined;
+  /** 登记 look 直返图块的 toolCallId（轮末按它精确剥图）。 */
+  noteRoundToolImage?: (roundId: string, toolCallId: string) => void;
   workingSent: Map<string, Set<string>>;
   drawStageSent: Map<string, Set<string>>;
 }
@@ -387,6 +391,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           : {}),
       }),
       inlineVisionOn: (chatKey) => inlineVisionOn(chatKey),
+      // look 直返图块（2026-12-22）：按轮登记 toolCallId、轮末精确剥离；inline 附图登记供 look 拒掉重复看图
+      roundInlineRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.roundInlineRefsOf?.(String(roundId))),
+      noteRoundToolImage: (roundId, toolCallId) => {
+        if (roundId === undefined || roundId === null) return;
+        roundView.noteRoundToolImage?.(String(roundId), String(toolCallId));
+      },
       triggerOf: (roundId) => roundView.triggerOf(String(roundId)),
       downloadVideo: (conversationId, roundId, ref, directory, signal) => {
         if (!onebot.videos) throw new Error("video_ref_denied");

@@ -305,6 +305,10 @@ export interface ToolPackageDeps {
    * 入参为该会话的原始 chatKey（models.byGroup 按群比对生效的 main 与 vision），缺省即全局。
    */
   inlineVisionOn?: (chatKey?: string) => boolean;
+  /** 本轮已 inline 附上主模型上下文的图片 ref（按轮登记）；主模型直读模式下 look 据此拒掉重复看图。 */
+  roundInlineRefsOf?: (round: unknown) => ReadonlySet<string> | undefined;
+  /** look 直返图块后回报 toolCallId（按轮登记）：轮末按它精确剥离 tool-result 里的 image block。 */
+  noteRoundToolImage?: (round: unknown, toolCallId: string) => void;
   /** 热梗百科总开关（fish.config.json 的 slang.enabled，热加载）；缺省视为开启。 */
   slangEnabled?: () => boolean;
   /** 热梗百科结构化检索实现；缺失时执行期报 slang_unavailable（工具本身恒注册）。 */

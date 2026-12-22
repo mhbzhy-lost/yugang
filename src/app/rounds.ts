@@ -179,6 +179,8 @@ export interface SubmitRoundInput {
   bypass?: BypassPayload;
   memory?: { inbound: MemoryInbound; speakers: { subject: string; name: string }[] };
   imageBlocks?: ReadonlyArray<{ type: "image"; data: string; mimeType: string }>;
+  /** 本轮真正 inline 附上主模型上下文的图片 ref：主模型直读模式下 look 据此拒掉重复看图。 */
+  inlineRefs?: readonly string[];
   entryKind?: string;
   quoteIds?: ReadonlySet<string>;
   videoRefs?: readonly string[];
@@ -443,6 +445,24 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     return [...(pendingStripEntries.get(convKey) ?? [])];
   }
 
+  // look 直返图块的 toolCallId 兜底集合（按会话隔离）：剥图失败 / 未确认时留到下轮补剥，确认剥离即清空。
+  const pendingStripToolCallIds = new Map<string, Set<string>>();
+  function notePendingStripToolCallIds(convKey: string, callIds: readonly string[]): void {
+    if (callIds.length === 0) return;
+    let pending = pendingStripToolCallIds.get(convKey);
+    if (pending === undefined) {
+      pending = new Set();
+      pendingStripToolCallIds.set(convKey, pending);
+    }
+    for (const callId of callIds) pending.add(callId);
+  }
+  function clearPendingStripToolCallIds(convKey: string): void {
+    pendingStripToolCallIds.delete(convKey);
+  }
+  function pendingStripToolCallIdsOf(convKey: string): string[] {
+    return [...(pendingStripToolCallIds.get(convKey) ?? [])];
+  }
+
   // 轮级登记（submitRound 登记，settle finally 清除）
   const triggerOf = new Map<string, RoundTrigger>();
   const bypassOf = new Map<string, BypassPayload>();
@@ -458,6 +478,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundMediaRefs = new Map<string, readonly string[]>();
   // 本轮 recall_messages 命中的历史消息 id（screenshot_messages 锚点白名单凭据）：随轮登记、轮 finally 清理
   const roundRecalledMsgIds = new Map<string, Set<string>>();
+  // 本轮 inline 附图与 look 直返图块的轮级登记（同上：submitRound 登记、轮末结算）
+  const roundInlineRefs = new Map<string, ReadonlySet<string>>();
+  const roundToolImageCallIds = new Map<string, Set<string>>();
   const workingSent = new Map<string, Set<string>>();
   const drawStageSent = new Map<string, Set<string>>();
   const activeSubmitRounds = new Map<string, number>();
@@ -489,6 +512,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     roundConvOf: (roundId) => roundConv.get(roundId),
     gifRefsOf: (roundId) => roundGifRefs.get(roundId),
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
+    roundInlineRefsOf: (roundId) => roundInlineRefs.get(roundId),
+    noteRoundToolImage: (roundId, toolCallId) => {
+      const bucket = roundToolImageCallIds.get(roundId) ?? new Set<string>();
+      bucket.add(toolCallId);
+      roundToolImageCallIds.set(roundId, bucket);
+    },
     noteRecalledMessageIds: (roundId, ids) => {
       const bucket = roundRecalledMsgIds.get(roundId) ?? new Set<string>();
       for (const id of ids) bucket.add(id);
@@ -573,6 +602,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const entryKind = input.entryKind ?? MEMORY_INBOUND_KIND;
       let settled!: SettledSubmissionRecord;
       const MAX_MODEL_ATTEMPTS = input.modelAttempts ?? 3;
+      // 本轮（一次 submitRound）用过的全部提交 id：重试 / continue 会换 subId，轮末结算 look 图块 toolCallId 时要整轮一起清
+      const roundSubIds: string[] = [];
       const runSubmission = async (
         mode: "input" | "continue",
         payloadContent: typeof activeSubmitContent,
@@ -591,6 +622,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               ctx,
             );
         const subId = String(submission.id);
+        roundSubIds.push(subId);
         // 异步回注轮的显式 verifiedUrls：拿到 subId 立即登记，随本轮 finally 清账（其它轮不传即零开销）
         if (input.pendingSeenUrls !== undefined && input.pendingSeenUrls.length > 0) recordSeenLinks(subId, input.pendingSeenUrls);
         if (isGroupChatKey(chatKey)) {
@@ -611,6 +643,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         if (input.bypass) bypassOf.set(subId, input.bypass);
         if (input.gifRefs !== undefined && input.gifRefs.length > 0) roundGifRefs.set(subId, input.gifRefs);
         if (input.mediaRefs !== undefined && input.mediaRefs.length > 0) roundMediaRefs.set(subId, input.mediaRefs);
+        if (input.inlineRefs !== undefined && input.inlineRefs.length > 0) roundInlineRefs.set(subId, new Set(input.inlineRefs));
         sayCalled.set(subId, 0);
 
         try {
@@ -647,6 +680,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           roundGifRefs.delete(subId);
           roundMediaRefs.delete(subId);
           roundRecalledMsgIds.delete(subId);
+          roundInlineRefs.delete(subId);
           sayCalled.delete(subId);
           roundConv.delete(subId);
           workingSent.delete(subId);
@@ -683,24 +717,48 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       let lastWorkingTools: ReadonlySet<string> = new Set();
       const placedImageEntries: EntryId[] = [];
+      /** 本轮（一次 submitRound 的全部 subId）look 直返图块的 toolCallId ∪ 上次没剥成的（下轮补剥）。 */
+      const roundToolImageCallIdsOf = (): string[] => {
+        const callIds = new Set(pendingStripToolCallIdsOf(convKey));
+        for (const id of roundSubIds) {
+          for (const callId of roundToolImageCallIds.get(id) ?? []) callIds.add(callId);
+        }
+        return [...callIds];
+      };
       /**
        * 状态化剥图并结算兜底集合（非破坏性两阶段）：`stripRoundImagesWithStatus` 返回 ok / noop 即确认剥离（移出兜底集合）；
-       * 抛错或 unanswered 则记入兜底集合（下轮开跑前 / 纯文本候选接管前 / 轮末幂等重试），返回是否已全部确认。空目标直接返回 true。
+       * 抛错或 unanswered 则记入兜底集合（下轮开跑前 / 纯文本候选接管前 / 轮末幂等重试），返回是否已全部确认。
+       * entry 目标与 look 直返图块的 toolCallId 都为空时直接返回 true。
        */
       const stripImageEntries = async (entryIds: readonly EntryId[], label: string, options?: StripImagesOptions): Promise<boolean> => {
-        if (entryIds.length === 0) return true;
+        // look 直返图块没有 entry id 可提前跟踪：每次剥图都顺带按本轮（含上次没剥成的）toolCallId 名单精确剥离，文字标签保留。
+        const callIds = options?.toolCallIds ?? roundToolImageCallIdsOf();
+        if (entryIds.length === 0 && callIds.length === 0) return true;
+        const matchedToolEntries: EntryId[] = [];
         try {
-          const outcome = await stripRoundImagesWithStatus(conv, entryIds, ctx, options);
+          const outcome = await stripRoundImagesWithStatus(conv, entryIds, ctx, {
+            ...(options ?? {}),
+            toolCallIds: callIds,
+            onMatchedEntries: (ids) => {
+              matchedToolEntries.push(...ids);
+            },
+          });
           if (outcome.status === "unanswered") {
             console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），留待下轮重试`);
             notePendingStrip(convKey, entryIds);
+            notePendingStrip(convKey, matchedToolEntries);
+            notePendingStripToolCallIds(convKey, callIds);
             return false;
           }
           clearPendingStrip(convKey, entryIds);
+          clearPendingStrip(convKey, matchedToolEntries);
+          clearPendingStripToolCallIds(convKey);
           return true;
         } catch (stripErr) {
           console.warn(`[鱼缸] ${chatKey} ${label}失败，留待下轮重试`, stripErr instanceof Error ? stripErr.message : stripErr);
           notePendingStrip(convKey, entryIds);
+          notePendingStrip(convKey, matchedToolEntries);
+          notePendingStripToolCallIds(convKey, callIds);
           return false;
         }
       };
@@ -929,6 +987,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         // 轮末立即剥图（群聊 / 私聊统一，护前缀缓存）：本轮落盘的带图 entry 连同上次失败的残留一并剥离；
         //（两阶段非破坏：只有剥离被确认才移出兜底集合，失败 / 未确认留待下轮幂等重试；忙态入队不阻塞）
         await stripImageEntries([...placedImageEntries, ...(pendingStripEntries.get(convKey) ?? [])], "轮末剥离图片");
+        for (const id of roundSubIds) roundToolImageCallIds.delete(id);
         if (roundActiveToken !== undefined) {
           popActiveMainForChat(chatKey, roundActiveToken);
           roundActiveToken = undefined;
@@ -1197,6 +1256,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
         ...(plan.lookHint ? { hasLookImages: true } : {}),
+        inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
         ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
         ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
         ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
@@ -1302,7 +1362,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         maxGifFrames: SHARD_GIF_MAX_FRAMES,
       });
       // look 兜底判定与 planRoundImages 同口径：非内联模式下，直发非 GIF 图或被引图没有编号（看不了）才需要 look；
-      // 直发 GIF 有静默收图轮负责，不出 look 提示（与 answer 轮一致）；inline 模式下 look 已被机械锁死
+      // 直发 GIF 有静默收图轮负责，不出 look 提示（与 answer 轮一致）；inline 模式下 look 直接附图块，同样不需要 look 提示
       const hasLookImages = !inline && fresh.some((item) =>
         [...item.text.matchAll(IMAGE_REF_PATTERN)].some((match) => {
           const ref = match[1] ?? "";
@@ -1408,6 +1468,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
         ...(policyBeatId !== undefined ? { policyBeatId } : {}),
+        inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
       });
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
