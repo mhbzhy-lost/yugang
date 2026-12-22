@@ -578,19 +578,38 @@ export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodin
   // search 额度按回合计：scopeKey 跨多轮不变，每回合另生成唯一回合键作额度作用域（沙盒仍用 scopeKey）
   const shared = { leadSent: false, usage: [] as SubagentUsageEntry[], steps: 0, toolsExecuted: 0, signal, now, searchRoundKey: `${input.scopeKey}:turn:${randomUUID()}` };
   let leadSentText: string | undefined;
+  let pendingLead: Promise<void> | undefined;
 
   const emitLead = async (lead: string): Promise<void> => {
     if (shared.leadSent) return;
     shared.leadSent = true;
     const text = filterUnverifiedUrls(sanitizeCodingPlainText(lead, secrets), allowedUrlSet(input, tracker.verifiedUrls));
     if (!text || !input.onLeadParagraph) return;
-    // 只有宿主确认真发出去（未抛错且未返回 false）才把首段记为已发；否则 leadSentText 保持 undefined，最终出站补发完整全文
-    try {
-      const sent = await input.onLeadParagraph(text);
-      if (sent !== false) leadSentText = text;
-    } catch {
-      // 早发失败不影响回合
-    }
+    // 只有宿主确认真发出去（未抛错且未返回 false）才把首段记为已发；否则 leadSentText 保持 undefined，最终出站补发完整全文。
+    // 跟踪在途 Promise，让 runCodingTurn 返回前等待慢速首段收口，避免全文越过在途首段重复/乱序送达。
+    const job = (async () => {
+      try {
+        const sent = await input.onLeadParagraph!(text);
+        if (sent !== false) leadSentText = text;
+      } catch {
+        // 早发失败不影响回合
+      }
+    })();
+    pendingLead = job;
+    await job;
+  };
+
+  /** 等待仍在途的慢速首段投递收口（已 abort 时立刻放行，绝不挂死取消路径）。 */
+  const settlePendingLead = async (): Promise<void> => {
+    if (!pendingLead || signal.aborted) return;
+    await new Promise<void>((resolve) => {
+      const onAbort = (): void => resolve();
+      signal.addEventListener("abort", onAbort, { once: true });
+      pendingLead!.finally(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
   };
 
   const classifyError = (err: unknown): FallbackErrorClassification => {
@@ -625,6 +644,7 @@ export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodin
       { role: "coding", candidates: input.candidates, ...(input.modelCircuit ? { circuit: input.modelCircuit } : {}), signal, label: "coding", classifyError },
       (ref) => runAttempt(input, pack, ref, tracker, shared, emitLead),
     );
+    await settlePendingLead();
     const fullMarkdown = outcome.value.fullMarkdown.trim();
     if (!fullMarkdown) {
       return finish("failed", "empty_answer");
@@ -645,6 +665,7 @@ export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodin
       steps: shared.steps,
     };
   } catch (err) {
+    await settlePendingLead();
     const externallyAborted = input.signal?.aborted === true;
     const code = (err as { code?: string })?.code;
     if (isAbortError(err)) {

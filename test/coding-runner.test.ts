@@ -810,3 +810,23 @@ test("阶段③ F-907efc94b605：allowedUrlSourceText 显式给出时白名单�
     assert.doesNotMatch(r.plain, /hallucinated\.example/);
   }
 });
+
+test("阶段③增量复审 F-e1cdbc7af7e5：慢速首段投递在模型流结束后才 resolve，runCodingTurn 必须等其收口后再返回 leadSentText，绝不重复或乱序补发", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "慢速首段。\n\n后续详细正文。" }] } });
+  const order: string[] = [];
+  const result = await runner.runCodingTurn(baseInput({
+    models: models as never,
+    sandboxClient: client as never,
+    onLeadParagraph: async (text) => {
+      order.push(`lead-start:${text}`);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      order.push(`lead-done:${text}`);
+      return true;
+    },
+  }));
+  order.push(`turn-done:${result.leadSentText ?? "none"}`);
+  assert.equal(result.status, "ok", result.error);
+  assert.equal(result.leadSentText, "慢速首段。");
+  assert.deepEqual(order, ["lead-start:慢速首段。", "lead-done:慢速首段。", "turn-done:慢速首段。"]);
+});

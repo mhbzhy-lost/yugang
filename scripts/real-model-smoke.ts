@@ -812,26 +812,26 @@ try {
             }
             const answered = codingDelivered.some((d) => /-(?:card|text)$/.test(d.key));
             const idle = coordinator.listForChat(groupTarget.chatKey).length === 0;
-            // 答案准确性：RUN_ID 真实的最高频字符（含并列）及其正确次数必须出现在出站内容里（纯文本或卡片源 Markdown；
-            // 纯文本路径首段经 -lead 出站，一并纳入）。只查「有终态文本」会让统计错的答案也蒙混过关。
+            // 答案准确性：RUN_ID 每个唯一字符及其精确出现次数都必须出现在出站内容里（纯文本或卡片源 Markdown；
+            // 纯文本路径首段经 -lead 出站，一并纳入）。只查最高频字符会让其它字符统计错误时蒙混过关。
             const answerText = codingDelivered.filter((d) => !/-failed$/.test(d.key)).map((d) => d.markdown ?? d.text).join("\n");
             const freq = new Map<string, number>();
             for (const ch of RUN_ID) freq.set(ch, (freq.get(ch) ?? 0) + 1);
             const maxCount = Math.max(...freq.values());
-            const topChars = [...freq].filter(([, n]) => n === maxCount).map(([ch]) => ch);
+            const sortedFreq = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
             const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             /** 同一行内「字符 … N」或「N 次 … 字符」且 N 独立成数（不匹配 12 里的 2）。 */
             const countNear = (text: string, ch: string, n: number): boolean =>
               new RegExp(`${escapeRe(ch)}[^\\n]{0,16}?(?<![\\d.])${n}(?![\\d.])`).test(text) || new RegExp(`(?<![\\d.])${n}(?![\\d.])\\s*次[^\\n]{0,16}?${escapeRe(ch)}`).test(text);
             // 全部字符并列 1 次时，「每个字符各出现 1 次」这类概括同样是正确答案
             const allOnce = maxCount === 1 && /(?:各|都|均|全部|每个)[^\n]{0,8}?(?<![\d.])1(?![\d.])\s*次/.test(answerText);
-            const missing = allOnce ? [] : topChars.filter((ch) => !countNear(answerText, ch, maxCount));
+            const missing = allOnce ? [] : sortedFreq.filter(([ch, n]) => !countNear(answerText, ch, n)).map(([ch, n]) => `${ch}×${n}`);
             const hasAccurateAnswer = answered && missing.length === 0;
             const ok = hasCall(r, "dispatch_coding") && dispatchRes?.ok === true && hasCall(r, "say_words") && answered && idle && hasAccurateAnswer;
             mark("s5", {
               status: ok ? "pass" : "fail",
-              expected: "主鱼派 dispatch_coding 受理并 say_words 交接一句；coding 专家在隔离 sidecar 沙盒内算完，最终答案（卡片 / 文字）经 deliverCodingOutbound 直发本会话、协调器在途归零，且答案写对 RUN_ID 最高频字符及次数",
-              observed: `seq=${seqOf(r)} dispatchOk=${dispatchRes?.ok} delivered=${codingDelivered.map((d) => d.key).join("|") || "无"} idle=${idle} accurate=${hasAccurateAnswer} expectTop=${topChars.map((ch) => `${ch}×${maxCount}`).join("")} missing=${missing.join("") || "无"} status=${r.status}`,
+              expected: "主鱼派 dispatch_coding 受理并 say_words 交接一句；coding 专家在隔离 sidecar 沙盒内算完，最终答案（卡片 / 文字）经 deliverCodingOutbound 直发本会话、协调器在途归零，且答案写对 RUN_ID 全部字符的精确次数",
+              observed: `seq=${seqOf(r)} dispatchOk=${dispatchRes?.ok} delivered=${codingDelivered.map((d) => d.key).join("|") || "无"} idle=${idle} accurate=${hasAccurateAnswer} expectAll=${sortedFreq.map(([ch, n]) => `${ch}×${n}`).join(",")} missing=${missing.join(",") || "无"} status=${r.status}`,
             });
             return;
           }
