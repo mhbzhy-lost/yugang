@@ -231,7 +231,8 @@ export const SAY_ROUND_LIMIT = 6;
 // 轮计数：会话 → { 轮标识, 已开口次数 }（pi.live.run 的 inputs[0]，一次 agent loop 一个）。
 // 四个 say_* 工具共享这一份（模块级），仅作防刷屏静默熔断闸门。
 // 轮标识由 pi-durable 自己维护，执行时现读，不需要外部重置信号；只在内存，重启丢一次不致命。
-const saidIn = new Map<string, { round: unknown; count: number }>();
+// quotedTargets：本轮已真正入过队的引用目标（消息 id 字符串），同轮同目标只挂一次引用框。
+const saidIn = new Map<string, { round: unknown; count: number; quotedTargets: Set<string> }>();
 
 /**
  * 每轮开口计数：校验通过、真要开口前才调用——被拒绝的尝试不消耗机会，
@@ -248,7 +249,8 @@ export function chargeSayRound(
   if (round === undefined) return;
   const said = saidIn.get(conversationId);
   if (said?.round === round && said.count >= max) throw new Error(onceMessage);
-  saidIn.set(conversationId, { round, count: said?.round === round ? said.count + 1 : 1 });
+  if (said?.round === round) said.count += 1;
+  else saidIn.set(conversationId, { round, count: 1, quotedTargets: new Set() });
 }
 
 /**
@@ -266,6 +268,57 @@ export function peekSayRound(
   if (round === undefined) return;
   const said = saidIn.get(conversationId);
   if (said?.round === round && said.count >= max) throw new Error(onceMessage);
+}
+
+/** 出口 payload 的引用三字段（与 OutboundPayload 同名同义）。 */
+export type RoundQuoteFields = Pick<OutboundPayload, "quote" | "quoteId" | "quoteForce">;
+
+/**
+ * 同轮同目标引用去重——同步原子认领（2026-12-22 减法计划 Task 1 + 阶段③审查修复 F-64e89bc3446c）。
+ * 模型同一轮拆条连发（含 pi-durable 并行工具调用）时，同一目标只有首条挂引用框：
+ * 已占用的目标压成 `{ quote: false, quoteForce: false }`；否则同步写入本轮 `quotedTargets`
+ * 占位并返回 `claimedTarget`，防止并发调用在 `enqueueOutbound` 之前同时认领同一目标。
+ * 若后续 `enqueueOutbound` / `api.commit` 抛错或被取消，调用方在 `catch` 中调 `releaseRoundQuoteClaim`
+ * 释放占位，确保重试仍能拿到首引名额。
+ */
+export function resolveDedupedRoundQuote(
+  conversationId: string,
+  round: unknown,
+  quoteArg: { readonly quote: boolean; readonly quoteId?: number | string },
+  quoteForce: boolean,
+  hasTrigger: boolean,
+): RoundQuoteFields & { claimedTarget?: string } {
+  const fields: RoundQuoteFields = {
+    quote: quoteArg.quote,
+    ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
+    ...(hasTrigger ? { quoteForce } : {}),
+  };
+  // 与出口层同口径：quote || quoteForce 才会真消费 quoteId；拿不到轮标识时既不去重也不认领
+  const willQuote = quoteArg.quoteId !== undefined && (quoteArg.quote || quoteForce);
+  if (round === undefined || !willQuote) return fields;
+  const target = String(quoteArg.quoteId);
+  const said = saidIn.get(conversationId);
+  if (said?.round === round && said.quotedTargets.has(target)) return { quote: false, ...(hasTrigger ? { quoteForce: false } : {}) };
+  if (said?.round === round) said.quotedTargets.add(target);
+  return { ...fields, claimedTarget: target };
+}
+
+/**
+ * 释放引用认领占位：仅在 `enqueueOutbound` / `api.commit` 失败或取消时调用，归还本轮首引名额。
+ */
+export function releaseRoundQuoteClaim(conversationId: string, round: unknown, targetKey: string | undefined): void {
+  if (round === undefined || targetKey === undefined) return;
+  const said = saidIn.get(conversationId);
+  if (said?.round === round) said.quotedTargets.delete(targetKey);
+}
+
+/**
+ * 引用记账确认（幂等）：保持既有导出兼容，确保已认领目标留在同轮 `quotedTargets`。
+ */
+export function recordRoundQuoteSent(conversationId: string, round: unknown, targetKey: string | undefined): void {
+  if (round === undefined || targetKey === undefined) return;
+  const said = saidIn.get(conversationId);
+  if (said?.round === round) said.quotedTargets.add(targetKey);
 }
 
 // ── 外部弹药分享（外部计划 E5，决策 9）：门适配 / 宵禁 / URL 宿主渲染 ──────────

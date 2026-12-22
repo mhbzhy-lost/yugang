@@ -16,7 +16,7 @@
 | 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
 | 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
 | 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
-| 裁判能看到什么 | **裁判媒体可见面三档** | `src/engage-policy/planner-agent.ts`：可见可当事实 = `[图片#N inbound/…]` 本拍缩略图（`[本拍附图]` 段，≤ 3 张、GIF ≤ 2 帧，仅 `models.planner` 有识图候选时附、独立 5s 准备超时）+ `[图片 inbound/…：摘要]`（主鱼此前 `look` 回写的看图摘要，进程级内存 LRU `src/media/image-digest-cache.ts`，重启即空）+ 行尾 `[引用原文] 谁：「…」`；不可见 = 裸 `[图片 …]`、`[视频 …]`、`[转发合集]`、外链正文 |
+| 裁判能看到什么 | **裁判媒体可见面两档** | `src/engage-policy/planner-agent.ts`：可见可当事实 = `[图片#N inbound/…]` 本拍缩略图（`[本拍附图]` 段，≤ 3 张、GIF ≤ 2 帧，仅 `models.planner` 有识图候选时附、独立 5s 准备超时）+ 行尾 `[引用原文] 谁：「…」`；不可见 = 裸 `[图片 …]`、`[视频 …]`、`[转发合集]`、外链正文 |
 | 拍末尾静默防硬切 | `engage-next` 尾静默结算 | `src/channel/engage-next.ts`：满 `freeSeconds` 时若最近 `min(8s, 拍长/3)` 内刚收到消息则顺延等静默再切拍（把「先发图、几秒后补配文」留在同一拍），自满拍起最多顺延 `min(20s, 拍长)`；判据用状态机 `now()` 记的 `lastCollectAt`，不读 `message.at` |
 | 离线回放 / 红绿灯评测 | `style:replay` / `style:eval` | `scripts/style-replay.ts`（纯 `MemoryStorage`，不碰库、不发 QQ）/ `scripts/style-eval.ts`（关联 `chatlog` 与 `planner-log`） |
 

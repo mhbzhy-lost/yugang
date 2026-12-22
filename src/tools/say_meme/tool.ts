@@ -20,6 +20,9 @@ import {
   isQuoteForced,
   noteSayEnqueued,
   peekSayRound,
+  recordRoundQuoteSent,
+  releaseRoundQuoteClaim,
+  resolveDedupedRoundQuote,
   resolveQuoteArg,
   resolveSayContext,
   throwSayRejection,
@@ -98,19 +101,31 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
 
       chargeSayRound(convId, round, deps.prompts.messages["say_once"] ?? "already said this round");
 
+      // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
+      const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
+        convId,
+        round,
+        quoteArg,
+        isQuoteForced(trigger),
+        trigger !== undefined,
+      );
       const payload: OutboundPayload = {
         items: [],
         media,
         ...(mentions.length === 0 ? {} : { mentions }),
-        quote: quoteArg.quote,
-        ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
-        ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+        ...quoteFields,
         at: ts,
         key: `${api.conversationId}:${api.callId}`,
       };
-      await enqueueOutbound(api, payload, context);
+      try {
+        await enqueueOutbound(api, payload, context);
+      } catch (error) {
+        releaseRoundQuoteClaim(convId, round, claimedTarget);
+        throw error;
+      }
       // 真正入队成功：出站摘要交给宿主（表情包记 caption）
       noteSayEnqueued(deps, round, `[表情包:${matched.entry.caption}]`);
+      recordRoundQuoteSent(convId, round, claimedTarget);
       ledger.lastMemeAt = ts;
       recordMemeSent(convId, matched.entry.file, ts);
       const text = renderTemplate(deps.prompts.messages["say_meme_sent"] ?? "已发到群里（{{caption}}）", {

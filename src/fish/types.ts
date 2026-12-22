@@ -177,8 +177,6 @@ export interface FishOptions {
   onSlangLookupGap?: ToolPackageDeps["onSlangLookupGap"];
   /** search 成功返回非空结果后的通用只读观察回调（异常隔离）。 */
   onSearchSuccess?: ToolPackageDeps["onSearchSuccess"];
-  /** 主鱼 look 看成 inbound/* 群图后的摘要回写钩子（宿主接 state.imageDigestCache.record；异常隔离）。 */
-  onImageDescribed?: ToolPackageDeps["onImageDescribed"];
   /** 独立无网受限沙盒 sidecar 服务地址（SANDBOX_URL）；缺省时五件套 read / write / edit / grep / bash 执行期报 unavailable。 */
   sandboxUrl?: string;
   /** 测试注入用：替代默认 HTTP SandboxClient。 */

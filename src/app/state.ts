@@ -71,7 +71,6 @@ import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import { createScreenshotGroupNameCache } from "../screenshot/group-name.ts";
-import { createImageDigestCache } from "../media/image-digest-cache.ts";
 import { createScreenshotServiceFromEnv } from "./screenshot-wiring.ts";
 import { AsrUnavailableError, createAsrClient, type AsrClient } from "../asr.ts";
 import { createInFlightTracker } from "../round-guard.ts";
@@ -447,17 +446,12 @@ export function engageNextOf(chatKey: string): boolean {
   return engageGroupsIncludes(groupsByPlatform, chatKey);
 }
 
-// inline 直读开关：主/视觉同模型且支持图片输入且未 /关看图，且当前实际活跃模型同样支持图片输入。
+// inline 直读开关：单轨主模型的原生识图能力——该会话 main 支持图片输入且未 /关看图，且当前实际活跃模型同样支持图片输入；
+// 与 models.vision 是否同模型无关（vision 只服务 look / 抽帧等旁路，不再反向锁住入站附图直读）。
 export const inlineVisionOn = (chatKey?: string): boolean => {
   const resolved = modelsForChat(chatKey);
   if (isLookDisabled()) return false;
-  if (
-    resolved.vision.providerId !== resolved.main.providerId
-    || resolved.vision.modelId !== resolved.main.modelId
-    || !modelSupportsImage(resolved.main)
-  ) {
-    return false;
-  }
+  if (!modelSupportsImage(resolved.main)) return false;
   return modelSupportsImage(effectiveMainForChat(chatKey));
 };
 
@@ -656,13 +650,6 @@ export function waitAmbientClear(id: string | number, timeoutMs: number): Promis
 
 export const conversations = new Map<string, Conversation>();
 export const conversationLoading = new Map<string, Promise<Conversation>>();
-
-/**
- * 看图摘要进程级 LRU（2026-12-21 群聊裁判视觉直读）：主鱼 look 看成的 `inbound/*` 群图摘要回写于此
- * （boot.ts 的 FishOptions.onImageDescribed → record），旁听裁判按 ref 展开（runtime.ts 的 imageDigestOf → get）。
- * 纯内存、零落盘、有界 500 条，重启即空。
- */
-export const imageDigestCache = createImageDigestCache();
 
 // 群内存流水（inbound 写、rounds 读，集中于此切断双向耦合）
 export const recent = new Map<string, RecentChatMessage[]>();

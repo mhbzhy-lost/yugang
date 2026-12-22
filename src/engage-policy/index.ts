@@ -150,10 +150,8 @@ export interface EngagePolicyDeps {
   readonly onAudit?: (record: PlannerAuditRecord) => void;
   readonly log?: (line: string) => void;
   readonly agentsRoot?: string;
-  /** 媒体根目录（`state.config.mediaRoot`）：传了裁判才能直读未缓存的本拍 inbound 附图（3 张 / GIF 2 帧预算，准备阶段独立超时）。 */
+  /** 媒体根目录（`state.config.mediaRoot`）：传了裁判才能直读本拍的 inbound 附图（3 张 / GIF 2 帧预算，准备阶段独立超时）。 */
   readonly mediaRoot?: string;
-  /** 主鱼 look 看图摘要查表（`state.imageDigestCache.get`）：命中展开为 `[图片 ref：摘要]` 且不再附图；抛错按未命中。 */
-  readonly imageDigestOf?: (ref: string) => string | undefined;
   /** 测试注入：覆盖 20s 缺省超时。 */
   readonly plannerTimeoutMs?: number;
   /** 测试注入：覆盖审计落盘前读人格名的 500ms 缺省超时护栏。 */
@@ -348,7 +346,6 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
         timeoutMs: deps.plannerTimeoutMs,
         ...(deps.agentsRoot !== undefined ? { agentsRoot: deps.agentsRoot } : {}),
         ...(deps.mediaRoot !== undefined ? { mediaRoot: deps.mediaRoot } : {}),
-        ...(deps.imageDigestOf !== undefined ? { imageDigestOf: deps.imageDigestOf } : {}),
         items: input.items,
         recent: input.recent,
         snapshot,

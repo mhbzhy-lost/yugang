@@ -20,9 +20,9 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
+import { MemoryStorage, type Conversation, type EntryId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openFish, type Fish } from "../src/harness.ts";
 import { createEngagePolicyMiddleware } from "../src/engage-policy/index.ts";
@@ -35,9 +35,12 @@ import { loadPrompts, personaEngageOf, personaStyleProfileOf, type PersonaStyleP
 import { DEFAULT_PERSONA } from "../src/fish/types.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { addFishProvider, assertModelExists, createFishModels } from "../src/model/models.ts";
-import { loadFishModels, resolvePlannerModelChain, resolveThinking } from "../src/model/config.ts";
-import { MODELS_CONFIG_PATH, PROMPT_ROOT } from "../src/paths.ts";
-import { applyGroupInjectionGuard, appendConditionalRoundHints, prependRoundTimeHint, renderOpenMessageList } from "../src/qq/round-input.ts";
+import { loadFishModels, modelSupportsImage, resolvePlannerModelChain, resolveThinking } from "../src/model/config.ts";
+import { AGENTS_ROOT, MODELS_CONFIG_PATH, PROMPT_ROOT } from "../src/paths.ts";
+import { gifTagOf, imageTagOf } from "../src/channel/model-input.ts";
+import { IMAGE_REF_PATTERN, planInlineImages } from "../src/qq/round-images.ts";
+import { applyGroupInjectionGuard, appendConditionalRoundHints, prependRoundTimeHint, renderOpenMessageList, renderOpenQuotedText } from "../src/qq/round-input.ts";
+import { stripRoundImagesWithStatus } from "../src/round-image-strip.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import { evaluateStyleGroup, renderStyleEvalReport, type StyleEvalGroup, type StyleEvalSample } from "./style-eval.ts";
 
@@ -55,6 +58,7 @@ export interface ReplayArgs {
   readonly excludeFrom: string;
   readonly dryRun: boolean;
   readonly out?: string;
+  readonly mediaRoot?: string;
 }
 
 export class ReplayHelp extends Error {
@@ -78,6 +82,7 @@ export function replayUsage(): string {
   --exclude-from <正则>   排除的群内 bot 昵称正则（逗号分隔；缺省 ${REPLAY_DEFAULT_EXCLUDE}）
   --dry-run               不调模型：只打印提取出的拍数、首尾拍样本与加载的量化目标
   --out <path>            写出完整 Markdown 报告
+  --media-root <dir>      可选媒体根目录（含 inbound/* 时自动开启裁判与主鱼多模态直读）
   --help                  打印本说明
 
 严格只读 chatlog；纯内存回放，绝不碰 var/fish.db、绝不发 QQ。`;
@@ -92,6 +97,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let excludeFrom: string | undefined;
   let dryRun = false;
   let out: string | undefined;
+  let mediaRoot: string | undefined;
   const seen = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -137,6 +143,9 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
       case "--out":
         out = takeValue();
         break;
+      case "--media-root":
+        mediaRoot = takeValue();
+        break;
       case "--help":
       case "-h":
         throw new ReplayHelp();
@@ -155,6 +164,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     excludeFrom: excludeFrom ?? REPLAY_DEFAULT_EXCLUDE,
     dryRun,
     ...(out !== undefined ? { out } : {}),
+    ...(mediaRoot !== undefined ? { mediaRoot } : {}),
   };
 }
 
@@ -170,6 +180,8 @@ export interface ReplayChatlogLine {
   readonly userId?: string;
   readonly nickname?: string;
   readonly msgId?: string;
+  /** 被引用消息的 ID（原话簿 v2 `quotedMsgId`）。 */
+  readonly quotedMsgId?: string;
   /** 发送者群内身份（原话簿 v2 `role`）。 */
   readonly senderRole?: "owner" | "admin" | "member";
   /** 发送者群专属头衔（原话簿 v2 `title`）。 */
@@ -199,6 +211,7 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
     ...(typeof parsed.userId === "string" ? { userId: parsed.userId } : {}),
     ...(typeof parsed.nickname === "string" ? { nickname: parsed.nickname } : {}),
     ...(parsed.msgId !== undefined ? { msgId: String(parsed.msgId) } : {}),
+    ...(parsed.quotedMsgId !== undefined ? { quotedMsgId: String(parsed.quotedMsgId) } : {}),
     ...(parsed.role === "owner" || parsed.role === "admin" || parsed.role === "member" ? { senderRole: parsed.role } : {}),
     ...(typeof parsed.title === "string" ? { senderTitle: parsed.title } : {}),
   };
@@ -261,6 +274,13 @@ export interface ReplayMessage {
   readonly at: number;
   readonly senderRole?: "owner" | "admin" | "member";
   readonly senderTitle?: string;
+  readonly quoted?: {
+    readonly messageId: string;
+    readonly fromSelf: boolean;
+    readonly nickname: string;
+    readonly text: string;
+    readonly images: readonly string[];
+  };
 }
 
 export interface ReplayBeat {
@@ -292,6 +312,10 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
   const gapMs = Math.max(1, options.gapMs);
   const exclude = options.excludeFrom;
   const skipMediaOnly = options.skipMediaOnlyBeats ?? true;
+  const byMsgId = new Map<string, ReplayChatlogLine>();
+  for (const line of lines) {
+    if (line.msgId !== undefined && line.msgId.length > 0) byMsgId.set(line.msgId, line);
+  }
   const inbound = lines.filter((line) => {
     if (line.kind !== "in") return false;
     if (options.chatKey !== undefined && line.chat !== options.chatKey) return false;
@@ -324,6 +348,16 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
     }
     const userId = line.userId ?? line.from;
     const nickname = line.nickname ?? line.from;
+    const qTarget = line.quotedMsgId !== undefined ? byMsgId.get(line.quotedMsgId) : undefined;
+    const quoted = qTarget !== undefined
+      ? {
+          messageId: line.quotedMsgId!,
+          fromSelf: qTarget.kind === "out",
+          nickname: qTarget.nickname ?? qTarget.from,
+          text: qTarget.text,
+          images: [...qTarget.text.matchAll(IMAGE_REF_PATTERN)].map((m) => m[1]!).filter(Boolean),
+        }
+      : undefined;
     current.push({
       messageId: line.msgId ?? `${line.at}-${userId}-${current.length}`,
       userId,
@@ -332,6 +366,7 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
       at: line.at,
       ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
       ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
+      ...(quoted !== undefined ? { quoted } : {}),
     });
   }
   flush();
@@ -507,7 +542,13 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   const chatKey = chatKeyOfGroup(args.group);
   const { lines, files, badLines } = loadChatlogLines(args.input);
   const exclude = excludeRegexOf(args.excludeFrom);
-  const beats = buildReplayBeatsFromChatlog(lines, { chatKey, excludeFrom: exclude, gapMs: args.gapSeconds * 1000, maxBeats: args.beats });
+  const beats = buildReplayBeatsFromChatlog(lines, {
+    chatKey,
+    excludeFrom: exclude,
+    gapMs: args.gapSeconds * 1000,
+    maxBeats: args.beats,
+    skipMediaOnlyBeats: args.mediaRoot === undefined,
+  });
   const prompts = loadPrompts(PROMPT_ROOT);
   const profile = personaStyleProfileOf(prompts, args.persona);
   const personaNames = ["默认", ...Object.keys(prompts.personas)];
@@ -555,13 +596,14 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   for (const ref of plannerChain) assertModelExists(models, ref.provider, ref.modelId);
 
   const work = mkdtempSync(join(tmpdir(), "yg-style-replay-"));
-  const mediaRoot = join(work, "media");
+  const mediaRoot = args.mediaRoot !== undefined ? resolve(args.mediaRoot) : join(work, "media");
   const workspaceRoot = join(work, "ws");
-  mkdirSync(mediaRoot, { recursive: true });
+  if (args.mediaRoot === undefined) mkdirSync(mediaRoot, { recursive: true });
   mkdirSync(workspaceRoot, { recursive: true });
+  const inlineVision = args.mediaRoot !== undefined && modelSupportsImage(selection.main);
   const master = process.env.MASTER_QQ ?? "0";
   let replayNow = beats[0]!.at;
-  let currentTrigger: { messageId: string; userId: string } | undefined;
+  let currentTrigger: { messageId: string; userId: string; quoteIds?: Set<string> } | undefined;
   const roundCollector = createReplayRoundCollector();
   let conv!: Conversation;
   let fish!: Fish;
@@ -586,11 +628,12 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         mentionsBot: false,
         kind: "ambient",
         userId: currentTrigger?.userId,
+        ...(currentTrigger?.quoteIds ? { quoteIds: currentTrigger.quoteIds } : {}),
       }),
       engagementOf: () => "free",
       uncensoredModels: () => [],
       gifAutoCollect: () => false,
-      inlineVisionOn: () => false,
+      inlineVisionOn: () => inlineVision,
       groupMembersOf: async () => {
         const seen = new Map<string, string>();
         for (const beat of beats) for (const m of beat.messages) seen.set(m.userId, m.nickname);
@@ -627,6 +670,8 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       personaEngageOf: () => personaEngageOf(fish.prompts, args.persona),
       personaStyleProfileOf: () => profileOf(),
       personaNameOf: () => args.persona,
+      ...(args.mediaRoot !== undefined ? { mediaRoot } : {}),
+      agentsRoot: AGENTS_ROOT,
       models,
       messages: () => fish.prompts.messages,
       log,
@@ -654,9 +699,10 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         at: m.at,
         ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
         ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
+        ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
       }));
       const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);
-      for (const m of beat.messages) engagePolicy.onInbound(chatKey, { at: m.at, userId: m.userId });
+      for (const m of beat.messages) engagePolicy.onInbound(chatKey, { at: m.at, userId: m.userId, repliedToBot: m.quoted?.fromSelf === true });
       const driftBefore = computeStyleDrift(styleSamples, profileOf(), {
         roundSpokeCounts: roundSpokeCounts.slice(-STYLE_WINDOW_KEEP),
       });
@@ -689,23 +735,60 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       const styleLine = hint ? renderStyleHint(hint, messages) : undefined;
       const guidance = appendGuidanceLine(decision.guidance, styleLine, messages);
 
-      currentTrigger = { messageId: beat.messages[beat.messages.length - 1]!.messageId, userId: beat.messages[beat.messages.length - 1]!.userId };
+      currentTrigger = {
+        messageId: beat.messages[beat.messages.length - 1]!.messageId,
+        userId: beat.messages[beat.messages.length - 1]!.userId,
+        quoteIds: new Set(items.map((m) => m.messageId).filter((id): id is string => typeof id === "string" && id.length > 0)),
+      };
+      const refs: string[] = [];
+      const seenRefs = new Set<string>();
+      const pushRef = (ref: string): void => {
+        if (ref && !seenRefs.has(ref)) {
+          seenRefs.add(ref);
+          refs.push(ref);
+        }
+      };
+      if (inlineVision) {
+        for (const item of items) {
+          for (const match of item.text.matchAll(IMAGE_REF_PATTERN)) pushRef(match[1] ?? "");
+          for (const ref of item.quoted?.images ?? []) pushRef(ref);
+        }
+      }
+      const imagePlan = inlineVision && refs.length > 0
+        ? await planInlineImages(refs, mediaRoot, true, messages, undefined, undefined, { maxImages: 3, maxGifFrames: 2 })
+        : undefined;
+      const renderItems = imagePlan
+        ? items.map((item) => {
+            let text = item.text;
+            for (const [ref, n] of imagePlan.numbers) {
+              const frames = imagePlan.gifFrames.get(ref);
+              const tag = frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
+              text = text.split(`[图片 ${ref}]`).join(tag);
+            }
+            return { ...item, text };
+          })
+        : items;
       const list = renderOpenMessageList(
-        items.map((m) => ({
+        renderItems.map((m) => ({
           messageId: m.messageId,
           userId: m.userId,
           nickname: m.nickname,
           text: m.text,
           ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
           ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
+          ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
         })),
         messages,
         (userId) => userId === master,
         () => false,
       );
-      let content = appendConditionalRoundHints(prependRoundTimeHint(list, messages, beat.at), {
+      const quotedSection = renderOpenQuotedText(items, messages, imagePlan?.numbers ?? new Map(), imagePlan?.gifFrames ?? new Map());
+      const sections = [list];
+      if (quotedSection.length > 0) sections.push(quotedSection);
+      if (imagePlan && imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
+      let content = appendConditionalRoundHints(prependRoundTimeHint(sections.join("\n\n"), messages, beat.at), {
         messages,
-        hasInlineImages: false,
+        hasInlineImages: (imagePlan?.blocks.length ?? 0) > 0,
         hasVideoAttachments: false,
         hasGifAutoCollect: false,
       });
@@ -716,15 +799,26 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       roundCollector.reset();
       let status = "done";
       let error: string | undefined;
+      const placedIds: EntryId[] = [];
+      const submitContent = imagePlan && imagePlan.blocks.length > 0
+        ? [{ type: "text" as const, text: content }, ...imagePlan.blocks.map((bl) => ({ type: "image" as const, data: bl.data, mimeType: bl.mimeType }))]
+        : content;
       try {
-        const sub = await conv.submit({ type: "input", content }, BACKGROUND_CONTEXT);
+        const sub = await conv.submit({ type: "input", content: submitContent }, BACKGROUND_CONTEXT);
         const settled = await sub.wait(BACKGROUND_CONTEXT);
+        if (imagePlan && imagePlan.blocks.length > 0 && settled.entry !== undefined) {
+          placedIds.push(settled.entry);
+        }
         await fish.drain();
         status = settled.status;
         if (settled.status !== "done") error = `submission ${settled.status}`;
       } catch (err) {
         status = "error";
         error = err instanceof Error ? err.message : String(err);
+      } finally {
+        if (placedIds.length > 0) {
+          await stripRoundImagesWithStatus(conv, placedIds, BACKGROUND_CONTEXT).catch(() => {});
+        }
       }
       const { spokeCount: roundSpokeCount, spokenTexts: spoken } = roundCollector.drain();
       engagePolicy.onRoundFinished(chatKey, {
