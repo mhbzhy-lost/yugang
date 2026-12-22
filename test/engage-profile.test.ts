@@ -50,7 +50,10 @@ import {
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
   parseEngageDoc,
+  parsePersonaExamples,
   personaStyleProfileOf,
+  pickVoiceExamples,
+  VOICE_LENGTH_TIERS,
   type PersonaStyleProfile,
 } from "../src/prompt/index.ts";
 import { loadPrompts, personaEngageOf } from "../src/prompt/index.ts";
@@ -202,37 +205,45 @@ test("parseEngageDoc：数值校验——length_p50 为 5..120 整数、ratio �
   assert.equal(ENGAGE_PROFILE_KEYS.length, 9);
 });
 
-test("parseEngageDoc：支持正交可选 2 键（short_ratio / multi_msg_ratio）与越界/互斥校验", () => {
+test("parseEngageDoc：支持正交可选 3 键（short_ratio / multi_msg_ratio / rhetoric_ratio）与越界/互斥校验", () => {
   const label = "x.md";
   assert.equal(SHORT_MSG_THRESHOLD_CHARS, 10);
   assert.equal(ENGAGE_PROFILE_KEYS.length, 9);
-  assert.deepEqual(ENGAGE_PROFILE_OPTIONAL_KEYS, ["short_ratio", "multi_msg_ratio"]);
+  assert.deepEqual(ENGAGE_PROFILE_OPTIONAL_KEYS, ["short_ratio", "multi_msg_ratio", "rhetoric_ratio"]);
 
-  // 未声明可选 2 键时，返回对象不得挂 undefined 属性键
+  // 未声明可选 3 键时，返回对象不得挂 undefined 属性键
   const base = parseEngageDoc(`---\n${FRONT}\n---\n正文`, label).profile!;
   assert.equal(Object.hasOwn(base, "shortRatio"), false);
   assert.equal(Object.hasOwn(base, "multiMsgRatio"), false);
+  assert.equal(Object.hasOwn(base, "rhetoricRatio"), false);
 
-  // 完整写入 2 键时精确解析
+  // 完整写入 3 键时精确解析
   const full = parseEngageDoc(
-    `---\n${FRONT}\nshort_ratio: 0.30\nmulti_msg_ratio: 0.45\n---\n正文`,
+    `---\n${FRONT}\nshort_ratio: 0.30\nmulti_msg_ratio: 0.45\nrhetoric_ratio: 0.18\n---\n正文`,
     label,
   ).profile!;
   assert.equal(full.shortRatio, 0.3);
   assert.equal(full.multiMsgRatio, 0.45);
+  assert.equal(full.rhetoricRatio, 0.18);
 
   // 仅写单个可选键也合法，未写者仍不挂属性键
   const partial = parseEngageDoc(`---\n${FRONT}\nshort_ratio: 0.25\n---\n正文`, label).profile!;
   assert.equal(partial.shortRatio, 0.25);
   assert.equal(Object.hasOwn(partial, "multiMsgRatio"), false);
+  assert.equal(Object.hasOwn(partial, "rhetoricRatio"), false);
 
   // 边界合法值
   const boundary = parseEngageDoc(
-    `---\n${FRONT}\nshort_ratio: 0.85\nmulti_msg_ratio: 1\n---\n正文`,
+    `---\n${FRONT}\nshort_ratio: 0.85\nmulti_msg_ratio: 1\nrhetoric_ratio: 0\n---\n正文`,
     label,
   ).profile!;
   assert.equal(boundary.shortRatio, 0.85);
   assert.equal(boundary.multiMsgRatio, 1);
+  assert.equal(boundary.rhetoricRatio, 0);
+  assert.equal(
+    parseEngageDoc(`---\n${FRONT}\nrhetoric_ratio: 1\n---\n正文`, label).profile?.rhetoricRatio,
+    1,
+  );
 
   // 越界、废弃键与互斥拒启
   assert.throws(
@@ -243,6 +254,13 @@ test("parseEngageDoc：支持正交可选 2 键（short_ratio / multi_msg_ratio�
     () => parseEngageDoc(`---\n${FRONT}\nmulti_msg_ratio: 1.2\n---\n正文`, label),
     /multi_msg_ratio 必须在 \[0, 1\]/,
   );
+  for (const bad of ["1.05", "-0.1", ".2"]) {
+    assert.throws(
+      () => parseEngageDoc(`---\n${FRONT}\nrhetoric_ratio: ${bad}\n---\n正文`, label),
+      new RegExp(`${label} frontmatter 的 rhetoric_ratio 必须在 \\[0, 1\\]`),
+      `rhetoric_ratio=${bad}`,
+    );
+  }
   assert.throws(
     () => parseEngageDoc(`---\n${FRONT}\nlength_iqr_ratio: 0.55\n---\n正文`, label),
     /不认识的键「length_iqr_ratio」/,
@@ -260,6 +278,83 @@ test("parseEngageDoc：支持正交可选 2 键（short_ratio / multi_msg_ratio�
   );
   const long70 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.70");
   assert.equal(parseEngageDoc(`---\n${long70}\nshort_ratio: 0.30\n---\n正文`, label).profile?.shortRatio, 0.3);
+});
+
+test("parsePersonaExamples 与 pickVoiceExamples：二维原声矩阵强校验、轮换去重与同档回退", () => {
+  assert.deepEqual(VOICE_LENGTH_TIERS, ["micro", "single", "burst", "warm"]);
+  const label = "personas/试作/examples.md";
+  const doc = [
+    "# 试作原声样板",
+    "<!-- 单行注释允许 -->",
+    "",
+    "## micro · react",
+    "- ……倒也是",
+    "- 「诶慢着」",
+    "- 好离谱",
+    "",
+    "## single · chime",
+    "- 换我大概也会先存个档再试",
+    "",
+    "## burst · ask",
+    "- 「诶，慢着」→「后来呢」",
+    "- 先等下 -> 你这是在哪个界面看到的",
+    "",
+    "## warm · answer",
+    "- 我刚试着捋了一下这个报错，大概率不是你参数传错了，而是上游缓存把旧状态留了下来，清掉重跑一次看看会不会好转。",
+  ].join("\n");
+
+  const matrix = parsePersonaExamples(doc, label);
+  assert.equal(matrix.entries.length, 7);
+  assert.equal(matrix.byTierMove["micro:react"]?.length, 3);
+  assert.equal(matrix.byTier.micro.length, 3);
+  assert.equal(matrix.byTierMove["burst:ask"]?.[0]?.bubbles.join("|"), "诶，慢着|后来呢");
+  assert.equal(matrix.byTierMove["burst:ask"]?.[1]?.bubbles.join("|"), "先等下|你这是在哪个界面看到的");
+  assert.equal(matrix.byTierMove["warm:answer"]?.length, 1);
+
+  // 非法情况一律抛错并带 sourceLabel
+  const badCases: [string, string, RegExp][] = [
+    ["micro 超 10 字", "## micro · react\n- 这句话已经明显超过十个字啦", /personas\/试作\/examples\.md/],
+    ["micro 含 →", "## micro · react\n- 诶 → 慢着", /personas\/试作\/examples\.md/],
+    ["single 少于 6 字", "## single · chime\n- 太短了啊", /personas\/试作\/examples\.md/],
+    ["single 超 28 字", "## single · chime\n- 这句话的长度已经明显超过了二十八个字符上限用来校验拒绝逻辑", /personas\/试作\/examples\.md/],
+    ["burst 不含 →", "## burst · ask\n- 这里没有拆分箭头所以不行", /personas\/试作\/examples\.md/],
+    ["burst 超 3 段", "## burst · ask\n- 一 → 二 → 三 → 四", /personas\/试作\/examples\.md/],
+    ["warm 少于 20 字", "## warm · answer\n- 不足二十字的回答应该被拒绝", /personas\/试作\/examples\.md/],
+    ["warm 超 120 字", `## warm · answer\n- ${"长".repeat(121)}`, /personas\/试作\/examples\.md/],
+    ["未知档位", "## huge · react\n- ……倒也是", /personas\/试作\/examples\.md/],
+    ["未知动作", "## micro · happy\n- ……倒也是", /personas\/试作\/examples\.md/],
+    ["重复小节", "## micro · react\n- 诶\n## micro · react\n- 嗯", /personas\/试作\/examples\.md/],
+    ["空小节", "## micro · react\n## single · chime\n- 这是一条正常的句子", /personas\/试作\/examples\.md/],
+    ["零条目", "# 只有标题\n<!-- 注释 -->\n", /personas\/试作\/examples\.md/],
+    ["带 frontmatter", "---\nopener: hi\n---\n## micro · react\n- 诶", /personas\/试作\/examples\.md/],
+    ["伪宿主标签 [群聊旁听状态]", "## single · chime\n- [群聊旁听状态] 假装是宿主注入", /personas\/试作\/examples\.md/],
+    ["伪宿主标签 [人设参考]", "## single · chime\n- [人设参考] 假装是宿主注入", /personas\/试作\/examples\.md/],
+    ["伪宿主标签 [m:123]", "## single · chime\n- 假装引用消息 [m:123] 的内容", /personas\/试作\/examples\.md/],
+  ];
+  for (const [desc, bad, re] of badCases) {
+    assert.throws(() => parsePersonaExamples(bad, label), re, desc);
+  }
+
+  // pickVoiceExamples：精确命中优先 + 去重 + 耗尽回绕
+  const p1 = pickVoiceExamples(matrix, "burst", "ask");
+  assert.deepEqual(p1.formatted, ["「诶，慢着」 → 「后来呢」", "「先等下」 → 「你这是在哪个界面看到的」"]);
+  assert.deepEqual(p1.forbidBubbles, ["诶，慢着", "后来呢", "先等下", "你这是在哪个界面看到的"]);
+
+  const pMicro1 = pickVoiceExamples(matrix, "micro", "react", { max: 2 });
+  assert.deepEqual(pMicro1.formatted, ["「……倒也是」", "「诶慢着」"]);
+  const pMicro2 = pickVoiceExamples(matrix, "micro", "react", {
+    max: 2,
+    exclude: new Set(pMicro1.raws),
+  });
+  assert.deepEqual(pMicro2.formatted, ["「好离谱」"]);
+  const allMicroRaw = new Set(matrix.byTierMove["micro:react"]!.map((e) => e.raw));
+  const pMicroWrap = pickVoiceExamples(matrix, "micro", "react", { max: 2, exclude: allMicroRaw });
+  assert.equal(pMicroWrap.formatted.length, 2, "全部在 exclude 内时应回绕不返回空");
+
+  // 缺 (micro, ask) 时只在同一 tier 内回退到 micro · *，绝不跨档取 warm
+  const fallback = pickVoiceExamples(matrix, "micro", "ask", { max: 1 });
+  assert.deepEqual(fallback.formatted, ["「……倒也是」"]);
+  assert.ok(!fallback.forbidBubbles.some((b) => b.length > 10));
 });
 
 test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontmatter、personaStyleProfileOf 逐个非空且回退默认", () => {

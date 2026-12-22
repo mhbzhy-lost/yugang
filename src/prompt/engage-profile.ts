@@ -3,7 +3,7 @@
  *
  * 契约（2026-12-20「半描述 + 半量化人格资产」）：
  *  - frontmatter 只有 9 个必填键：`length_p50` / `long_ratio` / `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` /
- *    `answer_ratio` / `signature_ratio` / `signature_tokens`，以及 2 个正交可选控制键：`short_ratio` / `multi_msg_ratio`。
+ *    `answer_ratio` / `signature_ratio` / `signature_tokens`，以及 3 个正交可选控制键：`short_ratio` / `multi_msg_ratio` / `rhetoric_ratio`。
  *    未知键、缺必填键、坏格式、越界、五个 move ratio 之和偏离 1、`short_ratio + long_ratio > 1`、
  *    缺闭合 `---` 一律抛错拒启（错误带 `sourceLabel`），绝不静默忽略；
  *  - 没有 frontmatter 的 engage.md 向后兼容：正文原样返回、不带 profile（人格差异零硬编码进 src/，全由各人格 frontmatter 驱动）；
@@ -39,6 +39,8 @@ export interface PersonaStyleProfile {
   readonly shortRatio?: number;
   /** 可选：单轮拆发多条（`spokeCount >= 2`）轮次占比目标（[0, 1]）。 */
   readonly multiMsgRatio?: number;
+  /** 可选：评委修辞/鱼八股占比预算上限（[0, 1]，单向约束）。 */
+  readonly rhetoricRatio?: number;
 }
 
 /** engage.md 解析结果：`profile` 仅在带合法 frontmatter 时存在。 */
@@ -69,6 +71,7 @@ export const ENGAGE_PROFILE_KEYS: readonly string[] = [
 export const ENGAGE_PROFILE_OPTIONAL_KEYS: readonly string[] = [
   "short_ratio",
   "multi_msg_ratio",
+  "rhetoric_ratio",
 ];
 
 const ALLOWED_KEYS = new Set<string>([...ENGAGE_PROFILE_KEYS, ...ENGAGE_PROFILE_OPTIONAL_KEYS]);
@@ -160,6 +163,9 @@ function parseProfileFrontmatter(lines: readonly string[], firstLineIndex: numbe
   const multiMsgRatio = raws.has("multi_msg_ratio")
     ? parseRatio("multi_msg_ratio", raws.get("multi_msg_ratio")!, sourceLabel)
     : undefined;
+  const rhetoricRatio = raws.has("rhetoric_ratio")
+    ? parseRatio("rhetoric_ratio", raws.get("rhetoric_ratio")!, sourceLabel)
+    : undefined;
   if (shortRatio !== undefined && shortRatio + longRatio > 1 + 1e-9) {
     throw new Error(
       `${sourceLabel} frontmatter 的 short_ratio（${shortRatio}）与 long_ratio（${longRatio}）之和不得超过 1`,
@@ -173,6 +179,7 @@ function parseProfileFrontmatter(lines: readonly string[], firstLineIndex: numbe
     signatureTokens: parseSignatureTokens(raws.get("signature_tokens")!, sourceLabel),
     ...(shortRatio !== undefined ? { shortRatio } : {}),
     ...(multiMsgRatio !== undefined ? { multiMsgRatio } : {}),
+    ...(rhetoricRatio !== undefined ? { rhetoricRatio } : {}),
   };
 }
 
