@@ -217,7 +217,7 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   assert.deepEqual(dirs, AGENT_DIRS);
   const prompts = auditPrompts(PROMPTS).map((f) => f.file);
   // 2026-12-21 统一沙盒基座：dispatch_sandbox 子代理、7 个 sandbox_* 包与宿主磁盘包（tree 及旧 read / write / grep）已整目录删除，
-  // 五件套 read / write / edit / grep / bash 回到主鱼工具面并 100% 经 HTTP 发往 sidecar——任何模型可见文案（prompt/、agents/、工具四件套）不得再残留旧工具名
+  // 五件套 read / write / edit / grep / bash 于 2026-12-22 下沉为子代理内部包（主鱼只经 dispatch_coding 派单触达沙盒）——任何模型可见文案（prompt/、agents/、工具四件套）不得再残留旧工具名
   const LEGACY_SANDBOX_TOOL_RE = /\b(?:dispatch_sandbox|sandbox_(?:read|write|edit|grep|exec|import|export))\b/;
   const modelVisibleFiles = [
     ...prompts.map((file) => join(PROMPTS, file)),
@@ -517,7 +517,7 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     asyncJobs: { listForChat: () => [], cancel: () => false },
     // 消息截图服务（宿主没配 RENDERER_URL 就不注册 screenshot_messages；审查要看到完整工具面，只验注册不渲染）
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
-    // 异步任务协调器（宿主没传 6 个 dispatch_* 就不注册；审查要看到完整工具面，只验注册不派单）
+    // 异步任务协调器（宿主没传 4 个 dispatch_* 就不注册；审查要看到完整工具面，只验注册不派单）
     asyncJobCoordinator: { enqueue: () => {
       throw new Error("test: 文案审查不派单");
     } },
@@ -546,7 +546,7 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
       Object.keys(prompts.messages).length + toolKeys.length,
       "合并视图条数与中心+active 工具块之和对不上",
     );
-    // 23 个子代理内部包的专属回执只喂给 dispatch_* 派单内核（loader 的子代理视图），绝不进主鱼中心视图
+    // 28 个子代理内部包（含 2026-12-22 自主鱼工具面下沉的五件套）的专属回执只喂给 dispatch_* 派单内核（loader 的子代理视图），绝不进主鱼中心视图
     const internalKeys = [...internalManifests.values()].flatMap((m) => Object.keys(m.messages));
     assert.ok(internalKeys.length > 100, "内部包文案应原样保留在各自 messages.json（零破坏）");
     assert.deepEqual(internalKeys.filter((key) => defined.has(key)), [], "子代理内部包的 tool-messages 不得并入主鱼中心视图");
@@ -967,10 +967,20 @@ test("异步派单预告策略按被动轮 / 主动轮区分：runtime 协议、
   // 不得回退成「派完单不分谁起的头一律立刻预告」的一刀切
   assert.doesNotMatch(prompts.runtime, /派给后台去做。派单成功只表示已受理，要立刻/, "runtime.md 仍是不分被动 / 主动轮的一刀切预告规则");
   // 三个派单工具指南都不得再写无条件的「本轮要自己 say_words」（主动轮不预告）
-  for (const name of ["dispatch_draw", "dispatch_research", "dispatch_meme_ingest"]) {
+  for (const name of ["dispatch_draw", "dispatch_research", "dispatch_meme_ingest", "dispatch_coding"]) {
     const toolMd = readFileSync(join(TOOL_ROOT, name, "TOOL.md"), "utf8");
     assert.doesNotMatch(toolMd, /派单成功只是「已受理」：本轮要自己 say_words/, `${name}/TOOL.md 仍是无条件预告`);
   }
+  // 2026-12-22 主鱼瘦身：沙盒活一律派 dispatch_coding；runtime 与出口工具指南不得再引导主鱼直连已下沉的五件套
+  assert.match(prompts.runtime, /编程排错、精确计算、处理数据、画统计图表[^。；]*派 `dispatch_coding`/, "runtime.md 必须把沙盒活指向 dispatch_coding");
+  for (const file of [join(PROMPTS, "runtime.md"), join(TOOL_ROOT, "say_media", "TOOL.md"), join(TOOL_ROOT, "look", "TOOL.md")]) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /沙盒里用 `bash` 生成|直接用 `read` \/ `write` \/ `edit` \/ `grep` \/ `bash`/, `${relative(ROOT, file)} 仍在引导主鱼直连五件套`);
+  }
+  // dispatch_coding：refs 只认本轮真实出现的 inbound 路径；专家跑完直发结果，群友可 /coding 追问（同一会话记得上一轮）
+  const codingTool = readFileSync(join(TOOL_ROOT, "dispatch_coding", "TOOL.md"), "utf8");
+  assert.match(codingTool, /填本轮消息里出现过的 `inbound\/…` 路径/, "dispatch_coding 的 refs 只能填本轮真实出现的 inbound 路径");
+  assert.match(codingTool, /可以直接 `\/coding` 追问/, "dispatch_coding 指南要写明群友可用 /coding 追问");
+  assert.doesNotMatch(codingTool, /直接(?:调用|用) `(?:read|write|edit|grep|bash)`/, "dispatch_coding 指南不得引导主鱼绕过派单直连五件套");
   // dispatch_draw：有人点名自己说在画了（宿主不替说）；没人点名主动画不先预告，画完宿主直发成品
   const drawTool = readFileSync(join(TOOL_ROOT, "dispatch_draw", "TOOL.md"), "utf8");
   assert.match(drawTool, /有人点名让你画[^。]*本轮[^。]*say_words[^。]*在画了[^。]*宿主不会再替你机械说一句/);

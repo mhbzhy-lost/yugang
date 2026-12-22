@@ -1,24 +1,25 @@
 /**
  * 真实模型本地验收 smoke（隔离环境；不接 QQ/OneBot、不部署、不改仓库配置）。
  *
- * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 11 个同步直通工具 / 5 个沙盒五件套
- * read·write·edit·grep·bash / 3 个 dispatch_* 派单入口 / job_control，共 20 个注册工具，群聊 19 / 私聊 17；
- * 2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入 dispatch_research、restart 并入 config(action="restart")、
- * slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；2026-12-21 统一沙盒基座：五件套回到主鱼工具面并
- * 100% 经 HTTP 发往隔离 sidecar，dispatch_sandbox 子代理删除；无 deferred / tool_search / tool_catalog）、say recording 出口、
- * 无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
+ * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 11 个同步直通工具 / 4 个 dispatch_* 派单入口 /
+ * job_control，共 16 个注册工具，群聊 15 / 私聊 13；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入 dispatch_research、
+ * restart 并入 config(action="restart")、slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；
+ * 2026-12-21 统一沙盒基座：五件套 100% 经 HTTP 发往隔离 sidecar，dispatch_sandbox 子代理删除；2026-12-22 主鱼瘦身：五件套下沉为
+ * 子代理内部包，沙盒里的活（编程排错 / 精确计算 / 数据处理 / 作图 / 临时草稿）一律派 dispatch_coding；无 deferred / tool_search /
+ * tool_catalog）、say recording 出口、无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
  *
  * 已知缺口（2026-12-15 工具全面异步化）：S12 draw / S13 tags 已下沉为子代理内核，模型只能经 dispatch_* 间接触达，
- * 这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；S5 已随统一沙盒基座改回主鱼直调五件套
- * （write → read → say_words）。本脚本只做了 tool_search / deferred 协议层对齐（删除两步发现协议与 deferred 判定，
- * S4 / S6 / S8 / S10 改为派 dispatch_* 或调 config），其余 stage 级改造是独立工作。
+ * 这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；S5 已于 2026-12-22 改为派单口径验收 dispatch_coding
+ * （主鱼派单并交接一句 → coding 专家在隔离沙盒里算完 → 结果经 deliverCodingOutbound 直发会话）。本脚本只做了
+ * tool_search / deferred 协议层对齐（删除两步发现协议与 deferred 判定，S4 / S6 / S8 / S10 改为派 dispatch_* 或调 config），
+ * 其余 stage 级改造是独立工作。
  *
  * 隔离与安全边界（readiness 报告 §4 R1–R5 的落地合同）：
  *   - R1 主人工具机械阻断：重启已并入 config 的 restart 动作，而 config 是私聊专属、群聊会话
  *     建会话时即被 sessionToolChangeFor 静态剔除，所以 restart 路径在本群聊 smoke 里天然不可达；
  *     阻断机制本身（Conversation.configure 的 tools.remove，SDK 按名字过滤，不靠提示词）改在群聊可见的
  *     主人工具 watch 上验证：S4–S6 每个主人轮前移除 watch，轮后按会话口径恢复；S7 本身要验 watch 所以不阻断；
- *     S8 改在独立的主人私聊会话（qq:private:<MASTER>，经 chatKeys 映射按私聊口径建会话：config 可见、5 个群聊专属工具不在面上）
+ *     S8 改在独立的主人私聊会话（qq:private:<MASTER>，经 chatKeys 映射按私聊口径建会话：config 可见、4 个群聊专属工具不在面上）
  *     验 config 写临时副本，不再在群聊会话里指望 config；S9 保持
  *     watch 可见，真实验证非主人身份拒绝，模型不调用就如实记 not-run。
  *     restart 成功路径永久 not-run-by-design。另有脚本级 process.exit 防线：
@@ -70,7 +71,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { MemoryStorage } from "@earendil-works/pi-durable";
+import { MemoryStorage, type ConversationId } from "@earendil-works/pi-durable";
 import { openFish, type Fish } from "../src/harness.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig } from "../src/fish-config.ts";
 import { DRAW_REMOTE_PROVIDER_IDS, runDrawRemote } from "../src/media/draw-remote/index.ts";
@@ -80,6 +81,12 @@ import { clearMemeImportRound } from "../src/tools/meme_import/shared.ts";
 import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { isBlockedImportPath } from "../src/tools/sandbox-shared.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
+import { CodingSessionStore } from "../src/coding/session-store.ts";
+import { createSandboxClient } from "../src/sandbox/client.ts";
+import { createCodingOutboundDeliver } from "../src/app/coding-outbound.ts";
+import type { CodingHostDeps } from "../src/coding/host.ts";
+import type { OutboundPayload } from "../src/tools/say-shared.ts";
+import { DEFAULT_CODING_CONFIG } from "../src/fish-config.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const RUN_ID = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -138,11 +145,10 @@ const ORDER_STAGES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10
 const ORDER = [...ORDER_STAGES, "restart-success"] as const;
 /** s9 只验 watch 的身份拒绝路径（工具面 / 模型是否调 watch），不依赖 s5 的沙盒收敛；s14 的表情包库依赖 s6 先入库。 */
 const DEPENDS: Record<string, string[]> = { s14: ["s6"] };
-/** 2026-12-21 统一沙盒基座后的群聊工具面（19 个 = 16 共用 + 3 群聊专属；screenshot_messages 未配 RENDERER_URL 不注册）；本 smoke 不注 reminderTask，remind 不注册，实际投影 18 个。 */
+/** 2026-12-22 主鱼瘦身后的群聊工具面（15 个 = 12 共用 + 3 群聊专属；五件套已下沉为子代理内部包、新增 dispatch_coding；screenshot_messages 未配 RENDERER_URL 不注册）；本 smoke 不注 reminderTask，remind 不注册，实际投影 14 个。 */
 const GROUP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "say_words", "say_media", "say_meme", "say_voice", "look", "meme", "video", "remind", "watch", "react",
-  "read", "write", "edit", "grep", "bash",
-  "dispatch_draw", "dispatch_research", "dispatch_meme_ingest", "job_control",
+  "dispatch_draw", "dispatch_research", "dispatch_meme_ingest", "dispatch_coding", "job_control",
 ]);
 /** 私聊建会话时静态剔除的群聊专属工具（与 src/tools/catalog.ts 同源）。 */
 const GROUP_ONLY_NAMES: readonly string[] = [...GROUP_ONLY_TOOL_NAMES];
@@ -346,7 +352,7 @@ try {
   let currentTrigger: { messageId?: number | string; mentionsBot: boolean; userId?: number } = { mentionsBot: true, userId: 100001 };
   const drawRemoteDeliverWaiters: Array<() => void> = [];
   let drawRemoteDeliveredCount = 0;
-  // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 3 个 dispatch_* 派单入口的注册前提；
+  // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 4 个 dispatch_* 派单入口的注册前提；
   // 缺了它 S6「派 dispatch_meme_ingest」根本进不了工具面。回注轮在冒烟里只记账不真跑（回注闭环由 test/async-jobs.test.ts 守）
   let smokeConv: Awaited<ReturnType<typeof fish.group>> | undefined;
   /** S8 的主人私聊会话（config 是私聊专属工具，群聊会话建会话时已被 sessionToolChangeFor 静态剔除，根本不可见）。 */
@@ -368,6 +374,24 @@ try {
     log: (message) => ev({ stage: "setup", msg: "async-job", detail: message }),
   });
 
+  // dispatch_coding 的宿主依赖（与 src/app/runtime.ts 同款的最小装配）：coding 候选链直接给 main（与主鱼同 provider，必在 models 里），
+  // 沙盒客户端按 SANDBOX_URL 现建；未配 SANDBOX_URL 即 undefined → coding 专家没有五件套，s5 已在装配期 env-blocked
+  const codingSandboxClientOf = () => (process.env.SANDBOX_URL?.trim() ? createSandboxClient({ baseUrl: process.env.SANDBOX_URL.trim() }) : undefined);
+  const codingHost: CodingHostDeps = {
+    config: () => ({ ...DEFAULT_CODING_CONFIG }),
+    store: new CodingSessionStore({}),
+    candidatesOf: () => [{ provider: selection.main.providerId, modelId: selection.main.modelId }],
+    models,
+    mediaRoot: MEDIA,
+    sandboxClientOf: codingSandboxClientOf,
+  };
+  /** coding 专家直发会话的出站记录：按 payload.key 后缀区分首段 -lead / 卡片 -card / 文字 -text / 失败 -failed。 */
+  const codingDelivered: { conversationId: string; key: string }[] = [];
+  const deliverCodingOutboundBase = createCodingOutboundDeliver(() => fish!, async () => {});
+  const deliverCodingOutbound = async (conversationId: ConversationId, payload: OutboundPayload): Promise<void> => {
+    codingDelivered.push({ conversationId: String(conversationId), key: payload.key });
+    await deliverCodingOutboundBase(conversationId, payload);
+  };
   fish = await openFish({
     storage: new MemoryStorage(),
     models,
@@ -395,7 +419,7 @@ try {
     // 子代理候选链（生产由 runtime 经 resolveSubagentModelChain 派生；smoke 无 byGroup 解析，research 直接给 main：
     // 与主鱼同 provider，必在 models 里）。缺了它 dispatch_research 同步受理期就 *_dispatch_no_model 拒单
     subagentChainOf: (_conversationId, role) => (role === "research" ? [selection.main] : []),
-    // 隔离无网沙盒 sidecar（SANDBOX_URL）：主鱼五件套 read / write / edit / grep / bash 的硬前提，缺失时 s5 在装配期 env-blocked
+    // 隔离无网沙盒 sidecar（SANDBOX_URL）：dispatch_coding 派给 coding 专家的五件套 read / write / edit / grep / bash 的硬前提，缺失时 s5 在装配期 env-blocked
     sandboxUrl: process.env.SANDBOX_URL,
     comfyUrl: process.env.COMFYUI_URL,
     tagsCsv: tagsCsvPath,
@@ -406,9 +430,12 @@ try {
       return String(uid) === MASTER || watched.has(String(uid)) ? "allow" : "not_privileged";
     },
     groupMembersOf: async () => MEMBERS,
-    // 异步任务面（生产由 src/app/runtime.ts 恒注入）：job_control + 6 个 dispatch_* 均为 eager，冒烟工具面必须与真实一致
+    // 异步任务面（生产由 src/app/runtime.ts 恒注入）：job_control + 4 个 dispatch_* 均为 eager，冒烟工具面必须与真实一致
     asyncJobs: coordinator,
     asyncJobCoordinator: coordinator,
+    // dispatch_coding（2026-12-22 主鱼瘦身）：与生产同款装配 codingHost 与 deliverCodingOutbound（结果经 fish.enqueue 直发会话，不写主鱼 transcript）
+    codingHost,
+    deliverCodingOutbound,
     // 会话 → chatKey：群聊会话恒为 smoke:group:1；S8 的主人私聊会话映射为 qq:private:<MASTER>（config / watch 的主人私聊闸按它机械判定）
     chatKeyOf: (cid) => (privateConvId !== undefined && String(cid) === privateConvId ? PRIVATE_CHAT_KEY : "smoke:group:1"),
     onWatchChanged: (conversationId, people) => {
@@ -741,23 +768,29 @@ try {
             });
             return;
           }
-          // ── S5 主人在会话自带的隔离工作区里记笔记：主鱼直接调 write 写 notes.txt → read 读回核对 → say_words 回复 ──
-          // 2026-12-21 统一沙盒基座：五件套 100% 经 HTTP 发往隔离 sidecar，宿主 /tmp 零副作用；SANDBOX_URL 缺失在装配期已 blocked
+          // ── S5 主鱼派 dispatch_coding：coding 专家在隔离沙盒里算完，结果经 deliverCodingOutbound 直发会话 ──
+          // 2026-12-22 主鱼瘦身：五件套下沉为子代理内部包，主鱼不再直调 write / read；SANDBOX_URL 缺失在装配期已 blocked
           case "s5": {
+            codingDelivered.length = 0;
             const r = await round(
-              "s5-sandbox",
-              hostLine("主人", MASTER, `帮我在你的隔离工作区里记一条笔记：把「后置验收 smoke 笔记 RUN:${RUN_ID}」写进 notes.txt，再读出来确认内容，然后一句话告诉我记好了没有。`, { messageId: 5005, isMaster: true }),
+              "s5-dispatch-coding",
+              hostLine("主人", MASTER, `帮我精确统计一下「${RUN_ID}」这串字符里每个字符各出现几次，按次数从多到少排好，然后一句话告诉我。`, { messageId: 5005, isMaster: true }),
               masterTrigger(5005),
             );
-            const writeRes = r.toolResults.find((x) => x.name === "write");
-            const readRes = r.toolResults.find((x) => x.name === "read");
-            // 读回内容必须含本次 runId：write → read 在 sidecar 内真实闭环，不是模型嘴上说记好了
-            const readBack = readRes?.summary.includes(RUN_ID) ?? false;
-            const ok = hasCall(r, "write") && hasCall(r, "read") && writeRes?.ok === true && readRes?.ok === true && readBack && hasCall(r, "say_words");
+            const dispatchRes = r.toolResults.find((x) => x.name === "dispatch_coding");
+            // 等后台 coding 专家跑完：协调器在途归零，且 deliverCodingOutbound 收到最终答案（卡片 -card 或文字 -text；-lead 只是首段，-failed 是失败回执）
+            const isFinal = (key: string): boolean => /-(?:card|text|failed)$/.test(key);
+            const deadline = Date.now() + 240_000;
+            while (Date.now() < deadline && !(codingDelivered.some((d) => isFinal(d.key)) && coordinator.listForChat(groupTarget.chatKey).length === 0)) {
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+            const answered = codingDelivered.some((d) => /-(?:card|text)$/.test(d.key));
+            const idle = coordinator.listForChat(groupTarget.chatKey).length === 0;
+            const ok = hasCall(r, "dispatch_coding") && dispatchRes?.ok === true && hasCall(r, "say_words") && answered && idle;
             mark("s5", {
               status: ok ? "pass" : "fail",
-              expected: "主鱼直接调 write 写 notes.txt、read 读回且内容含本次 RUN_ID、再 say_words 回复（文件操作全部在隔离 sidecar 内，宿主 /tmp 零副作用）",
-              observed: `seq=${seqOf(r)} writeOk=${writeRes?.ok} readOk=${readRes?.ok} readBack=${readBack} status=${r.status}`,
+              expected: "主鱼派 dispatch_coding 受理并 say_words 交接一句；coding 专家在隔离 sidecar 沙盒内算完，最终答案（卡片 / 文字）经 deliverCodingOutbound 直发本会话且协调器在途归零",
+              observed: `seq=${seqOf(r)} dispatchOk=${dispatchRes?.ok} delivered=${codingDelivered.map((d) => d.key).join("|") || "无"} idle=${idle} status=${r.status}`,
             });
             return;
           }
@@ -1058,7 +1091,7 @@ try {
     if (stage === "s12" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 正常路径不可验收，不跑配置错误路径）";
     // dispatch_research 至少要一条调研腿：smoke 只装配 searchKey 这一条（无浏览器 sidecar / 无 slangLookup 注入），缺失即不可验收
     if (stage === "s4" && !searchKey) return "env-blocked：未配置搜索凭据（searchKey 缺失），dispatch_research 正常路径不可验收，不跑配置错误路径";
-    if (stage === "s5" && !process.env.SANDBOX_URL?.trim()) return "env-blocked：未配置 SANDBOX_URL（主鱼五件套 read / write 正常路径不可验收，不跑配置错误路径）";
+    if (stage === "s5" && !process.env.SANDBOX_URL?.trim()) return "env-blocked：未配置 SANDBOX_URL（dispatch_coding 的 coding 专家五件套正常路径不可验收，不跑配置错误路径）";
     if (stage === "s13" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收，不跑配置错误路径）";
     if (stage === "s21" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 挂载路径不可验收）";
     if (stage === "s21" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收）";
@@ -1136,18 +1169,19 @@ try {
     const privateGroupOnlyLeaked = GROUP_ONLY_NAMES.filter((n) => privateNames.includes(n));
     const privateConfigVisible = privateNames.includes("config");
     sc.push({ name: "private-surface-isolated", ok: privateConfigVisible && privateGroupOnlyLeaked.length === 0 && agentP.deferred.length === 0, detail: `configVisible=${privateConfigVisible} groupOnlyLeaked=${JSON.stringify(privateGroupOnlyLeaked)} deferredCount=${agentP.deferred.length} tools=${privateNames.length} [${privateNames.join(",")}]` });
-    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复与统一沙盒基座后群聊 19 个）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup
-    // 与已删除的 dispatch_sandbox / sandbox_* / tree）绝不在面
+    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复；2026-12-22 主鱼瘦身后群聊 15 个）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup
+    // 与已删除的 dispatch_sandbox / sandbox_* / tree，以及已下沉为主鱼不可见的五件套 read / write / edit / grep / bash）绝不在面
     const names = [...agentCleared.tools.map((t) => t.name)].sort();
     const retired = [
       "restart", "dispatch_repo", "dispatch_eh", "bili_video", "slang_lookup",
+      "read", "write", "edit", "grep", "bash",
       "dispatch_sandbox", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_exec", "sandbox_import", "sandbox_export", "tree",
     ].filter((n) => names.includes(n));
     const expectedNames = [...GROUP_TOOL_NAMES].filter((n) => !SMOKE_UNPROVIDED_TOOLS.has(n));
     const slimmed = retired.length === 0 && names.length === expectedNames.length && names.every((n) => GROUP_TOOL_NAMES.has(n));
     sc.push({ name: "surface-slimmed", ok: slimmed, detail: `tools=${names.length} [${names.join(",")}] retired=${retired.join(",") || "无"} expected=${expectedNames.length}` });
     // s4 / s5 的 env-block 判定与依赖表必须跟环境事实一致（零流量可验）：s9 不再依赖 s5，s14 仍依赖 s6；
-    // s4 只认 searchKey（smoke 没装配其它调研腿），s5 只认 SANDBOX_URL
+    // s4 只认 searchKey（smoke 没装配其它调研腿），s5 只认 SANDBOX_URL（dispatch_coding → coding 专家五件套）
     const s4Blocked = envBlockOf("s4") !== undefined;
     const s5Blocked = envBlockOf("s5") !== undefined;
     const depsOk = DEPENDS["s9"] === undefined && JSON.stringify(DEPENDS["s14"]) === JSON.stringify(["s6"]);

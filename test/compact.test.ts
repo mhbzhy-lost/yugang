@@ -95,8 +95,9 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
   assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 100_000);
   // faux usage 按请求文本估算：第一轮基线 = system prompt + 全部静态 eager 工具的 schema（root 会话无 scene/conduct；
   // 2026-12-16 工具面瘦身 21 → 15 个工具后实测约 2300 tokens；2026-12-21 统一沙盒基座回到 20 个工具并补了隔离工作区一段后
-  // 实测约 3500 tokens，长消息后约 4300），阈值落在两者中间并两侧留余量。改 prompt/runtime.md 篇幅或工具数量后按实测重标。
-  const COMPACT_THRESHOLD_TOKENS = 3_900;
+  // 实测约 3500 tokens，长消息后约 4300；2026-12-22 主鱼瘦身 20 → 16 个工具（五件套下沉）并删掉隔离工作区一段后
+  // 实测基线约 2600–2700 tokens，长消息后约 3400–3500），阈值落在两者中间并两侧各留约 350 余量。改 prompt/runtime.md 篇幅或工具数量后按实测重标。
+  const COMPACT_THRESHOLD_TOKENS = 3_050;
   const { faux, fish } = boot({ maxTokens: COMPACT_THRESHOLD_TOKENS });
   const open = await fish;
   try {

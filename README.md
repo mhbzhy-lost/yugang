@@ -20,19 +20,18 @@
   say_voice   语音（按人格音色合成，单条 ≤200 字）
 ```
 
-主鱼工具面全静态 eager，2026-12-21 统一沙盒基座后共 20 个注册工具（群聊 19 / 私聊 17）= 11 直通 + 5 沙盒五件套 + 3 派单 + 1 控制
+主鱼工具面全静态 eager，2026-12-22 主鱼瘦身后共 16 个注册工具（群聊 15 / 私聊 13）= 11 直通 + 4 派单 + 1 控制
 （群聊专属为 `remind` / `watch` / `dispatch_research` / `screenshot_messages` 4 个，后者仅在配了 `RENDERER_URL` 时注册；`dispatch_meme_ingest` 对主人私聊开放）：
   直通  say_* ×4 / look / meme / video（`mode: "card"` 并入原 bili_video 核实）/ remind / react（贴表情，表情名经 `src/screenshot/faces.ts` 真源解析）/ config（含 `action: "restart"`）/ watch
-  沙盒  read / write / edit / grep / bash（五件套 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar，主鱼作用域 `conv:<会话 id>`；精确计算 / 数据处理 / 统计图表 / 裁图 / 临时草稿都在会话自带的隔离工作区里直接做，产物经 `say_media` / `look` 无感导出）
-  派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_meme_ingest
+  派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_meme_ingest / dispatch_coding（2026-12-22 主鱼瘦身：五件套 read / write / edit / grep / bash 下沉为子代理内部包，编程排错 / 精确计算 / 数据处理 / 统计图表 / 裁图 / 临时草稿这类沙盒活一律派 coding 专家，五件套仍 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar）
   控制  job_control
 群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `watch` / `dispatch_research` / `screenshot_messages` 仅群聊可见。
 原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
-`meme_add` / `meme_import` 共 13 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
+`meme_add` / `meme_import` 与 2026-12-22 下沉的沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 共 18 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
 `bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除；
 `dispatch_sandbox` 子代理、7 个 `sandbox_*` 包与宿主磁盘包 `tree` 及旧 `read` / `write` / `grep` 同日随统一沙盒基座退役（五个 Clean 子代理 `research` / `eh` / `draw` / `meme-ingest` / `news`
 改经 `src/subagents/sandbox-base.ts` 共用五件套，作用域 `job:<agent>:<id>`，跑完提取产物并销毁）；`react` 贴表情工具于同日恢复（表情表按腾讯 NTQQ 实机 `face_config.json`
-全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 34 包 = 主鱼 20 + 按需 1 + 子代理内部 13）。
+全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 35 包 = 主鱼 16 + 按需 1 + 子代理内部 18）。
 完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
 
 ## 为什么出口是一个 tool
@@ -62,8 +61,8 @@
   没有 shell，没有脚本解释器，没有 MCP server。
 - **每个工具是一个狭窄的函数**：确定的入参、确定的路径、确定的副作用。想让它危险，
   得有人显式写一行危险的代码，而不是模型自己拼一条命令。
-- **沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar**：主鱼进程内没有任何仓库 / 磁盘读写工具，
-  每个会话自带隔离工作区（主鱼 `conv:<会话 id>`，Clean 子代理 `job:<agent>:<id>`），外部文件只在正文引用时按原始字节透明同步（凭据 / 备份 / 跨群 `DATA_HOME`
+- **沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar（2026-12-22 起只供 `/coding`、`dispatch_coding` 与 Clean 子代理使用，主鱼工具面不再直供）**：主鱼进程内没有任何仓库 / 磁盘读写工具，
+  每个任务自带隔离工作区（`/coding` 与 `dispatch_coding` 为 `coding:<chatKey>:<epoch>`，Clean 子代理 `job:<agent>:<id>`；主鱼 `conv:<会话 id>` 作用域仅剩 `/new` 兜底清理），外部文件只在正文引用时按原始字节透明同步（凭据 / 备份 / 跨群 `DATA_HOME`
   在词法路径与 realpath 双侧硬封禁），产物经 `say_media` / `look` 无感导出，会话销毁走 `POST /session/destroy`；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
 - **工具说明全在 `src/tools/<name>/TOOL.md` + `schema.json`**：加一个工具 = 一个四件套目录 + loader 名单一行，没有第三种位置。
 
@@ -97,7 +96,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 ## `/coding`：闸前直通的编程助手
 
 `/coding <问题>` 不走主鱼人格、不进主鱼上下文与长期记忆：路由器在非主人静默闸之前拦截（主人任意会话可用；非主人仅 `.env GROUPS` 白名单 QQ 群可用、受 `coding.cooldownSeconds` 冷却），
-同步剔除命令原文后交给独立运行器（`src/coding/`，system prompt 与工具 Schema 在 `agents/coding/`）：固定 7 工具 = 沙盒五件套 + `search` + `browser`
+同步剔除命令原文后交给独立运行器（`src/coding/`，system prompt 与工具 Schema 在 `agents/coding/`；主鱼的 `dispatch_coding` 派单经 `src/coding/host.ts` 复用同一运行器、同群会话历史与单飞锁，结果以卡片 / 文字直发本会话、页脚提示可 `/coding` 追问，本轮附图凭据 fail-closed、取消后看门狗 `invalidateEpoch` 防死锁、用量由协调器统一记账且绝不写主鱼 transcript）：固定 7 工具 = 沙盒五件套 + `search` + `browser`
 （纯文本模型自动补挂 `look` 识图；视觉模型直接看图），推理固定 `reasoning: "low"`，单回合 ≤ 12 步 / 180 秒。
 流式输出时首个完整段落（1~3 句结论）会先以纯文本发出；完整回答若含代码块 / 表格 / 标题 / 列表 / 沙盒产图或超过 320 字，
 经 `yugang-renderer` 的 `POST /render/markdown` 渲成 680px 卡片图发出（未配 `RENDERER_URL` 时降级为保留换行的纯文本）。
