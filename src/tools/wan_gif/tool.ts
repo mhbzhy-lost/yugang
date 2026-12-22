@@ -1,6 +1,7 @@
 /** 固定低规格 Wan GIF：模型阶段 3 秒 480P，输出阶段 280×280、5fps。 */
 import { randomUUID } from "node:crypto";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { generateWanGif, readWanGifRef } from "../../media/wan-video.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -26,6 +27,10 @@ export interface WanGifKernelInput {
 /** wan_gif 纯内核：入口闸、校验、draw_uncertain 禁重 POST 锁、生成与入队，全靠显式 scopeKey，不读 LiveDoc。 */
 export async function execWanGifKernel({ args, scope, deps, send, signal }: WanGifKernelInput): Promise<KernelTextOutput> {
   const root = deps.mediaRoot;
+  const convId = String(scope.conversationId);
+  const chatKey = deps.chatKeyOf?.(convId) ?? deps.sessionScopeOf?.(convId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
+  const writeRoot = chatRoot ?? root;
   const round = scope.round;
   // Wan 通道按会话现解析（models.byGroup）：必须用三元而不是 ??——回调返回 undefined 表示该群显式禁用
   //（wan_image: null），?? 会被静态全局值顶回来
@@ -43,7 +48,14 @@ export async function execWanGifKernel({ args, scope, deps, send, signal }: WanG
   if (args.ref !== undefined) {
     if (typeof args.ref !== "string") throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
     try {
-      ref = readWanGifRef(root, args.ref);
+      const refRoot = chatRoot
+        ? (() => {
+            const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: args.ref.trim().replace(/^\[|\]$/g, "") });
+            if (!resolved.ok) throw new Error(resolved.reason);
+            return resolved.root;
+          })()
+        : root;
+      ref = readWanGifRef(refRoot, args.ref);
     } catch {
       throw new Error(deps.prompts.messages["wan_gif_ref_bad"] ?? "wan_gif_ref_bad");
     }
@@ -55,7 +67,7 @@ export async function execWanGifKernel({ args, scope, deps, send, signal }: WanG
   deps.onLongWork?.("wan_gif", round);
   try {
     state.submitted = true;
-    const file = await generateWanGif({ ...wanImage, prompt, ...(ref ? { ref } : {}), mediaRoot: root, signal });
+    const file = await generateWanGif({ ...wanImage, prompt, ...(ref ? { ref } : {}), mediaRoot: writeRoot, signal });
     signal?.throwIfAborted();
     state.used = true;
     const trigger = deps.triggerOf?.(round);

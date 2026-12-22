@@ -13,7 +13,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { LiveDoc, defineEntry } from "@earendil-works/pi-durable";
-import { BROWSER_MEDIA_ROOT } from "../paths.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { isCurfewAt } from "../qq/curfew.ts";
 import { isGroupChatKey } from "../channel/address.ts";
@@ -469,11 +468,6 @@ function inMediaSubdir(
 /** meme-inbox/ 是否包含这个媒体引用：本地待收目录不是出口的图源（必须先 look + meme_add 进库）。 */
 export function inMemeInbox(mediaRoot: string, ref: string): boolean {
   return inMediaSubdir(mediaRoot, ref, "meme-inbox");
-}
-
-/** browser/ 是否包含这个媒体引用：浏览器侧车截屏目录禁止直接发到群里（防未脱敏登录页外泄）。 */
-export function inBrowserMedia(mediaRoot: string, ref: string): boolean {
-  return inMediaSubdir(mediaRoot, ref, "browser", [BROWSER_MEDIA_ROOT]);
 }
 
 /** 从库里挑一张最贴关键词的（命中权重与 meme 工具一致），并列时随机，避免每次同图。 */

@@ -21,6 +21,7 @@
 import { extname, relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { LiveDoc } from "@earendil-works/pi-durable";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { addMeme, dedupeMemeTags } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { memeImportHas, memeImportLooked } from "../meme_import/shared.ts";
@@ -100,8 +101,21 @@ export function createMemeAddTool(manifest: ToolManifest, deps: ToolPackageDeps)
         );
       }
 
+      const convId = String(api.conversationId);
+      const chatKey = deps.chatKeyOf?.(convId) ?? deps.sessionScopeOf?.(convId)?.chatKey;
+      const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
+      let sourceRoot = root;
+      let sourcePath = full;
+      if (inInbound && chatRoot) {
+        const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: localRef });
+        if (!resolved.ok) {
+          throw new Error(renderTemplate(deps.prompts.messages["meme_add_missing"] ?? "{{ref}}", { ref: localRef }));
+        }
+        sourceRoot = resolved.root;
+        sourcePath = localRef;
+      }
       deps.onLongWork?.("meme_add", round);
-      const result = await addMeme({ mediaRoot: root, source: full, caption, tags, maxBytes });
+      const result = await addMeme({ mediaRoot: root, sourceRoot, source: sourcePath, caption, tags, maxBytes });
       if (result.status === "rejected") {
         // 来源校验在库里再做了一次（lstat/realpath/大小/文件头）：拒绝理由逐个翻成文案
         const template =

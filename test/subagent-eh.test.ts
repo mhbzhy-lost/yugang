@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
@@ -609,14 +610,14 @@ test("createEhSubagentTools：search / page / gallery 的 verifiedUrls 恰为内
   assert.equal(page.isError, undefined);
   assert.deepEqual(page.verifiedUrls, [PAGE_LINKS[0], toEHentai(PAGE_LINKS[0]!), PAGE_LINKS[1], toEHentai(PAGE_LINKS[1]!)], "page：画廊链接已登记过，本次新增命中的双站阅读页 + nextUrl");
   assert.equal(page.mediaPaths?.length, 1);
-  assert.equal(existsSync(join(fixture.mediaRoot, page.mediaPaths![0]!)), true);
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, page.mediaPaths![0]!)), true);
 
   const gallery = await tools[0]!.execute({ action: "gallery", url: GALLERY_URL, downloadCover: true }, ctx());
   assert.equal(gallery.isError, undefined);
   assert.deepEqual(gallery.verifiedUrls, [PAGE_LINKS[2], toEHentai(PAGE_LINKS[2]!)], "gallery：画廊链接与前两页阅读链接已登记过，本次只新增第三页双站链接");
   assert.equal(gallery.mediaPaths?.length, 1);
   assert.match(gallery.mediaPaths![0]!, /^eh\/\d{13}-[0-9a-f]{8}\.png$/);
-  assert.equal(existsSync(join(fixture.mediaRoot, gallery.mediaPaths![0]!)), true);
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, gallery.mediaPaths![0]!)), true);
   assert.match(gallery.text, /封面已保存/);
   // 同一地址重复出现不重复上报核验（差分幂等）；同页再抓会落新文件并正常上报
   const again = await tools[0]!.execute({ action: "page", url: GALLERY_URL, page: 1 }, ctx());
@@ -733,7 +734,7 @@ test("createEhSubagentTools：eh_browse(action=\"pack\") 一次调用打出的 e
   assert.equal(pack.isError, undefined, pack.text);
   const zipRel = pack.text.match(EH_PACK_FILE_RE)![0];
   assert.match(zipRel, /^eh\/\d{13}-[0-9a-f]{8}-eh-4404649-p1-2\.zip$/, "缺省安全名 eh-<gid>-p<起始>-<结束>.zip");
-  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true, "成品真实落盘");
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, zipRel)), true, "成品真实落盘");
   assert.deepEqual([...tracker.filePaths], [zipRel], "压缩包进 filePaths");
   assert.deepEqual([...tracker.mediaPaths], [], "zip 不是图，不进 mediaPaths");
   assert.deepEqual(pack.mediaPaths, [], "工具结果 mediaPaths 同样为空（say_media 发不出 zip）");
@@ -798,7 +799,7 @@ test("runEhSubagent：eh_browse(action=\"pack\") 一次调用打出的 zip 经 r
   assert.equal(result.filePaths.length, 1, "一卷压缩包回给命令层");
   const zipRel = result.filePaths[0]!;
   assert.match(zipRel, /^eh\/\d{13}-[0-9a-f]{8}-eh-4404649-p1-2\.zip$/);
-  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true);
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, zipRel)), true);
   assert.deepEqual(result.outcome.mediaPaths, [], "没有散图");
   assert.equal(result.outcome.summary.includes(EH_MEDIA_FOOTER), false, "无落盘图时摘要不追加「已落盘图片」尾巴");
   assert.match(result.outcome.summary, /打包好了/);
@@ -1088,7 +1089,7 @@ test("编排闭环：search → gallery（下封面）→ page 抓原图落 medi
   assert.equal(event.mediaPaths.length, 2, "封面 + 第 1 页");
   for (const rel of event.mediaPaths) {
     assert.match(rel, EH_MEDIA_RE);
-    assert.equal(existsSync(join(fixture.mediaRoot, rel)), true);
+    assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, rel)), true);
   }
   const expectedPairs = [
     SEARCH_FINAL_URL,
@@ -1098,7 +1099,7 @@ test("编排闭环：search → gallery（下封面）→ page 抓原图落 medi
   ];
   assert.deepEqual([...event.verifiedUrls], expectedPairs);
   for (const bad of UNVERIFIED_URLS) assert.equal(event.verifiedUrls.includes(bad), false, `未核验链接 ${bad} 绝不进 verifiedUrls`);
-  assert.equal(readdirSync(join(fixture.mediaRoot, "eh")).length, 2);
+  assert.equal(readdirSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, "eh")).length, 2);
 
   // 2) 回注轮：kind=subagent_result、userId 空、originMsgId 入 quoteIds、entryKind=fish.subagent_result、verifiedUrls 经 pendingSeenUrls 注入
   const round = fixture.harness.submitted[0]!;
@@ -1963,7 +1964,7 @@ test("编排闭环：附图 → saucenao 反查出日文原名和画师 → eh_b
   assert.equal(res.filePaths.length, 1);
   const zipRel = res.filePaths[0]!;
   assert.match(zipRel, /^eh\/\d{13}-[0-9a-f]{8}-eh-4404649-p1-2\.zip$/);
-  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true);
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!, zipRel)), true);
   assert.match(res.outcome.summary, /前两页已打包/);
   // verifiedUrls 只含 eh_browse 核验的 EX 链接（搜索 finalUrl + 双站画廊 + 双站阅读页），saucenao 的 Pixiv / 未核验 EH 链接一条不进
   const verified = [...res.outcome.verifiedUrls];

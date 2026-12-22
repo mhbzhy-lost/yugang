@@ -92,13 +92,12 @@ function makeRig(options: RigOptions = {}) {
   const enqueued: OutboundPayload[] = [];
   const scrubs: unknown[][] = [];
   const reacts: Array<{ chatKey: string; messageId: string; emojiId: string }> = [];
-  const destroyed: string[] = [];
   const turnInputs: RunCodingTurnInput[] = [];
   const renderCalls: unknown[] = [];
   const usageCalls: Array<{ chatKey: string; entries: readonly unknown[]; label: string }> = [];
   const mediaRoot = "/tmp/yg-coding-media";
 
-  const store = new CodingSessionStore({ now: clock, onDestroyScope: (key) => void destroyed.push(key) });
+  const store = new CodingSessionStore({ now: clock });
   const script = options.script ?? {};
   const runCodingTurn = async (input: RunCodingTurnInput): Promise<RunCodingTurnResult> => {
     events.push("runCodingTurn");
@@ -208,7 +207,6 @@ function makeRig(options: RigOptions = {}) {
     enqueued,
     scrubs,
     reacts,
-    destroyed,
     turnInputs,
     renderCalls,
     usageCalls,
@@ -311,7 +309,6 @@ test("Review Focus #5：严格顺序 scrub → acquire → conversationFor；首
 
   const resetWhileBusy = await rig.handler(makeMsg("/coding new", { messageId: "m3" }));
   assert.equal(resetWhileBusy, messages["coding_in_flight"]);
-  assert.equal(rig.destroyed.length, 0, "判忙的 /coding new 不销毁在途会话的沙盒");
 
   rig.releaseConversation();
   const out = await first;
@@ -335,23 +332,23 @@ test("Review Focus #5：严格顺序 scrub → acquire → conversationFor；首
 
 /* ───────────── 子命令与边界 ───────────── */
 
-test("/coding new 与 /coding reset：清空历史、销毁沙盒作用域、回 coding_reset_done，不扣冷却、不调模型", async () => {
+test("/coding new 与 /coding reset：清空历史、推进 epoch（不删持久沙盒）、回 coding_reset_done，不扣冷却、不调模型", async () => {
   const rig = makeRig();
   await rig.handler(makeMsg("/coding 先问一句", { messageId: "m1" }));
   assert.equal(rig.store.size(), 1);
-  const scopeKey = [...rig.destroyed];
-  assert.deepEqual(scopeKey, [], "正常回合不销毁");
+  const firstScope = rig.turnInputs[0]!.scopeKey;
 
   const rig2 = makeRig();
   await rig2.handler(makeMsg("/coding 先问一句", { messageId: "m1" }));
+  const prevScope = rig2.turnInputs[0]!.scopeKey;
   const out = await rig2.handler(makeMsg("/coding new", { messageId: "m2" }));
   assert.equal(out, messages["coding_reset_done"]);
   assert.deepEqual(rig2.enqueued.at(-1)!.items, [messages["coding_reset_done"]]);
   assert.equal(rig2.store.size(), 0, "历史已清空");
-  assert.equal(rig2.destroyed.length, 1, "旧沙盒作用域被销毁");
-  assert.match(rig2.destroyed[0]!, /^coding:qq:group:123:\d+$/);
-  assert.equal(rig2.turnInputs.length, 1, "reset 不调模型");
-  assert.equal(rig2.renderCalls.length, 1, "reset 不渲染");
+  await rig2.handler(makeMsg("/coding 再问一句", { userId: MASTER, messageId: "m3" }));
+  assert.notEqual(rig2.turnInputs[1]!.scopeKey, prevScope, "new 后 epoch 递增");
+  assert.equal(rig2.turnInputs.length, 2, "reset 本身不调模型");
+  assert.equal(rig2.renderCalls.length, 2, "reset 本身不渲染");
   assert.equal(sharedCodingCooldown().remainingSeconds("123", 30), 30, "reset 不新开冷却窗口，也不回滚首条非主人已占的窗口");
   const resetAlias = makeRig();
   assert.equal(sharedCodingCooldown().remainingSeconds("123", 30), 0, "没有任何提问时 reset 不占冷却");
@@ -562,17 +559,15 @@ test("表情状态灯：平台无 react 能力或调用失败时静默忽略，�
   assert.equal(out, "短回答");
 });
 
-test("闲置到期自动开新帖并销毁旧作用域；历史跨回合累积给运行器", async () => {
+test("闲置到期自动开新帖并推进 epoch（不删持久沙盒）；历史跨回合累积给运行器", async () => {
   let clock = 1_000_000;
   const rig = makeRig({ now: () => clock, config: { idleResetMinutes: 30 } });
   await rig.handler(makeMsg("/coding 一", { messageId: "m1" }));
   clock += 10 * 60_000;
   await rig.handler(makeMsg("/coding 二", { messageId: "m2" }));
   assert.equal(rig.turnInputs[1]!.history.length, 1, "未闲置到期：带上一轮历史");
-  assert.deepEqual(rig.destroyed, []);
   clock += 31 * 60_000;
   await rig.handler(makeMsg("/coding 三", { messageId: "m3" }));
   assert.equal(rig.turnInputs[2]!.history.length, 0, "闲置到期：新帖空历史");
-  assert.equal(rig.destroyed.length, 1, "旧作用域被销毁");
   assert.notEqual(rig.turnInputs[2]!.scopeKey, rig.turnInputs[1]!.scopeKey);
 });

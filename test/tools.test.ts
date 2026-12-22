@@ -79,7 +79,7 @@ async function surface(asyncJobs?: NonNullable<FishOptions["asyncJobs"]>, extra:
       master: "1",
       reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
       asyncJobs: asyncJobs ?? { listForChat: () => [], cancel: () => false },
-      chatKeyOf: () => "group:1",
+      chatKeyOf: () => "qq:group:1",
       asyncJobCoordinator: COORDINATOR_STUB,
       ...extra,
     },
@@ -122,6 +122,7 @@ function boot(extra: Partial<FishOptions> = {}) {
     asyncJobs: { listForChat: () => [], cancel: () => false },
     // 异步任务协调器：4 个 dispatch_* 派单入口的注册前提（这里只验注册面，真派单由 test/subagent-*.test.ts 与 test/dispatch-coding.test.ts 覆盖）
     asyncJobCoordinator: COORDINATOR_STUB,
+    chatKeyOf: () => "qq:group:1",
     ...extra,
   });
   return { faux, mediaRoot, outbox, fish };
@@ -782,6 +783,7 @@ test("say_voice 不受自由接话段数限制（仍只受 200 字台词上限�
     ttsOf: () => ({ url: "http://127.0.0.1:9/tts" }),
     ttsSynthesize: async (_config, _text, root) => {
       const file = "voice/free-speak.wav";
+      mkdirSync(join(root, "voice"), { recursive: true });
       writeFileSync(join(root, file), Buffer.alloc(64, 1));
       return { bytes: Buffer.alloc(64, 1), ref: file };
     },
@@ -826,6 +828,7 @@ test("五件套 read / grep 不再读宿主：没有沙盒客户端即 unavailab
     prompts,
     mediaRoot: mkdtempSync(join(tmpdir(), "yg-fs-")),
     master: "1",
+    chatKeyOf: () => "qq:group:1",
     triggerOf: () => ({ mentionsBot: false, userId: "1" }),
     react: () => {},
   };
@@ -900,6 +903,7 @@ test("look 透传 abortSignal 给 describeImage", async () => {
     mediaRoot,
     models,
     visionModel: { provider: "mock", modelId: "v-1" },
+    chatKeyOf: () => "qq:group:1",
     react: () => {},
   });
   const ac = new AbortController();
@@ -935,7 +939,7 @@ test("look：browser/ 残留截屏在围栏之前就拒（文件不存在也拒�
       return { result: async () => ({ content: [{ type: "text", text: described }], stopReason: "stop" }) };
     },
   } as never;
-  const look = createLookTool(manifests.get("look")!, { prompts, mediaRoot, models, visionModel: { provider: "mock", modelId: "v-1" }, react: () => {} });
+  const look = createLookTool(manifests.get("look")!, { prompts, mediaRoot, models, visionModel: { provider: "mock", modelId: "v-1" }, chatKeyOf: () => "qq:group:1", react: () => {} });
   const api = {
     conversationId: "conv-look-fence",
     callId: "c1",
@@ -944,11 +948,11 @@ test("look：browser/ 残留截屏在围栏之前就拒（文件不存在也拒�
   const outside = (ref: string) => (error: unknown) =>
     error instanceof Error && error.message === renderTemplate(prompts.messages["look_outside"]!, { ref });
 
-  // ① browser/：存量截屏、不存在的文件、方括号与大小写变体都在 fenceReadablePath 之前以 look_outside 拒（不是 look_missing），不惊动视觉模型
+  // ① 旧全局 mediaRoot/browser/：存量截屏、不存在的文件、方括号与大小写变体绝不经 legacy 回退读取，不惊动视觉模型
   for (const ref of ["browser/login.png", "[browser/login.png]", "Browser/login.png", "browser/gone.png", "./browser/login.png", "inbound/../browser/login.png"]) {
-    await assert.rejects(() => look.execute({ ref } as never, api, ctx), outside(ref.replace(/^\[|\]$/g, "").trim()));
+    await assert.rejects(() => look.execute({ ref } as never, api, ctx), `${ref} 不得回退读取旧全局 mediaRoot/browser/`);
   }
-  assert.equal(describedCalls, 0, "browser/ 必须在读图与视觉描述之前就拒");
+  assert.equal(describedCalls, 0, "旧全局 browser/ 必须在读图与视觉描述之前就拒");
 
   // ② 正常群图：描述经基础清洗后返回（bidi / 零宽剔除、换行收敛为空格，URL 与正文原样）
   const res = (await look.execute({ ref: "inbound/ok.png" } as never, api, ctx)) as { output: Array<{ text: string }> };

@@ -31,13 +31,13 @@ import { shrinkForModelAsync } from "../../media/shrink-image.ts";
 import { extractGifFramesAsync } from "../../media/gif-frames.ts";
 import { checkMemeSource } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
-import { inBrowserMedia, isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say-shared.ts";
+import { resolveOutboundTarget } from "../../egress/policy.ts";
+import { isQuoteForced, throwIfSayCancelled, type OutboundPayload } from "../say-shared.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { ScopeStateTable, scopeOf, type ScopeState } from "../kernel-scope.ts";
 import { fenceReadablePath, isTriggeredByMaster } from "../fs-shared.ts";
-import { exportSandboxFileToMedia, mainSandboxScopeOf, resolveSandboxClient, splitSandboxRef } from "../sandbox-shared.ts";
 import { DATA_HOME } from "../../paths.ts";
 import { MEME_IMPORT_MAX, memeImportHas, memeImportLookLimit, memeImportLooked, memeImportLookedCount, memeImportMarkLooked } from "../meme_import/shared.ts";
 
@@ -115,50 +115,38 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       if (!metadata && lookDisabled) {
         return { output: [{ type: "text", text: deps.prompts.messages["look_cmd_off"] ?? "看图已关" }] };
       }
-      // 可选 `sandbox:` 前缀 = 显式指向当前会话沙盒里的图；先剥前缀再做越界 / browser/ 围栏，
-      // 防止 `sandbox:browser/…` 这类变体经沙盒洗白（错误码与普通路径完全一致）
-      const { ref, explicit: explicitSandbox } = splitSandboxRef(args.ref.trim().replace(/^\[|\]$/g, ""));
+      const ref = args.ref.trim().replace(/^\[|\]$/g, "").replace(/^sandbox:/, "");
+      const chatKey = deps.chatKeyOf?.(convId) ?? deps.sessionScopeOf?.(convId)?.chatKey;
+      const inInboxLexical = ref.replaceAll("\\", "/").replace(/^(\.\/)+/, "").split("/")[0]?.toLowerCase() === "meme-inbox";
+      let targetRoot = root;
       let full = resolve(root, ref);
-      const outside = full !== root && !full.startsWith(root + sep);
-      if (outside) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
-
-      const localRef = relative(root, full).split(sep).join("/");
-      // browser/ 残留截屏不是看图来源（与 say_media 同一道闸，且必须先于 realpath 围栏：文件不存在 / 已被删也拒）：
-      // 登录页等未脱敏页面既不能发到群里，也不能经视觉描述以文字形式外泄（F-1ae19995659e）
-      if (inBrowserMedia(root, localRef)) {
-        throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
-      }
-      const inInbox = full === inboxDir || full.startsWith(inboxDir + sep);
-      // 符号链接围栏：最终分量是链接或 realpath 越界都拒。inbox 图不在这查——下面的
-      // checkMemeSource（lstat/realpath）已按同一语义 fail-closed，拒绝文案走 look_missing。
-      if (!inInbox) {
-        const fence = fenceReadablePath(root, full);
-        if (!fence.ok && fence.reason !== "missing") {
-          throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
+      let inInbox = false;
+      if (inInboxLexical) {
+        const outside = full !== root && !full.startsWith(root + sep);
+        if (outside) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
+        inInbox = full === inboxDir || full.startsWith(inboxDir + sep);
+      } else {
+        const target = resolveOutboundTarget({
+          ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
+          mediaRoot: root,
+          ...(chatKey !== undefined ? { chatKey } : {}),
+          relPath: ref,
+        });
+        if (!target.ok) {
+          const key = target.reason === "missing" ? "look_missing" : "look_outside";
+          throw new Error(renderTemplate(deps.prompts.messages[key] ?? "{{ref}}", { ref }));
         }
+        targetRoot = target.root;
+        full = target.full;
       }
 
+      const localRef = relative(targetRoot, full).split(sep).join("/");
       const mime = MIME[extname(full).toLowerCase()];
       if (!mime) throw new Error(renderTemplate(deps.prompts.messages["look_type"] ?? "{{ref}}", { ref }));
       if (metadata && mime !== "image/png") {
         throw new Error(renderTemplate(deps.prompts.messages["look_metadata_invalid"] ?? "{{ref}}", { ref }));
       }
-
-      // 沙盒兜底：本地不存在（或显式 `sandbox:`）→ 从当前会话沙盒按原始字节拉回落盘 sandbox/<ts>-<hex>-<name>，
-      // 再与普通图走同一道 readLookImage（realpath 围栏 / 大小 / 魔数）。look 只回文字，临时文件无论成败一律删除。
-      let exportedRel: string | undefined;
-      const client = resolveSandboxClient(deps);
-      if (client && (explicitSandbox || !existsSync(full))) {
-        exportedRel = (await exportSandboxFileToMedia({
-          client,
-          scopeKey: mainSandboxScopeOf(api.conversationId),
-          sandboxPath: ref,
-          mediaRoot: root,
-          signal: context.abortSignal,
-        }))?.relMediaPath;
-        if (exportedRel) full = resolve(root, exportedRel);
-      }
-      try {
+      {
         // 导入轮：只认本轮 meme_import 清单里、且本轮触发是主人的 inbox 图，额度按清单张数（上限 50）；
         // 其余一律按普通轮 2 张。inbox 不是普通媒体，那两张额度不能拿来授权读它。
         const live = await api.snapshot(LiveDoc, api.conversationId, context);
@@ -189,7 +177,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
 
         if (metadata) {
           // 与普通 look 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数（这里只认 PNG）。
-          const { bytes } = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, true);
+          const { bytes } = readLookImage(targetRoot, full, ref, maxBytes, deps.prompts.messages, true);
           const text = formatPngMetadata(
             bytes,
             localRef,
@@ -260,7 +248,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         }
         if (budget !== undefined) budget.calls += 1;
         // 与 metadata 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数核对扩展名。
-        const read = readLookImage(root, full, ref, maxBytes, deps.prompts.messages, false);
+        const read = readLookImage(targetRoot, full, ref, maxBytes, deps.prompts.messages, false);
         if (inlineOn) {
           const images: { type: "image"; data: string; mimeType: string }[] = [];
           let label = "";
@@ -353,9 +341,6 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         // 真的看成了才打标（导入轮清单额度）：没描述成功不算「看过」（否则清单里的图永远 meme_add 不了）
         if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
         return { output: [{ type: "text", text: describedText }] };
-      } finally {
-        // 沙盒导出的临时文件只服务于这一次看图：成功 / 校验失败 / 取消 / 视觉描述抛错都不留在 sandbox/
-        if (exportedRel) rmSync(resolve(root, exportedRel), { force: true });
       }
     },
   });

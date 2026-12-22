@@ -7,6 +7,7 @@
  */
 
 import { basename } from "node:path";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { InboundVideoStore, isVideoName, type VideoAttachment, type QqVideoSource } from "../media/inbound-video.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
@@ -208,6 +209,7 @@ export class OneBot {
   #forwardImageSlots = new WeakMap<ForwardChildMessage, number[]>();
 
   #mediaRoot?: string;
+  #sandboxRoot?: string;
   readonly videos?: InboundVideoStore;
   #videoGroupAllowed?: (groupId: number) => boolean;
   #videoEvents = new Map<string, number>();
@@ -257,11 +259,16 @@ export class OneBot {
   #lastActivityAt = 0;
   #probing = false;
 
-  constructor(url: string, token?: string, mediaRoot?: string, options: OneBotOptions = {}) {
+  constructor(url: string, token?: string, mediaRoot?: string, options: OneBotOptions & { sandboxRoot?: string; videoRoot?: string } = {}) {
     this.#url = url;
     this.#token = token;
     this.#mediaRoot = mediaRoot;
-    this.videos = mediaRoot ? new InboundVideoStore(mediaRoot) : undefined;
+    this.#sandboxRoot = options.sandboxRoot;
+    this.videos = options.videoRoot
+      ? new InboundVideoStore(mediaRoot ?? "", options.videoRoot)
+      : mediaRoot
+        ? new InboundVideoStore(mediaRoot)
+        : undefined;
     this.#videoGroupAllowed = options.videoGroupAllowed;
     this.#pacingSeconds = options.pacingSeconds;
     this.#onSent = options.onSent;
@@ -685,12 +692,14 @@ export class OneBot {
         }
         if (!parsed.quoted?.forward) {
           const savedList: string[] = [];
-          if (allowMedia) {
+          const inboundTargetRoot =
+            (this.#sandboxRoot ? chatSandboxRoot(this.#sandboxRoot, parsed.chatKey) : undefined) ?? this.#mediaRoot;
+          if (allowMedia && inboundTargetRoot) {
             for (const seg of imageSegs) {
               // 单张取链 / 下载失败只丢这一张：外层 catch 会把整个 quoted 打回空壳，这里必须自己吞掉。
               try {
                 const target = seg.type === "image" ? seg : await this.#resolveImageFileSegment(seg, parsed.groupId);
-                const saved = target ? await this.downloadImage(target, this.#mediaRoot) : null;
+                const saved = target ? await this.downloadImage(target, inboundTargetRoot) : null;
                 if (saved) savedList.push(saved.ref);
               } catch {
                 /* 这一张取不到，不影响其余引用信息 */
@@ -735,14 +744,16 @@ export class OneBot {
       parsed.recordSegments = [];
     }
     // 直发图、合集子图和回复合集子图统一在结构化水合完成后落盘；引用正文仍不回写 parsed.text。
-    if (parsed.imageSegments.length > 0 && this.#mediaRoot) {
+    const msgInboundRoot =
+      (this.#sandboxRoot ? chatSandboxRoot(this.#sandboxRoot, parsed.chatKey) : undefined) ?? this.#mediaRoot;
+    if (parsed.imageSegments.length > 0 && msgInboundRoot) {
       const skipImages = !allowMedia || (isLookDisabled() && !parsed.mentionsBot);
       for (const [index, segment] of parsed.imageSegments.entries()) {
         if (skipImages) {
           parsed.text = parsed.text.replace(`[图片#${index}]`, "[图]");
           continue;
         }
-        const saved = await this.downloadImage(segment, this.#mediaRoot);
+        const saved = await this.downloadImage(segment, msgInboundRoot);
         const shown = saved ? `[图片 ${saved.ref}]` : "[图片 读不到]";
         parsed.text = parsed.text.replace(`[图片#${index}]`, shown);
         const slot = parsed.images[index];

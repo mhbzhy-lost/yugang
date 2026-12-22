@@ -94,6 +94,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const packageDeps: ToolPackageDeps = {
     prompts,
     mediaRoot,
+    sandboxRoot: base.sandboxRoot,
     ...(options.tagsCsv === undefined ? {} : { tagsCsv: options.tagsCsv }),
     limits,
     now,

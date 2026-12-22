@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, type Models } from "@earendil-works/pi-ai/models";
 import type { Conversation } from "@earendil-works/pi-durable";
+import { effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { DEFAULT_LIMITS, type EgressLimits } from "../egress/policy.ts";
 import { loadPrompts, type PromptSet } from "../prompt/index.ts";
 import type { FishOptions } from "./types.ts";
@@ -17,6 +18,7 @@ export interface FishBase {
   models: Models;
   now: () => number;
   mediaRoot: string;
+  sandboxRoot: string;
   workspaceRoot: string;
   limits: EgressLimits;
   prompts: PromptSet;
@@ -38,12 +40,14 @@ export interface FishBase {
 /** 计算与能力无关的 base：模型、路径、文案、内存映射。 */
 export function createFishBase(options: FishOptions): FishBase {
   const mediaRoot = resolve(options.mediaRoot);
+  const sandboxRoot = effectiveSandboxRoot(options.sandboxRoot, mediaRoot);
   const workspaceRoot = resolve(options.workspaceRoot);
   return {
     options,
     models: options.models ?? createModels(),
     now: options.now ?? Date.now,
     mediaRoot,
+    sandboxRoot,
     workspaceRoot,
     limits: { ...DEFAULT_LIMITS, ...options.limits, mediaRoot },
     prompts: loadPrompts(resolve(options.promptRoot)),

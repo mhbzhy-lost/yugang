@@ -6,6 +6,7 @@
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import {
@@ -14,10 +15,12 @@ import {
   CHATLOG_DIR,
   DATA_HOME,
   EVENTS_DIR,
+  INBOUND_VIDEO_ROOT,
   MEDIA_ROOT,
   PROMPT_ROOT,
   RECALL_TOMBSTONES_DIR,
   REPO_ROOT,
+  SANDBOX_ROOT,
   SCREENSHOTS_MEDIA_ROOT,
   WORKSPACE_ROOT,
 } from "../paths.ts";
@@ -229,6 +232,7 @@ export const config = {
   // 模型与凭据：只认 config/models.json 的 models 角色表 + 同目录 auth.json，见 src/model/config.ts
   modelConfig: modelSelection.main,
   mediaRoot: MEDIA_ROOT,
+  sandboxRoot: SANDBOX_ROOT,
   promptRoot: PROMPT_ROOT,
   workspaceRoot: WORKSPACE_ROOT,
   /** QQ 主人（旧形态，周报等 QQ 专属链路仍直接读它）；多平台主人映射见下方 masters。 */
@@ -277,6 +281,7 @@ export const engageChatKeys = (): string[] => {
   return keys;
 };
 mkdirSync(config.mediaRoot, { recursive: true });
+mkdirSync(config.sandboxRoot, { recursive: true });
 
 export const models = createFishModels(modelSelection.main);
 
@@ -487,6 +492,8 @@ const eventLog = createEventLog(EVENTS_DIR, config.groups.length > 0 ? new Set(c
 const recallTombstones = createRecallTombstones(RECALL_TOMBSTONES_DIR);
 
 export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.mediaRoot, {
+  sandboxRoot: config.sandboxRoot,
+  videoRoot: INBOUND_VIDEO_ROOT,
   videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),
   // 群数据采集（Phase 1）：12 类群 notice 先于既有链路落流水（旁路：回调抛错只记日志，不阻断视频转消息与回戳）
   onGroupNotice: (event) => {
@@ -565,6 +572,10 @@ export const groupMemberMeta = createGroupMemberMetaCache({
 export const qqScreenshotService: RenderQqScreenshot | undefined = createScreenshotServiceFromEnv(process.env, {
   onebot,
   screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
+  screenshotsRootOf: (groupId) => {
+    const root = chatSandboxRoot(config.sandboxRoot, formatChatKey("qq", "group", groupId));
+    return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT;
+  },
   avatarsRoot: AVATARS_MEDIA_ROOT,
   maxMessages: () => fishConfig().config.screenshot.maxMessages,
 });
@@ -586,6 +597,7 @@ function buildWeChatAdapter(): ReturnType<typeof createWeChatAdapter> | undefine
   const transport = createIlinkTransport({
     client,
     mediaRoot: config.mediaRoot,
+    sandboxRoot: config.sandboxRoot,
     selfId: auth.ilinkBotId,
     // 入站图片只在安全域内下载（与 QQ shouldDownloadMedia 同口径）：微信只有主人私聊是安全域
     downloadImageAllowed: (chatKey) => isMasterPrivateChat(masters, chatKey),

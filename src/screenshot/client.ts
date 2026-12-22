@@ -166,7 +166,7 @@ function writeAtomically(root: string, fileName: string, bytes: Buffer): string 
 }
 
 /**
- * 磁盘保留：删除 mtime 早于 7 天的截图，以及按 mtime 倒序第 200 张之后的截图；返回删除数。
+ * 磁盘保留：仅删除 mtime 早于 7 天的截图（移除 200 张上限）；返回删除数。
  * 只认 `SCREENSHOT_FILE_RE` 命名的普通文件；子目录、他人文件、命名不符的一律不动。清理失败静默（不阻断发送）。
  */
 export function cleanupScreenshots(root: string, now: number = Date.now()): number {
@@ -176,27 +176,16 @@ export function cleanupScreenshots(root: string, now: number = Date.now()): numb
   } catch {
     return 0;
   }
-  const files: Array<{ full: string; mtime: number }> = [];
+  const cutoff = now - SCREENSHOT_RETENTION_MS;
+  let removed = 0;
   for (const entry of entries) {
     if (!entry.isFile() || !SCREENSHOT_FILE_RE.test(entry.name)) continue;
     const full = join(root, entry.name);
     try {
-      files.push({ full, mtime: statSync(full).mtimeMs });
-    } catch {
-      // 竞态下文件已消失
-    }
-  }
-  files.sort((a, b) => b.mtime - a.mtime);
-  const cutoff = now - SCREENSHOT_RETENTION_MS;
-  const doomed = new Set<string>();
-  files.forEach((f, i) => {
-    if (i >= SCREENSHOT_MAX_FILES || f.mtime < cutoff) doomed.add(f.full);
-  });
-  let removed = 0;
-  for (const full of doomed) {
-    try {
-      unlinkSync(full);
-      removed += 1;
+      if (statSync(full).mtimeMs < cutoff) {
+        unlinkSync(full);
+        removed += 1;
+      }
     } catch {
       // 删不掉下次再试
     }

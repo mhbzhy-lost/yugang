@@ -34,7 +34,6 @@ import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts
 import {
   BASE_SANDBOX_TOOL_NAMES,
   execSandboxOpKernel,
-  mainSandboxScopeOf,
   normalizeImportSource,
 } from "../src/tools/sandbox-shared.ts";
 import { SAND_ROOT } from "../src/tools/fs-shared.ts";

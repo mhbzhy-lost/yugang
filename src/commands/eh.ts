@@ -41,7 +41,7 @@ import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/ind
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { ChannelMessage, QuotedMessage } from "../channel/types.ts";
-import { DEFAULT_LIMITS, validateFile } from "../egress/policy.ts";
+import { DEFAULT_LIMITS, resolveOutboundTarget, validateFile } from "../egress/policy.ts";
 import { normalizeSeenUrl } from "../egress/seen-links.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { stripSubagentSummaryWrapper } from "../external/sanitize.ts";
@@ -475,7 +475,15 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls);
     // 导出文件先过一遍出口围栏（越界 / 非白名单类型 / 超限的不入队，避免 drain 静默丢弃），去重后最多直发 DIRECT_FILE_MAX 个
     const filePaths = [...new Set(result.filePaths)]
-      .filter((path) => validateFile(path, { mediaRoot: deps.mediaRoot, maxMediaBytes: DEFAULT_LIMITS.maxMediaBytes }) === null)
+      .filter((path) => {
+        const target = resolveOutboundTarget({
+          ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
+          mediaRoot: deps.mediaRoot,
+          chatKey: msg.chatKey,
+          relPath: path,
+        });
+        return target.ok && validateFile(path, { mediaRoot: target.root, maxMediaBytes: DEFAULT_LIMITS.maxMediaBytes }) === null;
+      })
       .slice(0, DIRECT_FILE_MAX);
     // 已导出文件（zip 等）就只发文件 + 正文：不再把 eh/… 原始抓取页逐张刷进群；没导出文件照旧发最多 DIRECT_MEDIA_MAX 张图
     const mediaPaths = filePaths.length > 0 ? [] : result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);

@@ -274,26 +274,23 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
     prompts,
     mediaRoot,
     limits: { ...DEFAULT_LIMITS, mediaRoot },
+    chatKeyOf: () => "qq:group:1",
     triggerOf: () => ({ messageId: 9002, mentionsBot: false, reply: true, kind: "answer" }),
   })!;
   await sayMedia.execute({ media: "inbound/a.png" } as never, { ...api, callId: "call-2" } as never, {} as never);
   assert.equal(outbox.at(-1)?.quoteForce, true);
   assert.equal(outbox.at(-1)?.quoteId, 9002);
 
-  // say_media 禁止直发 browser/ 侧车截屏目录（含 ../ 归一化绕过）
+  // say_media 禁止回退读取旧全局 mediaRoot/browser/；meme-inbox/ 仍被 meme-inbox 围栏拦截
   mkdirSync(join(mediaRoot, "browser", "run-1"), { recursive: true });
   writeFileSync(join(mediaRoot, "browser", "run-1", "step-01.png"), PNG);
   await assert.rejects(
     () => sayMedia.execute({ media: "browser/run-1/step-01.png" } as never, { ...api, callId: "call-2b" } as never, {} as never),
-    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
   );
   await assert.rejects(
     () => sayMedia.execute({ media: "inbound/../browser/run-1/step-01.png" } as never, { ...api, callId: "call-2c" } as never, {} as never),
-    new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
   );
 
-  // browser/ 没有按群放行开关：任何会话（含群聊）、任何大小写/归一化绕过写法都无条件拒绝；
-  // browser/../meme-inbox/ 与大写 meme-inbox 变体仍被 meme-inbox 围栏优先拦截
   mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
   writeFileSync(join(mediaRoot, "meme-inbox", "x.png"), PNG);
   const sayMediaGroup = createSayMediaTool(manifests.get("say_media")!, {
@@ -312,14 +309,13 @@ test("isQuoteForced 与出口工具：reply 触发强制引用不依赖全局 la
   for (const [conversationId, callId, ref] of browserRejected) {
     await assert.rejects(
       () => sayMediaGroup.execute({ media: ref } as never, { ...api, conversationId, callId } as never, {} as never),
-      new RegExp(prompts.messages["say_media_browser"] ?? "say_media_browser"),
-      `${ref} 必须被无条件拒绝`,
+      `${ref} 不得回退读取旧全局 browser/`,
     );
   }
   assert.equal(
     outbox.some((item) => typeof item.media === "string" && item.media.toLowerCase().includes("browser")),
     false,
-    "任何 browser/ 截屏都不得入队出站",
+    "旧全局 browser/ 截屏不得入队出站",
   );
   await assert.rejects(
     () => sayMediaGroup.execute(

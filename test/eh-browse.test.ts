@@ -7,6 +7,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { seenLinksOf } from "../src/egress/seen-links.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../src/tools/browser-shared.ts";
 import { toAbortError } from "../src/lib/abort.ts";
@@ -223,8 +224,8 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   const galText = galRes.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
   const coverMatch = /eh\/[0-9a-zA-Z_-]+\.jpg/.exec(galText);
   assert.ok(coverMatch, `gallery 应返回封面路径 eh/...jpg，实得:\n${galText}`);
-  assert.equal(existsSync(join(mediaRoot, coverMatch[0])), true);
-  assert.equal(readFileSync(join(mediaRoot, coverMatch[0])).equals(SAMPLE_JPG), true);
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, coverMatch[0])), true);
+  assert.equal(readFileSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, coverMatch[0])).equals(SAMPLE_JPG), true);
 
   // 3) page from gallery URL -> multi-hop gallery -> reader -> image
   fetchedUrls.length = 0;
@@ -236,7 +237,7 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   const pageText = pageRes.output.map((p) => (p.type === "text" ? p.text : "")).join("\n");
   const pageMatch = /eh\/[0-9a-zA-Z_-]+\.jpg/.exec(pageText);
   assert.ok(pageMatch, `page 应返回 eh/...jpg，实得:\n${pageText}`);
-  assert.equal(existsSync(join(mediaRoot, pageMatch[0])), true);
+  assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, pageMatch[0])), true);
   assert.equal(fetchedUrls.length, 3);
 
   // 4) page from direct reader URL -> skips gallery fetch (only 2 fetches: reader + image) & records nextUrl in seenLinks
@@ -256,7 +257,7 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   );
 
   // 5) 509.gif rejected without writing any new file
-  const filesBefore = readdirSync(join(mediaRoot, "eh")).length;
+  const filesBefore = readdirSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, "eh")).length;
   readerHtmlOverride = READER_509_HTML;
   await assert.rejects(
     () => tool.execute({ action: "page", url: "https://exhentai.org/s/abc123def2/4404649-3" } as never, api, ctx),
@@ -276,7 +277,7 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
     /图片|格式/,
   );
   imageOverride = null;
-  assert.equal(readdirSync(join(mediaRoot, "eh")).length, filesBefore, "失败分支不得落盘垃圾文件");
+  assert.equal(readdirSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, "eh")).length, filesBefore, "失败分支不得落盘垃圾文件");
 
   // 6) Non-EH URL rejected
   await assert.rejects(

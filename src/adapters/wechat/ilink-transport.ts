@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatChatKey, parseChatAddress } from "../../channel/address.ts";
+import { chatSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { createSendFailure, type ChannelImage, type ChannelSendFailure } from "../../channel/types.ts";
 import { sniffImageMagic } from "../../media/image-ops.ts";
 import { aesEcbPaddedSize, encryptAesEcb, generateAesKey } from "./ilink-crypto.ts";
@@ -38,6 +39,7 @@ export interface IlinkTransportOptions {
   /** 游标 / context_token 缓存；缺省 new IlinkStateStore()（var/wechat/state.json）。 */
   state?: IlinkStateStore;
   mediaRoot: string;
+  sandboxRoot?: string;
   /** 登录的 ilink bot id（空串 = 未登录，start 拒绝）。 */
   selfId: string;
   now?: () => number;
@@ -119,6 +121,7 @@ class IlinkTransport implements WeChatTransport {
   private readonly client: IlinkClient;
   private readonly state: IlinkStateStore;
   private readonly mediaRoot: string;
+  private readonly sandboxRoot?: string;
   private readonly now: () => number;
   private readonly sleep: IlinkSleep;
   private readonly log: (message: string) => void;
@@ -143,6 +146,7 @@ class IlinkTransport implements WeChatTransport {
     this.client = options.client;
     this.state = options.state ?? new IlinkStateStore();
     this.mediaRoot = options.mediaRoot;
+    this.sandboxRoot = options.sandboxRoot;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
     this.log = options.log ?? ((message) => console.log(message));
@@ -395,7 +399,8 @@ class IlinkTransport implements WeChatTransport {
       if (!kind) return undefined;
       const sha = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
       const name = `wechat-${sha}.${kind.ext}`;
-      const dir = join(this.mediaRoot, "inbound");
+      const targetRoot = (this.sandboxRoot ? chatSandboxRoot(this.sandboxRoot, chatKey) : undefined) ?? this.mediaRoot;
+      const dir = join(targetRoot, "inbound");
       mkdirSync(dir, { recursive: true });
       const target = join(dir, name);
       if (!existsSync(target)) {

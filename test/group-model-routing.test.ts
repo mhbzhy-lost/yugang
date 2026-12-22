@@ -129,6 +129,7 @@ test("look：视觉与兜底按会话解析；visionFallbackModelOf 返回 undef
     prompts,
     mediaRoot,
     models,
+    chatKeyOf: () => "qq:group:1",
     visionModel: { provider: "v-a", modelId: "v-a-1" },
     visionFallbackModel: { provider: "f-a", modelId: "f-a-1" },
     visionModelOf: () => ({ provider: "v-b", modelId: "v-b-1" }),
@@ -481,7 +482,7 @@ test("接线守卫：会话级回调从 boot → FishOptions → tool-surface �
   assert.match(read("src/app/rounds.ts"), /inlineVisionOn\(chatKey\)/);
   const pipeline = read("src/inbound/pipeline.ts");
   assert.match(pipeline, /inlineVisionOn: \(chatKey\?: string\) => boolean;/);
-  assert.match(pipeline, /planPrivateRoundImages\(msg, mediaRoot, inlineVisionOn\(msg\.chatKey\), fish\.prompts\.messages\)/);
+  assert.match(pipeline, /planPrivateRoundImages\(\s*msg,\s*mediaRoot,\s*inlineVisionOn\(msg\.chatKey\),\s*fish\.prompts\.messages,/);
 });
 
 /**

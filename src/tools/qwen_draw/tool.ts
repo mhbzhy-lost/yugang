@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
@@ -41,19 +42,35 @@ export interface QwenDrawKernelInput {
  * 参考图：只做路径安全校验 + 原样读字节（png/jpg/jpeg/webp 直传，ComfyUI LoadImage 原生支持，
  * 不做分辨率预算——2.1 的 TextEncodeQwenImage21 内部按 resolution 等比缩放）。
  */
-function prepareRef(deps: ToolPackageDeps, root: string, realRoot: string, raw: string): { bytes: Buffer; ext: "png" | "jpg" | "jpeg" | "webp" } {
+function prepareRef(
+  deps: ToolPackageDeps,
+  legacyRoot: string,
+  chatRoot: string | undefined,
+  raw: string,
+): { bytes: Buffer; ext: "png" | "jpg" | "jpeg" | "webp" } {
   const ref = raw.trim().replace(/^\[|\]$/g, "");
-  const full = resolve(root, ref);
-  const rel = relative(root, full).split(sep).join("/");
   const err = (message: string | undefined) => new Error(renderTemplate(message ?? "{{ref}}", { ref }));
-  if (!full.startsWith(root + sep) || !["inbound/", "gen/"].some((prefix) => rel.startsWith(prefix))) throw err(deps.prompts.messages["qwen_ref_outside"]);
+  const normalized = ref.replaceAll("\\", "/").replace(/^(\.\/)+/, "");
+  if (!["inbound/", "gen/"].some((prefix) => normalized.startsWith(prefix))) throw err(deps.prompts.messages["qwen_ref_outside"]);
   let real: string;
-  try { real = realpathSync(full); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
-  if (!real.startsWith(realRoot + sep)) throw err(deps.prompts.messages["qwen_ref_outside"]);
+  if (chatRoot) {
+    const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: legacyRoot, relPath: normalized });
+    if (!resolved.ok) {
+      throw err(resolved.reason === "missing" ? deps.prompts.messages["qwen_ref_missing"] : deps.prompts.messages["qwen_ref_outside"]);
+    }
+    real = resolved.real;
+  } else {
+    const realRoot = (() => { try { return realpathSync(legacyRoot); } catch { return legacyRoot; } })();
+    const full = resolve(legacyRoot, ref);
+    const rel = relative(legacyRoot, full).split(sep).join("/");
+    if (!full.startsWith(legacyRoot + sep) || !["inbound/", "gen/"].some((prefix) => rel.startsWith(prefix))) throw err(deps.prompts.messages["qwen_ref_outside"]);
+    try { real = realpathSync(full); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
+    if (!real.startsWith(realRoot + sep)) throw err(deps.prompts.messages["qwen_ref_outside"]);
+  }
   let st;
   try { st = statSync(real); } catch { throw err(deps.prompts.messages["qwen_ref_missing"]); }
   if (!st.isFile()) throw err(deps.prompts.messages["qwen_ref_missing"]);
-  const ext = extname(full).toLowerCase().slice(1);
+  const ext = extname(real).toLowerCase().slice(1);
   if (!REF_EXTS.has(`.${ext}`)) throw err(deps.prompts.messages["qwen_ref_type"]);
   if (st.size > 20 * 1024 * 1024) throw err(deps.prompts.messages["qwen_ref_big"]);
   return { bytes: readFileSync(real), ext: ext as "png" | "jpg" | "jpeg" | "webp" };
@@ -62,7 +79,10 @@ function prepareRef(deps: ToolPackageDeps, root: string, realRoot: string, raw: 
 /** qwen_draw 纯内核：资源闸、校验、draw_uncertain 禁重 POST 锁、出图与入队，全靠显式 scopeKey，不读 LiveDoc。 */
 export async function execQwenDrawKernel({ args, scope, deps, send, signal }: QwenDrawKernelInput): Promise<KernelTextOutput> {
   const root = resolve(deps.mediaRoot);
-  const realRoot = (() => { try { return realpathSync(root); } catch { return root; } })();
+  const convId = String(scope.conversationId);
+  const chatKey = deps.chatKeyOf?.(convId) ?? deps.sessionScopeOf?.(convId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
+  const writeRoot = chatRoot ?? root;
   // GPU 资源闸复用 drawEnabled（2026-11-16 主人裁定）：qwen_draw 与 draw 共用同一台 WSL ComfyUI，
   // 让出 GPU 时两者一起关；缺省视为开，入口与提交前各复核一次（语义与 draw 一致）。
   const enabled = () => (deps.drawEnabled?.() ?? true) !== false;
@@ -83,7 +103,7 @@ export async function execQwenDrawKernel({ args, scope, deps, send, signal }: Qw
   const current = scopes.get(scope.conversationId, scope.scopeKey);
   if (current?.used) throw new Error(deps.prompts.messages["draw_used"] ?? "draw_used");
   if (current?.submitted) throw new Error(deps.prompts.messages["draw_uncertain"] ?? "draw_uncertain");
-  const ref = args.ref !== undefined ? prepareRef(deps, root, realRoot, args.ref) : undefined;
+  const ref = args.ref !== undefined ? prepareRef(deps, root, chatRoot, args.ref) : undefined;
   const state: RoundState = scopes.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, pending: false, submitted: false, used: false }));
   state.pending = true;
   scopes.set(scope.conversationId, state);
@@ -106,7 +126,7 @@ export async function execQwenDrawKernel({ args, scope, deps, send, signal }: Qw
       ...(bp?.neg ? { neg: bp.neg } : {}),
     }, onSubmitted, signal);
     signal?.throwIfAborted();
-    const dir = join(root, "gen");
+    const dir = join(writeRoot, "gen");
     mkdirSync(dir, { recursive: true });
     const file = `${Date.now()}-${randomUUID()}.png`;
     writeFileSync(join(dir, file), png, { flag: "wx" });

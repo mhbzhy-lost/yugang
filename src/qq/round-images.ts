@@ -1,6 +1,7 @@
 /** 一轮消息的图片输入规划：真实生产拼装入口，供宿主与权威模板机械测试共用。 */
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
+import { resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import type { BurstMessage } from "./debounce.ts";
 import { extractGifFramesAsync, GIF_FRAME_LONG_SIDE, type GifFramePlan } from "../media/gif-frames.ts";
@@ -99,12 +100,12 @@ export interface InlineImagePlan extends Pick<RoundImagePlan, "numbers" | "block
  * 不是「本轮入站」），每个引用都过 resolveInlineImageRef（realpath 围栏 + 普通文件），按首次出现去重；
  * 不读文件内容、不看 inline 开关与编号限额——look 模式的群同样要有「本轮真实附图」的机械凭据。
  */
-function fencedInboundRefs(refs: readonly string[], mediaRoot: string): readonly string[] {
+function fencedInboundRefs(refs: readonly string[], mediaRoot: string, chatRoot?: string): readonly string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const ref of refs) {
     if (seen.has(ref) || !ref.startsWith("inbound/")) continue;
-    if (resolveInlineImageRef(ref, mediaRoot) === null) continue;
+    if (resolveInlineImageRef(ref, mediaRoot, chatRoot) === null) continue;
     seen.add(ref);
     out.push(ref);
   }
@@ -155,13 +156,25 @@ export function isInboundImageRef(ref: string): boolean {
  *  所以引用一律当不可信——① 必须是 `<root>/<path>` 且 root ∈ INLINE_REF_ROOTS；② 必须是 posix 规范形
  *  （不含 `.` / `..` / 空段 / 反斜杠 / NUL）；③ realpath 后必须落在 `mediaRoot/<root>` 的 realpath 之内且是普通文件
  *  （挡符号链接逃逸与目录）。返回可直接打开的真实路径；任何一步不满足返回 null（不读、不编号）。 */
-export function resolveInlineImageRef(ref: string, mediaRoot: string): string | null {
+export function resolveInlineImageRef(ref: string, mediaRoot: string, chatRoot?: string): string | null {
   if (!ref || ref.includes("\\") || ref.includes("\0")) return null;
   const slash = ref.indexOf("/");
   const root = slash > 0 ? ref.slice(0, slash) : "";
   if (!INLINE_REF_ROOTS.has(root)) return null;
   if (ref.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return null;
   if (posix.normalize(ref) !== ref) return null;
+
+  if (root === "inbound" && chatRoot) {
+    const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: mediaRoot, relPath: ref });
+    if (!resolved.ok) return null;
+    try {
+      if (!statSync(resolved.real).isFile()) return null;
+    } catch {
+      return null;
+    }
+    return resolved.real;
+  }
+
   let rootReal: string;
   let fileReal: string;
   try {
@@ -187,14 +200,15 @@ export async function planInlineImages(
   messages: MessageTable,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
-  limits?: InlineImageLimits,
+  limits?: InlineImageLimits & { chatRoot?: string },
 ): Promise<InlineImagePlan> {
   const numbers = new Map<string, number>();
   const blocks: RoundImageBlock[] = [];
   const tags: string[] = [];
   const gifFrames = new Map<string, number>();
+  const chatRoot = limits?.chatRoot;
   // 围栏凭据先于 inline 早退计算：look 模式（inline 关闭）的群也要有「本轮真实附图」的机械凭据
-  const verifiedRefs = fencedInboundRefs(refs, mediaRoot);
+  const verifiedRefs = fencedInboundRefs(refs, mediaRoot, chatRoot);
   if (!inline) return { numbers, blocks, tags, gifFrames, verifiedRefs };
   const maxImages = limits?.maxImages ?? INLINE_IMAGE_MAX;
   const maxGifFrames = limits?.maxGifFrames ?? GIF_MAX_FRAMES;
@@ -203,7 +217,7 @@ export async function planInlineImages(
   const eligible: Array<{ ref: string; file: string }> = [];
   for (const ref of refs) {
     if (eligible.length >= maxImages) break;
-    const file = ref ? resolveInlineImageRef(ref, mediaRoot) : null;
+    const file = ref ? resolveInlineImageRef(ref, mediaRoot, chatRoot) : null;
     if (file !== null) eligible.push({ ref, file });
   }
 
@@ -254,6 +268,7 @@ export async function planRoundImages(
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
   backgroundLines?: readonly { text: string }[],
+  chatRoot?: string,
 ): Promise<RoundImagePlan> {
   const distinct: string[] = [];
   const seen = new Set<string>();
@@ -279,7 +294,15 @@ export async function planRoundImages(
     for (const match of line.text.matchAll(IMAGE_REF_PATTERN)) push(match[1] ?? "");
   }
 
-  const { numbers, blocks, tags, gifFrames, verifiedRefs } = await planInlineImages(distinct, mediaRoot, inline, messages, shrink, gifFramesOf);
+  const { numbers, blocks, tags, gifFrames, verifiedRefs } = await planInlineImages(
+    distinct,
+    mediaRoot,
+    inline,
+    messages,
+    shrink,
+    gifFramesOf,
+    chatRoot ? { chatRoot } : undefined,
+  );
 
   // look 提示只在 fallback 模式出现（inline 模式下 look 已被机械锁死，提示反而误导）：
   // inline 时未编号的图（超 8 张、缺文件）就是「看不了」，模型没必要去调一个必被拒的工具
@@ -352,10 +375,11 @@ export async function planPrivateRoundImages<M extends PrivateRoundAnchor>(
   inline: boolean,
   messages: MessageTable,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+  chatRoot?: string,
 ): Promise<RoundImagePlan & { anchor: M }> {
   // 单条消息即整轮：planRoundImages 只读 text / quoted / forward，at 只是 BurstMessage 的必填形态位
   const line: BurstMessage = { ...anchor, at: 0 };
-  const plan = await planRoundImages(anchor, [line], mediaRoot, inline, messages, shrink);
+  const plan = await planRoundImages(anchor, [line], mediaRoot, inline, messages, shrink, undefined, undefined, chatRoot);
   // planRoundImages 没改动时返回的是我们传入的 line：此时 anchor 原样透传（引用相等）
   const rewrittenLine = plan.messages[0];
   if (rewrittenLine === undefined || rewrittenLine === line) return { ...plan, anchor };

@@ -62,6 +62,7 @@ function makeEnv() {
       prompts,
       mediaRoot,
       limits: { ...DEFAULT_LIMITS, mediaRoot },
+      chatKeyOf: () => "qq:group:1",
       memeCooldownMs: 0,
       triggerOf: () => trigger,
     } as ToolPackageDeps;

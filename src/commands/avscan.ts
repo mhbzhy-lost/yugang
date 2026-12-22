@@ -19,6 +19,7 @@
 import { resolve } from "node:path";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import { AvscanError, searchAvscan, type AvscanResult } from "../external/avscan.ts";
 import type { Fish } from "../harness.ts";
@@ -154,6 +155,7 @@ export interface AvscanCommandDeps {
   readonly getFish: () => Fish;
   readonly drainLoop: () => Promise<void>;
   readonly mediaRoot: string;
+  readonly sandboxRoot?: string;
   readonly master: string | MasterMap;
   /** 冷却秒数（缺省 AVSCAN_DEFAULT_COOLDOWN_SECONDS）。 */
   readonly cooldownSeconds?: number;
@@ -246,9 +248,16 @@ export async function runAvscanCommand(input: AvscanCommandInput, deps: AvscanCo
 
   try {
     const root = resolve(deps.mediaRoot);
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), msg.chatKey);
     let image: Buffer;
     try {
-      const { real } = readLookImage(root, resolve(root, ref), ref, AVSCAN_INPUT_MAX_BYTES, messages, false);
+      const resolved = chatRoot
+        ? resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: ref })
+        : ({ ok: true, root, full: resolve(root, ref), real: resolve(root, ref), fromLegacy: true } as const);
+      if (!resolved.ok) {
+        throw new Error(messages["look_missing"] ?? ref);
+      }
+      const { real } = readLookImage(resolved.root, resolved.full, ref, AVSCAN_INPUT_MAX_BYTES, messages, false);
       const shrunk = await (deps.shrink ?? shrinkForAvscanAsync)(real, signal);
       if (signal?.aborted) return "[avscan-aborted]";
       if (!shrunk.ok) return reply(renderTemplate(messages["cmd_avscan_image_invalid"], { reason: shrinkFailureReason(shrunk.reason) }), keyBase);

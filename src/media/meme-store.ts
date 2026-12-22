@@ -169,7 +169,9 @@ export function withMemeStore<T>(mediaRoot: string, task: () => T | Promise<T>):
 
 export interface AddMemeInput {
   mediaRoot: string;
-  /** 源文件（绝对路径或相对 mediaRoot 的引用）；来源校验在这里再做一次，不信调用方。 */
+  /** 可选源文件根目录（如当前会话沙盒根）；缺省与 mediaRoot 相同。 */
+  sourceRoot?: string;
+  /** 源文件（绝对路径或相对 sourceRoot 的引用）；来源校验在这里再做一次，不信调用方。 */
   source: string;
   caption: string;
   tags: readonly string[];
@@ -285,7 +287,7 @@ export function addMeme(input: AddMemeInput): Promise<AddMemeResult> {
     const root = resolve(input.mediaRoot);
     const memesDir = join(root, "memes");
     const maxBytes = input.maxBytes ?? DEFAULT_LIMITS.maxMediaBytes;
-    const check = checkMemeSource(root, input.source, maxBytes);
+    const check = checkMemeSource(input.sourceRoot ?? root, input.source, maxBytes);
     if (!check.ok) return { status: "rejected" as const, code: check.code };
 
     const bytes = readFileSync(check.file);

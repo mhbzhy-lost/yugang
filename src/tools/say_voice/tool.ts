@@ -8,6 +8,7 @@
 import { rmSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf } from "../../egress/ledger.ts";
 import { synthesizeToMedia } from "../../tts.ts";
@@ -57,11 +58,16 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
       peekSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
 
       const ts = now();
+      const convKey = String(api.conversationId);
+      const chatKey = deps.chatKeyOf?.(convKey) ?? deps.sessionScopeOf?.(convKey)?.chatKey;
+      const writeRoot =
+        (chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, limits.mediaRoot), chatKey) : undefined) ??
+        limits.mediaRoot;
       let voice: string;
       try {
         // 空响应重试一次的逻辑在 tts.ts（第二次用 text_language=auto 兜底）；
         // 合并后的取消信号透传给合成，超时晚到的合成不再重试/落盘/入队
-        const synth = await (deps.ttsSynthesize ?? synthesizeToMedia)(tts, spoken, limits.mediaRoot, context.abortSignal);
+        const synth = await (deps.ttsSynthesize ?? synthesizeToMedia)(tts, spoken, writeRoot, context.abortSignal);
         voice = synth.ref;
       } catch (error) {
         console.error("[鱼缸] 语音合成失败", error instanceof Error ? error.message : error);
@@ -71,11 +77,11 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
       try {
         const rejection = validateOutbound(
           { messages: [], voice },
-          { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets },
+          { limits: { ...limits, mediaRoot: writeRoot }, now: ts, recent: ledger.recent, secrets: ledger.secrets },
         );
         if (rejection) throwSayRejection(deps.prompts.messages, rejection);
 
-        chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
+        chargeSayRound(convKey, round, deps.prompts.messages["say_once"] ?? "already said this round");
 
         const payload: OutboundPayload = {
           // 语音消息只发语音，不再重复发一条文字（说了什么全在音频里）
@@ -89,9 +95,9 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
         };
         await enqueueOutbound(api, payload, context);
       } catch (error) {
-        const mediaRoot = resolve(limits.mediaRoot);
-        const voicePath = resolve(mediaRoot, voice);
-        if (voicePath.startsWith(mediaRoot + sep)) rmSync(voicePath, { force: true });
+        const outRoot = resolve(writeRoot);
+        const voicePath = resolve(outRoot, voice);
+        if (voicePath.startsWith(outRoot + sep)) rmSync(voicePath, { force: true });
         throw error;
       }
       // 真正入队成功（入队失败会在上面删音频并抛出）：出站摘要交给宿主

@@ -3,7 +3,9 @@
  * 接线核心引擎（sessions / rounds / boot / inbound / lifecycle / engageNext），
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
+import { join } from "node:path";
 import { AGENTS_ROOT, MEDIA_ROOT, PLANNER_LOG_DIR, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { CodingSessionStore } from "../coding/session-store.ts";
 import type { CodingHostDeps } from "../coding/host.ts";
@@ -36,7 +38,6 @@ import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
 import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
-import { destroySandboxScope, mainSandboxScopeOf } from "../tools/sandbox-shared.ts";
 import * as state from "./state.ts";
 
 export {
@@ -83,8 +84,9 @@ const engagePolicy = createEngagePolicyMiddleware({
   personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
   // 特别关注名单（已过滤主人，与 rounds.ts 同源）：仅向裁判透传 `[特别关注]` 行头标签
   isWatched: (chatKey, userId) => state.watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
-  // 裁判视觉直读：传了媒体根，裁判才能按预算直读本拍 inbound 附图的压缩缩略图（3 张 / GIF 2 帧，准备阶段独立超时）
+  // 裁判视觉直读：传了媒体根与沙盒根，裁判才能按预算直读本拍 inbound 附图的压缩缩略图（3 张 / GIF 2 帧，准备阶段独立超时）
   mediaRoot: state.config.mediaRoot,
+  sandboxRoot: state.config.sandboxRoot,
   onAudit: createPlannerAuditLogger(PLANNER_LOG_DIR),
   models: state.models,
   messages: () => state.getFish().prompts.messages,
@@ -191,6 +193,7 @@ runtimeRegistry.register(slangModule);
 const weeklyModule = createWeeklyModule({
   homeDir: state.HOME,
   mediaRoot: state.config.mediaRoot,
+  sandboxRoot: state.config.sandboxRoot,
   masters: state.masters,
   getWeeklyGroupId: () => state.fishConfig().config.weeklyGroupId,
   getFish: state.getFish,
@@ -239,7 +242,11 @@ const asyncJobsModule: AsyncJobCoordinator = createAsyncJobCoordinator({
   submitRound: roundEngine.submitRound,
   recordUsage: recordSubagentUsage,
   messages: () => state.getFish().prompts.messages,
-  loadDrawImageBlocks: (mediaPaths) => loadDeliveredDrawImageBlocks(mediaPaths, MEDIA_ROOT),
+  loadDrawImageBlocks: (mediaPaths, chatKey) =>
+    loadDeliveredDrawImageBlocks(mediaPaths, MEDIA_ROOT, undefined, {
+      ...(chatKey !== undefined ? { chatKey } : {}),
+      sandboxRoot: state.config.sandboxRoot,
+    }),
   log: (message) => console.log(`[鱼缸] ${message}`),
 });
 export const asyncJobs: AsyncJobCoordinator = asyncJobsModule;
@@ -248,10 +255,8 @@ export const stopAsyncJobs = asyncJobsModule.stop;
 
 // ── `/coding` 闸前直通命令与主鱼派单 `dispatch_coding` 共享的宿主装配（解析、权限闸、单飞与回执在 src/commands/coding.ts，
 //    回合编排在 src/coding/host.ts；这里只做懒取值依赖，同一份 CodingHostDeps 同时注入 boot 与 inbound pipeline）──
-// 会话存储进程级单例：换帖 / 重置 / 淘汰时异步销毁旧沙盒作用域（destroySandboxScope 自带 5s 超时与 409 退避，永不抛错）
 const codingSandboxClientOf = (): SandboxClient | undefined => newsSandboxClient();
-// 销毁 Promise 原样交给 store（它会挂 catch 兜底、不阻断会话生命周期），绝不 void 丢弃——与 /new 的会话沙盒销毁同口径
-const codingStore = new CodingSessionStore({ onDestroyScope: (scopeKey) => destroySandboxScope(codingSandboxClientOf(), scopeKey) });
+const codingStore = new CodingSessionStore();
 // 浏览器侧车客户端按需现建（与主鱼 browser 工具同源取 BROWSER_SERVER_URL / BROWSER_SERVER_TOKEN；未配即 undefined → 工具回 browser_unavailable）
 const codingBrowserClientOf = (): BrowserClient | undefined => {
   const baseUrl = process.env.BROWSER_SERVER_URL?.trim();
@@ -266,6 +271,7 @@ const codingHost: CodingHostDeps = {
   candidatesOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "coding")),
   models: state.models,
   mediaRoot: state.config.mediaRoot,
+  sandboxRoot: state.config.sandboxRoot,
   agentsRoot: AGENTS_ROOT,
   sandboxClientOf: codingSandboxClientOf,
   browserEnabled: () => state.fishConfig().config.browserEnabled,
@@ -281,7 +287,13 @@ const codingHost: CodingHostDeps = {
   geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
   modelCircuit: state.modelCircuit,
   // Markdown 卡片渲染：RENDERER_URL / RENDERER_TOKEN 任一缺失即 undefined → /coding 降级纯文本出站
-  renderMarkdownCard: createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: SCREENSHOTS_MEDIA_ROOT }),
+  renderMarkdownCard: createMarkdownCardRendererFromEnv(process.env, {
+    screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
+    screenshotsRootOf: (chatKey) => {
+      const root = chatSandboxRoot(state.config.sandboxRoot, chatKey);
+      return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT;
+    },
+  }),
   // 动态表情状态灯：经会话 chatKey 找适配器；平台无 react 能力（如微信）时抛错由命令静默忽略
   reactToMessage: async (chatKey, messageId, emojiId) => {
     const adapter = state.registry.forChatKey(chatKey);
@@ -344,6 +356,7 @@ const inbound = createInboundPipeline({
   drawGroups: state.config.drawGroups,
   homeDir: state.HOME,
   mediaRoot: state.config.mediaRoot,
+  sandboxRoot: state.config.sandboxRoot,
   registry: state.registry,
   isAuthorizedChatSource: state.isAuthorizedChatSource,
   rawMemoryText: state.rawMemoryText,
@@ -400,12 +413,6 @@ const inbound = createInboundPipeline({
     snapshotWatch: (convId) => state.getFish().harness.snapshot(WatchDoc, convId as never, state.ctx),
     apply: (chatKey, people) => state.applyWatched(chatKey, people),
   }),
-  // 私聊 /new 重置后销毁该会话绑定的主鱼沙盒工作区 conv:<id>：新会话不继承旧文件；
-  // newsSandboxClient() 每次现取实例（未配 SANDBOX_URL 即 undefined → 不销毁只返回 false），失败只告警不阻断回执。
-  // 必须 await 销毁落地再放行 /new 回执：void 丢弃 Promise 会让销毁滞后于新会话的首次写入，与之竞争同一工作区
-  onConversationReset: async (convId) => {
-    await destroySandboxScope(newsSandboxClient(), mainSandboxScopeOf(convId));
-  },
   // `/eh` 闸前直通命令接线：白名单 / 热开关 / eh 模型链 / 运行器 / 熔断器 / 用量记账
   ehGroups: state.config.ehGroups,
   browserEnabled: () => state.fishConfig().config.browserEnabled,

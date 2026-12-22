@@ -22,7 +22,6 @@ import { parseFriendRecallNotice } from "../src/qq/onebot-parse.ts";
 import { OneBot, type FriendRecallEvent } from "../src/qq/onebot.ts";
 import { detectPromptInjection, neutralizeSpoofedHostTags } from "../src/channel/prompt-guard.ts";
 import { createEmit } from "../src/app/emit.ts";
-import { isBlockedImportPath } from "../src/tools/sandbox-shared.ts";
 import { localDay } from "../src/records/usage.ts";
 
 const NOW = new Date(2026, 11, 22, 15, 30, 0).getTime();
@@ -51,13 +50,10 @@ const idsOf = (items: readonly { msgId?: string }[]) => items.map((item) => item
 
 // ─── 路径派生与沙盒封禁 ───
 
-test("CHATLOG_DIR / RECALL_TOMBSTONES_DIR 唯一派生自 DATA_HOME，且撤回墓碑目录被沙盒透明同步硬封禁", () => {
+test("CHATLOG_DIR / RECALL_TOMBSTONES_DIR 唯一派生自 DATA_HOME", () => {
   assert.equal(CHATLOG_DIR, join(DATA_HOME, "chatlog"));
   assert.equal(RECALL_TOMBSTONES_DIR, join(DATA_HOME, "chatlog-recalled"));
   assert.equal(MAX_CHATLOG_SCAN_BYTES, 2 * 1024 * 1024, "默认扫描上限 2 MiB");
-  assert.equal(isBlockedImportPath(join(RECALL_TOMBSTONES_DIR, "2026-12-22", "qq_group_42.jsonl")), true, "墓碑在数据根内且不属于媒体根");
-  assert.equal(isBlockedImportPath(join(RECALL_TOMBSTONES_DIR, "2026-12-21", "..", "fish.db")), true);
-  assert.equal(isBlockedImportPath(join(CHATLOG_DIR, "2026-12-22", "qq_group_42.jsonl")), true, "原话簿同样不可同步进沙盒");
 });
 
 // ─── chatlogFileNameOf 与 createChatlog 落盘一致 ───

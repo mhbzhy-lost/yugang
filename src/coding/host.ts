@@ -337,6 +337,7 @@ export async function executeAndDeliverCodingTurn(
         );
         const rendered = await deps.renderMarkdownCard(
           { markdown: cardMarkdown, theme: config.defaultTheme, images: result.inlineImages, ...(input.footer !== undefined ? { footer: input.footer } : {}) },
+          chatKey,
           signal,
         );
         if (signal?.aborted) return { status: "aborted", usage: result.usage, epoch };

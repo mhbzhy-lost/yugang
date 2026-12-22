@@ -7,10 +7,11 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEmit } from "../src/app/emit.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { createQqAdapter, QQ_CAPABILITIES, type QqOneBotClient } from "../src/adapters/qq/index.ts";
 import { WECHAT_ILINK_CAPABILITIES } from "../src/adapters/wechat/index.ts";
 import type { ChannelAdapter } from "../src/channel/adapter.ts";
@@ -52,24 +53,29 @@ const ZIP_REL = "sandbox/1734170000000-a1b2c3-pack.zip";
 test("emit file：QQ 群聊 / 私聊都委托 sendFile（绝对路径 + 展示名原样透传）；items 为空不落文本行；sentIds 为空；幂等键照常记账", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-file-"));
   try {
-    mkdirSync(join(mediaRoot, "sandbox"), { recursive: true });
-    writeFileSync(join(mediaRoot, ZIP_REL), Buffer.from("PK\x03\x04 pack"));
-    const abs = join(mediaRoot, ZIP_REL);
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:9")!;
+    mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
+    writeFileSync(join(chatRoot, ZIP_REL), Buffer.from("PK\x03\x04 pack"));
+    const abs = realpathSync(join(chatRoot, ZIP_REL));
 
     // 群聊 + 展示名
     const group = mockOnebot();
     const rig = makeRig(createQqAdapter(group.client), mediaRoot);
     const ids = await rig.emit("1" as never, { items: [], file: ZIP_REL, fileName: "fries-4404649-p1-5.zip", quote: false, at: 1, key: "cmd-eh-file:g:0" } as never);
     assert.deepEqual(ids, [], "文件消息没有 message_id，sentIds 为空");
-    assert.deepEqual(group.fileCalls, [{ kind: "group", id: 9, filePath: abs, name: "fries-4404649-p1-5.zip" }], "resolve(mediaRoot, file) 的绝对路径 + 展示名原样透传");
+    assert.deepEqual(group.fileCalls, [{ kind: "group", id: 9, filePath: abs, name: "fries-4404649-p1-5.zip" }], "resolve(chatRoot, file) 的绝对路径 + 展示名原样透传");
     assert.deepEqual(rig.marked, ["cmd-eh-file:g:0"], "发完立即记账幂等键");
     assert.deepEqual(rig.appended, [], "items 为空不拼伪文本行进原话簿");
 
     // 私聊 + 不传 fileName（适配器收到 undefined，客户端取路径末段）
+    const privChatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:private:2000")!;
+    mkdirSync(join(privChatRoot, "sandbox"), { recursive: true });
+    writeFileSync(join(privChatRoot, ZIP_REL), Buffer.from("PK\x03\x04 pack"));
+    const privAbs = realpathSync(join(privChatRoot, ZIP_REL));
     const priv = mockOnebot();
     const privRig = makeRig(createQqAdapter(priv.client), mediaRoot, "qq:private:2000");
     await privRig.emit("1" as never, { items: [], file: ZIP_REL, quote: false, at: 1, key: "f:p" } as never);
-    assert.deepEqual(priv.fileCalls, [{ kind: "private", id: 2000, filePath: abs, name: undefined }]);
+    assert.deepEqual(priv.fileCalls, [{ kind: "private", id: 2000, filePath: privAbs, name: undefined }]);
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }
@@ -104,19 +110,20 @@ test("emit file：适配器没有 file 能力 / 未实现 sendFile（微信）�
 test("emit file：防御纵深——越界 / 非白名单类型 / 不存在 / 禁区文件在 emit 层被 validateFile 拦下（notSent），sendFile 零调用", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-file-"));
   try {
-    mkdirSync(join(mediaRoot, "sandbox"), { recursive: true });
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:9")!;
+    mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
     mkdirSync(join(mediaRoot, "browser"), { recursive: true });
-    writeFileSync(join(mediaRoot, "sandbox", "1734170000000-a1b2c3-tool.exe"), Buffer.from("MZ"));
+    writeFileSync(join(chatRoot, "sandbox", "1734170000000-a1b2c3-tool.exe"), Buffer.from("MZ"));
     writeFileSync(join(mediaRoot, "browser", "shot.zip"), Buffer.from("PK\x03\x04"));
     const outside = mkdtempSync(join(tmpdir(), "yg-emit-file-out-"));
     try {
       writeFileSync(join(outside, "x.zip"), Buffer.from("PK\x03\x04"));
       const cases: [string, RegExp][] = [
-        ["../x.zip", /media_outside/],
-        [join(outside, "x.zip"), /media_outside/],
-        ["browser/shot.zip", /media_outside/],
+        ["../x.zip", /outside/],
+        [join(outside, "x.zip"), /outside/],
+        ["browser/shot.zip", /missing|outside/],
         ["sandbox/1734170000000-a1b2c3-tool.exe", /media_type/],
-        ["sandbox/1734170000000-a1b2c3-missing.zip", /media_missing/],
+        ["sandbox/1734170000000-a1b2c3-missing.zip", /missing/],
       ];
       for (const [file, code] of cases) {
         const mock = mockOnebot();
@@ -140,9 +147,10 @@ test("emit file：防御纵深——越界 / 非白名单类型 / 不存在 / �
 test("emit file：先发文本再发文件（sentIds 只含文本 id、原话簿只记文本行、幂等键记账）；文件中途失败保留文本 id 且不置 notSent、不记账；幂等命中零触达", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-file-"));
   try {
-    mkdirSync(join(mediaRoot, "sandbox"), { recursive: true });
-    writeFileSync(join(mediaRoot, ZIP_REL), Buffer.from("PK\x03\x04"));
-    const abs = join(mediaRoot, ZIP_REL);
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:9")!;
+    mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
+    writeFileSync(join(chatRoot, ZIP_REL), Buffer.from("PK\x03\x04"));
+    const abs = realpathSync(join(chatRoot, ZIP_REL));
     const ok = mockOnebot();
     // 文本由适配器 sendText 发（最小桩：直接回 id）；文件走真实 createQqAdapter.sendFile 委托
     const textAdapter: ChannelAdapter = { ...createQqAdapter(ok.client), sendText: async () => ["m1"] };

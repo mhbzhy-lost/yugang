@@ -24,6 +24,7 @@ import { extname, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { renderTemplate, type AgentToolSpec } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import {
   assertAspectRatioSupported,
   DrawRemoteError,
@@ -277,6 +278,7 @@ function prepareRemoteReferences(
   deps: ToolPackageDeps,
   provider: DrawRemoteProvider,
   rawImages: readonly unknown[],
+  chatRoot: string | undefined,
 ): DrawRemoteReferenceImage[] {
   const badRef = (ref: string): Error => remoteBadRef(deps, ref);
   const root = resolve(deps.mediaRoot);
@@ -288,14 +290,22 @@ function prepareRemoteReferences(
   const images: DrawRemoteReferenceImage[] = [];
   let total = 0;
   for (const ref of refs) {
-    const full = resolve(root, ref);
-    const fence = ref && full !== root && full.startsWith(root + sep) ? fenceReadablePath(root, full) : undefined;
-    if (!fence?.ok) throw badRef(ref);
-    const bytes = readBoundedFile(fence.real, MAX_REFERENCE_BYTES);
+    let real: string | undefined;
+    if (chatRoot) {
+      const normalized = ref.replaceAll("\\", "/").replace(/^(\.\/)+/, "");
+      const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: normalized });
+      if (resolved.ok) real = resolved.real;
+    } else {
+      const full = resolve(root, ref);
+      const fence = ref && full !== root && full.startsWith(root + sep) ? fenceReadablePath(root, full) : undefined;
+      if (fence?.ok) real = fence.real;
+    }
+    if (!real) throw badRef(ref);
+    const bytes = readBoundedFile(real, MAX_REFERENCE_BYTES);
     if (!bytes || bytes.length === 0) throw badRef(ref);
     const magic = sniffImageMagic(bytes.subarray(0, 16));
     const mime = magic ? MIME_BY_MAGIC[magic.ext] : undefined;
-    if (!mime || mime !== MIME_BY_EXT[extname(full).toLowerCase()] || !accepted.includes(mime)) throw badRef(ref);
+    if (!mime || mime !== MIME_BY_EXT[extname(real).toLowerCase()] || !accepted.includes(mime)) throw badRef(ref);
     total += bytes.length;
     if (totalLimit !== undefined && total > totalLimit) throw badRef(ref);
     images.push({ mimeType: mime, bytes });
@@ -343,7 +353,9 @@ async function execDrawRemoteInSubagent(
   const model = config.models[provider] || DRAW_REMOTE_DEFAULTS.models[provider];
   if (remoteAccepted.value) throw new DrawGuardError(say("draw_remote_used"));
   const rawPrompt = typeof args.prompt === "string" ? args.prompt : "";
-  const images = prepareRemoteReferences(deps, provider, Array.isArray(args.images) ? args.images : []);
+  const chatKey = deps.chatKeyOf?.(conversationId) ?? deps.sessionScopeOf?.(conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
+  const images = prepareRemoteReferences(deps, provider, Array.isArray(args.images) ? args.images : [], chatRoot);
   const aspectRatio = args.aspect_ratio;
   if (aspectRatio !== undefined) {
     if (typeof aspectRatio !== "string") throw new Error(say("draw_remote_bad_ratio", { provider, aspect_ratio: String(aspectRatio) }));
@@ -383,7 +395,7 @@ async function execDrawRemoteInSubagent(
       prompt: cleanedPrompt,
       ...(images.length > 0 ? { images } : {}),
       ...(aspectRatio !== undefined ? { aspectRatio: aspectRatio as DrawRemoteAspectRatio } : {}),
-      mediaRoot: deps.mediaRoot,
+      mediaRoot: chatRoot ?? deps.mediaRoot,
       modelsPath,
       signal,
       onSubmitted: () => {
@@ -434,8 +446,20 @@ function kernelResult(result: { output: { type: "text"; text: string }[] }): Sub
 const DESCRIBED_TEXT_MAX = 2000;
 
 /** look 的 readLookImage 围栏（realpath / 普通文件 / ≤10MB / 魔数核对扩展名），任何一环不过都以 tool 错误拒绝。 */
-function fenceLookImage(deps: ToolPackageDeps, ref: string, messages: Record<string, string>): { real: string; bytes: Buffer; mime: string } {
+function fenceLookImage(
+  deps: ToolPackageDeps,
+  conversationId: string,
+  ref: string,
+  messages: Record<string, string>,
+): { real: string; bytes: Buffer; mime: string } {
   const root = resolve(deps.mediaRoot);
+  const chatKey = deps.chatKeyOf?.(conversationId) ?? deps.sessionScopeOf?.(conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
+  if (chatRoot) {
+    const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: ref });
+    if (!resolved.ok) throw new Error(messages["look_missing"] ?? ref);
+    return readLookImage(resolved.root, resolved.full, ref, MAX_REFERENCE_BYTES, messages, false);
+  }
   return readLookImage(root, resolve(root, ref), ref, MAX_REFERENCE_BYTES, messages, false);
 }
 
@@ -533,9 +557,26 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   const visible = new Set<string>(input.visibleTools ?? specs.map((spec) => spec.name));
   const specOf = new Map(specs.map((spec) => [spec.name, spec] as const));
 
+  const chatKey = deps.chatKeyOf?.(conversationId) ?? deps.sessionScopeOf?.(conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
   // 任务期 deps：bypassOf / triggerOf 钉成快照（内核以 jobId 调用，参数一律忽略）；机械回执与二次冲刷一律摘掉
+  // src/tools/draw/** 为隔离区不改签名：本地 draw 内核统一经 jobDeps.mediaRoot 写入 gen/
+  let localDrawMediaRoot = chatRoot ?? deps.mediaRoot;
+  if (chatRoot && input.allowedRefs && input.allowedRefs.length > 0) {
+    let hitChat = false;
+    let hitLegacy = false;
+    for (const ref of input.allowedRefs) {
+      const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: deps.mediaRoot, relPath: ref });
+      if (resolved.ok) {
+        if (resolved.fromLegacy) hitLegacy = true;
+        else hitChat = true;
+      }
+    }
+    if (!hitChat && hitLegacy) localDrawMediaRoot = deps.mediaRoot;
+  }
   const jobDeps: ToolPackageDeps = {
     ...deps,
+    mediaRoot: localDrawMediaRoot,
     bypassOf: () => snapshot.bypass,
     triggerOf: () => snapshot.trigger,
     onLongWork: undefined,
@@ -632,7 +673,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     }
     if (research.looks >= DRAW_LOOK_MAX_PER_JOB) throw new DrawGuardError(messages["draw_look_limit"] ?? "draw_look_limit");
     // 围栏（realpath / 大小 / 魔数）失败不消耗计数：文件不在 / 不是图不算「看过」；过了围栏才计 1 次并调视觉
-    const fenced = fenceLookImage(jobDeps, ref, messages);
+    const fenced = fenceLookImage(deps, conversationId, ref, messages);
     research.looks += 1;
     const question = typeof args.question === "string" ? args.question.trim().slice(0, 200) : "";
     const text = await describeFencedImage({ deps: jobDeps, conversationId, ref, question, signal: ctx.signal, messages, fenced });
@@ -667,7 +708,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   add("qwen_draw", spec("qwen_draw"), (args, ctx) =>
     tracked("local", () => execQwenDrawKernel({ args: argsOf(args) as never, scope, deps: jobDeps, send, signal: ctx.signal }).then(kernelResult), ctx));
   add("draw_remote", spec("draw_remote"), (args, ctx) =>
-    tracked("remote", () => execDrawRemoteInSubagent(argsOf(args), { ...input, deps: jobDeps }, tracker, ctx.signal, remoteAccepted), ctx));
+    tracked("remote", () => execDrawRemoteInSubagent(argsOf(args), { ...input, deps: { ...jobDeps, mediaRoot: deps.mediaRoot } }, tracker, ctx.signal, remoteAccepted), ctx));
   add("wan_gif", spec("wan_gif"), (args, ctx) =>
     tracked("local", () => execWanGifKernel({ args: argsOf(args) as never, scope, deps: jobDeps, send, signal: ctx.signal }).then(kernelResult), ctx));
 

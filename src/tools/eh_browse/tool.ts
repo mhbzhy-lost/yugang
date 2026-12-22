@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { isAbortError, toAbortError } from "../../lib/abort.ts";
 import { BROWSER_PROFILES_ROOT, MEDIA_ROOT } from "../../paths.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
@@ -352,7 +353,12 @@ export async function execEhBrowseKernel(
   { args, scope, deps, ehFetch: ehFetchOption, signal, packDelayMs, packMaxBytes, packMaxPages }: EhBrowseKernelInput,
 ): Promise<KernelTextOutput> {
   const messages = deps.prompts.messages;
-  const mediaRoot = deps.mediaRoot ?? MEDIA_ROOT;
+  const convId = String(scope.conversationId);
+  const chatKey = deps.chatKeyOf?.(convId) ?? deps.sessionScopeOf?.(convId)?.chatKey;
+  const baseMediaRoot = deps.mediaRoot ?? MEDIA_ROOT;
+  const mediaRoot =
+    (chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, baseMediaRoot), chatKey) : undefined) ??
+    baseMediaRoot;
   const ehFetch = ehFetchOption ?? resolveEhFetch(deps);
   const round = scope.round;
   if (deps.browserEnabled?.() === false) {

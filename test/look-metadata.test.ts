@@ -204,6 +204,7 @@ test("look 看图提示按调用方分流（Review Focus #5）：主鱼 look 工
     mediaRoot,
     models,
     visionModel: { provider: "mock", modelId: "v-1" },
+    chatKeyOf: () => "qq:group:1",
     react: () => {},
   });
   const api = {

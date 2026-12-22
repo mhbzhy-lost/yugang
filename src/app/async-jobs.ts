@@ -25,6 +25,7 @@ import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts"
 import type { AsyncJobControl, AsyncJobInfo } from "../tools/types.ts";
 import type { SubmitRoundInput } from "./rounds.ts";
 import { MEMORY_SUBAGENT_RESULT_KIND } from "../compact.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
@@ -104,7 +105,7 @@ export interface AsyncJobCoordinatorDeps {
   /** 合并后的文案表（中心 prompt/messages.md）；回注帧与在途尾段的唯一文案来源。 */
   messages: () => Readonly<Record<string, string>>;
   /** 可选：把自主画图已直发成品（`gen/…`）压缩成 inline image block 随回注轮附给主鱼看一眼；缺省或失败时静默降级纯文本回注。 */
-  loadDrawImageBlocks?: (mediaPaths: readonly string[]) => Promise<readonly { type: "image"; data: string; mimeType: string }[]>;
+  loadDrawImageBlocks?: (mediaPaths: readonly string[], chatKey?: string) => Promise<readonly { type: "image"; data: string; mimeType: string }[]>;
   maxPerKind?: number;
   maxPerChat?: number;
   deliveryTtlMs?: number;
@@ -194,12 +195,29 @@ export async function loadDeliveredDrawImageBlocks(
   mediaPaths: readonly string[],
   mediaRoot: string,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+  options?: { chatKey?: string; sandboxRoot?: string },
 ): Promise<readonly { type: "image"; data: string; mimeType: string }[]> {
   const blocks: Array<{ type: "image"; data: string; mimeType: string }> = [];
+  const chatRoot =
+    options?.chatKey !== undefined
+      ? chatSandboxRoot(effectiveSandboxRoot(options.sandboxRoot, mediaRoot), options.chatKey)
+      : undefined;
   let loaded = 0;
   for (const ref of mediaPaths) {
     if (loaded >= DRAW_DELIVERED_IMAGE_MAX) break;
-    const file = resolveDeliveredGenRef(ref, mediaRoot);
+    let file: string | null = null;
+    if (chatRoot && ref.startsWith("gen/") && !ref.includes("\\") && !ref.includes("\0") && posix.normalize(ref) === ref && !ref.split("/").some((s) => s === "" || s === "." || s === "..")) {
+      const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: mediaRoot, relPath: ref });
+      if (resolved.ok) {
+        try {
+          if (statSync(resolved.real).isFile()) file = resolved.real;
+        } catch {
+          file = null;
+        }
+      }
+    } else if (!chatRoot) {
+      file = resolveDeliveredGenRef(ref, mediaRoot);
+    }
     if (file === null) continue;
     try {
       if (ref.toLowerCase().endsWith(".gif")) {
@@ -478,7 +496,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       try {
         const imageBlocks =
           item.kind === "draw" && item.status === "ok" && item.mediaPaths.length > 0 && deps.loadDrawImageBlocks
-            ? await deps.loadDrawImageBlocks(item.mediaPaths).catch(() => [])
+            ? await deps.loadDrawImageBlocks(item.mediaPaths, item.chatKey).catch(() => [])
             : [];
         await deps.submitRound({
           chatKey,

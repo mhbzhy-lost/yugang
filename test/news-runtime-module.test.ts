@@ -240,9 +240,9 @@ test("沙盒模式接线：注入沙盒客户端后候选池放宽到 60 条、�
       { status: 200, headers: { "content-type": "application/json" } },
     );
   }) as typeof fetch;
-  const writes: Array<{ sessionId: string; path: string; content: string }> = [];
+  const writes: Array<{ scopeDir: string; path: string; content: string }> = [];
   const sandboxClient = {
-    write: async (req: { sessionId: string; path: string; content: string }) => {
+    write: async (req: { scopeDir: string; path: string; content: string }) => {
       writes.push(req);
       return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
     },
@@ -323,7 +323,7 @@ test("沙盒模式接线：注入沙盒客户端后候选池放宽到 60 条、�
     assert.deepEqual(writes.map((write) => write.path), ["news/topic-1.md", "news/index.md"], "源料按 topic 落盘 + 索引");
     assert.equal(writes[0]!.content.split("\n").filter((line) => line.startsWith("[")).length, 45, "候选池放宽到 45 条而不是配置的 10 条");
     assert.ok(writes.every((write) => !write.content.includes("https://")), "沙盒源料绝不含 URL");
-    assert.match(writes[0]!.sessionId, /^[0-9a-f]{32}$/);
+    assert.match(writes[0]!.scopeDir, /^_system_news_[0-9a-f]{16}$/);
     // 编辑任务：播报日期 + 工具面（search + submit + 基座五件套）
     assert.equal(llmCalls.length, 1);
     assert.ok(llmCalls[0]!.task.startsWith(`播报日期：${DAY}\n`), llmCalls[0]!.task);

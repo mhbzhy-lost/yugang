@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
@@ -180,6 +181,8 @@ export function parseDrawDirectCommand(raw: string): DrawDirectCommand | null {
 
 export interface LocalDrawCommandDeps {
   mediaRoot: string;
+  /** 按会话持久沙盒根目录（`<sandboxRoot>/<chatDir>/`）。 */
+  sandboxRoot?: string;
   prompts: Pick<PromptSet, "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "messages"> &
     Partial<Pick<PromptSet, "drawLlmTagsToolSchema" | "drawLlmLookToolSchema" | "drawModelGuides">>;
   tagsCsv?: string;
@@ -292,7 +295,8 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
       return { text: messages["cmd_draw_comfy_failed"] ?? "出图已中断。" };
     }
 
-    const dir = join(deps.mediaRoot, "gen");
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), ctx.chatKey);
+    const dir = join(chatRoot ?? deps.mediaRoot, "gen");
     mkdirSync(dir, { recursive: true });
     const file = `${Date.now()}-${randomUUID()}.png`;
     writeFileSync(join(dir, file), png, { flag: "wx" });
@@ -353,6 +357,21 @@ export async function runLocalDrawCommand(
     bypass: ctx.bypass,
     plan: async () => {
       const llmEndpoint = normalizeLlmUrl(requireLlmUrl(deps));
+      const chatRoot = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), ctx.chatKey);
+      // src/tools/draw/** 为隔离区不改签名：优先用命中本会话沙盒的根，全量未命中且旧全局有图时才回退旧 mediaRoot
+      let planMediaRoot = chatRoot ?? deps.mediaRoot;
+      if (chatRoot && ctx.imageRefs && ctx.imageRefs.length > 0) {
+        let hitChat = false;
+        let hitLegacy = false;
+        for (const ref of ctx.imageRefs) {
+          const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: deps.mediaRoot, relPath: ref });
+          if (resolved.ok) {
+            if (resolved.fromLegacy) hitLegacy = true;
+            else hitChat = true;
+          }
+        }
+        if (!hitChat && hitLegacy) planMediaRoot = deps.mediaRoot;
+      }
       const planned = await planLocalDraw({
         chatKey: sessionKey,
         userText: ctx.command.text,
@@ -364,7 +383,7 @@ export async function runLocalDrawCommand(
         store: deps.store,
         fetchImpl: deps.fetchImpl,
         signal: deps.signal,
-        mediaRoot: deps.mediaRoot,
+        mediaRoot: planMediaRoot,
         imageRefs: ctx.imageRefs,
       });
       plan = planned;

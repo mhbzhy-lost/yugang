@@ -6,6 +6,7 @@ import test from "node:test";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { PROMPT_ROOT } from "../src/paths.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG } from "../src/external/sanitize.ts";
 import { EH_DISPATCH_TASK_MAX } from "../src/subagents/eh/dispatch-tool.ts";
@@ -650,9 +651,10 @@ test("/eh 辅助联网搜索凭据透传：searchKey / geminiSearch / xSearchPro
 
 test("/eh 端到端文件出站：导出 .zip 时 outbox 入队 file（干净 fileName、不重复刷 eh/* 裸图）、正文不泄内部路径；非法导出件被过滤回退到发图；只有文件不发空文本且最多 2 个", async () => {
   const mkFile = (root: string, name: string) => {
-    mkdirSync(join(root, "sandbox"), { recursive: true });
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, root), GROUP)!;
+    mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
     const rel = `sandbox/1734170000000-a1b2c3-${name}`;
-    writeFileSync(join(root, rel), Buffer.from(`PK\x03\x04 ${name}`));
+    writeFileSync(join(chatRoot, rel), Buffer.from(`PK\x03\x04 ${name}`));
     return rel;
   };
   const WORK_KEYS = [`cmd-eh-work:${GROUP}:100`];

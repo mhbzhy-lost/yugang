@@ -1645,7 +1645,7 @@ test("plannerGifFramesOf（F-7f25f6aeb0d6）：准备 signal 透传给 extractGi
   // 源码守卫：缺省规划器传给 planInlineImages 的抽帧函数是 plannerGifFramesOf(signal)，不再是 undefined
   const src = readFileSync(join(REPO_ROOT, "src", "engage-policy", "planner-agent.ts"), "utf8");
   const body = src.slice(src.indexOf("const defaultPlanImages: PlannerImagePlanner"), src.indexOf("function chainSupportsImage"));
-  assert.match(body, /plannerGifFramesOf\(signal\),\s*limits,?\s*\);/, "第 6 参数接 signal 的抽帧工厂");
+  assert.match(body, /plannerGifFramesOf\(signal\),\s*\{ \.\.\.limits, \.\.\.\(chatRoot \? \{ chatRoot \} : \{\}\) \},?\s*\);/, "第 6 参数接 signal 的抽帧工厂");
   assert.doesNotMatch(body, /undefined, limits/, "不得再传 undefined");
   assert.match(src, /import \{ extractGifFramesAsync, type GifFramePlan \} from "\.\.\/media\/gif-frames\.ts"/);
   assert.match(src, /return \(file, maxFrames\) => extractGifFramesAsync\(file, maxFrames, \{ signal \}\);/);

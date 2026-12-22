@@ -262,7 +262,8 @@ test("出站落盘 v2：多条文本逐条映射 textSentIds[i]，quote / mentio
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-v2-"));
   const appended: ChatlogEntry[] = [];
   try {
-    writeFileSync(join(mediaRoot, "a.png"), "png");
+    mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+    writeFileSync(join(mediaRoot, "inbound", "a.png"), "png");
     const emit = createEmit({
       sentStore: { has: () => false, mark: () => {}, size: 0 } as never,
       chatKeys: new Map([["1", "qq:group:9"]]),
@@ -282,7 +283,7 @@ test("出站落盘 v2：多条文本逐条映射 textSentIds[i]，quote / mentio
     });
     const ids = await emit("1" as never, {
       items: ["第一句", "第二句"],
-      media: "a.png",
+      media: "inbound/a.png",
       at: 1_700_000_000_000,
       key: "k1",
       quote: true,
@@ -303,7 +304,8 @@ test("出站落盘 v2：无 quote 无 @ 时只写 msgId；sendText 少回 id 时
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-v2b-"));
   const appended: ChatlogEntry[] = [];
   try {
-    writeFileSync(join(mediaRoot, "a.png"), "png");
+    mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+    writeFileSync(join(mediaRoot, "inbound", "a.png"), "png");
     let textIds: (string | number)[] = ["m1", "m2"];
     const emit = createEmit({
       sentStore: { has: () => false, mark: () => {}, size: 0 } as never,
@@ -336,9 +338,9 @@ test("出站落盘 v2：无 quote 无 @ 时只写 msgId；sendText 少回 id 时
 
     // 纯图无文本：维持现有行为，不拼伪文本行
     appended.length = 0;
-    await emit("1" as never, { items: [], media: "a.png", at: 1, key: "k3" } as never);
+    await emit("1" as never, { items: [], media: "inbound/a.png", at: 1, key: "k3" } as never);
     assert.deepEqual(appended, []);
-    assert.deepEqual(readdirSync(mediaRoot).sort(), ["a.png"], "测试自身不残留其它文件");
+    assert.deepEqual(readdirSync(join(mediaRoot, "inbound")).sort(), ["a.png"], "测试自身不残留其它文件");
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }

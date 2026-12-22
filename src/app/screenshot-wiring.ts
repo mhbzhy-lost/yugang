@@ -33,19 +33,23 @@ export function createScreenshotServiceFromEnv(env: NodeJS.ProcessEnv, deps: Scr
   });
 }
 
-/** `/coding` Markdown 卡片渲染（宿主侧形状）：渲染 + 落盘截图目录，返回 outbox 用的媒体相对路径 `screenshots/<file>`。 */
-export type MarkdownCardRenderer = (payload: MarkdownRenderPayload, signal?: AbortSignal) => Promise<{ mediaRef: string }>;
+/** `/coding` Markdown 卡片渲染（宿主侧形状）：渲染 + 落盘当前会话截图目录，返回 outbox 用的媒体相对路径 `screenshots/<file>`。 */
+export type MarkdownCardRenderer = (payload: MarkdownRenderPayload, chatKey: string, signal?: AbortSignal) => Promise<{ mediaRef: string }>;
 
 /**
  * 仅在 `RENDERER_URL` 与 `RENDERER_TOKEN` 均非空时构造 Markdown 卡片渲染器；任一缺失返回 undefined——
- * `/coding` 据此降级为纯文本出站（绝不半配置启动、不白跑 401）。与消息截图服务同一套端点与令牌，产物同落 `screenshotsRoot`。
+ * `/coding` 据此降级为纯文本出站（绝不半配置启动、不白跑 401）。优先按 `screenshotsRootOf(chatKey)` 落盘本会话沙盒。
  */
-export function createMarkdownCardRendererFromEnv(env: NodeJS.ProcessEnv, deps: { screenshotsRoot: string }): MarkdownCardRenderer | undefined {
+export function createMarkdownCardRendererFromEnv(
+  env: NodeJS.ProcessEnv,
+  deps: { screenshotsRoot: string; screenshotsRootOf?: (chatKey: string) => string },
+): MarkdownCardRenderer | undefined {
   const rendererUrl = rendererUrlOf(env);
   const rendererToken = env.RENDERER_TOKEN?.trim() ?? "";
   if (!rendererUrl || !rendererToken) return undefined;
-  return async (payload, signal) => {
-    const png = await renderMarkdownPng(payload, { rendererUrl, rendererToken, screenshotsRoot: deps.screenshotsRoot }, signal);
+  return async (payload, chatKey, signal) => {
+    const screenshotsRoot = deps.screenshotsRootOf?.(chatKey) ?? deps.screenshotsRoot;
+    const png = await renderMarkdownPng(payload, { rendererUrl, rendererToken, screenshotsRoot }, signal);
     return { mediaRef: `screenshots/${png.fileName}` };
   };
 }

@@ -13,6 +13,7 @@ import type { createConfigLoader, ScreenshotConfig } from "../fish-config.ts";
 import { buildSemanticRecallQuery, type MemoryApprovalPreparation, type MemoryInbound } from "../memory/index.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
@@ -97,6 +98,7 @@ export interface InboundPipelineDeps {
   drawGroups: readonly string[];
   homeDir: string;
   mediaRoot: string;
+  sandboxRoot?: string;
   registry: AdapterRegistry;
   isAuthorizedChatSource: (chatKey: string, userId: number | string, groupId?: number | string) => boolean;
   rawMemoryText: WeakMap<ChannelMessage, string>;
@@ -200,6 +202,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     drawGroups,
     homeDir,
     mediaRoot,
+    sandboxRoot,
     registry,
     isAuthorizedChatSource,
     rawMemoryText,
@@ -438,6 +441,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       homeDir,
       publicizePendingForApproval,
       mediaRoot,
+    sandboxRoot,
       setLookDisabled,
       conversationBusy,
       compactWithGuard,
@@ -576,7 +580,14 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText }),
       fish.recallPersonaLoreHint(conv.id, dmLore.windows, { semanticText: dmLore.semanticText }),
     ]);
-    const plan = await planPrivateRoundImages(msg, mediaRoot, inlineVisionOn(msg.chatKey), fish.prompts.messages);
+    const plan = await planPrivateRoundImages(
+      msg,
+      mediaRoot,
+      inlineVisionOn(msg.chatKey),
+      fish.prompts.messages,
+      undefined,
+      sandboxRoot ? chatSandboxRoot(sandboxRoot, msg.chatKey) : undefined,
+    );
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,
       messages: fish.prompts.messages,

@@ -1170,7 +1170,7 @@ test("client：超时映射 screenshot_renderer_timeout，外部取消映射 scr
   assert.deepEqual(existsSync(root) ? readdirSync(root) : [], []);
 });
 
-test("client：落盘后清理超过 7 天或超出最新 200 张的旧截图，不动非截图文件", () => {
+test("client：落盘后清理超过 7 天的旧截图，不动非截图文件（200 张上限已移除）", () => {
   const root = join(tmpDir("shots"), "screenshots");
   mkdirSync(root, { recursive: true });
   const now = 1_700_000_000_000;
@@ -1184,20 +1184,19 @@ test("client：落盘后清理超过 7 天或超出最新 200 张的旧截图，
   });
   const stale = `${now - SCREENSHOT_RETENTION_MS - 60_000}-ffffffff.png`;
   writeFileSync(join(root, stale), PNG_1X1);
-  utimesSync(join(root, stale), (now - SCREENSHOT_RETENTION_MS) / 1000, (now - SCREENSHOT_RETENTION_MS) / 1000);
+  utimesSync(join(root, stale), (now - SCREENSHOT_RETENTION_MS - 60_000) / 1000, (now - SCREENSHOT_RETENTION_MS - 60_000) / 1000);
   writeFileSync(join(root, "notes.txt"), "x");
   writeFileSync(join(root, "not-a-screenshot.png"), "x");
   mkdirSync(join(root, "subdir"));
 
   const removed = cleanupScreenshots(root, now);
-  assert.equal(removed, 6, "1 个过期 + 超出最新 200 张的 5 个");
+  assert.equal(removed, 1, "只清理 1 个超过 7 天的旧截图");
   const left = readdirSync(root).sort();
   const pngs = left.filter((n) => SCREENSHOT_FILE_RE.test(n));
-  assert.equal(pngs.length, SCREENSHOT_MAX_FILES, "只保留最新 200 张截图");
+  assert.equal(pngs.length, 205, "7 天内的 205 张截图全部保留");
   assert.equal(left.includes(stale), false);
   assert.ok(left.includes("notes.txt") && left.includes("not-a-screenshot.png") && left.includes("subdir"), "非截图文件不动");
-  assert.equal(existsSync(join(root, names[4]!)), false, "第 206 旧的被清");
-  assert.equal(existsSync(join(root, names[5]!)), true, "第 200 新的保留");
+  assert.equal(existsSync(join(root, names[4]!)), true);
   assert.equal(existsSync(join(root, names[204]!)), true);
   assert.equal(cleanupScreenshots(join(root, "missing"), now), 0, "目录不存在安全返回");
 });

@@ -29,6 +29,7 @@ import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { parseChatAddress } from "../../channel/address.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
@@ -105,30 +106,47 @@ const CHANNEL_OF_MODE: Readonly<Record<Exclude<DrawDispatchMode, "auto">, "local
  * 派单参考图围栏：媒体目录内 inbound/ 或 gen/ 下的真实图片文件（不跟随符号链接、按 realpath 复核）。
  * 返回规整后的相对路径（去方括号、统一正斜杠）；越界 / 缺失 / 非文件 / 后缀不对一律拒。
  */
-function fenceDispatchRef(root: string, raw: unknown): string {
+function fenceDispatchRef(root: string, raw: unknown, chatRoot?: string): string {
   if (typeof raw !== "string") throw new Error(String(raw));
   const ref = raw.trim().replace(/^\[|\]$/g, "");
   if (!ref) throw new Error(raw);
-  const full = resolve(root, ref);
-  if (!full.startsWith(root + sep)) throw new Error(ref);
-  const rel = relative(root, full).split(sep).join("/");
-  if (!REF_PREFIXES.some((prefix) => rel.startsWith(prefix))) throw new Error(ref);
-  let st;
-  try {
-    st = lstatSync(full);
-  } catch {
-    throw new Error(ref);
-  }
-  if (st.isSymbolicLink() || !st.isFile()) throw new Error(ref);
-  if (!REF_EXTS.has(extname(full).toLowerCase())) throw new Error(ref);
+  const normalized = ref.replaceAll("\\", "/").replace(/^(\.\/)+/, "");
+  if (!REF_PREFIXES.some((prefix) => normalized.startsWith(prefix))) throw new Error(ref);
   let real: string;
+  if (chatRoot) {
+    const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: normalized });
+    if (!resolved.ok) throw new Error(ref);
+    real = resolved.real;
+  } else {
+    const full = resolve(root, ref);
+    if (!full.startsWith(root + sep)) throw new Error(ref);
+    const rel = relative(root, full).split(sep).join("/");
+    if (!REF_PREFIXES.some((prefix) => rel.startsWith(prefix))) throw new Error(ref);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      throw new Error(ref);
+    }
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(ref);
+    if (!REF_EXTS.has(extname(full).toLowerCase())) throw new Error(ref);
+    try {
+      real = realpathSync(full);
+    } catch {
+      throw new Error(ref);
+    }
+    if (!real.startsWith(realRootOf(root) + sep)) throw new Error(ref);
+    return rel;
+  }
+  let stReal;
   try {
-    real = realpathSync(full);
+    stReal = statSync(real);
   } catch {
     throw new Error(ref);
   }
-  if (!real.startsWith(realRootOf(root) + sep)) throw new Error(ref);
-  return rel;
+  if (!stReal.isFile()) throw new Error(ref);
+  if (!REF_EXTS.has(extname(real).toLowerCase())) throw new Error(ref);
+  return normalized;
 }
 
 function realRootOf(root: string): string {
@@ -164,6 +182,9 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
       if (aspectRatio !== undefined && !DRAW_DISPATCH_ASPECT_RATIOS.includes(aspectRatio)) {
         throw new Error(say("draw_dispatch_bad_ratio", { aspect_ratio: aspectRatio }));
       }
+      const convKey = String(api.conversationId);
+      const preChatKey = deps.chatKeyOf?.(convKey);
+      const chatRoot = preChatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), preChatKey) : undefined;
       const root = resolve(deps.mediaRoot);
       const refs: string[] = [];
       if (args.refs !== undefined) {
@@ -173,7 +194,7 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
             throw new Error(say("draw_dispatch_bad_ref", { ref: typeof raw === "string" ? raw : String(raw) }));
           }
           try {
-            refs.push(fenceDispatchRef(root, raw));
+            refs.push(fenceDispatchRef(root, raw, chatRoot));
           } catch (error) {
             throw new Error(say("draw_dispatch_bad_ref", { ref: error instanceof Error ? error.message : String(raw) }));
           }
@@ -188,7 +209,6 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
       // 3. 投递能力与热开关
       const deliver = deps.deliverOutbound;
       if (!deliver) throw new Error(say("draw_dispatch_unconfigured"));
-      const convKey = String(api.conversationId);
       const availability = probeDrawChannels(deps, convKey);
       if (mode !== "auto" && !availability[CHANNEL_OF_MODE[mode]]) throw new Error(say("draw_dispatch_mode_unavailable", { mode }));
       if (mode === "auto" && !(availability.local || availability.remote || availability.gif)) throw new Error(say("draw_dispatch_unavailable"));

@@ -31,6 +31,7 @@ import { extname, relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { checkMemeSource, MEME_EXT } from "../../media/meme-store.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { AsyncJobCoordinator } from "../../app/async-jobs.ts";
@@ -108,16 +109,22 @@ export type DispatchMemeIngestDeps = ToolPackageDeps & DispatchMemeIngestExtraDe
  * 显式 ref 围栏：媒体目录内 `inbound/<file>` 或 `meme-inbox/<file>` 的真实图片文件（单层、图片后缀、
  * lstat / realpath / 大小 / 文件头全过）。返回规整后的相对路径；任何一环不过返回 undefined。
  */
-export function fenceMemeIngestRef(root: string, rawRef: string, maxBytes: number): string | undefined {
+export function fenceMemeIngestRef(root: string, rawRef: string, maxBytes: number, chatRoot?: string): string | undefined {
   const ref = normalizeMemeIngestRef(rawRef);
   if (!ref) return undefined;
+  const slash = ref.indexOf("/");
+  if (slash <= 0 || ref.indexOf("/", slash + 1) >= 0) return undefined;
+  const dir = ref.slice(0, slash);
+  if (!REF_DIRS.has(dir)) return undefined;
+  if (!MEME_EXT.has(extname(ref).toLowerCase())) return undefined;
+  if (dir === "inbound" && chatRoot) {
+    const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: ref });
+    if (!resolved.ok) return undefined;
+    return checkMemeSource(resolved.root, ref, maxBytes).ok ? ref : undefined;
+  }
   const full = resolve(root, ref);
   if (!full.startsWith(root + sep)) return undefined;
   const rel = relative(root, full).split(sep).join("/");
-  const slash = rel.indexOf("/");
-  if (slash <= 0 || rel.indexOf("/", slash + 1) >= 0) return undefined;
-  if (!REF_DIRS.has(rel.slice(0, slash))) return undefined;
-  if (!MEME_EXT.has(extname(rel).toLowerCase())) return undefined;
   return checkMemeSource(root, rel, maxBytes).ok ? rel : undefined;
 }
 
@@ -176,17 +183,18 @@ export function createDispatchMemeIngestTool(manifest: ToolManifest, deps: Dispa
         }
       }
 
-      // 4. 显式 refs 围栏（fromInbox 的目录扫描由子代理的 meme_inbox_scan 现扫现登记）
+      // 4. 会话归属与显式 refs 围栏（fromInbox 的目录扫描由子代理的 meme_inbox_scan 现扫现登记）
+      const chatKey = resolveDispatchChatKey(deps, convKey);
+      const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
       const refs: string[] = [];
       for (const rawRef of rawRefs) {
-        const ref = fenceMemeIngestRef(root, rawRef, maxBytes);
+        const ref = fenceMemeIngestRef(root, rawRef, maxBytes, chatRoot);
         if (ref === undefined) throw new Error(say("dispatch_meme_ingest_ref_bad", { ref: rawRef }));
         if (!refs.includes(ref)) refs.push(ref);
       }
 
       // 5. 会话归属：解析不出合法三段式 chatKey 一律 fail-closed，绝不回退裸 conversationId
       //    只认 chatKeyOf（不看 sessionScopeOf），与既有口径一致
-      const chatKey = resolveDispatchChatKey(deps, convKey);
       if (chatKey === undefined) throw new Error(say("dispatch_meme_ingest_no_conv"));
       // 模型面缺失必须在占槽与登记清单之前同步拒绝：否则抛错后槽位与 jobId 清单已留下（幽灵在途任务）
       const models = deps.models;

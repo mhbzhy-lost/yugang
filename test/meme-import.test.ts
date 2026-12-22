@@ -89,6 +89,7 @@ function setup(over: { master?: string; userId?: number; maxBytes?: number; inli
     mediaRoot,
     prompts,
     models,
+    chatKeyOf: () => "qq:group:1",
     visionModel: { provider: "stub", modelId: "stub" },
     master,
     triggerOf,
@@ -126,7 +127,7 @@ function setup(over: { master?: string; userId?: number; maxBytes?: number; inli
     limits: cappedLimits,
     ...(over.inline ? { inlineVisionOn: () => true } : {}),
   })!;
-  const say = createSayMediaTool(manifests.get("say_media")!, { limits: { ...DEFAULT_LIMITS, mediaRoot }, prompts })!;
+  const say = createSayMediaTool(manifests.get("say_media")!, { limits: { ...DEFAULT_LIMITS, mediaRoot }, prompts, chatKeyOf: () => "qq:group:1" })!;
   const conversationId = `conv-${++seq}`;
 
   writeInbox(mediaRoot, "a.png", PNG);

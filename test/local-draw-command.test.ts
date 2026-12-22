@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { runExclusive } from "../src/tools/draw/engine.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import {
@@ -184,7 +185,8 @@ test("runLocalDrawCommand：成功直接出图无多余文字并落盘写历史�
   const res1 = await p1;
   assert.equal(res1.text, undefined);
   assert.match(res1.media ?? "", /^gen\/.+\.png$/);
-  assert.equal(existsSync(join(mediaRoot, res1.media!)), true);
+  const chatRoot1 = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:private:1")!;
+  assert.equal(existsSync(join(chatRoot1, res1.media!)), true);
   assert.equal(store.snapshot("qq:private:1").turns.length, 1);
 
   // 外部直接占真 runExclusive 锁验证
@@ -820,7 +822,9 @@ test("runLocalDrawCommand：出图成功把 genRef 写进会话历史，同会�
   assert.doesNotMatch(String(completionsSeen[0]!.messages.at(-1)!.content), /【可看图片】/);
 
   // 第 2 轮：历史 genRef 暴露 look，本地模型先 look 再 draw；本轮附图（inbound/）也一并列出
-  writeFileSync(join(mediaRoot, "inbound", "1700000000000-abc123.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]));
+  const chatRoot1 = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:private:1")!;
+  mkdirSync(join(chatRoot1, "inbound"), { recursive: true });
+  writeFileSync(join(chatRoot1, "inbound", "1700000000000-abc123.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]));
   const r2 = await runLocalDrawCommand(deps, {
     chatKey: "qq:private:1",
     command: { kind: "draw", text: "换成双马尾" },

@@ -283,6 +283,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       drawerFallbacksOf: (conversationId) => modelsForChat(chatKeyFor(conversationId)).fallbacks.drawer.map(modelRefOf),
       promptRoot: config.promptRoot,
       mediaRoot: config.mediaRoot,
+      sandboxRoot: config.sandboxRoot,
       tagsCsv: join(HOME, "danbooru.csv"),
       searchKey: resolveDeepSeekSearchKey(modelSelection.main.credentialsPath),
       geminiSearch: resolveGeminiSearchConfig(modelSelection.main.configSource, modelSelection.main.credentialsPath),
@@ -491,6 +492,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         chatKeys,
         registry,
         mediaRoot: config.mediaRoot,
+        sandboxRoot: config.sandboxRoot,
         chatlog,
       }),
       react: createReact({

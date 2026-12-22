@@ -3,8 +3,7 @@
  *
  * 一会话一持久沙盒树改造后：
  *  - fish 与 yugang-sandbox 共享绑定挂载 `./var/sandbox/<chatDir>/`，同会话所有临时静态数据与 Agent 零拷贝互读互写；
- *  - 彻底删除跨容器二进制搬运（autoStageMediaForSandbox / isBlockedImportPath* / resolveImportSource）；
- *  - 为防 Task 3 中间提交断链，暂留 4 个薄兼容壳（exportSandboxFileToMedia / destroySandboxScope / splitSandboxRef / mainSandboxScopeOf），Task 4 全量迁移后一并删除。
+ *  - 彻底删除跨容器二进制搬运（autoStageMediaForSandbox / isBlockedImportPath* / resolveImportSource）与销毁/导出兼容壳。
  */
 import { isAbsolute } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -59,37 +58,6 @@ export function validateExportPath(raw: string): string {
     throw new Error("sandbox_export_path");
   }
   return segments.join("/");
-}
-
-// =====================================================================================
-// Task 3 → Task 4 过渡薄兼容壳（Task 4 迁完全部调用方后一并删除）
-// =====================================================================================
-
-/** @deprecated Task 4 移除。 */
-export function mainSandboxScopeOf(conversationId: ConversationId | string): string {
-  return `conv:${String(conversationId)}`;
-}
-
-/** @deprecated Task 4 移除。 */
-export function splitSandboxRef(raw: string): { ref: string; explicit: boolean } {
-  return raw.startsWith("sandbox:")
-    ? { ref: raw.slice("sandbox:".length), explicit: true }
-    : { ref: raw, explicit: false };
-}
-
-/** @deprecated Task 4 移除；共享卷直读写不再需要跨容器导出。 */
-export async function exportSandboxFileToMedia(_options: unknown): Promise<{ relMediaPath: string; bytes: number } | undefined> {
-  return undefined;
-}
-
-/** @deprecated Task 4 移除；持久沙盒不再随会话重置销毁。 */
-export async function destroySandboxScope(
-  _client: SandboxClient | undefined,
-  _scopeKey: string,
-  _signal?: AbortSignal,
-  _onError?: (err: unknown) => void,
-): Promise<boolean> {
-  return true;
 }
 
 // =====================================================================================

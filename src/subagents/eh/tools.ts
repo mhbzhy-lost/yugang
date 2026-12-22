@@ -44,6 +44,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { clearSeenLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { preprocessForSauceNao, searchSauceNao, type SauceNaoSearchResult } from "../../external/saucenao.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
@@ -176,6 +177,9 @@ interface MutableTracker {
 export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: SubagentTool[]; tracker: EhEvidenceTracker } {
   const tracker: MutableTracker = { mediaPaths: [], filePaths: [], calls: 0, okCalls: 0 };
   const mediaRoot = input.deps.mediaRoot;
+  const chatKey = input.deps.chatKeyOf?.(input.conversationId) ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, mediaRoot), chatKey) : undefined;
+  const artifactRoot = chatRoot ?? mediaRoot;
   const jobId = input.jobId;
   const messages = input.deps.prompts.messages;
   // search 的代理回退读 deps.xSearchProxy（与主鱼 search 工具、调研子代理同口径）；内核级桩只给测试用
@@ -237,7 +241,12 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
             // 3) 配额：同一任务最多成功 EH_SAUCENAO_MAX_PER_JOB 次（被拒不扣成功次数）
             if (sauceNaoOk >= EH_SAUCENAO_MAX_PER_JOB) throw new Error(messages["research_eh_saucenao_used"] ?? "research_eh_saucenao_used");
             // 4) 围栏读图 → 去截屏纯色边 → 压成 JPEG → multipart POST（api_key 只在 URL 里，错误文案由客户端先抹掉）
-            const image = await sauceNaoPreprocess(ref, mediaRoot, toolCtx.signal);
+            let sauceRoot = mediaRoot;
+            if (chatRoot) {
+              const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: mediaRoot, relPath: ref });
+              if (resolved.ok) sauceRoot = resolved.root;
+            }
+            const image = await sauceNaoPreprocess(ref, sauceRoot, toolCtx.signal);
             const result = await searchSauceNao({
               apiKey: sauceNaoKey,
               image,
@@ -270,10 +279,10 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
           tracker.okCalls += 1;
           const textOutput = result.output.map((item) => item.text).join("\n");
           const verifiedUrls = [...seenLinksOf(jobId)].filter((url) => !before.has(url));
-          const mediaPaths = extractEhMediaPaths(textOutput, mediaRoot);
+          const mediaPaths = extractEhMediaPaths(textOutput, artifactRoot);
           for (const rel of mediaPaths) if (!tracker.mediaPaths.includes(rel)) tracker.mediaPaths.push(rel);
           // pack 成品压缩包只进 filePaths 供 /eh 直发文件，绝不进 mediaPaths（zip 不是图，say_media 发不出）
-          for (const rel of extractEhPackFiles(textOutput, mediaRoot)) if (!tracker.filePaths.includes(rel)) tracker.filePaths.push(rel);
+          for (const rel of extractEhPackFiles(textOutput, artifactRoot)) if (!tracker.filePaths.includes(rel)) tracker.filePaths.push(rel);
           return { text: textOutput, verifiedUrls, mediaPaths };
         } catch (error) {
           const text = error instanceof Error ? error.message : String(error);

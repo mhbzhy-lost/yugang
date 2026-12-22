@@ -197,7 +197,7 @@ test("迁移完整: 全部目标文件已改用 src/lib 且不再保留私有副
     "src/slang/embed.ts": ["abort", "http", "redact"],
     "src/memory/vectors.ts": ["abort", "fs"],
     "src/external/bili-client.ts": ["fs", "http"],
-    "src/sandbox/client.ts": ["abort", "http", "redact"],
+    // src/sandbox/client.ts 保持零跨目录 import 不变量（随容器代码挂载进无网 sidecar）
   };
   const privateCopyRe =
     /\b(?:function|const|let|class)\s+(?:toAbortError|isAbortError|writeJsonAtomic|writeIndexAtomic|readBodyCapped|readBoundedBytes|readBiliBodyCapped|readResponseTextCapped|readResponseBodyCapped|readBodyBounded|redactSecrets)\b/;

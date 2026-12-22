@@ -162,6 +162,8 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   /** `/eh` 子代理的受控沙盒（`${conversationId}#eh` 命名空间，按群复用）：与主鱼 sandbox_* 同源取 SANDBOX_URL；测试注入 sandboxClient 桩。 */
   sandboxUrl?: string;
   sandboxClient?: SandboxClient;
+  /** 按会话持久沙盒根目录（`<sandboxRoot>/<chatDir>/`）。 */
+  sandboxRoot?: string;
   /** `/eh` 子代理辅助联网搜索 `search`（反查中文译名 → EH tag）：与主鱼 search 工具 / 新闻模块同源取凭据，未配置时不出现该键。 */
   searchKey?: string;
   geminiSearch?: GeminiSearchConfig;
@@ -223,6 +225,7 @@ function drawDepsOf(
   };
   return {
     mediaRoot: deps.mediaRoot,
+    ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
     tagsCsv: deps.tagsCsv ?? join(deps.homeDir, "danbooru.csv"),
     drawEnabled: deps.drawEnabled,
     drawBackend: deps.drawBackend,
@@ -346,6 +349,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           getFish: () => fish,
           drainLoop: deps.drainLoop,
           mediaRoot: deps.mediaRoot,
+          ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
           ...(deps.agentsRoot ? { agentsRoot: deps.agentsRoot } : {}),
           ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled } : {}),
           ...(deps.ehChainOf ? { ehChainOf: deps.ehChainOf } : {}),
@@ -376,6 +380,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
           getFish: () => fish,
           drainLoop: deps.drainLoop,
           mediaRoot: deps.mediaRoot,
+          ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
           master: deps.master,
           ...(deps.avscanCooldown ? { cooldown: deps.avscanCooldown } : {}),
           ...(deps.avscanCooldownSeconds !== undefined ? { cooldownSeconds: deps.avscanCooldownSeconds } : {}),
@@ -443,6 +448,8 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
         text: msg.text,
         quotedImages: msg.quoted?.images,
         mediaRoot: deps.mediaRoot,
+        ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
+        chatKey: msg.chatKey,
         messages: fish.prompts.messages,
       });
       await fish.enqueue(conv.id, {

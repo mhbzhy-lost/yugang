@@ -17,6 +17,7 @@
  */
 import { extname, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
 import { MODELS_CONFIG_PATH } from "../../paths.ts";
@@ -127,7 +128,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
    * 不跟随符号链接、按真实字节魔数定类型且与后缀一致、通道认这个类型、单张与聚合体积、张数。
    * 返回的 bytes 是原始文件内容，只在内存里过一遍直接交给后台适配器。
    */
-  const prepareReferences = (provider: DrawRemoteProvider, rawImages: readonly string[]): DrawRemoteReferenceImage[] => {
+  const prepareReferences = (provider: DrawRemoteProvider, rawImages: readonly string[], chatRoot: string | undefined): DrawRemoteReferenceImage[] => {
     const refs = rawImages.map((raw) => (typeof raw === "string" ? raw.trim().replace(/^\[|\]$/g, "") : ""));
     const maxImages = MAX_REFERENCE_IMAGES_BY_PROVIDER[provider];
     if (refs.length > maxImages) throw badRef(refs[maxImages] ?? "");
@@ -136,16 +137,25 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
     const images: DrawRemoteReferenceImage[] = [];
     let total = 0;
     for (const ref of refs) {
-      const full = resolve(root, ref);
-      const rel = ref ? relative(root, full).split(sep).join("/") : "";
-      // 前缀白名单按解算后的相对路径判（./inbound/x 与 inbound/../browser/x 都先归一）；命中白名单即必然在媒体目录内
-      const fence = REFERENCE_PREFIXES.some((prefix) => rel.startsWith(prefix)) ? fenceReadablePath(root, full) : undefined;
-      if (!fence?.ok) throw badRef(ref);
-      const bytes = readBoundedFile(fence.real, MAX_REFERENCE_BYTES);
+      const normalized = ref.replaceAll("\\", "/").replace(/^(\.\/)+/, "");
+      let real: string | undefined;
+      if (REFERENCE_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+        if (chatRoot) {
+          const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: normalized });
+          if (resolved.ok) real = resolved.real;
+        } else {
+          const full = resolve(root, ref);
+          const rel = ref ? relative(root, full).split(sep).join("/") : "";
+          const fence = REFERENCE_PREFIXES.some((prefix) => rel.startsWith(prefix)) ? fenceReadablePath(root, full) : undefined;
+          if (fence?.ok) real = fence.real;
+        }
+      }
+      if (!real) throw badRef(ref);
+      const bytes = readBoundedFile(real, MAX_REFERENCE_BYTES);
       if (!bytes || bytes.length === 0) throw badRef(ref);
       const magic = sniffImageMagic(bytes.subarray(0, 16));
       const mime = magic ? MIME_BY_MAGIC[magic.ext] : undefined;
-      if (!mime || mime !== MIME_BY_EXT[extname(full).toLowerCase()] || !accepted.includes(mime)) throw badRef(ref);
+      if (!mime || mime !== MIME_BY_EXT[extname(real).toLowerCase()] || !accepted.includes(mime)) throw badRef(ref);
       total += bytes.length;
       if (totalLimit !== undefined && total > totalLimit) throw badRef(ref);
       images.push({ mimeType: mime, bytes });
@@ -173,6 +183,8 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
 
       const convId = api.conversationId;
       const convKey = String(convId);
+      const chatKey = deps.chatKeyOf?.(convKey) ?? deps.sessionScopeOf?.(convKey)?.chatKey;
+      const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
       const slotKey = deps.chatKeyOf?.(convKey) ?? convKey;
       if (inflight.has(slotKey)) throw new Error(say("inflight"));
       if (lastRound.get(convKey) === round) throw new Error(say("used"));
@@ -184,7 +196,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
       const provider = config.provider;
       const model = config.models[provider] || DRAW_REMOTE_DEFAULTS.models[provider];
       const rawPrompt = typeof args.prompt === "string" ? args.prompt : "";
-      const images = prepareReferences(provider, args.images ?? []);
+      const images = prepareReferences(provider, args.images ?? [], chatRoot);
       const modelsPath = deps.modelsPath ?? MODELS_CONFIG_PATH;
 
       // 比例白名单与通道能力：gemini 不支持 9:19.5，同步阶段即拒（不进后台队列、不锁轮，同轮可改 9:16 重试）；gpt 忽略比例
@@ -288,7 +300,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
             prompt: cleanedPrompt,
             ...(images.length > 0 ? { images } : {}),
             ...(aspectRatio !== undefined ? { aspectRatio } : {}),
-            mediaRoot: deps.mediaRoot,
+            mediaRoot: chatRoot ?? deps.mediaRoot,
             modelsPath,
             timeoutMs: DRAW_REMOTE_TIMEOUT_MS,
             signal: jobController.signal,

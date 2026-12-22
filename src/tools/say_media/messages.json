@@ -1,4 +1,3 @@
 {
-  "say_media_inbox": "meme-inbox 里的图不能直接发：先 look 看一眼，再用 meme_add 收进库，然后从库里发",
-  "say_media_browser": "browser/ 目录下的浏览器截图不能发到群里，这个目录没有直发出口；需要的话用文字转述页面内容"
+  "say_media_inbox": "meme-inbox 里的图不能直接发：先 look 看一眼，再用 meme_add 收进库，然后从库里发"
 }

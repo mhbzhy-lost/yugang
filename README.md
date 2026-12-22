@@ -62,8 +62,7 @@
 - **每个工具是一个狭窄的函数**：确定的入参、确定的路径、确定的副作用。想让它危险，
   得有人显式写一行危险的代码，而不是模型自己拼一条命令。
 - **沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar（2026-12-22 起只供 `/coding`、`dispatch_coding` 与 Clean 子代理使用，主鱼工具面不再直供）**：主鱼进程内没有任何仓库 / 磁盘读写工具，
-  每个任务自带隔离工作区（`/coding` 与 `dispatch_coding` 为 `coding:<chatKey>:<epoch>`，Clean 子代理 `job:<agent>:<id>`；主鱼 `conv:<会话 id>` 作用域仅剩 `/new` 兜底清理），外部文件只在正文引用时按原始字节透明同步（凭据 / 备份 / 跨群 `DATA_HOME`
-  在词法路径与 realpath 双侧硬封禁），产物经 `say_media` / `look` 无感导出，会话销毁走 `POST /session/destroy`；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
+  每个聊天会话（含 `/coding`、`dispatch_coding`、`research`、`eh`、`browser` 截图及入站/生成媒体）共用同一持久目录 `./var/sandbox/<chatDir>/`（定时新闻等系统任务使用独立 `_system_*` 目录并在结束时清理），sidecar 内经 Linux Landlock LSM 内核隔离防跨会话读取；公共目录仅保留 `var/media/{memes,meme-inbox,personas}`（永久），临时媒体统一按 7 天过期清理；`say_media` / `look` / `say_voice` / `emit` 按当前会话沙盒根优先解析（旧全局临时目录 7 天过渡期只读回退，绝不回退 `browser/`）；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
 - **工具说明全在 `src/tools/<name>/TOOL.md` + `schema.json`**：加一个工具 = 一个四件套目录 + loader 名单一行，没有第三种位置。
 
 **唯一能读媒体图片的是 `look`**，它只能读 `MEDIA_ROOT` 里的图片，**普通一轮最多 2 张**。

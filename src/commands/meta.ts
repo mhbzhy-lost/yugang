@@ -5,6 +5,7 @@
  * IMAGE_REF_PATTERN 自带独立常量，不从 runtime.ts 导入（runtime.ts 依赖本模块，反向引用会成环）。
  */
 import { resolve } from "node:path";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
 
@@ -29,9 +30,11 @@ export function extractMetaReplyItems(input: {
   text: string;
   quotedImages?: readonly string[];
   mediaRoot: string;
+  sandboxRoot?: string;
+  chatKey?: string;
   messages: Record<string, string>;
 }): string[] {
-  const { text, quotedImages, mediaRoot, messages } = input;
+  const { text, quotedImages, mediaRoot, sandboxRoot, chatKey, messages } = input;
   const refs: string[] = [];
   for (const ref of quotedImages ?? []) {
     if (ref && !refs.includes(ref)) refs.push(ref);
@@ -47,9 +50,15 @@ export function extractMetaReplyItems(input: {
   }
   const targetRef = refs[0]!;
   const root = resolve(mediaRoot);
-  const full = resolve(root, targetRef);
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), chatKey) : undefined;
   try {
-    const { bytes } = readLookImage(root, full, targetRef, META_MAX_BYTES, messages, true);
+    const resolved = chatRoot
+      ? resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: targetRef })
+      : ({ ok: true, root, full: resolve(root, targetRef), real: resolve(root, targetRef), fromLegacy: true } as const);
+    if (!resolved.ok) {
+      throw new Error(messages["look_missing"] ?? targetRef);
+    }
+    const { bytes } = readLookImage(resolved.root, resolved.full, targetRef, META_MAX_BYTES, messages, true);
     const extracted = formatPngMetadata(
       bytes,
       targetRef,

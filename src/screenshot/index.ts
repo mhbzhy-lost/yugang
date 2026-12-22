@@ -63,6 +63,8 @@ export interface QqScreenshotServiceDeps {
   rendererUrl: string;
   rendererToken?: string;
   screenshotsRoot?: string;
+  /** 按群号现解析本会话截图目录（`<sandboxRoot>/<chatDir>/screenshots`）；优先于静态 screenshotsRoot。 */
+  screenshotsRootOf?: (groupId: string) => string;
   avatarsRoot?: string;
   /** `screenshot.maxMessages`（缺省 12）；宿主传懒取值以跟随热配置（每次截图现读）。 */
   maxMessages?: number | (() => number);
@@ -130,10 +132,11 @@ export function createQqScreenshotService(deps: QqScreenshotServiceDeps): Render
         theme,
         ...(req.groupName ? { groupName: req.groupName } : {}),
       }, fetchDeps, signal);
+      const targetScreenshotsRoot = deps.screenshotsRootOf?.(groupId) ?? screenshotsRoot;
       const rendered = await renderQqMessagesPng(payload, {
         rendererUrl: deps.rendererUrl,
         ...(deps.rendererToken ? { rendererToken: deps.rendererToken } : {}),
-        screenshotsRoot,
+        screenshotsRoot: targetScreenshotsRoot,
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         now,
         ...(deps.renderTimeoutMs !== undefined ? { timeoutMs: deps.renderTimeoutMs } : {}),

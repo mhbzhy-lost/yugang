@@ -12,6 +12,7 @@ import {
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
@@ -1130,6 +1131,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         undefined,
         undefined,
         background,
+        chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
       );
       // 视频 / 链接语境从结构化消息按到达顺序判定（背景未读 + 本组），绝不拿 roundContext.seen（渲染正文）去猜：
       // 同人先发 B 站视频、紧接着评论一句，两条紧邻才算「在聊这个视频」
@@ -1357,9 +1359,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         for (const match of item.text.matchAll(IMAGE_REF_PATTERN)) pushRef(match[1] ?? "");
         for (const ref of item.quoted?.images ?? []) pushRef(ref);
       }
+      const shardChatRoot = chatSandboxRoot(config.sandboxRoot, chatKey);
       const imagePlan = await planInlineImages(refs, config.mediaRoot, inline, fish.prompts.messages, undefined, undefined, {
         maxImages: SHARD_INLINE_IMAGE_MAX,
         maxGifFrames: SHARD_GIF_MAX_FRAMES,
+        ...(shardChatRoot ? { chatRoot: shardChatRoot } : {}),
       });
       // look 兜底判定与 planRoundImages 同口径：非内联模式下，直发非 GIF 图或被引图没有编号（看不了）才需要 look；
       // 直发 GIF 有静默收图轮负责，不出 look 提示（与 answer 轮一致）；inline 模式下 look 直接附图块，同样不需要 look 提示

@@ -26,7 +26,7 @@ const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { createConfigTool } = await import("../src/tools/config/tool.ts");
 const { createSayMediaTool } = await import("../src/tools/say_media/tool.ts");
-const { isBlockedImportPath } = await import("../src/tools/sandbox-shared.ts");
+const { chatSandboxRoot } = await import("../src/channel/chat-sandbox.ts");
 const { DEFAULT_LIMITS } = await import("../src/egress/policy.ts");
 delete process.env.YUGANG_FISH_CONFIG;
 
@@ -103,22 +103,26 @@ test("config 工具 set browserScreenshotSend（顶层与点路径）被白名�
   assert.doesNotMatch(read.output.map((o) => o.text).join("\n"), new RegExp(RETIRED_KEY));
 });
 
-test("say_media 对 browser/ 截屏无条件硬拒绝（群聊也不例外），且沙盒透明同步仍封禁 browser/ 导入", async () => {
+test("say_media 对本会话 browser/ 截图放行，绝不回退读取旧全局 var/media/browser/，且 dead key say_media_browser 已移除", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-bsd-media-"));
+  const sandboxRoot = mkdtempSync(join(tmpdir(), "yg-bsd-sandbox-"));
   try {
     mkdirSync(join(mediaRoot, "browser", "run1"), { recursive: true });
     mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
-    writeFileSync(join(mediaRoot, "browser", "run1", "step-01.png"), PNG);
+    writeFileSync(join(mediaRoot, "browser", "run1", "legacy.png"), PNG);
     writeFileSync(join(mediaRoot, "inbound", "a.png"), PNG);
 
+    const chatRoot = chatSandboxRoot(sandboxRoot, "qq:group:659976571")!;
+    mkdirSync(join(chatRoot, "browser", "run1"), { recursive: true });
+    writeFileSync(join(chatRoot, "browser", "run1", "step-01.png"), PNG);
+
     const { prompts, manifests } = loadToolSurface();
-    const browserMessage = prompts.messages["say_media_browser"] ?? "say_media_browser";
-    assert.match(browserMessage, /browser\//);
-    assert.doesNotMatch(browserMessage, /开关|未开启|放开|开启/, "固定拒绝文案不得引导模型去开已不存在的开关");
+    assert.equal(Object.hasOwn(prompts.messages, "say_media_browser"), false, "死键 say_media_browser 必须移除");
 
     const sayMedia = createSayMediaTool(manifests.get("say_media")!, {
       prompts,
       mediaRoot,
+      sandboxRoot,
       limits: { ...DEFAULT_LIMITS, mediaRoot },
       sessionScopeOf: () => ({ chatKey: "qq:group:659976571", persona: "默认" }),
       triggerOf: () => ({ messageId: 1, mentionsBot: false, reply: false, kind: "answer" }),
@@ -131,29 +135,25 @@ test("say_media 对 browser/ 截屏无条件硬拒绝（群聊也不例外），
       snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["r1"] } } : undefined),
       commit: async (fn: (tx: unknown) => Promise<void>) => fn({ appendEntry: async () => ({ id: 1 }), doc: async () => ({ queue: outbox }) }),
     };
+    // 旧全局 var/media/browser/ 绝不被兼容回退读取
     for (const ref of [
-      "browser/run1/step-01.png",
-      "inbound/../browser/run1/step-01.png",
-      "Browser/run1/step-01.png",
-      "BROWSER/run1/step-01.png",
+      "browser/run1/legacy.png",
+      "inbound/../browser/run1/legacy.png",
     ]) {
       await assert.rejects(
         () => sayMedia.execute({ media: ref } as never, sayApi as never, {} as never),
-        new RegExp(browserMessage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-        `${ref} 必须被无条件拒绝`,
+        `${ref} 不得回退读取旧全局 mediaRoot/browser/`,
       );
     }
-    assert.deepEqual(outbox, [], "被拒的 say_media 不得入队任何出站消息");
-    // 对照：非围栏目录的正常图片仍可发
-    await sayMedia.execute({ media: "inbound/a.png" } as never, sayApi as never, {} as never);
-    assert.equal(outbox.length, 1, "inbound/ 正常图片应照常放行");
-
-    // 透明同步静态围栏保留：媒体根内的 browser/ 不得同步进沙盒洗白
-    for (const ref of ["browser/run1/step-01.png", "Browser/run1/step-01.png", "BROWSER/run1/step-01.png"]) {
-      assert.equal(isBlockedImportPath(join(mediaRoot, ref), mediaRoot), true, `沙盒透明同步应封禁 ${ref}`);
-    }
-    assert.equal(isBlockedImportPath(join(mediaRoot, "inbound", "a.png"), mediaRoot), false, "inbound/ 不受围栏影响");
+    assert.deepEqual(outbox, [], "旧全局 browser/ 不得入队");
+    // 本会话沙盒中的 browser/ 截图正常放行
+    await sayMedia.execute({ media: "browser/run1/step-01.png" } as never, { ...sayApi, callId: "call-chat-browser" } as never, {} as never);
+    assert.equal(outbox.length, 1, "本会话沙盒 browser/ 截图应照常放行");
+    // 对照：旧全局 inbound/ 仍按过渡期只读回退放行
+    await sayMedia.execute({ media: "inbound/a.png" } as never, { ...sayApi, callId: "call-legacy-inbound" } as never, {} as never);
+    assert.equal(outbox.length, 2, "inbound/ 正常图片应照常放行");
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(sandboxRoot, { recursive: true, force: true });
   }
 });

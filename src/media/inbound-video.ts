@@ -37,7 +37,9 @@ export class InboundVideoStore {
   readonly root: string;
   #rounds = new Map<string, { conversationId: string; chatKey: string; refs: ReadonlySet<string> }>();
   #seenCache = new Map<string, Array<{ ref: string; expiresAt: number }>>();
-  constructor(mediaRoot: string) { this.root = resolve(mediaRoot, "inbound-video"); }
+  constructor(mediaRoot: string, explicitRoot?: string) {
+    this.root = explicitRoot ? resolve(explicitRoot) : resolve(mediaRoot, "inbound-video");
+  }
 
   #group(chatKey: string): string {
     const address = parseChatAddress(chatKey);

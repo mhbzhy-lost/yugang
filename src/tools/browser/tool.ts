@@ -26,7 +26,7 @@ import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { roundScopeKey, ScopeStateTable } from "../kernel-scope.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
-import { mainSandboxScopeOf, resolveSandboxClient } from "../sandbox-shared.ts";
+import { resolveSandboxClient } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 
 const MAX_TASK_CHARS = 2000;
@@ -266,7 +266,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         const sandboxDir = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), resolvedChatKey);
         const sandboxSink = createBrowserSandboxSink({
           runId,
-          conversationId: mainSandboxScopeOf(api.conversationId),
+          conversationId: resolvedChatKey ?? convKey,
           ...(sandboxDir ? { sandboxDir } : {}),
           sandboxClient,
           extraSecrets,

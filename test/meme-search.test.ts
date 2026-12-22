@@ -241,6 +241,7 @@ function makeToolEnv(mediaRoot: string, opts?: { memeEmbedder?: EmbeddingClient;
     prompts,
     mediaRoot,
     limits: { ...DEFAULT_LIMITS, mediaRoot },
+    chatKeyOf: () => "qq:group:1",
     now: opts?.now ?? (() => 10_000),
     memeCooldownMs: opts?.memeCooldownMs ?? 0,
     ...(opts?.memeEmbedder ? { memeEmbedder: opts.memeEmbedder } : {}),

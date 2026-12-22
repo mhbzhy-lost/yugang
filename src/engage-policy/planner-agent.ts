@@ -19,6 +19,7 @@
  */
 import type { UserMessage } from "@earendil-works/pi-ai";
 import { AGENTS_ROOT } from "../paths.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { gifTagOf, groupTitleText, imageTagOf } from "../channel/model-input.ts";
@@ -416,6 +417,8 @@ export interface EngagePlannerOptions {
   readonly isWatched?: (userId: string | number) => boolean;
   /** 媒体根目录（`state.config.mediaRoot`）：传了才允许裁判直读 inbound 附图（读盘压缩，3 张 / GIF 2 帧预算）。 */
   readonly mediaRoot?: string;
+  readonly sandboxRoot?: string;
+  readonly chatKey?: string;
   /** 测试注入：覆盖缺省的 `planInlineImages` + `shrinkForModelAsync` 附图规划器。 */
   readonly planImages?: PlannerImagePlanner;
 }
@@ -477,7 +480,7 @@ export function collectPlannerImageRefs(items: readonly PolicyChatMessage[], rec
 /** 附图规划器（缺省 planInlineImages + shrinkForModelAsync）：拿到未缓存 refs、mediaRoot、合并后的准备 signal 与预算。 */
 export type PlannerImagePlanner = (
   refs: readonly string[],
-  options: { readonly mediaRoot: string; readonly signal: AbortSignal; readonly limits: Readonly<InlineImageLimits> },
+  options: { readonly mediaRoot: string; readonly chatRoot?: string; readonly signal: AbortSignal; readonly limits: Readonly<InlineImageLimits> },
 ) => Promise<InlineImagePlan>;
 
 /** 缺省规划器的 GIF 抽帧：把准备阶段的合并 signal（外部 abort ∥ 独立超时）透传给 `extractGifFramesAsync`——超时 / 取消时
@@ -486,7 +489,7 @@ export function plannerGifFramesOf(signal: AbortSignal): (file: string, maxFrame
   return (file, maxFrames) => extractGifFramesAsync(file, maxFrames, { signal });
 }
 
-const defaultPlanImages: PlannerImagePlanner = (refs, { mediaRoot, signal, limits }) =>
+const defaultPlanImages: PlannerImagePlanner = (refs, { mediaRoot, chatRoot, signal, limits }) =>
   planInlineImages(
     refs,
     mediaRoot,
@@ -494,7 +497,7 @@ const defaultPlanImages: PlannerImagePlanner = (refs, { mediaRoot, signal, limit
     {},
     (input) => shrinkForModelAsync({ file: input.file, signal: input.signal ?? signal }),
     plannerGifFramesOf(signal),
-    limits,
+    { ...limits, ...(chatRoot ? { chatRoot } : {}) },
   );
 
 /**
@@ -548,8 +551,16 @@ async function preparePlannerTask(options: EngagePlannerOptions): Promise<string
       const prepMs = Math.min(PLANNER_IMAGE_PREP_MAX_MS, Math.max(500, Math.floor((options.timeoutMs ?? PLANNER_TIMEOUT_MS) / 2)));
       const budget = AbortSignal.timeout(prepMs);
       const signal = options.signal !== undefined ? AbortSignal.any([options.signal, budget]) : budget;
+      const chatRoot = options.chatKey
+        ? chatSandboxRoot(effectiveSandboxRoot(options.sandboxRoot, options.mediaRoot), options.chatKey)
+        : undefined;
       try {
-        const planning = (options.planImages ?? defaultPlanImages)(refs, { mediaRoot: options.mediaRoot, signal, limits: PLANNER_INLINE_IMAGE_LIMITS });
+        const planning = (options.planImages ?? defaultPlanImages)(refs, {
+          mediaRoot: options.mediaRoot,
+          ...(chatRoot ? { chatRoot } : {}),
+          signal,
+          limits: PLANNER_INLINE_IMAGE_LIMITS,
+        });
         // 竞速落败后迟到的 rejection 结果已丢弃：先挂一个空 catch，绝不让它变成 unhandledRejection
         planning.catch(() => {});
         const plan = await raceAbort(planning, signal);

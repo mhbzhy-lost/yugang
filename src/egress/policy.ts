@@ -6,6 +6,7 @@
  */
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve, sep } from "node:path";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import { fenceReadablePath } from "../tools/fs-shared.ts";
 
 export interface EgressLimits {
@@ -367,6 +368,58 @@ function landsInForbiddenMediaDir(root: string, full: string): boolean {
   } catch {
     return false;
   }
+}
+
+const GLOBAL_MEDIA_ROOT_DIRS: ReadonlySet<string> = new Set(["memes", "personas"]);
+
+export type OutboundTargetResult =
+  | { ok: true; root: string; full: string; real: string; fromLegacy: boolean }
+  | { ok: false; reason: "meme_inbox" | "outside" | "missing" | "link" };
+
+/**
+ * 双根出站路径解析器（`say_media`、`say_voice`、`commands/eh.ts` 与 `emit.ts` 共用，覆盖 `media` / `voice` / `file`）：
+ *  - `meme-inbox/*`：硬拒（`meme_inbox`）；
+ *  - `memes/*` 与 `personas/*`：直走全局 `mediaRoot`；
+ *  - 其余相对路径（含本会话 `browser/<runId>/step-NN.png`）：走当前会话 `chatSandboxRoot`，
+ *    仅 `missing` 时对 `LEGACY_FALLBACK_MEDIA_DIRS`（不含 `browser/`）只读回退旧全局 `mediaRoot`。
+ *    非法/缺失 `chatKey` 一律 fail-closed 返回 `outside`。
+ */
+export function resolveOutboundTarget(opts: {
+  sandboxRoot?: string;
+  mediaRoot: string;
+  chatKey?: string;
+  relPath: string;
+}): OutboundTargetResult {
+  if (typeof opts.relPath !== "string" || opts.relPath.includes("\0")) {
+    return { ok: false, reason: "outside" };
+  }
+  const normalized = opts.relPath.trim().replaceAll("\\", "/");
+  if (normalized.length === 0 || normalized.startsWith("/")) {
+    return { ok: false, reason: "outside" };
+  }
+  const parts = normalized.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (parts.length === 0 || parts.some((s) => s === "..")) {
+    return { ok: false, reason: "outside" };
+  }
+  const firstSeg = parts[0]!.toLowerCase();
+  if (firstSeg === "meme-inbox") {
+    return { ok: false, reason: "meme_inbox" };
+  }
+  const mediaRootResolved = resolve(opts.mediaRoot);
+  if (GLOBAL_MEDIA_ROOT_DIRS.has(firstSeg)) {
+    const full = resolve(mediaRootResolved, normalized);
+    if (full !== mediaRootResolved && !full.startsWith(mediaRootResolved + sep)) {
+      return { ok: false, reason: "outside" };
+    }
+    const fence = fenceReadablePath(mediaRootResolved, full);
+    if (!fence.ok) return fence;
+    return { ok: true, root: mediaRootResolved, full, real: fence.real, fromLegacy: false };
+  }
+  const chatRoot = chatSandboxRoot(effectiveSandboxRoot(opts.sandboxRoot, mediaRootResolved), opts.chatKey);
+  if (!chatRoot) {
+    return { ok: false, reason: "outside" };
+  }
+  return resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: mediaRootResolved, relPath: normalized });
 }
 
 /**

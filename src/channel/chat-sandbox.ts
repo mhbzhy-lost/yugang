@@ -24,8 +24,8 @@ function fenceReadableInRoot(root: string, full: string): { ok: true; real: stri
   let realRoot: string;
   try {
     realRoot = realpathSync(root);
-  } catch {
-    return { ok: false, reason: "outside" };
+  } catch (error) {
+    return { ok: false, reason: (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "outside" };
   }
   let st;
   try {

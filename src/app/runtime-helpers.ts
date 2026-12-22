@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { lstat, readdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { writeJsonAtomic } from "../lib/fs.ts";
 
 export { writeJsonAtomic };
@@ -133,9 +133,10 @@ export function createCompactQueue<T extends { compacted: boolean }>(): CompactQ
   };
 }
 
-const EXPIRABLE_MEDIA_DIRS = ["inbound", "gen", "voice", "browser", "eh"] as const;
+const EXPIRABLE_MEDIA_DIRS = ["inbound", "gen", "voice", "browser", "eh", "screenshots", "sandbox"] as const;
+const DEFAULT_VIDEO_META_TTL_MS = 24 * 60 * 60 * 1000;
 
-async function sweepExpiredDir(dirPath: string, cutoffMs: number): Promise<number> {
+async function sweepExpiredDir(dirPath: string, cutoffMs: number, removeEmptySubdirs = false): Promise<number> {
   let entries;
   try {
     entries = await readdir(dirPath, { withFileTypes: true });
@@ -154,7 +155,18 @@ async function sweepExpiredDir(dirPath: string, cutoffMs: number): Promise<numbe
     }
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
-      deleted += await sweepExpiredDir(full, cutoffMs);
+      deleted += await sweepExpiredDir(full, cutoffMs, removeEmptySubdirs);
+      if (removeEmptySubdirs) {
+        try {
+          const left = await readdir(full);
+          if (left.length === 0) {
+            const { rmdir } = await import("node:fs/promises");
+            await rmdir(full);
+          }
+        } catch {
+          /* 并发写入或已删则跳过 */
+        }
+      }
       continue;
     }
     if (!st.isFile()) continue;
@@ -170,13 +182,73 @@ async function sweepExpiredDir(dirPath: string, cutoffMs: number): Promise<numbe
   return deleted;
 }
 
-/** 仅清理 inbound/、gen/、voice/、browser/、eh/ 下的过期普通文件，绝不触碰 memes/、meme-inbox/、inbound-video/ 与符号链接。 */
-export async function cleanupExpiredMedia(mediaRoot: string, ttlMs: number, now = Date.now()): Promise<number> {
+export interface CleanupExpiredMediaOptions {
+  readonly sandboxRoot?: string;
+  readonly avatarsRoot?: string;
+  readonly inboundVideoRoot?: string;
+  readonly videoTtlMs?: number;
+}
+
+/**
+ * 统一清理过期临时数据（兼容既有双参数签名）：
+ *  - `sandboxRoot` 下所有 `<chatDir>` 过期普通文件（> ttlMs）与空子目录；
+ *  - `avatarsRoot`（> ttlMs）；
+ *  - `inboundVideoRoot`（> 24h）；
+ *  - `legacyMediaRoot/{inbound,gen,voice,browser,eh,screenshots,sandbox}`（> ttlMs，绝不触碰 `memes/`、`meme-inbox/`、`personas/` 与符号链接）。
+ */
+export async function cleanupExpiredMedia(
+  mediaRoot: string,
+  ttlMs: number,
+  now = Date.now(),
+  options: CleanupExpiredMediaOptions = {},
+): Promise<number> {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) return 0;
   const cutoffMs = now - ttlMs;
+  const { AVATARS_ROOT, INBOUND_VIDEO_ROOT, MEDIA_ROOT, SANDBOX_ROOT } = await import("../paths.ts");
   let total = 0;
+
   for (const sub of EXPIRABLE_MEDIA_DIRS) {
     total += await sweepExpiredDir(join(mediaRoot, sub), cutoffMs);
   }
+
+  const resolvedMedia = resolve(mediaRoot);
+  const sandboxRoot =
+    options.sandboxRoot !== undefined && options.sandboxRoot.trim().length > 0
+      ? resolve(options.sandboxRoot)
+      : resolvedMedia === MEDIA_ROOT
+        ? SANDBOX_ROOT
+        : join(resolvedMedia, ".chat-sandbox");
+  let chatDirs;
+  try {
+    chatDirs = await readdir(sandboxRoot, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+    chatDirs = [];
+  }
+  for (const entry of chatDirs) {
+    const full = join(sandboxRoot, String(entry.name));
+    let st;
+    try {
+      st = await lstat(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    total += await sweepExpiredDir(full, cutoffMs, true);
+  }
+
+  const avatarsRoot = options.avatarsRoot ?? (resolvedMedia === MEDIA_ROOT ? AVATARS_ROOT : undefined);
+  if (avatarsRoot) {
+    total += await sweepExpiredDir(avatarsRoot, cutoffMs);
+  }
+
+  const videoRoot = options.inboundVideoRoot ?? (resolvedMedia === MEDIA_ROOT ? INBOUND_VIDEO_ROOT : undefined);
+  if (videoRoot) {
+    const videoTtlMs = options.videoTtlMs ?? DEFAULT_VIDEO_META_TTL_MS;
+    if (Number.isFinite(videoTtlMs) && videoTtlMs > 0) {
+      total += await sweepExpiredDir(videoRoot, now - videoTtlMs);
+    }
+  }
+
   return total;
 }

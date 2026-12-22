@@ -13,6 +13,7 @@ import { configure, type Conversation, type ConversationId, type Extension, type
 import { ChatsDoc, GroupProfileDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
 import { sessionToolChangeFor } from "../tools/catalog.ts";
 import type { FishBase } from "./base.ts";
@@ -75,7 +76,9 @@ export function installGroup(
           }
         }
         const extension = effective === DEFAULT_PERSONA ? undefined : personaExtensions.get(effective);
-        const cwd = join(workspaceRoot, safeName(groupKey) + (extension ? `#${effective}` : ""));
+        const cwd =
+          (state.sandboxRoot ? chatSandboxRoot(state.sandboxRoot, groupKey) : undefined)
+          ?? join(workspaceRoot, safeName(groupKey) + (extension ? `#${effective}` : ""));
         mkdirSync(cwd, { recursive: true });
         const initialModel = resolveChatModel(options, groupKey);
         const groupProfileText = profile

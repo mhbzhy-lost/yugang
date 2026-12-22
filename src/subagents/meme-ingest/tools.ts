@@ -15,6 +15,7 @@
  * 工具的 name / description / parameters 来自 `agents/meme-ingest/tools.json`（`loadAgentBundle`），这里只接执行器。
  */
 import { join, resolve } from "node:path";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
@@ -139,6 +140,15 @@ const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.m
 export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManagerTools {
   const { deps, messages } = input;
   const root = resolve(deps.mediaRoot);
+  const chatKey = deps.chatKeyOf?.(input.conversationId) ?? deps.sessionScopeOf?.(input.conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
+  const sourceFor = (ref: string): { sourceRoot: string; source: string } | undefined => {
+    if (ref.startsWith("inbound/") && chatRoot) {
+      const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: ref });
+      return resolved.ok ? { sourceRoot: resolved.root, source: ref } : undefined;
+    }
+    return { sourceRoot: root, source: ref };
+  };
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
   const tracker: MemeManagerToolTracker = { added: [], updated: [], removed: [], duplicates: [], failed: [] };
   const allowed = new Set(input.refs.map(normalizeMemeIngestRef).filter((ref) => ref.length > 0));
@@ -202,7 +212,13 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       if ((input.lookDisabled ?? isLookDisabled)()) return err(say("dispatch_meme_ingest_look_disabled"));
       let read: ReturnType<typeof readLookImage>;
       try {
-        read = readLookImage(root, join(root, ref), ref, maxBytes, messages, false);
+        if (ref.startsWith("inbound/") && chatRoot) {
+          const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: ref });
+          if (!resolved.ok) throw new Error(messages["look_missing"] ?? ref);
+          read = readLookImage(resolved.root, resolved.full, ref, maxBytes, messages, false);
+        } else {
+          read = readLookImage(root, join(root, ref), ref, maxBytes, messages, false);
+        }
       } catch (error) {
         return lookFailed(ref, error instanceof Error ? error.message : String(error));
       }
@@ -301,7 +317,12 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       const tags = cleanTags(strList(args.tags));
       const problem = tagsProblem(tags);
       if (problem !== undefined) return err(problem);
-      const result = await addMeme({ mediaRoot: root, source: ref, caption, tags, maxBytes });
+      const source = sourceFor(ref);
+      if (source === undefined) {
+        tracker.failed.push({ ref, reason: "missing" });
+        return err(say("dispatch_meme_ingest_add_failed", { ref, reason: "missing" }));
+      }
+      const result = await addMeme({ mediaRoot: root, sourceRoot: source.sourceRoot, source: source.source, caption, tags, maxBytes });
       if (result.status === "added") {
         tracker.added.push(result.entry.file);
         return { text: say("dispatch_meme_ingest_add_done", { file: result.entry.file, caption: result.entry.caption, tags: result.entry.tags.join("、") }) };

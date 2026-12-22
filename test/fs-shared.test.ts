@@ -13,13 +13,10 @@ import { join } from "node:path";
 import { isBlockedRepoPath, fenceReadablePath, SAND_ROOT } from "../src/tools/fs-shared.ts";
 import { REPO_ROOT } from "../src/paths.ts";
 import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
+import { chatSandboxDirOf } from "../src/channel/chat-sandbox.ts";
 import {
   BASE_SANDBOX_TOOL_NAMES,
   execSandboxOpKernel,
-  mainSandboxScopeOf,
-  resetStagedMediaCacheForTest,
-  sandboxSessionIdOf,
-  subagentSandboxScopeOf,
 } from "../src/tools/sandbox-shared.ts";
 
 test("isBlockedRepoPath：凭据与备份按前缀 / 通配封禁（.env / .env.*、config/auth.json*、config/*.bak*）", () => {
@@ -95,10 +92,10 @@ test("fenceReadablePath：媒体读路径的符号链接围栏保持不变（最
   assert.equal(fenceReadablePath(root, root).ok, true);
 });
 
-/** 只记录 sessionId 与 op 的最小客户端桩：五件套的每一次调用都必须落在预期的作用域上。 */
-function recordingClient(): { client: SandboxClient; calls: Array<{ op: string; sessionId: string }> } {
-  const calls: Array<{ op: string; sessionId: string }> = [];
-  const record = (op: string, req: { sessionId: string }) => calls.push({ op, sessionId: req.sessionId });
+/** 只记录 scopeDir 与 op 的最小客户端桩：五件套的每一次调用都必须落在预期的作用域上。 */
+function recordingClient(): { client: SandboxClient; calls: Array<{ op: string; scopeDir: string }> } {
+  const calls: Array<{ op: string; scopeDir: string }> = [];
+  const record = (op: string, req: { scopeDir: string }) => calls.push({ op, scopeDir: req.scopeDir });
   const client: SandboxClient = {
     exec: async (req) => {
       record("exec", req);
@@ -120,54 +117,41 @@ function recordingClient(): { client: SandboxClient; calls: Array<{ op: string; 
       record("grep", req);
       return { matches: [], truncated: false };
     },
-    writeBinary: async (req) => {
-      record("writeBinary", req);
-      return { path: req.path, bytes: req.data.byteLength };
-    },
-    readBinary: async (req) => {
-      record("readBinary", req);
-      return { path: req.path, data: Buffer.alloc(0), bytes: 0 };
-    },
   };
   return { client, calls };
 }
 
-test("五件套内核：同一 Conversation 共享同一 sessionId、不同 Conversation 隔离，全部经同一 client 出境（零宿主路径）", async () => {
-  resetStagedMediaCacheForTest();
+test("五件套内核：同一会话共享同一 scopeDir、不同会话隔离，全部经同一 client 出境（零宿主路径）", async () => {
   const { client, calls } = recordingClient();
   const messages: Record<string, string> = {};
-  const convA = mainSandboxScopeOf("conv-A");
-  const convB = mainSandboxScopeOf("conv-B");
-  const sidA = sandboxSessionIdOf(convA);
-  const sidB = sandboxSessionIdOf(convB);
-  assert.notEqual(sidA, sidB);
+  const scopeA = chatSandboxDirOf("qq:group:1001")!;
+  const scopeB = chatSandboxDirOf("qq:group:1002")!;
+  assert.notEqual(scopeA, scopeB);
 
-  await execSandboxOpKernel("write", { args: { path: "a.txt", content: "hi" }, conversationId: convA, client, messages });
-  await execSandboxOpKernel("read", { args: { path: "a.txt" }, conversationId: convA, client, messages });
-  await execSandboxOpKernel("edit", { args: { path: "a.txt", oldText: "hi", newText: "ho" }, conversationId: convA, client, messages });
-  await execSandboxOpKernel("grep", { args: { pattern: "ho" }, conversationId: convA, client, messages });
-  await execSandboxOpKernel("bash", { args: { command: "cat a.txt" }, conversationId: convA, client, messages });
-  await execSandboxOpKernel("write", { args: { path: "b.txt", content: "yo" }, conversationId: convB, client, messages });
+  await execSandboxOpKernel("write", { args: { path: "a.txt", content: "hi" }, scopeDir: scopeA, client, messages });
+  await execSandboxOpKernel("read", { args: { path: "a.txt" }, scopeDir: scopeA, client, messages });
+  await execSandboxOpKernel("edit", { args: { path: "a.txt", oldText: "hi", newText: "ho" }, scopeDir: scopeA, client, messages });
+  await execSandboxOpKernel("grep", { args: { pattern: "ho" }, scopeDir: scopeA, client, messages });
+  await execSandboxOpKernel("bash", { args: { command: "cat a.txt" }, scopeDir: scopeA, client, messages });
+  await execSandboxOpKernel("write", { args: { path: "b.txt", content: "yo" }, scopeDir: scopeB, client, messages });
 
   assert.deepEqual(
-    calls.map((c) => `${c.op}@${c.sessionId === sidA ? "A" : c.sessionId === sidB ? "B" : "?"}`),
+    calls.map((c) => `${c.op}@${c.scopeDir === scopeA ? "A" : c.scopeDir === scopeB ? "B" : "?"}`),
     ["write@A", "read@A", "edit@A", "grep@A", "exec@A", "write@B"],
   );
   for (const name of BASE_SANDBOX_TOOL_NAMES) {
     // 每个 op 的参数校验失败都在触达 sidecar 之前抛错（messages 为空时退化成内置文案）
     await assert.rejects(
-      () => execSandboxOpKernel(name, { args: {}, conversationId: convA, client, messages } as never),
+      () => execSandboxOpKernel(name, { args: {}, scopeDir: scopeA, client, messages } as never),
       (err: unknown) => err instanceof Error && !(err instanceof SandboxClientError),
     );
   }
   // 没有客户端：五件套一律 unavailable（fail closed，不触达任何东西）
   for (const name of BASE_SANDBOX_TOOL_NAMES) {
     await assert.rejects(
-      () => execSandboxOpKernel(name, { args: { path: "a", content: "a", oldText: "a", newText: "b", pattern: "a", command: "ls" }, conversationId: convA, client: undefined, messages } as never),
+      () => execSandboxOpKernel(name, { args: { path: "a", content: "a", oldText: "a", newText: "b", pattern: "a", command: "ls" }, scopeDir: scopeA, client: undefined, messages } as never),
       /隔离工作区当前不可用/,
     );
   }
   assert.equal(calls.length, 6, "校验失败与 unavailable 都不触达 sidecar");
-  // 子代理作用域与主鱼作用域派生不同 sessionId
-  assert.notEqual(sandboxSessionIdOf(subagentSandboxScopeOf("research", "job-1")), sidA);
 });
