@@ -11,8 +11,11 @@
 | 聊天日志 | **原话簿**（按本地时区切日） | `var/chatlog/<YYYY-MM-DD>/qq_group_<群号>.jsonl` |
 | 上游决策器 / Planner | **群聊旁听裁判**（`engage.policy: "planner"`） | `agents/engage-planner/{system.md,tool.json}` + `src/engage-policy/`；独立角色 `models.planner`，绝不偷跑 `main` |
 | 是否开口的自判套话 | **开拍自判套话** | `prompt/scenes/group.md` 与 `personas/*/group.md` 严禁写「不必每条都回 / 沉默是默认」；`engage.md` 绝不进主鱼任何 system section |
-| 9 必填 + 2 可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、或 `short_ratio + long_ratio > 1` 直接拒启 |
-| 滑窗偏差闭环 | `computeStyleDrift` | `src/engage-policy/style-drift.ts`（文字冷启动 3 条、分布/多条冷启动 5 条、窗口 10 条、单拍最多 2 条封顶；仅对 `react/ask/chime` 触发篇幅/极短句/多条提示，`answer` 与 `riff` 豁免） |
+| 9 必填 + 3 正交可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、或 `short_ratio + long_ratio > 1` 直接拒启；可选 `rhetoric_ratio` 控制评委修辞预算上限 |
+| 二维原声样板库 | `parsePersonaExamples` / `pickVoiceExamples` / `personaExamplesOf` | `src/prompt/examples.ts` + `src/prompt/index.ts`；`ALLOWED_PERSONA_FILES` 含 `examples.md`，启动强校验、绝不进主鱼 system section，自由拍经 FIFO 去重环轮换抽 ≤2 条进尾注 |
+| 鱼八股四特征与照抄检测 | `detectFishEightLegged` / `isParrotingExample` | `src/egress/rhetoric.ts`；`quoted_echo` / `demonstrative_judge` / `forced_simile` / `prefix_parrot`（单段 `+1` 复读队形豁免）唯一事实源 |
+| 出口单次软门禁包络 | `validateStyleEnvelope` / `RoundTrigger.styleEnvelope` | `src/egress/style-envelope.ts` + `src/tools/say-shared.ts` + `src/tools/say_words/tool.ts`；1-Strike Fail-Open、不扣 `SAY_ROUND_LIMIT`、`answer`/私聊/硬安全校验豁免；`src/app/rounds.ts` 的 `triggerOf` 透传并合并 `skippedBacklog` 后的完整 `fresh` 原文刷进 `peerTexts` |
+| 零数字执行器闭环 | `computeAllowedPlannerMoves` / `scheduleBeatStylePlan` | `src/engage-policy/style-drift.ts` + `src/engage-policy/planner-agent.ts`；`renderPlannerDriftNotes` 恒返 `[]`，动态克隆裁剪 `move.enum` 且拒省 `move` |
 | 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
 | 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
 | 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
@@ -23,7 +26,7 @@
 ### 仓内硬约束（守卫测试直接拦截）
 - `prompt/`（含子目录）**严禁出现任何 `.json`**；
 - **`persona.md` 瘦身硬上限 ≤ 1900 字**（`test/prompts.test.ts` 动静分离守卫，超出直接报错；厚重家史、战绩、外形穿搭须拆入 `lore.md`）；
-- 每人一目录 `prompt/personas/<人格名>/`（默认人格在 `prompt/personas/默认/`），`persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` 可选，孤儿目录、平铺旧文件、未知文件、空正文均拒启；
+- 每人一目录 `prompt/personas/<人格名>/`（默认人格在 `prompt/personas/默认/`），`persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` / `examples.md` 可选，孤儿目录、平铺旧文件、未知文件、空正文均拒启；
 - 改完任何 9 键数值，**必须同步更新 `test/engage-profile.test.ts` 的 9 份人格规格断言表**；未获用户拍板定稿前，暂不把该角色写入本文件第 2 节并标「已锁定」；
 - 改 `prompt/personas/<名>/group.md` 时注意 `test/prompts.test.ts` 的既有锚点断言（例如 `claude/group.md` 的 `/压住话痨本能/`），改完务必跑守卫单测。
 
@@ -35,6 +38,7 @@
 - **纯真人群友**（11,043 条，剔除 `大肥鱼/怀特/阿蓝/能工智人`）：P50 **9 字**（P90 = 25 字）、0 标点 **74.7%**、单句 **81.0%**、含逗号 **17.0%**、单条消息结束 **76.1%**；
 - **旧版鱼缸**（1,828 条）：P50 **42 字**（P25 = 33 字，连四分位都高于真人 P90）、0 标点 **0.3%**、含逗号 **99.1%**、3+ 子句 **86.9%**；
 - **关键洞察**：群里其它 15–17 字短机器人仍一眼 AI，根因不在字数，而在 **① 句句都是 `A，B` 完整锐评/抖机灵、零平实 `chime`/`ask`；② 复述眼前画面；③ 旁观评委站位而非参与者；④ 口癖高频刷屏**。
+- **两群 56 天 103,846 条原话簿的鱼八股实证锚点**：① **IQR 豆腐块效应**：旧鱼字数高度集中在窄带区间（缺少真人 2–8 字短反应与 30+ 字展开的自然张力）；② **禁逗号变夹空格反噬**：强禁逗号只把句子变成用空格拼接的豆腐块；③ **四子项倍数断层**：机器人在双引号拎原词、`这+名词`评委指点、强行造比喻、分段句首复读点评四类结构上的命中率显著高于真实群友，须通过 `rhetoric_ratio` 预算与软门禁定向切除，而非一刀切压字数。
 
 ### 2. 鱼缸既有主力人格已校准基准（防新角色撞车）
 
@@ -94,9 +98,12 @@ npm run style:replay -- \
   --out /tmp/claude-r1.md
 
 # 线上真实表现红绿灯复查（本地或容器内只读扫描 chatlog + planner-log）
+# 输出含：逗号占比（纯观测）、评委修辞占比（单向红绿灯 + 四子项括注 引号/指点/比喻/复读）、
+# 以及从 planner-log 归因非 answer 拍 roundSpokeCounts 算出的多条率（计入 styleEvalLightSummary 总灯数）。
 npm run style:eval -- --days 2
 npm run style:eval -- --days 7 --group 659976571 --persona 鲸鱼娘
 ```
+`style:replay` 逐拍日志与 `--out` 报告新增执行器点火轨迹：`slot=<micro|single|burst|warm>`、`allowed=[...]`（发生枚举裁剪时）与 `gateRetry=<style_gate_*>`（发生 1-Strike 软门禁拦截自纠时），并在头部汇总 `极短 / 多条 / 修辞上限 / 原声条数`。
 
 ---
 
