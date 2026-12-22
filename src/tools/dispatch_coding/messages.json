@@ -1,0 +1,22 @@
+{
+  "coding_dispatch_accepted": "收到，我让 coding 专家去弄，好了直接发你",
+  "coding_dispatch_round_missing": "无法确认当前轮次，暂时不能派 coding 专家",
+  "coding_dispatch_chat_unknown": "拿不到当前会话，暂时不能派 coding 专家",
+  "coding_dispatch_task": "任务描述不合适：写一句清楚的话（1–4000 字）",
+  "coding_dispatch_task_long": "任务描述不合适：太长了，4000 字以内",
+  "coding_dispatch_bad_ref": "这些图看不了：只能用本轮消息里出现过的 inbound/… 图片，最多 5 张",
+  "coding_dispatch_unavailable": "coding 专家还没接上，这次派不了",
+  "coding_dispatch_disabled": "coding 功能没开，这次派不了",
+  "coding_dispatch_no_model": "会话没解析出可用模型，coding 专家派不了",
+  "coding_dispatch_inflight": "这个会话还有一个 coding 任务在跑，等它结束再说",
+  "coding_dispatch_group_busy": "这个群后台任务太多了",
+  "coding_dispatch_stopped": "后台任务已停机",
+  "coding_dispatch_failed": "coding 专家没跑成：{{reason}}，可以稍后再派一次",
+  "coding_dispatch_empty": "coding 专家没给出回答，可以换个说法再派一次",
+  "coding_dispatch_reason_timeout": "跑超时了",
+  "coding_dispatch_reason_max_steps": "步数用完了还没出结果",
+  "coding_dispatch_reason_aborted": "被中止了",
+  "coding_dispatch_reason_model_missing": "没有可用模型",
+  "coding_dispatch_reason_unknown": "出了点意外",
+  "coding_dispatch_card_footer": "可发送 /coding 继续追问"
+}

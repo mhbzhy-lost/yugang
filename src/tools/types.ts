@@ -21,6 +21,7 @@ import type { DispatchDrawExtraDeps } from "../subagents/draw/dispatch-tool.ts";
 import type { DispatchResearchExtraDeps } from "../subagents/research/dispatch-tool.ts";
 import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
 import type { DispatchMemeIngestExtraDeps } from "../subagents/meme-ingest/dispatch-tool.ts";
+import type { DispatchCodingExtraDeps } from "../subagents/coding/dispatch-tool.ts";
 import type { SubagentModelRef } from "../subagents/types.ts";
 
 /** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
@@ -382,7 +383,8 @@ export interface ToolPackageDeps {
   /**
    * roundId → 本轮真实附过且已过 `resolveInlineImageRef` 围栏的 `inbound/*` 图与 GIF 引用
    * （`planInlineImages().verifiedRefs`，与 inline 开关 / 编号限额 / 解码成败无关；随轮登记、轮 finally 清理）：
-   * dispatch_meme_ingest 群友路径「本轮」的机械凭据，手打穿越 / 非本轮引用一律不在此列。私聊轮不登记（主人私聊不需要）。
+   * dispatch_meme_ingest 群友路径与 dispatch_coding 附图凭据「本轮」的机械凭据，手打穿越 / 非本轮引用一律不在此列；
+   * 私聊轮同样登记（主人私聊派 dispatch_coding 看本轮附图）。
    */
   roundMediaRefsOf?: (roundId: unknown) => readonly string[] | undefined;
   /**
@@ -403,6 +405,13 @@ export interface ToolPackageDeps {
   onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];
   onEhJobSettled?: DispatchEhExtraDeps["onEhJobSettled"];
   onMemeIngestJobSettled?: DispatchMemeIngestExtraDeps["onMemeIngestJobSettled"];
+  onCodingJobSettled?: DispatchCodingExtraDeps["onCodingJobSettled"];
+  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
+  codingHost?: DispatchCodingExtraDeps["codingHost"];
+  /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）；缺省机械拒绝。 */
+  deliverCodingOutbound?: DispatchCodingExtraDeps["deliverCodingOutbound"];
+  /** dispatch_coding 看门狗宽限（毫秒）：abort 后协程仍未收口即失效 epoch 并释放共享锁；缺省 ASYNC_JOB_FORCE_RELEASE_GRACE_MS。 */
+  codingLockGraceMs?: DispatchCodingExtraDeps["codingLockGraceMs"];
   /** agents/ 根目录（派单内核装配子代理 bundle 用）；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
 }

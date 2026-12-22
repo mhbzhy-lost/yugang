@@ -234,6 +234,14 @@ export interface FishOptions {
   onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];
   onEhJobSettled?: ToolPackageDeps["onEhJobSettled"];
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
+  /** dispatch_coding 任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
+  onCodingJobSettled?: ToolPackageDeps["onCodingJobSettled"];
+  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
+  codingHost?: ToolPackageDeps["codingHost"];
+  /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）。 */
+  deliverCodingOutbound?: ToolPackageDeps["deliverCodingOutbound"];
+  /** dispatch_coding 看门狗宽限（毫秒；测试注入，生产缺省 ASYNC_JOB_FORCE_RELEASE_GRACE_MS）。 */
+  codingLockGraceMs?: ToolPackageDeps["codingLockGraceMs"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（极简出站摘要，单条截断 120 字），宿主只记摘要不再计数。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;

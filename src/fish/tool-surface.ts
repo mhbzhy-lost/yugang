@@ -171,7 +171,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.sessionScopeOf ? { sessionScopeOf: options.sessionScopeOf } : {}),
     // 异步任务控制面（job_control）：宿主注入协调器窄接口，不传则 job_control 不进工具面
     ...(options.asyncJobs ? { asyncJobs: options.asyncJobs } : {}),
-    // ── 异步派单入口（dispatch_*，Wave 4 Task 12）：协调器是 6 个入口的注册前提；各角色候选链由 subagentChainOf
+    // ── 异步派单入口（dispatch_*，Wave 4 Task 12）：协调器是 4 个 dispatch_* 入口的注册前提；各角色候选链由 subagentChainOf
     // 按会话现解析（FishModelConfig → SubagentModelRef 保序去重），生产与 job_control 共用同一个 AsyncJobCoordinator ──
     ...(options.asyncJobCoordinator ? { asyncJobCoordinator: options.asyncJobCoordinator } : {}),
     // dispatch_draw 成功直发出口：显式 deliverOutbound 优先，缺省回落 deliverDrawRemote（生产传同一实现）
@@ -199,6 +199,11 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
     ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
     ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
+    // dispatch_coding（2026-12-22 主鱼瘦身）：与 /coding 共享宿主依赖、专家直发出站与看门狗宽限；缺省不注入即执行期机械拒绝
+    ...(options.onCodingJobSettled ? { onCodingJobSettled: options.onCodingJobSettled } : {}),
+    ...(options.codingHost ? { codingHost: options.codingHost } : {}),
+    ...(options.deliverCodingOutbound ? { deliverCodingOutbound: options.deliverCodingOutbound } : {}),
+    ...(options.codingLockGraceMs !== undefined ? { codingLockGraceMs: options.codingLockGraceMs } : {}),
     // 宿主侧贴表情实现：react 工具（2026-12-21 恢复）与 src/app/emit.ts 的宿主协议层共用，未注入时 createReactTool 返回 undefined
     react: options.react,
   };

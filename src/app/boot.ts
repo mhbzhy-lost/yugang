@@ -25,6 +25,8 @@ import { compactTokenLimitOf } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
+import type { CodingHostDeps } from "../coding/host.ts";
+import { createCodingOutboundDeliver } from "./coding-outbound.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
@@ -136,6 +138,8 @@ export interface BootRuntimeDeps {
    */
   asyncJobs: AsyncJobCoordinator;
   onFishOpened?: (fish: Fish) => void;
+  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提；宿主没传则派单执行期机械拒绝。 */
+  codingHost?: CodingHostDeps;
 }
 
 export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
@@ -199,6 +203,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       }
       if (!drawRemoteAbort.signal.aborted) await drainLoop();
     };
+
+    // dispatch_coding 专家直发：独立出口，绝不传 recordTranscript（coding 回答不进主鱼 transcript 与长期记忆）
+    const deliverCodingOutbound = createCodingOutboundDeliver(getFish, drainLoop);
 
     const baseOptions: FishOptions = {
       storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
@@ -294,6 +301,10 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      // dispatch_coding：与 /coding 共享宿主依赖、专家直发出站与收尾日志；宿主没传 codingHost 时派单执行期机械拒绝
+      deliverCodingOutbound,
+      ...(deps.codingHost ? { codingHost: deps.codingHost } : {}),
+      onCodingJobSettled: (event) => console.log(`[鱼缸] coding后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),

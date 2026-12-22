@@ -206,7 +206,7 @@ export interface SubmitRoundInput {
   gifRefs?: readonly string[];
   /**
    * 本轮真实附过且已过围栏的 `inbound/*` 图与 GIF 引用（answer / shard 轮 `planInlineImages().verifiedRefs`，与 inline 开关无关）：
-   * dispatch_meme_ingest 群友路径「本轮」的机械凭据，随轮登记为 roundMediaRefsOf、轮 finally 清理；私聊轮不传。
+   * dispatch_meme_ingest / dispatch_coding 群友路径「本轮」的机械凭据，随轮登记为 roundMediaRefsOf、轮 finally 清理；私聊轮同样登记（主人私聊派单看本轮附图）。
    */
   mediaRefs?: readonly string[];
   modelAttempts?: number;

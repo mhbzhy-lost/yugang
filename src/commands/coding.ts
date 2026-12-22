@@ -8,11 +8,11 @@
  * 隔离与单飞：命中放行后路由器在首个 `await`（`conversationFor`）前**同步依次** `scrubRecentMessage`（命令原文与图片占位符不进云端）
  * 与原子 `tryAcquireCodingLock(chatKey)`；在途第二条（含 `/coding new`）经 outbox 回 `coding_in_flight`，绝不碰在途会话历史；`finally` 释放。
  *
- * 回合：`CodingSessionStore.prepareTurn`（闲置到期自动开新帖并销毁旧沙盒）→ `runCodingTurn`（状态灯 thinking / tooling 由运行器回调驱动，
- * 首段早发以 `-lead` 键入 outbox）→ 成功写回历史；卡片（`shouldRenderCard` 且渲染器可用，入参 Markdown 先经 `verifiedUrls` 白名单过滤、
- * 与降级纯文本同一道闸）经 `renderMarkdownCard` 落 `screenshots/` 以
- * `-card` 键入队；渲染器未配置或抛任何 `ScreenshotRenderError`（除外部 abort）优雅降级为保留换行缩进的清洗纯文本（`-text`，
- * 首段已发只补发剩余正文）。所有出站经 `fish.enqueue` + `drainLoop`，**绝不传 `recordTranscript: true`**。
+ * 回合：开关 / reset / 引用附图 / 冷却在此解析，取会话起点 → `runCodingTurn` → 写回历史 → 卡片 / 降级纯文本出站的编排与主鱼派单
+ * `dispatch_coding` 共用 `src/coding/host.ts` 的 `executeAndDeliverCodingTurn`（同一份 `CodingHostDeps`、同一 `CodingSessionStore`
+ * 与单飞锁表）。状态灯 thinking / tooling 由运行器回调驱动，首段早发以 `-lead` 键入 outbox；卡片（`shouldRenderCard` 且渲染器可用）
+ * 经 `renderMarkdownCard` 落 `screenshots/` 以 `-card` 键入队；渲染器未配置或抛错（除外部 abort）优雅降级为清洗纯文本（`-text`）。
+ * 所有出站经 `fish.enqueue` + `drainLoop`，**绝不传 recordTranscript**。
  *
  * 冷却：非主人按群受 `coding.cooldownSeconds` 约束，执行失败回滚；主人豁免且不占群友的冷却窗口。
  * 不设 `/coding stop`，只支持 `/coding new`（别名 `/coding reset`）。
@@ -20,35 +20,26 @@
 import type { Conversation } from "@earendil-works/pi-durable";
 import { groupOfChatKey, isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
-import type { CodingConfig } from "../fish-config.ts";
 import type { Fish } from "../harness.ts";
-import type { GeminiSearchConfig } from "../external/x-search.ts";
-import type { ModelCircuitBreaker } from "../model/fallback.ts";
-import { resolveQqEmojiInput } from "../screenshot/faces.ts";
 import { createScreenshotCooldown, type ScreenshotCooldown } from "../screenshot/cooldown.ts";
-import type { BrowserClient } from "../browser/client.ts";
-import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
-import type { SandboxClient } from "../sandbox/client.ts";
-import { codingReceipt, type CodingMessageVars, type CodingReasonKey } from "../coding/messages.ts";
-import { codingAllowedUrlSet, filterUnverifiedUrls, runCodingTurn as defaultRunCodingTurn, type CodingPhase, type RunCodingTurnInput, type RunCodingTurnResult } from "../coding/runner.ts";
-import type { CodingSessionStore } from "../coding/session-store.ts";
-import type { MarkdownCardRenderer } from "../app/screenshot-wiring.ts";
+import { codingReceipt, type CodingMessageVars } from "../coding/messages.ts";
+import {
+  executeAndDeliverCodingTurn,
+  reactCodingPhase,
+  reasonKeyOf,
+  safeInboundRefs,
+  type CodingDeliverKind,
+  type CodingHostDeps,
+  type CodingTurnFailure,
+} from "../coding/host.ts";
+import type { OutboundPayload } from "../tools/say-shared.ts";
 import { IMAGE_PLACEHOLDER_RE, stripQuotedAuthorAt } from "./avscan.ts";
 
-/** 动态表情状态灯：阶段 → QQ 表情中文名（全部经 resolveQqEmojiInput 解析标准 id；平台无 react 能力或调用失败时静默忽略）。 */
-export const CODING_STATUS_EMOJIS = Object.freeze({
-  thinking: "托腮",
-  tooling: "闪电",
-  rendering: "茶",
-  done: "OK",
-  error: "晕",
-} as const);
+export { CODING_STATUS_EMOJIS, remainderAfterLead, type CodingHostDeps } from "../coding/host.ts";
 
 const COMMAND_RE = /^\/coding(?=$|[\s\u3000])/i;
 /** `@鱼 ` 形态的机器人 @ 前缀（仅 mentionsBot 时剥一个）。 */
 const BOT_MENTION_PREFIX_RE = /^@[^\s\u3000@]+(?:\([^)\s]*\))?[\s\u3000]+/;
-/** 可交给运行器的入站图：inbound/ 直系文件（杜绝 `..`、子目录、`gen/`、`browser/`）。 */
-const SAFE_INBOUND_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)$/i;
 
 export type ParsedCodingCommand =
   | { readonly kind: "ask"; readonly prompt: string }
@@ -100,12 +91,12 @@ export function codingCommandAllowed(
 
 const defaultInFlight = new Set<string>();
 
-/** `/coding` 进程级单飞锁表（路由器缺省用）。 */
+/** `/coding` 与 `dispatch_coding` 共用的进程级单飞锁表（路由器缺省用；派单入口以 `codingHost.inFlight ?? sharedCodingInFlight()` 同表抢锁）。 */
 export function sharedCodingInFlight(): Set<string> {
   return defaultInFlight;
 }
 
-/** 原子单飞：同一 chatKey 同时只跑一条 `/coding`；已占用返回 false（调用方经 outbox 回 coding_in_flight）。 */
+/** 原子单飞：同一 chatKey 同时只跑一条 coding 回合；已占用返回 false（调用方经 outbox 回 coding_in_flight）。 */
 export function tryAcquireCodingLock(chatKey: string, inFlight: Set<string> = defaultInFlight): boolean {
   if (inFlight.has(chatKey)) return false;
   inFlight.add(chatKey);
@@ -125,7 +116,7 @@ export type CodingCooldown = ScreenshotCooldown;
 
 let sharedCooldownTable: CodingCooldown = createScreenshotCooldown();
 
-/** `/coding` 独立的进程级冷却表（与 `/截图` / `/avscan` 的表互不影响）。 */
+/** `/coding` 独立的进程级冷却表（与 `/截图` / `/avscan` 的表互不影响；派单入口不受冷却约束）。 */
 export function sharedCodingCooldown(): CodingCooldown {
   return sharedCooldownTable;
 }
@@ -135,42 +126,7 @@ export function resetSharedCodingCooldownForTest(now?: () => number): void {
   sharedCooldownTable = createScreenshotCooldown(now);
 }
 
-/* ───────────── 依赖 ───────────── */
-
-/** 宿主注入（runtime 只做懒取值装配）：热配置 / 会话存储 / 模型链 / 渲染 / 表情回应 / 用量记账。 */
-export interface CodingHostDeps {
-  /** 懒取值 `coding` 热配置（enabled / cooldownSeconds / idleResetMinutes / defaultTheme）。 */
-  readonly config: () => CodingConfig;
-  readonly store: CodingSessionStore;
-  /** chatKey → coding 角色候选链（已去重）。 */
-  readonly candidatesOf: (chatKey: string) => readonly SubagentModelRef[];
-  readonly models: SubagentModels & { readonly supportsImage?: (ref: SubagentModelRef) => boolean };
-  readonly mediaRoot: string;
-  readonly agentsRoot?: string;
-  /** 懒取值：coding 沙盒客户端（未配 SANDBOX_URL 即 undefined → 五件套工具调用回 sandbox_unavailable）。 */
-  readonly sandboxClientOf?: () => SandboxClient | undefined;
-  readonly browserEnabled?: () => boolean;
-  /** 懒取值：浏览器侧车客户端（未配 BROWSER_SERVER_URL 即 undefined）。 */
-  readonly browserClientOf?: () => BrowserClient | undefined;
-  readonly browserChainOf?: (chatKey: string) => readonly SubagentModelRef[];
-  readonly visionModel?: SubagentModelRef;
-  readonly visionFallbacks?: readonly SubagentModelRef[];
-  readonly searchKey?: string;
-  readonly geminiSearch?: GeminiSearchConfig;
-  readonly xSearchProxy?: string;
-  readonly modelCircuit?: ModelCircuitBreaker;
-  readonly extraSecrets?: readonly string[];
-  /** Markdown 卡片渲染（RENDERER_URL 未配置时为 undefined：降级纯文本）。 */
-  readonly renderMarkdownCard?: MarkdownCardRenderer;
-  /** 表情状态灯：平台无 react 能力或不支持时为 undefined，调用失败静默忽略。 */
-  readonly reactToMessage?: (chatKey: string, messageId: string, emojiId: string) => Promise<void>;
-  readonly recordUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
-  readonly inFlight?: Set<string>;
-  readonly cooldown?: CodingCooldown;
-  readonly now?: () => number;
-  /** 测试注入：替换默认 runCodingTurn。 */
-  readonly runCodingTurn?: (input: RunCodingTurnInput) => Promise<RunCodingTurnResult>;
-}
+/* ───────────── 命令依赖 ───────────── */
 
 export interface CodingCommandDeps extends CodingHostDeps {
   readonly getFish: () => Fish;
@@ -184,40 +140,6 @@ export interface CodingCommandInput {
   readonly command: ParsedCodingCommand;
   /** 停机 / 上层取消信号，透传到运行器与渲染。 */
   readonly signal?: AbortSignal;
-}
-
-/** 把运行器错误码映射成 messages.md 里的用户可见原因（不外泄上游错误文本）。 */
-function reasonKeyOf(error: string | undefined): CodingReasonKey {
-  switch (error) {
-    case "timeout":
-      return "coding_reason_timeout";
-    case "max_steps":
-      return "coding_reason_max_steps";
-    case "aborted":
-      return "coding_reason_aborted";
-    case "model_missing":
-      return "coding_reason_model_missing";
-    default:
-      return "coding_reason_unknown";
-  }
-}
-
-function safeInboundRefs(refs: readonly string[] | undefined): string[] {
-  const out: string[] = [];
-  for (const ref of refs ?? []) {
-    if (typeof ref === "string" && SAFE_INBOUND_REF_RE.test(ref) && !out.includes(ref)) out.push(ref);
-  }
-  return out;
-}
-
-/** 首段已早发时算出还要补发的剩余正文：首段与清洗全文一致则不补发；对不上则整段重发（宁可重复也不丢回答）。 */
-export function remainderAfterLead(sanitizedPlainText: string, leadSentText: string | undefined): string {
-  const full = sanitizedPlainText.trim();
-  if (!full) return "";
-  if (leadSentText === undefined) return full;
-  if (full === leadSentText.trim()) return "";
-  if (full.startsWith(leadSentText.trim())) return full.slice(leadSentText.trim().length).trim();
-  return full;
 }
 
 /** 在途判忙回执（路由器在拿不到锁时调用）：独立幂等键，绝不占用首任务的键，也不碰在途会话。 */
@@ -297,119 +219,50 @@ export async function runCodingCommand(input: CodingCommandInput, deps: CodingCo
     cooldown.mark(cooldownKey);
   }
 
-  let lastEmoji: string | undefined;
-  const setLight = async (phase: CodingPhase): Promise<void> => {
-    if (!deps.reactToMessage || msg.messageId === undefined) return;
-    const emoji = resolveQqEmojiInput(CODING_STATUS_EMOJIS[phase]);
-    if (!emoji || emoji.id === lastEmoji) return;
-    lastEmoji = emoji.id;
-    try {
-      await deps.reactToMessage(msg.chatKey, String(msg.messageId), emoji.id);
-    } catch {
-      // 状态灯只是观感：平台无能力 / 调用失败一律静默忽略
-    }
-  };
-
-  const snapshot = deps.store.prepareTurn(msg.chatKey, config.idleResetMinutes * 60_000);
-  let leadText: string | undefined;
-  try {
-    await setLight("thinking");
-    const sandboxClient = deps.sandboxClientOf?.();
-    const browserClient = deps.browserClientOf?.();
-    const result = await (deps.runCodingTurn ?? defaultRunCodingTurn)({
-      chatKey: msg.chatKey,
-      scopeKey: snapshot.scopeKey,
-      prompt,
-      ...(ownImages.length > 0 ? { ownImages } : {}),
-      ...(quoted && (quotedText || quotedImages.length > 0)
-        ? { quoted: { ...(quoted.nickname ? { sender: quoted.nickname } : {}), ...(quotedText ? { text: quotedText } : {}), ...(quotedImages.length > 0 ? { images: quotedImages } : {}) } }
-        : {}),
-      history: snapshot.messages,
-      candidates: deps.candidatesOf(msg.chatKey),
-      models: deps.models,
-      prompts: fish.prompts,
-      ...(deps.agentsRoot ? { agentsRoot: deps.agentsRoot } : {}),
-      mediaRoot: deps.mediaRoot,
-      ...(sandboxClient ? { sandboxClient } : {}),
-      ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled() } : {}),
-      ...(browserClient ? { browserClient } : {}),
-      ...(deps.browserChainOf ? { browserChain: deps.browserChainOf(msg.chatKey) } : {}),
-      ...(deps.visionModel ? { visionModel: deps.visionModel } : {}),
-      ...(deps.visionFallbacks !== undefined ? { visionFallbacks: deps.visionFallbacks } : {}),
-      ...(deps.searchKey !== undefined ? { searchKey: deps.searchKey } : {}),
-      ...(deps.geminiSearch ? { geminiSearch: deps.geminiSearch } : {}),
-      ...(deps.xSearchProxy !== undefined ? { xSearchProxy: deps.xSearchProxy } : {}),
-      ...(deps.modelCircuit ? { modelCircuit: deps.modelCircuit } : {}),
-      ...(deps.extraSecrets !== undefined ? { extraSecrets: deps.extraSecrets } : {}),
-      ...(signal ? { signal } : {}),
-      ...(deps.now ? { now: deps.now } : {}),
-      onPhase: (phase) => setLight(phase),
-      onLeadParagraph: async (text) => {
-        leadText = text;
-        await fish.enqueue(conv.id, {
-          items: [text],
-          quote: true,
-          ...(msg.messageId !== undefined ? { quoteId: msg.messageId, quoteForce: true } : {}),
-          at: now(),
-          key: `${keyBase}-lead`,
-        });
-        await deps.drainLoop();
-      },
-    });
-    if (deps.recordUsage && result.usage.length > 0) deps.recordUsage(msg.chatKey, result.usage, "coding");
-    if (signal?.aborted || result.status === "aborted") return "[coding-aborted]";
-    if (result.status !== "ok") {
-      if (!isMaster) cooldown.clear?.(cooldownKey);
-      await setLight("error");
-      if (result.error === "empty_answer") return reply({ key: "coding_empty" }, keyBase);
-      return reply({ key: "coding_failed", vars: { reason: codingReceipt(messages, { key: reasonKeyOf(result.error) }) } }, keyBase);
-    }
-    deps.store.commitTurn(msg.chatKey, snapshot.epoch, result.appendedMessages);
-
-    const remainder = remainderAfterLead(result.sanitizedPlainText, result.leadSentText ?? leadText);
-    if (result.shouldRenderCard && deps.renderMarkdownCard) {
-      await setLight("rendering");
-      try {
-        // 卡片与降级纯文本同一道链接白名单：未核验的第三方 URL 不进渲染端（沙盒产图相对路径与代码块结构不受影响）
-        const cardMarkdown = filterUnverifiedUrls(result.fullMarkdown, codingAllowedUrlSet([prompt, quotedText].join("\n"), result.verifiedUrls));
-        const rendered = await deps.renderMarkdownCard(
-          { markdown: cardMarkdown, theme: config.defaultTheme, images: result.inlineImages },
-          signal,
-        );
-        if (signal?.aborted) return "[coding-aborted]";
-        await fish.enqueue(conv.id, {
-          items: [],
-          media: rendered.mediaRef,
-          quote: false,
-          ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
-          at: now(),
-          key: `${keyBase}-card`,
-        });
-        await deps.drainLoop();
-        await setLight("done");
-        return "[coding]";
-      } catch (err) {
-        // 外部 abort：零入队；其余（未配置 / 401 / 413 / 429 / 503 / 超时 / 非 PNG）一律降级纯文本
-        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) return "[coding-aborted]";
-      }
-    }
-    if (remainder) await fish.enqueue(conv.id, {
-      items: [remainder],
-      quote: leadText === undefined,
-      ...(leadText === undefined && msg.messageId !== undefined ? { quoteId: msg.messageId, quoteForce: true } : {}),
-      at: now(),
-      key: `${keyBase}-text`,
-    });
+  // 出站：所有 lead / card / text / failed 都经 fish.enqueue + drainLoop，第三参不传（coding 回答不进主鱼 transcript）
+  const deliver = async (_kind: CodingDeliverKind, payload: OutboundPayload): Promise<void> => {
+    await fish.enqueue(conv.id, payload);
     await deps.drainLoop();
-    await setLight("done");
-    // 首段已早发过：出站收口标记；否则单条纯文本时把文本原样返回（便于日志 / 测试断言）
-    return leadText === undefined && remainder ? remainder : "[coding]";
+  };
+  const failurePayloadOf = (failure: CodingTurnFailure): OutboundPayload => ({
+    items: [
+      failure.reason === "empty_answer"
+        ? codingReceipt(messages, { key: "coding_empty" })
+        : codingReceipt(messages, { key: "coding_failed", vars: { reason: codingReceipt(messages, { key: failure.reason }) } }),
+    ],
+    quote: true,
+    ...(msg.messageId !== undefined ? { quoteId: msg.messageId, quoteForce: true } : {}),
+    at: now(),
+    key: keyBase,
+  });
+  try {
+    const outcome = await executeAndDeliverCodingTurn(
+      {
+        chatKey: msg.chatKey,
+        prompt,
+        ...(ownImages.length > 0 ? { ownImages } : {}),
+        ...(quoted && (quotedText || quotedImages.length > 0)
+          ? { quoted: { ...(quoted.nickname ? { sender: quoted.nickname } : {}), ...(quotedText ? { text: quotedText } : {}), ...(quotedImages.length > 0 ? { images: quotedImages } : {}) } }
+          : {}),
+        ...(signal ? { signal } : {}),
+        keyBase,
+        ...(msg.messageId !== undefined ? { quoteId: msg.messageId, statusMessageId: msg.messageId } : {}),
+        failurePayloadOf,
+      },
+      { ...deps, prompts: fish.prompts, deliver },
+    );
+    if (outcome.status === "aborted") return "[coding-aborted]";
+    if (outcome.status === "failed") {
+      if (!isMaster) cooldown.clear?.(cooldownKey);
+      return outcome.failure?.items[0] ?? "[coding-aborted]";
+    }
+    // 首段已早发过或卡片已入队：出站收口标记；否则单条纯文本时把文本原样返回（便于日志 / 测试断言）
+    if (outcome.kind === "card" || outcome.leadSent || !outcome.text) return "[coding]";
+    return outcome.text;
   } catch (err) {
     if (!isMaster) cooldown.clear?.(cooldownKey);
     if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) return "[coding-aborted]";
-    await setLight("error");
+    await reactCodingPhase(deps, msg.chatKey, msg.messageId, "error");
     return reply({ key: "coding_failed", vars: { reason: codingReceipt(messages, { key: reasonKeyOf(err instanceof Error ? err.message : undefined) }) } }, keyBase);
-  } finally {
-    deps.store.releaseTurn(msg.chatKey, snapshot.epoch);
   }
 }

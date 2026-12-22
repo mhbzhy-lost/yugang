@@ -6,6 +6,7 @@
 import { AGENTS_ROOT, MEDIA_ROOT, PLANNER_LOG_DIR, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { CodingSessionStore } from "../coding/session-store.ts";
+import type { CodingHostDeps } from "../coding/host.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, type PlatformId } from "../channel/address.ts";
@@ -246,6 +247,51 @@ export const asyncJobs: AsyncJobCoordinator = asyncJobsModule;
 /** 停机钩子：src/index.ts 经 app.onStop 注册在 drainOnStop 之后（逆序执行 ⇒ 先中止在途任务再冲刷 outbox）。 */
 export const stopAsyncJobs = asyncJobsModule.stop;
 
+// ── `/coding` 闸前直通命令与主鱼派单 `dispatch_coding` 共享的宿主装配（解析、权限闸、单飞与回执在 src/commands/coding.ts，
+//    回合编排在 src/coding/host.ts；这里只做懒取值依赖，同一份 CodingHostDeps 同时注入 boot 与 inbound pipeline）──
+// 会话存储进程级单例：换帖 / 重置 / 淘汰时异步销毁旧沙盒作用域（destroySandboxScope 自带 5s 超时与 409 退避，永不抛错）
+const codingSandboxClientOf = (): SandboxClient | undefined => newsSandboxClient();
+// 销毁 Promise 原样交给 store（它会挂 catch 兜底、不阻断会话生命周期），绝不 void 丢弃——与 /new 的会话沙盒销毁同口径
+const codingStore = new CodingSessionStore({ onDestroyScope: (scopeKey) => destroySandboxScope(codingSandboxClientOf(), scopeKey) });
+// 浏览器侧车客户端按需现建（与主鱼 browser 工具同源取 BROWSER_SERVER_URL / BROWSER_SERVER_TOKEN；未配即 undefined → 工具回 browser_unavailable）
+const codingBrowserClientOf = (): BrowserClient | undefined => {
+  const baseUrl = process.env.BROWSER_SERVER_URL?.trim();
+  if (!baseUrl) return undefined;
+  const token = process.env.BROWSER_SERVER_TOKEN?.trim();
+  return createHttpBrowserClient({ baseUrl, ...(token ? { token } : {}), ...(token ? { extraSecrets: [token] } : {}) });
+};
+/** 两个入口共用的 coding 宿主依赖：热配置 / coding 模型链 / 渲染器 / 表情状态灯 / 用量全部懒取值。 */
+const codingHost: CodingHostDeps = {
+  config: () => state.fishConfig().config.coding,
+  store: codingStore,
+  candidatesOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "coding")),
+  models: state.models,
+  mediaRoot: state.config.mediaRoot,
+  agentsRoot: AGENTS_ROOT,
+  sandboxClientOf: codingSandboxClientOf,
+  browserEnabled: () => state.fishConfig().config.browserEnabled,
+  browserClientOf: codingBrowserClientOf,
+  // 浏览器子代理角色链不经 resolveSubagentModelChain（browser 不是对话子代理角色）：主引用 + fallbacks.browser（按群覆盖已 resolve）
+  browserChainOf: (chatKey) => {
+    const resolved = state.modelsForChat(chatKey);
+    return subagentRefsOfChain([resolved.browser, ...resolved.fallbacks.browser]);
+  },
+  visionModel: state.visionModel,
+  visionFallbacks: subagentRefsOfChain(state.modelSelection.fallbacks.vision),
+  searchKey: resolveDeepSeekSearchKey(state.modelSelection.main.credentialsPath),
+  geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
+  modelCircuit: state.modelCircuit,
+  // Markdown 卡片渲染：RENDERER_URL / RENDERER_TOKEN 任一缺失即 undefined → /coding 降级纯文本出站
+  renderMarkdownCard: createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: SCREENSHOTS_MEDIA_ROOT }),
+  // 动态表情状态灯：经会话 chatKey 找适配器；平台无 react 能力（如微信）时抛错由命令静默忽略
+  reactToMessage: async (chatKey, messageId, emojiId) => {
+    const adapter = state.registry.forChatKey(chatKey);
+    if (!adapter?.react) throw new Error("platform_unsupported_react");
+    await adapter.react(chatKey, messageId, emojiId);
+  },
+  recordUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
+};
+
 export const bootRuntime = createBootRuntime({
   runtimeRegistry,
   chatKeyFor: (conversationId) => sessions.chatKeyFor(conversationId),
@@ -253,6 +299,8 @@ export const bootRuntime = createBootRuntime({
   conversationFor: sessions.conversationFor,
   roundView: roundEngine.roundView,
   asyncJobs: asyncJobsModule,
+  // dispatch_coding 与 /coding 共享同一份宿主依赖（同一 store 与单飞锁表）
+  codingHost,
 });
 
 const publicizePendingForApproval = createMemoryPublicizer({
@@ -287,19 +335,6 @@ const engageNext = createEngageNext({
   log: (message) => console.log(`[鱼缸] ${message}`),
   onError: (error) => console.error("[鱼缸] 搭话回调失败", error instanceof Error ? error.message : error),
 });
-
-// ── `/coding` 闸前直通命令宿主装配（解析、权限闸、单飞与回执都在 src/commands/coding.ts，这里只做懒取值依赖）──
-// 会话存储进程级单例：换帖 / 重置 / 淘汰时异步销毁旧沙盒作用域（destroySandboxScope 自带 5s 超时与 409 退避，永不抛错）
-const codingSandboxClientOf = (): SandboxClient | undefined => newsSandboxClient();
-// 销毁 Promise 原样交给 store（它会挂 catch 兜底、不阻断会话生命周期），绝不 void 丢弃——与 /new 的会话沙盒销毁同口径
-const codingStore = new CodingSessionStore({ onDestroyScope: (scopeKey) => destroySandboxScope(codingSandboxClientOf(), scopeKey) });
-// 浏览器侧车客户端按需现建（与主鱼 browser 工具同源取 BROWSER_SERVER_URL / BROWSER_SERVER_TOKEN；未配即 undefined → 工具回 browser_unavailable）
-const codingBrowserClientOf = (): BrowserClient | undefined => {
-  const baseUrl = process.env.BROWSER_SERVER_URL?.trim();
-  if (!baseUrl) return undefined;
-  const token = process.env.BROWSER_SERVER_TOKEN?.trim();
-  return createHttpBrowserClient({ baseUrl, ...(token ? { token } : {}), ...(token ? { extraSecrets: [token] } : {}) });
-};
 
 const inbound = createInboundPipeline({
   getFish: state.getFish,
@@ -376,38 +411,9 @@ const inbound = createInboundPipeline({
   geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
   // `/eh` 子代理以图反查 `saucenao`：凭据同源取 auth.json 的 saucenao.key，未配置即无反查能力（工具执行期按 isError 回未配置）
   sauceNaoKey: resolveSauceNaoKey(state.modelSelection.main.credentialsPath),
-  // `/coding` 闸前直通命令：非主人白名单 = .env GROUPS（仅 QQ 平台群聊生效）；热配置 / coding 模型链 / 渲染器 / 表情状态灯 / 用量全部懒取值
+  // `/coding` 闸前直通命令：非主人白名单 = .env GROUPS（仅 QQ 平台群聊生效）；宿主依赖与 dispatch_coding 共用同一份 codingHost
   codingGroups: new Set(state.config.groups),
-  coding: {
-    config: () => state.fishConfig().config.coding,
-    store: codingStore,
-    candidatesOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "coding")),
-    models: state.models,
-    mediaRoot: state.config.mediaRoot,
-    agentsRoot: AGENTS_ROOT,
-    sandboxClientOf: codingSandboxClientOf,
-    browserEnabled: () => state.fishConfig().config.browserEnabled,
-    browserClientOf: codingBrowserClientOf,
-    // 浏览器子代理角色链不经 resolveSubagentModelChain（browser 不是对话子代理角色）：主引用 + fallbacks.browser（按群覆盖已 resolve）
-    browserChainOf: (chatKey) => {
-      const resolved = state.modelsForChat(chatKey);
-      return subagentRefsOfChain([resolved.browser, ...resolved.fallbacks.browser]);
-    },
-    visionModel: state.visionModel,
-    visionFallbacks: subagentRefsOfChain(state.modelSelection.fallbacks.vision),
-    searchKey: resolveDeepSeekSearchKey(state.modelSelection.main.credentialsPath),
-    geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
-    modelCircuit: state.modelCircuit,
-    // Markdown 卡片渲染：RENDERER_URL / RENDERER_TOKEN 任一缺失即 undefined → /coding 降级纯文本出站
-    renderMarkdownCard: createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: SCREENSHOTS_MEDIA_ROOT }),
-    // 动态表情状态灯：经会话 chatKey 找适配器；平台无 react 能力（如微信）时抛错由命令静默忽略
-    reactToMessage: async (chatKey, messageId, emojiId) => {
-      const adapter = state.registry.forChatKey(chatKey);
-      if (!adapter?.react) throw new Error("platform_unsupported_react");
-      await adapter.react(chatKey, messageId, emojiId);
-    },
-    recordUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
-  },
+  coding: codingHost,
 });
 export const {
   debouncer,

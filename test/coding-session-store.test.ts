@@ -327,3 +327,46 @@ test("releaseTurn 对不存在的会话或不匹配的 epoch 是无害 no-op；c
   assert.deepEqual(again.messages, []);
   store.releaseTurn("qq:group:9", snap.epoch);
 });
+
+test("invalidateEpoch：看门狗按 (chatKey, epoch) 精确失效——匹配即删会话并销毁旧 scopeKey；epoch 不匹配 / 无会话返回 false 且绝不误伤新轮次", () => {
+  const { store, destroyed } = makeStore();
+  const chatKey = "qq:group:watchdog";
+  // 无会话：false 且不销毁任何 scope
+  assert.equal(store.invalidateEpoch(chatKey, 1), false);
+  assert.deepEqual(destroyed, []);
+
+  const hung = store.prepareTurn(chatKey, IDLE);
+  // epoch 不匹配（晚到的看门狗撞上已换新的轮次）：false、会话原样保留、不销毁
+  assert.equal(store.invalidateEpoch(chatKey, hung.epoch + 1), false);
+  assert.equal(store.size(), 1);
+  assert.deepEqual(destroyed, []);
+  store.releaseTurn(chatKey, hung.epoch);
+  const same = store.prepareTurn(chatKey, IDLE);
+  assert.equal(same.epoch, hung.epoch, "epoch 不匹配的失效请求不得动到在册会话");
+  assert.equal(same.scopeKey, hung.scopeKey);
+  store.commitTurn(chatKey, same.epoch, fullTurn(1));
+  store.releaseTurn(chatKey, same.epoch);
+
+  // 匹配：true、删除会话、异步销毁旧 scopeKey（挂死轮次的沙盒被回收）
+  assert.equal(store.invalidateEpoch(chatKey, hung.epoch), true);
+  assert.equal(store.size(), 0);
+  assert.deepEqual(destroyed, [hung.scopeKey]);
+
+  // 失效后晚到的 commitTurn / releaseTurn 是无害 no-op：挂死协程返回后不得污染任何会话
+  store.commitTurn(chatKey, hung.epoch, fullTurn(2));
+  store.releaseTurn(chatKey, hung.epoch);
+  assert.equal(store.size(), 0);
+
+  // 新轮次拿到全局递增的全新 epoch 与全新 scopeKey，历史从零开始
+  const fresh = store.prepareTurn(chatKey, IDLE);
+  assert.equal(fresh.epoch, hung.epoch + 1, "失效后新帖拿到 epoch+1（不复用旧 epoch）");
+  assert.notEqual(fresh.scopeKey, hung.scopeKey);
+  assert.deepEqual(fresh.messages, []);
+  assert.equal(fresh.turnCount, 0);
+
+  // 旧 epoch 的看门狗晚到：不得误伤新轮次（不删会话、不销毁新 scopeKey）
+  assert.equal(store.invalidateEpoch(chatKey, hung.epoch), false);
+  assert.equal(store.size(), 1);
+  assert.ok(!destroyed.includes(fresh.scopeKey), "新轮次 scope 不得被旧 epoch 的失效请求销毁");
+  store.releaseTurn(chatKey, fresh.epoch);
+});

@@ -193,6 +193,19 @@ export class CodingSessionStore {
     session.active = false;
   }
 
+  /**
+   * 看门狗失效（派单协程挂死时由 `dispatch_coding` 在宽限期到期后调用）：仅当该 chatKey 当前会话仍是这个 epoch 时丢弃它
+   * （并经 onDestroyScope 销毁其沙盒作用域，与 reset 同口径），返回 true；epoch 已被新轮次替换则什么都不动、返回 false。
+   * 失效后旧协程晚到的 commitTurn / releaseTurn 因 epoch 不匹配全部空操作，不会污染新帖。
+   */
+  invalidateEpoch(chatKey: string, epoch: number): boolean {
+    const session = this.sessions.get(chatKey);
+    if (!session || session.epoch !== epoch) return false;
+    this.sessions.delete(chatKey);
+    this.destroyScope(session.scopeKey);
+    return true;
+  }
+
   /** `/coding new`：丢弃该 chatKey 的会话并异步销毁其沙盒作用域；下次 prepareTurn 拿到全新 epoch。 */
   reset(chatKey: string): CodingResetResult {
     const session = this.sessions.get(chatKey);
