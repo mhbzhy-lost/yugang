@@ -262,8 +262,11 @@ test("④ cleanupExpiredMedia 清扫多会话 <chatDir>、空目录、avatars、
     writeAt(join(mediaRoot, dir, "fresh.bin"), "new", fresh1d);
   }
 
-  // 多会话沙盒（过期删 + 空子目录回收、新鲜留）
+  // 多会话沙盒（过期删 + 过期空子目录回收、新建空子目录保留、新鲜留）
   writeAt(join(chatA, "browser/old-run/step-01.png"), PNG, old8d);
+  utimesSync(join(chatA, "browser/old-run"), old8d / 1000, old8d / 1000);
+  mkdirSync(join(chatA, "browser/fresh-empty"), { recursive: true });
+  utimesSync(join(chatA, "browser/fresh-empty"), fresh1d / 1000, fresh1d / 1000);
   writeAt(join(chatA, "gen/fresh.png"), PNG, fresh1d);
   writeAt(join(chatB, "inbound/old.png"), PNG, old8d);
 
@@ -295,7 +298,8 @@ test("④ cleanupExpiredMedia 清扫多会话 <chatDir>、空目录、avatars、
 
   // 多会话沙盒与空子目录
   assert.equal(existsSync(join(chatA, "browser/old-run/step-01.png")), false);
-  assert.equal(existsSync(join(chatA, "browser/old-run")), false, "空子目录应被回收");
+  assert.equal(existsSync(join(chatA, "browser/old-run")), false, "过期空子目录应被回收");
+  assert.equal(existsSync(join(chatA, "browser/fresh-empty")), true, "新建空子目录不得被误删");
   assert.equal(existsSync(join(chatA, "gen/fresh.png")), true);
   assert.equal(existsSync(join(chatB, "inbound/old.png")), false);
 
@@ -304,4 +308,42 @@ test("④ cleanupExpiredMedia 清扫多会话 <chatDir>、空目录、avatars、
   assert.equal(existsSync(join(avatarsRoot, "fresh-avatar.jpg")), true);
   assert.equal(existsSync(join(inboundVideoRoot, "old.json")), false);
   assert.equal(existsSync(join(inboundVideoRoot, "fresh.json")), true);
+});
+
+test("⑤ look 拒绝 meme-inbox/../browser/x.png 词法穿越逃逸", async (t) => {
+  const { mediaRoot, sandboxRoot } = makeTempEnv(t);
+  const { prompts, manifests } = loadSurface();
+  const manifest = manifests.get("look")!;
+  writeAt(join(mediaRoot, "browser/secret.png"), PNG);
+  writeAt(join(mediaRoot, "meme-inbox/ok.png"), PNG);
+
+  const look = createLookTool(manifest, {
+    prompts,
+    mediaRoot,
+    sandboxRoot,
+    chatKeyOf: () => "qq:group:1001",
+    react: () => {},
+  } as never);
+  const api = { conversationId: "1", snapshot: async () => undefined } as never;
+  const expected = (prompts.messages["look_outside"] ?? "{{ref}}").replace("{{ref}}", "meme-inbox/../browser/secret.png");
+  await assert.rejects(
+    () => look.execute({ ref: "meme-inbox/../browser/secret.png" } as never, api, {} as never),
+    (err: unknown) => err instanceof Error && err.message === expected,
+  );
+});
+
+test("⑥ cleanupExpiredMedia 遇到 ENOTDIR 目标路径不中断全局清理", async (t) => {
+  const { mediaRoot, sandboxRoot } = makeTempEnv(t);
+  const now = 1_800_000_000_000;
+  const old8d = now - 8 * DAY_MS;
+  // 把 mediaRoot/inbound 占成普通文件以触发 ENOTDIR，仍应继续清理 gen/ 与沙盒过期文件
+  writeAt(join(mediaRoot, "inbound"), "not-a-dir", old8d);
+  writeAt(join(mediaRoot, "gen/old.png"), PNG, old8d);
+  const chatA = chatSandboxRoot(sandboxRoot, "qq:group:1001")!;
+  writeAt(join(chatA, "inbound/old.png"), PNG, old8d);
+
+  const removed = await cleanupExpiredMedia(mediaRoot, 7 * DAY_MS, now, { sandboxRoot });
+  assert.equal(removed, 2);
+  assert.equal(existsSync(join(mediaRoot, "gen/old.png")), false);
+  assert.equal(existsSync(join(chatA, "inbound/old.png")), false);
 });

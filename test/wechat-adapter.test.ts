@@ -17,6 +17,7 @@ import { encryptAesEcb } from "../src/adapters/wechat/ilink-crypto.ts";
 import { IlinkClient, IlinkTokenInvalidError } from "../src/adapters/wechat/ilink-client.ts";
 import { IlinkStateStore } from "../src/adapters/wechat/ilink-state.ts";
 import { createIlinkTransport, type IlinkSleep, type WeChatInboundMessage, type WeChatTransport } from "../src/adapters/wechat/ilink-transport.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { WECHAT_ILINK_CAPABILITIES, createWeChatAdapter } from "../src/adapters/wechat/index.ts";
 import type { ChannelMessage, ChannelSendFailure } from "../src/channel/types.ts";
 
@@ -228,10 +229,12 @@ test("入站图片：解密后按 sha256 前 16 位落盘、忽略外部文件�
     const ref = `inbound/wechat-${sha}.png`;
     assert.deepEqual(message.images.map((image) => image.ref), [ref]);
     assert.equal(message.text, `[图片 ${ref}][文件]看这个`);
-    const saved = join(h.mediaRoot, "inbound", `wechat-${sha}.png`);
+    const targetRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, h.mediaRoot), "wechat:private:wx_u1")!;
+    const saved = join(targetRoot, "inbound", `wechat-${sha}.png`);
     assert.equal(existsSync(saved), true);
     assert.deepEqual(readFileSync(saved), IMAGE_PLAIN);
-    assert.deepEqual(readdirSync(join(h.mediaRoot, "inbound")), [`wechat-${sha}.png`]);
+    assert.deepEqual(readdirSync(join(targetRoot, "inbound")), [`wechat-${sha}.png`]);
+    assert.equal(existsSync(join(h.mediaRoot, "inbound", `wechat-${sha}.png`)), false, "未显式传 sandboxRoot 时也应落入派生会话沙盒而非旧全局");
     // 不可信地址从未被请求；文件类附件从未被下载（只有一次 CDN 下载）
     assert.equal(h.calls.some((call) => call.url.includes("127.0.0.1")), false);
     assert.equal(h.calls.filter((call) => call.url.includes("/download?")).length, 1);

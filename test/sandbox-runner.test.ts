@@ -199,7 +199,7 @@ test("去 --restricted 后支持 cd 与重定向，仍拦白名单外裸命令�
   assert.equal(existsSync(tmpd!), false, "execTmpDir 必须在 exec 结束后清理");
 });
 
-test("execInSandbox 配置 landlockBin 时以 [landlockBin, ws.dir, execTmpDir, '--', bashPath, '--noprofile', '--norc', '-c', command] 调用", async (t) => {
+test("execInSandbox 配置 landlockBin 时以 [landlockBin, ws.dir, execTmpDir, binDir, '--', bashPath, '--noprofile', '--norc', '-c', command] 调用并注入唯一 exec token", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "yg-sb-ll-"));
   const binParent = join(root, "bin-parent");
   const workRoot = join(root, "ws");
@@ -233,26 +233,34 @@ test("execInSandbox 配置 landlockBin 时以 [landlockBin, ws.dir, execTmpDir, 
   const fakeLandlock = join(root, "fake-landlock.sh");
   writeFileSync(
     fakeLandlock,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${recordFile}'\nchat="$1"\ntmp="$2"\nshift 3\nexec "$@"\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${recordFile}'\nchat="$1"\ntmp="$2"\nbin="$3"\nshift 4\nexec "$@"\n`,
     { mode: 0o755 },
   );
 
   const res = await execInSandbox(
-    { scopeDir: "qq_group_999", command: "printf hello", files: [], timeoutMs: 5000 },
+    { scopeDir: "qq_group_999", command: 'printf "%s" "$YUGANG_SANDBOX_EXEC_ID"', files: [], timeoutMs: 5000 },
     { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: fakeLandlock },
   );
   assert.equal(res.exitCode, 0);
-  assert.equal(res.stdout, "hello");
+  assert.match(res.stdout, /^[0-9a-f-]{36}$/, "应注入 UUID 形态的 YUGANG_SANDBOX_EXEC_ID");
   const argv = readFileSync(recordFile, "utf8").trimEnd().split("\n");
   assert.equal(argv[0], join(workRoot, "qq_group_999"));
   assert.ok(argv[1]?.includes("sb-exec-"), `第二个参数应为 execTmpDir: ${argv[1]}`);
-  assert.equal(argv[2], "--");
-  assert.equal(argv[3], "/bin/bash");
-  assert.equal(argv[4], "--noprofile");
-  assert.equal(argv[5], "--norc");
-  assert.equal(argv[6], "-c");
-  assert.equal(argv[7], "printf hello");
+  assert.equal(argv[2], binDir, "第三个参数应为 binDir");
+  assert.equal(argv[3], "--");
+  assert.equal(argv[4], "/bin/bash");
+  assert.equal(argv[5], "--noprofile");
+  assert.equal(argv[6], "--norc");
+  assert.equal(argv[7], "-c");
+  assert.equal(argv[8], 'printf "%s" "$YUGANG_SANDBOX_EXEC_ID"');
   assert.equal(existsSync(argv[1]!), false, "execTmpDir 应在 finally 中清理");
+
+  const res2 = await execInSandbox(
+    { scopeDir: "qq_group_999", command: 'printf "%s" "$YUGANG_SANDBOX_EXEC_ID"', files: [], timeoutMs: 5000 },
+    { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: fakeLandlock },
+  );
+  assert.equal(res2.exitCode, 0);
+  assert.notEqual(res2.stdout, res.stdout, "每次 exec 的 YUGANG_SANDBOX_EXEC_ID 必须唯一");
 });
 
 test("超时杀掉整个进程组（含后台孙进程）且输出超限时截断不阻塞", async (t) => {

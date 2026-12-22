@@ -141,7 +141,8 @@ async function sweepExpiredDir(dirPath: string, cutoffMs: number, removeEmptySub
   try {
     entries = await readdir(dirPath, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return 0;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "ENOTDIR") return 0;
     throw error;
   }
   let deleted = 0;
@@ -156,7 +157,7 @@ async function sweepExpiredDir(dirPath: string, cutoffMs: number, removeEmptySub
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
       deleted += await sweepExpiredDir(full, cutoffMs, removeEmptySubdirs);
-      if (removeEmptySubdirs) {
+      if (removeEmptySubdirs && st.mtimeMs < cutoffMs) {
         try {
           const left = await readdir(full);
           if (left.length === 0) {
@@ -204,7 +205,7 @@ export async function cleanupExpiredMedia(
 ): Promise<number> {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) return 0;
   const cutoffMs = now - ttlMs;
-  const { AVATARS_ROOT, INBOUND_VIDEO_ROOT, MEDIA_ROOT, SANDBOX_ROOT } = await import("../paths.ts");
+  const { AVATARS_MEDIA_ROOT, INBOUND_VIDEO_ROOT, MEDIA_ROOT, SANDBOX_ROOT } = await import("../paths.ts");
   let total = 0;
 
   for (const sub of EXPIRABLE_MEDIA_DIRS) {
@@ -237,7 +238,7 @@ export async function cleanupExpiredMedia(
     total += await sweepExpiredDir(full, cutoffMs, true);
   }
 
-  const avatarsRoot = options.avatarsRoot ?? (resolvedMedia === MEDIA_ROOT ? AVATARS_ROOT : undefined);
+  const avatarsRoot = options.avatarsRoot ?? (resolvedMedia === MEDIA_ROOT ? AVATARS_MEDIA_ROOT : undefined);
   if (avatarsRoot) {
     total += await sweepExpiredDir(avatarsRoot, cutoffMs);
   }

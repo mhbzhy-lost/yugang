@@ -10,8 +10,19 @@
  *  - 非法/空 `chatKey` 一律 fail-closed 返回 `undefined`
  *  - `SCOPE_DIR_PATTERN` 与 `src/sandbox/policy.ts` 同源（因容器侧零跨目录 import，由单测守卫字面量一致）
  */
-import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants as fsConstants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { MEDIA_ROOT, SANDBOX_ROOT } from "../paths.ts";
 import { parseChatAddress } from "./address.ts";
@@ -34,6 +45,7 @@ function fenceReadableInRoot(root: string, full: string): { ok: true; real: stri
     return { ok: false, reason: "missing" };
   }
   if (st.isSymbolicLink()) return { ok: false, reason: "link" };
+  if (!st.isFile()) return { ok: false, reason: "outside" };
   let real: string;
   try {
     real = realpathSync(full);
@@ -188,4 +200,158 @@ export function resolveChatOrLegacyReadable(opts: {
     };
   }
   return fallback;
+}
+
+export interface WriteFileInRootOptions {
+  readonly mode?: number;
+  readonly dirMode?: number;
+  readonly skipIfExists?: boolean;
+}
+
+/**
+ * 在 rootDir 下安全写入普通文件：
+ * - 逐级 lstatSync 拒绝目录与目标软链；
+ * - realpathSync 校验归属边界；
+ * - 以 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW 创建临时文件并原子 renameSync 落盘。
+ * 返回落盘绝对路径。
+ */
+export function writeFileInRootNoFollow(
+  rootDir: string,
+  relPath: string,
+  data: Buffer | Uint8Array,
+  opts: WriteFileInRootOptions = {},
+): string {
+  if (typeof relPath !== "string" || relPath.includes("\0")) {
+    throw new Error("writeFileInRootNoFollow: invalid relPath");
+  }
+  const normalized = relPath.trim().replaceAll("\\", "/");
+  if (normalized.length === 0 || normalized.startsWith("/")) {
+    throw new Error("writeFileInRootNoFollow: relPath must be relative");
+  }
+  const parts = normalized.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (parts.length === 0 || parts.some((s) => s === "..")) {
+    throw new Error("writeFileInRootNoFollow: relPath traversal rejected");
+  }
+
+  const mode = opts.mode ?? 0o644;
+  const dirMode = opts.dirMode ?? 0o755;
+  const rootResolved = resolve(rootDir);
+
+  let rootSt;
+  try {
+    rootSt = lstatSync(rootResolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    mkdirSync(rootResolved, { recursive: true, mode: dirMode });
+    rootSt = lstatSync(rootResolved);
+  }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
+    throw new Error("writeFileInRootNoFollow: rootDir must be a real directory");
+  }
+  const realRoot = realpathSync(rootResolved);
+
+  let cur = realRoot;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const seg = parts[i]!;
+    cur = join(cur, seg);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      mkdirSync(cur, { mode: dirMode });
+      st = lstatSync(cur);
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`writeFileInRootNoFollow: symlink or non-directory component rejected: ${seg}`);
+    }
+    const realCur = realpathSync(cur);
+    if (!realCur.startsWith(realRoot + sep)) {
+      throw new Error(`writeFileInRootNoFollow: directory escaped rootDir: ${seg}`);
+    }
+    cur = realCur;
+  }
+
+  const fileName = parts[parts.length - 1]!;
+  const target = join(cur, fileName);
+  const logicalTarget = join(rootResolved, ...parts);
+  let targetExists = false;
+  try {
+    const targetSt = lstatSync(target);
+    if (targetSt.isSymbolicLink()) {
+      throw new Error(`writeFileInRootNoFollow: symlink target rejected: ${fileName}`);
+    }
+    if (!targetSt.isFile()) {
+      throw new Error(`writeFileInRootNoFollow: non-file target rejected: ${fileName}`);
+    }
+    const realTarget = realpathSync(target);
+    if (!realTarget.startsWith(realRoot + sep)) {
+      throw new Error(`writeFileInRootNoFollow: target escaped rootDir: ${fileName}`);
+    }
+    targetExists = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+  }
+  if (targetExists && opts.skipIfExists) {
+    return logicalTarget;
+  }
+
+  const tmp = join(cur, `.${fileName}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`);
+  const openFlags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(tmp, openFlags, mode);
+    writeFileSync(fd, data);
+    closeSync(fd);
+    fd = undefined;
+
+    try {
+      const preSt = lstatSync(target);
+      if (preSt.isSymbolicLink() || !preSt.isFile()) {
+        throw new Error(`writeFileInRootNoFollow: target replaced by symlink or non-file: ${fileName}`);
+      }
+      const preReal = realpathSync(target);
+      if (!preReal.startsWith(realRoot + sep)) {
+        throw new Error(`writeFileInRootNoFollow: target escaped rootDir: ${fileName}`);
+      }
+      if (opts.skipIfExists) {
+        unlinkSync(tmp);
+        return logicalTarget;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    }
+
+    renameSync(tmp, target);
+    return logicalTarget;
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure during cleanup
+      }
+    }
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw error;
+  }
+}
+
+/**
+ * 升级过渡期只读桥接：若相对路径仅存在于旧全局 legacyMediaRoot（且在白名单子目录、非软链普通文件），
+ * 按原相对路径安全拷入本会话 chatRoot（已存在则跳过）。
+ */
+export function stageLegacyRefIntoChatRoot(chatRoot: string, legacyMediaRoot: string, relPath: string): void {
+  const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath });
+  if (!resolved.ok || !resolved.fromLegacy) return;
+  const bytes = readFileSync(resolved.real);
+  writeFileInRootNoFollow(chatRoot, relPath, bytes, { skipIfExists: true });
 }

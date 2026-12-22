@@ -18,6 +18,7 @@ const WEEKLY_CHECK_INTERVAL_MS = 30_000;
 export interface WeeklyModuleDeps {
   homeDir: string;
   mediaRoot: string;
+  readonly sandboxRoot?: string;
   masters: MasterMap;
   getWeeklyGroupId: () => string | undefined;
   getFish: () => Pick<Fish, "group" | "enqueue">;
@@ -31,6 +32,7 @@ export function createWeeklyModule(deps: WeeklyModuleDeps): RuntimeModule {
   const {
     homeDir,
     mediaRoot,
+    sandboxRoot,
     masters,
     getWeeklyGroupId,
     getFish,
@@ -99,7 +101,7 @@ export function createWeeklyModule(deps: WeeklyModuleDeps): RuntimeModule {
 
       if (mediaCleanupTimer) clearIntervalFn(mediaCleanupTimer);
       mediaCleanupTimer = setIntervalFn(() => {
-        void cleanupExpiredMedia(mediaRoot, MEDIA_TTL_MS).catch((error: unknown) => {
+        void cleanupExpiredMedia(mediaRoot, MEDIA_TTL_MS, now(), sandboxRoot ? { sandboxRoot } : {}).catch((error: unknown) => {
           console.error("[鱼缸] 过期媒体清理失败", error instanceof Error ? error.message : error);
         });
       }, MEDIA_CLEANUP_INTERVAL_MS);

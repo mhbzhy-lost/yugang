@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWeeklyModule } from "../src/records/weekly.ts";
@@ -121,5 +121,47 @@ test("周报：done 标记先原子落盘再入队；落盘失败时本 tick 跳
     console.warn = originalWarn;
     await mod.onStop?.();
     rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("媒体清理定时器将 sandboxRoot 透传至 cleanupExpiredMedia", async () => {
+  const base = mkdtempSync(join(tmpdir(), "yg-weekly-sb-"));
+  const mediaRoot = join(base, "media");
+  const sandboxRoot = join(base, "custom-sandbox");
+  const chatDir = join(sandboxRoot, "qq_group_123", "inbound");
+  mkdirSync(chatDir, { recursive: true });
+  const now = Date.now();
+  const oldFile = join(chatDir, "expired.png");
+  writeFileSync(oldFile, "old");
+  const oldSec = (now - 8 * 86_400_000) / 1000;
+  utimesSync(oldFile, oldSec, oldSec);
+
+  const ticks: Array<() => void> = [];
+  const mod = createWeeklyModule({
+    homeDir: base,
+    mediaRoot,
+    sandboxRoot,
+    masters: { qq: "10001" },
+    getWeeklyGroupId: () => "",
+    getFish: () => {
+      throw new Error("unused");
+    },
+    drainLoop: async () => {},
+    now: () => now,
+    setIntervalFn: (fn) => {
+      ticks.push(fn as () => void);
+      return {} as unknown as ReturnType<typeof setInterval>;
+    },
+    clearIntervalFn: () => {},
+  });
+  await mod.onStart?.();
+  try {
+    // 第二个定时器是媒体清理
+    ticks[1]!();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(existsSync(oldFile), false, "custom sandboxRoot 下过期文件必须被清理");
+  } finally {
+    await mod.onStop?.();
+    rmSync(base, { recursive: true, force: true });
   }
 });

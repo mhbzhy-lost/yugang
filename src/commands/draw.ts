@@ -4,11 +4,14 @@
  * - /draw-direct：仅主人，prompt 由主人直给，本地 LLM 只按前置参数挑 LoRA / 比例 / 底模 / 档位（无状态）。
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { PromptSet } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
-import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
+import {
+  chatSandboxRoot,
+  effectiveSandboxRoot,
+  stageLegacyRefIntoChatRoot,
+  writeFileInRootNoFollow,
+} from "../channel/chat-sandbox.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { ComfyBusy, comfyUrl as normalizeComfyUrl, execGraph, runExclusive, type DrawStage } from "../tools/draw/engine.ts";
@@ -296,10 +299,8 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
     }
 
     const chatRoot = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), ctx.chatKey);
-    const dir = join(chatRoot ?? deps.mediaRoot, "gen");
-    mkdirSync(dir, { recursive: true });
     const file = `${Date.now()}-${randomUUID()}.png`;
-    writeFileSync(join(dir, file), png, { flag: "wx" });
+    writeFileInRootNoFollow(chatRoot ?? deps.mediaRoot, `gen/${file}`, png);
 
     const media = `gen/${file}`;
     ctx.onSuccess?.(media);
@@ -358,19 +359,15 @@ export async function runLocalDrawCommand(
     plan: async () => {
       const llmEndpoint = normalizeLlmUrl(requireLlmUrl(deps));
       const chatRoot = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), ctx.chatKey);
-      // src/tools/draw/** 为隔离区不改签名：优先用命中本会话沙盒的根，全量未命中且旧全局有图时才回退旧 mediaRoot
-      let planMediaRoot = chatRoot ?? deps.mediaRoot;
-      if (chatRoot && ctx.imageRefs && ctx.imageRefs.length > 0) {
-        let hitChat = false;
-        let hitLegacy = false;
-        for (const ref of ctx.imageRefs) {
-          const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: deps.mediaRoot, relPath: ref });
-          if (resolved.ok) {
-            if (resolved.fromLegacy) hitLegacy = true;
-            else hitChat = true;
-          }
+      // src/tools/draw/** 为隔离区不改签名：将命中旧全局 mediaRoot 的参考图/历史出图安全拷入本会话沙盒，统一使用 chatRoot
+      if (chatRoot) {
+        const refsToStage = [
+          ...(ctx.imageRefs ?? []),
+          ...deps.store.snapshot(sessionKey).turns.map((t) => t.genRef).filter((r): r is string => Boolean(r)),
+        ];
+        for (const ref of refsToStage) {
+          stageLegacyRefIntoChatRoot(chatRoot, deps.mediaRoot, ref);
         }
-        if (!hitChat && hitLegacy) planMediaRoot = deps.mediaRoot;
       }
       const planned = await planLocalDraw({
         chatKey: sessionKey,
@@ -383,7 +380,7 @@ export async function runLocalDrawCommand(
         store: deps.store,
         fetchImpl: deps.fetchImpl,
         signal: deps.signal,
-        mediaRoot: planMediaRoot,
+        mediaRoot: chatRoot ?? deps.mediaRoot,
         imageRefs: ctx.imageRefs,
       });
       plan = planned;

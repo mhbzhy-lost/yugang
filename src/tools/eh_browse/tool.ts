@@ -15,10 +15,8 @@
  * 轮标识再调用它，异步子代理以 jobId 作 scopeKey 直接复用。
  */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
-import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, writeFileInRootNoFollow } from "../../channel/chat-sandbox.ts";
 import { isAbortError, toAbortError } from "../../lib/abort.ts";
 import { BROWSER_PROFILES_ROOT, MEDIA_ROOT } from "../../paths.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
@@ -134,19 +132,15 @@ function writeEhImage(mediaRoot: string, imageUrl: string, bytes: Buffer, messag
   if (!ext) {
     throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
   }
-  const ehDir = join(mediaRoot, "eh");
-  mkdirSync(ehDir, { recursive: true });
   const fileName = `${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
-  writeFileSync(join(ehDir, fileName), bytes, { flag: "wx" });
+  writeFileInRootNoFollow(mediaRoot, `eh/${fileName}`, bytes);
   return `eh/${fileName}`;
 }
 
-/** pack 成品落盘：`<mediaRoot>/eh/<ts>-<8hex>-<安全名>`（`wx` 原子新建），返回媒体根相对路径。 */
+/** pack 成品落盘：`<mediaRoot>/eh/<ts>-<8hex>-<安全名>`（不跟随目录/目标软链，原子落盘），返回媒体根相对路径。 */
 function writeEhPackFile(mediaRoot: string, safeFilename: string, bytes: Buffer): string {
-  const ehDir = join(mediaRoot, "eh");
-  mkdirSync(ehDir, { recursive: true });
   const fileName = `${Date.now()}-${randomBytes(4).toString("hex")}-${safeFilename}`;
-  writeFileSync(join(ehDir, fileName), bytes, { flag: "wx" });
+  writeFileInRootNoFollow(mediaRoot, `eh/${fileName}`, bytes);
   return `eh/${fileName}`;
 }
 

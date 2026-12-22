@@ -108,8 +108,8 @@ static int add_path_rule(int ruleset_fd, const char *path, uint64_t access, int 
 
 int main(int argc, char *argv[]) {
     long abi = syscall(444, NULL, 0, 1);
-    if (abi < 1) {
-        fprintf(stderr, "landlock-exec: Landlock unsupported or disabled (abi=%ld, errno=%d)\n", abi, errno);
+    if (abi < 6) {
+        fprintf(stderr, "landlock-exec: Landlock ABI >= 6 required for single-UID signal isolation (abi=%ld, errno=%d)\n", abi, errno);
         return 126;
     }
 
@@ -118,13 +118,14 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    if (argc < 5 || strcmp(argv[3], "--") != 0 || argv[4][0] == '\0') {
-        fprintf(stderr, "usage: landlock-exec <chatDir> <execTmpDir> -- <cmd> [args...]\n");
+    if (argc < 6 || strcmp(argv[4], "--") != 0 || argv[5][0] == '\0') {
+        fprintf(stderr, "usage: landlock-exec <chatDir> <execTmpDir> <binDir> -- <cmd> [args...]\n");
         return 126;
     }
 
     char chat_real[PATH_MAX];
     char tmp_real[PATH_MAX];
+    char bin_real[PATH_MAX];
     if (realpath(argv[1], chat_real) == NULL || chat_real[0] != '/') {
         fprintf(stderr, "landlock-exec: invalid chatDir: %s (%s)\n", argv[1], strerror(errno));
         return 126;
@@ -133,18 +134,18 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "landlock-exec: invalid execTmpDir: %s (%s)\n", argv[2], strerror(errno));
         return 126;
     }
+    if (realpath(argv[3], bin_real) == NULL || bin_real[0] != '/') {
+        fprintf(stderr, "landlock-exec: invalid binDir: %s (%s)\n", argv[3], strerror(errno));
+        return 126;
+    }
 
     uint64_t handled_fs = compute_handled_fs(abi);
     struct ll_ruleset_attr attr;
     memset(&attr, 0, sizeof(attr));
     attr.handled_access_fs = handled_fs;
-
-    size_t attr_size = 8;
-    if (abi >= 6) {
-        attr.handled_access_net = 0;
-        attr.scoped = LL_SCOPE_ABSTRACT_UNIX_SOCKET | LL_SCOPE_SIGNAL;
-        attr_size = sizeof(attr);
-    }
+    attr.handled_access_net = 0;
+    attr.scoped = LL_SCOPE_ABSTRACT_UNIX_SOCKET | LL_SCOPE_SIGNAL;
+    size_t attr_size = sizeof(attr);
 
     int ruleset_fd = (int)syscall(__NR_landlock_create_ruleset, &attr, attr_size, 0);
     if (ruleset_fd < 0) {
@@ -160,7 +161,6 @@ int main(int argc, char *argv[]) {
         "/sbin",
         "/etc",
         "/opt",
-        "/run/sandbox/bin",
         NULL
     };
     uint64_t ro_access = (LL_ACCESS_FS_EXECUTE | LL_ACCESS_FS_READ_FILE | LL_ACCESS_FS_READ_DIR) & handled_fs;
@@ -169,6 +169,10 @@ int main(int argc, char *argv[]) {
             close(ruleset_fd);
             return 126;
         }
+    }
+    if (add_path_rule(ruleset_fd, bin_real, ro_access, 1, 0) != 0) {
+        close(ruleset_fd);
+        return 126;
     }
 
     static const char *const rw_devs[] = {
@@ -185,8 +189,20 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (add_path_rule(ruleset_fd, chat_real, handled_fs, 1, 0) != 0 ||
-        add_path_rule(ruleset_fd, tmp_real, handled_fs, 1, 0) != 0) {
+    uint64_t chat_access = handled_fs & ~(
+        LL_ACCESS_FS_MAKE_SYM |
+        LL_ACCESS_FS_MAKE_FIFO |
+        LL_ACCESS_FS_MAKE_SOCK |
+        LL_ACCESS_FS_MAKE_CHAR |
+        LL_ACCESS_FS_MAKE_BLOCK
+    );
+    uint64_t tmp_access = handled_fs & ~(
+        LL_ACCESS_FS_MAKE_SYM |
+        LL_ACCESS_FS_MAKE_CHAR |
+        LL_ACCESS_FS_MAKE_BLOCK
+    );
+    if (add_path_rule(ruleset_fd, chat_real, chat_access, 1, 0) != 0 ||
+        add_path_rule(ruleset_fd, tmp_real, tmp_access, 1, 0) != 0) {
         close(ruleset_fd);
         return 126;
     }
@@ -205,7 +221,7 @@ int main(int argc, char *argv[]) {
 
     close(ruleset_fd);
 
-    execv(argv[4], &argv[4]);
-    fprintf(stderr, "landlock-exec: execv(%s) failed: %s\n", argv[4], strerror(errno));
+    execv(argv[5], &argv[5]);
+    fprintf(stderr, "landlock-exec: execv(%s) failed: %s\n", argv[5], strerror(errno));
     return 126;
 }

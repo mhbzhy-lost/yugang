@@ -10,9 +10,10 @@
  * 所有失败抛 `ScreenshotRenderError`，`code` 为稳定的 `screenshot_renderer_*` 机器码（供命令 / 工具映射回执）。
  */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync, unlinkSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { join } from "node:path";
+import { writeFileInRootNoFollow } from "../channel/chat-sandbox.ts";
 import { readResponseBytes } from "../media/gpt-image.ts";
 import { sniffImageMagic } from "../media/image-ops.ts";
 import type { RenderPayload } from "./fetch-messages.ts";
@@ -148,21 +149,7 @@ export async function renderQqMessagesPng(
 }
 
 function writeAtomically(root: string, fileName: string, bytes: Buffer): string {
-  mkdirSync(root, { recursive: true });
-  const target = join(root, fileName);
-  const tmp = `${target}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
-  try {
-    writeFileSync(tmp, bytes, { flag: "wx", mode: 0o644 });
-    renameSync(tmp, target);
-  } catch (err) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // 临时文件未创建或已被清理
-    }
-    throw err;
-  }
-  return target;
+  return writeFileInRootNoFollow(root, fileName, bytes, { mode: 0o644 });
 }
 
 /**

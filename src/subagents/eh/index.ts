@@ -186,15 +186,22 @@ function failureOf(outcome: SubagentOutcome, tracker: EhEvidenceTracker, message
 
 /** 跑一次 EH 管家：装配 eh_browse / search / saucenao + 基座五件套（job:eh:<jobId>，结束即销毁）→ runCleanSubagent → 清 jobId 的 seen-links → 结局判定（ok 追加落盘图清单 / failed 改写回注摘要）。 */
 export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentResult> {
+  const resolvedChatKey = input.chatKey ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey ?? input.deps.chatKeyOf?.(input.conversationId);
+  const toolDeps =
+    resolvedChatKey && !input.deps.chatKeyOf
+      ? {
+          ...input.deps,
+          chatKeyOf: (id: string) => (String(id) === String(input.conversationId) ? resolvedChatKey : undefined),
+        }
+      : input.deps;
   const { tools, tracker } = createEhSubagentTools({
-    deps: input.deps,
+    deps: toolDeps,
     specs: input.specs,
     conversationId: input.conversationId,
     jobId: input.jobId,
     ...(input.kernelOptions ? { kernelOptions: input.kernelOptions } : {}),
   });
   let outcome: SubagentOutcome;
-  const resolvedChatKey = input.chatKey ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey ?? input.deps.chatKeyOf?.(input.conversationId);
   const scopeDir = chatSandboxDirOf(resolvedChatKey);
   const chatRoot = chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, input.deps.mediaRoot), resolvedChatKey);
   try {

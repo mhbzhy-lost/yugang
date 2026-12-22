@@ -35,6 +35,7 @@
  * 既没文字又没图才回用法说明。`sauceNaoKey`（auth.json 的 `saucenao.key`）与 `searchKey` 同风格条件透传，未配置时键不出现。
  */
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { AGENTS_ROOT } from "../paths.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
@@ -184,16 +185,31 @@ export function filterDirectEhLinks(text: string, verifiedUrls: readonly string[
     .trim();
 }
 
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * 清掉正文里残留的内部落盘路径：整行只是路径（可带列表符号 / 「图片 1：」前缀）的行整行删，行内残留的路径 token 只删 token，
  * 最后收掉空代码块与只剩列表符号的空行。内部路径对群友没有意义，只会把媒体目录结构透出去。
  */
-export function stripInternalPaths(body: string): string {
+export function stripInternalPaths(body: string, extraPaths?: readonly string[]): string {
+  const extras = [...new Set((extraPaths ?? []).filter((p): p is string => typeof p === "string" && p.length > 0))]
+    .sort((a, b) => b.length - a.length);
+  const extraLineRes = extras.map(
+    (p) =>
+      new RegExp(
+        `^[ \\t]*(?:[-*·•]|\\d+[.、)])?[ \\t]*(?:(?:图片|文件|成品|压缩包|图|封面)\\s*\\d*[：:]\\s*)?${escapeRegExp(p)}[ \\t]*$`,
+      ),
+  );
   let out = body
     .split("\n")
-    .filter((line) => !INTERNAL_PATH_LINE_RE.test(line))
+    .filter((line) => !INTERNAL_PATH_LINE_RE.test(line) && !extraLineRes.some((re) => re.test(line)))
     .join("\n");
   out = out.replace(INTERNAL_EH_PATH_RE, "").replace(INTERNAL_SANDBOX_PATH_RE, "");
+  for (const p of extras) {
+    out = out.replaceAll(p, "");
+  }
   out = out.replace(EMPTY_CODE_BLOCK_RE, "").replace(DANGLING_LIST_MARK_RE, "").replace(DANGLING_LABEL_RE, "");
   // 删行 / 删 token 留下的连续空行与双空格收一遍，交给后续 cleanDirectBody 的排版链
   return out
@@ -203,12 +219,12 @@ export function stripInternalPaths(body: string): string {
     .trim();
 }
 
-function cleanDirectBody(raw: string, verifiedUrls: readonly string[]): string {
+function cleanDirectBody(raw: string, verifiedUrls: readonly string[], extraPaths?: readonly string[]): string {
   let body = stripSubagentSummaryWrapper(raw);
   const footerIdx = body.indexOf(EH_MEDIA_FOOTER);
   if (footerIdx >= 0) body = body.slice(0, footerIdx);
   body = filterDirectEhLinks(body, verifiedUrls);
-  body = stripInternalPaths(body);
+  body = stripInternalPaths(body, extraPaths);
   body = redactSecrets(body.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, ""))
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
     .replace(/\r\n?/g, "\n")
@@ -221,10 +237,11 @@ function cleanDirectBody(raw: string, verifiedUrls: readonly string[]): string {
 
 /**
  * 剥掉内部落盘前缀，得到发给对端展示的干净文件名：`sandbox/<毫秒>-<6 位十六进制>-<安全名>` 与 `eh/<13 位毫秒>-<8 位十六进制>-<安全名>`
- * → `<安全名>`；形状不符（如没有安全名段的 `eh/<ts>-<8hex>.jpg` 原图）原样返回。
+ * → `<安全名>`；后再取 `posix.basename`，绝不保留 `/`。
  */
 export function stripSandboxPrefix(path: string): string {
-  return path.replace(/^(?:sandbox\/\d+-[0-9a-f]{6}-|eh\/\d{13}-[0-9a-f]{8}-)/, "");
+  const stripped = path.replace(/^(?:sandbox\/\d+-[0-9a-f]{6}-|eh\/\d{13}-[0-9a-f]{8}-)/, "");
+  return posix.basename(stripped.replaceAll("\\", "/"));
 }
 
 /** 引用原文清洗：中和伪造宿主标签 → 剔 bidi / 零宽 → 脱敏 → 去控制字符 → 按码点独立截断（保留换行， gallery 清单一行一本）。 */
@@ -472,7 +489,6 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       );
     }
 
-    const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls);
     // 导出文件先过一遍出口围栏（越界 / 非白名单类型 / 超限的不入队，避免 drain 静默丢弃），去重后最多直发 DIRECT_FILE_MAX 个
     const filePaths = [...new Set(result.filePaths)]
       .filter((path) => {
@@ -487,6 +503,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       .slice(0, DIRECT_FILE_MAX);
     // 已导出文件（zip 等）就只发文件 + 正文：不再把 eh/… 原始抓取页逐张刷进群；没导出文件照旧发最多 DIRECT_MEDIA_MAX 张图
     const mediaPaths = filePaths.length > 0 ? [] : result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
+    const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls, [...filePaths, ...mediaPaths]);
     if (!cleanedText && mediaPaths.length === 0 && filePaths.length === 0) {
       done("empty", ` steps=${result.outcome.steps}`);
       return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", `cmd-eh:${outboxKeyBase}`);

@@ -768,10 +768,14 @@ test("runBrowserSubagent screenshot：落盘回显 png 路径、blockedUrl 不�
   assert.ok(primaryBlocks.some((b) => b.type === "text" && b.text?.includes("browser/run-shot-agent/step-01.png")));
   assert.ok(primaryBlocks.some((b) => b.type === "image"), "多模态模型应收到截图 ImageContent");
 
-  // 第 3 次调用（纯文本兜底模型）前已剥离历史 ImageContent
+  // 第 3 次调用（纯文本兜底模型）前已剥离历史 ImageContent 并附带文本提示
   const fallbackToolMsgs = calls[2]!.messages.filter((m) => m["role"] === "toolResult");
-  const fallbackBlocks = fallbackToolMsgs[0]?.["content"] as Array<{ type: string }>;
+  const fallbackBlocks = fallbackToolMsgs[0]?.["content"] as Array<{ type: string; text?: string }>;
   assert.equal(fallbackBlocks.some((b) => b.type === "image"), false, "切纯文本兜底模型前必须剥离历史 ImageContent");
+  assert.ok(
+    fallbackBlocks.some((b) => b.type === "text" && b.text?.includes("请使用 read 或 snapshot 获取页面文本")),
+    "剥图后必须附加纯文本提示",
+  );
 
   // blockedUrl 命中时绝不落盘
   const blockedDir = mkdtempSync(join(tmpdir(), "yg-ba-shot-blk-"));

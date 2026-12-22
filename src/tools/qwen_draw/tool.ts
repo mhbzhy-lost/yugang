@@ -1,9 +1,14 @@
 /** Qwen-Image-2.1 画图：自然语言 prompt（非 danbooru）、可选参考图重绘；出图经 outbox 机械直发。 */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, relative, resolve, sep } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { extname, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
+import {
+  chatSandboxRoot,
+  effectiveSandboxRoot,
+  resolveChatOrLegacyReadable,
+  writeFileInRootNoFollow,
+} from "../../channel/chat-sandbox.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
@@ -126,10 +131,8 @@ export async function execQwenDrawKernel({ args, scope, deps, send, signal }: Qw
       ...(bp?.neg ? { neg: bp.neg } : {}),
     }, onSubmitted, signal);
     signal?.throwIfAborted();
-    const dir = join(writeRoot, "gen");
-    mkdirSync(dir, { recursive: true });
     const file = `${Date.now()}-${randomUUID()}.png`;
-    writeFileSync(join(dir, file), png, { flag: "wx" });
+    writeFileInRootNoFollow(writeRoot, `gen/${file}`, png);
     state.used = true;
     // 机械直发（同 draw 2026-11-13 主人裁定）：出图即经 outbox 发出，不占开口额度；
     // 入队失败回退提示模型手动 say_media 补发，图不丢。

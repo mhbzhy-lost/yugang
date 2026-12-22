@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { MEDIA_ROOT, SANDBOX_ROOT } from "../src/paths.ts";
@@ -12,7 +12,9 @@ import {
   chatSandboxRoot,
   effectiveSandboxRoot,
   resolveChatOrLegacyReadable,
+  stageLegacyRefIntoChatRoot,
   systemSandboxDirOf,
+  writeFileInRootNoFollow,
 } from "../src/channel/chat-sandbox.ts";
 import { SCOPE_DIR_PATTERN as POLICY_SCOPE_DIR_PATTERN } from "../src/sandbox/policy.ts";
 
@@ -176,4 +178,57 @@ test("resolveChatOrLegacyReadable: 优先本会话、7 天非禁区回退、硬�
   // 6. 路径越界拒绝
   const esc = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "../other/secret.png" });
   assert.deepEqual(esc, { ok: false, reason: "outside" });
+
+  // 7. 非普通文件（目录）拒绝，返回 outside
+  mkdirSync(join(chatRoot, "inbound", "subdir"), { recursive: true });
+  const dirRes = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/subdir" });
+  assert.deepEqual(dirRes, { ok: false, reason: "outside" });
+});
+
+test("writeFileInRootNoFollow 与 stageLegacyRefIntoChatRoot: 原子写入、拒绝软链目录/目标与越界、旧图安全桥接", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "yg-chat-sb-write-"));
+  const chatRoot = join(base, "sandbox", "qq_group_200");
+  const legacyMediaRoot = join(base, "media");
+  const outside = join(base, "outside");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  mkdirSync(chatRoot, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+
+  // 正常写入与 skipIfExists
+  const written = writeFileInRootNoFollow(chatRoot, "gen/a.png", Buffer.from("FIRST"));
+  assert.equal(written, join(chatRoot, "gen", "a.png"));
+  assert.equal(readFileSync(written, "utf8"), "FIRST");
+  writeFileInRootNoFollow(chatRoot, "gen/a.png", Buffer.from("SECOND"), { skipIfExists: true });
+  assert.equal(readFileSync(written, "utf8"), "FIRST", "skipIfExists 不得覆盖已存在普通文件");
+  writeFileInRootNoFollow(chatRoot, "gen/a.png", Buffer.from("OVERWRITE"));
+  assert.equal(readFileSync(written, "utf8"), "OVERWRITE");
+
+  // 拒绝软链父目录与软链目标
+  symlinkSync(outside, join(chatRoot, "symdir"));
+  assert.throws(() => writeFileInRootNoFollow(chatRoot, "symdir/evil.png", Buffer.from("X")));
+  assert.equal(existsSync(join(outside, "evil.png")), false);
+
+  writeFileSync(join(outside, "target.png"), "ORIG");
+  symlinkSync(join(outside, "target.png"), join(chatRoot, "gen", "symfile.png"));
+  assert.throws(() => writeFileInRootNoFollow(chatRoot, "gen/symfile.png", Buffer.from("HACK")));
+  assert.equal(readFileSync(join(outside, "target.png"), "utf8"), "ORIG");
+
+  // 拒绝越界与绝对路径
+  assert.throws(() => writeFileInRootNoFollow(chatRoot, "../escape.png", Buffer.from("X")));
+  assert.throws(() => writeFileInRootNoFollow(chatRoot, "/etc/passwd", Buffer.from("X")));
+
+  // stageLegacyRefIntoChatRoot：白名单旧图拷入一次，禁区不拷
+  mkdirSync(join(legacyMediaRoot, "inbound"), { recursive: true });
+  mkdirSync(join(legacyMediaRoot, "browser"), { recursive: true });
+  writeFileSync(join(legacyMediaRoot, "inbound", "legacy.png"), "LEGACY_DATA");
+  writeFileSync(join(legacyMediaRoot, "browser", "nope.png"), "BROWSER_DATA");
+  stageLegacyRefIntoChatRoot(chatRoot, legacyMediaRoot, "inbound/legacy.png");
+  stageLegacyRefIntoChatRoot(chatRoot, legacyMediaRoot, "browser/nope.png");
+  assert.equal(readFileSync(join(chatRoot, "inbound", "legacy.png"), "utf8"), "LEGACY_DATA");
+  assert.equal(existsSync(join(chatRoot, "browser", "nope.png")), false);
+  // 已有文件不被旧图覆盖
+  writeFileSync(join(chatRoot, "inbound", "legacy.png"), "CHAT_NEWER");
+  stageLegacyRefIntoChatRoot(chatRoot, legacyMediaRoot, "inbound/legacy.png");
+  assert.equal(readFileSync(join(chatRoot, "inbound", "legacy.png"), "utf8"), "CHAT_NEWER");
 });

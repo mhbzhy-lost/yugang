@@ -13,10 +13,9 @@
  * 时钟与 sleep 可注入，单测毫秒级验证冷却与退避。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { formatChatKey, parseChatAddress } from "../../channel/address.ts";
-import { chatSandboxRoot } from "../../channel/chat-sandbox.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, writeFileInRootNoFollow } from "../../channel/chat-sandbox.ts";
 import { createSendFailure, type ChannelImage, type ChannelSendFailure } from "../../channel/types.ts";
 import { sniffImageMagic } from "../../media/image-ops.ts";
 import { aesEcbPaddedSize, encryptAesEcb, generateAesKey } from "./ilink-crypto.ts";
@@ -399,24 +398,8 @@ class IlinkTransport implements WeChatTransport {
       if (!kind) return undefined;
       const sha = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
       const name = `wechat-${sha}.${kind.ext}`;
-      const targetRoot = (this.sandboxRoot ? chatSandboxRoot(this.sandboxRoot, chatKey) : undefined) ?? this.mediaRoot;
-      const dir = join(targetRoot, "inbound");
-      mkdirSync(dir, { recursive: true });
-      const target = join(dir, name);
-      if (!existsSync(target)) {
-        const tmp = join(dir, `.${name}.${process.pid}.tmp`);
-        try {
-          writeFileSync(tmp, bytes);
-          renameSync(tmp, target);
-        } catch (error) {
-          try {
-            rmSync(tmp, { force: true });
-          } catch {
-            /* 清不掉也不阻塞入站 */
-          }
-          throw error;
-        }
-      }
+      const targetRoot = chatSandboxRoot(effectiveSandboxRoot(this.sandboxRoot, this.mediaRoot), chatKey) ?? this.mediaRoot;
+      writeFileInRootNoFollow(targetRoot, `inbound/${name}`, bytes, { skipIfExists: true });
       return `inbound/${name}`;
     } catch (error) {
       this.warn(`[微信] 入站图片下载/解密失败：${describeError(error)}`);

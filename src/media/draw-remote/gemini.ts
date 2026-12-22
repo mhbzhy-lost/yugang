@@ -9,9 +9,10 @@
  *
  * onSubmitted 只在入参校验通过后、生成 POST 之前同步调用一次；宿主取消（AbortSignal）原样抛 AbortError。
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { writeFileInRootNoFollow } from "../../channel/chat-sandbox.ts";
 import { readCredentialFile } from "../../model/config.ts";
 import { extensionOf, readErrorText, readResponseBytes, REMOTE_JSON_MAX_BYTES } from "../gpt-image.ts";
 import { createProxyFetch } from "../proxy-fetch.ts";
@@ -210,13 +211,12 @@ export async function generateGeminiImage(request: GeminiImageRequest): Promise<
   }
   rethrowIfAborted();
   const dir = join(request.mediaRoot, "gen");
-  mkdirSync(dir, { recursive: true });
   const files: string[] = [];
   try {
     for (const bytes of decoded) {
       rethrowIfAborted();
       const file = `${Date.now()}-${randomUUID()}.${extensionOf(bytes)}`;
-      writeFileSync(join(dir, file), bytes, { flag: "wx" });
+      writeFileInRootNoFollow(request.mediaRoot, `gen/${file}`, bytes);
       files.push(file);
     }
     return files;

@@ -293,12 +293,13 @@ test("extractQuotedEhUrls / buildEhQuotedContext / stripSandboxPrefix：候选�
 
   assert.equal(stripSandboxPrefix("sandbox/1734170000000-a1b2c3-fries-4404649-p1-5.zip"), "fries-4404649-p1-5.zip");
   assert.equal(stripSandboxPrefix("sandbox/1734170000000-a1b2c3-pack.cbz"), "pack.cbz");
-  assert.equal(stripSandboxPrefix("sandbox/noprefix.zip"), "sandbox/noprefix.zip", "形状不符原样返回");
-  assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef.jpg"), "eh/1734170000000-deadbeef.jpg");
+  assert.equal(stripSandboxPrefix("sandbox/noprefix.zip"), "noprefix.zip", "剥离目录后仅保留 basename，绝不含斜杠");
+  assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef.jpg"), "1734170000000-deadbeef.jpg");
   // eh_browse(action="pack") 打出的单卷：同样剥掉 `eh/<13 位毫秒>-<8hex>-` 前缀，群友收到干净的安全名
   assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef-eh-4404649-p1-20.zip"), "eh-4404649-p1-20.zip");
   assert.equal(stripSandboxPrefix("eh/1734170000000-cafebabe-fries-part1.cbz"), "fries-part1.cbz");
-  assert.equal(stripSandboxPrefix("eh/noprefix-pack.zip"), "eh/noprefix-pack.zip", "形状不符原样返回");
+  assert.equal(stripSandboxPrefix("eh/noprefix-pack.zip"), "noprefix-pack.zip", "绝不保留斜杠");
+  assert.equal(stripSandboxPrefix("eh/1734170000000-deadbeef-sub/evil.zip"), "evil.zip", "含子目录前缀仍只留 basename");
 });
 
 test("stripInternalPaths：整行只是内部路径的行删掉、行内残留路径只删 token，空代码块与空列表符号收掉，正文其余保留", () => {
@@ -335,6 +336,11 @@ test("stripInternalPaths：整行只是内部路径的行删掉、行内残留�
   assert.doesNotMatch(stripInternalPaths(packBody), /eh\/\d{13}-/);
   // 原图路径（没有安全名段）照旧只认旧形状，不被误当成 pack 单卷
   assert.equal(stripInternalPaths("eh/1734170000005-deadbeef.png"), "");
+  // extraPaths：字面量剥离自定义内部路径（整行与行内均清）
+  assert.equal(
+    stripInternalPaths("导出完成：\ncustom/nested/out.zip\n附件 custom/nested/out.zip 已发送", ["custom/nested/out.zip"]),
+    "导出完成：\n附件 已发送",
+  );
 });
 
 test("filterDirectEhLinks：保留 verifiedUrls（含 Markdown 与括号包裹），剥离未核验外链（含大写 HTTPS://）", () => {

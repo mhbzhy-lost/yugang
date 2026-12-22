@@ -122,9 +122,8 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       let full = resolve(root, ref);
       let inInbox = false;
       if (inInboxLexical) {
-        const outside = full !== root && !full.startsWith(root + sep);
-        if (outside) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
         inInbox = full === inboxDir || full.startsWith(inboxDir + sep);
+        if (!inInbox) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
       } else {
         const target = resolveOutboundTarget({
           ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),

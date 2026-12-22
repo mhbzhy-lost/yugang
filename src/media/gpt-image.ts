@@ -6,9 +6,10 @@
  *   POST ${baseUrl}/images/edits         （带参考图，multipart/form-data FormData）
  * 鉴权：标准 `Authorization: Bearer <apiKey>`（不带任何 ChatGPT/Codex OAuth 私有头）。
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { writeFileInRootNoFollow } from "../channel/chat-sandbox.ts";
 import { createProxyFetch } from "./proxy-fetch.ts";
 import { collectSecrets, redactSecrets } from "./draw-remote/redact.ts";
 import { isValidHttpUrl } from "./draw-remote/types.ts";
@@ -230,13 +231,12 @@ export async function generateGptImages(request: GptImageRequest): Promise<strin
   });
 
   const outDir = join(request.mediaRoot, "gen");
-  mkdirSync(outDir, { recursive: true });
   const files: string[] = [];
   try {
     for (const bytes of decoded) {
       combinedSignal.throwIfAborted();
       const file = `${Date.now()}-${randomUUID().slice(0, 8)}.${extensionOf(bytes)}`;
-      writeFileSync(join(outDir, file), bytes, { flag: "wx" });
+      writeFileInRootNoFollow(request.mediaRoot, `gen/${file}`, bytes);
       files.push(file);
     }
     return files;

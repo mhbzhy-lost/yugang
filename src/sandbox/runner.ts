@@ -4,7 +4,8 @@
  * 零第三方依赖、零跨目录 import。
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxExecResult, SandboxFileInput, SandboxPolicy } from "./types.ts";
@@ -34,6 +35,38 @@ function killProcessGroup(pid: number | undefined): void {
   }
 }
 
+/**
+ * 在 Linux /proc 可用时按每次 exec 唯一令牌清理所有逃逸出进程组（如 setsid）的后代进程。
+ */
+function killProcessesByExecToken(execToken: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync("/proc");
+  } catch {
+    return;
+  }
+  const needle = `YUGANG_SANDBOX_EXEC_ID=${execToken}`;
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    let environ: string;
+    try {
+      environ = readFileSync(`/proc/${pid}/environ`, "utf8");
+    } catch {
+      // 忽略 ENOENT / EACCES / ESRCH
+      continue;
+    }
+    if (environ.split("\0").includes(needle)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // 进程已退出或无权限（ESRCH / EPERM）忽略
+      }
+    }
+  }
+}
+
 export async function execInSandbox(
   req: { scopeDir: string; command: string; files: readonly SandboxFileInput[]; timeoutMs: number },
   options: ExecInSandboxOptions,
@@ -57,6 +90,7 @@ export async function execInSandbox(
       sandboxWriteFile(ws, { path: file.name, content: file.content }, policy.limits, manager);
     }
 
+    const execToken = randomUUID();
     const env: Record<string, string> = {
       PATH: binDir,
       HOME: ws.dir,
@@ -70,6 +104,7 @@ export async function execInSandbox(
       OPENBLAS_NUM_THREADS: "1",
       OMP_NUM_THREADS: "1",
       NUMEXPR_NUM_THREADS: "1",
+      YUGANG_SANDBOX_EXEC_ID: execToken,
     };
 
     const spawnOpts: Parameters<typeof spawn>[2] = {
@@ -81,7 +116,7 @@ export async function execInSandbox(
 
     const bashArgs = ["--noprofile", "--norc", "-c", req.command];
     const spawnCmd = landlockBin ? landlockBin : bashPath;
-    const spawnArgs = landlockBin ? [ws.dir, execTmpDir, "--", bashPath, ...bashArgs] : bashArgs;
+    const spawnArgs = landlockBin ? [ws.dir, execTmpDir, binDir, "--", bashPath, ...bashArgs] : bashArgs;
 
     const maxBytes = policy.limits.maxOutputBytes;
     return await new Promise<SandboxExecResult>((resolve, reject) => {
@@ -125,6 +160,7 @@ export async function execInSandbox(
         cleanupListeners();
         if (drainTimer) clearTimeout(drainTimer);
         killProcessGroup(child.pid);
+        killProcessesByExecToken(execToken);
         child.stdout?.destroy();
         child.stderr?.destroy();
         resolve({
@@ -142,10 +178,12 @@ export async function execInSandbox(
       const timer = setTimeout(() => {
         timedOut = true;
         killProcessGroup(child.pid);
+        killProcessesByExecToken(execToken);
       }, req.timeoutMs);
 
       const onAbort = (): void => {
         killProcessGroup(child.pid);
+        killProcessesByExecToken(execToken);
       };
       if (signal) {
         if (signal.aborted) {
@@ -174,6 +212,7 @@ export async function execInSandbox(
         exitCode = code;
         exitSignal = sig;
         killProcessGroup(child.pid);
+        killProcessesByExecToken(execToken);
         drainTimer = setTimeout(() => finish(exitCode, exitSignal), 100);
         drainTimer.unref();
       });

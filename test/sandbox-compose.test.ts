@@ -23,12 +23,22 @@ test("docker/Dockerfile.sandbox 多阶段静态编译 landlock-exec、固定 dig
   assert.match(dockerfile, /\/app\/src\/sandbox\/server\.ts/, "入口必须运行 /app/src/sandbox/server.ts");
 });
 
-test("docker/landlock-exec.c 具备架构护栏、ABI v1..v6 掩码与信号隔离、字符设备最小授权与 --probe", () => {
+test("docker/landlock-exec.c 具备架构护栏、强制 ABI>=6 信号隔离、动态 binDir、禁止软链与特殊节点、字符设备最小授权与 --probe", () => {
   const cSrc = readFileSync(`${ROOT}docker/landlock-exec.c`, "utf8");
   assert.match(cSrc, /#if\s+!defined\(__x86_64__\)\s*&&\s*!defined\(__aarch64__\)/, "必须显式校验目标架构");
   assert.match(cSrc, /syscall\(\s*444\s*,\s*NULL\s*,\s*0\s*,\s*1\s*\)/, "必须查询 Landlock ABI 版本");
-  assert.match(cSrc, /LANDLOCK_SCOPE_SIGNAL|LL_SCOPE_SIGNAL/, "ABI v6+ 必须隔离跨会话信号");
-  assert.match(cSrc, /LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET|LL_SCOPE_ABSTRACT_UNIX_SOCKET/, "ABI v6+ 必须隔离抽象 Unix 套接字");
+  assert.match(cSrc, /if\s*\(\s*abi\s*<\s*6\s*\)/, "必须强制 ABI >= 6 fail-closed");
+  assert.match(cSrc, /LANDLOCK_SCOPE_SIGNAL|LL_SCOPE_SIGNAL/, "必须无条件隔离跨会话信号");
+  assert.match(cSrc, /LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET|LL_SCOPE_ABSTRACT_UNIX_SOCKET/, "必须无条件隔离抽象 Unix 套接字");
+  assert.match(cSrc, /<binDir>/, "usage 必须接收 <binDir> 参数");
+  assert.doesNotMatch(cSrc, /"\/run\/sandbox\/bin"/, "不得在 ro_dirs 中硬编码 /run/sandbox/bin");
+  assert.match(cSrc, /chat_access\s*=\s*handled_fs\s*&\s*~\(/, "chatDir 必须剥离危险创建权限");
+  assert.match(cSrc, /LL_ACCESS_FS_MAKE_SYM/, "chatDir 与 execTmpDir 必须禁建符号链接");
+  assert.match(cSrc, /LL_ACCESS_FS_MAKE_FIFO/, "chatDir 必须禁建 FIFO");
+  assert.match(cSrc, /LL_ACCESS_FS_MAKE_SOCK/, "chatDir 必须禁建 Unix socket");
+  assert.match(cSrc, /LL_ACCESS_FS_MAKE_CHAR/, "必须禁建 char 设备节点");
+  assert.match(cSrc, /LL_ACCESS_FS_MAKE_BLOCK/, "必须禁建 block 设备节点");
+  assert.match(cSrc, /tmp_access\s*=\s*handled_fs\s*&\s*~\(/, "execTmpDir 必须剥离危险创建权限");
   assert.match(cSrc, /PR_SET_NO_NEW_PRIVS/, "必须设置 PR_SET_NO_NEW_PRIVS");
   assert.match(cSrc, /--probe/, "必须支持 --probe");
   assert.match(cSrc, /\/dev\/null/, "必须授权 /dev/null");

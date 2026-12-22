@@ -2003,3 +2003,21 @@ test("编排闭环：saucenao 没配凭据时按 isError 回未配置，子代�
   assert.equal(observed[1]!.isError, false);
   assert.deepEqual([...res.outcome.verifiedUrls], ["https://exhentai.org/?f_search=stockings", GALLERY_URL, E_HENTAI_GALLERY_URL]);
 });
+
+test("runEhSubagent 仅有 input.chatKey 而无 deps.chatKeyOf 时，向工具层注入 chatKeyOf 使 eh_browse 落盘到 chatRoot", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }], usage(10, 1)),
+      textMsg("找到了 [Artist] Sample Title", usage(20, 2)),
+    ],
+  });
+  const baseDeps = { ...fixture.deps };
+  delete (baseDeps as { chatKeyOf?: unknown }).chatKeyOf;
+  const res = await runEhSubagent({
+    ...subagentInput(fixture, { jobId: "job-eh-chatkey-fwd", task: "搜一下" }),
+    chatKey: "qq:group:998877",
+    deps: baseDeps,
+  });
+  assert.equal(res.outcome.status, "ok");
+  assert.ok(res.outcome.verifiedUrls.includes(GALLERY_URL));
+});

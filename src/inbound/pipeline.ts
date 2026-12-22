@@ -13,7 +13,7 @@ import type { createConfigLoader, ScreenshotConfig } from "../fish-config.ts";
 import { buildSemanticRecallQuery, type MemoryApprovalPreparation, type MemoryInbound } from "../memory/index.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
-import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
@@ -586,7 +586,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       inlineVisionOn(msg.chatKey),
       fish.prompts.messages,
       undefined,
-      sandboxRoot ? chatSandboxRoot(sandboxRoot, msg.chatKey) : undefined,
+      chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), msg.chatKey),
     );
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,

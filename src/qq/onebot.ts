@@ -6,8 +6,9 @@
  * 纯解析/格式化函数在 ./onebot-parse.ts、入站下载内核在 ./inbound-media.ts，这里原样 re-export 保持既有导入路径。
  */
 
-import { basename } from "node:path";
-import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
+import { basename, join } from "node:path";
+import { tmpdir } from "node:os";
+import { chatSandboxRoot, writeFileInRootNoFollow } from "../channel/chat-sandbox.ts";
 import { InboundVideoStore, isVideoName, type VideoAttachment, type QqVideoSource } from "../media/inbound-video.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
@@ -159,7 +160,8 @@ interface Pending {
 
 /** 文件上传展示的文件名：只保留路径末段（不带目录）；显式传入的 name 优先。 */
 function uploadFileName(filePath: string, name?: string): string {
-  return name !== undefined && name.length > 0 ? name : basename(filePath);
+  const raw = name !== undefined && name.length > 0 ? name : filePath;
+  return basename(raw.replaceAll("\\", "/"));
 }
 
 /** send_group_msg 响应里的实际 message_id（OneBot v11：data.message_id）；拿不到返回 undefined。 */
@@ -1568,7 +1570,7 @@ export class OneBot {
    *  解析结果统一交 downloadImage：有界下载（DEFAULT_LIMITS.maxMediaBytes = 32 MiB ≥ /meta 的 25 MiB 读取上限）、
    *  魔数校验、落盘，不绕过任何机械边界；任何失败返回 null，由调用方只丢这一张。 */
   async #resolveImageFileSegment(seg: OneBotSegment, groupId: number | undefined): Promise<OneBotSegment | null> {
-    if (!this.#mediaRoot) return null;
+    if (!this.#mediaRoot && !this.#sandboxRoot) return null;
     const d = seg.data ?? {};
     const direct = await toDownloadableSegment(d);
     if (direct) return direct;
@@ -1607,10 +1609,7 @@ export class OneBot {
     if (!/^https?:\/\//.test(url)) return null;
     const maxBytes = DEFAULT_LIMITS.maxMediaBytes;
     try {
-      const { mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
-      const { join } = await import("node:path");
-      const dir = join(mediaRoot, "inbound");
-      mkdirSync(dir, { recursive: true });
+      const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
 
       const bytes = await fetchInbound(url, maxBytes, this.#lookup);
       if (!bytes || bytes.length === 0) return null;
@@ -1619,43 +1618,38 @@ export class OneBot {
       const kind = sniffImageMagic(bytes);
       if (!kind) return null;
       const stem = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-      const raw = join(dir, `${stem}.${kind.ext}`);
-      const jpg = join(dir, `${stem}.jpg`);
       const name = `${stem}.${kind.ext}`;
-      const final = join(dir, name);
-      // kept = 本次真正要留下的成品；其余路径（原始件/半成品/失败件）一律在 finally 清掉。
-      let kept = "";
-      try {
-        if (kind.convert) {
-          // HEIC/HEIF/BMP/TIFF：模型不认，归一化成 JPEG。
-          // macOS 走自带 sips（参数逐字保留）；其它平台走 sharp worker，否则容器内这类图直接丢。
+      if (kind.convert) {
+        // HEIC/HEIF/BMP/TIFF：模型不认，在独立临时目录归一化成 JPEG 后经 writeFileInRootNoFollow 落盘，杜绝跟随目录软链。
+        // macOS 走自带 sips（参数逐字保留）；其它平台走 sharp worker，否则容器内这类图直接丢。
+        const workDir = mkdtempSync(join(tmpdir(), "yg-qq-img-"));
+        const raw = join(workDir, name);
+        const jpg = join(workDir, `${stem}.jpg`);
+        try {
           writeFileSync(raw, bytes);
+          let jpgBytes: Buffer | null = null;
           if (!usesSips()) {
             const buf = await toJpegViaWorkerAsync(raw);
             if (!buf || buf.length === 0) return null;
-            writeFileSync(jpg, buf);
-            kept = jpg;
-            return { ref: `inbound/${stem}.jpg` };
+            jpgBytes = buf;
+          } else {
+            const { spawnCapture } = await import("../media/spawn-capture.ts");
+            const sips = await spawnCapture("sips", ["-s", "format", "jpeg", raw, "--out", jpg], { timeoutMs: 20_000 });
+            if (sips.status !== 0 || !existsSync(jpg)) return null;
+            jpgBytes = readFileSync(jpg);
           }
-          const { spawnCapture } = await import("../media/spawn-capture.ts");
-          const sips = await spawnCapture("sips", ["-s", "format", "jpeg", raw, "--out", jpg], { timeoutMs: 20_000 });
-          if (sips.status !== 0 || !existsSync(jpg)) return null;
-          kept = jpg;
+          writeFileInRootNoFollow(mediaRoot, `inbound/${stem}.jpg`, jpgBytes);
           return { ref: `inbound/${stem}.jpg` };
-        }
-        writeFileSync(final, bytes);
-        kept = final;
-        return { ref: `inbound/${name}` };
-      } finally {
-        for (const file of [raw, jpg, final]) {
-          if (file === kept) continue;
+        } finally {
           try {
-            rmSync(file, { force: true });
+            rmSync(workDir, { recursive: true, force: true });
           } catch {
             /* 清不掉也不阻塞入站 */
           }
         }
       }
+      writeFileInRootNoFollow(mediaRoot, `inbound/${name}`, bytes);
+      return { ref: `inbound/${name}` };
     } catch {
       return null;
     }

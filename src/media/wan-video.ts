@@ -1,8 +1,9 @@
 /** 百炼 Token Plan Wan3 视频客户端：只供 wan_gif 使用，固定 3 秒 480P，结果转小 GIF。 */
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
+import { writeFileInRootNoFollow } from "../channel/chat-sandbox.ts";
 import { readResponseBytes, REMOTE_JSON_MAX_BYTES } from "./gpt-image.ts";
 import { assertWanDownloadUrlAllowed, type WanDnsLookup } from "./wan-image.ts";
 import { readFileHead, sniffImageMagic } from "./image-ops.ts";
@@ -53,7 +54,6 @@ export async function generateWanGif(request: WanGifRequest): Promise<string> {
   const doFetch = request.fetchImpl ?? (request.proxy ? createProxyFetch(request.proxy) : undefined) ?? fetch;
   let tempVideo: string | undefined;
   let output: string | undefined;
-  let completed = false;
   try {
     signal.throwIfAborted();
     const media = request.ref ? [{ type: "first_frame", url: `data:image/${request.ref.ext === "jpg" ? "jpeg" : request.ref.ext};base64,${request.ref.bytes.toString("base64")}` }] : undefined;
@@ -109,19 +109,17 @@ export async function generateWanGif(request: WanGifRequest): Promise<string> {
     tempVideo = join(tmpdir(), `yugang-wan-${randomUUID()}.mp4`);
     writeFileSync(tempVideo, videoBytes, { flag: "wx" });
 
-    const outDir = join(request.mediaRoot, "gen");
-    mkdirSync(outDir, { recursive: true });
     const file = `${Date.now()}-${randomUUID()}.gif`;
-    output = join(outDir, file);
+    output = join(tmpdir(), `yugang-wan-${randomUUID()}.gif`);
     const converted = await spawnCapture("ffmpeg", ["-y", "-loglevel", "error", "-i", tempVideo, "-vf", "fps=5,scale=280:280:flags=lanczos", "-loop", "0", "-gifflags", "-transdiff", output], { timeoutMs: 120_000, signal });
     signal.throwIfAborted();
     if (converted.status !== 0 || !existsSync(output) || statSync(output).size === 0) throw new Error("wan_gif_convert");
-    completed = true;
+    writeFileInRootNoFollow(request.mediaRoot, `gen/${file}`, readFileSync(output));
     return file;
   } finally {
     clearTimeout(timeout);
     if (tempVideo) rmSync(tempVideo, { force: true });
-    if (!completed && output) rmSync(output, { force: true });
+    if (output) rmSync(output, { force: true });
   }
 }
 

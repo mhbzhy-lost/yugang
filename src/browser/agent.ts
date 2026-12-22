@@ -225,6 +225,8 @@ function modelSupportsImage(model: unknown): boolean {
   return Array.isArray(input) && input.includes("image");
 }
 
+const TEXT_MODEL_SCREENSHOT_HINT = "(截图已落盘沙盒，但当前模型不支持图像输入，请使用 read 或 snapshot 获取页面文本)";
+
 function stripImagesForTextModel(messages: readonly AgentMessage[]): AgentMessage[] {
   return messages.map((msg) => {
     if (msg.role !== "toolResult" || !Array.isArray(msg.content)) return msg;
@@ -232,7 +234,7 @@ function stripImagesForTextModel(messages: readonly AgentMessage[]): AgentMessag
     const kept = msg.content.filter((b) => b.type !== "image");
     return {
       ...msg,
-      content: kept.length > 0 ? kept : [{ type: "text", text: "(截图已省略：当前模型不支持图像输入)" }],
+      content: [...kept, { type: "text", text: TEXT_MODEL_SCREENSHOT_HINT }],
     };
   });
 }
@@ -622,6 +624,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         if (supportsVision) {
           const imgBlock = await compressScreenshotForModel(pngBytes, runSignal);
           if (imgBlock) toolContent.push(imgBlock);
+        } else {
+          toolContent.push({ type: "text", text: TEXT_MODEL_SCREENSHOT_HINT });
         }
       }
       messages.push({

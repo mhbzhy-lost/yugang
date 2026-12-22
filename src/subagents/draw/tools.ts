@@ -24,7 +24,12 @@ import { extname, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { renderTemplate, type AgentToolSpec } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
-import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
+import {
+  chatSandboxRoot,
+  effectiveSandboxRoot,
+  resolveChatOrLegacyReadable,
+  stageLegacyRefIntoChatRoot,
+} from "../../channel/chat-sandbox.ts";
 import {
   assertAspectRatioSupported,
   DrawRemoteError,
@@ -560,23 +565,9 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   const chatKey = deps.chatKeyOf?.(conversationId) ?? deps.sessionScopeOf?.(conversationId)?.chatKey;
   const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
   // 任务期 deps：bypassOf / triggerOf 钉成快照（内核以 jobId 调用，参数一律忽略）；机械回执与二次冲刷一律摘掉
-  // src/tools/draw/** 为隔离区不改签名：本地 draw 内核统一经 jobDeps.mediaRoot 写入 gen/
-  let localDrawMediaRoot = chatRoot ?? deps.mediaRoot;
-  if (chatRoot && input.allowedRefs && input.allowedRefs.length > 0) {
-    let hitChat = false;
-    let hitLegacy = false;
-    for (const ref of input.allowedRefs) {
-      const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: deps.mediaRoot, relPath: ref });
-      if (resolved.ok) {
-        if (resolved.fromLegacy) hitLegacy = true;
-        else hitChat = true;
-      }
-    }
-    if (!hitChat && hitLegacy) localDrawMediaRoot = deps.mediaRoot;
-  }
+  // jobDeps.mediaRoot 保持为真实的 deps.mediaRoot（供 tags / qwen_draw / draw_remote / wan_gif 使用）
   const jobDeps: ToolPackageDeps = {
     ...deps,
-    mediaRoot: localDrawMediaRoot,
     bypassOf: () => snapshot.bypass,
     triggerOf: () => snapshot.trigger,
     onLongWork: undefined,
@@ -620,6 +611,11 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   for (const ref of [...(input.allowedRefs ?? []), ...sessionGenRefsOf(snapshotDrawSession(conversationId))]) {
     const normalized = normalizeRefInput(ref);
     if (normalized) lookAllowedRefs.add(normalized);
+  }
+  if (chatRoot) {
+    for (const ref of lookAllowedRefs) {
+      stageLegacyRefIntoChatRoot(chatRoot, deps.mediaRoot, ref);
+    }
   }
   const research = { looks: 0, searches: 0 };
 
@@ -699,7 +695,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     tracked("local", () => execLocalDrawKernel({
       args: argsOf(args) as never,
       scope,
-      deps: jobDeps,
+      deps: { ...jobDeps, mediaRoot: chatRoot ?? deps.mediaRoot },
       send,
       signal: ctx.signal,
       ...(input.allowedRefs !== undefined ? { allowedExplicitRefs: input.allowedRefs } : {}),
