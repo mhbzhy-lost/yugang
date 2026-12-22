@@ -27,6 +27,7 @@ import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } 
 import {
   chatSandboxRoot,
   effectiveSandboxRoot,
+  ensureSubdirInRootNoFollow,
   resolveChatOrLegacyReadable,
   stageLegacyRefIntoChatRoot,
 } from "../../channel/chat-sandbox.ts";
@@ -612,11 +613,6 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     const normalized = normalizeRefInput(ref);
     if (normalized) lookAllowedRefs.add(normalized);
   }
-  if (chatRoot) {
-    for (const ref of lookAllowedRefs) {
-      stageLegacyRefIntoChatRoot(chatRoot, deps.mediaRoot, ref);
-    }
-  }
   const research = { looks: 0, searches: 0 };
 
   const tagsRegistration = (() => {
@@ -692,15 +688,23 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
     return { text: result.output.map((block) => block.text).join("\n") };
   }, ctx));
   add("draw", spec("draw"), (args, ctx) =>
-    tracked("local", () => execLocalDrawKernel({
-      args: argsOf(args) as never,
-      scope,
-      deps: { ...jobDeps, mediaRoot: chatRoot ?? deps.mediaRoot },
-      send,
-      signal: ctx.signal,
-      ...(input.allowedRefs !== undefined ? { allowedExplicitRefs: input.allowedRefs } : {}),
-      ...(input.userSummary !== undefined ? { userSummary: input.userSummary } : {}),
-    }).then(kernelResult), ctx));
+    tracked("local", async () => {
+      if (chatRoot) {
+        ensureSubdirInRootNoFollow(chatRoot, "gen");
+        for (const ref of lookAllowedRefs) {
+          stageLegacyRefIntoChatRoot(chatRoot, deps.mediaRoot, ref);
+        }
+      }
+      return execLocalDrawKernel({
+        args: argsOf(args) as never,
+        scope,
+        deps: { ...jobDeps, mediaRoot: chatRoot ?? deps.mediaRoot },
+        send,
+        signal: ctx.signal,
+        ...(input.allowedRefs !== undefined ? { allowedExplicitRefs: input.allowedRefs } : {}),
+        ...(input.userSummary !== undefined ? { userSummary: input.userSummary } : {}),
+      }).then(kernelResult);
+    }, ctx));
   add("qwen_draw", spec("qwen_draw"), (args, ctx) =>
     tracked("local", () => execQwenDrawKernel({ args: argsOf(args) as never, scope, deps: jobDeps, send, signal: ctx.signal }).then(kernelResult), ctx));
   add("draw_remote", spec("draw_remote"), (args, ctx) =>

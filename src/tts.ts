@@ -7,10 +7,9 @@
  * - Qwen-Audio-TTS（engine: "qwen-tts"）：无状态 HTTP API，调用 SpeechSynthesizer 返回
  *   音频 URL（或内联 base64），下载后修复流式 WAV 头再落盘，不需要本地切模锁。
  */
-import { writeFileSync, mkdirSync } from "node:fs";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { writeFileInRootNoFollow } from "./channel/chat-sandbox.ts";
 import { readBytesCapped, ResponseTooLargeError } from "./lib/http.ts";
 import { isBlockedIp, validateBrowserUrl } from "./browser/ssrf.ts";
 
@@ -255,10 +254,8 @@ async function synthesizeLocked(
     if (bytes.length < 1024) throw new Error("tts_empty");
     signal?.throwIfAborted();
 
-    const dir = join(mediaRoot, "voice");
-    mkdirSync(dir, { recursive: true });
     const file = `${Date.now()}-${randomUUID().slice(0, 8)}.wav`;
-    writeFileSync(join(dir, file), bytes);
+    writeFileInRootNoFollow(mediaRoot, `voice/${file}`, bytes, { mode: 0o644 });
     return { bytes, ref: `voice/${file}` };
   } catch (error) {
     // 网络中断或服务端状态不明时，下次强制重新 set_model，拒绝拿未知残留状态继续发声。
@@ -435,10 +432,8 @@ async function synthesizeQwenTts(
   if (bytes.length < 1024) throw new Error("tts_empty");
   signal?.throwIfAborted();
 
-  const dir = join(mediaRoot, "voice");
-  mkdirSync(dir, { recursive: true });
   const file = `${Date.now()}-${randomUUID().slice(0, 8)}.wav`;
-  writeFileSync(join(dir, file), bytes);
+  writeFileInRootNoFollow(mediaRoot, `voice/${file}`, bytes, { mode: 0o644 });
   return { bytes, ref: `voice/${file}` };
 }
 

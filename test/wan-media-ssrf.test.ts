@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateWanImage, type WanImageRequest } from "../src/media/wan-image.ts";
@@ -189,6 +189,23 @@ test("wan-image：与配置的 API baseUrl 同源的下载地址视为运营者�
     "scheme 不同",
     "download",
   );
+});
+
+test("wan-image：gen 目录为软链时拒绝落盘且不写穿到外部目录", async (t) => {
+  const base = tempRoot(t);
+  const mediaRoot = join(base, "chat");
+  const outside = join(base, "outside");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(mediaRoot, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(mediaRoot, "gen"));
+  const fetch = imageFetch({ api: API, image: "https://cdn.example.test/out.png" });
+  await assert.rejects(
+    () => generateWanImage({ apiKey: "k", baseUrl: API, model: "wan2.6-image", prompt: "猫", mediaRoot, fetchImpl: fetch.fetch, lookup: PUBLIC }),
+    /symlink|non-directory/i,
+  );
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(existsSync(join(outside, "out.png")), false);
 });
 
 test("wan-video：上游 video_url 为私网 / 内网服务名 / DNS 解析到私网时拒下载；302 拒收；同源放行到传输层", async (t) => {

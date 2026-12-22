@@ -41,16 +41,16 @@ function fenceReadableInRoot(root: string, full: string): { ok: true; real: stri
   let st;
   try {
     st = lstatSync(full);
-  } catch {
-    return { ok: false, reason: "missing" };
+  } catch (error) {
+    return { ok: false, reason: (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "outside" };
   }
   if (st.isSymbolicLink()) return { ok: false, reason: "link" };
   if (!st.isFile()) return { ok: false, reason: "outside" };
   let real: string;
   try {
     real = realpathSync(full);
-  } catch {
-    return { ok: false, reason: "missing" };
+  } catch (error) {
+    return { ok: false, reason: (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "outside" };
   }
   if (real !== realRoot && !real.startsWith(realRoot + sep)) {
     return { ok: false, reason: "outside" };
@@ -208,6 +208,73 @@ export interface WriteFileInRootOptions {
   readonly skipIfExists?: boolean;
 }
 
+function splitValidatedRelParts(relPath: string, label: string): string[] {
+  if (typeof relPath !== "string" || relPath.includes("\0")) {
+    throw new Error(`${label}: invalid relPath`);
+  }
+  const normalized = relPath.trim().replaceAll("\\", "/");
+  if (normalized.length === 0 || normalized.startsWith("/")) {
+    throw new Error(`${label}: relPath must be relative`);
+  }
+  const parts = normalized.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (parts.length === 0 || parts.some((s) => s === "..")) {
+    throw new Error(`${label}: relPath traversal rejected`);
+  }
+  return parts;
+}
+
+function ensureDirChainNoFollow(
+  rootDir: string,
+  dirParts: readonly string[],
+  dirMode: number,
+  label: string,
+): { rootResolved: string; realRoot: string; cur: string } {
+  const rootResolved = resolve(rootDir);
+  let rootSt;
+  try {
+    rootSt = lstatSync(rootResolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    mkdirSync(rootResolved, { recursive: true, mode: dirMode });
+    rootSt = lstatSync(rootResolved);
+  }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
+    throw new Error(`${label}: rootDir must be a real directory`);
+  }
+  const realRoot = realpathSync(rootResolved);
+
+  let cur = realRoot;
+  for (const seg of dirParts) {
+    cur = join(cur, seg);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      mkdirSync(cur, { mode: dirMode });
+      st = lstatSync(cur);
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`${label}: symlink or non-directory component rejected: ${seg}`);
+    }
+    const realCur = realpathSync(cur);
+    if (!realCur.startsWith(realRoot + sep)) {
+      throw new Error(`${label}: directory escaped rootDir: ${seg}`);
+    }
+    cur = realCur;
+  }
+  return { rootResolved, realRoot, cur };
+}
+
+/**
+ * 在 rootDir 下逐级校验并按需创建真实子目录（拒绝软链、非目录与越界），返回逻辑绝对路径。
+ */
+export function ensureSubdirInRootNoFollow(rootDir: string, relSubdir: string): string {
+  const parts = splitValidatedRelParts(relSubdir, "ensureSubdirInRootNoFollow");
+  const { rootResolved } = ensureDirChainNoFollow(rootDir, parts, 0o755, "ensureSubdirInRootNoFollow");
+  return join(rootResolved, ...parts);
+}
+
 /**
  * 在 rootDir 下安全写入普通文件：
  * - 逐级 lstatSync 拒绝目录与目标软链；
@@ -221,56 +288,15 @@ export function writeFileInRootNoFollow(
   data: Buffer | Uint8Array,
   opts: WriteFileInRootOptions = {},
 ): string {
-  if (typeof relPath !== "string" || relPath.includes("\0")) {
-    throw new Error("writeFileInRootNoFollow: invalid relPath");
-  }
-  const normalized = relPath.trim().replaceAll("\\", "/");
-  if (normalized.length === 0 || normalized.startsWith("/")) {
-    throw new Error("writeFileInRootNoFollow: relPath must be relative");
-  }
-  const parts = normalized.split("/").filter((s) => s.length > 0 && s !== ".");
-  if (parts.length === 0 || parts.some((s) => s === "..")) {
-    throw new Error("writeFileInRootNoFollow: relPath traversal rejected");
-  }
-
+  const parts = splitValidatedRelParts(relPath, "writeFileInRootNoFollow");
   const mode = opts.mode ?? 0o644;
   const dirMode = opts.dirMode ?? 0o755;
-  const rootResolved = resolve(rootDir);
-
-  let rootSt;
-  try {
-    rootSt = lstatSync(rootResolved);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
-    mkdirSync(rootResolved, { recursive: true, mode: dirMode });
-    rootSt = lstatSync(rootResolved);
-  }
-  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
-    throw new Error("writeFileInRootNoFollow: rootDir must be a real directory");
-  }
-  const realRoot = realpathSync(rootResolved);
-
-  let cur = realRoot;
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    const seg = parts[i]!;
-    cur = join(cur, seg);
-    let st;
-    try {
-      st = lstatSync(cur);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
-      mkdirSync(cur, { mode: dirMode });
-      st = lstatSync(cur);
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new Error(`writeFileInRootNoFollow: symlink or non-directory component rejected: ${seg}`);
-    }
-    const realCur = realpathSync(cur);
-    if (!realCur.startsWith(realRoot + sep)) {
-      throw new Error(`writeFileInRootNoFollow: directory escaped rootDir: ${seg}`);
-    }
-    cur = realCur;
-  }
+  const { rootResolved, realRoot, cur } = ensureDirChainNoFollow(
+    rootDir,
+    parts.slice(0, -1),
+    dirMode,
+    "writeFileInRootNoFollow",
+  );
 
   const fileName = parts[parts.length - 1]!;
   const target = join(cur, fileName);
@@ -352,6 +378,10 @@ export function writeFileInRootNoFollow(
 export function stageLegacyRefIntoChatRoot(chatRoot: string, legacyMediaRoot: string, relPath: string): void {
   const resolved = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath });
   if (!resolved.ok || !resolved.fromLegacy) return;
-  const bytes = readFileSync(resolved.real);
-  writeFileInRootNoFollow(chatRoot, relPath, bytes, { skipIfExists: true });
+  try {
+    const bytes = readFileSync(resolved.real);
+    writeFileInRootNoFollow(chatRoot, relPath, bytes, { skipIfExists: true });
+  } catch {
+    // 容错不阻断调用方
+  }
 }

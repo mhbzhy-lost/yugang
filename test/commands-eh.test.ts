@@ -336,10 +336,13 @@ test("stripInternalPaths：整行只是内部路径的行删掉、行内残留�
   assert.doesNotMatch(stripInternalPaths(packBody), /eh\/\d{13}-/);
   // 原图路径（没有安全名段）照旧只认旧形状，不被误当成 pack 单卷
   assert.equal(stripInternalPaths("eh/1734170000005-deadbeef.png"), "");
-  // extraPaths：字面量剥离自定义内部路径（整行与行内均清）
+  // extraPaths：字面量剥离自定义内部路径（整行与行内均清，含可选反引号包裹且不误伤其它反引号片段）
   assert.equal(
-    stripInternalPaths("导出完成：\ncustom/nested/out.zip\n附件 custom/nested/out.zip 已发送", ["custom/nested/out.zip"]),
-    "导出完成：\n附件 已发送",
+    stripInternalPaths(
+      "导出完成：\ncustom/nested/out.zip\n`out/comic.cbz`\n附件 `out/comic.cbz` 与 custom/nested/out.zip 已发送，保留 `kept`",
+      ["custom/nested/out.zip", "out/comic.cbz"],
+    ),
+    "导出完成：\n附件 与 已发送，保留 `kept`",
   );
 });
 
@@ -987,5 +990,38 @@ test("/eh sauceNaoKey 透传：有则原样透传给子代理 deps（与 searchK
     assert.equal(without.capturedInputs[0]!.deps.sauceNaoKey, undefined);
   } finally {
     without.cleanup();
+  }
+});
+
+test("/eh 正文路径剥离：传入截断与图文互斥前的全量 filePaths 与 mediaPaths（含反引号包裹）", async () => {
+  const rig = makeCommandRig({ ehGroups: ["659"] });
+  try {
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, rig.mediaRoot), GROUP)!;
+    mkdirSync(join(chatRoot, "out"), { recursive: true });
+    const f1 = "out/vol1.zip";
+    const f2 = "out/vol2.zip";
+    const f3 = "out/vol3.zip";
+    for (const f of [f1, f2, f3]) {
+      writeFileSync(join(chatRoot, f), Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+    }
+    const m1 = "custom/preview.png";
+    rig.setRunSubagent(async () => ({
+      filePaths: [f1, f2, f3],
+      outcome: {
+        status: "ok",
+        summary: `${SUBAGENT_RESULT_OPEN_TAG}\n全部完成：\n\`${f3}\`\n预览图 ${m1} 已生成\n${SUBAGENT_RESULT_CLOSE_TAG}`,
+        mediaPaths: [m1],
+        verifiedUrls: [],
+        steps: 3,
+        usage: [],
+      },
+    }));
+    const out = await rig.handler(makeMsg("/eh 导出全部"));
+    assert.ok(out);
+    assert.equal(out!.includes(f3), false, "超出 DIRECT_FILE_MAX 被截断的第 3 个文件路径也必须从正文剥离");
+    assert.equal(out!.includes(m1), false, "因图文互斥被清空的 mediaPaths 也必须从正文剥离");
+    assert.equal(out!.includes("`"), false, "剥离反引号包裹的路径后不得残留孤立反引号");
+  } finally {
+    rig.cleanup();
   }
 });

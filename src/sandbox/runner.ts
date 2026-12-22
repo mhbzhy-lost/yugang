@@ -175,15 +175,36 @@ export async function execInSandbox(
         });
       };
 
-      const timer = setTimeout(() => {
-        timedOut = true;
+      let fallbackKillTimer: ReturnType<typeof setTimeout> | undefined;
+      const terminate = (): void => {
+        if (landlockBin) {
+          if (child.pid !== undefined && child.pid > 0) {
+            try {
+              process.kill(child.pid, "SIGTERM");
+            } catch {
+              // 进程已退出（ESRCH）忽略
+            }
+          }
+          if (!fallbackKillTimer) {
+            fallbackKillTimer = setTimeout(() => {
+              killProcessGroup(child.pid);
+              killProcessesByExecToken(execToken);
+            }, 80);
+            fallbackKillTimer.unref();
+          }
+          return;
+        }
         killProcessGroup(child.pid);
         killProcessesByExecToken(execToken);
+      };
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminate();
       }, req.timeoutMs);
 
       const onAbort = (): void => {
-        killProcessGroup(child.pid);
-        killProcessesByExecToken(execToken);
+        terminate();
       };
       if (signal) {
         if (signal.aborted) {
@@ -195,6 +216,7 @@ export async function execInSandbox(
 
       const cleanupListeners = (): void => {
         clearTimeout(timer);
+        if (fallbackKillTimer) clearTimeout(fallbackKillTimer);
         if (signal) signal.removeEventListener("abort", onAbort);
       };
 

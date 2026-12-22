@@ -2021,3 +2021,30 @@ test("runEhSubagent 仅有 input.chatKey 而无 deps.chatKeyOf 时，向工具�
   assert.equal(res.outcome.status, "ok");
   assert.ok(res.outcome.verifiedUrls.includes(GALLERY_URL));
 });
+
+test("runEhSubagent 当 input.chatKey 与 deps.chatKeyOf 同时存在时，优先透传 resolvedChatKey 给工具层", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "gallery", url: GALLERY_URL, downloadCover: true } }], usage(10, 1)),
+      textMsg("打开了", usage(20, 2)),
+    ],
+  });
+  const otherSeen: string[] = [];
+  const res = await runEhSubagent({
+    ...subagentInput(fixture, { jobId: "job-eh-chatkey-override", task: "打开画廊并保存封面" }),
+    chatKey: "qq:group:887766",
+    deps: {
+      ...fixture.deps,
+      chatKeyOf: (id: string) => {
+        otherSeen.push(id);
+        return "qq:group:111111";
+      },
+    },
+  });
+  assert.equal(res.outcome.status, "ok");
+  const expectedRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:887766")!;
+  const wrongRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:111111")!;
+  assert.equal(existsSync(join(expectedRoot, "eh")), true, "eh_browse 落盘应使用 input.chatKey 对应 chatRoot");
+  assert.equal(existsSync(join(wrongRoot, "eh")), false, "不应落盘到 deps.chatKeyOf 返回的旧 chatRoot");
+  assert.deepEqual(otherSeen, [], "同一 conversationId 不得落回旧 chatKeyOf");
+});

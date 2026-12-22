@@ -9,7 +9,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -755,5 +755,72 @@ test("tts.ts 音频下载超过 25MB 上限时拒绝并中止读取", async () =
     assert.equal(canceled, true, "流超限时应 cancel response body");
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("synthesizeToMedia：gpt-sovits 与 qwen-tts 在 voice 目录为软链时均拒绝落盘且不写穿外部", async () => {
+  const base = mkdtempSync(join(tmpdir(), "yg-voice-sym-"));
+  const mediaRoot = join(base, "chat");
+  const outside = join(base, "outside");
+  mkdirSync(mediaRoot, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(mediaRoot, "voice"));
+  const wav = Buffer.alloc(2048, 0);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVE", 8, "ascii");
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.endsWith("/set_model") || url.endsWith("/change_refer")) {
+      return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+    }
+    if (url.includes("qwen-tts-sym.test")) {
+      return new Response(JSON.stringify({ output: { audio: { data: wav.toString("base64") } } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(new Uint8Array(wav), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () =>
+        synthesizeToMedia(
+          {
+            url: "http://tts-sym.test",
+            gptModel: "/a.ckpt",
+            sovitsModel: "/a.pth",
+            referWav: "/a.wav",
+            referText: "甲",
+          },
+          "测试",
+          mediaRoot,
+        ),
+      /symlink|non-directory/i,
+    );
+    assert.deepEqual(readdirSync(outside), []);
+
+    await assert.rejects(
+      () =>
+        synthesizeToMedia(
+          {
+            engine: "qwen-tts",
+            url: "http://qwen-tts-sym.test/v1",
+            apiKey: "k",
+            model: "qwen-audio-3.0-tts-plus",
+            voice: "v1",
+          },
+          "测试",
+          mediaRoot,
+        ),
+      /symlink|non-directory/i,
+    );
+    assert.deepEqual(readdirSync(outside), []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(base, { recursive: true, force: true });
   }
 });

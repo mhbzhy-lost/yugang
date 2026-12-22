@@ -2,12 +2,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #if !defined(__x86_64__) && !defined(__aarch64__)
@@ -104,6 +106,40 @@ static int add_path_rule(int ruleset_fd, const char *path, uint64_t access, int 
         return -1;
     }
     return 0;
+}
+
+static volatile sig_atomic_t got_term_sig = 0;
+
+static void on_term_signal(int sig) {
+    if (got_term_sig == 0) {
+        got_term_sig = sig;
+    }
+}
+
+static int install_term_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_term_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* 不设 SA_RESTART，确保 waitpid 在信号到达时立即返回 EINTR */
+    if (sigaction(SIGTERM, &sa, NULL) != 0 ||
+        sigaction(SIGINT, &sa, NULL) != 0 ||
+        sigaction(SIGHUP, &sa, NULL) != 0) {
+        fprintf(stderr, "landlock-exec: sigaction install failed: %s\n", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static void restore_default_handlers(void) {
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    dfl.sa_flags = 0;
+    sigaction(SIGTERM, &dfl, NULL);
+    sigaction(SIGINT, &dfl, NULL);
+    sigaction(SIGHUP, &dfl, NULL);
 }
 
 int main(int argc, char *argv[]) {
@@ -221,7 +257,59 @@ int main(int argc, char *argv[]) {
 
     close(ruleset_fd);
 
-    execv(argv[5], &argv[5]);
-    fprintf(stderr, "landlock-exec: execv(%s) failed: %s\n", argv[5], strerror(errno));
+    if (install_term_handlers() != 0) {
+        return 126;
+    }
+
+    pid_t child = fork();
+    if (child < 0) {
+        fprintf(stderr, "landlock-exec: fork failed: %s\n", strerror(errno));
+        return 126;
+    }
+
+    if (child == 0) {
+        restore_default_handlers();
+        execv(argv[5], &argv[5]);
+        fprintf(stderr, "landlock-exec: execv(%s) failed: %s\n", argv[5], strerror(errno));
+        _exit(126);
+    }
+
+    int status = 0;
+    pid_t waited = -1;
+    while (got_term_sig == 0) {
+        waited = waitpid(child, &status, 0);
+        if (waited == child) {
+            break;
+        }
+        if (waited < 0 && errno == EINTR) {
+            continue;
+        }
+        break;
+    }
+
+    /* LL_SCOPE_SIGNAL 保证 kill(-1, SIGKILL) 仅波及当前域内所有后代（含 setsid() 逃逸孙进程），不伤及宿主或其他会话 */
+    for (int round = 0; round < 16; round++) {
+        if (kill(-1, SIGKILL) != 0) break;
+        usleep(1000);
+    }
+    while (waitpid(-1, NULL, WNOHANG) > 0) {}
+
+    if (got_term_sig != 0) {
+        int sig = (int)got_term_sig;
+        struct sigaction dfl;
+        memset(&dfl, 0, sizeof(dfl));
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        dfl.sa_flags = 0;
+        sigaction(sig, &dfl, NULL);
+        raise(sig);
+        return 128 + sig;
+    }
+    if (waited == child && WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    if (waited == child && WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
     return 126;
 }

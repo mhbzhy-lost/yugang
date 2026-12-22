@@ -429,3 +429,97 @@ test("已拆除的二进制搬运与会话销毁端点一律返回 404，旧 ses
   });
   assert.equal(legacyRes.status, 400, "旧 sessionId 过渡别名必须已拆除");
 });
+
+test("execInSandbox 配置 landlockBin 时超时与 abort 先发 SIGTERM（供域内清扫），忽略 SIGTERM 时 80ms 兜底 SIGKILL", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-ll-sig-"));
+  const binParent = join(root, "bin-parent");
+  const workRoot = join(root, "ws");
+  t.after(() => {
+    try {
+      chmodSync(join(binParent, "bin"), 0o755);
+    } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const policy = parseSandboxPolicy({
+    tools: { printf: PRINTF, sleep: SLEEP },
+    limits: {
+      defaultTimeoutMs: 5000,
+      maxTimeoutMs: 10000,
+      maxOutputBytes: 4096,
+      maxScriptBytes: 16384,
+      maxFiles: 8,
+      maxConcurrent: 2,
+      maxWorkspaceBytes: 1_048_576,
+      maxImportBytes: 262_144,
+      maxWorkspaceFiles: 32,
+      workspaceTtlMs: 60_000,
+      maxSessions: 8,
+      maxReadBytes: 8192,
+    },
+  });
+  const binDir = buildWhitelistBinDir(policy, binParent);
+  const manager = new WorkspaceManager({ workRoot, limits: policy.limits });
+
+  const writeFakeLandlock = (name: string, jsBody: string): string => {
+    const jsFile = join(root, `${name}.cjs`);
+    const shFile = join(root, `${name}.sh`);
+    writeFileSync(jsFile, jsBody);
+    writeFileSync(shFile, `#!/bin/sh\nexec '${process.execPath}' '${jsFile}'\n`, { mode: 0o755 });
+    return shFile;
+  };
+
+  // 1) 超时：fake landlock-exec 捕获 SIGTERM 后写标记并正常退出（exitCode 42）
+  const marker1 = join(root, "sigterm-timeout.txt");
+  const trappingWrapper = writeFakeLandlock(
+    "trap-ll-1",
+    `const fs = require("node:fs");\nprocess.on("SIGTERM", () => { fs.writeFileSync(${JSON.stringify(marker1)}, "got_sigterm"); process.exit(42); });\nsetInterval(() => {}, 1000);\n`,
+  );
+  const res1 = await execInSandbox(
+    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 1200 },
+    { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: trappingWrapper },
+  );
+  assert.equal(res1.timedOut, true);
+  assert.equal(existsSync(marker1), true, "超时必须先向 landlockBin 发 SIGTERM");
+  assert.equal(readFileSync(marker1, "utf8"), "got_sigterm");
+  assert.equal(res1.exitCode, 42, "landlockBin 捕获 SIGTERM 并完成清扫后应正常返回退出码");
+
+  // 2) abort：同样先发 SIGTERM
+  const marker2 = join(root, "sigterm-abort.txt");
+  const ready2 = join(root, "ready-abort.txt");
+  const trappingWrapper2 = writeFakeLandlock(
+    "trap-ll-2",
+    `const fs = require("node:fs");\nprocess.on("SIGTERM", () => { fs.writeFileSync(${JSON.stringify(marker2)}, "got_abort_term"); process.exit(43); });\nfs.writeFileSync(${JSON.stringify(ready2)}, "1");\nsetInterval(() => {}, 1000);\n`,
+  );
+  const ac = new AbortController();
+  const waitReady = setInterval(() => {
+    if (existsSync(ready2)) {
+      clearInterval(waitReady);
+      ac.abort();
+    }
+  }, 10);
+  const res2 = await execInSandbox(
+    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 5000 },
+    { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: trappingWrapper2, signal: ac.signal },
+  );
+  clearInterval(waitReady);
+  assert.equal(res2.timedOut, false);
+  assert.equal(existsSync(marker2), true, "abort 必须先向 landlockBin 发 SIGTERM");
+  assert.equal(readFileSync(marker2, "utf8"), "got_abort_term");
+  assert.equal(res2.exitCode, 43);
+
+  // 3) 忽略 SIGTERM 的卡死 landlockBin：80ms 兜底 SIGKILL 迅速结束
+  const ignoringWrapper = writeFakeLandlock(
+    "ignore-ll",
+    `process.on("SIGTERM", () => {});\nsetInterval(() => {}, 1000);\n`,
+  );
+  const t0 = Date.now();
+  const res3 = await execInSandbox(
+    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 1200 },
+    { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: ignoringWrapper },
+  );
+  const elapsed = Date.now() - t0;
+  assert.equal(res3.timedOut, true);
+  assert.equal(res3.signal, "SIGKILL", "忽略 SIGTERM 时应由 80ms 兜底定时器发 SIGKILL");
+  assert.ok(elapsed < 3000, `忽略 SIGTERM 时应迅速兜底强杀，实际耗时 ${elapsed}ms`);
+});

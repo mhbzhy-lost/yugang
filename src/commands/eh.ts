@@ -196,19 +196,23 @@ function escapeRegExp(literal: string): string {
 export function stripInternalPaths(body: string, extraPaths?: readonly string[]): string {
   const extras = [...new Set((extraPaths ?? []).filter((p): p is string => typeof p === "string" && p.length > 0))]
     .sort((a, b) => b.length - a.length);
-  const extraLineRes = extras.map(
-    (p) =>
-      new RegExp(
-        `^[ \\t]*(?:[-*·•]|\\d+[.、)])?[ \\t]*(?:(?:图片|文件|成品|压缩包|图|封面)\\s*\\d*[：:]\\s*)?${escapeRegExp(p)}[ \\t]*$`,
-      ),
-  );
+  const extraLineRes = extras.map((p) => {
+    const esc = escapeRegExp(p);
+    return new RegExp(
+      `^[ \\t]*(?:[-*·•]|\\d+[.、)])?[ \\t]*(?:(?:图片|文件|成品|压缩包|图|封面)\\s*\\d*[：:]\\s*)?(?:\`${esc}\`|${esc})[ \\t]*$`,
+    );
+  });
+  const extraInlineRes = extras.map((p) => {
+    const esc = escapeRegExp(p);
+    return new RegExp(`\`${esc}\`|${esc}`, "g");
+  });
   let out = body
     .split("\n")
     .filter((line) => !INTERNAL_PATH_LINE_RE.test(line) && !extraLineRes.some((re) => re.test(line)))
     .join("\n");
   out = out.replace(INTERNAL_EH_PATH_RE, "").replace(INTERNAL_SANDBOX_PATH_RE, "");
-  for (const p of extras) {
-    out = out.replaceAll(p, "");
+  for (const re of extraInlineRes) {
+    out = out.replace(re, "");
   }
   out = out.replace(EMPTY_CODE_BLOCK_RE, "").replace(DANGLING_LIST_MARK_RE, "").replace(DANGLING_LABEL_RE, "");
   // 删行 / 删 token 留下的连续空行与双空格收一遍，交给后续 cleanDirectBody 的排版链
@@ -503,7 +507,11 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       .slice(0, DIRECT_FILE_MAX);
     // 已导出文件（zip 等）就只发文件 + 正文：不再把 eh/… 原始抓取页逐张刷进群；没导出文件照旧发最多 DIRECT_MEDIA_MAX 张图
     const mediaPaths = filePaths.length > 0 ? [] : result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
-    const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls, [...filePaths, ...mediaPaths]);
+    // 剥离内部路径时传入截断与图文互斥前的全量产物路径，避免超限文件或被互斥清空的 mediaPaths 泄漏进正文
+    const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls, [
+      ...result.filePaths,
+      ...result.outcome.mediaPaths,
+    ]);
     if (!cleanedText && mediaPaths.length === 0 && filePaths.length === 0) {
       done("empty", ` steps=${result.outcome.steps}`);
       return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", `cmd-eh:${outboxKeyBase}`);

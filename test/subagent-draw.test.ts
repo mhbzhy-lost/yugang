@@ -1503,3 +1503,68 @@ test("runDrawSubagent 不挂五件套：即便 deps.sandboxClient 已注入，�
   await runDrawSubagent(subagentInput(plain));
   assert.equal((plain.calls[0]!.context.tools ?? []).some((t) => BASE_SANDBOX_TOOL_NAMES_FOR_GUARD.includes(t.name)), false, "没配 sandboxClient 时同样没有五件套");
 });
+
+test("createDrawSubagentTools: 旧图桥接仅在真调 draw 时惰性执行，且 gen 为软链时拒写并返回 isError", async () => {
+  const { existsSync } = await import("node:fs");
+  const { chatSandboxRoot, effectiveSandboxRoot } = await import("../src/channel/chat-sandbox.ts");
+  const fixture = makeFixture();
+  const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, fixture.mediaRoot), "qq:group:1")!;
+  mkdirSync(join(fixture.mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(fixture.mediaRoot, "inbound", "legacy-ref.png"), PNG);
+
+  // 1) 建表期不预先拷贝旧图（绝不影响 qwen_draw / draw_remote / wan_gif）
+  const { tools } = createDrawSubagentTools({
+    deps: fixture.deps,
+    specs: [],
+    conversationId: fixture.conversationId,
+    jobId: "job-lazy-stage",
+    snapshot: { bypass: undefined, trigger: undefined },
+    deliverOutbound: async () => {},
+    visibleTools: ["draw"],
+    allowedRefs: ["inbound/legacy-ref.png"],
+  });
+  assert.equal(
+    existsSync(join(chatRoot, "inbound", "legacy-ref.png")),
+    false,
+    "建表期不应提前桥接旧图到 chatRoot",
+  );
+
+  // 2) chatRoot/gen 为软链时，调用 draw 被拒且不写穿外部目录
+  const outside = mkdtempSync(join(tmpdir(), "yg-draw-sym-out-"));
+  try {
+    mkdirSync(chatRoot, { recursive: true });
+    symlinkSync(outside, join(chatRoot, "gen"));
+    const drawTool = tools.find((t) => t.name === "draw")!;
+    const ac = new AbortController();
+    const res = await drawTool.execute(
+      { positive: "1girl" },
+      { signal: ac.signal } as SubagentToolContext,
+    );
+    assert.equal(res.isError, true, "chatRoot/gen 为软链时 draw 必须返回 isError");
+    assert.match(res.text, /symlink|non-directory/i);
+    assert.equal(fixture.execGraphs.length, 0, "gen 软链校验失败时不应提交 ComfyUI");
+    assert.equal(existsSync(join(chatRoot, "inbound", "legacy-ref.png")), false, "gen 校验失败前不应先桥接旧图");
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+
+  // 3) 真实 chatRoot 下调用 draw（哪怕参数校验失败退出）也会触发惰性桥接并确保 gen 为真实目录
+  const fixture2 = makeFixture();
+  const chatRoot2 = chatSandboxRoot(effectiveSandboxRoot(undefined, fixture2.mediaRoot), "qq:group:1")!;
+  mkdirSync(join(fixture2.mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(fixture2.mediaRoot, "inbound", "legacy-ref.png"), PNG);
+  const { tools: tools2 } = createDrawSubagentTools({
+    deps: fixture2.deps,
+    specs: [],
+    conversationId: fixture2.conversationId,
+    jobId: "job-lazy-stage-2",
+    snapshot: { bypass: undefined, trigger: undefined },
+    deliverOutbound: async () => {},
+    visibleTools: ["draw"],
+    allowedRefs: ["inbound/legacy-ref.png"],
+  });
+  const drawTool2 = tools2.find((t) => t.name === "draw")!;
+  await drawTool2.execute({ positive: "1girl" }, { signal: new AbortController().signal } as SubagentToolContext);
+  assert.equal(existsSync(join(chatRoot2, "gen")), true, "调 draw 时应确保 chatRoot/gen 为真实目录");
+  assert.equal(existsSync(join(chatRoot2, "inbound", "legacy-ref.png")), true, "调 draw 时应惰性桥接旧图到 chatRoot");
+});

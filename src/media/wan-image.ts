@@ -5,10 +5,10 @@
  * 下载回来的字节按真实魔数认图片：落盘后缀跟魔数走（不写死 .png），不是图片的正文（网关 200 + HTML 错误页、
  * 通道不认的 bmp/tiff/heic）直接报 wan_image_not_image，不当成图写进 gen/。
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { join } from "node:path";
+import { writeFileInRootNoFollow } from "../channel/chat-sandbox.ts";
 import { isBlockedIp, validateBrowserUrl } from "../browser/ssrf.ts";
 import {
   extensionOf,
@@ -171,19 +171,19 @@ export async function generateWanImage(request: WanImageRequest): Promise<string
     }
     // 全部下载与校验通过后再统一落盘；异常时回滚删已写文件
     signal.throwIfAborted();
-    const dir = join(request.mediaRoot, "gen");
-    mkdirSync(dir, { recursive: true });
     const files: string[] = [];
+    const writtenPaths: string[] = [];
     try {
       for (const item of downloaded) {
         signal.throwIfAborted();
         const file = `${Date.now()}-${randomUUID()}.${item.ext}`;
-        writeFileSync(join(dir, file), item.bytes, { flag: "wx" });
+        const written = writeFileInRootNoFollow(request.mediaRoot, `gen/${file}`, item.bytes, { mode: 0o644 });
+        writtenPaths.push(written);
         files.push(file);
       }
       return files;
     } catch (err) {
-      for (const file of files) rmSync(join(dir, file), { force: true });
+      for (const path of writtenPaths) rmSync(path, { force: true });
       throw err;
     }
   } catch (error) {

@@ -11,6 +11,7 @@ import {
   chatSandboxDirOf,
   chatSandboxRoot,
   effectiveSandboxRoot,
+  ensureSubdirInRootNoFollow,
   resolveChatOrLegacyReadable,
   stageLegacyRefIntoChatRoot,
   systemSandboxDirOf,
@@ -231,4 +232,63 @@ test("writeFileInRootNoFollow 与 stageLegacyRefIntoChatRoot: 原子写入、拒
   writeFileSync(join(chatRoot, "inbound", "legacy.png"), "CHAT_NEWER");
   stageLegacyRefIntoChatRoot(chatRoot, legacyMediaRoot, "inbound/legacy.png");
   assert.equal(readFileSync(join(chatRoot, "inbound", "legacy.png"), "utf8"), "CHAT_NEWER");
+});
+
+test("ensureSubdirInRootNoFollow: 逐级校验并建真实目录，拒软链、非目录与越界", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "yg-chat-sb-mkdir-"));
+  const chatRoot = join(base, "sandbox", "qq_group_300");
+  const outside = join(base, "outside");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  mkdirSync(outside, { recursive: true });
+  const created = ensureSubdirInRootNoFollow(chatRoot, "gen/sub");
+  assert.equal(created, join(chatRoot, "gen", "sub"));
+  assert.equal(existsSync(created), true);
+  // 幂等
+  assert.equal(ensureSubdirInRootNoFollow(chatRoot, "gen/sub"), created);
+
+  // 软链目录被拒
+  symlinkSync(outside, join(chatRoot, "symgen"));
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, "symgen"));
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, "symgen/nested"));
+
+  // 普通文件占路径被拒
+  writeFileSync(join(chatRoot, "regular-file"), "x");
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, "regular-file"));
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, "regular-file/nested"));
+
+  // 越界与绝对路径被拒
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, "../escape"));
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, "/etc"));
+  assert.throws(() => ensureSubdirInRootNoFollow(chatRoot, ""));
+});
+
+test("resolveChatOrLegacyReadable 与 stageLegacyRefIntoChatRoot: ENOTDIR 归 outside 不回退旧根；桥接写失败容错不抛错", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "yg-chat-sb-enotdir-"));
+  const chatRoot = join(base, "sandbox", "qq_group_301");
+  const legacyMediaRoot = join(base, "media");
+  const outside = join(base, "outside");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  mkdirSync(chatRoot, { recursive: true });
+  mkdirSync(join(legacyMediaRoot, "inbound"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(legacyMediaRoot, "inbound", "legacy.png"), "LEGACY");
+  // chatRoot/inbound 是普通文件：lstatSync(chatRoot/inbound/legacy.png) 将触发 ENOTDIR
+  writeFileSync(join(chatRoot, "inbound"), "NOT_A_DIR");
+
+  const enotdirRes = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/legacy.png" });
+  assert.deepEqual(enotdirRes, { ok: false, reason: "outside" }, "ENOTDIR 必须归 outside，绝不误判为 missing 触发旧根回退");
+
+  // stageLegacyRefIntoChatRoot 遇软链目录或拷贝异常时容错不阻断调用方
+  const chatRoot2 = join(base, "sandbox", "qq_group_302");
+  mkdirSync(chatRoot2, { recursive: true });
+  symlinkSync(outside, join(chatRoot2, "inbound"));
+  assert.doesNotThrow(() => stageLegacyRefIntoChatRoot(chatRoot2, legacyMediaRoot, "inbound/legacy.png"));
+  assert.equal(existsSync(join(outside, "legacy.png")), false);
+  // 哪怕 chatRoot2/gen 是软链也不应阻断；若旧图本身可回退但写目标被软链拦住
+  mkdirSync(join(legacyMediaRoot, "gen"), { recursive: true });
+  writeFileSync(join(legacyMediaRoot, "gen", "g.png"), "GEN");
+  writeFileSync(join(chatRoot2, "gen"), "FILE_NOT_DIR");
+  assert.doesNotThrow(() => stageLegacyRefIntoChatRoot(chatRoot2, legacyMediaRoot, "gen/g.png"));
 });
