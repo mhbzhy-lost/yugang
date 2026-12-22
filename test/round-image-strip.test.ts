@@ -13,16 +13,13 @@ import { openFish } from "../src/harness.ts";
 import { MEMORY_ENGAGE_KIND, renderTranscript } from "../src/compact.ts";
 import {
   canContinueOnEntry,
-  createWindowImageRetention,
   IMAGE_STRIP_ENTRY_KIND,
-  PLANNER_RECENT_WINDOW,
   retrySubmissionMode,
   shouldFallbackContinueToInput,
   stripImagesFromMessages,
   stripRoundImages,
   stripRoundImagesWithStatus,
 } from "../src/round-image-strip.ts";
-import { PLANNER_RECENT_CONTEXT_MAX } from "../src/engage-policy/planner-agent.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -393,12 +390,12 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.match(body, /shouldFallbackContinueToInput\(/, "应处理 continue 的 nothing_to_answer 回退");
   assert.match(body, /runSubmission\("input",\s*submitContentOf\(nudgeText,\s*\[\]\)/, "zero_egress_nudge 必须固定使用 input 模式");
 
-  // 验证 finally 块内顺序：stripRoundImages -> releaseTrackedInFlight；跨层 scope 队列已移除
-  const innerFinally = body.indexOf("// 当轮结算立刻剥离");
+  // 验证 finally 块内顺序：stripImageEntries → releaseTrackedInFlight；跨层 scope 队列已移除
+  const innerFinally = body.indexOf("// 轮末立即剥图");
   assert.notEqual(innerFinally, -1, "未找到内层 finally 块");
   const finallyBlock = body.slice(innerFinally, innerFinally + 800);
-  // 图片结算已收敛为 settleImageRetention（内部走两阶段 stripRoundImagesWithStatus → confirmStripped），finally 里仍先结算再释放在途登记
-  const idxStrip = finallyBlock.indexOf("settleImageRetention(");
+  // 轮末剥图收敛为 stripImageEntries（内部走两阶段 stripRoundImagesWithStatus 并结算兜底集合），finally 里仍先剥图再释放在途登记
+  const idxStrip = finallyBlock.indexOf("stripImageEntries(");
   const idxRelease = finallyBlock.indexOf("releaseTrackedInFlight()");
   assert.ok(idxStrip !== -1 && idxRelease !== -1, "finally 块缺少关键清理调用");
   assert.ok(idxStrip < idxRelease, "finally 顺序必须为 stripRoundImages → releaseTrackedInFlight");
@@ -406,132 +403,6 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
 });
 
 const eid = (n: number): EntryId => n as EntryId;
-
-test("WindowImageRetention：peek 非破坏、confirm 只移除已确认项；在 Planner 10 条窗口内保留带图 entry，滑出窗口或总 block 数超过 3 时精确列出待剥离项", () => {
-  const retention = createWindowImageRetention();
-  const K = "conv-A";
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [], "未知会话没有待剥离项");
-  assert.deepEqual(retention.peekAll(K), [], "未知会话 peekAll 为空");
-
-  // 1. seq=10（1 block）仍在窗口内（floor=8 ≤ 10）：不剥离
-  retention.record(K, [eid(1)], 10, 1);
-  assert.deepEqual(retention.peekExpired(K, 8, 3), [], "窗口内不剥离");
-  // 2. 群消息推进到 floor=11：seq=10 滑出 10 条窗口 → 列出；未 confirm 前仍在队列（剥离失败可重试）
-  assert.deepEqual(retention.peekExpired(K, 11, 3), [eid(1)], "滑出窗口才列出");
-  assert.deepEqual(retention.peekAll(K), [eid(1)], "peek 非破坏：未 confirm 前仍被跟踪");
-  assert.deepEqual(retention.peekExpired(K, 11, 3), [eid(1)], "未 confirm 时下一次 peek 仍列出同一项");
-  retention.confirmStripped(K, [eid(1)]);
-  assert.deepEqual(retention.peekExpired(K, 11, 3), [], "confirm 后出队");
-  assert.deepEqual(retention.peekAll(K), [], "confirm 后队列为空");
-
-  // 3. 窗口内依次记录 1+1+1+1 个 block（共 4 > 3）：列最旧 1 轮，保留最新 3 个 block
-  retention.record(K, [eid(21)], 1, 1);
-  retention.record(K, [eid(22)], 2, 1);
-  retention.record(K, [eid(23)], 3, 1);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [], "3 个 block 恰好在预算内");
-  retention.record(K, [eid(24)], 4, 1);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [eid(21)], "超预算：从队首列最旧一轮");
-  assert.deepEqual(retention.peekAll(K), [eid(21), eid(22), eid(23), eid(24)], "列出 ≠ 移除：未 confirm 前全部仍被跟踪");
-  retention.confirmStripped(K, [eid(21)]);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [], "回到预算内不再列");
-  assert.deepEqual(retention.peekAll(K), [eid(22), eid(23), eid(24)], "保留的是最新 3 个 block（按入队顺序）");
-  retention.clear(K);
-
-  // 4. 单轮一次性进来 8 个 block（> 3）：连同旧滞留与本轮全部列出立刻剥离（不滞留超限大图）
-  retention.record(K, [eid(31)], 1, 1);
-  retention.record(K, [eid(32), eid(33)], 2, 8);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [eid(31), eid(32), eid(33)], "单轮超限：旧滞留与本轮全部列出");
-  retention.confirmStripped(K, [eid(31), eid(32), eid(33)]);
-  assert.deepEqual(retention.peekAll(K), [], "超限大图不滞留");
-  // 部分确认：只确认成功的 entry，其余仍被列出且预算按剩余重算
-  retention.record(K, [eid(34), eid(35)], 1, 2);
-  retention.record(K, [eid(36)], 2, 2);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [eid(34), eid(35)], "2 + 2 + 2 = 6 > 3：最旧 entry 先出");
-  retention.confirmStripped(K, [eid(34)]);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [eid(35)], "未确认的 entry 仍被列出，预算按剩余重算（2 + 2 = 4 > 3）");
-  retention.confirmStripped(K, [eid(35)]);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [], "剩 2 ≤ 3");
-  assert.deepEqual(retention.peekAll(K), [eid(36)]);
-  retention.clear(K);
-  // 单轮恰为 3 个 block：可以滞留；再来 1 个 block 才把最旧的挤出去
-  retention.record(K, [eid(37)], 1, 3);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [], "单轮 3 个 block 不超限");
-  retention.record(K, [eid(38)], 2, 1);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [eid(37)], "4 > 3：挤掉最旧一轮");
-  retention.clear(K);
-
-  // 5. peekAll 按入队顺序列出全部滞留 entry（私聊 / 无序号 / 纯文本兜底：立刻剥离），非破坏
-  retention.record(K, [eid(41)], 1, 1);
-  retention.record(K, [eid(42), eid(43)], 2, 2);
-  assert.deepEqual(retention.peekAll(K), [eid(41), eid(42), eid(43)], "peekAll 按入队顺序列出全部");
-  assert.deepEqual(retention.peekAll(K), [eid(41), eid(42), eid(43)], "peekAll 非破坏");
-  retention.confirmStripped(K, retention.peekAll(K));
-  assert.deepEqual(retention.peekAll(K), [], "全部确认后队列为空");
-  assert.deepEqual(retention.peekExpired(K, 100, 3), [], "confirm 后不再有待剥离项");
-});
-
-test("WindowImageRetention 按 entry 精确记账：同一轮 2 个各含 2 张图的 entry 合计 4 blocks，超预算先弹较旧 entry", () => {
-  const retention = createWindowImageRetention();
-  const K = "conv-retry";
-  // continue → nothing_to_answer → input 回退：同一轮留下 2 个带图 entry，每个都带完整的 imageBlocks（2 张）
-  retention.record(K, [eid(1), eid(2)], 7, 2);
-  assert.deepEqual(retention.peekAll(K), [eid(1), eid(2)]);
-  assert.deepEqual(retention.peekExpired(K, 7, 3), [eid(1)], "2 + 2 = 4 > 3：先弹较旧的失败重试 entry，活跃残留 ≤ 3 blocks");
-  retention.confirmStripped(K, [eid(1)]);
-  assert.deepEqual(retention.peekExpired(K, 7, 3), [], "剩 1 个 entry 2 blocks 在预算内");
-  assert.deepEqual(retention.peekAll(K), [eid(2)]);
-});
-
-test("WindowImageRetention：严格去重保持入队顺序、windowFloorSeq 未知名不按窗口剥离、按会话隔离、clear 只清不返回、默认预算 3", () => {
-  const retention = createWindowImageRetention();
-  const K = "conv-B";
-
-  // 严格去重：已在队列里的 entryId 不重复入队；整条都是旧 id 的记录直接跳过（不占预算）
-  retention.record(K, [eid(1)], 10, 1);
-  retention.record(K, [eid(1), eid(2)], 11, 2);
-  retention.record(K, [eid(1)], 12, 5);
-  assert.deepEqual(retention.peekExpired(K, 0, 3), [], "去重后总 block = 1 + 2 ≤ 3，全旧 id 的第三条不计 5 个 block");
-  assert.deepEqual(retention.peekAll(K), [eid(1), eid(2)], "按首次出现顺序列出、无重复");
-  retention.clear(K);
-
-  // windowFloorSeq 未知（recent 为空 / 无 arrivalSeq）：不按窗口剥离，只受预算约束
-  retention.record(K, [eid(5)], 3, 1);
-  assert.deepEqual(retention.peekExpired(K, undefined, 3), [], "窗口下界未知时不能把窗口内的图提前剥掉");
-  retention.record(K, [eid(6)], 4, 3);
-  assert.deepEqual(retention.peekExpired(K, undefined), [eid(5)], "第三参缺省 = 3：预算仍然生效");
-  retention.confirmStripped(K, [eid(5)]);
-  assert.deepEqual(retention.peekAll(K), [eid(6)], "清场进入下一组");
-  retention.clear(K);
-
-  // 按会话隔离：另一个会话的记录互不可见
-  retention.record("conv-C", [eid(7)], 1, 1);
-  assert.deepEqual(retention.peekExpired(K, 100, 3), [], "conv-B 的列出结果不含 conv-C 的记录");
-  assert.deepEqual(retention.peekExpired("conv-C", 100, 3), [eid(7)]);
-  retention.clear("conv-C");
-
-  // clear（换页成功后）：只清不返回
-  retention.record(K, [eid(8)], 1, 1);
-  assert.equal(retention.clear(K), undefined);
-  assert.deepEqual(retention.peekAll(K), [], "clear 后队列为空");
-
-  // 列出顺序：先按窗口列出（跨多条、保持入队顺序），再按预算从队首列
-  retention.record(K, [eid(61), eid(62)], 1, 1);
-  retention.record(K, [eid(63)], 2, 1);
-  retention.record(K, [eid(64)], 3, 2);
-  retention.record(K, [eid(65)], 100, 2);
-  assert.deepEqual(
-    retention.peekExpired(K, 3, 3),
-    [eid(61), eid(62), eid(63), eid(64)],
-    "先按窗口列出 seq 1、2（maxArrivalSeq < 下界）；seq 3 恰在下界保留，但余 2 + 2 > 3 → 再从队首列出 64",
-  );
-  retention.confirmStripped(K, [eid(61), eid(62), eid(63), eid(64)]);
-  assert.deepEqual(retention.peekAll(K), [eid(65)], "只留最新的 2 个 block");
-});
-
-test("PLANNER_RECENT_WINDOW 与 Planner 近期群聊窗口同源且为 10", () => {
-  assert.equal(PLANNER_RECENT_WINDOW, 10);
-  assert.equal(PLANNER_RECENT_WINDOW, PLANNER_RECENT_CONTEXT_MAX, "图片滞留窗口必须与 Planner 读取的最近 N 条群消息一致，不得各自漂移");
-});
 
 /** 单测用的最小假会话：一个带图 entry + 一个纯文本 entry；write 的结算结果可配置。 */
 function stripStatusConv(options: { writeStatus?: string; fail?: "context" | "submit" | "status" }) {
@@ -600,11 +471,15 @@ test("stripRoundImagesWithStatus：noop / ok / unanswered 三态；stripRoundIma
   assert.equal(await stripRoundImages(unansweredCompat.conv, [eid(1)], BACKGROUND_CONTEXT), 0, "unanswered 返回 0");
 });
 
-test("runtime.ts 接线契约：两阶段非破坏剥离、纯文本候选无条件先剥滞留旧图、强制换页清 placedImageEntries、backlog 与水位联动", () => {
+test("runtime.ts 接线契约：退役滞留滑窗、轮末立即剥图、失败兜底集合、纯文本候选前补剥、强制换页清 placedImageEntries、backlog 与水位联动", () => {
   const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
-  // SubmitRoundInput.maxArrivalSeq 可选
+  const stripSrc = readFileSync(fileURLToPath(new URL("../src/round-image-strip.ts", import.meta.url)), "utf8");
+  // 滞留滑窗整体退役：源码里不得残留任何窗口 / 滞留追踪
+  assert.doesNotMatch(stripSrc, /WindowImageRetention|createWindowImageRetention|PLANNER_RECENT_WINDOW|RetainedImageEntry/, "round-image-strip.ts 不得再保留滑窗追踪器");
+  assert.doesNotMatch(src, /createWindowImageRetention|PLANNER_RECENT_WINDOW|imageRetention|minArrivalSeq|imageFallbackStripped|settleImageRetention|stripRetainedImages/, "rounds.ts 不得残留滞留滑窗接线");
+  // SubmitRoundInput 不再有 maxArrivalSeq（窗口语义随之退役）
   const inputIface = src.slice(src.indexOf("export interface SubmitRoundInput {"), src.indexOf("export interface RoundEngineDeps {"));
-  assert.match(inputIface, /maxArrivalSeq\?: number/, "SubmitRoundInput 应声明可选 maxArrivalSeq");
+  assert.doesNotMatch(inputIface, /maxArrivalSeq/, "SubmitRoundInput 不应再声明 maxArrivalSeq");
 
   const engineStart = src.indexOf("export function createRoundEngine(");
   const submitStart = src.indexOf("async function submitRound(", engineStart);
@@ -618,29 +493,27 @@ test("runtime.ts 接线契约：两阶段非破坏剥离、纯文本候选无条
   const burstBody = src.slice(burstStart, shardStart);
   const shardBody = src.slice(shardStart, src.indexOf("\nasync function ", shardStart + 1));
 
-  assert.match(engineHead, /const imageRetention = createWindowImageRetention\(\)/, "轮引擎应持有一份纯内存图片滞留追踪器");
-  // 两阶段：先 peek / record，再 stripRoundImagesWithStatus，仅 ok / noop 才 confirmStripped；finally 里不再出现破坏性 drain / pop
-  const settle = submitBody.slice(submitBody.indexOf("const settleImageRetention"), submitBody.indexOf("let lastPlacedEntryId"));
-  assert.match(settle, /imageRetention\.record\(convKey, placedImageEntries, input\.maxArrivalSeq,/, "群聊带图轮先按 entry 登记到滞留队列");
-  assert.match(settle, /imageRetention\.peekExpired\(convKey, windowFloorSeq, 3\)/, "按窗口下界与 3 个 block 预算列出待剥离项");
-  assert.match(settle, /imageRetention\.peekAll\(convKey\)/, "私聊 / 无 maxArrivalSeq / 纯文本兜底列出全部滞留项立刻剥离");
-  assert.match(settle, /imageRetention\.record\(convKey, placedImageEntries, 0,/, "immediate 分支剥离失败时本轮带图 entry 以 maxArrivalSeq 0 登记待下轮重试");
-  assert.doesNotMatch(submitBody, /imageRetention\.(drainAll|popExpired)\(/, "运行时不得使用破坏性 drain / pop（剥离失败会丢跟踪）");
+  // 轮引擎只持有一份极简的按会话失败兜底集合（不再有滑窗 / 预算记账）
+  assert.match(engineHead, /const pendingStripEntries = new Map<string, Set<EntryId>>\(\)/, "轮引擎应持有按会话隔离的轮末剥图失败兜底集合");
+  // 剥离必须拿明确状态：ok / noop 移出兜底集合，unanswered / 抛错记入
   assert.match(submitBody, /stripRoundImagesWithStatus\(/, "剥离必须拿明确状态");
   assert.match(submitBody, /outcome\.status === "unanswered"/, "unanswered 不可确认移除");
-  assert.match(submitBody, /imageRetention\.confirmStripped\(convKey, entryIds\)/, "仅 ok / noop 后确认出队");
-  assert.match(submitBody, /PLANNER_RECENT_WINDOW/, "窗口下界取 recent 末尾 PLANNER_RECENT_WINDOW 条");
-  // 纯文本候选：切换条件不再绑定 activeImageBlocks.length；无论本轮有无新图都先安全剥离滞留旧图，失败中止切换
+  assert.match(submitBody, /notePendingStrip\(convKey, entryIds\)/, "抛错 / unanswered 必须记入兜底集合");
+  assert.match(submitBody, /clearPendingStrip\(convKey, entryIds\)/, "ok / noop 后才移出兜底集合");
+  // 纯文本候选：切换条件不再绑定 activeImageBlocks.length；无论本轮有无新图都先补剥上次失败的残留图，失败中止切换
   assert.doesNotMatch(submitBody, /!modelSupportsImage\(next\.candidate\.config\) && activeImageBlocks\.length > 0/, "切换纯文本候选的前置剥离不得绑定本轮有新图");
   const failover = submitBody.slice(submitBody.indexOf("if (classification.failover && next && canSwitchToNext) {"));
   const failoverBlock = failover.slice(0, failover.indexOf("sameModelRetried = false;"));
-  assert.match(failoverBlock, /if \(!modelSupportsImage\(next\.candidate\.config\)\) \{/, "只要下一候选是纯文本就进入前置剥离");
-  assert.match(failoverBlock, /stripRetainedImagesForTextModel\([^)]*\)\)\) break candidateLoop;/, "滞留旧图剥离失败 / 未确认必须中止切换");
+  assert.match(failoverBlock, /if \(!modelSupportsImage\(next\.candidate\.config\)\) \{/, "只要下一候选是纯文本就进入前置补剥");
+  assert.match(failoverBlock, /if \(!\(await stripImageEntries\(pendingImagesOf\(convKey\), [^\n]*\)\)\) break candidateLoop;/, "残留图补剥失败 / 未确认必须中止切换");
   assert.match(failoverBlock, /if \(activeImageBlocks\.length > 0\) \{/, "仅本轮有新图才剥本轮 entry 与改写提示");
-  // 首选即纯文本（单候选与多候选共用同一候选环）：开跑前先安全剥离滞留旧图
-  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*imageFallbackStripped = true;\s*await stripRetainedImagesForTextModel\(/.test(submitBody), "候选环（含单候选）开跑前剥离");
-  assert.ok((submitBody.match(/await stripRetainedImagesForTextModel\(/g) ?? []).length >= 2, "候选环开跑 + failover 两处都要走安全剥离（单候选与多候选共用同一候选环）");
-  // 强制换页成功：旧页的 placedImageEntries 同步清空（不再按 entry 记账）——单候选与多候选共用同一处 context_overflow 换页
+  assert.match(failoverBlock, /rewriteInlineHintToLookFallback\(text, fish\.prompts\.messages\)/, "failover 剥本轮图片必须把 [图片提示] 改写为 look 提示");
+  assert.match(failoverBlock, /if \(!\(await stripImageEntries\(placedImageEntries, [^\n]*\)\)\) break candidateLoop;/, "本轮图片剥离失败 / 未确认必须中止切换");
+  assert.match(failoverBlock, /activeImageBlocks = \[\];\s*activeSubmitContent = submitContentOf\(content, \[\]\);/, "failover 后续提交不得再带图片块");
+  // 首选即纯文本（单候选与多候选共用同一候选环）：开跑前先补剥上次失败的残留图
+  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*await stripImageEntries\(pendingImagesOf\(convKey\), /.test(submitBody), "候选环（含单候选）开跑前补剥残留图");
+  assert.equal((submitBody.match(/await stripImageEntries\(/g) ?? []).length, 4, "候选环开跑 + failover 残留 + failover 本轮 + finally 轮末四处状态化剥离");
+  // 强制换页成功：旧页的 placedImageEntries 同步清空（已离开活跃页，无需也无法再剥离）——单候选与多候选共用同一处 context_overflow 换页
   assert.equal(
     (submitBody.match(/cleared\.compacted\) \{\s*lastPlacedEntryId = undefined;\s*(?:\/\/[^\n]*\n\s*)?placedImageEntries\.length = 0;/g) ?? []).length,
     1,
@@ -652,19 +525,23 @@ test("runtime.ts 接线契约：两阶段非破坏剥离、纯文本候选无条
   assert.equal(forcedCompactBlocks.filter((block) => block.includes("placedImageEntries.length = 0;")).length, 1, "仅 context_overflow 换页成功清空 placedImageEntries");
   const presetCompact = forcedCompactBlocks.find((block) => !block.includes("placedImageEntries")) ?? "";
   assert.match(presetCompact, /lastPlacedEntryId = undefined;/, "单候选预置换页成功只清 lastPlacedEntryId、不清 placedImageEntries");
-  // 窗口下界在 submitRound 的结算闭包里读当前 recent（flushBurst / submitShardRound 在 await submitRound 之后不得读 recent）
-  assert.match(submitBody, /recent\.get\(chatKey\)[^;]*\.slice\(-PLANNER_RECENT_WINDOW\)/, "窗口下界应取当前 recent 末尾 PLANNER_RECENT_WINDOW 条");
-  // finally 顺序契约：结算（剥离）必须在释放在途登记之前
-  const settleFinally = submitBody.slice(submitBody.indexOf("// 当轮结算立刻剥离"), submitBody.indexOf("// 当轮结算立刻剥离") + 800);
-  assert.ok(settleFinally.indexOf("await settleImageRetention();") !== -1 && settleFinally.indexOf("await settleImageRetention();") < settleFinally.indexOf("releaseTrackedInFlight()"), "finally 中图片结算必须在释放在途登记之前");
+  // finally 顺序契约：轮末剥图（群聊 / 私聊统一，不带任何窗口判定）必须在释放在途登记之前
+  const stripFinally = submitBody.slice(submitBody.indexOf("// 轮末立即剥图"), submitBody.indexOf("// 轮末立即剥图") + 800);
+  const idxStrip = stripFinally.indexOf("await stripImageEntries(");
+  const idxRelease = stripFinally.indexOf("releaseTrackedInFlight()");
+  assert.ok(idxStrip !== -1 && idxRelease !== -1 && idxStrip < idxRelease, "finally 中轮末剥图必须在释放在途登记之前");
+  assert.match(stripFinally.slice(0, idxRelease), /\[\.\.\.placedImageEntries, \.\.\.\(pendingStripEntries\.get\(convKey\) \?\? \[\]\)\]/, "轮末剥离本轮 placedImageEntries 与上次失败的残留");
+  assert.doesNotMatch(stripFinally.slice(0, idxRelease), /isGroupChatKey|maxArrivalSeq|recent\.get/, "轮末剥图不得再按群聊 / 私聊 / 窗口分叉");
   assert.ok(burstBody.indexOf("recent.get(") < burstBody.indexOf("await submitRound("), "flushBurst 读取 recent 必须在 await submitRound 之前");
   assert.ok(!shardBody.slice(shardBody.indexOf("await submitRound(")).includes("recent.get("), "submitShardRound 在 await submitRound 之后不得读 recent");
-  // flushBurst / submitShardRound 传入本轮覆盖的最大 arrivalSeq
-  assert.match(burstBody, /maxArrivalSeq: maxArrivalSeq\(\[...burst\.messages, ...roundContext\.seen\]\)/, "answer 轮应传入 burst + 注入背景的最大 arrivalSeq");
-  assert.match(shardBody, /maxArrivalSeq: maxArrivalSeq\(fresh\)/, "ambient 轮应传入本拍 fresh 的最大 arrivalSeq");
-  // 换页成功后清空该会话队列
+  // flushBurst / submitShardRound 不再向 submitRound 传 maxArrivalSeq，但仍按本轮覆盖的最大 arrivalSeq 推进水位
+  assert.doesNotMatch(burstBody, /maxArrivalSeq: maxArrivalSeq\(/, "answer 轮不再传 maxArrivalSeq");
+  assert.doesNotMatch(shardBody, /maxArrivalSeq: maxArrivalSeq\(/, "ambient 轮不再传 maxArrivalSeq");
+  assert.match(burstBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(\[\.\.\.burst\.messages, \.\.\.roundContext\.seen\]\)\)/, "answer 轮仍按 burst + 注入背景的最大 arrivalSeq 推进水位");
+  assert.match(shardBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(fresh\)\)/, "ambient 轮仍按本拍 fresh 的最大 arrivalSeq 推进水位");
+  // 换页成功后清空该会话的兜底集合（entry 已离开活跃页，无需也无法再剥离）
   const compactGuard = compactBody.slice(compactBody.indexOf("const result = await fish.compact(conv, force);"));
-  assert.match(compactGuard, /if \(result\.compacted\) imageRetention\.clear\(String\(conv\.id\)\)/, "换页成功后应清空该会话的图片滞留队列");
+  assert.match(compactGuard, /if \(result\.compacted\) pendingStripEntries\.delete\(String\(conv\.id\)\)/, "换页成功后应清空该会话的剥图兜底集合");
 
   // ── 跳拍待补齐队列（审查 F-4ffb63b2c032）：skip 入队完整条目、allow 合并、advanceSeenSeq 时按水位清理 ──
   assert.match(engineHead, /const skippedBacklog = new Map<string, EngageShardItem\[\]>\(\)/, "按会话隔离的内存待补齐队列");

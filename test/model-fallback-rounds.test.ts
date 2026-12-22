@@ -1046,7 +1046,7 @@ test("双模型链 (b)：M1 open、空闲轮仅剩 [M2] 时，M2 遇 immediate �
   assert.deepEqual(b.events, ["p-text/m-text", "p-text/m-text"], "双模型链只剩 M2 时同模型最多重试 1 次且不得预置强制换页");
 });
 
-test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，轮 1 遇 failover 错误时不剥图也不切模到 M2", async (t) => {
+test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，轮 1 遇 failover 错误时不切模到 M2，其带图 entry 轮末统一立即剥离", async (t) => {
   state.modelCircuit.reset();
   const conv = await runtime.conversationFor("qq:group:333");
   const fish = state.getFish();
@@ -1110,18 +1110,16 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
     trigger: { messageId: "84", mentionsBot: true, userId: 1001, kind: "answer" },
     reply: true,
     imageBlocks: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
-    maxArrivalSeq: 10,
   });
   await r1StartedPromise;
   // 轮 1 空闲入场（wasBusyOnEntry=false）等待 M1 期间，并发轮 2 进入使 activeSubmitRounds = 2
-  // 并发轮 2 同样带 maxArrivalSeq：生产群聊轮恒传该值，不带会让轮 2 的结算按「无窗口」语义立刻剥离会话内滞留的旧图
+  // 并发轮 2 不带图：退役滞留滑窗后每轮轮末各自立即剥图
   const r2 = runtime.submitRound({
     chatKey: "qq:group:333",
     conv,
     content: "> 消息起始\n[m:85] 群友: 链二占位D\n> 消息结束",
     trigger: { messageId: "85", mentionsBot: true, userId: 1002, kind: "answer" },
     reply: true,
-    maxArrivalSeq: 11,
   });
   await new Promise((r) => setTimeout(r, 30));
   releaseR1();
@@ -1133,7 +1131,13 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
   assert.equal(calls.filter((c) => c === "p-text/m-text").length, 0, "并发在途时轮 1 不得切到 M2");
   assert.equal(setModelCalls.includes("p-text/m-text"), false, "并发在途时不得把会话模型改写为 M2");
   assert.equal(calls.filter((c) => c === "p-cloud/m-cloud").length, 3, "轮 1 仅一次 + 轮 2 两次：immediate 不重试");
-  // 不剥图：轮 1 的带图 entry 仍留在活跃页（未被降级纯文本兜底前的 stripRoundImages 剥离）
-  const view = await conv.context(ctx);
-  assert.ok(view.contributions.some((contrib) => hasImageInMessages(contrib)), "未切纯文本兜底时轮 1 的图片不得被剥离");
+  // 未切纯文本兜底（M2 一次未调、会话模型未被改写）≠ 滞留图片：退役滞留滑窗后轮 1 的带图 entry 在轮末被统一立即剥离，不得跨拍滞留
+  //（真实 pi-durable 下该 write 可能排在并发轮 2 的落盘之后才生效，按有界轮询等待）
+  let stripped = false;
+  for (let i = 0; i < 50 && !stripped; i++) {
+    const view = await conv.context(ctx);
+    stripped = !view.contributions.some((contrib) => hasImageInMessages(contrib));
+    if (!stripped) await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(stripped, true, "轮 1 未切纯文本兜底时其带图 entry 也必须在轮末被剥离，不得跨拍滞留");
 });

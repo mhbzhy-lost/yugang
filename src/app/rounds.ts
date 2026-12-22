@@ -39,12 +39,10 @@ import { clearViewedVideos } from "../external/video-browse.ts";
 import { shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
 import {
   canContinueOnEntry,
-  createWindowImageRetention,
-  PLANNER_RECENT_WINDOW,
   retrySubmissionMode,
   shouldFallbackContinueToInput,
-  stripRoundImages,
   stripRoundImagesWithStatus,
+  type StripImagesOptions,
 } from "../round-image-strip.ts";
 import { shouldRetryRoundAttempt } from "../round-guard.ts";
 import type { BotRoundEvent, EngagePolicyMiddleware } from "../engage-policy/types.ts";
@@ -194,11 +192,6 @@ export interface SubmitRoundInput {
   hasVideoCommentary?: boolean;
   /** 本轮含非 B 站外部链接（仅群聊轮输出 [外链提示]，dispatch_research 为群聊专属工具）。 */
   hasOtherExternalLinks?: boolean;
-  /**
-   * 本轮覆盖的最大 arrivalSeq（群聊 flushBurst / submitShardRound 传入）：有值的群聊带图轮按 Planner 10 条窗口延迟剥离
-   * image block（滑出 recent 末尾 PLANNER_RECENT_WINDOW 条或滞留超 3 个 block 才剥）；私聊 / 未传（自主浏览、回注轮）当轮立刻剥离。
-   */
-  maxArrivalSeq?: number;
   /**
    * 本轮真实附过的 inbound GIF 引用（answer 轮与 shard 轮的 inline 规划结果）：dispatch_meme_ingest 非主人路径的
    * 「本轮」机械凭据（gifAutoCollect 开启时群友只能收录这些动图），随轮登记、轮 finally 清理。
@@ -429,17 +422,26 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     return new Set(messages.flatMap((m) => (m.messageId !== undefined ? [String(m.messageId)] : [])));
   }
 
-  /** 一组消息里最小的 arrivalSeq（全部缺失则 undefined）：Planner 窗口下界。 */
-  function minArrivalSeq(messages: readonly { arrivalSeq?: number }[]): number | undefined {
-    let best: number | undefined;
-    for (const message of messages) {
-      if (message.arrivalSeq !== undefined && (best === undefined || message.arrivalSeq < best)) best = message.arrivalSeq;
+  // 轮末剥图失败 / 未确认的兜底集合（按会话隔离的纯内存 entryId 集合，随进程生命周期）：下轮开跑前、纯文本候选接管前与轮末幂等补剥，确认剥离即移出
+  const pendingStripEntries = new Map<string, Set<EntryId>>();
+  function notePendingStrip(convKey: string, entryIds: readonly EntryId[]): void {
+    if (entryIds.length === 0) return;
+    let pending = pendingStripEntries.get(convKey);
+    if (pending === undefined) {
+      pending = new Set();
+      pendingStripEntries.set(convKey, pending);
     }
-    return best;
+    for (const entryId of entryIds) pending.add(entryId);
   }
-
-  // 群聊带图轮的 image block 滞留队列：滑出 Planner 10 条窗口或滞留超 3 个 block 才剥离（纯内存，随进程生命周期）
-  const imageRetention = createWindowImageRetention();
+  function clearPendingStrip(convKey: string, entryIds: readonly EntryId[]): void {
+    const pending = pendingStripEntries.get(convKey);
+    if (pending === undefined) return;
+    for (const entryId of entryIds) pending.delete(entryId);
+    if (pending.size === 0) pendingStripEntries.delete(convKey);
+  }
+  function pendingImagesOf(convKey: string): EntryId[] {
+    return [...(pendingStripEntries.get(convKey) ?? [])];
+  }
 
   // 轮级登记（submitRound 登记，settle finally 清除）
   const triggerOf = new Map<string, RoundTrigger>();
@@ -672,49 +674,26 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       let lastWorkingTools: ReadonlySet<string> = new Set();
       const placedImageEntries: EntryId[] = [];
-      /** 本轮由纯文本候选接管（首选即纯文本 / 降级切换）：结算走立刻剥离、不再滞留。 */
-      let imageFallbackStripped = false;
       /**
-       * 滞留图片的安全剥离（非破坏性两阶段）：先列出待剥 entry → `stripRoundImagesWithStatus` → 仅 ok / noop 才 `confirmStripped` 出队。
-       * 抛错或 unanswered 时跟踪原样保留（下一轮幂等重试），返回 false 由调用方决定是否中止切换。
+       * 状态化剥图并结算兜底集合（非破坏性两阶段）：`stripRoundImagesWithStatus` 返回 ok / noop 即确认剥离（移出兜底集合）；
+       * 抛错或 unanswered 则记入兜底集合（下轮开跑前 / 纯文本候选接管前 / 轮末幂等重试），返回是否已全部确认。空目标直接返回 true。
        */
-      const stripRetainedImages = async (entryIds: readonly EntryId[], label: string): Promise<boolean> => {
+      const stripImageEntries = async (entryIds: readonly EntryId[], label: string, options?: StripImagesOptions): Promise<boolean> => {
         if (entryIds.length === 0) return true;
         try {
-          const outcome = await stripRoundImagesWithStatus(conv, entryIds, ctx);
+          const outcome = await stripRoundImagesWithStatus(conv, entryIds, ctx, options);
           if (outcome.status === "unanswered") {
-            console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），滞留图片继续跟踪`);
+            console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），留待下轮重试`);
+            notePendingStrip(convKey, entryIds);
             return false;
           }
-          imageRetention.confirmStripped(convKey, entryIds);
+          clearPendingStrip(convKey, entryIds);
           return true;
         } catch (stripErr) {
-          console.warn(`[鱼缸] ${chatKey} ${label}失败，滞留图片继续跟踪`, stripErr instanceof Error ? stripErr.message : stripErr);
+          console.warn(`[鱼缸] ${chatKey} ${label}失败，留待下轮重试`, stripErr instanceof Error ? stripErr.message : stripErr);
+          notePendingStrip(convKey, entryIds);
           return false;
         }
-      };
-      /** 纯文本候选开跑 / 切换前：滞留旧图会直接进它的上下文，无论本轮有没有新图都先全部安全剥离。 */
-      const stripRetainedImagesForTextModel = (label: string): Promise<boolean> =>
-        stripRetainedImages(imageRetention.peekAll(convKey), label);
-      /**
-       * 当轮图片结算：私聊 / 无 maxArrivalSeq / 纯文本候选接管 → 本轮 entry 连同滞留的旧 entry 立刻剥离；
-       * 群聊带图轮 → 先按 entry 登记本轮，再按 recent 末尾 PLANNER_RECENT_WINDOW 条的下界与 3 个 block 预算列出滑出窗口或超限的项剥离。
-       * immediate 分支剥离失败时，本轮新落盘的带图 entry 以 maxArrivalSeq 0 登记（下一轮必在窗口外，自动重试）。
-       */
-      const settleImageRetention = async (): Promise<void> => {
-        const immediate = !isGroupChatKey(chatKey) || input.maxArrivalSeq === undefined || imageFallbackStripped;
-        const perEntryBlocks = input.imageBlocks?.length ?? 0;
-        if (immediate) {
-          const targets = [...placedImageEntries, ...imageRetention.peekAll(convKey)];
-          if (await stripRetainedImages(targets, "当轮剥离图片")) return;
-          if (placedImageEntries.length > 0) imageRetention.record(convKey, placedImageEntries, 0, perEntryBlocks);
-          return;
-        }
-        if (placedImageEntries.length > 0) {
-          imageRetention.record(convKey, placedImageEntries, input.maxArrivalSeq, perEntryBlocks);
-        }
-        const windowFloorSeq = minArrivalSeq((recent.get(chatKey) ?? []).slice(-PLANNER_RECENT_WINDOW));
-        await stripRetainedImages(imageRetention.peekExpired(convKey, windowFloorSeq, 3), "按窗口剥离滞留图片");
       };
       let lastPlacedEntryId: EntryId | undefined;
       let forcedCompactRan = false;
@@ -793,11 +772,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
           const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
           roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
-          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：滞留旧图会直接进它的上下文，开跑前先安全剥离；
-          // 失败只告警（跟踪保留，结算时再试）；failover 切换来的候选在切换前已剥过，这里幂等
+          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：上次剥图失败的残留图会直接进它的上下文，开跑前先安全补剥；
+          // 失败只告警（兜底集合保留，轮末再试）；failover 切换来的候选在切换前已剥过，这里幂等
           if (!modelSupportsImage(activeCfg)) {
-            imageFallbackStripped = true;
-            await stripRetainedImagesForTextModel("纯文本候选开跑前剥离滞留历史图片");
+            await stripImageEntries(pendingImagesOf(convKey), "纯文本候选开跑前补剥残留图片");
           }
           // 熔断器记账对象：永远记到实际发起请求的模型（activeRef）。忙态入场的轮沿用在用的 M1 时，候选里可能只剩健康的 M2，
           // 但请求仍打向 M1——若按候选记账，M1 的故障会污染从未被调用的 M2 熔断器。
@@ -883,26 +861,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
                 // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
                 if (!modelSupportsImage(next.candidate.config)) {
-                  // 旧轮滞留在 Planner 窗口内的 image block 同样会进入纯文本候选的上下文：无论本轮有没有新图都先安全剥离并确认出队，
-                  // 失败 / 未确认则中止切换（跟踪保留）
-                  if (!(await stripRetainedImagesForTextModel("降级纯文本兜底前剥离滞留历史图片"))) break candidateLoop;
-                  imageFallbackStripped = true;
+                  // 上次剥图失败的残留 image block 同样会进入纯文本候选的上下文：无论本轮有没有新图都先安全补剥并确认出队，
+                  // 失败 / 未确认则中止切换（兜底集合保留）
+                  if (!(await stripImageEntries(pendingImagesOf(convKey), "降级纯文本兜底前补剥残留图片"))) break candidateLoop;
                   if (activeImageBlocks.length > 0) {
                     const replaceText = (text: string): string =>
                       rewriteInlineHintToLookFallback(text, fish.prompts.messages);
-                    if (placedImageEntries.length > 0) {
-                      try {
-                        await stripRoundImages(conv, placedImageEntries, ctx, { replaceText });
-                        placedImageEntries.length = 0;
-                      } catch (stripErr) {
-                        console.warn(
-                          "[鱼缸] 降级纯文本兜底前剥离本轮图片失败，中止切换",
-                          chatKey,
-                          stripErr instanceof Error ? stripErr.message : stripErr,
-                        );
-                        break candidateLoop;
-                      }
-                    }
+                    if (!(await stripImageEntries(placedImageEntries, "降级纯文本兜底前剥离本轮图片", { replaceText }))) break candidateLoop;
+                    placedImageEntries.length = 0;
                     content = replaceText(content);
                     activeImageBlocks = [];
                     activeSubmitContent = submitContentOf(content, []);
@@ -951,9 +917,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       } finally {
         // 统一释放全部候选的半开探针租约（覆盖提前成功/break、以及 setConversationModel 抛错）
         for (const cand of candidates) cand.releaseProbe();
-        // 当轮结算立刻剥离（私聊 / 无 maxArrivalSeq / 纯文本候选接管）；群聊带图轮按 Planner 10 条窗口延迟剥离
-        //（两阶段非破坏：只有剥离被确认才出队，失败由下一轮幂等重试；忙态入队不阻塞）
-        await settleImageRetention();
+        // 轮末立即剥图（群聊 / 私聊统一，护前缀缓存）：本轮落盘的带图 entry 连同上次失败的残留一并剥离；
+        //（两阶段非破坏：只有剥离被确认才移出兜底集合，失败 / 未确认留待下轮幂等重试；忙态入队不阻塞）
+        await stripImageEntries([...placedImageEntries, ...(pendingStripEntries.get(convKey) ?? [])], "轮末剥离图片");
         if (roundActiveToken !== undefined) {
           popActiveMainForChat(chatKey, roundActiveToken);
           roundActiveToken = undefined;
@@ -1024,8 +990,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const fish = getFish();
     return compactQueue.enqueue(conv.id, force, async () => {
       const result = await fish.compact(conv, force);
-      // 换页成功：滞留的带图 entry 已离开活跃页，队列直接清空（无需也无法再剥离）
-      if (result.compacted) imageRetention.clear(String(conv.id));
+      // 换页成功：带图 entry 已离开活跃页，兜底集合直接清空（无需也无法再剥离）
+      if (result.compacted) pendingStripEntries.delete(String(conv.id));
       if (result.fallback) {
         const tpl = fish.prompts.messages["compact_fallback_log"] ?? "";
         const reason = result.detail ?? "";
@@ -1225,7 +1191,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
         ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
         ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
-        maxArrivalSeq: maxArrivalSeq([...burst.messages, ...roundContext.seen]),
         memory: { inbound: memoryInbound, speakers },
       });
       // 只按本轮实际覆盖的最大 arrivalSeq（burst 本体 + 注入背景）推进水位：
@@ -1433,7 +1398,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
-        maxArrivalSeq: maxArrivalSeq(fresh),
         ...(policyBeatId !== undefined ? { policyBeatId } : {}),
       });
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；

@@ -3,12 +3,9 @@
  *  1. 重试去重：model_error 轮内重试在当前页已有已落盘输入时走 `type: "continue"`，
  *     避免把带 base64 图片的 user message 重复写进 transcript；仅在强制换页或 continue
  *     无法接续时回退 `type: "input"`。
- *  2. 图片剥离时机：私聊 / 无 arrivalSeq 的轮 / 纯文本兜底降级当轮结算立刻剥离；群聊带图轮按 Planner 10 条窗口
- *     延迟剥离（`createWindowImageRetention`）——image block 仍落在 Planner 最近读取窗口内时保留，滑出窗口或滞留
- *     超过 3 个 block 才在后续轮的 `finally` 里统一剥离，既避免关联图分落相邻两拍时第 2 拍跨拍失明，又把前缀缓存
- *     失效限制在尾部窗口内。剥离通过 pi-durable 的 `ContextEdit`（`fish.image_strip`）仅替换带图 user entry 为
- *     纯文本 messages，忙态入队后直接返回不阻塞等待，避免并发必答轮死锁；跟踪队列采用非破坏性两阶段
- *     （peek → `stripRoundImagesWithStatus` → 仅 ok / noop 才 confirm），剥离失败时活跃页残留图绝不脱离跟踪与预算。
+ *  2. 图片剥离时机：每轮轮末（`finally` 释放在途登记前）立即剥离本轮落盘的 image block（群聊 / 私聊统一），护前缀缓存；
+ *     剥离通过 pi-durable 的 `ContextEdit`（`fish.image_strip`）仅替换带图 user entry 为纯文本 messages，忙态入队后直接
+ *     返回不阻塞等待，避免并发必答轮死锁。失败 / 未确认由轮引擎的兜底集合跟踪，下轮幂等重试（见 `src/app/rounds.ts`）。
  */
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -139,104 +136,4 @@ export async function canContinueOnEntry(
 /** `continue` 结算返回 `nothing_to_answer` 时需回退到 `input` 重新提交。 */
 export function shouldFallbackContinueToInput(result: SettledSubmissionRecord): boolean {
   return result.status === "unanswered" && (result as { reason?: string }).reason === "nothing_to_answer";
-}
-
-/**
- * Planner 读取的最近群友消息条数：带图 entry 覆盖的最大 arrivalSeq 滑出 recent 末尾这么多条的下界才剥离。
- * 与 `src/engage-policy/planner-agent.ts` 的 `PLANNER_RECENT_CONTEXT_MAX` 同值（`test/round-image-strip.test.ts` 守卫不得漂移）。
- */
-export const PLANNER_RECENT_WINDOW = 10;
-
-/** 一个被跟踪的带图 entry：本轮覆盖的最大 arrivalSeq 与它自身携带的 image block 数。 */
-export interface RetainedImageEntry {
-  readonly entryId: EntryId;
-  readonly maxArrivalSeq: number;
-  readonly blockCount: number;
-}
-
-/**
- * 非破坏性两阶段剥离的跟踪队列：peek 只「列出」待剥离项，真正的剥离（`stripRoundImagesWithStatus`）拿到 ok / noop 后才
- * `confirmStripped` 出队；抛错或 unanswered 时跟踪原样保留，下一轮幂等重试，活跃页残留永远不会脱离 3 个 block 预算。
- */
-export interface WindowImageRetention {
-  /**
-   * 登记本轮落盘的带图 entry：`entryIds` 里每个新 entryId 各登记一条记录、各记 `blockCount`（continue → input 回退留下 2 个各 2 图的
-   * entry 时合计 4 blocks，而不是 2 blocks）；已在队列中的 entryId 不重复登记。
-   */
-  record(convKey: string, entryIds: readonly EntryId[], maxArrivalSeq: number, blockCount: number): void;
-  /**
-   * 列出（不移除）所有滑出窗口（`maxArrivalSeq < windowFloorSeq`）的项，再从队首列出最旧 entry 直到总 blockCount ≤ maxRetainedBlocks
-   * （于是单轮本身超限的合集多图会连同旧滞留一起全部列出）；按入队顺序返回。windowFloorSeq 未知时不按窗口列出。
-   */
-  peekExpired(convKey: string, windowFloorSeq: number | undefined, maxRetainedBlocks?: number): EntryId[];
-  /** 列出（不移除）该会话全部滞留 entry（私聊 / 无序号 / 纯文本候选：立刻全部剥离）。 */
-  peekAll(convKey: string): EntryId[];
-  /** 剥离已确认（ok / noop）后把对应 entry 移出跟踪；未列出的 id 忽略。 */
-  confirmStripped(convKey: string, entryIds: readonly EntryId[]): void;
-  /** 换页成功后清空：entry 已离开活跃页，无需也无法再剥离。 */
-  clear(convKey: string): void;
-}
-
-/** 纯内存的按会话图片滞留队列（不落盘、随进程生命周期）。 */
-export function createWindowImageRetention(): WindowImageRetention {
-  const queues = new Map<string, RetainedImageEntry[]>();
-
-  /** 列出待剥离项但不改队列：窗口 → 预算两步。 */
-  const collect = (convKey: string, windowFloorSeq: number | undefined, maxRetainedBlocks: number): { queue: RetainedImageEntry[]; listed: EntryId[] } => {
-    const queue = queues.get(convKey) ?? [];
-    const listed: EntryId[] = [];
-    const kept: RetainedImageEntry[] = [];
-    let total = 0;
-    for (const item of queue) {
-      if (windowFloorSeq !== undefined && item.maxArrivalSeq < windowFloorSeq) {
-        listed.push(item.entryId);
-        continue;
-      }
-      kept.push(item);
-      total += item.blockCount;
-    }
-    let drop = 0;
-    while (drop < kept.length && total > maxRetainedBlocks) {
-      listed.push(kept[drop]!.entryId);
-      total -= kept[drop]!.blockCount;
-      drop += 1;
-    }
-    return { queue, listed };
-  };
-
-  return {
-    record(convKey, entryIds, maxArrivalSeq, blockCount) {
-      const queue = queues.get(convKey) ?? [];
-      const known = new Set<EntryId>(queue.map((item) => item.entryId));
-      let added = false;
-      for (const entryId of entryIds) {
-        if (known.has(entryId)) continue;
-        known.add(entryId);
-        queue.push({ entryId, maxArrivalSeq, blockCount });
-        added = true;
-      }
-      if (added) queues.set(convKey, queue);
-    },
-
-    peekExpired(convKey, windowFloorSeq, maxRetainedBlocks = 3) {
-      return collect(convKey, windowFloorSeq, maxRetainedBlocks).listed;
-    },
-
-    peekAll(convKey) {
-      return (queues.get(convKey) ?? []).map((item) => item.entryId);
-    },
-
-    confirmStripped(convKey, entryIds) {
-      const queue = queues.get(convKey);
-      if (queue === undefined || queue.length === 0) return;
-      const confirmed = new Set<EntryId>(entryIds);
-      const kept = queue.filter((item) => !confirmed.has(item.entryId));
-      if (kept.length === 0) queues.delete(convKey);
-      else queues.set(convKey, kept);
-    },
-
-    clear(convKey) {
-      queues.delete(convKey);
-    },
-  };
 }
