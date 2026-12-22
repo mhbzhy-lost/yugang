@@ -16,6 +16,7 @@
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { FREE_SPEAK_MAX_SEGMENTS, validateOutbound } from "../../egress/policy.ts";
+import { renderStyleGateRejection, validateStyleEnvelope } from "../../egress/style-envelope.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
 import { extractLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { ExternalAmmoDoc, ammoVideoUrlOf, applyAmmoClaim } from "../../external/ammo-store.ts";
@@ -26,7 +27,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
+import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, hasSpokenInRound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, tryConsumeStyleStrike, type OutboundPayload } from "../say-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 对应（quote 是 schema 已移除的旧布尔，运行时容忍）；
  *  运行时 Schema 只有 manifest 这一份。 */
@@ -80,6 +81,23 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
       );
       if (rejection) throwSayRejection(deps.prompts.messages, rejection);
+
+      // 自由接话轮 1-Strike 风格软门禁：位于硬校验之后、链接白名单与 chargeSayRound 之前；
+      // 同轮最多拒绝 1 次且不扣 SAY_ROUND_LIMIT，第 2 次无条件 Fail-Open（硬安全校验照常生效）。
+      if (isFreeSpeakRound(trigger, chatKey) && trigger?.styleEnvelope !== undefined) {
+        const convKey = String(api.conversationId);
+        const gateCode = validateStyleEnvelope(text, trigger.styleEnvelope, {
+          alreadySpokeInRound: hasSpokenInRound(convKey, round),
+        });
+        if (gateCode !== null && tryConsumeStyleStrike(convKey, round)) {
+          try {
+            deps.onStyleGateRejected?.({ round, code: gateCode, text });
+          } catch {
+            // 观测回调异常不影响软门禁主语义
+          }
+          throw new Error(renderStyleGateRejection(gateCode, deps.prompts.messages));
+        }
+      }
 
       const ammoId = String(args.ammoId ?? "").trim();
       let outboundText = text;

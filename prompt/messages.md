@@ -362,3 +362,10 @@ cmd_avscan_result_header: AVScan 识别结果（前 {{count}} 条）：
 cmd_avscan_result_item: {{n}}. {{code}}{{similarity}}{{time}}
 cmd_avscan_result_similarity: ｜{{percent}}%
 cmd_avscan_result_time: ｜命中 {{time}}
+
+# 风格软门禁（1-Strike Fail-Open，零阿拉伯数字；src/egress/style-envelope.ts 消费）
+style_gate_example_parrot: 不要照抄参考例句的原词，顺着眼前群友刚才的话用同款语气自己重新说一句
+style_gate_micro: 这一拍只需脱口回半句轻短反应：把逗号和后面的解释删掉，只留最前面那一小句重发
+style_gate_split_burst: 这一拍请像平时发聊天消息那样拆成两条短气泡分开发：把刚才这句话从停顿处拆开，连续调用两次 say_words 发出，单条里别塞长串逗号
+style_gate_tight_length: 近期长句偏密，这一拍把后半句修饰和总结收掉，只留最核心的一小句干脆重发
+style_gate_rhetoric: 这一拍别用引号拎对方原词，也别做比喻或场外总结点评，直接顺着话头说你自己的平实第一反应

@@ -233,6 +233,24 @@ export const SAY_ROUND_LIMIT = 6;
 // 轮标识由 pi-durable 自己维护，执行时现读，不需要外部重置信号；只在内存，重启丢一次不致命。
 // quotedTargets：本轮已真正入过队的引用目标（消息 id 字符串），同轮同目标只挂一次引用框。
 const saidIn = new Map<string, { round: unknown; count: number; quotedTargets: Set<string> }>();
+// 风格软门禁 1-Strike 记账：按 (conversationId, round) 自动翻篇，同轮最多拦截 1 次（并发同步原子）。
+const styleStrikesIn = new Map<string, { round: unknown; struck: boolean }>();
+
+/** 本轮是否已真正通过校验并计过至少 1 次开口（供 burst 拆条软门禁识别首条气泡）。 */
+export function hasSpokenInRound(conversationId: string, round: unknown): boolean {
+  if (round === undefined) return false;
+  const said = saidIn.get(conversationId);
+  return said?.round === round && said.count > 0;
+}
+
+/** 消费本轮 1-Strike 软门禁机会：首次返回 true 并标记 struck；同轮再次调用或无 round 返回 false。 */
+export function tryConsumeStyleStrike(conversationId: string, round: unknown): boolean {
+  if (round === undefined) return false;
+  const entry = styleStrikesIn.get(conversationId);
+  if (entry?.round === round && entry.struck) return false;
+  styleStrikesIn.set(conversationId, { round, struck: true });
+  return true;
+}
 
 /**
  * 每轮开口计数：校验通过、真要开口前才调用——被拒绝的尝试不消耗机会，
