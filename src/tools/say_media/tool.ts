@@ -23,6 +23,8 @@ import {
   inMemeInbox,
   isQuoteForced,
   noteSayEnqueued,
+  recordRoundQuoteSent,
+  resolveDedupedRoundQuote,
   resolveQuoteArg,
   resolveSayContext,
   throwSayRejection,
@@ -107,13 +109,19 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
 
         chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
 
+        // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
+        const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
+          String(api.conversationId),
+          round,
+          quoteArg,
+          isQuoteForced(trigger),
+          trigger !== undefined,
+        );
         const payload: OutboundPayload = {
           items: [],
           media: effectiveMedia,
           ...(mentions.length === 0 ? {} : { mentions }),
-          quote: quoteArg.quote,
-          ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
-          ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
+          ...quoteFields,
           at: ts,
           key: `${api.conversationId}:${api.callId}`,
         };
@@ -121,6 +129,7 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
         enqueued = true;
         // 真正入队成功：出站摘要交给宿主
         noteSayEnqueued(deps, round, "[图片]");
+        recordRoundQuoteSent(String(api.conversationId), round, claimedTarget);
         // meme → say_media 闭环记账：发的是表情包库里的图时记入近期发送队列，供后续选图避重（不改 say_media 无冷却语义）
         const memesDir = resolve(limits.mediaRoot, "memes");
         const fullMedia = resolve(limits.mediaRoot, effectiveMedia);

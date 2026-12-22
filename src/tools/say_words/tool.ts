@@ -26,7 +26,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, registerAmmoShare, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
+import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 对应（quote 是 schema 已移除的旧布尔，运行时容忍）；
  *  运行时 Schema 只有 manifest 这一份。 */
@@ -85,11 +85,14 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       let outboundText = text;
       const payloadBase = {
         ...(mentions.length === 0 ? {} : { mentions }),
+        at: ts,
+        key: `${api.conversationId}:${api.callId}`,
+      };
+      // 旧弹药链恒 fail closed，沿用未去重的引用字段；常规路径的引用字段在开口计数后经同轮去重生成
+      const ammoQuoteFields = {
         quote: quoteArg.quote,
         ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
         ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-        at: ts,
-        key: `${api.conversationId}:${api.callId}`,
       };
 
       // 链接白名单（2026-11-05）：文本里出现的每个 http(s) 链接都必须是**本轮工具结果
@@ -155,7 +158,7 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
           if (result.status !== "ok") return result;
           claimed = { id: result.item.id, bvid: result.item.bvid };
           const finalText = prefixAmmoLink(ammoVideoUrlOf(result.item), stripOutboundLinks(text));
-          const payload: OutboundPayload = { items: [finalText], ...payloadBase };
+          const payload: OutboundPayload = { items: [finalText], ...payloadBase, ...ammoQuoteFields };
           await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
           const box = await tx.doc(OutboxDoc, api.conversationId);
           box.queue.push({ ...payload, status: "queued", attempts: 0 });
@@ -179,8 +182,17 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       // 每轮硬上限（四个 say_* 共享）：校验通过才计数，被拒的尝试不消耗额度
       chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
 
+      // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
+      const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
+        String(api.conversationId),
+        round,
+        quoteArg,
+        isQuoteForced(trigger),
+        trigger !== undefined,
+      );
+
       if (ammoId.length === 0) {
-        const payload: OutboundPayload = { items: [outboundText], ...payloadBase };
+        const payload: OutboundPayload = { items: [outboundText], ...payloadBase, ...quoteFields };
         if (sharedBvids.length === 0) {
           // 普通路径走共享入队（ammo 路径已在上方事务里入队）
           await enqueueOutbound(api, payload, context);
@@ -213,6 +225,7 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       // 真正入队成功：出站摘要交给宿主（群聊旁听策略的「鱼刚说了什么」）
       noteSayEnqueued(deps, round, outboundText);
+      recordRoundQuoteSent(String(api.conversationId), round, ammoId.length === 0 ? claimedTarget : undefined);
       recordSent(api.conversationId, [outboundText], ts);
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },
