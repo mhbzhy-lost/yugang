@@ -21,6 +21,7 @@ import {
   noteSayEnqueued,
   peekSayRound,
   recordRoundQuoteSent,
+  releaseRoundQuoteClaim,
   resolveDedupedRoundQuote,
   resolveQuoteArg,
   resolveSayContext,
@@ -116,7 +117,12 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
         at: ts,
         key: `${api.conversationId}:${api.callId}`,
       };
-      await enqueueOutbound(api, payload, context);
+      try {
+        await enqueueOutbound(api, payload, context);
+      } catch (error) {
+        releaseRoundQuoteClaim(convId, round, claimedTarget);
+        throw error;
+      }
       // 真正入队成功：出站摘要交给宿主（表情包记 caption）
       noteSayEnqueued(deps, round, `[表情包:${matched.entry.caption}]`);
       recordRoundQuoteSent(convId, round, claimedTarget);

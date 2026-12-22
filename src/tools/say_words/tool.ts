@@ -26,7 +26,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
+import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 对应（quote 是 schema 已移除的旧布尔，运行时容忍）；
  *  运行时 Schema 只有 manifest 这一份。 */
@@ -193,33 +193,38 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       if (ammoId.length === 0) {
         const payload: OutboundPayload = { items: [outboundText], ...payloadBase, ...quoteFields };
-        if (sharedBvids.length === 0) {
-          // 普通路径走共享入队（ammo 路径已在上方事务里入队）
-          await enqueueOutbound(api, payload, context);
-        } else {
-          // 分享过视频：池记账与 outbound entry / outbox 同一次提交，任一环失败整体回滚
-          throwIfSayCancelled(context);
-          await api.commit(async (tx) => {
+        try {
+          if (sharedBvids.length === 0) {
+            // 普通路径走共享入队（ammo 路径已在上方事务里入队）
+            await enqueueOutbound(api, payload, context);
+          } else {
+            // 分享过视频：池记账与 outbound entry / outbox 同一次提交，任一环失败整体回滚
             throwIfSayCancelled(context);
-            // 去重表按 chatKey 绑定（同群换人格也共享历史）
-            const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(String(api.conversationId)), api.conversationId));
-            for (const bvid of sharedBvids) {
-              applyVideoPoolAdd(
-                pool,
-                {
-                  bvid,
-                  title: viewedVideoTitleOf(round, bvid),
-                  note: stripOutboundLinks(text),
-                  topic: "自选",
-                },
-                ts,
-              );
-            }
-            await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
-            const box = await tx.doc(OutboxDoc, api.conversationId);
-            box.queue.push({ ...payload, status: "queued", attempts: 0 });
-          }, context);
-          throwIfSayCancelled(context);
+            await api.commit(async (tx) => {
+              throwIfSayCancelled(context);
+              // 去重表按 chatKey 绑定（同群换人格也共享历史）
+              const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(String(api.conversationId)), api.conversationId));
+              for (const bvid of sharedBvids) {
+                applyVideoPoolAdd(
+                  pool,
+                  {
+                    bvid,
+                    title: viewedVideoTitleOf(round, bvid),
+                    note: stripOutboundLinks(text),
+                    topic: "自选",
+                  },
+                  ts,
+                );
+              }
+              await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
+              const box = await tx.doc(OutboxDoc, api.conversationId);
+              box.queue.push({ ...payload, status: "queued", attempts: 0 });
+            }, context);
+            throwIfSayCancelled(context);
+          }
+        } catch (error) {
+          releaseRoundQuoteClaim(String(api.conversationId), round, claimedTarget);
+          throw error;
         }
       }
 

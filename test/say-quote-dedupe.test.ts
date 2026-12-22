@@ -25,6 +25,7 @@ import { createSayMemeTool } from "../src/tools/say_meme/tool.ts";
 import {
   chargeSayRound,
   recordRoundQuoteSent,
+  releaseRoundQuoteClaim,
   resolveDedupedRoundQuote,
   type OutboundPayload,
 } from "../src/tools/say-shared.ts";
@@ -257,17 +258,17 @@ test("resolveDedupedRoundQuote / recordRoundQuoteSent：无轮标识或不会挂
   });
   assert.equal("claimedTarget" in resolveDedupedRoundQuote(conv, "r0", { quote: false, quoteId: 7 }, false, true), false);
 
-  // 认领 → 记账 → 同轮去重；undefined 目标的记账是 no-op
+  // 同步原子认领 → 并发第 2 次直接去重；仅释放后才可重新认领（F-64e89bc3446c）
   const first = resolveDedupedRoundQuote(conv, "r0", { quote: true, quoteId: "9" }, false, true);
   assert.equal(first.claimedTarget, "9");
-  recordRoundQuoteSent(conv, "r0", undefined);
   assert.deepEqual(resolveDedupedRoundQuote(conv, "r0", { quote: true, quoteId: "9" }, false, true), {
-    quote: true,
-    quoteId: "9",
+    quote: false,
     quoteForce: false,
-    claimedTarget: "9",
   });
-  recordRoundQuoteSent(conv, "r0", first.claimedTarget);
+  releaseRoundQuoteClaim(conv, "r0", first.claimedTarget);
+  const retried = resolveDedupedRoundQuote(conv, "r0", { quote: true, quoteId: "9" }, false, true);
+  assert.equal(retried.claimedTarget, "9");
+  recordRoundQuoteSent(conv, "r0", retried.claimedTarget);
   assert.deepEqual(resolveDedupedRoundQuote(conv, "r0", { quote: true, quoteId: "9" }, false, true), {
     quote: false,
     quoteForce: false,
@@ -275,7 +276,7 @@ test("resolveDedupedRoundQuote / recordRoundQuoteSent：无轮标识或不会挂
 
   // 换轮：名额随轮重置；旧轮晚到的记账不得污染新轮
   chargeSayRound(conv, "r1", "once");
-  assert.equal(resolveDedupedRoundQuote(conv, "r1", { quote: true, quoteId: "9" }, false, true).claimedTarget, "9");
   recordRoundQuoteSent(conv, "r0", "9");
-  assert.equal(resolveDedupedRoundQuote(conv, "r1", { quote: true, quoteId: "9" }, false, true).quote, true);
+  assert.equal(resolveDedupedRoundQuote(conv, "r1", { quote: true, quoteId: "9" }, false, true).claimedTarget, "9");
+  assert.equal(resolveDedupedRoundQuote(conv, "r1", { quote: true, quoteId: "9" }, false, true).quote, false);
 });

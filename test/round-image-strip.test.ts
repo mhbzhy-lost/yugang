@@ -510,8 +510,8 @@ test("runtime.ts 接线契约：退役滞留滑窗、轮末立即剥图、失败
   assert.match(failoverBlock, /rewriteInlineHintToLookFallback\(text, fish\.prompts\.messages\)/, "failover 剥本轮图片必须把 [图片提示] 改写为 look 提示");
   assert.match(failoverBlock, /if \(!\(await stripImageEntries\(placedImageEntries, [^\n]*\)\)\) break candidateLoop;/, "本轮图片剥离失败 / 未确认必须中止切换");
   assert.match(failoverBlock, /activeImageBlocks = \[\];\s*activeSubmitContent = submitContentOf\(content, \[\]\);/, "failover 后续提交不得再带图片块");
-  // 首选即纯文本（单候选与多候选共用同一候选环）：开跑前先补剥上次失败的残留图
-  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*await stripImageEntries\(pendingImagesOf\(convKey\), /.test(submitBody), "候选环（含单候选）开跑前补剥残留图");
+  // 首选即纯文本（单候选与多候选共用同一候选环）：开跑前先补剥上次失败的残留图，失败则中止提交
+  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*if \(!\(await stripImageEntries\(pendingImagesOf\(convKey\), [^\n]*\)\)\) break candidateLoop;/.test(submitBody), "候选环（含单候选）开跑前补剥残留图，失败必须中止提交");
   assert.equal((submitBody.match(/await stripImageEntries\(/g) ?? []).length, 4, "候选环开跑 + failover 残留 + failover 本轮 + finally 轮末四处状态化剥离");
   // 强制换页成功：旧页的 placedImageEntries 同步清空（已离开活跃页，无需也无法再剥离）——单候选与多候选共用同一处 context_overflow 换页
   assert.equal(

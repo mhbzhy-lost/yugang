@@ -274,11 +274,12 @@ export function peekSayRound(
 export type RoundQuoteFields = Pick<OutboundPayload, "quote" | "quoteId" | "quoteForce">;
 
 /**
- * 同轮同目标引用去重——只读判定（2026-12-22 减法计划 Task 1）。模型同一轮拆条连发时，同一目标
- * （点名同一 quoteMsgId、或 @ 必答轮默认落回同一锚点）只有首条挂引用框：已记过账的目标压成
- * `{ quote: false, quoteForce: false }`（不消费 quoteId），其余原样返回并附 `claimedTarget`
- * （仅本轮真的会挂引用框时才有，供入队成功后 recordRoundQuoteSent 记账）。
- * 计算与记账分离：validateOutbound 被拒、commit 抛错 / 取消的尝试都没走到记账，首引名额不被提前消耗。
+ * 同轮同目标引用去重——同步原子认领（2026-12-22 减法计划 Task 1 + 阶段③审查修复 F-64e89bc3446c）。
+ * 模型同一轮拆条连发（含 pi-durable 并行工具调用）时，同一目标只有首条挂引用框：
+ * 已占用的目标压成 `{ quote: false, quoteForce: false }`；否则同步写入本轮 `quotedTargets`
+ * 占位并返回 `claimedTarget`，防止并发调用在 `enqueueOutbound` 之前同时认领同一目标。
+ * 若后续 `enqueueOutbound` / `api.commit` 抛错或被取消，调用方在 `catch` 中调 `releaseRoundQuoteClaim`
+ * 释放占位，确保重试仍能拿到首引名额。
  */
 export function resolveDedupedRoundQuote(
   conversationId: string,
@@ -298,13 +299,21 @@ export function resolveDedupedRoundQuote(
   const target = String(quoteArg.quoteId);
   const said = saidIn.get(conversationId);
   if (said?.round === round && said.quotedTargets.has(target)) return { quote: false, ...(hasTrigger ? { quoteForce: false } : {}) };
+  if (said?.round === round) said.quotedTargets.add(target);
   return { ...fields, claimedTarget: target };
 }
 
 /**
- * 引用记账：resolveDedupedRoundQuote 认领的目标在 payload 真正入队成功后（enqueueOutbound /
- * api.commit 返回、与 noteSayEnqueued 同位）写入本轮 quotedTargets。只写回同一轮：换轮后旧轮
- * 晚到的记账直接丢弃，不得污染新轮的引用名额。
+ * 释放引用认领占位：仅在 `enqueueOutbound` / `api.commit` 失败或取消时调用，归还本轮首引名额。
+ */
+export function releaseRoundQuoteClaim(conversationId: string, round: unknown, targetKey: string | undefined): void {
+  if (round === undefined || targetKey === undefined) return;
+  const said = saidIn.get(conversationId);
+  if (said?.round === round) said.quotedTargets.delete(targetKey);
+}
+
+/**
+ * 引用记账确认（幂等）：保持既有导出兼容，确保已认领目标留在同轮 `quotedTargets`。
  */
 export function recordRoundQuoteSent(conversationId: string, round: unknown, targetKey: string | undefined): void {
   if (round === undefined || targetKey === undefined) return;

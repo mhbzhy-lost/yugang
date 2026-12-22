@@ -773,9 +773,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
           roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
           // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：上次剥图失败的残留图会直接进它的上下文，开跑前先安全补剥；
-          // 失败只告警（兜底集合保留，轮末再试）；failover 切换来的候选在切换前已剥过，这里幂等
+          // 补剥失败 / 未确认时与 failover 同口径中止该候选，绝不把残留 base64 图提交给纯文本模型
           if (!modelSupportsImage(activeCfg)) {
-            await stripImageEntries(pendingImagesOf(convKey), "纯文本候选开跑前补剥残留图片");
+            if (!(await stripImageEntries(pendingImagesOf(convKey), "纯文本候选开跑前补剥残留图片"))) break candidateLoop;
           }
           // 熔断器记账对象：永远记到实际发起请求的模型（activeRef）。忙态入场的轮沿用在用的 M1 时，候选里可能只剩健康的 M2，
           // 但请求仍打向 M1——若按候选记账，M1 的故障会污染从未被调用的 M2 熔断器。

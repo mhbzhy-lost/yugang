@@ -24,6 +24,7 @@ import {
   isQuoteForced,
   noteSayEnqueued,
   recordRoundQuoteSent,
+  releaseRoundQuoteClaim,
   resolveDedupedRoundQuote,
   resolveQuoteArg,
   resolveSayContext,
@@ -125,7 +126,12 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
           at: ts,
           key: `${api.conversationId}:${api.callId}`,
         };
-        await enqueueOutbound(api, payload, context);
+        try {
+          await enqueueOutbound(api, payload, context);
+        } catch (error) {
+          releaseRoundQuoteClaim(String(api.conversationId), round, claimedTarget);
+          throw error;
+        }
         enqueued = true;
         // 真正入队成功：出站摘要交给宿主
         noteSayEnqueued(deps, round, "[图片]");
