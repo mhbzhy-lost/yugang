@@ -189,7 +189,7 @@ export async function execInSandbox(
             fallbackKillTimer = setTimeout(() => {
               killProcessGroup(child.pid);
               killProcessesByExecToken(execToken);
-            }, 80);
+            }, 500);
             fallbackKillTimer.unref();
           }
           return;

@@ -1009,7 +1009,7 @@ test("/eh 正文路径剥离：传入截断与图文互斥前的全量 filePaths
       filePaths: [f1, f2, f3],
       outcome: {
         status: "ok",
-        summary: `${SUBAGENT_RESULT_OPEN_TAG}\n全部完成：\n\`${f3}\`\n预览图 ${m1} 已生成\n${SUBAGENT_RESULT_CLOSE_TAG}`,
+        summary: `${SUBAGENT_RESULT_OPEN_TAG}\n全部完成：\n- \`./${f2}\`\n\`${f3}\`\n预览图 ./${m1} 已生成\n${SUBAGENT_RESULT_CLOSE_TAG}`,
         mediaPaths: [m1],
         verifiedUrls: [],
         steps: 3,
@@ -1018,8 +1018,10 @@ test("/eh 正文路径剥离：传入截断与图文互斥前的全量 filePaths
     }));
     const out = await rig.handler(makeMsg("/eh 导出全部"));
     assert.ok(out);
+    assert.equal(out!.includes(f2), false, "带 ./ 前缀与反引号包裹的沙盒文件路径也必须从正文剥离");
     assert.equal(out!.includes(f3), false, "超出 DIRECT_FILE_MAX 被截断的第 3 个文件路径也必须从正文剥离");
     assert.equal(out!.includes(m1), false, "因图文互斥被清空的 mediaPaths 也必须从正文剥离");
+    assert.equal(out!.includes("./"), false, "剥离带 ./ 前缀路径后不得残留 ./ 碎片");
     assert.equal(out!.includes("`"), false, "剥离反引号包裹的路径后不得残留孤立反引号");
   } finally {
     rig.cleanup();

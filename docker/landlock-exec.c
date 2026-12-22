@@ -109,11 +109,27 @@ static int add_path_rule(int ruleset_fd, const char *path, uint64_t access, int 
 }
 
 static volatile sig_atomic_t got_term_sig = 0;
+static volatile sig_atomic_t g_child_pid = 0;
 
 static void on_term_signal(int sig) {
     if (got_term_sig == 0) {
         got_term_sig = sig;
     }
+    pid_t c = (pid_t)g_child_pid;
+    if (c > 0) {
+        kill(c, SIGKILL); /* async-signal-safe: 立即唤醒 waitpid，消除信号竞态窗口 */
+    }
+}
+
+static int enter_child_signal_subscope(void) {
+    struct ll_ruleset_attr sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.scoped = LL_SCOPE_ABSTRACT_UNIX_SOCKET | LL_SCOPE_SIGNAL;
+    int sub_fd = (int)syscall(__NR_landlock_create_ruleset, &sub, sizeof(sub), 0);
+    if (sub_fd < 0) return -1;
+    int rc = (int)syscall(__NR_landlock_restrict_self, sub_fd, 0);
+    close(sub_fd);
+    return rc;
 }
 
 static int install_term_handlers(void) {
@@ -257,6 +273,17 @@ int main(int argc, char *argv[]) {
 
     close(ruleset_fd);
 
+    sigset_t block_mask;
+    sigset_t old_mask;
+    sigemptyset(&block_mask);
+    sigaddset(&block_mask, SIGTERM);
+    sigaddset(&block_mask, SIGINT);
+    sigaddset(&block_mask, SIGHUP);
+    if (sigprocmask(SIG_BLOCK, &block_mask, &old_mask) != 0) {
+        fprintf(stderr, "landlock-exec: sigprocmask(SIG_BLOCK) failed: %s\n", strerror(errno));
+        return 126;
+    }
+
     if (install_term_handlers() != 0) {
         return 126;
     }
@@ -269,10 +296,21 @@ int main(int argc, char *argv[]) {
 
     if (child == 0) {
         restore_default_handlers();
+        sigprocmask(SIG_SETMASK, &old_mask, NULL);
+        if (enter_child_signal_subscope() != 0) {
+            fprintf(stderr, "landlock-exec: child signal subscope failed: %s\n", strerror(errno));
+            _exit(126);
+        }
         execv(argv[5], &argv[5]);
         fprintf(stderr, "landlock-exec: execv(%s) failed: %s\n", argv[5], strerror(errno));
         _exit(126);
     }
+
+    g_child_pid = (sig_atomic_t)child;
+    if (got_term_sig != 0) {
+        kill(child, SIGKILL);
+    }
+    sigprocmask(SIG_SETMASK, &old_mask, NULL);
 
     int status = 0;
     pid_t waited = -1;

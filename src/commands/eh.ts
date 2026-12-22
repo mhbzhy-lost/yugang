@@ -197,14 +197,14 @@ export function stripInternalPaths(body: string, extraPaths?: readonly string[])
   const extras = [...new Set((extraPaths ?? []).filter((p): p is string => typeof p === "string" && p.length > 0))]
     .sort((a, b) => b.length - a.length);
   const extraLineRes = extras.map((p) => {
-    const esc = escapeRegExp(p);
+    const esc = `(?:\\.\\/)*${escapeRegExp(p)}`;
     return new RegExp(
       `^[ \\t]*(?:[-*·•]|\\d+[.、)])?[ \\t]*(?:(?:图片|文件|成品|压缩包|图|封面)\\s*\\d*[：:]\\s*)?(?:\`${esc}\`|${esc})[ \\t]*$`,
     );
   });
   const extraInlineRes = extras.map((p) => {
-    const esc = escapeRegExp(p);
-    return new RegExp(`\`${esc}\`|${esc}`, "g");
+    const esc = `(?:\\.\\/)*${escapeRegExp(p)}`;
+    return new RegExp(`\`${esc}\`|(?<![A-Za-z0-9_./-])${esc}`, "g");
   });
   let out = body
     .split("\n")
