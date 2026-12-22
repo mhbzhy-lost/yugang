@@ -150,6 +150,29 @@
         "properties": {},
         "additionalProperties": false
       }
+    },
+    {
+      "name": "screenshot",
+      "description": "截取当前活动标签页的 PNG 图片并直写当前会话沙盒（browser/<runId>/step-NN.png）。默认截取当前视口；full=true 截取整页（与 ref/selector 互斥）；也可传 ref 或 selector 截取单个元素",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "ARIA 快照元素标识（如 e12），仅截取该元素；与 full=true 互斥"
+          },
+          "selector": {
+            "type": "string",
+            "pattern": "^[^\\s-]",
+            "description": "备选 CSS 选择器（仅无 ref 时使用）；首字符不得为空白或 -；与 full=true 互斥"
+          },
+          "full": {
+            "type": "boolean",
+            "description": "是否截取整页滚动截图（与 ref/selector 互斥），默认 false"
+          }
+        },
+        "additionalProperties": false
+      }
     }
   ]
 }

@@ -19,7 +19,8 @@
  * - daemon 被 SIGKILL 后 profile 残留 `SingletonLock` 会让 Chrome 拒绝启动，新 daemon 前必须清理。
  */
 import { execFile as nodeExecFile } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateBrowserUrl } from "./ssrf.mjs";
 
@@ -28,7 +29,9 @@ export const CLI_TIMEOUT_MS = 25_000;
 export const CLI_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 export const CLOSE_TIMEOUT_MS = 5_000;
 export const MAX_CAPTURE_BYTES = 512 * 1024;
+export const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 export const CHROMIUM_DOWNLOAD_DIR = "/run/no-downloads";
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export const ALLOWED_ACTIONS = Object.freeze([
   "navigate",
@@ -40,6 +43,7 @@ export const ALLOWED_ACTIONS = Object.freeze([
   "switch_tab",
   "snapshot",
   "read",
+  "screenshot",
 ]);
 
 const REF_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
@@ -518,6 +522,21 @@ export function createAgentBrowserRunner(opts) {
       if (action === "wait" && params.load !== undefined && !LOAD_STATES.has(String(params.load))) {
         throw new Error(`wait load 非法：${String(params.load)}`);
       }
+      if (action === "screenshot") {
+        if (params.full !== undefined && typeof params.full !== "boolean") {
+          throw new Error("screenshot full 必须是布尔值");
+        }
+        if (params.selector !== undefined && ref === undefined) {
+          selector = assertSafePositional(params.selector, "selector").trim();
+        }
+        const hasTarget = ref !== undefined || Boolean(selector);
+        if (params.full === true && hasTarget) {
+          throw new Error("screenshot 的 full 与 ref/selector 互斥");
+        }
+        if (ref !== undefined) {
+          selector = ref;
+        }
+      }
     } catch (err) {
       return { ...base, error: (err instanceof Error ? err.message : String(err)).slice(0, 1000) };
     }
@@ -601,6 +620,80 @@ export function createAgentBrowserRunner(opts) {
           content: text,
           truncated,
         };
+      }
+      if (action === "screenshot") {
+        const { data: beforeUrlData } = await cli(["get", "url"], { signal });
+        const beforeUrl = typeof beforeUrlData?.url === "string" ? beforeUrlData.url : "";
+        assertPublicHttpUrl(beforeUrl, "screenshot url");
+
+        const shotDir = mkdtempSync(join(tmpdir(), "ab-shot-"));
+        const outPath = join(shotDir, "shot.png");
+        try {
+          const shotArgs = ["screenshot"];
+          if (params.full === true) shotArgs.push("--full");
+          else if (selector) shotArgs.push(selector);
+          shotArgs.push(outPath);
+
+          await cli(shotArgs, { signal });
+
+          const { data: afterUrlData } = await cli(["get", "url"], { signal });
+          const finalUrl = typeof afterUrlData?.url === "string" && afterUrlData.url ? afterUrlData.url : "";
+          assertPublicHttpUrl(finalUrl, "finalUrl");
+
+          const fd = openSync(outPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+          let pngBuf;
+          try {
+            const st = fstatSync(fd);
+            if (!st.isFile()) {
+              throw new Error("screenshot 输出不是普通文件");
+            }
+            if (st.size <= 0) {
+              throw new Error("screenshot 输出为空");
+            }
+            if (st.size > MAX_SCREENSHOT_BYTES) {
+              throw new Error(`screenshot 大小超限（最大 ${MAX_SCREENSHOT_BYTES} 字节）`);
+            }
+            const chunks = [];
+            let total = 0;
+            const buf = Buffer.allocUnsafe(64 * 1024);
+            for (;;) {
+              const n = readSync(fd, buf, 0, buf.length, null);
+              if (n <= 0) break;
+              total += n;
+              if (total > MAX_SCREENSHOT_BYTES) {
+                throw new Error(`screenshot 大小超限（最大 ${MAX_SCREENSHOT_BYTES} 字节）`);
+              }
+              chunks.push(Buffer.from(buf.subarray(0, n)));
+            }
+            pngBuf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+          } finally {
+            closeSync(fd);
+          }
+
+          if (pngBuf.byteLength < PNG_MAGIC.byteLength || !pngBuf.subarray(0, PNG_MAGIC.byteLength).equals(PNG_MAGIC)) {
+            throw new Error("screenshot 输出不是合法 PNG 格式（魔数校验失败）");
+          }
+
+          const { data: titleData } = await cli(["get", "title"], { signal });
+          return {
+            ok: true,
+            action,
+            step: req.step,
+            finalUrl,
+            title: typeof titleData?.title === "string" ? titleData.title : "",
+            contentKind: "screenshot",
+            imageBase64: pngBuf.toString("base64"),
+            imageBytes: pngBuf.byteLength,
+            mimeType: "image/png",
+            truncated: false,
+          };
+        } finally {
+          try {
+            rmSync(shotDir, { recursive: true, force: true });
+          } catch {
+            // 忽略临时目录清理错误
+          }
+        }
       }
       throw new Error(`不支持的浏览器动作：${action}`);
     } catch (err) {

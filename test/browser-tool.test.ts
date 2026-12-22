@@ -10,7 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -373,8 +373,7 @@ test("成功调用（显式套 installToolSurface 同款包装 wrapSurfaceTool�
   assert.match(outText, /step-01\.txt/);
   assert.doesNotMatch(outText, /step-01-p1/, "≤ 15KB 的单文件不得带 -p1 后缀");
   assert.match(outText, /grep \/ read \/ bash/, "深读提示必须指向五件套而非已裁撤的 sandbox_*");
-  // 单轨抓包：回执不再有任何截屏提示
-  assert.doesNotMatch(outText, /截屏|截图|\.png|say_media/);
+  assert.match(outText, /step-NN\.png/, "提示应说明截图直落当前会话沙盒");
 
   // 审计 details 完整（最终结果 details = 最后一次渐进提交）
   const details = modelMsg.details!;
@@ -389,7 +388,11 @@ test("成功调用（显式套 installToolSurface 同款包装 wrapSurfaceTool�
   assert.equal(detailCommits.length, 2, "每步 onStep 立即 api.details() 渐进提交");
   assert.equal(detailCommits[0]!.stepCount, 1);
   assert.equal(detailCommits[1]!.stepCount, 2);
-  assert.ok(sandboxFiles.has(`browser/${details.runId}/index.json`));
+  assert.ok(
+    existsSync(join(mediaRoot, ".chat-sandbox", "qq_group_888", "browser", details.runId, "index.json")),
+    "browser 抓包与索引必须直落当前会话沙盒磁盘目录",
+  );
+  void sandboxFiles;
   // 轮末清场：finally 里以本轮 runId 调 client.close
   assert.deepEqual(closedRunIds, [details.runId]);
 

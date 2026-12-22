@@ -7,7 +7,11 @@
  * 4. 仅收集经 `validateBrowserUrl` 守卫核验通过且不含敏感凭据的原始 `verifiedFinalUrls`；
  * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`；轮末 `client.close(runId)` 由 `createBrowserTool` 的 finally 负责。
  */
-import type { AssistantMessage, Models, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AssistantMessage, ImageContent, Models, TextContent, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import type { PromptSet } from "../prompt/index.ts";
 import type { BrowserActionResult, BrowserClient, BrowserContentKind } from "./client.ts";
@@ -215,11 +219,54 @@ function sanitizeAuditParams(
   return { truncated: true, preview: truncateUtf8(serialized, MAX_AUDIT_PARAM_JSON_BYTES - 64) };
 }
 
+function modelSupportsImage(model: unknown): boolean {
+  if (!model || typeof model !== "object") return false;
+  const input = (model as { input?: unknown }).input;
+  return Array.isArray(input) && input.includes("image");
+}
+
+function stripImagesForTextModel(messages: readonly AgentMessage[]): AgentMessage[] {
+  return messages.map((msg) => {
+    if (msg.role !== "toolResult" || !Array.isArray(msg.content)) return msg;
+    if (!msg.content.some((b) => b.type === "image")) return msg;
+    const kept = msg.content.filter((b) => b.type !== "image");
+    return {
+      ...msg,
+      content: kept.length > 0 ? kept : [{ type: "text", text: "(截图已省略：当前模型不支持图像输入)" }],
+    };
+  });
+}
+
+async function compressScreenshotForModel(pngBytes: Buffer, signal?: AbortSignal): Promise<ImageContent | undefined> {
+  const dir = mkdtempSync(join(tmpdir(), "yg-bs-img-"));
+  const file = join(dir, "shot.png");
+  try {
+    writeFileSync(file, pngBytes);
+    const shrunk = await shrinkForModelAsync({ file, signal });
+    if (!shrunk.ok) return undefined;
+    return {
+      type: "image",
+      data: shrunk.buffer.toString("base64"),
+      mimeType: shrunk.mimeType,
+    };
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // 忽略临时文件清理失败
+    }
+  }
+}
+
 function buildObservationExcerpt(res: BrowserActionResult, extraSecrets: readonly string[]): string | undefined {
   const parts: string[] = [];
   if (!res.ok) {
     const errText = sanitizeBrowserCaptureText(res.error, 500, extraSecrets);
     if (errText) parts.push(`error: ${errText}`);
+  } else if (res.contentKind === "screenshot") {
+    parts.push(`[Screenshot] ${res.imageBytes ?? 0} bytes (${res.mimeType ?? "image/png"})`);
   } else if (res.content) {
     const body = sanitizeBrowserCaptureText(res.content, 2500, extraSecrets);
     if (body) parts.push(`${res.contentKind === "markdown" ? "[Markdown]" : "[ARIA]"}\n${body}`);
@@ -346,12 +393,13 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
           if (!activeModel) {
             throw new BrowserSubagentError("model_missing", `browser 模型未挂载：${ref.provider}/${ref.modelId}`);
           }
+          const outboundMessages = modelSupportsImage(activeModel) ? messages : stripImagesForTextModel(messages);
           const msg = await opts.models
             .streamSimple(
               activeModel,
               {
                 systemPrompt: opts.prompts.browserAgent,
-                messages: messages as never,
+                messages: outboundMessages as never,
                 tools,
               },
               { signal: runSignal, reasoning: "low", maxTokens: 4096 },
@@ -496,15 +544,25 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         ...(actionRes.status !== undefined ? { status: actionRes.status } : {}),
       };
 
+      const isScreenshot = actionRes.ok && actionRes.contentKind === "screenshot" && typeof actionRes.imageBase64 === "string" && actionRes.imageBase64.length > 0;
+      const pngBytes = isScreenshot && !blockedFinal ? Buffer.from(actionRes.imageBase64!, "base64") : undefined;
+
       const sinkRes = blockedFinal
         ? { files: [] as string[], warning: undefined }
-        : await opts.sandboxSink.saveStepCapture(
-            stepNo,
-            captureMeta,
-            actionRes.ok ? actionRes.content : undefined,
-            actionRes.ok ? actionRes.contentKind : undefined,
-            AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-          );
+        : pngBytes
+          ? await opts.sandboxSink.saveScreenshot(
+              stepNo,
+              captureMeta,
+              pngBytes,
+              AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+            )
+          : await opts.sandboxSink.saveStepCapture(
+              stepNo,
+              captureMeta,
+              actionRes.ok ? actionRes.content : undefined,
+              actionRes.ok ? actionRes.contentKind : undefined,
+              AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+            );
       if (sinkRes.warning) warnings.push(sinkRes.warning);
       if (sinkRes.files.length > 0) sandboxFiles.push(...sinkRes.files);
 
@@ -558,11 +616,19 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       }
 
       const llmObs = blockedFinal ? URL_BLOCKED_ERROR : formatLlmObservation(actionRes, sinkRes.files, extraSecrets, steps.length >= maxSteps);
+      const toolContent: Array<TextContent | ImageContent> = [{ type: "text", text: llmObs }];
+      if (pngBytes && sinkRes.files.length > 0 && !blockedFinal) {
+        const supportsVision = activeCandidates.some((c) => modelSupportsImage(opts.models.getModel(c.provider, c.modelId)));
+        if (supportsVision) {
+          const imgBlock = await compressScreenshotForModel(pngBytes, runSignal);
+          if (imgBlock) toolContent.push(imgBlock);
+        }
+      }
       messages.push({
         role: "toolResult",
         toolCallId: call.id,
         toolName: call.name,
-        content: [{ type: "text", text: llmObs }],
+        content: toolContent,
         isError: blockedFinal || !actionRes.ok,
         timestamp: Date.now(),
       } as ToolResultMessage);

@@ -13,7 +13,7 @@ import { sanitizeBrowserCaptureText } from "./sandbox-sink.ts";
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 const DEFAULT_CONTROL_TIMEOUT_MS = 10_000;
-const MAX_RESPONSE_TEXT_BYTES = 4 * 1024 * 1024;
+const MAX_RESPONSE_TEXT_BYTES = 16 * 1024 * 1024;
 
 export interface BrowserTabInfo {
   readonly index: number;
@@ -29,8 +29,8 @@ export interface BrowserActionRequest {
   readonly params?: Record<string, unknown>;
 }
 
-/** 抓包单轨：`snapshot`（ARIA 交互结构，含 ref）或 `markdown`（页面正文）。 */
-export type BrowserContentKind = "snapshot" | "markdown";
+/** 抓包单轨：`snapshot`（ARIA 交互结构，含 ref）、`markdown`（页面正文）或 `screenshot`（PNG 网页截图）。 */
+export type BrowserContentKind = "snapshot" | "markdown" | "screenshot";
 
 export type BrowserActionResult =
   | {
@@ -42,6 +42,9 @@ export type BrowserActionResult =
       readonly status?: number;
       readonly content?: string;
       readonly contentKind?: BrowserContentKind;
+      readonly imageBase64?: string;
+      readonly imageBytes?: number;
+      readonly mimeType?: string;
       readonly tabs?: readonly BrowserTabInfo[];
     }
   | {
@@ -116,7 +119,7 @@ function parseTabs(raw: unknown): BrowserTabInfo[] | undefined {
 }
 
 function parseContentKind(raw: unknown): BrowserContentKind | undefined {
-  return raw === "snapshot" || raw === "markdown" ? raw : undefined;
+  return raw === "snapshot" || raw === "markdown" || raw === "screenshot" ? raw : undefined;
 }
 
 /** 解析 sidecar 的 action 响应为单轨结果；旧协议字段（snapshot / text / screenshotRelPath）一律忽略。 */
@@ -146,6 +149,9 @@ export function parseBrowserActionResult(data: Record<string, unknown>, fallback
     ...base,
     ...(typeof data["content"] === "string" ? { content: data["content"] } : {}),
     ...(contentKind !== undefined ? { contentKind } : {}),
+    ...(typeof data["imageBase64"] === "string" ? { imageBase64: data["imageBase64"] } : {}),
+    ...(typeof data["imageBytes"] === "number" && Number.isFinite(data["imageBytes"]) ? { imageBytes: data["imageBytes"] } : {}),
+    ...(typeof data["mimeType"] === "string" ? { mimeType: data["mimeType"] } : {}),
     ...(tabs !== undefined ? { tabs } : {}),
   };
 }

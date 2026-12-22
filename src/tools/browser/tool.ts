@@ -21,6 +21,7 @@ import { runBrowserSubagent } from "../../browser/agent.ts";
 import { createHttpBrowserClient, type BrowserClient, type BrowserContentKind } from "../../browser/client.ts";
 import { createBrowserSandboxSink, sanitizeBrowserCaptureText } from "../../browser/sandbox-sink.ts";
 import { validateBrowserUrl } from "../../browser/ssrf.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import { roundScopeKey, ScopeStateTable } from "../kernel-scope.ts";
@@ -151,7 +152,7 @@ function formatBrowserToolOutput(
   }
   if (result.indexFile || result.sandboxFiles.length > 0) {
     lines.push(
-      "提示：如需核对完整网页正文、表格或长列表，请用 grep / read / bash（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件。",
+      "提示：如需核对完整网页正文、表格或长列表，请用 grep / read / bash（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件；如有 step-NN.png 截图，可直接引用发送或查看。",
     );
   }
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
@@ -261,9 +262,12 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         const maxSteps = Math.max(1, Math.min(30, Math.floor(deps.browserMaxSteps?.() ?? DEFAULT_MAX_STEPS)));
 
         const sandboxClient = resolveSandboxClient(deps);
+        const resolvedChatKey = scope?.chatKey ?? deps.chatKeyOf?.(convKey);
+        const sandboxDir = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), resolvedChatKey);
         const sandboxSink = createBrowserSandboxSink({
           runId,
           conversationId: mainSandboxScopeOf(api.conversationId),
+          ...(sandboxDir ? { sandboxDir } : {}),
           sandboxClient,
           extraSecrets,
         });

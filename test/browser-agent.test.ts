@@ -136,11 +136,12 @@ test("loadPrompts 正确加载 agents/browser/system.md 与 tools.json", () => {
   };
   assert.ok(Array.isArray(schema.tools), "tools.json 必须包含 tools 数组");
   const names = schema.tools.map((t) => t.name);
-  // 计划 B Task 3：恰好 9 个动作（含 read / tabs / switch_tab，无 screenshot / select / back / press）
+  // 恰好 10 个动作（含 read / tabs / switch_tab / screenshot）
   assert.deepEqual([...names].sort(), [
     "click",
     "navigate",
     "read",
+    "screenshot",
     "scroll",
     "snapshot",
     "switch_tab",
@@ -659,4 +660,158 @@ test("runBrowserSubagent 在第 3 步 abort 或抛错时调用 client.abort(runI
     assert.equal(result.sandboxFiles.length, 2);
     assert.ok(files.has("browser/run-abort-sig/index.json"));
   }
+});
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+test("runBrowserSubagent screenshot：落盘回显 png 路径、blockedUrl 不落盘、imageBase64 不进审计，多模态附 ImageContent 且切纯文本兜底前剥图", async (t) => {
+  const { mkdtempSync, rmSync, existsSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const sandboxDir = mkdtempSync(join(tmpdir(), "yg-ba-shot-"));
+  t.after(() => rmSync(sandboxDir, { recursive: true, force: true }));
+
+  const prompts = loadPrompts(PROMPTS_ROOT);
+  const sink = createBrowserSandboxSink({
+    runId: "run-shot-agent",
+    conversationId: "conv-shot",
+    sandboxDir,
+  });
+
+  const browserClient: BrowserClient = {
+    async action(req): Promise<BrowserActionResult> {
+      if (req.action === "screenshot") {
+        return {
+          ok: true,
+          action: "screenshot",
+          finalUrl: req.step === 2 ? "https://blocked.example/secret" : "https://example.com/view",
+          title: "View",
+          contentKind: "screenshot",
+          imageBase64: TINY_PNG.toString("base64"),
+          imageBytes: TINY_PNG.byteLength,
+          mimeType: "image/png",
+        };
+      }
+      return {
+        ok: true,
+        action: req.action,
+        finalUrl: "https://example.com/view",
+        title: "View",
+        contentKind: "snapshot",
+        content: "- heading \"View\"",
+      };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+
+  // 1. 主模型为多模态（input: ["text","image"]），第 2 次调用失败切纯文本兜底模型（input: ["text"]）
+  const TEXT_REF = { provider: "gw", modelId: "TextOnly" };
+  const calls: Array<{ modelId: string; messages: Array<Record<string, unknown>> }> = [];
+  let idx = 0;
+  const models = {
+    getModel: (provider: string, modelId: string) => {
+      if (provider === MODEL_REF.provider && modelId === MODEL_REF.modelId) {
+        return { id: modelId, provider, api: "openai-completions", input: ["text", "image"] };
+      }
+      if (provider === TEXT_REF.provider && modelId === TEXT_REF.modelId) {
+        return { id: modelId, provider, api: "openai-completions", input: ["text"] };
+      }
+      return undefined;
+    },
+    streamSimple: (model: { id: string }, context: { messages: Array<Record<string, unknown>> }) => {
+      const i = idx++;
+      calls.push({ modelId: model.id, messages: structuredClone(context.messages) });
+      return {
+        result: async () => {
+          if (i === 0) return assistantToolCalls([{ id: "s1", name: "screenshot", arguments: {} }]);
+          if (i === 1) {
+            return {
+              role: "assistant",
+              content: [],
+              stopReason: "error",
+              errorMessage: "primary down",
+              timestamp: 1_700_000_000_000,
+            };
+          }
+          return assistantText("已完成截图并查看。");
+        },
+      };
+    },
+  } as never;
+
+  const res = await runBrowserSubagent({
+    runId: "run-shot-agent",
+    persona: "默认",
+    task: "截图查看页面",
+    maxSteps: 4,
+    models,
+    modelRef: MODEL_REF,
+    fallbackModelRefs: [TEXT_REF],
+    prompts,
+    client: browserClient,
+    sandboxSink: sink,
+    blockedUrl: (url) => url.includes("blocked.example"),
+  });
+
+  assert.equal(res.aborted, false);
+  assert.deepEqual(res.steps[0]?.sandboxFiles, ["browser/run-shot-agent/step-01.png"]);
+  assert.ok(existsSync(join(sandboxDir, "browser/run-shot-agent/step-01.png")));
+  // imageBase64 绝不进入审计步骤或 index.json
+  assert.equal(JSON.stringify(res.steps).includes(TINY_PNG.toString("base64")), false);
+  const indexContent = readFileSync(join(sandboxDir, "browser/run-shot-agent/index.json"), "utf8");
+  assert.equal(indexContent.includes(TINY_PNG.toString("base64")), false);
+
+  // 第 2 次调用（多模态模型）toolResult 含 ImageContent
+  const primaryToolMsgs = calls[1]!.messages.filter((m) => m["role"] === "toolResult");
+  const primaryBlocks = primaryToolMsgs[0]?.["content"] as Array<{ type: string; text?: string }>;
+  assert.ok(primaryBlocks.some((b) => b.type === "text" && b.text?.includes("browser/run-shot-agent/step-01.png")));
+  assert.ok(primaryBlocks.some((b) => b.type === "image"), "多模态模型应收到截图 ImageContent");
+
+  // 第 3 次调用（纯文本兜底模型）前已剥离历史 ImageContent
+  const fallbackToolMsgs = calls[2]!.messages.filter((m) => m["role"] === "toolResult");
+  const fallbackBlocks = fallbackToolMsgs[0]?.["content"] as Array<{ type: string }>;
+  assert.equal(fallbackBlocks.some((b) => b.type === "image"), false, "切纯文本兜底模型前必须剥离历史 ImageContent");
+
+  // blockedUrl 命中时绝不落盘
+  const blockedDir = mkdtempSync(join(tmpdir(), "yg-ba-shot-blk-"));
+  t.after(() => rmSync(blockedDir, { recursive: true, force: true }));
+  const blkSink = createBrowserSandboxSink({ runId: "run-shot-blk", conversationId: "conv-blk", sandboxDir: blockedDir });
+  const blkClient: BrowserClient = {
+    ...browserClient,
+    async action() {
+      return {
+        ok: true,
+        action: "screenshot",
+        finalUrl: "https://blocked.example/secret",
+        title: "Blocked",
+        contentKind: "screenshot",
+        imageBase64: TINY_PNG.toString("base64"),
+        imageBytes: TINY_PNG.byteLength,
+        mimeType: "image/png",
+      };
+    },
+  };
+  const blkModels = makeFakeModels([assistantToolCalls([{ id: "b1", name: "screenshot", arguments: {} }])]);
+  const blkRes = await runBrowserSubagent({
+    runId: "run-shot-blk",
+    persona: "默认",
+    task: "截图",
+    maxSteps: 3,
+    models: blkModels.models,
+    modelRef: MODEL_REF,
+    prompts,
+    client: blkClient,
+    sandboxSink: blkSink,
+    blockedUrl: (url) => url.includes("blocked.example"),
+  });
+  assert.equal(blkRes.aborted, true);
+  assert.equal(existsSync(join(blockedDir, "browser/run-shot-blk/step-01.png")), false, "blockedUrl 命中不得落盘");
+  assert.deepEqual(blkRes.sandboxFiles, []);
 });

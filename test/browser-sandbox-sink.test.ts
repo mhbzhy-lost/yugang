@@ -7,6 +7,8 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxWriteRequest } from "../src/sandbox/types.ts";
@@ -556,4 +558,74 @@ test("isBlockedRepoPath 封禁 var/cliproxyapi 与 BROWSER_PROFILES_ROOT（旧�
   assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "src/tools/fs-shared.ts")), false);
   assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/chatlog/2026-12-08.jsonl")), false);
   assert.equal(isBlockedRepoPath(REPO_ROOT, join(REPO_ROOT, "var/cliproxyapi-backup/notes.txt")), false);
+});
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+test("sandboxDir 本地直写：step-NN.{txt,md,png} 与 index.json，拒软链与假 PNG", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "yg-bsink-disk-"));
+  const sandboxDir = join(base, "qq_group_42");
+  const outside = join(base, "outside");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  mkdirSync(sandboxDir, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+
+  const sink = createBrowserSandboxSink({
+    runId: "run-disk-01",
+    conversationId: "conv-42",
+    sandboxDir,
+  });
+
+  const md = await sink.saveStepCapture(1, { action: "read", finalUrl: "https://example.com/" }, "# Title", "markdown");
+  assert.deepEqual(md.files, ["browser/run-disk-01/step-01.md"]);
+  assert.equal(md.warning, undefined);
+  assert.ok(existsSync(join(sandboxDir, "browser/run-disk-01/step-01.md")));
+
+  const txt = await sink.saveStepCapture(2, { action: "snapshot" }, "- text \"hi\"", "snapshot");
+  assert.deepEqual(txt.files, ["browser/run-disk-01/step-02.txt"]);
+
+  const shot = await sink.saveScreenshot(3, { action: "screenshot", finalUrl: "https://example.com/" }, TINY_PNG);
+  assert.equal(shot.warning, undefined);
+  assert.deepEqual(shot.files, ["browser/run-disk-01/step-03.png"]);
+  assert.ok(readFileSync(join(sandboxDir, "browser/run-disk-01/step-03.png")).equals(TINY_PNG));
+
+  // 假 PNG 被拒不落盘
+  const badShot = await sink.saveScreenshot(4, { action: "screenshot" }, Buffer.from("not-a-png"));
+  assert.deepEqual(badShot.files, []);
+  assert.match(badShot.warning ?? "", /PNG|magic|魔数|invalid/i);
+  assert.equal(existsSync(join(sandboxDir, "browser/run-disk-01/step-04.png")), false);
+
+  const idx = await sink.saveIndex({
+    runId: "run-disk-01",
+    task: "截图测试",
+    persona: "默认",
+    steps: [
+      { step: 1, action: "read" },
+      { step: 2, action: "snapshot" },
+      { step: 3, action: "screenshot" },
+    ],
+    summary: "done",
+    aborted: false,
+  });
+  assert.equal(idx.indexFile, "browser/run-disk-01/index.json");
+  const idxJson = JSON.parse(readFileSync(join(sandboxDir, "browser/run-disk-01/index.json"), "utf8")) as {
+    steps: Array<{ step: number; chunks: string[] }>;
+  };
+  assert.deepEqual(idxJson.steps[2]?.chunks, ["browser/run-disk-01/step-03.png"]);
+
+  // 软链目录被拒
+  const symRoot = join(base, "qq_group_sym");
+  mkdirSync(join(symRoot, "browser"), { recursive: true });
+  symlinkSync(outside, join(symRoot, "browser", "run-sym"));
+  const symSink = createBrowserSandboxSink({
+    runId: "run-sym",
+    conversationId: "conv-sym",
+    sandboxDir: symRoot,
+  });
+  const symRes = await symSink.saveScreenshot(1, { action: "screenshot" }, TINY_PNG);
+  assert.deepEqual(symRes.files, []);
+  assert.match(symRes.warning ?? "", /symlink|软链|link|outside/i);
 });

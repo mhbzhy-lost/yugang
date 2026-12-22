@@ -17,6 +17,7 @@ import {
   CLI_TIMEOUT_MS,
   CLOSE_TIMEOUT_MS,
   MAX_CAPTURE_BYTES,
+  MAX_SCREENSHOT_BYTES,
   assertSafePositional,
   buildAgentBrowserArgs,
   buildAgentBrowserEnv,
@@ -128,7 +129,7 @@ function tmpDir(): string {
   return mkdtempSync(join(tmpdir(), "yg-ab-runner-"));
 }
 
-test("ALLOWED_ACTIONS 只暴露白名单动作，不含 download/upload/eval/screenshot/select/back/press", () => {
+test("ALLOWED_ACTIONS 暴露 10 个白名单动作（含 screenshot），不含 download/upload/eval/select/back/press", () => {
   assert.deepEqual([...ALLOWED_ACTIONS], [
     "navigate",
     "click",
@@ -139,8 +140,9 @@ test("ALLOWED_ACTIONS 只暴露白名单动作，不含 download/upload/eval/scr
     "switch_tab",
     "snapshot",
     "read",
+    "screenshot",
   ]);
-  for (const banned of ["download", "upload", "eval", "screenshot", "select", "back", "press"]) {
+  for (const banned of ["download", "upload", "eval", "select", "back", "press"]) {
     assert.ok(!ALLOWED_ACTIONS.includes(banned as never), `不得暴露 ${banned}`);
   }
 });
@@ -399,12 +401,152 @@ test("click / type / wait 的 selector、text、key（含前后空白）以 - �
 test("白名单外动作一律拒绝且不触碰 CLI", async () => {
   const stub = makeCliStub(PAGE_HANDLER);
   const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
-  for (const action of ["download", "upload", "eval", "screenshot", "select", "back", "press", "reload", "__proto__"]) {
+  for (const action of ["download", "upload", "eval", "select", "back", "press", "reload", "__proto__"]) {
     const res = await runner.executeAction({ runId: "run-aaaa", action, step: 0, params: {} });
     assert.equal(res.ok, false, `${action} 应被拒绝`);
     assert.match(res.error ?? "", /不支持|动作/);
   }
   assert.equal(stub.calls.length, 0);
+});
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+test("screenshot：视口 / --full / @ref 与 selector 三种 CLI 组装，并校验 PNG 与清理临时目录", async () => {
+  const seenOutPaths: string[] = [];
+  const stub = makeCliStub((cmd) => {
+    if (cmd[0] === "get" && cmd[1] === "url") return { url: "https://example.com/page" };
+    if (cmd[0] === "get" && cmd[1] === "title") return { title: "Shot Page" };
+    if (cmd[0] === "screenshot") {
+      const outPath = cmd[cmd.length - 1]!;
+      seenOutPaths.push(outPath);
+      writeFileSync(outPath, TINY_PNG);
+      return { path: outPath };
+    }
+    throw new Error(`unexpected cli command: ${cmd.join(" ")}`);
+  });
+  const runner = createAgentBrowserRunner({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1", downloadDir: "/d", execCli: stub.execCli });
+
+  // 1. 视口截图
+  const r1 = await runner.executeAction({ runId: "run-shot", action: "screenshot", step: 1, params: {} });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.contentKind, "screenshot");
+  assert.equal(r1.mimeType, "image/png");
+  assert.equal(r1.imageBytes, TINY_PNG.byteLength);
+  assert.equal(r1.imageBase64, TINY_PNG.toString("base64"));
+  assert.equal(existsSync(seenOutPaths[0]!), false, "screenshot 临时文件必须在 finally 清理");
+
+  // 2. 整页截图 --full
+  const r2 = await runner.executeAction({ runId: "run-shot", action: "screenshot", step: 2, params: { full: true } });
+  assert.equal(r2.ok, true);
+  assert.ok(stub.commands().some((c) => c.startsWith("screenshot --full ")));
+
+  // 3. @ref 截图
+  const r3 = await runner.executeAction({ runId: "run-shot", action: "screenshot", step: 3, params: { ref: "e7" } });
+  assert.equal(r3.ok, true);
+  assert.ok(stub.commands().some((c) => c.startsWith("screenshot @e7 ")));
+
+  // 4. CSS selector 截图
+  const r4 = await runner.executeAction({ runId: "run-shot", action: "screenshot", step: 4, params: { selector: "#card" } });
+  assert.equal(r4.ok, true);
+  assert.ok(stub.commands().some((c) => c.startsWith("screenshot #card ")));
+
+  for (const p of seenOutPaths) {
+    assert.equal(existsSync(p), false, `临时文件未清理: ${p}`);
+  }
+});
+
+test("screenshot：参数注入、full+ref 混传 pre-CLI 被拒且不重置 sessionAlive；非公网 URL、超 8 MiB、假 PNG 均被拦", async () => {
+  const dir = tmpDir();
+  try {
+    writeFileSync(join(dir, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
+    let shotMode: "ok" | "huge" | "fake" | "badUrlAfter" = "ok";
+    let urlNow = "https://example.com/";
+    const seenOutPaths: string[] = [];
+    const stub = makeCliStub((cmd) => {
+      if (cmd[0] === "state" && cmd[1] === "load") return { loaded: true };
+      if (cmd[0] === "get" && cmd[1] === "url") return { url: urlNow };
+      if (cmd[0] === "get" && cmd[1] === "title") return { title: "T" };
+      if (cmd[0] === "snapshot") return SNAPSHOT_PAGE;
+      if (cmd[0] === "screenshot") {
+        const outPath = cmd[cmd.length - 1]!;
+        seenOutPaths.push(outPath);
+        if (shotMode === "huge") {
+          writeFileSync(outPath, Buffer.alloc(MAX_SCREENSHOT_BYTES + 1));
+        } else if (shotMode === "fake") {
+          writeFileSync(outPath, Buffer.from("not-a-png-file"));
+        } else {
+          writeFileSync(outPath, TINY_PNG);
+        }
+        if (shotMode === "badUrlAfter") {
+          urlNow = "http://127.0.0.1/internal";
+        }
+        return { path: outPath };
+      }
+      throw new Error(`unexpected cli command: ${cmd.join(" ")}`);
+    });
+    const runner = createAgentBrowserRunner({
+      profileDir: "/p",
+      proxyUrl: "http://127.0.0.1:1",
+      downloadDir: "/d",
+      stateFilePath: join(dir, "storage-state.json"),
+      execCli: stub.execCli,
+    });
+
+    // 热身建立 daemon
+    assert.equal((await runner.executeAction({ runId: "run-s", action: "snapshot", step: 0, params: {} })).ok, true);
+    const warmupCalls = stub.calls.length;
+
+    // pre-CLI 拒绝：full+ref / full+selector / 前导 - selector
+    for (const badParams of [
+      { full: true, ref: "e1" },
+      { full: true, selector: "#x" },
+      { selector: "--proxy=http://evil" },
+      { selector: "  -x" },
+      { full: "yes" },
+    ]) {
+      const res = await runner.executeAction({ runId: "run-s", action: "screenshot", step: 1, params: badParams });
+      assert.equal(res.ok, false, `应拒绝 ${JSON.stringify(badParams)}`);
+    }
+    assert.equal(stub.calls.length, warmupCalls, "pre-CLI 校验失败不得触碰 CLI");
+
+    // 下一动作不得重跑 state load（sessionAlive 未被重置）
+    stub.calls.length = 0;
+    assert.equal((await runner.executeAction({ runId: "run-s", action: "snapshot", step: 2, params: {} })).ok, true);
+    assert.equal(stub.commands()[0], "get url");
+
+    // 执行前非公网 URL 拦截
+    urlNow = "http://169.254.169.254/latest";
+    const badBefore = await runner.executeAction({ runId: "run-s", action: "screenshot", step: 3, params: {} });
+    assert.equal(badBefore.ok, false);
+    assert.equal(seenOutPaths.length, 0, "执行前非公网 URL 不得调用 screenshot CLI");
+
+    // 超 8 MiB 被拒且清理临时文件
+    urlNow = "https://example.com/";
+    shotMode = "huge";
+    const tooBig = await runner.executeAction({ runId: "run-s", action: "screenshot", step: 4, params: {} });
+    assert.equal(tooBig.ok, false);
+    assert.match(tooBig.error ?? "", /大小|8|上限|size/i);
+    assert.equal(existsSync(seenOutPaths[seenOutPaths.length - 1]!), false);
+
+    // 假 PNG 被拒且清理临时文件
+    shotMode = "fake";
+    const fake = await runner.executeAction({ runId: "run-s", action: "screenshot", step: 5, params: {} });
+    assert.equal(fake.ok, false);
+    assert.match(fake.error ?? "", /PNG|格式|魔数/i);
+    assert.equal(existsSync(seenOutPaths[seenOutPaths.length - 1]!), false);
+
+    // 执行后重定向至内网 URL 被拒且清理临时文件
+    shotMode = "badUrlAfter";
+    const afterBad = await runner.executeAction({ runId: "run-s", action: "screenshot", step: 6, params: {} });
+    assert.equal(afterBad.ok, false);
+    assert.match(afterBad.error ?? "", /finalUrl|内网|非法/);
+    assert.equal(existsSync(seenOutPaths[seenOutPaths.length - 1]!), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("非 http(s) 导航 URL 与 read 带 url 参数均在触碰 CLI 前拒绝", async () => {

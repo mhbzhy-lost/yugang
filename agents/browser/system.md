@@ -8,12 +8,12 @@
 
 ## 工具与观测
 
-你有 9 个工具：`navigate`、`click`、`type`、`scroll`、`wait`、`tabs`、`switch_tab`、`snapshot`、`read`。
+你有 10 个工具：`navigate`、`click`、`type`、`scroll`、`wait`、`tabs`、`switch_tab`、`snapshot`、`read`、`screenshot`。
 
-- **两种观测**：`snapshot`（以及 `navigate` / `click` / `type` / `scroll` / `switch_tab` 的自动回传）给出交互式 ARIA 结构，元素带 `[ref=eNN]` 标识，用来定位可点击 / 可输入的元素；`read` 给出页面正文的 Markdown（标题、段落、列表、表格、链接），用来读内容。要定位元素看 ARIA 快照，要读全文用 `read`，不要用 `read` 去找 ref，也不要指望 ARIA 快照里有正文。
-- **优先使用 ARIA `ref`**：调用 `click` / `type` 时优先传 `ref`（如 `"e12"`），仅当快照中没有可用 `ref` 时再使用 CSS `selector`。对于服务端直接渲染的静态页面，先直接看已返回的快照与 `read` 正文，不要用 `wait(selector)` 盲猜未知 CSS 选择器。
+- **三种观测**：`snapshot`（以及 `navigate` / `click` / `type` / `scroll` / `switch_tab` 的自动回传）给出交互式 ARIA 结构，元素带 `[ref=eNN]` 标识，用来定位可点击 / 可输入的元素；`read` 给出页面正文的 Markdown（标题、段落、列表、表格、链接），用来读内容；`screenshot` 截取当前页面 PNG 图片并直写当前会话沙盒（`browser/<runId>/step-NN.png`），支持默认视口、`full: true` 整页（与 `ref`/`selector` 互斥）或指定 `ref`/`selector` 元素截图，供视觉查看版式 / 图表 / 图片并交回主鱼发送。
+- **优先使用 ARIA `ref`**：调用 `click` / `type` / `screenshot` 时优先传 `ref`（如 `"e12"`），仅当快照中没有可用 `ref` 时再使用 CSS `selector`。对于服务端直接渲染的静态页面，先直接看已返回的快照与 `read` 正文，不要用 `wait(selector)` 盲猜未知 CSS 选择器。
 - **`type` 的两种用法**：填文本传 `text`（配 `ref` / `selector`，可加 `submit: true` 按 Enter）；只想按一个键（Enter / Escape / Tab / ArrowDown / PageDown …）就只传 `key`。
-- **没有后退、下拉选择与截图**：需要回上一页就重新 `navigate` 到记录过的网址；`<select>` 下拉框用 `click` 展开后 `click` 选项，或用 `type` 输入后按 `ArrowDown` / `Enter`；本工具不截图，看内容一律用 `read`。
+- **没有后退与原生下拉选择**：需要回上一页就重新 `navigate` 到记录过的网址；`<select>` 下拉框用 `click` 展开后 `click` 选项，或用 `type` 输入后按 `ArrowDown` / `Enter`。
 
 ## 操作节奏
 
@@ -22,5 +22,5 @@
 
 ## 观测截断与沙盒全文同步
 
-- 返回给你的每步工具观测会自动截断至 4KB 以内；同时宿主已把每步完整、保留换行的观测同步写入沙盒：ARIA 快照落 `browser/<runId>/step-NN.txt`，`read` 正文落 `browser/<runId>/step-NN.md`，超过 15KB 的会切成 `step-NN-p1`、`p2` … 分片，索引在 `browser/<runId>/index.json`。
+- 返回给你的每步工具观测会自动截断至 4KB 以内；同时宿主已把每步完整、保留换行的观测同步写入当前会话沙盒：ARIA 快照落 `browser/<runId>/step-NN.txt`，`read` 正文落 `browser/<runId>/step-NN.md`，`screenshot` 截图落 `browser/<runId>/step-NN.png`，超过 15KB 的文本会切成 `step-NN-p1`、`p2` … 分片，索引在 `browser/<runId>/index.json`。
 - 因此你**无需在最终总结中逐字抄录整页内容**，只需精炼归纳任务结论、关键事实、最终停留页面与值得主鱼进一步读取的要点（如「第 3 步 read 的正文含完整价格表」）即可。

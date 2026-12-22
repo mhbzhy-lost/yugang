@@ -10,6 +10,18 @@
  *    - 并写入 `browser/<runId>/index.json`（含每步实际文件 `chunks`）；
  * 4. 当 `sandboxClient` 缺省或写入失败时优雅降级返回 `warning`，不阻塞浏览器主流程。
  */
+import {
+  closeSync,
+  constants as fsConstants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { BrowserContentKind } from "./client.ts";
 import { redactSecrets } from "../media/draw-remote/redact.ts";
@@ -19,6 +31,8 @@ import { sandboxSessionIdOf } from "../tools/sandbox-shared.ts";
 const DEFAULT_CAPTURE_MAX_CHARS = 200_000;
 const DEFAULT_MAX_CHUNK_BYTES = 15_000;
 const MAX_AUDIT_URL_CHARS = 4096;
+export const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const SENSITIVE_QUERY_EXACT = new Set([
   "token",
@@ -74,6 +88,9 @@ export interface BrowserIndexTrace {
 export interface CreateBrowserSandboxSinkOptions {
   readonly runId: string;
   readonly conversationId: ConversationId | string;
+  /** 当前会话持久沙盒根目录；传入后所有抓包与截图直写本地磁盘（无软链原子写）。 */
+  readonly sandboxDir?: string;
+  /** 过渡期兼容旧 HTTP SandboxClient；Task 3 移除。 */
   readonly sandboxClient?: SandboxClient;
   readonly maxChunkBytes?: number;
   readonly extraSecrets?: readonly string[];
@@ -86,6 +103,13 @@ export interface BrowserSandboxSink {
     meta: BrowserStepCaptureMeta,
     rawContent?: string,
     contentKind?: BrowserContentKind,
+    signal?: AbortSignal,
+  ): Promise<{ files: string[]; warning?: string }>;
+  /** 写入单步网页 PNG 截图（直落 `<sandboxDir>/browser/<runId>/step-NN.png`，验 PNG 魔数与 ≤ 8 MiB）。 */
+  saveScreenshot(
+    step: number,
+    meta: BrowserStepCaptureMeta,
+    pngBytes: Buffer,
     signal?: AbortSignal,
   ): Promise<{ files: string[]; warning?: string }>;
   saveIndex(
@@ -320,18 +344,100 @@ function sanitizeTraceValue(value: unknown, extraSecrets: readonly string[], key
   return value;
 }
 
-/** 创建浏览器抓包沙盒同步器（按 `(group × persona)` 派生匿名 `sessionId` 隔离存储）。 */
+/** 无软链逐级建目录 + 独占临时文件原子写到 `<sandboxDir>/<relPath>`（fail-closed 防逃逸与软链替换）。 */
+function writeFileDirectNoFollow(sandboxDir: string, relPath: string, data: Buffer): void {
+  mkdirSync(sandboxDir, { recursive: true, mode: 0o700 });
+  const rootStat = lstatSync(sandboxDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("symlink_blocked: sandboxDir is not a real directory");
+  }
+  const canonicalRoot = realpathSync(sandboxDir);
+  const segs = relPath.split("/").filter(Boolean);
+  if (segs.length === 0 || segs.some((s) => s === "." || s === "..")) {
+    throw new Error(`bad_path: ${relPath}`);
+  }
+
+  let cur = canonicalRoot;
+  for (let i = 0; i < segs.length - 1; i++) {
+    cur = join(cur, segs[i]!);
+    let existed = true;
+    try {
+      lstatSync(cur);
+    } catch {
+      existed = false;
+    }
+    if (!existed) {
+      mkdirSync(cur, { mode: 0o700 });
+    }
+    const st = lstatSync(cur);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`symlink_blocked: directory replaced by symlink (${segs.slice(0, i + 1).join("/")})`);
+    }
+    const realCur = realpathSync(cur);
+    if (realCur !== canonicalRoot && !realCur.startsWith(canonicalRoot + sep)) {
+      throw new Error(`outside: path escapes sandboxDir (${relPath})`);
+    }
+  }
+
+  const targetAbs = join(cur, segs[segs.length - 1]!);
+  try {
+    const targetStat = lstatSync(targetAbs);
+    if (targetStat.isSymbolicLink() || targetStat.isDirectory()) {
+      throw new Error(`symlink_blocked: target is symlink or directory (${relPath})`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+
+  const parent = dirname(targetAbs);
+  const tmpPath = join(parent, `.bs-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`);
+  let created = false;
+  try {
+    const fd = openSync(tmpPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+    created = true;
+    try {
+      const parentReal = realpathSync(parent);
+      if (parentReal !== canonicalRoot && !parentReal.startsWith(canonicalRoot + sep)) {
+        throw new Error(`outside: parent escapes sandboxDir (${relPath})`);
+      }
+      writeFileSync(fd, data);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpPath, targetAbs);
+  } catch (err) {
+    if (created) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // 忽略临时文件清理失败
+      }
+    }
+    throw err;
+  }
+}
+
+/** 创建浏览器抓包沙盒同步器（优先本地 `sandboxDir` 直写；过渡期兼容旧 `sandboxClient`）。 */
 export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions): BrowserSandboxSink {
   const safeRunId = assertSafeRunId(opts.runId);
-  const sessionId = sandboxSessionIdOf(opts.conversationId);
+  const sandboxDir = opts.sandboxDir?.trim() ? resolve(opts.sandboxDir.trim()) : undefined;
+  const sessionId = sandboxDir ? "" : sandboxSessionIdOf(opts.conversationId);
   const maxChunkBytes = Math.max(4, Math.floor(opts.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES));
   const extraSecrets = opts.extraSecrets ?? [];
   const stepChunks = new Map<number, string[]>();
 
+  async function writeText(relPath: string, content: string, signal?: AbortSignal): Promise<void> {
+    if (sandboxDir) {
+      writeFileDirectNoFollow(sandboxDir, relPath, Buffer.from(content, "utf8"));
+      return;
+    }
+    await opts.sandboxClient!.write({ sessionId, path: relPath, content }, signal);
+  }
+
   return {
     async saveStepCapture(step, meta, rawContent, contentKind, signal) {
-      if (!opts.sandboxClient) {
-        return { files: [], warning: "sandbox_unavailable: sandboxClient 未配置，跳过写入抓包文件" };
+      if (!sandboxDir && !opts.sandboxClient) {
+        return { files: [], warning: "sandbox_unavailable: sandboxDir 与 sandboxClient 均未配置，跳过写入抓包文件" };
       }
 
       const stepNo = Math.max(0, Math.floor(step));
@@ -349,7 +455,7 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
             ? `browser/${safeRunId}/step-${paddedStep}.${ext}`
             : `browser/${safeRunId}/step-${paddedStep}-p${i + 1}.${ext}`;
         try {
-          await opts.sandboxClient.write({ sessionId, path, content: chunks[i]! }, signal);
+          await writeText(path, chunks[i]!, signal);
           writtenFiles.push(path);
         } catch (err) {
           if (writtenFiles.length > 0) stepChunks.set(stepNo, [...writtenFiles]);
@@ -364,9 +470,38 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
       return { files: writtenFiles };
     },
 
+    async saveScreenshot(step, _meta, pngBytes) {
+      if (!sandboxDir) {
+        return { files: [], warning: "sandbox_unavailable: screenshot 需要本地 sandboxDir" };
+      }
+      if (!Buffer.isBuffer(pngBytes) || pngBytes.byteLength === 0) {
+        return { files: [], warning: "invalid_screenshot: PNG 字节为空" };
+      }
+      if (pngBytes.byteLength > MAX_SCREENSHOT_BYTES) {
+        return { files: [], warning: `invalid_screenshot: PNG 超过 ${MAX_SCREENSHOT_BYTES} 字节上限` };
+      }
+      if (pngBytes.byteLength < PNG_MAGIC.byteLength || !pngBytes.subarray(0, PNG_MAGIC.byteLength).equals(PNG_MAGIC)) {
+        return { files: [], warning: "invalid_screenshot: PNG 魔数校验失败" };
+      }
+
+      const stepNo = Math.max(0, Math.floor(step));
+      const paddedStep = String(stepNo).padStart(2, "0");
+      const relPath = `browser/${safeRunId}/step-${paddedStep}.png`;
+      try {
+        writeFileDirectNoFollow(sandboxDir, relPath, pngBytes);
+        stepChunks.set(stepNo, [relPath]);
+        return { files: [relPath] };
+      } catch (err) {
+        return {
+          files: [],
+          warning: `sandbox_write_failed (${relPath}): ${sanitizeWarning(err, extraSecrets)}`,
+        };
+      }
+    },
+
     async saveIndex(trace, signal) {
-      if (!opts.sandboxClient) {
-        return { warning: "sandbox_unavailable: sandboxClient 未配置，跳过写入 index.json" };
+      if (!sandboxDir && !opts.sandboxClient) {
+        return { warning: "sandbox_unavailable: sandboxDir 与 sandboxClient 均未配置，跳过写入 index.json" };
       }
 
       const indexFile = `browser/${safeRunId}/index.json`;
@@ -393,14 +528,7 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
       };
 
       try {
-        await opts.sandboxClient.write(
-          {
-            sessionId,
-            path: indexFile,
-            content: JSON.stringify(payload, null, 2),
-          },
-          signal,
-        );
+        await writeText(indexFile, JSON.stringify(payload, null, 2), signal);
         return { indexFile };
       } catch (err) {
         return {
