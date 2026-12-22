@@ -12,7 +12,7 @@ import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
-import { personaEngageOf, personaStyleProfileOf } from "../prompt/index.ts";
+import { personaEngageOf, personaExamplesOf, personaStyleProfileOf } from "../prompt/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
@@ -78,6 +78,8 @@ const engagePolicy = createEngagePolicyMiddleware({
   personaEngageOf: async (chatKey) => personaEngageOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
   // 人格量化风格资产（engage.md frontmatter，frontmatter 绝不进 system prompt）：同源取生效名，只给滑窗偏差闭环与招牌词白名单消费
   personaStyleProfileOf: async (chatKey) => personaStyleProfileOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
+  // 人格二维原声样板库（examples.md，绝不进 system prompt）：自由拍放行后对口抽样进 [群聊旁听状态] 尾注
+  personaExamplesOf: async (chatKey) => personaExamplesOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
   // 决策审计：每拍 decision / 放行拍 outcome 追加写 <PLANNER_LOG_DIR>/<YYYY-MM-DD>.jsonl（写失败静默，绝不影响群聊）；
   // 人格名同源于会话快照，只在落审计时懒读
   personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,

@@ -21,15 +21,19 @@ import type { Api, AssistantMessage, Message, Usage } from "@earendil-works/pi-a
 import {
   BEAT_MOVES_KEEP,
   buildPlannerTask,
+  computeAllowedPlannerMoves,
   computeStyleDrift,
   createEngagePolicyMiddleware,
   createSocialStateTracker,
   ENGAGE_PLANNER_TOOL_NAME,
   hitSignatureTokens,
   lengthDriftAppliesTo,
+  loadEngagePlannerBundle,
   renderFishDriftLines,
   renderPlannerDriftNotes,
   renderPlannerGuidance,
+  runEngagePlanner,
+  scheduleBeatStylePlan,
   STYLE_WINDOW_KEEP,
   validateEngageDecision,
   type EngageReplyMove,
@@ -593,37 +597,31 @@ test("computeStyleDrift：篇幅超标按占比或 P50 倍数判定；招牌词�
   assert.equal(computeStyleDrift(sig, { ...PROFILE, signatureTokens: [], signatureRatio: 0 }).signatureOver, false);
 });
 
-test("renderPlannerDriftNotes：不超标 []；riff / 篇幅超标各 1 条客观事实（最多 2 条），不含人格名", () => {
+test("renderPlannerDriftNotes：零数字铁律下恒返回空数组（动作配额改由 allowedMoves 机械裁剪）", () => {
   const ok = computeStyleDrift(shorts6(), PROFILE);
   assert.deepEqual(renderPlannerDriftNotes(ok, PROFILE), []);
   assert.deepEqual(renderPlannerDriftNotes({ active: false }, PROFILE), []);
   assert.deepEqual(renderPlannerDriftNotes({ active: false }, undefined), []);
   const riffOver = computeStyleDrift(shortMoves(["riff", "riff", "riff", "chime"]), PROFILE);
-  const notes = renderPlannerDriftNotes(riffOver, PROFILE);
-  assert.equal(notes.length, 1);
-  assert.match(notes[0]!, /风格偏差：最近 4 条常规发言里 riff 偏多（目标约 20%），react \/ ask 偏少/);
+  assert.deepEqual(renderPlannerDriftNotes(riffOver, PROFILE), []);
   const longs = Array.from({ length: 4 }, (_, i) => sample(`${longText}${i}`, "chime", NOW + i));
   const both = computeStyleDrift([...shortMoves(["riff", "riff", "riff", "chime"]), ...longs], PROFILE);
-  assert.equal(both.riffOver, true);
-  assert.equal(both.lengthOver, true);
-  const notes2 = renderPlannerDriftNotes(both, PROFILE);
-  assert.equal(notes2.length, 2);
-  assert.match(notes2[1]!, new RegExp(`风格偏差：最近 8 条常规发言字数中位数 \\d+（目标约 16），偏长`));
-  for (const note of notes2) assert.equal(note.includes("鲸鱼娘"), false);
+  assert.deepEqual(renderPlannerDriftNotes(both, PROFILE), []);
 });
 
 function shorts6(): StyleSample[] {
   return Array.from({ length: 6 }, (_, i) => sample(`短句${i}`, "react", NOW + i));
 }
 
-test("renderFishDriftLines：篇幅提示只对 react / ask / chime 触发且按人格 P50 渲染，绝不对 answer 触发；招牌词提示渲染 tokens；文案来自 messages.md", () => {
+test("renderFishDriftLines：零数字定性篇幅提示只对 react / ask / chime 触发，绝不对 answer 触发；招牌词提示渲染 tokens", () => {
   const longs = Array.from({ length: 4 }, (_, i) => sample(`${longText}${i}`, "chime", NOW + i));
   const lengthOver = computeStyleDrift(longs, PROFILE);
   assert.equal(lengthOver.lengthOver, true);
   for (const move of ["react", "ask", "chime"] as const) {
     const lines = renderFishDriftLines(lengthOver, PROFILE, move, messages);
     assert.equal(lines.length, 1);
-    assert.match(lines[0]!, /近期常规闲聊偏长.*16 字/);
+    assert.match(lines[0]!, /^近期常规闲聊偏长/);
+    assert.doesNotMatch(lines[0]!, /[0-9%]/);
   }
   assert.deepEqual(renderFishDriftLines(lengthOver, PROFILE, "answer", messages), [], "answer 绝不触发篇幅提示");
   assert.deepEqual(renderFishDriftLines(lengthOver, PROFILE, undefined, messages), [], "未给 move 不触发篇幅提示");
@@ -640,7 +638,7 @@ test("renderFishDriftLines：篇幅提示只对 react / ask / chime 触发且按
   assert.equal(both.signatureOver, true);
   const bothLines = renderFishDriftLines(both, PROFILE, "chime", messages);
   assert.equal(bothLines.length, 2);
-  assert.match(bothLines[0]!, /近期常规闲聊偏长.*16 字/);
+  assert.match(bothLines[0]!, /^近期常规闲聊偏长/);
   assert.equal(bothLines[1], "最近招牌口吻「哼、本鱼」出现偏密，这句先自然换个说法。");
   // 不超标 / 冷启动 / 无 profile → []
   assert.deepEqual(renderFishDriftLines(computeStyleDrift(shorts6(), PROFILE), PROFILE, "react", messages), []);
@@ -649,7 +647,7 @@ test("renderFishDriftLines：篇幅提示只对 react / ask / chime 触发且按
   // 模板缺失 → 不渲染不抛错
   assert.deepEqual(renderFishDriftLines(both, PROFILE, "chime", {}), []);
   // 模板坏（缺变量）→ 只返回空数组，不抛
-  assert.deepEqual(renderFishDriftLines(both, PROFILE, "chime", { engage_policy_drift_length: "缺变量 {{targetP50}} 与 {{other}}" }), []);
+  assert.deepEqual(renderFishDriftLines(both, PROFILE, "chime", { engage_policy_drift_signature: "缺变量 {{tokens}} 与 {{other}}" }), []);
 });
 
 test("quantileOf 与 iqrRatioOf：R-7 精确分位且抗单条离群长句", () => {
@@ -767,13 +765,13 @@ test("renderFishDriftLines：新模板按 move 门控（绝不对 answer 触发�
   const bothLen = { active: true, lengthOver: true, shortLow: true, multiMsgHigh: true };
   const bothLines = renderFishDriftLines(bothLen, GEMINI_PROFILE, "chime", messages);
   assert.equal(bothLines.length, 2);
-  assert.match(bothLines[0]!, /近期常规闲聊偏长.*22 字/);
+  assert.match(bothLines[0]!, /^近期常规闲聊偏长/);
   assert.equal(bothLines[1], messages["engage_policy_drift_multi_high"]!);
   // 优先级封顶：lengthOver + multiMsgLow + signatureOver 同时命中时仅输出前 2 条（length + multi_low）
   const triple = { active: true, lengthOver: true, multiMsgLow: true, signatureOver: true };
   const tripleLines = renderFishDriftLines(triple, GEMINI_PROFILE, "chime", messages);
   assert.equal(tripleLines.length, STYLE_DRIFT_FISH_MAX_LINES);
-  assert.match(tripleLines[0]!, /近期常规闲聊偏长.*22 字/);
+  assert.match(tripleLines[0]!, /^近期常规闲聊偏长/);
   assert.equal(tripleLines[1], messages["engage_policy_drift_multi_low"]!);
   // answer 与未给 move 一律不触发篇幅、极短句、多条提醒
   assert.deepEqual(renderFishDriftLines({ active: true, lengthOver: true, shortLow: true, multiMsgLow: true, multiMsgHigh: true }, GEMINI_PROFILE, "answer", messages), []);
@@ -947,53 +945,74 @@ test("中间件：放行拍按 beatId 回填 move 进滑窗风格样本；无 be
   many.onRoundFinished(CHAT, { at: NOW + 100, kind: "ambient", spokeCount: 1, spokenTexts: ["x"], beatId: "beat-first" });
 });
 
-test("中间件：偏差闭环真实接入——riff 超标时裁判 [客观场感] 带客观事实且欠缺动作进入决策；篇幅超标时主鱼 [群聊旁听状态] 追加一行", async () => {
-  // 先用 fake 放行 4 拍 riff 短句，让滑窗 riff 超标
-  const fake = plan(replyWith("riff"), replyWith("riff"), replyWith("riff"), replyWith("riff"), replyWith("ask"));
+test("中间件：零数字机械调度闭环——riff 超标动态裁剪 allowedMoves（不向裁判塞数字）；主鱼收到档位与例句尾注", async () => {
+  // 第 1 拍放行 riff 后（actual 100% >= target 20% 且刚用过 riff），第 2 拍即拔除 riff，裁判改选 ask
+  const fake = plan(replyWith("riff"), replyWith("ask"));
+  const mw = createEngagePolicyMiddleware(makeDeps(fake.models));
+  const d1 = await mw.evaluate({ chatKey: CHAT, items: [msg(1)], recent: [], now: NOW });
+  assert.equal(d1.action, "allow");
+  assert.equal(d1.move, "riff");
+  mw.onRoundFinished(CHAT, { at: NOW + 500, kind: "ambient", spokeCount: 1, spokenTexts: ["短句0"], beatId: d1.beatId });
+  assert.equal(lastUserText(fake.calls[0]!.context.messages).includes("风格偏差"), false);
+
+  // 第 2 拍：riff 刚用过且超标 → 动态拔除 riff 枚举，裁判改选 ask
+  const d2 = await mw.evaluate({ chatKey: CHAT, items: [msg(2)], recent: [], now: NOW + 2_000 });
+  const task2 = lastUserText(fake.calls[1]!.context.messages);
+  assert.equal(task2.includes("风格偏差"), false);
+  const moveEnum2 = ((fake.calls[1]!.context.tools?.[0]?.parameters as { properties?: { move?: { enum?: string[] } } } | undefined)?.properties?.move?.enum) ?? [];
+  assert.equal(moveEnum2.includes("riff"), false, "第 2 拍 riff 超标应从枚举中拔除");
+  assert.ok(moveEnum2.includes("ask"));
+  assert.equal(d2.action, "allow");
+  assert.equal(d2.move, "ask");
+  assert.ok(d2.allowedMoves && !d2.allowedMoves.includes("riff"));
+  assert.doesNotMatch(d2.guidance ?? "", /近期常规闲聊偏长|招牌口吻/);
+  assert.match(d2.guidance ?? "", /说话方式倾向：.*追问一句/);
+});
+
+test("中间件：篇幅超标时主鱼 [群聊旁听状态] 追加零数字定性 drift 行（react 触发、answer 不触发、riff 不触发）且挂 styleEnvelope", async () => {
+  const fake = makeFakeModels([
+    replyWith("chime"),
+    replyWith("react"),
+    replyWith("ask"),
+    replyWith("riff"),
+    ({ context }) => {
+      const e = ((context.tools?.[0]?.parameters as { properties?: { move?: { enum?: EngageReplyMove[] } } })?.properties?.move?.enum) ?? [];
+      return replyWith(e.includes("react") ? "react" : e.includes("chime") ? "chime" : e[0]!);
+    },
+    replyWith("answer"),
+    replyWith("riff"),
+  ]);
   const mw = createEngagePolicyMiddleware(makeDeps(fake.models));
   for (let i = 0; i < 4; i++) {
     const d = await mw.evaluate({ chatKey: CHAT, items: [msg(i + 1)], recent: [], now: NOW + i * 1_000 });
     assert.equal(d.action, "allow");
-    mw.onRoundFinished(CHAT, { at: NOW + i * 1_000 + 500, kind: "ambient", spokeCount: 1, spokenTexts: [`短句${i}`], beatId: d.beatId });
-  }
-  // 前 3 拍评估时样本 < 3，裁判任务里没有偏差事实（冷启动）
-  assert.equal(lastUserText(fake.calls[0]!.context.messages).includes("风格偏差"), false);
-  assert.equal(lastUserText(fake.calls[2]!.context.messages).includes("风格偏差"), false, "第 3 拍评估时只有 2 条样本仍冷启动");
-  assert.match(lastUserText(fake.calls[3]!.context.messages), /风格偏差：最近 3 条常规发言里 riff 偏多/, "第 4 拍评估时已有 3 条样本即激活");
-  // 第 5 拍：4 条 riff 样本 → riff 100% > 35% → 裁判任务 [客观场感] 末尾带客观事实
-  const d5 = await mw.evaluate({ chatKey: CHAT, items: [msg(5)], recent: [], now: NOW + 5_000 });
-  const task5 = lastUserText(fake.calls[4]!.context.messages);
-  assert.match(task5, /\[客观场感\]\n[\s\S]*；风格偏差：最近 4 条常规发言里 riff 偏多（目标约 20%），react \/ chime 偏少$/, "4 条全 riff 时欠缺动作按差值排序为 react(0.30) > chime(0.25)");
-  assert.equal(d5.action, "allow");
-  assert.equal(d5.move, "ask");
-  // riff 超标不触达主鱼（只有裁判拿到事实）；主鱼附注里没有 drift 行
-  assert.doesNotMatch(d5.guidance ?? "", /近期常规闲聊偏长|招牌口吻/);
-  assert.match(d5.guidance ?? "", /说话方式倾向：.*追问一句/);
-});
-
-test("中间件：篇幅超标时主鱼 [群聊旁听状态] 追加 drift 行（react 触发、answer 不触发、riff 不触发），且裁判同时拿到客观事实", async () => {
-  const fake = plan(replyWith("chime"), replyWith("chime"), replyWith("chime"), replyWith("chime"), replyWith("react"), replyWith("answer"), replyWith("riff"));
-  const mw = createEngagePolicyMiddleware(makeDeps(fake.models));
-  for (let i = 0; i < 4; i++) {
-    const d = await mw.evaluate({ chatKey: CHAT, items: [msg(i + 1)], recent: [], now: NOW + i * 1_000 });
     mw.onRoundFinished(CHAT, { at: NOW + i * 1_000 + 500, kind: "ambient", spokeCount: 1, spokenTexts: [`${longText}${i}`], beatId: d.beatId });
   }
+  // 4 条样本：chime/react/ask/riff 各 1 (25%)，react 目标 30% 可选；先检查 d5
   const d5 = await mw.evaluate({ chatKey: CHAT, items: [msg(5)], recent: [], now: NOW + 5_000 });
   assert.equal(d5.move, "react");
   assert.ok(d5.guidance);
   const lines = d5.guidance!.split("\n");
   assert.equal(lines[0], "[群聊旁听状态]");
   assert.match(lines[1]!, /^说话方式倾向：.*直觉反应/);
-  assert.match(lines[2]!, /^近期常规闲聊偏长，这次控制在 16 字上下顺口说完/, "drift 行紧跟在 move 之后（angle / target 缺省）、整段无空行");
+  assert.match(lines[2]!, /^近期常规闲聊偏长/, "零数字 drift 行紧跟在 move 之后、整段无空行");
+  assert.doesNotMatch(lines[2]!, /[0-9%]/);
   assert.match(lines[3]!, /^近 10 分钟你已插话 4 次/, "dense 态客观场感照旧排在 drift 行之后");
   assert.equal(d5.guidance!.includes("\n\n"), false);
-  assert.match(lastUserText(fake.calls[4]!.context.messages), /；风格偏差：最近 4 条常规发言字数中位数 \d+（目标约 16），偏长$/);
-  // answer：裁判仍拿事实，但主鱼不拿篇幅提示
+  assert.equal(lastUserText(fake.calls[4]!.context.messages).includes("风格偏差"), false);
+  assert.equal(d5.scheduledSlot, "single");
+  assert.ok(d5.styleEnvelope);
+  assert.equal(d5.styleEnvelope!.tier, "single");
+  // answer：不拿篇幅提示，tier=warm，无长度压缩包络
   const d6 = await mw.evaluate({ chatKey: CHAT, items: [msg(6)], recent: [], now: NOW + 6_000 });
   assert.equal(d6.move, "answer");
+  assert.equal(d6.scheduledSlot, "warm");
+  assert.equal(d6.styleEnvelope, undefined);
   assert.doesNotMatch(d6.guidance ?? "", /近期常规闲聊偏长/);
   assert.match(d6.guidance ?? "", /说话方式倾向：这次需要把话说清楚/);
-  // riff：同样不拿篇幅提示
+  // riff：把 riff 占比拉到低于 target 20% 后验证 riff 也不拿篇幅提示
+  mw.onRoundFinished(CHAT, { at: NOW + 6_500, kind: "ambient", spokeCount: 1, spokenTexts: [`${longText}4`], move: "react" });
+  mw.onRoundFinished(CHAT, { at: NOW + 6_600, kind: "ambient", spokeCount: 1, spokenTexts: [`${longText}5`], move: "chime" });
   const d7 = await mw.evaluate({ chatKey: CHAT, items: [msg(7)], recent: [], now: NOW + 7_000 });
   assert.equal(d7.move, "riff");
   assert.doesNotMatch(d7.guidance ?? "", /近期常规闲聊偏长/);
@@ -1361,8 +1380,180 @@ test("接线守卫：runtime.ts 注入 personaStyleProfileOf；rounds.ts 把 all
       && driftShort > driftSig && driftMultiLow > driftShort && driftMultiHigh > driftMultiLow,
     "全部 5 条 drift 模板紧跟在 move_answer 之后",
   );
-  assert.match(messages["engage_policy_drift_length"] ?? "", /\{\{targetP50\}\}/);
+  assert.doesNotMatch(messages["engage_policy_drift_length"] ?? "", /[0-9%]|\{\{targetP50\}\}/);
+  assert.doesNotMatch(messages["engage_policy_drift_short"] ?? "", /[0-9%]/);
   assert.match(messages["engage_policy_drift_signature"] ?? "", /\{\{tokens\}\}/);
+  assert.ok(roundsSrc.includes("styleEnvelope"), "rounds.ts 必须透传 styleEnvelope");
+});
+
+test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪、runEngagePlanner 不污染 bundle 且拒省 move、scheduleBeatStylePlan 与例句轮换", async () => {
+  // 1. 零数字断言（显式排除合法含 200 字的 watched_voice / master_voice）
+  for (const [key, val] of Object.entries(messages)) {
+    if (key === "engage_policy_watched_voice" || key === "engage_policy_master_voice") continue;
+    if (
+      key.startsWith("engage_policy_move_") ||
+      key.startsWith("engage_policy_slot_") ||
+      key === "engage_policy_examples_line" ||
+      key.startsWith("engage_policy_drift_") ||
+      key.startsWith("style_gate_")
+    ) {
+      assert.doesNotMatch(val, /[0-9%]|\{\{targetP50\}\}/, `${key} 不得含阿拉伯数字、% 或 {{targetP50}}`);
+    }
+  }
+
+  // 2. computeAllowedPlannerMoves
+  const noRiff: PersonaStyleProfile = {
+    ...PROFILE,
+    moves: { react: 0.4, ask: 0.25, chime: 0.3, riff: 0, answer: 0.05 },
+  };
+  assert.equal(computeAllowedPlannerMoves([], undefined, noRiff).includes("riff"), false);
+
+  const allZeroRegular: PersonaStyleProfile = {
+    ...PROFILE,
+    moves: { react: 0, ask: 0, chime: 0, riff: 0, answer: 1 },
+  };
+  assert.deepEqual(computeAllowedPlannerMoves([], undefined, allZeroRegular), ["answer"]);
+
+  // 上一拍刚用 riff 且 actual >= target → 拔除 riff
+  assert.equal(
+    computeAllowedPlannerMoves(shortMoves(["riff", "react"]), ["riff"], PROFILE).includes("riff"),
+    false,
+  );
+  // 滑窗 riff 达 target + 0.05 → 拔除 riff
+  assert.equal(
+    computeAllowedPlannerMoves(shortMoves(["riff", "react", "ask", "chime"]), ["chime"], PROFILE).includes("riff"),
+    false,
+  );
+  // 极端全部超标：仍保留 answer + 1 个 target - actual 最大的常规动作
+  const overAll = shortMoves(["react", "ask", "chime", "riff"]);
+  const tightMoves: PersonaStyleProfile = {
+    ...PROFILE,
+    moves: { react: 0.2, ask: 0.2, chime: 0.2, riff: 0.2, answer: 0.2 },
+  };
+  const fallbackMoves = computeAllowedPlannerMoves(overAll, ["riff"], tightMoves);
+  assert.ok(fallbackMoves.includes("answer"));
+  assert.equal(fallbackMoves.length, 2);
+
+  // 3. runEngagePlanner 克隆 enum 不污染原 bundle；拒绝省略 move / 被裁剪 move / 非法 move
+  const beforeEnum = [...((loadEngagePlannerBundle().tool.parameters.properties as { move: { enum: string[] } }).move.enum)];
+  const fake = makeFakeModels([
+    toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "r" }), // 省略 move
+    toolCall("c2", ENGAGE_PLANNER_TOOL_NAME, { action: "reply", reason: "r", move: "ask" }),
+  ]);
+  const res1 = await runEngagePlanner({
+    persona: "测试",
+    modelChain: [REF],
+    models: fake.models,
+    items: [msg(1)],
+    recent: [],
+    snapshot: createSocialStateTracker().snapshot(CHAT, NOW),
+    botSpeaks: [],
+    allowedMoves: ["ask", "chime", "answer"],
+  });
+  assert.equal(res1.ok, true);
+  if (res1.ok) assert.equal(res1.decision.move, "ask");
+  assert.deepEqual(
+    (fake.calls[0]!.context.tools?.[0]?.parameters as { properties: { move: { enum: string[] } } }).properties.move.enum,
+    ["ask", "chime", "answer"],
+  );
+  assert.deepEqual(
+    (loadEngagePlannerBundle().tool.parameters.properties as { move: { enum: string[] } }).move.enum,
+    beforeEnum,
+    "不得原地污染 loadEngagePlannerBundle 缓存对象",
+  );
+  assert.equal(validateEngageDecision({ action: "reply", reason: "r" }, new Set(), ["ask", "chime", "answer"]).ok, false);
+  assert.equal(validateEngageDecision({ action: "reply", reason: "r", move: "riff" }, new Set(), ["ask", "chime", "answer"]).ok, false);
+  assert.equal(validateEngageDecision({ action: "reply", reason: "r", move: "foo" }, new Set(), ["ask", "chime", "answer"]).ok, false);
+
+  // 4. scheduleBeatStylePlan 欠账脉冲 + answer 防照抄极简包络 + 例句轮换
+  const matrix = parsePersonaExamples(
+    [
+      "## micro · react",
+      "- 一号短",
+      "- 二号短",
+      "- 三号短",
+      "## burst · ask",
+      "- 先等下 → 这是哪来的",
+      "## warm · answer",
+      "- 这是一条足够长的温柔正经回答原声样本，专门用来验证 answer 拍依然受防照抄保护。",
+    ].join("\n"),
+    "test-examples.md",
+  );
+  const fullProfile: PersonaStyleProfile = {
+    ...PROFILE,
+    shortRatio: 0.3,
+    multiMsgRatio: 0.45,
+    rhetoricRatio: 0.15,
+  };
+  const microPlan = scheduleBeatStylePlan({
+    samples: [],
+    roundSpokeCounts: [2],
+    profile: fullProfile,
+    move: "react",
+    matrix,
+    messages,
+  });
+  assert.equal(microPlan.tier, "micro");
+  assert.equal(microPlan.envelope?.maxSegments, 1);
+  assert.equal(microPlan.envelope?.maxChars, 10);
+  assert.equal(microPlan.envelope?.forbidBubbles?.length, 2);
+
+  // 补够短句样本后退回 single
+  const singlePlan = scheduleBeatStylePlan({
+    samples: [sample("好呀"), sample("嗯呢")],
+    roundSpokeCounts: [2, 2],
+    profile: fullProfile,
+    move: "react",
+    matrix,
+    messages,
+  });
+  assert.equal(singlePlan.tier, "single");
+
+  // multiMsgRatio 欠账高于 short 时选出 burst
+  const burstPlan = scheduleBeatStylePlan({
+    samples: [sample("好呀")],
+    roundSpokeCounts: [1, 1, 1],
+    profile: fullProfile,
+    move: "ask",
+    matrix,
+    messages,
+  });
+  assert.equal(burstPlan.tier, "burst");
+  assert.equal(burstPlan.envelope?.splitBurstMinChars, Math.max(12, Math.round(fullProfile.lengthP50 * 0.75)));
+
+  // rhetoric 超预算 → blockRhetoric: true；未超 → false/undefined
+  const rhetPlan = scheduleBeatStylePlan({
+    samples: [{ at: NOW, chars: 12, move: "chime", text: "这职业焦虑倒挺实在", rhetoric: true }],
+    roundSpokeCounts: [1],
+    profile: fullProfile,
+    move: "chime",
+    matrix,
+    messages,
+  });
+  assert.equal(rhetPlan.envelope?.blockRhetoric, true);
+
+  // answer 拍有 warm · answer 例句时仍产出仅含 { tier: "warm", forbidBubbles } 的极简包络
+  const warmPlan = scheduleBeatStylePlan({
+    samples: [{ at: NOW, chars: 12, move: "chime", text: "这职业焦虑倒挺实在", rhetoric: true }],
+    roundSpokeCounts: [1],
+    profile: fullProfile,
+    move: "answer",
+    matrix,
+    messages,
+  });
+  assert.equal(warmPlan.tier, "warm");
+  assert.deepEqual(warmPlan.envelope, {
+    tier: "warm",
+    forbidBubbles: ["这是一条足够长的温柔正经回答原声样本，专门用来验证 answer 拍依然受防照抄保护。"],
+  });
+  // answer 无例句时 envelope 为 undefined
+  const warmNoMatrix = scheduleBeatStylePlan({
+    samples: [],
+    profile: fullProfile,
+    move: "answer",
+    messages,
+  });
+  assert.equal(warmNoMatrix.envelope, undefined);
 });
 
 test("validateEngageDecision 仍然只认五种 move（与量化资产的五个 move ratio 一一对应）", () => {

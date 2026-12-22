@@ -173,6 +173,7 @@ export interface SubmitRoundInput {
     kind?: RoundKind;
     browseWindow?: string;
     browseTopic?: string;
+    readonly styleEnvelope?: import("../egress/style-envelope.ts").BeatEgressEnvelope;
   };
   reply: boolean;
   /** 入站剥离的 pos: / neg: 直通段（burst / shard 多条已合并），仅画图工具消费。 */
@@ -215,6 +216,8 @@ export interface SubmitRoundInput {
   registerInFlight?: boolean;
   /** 自由拍策略闸的决策 beatId（gateShardBeat 透传）：轮结束时随 onRoundFinished 回报，供审计关联「放行 → 是否开口」。 */
   policyBeatId?: string;
+  /** 本拍群友原文（供轮回报风格样本精确识别 quoted_echo / prefix_parrot）。 */
+  peerTexts?: readonly string[];
   /** 是否为必答轮（控制零出口补跑）：私聊为 true，群聊 flushBurst 严格传 burst.mustAnswer（只有真 @ 才补跑）。 */
   mustAnswer?: boolean;
 }
@@ -598,6 +601,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
+          ...(trigger.styleEnvelope !== undefined ? { styleEnvelope: trigger.styleEnvelope } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
@@ -972,6 +976,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
             spokeCount: spokenTexts.length,
             spokenTexts,
+            ...(input.peerTexts !== undefined && input.peerTexts.length > 0 ? { peerTexts: input.peerTexts } : {}),
             // 轮结束状态：审计据此把「模型选择沉默」与「模型报错 / 轮前异常 / 被中止」分开，异常轮不计入 silent_allow
             status: roundStatus,
             // 自由拍放行轮带上策略决策 beatId，审计日志靠它把 decision 与 outcome 关联起来
@@ -1236,8 +1241,15 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     incoming: readonly EngageShardItem[],
     seenSeq: number,
     recentSnapshot: readonly RecentChatMessage[],
-  ): Promise<{ fresh: readonly EngageShardItem[]; policyGuidance: string | undefined; policyBeatId: string | undefined } | undefined> {
-    if (engagePolicy === undefined) return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined };
+  ): Promise<{
+    fresh: readonly EngageShardItem[];
+    policyGuidance: string | undefined;
+    policyBeatId: string | undefined;
+    policyStyleEnvelope: import("../egress/style-envelope.ts").BeatEgressEnvelope | undefined;
+  } | undefined> {
+    if (engagePolicy === undefined) {
+      return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined, policyStyleEnvelope: undefined };
+    }
     const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: Date.now() });
     const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
     if (decision.action === "skip") {
@@ -1246,7 +1258,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
     const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax);
     const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax);
-    return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId };
+    if (fresh.length === 0) return undefined;
+    // 合并跳拍 backlog 后用完整 fresh 原文刷新 styleEnvelope.peerTexts，防止漏检 backlog 里的 quoted_echo / prefix_parrot
+    const policyStyleEnvelope = decision.styleEnvelope !== undefined
+      ? { ...decision.styleEnvelope, peerTexts: fresh.map((m) => m.text) }
+      : undefined;
+    return { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId, policyStyleEnvelope };
   }
 
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void> {
@@ -1274,7 +1291,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const recentSnapshot = (recent.get(chatKey) ?? []).slice();
       const gated = await gateShardBeat(chatKey, convKey, incoming, seenSeq, recentSnapshot);
       if (gated === undefined) return "skipped";
-      const { fresh, policyGuidance, policyBeatId } = gated;
+      const { fresh, policyGuidance, policyBeatId, policyStyleEnvelope } = gated;
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();
@@ -1384,7 +1401,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey,
         conv,
         content,
-        trigger: { mentionsBot: false, kind: "ambient" },
+        trigger: {
+          mentionsBot: false,
+          kind: "ambient",
+          ...(policyStyleEnvelope !== undefined ? { styleEnvelope: policyStyleEnvelope } : {}),
+        },
         reply: false,
         entryKind: MEMORY_ENGAGE_KIND,
         quoteIds: quoteIdsOf(fresh),
@@ -1399,6 +1420,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
         ...(policyBeatId !== undefined ? { policyBeatId } : {}),
+        peerTexts: fresh.map((m) => m.text),
       });
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。

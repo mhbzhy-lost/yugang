@@ -118,7 +118,11 @@ export function isEngageReplyMove(value: unknown): value is EngageReplyMove {
  *  - move 给了就必须是 ENGAGE_REPLY_MOVES 之一（非法值拒绝以保留一次自纠），缺省兼容；
  *  - targetMsgId 不在 `knownMsgIds` 中 → 忽略该字段（不报错，防幻觉锚点）；no_reply 一律丢弃 targetMsgId / angle / move。
  */
-export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<string>): EngageDecisionValidation {
+export function validateEngageDecision(
+  args: unknown,
+  knownMsgIds: ReadonlySet<string>,
+  allowedMoves?: readonly EngageReplyMove[],
+): EngageDecisionValidation {
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     return { ok: false, reason: "参数必须是对象" };
   }
@@ -160,10 +164,20 @@ export function validateEngageDecision(args: unknown, knownMsgIds: ReadonlySet<s
     const angle = cleanPlannerLine(rawAngle, PLANNER_ANGLE_MAX);
     if (action === "reply" && angle.length > 0) decision.angle = angle;
   }
+  const restrictedMoves = allowedMoves !== undefined && allowedMoves.length > 0 && allowedMoves.length < ENGAGE_REPLY_MOVES.length
+    ? allowedMoves
+    : undefined;
   if (record.move !== undefined) {
     // move 会原样进入主鱼受信任的 [群聊旁听状态] 尾段（只用于选模板、不拼文本）：枚举外的值一律拒绝，不给注入留口
     if (!isEngageReplyMove(record.move)) return { ok: false, reason: PLANNER_MOVE_INVALID_REASON };
-    if (action === "reply") decision.move = record.move;
+    if (action === "reply") {
+      if (restrictedMoves !== undefined && !restrictedMoves.includes(record.move)) {
+        return { ok: false, reason: `move 本拍只能是 ${restrictedMoves.join(" / ")}` };
+      }
+      decision.move = record.move;
+    }
+  } else if (action === "reply" && restrictedMoves !== undefined) {
+    return { ok: false, reason: `move 必填，且本拍只能是 ${restrictedMoves.join(" / ")}` };
   }
   return { ok: true, decision };
 }
@@ -412,6 +426,8 @@ export interface EngagePlannerOptions {
   readonly botSpeaks: readonly BotSpeakRecord[];
   /** 滑窗偏差闭环给裁判的客观事实（缺省不追加）。 */
   readonly driftNotes?: readonly string[];
+  /** 当拍允许裁判选择的 move 枚举（长度 < 5 时克隆裁剪 Schema 并在校验层拒绝省略或越界）。 */
+  readonly allowedMoves?: readonly EngageReplyMove[];
   /** 当前群是否对指定 userId 开了特别关注；命中时在行头标注 `[特别关注] `。 */
   readonly isWatched?: (userId: string | number) => boolean;
   /** 媒体根目录（`state.config.mediaRoot`）：传了才允许裁判直读 inbound 附图（读盘压缩，3 张 / GIF 2 帧预算）。 */
@@ -584,6 +600,29 @@ async function preparePlannerTask(options: EngagePlannerOptions): Promise<string
  * 只要 `execute` 闭包捕获到了合法 `draft`，即便收尾轮次异常（超时 / 轮次耗尽 / 上游报错）也按 draft 交付——
  * 决策在捕获瞬间已严格校验，后续文本不参与解析。
  */
+function cloneParametersWithAllowedMoves(
+  parameters: Record<string, unknown>,
+  allowedMoves: readonly EngageReplyMove[] | undefined,
+): Record<string, unknown> {
+  if (allowedMoves === undefined || allowedMoves.length === 0 || allowedMoves.length >= ENGAGE_REPLY_MOVES.length) {
+    return parameters;
+  }
+  const props = parameters.properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return parameters;
+  const moveProp = (props as Record<string, unknown>).move;
+  if (!moveProp || typeof moveProp !== "object" || Array.isArray(moveProp)) return parameters;
+  return {
+    ...parameters,
+    properties: {
+      ...(props as Record<string, unknown>),
+      move: {
+        ...(moveProp as Record<string, unknown>),
+        enum: [...allowedMoves],
+      },
+    },
+  };
+}
+
 export async function runEngagePlanner(options: EngagePlannerOptions): Promise<EngagePlannerResult> {
   let usage: readonly SubagentUsageEntry[] = [];
   let steps = 0;
@@ -600,9 +639,9 @@ export async function runEngagePlanner(options: EngagePlannerOptions): Promise<E
     const tool: SubagentTool = {
       name: bundle.tool.name,
       description: bundle.tool.description,
-      parameters: bundle.tool.parameters,
+      parameters: cloneParametersWithAllowedMoves(bundle.tool.parameters, options.allowedMoves),
       execute: (args: Record<string, unknown>, _ctx: SubagentToolContext): SubagentToolResult => {
-        const validated = validateEngageDecision(args, knownMsgIds);
+        const validated = validateEngageDecision(args, knownMsgIds, options.allowedMoves);
         if (!validated.ok) return { text: validated.reason, isError: true };
         draft = validated.decision;
         // 校验通过即终结：runner 回填本条 toolResult 后截断同轮剩余调用并以 status=ok 收口，不再发收尾轮

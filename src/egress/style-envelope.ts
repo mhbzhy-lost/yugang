@@ -4,9 +4,11 @@
  * - 零阿拉伯数字回执：所有拒绝提示经显式字面量 `messages["style_gate_..."]` 从 `prompt/messages.md` 读取；
  * - 仅在自由接话轮且挂有 `styleEnvelope` 时生效，绝不影响硬安全校验与 `@` / 私聊必答轮。
  */
-import type { VoiceLengthTier } from "../prompt/examples.ts";
+import type { BeatEgressEnvelope } from "../engage-policy/types.ts";
 import { countSpeakSegments } from "./policy.ts";
 import { detectFishEightLegged, isParrotingExample } from "./rhetoric.ts";
+
+export type { BeatEgressEnvelope } from "../engage-policy/types.ts";
 
 export type StyleGateCode =
   | "style_gate_example_parrot"
@@ -14,16 +16,6 @@ export type StyleGateCode =
   | "style_gate_split_burst"
   | "style_gate_tight_length"
   | "style_gate_rhetoric";
-
-export interface BeatEgressEnvelope {
-  readonly tier: VoiceLengthTier;
-  readonly maxSegments?: number;
-  readonly maxChars?: number;
-  readonly splitBurstMinChars?: number;
-  readonly blockRhetoric?: boolean;
-  readonly peerTexts?: readonly string[];
-  readonly forbidBubbles?: readonly string[];
-}
 
 const URL_RE = /https?:\/\/\S+/i;
 

@@ -66,13 +66,16 @@ engage_policy_move_ask: 说话方式倾向：直接对眼前图或话里的一�
 engage_policy_move_chime: 说话方式倾向：用大白话顺口接一句、附和或说说自己的念头，保持你原本的语气和招牌口吻，平淡自然聊就好；有明显停顿、强调或反转时直接拆成两条短消息连发，氛围轻松时顺手配张 say_meme 或贴个 react 也更活络。
 engage_policy_move_riff: 说话方式倾向：这次确实有好梗可接，按你的口吻抛一句干脆的吐槽或接梗，点到为止；有明显停顿、补刀、强调或反转时直接拆成两条短消息连发，情绪到位时也可单丢一张 say_meme 或先短说一句再顺手补张表情包。
 engage_policy_move_answer: 说话方式倾向：这次需要把话说清楚、认真回应或好好接住对方情绪，按你的口吻自然展开即可。
-# 滑窗偏差闭环（src/engage-policy/style-drift.ts 消费）：按人格 engage.md frontmatter 的量化目标对照最近 10 条常规出站，
-# 超标才追加一行（追加在 move / angle / target 之后，同样无空行）；篇幅提示绝不对 answer 触发，招牌词提示只在最新一条也命中时出。
-engage_policy_drift_length: 近期常规闲聊偏长，这次控制在 {{targetP50}} 字上下顺口说完，有明显停顿、补刀、强调或转折时直接拆成两条短消息连发，否则只留最核心一句。
+# 滑窗偏差闭环（src/engage-policy/style-drift.ts 消费）：零阿拉伯数字，按人格 engage.md frontmatter 的量化目标调度
+engage_policy_drift_length: 近期常规闲聊偏长，这次把修饰和铺垫收掉，顺口只留最核心的一小句（有明显停顿或补刀时拆成两条短消息连发）。
 engage_policy_drift_signature: 最近招牌口吻「{{tokens}}」出现偏密，这句先自然换个说法。
-engage_policy_drift_short: 最近极短句偏少；这拍直接回一条 2–8 字脱口短反应（若要拆条连发，首条也压在 2–8 字），别每条都写成二三十字长句。
+engage_policy_drift_short: 最近缺少脱口短反应；这拍只回半句轻短直觉反应就停，不打逗号不展开解释。
 engage_policy_drift_multi_low: 最近好几轮都只发了一条消息；这拍把第一反应和后面的补刀、展开或追问拆开，连续调用两次 say_words 分两条短消息发，别用逗号挤成一条。
 engage_policy_drift_multi_high: 最近几轮连发偏密，这拍能一句说完就干脆一条发完。
+engage_policy_slot_micro: 本拍节奏档位：只脱口回半句轻短反应就停，不打逗号分段、不展开解释。
+engage_policy_slot_burst: 本拍节奏档位：像平时聊天那样从停顿处拆成两条短气泡分开发（连续调用两次 say_words），别用逗号挤在一条长句里。
+engage_policy_slot_rhetoric_plain: 本拍表达收敛：别用引号拎对方原词，也别造比喻或做场外总结点评，直接平实接话。
+engage_policy_examples_line: 语感分量参照你平时的：{{examples}}（只取语气温度与呼吸长短，严禁照抄例句原词）
 # 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
 style_hint_closer: 最近两句都带「{{token}}」收尾，这句换种干脆收口。
 style_hint_opener: 最近两句都以「{{token}}」起头，这句换个自然起手直接聊。

@@ -20,12 +20,21 @@
 import type { EngagePolicyMode } from "../fish-config.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { PersonaStyleProfile } from "../prompt/engage-profile.ts";
+import type { PersonaVoiceMatrix } from "../prompt/examples.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { buildPlannerDecisionRecord, buildPlannerOutcomeRecord, newPlannerBeatId } from "./audit-log.ts";
 import { classifyGuideMood, renderGuideGuidance, renderPlannerGuidance } from "./guidance.ts";
-import { computeStyleDrift, renderFishDriftLines, renderPlannerDriftNotes, type StyleDriftReport } from "./style-drift.ts";
+import {
+  computeAllowedPlannerMoves,
+  computeStyleDrift,
+  renderFishDriftLines,
+  renderPlannerDriftNotes,
+  scheduleBeatStylePlan,
+  type StyleDriftReport,
+} from "./style-drift.ts";
 import { runEngagePlanner } from "./planner-agent.ts";
 import { BOT_SPEAK_KEEP, createSocialStateTracker } from "./social-state.ts";
+import { ENGAGE_REPLY_MOVES } from "./types.ts";
 import type {
   EngagePolicyDecision,
   EngagePolicyEvaluateInput,
@@ -82,6 +91,7 @@ export {
   STYLE_DRIFT_MULTI_MARGIN,
   STYLE_DRIFT_SHORT_MARGIN,
   STYLE_DRIFT_SIGNATURE_MARGIN,
+  computeAllowedPlannerMoves,
   computeStyleDrift,
   hitSignatureTokens,
   iqrRatioOf,
@@ -89,8 +99,9 @@ export {
   quantileOf,
   renderFishDriftLines,
   renderPlannerDriftNotes,
+  scheduleBeatStylePlan,
 } from "./style-drift.ts";
-export type { StyleDriftReport } from "./style-drift.ts";
+export type { BeatStylePlan, StyleDriftReport } from "./style-drift.ts";
 export { STYLE_SAMPLE_MAX_CODEPOINTS, STYLE_WINDOW_KEEP } from "./social-state.ts";
 export {
   PLANNER_AUDIT_ITEMS_MAX,
@@ -136,6 +147,10 @@ export interface EngagePolicyDeps {
    * 读失败 / 未提供 / 该人格没写 frontmatter 按 undefined 处理（偏差闭环与招牌词白名单按冷启动不触发）。缺省不读。
    */
   readonly personaStyleProfileOf?: (chatKey: string) => PersonaStyleProfile | undefined | Promise<PersonaStyleProfile | undefined>;
+  /**
+   * 当前群生效人格的二维原声样板库（`personas/<名>/examples.md`）；只在 planner 模式放行后对口抽样进 tail。
+   */
+  readonly personaExamplesOf?: (chatKey: string) => PersonaVoiceMatrix | undefined | Promise<PersonaVoiceMatrix | undefined>;
   readonly models: SubagentModels;
   /** 合并后的 messages 视图（prompt/messages.md），`engage_policy_*` 模板唯一来源；宿主传 getter（鱼启动后才可读）。 */
   readonly messages: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
@@ -166,6 +181,14 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
   const log = deps.log ?? ((line: string) => console.log(line));
   /** 放行拍 beatId → move（FIFO 上限 BEAT_MOVES_KEEP）：轮回报时按 beatId 取回补进滑窗风格样本。 */
   const beatMoveByBeatId = new Map<string, EngageReplyMove>();
+  /** 每群最近已注入原声例句 FIFO 去重环（上限 8 条）：优先轮换未用过的对口例句。 */
+  const recentExamplesByChat = new Map<string, string[]>();
+  const rememberExamples = (chatKey: string, raws: readonly string[]): void => {
+    if (raws.length === 0) return;
+    const prev = recentExamplesByChat.get(chatKey) ?? [];
+    const next = [...prev.filter((r) => !raws.includes(r)), ...raws];
+    recentExamplesByChat.set(chatKey, next.slice(-8));
+  };
   const rememberBeatMove = (beatId: string, move: EngageReplyMove): void => {
     beatMoveByBeatId.delete(beatId);
     beatMoveByBeatId.set(beatId, move);
@@ -334,11 +357,15 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       const profile = deps.personaStyleProfileOf !== undefined
         ? await safeReadAsync<PersonaStyleProfile | undefined>(() => deps.personaStyleProfileOf!(input.chatKey), undefined)
         : undefined;
+      const samples = tracker.recentStyleSamples?.(input.chatKey) ?? [];
+      const roundSpokeCounts = tracker.recentRoundSpokeCounts?.(input.chatKey);
       const drift = driftOf(input.chatKey, profile);
+      const allowedMoves = computeAllowedPlannerMoves(samples, snapshot.recentMoves, profile);
       const result = await runEngagePlanner({
         persona,
         personaEngage,
         driftNotes: renderPlannerDriftNotes(drift, profile),
+        allowedMoves,
         modelChain: chain,
         models: deps.models,
         ...(deps.circuit !== undefined ? { circuit: deps.circuit } : {}),
@@ -386,16 +413,23 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       const beatId = newPlannerBeatId();
       // 放行拍登记 move：轮回报（onRoundFinished）按 beatId 取回补进滑窗风格样本，供偏差闭环按动作分组统计
       if (decision.move !== undefined) rememberBeatMove(beatId, decision.move);
-      // 给主鱼的偏差提示行（只经 messages 模板渲染）：渲染异常只丢提示，绝不影响放行
-      let driftLines: readonly string[] = [];
-      try {
-        driftLines = renderFishDriftLines(drift, profile, decision.move, messagesOf());
-      } catch {
-        driftLines = [];
-      }
+      const matrix = deps.personaExamplesOf !== undefined
+        ? await safeReadAsync<PersonaVoiceMatrix | undefined>(() => deps.personaExamplesOf!(input.chatKey), undefined)
+        : undefined;
+      const stylePlan = scheduleBeatStylePlan({
+        samples,
+        roundSpokeCounts,
+        profile,
+        move: decision.move,
+        matrix,
+        recentUsedExamples: new Set(recentExamplesByChat.get(input.chatKey) ?? []),
+        peerTexts: input.items.map((m) => m.text),
+        messages: messagesOf(),
+      });
+      rememberExamples(input.chatKey, stylePlan.pickedRawExamples);
       const guidance = renderPlannerGuidance(
         snapshot,
-        { angle: decision.angle, targetMsgId: decision.targetMsgId, move: decision.move, extraLines: driftLines },
+        { angle: decision.angle, targetMsgId: decision.targetMsgId, move: decision.move, extraLines: stylePlan.guidanceLines },
         messagesOf(),
       );
       return finish(
@@ -407,6 +441,9 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
           ...(decision.targetMsgId !== undefined ? { targetMsgId: decision.targetMsgId } : {}),
           ...(decision.angle !== undefined ? { angle: decision.angle } : {}),
           ...(decision.move !== undefined ? { move: decision.move } : {}),
+          scheduledSlot: stylePlan.tier,
+          ...(allowedMoves.length < ENGAGE_REPLY_MOVES.length ? { allowedMoves } : {}),
+          ...(stylePlan.envelope !== undefined ? { styleEnvelope: stylePlan.envelope } : {}),
           beatId,
         },
         plannerCtx,

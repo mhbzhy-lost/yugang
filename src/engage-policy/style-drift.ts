@@ -18,9 +18,11 @@ import {
   normalizeSignatureText,
   type PersonaStyleProfile,
 } from "../prompt/engage-profile.ts";
+import { pickVoiceExamples, type PersonaVoiceMatrix, type VoiceLengthTier } from "../prompt/examples.ts";
+import type { BeatEgressEnvelope } from "../egress/style-envelope.ts";
 import { renderTemplate } from "../prompt/index.ts";
-import type { GuidanceMessages } from "./guidance.ts";
-import type { EngageReplyMove, StyleSample } from "./types.ts";
+import { PLANNER_EXTRA_LINE_MAX, type GuidanceMessages } from "./guidance.ts";
+import { ENGAGE_REPLY_MOVES, type EngageReplyMove, type StyleSample } from "./types.ts";
 
 /** 触发偏差判定的最少样本数（冷启动阈值）。 */
 export const STYLE_DRIFT_MIN_SAMPLES = 3;
@@ -216,31 +218,216 @@ export function computeStyleDrift(
   };
 }
 
-const pct = (ratio: number): string => String(Math.round(ratio * 100));
+/**
+ * 给裁判 `[客观场感]` 追加的偏差备注：零数字铁律下恒返回 `[]`，
+ * 动作配额改由 `computeAllowedPlannerMoves` 动态拔 `move.enum` 机械承接。
+ */
+export function renderPlannerDriftNotes(_drift: StyleDriftReport, _profile: PersonaStyleProfile | undefined): readonly string[] {
+  return [];
+}
+
+const REGULAR_MOVES: readonly EngageReplyMove[] = ["react", "ask", "chime", "riff"];
+const MOVE_ENUM_PRUNE_MARGIN = 0.05;
+const STYLE_PLAN_MAX_LINES = 3;
 
 /**
- * 给裁判 `[客观场感]` 末尾追加的客观事实：仅 riffOver / lengthOver 时各 1 条（最多 2 条），不超标返回空数组。
- * 只陈述数字、不替裁判做决定；不带任何人格名。
+ * 动态计算本拍允许裁判选择的 `move.enum`（保序）：
+ *  - target === 0 的常规动作首拍起即剔除；
+ *  - 滑窗带 move 样本 ≥ 2 且 `actual >= target + 0.05`，或上一拍刚用过且 `actual >= target` 时剔除；
+ *  - 极端情况下 4 个常规动作全被剔除（但配置目标不全为 0）时，保留 `target - actual` 最大的一个；
+ *  - 若 4 个常规动作目标全为 0，严格只留 `["answer"]`。
  */
-export function renderPlannerDriftNotes(drift: StyleDriftReport, profile: PersonaStyleProfile | undefined): readonly string[] {
-  if (!drift.active || profile === undefined) return [];
-  const notes: string[] = [];
-  if (drift.riffOver) {
-    const moved = profile.moves;
-    const under = drift.underusedMoves ?? [];
-    notes.push(
-      `风格偏差：最近 ${drift.sampleCount} 条常规发言里 riff 偏多（目标约 ${pct(moved.riff)}%）${under.length > 0 ? `，${under.join(" / ")} 偏少` : ""}`,
-    );
+export function computeAllowedPlannerMoves(
+  samples: readonly StyleSample[],
+  recentMoves: readonly EngageReplyMove[] | undefined,
+  profile: PersonaStyleProfile | undefined,
+): readonly EngageReplyMove[] {
+  if (profile === undefined) return [...ENGAGE_REPLY_MOVES];
+  const configured = REGULAR_MOVES.filter((m) => profile.moves[m] > 0);
+  if (configured.length === 0) return ["answer"];
+
+  const moved = samples.filter((s) => s.move !== undefined);
+  const actualOf = (move: EngageReplyMove): number =>
+    moved.length === 0 ? 0 : ratioOf(moved.filter((s) => s.move === move).length, moved.length);
+  const lastMove = recentMoves?.at(-1);
+
+  const allowedRegular = configured.filter((move) => {
+    const target = profile.moves[move];
+    const actual = actualOf(move);
+    if (moved.length >= 2 && actual >= target + MOVE_ENUM_PRUNE_MARGIN) return false;
+    if (lastMove === move && actual >= target) return false;
+    return true;
+  });
+
+  if (allowedRegular.length === 0) {
+    const best = [...configured].sort((a, b) => {
+      const gapDiff = (profile.moves[b] - actualOf(b)) - (profile.moves[a] - actualOf(a));
+      if (Math.abs(gapDiff) > 1e-9) return gapDiff;
+      return profile.moves[b] - profile.moves[a];
+    })[0]!;
+    return ENGAGE_REPLY_MOVES.filter((m) => m === best || m === "answer");
   }
-  if (drift.lengthOver) {
-    notes.push(`风格偏差：最近 ${drift.sampleCount} 条常规发言字数中位数 ${drift.actualP50}（目标约 ${profile.lengthP50}），偏长`);
-  }
-  return notes;
+
+  const allowedSet = new Set<EngageReplyMove>(allowedRegular);
+  allowedSet.add("answer");
+  return ENGAGE_REPLY_MOVES.filter((m) => allowedSet.has(m));
+}
+
+export interface BeatStylePlan {
+  readonly tier: VoiceLengthTier;
+  readonly envelope?: BeatEgressEnvelope;
+  readonly guidanceLines: readonly string[];
+  readonly pickedRawExamples: readonly string[];
 }
 
 /**
- * 给主鱼 `[群聊旁听状态]` 追加的行（逐字面量引用 messages key）：
- *  - lengthOver 且 move 为 react / ask / chime → `engage_policy_drift_length`（参数 targetP50）；绝不对 answer 触发；
+ * 欠账档位脉冲调度器（纯函数、零数字进 LLM）：
+ *  - 根据 `shortRatio` / `multiMsgRatio` 欠账选定当拍档位 `micro` / `burst` / `single` / `warm`；
+ *  - 根据 `rhetoricRatio` 预算决定 `blockRhetoric`；
+ *  - 从 `examples.md` 轮换抽取 ≤2 条对口原声微句，同步写入前馈尾注与 `forbidBubbles` 防照抄包络。
+ */
+export function scheduleBeatStylePlan(input: {
+  readonly samples: readonly StyleSample[];
+  readonly roundSpokeCounts?: readonly number[];
+  readonly profile: PersonaStyleProfile | undefined;
+  readonly move: EngageReplyMove | undefined;
+  readonly matrix?: PersonaVoiceMatrix;
+  readonly recentUsedExamples?: ReadonlySet<string>;
+  readonly peerTexts?: readonly string[];
+  readonly messages: GuidanceMessages;
+}): BeatStylePlan {
+  const { samples, roundSpokeCounts, profile, move, matrix, recentUsedExamples, peerTexts, messages } = input;
+  let tier: VoiceLengthTier = "single";
+  if (move === "answer") {
+    tier = "warm";
+  } else if (profile !== undefined) {
+    const allChars = samples.flatMap((s) =>
+      s.messageChars && s.messageChars.length > 0 ? s.messageChars : [s.chars],
+    );
+    const shortDebt = profile.shortRatio !== undefined
+      ? profile.shortRatio - ratioOf(allChars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length, allChars.length)
+      : Number.NEGATIVE_INFINITY;
+    const spoke = (roundSpokeCounts ?? []).filter((n) => n > 0);
+    const burstDebt = profile.multiMsgRatio !== undefined
+      ? profile.multiMsgRatio - ratioOf(spoke.filter((n) => n >= 2).length, spoke.length)
+      : Number.NEGATIVE_INFINITY;
+    const allowMicro = move === "react" || move === "chime" || move === "ask";
+    if (allowMicro && shortDebt > 0 && shortDebt >= burstDebt) {
+      tier = "micro";
+    } else if (burstDebt > 0 && burstDebt > shortDebt) {
+      tier = "burst";
+    } else {
+      tier = "single";
+    }
+  }
+
+  let blockRhetoric = false;
+  if (move !== "answer" && profile?.rhetoricRatio !== undefined) {
+    if (profile.rhetoricRatio === 0) {
+      blockRhetoric = true;
+    } else if (samples.length > 0) {
+      const actualRhetoric = ratioOf(samples.filter((s) => s.rhetoric === true).length, samples.length);
+      blockRhetoric = actualRhetoric >= profile.rhetoricRatio;
+    }
+  }
+
+  const picked = pickVoiceExamples(matrix, tier, move, {
+    exclude: recentUsedExamples,
+    max: tier === "warm" ? 1 : 2,
+  });
+
+  const drift = computeStyleDrift(samples, profile, { roundSpokeCounts });
+  const tightSingle = tier === "single" && lengthDriftAppliesTo(move) && drift.lengthOver === true;
+
+  let envelope: BeatEgressEnvelope | undefined;
+  if (tier === "warm") {
+    envelope = picked.forbidBubbles.length > 0
+      ? { tier: "warm", forbidBubbles: picked.forbidBubbles }
+      : undefined;
+  } else if (tier === "micro") {
+    envelope = {
+      tier: "micro",
+      maxSegments: 1,
+      maxChars: SHORT_MSG_THRESHOLD_CHARS,
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(picked.forbidBubbles.length > 0 ? { forbidBubbles: picked.forbidBubbles } : {}),
+    };
+  } else if (tier === "burst") {
+    envelope = {
+      tier: "burst",
+      splitBurstMinChars: Math.max(12, Math.round((profile?.lengthP50 ?? 16) * 0.75)),
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(picked.forbidBubbles.length > 0 ? { forbidBubbles: picked.forbidBubbles } : {}),
+    };
+  } else if (tightSingle || blockRhetoric || picked.forbidBubbles.length > 0) {
+    envelope = {
+      tier: "single",
+      ...(tightSingle
+        ? {
+            maxSegments: 2,
+            maxChars: Math.max(12, Math.min(LONG_MSG_THRESHOLD_CHARS, Math.round((profile?.lengthP50 ?? 16) * 1.35))),
+          }
+        : {}),
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(picked.forbidBubbles.length > 0 ? { forbidBubbles: picked.forbidBubbles } : {}),
+    };
+  }
+
+  const guidanceLines: string[] = [];
+  try {
+    if (tier === "micro") {
+      const tpl = messages["engage_policy_slot_micro"];
+      if (tpl) guidanceLines.push(tpl);
+    } else if (tier === "burst") {
+      const tpl = messages["engage_policy_slot_burst"];
+      if (tpl) guidanceLines.push(tpl);
+    } else if (tightSingle) {
+      const tpl = messages["engage_policy_drift_length"];
+      if (tpl) guidanceLines.push(tpl);
+    }
+
+    if (blockRhetoric) {
+      const tpl = messages["engage_policy_slot_rhetoric_plain"];
+      if (tpl) guidanceLines.push(tpl);
+    }
+
+    if (picked.formatted.length > 0) {
+      const tpl = messages["engage_policy_examples_line"];
+      if (tpl) {
+        const joined = picked.formatted.join(" / ");
+        const combined = renderTemplate(tpl, { examples: joined });
+        if ([...combined].length <= PLANNER_EXTRA_LINE_MAX || picked.formatted.length === 1) {
+          guidanceLines.push(combined);
+        } else {
+          for (const item of picked.formatted) {
+            guidanceLines.push(renderTemplate(tpl, { examples: item }));
+          }
+        }
+      }
+    }
+
+    if (guidanceLines.length < STYLE_PLAN_MAX_LINES && drift.signatureOver && profile && profile.signatureTokens.length > 0) {
+      const tpl = messages["engage_policy_drift_signature"];
+      if (tpl) guidanceLines.push(renderTemplate(tpl, { tokens: profile.signatureTokens.join("、") }));
+    }
+  } catch {
+    return { tier, ...(envelope !== undefined ? { envelope } : {}), guidanceLines: [], pickedRawExamples: picked.raws };
+  }
+
+  return {
+    tier,
+    ...(envelope !== undefined ? { envelope } : {}),
+    guidanceLines: guidanceLines.slice(0, STYLE_PLAN_MAX_LINES),
+    pickedRawExamples: picked.raws,
+  };
+}
+
+/**
+ * 给主鱼 `[群聊旁听状态]` 追加的零数字定性提示行（逐字面量引用 messages key）：
+ *  - lengthOver 且 move 为 react / ask / chime → `engage_policy_drift_length`；绝不对 answer 触发；
  *  - signatureOver → `engage_policy_drift_signature`（参数 tokens）。
  * 模板缺失返回对应行省略；任何渲染异常只返回空数组。
  */
@@ -256,7 +443,7 @@ export function renderFishDriftLines(
     if (lengthDriftAppliesTo(move)) {
       if (drift.lengthOver) {
         const tpl = messages["engage_policy_drift_length"];
-        if (tpl) lines.push(renderTemplate(tpl, { targetP50: String(profile.lengthP50) }));
+        if (tpl) lines.push(tpl);
       } else if (drift.shortLow) {
         const tpl = messages["engage_policy_drift_short"];
         if (tpl) lines.push(tpl);
