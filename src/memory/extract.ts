@@ -394,10 +394,29 @@ function readProfile(candidate: Record<string, unknown>): { subject: string; nam
   return { subject, ...(names.length > 0 ? { names } : {}), ...(style !== undefined ? { style } : {}), ...(catchphrases.length > 0 ? { catchphrases } : {}) };
 }
 
+/**
+ * lore / card 的 keys 召回停用词：高频单字代词、虚词与日常泛词（去空白、转小写后**精确**匹配）。
+ * 这类词几乎在任何一句发言里都会出现，当 key 等于没有辨识度，只会把无关发言整段召回来。
+ * 机械过滤只作用于 keys（fact 正文与 names / style / catchphrases 不受影响），且是精确匹配——
+ * 「乆」「赢」这类单字特殊梗不在表内，照常保留。
+ */
+const STOP_RECALL_KEYS: ReadonlySet<string> = new Set([
+  "我", "你", "他", "她", "它", "咱", "俺", "谁", "啥", "哪", "这", "那", "的", "了", "吗", "呢", "吧", "啊", "呀", "哦", "嗯", "哈", "呃", "额",
+  "是", "有", "在", "不", "没", "也", "都", "就", "还", "和", "与", "给", "把", "被", "让", "说", "看", "去", "来", "做", "好", "行", "对",
+  "是的", "不是", "什么", "怎么", "为什么", "哈哈", "哈哈哈",
+]);
+
+/** key 是否命中召回停用词（去空白、转小写后精确匹配）。 */
+export function isStopRecallKey(key: string): boolean {
+  return STOP_RECALL_KEYS.has(key.replace(/\s+/gu, "").toLowerCase());
+}
+
 function readLore(candidate: Record<string, unknown>): NonNullable<MemoryPatch["lore"]>[number] | undefined {
+  // 停用词在截断前过滤：不让「我」这种零辨识度词占掉 keys 名额；过滤后清空即整条丢弃
   const keys = asArray(candidate["keys"])
     .map((value) => safeShort(value, MEMORY_CAPS.loreKeyChars))
     .filter((value): value is string => value !== undefined)
+    .filter((key) => !isStopRecallKey(key))
     .slice(0, MEMORY_CAPS.loreKeys);
   if (keys.length === 0) return undefined;
   const text = safeShort(candidate["text"], MEMORY_CAPS.loreTextChars);
@@ -413,6 +432,7 @@ function readCard(candidate: Record<string, unknown>): NonNullable<MemoryPatch["
   const keys = asArray(candidate["keys"])
     .map((value) => safeShort(value, 10))
     .filter((value): value is string => value !== undefined)
+    .filter((key) => !isStopRecallKey(key))
     .slice(0, MEMORY_CAPS.cardKeys);
   if (keys.length === 0) return undefined;
   const subjects = asArray(candidate["subjects"])

@@ -36,7 +36,7 @@
 | `/记忆 查看 <父id>` | 展开稳定子项 `父id#NN` 的原文与失效影响 |
 | `/记忆 同意 <父id\|子项id> [公共\|私有]` | 批准；**缺省私有**。父 id = 全部剩余项；子项 id = 只批这一项 |
 | `/记忆 拒绝 <父id\|全部>` | 清除一批剩余项或全部待审 |
-| `/记忆 删除 <fact-id>` | 真删除已入库 fact（从数组移除，区别于 supersede 的 `invalidAt` 失效） |
+| `/记忆 删除 <id>` | 真删除已入库的 `f-*` fact / `l-*` lore / `c-*` card（从数组移除，区别于 supersede 的 `invalidAt` 失效） |
 
 - 群内 `/记忆` 只回引导语，无副作用。
 - 公共批准先做 AI 脱敏（`prompt/memory-publicize.md`，与抽取同模型）：只改写所选 patch 的 facts / lore / cards 文本，重过机械过滤并强制结构同构；失败即 `cmd_memory_publicize_failed` 不落库（可重试或改批私有）。脱敏只在内存 prepare，最终事务校验原始 patch fingerprint；等待期间子项集合变化 → `cmd_memory_changed` 回滚。
@@ -52,7 +52,7 @@ npm run memory -- --pending [--json]                  # 待审队列（逐批展
 npm run memory -- --report [--days 3] [--json]        # 召回效果只读观测
 npm run memory -- --approve <父id|子项id> [公共|私有]   # 写库；公共先 AI 脱敏
 npm run memory -- --reject <父id|全部>                 # 写库
-npm run memory -- --delete <fact-id>                   # 写库；日志 `[鱼缸] 记忆删除 <id> <doc>`
+npm run memory -- --delete <id>                        # 写库；真删除 f-* / l-* / c-*；日志 `[鱼缸] 记忆删除 <id> <doc>`
 ```
 
 > **写库护栏**：pi-durable 的 id 计数器是进程内存值，外部写库后线上鱼下一次提交会撞号（`ID … already belongs to …`）→ 会话判损坏、整群静默直到重启。`--approve/--reject/--delete` 检测到活鱼（宿主 `pgrep` + 容器 `yugang-fish`）直接拒绝（退出码 2）；`--force` 强写后**必须** `fish.sh deploy`。生产审批走私聊 `/记忆`。
@@ -66,10 +66,10 @@ npm run memory -- --delete <fact-id>                   # 写库；日志 `[鱼�
 2. **记歪了**
    - `--persona` 看该 subject 的 facts 与来源：`stated` = 本人明说、`observed` = 鱼看到、`reported` = 转述且带转述人；「来自 …」是来源会话。
    - 旧事实被取代后渲染带 `失效@时间 → 新id`（审计链，不再注入但条目保留）。淘汰与排序是 `at + hits` 的纯机械组合，渲染期零写入；fact 与卡片带 `YYYY-MM` 时间锚点。
-   - 纠正：待审里的 `/记忆 拒绝 <id>`；已入库的 `/记忆 删除 <fact-id>` 或 `--delete <fact-id>`。
+   - 纠正：待审里的 `/记忆 拒绝 <id>`；已入库的 `/记忆 删除 <id>` 或 `--delete <id>`（`f-*` / `l-*` / `c-*`）。
 3. **为什么那个群知道私聊里的事**
    - 只有批准为**公共**的记忆才跨会话浮现；私有只进来源会话的 `人格名@chatKey`。分不清哪层用 `--json` 看 `private` 列表。公共 = 该人格全部会话可见，批准时要主动选。
 4. **记忆里有敏感信息**
    - 待审：`/记忆 拒绝 <id>` 或 `--reject <id>`。
-   - 已入库（含公共化脱敏误伤）：`/记忆 删除 <fact-id>`（主人私聊）或 `--delete <fact-id>`，日志只带 id 与所在 doc，内容不进日志。
+   - 已入库（含公共化脱敏误伤）：`/记忆 删除 <id>`（主人私聊）或 `--delete <id>`，支持 `f-*` fact / `l-*` lore / `c-*` card；日志只带 id 与所在 doc，内容不进日志。
    - 批量 / 结构化清理：停容器 → 备份 `var/fish.db` → 人工处理。脚本写入口只有 `--approve` / `--reject` / `--delete`，不要加别的写功能。

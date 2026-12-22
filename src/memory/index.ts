@@ -6,7 +6,8 @@
  *   - patch   applyPatch、上限淘汰、feedback meta
  *   - pending 待审类型、装配、摘要、同意/拒绝
  *   - publicize 公共批准的 AI 脱敏
- *   - query   hasFact / deleteFactById / parseMemoryCommand
+ *   - query   hasMemoryEntry / deleteMemoryEntryById（f-* / l-* / c-*）、fact 专用的旧接口
+ *             hasFact / deleteFactById、parseMemoryCommand
  *   - merge   公共层 + 私有层合并
  *   - render  system section 渲染
  *

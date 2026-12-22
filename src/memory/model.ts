@@ -226,9 +226,21 @@ export function cleanText(value: string): string {
   return stripInvisible(value).replace(/[\u0000-\u001F\u007F]/g, "").trim();
 }
 
-/** 去重用归一化：去空白与标点，忽略大小写。 */
+/**
+ * 末尾独立的括号时间注记：`（2026-11）` / `(2026-11)` / `（2026-11-12）`，可带首现 / 自述 /
+ * 起 / 提及等后缀。只匹配文本**末尾**（锚定 `$`），正文开头或中间的日期、数字不受影响。
+ */
+const TRAILING_TIME_ANCHOR_RE = /\s*[（(]\s*\d{4}-\d{2}(?:-\d{2})?(?:\s*(?:首现|自述|起|提及))?\s*[）)]\s*$/u;
+
+/**
+ * 去重用归一化：先剥掉末尾的括号时间注记（同一句话带不带「（2026-11）」「（2026-11 首现）」
+ * 都是同一条，渲染层自己会补月份锚点），再去空白与标点、忽略大小写。循环剥离是为了叠写
+ * 「（2026-11）（2026-11）」也能归一；只动末尾，`2026-11 在医院` / `5090` 原样保留。
+ */
 export function normalizeText(value: string): string {
-  return value.replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
+  let text = value.trim();
+  while (TRAILING_TIME_ANCHOR_RE.test(text)) text = text.replace(TRAILING_TIME_ANCHOR_RE, "");
+  return text.replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
 }
 
 /** lore 的身份是归一化后的完整 key 集合（排序后拼接，顺序无关）。 */

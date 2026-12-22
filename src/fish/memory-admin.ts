@@ -9,11 +9,11 @@
 import type { Harness } from "@earendil-works/pi-durable";
 import {
   approvePending,
-  deleteFactById,
+  deleteMemoryEntryById,
   effectivePendingPatch,
   findPendingSelection,
   formatAgeShort,
-  hasFact,
+  hasMemoryEntry,
   isPatchEmpty,
   MemoryApprovalAbort,
   pendingItemHasReplacement,
@@ -117,8 +117,9 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
     return [...keys];
   }
 
-  /** 删除通道（/记忆 删除，仅主人私聊）：按全局唯一的 fact id 在该人格公共层与全部
-   * 私有层 doc 里定位并真删除（从数组移除，区别于 supersede 的 invalidAt 失效）。
+  /** 删除通道（/记忆 删除，仅主人私聊）：按全局唯一的记忆 id（`f-*` fact / `l-*` lore /
+   * `c-*` card）在该人格公共层与全部私有层 doc 里定位并真删除（从数组移除，区别于
+   * supersede 的 invalidAt 失效）。
    * 私有层候选 key 由 ChatsDoc 的映射键推导（chatKey 或 chatKey#人格 → 人格@chatKey）；
    * 人格书已删的残留 doc 只有 scripts/memory.ts --delete 能查到。宿主日志只带
    * id 与所在 doc key，不打印记忆内容。 */
@@ -137,10 +138,10 @@ export function installMemoryAdmin(state: FishBase & { harness: Harness }): Memo
     ];
     for (const candidate of candidates) {
       const snapshot = await harness.snapshot(candidate.token, candidate.key, ctx);
-      if (!snapshot || !hasFact(snapshot, id)) continue;
+      if (!snapshot || !hasMemoryEntry(snapshot, id)) continue;
       const removed = await harness.commit(async (tx) => {
         const doc = await tx.doc(candidate.token, candidate.key, candidate.key);
-        return deleteFactById(doc, id);
+        return deleteMemoryEntryById(doc, id);
       }, ctx);
       if (removed) {
         console.log(`[鱼缸] 记忆删除 ${id} ${candidate.key}`);

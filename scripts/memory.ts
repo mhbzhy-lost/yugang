@@ -11,7 +11,7 @@
  *   npm run memory -- --approve <父id|子项id> [公共|私有] # 批准全部剩余项或单个子项（缺省私有；写库）
  *                                                    # 公共先经 AI 脱敏（prompt/memory-publicize.md）
  *   npm run memory -- --reject <父id|全部>           # 拒绝一批剩余项或全部待审（写库）
- *   npm run memory -- --delete <fact-id>              # 真删除一条已入库 fact（写库）
+ *   npm run memory -- --delete <id>                   # 真删除一条已入库记忆（f-* / l-* / c-*，写库）
  *   # 以上三个写操作在有活鱼时会被拒绝，必须加 --force 且写完重启鱼（见下）
  *
  * 记忆双层 + 审批闸：公共层 fish.memory（key=人格名，跨会话共享）、私有层
@@ -19,7 +19,8 @@
  * （压缩链路只入待审，未批准内容不进任何记忆 doc）。写通道只有两处：本脚本的
  * --approve/--reject/--delete 与主人私聊的 /记忆 指令；缺省轨道是私有（最小可见面）。
  * --delete 与私聊 /记忆 删除 同语义：在该人格公共层与全部私有层 doc 里按全局唯一
- * id 定位，从数组真删除（区别于 supersede 的 invalidAt 失效），日志只带 id 与所在 doc。
+ * id 定位（`f-*` fact / `l-*` lore / `c-*` card），从数组真删除（区别于 supersede 的
+ * invalidAt 失效），日志只带 id 与所在 doc。
  *
  * 查看走 node:sqlite 只读连接（不实例化鱼）；--approve/--reject/--delete 经 pi-durable 的
  * createSession 打开同一 fish.db 写 doc。**与线上鱼同库写入是危险操作**：pi-durable 的 id
@@ -51,7 +52,7 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { isPrivateChatKey } from "../src/channel/address.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { buildMemoryReport, formatMemoryReport, MEMORY_REPORT_DEFAULT_DAYS, MEMORY_REPORT_MAX_DAYS } from "../src/memory/report.ts";
-import { approvePending, rejectPending, deleteFactById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasFact, isPatchEmpty, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
+import { approvePending, rejectPending, deleteMemoryEntryById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasMemoryEntry, isPatchEmpty, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 
 
@@ -77,7 +78,7 @@ if (
   (args.includes("--delete") && rawDeleteId === undefined) ||
   (args.includes("--days") && rawDays === undefined)
 ) {
-  console.error("--approve 需要 <id> [公共|私有]；--reject 需要 <id|全部>；--delete 需要 <fact-id>；--days 需要 <1-30>");
+  console.error("--approve 需要 <id> [公共|私有]；--reject 需要 <id|全部>；--delete 需要 <id>（f-*/l-*/c-*）；--days 需要 <1-30>");
   process.exit(1);
 }
 if (rawDays !== undefined && !reportMode) {
@@ -352,8 +353,8 @@ async function runApproval(): Promise<void> {
 }
 
 /**
- * 真删除一条已入库 fact（--delete）：与私聊 /记忆 删除 同语义。先用只读连接在全部
- * 公共层与私有层 doc 里按全局唯一 id 定位（含人格书已删的残留 doc），再经
+ * 真删除一条已入库记忆（--delete，`f-*` fact / `l-*` lore / `c-*` card）：与私聊 /记忆 删除
+ * 同语义。先用只读连接在全部公共层与私有层 doc 里按全局唯一 id 定位（含人格书已删的残留 doc），再经
  * pi-durable 在同一 fish.db 上 commit 删除；日志只带 id 与所在 doc，不打印内容。
  */
 async function runDelete(): Promise<void> {
@@ -362,14 +363,14 @@ async function runDelete(): Promise<void> {
   let target: { token: typeof MemoryDoc | typeof MemoryPrivateDoc; key: string } | undefined;
   try {
     for (const doc of sessionDocs(db, "fish.memory", 1) as { key: string; value: MemoryState }[]) {
-      if (hasFact(doc.value, id)) {
+      if (hasMemoryEntry(doc.value, id)) {
         target = { token: MemoryDoc, key: doc.key };
         break;
       }
     }
     if (!target) {
       for (const doc of sessionDocs(db, "fish.memory.private", 1) as { key: string; value: MemoryState }[]) {
-        if (hasFact(doc.value, id)) {
+        if (hasMemoryEntry(doc.value, id)) {
           target = { token: MemoryPrivateDoc, key: doc.key };
           break;
         }
@@ -389,7 +390,7 @@ async function runDelete(): Promise<void> {
   try {
     const removed = await session.commit(async (tx) => {
       const doc = await tx.doc(target!.token, target!.key, target!.key);
-      return deleteFactById(doc, id);
+      return deleteMemoryEntryById(doc, id);
     }, context);
     if (removed) console.log(`[鱼缸] 记忆删除 ${id} ${target.key}`);
     else {

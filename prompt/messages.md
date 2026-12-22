@@ -229,7 +229,7 @@ memory_recall_header: [记忆参考] 下面是按本轮话题召回的长期记�
 
 # /记忆 审批指令（闸前机械通道，主人私聊；群内只回引导语）的文案；缺省轨道=私有
 cmd_memory_group: 记忆审批在私聊里做，单独发我 /记忆 就行
-cmd_memory_usage: 用法：/记忆 看待审；/记忆 查看 <父id>；/记忆 同意 <父id|子项id> [公共|私有]；/记忆 拒绝 <父id|全部>；/记忆 删除 <fact-id>
+cmd_memory_usage: 用法：/记忆 看待审；/记忆 查看 <父id>；/记忆 同意 <父id|子项id> [公共|私有]；/记忆 拒绝 <父id|全部>；/记忆 删除 <id>
 cmd_memory_empty: 现在没有待审的记忆
 cmd_memory_list_header: 待审 {{count}} 批 / 最早 {{age}}前（同意缺省并入私有；公共=该人格全部会话可见）
 cmd_memory_entry: [{{id}}] {{persona}} · {{origin}} · {{age}}前 · 剩余 {{count}} 项 · {{digest}}

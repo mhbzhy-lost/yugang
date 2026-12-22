@@ -16,9 +16,13 @@ import {
   aggregatePendingItems,
   applyPatch,
   approvePending,
+  deleteFactById,
+  deleteMemoryEntryById,
   effectivePendingPatch,
   findPendingSelection,
   fingerprintPatch,
+  hasFact,
+  hasMemoryEntry,
   MEMORY_CAPS,
   MEMORY_PENDING_CAP,
   MEMORY_RECALL_PREFIX,
@@ -37,9 +41,9 @@ import {
   type PendingMemoryEntry,
 } from "../src/memory/index.ts";
 import { extractMemories, reconcileCandidates } from "../src/memory/extract.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
-import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
+import { ChatsDoc, MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -894,4 +898,114 @@ test("renderStableMemorySection 单人超 300 字时优先整条弹出最旧事�
   const emojiLine = renderStableMemorySection(emojiState, { memory_section_header: "群友画像" })!.split("\n")[1]!;
   assert.ok(emojiLine.length <= MEMORY_CAPS.stableCharsPerPerson);
   assert.equal(emojiLine.isWellFormed(), true, "emoji 截断不得产生孤立代理项");
+});
+
+function stateWithEntries(): MemoryState {
+  return {
+    version: 1,
+    people: {
+      "qq:1": {
+        subject: "qq:1",
+        names: ["甲"],
+        catchphrases: [],
+        facts: [{ id: "f-aaa", subject: "qq:1", text: "事实甲", at: 1, source: "stated", hits: 0 }],
+        updatedAt: 1,
+      },
+    },
+    lore: [{ id: "l-aaa", keys: ["梗"], text: "说法原文", kind: "word", at: 1, hits: 0 }],
+    cards: [{ id: "c-aaa", at: 1, text: "卡片原文", importance: 2, keys: ["卡"], subjects: ["qq:1"] }],
+  };
+}
+
+test("hasMemoryEntry / deleteMemoryEntryById 覆盖 f-* / l-* / c-*，未命中返回 false 且旧 fact 接口行为不变", () => {
+  assert.deepEqual(parseMemoryCommand("/记忆 删除 l-aaa"), { kind: "delete", id: "l-aaa" });
+  assert.deepEqual(parseMemoryCommand("/记忆 删除 c-aaa"), { kind: "delete", id: "c-aaa" });
+  assert.deepEqual(parseMemoryCommand("/记忆 删除 f-aaa"), { kind: "delete", id: "f-aaa" });
+
+  for (const id of ["f-aaa", "l-aaa", "c-aaa"]) {
+    assert.equal(hasMemoryEntry(stateWithEntries(), id), true, `${id} 应可定位`);
+  }
+  for (const id of ["f-nope", "l-nope", "c-nope", "x-aaa", "aaa"]) {
+    const state = stateWithEntries();
+    assert.equal(hasMemoryEntry(state, id), false, `${id} 不应命中`);
+    assert.equal(deleteMemoryEntryById(state, id), false, `${id} 未命中应返回 false`);
+    assert.deepEqual(state, stateWithEntries(), `${id} 未命中不得改动 state`);
+  }
+
+  const state = stateWithEntries();
+  assert.equal(deleteMemoryEntryById(state, "l-aaa"), true);
+  assert.deepEqual(state.lore, []);
+  assert.equal(hasMemoryEntry(state, "l-aaa"), false);
+  assert.equal(deleteMemoryEntryById(state, "l-aaa"), false, "重复删除返回 false");
+
+  assert.equal(deleteMemoryEntryById(state, "c-aaa"), true);
+  assert.deepEqual(state.cards, []);
+  assert.equal(hasMemoryEntry(state, "c-aaa"), false);
+
+  assert.equal(deleteMemoryEntryById(state, "f-aaa"), true);
+  assert.deepEqual(state.people["qq:1"]?.facts, []);
+  assert.equal(hasMemoryEntry(state, "f-aaa"), false);
+  assert.deepEqual(state.people["qq:1"]?.names, ["甲"], "删除 fact 不动资料字段");
+
+  // 旧接口向后兼容：只看 fact，lore / card 既查不到也删不掉
+  const legacy = stateWithEntries();
+  assert.equal(hasFact(legacy, "f-aaa"), true);
+  assert.equal(hasFact(legacy, "l-aaa"), false);
+  assert.equal(hasFact(legacy, "c-aaa"), false);
+  assert.equal(deleteFactById(legacy, "l-aaa"), false);
+  assert.equal(deleteFactById(legacy, "c-aaa"), false);
+  assert.equal(legacy.lore.length, 1);
+  assert.equal(legacy.cards.length, 1);
+  assert.equal(deleteFactById(legacy, "f-aaa"), true);
+  assert.deepEqual(legacy.people["qq:1"]?.facts, []);
+  assert.equal(legacy.lore[0]?.id, "l-aaa");
+  assert.equal(legacy.cards[0]?.id, "c-aaa");
+});
+
+test("/记忆 删除 l-* 与 c-*：公共层 lore、私有层 card 真删除并回 cmd_memory_deleted，未命中回 cmd_memory_delete_missing", async () => {
+  const fish = await boot(join(mkdtempSync(join(tmpdir(), "yg-mp-db-")), "fish.db"));
+  const messages = loadPrompts(PROMPTS).messages;
+  const privKey = privateMemoryKeyOf(persona, origin);
+  try {
+    // 私有层候选 key 由 ChatsDoc 映射推导：先登记来源会话，再分别往公共层 / 私有层各放一条 lore 与 card
+    await fish.harness.commit(async (tx) => {
+      const chats = await tx.doc(ChatsDoc);
+      chats.chats[origin] = 1;
+      const pub = await tx.doc(MemoryDoc, persona, persona);
+      pub.lore.push({ id: "l-pub", keys: ["梗"], text: "公共说法", kind: "word", at: 1, hits: 0 });
+      pub.cards.push({ id: "c-pub", at: 1, text: "公共卡片", importance: 2, keys: ["卡"], subjects: [] });
+      const priv = await tx.doc(MemoryPrivateDoc, privKey, privKey);
+      priv.lore.push({ id: "l-priv", keys: ["私"], text: "私有说法", kind: "word", at: 1, hits: 0 });
+      priv.cards.push({ id: "c-priv", at: 1, text: "私有卡片", importance: 2, keys: ["私卡"], subjects: [] });
+    }, ctx);
+
+    const deletedLore = await fish.memoryCommandReply("qq:private:master", { kind: "delete", id: "l-pub" });
+    assert.equal(deletedLore, renderTemplate(messages["cmd_memory_deleted"] ?? "", { id: "l-pub", doc: persona }));
+    let pub = await fish.harness.snapshot(MemoryDoc, persona, ctx);
+    assert.deepEqual(pub?.lore, [], "公共层 lore 应被真删除");
+    assert.deepEqual(pub?.cards.map((card) => card.id), ["c-pub"], "删除 lore 不得连带删 card");
+    let priv = await fish.harness.snapshot(MemoryPrivateDoc, privKey, ctx);
+    assert.deepEqual(priv?.lore.map((lore) => lore.id), ["l-priv"], "同人格不同层的条目不受影响");
+
+    const deletedCard = await fish.memoryCommandReply("qq:private:master", { kind: "delete", id: "c-priv" });
+    assert.equal(deletedCard, renderTemplate(messages["cmd_memory_deleted"] ?? "", { id: "c-priv", doc: privKey }));
+    priv = await fish.harness.snapshot(MemoryPrivateDoc, privKey, ctx);
+    assert.deepEqual(priv?.cards, [], "私有层 card 应被真删除");
+    assert.deepEqual(priv?.lore.map((lore) => lore.id), ["l-priv"], "删除 card 不得连带删 lore");
+    pub = await fish.harness.snapshot(MemoryDoc, persona, ctx);
+    assert.deepEqual(pub?.cards.map((card) => card.id), ["c-pub"], "公共层 card 不受影响");
+
+    const missing = await fish.memoryCommandReply("qq:private:master", { kind: "delete", id: "l-nope" });
+    assert.equal(missing, renderTemplate(messages["cmd_memory_delete_missing"] ?? "", { id: "l-nope" }));
+    const missingCard = await fish.memoryCommandReply("qq:private:master", { kind: "delete", id: "c-nope" });
+    assert.equal(missingCard, renderTemplate(messages["cmd_memory_delete_missing"] ?? "", { id: "c-nope" }));
+
+    // 群内一律只回引导语，无副作用
+    const groupReply = await fish.memoryCommandReply("qq:group:42", { kind: "delete", id: "c-pub" });
+    assert.match(groupReply, /私聊/);
+    pub = await fish.harness.snapshot(MemoryDoc, persona, ctx);
+    assert.deepEqual(pub?.cards.map((card) => card.id), ["c-pub"], "群内删除不得生效");
+  } finally {
+    await fish.close();
+  }
 });

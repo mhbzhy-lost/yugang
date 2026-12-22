@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyMemory, fingerprintPatch, splitPendingPatch, type MemoryPatch, type MemoryState, type PendingMemoryEntry } from "../src/memory/index.ts";
-import { reconcileCandidates } from "../src/memory/extract.ts";
+import { emptyMemory, fingerprintPatch, normalizeText, splitPendingPatch, type MemoryPatch, type MemoryState, type PendingMemoryEntry } from "../src/memory/index.ts";
+import { isStopRecallKey, reconcileCandidates } from "../src/memory/extract.ts";
 import { reconcileExtractedPatch } from "../src/memory/reconcile.ts";
 import type { EmbeddingClient } from "../src/slang/embed.ts";
 
@@ -438,4 +438,151 @@ test("reconcile_ignores_orphan_supersede_when_reported_by_filtered: SUPERSEDE �
   );
   assert.equal(plan.autoPrivate.supersede, undefined, "孤立 supersede 绝不可自动失效已批准事实");
   assert.equal(plan.autoPublic.supersede, undefined);
+});
+
+test("normalizeText：末尾括号时间注记归一判重，正文开头 / 中间的日期与数字不受影响", () => {
+  const base = normalizeText("养了一只橘猫");
+  for (const annotated of [
+    "养了一只橘猫（2026-11）",
+    "养了一只橘猫(2026-11)",
+    "养了一只橘猫（2026-11-12）",
+    "养了一只橘猫（2026-11 首现）",
+    "养了一只橘猫（2026-11 自述）",
+    "养了一只橘猫 （2026-11 起） ",
+    "养了一只橘猫（2026-11 提及）",
+    "养了一只橘猫（2026-11）（2026-11）",
+    "养了一只橘猫！（2026-11）",
+  ]) {
+    assert.equal(normalizeText(annotated), base, annotated);
+  }
+  // 正文开头 / 中间的日期与数字不剥
+  assert.equal(normalizeText("2026-11 在医院"), "202611在医院");
+  assert.notEqual(normalizeText("2026-11 在医院"), normalizeText("在医院"));
+  assert.equal(normalizeText("5090"), "5090");
+  assert.equal(normalizeText("在学 Rust，2026 年 8 月起"), "在学rust2026年8月起");
+  assert.equal(normalizeText("崩坏（2026-11）星穹铁道"), "崩坏202611星穹铁道");
+  // 非日期括注不剥；大小写与空白仍归一
+  assert.equal(normalizeText("手机（二手）"), "手机二手");
+  assert.equal(normalizeText("在学 RUST"), normalizeText("在学rust"));
+  // 只有时间注记的空壳归一为空串（reconcile 视为无效候选）
+  assert.equal(normalizeText("（2026-11）"), "");
+});
+
+test("reconcile_treats_trailing_time_anchor_as_exact_duplicate: 末尾带时间注记的重复在精确判重阶段丢弃，不惊动裁判", async () => {
+  const privateState = makeState({
+    people: {
+      "qq:1001": {
+        subject: "qq:1001",
+        names: ["小明"],
+        facts: [makeFact("f-cat111111111", "qq:1001", "养了一只橘猫")],
+        catchphrases: [],
+        updatedAt: 1,
+      },
+    },
+    lore: [{ id: "l-111111111111", keys: ["崩铁"], text: "崩坏：星穹铁道", kind: "word", at: 1, hits: 0 }],
+    cards: [{ id: "c-111111111111", at: 1, text: "看图失败被群友笑", importance: 3, keys: ["看图"], subjects: ["qq:1001"] }],
+  });
+
+  // 每个不同文本一个正交向量：剩下的非重复候选不会因常量向量撞成 pair
+  const basis = new Map<string, number>();
+  let judgeCalls = 0;
+  let embedCalls = 0;
+  const embedder: EmbeddingClient = {
+    modelId: "test-embed",
+    dimensions: 16,
+    async embedTexts(texts) {
+      embedCalls += 1;
+      return texts.map((text) => {
+        let index = basis.get(text);
+        if (index === undefined) {
+          index = basis.size % 16;
+          basis.set(text, index);
+        }
+        const vector = new Float32Array(16);
+        vector[index] = 1;
+        return vector;
+      });
+    },
+    async probe() {
+      return { ok: true, dimensions: 16, latencyMs: 1 };
+    },
+  };
+
+  const plan = await reconcileExtractedPatch(
+    {
+      people: [
+        {
+          subject: "qq:1001",
+          facts: [
+            { text: "养了一只橘猫（2026-11）", source: "stated" },
+            { text: "2026-11 在医院陪床（2026-11 自述）", source: "stated" },
+            { text: "5090 到货了", source: "stated" },
+          ],
+        },
+      ],
+      lore: [{ keys: ["崩铁"], text: "崩坏：星穹铁道（2026-11 首现）", kind: "word" }],
+      cards: [{ text: "看图失败被群友笑(2026-11-12)", importance: 3, keys: ["看图"], subjects: ["qq:1001"] }],
+    },
+    { publicState: emptyMemory(), privateState, pendingEntries: [], originChatKey: "qq:group:100" },
+    {
+      embedder,
+      template: TEMPLATE,
+      complete: async () => {
+        judgeCalls += 1;
+        return '{"decisions":[]}';
+      },
+    },
+  );
+
+  // 带尾注的 fact / lore / card 全部在第 2 步按归一化文本判重丢弃，不进裁判
+  assert.equal(plan.pendingAdd.lore, undefined);
+  assert.equal(plan.pendingAdd.cards, undefined);
+  assert.deepEqual(plan.pendingAdd.people?.[0]?.facts?.map((fact) => fact.text), [
+    "2026-11 在医院陪床（2026-11 自述）",
+    "5090 到货了",
+  ]);
+  assert.equal(plan.autoPrivate.people, undefined);
+  assert.equal(plan.autoPublic.people, undefined);
+  assert.ok(plan.stats.deduped >= 3, `应至少判重 3 条，实际 ${plan.stats.deduped}`);
+  assert.equal(judgeCalls, 0, "没有撞车对，裁判不应被调用");
+  assert.equal(embedCalls, 1);
+});
+
+test("reconcileCandidates 过滤 lore / card keys 的高危停用词：只剩停用词整条丢弃、混合保留合法 key、单字特殊梗不误杀", () => {
+  assert.equal(isStopRecallKey("我"), true);
+  assert.equal(isStopRecallKey(" 你 "), true, "去空白后精确匹配");
+  assert.equal(isStopRecallKey("我们"), false, "只精确匹配，不做前缀/包含匹配");
+  assert.equal(isStopRecallKey("乆"), false);
+  assert.equal(isStopRecallKey("赢"), false);
+  assert.equal(isStopRecallKey("本小姐"), false);
+
+  const extracted = reconcileCandidates(
+    {
+      candidates: [
+        { action: "ADD", type: "lore", keys: ["我"], text: "只有停用词的说法", kind: "word", signal: [], confidence: "high" },
+        { action: "ADD", type: "lore", keys: ["本小姐", "我"], text: "混合 keys 的说法", kind: "word", signal: [], confidence: "high" },
+        { action: "ADD", type: "lore", keys: ["乆"], text: "单字梗", kind: "meme", signal: [], confidence: "high" },
+        { action: "ADD", type: "card", text: "只有停用词的卡片", importance: 2, keys: ["你", " 好 "], subjects: ["qq:1001"], signal: [], confidence: "high" },
+        { action: "ADD", type: "card", text: "混合 keys 的卡片", importance: 2, keys: ["看图失败", "这"], subjects: ["qq:1001"], signal: [], confidence: "high" },
+        { action: "ADD", type: "card", text: "单字 key 卡片", importance: 2, keys: ["赢"], subjects: ["qq:1001"], signal: [], confidence: "high" },
+      ],
+      skipped: 0,
+    },
+    { known: "", subjects: [{ subject: "qq:1001", name: "小明" }], inboundTexts: [] },
+  );
+  assert.ok(extracted);
+  assert.deepEqual(extracted.patch.lore?.map((lore) => lore.keys), [["本小姐"], ["乆"]]);
+  assert.deepEqual(extracted.patch.lore?.map((lore) => lore.text), ["混合 keys 的说法", "单字梗"]);
+  assert.deepEqual(extracted.patch.cards?.map((card) => card.keys), [["看图失败"], ["赢"]]);
+  assert.deepEqual(extracted.patch.cards?.map((card) => card.text), ["混合 keys 的卡片", "单字 key 卡片"]);
+
+  // 停用词在截断前过滤：不让「我」占掉 keys 名额
+  const capped = reconcileCandidates(
+    {
+      candidates: [{ action: "ADD", type: "lore", keys: ["我", "你", "他", "她", "它", "乆"], text: "五个名额不被停用词占掉", kind: "word", signal: [], confidence: "high" }],
+      skipped: 0,
+    },
+    { known: "", subjects: [{ subject: "qq:1001", name: "小明" }], inboundTexts: [] },
+  );
+  assert.deepEqual(capped?.patch.lore?.map((lore) => lore.keys), [["乆"]]);
 });

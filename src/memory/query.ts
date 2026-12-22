@@ -5,9 +5,10 @@ export function hasFact(state: MemoryState, id: string): boolean {
 }
 
 /**
- * 真删除一条 fact（从数组移除，区别于 supersede 的 invalidAt 失效——那条审计链保留
- * 历史，这里是彻底清除）。删除通道只有主人的私聊 /记忆 删除 与 scripts/memory.ts 的
- * --delete；命中返回 true。调用方负责打日志（只带 id 与所在 doc，不打印内容）。
+ * 真删除一条 `f-*` fact（只看人物事实；`l-*` lore / `c-*` card 走 deleteMemoryEntryById）。
+ * 从数组移除，区别于 supersede 的 invalidAt 失效——那条审计链保留历史，这里是彻底清除。
+ * 删除通道只有主人的私聊 /记忆 删除 与 scripts/memory.ts 的 --delete；命中返回 true。
+ * 调用方负责打日志（只带 id 与所在 doc，不打印内容）。
  */
 export function deleteFactById(state: MemoryState, id: string): boolean {
   for (const person of Object.values(state.people)) {
@@ -16,6 +17,36 @@ export function deleteFactById(state: MemoryState, id: string): boolean {
       person.facts.splice(index, 1);
       return true;
     }
+  }
+  return false;
+}
+
+/**
+ * 按 id 检查一条已入库记忆是否存在，三类都认：`f-*` 人物事实（state.people[*].facts）、
+ * `l-*` 说法（state.lore）、`c-*` 卡片（state.cards）。不看 fact 是否已失效——删除通道
+ * 也要能清掉 invalidAt 残留。只查 fact 的旧调用继续用 hasFact。
+ */
+export function hasMemoryEntry(state: MemoryState, id: string): boolean {
+  return hasFact(state, id) || state.lore.some((entry) => entry.id === id) || state.cards.some((entry) => entry.id === id);
+}
+
+/**
+ * 按 id 真删除一条已入库记忆（`f-*` fact / `l-*` lore / `c-*` card，从数组 splice 移除，
+ * 区别于 supersede 的 invalidAt 失效——那条审计链保留历史，这里是彻底清除）。命中返回
+ * true；未命中返回 false 且不改任何字段。删除通道只有主人的私聊 /记忆 删除 与
+ * scripts/memory.ts 的 --delete；调用方负责打日志（只带 id 与所在 doc，不打印内容）。
+ */
+export function deleteMemoryEntryById(state: MemoryState, id: string): boolean {
+  if (deleteFactById(state, id)) return true;
+  const loreIndex = state.lore.findIndex((entry) => entry.id === id);
+  if (loreIndex >= 0) {
+    state.lore.splice(loreIndex, 1);
+    return true;
+  }
+  const cardIndex = state.cards.findIndex((entry) => entry.id === id);
+  if (cardIndex >= 0) {
+    state.cards.splice(cardIndex, 1);
+    return true;
   }
   return false;
 }
@@ -32,7 +63,8 @@ export type MemoryCommand =
  * 解析 /记忆 指令（闸前机械通道，不进模型）：
  * `/记忆` 列表；`/记忆 查看 <父id>` 展开子项；`/记忆 同意 <父id|子项id> [公共|私有]`
  * （缺省私有——默认最小可见面，公开是主动决定）；
- * `/记忆 拒绝 <父id|全部>`；`/记忆 删除 <fact-id>`（真删除已入库的 fact，仅主人私聊通道生效）；
+ * `/记忆 拒绝 <父id|全部>`；`/记忆 删除 <id>`（真删除已入库的 `f-*` fact / `l-*` lore / `c-*` card，
+ * 仅主人私聊通道生效）；
  * 其它 /记忆 开头的一律回用法。不是 /记忆 指令返回 undefined。
  */
 export function parseMemoryCommand(text: string): MemoryCommand | undefined {
