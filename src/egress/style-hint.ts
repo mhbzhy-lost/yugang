@@ -377,13 +377,22 @@ export function renderMemeDryHint(messages: StyleHintMessages): string | undefin
   return messages["style_hint_meme_dry"];
 }
 
-/** 仅群聊 + 有语音能力 + 本轮含 [特别关注] 发言者时提示优先语音搭话。 */
+/** [特别关注] 语音提醒的触发概率（10%）：与 [主人] 语音提醒同一套概率尾注机制，同拍只掷一次骰子。 */
+export const WATCHED_VOICE_HINT_PROBABILITY = 0.1;
+
+/** 仅群聊 + 有语音能力 + 本轮含 [特别关注] 发言者时按概率触发（`random` 仅供测试注入）。 */
 export function shouldHintWatchedVoice(input: {
   readonly isGroup: boolean;
   readonly hasVoiceCapability: boolean;
   readonly hasWatchedSpeaker: boolean;
+  readonly probability?: number;
+  readonly random?: () => number;
 }): boolean {
-  return input.isGroup && input.hasVoiceCapability && input.hasWatchedSpeaker;
+  if (!input.isGroup || !input.hasVoiceCapability || !input.hasWatchedSpeaker) return false;
+  const probability = input.probability ?? WATCHED_VOICE_HINT_PROBABILITY;
+  if (!(probability > 0)) return false;
+  if (probability >= 1) return true;
+  return (input.random ?? Math.random)() < probability;
 }
 
 /** 按字面量 key 渲染特别关注语音提示（供死文案守卫识别）。 */
@@ -391,13 +400,44 @@ export function renderWatchedVoiceHint(messages: StyleHintMessages): string | un
   return messages["engage_policy_watched_voice"];
 }
 
+/** [主人] 语音提醒的触发概率（10%）：只作轻推，避免主人每轮都被推语音。 */
+export const MASTER_VOICE_HINT_PROBABILITY = 0.1;
+
+/** 有语音能力 + 本轮含 [主人] 发言者时按概率触发（无语音能力 / 非主人恒不触发；`random` 仅供测试注入）。 */
+export function shouldHintMasterVoice(input: {
+  readonly hasVoiceCapability: boolean;
+  readonly hasMasterSpeaker: boolean;
+  readonly probability?: number;
+  readonly random?: () => number;
+}): boolean {
+  if (!input.hasVoiceCapability || !input.hasMasterSpeaker) return false;
+  const probability = input.probability ?? MASTER_VOICE_HINT_PROBABILITY;
+  if (!(probability > 0)) return false;
+  if (probability >= 1) return true;
+  return (input.random ?? Math.random)() < probability;
+}
+
+/** 按字面量 key 渲染群聊 [主人] 语音提示（供死文案守卫识别）。 */
+export function renderMasterVoiceHint(messages: StyleHintMessages): string | undefined {
+  return messages["engage_policy_master_voice"];
+}
+
+/** 按字面量 key 渲染私聊 [主人] 语音提示（供死文案守卫识别）。 */
+export function renderPrivateMasterVoiceHint(messages: StyleHintMessages): string | undefined {
+  return messages["private_master_voice_hint"];
+}
+
 /**
- * 组合本轮表达意愿尾注（非群聊恒为空数组）：顺序固定为「特别关注语音提示 → 表情冷场轻推」。
+ * 组合本轮表达意愿尾注（非群聊恒为空数组）：顺序固定为「语音提示 → 表情冷场轻推」；
+ * 语音提示同拍至多一条且只掷一次骰子（总概率恒 10%）：本轮有 [特别关注] 发言者时只判特别关注，
+ * 未命中绝不回退去掷 [主人] 的骰子；没有特别关注发言者时才按概率给 [主人]（`hasMasterSpeaker` 缺省即不触发）。
  */
 export function buildExpressionHintLines(input: {
   readonly isGroup: boolean;
   readonly hasVoiceCapability: boolean;
   readonly hasWatchedSpeaker: boolean;
+  readonly hasMasterSpeaker?: boolean;
+  readonly random?: () => number;
   readonly recent: readonly LedgerEntry[];
   readonly memeState: MemeDryState;
   readonly now: number;
@@ -405,12 +445,22 @@ export function buildExpressionHintLines(input: {
 }): string[] {
   if (!input.isGroup) return [];
   const lines: string[] = [];
-  if (shouldHintWatchedVoice({
-    isGroup: input.isGroup,
+  if (input.hasWatchedSpeaker) {
+    if (shouldHintWatchedVoice({
+      isGroup: input.isGroup,
+      hasVoiceCapability: input.hasVoiceCapability,
+      hasWatchedSpeaker: input.hasWatchedSpeaker,
+      random: input.random,
+    })) {
+      const line = renderWatchedVoiceHint(input.messages);
+      if (line) lines.push(line);
+    }
+  } else if (shouldHintMasterVoice({
     hasVoiceCapability: input.hasVoiceCapability,
-    hasWatchedSpeaker: input.hasWatchedSpeaker,
+    hasMasterSpeaker: input.hasMasterSpeaker === true,
+    random: input.random,
   })) {
-    const line = renderWatchedVoiceHint(input.messages);
+    const line = renderMasterVoiceHint(input.messages);
     if (line) lines.push(line);
   }
   if (shouldHintMemeDry(input.recent, input.memeState, input.now)) {

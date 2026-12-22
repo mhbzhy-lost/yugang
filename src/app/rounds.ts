@@ -11,7 +11,7 @@ import {
   type EntryId,
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
-import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, platformOfChatKey } from "../channel/address.ts";
+import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
@@ -22,7 +22,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { ledgerOf, recordMemeDryHint } from "../egress/ledger.ts";
-import { buildExpressionHintLines, detectStyleHint, renderMemeDryHint, renderStyleHint } from "../egress/style-hint.ts";
+import { buildExpressionHintLines, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
 import { appendGuidanceLine } from "../engage-policy/guidance.ts";
 import { personaStyleProfileOf } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -107,19 +107,30 @@ import {
   watchedByChat,
 } from "./state.ts";
 
-/** 在 [群聊旁听状态] 尾段按需追加「特别关注有音色语音提示」与「表情冷场轻推」（单段无空行，换页自动剥离）。 */
+/**
+ * 在 [群聊旁听状态] 尾段按需追加「特别关注有音色语音提示」与「表情冷场轻推」（单段无空行，换页自动剥离）；
+ * 群聊的 [主人] 语音提醒走同一段（与特别关注语音提示同拍互斥），私聊则按概率在尾部单独追加 `[语音提示]` 段。
+ */
 function appendExpressionHints(
   chatKey: string,
   convId: string,
   hasWatchedSpeaker: boolean,
+  hasMasterSpeaker: boolean,
   existingGuidance: string | undefined,
   now: number,
   messages: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   const isGroup = isGroupChatKey(chatKey);
-  const hasVoiceCapability = isGroup
+  const isPrivate = isPrivateChatKey(chatKey);
+  const hasVoiceCapability = (isGroup || isPrivate)
     && registry.forChatKey(chatKey)?.capabilities.voice !== false
     && Boolean(voiceConfigFor(mappingKeys.get(convId) ?? chatKey)?.url);
+  if (!isGroup) {
+    // 私聊：仅主人在场 + 有语音能力时按概率追加 [语音提示]；未知 / 非法 chatKey fail-closed 原样返回
+    if (!isPrivate || !shouldHintMasterVoice({ hasVoiceCapability, hasMasterSpeaker })) return existingGuidance;
+    const privateHint = renderPrivateMasterVoiceHint(messages);
+    return privateHint ? (existingGuidance ? `${existingGuidance}\n\n${privateHint}` : privateHint) : existingGuidance;
+  }
   const ledger = ledgerOf(convId);
   const memeCooldownMs = fishConfig().config.memeCooldownMinutes * 60_000;
   const memeDryLine = renderMemeDryHint(messages);
@@ -127,6 +138,7 @@ function appendExpressionHints(
     isGroup,
     hasVoiceCapability,
     hasWatchedSpeaker,
+    hasMasterSpeaker,
     recent: ledger.recent,
     memeState: {
       lastMemeAt: ledger.lastMemeAt,
@@ -1180,6 +1192,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         !(actualPlatform !== undefined && isMasterUser(masters, actualPlatform, m.userId))
         && watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(m.userId)) === true,
       );
+      const hasMasterSpeaker = burst.messages.some((m) => actualPlatform !== undefined && isMasterUser(masters, actualPlatform, m.userId));
       const styleHint = isGroupChatKey(anchor.chatKey)
         ? detectStyleHint(ledgerOf(convId).recent, now, { allowSignatureTokens: signatureAllowlistOf(anchor.chatKey, conv) })
         : null;
@@ -1188,6 +1201,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         anchor.chatKey,
         convId,
         hasWatchedSpeaker,
+        hasMasterSpeaker,
         appendGuidanceLine(undefined, styleLine, fish.prompts.messages),
         now,
         fish.prompts.messages,
@@ -1383,6 +1397,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         !(shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId))
         && watchedByChat.get(baseChatKey(chatKey))?.has(String(item.userId)) === true,
       );
+      const hasMasterSpeaker = fresh.some((item) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId));
       const styleHint = isGroupChatKey(chatKey)
         ? detectStyleHint(ledgerOf(convId).recent, now, { allowSignatureTokens: signatureAllowlistOf(chatKey, conv) })
         : null;
@@ -1391,6 +1406,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey,
         convId,
         hasWatchedSpeaker,
+        hasMasterSpeaker,
         appendGuidanceLine(policyGuidance, styleLine, fish.prompts.messages),
         now,
         fish.prompts.messages,

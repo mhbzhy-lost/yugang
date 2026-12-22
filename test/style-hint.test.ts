@@ -3,21 +3,26 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   LATEST_BURST_SPAN_MS,
+  MASTER_VOICE_HINT_PROBABILITY,
   MEME_DRY_MIN_TEXTS,
   STYLE_HINT_WINDOW_MS,
+  WATCHED_VOICE_HINT_PROBABILITY,
   buildExpressionHintLines,
   detectStyleHint,
   extractAiCliche,
   extractCloserToken,
   extractOpenerToken,
+  renderMasterVoiceHint,
   renderMemeDryHint,
+  renderPrivateMasterVoiceHint,
   renderStyleHint,
   renderWatchedVoiceHint,
+  shouldHintMasterVoice,
   shouldHintMemeDry,
   shouldHintWatchedVoice,
 } from "../src/egress/style-hint.ts";
 import { appendGuidanceLine } from "../src/engage-policy/guidance.ts";
-import { stripHostRecallTail } from "../src/compact.ts";
+import { historyInputProjection, stripHostRecallTail } from "../src/compact.ts";
 import { ledgerOf, recordMemeDryHint, recordMemeSent } from "../src/egress/ledger.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 
@@ -575,11 +580,17 @@ test("shouldHintMemeDry：近 2 小时连续 5 条常规短文字期间无表情
   );
 });
 
-test("shouldHintWatchedVoice：仅群聊 + 有语音能力 + 本轮含特别关注发言者时触发", () => {
-  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: true }), true);
-  assert.equal(shouldHintWatchedVoice({ isGroup: false, hasVoiceCapability: true, hasWatchedSpeaker: true }), false);
-  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: false, hasWatchedSpeaker: true }), false);
-  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: false }), false);
+test("WATCHED_VOICE_HINT_PROBABILITY 与 shouldHintWatchedVoice：默认 10%，非群聊 / 无语音能力 / 无特别关注发言者恒不触发（即使 random 为 0），边界按严格 < 比较", () => {
+  assert.equal(WATCHED_VOICE_HINT_PROBABILITY, 0.1);
+  const all = { isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: true };
+  assert.equal(shouldHintWatchedVoice({ ...all, isGroup: false, random: () => 0 }), false);
+  assert.equal(shouldHintWatchedVoice({ ...all, hasVoiceCapability: false, random: () => 0 }), false);
+  assert.equal(shouldHintWatchedVoice({ ...all, hasWatchedSpeaker: false, random: () => 0 }), false);
+  assert.equal(shouldHintWatchedVoice({ ...all, random: () => 0.099 }), true);
+  assert.equal(shouldHintWatchedVoice({ ...all, random: () => 0.1 }), false);
+  assert.equal(shouldHintWatchedVoice({ ...all, random: () => 0.5 }), false);
+  assert.equal(shouldHintWatchedVoice({ ...all, probability: 0, random: () => 0 }), false);
+  assert.equal(shouldHintWatchedVoice({ ...all, probability: 1, random: () => 0.999 }), true);
 });
 
 test("buildExpressionHintLines：组合输出顺序稳定，非群聊直接空数组", () => {
@@ -598,6 +609,7 @@ test("buildExpressionHintLines：组合输出顺序稳定，非群聊直接空�
       isGroup: true,
       hasVoiceCapability: true,
       hasWatchedSpeaker: true,
+      random: () => 0.05,
       recent: fiveTexts,
       memeState: { memeCooldownMs: 0 },
       now: NOW,
@@ -646,6 +658,86 @@ test("renderMemeDryHint 与 renderWatchedVoiceHint 拼入 appendGuidanceLine 后
 
   const sampleInput = `> 消息起始\n[m:1] 群友(1): 你好\n> 消息结束\n\n${guidance}`;
   assert.equal(stripHostRecallTail(sampleInput), "> 消息起始\n[m:1] 群友(1): 你好\n> 消息结束");
+});
+
+test("MASTER_VOICE_HINT_PROBABILITY 与 shouldHintMasterVoice：默认 10%，无语音能力 / 非主人恒不触发（即使 random 为 0），边界按严格 < 比较", () => {
+  assert.equal(MASTER_VOICE_HINT_PROBABILITY, 0.1);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: false, hasMasterSpeaker: true, random: () => 0 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: false, random: () => 0 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: false, hasMasterSpeaker: false, random: () => 0 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: true, random: () => 0.099 }), true);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: true, random: () => 0.1 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: true, random: () => 0.5 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: true, probability: 0, random: () => 0 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: true, probability: 1, random: () => 0.999 }), true);
+});
+
+test("buildExpressionHintLines：[主人] 与 [特别关注] 语音提醒同一套 10% 概率、同拍只掷一次骰子（特别关注优先、不叠加、不回退掷主人骰）；未传 hasMasterSpeaker / 非群聊保持原行为", () => {
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const expectedMaster = renderMasterVoiceHint(realMessages)!;
+  const expectedWatched = renderWatchedVoiceHint(realMessages)!;
+  const base = {
+    isGroup: true,
+    hasVoiceCapability: true,
+    hasWatchedSpeaker: false,
+    recent: [],
+    memeState: { memeCooldownMs: 0 },
+    now: NOW,
+    messages: realMessages,
+  };
+  const withMaster = { ...base, hasMasterSpeaker: true };
+  // 仅主人 + 命中概率（0.05 < 0.1）→ 只出主人语音提醒
+  assert.deepEqual(buildExpressionHintLines({ ...withMaster, random: () => 0.05 }), [expectedMaster]);
+  // 恰好 0.1 不算命中（严格 <）→ 空
+  assert.deepEqual(buildExpressionHintLines({ ...withMaster, random: () => 0.1 }), []);
+  // 既有特别关注又有主人 + 骰子命中（0.05 < 0.1）：特别关注优先，同拍只出特别关注一条（无重复、不出主人）
+  const both = buildExpressionHintLines({ ...withMaster, hasWatchedSpeaker: true, random: () => 0.05 });
+  assert.deepEqual(both, [expectedWatched]);
+  assert.equal(both.filter((line) => line === expectedWatched).length, 1);
+  assert.ok(!both.includes(expectedMaster));
+  // 既有特别关注又有主人 + 骰子未命中（恰好 0.1，严格 <）：两条都不出，且 random 只被调用 1 次——绝不回退去掷主人骰子（不会双掷到 19%）
+  let rolls = 0;
+  const bothMiss = buildExpressionHintLines({
+    ...withMaster,
+    hasWatchedSpeaker: true,
+    random: () => {
+      rolls += 1;
+      return 0.1;
+    },
+  });
+  assert.deepEqual(bothMiss, []);
+  assert.equal(rolls, 1);
+  // 只有特别关注 + 骰子未命中（恰好 0.1）→ 不含特别关注语音提醒
+  assert.deepEqual(buildExpressionHintLines({ ...base, hasWatchedSpeaker: true, random: () => 0.1 }), []);
+  // 未传 hasMasterSpeaker（存量调用）→ 不触发主人语音提醒
+  assert.deepEqual(buildExpressionHintLines({ ...base, random: () => 0 }), []);
+  // 非群聊恒空数组
+  assert.deepEqual(buildExpressionHintLines({ ...withMaster, isGroup: false, random: () => 0 }), []);
+});
+
+test("renderMasterVoiceHint 与 renderPrivateMasterVoiceHint：非空单行；群聊版并入 [群聊旁听状态] 无空行且被 stripHostRecallTail 剥离；私聊版以 [语音提示] 开头、接在消息边界后被完整剥离且不进换页附件", () => {
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const masterLine = renderMasterVoiceHint(realMessages);
+  const privateLine = renderPrivateMasterVoiceHint(realMessages);
+  assert.ok(masterLine && masterLine.length > 0 && !masterLine.includes("\n"), "engage_policy_master_voice 必须为非空单行");
+  assert.ok(privateLine && privateLine.length > 0 && !privateLine.includes("\n"), "private_master_voice_hint 必须为非空单行");
+  assert.ok(privateLine.startsWith("[语音提示] "), "private_master_voice_hint 必须以 [语音提示] 开头");
+
+  // 群聊版：经 appendGuidanceLine 并入 [群聊旁听状态]，内部无空行，整段被剥离
+  const guidance = appendGuidanceLine("[群聊旁听状态]\n建议切入：顺着聊", masterLine, realMessages);
+  assert.ok(guidance?.startsWith("[群聊旁听状态]\n"), "仍以 engage_policy_header 开头");
+  assert.ok(!guidance?.includes("\n\n"), "内部不得出现空行");
+  assert.equal(
+    stripHostRecallTail(`> 消息起始\n[m:1] 群友(1): 你好\n> 消息结束\n\n${guidance}`),
+    "> 消息起始\n[m:1] 群友(1): 你好\n> 消息结束",
+  );
+
+  // 私聊版：作为独立段接在 > 消息结束 之后，被完整剥离，且不进换页尾巴附件
+  const privateInput = `> 消息起始\n[m:1] 主人(1): 在吗\n> 消息结束\n\n${privateLine}`;
+  assert.equal(stripHostRecallTail(privateInput), "> 消息起始\n[m:1] 主人(1): 在吗\n> 消息结束");
+  const projection = historyInputProjection(privateInput);
+  assert.deepEqual(projection, { messages: ["[m:1] 主人(1): 在吗"], attachments: [] });
+  assert.ok(!projection.attachments.some((part) => part.includes("[语音提示]")));
 });
 
 test("shouldHintMemeDry：say_media 写入 recentMemes 经 lastMediaMemeAt 阻断冷场判定且不触发冷却分支", () => {
