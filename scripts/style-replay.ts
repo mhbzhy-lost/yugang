@@ -30,8 +30,9 @@ import { computeStyleDrift } from "../src/engage-policy/style-drift.ts";
 import { STYLE_SAMPLE_MAX_CODEPOINTS, STYLE_WINDOW_KEEP } from "../src/engage-policy/social-state.ts";
 import type { EngagePolicyDecision, EngageReplyMove, PolicyChatMessage, StyleSample } from "../src/engage-policy/index.ts";
 import { detectStyleHint, renderStyleHint } from "../src/egress/style-hint.ts";
+import type { BeatEgressEnvelope, StyleGateCode } from "../src/egress/style-envelope.ts";
 import { appendGuidanceLine } from "../src/engage-policy/guidance.ts";
-import { loadPrompts, personaEngageOf, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
+import { loadPrompts, personaEngageOf, personaExamplesOf, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
 import { DEFAULT_PERSONA } from "../src/fish/types.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { addFishProvider, assertModelExists, createFishModels } from "../src/model/models.ts";
@@ -399,6 +400,7 @@ interface BeatRun {
   readonly spokeCount?: number;
   readonly status: string;
   readonly error?: string;
+  readonly gateRejections?: readonly { readonly code: StyleGateCode; readonly text: string }[];
 }
 
 function fmtTime(at: number): string {
@@ -457,12 +459,16 @@ export function createReplayRoundCollector() {
   let spokeCount = 0;
   let sawSayCall = false;
   const spokenTexts: string[] = [];
+  const gateRejections: { code: StyleGateCode; text: string }[] = [];
   return {
     onSayCall(summary?: string): void {
       if (typeof summary !== "string" || summary.length === 0) return;
       sawSayCall = true;
       spokeCount += 1;
       spokenTexts.push(summary);
+    },
+    onStyleGateRejected(event: { readonly code: StyleGateCode; readonly text: string }): void {
+      gateRejections.push({ code: event.code, text: event.text });
     },
     onEmit(payload: Pick<OutboundPayload, "items">): void {
       if (sawSayCall) return;
@@ -473,12 +479,18 @@ export function createReplayRoundCollector() {
       spokeCount = 0;
       sawSayCall = false;
       spokenTexts.length = 0;
+      gateRejections.length = 0;
     },
-    drain(): { readonly spokeCount: number; readonly spokenTexts: string[] } {
-      const result = { spokeCount, spokenTexts: [...spokenTexts] };
+    drain(): {
+      readonly spokeCount: number;
+      readonly spokenTexts: string[];
+      readonly gateRejections: readonly { readonly code: StyleGateCode; readonly text: string }[];
+    } {
+      const result = { spokeCount, spokenTexts: [...spokenTexts], gateRejections: [...gateRejections] };
       spokeCount = 0;
       sawSayCall = false;
       spokenTexts.length = 0;
+      gateRejections.length = 0;
       return result;
     },
   };
@@ -515,7 +527,12 @@ export function renderReplayReport(input: {
     for (const m of run.beat.messages.slice(0, 4)) out.push(`- ${m.nickname}：${firstSentence(m.text)}`);
     if (run.beat.messages.length > 4) out.push(`- …另有 ${run.beat.messages.length - 4} 条`);
     const drift = run.driftActive ? "（偏差闭环命中）" : "";
-    out.push(`- Planner：${d.action} / ${d.mode} · move=${d.move ?? "—"} · angle=${d.angle ? `「${d.angle}」` : "—"}${drift}`);
+    const slotPart = ` · slot=${d.scheduledSlot ?? "—"}`;
+    const allowedPart = d.allowedMoves ? ` · allowed=[${d.allowedMoves.join(",")}]` : "";
+    const gatePart = run.gateRejections && run.gateRejections.length > 0
+      ? ` · gateRetry=${run.gateRejections.map((r) => r.code).join(",")}`
+      : "";
+    out.push(`- Planner：${d.action} / ${d.mode} · move=${d.move ?? "—"}${slotPart}${allowedPart}${gatePart} · angle=${d.angle ? `「${d.angle}」` : "—"}${drift}`);
     if (d.guidance) out.push("- 旁听状态：`" + d.guidance.replace(/\n/g, " ⏎ ") + "`");
     if (run.styleHint) out.push(`- 风格尾注：${run.styleHint}`);
     if (run.error) out.push(`- ⚠ 轮失败：${run.error}`);
@@ -551,6 +568,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   });
   const prompts = loadPrompts(PROMPT_ROOT);
   const profile = personaStyleProfileOf(prompts, args.persona);
+  const examplesMatrix = personaExamplesOf(prompts, args.persona);
   const personaNames = ["默认", ...Object.keys(prompts.personas)];
   if (!personaNames.includes(args.persona)) {
     throw new Error(`--persona 「${args.persona}」未登记（可选：${personaNames.join(" / ")}）`);
@@ -559,7 +577,13 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   console.log(`   原话簿 ${files} 个文件 / 坏行 ${badLines}；过滤后提取 ${beats.length} 拍（gap ≤ ${args.gapSeconds}s，排除 /${args.excludeFrom}/）`);
   if (profile) {
     const m = profile.moves;
-    console.log(`   量化目标：P50 ${profile.lengthP50} 字 / >28 字 ${(profile.longRatio * 100).toFixed(0)}% / react ${(m.react * 100).toFixed(0)}% · ask ${(m.ask * 100).toFixed(0)}% · chime ${(m.chime * 100).toFixed(0)}% · riff ${(m.riff * 100).toFixed(0)}% · answer ${(m.answer * 100).toFixed(0)}% / 招牌词 ${(profile.signatureRatio * 100).toFixed(0)}%${profile.signatureTokens.length > 0 ? `（${profile.signatureTokens.join("、")}）` : ""}`);
+    const extras = [
+      profile.shortRatio !== undefined ? `极短 ${(profile.shortRatio * 100).toFixed(0)}%` : "",
+      profile.multiMsgRatio !== undefined ? `多条 ${(profile.multiMsgRatio * 100).toFixed(0)}%` : "",
+      profile.rhetoricRatio !== undefined ? `修辞≤${(profile.rhetoricRatio * 100).toFixed(0)}%` : "",
+      examplesMatrix ? `原声 ${examplesMatrix.entries.length} 条` : "",
+    ].filter(Boolean);
+    console.log(`   量化目标：P50 ${profile.lengthP50} 字 / >28 字 ${(profile.longRatio * 100).toFixed(0)}% / react ${(m.react * 100).toFixed(0)}% · ask ${(m.ask * 100).toFixed(0)}% · chime ${(m.chime * 100).toFixed(0)}% · riff ${(m.riff * 100).toFixed(0)}% · answer ${(m.answer * 100).toFixed(0)}% / 招牌词 ${(profile.signatureRatio * 100).toFixed(0)}%${profile.signatureTokens.length > 0 ? `（${profile.signatureTokens.join("、")}）` : ""}${extras.length > 0 ? ` / ${extras.join(" · ")}` : ""}`);
   } else {
     console.log("   量化目标：该人格 engage.md 没写 frontmatter（回放只跑裁判，不触发偏差闭环）");
   }
@@ -603,7 +627,12 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   const inlineVision = args.mediaRoot !== undefined && modelSupportsImage(selection.main);
   const master = process.env.MASTER_QQ ?? "0";
   let replayNow = beats[0]!.at;
-  let currentTrigger: { messageId: string; userId: string; quoteIds?: Set<string> } | undefined;
+  let currentTrigger: {
+    messageId: string;
+    userId: string;
+    quoteIds?: Set<string>;
+    styleEnvelope?: BeatEgressEnvelope;
+  } | undefined;
   const roundCollector = createReplayRoundCollector();
   let conv!: Conversation;
   let fish!: Fish;
@@ -629,6 +658,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         kind: "ambient",
         userId: currentTrigger?.userId,
         ...(currentTrigger?.quoteIds ? { quoteIds: currentTrigger.quoteIds } : {}),
+        ...(currentTrigger?.styleEnvelope ? { styleEnvelope: currentTrigger.styleEnvelope } : {}),
       }),
       engagementOf: () => "free",
       uncensoredModels: () => [],
@@ -641,6 +671,9 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       },
       onSayCall: (_round, summary) => {
         roundCollector.onSayCall(summary);
+      },
+      onStyleGateRejected: (ev) => {
+        roundCollector.onStyleGateRejected(ev);
       },
       emit: async (_convId, payload: OutboundPayload) => {
         roundCollector.onEmit(payload);
@@ -669,6 +702,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       personaTextOf: () => personaText(),
       personaEngageOf: () => personaEngageOf(fish.prompts, args.persona),
       personaStyleProfileOf: () => profileOf(),
+      personaExamplesOf: () => personaExamplesOf(fish.prompts, args.persona),
       personaNameOf: () => args.persona,
       ...(args.mediaRoot !== undefined ? { mediaRoot } : {}),
       agentsRoot: AGENTS_ROOT,
@@ -720,7 +754,9 @@ async function runReplay(args: ReplayArgs): Promise<number> {
           ].filter(Boolean)
         : [];
       const driftNote = driftTags.length > 0 ? ` drift=${driftTags.join("+")}` : "";
-      console.log(`  Planner: ${decision.action} (${decision.mode}: ${decision.reason.slice(0, 60)}) move=${decision.move ?? "—"} angle=${decision.angle ? `「${decision.angle}」` : "—"}${driftNote}`);
+      const slotNote = ` slot=${decision.scheduledSlot ?? "—"}`;
+      const allowedNote = decision.allowedMoves ? ` allowed=[${decision.allowedMoves.join(",")}]` : "";
+      console.log(`  Planner: ${decision.action} (${decision.mode}: ${decision.reason.slice(0, 60)}) move=${decision.move ?? "—"}${slotNote}${allowedNote} angle=${decision.angle ? `「${decision.angle}」` : "—"}${driftNote}`);
       if (decision.action === "skip" || decision.beatId === undefined) {
         backlog.push(...beatItems);
         if (backlog.length > 10) backlog.splice(0, backlog.length - 10);
@@ -734,11 +770,16 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       const hint = detectStyleHint(ledger, beat.at, { allowSignatureTokens: allow });
       const styleLine = hint ? renderStyleHint(hint, messages) : undefined;
       const guidance = appendGuidanceLine(decision.guidance, styleLine, messages);
+      const peerTexts = items.map((m) => m.text);
+      const triggerEnvelope = decision.styleEnvelope !== undefined
+        ? { ...decision.styleEnvelope, peerTexts }
+        : undefined;
 
       currentTrigger = {
         messageId: beat.messages[beat.messages.length - 1]!.messageId,
         userId: beat.messages[beat.messages.length - 1]!.userId,
         quoteIds: new Set(items.map((m) => m.messageId).filter((id): id is string => typeof id === "string" && id.length > 0)),
+        ...(triggerEnvelope !== undefined ? { styleEnvelope: triggerEnvelope } : {}),
       };
       const refs: string[] = [];
       const seenRefs = new Set<string>();
@@ -820,12 +861,13 @@ async function runReplay(args: ReplayArgs): Promise<number> {
           await stripRoundImagesWithStatus(conv, placedIds, BACKGROUND_CONTEXT).catch(() => {});
         }
       }
-      const { spokeCount: roundSpokeCount, spokenTexts: spoken } = roundCollector.drain();
+      const { spokeCount: roundSpokeCount, spokenTexts: spoken, gateRejections } = roundCollector.drain();
       engagePolicy.onRoundFinished(chatKey, {
         at: beat.at + 1_000,
         kind: "ambient",
         spokeCount: roundSpokeCount,
         spokenTexts: spoken,
+        peerTexts,
         beatId: decision.beatId,
         status: status === "done" ? "done" : "error",
       });
@@ -847,13 +889,27 @@ async function runReplay(args: ReplayArgs): Promise<number> {
           singleParagraph: !/[\r\n]/.test(t),
           zeroPunct: !/[，。！？、；：,.!?;:…～~「」『』“”‘’（）()《》〈〉【】—\-]/u.test(t),
           ...(decision.move ? { move: decision.move } : {}),
+          ...(peerTexts.length > 0 ? { peerTexts } : {}),
           text: t,
         });
+      }
+      if (gateRejections.length > 0) {
+        console.log(`  gateRetry: ${gateRejections.map((r) => `${r.code}("${firstSentence(r.text, 30)}")`).join(", ")}`);
       }
       if (roundSpokeCount === 0) console.log(`  主鱼: 沉默（${status}${error ? ` · ${firstSentence(error, 80)}` : ""}）`);
       else if (spoken.length === 0) console.log(`  主鱼: 非文字消息 ${roundSpokeCount} 条`);
       else for (const text of spoken) console.log(`  主鱼(${[...text].length} 字): ${firstSentence(text, 100)}`);
-      runs.push({ beat, decision, driftActive: driftBefore.active, styleHint: styleLine, spoken, spokeCount: roundSpokeCount, status, ...(error ? { error } : {}) });
+      runs.push({
+        beat,
+        decision,
+        driftActive: driftBefore.active,
+        styleHint: styleLine,
+        spoken,
+        spokeCount: roundSpokeCount,
+        status,
+        ...(error ? { error } : {}),
+        ...(gateRejections.length > 0 ? { gateRejections } : {}),
+      });
     }
 
     // ── 汇总：与 style-eval 同款红绿灯 ──

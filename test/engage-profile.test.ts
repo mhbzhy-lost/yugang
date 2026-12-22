@@ -1686,3 +1686,164 @@ test("style-replay：createReplayRoundCollector 按 emit 调用计数（含纯�
   assert.match(reportText, /主鱼：沉默（done）/);
 });
 
+test("Task 4：evaluateStyleLogs 归因 multiMsgRatio；evaluateStyleGroup 鱼八股四子项、逗号占比与 styleEvalLightSummary 计灯；style-replay 轨迹", () => {
+  // 1. evaluateStyleLogs 归因 roundSpokeCounts
+  const dir = mkdtempSync(join(tmpdir(), "yg-style-eval-"));
+  try {
+    const chatlogDir = join(dir, "chatlog");
+    const plannerLogDir = join(dir, "planner-log");
+    const now = Date.parse("2026-12-20T12:00:00+08:00");
+    const day = "2026-12-20";
+    mkdirSync(join(chatlogDir, day), { recursive: true });
+    mkdirSync(plannerLogDir, { recursive: true });
+
+    const outLines = [
+      { at: now + 1000, chat: CHAT, from: "鱼", text: "第一拍两条之一", kind: "out" },
+      { at: now + 2000, chat: CHAT, from: "鱼", text: "第二拍一条", kind: "out" },
+      { at: now + 3000, chat: CHAT, from: "鱼", text: "第三拍两条之一", kind: "out" },
+      { at: now + 4000, chat: CHAT, from: "鱼", text: "第四拍一条", kind: "out" },
+    ];
+    writeFileSync(join(chatlogDir, day, "qq_group_900001.jsonl"), outLines.map((x) => JSON.stringify(x)).join("\n") + "\n");
+
+    const beats = [
+      { beatId: "b1", ts: now + 500, move: "react", spokeCount: 2, firstSpoken: "第一拍两条之一" },
+      { beatId: "b2", ts: now + 1500, move: "chime", spokeCount: 1, firstSpoken: "第二拍一条" },
+      { beatId: "b3", ts: now + 2500, move: "ask", spokeCount: 2, firstSpoken: "第三拍两条之一" },
+      { beatId: "b4", ts: now + 3500, move: "riff", spokeCount: 1, firstSpoken: "第四拍一条" },
+    ];
+    const records: unknown[] = [];
+    for (const b of beats) {
+      records.push({
+        v: 1,
+        kind: "decision",
+        beatId: b.beatId,
+        ts: b.ts,
+        at: "2026-12-20 12:00:00",
+        chatKey: CHAT,
+        persona: "试作",
+        mode: "planner",
+        action: "allow",
+        reason: "ok",
+        move: b.move,
+        elapsedMs: 10,
+        snapshot: { botSpeaksInWindow: 0, peerMsgsInWindow: 1, botSharePercent: 0, consecutiveQuietBeats: 0, peerMsgsSinceLastBotSpeak: 1 },
+        recentCount: 1,
+        items: [{ userId: "u1", nickname: "甲", text: "原话" }],
+      });
+      records.push({
+        v: 1,
+        kind: "outcome",
+        beatId: b.beatId,
+        ts: b.ts + 600,
+        at: "2026-12-20 12:00:01",
+        chatKey: CHAT,
+        spokeCount: b.spokeCount,
+        firstSpoken: b.firstSpoken,
+        status: "done",
+      });
+    }
+    writeFileSync(join(plannerLogDir, `${day}.jsonl`), records.map((x) => JSON.stringify(x)).join("\n") + "\n");
+
+    const promptsWithProfile = {
+      ...loadPrompts(PROMPTS),
+      personaStyleProfiles: {
+        试作: { ...PROFILE, multiMsgRatio: 0.5, shortRatio: 0.25, rhetoricRatio: 0.15 },
+      },
+    };
+    const report = evaluateStyleLogs({
+      days: 1,
+      now: now + 10_000,
+      chatlogDir,
+      plannerLogDir,
+      persona: "试作",
+      prompts: promptsWithProfile,
+    });
+    assert.equal(report.groups.length, 1);
+    assert.deepEqual(report.groups[0]!.multiMsgRatio, { actual: 0.5, target: 0.5, burstMean: 1.5 });
+    const rendered = renderStyleEvalReport(report);
+    assert.match(rendered, /逗号占比/);
+    assert.match(rendered, /评委修辞占比/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. evaluateStyleGroup 鱼八股四子项、单向红绿灯与 styleEvalLightSummary
+  const s = (text: string, i: number, peerTexts?: readonly string[]): StyleEvalSample => ({
+    at: NOW + i,
+    chars: [...text].length,
+    singleParagraph: true,
+    zeroPunct: false,
+    move: "chime",
+    text,
+    ...(peerTexts ? { peerTexts } : {}),
+  });
+  const rhetSamples = [
+    s("“三季”都出来了，看来这张嘴该收着点", 0, ["他们竟然出三季了"]), // quoted_echo
+    s("这胆子比养龟还大", 1), // forced_simile
+    s("……倒也是", 2),
+    s("好呀", 3),
+    s("行", 4),
+    s("哈哈", 5),
+    s("真的", 6),
+    s("嗯呢", 7),
+    s("对", 8),
+    s("好嘞", 9),
+  ];
+  const profileWithRhet: PersonaStyleProfile = { ...PROFILE, rhetoricRatio: 0.15, shortRatio: 0.8, multiMsgRatio: 0.5 };
+  const gGreen = evaluateStyleGroup(rhetSamples, profileWithRhet, CHAT, "试作", { roundSpokeCounts: [1, 2] });
+  assert.equal(gGreen.commaRatio.actual, 0.1);
+  assert.equal(gGreen.commaRatio.light, "none");
+  assert.equal(gGreen.rhetoric.actual, 0.2);
+  assert.equal(gGreen.rhetoric.light, "green"); // 0.20 - 0.15 = 0.05 <= 0.10
+  assert.equal(gGreen.rhetoricBreakdown.quoted_echo, 1);
+  assert.equal(gGreen.rhetoricBreakdown.forced_simile, 1);
+  assert.equal(gGreen.rhetoricBreakdown.demonstrative_judge, 0);
+  assert.equal(gGreen.rhetoricBreakdown.prefix_parrot, 0);
+
+  const gGreenLower = evaluateStyleGroup(
+    [s("……倒也是", 0), s("好呀", 1), s("嗯呢", 2), s("对", 3), s("行", 4), s("哈哈", 5), s("真的", 6), s("好嘞", 7), s("可以", 8), s("这胆子比养龟还大", 9)],
+    profileWithRhet,
+    CHAT,
+    "试作",
+  );
+  assert.equal(gGreenLower.rhetoric.actual, 0.1);
+  assert.equal(gGreenLower.rhetoric.light, "green"); // 单向不罚更平实
+
+  const gNoTarget = evaluateStyleGroup(rhetSamples, PROFILE, CHAT, "试作");
+  assert.equal(gNoTarget.rhetoric.light, "none");
+
+  const gYellow = evaluateStyleGroup(
+    [s("这胆子比养龟还大", 0), s("这职业焦虑倒挺实在", 1), s("好呀", 2), s("行", 3), s("嗯", 4), s("对", 5)],
+    profileWithRhet,
+    CHAT,
+    "试作",
+  );
+  // 2/6 = 0.333, 0.333 - 0.15 = 0.183 ∈ (0.10, 0.20] → yellow
+  assert.equal(gYellow.rhetoric.light, "yellow");
+
+  const gRed = evaluateStyleGroup(
+    [s("这胆子比养龟还大", 0), s("这职业焦虑倒挺实在", 1), s("这自我安慰属实到位", 2), s("“三季”都出来了", 3), s("行", 4)],
+    profileWithRhet,
+    CHAT,
+    "试作",
+  );
+  assert.equal(gRed.rhetoric.light, "red");
+
+  const summary = styleEvalLightSummary({
+    window: { fromDay: "2026-12-20", toDay: "2026-12-20", days: 1 },
+    chatlogDir: "x",
+    plannerLogDir: "y",
+    warnings: [],
+    groups: [gGreen],
+  });
+  // gGreen 计入：p50 + long + signature + 5 moves + rhetoric + shortRatio + multiMsgRatio = 11 盏灯
+  assert.equal(summary.green + summary.yellow + summary.red, 11);
+
+  // 3. createReplayRoundCollector 采集软门禁轨迹
+  const collector = createReplayRoundCollector();
+  collector.onStyleGateRejected({ code: "style_gate_micro", text: "过长的话" });
+  const drained = collector.drain();
+  assert.equal(drained.gateRejections.length, 1);
+  assert.equal(drained.gateRejections[0]!.code, "style_gate_micro");
+});
+
