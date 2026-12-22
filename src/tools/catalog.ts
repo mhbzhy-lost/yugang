@@ -4,9 +4,9 @@
  *  - `PRIVATE_ONLY_TOOL_NAMES`：仅私聊可见的工具——群聊 / worker / 未知会话经 `sessionToolChangeFor`
  *    在建会话时静态剔除（`{ remove: [configReg] }`，零加载，不靠提示词）；
  *  - `GROUP_ONLY_TOOL_NAMES`：仅群聊可见的工具（2026-12-16 工具面瘦身 §2.5）——私聊建会话时静态剔除
- *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 17 个（2026-12-21 统一沙盒基座：五件套 read / write / edit / grep / bash
- *    对群聊与私聊共用；2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合）。
- *    screenshot_messages（2026-12-19 Phase 2 消息截图）按宿主是否注入渲染服务按需注册，注册时群聊 20 个；
+ *    （`{ remove: [...groupOnlyRegs] }`），私聊只留 13 个（2026-12-22 主鱼瘦身：五件套 read / write / edit / grep / bash 下沉为
+ *    子代理内部包、新增群聊与私聊共用的 dispatch_coding；2026-12-17 表情包管理改造 Wave 0：dispatch_meme_ingest 开放给主人私聊，移出本集合）。
+ *    screenshot_messages（2026-12-19 Phase 2 消息截图）按宿主是否注入渲染服务按需注册，注册时群聊 16 个；
  *    react（2026-12-21 恢复的贴表情工具）对群聊与私聊共用，不在任何一个隔离集合里。
  *    （2026-12-21 清理：dispatch_repo 工具包与 repo 子代理内核、dispatch_sandbox 与独立 sandbox 子代理均已整目录删除。）
  *
@@ -20,7 +20,7 @@ import { isPrivateChatKey } from "../channel/address.ts";
  * 主人专属工具集合：配有主人才注册，入口同步核 isTriggeredByMaster。
  *  - restart 已并入 config（action=restart），随 config 走「主人 + 私聊」双闸；
  *  - dispatch_meme_ingest 不在此列：配了主人或 gifAutoCollect 开启时全员可见，由入口双态硬闸（fromInbox / 非本轮动图必须主人）管控。
- * 旧 tree 已删除、meme_add / meme_import 下沉为子代理内核（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）；新 read / write / edit / grep / bash 是无网 sidecar 五件套，对群友同权可用；
+ * 旧 tree 已删除、meme_add / meme_import 下沉为子代理内核（loader 的 SUBAGENT_INTERNAL_TOOL_PACKAGES）；read / write / edit / grep / bash 五件套（无网 sidecar 沙盒）已于 2026-12-22 同样下沉，主鱼只经 dispatch_* 派单触达；
  * restart / dispatch_repo 等历史停用包已于 2026-12-21 删除；react 于同日恢复为共用工具（主人与群友都能贴表情，
  * 微信等无表情回应能力的平台由 capabilitiesOf 显式拒绝）。
  */

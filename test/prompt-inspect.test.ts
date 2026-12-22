@@ -133,7 +133,7 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
     engagementOf: () => "free",
     emit: () => {},
     react: () => {},
-    // 与 inspectInitialSessionPrompt 同款「生产恒有」的异步任务面：job_control + 6 个 dispatch_* 均为 eager，两边必须一致
+    // 与 inspectInitialSessionPrompt 同款「生产恒有」的异步任务面：job_control + 4 个 dispatch_* 均为 eager，两边必须一致
     asyncJobs: { listForChat: () => [], cancel: () => false },
     asyncJobCoordinator: { enqueue: () => {
       throw new Error("test: 审查不派单");
@@ -337,19 +337,21 @@ test("双向静态隔离：私聊剔除 4 个群聊专属工具后 deferred 归�
   for (const name of GROUP_ONLY_TOOL_NAMES) {
     assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
   }
-  assert.equal(names.length, 17, `私聊工具面必须恰好 17 个（16 共用 + config；2026-12-21 起含 react 与沙盒五件套），实际：${names.join(",")}`);
+  assert.equal(names.length, 13, `私聊工具面必须恰好 13 个（12 共用 + config；2026-12-22 主鱼瘦身：五件套下沉、新增 dispatch_coding），实际：${names.join(",")}`);
   assert.ok(names.includes("react"), "react 贴表情对私聊开放（2026-12-21 恢复）");
   assert.ok(names.includes("dispatch_meme_ingest"), "dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放（主人私聊可派表情入库）");
-  // 2026-12-21 统一沙盒基座：沙盒五件套是群聊 / 私聊共用的直通工具，派单 dispatch_sandbox 已删除
+  // 2026-12-22 主鱼瘦身：沙盒五件套下沉为子代理内部包，私聊工具面只剩派单入口 dispatch_coding；dispatch_sandbox 早已删除
+  assert.ok(names.includes("dispatch_coding"), `私聊工具面必须含派单入口 dispatch_coding，实际：${names.join(",")}`);
   for (const name of ["read", "write", "edit", "grep", "bash"]) {
-    assert.ok(names.includes(name), `私聊工具面必须含沙盒五件套 ${name}，实际：${names.join(",")}`);
+    assert.ok(!names.includes(name), `沙盒五件套 ${name} 已下沉，不得出现在私聊工具面，实际：${names.join(",")}`);
   }
   assert.ok(!names.includes("dispatch_sandbox"), "dispatch_sandbox 已随统一沙盒基座删除，不得回到私聊工具面");
   const grp = await inspectInitialSessionPrompt({ kind: "group" });
   const groupNames = grp.tools.eager.map((t) => t.name);
-  assert.equal(groupNames.length, 19, `群聊工具面必须恰好 19 个（未配 RENDERER_URL 时 screenshot_messages 不注册），实际：${groupNames.join(",")}`);
+  assert.equal(groupNames.length, 15, `群聊工具面必须恰好 15 个（未配 RENDERER_URL 时 screenshot_messages 不注册；2026-12-22 主鱼瘦身），实际：${groupNames.join(",")}`);
+  assert.ok(groupNames.includes("dispatch_coding"), `群聊工具面必须含派单入口 dispatch_coding，实际：${groupNames.join(",")}`);
   for (const name of ["read", "write", "edit", "grep", "bash"]) {
-    assert.ok(groupNames.includes(name), `群聊工具面必须含沙盒五件套 ${name}，实际：${groupNames.join(",")}`);
+    assert.ok(!groupNames.includes(name), `沙盒五件套 ${name} 已下沉，不得出现在群聊工具面，实际：${groupNames.join(",")}`);
   }
   assert.ok(!groupNames.includes("dispatch_sandbox") && !groupNames.includes("config"), "群聊工具面不得含 dispatch_sandbox 与私聊专属 config");
   assert.equal(grp.diagnostics.filter((d) => d.severity === "P0").length, 0, `群聊路由 P0 应清零：${JSON.stringify(grp.diagnostics)}`);

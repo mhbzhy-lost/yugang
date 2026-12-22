@@ -1,10 +1,10 @@
 /**
  * 工具即扩展：
- *  - 初始工具面 = 四个出口 say_* + 3 个异步派单入口 dispatch_* + job_control + 隔离工作区五件套（read / write / edit / grep / bash）
- *    + 7 个同步直通工具（共 20 个，群聊 19 / 私聊 17；2026-12-21 统一 Agent 沙盒基座），全部静态 eager
- *    （无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
- *  - 13 个子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES：已下沉内核）不进主鱼任何工具面；7 个 sandbox_* 包、dispatch_sandbox、
- *    sandbox 子代理与旧宿主 tree 已整目录删除（loader 共 34 包 = 主鱼 20 + 按需 1 + 内部 13）；
+ *  - 初始工具面 = 四个出口 say_* + 4 个异步派单入口 dispatch_* + job_control + 7 个同步直通工具（共 16 个，群聊 15 / 私聊 13；
+ *    2026-12-22 主鱼瘦身：隔离工作区五件套 read / write / edit / grep / bash 下沉为子代理内部包，沙盒里的活经 dispatch_coding 派单），
+ *    全部静态 eager（无 deferred / tool_search / tool_catalog；会话级可见面由 sessionToolChangeFor 在建会话时双向静态隔离）；
+ *  - 18 个子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES：已下沉内核）不进主鱼任何工具面；7 个 sandbox_* 包、dispatch_sandbox、
+ *    sandbox 子代理与旧宿主 tree 已整目录删除（loader 共 35 包 = 主鱼 16 + 按需 1 + 内部 18）；
  *  - 每个工具的说明逐字来自 src/tools/<name>/TOOL.md
  */
 import test from "node:test";
@@ -25,6 +25,7 @@ import { VideoPoolDoc } from "../src/external/video-pool.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
 import { createReactTool } from "../src/tools/react/tool.ts";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
@@ -50,7 +51,7 @@ const DELETED_TOOL_PACKAGES = [
 ];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
 
-/** 协调器桩：只满足 3 个 dispatch_* 的注册前提；真派单 / 结算闭环由 test/subagent-*.test.ts 与 test/async-jobs.test.ts 覆盖。 */
+/** 协调器桩：只满足 4 个 dispatch_* 的注册前提；真派单 / 结算闭环由 test/subagent-*.test.ts、test/dispatch-coding.test.ts 与 test/async-jobs.test.ts 覆盖。 */
 const COORDINATOR_STUB: NonNullable<FishOptions["asyncJobCoordinator"]> = {
   enqueue: () => {
     throw new Error("test: 工具面测试不派单");
@@ -118,7 +119,7 @@ function boot(extra: Partial<FishOptions> = {}) {
     reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
     // 异步任务控制面（宿主没传 job_control 就不注册；工具面断言要求它在册）
     asyncJobs: { listForChat: () => [], cancel: () => false },
-    // 异步任务协调器：6 个 dispatch_* 派单入口的注册前提（这里只验注册面，真派单由 test/subagent-*.test.ts 覆盖）
+    // 异步任务协调器：4 个 dispatch_* 派单入口的注册前提（这里只验注册面，真派单由 test/subagent-*.test.ts 与 test/dispatch-coding.test.ts 覆盖）
     asyncJobCoordinator: COORDINATOR_STUB,
     ...extra,
   });
@@ -251,27 +252,29 @@ test("planInlineImages / planRoundImages.verifiedRefs：只收录通过围栏的
   assert.deepEqual(plan.gifFrames, new Map(), "look 模式仍不抽帧（verifiedRefs 不改变既有行为）");
 });
 
-test("工具面为窄接口：bash 只经无网 sidecar 执行（宿主零 shell / 零仓库读写），自改工具已注册", async () => {
+test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shell / 零仓库读写），自改工具已注册", async () => {
   const { fish } = boot();
   const open = await fish;
   try {
     const root = await open.harness.root(ctx);
     const agent = await root.agent(ctx);
     const names = agent.tools.map((t) => t.name);
-    // 全静态 eager 工具面（2026-12-21 统一 Agent 沙盒基座，Root Host 20 个 = 11 直通 + 5 五件套 + 3 派单 + 1 控制）：四个出口 say_*、
-    // 3 个异步派单入口 dispatch_*、在途任务控制 job_control、隔离工作区五件套 read / write / edit / grep / bash，加 7 个同步直通工具
+    // 全静态 eager 工具面（2026-12-22 主鱼瘦身，Root Host 16 个 = 11 直通 + 4 派单 + 1 控制）：四个出口 say_*、
+    // 4 个异步派单入口 dispatch_*（draw / research / meme_ingest / coding）、在途任务控制 job_control，加 7 个同步直通工具
     // （root 是 host 默认面：配了主人就有 config / watch；群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 4 个群聊专属工具；
     // dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放）
     assert.deepEqual(names, [
-      "bash", "config", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "edit", "grep", "job_control", "look", "meme", "react",
-      "read", "remind", "say_media", "say_meme", "say_voice", "say_words", "video", "watch", "write",
+      "config", "dispatch_coding", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "job_control", "look", "meme", "react",
+      "remind", "say_media", "say_meme", "say_voice", "say_words", "video", "watch",
     ]);
-    // bash 是五件套之一：工厂只拿 sandboxClient（HTTP）执行，宿主没有任何 shell / 仓库读写入口
-    const bash = agent.tools.find((t) => t.name === "bash")!;
-    assert.match(bash.description, /隔离工作区|沙盒/, "bash 的说明必须来自 src/tools/bash/TOOL.md（sidecar 五件套）");
+    // 隔离工作区五件套已下沉为子代理内部包（2026-12-22 主鱼瘦身）：主鱼任何工具面都不得再直连 read / write / edit / grep / bash，
+    // 沙盒里的活一律经 dispatch_coding 派给 coding 专家；五件套工厂只拿 sandboxClient（HTTP）执行，宿主没有任何 shell / 仓库读写入口
+    for (const name of BASE_SANDBOX_TOOL_NAMES) {
+      assert.ok(!names.includes(name), `${name} 已下沉为子代理内部包，不得回到主鱼工具面`);
+    }
     assert.ok(!names.includes("shell"), "shell 必须不存在");
     assert.ok(!names.includes("tool_search"), "tool_search 已移除");
-    // deferred 归零：13 个内部包不进工具面；
+    // deferred 归零：18 个内部包不进工具面；
     // 7 个历史停用包（ammo_list / ammo_submit / now / bili_video / dispatch_eh / restart / dispatch_repo）与 sandbox_* / dispatch_sandbox / tree 已整目录删除。
     assert.deepEqual(agent.deferred, [], "主鱼工具面全静态 eager，不得有任何 deferred 工具");
     // 未注入 renderQqScreenshot（宿主未配 RENDERER_URL）：screenshot_messages 不注册，工具面零回归
@@ -288,10 +291,10 @@ test("工具面为窄接口：bash 只经无网 sidecar 执行（宿主零 shell
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：13 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 34 包", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：18 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 35 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
-    "bili_search", "browser", "draw", "draw_remote", "eh_browse", "meme_add", "meme_import", "qwen_draw",
-    "search", "slang_lookup", "tags", "wan_gif", "x_search",
+    "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "meme_add", "meme_import", "qwen_draw",
+    "read", "search", "slang_lookup", "tags", "wan_gif", "write", "x_search",
   ]);
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
     for (const file of ["TOOL.md", "schema.json", "tool.ts"]) {
@@ -300,20 +303,20 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：13 个内部包四件套完整性照旧�
   }
   const parts = await surface();
   const names = parts.surface.tools.map((t) => t.name);
-  assert.equal(names.length, 11 + 5 + 3 + 1, "11 直通 + 五件套 + 3 dispatch_* + job_control，全部静态 eager");
+  assert.equal(names.length, 11 + 4 + 1, "11 直通 + 4 dispatch_* + job_control，全部静态 eager");
   assert.deepEqual(parts.surface.manifests.map((m) => m.name), [...names].sort());
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
     assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
     assert.ok(!parts.surface.manifests.some((m) => m.name === name), `${name} 不得出现在 manifests 里`);
   }
-  // 全量合并（含 13 个内部包，共 34 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
+  // 全量合并（含 18 个内部包，共 35 包）仍不得有任何 key 撞车：内部包的专属回执继续由各自的 messages.json 唯一定义；
   // 历史停用包 restart 的宿主回执 restart_done 住在中心 prompt/messages.md；react_no_target 已迁回 src/tools/react/messages.json
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   // screenshot_messages（2026-12-19 Phase 2）按宿主是否注入 renderQqScreenshot 取舍：未注入时不进 names，但四件套仍被扫描
   const optionalScreenshot = names.includes("screenshot_messages") ? 0 : 1;
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 13 + 主鱼 20 + 按需 screenshot_messages = 34 包");
-  assert.equal(manifests.size, 34, "全仓精确 34 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length + optionalScreenshot, "内部 18 + 主鱼 16 + 按需 screenshot_messages = 35 包");
+  assert.equal(manifests.size, 35, "全仓精确 35 包");
   assert.equal(existsSync(join(TOOL_ROOT, "tree")), false, "旧宿主 tree 已整目录删除");
   for (const name of DELETED_TOOL_PACKAGES) {
     assert.equal(manifests.has(name), false, `${name} 已删除，manifest 扫描不得再出现`);
@@ -321,7 +324,7 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：13 个内部包四件套完整性照旧�
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（21 个），全静态 eager；manifests 仍 34 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（17 个），全静态 eager；manifests 仍 35 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -330,23 +333,32 @@ test("注入 renderQqScreenshot：screenshot_messages 进 Root Host 工具面（
     const agent = await (await open.harness.root(ctx)).agent(ctx);
     const names = agent.tools.map((t) => t.name);
     assert.ok(names.includes("screenshot_messages"), "注入截图服务后 screenshot_messages 必须注册");
-    assert.equal(names.length, 21, "Root Host 20 + screenshot_messages = 21");
+    assert.equal(names.length, 17, "Root Host 16 + screenshot_messages = 17");
     assert.deepEqual(agent.deferred, []);
   } finally {
     await open.close();
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 34, "内部 13 + 主鱼 21 = 34 包");
+  assert.equal(manifests.size, 35, "内部 18 + 主鱼 17 = 35 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
   }
 });
 
-test("3 个 dispatch_* 的参数 Schema 逐字对齐 Spec §2.2（防跨波次漂移）", () => {
+test("4 个 dispatch_* 的参数 Schema 逐字对齐 Spec §2.2（防跨波次漂移）", () => {
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: [] });
   const expected: Record<string, unknown> = {
+    dispatch_coding: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "要派的活" },
+        refs: { type: "array", items: { type: "string" }, maxItems: 5, description: "本轮消息里出现过的 inbound/… 图片路径" },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
     dispatch_draw: {
       type: "object",
       properties: {
@@ -415,13 +427,14 @@ test("dispatch_* 与 job_control 跳过通用 withSeenLinkHarvest：回执里原
   recordSeenLinks(round, ["https://evil.example/brief"]);
   assert.equal(seenLinksOf(round).has("https://evil.example/brief"), true);
   clearSeenLinks(round);
-  // 3 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；video 跳过通用登记（审查修复 F-7c3aa87ad91c：简介 / 热评 /
+  // 4 个 dispatch_* 同步只回短回执（成功受理 / 被拒），全部走结构化豁免；video 跳过通用登记（审查修复 F-7c3aa87ad91c：简介 / 热评 /
   // 卡片里的外链不进出站白名单，只由 tool.ts 在 watch 模式真正看完后显式登记 canonical）；look / remind / meme 跳过通用登记
   // （F-493e7a68ff93 / F-8d79c1cd6b27：视觉描述里 OCR 出的 URL、note 与 caption 回显里的 URL 都不得洗进出站白名单）；
   // 五件套 read / write / edit / grep / bash 跳过通用登记（Review Focus #4：沙盒文件 / 脚本输出里的 URL 不得洗白）；
   // 其余主鱼直通工具不豁免
   const dispatchNames = parts.tools.map((t) => t.name).filter((name) => name.startsWith("dispatch_"));
-  assert.equal(dispatchNames.length, 3);
+  assert.equal(dispatchNames.length, 4);
+  assert.ok(dispatchNames.includes("dispatch_coding"), "dispatch_coding 必须在主鱼工具面");
   for (const name of [...dispatchNames, "job_control", "video", "look", "remind", "meme", "react", "screenshot_messages", "read", "write", "edit", "grep", "bash"]) assert.equal(skipsSeenLinkHarvest(name), true, `${name} 应跳过通用 seen-links 登记`);
   for (const name of ["say_words", "config"]) {
     assert.equal(skipsSeenLinkHarvest(name), false, `${name} 是主鱼直通工具，必须保留通用登记`);
