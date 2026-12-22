@@ -87,7 +87,7 @@ export function outboundOriginOf(key: string): ChatlogOrigin {
   if (/^(?:cmd[-:]|opener:)/.test(key)) return "cmd";
   if (key.includes(":look-metadata:")) return "metadata";
   if (key.startsWith("dispatch-coding:")) return "coding";
-  if (/^dispatch-/.test(key) || /:(?:draw_remote(?:_fail)?|qwengen|wangif):/.test(key)) return "subagent";
+  if (/^(?:dispatch-|news:)/.test(key) || /:(?:draw_remote(?:_fail)?|qwengen|wangif):/.test(key)) return "subagent";
   if (/^(?:busy|working|stage|restart-done|weekly):/.test(key)) return "system";
   return "say";
 }

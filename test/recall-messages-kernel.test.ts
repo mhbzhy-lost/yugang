@@ -270,6 +270,7 @@ test("emit.ts 按 outbox key 前缀标注 origin：命令回执 / look 元数据
       ["dispatch-research:qq:group:42:job1", "subagent"],
       ["dispatch-eh:qq:group:42:job1", "subagent"],
       ["dispatch-news:qq:group:42:job1", "subagent"],
+      ["news:2026-12-22:42", "subagent"],
       ["7:draw_remote:1:a.png", "subagent"],
       ["qq:group:42:draw_remote_fail:1", "subagent"],
       ["7:qwengen:1", "subagent"],
