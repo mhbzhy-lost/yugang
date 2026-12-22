@@ -12,7 +12,6 @@ import {
   resolveSandboxConfigPath,
   validateExecRequest,
   validateScopeDir,
-  validateSessionId,
 } from "../src/sandbox/policy.ts";
 
 const EXAMPLE_CONFIG = fileURLToPath(new URL("../config/sandbox/config.example.json", import.meta.url));
@@ -173,33 +172,25 @@ test("buildWhitelistBinDir 生成 0555 exec wrapper 保留真实目标 argv[0] �
   assert.equal(out, `${fakeTool}|arg42`);
 });
 
-test("validateScopeDir 接受会话沙盒目录、系统目录及 Task 1–2 过渡期旧 hex ID", () => {
+test("validateScopeDir 仅接受合法会话沙盒目录与系统目录（拒绝旧 hex ID 与越界）", () => {
   assert.equal(validateScopeDir("qq_group_123456"), "qq_group_123456");
   assert.equal(validateScopeDir("qq_private_10001"), "qq_private_10001");
   assert.equal(validateScopeDir("wechat_private_h" + "a".repeat(32)), "wechat_private_h" + "a".repeat(32));
   assert.equal(validateScopeDir("_system_news_0123456789abcdef"), "_system_news_0123456789abcdef");
-  // Task 1–2 过渡期兼容旧 16–64 位 hex sessionId
-  assert.equal(validateScopeDir("0123456789abcdef"), "0123456789abcdef");
-  assert.throws(() => validateScopeDir("short"), /scopeDir|sessionId/);
-  assert.throws(() => validateScopeDir("qq_group_ABC"), /scopeDir|sessionId/);
-  assert.throws(() => validateScopeDir("../qq_group_123"), /scopeDir|sessionId/);
-  assert.throws(() => validateScopeDir("qq/group/123"), /scopeDir|sessionId/);
-});
-
-test("validateSessionId 仅接受合法 scopeDir / 过渡期 16-64 位小写字母数字", () => {
-  assert.equal(validateSessionId("0123456789abcdef"), "0123456789abcdef");
-  assert.throws(() => validateSessionId("short"), /sessionId|scopeDir/);
-  assert.throws(() => validateSessionId("0123456789ABCDEF"), /sessionId|scopeDir/);
-  assert.throws(() => validateSessionId("../0123456789abcdef"), /sessionId|scopeDir/);
+  assert.throws(() => validateScopeDir("0123456789abcdef"), /scopeDir/);
+  assert.throws(() => validateScopeDir("short"), /scopeDir/);
+  assert.throws(() => validateScopeDir("qq_group_ABC"), /scopeDir/);
+  assert.throws(() => validateScopeDir("../qq_group_123"), /scopeDir/);
+  assert.throws(() => validateScopeDir("qq/group/123"), /scopeDir/);
 });
 
 test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
   const policy = parseSandboxPolicy(JSON.parse(readFileSync(EXAMPLE_CONFIG, "utf8")), { checkExecutable: () => true });
-  const validSession = "a1b2c3d4e5f60718";
+  const validScope = "qq_group_123456";
 
   const ok = validateExecRequest(
     {
-      sessionId: validSession,
+      scopeDir: validScope,
       command: "python3 calc.py",
       files: [{ name: "calc.py", content: "print(1)" }],
       timeoutMs: 99_999,
@@ -210,16 +201,16 @@ test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
   assert.equal(ok.files.length, 1);
 
   const clampedLow = validateExecRequest(
-    { sessionId: validSession, command: "printf ok", timeoutMs: 10 },
+    { scopeDir: validScope, command: "printf ok", timeoutMs: 10 },
     policy.limits,
   );
   assert.equal(clampedLow.timeoutMs, 1000);
 
-  assert.throws(() => validateExecRequest({ sessionId: validSession, command: "   " }, policy.limits), /command/);
+  assert.throws(() => validateExecRequest({ scopeDir: validScope, command: "   " }, policy.limits), /command/);
   assert.throws(
     () =>
       validateExecRequest(
-        { sessionId: validSession, command: "printf ok", files: [{ name: "../x.py", content: "1" }] },
+        { scopeDir: validScope, command: "printf ok", files: [{ name: "../x.py", content: "1" }] },
         policy.limits,
       ),
     /文件名/,
@@ -227,7 +218,7 @@ test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
   assert.throws(
     () =>
       validateExecRequest(
-        { sessionId: validSession, command: "printf ok", files: [{ name: ".bashrc", content: "1" }] },
+        { scopeDir: validScope, command: "printf ok", files: [{ name: ".bashrc", content: "1" }] },
         policy.limits,
       ),
     /文件名/,
@@ -236,7 +227,7 @@ test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
     () =>
       validateExecRequest(
         {
-          sessionId: validSession,
+          scopeDir: validScope,
           command: "printf ok",
           files: [
             { name: "a.py", content: "1" },
@@ -250,7 +241,7 @@ test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
   assert.throws(
     () =>
       validateExecRequest(
-        { sessionId: validSession, command: "x".repeat(policy.limits.maxScriptBytes + 1) },
+        { scopeDir: validScope, command: "x".repeat(policy.limits.maxScriptBytes + 1) },
         policy.limits,
       ),
     /大小超限/,

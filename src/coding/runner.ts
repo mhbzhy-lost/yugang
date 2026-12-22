@@ -14,8 +14,10 @@
  */
 import type { AssistantMessage, ImageContent, Message, Tool, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import type { BrowserClient } from "../browser/client.ts";
+import { chatSandboxDirOf, chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { extractLinks, normalizeSeenUrl } from "../egress/seen-links.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
@@ -28,8 +30,7 @@ import { AGENTS_ROOT } from "../paths.ts";
 import { localDay } from "../records/usage.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { SubagentModelRef, SubagentModels, SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
-import { fenceReadablePath } from "../tools/fs-shared.ts";
-import { sandboxSessionIdOf, validateExportPath } from "../tools/sandbox-shared.ts";
+import { validateExportPath } from "../tools/sandbox-shared.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle, type PromptSet } from "../prompt/index.ts";
 import { buildCodingTools, createCodingToolTracker } from "./tools.ts";
 
@@ -58,7 +59,7 @@ const MD_IMAGE_RE = /!\[[^\]\n]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
 /** 与 egress/seen-links 的 extractLinks 同款 URL 原子。 */
 const URL_ATOM_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/gi;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-const FENCED_FIRST_SEGMENTS: ReadonlySet<string> = new Set(["browser", "meme-inbox"]);
+const FENCED_FIRST_SEGMENTS: ReadonlySet<string> = new Set(["meme-inbox"]);
 const MIME_OF_EXT: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -89,6 +90,7 @@ export interface RunCodingTurnInput {
   readonly prompts: PromptSet;
   readonly agentsRoot?: string;
   readonly mediaRoot: string;
+  readonly sandboxRoot?: string;
   readonly sandboxClient?: SandboxClient;
   readonly browserEnabled?: boolean;
   readonly browserClient?: BrowserClient;
@@ -307,20 +309,48 @@ export function shouldRenderMarkdownCard(markdown: string, hasInlineImages: bool
   return [...markdown].length > CODING_CARD_CHARS_THRESHOLD;
 }
 
+function readBoundedFile(path: string, maxBytes: number): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    return undefined;
+  }
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) return undefined;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
- * 从回答 Markdown 里收集沙盒产图：只认结构合法的沙盒相对路径（拒绝绝对路径 / `..` / 反斜杠 / 带 scheme /
- * `sandbox:` 前缀 / 出口围栏目录 browser、meme-inbox），仅从当前 scopeKey 的沙盒会话 `readBinary`，
- * `sniffImageMagic` 核验真实图片魔数后才转 data URL；去重 ≤ 8 张、单张 ≤ 4 MiB、累计 ≤ 8 MiB，超限与不合法一律静默丢弃。
+ * 从回答 Markdown 里本地直读当前会话沙盒产图（零 HTTP 搬运）：
+ * 放开本会话 `browser/<runId>/step-NN.png`，仍硬拦 `meme-inbox/`、软链与路径越界。
  */
-export async function extractInlineSandboxImages(
+export function extractInlineSandboxImages(
   markdown: string,
-  client: SandboxClient | undefined,
-  scopeKey: string,
-  signal?: AbortSignal,
-): Promise<Record<string, string>> {
+  chatSandboxRootDir: string | undefined,
+): Record<string, string> {
   const out: Record<string, string> = {};
-  if (!client || !markdown) return out;
-  const sessionId = sandboxSessionIdOf(scopeKey);
+  if (!chatSandboxRootDir || !markdown) return out;
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(resolve(chatSandboxRootDir));
+  } catch {
+    return out;
+  }
   const seen = new Set<string>();
   let totalBytes = 0;
   for (const match of markdown.matchAll(MD_IMAGE_RE)) {
@@ -335,32 +365,45 @@ export async function extractInlineSandboxImages(
     } catch {
       continue;
     }
-    if (FENCED_FIRST_SEGMENTS.has(path.split("/")[0] ?? "")) continue;
-    let data: Buffer;
+    if (FENCED_FIRST_SEGMENTS.has((path.split("/")[0] ?? "").toLowerCase())) continue;
+    const full = resolve(canonicalRoot, path);
+    if (full !== canonicalRoot && !full.startsWith(canonicalRoot + sep)) continue;
+    let realPath: string;
     try {
-      data = (await client.readBinary({ sessionId, path }, signal)).data as Buffer;
+      const st = lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > CODING_INLINE_IMAGE_MAX_BYTES) continue;
+      realPath = realpathSync(full);
     } catch {
       continue;
     }
-    if (data.byteLength === 0 || data.byteLength > CODING_INLINE_IMAGE_MAX_BYTES || totalBytes + data.byteLength > CODING_INLINE_IMAGES_TOTAL_BYTES) continue;
+    if (realPath !== canonicalRoot && !realPath.startsWith(canonicalRoot + sep)) continue;
+    const data = readBoundedFile(realPath, CODING_INLINE_IMAGE_MAX_BYTES);
+    if (!data || data.byteLength === 0 || totalBytes + data.byteLength > CODING_INLINE_IMAGES_TOTAL_BYTES) continue;
     const sniffed = sniffImageMagic(data.subarray(0, 32));
     const mime = sniffed ? MIME_OF_EXT[sniffed.ext] : undefined;
     if (!mime) continue;
     totalBytes += data.byteLength;
-    out[raw] = `data:${mime};base64,${Buffer.from(data).toString("base64")}`;
+    out[raw] = `data:${mime};base64,${data.toString("base64")}`;
   }
   return out;
 }
 
 /* ───────────── 视觉桥接 ───────────── */
 
-/** 围栏 + 压图：媒体相对路径 → 直传 ImageContent；任一步失败返回 undefined（调用方在 user 帧标注）。 */
-async function loadImageContent(mediaRoot: string, ref: string, signal?: AbortSignal): Promise<ImageContent | undefined> {
+/** 围栏 + 压图：优先本会话沙盒，7 天非禁区旧路径只读回退 `mediaRoot`。 */
+async function loadImageContent(
+  chatRoot: string | undefined,
+  legacyMediaRoot: string,
+  ref: string,
+  signal?: AbortSignal,
+): Promise<ImageContent | undefined> {
   const rel = ref.trim().replace(/^\.\//, "").replace(/^sandbox:/, "").replace(/^\/+/, "");
   if (!rel) return undefined;
-  const fence = fenceReadablePath(mediaRoot, join(mediaRoot, rel));
-  if (!fence.ok) return undefined;
-  const shrunk = await shrinkForModelAsync({ file: fence.real, ...(signal ? { signal } : {}) });
+  const resolved = chatRoot
+    ? resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: rel })
+    : resolveChatOrLegacyReadable({ chatRoot: legacyMediaRoot, relPath: rel });
+  if (!resolved.ok) return undefined;
+  const shrunk = await shrinkForModelAsync({ file: resolved.real, ...(signal ? { signal } : {}) });
   return shrunk.ok ? { type: "image", data: shrunk.buffer.toString("base64"), mimeType: shrunk.mimeType } : undefined;
 }
 
@@ -376,7 +419,13 @@ function viewableRefsOf(input: RunCodingTurnInput): string[] {
 }
 
 /** 本轮 user 帧：问题 + 引用消息 +（纯文本模型）【可看图片】清单 +（视觉模型）ImageContent。 */
-async function buildUserFrame(input: RunCodingTurnInput, viewableRefs: readonly string[], supportsImage: boolean, signal?: AbortSignal): Promise<UserFrame> {
+async function buildUserFrame(
+  input: RunCodingTurnInput,
+  chatRoot: string | undefined,
+  viewableRefs: readonly string[],
+  supportsImage: boolean,
+  signal?: AbortSignal,
+): Promise<UserFrame> {
   const quoted = input.quoted;
   const quotedImages = quoted?.images ?? [];
   const ownImages = input.ownImages ?? [];
@@ -389,7 +438,7 @@ async function buildUserFrame(input: RunCodingTurnInput, viewableRefs: readonly 
   const images: ImageContent[] = [];
   if (supportsImage) {
     for (const ref of viewableRefs) {
-      const image = await loadImageContent(input.mediaRoot, ref, signal);
+      const image = await loadImageContent(chatRoot, input.mediaRoot, ref, signal);
       if (image) images.push(image);
       else failedImages.push(ref);
     }
@@ -452,15 +501,18 @@ async function runAttempt(
     currentDate: localDay(shared.now()),
     visionNote: supportsImage ? pack.visionNotes.native : pack.visionNotes.look,
   });
+  const scopeDir = chatSandboxDirOf(input.chatKey);
+  const chatRoot = chatSandboxRoot(effectiveSandboxRoot(input.sandboxRoot, input.mediaRoot), input.chatKey);
   // 每个 attempt 按当前模型能力重建工具面与 user 帧（视觉 → 文本 / 文本 → 视觉异构兜底）
   const tools = buildCodingTools({
     specs: pack.bundle.tools,
     chatKey: input.chatKey,
     scopeKey: input.scopeKey,
+    ...(scopeDir ? { scopeDir } : {}),
+    ...(chatRoot ? { chatSandboxRoot: chatRoot } : {}),
     searchRoundKey: shared.searchRoundKey,
     mediaRoot: input.mediaRoot,
     ...(input.sandboxClient ? { sandboxClient: input.sandboxClient } : {}),
-    initialMediaRefs: viewableRefs,
     textOnly: !supportsImage,
     viewableMediaRefs: viewableRefs,
     prompts: input.prompts,
@@ -479,7 +531,7 @@ async function runAttempt(
     ...(input.extraSecrets !== undefined ? { extraSecrets: input.extraSecrets } : {}),
     tracker,
   });
-  const frame = await buildUserFrame(input, viewableRefs, supportsImage, shared.signal);
+  const frame = await buildUserFrame(input, chatRoot, viewableRefs, supportsImage, shared.signal);
   const userMessage: UserMessage = { role: "user", content: frame.content, timestamp: shared.now() };
   const messages: Message[] = [...input.history, userMessage];
   const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
@@ -649,7 +701,8 @@ export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodin
     if (!fullMarkdown) {
       return finish("failed", "empty_answer");
     }
-    const inlineImages = await extractInlineSandboxImages(fullMarkdown, input.sandboxClient, input.scopeKey, signal);
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(input.sandboxRoot, input.mediaRoot), input.chatKey);
+    const inlineImages = extractInlineSandboxImages(fullMarkdown, chatRoot);
     const sanitizedPlainText = filterUnverifiedUrls(sanitizeCodingPlainText(fullMarkdown, secrets), allowedUrlSet(input, tracker.verifiedUrls));
     return {
       status: "ok",

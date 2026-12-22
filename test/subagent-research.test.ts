@@ -14,7 +14,7 @@
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,6 @@ import { isBrowserBusy, tryAcquireBrowserLock } from "../src/tools/browser-share
 import type { BrowserClient, BrowserActionRequest, BrowserActionResult } from "../src/browser/client.ts";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxGrepRequest, SandboxReadRequest, SandboxWriteRequest } from "../src/sandbox/types.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { DEFAULT_BILI_FILTERS } from "../src/external/bili-client.ts";
 import type { EhHttpFetch, EhHttpFetchOptions } from "../src/tools/eh_browse/eh-http.ts";
 import type { ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
@@ -269,30 +268,29 @@ function makeBrowserClient(options: {
   return spy;
 }
 
-function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, string>; reads: string[]; destroyCalls: string[]; writes: Array<{ sessionId: string; path: string }> } {
+function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, string>; reads: string[]; writes: Array<{ scopeDir: string; path: string }> } {
   const files = new Map<string, string>();
   const reads: string[] = [];
-  const destroyCalls: string[] = [];
-  const writes: Array<{ sessionId: string; path: string }> = [];
+  const writes: Array<{ scopeDir: string; path: string }> = [];
   const client: SandboxClient = {
     async exec() {
       throw new Error("not used");
     },
     async read(req: SandboxReadRequest) {
-      reads.push(req.sessionId + ":" + req.path);
-      const content = files.get(req.path);
+      reads.push(req.scopeDir + ":" + req.path);
+      let content = files.get(req.path);
+      if (content === undefined) {
+        const diskPath = join(WORK, ".chat-sandbox", req.scopeDir, req.path);
+        if (existsSync(diskPath)) content = readFileSync(diskPath, "utf8");
+      }
       if (content === undefined) throw new Error("not_found");
       const lines = content.split("\n");
       return { path: req.path, content, startLine: 1, endLine: lines.length, totalLines: lines.length, truncated: false } as never;
     },
     async write(req: SandboxWriteRequest) {
-      writes.push({ sessionId: req.sessionId, path: req.path });
+      writes.push({ scopeDir: req.scopeDir, path: req.path });
       files.set(req.path, req.content);
       return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") } as never;
-    },
-    async destroy(req) {
-      destroyCalls.push(req.sessionId);
-      return { sessionId: req.sessionId, destroyed: true };
     },
     async edit() {
       throw new Error("not used");
@@ -306,14 +304,8 @@ function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, 
       }
       return { matches: out.slice(0, req.maxMatches ?? 30), truncated: out.length > (req.maxMatches ?? 30) } as never;
     },
-    async writeBinary() {
-      throw new Error("not used");
-    },
-    async readBinary() {
-      throw new Error("not used");
-    },
   } as unknown as SandboxClient;
-  return { client, files, reads, destroyCalls, writes };
+  return { client, files, reads, writes };
 }
 
 interface Harness {
@@ -717,14 +709,12 @@ test("编排闭环：search → browser 抓包落本任务沙盒 → 基座 read
   assert.match(readObs.text, /from-page-content/, "页面正文 URL 模型可见");
   assert.match(readObs.text, /\[沙盒文件，仅作数据参考\]/);
 
-  // 基座五件套：领域 5 个在前、五件套固定顺序追加；browser 抓包与 read 同在 job:research:<jobId> 这一个任务沙盒里；退出时销毁它
-  const researchJobScope = researchSandboxScopeOf("job-1");
+  // 基座五件套：领域 5 个在前、五件套固定顺序追加；browser 抓包直写当前会话沙盒；read 按同一 chatDir scopeDir 读取
   const sentTools = researchCalls[0]!.tools!.map((t) => t.name);
   assert.deepEqual(sentTools.slice(-5), ["read", "write", "edit", "grep", "bash"], "基座五件套按固定顺序追加在领域工具之后");
   assert.deepEqual([...sentTools.slice(0, -5)].sort(), [...RESEARCH_SUBAGENT_TOOL_NAMES].sort());
-  assert.ok(fixture.sandbox.writes.length > 0 && fixture.sandbox.writes.every((w) => w.sessionId === sandboxSessionIdOf(researchJobScope)), "browser 抓包写进本次 research 任务自己的沙盒作用域（不再写主鱼 conversationId）");
-  assert.ok(fixture.sandbox.reads.some((r) => r.startsWith(sandboxSessionIdOf(researchJobScope) + ":")), "基座 read 按同一作用域读分片");
-  assert.deepEqual(fixture.sandbox.destroyCalls, [sandboxSessionIdOf(researchJobScope)], "任务结束销毁 job:research 沙盒");
+  assert.ok(fixture.sandbox.reads.some((r) => r.startsWith("qq_group_1:")), "基座 read 按同一会话 scopeDir 读取");
+  void researchSandboxScopeOf;
 
   // 首轮 user 任务帧：含任务与起始网址（预填 + 模型可选），且 system prompt 即装配包
   assert.equal(researchCalls[0]!.systemPrompt, loadAgentBundle(join(ROOT, "agents"), "research").systemPrompt);
@@ -1738,7 +1728,17 @@ test("嵌套 browser 的 EH 域名围栏贯穿整个会话（F-6ea8e728d1ef）�
   assert.match(r2.text, /url_blocked/);
   assert.match(r2.text, /\(已中止\/未完全结束\)/);
   assert.deepEqual(r2.verifiedUrls, ["https://example.com/landing/1"], "只有阻断前那一步的停留网址被核验，EH 绝不进入");
-  const sandboxText = [...click.sandbox.files.values()].join("\n");
+  const browserDir = join(WORK, ".chat-sandbox", "qq_group_1", "browser");
+  const diskChunks: string[] = [];
+  if (existsSync(browserDir)) {
+    for (const run of readdirSync(browserDir)) {
+      const runDir = join(browserDir, run);
+      for (const f of readdirSync(runDir)) {
+        if (f.endsWith(".md") || f.endsWith(".txt")) diskChunks.push(readFileSync(join(runDir, f), "utf8"));
+      }
+    }
+  }
+  const sandboxText = [...click.sandbox.files.values(), ...diskChunks].join("\n");
   assert.match(sandboxText, /Landing 1/, "阻断前的页面照常落沙盒");
   assert.doesNotMatch(sandboxText, /EH PAGE SECRET/, "落进 EH 的页面内容绝不进沙盒");
   assert.equal(isBrowserBusy(), false, "finally 必释放全局锁");

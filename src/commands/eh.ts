@@ -318,6 +318,7 @@ export interface EhCommandDeps {
   readonly getFish: () => Fish;
   readonly drainLoop: () => Promise<void>;
   readonly mediaRoot: string;
+  readonly sandboxRoot?: string;
   readonly agentsRoot?: string;
   readonly browserEnabled?: () => boolean;
   readonly ehChainOf?: (chatKey: string) => readonly SubagentModelRef[];
@@ -427,6 +428,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     const bundle = cachedEhBundle(deps.agentsRoot ?? AGENTS_ROOT);
     const result = await (deps.runSubagent ?? runEhSubagent)({
       conversationId: String(conv.id),
+      chatKey: msg.chatKey,
       jobId,
       task,
       ...(url !== undefined ? { url } : {}),
@@ -436,6 +438,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       deps: {
         prompts: fish.prompts,
         mediaRoot: deps.mediaRoot,
+        ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
         ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled } : {}),
         ...(deps.ehFetch ? { ehFetch: deps.ehFetch } : {}),
         ...(deps.sandboxUrl !== undefined ? { sandboxUrl: deps.sandboxUrl } : {}),

@@ -11,7 +11,6 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
-  rmSync,
 } from "node:fs";
 import { isAbsolute, join, posix, resolve, sep } from "node:path";
 import type { SandboxLimits } from "./types.ts";
@@ -286,22 +285,6 @@ export class WorkspaceManager {
       }
     }
     return removed;
-  }
-
-  /**
-   * 过渡期显式销毁会话（Task 3 删除 /session/destroy 端点时一并移除）。
-   * 活跃会话抛 session_busy；未知 sessionId 幂等返回 false。
-   */
-  destroySession(sessionId: string): boolean {
-    const id = validateScopeDir(sessionId);
-    const entry = this.sessions.get(id);
-    if (!entry) return false;
-    if (entry.activeCount > 0) {
-      throw new SandboxFsError("session_busy", "会话仍有运行中的命令或文件传输，暂不可销毁");
-    }
-    rmSync(entry.dir, { recursive: true, force: true });
-    this.sessions.delete(id);
-    return true;
   }
 
   private evictOldestIdle(): boolean {

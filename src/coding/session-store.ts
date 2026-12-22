@@ -30,13 +30,10 @@ export interface CodingSessionStoreOptions {
   readonly maxSessions?: number;
   /** 时钟注入（缺省 Date.now），供单测推进闲置时间。 */
   readonly now?: () => number;
-  /** 会话被 reset / 闲置到期 / LRU 淘汰时异步销毁其沙盒作用域；可返回 Promise，拒绝被吞掉。 */
-  readonly onDestroyScope?: (scopeKey: string) => void;
 }
 
 export interface CodingResetResult {
   readonly hadHistory: boolean;
-  readonly destroyedScopeKey?: string;
 }
 
 interface SessionState {
@@ -122,7 +119,6 @@ export class CodingSessionStore {
   private readonly maxChars: number;
   private readonly maxSessions: number;
   private readonly now: () => number;
-  private readonly onDestroyScope: ((scopeKey: string) => void) | undefined;
   /** 独立于 LRU 表的单调计数器：只增不减，淘汰后永不复用旧 epoch。 */
   private nextEpoch = 1;
 
@@ -130,19 +126,16 @@ export class CodingSessionStore {
     this.maxChars = Math.max(1, Math.floor(options.maxChars ?? CODING_HISTORY_MAX_CHARS_DEFAULT));
     this.maxSessions = Math.max(1, Math.floor(options.maxSessions ?? CODING_SESSION_MAX_DEFAULT));
     this.now = options.now ?? (() => Date.now());
-    this.onDestroyScope = options.onDestroyScope;
   }
 
   /**
-   * 取本轮起点：闲置超过 idleResetMs 则销毁旧 scope、换新 epoch、清空历史（expiredReset=true）；
-   * 否则复用现有 epoch 与历史。返回后该会话标 active（免被 LRU 淘汰），直到同 epoch 的 releaseTurn。
+   * 取本轮起点：闲置超过 idleResetMs 则换新 epoch、清空历史（expiredReset=true）；不删除持久沙盒文件。
    */
   prepareTurn(chatKey: string, idleResetMs: number): CodingSessionSnapshot {
     const now = this.now();
     let session = this.sessions.get(chatKey);
     let expiredReset = false;
     if (session && idleResetMs > 0 && now - session.lastTouchedAt > idleResetMs) {
-      this.destroyScope(session.scopeKey);
       this.sessions.delete(chatKey);
       session = undefined;
       expiredReset = true;
@@ -202,17 +195,15 @@ export class CodingSessionStore {
     const session = this.sessions.get(chatKey);
     if (!session || session.epoch !== epoch) return false;
     this.sessions.delete(chatKey);
-    this.destroyScope(session.scopeKey);
     return true;
   }
 
-  /** `/coding new`：丢弃该 chatKey 的会话并异步销毁其沙盒作用域；下次 prepareTurn 拿到全新 epoch。 */
+  /** `/coding new`：仅清空该 chatKey 的 Message[] 并递增 epoch，绝不删除持久沙盒文件。 */
   reset(chatKey: string): CodingResetResult {
     const session = this.sessions.get(chatKey);
     if (!session) return { hadHistory: false };
     this.sessions.delete(chatKey);
-    this.destroyScope(session.scopeKey);
-    return { hadHistory: session.messages.length > 0, destroyedScopeKey: session.scopeKey };
+    return { hadHistory: session.messages.length > 0 };
   }
 
   size(): number {
@@ -225,7 +216,6 @@ export class CodingSessionStore {
     for (const session of this.sessions.values()) {
       if (session.active) continue;
       this.sessions.delete(session.chatKey);
-      this.destroyScope(session.scopeKey);
       return;
     }
   }
@@ -234,18 +224,5 @@ export class CodingSessionStore {
   private touch(chatKey: string, session: SessionState): void {
     this.sessions.delete(chatKey);
     this.sessions.set(chatKey, session);
-  }
-
-  /** 异步触发销毁：不等待、不抛错（销毁失败由 destroySandboxScope 自行容错）。 */
-  private destroyScope(scopeKey: string): void {
-    if (!this.onDestroyScope) return;
-    try {
-      const result = this.onDestroyScope(scopeKey) as unknown;
-      if (result && typeof (result as Promise<void>).then === "function") {
-        (result as Promise<void>).catch(() => {});
-      }
-    } catch {
-      // 销毁作用域失败不影响会话生命周期
-    }
   }
 }

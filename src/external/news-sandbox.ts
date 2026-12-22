@@ -11,7 +11,6 @@
  */
 import { splitUtf8ByBytes } from "../browser/sandbox-sink.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
-import { sandboxSessionIdOf } from "../tools/sandbox-shared.ts";
 import {
   NEWS_DAY_HEADER_PREFIX,
   formatNewsCandidateLine,
@@ -165,13 +164,12 @@ function renderIndexFile(layout: Omit<NewsSandboxLayout, "indexFile">, options: 
  */
 export async function writeNewsCandidatesToSandbox(
   sandboxClient: SandboxClient,
-  scopeKey: string,
+  scopeDir: string,
   candidates: NewsCandidateInput,
   options: NewsSandboxWriteOptions = {},
 ): Promise<NewsSandboxLayout> {
-  const sidecarSessionId = sandboxSessionIdOf(scopeKey);
   const write = async (path: string, content: string): Promise<void> => {
-    await sandboxClient.write({ sessionId: sidecarSessionId, path, content }, options.signal);
+    await sandboxClient.write({ scopeDir, path, content }, options.signal);
   };
 
   const topics: NewsSandboxTopic[] = [];

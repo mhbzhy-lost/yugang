@@ -92,18 +92,12 @@ export interface SubagentOutcome {
  */
 export interface CleanSubagentSandboxOptions {
   readonly client?: SandboxClient;
-  /** 任务作用域键；缺省 `subagentSandboxScopeOf(agentName, randomUUID())`（`job:<agent>:<runId>`，news 为 `run:news:<runId>`）。 */
-  readonly scopeKey?: string;
-  readonly mediaRoot?: string;
-  /** 任务帧附带的初始合法媒体相对路径（如 inbound/*、eh/*），在首次 bash 时懒同步进任务沙盒。 */
-  readonly initialMediaRefs?: readonly string[];
-  /**
-   * 默认 true：runCleanSubagent 退出时 finally 自动 `destroySandboxScope`（独立 5s 超时 signal，不复用已 aborted 的 runSignal，
-   * 遇 409 session_busy 退避 250ms 重试 1 次）；无论 ok / failed / aborted / 抛错都回收。
-   */
-  readonly destroyOnExit?: boolean;
-  /** 默认 false：仅对需要回注 / 交付沙盒成品的子代理（eh / research）开启结算前自动产物收获，draw / meme-ingest / news 不开启，避免无消费方孤儿文件落盘。 */
-  readonly harvestArtifacts?: boolean;
+  /** 沙盒作用域目录名 `<chatDir>` 或 `_system_<kind>_<hash>`（同会话零拷贝共享；缺失则不挂五件套）。 */
+  readonly scopeDir?: string;
+  /** 宿主机侧对应的持久沙盒根路径（用于只读收集总结中引用的产物，不经 HTTP 搬运）。 */
+  readonly chatSandboxRoot?: string;
+  /** 默认 false：仅对需要回注 / 交付沙盒成品的子代理（eh / research）开启总结引用产物只读收集。 */
+  readonly collectArtifacts?: boolean;
 }
 
 /** pi-ai `ModelRef` 子集：provider + modelId，经 `models.getModel()` 解析成带凭据与代理的 `Model`。 */

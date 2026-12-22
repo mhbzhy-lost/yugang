@@ -21,12 +21,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { chatSandboxDirOf } from "../channel/chat-sandbox.ts";
 import type { BrowserContentKind } from "./client.ts";
 import { redactSecrets } from "../media/draw-remote/redact.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
-import { sandboxSessionIdOf } from "../tools/sandbox-shared.ts";
 
 const DEFAULT_CAPTURE_MAX_CHARS = 200_000;
 const DEFAULT_MAX_CHUNK_BYTES = 15_000;
@@ -421,7 +421,9 @@ function writeFileDirectNoFollow(sandboxDir: string, relPath: string, data: Buff
 export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions): BrowserSandboxSink {
   const safeRunId = assertSafeRunId(opts.runId);
   const sandboxDir = opts.sandboxDir?.trim() ? resolve(opts.sandboxDir.trim()) : undefined;
-  const sessionId = sandboxDir ? "" : sandboxSessionIdOf(opts.conversationId);
+  const scopeDir =
+    (opts.conversationId ? chatSandboxDirOf(opts.conversationId) : undefined)
+    ?? (sandboxDir ? basename(sandboxDir) : undefined);
   const maxChunkBytes = Math.max(4, Math.floor(opts.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES));
   const extraSecrets = opts.extraSecrets ?? [];
   const stepChunks = new Map<number, string[]>();
@@ -431,7 +433,10 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
       writeFileDirectNoFollow(sandboxDir, relPath, Buffer.from(content, "utf8"));
       return;
     }
-    await opts.sandboxClient!.write({ sessionId, path: relPath, content }, signal);
+    if (!scopeDir) {
+      throw new Error("sandbox_unavailable: 缺少有效 scopeDir");
+    }
+    await opts.sandboxClient!.write({ scopeDir, path: relPath, content }, signal);
   }
 
   return {

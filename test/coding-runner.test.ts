@@ -28,7 +28,10 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORK = mkdtempSync(join(tmpdir(), "yg-coding-runner-"));
 after(() => rmSync(WORK, { recursive: true, force: true }));
 const MEDIA_ROOT = join(WORK, "media");
+const SANDBOX_ROOT = join(WORK, "sandbox");
+const CHAT_SANDBOX_ROOT = join(SANDBOX_ROOT, "qq_group_1");
 mkdirSync(join(MEDIA_ROOT, "inbound"), { recursive: true });
+mkdirSync(CHAT_SANDBOX_ROOT, { recursive: true });
 
 /** 真实 1×1 PNG（魔数合法，sips / worker 都能读）。 */
 const PNG_1X1 = Buffer.from(
@@ -44,7 +47,6 @@ const { loadPrompts } = await import("../src/prompt/index.ts");
 const { AGENTS_ROOT } = await import("../src/paths.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
-const { sandboxSessionIdOf } = await import("../src/tools/sandbox-shared.ts");
 const { execSearchKernel } = await import("../src/tools/search/tool.ts");
 const runner = await import("../src/coding/runner.ts");
 
@@ -215,49 +217,35 @@ class FakeModels {
 
 interface SandboxCall {
   readonly op: string;
-  readonly sessionId: string;
+  readonly scopeDir: string;
   readonly path: string;
 }
 
-function makeSandboxClient(files: ReadonlyMap<string, Buffer>): { client: Record<string, unknown>; calls: SandboxCall[] } {
+function makeSandboxClient(): { client: Record<string, unknown>; calls: SandboxCall[] } {
   const calls: SandboxCall[] = [];
-  const record = (op: string, req: { sessionId: string; path?: string }): void => {
-    calls.push({ op, sessionId: req.sessionId, path: req.path ?? "" });
+  const record = (op: string, req: { scopeDir: string; path?: string }): void => {
+    calls.push({ op, scopeDir: req.scopeDir, path: req.path ?? "" });
   };
   const client = {
-    exec: async (req: { sessionId: string; command?: string }) => {
+    exec: async (req: { scopeDir: string; command?: string }) => {
       record("exec", req);
       return { ok: true, exitCode: 0, stdout: "", stderr: "", truncated: false };
     },
-    read: async (req: { sessionId: string; path: string }) => {
+    read: async (req: { scopeDir: string; path: string }) => {
       record("read", req);
       return { ok: true, path: req.path, content: "", truncated: false };
     },
-    write: async (req: { sessionId: string; path: string }) => {
+    write: async (req: { scopeDir: string; path: string }) => {
       record("write", req);
       return { ok: true, path: req.path, bytes: 0 };
     },
-    edit: async (req: { sessionId: string; path: string }) => {
+    edit: async (req: { scopeDir: string; path: string }) => {
       record("edit", req);
       return { ok: true, path: req.path, replacements: 1 };
     },
-    grep: async (req: { sessionId: string; pattern: string }) => {
-      record("grep", { sessionId: req.sessionId, path: req.pattern });
+    grep: async (req: { scopeDir: string; pattern: string }) => {
+      record("grep", { scopeDir: req.scopeDir, path: req.pattern });
       return { ok: true, matches: [], truncated: false };
-    },
-    writeBinary: async (req: { sessionId: string; path: string }) => {
-      record("writeBinary", req);
-      return { ok: true, path: req.path, bytes: 0 };
-    },
-    readBinary: async (req: { sessionId: string; path: string }) => {
-      record("readBinary", req);
-      const data = files.get(req.path);
-      if (!data) throw new Error("not_found");
-      return { data, bytes: data.byteLength };
-    },
-    destroy: async (req: { sessionId: string }) => {
-      record("destroy", { sessionId: req.sessionId, path: "" });
-      return { destroyed: true };
     },
   };
   return { client, calls };
@@ -287,6 +275,7 @@ function baseInput(overrides: Partial<runner.RunCodingTurnInput> = {}): runner.R
     prompts,
     agentsRoot: AGENTS_ROOT,
     mediaRoot: MEDIA_ROOT,
+    sandboxRoot: SANDBOX_ROOT,
     searchKey: "test-key",
     searchFetch,
     ...overrides,
@@ -305,7 +294,7 @@ const ref = (modelId: string) => ({ provider: "p", modelId });
 
 test("视觉模型：送模 tools 精确为 7 个（read / write / edit / grep / bash / search / browser），当条与引用附图经压图后作为 ImageContent 拼进 user 帧", async () => {
   const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "核心结论：锁顺序反转。\n\n展开说明。" }] } });
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const result = await runner.runCodingTurn(baseInput({
     models: models as never,
     sandboxClient: client as never,
@@ -332,9 +321,9 @@ test("视觉模型：送模 tools 精确为 7 个（read / write / edit / grep /
   assert.equal(result.appendedMessages.map((m) => m.role).join(","), "user,assistant");
 });
 
-test("纯文本模型：自动补挂第 8 个 look，user 帧附【可看图片】清单；look 读沙盒图生成的临时文件在 finally 被清理并回描述", async () => {
-  const files = new Map<string, Buffer>([["plot.png", PNG_1X1]]);
-  const { client, calls } = makeSandboxClient(files);
+test("纯文本模型：自动补挂第 8 个 look，user 帧附【可看图片】清单；look 直接从当前会话沙盒本地读取（含 browser/ 截图）并回描述", async () => {
+  writeFileSync(join(CHAT_SANDBOX_ROOT, "plot.png"), PNG_1X1);
+  const { client, calls } = makeSandboxClient();
   const models = makeModels({
     "p/text-model": {
       vision: false,
@@ -345,7 +334,6 @@ test("纯文本模型：自动补挂第 8 个 look，user 帧附【可看图片�
     },
     "p/vision-model": { vision: true, turns: [] },
   });
-  const tmpBefore = readdirSync(tmpdir()).filter((name) => name.startsWith("yg-coding-look-")).length;
   const result = await runner.runCodingTurn(baseInput({
     models: models as never,
     sandboxClient: client as never,
@@ -363,51 +351,55 @@ test("纯文本模型：自动补挂第 8 个 look，user 帧附【可看图片�
   assert.match(text, /【可看图片】/);
   assert.match(text, /inbound\/a\.png/);
   assert.equal(models.calls.filter((c) => c.isDescribe).length, 2, "两次 look 各描述一次");
-  assert.ok(calls.some((c) => c.op === "readBinary" && c.path === "plot.png" && c.sessionId === sandboxSessionIdOf("coding:qq:group:1:1")), "沙盒图经当前 scopeKey 的会话 readBinary");
-  assert.equal(
-    readdirSync(tmpdir()).filter((name) => name.startsWith("yg-coding-look-")).length,
-    tmpBefore,
-    "look 的临时文件在 finally 清理",
-  );
+  assert.equal(calls.length, 0, "本地直读不再经 HTTP readBinary 搬运");
   const lookResults = result.appendedMessages.filter((m) => m.role === "toolResult");
   assert.equal(lookResults.length, 2);
   assert.match((lookResults[0]!.content as Array<{ text: string }>)[0]!.text, /正弦/);
-  assert.equal((lookResults[1]!.content as Array<{ text: string }>)[0]!.text, models.describeText, "inbound 图走媒体根围栏直读");
+  assert.equal((lookResults[1]!.content as Array<{ text: string }>)[0]!.text, models.describeText, "inbound 图走媒体根 7 天兼容回退直读");
 });
 
-test("look 围栏：越界路径 / 禁区前缀 / 不在清单里的媒体路径 / 非图片内容一律 isError 回模型，不读宿主任意文件", async () => {
-  const files = new Map<string, Buffer>([["fake.png", Buffer.from("not an image")]]);
-  const { client, calls } = makeSandboxClient(files);
+test("look 围栏：越界路径 / meme-inbox / 不在清单里的 inbound / 非图片内容一律 isError 回模型；本会话 browser/ 截图放行", async () => {
+  writeFileSync(join(CHAT_SANDBOX_ROOT, "fake.png"), Buffer.from("not an image"));
+  mkdirSync(join(CHAT_SANDBOX_ROOT, "browser", "run-look-1"), { recursive: true });
+  writeFileSync(join(CHAT_SANDBOX_ROOT, "browser", "run-look-1", "step-01.png"), PNG_1X1);
+  mkdirSync(join(CHAT_SANDBOX_ROOT, "meme-inbox"), { recursive: true });
+  writeFileSync(join(CHAT_SANDBOX_ROOT, "meme-inbox", "x.png"), PNG_1X1);
+  mkdirSync(join(CHAT_SANDBOX_ROOT, "inbound"), { recursive: true });
+  writeFileSync(join(CHAT_SANDBOX_ROOT, "inbound", "secret.png"), PNG_1X1);
+  const { client } = makeSandboxClient();
   const models = makeModels({
     "p/text-model": {
       vision: false,
       turns: [
         { toolCalls: [
           { name: "look", args: { ref: "../etc/passwd" } },
-          { name: "look", args: { ref: "browser/snap.png" } },
+          { name: "look", args: { ref: "browser/run-look-1/step-01.png" } },
           { name: "look", args: { ref: "meme-inbox/x.png" } },
           { name: "look", args: { ref: "inbound/secret.png" } },
           { name: "look", args: { ref: "fake.png" } },
           { name: "look", args: { ref: "/etc/passwd" } },
         ] },
-        { text: "看不了。" },
+        { text: "完成。" },
       ],
     },
+    "p/vision-model": { vision: true, turns: [] },
   });
-  const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, candidates: [ref("text-model")] }));
+  const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, visionModel: ref("vision-model"), candidates: [ref("text-model")] }));
   assert.equal(result.status, "ok");
   const lookResults = result.appendedMessages.filter((m) => m.role === "toolResult" && m.toolName === "look");
   assert.equal(lookResults.length, 6);
-  for (const r of lookResults) assert.equal((r as { isError: boolean }).isError, true);
-  const readPaths = calls.filter((c) => c.op === "readBinary").map((c) => c.path);
-  assert.deepEqual(readPaths, ["fake.png"], "只有结构合法的沙盒相对路径会触发 readBinary");
-  assert.equal(models.calls.filter((c) => c.isDescribe).length, 0, "没有一个能到视觉模型");
+  assert.deepEqual(
+    lookResults.map((r) => (r as { isError: boolean }).isError),
+    [true, false, true, true, true, true],
+    "仅本会话 browser/run-look-1/step-01.png 放行",
+  );
+  assert.equal(models.calls.filter((c) => c.isDescribe).length, 1, "只有 browser 截图到达视觉模型");
 });
 
 /* ───────────── 2. browser 沙盒落点 ───────────── */
 
-test("browser：抓包经 createBrowserSandboxSink 写入当前 scopeKey 的沙盒会话，verifiedFinalUrls 与 usage 合入结果，结束 close", async () => {
-  const { client, calls } = makeSandboxClient(new Map());
+test("browser：抓包经 createBrowserSandboxSink 本地直写当前会话沙盒，verifiedFinalUrls 与 usage 合入结果，结束 close", async () => {
+  const { client } = makeSandboxClient();
   const browserActions: Array<{ action: string; url: unknown }> = [];
   const closed: string[] = [];
   const browserClient = {
@@ -447,9 +439,7 @@ test("browser：抓包经 createBrowserSandboxSink 写入当前 scopeKey 的沙�
   assert.equal(result.fullMarkdown, "文档说：锁顺序反转导致死锁。");
   assert.deepEqual(browserActions.map((a) => a.action), ["navigate"]);
   assert.deepEqual([...result.verifiedUrls], ["https://verified.example/doc"]);
-  const writes = calls.filter((c) => c.op === "write");
-  assert.ok(writes.length > 0, "抓包写入沙盒");
-  for (const w of writes) assert.equal(w.sessionId, sandboxSessionIdOf("coding:qq:group:1:1"), "写入当前 coding scopeKey 的会话");
+  assert.ok(readdirSync(join(CHAT_SANDBOX_ROOT, "browser")).length >= 1, "抓包直接落在当前会话沙盒 browser/ 目录");
   assert.equal(closed.length, 1, "浏览器会话结束 close");
   assert.ok(result.usage.some((u) => u.model === "browser-model"), "浏览器子代理的用量按实际模型归并");
   assert.ok(result.usage.some((u) => u.model === "vision-model"));
@@ -461,7 +451,7 @@ test("browser 未启用 / 未配客户端：工具仍声明但调用即 isError�
   const models = makeModels({
     "p/vision-model": { vision: true, turns: [{ toolCalls: [{ name: "browser", args: { task: "看看" } }] }, { text: "没有浏览器，凭已有知识回答。" }] },
   });
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, browserEnabled: false }));
   assert.equal(result.status, "ok");
   const toolResult = result.appendedMessages.find((m) => m.role === "toolResult") as { isError: boolean; content: Array<{ text: string }> };
@@ -471,50 +461,60 @@ test("browser 未启用 / 未配客户端：工具仍声明但调用即 isError�
 
 /* ───────────── 3. Review Focus #2 ───────────── */
 
-test("Review Focus #2：extractInlineSandboxImages 只读结构合法的沙盒相对路径，仅真实图片魔数生成 data URL，其余静默丢弃", async () => {
-  const files = new Map<string, Buffer>([
-    ["plot.png", PNG_1X1],
-    ["fake.png", Buffer.from("not an image")],
-  ]);
-  const { client, calls } = makeSandboxClient(files);
-  const markdown = [
-    "![正弦波](plot.png)",
-    "![偷渡](../etc/passwd.png)",
-    "![禁区](browser/snap.png)",
-    "![收件箱](meme-inbox/x.png)",
-    "![伪造](fake.png)",
-    "![绝对](/etc/passwd.png)",
-    "![外链](https://evil.example/a.png)",
-    "![反斜杠](dir\\\\..\\\\x.png)",
-    "![重复](plot.png)",
-    "![sandbox 前缀](sandbox:plot.png)",
-  ].join("\n");
-  const images = await runner.extractInlineSandboxImages(markdown, client as never, "coding:qq:group:1:1");
-  assert.deepEqual(Object.keys(images), ["plot.png"]);
-  assert.equal(images["plot.png"], `data:image/png;base64,${PNG_1X1.toString("base64")}`);
-  const reads = calls.filter((c) => c.op === "readBinary").map((c) => c.path).sort();
-  assert.deepEqual(reads, ["fake.png", "plot.png"], "只对 plot.png 与 fake.png 调 readBinary，且去重");
-  assert.ok(calls.filter((c) => c.op === "readBinary").every((c) => c.sessionId === sandboxSessionIdOf("coding:qq:group:1:1")));
+test("Review Focus #2：extractInlineSandboxImages 本地直读结构合法路径（放开 browser/ 截图），仅真实图片魔数生成 data URL，其余静默丢弃", () => {
+  const inlineRoot = mkdtempSync(join(tmpdir(), "yg-coding-inline-"));
+  try {
+    writeFileSync(join(inlineRoot, "plot.png"), PNG_1X1);
+    writeFileSync(join(inlineRoot, "fake.png"), Buffer.from("not an image"));
+    mkdirSync(join(inlineRoot, "browser", "r1"), { recursive: true });
+    writeFileSync(join(inlineRoot, "browser", "r1", "step-02.png"), PNG_1X1);
+    mkdirSync(join(inlineRoot, "meme-inbox"), { recursive: true });
+    writeFileSync(join(inlineRoot, "meme-inbox", "x.png"), PNG_1X1);
+    const markdown = [
+      "![正弦波](plot.png)",
+      "![偷渡](../etc/passwd.png)",
+      "![截图](browser/r1/step-02.png)",
+      "![收件箱](meme-inbox/x.png)",
+      "![伪造](fake.png)",
+      "![绝对](/etc/passwd.png)",
+      "![外链](https://evil.example/a.png)",
+      "![反斜杠](dir\\\\..\\\\x.png)",
+      "![重复](plot.png)",
+      "![sandbox 前缀](sandbox:plot.png)",
+    ].join("\n");
+    const images = runner.extractInlineSandboxImages(markdown, inlineRoot);
+    assert.deepEqual(Object.keys(images).sort(), ["browser/r1/step-02.png", "plot.png"]);
+    assert.equal(images["plot.png"], `data:image/png;base64,${PNG_1X1.toString("base64")}`);
+    assert.equal(images["browser/r1/step-02.png"], `data:image/png;base64,${PNG_1X1.toString("base64")}`);
+  } finally {
+    rmSync(inlineRoot, { recursive: true, force: true });
+  }
 });
 
-test("Review Focus #2：单张 > 4 MiB 或累计 > 8 MiB 的图片静默丢弃；最多 8 张；client 缺失时返回空", async () => {
-  const big = Buffer.concat([PNG_1X1, Buffer.alloc(4 * 1024 * 1024, 1)]);
-  const mid = Buffer.concat([PNG_1X1, Buffer.alloc(3 * 1024 * 1024, 1)]);
-  const files = new Map<string, Buffer>([["big.png", big], ["m1.png", mid], ["m2.png", mid], ["m3.png", mid]]);
-  const { client } = makeSandboxClient(files);
-  const images = await runner.extractInlineSandboxImages("![a](big.png)\n![b](m1.png)\n![c](m2.png)\n![d](m3.png)", client as never, "s");
-  assert.deepEqual(Object.keys(images), ["m1.png", "m2.png"], "big 超单张上限，m3 超累计上限");
-  const many = new Map<string, Buffer>(Array.from({ length: 12 }, (_, i) => [`p${i}.png`, PNG_1X1] as const));
-  const { client: c2 } = makeSandboxClient(many);
-  const capped = await runner.extractInlineSandboxImages(many.size ? Array.from({ length: 12 }, (_, i) => `![x](p${i}.png)`).join("\n") : "", c2 as never, "s");
-  assert.equal(Object.keys(capped).length, runner.CODING_INLINE_IMAGES_MAX);
-  assert.deepEqual({}, await runner.extractInlineSandboxImages("![x](p.png)", undefined, "s"));
+test("Review Focus #2：单张 > 4 MiB 或累计 > 8 MiB 的图片静默丢弃；最多 8 张；chatSandboxRoot 缺失时返回空", () => {
+  const inlineRoot = mkdtempSync(join(tmpdir(), "yg-coding-inline-cap-"));
+  try {
+    const big = Buffer.concat([PNG_1X1, Buffer.alloc(4 * 1024 * 1024, 1)]);
+    const mid = Buffer.concat([PNG_1X1, Buffer.alloc(3 * 1024 * 1024, 1)]);
+    writeFileSync(join(inlineRoot, "big.png"), big);
+    writeFileSync(join(inlineRoot, "m1.png"), mid);
+    writeFileSync(join(inlineRoot, "m2.png"), mid);
+    writeFileSync(join(inlineRoot, "m3.png"), mid);
+    const images = runner.extractInlineSandboxImages("![a](big.png)\n![b](m1.png)\n![c](m2.png)\n![d](m3.png)", inlineRoot);
+    assert.deepEqual(Object.keys(images), ["m1.png", "m2.png"], "big 超单张上限，m3 超累计上限");
+    for (let i = 0; i < 12; i++) writeFileSync(join(inlineRoot, `p${i}.png`), PNG_1X1);
+    const capped = runner.extractInlineSandboxImages(Array.from({ length: 12 }, (_, i) => `![x](p${i}.png)`).join("\n"), inlineRoot);
+    assert.equal(Object.keys(capped).length, runner.CODING_INLINE_IMAGES_MAX);
+    assert.deepEqual({}, runner.extractInlineSandboxImages("![x](p.png)", undefined));
+  } finally {
+    rmSync(inlineRoot, { recursive: true, force: true });
+  }
 });
 
 /* ───────────── 4. Review Focus #3 ───────────── */
 
 test("Review Focus #3：首段在 \\n\\n 处早发且仅 1 次，早发文本保留已核验链接、中和未核验幻觉链接", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({
     "p/vision-model": {
       vision: true,
@@ -550,7 +550,7 @@ test("Review Focus #3：首段在 \\n\\n 处早发且仅 1 次，早发文本保
 });
 
 test("Review Focus #3：首段是未闭合围栏代码块时不触发半截早发；超长单段不早发；无 \\n\\n 不早发", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const cases: TurnScript[] = [
     { text: "```python\nprint(1)\n\nprint(2)\n```", chunkSize: 4 },
     { text: `${"长".repeat(runner.CODING_LEAD_MAX_CHARS + 10)}\n\n后面` },
@@ -568,7 +568,7 @@ test("Review Focus #3：首段是未闭合围栏代码块时不触发半截早�
 });
 
 test("Review Focus #3：用户原消息自带的 URL 即使未经核验也保留；shouldRenderMarkdownCard 判定", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "结论：见 https://user.example/post 的分析。\n\n详见正文。" }] } });
   const leads: string[] = [];
   await runner.runCodingTurn(baseInput({
@@ -591,7 +591,7 @@ test("Review Focus #3：用户原消息自带的 URL 即使未经核验也保留
 /* ───────────── 阶段③审查回归 ───────────── */
 
 test("阶段③ F-48ef6a601015：搜索额度按回合计：同一 scopeKey 连续 4 轮各搜 1 次全部放行，单轮内第 4 次仍被 search_used 拒绝", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const searchTurn = { toolCalls: [{ name: "search", args: { query: "rust 死锁 锁顺序反转" } }] };
   const answer = { text: "答：锁顺序反转。\n\n正文。" };
   const models = makeModels({
@@ -636,7 +636,7 @@ test("阶段③ F-d98254ea2809：filterUnverifiedUrls 先剥离 URL 末尾未配
 });
 
 test("阶段③ F-cf331d5930e6：首段含 ~~~ 围栏（未闭合或已闭合）同样不触发半截早发", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const cases: TurnScript[] = [
     { text: "~~~python\nprint(1)\n\nprint(2)\n~~~", chunkSize: 4 },
     { text: "~~~\nprint(1)\n~~~\n\n后文", chunkSize: 4 },
@@ -654,7 +654,7 @@ test("阶段③ F-cf331d5930e6：首段含 ~~~ 围栏（未闭合或已闭合）
 /* ───────────── 5. 兜底链与熔断 ───────────── */
 
 test("候选链：首选模型挂载前即 5xx 则 failover 到视觉兜底，每次 attempt 按该模型能力重建 tools 与 user 帧", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({
     "p/text-model": { vision: false, turns: [{ error: "HTTP 503 upstream unavailable" }] },
     "p/vision-model": { vision: true, turns: [{ text: "兜底回答。\n\n正文。" }] },
@@ -678,7 +678,7 @@ test("候选链：首选模型挂载前即 5xx 则 failover 到视觉兜底，�
 });
 
 test("工具已执行后模型再出错：禁止 failover（status=failed，不换模型重跑）", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({
     "p/text-model": { vision: false, turns: [{ toolCalls: [{ name: "bash", args: { command: "echo hi" } }] }, { error: "HTTP 503 upstream unavailable" }] },
     "p/vision-model": { vision: true, turns: [{ text: "不该被用到" }] },
@@ -696,7 +696,7 @@ test("工具已执行后模型再出错：禁止 failover（status=failed，不�
 });
 
 test("外部 abort → status=aborted 且不 failover；超步数 → failed(max_steps)；候选链为空 → failed", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({
     "p/text-model": { vision: false, turns: Array.from({ length: 20 }, () => ({ toolCalls: [{ name: "bash", args: { command: "ls" } }] })) },
     "p/vision-model": { vision: true, turns: [{ text: "x" }] },
@@ -727,7 +727,7 @@ test("execSearchKernel：显式返回 verifiedUrls（与渲染给模型的链接
 });
 
 test("system prompt 来自 agents/coding：模板变量全部替换、视觉说明随模型能力切换、不含 say_*", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({
     "p/text-model": { vision: false, turns: [{ text: "好" }] },
     "p/vision-model": { vision: true, turns: [{ text: "好" }] },
@@ -748,7 +748,7 @@ test("system prompt 来自 agents/coding：模板变量全部替换、视觉说�
 /* ───────────── 7. 阶段③审查回归（台账 r-mxybntgn-70056a） ───────────── */
 
 test("阶段③ F-1c568c8eb1c6：早发回调抛错 / 返回 false / 未传回调时 leadSentText 保持 undefined；仅未抛错且非 false 才记为已发；全文始终留给最终出站", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const variants: Array<{ name: string; hook?: runner.RunCodingTurnInput["onLeadParagraph"]; leadSent: boolean }> = [
     { name: "同步抛错", hook: () => { throw new Error(" napcat 掉线 "); }, leadSent: false },
     { name: "异步抛错", hook: async () => { throw new Error(" napcat 掉线 "); }, leadSent: false },
@@ -774,7 +774,7 @@ test("阶段③ F-1c568c8eb1c6：早发回调抛错 / 返回 false / 未传回�
 });
 
 test("阶段③ F-907efc94b605：allowedUrlSourceText 显式给出时白名单只用它 ∪ verifiedUrls（prompt 里的 URL 不再算用户原话）；未给出时沿用 prompt + 引用", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const script: TurnScript = { text: "核心结论：见 https://user.example/post 与 https://verified.example/doc 以及 https://hallucinated.example/bug\n\n```rust\nfn main() {}\n```" };
   const run = async (overrides: Partial<runner.RunCodingTurnInput>) => {
     const leads: string[] = [];
@@ -812,7 +812,7 @@ test("阶段③ F-907efc94b605：allowedUrlSourceText 显式给出时白名单�
 });
 
 test("阶段③增量复审 F-e1cdbc7af7e5：慢速首段投递在模型流结束后才 resolve，runCodingTurn 必须等其收口后再返回 leadSentText，绝不重复或乱序补发", async () => {
-  const { client } = makeSandboxClient(new Map());
+  const { client } = makeSandboxClient();
   const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "慢速首段。\n\n后续详细正文。" }] } });
   const order: string[] = [];
   const result = await runner.runCodingTurn(baseInput({

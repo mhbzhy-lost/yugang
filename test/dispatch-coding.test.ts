@@ -215,7 +215,7 @@ const defaultRunner: RunnerImpl = async (input) => {
 function makeFixture(options: FixtureOptions = {}): Fixture {
   resetSharedCodingInFlightForTest();
   const mediaRoot = options.mediaRoot ?? makeMediaRoot();
-  const store = new CodingSessionStore({ onDestroyScope: (key) => fixture.destroyed.push(key) });
+  const store = new CodingSessionStore();
   const enqueued: EnqueueCall[] = [];
   const settled: CodingJobSettledEvent[] = [];
   const settles: SettleCall[] = [];
@@ -508,43 +508,63 @@ test("同步拒绝：宿主 / 出站 / 开关 / 候选链 / chatKey / 当前轮�
 
 /* ───────────── 3. refs 围栏 ───────────── */
 
-test("preFenceCodingRefs：纯函数只认本轮 inbound 凭据（交集），超过 5 张、非 inbound、不在本轮或无凭据均拒绝", () => {
-  assert.deepEqual(preFenceCodingRefs(["inbound/a.png", "inbound/a.png"], ["inbound/a.png"]), ["inbound/a.png"], "去重");
-  assert.deepEqual(preFenceCodingRefs([], undefined), [], "无 refs 时不需要凭据");
-  assert.equal(preFenceCodingRefs(["inbound/a.png"], undefined), undefined, "无凭据提供者 → 拒绝");
-  assert.equal(preFenceCodingRefs(["inbound/a.png"], []), undefined, "本轮无凭据 → 拒绝");
-  assert.equal(preFenceCodingRefs(["inbound/other.png"], ["inbound/a.png"]), undefined, "不在本轮 → 拒绝");
-  assert.equal(preFenceCodingRefs(["gen/x.png"], ["gen/x.png"]), undefined, "gen/ 不是 inbound");
-  assert.equal(preFenceCodingRefs(["../secret.png"], ["../secret.png"]), undefined, "穿越路径");
-  assert.equal(preFenceCodingRefs(["inbound/a.txt"], ["inbound/a.txt"]), undefined, "非图片后缀");
-  assert.equal(preFenceCodingRefs([42], ["42"]), undefined, "非字符串");
+test("preFenceCodingRefs：纯函数接受合法非 meme-inbox 非隐藏相对图片路径，超过 5 张 / 非图片 / 禁区 / 穿越均拒绝", () => {
+  assert.deepEqual(preFenceCodingRefs(["inbound/a.png", "inbound/a.png"]), ["inbound/a.png"], "去重");
+  assert.deepEqual(preFenceCodingRefs([], undefined), [], "无 refs 放行");
+  assert.deepEqual(preFenceCodingRefs(["gen/x.png"], undefined), ["gen/x.png"], "放开本会话 gen/");
+  assert.deepEqual(preFenceCodingRefs(["browser/r1/step-01.png"]), ["browser/r1/step-01.png"], "放开本会话 browser/ 截图");
+  assert.equal(preFenceCodingRefs(["meme-inbox/x.png"]), undefined, "禁 meme-inbox/");
+  assert.equal(preFenceCodingRefs([".secret/x.png"]), undefined, "禁隐藏段");
+  assert.equal(preFenceCodingRefs(["../secret.png"]), undefined, "穿越路径");
+  assert.equal(preFenceCodingRefs(["/etc/passwd.png"]), undefined, "绝对路径");
+  assert.equal(preFenceCodingRefs(["inbound/a.txt"]), undefined, "非图片后缀");
+  assert.equal(preFenceCodingRefs([42]), undefined, "非字符串");
   const six = Array.from({ length: 6 }, (_, i) => `inbound/${i}.png`);
-  assert.equal(preFenceCodingRefs(six, six), undefined, "超过 5 张");
-  assert.deepEqual(preFenceCodingRefs(six.slice(0, 5), six), six.slice(0, 5), "恰好 5 张放行");
+  assert.equal(preFenceCodingRefs(six), undefined, "超过 5 张");
+  assert.deepEqual(preFenceCodingRefs(six.slice(0, 5)), six.slice(0, 5), "恰好 5 张放行");
 });
 
-test("refs 围栏：先对本轮凭据取交集（不触盘），再 lstat 非软链 + realpath 落 mediaRoot + 图片后缀", async () => {
+test("refs 围栏：本会话 chatSandboxRoot 优先（含 browser/ 截图），legacy 仅回退 inbound/（需本轮凭据）与 gen/，禁 meme-inbox/ 与软链", async () => {
   const mediaRoot = makeMediaRoot();
-  // 第一层（纯函数）在任何触盘之前：媒体根根本不存在也只报 bad_ref，而不是 ENOENT
+  const chatRoot = join(mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(join(chatRoot, "browser", "r1"), { recursive: true });
+  writeFileSync(join(chatRoot, "browser", "r1", "step-01.png"), PNG);
+  mkdirSync(join(chatRoot, "meme-inbox"), { recursive: true });
+  writeFileSync(join(chatRoot, "meme-inbox", "x.png"), PNG);
+  mkdirSync(join(mediaRoot, "browser", "old"), { recursive: true });
+  writeFileSync(join(mediaRoot, "browser", "old", "step-01.png"), PNG);
+
+  // 第一层（纯函数）在任何触盘之前：非法路径直接报 bad_ref
   const ghost = makeFixture({ mediaRoot: join(WORK, "not-exist") });
-  let out = await runTool(ghost, { task: "看图", refs: ["inbound/a.png"] });
+  let out = await runTool(ghost, { task: "看图", refs: ["../secret.png"] });
   assert.equal(out.text, R("coding_dispatch_bad_ref"));
   assert.equal(ghost.runInputs.length, 0);
 
-  const fx = makeFixture({ roundMedia: ["inbound/a.png", "inbound/b.png", "inbound/link.png", "inbound/a.txt"] });
-  for (const refs of [["inbound/other.png"], ["gen/x.png"], ["../secret.png"], ["/etc/passwd"], ["inbound/link.png"], ["inbound/a.txt"], ["inbound/a.png", "inbound/other.png"]]) {
+  const fx = makeFixture({ mediaRoot, roundMedia: ["inbound/a.png", "inbound/b.png", "inbound/link.png", "inbound/a.txt"] });
+  for (const refs of [
+    ["inbound/other.png"], // legacy inbound 不在本轮凭据 → 拒
+    ["browser/old/step-01.png"], // 绝不回退旧全局 mediaRoot/browser/
+    ["meme-inbox/x.png"],
+    ["../secret.png"],
+    ["/etc/passwd"],
+    ["inbound/link.png"],
+    ["inbound/a.txt"],
+    ["inbound/a.png", "inbound/other.png"],
+  ]) {
     out = await runTool(fx, { task: "看图", refs });
     assert.equal(out.isError, true, JSON.stringify(refs));
     assert.equal(out.text, R("coding_dispatch_bad_ref"), JSON.stringify(refs));
     assert.equal(fx.jobIds.length, 0, JSON.stringify(refs));
     assert.equal(fx.runInputs.length, 0, JSON.stringify(refs));
   }
-  // 没有凭据提供者时带 refs 直接拒；不带 refs 照常派单
-  const noProvider = makeFixture({ roundMedia: null });
+  // 没有凭据提供者时 legacy inbound 拒；本会话 browser/ 截图直接放行；不带 refs 照常派单
+  const noProvider = makeFixture({ mediaRoot, roundMedia: null });
   out = await runTool(noProvider, { task: "看图", refs: ["inbound/a.png"] });
   assert.equal(out.text, R("coding_dispatch_bad_ref"));
-  assert.ok((await runTool(noProvider, { task: "不看图" })).text === R("coding_dispatch_accepted"));
-  await waitFor(() => noProvider.settles.length === 1, "无凭据派单收口");
+  out = await runTool(noProvider, { task: "看截图", refs: ["browser/r1/step-01.png"] });
+  assert.equal(out.isError, false, out.text);
+  await waitFor(() => noProvider.settles.length === 1, "本会话截图派单收口");
+  assert.deepEqual(noProvider.runInputs[0]!.ownImages, ["browser/r1/step-01.png"]);
 
   // 触盘围栏单测
   assert.equal(fenceCodingDispatchRef(mediaRoot, "inbound/a.png"), "inbound/a.png");
@@ -552,8 +572,13 @@ test("refs 围栏：先对本轮凭据取交集（不触盘），再 lstat 非�
   assert.equal(fenceCodingDispatchRef(mediaRoot, "inbound/ghost.png"), undefined, "不存在");
   assert.equal(fenceCodingDispatchRef(mediaRoot, "inbound/../../etc/passwd"), undefined, "穿越");
   assert.equal(fenceCodingDispatchRef(mediaRoot, "inbound/a.txt"), undefined, "非图片");
+  assert.equal(fenceCodingDispatchRef({ chatRoot, legacyMediaRoot: mediaRoot, roundRefs: [] }, "browser/r1/step-01.png"), "browser/r1/step-01.png");
+  assert.equal(fenceCodingDispatchRef({ chatRoot, legacyMediaRoot: mediaRoot, roundRefs: [] }, "browser/old/step-01.png"), undefined, "禁回退旧 browser/");
+  assert.equal(fenceCodingDispatchRef({ chatRoot, legacyMediaRoot: mediaRoot, roundRefs: [] }, "gen/x.png"), "gen/x.png");
+  assert.equal(fenceCodingDispatchRef({ chatRoot, legacyMediaRoot: mediaRoot, roundRefs: [] }, "inbound/a.png"), undefined, "legacy inbound 需凭据");
+  assert.equal(fenceCodingDispatchRef({ chatRoot, legacyMediaRoot: mediaRoot, roundRefs: ["inbound/a.png"] }, "inbound/a.png"), "inbound/a.png");
 
-  // 合法：只带本轮真实附图 → 放行且原样传给 runner 的 ownImages
+  // 合法：带本轮真实附图 → 放行且去重传给 runner 的 ownImages
   fx.activeConv = CONV;
   out = await runTool(fx, { task: "看图", refs: ["inbound/a.png", "inbound/b.png", "inbound/a.png"] });
   assert.equal(out.isError, false, out.text);
@@ -774,7 +799,7 @@ test("取消竞态：runner 返回后、首次投递前取消 → 零出站；le
 
 /* ───────────── 8. 挂死看门狗 ───────────── */
 
-test("挂死看门狗：取消后 runner 挂死，宽限超时 invalidateEpoch（销毁旧沙盒）+ 幂等释锁，新轮拿到 epoch+1，旧轮晚到不提交、不投递、不误释新锁", async () => {
+test("挂死看门狗：取消后 runner 挂死，宽限超时 invalidateEpoch + 幂等释锁（不再销毁沙盒），新轮拿到 epoch+1，旧轮晚到不提交、不投递、不误释新锁", async () => {
   const hung = deferred<RunCodingTurnResult>();
   const fx = makeFixture({
     lockGraceMs: 40,
@@ -784,11 +809,9 @@ test("挂死看门狗：取消后 runner 挂死，宽限超时 invalidateEpoch�
   await waitFor(() => fx.runInputs.length === 1, "runner 起跑（挂住）");
   const oldEpoch = fx.runInputs[0]!.history === undefined ? 1 : 1;
   assert.equal(fx.runInputs[0]!.scopeKey, `coding:${CHAT}:${oldEpoch}`);
-  assert.equal(fx.destroyed.length, 0);
   assert.equal(tryAcquireCodingLock(CHAT), false, "在途占锁");
   assert.equal(fx.coordinator.cancel(CHAT, fx.jobIds[0]!), true, "取消挂死任务");
   await waitFor(() => !sharedCodingInFlight().has(CHAT), "看门狗释锁", 2_000);
-  assert.deepEqual(fx.destroyed, [`coding:${CHAT}:${oldEpoch}`], "旧沙盒作用域被销毁");
   assert.equal(fx.enqueued.length, 0, "取消后零出站");
 
   // 新轮（/coding）立刻拿到锁与新沙盒（epoch+1）

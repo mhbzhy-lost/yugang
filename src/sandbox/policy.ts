@@ -19,9 +19,6 @@ import type { SandboxFileInput, SandboxLimits, SandboxPolicy } from "./types.ts"
 /** 与 `src/channel/chat-sandbox.ts` 同源的沙盒作用域目录正则（零跨目录 import，单测守卫 `.source` 一致）。 */
 export const SCOPE_DIR_PATTERN = /^(?:(?:qq|wechat)_(?:group|private)_[a-z0-9]{1,48}|_system_[a-z0-9_-]{1,48})$/;
 
-/** 旧会话 ID 校验：Task 1–2 过渡期兼容，Task 3 移除。 */
-export const SESSION_ID_PATTERN = /^[a-z0-9]{16,64}$/;
-
 /** 白名单工具名校验：单段安全标识，禁止 `/`、`..`、空白。 */
 const TOOL_NAME_PATTERN = /^[a-zA-Z0-9._-]+$/;
 
@@ -156,22 +153,18 @@ export function buildWhitelistBinDir(policy: SandboxPolicy, binParentDir: string
 }
 
 export function validateScopeDir(raw: unknown): string {
-  if (typeof raw !== "string" || (!SCOPE_DIR_PATTERN.test(raw) && !SESSION_ID_PATTERN.test(raw))) {
-    throw new Error("scopeDir/sessionId 格式非法");
+  if (typeof raw !== "string" || !SCOPE_DIR_PATTERN.test(raw)) {
+    throw new Error("scopeDir 格式非法");
   }
   return raw;
-}
-
-export function validateSessionId(raw: unknown): string {
-  return validateScopeDir(raw);
 }
 
 export function validateExecRequest(
   raw: unknown,
   limits: SandboxLimits,
-): { sessionId: string; command: string; files: SandboxFileInput[]; timeoutMs: number } {
+): { scopeDir: string; command: string; files: SandboxFileInput[]; timeoutMs: number } {
   if (!isPlainObject(raw)) throw new Error("请求体必须是 JSON 对象");
-  const sessionId = validateScopeDir(raw["scopeDir"] ?? raw["sessionId"]);
+  const scopeDir = validateScopeDir(raw["scopeDir"]);
   const commandRaw = raw["command"];
   if (typeof commandRaw !== "string" || commandRaw.trim().length === 0) {
     throw new Error("command 必须是非空字符串");
@@ -212,5 +205,5 @@ export function validateExecRequest(
     timeoutMs = Math.max(1000, Math.min(limits.maxTimeoutMs, Math.trunc(t)));
   }
 
-  return { sessionId, command: commandRaw, files, timeoutMs };
+  return { scopeDir, command: commandRaw, files, timeoutMs };
 }

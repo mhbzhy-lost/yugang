@@ -27,8 +27,7 @@ import {
 import { sanitizeExternalText, sanitizeSubagentSummary, sanitizeUrl } from "../external/sanitize.ts";
 import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import { getStreamTiming } from "../model/models.ts";
-import { destroySandboxScope } from "../tools/sandbox-shared.ts";
-import { harvestSubagentSandboxArtifacts, prepareBaseSandbox } from "./sandbox-base.ts";
+import { collectReferencedSandboxArtifacts, prepareBaseSandbox } from "./sandbox-base.ts";
 import { stripImagesFromMessages } from "../round-image-strip.ts";
 import type {
   CleanSubagentSandboxOptions,
@@ -415,32 +414,21 @@ async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutc
  */
 export async function runCleanSubagent(options: CleanSubagentOptions): Promise<SubagentOutcome> {
   const base = prepareBaseSandbox(options);
-  try {
-    const outcome = await runCleanLoop(base ? { ...options, tools: [...options.tools, ...base.tools] } : options);
-    const sandbox = options.sandbox;
-    if (!base || !sandbox || sandbox.harvestArtifacts !== true || outcome.status !== "ok" || !base.tracker.mutated || sandbox.mediaRoot === undefined) {
-      return outcome;
-    }
-    const harvested = await harvestSubagentSandboxArtifacts({
-      client: base.client,
-      scopeKey: base.scopeKey,
-      mediaRoot: sandbox.mediaRoot,
-      summary: outcome.summary,
-    }).catch(() => undefined);
-    if (!harvested) return outcome;
-    return {
-      ...outcome,
-      summary: harvested.summary,
-      mediaPaths: [...outcome.mediaPaths, ...harvested.mediaPaths],
-      ...(harvested.filePaths.length > 0 ? { filePaths: harvested.filePaths } : {}),
-    };
-  } finally {
-    if (base && (options.sandbox?.destroyOnExit ?? true)) {
-      await destroySandboxScope(base.client, base.scopeKey, undefined, (err) =>
-        console.warn(`[subagent:${options.agentName}] sandbox destroy failed`, err instanceof Error ? err.message : err),
-      );
-    }
+  const outcome = await runCleanLoop(base ? { ...options, tools: [...options.tools, ...base.tools] } : options);
+  const sandbox = options.sandbox;
+  if (!sandbox || sandbox.collectArtifacts !== true || outcome.status !== "ok" || !sandbox.chatSandboxRoot) {
+    return outcome;
   }
+  const collected = collectReferencedSandboxArtifacts(sandbox.chatSandboxRoot, outcome.summary);
+  const mediaPaths = [...outcome.mediaPaths];
+  for (const p of collected.mediaPaths) if (!mediaPaths.includes(p)) mediaPaths.push(p);
+  const filePaths = [...(outcome.filePaths ?? [])];
+  for (const p of collected.filePaths) if (!filePaths.includes(p)) filePaths.push(p);
+  return {
+    ...outcome,
+    mediaPaths,
+    ...(filePaths.length > 0 ? { filePaths } : {}),
+  };
 }
 
 /**

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { SandboxClient } from "../src/sandbox/client.ts";
 import type { SandboxWriteRequest } from "../src/sandbox/types.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
+import { chatSandboxDirOf } from "../src/channel/chat-sandbox.ts";
 import { isBlockedRepoPath } from "../src/tools/fs-shared.ts";
 import { BROWSER_PROFILES_ROOT, REPO_ROOT } from "../src/paths.ts";
 import {
@@ -41,12 +41,6 @@ function makeMemorySandboxClient(): { client: SandboxClient; files: Map<string, 
     async grep() {
       throw new Error("not used");
     },
-    async writeBinary() {
-      throw new Error("not used");
-    },
-    async readBinary() {
-      throw new Error("not used");
-    },
   };
   return { client, files };
 }
@@ -63,7 +57,7 @@ test("≤15KB 单文件：markdown 落 step-NN.md、snapshot 落 step-NN.txt，�
   const { client, files } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
     runId: "run-sink-small",
-    conversationId: "group:2001:persona:fish",
+    conversationId: "qq:group:2001",
     sandboxClient: client,
   });
 
@@ -127,7 +121,7 @@ test(">15KB 按需分片：-p1/-p2… 每片 ≤15KB 且不劈开多字节中文
   const { client, files } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
     runId: "run-sink-big",
-    conversationId: "group:2002:persona:fish",
+    conversationId: "qq:group:2002",
     sandboxClient: client,
   });
 
@@ -174,7 +168,7 @@ test("双遍脱敏：零宽打断的密钥在第二遍被抹掉，URL 敏感参�
   const { client, files } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
     runId: "run-sink-redact",
-    conversationId: "group:2003:persona:fish",
+    conversationId: "qq:group:2003",
     sandboxClient: client,
     extraSecrets: ["COOKIE_SECRET_999"],
   });
@@ -228,7 +222,7 @@ test("双遍脱敏：零宽打断的密钥在第二遍被抹掉，URL 敏感参�
 });
 
 test("缺 sandboxClient：saveStepCapture / saveIndex 返回 warning 且不抛错", async () => {
-  const sink = createBrowserSandboxSink({ runId: "run-sink-none", conversationId: "group:2004:persona:fish" });
+  const sink = createBrowserSandboxSink({ runId: "run-sink-none", conversationId: "qq:group:2004" });
   const step = await sink.saveStepCapture(1, { action: "navigate" }, "- text \"x\"", "snapshot");
   assert.deepEqual(step.files, []);
   assert.match(step.warning ?? "", /sandbox_unavailable/);
@@ -253,7 +247,7 @@ test("缺 sandboxClient：saveStepCapture / saveIndex 返回 warning 且不抛�
   };
   const sink2 = createBrowserSandboxSink({
     runId: "run-sink-fail",
-    conversationId: "group:2005:persona:fish",
+    conversationId: "qq:group:2005",
     sandboxClient: failing,
     extraSecrets: ["COOKIE_SECRET_999"],
   });
@@ -287,7 +281,7 @@ test("sanitizeBrowserCaptureText 保留 250 行换行与缩进，剔除不可见
   assert.equal(sanitizeBrowserCaptureText("😀😁😂", 2), "😀😁");
 });
 
-test("saveStepCapture 派生匿名 sessionId，保留换行并按 15KB UTF-8 分块写入与生成 index.json", async () => {
+test("saveStepCapture 经 HTTP 兜底写 scopeDir，保留换行并按 15KB UTF-8 分块写入与生成 index.json", async () => {
   const writes: Array<{ req: SandboxWriteRequest; signal?: AbortSignal }> = [];
   const fakeClient: SandboxClient = {
     async exec() {
@@ -306,16 +300,10 @@ test("saveStepCapture 派生匿名 sessionId，保留换行并按 15KB UTF-8 分
     async grep() {
       throw new Error("not used");
     },
-    async writeBinary() {
-      throw new Error("not used");
-    },
-    async readBinary() {
-      throw new Error("not used");
-    },
   };
 
-  const convId = "group:123456:persona:fish";
-  const expectedSessionId = sandboxSessionIdOf(convId);
+  const convId = "qq:group:123456";
+  const expectedScopeDir = chatSandboxDirOf(convId);
   const sink = createBrowserSandboxSink({
     runId: "run-abc12345",
     conversationId: convId,
@@ -348,7 +336,7 @@ test("saveStepCapture 派生匿名 sessionId，保留换行并按 15KB UTF-8 分
   assert.equal(res.files[1], "browser/run-abc12345/step-01-p2.txt");
 
   for (const w of writes) {
-    assert.equal(w.req.sessionId, expectedSessionId);
+    assert.equal(w.req.scopeDir, expectedScopeDir);
     assert.equal(w.signal, ac.signal);
     assert.ok(
       Buffer.byteLength(w.req.content, "utf8") <= 15_000,
@@ -382,7 +370,7 @@ test("saveStepCapture 派生匿名 sessionId，保留换行并按 15KB UTF-8 分
   assert.equal(indexRes.indexFile, "browser/run-abc12345/index.json");
   const indexWrite = writes[writes.length - 1]!;
   assert.equal(indexWrite.req.path, "browser/run-abc12345/index.json");
-  assert.equal(indexWrite.req.sessionId, expectedSessionId);
+  assert.equal(indexWrite.req.scopeDir, expectedScopeDir);
   const parsed = JSON.parse(indexWrite.req.content) as {
     runId: string;
     steps: Array<{ step: number; finalUrl?: string; chunks?: string[] }>;
@@ -427,12 +415,6 @@ test("saveStepCapture 与 saveIndex 在 sandboxClient 缺失或写入抛错时�
     },
     async grep() {
       throw new Error("unused");
-    },
-    async writeBinary() {
-      throw new Error("not used");
-    },
-    async readBinary() {
-      throw new Error("not used");
     },
   };
   const failingSink = createBrowserSandboxSink({
@@ -483,17 +465,11 @@ test("saveStepCapture 超长单行多字节 UTF-8 分块不超字节上限且不
     async grep() {
       throw new Error("unused");
     },
-    async writeBinary() {
-      throw new Error("not used");
-    },
-    async readBinary() {
-      throw new Error("not used");
-    },
   };
 
   const sink = createBrowserSandboxSink({
     runId: "run-utf8-1",
-    conversationId: "conv-utf8",
+    conversationId: "qq:group:2006",
     sandboxClient: client,
     maxChunkBytes: 80,
   });

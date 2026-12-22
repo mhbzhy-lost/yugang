@@ -16,6 +16,7 @@
  * 只读快照深拷贝初始化，命中仅标提示不阻断；宿主也可经 kernelOptions.biliPool 显式透传）。
  */
 import { runCleanSubagent } from "../runner.ts";
+import { chatSandboxDirOf, chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
@@ -27,7 +28,6 @@ import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types
 import {
   createResearchSubagentTools,
   probeResearchChannels,
-  researchSandboxScopeOf,
   researchToolNamesOf,
   type ResearchKernelOptions,
   type ResearchSubagentToolName,
@@ -141,11 +141,15 @@ export async function runResearchSubagent(input: ResearchSubagentInput): Promise
     deps: input.deps,
     specs: input.specs,
     conversationId: input.conversationId,
+    chatKey: input.snapshot.chatKey,
     jobId: input.jobId,
     visibleTools,
     ...(input.kernelOptions ? { kernelOptions: input.kernelOptions } : {}),
     persona: input.snapshot.persona,
   });
+  const chatKey = input.snapshot.chatKey;
+  const scopeDir = chatSandboxDirOf(chatKey);
+  const chatRoot = chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, input.deps.mediaRoot), chatKey);
   const outcome = await runCleanSubagent({
     agentName: RESEARCH_SUBAGENT_KIND,
     role: "research",
@@ -158,13 +162,12 @@ export async function runResearchSubagent(input: ResearchSubagentInput): Promise
     maxSteps: input.maxSteps ?? RESEARCH_SUBAGENT_MAX_STEPS,
     timeoutMs: input.timeoutMs ?? RESEARCH_SUBAGENT_TIMEOUT_MS,
     signal: input.signal,
-    // 统一五件套基座：沙盒可用即挂载 read / write / edit / grep / bash（browser 抓包也写进这同一个 job:research:<jobId>），
-    // 结算前自动提取沙盒成品（research 结论可带图 / 文件回注），退出时销毁
+    // 同会话持久沙盒零拷贝共享：五件套与 browser 抓包/截图共享当前会话沙盒根；结算前只读收集总结中引用的产物
     sandbox: {
       client: resolveSandboxClient(input.deps),
-      scopeKey: researchSandboxScopeOf(input.jobId),
-      mediaRoot: input.deps.mediaRoot,
-      harvestArtifacts: true,
+      ...(scopeDir ? { scopeDir } : {}),
+      ...(chatRoot ? { chatSandboxRoot: chatRoot } : {}),
+      collectArtifacts: true,
     },
   });
   const failure = failureSummaryOf(outcome, tracker, input.deps.prompts.messages);

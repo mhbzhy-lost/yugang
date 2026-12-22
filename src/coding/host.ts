@@ -57,6 +57,7 @@ export interface CodingHostDeps {
   readonly candidatesOf: (chatKey: string) => readonly SubagentModelRef[];
   readonly models: SubagentModels & { readonly supportsImage?: (ref: SubagentModelRef) => boolean };
   readonly mediaRoot: string;
+  readonly sandboxRoot?: string;
   readonly agentsRoot?: string;
   /** 懒取值：coding 沙盒客户端（未配 SANDBOX_URL 即 undefined → 五件套工具调用回 sandbox_unavailable）。 */
   readonly sandboxClientOf?: () => SandboxClient | undefined;
@@ -271,6 +272,7 @@ export async function executeAndDeliverCodingTurn(
       prompts: deps.prompts,
       ...(deps.agentsRoot ? { agentsRoot: deps.agentsRoot } : {}),
       mediaRoot: deps.mediaRoot,
+      ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
       ...(sandboxClient ? { sandboxClient } : {}),
       ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled() } : {}),
       ...(browserClient ? { browserClient } : {}),

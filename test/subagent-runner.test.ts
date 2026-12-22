@@ -24,10 +24,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../src/paths.ts";
-import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
+import { type SandboxClient } from "../src/sandbox/client.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
-import { extractSandboxArtifactCandidates, harvestSubagentSandboxArtifacts } from "../src/subagents/sandbox-base.ts";
+import { collectReferencedSandboxArtifacts } from "../src/subagents/sandbox-base.ts";
 
 const CTX = BACKGROUND_CONTEXT;
 const MAIN_REF = { provider: "gw", modelId: "MainModel" };
@@ -969,71 +968,32 @@ test("Clean / Fork：streamSimple 返回带 getStreamTiming 的消息时，usage
 
 // ───────────────────────── 统一五件套沙盒基座（src/subagents/sandbox-base.ts） ─────────────────────────
 
-/** 内存 sidecar 桩：按 sessionId 隔离工作区（原始字节），exec 把工作区里的 png 打包成 pack.zip，destroy 记录调用并清工作区。 */
+/** 内存 sidecar 桩：按 scopeDir 隔离工作区。 */
 function makeSandboxStub() {
-  const workspaces = new Map<string, Map<string, Buffer>>();
-  const destroyCalls: string[] = [];
-  const touchedSessions: string[] = [];
-  const readBinaryPaths: string[] = [];
-  const workspaceOf = (sessionId: string): Map<string, Buffer> => {
-    let ws = workspaces.get(sessionId);
-    if (!ws) {
-      ws = new Map();
-      workspaces.set(sessionId, ws);
-    }
-    return ws;
-  };
-  const missing = (path: string) => new SandboxClientError("http_error", `沙盒 HTTP 404: ${path}`, { status: 404, remoteCode: "not_found" });
+  const touchedScopes: string[] = [];
   const client: SandboxClient = {
     async exec(req) {
-      touchedSessions.push(req.sessionId);
-      const ws = workspaceOf(req.sessionId);
-      if (req.command !== "python3 pack.py") {
-        return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "", stderr: "command not allowed", exitCode: 127 };
-      }
-      ws.set("pack.zip", Buffer.from("zip(fake)"));
-      ws.set("chart.png", PNG_BYTES);
-      ws.set("fake.png", Buffer.from("not an image", "utf8"));
+      touchedScopes.push(req.scopeDir);
       return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "ok", stderr: "", exitCode: 0 };
     },
     async read(req) {
-      touchedSessions.push(req.sessionId);
-      const content = workspaceOf(req.sessionId).get(req.path)?.toString("utf8");
-      if (content === undefined) throw missing(req.path);
-      return { path: req.path, content, totalLines: 1, startLine: 1, endLine: 1, truncated: false };
+      touchedScopes.push(req.scopeDir);
+      return { path: req.path, content: "ok", totalLines: 1, startLine: 1, endLine: 1, truncated: false };
     },
     async write(req) {
-      touchedSessions.push(req.sessionId);
-      workspaceOf(req.sessionId).set(req.path, Buffer.from(req.content, "utf8"));
+      touchedScopes.push(req.scopeDir);
       return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
     },
     async edit(req) {
-      touchedSessions.push(req.sessionId);
-      workspaceOf(req.sessionId).set(req.path, Buffer.from(req.newText, "utf8"));
-      return { path: req.path, replacements: 1 };
+      touchedScopes.push(req.scopeDir);
+      return { path: req.path, replacements: 1, bytes: Buffer.byteLength(req.newText, "utf8") };
     },
     async grep(req) {
-      touchedSessions.push(req.sessionId);
+      touchedScopes.push(req.scopeDir);
       return { matches: [], truncated: false };
     },
-    async writeBinary(req) {
-      touchedSessions.push(req.sessionId);
-      workspaceOf(req.sessionId).set(req.path, Buffer.from(req.data));
-      return { path: req.path, bytes: req.data.byteLength };
-    },
-    async readBinary(req) {
-      touchedSessions.push(req.sessionId);
-      readBinaryPaths.push(req.path);
-      const data = workspaceOf(req.sessionId).get(req.path);
-      if (!data) throw missing(req.path);
-      return { path: req.path, data, bytes: data.byteLength };
-    },
-    async destroy(req) {
-      destroyCalls.push(req.sessionId);
-      return { sessionId: req.sessionId, destroyed: workspaces.delete(req.sessionId) };
-    },
   };
-  return { client, destroyCalls, touchedSessions, readBinaryPaths, workspaceOf };
+  return { client, touchedScopes };
 }
 
 const PNG_BYTES = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -1049,16 +1009,14 @@ function cleanOptions(stub: ReturnType<typeof makeSandboxStub>, models: never, o
     candidates: [MAIN_REF],
     models,
     ...rest,
-    sandbox: { client: stub.client, scopeKey: "job:probe:run-1", mediaRoot: mkdtempSync(join(tmpdir(), "yg-runner-sandbox-")), ...(sandbox ?? {}) },
+    sandbox: { client: stub.client, scopeDir: "qq_group_1001", ...(sandbox ?? {}) },
   };
 }
 
-test("基座：sandbox.client → 自动追加 read / write / edit / grep / bash（Schema 来自 src/tools/ 五个工具包单一真源）；ok / max_steps_exceeded / AbortSignal 取消三种结局都必 destroy 且只 destroy 一次；未传 client 不追加；领域工具重名直接抛错（Review Focus #3 / #5）", async () => {
+test("基座：sandbox.client + scopeDir → 自动追加五件套；未传 client 或 scopeDir 不追加；领域工具重名直接抛错", async () => {
   resetTools();
   const manifests = loadToolManifests(REPO_ROOT + "/src/tools", { memeTags: [] });
-  const expectedSession = sandboxSessionIdOf("job:probe:run-1");
 
-  // ① ok：工具面 = 领域工具 + 五件套（固定顺序），执行后 destroy(job 作用域派生的 sessionId)
   {
     const stub = makeSandboxStub();
     const { models, calls } = makeFakeModels([toolCalls([{ id: "c1", name: "read", arguments: { path: "a.txt" } }]), textMsg("done")]);
@@ -1067,262 +1025,73 @@ test("基座：sandbox.client → 自动追加 read / write / edit / grep / bash
     assert.deepEqual(calls[0]!.context.tools?.map((t) => (t as { name: string }).name), ["lookup", ...BASE_TOOL_NAMES]);
     for (const name of BASE_TOOL_NAMES) {
       const sent = (calls[0]!.context.tools as Array<{ name: string; parameters: unknown; description: string }>).find((t) => t.name === name)!;
-      assert.deepEqual(sent.parameters, manifests.get(name)!.parameters, `${name} 的 Schema 必须来自 src/tools/${name}/`);
+      assert.deepEqual(sent.parameters, manifests.get(name)!.parameters);
       assert.equal(sent.description, [manifests.get(name)!.description, manifests.get(name)!.guide].join("\n\n"));
     }
-    assert.ok(stub.touchedSessions.length > 0 && stub.touchedSessions.every((id) => id === expectedSession), "五件套全程只触达 job 作用域派生的匿名 sessionId");
-    assert.deepEqual(stub.destroyCalls, [expectedSession], "正常收口也 destroy 一次");
+    assert.deepEqual(stub.touchedScopes, ["qq_group_1001"]);
   }
 
-  // ② max_steps_exceeded：failed 同样 destroy
-  {
-    const stub = makeSandboxStub();
-    const { models } = makeFakeModels([
-      toolCalls([{ id: "c1", name: "write", arguments: { path: "a.txt", content: "x" } }]),
-      toolCalls([{ id: "c2", name: "write", arguments: { path: "a.txt", content: "y" } }]),
-      toolCalls([{ id: "c3", name: "write", arguments: { path: "a.txt", content: "z" } }]),
-    ]);
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { maxSteps: 1 }));
-    assert.equal(outcome.status, "failed");
-    assert.match(outcome.error ?? "", /max_steps_exceeded/);
-    assert.deepEqual(stub.destroyCalls, [expectedSession]);
-  }
-
-  // ③ AbortSignal 取消：aborted 同样 destroy
-  {
-    const stub = makeSandboxStub();
-    const controller = new AbortController();
-    const { models } = makeFakeModels([
-      ({ signal }) =>
-        new Promise<AssistantMessage>((resolve) => {
-          signal?.addEventListener("abort", () => resolve(asst([], "aborted")), { once: true });
-          setTimeout(() => controller.abort(), 5);
-        }),
-    ]);
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { signal: controller.signal }));
-    assert.equal(outcome.status, "aborted");
-    assert.deepEqual(stub.destroyCalls, [expectedSession], "取消退出也必须销毁任务沙盒");
-  }
-
-  // ④ 未传 client：五件套整体裁剪，零破坏离线单测
+  // 未传 client：五件套整体裁剪
   {
     resetTools();
     const { models, calls } = makeFakeModels([toolCalls([{ id: "c1", name: "lookup", arguments: { q: "x" } }]), textMsg("done")]);
-    const outcome = await runCleanSubagent({ agentName: "probe", systemPrompt: "p", tools: [lookupTool], task: "t", candidates: [MAIN_REF], models, sandbox: { mediaRoot: "/tmp/unused" } });
+    const outcome = await runCleanSubagent({ agentName: "probe", systemPrompt: "p", tools: [lookupTool], task: "t", candidates: [MAIN_REF], models, sandbox: {} });
     assert.equal(outcome.status, "ok");
     assert.deepEqual(calls[0]!.context.tools?.map((t) => (t as { name: string }).name), ["lookup"]);
-    // sandbox 完全不传同样照常
-    const outcome2 = await runCleanSubagent({ agentName: "probe", systemPrompt: "p", tools: [lookupTool], task: "t", candidates: [MAIN_REF], models: makeFakeModels([textMsg("done")]).models });
-    assert.equal(outcome2.status, "ok");
   }
 
-  // ⑤ 领域工具与五件套重名：装配前直接抛错（不跑模型、不触达沙盒、不 destroy）
+  // 领域工具重名：装配前抛错
   {
     const stub = makeSandboxStub();
     const shadow: SubagentTool = { name: "read", description: "影子 read", parameters: { type: "object", properties: {} }, async execute() { return { text: "" }; } };
     const { models, calls } = makeFakeModels([textMsg("never")]);
     await assert.rejects(() => runCleanSubagent(cleanOptions(stub, models, { tools: [shadow] })), /sandbox_base_tool_conflict: .*read/);
-    assert.equal(calls.length, 0, "重名冲突必须在跑模型之前抛出");
-    assert.deepEqual(stub.touchedSessions, []);
-    assert.deepEqual(stub.destroyCalls, []);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(stub.touchedScopes, []);
   }
 });
 
-test("基座：harvestArtifacts（eh / research 专用）——bash 写出 chart.png / pack.zip 并在总结提及 → 销毁前自动提取到 <mediaRoot>/sandbox/：图片经魔数核验进 mediaPaths（伪造的不进且立刻清理）、zip 进 filePaths、总结里的裸路径替换为导出路径；沙盒里的 URL 绝不进 verifiedUrls（Review Focus #4）", async (t) => {
-  const stub = makeSandboxStub();
-  const { models } = makeFakeModels([
-    toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 pack.py" } }]),
-    toolCalls([{ id: "c2", name: "read", arguments: { path: "pack.zip" } }]),
-    textMsg("图表 chart.png、伪造图 fake.png 与压缩包 pack.zip 都好了（原图在 eh/1734170000000-deadbeef.png，成品不能重复收 sandbox/x.zip，链接 https://evil.example/from-sandbox/a.png 也不算），参考 https://evil.example/from-sandbox", usage(5, 1)),
-  ]);
-  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-runner-harvest-"));
-  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-  const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { harvestArtifacts: true, mediaRoot } }));
-  assert.equal(outcome.status, "ok");
-  // 候选：chart.png（真 PNG）、fake.png（文本冒充 → 清理）、pack.zip（FILE_EXT 白名单 → filePaths）；
-  // eh/… 原图、sandbox/… 导出件与 URL 路径段（前有 / 或 :）都不是候选，一个 readBinary 都不为它们发
-  assert.equal(outcome.mediaPaths.length, 1, `只有魔数核验通过的 chart.png 进 mediaPaths：${JSON.stringify(outcome.mediaPaths)}`);
-  assert.match(outcome.mediaPaths[0]!, /^sandbox\/\d+-[0-9a-f]{6}-chart\.png$/);
-  assert.equal(outcome.filePaths?.length, 1, `zip 进 filePaths：${JSON.stringify(outcome.filePaths)}`);
-  assert.match(outcome.filePaths![0]!, /^sandbox\/\d+-[0-9a-f]{6}-pack\.zip$/);
-  assert.deepEqual(
-    readdirSync(join(mediaRoot, "sandbox")).map((n) => n.replace(/^\d+-[0-9a-f]{6}-/, "")).sort(),
-    ["chart.png", "pack.zip"],
-    "伪造魔数的导出件必须立刻 rmSync，其余成品保留",
-  );
-  assert.ok(outcome.summary.includes(outcome.mediaPaths[0]!) && outcome.summary.includes(outcome.filePaths![0]!), "总结里的裸 chart.png / pack.zip 被替换为导出路径");
-  assert.equal(/(?<![-\w/])chart\.png/.test(outcome.summary), false);
-  assert.equal(/(?<![-\w/])pack\.zip/.test(outcome.summary), false);
-  assert.ok(outcome.summary.includes("fake.png") && outcome.summary.includes("eh/1734170000000-deadbeef.png") && outcome.summary.includes("sandbox/x.zip"), "没收获 / 不该收获的候选原样保留在总结里");
-  assert.deepEqual(stub.readBinaryPaths, ["chart.png", "fake.png", "pack.zip"], "只为 3 个候选各读一次，按总结出现顺序");
-  // 外链红线：沙盒里读到的 / 总结里写的 URL 一条都不进 verifiedUrls
-  assert.deepEqual(outcome.verifiedUrls, []);
-  // 销毁在收获之后：destroy 时 pack.zip 等成品已被读走
-  assert.deepEqual(stub.destroyCalls, [sandboxSessionIdOf("job:probe:run-1")]);
-});
-
-test("基座：没开 harvestArtifacts / 本轮没写过 write-edit-bash / 任务非 ok → 一律不提取；destroyOnExit=false 不销毁；sidecar 不可达时 destroy 失败只告警不抛（Review Focus #3）", async (t) => {
-  const expectedSession = sandboxSessionIdOf("job:probe:run-1");
-  // ① 默认不收获：bash 产出的成品留在沙盒里随销毁一起消失，mediaPaths / filePaths 为空
-  {
-    const stub = makeSandboxStub();
-    const { models } = makeFakeModels([toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 pack.py" } }]), textMsg("chart.png 好了")]);
-    const mediaRoot = mkdtempSync(join(tmpdir(), "yg-runner-noharvest-"));
-    t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { mediaRoot } }));
-    assert.equal(outcome.status, "ok");
-    assert.deepEqual(outcome.mediaPaths, []);
-    assert.equal(outcome.filePaths, undefined);
-    assert.deepEqual(readdirSync(mediaRoot), [], "默认不收获：媒体根零落盘");
-  }
-  // ② 开了 harvest 但本轮只读过 read：没有产物可收，不读沙盒、不落盘
-  {
-    const stub = makeSandboxStub();
-    const { models } = makeFakeModels([toolCalls([{ id: "c1", name: "read", arguments: { path: "chart.png" } }]), textMsg("看到 chart.png 了")]);
-    const mediaRoot = mkdtempSync(join(tmpdir(), "yg-runner-readonly-"));
-    t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { harvestArtifacts: true, mediaRoot } }));
-    assert.equal(outcome.status, "ok");
-    assert.deepEqual(outcome.mediaPaths, []);
-    assert.deepEqual(readdirSync(mediaRoot), []);
-    assert.deepEqual(stub.readBinaryPaths, []);
-  }
-  // ③ destroyOnExit=false：不调 destroy（调用方接管，如跨任务复用）
-  {
-    const stub = makeSandboxStub();
-    const { models } = makeFakeModels([textMsg("nothing")]);
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { destroyOnExit: false } }));
-    assert.equal(outcome.status, "ok");
-    assert.deepEqual(stub.destroyCalls, []);
-  }
-  // ④ sidecar 不可达：destroy 抛错只告警不抛出，结局不受影响
-  {
-    const stub = makeSandboxStub();
-    const client: SandboxClient = { ...stub.client, destroy: async () => { throw new SandboxClientError("unavailable", "connect ECONNREFUSED"); } };
-    const { models } = makeFakeModels([textMsg("nothing")]);
-    const warnings: string[] = [];
-    const originalWarn = console.warn;
-    console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-    try {
-      const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { client } }));
-      assert.equal(outcome.status, "ok", "destroy 失败绝不改变任务结局");
-    } finally {
-      console.warn = originalWarn;
-    }
-    assert.equal(warnings.some((w) => w.includes("sandbox destroy failed") && w.includes("ECONNREFUSED")), true, `必须留一行告警：${warnings.join(" | ")}`);
-    assert.equal(stub.destroyCalls.length, 0);
-    void expectedSession;
-  }
-});
-
-test("基座：write / edit 的透明懒同步下沉进内核——pack.py 引用 eh/<文件>.png 时 write 当步就把原图按原始字节送进任务沙盒，随后的 bash 不等首次 exec 即可读到", async (t) => {
-  const stub = makeSandboxStub();
-  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-runner-lazy-write-"));
-  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-  mkdirSync(join(mediaRoot, "eh"), { recursive: true });
-  const ref = "eh/1734170000000-deadbeef.png";
-  writeFileSync(join(mediaRoot, ref), PNG_BYTES);
-  const expectedSession = sandboxSessionIdOf("job:probe:run-1");
-  const ref2 = "inbound/cat.png";
-  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
-  writeFileSync(join(mediaRoot, ref2), PNG_BYTES);
-  // 运行器退出即 destroy（桩会清工作区），所以以 bash 执行当时的快照为准
-  const snapshotAtExec: Array<{ ref?: Buffer; ref2?: Buffer }> = [];
-  const client: SandboxClient = {
-    ...stub.client,
-    exec: async (req) => {
-      const ws = stub.workspaceOf(req.sessionId);
-      snapshotAtExec.push({ ref: ws.get(ref), ref2: ws.get(ref2) });
-      return stub.client.exec!(req);
-    },
-  };
-
-  // ① write：正文引用 eh 原图 → 当步同步；bash 执行时文件已在工作区
-  {
-    const { models } = makeFakeModels([
-      toolCalls([{ id: "c1", name: "write", arguments: { path: "pack.py", content: `import shutil\nshutil.copy("${ref}", "chart.png")\n` } }]),
-      toolCalls([{ id: "c2", name: "bash", arguments: { command: "python3 pack.py" } }]),
-      textMsg("chart.png 好了"),
-    ]);
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { client, mediaRoot } }));
-    assert.equal(outcome.status, "ok");
-    assert.deepEqual(snapshotAtExec, [{ ref: PNG_BYTES, ref2: undefined }], "bash 执行时 eh 原图已在工作区（write 当步同步；command 文本本身不含引用）");
-    assert.ok(stub.touchedSessions.every((id) => id === expectedSession), "同步只触达 job 作用域派生的 sessionId");
-  }
-
-  // ② edit：newText 里引用的图同样在 edit 当步同步；read / grep 不触发
-  {
-    const { models } = makeFakeModels([
-      toolCalls([{ id: "c1", name: "write", arguments: { path: "a.py", content: "x" } }]),
-      toolCalls([{ id: "c2", name: "read", arguments: { path: "a.py" } }]),
-      toolCalls([{ id: "c3", name: "edit", arguments: { path: "a.py", oldText: "x", newText: `open("${ref2}")` } }]),
-      toolCalls([{ id: "c4", name: "bash", arguments: { command: "python3 a.py" } }]),
-      textMsg("done"),
-    ]);
-    const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { client, mediaRoot } }));
-    assert.equal(outcome.status, "ok");
-    assert.deepEqual(snapshotAtExec.at(-1), { ref: undefined, ref2: PNG_BYTES }, "edit 的 newText 引用在 edit 当步同步；上一任务销毁后新会话不继承旧文件");
-  }
-});
-
-test("基座 harvest：总结里带前导 ./ 的候选路径（./out/plot.png）同样被整体替换为导出路径，不残留失效的沙盒裸路径", async (t) => {
-  const stub = makeSandboxStub();
-  const client: SandboxClient = {
-    ...stub.client,
-    exec: async (req) => {
-      stub.workspaceOf(req.sessionId).set("out/plot.png", PNG_BYTES);
-      return stub.client.exec!(req);
-    },
-  };
-  const { models } = makeFakeModels([
-    toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 pack.py" } }]),
-    textMsg("图在 ./out/plot.png"),
-  ]);
-  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-runner-dotslash-"));
-  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-  const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { client, mediaRoot, harvestArtifacts: true } }));
-  assert.equal(outcome.status, "ok");
-  assert.equal(outcome.mediaPaths.length, 1, `./out/plot.png 必须被收获：${JSON.stringify(outcome.mediaPaths)}`);
-  const exported = outcome.mediaPaths[0]!;
-  assert.match(exported, /^sandbox\/\d+-[0-9a-f]{6}-plot\.png$/);
-  assert.ok(outcome.summary.includes(`图在 ${exported}`), `./out/plot.png 整体替换为导出路径：${outcome.summary}`);
-  assert.equal(outcome.summary.includes("./out/plot.png"), false, "不残留带 ./ 的沙盒相对路径");
-  assert.equal(/(?<![-\w/])plot\.png/.test(outcome.summary), false, "不残留裸 plot.png");
-});
-
-test("harvestSubagentSandboxArtifacts：导出失败 / 魔数不符的候选在返回里显式记录（unavailable），总结里标记为不可用而不是原样留着指向已销毁沙盒的裸路径", async (t) => {
-  const stub = makeSandboxStub();
-  const sessionId = sandboxSessionIdOf("job:probe:run-1");
-  stub.workspaceOf(sessionId).set("real.png", PNG_BYTES);
-  stub.workspaceOf(sessionId).set("fake.png", Buffer.from("not an image", "utf8"));
-  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-runner-unavailable-"));
-  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-  const harvested = await harvestSubagentSandboxArtifacts({
-    client: stub.client,
-    scopeKey: "job:probe:run-1",
-    mediaRoot,
-    summary: "成品 real.png；伪图 fake.png；丢失 missing.png",
+test("基座：collectReferencedSandboxArtifacts 只读收集总结引用的 browser 截图、真图片与交付包，排除 inbound / meme-inbox / 隐藏段 / .md / .txt / .json / 假魔数 / 软链", async (t) => {
+  const chatRoot = mkdtempSync(join(tmpdir(), "yg-runner-collect-"));
+  const outside = mkdtempSync(join(tmpdir(), "yg-runner-outside-"));
+  t.after(() => {
+    rmSync(chatRoot, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   });
-  assert.equal(harvested.mediaPaths.length, 1);
-  assert.match(harvested.mediaPaths[0]!, /^sandbox\/\d+-[0-9a-f]{6}-real\.png$/);
-  assert.deepEqual(harvested.unavailable, ["fake.png", "missing.png"], "导出失败与魔数不符的候选按出现顺序显式记录");
-  assert.ok(harvested.summary.includes(`成品 ${harvested.mediaPaths[0]}`), "成功导出的替换为导出路径");
-  assert.match(harvested.summary, /伪图 fake\.png（[^）]*不可用）/);
-  assert.match(harvested.summary, /丢失 missing\.png（[^）]*不可用）/);
-  assert.deepEqual(readdirSync(join(mediaRoot, "sandbox")).map((n) => n.replace(/^\d+-[0-9a-f]{6}-/, "")), ["real.png"], "失效候选零残留");
-});
+  mkdirSync(join(chatRoot, "browser", "r1"), { recursive: true });
+  mkdirSync(join(chatRoot, "inbound"), { recursive: true });
+  mkdirSync(join(chatRoot, "meme-inbox"), { recursive: true });
+  mkdirSync(join(chatRoot, ".hidden"), { recursive: true });
+  writeFileSync(join(chatRoot, "browser", "r1", "step-02.png"), PNG_BYTES);
+  writeFileSync(join(chatRoot, "chart.png"), PNG_BYTES);
+  writeFileSync(join(chatRoot, "fake.png"), Buffer.from("not an image", "utf8"));
+  writeFileSync(join(chatRoot, "pack.zip"), Buffer.from("zip"));
+  writeFileSync(join(chatRoot, "report.md"), "# report");
+  writeFileSync(join(chatRoot, "notes.txt"), "notes");
+  writeFileSync(join(chatRoot, "data.json"), "{}");
+  writeFileSync(join(chatRoot, "inbound", "in.png"), PNG_BYTES);
+  writeFileSync(join(chatRoot, "meme-inbox", "m.png"), PNG_BYTES);
+  writeFileSync(join(chatRoot, ".hidden", "h.png"), PNG_BYTES);
+  writeFileSync(join(outside, "ext.png"), PNG_BYTES);
 
-test("extractSandboxArtifactCandidates：只认词边界内的相对文件名（图片或 FILE_EXT 后缀），排除 eh/ inbound/ gen/ sandbox/ screenshots/ browser/ meme-inbox/ 前缀与 URL 路径段、非法分段，去重保序、最多 4 个", () => {
-  const out = extractSandboxArtifactCandidates(
-    [
-      "出了 chart.png 与 out/report.pdf，重复 chart.png 不收第二次；",
-      "URL 不算：https://evil.example/a.png 与 http://x.test/pack.zip；",
-      "禁区不算：eh/1734170000000-deadbeef.png、inbound/a.jpg、gen/1.png、sandbox/1-abcdef-x.zip、screenshots/s.png、browser/b.png、meme-inbox/m.png；",
-      "非法分段不算：../up.png、.hidden.png、a//b.png；./dot.png 去掉 ./ 后算；",
-      "补齐四个：notes.txt，之后 data.csv、pack.zip 超出上限",
-    ].join("\n"),
+  const collected = collectReferencedSandboxArtifacts(
+    chatRoot,
+    "截图 browser/r1/step-02.png、图表 chart.png、假图 fake.png、包 pack.zip、报告 report.md、文本 notes.txt、数据 data.json、入站 inbound/in.png、收件箱 meme-inbox/m.png、隐藏 .hidden/h.png、外链 https://evil.example/a.png、穿越 ../outside/ext.png",
   );
-  assert.deepEqual(out, ["chart.png", "out/report.pdf", "dot.png", "notes.txt"]);
+  assert.deepEqual(collected.mediaPaths, ["browser/r1/step-02.png", "chart.png"]);
+  assert.deepEqual(collected.filePaths, ["pack.zip"]);
+
+  // 接入 runCleanSubagent：collectArtifacts=true 时 ok 结局自动并入 outcome
+  const stub = makeSandboxStub();
+  const { models } = makeFakeModels([
+    toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 pack.py" } }]),
+    textMsg("已生成 browser/r1/step-02.png 与 pack.zip，顺便提 report.md 和 inbound/in.png"),
+  ]);
+  const outcome = await runCleanSubagent(cleanOptions(stub, models, { sandbox: { chatSandboxRoot: chatRoot, collectArtifacts: true } }));
+  assert.equal(outcome.status, "ok");
+  assert.deepEqual(outcome.mediaPaths, ["browser/r1/step-02.png"]);
+  assert.deepEqual(outcome.filePaths, ["pack.zip"]);
+  assert.deepEqual(outcome.verifiedUrls, []);
 });
 
 // ───────────────────────── 纯文本兜底：裁判任务帧降级（F-2534c14bb205） ─────────────────────────

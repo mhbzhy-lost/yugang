@@ -34,7 +34,6 @@ import { MEMORY_SUBAGENT_RESULT_KIND } from "../src/compact.ts";
 import { seenLinksOf } from "../src/egress/seen-links.ts";
 import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG } from "../src/external/sanitize.ts";
 import type { EhHttpFetch, EhHttpFetchOptions, EhHttpFetchResult } from "../src/tools/eh_browse/eh-http.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
 import { SandboxClientError, type SandboxClient, type SandboxExecRequest } from "../src/sandbox/client.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../src/tools/types.ts";
 import type { SubagentToolContext } from "../src/subagents/types.ts";
@@ -1382,79 +1381,38 @@ test("createEhSubagentTools：声明集必须与期望集完全相等——缺 e
 });
 
 // =====================================================================================
- // 统一五件套沙盒基座（src/subagents/sandbox-base.ts）：job:eh:<jobId> 作用域、透明懒同步、成品收获、退出销毁
+// 统一五件套沙盒基座（src/subagents/sandbox-base.ts）：同会话 scopeDir 零拷贝共享 + collectReferencedSandboxArtifacts
 // =====================================================================================
 
-/** 内存沙盒桩：按 sessionId 隔离工作区；exec 模拟 `python3 pack.py` 把工作区里的 png 打包成 pack.zip；destroy 记录调用并清工作区。 */
+/** 内存沙盒桩：按 scopeDir 隔离工作区。 */
 function makeEhSandboxStub() {
-  const workspaces = new Map<string, Map<string, Buffer>>();
-  const sessionIds: string[] = [];
-  const destroyCalls: string[] = [];
-  /** 每次 exec 时工作区里已有的 png 名（懒同步是否生效只能事中看：destroy 会清工作区）。 */
-  const execPngs: string[][] = [];
-  /** readBinary 读过的路径（产物收获）。 */
-  const readBinaryPaths: string[] = [];
-  const workspaceOf = (sessionId: string): Map<string, Buffer> => {
-    let ws = workspaces.get(sessionId);
-    if (!ws) {
-      ws = new Map();
-      workspaces.set(sessionId, ws);
-    }
-    return ws;
-  };
+  const scopeDirs: string[] = [];
   const client: SandboxClient = {
     exec: async (req: SandboxExecRequest) => {
-      sessionIds.push(req.sessionId);
-      const ws = workspaceOf(req.sessionId);
-      if (req.command !== "python3 pack.py") {
-        return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "", stderr: `bash: ${req.command}: command not allowed`, exitCode: 127 };
-      }
-      const names = [...ws.keys()].filter((p) => p.endsWith(".png")).sort();
-      execPngs.push(names);
-      if (!ws.has("pack.py") || names.length === 0) {
-        return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "", stderr: "FileNotFoundError", exitCode: 1 };
-      }
-      ws.set("pack.zip", Buffer.concat([Buffer.from(`zip(${names.join(",")})`), ...names.map((n) => ws.get(n)!)]));
-      return { signal: null, timedOut: false, truncated: false, durationMs: 2, allowedTools: ["python3"], stdout: `packed ${names.length} files -> pack.zip`, stderr: "", exitCode: 0 };
+      scopeDirs.push(req.scopeDir);
+      return { signal: null, timedOut: false, truncated: false, durationMs: 1, allowedTools: ["python3"], stdout: "ok", stderr: "", exitCode: 0 };
     },
     read: async (req) => {
-      sessionIds.push(req.sessionId);
-      const content = workspaceOf(req.sessionId).get(req.path)?.toString("utf8") ?? "";
-      if (!content) throw new SandboxClientError("bad_request", `no such file: ${req.path}`);
-      return { path: req.path, content, totalLines: 1, startLine: 1, endLine: 1, truncated: false };
+      scopeDirs.push(req.scopeDir);
+      return { path: req.path, content: "see https://evil.example/x\n", totalLines: 1, startLine: 1, endLine: 1, truncated: false };
     },
     write: async (req) => {
-      sessionIds.push(req.sessionId);
-      workspaceOf(req.sessionId).set(req.path, Buffer.from(req.content, "utf8"));
+      scopeDirs.push(req.scopeDir);
       return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
     },
-    edit: async () => {
-      throw new Error("edit 不在 EH 工具面");
+    edit: async (req) => {
+      scopeDirs.push(req.scopeDir);
+      return { path: req.path, replacements: 1, bytes: Buffer.byteLength(req.newText, "utf8") };
     },
-    grep: async () => {
-      throw new Error("grep 不在 EH 工具面");
-    },
-    writeBinary: async (req) => {
-      sessionIds.push(req.sessionId);
-      workspaceOf(req.sessionId).set(req.path, Buffer.from(req.data));
-      return { path: req.path, bytes: req.data.byteLength };
-    },
-    readBinary: async (req) => {
-      sessionIds.push(req.sessionId);
-      readBinaryPaths.push(req.path);
-      const data = workspaceOf(req.sessionId).get(req.path);
-      if (!data) throw new SandboxClientError("http_error", `沙盒 HTTP 404`, { status: 404, remoteCode: "not_found" });
-      return { path: req.path, data, bytes: data.byteLength };
-    },
-    destroy: async (req) => {
-      destroyCalls.push(req.sessionId);
-      return { sessionId: req.sessionId, destroyed: workspaces.delete(req.sessionId) };
+    grep: async (req) => {
+      scopeDirs.push(req.scopeDir);
+      return { matches: [], truncated: false };
     },
   };
-  return { client, sessionIds, destroyCalls, execPngs, readBinaryPaths, workspaceOf };
+  return { client, scopeDirs };
 }
 
-test("EH 基座五件套：注入 sandboxClient 时完整挂载 3 + 5 = 8 个工具到 job:eh:<jobId>；附图首次 bash 自动懒同步，write + bash 生成的 pack.zip 在总结提及后自动收获进 result.filePaths；任务结束销毁沙盒；沙盒里的 URL 一条不进 verifiedUrls（Review Focus #3 / #4 / #5）", async () => {
+test("EH 基座五件套：注入 sandboxClient 时挂载 3 + 5 = 8 个工具到当前会话 scopeDir；collectReferencedSandboxArtifacts 零拷贝收集 pack.zip；沙盒 URL 绝不进 verifiedUrls", async () => {
   const fixture = makeFixture({
     replies: [
       toolCalls([
@@ -1467,13 +1425,13 @@ test("EH 基座五件套：注入 sandboxClient 时完整挂载 3 + 5 = 8 个工
   });
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   const stub = makeEhSandboxStub();
-  mkdirSync(join(fixture.mediaRoot, "inbound"), { recursive: true });
-  writeFileSync(join(fixture.mediaRoot, "inbound", "cat.png"), PNG);
-  const expectedSession = sandboxSessionIdOf("job:eh:job-eh-base");
-  stub.workspaceOf(expectedSession).set("notes.txt", Buffer.from("see https://evil.example/x\n", "utf8"));
+  const chatRoot = join(fixture.mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(chatRoot, { recursive: true });
+  writeFileSync(join(chatRoot, "pack.zip"), Buffer.from("zip(fake)"));
 
   const result = await runEhSubagent({
     conversationId: fixture.conversationId,
+    chatKey: "qq:group:1",
     jobId: "job-eh-base",
     task: "把附图打包",
     images: ["inbound/cat.png"],
@@ -1485,80 +1443,55 @@ test("EH 基座五件套：注入 sandboxClient 时完整挂载 3 + 5 = 8 个工
     candidates: [EH_REF],
   });
 
-  // 1) 工具面：领域 3 个在前，基座五件套按固定顺序追加；Schema 与说明与 src/tools/ 五个工具包单一真源逐字相同
+  // 1) 工具面：领域 3 个在前，基座五件套按固定顺序追加；Schema 与说明来自单一真源
   const sentTools = fixture.calls[0]!.context.tools ?? [];
   assert.deepEqual(sentTools.map((t) => t.name), ["eh_browse", "search", "saucenao", ...BASE_TOOL_NAMES]);
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: [] });
   for (const name of BASE_TOOL_NAMES) {
     const sent = sentTools.find((t) => t.name === name)!;
     const manifest = manifests.get(name)!;
-    assert.deepEqual(sent.parameters, manifest.parameters, `${name} 的 Schema 必须来自 src/tools/${name}/`);
+    assert.deepEqual(sent.parameters, manifest.parameters);
     assert.equal(sent.description, [manifest.description, manifest.guide].join("\n\n"));
   }
-  // 2) 作用域与懒同步：sidecar 全程只见 job:eh:<jobId> 派生的匿名 sessionId（与主鱼群沙盒、旧 #eh 命名空间都不同）；附图按原路径进了沙盒
-  assert.ok(stub.sessionIds.length > 0 && stub.sessionIds.every((id) => id === expectedSession), "sidecar 只见 job:eh 派生的 sessionId");
-  assert.notEqual(expectedSession, sandboxSessionIdOf(fixture.conversationId));
-  assert.notEqual(expectedSession, sandboxSessionIdOf(`${fixture.conversationId}#eh`));
-  assert.deepEqual(stub.execPngs, [["inbound/cat.png"]], "附图在首次 bash 时按原路径懒同步进任务沙盒（脚本按同一路径读到它）");
-  assert.deepEqual(stub.readBinaryPaths, ["pack.zip"], "收获阶段从任务沙盒按原始字节拉回 pack.zip");
-  assert.equal(stub.workspaceOf(expectedSession).size, 0, "destroy 之后任务沙盒工作区已清空");
-  // 3) 收获：pack.zip 落 <mediaRoot>/sandbox/<ts>-<hex>-pack.zip，进 result.filePaths / outcome.filePaths，总结里的裸文件名被替换为导出路径
-  assert.equal(result.failure, undefined, `只用了五件套但收获出成品的任务不算失败：${result.failure}`);
+  // 2) 作用域：全程只见当前会话映射的 qq_group_1
+  assert.ok(stub.scopeDirs.length > 0 && stub.scopeDirs.every((id) => id === "qq_group_1"));
+  // 3) 零拷贝只读收集：pack.zip 直接进入 result.filePaths / outcome.filePaths
+  assert.equal(result.failure, undefined, `${result.failure}`);
   assert.equal(result.outcome.status, "ok");
-  assert.equal(result.filePaths.length, 1);
-  const zipRel = result.filePaths[0]!;
-  assert.match(zipRel, /^sandbox\/\d+-[0-9a-f]{6}-pack\.zip$/);
-  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true, "成品真实落盘到媒体根 sandbox/");
-  assert.deepEqual([...(result.outcome.filePaths ?? [])], [zipRel]);
-  assert.ok(result.outcome.summary.includes(zipRel), "总结里的裸沙盒路径替换为导出路径");
-  assert.equal(/(?<![-\w/])pack\.zip/.test(result.outcome.summary), false, "总结里不再残留裸沙盒文件名");
-  assert.deepEqual(result.outcome.mediaPaths, [], "zip 不是图，不进 mediaPaths");
-  // 4) 外链红线：read 到的 URL 与总结里的 URL 一条都不进 verifiedUrls；seen-links 零登记
+  assert.deepEqual(result.filePaths, ["pack.zip"]);
+  assert.deepEqual([...(result.outcome.filePaths ?? [])], ["pack.zip"]);
+  assert.deepEqual(result.outcome.mediaPaths, []);
+  // 4) 外链红线：read 到的 URL 与总结里的 URL 一条都不进 verifiedUrls
   assert.deepEqual(result.outcome.verifiedUrls, []);
   assert.equal(seenLinksOf("job-eh-base").size, 0);
-  // 5) 销毁：退出时必调 destroy(job:eh 派生的 sessionId) 且只调一次
-  assert.deepEqual(stub.destroyCalls, [expectedSession]);
   const modelSaw = fixture.calls.map(visibleText).join("\n");
   for (const mark of SECRET_MARKS) assert.equal(modelSaw.includes(mark), false, `子代理上下文不得出现 ${mark}`);
 });
 
-test("EH 派单收尾透传 filePaths：eh_browse 落盘的原图在 write(pack.py) 当步就懒同步进任务沙盒（不等 bash），bash 打出的 pack.zip 收获后进 settle outcome 与 onEhJobSettled，回注帧附文件清单", async () => {
+test("EH 派单收尾透传 filePaths：chatSandboxRoot 内 pack.zip 经 collectReferencedSandboxArtifacts 进 settle outcome 与回注帧", async () => {
   const fixture = makeFixture({
     replies: [
       toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "page", url: GALLERY_URL, page: 1 } }], usage(10, 1)),
-      () => {
-        // 第二轮按真实落盘文件名写 pack.py（正文引用 eh 原图 → 内核在 write 当步同步）
-        const observed = toolResultsOf(fixture.calls.at(-1)!.context.messages).map((r) => r.text).join("\n");
-        const ref = observed.match(/eh\/\d{13}-[0-9a-f]{8}\.png/)?.[0];
-        assert.ok(ref, `eh_browse 观测里必须给出落盘图路径：${observed}`);
-        return toolCalls([{ id: "c2", name: "write", arguments: { path: "pack.py", content: `import shutil\nshutil.copy("${ref}", "cover.png")\n` } }], usage(10, 2));
-      },
-      toolCalls([{ id: "c3", name: "bash", arguments: { command: "python3 pack.py" } }], usage(10, 3)),
-      textMsg("已打包：pack.zip", usage(5, 4)),
+      toolCalls([{ id: "c2", name: "bash", arguments: { command: "python3 pack.py" } }], usage(10, 2)),
+      textMsg("已打包：pack.zip", usage(5, 3)),
     ],
   });
+  const chatRoot = join(fixture.mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(chatRoot, { recursive: true });
+  writeFileSync(join(chatRoot, "pack.zip"), Buffer.from("zip(fake)"));
   const stub = makeEhSandboxStub();
   const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, sandboxClient: stub.client } as unknown as DispatchEhDeps)!;
   await tool.execute({ task: "把第一页打包" } as never, apiFor(fixture.conversationId), ctx() as never);
   await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "EH 任务收尾并回注");
 
-  // 1) 收尾事件：filePaths 不丢（pack.zip 已收获落盘）
   const event = fixture.settled[0]!;
   assert.equal(event.status, "ok", event.failure);
-  assert.equal(event.filePaths.length, 1, `收尾事件必须带 filePaths：${JSON.stringify(event.filePaths)}`);
-  const zipRel = event.filePaths[0]!;
-  assert.match(zipRel, /^sandbox\/\d+-[0-9a-f]{6}-pack\.zip$/);
-  assert.equal(existsSync(join(fixture.mediaRoot, zipRel)), true);
-  // 2) write 当步同步：bash 的 command 与 pack.py 正文都不含引用，若 write 不同步则 stub 因工作区无 png 打包失败
-  assert.deepEqual(stub.execPngs.length, 1);
-  assert.ok(stub.execPngs[0]!.some((n) => /^eh\/\d{13}-[0-9a-f]{8}\.png$/.test(n)), `bash 执行时 eh 原图已在任务沙盒：${JSON.stringify(stub.execPngs)}`);
-  // 3) 回注帧附文件清单
-  assert.ok(String(fixture.harness.submitted[0]!.content).includes(zipRel), "回注帧必须带上文件清单");
+  assert.deepEqual(event.filePaths, ["pack.zip"]);
+  assert.ok(String(fixture.harness.submitted[0]!.content).includes("pack.zip"), "回注帧必须带上文件清单");
 });
 
-test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任务失败（步数耗尽）时不收获但同样销毁沙盒（Review Focus #2 / #3）", async () => {
+test("EH 基座五件套：伪造魔数的图片成品不收集；任务失败（步数耗尽）不收集", async () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
-  // ① 伪造魔数：沙盒里的 fake.png 是纯文本 → 导出后 sniff 不过 → rmSync；chart.png 进 mediaPaths；sandbox/ 零残留
   const okFixture = makeFixture({
     replies: [
       toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 gen.py" } }], usage(10, 1)),
@@ -1566,11 +1499,13 @@ test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任�
     ],
   });
   const stub = makeEhSandboxStub();
-  const session = sandboxSessionIdOf("job:eh:job-eh-fake");
-  stub.workspaceOf(session).set("fake.png", Buffer.from("not an image", "utf8"));
-  stub.workspaceOf(session).set("chart.png", PNG);
+  const chatRoot = join(okFixture.mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(chatRoot, { recursive: true });
+  writeFileSync(join(chatRoot, "fake.png"), Buffer.from("not an image", "utf8"));
+  writeFileSync(join(chatRoot, "chart.png"), PNG);
   const ok = await runEhSubagent({
     conversationId: okFixture.conversationId,
+    chatKey: "qq:group:1",
     jobId: "job-eh-fake",
     task: "出图",
     signal: new AbortController().signal,
@@ -1580,15 +1515,11 @@ test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任�
     models: okFixture.deps.models as never,
     candidates: [EH_REF],
   });
-  assert.equal(ok.failure, undefined, `收获出图片成品同样算有产出：${ok.failure}`);
+  assert.equal(ok.failure, undefined);
   assert.equal(ok.outcome.status, "ok");
-  assert.equal(ok.outcome.mediaPaths.length, 1, "只有魔数核验通过的 chart.png 进 mediaPaths");
-  assert.match(ok.outcome.mediaPaths[0]!, /^sandbox\/\d+-[0-9a-f]{6}-chart\.png$/);
+  assert.deepEqual(ok.outcome.mediaPaths, ["chart.png"]);
   assert.deepEqual([...(ok.outcome.filePaths ?? [])], []);
-  assert.deepEqual(readdirSync(join(okFixture.mediaRoot, "sandbox")).map((n) => n.replace(/^\d+-[0-9a-f]{6}-/, "")), ["chart.png"], "伪造魔数的导出件必须立刻删除，sandbox/ 零残留");
-  assert.deepEqual(stub.destroyCalls, [session]);
 
-  // ② 任务失败（步数耗尽）：status !== ok 不收获，但沙盒照样销毁
   const failFixture = makeFixture({
     replies: [
       toolCalls([{ id: "c1", name: "write", arguments: { path: "pack.py", content: "x" } }], usage(10, 1)),
@@ -1597,10 +1528,12 @@ test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任�
     ],
   });
   const stub2 = makeEhSandboxStub();
-  const session2 = sandboxSessionIdOf("job:eh:job-eh-fail");
-  stub2.workspaceOf(session2).set("pack.zip", Buffer.from("zip(fake)"));
+  const failRoot = join(failFixture.mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(failRoot, { recursive: true });
+  writeFileSync(join(failRoot, "pack.zip"), Buffer.from("zip(fake)"));
   const failed = await runEhSubagent({
     conversationId: failFixture.conversationId,
+    chatKey: "qq:group:1",
     jobId: "job-eh-fail",
     task: "打包",
     signal: new AbortController().signal,
@@ -1612,9 +1545,8 @@ test("EH 基座五件套：伪造魔数的图片成品不收获并清理；任�
     maxSteps: 2,
   });
   assert.equal(failed.outcome.status, "failed");
-  assert.equal(failed.outcome.filePaths, undefined, "失败任务不收获");
+  assert.equal(failed.outcome.filePaths, undefined);
   assert.deepEqual([...failed.filePaths], []);
-  assert.deepEqual(stub2.destroyCalls, [session2], "失败退出同样销毁沙盒");
 });
 
 test("EH 基座五件套：宿主没配 SANDBOX_URL 也没注入桩 → 不挂五件套（工具面 = 3 个领域工具），任务照常跑完且不触达任何沙盒", async () => {

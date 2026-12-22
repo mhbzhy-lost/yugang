@@ -30,11 +30,11 @@ import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { ASYNC_JOB_FORCE_RELEASE_GRACE_MS, type AsyncJobCoordinator, type AsyncJobHandle } from "../../app/async-jobs.ts";
+import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { releaseCodingLock, sharedCodingInFlight, tryAcquireCodingLock } from "../../commands/coding.ts";
 import {
   executeAndDeliverCodingTurn,
   reasonKeyOf,
-  SAFE_INBOUND_REF_RE,
   type CodingFailureReason,
   type CodingDeliverPayloadFn,
   type CodingHostDeps,
@@ -44,6 +44,7 @@ import { CODING_TIMEOUT_MS } from "../../coding/runner.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
+import { validateExportPath } from "../../tools/sandbox-shared.ts";
 import type { OutboundPayload } from "../../tools/say-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../types.ts";
@@ -65,6 +66,22 @@ export const CODING_DISPATCH_FAILURE_MAX = 500;
 /** 在途简述截断上限（协调器登记时还会再清洗到 60 码点）。 */
 const BRIEF_MAX = 200;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)$/i;
+const LEGACY_DISPATCH_DIRS: ReadonlySet<string> = new Set(["inbound", "gen"]);
+
+function normalizeDispatchImageRef(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  let rel: string;
+  try {
+    rel = validateExportPath(raw.trim().replace(/^\.\//, "").replace(/^sandbox:/, ""));
+  } catch {
+    return undefined;
+  }
+  const parts = rel.split("/");
+  if (parts.length === 0 || parts.some((seg) => seg.startsWith("."))) return undefined;
+  if (parts[0]!.toLowerCase() === "meme-inbox") return undefined;
+  if (!IMAGE_EXT_RE.test(rel)) return undefined;
+  return rel;
+}
 
 export interface CodingJobSettledEvent {
   readonly conversationId: string;
@@ -92,45 +109,84 @@ export interface DispatchCodingExtraDeps {
 export type DispatchCodingDeps = ToolPackageDeps & DispatchCodingExtraDeps;
 
 /**
- * refs 预围栏（纯内存、不触盘）：>5 张拒；每张必须形如 `inbound/<file>` 且在本轮真实附过的引用集合里（`roundMediaRefsOf(round)`）；
- * 宿主没注入 roundMediaRefsOf（undefined）时任何 refs 都拒（fail-closed）；空 refs 放行。返回去重后的引用，任一不过返回 undefined。
+ * refs 预围栏（纯内存、不触盘）：>5 张拒；每张须为结构合法、非隐藏段、非 `meme-inbox/` 的相对图片路径。
+ * 归属校验由 `fenceCodingDispatchRef` 完成（本会话 `chatSandboxRoot` 内任意合法图片直接放行；
+ * 7 天 legacy `mediaRoot` 回退仅限 `inbound/` 与 `gen/`，且 legacy `inbound/` 须在本轮 `roundRefs` 凭据内）。
  */
-export function preFenceCodingRefs(rawRefs: readonly unknown[], roundRefs: readonly string[] | undefined): string[] | undefined {
+export function preFenceCodingRefs(rawRefs: readonly unknown[], _roundRefs?: readonly string[] | undefined): string[] | undefined {
   const list = Array.isArray(rawRefs) ? rawRefs : [];
   if (list.length > CODING_DISPATCH_MAX_REFS) return undefined;
   if (list.length === 0) return [];
-  if (!roundRefs) return undefined;
-  const allowed = new Set(roundRefs);
   const out: string[] = [];
   for (const ref of list) {
-    if (typeof ref !== "string" || !SAFE_INBOUND_REF_RE.test(ref) || !allowed.has(ref)) return undefined;
-    if (!out.includes(ref)) out.push(ref);
+    const normalized = normalizeDispatchImageRef(ref);
+    if (!normalized) return undefined;
+    if (!out.includes(normalized)) out.push(normalized);
   }
   return out;
 }
 
+export interface FenceCodingDispatchRefOptions {
+  readonly chatRoot: string;
+  readonly legacyMediaRoot?: string;
+  readonly roundRefs?: readonly string[];
+}
+
 /**
- * refs 磁盘围栏：mediaRoot 内 `inbound/<file>` 的真实图片文件——lstat 非软链且为常规文件、realpath 落在 mediaRoot 内
- * （且仍是同一个 `inbound/<file>`，杜绝父目录被换成指向别处的软链）、图片后缀。任何一环不过返回 undefined。
+ * refs 磁盘围栏：
+ *  - 传入 `{ chatRoot, legacyMediaRoot, roundRefs }`：优先本会话 `chatRoot` 内合法非软链常规图片（含 `browser/<runId>/step-NN.png`、`gen/`、`inbound/` 等，禁 `meme-inbox/` 与隐藏段）；
+ *    若 `chatRoot` 返回 `missing` 且提供了 `legacyMediaRoot`，仅允许回退 `inbound/` 与 `gen/`（绝不回退 `browser/`），且 legacy `inbound/` 必须命中本轮 `roundRefs`（防跨群偷旧图）。
+ *  - 传入字符串 `root`：在该根目录内做非软链常规图片围栏。
  */
-export function fenceCodingDispatchRef(mediaRoot: string, ref: string): string | undefined {
-  if (!SAFE_INBOUND_REF_RE.test(ref) || !IMAGE_EXT_RE.test(ref)) return undefined;
-  let rootReal: string;
-  let fullReal: string;
+export function fenceCodingDispatchRef(target: string | FenceCodingDispatchRefOptions, ref: string): string | undefined {
+  const normalized = normalizeDispatchImageRef(ref);
+  if (!normalized) return undefined;
+
+  if (typeof target === "string") {
+    let rootReal: string;
+    let fullReal: string;
+    try {
+      const root = resolve(target);
+      const full = join(root, normalized);
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
+      rootReal = realpathSync(root);
+      fullReal = realpathSync(full);
+    } catch {
+      return undefined;
+    }
+    const rel = relative(rootReal, fullReal);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+    if (rel.split(sep).join("/").toLowerCase() !== normalized.toLowerCase()) return undefined;
+    return normalized;
+  }
+
+  const primary = resolveChatOrLegacyReadable({ chatRoot: target.chatRoot, relPath: normalized });
+  if (primary.ok) {
+    try {
+      const stat = lstatSync(primary.full);
+      if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
+      return normalized;
+    } catch {
+      return undefined;
+    }
+  }
+  if (primary.reason !== "missing" || !target.legacyMediaRoot) return undefined;
+
+  const firstSeg = (normalized.split("/")[0] ?? "").toLowerCase();
+  if (!LEGACY_DISPATCH_DIRS.has(firstSeg)) return undefined;
+  if (firstSeg === "inbound") {
+    if (!target.roundRefs || !target.roundRefs.includes(normalized)) return undefined;
+  }
+  const fallback = resolveChatOrLegacyReadable({ chatRoot: target.legacyMediaRoot, relPath: normalized });
+  if (!fallback.ok) return undefined;
   try {
-    const root = resolve(mediaRoot);
-    const full = join(root, ref);
-    const stat = lstatSync(full);
+    const stat = lstatSync(fallback.full);
     if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
-    rootReal = realpathSync(root);
-    fullReal = realpathSync(full);
+    return normalized;
   } catch {
     return undefined;
   }
-  const rel = relative(rootReal, fullReal);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
-  if (rel.split(sep).join("/").toLowerCase() !== ref.toLowerCase()) return undefined;
-  return ref;
 }
 
 /** 失败回执里的原因（逐 key 字面取；不外泄上游错误文本）。 */
@@ -171,8 +227,9 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
       if (!task) throw new Error(say("coding_dispatch_task"));
       if (task.length > CODING_DISPATCH_TASK_MAX) throw new Error(say("coding_dispatch_task_long"));
 
-      // 3. 本轮附图凭据（纯内存、不触盘）：只认本轮真实附过的 inbound/… 图
-      const refs = preFenceCodingRefs(Array.isArray(args.refs) ? args.refs : [], deps.roundMediaRefsOf?.(round));
+      // 3. refs 形状预围栏（纯内存、不触盘）：最多 5 张非 meme-inbox 非隐藏相对图片路径
+      const roundRefs = deps.roundMediaRefsOf?.(round);
+      const refs = preFenceCodingRefs(Array.isArray(args.refs) ? args.refs : [], roundRefs);
       if (!refs) throw new Error(say("coding_dispatch_bad_ref"));
 
       // 4. 宿主能力 / 热开关 / 会话 / 候选链
@@ -184,9 +241,13 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
       if (!chatKey) throw new Error(say("coding_dispatch_chat_unknown"));
       if (host.candidatesOf(chatKey).length === 0) throw new Error(say("coding_dispatch_no_model"));
 
-      // 5. 磁盘围栏（预围栏已过，这里只核文件真实存在且没被调包）
+      // 5. 磁盘围栏：本会话 chatSandboxRoot 优先（含 browser/<runId>/step-NN.png），legacy 仅回退 inbound/|gen/
+      const chatRoot = chatSandboxRoot(effectiveSandboxRoot(host.sandboxRoot, host.mediaRoot), chatKey);
+      if (!chatRoot) throw new Error(say("coding_dispatch_chat_unknown"));
       for (const ref of refs) {
-        if (!fenceCodingDispatchRef(host.mediaRoot, ref)) throw new Error(say("coding_dispatch_bad_ref"));
+        if (!fenceCodingDispatchRef({ chatRoot, legacyMediaRoot: host.mediaRoot, ...(roundRefs ? { roundRefs } : {}) }, ref)) {
+          throw new Error(say("coding_dispatch_bad_ref"));
+        }
       }
 
       // 6. 共享单飞锁 → 入队（入队抛错必释锁）

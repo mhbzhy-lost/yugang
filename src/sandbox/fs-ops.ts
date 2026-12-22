@@ -28,7 +28,6 @@ import type {
   SandboxGrepMatch,
   SandboxGrepResult,
   SandboxLimits,
-  SandboxReadBinaryResult,
   SandboxReadResult,
   SandboxWriteResult,
 } from "./types.ts";
@@ -363,32 +362,6 @@ export function sandboxWriteFile(
   return { path: relPath, bytes };
 }
 
-/**
- * 原生二进制写入（不经 JSON/base64 膨胀）：
- *   1. 入参必须是 Buffer；
- *   2. 单文件不得超过 maxImportBytes（文本端点的 maxScriptBytes 不适用于此）；
- *   3. 仍受 resolveWorkspacePath 路径围栏与工作区总配额（字节数 + 文件数）约束；
- *   4. 原子写，tmpfs 写满（ENOSPC/EDQUOT）映射为 quota_exceeded。
- */
-export function sandboxWriteBinaryFile(
-  ws: SessionWorkspace,
-  req: { path: string; data: Buffer },
-  limits: SandboxLimits,
-  manager: WorkspaceManager,
-): SandboxWriteResult {
-  if (!Buffer.isBuffer(req.data)) {
-    throw new SandboxFsError("bad_path", "data 必须是二进制 Buffer");
-  }
-  const maxImportBytes = resolveMaxImportBytes(limits);
-  if (req.data.byteLength > maxImportBytes) {
-    throw new SandboxFsError("quota_exceeded", `单文件大小超过上限（${maxImportBytes} 字节）`);
-  }
-  const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: true, allowDir: false });
-  manager.assertWriteQuota(ws.dir, absPath, req.data.byteLength);
-  const bytes = atomicWriteFile(ws, absPath, relPath, req.data, manager);
-  return { path: relPath, bytes };
-}
-
 /** 路径在磁盘上存在但不是普通文件（socket / FIFO / 设备等）：用于给 open 阶段的无名错误按类型兜底。 */
 function isNonRegularOnDisk(absPath: string): boolean {
   try {
@@ -469,28 +442,12 @@ function readRegularBounded(absPath: string, relPath: string, maxBytes: number, 
   }
 }
 
-/** 原生二进制端点的有界读取（上限 maxImportBytes）。 */
-function readRegularFileBounded(absPath: string, relPath: string, maxBytes: number): Buffer {
-  return readRegularBounded(absPath, relPath, maxBytes, `文件过大，超出二进制读取上限（${maxBytes} 字节）`);
-}
-
 /**
- * 文本端点（read / edit / grep）共用的有界读取：与二进制端点同一 open 路径（O_NOFOLLOW | O_NONBLOCK）+ fstat 复核，
+ * 文本端点（read / edit / grep）共用的有界读取：open 路径（O_NOFOLLOW | O_NONBLOCK）+ fstat 复核，
  * 最终分量软链不跟随、FIFO / socket 不阻塞，超限抛 quota_exceeded；limitLabel 用于超限文案（读取 / 编辑）。
  */
 export function readRegularTextBounded(absPath: string, relPath: string, maxBytes: number, limitLabel = "读取"): Buffer {
   return readRegularBounded(absPath, relPath, maxBytes, `文件过大，超出${limitLabel}上限（${maxBytes} 字节）`);
-}
-
-/** 原生二进制读取：路径围栏 + 普通文件校验 + 单文件 maxImportBytes 封顶，返回原始字节。 */
-export function sandboxReadBinaryFile(
-  wsDir: string,
-  req: { path: string },
-  limits: SandboxLimits,
-): SandboxReadBinaryResult {
-  const { absPath, relPath } = resolveWorkspacePath(wsDir, req.path, { allowMissing: false, allowDir: false });
-  const data = readRegularFileBounded(absPath, relPath, resolveMaxImportBytes(limits));
-  return { path: relPath, data, bytes: data.byteLength };
 }
 
 export function sandboxEditFile(

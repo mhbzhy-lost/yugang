@@ -31,7 +31,8 @@ import { sanitizeSubagentSummary, stripSubagentSummaryWrapper } from "../../exte
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { ehEquivalentUrls } from "../../tools/eh_browse/tool.ts";
-import { resolveSandboxClient, subagentSandboxScopeOf } from "../../tools/sandbox-shared.ts";
+import { chatSandboxDirOf, chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
+import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import { runCleanSubagent } from "../runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
 import { createEhSubagentTools, releaseEhSeenLinks, type EhEvidenceTracker, type EhKernelOptions } from "./tools.ts";
@@ -69,6 +70,8 @@ export interface EhQuotedContext {
 /** EH 管家入参。 */
 export interface EhSubagentInput {
   readonly conversationId: string;
+  /** 会话 chatKey（解析共享持久沙盒根；缺省由 deps.sessionScopeOf / deps.chatKeyOf 推导）。 */
+  readonly chatKey?: string;
   /** 异步任务 id（内核 scopeKey / round：seen-links 按 jobId 登记，任务结束清账）。 */
   readonly jobId: string;
   readonly task: string;
@@ -191,6 +194,9 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
     ...(input.kernelOptions ? { kernelOptions: input.kernelOptions } : {}),
   });
   let outcome: SubagentOutcome;
+  const resolvedChatKey = input.chatKey ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey ?? input.deps.chatKeyOf?.(input.conversationId);
+  const scopeDir = chatSandboxDirOf(resolvedChatKey);
+  const chatRoot = chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, input.deps.mediaRoot), resolvedChatKey);
   try {
     outcome = await runCleanSubagent({
       agentName: EH_SUBAGENT_KIND,
@@ -209,14 +215,12 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
       maxSteps: input.maxSteps ?? EH_SUBAGENT_MAX_STEPS,
       timeoutMs: input.timeoutMs ?? EH_SUBAGENT_TIMEOUT_MS,
       signal: input.signal,
-      // 统一五件套基座：本任务专属的一次性沙盒 job:eh:<jobId>（不再按群复用 #eh 命名空间）；附图与引用图在首次 bash 时
-      // 自动懒同步进沙盒，脚本写出的 zip / cbz / 图片在结算前自动收获（outcome.filePaths / mediaPaths），任务结束无论成败一律销毁
+      // 同会话持久沙盒零拷贝共享：结算前只读收集总结中引用的合法图片与交付包（zip/cbz/tar/gz/tgz/pdf/csv）
       sandbox: {
         client: resolveSandboxClient(input.deps),
-        scopeKey: subagentSandboxScopeOf(EH_SUBAGENT_KIND, input.jobId),
-        mediaRoot: input.deps.mediaRoot,
-        initialMediaRefs: [...(input.images ?? []), ...(input.quotedContext?.images ?? [])],
-        harvestArtifacts: true,
+        ...(scopeDir ? { scopeDir } : {}),
+        ...(chatRoot ? { chatSandboxRoot: chatRoot } : {}),
+        collectArtifacts: true,
       },
     });
   } finally {

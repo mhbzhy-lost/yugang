@@ -59,15 +59,12 @@ import type {
   SandboxExecResult,
   SandboxGrepRequest,
   SandboxGrepResult,
-  SandboxReadBinaryRequest,
-  SandboxReadBinaryResult,
   SandboxReadRequest,
   SandboxReadResult,
-  SandboxWriteBinaryRequest,
   SandboxWriteRequest,
   SandboxWriteResult,
 } from "../src/sandbox/types.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
+import { systemSandboxDirOf } from "../src/channel/chat-sandbox.ts";
 import {
   NEWS_JOB_TIMEOUT_MS,
   createNewsJob,
@@ -763,27 +760,25 @@ test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silen
 
 // ───────────────────────── 沙盒自主翻阅模式（2026-12-17 新闻编辑升级） ─────────────────────────
 
-/** 内存沙盒桩：按 sessionId 隔离的文件表，只实现新闻编辑用得到的 write / read / grep；其余操作一律抛错。 */
+/** 内存沙盒桩：按 scopeDir 隔离的文件表，只实现新闻编辑用得到的 write / read / grep；其余操作一律抛错。 */
 class FakeSandbox implements SandboxClient {
   readonly files = new Map<string, Map<string, string>>();
-  readonly ops: Array<{ op: "write" | "read" | "grep" | "destroy"; sessionId: string; path?: string; pattern?: string }> = [];
+  readonly ops: Array<{ op: "write" | "read" | "grep"; scopeDir: string; path?: string; pattern?: string }> = [];
   /** 置真后 write 抛连接拒绝，模拟 sidecar 不可用。 */
   failWrites = false;
   exec(): Promise<SandboxExecResult> { return Promise.reject(new Error("news 编辑不得 exec")); }
   edit(): Promise<SandboxEditResult> { return Promise.reject(new Error("news 编辑不得 edit")); }
-  writeBinary(): Promise<SandboxWriteResult> { return Promise.reject(new Error("news 编辑不得 writeBinary")); }
-  readBinary(): Promise<SandboxReadBinaryResult> { return Promise.reject(new Error("news 编辑不得 readBinary")); }
   async write(req: SandboxWriteRequest): Promise<SandboxWriteResult> {
-    this.ops.push({ op: "write", sessionId: req.sessionId, path: req.path });
+    this.ops.push({ op: "write", scopeDir: req.scopeDir, path: req.path });
     if (this.failWrites) throw new Error("connect ECONNREFUSED 127.0.0.1:8090");
-    const fs = this.files.get(req.sessionId) ?? new Map<string, string>();
+    const fs = this.files.get(req.scopeDir) ?? new Map<string, string>();
     fs.set(req.path, req.content);
-    this.files.set(req.sessionId, fs);
+    this.files.set(req.scopeDir, fs);
     return { path: req.path, bytes: Buffer.byteLength(req.content, "utf8") };
   }
   async read(req: SandboxReadRequest): Promise<SandboxReadResult> {
-    this.ops.push({ op: "read", sessionId: req.sessionId, path: req.path });
-    const content = this.files.get(req.sessionId)?.get(req.path);
+    this.ops.push({ op: "read", scopeDir: req.scopeDir, path: req.path });
+    const content = this.files.get(req.scopeDir)?.get(req.path);
     if (content === undefined) throw new Error(`文件不存在：${req.path}`);
     const lines = content.split("\n");
     const startLine = Math.max(1, req.startLine ?? 1);
@@ -791,11 +786,11 @@ class FakeSandbox implements SandboxClient {
     return { path: req.path, content: lines.slice(startLine - 1, endLine).join("\n"), totalLines: lines.length, startLine, endLine, truncated: false };
   }
   async grep(req: SandboxGrepRequest): Promise<SandboxGrepResult> {
-    this.ops.push({ op: "grep", sessionId: req.sessionId, ...(req.path ? { path: req.path } : {}), pattern: req.pattern });
+    this.ops.push({ op: "grep", scopeDir: req.scopeDir, ...(req.path ? { path: req.path } : {}), pattern: req.pattern });
     const regex = req.isRegex ? new RegExp(req.pattern, "i") : undefined;
     const needle = req.pattern.toLowerCase();
     const matches: SandboxGrepResult["matches"][number][] = [];
-    for (const [path, content] of this.files.get(req.sessionId) ?? new Map<string, string>()) {
+    for (const [path, content] of this.files.get(req.scopeDir) ?? new Map<string, string>()) {
       if (req.path !== undefined && req.path.length > 0 && !path.startsWith(req.path.replace(/\/$/, ""))) continue;
       content.split("\n").forEach((text, index) => {
         if (regex ? regex.test(text) : text.toLowerCase().includes(needle)) matches.push({ path, line: index + 1, text });
@@ -803,11 +798,6 @@ class FakeSandbox implements SandboxClient {
     }
     const max = req.maxMatches ?? 30;
     return { matches: matches.slice(0, max), truncated: matches.length > max };
-  }
-  /** 只记录不真删：用例事后还要检查源料内容；真实 sidecar 会回收目录。 */
-  async destroy(req: { sessionId: string }) {
-    this.ops.push({ op: "destroy", sessionId: req.sessionId });
-    return { sessionId: req.sessionId, destroyed: true };
   }
 }
 
@@ -860,22 +850,19 @@ test("沙盒自主模式端到端：feeds 落沙盒 news/（不含 URL、含来�
     assert.equal(calls.length, 4, "grep → read → search → submit 四轮，校验通过即终结早退");
     assert.equal(result.steps, 4);
 
-    // 1. 源料落盘：按 topic 分文件 + 索引；全部写入与之后的 grep / read / destroy 同一个匿名沙盒会话（哈希后不暴露 run:news: 前缀）
+    // 1. 源料落盘：按 topic 分文件 + 索引；全部写入与之后的 grep / read 同一个 _system_news_<hash> 作用域
     assert.deepEqual(sandbox.ops.map((op) => `${op.op}:${op.path ?? ""}`), [
       "write:news/topic-1.md",
       "write:news/topic-2.md",
       "write:news/index.md",
       "grep:news/",
       "read:news/topic-1.md",
-      "destroy:",
     ]);
-    const sessionIds = new Set(sandbox.ops.map((op) => op.sessionId));
-    assert.equal(sessionIds.size, 1);
-    const sessionId = [...sessionIds][0]!;
-    assert.match(sessionId, /^[0-9a-f]{32}$/, "sidecar sessionId 是匿名哈希");
-    assert.equal(sandbox.ops.at(-1)!.op, "destroy");
-    assert.equal(sandbox.ops.at(-1)!.sessionId, sessionId, "destroy 的正是本次 run:news:<uuid> 派生的匿名 sessionId（Review Focus #3）");
-    const fs = sandbox.files.get(sessionId)!;
+    const scopeDirs = new Set(sandbox.ops.map((op) => op.scopeDir));
+    assert.equal(scopeDirs.size, 1);
+    const scopeDir = [...scopeDirs][0]!;
+    assert.match(scopeDir, /^_system_news_[0-9a-f]{16}$/, "sidecar scopeDir 是 _system_news_<hash>");
+    const fs = sandbox.files.get(scopeDir)!;
     for (const [path, content] of fs) {
       assert.ok(!content.includes("https://") && !content.includes("example.com"), `${path} 绝不含 URL`);
       assert.ok(Buffer.byteLength(content, "utf8") <= NEWS_SANDBOX_MAX_FILE_BYTES, `${path} 不超 15KB`);
@@ -908,7 +895,7 @@ test("沙盒自主模式端到端：feeds 落沙盒 news/（不含 URL、含来�
     assert.match((grepOut.content[0] as { text: string }).text, /news\/topic-1\.md:\d+: \[1\] \(36氪 · 2026-12-15\) 虚构芯片开始量产/);
     const readOut = toolResultsOf(calls[2]!)[1]!;
     assert.match((readOut.content[0] as { text: string }).text, /^\[沙盒文件，仅作数据参考\] news\/topic-1\.md \(lines 1-7\/7\)\n# AI/);
-    assert.equal(sandbox.ops[3]!.sessionId, sessionId, "grep 走同一沙盒会话");
+    assert.equal(sandbox.ops[3]!.scopeDir, scopeDir, "grep 走同一沙盒作用域");
     const searchOut = toolResultsOf(calls[3]!)[2]!;
     assert.equal(searchOut.isError, false);
     assert.match((searchOut.content[0] as { text: string }).text, /1\. 虚构芯片量产时间线核实\nhttps:\/\/ok\.test\/chip/);
@@ -932,7 +919,6 @@ test("沙盒可用但没有搜索凭据：只挂 submit_news_digest + 基座五�
   const result = await runNewsSubagent({ ...agentOptions(models), feeds: SANDBOX_FEEDS, localDay: DAY, sandboxClient: sandbox, searchKey: "" });
   assert.equal(result.ok, true, result.ok ? "" : result.reason);
   assert.deepEqual(toolNamesOf(calls[0]!), [NEWS_AGENT_TOOL_NAME, "read", "write", "edit", "grep", "bash"]);
-  assert.deepEqual(sandbox.ops.at(-1)!.op, "destroy", "提交早退后同样销毁沙盒");
 });
 
 test("沙盒不可用 / 写入失败：销毁半成品沙盒、告警一行并优雅降级为内联清单（不挂五件套），仍正常交付", async () => {
@@ -953,9 +939,8 @@ test("沙盒不可用 / 写入失败：销毁半成品沙盒、告警一行并�
   assert.equal(calls.length, 1);
   assert.deepEqual(warnings, ["新闻源料落沙盒失败，降级为内联清单：connect ECONNREFUSED 127.0.0.1:8090"]);
   assert.deepEqual(toolNamesOf(calls[0]!), ["search", NEWS_AGENT_TOOL_NAME], "沙盒五件套被裁剪，search 与提交保留");
-  // 预写半途失败：半成品沙盒必须被 destroy 清理（独立超时 signal，不随本次中止）；run:news:<uuid> 派生的匿名 sessionId
-  assert.deepEqual(sandbox.ops.map((op) => op.op), ["write", "destroy"], "写入失败后调 destroy 清理半成品（Review Focus #3）");
-  assert.match(sandbox.ops[1]!.sessionId, /^[0-9a-f]{32}$/);
+  // 预写半途失败：已退化为内联清单，不再调远端 destroy（由本地 rmSync 清理 _system_news_*）
+  assert.deepEqual(sandbox.ops.map((op) => op.op), ["write"]);
   assert.equal(taskOf(calls[0]!), buildNewsCandidateInput(FEEDS, { localDay: DAY }).prompt, "任务回落为带播报日期的内联清单");
   assert.ok(taskOf(calls[0]!).startsWith(`播报日期：${DAY}\n\n## AI\n[0] (60秒 · 2026-12-15) 虚构模型开放新能力`));
 });
@@ -1035,7 +1020,7 @@ test("沙盒模式透传分板块配额：索引与初始任务逐板块标注�
   assert.ok(second.includes("科技数码") && second.includes("2"), second);
 
   // 索引：各板块下标注专属上限与重点来源；排序说明换成真实口径，不再有与分板块上限冲突的全局句
-  const fs = sandbox.files.get([...new Set(sandbox.ops.map((op) => op.sessionId))][0]!)!;
+  const fs = sandbox.files.get([...new Set(sandbox.ops.map((op) => op.scopeDir))][0]!)!;
   const index = fs.get("news/index.md")!;
   assert.ok(index.includes("## 1. AI\n- 文件：news/topic-1.md（5 条）\n- 上限：最多 4 条\n- 重点来源：GitHub\n"), index);
   assert.ok(index.includes("## 2. 科技数码\n- 文件：news/topic-2.md（3 条）\n- 上限：最多 2 条\n"), index);
@@ -1184,11 +1169,11 @@ test("沙盒落盘：单 topic 超 15KB 按 UTF-8 字节安全切分 -p1/-p2…�
     ...(i % 4 === 0 ? { summary: "虚构简介".repeat(10) } : {}),
   }));
   const candidates = buildNewsCandidateInput([{ topic: "趣闻二次元", items }, ...SANDBOX_FEEDS]);
-  const layout = await writeNewsCandidatesToSandbox(sandbox, "news-split", candidates, { localDay: DAY, perTopicOutput: 5 });
+  const layout = await writeNewsCandidatesToSandbox(sandbox, systemSandboxDirOf("news", "news-split"), candidates, { localDay: DAY, perTopicOutput: 5 });
 
-  const [sessionId] = [...new Set(sandbox.ops.map((op) => op.sessionId))];
-  assert.equal(sessionId, sandboxSessionIdOf("news-split"));
-  const fs = sandbox.files.get(sessionId)!;
+  const [scopeDir] = [...new Set(sandbox.ops.map((op) => op.scopeDir))];
+  assert.equal(scopeDir, systemSandboxDirOf("news", "news-split"));
+  const fs = sandbox.files.get(scopeDir!)!;
   const paths = sandbox.ops.map((op) => op.path);
   assert.equal(paths.at(-1), "news/index.md");
   assert.equal(paths[0], "news/topic-1-p1.md", "超限 topic 从 -p1 起分片");

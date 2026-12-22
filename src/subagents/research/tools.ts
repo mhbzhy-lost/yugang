@@ -41,7 +41,8 @@ import { execBiliSearchKernel, type BiliSearchPoolAccess } from "../../tools/bil
 import { tryAcquireBrowserLock } from "../../tools/browser-shared.ts";
 import { ScopeStateTable } from "../../tools/kernel-scope.ts";
 import type { KernelScope } from "../../tools/kernel-scope.ts";
-import { resolveSandboxClient, subagentSandboxScopeOf } from "../../tools/sandbox-shared.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
+import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import { execXSearchKernel } from "../../tools/x_search/tool.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
@@ -53,9 +54,9 @@ import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsa
 export const RESEARCH_SUBAGENT_TOOL_NAMES = Object.freeze(["search", "x_search", "bili_search", "browser", "slang_lookup"] as const);
 export type ResearchSubagentToolName = (typeof RESEARCH_SUBAGENT_TOOL_NAMES)[number];
 
-/** 调研任务的一次性沙盒作用域：五件套基座与 browser 抓包落盘共用（`runCleanSubagent` 退出时销毁）。 */
+/** 调研任务沙盒作用域（保留导出供历史兼容）。 */
 export function researchSandboxScopeOf(jobId: string): string {
-  return subagentSandboxScopeOf("research", jobId);
+  return `job:research:${jobId}`;
 }
 
 export type ResearchBrowserBlockReason = "disabled" | "unavailable" | "model_missing";
@@ -168,6 +169,8 @@ export interface ResearchSubagentToolsInput {
   /** `agents/research/tools.json` 装配出的工具声明。 */
   readonly specs: readonly AgentToolSpec[];
   readonly conversationId: string;
+  /** 会话 chatKey（解析共享持久沙盒根，供 nested browser 直写）。 */
+  readonly chatKey?: string;
   /** 异步任务 id：作所有内核的 scopeKey / round，每任务额度按它计。 */
   readonly jobId: string;
   /** 显式可见工具名（缺省按通道探测裁剪）。 */
@@ -250,6 +253,8 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
   const extraSecrets: readonly string[] = [];
   const browserClient = researchBrowserClientOf(deps);
   const sandboxClient = resolveSandboxClient(deps);
+  const resolvedChatKey = input.chatKey ?? deps.sessionScopeOf?.(input.conversationId)?.chatKey ?? deps.chatKeyOf?.(input.conversationId);
+  const sandboxDir = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), resolvedChatKey);
   const researchScopeKey = researchSandboxScopeOf(input.jobId);
 
   const runIds: string[] = [];
@@ -444,8 +449,9 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         runIds.push(runId);
         const sandboxSink = createBrowserSandboxSink({
           runId,
-          // 抓包写进本次 research 任务自己的沙盒作用域（与五件套基座同源），任务结束随 runCleanSubagent 一并销毁
+          // 抓包与截图直落当前会话持久沙盒根目录（与五件套同源零拷贝共享）
           conversationId: researchScopeKey,
+          ...(sandboxDir ? { sandboxDir } : {}),
           ...(sandboxClient ? { sandboxClient } : {}),
           extraSecrets,
         });

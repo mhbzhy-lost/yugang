@@ -13,7 +13,6 @@ export interface SandboxLimits {
   readonly maxFiles: number;
   readonly maxConcurrent: number;
   readonly maxWorkspaceBytes: number;
-  /** 单文件二进制导入/导出上限；策略缺省 = min(maxWorkspaceBytes, 16 MiB)。 */
   readonly maxImportBytes: number;
   readonly maxWorkspaceFiles: number;
   readonly workspaceTtlMs: number;
@@ -32,7 +31,7 @@ export interface SandboxFileInput {
 }
 
 export interface SandboxExecRequest {
-  readonly sessionId: string;
+  readonly scopeDir: string;
   readonly command: string;
   readonly files?: readonly SandboxFileInput[];
   readonly timeoutMs?: number;
@@ -56,7 +55,7 @@ export interface SandboxHealthResult {
 }
 
 export interface SandboxReadRequest {
-  readonly sessionId: string;
+  readonly scopeDir: string;
   readonly path: string;
   readonly startLine?: number;
   readonly endLine?: number;
@@ -72,7 +71,7 @@ export interface SandboxReadResult {
 }
 
 export interface SandboxWriteRequest {
-  readonly sessionId: string;
+  readonly scopeDir: string;
   readonly path: string;
   readonly content: string;
 }
@@ -82,26 +81,8 @@ export interface SandboxWriteResult {
   readonly bytes: number;
 }
 
-/** 原生二进制流写入：data 为原始字节，不经 JSON/base64 膨胀。 */
-export interface SandboxWriteBinaryRequest {
-  readonly sessionId: string;
-  readonly path: string;
-  readonly data: Buffer;
-}
-
-export interface SandboxReadBinaryRequest {
-  readonly sessionId: string;
-  readonly path: string;
-}
-
-export interface SandboxReadBinaryResult {
-  readonly path: string;
-  readonly data: Buffer;
-  readonly bytes: number;
-}
-
 export interface SandboxEditRequest {
-  readonly sessionId: string;
+  readonly scopeDir: string;
   readonly path: string;
   readonly oldText: string;
   readonly newText: string;
@@ -115,7 +96,7 @@ export interface SandboxEditResult {
 }
 
 export interface SandboxGrepRequest {
-  readonly sessionId: string;
+  readonly scopeDir: string;
   readonly pattern: string;
   readonly path?: string;
   readonly isRegex?: boolean;
@@ -131,15 +112,4 @@ export interface SandboxGrepMatch {
 export interface SandboxGrepResult {
   readonly matches: readonly SandboxGrepMatch[];
   readonly truncated: boolean;
-}
-
-/** 显式销毁会话：空闲会话连同工作区目录与 UID 槽位一并回收；运行中会话拒绝（session_busy）。 */
-export interface SandboxDestroyRequest {
-  readonly sessionId: string;
-}
-
-export interface SandboxDestroyResult {
-  readonly sessionId: string;
-  /** false 表示该 sessionId 当前不存在（从未创建或已销毁），幂等。 */
-  readonly destroyed: boolean;
 }

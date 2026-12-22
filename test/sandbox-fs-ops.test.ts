@@ -23,7 +23,6 @@ import {
   sandboxEditFile,
   sandboxGrepFiles,
   sandboxReadFile,
-  sandboxWriteBinaryFile,
   sandboxWriteFile,
   writeTmpFileExclusive,
 } from "../src/sandbox/fs-ops.ts";
@@ -43,7 +42,7 @@ const TEST_LIMITS: SandboxLimits = {
   maxImportBytes: 262_144,
 };
 
-const SID_A = "aaaaaaaaaaaaaaaa";
+const SID_A = "qq_group_1001";
 const SECRET = "TOP_SECRET_DATA";
 
 const isFsError =
@@ -172,7 +171,7 @@ function racingManager(workRoot: string, swap: () => void): WorkspaceManager {
   return manager;
 }
 
-test("atomicWriteFile：围栏校验后父目录被替换为软链时拒绝落盘（write / edit / write-binary）", (t) => {
+test("atomicWriteFile：围栏校验后父目录被替换为软链时拒绝落盘（write / edit）", (t) => {
   const { workRoot, outside } = tmpRoots(t);
   const victimDir = join(outside, "victim");
   mkdirSync(victimDir);
@@ -195,16 +194,6 @@ test("atomicWriteFile：围栏校验后父目录被替换为软链时拒绝落�
       sandboxEditFile(
         ws,
         { path: "sub/edit.txt", oldText: "hello", newText: "pwned" },
-        TEST_LIMITS,
-        racingManager(workRoot, swapSub),
-      ),
-    isFsError("symlink_blocked"),
-  );
-  assert.throws(
-    () =>
-      sandboxWriteBinaryFile(
-        ws,
-        { path: "sub/b.bin", data: Buffer.from("pwned") },
         TEST_LIMITS,
         racingManager(workRoot, swapSub),
       ),

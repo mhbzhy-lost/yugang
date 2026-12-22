@@ -35,12 +35,12 @@ function killProcessGroup(pid: number | undefined): void {
 }
 
 export async function execInSandbox(
-  req: { sessionId: string; command: string; files: readonly SandboxFileInput[]; timeoutMs: number },
+  req: { scopeDir: string; command: string; files: readonly SandboxFileInput[]; timeoutMs: number },
   options: ExecInSandboxOptions,
 ): Promise<SandboxExecResult> {
   const { policy, binDir, manager, landlockBin, signal } = options;
   const bashPath = options.bashPath ?? "/bin/bash";
-  const ws = manager.ensureSession(req.sessionId);
+  const ws = manager.ensureSession(req.scopeDir);
   const allowedTools = Object.keys(policy.tools).sort();
 
   manager.markActive(ws.sessionId);

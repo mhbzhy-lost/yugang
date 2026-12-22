@@ -3,24 +3,19 @@
  *
  * 运行在主鱼进程内（不在 sidecar 容器内运行），负责与独立无网 sandbox 容器通信、
  * 响应大小封顶、不可见字符清洗（保留换行与制表符）与双遍密钥脱敏。
+ * 已移除 writeBinary / readBinary / destroy，共享卷直读写零拷贝。
  */
 import { isAbortError } from "../lib/abort.ts";
-import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { BIDI_RE, CONTROL_KEEP_NEWLINE_RE, ZERO_WIDTH_RE, redactSecrets } from "../lib/redact.ts";
 import type {
-  SandboxDestroyRequest,
-  SandboxDestroyResult,
   SandboxEditRequest,
   SandboxEditResult,
   SandboxExecRequest,
   SandboxExecResult,
   SandboxGrepRequest,
   SandboxGrepResult,
-  SandboxReadBinaryRequest,
-  SandboxReadBinaryResult,
   SandboxReadRequest,
   SandboxReadResult,
-  SandboxWriteBinaryRequest,
   SandboxWriteRequest,
   SandboxWriteResult,
 } from "./types.ts";
@@ -56,21 +51,6 @@ export interface SandboxClient {
   write(req: SandboxWriteRequest, signal?: AbortSignal): Promise<SandboxWriteResult>;
   edit(req: SandboxEditRequest, signal?: AbortSignal): Promise<SandboxEditResult>;
   grep(req: SandboxGrepRequest, signal?: AbortSignal): Promise<SandboxGrepResult>;
-  /**
-   * 原生二进制流写入（application/octet-stream，零 JSON/base64 膨胀），HTTP 超时 45s。
-   * data 必须是 Buffer/Uint8Array；单文件上限由 sidecar 的 maxImportBytes 裁定（超限映射 413 bad_request）。
-   */
-  writeBinary(req: SandboxWriteBinaryRequest, signal?: AbortSignal): Promise<SandboxWriteResult>;
-  /**
-   * 原生二进制流读取：响应字节原样返回，不经文本清洗与脱敏（调用方按用途自行处理）；
-   * 响应封顶 16 MiB + 余量（服务端 x-sandbox-bytes 声明更大时以声明为准，但绝不超过 64 MiB + 余量）。
-   */
-  readBinary(req: SandboxReadBinaryRequest, signal?: AbortSignal): Promise<SandboxReadBinaryResult>;
-  /**
-   * 显式销毁会话（POST /session/destroy）：空闲会话回收目录与 UID 槽位；运行中会话 sidecar 回 409（remoteCode
-   * 为 session_busy，调用方退避后重试）；未知会话幂等 destroyed:false。可选声明以兼容存量测试手写 mock 桩。
-   */
-  destroy?(req: SandboxDestroyRequest, signal?: AbortSignal): Promise<SandboxDestroyResult>;
 }
 
 export interface CreateSandboxClientOptions {
@@ -81,12 +61,6 @@ export interface CreateSandboxClientOptions {
 }
 
 const MAX_RESPONSE_TEXT_BYTES = 256 * 1024;
-/** 二进制传输 HTTP 超时：需低于宿主透明同步 / 成品提取所经工具（bash / say_media / look）的工具超时。 */
-const BINARY_HTTP_TIMEOUT_MS = 45_000;
-/** 二进制响应封顶：缺省 16 MiB + 1 MiB 余量；服务端 x-sandbox-bytes 声明更大时以声明值为准，但绝不超过策略硬上限 64 MiB + 余量。 */
-const DEFAULT_MAX_BINARY_BYTES = 17 * 1024 * 1024;
-const ABSOLUTE_MAX_BINARY_BYTES = 65 * 1024 * 1024;
-const BINARY_RESPONSE_MARGIN_BYTES = 64 * 1024;
 const DEFAULT_OUTPUT_MAX_CHARS = 4000;
 const DEFAULT_READ_MAX_CHARS = 16_000;
 const DEFAULT_GREP_LINE_MAX_CHARS = 300;
@@ -131,7 +105,7 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
   async function send(
     path: string,
     init: {
-      body: string | Uint8Array;
+      body: string;
       contentType: string;
       timeoutMs: number;
       signal?: AbortSignal;
@@ -149,8 +123,7 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
         return await fetchImpl(url, {
           method: "POST",
           headers: { "content-type": init.contentType },
-          // TS 5.7+ 的 Uint8Array<ArrayBufferLike> 与 lib BodyInit 的 ArrayBufferView<ArrayBuffer> 不相容，运行时无需拷贝
-          body: init.body as BodyInit,
+          body: init.body,
           signal: merged,
         });
       } catch (err) {
@@ -176,7 +149,6 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
     }
   }
 
-  /** 非 2xx 响应：读取错误体并映射为 SandboxClientError（429 busy / 400·413 bad_request / 其余 http_error）；消息先清洗脱敏再带出。 */
   async function toRemoteError(res: Response): Promise<SandboxClientError> {
     const rawText = await res.text();
     if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
@@ -194,7 +166,6 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
 
     const obj = isPlainObject(parsed) ? parsed : {};
     const remoteCode = typeof obj["error"] === "string" ? obj["error"] : undefined;
-    // sidecar 错误正文属于不可信外部文本：进 SandboxClientError（会拼进工具回执）之前先清洗 + 双遍脱敏
     const msg = cleanAndRedact(
       typeof obj["message"] === "string" ? obj["message"] : (remoteCode ?? `沙盒 HTTP ${res.status}`),
       secrets,
@@ -209,7 +180,6 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
     return new SandboxClientError("http_error", msg, { status: res.status, remoteCode });
   }
 
-  /** 2xx JSON 响应：文本封顶 + 合法性校验，任何畸形响应均为 invalid_response。 */
   async function readJsonObject(res: Response): Promise<Record<string, unknown>> {
     const rawText = await res.text();
     if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_TEXT_BYTES) {
@@ -245,40 +215,6 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
     });
     if (!res.ok) throw await toRemoteError(res);
     return await readJsonObject(res);
-  }
-
-  function maxBinaryResponseBytes(res: Response): number {
-    const declared = Number(res.headers.get("x-sandbox-bytes"));
-    if (Number.isInteger(declared) && declared > 0) {
-      return Math.min(declared + BINARY_RESPONSE_MARGIN_BYTES, ABSOLUTE_MAX_BINARY_BYTES);
-    }
-    return DEFAULT_MAX_BINARY_BYTES;
-  }
-
-  /**
-   * 封顶读二进制响应体：累计超过 limit 立即 cancel 读取器并抛 invalid_response，不整包缓冲后才校验；
-   * 没有 body 的响应对象退回 arrayBuffer()。signal 让挂起的读流也能被取消打断（中止原样上抛，不裹成「读取失败」）。
-   */
-  async function readBinaryBody(res: Response, limit: number, signal?: AbortSignal): Promise<Buffer> {
-    try {
-      return await readBytesCapped(res, limit, { signal });
-    } catch (error) {
-      if (error instanceof ResponseTooLargeError) {
-        throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
-      }
-      throw error;
-    }
-  }
-
-  /** x-sandbox-path 响应头缺失/非法/为空时回退为请求路径；合法值也只取清洗后的可读文本。 */
-  function decodePathHeader(raw: string | null, fallback: string): string {
-    if (raw === null || raw.length === 0) return fallback;
-    try {
-      const decoded = sanitizeSandboxOutput(decodeURIComponent(raw), 200);
-      return decoded.length > 0 ? decoded : fallback;
-    } catch {
-      return fallback;
-    }
   }
 
   return {
@@ -350,65 +286,6 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
           text: cleanAndRedact(typeof m["text"] === "string" ? m["text"] : "", secrets, DEFAULT_GREP_LINE_MAX_CHARS),
         }));
       return { matches, truncated: Boolean(data["truncated"]) };
-    },
-
-    async writeBinary(req, signal) {
-      // Buffer 亦为 Uint8Array；以共享内存的视图直传，避免 16 MiB 级额外拷贝
-      if (!(req.data instanceof Uint8Array)) {
-        throw new SandboxClientError("bad_request", "writeBinary 的 data 必须是 Buffer/Uint8Array");
-      }
-      const view = new Uint8Array(req.data.buffer, req.data.byteOffset, req.data.byteLength);
-      const res = await send(
-        `/fs/write-binary?sessionId=${encodeURIComponent(req.sessionId)}&path=${encodeURIComponent(req.path)}`,
-        { body: view, contentType: "application/octet-stream", timeoutMs: BINARY_HTTP_TIMEOUT_MS, signal },
-      );
-      if (!res.ok) throw await toRemoteError(res);
-      const data = await readJsonObject(res);
-      if (typeof data["path"] !== "string" || typeof data["bytes"] !== "number") {
-        throw new SandboxClientError("invalid_response", "writeBinary 响应格式无效");
-      }
-      return { path: data["path"], bytes: data["bytes"] };
-    },
-
-    async readBinary(req, signal) {
-      // 只读幂等：与 read/grep 一致，ECONNREFUSED 瞬时失败自动重试 1 次
-      const res = await send("/fs/read-binary", {
-        body: JSON.stringify({ sessionId: req.sessionId, path: req.path }),
-        contentType: "application/json",
-        timeoutMs: BINARY_HTTP_TIMEOUT_MS,
-        signal,
-        retryOnConnRefused: true,
-      });
-      if (!res.ok) throw await toRemoteError(res);
-
-      const limit = maxBinaryResponseBytes(res);
-      const declaredLength = Number(res.headers.get("content-length"));
-      if (declaredLength > limit) {
-        // 早退前先取消 body：不让连接上剩余的字节继续被缓冲
-        await res.body?.cancel().catch(() => {});
-        throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
-      }
-      let data: Buffer;
-      try {
-        data = await readBinaryBody(res, limit, signal);
-      } catch (err) {
-        // 分块读取自己抛出的「超过大小上限」原样透传，不裹成「读取失败」
-        if (err instanceof SandboxClientError) throw err;
-        if (signal?.aborted || isAbortError(err)) throw err;
-        throw new SandboxClientError("invalid_response", "沙盒二进制响应读取失败", { status: res.status, cause: err });
-      }
-      if (data.byteLength > limit) {
-        throw new SandboxClientError("invalid_response", "沙盒二进制响应超过大小上限", { status: res.status });
-      }
-      return { path: decodePathHeader(res.headers.get("x-sandbox-path"), req.path), data, bytes: data.byteLength };
-    },
-
-    async destroy(req, signal) {
-      const data = await postJson("/session/destroy", req, 10_000, signal, false);
-      if (typeof data["sessionId"] !== "string") {
-        throw new SandboxClientError("invalid_response", "destroy 响应格式无效");
-      }
-      return { sessionId: data["sessionId"], destroyed: Boolean(data["destroyed"]) };
     },
   };
 }

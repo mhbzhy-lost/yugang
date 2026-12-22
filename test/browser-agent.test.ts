@@ -111,12 +111,6 @@ function makeMemorySandboxClient(): {
     async grep() {
       throw new Error("not used");
     },
-    async writeBinary() {
-      throw new Error("not used");
-    },
-    async readBinary() {
-      throw new Error("not used");
-    },
   };
   return { client, files };
 }
@@ -290,7 +284,7 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md 
   const { client: sandboxClient, files: sandboxFilesMap } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
     runId: "run-multi-001",
-    conversationId: "group:1001:persona:fish",
+    conversationId: "qq:group:1001",
     sandboxClient,
     extraSecrets: ["COOKIE_SECRET_999"],
   });
@@ -476,7 +470,7 @@ test("runBrowserSubagent 达到 maxSteps 时以 aborted: true 干净结束并写
   const { client: sandboxClient, files } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
     runId: "run-maxsteps-1",
-    conversationId: "group:1002:persona:fish",
+    conversationId: "qq:group:1002",
     sandboxClient,
   });
 
@@ -537,7 +531,7 @@ test("runBrowserSubagent 在第 3 步 abort 或抛错时调用 client.abort(runI
     const { client: sandboxClient, files } = makeMemorySandboxClient();
     const sink = createBrowserSandboxSink({
       runId: "run-abort-throw",
-      conversationId: "group:1003:persona:fish",
+      conversationId: "qq:group:1003",
       sandboxClient,
       extraSecrets: ["MY_LIVE_TOKEN"],
     });
@@ -604,7 +598,7 @@ test("runBrowserSubagent 在第 3 步 abort 或抛错时调用 client.abort(runI
     const { client: sandboxClient, files } = makeMemorySandboxClient();
     const sink = createBrowserSandboxSink({
       runId: "run-abort-sig",
-      conversationId: "group:1004:persona:fish",
+      conversationId: "qq:group:1004",
       sandboxClient,
     });
     const abortedIds: string[] = [];
