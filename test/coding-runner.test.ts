@@ -744,3 +744,69 @@ test("system prompt 来自 agents/coding：模板变量全部替换、视觉说�
     assert.match(call.systemPrompt!, /2026/, "currentDate 已注入");
   }
 });
+
+/* ───────────── 7. 阶段③审查回归（台账 r-mxybntgn-70056a） ───────────── */
+
+test("阶段③ F-1c568c8eb1c6：早发回调抛错 / 返回 false / 未传回调时 leadSentText 保持 undefined；仅未抛错且非 false 才记为已发；全文始终留给最终出站", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const variants: Array<{ name: string; hook?: runner.RunCodingTurnInput["onLeadParagraph"]; leadSent: boolean }> = [
+    { name: "同步抛错", hook: () => { throw new Error(" napcat 掉线 "); }, leadSent: false },
+    { name: "异步抛错", hook: async () => { throw new Error(" napcat 掉线 "); }, leadSent: false },
+    { name: "同步返回 false", hook: () => false, leadSent: false },
+    { name: "异步返回 false", hook: async () => false, leadSent: false },
+    { name: "未传回调", hook: undefined, leadSent: false },
+    { name: "返回 true", hook: async () => true, leadSent: true },
+    { name: "返回 void", hook: () => {}, leadSent: true },
+  ];
+  for (const v of variants) {
+    const models = makeModels({ "p/vision-model": { vision: true, turns: [{ text: "首段结论。\n\n```rust\nfn main() {}\n```\n\n补充说明。" }] } });
+    const seen: string[] = [];
+    const hook = v.hook === undefined ? undefined : (text: string) => { seen.push(text); return v.hook!(text); };
+    const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, ...(hook ? { onLeadParagraph: hook } : {}) }));
+    assert.equal(result.status, "ok", `${v.name}：${result.error}`);
+    assert.deepEqual(seen, v.hook ? ["首段结论。"] : [], `${v.name}：回调调用次数`);
+    assert.equal(result.leadSentText !== undefined, v.leadSent, `${v.name}：leadSentText 是否记为已发`);
+    if (v.leadSent) assert.equal(result.leadSentText, "首段结论。", v.name);
+    // 无论早发是否成功，降级纯文本始终是完整全文（首段与尾段都不丢）
+    assert.ok(result.sanitizedPlainText.startsWith("首段结论。"), `${v.name}：全文保留首段`);
+    assert.match(result.sanitizedPlainText, /补充说明。$/, `${v.name}：全文保留尾段`);
+  }
+});
+
+test("阶段③ F-907efc94b605：allowedUrlSourceText 显式给出时白名单只用它 ∪ verifiedUrls（prompt 里的 URL 不再算用户原话）；未给出时沿用 prompt + 引用", async () => {
+  const { client } = makeSandboxClient(new Map());
+  const script: TurnScript = { text: "核心结论：见 https://user.example/post 与 https://verified.example/doc 以及 https://hallucinated.example/bug\n\n```rust\nfn main() {}\n```" };
+  const run = async (overrides: Partial<runner.RunCodingTurnInput>) => {
+    const leads: string[] = [];
+    const models = makeModels({ "p/vision-model": { vision: true, turns: [{ toolCalls: [{ name: "search", args: { query: "rust 死锁 锁顺序反转" } }] }, script] } });
+    const result = await runner.runCodingTurn(baseInput({
+      models: models as never,
+      sandboxClient: client as never,
+      prompt: "帮我分析 https://user.example/post 这篇文章",
+      onLeadParagraph: (text) => void leads.push(text),
+      ...overrides,
+    }));
+    assert.equal(result.status, "ok", result.error);
+    assert.equal(leads.length, 1);
+    return { lead: leads[0]!, plain: result.sanitizedPlainText, verified: [...result.verifiedUrls] };
+  };
+  // 派单：显式空串 → prompt 里的 URL 不算用户原话，只剩 verifiedUrls
+  const dispatch = await run({ allowedUrlSourceText: "" });
+  assert.doesNotMatch(dispatch.lead, /user\.example\/post/, "派单 prompt 里的 URL 不得出站");
+  assert.doesNotMatch(dispatch.plain, /user\.example\/post/);
+  assert.match(dispatch.lead, /https:\/\/verified\.example\/doc/, "search 核验过的链接保留");
+  assert.deepEqual(dispatch.verified, ["https://verified.example/doc", "https://other.example/x"]);
+  // 显式给出的用户原话
+  const explicit = await run({ allowedUrlSourceText: "群友原话：https://user.example/post" });
+  assert.match(explicit.lead, /https:\/\/user\.example\/post/);
+  assert.match(explicit.plain, /https:\/\/user\.example\/post/);
+  // /coding 直接命令：未给出 → 沿用 prompt + 引用
+  const direct = await run({});
+  assert.match(direct.lead, /https:\/\/user\.example\/post/);
+  assert.match(direct.plain, /https:\/\/user\.example\/post/);
+  // 三种情况幻觉链接一律剥离
+  for (const r of [dispatch, explicit, direct]) {
+    assert.doesNotMatch(r.lead, /hallucinated\.example/);
+    assert.doesNotMatch(r.plain, /hallucinated\.example/);
+  }
+});

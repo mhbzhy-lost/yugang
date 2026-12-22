@@ -103,7 +103,17 @@ export interface RunCodingTurnInput {
   readonly now?: () => number;
   readonly signal?: AbortSignal;
   readonly onPhase?: (phase: CodingPhase) => void | Promise<void>;
-  readonly onLeadParagraph?: (leadText: string) => void | Promise<void>;
+  /**
+   * 首段早发回调：返回 `false` 表示宿主没能把这段真发出去（取消 / 出站被拒），抛错同理——两种情况都不把首段记为已发，
+   * 最终出站按「首段未发」补发完整全文；返回 `true` / `void` 才算已发。
+   */
+  readonly onLeadParagraph?: (leadText: string) => Promise<boolean | void> | boolean | void;
+  /**
+   * 出站链接白名单的用户原话来源（`/coding` 直接命令：用户问题 + 引用原文）。派单入口必须显式传 `""`：
+   * 主鱼写进 `prompt` 的 `task` 是模型文本而非用户原话，不得作为 URL 凭据，只有 `search` / `browser` 显式核验的
+   * `verifiedUrls` 可出站。未传（undefined）时回落 `prompt` + `quoted.text`。
+   */
+  readonly allowedUrlSourceText?: string;
   /** 测试注入口：替换 search 内核的 fetch；限制嵌套浏览器子代理步数。 */
   readonly searchFetch?: typeof fetch;
   readonly browserMaxSteps?: number;
@@ -115,7 +125,7 @@ export interface RunCodingTurnResult {
   readonly fullMarkdown: string;
   /** 无渲染器降级用的纯文本：保留换行与缩进的清洗 + 链接白名单过滤。 */
   readonly sanitizedPlainText: string;
-  /** 已经早发出去的首段文本（清洗后）。 */
+  /** 已被宿主确认真发出去的首段文本（清洗后）；早发失败 / 被取消 / 无回调时为 undefined，最终出站补发完整全文。 */
   readonly leadSentText?: string;
   readonly shouldRenderCard: boolean;
   /** 沙盒产图：相对路径 → data URL（渲染端按键内嵌）。 */
@@ -235,7 +245,8 @@ export function codingAllowedUrlSet(userText: string, verifiedUrls: readonly str
 }
 
 function allowedUrlSet(input: RunCodingTurnInput, verifiedUrls: readonly string[]): Set<string> {
-  return codingAllowedUrlSet([input.prompt, input.quoted?.text ?? ""].join("\n"), verifiedUrls);
+  // 派单入口显式给 ""（fail-closed：task 属模型文本）；/coding 未传时回落用户问题 + 引用原文
+  return codingAllowedUrlSet(input.allowedUrlSourceText ?? [input.prompt, input.quoted?.text ?? ""].join("\n"), verifiedUrls);
 }
 
 /* ───────────── 首段早发 ───────────── */
@@ -572,14 +583,13 @@ export async function runCodingTurn(input: RunCodingTurnInput): Promise<RunCodin
     if (shared.leadSent) return;
     shared.leadSent = true;
     const text = filterUnverifiedUrls(sanitizeCodingPlainText(lead, secrets), allowedUrlSet(input, tracker.verifiedUrls));
-    if (!text) return;
-    leadSentText = text;
-    if (input.onLeadParagraph) {
-      try {
-        await input.onLeadParagraph(text);
-      } catch {
-        // 早发失败不影响回合
-      }
+    if (!text || !input.onLeadParagraph) return;
+    // 只有宿主确认真发出去（未抛错且未返回 false）才把首段记为已发；否则 leadSentText 保持 undefined，最终出站补发完整全文
+    try {
+      const sent = await input.onLeadParagraph(text);
+      if (sent !== false) leadSentText = text;
+    } catch {
+      // 早发失败不影响回合
     }
   };
 

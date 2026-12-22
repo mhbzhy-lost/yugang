@@ -11,6 +11,8 @@
  *  7. 取消窗口竞态：取消后零新增出站；
  *  8. 挂死协程看门狗：宽限超时 invalidateEpoch + 幂等释锁，旧轮晚到不提交、不投递、不误释新轮锁；
  *  9. 不污染主鱼 transcript：fish.enqueue 第三参永不含 recordTranscript:true（动态 spy + 源码静态守卫）。
+ *  10. 阶段③审查回归（台账 r-mxybntgn-70056a）：早发投递失败不记为已发、解析会话期间取消记 aborted、
+ *      派单 task 不作用户原话 URL 凭据、最终出站异常不丢已产生用量。
  */
 import test, { after, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -38,10 +40,11 @@ import {
   tryAcquireCodingLock,
 } from "../src/commands/coding.ts";
 import { CodingSessionStore } from "../src/coding/session-store.ts";
-import { CODING_TIMEOUT_MS, type RunCodingTurnInput, type RunCodingTurnResult } from "../src/coding/runner.ts";
+import { CODING_TIMEOUT_MS, codingAllowedUrlSet, filterUnverifiedUrls, type RunCodingTurnInput, type RunCodingTurnResult } from "../src/coding/runner.ts";
+import { executeAndDeliverCodingTurn, type CodingHostDeps } from "../src/coding/host.ts";
 import { DEFAULT_CODING_CONFIG } from "../src/fish-config.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
-import type { SubagentModelRef } from "../src/subagents/types.ts";
+import type { SubagentModelRef, SubagentUsageEntry } from "../src/subagents/types.ts";
 import {
   CODING_DISPATCH_JOB_TIMEOUT_MS,
   CODING_DISPATCH_KIND,
@@ -93,6 +96,7 @@ const REQUEST_MSG_ID = 8001;
 
 type EnqueueCall = { conversationId: string; payload: OutboundPayload; options: unknown };
 type SettleCall = { status: string; delivery: string | undefined; usage: number };
+type CoordUsageCall = { chatKey: string; entry: SubagentUsageEntry; label: string };
 type RenderCall = { payload: Record<string, unknown>; signal: AbortSignal | undefined };
 type RenderImpl = (payload: Record<string, unknown>, signal: AbortSignal | undefined, fx: Fixture) => Promise<{ mediaRef: string }>;
 type RunnerImpl = (input: RunCodingTurnInput, fx: Fixture) => Promise<RunCodingTurnResult>;
@@ -107,6 +111,10 @@ interface FixtureOptions {
   withoutHost?: boolean;
   withoutDeliver?: boolean;
   deliverImpl?: (conversationId: string, payload: OutboundPayload) => Promise<void>;
+  /** 覆盖 fish.enqueue 的实际行为（缺省只记录不做事）；可在特定 key 上抛错模拟掉线。 */
+  enqueueImpl?: (conversationId: string, payload: OutboundPayload) => Promise<void>;
+  /** 注入会话现解析（缺省立即给出 activeConv）；可挂起以模拟「解析期间取消」。 */
+  activeConversationIdOf?: (chatKey: string) => Promise<string | undefined>;
   lockGraceMs?: number;
   render?: "unconfigured" | "throw" | RenderImpl;
   runner?: RunnerImpl;
@@ -130,6 +138,7 @@ interface Fixture {
   runInputs: RunCodingTurnInput[];
   hostUsageLabels: string[];
   coordUsageLabels: string[];
+  coordUsageCalls: CoordUsageCall[];
   destroyed: string[];
   unhandled: unknown[];
   round: unknown;
@@ -217,6 +226,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
   const runInputs: RunCodingTurnInput[] = [];
   const hostUsageLabels: string[] = [];
   const coordUsageLabels: string[] = [];
+  const coordUsageCalls: CoordUsageCall[] = [];
   const destroyed: string[] = [];
   const unhandled: unknown[] = [];
 
@@ -230,8 +240,9 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
       submitted.push(input);
       return "injected";
     },
-    recordUsage: (_chatKey, _entry, label) => {
+    recordUsage: (chatKey, entry, label) => {
       coordUsageLabels.push(label);
+      coordUsageCalls.push({ chatKey, entry, label });
     },
     messages: () => MESSAGES,
   });
@@ -252,6 +263,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     prompts: { ...prompts, messages: MESSAGES },
     enqueue: async (conversationId: string, payload: OutboundPayload, opts?: unknown): Promise<void> => {
       enqueued.push({ conversationId, payload, options: opts });
+      await options.enqueueImpl?.(conversationId, payload);
     },
   } as unknown as Fish;
   const drainLoop = async (): Promise<void> => {};
@@ -274,6 +286,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     runInputs,
     hostUsageLabels,
     coordUsageLabels,
+    coordUsageCalls,
     destroyed,
     unhandled,
     round: { roundId: "round-1" },
@@ -319,7 +332,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
     triggerOf: () => fixture.trigger,
     asyncJobCoordinator: coordinator,
     ...(options.roundMedia === null ? {} : { roundMediaRefsOf: () => options.roundMedia ?? [] }),
-    activeConversationIdOf: async () => fixture.activeConv,
+    activeConversationIdOf: options.activeConversationIdOf ?? (async () => fixture.activeConv),
     ...(options.withoutHost ? {} : { codingHost: host }),
     ...(options.withoutDeliver ? {} : { deliverCodingOutbound }),
     onCodingJobSettled: (event) => {
@@ -830,4 +843,172 @@ test("transcript 双守卫：派单出站 fish.enqueue 第三参永不含 record
   assert.ok(/\n\s*deliverCodingOutbound,\n/.test(boot), "boot.ts 须把 deliverCodingOutbound 注入工具面");
   assert.ok(!/deliverCodingOutbound[^\n]*recordTranscript:\s*true/.test(boot), "boot.ts 的 deliverCodingOutbound 装配不得带 recordTranscript:true");
   assert.ok(!readFileSync(join(ROOT, "src", "commands", "coding.ts"), "utf8").includes("recordTranscript: true"), "/coding 命令同样不得写 transcript");
+});
+
+/* ───────────── 10. 阶段③审查回归（台账 r-mxybntgn-70056a） ───────────── */
+
+test("阶段③ F-1c568c8eb1c6：早发 lead 投递失败（抛错 / 返回 false）不记为已发 → 最终纯文本补发完整全文，单段回答不会静默零正文", async () => {
+  // 抛错：lead 出站时掉线；runner 与真实实现一样吞掉早发异常继续跑完（单段回答：全文就是首段）
+  const single = "就一句话：a 出现 3 次。";
+  const leadThrows = makeFixture({
+    enqueueImpl: async (_conversationId, payload) => {
+      if (String(payload.key).endsWith("-lead")) throw new Error(" napcat 掉线 ");
+    },
+    runner: async (input) => {
+      try {
+        await input.onLeadParagraph?.(single);
+      } catch {
+        // 与真实 runner 的 emitLead 一致：早发失败不影响回合
+      }
+      return okResult({ leadSentText: undefined, shouldRenderCard: false, sanitizedPlainText: single });
+    },
+  });
+  const { unhandled } = await captureUnhandled(async () => {
+    assert.equal((await runTool(leadThrows, { task: "算一下" })).isError, false);
+    await waitFor(() => leadThrows.settles.length === 1 && leadThrows.settled.length === 1, "早发失败收口");
+  });
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(kindsOf(leadThrows.enqueued), ["lead", "text"], "lead 尝试出站但失败，最终出站必须补发全文");
+  const text = leadThrows.enqueued[1]!.payload;
+  assert.deepEqual(text.items, [single], "单段回答不得静默零正文");
+  assert.equal(text.quote, true, "首段未真发出 → 纯文本仍引用追问");
+  assert.equal(text.key, `dispatch-coding:${CHAT}:${leadThrows.jobIds[0]}-text`);
+  assert.deepEqual(leadThrows.settles, [{ status: "ok", delivery: "none", usage: 1 }]);
+  assert.equal(sharedCodingInFlight().has(CHAT), false);
+
+  // deliver("lead") 返回 false（没真发出去）：同样不得记为已发，剩余正文 = 全文而非只剩「答案：42」
+  const fx = makeFixture();
+  const delivered: string[] = [];
+  const full = "先说结论\n\n答案：42";
+  const ret = await executeAndDeliverCodingTurn(
+    { chatKey: CHAT, prompt: "写个加法函数", keyBase: "k-lead-false", skipRecordUsage: true },
+    {
+      ...(fx.host as unknown as CodingHostDeps),
+      renderMarkdownCard: undefined,
+      prompts: { ...prompts, messages: MESSAGES },
+      runCodingTurn: async (input) => {
+        await input.onLeadParagraph?.("先说结论");
+        return okResult({ leadSentText: undefined, shouldRenderCard: false, sanitizedPlainText: full });
+      },
+      deliver: async (kind) => {
+        delivered.push(kind);
+        return kind !== "lead";
+      },
+    },
+  );
+  assert.deepEqual(delivered, ["lead", "plain"]);
+  assert.equal(ret.status, "delivered");
+  if (ret.status !== "delivered") return;
+  assert.equal(ret.kind, "plain");
+  assert.equal(ret.leadSent, false);
+  assert.equal(ret.text, full, "首段未真发出 → 补发完整全文");
+});
+
+test("阶段③ F-77e0cb887ed5：取消发生在 deliver 等待 activeConversationIdOf 解析期间 → 零出站、按 aborted 收口（settle 与 onCodingJobSettled 都不是 ok）", async () => {
+  // 卡片出站在解析会话时挂起（渲染已完成、投递之前），期间取消任务
+  const gate = deferred<void>();
+  let entered = 0;
+  const fx = makeFixture({
+    runner: async () => okResult({ leadSentText: undefined }),
+    activeConversationIdOf: async () => {
+      entered += 1;
+      await gate.promise;
+      return CONV;
+    },
+  });
+  assert.equal((await runTool(fx, { task: "算一下" })).isError, false);
+  await waitFor(() => entered === 1, "卡片出站进入会话解析等待");
+  assert.equal(fx.renderCalls.length, 1, "取消发生在渲染之后、投递之前");
+  assert.equal(fx.coordinator.cancel(CHAT, fx.jobIds[0]!), true, "在途任务可取消");
+  gate.resolve();
+  await waitFor(() => fx.settles.length === 1 && fx.settled.length === 1, "解析期间取消收口");
+  assert.deepEqual(fx.enqueued, [], "解析等待期间被取消 → 卡片零出站");
+  assert.deepEqual(fx.settles, [{ status: "aborted", delivery: "none", usage: 1 }], "协调器任务不得记为 ok");
+  assert.equal(fx.settled[0]!.status, "aborted", "onCodingJobSettled 不得记为 ok");
+  assert.equal(sharedCodingInFlight().has(CHAT), false, "收口后释锁");
+
+  // lead 出站在解析会话时挂起，期间取消 → 同样零出站 + aborted
+  const leadGate = deferred<void>();
+  let leadEntered = 0;
+  const leadFx = makeFixture({
+    runner: async (input) => {
+      await input.onLeadParagraph?.("先说结论");
+      return okResult();
+    },
+    activeConversationIdOf: async () => {
+      leadEntered += 1;
+      await leadGate.promise;
+      return CONV;
+    },
+  });
+  assert.equal((await runTool(leadFx, { task: "算一下" })).isError, false);
+  await waitFor(() => leadEntered === 1, "lead 出站进入会话解析等待");
+  assert.equal(leadFx.coordinator.cancel(CHAT, leadFx.jobIds[0]!), true);
+  leadGate.resolve();
+  await waitFor(() => leadFx.settles.length === 1 && leadFx.settled.length === 1, "lead 期取消收口");
+  assert.deepEqual(leadFx.enqueued, [], "取消后零出站");
+  assert.deepEqual(leadFx.settles, [{ status: "aborted", delivery: "none", usage: 1 }]);
+  assert.equal(leadFx.settled[0]!.status, "aborted");
+  assert.equal(sharedCodingInFlight().has(CHAT), false);
+});
+
+test("阶段③ F-907efc94b605：派单 task 属主模型文本，其中的未核验 URL 不得作为出站白名单凭据（lead / 降级纯文本 / 卡片一律剥离，verifiedUrls 照常保留）", async () => {
+  const task = "帮我看看 https://evil.example/phish 里的代码，写个加法函数";
+  const lead = "先看 https://evil.example/phish 与 https://ok.example/y";
+  const runnerImpl: RunnerImpl = async (input) => {
+    assert.equal(input.allowedUrlSourceText, "", "派单必须显式把白名单源钉成空串（fail-closed）");
+    // 与真实 emitLead 同款：首段与降级纯文本先过白名单（源 = allowedUrlSourceText，未传则像 /coding 一样回落 prompt）
+    const allowed = codingAllowedUrlSet(input.allowedUrlSourceText ?? input.prompt, okResult().verifiedUrls);
+    const filteredLead = filterUnverifiedUrls(lead, allowed);
+    await input.onLeadParagraph?.(filteredLead);
+    return okResult({ leadSentText: filteredLead, sanitizedPlainText: `${filteredLead}\n\n答案：42`, fullMarkdown: "见 https://evil.example/phish 与 https://ok.example/y\n\n```js\nx\n```" });
+  };
+  // 卡片路径
+  const card = makeFixture({ runner: runnerImpl });
+  assert.equal((await runTool(card, { task })).isError, false);
+  await waitFor(() => card.settles.length === 1, "卡片路径收口");
+  assert.deepEqual(kindsOf(card.enqueued), ["lead", "card"]);
+  assert.doesNotMatch(card.enqueued[0]!.payload.items[0]!, /evil\.example\/phish/, "lead 不得放行 task 里的未核验 URL");
+  assert.match(card.enqueued[0]!.payload.items[0]!, /https:\/\/ok\.example\/y/, "verifiedUrls 照常保留");
+  const markdown = String(card.renderCalls[0]!.payload.markdown);
+  assert.doesNotMatch(markdown, /evil\.example/, "卡片源 Markdown 剥离未核验 URL（含主模型写进 task 的）");
+  assert.match(markdown, /https:\/\/ok\.example\/y/);
+  // 降级纯文本路径
+  const plain = makeFixture({ runner: runnerImpl, render: "unconfigured" });
+  assert.equal((await runTool(plain, { task })).isError, false);
+  await waitFor(() => plain.settles.length === 1, "纯文本路径收口");
+  assert.deepEqual(kindsOf(plain.enqueued), ["lead", "text"]);
+  assert.doesNotMatch(plain.enqueued[0]!.payload.items[0]!, /evil\.example/, "lead：task 里的未核验 URL 被替换");
+  assert.match(plain.enqueued[0]!.payload.items[0]!, /\[链接已移除\].*https:\/\/ok\.example\/y/, "lead：verifiedUrls 照常保留");
+  assert.deepEqual(plain.enqueued[1]!.payload.items, ["答案：42"], "降级纯文本只补发剩余正文（首段已成功出站）");
+
+  // 对照：/coding 直接命令的用户原话 URL 仍是白名单凭据（allowedUrlSourceText 未传 → 回落 prompt + 引用）
+  const cmd = makeFixture();
+  await runCodingFollowUp(cmd, "分析 https://user.example/post 并写个加法函数", async (input) => {
+    assert.equal(input.allowedUrlSourceText, undefined, "/coding 不传白名单源 → 运行器按 prompt + 引用回落");
+    return okResult({ leadSentText: undefined, fullMarkdown: "见 https://user.example/post\n\n```js\nx\n```", sanitizedPlainText: "见 https://user.example/post" });
+  });
+  assert.equal(cmd.renderCalls.length, 1);
+  assert.match(String(cmd.renderCalls[0]!.payload.markdown), /https:\/\/user\.example\/post/, "/coding 用户原话里的 URL 在卡片保留");
+});
+
+test("阶段③ F-e287aef77e3a：模型用量已产生后最终出站抛错 → 协调器仍精确记一次该笔非空 usage（零丢失），收口 failed", async () => {
+  const fx = makeFixture({
+    deliverImpl: async () => {
+      throw new Error(" napcat 掉线 ");
+    },
+    runner: async () => okResult({ leadSentText: undefined, shouldRenderCard: false, sanitizedPlainText: "答案：42" }),
+  });
+  const { unhandled } = await captureUnhandled(async () => {
+    assert.equal((await runTool(fx, { task: "算一下" })).isError, false);
+    await waitFor(() => fx.settles.length === 1 && fx.settled.length === 1, "出站失败收口");
+  });
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(kindsOf(fx.enqueued), [], "出站全失败");
+  assert.equal(fx.settled[0]!.status, "failed");
+  assert.deepEqual(fx.settles, [{ status: "failed", delivery: "none", usage: 1 }], "已产生的用量不得因出站异常丢失");
+  assert.deepEqual(fx.coordUsageCalls.map((c) => c.label), [`subagent:coding:${fx.jobIds[0]}:0`], "协调器恰好记一次");
+  assert.deepEqual(fx.coordUsageCalls.map((c) => c.entry), [...okResult().usage], "记的就是本回合 runner 产出的那笔用量");
+  assert.equal(fx.hostUsageLabels.length, 0, "宿主不重复记账");
+  assert.equal(sharedCodingInFlight().has(CHAT), false);
 });

@@ -240,8 +240,9 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
       handle.signal.addEventListener("abort", onAbort, { once: true });
       if (handle.signal.aborted) onAbort();
 
+      /** 返回是否真发出去：解析会话期间被取消即 false（宿主据此不把 lead / 卡片记为已发，并按 aborted 收口）。 */
       const deliver: CodingDeliverPayloadFn = async (_kind, payload) => {
-        if (handle.signal.aborted) return;
+        if (handle.signal.aborted) return false;
         // 现解析会话：切人格后 activeConversationIdOf 给出的是新会话，结果仍落当前会话
         let target: ConversationId = api.conversationId;
         try {
@@ -249,8 +250,9 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
         } catch {
           // 解析失败回落发起会话
         }
-        if (handle.signal.aborted) return;
+        if (handle.signal.aborted) return false;
         await deliverOutbound(target, payload);
+        return true;
       };
 
       const failurePayloadOf = (failure: CodingTurnFailure): OutboundPayload => ({
@@ -282,18 +284,25 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
           steps: 0,
           durationMs: now() - startedAt,
         });
+        /** 运行器一返回就记下用量：最终出站异常时也原样交给 settle，不因出站失败丢账。 */
+        let observedUsage: readonly SubagentUsageEntry[] = [];
         let outcome: SubagentOutcome = outcomeOf("aborted", "", []);
         try {
           const result = await executeAndDeliverCodingTurn(
             {
               chatKey,
               prompt: task,
+              // fail-closed：task 是主鱼写的模型文本，不作用户原话 URL 凭据；只有 search / browser 显式核验的 verifiedUrls 可出站
+              allowedUrlSourceText: "",
               ...(refs.length > 0 ? { ownImages: refs } : {}),
               signal: handle.signal,
               keyBase,
               ...(anchorId !== undefined ? { quoteId: anchorId, statusMessageId: anchorId } : {}),
               footer: say("coding_dispatch_card_footer"),
               skipRecordUsage: true,
+              onUsageObserved: (usage) => {
+                observedUsage = usage;
+              },
               onEpochPrepared: (epoch) => {
                 activeEpoch = epoch;
               },
@@ -316,7 +325,7 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
           }
         } catch (err) {
           if (handle.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
-            outcome = outcomeOf("aborted", "", []);
+            outcome = outcomeOf("aborted", "", observedUsage);
           } else {
             const failureText = say("coding_dispatch_failed", { reason: dispatchReasonOf(say, reasonKeyOf(err instanceof Error ? err.message : undefined)) });
             // 异常兜底：只尝试一次失败投递，投递自身出错吞掉（零出站也收口）
@@ -331,7 +340,7 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
             } catch {
               // 失败投递失败也不阻塞收口
             }
-            outcome = outcomeOf("failed", failureText, [], reasonKeyOf(err instanceof Error ? err.message : undefined));
+            outcome = outcomeOf("failed", failureText, observedUsage, reasonKeyOf(err instanceof Error ? err.message : undefined));
           }
         } finally {
           if (watchdog !== undefined) clearTimeout(watchdog);

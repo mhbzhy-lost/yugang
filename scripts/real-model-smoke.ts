@@ -84,7 +84,9 @@ import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
 import { CodingSessionStore } from "../src/coding/session-store.ts";
 import { createSandboxClient } from "../src/sandbox/client.ts";
 import { createCodingOutboundDeliver } from "../src/app/coding-outbound.ts";
+import { createMarkdownCardRendererFromEnv } from "../src/app/screenshot-wiring.ts";
 import type { CodingHostDeps } from "../src/coding/host.ts";
+import type { MarkdownRenderPayload } from "../src/screenshot/markdown-client.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import { DEFAULT_CODING_CONFIG } from "../src/fish-config.ts";
 
@@ -377,6 +379,10 @@ try {
   // dispatch_coding 的宿主依赖（与 src/app/runtime.ts 同款的最小装配）：coding 候选链直接给 main（与主鱼同 provider，必在 models 里），
   // 沙盒客户端按 SANDBOX_URL 现建；未配 SANDBOX_URL 即 undefined → coding 专家没有五件套，s5 已在装配期 env-blocked
   const codingSandboxClientOf = () => (process.env.SANDBOX_URL?.trim() ? createSandboxClient({ baseUrl: process.env.SANDBOX_URL.trim() }) : undefined);
+  // Markdown 卡片渲染器与 runtime 同款装配（RENDERER_URL / RENDERER_TOKEN 缺一即 undefined → 降级纯文本）；
+  // 渲染源 Markdown 先暂存，随 -card 出站一起记进 codingDelivered，供 S5 校验卡片路径的答案内容
+  const codingRenderer = createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: join(MEDIA, "screenshots") });
+  let pendingCardMarkdown: string | undefined;
   const codingHost: CodingHostDeps = {
     config: () => ({ ...DEFAULT_CODING_CONFIG }),
     store: new CodingSessionStore({}),
@@ -384,12 +390,32 @@ try {
     models,
     mediaRoot: MEDIA,
     sandboxClientOf: codingSandboxClientOf,
+    ...(codingRenderer
+      ? {
+          renderMarkdownCard: async (payload: MarkdownRenderPayload, signal?: AbortSignal) => {
+            const rendered = await codingRenderer(payload, signal);
+            pendingCardMarkdown = payload.markdown;
+            return rendered;
+          },
+        }
+      : {}),
   };
-  /** coding 专家直发会话的出站记录：按 payload.key 后缀区分首段 -lead / 卡片 -card / 文字 -text / 失败 -failed。 */
-  const codingDelivered: { conversationId: string; key: string }[] = [];
+  /**
+   * coding 专家直发会话的出站记录：按 payload.key 后缀区分首段 -lead / 卡片 -card / 文字 -text / 失败 -failed；
+   * text / hasMedia 为实际出站内容，markdown 为卡片渲染源（仅配了渲染器时）——S5 据此校验答案而不只是「有终态文本」。
+   */
+  const codingDelivered: { conversationId: string; key: string; text: string; hasMedia: boolean; markdown?: string }[] = [];
   const deliverCodingOutboundBase = createCodingOutboundDeliver(() => fish!, async () => {});
   const deliverCodingOutbound = async (conversationId: ConversationId, payload: OutboundPayload): Promise<void> => {
-    codingDelivered.push({ conversationId: String(conversationId), key: payload.key });
+    const markdown = payload.media && pendingCardMarkdown !== undefined ? pendingCardMarkdown : undefined;
+    pendingCardMarkdown = undefined;
+    codingDelivered.push({
+      conversationId: String(conversationId),
+      key: payload.key,
+      text: payload.items.join("\n"),
+      hasMedia: Boolean(payload.media),
+      ...(markdown !== undefined ? { markdown } : {}),
+    });
     await deliverCodingOutboundBase(conversationId, payload);
   };
   fish = await openFish({
@@ -786,11 +812,26 @@ try {
             }
             const answered = codingDelivered.some((d) => /-(?:card|text)$/.test(d.key));
             const idle = coordinator.listForChat(groupTarget.chatKey).length === 0;
-            const ok = hasCall(r, "dispatch_coding") && dispatchRes?.ok === true && hasCall(r, "say_words") && answered && idle;
+            // 答案准确性：RUN_ID 真实的最高频字符（含并列）及其正确次数必须出现在出站内容里（纯文本或卡片源 Markdown；
+            // 纯文本路径首段经 -lead 出站，一并纳入）。只查「有终态文本」会让统计错的答案也蒙混过关。
+            const answerText = codingDelivered.filter((d) => !/-failed$/.test(d.key)).map((d) => d.markdown ?? d.text).join("\n");
+            const freq = new Map<string, number>();
+            for (const ch of RUN_ID) freq.set(ch, (freq.get(ch) ?? 0) + 1);
+            const maxCount = Math.max(...freq.values());
+            const topChars = [...freq].filter(([, n]) => n === maxCount).map(([ch]) => ch);
+            const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            /** 同一行内「字符 … N」或「N 次 … 字符」且 N 独立成数（不匹配 12 里的 2）。 */
+            const countNear = (text: string, ch: string, n: number): boolean =>
+              new RegExp(`${escapeRe(ch)}[^\\n]{0,16}?(?<![\\d.])${n}(?![\\d.])`).test(text) || new RegExp(`(?<![\\d.])${n}(?![\\d.])\\s*次[^\\n]{0,16}?${escapeRe(ch)}`).test(text);
+            // 全部字符并列 1 次时，「每个字符各出现 1 次」这类概括同样是正确答案
+            const allOnce = maxCount === 1 && /(?:各|都|均|全部|每个)[^\n]{0,8}?(?<![\d.])1(?![\d.])\s*次/.test(answerText);
+            const missing = allOnce ? [] : topChars.filter((ch) => !countNear(answerText, ch, maxCount));
+            const hasAccurateAnswer = answered && missing.length === 0;
+            const ok = hasCall(r, "dispatch_coding") && dispatchRes?.ok === true && hasCall(r, "say_words") && answered && idle && hasAccurateAnswer;
             mark("s5", {
               status: ok ? "pass" : "fail",
-              expected: "主鱼派 dispatch_coding 受理并 say_words 交接一句；coding 专家在隔离 sidecar 沙盒内算完，最终答案（卡片 / 文字）经 deliverCodingOutbound 直发本会话且协调器在途归零",
-              observed: `seq=${seqOf(r)} dispatchOk=${dispatchRes?.ok} delivered=${codingDelivered.map((d) => d.key).join("|") || "无"} idle=${idle} status=${r.status}`,
+              expected: "主鱼派 dispatch_coding 受理并 say_words 交接一句；coding 专家在隔离 sidecar 沙盒内算完，最终答案（卡片 / 文字）经 deliverCodingOutbound 直发本会话、协调器在途归零，且答案写对 RUN_ID 最高频字符及次数",
+              observed: `seq=${seqOf(r)} dispatchOk=${dispatchRes?.ok} delivered=${codingDelivered.map((d) => d.key).join("|") || "无"} idle=${idle} accurate=${hasAccurateAnswer} expectTop=${topChars.map((ch) => `${ch}×${maxCount}`).join("")} missing=${missing.join("") || "无"} status=${r.status}`,
             });
             return;
           }

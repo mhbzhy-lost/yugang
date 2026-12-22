@@ -139,8 +139,11 @@ export async function reactCodingPhase(
 /** 出站种类：首段早发 / Markdown 卡片 / 降级纯文本 / 失败回执。 */
 export type CodingDeliverKind = "lead" | "card" | "plain" | "failure";
 
-/** 出站函数：两个入口各自实现（命令 → fish.enqueue + drainLoop；派单 → 现解析会话 + deliverCodingOutbound）。 */
-export type CodingDeliverPayloadFn = (kind: CodingDeliverKind, payload: OutboundPayload) => Promise<void>;
+/**
+ * 出站函数：两个入口各自实现（命令 → fish.enqueue + drainLoop；派单 → 现解析会话 + deliverCodingOutbound）。
+ * 返回 `false` 表示没真发出去（如解析会话期间被取消）——宿主据此不把 lead / 卡片记为已发，并按 aborted 收口。
+ */
+export type CodingDeliverPayloadFn = (kind: CodingDeliverKind, payload: OutboundPayload) => Promise<boolean | void>;
 
 /** 失败原因：运行器错误码对应的用户可见原因键，或空回答。 */
 export type CodingFailureReason = CodingReasonKey | "empty_answer";
@@ -156,6 +159,11 @@ export interface ExecuteCodingTurnInput {
   readonly prompt: string;
   readonly ownImages?: readonly string[];
   readonly quoted?: CodingQuotedInput;
+  /**
+   * 出站链接白名单的用户原话来源；派单入口必须显式传 `""`（主鱼写的 task 是模型文本，不作 URL 凭据），
+   * 未传（`/coding` 直接命令）时按 `prompt` + `quoted.text` 回落。
+   */
+  readonly allowedUrlSourceText?: string;
   /** 停机 / 取消信号，透传到运行器与渲染；每次出站前检查。 */
   readonly signal?: AbortSignal;
   /** 出站幂等键前缀（命令：`cmd-coding:<chatKey>:<msgId>`；派单：`dispatch-coding:<chatKey>:<jobId>`）。 */
@@ -172,6 +180,8 @@ export interface ExecuteCodingTurnInput {
   readonly onEpochPrepared?: (epoch: number, scopeKey: string) => void;
   /** 运行器返回非 ok（含 aborted）时回调。 */
   readonly onTurnFailed?: (result: RunCodingTurnResult) => void;
+  /** 运行器一返回就回调本回合用量（卡片渲染与最终出站之前）：最终出站异常时调用方仍能把用量落账。 */
+  readonly onUsageObserved?: (usage: readonly SubagentUsageEntry[]) => void;
   /** 失败回执出站载荷（reason = empty_answer 或运行器错误码对应的原因键）。 */
   readonly failurePayloadOf?: (failure: CodingTurnFailure) => OutboundPayload;
 }
@@ -237,11 +247,11 @@ export async function executeAndDeliverCodingTurn(
       }
     };
     const quoteId = input.quoteId;
-    /** 每次出站前检查取消：取消后零新出站，返回是否真的发了。 */
+    /** 每次出站前检查取消：取消后零新出站；底层 deliver 返回 false 视同没发。返回是否真的发了。 */
     const deliver = async (kind: CodingDeliverKind, payload: OutboundPayload): Promise<boolean> => {
       if (signal?.aborted) return false;
-      await deps.deliver(kind, payload);
-      return true;
+      const delivered = await deps.deliver(kind, payload);
+      return delivered !== false;
     };
 
     let leadText: string | undefined;
@@ -252,6 +262,7 @@ export async function executeAndDeliverCodingTurn(
       chatKey,
       scopeKey: snapshot.scopeKey,
       prompt: input.prompt,
+      ...(input.allowedUrlSourceText !== undefined ? { allowedUrlSourceText: input.allowedUrlSourceText } : {}),
       ...(input.ownImages && input.ownImages.length > 0 ? { ownImages: input.ownImages } : {}),
       ...(input.quoted ? { quoted: input.quoted } : {}),
       history: snapshot.messages,
@@ -275,16 +286,19 @@ export async function executeAndDeliverCodingTurn(
       ...(deps.now ? { now: deps.now } : {}),
       onPhase: (phase) => setLight(phase),
       onLeadParagraph: async (text) => {
-        leadText = text;
-        await deliver("lead", {
+        const sent = await deliver("lead", {
           items: [text],
           quote: true,
           ...(quoteId !== undefined ? { quoteId, quoteForce: true } : {}),
           at: now(),
           key: `${input.keyBase}-lead`,
         });
+        // 只有真发出去才记首段：否则最终出站按「首段未发」补发完整全文
+        if (sent) leadText = text;
+        return sent;
       },
     });
+    input.onUsageObserved?.(result.usage);
     if (!input.skipRecordUsage && deps.recordUsage && result.usage.length > 0) deps.recordUsage(chatKey, result.usage, "coding");
     if (signal?.aborted || result.status === "aborted") {
       input.onTurnFailed?.(result);
@@ -317,7 +331,7 @@ export async function executeAndDeliverCodingTurn(
         // 卡片与降级纯文本同一道链接白名单：未核验的第三方 URL 不进渲染端（沙盒产图相对路径与代码块结构不受影响）
         const cardMarkdown = filterUnverifiedUrls(
           result.fullMarkdown,
-          codingAllowedUrlSet([input.prompt, input.quoted?.text ?? ""].join("\n"), result.verifiedUrls),
+          codingAllowedUrlSet(input.allowedUrlSourceText ?? [input.prompt, input.quoted?.text ?? ""].join("\n"), result.verifiedUrls),
         );
         const rendered = await deps.renderMarkdownCard(
           { markdown: cardMarkdown, theme: config.defaultTheme, images: result.inlineImages, ...(input.footer !== undefined ? { footer: input.footer } : {}) },
