@@ -9,7 +9,6 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { describeImage } from "../src/media/describe.ts";
-import { clearMemeImportRound, registerMemeImportRound } from "../src/tools/meme_import/shared.ts";
 import { createLookTool } from "../src/tools/look/tool.ts";
 import { extractNegativePrompt, extractPositivePrompt, formatPngMetadata } from "../src/tools/look/tool.ts";
 
@@ -229,110 +228,4 @@ test("look 看图提示按调用方分流（Review Focus #5）：主鱼 look 工
   // ③ 显式 override 优先于一切（供后续其它调用方按场景定制）
   await describeImage({ models, prompts, visionModel: { provider: "mock", modelId: "v-1" } }, "AAAA", "image/png", undefined, "自定义提示");
   assert.equal(seenPrompts[2], "自定义提示");
-});
-
-test("look 摘要回写（2026-12-21）：普通 view 模式看 inbound/* 成功时 onImageDescribed(localRef, describedText)；metadata / meme-inbox 导入轮 / 审核拦截 / 描述失败 / 清洗后为空不触发；回调抛错不影响主返回", async (t) => {
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
-  mergeToolMessages(manifests, prompts.messages);
-
-  type Reply = { content: Array<{ type: "text"; text: string }>; stopReason: string; errorMessage?: string };
-  let reply: Reply = { content: [{ type: "text", text: "【网页截图】今日模型占比 Token 统计面板" }], stopReason: "stop" };
-  const models = {
-    getModel: () => ({ id: "v-1", provider: "mock" }),
-    streamSimple: () => ({ result: async () => reply }),
-  } as never;
-
-  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-look-digest-"));
-  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-  const dotPng = readFileSync(join(ROOT, "test", "fixtures", "dot.png"));
-  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
-  mkdirSync(join(mediaRoot, "meme-inbox"), { recursive: true });
-  writeFileSync(join(mediaRoot, "inbound", "panel.png"), dotPng);
-  writeFileSync(join(mediaRoot, "meme-inbox", "a.png"), dotPng);
-
-  const described: Array<[string, string]> = [];
-  let hookThrows = false;
-  const look = createLookTool(manifests.get("look")!, {
-    prompts,
-    mediaRoot,
-    models,
-    visionModel: { provider: "mock", modelId: "v-1" },
-    master: "1",
-    triggerOf: () => ({ mentionsBot: false, userId: 1 }),
-    onImageDescribed: (ref, summary) => {
-      described.push([ref, summary]);
-      if (hookThrows) throw new Error("hook boom");
-    },
-  });
-  const api = (roundId?: string) =>
-    ({
-      conversationId: "conv-look",
-      callId: "c1",
-      snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: roundId === undefined ? [] : [roundId] } } : undefined),
-      commit: async (fn: (tx: unknown) => Promise<void>) => fn({ doc: async () => ({ queue: [] }) }),
-    }) as never;
-  const run = async (args: Record<string, unknown>, roundId?: string) =>
-    (await look.execute(args as never, api(roundId), { abortSignal: new AbortController().signal } as never)) as {
-      output: Array<{ text: string }>;
-    };
-
-  // ① 普通 view 模式看 inbound/* 成功：回写 (localRef, describedText)，主返回与回写摘要同文
-  reply = { content: [{ type: "text", text: "【网页截图】今日模型占比 Token 统计面板" }], stopReason: "stop" };
-  const ok = await run({ ref: "inbound/panel.png" });
-  assert.equal(ok.output[0]?.text, "【网页截图】今日模型占比 Token 统计面板");
-  assert.deepEqual(described, [["inbound/panel.png", "【网页截图】今日模型占比 Token 统计面板"]]);
-
-  // 经 resolve 归一化后的同一文件（/../ 回绕）仍以规范化 localRef 回写
-  reply = { content: [{ type: "text", text: "【网页截图】第二次看" }], stopReason: "stop" };
-  await run({ ref: "inbound/../inbound/panel.png" });
-  assert.equal(described[1]?.[0], "inbound/panel.png");
-  assert.equal(described.length, 2);
-
-  // ② metadata 模式不回写（不经视觉模型）
-  const meta = await run({ ref: "inbound/panel.png", mode: "metadata" });
-  assert.match(meta.output[0]?.text ?? "", /metadata_sent|PNG|元数据/);
-  assert.equal(described.length, 2, "metadata 模式不触发 onImageDescribed");
-
-  // ③ meme-inbox 导入轮（主人 + 清单内）看图成功：不是 inbound/*，不回写
-  registerMemeImportRound("round-import", ["meme-inbox/a.png"]);
-  t.after(() => clearMemeImportRound("round-import"));
-  reply = { content: [{ type: "text", text: "【表情包/梗图】本地待收图" }], stopReason: "stop" };
-  const imported = await run({ ref: "meme-inbox/a.png" }, "round-import");
-  assert.equal(imported.output[0]?.text, "【表情包/梗图】本地待收图");
-  assert.equal(described.length, 2, "meme-inbox 导入轮不触发 onImageDescribed");
-
-  // ④ 内容审核拦截：look 抛错且不回写
-  reply = { content: [], stopReason: "error", errorMessage: 'HTTP 400: {"code":"1301"} 内容安全' };
-  await assert.rejects(() => run({ ref: "inbound/panel.png" }), /审核|拦截|看不了/);
-  assert.equal(described.length, 2, "审核拦截不触发 onImageDescribed");
-
-  // ⑤ 视觉模型失败（非审核）：返回 look_unstable，不回写
-  reply = { content: [], stopReason: "error", errorMessage: "HTTP 500 upstream broken" };
-  const unstable = await run({ ref: "inbound/panel.png" });
-  assert.equal(unstable.output[0]?.text, prompts.messages["look_unstable"]);
-  assert.equal(described.length, 2, "描述失败不触发 onImageDescribed");
-
-  // ⑥ 描述成功但清洗后为空：返回 look_unstable，不回写
-  reply = { content: [{ type: "text", text: "\u200B\u202E  \u200B" }], stopReason: "stop" };
-  const blank = await run({ ref: "inbound/panel.png" });
-  assert.equal(blank.output[0]?.text, prompts.messages["look_unstable"]);
-  assert.equal(described.length, 2, "清洗后为空不触发 onImageDescribed");
-
-  // ⑦ 回调抛错：主返回不受影响（异常隔离）
-  hookThrows = true;
-  reply = { content: [{ type: "text", text: "【网页截图】回调炸了也照常返回" }], stopReason: "stop" };
-  const stillOk = await run({ ref: "inbound/panel.png" });
-  assert.equal(stillOk.output[0]?.text, "【网页截图】回调炸了也照常返回");
-  assert.equal(described.length, 3);
-  hookThrows = false;
-
-  // ⑧ 未注入 onImageDescribed：look 行为不变
-  const bare = createLookTool(manifests.get("look")!, { prompts, mediaRoot, models, visionModel: { provider: "mock", modelId: "v-1" } });
-  reply = { content: [{ type: "text", text: "【网页截图】无钩子" }], stopReason: "stop" };
-  const bareRes = (await bare.execute({ ref: "inbound/panel.png" } as never, api(), { abortSignal: new AbortController().signal } as never)) as {
-    output: Array<{ text: string }>;
-  };
-  assert.equal(bareRes.output[0]?.text, "【网页截图】无钩子");
-  assert.equal(described.length, 3);
 });

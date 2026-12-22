@@ -52,7 +52,6 @@ import {
   getFish,
   groupsByPlatform,
   HOME,
-  imageDigestCache,
   inlineVisionOn,
   mainModel,
   mappingKeys,
@@ -254,8 +253,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       visionModel,
       ...(visionFallbackModel ? { visionFallbackModel } : {}),
       visionFallbacks: modelSelection.fallbacks.vision.map(modelRefOf),
-      // 主鱼 look 看成 inbound/* 群图后回写进程级内存 LRU 摘要（2026-12-21 群聊裁判视觉直读）：后续拍旁听裁判按 ref 展开，零落盘
-      onImageDescribed: (ref, summary) => imageDigestCache.record(ref, summary),
       // 会话级角色（models.byGroup）：conversationId → chatKey → 该会话生效的角色；未覆盖的群由 modelsForChat 回落全局。
       // 上面各静态字段保持不动（未接回调的消费者与旧调用方照旧），回调只在工具执行期现解析
       visionModelOf: (conversationId) => modelRefOf(modelsForChat(chatKeyFor(conversationId)).vision),

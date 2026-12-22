@@ -6,8 +6,9 @@ import type { BurstMessage } from "./debounce.ts";
 import { extractGifFramesAsync, GIF_FRAME_LONG_SIDE, type GifFramePlan } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import { gifCompressedTagOf, gifTagOf, imageCompressedTagOf, imageTagOf, type ForwardAttachment, type MessageTable } from "./model-input.ts";
+import { hasInvisibleChars } from "../lib/redact.ts";
 
-// vision==main 时静态图应全部直读（主人裁定 2026-11-06：不再为省额度强制 look 转述），
+// inline 直读（该会话主模型原生识图）时静态图应全部直读（主人裁定 2026-11-06：不再为省额度强制 look 转述），
 // 上限只为防一轮几十张图把上下文撑爆；GIF 同样参与编号（算 1 张），帧数另算
 export const INLINE_IMAGE_MAX = 8;
 /** GIF 抽帧上限（@ 必答轮默认）。 */
@@ -131,14 +132,29 @@ async function mapConcurrent<T, R>(
  *  （dispatch_meme_ingest 的 fromInbox 路径复用本管线，AGENTS.md 规定它只扫 `<MEDIA_ROOT>/meme-inbox/` 的直系图片）。 */
 const INLINE_REF_ROOTS: ReadonlySet<string> = new Set(["inbound", "meme-inbox"]);
 
+const INBOUND_REF_PREFIX = "inbound/";
+
+/** 入站引用内禁止出现的字符：反斜杠、C0/C1 控制字符、任意空白、半角 / 全角冒号（无 /g，可对同一串反复 test）。 */
+const INBOUND_REF_FORBIDDEN_CHARS_RE = /[\\\u0000-\u001F\u007F-\u009F\s:：]/;
+
+/**
+ * 是否为规范化的 `inbound/<path>` 相对引用（QQ 适配器落盘到 `<mediaRoot>/inbound/` 的群图）——群聊旁听裁判收集 / 渲染附图占位的
+ * 唯一词法闸：`meme-inbox/*`（主人待收目录）/ `browser/*` / `gen/*` 等非入站目录，以及 `..` / `.` / 空段 / 反斜杠 / NUL /
+ * 控制字符 / 空白 / 零宽 bidi / 半角与全角冒号一律拒（冒号是为杜绝 `inbound/x.jpg：假摘要` 这类把尾缀塞进 ref 的伪造形态）。
+ * 只做词法判定（零 I/O）：realpath / 符号链接 / 普通文件围栏由调用方在读盘前另行经 `resolveInlineImageRef` 核验。
+ */
+export function isInboundImageRef(ref: string): boolean {
+  if (typeof ref !== "string" || !ref.startsWith(INBOUND_REF_PREFIX)) return false;
+  if (INBOUND_REF_FORBIDDEN_CHARS_RE.test(ref) || hasInvisibleChars(ref)) return false;
+  const path = ref.slice(INBOUND_REF_PREFIX.length);
+  if (path.length === 0) return false;
+  return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
 /** 图片引用围栏（F-8d87735b4e85）：群友正文手打的 `[图片 inbound/../gen/x.png]` 也会经 planRoundImages 进到这里，
  *  所以引用一律当不可信——① 必须是 `<root>/<path>` 且 root ∈ INLINE_REF_ROOTS；② 必须是 posix 规范形
  *  （不含 `.` / `..` / 空段 / 反斜杠 / NUL）；③ realpath 后必须落在 `mediaRoot/<root>` 的 realpath 之内且是普通文件
  *  （挡符号链接逃逸与目录）。返回可直接打开的真实路径；任何一步不满足返回 null（不读、不编号）。 */
-/**
- * 导出供群聊裁判在展开主鱼 `look` 看图摘要前同步核验文件仍在围栏内（2026-12-21）：缓存可能已过期（图被清理 / 穿越），
- * 核验失败即不展开。只做词法 + realpath 判定，不读文件内容。
- */
 export function resolveInlineImageRef(ref: string, mediaRoot: string): string | null {
   if (!ref || ref.includes("\\") || ref.includes("\0")) return null;
   const slash = ref.indexOf("/");

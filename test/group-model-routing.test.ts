@@ -13,7 +13,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -473,4 +474,111 @@ test("接线守卫：会话级回调从 boot → FishOptions → tool-surface �
   const pipeline = read("src/inbound/pipeline.ts");
   assert.match(pipeline, /inlineVisionOn: \(chatKey\?: string\) => boolean;/);
   assert.match(pipeline, /planPrivateRoundImages\(msg, mediaRoot, inlineVisionOn\(msg\.chatKey\), fish\.prompts\.messages\)/);
+});
+
+/**
+ * inline 直读是单轨模型的原生能力：只看该会话实际生效的 main 是否原生识图，与 `models.vision` 是否同模型无关
+ * （主模型自带识图时 vision 角色只服务 look / 抽帧等旁路，不该反过来锁住入站附图直读）。
+ * `paths.ts` 在导入期按 `YUGANG_ROOT` 求值，本文件顶层已加载工具链，故起隔离子进程加载真实 `state.ts` 求值。
+ */
+test("inlineVisionOn：只看该会话主模型原生识图，与 vision 角色是否同模型解绑；main / 在途活跃模型纯文本或 /关看图 一律 false", (t) => {
+  const work = mkdtempSync(join(tmpdir(), "yg-inline-vision-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const rtRoot = join(work, "rt-root");
+  const rtHome = join(work, "rt-home");
+  mkdirSync(join(rtRoot, "config"), { recursive: true });
+  mkdirSync(join(rtHome, "media"), { recursive: true });
+  mkdirSync(join(rtHome, "workspace"), { recursive: true });
+  // 全局：main 多模态、vision 是另一个视觉模型；群 111：本地多模态 main + 另一个 vision；群 222：纯文本 main
+  const multi = { id: "m-multi", input: ["text", "image"], reasoning: false, contextWindow: 128000, maxTokens: 8192 };
+  const eye = { id: "m-eye", input: ["text", "image"], reasoning: false, contextWindow: 128000, maxTokens: 8192 };
+  const text = { id: "m-text", input: ["text"], reasoning: false, contextWindow: 128000, maxTokens: 8192 };
+  const provider = (models: unknown[]) => ({ api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", models });
+  writeFileSync(
+    join(rtRoot, "config", "models.json"),
+    JSON.stringify({
+      models: {
+        main: { provider: "p-cloud", model: "m-multi" },
+        vision: { provider: "p-cloud", model: "m-eye" },
+        byGroup: {
+          "111": { main: { provider: "p-local", model: "m-multi" }, vision: { provider: "p-cloud", model: "m-eye" } },
+          "222": { main: { provider: "p-text", model: "m-text" } },
+        },
+      },
+      providers: {
+        "p-cloud": provider([multi, eye]),
+        "p-local": provider([multi]),
+        "p-text": provider([text]),
+      },
+    }, null, 2),
+  );
+  writeFileSync(
+    join(rtRoot, "config", "auth.json"),
+    JSON.stringify({
+      "p-cloud": { type: "api_key", key: "sk-cloud-0000000000000000" },
+      "p-local": { type: "api_key", key: "sk-local-0000000000000000" },
+      "p-text": { type: "api_key", key: "sk-text-00000000000000000" },
+    }),
+    { mode: 0o600 },
+  );
+  writeFileSync(join(rtRoot, "fish.config.json"), JSON.stringify({ thinking: true, compact: { maxTokens: 900_000 } }));
+  const outPath = join(work, "out.json");
+  const script = `
+    const { writeFileSync } = await import("node:fs");
+    const state = await import("./src/app/state.ts");
+    const look = await import("./src/tools/look/tool.ts");
+    const out = {};
+    out.globalMainMultiVisionOther = state.inlineVisionOn();
+    out.g111MainMultiVisionOther = state.inlineVisionOn("qq:group:111");
+    out.g222TextMain = state.inlineVisionOn("qq:group:222");
+    // 在途轮活跃模型栈顶为纯文本（熔断降级到纯文本兜底的形态）：该群 main 再多模态也必须关
+    const token = state.pushActiveMainForChat("qq:group:111", state.modelsForChat("qq:group:222").main);
+    out.g111ActiveText = state.inlineVisionOn("qq:group:111");
+    state.popActiveMainForChat("qq:group:111", token);
+    out.g111AfterPop = state.inlineVisionOn("qq:group:111");
+    look.setLookDisabled(true);
+    out.g111LookOff = state.inlineVisionOn("qq:group:111");
+    look.setLookDisabled(false);
+    out.g111LookBackOn = state.inlineVisionOn("qq:group:111");
+    writeFileSync(${JSON.stringify(outPath)}, JSON.stringify(out));
+    process.exit(0);
+  `;
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      YUGANG_ROOT: rtRoot,
+      YUGANG_HOME: rtHome,
+      YUGANG_FISH_CONFIG: join(rtRoot, "fish.config.json"),
+      PROMPT_ROOT: join(ROOT, "prompt"),
+      AGENTS_ROOT: join(ROOT, "agents"),
+      MEDIA_ROOT: join(rtHome, "media"),
+      WORKSPACE_ROOT: join(rtHome, "workspace"),
+      GROUPS: "111,222",
+      MASTER_QQ: "10001",
+    },
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.equal(res.status, 0, `隔离子进程应正常退出\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  const out = JSON.parse(readFileSync(outPath, "utf8")) as Record<string, boolean>;
+  assert.equal(out.globalMainMultiVisionOther, true, "全局 main 多模态而 vision 是另一模型：原生直读应开");
+  assert.equal(out.g111MainMultiVisionOther, true, "byGroup main 多模态而 vision 是另一模型：按该群 main 判定，应开");
+  assert.equal(out.g222TextMain, false, "main 纯文本：应关");
+  assert.equal(out.g111ActiveText, false, "在途活跃模型纯文本（降级到纯文本兜底）：应关");
+  assert.equal(out.g111AfterPop, true, "在途轮释放后恢复按该群 main 判定");
+  assert.equal(out.g111LookOff, false, "/关看图：应关");
+  assert.equal(out.g111LookBackOn, true, "恢复看图：应重新按该群 main 判定");
+  // 源码守卫：判定体内不得再比对 vision 角色（解绑后 vision 只服务 look / 抽帧旁路）
+  const stateSrc = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
+  const body = /export const inlineVisionOn = \(chatKey\?: string\): boolean => \{([\s\S]*?)\n\};/.exec(stateSrc)?.[1] ?? "";
+  assert.ok(body.length > 0, "应能定位 inlineVisionOn 函数体");
+  assert.doesNotMatch(body, /\.vision\b/, "inlineVisionOn 不得再依赖 models.vision");
+  // 词法围栏随摘要缓存一起迁出：isInboundImageRef 的唯一归宿是 src/qq/round-images.ts，看图摘要缓存模块整链退役
+  assert.match(
+    readFileSync(join(ROOT, "src/qq/round-images.ts"), "utf8"),
+    /export function isInboundImageRef\(ref: string\): boolean/,
+    "isInboundImageRef 应迁入 src/qq/round-images.ts",
+  );
+  assert.ok(!existsSync(join(ROOT, "src/media/image-digest-cache.ts")), "看图摘要缓存模块应整链退役");
 });

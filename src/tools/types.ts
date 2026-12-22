@@ -193,13 +193,6 @@ export interface ToolPackageDeps {
   sauceNaoKey?: string;
   /** search 成功返回非空结果后的通用只读观察回调（异常隔离，不影响工具主返回）。 */
   onSearchSuccess?: (event: SearchSuccessEvent) => void;
-  /**
-   * 主鱼 look 普通 view 模式成功看了一张 `inbound/*` 群图后的只读回写钩子（2026-12-21 群聊裁判视觉直读）：
-   * `(localRef, describedText)`，localRef 是规范化 `inbound/<path>`、describedText 是进主会话前的清洗后描述。
-   * 宿主接 `state.imageDigestCache.record` 供后续拍旁听裁判展开摘要；异常隔离（不影响 look 主返回），
-   * metadata 模式 / meme-inbox 导入轮 / 审核拦截 / 描述失败 / 清洗后为空均不触发。
-   */
-  onImageDescribed?: (ref: string, summary: string) => void;
   /** 主人 QQ（旧形态）：主人专属工具的身份闸；等价于 masters: { qq }。缺省且无 masters 时这些 factory 返回 undefined。 */
   master?: string;
   /** 各平台主人账号（多平台形态）：执行期按会话平台取主人号（isMasterUser），QQ 主人号在微信会话不算主人。 */

@@ -21,8 +21,8 @@ const RT_HOME = join(WORK, "rt-home");
 mkdirSync(join(RT_ROOT, "config"), { recursive: true });
 mkdirSync(RT_HOME, { recursive: true });
 
-// 隔离环境（与 async-jobs 同款）：纯 API key 本地 provider，不打网络；main 与 vision 不同模型 → inline 直读关闭。
-// main 多模态、fallback m-text 纯文本：群聊带图轮在多模态 main 下延迟剥离；main 失败可降级到纯文本候选（审查 F-b501b705201f）。
+// 隔离环境（与 async-jobs 同款）：纯 API key 本地 provider，不打网络；main 多模态 → inline 直读开启（与 vision 是否同模型无关，2026-12-22 解绑）。
+// 需要非内联语境的用例把在途活跃模型压成纯文本兜底；fallback m-text 纯文本：main 失败可降级到纯文本候选（审查 F-b501b705201f）。
 const model = (id: string, input: string[]) => ({
   id,
   input,
@@ -844,10 +844,16 @@ function trustedTailOf(content: string): string {
 }
 
 test("submitShardRound 媒体语境：非内联静态图补 look 提示 + round_look_image_hint；直发 GIF 两者皆不补；B 站链接按评论语境分版；非 B 站外链出 [外链提示]", async () => {
-  // 1. 静态图（look 兜底）：image_look_hint 与 round_look_image_hint 都在 [身份锚点] 之前
+  // 1. 静态图（look 兜底）：在途活跃模型为纯文本兜底（熔断降级形态）→ 非内联，image_look_hint 与 round_look_image_hint 都在 [身份锚点] 之前
   {
     const h = isolatedEngine();
-    await h.engine.submitShardRound(CHAT, [shardItem(201, `看这张 [图片 inbound/test.jpg]`)]);
+    // 多模态 main 本身会 inline 直读（与 vision 异模型无关）：这里压入纯文本兜底才是真正的非内联语境
+    const token = state.pushActiveMainForChat(CHAT, state.modelsForChat(CHAT).fallbacks.main[0]!);
+    try {
+      await h.engine.submitShardRound(CHAT, [shardItem(201, `看这张 [图片 inbound/test.jpg]`)]);
+    } finally {
+      state.popActiveMainForChat(CHAT, token);
+    }
     const content = h.contentOf(0);
     assert.ok(content.includes(MSG["image_look_hint"]!), "非内联静态图必须附 image_look_hint");
     assert.ok(trustedTailOf(content).includes(MSG["round_look_image_hint"]!), "非内联静态图必须附 round_look_image_hint");

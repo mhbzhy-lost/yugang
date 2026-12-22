@@ -578,9 +578,9 @@ test("loadEngagePlannerBundle：agents/engage-planner 恰好一个 submit_engage
   assert.throws(() => loadEngagePlannerBundle(join(tmpdir(), "yg-engage-nope")), /缺少 agent 文件/);
 });
 
-test("engage-planner system.md：裁判媒体可见性分三档——可见的 [图片#N] 缩略图与 [图片 …：…] 摘要可据以判断（有信息量无配文截图可判 reply、纯表情包刷屏保持 no_reply），不可见的裸 [图片 …] / [视频 …] / 合集 / 外链正文严禁脑补，视频 / 链接 + 评论时 angle 只写开放切入", () => {
+test("engage-planner system.md：裁判媒体可见性分两档——可见的 [图片#N] 缩略图可据以判断（有信息量无配文截图可判 reply、纯表情包刷屏保持 no_reply），不可见的裸 [图片 …] / [视频 …] / 合集 / 外链正文严禁脑补，视频 / 链接 + 评论时 angle 只写开放切入", () => {
   const system = readFileSync(join(AGENTS_ROOT, "engage-planner", "system.md"), "utf8");
-  // 「你会看到什么」：说明 [引用原文] 与三种图片形态（裸占位 / 已看图摘要 / 缩略图编号）
+  // 「你会看到什么」：说明 [引用原文] 与两种图片形态（裸占位 / 缩略图编号）；看图摘要形态已整链退役
   const seeIdx = system.indexOf("## 你会看到什么");
   const principlesIdx = system.indexOf("## 判断原则");
   assert.ok(seeIdx >= 0 && seeIdx < principlesIdx, "「你会看到什么」应在「判断原则」之前");
@@ -588,10 +588,10 @@ test("engage-planner system.md：裁判媒体可见性分三档——可见的 [
   assert.match(seeSection, /\[引用原文\] 谁：「…」/, "需说明行尾 [引用原文] 的含义");
   assert.match(seeSection, /\[本拍附图\]/, "需说明 [本拍附图] 缩略图段");
   assert.match(seeSection, /\[图片#N inbound\/…\]/, "需说明缩略图编号标签");
-  assert.match(seeSection, /\[图片 inbound\/…：一句话\]/, "需说明已看图摘要形态");
+  assert.doesNotMatch(system, /\[图片 inbound\/…：/, "看图摘要形态已整链退役，不得再向裁判描述");
   assert.match(seeSection, /裸占位/, "需说明裸 [图片 inbound/…] 是看不到画面的占位");
-  // 「判断原则」：媒体可见性分三档，可见的可据以判断、不可见的严禁脑补
-  assert.match(system, /媒体可见性分三档/);
+  // 「判断原则」：媒体可见性分两档，可见的可据以判断、不可见的严禁脑补
+  assert.match(system, /媒体可见性分两档/);
   assert.match(system, /严禁替看不见的内容脑补/, "需明令禁止替看不见的内容脑补");
   assert.match(system, /报错截图、用量面板、聊天记录/, "有信息量无配文截图可正常判 reply");
   assert.match(system, /纯无字表情包 \/ 贴图刷屏仍保持 `no_reply`/, "纯表情包刷屏保持 no_reply");
@@ -608,7 +608,7 @@ test("engage-planner system.md：裁判媒体可见性分三档——可见的 [
   const bundle = loadEngagePlannerBundle(AGENTS_ROOT);
   const rendered = renderPlannerSystemPrompt(bundle.systemPrompt, { persona: "人格甲", engage: "" });
   const rPrinciples = rendered.indexOf("## 判断原则");
-  const rMedia = rendered.indexOf("媒体可见性分三档");
+  const rMedia = rendered.indexOf("媒体可见性分两档");
   const rSubmit = rendered.indexOf("## 提交规则");
   assert.ok(rPrinciples >= 0 && rMedia > rPrinciples, "媒体可见规则应写在「判断原则」段");
   assert.ok(rMedia < rSubmit, "媒体可见规则不得跑到「提交规则」之后");
@@ -1244,7 +1244,7 @@ test("buildPlannerTask：完整引用在行尾展开 [引用原文] 谁：「原
   assert.match(task, /\[m:10\] 小明\(A\): (?=\[回复了你\] )?真的吗/);
 });
 
-test("buildPlannerTask：主鱼看过的 inbound 图按 imageDigestOf 回写展开为 [图片 ref：摘要]；非 inbound / 非法 ref / 抛错 / mediaRoot 下文件不存在一律不展开", () => {
+test("buildPlannerTask：无附图计划时 inbound 图占位保留裸形态（看图摘要形态已整链退役）；meme-inbox / 非法 ref 原样保留，绝不渲染 [图片 ref：摘要]", () => {
   const snap = createSocialStateTracker().snapshot(CHAT, NOW);
   const item: PolicyChatMessage = {
     messageId: 1,
@@ -1254,42 +1254,17 @@ test("buildPlannerTask：主鱼看过的 inbound 图按 imageDigestOf 回写展�
     at: NOW,
     quoted: { id: "2", userId: "B", nickname: "小红", text: "引用 [图片 inbound/q.png]", images: [] },
   };
-  const digests = new Map([["inbound/a.png", "一张报错截图［红色］"], ["inbound/q.png", "聊天记录"], ["meme-inbox/b.png", "不该出现"]]);
-  const task = buildPlannerTask({ items: [item], recent: [], snapshot: snap, botSpeaks: [], imageDigestOf: (ref) => digests.get(ref) });
+  const task = buildPlannerTask({ items: [item], recent: [], snapshot: snap, botSpeaks: [] });
   assert.ok(
     task.includes(
-      "[m:1] 小明(A): 看 [图片 inbound/a.png：一张报错截图［红色］] 和 [图片 meme-inbox/b.png] 与 [图片 inbound/../../etc] 呢 [引用原文] 小红：「引用 [图片 inbound/q.png：聊天记录]」",
+      "[m:1] 小明(A): 看 [图片 inbound/a.png] 和 [图片 meme-inbox/b.png] 与 [图片 inbound/../../etc] 呢 [引用原文] 小红：「引用 [图片 inbound/q.png]」",
     ),
     task,
   );
-  assert.doesNotMatch(task, /不该出现/, "meme-inbox 不在摘要回写范围");
-  // imageDigestOf 抛错按未命中处理（正文与引用里的图都保留裸占位），不炸任务
-  const boom = buildPlannerTask({ items: [{ ...item, text: "[图片 inbound/a.png]" }], recent: [], snapshot: snap, botSpeaks: [], imageDigestOf: () => {
-    throw new Error("boom");
-  } });
-  assert.match(boom, /^\[m:1\] 小明\(A\): \[图片 inbound\/a\.png\] \[引用原文\] 小红：「引用 \[图片 inbound\/q\.png\]」$/m);
-  // 传 mediaRoot 时文件必须真实存在且在围栏内才展开（缓存可能已过期）：存在展开、不存在保留裸占位
-  const mediaRoot = tempMediaRoot(["inbound/a.png"]);
-  try {
-    mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
-    writeFileSync(join(mediaRoot, "inbound", "a.png"), "x");
-    const fenced = buildPlannerTask({
-      items: [{ ...item, text: "[图片 inbound/a.png] [图片 inbound/gone.png]" }],
-      recent: [],
-      snapshot: snap,
-      botSpeaks: [],
-      mediaRoot,
-      imageDigestOf: (ref) => digests.get(ref) ?? "过期摘要",
-    });
-    assert.match(fenced, /\[图片 inbound\/a\.png：一张报错截图［红色］\]/);
-    assert.match(fenced, /\[图片 inbound\/gone\.png\]/);
-    assert.doesNotMatch(fenced, /过期摘要/);
-  } finally {
-    rmSync(mediaRoot, { recursive: true, force: true });
-  }
+  assert.doesNotMatch(task, /\[图片 [^\]\s：]+[:：]/, "宿主不再渲染任何 [图片 ref：摘要] 形态");
 });
 
-/** 建一个带 `inbound/` 目录与若干空文件的临时媒体根（摘要展开前的 resolveInlineImageRef 围栏只 stat 不读内容）。 */
+/** 建一个带 `inbound/` 目录与若干空文件的临时媒体根（附图规划前的 resolveInlineImageRef 围栏只 stat 不读内容）。 */
 function tempMediaRoot(files: readonly string[] = []): string {
   const root = mkdtempSync(join(tmpdir(), "yg-planner-media-"));
   mkdirSync(join(root, "inbound"), { recursive: true });
@@ -1352,7 +1327,7 @@ function imageBlocksOf(message: Message): Array<{ data: string; mimeType: string
   return content.filter((b): b is { type: "image"; data: string; mimeType: string } => (b as { type?: unknown }).type === "image").map((b) => ({ data: b.data, mimeType: b.mimeType }));
 }
 
-test("runEngagePlanner 视觉直读：识图候选 + mediaRoot + 未缓存 inbound 图 → 按预算（3 张 / GIF 2 帧）附图并把任务包成多模态 UserMessage，正文换 [图片#N] 编号、尾附 [本拍附图]；meme-inbox 绝不附", async () => {
+test("runEngagePlanner 视觉直读：识图候选 + mediaRoot + inbound 图 → 按预算（3 张 / GIF 2 帧）附图并把任务包成多模态 UserMessage，正文换 [图片#N] 编号、尾附 [本拍附图]；meme-inbox 绝不附", async () => {
   assert.equal(PLANNER_INLINE_IMAGE_MAX, 3);
   assert.equal(PLANNER_GIF_MAX_FRAMES, 2);
   assert.equal(PLANNER_IMAGE_PREP_MAX_MS, 5_000);
@@ -1379,15 +1354,14 @@ test("runEngagePlanner 视觉直读：识图候选 + mediaRoot + 未缓存 inbou
     at: NOW,
   }];
   const recent: PolicyChatMessage[] = [msg(9, "早先 [图片 inbound/old.jpg] 和 [图片 inbound/seen.png]", NOW - 30_000)];
-  // 看过的图必须真实存在才展开摘要（围栏）；其余由 fake planImages 附图，不需要真实文件
-  const mediaRoot = tempMediaRoot(["inbound/seen.png"]);
+  // 附图全部由 fake planImages 规划，不需要真实文件；mediaRoot 必须传入才会规划
+  const mediaRoot = tempMediaRoot();
   const result = await runEngagePlanner({
     persona: PERSONA,
     modelChain: [REF],
     models,
     mediaRoot,
     planImages,
-    imageDigestOf: (ref) => (ref === "inbound/seen.png" ? "看过了：一张猫图" : undefined),
     items,
     recent,
     snapshot,
@@ -1395,9 +1369,9 @@ test("runEngagePlanner 视觉直读：识图候选 + mediaRoot + 未缓存 inbou
   });
   rmSync(mediaRoot, { recursive: true, force: true });
   assert.equal(result.ok, true);
-  // 附图收集：未缓存才附，items 正文（静态先于 gif）→ 近期旁听；已缓存与 meme-inbox 不进 planInlineImages
+  // 附图收集：items 正文（静态先于 gif）→ 近期旁听；meme-inbox 不进 planInlineImages
   assert.equal(plans.length, 1);
-  assert.deepEqual(plans[0]!.refs, ["inbound/err.png", "inbound/sticker.gif", "inbound/old.jpg"]);
+  assert.deepEqual(plans[0]!.refs, ["inbound/err.png", "inbound/sticker.gif", "inbound/old.jpg", "inbound/seen.png"]);
   assert.deepEqual(plans[0]!.limits, { maxImages: 3, maxGifFrames: 2 });
   assert.equal(plans[0]!.mediaRoot, mediaRoot);
   assert.equal(plans[0]!.aborted, false);
@@ -1407,15 +1381,16 @@ test("runEngagePlanner 视觉直读：识图候选 + mediaRoot + 未缓存 inbou
     { data: "DATA:inbound/err.png", mimeType: "image/webp" },
     { data: "DATA:inbound/sticker.gif", mimeType: "image/jpeg" },
     { data: "DATA:inbound/old.jpg", mimeType: "image/webp" },
+    { data: "DATA:inbound/seen.png", mimeType: "image/webp" },
   ]);
   const text = lastUserText(fake.calls[0]!.context.messages);
-  assert.match(text, /^\[近期旁听\]\n\[m:9\] 群友9\(10009\): 早先 \[图片#3 inbound\/old\.jpg\] 和 \[图片 inbound\/seen\.png：看过了：一张猫图\]\n\n/);
+  assert.match(text, /^\[近期旁听\]\n\[m:9\] 群友9\(10009\): 早先 \[图片#3 inbound\/old\.jpg\] 和 \[图片#4 inbound\/seen\.png\]\n\n/);
   assert.match(text, /\[本拍新消息\]\n\[m:1\] 小明\(A\): 报错 \[图片#1 inbound\/err\.png\] 这张 \[图片 meme-inbox\/m\.png\] 还有 \[图片#2 inbound\/sticker\.gif ·GIF2f\]\n\n/);
-  assert.match(text, /\[客观场感\]\n[^\n]+\n\n\[本拍附图\]\n\[图片#1 压缩图\]\n\[图片#2 ·GIF2f\]\n\[图片#3 压缩图\]$/);
+  assert.match(text, /\[客观场感\]\n[^\n]+\n\n\[本拍附图\]\n\[图片#1 压缩图\]\n\[图片#2 ·GIF2f\]\n\[图片#3 压缩图\]\n\[图片#4 压缩图\]$/);
   assert.doesNotMatch(text, /\n\n\n/, "段与段之间恰好一个空行");
 });
 
-test("runEngagePlanner 视觉直读降级：纯文本候选链 / 未传 mediaRoot / 图全部已有摘要 → 不附图零开销；planImages 抛错或外部已中止 → 退回纯文本任务，裁判照常跑", async () => {
+test("runEngagePlanner 视觉直读降级：纯文本候选链 / 未传 mediaRoot → 不附图零开销；planImages 抛错或外部已中止 → 退回纯文本任务，裁判照常跑", async () => {
   const snapshot = createSocialStateTracker().snapshot(CHAT, NOW);
   const items: PolicyChatMessage[] = [msg(1, "看 [图片 inbound/a.png]")];
   const reply = () => [toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "no_reply", reason: "不用接" })];
@@ -1435,19 +1410,12 @@ test("runEngagePlanner 视觉直读降级：纯文本候选链 / 未传 mediaRoo
   assert.equal(planCalls, 0);
   assert.equal(typeof lastUserOf(textOnly.calls[0]!.context.messages).content, "string");
 
-  // ② 未传 mediaRoot：只有摘要回写（无围栏校验），不附图
+  // ② 未传 mediaRoot：不附图，占位保留裸形态
   const noRoot = withVision(makeFakeModels(reply()));
-  const r2 = await run(noRoot, { imageDigestOf: () => undefined });
+  const r2 = await run(noRoot);
   assert.equal(r2.ok, true);
   assert.equal(planCalls, 0);
   assert.match(lastUserText(noRoot.calls[0]!.context.messages), /\[图片 inbound\/a\.png\]/, "未附图保留裸占位符");
-
-  // ③ 全部已有看图摘要（文件在围栏内）：不附图，直接展开摘要
-  const allCached = withVision(makeFakeModels(reply()));
-  const r3 = await run(allCached, { mediaRoot, imageDigestOf: () => "一张猫图" });
-  assert.equal(r3.ok, true);
-  assert.equal(planCalls, 0);
-  assert.match(lastUserText(allCached.calls[0]!.context.messages), /\[图片 inbound\/a\.png：一张猫图\]/);
 
   // ④ planImages 抛错：降级纯文本，裁判照常跑
   const boom = withVision(makeFakeModels(reply()));
@@ -1476,22 +1444,20 @@ test("runEngagePlanner 视觉直读降级：纯文本候选链 / 未传 mediaRoo
   rmSync(mediaRoot, { recursive: true, force: true });
 });
 
-test("createEngagePolicyMiddleware 透传 mediaRoot 与 imageDigestOf 给裁判（宿主经 state.config.mediaRoot / state.imageDigestCache.get 注入）", async () => {
+test("createEngagePolicyMiddleware 透传 mediaRoot 给裁判（宿主经 state.config.mediaRoot 注入，源码守卫）；看图摘要查表已整链退役，占位保留裸形态", async () => {
   const fake = withVision(makeFakeModels([toolCall("c1", ENGAGE_PLANNER_TOOL_NAME, { action: "no_reply", reason: "不用接" })]));
-  const seen: string[] = [];
-  const mediaRoot = tempMediaRoot(["inbound/a.png"]);
-  const mw = createEngagePolicyMiddleware(makeDeps(fake.models, {
-    mediaRoot,
-    imageDigestOf: (ref) => {
-      seen.push(ref);
-      return "摘要";
-    },
-  }));
+  // 媒体根下没有真实图片文件：默认规划器围栏核验不过 → 零附图纯文本任务（零读盘），占位必须是裸形态而非摘要
+  const mediaRoot = tempMediaRoot();
+  const mw = createEngagePolicyMiddleware(makeDeps(fake.models, { mediaRoot }));
   const d = await mw.evaluate({ chatKey: CHAT, items: [msg(1, "看 [图片 inbound/a.png]")], recent: [], now: NOW });
   rmSync(mediaRoot, { recursive: true, force: true });
   assert.equal(d.action, "skip");
-  assert.deepEqual(seen, ["inbound/a.png"]);
-  assert.match(lastUserText(fake.calls[0]!.context.messages), /\[图片 inbound\/a\.png：摘要\]/);
+  const text = lastUserText(fake.calls[0]!.context.messages);
+  assert.match(text, /\[图片 inbound\/a\.png\]/);
+  assert.doesNotMatch(text, /\[图片 inbound\/a\.png：/, "宿主不再渲染 [图片 ref：摘要] 形态");
+  const source = readFileSync(new URL("../src/engage-policy/index.ts", import.meta.url), "utf8");
+  assert.match(source, /\.\.\.\(deps\.mediaRoot !== undefined \? \{ mediaRoot: deps\.mediaRoot \} : \{\}\),/, "mediaRoot 必须透传给裁判");
+  assert.doesNotMatch(source, /imageDigestOf/, "看图摘要查表链路应整链退役");
 });
 
 // ───────────────────────── 独立审查修复：防伪清洗 / 同口径收集 / 熔断判定 / 抽帧 signal ─────────────────────────
