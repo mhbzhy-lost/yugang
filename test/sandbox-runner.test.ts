@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildWhitelistBinDir, parseSandboxPolicy } from "../src/sandbox/policy.ts";
 import { createSandboxClient, SandboxClientError } from "../src/sandbox/client.ts";
+import { execInSandbox } from "../src/sandbox/runner.ts";
+import { WorkspaceManager } from "../src/sandbox/workspace.ts";
 import { createSandboxServer } from "../src/sandbox/server.ts";
 
 function findBin(name: string): string | undefined {
@@ -155,40 +157,103 @@ test("端到端 HTTP 闭环：write → exec → edit → exec → read → grep
   assert.equal(rOther.status, 400);
 });
 
-test("白名单外命令与 rbash 逃逸/重定向全部被拒绝，且注入单线程数学环境变量", async (t) => {
+test("去 --restricted 后支持 cd 与重定向，仍拦白名单外裸命令，并注入单线程与临时目录环境变量", async (t) => {
   const { baseUrl } = await startTestServer(t);
 
-  const cases = [
-    "ls",
-    "/bin/ls",
-    "cd /",
-    "printf hi > out.txt",
-    "PATH=/usr/bin; ls",
-  ];
+  // 白名单外裸命令仍被拒
+  const badRes = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, command: "ls" }),
+  });
+  assert.equal(badRes.status, 200);
+  const badBody = (await badRes.json()) as { exitCode: number | null; stderr: string };
+  assert.notEqual(badBody.exitCode, 0, "白名单外裸命令 ls 应失败");
 
-  for (const command of cases) {
-    const res = await fetch(`${baseUrl}/exec`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: SID_A, command }),
-    });
-    assert.equal(res.status, 200);
-    const body = (await res.json()) as { exitCode: number | null; stderr: string };
-    assert.notEqual(body.exitCode, 0, `命令应失败：${command}`);
-  }
+  // 重定向与 cd 放开（由 Landlock 内核层隔离）
+  const redirRes = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SID_A, command: "printf hi > out.txt && cd . && printf ok" }),
+  });
+  assert.equal(redirRes.status, 200);
+  const redirBody = (await redirRes.json()) as { exitCode: number | null; stdout: string };
+  assert.equal(redirBody.exitCode, 0);
+  assert.equal(redirBody.stdout, "ok");
 
-  // 验证单线程数学库环境变量已注入
+  // 验证单线程数学库环境变量与独立 execTmpDir 已注入
   const envRes = await fetch(`${baseUrl}/exec`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       sessionId: SID_A,
-      command: 'printf "%s|%s|%s" "$OPENBLAS_NUM_THREADS" "$OMP_NUM_THREADS" "$NUMEXPR_NUM_THREADS"',
+      command: 'printf "%s|%s|%s|%s|%s|%s" "$OPENBLAS_NUM_THREADS" "$OMP_NUM_THREADS" "$NUMEXPR_NUM_THREADS" "$TMPDIR" "$MPLCONFIGDIR" "$XDG_CACHE_HOME"',
     }),
   });
   const envBody = (await envRes.json()) as { exitCode: number; stdout: string };
   assert.equal(envBody.exitCode, 0);
-  assert.equal(envBody.stdout, "1|1|1");
+  const [ob, omp, ne, tmpd, mpl, xdg] = envBody.stdout.split("|");
+  assert.equal(`${ob}|${omp}|${ne}`, "1|1|1");
+  assert.ok(tmpd && tmpd.includes("sb-exec-"), `TMPDIR 应指向单次 execTmpDir: ${tmpd}`);
+  assert.ok(mpl && mpl.startsWith(tmpd!), `MPLCONFIGDIR 应指向 execTmpDir 内: ${mpl}`);
+  assert.ok(xdg && xdg.startsWith(tmpd!), `XDG_CACHE_HOME 应指向 execTmpDir 内: ${xdg}`);
+  assert.equal(existsSync(tmpd!), false, "execTmpDir 必须在 exec 结束后清理");
+});
+
+test("execInSandbox 配置 landlockBin 时以 [landlockBin, ws.dir, execTmpDir, '--', bashPath, '--noprofile', '--norc', '-c', command] 调用", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-ll-"));
+  const binParent = join(root, "bin-parent");
+  const workRoot = join(root, "ws");
+  t.after(() => {
+    try {
+      chmodSync(join(binParent, "bin"), 0o755);
+    } catch {}
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const policy = parseSandboxPolicy({
+    tools: { printf: PRINTF },
+    limits: {
+      defaultTimeoutMs: 5000,
+      maxTimeoutMs: 10000,
+      maxOutputBytes: 4096,
+      maxScriptBytes: 16384,
+      maxFiles: 8,
+      maxConcurrent: 2,
+      maxWorkspaceBytes: 1_048_576,
+      maxImportBytes: 262_144,
+      maxWorkspaceFiles: 32,
+      workspaceTtlMs: 60_000,
+      maxSessions: 8,
+      maxReadBytes: 8192,
+    },
+  });
+  const binDir = buildWhitelistBinDir(policy, binParent);
+  const manager = new WorkspaceManager({ workRoot, limits: policy.limits });
+  const recordFile = join(root, "argv.json");
+  const fakeLandlock = join(root, "fake-landlock.sh");
+  writeFileSync(
+    fakeLandlock,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${recordFile}'\nchat="$1"\ntmp="$2"\nshift 3\nexec "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const res = await execInSandbox(
+    { sessionId: "qq_group_999", command: "printf hello", files: [], timeoutMs: 5000 },
+    { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: fakeLandlock },
+  );
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, "hello");
+  const argv = readFileSync(recordFile, "utf8").trimEnd().split("\n");
+  assert.equal(argv[0], join(workRoot, "qq_group_999"));
+  assert.ok(argv[1]?.includes("sb-exec-"), `第二个参数应为 execTmpDir: ${argv[1]}`);
+  assert.equal(argv[2], "--");
+  assert.equal(argv[3], "/bin/bash");
+  assert.equal(argv[4], "--noprofile");
+  assert.equal(argv[5], "--norc");
+  assert.equal(argv[6], "-c");
+  assert.equal(argv[7], "printf hello");
+  assert.equal(existsSync(argv[1]!), false, "execTmpDir 应在 finally 中清理");
 });
 
 test("超时杀掉整个进程组（含后台孙进程）且输出超限时截断不阻塞", async (t) => {

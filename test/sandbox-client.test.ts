@@ -449,14 +449,12 @@ async function startDestroyTestServer(t: test.TestContext): Promise<{
   return { baseUrl: `http://127.0.0.1:${port}`, workRoot, instance };
 }
 
-test("WorkspaceManager.destroySession：空闲会话先杀进程再删目录并归还 UID 槽位，活跃会话抛 session_busy，未知会话幂等 false", (t) => {
+test("WorkspaceManager.destroySession：空闲会话删目录，活跃会话抛 session_busy，未知会话幂等 false", (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-destroy-ws-"));
   t.after(() => rmSync(workRoot, { recursive: true, force: true }));
   const manager = new WorkspaceManager({
     workRoot,
     limits: { ...DESTROY_TEST_LIMITS, maxSessions: 1 },
-    isolateUid: false,
-    assignUidForTest: true,
   });
   const isFsError =
     (code: string) =>
@@ -464,7 +462,6 @@ test("WorkspaceManager.destroySession：空闲会话先杀进程再删目录并�
       err instanceof SandboxFsError && err.code === code;
 
   const ws = manager.ensureSession(SID);
-  assert.equal(ws.uid, 60_000, "maxSessions=1 时唯一槽位应为 uidBase");
   writeFileSync(join(ws.dir, "a.txt"), "hi");
   assert.ok(existsSync(ws.dir));
 
@@ -483,12 +480,12 @@ test("WorkspaceManager.destroySession：空闲会话先杀进程再删目录并�
   assert.equal(existsSync(ws.dir), false);
   assert.equal(manager.destroySession(SID), false);
 
-  // UID 槽位已归还：maxSessions=1 下新会话立即拿到同一 UID
+  // 新会话可创建
   const ws2 = manager.ensureSession(SID_B);
-  assert.equal(ws2.uid, 60_000);
+  assert.ok(existsSync(ws2.dir));
 
   // 非法 sessionId 直接拒绝
-  assert.throws(() => manager.destroySession("bad"), /sessionId/);
+  assert.throws(() => manager.destroySession("bad"), /sessionId|scopeDir/);
 });
 
 test("POST /session/destroy 端到端：运行中会话 409 session_busy 不误删，空闲会话销毁成功，未知会话幂等 destroyed:false", async (t) => {

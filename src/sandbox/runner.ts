@@ -1,18 +1,23 @@
 /**
- * 受限 Bash 沙盒执行器（rbash + 只读白名单 PATH + 独立进程组超时清理 + 会话 UID 降权）。
+ * 受限 Bash 沙盒执行器（只读白名单 PATH + 独立 execTmpDir + Landlock LSM 内核隔离 + 独立进程组超时清理）。
  *
  * 零第三方依赖、零跨目录 import。
  */
 import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SandboxExecResult, SandboxFileInput, SandboxPolicy } from "./types.ts";
 import { sandboxWriteFile } from "./fs-ops.ts";
-import { killProcessesByUid, type WorkspaceManager } from "./workspace.ts";
+import type { WorkspaceManager } from "./workspace.ts";
 
 export interface ExecInSandboxOptions {
   readonly policy: SandboxPolicy;
   readonly binDir: string;
   readonly manager: WorkspaceManager;
   readonly bashPath?: string;
+  /** Linux 容器内静态编译的 landlock-exec 路径；配置时所有 exec 强制经其套 Landlock 规则集。 */
+  readonly landlockBin?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -33,14 +38,20 @@ export async function execInSandbox(
   req: { sessionId: string; command: string; files: readonly SandboxFileInput[]; timeoutMs: number },
   options: ExecInSandboxOptions,
 ): Promise<SandboxExecResult> {
-  const { policy, binDir, manager, signal } = options;
+  const { policy, binDir, manager, landlockBin, signal } = options;
   const bashPath = options.bashPath ?? "/bin/bash";
   const ws = manager.ensureSession(req.sessionId);
   const allowedTools = Object.keys(policy.tools).sort();
 
   manager.markActive(ws.sessionId);
   const startedAt = Date.now();
+  const execTmpDir = mkdtempSync(join(tmpdir(), "sb-exec-"));
+  const mplConfigDir = join(execTmpDir, "mpl");
+  const xdgCacheHome = join(execTmpDir, "cache");
   try {
+    mkdirSync(mplConfigDir, { recursive: true, mode: 0o700 });
+    mkdirSync(xdgCacheHome, { recursive: true, mode: 0o700 });
+
     // 若随命令附带 files，先经路径围栏与配额写入会话工作区
     for (const file of req.files) {
       sandboxWriteFile(ws, { path: file.name, content: file.content }, policy.limits, manager);
@@ -49,7 +60,9 @@ export async function execInSandbox(
     const env: Record<string, string> = {
       PATH: binDir,
       HOME: ws.dir,
-      TMPDIR: ws.dir,
+      TMPDIR: execTmpDir,
+      MPLCONFIGDIR: mplConfigDir,
+      XDG_CACHE_HOME: xdgCacheHome,
       LANG: "C.UTF-8",
       LC_ALL: "C.UTF-8",
       PYTHONDONTWRITEBYTECODE: "1",
@@ -64,14 +77,15 @@ export async function execInSandbox(
       env,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      ...(manager.isolateUid && ws.uid !== undefined && ws.gid !== undefined
-        ? { uid: ws.uid, gid: ws.gid }
-        : {}),
     };
+
+    const bashArgs = ["--noprofile", "--norc", "-c", req.command];
+    const spawnCmd = landlockBin ? landlockBin : bashPath;
+    const spawnArgs = landlockBin ? [ws.dir, execTmpDir, "--", bashPath, ...bashArgs] : bashArgs;
 
     const maxBytes = policy.limits.maxOutputBytes;
     return await new Promise<SandboxExecResult>((resolve, reject) => {
-      const child = spawn(bashPath, ["--restricted", "--noprofile", "--norc", "-c", req.command], spawnOpts);
+      const child = spawn(spawnCmd, spawnArgs, spawnOpts);
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
@@ -110,9 +124,7 @@ export async function execInSandbox(
         settled = true;
         cleanupListeners();
         if (drainTimer) clearTimeout(drainTimer);
-        // 无论正常退出还是超时/取消，统一清理整个进程组；容器 UID 隔离模式下按 UID 兜底清理 setsid 逃逸进程
         killProcessGroup(child.pid);
-        if (manager.isolateUid) killProcessesByUid(ws.uid);
         child.stdout?.destroy();
         child.stderr?.destroy();
         resolve({
@@ -130,12 +142,10 @@ export async function execInSandbox(
       const timer = setTimeout(() => {
         timedOut = true;
         killProcessGroup(child.pid);
-        if (manager.isolateUid) killProcessesByUid(ws.uid);
       }, req.timeoutMs);
 
       const onAbort = (): void => {
         killProcessGroup(child.pid);
-        if (manager.isolateUid) killProcessesByUid(ws.uid);
       };
       if (signal) {
         if (signal.aborted) {
@@ -164,7 +174,6 @@ export async function execInSandbox(
         exitCode = code;
         exitSignal = sig;
         killProcessGroup(child.pid);
-        if (manager.isolateUid) killProcessesByUid(ws.uid);
         drainTimer = setTimeout(() => finish(exitCode, exitSignal), 100);
         drainTimer.unref();
       });
@@ -174,6 +183,11 @@ export async function execInSandbox(
       });
     });
   } finally {
+    try {
+      rmSync(execTmpDir, { recursive: true, force: true });
+    } catch {
+      // 忽略清理失败
+    }
     manager.markIdle(ws.sessionId);
   }
 }

@@ -67,6 +67,8 @@ export interface FishOptions {
   promptRoot: string;
   /** 媒体白名单根目录（发图只能发这里面的）。 */
   mediaRoot: string;
+  /** 按会话持久沙盒根目录（`<sandboxRoot>/<chatDir>/`）；缺省由 effectiveSandboxRoot(sandboxRoot, mediaRoot) 派生。 */
+  sandboxRoot?: string;
   /** danbooru.csv 路径；给了才能查 Danbooru 角色 / 作品 / 画师名。 */
   tagsCsv?: string;
   /** DeepSeek Search API 的 key；给了才有联网搜索能力。 */

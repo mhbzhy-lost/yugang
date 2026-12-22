@@ -1,0 +1,211 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#if !defined(__x86_64__) && !defined(__aarch64__)
+#error "Unsupported architecture: landlock-exec requires x86_64 or aarch64"
+#endif
+
+/* Linux Landlock syscall numbers (identical on x86_64 and aarch64) */
+#ifndef __NR_landlock_create_ruleset
+#define __NR_landlock_create_ruleset 444
+#endif
+#ifndef __NR_landlock_add_rule
+#define __NR_landlock_add_rule 445
+#endif
+#ifndef __NR_landlock_restrict_self
+#define __NR_landlock_restrict_self 446
+#endif
+
+#ifndef LANDLOCK_CREATE_RULESET_VERSION
+#define LANDLOCK_CREATE_RULESET_VERSION (1U << 0)
+#endif
+#ifndef LANDLOCK_RULE_PATH_BENEATH
+#define LANDLOCK_RULE_PATH_BENEATH 1
+#endif
+
+/* ABI v1 */
+#define LL_ACCESS_FS_EXECUTE     (1ULL << 0)
+#define LL_ACCESS_FS_WRITE_FILE  (1ULL << 1)
+#define LL_ACCESS_FS_READ_FILE   (1ULL << 2)
+#define LL_ACCESS_FS_READ_DIR    (1ULL << 3)
+#define LL_ACCESS_FS_REMOVE_DIR  (1ULL << 4)
+#define LL_ACCESS_FS_REMOVE_FILE (1ULL << 5)
+#define LL_ACCESS_FS_MAKE_CHAR   (1ULL << 6)
+#define LL_ACCESS_FS_MAKE_DIR    (1ULL << 7)
+#define LL_ACCESS_FS_MAKE_REG    (1ULL << 8)
+#define LL_ACCESS_FS_MAKE_SOCK   (1ULL << 9)
+#define LL_ACCESS_FS_MAKE_FIFO   (1ULL << 10)
+#define LL_ACCESS_FS_MAKE_BLOCK  (1ULL << 11)
+#define LL_ACCESS_FS_MAKE_SYM    (1ULL << 12)
+/* ABI v2 */
+#define LL_ACCESS_FS_REFER       (1ULL << 13)
+/* ABI v3 */
+#define LL_ACCESS_FS_TRUNCATE    (1ULL << 14)
+/* ABI v5 */
+#define LL_ACCESS_FS_IOCTL_DEV   (1ULL << 15)
+
+/* ABI v6 */
+#define LL_SCOPE_ABSTRACT_UNIX_SOCKET (1ULL << 0)
+#define LL_SCOPE_SIGNAL               (1ULL << 1)
+
+struct ll_ruleset_attr {
+    uint64_t handled_access_fs;
+    uint64_t handled_access_net;
+    uint64_t scoped;
+};
+
+struct ll_path_beneath_attr {
+    uint64_t allowed_access;
+    int32_t parent_fd;
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct ll_ruleset_attr) == 24, "ll_ruleset_attr must be 24 bytes");
+_Static_assert(sizeof(struct ll_path_beneath_attr) == 12, "ll_path_beneath_attr must be 12 bytes");
+
+static uint64_t compute_handled_fs(long abi) {
+    uint64_t fs = (1ULL << 13) - 1ULL; /* ABI v1 */
+    if (abi >= 2) fs |= LL_ACCESS_FS_REFER;
+    if (abi >= 3) fs |= LL_ACCESS_FS_TRUNCATE;
+    if (abi >= 5) fs |= LL_ACCESS_FS_IOCTL_DEV;
+    return fs;
+}
+
+static int add_path_rule(int ruleset_fd, const char *path, uint64_t access, int require_dir, int ignore_enoent) {
+    int flags = O_PATH | O_CLOEXEC | (require_dir ? O_DIRECTORY : 0);
+    int fd = open(path, flags);
+    if (fd < 0) {
+        if (ignore_enoent && errno == ENOENT) {
+            return 0;
+        }
+        fprintf(stderr, "landlock-exec: open(%s) failed: %s\n", path, strerror(errno));
+        return -1;
+    }
+
+    struct ll_path_beneath_attr beneath;
+    memset(&beneath, 0, sizeof(beneath));
+    beneath.allowed_access = access;
+    beneath.parent_fd = fd;
+
+    int rc = (int)syscall(__NR_landlock_add_rule, ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, &beneath, 0);
+    int saved_errno = errno;
+    close(fd);
+    if (rc != 0) {
+        fprintf(stderr, "landlock-exec: add_rule(%s, 0x%llx) failed: %s\n",
+                path, (unsigned long long)access, strerror(saved_errno));
+        return -1;
+    }
+    return 0;
+}
+
+int main(int argc, char *argv[]) {
+    long abi = syscall(444, NULL, 0, 1);
+    if (abi < 1) {
+        fprintf(stderr, "landlock-exec: Landlock unsupported or disabled (abi=%ld, errno=%d)\n", abi, errno);
+        return 126;
+    }
+
+    if (argc == 2 && strcmp(argv[1], "--probe") == 0) {
+        printf("landlock-exec probe ok (abi=%ld)\n", abi);
+        return 0;
+    }
+
+    if (argc < 5 || strcmp(argv[3], "--") != 0 || argv[4][0] == '\0') {
+        fprintf(stderr, "usage: landlock-exec <chatDir> <execTmpDir> -- <cmd> [args...]\n");
+        return 126;
+    }
+
+    char chat_real[PATH_MAX];
+    char tmp_real[PATH_MAX];
+    if (realpath(argv[1], chat_real) == NULL || chat_real[0] != '/') {
+        fprintf(stderr, "landlock-exec: invalid chatDir: %s (%s)\n", argv[1], strerror(errno));
+        return 126;
+    }
+    if (realpath(argv[2], tmp_real) == NULL || tmp_real[0] != '/') {
+        fprintf(stderr, "landlock-exec: invalid execTmpDir: %s (%s)\n", argv[2], strerror(errno));
+        return 126;
+    }
+
+    uint64_t handled_fs = compute_handled_fs(abi);
+    struct ll_ruleset_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.handled_access_fs = handled_fs;
+
+    size_t attr_size = 8;
+    if (abi >= 6) {
+        attr.handled_access_net = 0;
+        attr.scoped = LL_SCOPE_ABSTRACT_UNIX_SOCKET | LL_SCOPE_SIGNAL;
+        attr_size = sizeof(attr);
+    }
+
+    int ruleset_fd = (int)syscall(__NR_landlock_create_ruleset, &attr, attr_size, 0);
+    if (ruleset_fd < 0) {
+        fprintf(stderr, "landlock-exec: create_ruleset failed (abi=%ld): %s\n", abi, strerror(errno));
+        return 126;
+    }
+
+    static const char *const ro_dirs[] = {
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/bin",
+        "/sbin",
+        "/etc",
+        "/opt",
+        "/run/sandbox/bin",
+        NULL
+    };
+    uint64_t ro_access = (LL_ACCESS_FS_EXECUTE | LL_ACCESS_FS_READ_FILE | LL_ACCESS_FS_READ_DIR) & handled_fs;
+    for (int i = 0; ro_dirs[i] != NULL; i++) {
+        if (add_path_rule(ruleset_fd, ro_dirs[i], ro_access, 0, 1) != 0) {
+            close(ruleset_fd);
+            return 126;
+        }
+    }
+
+    static const char *const rw_devs[] = {
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        NULL
+    };
+    uint64_t dev_access = (LL_ACCESS_FS_READ_FILE | LL_ACCESS_FS_WRITE_FILE | LL_ACCESS_FS_TRUNCATE) & handled_fs;
+    for (int i = 0; rw_devs[i] != NULL; i++) {
+        if (add_path_rule(ruleset_fd, rw_devs[i], dev_access, 0, 0) != 0) {
+            close(ruleset_fd);
+            return 126;
+        }
+    }
+
+    if (add_path_rule(ruleset_fd, chat_real, handled_fs, 1, 0) != 0 ||
+        add_path_rule(ruleset_fd, tmp_real, handled_fs, 1, 0) != 0) {
+        close(ruleset_fd);
+        return 126;
+    }
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        fprintf(stderr, "landlock-exec: prctl(PR_SET_NO_NEW_PRIVS) failed: %s\n", strerror(errno));
+        close(ruleset_fd);
+        return 126;
+    }
+
+    if (syscall(__NR_landlock_restrict_self, ruleset_fd, 0) != 0) {
+        fprintf(stderr, "landlock-exec: landlock_restrict_self failed: %s\n", strerror(errno));
+        close(ruleset_fd);
+        return 126;
+    }
+
+    close(ruleset_fd);
+
+    execv(argv[4], &argv[4]);
+    fprintf(stderr, "landlock-exec: execv(%s) failed: %s\n", argv[4], strerror(errno));
+    return 126;
+}

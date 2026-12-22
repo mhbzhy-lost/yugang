@@ -153,8 +153,10 @@ export interface SlangLookupGapEvent {
 export interface ToolPackageDeps {
   /** prompt 集合：共享 messages、memeTags 是唯一文案来源。 */
   prompts: PromptSet;
-  /** 媒体根目录：look / draw / meme 系工具的路径围栏。 */
+  /** 媒体根目录：全局静态资产（memes / personas / meme-inbox）与升级期只读兜底。 */
   mediaRoot: string;
+  /** 按会话持久沙盒根目录（`<sandboxRoot>/<chatDir>/`）；缺省由 effectiveSandboxRoot(sandboxRoot, mediaRoot) 派生。 */
+  sandboxRoot?: string;
   /** danbooru.csv 路径；给了才能查 Danbooru 角色 / 作品 / 画师名。 */
   tagsCsv?: string;
   /** 出口限额；say_* 必需，缺省时出口 factory 返回 undefined。 */

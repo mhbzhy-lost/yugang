@@ -1,0 +1,179 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { MEDIA_ROOT, SANDBOX_ROOT } from "../src/paths.ts";
+import {
+  LEGACY_FALLBACK_MEDIA_DIRS,
+  SCOPE_DIR_PATTERN,
+  chatSandboxDirOf,
+  chatSandboxRoot,
+  effectiveSandboxRoot,
+  resolveChatOrLegacyReadable,
+  systemSandboxDirOf,
+} from "../src/channel/chat-sandbox.ts";
+import { SCOPE_DIR_PATTERN as POLICY_SCOPE_DIR_PATTERN } from "../src/sandbox/policy.ts";
+
+function sha256Hex(input: string): string {
+  return createHash("sha256").update(input, "utf8").digest("hex");
+}
+
+test("chatSandboxDirOf: QQ 纯数字双射、#persona 剥离、微信大小写防碰撞与非法键 fail-closed", () => {
+  // QQ 群聊 / 私聊 / 带人格后缀
+  assert.equal(chatSandboxDirOf("qq:group:123456"), "qq_group_123456");
+  assert.equal(chatSandboxDirOf("qq:private:10001"), "qq_private_10001");
+  assert.equal(chatSandboxDirOf("qq:group:123456#鲸鱼娘"), "qq_group_123456");
+  assert.equal(chatSandboxDirOf("qq:private:10001#小鲨鱼"), "qq_private_10001");
+  assert.ok(SCOPE_DIR_PATTERN.test(chatSandboxDirOf("qq:group:123456")!));
+  assert.ok(SCOPE_DIR_PATTERN.test(chatSandboxDirOf("qq:private:10001")!));
+
+  // 非纯数字 QQ id（含前导 0 / 超长 / 穿越符）不走裸数字分支：走哈希或拒绝
+  const leadingZero = chatSandboxDirOf("qq:group:0123");
+  assert.ok(leadingZero !== undefined && leadingZero.startsWith("qq_group_h"));
+  assert.ok(SCOPE_DIR_PATTERN.test(leadingZero!));
+
+  // 微信大小写不敏感平台（APFS）防碰撞：Wx_A vs wx_a、a_b vs a-b
+  const wxUpper = chatSandboxDirOf("wechat:private:Wx_A");
+  const wxLower = chatSandboxDirOf("wechat:private:wx_a");
+  assert.ok(wxUpper && wxLower);
+  assert.notEqual(wxUpper, wxLower, "大小写不同的微信 ID 不得碰撞");
+  assert.equal(wxUpper, `wechat_private_h${sha256Hex("Wx_A").slice(0, 32)}`);
+  assert.equal(wxLower, `wechat_private_h${sha256Hex("wx_a").slice(0, 32)}`);
+  assert.ok(SCOPE_DIR_PATTERN.test(wxUpper));
+  assert.ok(SCOPE_DIR_PATTERN.test(wxLower));
+
+  const wxUnder = chatSandboxDirOf("wechat:private:a_b");
+  const wxDash = chatSandboxDirOf("wechat:private:a-b");
+  assert.notEqual(wxUnder, wxDash, "下划线与连字符 ID 不得碰撞");
+
+  // 微信带 #persona 后缀仍与同会话共享目录
+  assert.equal(chatSandboxDirOf("wechat:private:Wx_A#默认"), wxUpper);
+
+  // 非法 / 未知 / 越界 chatKey 全部返回 undefined
+  for (const bad of [
+    undefined,
+    "",
+    "   ",
+    "worker:ammo:2026-12-22",
+    "discord:group:123",
+    "qq:channel:123",
+    "qq:group:",
+    "qq:group:../etc",
+    "qq:group:123/456",
+    "qq:group:123\\456",
+    "qq:group:123\0",
+    "wechat:private:..",
+    "wechat:private:a/b",
+  ]) {
+    assert.equal(chatSandboxDirOf(bad), undefined, `非法 chatKey 应返回 undefined: ${String(bad)}`);
+  }
+});
+
+test("SCOPE_DIR_PATTERN 与 src/sandbox/policy.ts 同源且 systemSandboxDirOf 命中", () => {
+  assert.equal(POLICY_SCOPE_DIR_PATTERN.source, SCOPE_DIR_PATTERN.source);
+
+  const newsDir = systemSandboxDirOf("news", "2026-12-22T09:00:00Z");
+  assert.equal(newsDir, `_system_news_${sha256Hex("2026-12-22T09:00:00Z").slice(0, 16)}`);
+  assert.ok(SCOPE_DIR_PATTERN.test(newsDir));
+
+  const weirdKind = systemSandboxDirOf("Bad Kind!!", "run-1");
+  assert.ok(SCOPE_DIR_PATTERN.test(weirdKind));
+  assert.ok(weirdKind.startsWith("_system_"));
+});
+
+test("effectiveSandboxRoot 与 chatSandboxRoot: 生产与测试临时 mediaRoot 隔离", () => {
+  assert.equal(effectiveSandboxRoot(undefined, MEDIA_ROOT), SANDBOX_ROOT);
+  assert.equal(effectiveSandboxRoot("/custom/sb", MEDIA_ROOT), resolve("/custom/sb"));
+  assert.equal(effectiveSandboxRoot("/custom/sb", "/tmp/test-media"), resolve("/custom/sb"));
+  assert.equal(effectiveSandboxRoot(undefined, "/tmp/test-media"), join(resolve("/tmp/test-media"), ".chat-sandbox"));
+
+  assert.equal(chatSandboxRoot("/sb", "qq:group:42#傲娇"), join("/sb", "qq_group_42"));
+  assert.equal(chatSandboxRoot("/sb", "invalid:key"), undefined);
+  assert.equal(chatSandboxRoot("/sb", undefined), undefined);
+});
+
+test("resolveChatOrLegacyReadable: 优先本会话、7 天非禁区回退、硬拒 browser/meme-inbox/memes/personas 与符号链接", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "yg-chat-sb-"));
+  const chatRoot = join(base, "sandbox", "qq_group_100");
+  const legacyMediaRoot = join(base, "media");
+  const outside = join(base, "outside");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  mkdirSync(join(chatRoot, "inbound"), { recursive: true });
+  mkdirSync(join(chatRoot, "browser", "r1"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  for (const dir of [...LEGACY_FALLBACK_MEDIA_DIRS, "browser", "meme-inbox", "memes", "personas"]) {
+    mkdirSync(join(legacyMediaRoot, dir), { recursive: true });
+  }
+
+  writeFileSync(join(chatRoot, "inbound", "same.png"), "NEW");
+  writeFileSync(join(legacyMediaRoot, "inbound", "same.png"), "OLD");
+  writeFileSync(join(legacyMediaRoot, "inbound", "old-only.png"), "LEGACY_INBOUND");
+  writeFileSync(join(legacyMediaRoot, "gen", "old-gen.png"), "LEGACY_GEN");
+  writeFileSync(join(legacyMediaRoot, "voice", "old.wav"), "LEGACY_VOICE");
+  writeFileSync(join(legacyMediaRoot, "screenshots", "old.png"), "LEGACY_SHOT");
+  writeFileSync(join(legacyMediaRoot, "eh", "old.jpg"), "LEGACY_EH");
+  writeFileSync(join(legacyMediaRoot, "browser", "secret.png"), "OLD_BROWSER");
+  writeFileSync(join(legacyMediaRoot, "meme-inbox", "pending.png"), "INBOX");
+  writeFileSync(join(legacyMediaRoot, "memes", "m.png"), "MEME");
+  writeFileSync(join(legacyMediaRoot, "personas", "p.png"), "PERSONA");
+  writeFileSync(join(chatRoot, "browser", "r1", "step-01.png"), "CHAT_BROWSER");
+  writeFileSync(join(outside, "ext.png"), "EXT");
+  symlinkSync(join(outside, "ext.png"), join(chatRoot, "inbound", "sym.png"));
+  symlinkSync(join(outside, "ext.png"), join(legacyMediaRoot, "inbound", "old-sym.png"));
+
+  // 1. 优先命中本会话沙盒
+  const same = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/same.png" });
+  assert.equal(same.ok, true);
+  if (same.ok) {
+    assert.equal(same.fromLegacy, false);
+    assert.equal(same.root, chatRoot);
+  }
+
+  // 2. 本会话 browser/<runId>/step-01.png 放行
+  const chatBrowser = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "browser/r1/step-01.png" });
+  assert.equal(chatBrowser.ok, true);
+  if (chatBrowser.ok) assert.equal(chatBrowser.fromLegacy, false);
+
+  // 3. 本会话未命中时，仅允许回退 LEGACY_FALLBACK_MEDIA_DIRS
+  for (const rel of [
+    "inbound/old-only.png",
+    "gen/old-gen.png",
+    "voice/old.wav",
+    "screenshots/old.png",
+    "eh/old.jpg",
+  ]) {
+    const res = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: rel });
+    assert.equal(res.ok, true, `应允许只读回退 ${rel}`);
+    if (res.ok) {
+      assert.equal(res.fromLegacy, true);
+      assert.equal(res.root, legacyMediaRoot);
+    }
+  }
+
+  // 4. 绝不回退 browser / meme-inbox / memes / personas（大小写折叠）
+  for (const forbidden of [
+    "browser/secret.png",
+    "BROWSER/secret.png",
+    "meme-inbox/pending.png",
+    "MEME-INBOX/pending.png",
+    "memes/m.png",
+    "personas/p.png",
+  ]) {
+    const res = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: forbidden });
+    assert.equal(res.ok, false, `绝不得回退旧全局 ${forbidden}`);
+    if (!res.ok) assert.equal(res.reason, "missing");
+  }
+
+  // 5. 符号链接一律拒绝（含本会话与旧全局回退）
+  const symChat = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/sym.png" });
+  assert.deepEqual(symChat, { ok: false, reason: "link" });
+  const symLegacy = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/old-sym.png" });
+  assert.deepEqual(symLegacy, { ok: false, reason: "link" });
+
+  // 6. 路径越界拒绝
+  const esc = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "../other/secret.png" });
+  assert.deepEqual(esc, { ok: false, reason: "outside" });
+});

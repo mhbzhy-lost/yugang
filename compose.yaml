@@ -128,10 +128,10 @@ services:
       - ./var/cliproxyapi:/data
 
   sandbox:
-    # 无网受限沙盒（主鱼与 Clean 子代理共用的五件套 read / write / edit / grep / bash，
-    # 以及透明同步 / 产物导出背后的原生二进制流读写端点与会话销毁 POST /session/destroy）。
+    # 无网受限沙盒（主鱼与子代理共用的五件套 read / write / edit / grep / bash）。
     # 仅接入 internal: true 的 sandbox-net（彻底断外网、不可达宿主机/sixty/cliproxyapi），
-    # 只读根文件系统 + 最小降权能力（按会话独立非特权 UID 隔离），绝不挂载仓库根、./var 或 ./config。
+    # 非特权 501:501 + 只读根文件系统 + cap_drop ALL（零 cap_add）+ Landlock LSM 内核级跨会话隔离。
+    # 仅共享绑定挂载 ./var/sandbox:/sandbox，绝不挂载仓库根、./var、./var/media 或 ./config。
     build:
       context: .
       dockerfile: docker/Dockerfile.sandbox
@@ -139,15 +139,10 @@ services:
     container_name: yugang-sandbox
     restart: unless-stopped
     init: true
+    user: "501:501"
     read_only: true
     cap_drop:
       - ALL
-    cap_add:
-      - SETUID
-      - SETGID
-      - CHOWN
-      - FOWNER
-      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     pids_limit: 64
@@ -160,13 +155,13 @@ services:
       LANG: C.UTF-8
       SANDBOX_PORT: "8090"
       SANDBOX_BIN_PARENT: /run/sandbox
-      SANDBOX_WORK_ROOT: /tmp/ws
+      SANDBOX_WORK_ROOT: /sandbox
+      SANDBOX_LANDLOCK_BIN: /usr/local/bin/landlock-exec
     tmpfs:
-      # /tmp tmpfs 扩到 256m：单会话工作区上限已放宽到 32 MiB（透明同步导入图片、绘图产物），
-      # 需容纳多个并发会话；tmpfs 按实际占用计费，且与进程内存一同受上方 mem_limit 约束。
-      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=0755
-      - /run/sandbox:rw,exec,nosuid,nodev,size=4m,mode=0755
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=501,gid=501,mode=0700
+      - /run/sandbox:rw,exec,nosuid,nodev,size=4m,uid=501,gid=501,mode=0755
     volumes:
+      - ./var/sandbox:/sandbox
       - ./config/sandbox:/etc/sandbox:ro
       - ./src/sandbox:/app/src/sandbox:ro
     healthcheck:

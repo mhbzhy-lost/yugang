@@ -47,8 +47,14 @@ export const MEMORY_VECTORS_PATH = join(DATA_HOME, "memory-vectors.json");
 /** 人格 Lorebook 语义向量缓存（与 memory-vectors.json 及 fish.db 物理隔离）。 */
 export const PERSONA_LORE_VECTORS_PATH = join(DATA_HOME, "persona-lore-vectors.json");
 
-/** 媒体根（inbound / gen / personas / memes / meme-inbox）。 */
+/** 媒体根（全局长期静态资产：memes / meme-inbox / personas；旧临时子目录仅作升级过渡只读回退与 7 天清扫）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
+
+/** 按会话持久化的统一沙盒根目录（`<SANDBOX_ROOT>/<chatDir>/`），fish 与 yugang-sandbox 共享绑定挂载。 */
+export const SANDBOX_ROOT = resolve(process.env.SANDBOX_ROOT ?? join(DATA_HOME, "sandbox"));
+
+/** 入站视频元数据目录（24h TTL JSON），宿主独占、不挂进 yugang-sandbox。 */
+export const INBOUND_VIDEO_ROOT = resolve(process.env.INBOUND_VIDEO_ROOT ?? join(DATA_HOME, "inbound-video"));
 
 /** 角色卡与风格锚点静态资产根（缺省 <REPO_ROOT>/assets/draw-cards/{characters,style-anchors}，随仓库入 git）。 */
 export const DRAW_CARDS_ROOT = resolve(process.env.DRAW_CARDS_ROOT ?? join(REPO_ROOT, "assets", "draw-cards"));
@@ -56,14 +62,14 @@ export const DRAW_CARDS_ROOT = resolve(process.env.DRAW_CARDS_ROOT ?? join(REPO_
 /** 浏览器 sidecar 的单 profile 持久化根目录（`default/storage-state.json` 为登录态，恒 0600）。 */
 export const BROWSER_PROFILES_ROOT = resolve(process.env.BROWSER_PROFILES_ROOT ?? join(DATA_HOME, "browser-profiles"));
 
-/** 浏览器 sidecar 截图媒体目录。 */
+/** 旧浏览器 sidecar 截图媒体目录（保留导出供旧围栏 / 7 天清扫与兼容测试使用；新截图直落各会话沙盒 `browser/`）。 */
 export const BROWSER_MEDIA_ROOT = resolve(process.env.BROWSER_MEDIA_ROOT ?? join(MEDIA_ROOT, "browser"));
 
-/** QQ 消息截图（/截图 与 screenshot_messages 工具）产出目录；与 browser/ 严格分离，后者为禁发区。 */
+/** QQ 消息截图（/截图 与 screenshot_messages 工具）产出目录（兼容旧调用方导出；新截图直落各会话沙盒 `screenshots/`）。 */
 export const SCREENSHOTS_MEDIA_ROOT = resolve(process.env.SCREENSHOTS_MEDIA_ROOT ?? join(MEDIA_ROOT, "screenshots"));
 
-/** QQ 头像磁盘缓存目录（24h TTL，文件名 = QQ 号，内容按真实 MIME 落盘）。 */
-export const AVATARS_MEDIA_ROOT = resolve(process.env.AVATARS_MEDIA_ROOT ?? join(MEDIA_ROOT, "avatars"));
+/** 宿主头像磁盘缓存目录（7 天 GC，文件名 = QQ 号，内容按真实 MIME 落盘），不挂进 yugang-sandbox。 */
+export const AVATARS_MEDIA_ROOT = resolve(process.env.AVATARS_MEDIA_ROOT ?? join(DATA_HOME, "avatars"));
 
 /** 每个（群 × 人格）一个工作目录。 */
 export const WORKSPACE_ROOT = resolve(process.env.WORKSPACE_ROOT ?? join(DATA_HOME, "workspace"));

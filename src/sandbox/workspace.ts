@@ -1,22 +1,21 @@
 /**
- * 沙盒会话工作区管理（按会话隔离目录、UID 池分配、配额统计、TTL/LRU 回收）与路径围栏。
+ * 沙盒会话工作区管理（按会话隔离持久目录、配额统计、内存句柄 TTL/LRU 回收）与路径围栏。
  *
  * 零第三方依赖、零跨目录 import。
+ * 跨会话隔离由宿主机/fish 路径围栏 + 容器内 Landlock LSM 保证；容器以非特权 501:501 运行，不再维护 UID 池。
+ * cleanupExpired / evictOldestIdle 只回收内存 Map 句柄，绝不删除磁盘上的持久化会话目录。
  */
 import {
-  chmodSync,
-  chownSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
 } from "node:fs";
 import { isAbsolute, join, posix, resolve, sep } from "node:path";
 import type { SandboxLimits } from "./types.ts";
-import { validateSessionId } from "./policy.ts";
+import { validateScopeDir } from "./policy.ts";
 
 export type SandboxFsErrorCode =
   | "bad_path"
@@ -42,15 +41,11 @@ export class SandboxFsError extends Error {
 export interface SessionWorkspace {
   readonly sessionId: string;
   readonly dir: string;
-  readonly uid?: number;
-  readonly gid?: number;
 }
 
 interface SessionEntry {
   readonly sessionId: string;
   readonly dir: string;
-  readonly uid?: number;
-  readonly gid?: number;
   lastAccessAt: number;
   activeCount: number;
 }
@@ -58,12 +53,8 @@ interface SessionEntry {
 export interface WorkspaceManagerOptions {
   readonly workRoot: string;
   readonly limits: SandboxLimits;
-  /** 容器内为 root 时开启真实 chown/chmod 0700 + spawn uid 隔离；本地非 root 默认关闭。 */
+  /** 过渡期保留字段（已忽略）：容器以非特权 501:501 + Landlock 隔离，不再使用 UID 池。 */
   readonly isolateUid?: boolean;
-  /** 仅测试用：在不调用 chown 的前提下演练 UID 池分配与回收逻辑。 */
-  readonly assignUidForTest?: boolean;
-  readonly uidBase?: number;
-  readonly gid?: number;
   readonly now?: () => number;
 }
 
@@ -188,83 +179,32 @@ export function measureWorkspaceUsage(
   return { totalBytes, fileCount };
 }
 
-/**
- * 在 Linux 容器 root 降权模式下，按 /proc 扫描并 SIGKILL 指定会话 UID 的全部残留进程
- * （即使子进程调用 os.setsid() 逃逸了进程组也能彻底清理，避免 UID 复用跨会话泄露）。
- */
-export function killProcessesByUid(uid: number | undefined): void {
-  if (uid === undefined || uid < 1000 || process.platform !== "linux") return;
-  let entries: string[];
-  try {
-    entries = readdirSync("/proc");
-  } catch {
-    return;
-  }
-  const myPid = process.pid;
-  for (const name of entries) {
-    if (!/^\d+$/.test(name)) continue;
-    const pid = Number(name);
-    if (pid <= 1 || pid === myPid) continue;
-    try {
-      const status = readFileSync(`/proc/${name}/status`, "utf8");
-      const m = /^Uid:\s*(\d+)/m.exec(status);
-      if (m && Number(m[1]) === uid) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // ESRCH 忽略
-        }
-      }
-    } catch {
-      // 进程已退出或不可读忽略
-    }
-  }
-}
-
 export class WorkspaceManager {
   readonly workRoot: string;
   readonly limits: SandboxLimits;
-  readonly isolateUid: boolean;
-  private readonly assignUid: boolean;
-  private readonly uidBase: number;
-  private readonly gid: number;
   private readonly now: () => number;
   private readonly sessions = new Map<string, SessionEntry>();
-  private readonly freeUids: number[] = [];
 
   constructor(options: WorkspaceManagerOptions) {
     this.workRoot = options.workRoot;
     this.limits = options.limits;
-    this.isolateUid = options.isolateUid ?? (typeof process.getuid === "function" && process.getuid() === 0);
-    this.assignUid = this.isolateUid || options.assignUidForTest === true;
-    this.uidBase = options.uidBase ?? 60_000;
-    this.gid = options.gid ?? 60_000;
     this.now = options.now ?? (() => Date.now());
     mkdirSync(this.workRoot, { recursive: true });
-    if (this.isolateUid) {
-      // 0711：禁止非特权会话 UID 列举 workRoot 发现其他活跃会话目录，但允许按路径进入自身 0700 目录
-      chmodSync(this.workRoot, 0o711);
-    }
-    if (this.assignUid) {
-      for (let i = 0; i < this.limits.maxSessions; i++) {
-        this.freeUids.push(this.uidBase + i);
-      }
-    }
   }
 
-  ensureSession(sessionId: string): SessionWorkspace {
-    const id = validateSessionId(sessionId);
+  ensureSession(scopeDir: string): SessionWorkspace {
+    const id = validateScopeDir(scopeDir);
     const ts = this.now();
     const existing = this.sessions.get(id);
     if (existing) {
       existing.lastAccessAt = ts;
       if (!existsSync(existing.dir)) {
-        this.prepareDir(existing.dir, existing.uid, existing.gid);
+        this.prepareDir(existing.dir);
       }
-      return { sessionId: existing.sessionId, dir: existing.dir, uid: existing.uid, gid: existing.gid };
+      return { sessionId: existing.sessionId, dir: existing.dir };
     }
 
-    // 先清理过期会话；若仍满，按 LRU 淘汰最久未用的空闲会话
+    // 先清理过期内存句柄；若仍满，按 LRU 淘汰最久未用的空闲句柄（绝不删磁盘持久化目录）
     this.cleanupExpired(ts);
     while (this.sessions.size >= this.limits.maxSessions) {
       if (!this.evictOldestIdle()) {
@@ -272,24 +212,17 @@ export class WorkspaceManager {
       }
     }
 
-    const uid = this.assignUid ? this.freeUids.shift() : undefined;
-    if (this.assignUid && uid === undefined) {
-      throw new SandboxFsError("quota_exceeded", "可用沙盒隔离槽位不足，请稍后再试");
-    }
-    const gid = this.assignUid ? this.gid : undefined;
     const dir = join(this.workRoot, id);
-    this.prepareDir(dir, uid, gid);
+    this.prepareDir(dir);
 
     const entry: SessionEntry = {
       sessionId: id,
       dir,
-      uid,
-      gid,
       lastAccessAt: ts,
       activeCount: 0,
     };
     this.sessions.set(id, entry);
-    return { sessionId: id, dir, uid, gid };
+    return { sessionId: id, dir };
   }
 
   markActive(sessionId: string): void {
@@ -308,13 +241,8 @@ export class WorkspaceManager {
     }
   }
 
-  alignOwnership(ws: SessionWorkspace, targetPath: string): void {
-    if (!this.isolateUid || ws.uid === undefined || ws.gid === undefined) return;
-    try {
-      chownSync(targetPath, ws.uid, ws.gid);
-    } catch {
-      // 仅在容器 root 降权模式下生效
-    }
+  alignOwnership(_ws: SessionWorkspace, _targetPath: string): void {
+    // 非特权 501:501 单用户 + Landlock 模式下无需 chown
   }
 
   assertWriteQuota(wsDir: string, targetAbsPath: string, nextBytes: number): void {
@@ -347,12 +275,13 @@ export class WorkspaceManager {
     }
   }
 
+  /** 仅回收过期的内存会话句柄，绝不 rmSync 持久化目录。 */
   cleanupExpired(nowMs = this.now()): number {
     let removed = 0;
     for (const [id, entry] of [...this.sessions.entries()]) {
       if (entry.activeCount > 0) continue;
       if (nowMs - entry.lastAccessAt > this.limits.workspaceTtlMs) {
-        this.deleteSession(id, entry);
+        this.sessions.delete(id);
         removed += 1;
       }
     }
@@ -360,17 +289,18 @@ export class WorkspaceManager {
   }
 
   /**
-   * 显式销毁会话：仅接受空闲会话（activeCount === 0），先杀尽该 UID 残留进程、再删除目录、最后归还 UID 槽位。
-   * 运行中的会话一律抛 session_busy（调用方映射 409，退避后重试）；未知 sessionId 幂等返回 false。
+   * 过渡期显式销毁会话（Task 3 删除 /session/destroy 端点时一并移除）。
+   * 活跃会话抛 session_busy；未知 sessionId 幂等返回 false。
    */
   destroySession(sessionId: string): boolean {
-    const id = validateSessionId(sessionId);
+    const id = validateScopeDir(sessionId);
     const entry = this.sessions.get(id);
     if (!entry) return false;
     if (entry.activeCount > 0) {
       throw new SandboxFsError("session_busy", "会话仍有运行中的命令或文件传输，暂不可销毁");
     }
-    this.deleteSession(id, entry);
+    rmSync(entry.dir, { recursive: true, force: true });
+    this.sessions.delete(id);
     return true;
   }
 
@@ -385,28 +315,11 @@ export class WorkspaceManager {
       }
     }
     if (!oldestId || !oldestEntry) return false;
-    this.deleteSession(oldestId, oldestEntry);
+    this.sessions.delete(oldestId);
     return true;
   }
 
-  private deleteSession(id: string, entry: SessionEntry): void {
-    // 必须先杀尽该 UID 全部残留进程、再彻底删除目录、最后归还 UID，防止跨会话泄露
-    if (this.isolateUid) {
-      killProcessesByUid(entry.uid);
-    }
-    rmSync(entry.dir, { recursive: true, force: true });
-    this.sessions.delete(id);
-    if (this.assignUid && entry.uid !== undefined) {
-      this.freeUids.push(entry.uid);
-      this.freeUids.sort((a, b) => a - b);
-    }
-  }
-
-  private prepareDir(dir: string, uid?: number, gid?: number): void {
+  private prepareDir(dir: string): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (this.isolateUid && uid !== undefined && gid !== undefined) {
-      chownSync(dir, uid, gid);
-      chmodSync(dir, 0o700);
-    }
   }
 }

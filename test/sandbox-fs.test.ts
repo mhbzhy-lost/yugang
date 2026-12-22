@@ -195,7 +195,7 @@ test("ReDoS 嵌套量词/交替分支/反向引用/可选链拦截与二进制�
   assert.equal(g.matches.length, 0);
 });
 
-test("配额限制、UID 池独立分配与 TTL/LRU 清理", (t) => {
+test("配额限制与 TTL/LRU 仅清内存 Map 绝不误删持久化会话目录", (t) => {
   const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-quota-"));
   t.after(() => rmSync(workRoot, { recursive: true, force: true }));
 
@@ -203,19 +203,13 @@ test("配额限制、UID 池独立分配与 TTL/LRU 清理", (t) => {
   const manager = new WorkspaceManager({
     workRoot,
     limits: TEST_LIMITS,
-    isolateUid: false,
-    assignUidForTest: true,
-    uidBase: 60000,
-    gid: 60000,
     now: () => nowMs,
   });
 
-  const wsA = manager.ensureSession(SID_A);
+  const wsA = manager.ensureSession("qq_group_1001");
   nowMs += 1000;
-  const wsB = manager.ensureSession(SID_B);
-  assert.notEqual(wsA.uid, wsB.uid);
-  assert.equal(wsA.uid, 60000);
-  assert.equal(wsB.uid, 60001);
+  const wsB = manager.ensureSession("qq_group_1002");
+  assert.notEqual(wsA.dir, wsB.dir);
 
   // 单会话字节上限 4096
   assert.throws(
@@ -232,20 +226,23 @@ test("配额限制、UID 池独立分配与 TTL/LRU 清理", (t) => {
     (err: unknown) => err instanceof SandboxFsError && err.code === "quota_exceeded",
   );
 
-  // 标记 A 为活跃，创建第 3 个会话（maxSessions=2）时应 LRU 淘汰空闲的 B 并复用 B 的 UID
-  manager.markActive(SID_A);
+  // 标记 A 为活跃，创建第 3 个会话（maxSessions=2）时 LRU 仅淘汰内存句柄，绝不删 wsB 持久化目录
+  sandboxWriteFile(wsB, { path: "keep.txt", content: "persist" }, TEST_LIMITS, manager);
+  manager.markActive("qq_group_1001");
   nowMs += 1000;
-  const wsC = manager.ensureSession(SID_C);
+  const wsC = manager.ensureSession("qq_group_1003");
   assert.equal(existsSync(wsA.dir), true);
-  assert.equal(existsSync(wsB.dir), false);
-  assert.equal(wsC.uid, 60001);
-  manager.markIdle(SID_A);
+  assert.equal(existsSync(wsB.dir), true, "LRU 淘汰绝不得 rmSync 持久化会话目录");
+  assert.equal(readFileSync(join(wsB.dir, "keep.txt"), "utf8"), "persist");
+  assert.equal(existsSync(wsC.dir), true);
+  manager.markIdle("qq_group_1001");
 
-  // 超过 TTL 后清理全部空闲会话
+  // 超过 TTL 后 cleanupExpired 仅清理内存 Map，绝不删持久化目录
   nowMs += TEST_LIMITS.workspaceTtlMs + 1;
-  manager.cleanupExpired(nowMs);
-  assert.equal(existsSync(wsA.dir), false);
-  assert.equal(existsSync(wsC.dir), false);
+  const removed = manager.cleanupExpired(nowMs);
+  assert.equal(removed, 2);
+  assert.equal(existsSync(wsA.dir), true, "TTL 清理绝不得 rmSync 持久化会话目录");
+  assert.equal(existsSync(wsC.dir), true, "TTL 清理绝不得 rmSync 持久化会话目录");
 });
 
 test("二进制 write/read 往返字节一致，单文件上限与工作区总配额分别封顶", (t) => {

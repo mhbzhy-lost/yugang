@@ -4,6 +4,8 @@
  * 零第三方依赖、零跨目录 import；直接 `node src/sandbox/server.ts` 启动。
  */
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -13,7 +15,7 @@ import {
   loadSandboxPolicy,
   resolveSandboxConfigPath,
   validateExecRequest,
-  validateSessionId,
+  validateScopeDir,
 } from "./policy.ts";
 import { SandboxFsError, WorkspaceManager } from "./workspace.ts";
 import {
@@ -204,10 +206,13 @@ export interface CreateSandboxServerOptions {
   readonly binDir: string;
   readonly workRoot: string;
   readonly bashPath?: string;
+  /** Linux 容器内静态编译的 landlock-exec 路径。 */
+  readonly landlockBin?: string;
+  /** 过渡期保留字段（已忽略）。 */
   readonly isolateUid?: boolean;
   /**
    * 是否允许来自本容器自身网卡/回环（127.0.0.1 / ::1 / 本机 eth0）的 API 请求。
-   * 生产容器默认 false（防沙盒内 python3 经回环直打 sidecar 绕过跨会话 UID 隔离）；
+   * 生产容器默认 false（防沙盒内 python3 经回环直打 sidecar 绕过跨会话隔离）；
    * 仅本地单测设为 true。
    */
   readonly allowLocalOrigin?: boolean;
@@ -218,10 +223,10 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
   manager: WorkspaceManager;
   close: () => Promise<void>;
 } {
-  const { policy, binDir, workRoot, bashPath, isolateUid } = options;
+  const { policy, binDir, workRoot, bashPath, landlockBin } = options;
   const allowLocalOrigin = options.allowLocalOrigin === true;
   const localIps = allowLocalOrigin ? undefined : collectLocalAddresses();
-  const manager = new WorkspaceManager({ workRoot, limits: policy.limits, isolateUid });
+  const manager = new WorkspaceManager({ workRoot, limits: policy.limits });
   const maxBodyBytes = Math.max(policy.limits.maxScriptBytes * 2, 131_072);
   const maxImportBytes = resolveMaxImportBytes(policy.limits);
   let inFlightExec = 0;
@@ -302,6 +307,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
             binDir,
             manager,
             bashPath,
+            landlockBin,
             signal: ac.signal,
           });
           sendJson(res, 200, result);
@@ -314,7 +320,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
 
       if (pathname === "/fs/read") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const sessionId = validateSessionId(body["sessionId"]);
+        const sessionId = validateScopeDir(body["scopeDir"] ?? body["sessionId"]);
         if (typeof body["path"] !== "string") {
           sendJson(res, 400, { error: "bad_path", message: "path 必须是字符串" });
           return;
@@ -336,7 +342,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
 
       if (pathname === "/fs/write") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const sessionId = validateSessionId(body["sessionId"]);
+        const sessionId = validateScopeDir(body["scopeDir"] ?? body["sessionId"]);
         if (typeof body["path"] !== "string" || typeof body["content"] !== "string") {
           sendJson(res, 400, { error: "bad_request", message: "path 与 content 必须是字符串" });
           return;
@@ -349,7 +355,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
 
       if (pathname === "/fs/edit") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const sessionId = validateSessionId(body["sessionId"]);
+        const sessionId = validateScopeDir(body["scopeDir"] ?? body["sessionId"]);
         if (
           typeof body["path"] !== "string" ||
           typeof body["oldText"] !== "string" ||
@@ -380,7 +386,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
 
       if (pathname === "/fs/grep") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const sessionId = validateSessionId(body["sessionId"]);
+        const sessionId = validateScopeDir(body["scopeDir"] ?? body["sessionId"]);
         if (typeof body["pattern"] !== "string") {
           sendJson(res, 400, { error: "bad_request", message: "pattern 必须是字符串" });
           return;
@@ -415,7 +421,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
 
       // 原生二进制写入：sessionId/path 走 query，body 为原始字节（不经 JSON/base64 膨胀）
       if (pathname === "/fs/write-binary") {
-        const sessionId = validateSessionId(url.searchParams.get("sessionId"));
+        const sessionId = validateScopeDir(url.searchParams.get("scopeDir") ?? url.searchParams.get("sessionId"));
         const path = url.searchParams.get("path");
         if (path === null || path.trim().length === 0) {
           sendJson(res, 400, { error: "bad_path", message: "path 不能为空" });
@@ -444,7 +450,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
       // 原生二进制读取：响应体为原始字节，路径与字节数经 x-sandbox-path / x-sandbox-bytes 响应头回传
       if (pathname === "/fs/read-binary") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const sessionId = validateSessionId(body["sessionId"]);
+        const sessionId = validateScopeDir(body["scopeDir"] ?? body["sessionId"]);
         if (typeof body["path"] !== "string" || body["path"].trim().length === 0) {
           sendJson(res, 400, { error: "bad_path", message: "path 必须是非空字符串" });
           return;
@@ -472,10 +478,10 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
         return;
       }
 
-      // 显式销毁会话：空闲会话回收目录与 UID 槽位；运行中 409 session_busy；未知会话幂等 destroyed:false
+      // 显式销毁会话：空闲会话回收目录；运行中 409 session_busy；未知会话幂等 destroyed:false
       if (pathname === "/session/destroy") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const sessionId = validateSessionId(body["sessionId"]);
+        const sessionId = validateScopeDir(body["scopeDir"] ?? body["sessionId"]);
         const destroyed = manager.destroySession(sessionId);
         sendJson(res, 200, { sessionId, destroyed });
         return;
@@ -502,7 +508,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
         sendJson(res, 400, { error: err.code, message: err.message });
         return;
       }
-      if (err instanceof Error && (err.message.includes("sessionId") || err.message.includes("command") || err.message.includes("files") || err.message.includes("文件名") || err.message.includes("大小超限") || err.message.includes("timeoutMs") || err.message.includes("请求体"))) {
+      if (err instanceof Error && (err.message.includes("scopeDir") || err.message.includes("sessionId") || err.message.includes("command") || err.message.includes("files") || err.message.includes("文件名") || err.message.includes("大小超限") || err.message.includes("timeoutMs") || err.message.includes("请求体"))) {
         sendJson(res, 400, { error: "bad_request", message: err.message });
         return;
       }
@@ -529,10 +535,25 @@ if (isMainEntry()) {
   const configPath = resolveSandboxConfigPath(process.env);
   const policy = loadSandboxPolicy(configPath);
   const binParent = process.env["SANDBOX_BIN_PARENT"]?.trim() || "/run/sandbox";
-  const workRoot = process.env["SANDBOX_WORK_ROOT"]?.trim() || "/tmp/ws";
+  const workRoot = process.env["SANDBOX_WORK_ROOT"]?.trim() || "/sandbox";
   const port = Number(process.env["SANDBOX_PORT"] ?? "8090");
+  const envLandlock = process.env["SANDBOX_LANDLOCK_BIN"]?.trim();
+  const landlockBin = envLandlock || (process.platform === "linux" ? "/usr/local/bin/landlock-exec" : undefined);
+  if (process.platform === "linux") {
+    if (!landlockBin || !existsSync(landlockBin)) {
+      console.error(`[sandbox] fail-closed: missing landlock-exec (${landlockBin ?? "unset"})`);
+      process.exit(126);
+    }
+    try {
+      const probe = execFileSync(landlockBin, ["--probe"], { encoding: "utf8" }).trim();
+      console.log(`[sandbox] ${probe}`);
+    } catch (err) {
+      console.error(`[sandbox] fail-closed: landlock-exec --probe failed: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(126);
+    }
+  }
   const binDir = buildWhitelistBinDir(policy, binParent);
-  const { server, close } = createSandboxServer({ policy, binDir, workRoot });
+  const { server, close } = createSandboxServer({ policy, binDir, workRoot, landlockBin });
 
   server.listen(port, "0.0.0.0", () => {
     const tools = Object.keys(policy.tools).sort().join(", ");

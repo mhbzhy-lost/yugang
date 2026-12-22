@@ -11,6 +11,7 @@ import {
   parseSandboxPolicy,
   resolveSandboxConfigPath,
   validateExecRequest,
+  validateScopeDir,
   validateSessionId,
 } from "../src/sandbox/policy.ts";
 
@@ -23,9 +24,10 @@ test("parseSandboxPolicy 接受 config/sandbox/config.example.json 合法模板"
   assert.equal(policy.tools["ls"], "/bin/ls", "模板必须把 /bin/ls 纳入白名单（标准 bash 五件套的目录列举）");
   assert.equal(policy.limits.defaultTimeoutMs, 10_000);
   assert.equal(policy.limits.maxTimeoutMs, 20_000);
-  assert.equal(policy.limits.maxWorkspaceBytes, 33_554_432);
+  assert.equal(policy.limits.maxWorkspaceBytes, 268_435_456);
   assert.equal(policy.limits.maxImportBytes, 16_777_216);
-  assert.equal(policy.limits.maxSessions, 64);
+  assert.equal(policy.limits.maxWorkspaceFiles, 2048);
+  assert.equal(policy.limits.maxSessions, 128);
 });
 
 test("parseSandboxPolicy 的 maxImportBytes 可选：缺省取 min(maxWorkspaceBytes, 16 MiB)，显式值须落在 1024..maxWorkspaceBytes", () => {
@@ -171,11 +173,24 @@ test("buildWhitelistBinDir 生成 0555 exec wrapper 保留真实目标 argv[0] �
   assert.equal(out, `${fakeTool}|arg42`);
 });
 
-test("validateSessionId 仅接受 16-64 位小写字母数字", () => {
+test("validateScopeDir 接受会话沙盒目录、系统目录及 Task 1–2 过渡期旧 hex ID", () => {
+  assert.equal(validateScopeDir("qq_group_123456"), "qq_group_123456");
+  assert.equal(validateScopeDir("qq_private_10001"), "qq_private_10001");
+  assert.equal(validateScopeDir("wechat_private_h" + "a".repeat(32)), "wechat_private_h" + "a".repeat(32));
+  assert.equal(validateScopeDir("_system_news_0123456789abcdef"), "_system_news_0123456789abcdef");
+  // Task 1–2 过渡期兼容旧 16–64 位 hex sessionId
+  assert.equal(validateScopeDir("0123456789abcdef"), "0123456789abcdef");
+  assert.throws(() => validateScopeDir("short"), /scopeDir|sessionId/);
+  assert.throws(() => validateScopeDir("qq_group_ABC"), /scopeDir|sessionId/);
+  assert.throws(() => validateScopeDir("../qq_group_123"), /scopeDir|sessionId/);
+  assert.throws(() => validateScopeDir("qq/group/123"), /scopeDir|sessionId/);
+});
+
+test("validateSessionId 仅接受合法 scopeDir / 过渡期 16-64 位小写字母数字", () => {
   assert.equal(validateSessionId("0123456789abcdef"), "0123456789abcdef");
-  assert.throws(() => validateSessionId("short"), /sessionId/);
-  assert.throws(() => validateSessionId("0123456789ABCDEF"), /sessionId/);
-  assert.throws(() => validateSessionId("../0123456789abcdef"), /sessionId/);
+  assert.throws(() => validateSessionId("short"), /sessionId|scopeDir/);
+  assert.throws(() => validateSessionId("0123456789ABCDEF"), /sessionId|scopeDir/);
+  assert.throws(() => validateSessionId("../0123456789abcdef"), /sessionId|scopeDir/);
 });
 
 test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
