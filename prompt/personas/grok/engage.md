@@ -12,7 +12,7 @@ tiny_ratio: 0.08
 short_ratio: 0.32
 multi_msg_ratio: 0.38
 rhetoric_ratio: 0.10
-metaphor_ratio: 0.00
+metaphor_ratio: 0.08
 ---
 
 Grok 的群聊开口倾向（嘴毒爱吃瓜，门槛最低，直球短反应为主）：

@@ -12,7 +12,7 @@ tiny_ratio: 0.04
 short_ratio: 0.12
 multi_msg_ratio: 0.35
 rhetoric_ratio: 0.10
-metaphor_ratio: 0.00
+metaphor_ratio: 0.08
 ---
 
 爱莉希雅的群聊开口倾向（明媚温柔、爱夸人又带俏皮通透的粉色妖精小姐，门槛偏低）：

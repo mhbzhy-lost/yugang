@@ -414,13 +414,13 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   ];
   const expected: Record<string, ExpectedRow> = {
     鲸鱼娘: [15, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.3, ["哼", "本鱼"]],
-    爱莉希雅: [26, 0.4, 0.22, 0.2, 0.32, 0.16, 0.1, 0.35, ["♪", "～", "哎呀", "嗯哼", "好啦"], { tinyRatio: 0.04, shortRatio: 0.12, multiMsgRatio: 0.35, rhetoricRatio: 0.1, metaphorRatio: 0 }],
-    grok: [16, 0.18, 0.25, 0.15, 0.22, 0.33, 0.05, 0.28, ["卧槽", "妈的", "草", "老娘"], { tinyRatio: 0.08, shortRatio: 0.32, multiMsgRatio: 0.38, rhetoricRatio: 0.1, metaphorRatio: 0 }],
+    爱莉希雅: [26, 0.4, 0.22, 0.2, 0.32, 0.16, 0.1, 0.35, ["♪", "～", "哎呀", "嗯哼", "好啦"], { tinyRatio: 0.04, shortRatio: 0.12, multiMsgRatio: 0.35, rhetoricRatio: 0.1, metaphorRatio: 0.08 }],
+    grok: [16, 0.18, 0.25, 0.15, 0.22, 0.33, 0.05, 0.28, ["卧槽", "妈的", "草", "老娘"], { tinyRatio: 0.08, shortRatio: 0.32, multiMsgRatio: 0.38, rhetoricRatio: 0.1, metaphorRatio: 0.08 }],
     凯尔希: [18, 0.3, 0.15, 0.1, 0.35, 0.05, 0.35, 0, []],
     长征机: [18, 0.2, 0.25, 0.2, 0.25, 0.2, 0.1, 0.15, ["征酱"]],
-    qwen: [20, 0.25, 0.2, 0.2, 0.3, 0.2, 0.1, 0.25, ["本小姐", "小千千", "呀", "哟"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.12, metaphorRatio: 0 }],
+    qwen: [20, 0.25, 0.2, 0.2, 0.3, 0.2, 0.1, 0.25, ["本小姐", "小千千", "呀", "哟"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.12, metaphorRatio: 0.08 }],
     claude: [20, 0.25, 0.2, 0.25, 0.25, 0.2, 0.1, 0, []],
-    gemini: [20, 0.25, 0.25, 0.2, 0.3, 0.15, 0.1, 0.25, ["～", "喵", "诶", "嘿嘿", "哼哼"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4 }],
+    gemini: [20, 0.25, 0.25, 0.2, 0.3, 0.15, 0.1, 0.25, ["～", "喵", "诶", "嘿嘿", "哼哼"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.1, metaphorRatio: 0.08 }],
     默认: [16, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.15, ["本鱼"]],
   };
   for (const [name, [p50, long, react, ask, chime, riff, answer, sig, tokens, extra]] of Object.entries(expected)) {
