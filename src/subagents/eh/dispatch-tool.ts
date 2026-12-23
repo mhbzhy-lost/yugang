@@ -358,12 +358,16 @@ async function deliverEhJobFiles(
     chatKey,
   });
   if (sendable.length === 0) return none;
-  try {
-    await deps.deliverOutbound(targetConvId, buildOutboundFilePayloads(sendable, { keyPrefix: `eh-job-file:${jobId}`, at: Date.now() }));
-  } catch (error) {
-    console.warn(`[fish] eh job ${jobId} 文件直发失败，降级为仅落盘提示：${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
-    return none;
+  const payloads = buildOutboundFilePayloads(sendable, { keyPrefix: `eh-job-file:${jobId}`, at: Date.now() });
+  const delivered: string[] = [];
+  for (let i = 0; i < payloads.length; i += 1) {
+    try {
+      await deps.deliverOutbound(targetConvId, [payloads[i]!]);
+      delivered.push(sendable[i]!);
+    } catch (error) {
+      console.warn(`[fish] eh job ${jobId} 文件直发失败（${sendable[i]}），降级为仅落盘提示：${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+    }
   }
-  const deliveredSet = new Set(sendable);
-  return { delivered: sendable, remaining: all.filter((path) => !deliveredSet.has(path)) };
+  const deliveredSet = new Set(delivered);
+  return { delivered, remaining: all.filter((path) => !deliveredSet.has(path)) };
 }

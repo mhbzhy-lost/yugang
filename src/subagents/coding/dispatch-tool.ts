@@ -251,8 +251,14 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
         }
       }
 
-      // 5b. 宿主上下文信封（本轮引用原文 + 近期原话）：Coding 直通没有有网通用浏览器，EH 链接无需脱敏
-      const envelope = snapshotDispatchContextEnvelope({ chatKey, round, roundQuotedTextOf: deps.roundQuotedTextOf, recentMessagesOf: deps.recentMessagesOf });
+      // 5b. 宿主上下文信封（本轮引用原文 + 近期原话）：Coding 工具链固定含 browser，必须脱敏 EH 链接防旁路
+      const envelope = snapshotDispatchContextEnvelope({
+        chatKey,
+        round,
+        roundQuotedTextOf: deps.roundQuotedTextOf,
+        recentMessagesOf: deps.recentMessagesOf,
+        redactEhLinks: true,
+      });
 
       // 6. 共享单飞锁 → 入队（入队抛错必释锁）
       const trigger = deps.triggerOf?.(round);

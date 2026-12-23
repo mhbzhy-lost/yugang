@@ -1073,3 +1073,22 @@ test("dispatch_coding 上下文信封：宿主未注入信封依赖时 RunCoding
   assert.equal(seen!.quoted, undefined);
   assert.equal(seen!.recentMessages, undefined);
 });
+
+test("dispatch_coding 上下文信封：脱敏引用原文与近期原话中的 EH 链接，防止流入无 EH 围栏的 browser", async () => {
+  let seen: RunCodingTurnInput | undefined;
+  const fx = makeFixture({
+    runner: async (input) => {
+      seen = input;
+      return okResult();
+    },
+  });
+  Object.assign(fx.deps, {
+    roundQuotedTextOf: (round: unknown) => (round === fx.round ? "甲: https://exhentai.org/g/123/abc/ 看看" : undefined),
+    recentMessagesOf: () => ["乙: e-hentai.org/g/456/def/ 也看看"],
+  });
+  const out = await runTool(fx, { task: "写个脚本解析一下" });
+  assert.equal(out.isError, false);
+  await waitFor(() => fx.settles.length === 1, "派单收尾");
+  assert.ok(!seen!.quoted!.text!.includes("exhentai.org"), "引用原文 EH 链接应脱敏");
+  assert.ok(!seen!.recentMessages![0]!.includes("e-hentai.org"), "近期原话裸域名 EH 链接应脱敏");
+});

@@ -9,7 +9,7 @@
  *  - 任何依赖抛错 / 缺失都安全降级为空，绝不阻断派单。
  */
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
-import { BIDI_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
+import { BIDI_RE, redactSecrets, ZERO_WIDTH_RE } from "../lib/redact.ts";
 
 /** 近期群聊原话缺省条数。 */
 export const DISPATCH_RECENT_MESSAGES_DEFAULT = 6;
@@ -24,18 +24,19 @@ export interface DispatchContextEnvelope {
 }
 
 const CONTROL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
-/** EH 站点链接（两域名及子域，直到首个空白 / 未配对的右括号 / 引号为止）。 */
-const EH_LINK_RE = /https?:\/\/(?:[a-z0-9-]+\.)*(?:e-hentai\.org|exhentai\.org)\b(?:[^\s<>"'（）()】」』]*|\([^()\s]*\))*/gi;
+/** EH 站点链接（带 scheme 或裸域名，覆盖两域名及子域，避免误伤 fake-e-hentai.org）。 */
+const EH_LINK_RE = /(?:https?:\/\/|(?<![a-z0-9.-]))(?:[a-z0-9-]+\.)*(?:e-hentai\.org|exhentai\.org)\b(?:[^\s<>"'（）()】」』]*|\([^()\s]*\))*/gi;
 export const EH_LINK_REDACTED = "[EH链接已省略]";
 
-/** 不可信文本基础清洗（保留换行）。 */
+/** 不可信文本基础清洗（脱敏 + 保留换行）。 */
 export function cleanEnvelopeText(raw: string): string {
-  return neutralizeSpoofedHostTags(raw)
+  const cleaned = neutralizeSpoofedHostTags(redactSecrets(raw))
     .replace(BIDI_RE, "")
     .replace(ZERO_WIDTH_RE, "")
     .replace(CONTROL_RE, "")
     .replace(/\r\n?/g, "\n")
     .trim();
+  return redactSecrets(cleaned);
 }
 
 function truncateCodePoints(text: string, max: number): string {

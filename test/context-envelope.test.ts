@@ -133,3 +133,19 @@ test("接线守卫：roundQuotedTextOf 贯穿 FishOptions → ToolPackageDeps �
   assert.match(rounds, /roundQuotedText\.delete\(subId\)/, "轮 finally 清理");
   assert.equal(rounds.split("? { quotedText").length - 1, 2, "answer 轮与 shard 轮都登记");
 });
+
+test("snapshotDispatchContextEnvelope：redactEhLinks 同时脱敏裸域名 EH 链接且不误伤相似域名，cleanEnvelopeText 脱敏凭据", () => {
+  const env = snapshotDispatchContextEnvelope({
+    chatKey: "qq:group:1",
+    round: "r1",
+    roundQuotedTextOf: () => "甲: 看看 e-hentai.org/g/123/abc/ 和 exhentai.org/s/def/1-1 以及 fake-e-hentai.org/ok 还有 sk-1234567890abcdef1234567890abcdef",
+    recentMessagesOf: () => ["乙: Bearer secret_token_1234567890abcd 和 e-hentai.org"],
+    redactEhLinks: true,
+  })!;
+  assert.ok(!env.quotedText!.includes("e-hentai.org/g/123"), "裸域名 e-hentai 应脱敏");
+  assert.ok(!env.quotedText!.includes("exhentai.org/s/def"), "裸域名 exhentai 应脱敏");
+  assert.ok(env.quotedText!.includes("fake-e-hentai.org/ok"), "相似域名不应误伤");
+  assert.ok(!env.quotedText!.includes("sk-1234567890abcdef1234567890abcdef"), "API Key 应脱敏");
+  assert.ok(!env.recentMessages![0]!.includes("secret_token_1234567890abcd"), "Bearer token 应脱敏");
+  assert.ok(!env.recentMessages![0]!.includes("e-hentai.org"), "近期原话裸域名 EH 应脱敏");
+});
