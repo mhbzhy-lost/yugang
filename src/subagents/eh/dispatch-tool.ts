@@ -35,6 +35,7 @@ import { isAllowedEhHost } from "../../tools/eh_browse/eh-http.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import { parseEhGalleryUrl, parseEhReaderUrl } from "../../tools/eh_browse/parser.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
+import { DEFAULT_LIMITS, resolveOutboundTarget, validateMedia } from "../../egress/policy.ts";
 import { buildOutboundFilePayloads, filterOutboundFiles } from "./outbound-files.ts";
 import { snapshotDispatchContextEnvelope, type DispatchContextEnvelope } from "../context-envelope.ts";
 import type { SubagentModelRef, SubagentStatus } from "../types.ts";
@@ -44,6 +45,47 @@ import { EH_SUBAGENT_FAILURE_MAX, EH_SUBAGENT_KIND, EH_SUBAGENT_TIMEOUT_MS, runE
 export interface DispatchEhArgs {
   task: string;
   url?: string;
+  /** 本轮真实附图（`inbound/*`，≤5 张）：必须与 `roundMediaRefsOf(round)` 取交集再触盘核验（fail-closed），通过后作为 `images` 供 saucenao 反查。 */
+  refs?: readonly string[];
+}
+
+/** 单次 EH 派单最多带几张附图。 */
+export const EH_DISPATCH_MAX_REFS = 5;
+/** 附图只收安全形状的 `inbound/` 直系图片文件（拒 `..`、子目录、`gen/`、`browser/` 与非图片后缀）。 */
+const EH_DISPATCH_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|gif|webp|bmp)$/i;
+
+/**
+ * 附图围栏（fail-closed，纯同步）：>5 张拒；每张须为安全形状的 `inbound/<file>`、必须命中本轮真实附图凭据 `roundMediaRefsOf(round)`
+ *（宿主没注入 roundMediaRefsOf 时任何 refs 都拒）、再经 `resolveOutboundTarget` 双根解析 + `validateMedia`（存在 / 非软链 / 图片魔数 / 不超限）核验。
+ * 任一违规返回 undefined（调用方同步拒 `eh_dispatch_bad_ref`），通过则返回去重保序的相对路径。
+ */
+export function fenceEhDispatchRefs(
+  rawRefs: readonly unknown[] | undefined,
+  opts: { round: unknown; deps: Pick<DispatchEhDeps, "roundMediaRefsOf" | "mediaRoot" | "sandboxRoot" | "chatKeyOf">; chatKey: string },
+): string[] | undefined {
+  const list = Array.isArray(rawRefs) ? rawRefs : [];
+  if (list.length === 0) return [];
+  if (list.length > EH_DISPATCH_MAX_REFS) return undefined;
+  const roundRefs = opts.deps.roundMediaRefsOf?.(opts.round);
+  if (!roundRefs) return undefined;
+  const allowed = new Set(roundRefs.filter((ref): ref is string => typeof ref === "string"));
+  const out: string[] = [];
+  for (const raw of list) {
+    if (typeof raw !== "string" || !EH_DISPATCH_REF_RE.test(raw.trim())) return undefined;
+    const ref = raw.trim();
+    // 不在本轮真实附图凭据内 → 整单拒（fail-closed，绝不静默忽略某一张）；重复项去重
+    if (!allowed.has(ref)) return undefined;
+    if (out.includes(ref)) continue;
+    const target = resolveOutboundTarget({
+      ...(opts.deps.sandboxRoot !== undefined ? { sandboxRoot: opts.deps.sandboxRoot } : {}),
+      mediaRoot: opts.deps.mediaRoot,
+      chatKey: opts.chatKey,
+      relPath: ref,
+    });
+    if (!target.ok || validateMedia(ref, { mediaRoot: target.root, maxMediaBytes: DEFAULT_LIMITS.maxMediaBytes }) !== null) return undefined;
+    out.push(ref);
+  }
+  return out;
 }
 
 export const EH_DISPATCH_TASK_MAX = 1000;
@@ -191,6 +233,10 @@ export async function executeEhDispatch(
     const text = say(CHAT_UNKNOWN_KEY);
     throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
   }
+  // 5a. 附图围栏（fail-closed）：refs 必须是本轮真实附过的 inbound/* 图片（与 roundMediaRefsOf 取交集）并触盘核验
+  const images = fenceEhDispatchRefs(args.refs, { round, deps, chatKey });
+  if (!images) throw new Error(say("eh_dispatch_bad_ref"));
+
   // 5b. 宿主上下文信封（本轮引用原文 + 近期原话）必须在同步阶段抓取（原轮收尾后轮级登记即清空）；EH 管家只经 eh_browse 出网，不脱敏 EH 链接
   const contextEnvelope = snapshotDispatchContextEnvelope({ chatKey, round, roundQuotedTextOf: deps.roundQuotedTextOf, recentMessagesOf: deps.recentMessagesOf });
 
@@ -222,6 +268,7 @@ export async function executeEhDispatch(
         task,
         ...(url !== undefined ? { url } : {}),
         ...(contextEnvelope ? { contextEnvelope } : {}),
+        ...(images.length > 0 ? { images } : {}),
         signal: handle.signal,
         deps,
         systemPrompt: bundle.systemPrompt,

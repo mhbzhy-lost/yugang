@@ -14,6 +14,8 @@
   "research_eh_mode_required": "起始网址 {{url}} 是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh",
   "research_eh_task": "EH 任务写一句清楚的话（1–1000 字）",
   "research_eh_task_long": "EH 任务描述太长了，1000 字以内",
+  "research_refs_eh_only": "附图 refs 只有 EH 模式能用（以图反查出处）：要去掉 refs，或把 mode 改为 eh",
+  "research_eh_bad_ref": "refs 里的附图路径用不了：只能填本轮群友真实发过的图片（inbound/… 开头，最多 5 张），不能填 gen/、其它目录或手写路径",
   "research_eh_url_bad": "EH 起点链接 {{url}} 用不了：只能给 1 条 EH 画廊（/g/…）或阅读页（/s/…）链接，或不给链接按关键词搜",
   "research_eh_disabled": "EH 浏览总开关当前已关闭",
   "research_eh_no_model": "EH 管家模型没配置好",

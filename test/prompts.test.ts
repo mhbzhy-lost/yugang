@@ -1407,3 +1407,21 @@ function referencedMessageKeys(source: string): string[] {
   }
   return [...keys];
 }
+
+test("4 份 dispatch_*/TOOL.md 统一四段式能力契约：四个固定小节齐全且有序，不含层间优先级套话与死占位符", () => {
+  const sections = ["## 能做什么 / 不能做什么", "## 成品由谁发", "## 宿主会自动带什么", "## 派单时你必须写清什么"];
+  for (const name of ["dispatch_research", "dispatch_draw", "dispatch_coding", "dispatch_meme_ingest"]) {
+    const text = readFileSync(new URL(`../src/tools/${name}/TOOL.md`, import.meta.url), "utf8");
+    const positions = sections.map((h) => text.indexOf(h));
+    for (const [i, pos] of positions.entries()) assert.ok(pos >= 0, `${name}/TOOL.md 缺小节：${sections[i]}`);
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions, `${name}/TOOL.md 四节顺序固定`);
+    assert.equal(/优先于|叠加生效|另见|见 .* 层/.test(text), false, `${name}/TOOL.md 不得含层间优先级 / 转指套话`);
+    assert.equal(text.includes("{{"), false, `${name}/TOOL.md 不得含死占位符`);
+    assert.ok(text.length < 2500, `${name}/TOOL.md 保持紧凑`);
+    assert.match(text, /job_control/, `${name}/TOOL.md 点明在途查询入口`);
+  }
+  const research = readFileSync(new URL("../src/tools/dispatch_research/TOOL.md", import.meta.url), "utf8");
+  assert.ok(research.includes("`refs` 仅 EH 模式") && research.includes("用图反查"), "research 契约点明 refs 仅 EH 模式反查");
+  const coding = readFileSync(new URL("../src/tools/dispatch_coding/TOOL.md", import.meta.url), "utf8");
+  assert.ok(coding.includes("不能把非图片文件") && coding.includes("Markdown 卡片"), "coding 契约点明不发非图片文件、成品为卡片");
+});

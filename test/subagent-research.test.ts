@@ -14,9 +14,9 @@
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
@@ -1856,4 +1856,75 @@ test("派单上下文信封 · 安全降级：信封依赖抛错照常受理派�
   });
   const out = text(await createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!.execute({ task: "查一下", mode: "general" } as never, apiFor(fixture.conversationId), ctx()));
   assert.equal(out, RECEIPTS["research_dispatch_accepted"]);
+});
+
+
+// ───────────────────────── dispatch_research(mode="eh") 的 refs：以图反查（fail-closed） ─────────────────────────
+const DISPATCH_MESSAGES = JSON.parse(readFileSync(new URL("../src/tools/dispatch_research/messages.json", import.meta.url), "utf8")) as Record<string, string>;
+const REFS_ONLY = DISPATCH_MESSAGES["research_refs_eh_only"]!;
+const REFS_BAD = DISPATCH_MESSAGES["research_eh_bad_ref"]!;
+assert.ok(REFS_ONLY && REFS_BAD, "messages.json 必须有 research_refs_eh_only / research_eh_bad_ref");
+
+/** 在 <mediaRoot>/.chat-sandbox/qq_group_1/ 下放一张真 PNG，返回相对路径。 */
+function putInboundPng(mediaRoot: string, rel: string): string {
+  const full = join(mediaRoot, ".chat-sandbox", "qq_group_1", rel);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, EH_PNG);
+  return rel;
+}
+
+test("dispatch_research refs · 非 EH 模式同步拒 research_refs_eh_only（显式 general / 缺省皆拒），不占槽、零网络", async () => {
+  const fixture = makeFixture({ replies: { research: [researchText("ok")] }, deps: { roundMediaRefsOf: () => ["inbound/pic.jpg"] } as never });
+  const tool = createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!;
+  assert.equal(await rejection(() => tool.execute({ task: "看看这个", mode: "general", refs: ["inbound/pic.jpg"] } as never, apiFor(fixture.conversationId), ctx())), REFS_ONLY);
+  assert.equal(await rejection(() => tool.execute({ task: "看看这个", refs: ["inbound/pic.jpg"] } as never, apiFor(fixture.conversationId), ctx())), REFS_ONLY);
+  // refs 为空数组等同没传：普通调研照常受理
+  assert.equal(text(await tool.execute({ task: "看看这个", mode: "general", refs: [] } as never, apiFor(fixture.conversationId), ctx())), RECEIPTS["research_dispatch_accepted"]);
+  await waitFor(() => fixture.settled.length === 1, "调研任务收尾");
+  assert.notEqual(RECEIPTS["research_dispatch_accepted"], REFS_ONLY);
+  assert.match(REFS_ONLY, /eh|EH/, "文案点明只有 EH 模式能用 refs");
+});
+
+test("dispatch_research refs · EH 模式：本轮真实附图（roundMediaRefsOf 命中 + 围栏 + 魔数核验）作为 images 进 EH 任务帧「附图」块，供 saucenao 反查", async () => {
+  const mediaRoot = mkdtempSync(join(WORK, "refs-"));
+  try {
+    const rel = putInboundPng(mediaRoot, "inbound/pic.jpg");
+    const fixture = makeFixture({ replies: { eh: [ehText("ok")] }, deps: { mediaRoot, roundMediaRefsOf: (round: unknown) => (round === "round-1" ? [rel, "inbound/other.png"] : undefined) } as never });
+    const out = text(await createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!.execute({ task: "找出这张图的出处并打包", mode: "eh", refs: [rel, rel] } as never, apiFor(fixture.conversationId), ctx()));
+    assert.equal(out, EH_RECEIPTS["research_eh_accepted"]);
+    await waitFor(() => fixture.ehSettled.length === 1, "EH 任务收尾");
+    const user = [...fixture.calls.find((c) => c.agent === "eh")!.messages].reverse().find((m) => m.role === "user");
+    const frame = typeof user?.content === "string" ? user.content : JSON.stringify(user?.content);
+    assert.ok(frame.includes("附图（可用 saucenao 反查出处，沙盒脚本按原路径直接读取）：\n- inbound/pic.jpg"), `附图块：${frame}`);
+    assert.equal(frame.split("- inbound/pic.jpg").length - 1, 1, "去重");
+    assert.equal(frame.includes("inbound/other.png"), false, "没点名的不塞进去");
+  } finally {
+    rmSync(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("dispatch_research refs · EH 模式 fail-closed：非本轮 / 伪造路径 / 不在 inbound / 不存在 / 缺 roundMediaRefsOf / 缺文件一律同步拒 research_eh_bad_ref", async () => {
+  const mediaRoot = mkdtempSync(join(WORK, "refs-bad-"));
+  try {
+    const rel = putInboundPng(mediaRoot, "inbound/pic.jpg");
+    putInboundPng(mediaRoot, "gen/a.png");
+    const cases: Array<{ name: string; deps: Record<string, unknown>; refs: unknown[] }> = [
+      { name: "不在本轮凭据", deps: { roundMediaRefsOf: () => ["inbound/other.png"] }, refs: [rel] },
+      { name: "缺 roundMediaRefsOf", deps: {}, refs: [rel] },
+      { name: "穿越路径", deps: { roundMediaRefsOf: () => ["../etc/passwd"] }, refs: ["../etc/passwd"] },
+      { name: "gen/ 非当条附图", deps: { roundMediaRefsOf: () => ["gen/a.png"] }, refs: ["gen/a.png"] },
+      { name: "文件不存在", deps: { roundMediaRefsOf: () => ["inbound/nope.png"] }, refs: ["inbound/nope.png"] },
+      { name: "超 5 张", deps: { roundMediaRefsOf: () => ["inbound/pic.jpg"] }, refs: [rel, rel, rel, rel, rel, rel] },
+      { name: "非字符串", deps: { roundMediaRefsOf: () => [rel] }, refs: [42 as never] },
+    ];
+    for (const c of cases) {
+      const fixture = makeFixture({ replies: { eh: [ehText("ok")] }, deps: { mediaRoot, ...c.deps } as never });
+      const err = await rejection(() => createDispatchResearchTool(DISPATCH_MANIFEST, fixture.deps)!.execute({ task: "找出处", mode: "eh", refs: c.refs } as never, apiFor(fixture.conversationId), ctx()));
+      assert.equal(err, REFS_BAD, c.name);
+      assert.equal(fixture.harness.coordinator.inflightCount(), 0, `${c.name}：不占槽`);
+    }
+    assert.match(REFS_BAD, /附图|图|refs/, "文案点明是附图路径的问题");
+  } finally {
+    rmSync(mediaRoot, { recursive: true, force: true });
+  }
 });

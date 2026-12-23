@@ -66,6 +66,8 @@ import { probeResearchChannels, type ResearchKernelOptions } from "./tools.ts";
 export interface DispatchResearchArgs {
   task: string;
   urls?: string[];
+  /** 仅 EH 模式可用：本轮真实附图（`inbound/*`，≤5 张），EH 管家以图反查出处；非 EH 模式传了非空 refs 同步拒 `research_refs_eh_only`。 */
+  refs?: string[];
   /** 缺省按 urls 域名自动识别：eh = 交给 EH 管家；general = 普通调研（携 EH 域名硬拒）。 */
   mode?: "general" | "eh";
 }
@@ -154,6 +156,7 @@ export function ehDispatchDepsOf(deps: DispatchResearchDeps, manifest: ToolManif
   put("eh_dispatch_task", manifest.messages["research_eh_task"] ?? messages["research_eh_task"]);
   put("eh_dispatch_task_long", manifest.messages["research_eh_task_long"] ?? messages["research_eh_task_long"]);
   put("eh_dispatch_url_bad", manifest.messages["research_eh_url_bad"] ?? messages["research_eh_url_bad"]);
+  put("eh_dispatch_bad_ref", manifest.messages["research_eh_bad_ref"] ?? messages["research_eh_bad_ref"]);
   put("eh_dispatch_disabled", manifest.messages["research_eh_disabled"] ?? messages["research_eh_disabled"]);
   put("eh_dispatch_no_model", manifest.messages["research_eh_no_model"] ?? messages["research_eh_no_model"]);
   put("eh_dispatch_inflight", manifest.messages["research_eh_inflight"] ?? messages["research_eh_inflight"]);
@@ -228,6 +231,9 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
       const ehMode =
         args.mode === "eh" ||
         (args.mode !== "general" && Array.isArray(args.urls) && args.urls.some(isEhRef));
+      // refs（以图反查）是 EH 管家的专属能力：非 EH 模式（显式 general 或缺省未识别到 EH）传了非空 refs 同步拒，绝不静默忽略
+      if (!ehMode && Array.isArray(args.refs) && args.refs.length > 0) throw new Error(say("research_refs_eh_only"));
+      if (args.refs !== undefined && args.refs !== null && !Array.isArray(args.refs)) throw new Error(say(ehMode ? "research_eh_bad_ref" : "research_refs_eh_only"));
       const shownOf = (raw: unknown): string => String(typeof raw === "string" ? raw.trim() : raw);
       // task 正文扫描用文件内自包含的 findEhLink（大小写不敏感 + 裸域名），不吃 extractLinks 的口径
       const ehInTask = args.mode === "eh" ? undefined : findEhLink(task);
@@ -253,7 +259,14 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
             if (url === undefined) throw bad(args.urls[0]);
           }
         }
-        return executeEhDispatch({ task, ...(url !== undefined ? { url } : {}) }, api, context, eh.deps, ehBundle, eh.say);
+        return executeEhDispatch(
+          { task, ...(url !== undefined ? { url } : {}), ...(Array.isArray(args.refs) ? { refs: args.refs } : {}) },
+          api,
+          context,
+          eh.deps,
+          ehBundle,
+          eh.say,
+        );
       }
 
       const urls: string[] = [];

@@ -14,6 +14,14 @@
         "maxItems": 5,
         "description": "起始网址；EH 模式最多 1 条（画廊 /g/… 或阅读页 /s/…），不给就按关键词搜"
       },
+      "refs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 5,
+        "description": "仅 EH 模式可用：本轮群友真实附过的图片路径（inbound/…，最多 5 张），交给 EH 管家以图反查出处；普通调研不收"
+      },
       "mode": {
         "type": "string",
         "enum": ["general", "eh"],
