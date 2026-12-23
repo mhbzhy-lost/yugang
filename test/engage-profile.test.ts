@@ -48,7 +48,7 @@ import {
   STYLE_DRIFT_MIN_SAMPLES,
 } from "../src/engage-policy/style-drift.ts";
 import { detectStyleHint } from "../src/egress/style-hint.ts";
-import { detectForcedMetaphor } from "../src/egress/rhetoric.ts";
+import { detectFishEightLegged, detectForcedMetaphor } from "../src/egress/rhetoric.ts";
 import {
   ENGAGE_PROFILE_KEYS,
   ENGAGE_PROFILE_OPTIONAL_KEYS,
@@ -420,7 +420,7 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
     长征机: [18, 0.2, 0.25, 0.2, 0.25, 0.2, 0.1, 0.15, ["征酱"]],
     qwen: [20, 0.25, 0.2, 0.2, 0.3, 0.2, 0.1, 0.25, ["本小姐", "小千千", "呀", "哟"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.12, metaphorRatio: 0 }],
     claude: [20, 0.25, 0.2, 0.25, 0.25, 0.2, 0.1, 0, []],
-    gemini: [22, 0.3, 0.25, 0.2, 0.3, 0.15, 0.1, 0.3, ["～", "喵", "诶", "嘿嘿", "哼哼"], { shortRatio: 0.3, multiMsgRatio: 0.45 }],
+    gemini: [20, 0.25, 0.22, 0.2, 0.3, 0.18, 0.1, 0.25, ["～", "喵", "诶", "嘿嘿", "哼哼"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.1, metaphorRatio: 0 }],
     默认: [16, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.15, ["本鱼"]],
   };
   for (const [name, [p50, long, react, ask, chime, riff, answer, sig, tokens, extra]] of Object.entries(expected)) {
@@ -435,15 +435,18 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
     }, `${name} 的量化资产`);
   }
   const geminiEngage = personaEngageOf(prompts, "gemini");
-  for (const key of ["short_ratio", "multi_msg_ratio"]) {
+  for (const key of ["tiny_ratio", "short_ratio", "multi_msg_ratio", "rhetoric_ratio", "metaphor_ratio"]) {
     assert.equal(geminiEngage.includes(key), false, `gemini：${key} 绝不泄入 {{engage}}`);
   }
-  // qwen 已开启 metaphor_ratio: 0，其 examples.md 全部样板气泡必须零比喻自污染
-  const qwenMatrix = prompts.personas["qwen"]?.examples;
-  assert.ok(qwenMatrix, "qwen 应带 examples.md");
-  for (const entry of qwenMatrix!.entries) {
-    for (const bubble of entry.bubbles) {
-      assert.equal(detectForcedMetaphor(bubble), null, `qwen/examples.md 含比喻自污染：${bubble}`);
+  // qwen 与 gemini 已开启 metaphor_ratio: 0，其 examples.md 全部样板气泡必须零比喻与零鱼八股自污染
+  for (const personaName of ["qwen", "gemini"] as const) {
+    const matrix = prompts.personas[personaName]?.examples;
+    assert.ok(matrix, `${personaName} 应带 examples.md`);
+    for (const entry of matrix!.entries) {
+      for (const bubble of entry.bubbles) {
+        assert.equal(detectForcedMetaphor(bubble), null, `${personaName}/examples.md 含比喻自污染：${bubble}`);
+        assert.equal(detectFishEightLegged(bubble), null, `${personaName}/examples.md 含鱼八股自污染：${bubble}`);
+      }
     }
   }
   // 回退：未登记人格名 / 未给名 → 默认人格；没有 personaStyleProfiles 的字面量 → undefined
@@ -529,7 +532,7 @@ test("SocialStateTracker：过滤 [图片] 与 [表情包:...] 占位符，多�
   // 1 轮拆发 2 条短文本
   tracker.recordBotRound(CHAT, ev({ at: NOW, spokeCount: 2, spokenTexts: ["啊？", "真的假的你别骗我"], move: "chime" }));
   assert.deepEqual(tracker.recentStyleSamples?.(CHAT), [
-    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8] },
+    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8], messageTexts: ["啊？", "真的假的你别骗我"] },
   ]);
   assert.deepEqual(tracker.recentRoundSpokeCounts?.(CHAT), [2]);
 
@@ -1510,6 +1513,21 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
     false,
     "多气泡 chime 已占 3/5 气泡配额，应按气泡权重拔除",
   );
+  // answer 配额锁：recentMoves 中 answer 已达 answer_ratio + 5% 或刚连用 answer 超配额时拔除 answer，破除常规样本冻结导致的连续 answer 死锁
+  assert.equal(
+    computeAllowedPlannerMoves(uniformRegular, ["react", "ask", "chime", "answer"], PROFILE).includes("answer"),
+    false,
+    "answer_ratio=5% 时近 4 拍已用 1 次 answer（25%）应拔除 answer 防连拍死锁",
+  );
+  const kaltsitLike: PersonaStyleProfile = {
+    ...PROFILE,
+    moves: { react: 0.15, ask: 0.1, chime: 0.35, riff: 0.05, answer: 0.35 },
+  };
+  assert.equal(
+    computeAllowedPlannerMoves(uniformRegular, ["react", "ask", "chime", "riff", "answer"], kaltsitLike).includes("answer"),
+    true,
+    "高 answer_ratio（35%）人格近 5 拍仅 1 次 answer（20%）时保留 answer",
+  );
 
   // 3. runEngagePlanner 克隆 enum 不污染原 bundle；拒绝省略 move / 被裁剪 move / 非法 move
   const beforeEnum = [...((loadEngagePlannerBundle().tool.parameters.properties as { move: { enum: string[] } }).move.enum)];
@@ -1776,12 +1794,18 @@ test("style-replay：createReplayRoundCollector 按 emit 调用计数（含纯�
   // 合并多条文本并过滤占位符
   assert.deepEqual(
     buildReplayStyleSample(NOW, ["啊？", "[图片]", "[表情包:无语]", "真的假的你别骗我"], "chime"),
-    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8] },
+    { at: NOW, chars: 2, move: "chime", text: "啊？", messageChars: [2, 8], messageTexts: ["啊？", "真的假的你别骗我"] },
   );
-  // 单条有效文字不挂 messageChars
+  // 单条有效文字不挂 messageChars / messageTexts
   const single = buildReplayStyleSample(NOW, ["笑死我了", "[图片]"], "react")!;
   assert.equal(single.chars, 4);
   assert.equal(Object.hasOwn(single, "messageChars"), false);
+  assert.equal(Object.hasOwn(single, "messageTexts"), false);
+  // 多气泡招牌词落在第 2 条气泡时，computeStyleDrift 仍按全量气泡精确触发 signatureOver（与 style-eval 同口径）
+  const multiSigSamples = [1, 2, 3, 4].map((i) =>
+    buildReplayStyleSample(NOW + i, ["第一句无尾缀", `第二句带本鱼${i}`], "chime")!,
+  );
+  assert.equal(computeStyleDrift(multiSigSamples, PROFILE).signatureOver, true, "招牌词挂在第 2 气泡时也必须计入 signatureOver");
   // 纯非文字占位符返回 undefined
   assert.equal(buildReplayStyleSample(NOW, ["[图片]", "[表情包:无语]"], "react"), undefined);
 
