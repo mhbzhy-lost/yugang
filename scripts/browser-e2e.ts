@@ -259,6 +259,9 @@ function startContainer(fixturePort: number, profilesDir: string, hostPort: numb
       "--shm-size", "1g",
       "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
       "--add-host", "host.docker.internal:host-gateway",
+      // 固件域名在公网不可解析；守卫代理上游模式仍做本地解析并按 60s/5 次 DNS 失败护栏 fail-closed（guard-proxy.mjs），
+      // 这里只补 /etc/hosts 解析让护栏不被误触：上游模式下连接恒走 upstream.host，该公网单播 IP 不参与连接
+      "--add-host", `${FIXTURE_HOST}:1.1.1.1`,
       "-e", "TZ=Asia/Shanghai",
       "-e", "LANG=C.UTF-8",
       "-e", "HOME=/tmp",
@@ -777,11 +780,24 @@ test("D3 下载（<a download> + Content-Disposition: attachment）不落盘且�
   assertOk(await act(RUN_MAIN, "navigate", { url: PAGE.home }), "navigate after download");
 });
 
-test("D4 已下线动作 screenshot / select / back / press / eval / download / upload 均 ok:false", async () => {
-  for (const action of ["screenshot", "select", "back", "press", "eval", "download", "upload"]) {
+test("D4 已下线动作 select / back / press / eval / download / upload 均 ok:false", async () => {
+  for (const action of ["select", "back", "press", "eval", "download", "upload"]) {
     const res = await act(RUN_MAIN, action, {});
     assertFailed(res, `已下线动作 ${action}`, /不支持的浏览器动作/);
   }
+});
+
+test("D4b 正向：screenshot 动作产出合法 PNG（魔数校验）", async () => {
+  assertOk(await act(RUN_MAIN, "navigate", { url: PAGE.home }), "navigate /home before screenshot");
+  const res = assertOk(await act(RUN_MAIN, "screenshot", {}), "screenshot");
+  assert.equal(res.contentKind, "screenshot", "contentKind 应为 screenshot");
+  assert.equal(res.mimeType, "image/png", "mimeType 应为 image/png");
+  assert.equal(typeof res.imageBase64, "string", "应返回 imageBase64");
+  assert.ok(res.imageBase64!.length > 0, "imageBase64 不应为空");
+  const png = Buffer.from(res.imageBase64!, "base64");
+  assert.equal(res.imageBytes, png.byteLength, "imageBytes 应与解码后字节数一致");
+  assert.ok(png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "解码后应具备合法 PNG 魔数");
+  assert.equal(res.finalUrl, PAGE.home, "finalUrl 应为当前页面");
 });
 
 // ───────────────────────── E. 并发单飞、清场与重启恢复 ─────────────────────────

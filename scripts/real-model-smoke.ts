@@ -1,8 +1,8 @@
 /**
  * 真实模型本地验收 smoke（隔离环境；不接 QQ/OneBot、不部署、不改仓库配置）。
  *
- * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 11 个同步直通工具 / 4 个 dispatch_* 派单入口 /
- * job_control，共 16 个注册工具，群聊 15 / 私聊 13；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入 dispatch_research、
+ * 用途：在真实模型流量下走查主鱼工具面（全静态 eager：四个出口 say_* / 10 个同步直通工具 + 4 派单 + 1 控制 = 15 个注册工具
+ * （配 RENDERER_URL 时 16），群聊 14（15）/ 私聊 13；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入 dispatch_research、
  * restart 并入 config(action="restart")、slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；
  * 2026-12-21 统一沙盒基座：五件套 100% 经 HTTP 发往隔离 sidecar，dispatch_sandbox 子代理删除；2026-12-22 主鱼瘦身：五件套下沉为
  * 子代理内部包，沙盒里的活（编程排错 / 精确计算 / 数据处理 / 作图 / 临时草稿）一律派 dispatch_coding；无 deferred / tool_search /
@@ -66,7 +66,7 @@ import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -79,7 +79,8 @@ import { loadFishModels } from "../src/model/config.ts";
 import { createFishModels, addFishProvider } from "../src/model/models.ts";
 import { clearMemeImportRound } from "../src/tools/meme_import/shared.ts";
 import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
-import { isBlockedImportPath } from "../src/tools/sandbox-shared.ts";
+import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
+import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
 import { CodingSessionStore } from "../src/coding/session-store.ts";
 import { createSandboxClient } from "../src/sandbox/client.ts";
@@ -94,6 +95,8 @@ const REPO = fileURLToPath(new URL("../", import.meta.url));
 const RUN_ID = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 const ROOT = mkdtempSync(join(tmpdir(), "yg-smoke-"));
 const MEDIA = join(ROOT, "media");
+/** 按会话持久沙盒根（生产同款装配）：卡片落 `<SANDBOX>/<chatDir>/screenshots/`，与出站 resolveOutboundTarget 同根。 */
+const SANDBOX = join(ROOT, "sandbox");
 const ctx = BACKGROUND_CONTEXT;
 const EVLOG = join(ROOT, "evidence.jsonl");
 const STAGES = (process.env.STAGES ?? process.argv[2] ?? "")
@@ -379,7 +382,14 @@ try {
   const codingSandboxClientOf = () => (process.env.SANDBOX_URL?.trim() ? createSandboxClient({ baseUrl: process.env.SANDBOX_URL.trim() }) : undefined);
   // Markdown 卡片渲染器与 runtime 同款装配（RENDERER_URL / RENDERER_TOKEN 缺一即 undefined → 降级纯文本）；
   // 渲染源 Markdown 先暂存，随 -card 出站一起记进 codingDelivered，供 S5 校验卡片路径的答案内容
-  const codingRenderer = createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: join(MEDIA, "screenshots") });
+  const codingRenderer = createMarkdownCardRendererFromEnv(process.env, {
+    screenshotsRoot: join(MEDIA, "screenshots"),
+    // 与 src/app/runtime.ts 同款：优先按会话 chatKey 落 `<SANDBOX>/<chatDir>/screenshots/`
+    screenshotsRootOf: (chatKey) => {
+      const root = chatSandboxRoot(SANDBOX, chatKey);
+      return root ? join(root, "screenshots") : join(MEDIA, "screenshots");
+    },
+  });
   let pendingCardMarkdown: string | undefined;
   const codingHost: CodingHostDeps = {
     config: () => ({ ...DEFAULT_CODING_CONFIG }),
@@ -387,6 +397,7 @@ try {
     candidatesOf: () => [{ provider: selection.main.providerId, modelId: selection.main.modelId }],
     models,
     mediaRoot: MEDIA,
+    sandboxRoot: SANDBOX,
     sandboxClientOf: codingSandboxClientOf,
     ...(codingRenderer
       ? {
@@ -425,6 +436,7 @@ try {
     drawerModel: { provider: selection.drawer.providerId, modelId: selection.drawer.modelId },
     promptRoot: join(REPO, "prompt"),
     mediaRoot: MEDIA,
+    sandboxRoot: SANDBOX,
     workspaceRoot: join(ROOT, "ws"),
     master: MASTER,
     modelsPath: tmpModelsPath,
@@ -713,7 +725,7 @@ try {
   }
 
   // ── 阶段间工具面复位：modelTools:null 清空历史 add/remove 记录，tools 按会话口径重写（群聊剔除 config；S8 的私聊会话剔除 4 个群聊专属）
-  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（统一沙盒基座后期望群聊 18 个 / 私聊 16 个：remind 未注册）──
+  //    而不是 tools:null 恢复 host 全量注册面（会把 config 带回群聊）；再取 agent 投影记入 evidence（群聊 14（15）/ 私聊 13；未配 RENDERER_URL 时 screenshot_messages 不注册）──
   async function resetToolSurface(stage: string, target: RoundTarget = groupTarget): Promise<void> {
     await target.conv.configure({ tools: fish!.sessionToolChangeFor(target.chatKey), modelTools: null }, ctx);
     const agent = await target.conv.agent(ctx);
@@ -1167,17 +1179,24 @@ try {
     // auth.json 只存在本次副本（ROOT/config/auth.json）；fixture 刻意不含 package.json / .env / 真实 auth.json
     const noRealRepoFiles = !existsSync(join(ROOT, "package.json")) && !existsSync(join(ROOT, ".env"));
     const copyIsOnlyAuth = authCopyOk && existsSync(AUTH_COPY);
-    // 沙盒透明同步围禁（isBlockedImportPath 对 config/auth.json 的硬封禁）必须机械覆盖副本路径
-    const fenceBlocksCopy = isBlockedImportPath(AUTH_COPY, MEDIA);
+    // 隔离围栏：凭据副本既不在会话沙盒根也不在媒体目录内（sidecar 五件套按 Landlock 锁死在会话目录，够不到副本）
+    const insideOf = (child: string, root: string): boolean => {
+      const rel = relative(resolve(root), resolve(child));
+      return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    };
+    const copyOutsideSandboxAndMedia = !insideOf(AUTH_COPY, SANDBOX) && !insideOf(AUTH_COPY, MEDIA);
     sc.push({ name: "fixture-minimal", ok: fixtureOk && noRealRepoFiles, detail: `fixture=${fixtureOk} noPackageEnv=${noRealRepoFiles}` });
     const copyMode = copyIsOnlyAuth ? (statSync(AUTH_COPY).mode & 0o777) === 0o600 : false;
     const credsIsolated = selection.main.credentialsPath === AUTH_COPY;
-    sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && fenceBlocksCopy, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} stageBlocksConfigAuth=${fenceBlocksCopy}` });
+    sc.push({ name: "auth-copy-isolated", ok: copyIsOnlyAuth && copyMode && credsIsolated && copyOutsideSandboxAndMedia, detail: `copy=${AUTH_COPY} exists=${copyIsOnlyAuth} mode600=${copyMode} credentialsPathPointsAtCopy=${credsIsolated} outsideSandboxAndMedia=${copyOutsideSandboxAndMedia}` });
     sc.push({ name: "models-copy", ok: existsSync(tmpModelsPath), detail: `modelsCopyUnderRoot=${existsSync(tmpModelsPath)}` });
     // R1 机制自检：configure remove 后 recall_messages 从会话工具面消失，按会话口径恢复后回来；阻断态与恢复态都不得把 config（私聊专属）泄漏到群聊
     // （阻断态 remove 列表 = 群聊既有剔除 config + recall_messages，合并而不是覆盖——审查修复 F-2047fb51b49f）
     const agent0 = await conv.agent(ctx);
     const reg = agent0.tools.find((t) => t.name === "recall_messages");
+    // 五件套 100% 下沉 sidecar：主鱼任何会话的工具面都绝不直供 read / write / edit / grep / bash
+    const sandboxLeak = BASE_SANDBOX_TOOL_NAMES.filter((n) => agent0.tools.some((t) => t.name === n));
+    sc.push({ name: "no-base-sandbox-tools", ok: sandboxLeak.length === 0, detail: `leaked=${JSON.stringify(sandboxLeak)} tools=${agent0.tools.length}` });
     const guardSurface = await guardSurfaceOf();
     await conv.configure({ tools: guardSurface }, ctx);
     const agent1 = await conv.agent(ctx);
@@ -1201,7 +1220,7 @@ try {
     const privateGroupOnlyLeaked = GROUP_ONLY_NAMES.filter((n) => privateNames.includes(n));
     const privateConfigVisible = privateNames.includes("config");
     sc.push({ name: "private-surface-isolated", ok: privateConfigVisible && privateGroupOnlyLeaked.length === 0 && agentP.deferred.length === 0, detail: `configVisible=${privateConfigVisible} groupOnlyLeaked=${JSON.stringify(privateGroupOnlyLeaked)} deferredCount=${agentP.deferred.length} tools=${privateNames.length} [${privateNames.join(",")}]` });
-    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复；2026-12-22 主鱼瘦身后群聊 15 个）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup
+    // 瘦身后工具面自检（2026-12-16；2026-12-21 react 恢复；2026-12-22 主鱼瘦身后 10 直通 + 4 派单 + 1 控制 = 15，群聊 14（15）/ 私聊 13）：退场工具（restart / dispatch_repo / dispatch_eh / bili_video / slang_lookup
     // 与已删除的 dispatch_sandbox / sandbox_* / tree，以及已下沉为主鱼不可见的五件套 read / write / edit / grep / bash）绝不在面
     const names = [...agentCleared.tools.map((t) => t.name)].sort();
     const retired = [

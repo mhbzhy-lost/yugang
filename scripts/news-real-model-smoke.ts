@@ -97,6 +97,8 @@ async function openHarness(): Promise<{
     promptRoot: join(REPO, "prompt"),
     mediaRoot: join(scenarioHome, "media"),
     workspaceRoot: join(scenarioHome, "workspace"),
+    // 按会话持久沙盒根与夹具同目录隔离，绝不落入真实仓库 var/sandbox
+    sandboxRoot: join(scenarioHome, "sandbox"),
     emit: (_conversationId, payload) => {
       emitted.push({ key: payload.key, items: [...payload.items] });
       return [emitted.length];
@@ -112,6 +114,8 @@ async function openHarness(): Promise<{
   const store = createNewsRunStore(fish.harness, ctx, () => clock.now);
   const publisher = createNewsPublisher({ ctx, getFish: () => fish });
   const newsClient = createNewsClient({
+    // 72 小时机械时效闸按夹具虚拟时钟（DAY）判定，不受真实墙钟漂移影响
+    now: () => new Date(clock.now),
     fetchImpl: async () => new Response(JSON.stringify({
       code: 200,
       data: { created_at: "2026-11-07 10:00:00", news: FEEDS[0]!.items.map((item) => ({ title: item.title, link: item.url })) },

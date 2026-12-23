@@ -9,7 +9,7 @@
  * `verifiedFinalUrls` 只含经核验且不含敏感 query 的真实页面 URL、轮末自动 `client.close(runId)` 后容器回到空闲态。
  */
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
@@ -21,7 +21,7 @@ import type { SandboxClient } from "../src/sandbox/client.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createBrowserTool, type BrowserToolAuditDetails } from "../src/tools/browser/tool.ts";
-import { sandboxSessionIdOf } from "../src/tools/sandbox-shared.ts";
+import { chatSandboxDirOf } from "../src/channel/chat-sandbox.ts";
 import { E2E_SECRETS, FIXTURE_ORIGIN } from "./browser-e2e-fixture.ts";
 import type { E2eWorld } from "./browser-e2e.ts";
 
@@ -114,6 +114,21 @@ function assertNoForbiddenLiteral(text: string, where: string): void {
   }
 }
 
+/** 按会话沙盒直写后，抓包文件真实落在 `<sandboxDir>/<chatDir>/<relPath>`：从磁盘回收成 `<relPath, content>` 映射供断言。 */
+function collectDiskFiles(sessionDir: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (abs: string, rel: string): void => {
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      const childAbs = join(abs, entry.name);
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(childAbs, childRel);
+      else files.set(childRel, readFileSync(childAbs, "utf8"));
+    }
+  };
+  walk(sessionDir, "");
+  return files;
+}
+
 export async function runHostIntegration(world: E2eWorld, opts: HostIntegrationOptions): Promise<void> {
   const CTX = BACKGROUND_CONTEXT;
   assert.deepEqual(await world.client.close(opts.previousRunId), { ok: true }, `close(${opts.previousRunId})`);
@@ -146,11 +161,15 @@ export async function runHostIntegration(world: E2eWorld, opts: HostIntegrationO
   };
 
   const { client: sandboxClient, files } = makeDiskSandboxClient(world.sandboxDir);
-  const diskSessionDir = sandboxSessionIdOf(E2E_CONVERSATION_ID);
+  // 按会话持久沙盒：工具经 chatSandboxRoot(sandboxRoot, chatKey) 直写 `<sandboxDir>/<chatDir>/browser/<runId>/…`
+  const diskSessionDir = chatSandboxDirOf(`qq:group:${E2E_CONVERSATION_ID}`);
+  assert.ok(diskSessionDir, `chatSandboxDirOf 应给出合法会话目录，实际：${diskSessionDir}`);
+  const sessionRoot = join(world.sandboxDir, diskSessionDir);
   const details: BrowserToolAuditDetails[] = [];
   const tool = createBrowserTool(manifest, {
     prompts,
     mediaRoot: world.sandboxDir,
+    sandboxRoot: world.sandboxDir,
     models,
     browserModel: modelRef,
     browserEnabled: () => true,
@@ -178,6 +197,9 @@ export async function runHostIntegration(world: E2eWorld, opts: HostIntegrationO
     details?: BrowserToolAuditDetails;
   };
   const outText = out.output.map((o) => o.text).join("\n");
+  // 直写落盘后以磁盘为准回填内存映射（sandboxClient 仅作过渡期兜底，本链路不应被调用）
+  assert.equal(files.size, 0, `按会话沙盒直写时不应再经 sandboxClient，实际写入：${[...files.keys()].join(", ")}`);
+  for (const [name, content] of collectDiskFiles(sessionRoot)) files.set(name, content);
 
   // ── 回执形态 ──
   const runIdMatch = /runId=([a-z0-9-]+) steps=(\d+)/.exec(outText);
@@ -190,7 +212,8 @@ export async function runHostIntegration(world: E2eWorld, opts: HostIntegrationO
   assert.match(outText, /沙盒索引：browser\/[a-z0-9-]+\/index\.json/);
   assert.match(outText, /step-02-p1\.md/, ">15KB 的 read 应拆分片");
   assert.ok(!/step-01-p1|step-03-p1|step-04-p1/.test(outText), "≤15KB 的步骤不得带 -p1 后缀");
-  assert.doesNotMatch(outText, /截屏|截图|\.png/, "单轨抓包：回执不应有截屏提示");
+  // 回执末尾的通用提示会合法提及「如有 step-NN.png 截图」；本用例未调 screenshot，断言的是不出现任何具体 .png 产物路径
+  assert.doesNotMatch(outText, /browser\/[a-z0-9-]+\/[^\s]*\.png/, "单轨抓包：回执不应有具体 .png 产物路径");
   assertNoForbiddenLiteral(outText, "回执");
 
   // ── 轮末清场：finally 恰好 close 一次，且容器内无 chromium 残留 ──

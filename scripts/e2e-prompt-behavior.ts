@@ -860,6 +860,8 @@ async function runAllScenarios(
     promptRoot: PROMPT_ROOT,
     mediaRoot,
     workspaceRoot,
+    // 按会话持久沙盒根（生产同款）：say_voice 合成的 voice/*.mp3 落 `<sandboxRoot>/<chatDir>/voice/`，可被同会话 resolveOutboundTarget 出站，绝不污染真仓 var/sandbox
+    sandboxRoot: join(tempRoot, "sandbox"),
     master: MASTER_QQ,
     chatKeyOf: () => active.chatKey,
     inlineVisionOn: () => true,
@@ -968,7 +970,12 @@ async function runAllScenarios(
           hasVideoAttachments: built.hasVideoAttachments ?? false,
           hasGifAutoCollect: built.hasGifAutoCollect ?? false,
         });
-        const finalUserText =
+        // 与生产 src/app/rounds.ts 自由拍一致：`</untrusted_group_chat>` + [身份锚点] 之后、空行、最末尾段 [群聊旁听状态]
+        const watchedVoiceTail =
+          spec.kind === "group" && spec.withVoice && (spec.watched?.length ?? 0) > 0
+            ? `${fish.prompts.messages["engage_policy_header"]}\n${fish.prompts.messages["engage_policy_watched_voice"]}`
+            : undefined;
+        const guardedText =
           spec.kind === "group"
             ? applyGroupInjectionGuard(hinted, {
                 messages: fish.prompts.messages,
@@ -976,6 +983,7 @@ async function runAllScenarios(
                 nonce: "e2e1",
               })
             : hinted;
+        const finalUserText = watchedVoiceTail ? `${guardedText}\n\n${watchedVoiceTail}` : guardedText;
 
         const payload = submitContentOf(finalUserText, built.imageBlocks ?? []);
         const sub = await conv.submit({ type: "input", content: payload }, BACKGROUND_CONTEXT);
