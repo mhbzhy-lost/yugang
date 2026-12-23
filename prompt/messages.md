@@ -75,7 +75,7 @@ engage_policy_drift_tiny: 最近缺脱口极短词，这拍只蹦一个单问号
 engage_policy_drift_short: 最近缺脱口短反应，这拍只回半句极短直觉反应，不打逗号不展开。
 engage_policy_drift_multi_low: 最近连着单条发言，这拍从停顿处连调两次 say_words 拆两条短消息发。
 engage_policy_drift_multi_high: 本拍节奏：近期连发偏密，单条一次说完（只调一次 say_words）。
-engage_policy_slot_tiny: 本拍节奏：只蹦一个脱口极短词或单问号（如？、幸会、慢着），省掉话题名词与英文，绝不造句。
+engage_policy_slot_tiny: 本拍节奏：只蹦一个脱口极短词或单标点，省掉话题名词与英文，绝不造句。
 engage_policy_slot_micro: 本拍节奏：只丢寥寥几字短反应，省掉主语、不打逗号不展开。
 engage_policy_slot_burst: 本拍节奏：从停顿处连调两次 say_words 拆两条短气泡发，别塞长逗号。
 engage_policy_slot_rhetoric_plain: 表达收敛：别用引号拎原词或做场外点评，平实接话。
@@ -391,7 +391,7 @@ cmd_avscan_result_time: ｜命中 {{time}}
 
 # 风格软门禁（1-Strike Fail-Open，零阿拉伯数字；src/egress/style-envelope.ts 消费）
 style_gate_example_parrot: 不要照抄参考例句的原词，顺着眼前群友刚才的话用同款语气自己重新说一句
-style_gate_tiny: 这一拍只许回一个脱口极短词或单问号（如？、幸会、慢着、散了散了这类短词）：删掉所有话题名词、人名和英文符号，只留极简一词重发
+style_gate_tiny: 这一拍只许回一个脱口极短词或单标点：删掉所有话题名词、人名和英文符号，只留极简一词重发
 style_gate_micro: 这一拍只需寥寥几字的极短脱口反应：删掉复述的话题主语、修饰词和后半句，只留最核心的短词重发
 style_gate_split_burst: 这一拍请像平时发聊天消息那样拆成两条短气泡分开发：把刚才这句话从停顿处拆开，连续调用两次 say_words 发出，单条里别塞长串逗号
 style_gate_tight_length: 近期长句偏密，这一拍把后半句修饰和总结收掉，只留最核心的一小句干脆重发

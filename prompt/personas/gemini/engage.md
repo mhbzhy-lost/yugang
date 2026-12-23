@@ -8,6 +8,7 @@ riff_ratio: 0.15
 answer_ratio: 0.10
 signature_ratio: 0.25
 signature_tokens: ～, 喵, 诶, 嘿嘿, 哼哼
+tiny_ratio: 0.07
 short_ratio: 0.25
 multi_msg_ratio: 0.40
 ---
