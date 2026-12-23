@@ -414,7 +414,7 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   ];
   const expected: Record<string, ExpectedRow> = {
     鲸鱼娘: [15, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.3, ["哼", "本鱼"]],
-    爱莉希雅: [32, 0.55, 0.2, 0.15, 0.35, 0.15, 0.15, 0.45, ["♪", "～"]],
+    爱莉希雅: [26, 0.4, 0.22, 0.2, 0.32, 0.16, 0.1, 0.35, ["♪", "～", "哎呀", "嗯哼", "好啦"], { tinyRatio: 0.04, shortRatio: 0.12, multiMsgRatio: 0.35, rhetoricRatio: 0.1, metaphorRatio: 0 }],
     grok: [16, 0.18, 0.25, 0.15, 0.2, 0.35, 0.05, 0.35, ["卧槽", "妈的", "草"]],
     凯尔希: [18, 0.3, 0.15, 0.1, 0.35, 0.05, 0.35, 0, []],
     长征机: [18, 0.2, 0.25, 0.2, 0.25, 0.2, 0.1, 0.15, ["征酱"]],
@@ -438,8 +438,8 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   for (const key of ["tiny_ratio", "short_ratio", "multi_msg_ratio", "rhetoric_ratio", "metaphor_ratio"]) {
     assert.equal(geminiEngage.includes(key), false, `gemini：${key} 绝不泄入 {{engage}}`);
   }
-  // qwen 与 gemini 已开启 metaphor_ratio: 0，其 examples.md 全部样板气泡必须零比喻与零鱼八股自污染
-  for (const personaName of ["qwen", "gemini"] as const) {
+  // qwen、gemini 与 爱莉希雅 已开启 metaphor_ratio: 0，其 examples.md 全部样板气泡必须零比喻与零鱼八股自污染
+  for (const personaName of ["qwen", "gemini", "爱莉希雅"] as const) {
     const matrix = prompts.personas[personaName]?.examples;
     assert.ok(matrix, `${personaName} 应带 examples.md`);
     for (const entry of matrix!.entries) {
