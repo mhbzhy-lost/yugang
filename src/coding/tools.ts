@@ -14,6 +14,7 @@
  *    代码里的 snake_case 短码（browser_unavailable 等）是回给模型的机器错误码，不是用户回执。
  */
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { PromptSet } from "../prompt/index.ts";
 import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent.ts";
@@ -310,9 +311,18 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
           if (!resolved.ok) return { text: resolved.reason === "missing" ? "look_missing" : "look_outside", isError: true };
           file = resolved.real;
         }
-        const shrunk = await shrinkForModelAsync({ file, maxBytes: CODING_LOOK_MAX_BYTES, signal: ctx.signal });
+        // 原文件字节上限：小像素但体积巨大的文件在压图前即拒绝（shrinkForModelAsync 只管像素，不看文件字节数）
+        let rawBytes: number;
+        try {
+          rawBytes = statSync(file).size;
+        } catch {
+          return { text: "look_missing", isError: true };
+        }
+        if (rawBytes > CODING_LOOK_MAX_BYTES) return { text: "media_big", isError: true };
+        const shrunk = await shrinkForModelAsync({ file, signal: ctx.signal });
         if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error("aborted");
         if (!shrunk.ok) return { text: shrunk.reason === "too_big" ? "media_big" : "look_type", isError: true };
+        if (shrunk.buffer.byteLength > CODING_LOOK_MAX_BYTES) return { text: "media_big", isError: true };
         if (!options.visionModel) return { text: "look_novision", isError: true };
         const basePrompt = options.prompts.messages["look_describe"] ?? "描述这张图";
         const described = await describeImage(

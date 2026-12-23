@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { MEDIA_ROOT, SANDBOX_ROOT } from "../src/paths.ts";
@@ -18,6 +18,54 @@ import {
   writeFileInRootNoFollow,
 } from "../src/channel/chat-sandbox.ts";
 import { SCOPE_DIR_PATTERN as POLICY_SCOPE_DIR_PATTERN } from "../src/sandbox/policy.ts";
+
+test("resolveChatOrLegacyReadable 旧全局回退带显式 7 天时间窗：超窗旧文件按 missing 拒绝，窗内正常回退", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "yg-chat-sb-window-"));
+  const chatRoot = join(base, "sandbox", "qq_group_200");
+  const legacyMediaRoot = join(base, "media");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  mkdirSync(join(legacyMediaRoot, "inbound"), { recursive: true });
+  mkdirSync(join(legacyMediaRoot, "screenshots"), { recursive: true });
+  writeFileSync(join(legacyMediaRoot, "inbound", "fresh.png"), "FRESH");
+  writeFileSync(join(legacyMediaRoot, "inbound", "stale.png"), "STALE");
+  writeFileSync(join(legacyMediaRoot, "screenshots", "edge.png"), "EDGE");
+
+  const DAY = 24 * 60 * 60 * 1000;
+  const nowMs = Date.parse("2026-12-23T00:00:00Z");
+  const setMtime = (abs: string, ageMs: number) => {
+    const at = new Date(nowMs - ageMs);
+    utimesSync(abs, at, at);
+  };
+  const legacyFile = (rel: string) => join(legacyMediaRoot, ...rel.split("/"));
+  setMtime(legacyFile("inbound/fresh.png"), 2 * DAY);
+  setMtime(legacyFile("inbound/stale.png"), 7 * DAY + 60_000);
+  setMtime(legacyFile("screenshots/edge.png"), 7 * DAY - 60_000);
+
+  const fresh = resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/fresh.png", nowMs });
+  assert.equal(fresh.ok, true);
+  if (fresh.ok) {
+    assert.equal(fresh.fromLegacy, true);
+    assert.equal(readFileSync(fresh.real, "utf8"), "FRESH");
+  }
+  assert.equal(resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "screenshots/edge.png", nowMs }).ok, true, "恰好 7 天内仍可回退");
+  assert.deepEqual(
+    resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/stale.png", nowMs }),
+    { ok: false, reason: "missing" },
+    "超 7 天旧文件回退被拒",
+  );
+
+  // 缺省 nowMs=Date.now()：mtime 设到 8 天前同样被拒；本会话沙盒内命中不受时间窗影响
+  const past = new Date(Date.now() - 8 * DAY);
+  utimesSync(legacyFile("inbound/fresh.png"), past, past);
+  assert.deepEqual(
+    resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/fresh.png" }),
+    { ok: false, reason: "missing" },
+  );
+  mkdirSync(join(chatRoot, "inbound"), { recursive: true });
+  writeFileSync(join(chatRoot, "inbound", "fresh.png"), "CHAT");
+  utimesSync(join(chatRoot, "inbound", "fresh.png"), past, past);
+  assert.equal(resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot, relPath: "inbound/fresh.png" }).ok, true, "本会话文件无时间窗");
+});
 
 function sha256Hex(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex");

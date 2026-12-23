@@ -58,6 +58,7 @@ services:
       SIXTY_BASE_URL: http://sixty:4399
       DAILYHOT_BASE_URL: http://dailyhot:6688
       SANDBOX_URL: http://sandbox:8090
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
       BROWSER_SERVER_URL: http://browser:9333
       BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
       # 无网渲染 sidecar（QQ 消息截图）。与 sandbox 同网段（sandbox-net），NO_PROXY 必须含 renderer 才能直连。
@@ -157,6 +158,7 @@ services:
       SANDBOX_BIN_PARENT: /run/sandbox
       SANDBOX_WORK_ROOT: /sandbox
       SANDBOX_LANDLOCK_BIN: /usr/local/bin/landlock-exec
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=501,gid=501,mode=0700
       - /run/sandbox:rw,exec,nosuid,nodev,size=4m,uid=501,gid=501,mode=0755

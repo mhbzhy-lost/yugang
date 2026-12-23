@@ -20,7 +20,7 @@ import { sanitizeSubagentSummary } from "../src/external/sanitize.ts";
 import { captureForkSnapshot, trimIncompleteToolUseTail, type ConversationSnapshotSource } from "../src/subagents/fork-context.ts";
 import { downgradeStrippedImageTags, runCleanSubagent, runForkSubagent } from "../src/subagents/runner.ts";
 import type { SubagentTool } from "../src/subagents/types.ts";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../src/paths.ts";
@@ -1073,11 +1073,17 @@ test("基座：collectReferencedSandboxArtifacts 只读收集总结引用的 bro
   writeFileSync(join(chatRoot, "meme-inbox", "m.png"), PNG_BYTES);
   writeFileSync(join(chatRoot, ".hidden", "h.png"), PNG_BYTES);
   writeFileSync(join(outside, "ext.png"), PNG_BYTES);
+  // 真实符号链接：分别指向外部 PNG、/etc/passwd 与本会话内的合法图片 / 交付包（后者若跟随软链本会被收入）
+  symlinkSync(join(outside, "ext.png"), join(chatRoot, "link-ext.png"));
+  symlinkSync("/etc/passwd", join(chatRoot, "link-passwd.png"));
+  symlinkSync(join(chatRoot, "chart.png"), join(chatRoot, "link-in.png"));
+  symlinkSync(join(chatRoot, "pack.zip"), join(chatRoot, "link-pack.zip"));
 
   const collected = collectReferencedSandboxArtifacts(
     chatRoot,
-    "截图 browser/r1/step-02.png、图表 chart.png、假图 fake.png、包 pack.zip、报告 report.md、文本 notes.txt、数据 data.json、入站 inbound/in.png、收件箱 meme-inbox/m.png、隐藏 .hidden/h.png、外链 https://evil.example/a.png、穿越 ../outside/ext.png",
+    "截图 browser/r1/step-02.png、图表 chart.png、假图 fake.png、包 pack.zip、报告 report.md、文本 notes.txt、数据 data.json、入站 inbound/in.png、收件箱 meme-inbox/m.png、隐藏 .hidden/h.png、外链 https://evil.example/a.png、穿越 ../outside/ext.png、软链 link-ext.png、link-passwd.png、link-in.png、link-pack.zip",
   );
+  assert.equal(lstatSync(join(chatRoot, "link-in.png")).isSymbolicLink(), true, "夹具确为符号链接");
   assert.deepEqual(collected.mediaPaths, ["browser/r1/step-02.png", "chart.png"]);
   assert.deepEqual(collected.filePaths, ["pack.zip"]);
 

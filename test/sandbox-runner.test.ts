@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -522,4 +522,54 @@ test("execInSandbox 配置 landlockBin 时超时与 abort 先发 SIGTERM（供�
   assert.equal(res3.timedOut, true);
   assert.equal(res3.signal, "SIGKILL", "忽略 SIGTERM 时应由 80ms 兜底定时器发 SIGKILL");
   assert.ok(elapsed < 3000, `忽略 SIGTERM 时应迅速兜底强杀，实际耗时 ${elapsed}ms`);
+});
+
+test("exec 产物受 maxWorkspaceBytes 约束：超限新增文件被自动清理、宿主 inbound/ 完好、返回非 0 exitCode 与配额 stderr", async (t) => {
+  if (!PYTHON3) {
+    t.skip("需要 python3 才能写出大文件");
+    return;
+  }
+  const { baseUrl, workRoot } = await startTestServer(t); // maxWorkspaceBytes = 1 MiB
+  const wsDir = join(workRoot, SID_A);
+  mkdirSync(join(wsDir, "inbound"), { recursive: true });
+  const hostBytes = Buffer.alloc(4 * 1024 * 1024, 0xab);
+  writeFileSync(join(wsDir, "inbound", "host-big.bin"), hostBytes);
+  writeFileSync(join(wsDir, "keep.txt"), "pre-existing");
+  mkdirSync(join(wsDir, "out"), { recursive: true });
+  writeFileSync(join(wsDir, "out", "grown.txt"), "small");
+
+  // python 写出 3 MiB 超限文件（一个新文件 + 把既有文件写大），并留下一个小的合法产物
+  const command =
+    "python3 -c \"open('big.bin','wb').write(b'x'*(3*1024*1024)); "
+    + "open('out/grown.txt','wb').write(b'y'*(2*1024*1024)); "
+    + "open('small.txt','w').write('ok')\" && printf done";
+  const res = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scopeDir: SID_A, command }),
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { exitCode: number | null; stderr: string; stdout: string };
+  assert.equal(body.exitCode, 1, "原 exitCode=0 应被置为 1");
+  assert.match(body.stderr, /sandbox workspace quota exceeded/);
+  assert.equal(body.stdout.trim(), "done", "命令本身正常跑完，配额在事后收口");
+
+  // 新增超限文件被删；被写大的旧文件被清理；既有未改动文件与小的合法产物保留
+  assert.equal(existsSync(join(wsDir, "big.bin")), false, "超限新增文件应被清理");
+  assert.equal(existsSync(join(wsDir, "out", "grown.txt")), false, "被写大至超限的旧文件应被清理");
+  assert.equal(existsSync(join(wsDir, "keep.txt")), true);
+  assert.equal(existsSync(join(wsDir, "small.txt")), true, "小产物保留");
+  // 宿主媒体目录绝不被触碰
+  assert.equal(readFileSync(join(wsDir, "inbound", "host-big.bin")).length, hostBytes.length, "宿主 inbound/ 文件完好无损");
+
+  // 未超限时 exitCode 与 stderr 原样返回
+  const ok = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scopeDir: SID_A, command: "printf fine" }),
+  });
+  const okBody = (await ok.json()) as { exitCode: number | null; stderr: string; stdout: string };
+  assert.equal(okBody.exitCode, 0);
+  assert.equal(okBody.stderr, "");
+  assert.equal(okBody.stdout, "fine");
 });

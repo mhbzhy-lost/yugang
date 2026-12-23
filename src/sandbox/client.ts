@@ -58,6 +58,8 @@ export interface CreateSandboxClientOptions {
   readonly fetch?: typeof fetch;
   readonly extraSecrets?: readonly string[];
   readonly retryDelayMs?: number;
+  /** 可选共享令牌：缺省读 `SANDBOX_TOKEN`；非空时所有请求自动附带 `Authorization: Bearer <token>`。 */
+  readonly token?: string;
 }
 
 const MAX_RESPONSE_TEXT_BYTES = 256 * 1024;
@@ -101,6 +103,7 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const secrets = (options.extraSecrets ?? []).filter((s) => typeof s === "string" && s.length >= 4);
   const retryDelayMs = options.retryDelayMs ?? 300;
+  const token = (options.token ?? process.env["SANDBOX_TOKEN"] ?? "").trim();
 
   async function send(
     path: string,
@@ -122,7 +125,10 @@ export function createSandboxClient(options: CreateSandboxClientOptions): Sandbo
       try {
         return await fetchImpl(url, {
           method: "POST",
-          headers: { "content-type": init.contentType },
+          headers: {
+            "content-type": init.contentType,
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+          },
           body: init.body,
           signal: merged,
         });

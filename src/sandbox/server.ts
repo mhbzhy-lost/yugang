@@ -5,6 +5,7 @@
  * 已移除 /fs/write-binary、/fs/read-binary、/session/destroy 与 sessionId 过渡别名，统一按 scopeDir + Landlock 隔离。
  */
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
@@ -53,6 +54,16 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 常量时间比较 Bearer 令牌（长度不同直接失败，不泄露前缀匹配信息）。 */
+export function bearerTokenMatches(header: string | undefined, expectedToken: string): boolean {
+  if (!header || expectedToken.length === 0) return false;
+  const match = /^Bearer\s+(\S+)$/.exec(header.trim());
+  if (!match) return false;
+  const given = Buffer.from(match[1]!, "utf8");
+  const expected = Buffer.from(expectedToken, "utf8");
+  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 type BodyListeners = { data: (chunk: Buffer) => void; end: () => void; error: (err: Error) => void };
@@ -152,6 +163,8 @@ export interface CreateSandboxServerOptions {
   readonly bashPath?: string;
   readonly landlockBin?: string;
   readonly allowLocalOrigin?: boolean;
+  /** 可选共享令牌：配置后除 `/health` 外所有端点校验 `Authorization: Bearer <token>`，不匹配回 401；未配置保持内网免密。 */
+  readonly token?: string;
 }
 
 export function createSandboxServer(options: CreateSandboxServerOptions): {
@@ -160,6 +173,7 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
   close: () => Promise<void>;
 } {
   const { policy, binDir, workRoot, bashPath, landlockBin } = options;
+  const token = options.token?.trim() ?? "";
   const allowLocalOrigin = options.allowLocalOrigin === true;
   const localIps = allowLocalOrigin ? undefined : collectLocalAddresses();
   const manager = new WorkspaceManager({ workRoot, limits: policy.limits });
@@ -191,6 +205,11 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
           limits: policy.limits,
         };
         sendJson(res, 200, health);
+        return;
+      }
+
+      if (token && !bearerTokenMatches(req.headers["authorization"], token)) {
+        sendJson(res, 401, { error: "unauthorized", message: "缺少或不匹配的沙盒共享令牌" });
         return;
       }
 
@@ -417,7 +436,13 @@ if (isMainEntry()) {
     }
   }
   const binDir = buildWhitelistBinDir(policy, binParent);
-  const { server, close } = createSandboxServer({ policy, binDir, workRoot, landlockBin });
+  const { server, close } = createSandboxServer({
+    policy,
+    binDir,
+    workRoot,
+    landlockBin,
+    token: process.env["SANDBOX_TOKEN"]?.trim() || undefined,
+  });
 
   server.listen(port, "0.0.0.0", () => {
     const tools = Object.keys(policy.tools).sort().join(", ");

@@ -11,8 +11,10 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
+  rmSync,
+  statSync,
 } from "node:fs";
-import { isAbsolute, join, posix, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { SandboxLimits } from "./types.ts";
 import { validateScopeDir } from "./policy.ts";
 
@@ -142,6 +144,18 @@ export function resolveWorkspacePath(
   return { absPath: candidate, relPath: posix.join(...rawSegments) };
 }
 
+/**
+ * 宿主（主鱼进程）直接写入会话目录、保留 7 天的媒体顶层子目录：
+ * 它们不计入沙盒 `maxWorkspaceBytes` / `maxWorkspaceFiles` 配额，exec 后清理也绝不触碰。
+ */
+export const HOST_MEDIA_SUBDIRS: ReadonlySet<string> = new Set(["inbound", "screenshots", "browser", "gen", "voice", "eh"]);
+
+/** 相对路径（`/` 分隔）的首段是否属于宿主媒体顶层子目录。 */
+export function isHostMediaRelPath(relPath: string): boolean {
+  const first = relPath.split(/[/\\]/)[0] ?? "";
+  return HOST_MEDIA_SUBDIRS.has(first);
+}
+
 export function measureWorkspaceUsage(
   wsDir: string,
   maxScanFiles = 2048,
@@ -149,8 +163,20 @@ export function measureWorkspaceUsage(
   let totalBytes = 0;
   let fileCount = 0;
   const stack: string[] = [wsDir];
+  // 顶层宿主媒体子目录整棵跳过，不计入沙盒配额
+  const hostDirs = new Set<string>();
+  try {
+    for (const entry of readdirSync(wsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && HOST_MEDIA_SUBDIRS.has(entry.name)) {
+        hostDirs.add(join(wsDir, entry.name));
+      }
+    }
+  } catch {
+    // 目录不存在 / 不可读：按空工作区处理
+  }
   while (stack.length > 0) {
     const dir = stack.pop()!;
+    if (hostDirs.has(dir)) continue;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -176,6 +202,95 @@ export function measureWorkspaceUsage(
     }
   }
   return { totalBytes, fileCount };
+}
+
+export interface WorkspaceFileStat {
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * 只读快照工作区内沙盒自产文件（相对路径 → size / mtimeMs）：
+ * 跳过软链与 `HOST_MEDIA_SUBDIRS`，供 exec 前后比对出本次新增 / 被写大的文件。
+ */
+export function snapshotWorkspaceFiles(wsDir: string, maxScanFiles = 4096): Map<string, WorkspaceFileStat> {
+  const out = new Map<string, WorkspaceFileStat>();
+  const canonicalRoot = realpathSync(wsDir);
+  const stack: string[] = [wsDir];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      if (dir === wsDir && entry.isDirectory() && HOST_MEDIA_SUBDIRS.has(entry.name)) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        if (out.size >= maxScanFiles) return out;
+        try {
+          const st = statSync(full);
+          out.set(posix.relative(canonicalRoot, realpathSync(full)), { size: st.size, mtimeMs: st.mtimeMs });
+        } catch {
+          // 并发删除忽略
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * exec 结束后的配额收口：重新计量工作区（排除 `HOST_MEDIA_SUBDIRS`），
+ * 超限时按「本次新增 / 被写大」的沙盒自产文件从大到小删除直至回到配额内。
+ * 绝不删除 exec 之前就存在且未被改动的文件，绝不触碰软链与宿主媒体目录。
+ * 返回被删除的相对路径列表（空数组表示未超限）。
+ */
+export function enforceWorkspaceQuotaAfterExec(
+  wsDir: string,
+  limits: SandboxLimits,
+  before: ReadonlyMap<string, WorkspaceFileStat>,
+): string[] {
+  const usage = measureWorkspaceUsage(wsDir, limits.maxWorkspaceFiles + 16);
+  const over = (): boolean => usage.totalBytes > limits.maxWorkspaceBytes || usage.fileCount > limits.maxWorkspaceFiles;
+  if (!over()) return [];
+
+  const changed: Array<{ rel: string; abs: string; size: number }> = [];
+  for (const [rel, st] of snapshotWorkspaceFiles(wsDir)) {
+    const prev = before.get(rel);
+    if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) continue;
+    const abs = join(wsDir, ...rel.split("/"));
+    try {
+      const lst = lstatSync(abs);
+      if (!lst.isFile()) continue;
+      changed.push({ rel, abs, size: lst.size });
+    } catch {
+      // 已消失忽略
+    }
+  }
+  // 从大到小删除：优先清掉最占空间的产物，尽量保住本次写出的小文件
+  changed.sort((a, b) => b.size - a.size);
+
+  const removed: string[] = [];
+  for (const item of changed) {
+    if (!over()) break;
+    try {
+      const lst = lstatSync(item.abs);
+      if (!lst.isFile()) continue;
+      rmSync(item.abs, { force: true });
+      removed.push(item.rel);
+      usage.totalBytes = Math.max(0, usage.totalBytes - lst.size);
+      usage.fileCount -= 1;
+    } catch {
+      // 删除失败忽略
+    }
+  }
+  return removed;
 }
 
 export class WorkspaceManager {
@@ -246,18 +361,21 @@ export class WorkspaceManager {
 
   assertWriteQuota(wsDir: string, targetAbsPath: string, nextBytes: number): void {
     const { totalBytes, fileCount } = measureWorkspaceUsage(wsDir, this.limits.maxWorkspaceFiles + 16);
+    // 写入目标本身落在宿主媒体目录时不在计量口径内：既不扣减既有字节，也不计入投影
+    const targetInHostMedia = isHostMediaRelPath(relative(realpathSync(wsDir), targetAbsPath));
     let existingBytes = 0;
     let isNewFile = true;
     try {
       const st = lstatSync(targetAbsPath);
       if (st.isFile()) {
-        existingBytes = st.size;
+        existingBytes = targetInHostMedia ? 0 : st.size;
         isNewFile = false;
       }
     } catch {
       isNewFile = true;
     }
 
+    if (targetInHostMedia) return;
     const projectedBytes = totalBytes - existingBytes + nextBytes;
     const projectedFiles = fileCount + (isNewFile ? 1 : 0);
     if (projectedBytes > this.limits.maxWorkspaceBytes) {

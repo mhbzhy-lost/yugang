@@ -20,6 +20,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -156,6 +157,8 @@ export function resolveChatOrLegacyReadable(opts: {
   chatRoot: string;
   legacyMediaRoot?: string;
   relPath: string;
+  /** 旧全局回退的时间窗基准（毫秒），缺省 `Date.now()`。 */
+  nowMs?: number;
 }): ChatOrLegacyResolveResult {
   const firstSeg = firstRelSegmentLower(opts.relPath);
   if (!firstSeg) {
@@ -191,6 +194,16 @@ export function resolveChatOrLegacyReadable(opts: {
   }
   const fallback = fenceReadableInRoot(legacyRootResolved, fullInLegacy);
   if (fallback.ok) {
+    // 显式 7 天过渡窗：不单纯依赖外部定时 GC，超窗旧文件一律按缺失处理
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(fallback.real).mtimeMs;
+    } catch {
+      return { ok: false, reason: "missing" };
+    }
+    if ((opts.nowMs ?? Date.now()) - mtimeMs > LEGACY_FALLBACK_WINDOW_MS) {
+      return { ok: false, reason: "missing" };
+    }
     return {
       ok: true,
       root: legacyRootResolved,
@@ -201,6 +214,9 @@ export function resolveChatOrLegacyReadable(opts: {
   }
   return fallback;
 }
+
+/** 旧全局媒体目录只读回退的时间窗：7 天。 */
+export const LEGACY_FALLBACK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface WriteFileInRootOptions {
   readonly mode?: number;

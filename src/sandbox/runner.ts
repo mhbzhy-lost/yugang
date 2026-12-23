@@ -10,7 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxExecResult, SandboxFileInput, SandboxPolicy } from "./types.ts";
 import { sandboxWriteFile } from "./fs-ops.ts";
-import type { WorkspaceManager } from "./workspace.ts";
+import { enforceWorkspaceQuotaAfterExec, snapshotWorkspaceFiles, type WorkspaceManager } from "./workspace.ts";
+
+/** exec 产物触发工作区配额收口时追加到 stderr 的固定标记。 */
+export const WORKSPACE_QUOTA_EXCEEDED_STDERR = "sandbox workspace quota exceeded";
 
 export interface ExecInSandboxOptions {
   readonly policy: SandboxPolicy;
@@ -119,7 +122,9 @@ export async function execInSandbox(
     const spawnArgs = landlockBin ? [ws.dir, execTmpDir, binDir, "--", bashPath, ...bashArgs] : bashArgs;
 
     const maxBytes = policy.limits.maxOutputBytes;
-    return await new Promise<SandboxExecResult>((resolve, reject) => {
+    // exec 前快照沙盒自产文件（排除宿主媒体目录）：bash 产物同样受 maxWorkspaceBytes / maxWorkspaceFiles 约束
+    const before = snapshotWorkspaceFiles(ws.dir);
+    const raw = await new Promise<SandboxExecResult>((resolve, reject) => {
       const child = spawn(spawnCmd, spawnArgs, spawnOpts);
 
       const stdoutChunks: Buffer[] = [];
@@ -243,6 +248,16 @@ export async function execInSandbox(
         finish(exited ? exitCode : code, exited ? exitSignal : sig);
       });
     });
+    const removed = enforceWorkspaceQuotaAfterExec(ws.dir, policy.limits, before);
+    if (removed.length === 0) return raw;
+    const quotaNote =
+      `${WORKSPACE_QUOTA_EXCEEDED_STDERR}: workspace exceeded ${policy.limits.maxWorkspaceBytes} bytes / ` +
+      `${policy.limits.maxWorkspaceFiles} files; removed: ${removed.join(", ")}`;
+    return {
+      ...raw,
+      exitCode: raw.exitCode === 0 ? 1 : raw.exitCode,
+      stderr: raw.stderr.length > 0 ? `${raw.stderr}\n${quotaNote}` : quotaNote,
+    };
   } finally {
     try {
       rmSync(execTmpDir, { recursive: true, force: true });

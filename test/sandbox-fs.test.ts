@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxLimits } from "../src/sandbox/types.ts";
-import { SandboxFsError, WorkspaceManager, resolveWorkspacePath } from "../src/sandbox/workspace.ts";
+import { HOST_MEDIA_SUBDIRS, SandboxFsError, WorkspaceManager, measureWorkspaceUsage, resolveWorkspacePath } from "../src/sandbox/workspace.ts";
 import {
   hasNestedQuantifier,
   sandboxEditFile,
@@ -215,4 +215,40 @@ test("配额限制与 TTL/LRU 仅清内存 Map 绝不误删持久化会话目录
   assert.equal(removed, 2);
   assert.equal(existsSync(wsA.dir), true, "TTL 清理绝不得 rmSync 持久化会话目录");
   assert.equal(existsSync(wsC.dir), true, "TTL 清理绝不得 rmSync 持久化会话目录");
+});
+
+test("宿主媒体顶层子目录（inbound / screenshots 等）不计入沙盒配额：写入照常成功，沙盒自产文件超限仍抛 quota_exceeded", (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), "yg-sb-hostmedia-"));
+  t.after(() => rmSync(workRoot, { recursive: true, force: true }));
+  const manager = new WorkspaceManager({ workRoot, limits: TEST_LIMITS, isolateUid: false });
+  const ws = manager.ensureSession(SID_A);
+
+  // 宿主写入并保留 7 天的媒体：单文件就远超 maxWorkspaceBytes=4096，文件数也远超 maxWorkspaceFiles=4
+  const huge = Buffer.alloc(TEST_LIMITS.maxWorkspaceBytes * 4, 0x89);
+  for (const dir of HOST_MEDIA_SUBDIRS) {
+    mkdirSync(join(ws.dir, dir), { recursive: true });
+    for (let i = 0; i < 6; i++) writeFileSync(join(ws.dir, dir, `m${i}.bin`), huge);
+  }
+
+  // 1. 沙盒根目录 write / edit 不被宿主媒体误判
+  const w = sandboxWriteFile(ws, { path: "scripts/solve.py", content: "x = 1\n" }, TEST_LIMITS, manager);
+  assert.equal(w.path, "scripts/solve.py");
+  const e = sandboxEditFile(ws, { path: "scripts/solve.py", oldText: "x = 1", newText: "x = 2" }, TEST_LIMITS, manager);
+  assert.equal(e.replacements, 1);
+
+  // 2. 直接写入宿主媒体目录（如 eh/）同样不计工作区总配额（单文件仍受 maxScriptBytes 约束）
+  assert.doesNotThrow(() =>
+    sandboxWriteFile(ws, { path: "eh/note.txt", content: "y".repeat(TEST_LIMITS.maxWorkspaceBytes) }, TEST_LIMITS, manager)
+  );
+
+  // 3. 沙盒自产文件按自身口径超限照常抛 quota_exceeded
+  assert.throws(
+    () => sandboxWriteFile(ws, { path: "big.txt", content: "x".repeat(TEST_LIMITS.maxWorkspaceBytes + 1) }, TEST_LIMITS, manager),
+    (err: unknown) => err instanceof SandboxFsError && err.code === "quota_exceeded",
+  );
+
+  // 4. 计量确实排除了宿主媒体：只剩 1 个沙盒文件、十余字节
+  const usage = measureWorkspaceUsage(ws.dir);
+  assert.equal(usage.fileCount, 1);
+  assert.ok(usage.totalBytes < 100, `沙盒自产字节应很小，实际 ${usage.totalBytes}`);
 });

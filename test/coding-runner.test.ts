@@ -396,6 +396,28 @@ test("look 围栏：越界路径 / meme-inbox / 不在清单里的 inbound / 非
   assert.equal(models.calls.filter((c) => c.isDescribe).length, 1, "只有 browser 截图到达视觉模型");
 });
 
+test("F-99d7e38f8d0c look 体积校验：像素小但文件字节超 CODING_LOOK_MAX_BYTES 的图片确定性返回 media_big，不调 describeImage", async () => {
+  // 1×1 PNG 魔数合法，尾部填充到 8 MiB + 1 字节：像素不超限，仅文件字节数超限
+  const fatPath = join(CHAT_SANDBOX_ROOT, "fat.png");
+  writeFileSync(fatPath, Buffer.concat([PNG_1X1, Buffer.alloc(8 * 1024 * 1024 + 1 - PNG_1X1.length)]));
+  const { client } = makeSandboxClient();
+  const models = makeModels({
+    "p/text-model": {
+      vision: false,
+      turns: [{ toolCalls: [{ name: "look", args: { ref: "fat.png" } }] }, { text: "完成。" }],
+    },
+    "p/vision-model": { vision: true, turns: [] },
+  });
+  const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, visionModel: ref("vision-model"), candidates: [ref("text-model")] }));
+  assert.equal(result.status, "ok", result.error);
+  const lookResults = result.appendedMessages.filter((m) => m.role === "toolResult" && m.toolName === "look");
+  assert.equal(lookResults.length, 1);
+  assert.equal((lookResults[0]!.content as Array<{ text: string }>)[0]!.text, "media_big");
+  assert.equal((lookResults[0] as { isError: boolean }).isError, true);
+  assert.equal(models.calls.filter((c) => c.isDescribe).length, 0, "不得调用 describeImage");
+  rmSync(fatPath, { force: true });
+});
+
 /* ───────────── 2. browser 沙盒落点 ───────────── */
 
 test("browser：抓包经 createBrowserSandboxSink 本地直写当前会话沙盒，verifiedFinalUrls 与 usage 合入结果，结束 close", async () => {

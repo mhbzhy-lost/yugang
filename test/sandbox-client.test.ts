@@ -1,8 +1,90 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildWhitelistBinDir, parseSandboxPolicy } from "../src/sandbox/policy.ts";
+import { createSandboxServer } from "../src/sandbox/server.ts";
 import { SandboxClientError, createSandboxClient, sanitizeSandboxOutput } from "../src/sandbox/client.ts";
 
 const SID = "qq_group_1001";
+
+test("SANDBOX_TOKEN：服务端配置后缺省 / 错误 token 返 401（/health 除外），正确 token 放行；客户端自动附带 Authorization，未配置时保持免密", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-auth-"));
+  const closers: Array<() => Promise<void>> = [];
+  t.after(async () => {
+    for (const close of closers) await close();
+    try {
+      chmodSync(join(root, "bin-parent", "bin"), 0o755);
+    } catch {}
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const policy = parseSandboxPolicy({
+    tools: { true: "/usr/bin/true" },
+    limits: {
+      defaultTimeoutMs: 5000,
+      maxTimeoutMs: 10000,
+      maxOutputBytes: 4096,
+      maxScriptBytes: 16384,
+      maxFiles: 8,
+      maxConcurrent: 2,
+      maxWorkspaceBytes: 1_048_576,
+      maxWorkspaceFiles: 32,
+      workspaceTtlMs: 60_000,
+      maxSessions: 8,
+      maxReadBytes: 8192,
+    },
+  });
+  const binDir = buildWhitelistBinDir(policy, join(root, "bin-parent"));
+  const listen = async (token?: string) => {
+    const instance = createSandboxServer({
+      policy,
+      binDir,
+      workRoot: join(root, token ? "ws-auth" : "ws-open"),
+      allowLocalOrigin: true,
+      ...(token ? { token } : {}),
+    });
+    await new Promise<void>((resolve) => instance.server.listen(0, "127.0.0.1", () => resolve()));
+    closers.push(() => instance.close());
+    return `http://127.0.0.1:${(instance.server.address() as AddressInfo).port}`;
+  };
+  const post = (baseUrl: string, headers: Record<string, string>) =>
+    fetch(`${baseUrl}/fs/read`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ scopeDir: SID, path: "a.txt" }),
+    });
+
+  const authed = await listen("s3cret-token");
+  assert.equal((await fetch(`${authed}/health`)).status, 200, "/health 不校验令牌");
+  assert.equal((await post(authed, {})).status, 401, "缺省 token");
+  assert.equal((await post(authed, { authorization: "Bearer wrong-token" })).status, 401, "错误 token");
+  assert.equal((await post(authed, { authorization: "s3cret-token" })).status, 401, "非 Bearer 形态");
+  assert.equal((await post(authed, { authorization: "Bearer s3cret-token" })).status, 400, "正确 token 放行（到业务校验 bad_path）");
+
+  const open = await listen();
+  assert.equal((await post(open, {})).status, 400, "未配置 token 时保持免密");
+
+  // 客户端：显式 token 自动附带 Authorization 头；空白 token 不带
+  const seen: Array<string | null> = [];
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    seen.push(new Headers(init?.headers).get("authorization"));
+    return new Response(JSON.stringify({ path: "a.txt", content: "ok", totalLines: 1, startLine: 1, endLine: 1, truncated: false }), { status: 200 });
+  };
+  await createSandboxClient({ baseUrl: authed, fetch: fakeFetch, token: "s3cret-token" }).read({ scopeDir: SID, path: "a.txt" });
+  await createSandboxClient({ baseUrl: open, fetch: fakeFetch, token: "   " }).read({ scopeDir: SID, path: "a.txt" });
+  assert.deepEqual(seen, ["Bearer s3cret-token", null]);
+
+  // 客户端对真实服务端：不带 token 打已鉴权服务端 → http_error(401)；带 token 通
+  const noAuth = createSandboxClient({ baseUrl: authed, token: "" });
+  await assert.rejects(
+    () => noAuth.read({ scopeDir: SID, path: "a.txt" }),
+    (err: unknown) => err instanceof SandboxClientError && err.kind === "http_error" && err.status === 401,
+  );
+  const r = await createSandboxClient({ baseUrl: authed, token: "s3cret-token" }).write({ scopeDir: SID, path: "a.txt", content: "ok" });
+  assert.equal(r.bytes, 2);
+});
 
 test("sanitizeSandboxOutput 保留换行与制表符，剔除 bidi/零宽/控制字符并按码点截断", () => {
   const input = "line1\tcol2\n\u202Eevil\u200Btext\u0007ok";
