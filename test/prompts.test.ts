@@ -821,7 +821,7 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   // 同一护栏同步到裁判给主鱼的切入提示模板（engage_policy_planner_line）：angle 只是建议，实看事实优先
   assert.equal(
     loadPrompts(PROMPTS).messages["engage_policy_planner_line"],
-    "建议切入：{{angle}}（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
+    "建议切入：{{angle}}（仅作参考，以实看内容为准）",
   );
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
@@ -1312,23 +1312,28 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   rmSync(defaultLorePath);
 });
 
-test("表情与特别关注表达意愿提升：engage_policy_move_* / scenes/group.md / say_voice TOOL.md 保持正向引导且不丢拆条连发", () => {
+test("精简动作尾注与表情/拆条正交分工：engage_policy_move_* 只留简短动作本质不捆绑拆条（防与 tiny/multi_high 互搏），拆条与表情引导落回 scenes/group.md 与 slot_burst/meme_dry", () => {
   const prompts = loadPrompts(PROMPTS);
-  const moveReact = prompts.messages["engage_policy_move_react"] ?? "";
-  const moveChime = prompts.messages["engage_policy_move_chime"] ?? "";
-  const moveRiff = prompts.messages["engage_policy_move_riff"] ?? "";
-  assert.match(moveReact, /say_meme/);
-  assert.match(moveReact, /react/);
-  assert.match(moveReact, /拆成两条短消息连发/);
-  assert.match(moveChime, /say_meme/);
-  assert.match(moveChime, /react/);
-  assert.match(moveChime, /拆成两条短消息连发/);
-  assert.match(moveRiff, /say_meme/);
-  assert.match(moveRiff, /拆成两条短消息连发/);
+  for (const key of [
+    "engage_policy_move_react",
+    "engage_policy_move_ask",
+    "engage_policy_move_chime",
+    "engage_policy_move_riff",
+    "engage_policy_move_answer",
+  ] as const) {
+    const line = prompts.messages[key] ?? "";
+    assert.ok(line.startsWith("说话方式倾向：") && [...line].length <= 36, `${key} 须保持精简（≤36 字）：${line}`);
+    assert.doesNotMatch(line, /拆成两条|连发/, `${key} 不得捆绑催拆条（拆条由 slot_burst / drift_multi_low 独立控制）`);
+  }
+  assert.match(prompts.messages["engage_policy_slot_burst"] ?? "", /拆两条短气泡/);
+  assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /say_meme/);
+  assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /react/);
 
   const group = prompts.scenes.group;
   assert.match(group, /say_meme/);
   assert.match(group, /react/);
+  assert.match(group, /拆成两条短消息/);
+  assert.match(group, /打比方|硬造明喻暗喻/);
   assert.doesNotMatch(group, /无需引用指定消息/, "特别关注语音句不再要求无需引用指定消息");
 
   const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");

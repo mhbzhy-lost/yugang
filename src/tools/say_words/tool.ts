@@ -49,6 +49,8 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
   const limits = deps.limits;
   if (!limits) return undefined;
   const now = deps.now ?? Date.now;
+  // 同会话并发调用计数：模型按 burst 要求在同一轮并发发出 ≥2 条 say_words 时，首条不应再被误判为「未拆条单发」
+  const inFlightByConv = new Map<string, number>();
 
   return defineTool({
     name: manifest.name,
@@ -56,8 +58,11 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
     callers: ["model"], // 脚本 / 嵌套调用不能绕过校验
     parameters: manifestParameters<SayWordsArgs>(manifest),
     execute: async (args, api, context) => {
+      const convKey = String(api.conversationId);
+      inFlightByConv.set(convKey, (inFlightByConv.get(convKey) ?? 0) + 1);
+      try {
       const { round, roundIds, trigger } = await resolveSayContext(api, deps, context);
-      const chatKey = deps.chatKeyOf?.(String(api.conversationId));
+      const chatKey = deps.chatKeyOf?.(convKey);
 
       const text = normalizeTextInput(args.text);
       if (!text) throw new Error(deps.prompts.messages["empty"] ?? "empty");
@@ -85,9 +90,9 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       // 自由接话轮 1-Strike 风格软门禁：位于硬校验之后、链接白名单与 chargeSayRound 之前；
       // 同轮最多拒绝 1 次且不扣 SAY_ROUND_LIMIT，第 2 次无条件 Fail-Open（硬安全校验照常生效）。
       if (isFreeSpeakRound(trigger, chatKey) && trigger?.styleEnvelope !== undefined) {
-        const convKey = String(api.conversationId);
+        const alreadySplitting = hasSpokenInRound(convKey, round) || (inFlightByConv.get(convKey) ?? 0) > 1;
         const gateCode = validateStyleEnvelope(text, trigger.styleEnvelope, {
-          alreadySpokeInRound: hasSpokenInRound(convKey, round),
+          alreadySpokeInRound: alreadySplitting,
         });
         if (gateCode !== null && tryConsumeStyleStrike(convKey, round)) {
           try {
@@ -248,9 +253,14 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       // 真正入队成功：出站摘要交给宿主（群聊旁听策略的「鱼刚说了什么」）
       noteSayEnqueued(deps, round, outboundText);
-      recordRoundQuoteSent(String(api.conversationId), round, ammoId.length === 0 ? claimedTarget : undefined);
+      recordRoundQuoteSent(convKey, round, ammoId.length === 0 ? claimedTarget : undefined);
       recordSent(api.conversationId, [outboundText], ts);
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+      } finally {
+        const rem = (inFlightByConv.get(convKey) ?? 1) - 1;
+        if (rem <= 0) inFlightByConv.delete(convKey);
+        else inFlightByConv.set(convKey, rem);
+      }
     },
   });
 }

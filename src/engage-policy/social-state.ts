@@ -9,7 +9,7 @@
  *    供偏差闭环对照人格量化资产（篇幅 / riff 占比 / 招牌词占比）。
  * 只统计、不写库、不进 prompt；调用方传入时间戳，便于测试与批量回放。
  */
-import { detectFishEightLegged } from "../egress/rhetoric.ts";
+import { detectFishEightLegged, detectForcedMetaphor } from "../egress/rhetoric.ts";
 import type {
   BotRoundEvent,
   BotSpeakRecord,
@@ -95,6 +95,7 @@ function styleSampleOf(event: BotRoundEvent): StyleSample | undefined {
   const first = validTexts[0]!;
   const chars = [...first].length;
   const hasRhetoric = validTexts.some((t) => detectFishEightLegged(t, event.peerTexts) !== null);
+  const hasMetaphor = validTexts.some((t) => detectForcedMetaphor(t, event.peerTexts) !== null);
   return {
     at: event.at,
     chars,
@@ -102,6 +103,7 @@ function styleSampleOf(event: BotRoundEvent): StyleSample | undefined {
     text: first,
     ...(validTexts.length > 1 ? { messageChars: validTexts.map((t) => [...t].length) } : {}),
     ...(hasRhetoric ? { rhetoric: true } : {}),
+    ...(hasMetaphor ? { metaphor: true } : {}),
   };
 }
 

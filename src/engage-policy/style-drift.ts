@@ -15,6 +15,7 @@
 import {
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
+  TINY_MSG_THRESHOLD_CHARS,
   normalizeSignatureText,
   type PersonaStyleProfile,
 } from "../prompt/engage-profile.ts";
@@ -62,6 +63,8 @@ export interface StyleDriftReport {
   readonly signatureOver?: boolean;
   /** riff 超标时欠缺的动作（react / ask / chime 里差值 > 0 的前 2 个，按差值降序）。 */
   readonly underusedMoves?: readonly EngageReplyMove[];
+  /** 不超过 TINY_MSG_THRESHOLD_CHARS（≤5 字）的极短词占比。 */
+  readonly actualTinyRatio?: number;
   /** 不超过 SHORT_MSG_THRESHOLD_CHARS 的极短句占比。 */
   readonly actualShortRatio?: number;
   /** 字数四分位距比 `(p75 - p25) / p50`（R-7 线性插值）。 */
@@ -70,6 +73,8 @@ export interface StyleDriftReport {
   readonly actualMultiMsgRatio?: number;
   /** 单轮平均开口条数。 */
   readonly actualBurstMean?: number;
+  /** 极短词占比偏低（仅配置了 tinyRatio 且展开样本 ≥ 5 时可能为 true）。 */
+  readonly tinyLow?: boolean;
   /** 极短句占比偏低（仅配置了 shortRatio 且展开样本 ≥ 5 时可能为 true）。 */
   readonly shortLow?: boolean;
   /** 单轮拆发偏少（仅配置了 multiMsgRatio 且轮样本 ≥ 5 时可能为 true）。 */
@@ -120,6 +125,11 @@ function ratioOf(part: number, whole: number): number {
   return whole === 0 ? 0 : part / whole;
 }
 
+/** 单轮样本对应的常规文字气泡条数（与 style-eval 多气泡归因分母严格一致）。 */
+function sampleBubbleWeight(sample: StyleSample): number {
+  return sample.messageChars && sample.messageChars.length > 0 ? sample.messageChars.length : 1;
+}
+
 /** 篇幅提示是否适用：只对常规闲聊动作（react / ask / chime）触发，answer 与未给 move 绝不触发。 */
 export function lengthDriftAppliesTo(move: EngageReplyMove | undefined): boolean {
   return move === "react" || move === "ask" || move === "chime";
@@ -138,8 +148,10 @@ export function computeStyleDrift(
 
   let actualP50: number | undefined;
   let actualLongRatio: number | undefined;
+  let actualTinyRatio: number | undefined;
   let actualShortRatio: number | undefined;
   let actualIqrRatio: number | undefined;
+  let tinyLow = false;
   let shortLow = false;
   let riffOver = false;
   let lengthOver = false;
@@ -154,11 +166,18 @@ export function computeStyleDrift(
     const allChars = samples.flatMap((sample) =>
       sample.messageChars && sample.messageChars.length > 0 ? sample.messageChars : [sample.chars],
     );
+    actualTinyRatio = ratioOf(
+      allChars.filter((n) => n <= TINY_MSG_THRESHOLD_CHARS).length,
+      allChars.length,
+    );
     actualShortRatio = ratioOf(
       allChars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length,
       allChars.length,
     );
     actualIqrRatio = iqrRatioOf(allChars);
+    tinyLow = profile.tinyRatio !== undefined
+      && allChars.length >= STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES
+      && actualTinyRatio < profile.tinyRatio;
     shortLow = profile.shortRatio !== undefined
       && allChars.length >= STYLE_DRIFT_DISTRIBUTION_MIN_SAMPLES
       && actualShortRatio < profile.shortRatio - STYLE_DRIFT_SHORT_MARGIN;
@@ -202,6 +221,7 @@ export function computeStyleDrift(
           sampleCount: samples.length,
           actualP50,
           actualLongRatio,
+          actualTinyRatio,
           actualShortRatio,
           actualIqrRatio,
         }
@@ -210,6 +230,7 @@ export function computeStyleDrift(
     ...(actualBurstMean !== undefined ? { actualBurstMean } : {}),
     riffOver,
     lengthOver,
+    tinyLow,
     shortLow,
     multiMsgLow,
     multiMsgHigh,
@@ -233,8 +254,10 @@ const STYLE_PLAN_MAX_LINES = 3;
 /**
  * 动态计算本拍允许裁判选择的 `move.enum`（保序）：
  *  - target === 0 的常规动作首拍起即剔除；
- *  - 滑窗带 move 样本 ≥ 2 且 `actual >= target + 0.05`，或上一拍刚用过且 `actual >= target` 时剔除；
- *  - 极端情况下 4 个常规动作全被剔除（但配置目标不全为 0）时，保留 `target - actual` 最大的一个；
+ *  - 非 answer 滑窗内按常规动作目标和 `regularSum` 归一化比较（避免 answer_ratio > 0 时分母错位误删全部常规动作）：
+ *    带 move 样本 ≥ 2 且 `actual >= normTarget + 0.05`，或上一拍刚用过且 `actual >= normTarget` 时剔除；
+ *  - 裁剪后若剩余常规动作少于 `min(2, configured.length)`，按 `normTarget - actual` 缺口从大到小补齐至至少 2 个常规动作，
+ *    防止裁判被逼进 `[react, answer]` 单选死角而在闲聊拍被迫逃逸选 `answer`；
  *  - 若 4 个常规动作目标全为 0，严格只留 `["answer"]`。
  */
 export function computeAllowedPlannerMoves(
@@ -246,29 +269,44 @@ export function computeAllowedPlannerMoves(
   const configured = REGULAR_MOVES.filter((m) => profile.moves[m] > 0);
   if (configured.length === 0) return ["answer"];
 
+  const regularSum = configured.reduce((sum, m) => sum + profile.moves[m], 0);
+  const normTargetOf = (move: EngageReplyMove): number =>
+    regularSum > 0 ? profile.moves[move] / regularSum : 0;
+
   const moved = samples.filter((s) => s.move !== undefined);
+  const movedTotalBubbles = moved.reduce((sum, s) => sum + sampleBubbleWeight(s), 0);
   const actualOf = (move: EngageReplyMove): number =>
-    moved.length === 0 ? 0 : ratioOf(moved.filter((s) => s.move === move).length, moved.length);
+    movedTotalBubbles === 0
+      ? 0
+      : ratioOf(
+          moved.filter((s) => s.move === move).reduce((sum, s) => sum + sampleBubbleWeight(s), 0),
+          movedTotalBubbles,
+        );
   const lastMove = recentMoves?.at(-1);
 
   const allowedRegular = configured.filter((move) => {
-    const target = profile.moves[move];
+    const target = normTargetOf(move);
     const actual = actualOf(move);
     if (moved.length >= 2 && actual >= target + MOVE_ENUM_PRUNE_MARGIN) return false;
     if (lastMove === move && actual >= target) return false;
     return true;
   });
 
-  if (allowedRegular.length === 0) {
-    const best = [...configured].sort((a, b) => {
-      const gapDiff = (profile.moves[b] - actualOf(b)) - (profile.moves[a] - actualOf(a));
-      if (Math.abs(gapDiff) > 1e-9) return gapDiff;
-      return profile.moves[b] - profile.moves[a];
-    })[0]!;
-    return ENGAGE_REPLY_MOVES.filter((m) => m === best || m === "answer");
-  }
-
+  const minRegular = Math.min(2, configured.length);
   const allowedSet = new Set<EngageReplyMove>(allowedRegular);
+  if (allowedSet.size < minRegular) {
+    const ranked = [...configured]
+      .filter((m) => !allowedSet.has(m))
+      .sort((a, b) => {
+        const gapDiff = (normTargetOf(b) - actualOf(b)) - (normTargetOf(a) - actualOf(a));
+        if (Math.abs(gapDiff) > 1e-9) return gapDiff;
+        return profile.moves[b] - profile.moves[a];
+      });
+    for (const candidate of ranked) {
+      if (allowedSet.size >= minRegular) break;
+      allowedSet.add(candidate);
+    }
+  }
   allowedSet.add("answer");
   return ENGAGE_REPLY_MOVES.filter((m) => allowedSet.has(m));
 }
@@ -304,6 +342,9 @@ export function scheduleBeatStylePlan(input: {
     const allChars = samples.flatMap((s) =>
       s.messageChars && s.messageChars.length > 0 ? s.messageChars : [s.chars],
     );
+    const tinyDebt = profile.tinyRatio !== undefined
+      ? profile.tinyRatio - ratioOf(allChars.filter((n) => n <= TINY_MSG_THRESHOLD_CHARS).length, allChars.length)
+      : Number.NEGATIVE_INFINITY;
     const shortDebt = profile.shortRatio !== undefined
       ? profile.shortRatio - ratioOf(allChars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length, allChars.length)
       : Number.NEGATIVE_INFINITY;
@@ -311,10 +352,26 @@ export function scheduleBeatStylePlan(input: {
     const burstDebt = profile.multiMsgRatio !== undefined
       ? profile.multiMsgRatio - ratioOf(spoke.filter((n) => n >= 2).length, spoke.length)
       : Number.NEGATIVE_INFINITY;
+    const allowTiny = move === "react" || move === "chime" || move === "ask" || move === "riff";
     const allowMicro = move === "react" || move === "chime" || move === "ask";
-    if (allowMicro && shortDebt > 0 && shortDebt >= burstDebt) {
+    const tinyRel = profile.tinyRatio && profile.tinyRatio > 0 && tinyDebt > 0
+      ? tinyDebt / profile.tinyRatio
+      : Number.NEGATIVE_INFINITY;
+    const shortRel = profile.shortRatio && profile.shortRatio > 0 && shortDebt > 0
+      ? shortDebt / profile.shortRatio
+      : Number.NEGATIVE_INFINITY;
+    const burstRel = profile.multiMsgRatio && profile.multiMsgRatio > 0 && burstDebt > 0
+      ? burstDebt / profile.multiMsgRatio
+      : Number.NEGATIVE_INFINITY;
+    const preferTinyOverBurst = burstDebt <= 0
+      || (allChars.length > 0 ? tinyRel >= burstRel : tinyDebt >= burstDebt);
+    const preferTinyOverMicro = !allowMicro || shortDebt <= 0 || tinyRel >= shortRel;
+
+    if (allowTiny && tinyDebt > 0 && preferTinyOverMicro && preferTinyOverBurst) {
+      tier = "tiny";
+    } else if (allowMicro && shortDebt > 0 && shortDebt >= burstDebt) {
       tier = "micro";
-    } else if (burstDebt > 0 && burstDebt > shortDebt) {
+    } else if (burstDebt > 0 && (!allowMicro || burstDebt > shortDebt)) {
       tier = "burst";
     } else {
       tier = "single";
@@ -331,6 +388,17 @@ export function scheduleBeatStylePlan(input: {
     }
   }
 
+  let blockMetaphor = false;
+  if (profile?.metaphorRatio !== undefined) {
+    const metaphorHits = samples.filter((s) => s.metaphor === true).length;
+    if (profile.metaphorRatio === 0) {
+      blockMetaphor = true;
+    } else if (samples.length > 0) {
+      const actualMetaphor = ratioOf(metaphorHits, samples.length);
+      blockMetaphor = actualMetaphor >= profile.metaphorRatio;
+    }
+  }
+
   const picked = pickVoiceExamples(matrix, tier, move, {
     exclude: recentUsedExamples,
     max: tier === "warm" ? 1 : 2,
@@ -343,18 +411,27 @@ export function scheduleBeatStylePlan(input: {
   const keptExampleIndices: number[] = [];
   let renderFailed = false;
   try {
-    if (tier === "micro") {
+    if (tier === "tiny") {
+      const tpl = messages["engage_policy_slot_tiny"];
+      if (tpl) guidanceLines.push(tpl);
+    } else if (tier === "micro") {
       const tpl = messages["engage_policy_slot_micro"];
       if (tpl) guidanceLines.push(tpl);
     } else if (tier === "burst") {
       const tpl = messages["engage_policy_slot_burst"];
+      if (tpl) guidanceLines.push(tpl);
+    } else if (drift.multiMsgHigh) {
+      const tpl = messages["engage_policy_drift_multi_high"];
       if (tpl) guidanceLines.push(tpl);
     } else if (tightSingle) {
       const tpl = messages["engage_policy_drift_length"];
       if (tpl) guidanceLines.push(tpl);
     }
 
-    if (blockRhetoric) {
+    if (blockMetaphor && tier !== "tiny") {
+      const tpl = messages["engage_policy_slot_metaphor_plain"];
+      if (tpl) guidanceLines.push(tpl);
+    } else if (blockRhetoric && tier !== "tiny") {
       const tpl = messages["engage_policy_slot_rhetoric_plain"];
       if (tpl) guidanceLines.push(tpl);
     }
@@ -397,14 +474,30 @@ export function scheduleBeatStylePlan(input: {
 
   let envelope: BeatEgressEnvelope | undefined;
   if (tier === "warm") {
-    envelope = keptForbidBubbles.length > 0
-      ? { tier: "warm", forbidBubbles: keptForbidBubbles }
+    envelope = keptForbidBubbles.length > 0 || blockMetaphor
+      ? {
+          tier: "warm",
+          ...(blockMetaphor ? { blockMetaphor: true } : {}),
+          ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+          ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
+        }
       : undefined;
+  } else if (tier === "tiny") {
+    envelope = {
+      tier: "tiny",
+      maxSegments: 1,
+      maxChars: TINY_MSG_THRESHOLD_CHARS,
+      ...(blockMetaphor ? { blockMetaphor: true } : {}),
+      ...(blockRhetoric ? { blockRhetoric: true } : {}),
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
+      ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
+    };
   } else if (tier === "micro") {
     envelope = {
       tier: "micro",
       maxSegments: 1,
       maxChars: SHORT_MSG_THRESHOLD_CHARS,
+      ...(blockMetaphor ? { blockMetaphor: true } : {}),
       ...(blockRhetoric ? { blockRhetoric: true } : {}),
       ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
       ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
@@ -413,11 +506,12 @@ export function scheduleBeatStylePlan(input: {
     envelope = {
       tier: "burst",
       splitBurstMinChars: Math.max(12, Math.round((profile?.lengthP50 ?? 16) * 0.75)),
+      ...(blockMetaphor ? { blockMetaphor: true } : {}),
       ...(blockRhetoric ? { blockRhetoric: true } : {}),
       ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
       ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
     };
-  } else if (tightSingle || blockRhetoric || keptForbidBubbles.length > 0) {
+  } else if (tightSingle || blockMetaphor || blockRhetoric || keptForbidBubbles.length > 0) {
     envelope = {
       tier: "single",
       ...(tightSingle
@@ -426,6 +520,7 @@ export function scheduleBeatStylePlan(input: {
             maxChars: Math.max(12, Math.min(LONG_MSG_THRESHOLD_CHARS, Math.round((profile?.lengthP50 ?? 16) * 1.35))),
           }
         : {}),
+      ...(blockMetaphor ? { blockMetaphor: true } : {}),
       ...(blockRhetoric ? { blockRhetoric: true } : {}),
       ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
       ...(keptForbidBubbles.length > 0 ? { forbidBubbles: keptForbidBubbles } : {}),
@@ -458,6 +553,9 @@ export function renderFishDriftLines(
     if (lengthDriftAppliesTo(move)) {
       if (drift.lengthOver) {
         const tpl = messages["engage_policy_drift_length"];
+        if (tpl) lines.push(tpl);
+      } else if (drift.tinyLow) {
+        const tpl = messages["engage_policy_drift_tiny"];
         if (tpl) lines.push(tpl);
       } else if (drift.shortLow) {
         const tpl = messages["engage_policy_drift_short"];

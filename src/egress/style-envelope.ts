@@ -6,15 +6,17 @@
  */
 import type { BeatEgressEnvelope } from "../engage-policy/types.ts";
 import { countSpeakSegments } from "./policy.ts";
-import { detectFishEightLegged, isParrotingExample } from "./rhetoric.ts";
+import { detectFishEightLegged, detectForcedMetaphor, isParrotingExample } from "./rhetoric.ts";
 
 export type { BeatEgressEnvelope } from "../engage-policy/types.ts";
 
 export type StyleGateCode =
   | "style_gate_example_parrot"
+  | "style_gate_tiny"
   | "style_gate_micro"
   | "style_gate_split_burst"
   | "style_gate_tight_length"
+  | "style_gate_metaphor"
   | "style_gate_rhetoric";
 
 const URL_RE = /https?:\/\/\S+/i;
@@ -31,7 +33,14 @@ export function validateStyleEnvelope(
   const chars = [...text].length;
   const segments = countSpeakSegments(text);
 
-  if (envelope.tier === "micro") {
+  if (envelope.tier === "tiny") {
+    if (
+      (envelope.maxSegments !== undefined && segments > envelope.maxSegments) ||
+      (envelope.maxChars !== undefined && chars > envelope.maxChars)
+    ) {
+      return "style_gate_tiny";
+    }
+  } else if (envelope.tier === "micro") {
     if (
       (envelope.maxSegments !== undefined && segments > envelope.maxSegments) ||
       (envelope.maxChars !== undefined && chars > envelope.maxChars)
@@ -55,6 +64,10 @@ export function validateStyleEnvelope(
     return "style_gate_tight_length";
   }
 
+  if (envelope.blockMetaphor && detectForcedMetaphor(text, envelope.peerTexts) !== null) {
+    return "style_gate_metaphor";
+  }
+
   if (envelope.blockRhetoric && detectFishEightLegged(text, envelope.peerTexts) !== null) {
     return "style_gate_rhetoric";
   }
@@ -69,12 +82,16 @@ export function renderStyleGateRejection(
   switch (code) {
     case "style_gate_example_parrot":
       return messages["style_gate_example_parrot"] ?? code;
+    case "style_gate_tiny":
+      return messages["style_gate_tiny"] ?? code;
     case "style_gate_micro":
       return messages["style_gate_micro"] ?? code;
     case "style_gate_split_burst":
       return messages["style_gate_split_burst"] ?? code;
     case "style_gate_tight_length":
       return messages["style_gate_tight_length"] ?? code;
+    case "style_gate_metaphor":
+      return messages["style_gate_metaphor"] ?? code;
     case "style_gate_rhetoric":
       return messages["style_gate_rhetoric"] ?? code;
   }

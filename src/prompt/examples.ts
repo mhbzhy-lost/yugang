@@ -11,9 +11,9 @@
  * 绝不拼入主鱼任何 system section；仅在自由拍放行时由 `pickVoiceExamples` 轮换抽取 ≤2 条拼入当轮 user 尾注。
  */
 import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../engage-policy/types.ts";
-import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS } from "./engage-profile.ts";
+import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS, TINY_MSG_THRESHOLD_CHARS } from "./engage-profile.ts";
 
-export const VOICE_LENGTH_TIERS = ["micro", "single", "burst", "warm"] as const;
+export const VOICE_LENGTH_TIERS = ["tiny", "micro", "single", "burst", "warm"] as const;
 export type VoiceLengthTier = (typeof VOICE_LENGTH_TIERS)[number];
 
 export interface PersonaVoiceExample {
@@ -101,11 +101,13 @@ function validateBubbleLength(
   }
   const len = codePointLen(bubbles[0] ?? "");
   const [min, max] =
-    tier === "micro"
-      ? [1, SHORT_MSG_THRESHOLD_CHARS]
-      : tier === "single"
-        ? [SINGLE_MIN_CHARS, LONG_MSG_THRESHOLD_CHARS]
-        : [WARM_MIN_CHARS, WARM_MAX_CHARS];
+    tier === "tiny"
+      ? [1, TINY_MSG_THRESHOLD_CHARS]
+      : tier === "micro"
+        ? [1, SHORT_MSG_THRESHOLD_CHARS]
+        : tier === "single"
+          ? [SINGLE_MIN_CHARS, LONG_MSG_THRESHOLD_CHARS]
+          : [WARM_MIN_CHARS, WARM_MAX_CHARS];
   if (len < min || len > max) {
     throw new Error(
       `${sourceLabel}:${lineNo} ${tier} 例句长度必须在 ${min}..${max} 字，收到 ${len} 字：「${bubbles[0] ?? ""}」`,
@@ -126,6 +128,7 @@ export function parsePersonaExamples(raw: string, sourceLabel: string): PersonaV
   const entries: PersonaVoiceExample[] = [];
   const byTierMove: Record<string, PersonaVoiceExample[]> = {};
   const byTier: Record<VoiceLengthTier, PersonaVoiceExample[]> = {
+    tiny: [],
     micro: [],
     single: [],
     burst: [],

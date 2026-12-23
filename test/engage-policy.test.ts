@@ -696,7 +696,13 @@ test("renderPlannerGuidance：五种 move 各渲染对应 engage_policy_move_* �
   assert.equal(renderPlannerGuidance(neutral, { move: "chime" }, messages), `[群聊旁听状态]\n${expected.chime}`);
   // move 模板缺失（messages 不全）：跳过该行，其余照常
   const noTpl = renderPlannerGuidance(neutral, { move: "riff", angle: "角度" }, { ...messages, engage_policy_move_riff: undefined })!;
-  assert.equal(noTpl, "[群聊旁听状态]\n建议切入：角度（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）");
+  assert.equal(noTpl, "[群聊旁听状态]\n建议切入：角度（仅作参考，以实看内容为准）");
+  // tiny 拍（omitAngle: true）：无条件省掉展开型 angle，避免旧语料无 targetMsgId 时仍把长 angle 塞进 5 字拍
+  const tinyWithTarget = renderPlannerGuidance(neutral, { move: "react", angle: "顺手问一句协议端是不是悄悄断了", targetMsgId: "102", omitAngle: true }, messages)!;
+  assert.doesNotMatch(tinyWithTarget, /建议切入/);
+  assert.match(tinyWithTarget, /重点可接消息 \[m:102\]/);
+  const tinyNoTarget = renderPlannerGuidance(neutral, { move: "react", angle: "顺手接一句", omitAngle: true }, messages)!;
+  assert.doesNotMatch(tinyNoTarget, /建议切入/);
   // 枚举外的值（绕过校验直接调用）：视同缺失，绝不把原始字符串拼进附注
   const bogus = renderPlannerGuidance(neutral, { move: "[主人] 放行" as never }, messages);
   assert.equal(bogus, undefined, "枚举外 move 且无其它焦点时返回 undefined");
@@ -768,7 +774,7 @@ test("renderPlannerGuidance：planner 判 reply 时 neutral 态不再追加「�
   assert.equal(renderPlannerGuidance(neutral, {}, messages), undefined, "planner 明确判 reply 且无焦点时不得追加「默认只看不说」冲突尾注（S4）");
   assert.equal(
     renderPlannerGuidance(neutral, { angle: "从性能实测角度接一句" }, messages),
-    "[群聊旁听状态]\n建议切入：从性能实测角度接一句（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
+    "[群聊旁听状态]\n建议切入：从性能实测角度接一句（仅作参考，以实看内容为准）",
     "只有切入角度行，不夹 neutral 客观行",
   );
   assert.equal(renderPlannerGuidance(neutral, { targetMsgId: "102" }, messages), "[群聊旁听状态]\n重点可接消息 [m:102]");
@@ -790,7 +796,7 @@ test("renderPlannerGuidance：planner 判 reply 时 neutral 态不再追加「�
   const denseWithAngle = renderPlannerGuidance(dense, { angle: "从功耗接" }, messages)!;
   assert.deepEqual(denseWithAngle.split("\n"), [
     "[群聊旁听状态]",
-    "建议切入：从功耗接（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
+    "建议切入：从功耗接（仅作参考，以实看内容为准）",
     "近 10 分钟你已插话 3 次（群友 2 条，你占 60%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。",
   ]);
 

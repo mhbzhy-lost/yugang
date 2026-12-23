@@ -20,11 +20,18 @@ import { pathToFileURL } from "node:url";
 import { DATA_HOME, PLANNER_LOG_DIR, PROMPT_ROOT } from "../src/paths.ts";
 import { loadPrompts, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
 import { hitSignatureTokens, iqrRatioOf, medianOf, STYLE_DRIFT_MIN_SAMPLES } from "../src/engage-policy/style-drift.ts";
-import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS } from "../src/prompt/engage-profile.ts";
+import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS, TINY_MSG_THRESHOLD_CHARS } from "../src/prompt/engage-profile.ts";
 import { loadPlannerAuditRecords, plannerWindowDays } from "../src/engage-policy/audit-report.ts";
 import type { PlannerDecisionRecord, PlannerOutcomeRecord } from "../src/engage-policy/audit-log.ts";
 import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../src/engage-policy/types.ts";
-import { detectFishEightLegged, FISH_RHETORIC_KINDS, type FishRhetoricKind } from "../src/egress/rhetoric.ts";
+import {
+  detectFishEightLegged,
+  detectForcedMetaphor,
+  FISH_RHETORIC_KINDS,
+  METAPHOR_KINDS,
+  type FishRhetoricKind,
+  type MetaphorKind,
+} from "../src/egress/rhetoric.ts";
 import { sanitizeExternalText } from "../src/external/sanitize.ts";
 
 export const STYLE_EVAL_DEFAULT_DAYS = 7;
@@ -72,14 +79,18 @@ export interface StyleEvalGroup {
   readonly singleParagraph: StyleMetric;
   readonly rhetoric: StyleMetric;
   readonly rhetoricBreakdown: Readonly<Record<FishRhetoricKind, number>>;
+  readonly metaphor: StyleMetric;
+  readonly metaphorBreakdown: Readonly<Record<MetaphorKind, number>>;
   /** move 归因样本数（分母）。 */
   readonly moveSamples: number;
   readonly moves: Readonly<Record<EngageReplyMove, StyleMetric>>;
   readonly signatureTokens: readonly string[];
   readonly signature: StyleMetric;
+  /** 可选：仅当人格声明 tinyRatio 时计算并渲染（≤5 字极短词占比，采用带硬下限的非对称红绿灯）。 */
+  readonly tinyRatio?: { readonly actual: number; readonly target: number };
   /** 可选：仅当人格声明 shortRatio 时计算并渲染。 */
   readonly shortRatio?: { readonly actual: number; readonly target: number };
-  /** 纯观测：仅当人格声明 shortRatio 时一并记录实测字数参差度（IQR 比），不作控制旋钮、无 target。 */
+  /** 纯观测：仅当人格声明 shortRatio 或 tinyRatio 时一并记录实测字数参差度（IQR 比），不作控制旋钮、无 target。 */
   readonly lengthIqrRatio?: number;
   /** 可选：仅当人格声明 multiMsgRatio 且提供了 roundSpokeCounts 时计算并渲染。 */
   readonly multiMsgRatio?: { readonly actual: number; readonly target: number; readonly burstMean: number };
@@ -420,6 +431,39 @@ export function lightOfRatio(actual: number, target: number | undefined): StyleM
   return { actual, target, light: diff <= 0.1 ? "green" : diff <= 0.2 ? "yellow" : "red" };
 }
 
+/**
+ * 极短词占比（`tiny_ratio`，如 5%–10%）：带硬下限保底的非对称红绿灯，防止通用 ±10% 容差让 0% 混成假绿灯——
+ *  - target === 0：退回 lightOfRatio；
+ *  - actual === 0 或 < target × 0.5：🔴（完全缺失极短脱口反应）；
+ *  - target × 0.5 ≤ actual < target：🟡（偏少）；
+ *  - target ≤ actual ≤ target + 0.12：🟢（既有活人脱口词，又不水群）；
+ *  - target + 0.12 < actual ≤ target + 0.22：🟡（偏碎）；
+ *  - actual > target + 0.22：🔴（坍缩为低质碎语刷屏）。
+ */
+export function lightOfTinyRatio(actual: number, target: number | undefined): StyleMetric {
+  if (target === undefined) return { actual, light: "none" };
+  if (target === 0) return lightOfRatio(actual, 0);
+  const eps = 1e-9;
+  let light: StyleLight;
+  if (actual <= 0 || actual < target * 0.5 - eps) light = "red";
+  else if (actual < target - eps) light = "yellow";
+  else if (actual <= target + 0.12 + eps) light = "green";
+  else if (actual <= target + 0.22 + eps) light = "yellow";
+  else light = "red";
+  return { actual, target, light };
+}
+
+/**
+ * 比喻占比（`metaphor_ratio`，单向上限，真实群友基线 ~0%–0.2%）：
+ *  - 未配置 target：仅观测实测值与三子项拆解（light = "none"）；
+ *  - actual ≤ target + 0.05：🟢（平实说事，偶有 1 条临界不误罚）；
+ *  - target + 0.05 < actual ≤ target + 0.12：🟡（比喻偏密）；
+ *  - actual > target + 0.12：🔴（AI 打比方/设喻癖明显）。
+ */
+export function lightOfMetaphorRatio(actual: number, target: number | undefined): StyleMetric {
+  return ratioMetric(actual, target, 0.05 + 1e-9, 0.12 + 1e-9);
+}
+
 export function evaluateStyleGroup(
   samples: readonly StyleEvalSample[],
   profile: PersonaStyleProfile | undefined,
@@ -449,6 +493,21 @@ export function evaluateStyleGroup(
   }
   const rhetoricActual = samples.length === 0 ? 0 : rhetoricHits / samples.length;
   const rhetoric = ratioMetric(rhetoricActual, profile?.rhetoricRatio, 0.1, 0.2);
+  const metaphorBreakdown: Record<MetaphorKind, number> = {
+    explicit_simile: 0,
+    analogy_frame: 0,
+    domain_metaphor: 0,
+  };
+  let metaphorHits = 0;
+  for (const s of samples) {
+    const kind = detectForcedMetaphor(s.text, s.peerTexts);
+    if (kind !== null) {
+      metaphorHits += 1;
+      metaphorBreakdown[kind] += 1;
+    }
+  }
+  const metaphorActual = samples.length === 0 ? 0 : metaphorHits / samples.length;
+  const metaphor = lightOfMetaphorRatio(metaphorActual, profile?.metaphorRatio);
   const moved = samples.filter((s) => s.move !== undefined);
   const moves = {} as Record<EngageReplyMove, StyleMetric>;
   for (const move of ENGAGE_REPLY_MOVES) {
@@ -460,13 +519,19 @@ export function evaluateStyleGroup(
   const signature = samples.length === 0 || tokens.length === 0
     ? 0
     : samples.filter((s) => hitSignatureTokens(s.text, tokens)).length / samples.length;
+  const tinyRatio = profile?.tinyRatio !== undefined
+    ? {
+        actual: chars.length === 0 ? 0 : chars.filter((n) => n <= TINY_MSG_THRESHOLD_CHARS).length / chars.length,
+        target: profile.tinyRatio,
+      }
+    : undefined;
   const shortRatio = profile?.shortRatio !== undefined
     ? {
         actual: chars.length === 0 ? 0 : chars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length / chars.length,
         target: profile.shortRatio,
       }
     : undefined;
-  const lengthIqrRatio = profile?.shortRatio !== undefined ? iqrRatioOf(chars) : undefined;
+  const lengthIqrRatio = profile?.shortRatio !== undefined || profile?.tinyRatio !== undefined ? iqrRatioOf(chars) : undefined;
   const spokeCounts = (options.roundSpokeCounts ?? []).filter((n) => n > 0);
   const multiMsgRatio = profile?.multiMsgRatio !== undefined && spokeCounts.length > 0
     ? {
@@ -487,6 +552,8 @@ export function evaluateStyleGroup(
     singleParagraph: { actual: single, light: "none" },
     rhetoric,
     rhetoricBreakdown,
+    metaphor,
+    metaphorBreakdown,
     moveSamples: moved.length,
     moves,
     signatureTokens: tokens,
@@ -494,6 +561,7 @@ export function evaluateStyleGroup(
     signature: profile === undefined || tokens.length === 0
       ? { actual: signature, light: "none" }
       : lightOfRatio(signature, profile.signatureRatio),
+    ...(tinyRatio !== undefined ? { tinyRatio } : {}),
     ...(shortRatio !== undefined ? { shortRatio } : {}),
     ...(lengthIqrRatio !== undefined ? { lengthIqrRatio } : {}),
     ...(multiMsgRatio !== undefined ? { multiMsgRatio } : {}),
@@ -590,11 +658,19 @@ export function renderStyleEvalReport(report: StyleEvalReport): string {
     out.push(row("单段占比", g.singleParagraph));
     const breakdownTotal = FISH_RHETORIC_KINDS.reduce((sum, kind) => sum + g.rhetoricBreakdown[kind], 0);
     const breakdownNote = breakdownTotal > 0
-      ? `（引号${g.rhetoricBreakdown.quoted_echo}/指点${g.rhetoricBreakdown.demonstrative_judge}/比喻${g.rhetoricBreakdown.forced_simile}/复读${g.rhetoricBreakdown.prefix_parrot}）`
+      ? `（引号${g.rhetoricBreakdown.quoted_echo}/指点${g.rhetoricBreakdown.demonstrative_judge}/夸张${g.rhetoricBreakdown.forced_simile}/复读${g.rhetoricBreakdown.prefix_parrot}）`
       : "";
     out.push(`${row("评委修辞占比", g.rhetoric)}${breakdownNote}`);
+    const metaphorTotal = METAPHOR_KINDS.reduce((sum, kind) => sum + g.metaphorBreakdown[kind], 0);
+    const metaphorNote = metaphorTotal > 0
+      ? `（明喻${g.metaphorBreakdown.explicit_simile}/设喻${g.metaphorBreakdown.analogy_frame}/套路喻${g.metaphorBreakdown.domain_metaphor}）`
+      : "";
+    out.push(`${row("比喻占比", g.metaphor)}${metaphorNote}`);
     for (const move of ENGAGE_REPLY_MOVES) out.push(row(`${move} 占比${g.moveSamples < STYLE_DRIFT_MIN_SAMPLES ? "(样本不足)" : ""}`, g.moves[move]));
     out.push(row(`招牌词占比${g.signatureTokens.length > 0 ? `(${g.signatureTokens.join("/")})` : "(无)"}`, g.signature));
+    if (g.tinyRatio !== undefined) {
+      out.push(row(`极短词占比(≤${TINY_MSG_THRESHOLD_CHARS}字)`, lightOfTinyRatio(g.tinyRatio.actual, g.tinyRatio.target)));
+    }
     if (g.shortRatio !== undefined) {
       out.push(row(`极短句占比(≤${SHORT_MSG_THRESHOLD_CHARS}字)`, lightOfRatio(g.shortRatio.actual, g.shortRatio.target)));
     }
@@ -616,7 +692,9 @@ export function styleEvalLightSummary(report: StyleEvalReport): { green: number;
       g.long,
       g.signature,
       g.rhetoric,
+      g.metaphor,
       ...ENGAGE_REPLY_MOVES.map((m) => g.moves[m]),
+      ...(g.tinyRatio !== undefined ? [lightOfTinyRatio(g.tinyRatio.actual, g.tinyRatio.target)] : []),
       ...(g.shortRatio !== undefined ? [lightOfRatio(g.shortRatio.actual, g.shortRatio.target)] : []),
       ...(g.multiMsgRatio !== undefined ? [lightOfRatio(g.multiMsgRatio.actual, g.multiMsgRatio.target)] : []),
     ];

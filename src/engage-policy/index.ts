@@ -429,7 +429,13 @@ export function createEngagePolicyMiddleware(deps: EngagePolicyDeps): EngagePoli
       rememberExamples(input.chatKey, stylePlan.pickedRawExamples);
       const guidance = renderPlannerGuidance(
         snapshot,
-        { angle: decision.angle, targetMsgId: decision.targetMsgId, move: decision.move, extraLines: stylePlan.guidanceLines },
+        {
+          angle: decision.angle,
+          targetMsgId: decision.targetMsgId,
+          move: decision.move,
+          extraLines: stylePlan.guidanceLines,
+          omitAngle: stylePlan.tier === "tiny",
+        },
         messagesOf(),
       );
       return finish(

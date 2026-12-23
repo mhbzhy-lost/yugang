@@ -17,6 +17,7 @@ export interface BeatEgressEnvelope {
   readonly maxChars?: number;
   readonly splitBurstMinChars?: number;
   readonly blockRhetoric?: boolean;
+  readonly blockMetaphor?: boolean;
   readonly peerTexts?: readonly string[];
   readonly forbidBubbles?: readonly string[];
 }
@@ -77,6 +78,8 @@ export interface StyleSample {
   readonly messageChars?: readonly number[];
   /** 仅该轮任一有效文本命中鱼八股四特征时为 true（未命中时省略键，保既有快照干净）。 */
   readonly rhetoric?: boolean;
+  /** 仅该轮任一有效文本命中三家族比喻/设喻时为 true（未命中时省略键）。 */
+  readonly metaphor?: boolean;
 }
 
 export interface BotRoundEvent {
