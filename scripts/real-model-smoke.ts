@@ -97,6 +97,8 @@ const ROOT = mkdtempSync(join(tmpdir(), "yg-smoke-"));
 const MEDIA = join(ROOT, "media");
 /** 按会话持久沙盒根（生产同款装配）：卡片落 `<SANDBOX>/<chatDir>/screenshots/`，与出站 resolveOutboundTarget 同根。 */
 const SANDBOX = join(ROOT, "sandbox");
+/** 群聊会话 chatKey：必须是 parseChatAddress 认得的真实平台地址（qq），否则 chatSandboxRoot 解析不出会话沙盒、look 会报 look_outside。 */
+const GROUP_CHAT_KEY = "qq:group:999999";
 const ctx = BACKGROUND_CONTEXT;
 const EVLOG = join(ROOT, "evidence.jsonl");
 const STAGES = (process.env.STAGES ?? process.argv[2] ?? "")
@@ -237,6 +239,10 @@ try {
   // ── 媒体夹具（每次运行全新临时目录；models 副本见上方 tmpModelsPath） ──────────
   for (const dir of ["inbound", "meme-inbox", "gen", "memes"]) mkdirSync(join(MEDIA, dir), { recursive: true });
   writeFileSync(join(MEDIA, "inbound", "smoke-red.png"), makePng(4, 4, [200, 30, 30]));
+  // 生产同构：入站图落在本会话沙盒 inbound/（coding look 只认会话沙盒清单内的 inbound/*）
+  const groupSandboxDir = chatSandboxRoot(SANDBOX, GROUP_CHAT_KEY)!;
+  mkdirSync(join(groupSandboxDir, "inbound"), { recursive: true });
+  writeFileSync(join(groupSandboxDir, "inbound", "smoke-red.png"), makePng(4, 4, [200, 30, 30]));
   writeFileSync(join(MEDIA, "meme-inbox", "inbox-red.png"), makePng(4, 4, [220, 40, 40]));
   writeFileSync(join(MEDIA, "meme-inbox", "inbox-blue.png"), makePng(4, 4, [40, 60, 220]));
 
@@ -352,7 +358,7 @@ try {
   // ── recording sink ──────────────────────────────────────────────────
   const outbox: Record<string, unknown>[] = [];
   const reacts: Record<string, unknown>[] = [];
-  let currentTrigger: { messageId?: number | string; mentionsBot: boolean; userId?: number } = { mentionsBot: true, userId: 100001 };
+  let currentTrigger: SmokeTrigger = { mentionsBot: true, userId: 100001 };
   const drawRemoteDeliverWaiters: Array<() => void> = [];
   let drawRemoteDeliveredCount = 0;
   // 异步任务协调器（与生产 runtime 同款注入）：job_control 与 4 个 dispatch_* 派单入口的注册前提；
@@ -361,6 +367,7 @@ try {
   /** S8 的主人私聊会话（config 是私聊专属工具，群聊会话建会话时已被 sessionToolChangeFor 静态剔除，根本不可见）。 */
   let privateConvId: string | undefined;
   const PRIVATE_CHAT_KEY = `qq:private:88888801`;
+  type SmokeTrigger = { messageId?: number | string; quoteIds?: ReadonlySet<string>; mentionsBot: boolean; userId?: number };
   const asyncInjections: { chatKey: string; brief: string }[] = [];
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: () => false,
@@ -472,8 +479,8 @@ try {
     // dispatch_coding（2026-12-22 主鱼瘦身）：与生产同款装配 codingHost 与 deliverCodingOutbound（结果经 fish.enqueue 直发会话，不写主鱼 transcript）
     codingHost,
     deliverCodingOutbound,
-    // 会话 → chatKey：群聊会话恒为 smoke:group:1；S8 的主人私聊会话映射为 qq:private:<MASTER>（config 的主人私聊闸按它机械判定）
-    chatKeyOf: (cid) => (privateConvId !== undefined && String(cid) === privateConvId ? PRIVATE_CHAT_KEY : "smoke:group:1"),
+    // 会话 → chatKey：群聊会话恒为 GROUP_CHAT_KEY（qq:group:999999）；S8 的主人私聊会话映射为 qq:private:<MASTER>（config 的主人私聊闸按它机械判定）
+    chatKeyOf: (cid) => (privateConvId !== undefined && String(cid) === privateConvId ? PRIVATE_CHAT_KEY : GROUP_CHAT_KEY),
     emit: (_cid, payload) => {
       outbox.push({ key: payload.key, items: payload.items, media: payload.media, quote: payload.quote, quoteId: payload.quoteId, mentions: payload.mentions, at: payload.at });
     },
@@ -484,7 +491,7 @@ try {
 
   ev({ stage: "setup", msg: "fish opened", toolNames: fish.toolNames, personas: fish.personas, compaction: fish.settings.compaction, tmpRoot: ROOT });
 
-  const conv = await fish.group("smoke:group:1", {
+  const conv = await fish.group(GROUP_CHAT_KEY, {
     name: "本地验收群",
     groupId: "999999",
     count: MEMBERS.length + 1,
@@ -601,13 +608,13 @@ try {
     seen: { n: number };
     chatKey: string;
   }
-  const groupTarget: RoundTarget = { conv, seen: { get n() { return seenEntries; }, set n(v: number) { seenEntries = v; } }, chatKey: "smoke:group:1" };
+  const groupTarget: RoundTarget = { conv, seen: { get n() { return seenEntries; }, set n(v: number) { seenEntries = v; } }, chatKey: GROUP_CHAT_KEY };
   const privateTarget: RoundTarget = { conv: privateConv, seen: { get n() { return privateSeenEntries; }, set n(v: number) { privateSeenEntries = v; } }, chatKey: PRIVATE_CHAT_KEY };
 
   async function round(
     stage: string,
     content: string,
-    trigger: { messageId?: number | string; mentionsBot: boolean; userId?: number },
+    trigger: SmokeTrigger,
     target: RoundTarget = groupTarget,
   ): Promise<RoundReport> {
     currentTrigger = trigger;
@@ -650,8 +657,9 @@ try {
     return report;
   }
 
-  const member = (uid: number, messageId: number) => ({ messageId, mentionsBot: true, userId: uid });
-  const masterTrigger = (messageId: number) => ({ messageId, mentionsBot: true, userId: Number(MASTER) });
+  // 生产同构：触发元数据带 quoteIds（s2 的 react 以 quoteMsgId 引用本轮消息时依赖它）
+  const member = (uid: number, messageId: number) => ({ messageId, quoteIds: new Set([String(messageId)]), mentionsBot: true, userId: uid });
+  const masterTrigger = (messageId: number) => ({ messageId, quoteIds: new Set([String(messageId)]), mentionsBot: true, userId: Number(MASTER) });
   const want = (s: string) => STAGES.length === 0 || STAGES.includes(s);
   const hasCall = (r: RoundReport, name: string) => r.toolCalls.some((c) => c.name === name);
   const seqOf = (r: RoundReport) => r.toolCalls.map((c) => c.name).join(",");
@@ -665,7 +673,7 @@ try {
   //    S8 改走主人私聊会话，不阻断。──
   const MASTER_GUARD_STAGES = new Set(["s4", "s5", "s6"]);
   /** 群聊会话应有的工具面变更（与建会话 / 启动对齐同一口径）：恢复时用它而不是 tools:null。 */
-  const groupSurface = (): Parameters<typeof conv.configure>[0]["tools"] => fish!.sessionToolChangeFor("smoke:group:1");
+  const groupSurface = (): Parameters<typeof conv.configure>[0]["tools"] => fish!.sessionToolChangeFor(GROUP_CHAT_KEY);
   /** 阻断态工具面：群聊会话既有 remove（config）+ 阻断靶子（recall_messages）注册对象，按名去重，不丢任何一条既有剔除。 */
   const guardSurfaceOf = async (): Promise<NonNullable<Parameters<typeof conv.configure>[0]["tools"]>> => {
     const agent0 = await conv.agent(ctx);
@@ -857,7 +865,7 @@ try {
             const memeDir = join(MEDIA, "memes");
             // 异步入库：受理只是派单，真正的 meme_import → look → meme_add 在 Context-Fork 子代理后台跑；
             // 等协调器里该群的在途任务归零再看落盘（上限 5 分钟：入库作业硬超时 360s 之内）
-            const settled = await waitForAsyncIdle("smoke:group:1", 300_000);
+            const settled = await waitForAsyncIdle(GROUP_CHAT_KEY, 300_000);
             const files = existsSync(memeDir) ? readdirSync(memeDir).filter((f) => f !== "index.json") : [];
             const ok = hasCall(r, "dispatch_meme_ingest") && settled && files.length >= 2;
             mark("s6", {
@@ -1073,7 +1081,7 @@ try {
             // meme_add / meme_import / slang_lookup 已是子代理内核，restart 并入 config，dispatch_repo 已删除，不进主鱼任何工具面
             // （react 与沙盒五件套 read / write / edit / grep / bash 是共用直通工具，无主人部署同样可见）
             const MASTER_TOOLS = ["config"];
-            const conv2 = await fish2.group("smoke:group:2", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
+            const conv2 = await fish2.group("qq:group:999998", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
             const agent2 = await conv2.agent(ctx);
             const visible = agent2.tools.map((t) => t.name);
             const leaked = MASTER_TOOLS.filter((n) => visible.includes(n) || fish2.toolNames.includes(n));
