@@ -12,6 +12,8 @@ import type { MemoryAdminParts } from "./memory-admin.ts";
 import type { MemorySnapshotParts } from "./memory-snapshot.ts";
 import type { PersonaLoreParts } from "./persona-lore.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
+import { isMasterPrivateChat, normalizeMasters } from "../channel/address.ts";
+import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import { sessionToolChangeFor } from "../tools/catalog.ts";
 import { DEFAULT_PERSONA, type Fish } from "./types.ts";
 
@@ -42,7 +44,16 @@ export function buildFish(state: FishParts): Fish {
     memoryCommandReply: state.memoryCommandReply,
     group: state.group,
     setConversationModel: state.setConversationModel,
-    sessionToolChangeFor: (chatKey) => sessionToolChangeFor(state.registered, chatKey),
+    sessionToolChangeFor: (chatKey) => {
+      const hasMaster = hasAnyMasterConfigured({ master: state.options.master, masters: state.options.masters });
+      return sessionToolChangeFor(
+        state.registered,
+        chatKey,
+        hasMaster && chatKey !== undefined
+          ? { isMasterPrivate: isMasterPrivateChat(normalizeMasters(state.options.masters ?? state.options.master), chatKey) }
+          : undefined,
+      );
+    },
     recallMemoryHint: state.recallMemoryHint,
     recallPersonaLoreHint: state.recallPersonaLoreHint,
     drain: state.drain,

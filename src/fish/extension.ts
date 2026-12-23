@@ -39,6 +39,8 @@ export function makeFishExtension(
     prompts: PromptSet;
     /** 是否配置了主人（与工具面主人闸同口径）；未配置时 ops section 永不注入 */
     hasMaster?: boolean;
+    /** 判定一个私聊 chatKey 是否属于主人私聊（区分主人私聊 vs 好友白名单私聊的 scene 与 ops 注入）；未传时沿用旧语义。 */
+    isMasterPrivateOf?: (chatKey: string) => boolean;
     /** conversationId → 原始 chatKey（人格后缀已去掉）；root 会话没有记忆，返回 undefined */
     memoryKeyOf: (conversationId: string) => string | undefined;
     /** conversationId → 原始 chatKey：私有层 doc key（人格名@chatKey）由它现算 */
@@ -70,17 +72,26 @@ export function makeFishExtension(
         const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
         if (kind === undefined) return undefined;
+        const baseScene =
+          kind === "private" &&
+          chatKey !== undefined &&
+          parts.isMasterPrivateOf !== undefined &&
+          !parts.isMasterPrivateOf(chatKey) &&
+          parts.prompts.privateFriendScene !== undefined
+            ? parts.prompts.privateFriendScene
+            : parts.prompts.scenes[kind];
         return sceneTextOf(
-          parts.prompts.scenes[kind],
+          baseScene,
           book.scenes?.[kind],
           parts.engagementOf(chatKey ?? ""),
         );
       }, { tag: false }),
-      // 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为私聊会话时注入
+      // 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为主人私聊会话时注入（好友私聊绝不注入）
       section("ops", async (input, context) => {
         if (!parts.hasMaster) return undefined;
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey || !isPrivateChatKey(chatKey)) return undefined;
+        if (parts.isMasterPrivateOf !== undefined && !parts.isMasterPrivateOf(chatKey)) return undefined;
         return parts.prompts.ops;
       }, { tag: true }),
       // 手工维护的人物档：比对话记忆更牢，和 handoff 互补

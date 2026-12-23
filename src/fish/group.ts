@@ -14,7 +14,8 @@ import { ChatsDoc, GroupProfileDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
-import { isPrivateChatKey } from "../channel/address.ts";
+import { isMasterPrivateChat, isPrivateChatKey, normalizeMasters } from "../channel/address.ts";
+import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import { sessionToolChangeFor } from "../tools/catalog.ts";
 import type { FishBase } from "./base.ts";
 import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type FishOptions, type GroupProfile, type ModelRef } from "./types.ts";
@@ -100,8 +101,14 @@ export function installGroup(
               ...initialModel,
               maxTurns: AGENT_MAX_TURNS,
               cwd,
-              // 会话级工具面：私聊剔除 5 个群聊专属（只留共用 9 + config），群聊 / worker / 未知键 fail-closed 剔除 config
-              tools: sessionToolChangeFor(registered, groupKey),
+              // 会话级工具面：主人私聊剔除群聊专属，好友私聊仅留 8 个基础/理解工具，群聊/未知键剔除 config
+              tools: sessionToolChangeFor(
+                registered,
+                groupKey,
+                hasAnyMasterConfigured({ master: options.master, masters: options.masters })
+                  ? { isMasterPrivate: isMasterPrivateChat(normalizeMasters(options.masters ?? options.master), groupKey) }
+                  : undefined,
+              ),
               ...(extension ? { extensions: [extension] } : {}),
             },
           },

@@ -18,6 +18,8 @@ import type { ExtensionParts } from "./extensions.ts";
 import { conversationModelCacheKey } from "./group.ts";
 import { AGENT_MAX_TURNS, DEFAULT_PERSONA, resolveChatModel, type FishOptions, type ModelRef } from "./types.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
+import { isMasterPrivateChat, normalizeMasters } from "../channel/address.ts";
+import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import { sessionToolChangeFor } from "../tools/catalog.ts";
 
 /** 启动对齐所管辖的 pi.agent 字段（extensions / cwd / instructions / compaction 不在迁移范围内，这里不读不比）。 */
@@ -135,8 +137,14 @@ export async function installStartupMigrations(
           ...change,
           thinkingLevel: change.thinkingLevel ?? null,
           maxTurns: AGENT_MAX_TURNS,
-          // 会话级工具面与建会话同口径（isPrivateChatKey 自带剥人格后缀）
-          tools: sessionToolChangeFor(registered, key),
+          // 会话级工具面与建会话同口径（区分主人私聊 / 好友私聊 / 群聊）
+          tools: sessionToolChangeFor(
+            registered,
+            key,
+            hasAnyMasterConfigured({ master: options.master, masters: options.masters })
+              ? { isMasterPrivate: isMasterPrivateChat(normalizeMasters(options.masters ?? options.master), key) }
+              : undefined,
+          ),
         },
       });
     }

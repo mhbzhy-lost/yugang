@@ -750,7 +750,9 @@ test("5. runtime.ts 接线源码断言：安全域与 recent 写入顺序、闸�
   const authorized = state.slice(state.indexOf("function isAuthorizedChatSource"), state.indexOf("/** QQ 协议客户端"));
   assert.match(authorized, /registry\.forChatKey\(chatKey\)/);
   assert.match(authorized, /address\.kind === "group" \? adapter\.capabilities\.groupChat : adapter\.capabilities\.privateChat/);
-  assert.match(authorized, /isMasterPrivateChat\(masters, chatKey\) && String\(userId\) === address\.id/);
+  assert.match(authorized, /String\(userId\) !== address\.id/);
+  assert.match(authorized, /isMasterPrivateChat\(masters, chatKey\)/);
+  assert.match(authorized, /privateWhitelist\.includes\(address\.id\)/);
   assert.match(authorized, /groupsByPlatform\[address\.platform\]/);
   assert.match(inbound, /console\.log\("\[fish\] gate " \+ msg\.chatKey \+ " " \+ msg\.nickname\.slice\(0, 12\) \+ " -> " \+ verdict\)/);
   const lifecycle = readFileSync(join(ROOT, "src", "app", "lifecycle.ts"), "utf8");

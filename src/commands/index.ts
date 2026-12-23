@@ -48,7 +48,8 @@ import {
 } from "./draw.ts";
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
-import { runAdminCommand, type AdminCommandDeps } from "./admin.ts";
+import { runAdminCommand, runFriendPrivateCommand, isFriendPrivateSelfCommand, type AdminCommandDeps } from "./admin.ts";
+import { helpCommandAllowed, isHelpCommand, renderHelpText } from "./help.ts";
 import { parseScreenshotCommand, runScreenshotCommand, screenshotCommandAllowed, type ScreenshotCooldown } from "./screenshot.ts";
 import {
   ehCommandAllowed,
@@ -78,7 +79,7 @@ import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { ScreenshotConfig } from "../fish-config.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
-import { isGroupChatKey, isMasterUserOn, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import { isGroupChatKey, isMasterUserOn, isPrivateChatKey, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import {
   codingCommandAllowed,
@@ -103,6 +104,10 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   master: string | MasterMap;
   /** DRAW_GROUPS 白名单群号：非主人仅在这些群可用 /draw。 */
   drawGroups: ReadonlySet<string>;
+  /** 可选：判定一个私聊 chatKey 是否在非主人好友白名单内（热配置现读，仅放行 /help、/new、/人格）。 */
+  isFriendPrivate?: (chatKey: string) => boolean;
+  /** 可选：允许非主人在群内触发 `/help` 的白名单群集合（通常同 .env GROUPS；缺省仅主人可用）。 */
+  helpGroups?: ReadonlySet<string>;
   /** 取（或创建）某个群的当前人格会话：机械回执的落点。 */
   conversationFor: (chatKey: string) => Promise<Conversation>;
   /** 把 outbox 里排队的消息发出去（宿主 drainLoop）。 */
@@ -412,6 +417,63 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
         );
       } finally {
         if (locked) releaseCodingLock(msg.chatKey, inFlight);
+      }
+    }
+
+    // ②f /help（别名 /帮助）机械命令：按当前场景（主人私聊 / 好友白名单私聊 / 白名单群聊）动态展示可用指令与能力；
+    //   陌生私聊与非白名单群聊一律静默 null（不 scrub、不暴露信息）。
+    if (isHelpCommand(msg.text)) {
+      const helpCtx = {
+        msg,
+        master: deps.master,
+        ...(deps.isFriendPrivate ? { isFriendPrivate: deps.isFriendPrivate } : {}),
+        ...(deps.helpGroups ? { allowedGroups: deps.helpGroups } : {}),
+        drawGroups: deps.drawGroups,
+        screenshotGroups: deps.screenshotGroups ?? EMPTY_GROUPS,
+        ehGroups: deps.ehGroups ?? EMPTY_GROUPS,
+        avscanGroups: deps.avscanGroups ?? EMPTY_GROUPS,
+        codingGroups: deps.codingGroups ?? EMPTY_GROUPS,
+      };
+      if (!helpCommandAllowed(helpCtx)) return null;
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const conv = await deps.conversationFor(msg.chatKey);
+      const text = renderHelpText({ ...helpCtx, messages: fish.prompts.messages });
+      await fish.enqueue(conv.id, {
+        items: [text],
+        quote: true,
+        quoteId: msg.messageId,
+        quoteForce: true,
+        at: Date.now(),
+        key: `cmd-help:${msg.messageId ?? Date.now()}`,
+      });
+      await deps.drainLoop();
+      return text;
+    }
+
+    // ②g 好友白名单私聊自控命令：仅当非主人私聊命中热配置白名单时放行 /new 与 /人格（查/切），绝不落入主人全量 admin
+    if (!isMaster && isPrivateChatKey(msg.chatKey) && deps.isFriendPrivate?.(msg.chatKey) === true && isFriendPrivateSelfCommand(msg.text)) {
+      const conv = await deps.conversationFor(msg.chatKey);
+      const friendRes = await runFriendPrivateCommand(deps, conv, msg);
+      if (friendRes !== null) {
+        await fish.enqueue(conv.id, {
+          items: [friendRes.text],
+          ...(friendRes.media ? { media: friendRes.media } : {}),
+          quote: true,
+          quoteId: msg.messageId,
+          quoteForce: true,
+          at: Date.now(),
+          key: `cmd:${msg.messageId ?? Date.now()}`,
+        });
+        if (friendRes.opener) {
+          await fish.enqueue(conv.id, {
+            items: [friendRes.opener],
+            quote: false,
+            at: Date.now(),
+            key: `opener:${msg.messageId ?? Date.now()}`,
+          });
+        }
+        await deps.drainLoop();
+        return friendRes.text;
       }
     }
 

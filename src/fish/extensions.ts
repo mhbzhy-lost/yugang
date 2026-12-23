@@ -5,6 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { createRegistry, defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
+import { isMasterPrivateChat, normalizeMasters } from "../channel/address.ts";
 import type { FishBase } from "./base.ts";
 import type { ModelRef } from "./types.ts";
 import { isUncensoredModel } from "../fish-config.ts";
@@ -42,11 +43,14 @@ export function installExtensions(
     return isUncensoredModel(options.uncensoredModels?.() ?? [], model?.provider, model?.modelId);
   };
   const hasMaster = hasAnyMasterConfigured({ master: options.master, masters: options.masters });
+  const masters = normalizeMasters(options.masters ?? options.master);
+  const isMasterPrivateOf = hasMaster ? (chatKey: string) => isMasterPrivateChat(masters, chatKey) : undefined;
 
   const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
     tools,
     prompts,
     hasMaster,
+    ...(isMasterPrivateOf ? { isMasterPrivateOf } : {}),
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
     engagementOf,
@@ -59,6 +63,7 @@ export function installExtensions(
       tools: tools as readonly ToolRegistration[],
       prompts,
       hasMaster,
+      ...(isMasterPrivateOf ? { isMasterPrivateOf } : {}),
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,
       engagementOf,

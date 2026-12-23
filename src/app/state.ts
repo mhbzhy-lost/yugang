@@ -481,7 +481,9 @@ export function isAuthorizedChatSource(chatKey: string, userId: number | string,
     }
   }
   if (address.kind === "private") {
-    return isMasterPrivateChat(masters, chatKey) && String(userId) === address.id;
+    if (String(userId) !== address.id) return false;
+    if (isMasterPrivateChat(masters, chatKey)) return true;
+    return address.platform === "qq" && fishConfig().config.privateWhitelist.includes(address.id);
   }
   const allowed = groupsByPlatform[address.platform];
   return allowed !== undefined && (allowed.length === 0 || allowed.includes(address.id) || allowed.includes(String(groupId ?? "")));
@@ -521,9 +523,10 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
       scrubRecalledMessage(formatChatKey("qq", "group", event.groupId), event.messageId);
     }
   },
-  // 私聊撤回墓碑：只认主人私聊（非主人的私聊本就不入原话簿）
+  // 私聊撤回墓碑：认主人与私聊白名单好友（非白名单私聊本就不入原话簿）
   onFriendRecall: (event) => {
-    if (!isMasterUser(masters, "qq", event.userId)) return;
+    const uid = String(event.userId ?? "");
+    if (!isMasterUser(masters, "qq", uid) && !fishConfig().config.privateWhitelist.includes(uid)) return;
     recallTombstones.append({
       at: event.at,
       chat: formatChatKey("qq", "private", event.userId),
@@ -532,10 +535,13 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
     });
     scrubRecalledMessage(formatChatKey("qq", "private", event.userId), event.messageId);
   },
-  // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
+  // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：认 QQ 群 / 主人 / 私聊白名单好友）
   shouldDownloadMedia: (frame) => {
     if (frame.message_type === "group") return qqGroupAllowed(frame.group_id ?? "");
-    if (frame.message_type === "private") return isMasterUser(masters, "qq", frame.user_id ?? "");
+    if (frame.message_type === "private") {
+      const uid = String(frame.user_id ?? "");
+      return isMasterUser(masters, "qq", uid) || fishConfig().config.privateWhitelist.includes(uid);
+    }
     return false;
   },
   onReconnect: () => {

@@ -42,35 +42,32 @@ export interface AdminCommandResult {
   opener?: string;
 }
 
-export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation, msg: ChannelMessage): Promise<AdminCommandResult> {
+/**
+ * 好友白名单私聊允许的自控命令子集：仅 `/new`、`/查询可用人格`、`/切换人格 <名>` 与简写 `/人格` / `/人格 <名>`。
+ * 绝不处理 `/压缩`、`/开看图`、`/关看图` 等运维命令，也不输出 `cmd_unknown`（未命中返回 null 交路由器静默）。
+ */
+export function isFriendPrivateSelfCommand(text: string): boolean {
+  const trimmed = text.trim();
+  if (/^\/new$/i.test(trimmed)) return true;
+  if (trimmed === "/查询可用人格" || trimmed === "/人格") return true;
+  if (/^\/(?:切换人格|人格)\s+\S+/.test(trimmed)) return true;
+  return false;
+}
+
+async function runPersonaOrNewCommand(
+  deps: Pick<AdminCommandDeps, "getFish" | "ctx" | "mediaRoot" | "conversationBusy" | "onPersonaSwitched" | "onConversationReset">,
+  conv: Conversation,
+  msg: ChannelMessage,
+): Promise<AdminCommandResult | null> {
   const fish = deps.getFish();
   const list = fish.personas.join("、");
-  if (msg.text === "/查询可用人格") {
+  const trimmed = msg.text.trim();
+
+  if (trimmed === "/查询可用人格" || trimmed === "/人格") {
     return { text: renderTemplate(fish.prompts.messages["cmd_personas"] ?? "", { list }) };
   }
-  if (msg.text === "/关看图") {
-    deps.setLookDisabled(true);
-    return { text: fish.prompts.messages["cmd_look_off"] ?? "" };
-  }
-  if (msg.text === "/开看图") {
-    deps.setLookDisabled(false);
-    return { text: fish.prompts.messages["cmd_look_on"] ?? "" };
-  }
-  if (msg.text === "/压缩") {
-    // 强制换页当前会话（无视阈值）：混入的重内容（图块等）立即清掉。
-    // 会话在途或正在换页时以 busy_reply 拒绝，避免并发压坏活跃页。
-    if (deps.conversationBusy(conv.id)) {
-      return { text: String(fish.prompts.messages["busy_reply"] ?? "[busy]") };
-    }
-    const result = await deps.compactWithGuard(conv, true, msg.chatKey);
-    return {
-      text: result.compacted
-        ? renderTemplate(fish.prompts.messages["cmd_compacted"] ?? "", { entries: String(result.entries), chars: String(result.chars), tokens: String(result.tokens ?? "-") })
-        : (fish.prompts.messages["cmd_compact_skip"] ?? ""),
-    };
-  }
-  if (/^\/new$/i.test(msg.text.trim())) {
-    // /new 仅允许在私聊中开启全新空白上下文（无剖面、无历史尾巴、工具面按私聊口径重写回全量）；群聊拒绝
+  if (/^\/new$/i.test(trimmed)) {
+    // /new 仅允许在私聊中开启全新空白上下文（无剖面、无历史尾巴、工具面按会话口径重写）；群聊拒绝
     if (!isPrivateChatKey(msg.chatKey)) {
       return { text: fish.prompts.messages["cmd_new_private_only"] ?? "" };
     }
@@ -78,7 +75,7 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
       return { text: String(fish.prompts.messages["busy_reply"] ?? "[busy]") };
     }
     await conv.reset(undefined, deps.ctx);
-    // 与建会话 / 启动对齐同一口径（sessionToolChangeFor）：私聊 → 剔除 5 个群聊专属（共用 9 + config）；modelTools 清空旧库残留
+    // 与建会话 / 启动对齐同一口径（sessionToolChangeFor）：主人私聊 13 工具 / 好友私聊 8 工具；modelTools 清空旧库残留
     await fish.harness.commit(async (tx) => {
       await configure(tx, conv.id, { tools: fish.sessionToolChangeFor(msg.chatKey), modelTools: null });
     }, deps.ctx);
@@ -90,7 +87,7 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
     }
     return { text: fish.prompts.messages["cmd_new_ok"] ?? "" };
   }
-  const target = /^\/切换人格\s+(\S+)/.exec(msg.text);
+  const target = /^\/(?:切换人格|人格)\s+(\S+)/.exec(trimmed);
   if (target) {
     const persona = target[1];
     if (fish.personas.includes(persona)) {
@@ -120,6 +117,44 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
       };
     }
     return { text: renderTemplate(fish.prompts.messages["cmd_bad_persona"] ?? "", { persona, list }) };
+  }
+  return null;
+}
+
+/** 好友白名单私聊受限入口：只处理 `/new` 与人格查切，绝不触达其他管理命令。 */
+export async function runFriendPrivateCommand(
+  deps: Pick<AdminCommandDeps, "getFish" | "ctx" | "mediaRoot" | "conversationBusy" | "onPersonaSwitched" | "onConversationReset">,
+  conv: Conversation,
+  msg: ChannelMessage,
+): Promise<AdminCommandResult | null> {
+  if (!isPrivateChatKey(msg.chatKey) || !isFriendPrivateSelfCommand(msg.text)) return null;
+  return runPersonaOrNewCommand(deps, conv, msg);
+}
+
+export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation, msg: ChannelMessage): Promise<AdminCommandResult> {
+  const fish = deps.getFish();
+  const selfResult = await runPersonaOrNewCommand(deps, conv, msg);
+  if (selfResult !== null) return selfResult;
+  if (msg.text === "/关看图") {
+    deps.setLookDisabled(true);
+    return { text: fish.prompts.messages["cmd_look_off"] ?? "" };
+  }
+  if (msg.text === "/开看图") {
+    deps.setLookDisabled(false);
+    return { text: fish.prompts.messages["cmd_look_on"] ?? "" };
+  }
+  if (msg.text === "/压缩") {
+    // 强制换页当前会话（无视阈值）：混入的重内容（图块等）立即清掉。
+    // 会话在途或正在换页时以 busy_reply 拒绝，避免并发压坏活跃页。
+    if (deps.conversationBusy(conv.id)) {
+      return { text: String(fish.prompts.messages["busy_reply"] ?? "[busy]") };
+    }
+    const result = await deps.compactWithGuard(conv, true, msg.chatKey);
+    return {
+      text: result.compacted
+        ? renderTemplate(fish.prompts.messages["cmd_compacted"] ?? "", { entries: String(result.entries), chars: String(result.chars), tokens: String(result.tokens ?? "-") })
+        : (fish.prompts.messages["cmd_compact_skip"] ?? ""),
+    };
   }
   return { text: renderTemplate(fish.prompts.messages["cmd_unknown"] ?? "", { cmd: msg.text.split(/\s+/)[0] }) };
 }

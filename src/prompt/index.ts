@@ -110,6 +110,8 @@ export interface PromptSet {
   personaLore?: readonly PersonaLoreEntry[];
   /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section。 */
   scenes: Record<ChatKind, string>;
+  /** 非主人白名单好友私聊场合规则（prompt/scenes/private-friend.md，可选；存在时好友私聊注入此模板而非 private.md）。 */
+  privateFriendScene?: string;
   /** 群聊道德标准（人格无关，两份互斥）：仅群聊会话注入 conduct section（位于 system 末尾），按 uncensoredModels（冷启配置）判定。 */
   conduct: { groupStandard: string; groupUncensored: string };
   /** 上下文压缩用的剖面卡片提示词（T12），含 {{transcript}} / {{previous}}。 */
@@ -240,6 +242,9 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
     },
+    ...(existsSync(join(root, "scenes", "private-friend.md"))
+      ? { privateFriendScene: read(join(root, "scenes", "private-friend.md")) }
+      : {}),
     conduct: {
       groupStandard: read(join(root, "conduct", "group-standard.md")),
       groupUncensored: read(join(root, "conduct", "group-uncensored.md")),
@@ -567,6 +572,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "runtime.md",
     "scenes/group.md",
     "scenes/private.md",
+    ...(existsSync(join(root, "scenes", "private-friend.md")) ? ["scenes/private-friend.md"] : []),
     "conduct/group-standard.md",
     "conduct/group-uncensored.md",
     "ops.md",

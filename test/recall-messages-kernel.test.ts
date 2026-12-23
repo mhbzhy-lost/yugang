@@ -527,5 +527,5 @@ test("接线守卫：state.ts 基于 CHATLOG_DIR 建原话簿、基于 RECALL_TO
   assert.ok(stateSrc.indexOf("const recallTombstones = createRecallTombstones(RECALL_TOMBSTONES_DIR)") < stateSrc.indexOf("export const onebot = new OneBot("), "墓碑账本先于 OneBot 构造（避免 TDZ）");
   const onebotBlock = stateSrc.slice(stateSrc.indexOf("export const onebot = new OneBot("));
   assert.match(onebotBlock, /if \(event\.kind === "group_recall" && qqGroupAllowed\(event\.groupId\) && event\.messageId\) \{\s*recallTombstones\.append\(\{\s*at: event\.at,\s*chat: formatChatKey\("qq", "group", event\.groupId\),\s*msgId: event\.messageId,/, "群撤回：白名单群口径与入站授权一致（空名单 = 全放行）");
-  assert.match(onebotBlock, /onFriendRecall: \(event\) => \{\s*if \(!isMasterUser\(masters, "qq", event\.userId\)\) return;\s*recallTombstones\.append\(\{\s*at: event\.at,\s*chat: formatChatKey\("qq", "private", event\.userId\),\s*msgId: event\.messageId,/, "私聊撤回：仅主人");
+  assert.match(onebotBlock, /onFriendRecall: \(event\) => \{\s*const uid = String\(event\.userId \?\? ""\);\s*if \(!isMasterUser\(masters, "qq", uid\) && !fishConfig\(\)\.config\.privateWhitelist\.includes\(uid\)\) return;\s*recallTombstones\.append\(\{\s*at: event\.at,\s*chat: formatChatKey\("qq", "private", event\.userId\),\s*msgId: event\.messageId,/, "私聊撤回：仅主人或私聊白名单好友");
 });

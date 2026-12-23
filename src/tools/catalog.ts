@@ -50,19 +50,42 @@ export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 会话级工具面（双向隔离）：
- *  - 私聊：从 registered 收集全部群聊专属注册对象，按 tool.name 字典序返回 `{ remove: groupOnlyRegs }`
- *    （为空返回 null → 不落字段、跟随 host 全量）；
+ * 好友白名单私聊允许保留的工具集合（8 个）：仅基础聊天（5）+ 理解与回溯（3），
+ * 静态剔除 config、dispatch_*、job_control 及群聊专属工具（零加载）。
+ */
+export const FRIEND_PRIVATE_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "say_words",
+  "say_meme",
+  "say_voice",
+  "say_media",
+  "react",
+  "look",
+  "video",
+  "recall_messages",
+]);
+
+/**
+ * 会话级工具面（三态静态隔离）：
+ *  - 主人私聊（isMasterPrivate !== false）：剔除群聊专属注册对象，保留 13 个（含 config）；
+ *  - 好友白名单私聊（isMasterPrivate === false）：仅保留 FRIEND_PRIVATE_ALLOWED_TOOL_NAMES（8 个），其余全部剔除；
  *  - 群聊、worker 或任何非私聊 / 未知 chatKey：一律 fail-closed 返回 `{ remove: privateOnlyRegs }`，
  *    绝不把运维配置工具泄露给未知会话。
- * 两种都按注册对象引用剔除（pi-durable `AgentChange.tools` 的对象形态，落盘为 `{ remove: ["config"] }` /
- * `{ remove: ["dispatch_research", …] }`，绝不传 string[]）。
  */
 export function sessionToolChangeFor(
   registered: ReadonlyMap<string, ToolRegistration>,
   chatKey: string | undefined,
+  options?: { readonly isMasterPrivate?: boolean },
 ): AgentChange["tools"] {
   if (chatKey !== undefined && isPrivateChatKey(chatKey)) {
+    if (options?.isMasterPrivate === false) {
+      const disallowedRegs: ToolRegistration[] = [];
+      for (const tool of registered.values()) {
+        if (!FRIEND_PRIVATE_ALLOWED_TOOL_NAMES.has(tool.name)) disallowedRegs.push(tool);
+      }
+      if (disallowedRegs.length === 0) return null;
+      disallowedRegs.sort((a, b) => a.name.localeCompare(b.name));
+      return { remove: disallowedRegs };
+    }
     const groupOnlyRegs: ToolRegistration[] = [];
     for (const tool of registered.values()) {
       if (GROUP_ONLY_TOOL_NAMES.has(tool.name)) groupOnlyRegs.push(tool);

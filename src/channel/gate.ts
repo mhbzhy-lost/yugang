@@ -35,12 +35,16 @@ export interface GateOptions {
   master: string;
   /** 只在白名单群里说话；空数组 = 所有群。 */
   groups: readonly string[];
+  /** 可选：非主人私聊白名单动态判定（热配置现读，绝不提权为主人）。 */
+  isWhitelistedPrivate?: (platform: PlatformId, userId: string) => boolean;
 }
 
 /** 多平台形态：主人与群名单都按平台给。 */
 export interface MultiplatformGateOptions {
   masters: MasterMap;
   groupsByPlatform: GroupsByPlatform;
+  /** 可选：非主人私聊白名单动态判定（热配置现读，绝不提权为主人）。 */
+  isWhitelistedPrivate?: (platform: PlatformId, userId: string) => boolean;
 }
 
 export type AnyGateOptions = GateOptions | MultiplatformGateOptions;
@@ -50,7 +54,7 @@ export interface GateInput {
 }
 
 export type GateDecision =
-  | { enter: true; reason: "private" | "mentioned" | "free_pass" }
+  | { enter: true; reason: "private" | "friend_private" | "mentioned" | "free_pass" }
   | { enter: false; reason: "stranger_private" | "group_not_allowed" | "next_pending" | "curfew" };
 
 export interface Gate {
@@ -64,6 +68,7 @@ function isLegacyOptions(options: AnyGateOptions): options is GateOptions {
 export function createGate(options: AnyGateOptions): Gate {
   const masters: MasterMap = normalizeMasters(isLegacyOptions(options) ? options.master : options.masters);
   const groupsByPlatform: GroupsByPlatform = isLegacyOptions(options) ? { qq: options.groups } : options.groupsByPlatform;
+  const isWhitelistedPrivate = options.isWhitelistedPrivate;
 
   return {
     async decide({ msg }) {
@@ -71,9 +76,11 @@ export function createGate(options: AnyGateOptions): Gate {
       // 非法会话键没有可判定的平台与类型：一律拒（不猜、不当群处理）
       if (address === undefined) return { enter: false, reason: "group_not_allowed" };
 
-      // 私聊：只认该平台的主人
+      // 私聊：先认主人（private），再认热配置好友白名单（friend_private，绝不提权），其余拒收
       if (address.kind === "private") {
-        return isMasterUser(masters, address.platform, address.id) ? { enter: true, reason: "private" } : { enter: false, reason: "stranger_private" };
+        if (isMasterUser(masters, address.platform, address.id)) return { enter: true, reason: "private" };
+        if (isWhitelistedPrivate?.(address.platform, address.id) === true) return { enter: true, reason: "friend_private" };
+        return { enter: false, reason: "stranger_private" };
       }
 
       // 群白名单对谁都生效（按平台取名单）：名单里有这个群才放行；显式空数组 = 该平台所有群，

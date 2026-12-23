@@ -31,6 +31,7 @@ import {
   formatSubjectId,
   isGroupChatKey,
   isMasterUserOn,
+  parseChatAddress,
   platformOfChatKey,
   type MasterMap,
 } from "../channel/address.ts";
@@ -254,9 +255,15 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     coding,
   } = deps;
 
+  const isWhitelistedPrivate = (platform: string, userId: string): boolean => {
+    if (platform !== "qq") return false;
+    return fishConfig().config.privateWhitelist.includes(userId);
+  };
+
   const gate = createGate({
     masters,
     groupsByPlatform,
+    isWhitelistedPrivate,
   });
 
   const localDrawStore = new LocalDrawSessionStore();
@@ -473,6 +480,12 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       // `/coding` 闸前直通命令：白名单与宿主依赖透传（解析、权限闸、单飞锁与回执都在 src/commands/coding.ts）
       ...(codingGroups ? { codingGroups } : {}),
       ...(coding ? { coding } : {}),
+      // 好友白名单私聊自控命令（/help /new /人格）与群聊 `/help` 白名单
+      isFriendPrivate: (chatKey) => {
+        const addr = parseChatAddress(chatKey);
+        return addr?.kind === "private" && isWhitelistedPrivate(addr.platform, addr.id);
+      },
+      ...(groupsByPlatform.qq !== undefined ? { helpGroups: new Set(groupsByPlatform.qq) } : {}),
     });
     return commandHandler(msg, bypass);
   }
