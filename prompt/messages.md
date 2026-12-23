@@ -28,6 +28,8 @@ message_watched: [特别关注]
 message_group_owner: [群主]
 message_group_admin: [管理员]
 message_group_title: [头衔:{{title}}]
+# 跨时段积压/背景旧消息的按需发送时间标签（距当轮 [当前时间] >= 15 分钟才打，当拍实时消息不打、零日常开销）
+message_sent_at: [发送于{{time}}]
 # 合集父消息没有附带文字时的内容占位（消息列表内）；背景栏里的合集短标记仍是 forward_collapsed
 forward_parent_placeholder: [转发合集]
 # 引用原文（消息列表后的附加段）：普通文字引用用全角冒号 + 「原文」；被引的是合集父消息时

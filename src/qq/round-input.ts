@@ -31,6 +31,8 @@ export interface OpenMessage {
   /** 发言人在本群的管理身份 / 专属头衔：渲染 `[群主]` / `[管理员]` / `[头衔:…]`（injection 与 shard 共用）。 */
   senderRole?: "owner" | "admin" | "member";
   senderTitle?: string;
+  /** 消息实际发送时间戳（毫秒）：距本轮 referenceNow >= 15 分钟时按需渲染 `[发送于…]`。 */
+  at?: number;
 }
 
 /** 批内引用原文附加段：把各条 quoted 用 @ 轮同款渲染器渲染成 `[引用原文]` 行，按 id 去重；
@@ -68,6 +70,7 @@ export function renderOpenMessageList(
   messages: MessageTable,
   masterOf: (userId: string | number) => boolean,
   watchedOf: (userId: string | number) => boolean,
+  options?: { referenceNow?: number },
 ): string {
   const models: ModelMessage[] = items.map((item) => ({
     ...(item.messageId !== undefined ? { messageId: item.messageId } : {}),
@@ -84,8 +87,9 @@ export function renderOpenMessageList(
     // quoted 只用于「接收对象」标签（引用原文由 renderOpenQuotedText 在列表后另渲染）：
     // 行内不重复输出被引内容，只借 nickname / fromSelf 判断这句话是不是在回鱼
     ...(item.quoted !== undefined ? { quoted: item.quoted } : {}),
+    ...(item.at !== undefined ? { at: item.at } : {}),
   }));
-  return renderMessageList(models, messages, "group");
+  return renderMessageList(models, messages, "group", options);
 }
 
 /** 零新增主动交流机会固定模板。 */

@@ -21,7 +21,7 @@ import {
 } from "../src/qq/debounce.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 import type { RecentChatMessage } from "../src/qq/round-input.ts";
-import { renderMessageLine, type QuotedMessage } from "../src/channel/model-input.ts";
+import { formatMessageSentTime, MESSAGE_SENT_AT_THRESHOLD_MS, renderMessageLine, type QuotedMessage } from "../src/channel/model-input.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { fileURLToPath } from "node:url";
 
@@ -447,4 +447,62 @@ test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这�
     );
     assert.match(out, /\[这条消息回复了你\]/);
   }
+});
+
+test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 分钟打 [发送于…]，当拍实时消息零额外标签，[m:id] 锚点保持句首", () => {
+  const messages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const refSameDay = new Date(2026, 11, 22, 8, 40, 0).getTime(); // 本地 2026-12-22 08:40
+  const sentMidnight = new Date(2026, 11, 22, 0, 10, 33).getTime(); // 同日 00:10
+  const sentJustUnder = refSameDay - MESSAGE_SENT_AT_THRESHOLD_MS + 1_000; // 14m59s
+  const sentExactThreshold = refSameDay - MESSAGE_SENT_AT_THRESHOLD_MS; // 15m00s -> 08:25
+  const sentPrevDay = new Date(2026, 11, 21, 23, 50, 0).getTime(); // 同年跨日 12-21 23:50
+  const sentPrevYear = new Date(2025, 11, 31, 23, 50, 0).getTime(); // 跨年 2025-12-31 23:50
+
+  assert.equal(formatMessageSentTime(undefined, refSameDay), undefined);
+  assert.equal(formatMessageSentTime(sentMidnight, undefined), undefined);
+  assert.equal(formatMessageSentTime(1_001, refSameDay), undefined, "单测单调序号不误打 1970 标签");
+  assert.equal(formatMessageSentTime(sentJustUnder, refSameDay), undefined, "不足 15 分钟不打标签");
+  assert.equal(formatMessageSentTime(refSameDay + 60_000, refSameDay), undefined, "未来时间戳不打标签");
+  assert.equal(formatMessageSentTime(sentExactThreshold, refSameDay), "08:25", "满 15 分钟同日渲染 HH:mm");
+  assert.equal(formatMessageSentTime(sentMidnight, refSameDay), "00:10", "同日半夜消息渲染 00:10");
+  assert.equal(formatMessageSentTime(sentPrevDay, refSameDay), "12-21 23:50", "同年跨日渲染 MM-DD HH:mm");
+  assert.equal(formatMessageSentTime(sentPrevYear, refSameDay), "2025-12-31 23:50", "跨年渲染 YYYY-MM-DD HH:mm");
+
+  // 标签顺序：[m:id] 必须在句首，[发送于…] 位于身份/头衔之后、昵称之前
+  const oldLine = renderMessageLine(
+    {
+      messageId: 101,
+      userId: 7,
+      nickname: "夜猫子",
+      text: "我想夜宵",
+      mentionsBot: false,
+      replyIds: [],
+      master: false,
+      watched: false,
+      senderRole: "owner",
+      senderTitle: "谷孝子",
+      at: sentMidnight,
+    },
+    messages,
+    { referenceNow: refSameDay },
+  );
+  assert.equal(oldLine, "[m:101][群主][头衔:谷孝子][发送于00:10] 夜猫子(7): 我想夜宵");
+
+  // withContext：背景旧消息打 [发送于…]，当拍实时消息不打
+  const anchor = msg({ userId: 8, nickname: "早起鸟", text: "@鱼 早安", mentionsBot: true, messageId: 102, arrivalSeq: 2 });
+  const recentBucket: RecentChatMessage[] = [
+    { userId: 7, nickname: "夜猫子", text: "我想夜宵", at: sentMidnight, messageId: 101, arrivalSeq: 1 },
+    { userId: 8, nickname: "早起鸟", text: "@鱼 早安", at: refSameDay - 5_000, messageId: 102, arrivalSeq: 2 },
+  ];
+  const burst: BurstMessage[] = [
+    { userId: 8, nickname: "早起鸟", text: "@鱼 早安", at: refSameDay - 5_000, mentionsBot: true, replyIds: [], messageId: 102, arrivalSeq: 2 },
+  ];
+  const ctxOut = withContext(anchor, recentBucket, burst, {
+    master: "",
+    messages,
+    backgroundLimit: 5,
+    now: refSameDay,
+  }).content;
+  assert.match(ctxOut, /^\[m:101\]\[发送于00:10\] 夜猫子\(7\): 我想夜宵$/m);
+  assert.match(ctxOut, /^\[m:102\]\[这条消息@了你\] 早起鸟\(8\): @鱼 早安$/m, "当拍新消息不带 [发送于…]");
 });

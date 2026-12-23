@@ -187,6 +187,8 @@ export interface ReplayChatlogLine {
   readonly senderRole?: "owner" | "admin" | "member";
   /** 发送者群专属头衔（原话簿 v2 `title`）。 */
   readonly senderTitle?: string;
+  /** 消息原始墙钟发送时间（原话簿 v2 `eventAt`；跨天抽样重排 `at` 时保留真实早晚时段）。 */
+  readonly eventAt?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -203,6 +205,10 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
   }
   if (!isRecord(parsed) || typeof parsed.at !== "number" || typeof parsed.chat !== "string" || typeof parsed.text !== "string") return undefined;
   if (parsed.kind !== "in" && parsed.kind !== "out") return undefined;
+  const rawEventAt =
+    typeof parsed.eventAt === "number" && Number.isFinite(parsed.eventAt) && parsed.eventAt > 0
+      ? (parsed.eventAt < 1e11 ? parsed.eventAt * 1000 : parsed.eventAt)
+      : undefined;
   return {
     at: parsed.at,
     chat: parsed.chat,
@@ -215,6 +221,7 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
     ...(parsed.quotedMsgId !== undefined ? { quotedMsgId: String(parsed.quotedMsgId) } : {}),
     ...(parsed.role === "owner" || parsed.role === "admin" || parsed.role === "member" ? { senderRole: parsed.role } : {}),
     ...(typeof parsed.title === "string" ? { senderTitle: parsed.title } : {}),
+    ...(rawEventAt !== undefined ? { eventAt: rawEventAt } : {}),
   };
 }
 
@@ -273,6 +280,7 @@ export interface ReplayMessage {
   readonly nickname: string;
   readonly text: string;
   readonly at: number;
+  readonly eventAt?: number;
   readonly senderRole?: "owner" | "admin" | "member";
   readonly senderTitle?: string;
   readonly quoted?: {
@@ -365,6 +373,7 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
       nickname: nickname.length > 0 ? nickname : userId,
       text: line.text,
       at: line.at,
+      ...(line.eventAt !== undefined ? { eventAt: line.eventAt } : {}),
       ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
       ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
       ...(quoted !== undefined ? { quoted } : {}),
@@ -522,7 +531,8 @@ export function renderReplayReport(input: {
   out.push("");
   for (const run of input.runs) {
     const d = run.decision;
-    const head = `### 拍 ${run.beat.index} · ${fmtTime(run.beat.at)}`;
+    const wallAt = run.beat.messages[run.beat.messages.length - 1]?.eventAt ?? run.beat.at;
+    const head = `### 拍 ${run.beat.index} · ${fmtTime(wallAt)}`;
     out.push(head);
     for (const m of run.beat.messages.slice(0, 4)) out.push(`- ${m.nickname}：${firstSentence(m.text)}`);
     if (run.beat.messages.length > 4) out.push(`- …另有 ${run.beat.messages.length - 4} 条`);
@@ -578,9 +588,11 @@ async function runReplay(args: ReplayArgs): Promise<number> {
   if (profile) {
     const m = profile.moves;
     const extras = [
+      profile.tinyRatio !== undefined ? `极短词 ${(profile.tinyRatio * 100).toFixed(0)}%` : "",
       profile.shortRatio !== undefined ? `极短 ${(profile.shortRatio * 100).toFixed(0)}%` : "",
       profile.multiMsgRatio !== undefined ? `多条 ${(profile.multiMsgRatio * 100).toFixed(0)}%` : "",
       profile.rhetoricRatio !== undefined ? `修辞≤${(profile.rhetoricRatio * 100).toFixed(0)}%` : "",
+      profile.metaphorRatio !== undefined ? `比喻≤${(profile.metaphorRatio * 100).toFixed(0)}%` : "",
       examplesMatrix ? `原声 ${examplesMatrix.entries.length} 条` : "",
     ].filter(Boolean);
     console.log(`   量化目标：P50 ${profile.lengthP50} 字 / >28 字 ${(profile.longRatio * 100).toFixed(0)}% / react ${(m.react * 100).toFixed(0)}% · ask ${(m.ask * 100).toFixed(0)}% · chime ${(m.chime * 100).toFixed(0)}% · riff ${(m.riff * 100).toFixed(0)}% · answer ${(m.answer * 100).toFixed(0)}% / 招牌词 ${(profile.signatureRatio * 100).toFixed(0)}%${profile.signatureTokens.length > 0 ? `（${profile.signatureTokens.join("、")}）` : ""}${extras.length > 0 ? ` / ${extras.join(" · ")}` : ""}`);
@@ -591,7 +603,8 @@ async function runReplay(args: ReplayArgs): Promise<number> {
 
   if (args.dryRun) {
     const show = (beat: ReplayBeat): void => {
-      console.log(`   拍 ${beat.index} @ ${fmtTime(beat.at)}（${beat.messages.length} 条）`);
+      const wallAt = beat.messages[beat.messages.length - 1]?.eventAt ?? beat.at;
+      console.log(`   拍 ${beat.index} @ ${fmtTime(wallAt)}（${beat.messages.length} 条）`);
       for (const m of beat.messages.slice(0, 3)) console.log(`     ${m.nickname}：${firstSentence(m.text)}`);
     };
     console.log("   --dry-run：首拍样本");
@@ -718,19 +731,23 @@ async function runReplay(args: ReplayArgs): Promise<number> {
     const ledger: { at: number; text: string }[] = [];
     const runs: BeatRun[] = [];
     const messages = fish.prompts.messages;
-    // 跳拍未读补齐（与 rounds.ts 的 mergeSkippedRecentItems 同义）：skip 拍的群友消息留在 backlog，下一拍 allow 时一起交给裁判与主鱼
-    const backlog: PolicyChatMessage[] = [];
-    const history: PolicyChatMessage[] = [];
+    // 跳拍未读补齐（与 rounds.ts 的 mergeSkippedShardItems 同义：超 30 分钟陈旧 skip 消息自动淘汰，不跨夜把半夜旧话并进早安拍）
+    const REPLAY_SKIPPED_MAX_AGE_MS = 30 * 60_000;
+    type ReplayPolicyMessage = PolicyChatMessage & { readonly wallAt: number };
+    const backlog: ReplayPolicyMessage[] = [];
+    const history: ReplayPolicyMessage[] = [];
 
     for (let beatPos = 0; beatPos < beats.length; beatPos++) {
       const beat = beats[beatPos]!;
-      replayNow = beat.at;
-      const beatItems: PolicyChatMessage[] = beat.messages.map((m) => ({
+      const roundWallAt = beat.messages[beat.messages.length - 1]!.eventAt ?? beat.at;
+      replayNow = roundWallAt;
+      const beatItems: ReplayPolicyMessage[] = beat.messages.map((m) => ({
         messageId: m.messageId,
         userId: m.userId,
         nickname: m.nickname,
         text: m.text,
         at: m.at,
+        wallAt: m.eventAt ?? m.at,
         ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
         ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
         ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
@@ -741,11 +758,12 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       });
       const decision = await engagePolicy.evaluate({ chatKey, items: beatItems, recent: history.slice(-10), now: beat.at });
       history.push(...beatItems);
-      console.log(`[拍 ${beatPos + 1}/${beats.length}] ${fmtTime(beat.at)}  ${beat.messages.slice(0, 2).map((m) => `${m.nickname}: ${firstSentence(m.text, 30)}`).join(" / ")}${beat.messages.length > 2 ? " …" : ""}`);
+      console.log(`[拍 ${beatPos + 1}/${beats.length}] ${fmtTime(roundWallAt)}  ${beat.messages.slice(0, 2).map((m) => `${m.nickname}: ${firstSentence(m.text, 30)}`).join(" / ")}${beat.messages.length > 2 ? " …" : ""}`);
       const driftTags = driftBefore.active
         ? [
             driftBefore.riffOver ? "riff" : "",
             driftBefore.lengthOver ? "length" : "",
+            driftBefore.tinyLow ? "tiny" : "",
             driftBefore.shortLow ? "short" : "",
             driftBefore.multiMsgLow ? "multi_low" : "",
             driftBefore.multiMsgHigh ? "multi_high" : "",
@@ -757,12 +775,15 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       const allowedNote = decision.allowedMoves ? ` allowed=[${decision.allowedMoves.join(",")}]` : "";
       console.log(`  Planner: ${decision.action} (${decision.mode}: ${decision.reason.slice(0, 60)}) move=${decision.move ?? "—"}${slotNote}${allowedNote} angle=${decision.angle ? `「${decision.angle}」` : "—"}${driftNote}`);
       if (decision.action === "skip" || decision.beatId === undefined) {
-        backlog.push(...beatItems);
+        const freshBacklog = backlog.filter((b) => roundWallAt - b.wallAt <= REPLAY_SKIPPED_MAX_AGE_MS && beat.at - b.at <= REPLAY_SKIPPED_MAX_AGE_MS);
+        backlog.length = 0;
+        backlog.push(...freshBacklog, ...beatItems);
         if (backlog.length > 10) backlog.splice(0, backlog.length - 10);
         runs.push({ beat, decision, driftActive: false, styleHint: undefined, spoken: [], status: "skipped" });
         continue;
       }
-      const items: PolicyChatMessage[] = [...backlog, ...beatItems].slice(-10);
+      const validBacklog = backlog.filter((b) => roundWallAt - b.wallAt <= REPLAY_SKIPPED_MAX_AGE_MS && beat.at - b.at <= REPLAY_SKIPPED_MAX_AGE_MS);
+      const items: ReplayPolicyMessage[] = [...validBacklog, ...beatItems].slice(-10);
       backlog.length = 0;
 
       // 事前风格尾注：与 rounds.ts 同口径（招牌词白名单经中间件按当前滑窗裁定）
@@ -815,6 +836,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
           userId: m.userId,
           nickname: m.nickname,
           text: m.text,
+          at: m.wallAt,
           ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
           ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
           ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
@@ -822,12 +844,13 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         messages,
         (userId) => userId === master,
         () => false,
+        { referenceNow: roundWallAt },
       );
       const quotedSection = renderOpenQuotedText(items, messages, imagePlan?.numbers ?? new Map(), imagePlan?.gifFrames ?? new Map());
       const sections = [list];
       if (quotedSection.length > 0) sections.push(quotedSection);
       if (imagePlan && imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
-      let content = appendConditionalRoundHints(prependRoundTimeHint(sections.join("\n\n"), messages, beat.at), {
+      let content = appendConditionalRoundHints(prependRoundTimeHint(sections.join("\n\n"), messages, roundWallAt), {
         messages,
         hasInlineImages: (imagePlan?.blocks.length ?? 0) > 0,
         hasVideoAttachments: false,
