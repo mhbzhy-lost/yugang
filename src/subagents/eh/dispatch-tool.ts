@@ -24,7 +24,7 @@
  * 本文件保留为 EH 派单内核：`isEhDomainUrl`（分流围栏）、`canonicalEhUrl`（起点链接规范化）、`executeEhDispatch`（受理全流程，
  * 由 dispatch_research 与停用包的 createDispatchEhTool 薄壳共用，回执文案经 say 回调由调用方按自己的 key 提供）。
  */
-import { LiveDoc, defineTool, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
+import { LiveDoc, defineTool, type ConversationId, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
@@ -35,6 +35,7 @@ import { isAllowedEhHost } from "../../tools/eh_browse/eh-http.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
 import { parseEhGalleryUrl, parseEhReaderUrl } from "../../tools/eh_browse/parser.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
+import { buildOutboundFilePayloads, filterOutboundFiles } from "./outbound-files.ts";
 import type { SubagentModelRef, SubagentStatus } from "../types.ts";
 import { EH_SUBAGENT_FAILURE_MAX, EH_SUBAGENT_KIND, EH_SUBAGENT_TIMEOUT_MS, runEhSubagent, type EhSubagentResult } from "./index.ts";
 
@@ -63,6 +64,8 @@ export interface EhJobSettledEvent {
   readonly verifiedUrls: readonly string[];
   /** 已落盘的可出站文件（基座收获的 `sandbox/*.zip` 与 `eh_browse(action="pack")` 打出的单卷合并去重），不静默丢弃。 */
   readonly filePaths: readonly string[];
+  /** 其中已由宿主直接发到当前聊天的文件（平台 file 能力为真且 deliverOutbound 成功）；缺省即一个都没发出去。 */
+  readonly deliveredFilePaths?: readonly string[];
   /** 失败回注文案（已脱敏清洗）；ok / aborted 时缺省。 */
   readonly failure?: string;
 }
@@ -231,10 +234,17 @@ export async function executeEhDispatch(
       };
     }
     const status = result.outcome.status;
+    // 宿主直发文件：成功结局且平台 file 能力为真（capabilitiesOf 收 String(targetConvId)，缺省 / 抛错 / 非 true 一律 fail-closed）才入队；
+    // 围栏剔除的、平台发不了的、deliverOutbound 抛错的一律留在 filePaths 降级为「仅落盘」提示，绝不阻断 settle
+    const delivery = await deliverEhJobFiles(result, { chatKey, jobId, signal: handle.signal, deps });
     try {
-      // 文件清单一并交给协调器：回注帧附宿主文件清单（主鱼工具面没有发文件的能力，但至少知道产出了什么）
+      // 文件清单一并交给协调器：已直发的进 deliveredFilePaths（回注帧改用「已直发」提示），其余留在 filePaths
       await handle.settle(
-        result.filePaths.length > 0 ? { ...result.outcome, filePaths: result.filePaths } : result.outcome,
+        {
+          ...result.outcome,
+          ...(result.filePaths.length > 0 ? { filePaths: delivery.remaining } : {}),
+          ...(delivery.delivered.length > 0 ? { deliveredFilePaths: delivery.delivered } : {}),
+        },
         status === "aborted" ? "none" : "inject",
       );
     } finally {
@@ -246,6 +256,7 @@ export async function executeEhDispatch(
           mediaPaths: result.outcome.mediaPaths,
           verifiedUrls: result.outcome.verifiedUrls,
           filePaths: result.filePaths,
+          ...(delivery.delivered.length > 0 ? { deliveredFilePaths: delivery.delivered } : {}),
           ...(result.failure !== undefined ? { failure: result.failure } : {}),
         });
       } catch {
@@ -257,4 +268,49 @@ export async function executeEhDispatch(
   });
 
   return { output: [{ type: "text", text: say("eh_dispatch_accepted") }] };
+}
+
+/**
+ * EH 派单成品文件的宿主直发（与机械 `/eh` 同款围栏）：先解析当前活跃会话（切人格后落新会话，不投冷会话），
+ * `capabilitiesOf(String(targetConvId))?.file === true` 才放行（未注入 capabilitiesOf 同样 fail-closed）；可发路径经 `filterOutboundFiles` 后整批交给 `deliverOutbound`。
+ * 任何一步缺失 / 抛错都只告警，返回「全部未发」，绝不影响 settle 与用量落账。
+ */
+async function deliverEhJobFiles(
+  result: EhSubagentResult,
+  ctx: { chatKey: string; jobId: string; signal: AbortSignal; deps: DispatchEhDeps },
+): Promise<{ delivered: string[]; remaining: string[] }> {
+  const { chatKey, jobId, signal, deps } = ctx;
+  const all = [...new Set(result.filePaths)];
+  const none = { delivered: [] as string[], remaining: all };
+  if (result.outcome.status !== "ok" || signal.aborted || all.length === 0 || !deps.deliverOutbound) return none;
+  let targetConvId: ConversationId | undefined;
+  try {
+    targetConvId = deps.activeConversationIdOf ? await deps.activeConversationIdOf(chatKey) : undefined;
+  } catch (error) {
+    console.warn(`[fish] eh job ${jobId} 解析活跃会话失败，文件不直发：${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+    return none;
+  }
+  if (targetConvId === undefined) return none;
+  let fileSupported: boolean;
+  try {
+    fileSupported = deps.capabilitiesOf?.(String(targetConvId))?.file === true;
+  } catch (error) {
+    console.warn(`[fish] eh job ${jobId} 读取平台能力失败，文件不直发：${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+    return none;
+  }
+  if (!fileSupported) return none;
+  const sendable = filterOutboundFiles(all, {
+    mediaRoot: deps.mediaRoot,
+    ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
+    chatKey,
+  });
+  if (sendable.length === 0) return none;
+  try {
+    await deps.deliverOutbound(targetConvId, buildOutboundFilePayloads(sendable, { keyPrefix: `eh-job-file:${jobId}`, at: Date.now() }));
+  } catch (error) {
+    console.warn(`[fish] eh job ${jobId} 文件直发失败，降级为仅落盘提示：${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+    return none;
+  }
+  const deliveredSet = new Set(sendable);
+  return { delivered: sendable, remaining: all.filter((path) => !deliveredSet.has(path)) };
 }

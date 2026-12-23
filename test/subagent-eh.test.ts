@@ -1491,6 +1491,153 @@ test("EH 派单收尾透传 filePaths：chatSandboxRoot 内 pack.zip 经 collect
   assert.ok(String(fixture.harness.submitted[0]!.content).includes("pack.zip"), "回注帧必须带上文件清单");
 });
 
+// ───────────────────────── 主鱼 EH 派单：宿主直发文件（capabilitiesOf(String(targetConvId)) fail-closed） ─────────────────────────
+
+interface FileDeliveryDeps {
+  deliverOutbound: (conversationId: unknown, payloads: readonly unknown[]) => Promise<void>;
+  capabilitiesCalls: string[];
+  activeCalls: string[];
+  delivered: Array<{ conversationId: unknown; payloads: readonly unknown[] }>;
+  attempts: unknown[];
+}
+
+function withFileDelivery(fixture: Fixture, fileCapability: boolean | undefined, throws = false): FileDeliveryDeps {
+  const capabilitiesCalls: string[] = [];
+  const activeCalls: string[] = [];
+  const delivered: FileDeliveryDeps["delivered"] = [];
+  const attempts: unknown[] = [];
+  const caps = fileCapability === undefined ? undefined : { groupChat: true, privateChat: false, react: true, quote: true, mention: true, image: true, voice: false, video: false, groupMembers: true, poke: false, forward: false, file: fileCapability };
+  Object.assign(fixture.deps, {
+    deliverOutbound: async (conversationId: unknown, payloads: readonly unknown[]) => {
+      attempts.push(conversationId);
+      if (throws) throw new Error("adapter down");
+      delivered.push({ conversationId, payloads });
+    },
+    capabilitiesOf: (conversationId: string) => {
+      capabilitiesCalls.push(conversationId);
+      return caps;
+    },
+    activeConversationIdOf: async (chatKey: string) => {
+      activeCalls.push(chatKey);
+      return 880001;
+    },
+  });
+  return { deliverOutbound: fixture.deps.deliverOutbound!, capabilitiesCalls, activeCalls, delivered, attempts };
+}
+
+function preparePackZip(fixture: Fixture): void {
+  const chatRoot = join(fixture.mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(chatRoot, { recursive: true });
+  writeFileSync(join(chatRoot, "pack.zip"), Buffer.from("zip(fake)"));
+}
+
+const PACK_REPLIES = (): Reply[] => [
+  toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "page", url: GALLERY_URL, page: 1 } }], usage(10, 1)),
+  toolCalls([{ id: "c2", name: "bash", arguments: { command: "python3 pack.py" } }], usage(10, 2)),
+  textMsg("已打包：pack.zip", usage(5, 3)),
+];
+
+test("EH 派单宿主直发文件：status=ok 且平台 file 能力为真时，capabilitiesOf 收到 String(targetConvId)（不是 chatKey），deliverOutbound 收到文件载荷，settle 记 deliveredFilePaths 且不再留未发 filePaths", async () => {
+  const fixture = makeFixture({ replies: PACK_REPLIES() });
+  preparePackZip(fixture);
+  const fd = withFileDelivery(fixture, true);
+  const stub = makeEhSandboxStub();
+  const settledOutcomes: unknown[] = [];
+  const origEnqueue = fixture.harness.coordinator.enqueue.bind(fixture.harness.coordinator);
+  fixture.harness.coordinator.enqueue = ((input: never) => {
+    const handle = origEnqueue(input);
+    const origSettle = handle.settle.bind(handle);
+    handle.settle = async (outcome: never, mode?: never) => {
+      settledOutcomes.push(outcome);
+      return origSettle(outcome, mode);
+    };
+    return handle;
+  }) as typeof fixture.harness.coordinator.enqueue;
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, sandboxClient: stub.client } as unknown as DispatchEhDeps)!;
+  await tool.execute({ task: "把第一页打包" } as never, apiFor(fixture.conversationId), ctx() as never);
+  await waitFor(() => fixture.settled.length === 1, "EH 任务收尾");
+
+  assert.deepEqual(fd.activeCalls, ["qq:group:1"]);
+  assert.deepEqual(fd.capabilitiesCalls, ["880001"], "capabilitiesOf 收到 String(targetConvId)，不是 chatKey");
+  assert.equal(fd.delivered.length, 1);
+  assert.equal(fd.delivered[0]!.conversationId, 880001);
+  assert.deepEqual(fd.delivered[0]!.payloads, [{ items: [], file: "pack.zip", fileName: "pack.zip", quote: false, at: fd.delivered[0]!.payloads[0]!.at, key: (fd.delivered[0]!.payloads[0] as { key: string }).key }]);
+  const [payload] = fd.delivered[0]!.payloads as Array<{ at: number; key: string; file: string }>;
+  assert.ok(payload.key.startsWith("eh-job-file:") && payload.key.endsWith(":0"), `幂等键前缀 eh-job-file:${payload.key}`);
+  assert.ok(Number.isFinite(payload.at));
+  const settled = settledOutcomes[0] as { filePaths?: readonly string[]; deliveredFilePaths?: readonly string[] };
+  assert.deepEqual(settled.deliveredFilePaths, ["pack.zip"], "已直发进 deliveredFilePaths");
+  assert.ok(settled.filePaths === undefined || settled.filePaths.length === 0, "已直发后不再留未发 filePaths");
+  assert.deepEqual(fixture.settled[0]!.deliveredFilePaths, ["pack.zip"], "onEhJobSettled 报告 deliveredFilePaths");
+  assert.deepEqual(fixture.settled[0]!.filePaths, ["pack.zip"], "onEhJobSettled 仍报全量产出清单");
+  await waitFor(() => fixture.harness.submitted.length === 1, "回注轮提交");
+  const frame = String(fixture.harness.submitted[0]!.content);
+  assert.ok(frame.includes("宿主已经直接发到当前聊天") && frame.includes("- pack.zip"), "回注帧用「已直发」提示");
+  assert.equal(frame.includes("宿主已落盘保留"), false, "不再附未发提示");
+});
+
+test("EH 派单直发降级：平台无 file 能力（false / undefined）或 deliverOutbound 缺失时零直发，zip 留在 outcome.filePaths 走未发提示", async () => {
+  for (const variant of ["file_false", "caps_undefined", "no_deliver"] as const) {
+    const fixture = makeFixture({ replies: PACK_REPLIES() });
+    preparePackZip(fixture);
+    const fd = withFileDelivery(fixture, variant === "file_false" ? false : true);
+    if (variant === "caps_undefined") Object.assign(fixture.deps, { capabilitiesOf: undefined });
+    if (variant === "no_deliver") Object.assign(fixture.deps, { deliverOutbound: undefined });
+    const stub = makeEhSandboxStub();
+    const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, sandboxClient: stub.client } as unknown as DispatchEhDeps)!;
+    await tool.execute({ task: "把第一页打包" } as never, apiFor(fixture.conversationId), ctx() as never);
+    await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, `${variant}：收尾并回注`);
+    assert.equal(fd.attempts.length, 0, `${variant}：绝不调 deliverOutbound`);
+    assert.equal(fixture.settled[0]!.deliveredFilePaths, undefined, `${variant}：无已直发`);
+    const frame = String(fixture.harness.submitted[0]!.content);
+    assert.ok(frame.includes("宿主已落盘保留") && frame.includes("pack.zip"), `${variant}：降级为未发提示`);
+  }
+});
+
+test("EH 派单直发抛错：吞掉并告警，不阻断 settle 与用量落账，失败文件留在 outcome.filePaths", async () => {
+  const fixture = makeFixture({ replies: PACK_REPLIES() });
+  preparePackZip(fixture);
+  const fd = withFileDelivery(fixture, true, true);
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  const stub = makeEhSandboxStub();
+  try {
+    const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, sandboxClient: stub.client } as unknown as DispatchEhDeps)!;
+    await tool.execute({ task: "把第一页打包" } as never, apiFor(fixture.conversationId), ctx() as never);
+    await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "收尾并回注");
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.equal(fd.attempts.length, 1, "尝试过直发");
+  assert.equal(fd.delivered.length, 0, "抛错不算发出");
+  assert.equal(fixture.settled[0]!.deliveredFilePaths, undefined, "抛错不记已直发");
+  const frame = String(fixture.harness.submitted[0]!.content);
+  assert.ok(frame.includes("宿主已落盘保留") && frame.includes("pack.zip"), "失败文件留在未发清单");
+  assert.ok(warnings.some((w) => w.includes("pack") || w.includes("直发")), "打告警日志");
+});
+
+test("EH 派单直发围栏：基座收获的 browser/ 禁区成品经 filterOutboundFiles 剔除，绝不进 deliverOutbound，留在未发清单", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "bash", arguments: { command: "python3 pack.py" } }], usage(10, 1)),
+      textMsg("已打包：browser/step.zip", usage(5, 2)),
+    ],
+  });
+  const chatRoot = join(fixture.mediaRoot, ".chat-sandbox", "qq_group_1");
+  mkdirSync(join(chatRoot, "browser"), { recursive: true });
+  writeFileSync(join(chatRoot, "browser", "step.zip"), Buffer.from("zip(fake)"));
+  const fd = withFileDelivery(fixture, true);
+  const stub = makeEhSandboxStub();
+  const tool = createDispatchEhTool(DISPATCH_MANIFEST, { ...fixture.deps, sandboxClient: stub.client } as unknown as DispatchEhDeps)!;
+  await tool.execute({ task: "打包" } as never, apiFor(fixture.conversationId), ctx() as never);
+  await waitFor(() => fixture.settled.length === 1 && fixture.harness.submitted.length === 1, "收尾并回注");
+  assert.deepEqual(fixture.settled[0]!.filePaths, ["browser/step.zip"], "基座确实收获了这个路径");
+  assert.equal(fd.delivered.length, 0, "禁区文件零直发");
+  assert.equal(fixture.settled[0]!.deliveredFilePaths, undefined);
+  assert.ok(String(fixture.harness.submitted[0]!.content).includes("宿主已落盘保留"), "留在未发清单");
+});
+
 test("EH 基座五件套：伪造魔数的图片成品不收集；任务失败（步数耗尽）不收集", async () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   const okFixture = makeFixture({
