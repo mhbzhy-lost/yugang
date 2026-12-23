@@ -28,7 +28,8 @@ export type SandboxFsErrorCode =
   | "edit_not_found"
   | "edit_ambiguous"
   | "invalid_regex"
-  | "session_busy";
+  | "session_busy"
+  | "access_denied";
 
 export class SandboxFsError extends Error {
   readonly code: SandboxFsErrorCode;
@@ -158,7 +159,8 @@ export function isHostMediaRelPath(relPath: string): boolean {
 
 export function measureWorkspaceUsage(
   wsDir: string,
-  maxScanFiles = 2048,
+  maxScanFiles = Number.POSITIVE_INFINITY,
+  extraCountedRelPaths?: ReadonlySet<string>,
 ): { totalBytes: number; fileCount: number } {
   let totalBytes = 0;
   let fileCount = 0;
@@ -173,6 +175,18 @@ export function measureWorkspaceUsage(
     }
   } catch {
     // 目录不存在 / 不可读：按空工作区处理
+  }
+  // 沙盒 exec 在宿主媒体子目录内自产 / 写大的文件：整棵跳过时漏计，这里按登记逐个补计（仅当前仍存在的常规文件）
+  for (const rel of extraCountedRelPaths ?? []) {
+    try {
+      const st = lstatSync(join(wsDir, ...rel.split("/")));
+      if (!st.isFile()) continue;
+      totalBytes += st.size;
+      fileCount += 1;
+      if (fileCount > maxScanFiles) return { totalBytes, fileCount };
+    } catch {
+      // 已被删除忽略
+    }
   }
   while (stack.length > 0) {
     const dir = stack.pop()!;
@@ -211,9 +225,15 @@ export interface WorkspaceFileStat {
 
 /**
  * 只读快照工作区内沙盒自产文件（相对路径 → size / mtimeMs）：
- * 跳过软链与 `HOST_MEDIA_SUBDIRS`，供 exec 前后比对出本次新增 / 被写大的文件。
+ * 缺省跳过软链与 `HOST_MEDIA_SUBDIRS`（`includeHostMedia: true` 时一并纳入），
+ * 供 exec 前后比对出本次新增 / 被写大的文件。缺省全量扫描不截断。
  */
-export function snapshotWorkspaceFiles(wsDir: string, maxScanFiles = 4096): Map<string, WorkspaceFileStat> {
+export function snapshotWorkspaceFiles(
+  wsDir: string,
+  options?: number | { readonly maxScanFiles?: number; readonly includeHostMedia?: boolean },
+): Map<string, WorkspaceFileStat> {
+  const opts = typeof options === "number" ? { maxScanFiles: options } : (options ?? {});
+  const maxScanFiles = opts.maxScanFiles ?? Number.POSITIVE_INFINITY;
   const out = new Map<string, WorkspaceFileStat>();
   const canonicalRoot = realpathSync(wsDir);
   const stack: string[] = [wsDir];
@@ -228,7 +248,7 @@ export function snapshotWorkspaceFiles(wsDir: string, maxScanFiles = 4096): Map<
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const full = join(dir, entry.name);
-      if (dir === wsDir && entry.isDirectory() && HOST_MEDIA_SUBDIRS.has(entry.name)) continue;
+      if (!opts.includeHostMedia && dir === wsDir && entry.isDirectory() && HOST_MEDIA_SUBDIRS.has(entry.name)) continue;
       if (entry.isDirectory()) {
         stack.push(full);
       } else if (entry.isFile()) {
@@ -248,22 +268,37 @@ export function snapshotWorkspaceFiles(wsDir: string, maxScanFiles = 4096): Map<
 /**
  * exec 结束后的配额收口：重新计量工作区（排除 `HOST_MEDIA_SUBDIRS`），
  * 超限时按「本次新增 / 被写大」的沙盒自产文件从大到小删除直至回到配额内。
- * 绝不删除 exec 之前就存在且未被改动的文件，绝不触碰软链与宿主媒体目录。
+ * 绝不删除 exec 之前就存在且未被写大的文件（等长仅 mtime 变化不算改动），绝不触碰软链与宿主原有媒体文件；
+ * 只有经 `manager` 登记为沙盒 exec 自产的宿主媒体子目录文件才计入配额并可被清理。
  * 返回被删除的相对路径列表（空数组表示未超限）。
  */
 export function enforceWorkspaceQuotaAfterExec(
   wsDir: string,
   limits: SandboxLimits,
   before: ReadonlyMap<string, WorkspaceFileStat>,
+  manager?: Pick<WorkspaceManager, "recordSandboxHostMedia" | "removeSandboxHostMedia" | "getSandboxHostMedia">,
 ): string[] {
-  const usage = measureWorkspaceUsage(wsDir, limits.maxWorkspaceFiles + 16);
+  // 全量扫描：截断会让 1 万个小文件只统计前两千个的字节，导致只删十几个就「回到配额内」
+  const after = snapshotWorkspaceFiles(wsDir, { includeHostMedia: true });
+  // 本次在宿主媒体子目录内新出现 / 被写大的文件 = 沙盒自产，登记后计入配额（宿主原有且未变大的文件绝不登记）
+  const grownOrNew = (rel: string, st: WorkspaceFileStat): boolean => {
+    const prev = before.get(rel);
+    return !prev || st.size > prev.size;
+  };
+  const newlyHostMedia: string[] = [];
+  for (const [rel, st] of after) {
+    if (isHostMediaRelPath(rel) && grownOrNew(rel, st)) newlyHostMedia.push(rel);
+  }
+  manager?.recordSandboxHostMedia(wsDir, newlyHostMedia);
+  const countedHostMedia = manager?.getSandboxHostMedia(wsDir) ?? new Set<string>();
+  const usage = measureWorkspaceUsage(wsDir, Number.POSITIVE_INFINITY, countedHostMedia);
   const over = (): boolean => usage.totalBytes > limits.maxWorkspaceBytes || usage.fileCount > limits.maxWorkspaceFiles;
   if (!over()) return [];
 
   const changed: Array<{ rel: string; abs: string; size: number }> = [];
-  for (const [rel, st] of snapshotWorkspaceFiles(wsDir)) {
-    const prev = before.get(rel);
-    if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) continue;
+  for (const [rel, st] of after) {
+    // 仅「新出现」或「被写大」（或此前登记为沙盒自产）才是候选；既有文件即使只变了 mtime 也绝不当成候选
+    if (!grownOrNew(rel, st) && !countedHostMedia.has(rel)) continue;
     const abs = join(wsDir, ...rel.split("/"));
     try {
       const lst = lstatSync(abs);
@@ -284,13 +319,27 @@ export function enforceWorkspaceQuotaAfterExec(
       if (!lst.isFile()) continue;
       rmSync(item.abs, { force: true });
       removed.push(item.rel);
+      if (isHostMediaRelPath(item.rel)) manager?.removeSandboxHostMedia(wsDir, [item.rel]);
       usage.totalBytes = Math.max(0, usage.totalBytes - lst.size);
       usage.fileCount -= 1;
     } catch {
       // 删除失败忽略
     }
   }
+  // 登记项已不存在（被宿主 GC 等）时顺手摘除，避免长期累积
+  for (const rel of countedHostMedia) {
+    if (!after.has(rel)) manager?.removeSandboxHostMedia(wsDir, [rel]);
+  }
   return removed;
+}
+
+/** 会话目录 → 互斥链键（规范化真实路径；目录暂不可解析时退回绝对路径）。 */
+function execLockKey(wsDir: string): string {
+  try {
+    return realpathSync(wsDir);
+  } catch {
+    return resolve(wsDir);
+  }
 }
 
 export class WorkspaceManager {
@@ -298,6 +347,10 @@ export class WorkspaceManager {
   readonly limits: SandboxLimits;
   private readonly now: () => number;
   private readonly sessions = new Map<string, SessionEntry>();
+  /** 每个会话目录内由沙盒 exec 在宿主媒体子目录中自产 / 写大的相对路径（计入配额、可被清理）。 */
+  private readonly sandboxHostMediaFiles = new Map<string, Set<string>>();
+  /** 每个会话目录的 exec 临界区异步互斥链（同目录串行，不同目录并发）。 */
+  private readonly execLocks = new Map<string, Promise<void>>();
 
   constructor(options: WorkspaceManagerOptions) {
     this.workRoot = options.workRoot;
@@ -360,22 +413,23 @@ export class WorkspaceManager {
   }
 
   assertWriteQuota(wsDir: string, targetAbsPath: string, nextBytes: number): void {
-    const { totalBytes, fileCount } = measureWorkspaceUsage(wsDir, this.limits.maxWorkspaceFiles + 16);
-    // 写入目标本身落在宿主媒体目录时不在计量口径内：既不扣减既有字节，也不计入投影
+    const { totalBytes, fileCount } = measureWorkspaceUsage(wsDir, Number.POSITIVE_INFINITY, this.sandboxHostMediaFiles.get(wsDir));
     const targetInHostMedia = isHostMediaRelPath(relative(realpathSync(wsDir), targetAbsPath));
+    // 写入目标落在宿主媒体目录：沙盒 write / edit 只读，不计量也不允许写入（防覆写宿主 inbound/*.jpg 或绕过配额）
+    if (targetInHostMedia) {
+      throw new SandboxFsError("access_denied", "宿主媒体目录为只读，请在工作区其他路径写入文件");
+    }
     let existingBytes = 0;
     let isNewFile = true;
     try {
       const st = lstatSync(targetAbsPath);
       if (st.isFile()) {
-        existingBytes = targetInHostMedia ? 0 : st.size;
+        existingBytes = st.size;
         isNewFile = false;
       }
     } catch {
       isNewFile = true;
     }
-
-    if (targetInHostMedia) return;
     const projectedBytes = totalBytes - existingBytes + nextBytes;
     const projectedFiles = fileCount + (isNewFile ? 1 : 0);
     if (projectedBytes > this.limits.maxWorkspaceBytes) {
@@ -389,6 +443,65 @@ export class WorkspaceManager {
         "quota_exceeded",
         `工作区文件数超出上限（${this.limits.maxWorkspaceFiles} 个）`,
       );
+    }
+  }
+
+  recordSandboxHostMedia(wsDir: string, relPaths: Iterable<string>): void {
+    let set = this.sandboxHostMediaFiles.get(wsDir);
+    if (!set) {
+      set = new Set<string>();
+      this.sandboxHostMediaFiles.set(wsDir, set);
+    }
+    for (const rel of relPaths) set.add(rel);
+  }
+
+  removeSandboxHostMedia(wsDir: string, relPaths: Iterable<string>): void {
+    const set = this.sandboxHostMediaFiles.get(wsDir);
+    if (!set) return;
+    for (const rel of relPaths) set.delete(rel);
+    if (set.size === 0) this.sandboxHostMediaFiles.delete(wsDir);
+  }
+
+  /** 当前登记的沙盒自产宿主媒体相对路径快照（空集表示无）。 */
+  getSandboxHostMedia(wsDir: string): ReadonlySet<string> {
+    return this.sandboxHostMediaFiles.get(wsDir) ?? new Set<string>();
+  }
+
+  /**
+   * 进入会话目录的 exec 临界区，返回释放函数（必须在 finally 调用）。
+   * 同一目录的 exec 串行执行；链尾释放后自动从 Map 摘除，不泄漏内存。
+   */
+  async acquireExecLock(wsDir: string): Promise<() => void> {
+    const key = execLockKey(wsDir);
+    const prev = this.execLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => current);
+    this.execLocks.set(key, chained);
+    await prev.catch(() => {});
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      release();
+      if (this.execLocks.get(key) === chained) this.execLocks.delete(key);
+    };
+  }
+
+  /** 当前仍在持锁 / 排队的会话目录数（链尾释放即摘除；用于测试断言不泄漏）。 */
+  execLockCount(): number {
+    return this.execLocks.size;
+  }
+
+  /** 以互斥方式在会话目录内执行 `fn`（同目录串行，不同目录并发）。 */
+  async withExecLock<T>(wsDir: string, fn: () => Promise<T>): Promise<T> {
+    const release = await this.acquireExecLock(wsDir);
+    try {
+      return await fn();
+    } finally {
+      release();
     }
   }
 

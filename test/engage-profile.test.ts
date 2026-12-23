@@ -2204,3 +2204,36 @@ test("审查修复回归：scheduleBeatStylePlan 截断同步、style-eval skip 
   assert.ok(filterIdx > evalCallIdx && mergeIdx > filterIdx, "backlog 必须在 evaluate 返回 allow 后过滤过期项再与 beatItems 合并");
 });
 
+
+test("F-615297cbbd74 RECENT_MOVES_KEEP=10 下 answer_ratio=0.05 人格的 answer 裁剪：单次 answer 仅冷却 4 拍，10 拍内 2 次才锁窗；0.10 人格防连答且隔拍可答", () => {
+  const answer05: PersonaStyleProfile = { ...PROFILE, moves: { react: 0.4, ask: 0.25, chime: 0.3, riff: 0, answer: 0.05 } };
+  const answer10: PersonaStyleProfile = { ...PROFILE, moves: { react: 0.25, ask: 0.2, chime: 0.3, riff: 0.15, answer: 0.1 } };
+  const moves = (...xs: EngageReplyMove[]): EngageReplyMove[] => [...xs];
+  const allows = (recent: EngageReplyMove[], profile: PersonaStyleProfile): boolean =>
+    computeAllowedPlannerMoves([], recent, profile).includes("answer");
+  const react = (n: number): EngageReplyMove[] => Array.from({ length: n }, () => "react" as const);
+
+  // ── 0.05 人格 ──
+  assert.equal(allows([], answer05), true, "冷启动可 answer");
+  assert.equal(allows(moves("answer"), answer05), false, "刚 answer 的紧邻下一拍防连答（与观测拍数无关）");
+  assert.equal(allows(moves("react", "answer"), answer05), false, "刚 answer 的紧邻下一拍防连答（0.10 >= 0.05）");
+  assert.equal(allows(moves("react", "react", "answer"), answer05), false, "冷却第 2 拍");
+  assert.equal(allows(moves("react", "react", "react", "answer"), answer05), false, "冷却第 3 拍");
+  assert.equal(allows(moves(...react(4), "answer"), answer05), false, "冷却第 4 拍（slice(-4) 仍含 answer）");
+  assert.equal(allows(moves("answer", ...react(3)), answer05), false, "answer 后第 4 拍仍在冷却（slice(-4) 含 answer）");
+  assert.equal(allows(moves("answer", ...react(4)), answer05), true, "满 4 拍后第 5 拍放开（不再连禁 9 拍）");
+  assert.equal(allows(moves("answer", ...react(9)), answer05), true, "满窗 10 拍仅 1 次 answer（0.10 < 0.15）照常允许");
+  assert.equal(allows(moves(...react(8), "answer", "answer"), answer05), false, "刚连答：防连答");
+  assert.equal(allows(moves(...react(7), "answer", "react", "answer"), answer05), false, "冷却期内");
+  assert.equal(allows(moves(...react(5), "answer", ...react(4), "answer"), answer05), false, "10 拍内 2 次（0.20 > 0.15）锁窗");
+  assert.equal(allows(moves("answer", ...react(5), "answer", ...react(4)), answer05), false, "2 次仍在窗内（0.20 > 0.15）持续锁窗");
+  assert.equal(allows(moves("answer", ...react(9)), answer05), true, "1 次滑出窗口前仍仅 1 次：允许");
+  // 冷启动前几拍分母取满窗 10：前 2 拍 1 次 answer 不至于过度锁死
+  assert.equal(allows(moves("react", "react", "react", "react", "react", "answer"), answer05), false, "6 拍内 1 次 answer 处于冷却");
+  assert.equal(allows(moves("answer", ...react(5)), answer05), true, "6 拍内 1 次 answer 过了冷却：0.10 < 0.15 允许");
+
+  // ── 0.10 人格（兼容既有用例）──
+  assert.equal(allows(moves(...react(9), "answer"), answer10), false, "1/10 = 0.10 >= 0.10：紧邻下一拍防连答");
+  assert.equal(allows(moves(...react(8), "answer", "react"), answer10), true, "隔一拍后 0.10 < 0.15 可再答");
+  assert.equal(allows(moves(...react(8), "answer", "answer"), answer10), false, "10 拍内 2 次（0.20 > 0.15）锁窗");
+});

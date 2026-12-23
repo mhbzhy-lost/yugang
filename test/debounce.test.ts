@@ -613,3 +613,20 @@ test("removePendingIds：只删本次已处理的 toolCallId，并发轮交错�
   const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
   assert.match(runtimeSrc, /state\.setRecallScrubHook\(roundEngine\.scrubRecalledMessage\)/, "runtime 把撤回清理接到轮引擎");
 });
+
+test("F-f7188fed0e16 gateShardBeat：engagePolicy.evaluate 返回后重取撤回集再过滤，被撤回消息不进 skip backlog 也不进 fresh（源码守卫）", () => {
+  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  const start = src.indexOf("const decision = await engagePolicy.evaluate(");
+  assert.ok(start > 0, "gateShardBeat 必须调用 engagePolicy.evaluate");
+  const end = src.indexOf("return { fresh, policyGuidance", start);
+  assert.ok(end > start, "gateShardBeat 的合并段必须存在");
+  const tail = src.slice(start, end);
+  const reEvalIdx = tail.indexOf("const postEvalRecalledIds = recallScrubber.recalledMessageIds();");
+  assert.ok(reEvalIdx > 0, "evaluate 之后必须重取 recalledMessageIds");
+  const settledIdx = tail.indexOf("const settledIncoming = liveIncoming.filter(");
+  assert.ok(settledIdx > reEvalIdx, "必须用重取的撤回集再次过滤 liveIncoming");
+  assert.match(tail, /stashSkippedShardItems\([^;]*settledIncoming/, "skip 分支只暂存撤回过滤后的消息");
+  assert.match(tail, /mergeSkippedShardItems\([^;]*settledIncoming[^;]*recalledMessageIds: postEvalRecalledIds/, "backlog 合并用重取的撤回集");
+  assert.match(tail, /mergeSkippedRecentItems\([^;]*recalledMessageIds: postEvalRecalledIds/, "fresh 合并用重取的撤回集");
+  assert.doesNotMatch(tail, /stashSkippedShardItems\([^;]*liveIncoming/, "skip 分支不得再把未经二次过滤的 liveIncoming 入 backlog");
+});

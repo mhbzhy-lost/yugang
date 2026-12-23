@@ -84,6 +84,9 @@ export async function execInSandbox(
   const execTmpDir = mkdtempSync(join(tmpdir(), "sb-exec-"));
   const mplConfigDir = join(execTmpDir, "mpl");
   const xdgCacheHome = join(execTmpDir, "cache");
+  // 同一会话目录的 exec 串行化：「写 req.files → 拍 before → spawn → 配额收口」整段临界区互斥，
+  // 防并发 exec 的前后快照互相错位而误删对方产物；不同会话目录仍按 maxConcurrent 并发。
+  const releaseExecLock = await manager.acquireExecLock(ws.dir);
   try {
     mkdirSync(mplConfigDir, { recursive: true, mode: 0o700 });
     mkdirSync(xdgCacheHome, { recursive: true, mode: 0o700 });
@@ -122,8 +125,8 @@ export async function execInSandbox(
     const spawnArgs = landlockBin ? [ws.dir, execTmpDir, binDir, "--", bashPath, ...bashArgs] : bashArgs;
 
     const maxBytes = policy.limits.maxOutputBytes;
-    // exec 前快照沙盒自产文件（排除宿主媒体目录）：bash 产物同样受 maxWorkspaceBytes / maxWorkspaceFiles 约束
-    const before = snapshotWorkspaceFiles(ws.dir);
+    // exec 前快照（含宿主媒体目录，用于识别 exec 在 gen/ 等目录内自产 / 写大的文件）：bash 产物同样受配额约束
+    const before = snapshotWorkspaceFiles(ws.dir, { includeHostMedia: true });
     const raw = await new Promise<SandboxExecResult>((resolve, reject) => {
       const child = spawn(spawnCmd, spawnArgs, spawnOpts);
 
@@ -248,7 +251,7 @@ export async function execInSandbox(
         finish(exited ? exitCode : code, exited ? exitSignal : sig);
       });
     });
-    const removed = enforceWorkspaceQuotaAfterExec(ws.dir, policy.limits, before);
+    const removed = enforceWorkspaceQuotaAfterExec(ws.dir, policy.limits, before, manager);
     if (removed.length === 0) return raw;
     const quotaNote =
       `${WORKSPACE_QUOTA_EXCEEDED_STDERR}: workspace exceeded ${policy.limits.maxWorkspaceBytes} bytes / ` +
@@ -259,6 +262,7 @@ export async function execInSandbox(
       stderr: raw.stderr.length > 0 ? `${raw.stderr}\n${quotaNote}` : quotaNote,
     };
   } finally {
+    releaseExecLock();
     try {
       rmSync(execTmpDir, { recursive: true, force: true });
     } catch {

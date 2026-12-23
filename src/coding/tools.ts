@@ -26,6 +26,7 @@ import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { redactSecretsTwice } from "../lib/redact.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { describeImage, isDescribeFiltered } from "../media/describe.ts";
+import { DEFAULT_LIMITS } from "../egress/policy.ts";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import { sanitizeSandboxOutput } from "../sandbox/client.ts";
@@ -48,8 +49,10 @@ const BROWSER_MAX_STEPS_CAP = 30;
 const BROWSER_MAX_STEPS_DEFAULT = 12;
 /** 单次 /coding 回合 look 的调用上限：每张图看一次就够，防模型反复看图刷视觉模型。 */
 export const CODING_LOOK_MAX_CALLS = 8;
-/** look 读沙盒图的单张上限（与主鱼 look 的 maxBytes 同量级）。 */
+/** look 压图后的单张上限（与主鱼 look 的 maxBytes 同量级）。 */
 const CODING_LOOK_MAX_BYTES = 8 * 1024 * 1024;
+/** look 压图前的原始文件上限（与出口媒体上限同源 32 MiB）：高分辨率大图允许先压图再看。 */
+const CODING_LOOK_RAW_MAX_BYTES = DEFAULT_LIMITS.maxMediaBytes;
 /** search / browser 观测回给模型的上限（码点）。 */
 const CODING_OBSERVATION_MAX_CHARS = 6_000;
 /** 出口围栏目录首段（宿主写入的收件箱，不可当图片读；本会话 `browser/` 已放开）。 */
@@ -311,14 +314,14 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
           if (!resolved.ok) return { text: resolved.reason === "missing" ? "look_missing" : "look_outside", isError: true };
           file = resolved.real;
         }
-        // 原文件字节上限：小像素但体积巨大的文件在压图前即拒绝（shrinkForModelAsync 只管像素，不看文件字节数）
+        // 原文件字节上限（32 MiB）：小像素但体积巨大的文件在压图前即拒绝（shrinkForModelAsync 只管像素，不看文件字节数）
         let rawBytes: number;
         try {
           rawBytes = statSync(file).size;
         } catch {
           return { text: "look_missing", isError: true };
         }
-        if (rawBytes > CODING_LOOK_MAX_BYTES) return { text: "media_big", isError: true };
+        if (rawBytes > CODING_LOOK_RAW_MAX_BYTES) return { text: "media_big", isError: true };
         const shrunk = await shrinkForModelAsync({ file, signal: ctx.signal });
         if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error("aborted");
         if (!shrunk.ok) return { text: shrunk.reason === "too_big" ? "media_big" : "look_type", isError: true };

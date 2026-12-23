@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxLimits } from "../src/sandbox/types.ts";
-import { HOST_MEDIA_SUBDIRS, SandboxFsError, WorkspaceManager, measureWorkspaceUsage, resolveWorkspacePath } from "../src/sandbox/workspace.ts";
+import { HOST_MEDIA_SUBDIRS, SandboxFsError, WorkspaceManager, enforceWorkspaceQuotaAfterExec, measureWorkspaceUsage, resolveWorkspacePath, snapshotWorkspaceFiles } from "../src/sandbox/workspace.ts";
 import {
   hasNestedQuantifier,
   sandboxEditFile,
@@ -236,10 +236,22 @@ test("宿主媒体顶层子目录（inbound / screenshots 等）不计入沙盒�
   const e = sandboxEditFile(ws, { path: "scripts/solve.py", oldText: "x = 1", newText: "x = 2" }, TEST_LIMITS, manager);
   assert.equal(e.replacements, 1);
 
-  // 2. 直接写入宿主媒体目录（如 eh/）同样不计工作区总配额（单文件仍受 maxScriptBytes 约束）
-  assert.doesNotThrow(() =>
-    sandboxWriteFile(ws, { path: "eh/note.txt", content: "y".repeat(TEST_LIMITS.maxWorkspaceBytes) }, TEST_LIMITS, manager)
+  // 2. 沙盒 write / edit 向宿主媒体目录（如 eh/）写入 / 覆写一律 access_denied：既防覆写宿主 inbound/*.jpg，也防借媒体目录绕过配额
+  assert.throws(
+    () => sandboxWriteFile(ws, { path: "eh/note.txt", content: "y".repeat(TEST_LIMITS.maxWorkspaceBytes) }, TEST_LIMITS, manager),
+    (err: unknown) => err instanceof SandboxFsError && err.code === "access_denied",
   );
+  assert.throws(
+    () => sandboxWriteFile(ws, { path: "inbound/m0.bin", content: "x" }, TEST_LIMITS, manager),
+    (err: unknown) => err instanceof SandboxFsError && err.code === "access_denied",
+    "覆写宿主既有媒体同样拒绝",
+  );
+  writeFileSync(join(ws.dir, "inbound", "note.txt"), "abc");
+  assert.throws(
+    () => sandboxEditFile(ws, { path: "inbound/note.txt", oldText: "a", newText: "b" }, TEST_LIMITS, manager),
+    (err: unknown) => err instanceof SandboxFsError && err.code === "access_denied",
+  );
+  assert.equal(existsSync(join(ws.dir, "eh", "note.txt")), false, "被拒写入不得落盘");
 
   // 3. 沙盒自产文件按自身口径超限照常抛 quota_exceeded
   assert.throws(
@@ -251,4 +263,67 @@ test("宿主媒体顶层子目录（inbound / screenshots 等）不计入沙盒�
   const usage = measureWorkspaceUsage(ws.dir);
   assert.equal(usage.fileCount, 1);
   assert.ok(usage.totalBytes < 100, `沙盒自产字节应很小，实际 ${usage.totalBytes}`);
+});
+
+test("F-78aebc8e2550 measureWorkspaceUsage / snapshotWorkspaceFiles 缺省全量扫描不截断，登记的沙盒自产宿主媒体照常计入", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-fs-scan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const wsDir = join(root, "ws");
+  mkdirSync(join(wsDir, "inbound"), { recursive: true });
+  mkdirSync(join(wsDir, "gen"), { recursive: true });
+  const count = 6000;
+  for (let i = 0; i < count; i++) writeFileSync(join(wsDir, `f${i}.bin`), Buffer.alloc(10, 1));
+  writeFileSync(join(wsDir, "inbound", "host.bin"), Buffer.alloc(5000, 2));
+  writeFileSync(join(wsDir, "gen", "fill.bin"), Buffer.alloc(3000, 3));
+
+  const usage = measureWorkspaceUsage(wsDir);
+  assert.equal(usage.fileCount, count, "缺省不截断：6000 个文件全部统计");
+  assert.equal(usage.totalBytes, count * 10);
+  assert.equal(snapshotWorkspaceFiles(wsDir).size, count);
+  const withHost = snapshotWorkspaceFiles(wsDir, { includeHostMedia: true });
+  assert.equal(withHost.size, count + 2);
+  assert.equal(snapshotWorkspaceFiles(wsDir, 100).size, 100, "兼容旧数值第 2 参数");
+
+  const counted = measureWorkspaceUsage(wsDir, Number.POSITIVE_INFINITY, new Set(["gen/fill.bin", "gen/gone.bin"]));
+  assert.equal(counted.fileCount, count + 1, "仅仍存在的登记项计入");
+  assert.equal(counted.totalBytes, count * 10 + 3000);
+});
+
+test("F-9f3737b3183d enforceWorkspaceQuotaAfterExec：仅新增 / 被写大文件为候选，等长仅 mtime 变化的既有文件绝不误删；exec 写进 gen/ 计入并可清理", () => {
+  const root = mkdtempSync(join(tmpdir(), "yg-sb-fs-quota-"));
+  const wsDir = join(root, "ws");
+  for (const dir of ["inbound", "gen", "work"]) mkdirSync(join(wsDir, dir), { recursive: true });
+  writeFileSync(join(wsDir, "inbound", "host.bin"), Buffer.alloc(5000, 2));
+  writeFileSync(join(wsDir, "gen", "host-gen.bin"), Buffer.alloc(5000, 2));
+  writeFileSync(join(wsDir, "work", "touched.txt"), "aaaa");
+  writeFileSync(join(wsDir, "work", "kept.txt"), "bbbb");
+  const limits: SandboxLimits = { ...TEST_LIMITS, maxWorkspaceBytes: 2000, maxWorkspaceFiles: 40 };
+  const manager = new WorkspaceManager({ workRoot: join(root, "mgr"), limits });
+  const ws = manager.ensureSession("qq_group_1");
+  assert.equal(ws.dir, join(root, "mgr", "qq_group_1"));
+  const before = snapshotWorkspaceFiles(wsDir, { includeHostMedia: true });
+
+  // 既有文件只 touch（等长）；exec 向 gen/ 写入超配额文件
+  const later = Date.now() + 5000;
+  utimesSync(join(wsDir, "work", "touched.txt"), later, later);
+  writeFileSync(join(wsDir, "gen", "fill.bin"), Buffer.alloc(3000, 3));
+  writeFileSync(join(wsDir, "work", "new-small.txt"), "cc");
+
+  const removed = enforceWorkspaceQuotaAfterExec(wsDir, limits, before, manager);
+  assert.deepEqual(removed, ["gen/fill.bin"], "只删沙盒写进 gen/ 的超限大文件");
+  assert.equal(existsSync(join(wsDir, "work", "touched.txt")), true, "等长仅 mtime 变化的既有文件不删");
+  assert.equal(existsSync(join(wsDir, "gen", "host-gen.bin")), true, "宿主原有 gen/ 文件不删");
+  assert.equal(existsSync(join(wsDir, "inbound", "host.bin")), true);
+  assert.equal(manager.getSandboxHostMedia(wsDir).size, 0, "删除后同步摘除登记");
+
+  // 未超限时早退不删任何东西、也不登记
+  const before2 = snapshotWorkspaceFiles(wsDir, { includeHostMedia: true });
+  assert.deepEqual(enforceWorkspaceQuotaAfterExec(wsDir, limits, before2, manager), []);
+  assert.equal(manager.getSandboxHostMedia(wsDir).size, 0, "未超限早退时不登记");
+  // 既有 gen/ 文件若被沙盒写大：登记、计入，并按大小优先清理；本次新写的小文件尽量保住
+  writeFileSync(join(wsDir, "gen", "host-gen.bin"), Buffer.alloc(1900, 2));
+  writeFileSync(join(wsDir, "work", "big.bin"), Buffer.alloc(1000, 4));
+  assert.deepEqual([...manager.getSandboxHostMedia(wsDir)], [], "登记发生在 enforce 时");
+  const removed2 = enforceWorkspaceQuotaAfterExec(wsDir, limits, before2, manager);
+  assert.equal(existsSync(join(wsDir, "work", "big.bin")), true);
 });

@@ -10,7 +10,8 @@
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -851,4 +852,70 @@ test("阶段③增量复审 F-e1cdbc7af7e5：慢速首段投递在模型流结�
   assert.equal(result.status, "ok", result.error);
   assert.equal(result.leadSentText, "慢速首段。");
   assert.deepEqual(order, ["lead-start:慢速首段。", "lead-done:慢速首段。", "turn-done:慢速首段。"]);
+});
+
+/** 生成「像素大、不可压缩」的真实 RGB PNG：用于压图前字节上限与压图后体积的分层校验。 */
+function makeBigPng(width: number, height: number, salt: number): Buffer {
+  const stride = width * 3 + 1;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * stride] = 0;
+    for (let x = 0; x < width * 3; x++) raw[y * stride + 1 + x] = (x * 7 + y * 13 + salt + ((x * y) & 0xff)) & 0xff;
+  }
+  const crcTable = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c;
+  }
+  const crc32 = (buf: Buffer): number => {
+    let c = -1;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw, { level: 0 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("F-df66d0da07d6 look 压图前原始字节上限 32 MiB：>8 MiB 但 ≤32 MiB 的高分辨率大图经 shrink 后正常调用 describeImage", async () => {
+  // 2600×2600 RGB、stored deflate：像素超 1280 触发缩放，原始体积 > 8 MiB 但 < 32 MiB
+  const bigPath = join(CHAT_SANDBOX_ROOT, "big-photo.png");
+  const big = makeBigPng(2600, 2600, 1);
+  assert.ok(big.byteLength > 8 * 1024 * 1024, `夹具应 > 8 MiB，实际 ${big.byteLength}`);
+  assert.ok(big.byteLength <= 32 * 1024 * 1024, "夹具应 ≤ 32 MiB");
+  writeFileSync(bigPath, big);
+  const { client } = makeSandboxClient();
+  const models = makeModels({
+    "p/text-model": {
+      vision: false,
+      turns: [{ toolCalls: [{ name: "look", args: { ref: "big-photo.png" } }] }, { text: "完成。" }],
+    },
+    "p/vision-model": { vision: true, turns: [] },
+  });
+  const result = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, visionModel: ref("vision-model"), candidates: [ref("text-model")] }));
+  assert.equal(result.status, "ok", result.error);
+  const lookResults = result.appendedMessages.filter((m) => m.role === "toolResult" && m.toolName === "look");
+  assert.equal(lookResults.length, 1);
+  assert.equal((lookResults[0] as { isError: boolean }).isError, false);
+  assert.notEqual((lookResults[0]!.content as Array<{ text: string }>)[0]!.text, "media_big");
+  assert.equal(models.calls.filter((c) => c.isDescribe).length, 1, "压图后 < 8 MiB 的大图应正常到达视觉模型");
+  assert.equal(statSync(bigPath).size, big.byteLength, "原文件不被改写");
+  rmSync(bigPath, { force: true });
 });

@@ -23,6 +23,7 @@ import { pickVoiceExamples, type PersonaVoiceMatrix, type VoiceLengthTier } from
 import type { BeatEgressEnvelope } from "../egress/style-envelope.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { PLANNER_EXTRA_LINE_MAX, type GuidanceMessages } from "./guidance.ts";
+import { RECENT_MOVES_KEEP } from "./social-state.ts";
 import { ENGAGE_REPLY_MOVES, type EngageReplyMove, type StyleSample } from "./types.ts";
 
 /** 触发偏差判定的最少样本数（冷启动阈值）。 */
@@ -315,13 +316,19 @@ export function computeAllowedPlannerMoves(
   }
   const answerTarget = profile.moves.answer;
   const recentList = recentMoves ?? [];
-  const recentAnswerRatio = recentList.length === 0
+  const answerCount = recentList.filter((m) => m === "answer").length;
+  // 分母取「已观测拍数」与满窗 RECENT_MOVES_KEEP 的较大者：冷启动前几拍分母小不会把 answer 过度锁死，稳态 10 拍步进 0.10
+  const effectiveAnswerRatio = recentList.length === 0
     ? 0
-    : ratioOf(recentList.filter((m) => m === "answer").length, recentList.length);
+    : ratioOf(answerCount, Math.max(recentList.length, RECENT_MOVES_KEEP));
+  // 低目标人格（answer < 1/10，即 0.05 的默认 / grok / 鲸鱼娘）：单次 answer 后冷却 4 拍，满 10 拍窗内累计 2 次才锁窗
+  const lowTargetCooldown = answerTarget > 0 && answerTarget < 1 / RECENT_MOVES_KEEP
+    && recentList.slice(-4).includes("answer");
   const pruneAnswer = allowedSet.size > 0 && (
     answerTarget <= 0
-    || (recentList.length >= 2 && recentAnswerRatio >= answerTarget + MOVE_ENUM_PRUNE_MARGIN)
-    || (lastMove === "answer" && recentAnswerRatio >= answerTarget)
+    || (recentList.length >= 2 && effectiveAnswerRatio > answerTarget + MOVE_ENUM_PRUNE_MARGIN + 1e-9)
+    || lowTargetCooldown
+    || (lastMove === "answer" && effectiveAnswerRatio >= answerTarget - 1e-9)
   );
   if (!pruneAnswer) {
     allowedSet.add("answer");

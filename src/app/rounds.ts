@@ -1435,12 +1435,19 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     if (liveIncoming.length === 0) return undefined;
     const decision = await engagePolicy.evaluate({ chatKey, items: liveIncoming, recent: recentSnapshot.filter(notRecalled), now: evalNow });
     const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
+    // evaluate 是 await：期间新到的撤回改不到已冻结的快照，返回后重取撤回集再过滤一遍，被撤回的消息绝不进 skip backlog 或 fresh
+    const postEvalRecalledIds = recallScrubber.recalledMessageIds();
+    const settledIncoming = liveIncoming.filter(
+      (item) => !(item.messageId !== undefined && item.messageId !== null && postEvalRecalledIds.has(String(item.messageId))),
+    );
     if (decision.action === "skip") {
-      skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], liveIncoming, seenSeq, freeBatchMax));
+      if (settledIncoming.length > 0) {
+        skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], settledIncoming, seenSeq, freeBatchMax));
+      }
       return undefined;
     }
-    const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], liveIncoming, seenSeq, freeBatchMax, { recalledMessageIds });
-    const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax, { recalledMessageIds });
+    const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], settledIncoming, seenSeq, freeBatchMax, { recalledMessageIds: postEvalRecalledIds });
+    const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax, { recalledMessageIds: postEvalRecalledIds });
     if (fresh.length === 0) return undefined;
     // 合并跳拍 backlog 后用完整 fresh 原文刷新 styleEnvelope.peerTexts，防止漏检 backlog 里的 quoted_echo / prefix_parrot
     const policyStyleEnvelope = decision.styleEnvelope !== undefined

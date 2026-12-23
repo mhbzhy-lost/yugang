@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildWhitelistBinDir, parseSandboxPolicy } from "../src/sandbox/policy.ts";
 import { execInSandbox } from "../src/sandbox/runner.ts";
+import { measureWorkspaceUsage } from "../src/sandbox/workspace.ts";
 import { WorkspaceManager } from "../src/sandbox/workspace.ts";
 import { createSandboxServer } from "../src/sandbox/server.ts";
 
@@ -28,7 +29,7 @@ const SID_B = "qq_group_1002";
 
 async function startTestServer(
   t: test.TestContext,
-  overrides: { maxOutputBytes?: number; maxConcurrent?: number; maxImportBytes?: number; allowLocalOrigin?: boolean } = {},
+  overrides: { maxOutputBytes?: number; maxConcurrent?: number; maxImportBytes?: number; allowLocalOrigin?: boolean; maxWorkspaceBytes?: number; maxWorkspaceFiles?: number } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "yg-sb-srv-"));
   const binParent = join(root, "bin-parent");
@@ -56,9 +57,9 @@ async function startTestServer(
       maxScriptBytes: 16384,
       maxFiles: 8,
       maxConcurrent: overrides.maxConcurrent ?? 2,
-      maxWorkspaceBytes: 1_048_576,
+      maxWorkspaceBytes: overrides.maxWorkspaceBytes ?? 1_048_576,
       ...(overrides.maxImportBytes !== undefined ? { maxImportBytes: overrides.maxImportBytes } : {}),
-      maxWorkspaceFiles: 32,
+      maxWorkspaceFiles: overrides.maxWorkspaceFiles ?? 32,
       workspaceTtlMs: 60_000,
       maxSessions: 8,
       maxReadBytes: 8192,
@@ -572,4 +573,116 @@ test("exec 产物受 maxWorkspaceBytes 约束：超限新增文件被自动清�
   assert.equal(okBody.exitCode, 0);
   assert.equal(okBody.stderr, "");
   assert.equal(okBody.stdout, "fine");
+});
+
+async function execBody(baseUrl: string, scopeDir: string, command: string): Promise<{ exitCode: number | null; stderr: string; stdout: string }> {
+  const res = await fetch(`${baseUrl}/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scopeDir, command }),
+  });
+  assert.equal(res.status, 200);
+  return (await res.json()) as { exitCode: number | null; stderr: string; stdout: string };
+}
+
+test("F-78aebc8e2550 / F-c312f574d131 配额全量扫描：单次 exec 批量写出 maxWorkspaceFiles+50 个超配额小文件会被完整删回配额内，既有文件与宿主媒体不动", async (t) => {
+  if (!PYTHON3) {
+    t.skip("需要 python3 才能批量写文件");
+    return;
+  }
+  const maxWorkspaceBytes = 65_536;
+  const maxWorkspaceFiles = 32;
+  const { baseUrl, workRoot } = await startTestServer(t, { maxWorkspaceBytes, maxWorkspaceFiles });
+  const wsDir = join(workRoot, SID_A);
+  mkdirSync(join(wsDir, "inbound"), { recursive: true });
+  writeFileSync(join(wsDir, "inbound", "host.bin"), Buffer.alloc(64 * 1024, 0xab));
+  writeFileSync(join(wsDir, "keep.txt"), "pre-existing");
+  const total = maxWorkspaceFiles + 50;
+  const command = `python3 -c "import os; os.makedirs(\x27out\x27, exist_ok=True); [open(f\x27out/f{i:03d}.bin\x27,\x27wb\x27).write(b\x27z\x27*1000) for i in range(${total})]" && printf done`;
+  const body = await execBody(baseUrl, SID_A, command);
+  assert.equal(body.exitCode, 1, "超配额应把 exitCode=0 置为 1");
+  assert.match(body.stderr, /sandbox workspace quota exceeded/);
+  assert.equal(body.stdout.trim(), "done");
+
+  const usage = measureWorkspaceUsage(wsDir);
+  assert.ok(usage.totalBytes <= maxWorkspaceBytes, `总字节必须删回配额内，实际 ${usage.totalBytes}`);
+  assert.ok(usage.fileCount <= maxWorkspaceFiles, `文件数必须删回配额内，实际 ${usage.fileCount}`);
+  assert.ok(usage.fileCount >= 10, "不应一刀全删，尽量保住小文件");
+  assert.equal(readFileSync(join(wsDir, "keep.txt"), "utf8"), "pre-existing", "既有未改动文件保留");
+  assert.equal(readFileSync(join(wsDir, "inbound", "host.bin")).length, 64 * 1024, "宿主 inbound/ 完好");
+});
+
+test("F-c312f574d131 / F-185b058461ca exec 向 gen/ 写入超配额（单次与分两次累积）均计入配额并清理，宿主预置的 inbound/ 与 gen/ 大文件不计入也不误删", async (t) => {
+  if (!PYTHON3) {
+    t.skip("需要 python3 才能写出大文件");
+    return;
+  }
+  const { baseUrl, workRoot } = await startTestServer(t); // maxWorkspaceBytes = 1 MiB
+  const wsDir = join(workRoot, SID_A);
+  mkdirSync(join(wsDir, "inbound"), { recursive: true });
+  mkdirSync(join(wsDir, "gen"), { recursive: true });
+  const hostInbound = Buffer.alloc(4 * 1024 * 1024, 0xab);
+  const hostGen = Buffer.alloc(4 * 1024 * 1024, 0xcd);
+  writeFileSync(join(wsDir, "inbound", "host.jpg"), hostInbound);
+  writeFileSync(join(wsDir, "gen", "host.png"), hostGen);
+
+  // 单次：重定向到 gen/ 写出 2 MiB（超 1 MiB 配额），另留一个小的合法产物
+  const single = await execBody(
+    baseUrl,
+    SID_A,
+    "python3 -c \"open(\x27gen/small.txt\x27,\x27w\x27).write(\x27ok\x27); open(\x27gen/fill.bin\x27,\x27wb\x27).write(b\x27x\x27*(2*1024*1024))\"",
+  );
+  assert.equal(single.exitCode, 1, "gen/ 内超配额产物应置 exitCode=1");
+  assert.match(single.stderr, /sandbox workspace quota exceeded/);
+  assert.equal(existsSync(join(wsDir, "gen", "fill.bin")), false, "沙盒写进 gen/ 的超限文件被清理");
+  assert.equal(existsSync(join(wsDir, "gen", "small.txt")), true, "gen/ 内未超限的小产物保留");
+  assert.equal(readFileSync(join(wsDir, "inbound", "host.jpg")).length, hostInbound.length, "宿主 inbound/ 不删");
+  assert.equal(readFileSync(join(wsDir, "gen", "host.png")).length, hostGen.length, "宿主预置 gen/ 不删");
+
+  // 分两次累积：每次 600 KiB 未超限，第二次后累计 > 1 MiB 触发清理
+  const first = await execBody(baseUrl, SID_A, "python3 -c \"open(\x27gen/part1.bin\x27,\x27wb\x27).write(b\x27a\x27*(600*1024))\"");
+  assert.equal(first.exitCode, 0, "首次 600 KiB 未超限");
+  assert.equal(first.stderr, "");
+  const second = await execBody(baseUrl, SID_A, "python3 -c \"open(\x27gen/part2.bin\x27,\x27wb\x27).write(b\x27b\x27*(610*1024))\"");
+  assert.equal(second.exitCode, 1, "第二次累积超限应置 exitCode=1");
+  assert.match(second.stderr, /sandbox workspace quota exceeded/);
+  assert.equal(existsSync(join(wsDir, "gen", "part2.bin")), false, "本次写出的 gen/part2.bin 被清理");
+  assert.equal(existsSync(join(wsDir, "gen", "part1.bin")), true, "最大优先删除后 part1 仍在配额内则保留");
+  assert.equal(existsSync(join(wsDir, "gen", "host.png")), true, "累积清理也绝不误删宿主 gen/ 文件");
+  assert.equal(existsSync(join(wsDir, "inbound", "host.jpg")), true);
+
+  // 再次 exec：登记的沙盒自产 gen/part1.bin（600 KiB）继续计入配额，再写 600 KiB 普通文件即超限
+  const third = await execBody(baseUrl, SID_A, "python3 -c \"open(\x27plain.bin\x27,\x27wb\x27).write(b\x27c\x27*(620*1024))\"");
+  assert.equal(third.exitCode, 1, "跨 exec 累计的 gen/ 自产体积仍计入配额");
+  const usage = measureWorkspaceUsage(wsDir, Number.POSITIVE_INFINITY, new Set(["gen/part1.bin", "gen/small.txt"]));
+  assert.ok(usage.totalBytes <= 1_048_576, `回到配额内，实际 ${usage.totalBytes}`);
+  assert.equal(readFileSync(join(wsDir, "inbound", "host.jpg")).length, hostInbound.length);
+});
+
+test("F-47e2392b6443 同一会话目录并发 exec 串行化：临界区互斥、日志顺序不交错，不同会话目录仍并发", async (t) => {
+  const { baseUrl, workRoot, instance } = await startTestServer(t); // maxConcurrent = 2
+  const wsDir = join(workRoot, SID_A);
+  const logCmd = (tag: string): string => `printf '${tag}-start\\n' >> log.txt; sleep 0.4; printf '${tag}-end\\n' >> log.txt`;
+  const t0 = Date.now();
+  const [a, b] = await Promise.all([execBody(baseUrl, SID_A, logCmd("a")), execBody(baseUrl, SID_A, logCmd("b"))]);
+  assert.equal(a.exitCode, 0, a.stderr);
+  assert.equal(b.exitCode, 0, b.stderr);
+  const lines = readFileSync(join(wsDir, "log.txt"), "utf8").trim().split("\n");
+  assert.equal(lines.length, 4, `应有两段完整日志，实际 ${JSON.stringify(lines)}`);
+  const aIdx = [lines.indexOf("a-start"), lines.indexOf("a-end")];
+  const bIdx = [lines.indexOf("b-start"), lines.indexOf("b-end")];
+  assert.ok(aIdx[0] >= 0 && aIdx[1] > aIdx[0] && bIdx[0] >= 0 && bIdx[1] > bIdx[0], "各自 start 在 end 之前");
+  const serialized = aIdx[1] < bIdx[0] || bIdx[1] < aIdx[0];
+  assert.ok(serialized, `同目录两个 exec 必须串行（不出现 a-start,b,a-end 交错），实际 ${JSON.stringify(lines)}`);
+  assert.ok(Date.now() - t0 >= 700, "两段 0.4s 临界区应顺序执行");
+
+  // 不同会话目录互不阻塞：B 目录的长 sleep 不影响 A 目录
+  const t1 = Date.now();
+  const [slow, quick] = await Promise.all([execBody(baseUrl, SID_B, "sleep 0.6"), execBody(baseUrl, SID_A, "printf q")]);
+  assert.equal(slow.exitCode, 0);
+  assert.equal(quick.stdout, "q");
+  assert.ok(Date.now() - t1 < 1500, "不同目录仍并发");
+
+  // 锁链不泄漏：全部 exec 结束后 Map 为空
+  assert.equal(instance.manager.execLockCount(), 0, "exec 互斥链在释放后自动摘除");
 });
