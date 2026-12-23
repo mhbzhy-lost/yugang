@@ -79,6 +79,8 @@ export interface SubagentOutcome {
    * 仅 `sandbox.harvestArtifacts` 开启且本次真的产出了文件时存在。
    */
   readonly filePaths?: readonly string[];
+  /** 宿主已直接发到当前会话的成品文件（相对 mediaRoot）：回注帧改用「已直发」提示，主鱼不必也不能再发；与 `filePaths` 互斥。 */
+  readonly deliveredFilePaths?: readonly string[];
   readonly usage: readonly SubagentUsageEntry[];
   readonly error?: string;
   readonly steps: number;

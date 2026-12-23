@@ -188,6 +188,9 @@ subagent_draw_delivered_frame: [子代理回执]\n你刚才自主起意画的那
 # 任务产出了可出站文件（zip / cbz / pdf 等）时附上，{{files}} 为逐行 `- <相对媒体根路径>` 清单；失败帧与没有文件的结局不附。
 # 主鱼工具面没有发文件的能力（文件只由机械命令 /eh 直发），所以这里只陈述事实、明确别拿 say_media / look 去碰。
 subagent_result_files_hint: \n这次任务还产出了文件，宿主已落盘保留（相对媒体根的路径如下）。你没有发送文件的工具，不要用 say_media 或 look 去发送 / 读取它们；需要的话在话里提一句文件已备好即可：\n{{files}}
+# subagent_result_files_delivered_hint（src/app/async-jobs.ts）同为成功回注帧尾部的宿主附注，{{files}} 为逐行 `- <展示文件名>` 清单：
+# 任务产出的文件已由宿主直接提交到当前聊天时附上，此时不再附 subagent_result_files_hint。
+subagent_result_files_delivered_hint: \n这次任务产出的文件（压缩包等）宿主已经直接发到当前聊天了（文件名如下），不用也不能再用 say_media 或 look 去发送 / 读取它们；用你自己的口吻自然提一句文件已发、里面是什么就行：\n{{files}}
 
 # 图片输入（decisions §5.4 fallback-image）：[图片#N inbound/…] 编号标签始终带路径——
 # 模型可直接把路径填给 dispatch_draw 等吃图片引用的工具；读图本身走 inline 压缩图，

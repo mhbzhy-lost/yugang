@@ -475,6 +475,47 @@ test("回注帧透传 outcome.filePaths：成功帧尾部附宿主文件清单�
   );
 });
 
+test("回注帧双态文件附注：deliveredFilePaths 非空只附「已直发」提示；与未发 filePaths 并存时先已直发后未发且去重", () => {
+  const summary = "<untrusted_subagent_result>\n结论\n</untrusted_subagent_result>";
+  const deliveredHint = prompts.messages["subagent_result_files_delivered_hint"];
+  assert.ok(deliveredHint, "prompt/messages.md 必须有 subagent_result_files_delivered_hint");
+  const only = renderSubagentResultFrame({ status: "ok", brief: "任务 A", summary, deliveredFilePaths: ["eh/1700000000000-deadbeef-a.zip"], filePaths: [] }, prompts.messages);
+  assert.ok(only.includes("- a.zip") && only.indexOf("- a.zip") > only.indexOf("</untrusted_subagent_result>"), "已直发清单（展示文件名）附在 untrusted 边界之外");
+  assert.equal(only.includes("1700000000000-deadbeef"), false, "已直发清单只给展示文件名，不透内部路径");
+  assert.match(only, /已直发|已经.*发|直接发/, "已直发提示");
+  assert.equal(only.includes(prompts.messages["subagent_result_files_hint"]!.replaceAll("\\n", "\n").split("\n")[1]!), false, "只有已直发时不附未发提示");
+  const both = renderSubagentResultFrame({ status: "ok", brief: "任务 A", summary, deliveredFilePaths: ["eh/a.zip"], filePaths: ["eh/a.zip", "sandbox/x-b.zip"] }, prompts.messages);
+  const aIdx = both.indexOf("- a.zip");
+  const bIdx = both.indexOf("sandbox/x-b.zip");
+  assert.ok(aIdx > 0 && bIdx > aIdx, "先已直发、后未发");
+  assert.equal(both.split("- a.zip").length - 1, 1, "已直发的路径不再在未发清单里重复");
+  assert.equal(both.split("sandbox/x-b.zip").length - 1, 1, "未发清单只列未发的");
+  const failed = renderSubagentResultFrame({ status: "failed", brief: "任务 B", summary: "出错了", deliveredFilePaths: ["eh/a.zip"] }, prompts.messages);
+  assert.equal(failed.includes("eh/a.zip"), false, "失败帧不附已直发清单");
+  assert.throws(
+    () => renderSubagentResultFrame({ status: "ok", brief: "x", summary: "y", deliveredFilePaths: ["eh/a.zip"] }, { subagent_result_frame: "{{brief}} {{summary}}" }),
+    /subagent_result_files_delivered_hint/,
+  );
+});
+
+test("协调器 settle 的 deliveredFilePaths 经 PendingDelivery → pumpPass → submitRound 全链路透传到回注帧", async () => {
+  const h = makeHarness();
+  h.mapChat("qq:group:1", "c1");
+  const a = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh_browse", brief: "打包", originMsgId: 55 });
+  await a.settle({ ...outcome("ok", "打好了"), filePaths: [], deliveredFilePaths: ["eh/1700000000000-deadbeef-a.zip"] }, "inject");
+  await waitFor(() => h.submitted.length === 1, "回注轮提交");
+  const content = String(h.submitted[0]!.content);
+  assert.match(content, /\[子代理回执\]/);
+  assert.ok(content.includes("- a.zip") && !content.includes("1700000000000-deadbeef"), "回注帧带已直发展示文件名");
+  assert.ok(content.includes("宿主已经直接发到当前聊天"), "回注帧含已直发提示文案");
+  assert.equal(content.includes("宿主已落盘保留"), false, "没有未发文件时不附未发提示");
+  const b = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh_browse", brief: "部分发", originMsgId: 56 });
+  await b.settle({ ...outcome("ok", "部分"), filePaths: ["sandbox/x-c.zip"], deliveredFilePaths: ["eh/a.zip"] }, "inject");
+  await waitFor(() => h.submitted.length === 2, "第二个回注轮提交");
+  const second = String(h.submitted[1]!.content);
+  assert.ok(second.includes("- a.zip") && second.includes("sandbox/x-c.zip"), "双态并存");
+});
+
 test("协调器 settle 保留 outcome.filePaths 进回注投递并透传到回注帧（不静默丢弃）；没有文件的结局不附清单", async () => {
   const h = makeHarness();
   h.mapChat("qq:group:1", "c1");

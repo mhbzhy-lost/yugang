@@ -31,6 +31,7 @@ import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanit
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import { renderTemplate } from "../prompt/index.ts";
+import { stripSandboxPrefix } from "../subagents/eh/outbound-files.ts";
 
 /** 在途简述上限（码点）；与 prompt/messages.md 的 inflight_jobs_line 配套。 */
 export const ASYNC_JOB_BRIEF_MAX = 60;
@@ -157,6 +158,8 @@ interface PendingDelivery {
   mediaPaths: readonly string[];
   /** 子代理产出的可出站文件（`sandbox/<ts>-<hex>-pack.zip` 等，相对 mediaRoot）：回注帧附清单，不静默丢弃。 */
   filePaths: readonly string[];
+  /** 宿主已直发的成品文件：回注帧改附「已直发」提示（与 `filePaths` 互斥）。 */
+  deliveredFilePaths: readonly string[];
   enqueuedAt: number;
 }
 
@@ -238,22 +241,25 @@ export async function loadDeliveredDrawImageBlocks(
   return blocks;
 }
 
-/**
- * 成功回注帧尾部的文件清单附注：prompt/messages.md 的 subagent_result_files_hint（`{{files}}` 为逐行 `- <路径>`），
- * 拼在 untrusted 边界之外（宿主确定性生成，不是子代理文本），缺文案直接抛错。
- */
-function renderResultFilesHint(filePaths: readonly string[], messages: Readonly<Record<string, string>>): string {
-  const template = messages["subagent_result_files_hint"];
-  if (!template) throw new Error("prompt/messages.md 缺少文案：subagent_result_files_hint");
+function renderResultFilesHint(template: string | undefined, missing: string, filePaths: readonly string[], messages: Readonly<Record<string, string>>): string {
+  if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
   return renderTemplate(template, { files: [...new Set(filePaths)].map((ref) => `- ${ref}`).join("\n") }).replaceAll("\\n", "\n");
 }
 
 /**
  * 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame / subagent_draw_delivered_frame，缺文案直接抛错。
- * 成功帧（非自主画图）带 `filePaths` 时在尾部附宿主文件清单（失败帧 / 自主画图帧不附）。
+ * 成功帧（非自主画图）尾部附双态文件附注：宿主已直发的 `deliveredFilePaths` 用 subagent_result_files_delivered_hint（展示文件名），
+ * 仍未发出的 `filePaths`（剔除已直发的）用 subagent_result_files_hint；失败帧 / 自主画图帧不附。
  */
 export function renderSubagentResultFrame(
-  input: { status: SubagentOutcome["status"]; brief: string; summary: string; kind?: string; filePaths?: readonly string[] },
+  input: {
+    status: SubagentOutcome["status"];
+    brief: string;
+    summary: string;
+    kind?: string;
+    filePaths?: readonly string[];
+    deliveredFilePaths?: readonly string[];
+  },
   messages: Readonly<Record<string, string>>,
 ): string {
   const template =
@@ -270,10 +276,21 @@ export function renderSubagentResultFrame(
         : "subagent_result_frame";
   if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
   const frame = renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
-  if (input.status === "ok" && input.kind !== "draw" && input.filePaths !== undefined && input.filePaths.length > 0) {
-    return frame + renderResultFilesHint(input.filePaths, messages);
+  if (input.status !== "ok" || input.kind === "draw") return frame;
+  let out = frame;
+  const delivered = [...new Set(input.deliveredFilePaths ?? [])];
+  if (delivered.length > 0) {
+    out += renderResultFilesHint(
+      messages["subagent_result_files_delivered_hint"],
+      "subagent_result_files_delivered_hint",
+      delivered.map((ref) => stripSandboxPrefix(ref)),
+      messages,
+    );
   }
-  return frame;
+  const deliveredSet = new Set(delivered);
+  const undelivered = [...new Set(input.filePaths ?? [])].filter((ref) => !deliveredSet.has(ref));
+  if (undelivered.length > 0) out += renderResultFilesHint(messages["subagent_result_files_hint"], "subagent_result_files_hint", undelivered, messages);
+  return out;
 }
 
 /** 简述清洗：外部文本清洗截断（60 码点）+ 中和伪造的宿主方括号 / XML 标签。 */
@@ -410,6 +427,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
                 verifiedUrls: [...new Set(outcome.verifiedUrls)],
                 mediaPaths: [...new Set(outcome.mediaPaths)],
                 filePaths: [...new Set(outcome.filePaths ?? [])],
+                deliveredFilePaths: [...new Set(outcome.deliveredFilePaths ?? [])],
                 enqueuedAt: now(),
               });
               pending.set(job.chatKey, queue);
@@ -501,7 +519,9 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
         await deps.submitRound({
           chatKey,
           conv,
-          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths }, deps.messages()),
+          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths, deliveredFilePaths: item.deliveredFilePaths },
+          deps.messages(),
+        ),
           trigger: {
             ...(item.originMsgId !== undefined ? { messageId: item.originMsgId } : {}),
             mentionsBot: false,

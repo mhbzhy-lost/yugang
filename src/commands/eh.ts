@@ -35,14 +35,18 @@
  * 既没文字又没图才回用法说明。`sauceNaoKey`（auth.json 的 `saucenao.key`）与 `searchKey` 同风格条件透传，未配置时键不出现。
  */
 import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { AGENTS_ROOT } from "../paths.ts";
 import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { ChannelMessage, QuotedMessage } from "../channel/types.ts";
-import { DEFAULT_LIMITS, resolveOutboundTarget, validateFile } from "../egress/policy.ts";
+import {
+  DIRECT_FILE_MAX,
+  buildOutboundFilePayloads,
+  filterOutboundFiles,
+  stripSandboxPrefix,
+} from "../subagents/eh/outbound-files.ts";
 import { normalizeSeenUrl } from "../egress/seen-links.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { stripSubagentSummaryWrapper } from "../external/sanitize.ts";
@@ -70,8 +74,6 @@ const DEFAULT_URL_TASK = "查看这个画廊的详情、评分、标签并下载
 export const DEFAULT_IMAGE_TASK = "用 saucenao 反查这张图的本子出处，并在 EX 站内找到对应画廊的详情、核验链接与封面";
 const DIRECT_TEXT_MAX = 1200;
 const DIRECT_MEDIA_MAX = 3;
-/** 本次导出了文件（zip 等）时最多直发的文件个数（超过的只在正文里提示，不刷屏）。 */
-export const DIRECT_FILE_MAX = 2;
 /** 引用原文进子代理上下文的独立上限（码点）；与 `task` 的 1000 字上限互不占用。 */
 export const EH_QUOTED_CONTEXT_MAX = 2000;
 /** 引用原文里最多提取的候选 EH 链接数。 */
@@ -239,15 +241,7 @@ function cleanDirectBody(raw: string, verifiedUrls: readonly string[], extraPath
   return cps.length <= DIRECT_TEXT_MAX ? body : `${cps.slice(0, DIRECT_TEXT_MAX).join("")}…`;
 }
 
-/**
- * 剥掉内部落盘前缀，得到发给对端展示的干净文件名：`sandbox/<毫秒>-<6 位十六进制>-<安全名>` 与 `eh/<13 位毫秒>-<8 位十六进制>-<安全名>`
- * → `<安全名>`；后再取 `posix.basename`，绝不保留 `/`。
- */
-export function stripSandboxPrefix(path: string): string {
-  const stripped = path.replace(/^(?:sandbox\/\d+-[0-9a-f]{6}-|eh\/\d{13}-[0-9a-f]{8}-)/, "");
-  return posix.basename(stripped.replaceAll("\\", "/"));
-}
-
+export { DIRECT_FILE_MAX, stripSandboxPrefix };
 /** 引用原文清洗：中和伪造宿主标签 → 剔 bidi / 零宽 → 脱敏 → 去控制字符 → 按码点独立截断（保留换行， gallery 清单一行一本）。 */
 function cleanQuotedText(raw: string): string {
   if (typeof raw !== "string" || raw.length === 0) return "";
@@ -493,18 +487,12 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       );
     }
 
-    // 导出文件先过一遍出口围栏（越界 / 非白名单类型 / 超限的不入队，避免 drain 静默丢弃），去重后最多直发 DIRECT_FILE_MAX 个
-    const filePaths = [...new Set(result.filePaths)]
-      .filter((path) => {
-        const target = resolveOutboundTarget({
-          ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
-          mediaRoot: deps.mediaRoot,
-          chatKey: msg.chatKey,
-          relPath: path,
-        });
-        return target.ok && validateFile(path, { mediaRoot: target.root, maxMediaBytes: DEFAULT_LIMITS.maxMediaBytes }) === null;
-      })
-      .slice(0, DIRECT_FILE_MAX);
+    // 导出文件先过共享出口围栏（src/subagents/eh/outbound-files.ts：越界 / 禁区 / 非白名单类型 / 超限的不入队，避免 drain 静默丢弃），去重后最多直发 DIRECT_FILE_MAX 个
+    const filePaths = filterOutboundFiles(result.filePaths, {
+      mediaRoot: deps.mediaRoot,
+      ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
+      chatKey: msg.chatKey,
+    });
     // 已导出文件（zip 等）就只发文件 + 正文：不再把 eh/… 原始抓取页逐张刷进群；没导出文件照旧发最多 DIRECT_MEDIA_MAX 张图
     const mediaPaths = filePaths.length > 0 ? [] : result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
     // 剥离内部路径时传入截断与图文互斥前的全量产物路径，避免超限文件或被互斥清空的 mediaPaths 泄漏进正文
@@ -527,16 +515,8 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
         key: `cmd-eh:${outboxKeyBase}`,
       });
     }
-    for (let i = 0; i < filePaths.length; i += 1) {
-      const file = filePaths[i]!;
-      await fish.enqueue(conv.id, {
-        items: [],
-        file,
-        fileName: stripSandboxPrefix(file),
-        quote: false,
-        at: now(),
-        key: `cmd-eh-file:${outboxKeyBase}:${i}`,
-      });
+    for (const payload of buildOutboundFilePayloads(filePaths, { keyPrefix: `cmd-eh-file:${outboxKeyBase}`, at: now() })) {
+      await fish.enqueue(conv.id, payload);
     }
     for (let i = 0; i < mediaPaths.length; i += 1) {
       await fish.enqueue(conv.id, {
