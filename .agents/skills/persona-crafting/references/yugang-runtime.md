@@ -11,11 +11,11 @@
 | 聊天日志 | **原话簿**（按本地时区切日） | `var/chatlog/<YYYY-MM-DD>/qq_group_<群号>.jsonl` |
 | 上游决策器 / Planner | **群聊旁听裁判**（`engage.policy: "planner"`） | `agents/engage-planner/{system.md,tool.json}` + `src/engage-policy/`；独立角色 `models.planner`，绝不偷跑 `main` |
 | 是否开口的自判套话 | **开拍自判套话** | `prompt/scenes/group.md` 与 `personas/*/group.md` 严禁写「不必每条都回 / 沉默是默认」；`engage.md` 绝不进主鱼任何 system section |
-| 9 必填 + 3 正交可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、或 `short_ratio + long_ratio > 1` 直接拒启；可选 `rhetoric_ratio` 控制评委修辞预算上限 |
+| 9 必填 + 5 正交可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、`tiny_ratio > short_ratio`、或 `short_ratio/tiny_ratio + long_ratio > 1` 直接拒启；可选 `tiny_ratio`（≤5 字极短词）、`rhetoric_ratio`（评委腔上限）与 `metaphor_ratio`（比喻/设喻上限） |
 | 二维原声样板库 | `parsePersonaExamples` / `pickVoiceExamples` / `personaExamplesOf` | `src/prompt/examples.ts` + `src/prompt/index.ts`；`ALLOWED_PERSONA_FILES` 含 `examples.md`，启动强校验、绝不进主鱼 system section，自由拍经 FIFO 去重环轮换抽 ≤2 条进尾注 |
-| 鱼八股四特征与照抄检测 | `detectFishEightLegged` / `isParrotingExample` | `src/egress/rhetoric.ts`；`quoted_echo` / `demonstrative_judge` / `forced_simile` / `prefix_parrot`（单段 `+1` 复读队形豁免）唯一事实源 |
-| 出口单次软门禁包络 | `validateStyleEnvelope` / `RoundTrigger.styleEnvelope` | `src/egress/style-envelope.ts` + `src/tools/say-shared.ts` + `src/tools/say_words/tool.ts`；1-Strike Fail-Open、不扣 `SAY_ROUND_LIMIT`、`answer`/私聊/硬安全校验豁免；`src/app/rounds.ts` 的 `triggerOf` 透传并合并 `skippedBacklog` 后的完整 `fresh` 原文刷进 `peerTexts` |
-| 零数字执行器闭环 | `computeAllowedPlannerMoves` / `scheduleBeatStylePlan` | `src/engage-policy/style-drift.ts` + `src/engage-policy/planner-agent.ts`；`renderPlannerDriftNotes` 恒返 `[]`，动态克隆裁剪 `move.enum` 且拒省 `move` |
+| 鱼八股、三家族比喻与照抄检测 | `detectFishEightLegged` / `detectForcedMetaphor` / `isParrotingExample` | `src/egress/rhetoric.ts`；评委腔四特征与三家族比喻（`explicit_simile` 通用明喻 / `analogy_frame` 对仗设喻 / `domain_metaphor` 技术×厨房战场套路暗喻，前置豁免「好像/像这种/头像/燃尽/背锅」）唯一事实源 |
+| 出口单次软门禁包络 | `validateStyleEnvelope` / `RoundTrigger.styleEnvelope` | `src/egress/style-envelope.ts` + `src/tools/say-shared.ts` + `src/tools/say_words/tool.ts`；1-Strike Fail-Open、不扣 `SAY_ROUND_LIMIT`、私聊/`@` 必答轮与硬安全校验豁免（自由拍 `warm` 档亦受 `blockMetaphor` 约束）；`src/app/rounds.ts` 的 `triggerOf` 透传并合并 `skippedBacklog` 后的完整 `fresh` 原文刷进 `peerTexts` |
+| 零数字执行器与精简尾注闭环 | `computeAllowedPlannerMoves` / `scheduleBeatStylePlan` / `renderPlannerGuidance` | `src/engage-policy/style-drift.ts` + `src/engage-policy/guidance.ts`；动态克隆裁剪 `move.enum`，拍前尾注精简至 ~70–100 字无冲突电报信号（`move_*` 剥离拆条/表情包重复套话，`slot=tiny` 在有 `targetMsgId` 时自动省掉 `angle`） |
 | 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
 | 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
 | 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
@@ -69,7 +69,7 @@
 1. 经 `home-connect` MCP 的 `home_exec(target="mac")` 打包近 5–8 天 `~/yugang/var/chatlog/<day>/qq_group_*.jsonl` 到 `/tmp/chatlogs.tar.gz`，再用 `home_copy(target="mac", direction="get")` 拉到本地 scratch 目录解压；
    - **环境提示**：macmini 非交互 shell 的默认 `PATH` 不含 `/opt/homebrew/bin`（直接调 `node` 会报 `command not found`），远端优先用 `tar` / `python3`，需要 `node` 时先 `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"`；本机若无 `rg`，用 `grep -rnE` 兜底；
 2. **原话簿 JSONL 真实字段**：每行结构为 `{"at": 1797436881084, "chat": "qq:group:659976571", "from": "群友昵称", "text": "...", "kind": "in"}`——入站消息只认 `kind === "in"`，发言人字段名是 `from`（不是 `nickname`）；
-3. 按 5 类场景（角色提及/玩梗、熟领域/技术、开放提问、日常情绪/饮食、噪声拍）跨天均衡抽样拼成测试 JSONL（每拍封顶 10 条、剔除纯图片拍与机器人消息），至少准备 **1 份主场高相关语料（~20 拍）+ 1 份非主场日常语料（~18 拍）**；跨天拼拍时建议把相邻拍时间戳重排为均匀间隔（如每拍间隔 10 分钟），防止 Planner 误判每拍都在「冷场 1–2 天后破冰」。
+3. 按 5 类场景（角色提及/玩梗、熟领域/技术、开放提问、日常情绪/饮食、噪声拍）跨天均衡抽样拼成测试 JSONL（每拍封顶 10 条、剔除纯图片拍与机器人消息），至少准备 **1 份主场高相关语料（~20 拍）+ 1 份非主场日常语料（~18 拍）**；跨天拼拍重排相邻拍 `at` 为均匀间隔（如每拍 +10 分钟，防 Planner 误判每拍都在冷场一天后破冰）时，**必须保留原始 `eventAt` 字段**（`style:replay` 会用连续 `at` 驱动 Planner 滑窗，但用真实 `eventAt ?? at` 渲染主鱼看到的 `[当前时间]` 与旧消息 `[发送于…]` 标签，避免出现「半夜吃夜宵被标成早上八点四十」的时段错乱）。
 
 ---
 
