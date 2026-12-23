@@ -15,6 +15,7 @@
  * 轮标识再调用它，异步子代理以 jobId 作 scopeKey 直接复用。
  */
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { chatSandboxRoot, effectiveSandboxRoot, writeFileInRootNoFollow } from "../../channel/chat-sandbox.ts";
 import { isAbortError, toAbortError } from "../../lib/abort.ts";
