@@ -454,7 +454,7 @@ export function buildReplayStyleSample(
     chars: [...first].length,
     ...(move !== undefined ? { move } : {}),
     text: first,
-    ...(valid.length > 1 ? { messageChars: valid.map((t) => [...t].length) } : {}),
+    ...(valid.length > 1 ? { messageChars: valid.map((t) => [...t].length), messageTexts: valid } : {}),
   };
 }
 

@@ -76,6 +76,8 @@ export interface StyleSample {
   readonly text: string;
   /** 仅单轮拆成 ≥ 2 条合格短文本时附带：各条有效文本的码点数（单条时不挂该键，保既有形状）。 */
   readonly messageChars?: readonly number[];
+  /** 仅单轮拆成 ≥ 2 条合格短文本时附带：各条有效文本原文，供招牌词按气泡与末句精确统计。 */
+  readonly messageTexts?: readonly string[];
   /** 仅该轮任一有效文本命中鱼八股四特征时为 true（未命中时省略键，保既有快照干净）。 */
   readonly rhetoric?: boolean;
   /** 仅该轮任一有效文本命中三家族比喻/设喻时为 true（未命中时省略键）。 */

@@ -198,9 +198,15 @@ export function computeStyleDrift(
       || actualP50 > Math.round(profile.lengthP50 * STYLE_DRIFT_LENGTH_FACTOR);
 
     const tokens = profile.signatureTokens;
+    const allTexts = samples.flatMap((sample) =>
+      sample.messageTexts && sample.messageTexts.length > 0 ? sample.messageTexts : [sample.text],
+    );
+    const lastTexts = samples.at(-1)?.messageTexts && samples.at(-1)!.messageTexts!.length > 0
+      ? samples.at(-1)!.messageTexts!
+      : [samples.at(-1)!.text];
     signatureOver = tokens.length > 0
-      && ratioOf(samples.filter((sample) => hitSignatureTokens(sample.text, tokens)).length, samples.length) > profile.signatureRatio + STYLE_DRIFT_SIGNATURE_MARGIN
-      && hitSignatureTokens(samples.at(-1)!.text, tokens);
+      && ratioOf(allTexts.filter((text) => hitSignatureTokens(text, tokens)).length, allTexts.length) > profile.signatureRatio + STYLE_DRIFT_SIGNATURE_MARGIN
+      && lastTexts.some((text) => hitSignatureTokens(text, tokens));
   }
 
   let actualMultiMsgRatio: number | undefined;
@@ -307,7 +313,19 @@ export function computeAllowedPlannerMoves(
       allowedSet.add(candidate);
     }
   }
-  allowedSet.add("answer");
+  const answerTarget = profile.moves.answer;
+  const recentList = recentMoves ?? [];
+  const recentAnswerRatio = recentList.length === 0
+    ? 0
+    : ratioOf(recentList.filter((m) => m === "answer").length, recentList.length);
+  const pruneAnswer = allowedSet.size > 0 && (
+    answerTarget <= 0
+    || (recentList.length >= 2 && recentAnswerRatio >= answerTarget + MOVE_ENUM_PRUNE_MARGIN)
+    || (lastMove === "answer" && recentAnswerRatio >= answerTarget)
+  );
+  if (!pruneAnswer) {
+    allowedSet.add("answer");
+  }
   return ENGAGE_REPLY_MOVES.filter((m) => allowedSet.has(m));
 }
 
@@ -428,10 +446,11 @@ export function scheduleBeatStylePlan(input: {
       if (tpl) guidanceLines.push(tpl);
     }
 
-    if (blockMetaphor && tier !== "tiny") {
+    const reserveForSignatureDrift = drift.signatureOver && profile !== undefined && profile.signatureTokens.length > 0 && picked.formatted.length > 0 && guidanceLines.length >= 1;
+    if (blockMetaphor && tier !== "tiny" && !reserveForSignatureDrift) {
       const tpl = messages["engage_policy_slot_metaphor_plain"];
       if (tpl) guidanceLines.push(tpl);
-    } else if (blockRhetoric && tier !== "tiny") {
+    } else if (blockRhetoric && tier !== "tiny" && !reserveForSignatureDrift) {
       const tpl = messages["engage_policy_slot_rhetoric_plain"];
       if (tpl) guidanceLines.push(tpl);
     }

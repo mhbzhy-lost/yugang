@@ -101,7 +101,7 @@ function styleSampleOf(event: BotRoundEvent): StyleSample | undefined {
     chars,
     ...(event.move !== undefined ? { move: event.move } : {}),
     text: first,
-    ...(validTexts.length > 1 ? { messageChars: validTexts.map((t) => [...t].length) } : {}),
+    ...(validTexts.length > 1 ? { messageChars: validTexts.map((t) => [...t].length), messageTexts: validTexts } : {}),
     ...(hasRhetoric ? { rhetoric: true } : {}),
     ...(hasMetaphor ? { metaphor: true } : {}),
   };
@@ -277,6 +277,7 @@ export function createSocialStateTracker(options: { windowMs?: number } = {}): S
       return state.styleSamples.map((sample) => ({
         ...sample,
         ...(sample.messageChars !== undefined ? { messageChars: [...sample.messageChars] } : {}),
+        ...(sample.messageTexts !== undefined ? { messageTexts: [...sample.messageTexts] } : {}),
       }));
     },
 
