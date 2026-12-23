@@ -13,6 +13,31 @@ import { codingCommandAllowed } from "./coding.ts";
 
 const HELP_CMD_RE = /^\/(?:help|帮助)$/i;
 
+/** `/help` 对非主人的默认按会话冷却秒数（主人豁免，防群友连发刷屏）。 */
+export const HELP_DEFAULT_COOLDOWN_SECONDS = 30;
+
+export type HelpCooldown = Map<string, number>;
+
+const SHARED_HELP_COOLDOWN: HelpCooldown = new Map();
+
+export function sharedHelpCooldown(): HelpCooldown {
+  return SHARED_HELP_COOLDOWN;
+}
+
+/** 非主人冷却检查并记账：返回 true 表示放行，false 表示仍在冷却期内应静默忽略。 */
+export function tryConsumeHelpCooldown(
+  chatKey: string,
+  cooldown: HelpCooldown,
+  cooldownSeconds: number = HELP_DEFAULT_COOLDOWN_SECONDS,
+  nowMs: number = Date.now(),
+): boolean {
+  if (cooldownSeconds <= 0) return true;
+  const last = cooldown.get(chatKey);
+  if (last !== undefined && nowMs - last < cooldownSeconds * 1000) return false;
+  cooldown.set(chatKey, nowMs);
+  return true;
+}
+
 export function isHelpCommand(text: string): boolean {
   return HELP_CMD_RE.test(text.trim());
 }

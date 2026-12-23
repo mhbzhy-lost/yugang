@@ -15,6 +15,7 @@ import { PROMPT_ROOT } from "../src/paths.ts";
 import { openFish } from "../src/harness.ts";
 import { createCommandHandler } from "../src/commands/index.ts";
 import { isHelpCommand } from "../src/commands/help.ts";
+import { inspectInitialSessionPrompt } from "../src/fish/prompt-inspect/inspect.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 
 describe("privateWhitelist 热配置校验", () => {
@@ -126,6 +127,36 @@ describe("好友私聊模板与 ops 隔离", () => {
     assert.equal(prompts.privateFriendScene.includes("dispatch_meme_ingest"), false);
     assert.equal(prompts.privateFriendScene.includes("fromInbox"), false);
   });
+  it("好友私聊切爱莉希雅/grok 跳过含主人的私聊补丁，且绝不注入 ops", async () => {
+    for (const persona of ["爱莉希雅", "grok"] as const) {
+      const report = await inspectInitialSessionPrompt({
+        kind: "private",
+        chatKey: "qq:private:994273476",
+        master: "10001",
+        persona,
+      });
+      const sceneText = report.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
+      assert.equal(sceneText.includes("只有你和主人两个人"), false, `${persona} 好友私聊不应出现主人私聊开头`);
+      assert.equal(sceneText.includes("和主人独处时"), false, `${persona} 好友私聊不应拼入主人专属补丁`);
+      assert.equal(sceneText.includes("主人说啥先怼半句"), false, `${persona} 好友私聊不应拼入 grok 主人补丁`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "ops"), false, `${persona} 好友私聊不应注入 ops`);
+    }
+  });
+
+  it("无主人部署下（fail-closed）：私聊会话仍严格按好友 8 工具 + private-friend.md 隔离", async () => {
+    const report = await inspectInitialSessionPrompt({
+      kind: "private",
+      chatKey: "qq:private:994273476",
+      master: "",
+      persona: "gemini",
+    });
+    const sceneText = report.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
+    assert.equal(sceneText.includes("只有你和主人两个人"), false);
+    assert.equal(sceneText.includes("熟人朋友"), true);
+    assert.equal(report.collapsed.sections.some((s) => s.key === "ops"), false);
+    const toolNames = new Set(report.tools.eager.map((t) => t.name));
+    assert.deepEqual(toolNames, FRIEND_PRIVATE_ALLOWED_TOOL_NAMES);
+  });
 });
 
 describe("/help 与好友私聊 /new /人格 机械命令", () => {
@@ -157,6 +188,8 @@ describe("/help 与好友私聊 /new /人格 机械命令", () => {
       };
 
       const whitelist = new Set(["994273476"]);
+      let nowMs = 1_700_000_000_000;
+      const helpCooldown = new Map<string, number>();
       const handler = createCommandHandler({
         getFish: () => fish,
         ctx: BACKGROUND_CONTEXT,
@@ -167,6 +200,9 @@ describe("/help 与好友私聊 /new /人格 机械命令", () => {
         avscanGroups: new Set(["659976571"]),
         codingGroups: new Set(["659976571"]),
         helpGroups: new Set(["659976571"]),
+        helpCooldown,
+        helpCooldownSeconds: 30,
+        helpNow: () => nowMs,
         isFriendPrivate: (chatKey) => {
           const id = chatKey.startsWith("qq:private:") ? chatKey.slice("qq:private:".length) : "";
           return whitelist.has(id);
@@ -235,12 +271,22 @@ describe("/help 与好友私聊 /new /人格 机械命令", () => {
       const masterHelp = await handler(mkMsg("qq:private:10001", "10001", "/help"));
       assert.ok(masterHelp && masterHelp.includes("主人私聊") && masterHelp.includes("config"));
 
-      // 7. 白名单群聊 /help：群友不含主人专属，主人附主人专属行
+      // 7. 白名单群聊 /help：群友不含主人专属，主人附主人专属行；非主人 30 秒冷却内静默，主人豁免
       const groupFriendHelp = await handler(mkMsg("qq:group:659976571", "994273476", "/帮助", "659976571"));
       assert.ok(groupFriendHelp && groupFriendHelp.includes("群聊") && groupFriendHelp.includes("/draw"));
       assert.equal(groupFriendHelp.includes("主人专属"), false);
+      // 10 秒后非主人再发 /help 被冷却静默
+      nowMs += 10_000;
+      assert.equal(await handler(mkMsg("qq:group:659976571", "994273476", "/help", "659976571")), null);
+      // 主人不受冷却限制，连发两次均放行
       const groupMasterHelp = await handler(mkMsg("qq:group:659976571", "10001", "/help", "659976571"));
       assert.ok(groupMasterHelp && groupMasterHelp.includes("主人专属"));
+      const groupMasterHelp2 = await handler(mkMsg("qq:group:659976571", "10001", "/help", "659976571"));
+      assert.ok(groupMasterHelp2 && groupMasterHelp2.includes("主人专属"));
+      // 过满 30 秒后非主人恢复可用
+      nowMs += 21_000;
+      const groupFriendHelpAfter = await handler(mkMsg("qq:group:659976571", "994273476", "/help", "659976571"));
+      assert.ok(groupFriendHelpAfter && groupFriendHelpAfter.includes("群聊"));
 
       assert.ok(enqueued.length >= 6);
       await fish.close();

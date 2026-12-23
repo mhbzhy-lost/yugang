@@ -72,17 +72,20 @@ export function makeFishExtension(
         const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
         if (kind === undefined) return undefined;
-        const baseScene =
+        const isFriendPrivate =
           kind === "private" &&
           chatKey !== undefined &&
           parts.isMasterPrivateOf !== undefined &&
-          !parts.isMasterPrivateOf(chatKey) &&
-          parts.prompts.privateFriendScene !== undefined
+          !parts.isMasterPrivateOf(chatKey);
+        const baseScene =
+          isFriendPrivate && parts.prompts.privateFriendScene !== undefined
             ? parts.prompts.privateFriendScene
             : parts.prompts.scenes[kind];
+        // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
+        const personaPatch = isFriendPrivate ? undefined : book.scenes?.[kind];
         return sceneTextOf(
           baseScene,
-          book.scenes?.[kind],
+          personaPatch,
           parts.engagementOf(chatKey ?? ""),
         );
       }, { tag: false }),

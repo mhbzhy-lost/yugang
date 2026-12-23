@@ -44,13 +44,14 @@ export function installExtensions(
   };
   const hasMaster = hasAnyMasterConfigured({ master: options.master, masters: options.masters });
   const masters = normalizeMasters(options.masters ?? options.master);
-  const isMasterPrivateOf = hasMaster ? (chatKey: string) => isMasterPrivateChat(masters, chatKey) : undefined;
+  // 始终 fail-closed：未配主人时 isMasterPrivateOf 恒返回 false（绝不把非主人私聊回落成主人模板）
+  const isMasterPrivateOf = (chatKey: string): boolean => isMasterPrivateChat(masters, chatKey);
 
   const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
     tools,
     prompts,
     hasMaster,
-    ...(isMasterPrivateOf ? { isMasterPrivateOf } : {}),
+    isMasterPrivateOf,
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
     engagementOf,
@@ -63,7 +64,7 @@ export function installExtensions(
       tools: tools as readonly ToolRegistration[],
       prompts,
       hasMaster,
-      ...(isMasterPrivateOf ? { isMasterPrivateOf } : {}),
+      isMasterPrivateOf,
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,
       engagementOf,

@@ -34,6 +34,7 @@ async function boot(promptRoot: string = PROMPTS): Promise<Fish> {
     })(),
     model: { provider: "faux", modelId: "faux-1" },
     promptRoot,
+    master: "10001",
     mediaRoot: mkdtempSync(join(tmpdir(), "yg-scene-media-")),
     workspaceRoot: mkdtempSync(join(tmpdir(), "yg-scene-work-")),
     emit: () => {},

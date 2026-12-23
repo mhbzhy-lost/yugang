@@ -49,7 +49,15 @@ import {
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
 import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, runFriendPrivateCommand, isFriendPrivateSelfCommand, type AdminCommandDeps } from "./admin.ts";
-import { helpCommandAllowed, isHelpCommand, renderHelpText } from "./help.ts";
+import {
+  HELP_DEFAULT_COOLDOWN_SECONDS,
+  helpCommandAllowed,
+  isHelpCommand,
+  renderHelpText,
+  sharedHelpCooldown,
+  tryConsumeHelpCooldown,
+  type HelpCooldown,
+} from "./help.ts";
 import { parseScreenshotCommand, runScreenshotCommand, screenshotCommandAllowed, type ScreenshotCooldown } from "./screenshot.ts";
 import {
   ehCommandAllowed,
@@ -108,6 +116,10 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   isFriendPrivate?: (chatKey: string) => boolean;
   /** 可选：允许非主人在群内触发 `/help` 的白名单群集合（通常同 .env GROUPS；缺省仅主人可用）。 */
   helpGroups?: ReadonlySet<string>;
+  /** 可选：`/help` 非主人冷却表与秒数覆盖（测试注入用，生产默认共享表 + 30 秒）。 */
+  helpCooldown?: HelpCooldown;
+  helpCooldownSeconds?: number;
+  helpNow?: () => number;
   /** 取（或创建）某个群的当前人格会话：机械回执的落点。 */
   conversationFor: (chatKey: string) => Promise<Conversation>;
   /** 把 outbox 里排队的消息发出去（宿主 drainLoop）。 */
@@ -435,6 +447,18 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
         codingGroups: deps.codingGroups ?? EMPTY_GROUPS,
       };
       if (!helpCommandAllowed(helpCtx)) return null;
+      // 非主人触发 `/help` 受会话级冷却约束（主人豁免），冷却内静默不刷屏
+      if (
+        !isMaster &&
+        !tryConsumeHelpCooldown(
+          msg.chatKey,
+          deps.helpCooldown ?? sharedHelpCooldown(),
+          deps.helpCooldownSeconds ?? HELP_DEFAULT_COOLDOWN_SECONDS,
+          deps.helpNow?.() ?? Date.now(),
+        )
+      ) {
+        return null;
+      }
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
       const conv = await deps.conversationFor(msg.chatKey);
       const text = renderHelpText({ ...helpCtx, messages: fish.prompts.messages });

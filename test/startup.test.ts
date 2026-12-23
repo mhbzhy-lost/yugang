@@ -233,7 +233,7 @@ test("installStartupMigrations：AgentDoc 与目标全字段一致时跳过 conf
   ]);
   const fake = fakeHarness({ "qq:group:1": 101, "qq:private:2": 102 }, drafts);
 
-  const cache = await runMigration(fake, { model: MODEL, thinkingLevel: "high" }, registered);
+  const cache = await runMigration(fake, { model: MODEL, thinkingLevel: "high", master: "2" }, registered);
 
   assert.deepEqual(fake.configured, [], "全对齐的会话不得触发 configure");
   assert.equal(fake.commitCalls(), 1, "判等仍在同一次事务内完成");
