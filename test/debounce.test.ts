@@ -6,24 +6,58 @@
  *  - recent 只有 30 条，锚点可能已经被挤掉；背景只能取锚点之前的，不能把后来的话当背景
  *  - 绝不拿「同人同话」删背景：整组自身只按 messageId / arrivalSeq 精确剔除，缺 id / 序号的行宁可保留（同一个人说两次同一句是两件事）
  *  - pos: / neg: 直通段可能落在整组中间（甚至分在多条上），flush 时整组同类合并而不是只看最后一条
- *  - 会话 / 人格在首次 push 时绑住，10 秒内切人格不能把待定组送进新人格
+ *  - 会话 / 人格在首次 push 时绑住，10 秒内切人格改不动待定组
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { IncomingMessage } from "../src/qq/onebot.ts";
+import type { RecentChatMessage } from "../src/qq/round-input.ts";
+import type { EngageShardItem } from "../src/channel/engage-next.ts";
+
+// 隔离环境（与 engage-policy-integration 同款，纯 API key 本地 provider、不打网络）：`src/app/rounds.ts` 在 import 期经 state.ts 读模型配置，
+// 而 paths.ts 在首次 import 时固化 YUGANG_ROOT，所以必须先设环境再动态加载本文件用到的模块。
+const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), "yg-debounce-"));
+mkdirSync(join(ISOLATED_ROOT, "config"), { recursive: true });
+mkdirSync(join(ISOLATED_ROOT, "home"), { recursive: true });
+writeFileSync(
+  join(ISOLATED_ROOT, "config", "models.json"),
+  JSON.stringify({
+    models: { main: { provider: "p-local", model: "m-local" } },
+    providers: {
+      "p-local": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [{ id: "m-local", input: ["text"], reasoning: false, contextWindow: 128000, maxTokens: 4096 }],
+      },
+    },
+  }),
+);
+writeFileSync(join(ISOLATED_ROOT, "config", "auth.json"), JSON.stringify({ "p-local": { type: "api_key", key: "sk-local" } }), { mode: 0o600 });
+writeFileSync(join(ISOLATED_ROOT, "fish.config.json"), JSON.stringify({}));
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+process.env.PROMPT_ROOT = join(REPO, "prompt");
+process.env.AGENTS_ROOT = join(REPO, "agents");
+process.env.YUGANG_ROOT = ISOLATED_ROOT;
+process.env.YUGANG_HOME = join(ISOLATED_ROOT, "home");
+process.env.YUGANG_FISH_CONFIG = join(ISOLATED_ROOT, "fish.config.json");
+process.env.MEDIA_ROOT = join(ISOLATED_ROOT, "home", "media");
+process.env.WORKSPACE_ROOT = join(ISOLATED_ROOT, "home", "workspace");
+
+const {
   createDebouncer,
   backgroundFor,
   mergeBurstPayload,
   senderHistoryFor,
   withContext,
-  type BurstMessage,
-  type PendingBurst,
-} from "../src/qq/debounce.ts";
-import type { IncomingMessage } from "../src/qq/onebot.ts";
-import type { RecentChatMessage } from "../src/qq/round-input.ts";
-import { formatMessageSentTime, MESSAGE_SENT_AT_THRESHOLD_MS, renderMessageLine, type QuotedMessage } from "../src/channel/model-input.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
-import { fileURLToPath } from "node:url";
+} = await import("../src/qq/debounce.ts");
+const { formatMessageSentTime, MESSAGE_SENT_AT_THRESHOLD_MS, renderMessageLine } = await import("../src/channel/model-input.ts");
+const { loadPrompts } = await import("../src/prompt/index.ts");
+const rounds = await import("../src/app/rounds.ts");
+test.after(() => rmSync(ISOLATED_ROOT, { recursive: true, force: true }));
 
 const CHAT = "qq:group:42";
 
@@ -505,4 +539,77 @@ test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 
   }).content;
   assert.match(ctxOut, /^\[m:101\]\[发送于00:10\] 夜猫子\(7\): 我想夜宵$/m);
   assert.match(ctxOut, /^\[m:102\]\[这条消息@了你\] 早起鸟\(8\): @鱼 早安$/m, "当拍新消息不带 [发送于…]");
+});
+
+// ───────────────── 撤回同步清理（审查 F-c2306b40cad5）─────────────────
+
+test("撤回同步清理：跳拍暂存 + recent 里的消息被撤回后，下一放行拍合并出的列表不再含该消息（流水 / 发送者历史 / 队列同步剔除）", async () => {
+    const recent = new Map<string, RecentChatMessage[]>();
+  const recentBySender = new Map<string, RecentChatMessage[]>();
+  const backlog = new Map<string, EngageShardItem[]>();
+  const scrubber = rounds.createRecallScrubber({ recent, recentBySender, backlog });
+  const at = 1_000;
+  const item = (seq: number, text: string) => ({ arrivalSeq: seq, messageId: `m${seq}`, userId: seq, nickname: `群友${seq}`, text, at: at + seq });
+  const line = (seq: number, text: string): RecentChatMessage => ({ arrivalSeq: seq, messageId: `m${seq}`, userId: seq, nickname: `群友${seq}`, text, at: at + seq });
+
+  // 第 1 拍 skip：消息 1 进跳拍队列，同时也在 recent / recentBySender 里
+  backlog.set("conv", rounds.stashSkippedShardItems([], [item(1, "甲：这句会被撤回"), item(2, "乙：这句留着")], 0, 10));
+  recent.set(CHAT, [line(1, "甲：这句会被撤回"), line(2, "乙：这句留着")]);
+  recentBySender.set(`${CHAT}\0${1}`, [line(1, "甲：这句会被撤回")]);
+  recentBySender.set(`${CHAT}\0${2}`, [line(2, "乙：这句留着")]);
+  recentBySender.set("qq:group:99\0" + 1, [line(1, "别群同 id 不动")]);
+  // 撤回消息 1
+  scrubber.scrub(CHAT, "m1");
+  assert.deepEqual(recent.get(CHAT)?.map((m) => m.messageId), ["m2"], "recent 同步剔除");
+  assert.equal(recentBySender.get(`${CHAT}\0${1}`), undefined, "发送者历史同步剔除");
+  assert.deepEqual(recentBySender.get("qq:group:99\0" + 1)?.map((m) => m.messageId), ["m1"], "别的会话同 id 不受影响");
+  assert.deepEqual(backlog.get("conv")?.map((m) => m.messageId), ["m2"], "跳拍待补齐队列同步剔除");
+
+  // 第 2 拍 allow：队列 + 本拍 incoming + recent 降级副本合并，撤回消息不得回流
+  const recalled = scrubber.recalledMessageIds();
+  const merged = rounds.mergeSkippedShardItems(backlog.get("conv") ?? [], [item(1, "甲：这句会被撤回"), item(3, "丙：本拍")], 0, 10, { recalledMessageIds: recalled });
+  const fresh = rounds.mergeSkippedRecentItems(
+    // 降级副本只补 fresh 之前的未读（arrivalSeq < fresh 最小序号 2）：撤回消息的副本与另一条未读副本同序并存
+    [{ ...line(1, "甲：这句会被撤回"), arrivalSeq: 1 }, recent.get(CHAT)![0]!, { ...line(4, "丁：未读副本"), arrivalSeq: 1 }],
+    merged,
+    0,
+    10,
+    { recalledMessageIds: recalled },
+  );
+  assert.deepEqual(fresh.map((m) => m.messageId), ["m4", "m2", "m3"], "撤回消息在队列、incoming 与 recent 副本三路都被兜底过滤");
+  assert.ok(!JSON.stringify(fresh).includes("会被撤回"));
+});
+
+test("撤回名单带上限：超过 keep 时淘汰最旧 id", async () => {
+    const scrubber = rounds.createRecallScrubber({ recent: new Map(), recentBySender: new Map(), backlog: new Map(), keep: 2 });
+  scrubber.scrub(CHAT, "a");
+  scrubber.scrub(CHAT, "b");
+  scrubber.scrub(CHAT, "c");
+  assert.deepEqual([...scrubber.recalledMessageIds()].sort(), ["b", "c"]);
+  scrubber.scrub(CHAT, "b");
+  scrubber.scrub(CHAT, "d");
+  assert.deepEqual([...scrubber.recalledMessageIds()], ["b", "d"], "重复撤回刷新到最新位置（a / c 被淘汰）");
+});
+
+// ───────────────── look toolCallId 兜底集合逐个删除（审查 F-537818059e99）─────────────────
+
+test("removePendingIds：只删本次已处理的 toolCallId，并发轮交错登记的新 id 不丢；清空后才删会话键", async () => {
+    const map = new Map<string, Set<string>>();
+  map.set("conv", new Set(["c1"]));
+  // 并发轮在剥离进行中又登记了 c2
+  map.get("conv")!.add("c2");
+  rounds.removePendingIds(map, "conv", ["c1"]);
+  assert.deepEqual([...map.get("conv") ?? []], ["c2"], "未剥离的 c2 必须保留");
+  rounds.removePendingIds(map, "conv", ["c2"]);
+  assert.equal(map.has("conv"), false, "集合清空后删除会话键");
+  rounds.removePendingIds(map, "missing", ["x"]);
+  // 接线守卫：成功路径必须按本次 callIds 逐个删除，不得整键 delete
+  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  assert.match(src, /clearPendingStripToolCallIds\(convKey, callIds\);/, "成功路径按本次 callIds 逐个删除");
+  assert.doesNotMatch(src, /clearPendingStripToolCallIds\(convKey\)[;,)]/, "不得整会话清空");
+  const stateSrc = readFileSync(fileURLToPath(new URL("../src/app/state.ts", import.meta.url)), "utf8");
+  assert.match(stateSrc, /group_recall[\s\S]*recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "group", event\.groupId\), event\.messageId\)/, "群撤回写完墓碑后同步清理");
+  assert.match(stateSrc, /onFriendRecall:[\s\S]*?recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "private", event\.userId\), event\.messageId\)/, "好友撤回写完墓碑后同步清理");
+  const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
+  assert.match(runtimeSrc, /state\.setRecallScrubHook\(roundEngine\.scrubRecalledMessage\)/, "runtime 把撤回清理接到轮引擎");
 });

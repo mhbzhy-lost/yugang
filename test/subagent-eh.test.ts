@@ -2007,7 +2007,7 @@ test("编排闭环：saucenao 没配凭据时按 isError 回未配置，子代�
 test("runEhSubagent 仅有 input.chatKey 而无 deps.chatKeyOf 时，向工具层注入 chatKeyOf 使 eh_browse 落盘到 chatRoot", async () => {
   const fixture = makeFixture({
     replies: [
-      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "search", site: "exhentai", query: "stockings" } }], usage(10, 1)),
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "gallery", url: GALLERY_URL, downloadCover: true } }], usage(10, 1)),
       textMsg("找到了 [Artist] Sample Title", usage(20, 2)),
     ],
   });
@@ -2020,6 +2020,17 @@ test("runEhSubagent 仅有 input.chatKey 而无 deps.chatKeyOf 时，向工具�
   });
   assert.equal(res.outcome.status, "ok");
   assert.ok(res.outcome.verifiedUrls.includes(GALLERY_URL));
+  // 工具层实际拿到的会话归属：eh_browse 的落盘目录必须落在 input.chatKey 映射的 qq_group_998877 会话沙盒根下
+  //（删掉 index.ts 的注入分支时工具层拿不到 chatKey，落盘会退到旧全局目录 / 裸 conversationId 目录，本断言必红）
+  const sandboxRoot = effectiveSandboxRoot(undefined, fixture.mediaRoot);
+  const expectedRoot = chatSandboxRoot(sandboxRoot, "qq:group:998877")!;
+  assert.ok(expectedRoot.includes(join(".chat-sandbox", "qq_group_998877")), `chatKey 应映射为 qq_group_998877 会话目录：${expectedRoot}`);
+  assert.equal(existsSync(join(expectedRoot, "eh")), true, "eh_browse 必须落盘到 qq_group_998877 会话沙盒根的 eh/ 下");
+  const chatSandboxDir = join(fixture.mediaRoot, ".chat-sandbox");
+  if (existsSync(chatSandboxDir)) {
+    const others = readdirSync(chatSandboxDir).filter((name) => name !== "qq_group_998877");
+    assert.deepEqual(others, [], "除 qq_group_998877 外不得出现其它会话目录（如裸 conversationId / 旧 chatKeyOf 指向的 qq_group_1）");
+  }
 });
 
 test("runEhSubagent 当 input.chatKey 与 deps.chatKeyOf 同时存在时，优先透传 resolvedChatKey 给工具层", async () => {

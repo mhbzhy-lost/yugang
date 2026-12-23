@@ -25,7 +25,7 @@ export const BOT_SPEAK_TEXT_MAX = 120;
 /** 极端 DoS 防御上限：常规 10 分钟滑窗内绝不截断真实 1v1 长对话（70+ 轮）。 */
 export const TURN_MAX_KEEP = 2000;
 /** 每群最多保留多少条最近 Planner 放行用过的说话动作倾向（按条数裁剪，不随滑窗出窗）。 */
-export const RECENT_MOVES_KEEP = 5;
+export const RECENT_MOVES_KEEP = 10;
 /** 每群最多保留多少条常规闲聊风格样本（按条数裁剪，不随滑窗出窗），供偏差闭环对照人格量化资产。 */
 export const STYLE_WINDOW_KEEP = 10;
 /** 风格样本单条上限（码点）：超出视为播报 / 长文，不参与常规闲聊统计（与 style-hint 同口径）。 */

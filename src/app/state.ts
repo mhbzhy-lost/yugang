@@ -517,6 +517,8 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
         ...(event.userId ? { userId: event.userId } : {}),
         ...(event.operatorId ? { operatorId: event.operatorId } : {}),
       });
+      // 同步剔除轮引擎内存里的该消息（recent / recentBySender / 跳拍待补齐队列），防跳拍暂存后被撤回的原话回流模型
+      scrubRecalledMessage(formatChatKey("qq", "group", event.groupId), event.messageId);
     }
   },
   // 私聊撤回墓碑：只认主人私聊（非主人的私聊本就不入原话簿）
@@ -528,6 +530,7 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
       msgId: event.messageId,
       userId: event.userId,
     });
+    scrubRecalledMessage(formatChatKey("qq", "private", event.userId), event.messageId);
   },
   // 入站图片只在安全域内下载（与 isAuthorizedChatSource 同口径，但这是协议帧层：只认 QQ 的群 / 主人）
   shouldDownloadMedia: (frame) => {
@@ -694,6 +697,22 @@ export const conversationLoading = new Map<string, Promise<Conversation>>();
 // 群内存流水（inbound 写、rounds 读，集中于此切断双向耦合）
 export const recent = new Map<string, RecentChatMessage[]>();
 export const recentBySender = new Map<string, RecentChatMessage[]>();
+
+/**
+ * 撤回同步清理回调（审查 F-c2306b40cad5）：`group_recall` / `onFriendRecall` 写完墓碑后触发，由 runtime 在装配轮引擎时
+ * 接到 `RoundEngine.scrubRecalledMessage`（state 不能反向 import runtime，故经此注册器解耦；未装配时静默跳过）。
+ */
+let recallScrubHook: ((chatKey: string, messageId: string | number) => void) | undefined;
+export function setRecallScrubHook(hook: ((chatKey: string, messageId: string | number) => void) | undefined): void {
+  recallScrubHook = hook;
+}
+function scrubRecalledMessage(chatKey: string, messageId: string | number): void {
+  try {
+    recallScrubHook?.(chatKey, messageId);
+  } catch (error) {
+    console.warn(`[鱼缸] 撤回同步清理失败 ${chatKey}`, error instanceof Error ? error.message : String(error));
+  }
+}
 
 /**
  * 本群近期流水里出现过的消息 id（含群友引用过的 `quoted.id`）：screenshot_messages 锚点白名单的第二层凭据

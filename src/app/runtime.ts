@@ -229,6 +229,8 @@ const roundEngine = createRoundEngine({
   // 群聊发言策略：自由拍 skip / allow + 跳拍未读补齐 + 轮结束出站摘要回报
   engagePolicy,
 });
+// 群 / 好友撤回 → 轮引擎同步剔除流水与跳拍队列里的该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
+state.setRecallScrubHook(roundEngine.scrubRecalledMessage);
 export const { submitRound, flushBurst } = roundEngine;
 export const isConversationBusy = roundEngine.isConversationBusy;
 export const roundView = roundEngine.roundView;

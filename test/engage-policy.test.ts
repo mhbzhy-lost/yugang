@@ -648,22 +648,26 @@ test("validateEngageDecision：move 合法五值通过、非法值拒绝、no_re
   assert.deepEqual(validateEngageDecision({ action: "reply", reason: "r", moves: "riff" }, known), { ok: false, reason: "未知字段 moves" });
 });
 
-test("SocialStateTracker.recordPlannerMove：按群隔离只留最近 5 条、snapshot.recentMoves 为空时省略，renderObjectiveState 渲染「近期说话方式」", () => {
-  assert.equal(RECENT_MOVES_KEEP, 5);
+test("SocialStateTracker.recordPlannerMove：按群隔离只留最近 10 条、snapshot.recentMoves 为空时省略，renderObjectiveState 渲染「近期说话方式」", () => {
+  assert.equal(RECENT_MOVES_KEEP, 10);
   const t = createSocialStateTracker({ windowMs: 10 * MIN });
   assert.equal("recentMoves" in t.snapshot(CHAT, NOW), false, "为空时省略字段（既有快照形状兼容）");
-  for (const move of ["riff", "riff", "react", "ask", "answer", "chime"] as const) t.recordPlannerMove!(CHAT, move);
-  assert.deepEqual(t.snapshot(CHAT, NOW).recentMoves, ["riff", "react", "ask", "answer", "chime"], "只保留最近 5 条（旧 → 新）");
+  for (const move of ["riff", "riff", "react", "ask", "answer", "chime", "riff", "react", "ask", "chime", "ask"] as const) t.recordPlannerMove!(CHAT, move);
+  assert.deepEqual(
+    t.snapshot(CHAT, NOW).recentMoves,
+    ["riff", "react", "ask", "answer", "chime", "riff", "react", "ask", "chime", "ask"],
+    "写入 11 条只保留最近 10 条（旧 → 新），步进 0.10",
+  );
   assert.equal("recentMoves" in t.snapshot(OTHER, NOW), false, "按群隔离");
   // 返回的是拷贝：外部改动返回值不影响内部状态
   const snap = t.snapshot(CHAT, NOW);
   (snap.recentMoves as unknown as EngageReplyMove[]).push("react");
-  assert.deepEqual(t.snapshot(CHAT, NOW).recentMoves, ["riff", "react", "ask", "answer", "chime"]);
+  assert.deepEqual(t.snapshot(CHAT, NOW).recentMoves, ["riff", "react", "ask", "answer", "chime", "riff", "react", "ask", "chime", "ask"]);
   // 按条数裁剪、不随 10 分钟滑窗出窗（与发言统计不同：连拍套路与时间窗无关）
-  assert.deepEqual(t.snapshot(CHAT, NOW + 60 * MIN).recentMoves, ["riff", "react", "ask", "answer", "chime"]);
+  assert.deepEqual(t.snapshot(CHAT, NOW + 60 * MIN).recentMoves, ["riff", "react", "ask", "answer", "chime", "riff", "react", "ask", "chime", "ask"]);
   // 客观场感：作为同一段里的一个分句，不另起一行；无记录时不渲染
   const state = renderObjectiveState(t.snapshot(CHAT, NOW));
-  assert.match(state, /；近期说话方式：riff → react → ask → answer → chime$/);
+  assert.match(state, /；近期说话方式：riff → react → ask → answer → chime → riff → react → ask → chime → ask$/);
   assert.doesNotMatch(state, /\n/);
   assert.doesNotMatch(renderObjectiveState(createSocialStateTracker().snapshot(CHAT, NOW)), /近期说话方式/);
   // 进裁判任务文本的 [客观场感] 段

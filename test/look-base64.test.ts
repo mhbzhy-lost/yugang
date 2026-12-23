@@ -26,6 +26,7 @@ import { stripRoundImagesWithStatus } from "../src/round-image-strip.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import {
+  LOOK_INLINE_RAW_FALLBACK_MAX_BYTES,
   LOOK_ROUND_MAX,
   LOOK_ROUND_MAX_BLOCKS,
   createLookTool,
@@ -137,6 +138,26 @@ test("inline 开启：look 直返文本标签 + 图块，零视觉请求，并�
     "压缩失败的假图回退原始字节",
   );
   assert.deepEqual(noted, [["round-1", "call-c1"]], "产生图块的那一轮登记本次 toolCallId");
+});
+
+test("inline 开启：压缩失败且原图超过 4 MiB 时不回退原始字节，按 look_type 拒绝", async (t) => {
+  const { look, prompts, visionCalls, noted, put } = rig(t);
+  const big = Buffer.alloc(LOOK_INLINE_RAW_FALLBACK_MAX_BYTES + 1);
+  PNG.copy(big, 0);
+  put("inbound/big.png", big);
+  await assert.rejects(
+    look.execute({ ref: "inbound/big.png" } as never, apiFor("c-big", "round-1"), ctx),
+    messageIs(prompts.messages["look_type"]),
+    "超 4 MiB 的未压缩原图不得塞进主模型上下文",
+  );
+  assert.equal(visionCalls.length, 0);
+  assert.deepEqual(noted, [], "拒绝的调用不登记 toolCallId");
+  // 恰好 4 MiB 边界：仍走小图回退兼容
+  const edge = Buffer.alloc(LOOK_INLINE_RAW_FALLBACK_MAX_BYTES);
+  PNG.copy(edge, 0);
+  put("inbound/edge.png", edge);
+  const res = (await look.execute({ ref: "inbound/edge.png" } as never, apiFor("c-edge", "round-1"), ctx)) as ToolOutput;
+  assert.equal(res.output[1]?.type, "image");
 });
 
 test("本轮已 inline 的图被 look_already_inline 拒（不耗额度）；未入 inline 的图与历史回溯图照常返回", async (t) => {

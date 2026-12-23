@@ -136,7 +136,8 @@ test("媒体清理定时器将 sandboxRoot 透传至 cleanupExpiredMedia", async
   const oldSec = (now - 8 * 86_400_000) / 1000;
   utimesSync(oldFile, oldSec, oldSec);
 
-  const ticks: Array<() => void> = [];
+  // 按定时器周期定位媒体清理回调（周报检查 30s / 媒体清理 24h），不靠注册顺序写死 ticks[1]
+  const ticks: Array<{ ms: number; run: () => unknown }> = [];
   const mod = createWeeklyModule({
     homeDir: base,
     mediaRoot,
@@ -148,18 +149,19 @@ test("媒体清理定时器将 sandboxRoot 透传至 cleanupExpiredMedia", async
     },
     drainLoop: async () => {},
     now: () => now,
-    setIntervalFn: (fn) => {
-      ticks.push(fn as () => void);
+    setIntervalFn: (fn, ms) => {
+      ticks.push({ ms, run: fn as () => unknown });
       return {} as unknown as ReturnType<typeof setInterval>;
     },
     clearIntervalFn: () => {},
   });
   await mod.onStart?.();
   try {
-    // 第二个定时器是媒体清理
-    ticks[1]!();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    const mediaCleanup = ticks.find((tick) => tick.ms === 24 * 60 * 60_000);
+    assert.ok(mediaCleanup, "必须注册 24h 周期的媒体清理定时器");
+    await mediaCleanup.run();
     assert.equal(existsSync(oldFile), false, "custom sandboxRoot 下过期文件必须被清理");
+    assert.ok(existsSync(sandboxRoot), "只清过期文件，会话沙盒根目录本身保留");
   } finally {
     await mod.onStop?.();
     rmSync(base, { recursive: true, force: true });

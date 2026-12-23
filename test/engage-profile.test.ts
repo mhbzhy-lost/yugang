@@ -1528,6 +1528,35 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
     true,
     "高 answer_ratio（35%）人格近 5 拍仅 1 次 answer（20%）时保留 answer",
   );
+  // RECENT_MOVES_KEEP = 10（步进 0.10）：answer_ratio=10% 人格用过 1 次 answer 后
+  const answer10: PersonaStyleProfile = { ...PROFILE, moves: { react: 0.25, ask: 0.2, chime: 0.3, riff: 0.15, answer: 0.1 } };
+  const windowOf = (last: EngageReplyMove): EngageReplyMove[] => [
+    ...Array.from({ length: 9 }, () => "react" as const),
+    last,
+  ];
+  assert.equal(
+    computeAllowedPlannerMoves(uniformRegular, windowOf("answer"), answer10).includes("answer"),
+    false,
+    "刚选完 answer 的紧邻下一拍（1/10 = 0.10 >= 0.10）照常防连拍死锁拔除 answer",
+  );
+  assert.equal(
+    computeAllowedPlannerMoves(
+      uniformRegular,
+      ["react", "react", "react", "react", "react", "react", "react", "react", "answer", "react"],
+      answer10,
+    ).includes("answer"),
+    true,
+    "隔了一拍非 answer 后（1/10 = 0.10 < 0.15）可重新响应群友追问，不再被连续裁掉",
+  );
+  assert.equal(
+    computeAllowedPlannerMoves(
+      uniformRegular,
+      ["react", "react", "react", "react", "react", "react", "react", "react", "answer", "answer"],
+      answer10,
+    ).includes("answer"),
+    false,
+    "10 拍内 2 次 answer（0.20 >= 0.15）继续裁剪",
+  );
 
   // 3. runEngagePlanner 克隆 enum 不污染原 bundle；拒绝省略 move / 被裁剪 move / 非法 move
   const beforeEnum = [...((loadEngagePlannerBundle().tool.parameters.properties as { move: { enum: string[] } }).move.enum)];
@@ -1580,9 +1609,31 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
     multiMsgRatio: 0.45,
     rhetoricRatio: 0.15,
   };
-  const microPlan = scheduleBeatStylePlan({
+  // 冷启动最小样本门槛（审查 F-490b9ea34c01）：0–2 个样本不判欠账，非 answer 平滑落 single（绝不误落 burst）
+  const coldStartPlan = scheduleBeatStylePlan({
     samples: [],
-    roundSpokeCounts: [2],
+    roundSpokeCounts: [],
+    profile: fullProfile,
+    move: "chime",
+    matrix,
+    messages,
+  });
+  assert.equal(coldStartPlan.tier, "single", "零样本冷启动非 answer 必须落 single，不得因 ratioOf(x, 0) = 0 误落 burst");
+  assert.equal(
+    scheduleBeatStylePlan({ samples: [sample("好呀")], roundSpokeCounts: [1], profile: fullProfile, move: "chime", matrix, messages }).tier,
+    "single",
+    "1 个样本同样不判欠账",
+  );
+  assert.equal(
+    scheduleBeatStylePlan({ samples: [sample("好呀"), sample("嗯呢")], roundSpokeCounts: [1, 1], profile: fullProfile, move: "chime", matrix, messages }).tier,
+    "single",
+    "2 个样本同样不判欠账",
+  );
+  // 欠账夹具补足 ≥3 个基准样本（STYLE_DRIFT_MIN_SAMPLES）：3 条长句 → shortRatio 欠账 → micro
+  const longSamples = [sample(longText), sample(`${longText}乙`), sample(`${longText}丙`)];
+  const microPlan = scheduleBeatStylePlan({
+    samples: longSamples,
+    roundSpokeCounts: [2, 2, 2],
     profile: fullProfile,
     move: "react",
     matrix,
@@ -1595,7 +1646,7 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
 
   // 补够短句样本后退回 single
   const singlePlan = scheduleBeatStylePlan({
-    samples: [sample("好呀"), sample("嗯呢")],
+    samples: [sample("好呀"), sample("嗯呢"), sample("倒也是")],
     roundSpokeCounts: [2, 2],
     profile: fullProfile,
     move: "react",
@@ -1623,7 +1674,7 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
     "test-tiny.md",
   );
   const tinyPlan = scheduleBeatStylePlan({
-    samples: [sample("哪头吃的更多呀"), sample("想聊天直说就行嘛")],
+    samples: [sample("哪头吃的更多呀"), sample("想聊天直说就行嘛"), sample("这话听着在理呀")],
     roundSpokeCounts: [2, 1],
     profile: tinyProfile,
     move: "react",
@@ -1645,7 +1696,7 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
 
   // multiMsgRatio 欠账高于 short 时选出 burst
   const burstPlan = scheduleBeatStylePlan({
-    samples: [sample("好呀")],
+    samples: [sample("好呀"), sample("嗯呢"), sample("倒也是")],
     roundSpokeCounts: [1, 1, 1],
     profile: fullProfile,
     move: "ask",
@@ -1684,7 +1735,7 @@ test("Task 3：零数字文案铁律、computeAllowedPlannerMoves 动态裁剪�
     "非 tiny 拍常驻注入精简直呼原名提醒，从源头压住换壳借喻构思",
   );
   const tinyNoMetaPlan = scheduleBeatStylePlan({
-    samples: [],
+    samples: [sample("哪头吃的更多呀"), sample("想聊天直说就行嘛"), sample("这话听着在理呀")],
     roundSpokeCounts: [2],
     profile: noMetaphorProfile,
     move: "react",
@@ -2039,7 +2090,7 @@ test("审查修复回归：scheduleBeatStylePlan 截断同步、style-eval skip 
     rhetoricRatio: 0,
   };
   const burstTruncPlan = scheduleBeatStylePlan({
-    samples: [{ at: NOW, chars: 10, move: "chime", text: "短一点" }],
+    samples: [{ at: NOW, chars: 10, move: "chime", text: "短一点" }, sample("再短一点"), sample("还要再短些")],
     roundSpokeCounts: [1, 1, 1],
     profile: burstTruncProfile,
     move: "chime",

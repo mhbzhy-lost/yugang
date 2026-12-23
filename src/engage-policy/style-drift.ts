@@ -370,26 +370,31 @@ export function scheduleBeatStylePlan(input: {
     const burstDebt = profile.multiMsgRatio !== undefined
       ? profile.multiMsgRatio - ratioOf(spoke.filter((n) => n >= 2).length, spoke.length)
       : Number.NEGATIVE_INFINITY;
+    // 冷启动最小样本门槛（审查 F-490b9ea34c01，与 STYLE_DRIFT_MIN_SAMPLES 对齐）：0–2 个样本时 ratioOf 恒为 0，
+    // 会让 tiny / short / burst 欠账全等于目标值（burst 0.40 最大）而把重启后每群首拍误落 burst 档；样本不足的档位不参与欠账竞争，平滑落 single。
+    const tinyReady = allChars.length >= STYLE_DRIFT_MIN_SAMPLES;
+    const shortReady = allChars.length >= STYLE_DRIFT_MIN_SAMPLES;
+    const burstReady = spoke.length >= STYLE_DRIFT_MIN_SAMPLES;
     const allowTiny = move === "react" || move === "chime" || move === "ask" || move === "riff";
     const allowMicro = move === "react" || move === "chime" || move === "ask";
-    const tinyRel = profile.tinyRatio && profile.tinyRatio > 0 && tinyDebt > 0
+    const tinyRel = tinyReady && profile.tinyRatio && profile.tinyRatio > 0 && tinyDebt > 0
       ? tinyDebt / profile.tinyRatio
       : Number.NEGATIVE_INFINITY;
-    const shortRel = profile.shortRatio && profile.shortRatio > 0 && shortDebt > 0
+    const shortRel = shortReady && profile.shortRatio && profile.shortRatio > 0 && shortDebt > 0
       ? shortDebt / profile.shortRatio
       : Number.NEGATIVE_INFINITY;
-    const burstRel = profile.multiMsgRatio && profile.multiMsgRatio > 0 && burstDebt > 0
+    const burstRel = burstReady && profile.multiMsgRatio && profile.multiMsgRatio > 0 && burstDebt > 0
       ? burstDebt / profile.multiMsgRatio
       : Number.NEGATIVE_INFINITY;
     const preferTinyOverBurst = burstDebt <= 0
       || (allChars.length > 0 ? tinyRel >= burstRel : tinyDebt >= burstDebt);
     const preferTinyOverMicro = !allowMicro || shortDebt <= 0 || tinyRel >= shortRel;
 
-    if (allowTiny && tinyDebt > 0 && preferTinyOverMicro && preferTinyOverBurst) {
+    if (allowTiny && tinyReady && tinyDebt > 0 && preferTinyOverMicro && preferTinyOverBurst) {
       tier = "tiny";
-    } else if (allowMicro && shortDebt > 0 && shortDebt >= burstDebt) {
+    } else if (allowMicro && shortReady && shortDebt > 0 && shortDebt >= burstDebt) {
       tier = "micro";
-    } else if (burstDebt > 0 && (!allowMicro || burstDebt > shortDebt)) {
+    } else if (burstReady && burstDebt > 0 && (!allowMicro || burstDebt > shortDebt)) {
       tier = "burst";
     } else {
       tier = "single";

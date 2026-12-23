@@ -255,6 +255,8 @@ export interface RoundEngine {
   readonly roundView: BootRoundView;
   /** 统一忙态访问器：本引擎在途提交 > 0 || 换页中 || round-guard 有在途轮（覆盖群聊、非 engage 群与私聊）。 */
   isConversationBusy(convKey: string | number): boolean;
+  /** 群 / 好友撤回同步清理（审查 F-c2306b40cad5）：剔除 `recent` / `recentBySender` / 跳拍待补齐队列里的该消息，防跳拍暂存后被撤回的原话在下一放行拍回流模型。 */
+  scrubRecalledMessage(chatKey: string, messageId: string | number): void;
 }
 
 /**
@@ -285,10 +287,11 @@ export function mergeSkippedRecentItems(
   fresh: readonly EngageShardItem[],
   seenSeq: number,
   maxItems: number,
-  options?: { readonly now?: number; readonly maxAgeMs?: number },
+  options?: { readonly now?: number; readonly maxAgeMs?: number; readonly recalledMessageIds?: ReadonlySet<string> },
 ): EngageShardItem[] {
   const refNow = options?.now ?? latestMessageAtOf(fresh);
   const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
+  const recalled = options?.recalledMessageIds;
   let minFreshSeq: number | undefined;
   for (const item of fresh) {
     if (item.arrivalSeq !== undefined && (minFreshSeq === undefined || item.arrivalSeq < minFreshSeq)) minFreshSeq = item.arrivalSeq;
@@ -303,6 +306,7 @@ export function mergeSkippedRecentItems(
     if (line.hasForward === true) continue;
     if (freshSeqs.has(seq)) continue;
     if (line.messageId !== undefined && freshMsgIds.has(String(line.messageId))) continue;
+    if (line.messageId !== undefined && recalled?.has(String(line.messageId))) continue;
     if (isStaleSkippedMessage(line.at, refNow, maxAgeMs)) continue;
     skipped.push({
       arrivalSeq: seq,
@@ -367,20 +371,85 @@ export function mergeSkippedShardItems(
   incoming: readonly EngageShardItem[],
   seenSeq: number,
   maxItems: number,
-  options?: { readonly now?: number; readonly maxAgeMs?: number },
+  options?: { readonly now?: number; readonly maxAgeMs?: number; readonly recalledMessageIds?: ReadonlySet<string> },
 ): EngageShardItem[] {
   const refNow = options?.now ?? latestMessageAtOf(incoming);
   const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
+  const recalled = options?.recalledMessageIds;
   const incomingSeqs = new Set(incoming.flatMap((item) => (item.arrivalSeq !== undefined ? [item.arrivalSeq] : [])));
   const incomingIds = new Set(incoming.flatMap((item) => (item.messageId !== undefined ? [String(item.messageId)] : [])));
   const backlog = queue.filter((item) =>
     !(item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq)
     && !isStaleSkippedMessage(item.at, refNow, maxAgeMs)
     && !(item.arrivalSeq !== undefined && incomingSeqs.has(item.arrivalSeq))
-    && !(item.messageId !== undefined && incomingIds.has(String(item.messageId))));
-  const fresh = incoming.filter((item) => item.arrivalSeq === undefined || item.arrivalSeq > seenSeq);
+    && !(item.messageId !== undefined && incomingIds.has(String(item.messageId)))
+    && !(item.messageId !== undefined && recalled?.has(String(item.messageId))));
+  const fresh = incoming.filter((item) => (item.arrivalSeq === undefined || item.arrivalSeq > seenSeq)
+    && !(item.messageId !== undefined && recalled?.has(String(item.messageId))));
   const merged = [...backlog, ...fresh];
   return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
+}
+
+/** 近期撤回 id 兜底名单上限（按到达序淘汰最旧；名单只用于合并时二次过滤，主清理靠同步剔除）。 */
+export const RECALLED_MSG_IDS_KEEP = 1024;
+
+/**
+ * 撤回同步清理（审查 F-c2306b40cad5）：群 / 好友撤回事件落墓碑后同步调用，把该消息从轮引擎内存里剔除——
+ *  - `recent`：该会话流水里 `String(messageId)` 相等的行（mergeSkippedRecentItems 的降级副本来源）；
+ *  - `recentBySender`：该会话下所有发送者历史里的同一行（key 前缀 `<chatKey>\0`）；
+ *  - 跳拍待补齐队列：任何会话下该 messageId 的条目（消息 id 全局唯一，撤回时拿不到 convKey，按 id 全表剔除）；
+ *  - 另登记进带上限的近期撤回名单，供 `mergeSkippedRecentItems` / `mergeSkippedShardItems` 作兜底过滤。
+ */
+export function createRecallScrubber(deps: {
+  readonly recent: Map<string, RecentChatMessage[]>;
+  readonly recentBySender: Map<string, RecentChatMessage[]>;
+  readonly backlog: Map<string, EngageShardItem[]>;
+  readonly keep?: number;
+}): { scrub(chatKey: string, messageId: string | number): void; recalledMessageIds(): ReadonlySet<string> } {
+  const keep = deps.keep ?? RECALLED_MSG_IDS_KEEP;
+  const recalled: string[] = [];
+  return {
+    scrub(chatKey, messageId) {
+      const id = String(messageId);
+      const matches = (item: { messageId?: number | string | null }): boolean => item.messageId !== undefined && item.messageId !== null && String(item.messageId) === id;
+      const bucket = deps.recent.get(chatKey);
+      if (bucket) {
+        const filtered = bucket.filter((line) => !matches(line));
+        if (filtered.length !== bucket.length) deps.recent.set(chatKey, filtered);
+      }
+      for (const [key, lines] of deps.recentBySender) {
+        if (!key.startsWith(`${chatKey}\0`)) continue;
+        const filtered = lines.filter((line) => !matches(line));
+        if (filtered.length === lines.length) continue;
+        if (filtered.length === 0) deps.recentBySender.delete(key);
+        else deps.recentBySender.set(key, filtered);
+      }
+      for (const [convKey, queue] of deps.backlog) {
+        const filtered = queue.filter((item) => !(item.messageId !== undefined && String(item.messageId) === id));
+        if (filtered.length !== queue.length) {
+          if (filtered.length === 0) deps.backlog.delete(convKey);
+          else deps.backlog.set(convKey, filtered);
+        }
+      }
+      const at = recalled.indexOf(id);
+      if (at !== -1) recalled.splice(at, 1);
+      recalled.push(id);
+      if (recalled.length > keep) recalled.splice(0, recalled.length - keep);
+    },
+    recalledMessageIds() {
+      return new Set(recalled);
+    },
+  };
+}
+/**
+ * 从按会话隔离的 id 集合里逐个删除已处理的 id，集合清空时再删会话键（审查 F-537818059e99：不得整键清空，
+ * 否则会误删并发轮刚登记的新 id；与 clearPendingStrip 同口径）。
+ */
+export function removePendingIds<T>(map: Map<string, Set<T>>, convKey: string, ids: Iterable<T>): void {
+  const pending = map.get(convKey);
+  if (pending === undefined) return;
+  for (const id of ids) pending.delete(id);
+  if (pending.size === 0) map.delete(convKey);
 }
 
 /**
@@ -446,6 +515,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
   // 跳拍待补齐队列：按会话（convKey）隔离的纯内存 EngageShardItem 队列，只在 advanceSeenSeq 时按水位淘汰
   const skippedBacklog = new Map<string, EngageShardItem[]>();
+  // 撤回同步清理：群 / 好友撤回（写完墓碑后由宿主经 RoundEngine.scrubRecalledMessage 触发）剔除流水与跳拍队列里的该消息
+  const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
 
   function maxArrivalSeq(messages: readonly { arrivalSeq?: number }[]): number | undefined {
     let best: number | undefined;
@@ -491,8 +562,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
     for (const callId of callIds) pending.add(callId);
   }
-  function clearPendingStripToolCallIds(convKey: string): void {
-    pendingStripToolCallIds.delete(convKey);
+  function clearPendingStripToolCallIds(convKey: string, callIds: Iterable<string>): void {
+    removePendingIds(pendingStripToolCallIds, convKey, callIds);
   }
   function pendingStripToolCallIdsOf(convKey: string): string[] {
     return [...(pendingStripToolCallIds.get(convKey) ?? [])];
@@ -788,7 +859,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           }
           clearPendingStrip(convKey, entryIds);
           clearPendingStrip(convKey, matchedToolEntries);
-          clearPendingStripToolCallIds(convKey);
+          clearPendingStripToolCallIds(convKey, callIds);
           return true;
         } catch (stripErr) {
           console.warn(`[鱼缸] ${chatKey} ${label}失败，留待下轮重试`, stripErr instanceof Error ? stripErr.message : stripErr);
@@ -1356,14 +1427,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined, policyStyleEnvelope: undefined };
     }
     const evalNow = Date.now();
-    const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: evalNow });
+    // 撤回兜底：评估与合并期间新到的撤回由 recalledMessageIds 二次过滤（快照在 await 前冻结，撤回清理改不到它）
+    const recalledMessageIds = recallScrubber.recalledMessageIds();
+    const notRecalled = (item: { messageId?: number | string | null }): boolean =>
+      !(item.messageId !== undefined && item.messageId !== null && recalledMessageIds.has(String(item.messageId)));
+    const liveIncoming = incoming.filter(notRecalled);
+    if (liveIncoming.length === 0) return undefined;
+    const decision = await engagePolicy.evaluate({ chatKey, items: liveIncoming, recent: recentSnapshot.filter(notRecalled), now: evalNow });
     const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
     if (decision.action === "skip") {
-      skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax));
+      skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], liveIncoming, seenSeq, freeBatchMax));
       return undefined;
     }
-    const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax);
-    const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax);
+    const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], liveIncoming, seenSeq, freeBatchMax, { recalledMessageIds });
+    const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax, { recalledMessageIds });
     if (fresh.length === 0) return undefined;
     // 合并跳拍 backlog 后用完整 fresh 原文刷新 styleEnvelope.peerTexts，防止漏检 backlog 里的 quoted_echo / prefix_parrot
     const policyStyleEnvelope = decision.styleEnvelope !== undefined
@@ -1552,5 +1629,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     submitShardRound,
     isConversationBusy,
     roundView,
+    scrubRecalledMessage: recallScrubber.scrub,
   };
 }

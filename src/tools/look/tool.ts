@@ -53,6 +53,11 @@ const DESCRIBED_TEXT_MAX = 2000;
 /** 主模型直读模式下 look 直返图块的单轮额度：调用次数与图块数各计一次，超出即拒（不消耗额度）。 */
 export const LOOK_ROUND_MAX = 4;
 export const LOOK_ROUND_MAX_BLOCKS = 8;
+/**
+ * inline 直返回退原字节的上限（审查 F-dac79107c472）：`shrinkForModelAsync` 非 `too_large` 失败时只对小图兼容回退，
+ * 超过 4 MiB 的未压缩原图一律按 `look_type` 拒绝，绝不把接近 `maxMediaBytes`（32 MiB）的原字节塞进主模型上下文。
+ */
+export const LOOK_INLINE_RAW_FALLBACK_MAX_BYTES = 4 * 1024 * 1024;
 
 let gifFramesForTest: typeof extractGifFramesAsync | null = null;
 /** 仅测试用：替换动图抽帧实现（本机不一定有 ffmpeg，单测需要确定性）。 */
@@ -261,6 +266,8 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             if (shrunk.ok) {
               images.push({ type: "image", data: shrunk.buffer.toString("base64"), mimeType: shrunk.mimeType });
             } else if (shrunk.reason === "too_large") {
+              throw new Error(deps.prompts.messages["look_type"] ?? "look_type");
+            } else if (read.bytes.byteLength > LOOK_INLINE_RAW_FALLBACK_MAX_BYTES) {
               throw new Error(deps.prompts.messages["look_type"] ?? "look_type");
             } else {
               images.push({ type: "image", data: read.bytes.toString("base64"), mimeType: read.mime });

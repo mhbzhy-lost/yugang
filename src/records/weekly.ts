@@ -100,10 +100,12 @@ export function createWeeklyModule(deps: WeeklyModuleDeps): RuntimeModule {
       weeklyTimer.unref?.();
 
       if (mediaCleanupTimer) clearIntervalFn(mediaCleanupTimer);
+      // 回调返回在途清理 Promise：宿主侧仍 fire-and-forget，但测试可以直接 await 定时器回调完成，不必靠固定 sleep 猜时序
       mediaCleanupTimer = setIntervalFn(() => {
-        void cleanupExpiredMedia(mediaRoot, MEDIA_TTL_MS, now(), sandboxRoot ? { sandboxRoot } : {}).catch((error: unknown) => {
+        const run = cleanupExpiredMedia(mediaRoot, MEDIA_TTL_MS, now(), sandboxRoot ? { sandboxRoot } : {}).catch((error: unknown) => {
           console.error("[鱼缸] 过期媒体清理失败", error instanceof Error ? error.message : error);
         });
+        return run;
       }, MEDIA_CLEANUP_INTERVAL_MS);
       mediaCleanupTimer.unref?.();
     },

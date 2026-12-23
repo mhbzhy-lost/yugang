@@ -139,6 +139,36 @@ test("detectForcedMetaphor：三家族比喻检测覆盖 R0-R4 漏检样本且�
   ]) {
     assert.equal(detectForcedMetaphor(safe), null, `不应误伤人类日常表达：${safe}`);
   }
+
+  // 5. 宽框架不误伤（审查 F-cd3f7c1dd312）：字面归因 / 技术鉴别 / 日常举例都不是设喻
+  for (const safe of [
+    "这事是你做的，你哥才是那个该负责的人",
+    "这就是缘分，你才是真正的朋友",
+    "活是你干的，你才是那个该领功的人",
+    "这不像缓存问题，倒像磁盘满了",
+    "不像内存泄漏，倒像配置写错了",
+    "与其说是 bug，不如说是设计如此",
+    "这哪是加班，是自愿的",
+    "就像上次那样，你先发我再跟",
+    "就像刚才说的，晚点再看",
+    "就像平时那样别管它",
+  ]) {
+    assert.equal(detectForcedMetaphor(safe), null, `宽框架不得误伤字面表达：${safe}`);
+  }
+  // 宽框架的真比喻检出能力必须完整保留
+  for (const [text, kind] of [
+    ["权重是熬出来的汤，数据管线和训练脚手架才是那口锅", "analogy_frame"],
+    ["权重只是这一锅炖出来的肉，灶台、火候和那套配方的流水线才是别人搬不走的", "analogy_frame"],
+    ["从来不是慢慢吃，是一场大决战", "analogy_frame"],
+    ["这哪是打电话，是打卡机成精了喵", "analogy_frame"],
+    ["听着不像问候，倒像催你回去上线", "analogy_frame"],
+    ["与其说是开源，不如说是把灶台搬到了广场上", "analogy_frame"],
+    ["就像一只飞出去的环形刀", "explicit_simile"],
+    ["权重像一盘做好的菜", "explicit_simile"],
+    ["把上下文放进灶台里掌握好火候", "domain_metaphor"],
+  ] as const) {
+    assert.equal(detectForcedMetaphor(text), kind, `真比喻必须保留检出：${text}`);
+  }
 });
 
 test("isParrotingExample：归一化全等与连续 >=6 汉字重合判定", () => {
