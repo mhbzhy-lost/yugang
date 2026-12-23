@@ -56,6 +56,25 @@ export function renderOpenQuotedText(
   return lines.join("\n");
 }
 
+/** 信封里最多收录的被引用消息条数。 */
+const ROUND_QUOTED_TEXT_MAX = 3;
+
+/** 本轮被引用消息原话（`<昵称>: <正文>` 逐行，按被引 id 去重，最多 3 条）：派单宿主上下文信封来源，文本本身不经此处清洗（信封层统一处理）。 */
+export function quotedTextOfRound(items: readonly Pick<OpenMessage, "quoted">[]): string | undefined {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const item of items) {
+    const quoted = item.quoted;
+    if (!quoted || typeof quoted.text !== "string" || quoted.text.trim().length === 0) continue;
+    const id = String(quoted.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    lines.push(`${quoted.nickname || quoted.userId || "群友"}: ${quoted.text.trim()}`);
+    if (lines.length >= ROUND_QUOTED_TEXT_MAX) break;
+  }
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
 /** 背景记账只留合集短标记，展开内容不进入背景。 */
 export function backgroundTextOf(msg: IncomingMessage, messages: MessageTable): string {
   const marker = messages["forward_collapsed"] ?? "";

@@ -194,6 +194,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.gifRefsOf ? { gifRefsOf: options.gifRefsOf } : {}),
     // 2026-12-17 表情包管理改造 Wave 0：围栏后的本轮媒体凭据与最近原话只读视图（Meme Manager）
     ...(options.roundMediaRefsOf ? { roundMediaRefsOf: options.roundMediaRefsOf } : {}),
+    ...(options.roundQuotedTextOf ? { roundQuotedTextOf: options.roundQuotedTextOf } : {}),
     ...(options.recentMessagesOf ? { recentMessagesOf: options.recentMessagesOf } : {}),
     // 历史消息回溯（2026-12-22）：原话簿 / 撤回墓碑根目录与轮级命中登记，缺省不注入即 fail-closed
     ...(options.chatlogRoot === undefined ? {} : { chatlogRoot: options.chatlogRoot }),

@@ -122,6 +122,8 @@ export interface BootRoundView {
   gifRefsOf: (roundId: string) => readonly string[] | undefined;
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（dispatch_meme_ingest 群友路径「本轮」机械凭据）；没附过图的轮为 undefined。 */
   mediaRefsOf?: (roundId: string) => readonly string[] | undefined;
+  /** roundId → 本轮被引用消息原话（派单上下文信封来源，随轮登记、轮 finally 清理）。 */
+  quotedTextOf?: (roundId: string) => string | undefined;
   /** 本轮 recall_messages 命中的历史消息 id 登记（screenshot_messages 锚点白名单凭据）：随轮合并、轮 finally 清理。 */
   noteRecalledMessageIds?: (roundId: string, ids: readonly string[]) => void;
   /** 读取某轮已登记的历史消息 id；没登记过的轮为 undefined。 */
@@ -302,6 +304,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       asyncJobCoordinator: asyncJobs,
       gifRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.gifRefsOf(String(roundId))),
       roundMediaRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.mediaRefsOf?.(String(roundId))),
+      roundQuotedTextOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.quotedTextOf?.(String(roundId))),
       // Meme Manager 只读最近原话：按 baseChatKey 取 recent 桶、nickname 格式化、逐行 sanitizeExternalText({ maxLen: 300 })
       recentMessagesOf: createRecentMessagesOf(recent),
       // 历史消息回溯（2026-12-22）：原话簿与撤回墓碑根目录常驻注入；命中的历史消息 id 按轮登记，供 screenshot_messages 锚点白名单放行

@@ -393,6 +393,11 @@ export interface ToolPackageDeps {
    */
   roundMediaRefsOf?: (roundId: unknown) => readonly string[] | undefined;
   /**
+   * roundId → 本轮被引用消息的原话（`<昵称>: <正文>` 逐行，随轮登记、轮 finally 清理）：派单宿主上下文信封的「本轮引用消息」来源，
+   * 只作子代理参考文本（经 src/subagents/context-envelope.ts 清洗截断），不进 system prompt、不登记链接。
+   */
+  roundQuotedTextOf?: (roundId: unknown) => string | undefined;
+  /**
    * chatKey → 末尾 limit 条最近原话（按 baseChatKey 取 recent 桶，`${nickname || userId || "群友"}: ${text}`，
    * 逐行过 `sanitizeExternalText({ maxLen: 300 })`；群聊 / 私聊通用，零 DB 读取）：Meme Manager 判断「梗的用法」的只读语境。
    */

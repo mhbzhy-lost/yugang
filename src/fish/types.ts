@@ -221,6 +221,8 @@ export interface FishOptions {
   memeChainOf?: ToolPackageDeps["memeChainOf"];
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（planInlineImages.verifiedRefs，随轮登记、轮 finally 清理）。 */
   roundMediaRefsOf?: ToolPackageDeps["roundMediaRefsOf"];
+  /** roundId → 本轮被引用消息原话（派单宿主上下文信封来源，随轮登记、轮 finally 清理）。 */
+  roundQuotedTextOf?: ToolPackageDeps["roundQuotedTextOf"];
   /** chatKey → 末尾 limit 条最近原话（按 baseChatKey 取桶，已清洗；零 DB 读取）。 */
   recentMessagesOf?: ToolPackageDeps["recentMessagesOf"];
   /** 历史消息回溯（2026-12-22）：原话簿与撤回墓碑根目录常驻注入；recall_messages 执行期缺原话簿根即 fail-closed。 */

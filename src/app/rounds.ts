@@ -64,6 +64,7 @@ import {
   renderBrowseOpportunity,
   renderOpenMessageList,
   renderOpenQuotedText,
+  quotedTextOfRound,
   rewriteInlineHintToLookFallback,
   submitContentOf,
 } from "../qq/round-input.ts";
@@ -206,6 +207,8 @@ export interface SubmitRoundInput {
    * dispatch_meme_ingest / dispatch_coding 群友路径「本轮」的机械凭据，随轮登记为 roundMediaRefsOf、轮 finally 清理；私聊轮同样登记（主人私聊派单看本轮附图）。
    */
   mediaRefs?: readonly string[];
+  /** 本轮被引用消息原话（`quotedTextOfRound`，answer 轮取触发消息的引用、shard 轮取各条引用去重）：登记为 roundQuotedTextOf、轮 finally 清理。 */
+  quotedText?: string;
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -582,6 +585,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundConv = new Map<string, Conversation>();
   const roundGifRefs = new Map<string, readonly string[]>();
   const roundMediaRefs = new Map<string, readonly string[]>();
+  // 本轮被引用消息原话（派单宿主上下文信封的「本轮引用消息」来源）：随轮登记、轮 finally 清理
+  const roundQuotedText = new Map<string, string>();
   // 本轮 recall_messages 命中的历史消息 id（screenshot_messages 锚点白名单凭据）：随轮登记、轮 finally 清理
   const roundRecalledMsgIds = new Map<string, Set<string>>();
   // 本轮 inline 附图与 look 直返图块的轮级登记（同上：submitRound 登记、轮末结算）
@@ -618,6 +623,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     roundConvOf: (roundId) => roundConv.get(roundId),
     gifRefsOf: (roundId) => roundGifRefs.get(roundId),
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
+    quotedTextOf: (roundId) => roundQuotedText.get(roundId),
     roundInlineRefsOf: (roundId) => roundInlineRefs.get(roundId),
     noteRoundToolImage: (roundId, toolCallId) => {
       const bucket = roundToolImageCallIds.get(roundId) ?? new Set<string>();
@@ -750,6 +756,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         if (input.bypass) bypassOf.set(subId, input.bypass);
         if (input.gifRefs !== undefined && input.gifRefs.length > 0) roundGifRefs.set(subId, input.gifRefs);
         if (input.mediaRefs !== undefined && input.mediaRefs.length > 0) roundMediaRefs.set(subId, input.mediaRefs);
+        if (input.quotedText !== undefined) roundQuotedText.set(subId, input.quotedText);
         if (input.inlineRefs !== undefined && input.inlineRefs.length > 0) roundInlineRefs.set(subId, new Set(input.inlineRefs));
         sayCalled.set(subId, 0);
 
@@ -786,6 +793,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           bypassOf.delete(subId);
           roundGifRefs.delete(subId);
           roundMediaRefs.delete(subId);
+          roundQuotedText.delete(subId);
           roundRecalledMsgIds.delete(subId);
           roundInlineRefs.delete(subId);
           sayCalled.delete(subId);
@@ -1353,6 +1361,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       );
       const content = styleTail ? `${baseContent}\n\n${styleTail}` : baseContent;
 
+      const quotedText = quotedTextOfRound(burst.messages);
       await submitRound({
         chatKey: anchor.chatKey,
         conv,
@@ -1364,6 +1373,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         videoRefs: roundContext.seen.flatMap((line) => line.videoRefs ?? []),
         ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
         ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
+        ...(quotedText !== undefined ? { quotedText } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
         ...(plan.lookHint ? { hasLookImages: true } : {}),
@@ -1541,6 +1551,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         { referenceNow: roundNow },
       );
       const quoted = renderOpenQuotedText(fresh, fish.prompts.messages, imagePlan.numbers, imagePlan.gifFrames);
+      const shardQuotedText = quotedTextOfRound(fresh);
       const sections = [list];
       if (quoted.length > 0) sections.push(quoted);
       if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
@@ -1611,6 +1622,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
         ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
         ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
+        ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
         ...(policyBeatId !== undefined ? { policyBeatId } : {}),
