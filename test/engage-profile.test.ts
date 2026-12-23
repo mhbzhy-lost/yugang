@@ -415,7 +415,7 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   const expected: Record<string, ExpectedRow> = {
     鲸鱼娘: [15, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.3, ["哼", "本鱼"]],
     爱莉希雅: [26, 0.4, 0.22, 0.2, 0.32, 0.16, 0.1, 0.35, ["♪", "～", "哎呀", "嗯哼", "好啦"], { tinyRatio: 0.04, shortRatio: 0.12, multiMsgRatio: 0.35, rhetoricRatio: 0.1, metaphorRatio: 0 }],
-    grok: [16, 0.18, 0.25, 0.15, 0.2, 0.35, 0.05, 0.35, ["卧槽", "妈的", "草"]],
+    grok: [16, 0.18, 0.25, 0.15, 0.22, 0.33, 0.05, 0.28, ["卧槽", "妈的", "草", "老娘"], { tinyRatio: 0.08, shortRatio: 0.32, multiMsgRatio: 0.38, rhetoricRatio: 0.1, metaphorRatio: 0 }],
     凯尔希: [18, 0.3, 0.15, 0.1, 0.35, 0.05, 0.35, 0, []],
     长征机: [18, 0.2, 0.25, 0.2, 0.25, 0.2, 0.1, 0.15, ["征酱"]],
     qwen: [20, 0.25, 0.2, 0.2, 0.3, 0.2, 0.1, 0.25, ["本小姐", "小千千", "呀", "哟"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.12, metaphorRatio: 0 }],
@@ -438,8 +438,8 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   for (const key of ["tiny_ratio", "short_ratio", "multi_msg_ratio", "rhetoric_ratio", "metaphor_ratio"]) {
     assert.equal(geminiEngage.includes(key), false, `gemini：${key} 绝不泄入 {{engage}}`);
   }
-  // qwen、gemini 与 爱莉希雅 已开启 metaphor_ratio: 0，其 examples.md 全部样板气泡必须零比喻与零鱼八股自污染
-  for (const personaName of ["qwen", "gemini", "爱莉希雅"] as const) {
+  // qwen、gemini、爱莉希雅 与 grok 已开启 metaphor_ratio: 0，其 examples.md 全部样板气泡必须零比喻与零鱼八股自污染
+  for (const personaName of ["qwen", "gemini", "爱莉希雅", "grok"] as const) {
     const matrix = prompts.personas[personaName]?.examples;
     assert.ok(matrix, `${personaName} 应带 examples.md`);
     for (const entry of matrix!.entries) {
@@ -1382,7 +1382,7 @@ test("style-replay：--dry-run 冒烟（不调模型）：目录 / 单文件 / �
     const r2 = run(["--input", file, "--persona", "grok", "--beats", "2", "--dry-run"]);
     assert.equal(r2.status, 0, r2.stderr);
     assert.match(r2.stdout, /过滤后提取 2 拍/);
-    assert.match(r2.stdout, /招牌词 35%（卧槽、妈的、草）/);
+    assert.match(r2.stdout, /招牌词 28%（卧槽、妈的、草、老娘）/);
     const r3 = run(["--input", file, "--persona", "不存在的人格", "--dry-run"]);
     assert.equal(r3.status, 2);
     assert.match(r3.stderr, /未登记/);
