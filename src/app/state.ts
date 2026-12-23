@@ -65,7 +65,7 @@ import { engageGroupsIncludes } from "../channel/engage-next.ts";
 import type { RecentChatMessage } from "../channel/debounce.ts";
 import { replaceWatched, type WatchedMap } from "../qq/watch-state.ts";
 import type { CompactResult } from "../compact.ts";
-import type { TtsConfig } from "../tts.ts";
+import { mergeVoiceHotFix, type TtsConfig } from "../tts.ts";
 import { createChatlog } from "../records/chatlog.ts";
 import { createUsageLedger } from "../records/usage.ts";
 import { createConfigLoader } from "../fish-config.ts";
@@ -177,11 +177,14 @@ export function readAuthKey(provider: string): string | undefined {
  * 云端 qwen-tts 的 Bearer key 在这里现读 auth.json 注入内存态，不写进 fish.config.json。
  */
 export function voiceConfigFor(chatKey: string): TtsConfig | undefined {
-  const voice = pickVoice(fishConfig().config.voices, chatKey);
+  const cfg = fishConfig().config;
+  const voice = pickVoice(cfg.voices, chatKey);
   if (!voice) return undefined;
   if (voice.engine !== "qwen-tts") return voice;
   const apiKey = readAuthKey(voice.provider ?? "qwen-token-plan-cn");
-  return { ...voice, ...(apiKey ? { apiKey } : {}) };
+  // qwen-tts 热修正：全局 voiceHotFix 打底，单音色 voices.<人格>.hotFix 同词覆盖；两边都空就不挂 hotFix 键
+  const hotFix = mergeVoiceHotFix(cfg.voiceHotFix, voice.hotFix);
+  return { ...voice, ...(apiKey ? { apiKey } : {}), ...(hotFix ? { hotFix } : {}) };
 }
 
 // 特别关注：chatKey（不含人格后缀）→ userId → 备注。随机门用它提高被关注者的概率，

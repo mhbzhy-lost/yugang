@@ -207,6 +207,14 @@ export interface GptSovitsVoiceConfig {
   speed?: number;
 }
 
+/** 百炼 qwen-tts 热修正表（input.hot_fix）：pronunciation 拼音纠音、replace 合成前词替换；src/tts.ts re-export 同一类型。 */
+export interface QwenTtsHotFix {
+  /** 词语 → 拼音（如 { "露馅": "lou4 xian4" }），透传为 input.hot_fix.pronunciation。 */
+  pronunciation?: Readonly<Record<string, string>>;
+  /** 原词 → 合成前替换文本（如 { "B站": "哔哩哔哩" }），透传为 input.hot_fix.replace。 */
+  replace?: Readonly<Record<string, string>>;
+}
+
 export interface QwenTtsVoiceConfig {
   /** 引擎类型：云端 Qwen-Audio-TTS（Token Plan / 百炼 SpeechSynthesizer）。 */
   engine: "qwen-tts";
@@ -224,6 +232,8 @@ export interface QwenTtsVoiceConfig {
   instruction?: string;
   /** 语速倍率（0.5–2.0），透传为 input.rate，缺省原速。 */
   speed?: number;
+  /** 音色级热修正（可选）：拼音纠音 pronunciation / 词替换 replace，同词覆盖全局 voiceHotFix。 */
+  hotFix?: QwenTtsHotFix;
 }
 
 export type VoiceConfig = GptSovitsVoiceConfig | QwenTtsVoiceConfig;
@@ -443,6 +453,8 @@ export interface FishConfig {
   browserMaxPerRound: number;
   /** 按人格配置的语音：人格名 → 单实例热切配置。缺字段时该音色 fail closed。 */
   voices: Record<string, VoiceConfig>;
+  /** qwen-tts 全局热修正（所有 qwen-tts 音色共享，热生效）：拼音纠音 pronunciation / 词替换 replace；{} = 无。 */
+  voiceHotFix: QwenTtsHotFix;
   /** 周报发到哪个群；空 = 不发。 */
   weeklyGroupId?: string;
 }
@@ -690,6 +702,44 @@ function nonBlankText(raw: unknown): string | undefined {
  * voices 的独立校验（硬拒边界不并入软校验块）：每个人格条目任一必填项缺失或类型不对即整块拒绝，
  * apiKey 拒收；engine / speed / url 走 pi-schema（速度区间 0.5–2，qwen-tts 的 url 必须是 http/https）。
  */
+/**
+ * voiceHotFix / voices.<人格>.hotFix 的严格校验（两处同源）：
+ *  - 必须是对象，顶层只认 pronunciation / replace 两键，其它键（含 apiKey / key / token / secret）一律硬拒；
+ *  - 两张表各自必须是对象、≤ HOT_FIX_MAX_ENTRIES 条；每条 key trim 后非空且不是原型链名，value 必须是非空字符串；
+ *  - 词典内部不跑 findCredentialKey——用户可能就是要给 "token" / "key" 这类英文词纠音；
+ *  - 规整后只保留非空子表；{} 合法（= 清空全局纠音表）。
+ */
+const HOT_FIX_SECTIONS = ["pronunciation", "replace"] as const;
+const HOT_FIX_MAX_ENTRIES = 200;
+const HOT_FIX_UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "prototype", "constructor"]);
+
+export function checkHotFix(raw: unknown, prefix: string): FieldCheck<QwenTtsHotFix> {
+  if (!isPlainObject(raw)) return { ok: false, reason: `${prefix} 必须是对象` };
+  for (const key of Object.keys(raw)) {
+    if (!(HOT_FIX_SECTIONS as readonly string[]).includes(key)) {
+      return { ok: false, reason: `${prefix}.${key} 不是受控字段（仅支持 pronunciation / replace）` };
+    }
+  }
+  const value: QwenTtsHotFix = {};
+  for (const section of HOT_FIX_SECTIONS) {
+    const table = raw[section];
+    if (table === undefined) continue;
+    const label = `${prefix}.${section}`;
+    if (!isPlainObject(table)) return { ok: false, reason: `${label} 必须是对象` };
+    const entries = Object.entries(table);
+    if (entries.length > HOT_FIX_MAX_ENTRIES) return { ok: false, reason: `${label} 条目不得超过 ${HOT_FIX_MAX_ENTRIES} 条` };
+    const dict: Record<string, string> = {};
+    for (const [key, val] of entries) {
+      if (key.trim() === "" || HOT_FIX_UNSAFE_KEYS.has(key)) return { ok: false, reason: `${label}.${key} 的键不得为空或是保留字` };
+      if (typeof val !== "string" || val.trim() === "") return { ok: false, reason: `${label}.${key} 的值必须是非空字符串` };
+      dict[key.trim()] = val.trim();
+    }
+    // 规整后只保留非空子表（{} 或全是空词条的表不挂键）
+    if (Object.keys(dict).length > 0) value[section] = dict;
+  }
+  return { ok: true, value };
+}
+
 function checkVoices(raw: unknown): FieldCheck {
   if (!isPlainObject(raw)) return { ok: false, reason: "voices 必须是对象" };
   const voices: Record<string, VoiceConfig> = {};
@@ -720,6 +770,12 @@ function checkVoices(raw: unknown): FieldCheck {
       const provider = nonBlankText(v["provider"]);
       const language = nonBlankText(v["language"]);
       const instruction = nonBlankText(v["instruction"]);
+      let voiceHotFix: QwenTtsHotFix | undefined;
+      if (v["hotFix"] !== undefined) {
+        const hotFix = checkHotFix(v["hotFix"], `voices.${persona}.hotFix`);
+        if (!hotFix.ok) return hotFix;
+        if (hotFix.value.pronunciation !== undefined || hotFix.value.replace !== undefined) voiceHotFix = hotFix.value;
+      }
       voices[persona] = {
         engine: "qwen-tts",
         url,
@@ -728,6 +784,7 @@ function checkVoices(raw: unknown): FieldCheck {
         ...(provider !== undefined ? { provider } : {}),
         ...(language !== undefined ? { language } : {}),
         ...(instruction !== undefined ? { instruction } : {}),
+        ...(voiceHotFix ? { hotFix: voiceHotFix } : {}),
         ...speedField,
       };
       continue;
@@ -1163,6 +1220,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
   { name: "voices", effect: "hot", check: checkVoices },
+  { name: "voiceHotFix", effect: "hot", check: (raw) => checkHotFix(raw, "voiceHotFix") },
   { name: "weeklyGroupId", effect: "hot", check: checkBySchema(GROUP_ID_SCHEMA, "weeklyGroupId 必须是群号（纯数字）", { preprocess: trimStringInput }) },
 ];
 
@@ -1219,6 +1277,7 @@ const DEFAULTS: FishConfig = {
   compact: { maxTokens: 100_000, byModel: { "cliproxyapi-claude": 90_000 } },
   memeCooldownMinutes: 8,
   voices: {},
+  voiceHotFix: {},
   toolTimeoutSeconds: 30,
   gifAutoCollect: false,
   drawEnabled: true,

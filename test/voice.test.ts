@@ -6,11 +6,12 @@
  *  - 正常：payload 带 voice、文本气泡为空、文件落盘
  *  - 长句 / 本轮已发过附件 → 拒绝
  *  - drain 把 voice 透传给 emit（漏字段 = 语音凭空消失）
+ *  - 语气 / 拟声标签：gpt-sovits 剥离、qwen-tts 归一化 + 幻觉标签剔除、纯标签拒收、出站摘要只记纯台词
+ *  - qwen-tts hot_fix：voiceHotFix / voices.<人格>.hotFix 校验与合并、input.hot_fix 透传
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, existsSync, readdirSync } from "node:fs";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,14 +22,26 @@ import { openFish } from "../src/harness.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
-import { chargeSayRound, SAY_ROUND_LIMIT } from "../src/tools/say-shared.ts";
+import { chargeSayRound, SAY_ROUND_LIMIT, SAY_SUMMARY_MAX } from "../src/tools/say-shared.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { personaOf, pickVoice } from "../src/qq/voice-route.ts";
-import { fixWavHeader, guardAudioDownloadUrl, synthesizeToMedia, type TtsConfig, type TtsDnsLookup } from "../src/tts.ts";
-import { loadFishConfig } from "../src/fish-config.ts";
+import {
+  QWEN_TTS_ALL_TAGS,
+  QWEN_TTS_CONTROL_TAGS,
+  QWEN_TTS_NONVERBAL_TAGS,
+  fixWavHeader,
+  guardAudioDownloadUrl,
+  mergeVoiceHotFix,
+  sanitizeQwenTtsText,
+  stripVoiceTags,
+  synthesizeToMedia,
+  type TtsConfig,
+  type TtsDnsLookup,
+} from "../src/tts.ts";
+import { FISH_CONFIG_FIELDS, loadFishConfig } from "../src/fish-config.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -51,6 +64,8 @@ function setup(over: { tts?: boolean; capabilitiesOf?: (conversationId: string) 
   // 出站队列：say 在 commit 里 push 进 OutboxDoc
   const outbox: { items: string[]; media?: string; voice?: string }[] = [];
   const counters = { synth: 0, sayCalls: 0 };
+  // 喂给 TTS 的原文与交给宿主的出站摘要（验证标签只到 TTS、不污染上下文）
+  const captured: { synthTexts: string[]; summaries: string[] } = { synthTexts: [], summaries: [] };
 
   const say = createSayVoiceTool(
     // 说明与参数 Schema 唯一来自 TOOL.md manifest（加载 src/tools/ 下的工具包清单）
@@ -65,10 +80,12 @@ function setup(over: { tts?: boolean; capabilitiesOf?: (conversationId: string) 
       // 成功入队后还会再带 summary 回调一次（出站摘要，只记摘要不计数），这里只数不带 summary 的
       onSayCall: (_roundId, summary) => {
         if (summary === undefined) counters.sayCalls += 1;
+        else captured.summaries.push(summary);
       },
       // 假合成：写一个真文件，返回相对引用
       ttsSynthesize: async (_config, text, root) => {
         counters.synth += 1;
+        captured.synthTexts.push(text);
         const file = `voice/${text.length}-test.wav`;
         writeFileSync(join(root, file), Buffer.alloc(4096, 1));
         return { bytes: Buffer.alloc(4096, 1), ref: file };
@@ -87,7 +104,7 @@ function setup(over: { tts?: boolean; capabilitiesOf?: (conversationId: string) 
       }),
   } as never;
 
-  return { say, api, mediaRoot, outbox, prompts, counters };
+  return { say, api, mediaRoot, outbox, prompts, counters, captured };
 }
 
 test("没配音色：say_voice 直接被拒", async () => {
@@ -756,4 +773,344 @@ test("tts.ts 音频下载超过 25MB 上限时拒绝并中止读取", async () =
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+/* ───────────── 语气 / 拟声标签护栏 + qwen-tts hot_fix（2026-12-23） ───────────── */
+
+test("官方标签事实源：7 拟声 + 23 语气 = 30 个，stripVoiceTags 全剥、sanitizeQwenTtsText 全保留", () => {
+  assert.equal(QWEN_TTS_NONVERBAL_TAGS.length, 7);
+  assert.equal(QWEN_TTS_CONTROL_TAGS.length, 23);
+  assert.equal(QWEN_TTS_ALL_TAGS.size, 30);
+  for (const tag of QWEN_TTS_ALL_TAGS) {
+    assert.ok(tag === tag.trim().toLowerCase() && !/\s{2,}/.test(tag), `事实源自身必须已归一化：${tag}`);
+    assert.equal(stripVoiceTags(`前[${tag}]后`), "前后", `stripVoiceTags 必须剥离官方标签 [${tag}]`);
+    assert.equal(sanitizeQwenTtsText(`前[${tag}]后`), `前[${tag}]后`, `sanitizeQwenTtsText 必须保留官方标签 [${tag}]`);
+  }
+});
+
+test("标签归一化与幻觉剔除：大小写 / 多余空白折叠；表外纯小写英文标签两引擎都剔除；[AI] / [OK] / [GPT-5] / [m:123] 原样保留", () => {
+  // 大小写与尾部多余空白：gpt-sovits 剥离，qwen-tts 归一化成官方小写单空格写法
+  assert.equal(stripVoiceTags("嗯……[Laughing]那算了[Sighing   ]行吧"), "嗯……那算了行吧");
+  assert.equal(sanitizeQwenTtsText("嗯……[Laughing]那算了[Sighing   ]行吧"), "嗯……[laughing]那算了[sighing]行吧");
+  assert.equal(sanitizeQwenTtsText("[Deep And Loud Shouting]出去"), "[deep and loud shouting]出去");
+  // 模型自造的表外纯小写英文标签（幻觉）：绝不能被念出来，两个引擎都剔除
+  assert.equal(stripVoiceTags("好耶[disappointed]但没关系[happy]"), "好耶但没关系");
+  assert.equal(sanitizeQwenTtsText("好耶[disappointed]但没关系[happy]"), "好耶但没关系");
+  assert.equal(sanitizeQwenTtsText("[very disappointed]算了"), "算了");
+  // 非标签方括号：大写缩写 / 带连字符数字 / 冒号 id / 中文，两函数都原样保留
+  for (const keep of ["[AI]", "[OK]", "[GPT-5]", "[m:123]", "[嗯]", "[a1]"]) {
+    assert.equal(stripVoiceTags(`看看${keep}吧`), `看看${keep}吧`, `stripVoiceTags 不得误伤 ${keep}`);
+    assert.equal(sanitizeQwenTtsText(`看看${keep}吧`), `看看${keep}吧`, `sanitizeQwenTtsText 不得误伤 ${keep}`);
+  }
+  // 处理完的连续水平空白折叠成单空格，首尾 trim
+  assert.equal(stripVoiceTags("  早啊 [giggles]  呀  "), "早啊 呀");
+  assert.equal(sanitizeQwenTtsText("  早啊[disappointed]   呀\t\t"), "早啊 呀");
+  // 纯标签 = 没有可念的台词
+  assert.equal(stripVoiceTags("[giggles][sad]"), "");
+  assert.equal(sanitizeQwenTtsText("[disappointed]"), "");
+  assert.equal(stripVoiceTags("   "), "");
+});
+
+test("qwen-tts 合成：合法标签归一化保留、幻觉小写标签剔除、hotFix 透传单键对象数组、无 hotFix 不发 hot_fix、纯标签 tts_empty 零请求", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-qwen-tag-"));
+  const inputs: Record<string, unknown>[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input, init) => {
+    inputs.push((JSON.parse(String(init?.body ?? "{}")) as { input: Record<string, unknown> }).input);
+    return new Response(
+      JSON.stringify({ output: { audio: { data: makeStreamingWav(2048).toString("base64") } } }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  const cfg: TtsConfig = {
+    engine: "qwen-tts",
+    url: "https://tts-tag.test/api/v1/services/audio/tts/SpeechSynthesizer",
+    model: "qwen-audio-3.0-tts-plus",
+    voice: "qwen-audio-3.0-tts-plus-demo",
+    apiKey: "sk-test",
+  };
+  try {
+    // 1. 合法标签归一化（大写 → 小写、多余空白折叠）保留，幻觉小写标签剔除；未配 hotFix 时 payload 里没有 hot_fix 键
+    await synthesizeToMedia(cfg, "[Sighing]那算了[disappointed]，[GIGGLES  ]行吧", mediaRoot);
+    assert.deepEqual(inputs[0], {
+      text: "[sighing]那算了，[giggles]行吧",
+      voice: "qwen-audio-3.0-tts-plus-demo",
+      format: "wav",
+      sample_rate: 24000,
+      language_hints: ["zh"],
+    });
+    // 2. hotFix 透传：百炼单键对象数组格式，只含非空子表
+    await synthesizeToMedia(
+      { ...cfg, hotFix: { pronunciation: { 露馅: "lou4 xian4", 行吧: "xing2 ba5" }, replace: { B站: "哔哩哔哩" } } },
+      "露馅了吧，看B站",
+      mediaRoot,
+    );
+    assert.deepEqual(inputs[1]?.hot_fix, {
+      pronunciation: [{ 露馅: "lou4 xian4" }, { 行吧: "xing2 ba5" }],
+      replace: [{ B站: "哔哩哔哩" }],
+    });
+    await synthesizeToMedia({ ...cfg, hotFix: { replace: { B站: "哔哩哔哩" } } }, "看B站", mediaRoot);
+    assert.deepEqual(inputs[2]?.hot_fix, { replace: [{ B站: "哔哩哔哩" }] }, "只给一张表就只发该子键");
+    // 3. 空表 / 全是空词条：不发 hot_fix
+    await synthesizeToMedia({ ...cfg, hotFix: { pronunciation: {}, replace: { "  ": "lou4" } } }, "空表", mediaRoot);
+    assert.equal("hot_fix" in inputs[3]!, false, "两张表都空不得发 hot_fix 键");
+    // 4. 纯标签：没有可念的台词 → tts_empty，且不发请求
+    const before = inputs.length;
+    await assert.rejects(() => synthesizeToMedia(cfg, "[giggles][disappointed]", mediaRoot), /tts_empty/);
+    assert.equal(inputs.length, before, "纯标签不得发起合成请求");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("gpt-sovits 合成：自动剥离全部标签（服务端与重试日志只看纯台词），纯标签 tts_empty 零请求", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-gptsovits-tag-"));
+  const texts: string[] = [];
+  const logs: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    logs.push(args.map(String).join(" "));
+  };
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/set_model") || url.endsWith("/change_refer")) return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+    const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+    texts.push(body.text ?? "");
+    // 第一次只给 100 字节触发 text_language=auto 重试，重试给合法 WAV
+    return new Response(texts.length === 1 ? Buffer.alloc(100) : makeStreamingWav(2048), { status: 200 });
+  }) as typeof fetch;
+  const cfg: TtsConfig = { url: "http://gptsovits-tag.test", gptModel: "/a.ckpt", sovitsModel: "/a.pth", referWav: "/a.wav", referText: "甲" };
+  try {
+    await synthesizeToMedia(cfg, "[sighing]算了吧[disappointed]，[whispers]晚点说", mediaRoot);
+    assert.deepEqual(texts, ["算了吧，晚点说", "算了吧，晚点说"], "两次尝试都只送剥离后的纯台词");
+    assert.equal(logs.length, 1);
+    assert.match(logs[0]!, /\/ 7 chars/, "重试日志的台词长度按剥离后算");
+    const before = texts.length;
+    await assert.rejects(() => synthesizeToMedia(cfg, "[giggles]", mediaRoot), /tts_empty/);
+    assert.equal(texts.length, before, "纯标签不得打到 gpt-sovits");
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});
+
+test("say_voice 纯标签输入：以 empty 拒收，不调 TTS、不入队、零落盘（拒绝纯标签空说话）", async () => {
+  const { say, api, counters, outbox, prompts, mediaRoot } = setup();
+  const emptyMsg = prompts.messages["empty"] ?? "empty";
+  assert.notEqual(emptyMsg, "empty", "prompt/messages.md 必须有 empty 文案");
+  for (const [i, text] of ["[giggles]", "[disappointed][happy]", "[sad]  [tired] ", "[Laughing]"].entries()) {
+    await assert.rejects(
+      () => say.execute({ text } as never, { ...api, conversationId: `conv-tag-only-${i}` } as never, ctx),
+      (error: unknown) => error instanceof Error && error.message === emptyMsg,
+      text,
+    );
+  }
+  assert.equal(counters.synth, 0, "纯标签不调 TTS");
+  assert.equal(outbox.length, 0, "什么都不入队");
+  assert.equal(readdirSync(join(mediaRoot, "voice")).length, 0, "零落盘");
+});
+
+test("say_voice 带标签：TTS 拿原文、宿主出站摘要只记剥离后的纯台词", async () => {
+  const { say, api, captured, outbox } = setup();
+  const result = (await say.execute(
+    { text: "[sighing]行吧，那就这样。[whispers]晚点再跟你说。" } as never,
+    { ...api, conversationId: "conv-tag-pass" } as never,
+    ctx,
+  )) as { output: { text: string }[] };
+  assert.match(result.output[0]?.text ?? "", /已发到群里/);
+  assert.equal(captured.synthTexts.at(-1), "[sighing]行吧，那就这样。[whispers]晚点再跟你说。", "合成拿带标签的原文（由 tts.ts 按引擎归一化 / 剥离）");
+  assert.equal(captured.summaries.at(-1), "行吧，那就这样。晚点再跟你说。", "出站摘要只记纯台词，标签不进上下文");
+  assert.equal(outbox.length, 1);
+  assert.deepEqual(outbox[0]?.items, []);
+});
+
+test("say_voice 长度闸：纯台词 ≤200 且原文 ≤260 放行；纯台词 >200 或原文 >260 拒收", async () => {
+  const { say, api, captured, counters } = setup();
+  const run = (conversationId: string, text: string) => say.execute({ text } as never, { ...api, conversationId } as never, ctx);
+
+  // 纯台词恰好 200 字 + 2 个标签（原文 219）：放行，标签不占台词额度
+  const full = `[giggles]${"啊".repeat(100)}[laughing]${"啊".repeat(100)}`;
+  assert.equal(full.length, 219);
+  await run("conv-len-ok", full);
+  assert.equal(captured.synthTexts.at(-1), full);
+  // 出站摘要 = 剥离标签后的纯台词，再经 say-shared 的 SAY_SUMMARY_MAX 截断（带标签原文的前 120 字会含 [laughing]）
+  assert.equal(captured.summaries.at(-1), "啊".repeat(SAY_SUMMARY_MAX));
+
+  // 纯台词 201 字：拒收，回执报纯台词长度
+  await assert.rejects(
+    () => run("conv-len-plain", "啊".repeat(201)),
+    (error: unknown) => error instanceof Error && /201/.test(error.message) && /太长/.test(error.message),
+  );
+  // 纯台词 200 字但标签把原文顶到 263：拒收，回执报原文长度
+  const bloated = `${"[giggles]".repeat(7)}${"啊".repeat(200)}`;
+  assert.equal(bloated.length, 263);
+  await assert.rejects(
+    () => run("conv-len-raw", bloated),
+    (error: unknown) => error instanceof Error && /263/.test(error.message) && /太长/.test(error.message),
+  );
+  assert.equal(counters.synth, 1, "超限的两次都没走到合成");
+});
+
+test("say_voice 模型可见文案：TOOL.md 只列官方 22 个精选标签，schema.json 仍只有 text / quote", () => {
+  const toolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");
+  const listed = new Set([...toolMd.matchAll(/`\[([a-z][a-z ]+)\]`/g)].map((match) => match[1]!));
+  assert.deepEqual([...listed].sort(), [
+    "giggles", "laughing", "sighing", "gasp", "snorts", "clears throat",
+    "whispers", "excited", "mischievously", "empathetic", "curious", "amazed", "serious",
+    "angry", "sad", "crying", "sarcastic", "scornful", "bored", "tired", "reluctantly", "panicked",
+  ].sort());
+  for (const tag of listed) assert.ok(QWEN_TTS_ALL_TAGS.has(tag), `TOOL.md 不得出现表外标签 [${tag}]`);
+  assert.match(toolMd, /写成口语|口语写法/);
+  assert.match(toolMd, /\[特别关注\]/);
+  assert.match(toolMd, /say_voice/);
+  assert.match(toolMd, /支持语音/);
+  assert.match(toolMd, /已配音色/);
+  assert.doesNotMatch(toolMd, /开口额度|最多开口|3 次|留出额度/);
+  const schema = JSON.parse(readFileSync(join(TOOL_ROOT, "say_voice/schema.json"), "utf8")) as {
+    parameters: { properties: Record<string, { description?: string }>; required: string[] };
+  };
+  assert.deepEqual(Object.keys(schema.parameters.properties), ["text", "quote"], "不得新增参数");
+  assert.deepEqual(schema.parameters.required, ["text"]);
+  assert.match(schema.parameters.properties["text"]?.description ?? "", /口语/);
+  assert.match(schema.parameters.properties["text"]?.description ?? "", /标签/);
+});
+
+test("fish.config voiceHotFix：合法加载 / {} 清空 / 只留非空子表；未知键·非对象·空值·非字符串·原型键·超 200 条硬拒；登记为 hot", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-voice-hotfix-"));
+  const cfgPath = join(dir, "fish.config.json");
+  const write = (voiceHotFix: unknown) => {
+    writeFileSync(cfgPath, JSON.stringify({ voiceHotFix }));
+    return loadFishConfig({ path: cfgPath });
+  };
+
+  // 缺省 = 空表
+  rmSync(cfgPath, { force: true });
+  assert.deepEqual(loadFishConfig({ path: cfgPath }).config.voiceHotFix, {});
+
+  // 合法：中英混排（英文词 token 纠音不得被凭据规则误杀）、词条 trim、子表可只给其一
+  const ok = write({ pronunciation: { " 露馅 ": "lou4 xian4", token: " tou1 ken3 " }, replace: { B站: "哔哩哔哩" } });
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.config.voiceHotFix, {
+    pronunciation: { 露馅: "lou4 xian4", token: "tou1 ken3" },
+    replace: { B站: "哔哩哔哩" },
+  });
+  const emptySub = write({ replace: {} });
+  assert.deepEqual(emptySub.problems, []);
+  assert.deepEqual(emptySub.config.voiceHotFix, {}, "空子表不挂键");
+  assert.deepEqual(write({ pronunciation: { 露馅: "lou4 xian4" } }).config.voiceHotFix, { pronunciation: { 露馅: "lou4 xian4" } });
+  assert.deepEqual(write({}).config.voiceHotFix, {}, "{} = 清空全局表");
+
+  // 非对象
+  for (const bad of ["lou4 xian4", 42, [], null, true]) {
+    assert.match(write(bad).problems.join(" "), /voiceHotFix 必须是对象/, JSON.stringify(bad));
+  }
+  // 顶层未知键（含凭据样键）：出现即硬拒，回默认不落盘
+  for (const bad of [{ apiKey: "sk-x" }, { key: "k" }, { token: "t" }, { secret: "s" }, { dict: { a: "b" } }]) {
+    const rejected = write(bad);
+    assert.equal(rejected.problems.length, 1, JSON.stringify(bad));
+    assert.match(rejected.problems[0]!, /voiceHotFix\.[A-Za-z_]+ 不是受控字段（仅支持 pronunciation \/ replace）/);
+    assert.deepEqual(rejected.config.voiceHotFix, {});
+  }
+  // 子表非对象 / 空键 / 原型键 / 非字符串值 / 空白值：逐条带点路径硬拒
+  assert.match(write({ pronunciation: "lou4 xian4" }).problems[0]!, /voiceHotFix\.pronunciation 必须是对象/);
+  assert.match(write({ replace: ["B站"] }).problems[0]!, /voiceHotFix\.replace 必须是对象/);
+  assert.match(write({ pronunciation: { "   ": "lou4 xian4" } }).problems[0]!, /voiceHotFix\.pronunciation/);
+  assert.match(write({ pronunciation: { 露馅: 4 } }).problems[0]!, /voiceHotFix\.pronunciation\.露馅 的值必须是非空字符串/);
+  assert.match(write({ pronunciation: { 露馅: "   " } }).problems[0]!, /voiceHotFix\.pronunciation\.露馅 的值必须是非空字符串/);
+  for (const proto of ["__proto__", "prototype", "constructor"]) {
+    const table = JSON.parse(`{"${proto}": "x"}`) as Record<string, string>;
+    assert.match(write({ pronunciation: table }).problems[0]!, new RegExp(`voiceHotFix\\.pronunciation\\.${proto} `));
+  }
+  // 单表 200 条合法，201 条超限
+  const build = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`词${i}`, "pin1"]));
+  assert.deepEqual(write({ pronunciation: build(200) }).problems, []);
+  assert.match(write({ pronunciation: build(201) }).problems[0]!, /voiceHotFix\.pronunciation.*200/);
+  assert.match(write({ replace: build(201) }).problems[0]!, /voiceHotFix\.replace.*200/);
+
+  // FISH_CONFIG_FIELDS：登记为 hot，check 与整块校验同源
+  const spec = FISH_CONFIG_FIELDS.find((field) => field.name === "voiceHotFix");
+  assert.ok(spec, "voiceHotFix 必须登记在 FISH_CONFIG_FIELDS");
+  assert.equal(spec.effect, "hot", "voiceHotFix 必须热生效");
+  assert.equal(spec.check({ pronunciation: { 露馅: "" } }).ok, false);
+  assert.equal(spec.check("x").ok, false);
+  const good = spec.check({ pronunciation: { 露馅: "lou4 xian4" } });
+  assert.equal(good.ok, true);
+  assert.deepEqual(good.ok && good.value, { pronunciation: { 露馅: "lou4 xian4" } });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("fish.config voices.<人格>.hotFix：qwen-tts 音色级热修正合法加载、{} 不挂空键、非法整块拒绝", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-voice-hotfix-persona-"));
+  const cfgPath = join(dir, "fish.config.json");
+  const qwen = {
+    engine: "qwen-tts",
+    url: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+    model: "qwen-audio-3.0-tts-plus",
+    voice: "demo",
+  };
+  const write = (voices: unknown) => {
+    writeFileSync(cfgPath, JSON.stringify({ voices }));
+    return loadFishConfig({ path: cfgPath });
+  };
+
+  const ok = write({
+    爱莉希雅: { ...qwen, hotFix: { pronunciation: { 行吧: "xing2 ba5" }, replace: { B站: "哔哩哔哩" } } },
+    凯尔希: { ...qwen, hotFix: {} },
+  });
+  assert.deepEqual(ok.problems, []);
+  const elysia = ok.config.voices["爱莉希雅"];
+  assert.ok(elysia?.engine === "qwen-tts");
+  assert.deepEqual(elysia.hotFix, { pronunciation: { 行吧: "xing2 ba5" }, replace: { B站: "哔哩哔哩" } });
+  assert.equal("hotFix" in ok.config.voices["凯尔希"]!, false, "{} 不挂空键");
+
+  // 非法：回执带人格点路径，整块 voices fail closed
+  for (const [bad, pattern] of [
+    [{ apiKey: "sk-x" }, /voices\.爱莉希雅\.hotFix\.apiKey 不是受控字段/],
+    [{ pronunciation: { 行吧: "" } }, /voices\.爱莉希雅\.hotFix\.pronunciation\.行吧 的值必须是非空字符串/],
+    ["lou4", /voices\.爱莉希雅\.hotFix 必须是对象/],
+  ] as const) {
+    const rejected = write({ 爱莉希雅: { ...qwen, hotFix: bad } });
+    assert.equal(Object.keys(rejected.config.voices).length, 0, JSON.stringify(bad));
+    assert.match(rejected.problems.join(" "), pattern);
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("mergeVoiceHotFix：音色表同词覆盖全局表、空词条过滤、两边皆空返回 undefined（英文词 token 纠音照常保留）", () => {
+  const merged = mergeVoiceHotFix(
+    { pronunciation: { 露馅: "lou4 xian4", token: "tou1 ken3", 空的: "   " }, replace: { B站: "哔哩哔哩", 哔哩: "" } },
+    { pronunciation: { " 露馅 ": "lou4 xian4 ", 行吧: "xing2 ba5" }, replace: {} },
+  );
+  assert.deepEqual(merged, {
+    pronunciation: { 露馅: "lou4 xian4", token: "tou1 ken3", 行吧: "xing2 ba5" },
+    replace: { B站: "哔哩哔哩" },
+  });
+  assert.equal(mergeVoiceHotFix(undefined, undefined), undefined);
+  assert.equal(mergeVoiceHotFix({}, {}), undefined);
+  assert.equal(mergeVoiceHotFix({ pronunciation: {}, replace: {} }, { pronunciation: { " ": "x" } }), undefined);
+  assert.deepEqual(mergeVoiceHotFix(undefined, { replace: { B站: "哔哩哔哩" } }), { replace: { B站: "哔哩哔哩" } });
+  assert.deepEqual(mergeVoiceHotFix({ pronunciation: { token: "tou1 ken3" } }, undefined), { pronunciation: { token: "tou1 ken3" } });
+  // 原型链名即使绕过配置校验混进来也不合并
+  assert.equal(mergeVoiceHotFix(undefined, { pronunciation: JSON.parse('{"__proto__": "x"}') }), undefined);
+});
+
+test("voiceHotFix 四处同步：config TOOL.md / fish.config.example / config 工具对象字段白名单 / state.ts 合并链", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const toolMd = readFileSync(join(root, "src", "tools", "config", "TOOL.md"), "utf8");
+  assert.match(toolMd, /^\| voiceHotFix \| 对象 \| 热加载 \|/m, "TOOL.md 白名单表必须有 voiceHotFix 行且为热加载");
+  const row = toolMd.split("\n").find((line) => line.startsWith("| voiceHotFix |")) ?? "";
+  for (const must of ["pronunciation", "replace", "200", "hotFix"]) assert.ok(row.includes(must), `TOOL.md voiceHotFix 行必须说明 ${must}`);
+  const voicesRow = toolMd.split("\n").find((line) => line.startsWith("| voices |")) ?? "";
+  assert.match(voicesRow, /hotFix/, "voices 行须说明 qwen-tts 可选 hotFix");
+
+  const example = JSON.parse(readFileSync(join(root, "fish.config.example"), "utf8")) as Record<string, unknown>;
+  assert.ok("_voiceHotFix" in example, "fish.config.example 必须有 _voiceHotFix 注释");
+  assert.deepEqual(example["voiceHotFix"], { pronunciation: { 露馅: "lou4 xian4" }, replace: { B站: "哔哩哔哩" } });
+
+  const configToolSrc = readFileSync(join(root, "src", "tools", "config", "tool.ts"), "utf8");
+  assert.match(configToolSrc, /OBJECT_CONFIG_FIELDS = new Set\(\[[\s\S]*?"voiceHotFix"[\s\S]*?\]\)/, "voiceHotFix 须支持点路径局部设置");
+
+  const stateSrc = readFileSync(join(root, "src", "app", "state.ts"), "utf8");
+  assert.match(stateSrc, /mergeVoiceHotFix\(\s*cfg\.voiceHotFix,\s*voice\.hotFix\s*\)/, "voiceConfigFor 必须把全局表与音色表合并后注入 TtsConfig");
 });

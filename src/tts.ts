@@ -13,8 +13,78 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readBytesCapped, ResponseTooLargeError } from "./lib/http.ts";
 import { isBlockedIp, validateBrowserUrl } from "./browser/ssrf.ts";
+// QwenTtsHotFix 的定义放在 fish-config.ts：fish-config.ts 处在 tsconfig include 闭包内，若由它反向 type-import 本文件，
+// 会把 tts.ts → browser/ssrf.ts → browser-server/ssrf.mjs（无声明）拖进 tsc 程序报 TS7016；这里 re-export 保持 tts 侧导出面不变。
+import type { QwenTtsHotFix } from "./fish-config.ts";
+export { type QwenTtsHotFix };
 
 export type TtsEngine = "gpt-sovits" | "qwen-tts";
+
+/**
+ * 百炼 qwen-tts 官方标签单一事实源（30 个 = 7 拟声 + 23 语气）。模型在台词里用 `[tag]` 书写；
+ * say_voice/TOOL.md 只向模型展示其中 22 个精选标签，这里认全部官方标签。
+ */
+export const QWEN_TTS_NONVERBAL_TAGS = ["gasp", "sighing", "clears throat", "giggles", "laughing", "cough", "snorts"] as const;
+export const QWEN_TTS_CONTROL_TAGS = ["sad", "amazed", "deep and loud shouting", "trembling", "angry", "excited", "sarcastic", "curious", "like dracula", "bored", "tired", "scornful", "shouting", "asmr", "panicked", "mischievously", "empathetic", "whispers", "reluctantly", "crying", "serious", "very slowly", "very fast"] as const;
+export const QWEN_TTS_ALL_TAGS: ReadonlySet<string> = new Set([...QWEN_TTS_NONVERBAL_TAGS, ...QWEN_TTS_CONTROL_TAGS]);
+
+/** 方括号英文标签：`[` + 字母开头 + 字母/空白（≤30）+ `]`；`[GPT-5]` / `[m:123]` 这类带连字符、数字、冒号的不匹配。 */
+const VOICE_TAG_RE = /\[([A-Za-z][A-Za-z\s]{0,30})\]/g;
+/** 纯小写英文（≥3 字）：不在官方表里就是模型自造的幻觉标签（`[disappointed]` / `[happy]`），两个引擎都不念。 */
+const HALLUCINATED_TAG_RE = /^[a-z][a-z\s]{2,28}$/;
+/** 词典键禁用的原型链名：配置校验硬拒，合并时也跳过。 */
+const UNSAFE_DICT_KEYS: ReadonlySet<string> = new Set(["__proto__", "prototype", "constructor"]);
+
+function normalizeTagInner(inner: string): string {
+  return inner.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** 标签处理完的收尾：连续水平空白折叠成单空格并 trim。 */
+function foldVoiceSpacing(text: string): string {
+  return text.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+/** 剥离全部语气/拟声标签（含幻觉小写标签）只留纯台词；`[AI]` / `[OK]` / `[GPT-5]` / `[m:123]` 等非标签方括号原样保留。 */
+export function stripVoiceTags(text: string): string {
+  return foldVoiceSpacing(
+    text.replace(VOICE_TAG_RE, (whole: string, inner: string) =>
+      QWEN_TTS_ALL_TAGS.has(normalizeTagInner(inner)) || HALLUCINATED_TAG_RE.test(inner) ? "" : whole),
+  );
+}
+
+/** qwen-tts 专用清洗：官方标签归一化为 `[小写单空格]` 保留给百炼，幻觉小写标签剔除，其余原样保留。 */
+export function sanitizeQwenTtsText(text: string): string {
+  return foldVoiceSpacing(
+    text.replace(VOICE_TAG_RE, (whole: string, inner: string) => {
+      const norm = normalizeTagInner(inner);
+      if (QWEN_TTS_ALL_TAGS.has(norm)) return `[${norm}]`;
+      return HALLUCINATED_TAG_RE.test(inner) ? "" : whole;
+    }),
+  );
+}
+
+/**
+ * 全局 voiceHotFix 与单音色 voices.<人格>.hotFix 按表浅合并（音色表同词覆盖全局表）；
+ * trim 后为空的词条丢弃，两张表都空返回 undefined（不挂空子对象）。
+ */
+export function mergeVoiceHotFix(globalHotFix?: QwenTtsHotFix, voiceHotFix?: QwenTtsHotFix): QwenTtsHotFix | undefined {
+  const mergeSection = (...tables: Array<Readonly<Record<string, string>> | undefined>): Record<string, string> | undefined => {
+    const merged: Record<string, string> = {};
+    for (const table of tables) {
+      if (!table) continue;
+      for (const [key, value] of Object.entries(table)) {
+        const word = key.trim();
+        const fix = typeof value === "string" ? value.trim() : "";
+        if (word && fix && !UNSAFE_DICT_KEYS.has(word)) merged[word] = fix;
+      }
+    }
+    return Object.keys(merged).length > 0 ? merged : undefined;
+  };
+  const pronunciation = mergeSection(globalHotFix?.pronunciation, voiceHotFix?.pronunciation);
+  const replace = mergeSection(globalHotFix?.replace, voiceHotFix?.replace);
+  if (!pronunciation && !replace) return undefined;
+  return { ...(pronunciation ? { pronunciation } : {}), ...(replace ? { replace } : {}) };
+}
 
 export interface TtsConfig {
   /** 引擎类型：缺省为本地 gpt-sovits；云端 Qwen-Audio-TTS 填 qwen-tts。 */
@@ -43,6 +113,8 @@ export interface TtsConfig {
   language?: string;
   /** 风格控制指令（qwen-tts 可选；留空 = 保持原声复刻韵律）。 */
   instruction?: string;
+  /** qwen-tts 热修正（可选）：拼音纠音 pronunciation / 词替换 replace，透传为 input.hot_fix。 */
+  hotFix?: QwenTtsHotFix;
   /** 语速倍率（可选，0.5–2.0）：gpt-sovits 透传 speed，qwen-tts 透传 input.rate。 */
   speed?: number;
   /** 合成超时，默认 120 秒；模型切换另有较宽的控制请求上限。 */
@@ -215,6 +287,9 @@ async function synthesizeLocked(
   signal: AbortSignal | undefined,
   now: () => number,
 ): Promise<SynthResult> {
+  // gpt-sovits 不认百炼的语气/拟声标签：入口先全部剥离，只把纯台词送服务端；剥完为空 = 没有可念的台词
+  const spoken = stripVoiceTags(text);
+  if (!spoken) throw new Error("tts_empty");
   await ensureModel(config, state, signal, now);
   // 每次都设置参考音频：服务端是单例，不能依赖上一次请求留下的全局 refer 状态。
   await setReference(config, signal);
@@ -225,7 +300,7 @@ async function synthesizeLocked(
       refer_wav_path: config.referWav!.trim(),
       prompt_text: config.referText!.trim(),
       prompt_language: config.referLanguage?.trim() || "zh",
-      text,
+      text: spoken,
       text_language: textLanguage,
     };
     if (config.speed !== undefined) body["speed"] = config.speed;
@@ -249,7 +324,8 @@ async function synthesizeLocked(
     let bytes = await attempt("zh");
     if (bytes.length < 1024) {
       signal?.throwIfAborted();
-      console.error("[鱼缸] tts empty, retry:", bytes.length, "B /", text.length, "chars");
+      // 重试日志的台词长度按剥离标签后的纯台词算
+      console.error("[鱼缸] tts empty, retry:", bytes.length, "B /", spoken.length, "chars");
       bytes = await attempt("auto");
     }
     if (bytes.length < 1024) throw new Error("tts_empty");
@@ -354,6 +430,10 @@ async function synthesizeQwenTts(
   signal: AbortSignal | undefined,
   lookup: TtsDnsLookup,
 ): Promise<SynthResult> {
+  // 多引擎防念错：官方标签归一化为小写单空格写法保留给百炼；模型自造的表外纯小写英文标签剔除（否则会被念出来）；
+  // 剥完没有可念的台词即 tts_empty
+  const spoken = sanitizeQwenTtsText(text);
+  if (!stripVoiceTags(spoken)) throw new Error("tts_empty");
   const url = config.url.trim();
   const model = config.model?.trim();
   const voice = config.voice?.trim();
@@ -362,7 +442,7 @@ async function synthesizeQwenTts(
   if (!apiKey) throw new Error("tts_api_key_missing");
 
   const input: Record<string, unknown> = {
-    text,
+    text: spoken,
     voice,
     format: "wav",
     sample_rate: 24000,
@@ -370,6 +450,18 @@ async function synthesizeQwenTts(
   };
   if (config.speed !== undefined) input["rate"] = config.speed;
   if (config.instruction?.trim()) input["instruction"] = config.instruction.trim();
+  // 百炼热修正（拼音纠音 + 词替换）：按单键对象数组透传；两张表都空就不发 hot_fix 键（默认 payload 保持不变）
+  const hotFix = mergeVoiceHotFix(undefined, config.hotFix);
+  if (hotFix) {
+    const sections: Record<string, Array<Record<string, string>>> = {};
+    if (hotFix.pronunciation) {
+      sections["pronunciation"] = Object.entries(hotFix.pronunciation).map(([word, pinyin]) => ({ [word]: pinyin }));
+    }
+    if (hotFix.replace) {
+      sections["replace"] = Object.entries(hotFix.replace).map(([from, to]) => ({ [from]: to }));
+    }
+    input["hot_fix"] = sections;
+  }
 
   const attempt = async (): Promise<Buffer> => {
     signal?.throwIfAborted();
@@ -429,7 +521,7 @@ async function synthesizeQwenTts(
   let bytes = await attempt();
   if (bytes.length < 1024) {
     signal?.throwIfAborted();
-    console.error("[鱼缸] qwen-tts empty, retry:", bytes.length, "B /", text.length, "chars");
+    console.error("[鱼缸] qwen-tts empty, retry:", bytes.length, "B /", spoken.length, "chars");
     bytes = await attempt();
   }
   if (bytes.length < 1024) throw new Error("tts_empty");

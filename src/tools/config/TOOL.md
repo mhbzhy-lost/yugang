@@ -54,7 +54,8 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | browserEnabled | 布尔 | 热加载 | 隔离浏览器子代理总开关：缺省 false；true 时允许 browser 工具调度 Playwright 侧车，改完下一轮生效 |
 | browserMaxSteps | 数值 | 热加载 | 1–30 的整数（缺省 12），隔离浏览器子代理单次调用最大动作步数 |
 | browserMaxPerRound | 数值 | 热加载 | 1–5 的整数（缺省 2），单轮内允许调用 browser 工具的最大次数 |
-| voices | 对象 | 热加载 | 人格 → 语音配置（含点号人格名需整块设置），支持两种 engine：默认 `gpt-sovits`（单实例热切：`url`/`gptModel`/`sovitsModel`/`referWav`/`referText` 必填，`referLanguage` 默认 zh）或 `qwen-tts`（云端 SpeechSynthesizer：`engine: "qwen-tts"`、`url`/`model`/`voice` 必填，`provider` 默认 `qwen-token-plan-cn` 从 `config/auth.json` 读 key、`language` 默认 zh、`instruction` 可选）；两者均支持可选 `speed`（0.5–2）。严禁把 apiKey 写入 fish.config.json，缺字段会 fail closed |
+| voices | 对象 | 热加载 | 人格 → 语音配置（含点号人格名需整块设置），支持两种 engine：默认 `gpt-sovits`（单实例热切：`url`/`gptModel`/`sovitsModel`/`referWav`/`referText` 必填，`referLanguage` 默认 zh）或 `qwen-tts`（云端 SpeechSynthesizer：`engine: "qwen-tts"`、`url`/`model`/`voice` 必填，`provider` 默认 `qwen-token-plan-cn` 从 `config/auth.json` 读 key、`language` 默认 zh、`instruction` 可选、`hotFix` 可选即音色级热修正）；两者均支持可选 `speed`（0.5–2）。严禁把 apiKey 写入 fish.config.json，缺字段会 fail closed |
+| voiceHotFix | 对象 | 热加载 | qwen-tts 全局热修正表（所有 qwen-tts 音色共享，热生效，改完下一条语音即用新表）：只认两个键 `pronunciation`（词语 → 拼音，纠音，如 `{"露馅": "lou4 xian4"}`）与 `replace`（原词 → 合成前替换文本，如 `{"B站": "哔哩哔哩"}`），单表最多 200 条，键与值都必须是非空字符串；`{}` = 清空全局表；顶层出现其它键（含 apiKey / token）整块拒绝不落盘。单音色覆盖写在 `voices.<人格>.hotFix`（同词以音色表为准）；可点路径单词设置，如 `voiceHotFix.pronunciation.露馅` |
 | weeklyGroupId | 字符串 | 热加载 | 周报群号（纯数字），空串 = 不发；下次周报触发时按新值执行 |
 | thinking | 布尔 | 需重启 | 思考开关：false = 关思考，true = 该模型最低可用档。各 provider 的字段差异由 config/models.json 的 thinkingLevelMap 映射；关不掉时启动日志会告警 |
 | toolTimeoutSeconds | 数值 | 需重启 | 5–600，单次工具调用超时（秒） |
