@@ -1035,3 +1035,41 @@ test("阶段③ F-e287aef77e3a：模型用量已产生后最终出站抛错 → 
   assert.equal(fx.hostUsageLabels.length, 0, "宿主不重复记账");
   assert.equal(sharedCodingInFlight().has(CHAT), false);
 });
+
+
+// ───────────────────────── 派单宿主上下文信封（本轮引用 + 近期原话，同步抓取） ─────────────────────────
+test("dispatch_coding 上下文信封：quotedText 复用 RunCodingTurnInput.quoted（[引用消息] 块），recentMessages 走独立参考段；brief 绝不被信封污染", async () => {
+  let seen: RunCodingTurnInput | undefined;
+  const fx = makeFixture({
+    runner: async (input) => {
+      seen = input;
+      return okResult();
+    },
+  });
+  Object.assign(fx.deps, {
+    roundQuotedTextOf: (round: unknown) => (round === fx.round ? "甲: 这段代码在 https://example.comgist 有上下文" : undefined),
+    recentMessagesOf: () => ["乙: 他说的是 tokio 那段"],
+  });
+  const out = await runTool(fx, { task: "这段 Rust 为什么死锁？" });
+  assert.equal(out.isError, false);
+  await waitFor(() => fx.settles.length === 1, "派单收尾");
+  assert.equal(fx.enqueueInputs[0]!.brief, "这段 Rust 为什么死锁？", "在途简述只含主鱼写的 task");
+  assert.ok(seen, "runner 应被调用");
+  assert.equal(seen!.prompt, "这段 Rust 为什么死锁？", "prompt 绝不被信封污染");
+  assert.deepEqual(seen!.quoted, { text: "甲: 这段代码在 https://example.comgist 有上下文" }, "quotedText 复用 [引用消息] 块");
+  assert.deepEqual(seen!.recentMessages, ["乙: 他说的是 tokio 那段"]);
+});
+
+test("dispatch_coding 上下文信封：宿主未注入信封依赖时 RunCodingTurnInput 不带 quoted / recentMessages", async () => {
+  let seen: RunCodingTurnInput | undefined;
+  const fx = makeFixture({
+    runner: async (input) => {
+      seen = input;
+      return okResult();
+    },
+  });
+  await runTool(fx, { task: "算一下 1+1" });
+  await waitFor(() => fx.settles.length === 1, "派单收尾");
+  assert.equal(seen!.quoted, undefined);
+  assert.equal(seen!.recentMessages, undefined);
+});

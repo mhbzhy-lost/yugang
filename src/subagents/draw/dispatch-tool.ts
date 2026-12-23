@@ -44,6 +44,7 @@ import {
   type DrawSubagentResult,
 } from "./index.ts";
 import { DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES, probeDrawChannels } from "./tools.ts";
+import { snapshotDispatchContextEnvelope } from "../context-envelope.ts";
 
 export { DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES, type DrawDispatchMode } from "./tools.ts";
 
@@ -232,6 +233,14 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
         const text = say(CHAT_UNKNOWN_KEY);
         throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
       }
+      // 宿主上下文信封（本轮引用原文 + 近期原话）必须在同步阶段抓取（原轮收尾后轮级登记即清空）
+      const contextEnvelope = snapshotDispatchContextEnvelope({
+        chatKey,
+        round,
+        roundQuotedTextOf: deps.roundQuotedTextOf,
+        recentMessagesOf: deps.recentMessagesOf,
+      });
+
       let handle: ReturnType<typeof coordinator.enqueue>;
       try {
         handle = coordinator.enqueue({
@@ -268,6 +277,7 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
             refs,
             ...(aspectRatio !== undefined ? { aspectRatio } : {}),
             snapshot,
+            ...(contextEnvelope ? { contextEnvelope } : {}),
             signal: handle.signal,
             deps,
             deliverOutbound: deliver,

@@ -160,6 +160,7 @@ export interface ExecuteCodingTurnInput {
   readonly prompt: string;
   readonly ownImages?: readonly string[];
   readonly quoted?: CodingQuotedInput;
+  readonly recentMessages?: readonly string[];
   /**
    * 出站链接白名单的用户原话来源；派单入口必须显式传 `""`（主鱼写的 task 是模型文本，不作 URL 凭据），
    * 未传（`/coding` 直接命令）时按 `prompt` + `quoted.text` 回落。
@@ -266,6 +267,7 @@ export async function executeAndDeliverCodingTurn(
       ...(input.allowedUrlSourceText !== undefined ? { allowedUrlSourceText: input.allowedUrlSourceText } : {}),
       ...(input.ownImages && input.ownImages.length > 0 ? { ownImages: input.ownImages } : {}),
       ...(input.quoted ? { quoted: input.quoted } : {}),
+      ...(input.recentMessages && input.recentMessages.length > 0 ? { recentMessages: input.recentMessages } : {}),
       history: snapshot.messages,
       candidates: deps.candidatesOf(chatKey),
       models: deps.models,

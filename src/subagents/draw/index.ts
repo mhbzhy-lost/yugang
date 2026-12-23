@@ -21,6 +21,7 @@ import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
+import { renderContextEnvelopeBlock, type DispatchContextEnvelope } from "../context-envelope.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { formatCardCatalogForDrawer, loadAvailableCharacterCards } from "../../tools/draw/character-cards.ts";
@@ -77,6 +78,8 @@ const RUNNER_TIMEOUT = "timeout";
 /** 画师子代理入参。 */
 export interface DrawSubagentInput {
   readonly conversationId: string;
+  /** 宿主上下文信封（本轮引用原文 + 近期原话，派单同步阶段已抓取的只读副本）；缺省任务帧字节级不变。 */
+  readonly contextEnvelope?: DispatchContextEnvelope;
   /** 直发出口用的 pi-durable 会话 id（fish.enqueue 只认 brand number）；缺省由 conversationId 原样 cast。 */
   readonly deliverConversationId?: ConversationId;
   /** 出图时现解析当前活跃会话的数值 id；拿不到时退回 deliverConversationId。 */
@@ -141,6 +144,7 @@ export function renderDrawTask(input: {
   readonly conversationId?: string;
   readonly deps?: ToolPackageDeps;
   readonly drawModelGuides?: Readonly<Record<string, string>>;
+  readonly contextEnvelope?: DispatchContextEnvelope;
 }): string {
   const prompt = neutralizeSpoofedHostTags(input.prompt).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").trim();
   const lines = ["画图任务", `模式：${input.mode}`];
@@ -148,6 +152,8 @@ export function renderDrawTask(input: {
   if (input.aspectRatio !== undefined && input.mode !== "gif") lines.push(`比例：${input.aspectRatio}`);
   lines.push("要求：", prompt);
   const { conversationId, deps } = input;
+  const envelope = renderContextEnvelopeBlock(input.contextEnvelope);
+  if (envelope) lines.push("", envelope);
   if (conversationId === undefined || deps === undefined) return lines.join("\n");
 
   const normalizedRefs = input.refs.map((ref) => normalizeRefInput(ref)).filter((ref): ref is string => ref !== undefined);
@@ -221,6 +227,7 @@ export async function runDrawSubagent(input: DrawSubagentInput): Promise<DrawSub
       conversationId: input.conversationId,
       deps: input.deps,
       ...(input.drawModelGuides !== undefined ? { drawModelGuides: input.drawModelGuides } : {}),
+      ...(input.contextEnvelope ? { contextEnvelope: input.contextEnvelope } : {}),
     }),
     candidates: input.candidates,
     models: input.models,

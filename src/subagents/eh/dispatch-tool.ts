@@ -36,6 +36,7 @@ import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts
 import { parseEhGalleryUrl, parseEhReaderUrl } from "../../tools/eh_browse/parser.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import { buildOutboundFilePayloads, filterOutboundFiles } from "./outbound-files.ts";
+import { snapshotDispatchContextEnvelope, type DispatchContextEnvelope } from "../context-envelope.ts";
 import type { SubagentModelRef, SubagentStatus } from "../types.ts";
 import { EH_SUBAGENT_FAILURE_MAX, EH_SUBAGENT_KIND, EH_SUBAGENT_TIMEOUT_MS, runEhSubagent, type EhSubagentResult } from "./index.ts";
 
@@ -172,9 +173,10 @@ export async function executeEhDispatch(
 
   // 4. 轮次快照：原请求消息 id 只为回注轮引用，拿不到不拒单
   let originMsgId: number | string | undefined;
+  let round: unknown;
   try {
     const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
-    const round = live?.run?.inputs?.[0];
+    round = live?.run?.inputs?.[0];
     const messageId = round !== undefined ? deps.triggerOf?.(round)?.messageId : undefined;
     if (typeof messageId === "number" || typeof messageId === "string") originMsgId = messageId;
   } catch {
@@ -189,6 +191,9 @@ export async function executeEhDispatch(
     const text = say(CHAT_UNKNOWN_KEY);
     throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
   }
+  // 5b. 宿主上下文信封（本轮引用原文 + 近期原话）必须在同步阶段抓取（原轮收尾后轮级登记即清空）；EH 管家只经 eh_browse 出网，不脱敏 EH 链接
+  const contextEnvelope = snapshotDispatchContextEnvelope({ chatKey, round, roundQuotedTextOf: deps.roundQuotedTextOf, recentMessagesOf: deps.recentMessagesOf });
+
   let handle: ReturnType<typeof coordinator.enqueue>;
   try {
     handle = coordinator.enqueue({
@@ -216,6 +221,7 @@ export async function executeEhDispatch(
         jobId,
         task,
         ...(url !== undefined ? { url } : {}),
+        ...(contextEnvelope ? { contextEnvelope } : {}),
         signal: handle.signal,
         deps,
         systemPrompt: bundle.systemPrompt,

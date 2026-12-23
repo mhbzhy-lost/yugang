@@ -59,6 +59,7 @@ import {
   type EhJobSettledEvent,
 } from "../eh/dispatch-tool.ts";
 import { RESEARCH_SUBAGENT_KIND, RESEARCH_SUBAGENT_TIMEOUT_MS, runResearchSubagent, type ResearchRoundSnapshot } from "./index.ts";
+import { snapshotDispatchContextEnvelope } from "../context-envelope.ts";
 import { probeResearchChannels, type ResearchKernelOptions } from "./tools.ts";
 
 /** args 静态类型：与 Spec §2.2 精确 Schema 一一对应（运行时 Schema 只有 manifest 这一份）。 */
@@ -294,6 +295,15 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
         persona: scope?.persona ?? "默认",
         chatKey,
       };
+      // 宿主上下文信封（本轮引用原文 + 近期原话）必须在同步阶段抓取（原轮收尾后轮级登记即清空）；
+      // 普通调研开 redactEhLinks：信封里的 EH 链接一律脱敏，严禁经信封流进有网浏览器
+      const contextEnvelope = snapshotDispatchContextEnvelope({
+        chatKey,
+        round,
+        roundQuotedTextOf: deps.roundQuotedTextOf,
+        recentMessagesOf: deps.recentMessagesOf,
+        redactEhLinks: true,
+      });
 
       // 5b. 本群视频池只读快照 → 任务期内存去重表（同群调研子代理的 bili_search 能看到本群已分享过的 BV 并标提示；
       //     宿主显式注入了 biliPool 时不覆盖）。必须在同步期读：原轮收尾后 api 即失效。
@@ -335,6 +345,7 @@ export function createDispatchResearchTool(manifest: ToolManifest, deps: Dispatc
             task,
             urls,
             snapshot,
+            ...(contextEnvelope ? { contextEnvelope } : {}),
             signal: handle.signal,
             deps,
             systemPrompt: bundle.systemPrompt,

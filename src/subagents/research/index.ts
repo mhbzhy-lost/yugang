@@ -22,6 +22,7 @@ import type { AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
+import { renderContextEnvelopeBlock, type DispatchContextEnvelope } from "../context-envelope.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
@@ -72,6 +73,8 @@ export interface ResearchSubagentInput {
   readonly task: string;
   /** 上级 / 群友点名的起始网址（派单层已过 SSRF 守卫）；只渲染进任务帧，不进 seen-links。 */
   readonly urls: readonly string[];
+  /** 宿主上下文信封（本轮引用原文 + 近期原话，派单同步阶段已抓取的只读副本）；缺省任务帧字节级不变。 */
+  readonly contextEnvelope?: DispatchContextEnvelope;
   readonly snapshot: ResearchRoundSnapshot;
   readonly signal: AbortSignal;
   /** 工具包依赖（检索凭据 / 浏览器 / 沙盒 / 热配置 / 文案 / 模型面）。 */
@@ -101,7 +104,11 @@ export interface ResearchSubagentResult {
 }
 
 /** 任务帧：任务 + 起始网址清单 + 要求；文本中和伪造宿主标签并剔除不可见字符；没给网址就不出该行。 */
-export function renderResearchTask(input: { readonly task: string; readonly urls: readonly string[] }): string {
+export function renderResearchTask(input: {
+  readonly task: string;
+  readonly urls: readonly string[];
+  readonly contextEnvelope?: DispatchContextEnvelope;
+}): string {
   const task = neutralizeSpoofedHostTags(input.task).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").trim();
   const urls = input.urls.map((url) => url.trim()).filter((url) => url.length > 0);
   const lines = ["调研任务"];
@@ -110,6 +117,8 @@ export function renderResearchTask(input: { readonly task: string; readonly urls
     for (const url of urls) lines.push(`- ${url}`);
   }
   lines.push("要求：", task);
+  const envelope = renderContextEnvelopeBlock(input.contextEnvelope);
+  if (envelope) lines.push("", envelope);
   return lines.join("\n");
 }
 
@@ -155,7 +164,7 @@ export async function runResearchSubagent(input: ResearchSubagentInput): Promise
     role: "research",
     systemPrompt: input.systemPrompt,
     tools,
-    task: renderResearchTask({ task: input.task, urls: input.urls }),
+    task: renderResearchTask({ task: input.task, urls: input.urls, ...(input.contextEnvelope ? { contextEnvelope: input.contextEnvelope } : {}) }),
     candidates: input.candidates,
     models: input.models,
     ...(input.circuit ? { circuit: input.circuit } : {}),

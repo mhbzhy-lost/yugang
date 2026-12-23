@@ -49,6 +49,7 @@ import type { OutboundPayload } from "../../tools/say-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../types.ts";
 import { enqueueOrMapError, logSubagentCrash, readCurrentRound, resolveDispatchChatKey, type DispatchSay } from "../dispatch-common.ts";
+import { snapshotDispatchContextEnvelope } from "../context-envelope.ts";
 
 /** args 静态类型：与 Schema 一一对应（运行时 Schema 只有 manifest 这一份）。 */
 export interface DispatchCodingArgs {
@@ -250,6 +251,9 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
         }
       }
 
+      // 5b. 宿主上下文信封（本轮引用原文 + 近期原话）：Coding 直通没有有网通用浏览器，EH 链接无需脱敏
+      const envelope = snapshotDispatchContextEnvelope({ chatKey, round, roundQuotedTextOf: deps.roundQuotedTextOf, recentMessagesOf: deps.recentMessagesOf });
+
       // 6. 共享单飞锁 → 入队（入队抛错必释锁）
       const trigger = deps.triggerOf?.(round);
       const anchorId = trigger?.messageId;
@@ -353,6 +357,9 @@ export function createDispatchCodingTool(manifest: ToolManifest, deps: DispatchC
             {
               chatKey,
               prompt: task,
+              // 宿主上下文信封：本轮引用原文复用 [引用消息] 块（只在同步阶段抓一次，原轮收尾后登记即清空）；近期原话走独立参考段。brief / prompt 绝不被信封污染
+              ...(envelope?.quotedText ? { quoted: { text: envelope.quotedText } } : {}),
+              ...(envelope?.recentMessages ? { recentMessages: envelope.recentMessages } : {}),
               // fail-closed：task 是主鱼写的模型文本，不作用户原话 URL 凭据；只有 search / browser 显式核验的 verifiedUrls 可出站
               allowedUrlSourceText: "",
               ...(refs.length > 0 ? { ownImages: refs } : {}),
