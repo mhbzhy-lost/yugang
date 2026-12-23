@@ -11,8 +11,11 @@
 | 聊天日志 | **原话簿**（按本地时区切日） | `var/chatlog/<YYYY-MM-DD>/qq_group_<群号>.jsonl` |
 | 上游决策器 / Planner | **群聊旁听裁判**（`engage.policy: "planner"`） | `agents/engage-planner/{system.md,tool.json}` + `src/engage-policy/`；独立角色 `models.planner`，绝不偷跑 `main` |
 | 是否开口的自判套话 | **开拍自判套话** | `prompt/scenes/group.md` 与 `personas/*/group.md` 严禁写「不必每条都回 / 沉默是默认」；`engage.md` 绝不进主鱼任何 system section |
-| 9 必填 + 2 可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、或 `short_ratio + long_ratio > 1` 直接拒启 |
-| 滑窗偏差闭环 | `computeStyleDrift` | `src/engage-policy/style-drift.ts`（文字冷启动 3 条、分布/多条冷启动 5 条、窗口 10 条、单拍最多 2 条封顶；仅对 `react/ask/chime` 触发篇幅/极短句/多条提示，`answer` 与 `riff` 豁免） |
+| 9 必填 + 5 正交可选键解析与强校验 | `parseEngageDoc` / `personaStyleProfileOf` | `src/prompt/engage-profile.ts` + `src/prompt/index.ts`；缺必填键、未知键、重复键、5 动作之和不为 1、`tiny_ratio > short_ratio`、或 `short_ratio/tiny_ratio + long_ratio > 1` 直接拒启；可选 `tiny_ratio`（≤5 字极短词）、`rhetoric_ratio`（评委腔上限）与 `metaphor_ratio`（比喻/设喻上限） |
+| 二维原声样板库 | `parsePersonaExamples` / `pickVoiceExamples` / `personaExamplesOf` | `src/prompt/examples.ts` + `src/prompt/index.ts`；`ALLOWED_PERSONA_FILES` 含 `examples.md`，启动强校验、绝不进主鱼 system section，自由拍经 FIFO 去重环轮换抽 ≤2 条进尾注 |
+| 鱼八股、三家族比喻与照抄检测 | `detectFishEightLegged` / `detectForcedMetaphor` / `isParrotingExample` | `src/egress/rhetoric.ts`；评委腔四特征与三家族比喻（`explicit_simile` 通用明喻 / `analogy_frame` 对仗设喻 / `domain_metaphor` 技术×厨房战场套路暗喻，前置豁免「好像/像这种/头像/燃尽/背锅」）唯一事实源 |
+| 出口单次软门禁包络 | `validateStyleEnvelope` / `RoundTrigger.styleEnvelope` | `src/egress/style-envelope.ts` + `src/tools/say-shared.ts` + `src/tools/say_words/tool.ts`；1-Strike Fail-Open、不扣 `SAY_ROUND_LIMIT`、私聊/`@` 必答轮与硬安全校验豁免（自由拍 `warm` 档亦受 `blockMetaphor` 约束）；`src/app/rounds.ts` 的 `triggerOf` 透传并合并 `skippedBacklog` 后的完整 `fresh` 原文刷进 `peerTexts` |
+| 零数字执行器与精简尾注闭环 | `computeAllowedPlannerMoves` / `scheduleBeatStylePlan` / `renderPlannerGuidance` | `src/engage-policy/style-drift.ts` + `src/engage-policy/guidance.ts`；动态克隆裁剪 `move.enum`，拍前尾注精简至 ~70–100 字无冲突电报信号（`move_*` 剥离拆条/表情包重复套话，`slot=tiny` 在有 `targetMsgId` 时自动省掉 `angle`） |
 | 招牌词防误杀 | `detectStyleHint` 白名单豁免 | `src/egress/style-hint.ts` + `src/app/rounds.ts`（经 `engagePolicy.allowedSignatureTokens` 放行预算内招牌词） |
 | 按需背景词条 | `[人设参考]` 混合召回 | `prompt/personas/<名>/lore.md`（`keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底，独立缓存 `var/persona-lore-vectors.json`，摘要/抽取/换页/防注入四处隔离） |
 | 刷新存量会话上下文 | **离线全量换页** | `scripts/compact-all.ts`（停鱼后在一次性容器执行，严禁双进程写 `var/fish.db`） |
@@ -23,7 +26,7 @@
 ### 仓内硬约束（守卫测试直接拦截）
 - `prompt/`（含子目录）**严禁出现任何 `.json`**；
 - **`persona.md` 瘦身硬上限 ≤ 1900 字**（`test/prompts.test.ts` 动静分离守卫，超出直接报错；厚重家史、战绩、外形穿搭须拆入 `lore.md`）；
-- 每人一目录 `prompt/personas/<人格名>/`（默认人格在 `prompt/personas/默认/`），`persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` 可选，孤儿目录、平铺旧文件、未知文件、空正文均拒启；
+- 每人一目录 `prompt/personas/<人格名>/`（默认人格在 `prompt/personas/默认/`），`persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` / `examples.md` 可选，孤儿目录、平铺旧文件、未知文件、空正文均拒启；
 - 改完任何 9 键数值，**必须同步更新 `test/engage-profile.test.ts` 的 9 份人格规格断言表**；未获用户拍板定稿前，暂不把该角色写入本文件第 2 节并标「已锁定」；
 - 改 `prompt/personas/<名>/group.md` 时注意 `test/prompts.test.ts` 的既有锚点断言（例如 `claude/group.md` 的 `/压住话痨本能/`），改完务必跑守卫单测。
 
@@ -35,6 +38,7 @@
 - **纯真人群友**（11,043 条，剔除 `大肥鱼/怀特/阿蓝/能工智人`）：P50 **9 字**（P90 = 25 字）、0 标点 **74.7%**、单句 **81.0%**、含逗号 **17.0%**、单条消息结束 **76.1%**；
 - **旧版鱼缸**（1,828 条）：P50 **42 字**（P25 = 33 字，连四分位都高于真人 P90）、0 标点 **0.3%**、含逗号 **99.1%**、3+ 子句 **86.9%**；
 - **关键洞察**：群里其它 15–17 字短机器人仍一眼 AI，根因不在字数，而在 **① 句句都是 `A，B` 完整锐评/抖机灵、零平实 `chime`/`ask`；② 复述眼前画面；③ 旁观评委站位而非参与者；④ 口癖高频刷屏**。
+- **两群 56 天 103,846 条原话簿的鱼八股实证锚点**：① **IQR 豆腐块效应**：旧鱼字数高度集中在窄带区间（缺少真人 2–8 字短反应与 30+ 字展开的自然张力）；② **禁逗号变夹空格反噬**：强禁逗号只把句子变成用空格拼接的豆腐块；③ **四子项倍数断层**：机器人在双引号拎原词、`这+名词`评委指点、强行造比喻、分段句首复读点评四类结构上的命中率显著高于真实群友，须通过 `rhetoric_ratio` 预算与软门禁定向切除，而非一刀切压字数。
 
 ### 2. 鱼缸既有主力人格已校准基准（防新角色撞车）
 
@@ -44,8 +48,9 @@
 | **grok** | 直球毒舌损友、吃瓜反讽 | 16 | 0.18 | `0.25 / 0.15 / 0.20 / 0.35 / 0.05` | 0.35 | `卧槽, 妈的, 草` |
 | **鲸鱼娘** | 嘴硬心软傲娇女仆、先硬后软护短 | 15 | 0.15 | `0.30 / 0.20 / 0.25 / 0.20 / 0.05` | 0.30 | `哼, 本鱼` |
 | **claude** | 外冷内热书卷姑娘、礼貌带冷幽默（已锁定） | 20 | 0.25 | `0.20 / 0.25 / 0.25 / 0.20 / 0.10` | 0.00 | *(无，靠语感辨识)* |
-| **gemini** | 可爱带点小恶魔猫娘 ↔ 利落 Carbon 双形态反差（首批试点 `short_ratio: 0.30` / `multi_msg_ratio: 0.45`） | 22 | 0.30 | `0.25 / 0.20 / 0.30 / 0.15 / 0.10` | 0.30 | `～, 喵, 诶, 嘿嘿, 哼哼` |
-| 其余 4 份 | 凯尔希（18/冷静长答）/ 长征机（18/征酱）/ qwen（20/小千千）/ 默认（16/本鱼） | 16–20 | 0.15–0.30 | 见 `prompt/personas/*/engage.md` | 0–0.15 | 见各 `engage.md` |
+| **gemini** | 可爱带点小恶魔猫娘 ↔ 利落 Carbon 双形态反差（已锁定，全 5 可选键 + 46 条 `examples.md`：`tiny 0.07 / short 0.25 / multi 0.40 / rhetoric 0.10 / metaphor 0.00`） | 20 | 0.25 | `0.22 / 0.20 / 0.30 / 0.18 / 0.10` | 0.25 | `～, 喵, 诶, 嘿嘿, 哼哼` |
+| **qwen** | 温雅笃定、护短带三分促狭的江南当家大小姐（已锁定，全 5 可选键 + 43 条 `examples.md`：`tiny 0.07 / short 0.25 / multi 0.40 / rhetoric 0.12 / metaphor 0.00`） | 20 | 0.25 | `0.20 / 0.20 / 0.30 / 0.20 / 0.10` | 0.25 | `本小姐, 小千千, 呀, 哟` |
+| 其余 3 份 | 凯尔希（18/冷静长答）/ 长征机（18/征酱）/ 默认（16/本鱼） | 16–18 | 0.15–0.30 | 见 `prompt/personas/*/engage.md` | 0–0.15 | 见各 `engage.md` |
 
 ### 3. 仓内多轮调优真实踩坑实录（禁止重踩）
 1. **禁逗号反噬**：曾在 `scenes/group.md` 写「少打/不打逗号」，导致三个人格 0 标点飙到 88–92%，在 50 字长句里用空格硬替逗号、读着像机翻 → 正解是**「人类常用发一条新短消息替代逗号，需要连贯表达时自然用标点」**；
@@ -65,7 +70,7 @@
 1. 经 `home-connect` MCP 的 `home_exec(target="mac")` 打包近 5–8 天 `~/yugang/var/chatlog/<day>/qq_group_*.jsonl` 到 `/tmp/chatlogs.tar.gz`，再用 `home_copy(target="mac", direction="get")` 拉到本地 scratch 目录解压；
    - **环境提示**：macmini 非交互 shell 的默认 `PATH` 不含 `/opt/homebrew/bin`（直接调 `node` 会报 `command not found`），远端优先用 `tar` / `python3`，需要 `node` 时先 `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"`；本机若无 `rg`，用 `grep -rnE` 兜底；
 2. **原话簿 JSONL 真实字段**：每行结构为 `{"at": 1797436881084, "chat": "qq:group:659976571", "from": "群友昵称", "text": "...", "kind": "in"}`——入站消息只认 `kind === "in"`，发言人字段名是 `from`（不是 `nickname`）；
-3. 按 5 类场景（角色提及/玩梗、熟领域/技术、开放提问、日常情绪/饮食、噪声拍）跨天均衡抽样拼成测试 JSONL（每拍封顶 10 条、剔除纯图片拍与机器人消息），至少准备 **1 份主场高相关语料（~20 拍）+ 1 份非主场日常语料（~18 拍）**；跨天拼拍时建议把相邻拍时间戳重排为均匀间隔（如每拍间隔 10 分钟），防止 Planner 误判每拍都在「冷场 1–2 天后破冰」。
+3. 按 5 类场景（角色提及/玩梗、熟领域/技术、开放提问、日常情绪/饮食、噪声拍）跨天均衡抽样拼成测试 JSONL（每拍封顶 10 条、剔除纯图片拍与机器人消息），至少准备 **1 份主场高相关语料（~20 拍）+ 1 份非主场日常语料（~18 拍）**；跨天拼拍重排相邻拍 `at` 为均匀间隔（如每拍 +10 分钟，防 Planner 误判每拍都在冷场一天后破冰）时，**必须保留原始 `eventAt` 字段**（`style:replay` 会用连续 `at` 驱动 Planner 滑窗，但用真实 `eventAt ?? at` 渲染主鱼看到的 `[当前时间]` 与旧消息 `[发送于…]` 标签，避免出现「半夜吃夜宵被标成早上八点四十」的时段错乱）。
 
 ---
 
@@ -94,9 +99,12 @@ npm run style:replay -- \
   --out /tmp/claude-r1.md
 
 # 线上真实表现红绿灯复查（本地或容器内只读扫描 chatlog + planner-log）
+# 输出含：逗号占比（纯观测）、评委修辞占比（单向红绿灯 + 四子项括注 引号/指点/比喻/复读）、
+# 以及从 planner-log 归因非 answer 拍 roundSpokeCounts 算出的多条率（计入 styleEvalLightSummary 总灯数）。
 npm run style:eval -- --days 2
 npm run style:eval -- --days 7 --group 659976571 --persona 鲸鱼娘
 ```
+`style:replay` 逐拍日志与 `--out` 报告新增执行器点火轨迹：`slot=<micro|single|burst|warm>`、`allowed=[...]`（发生枚举裁剪时）与 `gateRetry=<style_gate_*>`（发生 1-Strike 软门禁拦截自纠时），并在头部汇总 `极短 / 多条 / 修辞上限 / 原声条数`。
 
 ---
 

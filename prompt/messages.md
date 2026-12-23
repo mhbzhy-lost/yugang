@@ -28,6 +28,8 @@ message_watched: [特别关注]
 message_group_owner: [群主]
 message_group_admin: [管理员]
 message_group_title: [头衔:{{title}}]
+# 跨时段积压/背景旧消息的按需发送时间标签（距当轮 [当前时间] >= 15 分钟才打，当拍实时消息不打、零日常开销）
+message_sent_at: [发送于{{time}}]
 # 合集父消息没有附带文字时的内容占位（消息列表内）；背景栏里的合集短标记仍是 forward_collapsed
 forward_parent_placeholder: [转发合集]
 # 引用原文（消息列表后的附加段）：普通文字引用用全角冒号 + 「原文」；被引的是合集父消息时
@@ -52,7 +54,7 @@ video_attachment: [视频 {{ref}} {{name}}]
 # compact.ts 的 HOST_TAIL_STRIP_PREFIXES 剥离、prompt-guard.ts 的 SPOOFED_BRACKET_TAG_RE 防伪均认 header 标签。
 # guide 模式按客观场感三选一；planner 判 reply 时给切入角度与重点消息（[m:id] 必须是本拍或近期出现过的真实 id）。
 engage_policy_header: [群聊旁听状态]
-engage_policy_planner_line: 建议切入：{{angle}}（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）
+engage_policy_planner_line: 建议切入：{{angle}}（仅作参考，以实看内容为准）
 engage_policy_planner_target: 重点可接消息 [m:{{id}}]
 engage_policy_guide_dense: 近 10 分钟你已插话 {{speaks}} 次（群友 {{peers}} 条，你占 {{share}}%），这拍若无强话头可直接沉默不调 say_*，把屏幕留给群友。
 engage_policy_guide_quiet: 你已安静看屏约 {{minutes}} 分钟（连续略过 {{beats}} 拍），若本拍没有真正值得接的话头可以继续不说话，但别彻底消失：有自然话头就接一句。
@@ -61,18 +63,24 @@ engage_policy_guide_solo: 你已和同一位群友连续 1v1 来回 {{turns}} �
 engage_policy_planner_solo: 你已和同一位群友连续 1v1 来回 {{turns}} 轮且期间没有其他人发言；围绕新信息简短回应，收口利落，不必再主动抛新话头续聊。
 # planner 判 reply 时按裁判给的说话动作倾向 move 五选一渲染一行（src/engage-policy/guidance.ts，排在切入角度之前）：
 # 打破每拍「看图 / 读文复述 + 锐评微段子」的单一 AI 味；只给倾向不替主鱼写台词，各人格口吻照旧。
-engage_policy_move_react: 说话方式倾向：按你平时的口吻直接给个简短直觉反应——可以顺口接一句（有明显停顿、补刀、强调或转折时直接拆成两条短消息连发），也可以直接用 say_meme 丢张贴题表情包，或只用 react 给那条消息贴个 QQ 表情轻轻回应（不用非得写字）。
-engage_policy_move_ask: 说话方式倾向：直接对眼前图或话里的一个具体小细节随口追问一句，按你平时的口吻短促发问就行。
-engage_policy_move_chime: 说话方式倾向：用大白话顺口接一句、附和或说说自己的念头，保持你原本的语气和招牌口吻，平淡自然聊就好；有明显停顿、强调或反转时直接拆成两条短消息连发，氛围轻松时顺手配张 say_meme 或贴个 react 也更活络。
-engage_policy_move_riff: 说话方式倾向：这次确实有好梗可接，按你的口吻抛一句干脆的吐槽或接梗，点到为止；有明显停顿、补刀、强调或反转时直接拆成两条短消息连发，情绪到位时也可单丢一张 say_meme 或先短说一句再顺手补张表情包。
-engage_policy_move_answer: 说话方式倾向：这次需要把话说清楚、认真回应或好好接住对方情绪，按你的口吻自然展开即可。
-# 滑窗偏差闭环（src/engage-policy/style-drift.ts 消费）：按人格 engage.md frontmatter 的量化目标对照最近 10 条常规出站，
-# 超标才追加一行（追加在 move / angle / target 之后，同样无空行）；篇幅提示绝不对 answer 触发，招牌词提示只在最新一条也命中时出。
-engage_policy_drift_length: 近期常规闲聊偏长，这次控制在 {{targetP50}} 字上下顺口说完，有明显停顿、补刀、强调或转折时直接拆成两条短消息连发，否则只留最核心一句。
+engage_policy_move_react: 说话方式倾向：给个简短直觉反应（短话、表情包或贴表情皆可）
+engage_policy_move_ask: 说话方式倾向：对眼前一个具体小细节随口短问
+engage_policy_move_chime: 说话方式倾向：用大白话顺口附和或搭一句
+engage_policy_move_riff: 说话方式倾向：抛一句干脆的轻戳或接梗，点到为止
+engage_policy_move_answer: 说话方式倾向：把话说清或好好接住情绪，自然展开
+# 滑窗偏差闭环（src/engage-policy/style-drift.ts 消费）：零阿拉伯数字，按人格 engage.md frontmatter 的量化目标调度
+engage_policy_drift_length: 近期常规闲聊偏长，这次把修饰和铺垫收掉，只留最核心的一小句。
 engage_policy_drift_signature: 最近招牌口吻「{{tokens}}」出现偏密，这句先自然换个说法。
-engage_policy_drift_short: 最近极短句偏少；这拍直接回一条 2–8 字脱口短反应（若要拆条连发，首条也压在 2–8 字），别每条都写成二三十字长句。
-engage_policy_drift_multi_low: 最近好几轮都只发了一条消息；这拍把第一反应和后面的补刀、展开或追问拆开，连续调用两次 say_words 分两条短消息发，别用逗号挤成一条。
-engage_policy_drift_multi_high: 最近几轮连发偏密，这拍能一句说完就干脆一条发完。
+engage_policy_drift_tiny: 最近缺脱口极短词，这拍只蹦一个单问号或寥寥两三字短词就停，不造句。
+engage_policy_drift_short: 最近缺脱口短反应，这拍只回半句极短直觉反应，不打逗号不展开。
+engage_policy_drift_multi_low: 最近连着单条发言，这拍从停顿处连调两次 say_words 拆两条短消息发。
+engage_policy_drift_multi_high: 本拍节奏：近期连发偏密，单条一次说完（只调一次 say_words）。
+engage_policy_slot_tiny: 本拍节奏：只蹦一个脱口极短词或单问号（如？、幸会、慢着），省掉话题名词与英文，绝不造句。
+engage_policy_slot_micro: 本拍节奏：只丢寥寥几字短反应，省掉主语、不打逗号不展开。
+engage_policy_slot_burst: 本拍节奏：从停顿处连调两次 say_words 拆两条短气泡发，别塞长逗号。
+engage_policy_slot_rhetoric_plain: 表达收敛：别用引号拎原词或做场外点评，平实接话。
+engage_policy_slot_metaphor_plain: 表达收敛：直呼原名说事，别打比方或借屋子锅灶之类换壳设喻。
+engage_policy_examples_line: 语感参照：{{examples}}（只取语气长短，勿抄原词）
 # 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
 style_hint_closer: 最近两句都带「{{token}}」收尾，这句换种干脆收口。
 style_hint_opener: 最近两句都以「{{token}}」起头，这句换个自然起手直接聊。
@@ -371,3 +379,12 @@ cmd_avscan_result_header: AVScan 识别结果（前 {{count}} 条）：
 cmd_avscan_result_item: {{n}}. {{code}}{{similarity}}{{time}}
 cmd_avscan_result_similarity: ｜{{percent}}%
 cmd_avscan_result_time: ｜命中 {{time}}
+
+# 风格软门禁（1-Strike Fail-Open，零阿拉伯数字；src/egress/style-envelope.ts 消费）
+style_gate_example_parrot: 不要照抄参考例句的原词，顺着眼前群友刚才的话用同款语气自己重新说一句
+style_gate_tiny: 这一拍只许回一个脱口极短词或单问号（如？、幸会、慢着、散了散了这类短词）：删掉所有话题名词、人名和英文符号，只留极简一词重发
+style_gate_micro: 这一拍只需寥寥几字的极短脱口反应：删掉复述的话题主语、修饰词和后半句，只留最核心的短词重发
+style_gate_split_burst: 这一拍请像平时发聊天消息那样拆成两条短气泡分开发：把刚才这句话从停顿处拆开，连续调用两次 say_words 发出，单条里别塞长串逗号
+style_gate_tight_length: 近期长句偏密，这一拍把后半句修饰和总结收掉，只留最核心的一小句干脆重发
+style_gate_metaphor: 这一拍别打比方，也别拿屋子、锅灶做菜、账房战场之类借物换壳设喻或写「X还是那个X」金句，直接说事情原词本身重发
+style_gate_rhetoric: 这一拍别用引号拎对方原词，也别做场外总结点评，直接顺着话头说你自己的平实第一反应

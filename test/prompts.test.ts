@@ -14,7 +14,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { auditAgents, auditPrompts, loadAgentBundle, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, renderTemplate } from "../src/prompt/index.ts";
+import { auditAgents, auditPrompts, loadAgentBundle, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, personaExamplesOf, renderTemplate } from "../src/prompt/index.ts";
 import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
@@ -821,7 +821,7 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   // 同一护栏同步到裁判给主鱼的切入提示模板（engage_policy_planner_line）：angle 只是建议，实看事实优先
   assert.equal(
     loadPrompts(PROMPTS).messages["engage_policy_planner_line"],
-    "建议切入：{{angle}}（可参考结合眼前群聊自然接话，不须强行逐条回；若与你实看到的图片、视频或上文对话事实不符，直接以真实内容为准）",
+    "建议切入：{{angle}}（仅作参考，以实看内容为准）",
   );
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
@@ -917,15 +917,25 @@ test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进
     writeFileSync(join(linked, "persona.md"), "你是软链进来的人格。");
     writeFileSync(join(linked, "group.md"), "## 软链人格在群里\n- 一句\n\n## 攻防\n- 不主动攻击");
     writeFileSync(join(linked, "engage.md"), "软链人格的开口策略：有话头就接。");
+    writeFileSync(join(linked, "examples.md"), "## micro · react\n- 倒也是\n\n## single · chime\n- 软链原声样本绝不进主鱼系统层\n");
     symlinkSync(linked, join(dir, "personas", "软链人格"), "dir");
     let loaded = loadPrompts(dir);
     assert.equal(loaded.personas["软链人格"]?.body, "你是软链进来的人格。");
     assert.equal(loaded.personas["软链人格"]?.scenes?.group, "## 软链人格在群里\n- 一句\n\n## 攻防\n- 不主动攻击");
     assert.equal(personaEngageOf(loaded, "软链人格"), "软链人格的开口策略：有话头就接。");
+    assert.equal(personaExamplesOf(loaded, "软链人格")?.entries.length, 2);
     const audited = auditPrompts(dir).map((f) => f.file);
-    for (const file of ["personas/软链人格/persona.md", "personas/软链人格/group.md", "personas/软链人格/engage.md"]) {
+    for (const file of ["personas/软链人格/persona.md", "personas/软链人格/group.md", "personas/软链人格/engage.md", "personas/软链人格/examples.md"]) {
       assert.ok(audited.includes(file), `auditPrompts 漏了软链人格目录里的 ${file}`);
     }
+    // 软链白名单文件 examples.md 同样加载进 personaExamples 并进审查清单
+    const sharedExamples = join(outside, "shared-examples.md");
+    writeFileSync(sharedExamples, "## micro · react\n- 共享原声样本\n");
+    rmSync(join(linked, "examples.md"));
+    symlinkSync(sharedExamples, join(linked, "examples.md"), "file");
+    loaded = loadPrompts(dir);
+    assert.equal(personaExamplesOf(loaded, "软链人格")?.byTierMove["micro:react"]?.[0]?.bubbles[0], "共享原声样本");
+    assert.ok(auditPrompts(dir).some((f) => f.file === "personas/软链人格/examples.md"));
     // 白名单文件本身是软链（多个人格共用一份 engage.md）也照常加载并进审查清单
     const shared = join(outside, "shared-engage.md");
     writeFileSync(shared, "共用的开口策略。");
@@ -1261,9 +1271,31 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   mkdirSync(testPersonaDir, { recursive: true });
   writeFileSync(join(testPersonaDir, "persona.md"), "你是试作人格。\n");
   writeFileSync(join(testPersonaDir, "lore.md"), "## 来历\nkeys: 试作来历\n用于校验加载。\n");
+  writeFileSync(join(testPersonaDir, "examples.md"), "## micro · react\n- 绝不泄漏原声\n\n## warm · answer\n- 这是一条足够长的试作回答原声样本，专门用来验证它绝对不会泄漏进任何主鱼系统提示词链路。\n");
   const loadedNamed = loadPrompts(dir);
   assert.equal(loadedNamed.personas["试作"]?.lore?.length, 1);
   assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/lore.md"));
+  assert.equal(personaExamplesOf(loadedNamed, "试作")?.entries.length, 2);
+  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/examples.md"));
+  // examples.md 绝不拼入主鱼全链路 system prompt（群聊 free / legacy 与私聊）
+  const namedBook = loadedNamed.personas["试作"]!;
+  const namedChains = [
+    sceneTextOf(loadedNamed.scenes.group, namedBook.scenes?.group, "free"),
+    sceneTextOf(loadedNamed.scenes.group, namedBook.scenes?.group, "legacy"),
+    sceneTextOf(loadedNamed.scenes.private, namedBook.scenes?.private, "free"),
+  ];
+  for (const scene of namedChains) {
+    const full = [loadedNamed.runtime, loadedNamed.ops, loadedNamed.people, namedBook.body, scene, loadedNamed.conduct.groupStandard, loadedNamed.conduct.groupUncensored].join("\n\n");
+    for (const ex of personaExamplesOf(loadedNamed, "试作")!.entries) {
+      for (const bubble of ex.bubbles) {
+        assert.equal(full.includes(bubble), false, `examples.md 气泡「${bubble}」泄漏进了主鱼 system prompt`);
+      }
+    }
+  }
+  // 非法 examples.md 启动直接抛错
+  writeFileSync(join(testPersonaDir, "examples.md"), "## micro · react\n- 这一条超过十个字肯定要拒启\n");
+  assert.throws(() => loadPrompts(dir), /personas\/试作\/examples\.md/);
+  rmSync(join(testPersonaDir, "examples.md"));
 
   // 非法 lore.md（带 opener / 缺 keys / 空词表 / 单字词 / 空正文）均抛错
   writeFileSync(join(testPersonaDir, "lore.md"), "---\nopener: hi\n---\n## 节\nkeys: 合法\n正文\n");
@@ -1280,23 +1312,28 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   rmSync(defaultLorePath);
 });
 
-test("表情与特别关注表达意愿提升：engage_policy_move_* / scenes/group.md / say_voice TOOL.md 保持正向引导且不丢拆条连发", () => {
+test("精简动作尾注与表情/拆条正交分工：engage_policy_move_* 只留简短动作本质不捆绑拆条（防与 tiny/multi_high 互搏），拆条与表情引导落回 scenes/group.md 与 slot_burst/meme_dry", () => {
   const prompts = loadPrompts(PROMPTS);
-  const moveReact = prompts.messages["engage_policy_move_react"] ?? "";
-  const moveChime = prompts.messages["engage_policy_move_chime"] ?? "";
-  const moveRiff = prompts.messages["engage_policy_move_riff"] ?? "";
-  assert.match(moveReact, /say_meme/);
-  assert.match(moveReact, /react/);
-  assert.match(moveReact, /拆成两条短消息连发/);
-  assert.match(moveChime, /say_meme/);
-  assert.match(moveChime, /react/);
-  assert.match(moveChime, /拆成两条短消息连发/);
-  assert.match(moveRiff, /say_meme/);
-  assert.match(moveRiff, /拆成两条短消息连发/);
+  for (const key of [
+    "engage_policy_move_react",
+    "engage_policy_move_ask",
+    "engage_policy_move_chime",
+    "engage_policy_move_riff",
+    "engage_policy_move_answer",
+  ] as const) {
+    const line = prompts.messages[key] ?? "";
+    assert.ok(line.startsWith("说话方式倾向：") && [...line].length <= 36, `${key} 须保持精简（≤36 字）：${line}`);
+    assert.doesNotMatch(line, /拆成两条|连发/, `${key} 不得捆绑催拆条（拆条由 slot_burst / drift_multi_low 独立控制）`);
+  }
+  assert.match(prompts.messages["engage_policy_slot_burst"] ?? "", /拆两条短气泡/);
+  assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /say_meme/);
+  assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /react/);
 
   const group = prompts.scenes.group;
   assert.match(group, /say_meme/);
   assert.match(group, /react/);
+  assert.match(group, /拆成两条短消息/);
+  assert.match(group, /打比方|硬造明喻暗喻/);
   assert.doesNotMatch(group, /无需引用指定消息/, "特别关注语音句不再要求无需引用指定消息");
 
   const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");

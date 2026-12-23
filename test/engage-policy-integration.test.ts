@@ -630,6 +630,55 @@ test("stashSkippedShardItems / mergeSkippedShardItems：按 arrivalSeq / message
   assert.deepEqual(kept, rich, "跳拍条目必须是同一个完整对象（含 payload / replyIds）");
 });
 
+test("跳拍未读 30 分钟保鲜闸与 [发送于…] 协同：超过 30 分钟的隔夜跳拍消息淘汰不接茬，20 分钟内的旧跳拍补齐并打 [发送于…]", async () => {
+  const h = setupEngine();
+  const baseNow = Date.now();
+  const staleAt = baseNow - 8 * 3_600_000; // 8 小时前（隔夜夜宵）
+  const recentOldAt = baseNow - 20 * 60_000; // 20 分钟前（<=30m 保鲜，>=15m 打发送时间标签）
+  const freshAt = baseNow - 5_000; // 5 秒前（实时新拍）
+
+  // 纯函数边界：30m 内保留，>30m 淘汰
+  const atBoundary = baseNow - rounds.SKIPPED_SHARD_MAX_AGE_MS;
+  const pastBoundary = atBoundary - 1;
+  const q1 = rounds.stashSkippedShardItems(
+    [],
+    [
+      { ...shardItem(1, "超期 1ms"), at: pastBoundary },
+      { ...shardItem(2, "恰好 30m"), at: atBoundary },
+    ],
+    0,
+    10,
+  );
+  const m1 = rounds.mergeSkippedShardItems(q1, [{ ...shardItem(3, "本拍"), at: baseNow }], 0, 10);
+  assert.deepEqual(m1.map((x) => x.arrivalSeq), [2, 3], "超过 30 分钟淘汰，<=30 分钟保留");
+
+  // 端到端 submitShardRound：第 1 拍（8 小时前）skip → 第 2 拍（20 分钟前）skip → 第 3 拍（当前）allow
+  h.decisions.push({ action: "skip", mode: "planner", reason: "quiet_night" });
+  state.recent.set(CHAT, [{ ...recentEntry(1, "夜猫：我想夜宵"), at: staleAt }]);
+  await h.engine.submitShardRound(CHAT, [{ ...shardItem(1, "夜猫：我想夜宵"), at: staleAt }]);
+
+  h.decisions.push({ action: "skip", mode: "planner", reason: "still_watching" });
+  state.recent.set(CHAT, [
+    { ...recentEntry(1, "夜猫：我想夜宵"), at: staleAt },
+    { ...recentEntry(2, "早班：刚买完豆浆"), at: recentOldAt },
+  ]);
+  await h.engine.submitShardRound(CHAT, [{ ...shardItem(2, "早班：刚买完豆浆"), at: recentOldAt }]);
+  assert.equal(h.submissions.length, 0);
+
+  h.decisions.push({ action: "allow", mode: "planner", reason: "morning_greeting" });
+  state.recent.set(CHAT, [
+    { ...recentEntry(1, "夜猫：我想夜宵"), at: staleAt },
+    { ...recentEntry(2, "早班：刚买完豆浆"), at: recentOldAt },
+    { ...recentEntry(3, "群友：早安各位"), at: freshAt },
+  ]);
+  await h.engine.submitShardRound(CHAT, [{ ...shardItem(3, "群友：早安各位"), at: freshAt }]);
+  assert.equal(h.submissions.length, 1);
+  const content = h.contentOf(0);
+  assert.ok(!content.includes("我想夜宵"), "超过 30 分钟的隔夜跳拍消息绝不能并入清晨新拍");
+  assert.match(content, /\[m:m2\]\[发送于\d{2}:\d{2}(?:|\s.*)\] 群友2\(2\): 早班：刚买完豆浆/, "20 分钟前的未过期跳拍补齐并携带 [发送于…]");
+  assert.match(content, /\[m:m3\] 群友3\(3\): 群友：早安各位/, "5 秒内的本拍消息不带 [发送于…]");
+});
+
 test("submitShardRound 待补齐队列：freeBatchMax=50 > recentCap=30 时 45 条 skip + 5 条 allow 主鱼收到全部 50 条；超 freeBatchMax 截断保最新", async () => {
   const h = setupEngine();
   const item = (seq: number): EngageShardItem => shardItem(seq, `「消息${seq}」`);

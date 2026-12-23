@@ -24,13 +24,24 @@ import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
 import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
+import { parsePersonaExamples, type PersonaVoiceMatrix } from "./examples.ts";
 
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
+export {
+  VOICE_LENGTH_TIERS,
+  parsePersonaExamples,
+  pickVoiceExamples,
+  type PersonaVoiceExample,
+  type PersonaVoiceMatrix,
+  type PickedVoiceExamples,
+  type VoiceLengthTier,
+} from "./examples.ts";
 export {
   ENGAGE_PROFILE_KEYS,
   ENGAGE_PROFILE_OPTIONAL_KEYS,
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
+  TINY_MSG_THRESHOLD_CHARS,
   SIGNATURE_TOKENS_MAX,
   normalizeSignatureText,
   parseEngageDoc,
@@ -84,6 +95,8 @@ export interface PersonaBook {
    * 离线评测消费，绝不拼入主鱼任何 system section。engage.md 没写 frontmatter 时缺省（向后兼容）。
    */
   styleProfile?: PersonaStyleProfile;
+  /** 二维原声样板库：同目录 examples.md，绝不拼入主鱼任何 system section，仅在自由拍放行时对口抽样进尾注。 */
+  examples?: PersonaVoiceMatrix;
 }
 
 export interface PromptSet {
@@ -153,10 +166,15 @@ export interface PromptSet {
    * 可选字段是为了字面构造 PromptSet 的脚本零破坏。
    */
   readonly personaStyleProfiles?: Readonly<Record<string, PersonaStyleProfile>>;
+  /**
+   * 人格二维原声样板库（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/examples.md。
+   * 只经 personaExamplesOf() 给自由拍尾注抽样消费，绝不拼入主鱼任何 system section。
+   */
+  readonly personaExamples?: Readonly<Record<string, PersonaVoiceMatrix>>;
 }
 
 const DEFAULT_PERSONA_DIR = "默认";
-const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "lore.md", "engage.md"]);
+const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "lore.md", "engage.md", "examples.md"]);
 
 /**
  * 人格开口策略：`prompts.personaEngages[name]`，未登记的人格名或未给名回退默认人格，都没有则空串。
@@ -181,6 +199,17 @@ export function personaStyleProfileOf(prompts: PromptSet, name?: string): Person
 }
 
 /**
+ * 人格二维原声样板库：`prompts.personaExamples[name]`，未登记的人格名或未给名回退默认人格，都没有则 undefined。
+ * 调用方是自由拍尾注抽样；主鱼的 system prompt 装配不得使用它。
+ */
+export function personaExamplesOf(prompts: PromptSet, name?: string): PersonaVoiceMatrix | undefined {
+  const table = prompts.personaExamples;
+  if (!table) return undefined;
+  if (name !== undefined && Object.hasOwn(table, name)) return table[name];
+  return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] : undefined;
+}
+
+/**
  * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立子 Agent 从 `agentsRoot`（agents/）。
  * `agentsRoot` 缺省回落到 paths.ts 的 AGENTS_ROOT —— 只覆盖 promptRoot（测试/脚本把 prompt/ 拷到临时目录）时
  * 不会盲拼 `root/../agents`，也就不会因临时目录旁没有 agents/ 而报缺文件。
@@ -189,11 +218,14 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   const personaEngages: Record<string, string> = {};
   const personaStyleProfiles: Record<string, PersonaStyleProfile> = {};
+  const personaExamples: Record<string, PersonaVoiceMatrix> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
   if (defaultBook.styleProfile) personaStyleProfiles[DEFAULT_PERSONA_DIR] = defaultBook.styleProfile;
+  if (defaultBook.examples) personaExamples[DEFAULT_PERSONA_DIR] = defaultBook.examples;
   for (const [name, book] of Object.entries(personas)) {
     if (book.engage) personaEngages[name] = book.engage;
     if (book.styleProfile) personaStyleProfiles[name] = book.styleProfile;
+    if (book.examples) personaExamples[name] = book.examples;
   }
   return {
     root,
@@ -203,6 +235,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
     ...(Object.keys(personaEngages).length > 0 ? { personaEngages } : {}),
     ...(Object.keys(personaStyleProfiles).length > 0 ? { personaStyleProfiles } : {}),
+    ...(Object.keys(personaExamples).length > 0 ? { personaExamples } : {}),
     scenes: {
       group: read(join(root, "scenes", "group.md")),
       private: read(join(root, "scenes", "private.md")),
@@ -364,7 +397,7 @@ function loadAllPersonas(dir: string): { defaultBook: PersonaBook; personas: Rec
     if (entry.isFile()) {
       if (name.endsWith(".md") || name.endsWith(".json")) {
         throw new Error(
-          `personas/ 根目录不允许平铺文件「${name}」，请改为 personas/<名>/{persona.md,group.md,private.md,lore.md,engage.md}`,
+          `personas/ 根目录不允许平铺文件「${name}」，请改为 personas/<名>/{persona.md,group.md,private.md,lore.md,engage.md,examples.md}`,
         );
       }
       continue;
@@ -392,7 +425,7 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     if (entry?.isFile && (file.endsWith(".md") || file.endsWith(".json"))) {
       if (!ALLOWED_PERSONA_FILES.has(file)) {
         throw new Error(
-          `personas/${name}/ 包含未允许的文件「${file}」，只允许 persona.md / group.md / private.md / lore.md / engage.md`,
+          `personas/${name}/ 包含未允许的文件「${file}」，只允许 persona.md / group.md / private.md / lore.md / engage.md / examples.md`,
         );
       }
     }
@@ -426,6 +459,11 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     const engage = parseEngageDoc(read(engagePath), `personas/${name}/engage.md`);
     book.engage = engage.body;
     if (engage.profile) book.styleProfile = engage.profile;
+  }
+
+  const examplesPath = join(personaDir, "examples.md");
+  if (existsSync(examplesPath)) {
+    book.examples = parsePersonaExamples(read(examplesPath), `personas/${name}/examples.md`);
   }
   return book;
 }
@@ -548,7 +586,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
   const collectPersonaDir = (name: string): void => {
     const dir = join(personasDir, name);
     files.push(join("personas", name, "persona.md"));
-    for (const file of ["group.md", "private.md", "lore.md", "engage.md"]) {
+    for (const file of ["group.md", "private.md", "lore.md", "engage.md", "examples.md"]) {
       if (existsSync(join(dir, file))) files.push(join("personas", name, file));
     }
   };

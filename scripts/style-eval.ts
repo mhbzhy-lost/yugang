@@ -20,10 +20,18 @@ import { pathToFileURL } from "node:url";
 import { DATA_HOME, PLANNER_LOG_DIR, PROMPT_ROOT } from "../src/paths.ts";
 import { loadPrompts, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
 import { hitSignatureTokens, iqrRatioOf, medianOf, STYLE_DRIFT_MIN_SAMPLES } from "../src/engage-policy/style-drift.ts";
-import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS } from "../src/prompt/engage-profile.ts";
+import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS, TINY_MSG_THRESHOLD_CHARS } from "../src/prompt/engage-profile.ts";
 import { loadPlannerAuditRecords, plannerWindowDays } from "../src/engage-policy/audit-report.ts";
 import type { PlannerDecisionRecord, PlannerOutcomeRecord } from "../src/engage-policy/audit-log.ts";
 import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../src/engage-policy/types.ts";
+import {
+  detectFishEightLegged,
+  detectForcedMetaphor,
+  FISH_RHETORIC_KINDS,
+  METAPHOR_KINDS,
+  type FishRhetoricKind,
+  type MetaphorKind,
+} from "../src/egress/rhetoric.ts";
 import { sanitizeExternalText } from "../src/external/sanitize.ts";
 
 export const STYLE_EVAL_DEFAULT_DAYS = 7;
@@ -49,6 +57,8 @@ export interface StyleEvalSample {
   readonly zeroPunct: boolean;
   readonly move?: EngageReplyMove;
   readonly text: string;
+  /** 归因拍的群友原文（供 detectFishEightLegged 精确识别 quoted_echo / prefix_parrot）。 */
+  readonly peerTexts?: readonly string[];
 }
 
 export interface StyleMetric {
@@ -65,15 +75,22 @@ export interface StyleEvalGroup {
   readonly p50: StyleMetric;
   readonly long: StyleMetric;
   readonly zeroPunct: StyleMetric;
+  readonly commaRatio: StyleMetric;
   readonly singleParagraph: StyleMetric;
+  readonly rhetoric: StyleMetric;
+  readonly rhetoricBreakdown: Readonly<Record<FishRhetoricKind, number>>;
+  readonly metaphor: StyleMetric;
+  readonly metaphorBreakdown: Readonly<Record<MetaphorKind, number>>;
   /** move 归因样本数（分母）。 */
   readonly moveSamples: number;
   readonly moves: Readonly<Record<EngageReplyMove, StyleMetric>>;
   readonly signatureTokens: readonly string[];
   readonly signature: StyleMetric;
+  /** 可选：仅当人格声明 tinyRatio 时计算并渲染（≤5 字极短词占比，采用带硬下限的非对称红绿灯）。 */
+  readonly tinyRatio?: { readonly actual: number; readonly target: number };
   /** 可选：仅当人格声明 shortRatio 时计算并渲染。 */
   readonly shortRatio?: { readonly actual: number; readonly target: number };
-  /** 纯观测：仅当人格声明 shortRatio 时一并记录实测字数参差度（IQR 比），不作控制旋钮、无 target。 */
+  /** 纯观测：仅当人格声明 shortRatio 或 tinyRatio 时一并记录实测字数参差度（IQR 比），不作控制旋钮、无 target。 */
   readonly lengthIqrRatio?: number;
   /** 可选：仅当人格声明 multiMsgRatio 且提供了 roundSpokeCounts 时计算并渲染。 */
   readonly multiMsgRatio?: { readonly actual: number; readonly target: number; readonly burstMean: number };
@@ -282,17 +299,46 @@ export interface BeatAttribution {
   readonly persona?: string;
   readonly fromTs: number;
   readonly toTs: number;
+  readonly spokeCount: number;
+  readonly peerTexts?: readonly string[];
   readonly fingerprints: readonly string[];
 }
 
+const PENDING_PEER_TEXTS_MAX = 20;
+
 /**
  * 把 planner-log 的 decision / outcome 按 beatId 关联成「放行拍」：有 move / persona / 决策时刻 / 轮结束时刻 / 首句指纹，
- * 供 chatlog 出站行归因（文本指纹优先，时间窗兜底）。只收 spokeCount > 0 且非 error / aborted 的轮。
+ * 供 chatlog 出站行归因（指纹优先 + 时间窗约束，多气泡拍后续句时间窗兜底）。只收 spokeCount > 0 且非 error / aborted 的轮。
+ * 同时按 chatKey 时间升序补齐跳拍 backlog：skip 拍 items 暂存 pending（上限 20），allow 拍合并 pending + 本拍 items 后清空 pending。
  */
 export function buildBeatAttributions(records: readonly (PlannerDecisionRecord | PlannerOutcomeRecord)[]): Map<string, BeatAttribution> {
   const decisions = new Map<string, PlannerDecisionRecord>();
+  const orderedDecisions: PlannerDecisionRecord[] = [];
   for (const record of records) {
-    if (record.kind === "decision") decisions.set(record.beatId, record);
+    if (record.kind === "decision") {
+      decisions.set(record.beatId, record);
+      orderedDecisions.push(record);
+    }
+  }
+  orderedDecisions.sort((a, b) => a.ts - b.ts);
+  const pendingByChat = new Map<string, string[]>();
+  const mergedPeerTextsByBeat = new Map<string, string[]>();
+  for (const decision of orderedDecisions) {
+    const ownTexts = decision.items?.map((item) => item.text).filter((text) => text.length > 0) ?? [];
+    if (decision.action === "skip") {
+      if (ownTexts.length === 0) continue;
+      const pending = pendingByChat.get(decision.chatKey) ?? [];
+      pending.push(...ownTexts);
+      if (pending.length > PENDING_PEER_TEXTS_MAX) {
+        pending.splice(0, pending.length - PENDING_PEER_TEXTS_MAX);
+      }
+      pendingByChat.set(decision.chatKey, pending);
+    } else if (decision.action === "allow") {
+      const pending = pendingByChat.get(decision.chatKey);
+      const merged = pending && pending.length > 0 ? [...pending, ...ownTexts] : ownTexts;
+      pendingByChat.delete(decision.chatKey);
+      if (merged.length > 0) mergedPeerTextsByBeat.set(decision.beatId, merged);
+    }
   }
   const beats = new Map<string, BeatAttribution>();
   for (const record of records) {
@@ -300,26 +346,31 @@ export function buildBeatAttributions(records: readonly (PlannerDecisionRecord |
     if (record.status !== undefined && record.status !== "done") continue;
     const decision = decisions.get(record.beatId);
     if (decision === undefined) continue;
+    const peerTexts = mergedPeerTextsByBeat.get(record.beatId);
     beats.set(record.beatId, {
       chatKey: decision.chatKey,
       ...(decision.move !== undefined ? { move: decision.move } : {}),
       ...(decision.persona !== undefined ? { persona: decision.persona } : {}),
       fromTs: decision.ts,
       toTs: record.ts,
+      spokeCount: record.spokeCount,
+      ...(peerTexts !== undefined && peerTexts.length > 0 ? { peerTexts } : {}),
       fingerprints: record.firstSpoken !== undefined ? [fingerprintOf(record.firstSpoken)] : [],
     });
   }
   return beats;
 }
 
-/** 给一条 chatlog 出站行找归因拍：先按文本指纹（任意拍），再按时间窗（fromTs − 2s, toTs + 3s] 且该拍无指纹。 */
+/** 给一条 chatlog 出站行找归因拍：指纹与兜底均受时间窗 [fromTs − 2s, toTs + 3s] 约束；允许无指纹拍或多气泡拍后续句走时间窗归因。 */
 function attributeBeat(entry: ChatlogLine, beatsByChat: ReadonlyMap<string, BeatAttribution[]>, chatKey: string): BeatAttribution | undefined {
   const beats = beatsByChat.get(chatKey);
   if (!beats || beats.length === 0) return undefined;
+  const inWindow = (beat: BeatAttribution): boolean =>
+    entry.at >= beat.fromTs - 2_000 && entry.at <= beat.toTs + 3_000;
   const fp = fingerprintOf(entry.text);
-  const byPrint = beats.find((beat) => beat.fingerprints.some((x) => x.length > 0 && x === fp));
+  const byPrint = beats.find((beat) => inWindow(beat) && beat.fingerprints.some((x) => x.length > 0 && x === fp));
   if (byPrint) return byPrint;
-  return beats.find((beat) => beat.fingerprints.length === 0 && entry.at > beat.fromTs - 2_000 && entry.at <= beat.toTs + 3_000);
+  return beats.find((beat) => (beat.fingerprints.length === 0 || beat.spokeCount > 1) && inWindow(beat));
 }
 
 /** 把 chatlog 出站行变成样本（带 move 归因）。 */
@@ -339,6 +390,7 @@ export function buildStyleSamples(
       singleParagraph: singleParagraph(text),
       zeroPunct: zeroPunctuation(text),
       ...(beat?.move !== undefined ? { move: beat.move } : {}),
+      ...(beat?.peerTexts !== undefined && beat.peerTexts.length > 0 ? { peerTexts: beat.peerTexts } : {}),
       text,
     });
   }
@@ -379,6 +431,39 @@ export function lightOfRatio(actual: number, target: number | undefined): StyleM
   return { actual, target, light: diff <= 0.1 ? "green" : diff <= 0.2 ? "yellow" : "red" };
 }
 
+/**
+ * 极短词占比（`tiny_ratio`，如 5%–10%）：带硬下限保底的非对称红绿灯，防止通用 ±10% 容差让 0% 混成假绿灯——
+ *  - target === 0：退回 lightOfRatio；
+ *  - actual === 0 或 < target × 0.5：🔴（完全缺失极短脱口反应）；
+ *  - target × 0.5 ≤ actual < target：🟡（偏少）；
+ *  - target ≤ actual ≤ target + 0.12：🟢（既有活人脱口词，又不水群）；
+ *  - target + 0.12 < actual ≤ target + 0.22：🟡（偏碎）；
+ *  - actual > target + 0.22：🔴（坍缩为低质碎语刷屏）。
+ */
+export function lightOfTinyRatio(actual: number, target: number | undefined): StyleMetric {
+  if (target === undefined) return { actual, light: "none" };
+  if (target === 0) return lightOfRatio(actual, 0);
+  const eps = 1e-9;
+  let light: StyleLight;
+  if (actual <= 0 || actual < target * 0.5 - eps) light = "red";
+  else if (actual < target - eps) light = "yellow";
+  else if (actual <= target + 0.12 + eps) light = "green";
+  else if (actual <= target + 0.22 + eps) light = "yellow";
+  else light = "red";
+  return { actual, target, light };
+}
+
+/**
+ * 比喻占比（`metaphor_ratio`，单向上限，真实群友基线 ~0%–0.2%）：
+ *  - 未配置 target：仅观测实测值与三子项拆解（light = "none"）；
+ *  - actual ≤ target + 0.05：🟢（平实说事，偶有 1 条临界不误罚）；
+ *  - target + 0.05 < actual ≤ target + 0.12：🟡（比喻偏密）；
+ *  - actual > target + 0.12：🔴（AI 打比方/设喻癖明显）。
+ */
+export function lightOfMetaphorRatio(actual: number, target: number | undefined): StyleMetric {
+  return ratioMetric(actual, target, 0.05 + 1e-9, 0.12 + 1e-9);
+}
+
 export function evaluateStyleGroup(
   samples: readonly StyleEvalSample[],
   profile: PersonaStyleProfile | undefined,
@@ -390,7 +475,39 @@ export function evaluateStyleGroup(
   const p50 = medianOf(chars);
   const longRatio = chars.length === 0 ? 0 : chars.filter((n) => n > LONG_MSG_THRESHOLD_CHARS).length / chars.length;
   const zeroPunct = samples.length === 0 ? 0 : samples.filter((s) => s.zeroPunct).length / samples.length;
+  const commaRatio = samples.length === 0 ? 0 : samples.filter((s) => s.text.includes("，") || s.text.includes(",")).length / samples.length;
   const single = samples.length === 0 ? 0 : samples.filter((s) => s.singleParagraph).length / samples.length;
+  const rhetoricBreakdown: Record<FishRhetoricKind, number> = {
+    quoted_echo: 0,
+    demonstrative_judge: 0,
+    forced_simile: 0,
+    prefix_parrot: 0,
+  };
+  let rhetoricHits = 0;
+  for (const s of samples) {
+    const kind = detectFishEightLegged(s.text, s.peerTexts);
+    if (kind !== null) {
+      rhetoricHits += 1;
+      rhetoricBreakdown[kind] += 1;
+    }
+  }
+  const rhetoricActual = samples.length === 0 ? 0 : rhetoricHits / samples.length;
+  const rhetoric = ratioMetric(rhetoricActual, profile?.rhetoricRatio, 0.1, 0.2);
+  const metaphorBreakdown: Record<MetaphorKind, number> = {
+    explicit_simile: 0,
+    analogy_frame: 0,
+    domain_metaphor: 0,
+  };
+  let metaphorHits = 0;
+  for (const s of samples) {
+    const kind = detectForcedMetaphor(s.text, s.peerTexts);
+    if (kind !== null) {
+      metaphorHits += 1;
+      metaphorBreakdown[kind] += 1;
+    }
+  }
+  const metaphorActual = samples.length === 0 ? 0 : metaphorHits / samples.length;
+  const metaphor = lightOfMetaphorRatio(metaphorActual, profile?.metaphorRatio);
   const moved = samples.filter((s) => s.move !== undefined);
   const moves = {} as Record<EngageReplyMove, StyleMetric>;
   for (const move of ENGAGE_REPLY_MOVES) {
@@ -402,13 +519,19 @@ export function evaluateStyleGroup(
   const signature = samples.length === 0 || tokens.length === 0
     ? 0
     : samples.filter((s) => hitSignatureTokens(s.text, tokens)).length / samples.length;
+  const tinyRatio = profile?.tinyRatio !== undefined
+    ? {
+        actual: chars.length === 0 ? 0 : chars.filter((n) => n <= TINY_MSG_THRESHOLD_CHARS).length / chars.length,
+        target: profile.tinyRatio,
+      }
+    : undefined;
   const shortRatio = profile?.shortRatio !== undefined
     ? {
         actual: chars.length === 0 ? 0 : chars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length / chars.length,
         target: profile.shortRatio,
       }
     : undefined;
-  const lengthIqrRatio = profile?.shortRatio !== undefined ? iqrRatioOf(chars) : undefined;
+  const lengthIqrRatio = profile?.shortRatio !== undefined || profile?.tinyRatio !== undefined ? iqrRatioOf(chars) : undefined;
   const spokeCounts = (options.roundSpokeCounts ?? []).filter((n) => n > 0);
   const multiMsgRatio = profile?.multiMsgRatio !== undefined && spokeCounts.length > 0
     ? {
@@ -425,7 +548,12 @@ export function evaluateStyleGroup(
     p50: lightOfP50(p50, profile?.lengthP50),
     long: ratioMetric(longRatio, profile?.longRatio, 0.1, 0.2),
     zeroPunct: { actual: zeroPunct, light: "none" },
+    commaRatio: { actual: commaRatio, light: "none" },
     singleParagraph: { actual: single, light: "none" },
+    rhetoric,
+    rhetoricBreakdown,
+    metaphor,
+    metaphorBreakdown,
     moveSamples: moved.length,
     moves,
     signatureTokens: tokens,
@@ -433,6 +561,7 @@ export function evaluateStyleGroup(
     signature: profile === undefined || tokens.length === 0
       ? { actual: signature, light: "none" }
       : lightOfRatio(signature, profile.signatureRatio),
+    ...(tinyRatio !== undefined ? { tinyRatio } : {}),
     ...(shortRatio !== undefined ? { shortRatio } : {}),
     ...(lengthIqrRatio !== undefined ? { lengthIqrRatio } : {}),
     ...(multiMsgRatio !== undefined ? { multiMsgRatio } : {}),
@@ -483,7 +612,11 @@ export function evaluateStyleLogs(
       warnings.push(`${chatKey}：planner-log 里没有该群人格记录，按「${persona}」的目标评测`);
     }
     const samples = buildStyleSamples(byChat.get(chatKey) ?? [], chatKey, beatsByChat);
-    groups.push(evaluateStyleGroup(samples, profile, chatKey, persona));
+    const roundSpokeCounts = (beatsByChat.get(chatKey) ?? [])
+      .filter((beat) => beat.move !== "answer" && beat.spokeCount > 0)
+      .sort((a, b) => a.fromTs - b.fromTs)
+      .map((beat) => beat.spokeCount);
+    groups.push(evaluateStyleGroup(samples, profile, chatKey, persona, { roundSpokeCounts }));
   }
   if (groups.length === 0) warnings.push("窗口内没有任何常规出站或 Planner 记录");
   return {
@@ -521,9 +654,23 @@ export function renderStyleEvalReport(report: StyleEvalReport): string {
     out.push(row("P50 字数", g.p50, String));
     out.push(row(`>${LONG_MSG_THRESHOLD_CHARS}字占比`, g.long));
     out.push(row("0标点占比", g.zeroPunct));
+    out.push(row("逗号占比", g.commaRatio));
     out.push(row("单段占比", g.singleParagraph));
+    const breakdownTotal = FISH_RHETORIC_KINDS.reduce((sum, kind) => sum + g.rhetoricBreakdown[kind], 0);
+    const breakdownNote = breakdownTotal > 0
+      ? `（引号${g.rhetoricBreakdown.quoted_echo}/指点${g.rhetoricBreakdown.demonstrative_judge}/夸张${g.rhetoricBreakdown.forced_simile}/复读${g.rhetoricBreakdown.prefix_parrot}）`
+      : "";
+    out.push(`${row("评委修辞占比", g.rhetoric)}${breakdownNote}`);
+    const metaphorTotal = METAPHOR_KINDS.reduce((sum, kind) => sum + g.metaphorBreakdown[kind], 0);
+    const metaphorNote = metaphorTotal > 0
+      ? `（明喻${g.metaphorBreakdown.explicit_simile}/设喻${g.metaphorBreakdown.analogy_frame}/套路喻${g.metaphorBreakdown.domain_metaphor}）`
+      : "";
+    out.push(`${row("比喻占比", g.metaphor)}${metaphorNote}`);
     for (const move of ENGAGE_REPLY_MOVES) out.push(row(`${move} 占比${g.moveSamples < STYLE_DRIFT_MIN_SAMPLES ? "(样本不足)" : ""}`, g.moves[move]));
     out.push(row(`招牌词占比${g.signatureTokens.length > 0 ? `(${g.signatureTokens.join("/")})` : "(无)"}`, g.signature));
+    if (g.tinyRatio !== undefined) {
+      out.push(row(`极短词占比(≤${TINY_MSG_THRESHOLD_CHARS}字)`, lightOfTinyRatio(g.tinyRatio.actual, g.tinyRatio.target)));
+    }
     if (g.shortRatio !== undefined) {
       out.push(row(`极短句占比(≤${SHORT_MSG_THRESHOLD_CHARS}字)`, lightOfRatio(g.shortRatio.actual, g.shortRatio.target)));
     }
@@ -540,7 +687,18 @@ export function renderStyleEvalReport(report: StyleEvalReport): string {
 export function styleEvalLightSummary(report: StyleEvalReport): { green: number; yellow: number; red: number } {
   const summary = { green: 0, yellow: 0, red: 0 };
   for (const g of report.groups) {
-    for (const metric of [g.p50, g.long, g.signature, ...ENGAGE_REPLY_MOVES.map((m) => g.moves[m])]) {
+    const metrics: StyleMetric[] = [
+      g.p50,
+      g.long,
+      g.signature,
+      g.rhetoric,
+      g.metaphor,
+      ...ENGAGE_REPLY_MOVES.map((m) => g.moves[m]),
+      ...(g.tinyRatio !== undefined ? [lightOfTinyRatio(g.tinyRatio.actual, g.tinyRatio.target)] : []),
+      ...(g.shortRatio !== undefined ? [lightOfRatio(g.shortRatio.actual, g.shortRatio.target)] : []),
+      ...(g.multiMsgRatio !== undefined ? [lightOfRatio(g.multiMsgRatio.actual, g.multiMsgRatio.target)] : []),
+    ];
+    for (const metric of metrics) {
       if (metric.light === "green") summary.green += 1;
       else if (metric.light === "yellow") summary.yellow += 1;
       else if (metric.light === "red") summary.red += 1;

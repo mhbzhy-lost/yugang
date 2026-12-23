@@ -159,18 +159,25 @@ function moveLine(move: EngageReplyMove | undefined, messages: GuidanceMessages)
  */
 export function renderPlannerGuidance(
   snapshot: SocialStateSnapshot,
-  focus: { readonly angle?: string; readonly targetMsgId?: string; readonly move?: EngageReplyMove; readonly extraLines?: readonly string[] },
+  focus: {
+    readonly angle?: string;
+    readonly targetMsgId?: string;
+    readonly move?: EngageReplyMove;
+    readonly extraLines?: readonly string[];
+    /** 极短脱口词拍（slot=tiny）无条件省掉展开型 angle，避免诱导模型复述话题名词撞 5 字门禁。 */
+    readonly omitAngle?: boolean;
+  },
   messages: GuidanceMessages,
 ): string | undefined {
   try {
     const lines: (string | undefined)[] = [];
     lines.push(moveLine(focus.move, messages));
+    const targetMsgId = focus.targetMsgId !== undefined ? focus.targetMsgId.replace(/[^A-Za-z0-9_.:-]/g, "") : "";
     const angle = focus.angle !== undefined ? cleanPlannerLine(focus.angle, PLANNER_ANGLE_MAX) : "";
-    if (angle) {
+    if (angle && focus.omitAngle !== true) {
       const template = messages["engage_policy_planner_line"];
       lines.push(template ? renderTemplate(template, { angle }) : undefined);
     }
-    const targetMsgId = focus.targetMsgId !== undefined ? focus.targetMsgId.replace(/[^A-Za-z0-9_.:-]/g, "") : "";
     if (targetMsgId) {
       const template = messages["engage_policy_planner_target"];
       lines.push(template ? renderTemplate(template, { id: targetMsgId }) : undefined);

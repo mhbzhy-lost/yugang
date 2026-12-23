@@ -71,6 +71,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "news",
   "compact",
   "voices",
+  "voiceHotFix",
   "drawRemote",
   "slang",
   "asr",

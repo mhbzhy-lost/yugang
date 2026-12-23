@@ -174,6 +174,7 @@ export interface SubmitRoundInput {
     kind?: RoundKind;
     browseWindow?: string;
     browseTopic?: string;
+    readonly styleEnvelope?: import("../egress/style-envelope.ts").BeatEgressEnvelope;
   };
   reply: boolean;
   /** 入站剥离的 pos: / neg: 直通段（burst / shard 多条已合并），仅画图工具消费。 */
@@ -218,8 +219,12 @@ export interface SubmitRoundInput {
   registerInFlight?: boolean;
   /** 自由拍策略闸的决策 beatId（gateShardBeat 透传）：轮结束时随 onRoundFinished 回报，供审计关联「放行 → 是否开口」。 */
   policyBeatId?: string;
+  /** 本拍群友原文（供轮回报风格样本精确识别 quoted_echo / prefix_parrot）。 */
+  peerTexts?: readonly string[];
   /** 是否为必答轮（控制零出口补跑）：私聊为 true，群聊 flushBurst 严格传 burst.mustAnswer（只有真 @ 才补跑）。 */
   mustAnswer?: boolean;
+  /** 本轮统一参考墙钟（毫秒）：确保 [当前时间] 与单条消息 [发送于…] 使用同一时刻快照。 */
+  roundNow?: number;
 }
 
 export interface RoundEngineDeps {
@@ -258,12 +263,32 @@ export interface RoundEngine {
  * 合集父消息（hasForward）不补（裁判旁白不收合集）；没有 arrivalSeq 的旧流水无法证明未读，不补；
  * 与 fresh 同 arrivalSeq / 同 messageId 的条目视为已在本拍，不重复。
  */
+/** 自由拍跳拍未读消息的最大保鲜时长（30 分钟）：超过此陈旧度的 skip 消息不再并入新拍接茬，防止跨夜把半夜旧话当清晨新话接。 */
+export const SKIPPED_SHARD_MAX_AGE_MS = 30 * 60_000;
+
+function latestMessageAtOf(items: readonly { readonly at?: number }[]): number | undefined {
+  let max: number | undefined;
+  for (const item of items) {
+    if (typeof item.at === "number" && Number.isFinite(item.at) && (max === undefined || item.at > max)) {
+      max = item.at;
+    }
+  }
+  return max;
+}
+
+function isStaleSkippedMessage(at: number | undefined, refNow: number | undefined, maxAgeMs: number): boolean {
+  return refNow !== undefined && typeof at === "number" && Number.isFinite(at) && refNow - at > maxAgeMs;
+}
+
 export function mergeSkippedRecentItems(
   recent: readonly RecentChatMessage[],
   fresh: readonly EngageShardItem[],
   seenSeq: number,
   maxItems: number,
+  options?: { readonly now?: number; readonly maxAgeMs?: number },
 ): EngageShardItem[] {
+  const refNow = options?.now ?? latestMessageAtOf(fresh);
+  const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
   let minFreshSeq: number | undefined;
   for (const item of fresh) {
     if (item.arrivalSeq !== undefined && (minFreshSeq === undefined || item.arrivalSeq < minFreshSeq)) minFreshSeq = item.arrivalSeq;
@@ -278,6 +303,7 @@ export function mergeSkippedRecentItems(
     if (line.hasForward === true) continue;
     if (freshSeqs.has(seq)) continue;
     if (line.messageId !== undefined && freshMsgIds.has(String(line.messageId))) continue;
+    if (isStaleSkippedMessage(line.at, refNow, maxAgeMs)) continue;
     skipped.push({
       arrivalSeq: seq,
       ...(line.messageId !== undefined ? { messageId: line.messageId } : {}),
@@ -309,7 +335,10 @@ export function stashSkippedShardItems(
   items: readonly EngageShardItem[],
   seenSeq: number,
   maxItems: number,
+  options?: { readonly now?: number; readonly maxAgeMs?: number },
 ): EngageShardItem[] {
+  const refNow = options?.now ?? latestMessageAtOf(items);
+  const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
   const knownSeqs = new Set<number>();
   const knownIds = new Set<string>();
   const merged: EngageShardItem[] = [];
@@ -320,6 +349,7 @@ export function stashSkippedShardItems(
   };
   for (const item of queue) {
     if (item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq) continue;
+    if (isStaleSkippedMessage(item.at, refNow, maxAgeMs)) continue;
     push(item);
   }
   for (const item of items) {
@@ -337,11 +367,15 @@ export function mergeSkippedShardItems(
   incoming: readonly EngageShardItem[],
   seenSeq: number,
   maxItems: number,
+  options?: { readonly now?: number; readonly maxAgeMs?: number },
 ): EngageShardItem[] {
+  const refNow = options?.now ?? latestMessageAtOf(incoming);
+  const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
   const incomingSeqs = new Set(incoming.flatMap((item) => (item.arrivalSeq !== undefined ? [item.arrivalSeq] : [])));
   const incomingIds = new Set(incoming.flatMap((item) => (item.messageId !== undefined ? [String(item.messageId)] : [])));
   const backlog = queue.filter((item) =>
     !(item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq)
+    && !isStaleSkippedMessage(item.at, refNow, maxAgeMs)
     && !(item.arrivalSeq !== undefined && incomingSeqs.has(item.arrivalSeq))
     && !(item.messageId !== undefined && incomingIds.has(String(item.messageId))));
   const fresh = incoming.filter((item) => item.arrivalSeq === undefined || item.arrivalSeq > seenSeq);
@@ -574,7 +608,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       await absorbSecrets(conv);
 
-      const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages);
+      const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages, input.roundNow);
       // 回注轮（subagent_result）帧里自带结论，四类媒体/链接提示与 GIF 收图提示一律关闭；[外链提示] 仅群聊轮输出
       const isSubagentResult = roundKind === "subagent_result";
       const isGroup = isGroupChatKey(chatKey);
@@ -639,6 +673,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
+          ...(trigger.styleEnvelope !== undefined ? { styleEnvelope: trigger.styleEnvelope } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
@@ -1041,6 +1076,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
             spokeCount: spokenTexts.length,
             spokenTexts,
+            ...(input.peerTexts !== undefined && input.peerTexts.length > 0 ? { peerTexts: input.peerTexts } : {}),
             // 轮结束状态：审计据此把「模型选择沉默」与「模型报错 / 轮前异常 / 被中止」分开，异常轮不计入 silent_allow
             status: roundStatus,
             // 自由拍放行轮带上策略决策 beatId，审计日志靠它把 decision 与 outcome 关联起来
@@ -1140,6 +1176,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const videoCtx = detectRoundVideoContext(
         orderByArrival([...background.map(({ quoted: _quoted, ...rest }) => rest), ...burst.messages]),
       );
+      const roundNow = Date.now();
       const roundContext = withContext(anchor, recentBucket, plan.messages, {
         master: masters,
         messages: fish.prompts.messages,
@@ -1150,6 +1187,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         imageNumbers: plan.numbers,
         gifFrames: plan.gifFrames,
         watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
+        now: roundNow,
       });
       let recentForward: ForwardAttachment | undefined;
       if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
@@ -1221,7 +1259,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(personaLoreHint ? { personaLoreHint } : {}),
         lookHint: plan.lookHint,
       }, fish.prompts.messages);
-      const now = Date.now();
+      const now = roundNow;
       const convId = String(conv.id);
       const actualPlatform = platformOfChatKey(anchor.chatKey);
       const hasWatchedSpeaker = burst.messages.some((m) =>
@@ -1263,6 +1301,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
         ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
         memory: { inbound: memoryInbound, speakers },
+        roundNow,
       });
       // 只按本轮实际覆盖的最大 arrivalSeq（burst 本体 + 注入背景）推进水位：
       // 更早被 answerContextSize 截断的旧消息序号更小，已自动落在水位之下；
@@ -1307,9 +1346,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     incoming: readonly EngageShardItem[],
     seenSeq: number,
     recentSnapshot: readonly RecentChatMessage[],
-  ): Promise<{ fresh: readonly EngageShardItem[]; policyGuidance: string | undefined; policyBeatId: string | undefined } | undefined> {
-    if (engagePolicy === undefined) return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined };
-    const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: Date.now() });
+  ): Promise<{
+    fresh: readonly EngageShardItem[];
+    policyGuidance: string | undefined;
+    policyBeatId: string | undefined;
+    policyStyleEnvelope: import("../egress/style-envelope.ts").BeatEgressEnvelope | undefined;
+  } | undefined> {
+    if (engagePolicy === undefined) {
+      return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined, policyStyleEnvelope: undefined };
+    }
+    const evalNow = Date.now();
+    const decision = await engagePolicy.evaluate({ chatKey, items: incoming, recent: recentSnapshot, now: evalNow });
     const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
     if (decision.action === "skip") {
       skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax));
@@ -1317,7 +1364,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
     const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], incoming, seenSeq, freeBatchMax);
     const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax);
-    return fresh.length === 0 ? undefined : { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId };
+    if (fresh.length === 0) return undefined;
+    // 合并跳拍 backlog 后用完整 fresh 原文刷新 styleEnvelope.peerTexts，防止漏检 backlog 里的 quoted_echo / prefix_parrot
+    const policyStyleEnvelope = decision.styleEnvelope !== undefined
+      ? { ...decision.styleEnvelope, peerTexts: fresh.map((m) => m.text) }
+      : undefined;
+    return { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId, policyStyleEnvelope };
   }
 
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void> {
@@ -1345,7 +1397,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const recentSnapshot = (recent.get(chatKey) ?? []).slice();
       const gated = await gateShardBeat(chatKey, convKey, incoming, seenSeq, recentSnapshot);
       if (gated === undefined) return "skipped";
-      const { fresh, policyGuidance, policyBeatId } = gated;
+      const { fresh, policyGuidance, policyBeatId, policyStyleEnvelope } = gated;
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();
@@ -1397,10 +1449,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           return { ...item, text };
         })
         : fresh;
+      const roundNow = Date.now();
       const shardPlatform = platformOfChatKey(chatKey);
       const list = renderOpenMessageList(renderFresh, fish.prompts.messages,
         (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
         (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
+        { referenceNow: roundNow },
       );
       const quoted = renderOpenQuotedText(fresh, fish.prompts.messages, imagePlan.numbers, imagePlan.gifFrames);
       const sections = [list];
@@ -1429,7 +1483,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
       // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
-      const now = Date.now();
+      const now = roundNow;
       const convId = String(conv.id);
       const hasWatchedSpeaker = fresh.some((item) =>
         !(shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId))
@@ -1457,7 +1511,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey,
         conv,
         content,
-        trigger: { mentionsBot: false, kind: "ambient" },
+        trigger: {
+          mentionsBot: false,
+          kind: "ambient",
+          ...(policyStyleEnvelope !== undefined ? { styleEnvelope: policyStyleEnvelope } : {}),
+        },
         reply: false,
         entryKind: MEMORY_ENGAGE_KIND,
         quoteIds: quoteIdsOf(fresh),
@@ -1473,6 +1531,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
         ...(policyBeatId !== undefined ? { policyBeatId } : {}),
         inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
+        peerTexts: fresh.map((m) => m.text),
+        roundNow,
       });
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。

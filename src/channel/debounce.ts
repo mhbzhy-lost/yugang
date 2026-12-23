@@ -410,6 +410,8 @@ export interface ContextOptions {
   imageNumbers?: ReadonlyMap<string, number>;
   /** GIF 路径 → 帧数（与 imageNumbers 配套，引用原文里渲染「·动图N帧」）。 */
   gifFrames?: ReadonlyMap<string, number>;
+  /** 当前轮参考时刻（毫秒）：距此 >= 15 分钟的背景/历史消息自动打 `[发送于…]` 标签；缺省不打。 */
+  now?: number;
 }
 
 /**
@@ -578,6 +580,7 @@ export function withContext(
         ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
         ...(quoteAuthor !== undefined ? { quotedAuthor: quoteAuthor } : {}),
         ...(quoteSelf ? { quotedAuthorIsSelf: true } : {}),
+        ...(line.at !== undefined ? { at: line.at } : {}),
       },
       seen: seenOf(line),
     });
@@ -599,6 +602,7 @@ export function withContext(
         ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
         ...(line.quoted ? { quoted: line.quoted } : {}),
         ...(line.forward ? { forward: line.forward } : {}),
+        ...(line.at !== undefined ? { at: line.at } : {}),
       },
       seen: seenOf(line),
     });
@@ -607,7 +611,14 @@ export function withContext(
   // 严格真实接收顺序（decisions §2）；旧流水没序号时 orderByArrival 保持原位
   //（背景在前、整组在后的保守序，与改版前一致）。
   const ordered = orderByArrival(slots);
-  const parts = [renderMessageList(ordered.map((slot) => slot.model), messages, "group")];
+  const parts = [
+    renderMessageList(
+      ordered.map((slot) => slot.model),
+      messages,
+      "group",
+      options.now !== undefined ? { referenceNow: options.now } : undefined,
+    ),
+  ];
   // 列表后附加段（decisions §5.9）：先全部引用原文，再合集附件（自带合集在前、
   // 被引合集在后）；最近合集补展开与图片段由宿主（flushBurst）接在最后。
   for (const slot of ordered) {

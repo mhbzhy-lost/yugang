@@ -8,6 +8,19 @@
 import type { RecentChatMessage } from "../channel/debounce.ts";
 import type { EngagePolicyMode } from "../fish-config.ts";
 import type { PersonaStyleProfile } from "../prompt/engage-profile.ts";
+import type { VoiceLengthTier } from "../prompt/examples.ts";
+
+/** 当拍动态出口风格软门禁包络（与 `src/egress/style-envelope.ts` 共享同一定义，保持干净类型闭包）。 */
+export interface BeatEgressEnvelope {
+  readonly tier: VoiceLengthTier;
+  readonly maxSegments?: number;
+  readonly maxChars?: number;
+  readonly splitBurstMinChars?: number;
+  readonly blockRhetoric?: boolean;
+  readonly blockMetaphor?: boolean;
+  readonly peerTexts?: readonly string[];
+  readonly forbidBubbles?: readonly string[];
+}
 
 /** 策略层可见的一条群聊消息：`RecentChatMessage` + 合集标记（合集父消息不进裁判的近期旁白）。 */
 export type PolicyChatMessage = RecentChatMessage & { readonly hasForward?: boolean };
@@ -63,6 +76,12 @@ export interface StyleSample {
   readonly text: string;
   /** 仅单轮拆成 ≥ 2 条合格短文本时附带：各条有效文本的码点数（单条时不挂该键，保既有形状）。 */
   readonly messageChars?: readonly number[];
+  /** 仅单轮拆成 ≥ 2 条合格短文本时附带：各条有效文本原文，供招牌词按气泡与末句精确统计。 */
+  readonly messageTexts?: readonly string[];
+  /** 仅该轮任一有效文本命中鱼八股四特征时为 true（未命中时省略键，保既有快照干净）。 */
+  readonly rhetoric?: boolean;
+  /** 仅该轮任一有效文本命中三家族比喻/设喻时为 true（未命中时省略键）。 */
+  readonly metaphor?: boolean;
 }
 
 export interface BotRoundEvent {
@@ -76,6 +95,8 @@ export interface BotRoundEvent {
   readonly spokeCount: number;
   /** 本轮真正入队出站的极简摘要（顺序即出站顺序）。 */
   readonly spokenTexts?: readonly string[];
+  /** 本拍群友原文（供风格样本精确检测 quoted_echo / prefix_parrot）。 */
+  readonly peerTexts?: readonly string[];
   /** 该轮 Planner 放行时的说话动作倾向（中间件按 beatId 回填后透传给 tracker，供滑窗风格样本记录）。 */
   readonly move?: EngageReplyMove;
   /** 自由拍放行时由 `submitRound` 透传的策略决策 `beatId`（@ 轮 / 自主浏览轮等非策略放行轮不带），供审计日志关联「放行 → 是否开口」。 */
@@ -129,6 +150,12 @@ export interface EngagePolicyDecision {
   readonly angle?: string;
   /** Planner 放行时给出的说话动作倾向（裁判未给 / 非 planner 放行时省略）。 */
   readonly move?: EngageReplyMove;
+  /** 宿主欠账调度选定的节奏档位（planner 放行时挂上）。 */
+  readonly scheduledSlot?: VoiceLengthTier;
+  /** 裁判当拍动态裁剪后的合法 move 集合（仅发生裁剪时挂上）。 */
+  readonly allowedMoves?: readonly EngageReplyMove[];
+  /** 挂给自由拍 `RoundTrigger` 的当拍动态出口风格包络（1-Strike Fail-Open 软门禁消费）。 */
+  readonly styleEnvelope?: BeatEgressEnvelope;
   /** 本拍唯一 ID（空拍 `empty_beat` 不分配）：决策审计 `decision` 记录与放行后轮回报 `outcome` 记录靠它关联。 */
   readonly beatId?: string;
 }

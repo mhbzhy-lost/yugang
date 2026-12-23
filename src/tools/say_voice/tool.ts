@@ -11,7 +11,7 @@ import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf } from "../../egress/ledger.ts";
-import { synthesizeToMedia } from "../../tts.ts";
+import { stripVoiceTags, synthesizeToMedia } from "../../tts.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -25,6 +25,8 @@ interface SayVoiceArgs {
 
 /** 语音单条上限（字）：超长以 tool 错误拒绝，长的内容用文字说。 */
 const VOICE_MAX_CHARS = 200;
+/** 含语气/拟声标签的原文硬顶（字）：标签不计入 200 字台词额度，但原文仍要有顶，防拿标签刷长度。 */
+const VOICE_MAX_RAW_CHARS = 260;
 
 /** 依赖不齐（缺出口限额）时返回 undefined，由注册方跳过。 */
 export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
@@ -51,9 +53,13 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       const ledger = ledgerOf(api.conversationId);
       const spoken = normalizeTextInput(args.text);
-      if (!spoken) throw new Error(deps.prompts.messages["empty"] ?? "empty");
-      if (spoken.length > VOICE_MAX_CHARS) {
-        throw new Error(renderTemplate(deps.prompts.messages["voice_too_long"] ?? "", { length: String(spoken.length) }));
+      // 语气/拟声标签只到 TTS（由 tts.ts 按引擎归一化 / 剥离）；纯标签 = 空说话，直接拒收
+      const plainSpoken = stripVoiceTags(spoken);
+      if (!spoken || !plainSpoken) throw new Error(deps.prompts.messages["empty"] ?? "empty");
+      if (plainSpoken.length > VOICE_MAX_CHARS || spoken.length > VOICE_MAX_RAW_CHARS) {
+        throw new Error(renderTemplate(deps.prompts.messages["voice_too_long"] ?? "", {
+          length: String(plainSpoken.length > VOICE_MAX_CHARS ? plainSpoken.length : spoken.length),
+        }));
       }
       peekSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
 
@@ -101,7 +107,8 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
         throw error;
       }
       // 真正入队成功（入队失败会在上面删音频并抛出）：出站摘要交给宿主
-      noteSayEnqueued(deps, round, spoken);
+      // 摘要只记剥离标签后的纯台词：标签是给 TTS 的控制符，不进上下文 / 长期记忆
+      noteSayEnqueued(deps, round, plainSpoken);
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },
   });
