@@ -122,7 +122,7 @@ export function renderBrowseOpportunity(messages: MessageTable): string {
   ].join("\n");
 }
 
-/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → [记忆参考] → [人设参考] → look 提示。 */
+/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → [记忆参考] → look 提示。 */
 export function assembleRoundContent(
   base: string,
   options: {
@@ -132,8 +132,6 @@ export function assembleRoundContent(
     slangHint?: string;
     /** 宿主轮内动态记忆召回尾段（fish.recallMemoryHint，已含 [记忆参考] 首行）；空或不传不插段。 */
     memoryHint?: string;
-    /** 宿主轮内按需人设背景尾段（fish.recallPersonaLoreHint，已含 [人设参考] 首行）；空或不传不插段。 */
-    personaLoreHint?: string;
     lookHint?: boolean;
   },
   messages: MessageTable,
@@ -143,7 +141,6 @@ export function assembleRoundContent(
   if ((options.tags?.length ?? 0) > 0) sections.push((options.tags ?? []).join("\n"));
   if (options.slangHint && options.slangHint.length > 0) sections.push(options.slangHint);
   if (options.memoryHint && options.memoryHint.length > 0) sections.push(options.memoryHint);
-  if (options.personaLoreHint && options.personaLoreHint.length > 0) sections.push(options.personaLoreHint);
   if (options.lookHint) sections.push(messages["image_look_hint"] ?? "");
   return sections.filter((section) => section.length > 0).join("\n\n");
 }

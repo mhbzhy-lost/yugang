@@ -543,21 +543,8 @@ export async function inspectInitialSessionPrompt(
       );
     }
 
-    let personaLoreHint: string | undefined;
-    if (options.withPersonaLore) {
-      let loreProbeTexts: string[] = [baseUserText];
-      if (!options.customUserText) {
-        const entries = effectivePersona === DEFAULT_PERSONA
-          ? fish.prompts.personaLore
-          : fish.prompts.personas[effectivePersona]?.lore;
-        const firstKey = entries?.[0]?.keys[0];
-        if (firstKey) loreProbeTexts = [firstKey.replaceAll("+", " ")];
-      }
-      personaLoreHint = await fish.recallPersonaLoreHint(conv.id, loreProbeTexts);
-    }
-
     const timedUserText = prependRoundTimeHint(
-      assembleRoundContent(baseUserText, { memoryHint, personaLoreHint }, messages),
+      assembleRoundContent(baseUserText, { memoryHint }, messages),
       messages,
       nowTs,
     );

@@ -40,7 +40,6 @@ export interface PromptInspectOptions {
   memoryPublic?: MemoryState;
   memoryPrivate?: MemoryState;
   withMemoryRecall?: boolean;
-  withPersonaLore?: boolean;
   customUserText?: string;
   handoffText?: string;
   promptRoot?: string;

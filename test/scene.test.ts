@@ -129,13 +129,14 @@ test("人格书：同一本设定拼群聊规则（带该人格的群聊补丁�
     assert.match(groupScene ?? "", /^群聊场合：/);
     assert.ok((groupScene ?? "").includes(overlay!), "群聊补丁应原样接在通用规则之后");
     assert.ok(book.engage && (groupScene ?? "").endsWith(`## 开口分寸\n${book.engage}`), "人格 engage.md 应作为 ## 开口分寸 拼在群聊末尾");
-    assert.match(await renderSection(fish, "qq:group:4242", "persona", name) ?? "", new RegExp(`^${book.body.slice(0, 20)}`));
+    const expectedPersona = [book.body, book.lore].filter((text): text is string => Boolean(text)).join("\n\n");
+    assert.equal(await renderSection(fish, "qq:group:4242", "persona", name), expectedPersona);
 
     const privateScene = await renderSection(fish, "qq:private:10001", "scene", name);
     // 没写 private 补丁的人格：私聊只拼通用规则，群聊补丁不得漏进来
     assert.equal(book.scenes?.private, undefined);
     assert.equal(privateScene, prompts.scenes.private);
-    assert.equal(await renderSection(fish, "qq:private:10001", "persona", name), book.body);
+    assert.equal(await renderSection(fish, "qq:private:10001", "persona", name), expectedPersona);
   } finally {
     await fish.close();
   }

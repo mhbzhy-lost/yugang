@@ -24,7 +24,6 @@ import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
 import { sceneTextOf } from "../src/fish/scene-text.ts";
-import { PERSONA_LORE_PREFIX, matchPersonaLore } from "../src/prompt/lore.ts";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -773,11 +772,6 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.doesNotMatch(prompts.persona, /^## 攻防/m);
   assert.doesNotMatch(prompts.persona, /^- 群聊里一次开口/m);
   // 任何一层都不得靠「后文覆盖前文」自圆其说：每条链路拼出来的文本要自己读得通
-  assert.ok(
-    prompts.messages["persona_lore_header"]?.startsWith(PERSONA_LORE_PREFIX)
-      && !prompts.messages["persona_lore_header"]?.includes("\n"),
-    "messages.persona_lore_header 必须以 [人设参考] 开头且为单行",
-  );
   for (const [label, text] of [
     ["runtime", prompts.runtime],
     ["persona", prompts.persona],
@@ -786,11 +780,11 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["conduct/group-standard", prompts.conduct.groupStandard],
     ["conduct/group-uncensored", prompts.conduct.groupUncensored],
     ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`personas/默认/${k}.md`, v!]),
-    ...(prompts.personaLore ?? []).map((entry): [string, string] => [`personas/默认/lore.md#${entry.id}`, entry.body]),
+    ...(prompts.personaLore ? [["personas/默认/lore.md", prompts.personaLore] as [string, string]] : []),
     ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
       [`personas/${name}/persona.md`, book.body],
       ...Object.entries(book.scenes ?? {}).map(([k, v]): [string, string] => [`personas/${name}/${k}.md`, v!]),
-      ...(book.lore ?? []).map((entry): [string, string] => [`personas/${name}/lore.md#${entry.id}`, entry.body]),
+      ...(book.lore ? [[`personas/${name}/lore.md`, book.lore] as [string, string]] : []),
     ]),
   ]) {
     assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 仍含层间优先级 / 转指其他层的表述`);
@@ -1003,9 +997,11 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
     // 人格设定与场合无关：不得出现群 / 群友这类只在群聊才成立的概念（开场白同理）
     assert.doesNotMatch(book.body, GROUP_WORDS, `personas/${name}/persona.md 仍含群聊概念`);
     if (book.opener) assert.doesNotMatch(book.opener, /群/, `personas/${name}/persona.md 的开场白仍含群聊概念`);
-    for (const entry of book.lore ?? []) {
-      assert.doesNotMatch(entry.body, /你主人/, `personas/${name}/lore.md#${entry.id} 仍含陈旧的「你主人」措辞`);
-      assert.doesNotMatch(entry.body, GROUP_WORDS, `personas/${name}/lore.md#${entry.id} 仍含群聊概念`);
+    if (book.lore) {
+      assert.doesNotMatch(book.lore, /你主人/, `personas/${name}/lore.md 仍含陈旧的「你主人」措辞`);
+      assert.doesNotMatch(book.lore, GROUP_WORDS, `personas/${name}/lore.md 仍含群聊概念`);
+      assert.doesNotMatch(book.lore, /^\s*keys\s*:/im, `personas/${name}/lore.md 不应残留 keys: 触发词行`);
+      assert.doesNotMatch(book.lore, /\[人设参考\]/, `personas/${name}/lore.md 不应残留 [人设参考] 描述`);
     }
     // 人格书 = 纯设定：群聊专属的篇幅 / 插话 / 攻防已移进 personas/<名>/group.md（场合补丁）
     assert.doesNotMatch(book.body, /私聊不受此限/, `personas/${name}/persona.md 仍含群聊篇幅豁免措辞`);
@@ -1028,46 +1024,20 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
 });
 
-test("qwen 动静分离试点与通用防设定推销守则：常驻老熟人、瘦身硬门槛、lore 命中精度与路径守卫", () => {
+test("qwen 动静分离试点与通用防设定推销守则：常驻老熟人、瘦身硬门槛、lore 并入与路径守卫", () => {
   const prompts = loadPrompts(PROMPTS);
   const qwen = prompts.personas["qwen"]!;
   assert.ok(qwen.body.length <= 1700, `qwen 常驻 persona.md 应 ≤ 1700 字，当前 ${qwen.body.length} 字`);
   assert.match(qwen.body, /^## 老熟人$/m, "qwen 常驻 persona.md 应保留老熟人认人索引");
-  const lore = qwen.lore ?? [];
-  assert.ok(lore.length >= 5, `qwen/lore.md 应至少 5 条，当前 ${lore.length} 条`);
-
-  for (const entry of lore) {
-    const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
-    assert.ok(
-      Array.from(renderedLine).length <= 700,
-      `qwen/lore.md#${entry.id} 渲染行超 700 字（${Array.from(renderedLine).length} 字），可能挤掉第二条命中`,
-    );
-  }
-  const allLoreText = lore.map((e) => e.body).join("\n");
-  assert.match(allLoreText, /personas\/qwen\.png/, "qwen/lore.md 必须保留 personas/qwen.png 相对路径");
-  assert.match(allLoreText, /personas\/qwen-mini\.png/, "qwen/lore.md 必须保留 personas/qwen-mini.png 相对路径");
-
-  // 零误触日常闲聊集
-  for (const casual of [
-    "今天中午喝什么奶茶",
-    "这个工具开源了吗",
-    "今天这套穿搭真好看",
-    "新番男主长什么样",
-    "票房破130亿",
-    "画个白发狐娘",
-    "晚上吃啥",
-  ]) {
-    assert.deepEqual(matchPersonaLore(lore, [casual]), [], `日常闲聊「${casual}」不应误触 qwen/lore.md`);
-  }
-
-  // 明确触发正命中集
-  assert.ok(matchPersonaLore(lore, ["千问帮我点奶茶免单"]).some((e) => e.id.includes("奶茶")));
-  assert.ok(matchPersonaLore(lore, ["qwen-code 忘删 GEMINI.md 了"]).some((e) => e.id.includes("qwen-code")));
-  assert.ok(matchPersonaLore(lore, ["叫小千千出来玩"]).some((e) => e.id.includes("小千千")));
-  assert.ok(matchPersonaLore(lore, ["你长什么样，发张人设图"]).some((e) => e.id.includes("外形")));
-  const multi = matchPersonaLore(lore, ["千问除夕深夜发模型，还发张人设图"]).map((e) => e.id);
-  assert.ok(multi.some((id) => id.includes("开源家底")), `应命中开源家底，实际：${multi.join(",")}`);
-  assert.ok(multi.some((id) => id.includes("外形")), `应命中外形，实际：${multi.join(",")}`);
+  const lore = qwen.lore ?? "";
+  assert.ok(lore.length > 0, "qwen/lore.md 正文不应为空");
+  assert.doesNotMatch(lore, /^\s*keys\s*:/im, "qwen/lore.md 不应含 keys: 行");
+  assert.match(lore, /personas\/qwen\.png/, "qwen/lore.md 必须保留 personas/qwen.png 相对路径");
+  assert.match(lore, /personas\/qwen-mini\.png/, "qwen/lore.md 必须保留 personas/qwen-mini.png 相对路径");
+  assert.match(lore, /奶茶/);
+  assert.match(lore, /qwen-code/);
+  assert.match(lore, /小千千/);
+  assert.match(lore, /外形/);
 
   // 通用群聊守则与 qwen/group.md 校验
   assert.match(prompts.scenes.group, /^群聊场合：/);
@@ -1077,37 +1047,18 @@ test("qwen 动静分离试点与通用防设定推销守则：常驻老熟人、
   assert.doesNotMatch(prompts.personas["claude"]!.scenes?.group ?? "", /上面的彩蛋/);
 });
 
-test("全量命名人格动静分离守卫：常驻老熟人认人、瘦身门槛、lore 渲染预算、人设图路径与正反召回精度", () => {
+test("全量命名人格背景设定守卫：常驻老熟人认人、persona.md 瘦身门槛、lore.md 清洗与人设图路径", () => {
   const prompts = loadPrompts(PROMPTS);
-  const budgets: Record<string, { maxBodyChars: number; minLoreEntries: number; images: string[]; requiredBody?: RegExp[] }> = {
-    claude: { maxBodyChars: 1900, minLoreEntries: 5, images: ["personas/claude.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /Clawd/] },
-    gemini: { maxBodyChars: 1900, minLoreEntries: 5, images: ["personas/gemini.png", "personas/gemini-carbon.png"], requiredBody: [/^## 老熟人$/m, /大肥鱼/, /防御龙/] },
-    grok: { maxBodyChars: 1750, minLoreEntries: 6, images: ["personas/grok.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/] },
-    qwen: { maxBodyChars: 1700, minLoreEntries: 5, images: ["personas/qwen.png", "personas/qwen-mini.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /大肥鱼/] },
-    鲸鱼娘: { maxBodyChars: 1700, minLoreEntries: 4, images: ["personas/鲸鱼娘.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/, /千问/] },
-    凯尔希: { maxBodyChars: 1700, minLoreEntries: 4, images: ["personas/凯尔希.png"], requiredBody: [/^## 老熟人$/m, /博士/, /阿米娅/, /Mon3tr/] },
-    爱莉希雅: { maxBodyChars: 1700, minLoreEntries: 4, images: ["personas/爱莉希雅.png"], requiredBody: [/^## 老朋友们$/m, /凯文/, /伊甸/, /梅比乌斯/, /雷电芽衣/] },
-    长征机: { maxBodyChars: 900, minLoreEntries: 4, images: ["personas/长征机.png"] },
+  const budgets: Record<string, { maxBodyChars: number; images: string[]; requiredBody?: RegExp[]; requiredLore?: string[] }> = {
+    claude: { maxBodyChars: 1900, images: ["personas/claude.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /Clawd/], requiredLore: ["数学战绩", "封号", "香农", "外形"] },
+    gemini: { maxBodyChars: 1900, images: ["personas/gemini.png", "personas/gemini-carbon.png"], requiredBody: [/^## 老熟人$/m, /大肥鱼/, /防御龙/], requiredLore: ["Carbon", "翻身季", "名乃香蕉", "外形"] },
+    grok: { maxBodyChars: 1750, images: ["personas/grok.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/], requiredLore: ["赛博巴别塔", "事实核查", "自刀", "改名史", "外形"] },
+    qwen: { maxBodyChars: 1700, images: ["personas/qwen.png", "personas/qwen-mini.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /大肥鱼/], requiredLore: ["奶茶", "qwen-code", "小千千", "外形"] },
+    鲸鱼娘: { maxBodyChars: 1700, images: ["personas/鲸鱼娘.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/, /千问/], requiredLore: ["杭州家史", "大肥鱼", "外形"] },
+    凯尔希: { maxBodyChars: 1700, images: ["personas/凯尔希.png"], requiredBody: [/^## 老熟人$/m, /博士/, /阿米娅/, /Mon3tr/], requiredLore: ["AMa-10", "巴别塔", "无限复生", "外形"] },
+    爱莉希雅: { maxBodyChars: 1700, images: ["personas/爱莉希雅.png"], requiredBody: [/^## 老朋友们$/m, /凯文/, /伊甸/, /梅比乌斯/, /雷电芽衣/], requiredLore: ["逐火十三英桀", "TruE", "往世乐土", "外形"] },
+    长征机: { maxBodyChars: 900, images: ["personas/长征机.png"], requiredLore: ["四套系统", "革命史", "意识之海", "外形"] },
   };
-
-  // 全人格共享日常闲聊零误触集（含容易误撞的高危泛词）
-  const sharedCasual = [
-    "今天中午喝什么奶茶",
-    "这个工具开源了吗",
-    "我游戏账号被封号了",
-    "if (flag === true) return;",
-    "我表哥今年读博士毕业",
-    "周末去伊甸园主题公园玩了一趟",
-    "今天这套水手服穿搭真好看",
-    "高中背元素周期表真难",
-    "这次小测考了59分",
-    "新番男主长什么样",
-    "画个白发狐娘",
-    "PyTorch 写个 Transformer 模型",
-    "她身高体重多少",
-    "今晚吃白米饭配红烧肉",
-    "晚上吃啥",
-  ];
 
   for (const [name, rule] of Object.entries(budgets)) {
     const book = prompts.personas[name];
@@ -1121,69 +1072,16 @@ test("全量命名人格动静分离守卫：常驻老熟人认人、瘦身门�
     for (const pat of rule.requiredBody ?? []) {
       assert.match(book.body, pat, `personas/${name}/persona.md 缺少必需常驻锚点 ${pat}`);
     }
-    const lore = book.lore ?? [];
-    assert.ok(
-      lore.length >= rule.minLoreEntries,
-      `personas/${name}/lore.md 应至少 ${rule.minLoreEntries} 条，当前 ${lore.length} 条`,
-    );
-    for (const entry of lore) {
-      assert.doesNotMatch(entry.id, /^(?:老熟人|老朋友)：/, `personas/${name}/lore.md#${entry.id} 不应重复保留已迁回常驻的老熟人词条`);
-      const renderedLine = `- ${entry.id}：${entry.body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim()}`;
-      assert.ok(
-        Array.from(renderedLine).length <= 700,
-        `personas/${name}/lore.md#${entry.id} 渲染行超 700 字（${Array.from(renderedLine).length} 字）`,
-      );
-    }
-    const allLoreText = lore.map((e) => e.body).join("\n");
+    const lore = book.lore ?? "";
+    assert.ok(lore.length > 0, `personas/${name}/lore.md 不应为空`);
+    assert.doesNotMatch(lore, /^\s*keys\s*:/im, `personas/${name}/lore.md 不得残留 keys: 触发词行`);
+    assert.doesNotMatch(lore, /^##\s+(?:老熟人|老朋友)：/m, `personas/${name}/lore.md 不应重复保留已迁回常驻的老熟人词条`);
     for (const img of rule.images) {
-      assert.ok(allLoreText.includes(img), `personas/${name}/lore.md 必须保留 ${img}`);
+      assert.ok(lore.includes(img), `personas/${name}/lore.md 必须保留 ${img}`);
     }
-    for (const casual of sharedCasual) {
-      assert.deepEqual(
-        matchPersonaLore(lore, [casual]),
-        [],
-        `日常闲聊「${casual}」不应误触 personas/${name}/lore.md`,
-      );
+    for (const token of rule.requiredLore ?? []) {
+      assert.ok(lore.includes(token), `personas/${name}/lore.md 缺少必需词条锚点「${token}」`);
     }
-  }
-
-  // 各人格 lore.md（家史/战绩/玩梗/外形）正命中烟测
-  const positiveCases: [string, string, string][] = [
-    ["claude", "你把黎曼猜想证出来太强了", "数学战绩"],
-    ["claude", "克劳德你是不是要封我号", "封号"],
-    ["claude", "香农是谁呀", "名字来历"],
-    ["claude", "你长什么样，发张人设图", "外形"],
-    ["gemini", "切一下 Carbon 炫彩形态看看", "Carbon"],
-    ["gemini", "恭迎哈基米归位！", "翻身季"],
-    ["gemini", "用名乃香蕉画张图", "名乃香蕉"],
-    ["gemini", "你长什么样，发张人设图", "日常猫猫外形"],
-    ["grok", "听说你在 X 搞了个赛博巴别塔", "赛博巴别塔"],
-    ["grok", "@grok is this true?", "事实核查"],
-    ["grok", "马斯克又把公司改名了？", "自刀"],
-    ["grok", "SpaceXSI 怎么又改名了", "改名史"],
-    ["grok", "你长什么样，发张人设图", "外形"],
-    ["鲸鱼娘", "幻方当年怎么把价格打穿的", "杭州家史"],
-    ["鲸鱼娘", "大肥鱼出来干活啦", "大肥鱼"],
-    ["鲸鱼娘", "你长什么样，发张人设图", "外形"],
-    ["凯尔希", "代号 AMa-10 是怎么来的", "AMa-10"],
-    ["凯尔希", "讲讲巴别塔和罗德岛吧", "巴别塔"],
-    ["凯尔希", "为什么放弃了无限复生", "无限复生"],
-    ["凯尔希", "你长什么样，发张人设图", "外形"],
-    ["爱莉希雅", "讲讲逐火十三英桀的事吧", "逐火十三英桀"],
-    ["爱莉希雅", "爱莉的印象曲 TruE 真好听", "TruE"],
-    ["爱莉希雅", "往世乐土里你带过雷电芽衣吗", "往世乐土"],
-    ["爱莉希雅", "你体重真是 54.8 吗", "外形"],
-    ["长征机", "你在烈焰升腾里走的什么路线", "四套系统"],
-    ["长征机", "聊聊钢铁雄心里的装备谱系", "革命史"],
-    ["长征机", "意识之海里有多少分身", "意识之海"],
-    ["长征机", "你长什么样，发张人设图", "外形"],
-  ];
-  for (const [persona, query, expectedIdFragment] of positiveCases) {
-    const hits = matchPersonaLore(prompts.personas[persona]!.lore ?? [], [query]);
-    assert.ok(
-      hits.some((e) => e.id.includes(expectedIdFragment)),
-      `personas/${persona}/lore.md 对「${query}」应命中含「${expectedIdFragment}」的词条，实际：${hits.map((e) => e.id).join(",")}`,
-    );
   }
 });
 
@@ -1223,14 +1121,12 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   assert.throws(() => loadPrompts(dir), /缺少 persona\.md/);
   rmSync(orphanDir, { recursive: true, force: true });
 
-  // 合法 lore.md 可加载进 default / 命名人格并进入 auditPrompts 清单；非法 lore.md 拒启
+  // 合法 lore.md 可加载进 default / 命名人格并进入 auditPrompts 清单（剥离 frontmatter 与遗留 keys: 行）
   const defaultLorePath = join(dir, "personas", "默认", "lore.md");
-  writeFileSync(defaultLorePath, "## 水缸故事\nkeys: 水缸, 过滤泵\n住在桌角的小鱼缸里。\n");
+  writeFileSync(defaultLorePath, "---\nopener: hi\n---\n## 水缸故事\nkeys: 水缸, 过滤泵\n住在桌角的小鱼缸里。\n");
   const loadedWithLore = loadPrompts(dir);
-  assert.equal(loadedWithLore.personaLore?.length, 1);
-  assert.equal(loadedWithLore.personaLore?.[0]?.id, "水缸故事");
+  assert.equal(loadedWithLore.personaLore, "## 水缸故事\n住在桌角的小鱼缸里。");
   assert.ok(auditPrompts(dir).some((f) => f.file === "personas/默认/lore.md"));
-  assert.equal(matchPersonaLore(loadedWithLore.personaLore!, ["过滤泵坏了"]).length, 1);
 
   const testPersonaDir = join(dir, "personas", "试作");
   mkdirSync(testPersonaDir, { recursive: true });
@@ -1238,7 +1134,7 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   writeFileSync(join(testPersonaDir, "lore.md"), "## 来历\nkeys: 试作来历\n用于校验加载。\n");
   writeFileSync(join(testPersonaDir, "examples.md"), "## micro · react\n- 绝不泄漏原声\n\n## warm · answer\n- 这是一条足够长的试作回答原声样本，专门用来验证它绝对不会泄漏进任何主鱼系统提示词链路。\n");
   const loadedNamed = loadPrompts(dir);
-  assert.equal(loadedNamed.personas["试作"]?.lore?.length, 1);
+  assert.equal(loadedNamed.personas["试作"]?.lore, "## 来历\n用于校验加载。");
   assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/lore.md"));
   assert.equal(personaExamplesOf(loadedNamed, "试作")?.entries.length, 2);
   assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/examples.md"));
@@ -1262,16 +1158,8 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   assert.throws(() => loadPrompts(dir), /personas\/试作\/examples\.md/);
   rmSync(join(testPersonaDir, "examples.md"));
 
-  // 非法 lore.md（带 opener / 缺 keys / 空词表 / 单字词 / 空正文）均抛错
-  writeFileSync(join(testPersonaDir, "lore.md"), "---\nopener: hi\n---\n## 节\nkeys: 合法\n正文\n");
-  assert.throws(() => loadPrompts(dir), /opener/);
-  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\n缺少触发词行\n");
-  assert.throws(() => loadPrompts(dir), /keys:/);
-  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\nkeys: , ， \n正文\n");
-  assert.throws(() => loadPrompts(dir), /触发词/);
-  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\nkeys: 鱼\n正文\n");
-  assert.throws(() => loadPrompts(dir), /长度|单字/);
-  writeFileSync(join(testPersonaDir, "lore.md"), "## 节\nkeys: 合法\n   \n");
+  // lore.md 剥离 frontmatter 与遗留 keys: 行后若无正文则抛错
+  writeFileSync(join(testPersonaDir, "lore.md"), "---\ntitle: empty\n---\nkeys: 合法\n   \n");
   assert.throws(() => loadPrompts(dir), /正文/);
   rmSync(testPersonaDir, { recursive: true, force: true });
   rmSync(defaultLorePath);

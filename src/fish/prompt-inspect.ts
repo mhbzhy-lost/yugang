@@ -10,7 +10,7 @@
  *   matrix.ts    典型路由矩阵一键扫描
  *
  * 原路径 `src/fish/prompt-inspect.ts` 对全部既有导出符号零破坏重导（scripts/prompts.ts、
- * scripts/inspect-prompt.ts、src/prompt/lore-report.ts 零改 import）；子模块内部 helper 不经此处外泄，
+ * scripts/inspect-prompt.ts 零改 import）；子模块内部 helper 不经此处外泄，
  * 导出清单由 test/prompt-inspect.test.ts 锁定。观测机制：严格复用真实 `openFish()` + `MemoryStorage` +
  * 捕获型 `Models`，在 `streamSimple` 入口截获 `pi-durable` 传给模型的原始 `{ messages }` 后立刻返回
  * 最小空 `stop` `AssistantMessage`（零网络、零落盘、不碰活鱼进程），详见 inspect.ts。

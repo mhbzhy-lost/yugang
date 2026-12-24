@@ -151,8 +151,6 @@ export interface FishOptions {
   memoryEmbedder?: import("../slang/embed.ts").EmbeddingClient;
   /** 长期记忆向量缓存文件路径；缺省走 src/paths.ts 的 MEMORY_VECTORS_PATH。 */
   memoryVectorsPath?: string;
-  /** 人格 Lorebook 语义向量缓存路径；仅显式传入时启用语义兜底（生产由 boot.ts 注入 PERSONA_LORE_VECTORS_PATH）。 */
-  personaLoreVectorsPath?: string;
   /** GIF 自动收图豁免开关（fish.config.json 的 gifAutoCollect，热加载）；传函数每次现取。 */
   gifAutoCollect?: () => boolean;
   /** 本地画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）；传函数每次现取，缺省视为开。 */
@@ -379,15 +377,6 @@ export interface Fish {
     conversationId: ConversationId,
     scope: RoundScope,
     options?: { mode?: "answer" | "ambient"; awaitWarm?: boolean; bypassCooldown?: boolean },
-  ): Promise<string | undefined>;
-  /**
-   * 轮内按需人设背景召回（[人设参考]）：按会话当前人格的 lore.md 走「规则 keys: 优先 + 语义向量兜底」混合召回，
-   * 覆盖群聊与私聊、worker:* fail-closed；无命中返回 undefined。
-   */
-  recallPersonaLoreHint(
-    conversationId: ConversationId,
-    texts: readonly (string | undefined)[],
-    options?: { semanticText?: string; awaitWarm?: boolean },
   ): Promise<string | undefined>;
   /** 把 outbox 里排队的消息发出去；返回实际发了几条。队首卡在 sending 的会话会被跳过（不重发）。 */
   drain(extra?: readonly ConversationId[]): Promise<number>;

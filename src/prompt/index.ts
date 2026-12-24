@@ -21,11 +21,9 @@ import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
-import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
 import { parsePersonaExamples, type PersonaVoiceMatrix } from "./examples.ts";
 
-export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
 export {
   VOICE_LENGTH_TIERS,
   parsePersonaExamples,
@@ -80,8 +78,8 @@ export interface PersonaBook {
   opener?: string;
   /** 场合补丁：同目录 group.md / private.md 的正文，接在通用场合规则之后；没写就没有。 */
   scenes?: Partial<Record<ChatKind, string>>;
-  /** 按需背景词条：同目录 lore.md，不进 system prompt，仅在当轮命中触发词时拼入 user 尾段。 */
-  lore?: readonly PersonaLoreEntry[];
+  /** 背景词条：同目录 lore.md，剥离 frontmatter 与遗留 `keys:` 行后的正文，紧跟 persona.md 并入 system prompt 的 persona section。 */
+  lore?: string;
   /** 开口策略：同目录 engage.md，剥离 frontmatter 后的正文。 */
   engage?: string;
   /** 人格招牌口吻词：同目录 engage.md 顶部 frontmatter 的 `signature_tokens`，仅喂给本地 style-hint。 */
@@ -99,8 +97,8 @@ export interface PromptSet {
   persona: string;
   /** 默认人格的场合补丁：prompt/personas/默认/group.md / private.md（可选，缺省没有）。 */
   personaScenes: Partial<Record<ChatKind, string>>;
-  /** 默认人格的按需背景词条：prompt/personas/默认/lore.md（可选，缺省没有）。 */
-  personaLore?: readonly PersonaLoreEntry[];
+  /** 默认人格的背景词条：prompt/personas/默认/lore.md（可选，缺省没有），紧跟 persona.md 并入 persona section。 */
+  personaLore?: string;
   /** 场合规则（人格无关）：group / private 各一份，按会话 chatKey 的 kind 注入 scene section。 */
   scenes: Record<ChatKind, string>;
   /** 非主人白名单好友私聊场合规则（prompt/scenes/private-friend.md，可选；存在时好友私聊注入此模板而非 private.md）。 */
@@ -394,7 +392,8 @@ function statEntry(fullPath: string): Stats | undefined {
  * - `默认/` 必须存在且加载进 `persona` / `personaScenes` / `personaLore`，绝不放入 `personas` 字典；
  * - 根目录禁止平铺 `.md` / `.json` 文件（防旧结构残留静默失效）；
  * - 每个子目录名不得含 `#`，必须含非空 `persona.md`（防孤儿补丁目录），且只允许 `persona.md` / `group.md` / `private.md` / `lore.md` / `engage.md`；
- * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter；`lore.md` 经 `parsePersonaLore` 强校验；
+ * - 场合补丁 `group.md` / `private.md` 必须非空且不得带 `opener` frontmatter；`lore.md` 经 `parsePersonaLoreDoc` 剥离
+ *   frontmatter 与遗留 `keys:` 行并校验正文非空（紧跟 `persona.md` 并入 `persona` section）；
  *   `engage.md`（开口策略，只给旁听裁判读）必须非空；顶部 frontmatter 经 `parseEngageDoc` 严格解析成量化风格资产
  *   （9 键白名单、越界 / 和不为 1 拒启），剥离后正文给裁判、数字绝不进 `{{engage}}`；没写 frontmatter 向后兼容；
  * - 目录与文件的类型判定走 statSync：软链进来的目录与文件和真实文件同一套规则，软链的未知文件同样拒启。
@@ -466,7 +465,7 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
 
   const lorePath = join(personaDir, "lore.md");
   if (existsSync(lorePath)) {
-    book.lore = parsePersonaLore(read(lorePath), `personas/${name}/lore.md`);
+    book.lore = parsePersonaLoreDoc(read(lorePath), `personas/${name}/lore.md`);
   }
 
   const engagePath = join(personaDir, "engage.md");
@@ -482,6 +481,21 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     book.examples = parsePersonaExamples(read(examplesPath), `personas/${name}/examples.md`);
   }
   return book;
+}
+
+/**
+ * 背景词条（`lore.md`）解析：剥离可选头部 frontmatter 与遗留 `keys:` 触发词行，保留正文并校验非空。
+ */
+export function parsePersonaLoreDoc(text: string, path = "lore.md"): string {
+  const withoutFrontmatter = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const body = withoutFrontmatter
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*keys\s*:/i.test(line))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!body) throw new Error(`背景词条剥离 frontmatter 与 keys: 行后没有正文：${path}`);
+  return body;
 }
 
 /**

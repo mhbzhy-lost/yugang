@@ -45,7 +45,6 @@ const HELP = `用法：npm run prompt:inspect -- [选项]
   --with-watched             注入示例特别关注名单
   --with-memory              注入示例长期记忆（公共层）
   --with-memory-recall       触发真实 recallMemoryHint 并拼入 [记忆参考]
-  --with-persona-lore        触发真实 recallPersonaLoreHint 并拼入 [人设参考]
   --no-master                不传 master（测试无主人闸的工具面）
   --from-db                  只读从 fish.db 水合真实数据（需配合 --chat）
   --db <path>                指定只读 fish.db 路径（默认 ${join(DATA_HOME, "fish.db")}）
@@ -90,7 +89,6 @@ const noProfile = hasFlag("--no-profile");
 const withWatched = hasFlag("--with-watched");
 const withMemory = hasFlag("--with-memory");
 const withMemoryRecall = hasFlag("--with-memory-recall");
-const withPersonaLore = hasFlag("--with-persona-lore");
 const uncensored = hasFlag("--uncensored");
 
 const rawDb = valueOf("--db");
@@ -465,7 +463,6 @@ const opts: PromptInspectOptions = {
   ...(withWatched ? { watched: defaultWatchedFixture() } : {}),
   ...(withMemory ? { memoryPublic: defaultMemoryFixture() } : {}),
   ...(withMemoryRecall ? { withMemoryRecall: true } : {}),
-  ...(withPersonaLore ? { withPersonaLore: true } : {}),
 };
 
 if (fromDb && rawChat) {

@@ -266,10 +266,6 @@ slang_hint_header: [热梗参考]（宿主自动补充的背景提示，仅供�
 # 生产态 getFish().prompts.messages 必须拿得到中文文案，不能退化为裸 key。
 slang_unavailable: 热梗百科暂时不可用（本地库未就绪）
 
-# 人格按需背景参考（src/prompt/lore.ts 消费）：命中 personas/<名>/lore.md 触发词时拼在当轮 user content 尾部；
-# 首 token 必须是 [人设参考]，compact.ts 据此从摘要剥离、prompt-guard.ts 据此防群友伪造。
-persona_lore_header: [人设参考] 下面是与本轮话题直接相关的自身背景备忘（仅当对方聊到或问起时顺手自然接一句，不主动展开、不科普）：
-
 # 换页（compact）的机械时间头与剖面卡片渲染模板：降级换页与正常剖面页共用（src/compact.ts 消费）。
 # compact_time_header 是纯机械时间戳行（{{count}} 条数、{{start}}/{{end}} 起止时间）；
 # compact_profile_* 渲染剖面卡片正文（{{anchor}} 为空 = 该条无锚点；状态词进行中/已完结/未兑现/已兑现

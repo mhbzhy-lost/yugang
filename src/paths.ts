@@ -41,9 +41,6 @@ export const SNAPSHOTS_DIR = join(DATA_HOME, "snapshots");
 /** 长期记忆语义向量缓存（与 fish.db 物理隔离，按内容哈希增量维护）。 */
 export const MEMORY_VECTORS_PATH = join(DATA_HOME, "memory-vectors.json");
 
-/** 人格 Lorebook 语义向量缓存（与 memory-vectors.json 及 fish.db 物理隔离）。 */
-export const PERSONA_LORE_VECTORS_PATH = join(DATA_HOME, "persona-lore-vectors.json");
-
 /** 媒体根（全局长期静态资产：memes / meme-inbox / personas；旧临时子目录仅作升级过渡只读回退与 7 天清扫）。 */
 export const MEDIA_ROOT = resolve(process.env.MEDIA_ROOT ?? join(DATA_HOME, "media"));
 

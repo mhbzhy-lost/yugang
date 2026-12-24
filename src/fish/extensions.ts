@@ -49,7 +49,12 @@ export function installExtensions(
   const isMasterPrivateOf = (chatKey: string): boolean => isMasterPrivateChat(masters, chatKey);
 
   const defaultEngage = personaEngageOf(prompts) || undefined;
-  const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes, ...(defaultEngage ? { engage: defaultEngage } : {}) }, {
+  const fishExtension = makeFishExtension("fish", {
+    body: prompts.persona,
+    ...(prompts.personaLore ? { lore: prompts.personaLore } : {}),
+    scenes: prompts.personaScenes,
+    ...(defaultEngage ? { engage: defaultEngage } : {}),
+  }, {
     tools,
     prompts,
     hasMaster,
@@ -62,7 +67,12 @@ export function installExtensions(
   const personaExtensions = new Map<string, Extension>();
   const openers: Record<string, string> = {};
   for (const [name, book] of Object.entries(prompts.personas)) {
-    personaExtensions.set(name, makeFishExtension(`fish:${name}`, { body: book.body, scenes: book.scenes, ...(book.engage ? { engage: book.engage } : {}) }, {
+    personaExtensions.set(name, makeFishExtension(`fish:${name}`, {
+      body: book.body,
+      ...(book.lore ? { lore: book.lore } : {}),
+      scenes: book.scenes,
+      ...(book.engage ? { engage: book.engage } : {}),
+    }, {
       tools: tools as readonly ToolRegistration[],
       prompts,
       hasMaster,

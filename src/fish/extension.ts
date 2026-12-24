@@ -32,8 +32,8 @@ async function resolveRegisteredChatKey(
 
 export function makeFishExtension(
   name: string,
-  /** 人格设定（纯设定，不含场合规则）+ 该人格的场合补丁与开口分寸（可选）。 */
-  book: Pick<PersonaBook, "body" | "scenes" | "engage">,
+  /** 人格设定（纯设定，不含场合规则）+ 可选背景词条 `lore.md`、场合补丁与开口分寸。 */
+  book: Pick<PersonaBook, "body" | "lore" | "scenes" | "engage">,
   parts: {
     tools: readonly ToolRegistration[];
     prompts: PromptSet;
@@ -64,8 +64,8 @@ export function makeFishExtension(
     sections: [
       // 运行时协议：能力边界、输入信任、出口、错误处理；人格、场合都无关，不随人格换页。
       section("runtime", () => parts.prompts.runtime, { tag: false }),
-      // 人格设定：身份、口吻、来历、与主人的关系——不含场合规则，所以任何设定都能拼群聊或私聊。
-      section("persona", () => book.body, { tag: false }),
+      // 人格设定：身份、口吻、来历、与主人的关系（persona.md 后紧接清洗后的 lore.md，群聊与私聊共享、全程吃前缀缓存）。
+      section("persona", () => [book.body, book.lore].filter((text): text is string => typeof text === "string" && text.length > 0).join("\n\n"), { tag: false }),
       // 场合规则：按会话 chatKey 的 kind 拼 scenes/group.md 或 scenes/private.md，人格自己的口吻补丁接在其后；
       // 群聊的自由活动段按搭话模式裁剪；worker / 未登记会话没有场合，不占位（装配见 scene-text.ts）
       section("scene", async (input, context) => {

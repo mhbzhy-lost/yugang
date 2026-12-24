@@ -22,7 +22,6 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { openFish, type Fish } from "../src/harness.ts";
 import { type MemoryInbound, type PendingMemoryEntry } from "../src/memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
-import { PERSONA_LORE_PREFIX } from "../src/prompt/lore.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { resetMemoryVectorCacheForTest } from "../src/memory/vectors.ts";
 import type { EmbeddingClient } from "../src/slang/embed.ts";
@@ -41,7 +40,6 @@ async function boot(options: {
   compact?: { maxTokens: number };
   memoryEmbedder?: EmbeddingClient;
   memoryVectorsPath?: string;
-  personaLoreVectorsPath?: string;
 } = {}) {
   const faux = fauxProvider();
   const models = createModels();
@@ -56,7 +54,6 @@ async function boot(options: {
     ...(options.compact ? { compact: options.compact } : {}),
     ...(options.memoryEmbedder ? { memoryEmbedder: options.memoryEmbedder } : {}),
     ...(options.memoryVectorsPath ? { memoryVectorsPath: options.memoryVectorsPath } : {}),
-    ...(options.personaLoreVectorsPath ? { personaLoreVectorsPath: options.personaLoreVectorsPath } : {}),
     emit: () => {},
     react: () => {},
   });
@@ -573,197 +570,6 @@ test("同页 recallMemoryHint 冷却去重，compact 换页后清零且跨会话
     assert.match(aAfterCompact ?? "", /公共火锅说法/, "compact 换页后冷却应清零");
   } finally {
     await open.close();
-  }
-});
-
-test("recallPersonaLoreHint：群聊与私聊均按人格召回、私聊长期记忆仍 fail-closed、worker 隔离且重启预热生效", async () => {
-  const promptDir = mkdtempSync(join(tmpdir(), "yg-fa-lore-prompt-"));
-  cpSync(PROMPTS, promptDir, { recursive: true });
-  writeFileSync(
-    join(promptDir, "personas", "qwen", "lore.md"),
-    "## 子代理小千千\nkeys: 小千千, 双形态\n随身 Q 版小分身，图在 personas/qwen-mini.png。\n",
-  );
-  const dbPath = join(mkdtempSync(join(tmpdir(), "yg-fa-lore-db-")), "fish.db");
-  const DM = "qq:private:2928390812";
-
-  let groupConvId: number;
-  let dmConvId: number;
-  const first = await (await boot({ dbPath, promptRoot: promptDir })).fish;
-  try {
-    const groupConv = await first.group(GROUP, undefined, "qwen");
-    const dmConv = await first.group(DM, undefined, "qwen");
-    const defaultConv = await first.group("qq:group:43", undefined, "默认");
-    const workerConv = await first.group("worker:news", undefined, "qwen");
-    groupConvId = groupConv.id;
-    dmConvId = dmConv.id;
-
-    // 往 qwen 公共记忆库写入一条，验证私聊长期记忆仍严格 fail-closed
-    await first.harness.commit(async (tx) => {
-      const pub = await tx.doc(MemoryDoc, "qwen", "qwen");
-      pub.lore.push({ id: "l-qwen", keys: ["小千千"], text: "群里公共记忆", kind: "word", at: 10, hits: 1 });
-    }, ctx);
-
-    const groupHit = await first.recallPersonaLoreHint(groupConv.id, ["叫小千千出来玩"]);
-    assert.ok(groupHit?.startsWith(PERSONA_LORE_PREFIX), groupHit);
-    assert.match(groupHit ?? "", /personas\/qwen-mini\.png/);
-    assert.equal(await first.recallPersonaLoreHint(groupConv.id, ["今天中午吃什么"]), undefined);
-
-    const dmHit = await first.recallPersonaLoreHint(dmConv.id, ["聊聊小千千"]);
-    assert.ok(dmHit?.startsWith(PERSONA_LORE_PREFIX), dmHit);
-    assert.match(dmHit ?? "", /随身 Q 版小分身/);
-    assert.equal(
-      await first.recallMemoryHint(dmConv.id, { speakers: [], text: "小千千" }),
-      undefined,
-      "私聊长期记忆必须保持 fail-closed",
-    );
-
-    assert.equal(await first.recallPersonaLoreHint(defaultConv.id, ["小千千"]), undefined);
-    assert.equal(await first.recallPersonaLoreHint(workerConv.id, ["小千千"]), undefined);
-  } finally {
-    await first.close();
-  }
-
-  // 重启恢复：不经 fish.group() 直接用旧 conv.id 调 recallPersonaLoreHint，应由 warmMemoryMappings 预热生效
-  const reopened = await (await boot({ dbPath, promptRoot: promptDir })).fish;
-  try {
-    assert.match((await reopened.recallPersonaLoreHint(groupConvId, ["双形态"])) ?? "", /随身 Q 版小分身/);
-    assert.match((await reopened.recallPersonaLoreHint(dmConvId, ["双形态"])) ?? "", /随身 Q 版小分身/);
-    assert.equal(
-      await reopened.recallMemoryHint(dmConvId, { speakers: [], text: "小千千" }),
-      undefined,
-      "重启后私聊长期记忆仍必须 fail-closed",
-    );
-  } finally {
-    await reopened.close();
-  }
-});
-
-test("recallPersonaLoreHint 复用 memoryEmbedder 语义兜底：显式缓存路径隔离、同 query 与 recallMemoryHint 共享一次嵌入且故障 fail-open", async () => {
-  resetMemoryVectorCacheForTest();
-  const tempRoot = mkdtempSync(join(tmpdir(), "yg-fa-lore-sem-"));
-  const promptDir = join(tempRoot, "prompt");
-  cpSync(PROMPTS, promptDir, { recursive: true });
-  writeFileSync(
-    join(promptDir, "personas", "qwen", "lore.md"),
-    "## 子代理小千千\nkeys: 小千千, 双形态\n随身 Q 版小分身，擅长端茶倒水。\n",
-  );
-  const memoryVectorsPath = join(tempRoot, "memory-vectors.json");
-  const personaLoreVectorsPath = join(tempRoot, "persona-lore-vectors.json");
-  const DM = "qq:private:2928390812";
-
-  const embedCalls: string[][] = [];
-  let failEmbed = false;
-  const memoryEmbedder: EmbeddingClient = {
-    modelId: "stub-fish-lore-emb",
-    dimensions: 3,
-    async embedTexts(texts) {
-      embedCalls.push([...texts]);
-      if (failEmbed) throw new Error("embedder boom");
-      return texts.map((t) => {
-        if (t.includes("端茶倒水")) return new Float32Array([1, 0, 0]);
-        if (t.includes("公共火锅")) return new Float32Array([0, 1, 0]);
-        if (t.includes("共享语义查询")) return new Float32Array([0.85, 0.75, 0]);
-        return new Float32Array([0, 0, 1]);
-      });
-    },
-    async probe() {
-      return { ok: true, dimensions: 3, latencyMs: 1 };
-    },
-  };
-
-  // 1) 显式传入 personaLoreVectorsPath + memoryEmbedder
-  const open = await (await boot({
-    promptRoot: promptDir,
-    memoryEmbedder,
-    memoryVectorsPath,
-    personaLoreVectorsPath,
-  })).fish;
-
-  try {
-    const groupConv = await open.group(GROUP, undefined, "qwen");
-    const dmConv = await open.group(DM, undefined, "qwen");
-    await open.harness.commit(async (tx) => {
-      const pub = await tx.doc(MemoryDoc, "qwen", "qwen");
-      pub.lore.push({ id: "l-pot", keys: ["火锅暗号"], text: "公共火锅约饭暗号", kind: "word", at: 10, hits: 1 });
-    }, ctx);
-
-    // 1.1 群聊与私聊对未命中 keys: 的语义查询均返回 [人设参考]；私聊长期记忆仍 fail-closed
-    const groupSem = await open.recallPersonaLoreHint(groupConv.id, ["随便聊聊"], {
-      semanticText: "共享语义查询第一轮",
-      awaitWarm: true,
-    });
-    assert.ok(groupSem?.startsWith(PERSONA_LORE_PREFIX));
-    assert.match(groupSem ?? "", /随身 Q 版小分身/);
-
-    const dmSem = await open.recallPersonaLoreHint(dmConv.id, ["随便聊聊"], {
-      semanticText: "共享语义查询私聊",
-      awaitWarm: true,
-    });
-    assert.ok(dmSem?.startsWith(PERSONA_LORE_PREFIX));
-    assert.match(dmSem ?? "", /随身 Q 版小分身/);
-    assert.equal(
-      await open.recallMemoryHint(dmConv.id, { speakers: [], text: "x", semanticText: "共享语义查询私聊" }, { awaitWarm: true }),
-      undefined,
-      "私聊长期记忆必须保持 fail-closed",
-    );
-
-    // 1.2 先预热 memoryVectorsPath，再在群聊同轮 Promise.all 并发召回同一 sharedQuery，应共享 1 次 query 嵌入
-    await open.recallMemoryHint(groupConv.id, { speakers: [], text: "x", semanticText: "预热条目" }, { awaitWarm: true });
-    resetMemoryVectorCacheForTest();
-    const callsBeforeShared = embedCalls.length;
-    const sharedQuery = "共享语义查询同轮去重";
-    const [memHint, loreHint] = await Promise.all([
-      open.recallMemoryHint(groupConv.id, { speakers: [], text: "x", semanticText: sharedQuery }, { awaitWarm: true }),
-      open.recallPersonaLoreHint(groupConv.id, ["x"], { semanticText: sharedQuery, awaitWarm: true }),
-    ]);
-    assert.match(memHint ?? "", /公共火锅约饭暗号/);
-    assert.match(loreHint ?? "", /随身 Q 版小分身/);
-    const queryCalls = embedCalls.slice(callsBeforeShared).filter((batch) => batch.length === 1 && batch[0] === sharedQuery);
-    assert.equal(queryCalls.length, 1, `同轮相同 sharedQuery 只能嵌入 1 次，实际：${JSON.stringify(embedCalls.slice(callsBeforeShared))}`);
-
-    // 1.3 embedder 故障时 fail-open 退回纯 keys: 规则命中，不抛错
-    resetMemoryVectorCacheForTest();
-    failEmbed = true;
-    const ruleFallback = await open.recallPersonaLoreHint(groupConv.id, ["叫小千千出来"], {
-      semanticText: "故障触发查询",
-      awaitWarm: true,
-    });
-    assert.match(ruleFallback ?? "", /随身 Q 版小分身/);
-    assert.equal(
-      await open.recallPersonaLoreHint(groupConv.id, ["无关消息"], {
-        semanticText: "故障触发查询",
-        awaitWarm: true,
-      }),
-      undefined,
-    );
-  } finally {
-    await open.close();
-  }
-
-  // 2) 未传 personaLoreVectorsPath 时即使传了 memoryEmbedder 也仅走纯规则且不触发语义嵌入
-  resetMemoryVectorCacheForTest();
-  failEmbed = false;
-  const callsBeforeNoPath = embedCalls.length;
-  const noPathFish = await (await boot({
-    promptRoot: promptDir,
-    memoryEmbedder,
-    memoryVectorsPath,
-  })).fish;
-  try {
-    const conv = await noPathFish.group("qq:group:99", undefined, "qwen");
-    assert.equal(
-      await noPathFish.recallPersonaLoreHint(conv.id, ["无关消息"], {
-        semanticText: "共享语义查询无路径",
-        awaitWarm: true,
-      }),
-      undefined,
-    );
-    assert.equal(embedCalls.length, callsBeforeNoPath, "未传 personaLoreVectorsPath 不应调用 embedder");
-    assert.match((await noPathFish.recallPersonaLoreHint(conv.id, ["双形态"])) ?? "", /随身 Q 版小分身/);
-  } finally {
-    await noPathFish.close();
-    resetMemoryVectorCacheForTest();
-    rmSync(tempRoot, { recursive: true, force: true });
   }
 });
 

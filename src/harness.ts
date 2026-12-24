@@ -23,7 +23,6 @@ import { installHarness } from "./fish/harness.ts";
 import { installMemoryAdmin } from "./fish/memory-admin.ts";
 import { installMemorySnapshot } from "./fish/memory-snapshot.ts";
 import { installClose, installCompact, installEnqueue } from "./fish/output.ts";
-import { installPersonaLore } from "./fish/persona-lore.ts";
 import { installStartupMigrations } from "./fish/startup.ts";
 import { installToolSurface } from "./fish/tool-surface.ts";
 import type { Fish, FishOptions } from "./fish/types.ts";
@@ -42,7 +41,6 @@ export async function openFish(options: FishOptions): Promise<Fish> {
     .install(installDrain)
     .install(installMemoryAdmin)
     .install(installGroup)
-    .install(installPersonaLore)
     .install(installCompact)
     .install(installEnqueue)
     .install(installClose)

@@ -300,38 +300,43 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   );
 });
 
-test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system prompt persona section", async () => {
+test("lore.md 直接并入 system prompt persona section（群聊与私聊共享），剥离遗留 keys: 行且不注入 [人设参考]", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-inspect-lore-"));
   try {
     cpSync(PROMPT_ROOT, dir, { recursive: true });
     writeFileSync(
       join(dir, "personas", "qwen", "lore.md"),
-      "## 测试免单词条\nkeys: 奶茶+免单, 千问帮我\n春节免单活动背景备忘。\n",
+      "---\ntitle: test\n---\n## 测试免单词条\nkeys: 奶茶+免单, 千问帮我\n春节免单活动背景备忘。\n",
     );
 
-    const withLore = await inspectInitialSessionPrompt({
+    const groupReport = await inspectInitialSessionPrompt({
       persona: "qwen",
-      withPersonaLore: true,
       promptRoot: dir,
     });
-    const personaSec = withLore.collapsed.sections.find((s) => s.key === "persona");
-    assert.ok(personaSec, "缺少 persona section");
-    assert.doesNotMatch(personaSec.text, /春节免单活动背景备忘/, "lore 正文不得进入 system prompt persona section");
-    assert.ok(withLore.userMessage.text.includes("[人设参考]"), "withPersonaLore 时 userMessage.text 应含 [人设参考]");
-    assert.ok(withLore.userMessage.text.includes("# QQ群聊（我：qwen｜有人@了你）"), "群聊 burst 观测应含 groupWindow 窗口头");
-    assert.ok(!withLore.userMessage.text.includes("[群聊提示]"), "群聊 @ burst 观测不应含 [群聊提示]");
+    const groupPersona = groupReport.collapsed.sections.find((s) => s.key === "persona");
+    assert.ok(groupPersona, "群聊缺少 persona section");
+    assert.match(groupPersona.text, /春节免单活动背景备忘/, "lore.md 正文必须并入群聊 persona section");
+    assert.doesNotMatch(groupPersona.text, /^\s*keys\s*:/im, "遗留 keys: 行不得泄漏进 persona section");
+    assert.doesNotMatch(groupPersona.text, /^title:\s*test$/m, "frontmatter 不得泄漏进 persona section");
+    assert.equal(groupReport.userMessage.text.includes("[人设参考]"), false, "群聊 userMessage.text 不应再含 [人设参考]");
+    assert.ok(groupReport.userMessage.text.includes("# QQ群聊（我：qwen｜有人@了你）"), "群聊 burst 观测应含 groupWindow 窗口头");
+    assert.ok(!groupReport.userMessage.text.includes("[群聊提示]"), "群聊 @ burst 观测不应含 [群聊提示]");
+    assert.equal(groupReport.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
+
+    const privReport = await inspectInitialSessionPrompt({
+      kind: "private",
+      persona: "qwen",
+      promptRoot: dir,
+    });
+    const privPersona = privReport.collapsed.sections.find((s) => s.key === "persona");
+    assert.ok(privPersona, "私聊缺少 persona section");
+    assert.match(privPersona.text, /春节免单活动背景备忘/, "lore.md 正文必须并入私聊 persona section");
+    assert.doesNotMatch(privPersona.text, /^\s*keys\s*:/im, "私聊 persona section 不得泄漏 keys: 行");
+    assert.equal(privReport.userMessage.text.includes("[人设参考]"), false, "私聊 userMessage.text 不应再含 [人设参考]");
 
     const shardInspect = await inspectInitialSessionPrompt({ persona: "qwen", round: "shard" });
     assert.ok(shardInspect.userMessage.text.includes("# QQ群聊（我：qwen｜旁听中）"), "群聊 shard 观测应含 groupWindow 窗口头");
     assert.ok(shardInspect.userMessage.text.includes("[群聊提示]") && shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 观测应含 [群聊提示] [潜水]");
-    assert.ok(withLore.userMessage.text.includes("春节免单活动背景备忘"));
-    assert.equal(withLore.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
-
-    const withoutLore = await inspectInitialSessionPrompt({
-      persona: "qwen",
-      promptRoot: dir,
-    });
-    assert.equal(withoutLore.userMessage.text.includes("[人设参考]"), false, "未开启 withPersonaLore 不应拼入 [人设参考]");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

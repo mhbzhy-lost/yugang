@@ -23,7 +23,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { renderTemplate, type PromptSet } from "./prompt/index.ts";
-import { PERSONA_LORE_PREFIX } from "./prompt/lore.ts";
 import {
   buildCandidateChain,
   classifyFallbackError,
@@ -873,9 +872,11 @@ export function historyInputProjection(text: string): { messages: string[]; atta
 const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
 const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
 const GROUP_WINDOW_HEADER_LINE_RE = /^#\s*QQ群聊[（(].*$/;
+/** 兼容旧对话历史：lore.md 已并入 system prompt，但旧页 transcript 可能仍残留 `[人设参考]` 尾段。 */
+const LEGACY_PERSONA_LORE_PREFIX = "[人设参考]";
 const HOST_TAIL_STRIP_PREFIXES = [
   MEMORY_RECALL_PREFIX,
-  PERSONA_LORE_PREFIX,
+  LEGACY_PERSONA_LORE_PREFIX,
   "[身份锚点",
   "[图片提示]",
   "[视频提示]",

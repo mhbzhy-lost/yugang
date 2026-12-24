@@ -70,7 +70,6 @@ import {
 import { personaOf } from "../qq/voice-route.ts";
 import { modelSupportsImage, resolveThinking } from "../model/config.ts";
 import { classifyFallbackError, modelKey, type FallbackErrorClassification, type RecordFailureOptions } from "../model/fallback.ts";
-import { stripLoreMentionTargets } from "../prompt/lore.ts";
 import type { RoundEnrichInput } from "./module.ts";
 import type { BootRoundView } from "./boot.ts";
 import {
@@ -1300,24 +1299,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           .filter((m) => m !== anchor)
           .flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
       );
-      // burst 为同发送者短窗合批：合并为单窗口，允许同人分两句说的 A+B 共现触发，并与记忆召回并发共享同轮查询嵌入；
-      // 剥离本条结构化 `@别人` 名片（含带空格的群名片），避免群友昵称误触发 lore.md
-      const burstOtherMentions = burst.messages.flatMap((m) =>
-        (m.mentions ?? []).filter((x) => x.kind === "other").map((x) => x.name),
-      );
-      const burstLoreWindow = burst.messages
-        .flatMap((m) => {
-          const targets = (m.mentions ?? []).filter((x) => x.kind === "other").map((x) => x.name);
-          return [stripLoreMentionTargets(m.text, targets), m.quoted?.text];
-        })
-        .filter((s): s is string => typeof s === "string" && s.length > 0)
-        .join("\n");
-      const loreSemanticText = burstOtherMentions.length > 0
-        ? stripLoreMentionTargets(semanticText, burstOtherMentions)
-        : semanticText;
-      const [memoryHint, personaLoreHint, enrichHints] = await Promise.all([
+      const [memoryHint, enrichHints] = await Promise.all([
         fish.recallMemoryHint(conv.id, { speakers, text: recallText, semanticText }),
-        fish.recallPersonaLoreHint(conv.id, burstLoreWindow ? [burstLoreWindow] : [], { semanticText: loreSemanticText }),
         enrichRound({
           kind: "burst",
           chatKey: anchor.chatKey,
@@ -1329,7 +1312,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         tags: plan.tags,
         ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
         ...(memoryHint ? { memoryHint } : {}),
-        ...(personaLoreHint ? { personaLoreHint } : {}),
         lookHint: plan.lookHint,
       }, fish.prompts.messages);
       const now = roundNow;
@@ -1540,19 +1522,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       });
       for (const hint of enrichHints) sections.push(hint);
       const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
-      // shard 含多位群友消息：按每条消息（含其直接引用）分独立共现窗口，且不传多人聚合 semanticText，防止跨人串味误触；
-      // 剥离结构化 `@别人` 名片，避免群友名片误触发 lore.md
-      const shardLoreWindows = fresh.map((item) =>
-        [stripLoreMentionTargets(item.text, item.mentionTargets), item.quoted?.text]
-          .filter((s): s is string => typeof s === "string" && s.length > 0)
-          .join("\n"),
-      );
-      const [memoryHint, personaLoreHint] = await Promise.all([
-        fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" }),
-        fish.recallPersonaLoreHint(conv.id, shardLoreWindows),
-      ]);
+      const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
       if (memoryHint !== undefined) sections.push(memoryHint);
-      if (personaLoreHint !== undefined) sections.push(personaLoreHint);
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
       // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
