@@ -1,6 +1,11 @@
 ---
 length_p50: 18
 long_ratio: 0.20
+short_ratio: 0.28
+tiny_ratio: 0.07
+multi_msg_ratio: 0.35
+rhetoric_ratio: 0.10
+metaphor_ratio: 0.08
 signature_ratio: 0.15
 signature_tokens: 征酱
 ---

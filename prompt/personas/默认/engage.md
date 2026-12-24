@@ -1,6 +1,11 @@
 ---
 length_p50: 16
 long_ratio: 0.15
+short_ratio: 0.32
+tiny_ratio: 0.08
+multi_msg_ratio: 0.38
+rhetoric_ratio: 0.10
+metaphor_ratio: 0.08
 signature_ratio: 0.15
 signature_tokens: 本鱼
 ---
