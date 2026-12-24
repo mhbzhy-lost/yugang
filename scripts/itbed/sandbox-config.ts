@@ -3,7 +3,7 @@
  * Zero top-level CLI side effects.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { resolveReplayModelRef } from "./replay-pricing.ts";
 
@@ -186,4 +186,37 @@ export function stageReferencedMediaAssets(opts: {
     mapped.set(ref, stagedName);
   }
   return mapped;
+}
+
+const MEME_IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
+
+/**
+ * 单向拷贝表情包库到 sandbox 私有 targetMemesDir：校验 sourceMemesDir 是真实目录（非软链）且含合法 JSON 数组
+ * index.json，然后拷 index.json 与其直接子级普通图片文件；拒绝符号链接 / 目录 / 路径穿越。绝不修改或软链 sourceMemesDir。
+ */
+export function stageMemesDir(opts: { sourceMemesDir: string; targetMemesDir: string }): { copied: number; indexEntries: number } {
+  const srcDir = resolve(opts.sourceMemesDir);
+  const dstDir = resolve(opts.targetMemesDir);
+  if (!existsSync(srcDir)) throw new Error(`--memes-dir 不存在：${srcDir}`);
+  const srcStat = lstatSync(srcDir);
+  if (srcStat.isSymbolicLink() || !srcStat.isDirectory()) {
+    throw new Error(`--memes-dir 必须是真实目录（不接受符号链接）：${srcDir}`);
+  }
+  const srcIndex = lstatSync(join(srcDir, "index.json"));
+  if (srcIndex.isSymbolicLink() || !srcIndex.isFile()) throw new Error(`--memes-dir/index.json 必须是普通文件：${srcDir}`);
+  const parsed = JSON.parse(readFileSync(join(srcDir, "index.json"), "utf8")) as unknown;
+  if (!Array.isArray(parsed)) throw new Error(`--memes-dir/index.json 必须是 JSON 数组：${srcDir}`);
+
+  mkdirSync(dstDir, { recursive: true });
+  copyFileSync(join(srcDir, "index.json"), join(dstDir, "index.json"));
+  let copied = 0;
+  for (const name of readdirSync(srcDir)) {
+    if (name.startsWith(".") || name.includes("/") || name.includes("\\") || name === "..") continue;
+    if (!MEME_IMAGE_EXTS.has(extname(name).toLowerCase())) continue;
+    const st = lstatSync(join(srcDir, name));
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    copyFileSync(join(srcDir, name), join(dstDir, name));
+    copied += 1;
+  }
+  return { copied, indexEntries: parsed.length };
 }

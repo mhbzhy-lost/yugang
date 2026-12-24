@@ -33,6 +33,7 @@
  *   node scripts/itbed/launch.ts [--sandbox-dir <dir>] [--port-base 4400]
  *                                [--config-patch '{"compact":{"maxTokens":100000}}' | @file.json]
  *                                [--serve | --no-smoke] [--serve-max-ms 600000]
+ *                                [--memes-dir <dir>] [--assets-dir <dir>]
  *   端口分配：napcat=base、60s=base+1、bili=base+2（缺省 4400/4401/4402）。
  *   缺省（无 --serve）：冒烟闭环自动跑完并限时退出。
  *   --serve/--no-smoke（Task I3，驱动器 driver.ts 消费）：等鱼连上 faux NapCat 后打印一行
@@ -59,7 +60,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
-import { buildIsolatedFishEnv, prepareSandboxModelConfig } from "./sandbox-config.ts";
+import { buildIsolatedFishEnv, prepareSandboxModelConfig, stageMemesDir } from "./sandbox-config.ts";
 
 // ── 常量：faux 世界观（与 faux NapCat 的固定名单/测试群对齐；一律不用生产值）──
 
@@ -99,6 +100,9 @@ if (hasFlag("help")) {
       "用法：node scripts/itbed/launch.ts [--sandbox-dir <dir>] [--port-base 4400]\n" +
       "                    [--config-patch '{\"compact\":{\"maxTokens\":100000}}' | @file.json]\n" +
       "                    [--serve | --no-smoke] [--serve-max-ms 600000]\n" +
+      "                    [--memes-dir <dir>] [--assets-dir <dir>]\n" +
+      "--memes-dir：把该目录的 index.json 与图片单向拷贝进 <sandbox>/var/media/memes（供真实表情包库回放）。\n" +
+      "--assets-dir：faux NapCat 注入图片的静态目录（/assets/<文件名>）。\n" +
       "端口：napcat=base、60s=base+1、bili=base+2、model=base+3。\n" +
       "鱼的 cwd=<sandbox>/runtime（仓库 package.json/src/prompt/node_modules 与 var 的符号链接，config 使用 sandbox faux 配置）。\n" +
       "缺省：冒烟闭环（注入 @鱼 → 等出站 → 收摊退出）。\n" +
@@ -130,6 +134,7 @@ const ACTIVE_GROUPS = GROUPS_ARG.length > 0 ? GROUPS_ARG : [String(TEST_GROUP_ID
 const PRIMARY_GROUP_ID = Number(ACTIVE_GROUPS[0]) || TEST_GROUP_ID;
 const MASTER_QQ_ARG = argValue("master-qq") ?? String(FAUX_MASTER_QQ);
 const ASSETS_DIR_ARG = argValue("assets-dir");
+const MEMES_DIR_ARG = argValue("memes-dir");
 const MANUAL_BEATS = hasFlag("manual-beats");
 const FAUX_DRAW = hasFlag("faux-draw");
 const EXPLICIT_COMFY_URL = argValue("comfy-url") ?? (FAUX_DRAW ? `http://127.0.0.1:${COMFY_PORT}` : undefined);
@@ -367,6 +372,10 @@ async function main(): Promise<number> {
   const sbVar = join(SANDBOX_DIR, "var");
   for (const dir of [sbVar, join(sbVar, "media"), join(sbVar, "workspace"), join(SANDBOX_DIR, "logs")]) {
     mkdirSync(dir, { recursive: true });
+  }
+  if (MEMES_DIR_ARG) {
+    const staged = stageMemesDir({ sourceMemesDir: resolve(MEMES_DIR_ARG), targetMemesDir: join(sbVar, "media", "memes") });
+    console.log(`[itbed] 已拷入表情包库：${resolve(MEMES_DIR_ARG)} → var/media/memes（索引 ${staged.indexEntries} 条，图片 ${staged.copied} 张）`);
   }
   const outboundPath = join(SANDBOX_DIR, "outbound.jsonl");
   const toolCallsPath = join(SANDBOX_DIR, "tool-calls.jsonl");
