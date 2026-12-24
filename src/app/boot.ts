@@ -36,6 +36,8 @@ import { shouldSendWorkingReceipt } from "../working-receipt.ts";
 import { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { RuntimeRegistry } from "./module.ts";
 import { createEmit, createReact } from "./emit.ts";
+import { createReplayToolHooksFromEnv } from "./replay-hooks.ts";
+import { validateReplayToolPolicyNames } from "./replay-tool-policy.ts";
 import {
   applyWatched,
   browserModel,
@@ -216,6 +218,11 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
 
     // dispatch_coding 专家直发：独立出口，绝不传 recordTranscript（coding 回答不进主鱼 transcript 与长期记忆）
     const deliverCodingOutbound = createCodingOutboundDeliver(getFish, drainLoop);
+    // 离线回放按工具粒度 mock/real 钩子：仅在 YUGANG_REPLAY=1 且非容器时激活；FishOptions.now 仍保持真实 Date.now()
+    const replayHooks = createReplayToolHooksFromEnv({ chatKeyFor });
+    const dummyScreenshotStub: NonNullable<FishOptions["renderQqScreenshot"]> = () => {
+      throw new Error("离线回放：renderQqScreenshot 不应被真实执行（screenshot_messages 应被 mock 拦截）");
+    };
 
     const baseOptions: FishOptions = {
       storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
@@ -254,7 +261,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       ...(asrClient ? { asrClient } : {}),
       // ── QQ 消息截图（2026-12-19 Phase 2）：宿主按 RENDERER_URL 构造的服务（未配置即不注入 → screenshot_messages 不注册）、
       // 热配置懒取值与顶栏群名解析；与机械 /截图 共用同一实例与群级单飞锁 ──
-      ...(qqScreenshotService ? { renderQqScreenshot: qqScreenshotService } : {}),
+      ...(qqScreenshotService
+        ? { renderQqScreenshot: qqScreenshotService }
+        : replayHooks?.needsDummyScreenshotStub
+          ? { renderQqScreenshot: dummyScreenshotStub }
+          : {}),
+      ...(replayHooks ? { wrapToolExecute: replayHooks.wrapToolExecute } : {}),
       screenshotConfig: () => fishConfig().config.screenshot,
       groupNameOf,
       videoAsrConfig: () => ({
@@ -508,6 +520,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
     };
 
     const fish = await openFish(runtimeRegistry.collectFishOptions(baseOptions));
+    if (replayHooks) {
+      validateReplayToolPolicyNames(replayHooks.policy, fish.toolNames);
+    }
     setFish(fish);
     onFishOpened?.(fish);
 
