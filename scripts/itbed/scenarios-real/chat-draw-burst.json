@@ -1,0 +1,84 @@
+{
+  "name": "chat_draw_private_burst_parity",
+  "model": "real",
+  "fauxDraw": false,
+  "timeoutMs": 360000,
+  "groups": ["424242"],
+  "masterQq": "1000002",
+  "configOverride": {
+    "privateWhitelist": ["1000101"],
+    "chatDraw": { "allowedGroups": ["424242"] },
+    "engage": { "freeBrowsePerHour": 0 }
+  },
+  "toolPolicy": {
+    "default": "mock",
+    "real": ["say_words", "say_media", "say_meme", "react", "dispatch_draw"]
+  },
+  "steps": [
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "/chat-draw" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "刚到家累瘫了" },
+      "awaitMs": 1500
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "顺便问下你晚饭想吃啥" },
+      "awaitMs": 1500
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "我这边在下小雨" },
+      "awaitMs": 1500
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "待会想窝沙发上看剧" },
+      "awaitMs": 1500
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "快给我看一眼你现在在干嘛" },
+      "awaitIdle": true,
+      "idleTimeoutMs": 180000
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "对了记得披件外套" },
+      "awaitMs": 1000
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "不然等会又喊冷" },
+      "awaitMs": 1000
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "再给我来张近一点的吧" },
+      "awaitIdle": true,
+      "idleTimeoutMs": 180000
+    }
+  ],
+  "expects": [
+    {
+      "kind": "tool",
+      "desc": "真实 say_words 调用",
+      "match": { "fields": { "tool": "say_words", "mode": "real", "ok": true } }
+    },
+    {
+      "kind": "tool",
+      "desc": "真实 dispatch_draw 调用",
+      "match": { "fields": { "tool": "dispatch_draw", "mode": "real", "ok": true } }
+    },
+    {
+      "kind": "outbound",
+      "desc": "出站消息含真实 image 段",
+      "match": "\"type\":\"image\""
+    },
+    {
+      "kind": "log",
+      "desc": "实证忙时私聊积压触发合并单轮",
+      "match": "私聊合并"
+    },
+    {
+      "kind": "none",
+      "desc": "不得输出机械忙碌语（busy_reply）",
+      "match": "正在忙，稍等一下再叫我"
+    }
+  ]
+}
