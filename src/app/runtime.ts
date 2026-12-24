@@ -160,7 +160,7 @@ const roundEngine = createRoundEngine({
   chatDrawReadyOf: (chatKey) =>
     isChatDrawEnabled(state.fishConfig().config.chatDraw, chatKey)
     && state.fishConfig().config.drawEnabled !== false
-    && Boolean(state.config.comfyUrl)
+    && Boolean(process.env.COMFYUI_URL?.trim())
     && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
     && !asyncJobsModule.listForChat(chatKey).some((job) => job.kind === "draw" && job.status === "running"),
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
