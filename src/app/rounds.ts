@@ -224,6 +224,8 @@ export interface SubmitRoundInput {
   mustAnswer?: boolean;
   /** 本轮统一参考墙钟（毫秒）：确保 [当前时间] 与单条消息 [发送于…] 使用同一时刻快照。 */
   roundNow?: number;
+  /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs [潜水]，决定是否重置主动周期时钟）。 */
+  onOutcome?: (spoke: boolean) => void;
 }
 
 export interface RoundEngineDeps {
@@ -634,9 +636,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const fish = getFish();
     const { chatKey, conv, trigger } = input;
     const roundKind: RoundKind = trigger.kind ?? "answer";
-    // 一切非自主浏览轮（@ 轮 / ambient 轮 / 异步回注轮等）起跑即群聊活跃：顺手重置 engage 静默自主计时；
+    // 非自主浏览且非自由旁听拍（@ 轮 / 私聊 / 异步回注轮等）起跑即活跃：顺手重置 engage 静默自主计时；
+    // 自由旁听拍（ambient）交由 submitShardRound 按实际是否开口返回 void / "skipped" 决定，[潜水] 不重置周期时钟；
     // 自主浏览轮自身（browseWindow 已设）不调，不误清自己的门。
-    if (trigger.browseWindow === undefined) noteActivity?.(chatKey);
+    if (trigger.browseWindow === undefined && roundKind !== "ambient") noteActivity?.(chatKey);
     const convKey = String(conv.id);
     // Plan Review #2：必须在登记当前轮前判定是否已有在途并发轮 / 换页，避免与同会话在途轮互斥冲突；
     // 这里用 submitRound 自身计数而非 inFlight（因 flushBurst / submitShardRound 已提前 preRegister），
@@ -1131,6 +1134,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (isGroup && roundKind !== "worker") {
         const reactedInRound = ledgerOf(convKey).lastReact !== reactBefore;
         const spoke = spokenTexts.length > 0 || reactedInRound;
+        input.onOutcome?.(spoke);
         if (roundKind === "ambient" || roundKind === "answer" || spoke) {
           presenceTracker.recordOutcome(chatKey, spoke);
         }
@@ -1571,6 +1575,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const content = sections.filter((s) => s.length > 0).join("\n\n");
       // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
       const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
+      let spokeInShard = false;
       await submitRound({
         chatKey,
         conv,
@@ -1596,10 +1601,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
         peerTexts: fresh.map((m) => m.text),
         roundNow,
+        onOutcome: (spoke) => { spokeInShard = spoke; },
       });
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
       advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
+      // 自由拍未开口（[潜水]）返回 "skipped"：保留主动周期时钟、不因零星消息饿死，同时受冷场闸防热聊插队
+      if (!spokeInShard) return "skipped";
     } finally {
       if (preRegistered) inFlight.release(conv.id, "ambient");
       // 与 flushBurst 同理：预登记释后才能判定真正空闲，此处必须补 notifyIdle

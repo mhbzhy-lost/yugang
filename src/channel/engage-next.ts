@@ -49,6 +49,8 @@ import type { BypassPayload, QuotedMessage } from "./types.ts";
 export const FREE_BROWSE_JITTER = 0.3;
 /** engage.freeBrowsePerHour 缺省：纯安静状态下平均每小时 1 次自主开口。 */
 export const DEFAULT_FREE_BROWSE_PER_HOUR = 1;
+/** 主动轮冷场防插队闸（毫秒）：周期时钟到点后，需距群里最近一条消息安静满此时长才开门，绝不在热聊时插视频。 */
+export const FREE_BROWSE_QUIET_MS = 12 * 60_000;
 /** 单次 tick 可累计的静默时长上限（毫秒）：封顶休眠跳跃 / 解忙首 tick 的时钟步进。 */
 const MAX_TICK_DT_MS = 10_000;
 /** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍（缺省受拍长 / 3 封顶）。 */
@@ -146,6 +148,8 @@ export interface EngageNextDeps {
   settleMs?: number;
   /** 顺延硬上限（毫秒）：自满拍起最多顺延这么久，触达即准时出拍；缺省 min(FREE_BEAT_MAX_SETTLE_DELAY_MS, 拍长)。留参数只为验证时注入。 */
   maxSettleDelayMs?: number;
+  /** 冷场防插队闸（毫秒）：周期到点后，距最近一次群消息（collectShard）须安静满此时长才开门；缺省 0（宿主传 FREE_BROWSE_QUIET_MS）。 */
+  quietMs?: number;
   /** 随机数注入（静默间隔采样与话题抽取用；内联验证用）；缺省 Math.random。 */
   random?: () => number;
   /** 启动/停止等状态机自身事件的日志出口；缺省静默。 */
@@ -183,6 +187,8 @@ interface GroupPhase {
   lastBeatAt?: number;
   /** 最近一次 collectShard 的状态机时刻（毫秒，取 now() 而非 message.at）：拍末尾静默防硬切的判据；拍清空 / 丢弃时清零。 */
   lastCollectAt?: number;
+  /** 最近一次群消息到达的状态机时刻（毫秒）：跨拍保留，供主动轮冷场防插队闸（quietMs）判据。 */
+  lastMessageAt?: number;
   /** 本拍因超限被丢弃的最旧消息条数（flush 时打一行日志后归零）。 */
   droppedSinceBeat?: number;
   /** 最近一次开的自主门（free- 前缀）；下一次群聊活跃即作废。 */
@@ -392,6 +398,9 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
     const elapsed = (state.idleElapsedMs ?? 0) + dt;
     state.idleElapsedMs = elapsed;
     if (elapsed < state.idleTargetMs) return;
+    // 冷场防插队闸：周期已到点（保持就绪态不重置），但距最近一条群消息安静不足 quietMs → 暂缓开门，等真正冷场再发
+    const quietMs = deps.quietMs ?? 0;
+    if (quietMs > 0 && state.lastMessageAt !== undefined && at - state.lastMessageAt < quietMs) return;
     const gate = openBrowseGate(chatKey, state, at);
     resetIdle(state);
     deps.log?.(`自由拍 ${chatKey} 自主门开`);
@@ -453,6 +462,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       const state = ensureState(chatKey, at);
       // 拍末尾静默防硬切的判据：只认状态机时刻（message.at 是平台时间戳，可被伪造或有时钟漂移）
       state.lastCollectAt = at;
+      state.lastMessageAt = at;
       const shard = (state.shard ??= { messages: [] });
       shard.messages.push(message);
       // 拍有界：超出上限丢最旧并计数（flush 时留一行日志）——唯一的有损点

@@ -13,7 +13,7 @@ import { createHttpBrowserClient, type BrowserClient } from "../browser/client.t
 import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
-import { createEngageNext } from "../channel/engage-next.ts";
+import { createEngageNext, FREE_BROWSE_QUIET_MS } from "../channel/engage-next.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
@@ -268,6 +268,7 @@ const engageNext = createEngageNext({
   onShard: (chatKey, items) => roundEngine.submitShardRound(chatKey, items),
   onFreeIdle: (chatKey, gate) => roundEngine.submitBrowseOpportunity(chatKey, gate),
   yieldTo: (chatKey) => inbound.debouncer.pendingOf(chatKey).length > 0,
+  quietMs: FREE_BROWSE_QUIET_MS,
   config: (chatKey: string) => {
     syncBiliBudget();
     const s = engageSettingsOf(state.fishConfig().config, chatKey);

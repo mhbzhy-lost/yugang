@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
+import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
 import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -825,4 +825,70 @@ test("runtime 与 rounds 接线：透传 freeBrowsePerHour 并在非自主浏览
     rounds.includes("trigger.browseWindow === undefined") && rounds.includes("noteActivity?.(chatKey)"),
     "submitRound 必须对非自主浏览轮调用 noteActivity",
   );
+  assert.ok(runtime.includes("quietMs: FREE_BROWSE_QUIET_MS"), "runtime 必须传入短冷场闸 FREE_BROWSE_QUIET_MS");
+  assert.ok(rounds.includes('if (!spokeInShard) return "skipped"'), "submitShardRound 潜水拍必须返回 skipped 不重置周期");
+});
+
+test("周期时钟 + 短冷场闸（quietMs）：零星潜水不饿死周期，热聊不插队，冷场满 quietMs 顺势开门", () => {
+  assert.equal(FREE_BROWSE_QUIET_MS, 12 * 60_000);
+  const clock = fakeClock(localAt(10));
+  let idles = 0;
+  let shardOutcome: "skipped" | void = "skipped";
+  const engage = createEngageNext({
+    groups: () => [GROUP],
+    busy: () => false,
+    onShard: () => shardOutcome,
+    onFreeIdle: () => {
+      idles += 1;
+    },
+    config: () => ({ freeSeconds: 60, freeBrowsePerHour: 1, freeBatchMax: 50 }), // 周期 60 分钟（random=0.5）
+    quietMs: FREE_BROWSE_QUIET_MS, // 冷场闸 12 分钟
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    tickMs: 1_000,
+    random: () => 0.5,
+  });
+  engage.start();
+  clock.advance(1_000); // 建相位
+
+  // 零星发言：第 20 分、40 分、55 分各来 1 条消息，鱼均 [潜水]（skipped）
+  clock.advance(20 * 60_000);
+  engage.collectShard(GROUP, shardItem(1));
+  clock.advance(60_000); // 第 21 分提交并 skipped
+  clock.advance(19 * 60_000); // 第 40 分（累计静默 39 分）
+  engage.collectShard(GROUP, shardItem(2));
+  clock.advance(60_000); // 第 41 分提交并 skipped
+  clock.advance(14 * 60_000); // 第 55 分（累计静默 53 分）
+  engage.collectShard(GROUP, shardItem(3));
+  clock.advance(60_000); // 第 56 分提交并 skipped
+  assert.equal(idles, 0);
+
+  // 再过 7 分钟（第 63 分）：累计静默满 60 分钟周期已就绪，但距第 55 分消息仅 8 分钟 < 12 分钟冷场闸 → 绝不插队
+  clock.advance(7 * 60_000);
+  assert.equal(idles, 0, "周期已就绪但距最近消息不足 quietMs，不得提前开门");
+
+  // 再过 3 分钟（第 66 分，距第 55 分消息 11 分钟）：仍未满 12 分钟
+  clock.advance(3 * 60_000);
+  assert.equal(idles, 0, "距最近消息 11 分钟仍未满 12 分钟冷场闸");
+
+  // 再过 1 分钟（第 67 分，距第 55 分消息满 12 分钟）：冷场闸放行，顺势开门
+  clock.advance(60_000);
+  assert.equal(idles, 1, "满 12 分钟冷场后应顺势开门");
+
+  // 等待冷场期间若鱼真正开口说话（onShard 返回 void），取消就绪态并重置完整 60 分钟周期
+  clock.advance(55 * 60_000);
+  engage.collectShard(GROUP, shardItem(4));
+  clock.advance(60_000); // skipped（第 56 分，累计 55 分）
+  clock.advance(6 * 60_000); // 累计 61 分就绪，但距消息 7 分钟 < 12 分钟，被冷场闸按住
+  assert.equal(idles, 1);
+  shardOutcome = undefined; // 鱼真正开口
+  engage.collectShard(GROUP, shardItem(5));
+  clock.advance(60_000); // 提交并开口 → 清零周期
+  clock.advance(20 * 60_000); // 即使安静满 20 分钟（> 12 分钟冷场闸），因周期已重置也不得触发
+  assert.equal(idles, 1, "鱼开口后必须取消就绪态并重置完整周期");
+  clock.advance(40 * 60_000); // 补满 60 分钟周期 → 再次触发
+  assert.equal(idles, 2, "重置后满完整周期应再次触发");
+
+  engage.stop();
 });
