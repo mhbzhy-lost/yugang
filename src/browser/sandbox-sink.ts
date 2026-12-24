@@ -4,9 +4,9 @@
  * 职责：
  * 1. 使用保留换行的 `sanitizeSandboxOutput` + 双遍 `redactSecrets` 清洗抓包文本（绝不用 200 字单行折叠的 `sanitizeExternalText`）；
  * 2. 剥离审计 URL 中的敏感 query/hash 参数与 userinfo 密码；
- * 3. 将每步抓包按 UTF-8 字节上限（默认 15KB，对齐 `read` 单次 16K 限制）切分写入沙盒：
- *    - 清洗后 ≤15KB：单文件 `browser/<runId>/step-NN.md`（markdown）/ `step-NN.txt`（snapshot），无 `-p1` 后缀；
- *    - >15KB：按需切分 `step-NN-p1.<ext>`、`p2.<ext>`…，每片不超限且不劈开多字节字符；
+ * 3. 将每步抓包整份写入沙盒单文件 `browser/<runId>/step-NN.md`（markdown）/ `step-NN.txt`（snapshot），
+ *    仍受 `DEFAULT_CAPTURE_MAX_CHARS` 物理封顶保护；仅当调用方显式传入正整数 `maxChunkBytes` 时才按该值切分
+ *    `step-NN-p1.<ext>`、`p2.<ext>`…（每片不超限且不劈开多字节字符）；
  *    - 并写入 `browser/<runId>/index.json`（含每步实际文件 `chunks`）；
  * 4. 当 `sandboxClient` 缺省或写入失败时优雅降级返回 `warning`，不阻塞浏览器主流程。
  */
@@ -29,7 +29,6 @@ import { redactSecrets } from "../media/draw-remote/redact.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
 
 const DEFAULT_CAPTURE_MAX_CHARS = 200_000;
-const DEFAULT_MAX_CHUNK_BYTES = 15_000;
 const MAX_AUDIT_URL_CHARS = 4096;
 export const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -417,6 +416,12 @@ function writeFileDirectNoFollow(sandboxDir: string, relPath: string, data: Buff
   }
 }
 
+/** 仅显式传入正整数时才分片；未传或非法值一律整份单文件落盘。 */
+function resolveMaxChunkBytes(raw: number | undefined): number | undefined {
+  if (raw === undefined || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.max(4, Math.floor(raw));
+}
+
 /** 创建浏览器抓包沙盒同步器（优先本地 `sandboxDir` 直写；过渡期兼容旧 `sandboxClient`）。 */
 export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions): BrowserSandboxSink {
   const safeRunId = assertSafeRunId(opts.runId);
@@ -424,7 +429,7 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
   const scopeDir =
     (opts.conversationId ? chatSandboxDirOf(opts.conversationId) : undefined)
     ?? (sandboxDir ? basename(sandboxDir) : undefined);
-  const maxChunkBytes = Math.max(4, Math.floor(opts.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES));
+  const maxChunkBytes = resolveMaxChunkBytes(opts.maxChunkBytes);
   const extraSecrets = opts.extraSecrets ?? [];
   const stepChunks = new Map<number, string[]>();
 
@@ -449,12 +454,12 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
       const paddedStep = String(stepNo).padStart(2, "0");
       const kind: BrowserContentKind | undefined = contentKind === "markdown" || contentKind === "snapshot" ? contentKind : undefined;
       const content = formatStepStream(stepNo, meta, rawContent, kind, extraSecrets);
-      const chunks = splitUtf8ByBytes(content, maxChunkBytes);
+      const chunks = maxChunkBytes !== undefined ? splitUtf8ByBytes(content, maxChunkBytes) : [content];
       const ext = browserCaptureExt(kind);
       const writtenFiles: string[] = [];
 
       for (let i = 0; i < chunks.length; i++) {
-        // ≤ 15KB 单文件无 -p1 后缀；> 15KB 才按需分片 p1 / p2 …
+        // 默认整份单文件无 -p1 后缀；显式配置 maxChunkBytes 且超限才按需分片 p1 / p2 …
         const path =
           chunks.length === 1
             ? `browser/${safeRunId}/step-${paddedStep}.${ext}`

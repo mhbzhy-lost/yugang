@@ -53,8 +53,10 @@ export const CODING_LOOK_MAX_CALLS = 8;
 const CODING_LOOK_MAX_BYTES = 8 * 1024 * 1024;
 /** look 压图前的原始文件上限（与出口媒体上限同源 32 MiB）：高分辨率大图允许先压图再看。 */
 const CODING_LOOK_RAW_MAX_BYTES = DEFAULT_LIMITS.maxMediaBytes;
-/** search / browser 观测回给模型的上限（码点）。 */
-const CODING_OBSERVATION_MAX_CHARS = 6_000;
+/** search / browser 观测回给模型的上限（码点，与 `runner.ts` 的 `MAX_TOOL_RESULT_CHARS` 对齐）。 */
+export const CODING_OBSERVATION_MAX_CHARS = 16_000;
+/** coding 单回合 search 的成功次数上限（主鱼与其他子代理仍为默认 3 次）。 */
+export const CODING_SEARCH_MAX_CALLS = 8;
 /** 出口围栏目录首段（宿主写入的收件箱，不可当图片读；本会话 `browser/` 已放开）。 */
 const FENCED_FIRST_SEGMENTS: ReadonlySet<string> = new Set(["meme-inbox"]);
 
@@ -181,6 +183,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
           deps: kernelDeps,
           signal: ctx.signal,
           ...(options.searchFetch !== undefined ? { fetch: options.searchFetch } : {}),
+          maxCalls: CODING_SEARCH_MAX_CALLS,
         });
         for (const url of res.verifiedUrls) recordVerifiedUrl(tracker, sanitizeUrl(url));
         return { text: cleanObservation(res.output.map((part) => part.text).join("\n"), secrets) };

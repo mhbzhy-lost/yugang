@@ -1,7 +1,7 @@
 /**
  * `src/browser/sandbox-sink.ts` 单轨抓包落沙盒契约（计划 B Task 3）：
- *  - 清洗后 ≤15KB 写单文件 `browser/<runId>/step-NN.md`（markdown）/ `step-NN.txt`（snapshot），无 `-p1` 后缀；
- *  - >15KB 按需切分 `step-NN-p1.<ext>`、`p2.<ext>`…，每片 ≤15KB 且不劈开多字节中文，拼接后与清洗全文一致；
+ *  - 默认整份写单文件 `browser/<runId>/step-NN.md`（markdown）/ `step-NN.txt`（snapshot），无 `-p1` 后缀，不受 15KB 分片限制；
+ *  - 仅显式传入 `maxChunkBytes` 时按需切分 `step-NN-p1.<ext>`、`p2.<ext>`…，每片不超限且不劈开多字节中文，拼接后与清洗全文一致；
  *  - 双遍脱敏捕获零宽打断密钥；URL 敏感参数脱敏；`index.json` 的 `chunks` 记录每步实际文件；
  *  - 缺 sandboxClient 时优雅降级返回 `warning`，不抛错。
  */
@@ -117,12 +117,13 @@ test("≤15KB 单文件：markdown 落 step-NN.md、snapshot 落 step-NN.txt，�
   ]);
 });
 
-test(">15KB 按需分片：-p1/-p2… 每片 ≤15KB 且不劈开多字节中文，拼接后与清洗全文一致", async () => {
+test("显式 maxChunkBytes=15000 时按需分片：-p1/-p2… 每片 ≤15KB 且不劈开多字节中文，拼接后与清洗全文一致", async () => {
   const { client, files } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
     runId: "run-sink-big",
     conversationId: "qq:group:2002",
     sandboxClient: client,
+    maxChunkBytes: 15_000,
   });
 
   // 每行 120 个中文字符（360 字节），共 150 行 ≈ 54KB → 至少 4 片
@@ -164,6 +165,26 @@ test(">15KB 按需分片：-p1/-p2… 每片 ≤15KB 且不劈开多字节中文
   assert.equal(single.files.map((p) => files.get(p)!).join("").includes("汉".repeat(100)), true);
 });
 
+test("默认不分片：>15KB 抓包整份落单文件 step-NN.md，非法 maxChunkBytes 视为未传", async () => {
+  const { client, files } = makeMemorySandboxClient();
+  const lines = Array.from({ length: 150 }, (_, i) => `第 ${i} 行：${"中文长文本说明内容用来测试分片边界不劈开多字节".repeat(4)}`);
+  for (const [runId, maxChunkBytes] of [["run-sink-whole", undefined], ["run-sink-zero", 0], ["run-sink-neg", -1]] as const) {
+    const sink = createBrowserSandboxSink({
+      runId,
+      conversationId: "qq:group:2002",
+      sandboxClient: client,
+      ...(maxChunkBytes !== undefined ? { maxChunkBytes } : {}),
+    });
+    const res = await sink.saveStepCapture(7, { action: "read" }, lines.join("\n"), "markdown");
+    assert.equal(res.warning, undefined);
+    assert.deepEqual(res.files, [`browser/${runId}/step-07.md`], "整份落单文件，无 -p1 后缀");
+    assert.ok(Buffer.byteLength(files.get(res.files[0]!)!, "utf8") > 15_000, "用例本身应超过 15KB");
+    for (const line of lines) {
+      assert.ok(files.get(res.files[0]!)!.includes(line), "整份写入不得丢失任何一行");
+    }
+  }
+});
+
 test("双遍脱敏：零宽打断的密钥在第二遍被抹掉，URL 敏感参数脱敏，index.json chunks 记录分片", async () => {
   const { client, files } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
@@ -187,7 +208,7 @@ test("双遍脱敏：零宽打断的密钥在第二遍被抹掉，URL 敏感参�
     snapshot,
     "snapshot",
   );
-  assert.ok(res.files.length >= 2);
+  assert.deepEqual(res.files, ["browser/run-sink-redact/step-01.txt"], "默认整份落单文件");
   const all = res.files.map((p) => files.get(p)!).join("\n");
   assert.ok(!all.includes("SECRET888888"), "零宽打断的 sk- 密钥必须被第二遍脱敏");
   assert.ok(!all.includes("COOKIE_SECRET_999"));
@@ -281,7 +302,7 @@ test("sanitizeBrowserCaptureText 保留 250 行换行与缩进，剔除不可见
   assert.equal(sanitizeBrowserCaptureText("😀😁😂", 2), "😀😁");
 });
 
-test("saveStepCapture 经 HTTP 兜底写 scopeDir，保留换行并按 15KB UTF-8 分块写入与生成 index.json", async () => {
+test("saveStepCapture 经 HTTP 兜底写 scopeDir，保留换行整份单文件写入与生成 index.json", async () => {
   const writes: Array<{ req: SandboxWriteRequest; signal?: AbortSignal }> = [];
   const fakeClient: SandboxClient = {
     async exec() {
@@ -311,7 +332,7 @@ test("saveStepCapture 经 HTTP 兜底写 scopeDir，保留换行并按 15KB UTF-
     extraSecrets: ["TOP_SECRET_COOKIE"],
   });
 
-  // 构造 > 15KB 多行 ARIA + 多字节 UTF-8 innerText
+  // 构造 > 15KB 多行 ARIA + 多字节 UTF-8 innerText（默认不再分片）
   const snapLines = Array.from({ length: 260 }, (_, i) => `  - link "项目 ${i} 中文条目" [ref=e${i}]`).join("\n");
   const textLines = Array.from({ length: 220 }, (_, i) => `第 ${i} 行正文内容 Bearer raw-token-999 TOP_SECRET_COOKIE`).join("\n");
 
@@ -331,17 +352,12 @@ test("saveStepCapture 经 HTTP 兜底写 scopeDir，保留换行并按 15KB UTF-
   );
 
   assert.equal(res.warning, undefined);
-  assert.ok(res.files.length >= 2, `>15KB 抓包应切分为多个分片，实际: ${res.files.length}`);
-  assert.equal(res.files[0], "browser/run-abc12345/step-01-p1.txt");
-  assert.equal(res.files[1], "browser/run-abc12345/step-01-p2.txt");
+  assert.deepEqual(res.files, ["browser/run-abc12345/step-01.txt"], ">15KB 抓包默认整份落单文件");
 
   for (const w of writes) {
     assert.equal(w.req.scopeDir, expectedScopeDir);
     assert.equal(w.signal, ac.signal);
-    assert.ok(
-      Buffer.byteLength(w.req.content, "utf8") <= 15_000,
-      `分片 ${w.req.path} 超过 15KB: ${Buffer.byteLength(w.req.content, "utf8")}`,
-    );
+    assert.ok(w.req.path !== "browser/run-abc12345/step-01.txt" || w.req.content.includes("\n"), "保留换行");
     assert.ok(!w.req.content.includes("raw-token-999"));
     assert.ok(!w.req.content.includes("TOP_SECRET_COOKIE"));
     assert.ok(!w.req.content.includes("token=abc"));

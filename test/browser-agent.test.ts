@@ -3,7 +3,8 @@
  *  - loadPrompts 加载 agents/browser/system.md 与 agents/browser/tools.json（恰好 9 个动作，type 无 required）
  *  - createHttpBrowserClient 的 Bearer 鉴权、单轨 content/contentKind 解析、close(runId) 载荷与错误脱敏
  *  - runBrowserSubagent 多步工具循环（navigate -> read -> click -> summary）：
- *    - 模型单步观测 ≤ 4KB UTF-8，沙盒抓包保留换行全量写入（read 落 .md、普通步落 .txt）
+ *    - 模型单步观测 ≤ 24KB UTF-8，streamSimple 只传 signal（不硬编码 maxTokens / reasoning），沙盒抓包整份保留换行写入（read 落 .md、普通步落 .txt）
+ *    - 历史 toolResult 送模前滑动窗口投影：仅最近 2 条保留截图、最近 3 条保留完整正文；最终汇总被截断时保留成果
  *    - 每步触发 onStep，BrowserAuditStep 含截断 params、脱敏 URL、≤ 2KB observationExcerpt
  *    - 仅收集经 SSRF 守卫校验通过的 verifiedFinalUrls；不再有 screenshots
  *  - maxSteps 上限触达时以 aborted: true 干净收口并写 index.json
@@ -279,7 +280,7 @@ test("createHttpBrowserClient 发送 Bearer 鉴权头、解析单轨 content/con
   }
 });
 
-test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md / 普通步落 .txt 全量保留换行写沙盒、每步触发 onStep 并收集合法 finalUrl", async () => {
+test("runBrowserSubagent 多步循环：观测 ≤ 24KB 进模型、read 落 .md / 普通步落 .txt 全量保留换行写沙盒、每步触发 onStep 并收集合法 finalUrl", async () => {
   const prompts = loadPrompts(PROMPTS_ROOT);
   const { client: sandboxClient, files: sandboxFilesMap } = makeMemorySandboxClient();
   const sink = createBrowserSandboxSink({
@@ -400,15 +401,20 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md 
     { step: 3, total: 3 },
   ]);
 
-  // 模型收到的每步 toolResult 观测必须 ≤ 4KB UTF-8，且脱敏无不可见字符
+  // streamSimple 只传 signal：不硬编码 maxTokens / reasoning，交给 models.json 的模型配额
+  for (const call of calls) {
+    assert.deepEqual(Object.keys(call.options ?? {}).sort(), ["signal"], `streamSimple 选项只应有 signal：${JSON.stringify(Object.keys(call.options ?? {}))}`);
+  }
+
+  // 模型收到的每步 toolResult 观测必须 ≤ 24KB UTF-8，且脱敏无不可见字符
   for (let i = 1; i < calls.length; i++) {
     const toolMsgs = calls[i]!.messages.filter((m) => m["role"] === "toolResult");
     for (const msg of toolMsgs) {
       const contentArr = msg["content"] as Array<{ text: string }>;
       const obsText = contentArr[0]!.text;
       assert.ok(
-        Buffer.byteLength(obsText, "utf8") <= 4096,
-        `第 ${i} 轮观测超过 4KB: ${Buffer.byteLength(obsText, "utf8")}`,
+        Buffer.byteLength(obsText, "utf8") <= 24_576,
+        `第 ${i} 轮观测超过 24KB: ${Buffer.byteLength(obsText, "utf8")}`,
       );
       assert.ok(!obsText.includes("SECRET888888"));
       assert.ok(!obsText.includes("COOKIE_SECRET_999"));
@@ -416,18 +422,16 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md 
     }
   }
 
-  // 沙盒中同步了全量保留换行的抓包与 index.json：navigate（snapshot）落 .txt 分片，read（markdown）落 .md 分片
+  // 沙盒中同步了全量保留换行的抓包与 index.json：默认不再按 15KB 切分，navigate（snapshot）整份落 .txt、read（markdown）整份落 .md
   const step1Files = result.steps[0]!.sandboxFiles ?? [];
-  assert.ok(step1Files.length >= 2, "超过 15KB 的第 1 步抓包应分片写入沙盒");
-  assert.equal(step1Files[0], "browser/run-multi-001/step-01-p1.txt");
+  assert.deepEqual(step1Files, ["browser/run-multi-001/step-01.txt"], "第 1 步抓包整份落单文件");
   const fullStep1 = step1Files.map((p) => sandboxFilesMap.get(p) ?? "").join("\n");
   assert.ok(fullStep1.includes("条目 179 中文长文本说明内容用来测试截断边界"));
   assert.ok(!fullStep1.includes("COOKIE_SECRET_999"));
   assert.ok(!fullStep1.includes("SECRET888888"));
 
   const step2Files = result.steps[1]!.sandboxFiles ?? [];
-  assert.ok(step2Files.length >= 2, "超过 15KB 的第 2 步 markdown 应分片写入沙盒");
-  assert.equal(step2Files[0], "browser/run-multi-001/step-02-p1.md");
+  assert.deepEqual(step2Files, ["browser/run-multi-001/step-02.md"], "超过 15KB 的第 2 步 markdown 也整份落单文件");
   assert.ok(step2Files.every((p) => p.endsWith(".md")), "read 步必须全部落 .md");
   const fullStep2 = step2Files.map((p) => sandboxFilesMap.get(p) ?? "").join("\n");
   assert.ok(fullStep2.includes("第 319 行网页正文内容"));
@@ -435,7 +439,11 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md 
   assert.match(fullStep2, /\[Page Markdown\]/);
 
   const step3Files = result.steps[2]!.sandboxFiles ?? [];
-  assert.deepEqual(step3Files, ["browser/run-multi-001/step-03.txt"], "≤ 15KB 的普通步落单文件 .txt");
+  assert.deepEqual(step3Files, ["browser/run-multi-001/step-03.txt"], "普通步落单文件 .txt");
+  // 送模观测被截断在 24KB 且带提示，但沙盒里是完整正文
+  const step2Obs = (calls[3]!.messages.find((m) => m["role"] === "toolResult" && m["toolName"] === "read") as { content: Array<{ text: string }> }).content[0]!.text;
+  assert.match(step2Obs, /观测已截断[^\n]*完整内容已同步沙盒\)$/, "超过 24KB 的 read 观测截断并提示");
+  assert.ok(!sandboxFilesMap.get("browser/run-multi-001/step-02.md")!.includes("观测已截断"));
   assert.match(sandboxFilesMap.get("browser/run-multi-001/step-03.txt")!, /\[ARIA Snapshot\]/);
 
   assert.equal(result.indexFile, "browser/run-multi-001/index.json");
@@ -463,6 +471,158 @@ test("runBrowserSubagent 多步循环：观测 ≤ 4KB 进模型、read 落 .md 
     totalTokens: 830,
     cost: { input: 0.05, output: 0.05, cacheRead: 0, cacheWrite: 0, total: 0.1 },
   });
+});
+
+test("runBrowserSubagent 历史投影：仅最近 2 条 toolResult 保留截图 ImageContent、仅最近 3 条保留完整正文，更早的折叠且不改写原消息", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const sandboxDir = mkdtempSync(join(tmpdir(), "yg-ba-fold-"));
+  try {
+    const prompts = loadPrompts(PROMPTS_ROOT);
+    const sink = createBrowserSandboxSink({ runId: "run-fold-1", conversationId: "conv-fold", sandboxDir });
+    const browserClient: BrowserClient = {
+      async action(req): Promise<BrowserActionResult> {
+        if (req.action === "screenshot") {
+          return {
+            ok: true,
+            action: "screenshot",
+            finalUrl: "https://example.com/view",
+            title: "View",
+            contentKind: "screenshot",
+            imageBase64: TINY_PNG.toString("base64"),
+            imageBytes: TINY_PNG.byteLength,
+            mimeType: "image/png",
+          };
+        }
+        return {
+          ok: true,
+          action: req.action,
+          finalUrl: "https://example.com/view",
+          title: "View",
+          contentKind: "markdown",
+          content: `第 ${req.step} 步正文 ${"内容".repeat(200)}`,
+        };
+      },
+      async abort() {
+        return { ok: true };
+      },
+      async close() {
+        return { ok: true };
+      },
+    };
+    // 多模态主模型：截图以 ImageContent 直送
+    const visionModel = { id: "BrowserModel", provider: "gw", api: "openai-completions", input: ["text", "image"] };
+    const calls: StreamCall[] = [];
+    let idx = 0;
+    const models = {
+      getModel: () => visionModel,
+      streamSimple: (_model: unknown, context: StreamCall) => {
+        const i = idx++;
+        calls.push({ messages: structuredClone(context.messages), tools: [...(context.tools ?? [])] });
+        return {
+          result: async () => {
+            if (i < 5) return assistantToolCalls([{ id: `t${i}`, name: [0, 2].includes(i) ? "navigate" : "screenshot", arguments: [0, 2].includes(i) ? { url: "https://example.com/view" } : {} }]);
+            return assistantText("完成。");
+          },
+        };
+      },
+    } as never;
+
+    const res = await runBrowserSubagent({
+      runId: "run-fold-1",
+      persona: "默认",
+      task: "交替读页与截图",
+      maxSteps: 8,
+      models,
+      modelRef: MODEL_REF,
+      prompts,
+      client: browserClient,
+      sandboxSink: sink,
+    });
+    assert.equal(res.aborted, false, res.error);
+    assert.equal(res.steps.length, 5);
+
+    const toolMsgsOf = (i: number) => calls[i]!.messages.filter((m) => m["role"] === "toolResult") as Array<{ content: Array<{ type: string; text?: string }> }>;
+    const blocks = (i: number, k: number) => toolMsgsOf(i)[k]!.content;
+
+    // 第 4 次调用（已有 3 条 toolResult）：仅 1 张截图、正文都在最近 3 条内 → 全部原样
+    assert.ok(blocks(3, 1).some((b) => b.type === "image"), "3 条历史时唯一的截图保留原图");
+    assert.ok(blocks(3, 0)[0]!.text!.includes("内容".repeat(200)), "3 条历史时第 1 条正文仍完整");
+
+    // 第 6 次调用（已有 5 条 toolResult，截图在第 2 / 4 / 5 条）：仅第 4 / 5 条保留原图，第 2 条替换为占位文本
+    assert.equal(blocks(5, 2).some((b) => b.type === "image"), false, "更早的截图不得再送原图");
+    assert.ok(blocks(5, 1).some((b) => b.type === "text" && b.text?.startsWith("(历史截图已省略")), "旧截图替换为占位文本");
+    assert.ok(blocks(5, 3).some((b) => b.type === "image") && blocks(5, 4).some((b) => b.type === "image"), "最近 2 条截图保留原图");
+    // 仅最近 3 条保留完整正文：第 1 条（navigate 的 markdown）折叠为元信息头 + 节名 + 折叠标记
+    const foldedFirst = blocks(5, 0)[0]!.text!;
+    assert.match(foldedFirst, /^action: navigate \(ok\)\nfinalUrl: https:\/\/example\.com\/view\ntitle: View\nsandboxFiles: browser\/run-fold-1\/step-01\.md\n\[Page Markdown\]/);
+    assert.ok(foldedFirst.endsWith("\n...(历史观测已折叠，完整内容已同步沙盒)"), "折叠后以节名 + 折叠标记收尾");
+    assert.ok(!foldedFirst.includes("内容".repeat(200)), "折叠后的旧观测不得再带正文");
+    assert.ok(blocks(5, 2)[0]!.text!.includes("内容".repeat(200)), "最近 3 条正文保持完整");
+    assert.ok(blocks(5, 1).some((b) => b.type === "text" && b.text?.startsWith("action: screenshot")), "无正文节的截图观测只剥图、不折叠文本");
+    // 非破坏性：更早调用里同一位置的观测仍是完整原文（原 messages 未被改写）
+    assert.ok(blocks(3, 0)[0]!.text!.includes("内容".repeat(200)), "原消息未被改写");
+    assert.ok(blocks(2, 0)[0]!.text!.includes("内容".repeat(200)) && blocks(2, 1).some((b) => b.type === "image"));
+  } finally {
+    await rmSync(sandboxDir, { recursive: true, force: true });
+  }
+});
+
+test("runBrowserSubagent 最终汇总被截断（stopReason=length 且无文本）：已有步骤时保留成果并回含 sandboxFiles 的保底摘要，零步骤时才 aborted", async () => {
+  const prompts = loadPrompts(PROMPTS_ROOT);
+  const { client: sandboxClient } = makeMemorySandboxClient();
+  const sink = createBrowserSandboxSink({ runId: "run-trunc-1", conversationId: "qq:group:1001", sandboxClient });
+  const browserClient: BrowserClient = {
+    async action(): Promise<BrowserActionResult> {
+      return { ok: true, action: "navigate", finalUrl: "https://example.com/a", title: "A", status: 200, contentKind: "snapshot", content: "- heading \"A\"" };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+  const truncatedReply = { role: "assistant", content: [], stopReason: "length", timestamp: 1_700_000_000_000 };
+  const { models } = makeFakeModels([
+    assistantToolCalls([{ id: "c1", name: "navigate", arguments: { url: "https://example.com/a" } }]),
+    truncatedReply,
+  ]);
+  const res = await runBrowserSubagent({
+    runId: "run-trunc-1",
+    persona: "fish",
+    task: "读页面",
+    maxSteps: 4,
+    models,
+    modelRef: MODEL_REF,
+    prompts,
+    client: browserClient,
+    sandboxSink: sink,
+  });
+  assert.equal(res.aborted, false, "已有成果时不得因汇总截断整轮作废");
+  assert.equal(res.error, undefined);
+  assert.deepEqual(res.warnings, ["browser_summary_truncated"]);
+  assert.equal(res.steps.length, 1);
+  assert.match(res.summary, /最终汇总被模型输出截断，但已完成 1 步操作/);
+  assert.match(res.summary, /browser\/run-trunc-1\/step-01\.txt/, "保底摘要附沙盒文件清单供上层直接 read / grep");
+
+  // 零步骤时保留原有 aborted 语义
+  const { models: emptyModels } = makeFakeModels([truncatedReply]);
+  const emptySink = createBrowserSandboxSink({ runId: "run-trunc-0", conversationId: "qq:group:1001", sandboxClient });
+  const empty = await runBrowserSubagent({
+    runId: "run-trunc-0",
+    persona: "fish",
+    task: "读页面",
+    maxSteps: 4,
+    models: emptyModels,
+    modelRef: MODEL_REF,
+    prompts,
+    client: browserClient,
+    sandboxSink: emptySink,
+  });
+  assert.equal(empty.aborted, true);
+  assert.equal(empty.error, "browser subagent response truncated");
+  assert.deepEqual(empty.warnings, []);
 });
 
 test("runBrowserSubagent 达到 maxSteps 时以 aborted: true 干净结束并写 index.json", async () => {

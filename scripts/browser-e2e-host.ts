@@ -210,8 +210,8 @@ export async function runHostIntegration(world: E2eWorld, opts: HostIntegrationO
   assert.match(outText, /已核验停留网址：\n- http:\/\/e2e\.fixture\.example\/big-page/, "verifiedFinalUrls 应含大页面 URL");
   assert.ok(!outText.includes("secret-page"), `带敏感 query 的页面 URL 不得进入 verifiedFinalUrls，实际：\n${outText}`);
   assert.match(outText, /沙盒索引：browser\/[a-z0-9-]+\/index\.json/);
-  assert.match(outText, /step-02-p1\.md/, ">15KB 的 read 应拆分片");
-  assert.ok(!/step-01-p1|step-03-p1|step-04-p1/.test(outText), "≤15KB 的步骤不得带 -p1 后缀");
+  assert.match(outText, /step-02\.md/, ">15KB 的 read 默认整份落单文件");
+  assert.ok(!/step-\d\d-p\d/.test(outText), "默认不按 15KB 分片，不得带 -pK 后缀");
   // 回执末尾的通用提示会合法提及「如有 step-NN.png 截图」；本用例未调 screenshot，断言的是不出现任何具体 .png 产物路径
   assert.doesNotMatch(outText, /browser\/[a-z0-9-]+\/[^\s]*\.png/, "单轨抓包：回执不应有具体 .png 产物路径");
   assertNoForbiddenLiteral(outText, "回执");

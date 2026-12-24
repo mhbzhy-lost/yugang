@@ -35,9 +35,9 @@ import { loadAgentBundle, renderTemplate, type AgentBundle, type PromptSet } fro
 import { buildCodingTools, createCodingToolTracker } from "./tools.ts";
 
 /** 最大工具步数：超出即 failed(max_steps)，不再发下一轮 LLM。 */
-export const CODING_MAX_STEPS = 12;
+export const CODING_MAX_STEPS = 20;
 /** 单回合总超时（含所有模型步与工具执行）。 */
-export const CODING_TIMEOUT_MS = 180_000;
+export const CODING_TIMEOUT_MS = 300_000;
 /** 首段早发的单段上限（码点）：超过说明模型在一口气写长文，不切半截。 */
 export const CODING_LEAD_MAX_CHARS = 600;
 /** 回答里可内嵌进卡片的沙盒产图上限（与渲染端 MARKDOWN_MAX_IMAGES 一致）。 */

@@ -2,7 +2,8 @@
  * 隔离浏览器子代理执行循环（models.browser）：
  *
  * 1. 基于 `pi-ai` `streamSimple` + `agents/browser/{system.md,tools.json}` 驱动多步浏览器操作；
- * 2. 每步将全量保留换行的单轨抓包（`content` + `contentKind`：snapshot / markdown）写入 `BrowserSandboxSink`，同时把喂给子代理模型的观测截断在 ≤ 4KB；
+ * 2. 每步将全量保留换行的单轨抓包（`content` + `contentKind`：snapshot / markdown）写入 `BrowserSandboxSink`，同时把喂给子代理模型的当步观测截断在 ≤ 24KB；
+ *    送模前对历史 toolResult 做非破坏性滑动窗口投影：仅最近 2 条保留原图、最近 3 条保留完整正文，更早的折叠为元信息头；
  * 3. 每步生成脱敏的 `BrowserAuditStep`（截断 params、脱敏 URL、≤ 2KB observationExcerpt）并触发 `onStep` 供渐进持久化；
  * 4. 仅收集经 `validateBrowserUrl` 守卫核验通过且不含敏感凭据的原始 `verifiedFinalUrls`；
  * 5. 遇 abort / 超时 / 异常时清理调用 `client.abort(runId)`、保留已完成步骤并写入 `index.json`；轮末 `client.close(runId)` 由 `createBrowserTool` 的 finally 负责。
@@ -26,7 +27,12 @@ import { validateBrowserUrl, validateRunId } from "./ssrf.ts";
 
 const DEFAULT_MAX_STEPS = 12;
 const DEFAULT_TIMEOUT_MS = 360_000;
-const MAX_LLM_OBSERVATION_BYTES = 4096;
+/** 当步观测送模上限（UTF-8 字节）；完整内容始终直落沙盒。 */
+const MAX_LLM_OBSERVATION_BYTES = 24_576;
+/** 历史工具结果里仍保留原图（ImageContent）的最近条数。 */
+export const RECENT_SCREENSHOT_RESULTS = 2;
+/** 历史工具结果里仍保留完整正文的最近条数。 */
+export const RECENT_FULL_OBSERVATIONS = 3;
 const MAX_AUDIT_EXCERPT_BYTES = 2048;
 const MAX_AUDIT_PARAM_JSON_BYTES = 1024;
 const CLEANUP_TIMEOUT_MS = 5_000;
@@ -239,6 +245,64 @@ function stripImagesForTextModel(messages: readonly AgentMessage[]): AgentMessag
   });
 }
 
+const FOLDED_SCREENSHOT_HINT = "(历史截图已省略，完整图片已同步沙盒)";
+const FOLDED_OBSERVATION_MARK = "...(历史观测已折叠，完整内容已同步沙盒)";
+/** 观测正文节名：出现即视为元信息头结束，之后的行都是可折叠正文。 */
+const OBSERVATION_SECTION_RE = /^\[(Page Markdown|ARIA Snapshot|Tabs)\]$/;
+
+/** 把单块观测文本折叠为「元信息头 + 节名 + 折叠标记」；没有正文节时原样返回。 */
+function foldObservationText(text: string): string {
+  const idx = text.split("\n").findIndex((line) => OBSERVATION_SECTION_RE.test(line));
+  if (idx === -1) return text;
+  const head = text.split("\n").slice(0, idx);
+  while (head.length > 0 && head[head.length - 1] === "") head.pop();
+  const section = text.split("\n")[idx]!;
+  return [...head, section, FOLDED_OBSERVATION_MARK].join("\n");
+}
+
+/**
+ * 送模前的滑动窗口投影（不改写原 `messages`）：
+ *  - 含 ImageContent 的 toolResult 只保留最近 `RECENT_SCREENSHOT_RESULTS` 条的原图，更早的图块替换为文本占位；
+ *  - toolResult 只保留最近 `RECENT_FULL_OBSERVATIONS` 条的完整正文，更早的正文折叠为元信息头。
+ * 无需折叠的消息对象原样复用（零拷贝）。
+ */
+export function projectHistoryForModel(messages: readonly AgentMessage[]): AgentMessage[] {
+  const toolMsgIdx: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]!.role === "toolResult") toolMsgIdx.push(i);
+  }
+  const withImages = toolMsgIdx.filter((i) => {
+    const content = (messages[i] as ToolResultMessage).content;
+    return Array.isArray(content) && content.some((b) => (b as { type?: string }).type === "image");
+  });
+  const keepImageFrom = withImages.length - RECENT_SCREENSHOT_RESULTS;
+  const keepTextFrom = toolMsgIdx.length - RECENT_FULL_OBSERVATIONS;
+
+  return messages.map((msg, i) => {
+    if (msg.role !== "toolResult" || !Array.isArray(msg.content)) return msg;
+    let changed = false;
+    const content = msg.content.map((b) => {
+      const block = b as TextContent | ImageContent;
+      if (block.type === "image") {
+        if (withImages.indexOf(i) < keepImageFrom) {
+          changed = true;
+          return { type: "text", text: FOLDED_SCREENSHOT_HINT } as TextContent;
+        }
+        return block;
+      }
+      if (block.type === "text" && toolMsgIdx.indexOf(i) < keepTextFrom) {
+        const folded = foldObservationText(block.text);
+        if (folded !== block.text) {
+          changed = true;
+          return { ...block, text: folded } as TextContent;
+        }
+      }
+      return block;
+    });
+    return changed ? ({ ...msg, content } as ToolResultMessage) : msg;
+  });
+}
+
 async function compressScreenshotForModel(pngBytes: Buffer, signal?: AbortSignal): Promise<ImageContent | undefined> {
   const dir = mkdtempSync(join(tmpdir(), "yg-bs-img-"));
   const file = join(dir, "shot.png");
@@ -303,7 +367,7 @@ function formatLlmObservation(
 
   // 单轨：一份 content，按 contentKind 标注节名
   if (res.ok && res.content) {
-    const body = sanitizeBrowserCaptureText(res.content, 8000, extraSecrets);
+    const body = sanitizeBrowserCaptureText(res.content, 24_000, extraSecrets);
     if (body) {
       lines.push("", res.contentKind === "markdown" ? "[Page Markdown]" : "[ARIA Snapshot]", body);
     }
@@ -326,6 +390,17 @@ function buildInitialUserMessage(
   }
   parts.push(`最大步数：${maxSteps} 步。请直接调用浏览器工具完成任务，并在最后用简洁中文总结结果。`);
   return parts.join("\n");
+}
+
+/** 最终汇总被截断（stopReason=length 且无文本）时的保底摘要：说明已完成步数并列出沙盒文件，供上层直接 read / grep。 */
+function buildTruncatedSummary(steps: readonly BrowserAuditStep[], sandboxFiles: readonly string[]): string {
+  const lines = [`浏览器任务的最终汇总被模型输出截断，但已完成 ${steps.length} 步操作，成果已保留。`];
+  if (sandboxFiles.length > 0) {
+    lines.push("沙盒文件（可直接 read / grep 读取完整内容）：", ...sandboxFiles.map((f) => `- ${f}`));
+  } else {
+    lines.push("本轮没有落盘的沙盒文件。");
+  }
+  return lines.join("\n");
 }
 
 /** 运行隔离浏览器子代理多步循环，逐步同步沙盒抓包与审计信息。 */
@@ -395,7 +470,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
           if (!activeModel) {
             throw new BrowserSubagentError("model_missing", `browser 模型未挂载：${ref.provider}/${ref.modelId}`);
           }
-          const outboundMessages = modelSupportsImage(activeModel) ? messages : stripImagesForTextModel(messages);
+          const projected = projectHistoryForModel(messages);
+          const outboundMessages = modelSupportsImage(activeModel) ? projected : stripImagesForTextModel(projected);
           const msg = await opts.models
             .streamSimple(
               activeModel,
@@ -404,7 +480,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
                 messages: outboundMessages as never,
                 tools,
               },
-              { signal: runSignal, reasoning: "low", maxTokens: 4096 },
+              { signal: runSignal },
             )
             .result();
           if (runSignal.aborted || msg.stopReason === "aborted") {
@@ -455,8 +531,14 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         .trim();
       summary = sanitizeBrowserCaptureText(rawText, 16_000, extraSecrets);
       if (message.stopReason === "length" && !summary) {
-        aborted = true;
-        finalError = "browser subagent response truncated";
+        if (steps.length === 0) {
+          aborted = true;
+          finalError = "browser subagent response truncated";
+        } else {
+          // 已有成果：不因最终汇总被截断而整轮作废，给上层一份可直接翻沙盒的保底摘要
+          warnings.push("browser_summary_truncated");
+          summary = buildTruncatedSummary(steps, sandboxFiles);
+        }
       }
       break;
     }

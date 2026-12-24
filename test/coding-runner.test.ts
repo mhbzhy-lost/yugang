@@ -613,7 +613,7 @@ test("Review Focus #3：用户原消息自带的 URL 即使未经核验也保留
 
 /* ───────────── 阶段③审查回归 ───────────── */
 
-test("阶段③ F-48ef6a601015：搜索额度按回合计：同一 scopeKey 连续 4 轮各搜 1 次全部放行，单轮内第 4 次仍被 search_used 拒绝", async () => {
+test("阶段③ F-48ef6a601015：搜索额度按回合计：同一 scopeKey 连续 4 轮各搜 1 次全部放行，单轮内最多 8 次、第 9 次被 search_used 拒绝", async () => {
   const { client } = makeSandboxClient();
   const searchTurn = { toolCalls: [{ name: "search", args: { query: "rust 死锁 锁顺序反转" } }] };
   const answer = { text: "答：锁顺序反转。\n\n正文。" };
@@ -630,15 +630,27 @@ test("阶段③ F-48ef6a601015：搜索额度按回合计：同一 scopeKey 连�
     assert.deepEqual([...result.verifiedUrls], ["https://verified.example/doc", "https://other.example/x"], `第 ${turn} 轮 verifiedUrls 照常收集`);
   }
 
-  // 单轮上限仍在：同一回合第 4 次 search 被额度锁拒绝
+  // 单轮上限放宽到 CODING_SEARCH_MAX_CALLS = 8：同一回合第 9 次 search 才被额度锁拒绝
   const greedy = makeModels({
     "p/vision-model": { vision: true, turns: [{ toolCalls: Array.from({ length: 4 }, () => ({ name: "search", args: { query: "rust 死锁" } })) }, answer] },
   });
   const greedyResult = await runner.runCodingTurn(baseInput({ models: greedy as never, sandboxClient: client as never }));
   assert.equal(greedyResult.status, "ok", greedyResult.error);
   const greedyResults = toolResultsOf(greedyResult.appendedMessages);
-  assert.deepEqual(greedyResults.map((m) => m.isError), [false, false, false, true], "单轮内第 4 次 search 仍被拒");
-  assert.match((greedyResults[3]!.content[0] as { text: string }).text, /搜过 3 次/);
+  assert.deepEqual(greedyResults.map((m) => m.isError), [false, false, false, false], "单轮内第 4 次 search 放行");
+
+  const overLimit = makeModels({
+    "p/vision-model": {
+      vision: true,
+      turns: [{ toolCalls: Array.from({ length: 9 }, (_, i) => ({ name: "search", args: { query: `q${i}` } })) }, answer],
+    },
+  });
+  const overResult = await runner.runCodingTurn(baseInput({ models: overLimit as never, sandboxClient: client as never }));
+  assert.equal(overResult.status, "ok", overResult.error);
+  const overResults = toolResultsOf(overResult.appendedMessages);
+  assert.equal(overResults.length, 9);
+  assert.deepEqual(overResults.map((m) => m.isError), [false, false, false, false, false, false, false, false, true], "单轮内第 9 次 search 被拒");
+  assert.match((overResults[8]!.content[0] as { text: string }).text, /search_used|搜/);
 });
 
 test("阶段③ F-d98254ea2809：filterUnverifiedUrls 先剥离 URL 末尾未配对闭合括号 / 标点再校验：[文档](https://…) 白名单命中时连同 `)` 完整保留", () => {
@@ -721,7 +733,7 @@ test("工具已执行后模型再出错：禁止 failover（status=failed，不�
 test("外部 abort → status=aborted 且不 failover；超步数 → failed(max_steps)；候选链为空 → failed", async () => {
   const { client } = makeSandboxClient();
   const models = makeModels({
-    "p/text-model": { vision: false, turns: Array.from({ length: 20 }, () => ({ toolCalls: [{ name: "bash", args: { command: "ls" } }] })) },
+    "p/text-model": { vision: false, turns: Array.from({ length: 30 }, () => ({ toolCalls: [{ name: "bash", args: { command: "ls" } }] })) },
     "p/vision-model": { vision: true, turns: [{ text: "x" }] },
   });
   const looped = await runner.runCodingTurn(baseInput({ models: models as never, sandboxClient: client as never, candidates: [ref("text-model")] }));

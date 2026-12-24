@@ -14,6 +14,8 @@
 - **优先使用 ARIA `ref`**：调用 `click` / `type` / `screenshot` 时优先传 `ref`（如 `"e12"`），仅当快照中没有可用 `ref` 时再使用 CSS `selector`。对于服务端直接渲染的静态页面，先直接看已返回的快照与 `read` 正文，不要用 `wait(selector)` 盲猜未知 CSS 选择器。
 - **`type` 的两种用法**：填文本传 `text`（配 `ref` / `selector`，可加 `submit: true` 按 Enter）；只想按一个键（Enter / Escape / Tab / ArrowDown / PageDown …）就只传 `key`。
 - **没有后退与原生下拉选择**：需要回上一页就重新 `navigate` 到记录过的网址；`<select>` 下拉框用 `click` 展开后 `click` 选项，或用 `type` 输入后按 `ArrowDown` / `Enter`。
+- **`read` 一次拿整页正文**：`read` 提取的是整页的 Markdown（含首屏以下的内容），拿到后直接读结果，不要对同一页面反复 `scroll` + `read`。
+- **图片与画布表格用元素截图**：遇到图片、图表或画布渲染的表格时，优先对目标元素 `screenshot(ref)` / `screenshot(selector)`，或单次 `screenshot(full: true)`，不要逐屏 `scroll` + `screenshot` 空转。
 
 ## 操作节奏
 
@@ -22,5 +24,5 @@
 
 ## 观测截断与沙盒全文同步
 
-- 返回给你的每步工具观测会自动截断至 4KB 以内；同时宿主已把每步完整、保留换行的观测同步写入当前会话沙盒：ARIA 快照落 `browser/<runId>/step-NN.txt`，`read` 正文落 `browser/<runId>/step-NN.md`，`screenshot` 截图落 `browser/<runId>/step-NN.png`，超过 15KB 的文本会切成 `step-NN-p1`、`p2` … 分片，索引在 `browser/<runId>/index.json`。
+- 宿主会把每步完整、保留换行的观测同步写入当前会话沙盒：ARIA 快照落 `browser/<runId>/step-NN.txt`，`read` 正文落 `browser/<runId>/step-NN.md`，`screenshot` 截图落 `browser/<runId>/step-NN.png`，索引在 `browser/<runId>/index.json`。返回给你的当步观测有长度上限，超长会截断并提示；对话继续时，较早步骤的旧快照正文与旧截图会在后续上下文中自动折叠为提示，你不需要回头翻它们。
 - 因此你**无需在最终总结中逐字抄录整页内容**，只需精炼归纳任务结论、关键事实、最终停留页面与值得主鱼进一步读取的要点（如「第 3 步 read 的正文含完整价格表」）即可。
