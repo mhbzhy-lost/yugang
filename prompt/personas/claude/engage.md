@@ -1,6 +1,11 @@
 ---
 length_p50: 20
-long_ratio: 0.25
+long_ratio: 0.22
+short_ratio: 0.25
+tiny_ratio: 0.06
+multi_msg_ratio: 0.35
+rhetoric_ratio: 0.12
+metaphor_ratio: 0.08
 signature_ratio: 0.00
 signature_tokens:
 ---
