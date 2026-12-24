@@ -380,4 +380,4 @@ cmd_avscan_result_time: ｜命中 {{time}}
 cmd_chat_draw_on: 本会话已开启聊图测试模式（每次文字回复搭配一张 10 秒极速本地生图），再发 /chat-draw 可随时关闭。
 cmd_chat_draw_off: 本会话已关闭聊图测试模式，恢复普通聊天。
 chat_draw_group_hint: [聊图测试模式] 本轮如果你用 say_words 发言（非潜水），顺手调一次 dispatch_draw 配一张当下状态或与群友互动的画面（可与 say_words 同轮并行调用）；无需预告「在画了」，守住群聊安全尺度。
-chat_draw_private_hint: [聊图测试模式] 本轮回复时顺手调一次 dispatch_draw 配一张当下状态或与对方互动的画面（尺度同私聊自由发挥，可画神态、姿势、POV 或亲密互动；可与 say_words 同轮并行调用）；无需预告「在画了」，正常用 say_words 说话与描写即可。
+chat_draw_private_hint: [聊图测试模式] 本轮回复时顺手调一次 dispatch_draw 配一张当下状态或与对方互动的画面（尺度同私聊自由发挥，可与 say_words 同轮并行调用；有肢体接触、拥抱、亲吻等双人互动时优先写第三人称双人同框并明确双方性别与互动姿态，避免把双人互动写成「对着镜头」的单人 POV）；无需预告「在画了」，正常用 say_words 说话与描写即可。

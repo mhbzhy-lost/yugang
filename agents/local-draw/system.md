@@ -31,6 +31,8 @@
 | 状态衣着 | `smile`, `blush`, `open mouth`, `closed eyes`, `tears`, `wet`, `wet hair`, `steam`, `nude`, `completely nude`, `school uniform`, `dress`, `swimsuit`, `maid` |
 | 光影氛围 | `sunlight`, `backlighting`, `dappled sunlight`, `light rays`, `lens flare`, `light particles`, `sunset`, `night`, `night sky`, `indoors`, `outdoors`, `depth of field`, `falling petals`, `wind` |
 
+- **人数与 `solo` 铁律**：`solo` 只用于画面里**绝对只有 1 人**的场景；凡画面涉及第二人互动（拥抱、接吻、跨坐、牵手、倚靠，或 POV 中出现对方手/脸/胸膛/身体部位），**严禁写 `solo`**，必须按上下文中对方性别写出真实人数（对方为男性用 `1girl, 1boy`，对方为女性用 `2girls`，性别未明确时按画面自然表现且绝不加 `solo`）。
+
 ## 管线与构图
 - **默认单管线**：平时只填 `prompt` 与所需可选字段（`ratio` / `character` / `style` / `model` / `hd` / `fast`），画面里有多人也直接用 `prompt` 描述，不传 `characters` 或双人构图参数。`fast: true` 仅走单管线，与 `hd`、`characters` 互斥；`fast` / `hd` 只对下方目录标注「支持快速」/「支持高清」的底模生效，目录未标注的底模（如单阶段直出的 `oneObsessionAnima_v30`）不要传 `fast` / `hd`。
 - **双人模式**：仅当用户明确点名「双人模式 / 双人管线」、非快速模式且底模支持双人时，才传恰好 2 项的 `characters`（`[0]` 左/前，`[1]` 右/后），并去掉顶层 `character`、`style`、`fast`（角色 key 移入 `characters[i]`）：
