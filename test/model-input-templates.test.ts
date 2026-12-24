@@ -72,6 +72,7 @@ import {
   loadAuthoritativeTemplate,
   type AuthoritativeScene,
 } from "./support/authoritative-templates.ts";
+import { VIDEO_TOPICS } from "../src/external/video-browse.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = join(ROOT, "prompt");
@@ -265,7 +266,7 @@ function triggerFreeBrowse(): Triggered & { gateOpen: boolean; gateOpenEarly: bo
     onShard: () => {},
     onFreeIdle: (_chatKey, gate) => {
       gateOpen = gate.open;
-      text = renderBrowseOpportunity(messages);
+      text = renderBrowseOpportunity(messages, gate.topic);
     },
     // 4 次/小时：均值 15 分钟；random=0 取抖动下界 10.5 分钟（630s）
     config: () => ({ freeSeconds: 60, freeBrowsePerHour: 4, freeBatchMax: 50 }),
@@ -795,8 +796,10 @@ for (const scene of loadAuthoritativeScenes() as readonly AuthoritativeScene[]) 
     assert.ok(actual.via.length > 0, `${scene.scene} 没有记录真实入口`);
     assert.ok(actual.text.length > 0, `${scene.scene} 的真实入口没有产出 content`);
 
-    // 精确比较完整文本：换行、空行、全角/半角标点与段落顺序全部参与
-    assert.equal(actual.text, authoritativeSceneText(scene), REPAIR_NOTES[scene.scene] ?? "");
+    // 精确比较完整文本：换行、空行、全角/半角标点与段落顺序全部参与；
+    // 权威模板里的 `{{topic}}` 是主动轮的运行时变量（掷门选定的 VIDEO_TOPICS 之一，真实入口已经严格替换）
+    const topic = scene.scene === "free_browse" ? VIDEO_TOPICS[0]! : ""; // triggerFreeBrowse 的 random=0 → 首个 topic
+    assert.equal(actual.text, renderTemplate(authoritativeSceneText(scene), { topic }), REPAIR_NOTES[scene.scene] ?? "");
 
     if (scene.blocks.length > 0) {
       // 图片场景：一个 text block 在前，压缩 image blocks 按编号在后

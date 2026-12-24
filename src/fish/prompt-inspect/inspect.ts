@@ -491,7 +491,7 @@ export async function inspectInitialSessionPrompt(
       const quotedText = renderOpenQuotedText(items, messages);
       baseUserText = [listText, quotedText].filter((s) => s.length > 0).join("\n\n");
     } else if (round === "browse") {
-      baseUserText = renderBrowseOpportunity(messages);
+      baseUserText = renderBrowseOpportunity(messages, "二次元");
     } else {
       // burst（默认群聊 @ 轮：含两条无关话题，便于直观观测多话题窗口格式）
       const anchor = {

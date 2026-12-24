@@ -1403,7 +1403,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       console.log(`[鱼缸] ${chatKey} 主动轮放弃（忙）`);
       return;
     }
-    const content = renderBrowseOpportunity(fish.prompts.messages);
+    const content = renderBrowseOpportunity(fish.prompts.messages, gate.topic);
     console.log(`[鱼缸] ${chatKey} 主动轮提交（browse 门开）`);
     await submitRound({
       chatKey,

@@ -79,7 +79,7 @@ test("renderMessageList groupWindow 与 appendGroupSelfGateHint：仅传 groupWi
   const anchorIdx = guarded.indexOf("[身份锚点]");
   assert.ok(hintIdx > closeIdx && anchorIdx > hintIdx, "[群聊提示] 必须在闭合围栏外、身份锚点之前");
 
-  const browse = renderBrowseOpportunity(messages);
+  const browse = renderBrowseOpportunity(messages, "AI");
   assert.equal(applyGroupInjectionGuard(browse, { messages, persona: "鲸鱼娘", nonce: "abcd" }), browse);
 });
 

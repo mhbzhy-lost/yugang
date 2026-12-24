@@ -177,21 +177,25 @@ fallback 视觉模型路径：
 
 ### 5.6 零新增主动轮
 
-零新增轮不再由连续沉默或 nudge 决定，不伪装成“群里有新消息”，使用独立模板：
+零新增轮不再由连续沉默或 nudge 决定，不伪装成“群里有新消息”，使用独立模板
+（`{{topic}}` 为掷门随机选定的参考方向 VIDEO_TOPICS，经 renderTemplate 严格替换）：
 
 <!-- input-template:active-empty -->
 ```text
 [主动交流机会]
-当前没有新消息。你可以自由决定是否使用 say_* 工具开口。
+当前没有新消息，轮到你主动活跃一下气氛。本次方向：{{topic}}（自主派单时不必先在群里预告，等结果回来再决定要不要发）。
 
 [可选动作]
-想找 B 站视频可以派 dispatch_research 去搜；拿到链接后用 video 看过觉得有意思，再用 say_words 分享到群里。
+1. 直接开口：顺着本次方向或群里最近的话题抛个随感、开个话头，用 say_words / say_meme / say_voice 聊两句。
+2. 逛 B 站分享：派 dispatch_research 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。
+3. 冲浪搬新鲜事：派 dispatch_research 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。
+4. 翻旧账捞话头：用 recall_messages 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。
 ```
 
 不预选具体视频，不注入 ammoId，不附加“后续有新的动作可以加在这里”等元说明。
 
 > 2026-12-15 工具全面异步化（async-subagents Task 12）：`bili_search` 已下沉为调研子代理内核，末行由“用 bili_search 按你的兴趣……”
-> 改为上方现行文本；唯一事实源仍是 prompt/messages.md 的 ctx_browse_actions_line。
+> 改为上方现行文本（2026-12-24 扩为 4 条可选动作并带入 `{{topic}}`）；唯一事实源仍是 prompt/messages.md 的 ctx_browse_* 键。
 
 ### 5.7 新闻选材（独立 Agent）
 

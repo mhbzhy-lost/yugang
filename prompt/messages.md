@@ -192,15 +192,19 @@ image_gif_tag: [图片#{{n}} {{ref}} ·动图{{frames}}帧]
 image_gif_compressed_tag: [图片#{{n}} 压缩图 ·动图{{frames}}帧按时间顺序，同一张GIF]
 image_gif_collect_hint: 值得收就派dispatch_meme_ingest收它（refs填这条路径），不值得就不收
 
-# 搭话的零新增主动轮文案（2026-11-04 模型输入决策 §5.6；2026-11-06 开窗两态退役后唯一入口是
+# 搭话的主动轮文案（2026-11-04 模型输入决策 §5.6；2026-11-06 开窗两态退役后唯一入口是
 # 自由活动群静默计时到点打开的 engage.freeBrowsePerHour 自主门——门开时提交「主动交流机会」轮）；
-# 模板四段逐字拼装（header + line + 空行 + actions header + actions line），不预选具体视频、
-# 不附加元说明。browseWindow/browseTopic 钉在轮触发上，不在模板文本里。有消息的拍走标准
-# 消息列表（message_group_header），旧的 ctx_engage_* 系 key 已随开窗机制删除。
+# 模板逐字拼装（header + line + 空行 + actions header + 4 条动作各一行），不预选具体视频、
+# 不附加元说明。`{{topic}}` 为掷门随机选定的参考方向（src/external/video-browse.ts 的 VIDEO_TOPICS），
+# 经 renderTemplate 严格替换（缺变量抛错）；browseWindow/browseTopic 同时钉在轮触发上。有消息的拍
+# 走标准消息列表（message_group_header），旧的 ctx_engage_* 系 key 已随开窗机制删除。
 ctx_browse_active_header: [主动交流机会]
-ctx_browse_active_line: 当前没有新消息。你可以自由决定是否使用 say_* 工具开口。
+ctx_browse_active_line: 当前没有新消息，轮到你主动活跃一下气氛。本次方向：{{topic}}（自主派单时不必先在群里预告，等结果回来再决定要不要发）。
 ctx_browse_actions_header: [可选动作]
-ctx_browse_actions_line: 想找 B 站视频可以派 dispatch_research 去搜；拿到链接后用 video 看过觉得有意思，再用 say_words 分享到群里。
+ctx_browse_action_1: 1. 直接开口：顺着本次方向或群里最近的话题抛个随感、开个话头，用 say_words / say_meme / say_voice 聊两句。
+ctx_browse_action_2: 2. 逛 B 站分享：派 dispatch_research 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。
+ctx_browse_action_3: 3. 冲浪搬新鲜事：派 dispatch_research 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。
+ctx_browse_action_4: 4. 翻旧账捞话头：用 recall_messages 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。
 
 # 主人 / 指令的闸前机械回执（不进模型）
 bypass_placeholder: （一条画图指令：图片的细节发送者已单独指定，直接用 dispatch_draw 派一张就好）

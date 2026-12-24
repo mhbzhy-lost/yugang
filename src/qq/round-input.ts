@@ -111,14 +111,20 @@ export function renderOpenMessageList(
   return renderMessageList(models, messages, "group", options);
 }
 
-/** 零新增主动交流机会固定模板。 */
-export function renderBrowseOpportunity(messages: MessageTable): string {
+/**
+ * 主动交流机会模板（2026-12-24）：`{{topic}}` 为宿主掷门选定的参考方向（VIDEO_TOPICS 之一），经 renderTemplate
+ * 严格替换（缺变量抛错）；4 条可选动作各占一个单行 key，逐字拼装，不在 src/ 里硬编码任何文案。
+ */
+export function renderBrowseOpportunity(messages: MessageTable, topic: string): string {
   return [
     messages["ctx_browse_active_header"] ?? "",
-    messages["ctx_browse_active_line"] ?? "",
+    renderTemplate(messages["ctx_browse_active_line"] ?? "", { topic }),
     "",
     messages["ctx_browse_actions_header"] ?? "",
-    messages["ctx_browse_actions_line"] ?? "",
+    messages["ctx_browse_action_1"] ?? "",
+    messages["ctx_browse_action_2"] ?? "",
+    messages["ctx_browse_action_3"] ?? "",
+    messages["ctx_browse_action_4"] ?? "",
   ].join("\n");
 }
 

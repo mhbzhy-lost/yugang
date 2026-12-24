@@ -183,7 +183,7 @@ async function main(): Promise<void> {
     // 自主门轮（browse: true）：确定性触发，不走 freeBrowsePerHour 静默计时
     if (line.browse === true) {
       const topic = line.topic ?? "二次元";
-      const content = renderBrowseOpportunity(fish.prompts.messages);
+      const content = renderBrowseOpportunity(fish.prompts.messages, topic);
       console.log(`  ↳ 主动交流机会（topic: ${topic}）`);
       const submission = await conv.submit(
         { type: "input", content, entry: { kind: "fish.engage_tick", data: { chatKey: "qq:group:local", browse: true, topic } } },

@@ -12,11 +12,12 @@
  * clearViewedVideos(roundId) 整份清掉（与 triggerOf 同生命周期），跨轮 / 跨会话一律查不到。
  *
  * 这里不放任何模型可见文案；topic 枚举 VIDEO_TOPICS 是宿主侧机械词表（掷门时随机选一，
- * 仅作历史触发字段兼容保留：bili_search 按模型自由关键词检索，不再消费它），不是 prompt。
+ * 作为「主动交流机会」模板 `{{topic}}` 变量经 renderTemplate 严格替换后进入主动轮文案的
+ * 「本次方向」；视频检索仍由模型自由关键词决定，不消费它），不是 prompt。
  */
 
-/** 视频浏览 topic 枚举（宿主掷门时随机选一；历史触发字段兼容保留，bili_search 不再消费）。 */
-export const VIDEO_TOPICS: readonly string[] = ["二次元", "游戏", "军事", "数码"];
+/** 主动轮参考方向词表（宿主掷门时随机选一，经 renderBrowseOpportunity 的 `{{topic}}` 进入主动轮文案）。 */
+export const VIDEO_TOPICS: readonly string[] = ["二次元", "游戏", "AI", "数码", "自由发挥"];
 
 // roundId → 本轮实际成功观看的 BV 集合：只活在当前 browse 轮，宿主轮末整份清掉。
 const viewedByRound = new Map<string, Set<string>>();
