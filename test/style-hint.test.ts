@@ -859,7 +859,7 @@ test("detectRhythmHints 与 renderRhythmHints：招牌词抑制、长句→tiny/
   assert.equal(renderedSig.length, 1);
   assert.ok(renderedSig[0]!.includes("喵、嘿嘿、～"), renderedSig[0]);
 
-  // 2. 长句 + 近 4 条无短句 + 连续 3 拍单条：按窗口总拍数奇偶交替 burst / tiny（满 8 条后仍交替）
+  // 2. 连续单条且偏长：严格按 tiny → burst → short 三态轮换，不会连两拍卡死在同一提示（满 8 条后仍轮换）
   const longText = "我刚刚看了一下这段代码感觉整体思路还挺清晰的不过细节还能再压短";
   const fourLong = [
     entry(longText, 240_000),
@@ -868,16 +868,27 @@ test("detectRhythmHints 与 renderRhythmHints：招牌词抑制、长句→tiny/
     entry(longText, 60_000),
   ];
   const r4 = detectRhythmHints(fourLong, NOW);
-  assert.deepEqual(r4, [{ code: "style_hint_tiny" }]);
-  const fiveLong = [...fourLong, entry(longText, 10_000)];
+  assert.deepEqual(r4, [{ code: "style_hint_burst" }]);
+  const fiveLong = [...fourLong, entry(longText, 30_000)];
   const r5 = detectRhythmHints(fiveLong, NOW);
-  assert.deepEqual(r5, [{ code: "style_hint_burst" }]);
-  // 饱和到 8 条以上依然交替
-  const nineLong = Array.from({ length: 9 }, (_, i) => entry(longText, (9 - i) * 30_000));
-  const tenLong = [...nineLong, entry(longText, 5_000)];
-  assert.notEqual(detectRhythmHints(nineLong, NOW)[0]?.code, detectRhythmHints(tenLong, NOW)[0]?.code);
+  assert.deepEqual(r5, [{ code: "style_hint_short" }]);
+  const sixLong = [...fiveLong, entry(longText, 10_000)];
+  const r6 = detectRhythmHints(sixLong, NOW);
+  assert.deepEqual(r6, [{ code: "style_hint_tiny" }]);
+  // 饱和到 8 条以上依然三态轮换且绝不连续两拍重复
+  const seqCodes: string[] = [];
+  for (let k = 8; k <= 13; k++) {
+    const arr = Array.from({ length: k }, (_, i) => entry(longText, (k - i) * 30_000));
+    const code = detectRhythmHints(arr, NOW)[0]?.code;
+    assert.ok(code, `k=${k} 应有节奏提示`);
+    seqCodes.push(code);
+  }
+  for (let i = 1; i < seqCodes.length; i++) {
+    assert.notEqual(seqCodes[i], seqCodes[i - 1], `不得连续两拍卡死在 ${seqCodes[i]}`);
+  }
+  assert.deepEqual(new Set(seqCodes), new Set(["style_hint_tiny", "style_hint_burst", "style_hint_short"]));
 
-  // 3. 近 4 条含 1 条短句（不满足 tiny），但最近 2 条均 > 24 字且连单条 → short / burst
+  // 3. 近 4 条含 1 条短句，但最近 2 条均 > 24 字且连单条 → 仍按三态轮换
   const mediumLong = "这段话差不多有二十七个字左右用来触发短句提醒吧哈哈";
   const withShort = [
     entry("嗯行", 240_000),
@@ -885,13 +896,23 @@ test("detectRhythmHints 与 renderRhythmHints：招牌词抑制、长句→tiny/
     entry(mediumLong, 120_000),
     entry(mediumLong, 60_000),
   ];
-  assert.deepEqual(detectRhythmHints(withShort, NOW), [{ code: "style_hint_short" }]);
-  assert.deepEqual(detectRhythmHints([...withShort, entry(mediumLong, 10_000)], NOW), [{ code: "style_hint_burst" }]);
+  assert.deepEqual(detectRhythmHints(withShort, NOW), [{ code: "style_hint_burst" }]);
+  assert.deepEqual(detectRhythmHints([...withShort, entry(mediumLong, 10_000)], NOW), [{ code: "style_hint_short" }]);
 
-  // 4. 3 拍单条且最近 2 条 > 16（<= 24）→ burst
+  // 4. 3 拍单条且最近 2 条 > 16（<= 24）：不再卡死在 burst，而是三态轮换
   const mid18 = "这个东西看着确实还挺不错的值得试一下";
   const mid3 = [entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
-  assert.deepEqual(detectRhythmHints(mid3, NOW), [{ code: "style_hint_burst" }]);
+  const midSeq = [
+    detectRhythmHints(mid3, NOW)[0]?.code,
+    detectRhythmHints([...mid3, entry(mid18, 5_000)], NOW)[0]?.code, // 注意 5s 会并入同拍，拉开到 30s
+  ];
+  void midSeq;
+  const mid4 = [entry(mid18, 180_000), entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
+  const mid5 = [entry(mid18, 240_000), entry(mid18, 180_000), entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
+  assert.deepEqual(
+    [detectRhythmHints(mid3, NOW)[0]?.code, detectRhythmHints(mid4, NOW)[0]?.code, detectRhythmHints(mid5, NOW)[0]?.code],
+    ["style_hint_tiny", "style_hint_burst", "style_hint_short"],
+  );
 
   // 5. 同拍 15s 内连发两条算拆条 → 不再满足 last3SingleBeat，仍可单独触发 tiny/short
   const splitBurst = [

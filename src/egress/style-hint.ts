@@ -489,16 +489,11 @@ export function detectRhythmHints(
   const last3Over20 = lens.length >= 3 && lens[0]! > 20 && lens[1]! > 20 && lens[2]! > 20;
   const last4NoShort = lens.length >= 4 && lens.slice(0, 4).every((len) => len > 10);
   const last2Over24 = lens.length >= 2 && lens[0]! > 24 && lens[1]! > 24;
-  const useBurst = totalBeatsInWindow % 2 === 1;
+  // 连续 3 拍单条且偏长时严格按 tiny → burst → short 三态轮换，避免任何分支连续 2 拍卡死。
+  const rotation: readonly StyleRhythmHintCode[] = ["style_hint_tiny", "style_hint_burst", "style_hint_short"];
 
   if (last3SingleBeat && eligible.length >= 3 && last2Over16) {
-    if (last3Over20 && last4NoShort) {
-      hints.push({ code: useBurst ? "style_hint_burst" : "style_hint_tiny" });
-    } else if (last2Over24) {
-      hints.push({ code: useBurst ? "style_hint_burst" : "style_hint_short" });
-    } else {
-      hints.push({ code: "style_hint_burst" });
-    }
+    hints.push({ code: rotation[totalBeatsInWindow % rotation.length]! });
   } else if (last3Over20 && last4NoShort) {
     hints.push({ code: "style_hint_tiny" });
   } else if (last2Over24) {

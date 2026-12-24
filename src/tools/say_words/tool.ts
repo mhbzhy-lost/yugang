@@ -15,6 +15,7 @@
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { isGroupChatKey } from "../../channel/address.ts";
 import { FREE_SPEAK_MAX_SEGMENTS, validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
 import { extractLinks, seenLinksOf } from "../../egress/seen-links.ts";
@@ -41,6 +42,24 @@ interface SayWordsArgs {
    */
   ammoId?: string;
   mentions?: string[];
+}
+
+/** 群聊换行自动拆气泡的上限（行数与总码点）及列表前缀识别（防误拆正经分点答复）。 */
+const GROUP_BUBBLE_MAX_LINES = 3;
+const GROUP_BUBBLE_MAX_CODEPOINTS = 120;
+const LIST_PREFIX_RE = /^(?:[-*•·]|\d+[.)、])\s*/;
+
+/**
+ * 仅在群聊中将 2–3 行、总字数 <= 120 码点且不含列表前缀的文本拆成多条独立短气泡；
+ * 私聊、单行、超 3 行、超 120 码点或含列表项一律原样单条发送。
+ */
+export function splitGroupBubbleLines(text: string, isGroup: boolean): string[] {
+  if (!isGroup) return [text];
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  if (lines.length < 2 || lines.length > GROUP_BUBBLE_MAX_LINES) return [text];
+  if ([...text].length > GROUP_BUBBLE_MAX_CODEPOINTS) return [text];
+  if (lines.some((line) => LIST_PREFIX_RE.test(line))) return [text];
+  return lines;
 }
 
 /** 依赖不齐（缺出口限额）时返回 undefined，由注册方跳过。 */
@@ -192,34 +211,43 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         trigger !== undefined,
       );
 
+      const bubbles = splitGroupBubbleLines(outboundText, chatKey !== undefined && isGroupChatKey(chatKey));
       if (ammoId.length === 0) {
-        const payload: OutboundPayload = { items: [outboundText], ...payloadBase, ...quoteFields };
+        const payloads: OutboundPayload[] = bubbles.map((bubble, idx) =>
+          idx === 0
+            ? { items: [bubble], ...payloadBase, ...quoteFields }
+            : { items: [bubble], at: ts, key: `${api.conversationId}:${api.callId}:${idx}`, quote: false },
+        );
         try {
-          if (sharedBvids.length === 0) {
-            // 普通路径走共享入队（ammo 路径已在上方事务里入队）
-            await enqueueOutbound(api, payload, context);
+          if (sharedBvids.length === 0 && payloads.length === 1) {
+            // 普通单条路径走共享入队（ammo 路径已在上方事务里入队）
+            await enqueueOutbound(api, payloads[0]!, context);
           } else {
-            // 分享过视频：池记账与 outbound entry / outbox 同一次提交，任一环失败整体回滚
+            // 多气泡拆条或分享过视频：全部入队（及视频池记账）同一次事务提交，任一环失败整体回滚
             throwIfSayCancelled(context);
             await api.commit(async (tx) => {
               throwIfSayCancelled(context);
-              // 去重表按 chatKey 绑定（同群换人格也共享历史）
-              const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(String(api.conversationId)), api.conversationId));
-              for (const bvid of sharedBvids) {
-                applyVideoPoolAdd(
-                  pool,
-                  {
-                    bvid,
-                    title: viewedVideoTitleOf(round, bvid),
-                    note: stripOutboundLinks(text),
-                    topic: "自选",
-                  },
-                  ts,
-                );
+              if (sharedBvids.length > 0) {
+                // 去重表按 chatKey 绑定（同群换人格也共享历史）
+                const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(String(api.conversationId)), api.conversationId));
+                for (const bvid of sharedBvids) {
+                  applyVideoPoolAdd(
+                    pool,
+                    {
+                      bvid,
+                      title: viewedVideoTitleOf(round, bvid),
+                      note: stripOutboundLinks(text),
+                      topic: "自选",
+                    },
+                    ts,
+                  );
+                }
               }
-              await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
               const box = await tx.doc(OutboxDoc, api.conversationId);
-              box.queue.push({ ...payload, status: "queued", attempts: 0 });
+              for (const payload of payloads) {
+                await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
+                box.queue.push({ ...payload, status: "queued", attempts: 0 });
+              }
             }, context);
             throwIfSayCancelled(context);
           }
@@ -229,10 +257,11 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         }
       }
 
-      // 真正入队成功：出站摘要交给宿主（群聊旁听策略的「鱼刚说了什么」）
-      noteSayEnqueued(deps, round, outboundText);
+      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要与账本（共用同一 ts 以便同拍拆条聚合）
+      const sentBubbles = ammoId.length === 0 ? bubbles : [outboundText];
+      for (const bubble of sentBubbles) noteSayEnqueued(deps, round, bubble);
       recordRoundQuoteSent(convKey, round, ammoId.length === 0 ? claimedTarget : undefined);
-      recordSent(api.conversationId, [outboundText], ts);
+      recordSent(api.conversationId, sentBubbles, ts);
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },
   });
