@@ -241,6 +241,8 @@ export interface PlanLocalDrawInput {
   mediaRoot?: string;
   /** 本轮附图 / 引用图（extractDrawImageRefs 抽出的安全 inbound/*）；这里再过一遍形状闸，手打的 gen/、../ 一律不收。 */
   imageRefs?: readonly string[];
+  /** 可选：显式传 OpenAI `reasoning_effort`（替代 `chat_template_kwargs.enable_thinking`，避免 Magnitude 400 冲突）。 */
+  reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh";
 }
 
 export interface LocalDrawPlanResult {
@@ -354,6 +356,7 @@ interface CompletionRequest {
   temperature: number;
   maxTokens: number;
   enableThinking: boolean;
+  reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh";
 }
 
 /** 唯一的本地模型 HTTP 出口（loopback）：带超时 / 外部中止 / 分类报错；非 2xx 不抛，交调用方按场景处理。 */
@@ -404,7 +407,9 @@ async function requestCompletion(
         ...(wireTools.length > 0 ? { tools: wireTools, tool_choice: "required" } : {}),
         temperature: req.temperature,
         max_tokens: req.maxTokens,
-        chat_template_kwargs: { enable_thinking: req.enableThinking },
+        ...(req.reasoningEffort !== undefined
+          ? { reasoning_effort: req.reasoningEffort }
+          : { chat_template_kwargs: { enable_thinking: req.enableThinking } }),
       }),
       signal: controller.signal,
     });
@@ -694,9 +699,16 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
     : null;
 
   const callOnce = async (msgs: ChatMsg[], tools: readonly ToolSpec[]): Promise<unknown> => {
+    const reqBase = {
+      tools,
+      temperature: 0.4,
+      maxTokens: 3072,
+      enableThinking: true,
+      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
+    };
     let res = await requestCompletion(
       baseUrl,
-      { messages: msgs, tools, temperature: 0.4, maxTokens: 3072, enableThinking: true },
+      { messages: msgs, ...reqBase },
       fetchImpl,
       timeoutMs,
       input.signal,
@@ -707,7 +719,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
       messages = buildBaseMessages(systemPrompt, [], userTurnText);
       res = await requestCompletion(
         baseUrl,
-        { messages, tools, temperature: 0.4, maxTokens: 3072, enableThinking: true },
+        { messages, ...reqBase },
         fetchImpl,
         timeoutMs,
         input.signal,
@@ -1027,8 +1039,9 @@ export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<
     store: new LocalDrawSessionStore(),
     prompts: input.prompts,
     drawBackend: () => "anima3.8b",
+    // 聊图极速模式走 low 思考且不挂 tags 查表，压低单跳耗时同时保留 /draw 完整规范与纠错能力
+    reasoningEffort: "low",
     ...(input.drawBackends ? { drawBackends: input.drawBackends } : {}),
-    ...(input.tagsCsv ? { tagsCsv: input.tagsCsv } : {}),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     ...(input.signal ? { signal: input.signal } : {}),

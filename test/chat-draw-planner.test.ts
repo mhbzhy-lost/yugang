@@ -80,7 +80,8 @@ test("planLocalChatDraw 复用 /draw 规划器（开启思考 + system.md）并�
 
   assert.equal(calls, 1);
   assert.equal(capturedUrl, "http://127.0.0.1:8895/v1/chat/completions");
-  assert.deepEqual(capturedBody["chat_template_kwargs"], { enable_thinking: true });
+  assert.equal(capturedBody["reasoning_effort"], "low");
+  assert.equal(capturedBody["chat_template_kwargs"], undefined);
   assert.equal(capturedBody["max_tokens"], 3072);
   assert.equal(capturedBody["tool_choice"], "required");
   const messages = capturedBody["messages"] as Array<{ role: string; content: string }>;

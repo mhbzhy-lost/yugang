@@ -241,11 +241,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       // 单次工具超时覆盖（秒）：只列主鱼工具面真实注册的工具（按 tool.name 匹配，经 installToolSurface 的 wrapSurfaceTool 生效）；
       // draw / qwen_draw / wan_gif / browser / eh_browse 已下沉为子代理内核，主鱼面不再经 withToolTimeout 包装它们
       // （也没有任何测试开关能把它们挂回主鱼面），不得在此保留死条目。
-      // say_voice：TTS 合成慢；video：卡片取材 / 下载；screenshot_messages：取材预取（≤8s）+ 渲染（≤20s）+ 余量 = 45s（缺省不够一次慢渲染）
+      // say_voice：TTS 合成慢；video：卡片取材 / 下载；screenshot_messages：取材预取（≤8s）+ 渲染（≤20s）+ 余量 = 45s；dispatch_draw：私聊 /chat-draw 同步等待（≤25s + 出站余量）
       toolTimeoutOverrides: {
         say_voice: 250,
         video: 90,
         screenshot_messages: 45,
+        dispatch_draw: 40,
       },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
       sendPacingSeconds: () => fishConfig().config.sendPacingSeconds,
