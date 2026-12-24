@@ -17,7 +17,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | 受限沙盒 `yugang-sandbox` | 同栈无网容器（`internal: true`） | 仅内网 `http://sandbox:8090`，只读根文件系统、按会话独立 UID 隔离，承接主鱼与 Clean 子代理共用的五件套 `read` / `write` / `edit` / `grep` / `bash` |
 | 隔离浏览器 `yugang-browser` | 同栈有网 agent-browser + 原生 Chromium 容器 | 仅内网 `http://browser:9333`，双层 SSRF 守卫代理，rootfs 只读、仅挂 `var/browser-profiles`（单 profile `default/`，登录态 `storage-state.json` 恒 0600），承接 `browser` 子代理；无截屏，页面内容经 Markdown / ARIA 快照落沙盒 |
 | 协议端 QQ + NapCat | **宿主 native**，LaunchAgent `com.yugang.qq-native` | OneBot 正向 WS `127.0.0.1:3001`（容器经 `host.docker.internal` 连）；`com.yugang.qq-restart` 每日 05:00 触发、44h 冷却闸 ⇒ 每 48h 自动重启 QQ |
-| 数据 | 宿主 `~/yugang/var/`（`./var:/data`，零 named volume） | `fish.db` / `chatlog/` / `usage/<day>/` / `media/` / `sent.json` / `cliproxyapi/` / `planner-log/<day>.jsonl`（Planner 决策审计） |
+| 数据 | 宿主 `~/yugang/var/`（`./var:/data`，零 named volume） | `fish.db` / `chatlog/` / `usage/<day>/` / `media/` / `sent.json` / `cliproxyapi/` |
 | ComfyUI + Magnitude | Native Ubuntu (`ubuntu-5090d`, `192.168.31.25:8188` / `8895`)，宿主 SSH 隧道 `18190` / `18195` | 本地 `draw` 与 `/draw` 前置 LLM 后端；容器内由 socat 转发到 loopback |
 
 开发约束以仓库 `AGENTS.md` 为准（本文不重复）。部署：本地开发 → `npm test`（改 prompt / 工具说明加 `npm run prompts`）→ commit & push → `fish.sh deploy`。
@@ -37,7 +37,6 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | `scripts/fish.sh log [N]` | 鱼日志尾部 N 行（`docker compose logs --tail N fish`） |
 | `scripts/fish.sh memes` | 表情包库状态 |
 | `scripts/fish.sh browser [参数]` | 隔离浏览器审计查询（`--days` / `--chat` / `--persona` / `--run` / `--limit`，容器内执行） |
-| `scripts/fish.sh planner [参数]` | Planner 决策审计（严格只读 `var/planner-log/<day>.jsonl`，容器内执行）：缺省 `--report` 近 7 天统计（planner 通过 / 拒绝 / 降级 / 放行开口转化 / silent_allow / 耗时 / token + 按天按群）；`--cases <skip\|allow\|fallback\|silent_allow\|all>` 按时间倒序抽具体拍（判决 / 耗时 / 模型 / 客观场感 / 群友原话 / reason / 关联 outcome）；支持 `--days` / `--group <群号>` / `--limit` / `--json` |
 | `scripts/fish.sh deploy [--no-compact]` | **标准部署**：`git fetch` → 停鱼 `docker compose stop fish` → `reset --hard` → 离线全量压缩换页（`scripts/compact-all.ts`，失败停在安全停机态）→ `docker compose up -d --force-recreate fish`；紧急跳过压缩传 `--no-compact` |
 | `scripts/fish.sh compact [参数]` | 在一次性容器内跑离线全量压缩（`scripts/compact-all.ts`，仅在停鱼后或加 `--dry-run` 使用） |
 | `scripts/fish.sh <任意命令>` | 原样透传到 macmini 仓库根执行，如 `fish.sh npm test` |
@@ -106,7 +105,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 症状 | 先看一眼 | 详见 |
 |---|---|---|
 | 群里彻底没反应；`probe` 超时；日志无新 `[fish] gate` | 宿主 `nc -z 127.0.0.1 3001`、`pgrep -x QQ` | `references/troubleshooting.md` §1；QQ 起不来 / NapCat 不注入 / 登录态失效 → `mac-qq-napcat` skill |
-| 有消息进来但不回 / 话少 / 答非所问 / 回得快或慢 | `[fish] gate … -> skip:` / `enter:`、`自由拍 … 提交`、`这一轮没答上来`、`零出口轮`；自由拍被策略拦下看 `[fish] policy … -> skip` 与 `fish.sh planner` | `references/troubleshooting.md` §2；通过率 / 拒绝率 / 降级 / 放行却沉默 → `yugang-planner-eval` skill |
+| 有消息进来但不回 / 话少 / 答非所问 / 回得快或慢 | `[fish] gate … -> skip:` / `enter:`、`自由拍 … 提交`、`这一轮没答上来`、`零出口轮`（外置 planner 已退役，自由拍由主模型单跳自判 `[潜水]`） | `references/troubleshooting.md` §2；风格观测/回放 → `npm run style:eval` / `npm run style:replay` |
 | 模型报错、`ping` 失败、额度 / 余额 | `fish.sh ping`、`fish.sh quota`、`npm run creds show` | `references/troubleshooting.md` §3 |
 | 语音没声音 | `voices` 配置、`[鱼缸] 语音合成失败` | `references/troubleshooting.md` §4 |
 | 视频看不了 / 合并转发不展开 / 新闻没发 / 表情包导不进 | 工具错误码 + 对应日志行 | `references/troubleshooting.md` §5 |
@@ -114,7 +113,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 表情包召回率 / 发图率 / 打标质量 | — | `yugang-meme-eval` skill |
 | 梗百科召回 / 预匹配误报 / `slang_lookup` 漏召 | — | `yugang-slang-eval` skill |
 | 人格背景词条（`lore.md` / `[人设参考]`）召回率 / 误触 / 向量覆盖 | — | `yugang-lore-eval` skill |
-| 鱼该接话时不出声 / 不该插话时乱接 / planner 评估 / 拒绝率 / 降级率 / 裁判延迟 | `fish.sh planner`（`--report` 再 `--cases skip` / `silent_allow` / `allow`） | `yugang-planner-eval` skill |
+| 鱼该接话时不出声 / 不该插话时乱接 / 风格与潜水率回放 | 外置 `planner` / `fish.sh planner` 已退役，改为单跳群聊窗口 + 主模型自判 `[潜水]` | `npm run style:eval` / `npm run style:replay`（`prompt/personas/<名>/engage.md` 开口分寸） |
 
 ## Common Mistakes
 

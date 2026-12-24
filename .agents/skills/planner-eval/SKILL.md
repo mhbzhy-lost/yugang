@@ -3,7 +3,16 @@ name: yugang-planner-eval
 description: Use when evaluating, observing, or auditing 鱼缸's group-chat engage-policy planner (群聊发言策略中间件 / 旁听裁判) — planner pass rate, skip rate, guide_fallback rate, silent_allow (放行却沉默), judge latency and token cost, or sampling skip / allow cases for false negatives / positives. 触发词：planner 评估、planner 拒绝率、planner 通过率、planner 效果、发言策略评估、旁听裁判评估、planner-eval、查 planner 日志、鱼该说话时不出声、不该插话时乱接、planner 降级、silent_allow。
 ---
 
-# 群聊发言策略（Planner）决策观测
+# 群聊发言策略（Planner）决策观测（已退役）
+
+> [!WARNING]
+> 外置 `engage-policy` / `agents/engage-planner/` / `scripts/planner.ts` / `fish.sh planner` 及 `var/planner-log/` 已随「群聊窗口格式化与主模型单跳 `[潜水]` 自判」重构整体移除。
+> 当前排查与离线评估请改用：
+> - **风格与开口指标观测**：`npm run style:eval`（读取 `var/chatlog/`，对照 `prompt/personas/<名>/engage.md` frontmatter 目标）
+> - **单跳自判回放（含发言率 / `[潜水]` 率）**：`npm run style:replay -- --input <chatlog> --persona <名>`
+> - **开口分寸与提示词检查**：`npm run prompt:inspect` / `yugang-prompt-eval` skill
+>
+> 以下内容仅作历史归档参考，**其中 `scripts/planner.ts` 与 `fish.sh planner` 命令已不可用**。
 
 ## 硬边界与避坑
 
