@@ -482,7 +482,7 @@ test("接线守卫：会话级回调从 boot → FishOptions → tool-surface �
   assert.match(read("src/app/rounds.ts"), /inlineVisionOn\(chatKey\)/);
   const pipeline = read("src/inbound/pipeline.ts");
   assert.match(pipeline, /inlineVisionOn: \(chatKey\?: string\) => boolean;/);
-  assert.match(pipeline, /planPrivateRoundImages\(\s*msg,\s*mediaRoot,\s*inlineVisionOn\(msg\.chatKey\),\s*fish\.prompts\.messages,/);
+  assert.match(pipeline, /planRoundImages\(\s*anchor,\s*burstMessages,\s*mediaRoot,\s*inlineVisionOn\(chatKey\),\s*fish\.prompts\.messages,/);
 });
 
 /**

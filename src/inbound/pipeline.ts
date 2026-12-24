@@ -16,7 +16,8 @@ import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts"
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { hasRecentSentImages, matchRecentSentImage } from "../egress/ledger.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
-import { planPrivateRoundImages } from "../qq/round-images.ts";
+import { planRoundImages } from "../qq/round-images.ts";
+import { createPrivateBacklog, type PrivateBacklogEntry } from "./private-backlog.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import type { WatchCommandDeps } from "../commands/watch.ts";
@@ -40,7 +41,9 @@ import {
 import {
   createDebouncer,
   DEBOUNCE_WINDOW_MS,
+  mergeBypassPayloads,
   withContext,
+  type BurstMessage,
   type PendingBurst,
   type RecentChatMessage,
 } from "../channel/debounce.ts";
@@ -172,6 +175,11 @@ export interface InboundPipeline {
   gateStage: Middleware<MessageCtx>;
   groupWindowStage: Middleware<MessageCtx>;
   privateChatStage: Middleware<MessageCtx>;
+  flushPrivateBacklog: (chatKey: string) => Promise<boolean>;
+  isPrivatePreparing: (chatKey: string) => boolean;
+  hasPrivateBacklogPending: () => boolean;
+  scrubPrivateBacklog: (chatKey: string, messageId?: string | number, arrivalSeq?: number) => boolean;
+  clearPrivateBacklog: (chatKey?: string) => void;
   listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }): () => void;
 }
 
@@ -209,7 +217,6 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     publicizePendingForApproval,
     conversationFor,
     conversationBusy,
-    sendBusyReplies,
     compactWithGuard,
     groupMembersOf,
     onWatchChanged,
@@ -255,6 +262,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
   });
 
   const localDrawStore = new LocalDrawSessionStore();
+  const privateBacklog = createPrivateBacklog();
 
   let flushSink: (burst: PendingBurst) => Promise<void> = (burst) => onFlushBurst(burst);
   function setFlushSink(sink: (burst: PendingBurst) => Promise<void>): void {
@@ -440,7 +448,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       setLookDisabled,
       ...(toggleChatDraw ? { toggleChatDraw } : {}),
       ...(chatDrawAllowedGroups ? { chatDrawAllowedGroups } : {}),
-      conversationBusy,
+      conversationBusy: (convId) => {
+        const key = chatKeyFor(convId);
+        return conversationBusy(convId) || (key !== undefined && privateBacklog.isPreparing(key));
+      },
       compactWithGuard,
       // `/关注` 机械命令：群成员名单校验与名单变更通知，缺省不注入即回 watch_no_members
       ...(groupMembersOf ? { groupMembersOf } : {}),
@@ -450,8 +461,15 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(screenshotConfig ? { screenshotConfig } : {}),
       ...(renderQqScreenshot ? { renderQqScreenshot } : {}),
       ...(groupNameOf ? { groupNameOf } : {}),
-      ...(onPersonaSwitched ? { onPersonaSwitched } : {}),
-      ...(onConversationReset ? { onConversationReset } : {}),
+      onPersonaSwitched: async (chatKey, persona) => {
+        privateBacklog.clearChat(chatKey);
+        await onPersonaSwitched?.(chatKey, persona);
+      },
+      onConversationReset: async (convId) => {
+        const key = chatKeyFor(convId);
+        if (key) privateBacklog.clearChat(key);
+        await onConversationReset?.(convId);
+      },
       ...(ehGroups ? { ehGroups } : {}),
       // `/avscan` 截图搜番机械命令：非主人白名单 = .env GROUPS（与 /截图 同口径透传）
       ...(avscanGroups ? { avscanGroups } : {}),
@@ -544,37 +562,66 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     });
   };
 
-  /** ⑥ 私聊：保持既有即时语义，不进 debounce；换页/收图轮忙时被 @ 只回机械忙碌语。 */
-  const privateChatStage: Middleware<MessageCtx> = async (mctx, next) => {
-    const msg = mctx.msg;
-    if (isGroupChatKey(msg.chatKey)) {
-      await next();
-      return;
+  function pushPrivateBacklog(chatKey: string, entry: PrivateBacklogEntry): void {
+    const { dropped } = privateBacklog.push(chatKey, entry);
+    if (dropped > 0) {
+      console.warn(`[鱼缸] 私聊待合并队列超上限 ${chatKey}，丢弃最旧 ${dropped} 条`);
     }
-    const conv = await conversationFor(msg.chatKey);
+  }
 
-    if (conversationBusy(conv.id)) {
-      if (msg.mentionsBot) await sendBusyReplies(conv, [msg.messageId]);
-      return;
-    }
+  async function runPreparedPrivateBatch(
+    chatKey: string,
+    conv: Conversation,
+    entries: readonly PrivateBacklogEntry[],
+    recentBucket: readonly RecentChatMessage[],
+    onHandoff: () => void,
+  ): Promise<void> {
+    const anchor = entries[entries.length - 1]!.msg;
+    const burstMessages: BurstMessage[] = entries.map((entry) => {
+      const m = entry.msg;
+      const targets = mentionTargetsOf(m.mentions);
+      return {
+        userId: m.userId,
+        nickname: m.nickname,
+        text: entry.burstText,
+        at: Date.now(),
+        ...(m.messageId !== undefined ? { messageId: m.messageId } : {}),
+        ...(m.arrivalSeq !== undefined ? { arrivalSeq: m.arrivalSeq } : {}),
+        mentionsBot: false,
+        replyIds: m.replyIds ?? [],
+        ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
+        ...(m.forward !== undefined ? { forward: m.forward } : {}),
+        ...((m.videos?.length || m.quoted?.videos?.length)
+          ? { videoRefs: [...(m.videos ?? []), ...(m.quoted?.videos ?? [])].map((v) => v.ref) }
+          : {}),
+        ...(targets !== undefined ? { mentionTargets: targets } : {}),
+        ...(entry.bypass ? { payload: entry.bypass } : {}),
+      };
+    });
 
+    const memoryText = entries
+      .map((entry) => entry.memoryText)
+      .filter(Boolean)
+      .join("\n");
     const memoryInbound: MemoryInbound = {
-      chatKey: msg.chatKey,
-      userId: String(msg.userId),
-      nickname: msg.nickname,
-      text: rawMemoryText.get(msg) ?? memoryTextOf(msg.text),
+      chatKey,
+      userId: String(anchor.userId),
+      nickname: anchor.nickname,
+      text: memoryText,
     };
-    const platform = platformOfChatKey(msg.chatKey) ?? "qq";
-    const speakers = [{ subject: formatSubjectId(platform, msg.userId), name: msg.nickname }];
-    for (const name of mctx.bucket.slice(-4).map((m) => m.nickname)) {
-      const qq = nameToQq.get(msg.chatKey)?.get(name);
-      if (qq && !speakers.some((s) => s.subject === formatSubjectId(platform, qq))) speakers.push({ subject: formatSubjectId(platform, qq), name });
+    const platform = platformOfChatKey(chatKey) ?? "qq";
+    const speakers = [{ subject: formatSubjectId(platform, anchor.userId), name: anchor.nickname }];
+    for (const name of recentBucket.slice(-4).map((m) => m.nickname)) {
+      const qq = nameToQq.get(chatKey)?.get(name);
+      if (qq && !speakers.some((s) => s.subject === formatSubjectId(platform, qq))) {
+        speakers.push({ subject: formatSubjectId(platform, qq), name });
+      }
     }
 
     const fish = getFish();
     const semanticText = buildSemanticRecallQuery(
-      [memoryInbound.text, msg.quoted?.text],
-      mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
+      [...entries.map((entry) => entry.memoryText), ...entries.map((entry) => entry.msg.quoted?.text)],
+      recentBucket.slice(-3).map((m) => memoryTextOf(m.text)),
     );
     const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
     const matchSameSent = async (realPath: string) => {
@@ -582,24 +629,32 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
       return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
     };
-    const plan = await planPrivateRoundImages(
-      msg,
+    const plan = await planRoundImages(
+      anchor,
+      burstMessages,
       mediaRoot,
-      inlineVisionOn(msg.chatKey),
+      inlineVisionOn(chatKey),
       fish.prompts.messages,
       undefined,
-      chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), msg.chatKey),
+      undefined,
+      undefined,
+      chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), chatKey),
       matchSameSent,
     );
-    const dmBase = withContext(plan.anchor, mctx.bucket, [], {
+    const dmBase = withContext(anchor, recentBucket, plan.messages, {
       master: masters,
       messages: fish.prompts.messages,
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
       sameSentByRef: plan.sameSentByRef,
     }).content;
-    await submitRound({
-      chatKey: msg.chatKey,
+    const bypass = mergeBypassPayloads(entries.map((entry) => entry.bypass));
+    const reply = entries.some((entry) => (entry.msg.replyIds?.length ?? 0) > 0);
+    if (entries.length > 1) {
+      console.log(`[鱼缸] 私聊合并 ${chatKey} ${entries.length}条`);
+    }
+    const roundPromise = submitRound({
+      chatKey,
       conv,
       content: assembleRoundContent(
         dmBase,
@@ -611,18 +666,96 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         fish.prompts.messages,
       ),
       trigger: {
-        messageId: msg.messageId,
-        mentionsBot: msg.mentionsBot,
-        userId: msg.userId,
+        messageId: anchor.messageId,
+        mentionsBot: entries.some((entry) => entry.msg.mentionsBot),
+        userId: anchor.userId,
         kind: "answer",
       },
-      reply: (msg.replyIds?.length ?? 0) > 0,
+      reply,
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
       inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
       ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
-      ...(mctx.bypass ? { bypass: payloadOf(mctx.bypass) } : {}),
+      ...(bypass ? { bypass } : {}),
       memory: { inbound: memoryInbound, speakers },
     });
+    // 零间隙锁接力：submitRound 已同步递增 activeSubmitRounds，立即释放 preparing 避免 notifyIdle 互锁
+    onHandoff();
+    await roundPromise;
+  }
+
+  async function flushPrivateBacklog(chatKey: string): Promise<boolean> {
+    if (!privateBacklog.has(chatKey)) return false;
+    if (!privateBacklog.markPreparing(chatKey)) return false;
+    let handedOff = false;
+    let sawBusy = false;
+    try {
+      const conv = await conversationFor(chatKey);
+      if (conversationBusy(conv.id)) {
+        sawBusy = true;
+        return false;
+      }
+      const batch = privateBacklog.take(chatKey);
+      if (batch.length === 0) return false;
+      await runPreparedPrivateBatch(chatKey, conv, batch, recent.get(chatKey) ?? [], () => {
+        handedOff = true;
+        privateBacklog.clearPreparing(chatKey);
+      });
+      return true;
+    } catch (err) {
+      console.error(`[鱼缸] 私聊合并轮失败 ${chatKey}`, err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      if (!handedOff) {
+        privateBacklog.clearPreparing(chatKey);
+        if (!sawBusy && privateBacklog.has(chatKey)) {
+          queueMicrotask(() => {
+            void flushPrivateBacklog(chatKey);
+          });
+        }
+      }
+    }
+  }
+
+  /** ⑥ 私聊：空闲首条 0ms 即时触发；准备期与忙时静默攒入待合并队列，解除阻塞后一次性合并成 1 轮。 */
+  const privateChatStage: Middleware<MessageCtx> = async (mctx, next) => {
+    const msg = mctx.msg;
+    if (isGroupChatKey(msg.chatKey)) {
+      await next();
+      return;
+    }
+    const entry: PrivateBacklogEntry = {
+      msg,
+      burstText: mctx.burstText,
+      memoryText: rawMemoryText.get(msg) ?? memoryTextOf(msg.text),
+      ...(mctx.bypass ? { bypass: payloadOf(mctx.bypass) } : {}),
+    };
+    if (!privateBacklog.markPreparing(msg.chatKey)) {
+      pushPrivateBacklog(msg.chatKey, entry);
+      return;
+    }
+    let handedOff = false;
+    let sawBusy = false;
+    try {
+      const conv = await conversationFor(msg.chatKey);
+      if (conversationBusy(conv.id)) {
+        sawBusy = true;
+        pushPrivateBacklog(msg.chatKey, entry);
+        return;
+      }
+      await runPreparedPrivateBatch(msg.chatKey, conv, [entry], mctx.bucket, () => {
+        handedOff = true;
+        privateBacklog.clearPreparing(msg.chatKey);
+      });
+    } finally {
+      if (!handedOff) {
+        privateBacklog.clearPreparing(msg.chatKey);
+        if (!sawBusy && privateBacklog.has(msg.chatKey)) {
+          queueMicrotask(() => {
+            void flushPrivateBacklog(msg.chatKey);
+          });
+        }
+      }
+    }
   };
 
   /** 入站接线：所有平台的入站消息经 registry 汇流进 app 的中间件链；错误在最外层统一留痕。 */
@@ -644,6 +777,15 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     gateStage,
     groupWindowStage,
     privateChatStage,
+    flushPrivateBacklog,
+    isPrivatePreparing: (chatKey) => privateBacklog.isPreparing(chatKey),
+    hasPrivateBacklogPending: () => privateBacklog.hasPendingWork(),
+    scrubPrivateBacklog: (chatKey, messageId, arrivalSeq) =>
+      privateBacklog.scrubMessage(chatKey, messageId, arrivalSeq),
+    clearPrivateBacklog: (chatKey) => {
+      if (chatKey !== undefined) privateBacklog.clearChat(chatKey);
+      else privateBacklog.clearAll();
+    },
     listenMessages,
   };
 }

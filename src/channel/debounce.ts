@@ -552,28 +552,57 @@ export function withContext(
   if (!isGroupChatKey(anchor.chatKey)) {
     // 私聊边界（decisions §5.3）：独立开场、只注入当前消息，不展示背景；
     // 引用原文与合集附件照旧后置。
-    const model: ModelMessage = {
-      ...(anchor.messageId !== undefined ? { messageId: anchor.messageId } : {}),
-      userId: String(anchor.userId),
-      nickname: anchor.nickname,
-      text: anchor.text,
+    if (burst.length === 0) {
+      const model: ModelMessage = {
+        ...(anchor.messageId !== undefined ? { messageId: anchor.messageId } : {}),
+        userId: String(anchor.userId),
+        nickname: anchor.nickname,
+        text: anchor.text,
+        mentionsBot: false,
+        replyIds: [],
+        master: masterOf(anchor.userId),
+        watched: false,
+        ...(anchor.mentionTargets !== undefined ? { mentionTargets: anchor.mentionTargets } : {}),
+        ...(anchor.quoted ? { quoted: anchor.quoted } : {}),
+        ...(anchor.forward ? { forward: anchor.forward } : {}),
+      };
+      const parts = [renderMessageList([model], messages, "private")];
+      if (model.quoted) {
+        parts.push(
+          renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+        );
+      }
+      if (model.forward) parts.push(renderForwardAttachment(model.forward, messages));
+      if (model.quoted?.forward) parts.push(renderForwardAttachment(model.quoted.forward, messages));
+      return { content: parts.join("\n\n"), seen: [seenOf(anchor)] };
+    }
+    const ordered = orderByArrival(burst);
+    const models: ModelMessage[] = ordered.map((line) => ({
+      ...(line.messageId !== undefined ? { messageId: line.messageId } : {}),
+      userId: String(line.userId),
+      nickname: line.nickname,
+      text: line.text,
       mentionsBot: false,
       replyIds: [],
-      master: masterOf(anchor.userId),
+      master: masterOf(line.userId),
       watched: false,
-      ...(anchor.mentionTargets !== undefined ? { mentionTargets: anchor.mentionTargets } : {}),
-      ...(anchor.quoted ? { quoted: anchor.quoted } : {}),
-      ...(anchor.forward ? { forward: anchor.forward } : {}),
-    };
-    const parts = [renderMessageList([model], messages, "private")];
-    if (model.quoted) {
-      parts.push(
-        renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
-      );
+      ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
+      ...(line.quoted ? { quoted: line.quoted } : {}),
+      ...(line.forward ? { forward: line.forward } : {}),
+    }));
+    const parts = [renderMessageList(models, messages, "private")];
+    for (const model of models) {
+      if (model.quoted) {
+        parts.push(
+          renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+        );
+      }
     }
-    if (model.forward) parts.push(renderForwardAttachment(model.forward, messages));
-    if (model.quoted?.forward) parts.push(renderForwardAttachment(model.quoted.forward, messages));
-    return { content: parts.join("\n\n"), seen: [seenOf(anchor)] };
+    for (const model of models) {
+      if (model.forward) parts.push(renderForwardAttachment(model.forward, messages));
+      if (model.quoted?.forward) parts.push(renderForwardAttachment(model.quoted.forward, messages));
+    }
+    return { content: parts.join("\n\n"), seen: ordered.map(seenOf) };
   }
 
   const background = selectBackgroundMessages(anchor, bucket, burst, options);

@@ -245,14 +245,16 @@ test("私聊没图：规划是恒等（无 block、无标签、无提示），an
   assert.equal(plan.lookHint, false);
 });
 
-test("接线守卫：privateChatStage 接入与群聊一致的图片规划（imageBlocks / tags / lookHint / imageNumbers）", () => {
-  const start = INBOUND_SRC.indexOf("const privateChatStage");
+test("接线守卫：privateChatStage / runPreparedPrivateBatch 接入与群聊一致的图片规划（imageBlocks / tags / lookHint / imageNumbers / sameSentByRef）", () => {
+  const start = INBOUND_SRC.indexOf("async function runPreparedPrivateBatch");
   const end = INBOUND_SRC.indexOf("/** 入站接线", start);
   const stage = INBOUND_SRC.slice(start, end);
-  assert.match(stage, /planPrivateRoundImages\(\s*msg,\s*mediaRoot,\s*inlineVisionOn\(msg\.chatKey\),\s*fish\.prompts\.messages,/);
-  assert.match(stage, /withContext\(plan\.anchor, mctx\.bucket, \[\], \{/);
+  assert.match(stage, /planRoundImages\(\s*anchor,\s*burstMessages,\s*mediaRoot,\s*inlineVisionOn\(chatKey\),\s*fish\.prompts\.messages,/);
+  assert.match(stage, /matchSameSent/);
+  assert.match(stage, /withContext\(anchor, recentBucket, plan\.messages, \{/);
   assert.match(stage, /imageNumbers: plan\.numbers/);
   assert.match(stage, /gifFrames: plan\.gifFrames/);
+  assert.match(stage, /sameSentByRef: plan\.sameSentByRef/);
   assert.match(stage, /tags: plan\.tags/);
   assert.match(stage, /lookHint: plan\.lookHint/);
   assert.match(stage, /imageBlocks: plan\.blocks/);
@@ -264,10 +266,10 @@ test("私聊记忆主体：formatSubjectId(platform, id) 按会话平台派生�
   assert.equal(formatSubjectId("wechat", "wx_master"), "wechat:wx_master");
   assert.equal(formatSubjectId("qq", 1001), "qq:1001");
   assert.equal(platformOfChatKey("wechat:private:wx_master"), "wechat");
-  const start = INBOUND_SRC.indexOf("const privateChatStage");
+  const start = INBOUND_SRC.indexOf("async function runPreparedPrivateBatch");
   const stage = INBOUND_SRC.slice(start, INBOUND_SRC.indexOf("/** 入站接线", start));
-  assert.match(stage, /const platform = platformOfChatKey\(msg\.chatKey\) \?\? "qq";/);
-  assert.match(stage, /formatSubjectId\(platform, msg\.userId\)/);
+  assert.match(stage, /const platform = platformOfChatKey\(chatKey\) \?\? "qq";/);
+  assert.match(stage, /formatSubjectId\(platform, anchor\.userId\)/);
   assert.match(stage, /formatSubjectId\(platform, qq\)/);
   assert.equal(stage.includes("`qq:${qq}`"), false, "私聊发言人主体不得写死 qq: 前缀");
 });
