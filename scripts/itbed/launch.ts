@@ -55,8 +55,11 @@
  */
 
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
+import { buildIsolatedFishEnv, prepareSandboxModelConfig } from "./sandbox-config.ts";
 
 // ── 常量：faux 世界观（与 faux NapCat 的固定名单/测试群对齐；一律不用生产值）──
 
@@ -111,6 +114,42 @@ const NAPCAT_PORT = PORT_BASE;
 const SIXTY_PORT = PORT_BASE + 1;
 const BILI_PORT = PORT_BASE + 2;
 const MODEL_PORT = PORT_BASE + 3;
+const COMFY_PORT = PORT_BASE + 4;
+const LOCAL_DRAW_LLM_PORT = PORT_BASE + 5;
+const DEFAULT_CONTROL_PORT = PORT_BASE + 6;
+
+const MODEL_MODE = argValue("model") ?? "faux";
+const TOOL_DEFAULT = argValue("tool-default");
+const MOCK_TOOLS_CSV = argValue("mock-tools");
+const REAL_TOOLS_CSV = argValue("real-tools");
+const GROUPS_ARG = (argValue("groups") ?? String(TEST_GROUP_ID))
+  .split(",")
+  .map((s) => s.trim())
+  .filter((s) => s.length > 0);
+const ACTIVE_GROUPS = GROUPS_ARG.length > 0 ? GROUPS_ARG : [String(TEST_GROUP_ID)];
+const PRIMARY_GROUP_ID = Number(ACTIVE_GROUPS[0]) || TEST_GROUP_ID;
+const MASTER_QQ_ARG = argValue("master-qq") ?? String(FAUX_MASTER_QQ);
+const ASSETS_DIR_ARG = argValue("assets-dir");
+const MANUAL_BEATS = hasFlag("manual-beats");
+const FAUX_DRAW = hasFlag("faux-draw");
+const EXPLICIT_COMFY_URL = argValue("comfy-url") ?? (FAUX_DRAW ? `http://127.0.0.1:${COMFY_PORT}` : undefined);
+const EXPLICIT_LOCAL_DRAW_LLM_URL = argValue("local-draw-llm-url") ?? (FAUX_DRAW ? `http://127.0.0.1:${LOCAL_DRAW_LLM_PORT}` : undefined);
+const CONTROL_PORT_ARG = argValue("control-port");
+const ENABLE_CONTROL = SERVE || MANUAL_BEATS || CONTROL_PORT_ARG !== undefined;
+const CONTROL_PORT = CONTROL_PORT_ARG !== undefined ? num(CONTROL_PORT_ARG, DEFAULT_CONTROL_PORT) : DEFAULT_CONTROL_PORT;
+const CONTROL_TOKEN = ENABLE_CONTROL ? randomBytes(16).toString("hex") : undefined;
+
+function buildToolPolicyJson(): string | undefined {
+  if (TOOL_DEFAULT === undefined && MOCK_TOOLS_CSV === undefined && REAL_TOOLS_CSV === undefined) return undefined;
+  const splitCsv = (s: string | undefined): string[] =>
+    s ? s.split(",").map((x) => x.trim()).filter((x) => x.length > 0) : [];
+  const policy = parseReplayToolPolicy({
+    default: TOOL_DEFAULT ?? "real",
+    mock: splitCsv(MOCK_TOOLS_CSV),
+    real: splitCsv(REAL_TOOLS_CSV),
+  });
+  return JSON.stringify(policy);
+}
 
 /** --config-patch：内联 JSON 或 @文件路径。 */
 function loadConfigPatch(): Record<string, unknown> {
@@ -266,11 +305,12 @@ async function teardown(reason: string): Promise<void> {
     signalProcess("fish", "SIGKILL");
     await waitExit("fish", 2_000);
   }
-  for (const name of ["napcat", "sixty", "bili", "model"]) {
+  const sidecars = ["napcat", "sixty", "bili", "model", "comfy", "local-draw-llm"];
+  for (const name of sidecars) {
     signalProcess(name, "SIGTERM");
   }
-  await Promise.all(["napcat", "sixty", "bili", "model"].map((name) => waitExit(name, 3_000)));
-  for (const name of ["napcat", "sixty", "bili", "model"]) {
+  await Promise.all(sidecars.map((name) => waitExit(name, 3_000)));
+  for (const name of sidecars) {
     if (managed.has(name)) {
       signalProcess(name, "SIGKILL");
       await waitExit(name, 2_000);
@@ -329,6 +369,7 @@ async function main(): Promise<number> {
     mkdirSync(dir, { recursive: true });
   }
   const outboundPath = join(SANDBOX_DIR, "outbound.jsonl");
+  const toolCallsPath = join(SANDBOX_DIR, "tool-calls.jsonl");
   const fishLogPath = join(SANDBOX_DIR, "logs", "fish.log");
 
   // —— 0.5 runtime 隔离层：<sandbox>/runtime 作为鱼的 cwd，仓库本体全走符号链接（零复制）——
@@ -342,21 +383,13 @@ async function main(): Promise<number> {
   for (const name of ["src", "prompt", "agents", "assets", "node_modules"]) {
     symlinkSync(join(REPO_ROOT, name), join(runtimeDir, name), "dir");
   }
-  writeFileSync(join(runtimeDir, "config", "models.json"), `${JSON.stringify({
-    models: {
-      main: { provider: "itbed-faux", model: "itbed-faux" },
-      vision: { provider: "itbed-faux", model: "itbed-faux" },
-      vision_fallback: { provider: "itbed-faux", model: "itbed-faux" },
-    },
-    providers: {
-      "itbed-faux": {
-        api: "openai-completions",
-        baseUrl: `http://127.0.0.1:${MODEL_PORT}/v1`,
-        models: [{ id: "itbed-faux", reasoning: false, input: ["text", "image"], contextWindow: 100000, maxTokens: 4096 }],
-      },
-    },
-  }, null, 2)}\n`);
-  writeFileSync(join(runtimeDir, "config", "auth.json"), `${JSON.stringify({ "itbed-faux": { type: "api_key", key: "itbed-faux-key" } }, null, 2)}\n`);
+  const modelCfg = prepareSandboxModelConfig({
+    modelMode: MODEL_MODE,
+    repoModelsPath: join(REPO_ROOT, "config", "models.json"),
+    repoAuthPath: join(REPO_ROOT, "config", "auth.json"),
+    runtimeConfigDir: join(runtimeDir, "config"),
+    fauxModelPort: MODEL_PORT,
+  });
   symlinkSync(join("..", "var"), join(runtimeDir, "var"), "dir"); // cwd 相对 var/ 写入（restart/draw/look 等）落 sandbox
   console.log(`[itbed] runtime cwd：${runtimeDir}（仓库符号链接 + sandbox/var，零复制）`);
   console.log(`[itbed] sandbox：${SANDBOX_DIR}`);
@@ -374,44 +407,42 @@ async function main(): Promise<number> {
 
   // —— 2. 注入 env（spawn env 优先级高于 npm start 的 env-file；真实 token 一律不进 sandbox）——
   const compact = (fishConfig["compact"] ?? {}) as Record<string, unknown>;
-  const fishEnv: NodeJS.ProcessEnv = {
-    // faux 身份（GROUPS/master 用 faux 值，不用生产群/生产主人）
-    ONEBOT_WS_URL: `ws://127.0.0.1:${NAPCAT_PORT}`,
-    ONEBOT_TOKEN: FAUX_WS_TOKEN,
-    GROUPS: String(TEST_GROUP_ID),
-    MASTER_QQ: String(FAUX_MASTER_QQ),
-    PROTOCOL_QQ: protocolQQ,
-    WEEKLY_GROUP_ID: String(TEST_GROUP_ID),
-    BYPASS_GROUPS: "",
-    AMBIENT_CHANCE_BY_GROUP: "",
-    // faux 上游
-    SIXTY_BASE_URL: `http://127.0.0.1:${SIXTY_PORT}`,
-    BILI_BASE_URL: `http://127.0.0.1:${BILI_PORT}`,
-    // 独立 sandbox
-    YUGANG_ROOT: runtimeDir,
-    YUGANG_HOME: sbVar,
-    MEDIA_ROOT: join(sbVar, "media"),
-    WORKSPACE_ROOT: join(sbVar, "workspace"),
-    // prompt 根显式指向 runtime 链接（鱼的 promptRoot 有 cwd 兜底，runtime/prompt 同值，显式更稳）
-    PROMPT_ROOT: join(runtimeDir, "prompt"),
-    // parity 脱敏行为参数（沿用）
-    ...(parity.envValues["AMBIENT_CHANCE"] !== undefined ? { AMBIENT_CHANCE: parity.envValues["AMBIENT_CHANCE"] } : {}),
-    ...(parity.envValues["COOLDOWN_MS"] !== undefined ? { COOLDOWN_MS: parity.envValues["COOLDOWN_MS"] } : {}),
-    ...(parity.envValues["DAILY_QUOTA"] !== undefined ? { DAILY_QUOTA: parity.envValues["DAILY_QUOTA"] } : {}),
-    ...(parity.envValues["QUIET_HOURS"] !== undefined ? { QUIET_HOURS: parity.envValues["QUIET_HOURS"] } : {}),
-    ...(parity.envValues["THINKING_LEVEL"] !== undefined ? { THINKING_LEVEL: parity.envValues["THINKING_LEVEL"] } : {}),
-    // fish.config 覆盖层 → 环境镜像（覆盖层本体在 runtime 已被鱼按 cwd 读取，engagement/
-    // engage/ammo/news 等文件字段直接生效；镜像保留为同源双通道，行为面与历史版本一致）
-    ...(numOf(fishConfig["watchAmbientChance"]) !== undefined ? { WATCH_AMBIENT_CHANCE: String(numOf(fishConfig["watchAmbientChance"])) } : {}),
-    ...(numOf(fishConfig["ambientMinIntervalSeconds"]) !== undefined ? { AMBIENT_MIN_INTERVAL_SECONDS: String(numOf(fishConfig["ambientMinIntervalSeconds"])) } : {}),
-    ...(numOf(fishConfig["toolTimeoutSeconds"]) !== undefined ? { TOOL_TIMEOUT_SECONDS: String(numOf(fishConfig["toolTimeoutSeconds"])) } : {}),
-    // 思考已改两态（2026-11-14）：true=最低档，false=关
-    ...(typeof fishConfig["thinking"] === "boolean" ? { THINKING_LEVEL: fishConfig["thinking"] ? "low" : "off" } : {}),
-    ...(numOf(compact["maxTokens"]) !== undefined ? { COMPACT_MAX_TOKENS: String(numOf(compact["maxTokens"])) } : {}),
-  };
+  const toolPolicyJson = buildToolPolicyJson();
+  const fishEnv: NodeJS.ProcessEnv = buildIsolatedFishEnv({
+    baseEnv: process.env,
+    runtimeDir,
+    sbVar,
+    napcatPort: NAPCAT_PORT,
+    sixtyPort: SIXTY_PORT,
+    biliPort: BILI_PORT,
+    wsToken: FAUX_WS_TOKEN,
+    groups: ACTIVE_GROUPS,
+    masterQq: MASTER_QQ_ARG,
+    protocolQq: protocolQQ,
+    ...(EXPLICIT_COMFY_URL ? { explicitComfyUrl: EXPLICIT_COMFY_URL } : {}),
+    ...(EXPLICIT_LOCAL_DRAW_LLM_URL ? { explicitLocalDrawLlmUrl: EXPLICIT_LOCAL_DRAW_LLM_URL } : {}),
+    replayEnabled: true,
+    replayManualBeats: MANUAL_BEATS,
+    ...(toolPolicyJson ? { replayToolPolicyJson: toolPolicyJson } : {}),
+    replayToolLogPath: toolCallsPath,
+    ...(ENABLE_CONTROL ? { replayControlPort: CONTROL_PORT, replayControlToken: CONTROL_TOKEN } : {}),
+    extraEnv: {
+      ...(parity.envValues["AMBIENT_CHANCE"] !== undefined ? { AMBIENT_CHANCE: parity.envValues["AMBIENT_CHANCE"] } : {}),
+      ...(parity.envValues["COOLDOWN_MS"] !== undefined ? { COOLDOWN_MS: parity.envValues["COOLDOWN_MS"] } : {}),
+      ...(parity.envValues["DAILY_QUOTA"] !== undefined ? { DAILY_QUOTA: parity.envValues["DAILY_QUOTA"] } : {}),
+      ...(parity.envValues["QUIET_HOURS"] !== undefined ? { QUIET_HOURS: parity.envValues["QUIET_HOURS"] } : {}),
+      ...(parity.envValues["THINKING_LEVEL"] !== undefined ? { THINKING_LEVEL: parity.envValues["THINKING_LEVEL"] } : {}),
+      ...(numOf(fishConfig["watchAmbientChance"]) !== undefined ? { WATCH_AMBIENT_CHANCE: String(numOf(fishConfig["watchAmbientChance"])) } : {}),
+      ...(numOf(fishConfig["ambientMinIntervalSeconds"]) !== undefined ? { AMBIENT_MIN_INTERVAL_SECONDS: String(numOf(fishConfig["ambientMinIntervalSeconds"])) } : {}),
+      ...(numOf(fishConfig["toolTimeoutSeconds"]) !== undefined ? { TOOL_TIMEOUT_SECONDS: String(numOf(fishConfig["toolTimeoutSeconds"])) } : {}),
+      ...(typeof fishConfig["thinking"] === "boolean" ? { THINKING_LEVEL: fishConfig["thinking"] ? "low" : "off" } : {}),
+      ...(numOf(compact["maxTokens"]) !== undefined ? { COMPACT_MAX_TOKENS: String(numOf(compact["maxTokens"])) } : {}),
+    },
+  });
   console.log("[itbed] 注入 env：");
   for (const [key, value] of Object.entries(fishEnv)) {
-    console.log(`    ${key}=${value}`);
+    const shown = key.includes("TOKEN") && value ? "<redacted>" : value;
+    console.log(`    ${key}=${shown}`);
   }
 
   // —— 3. 起 faux 服务（等 /health 全绿再起鱼）——
@@ -421,15 +452,23 @@ async function main(): Promise<number> {
     "--port", String(NAPCAT_PORT),
     "--out", outboundPath,
     "--token", FAUX_WS_TOKEN,
-    "--groups", String(TEST_GROUP_ID),
+    "--groups", ACTIVE_GROUPS.join(","),
+    "--master", MASTER_QQ_ARG,
     "--self", protocolQQ,
     "--heartbeat-ms", "5000",
+    ...(ASSETS_DIR_ARG ? ["--assets", resolve(ASSETS_DIR_ARG)] : []),
   ], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "napcat.log"));
   spawnManaged("sixty", nodeBin, [join(SCRIPTS_ITBED, "faux", "sixty.ts"), "--port", String(SIXTY_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "sixty.log"));
   spawnManaged("bili", nodeBin, [join(SCRIPTS_ITBED, "faux", "bili.ts"), "--port", String(BILI_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "bili.log"));
-  spawnManaged("model", nodeBin, [join(SCRIPTS_ITBED, "faux", "model.ts"), "--port", String(MODEL_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "model.log"));
+  if (modelCfg.startFauxModel) {
+    spawnManaged("model", nodeBin, [join(SCRIPTS_ITBED, "faux", "model.ts"), "--port", String(MODEL_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "model.log"));
+  }
+  if (FAUX_DRAW) {
+    spawnManaged("comfy", nodeBin, [join(SCRIPTS_ITBED, "faux", "comfyui.ts"), "--port", String(COMFY_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "comfy.log"));
+    spawnManaged("local-draw-llm", nodeBin, [join(SCRIPTS_ITBED, "faux", "local-draw-llm.ts"), "--port", String(LOCAL_DRAW_LLM_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "local-draw-llm.log"));
+  }
 
-  async function waitHealth(name: "napcat" | "sixty" | "bili" | "model", port: number): Promise<void> {
+  async function waitHealth(name: string, port: number): Promise<void> {
     const deadline = Date.now() + HEALTH_TIMEOUT_MS;
     for (;;) {
       if (Date.now() > deadline) throw new Error(`${name} ${HEALTH_TIMEOUT_MS}ms 内未就绪（/health 不绿）`);
@@ -451,7 +490,11 @@ async function main(): Promise<number> {
   await waitHealth("napcat", NAPCAT_PORT);
   await waitHealth("sixty", SIXTY_PORT);
   await waitHealth("bili", BILI_PORT);
-  await waitHealth("model", MODEL_PORT);
+  if (modelCfg.startFauxModel) await waitHealth("model", MODEL_PORT);
+  if (FAUX_DRAW) {
+    await waitHealth("comfy", COMFY_PORT);
+    await waitHealth("local-draw-llm", LOCAL_DRAW_LLM_PORT);
+  }
 
   // —— 4. spawn npm start（cwd=runtime：npm 11.17.0 实测不 realpath package root，脚本
   //       cwd 停在符号链接目录，鱼按 cwd 读 runtime 覆盖层；spawn env 胜出 env-file）——
@@ -496,11 +539,22 @@ async function main(): Promise<number> {
       pid: process.pid,
       sandbox: SANDBOX_DIR,
       runtime: runtimeDir,
-      ports: { napcat: NAPCAT_PORT, sixty: SIXTY_PORT, bili: BILI_PORT, model: MODEL_PORT },
+      ports: {
+        napcat: NAPCAT_PORT,
+        sixty: SIXTY_PORT,
+        bili: BILI_PORT,
+        model: MODEL_PORT,
+        ...(FAUX_DRAW ? { comfy: COMFY_PORT, localDrawLlm: LOCAL_DRAW_LLM_PORT } : {}),
+        ...(ENABLE_CONTROL ? { control: CONTROL_PORT } : {}),
+      },
       outbound: outboundPath,
+      toolCalls: toolCallsPath,
       log: fishLogPath,
-      groupId: TEST_GROUP_ID,
+      groupId: PRIMARY_GROUP_ID,
       injectUrl: `http://127.0.0.1:${NAPCAT_PORT}/inject`,
+      ...(ENABLE_CONTROL ? { controlUrl: `http://127.0.0.1:${CONTROL_PORT}`, controlToken: CONTROL_TOKEN } : {}),
+      modelMode: modelCfg.mode,
+      mainModelId: modelCfg.mainModelId,
     };
     const readyPath = join(SANDBOX_DIR, "itbed-ready.json");
     writeFileSync(readyPath, `${JSON.stringify(ready, null, 2)}\n`);
