@@ -146,10 +146,11 @@ test("backends registry 键集一致、getDrawBackend 与 validateAllDrawBackend
   assert.doesNotThrow(() => registry.validateAllDrawBackends());
 });
 
-test("validateAnima38bTemplates 纯函数：篡改 6 份模板关键节点或底模名抛 contract mismatch", async () => {
+test("validateAnima38bTemplates 纯函数：篡改 7 份模板关键节点或底模名抛 contract mismatch", async () => {
   const { validateAnima38bTemplates } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
   const load = (f: string) => JSON.parse(readFileSync(join(ROOT, `src/tools/draw/backends/anima3.8b/${f}`), "utf8"));
   const bundle = {
+    singleChat: load("single-chat.json"),
     singleFast: load("single-fast.json"),
     single: load("single.json"),
     singleHd: load("single-hd.json"),
@@ -159,6 +160,14 @@ test("validateAnima38bTemplates 纯函数：篡改 6 份模板关键节点或底
   };
 
   assert.doesNotThrow(() => validateAnima38bTemplates(bundle));
+
+  const badChatNode = structuredClone(bundle.singleChat);
+  badChatNode["7"].class_type = "WrongNode";
+  assert.throws(() => validateAnima38bTemplates({ ...bundle, singleChat: badChatNode }), /contract mismatch/);
+
+  const badChatStage2a = structuredClone(bundle.singleChat);
+  badChatStage2a["72"] = { class_type: "KSampler", inputs: {} };
+  assert.throws(() => validateAnima38bTemplates({ ...bundle, singleChat: badChatStage2a }), /contract mismatch/);
 
   const badFastNode = structuredClone(bundle.singleFast);
   badFastNode["7"].class_type = "WrongNode";
@@ -177,13 +186,57 @@ test("validateAnima38bTemplates 纯函数：篡改 6 份模板关键节点或底
   assert.throws(() => validateAnima38bTemplates({ ...bundle, single: badSingle }), /contract mismatch/);
 });
 
+test("anima3.8b chat 模式：单阶段 864x1152 / 30 步 / 10s deadline / 零 Stage 2a / Role LoRA 93 接线", async () => {
+  const { anima38bBackend, FBCACHE_PROFILES } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+  const { DRAW_BACKENDS } = await import("../src/tools/draw/backends/registry.ts");
+
+  assert.equal(anima38bBackend.capabilities.modes.chat, true);
+  for (const [id, backend] of DRAW_BACKENDS) {
+    if (id !== "anima3.8b") {
+      assert.notEqual(backend.capabilities.modes.chat, true, `${id} 不应声明 chat 模式`);
+    }
+  }
+
+  const built = anima38bBackend.buildGraph({
+    mode: "chat",
+    fast: true,
+    prompt: "1girl, smile",
+    width: 1200,
+    height: 1600,
+    hd: false,
+    role: { inject: "aigirls, aigirls（deepseek）, blue hair", lora: { file: "aigrilsV1.0.safetensors", weight: 0.8 } },
+  });
+  assert.equal(built.outputNode, "9");
+  assert.equal(built.outputType, "temp");
+  assert.equal(built.deadline, 10_000);
+  assert.equal(built.workingVariant, "draw_fast");
+  assert.equal(built.stageNodes, undefined);
+  assert.deepEqual(built.graph["9"]?.inputs.images, ["43", 0]);
+  for (const id of ["70", "71", "72", "73", "90", "91", "92"]) {
+    assert.equal(built.graph[id], undefined, `chat 模式不应包含 Stage 2a 节点 ${id}`);
+  }
+  assert.equal(built.graph["6"]?.inputs.width, 864);
+  assert.equal(built.graph["6"]?.inputs.height, 1152);
+  assert.equal(built.graph["7"]?.inputs.steps, 30);
+  assert.equal(built.graph["7"]?.inputs.cfg, 4.5);
+  assert.equal(built.graph["901"]?.class_type, "PatchSageAttention");
+  for (const [k, v] of Object.entries(FBCACHE_PROFILES.fast)) {
+    assert.equal(built.graph["902"]?.inputs[k], v);
+  }
+  assert.equal(built.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
+  assert.equal(built.graph["93"]?.inputs.text, "<lora:aigrilsV1.0.safetensors:0.8>");
+  assert.deepEqual(built.graph["101"]?.inputs.model, ["93", 0]);
+  assert.deepEqual(built.graph["4"]?.inputs.clip, ["93", 1]);
+  assert.deepEqual(built.graph["5"]?.inputs.clip, ["93", 1]);
+});
+
 test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级矩阵", async () => {
   const { anima38bBackend, ANIMA38B_RATIO_SIZES } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
 
   assert.equal(anima38bBackend.id, "anima3.8b");
   assert.equal(anima38bBackend.loraFamily, "anima");
   assert.deepEqual(anima38bBackend.capabilities, {
-    modes: { single: true, fast: true, ref: true, multi: true },
+    modes: { single: true, fast: true, chat: true, ref: true, multi: true },
     hd: true,
     styleModes: ["single", "fast", "ref"],
     framing: true,

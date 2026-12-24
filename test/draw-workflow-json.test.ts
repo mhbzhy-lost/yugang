@@ -35,6 +35,7 @@ const NO_FACEDETAILER_SINGLE_BACKENDS: ReadonlySet<string> = new Set(["anima2b-v
 function expectedJsonFiles(backend: DrawBackend): string[] {
   const { modes, hd, characterCards } = backend.capabilities;
   const files: string[] = ["single.json"];
+  if (modes.chat) files.push("single-chat.json");
   if (modes.fast) files.push("single-fast.json");
   if (hd) files.push("single-hd.json");
   if (characterCards) {
@@ -192,6 +193,7 @@ test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
 
       // HD / FaceDetailer / HaDeS / AuraFlow 拓扑红线
       const isHd = file.endsWith("-hd.json");
+      const isChat = file === "single-chat.json";
       const isFast = file.endsWith("-fast.json");
       const isMulti = file.startsWith("multi");
       const isNoFaceDetailerSingle = NO_FACEDETAILER_SINGLE_BACKENDS.has(id);
@@ -199,7 +201,7 @@ test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
       assert.equal(g["96"] !== undefined, isHd, `${id}/${file} HD 节点 96 错位`);
       assert.equal(g["97"] !== undefined, isHd, `${id}/${file} HD 节点 97 错位`);
 
-      if (isFast || isMulti || id === "krea2" || isNoFaceDetailerSingle) {
+      if (isChat || isFast || isMulti || id === "krea2" || isNoFaceDetailerSingle) {
         assert.equal(g["213"], undefined, `${id}/${file} 不得含 FaceDetailer`);
       } else {
         assert.equal(g["213"]?.class_type, "FaceDetailer", `${id}/${file} 缺少 FaceDetailer`);
@@ -222,7 +224,10 @@ test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
       }
 
       // 降噪红线（Stage 2a <= 0.40, Stage 2b <= 0.28）
-      if (id !== "krea2") {
+      if (isChat) {
+        assert.equal(g["72"], undefined, `${id}/${file} 单阶段 chat 不得含 Stage 2a 节点 72`);
+        assert.equal(g["27"], undefined, `${id}/${file} 单阶段 chat 不得含 Stage 2a 节点 27`);
+      } else if (id !== "krea2") {
         const s2a = g["72"] ?? g["27"];
         assert.ok(s2a && Number(s2a.inputs.denoise) <= 0.4, `${id}/${file} Stage 2a denoise 超 0.40`);
         if (g["199"]) {
@@ -232,18 +237,22 @@ test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
 
       // 同模型跨 JSON 负向与正向前缀一致性（排除 212 FaceDetailer 与 301 分角色节点；单阶段直出后端只有 7 / 8 两个编码节点）
       if (id !== "krea2") {
-        const negNodes = file === "single-fast.json"
-          ? [promptTextOf(g["5"]), promptTextOf(g["8"])]
-          : isMulti
-            ? [g["11"]?.inputs.negative_prompt, promptTextOf(g["26"])]
-            : [promptTextOf(g["8"]), promptTextOf(g["26"])];
+        const negNodes = isChat
+          ? [promptTextOf(g["5"])]
+          : file === "single-fast.json"
+            ? [promptTextOf(g["5"]), promptTextOf(g["8"])]
+            : isMulti
+              ? [g["11"]?.inputs.negative_prompt, promptTextOf(g["26"])]
+              : [promptTextOf(g["8"]), promptTextOf(g["26"])];
         for (const n of negNodes) if (n !== undefined) negatives.add(String(n));
 
-        const posNodes = file === "single-fast.json"
-          ? [promptTextOf(g["4"]), promptTextOf(g["71"]), promptTextOf(g["7"])]
-          : isMulti
-            ? [g["11"]?.inputs.prompt, promptTextOf(g["25"])]
-            : [promptTextOf(g["7"]), promptTextOf(g["25"])];
+        const posNodes = isChat
+          ? [promptTextOf(g["4"])]
+          : file === "single-fast.json"
+            ? [promptTextOf(g["4"]), promptTextOf(g["71"]), promptTextOf(g["7"])]
+            : isMulti
+              ? [g["11"]?.inputs.prompt, promptTextOf(g["25"])]
+              : [promptTextOf(g["7"]), promptTextOf(g["25"])];
         for (const p of posNodes) {
           if (p === undefined) continue;
           assert.ok(String(p).includes(PROMPT_SLOT), `${id}/${file} 主正向节点缺少 ${PROMPT_SLOT} 槽位`);
@@ -259,7 +268,7 @@ test("69 份显式工作流 JSON 全量守卫：按 capabilities 推导的精确
     }
   }
 
-  assert.equal(totalJsonFiles, 69, `全仓显式工作流 JSON 总数必须为 69，实际 ${totalJsonFiles}`);
+  assert.equal(totalJsonFiles, 70, `全仓显式工作流 JSON 总数必须为 70，实际 ${totalJsonFiles}`);
 });
 
 test("2.9B 五后端静态 JSON 逐字节同构守卫（屏蔽 unet_name 后 30 份两两一致）", () => {
@@ -281,6 +290,7 @@ function runtimeCases(backend: DrawBackend, refInputName: string, twoParts: read
   const { modes, hd, characterCards } = backend.capabilities;
   const cases: Omit<DrawBuildRequest, "width" | "height">[] = [{ mode: "single", fast: false, hd: false, prompt: "" }];
   if (hd) cases.push({ mode: "single", fast: false, hd: true, prompt: "beach" });
+  if (modes.chat) cases.push({ mode: "chat", fast: true, hd: false, prompt: "" });
   if (modes.fast) cases.push({ mode: "fast", fast: true, hd: false, prompt: "" });
   if (characterCards) {
     const cardRefNames = [
