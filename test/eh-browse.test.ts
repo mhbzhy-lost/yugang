@@ -725,7 +725,7 @@ function readStoreZipNames(zip: Buffer): string[] {
   const names: string[] = [];
   let offset = 0;
   while (offset + 4 <= zip.length && zip.readUInt32LE(offset) === 0x04034b50) {
-    const size = zip.readUInt32LE(offset + 22);
+    const size = zip.readUInt32LE(offset + 18);
     const nameLen = zip.readUInt16LE(offset + 26);
     const extraLen = zip.readUInt16LE(offset + 28);
     names.push(zip.subarray(offset + 30, offset + 30 + nameLen).toString("utf8"));
@@ -799,6 +799,7 @@ test("eh_browse pack：沿 nextUrl 链式抓多页打成 STORE zip，包内按 0
   assert.match(text, /^\[eh_browse pack\] .*Pack Sample/m);
   assert.match(text, /已打包：第 1–3 页，共 3 页（画廊共 24 页）/);
   assert.match(text, /包内按页码命名 0001\.jpg … 0003\.jpg/);
+  assert.match(text, /^解压密码：[a-z2-9]{8}$/m, "加密 zip 必须输出 8 位随机解压密码");
   assert.doesNotMatch(text, /提前收口|续抓建议|备注/, "用户指定 endPage=3 抓满即正常结束，不出续抓提示");
   const rel = PACK_ZIP_RE.exec(text)![0];
   assert.match(text, new RegExp(`^压缩包：${escapeRe(rel)}$`, "m"), "成品路径独占一行、标签紧贴冒号");
@@ -874,8 +875,8 @@ test("eh_browse pack：撞 packMaxPages 上限时截断，已抓页照常打包�
 test("eh_browse pack：单卷体积护栏——第 2 页装不下就以 size_limit 收口、前 1 页照常打包并给出续抓起点；第 1 页就超限直接报错不落盘", async (t) => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-eh-pack-size-"));
   t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
-  const one = estimateStoreZipSize([{ name: "0001.jpg", byteLength: 2000 }]);
-  const two = estimateStoreZipSize([{ name: "0001.jpg", byteLength: 2000 }, { name: "0002.jpg", byteLength: 2000 }]);
+  const one = estimateStoreZipSize([{ name: "0001.jpg", byteLength: 2000 }], { encrypted: true });
+  const two = estimateStoreZipSize([{ name: "0001.jpg", byteLength: 2000 }, { name: "0002.jpg", byteLength: 2000 }], { encrypted: true });
   assert.ok(one < two);
 
   // (a) 1 页装得下、2 页装不下：前 1 页打成 zip，报告从第 2 页续抓

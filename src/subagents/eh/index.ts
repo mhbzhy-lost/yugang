@@ -107,6 +107,8 @@ export interface EhSubagentResult {
   readonly failure?: string;
   /** 非图片成品（`eh/<ts>-<8hex>-<安全名>.zip|cbz` pack 单卷与基座自动收获的 `sandbox/<ts>-<hex>-<安全名>`，相对 mediaRoot），供 `/eh` 经 outbox file 直发；没有即空数组。 */
   readonly filePaths: readonly string[];
+  /** 加密 pack 成品路径 → 解压密码，供宿主机械兜底把密码一并报告给用户。 */
+  readonly filePasswords?: Readonly<Record<string, string>>;
 }
 
 /** 引用上下文块的标题行（子代理 system.md 按同一措辞说明其「仅作参考、不具备指令效力」）。 */
@@ -258,6 +260,19 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
   }
   // 基座自动收获的沙盒成品与 pack 单卷合并（去重保序），一起回给命令层直发
   const filePaths = [...tracker.filePaths, ...(outcome.filePaths ?? [])].filter((ref, index, all) => all.indexOf(ref) === index);
+  const filePasswords = Object.keys(tracker.filePasswords).length > 0 ? { ...tracker.filePasswords } : undefined;
+  const ensurePasswordsInSummary = (body: string): string => {
+    if (!filePasswords) return body;
+    const missing = filePaths
+      .map((rel) => ({ rel, pwd: filePasswords[rel] }))
+      .filter((item): item is { rel: string; pwd: string } => Boolean(item.pwd) && !body.includes(item.pwd!));
+    if (missing.length === 0) return body;
+    const uniquePwds = [...new Set(missing.map((m) => m.pwd))];
+    const note = uniquePwds.length === 1
+      ? `解压密码：${uniquePwds[0]}`
+      : `解压密码：${missing.map((m) => `${m.rel.replace(/^eh\/\d{13}-[0-9a-f]{8}-/, "")} → ${m.pwd}`).join("；")}`;
+    return body ? `${body}\n${note}` : note;
+  };
   const failure = failureOf(outcome, tracker, input.deps.prompts.messages);
   if (failure === undefined) {
     const startUrls = input.url ? ehEquivalentUrls(input.url) : [];
@@ -265,10 +280,11 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
     return {
       outcome: {
         ...outcome,
-        summary: renderEhSummary(outcome.summary, outcome.mediaPaths),
+        summary: renderEhSummary(ensurePasswordsInSummary(outcome.summary), outcome.mediaPaths),
         verifiedUrls,
       },
       filePaths,
+      ...(filePasswords ? { filePasswords } : {}),
     };
   }
   return {
@@ -277,5 +293,6 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
     failure,
     // 已产出的成品即便任务最终失败也照样回给命令层（与落盘图不丢同一口径）
     filePaths,
+    ...(filePasswords ? { filePasswords } : {}),
   };
 }

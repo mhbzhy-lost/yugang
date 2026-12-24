@@ -92,12 +92,15 @@ const EH_MEDIA_RE = /eh\/\d{13}-[0-9a-f]{8}\.(?:png|jpg|webp|gif)/g;
 
 /** pack 成品落盘格式（writeEhPackFile：`${Date.now()}-${randomBytes(4).hex}-${安全名}`，安全名以 .zip / .cbz 结尾）。 */
 export const EH_PACK_FILE_RE = /eh\/\d{13}-[0-9a-f]{8}-[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(?:zip|cbz)/g;
+const EH_PACK_PASSWORD_RE = /^解压密码：([A-Za-z0-9]{4,32})$/m;
 
 /** 本次任务的证据账本：落盘图 / 导出文件按出现顺序累积；`calls` / `okCalls` 供结局判定（全部失败 → 按 failed 回注）。 */
 export interface EhEvidenceTracker {
   readonly mediaPaths: readonly string[];
   /** 非图片成品：eh_browse pack 打出的 `eh/<ts>-<8hex>-<安全名>.zip|cbz`，供 /eh 经 outbox file 直发（基座自动收获的沙盒成品另经 outcome.filePaths 回流）。 */
   readonly filePaths: readonly string[];
+  /** 加密 pack 成品路径 → 随机解压密码（供宿主机械补齐到出站回复，防子代理漏报密码）。 */
+  readonly filePasswords: Readonly<Record<string, string>>;
   readonly calls: number;
   readonly okCalls: number;
   readonly lastError?: string;
@@ -169,13 +172,14 @@ export function formatSauceNaoResult(result: SauceNaoSearchResult): string {
 interface MutableTracker {
   mediaPaths: string[];
   filePaths: string[];
+  filePasswords: Record<string, string>;
   calls: number;
   okCalls: number;
   lastError?: string;
 }
 
 export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: SubagentTool[]; tracker: EhEvidenceTracker } {
-  const tracker: MutableTracker = { mediaPaths: [], filePaths: [], calls: 0, okCalls: 0 };
+  const tracker: MutableTracker = { mediaPaths: [], filePaths: [], filePasswords: {}, calls: 0, okCalls: 0 };
   const mediaRoot = input.deps.mediaRoot;
   const chatKey = input.deps.chatKeyOf?.(input.conversationId) ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey;
   const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, mediaRoot), chatKey) : undefined;
@@ -282,7 +286,12 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
           const mediaPaths = extractEhMediaPaths(textOutput, artifactRoot);
           for (const rel of mediaPaths) if (!tracker.mediaPaths.includes(rel)) tracker.mediaPaths.push(rel);
           // pack 成品压缩包只进 filePaths 供 /eh 直发文件，绝不进 mediaPaths（zip 不是图，say_media 发不出）
-          for (const rel of extractEhPackFiles(textOutput, artifactRoot)) if (!tracker.filePaths.includes(rel)) tracker.filePaths.push(rel);
+          const packFiles = extractEhPackFiles(textOutput, artifactRoot);
+          const packPassword = EH_PACK_PASSWORD_RE.exec(textOutput)?.[1];
+          for (const rel of packFiles) {
+            if (!tracker.filePaths.includes(rel)) tracker.filePaths.push(rel);
+            if (packPassword) tracker.filePasswords[rel] = packPassword;
+          }
           return { text: textOutput, verifiedUrls, mediaPaths };
         } catch (error) {
           const text = error instanceof Error ? error.message : String(error);

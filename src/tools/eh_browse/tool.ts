@@ -47,7 +47,7 @@ import {
   type EhSite,
   type EhToplistPeriod,
 } from "./parser.ts";
-import { buildStoreZip, estimateStoreZipSize, type StoreZipEntry } from "./zip.ts";
+import { buildStoreZip, estimateStoreZipSize, generateZipPassword, type StoreZipEntry } from "./zip.ts";
 
 interface EhBrowseArgs {
   action: "search" | "popular" | "toplist" | "gallery" | "page" | "pack";
@@ -699,11 +699,11 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
       }
       const entryName = `${String(actualPage).padStart(4, "0")}.${ext}`;
 
-      // 体积护栏：入包前按 Local File Header + 数据 + Central Directory + EOCD 精确预判
+      // 体积护栏：入包前按 Local File Header + 12B 加密头 + 数据 + Central Directory + EOCD 精确预判
       const projected = estimateStoreZipSize([
         ...entries.map((entry) => ({ name: entry.name, byteLength: entry.data.byteLength })),
         { name: entryName, byteLength: img.bytes.byteLength },
-      ]);
+      ], { encrypted: true });
       if (projected > maxBytes) {
         if (entries.length === 0) {
           throw new Error(`第 ${actualPage} 页原图 ${img.bytes.byteLength} 字节，加上本页即超过单卷体积上限 ${maxBytes} 字节，无法打包`);
@@ -762,7 +762,8 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
     throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
   }
   const safeFilename = sanitizePackFilename(args.filename, gid, firstPage, lastPage);
-  const zip = buildStoreZip(entries);
+  const password = generateZipPassword();
+  const zip = buildStoreZip(entries, { password });
   const relPath = writeEhPackFile(mediaRoot, safeFilename, zip);
   if (nextReaderUrl && !verifiedUrls.includes(nextReaderUrl)) verifiedUrls.push(nextReaderUrl);
   if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
@@ -772,7 +773,8 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const lines: string[] = [
     `[eh_browse pack] ${cleanText(galleryTitle || `Gallery ${gid}`, 180)}`,
     `已打包：第 ${firstPage}–${lastPage} 页，共 ${entries.length} 页${totalPages !== undefined ? `（画廊共 ${totalPages} 页）` : ""}`,
-    `文件：${safeFilename}（${zip.byteLength} 字节 / ${mb} MB，STORE 模式 zip，包内按页码命名 ${innerNames}；宿主会直接把这个压缩包当文件发到群里，原样抄出路径即可）`,
+    `文件：${safeFilename}（${zip.byteLength} 字节 / ${mb} MB，加密 STORE 模式 zip，包内按页码命名 ${innerNames}；宿主会直接把这个加密压缩包当文件发到群里，回复时请一并告知解压密码）`,
+    `解压密码：${password}`,
     // 路径独占一行且标签紧贴冒号：子代理整行抄进结论时，/eh 出口的 INTERNAL_PATH_LINE_RE 能把整行干净剥掉
     `压缩包：${relPath}`,
   ];

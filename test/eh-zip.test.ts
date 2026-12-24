@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { crc32 } from "node:zlib";
-import { buildStoreZip, dosDateTime, estimateStoreZipSize } from "../src/tools/eh_browse/zip.ts";
+import { buildStoreZip, dosDateTime, estimateStoreZipSize, generateZipPassword, ZIP_ENCRYPTION_HEADER_SIZE } from "../src/tools/eh_browse/zip.ts";
 
 const UNZIP = spawnSync("unzip", ["-v"], { encoding: "utf8" });
 const HAS_UNZIP = UNZIP.error === undefined && UNZIP.status === 0;
@@ -199,4 +199,60 @@ test("buildStoreZip：系统 unzip -t 完整无损、unzip -p 解出的字节与
   const cbzTest = spawnSync("unzip", ["-t", cbz], { encoding: "utf8" });
   assert.equal(cbzTest.status, 0);
   assert.match(cbzTest.stdout, /No errors detected/);
+});
+
+test("buildStoreZip（加密 ZipCrypto）：置位加密标志 0x0001、每条目 +12 字节头、python3 zipfile 与 unzip -P 交叉解密逐字节一致、错密码拒绝", (t) => {
+  const pwd = generateZipPassword();
+  assert.match(pwd, /^[a-z2-9]{8}$/);
+  const pages = [
+    { name: "0001.jpg", data: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4096, 0x5a)]) },
+    { name: "0002.png", data: Buffer.from("PNG-sample-payload-for-zipcrypto", "utf8") },
+    { name: "0003.bin", data: Buffer.alloc(0) },
+  ];
+  const zip = buildStoreZip(pages, { password: pwd });
+  const expected = estimateStoreZipSize(pages.map((p) => ({ name: p.name, byteLength: p.data.byteLength })), { encrypted: true });
+  assert.equal(zip.byteLength, expected, "加密 zip 长度与 estimateStoreZipSize({ encrypted: true }) 精确一致");
+  assert.equal(zip.readUInt16LE(6), 0x0801, "Local Header flag 必须置位 UTF-8 | ENCRYPTED (0x0801)");
+  assert.equal(zip.readUInt32LE(18), pages[0]!.data.byteLength + ZIP_ENCRYPTION_HEADER_SIZE, "compressedSize = raw + 12B 加密头");
+  assert.equal(zip.readUInt32LE(22), pages[0]!.data.byteLength, "uncompressedSize 仍为明文长度");
+  // 明文图片魔数与样本串绝不应裸露在密文 zip 中
+  assert.equal(zip.includes(Buffer.from("PNG-sample-payload-for-zipcrypto", "utf8")), false, "密文中不得出现明文载荷");
+
+  const dir = mkdtempSync(join(tmpdir(), "yg-eh-zip-enc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "encrypted.zip");
+  writeFileSync(file, zip);
+
+  // 用 python3 标准库 zipfile 交叉验证（支持传统 ZipCrypto）
+  const py = spawnSync("python3", [
+    "-c",
+    `
+import sys, zipfile, hashlib
+path, pwd = sys.argv[1], sys.argv[2].encode("utf-8")
+with zipfile.ZipFile(path, "r") as zf:
+    assert zf.namelist() == ["0001.jpg", "0002.png", "0003.bin"]
+    for name in zf.namelist():
+        data = zf.read(name, pwd=pwd)
+        print(name, len(data), hashlib.sha256(data).hexdigest())
+    try:
+        zf.read("0001.jpg", pwd=b"wrongpwd")
+        sys.exit(2)
+    except RuntimeError:
+        print("WRONG_PWD_REJECTED")
+`,
+    file,
+    pwd,
+  ], { encoding: "utf8" });
+  assert.equal(py.status, 0, `python3 zipfile 校验失败：${py.stderr ?? ""}${py.stdout ?? ""}`);
+  assert.match(py.stdout, /WRONG_PWD_REJECTED/);
+  assert.match(py.stdout, /0001\.jpg 4100 /);
+  assert.match(py.stdout, /0002\.png 32 /);
+  assert.match(py.stdout, /0003\.bin 0 /);
+
+  if (HAS_UNZIP) {
+    const ok = spawnSync("unzip", ["-P", pwd, "-t", file], { encoding: "utf8" });
+    assert.equal(ok.status, 0, `unzip -P 正确密码应通过：${ok.stderr ?? ""}${ok.stdout ?? ""}`);
+    const bad = spawnSync("unzip", ["-P", "wrongpwd", "-t", file], { encoding: "utf8" });
+    assert.notEqual(bad.status, 0, "unzip -P 错误密码必须失败");
+  }
 });

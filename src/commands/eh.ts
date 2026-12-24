@@ -496,10 +496,23 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     // 已导出文件（zip 等）就只发文件 + 正文：不再把 eh/… 原始抓取页逐张刷进群；没导出文件照旧发最多 DIRECT_MEDIA_MAX 张图
     const mediaPaths = filePaths.length > 0 ? [] : result.outcome.mediaPaths.slice(0, DIRECT_MEDIA_MAX);
     // 剥离内部路径时传入截断与图文互斥前的全量产物路径，避免超限文件或被互斥清空的 mediaPaths 泄漏进正文
-    const cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls, [
+    let cleanedText = cleanDirectBody(result.outcome.summary, result.outcome.verifiedUrls, [
       ...result.filePaths,
       ...result.outcome.mediaPaths,
     ]);
+    // 加密压缩包机械兜底补齐解压密码：即使子代理正文漏写，宿主在发文件前也必然把密码一并报告给用户
+    if (result.filePasswords && filePaths.length > 0) {
+      const missing = filePaths
+        .map((rel) => ({ rel, pwd: result.filePasswords?.[rel] }))
+        .filter((item): item is { rel: string; pwd: string } => Boolean(item.pwd) && !cleanedText.includes(item.pwd!));
+      if (missing.length > 0) {
+        const uniquePwds = [...new Set(missing.map((m) => m.pwd))];
+        const note = uniquePwds.length === 1
+          ? `解压密码：${uniquePwds[0]}`
+          : `解压密码：${missing.map((m) => `${m.rel.replace(/^eh\/\d{13}-[0-9a-f]{8}-/, "")} → ${m.pwd}`).join("；")}`;
+        cleanedText = cleanedText ? `${cleanedText}\n${note}` : note;
+      }
+    }
     if (!cleanedText && mediaPaths.length === 0 && filePaths.length === 0) {
       done("empty", ` steps=${result.outcome.steps}`);
       return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", `cmd-eh:${outboxKeyBase}`);
