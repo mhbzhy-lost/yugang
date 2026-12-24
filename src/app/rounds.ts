@@ -24,7 +24,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { ledgerOf, recordMemeDryHint } from "../egress/ledger.ts";
-import { appendHostTailLine, buildExpressionHintLines, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
+import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
 import { personaSignatureTokensOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
@@ -1340,16 +1340,24 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         && watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(m.userId)) === true,
       );
       const hasMasterSpeaker = burst.messages.some((m) => actualPlatform !== undefined && isMasterUser(masters, actualPlatform, m.userId));
+      const allowSignatureTokens = isGroupChatKey(anchor.chatKey) ? signatureAllowlistOf(anchor.chatKey, conv) : [];
+      const recentLedger = ledgerOf(convId).recent;
       const styleHint = isGroupChatKey(anchor.chatKey)
-        ? detectStyleHint(ledgerOf(convId).recent, now, { allowSignatureTokens: signatureAllowlistOf(anchor.chatKey, conv) })
+        ? detectStyleHint(recentLedger, now, { allowSignatureTokens })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
+      const rhythmLines = isGroupChatKey(anchor.chatKey)
+        ? renderRhythmHints(detectRhythmHints(recentLedger, now, { allowSignatureTokens }), fish.prompts.messages)
+        : [];
+      const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
+      let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      for (const line of rhythmLines) hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
       const styleTail = appendExpressionHints(
         anchor.chatKey,
         convId,
         hasWatchedSpeaker,
         hasMasterSpeaker,
-        appendHostTailLine(undefined, styleLine, fish.prompts.messages["engage_policy_header"] ?? ""),
+        hostStyleTail,
         now,
         fish.prompts.messages,
       );
@@ -1543,16 +1551,24 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         && watchedByChat.get(baseChatKey(chatKey))?.has(String(item.userId)) === true,
       );
       const hasMasterSpeaker = fresh.some((item) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId));
+      const allowSignatureTokens = isGroupChatKey(chatKey) ? signatureAllowlistOf(chatKey, conv) : [];
+      const recentLedger = ledgerOf(convId).recent;
       const styleHint = isGroupChatKey(chatKey)
-        ? detectStyleHint(ledgerOf(convId).recent, now, { allowSignatureTokens: signatureAllowlistOf(chatKey, conv) })
+        ? detectStyleHint(recentLedger, now, { allowSignatureTokens })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
+      const rhythmLines = isGroupChatKey(chatKey)
+        ? renderRhythmHints(detectRhythmHints(recentLedger, now, { allowSignatureTokens }), fish.prompts.messages)
+        : [];
+      const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
+      let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      for (const line of rhythmLines) hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
       const mergedGuidance = appendExpressionHints(
         chatKey,
         convId,
         hasWatchedSpeaker,
         hasMasterSpeaker,
-        appendHostTailLine(undefined, styleLine, fish.prompts.messages["engage_policy_header"] ?? ""),
+        hostStyleTail,
         now,
         fish.prompts.messages,
       );

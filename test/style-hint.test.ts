@@ -9,6 +9,7 @@ import {
   WATCHED_VOICE_HINT_PROBABILITY,
   appendHostTailLine,
   buildExpressionHintLines,
+  detectRhythmHints,
   detectStyleHint,
   extractAiCliche,
   extractCloserToken,
@@ -17,6 +18,7 @@ import {
   renderMasterVoiceHint,
   renderMemeDryHint,
   renderPrivateMasterVoiceHint,
+  renderRhythmHints,
   renderStyleHint,
   renderWatchedVoiceHint,
   shouldHintMasterVoice,
@@ -838,4 +840,86 @@ test("appendHostTailLine：合并单段无空行、自动补 header、空行/空
   assert.equal(appendHostTailLine("[群聊提示]\n原有", "   \n  ", "[群聊提示]"), "[群聊提示]\n原有");
   assert.equal(appendHostTailLine(undefined, undefined, "[群聊提示]"), undefined);
   assert.equal(appendHostTailLine("原有", "补充", ""), "原有");
+});
+
+test("detectRhythmHints 与 renderRhythmHints：招牌词抑制、长句→tiny/short、连续单条→burst 交替、同拍拆条重置且最多 2 行", () => {
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const allow = ["喵", "～", "嘿嘿"];
+
+  // 1. 招牌词：仅 1 条命中不触发，连续 2 条命中合并去重列出
+  assert.deepEqual(detectRhythmHints([entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow }), []);
+  assert.deepEqual(detectRhythmHints([entry("普通一句", 30_000), entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow }), []);
+  const sigOnly = detectRhythmHints(
+    [entry("好耶~", 40_000), entry("嘿嘿喵", 10_000)],
+    NOW,
+    { allowSignatureTokens: allow },
+  );
+  assert.deepEqual(sigOnly, [{ code: "style_hint_signature", tokens: ["喵", "嘿嘿", "～"] }]);
+  const renderedSig = renderRhythmHints(sigOnly, realMessages);
+  assert.equal(renderedSig.length, 1);
+  assert.ok(renderedSig[0]!.includes("喵、嘿嘿、～"), renderedSig[0]);
+
+  // 2. 长句 + 近 4 条无短句 + 连续 3 拍单条：按窗口总拍数奇偶交替 burst / tiny（满 8 条后仍交替）
+  const longText = "我刚刚看了一下这段代码感觉整体思路还挺清晰的不过细节还能再压短";
+  const fourLong = [
+    entry(longText, 240_000),
+    entry(longText, 180_000),
+    entry(longText, 120_000),
+    entry(longText, 60_000),
+  ];
+  const r4 = detectRhythmHints(fourLong, NOW);
+  assert.deepEqual(r4, [{ code: "style_hint_tiny" }]);
+  const fiveLong = [...fourLong, entry(longText, 10_000)];
+  const r5 = detectRhythmHints(fiveLong, NOW);
+  assert.deepEqual(r5, [{ code: "style_hint_burst" }]);
+  // 饱和到 8 条以上依然交替
+  const nineLong = Array.from({ length: 9 }, (_, i) => entry(longText, (9 - i) * 30_000));
+  const tenLong = [...nineLong, entry(longText, 5_000)];
+  assert.notEqual(detectRhythmHints(nineLong, NOW)[0]?.code, detectRhythmHints(tenLong, NOW)[0]?.code);
+
+  // 3. 近 4 条含 1 条短句（不满足 tiny），但最近 2 条均 > 24 字且连单条 → short / burst
+  const mediumLong = "这段话差不多有二十七个字左右用来触发短句提醒吧哈哈";
+  const withShort = [
+    entry("嗯行", 240_000),
+    entry(mediumLong, 180_000),
+    entry(mediumLong, 120_000),
+    entry(mediumLong, 60_000),
+  ];
+  assert.deepEqual(detectRhythmHints(withShort, NOW), [{ code: "style_hint_short" }]);
+  assert.deepEqual(detectRhythmHints([...withShort, entry(mediumLong, 10_000)], NOW), [{ code: "style_hint_burst" }]);
+
+  // 4. 3 拍单条且最近 2 条 > 16（<= 24）→ burst
+  const mid18 = "这个东西看着确实还挺不错的值得试一下";
+  const mid3 = [entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
+  assert.deepEqual(detectRhythmHints(mid3, NOW), [{ code: "style_hint_burst" }]);
+
+  // 5. 同拍 15s 内连发两条算拆条 → 不再满足 last3SingleBeat，仍可单独触发 tiny/short
+  const splitBurst = [
+    entry("嗯", 240_000),
+    entry(mid18, 120_000),
+    entry(mid18, 10_000),
+    entry(mid18, 5_000),
+  ];
+  assert.deepEqual(detectRhythmHints(splitBurst, NOW), []);
+
+  // 6. 上限 2 行（1 招牌词 + 1 节奏），且拼入 [群聊旁听状态] 后被 stripHostRecallTail 整段剥离
+  const both = detectRhythmHints(
+    [
+      entry(`${longText}喵`, 240_000),
+      entry(`${longText}喵`, 180_000),
+      entry(`${longText}喵`, 120_000),
+      entry(`${longText}喵`, 60_000),
+    ],
+    NOW,
+    { allowSignatureTokens: allow },
+  );
+  assert.equal(both.length, 2);
+  const renderedBoth = renderRhythmHints(both, realMessages);
+  assert.equal(renderedBoth.length, 2);
+  let tail: string | undefined;
+  for (const line of renderedBoth) tail = appendHostTailLine(tail, line, realMessages["engage_policy_header"] ?? "[群聊旁听状态]");
+  assert.equal(
+    stripHostRecallTail(`> 消息起始\n[m:1] 甲(1): 嗨\n> 消息结束\n\n${tail}`),
+    "> 消息起始\n[m:1] 甲(1): 嗨\n> 消息结束",
+  );
 });

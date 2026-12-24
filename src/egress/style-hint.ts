@@ -408,6 +408,136 @@ export function renderMemeDryHint(messages: StyleHintMessages): string | undefin
   return messages["style_hint_meme_dry"];
 }
 
+export type StyleRhythmHintCode =
+  | "style_hint_signature"
+  | "style_hint_tiny"
+  | "style_hint_short"
+  | "style_hint_burst";
+
+export interface StyleRhythmHint {
+  readonly code: StyleRhythmHintCode;
+  readonly tokens?: readonly string[];
+}
+
+/** 节奏纠偏回看的最近合格出站条数上限。 */
+export const STYLE_RHYTHM_SAMPLE_MAX = 8;
+
+/** 提取文本命中的招牌词列表（保留配置原词形、去重）。 */
+function matchedSignatureTokens(text: string, tokens: readonly string[]): string[] {
+  if (tokens.length === 0) return [];
+  const haystack = normalizeSignatureText(text);
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    const needle = normalizeSignatureText(token);
+    if (!needle || !haystack.includes(needle) || seen.has(token)) continue;
+    seen.add(token);
+    matched.push(token);
+  }
+  return matched;
+}
+
+/** 将新→旧排列的合格出站按相邻 `at <= LATEST_BURST_SPAN_MS` 聚合成拍。 */
+function groupIntoBeats(eligibleNewestFirst: readonly LedgerEntry[]): LedgerEntry[][] {
+  const beats: LedgerEntry[][] = [];
+  for (const entry of eligibleNewestFirst) {
+    const current = beats[beats.length - 1];
+    if (current && current[current.length - 1]!.at - entry.at <= LATEST_BURST_SPAN_MS) {
+      current.push(entry);
+    } else {
+      beats.push([entry]);
+    }
+  }
+  return beats;
+}
+
+/**
+ * 纯本地零成本节奏纠偏（每拍最多 2 条：至多 1 条招牌词抑制 + 至多 1 条长短/拆条节奏）：
+ * - 招牌词：最近 2 条合格出站均命中 allowSignatureTokens → style_hint_signature；
+ * - 节奏：按相邻 <= 15s 聚合成拍，针对连续单条中长句锁死在 burst 与 tiny/short 间按窗口拍数奇偶交替。
+ */
+export function detectRhythmHints(
+  recent: readonly LedgerEntry[],
+  now: number,
+  options: StyleHintOptions = {},
+): StyleRhythmHint[] {
+  const allow = options.allowSignatureTokens ?? [];
+  const allEligible: LedgerEntry[] = [];
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const entry = recent[i]!;
+    if (isEligibleEntry(entry, now)) allEligible.push(entry);
+  }
+  if (allEligible.length === 0) return [];
+
+  const eligible = allEligible.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
+  const hints: StyleRhythmHint[] = [];
+
+  if (allow.length > 0 && eligible.length >= 2) {
+    const hit0 = matchedSignatureTokens(eligible[0]!.text, allow);
+    const hit1 = matchedSignatureTokens(eligible[1]!.text, allow);
+    if (hit0.length > 0 && hit1.length > 0) {
+      const tokens = [...new Set([...hit0, ...hit1])];
+      hints.push({ code: "style_hint_signature", tokens });
+    }
+  }
+
+  const beats = groupIntoBeats(eligible);
+  const totalBeatsInWindow = groupIntoBeats(allEligible).length;
+  const lens = eligible.map((entry) => codePointsOf(entry.text.trim()).length);
+  const last3SingleBeat = beats.length >= 3 && beats.slice(0, 3).every((beat) => beat.length === 1);
+  const last2Over16 = lens.length >= 2 && lens[0]! > 16 && lens[1]! > 16;
+  const last3Over20 = lens.length >= 3 && lens[0]! > 20 && lens[1]! > 20 && lens[2]! > 20;
+  const last4NoShort = lens.length >= 4 && lens.slice(0, 4).every((len) => len > 10);
+  const last2Over24 = lens.length >= 2 && lens[0]! > 24 && lens[1]! > 24;
+  const useBurst = totalBeatsInWindow % 2 === 1;
+
+  if (last3SingleBeat && eligible.length >= 3 && last2Over16) {
+    if (last3Over20 && last4NoShort) {
+      hints.push({ code: useBurst ? "style_hint_burst" : "style_hint_tiny" });
+    } else if (last2Over24) {
+      hints.push({ code: useBurst ? "style_hint_burst" : "style_hint_short" });
+    } else {
+      hints.push({ code: "style_hint_burst" });
+    }
+  } else if (last3Over20 && last4NoShort) {
+    hints.push({ code: "style_hint_tiny" });
+  } else if (last2Over24) {
+    hints.push({ code: "style_hint_short" });
+  }
+
+  return hints;
+}
+
+/** 按字面量 key 查表渲染节奏纠偏尾注（供死文案守卫识别）。 */
+export function renderRhythmHints(hints: readonly StyleRhythmHint[], messages: StyleHintMessages): string[] {
+  const lines: string[] = [];
+  for (const hint of hints) {
+    switch (hint.code) {
+      case "style_hint_signature": {
+        const tpl = messages["style_hint_signature"];
+        if (tpl) lines.push(renderTemplate(tpl, { tokens: (hint.tokens ?? []).join("、") }));
+        break;
+      }
+      case "style_hint_tiny": {
+        const line = messages["style_hint_tiny"];
+        if (line) lines.push(line);
+        break;
+      }
+      case "style_hint_short": {
+        const line = messages["style_hint_short"];
+        if (line) lines.push(line);
+        break;
+      }
+      case "style_hint_burst": {
+        const line = messages["style_hint_burst"];
+        if (line) lines.push(line);
+        break;
+      }
+    }
+  }
+  return lines;
+}
+
 /** [特别关注] 语音提醒的触发概率（10%）：与 [主人] 语音提醒同一套概率尾注机制，同拍只掷一次骰子。 */
 export const WATCHED_VOICE_HINT_PROBABILITY = 0.1;
 

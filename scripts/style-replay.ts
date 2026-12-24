@@ -23,7 +23,7 @@ import { MemoryStorage, type Conversation, type EntryId } from "@earendil-works/
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openFish, type Fish } from "../src/harness.ts";
 import { createGroupPresenceTracker, formatGroupPresenceStatus } from "../src/channel/group-presence.ts";
-import { appendHostTailLine, detectStyleHint, renderStyleHint } from "../src/egress/style-hint.ts";
+import { appendHostTailLine, detectRhythmHints, detectStyleHint, renderRhythmHints, renderStyleHint } from "../src/egress/style-hint.ts";
 import { loadPrompts, personaSignatureTokensOf, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
 import { DEFAULT_PERSONA } from "../src/fish/types.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
@@ -715,7 +715,10 @@ async function runReplay(args: ReplayArgs): Promise<number> {
 
       const hint = detectStyleHint(ledger, beat.at, { allowSignatureTokens: allow });
       const styleLine = hint ? renderStyleHint(hint, messages) : undefined;
-      const styleTail = appendHostTailLine(undefined, styleLine, messages["engage_policy_header"] ?? "");
+      const rhythmLines = renderRhythmHints(detectRhythmHints(ledger, beat.at, { allowSignatureTokens: allow }), messages);
+      const tailHeader = messages["engage_policy_header"] ?? "";
+      let styleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      for (const line of rhythmLines) styleTail = appendHostTailLine(styleTail, line, tailHeader);
       const peerTexts = items.map((m) => m.text);
 
       currentTrigger = {
@@ -782,6 +785,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       content = appendGroupSelfGateHint(content, messages);
       content = applyGroupInjectionGuard(content, { messages, persona: args.persona });
       if (styleLine) console.log(`  风格尾注: ${styleLine}`);
+      for (const line of rhythmLines) console.log(`  节奏尾注: ${line}`);
 
       roundCollector.reset();
       let status = "done";
