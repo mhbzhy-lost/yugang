@@ -1,0 +1,363 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LiveDoc, type ConversationId } from "@earendil-works/pi-durable";
+import { PROMPT_ROOT } from "../src/paths.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { runExclusive } from "../src/tools/draw/engine.ts";
+import { resolveOutboundTarget } from "../src/egress/policy.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
+import type { ToolManifest } from "../src/tools/types.ts";
+import { createDispatchDrawTool } from "../src/subagents/draw/dispatch-tool.ts";
+import { runChatDrawFastPath } from "../src/subagents/draw/chat-fast-path.ts";
+import type { AsyncJobCoordinator, AsyncJobHandle } from "../src/app/async-jobs.ts";
+import type { OutboundPayload } from "../src/tools/say-shared.ts";
+
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+]);
+
+function makeLlmToolResponse(args: Record<string, unknown>): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            tool_calls: [
+              { id: "call_1", type: "function", function: { name: "draw", arguments: JSON.stringify(args) } },
+            ],
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+function makeFakeCoordinator(opts: { timeoutMs?: number } = {}) {
+  const settles: Array<{ outcome: unknown; mode: string | undefined }> = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((r) => { resolveDone = r; });
+  const coordinator: Pick<AsyncJobCoordinator, "enqueue"> = {
+    enqueue(req) {
+      const ac = new AbortController();
+      if (opts.timeoutMs) {
+        setTimeout(() => ac.abort(new Error("job timeout")), opts.timeoutMs);
+      }
+      const handle: AsyncJobHandle = {
+        jobId: "job-chat-1",
+        signal: ac.signal,
+        isCancelled: () => ac.signal.aborted,
+        settle: async (outcome, mode) => {
+          settles.push({ outcome, mode });
+          resolveDone();
+          return true;
+        },
+      } as AsyncJobHandle;
+      void req;
+      return handle;
+    },
+  };
+  return { coordinator, settles, done };
+}
+
+function loadManifest(): ToolManifest {
+  const map = loadToolManifests(join(process.cwd(), "src/tools"), { memeTags: [] });
+  return map.get("dispatch_draw")!;
+}
+
+test("chatDrawEnabledOf 为 false 时走原画师路径，不触发 chat 受理文案", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-off-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const { coordinator } = makeFakeCoordinator();
+    const manifest = loadManifest();
+    const tool = createDispatchDrawTool(manifest, {
+      prompts,
+      mediaRoot: tmp,
+      sandboxRoot: join(tmp, "sandbox"),
+      comfyUrl: "http://127.0.0.1:8188",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      chatDrawEnabledOf: () => false,
+      chatKeyOf: () => "qq:group:100",
+      asyncJobCoordinator: coordinator,
+      deliverOutbound: async () => undefined,
+      drawerChainOf: () => [], // 若走原路径会在 drawerChainOf 空链处抛 draw_dispatch_no_model
+    });
+    assert.ok(tool);
+    await assert.rejects(
+      () =>
+        tool.execute(
+          { prompt: "画一只猫" },
+          {
+            conversationId: 1 as ConversationId,
+            snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r1" }] } } : undefined),
+          } as never,
+          {} as never,
+        ),
+      /画师模型没配置好|draw_dispatch_no_model/,
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("chatDrawEnabledOf 为 true 但缺配置时同步抛 draw_dispatch_unavailable 且不占槽", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-unavail-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    let enqueued = false;
+    const manifest = loadManifest();
+    const tool = createDispatchDrawTool(manifest, {
+      prompts,
+      mediaRoot: tmp,
+      sandboxRoot: join(tmp, "sandbox"),
+      comfyUrl: "http://127.0.0.1:8188",
+      // 缺少 localDrawLlmUrl
+      chatDrawEnabledOf: () => true,
+      chatKeyOf: () => "qq:group:100",
+      asyncJobCoordinator: {
+        enqueue: () => {
+          enqueued = true;
+          throw new Error("should not enqueue");
+        },
+      },
+      deliverOutbound: async () => undefined,
+    });
+    assert.ok(tool);
+    await assert.rejects(
+      () =>
+        tool.execute(
+          { prompt: "画一只猫" },
+          {
+            conversationId: 1 as ConversationId,
+            snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r1" }] } } : undefined),
+          } as never,
+          {} as never,
+        ),
+      /目前没有可用的画图通道|draw_dispatch_unavailable/,
+    );
+    assert.equal(enqueued, false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath 成功写入按会话沙盒 gen/ 并静默直发", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-ok-"));
+  const sandboxRoot = join(tmp, "sandbox");
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const delivered: Array<{ convId: ConversationId; payloads: OutboundPayload[] }> = [];
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:private:999#鲸鱼娘",
+      jobId: "job-1",
+      prompt: "笑着招手",
+      persona: "鲸鱼娘",
+      signal: new AbortController().signal,
+      deps: {
+        prompts,
+        mediaRoot: tmp,
+        sandboxRoot,
+        comfyUrl: "http://127.0.0.1:8188",
+      },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async (convId, payloads) => {
+        delivered.push({ convId, payloads });
+      },
+      fetchImpl: async () =>
+        makeLlmToolResponse({ prompt: "1girl, solo, waving, smile", character: "deepseek" }),
+      execGraphImpl: async (_url, graph, opts) => {
+        assert.equal(opts.outputNode, "9");
+        assert.equal(opts.outputType, "temp");
+        assert.equal(graph["72"], undefined);
+        opts.onSubmitted?.("p1");
+        return PNG_BYTES;
+      },
+    });
+    assert.equal(res.status, "delivered");
+    assert.equal(res.delivered.length, 1);
+    assert.equal(delivered.length, 1);
+    const genRef = res.delivered[0]!;
+    assert.match(genRef, /^gen\/.*\.png$/);
+    const resolved = resolveOutboundTarget({
+      sandboxRoot,
+      mediaRoot: tmp,
+      chatKey: "qq:private:999#鲸鱼娘",
+      relPath: genRef,
+    });
+    assert.equal(resolved.ok, true);
+    if (resolved.ok) {
+      assert.deepEqual(readFileSync(resolved.real), PNG_BYTES);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath 共享 10s 总超时并在已提交后 best-effort POST /interrupt", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-timeout-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    let interruptCalled = false;
+    let delivered = false;
+    const started = Date.now();
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:group:100",
+      jobId: "job-timeout",
+      prompt: "test timeout",
+      timeoutMs: 450,
+      signal: new AbortController().signal,
+      deps: {
+        prompts,
+        mediaRoot: tmp,
+        sandboxRoot: join(tmp, "sandbox"),
+        comfyUrl: "http://127.0.0.1:8188",
+      },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async () => {
+        delivered = true;
+      },
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/interrupt") && init?.method === "POST") {
+          interruptCalled = true;
+          return new Response("{}", { status: 200 });
+        }
+        await new Promise((r) => setTimeout(r, 120));
+        return makeLlmToolResponse({ prompt: "1girl, solo, smile" });
+      },
+      execGraphImpl: async (_url, _graph, opts) => {
+        opts.onSubmitted?.("p2");
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, 600);
+          opts.signal?.addEventListener("abort", () => {
+            clearTimeout(t);
+            reject(new Error("aborted"));
+          }, { once: true });
+        });
+        return PNG_BYTES;
+      },
+    });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 700, `shared deadline should abort around 450ms, got ${elapsed}ms`);
+    assert.equal(interruptCalled, true);
+    assert.equal(delivered, false);
+    assert.equal(res.status, "skipped");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath 遇 GPU 锁忙立即 ComfyBusy 跳过且不排队", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-busy-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    let releaseLock!: () => void;
+    const lockHeld = runExclusive(() => new Promise<void>((r) => { releaseLock = r; }));
+    let delivered = false;
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:group:100",
+      jobId: "job-busy",
+      prompt: "test busy",
+      signal: new AbortController().signal,
+      deps: {
+        prompts,
+        mediaRoot: tmp,
+        sandboxRoot: join(tmp, "sandbox"),
+        comfyUrl: "http://127.0.0.1:8188",
+      },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async () => {
+        delivered = true;
+      },
+      fetchImpl: async () => makeLlmToolResponse({ prompt: "1girl, solo, smile" }),
+      execGraphImpl: async () => PNG_BYTES,
+    });
+    releaseLock();
+    await lockHeld;
+    assert.equal(res.status, "skipped");
+    assert.equal(res.reason, "busy");
+    assert.equal(delivered, false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath LLM 500 静默失败不抛出", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-err-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:group:100",
+      jobId: "job-err",
+      prompt: "test err",
+      signal: new AbortController().signal,
+      deps: {
+        prompts,
+        mediaRoot: tmp,
+        sandboxRoot: join(tmp, "sandbox"),
+        comfyUrl: "http://127.0.0.1:8188",
+      },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async () => undefined,
+      fetchImpl: async () => new Response("boom", { status: 500 }),
+      execGraphImpl: async () => PNG_BYTES,
+    });
+    assert.equal(res.status, "failed");
+    assert.equal(res.delivered.length, 0);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("dispatch_draw 聊图模式受理回 draw_dispatch_chat_accepted 且结算显式传 none", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-dispatch-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const { coordinator, settles, done } = makeFakeCoordinator();
+    const manifest = loadManifest();
+    const tool = createDispatchDrawTool(manifest, {
+      prompts,
+      mediaRoot: tmp,
+      sandboxRoot: join(tmp, "sandbox"),
+      comfyUrl: "http://127.0.0.1:1", // 不可达，后台必失败，仍应 settle(..., "none")
+      localDrawLlmUrl: "http://127.0.0.1:1",
+      chatDrawEnabledOf: () => true,
+      chatKeyOf: () => "qq:group:100",
+      chatDrawTimeoutMs: 50,
+      asyncJobCoordinator: coordinator,
+      deliverOutbound: async () => undefined,
+    });
+    assert.ok(tool);
+    const out = await tool.execute(
+      { prompt: "画一只猫" },
+      {
+        conversationId: 1 as ConversationId,
+        snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r1" }] } } : undefined),
+      } as never,
+      {} as never,
+    );
+    const text = (out.output[0] as { text: string }).text;
+    assert.ok(text.includes("静默受理"));
+    await done;
+    assert.equal(settles.length, 1);
+    assert.equal(settles[0]?.mode, "none");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
