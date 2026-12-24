@@ -286,9 +286,9 @@ function buildChatGraph(args: DirectBuildInput): Graph {
   const stripScoreTags = args.promptProfile?.stripScoreTags;
   const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
   const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags });
-  const body = isMultiSubjectPrompt(promptText)
+  const body = inject
     ? insertRoleAfterSubjectCount(promptText, inject)
-    : joinPromptSegments([promptText, inject]);
+    : promptText;
   graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [body], {
     stripScoreTags,
     prefixOverride: args.promptProfile?.qualityPrefix,

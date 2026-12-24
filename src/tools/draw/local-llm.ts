@@ -974,16 +974,18 @@ const VALID_CHAT_DRAW_RATIOS: ReadonlySet<DrawRatio> = new Set([
   "9:19.5",
 ]);
 
-const KNOWN_CHARACTER_KEYS: ReadonlySet<string> = new Set(CHARACTERS.map((entry) => entry.key));
-
 export interface PlanLocalChatDrawInput {
   prompt: string;
   scene: "group" | "private";
   persona?: string;
   aspectRatio?: string;
   llmUrl: string;
-  prompts: Pick<PromptSet, "drawChatLlm" | "drawChatToolSchema" | "messages">;
+  prompts: Pick<
+    PromptSet,
+    "drawLlm" | "drawLlmRetry" | "drawLlmToolSchema" | "drawLlmTagsToolSchema" | "drawLlmLookToolSchema" | "drawModelGuides" | "messages"
+  >;
   drawBackends?: ReadonlyMap<string, DrawBackend>;
+  tagsCsv?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -997,12 +999,12 @@ export interface LocalChatDrawPlanResult {
   readonly ratio: DrawRatio;
 }
 
-/** 聊图极速模式：单跳、非思考调用本地无审查 LLM，直接产出 anima3.8b single-chat 工作流图。 */
+/**
+ * 聊图极速模式规划器：直接复用成熟的 `/draw` 规划链路（`planLocalDraw` + `agents/local-draw/system.md` +
+ * `enableThinking: true` + `tags` 查表与错误自纠），仅在最终构图阶段锁定 `anima3.8b` 单阶段无放大 `chat` 工作流，
+ * 不另起炉灶维护第二套提示词与工具 Schema，也不污染 `/draw` 自身的多轮会话历史。
+ */
 export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<LocalChatDrawPlanResult> {
-  const baseUrl = localDrawLlmUrl(input.llmUrl);
-  const fetchImpl = input.fetchImpl ?? fetch;
-  const timeoutMs = input.timeoutMs ?? 8_000;
-
   const personaRole = resolvePersonaDrawRole(input.persona);
   const lines: string[] = [
     input.scene === "private"
@@ -1018,73 +1020,32 @@ export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<
   }
   lines.push(`画面：${input.prompt.trim()}`);
 
-  const messages: ChatMsg[] = [
-    { role: "system", content: input.prompts.drawChatLlm },
-    { role: "user", content: lines.join("\n") },
-  ];
-
-  const res = await requestCompletion(
-    baseUrl,
-    {
-      messages,
-      tools: [{ name: "draw", schema: input.prompts.drawChatToolSchema }],
-      temperature: 0.5,
-      maxTokens: 768,
-      enableThinking: false,
-    },
-    fetchImpl,
-    timeoutMs,
-    input.signal,
-  );
-  if (res.status < 200 || res.status >= 300) {
-    throw new LocalDrawLlmError("http_error", `local chat draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
-  }
-
-  const extracted = extractToolArgs(res.data);
-  if (!extracted.ok) {
-    throw new LocalDrawLlmError("invalid_args", extracted.error);
-  }
-  const rawArgs = extracted.args as Record<string, unknown>;
-  const rawPrompt = typeof rawArgs["prompt"] === "string" ? rawArgs["prompt"].trim() : "";
-  if (!rawPrompt) {
-    throw new LocalDrawLlmError("invalid_args", "chat draw prompt is empty");
-  }
-  const rawDesc = typeof rawArgs["description"] === "string" && rawArgs["description"].trim()
-    ? rawArgs["description"].trim()
-    : undefined;
-  assertPureEnglishTags({ prompt: rawPrompt, ...(rawDesc ? { description: rawDesc } : {}) });
+  const planned = await planLocalDraw({
+    chatKey: `chat-draw:${input.scene}`,
+    userText: lines.join("\n"),
+    llmUrl: input.llmUrl,
+    store: new LocalDrawSessionStore(),
+    prompts: input.prompts,
+    drawBackend: () => "anima3.8b",
+    ...(input.drawBackends ? { drawBackends: input.drawBackends } : {}),
+    ...(input.tagsCsv ? { tagsCsv: input.tagsCsv } : {}),
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
 
   const backend = getDrawBackend("anima3.8b", input.drawBackends);
   if (!backend) {
     throw new LocalDrawLlmError("invalid_args", "anima3.8b backend not found");
   }
 
-  // 幻觉 character key 静默剔除，不阻断出图
-  const rawChar = typeof rawArgs["character"] === "string" ? rawArgs["character"].trim() : "";
-  let character: string | undefined;
-  let role: DrawRoleInput | undefined;
-  if (rawChar && KNOWN_CHARACTER_KEYS.has(rawChar)) {
-    const useDefaultClothes = rawArgs["clothes"] === true;
-    const lookup = resolveCharacterParts(
-      rawChar,
-      { loraFamily: backend.roleLoraFamily ?? backend.loraFamily },
-      { clothes: useDefaultClothes },
-    );
-    if (lookup.ok) {
-      character = lookup.entry.key;
-      role = lookup.resolved;
-    }
-  }
-
-  const toolRatio = typeof rawArgs["ratio"] === "string" ? rawArgs["ratio"].trim() : "";
+  const argRatio = typeof planned.args.ratio === "string" ? planned.args.ratio.trim() : "";
   const ratio: DrawRatio = VALID_CHAT_DRAW_RATIOS.has(explicitRatio as DrawRatio)
     ? (explicitRatio as DrawRatio)
-    : VALID_CHAT_DRAW_RATIOS.has(toolRatio as DrawRatio)
-      ? (toolRatio as DrawRatio)
-      : "3:4";
+    : (VALID_CHAT_DRAW_RATIOS.has(argRatio as DrawRatio) ? (argRatio as DrawRatio) : "3:4");
   const [width, height] = backend.ratioSizes[ratio];
 
-  const assembled = assembleDrawPrompt("anima3.8b", rawPrompt, rawDesc);
+  const assembled = assembleDrawPrompt("anima3.8b", planned.resolved.positive, planned.resolved.description);
   const built = backend.buildGraph({
     mode: "chat",
     fast: true,
@@ -1092,8 +1053,17 @@ export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<
     width,
     height,
     hd: false,
-    ...(role ? { role } : {}),
+    ...(planned.resolved.role ? { role: planned.resolved.role } : {}),
+    ...(typeof planned.args.pos === "string" && planned.args.pos.trim() ? { pos: planned.args.pos.trim() } : {}),
+    ...(typeof planned.args.neg === "string" && planned.args.neg.trim() ? { neg: planned.args.neg.trim() } : {}),
+    ...(typeof planned.args.seed === "number" ? { seed: planned.args.seed } : {}),
   });
+
+  const rawPrompt = planned.resolved.positive;
+  const rawDesc = planned.resolved.description;
+  const character = typeof planned.args.character === "string" && planned.args.character.trim() && planned.resolved.role
+    ? planned.args.character.trim()
+    : undefined;
 
   return {
     built,

@@ -34,7 +34,7 @@ export interface ChatDrawFastPathInput {
   readonly persona?: string;
   readonly aspectRatio?: string;
   readonly signal: AbortSignal;
-  readonly deps: Pick<ToolPackageDeps, "prompts" | "mediaRoot" | "sandboxRoot" | "comfyUrl" | "drawEnabled" | "drawBackends">;
+  readonly deps: Pick<ToolPackageDeps, "prompts" | "mediaRoot" | "sandboxRoot" | "comfyUrl" | "drawEnabled" | "drawBackends" | "tagsCsv">;
   readonly localDrawLlmUrl: string;
   readonly deliverOutbound: DrawDeliverOutbound;
   readonly timeoutMs?: number;
@@ -132,6 +132,7 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
       llmUrl: input.localDrawLlmUrl,
       prompts: input.deps.prompts,
       ...(input.deps.drawBackends ? { drawBackends: input.deps.drawBackends } : {}),
+      ...(input.deps.tagsCsv ? { tagsCsv: input.deps.tagsCsv } : {}),
       fetchImpl,
       timeoutMs: remainingMs(),
       signal: combinedSignal,

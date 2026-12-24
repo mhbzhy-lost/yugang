@@ -52,13 +52,7 @@ test("resolvePersonaDrawRole 覆盖 7 个 LoRA 人格且未映射人格返回 un
   }
 });
 
-test("loadPrompts 正确加载 drawChatLlm 与 drawChatToolSchema", () => {
-  const prompts = loadPrompts(PROMPT_ROOT);
-  assert.ok(prompts.drawChatLlm.trim().length > 0);
-  assert.equal(prompts.drawChatToolSchema["name"], "draw");
-});
-
-test("planLocalChatDraw 单跳非思考调用、正确注入 scene/persona 并生成 anima3.8b chat 图", async () => {
+test("planLocalChatDraw 复用 /draw 规划器（开启思考 + system.md）并把角色触发词插在 1girl 后", async () => {
   const prompts = loadPrompts(PROMPT_ROOT);
   let calls = 0;
   let capturedUrl = "";
@@ -86,8 +80,8 @@ test("planLocalChatDraw 单跳非思考调用、正确注入 scene/persona 并�
 
   assert.equal(calls, 1);
   assert.equal(capturedUrl, "http://127.0.0.1:8895/v1/chat/completions");
-  assert.deepEqual(capturedBody["chat_template_kwargs"], { enable_thinking: false });
-  assert.equal(capturedBody["max_tokens"], 768);
+  assert.deepEqual(capturedBody["chat_template_kwargs"], { enable_thinking: true });
+  assert.equal(capturedBody["max_tokens"], 3072);
   assert.equal(capturedBody["tool_choice"], "required");
   const messages = capturedBody["messages"] as Array<{ role: string; content: string }>;
   const userMsg = messages.find((m) => m.role === "user")?.content ?? "";
@@ -100,9 +94,12 @@ test("planLocalChatDraw 单跳非思考调用、正确注入 scene/persona 并�
   assert.equal(result.ratio, "16:9");
   assert.equal(result.built.graph["93"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(result.built.graph["72"], undefined);
+  // 角色触发词应紧跟 1girl 之后，而不是埋在英文自然语言描述末尾
+  const posText = String(result.built.graph["4"]?.inputs?.text ?? "");
+  assert.ok(posText.indexOf("aigirls") < posText.indexOf("She smiles warmly"), posText);
 });
 
-test("planLocalChatDraw 未映射人格与幻觉 character 均安全降级为无 LoRA", async () => {
+test("planLocalChatDraw 未映射人格无 LoRA，幻觉 character 经 /draw 重试自纠", async () => {
   const prompts = loadPrompts(PROMPT_ROOT);
 
   // 未映射人格
@@ -122,19 +119,28 @@ test("planLocalChatDraw 未映射人格与幻觉 character 均安全降级为无
   assert.equal(r1.ratio, "3:4");
   assert.equal(r1.built.graph["93"], undefined);
 
-  // 幻觉 character
+  // 幻觉 character：复用 /draw 自纠重试，第二次去掉非法 character 后成功
+  let attempts = 0;
   const r2 = await planLocalChatDraw({
     prompt: "笑着招手",
     scene: "group",
     persona: "默认",
     llmUrl: "http://127.0.0.1:8895",
     prompts,
-    fetchImpl: async () =>
-      makeToolCallResponse({
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return makeToolCallResponse({
+          prompt: "1girl, solo, smiling",
+          character: "nonexistent_char_xyz",
+        });
+      }
+      return makeToolCallResponse({
         prompt: "1girl, solo, smiling",
-        character: "nonexistent_char_xyz",
-      }),
+      });
+    },
   });
+  assert.equal(attempts, 2);
   assert.equal(r2.character, undefined);
   assert.equal(r2.built.graph["93"], undefined);
 });
