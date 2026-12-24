@@ -74,15 +74,18 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       checkCooldown(now());
 
       const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
-      const matched = await pickMemeMatch({
-        mediaRoot: limits.mediaRoot,
-        keyword: args.meme,
-        // 一级情绪词表唯一事实源 prompt/meme-tags.md：「一级词 + 自由词」时钉在该情绪池内选图
-        primaryMoods: deps.prompts.memeTags,
-        embedder: deps.memeEmbedder,
-        recentFiles: recentMemeFiles(convId),
-        ...(signal ? { signal } : {}),
-      });
+      const suggested = deps.resolveSuggestedMeme?.(convId, args.meme);
+      const matched = suggested
+        ? { entry: suggested }
+        : await pickMemeMatch({
+            mediaRoot: limits.mediaRoot,
+            keyword: args.meme,
+            // 一级情绪词表唯一事实源 prompt/meme-tags.md：「一级词 + 自由词」时钉在该情绪池内选图
+            primaryMoods: deps.prompts.memeTags,
+            embedder: deps.memeEmbedder,
+            recentFiles: recentMemeFiles(convId),
+            ...(signal ? { signal } : {}),
+          });
       if (!matched) throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
 
       const media = `memes/${matched.entry.file}`;

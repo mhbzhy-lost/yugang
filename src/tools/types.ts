@@ -281,6 +281,8 @@ export interface ToolPackageDeps {
   memeCooldownMs?: number | (() => number);
   /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */
   memeEmbedder?: import("../slang/embed.ts").EmbeddingClient;
+  /** 按会话解析前置表情包预判器写入的候选编号（如 m1 / [m1]），供 say_meme 零盲抽直发。 */
+  resolveSuggestedMeme?: (convId: string, token: string) => import("../media/meme-store.ts").MemeEntry | undefined;
 
   /** GIF 自动收图豁免开关（fish.config.json 的 gifAutoCollect，热加载）：true 才允许 meme_add 在非主人轮收 inbound/ 动图。 */
   gifAutoCollect?: () => boolean;

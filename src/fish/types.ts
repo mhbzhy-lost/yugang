@@ -148,6 +148,8 @@ export interface FishOptions {
   memeCooldownMs?: number | (() => number);
   /** 表情包语义召回兜底客户端（models.embedding）；缺失或失败时自动降级词面匹配。 */
   memeEmbedder?: ToolPackageDeps["memeEmbedder"];
+  /** 按会话解析前置表情包预判器写入的候选编号（如 m1 / [m1]），供 say_meme 零盲抽直发。 */
+  resolveSuggestedMeme?: ToolPackageDeps["resolveSuggestedMeme"];
   /** 长期记忆轮内语义召回客户端（models.embedding）；缺失或失败时自动降级纯规则召回。 */
   memoryEmbedder?: import("../slang/embed.ts").EmbeddingClient;
   /** 长期记忆向量缓存文件路径；缺省走 src/paths.ts 的 MEMORY_VECTORS_PATH。 */

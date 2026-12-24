@@ -147,6 +147,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onOutboundEnqueued ? { onOutboundEnqueued: options.onOutboundEnqueued } : {}),
     ...(options.memeCooldownMs !== undefined ? { memeCooldownMs: options.memeCooldownMs } : {}),
     ...(options.memeEmbedder ? { memeEmbedder: options.memeEmbedder } : {}),
+    ...(options.resolveSuggestedMeme ? { resolveSuggestedMeme: options.resolveSuggestedMeme } : {}),
     ...(options.gifAutoCollect ? { gifAutoCollect: options.gifAutoCollect } : {}),
     ...(options.drawEnabled ? { drawEnabled: options.drawEnabled } : {}),
     ...(options.drawBackend ? { drawBackend: options.drawBackend } : {}),

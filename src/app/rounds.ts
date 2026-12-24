@@ -1347,6 +1347,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         enrichRound({
           kind: "burst",
           chatKey: anchor.chatKey,
+          conversationId: String(conv.id),
           texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
         }),
       ]);
@@ -1581,6 +1582,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const enrichHints = await enrichRound({
         kind: "shard",
         chatKey,
+        conversationId: String(conv.id),
         texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
       });
       for (const hint of enrichHints) sections.push(hint);
