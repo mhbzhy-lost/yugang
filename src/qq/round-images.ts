@@ -6,7 +6,18 @@ import type { IncomingMessage } from "./onebot.ts";
 import type { BurstMessage } from "./debounce.ts";
 import { extractGifFramesAsync, GIF_FRAME_LONG_SIDE, type GifFramePlan } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
-import { gifCompressedTagOf, gifTagOf, imageCompressedTagOf, imageTagOf, type ForwardAttachment, type MessageTable } from "./model-input.ts";
+import {
+  gifCompressedTagOf,
+  gifTagOf,
+  imageCompressedTagOf,
+  imageTagOf,
+  plainImageTagOf,
+  type ForwardAttachment,
+  type MessageTable,
+  type SameAsSentMeta,
+} from "./model-input.ts";
+
+export type MatchSameSentFn = (realPath: string) => Promise<SameAsSentMeta | undefined>;
 import { hasInvisibleChars } from "../lib/redact.ts";
 
 // inline 直读（该会话主模型原生识图）时静态图应全部直读（主人裁定 2026-11-06：不再为省额度强制 look 转述），
@@ -40,6 +51,8 @@ export interface RoundImagePlan {
    * 宿主随轮登记为 `roundMediaRefsOf`，是 dispatch_meme_ingest 群友路径「本轮」的机械凭据。
    */
   verifiedRefs: readonly string[];
+  /** 围栏后且命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（内联与非内联模式共用）。 */
+  sameSentByRef: ReadonlyMap<string, SameAsSentMeta>;
   lookHint: boolean;
   messages: BurstMessage[];
 }
@@ -49,6 +62,7 @@ function rewriteForwardImages(
   numbers: ReadonlyMap<string, number>,
   gifFrames: ReadonlyMap<string, number>,
   messages: MessageTable,
+  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
 ): ForwardAttachment {
   let changed = false;
   const children = forward.children.map((child) => {
@@ -56,12 +70,15 @@ function rewriteForwardImages(
     const text = child.text.replace(FORWARD_IMAGE_PATTERN, () => {
       const ref = child.images[index] ?? "";
       index += 1;
+      const same = ref.length > 0 ? sameSentByRef?.get(ref) : undefined;
       const n = ref.length > 0 ? numbers.get(ref) : undefined;
       if (n !== undefined) {
         const frames = gifFrames.get(ref);
-        return frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
+        return frames !== undefined
+          ? gifTagOf(n, ref, frames, messages, same)
+          : imageTagOf(n, ref, messages, same);
       }
-      return ref.length > 0 ? `[图片 ${ref}]` : "[图片 未展开]";
+      return ref.length > 0 ? plainImageTagOf(ref, messages, same) : "[图片 未展开]";
     });
     if (text === child.text) return child;
     changed = true;
@@ -76,8 +93,9 @@ export function rewriteRoundForwardImages(
   numbers: ReadonlyMap<string, number>,
   gifFrames: ReadonlyMap<string, number>,
   messages: MessageTable,
+  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
 ): ForwardAttachment {
-  return rewriteForwardImages(forward, numbers, gifFrames, messages);
+  return rewriteForwardImages(forward, numbers, gifFrames, messages, sameSentByRef);
 }
 
 /**
@@ -93,6 +111,8 @@ export interface InlineImagePlan extends Pick<RoundImagePlan, "numbers" | "block
   gifFrames: Map<string, number>;
   /** 围栏后的本轮 `inbound/*` 引用凭据（语义同 RoundImagePlan.verifiedRefs；inline 关闭时同样计算）。 */
   verifiedRefs: readonly string[];
+  /** 命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（inline 开启与关闭均计算）。 */
+  sameSentByRef: ReadonlyMap<string, SameAsSentMeta>;
 }
 
 /**
@@ -200,16 +220,30 @@ export async function planInlineImages(
   messages: MessageTable,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
-  limits?: InlineImageLimits & { chatRoot?: string },
+  limits?: InlineImageLimits & { chatRoot?: string; matchSameSent?: MatchSameSentFn },
 ): Promise<InlineImagePlan> {
   const numbers = new Map<string, number>();
   const blocks: RoundImageBlock[] = [];
   const tags: string[] = [];
   const gifFrames = new Map<string, number>();
+  const sameSentByRef = new Map<string, SameAsSentMeta>();
   const chatRoot = limits?.chatRoot;
+  const matchSameSent = limits?.matchSameSent;
   // 围栏凭据先于 inline 早退计算：look 模式（inline 关闭）的群也要有「本轮真实附图」的机械凭据
   const verifiedRefs = fencedInboundRefs(refs, mediaRoot, chatRoot);
-  if (!inline) return { numbers, blocks, tags, gifFrames, verifiedRefs };
+  if (matchSameSent && verifiedRefs.length > 0) {
+    await mapConcurrent(verifiedRefs, 4, async (ref) => {
+      const real = resolveInlineImageRef(ref, mediaRoot, chatRoot);
+      if (real === null) return;
+      try {
+        const hit = await matchSameSent(real);
+        if (hit) sameSentByRef.set(ref, hit);
+      } catch {
+        // 同图识别 fail-open，绝不阻断入站
+      }
+    });
+  }
+  if (!inline) return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef };
   const maxImages = limits?.maxImages ?? INLINE_IMAGE_MAX;
   const maxGifFrames = limits?.maxGifFrames ?? GIF_MAX_FRAMES;
   const extractGif = gifFramesOf ?? ((file: string, maxFrames: number) => extractGifFramesAsync(file, maxFrames, { shrink }));
@@ -253,7 +287,7 @@ export async function planInlineImages(
       tags.push(imageCompressedTagOf(n, messages));
     }
   }
-  return { numbers, blocks, tags, gifFrames, verifiedRefs };
+  return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef };
 }
 
 /** 统一规划直发图与合集子图的编号、压缩 block、末尾标签和 look fallback。
@@ -269,6 +303,7 @@ export async function planRoundImages(
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
   backgroundLines?: readonly { text: string }[],
   chatRoot?: string,
+  matchSameSent?: MatchSameSentFn,
 ): Promise<RoundImagePlan> {
   const distinct: string[] = [];
   const seen = new Set<string>();
@@ -294,14 +329,14 @@ export async function planRoundImages(
     for (const match of line.text.matchAll(IMAGE_REF_PATTERN)) push(match[1] ?? "");
   }
 
-  const { numbers, blocks, tags, gifFrames, verifiedRefs } = await planInlineImages(
+  const { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef } = await planInlineImages(
     distinct,
     mediaRoot,
     inline,
     messages,
     shrink,
     gifFramesOf,
-    chatRoot ? { chatRoot } : undefined,
+    chatRoot || matchSameSent ? { ...(chatRoot ? { chatRoot } : {}), ...(matchSameSent ? { matchSameSent } : {}) } : undefined,
   );
 
   // look 提示只在 fallback 模式出现（inline 模式下 look 已被机械锁死，提示反而误导）：
@@ -336,13 +371,21 @@ export async function planRoundImages(
 
   const rewritten = burst.map((line) => {
     let text = line.text;
-    for (const [ref, n] of numbers) {
-      const frames = gifFrames.get(ref);
-      const tag = frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
-      text = text.split(`[图片 ${ref}]`).join(tag);
+    const tagRefs = new Set<string>([...numbers.keys(), ...sameSentByRef.keys()]);
+    for (const ref of tagRefs) {
+      const needle = `[图片 ${ref}]`;
+      if (!text.includes(needle)) continue;
+      const n = numbers.get(ref);
+      const same = sameSentByRef.get(ref);
+      const tag = n !== undefined
+        ? (gifFrames.get(ref) !== undefined
+          ? gifTagOf(n, ref, gifFrames.get(ref)!, messages, same)
+          : imageTagOf(n, ref, messages, same))
+        : plainImageTagOf(ref, messages, same);
+      text = text.split(needle).join(tag);
     }
-    const forward = line.forward ? rewriteForwardImages(line.forward, numbers, gifFrames, messages) : undefined;
-    const quotedForward = line.quoted?.forward ? rewriteForwardImages(line.quoted.forward, numbers, gifFrames, messages) : undefined;
+    const forward = line.forward ? rewriteForwardImages(line.forward, numbers, gifFrames, messages, sameSentByRef) : undefined;
+    const quotedForward = line.quoted?.forward ? rewriteForwardImages(line.quoted.forward, numbers, gifFrames, messages, sameSentByRef) : undefined;
     if (text === line.text && forward === undefined && quotedForward === undefined) return line;
     return {
       ...line,
@@ -354,7 +397,7 @@ export async function planRoundImages(
     };
   });
 
-  return { numbers, blocks, tags, gifFrames, verifiedRefs, lookHint, messages: rewritten };
+  return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, lookHint, messages: rewritten };
 }
 
 /** 私聊轮可做图片规划锚点的最小形状（QQ IncomingMessage 与平台无关 ChannelMessage 都满足）。 */
@@ -376,10 +419,22 @@ export async function planPrivateRoundImages<M extends PrivateRoundAnchor>(
   messages: MessageTable,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   chatRoot?: string,
+  matchSameSent?: MatchSameSentFn,
 ): Promise<RoundImagePlan & { anchor: M }> {
   // 单条消息即整轮：planRoundImages 只读 text / quoted / forward，at 只是 BurstMessage 的必填形态位
   const line: BurstMessage = { ...anchor, at: 0 };
-  const plan = await planRoundImages(anchor, [line], mediaRoot, inline, messages, shrink, undefined, undefined, chatRoot);
+  const plan = await planRoundImages(
+    anchor,
+    [line],
+    mediaRoot,
+    inline,
+    messages,
+    shrink,
+    undefined,
+    undefined,
+    chatRoot,
+    matchSameSent,
+  );
   // planRoundImages 没改动时返回的是我们传入的 line：此时 anchor 原样透传（引用相等）
   const rewrittenLine = plan.messages[0];
   if (rewrittenLine === undefined || rewrittenLine === line) return { ...plan, anchor };

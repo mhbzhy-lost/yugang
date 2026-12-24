@@ -24,12 +24,14 @@ import {
   gifTagOf,
   imageTagOf,
   mentionTargetsOf,
+  plainImageTagOf,
   renderForwardAttachment,
   renderMessageList,
   renderQuotedOriginal,
   type ForwardAttachment,
   type ModelMessage,
   type QuotedMessage,
+  type SameAsSentMeta,
 } from "./model-input.ts";
 import { orderByArrival, type BypassPayload, type ChannelMessage } from "./types.ts";
 
@@ -410,6 +412,8 @@ export interface ContextOptions {
   imageNumbers?: ReadonlyMap<string, number>;
   /** GIF 路径 → 帧数（与 imageNumbers 配套，引用原文里渲染「·动图N帧」）。 */
   gifFrames?: ReadonlyMap<string, number>;
+  /** 命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（内联与非内联模式共用）。 */
+  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>;
   /** 当前轮参考时刻（毫秒）：距此 >= 15 分钟的背景/历史消息自动打 `[发送于…]` 标签；缺省不打。 */
   now?: number;
   /** 可选群聊窗口头（仅实时群聊入站传入）：渲染为 `# QQ群聊（我：persona｜status）`。 */
@@ -496,20 +500,30 @@ export function selectBackgroundMessages(
   return background;
 }
 
-/** 把文本里的 `[图片 ref]` 替换为已编号的 inline 标签 `[图片#N ref]`（或 GIF 帧数标签）。 */
+/** 把文本里的 `[图片 ref]` 替换为已编号的 inline 标签 `[图片#N ref]`（或 GIF 帧数 / 同图标签）。 */
 function rewriteInlineImageTags(
   text: string,
   imageNumbers: ReadonlyMap<string, number> | undefined,
   gifFrames: ReadonlyMap<string, number> | undefined,
+  sameSentByRef: ReadonlyMap<string, SameAsSentMeta> | undefined,
   messages: MessageTable,
 ): string {
-  if (!imageNumbers || imageNumbers.size === 0 || !text.includes("[图片 ")) return text;
+  if (!text.includes("[图片 ")) return text;
+  const refs = new Set<string>([
+    ...(imageNumbers ? imageNumbers.keys() : []),
+    ...(sameSentByRef ? sameSentByRef.keys() : []),
+  ]);
+  if (refs.size === 0) return text;
   let out = text;
-  for (const [ref, n] of imageNumbers) {
+  for (const ref of refs) {
     const needle = `[图片 ${ref}]`;
     if (!out.includes(needle)) continue;
+    const n = imageNumbers?.get(ref);
+    const same = sameSentByRef?.get(ref);
     const frames = gifFrames?.get(ref);
-    const tag = frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
+    const tag = n !== undefined
+      ? (frames !== undefined ? gifTagOf(n, ref, frames, messages, same) : imageTagOf(n, ref, messages, same))
+      : plainImageTagOf(ref, messages, same);
     out = out.split(needle).join(tag);
   }
   return out;
@@ -547,7 +561,11 @@ export function withContext(
       ...(anchor.forward ? { forward: anchor.forward } : {}),
     };
     const parts = [renderMessageList([model], messages, "private")];
-    if (model.quoted) parts.push(renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames));
+    if (model.quoted) {
+      parts.push(
+        renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+      );
+    }
     if (model.forward) parts.push(renderForwardAttachment(model.forward, messages));
     if (model.quoted?.forward) parts.push(renderForwardAttachment(model.quoted.forward, messages));
     return { content: parts.join("\n\n"), seen: [seenOf(anchor)] };
@@ -561,7 +579,7 @@ export function withContext(
     //（旧数据/测试 fixture）；完整 quoted 不往下传，避免引用原文附加段跟着膨胀
     const quoteAuthor = line.quotedAuthor ?? line.quoted?.nickname;
     const quoteSelf = line.quotedAuthorIsSelf === true || line.quoted?.fromSelf === true;
-    const text = rewriteInlineImageTags(line.text, options.imageNumbers, options.gifFrames, messages);
+    const text = rewriteInlineImageTags(line.text, options.imageNumbers, options.gifFrames, options.sameSentByRef, messages);
     // 背景行只陈述事实：不带 @/回复标签（流水没存这些字段），合集在入站记账时
     // 已折叠成短标记（forward_collapsed），不渲染附加段。
     slots.push({
@@ -631,7 +649,11 @@ export function withContext(
   // 列表后附加段（decisions §5.9）：先全部引用原文，再合集附件（自带合集在前、
   // 被引合集在后）；最近合集补展开与图片段由宿主（flushBurst）接在最后。
   for (const slot of ordered) {
-    if (slot.model.quoted) parts.push(renderQuotedOriginal(slot.model.quoted, messages, options.imageNumbers, options.gifFrames));
+    if (slot.model.quoted) {
+      parts.push(
+        renderQuotedOriginal(slot.model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+      );
+    }
   }
   for (const slot of ordered) {
     if (slot.model.forward) parts.push(renderForwardAttachment(slot.model.forward, messages));

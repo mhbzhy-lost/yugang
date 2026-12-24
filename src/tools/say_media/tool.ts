@@ -10,7 +10,9 @@
 import { relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { resolveOutboundTarget, validateOutbound } from "../../egress/policy.ts";
-import { ledgerOf, recordMemeSent } from "../../egress/ledger.ts";
+import { ledgerOf, recordMemeSent, recordSentImage } from "../../egress/ledger.ts";
+import { computeImageFingerprint } from "../../media/image-fingerprint.ts";
+import { loadMemeIndex } from "../../media/meme-store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
@@ -110,11 +112,31 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
       recordRoundQuoteSent(convKey, round, claimedTarget);
       const memesDir = resolve(limits.mediaRoot, "memes");
       const fullMedia = resolve(target.root, rawMedia);
+      let memeCaption: string | undefined;
       if (target.root === resolve(limits.mediaRoot) && fullMedia.startsWith(memesDir + sep)) {
         const relFile = relative(memesDir, fullMedia);
         if (relFile && !relFile.startsWith("..")) {
           recordMemeSent(convKey, relFile, ts);
+          try {
+            memeCaption = loadMemeIndex(limits.mediaRoot).entries.find((e) => e.file === relFile)?.caption;
+          } catch {
+            // 索引读取失败仅省略 caption
+          }
         }
+      }
+      try {
+        const fp = await computeImageFingerprint(target.real);
+        if (fp) {
+          recordSentImage(convKey, {
+            file: rawMedia,
+            ...(memeCaption ? { caption: memeCaption } : {}),
+            fingerprint: fp,
+            at: ts,
+            source: "media",
+          });
+        }
+      } catch {
+        // 指纹记录 fail-open，绝不阻断发送回执
       }
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },

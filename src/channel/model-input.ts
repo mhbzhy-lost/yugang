@@ -147,10 +147,54 @@ export function groupTitleText(raw: string): string {
   return [...cleaned].slice(0, GROUP_TITLE_MAX_LENGTH).join("");
 }
 
+export interface SameAsSentMeta {
+  caption?: string;
+}
+
+function sanitizeSameAsSentCaption(raw: string | undefined): string {
+  if (!raw) return "";
+  return neutralizeSpoofedHostTags(sanitizeExternalText(raw, { maxLen: 80 }))
+    .replace(/\[/g, "［")
+    .replace(/\]/g, "］")
+    .trim();
+}
+
+/** 非 inline（纯文本 / `/关看图`）模式的图片标签：未命中同图保持 `[图片 ref]`；命中附加同图注记。 */
+export function plainImageTagOf(ref: string, messages: MessageTable, sameAsSent?: SameAsSentMeta): string {
+  if (!sameAsSent) return renderTemplate(messages["quoted_image"] ?? "[图片 {{ref}}]", { ref });
+  const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
+  if (caption) {
+    return renderTemplate(
+      messages["image_plain_same_as_sent_tag"] ?? "[图片 {{ref}} ·与你刚才发的同图：「{{caption}}」]",
+      { ref, caption },
+    );
+  }
+  return renderTemplate(
+    messages["image_plain_same_as_sent_tag_plain"] ?? "[图片 {{ref}} ·与你刚才发的同图]",
+    { ref },
+  );
+}
+
 /** inline 模式的图片编号标签（[图片#N inbound/…]）：始终带路径——模型可直接把路径
  * 填给 draw / draw_remote 等要图片引用的工具，不需要为此再 look。 */
-export function imageTagOf(n: number, ref: string, messages: MessageTable): string {
-  return renderTemplate(messages["image_tag"] ?? "[图片#{{n}} {{ref}}]", { n: String(n), ref });
+export function imageTagOf(
+  n: number,
+  ref: string,
+  messages: MessageTable,
+  sameAsSent?: SameAsSentMeta,
+): string {
+  if (!sameAsSent) return renderTemplate(messages["image_tag"] ?? "[图片#{{n}} {{ref}}]", { n: String(n), ref });
+  const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
+  if (caption) {
+    return renderTemplate(
+      messages["image_same_as_sent_tag"] ?? "[图片#{{n}} {{ref}} ·与你刚才发的同图：「{{caption}}」]",
+      { n: String(n), ref, caption },
+    );
+  }
+  return renderTemplate(
+    messages["image_same_as_sent_tag_plain"] ?? "[图片#{{n}} {{ref}} ·与你刚才发的同图]",
+    { n: String(n), ref },
+  );
 }
 
 /** inline 模式的压缩图标签（[图片#N 压缩图]），按编号跟在 image block 之后。 */
@@ -167,12 +211,31 @@ export function gifCompressedTagOf(n: number, frames: number, messages: MessageT
 }
 
 /** inline 模式的 GIF 编号标签（带帧数后缀）：与 gifCompressedTagOf 共用编号。 */
-export function gifTagOf(n: number, ref: string, frames: number, messages: MessageTable): string {
-  return renderTemplate(messages["image_gif_tag"] ?? "[图片#{{n}} {{ref}} ·GIF{{frames}}f]", {
-    n: String(n),
-    ref,
-    frames: String(frames),
-  });
+export function gifTagOf(
+  n: number,
+  ref: string,
+  frames: number,
+  messages: MessageTable,
+  sameAsSent?: SameAsSentMeta,
+): string {
+  if (!sameAsSent) {
+    return renderTemplate(messages["image_gif_tag"] ?? "[图片#{{n}} {{ref}} ·GIF{{frames}}f]", {
+      n: String(n),
+      ref,
+      frames: String(frames),
+    });
+  }
+  const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
+  if (caption) {
+    return renderTemplate(
+      messages["image_gif_same_as_sent_tag"] ?? "[图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图：「{{caption}}」]",
+      { n: String(n), ref, frames: String(frames), caption },
+    );
+  }
+  return renderTemplate(
+    messages["image_gif_same_as_sent_tag_plain"] ?? "[图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图]",
+    { n: String(n), ref, frames: String(frames) },
+  );
 }
 
 /** `[m:id]` 锚点：没有真实 id 就不渲染，不伪造。 */
@@ -314,6 +377,7 @@ export function renderQuotedOriginal(
   messages: MessageTable,
   imageNumbers?: ReadonlyMap<string, number>,
   gifFrames?: ReadonlyMap<string, number>,
+  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
 ): string {
   const who = person(quoted.nickname, quoted.userId);
   // 被引消息 id 与正文行 [m:id] 同一清洗（协议原值不可信）
@@ -328,10 +392,11 @@ export function renderQuotedOriginal(
   // 防御：旧库 / 外部夹具可能缺 images（videos 同样可选），缺失时按无图渲染而不是抛错
   const images = (quoted.images ?? [])
     .map((ref) => {
+      const same = sameSentByRef?.get(ref);
       const n = imageNumbers?.get(ref);
-      if (n === undefined) return renderTemplate(messages["quoted_image"] ?? "[图片 {{ref}}]", { ref });
+      if (n === undefined) return plainImageTagOf(ref, messages, same);
       const frames = gifFrames?.get(ref);
-      return frames !== undefined ? gifTagOf(n, ref, frames, messages) : imageTagOf(n, ref, messages);
+      return frames !== undefined ? gifTagOf(n, ref, frames, messages, same) : imageTagOf(n, ref, messages, same);
     })
     .join(" ");
   const videos = (quoted.videos ?? [])

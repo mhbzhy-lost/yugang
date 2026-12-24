@@ -11,6 +11,11 @@ import {
   isSameImage,
 } from "../src/media/image-fingerprint.ts";
 import { matchRecentSentImage, recordSentImage } from "../src/egress/ledger.ts";
+import { gifTagOf, imageTagOf, plainImageTagOf } from "../src/channel/model-input.ts";
+import { hasCommentaryText } from "../src/qq/round-input.ts";
+import { planRoundImages } from "../src/qq/round-images.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { PROMPT_ROOT } from "../src/paths.ts";
 
 async function makePatternPng(opts: { rgba?: boolean; seed: number }): Promise<Buffer> {
   const width = 128;
@@ -180,5 +185,107 @@ describe("ledger recentSentImages", () => {
     }
     assert.equal(matchRecentSentImage(convC, fp1, now + 100), undefined);
     assert.equal(matchRecentSentImage(convC, fp2, now + 100)?.file, "memes/new-19.png");
+  });
+});
+
+describe("same-as-sent tags and round-images", () => {
+  it("renders same-as-sent tags with fullwidth brackets and clean commentary stripping", () => {
+    const messages = loadPrompts(PROMPT_ROOT).messages;
+
+    assert.equal(imageTagOf(1, "inbound/a.png", messages), "[图片#1 inbound/a.png]");
+    assert.equal(gifTagOf(2, "inbound/b.gif", 4, messages), "[图片#2 inbound/b.gif ·动图4帧]");
+    assert.equal(plainImageTagOf("inbound/c.png", messages), "[图片 inbound/c.png]");
+
+    const tagged = imageTagOf(1, "inbound/a.png", messages, { caption: "熊猫头[无语]捂脸" });
+    assert.equal(tagged, "[图片#1 inbound/a.png ·与你刚才发的同图：「熊猫头［无语］捂脸」]");
+    assert.equal(hasCommentaryText(tagged), false);
+
+    const gifTagged = gifTagOf(2, "inbound/b.gif", 4, messages, { caption: "狗头[笑哭]" });
+    assert.equal(gifTagged, "[图片#2 inbound/b.gif ·动图4帧 ·与你刚才发的同图：「狗头［笑哭］」]");
+    assert.equal(hasCommentaryText(gifTagged), false);
+
+    const plainTagged = plainImageTagOf("inbound/c.png", messages, { caption: "黑猫[盯]" });
+    assert.equal(plainTagged, "[图片 inbound/c.png ·与你刚才发的同图：「黑猫［盯］」]");
+    assert.equal(hasCommentaryText(plainTagged), false);
+
+    assert.equal(imageTagOf(1, "inbound/a.png", messages, {}), "[图片#1 inbound/a.png ·与你刚才发的同图]");
+    assert.equal(gifTagOf(2, "inbound/b.gif", 4, messages, {}), "[图片#2 inbound/b.gif ·动图4帧 ·与你刚才发的同图]");
+    assert.equal(plainImageTagOf("inbound/c.png", messages, {}), "[图片 inbound/c.png ·与你刚才发的同图]");
+  });
+
+  it("annotates matching inbound images in both inline and non-inline planRoundImages modes", async () => {
+    const messages = loadPrompts(PROMPT_ROOT).messages;
+    const dir = mkdtempSync(join(tmpdir(), "yugang-same-sent-"));
+    try {
+      const inboundDir = join(dir, "inbound");
+      await sharp({
+        create: { width: 64, height: 64, channels: 3, background: { r: 20, g: 30, b: 40 } },
+      })
+        .png()
+        .toFile(join(dir, "dummy.png"));
+      const { mkdirSync } = await import("node:fs");
+      mkdirSync(inboundDir, { recursive: true });
+      const png = await makePatternPng({ rgba: true, seed: 1 });
+      const imgPath = join(inboundDir, "repeat.png");
+      writeFileSync(imgPath, png);
+
+      const fp = await computeImageFingerprint(png);
+      assert.ok(fp);
+      const convId = "9002001";
+      recordSentImage(convId, {
+        file: "memes/repeat.png",
+        caption: "震惊[猫猫]",
+        fingerprint: fp,
+        at: Date.now(),
+        source: "meme",
+      });
+
+      const matchSameSent = async (realPath: string) => {
+        const hit = matchRecentSentImage(convId, await computeImageFingerprintCached(realPath));
+        return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
+      };
+
+      const burst = [
+        {
+          userId: 123,
+          nickname: "群友",
+          text: "[图片 inbound/repeat.png]",
+          at: Date.now(),
+          mentionsBot: false,
+          replyIds: [],
+        },
+      ];
+
+      const inlinePlan = await planRoundImages(
+        { images: [{ ref: "inbound/repeat.png", path: imgPath }] } as never,
+        burst,
+        dir,
+        true,
+        messages,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        matchSameSent,
+      );
+      assert.ok(inlinePlan.messages[0]!.text.includes("·与你刚才发的同图：「震惊［猫猫］」"));
+
+      const plainPlan = await planRoundImages(
+        { images: [{ ref: "inbound/repeat.png", path: imgPath }] } as never,
+        burst,
+        dir,
+        false,
+        messages,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        matchSameSent,
+      );
+      assert.ok(plainPlan.messages[0]!.text.includes("·与你刚才发的同图：「震惊［猫猫］」"));
+      assert.equal(plainPlan.sameSentByRef.get("inbound/repeat.png")?.caption, "震惊[猫猫]");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

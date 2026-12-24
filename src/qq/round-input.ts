@@ -14,6 +14,7 @@ import {
   type MessageTable,
   type ModelMessage,
   type QuotedMessage,
+  type SameAsSentMeta,
 } from "./model-input.ts";
 
 export interface OpenMessage {
@@ -43,6 +44,7 @@ export function renderOpenQuotedText(
   messages: MessageTable,
   imageNumbers?: ReadonlyMap<string, number>,
   gifFrames?: ReadonlyMap<string, number>,
+  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
 ): string {
   const seen = new Set<string>();
   const lines: string[] = [];
@@ -51,7 +53,7 @@ export function renderOpenQuotedText(
     const id = String(item.quoted.id);
     if (seen.has(id)) continue;
     seen.add(id);
-    lines.push(renderQuotedOriginal(item.quoted, messages, imageNumbers, gifFrames));
+    lines.push(renderQuotedOriginal(item.quoted, messages, imageNumbers, gifFrames, sameSentByRef));
   }
   return lines.join("\n");
 }

@@ -177,6 +177,10 @@ subagent_result_files_delivered_hint: \n这次任务产出的文件（压缩包�
 # 引用原文里的图走同一套：inline 时渲染 [图片#N inbound/…]（answer 轮与开窗批共用），
 # 否则保留 [图片 inbound/…] 供 look。
 image_tag: [图片#{{n}} {{ref}}]
+image_same_as_sent_tag: [图片#{{n}} {{ref}} ·与你刚才发的同图：「{{caption}}」]
+image_same_as_sent_tag_plain: [图片#{{n}} {{ref}} ·与你刚才发的同图]
+image_plain_same_as_sent_tag: [图片 {{ref}} ·与你刚才发的同图：「{{caption}}」]
+image_plain_same_as_sent_tag_plain: [图片 {{ref}} ·与你刚才发的同图]
 image_compressed_tag: [图片#{{n}} 压缩图]
 quoted_image: [图片 {{ref}}]
 image_look_hint: [本轮要求] 使用 look 工具读取消息中的图片。
@@ -189,6 +193,8 @@ image_look_hint: [本轮要求] 使用 look 工具读取消息中的图片。
 # 缺省 false = 不主动提醒；它不是派单闸——群友收本轮图、主人扫待收目录与能不能派 dispatch_meme_ingest 无关。
 # 收录走异步派单 dispatch_meme_ingest（Clean 多轮表情包管理子代理，2026-12-17 Wave 1），不再直调 meme_add。
 image_gif_tag: [图片#{{n}} {{ref}} ·动图{{frames}}帧]
+image_gif_same_as_sent_tag: [图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图：「{{caption}}」]
+image_gif_same_as_sent_tag_plain: [图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图]
 image_gif_compressed_tag: [图片#{{n}} 压缩图 ·动图{{frames}}帧按时间顺序，同一张GIF]
 image_gif_collect_hint: 值得收就派dispatch_meme_ingest收它（refs填这条路径），不值得就不收
 
