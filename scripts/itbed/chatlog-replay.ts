@@ -37,6 +37,7 @@ export const REPLAY_DEFAULT_BEATS = 15;
 export const REPLAY_DEFAULT_GAP_SECONDS = 120;
 export const REPLAY_DEFAULT_GROUP = "659976571";
 export const REPLAY_DEFAULT_EXCLUDE = "大肥鱼|怀特|阿蓝|能工智人";
+export const REPLAY_DEFAULT_BEAT_TIMEOUT_MS = 180_000;
 const STYLE_SAMPLE_MAX_CODEPOINTS = 200;
 
 export interface ReplayArgs {
@@ -57,6 +58,7 @@ export interface ReplayArgs {
   readonly usdRate: number;
   readonly prices?: string;
   readonly keepSandbox?: boolean;
+  readonly beatTimeoutMs: number;
 }
 
 export class ReplayHelp extends Error {
@@ -89,6 +91,7 @@ export function replayUsage(): string {
   --no-mock-all-tools      别名：--tool-default real
   --usd-rate <R>           美元→人民币汇率（缺省 ${REPLAY_DEFAULT_USD_RATE}）
   --prices <path>          单价覆盖 JSON
+  --beat-timeout-ms <N>    单拍注入 + 冲刷超时毫秒（缺省 ${REPLAY_DEFAULT_BEAT_TIMEOUT_MS}；超时的拍记为 error 并继续出报告）
   --keep-sandbox           保留 sandbox 目录
   --help                   打印本说明`;
 }
@@ -115,6 +118,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let usdRate: number | undefined;
   let prices: string | undefined;
   let keepSandbox = false;
+  let beatTimeoutMs: number | undefined;
   const seen = new Set<string>();
 
   for (let i = 0; i < args.length; i++) {
@@ -198,6 +202,12 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
       case "--keep-sandbox":
         keepSandbox = true;
         break;
+      case "--beat-timeout-ms": {
+        const raw = Number(takeValue());
+        if (!Number.isInteger(raw) || raw < 1_000 || raw > 3_600_000) throw new Error(`--beat-timeout-ms 必须是 1000..3600000 的整数，收到：${raw}`);
+        beatTimeoutMs = raw;
+        break;
+      }
       case "--help":
       case "-h":
         throw new ReplayHelp();
@@ -234,6 +244,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     usdRate: usdRate ?? REPLAY_DEFAULT_USD_RATE,
     ...(prices !== undefined ? { prices } : {}),
     keepSandbox,
+    beatTimeoutMs: beatTimeoutMs ?? REPLAY_DEFAULT_BEAT_TIMEOUT_MS,
   };
 }
 
@@ -330,6 +341,31 @@ export function groupOfFileName(path: string): string | undefined {
 export function chatKeyOfGroup(group: string): string {
   const base = group.includes("#") ? group.slice(0, group.indexOf("#")) : group;
   return /^\d+$/.test(base) ? `qq:group:${base}` : base;
+}
+
+function groupOfChatKey(chat: string): string | undefined {
+  const base = chat.includes("#") ? chat.slice(0, chat.indexOf("#")) : chat;
+  const match = /^(?:qq:group:)?(\d{5,})$/.exec(base);
+  return match?.[1];
+}
+
+/**
+ * 缺省 --group 时推断群号：只有 --input 本身是文件才从它的文件名取；
+ * 目录（如按日目录 /tmp/20251220）绝不把目录名 / 纯日期文件名当群号，改从首个非日期文件名、再从首条合法入站记录的 chat 推断。
+ */
+export function inferReplayGroupId(input: string, files: readonly string[], lines: readonly ReplayChatlogLine[]): string | undefined {
+  const fromName = (file: string): string | undefined => (/^\d{4}-?\d{2}-?\d{2}(?:[-_.].*)?$/.test(basename(file).replace(/\.jsonl$/i, "")) ? undefined : groupOfFileName(file));
+  if (existsSync(input) && statSync(input).isFile()) return fromName(input);
+  for (const file of files) {
+    const hit = fromName(file);
+    if (hit !== undefined) return hit;
+  }
+  for (const line of lines) {
+    if (line.kind !== "in") continue;
+    const hit = groupOfChatKey(line.chat);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
 }
 
 export interface ReplayMessage {
@@ -806,7 +842,9 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
 
   const inputPath = resolve(args.input);
   const { lines, files, badLines } = loadChatlogLines(inputPath);
-  const groupIdStr = args.group !== REPLAY_DEFAULT_GROUP ? args.group : (groupOfFileName(inputPath) ?? args.group);
+  const groupIdStr = args.group !== REPLAY_DEFAULT_GROUP
+    ? args.group
+    : (inferReplayGroupId(inputPath, files, lines) ?? args.group);
   const groupId = Number(groupIdStr) || Number(REPLAY_DEFAULT_GROUP);
   const chatKey = chatKeyOfGroup(groupIdStr);
   const beats = buildReplayBeatsFromChatlog(lines, {
@@ -948,6 +986,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       await postClock(wallAt);
       outOffset = outboundSize(ready.outbound);
 
+      let flushBody: { status?: string; outcome?: { seq: number; status: string; spokeCount: number; silentTag: boolean; assistantCalls: number; error?: string }; error?: string };
+      try {
       const expectedIds: string[] = [];
       for (const msg of beat.messages) {
         const id = await injectMsg(buildInjectPayload(groupId, msg, ready.ports.napcat, stagedMedia));
@@ -958,13 +998,26 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         method: "POST",
         headers: ctrlHeaders,
         body: JSON.stringify({ chatKey, expectMessageIds: expectedIds, waitMs: 10_000 }),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(args.beatTimeoutMs),
       });
-      const flushBody = (await flushRes.json()) as {
-        status?: string;
-        outcome?: { seq: number; status: string; spokeCount: number; silentTag: boolean; assistantCalls: number };
-        error?: string;
-      };
+      flushBody = (await flushRes.json()) as typeof flushBody;
+      } catch (err) {
+        // 单拍超时 / 失败不中止整场：记为 error 拍，继续跑完并照常落盘报告
+        const error = `注入/冲刷失败：${err instanceof Error ? err.message : String(err)}`;
+        console.error(`[replay-chatlog] 拍 ${beat.index} ${error}`);
+        runs.push({
+          beat,
+          statusLabel: "失败",
+          styleHint: undefined,
+          spoken: [],
+          spokeCount: 0,
+          reactedCount: 0,
+          silentTag: false,
+          status: "error",
+          error,
+        });
+        continue;
+      }
       await awaitIdle(60_000);
 
       const delta = readNewOutboundLines(ready.outbound, outOffset);
@@ -973,16 +1026,17 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       const outcome = flushBody.outcome;
       const silentTag = outcome?.silentTag === true;
       const status = outcome?.status ?? flushBody.status ?? "unknown";
+      const error = outcome?.error ?? flushBody.error;
       runs.push({
         beat,
-        statusLabel: status === "done" ? "完成" : status,
+        statusLabel: status === "done" ? "完成" : (status === "error" ? "失败" : status),
         styleHint: undefined,
         spoken: parsedOut.spoken,
         spokeCount: parsedOut.spokeCount,
         reactedCount: parsedOut.reactedCount,
         silentTag,
         status,
-        ...(flushBody.error ? { error: flushBody.error } : {}),
+        ...(error ? { error } : {}),
       });
       const peerTexts = beat.messages.map((m) => m.text);
       for (const text of validStyleTexts(parsedOut.spoken)) {

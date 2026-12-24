@@ -437,6 +437,8 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       // 无条件推进 lastTickAt：dt 封顶防休眠跳跃 / 解忙首 tick 一次性累满；首 tick dt=0 只建相位
       const dt = state.lastTickAt === undefined ? 0 : Math.min(Math.max(0, at - state.lastTickAt), maxTickDtMs);
       state.lastTickAt = at;
+      // 手动拍模式（离线回放）：既不自动出自由拍，也绝不推进静默自主计时开门——自主 browse 轮只能由回放脚本显式触发
+      if (deps.manualBeats) continue;
       let flushed = false;
       if (!deps.manualBeats && state.lastBeatAt !== undefined && at - state.lastBeatAt >= freeMsOf(cfg)) flushed = freeBeat(chatKey, state, at, cfg);
       if (!flushed) tickIdle(chatKey, state, at, dt, cfg);

@@ -52,6 +52,8 @@ interface RigOptions {
   /** 拍末尾静默防硬切注入：静默阈值 / 顺延硬上限（毫秒）；缺省走状态机缺省（8s / 20s，受拍长封顶）。 */
   settleMs?: number;
   maxSettleDelayMs?: number;
+  /** 手动拍模式（离线回放）：tick 既不出自由拍也不开自主门。 */
+  manualBeats?: boolean;
 }
 
 const IDLE_OFF: EngageTickConfig = { freeSeconds: 60, freeBrowsePerHour: 0, freeBatchMax: 50 };
@@ -68,6 +70,7 @@ function rig(options: RigOptions = {}): Rig {
   const engage = createEngageNext({
     groups: () => [GROUP],
     busy: options.busy ?? (() => false),
+    ...(options.manualBeats !== undefined ? { manualBeats: options.manualBeats } : {}),
     ...(options.yieldTo !== undefined ? { yieldTo: options.yieldTo } : {}),
     onShard: (chatKey, items) => {
       submits.push({ chatKey, items });
@@ -519,6 +522,19 @@ test("按群拍长驱动状态机：byGroup 群按覆盖拍长提交，其它群
 });
 
 // ─── 静默计时驱动的自主门（freeBrowsePerHour：按小时期望次数 + ±30% 抖动，无欠账） ───
+
+test("手动拍模式（manualBeats=true）：freeBrowsePerHour=12 时跳钟既不触发 onShard 也不触发 onFreeIdle（F-225f54263294）", () => {
+  const r = rig({ config: { freeSeconds: 60, freeBrowsePerHour: 12, freeBatchMax: 50 }, random: () => 0, manualBeats: true });
+  phase(r);
+  r.engage.collectShard(GROUP, shardItem(1));
+  // 12/h → 下界 2.6 分钟；跳 3 小时远超拍长与自主门间隔
+  r.clock.advance(3 * 60 * 60_000);
+  assert.equal(r.submits.length, 0, "手动拍模式绝不自动出自由拍");
+  assert.equal(r.idles.length, 0, "手动拍模式绝不自动开自主门");
+  assert.equal(r.randomCalls(), 0, "不采样自主门间隔");
+  assert.equal(r.engage.videoBrowseGateOf(GROUP), undefined, "无浏览门");
+  r.stop();
+});
 
 test("抖动区间与解耦拍长：freeBrowsePerHour=4 → 间隔 10.5 / 15 / 19.5 分钟，不被 600s 拍长拖慢", () => {
   for (const [r0, minutes] of [[0, 10.5], [0.5, 15], [1, 19.5]] as const) {

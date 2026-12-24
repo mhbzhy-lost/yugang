@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,14 @@ import {
   renderReplayUsageSection,
   resolveReplayModelRef,
 } from "../scripts/itbed/replay-pricing.ts";
-import { parseReplayArgs, renderReplayReport } from "../scripts/itbed/chatlog-replay.ts";
+import {
+  groupOfFileName,
+  inferReplayGroupId,
+  listChatlogFiles,
+  loadChatlogLines,
+  parseReplayArgs,
+  renderReplayReport,
+} from "../scripts/itbed/chatlog-replay.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -176,6 +183,41 @@ test("CLI: --tool-default / --mock-tools / --real-tools / aliases / --model / --
   assert.equal(parseReplayArgs([...base, "--mock-all-tools"]).toolDefault, "mock");
   assert.throws(() => parseReplayArgs([...base, "--usd-rate", "-1"]), /--usd-rate 必须是正数/);
   assert.throws(() => parseReplayArgs([...base, "--tool-default", "mock", "--mock-tools", "say_words", "--real-tools", "say_words"]), /冲突/);
+  assert.equal(dflt.beatTimeoutMs, 180_000, "--beat-timeout-ms 缺省 180s");
+  assert.equal(parseReplayArgs([...base, "--beat-timeout-ms", "30000"]).beatTimeoutMs, 30_000);
+  assert.throws(() => parseReplayArgs([...base, "--beat-timeout-ms", "0"]), /--beat-timeout-ms 必须是/);
+  assert.throws(() => parseReplayArgs([...base, "--beat-timeout-ms", "1.5"]), /--beat-timeout-ms 必须是/);
+});
+
+test("缺省 --group：按日目录名 / 纯日期文件名绝不被当成群号，改从文件名或首条入站记录 chat 推断（F-542a4c24e9eb）", () => {
+  const root = mkdtempSync(join(tmpdir(), "yugang-replay-group-"));
+  try {
+    const line = (chat: string, at: number) => `${JSON.stringify({ at, chat, from: "1", nickname: "甲", text: "你好", kind: "in", msgId: String(at) })}\n`;
+    const dayDir = join(root, "20251220");
+    mkdirSync(dayDir);
+    writeFileSync(join(dayDir, "20251220.jsonl"), line("qq:group:123456", 1));
+    const loaded = loadChatlogLines(dayDir);
+    assert.equal(inferReplayGroupId(dayDir, listChatlogFiles(dayDir), loaded.lines), "123456", "日目录 + 日文件名 → 从入站记录 chat 推断");
+    assert.equal(groupOfFileName(join(dayDir, "20251220.jsonl")), "20251220", "旧 helper 单独调用仍按文件名取（目录场景不再用它）");
+
+    const namedDir = join(root, "20251221");
+    mkdirSync(namedDir);
+    writeFileSync(join(namedDir, "group_659976571_20251221.jsonl"), line("qq:group:659976571", 1));
+    const named = loadChatlogLines(namedDir);
+    assert.equal(inferReplayGroupId(namedDir, listChatlogFiles(namedDir), named.lines), "659976571", "非日期文件名优先");
+
+    const single = join(root, "group_888888_20251222.jsonl");
+    writeFileSync(single, line("qq:group:777777", 1));
+    assert.equal(inferReplayGroupId(single, [single], []), "888888", "--input 是文件时仍从文件名取");
+
+    const unknownDir = join(root, "20991220");
+    mkdirSync(unknownDir);
+    writeFileSync(join(unknownDir, "20991220.jsonl"), `${JSON.stringify({ at: 1, chat: "weixin:group:x", from: "1", nickname: "甲", text: "你好", kind: "in" })}\n`);
+    const unknown = loadChatlogLines(unknownDir);
+    assert.equal(inferReplayGroupId(unknownDir, listChatlogFiles(unknownDir), unknown.lines), undefined, "取不到返回 undefined 由调用方回落缺省群号");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Token/Cost summary and report sections", () => {

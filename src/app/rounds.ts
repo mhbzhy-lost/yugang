@@ -12,7 +12,7 @@ import {
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
-import { replayNow } from "./replay-hooks.ts";
+import { isReplayModeAllowed, redactReplayText, replayNow } from "./replay-hooks.ts";
 import type { ReplayRoundOutcome } from "./replay-control.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival } from "../channel/types.ts";
@@ -701,7 +701,22 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
      */
     let roundStatus: "done" | "aborted" | "error" = "error";
     const reactBefore = ledgerOf(convKey).lastReact;
-    const beforeCtxCount = await conv.context(ctx).then((v) => v.entries.length).catch(() => 0);
+    // 回放观测用：本轮起点的上下文条数（仅离线回放模式读取，生产零开销；读不到保持 undefined，绝不兜底为 0 把整段历史当成本轮增量）
+    const beforeCtxCount = isReplayModeAllowed()
+      ? await conv.context(ctx).then((v) => v.entries.length).catch(() => undefined)
+      : undefined;
+    /** 失败 / 熔断 / 异常轮同样登记 outcome（供回放控制面如实回报，不再被误记为「沉默」）。 */
+    const recordOutcome = (status: string, error?: string): void => {
+      outcomeSeq += 1;
+      lastOutcomeByChat.set(chatKey, {
+        seq: outcomeSeq,
+        status,
+        spokeCount: spokenTexts.length,
+        silentTag: false,
+        assistantCalls: 0,
+        ...(error !== undefined ? { error } : {}),
+      });
+    };
     try {
       await absorbSecrets(conv);
 
@@ -1159,6 +1174,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         } else {
           console.log(`[鱼缸] ${chatKey} 失败轮换页未执行：${compacted.reason ?? "skipped"} entries=${compacted.entries ?? "-"} chars=${compacted.chars ?? "-"} tokens=${compacted.tokens ?? "-"}`);
         }
+        recordOutcome(settled.status, redactReplayText(why));
         return settled.status;
       }
 
@@ -1179,8 +1195,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         console.log(`[鱼缸] ${chatKey} +${delta.total} tokens / ${delta.cost}`);
       }
 
-      const afterCtxView = await conv.context(ctx).catch(() => undefined);
-      const addedEntries = afterCtxView ? afterCtxView.entries.slice(beforeCtxCount) : [];
+      const afterCtxView = beforeCtxCount === undefined ? undefined : await conv.context(ctx).catch(() => undefined);
+      const addedEntries = afterCtxView && beforeCtxCount !== undefined ? afterCtxView.entries.slice(beforeCtxCount) : [];
       let assistantCalls = 0;
       let silentTag = false;
       for (const entry of addedEntries) {
@@ -1208,6 +1224,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
       }
       return settled.status;
+    } catch (err) {
+      recordOutcome(roundStatus, redactReplayText(err instanceof Error ? err.message : String(err)));
+      throw err;
     } finally {
       releaseTrackedInFlight();
       releaseActiveSubmit();

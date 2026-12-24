@@ -234,13 +234,20 @@ describe("replay-pricing", () => {
     );
     writeFileSync(
       join(varDir, "usage", "2026-12-24", "usage.jsonl"),
-      `${JSON.stringify({ key: "qq:group:1", delta: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, total: 15, cost: 0 } })}\n`,
+      // 真实扁平格式（src/records/usage.ts write）+ 兼容的旧 { key, delta } 形状各一条
+      `${JSON.stringify({ at: 1_769_568_000_000, day: "2026-12-24", chat: "qq:group:1", conv: "c1", input: 100, output: 20, cacheRead: 30, cacheWrite: 0, total: 150, cost: 0.5 })}\n` +
+        `${JSON.stringify({ key: "qq:group:2", delta: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, total: 15, cost: 0 } })}\n` +
+        `${JSON.stringify({ at: 1_769_568_000_001, day: "2026-12-24", chat: "qq:group:1", input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2, cost: 0 })}\n` +
+        `not-json\n`,
     );
     try {
       const calls = readToolCallLog(logPath);
       assert.equal(calls.length, 2);
       const totals = readSandboxUsageTotals(varDir);
-      assert.equal(totals.total.total, 15);
+      assert.equal(totals.total.total, 167, "扁平记录与旧形状记录都计入总量");
+      assert.equal(totals.total.cacheRead, 30);
+      assert.equal(totals.byChat["qq:group:1"]?.total, 152, "扁平记录按 chat 聚合");
+      assert.equal(totals.byChat["qq:group:2"]?.total, 15, "旧 { key, delta } 记录按 key 聚合");
       const md = renderReplayUsageSection({ summary, toolCalls: calls, policyLabel: "default=mock" });
       assert.match(md, /Token 与等效开支/);
       assert.match(md, /say_words：1 次/);

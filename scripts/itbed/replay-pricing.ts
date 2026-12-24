@@ -132,12 +132,22 @@ export function readSandboxUsageTotals(sandboxVarDir: string): { total: UsageSna
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        const rec = JSON.parse(trimmed) as { key?: string; delta?: Partial<UsageSnapshot> };
-        if (!rec.delta) continue;
-        total = addUsage(total, rec.delta);
-        if (rec.key) {
-          byChat[rec.key] = addUsage(byChat[rec.key] ?? emptyUsage(), rec.delta);
+        // 真实格式（src/records/usage.ts write）：{ at, day, chat, input, output, cacheRead, cacheWrite, total, cost, conv? }
+        // 兼容旧回放沙盒的 { key, delta } 形状。
+        const rec = JSON.parse(trimmed) as Record<string, unknown>;
+        let key: string | undefined;
+        let delta: Partial<UsageSnapshot> | undefined;
+        if (typeof rec.delta === "object" && rec.delta !== null) {
+          key = typeof rec.key === "string" ? rec.key : undefined;
+          delta = rec.delta as Partial<UsageSnapshot>;
+        } else if (typeof rec.input === "number") {
+          key = typeof rec.chat === "string" ? rec.chat : (typeof rec.key === "string" ? rec.key : undefined);
+          delta = rec as Partial<UsageSnapshot>;
+        } else {
+          continue;
         }
+        total = addUsage(total, delta);
+        if (key) byChat[key] = addUsage(byChat[key] ?? emptyUsage(), delta);
       } catch {
         // skip malformed line
       }

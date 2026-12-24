@@ -444,6 +444,17 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
   // A) 无兜底群 "999"（byGroup["999"].fallbacks.main = []）：model_error 仍跑 3 次并触发末次强制换页
   state.modelCircuit.reset();
   const conv999 = await runtime.conversationFor("qq:group:999");
+  // F-1c5128ce045b：统计本轮 conv.context 调用次数
+  const origContext999 = conv999.context.bind(conv999);
+  /** 仅统计 submitRound 自身帧发起的读取（换页等其它链路读上下文不算）。 */
+  let contextReadsDuring999 = 0;
+  t.after(() => {
+    conv999.context = origContext999;
+  });
+  conv999.context = ((...a: Parameters<typeof origContext999>) => {
+    if (/\bat submitRound \(/.test(new Error().stack ?? "")) contextReadsDuring999 += 1;
+    return origContext999(...a);
+  }) as typeof conv999.context;
   let calls999 = 0;
   let compactPromptSeen = false;
   const origStream = state.models.streamSimple;
@@ -470,6 +481,16 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
   assert.equal(status999, "unanswered");
   assert.equal(calls999, 3, "无兜底群应保持 MAX_MODEL_ATTEMPTS = 3");
   assert.equal(compactPromptSeen, true, "无兜底群第 3 次尝试应跑强制换页");
+  // 生产模式（YUGANG_CONTAINER=1 → isReplayModeAllowed=false）submitRound 自身绝不为回放观测读 conv.context
+  assert.equal(contextReadsDuring999, 0, "生产模式每轮不得为回放观测调用 conv.context");
+  // F-d28a4c1a56de：失败 / 熔断轮同样登记 outcome 且带脱敏原因，不再被回放记成「沉默」
+  const outcome999 = runtime.lastRoundOutcomeOf("qq:group:999");
+  assert.ok(outcome999, "失败轮应登记 outcome");
+  assert.equal(outcome999.status, status999);
+  assert.equal(outcome999.spokeCount, 0);
+  assert.equal(outcome999.silentTag, false);
+  assert.equal(outcome999.assistantCalls, 0);
+  assert.match(outcome999.error ?? "", /model_error|unanswered/, "outcome.error 带失败原因");
 
   // B) 并发 @ 轮（wasBusyOnEntry === true）：跳过 setConversationModel 与 half-open 探针，token 栈互不误删
   state.modelCircuit.reset();

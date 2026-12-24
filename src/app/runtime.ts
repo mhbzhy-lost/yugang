@@ -169,6 +169,7 @@ const roundEngine = createRoundEngine({
 // 群 / 好友撤回 → 轮引擎同步剔除流水与跳拍队列里的该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
 state.setRecallScrubHook(roundEngine.scrubRecalledMessage);
 export const { submitRound, flushBurst } = roundEngine;
+export const lastRoundOutcomeOf = roundEngine.lastRoundOutcomeOf;
 export const isConversationBusy = roundEngine.isConversationBusy;
 export const roundView = roundEngine.roundView;
 

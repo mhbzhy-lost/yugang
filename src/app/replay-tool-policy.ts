@@ -112,7 +112,7 @@ export function mockToolResult(name: string, args: unknown, seq: number): string
       return `[B站视频卡片] 模拟视频标题（离线回放 mock，未真正观看）\n热评：\n- 模拟热评一条\n画面（按时间点）：\n- 00:03 模拟画面描述`;
     case "screenshot_messages": {
       const count = Math.max(1, Number((args as { count?: unknown } | null | undefined)?.count) || 12);
-      return `截图已生成（${count} 条消息）：ref=screenshots/mock-${seq}.png。请用 say_media 带上这个 ref 发出去。[离线回放 mock]`;
+      return `截图已生成（${count} 条消息），已直接发到群里，不用再调 say_media。[离线回放 mock]`;
     }
     case "say_voice":
       return "语音已发送（离线回放 mock，未真正合成）。";
