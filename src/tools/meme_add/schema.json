@@ -8,7 +8,7 @@
       },
       "caption": {
         "type": "string",
-        "description": "一句话说清这张图想表达什么（不是画面描述，是它的梗/用途）"
+        "description": "1–80 字语用卡片：按「画面与图上原字｜发图语用（谁对谁、什么语气）」写"
       },
       "tags": {
         "type": "array",

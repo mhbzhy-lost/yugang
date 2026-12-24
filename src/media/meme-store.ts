@@ -201,7 +201,7 @@ export function dedupeMemeTags(tags: readonly string[]): string[] {
 }
 
 /** caption 与单个 tag 的落库长度上限（按码点计）。 */
-export const MEME_CAPTION_MAX = 60;
+export const MEME_CAPTION_MAX = 80;
 export const MEME_TAG_MAX = 24;
 
 const URL_RE = /(?:https?:\/\/|www\.)\S+/gi;

@@ -28,7 +28,7 @@
   "dispatch_meme_ingest_mood_missing": "mood 不能为空：填一个一级情绪词，或「按标签」配 tags",
   "dispatch_meme_ingest_search_empty": "库里没找到匹配的表情",
   "dispatch_meme_ingest_add_ref": "这张图不在本次任务可收的范围里：{{ref}}",
-  "dispatch_meme_ingest_add_caption": "描述不合适：写 1–60 字，说清图里是什么、什么情绪、什么时候用",
+  "dispatch_meme_ingest_add_caption": "描述不合适：写 1–80 字，按「画面与图上原字｜发图语用（谁对谁、什么语气）」写",
   "dispatch_meme_ingest_add_tags": "标签不合适：给 1–8 个，至少一个是一级情绪词",
   "dispatch_meme_ingest_add_no_mood": "标签里至少要有一个一级情绪词：{{moods}}",
   "dispatch_meme_ingest_add_done": "已入库：{{file}}｜{{caption}}｜{{tags}}",

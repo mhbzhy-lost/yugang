@@ -22,7 +22,7 @@ import { extname, relative, resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
-import { addMeme, dedupeMemeTags } from "../../media/meme-store.ts";
+import { addMeme, dedupeMemeTags, MEME_CAPTION_MAX } from "../../media/meme-store.ts";
 import { DEFAULT_LIMITS } from "../../egress/policy.ts";
 import { memeImportHas, memeImportLooked } from "../meme_import/shared.ts";
 import { renderTemplate } from "../../prompt/index.ts";
@@ -89,7 +89,7 @@ export function createMemeAddTool(manifest: ToolManifest, deps: ToolPackageDeps)
         }
       }
 
-      const caption = args.caption.trim().slice(0, 60);
+      const caption = args.caption.trim().slice(0, MEME_CAPTION_MAX);
       if (!caption) throw new Error(deps.prompts.messages["meme_add_caption"] ?? "meme_add_caption");
       const tags = dedupeMemeTags(args.tags).slice(0, 8);
       if (tags.length === 0) throw new Error(deps.prompts.messages["meme_add_caption"] ?? "meme_add_caption");

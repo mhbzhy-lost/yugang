@@ -68,7 +68,7 @@
     },
     {
       "name": "meme_add",
-      "description": "把一张图收进表情库。ref 必须是任务里列出的可收图片路径；caption 写 1–60 字（图里是什么、什么情绪、什么时候用）；tags 给 1–8 个且至少一个一级情绪词。库里已有同一张图时不会重复入库，回执会带出已有的 file / 描述 / 标签——要改就用 meme_update",
+      "description": "把一张图收进表情库。ref 必须是任务里列出的可收图片路径；caption 写 1–80 字语用卡片（按「画面与图上原字｜发图语用（谁对谁、什么语气）」写）；tags 给 1–8 个且至少一个一级情绪词。库里已有同一张图时不会重复入库，回执会带出已有的 file / 描述 / 标签——要改就用 meme_update",
       "parameters": {
         "type": "object",
         "properties": {
@@ -78,7 +78,7 @@
           },
           "caption": {
             "type": "string",
-            "description": "描述，1–60 字"
+            "description": "语用卡片描述，1–80 字：画面与图上原字｜发图语用（谁对谁、什么语气）"
           },
           "tags": {
             "type": "array",
@@ -104,7 +104,7 @@
           },
           "caption": {
             "type": "string",
-            "description": "可选：新描述，1–60 字"
+            "description": "可选：新描述，1–80 字：画面与图上原字｜发图语用（谁对谁、什么语气）"
           },
           "tags": {
             "type": "array",
