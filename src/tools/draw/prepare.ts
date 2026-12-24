@@ -99,6 +99,7 @@ export interface BuildDrawGraphRuntime {
 const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
   single: "单人从零画",
   fast: "快速",
+  chat: "聊图极速",
   ref: "改图",
   multi: "双人同框",
 };

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { configure, type Conversation, type ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
-import { isPrivateChatKey } from "../channel/address.ts";
+import { baseChatKey, isPrivateChatKey } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import { ChatsDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
@@ -21,6 +21,8 @@ export interface AdminCommandDeps {
   /** 人设图所在根目录（personas/<人格>.png，相对引用，无 media/ 层）。 */
   mediaRoot: string;
   setLookDisabled: (disabled: boolean) => void;
+  /** 可选：切换当前会话的 10s 聊图极速模式（已归一化为 baseChatKey），返回切换后的状态。 */
+  toggleChatDraw?: (chatKey: string) => boolean;
   /** 会话在途或正在换页：/压缩 以 busy_reply 拒绝，避免并发压坏活跃页。 */
   conversationBusy: (convId: ConversationId) => boolean;
   /** 强制换页当前会话（无视阈值）；换页内部已按会话串行排班。 */

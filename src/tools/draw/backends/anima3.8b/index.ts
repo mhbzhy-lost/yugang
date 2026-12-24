@@ -30,6 +30,7 @@ import { buildRegionalMultiGraph, type RegionalMultiDeps } from "./regional-mult
 export { calcRemoteFaceMaxArea, isMultiSubjectPrompt, joinPromptSegments, normalizeAnimaPrompt };
 
 export interface Anima38bTemplates {
+  readonly singleChat: Graph;
   readonly singleFast: Graph;
   readonly single: Graph;
   readonly singleHd: Graph;
@@ -38,12 +39,20 @@ export interface Anima38bTemplates {
   readonly multiHd: Graph;
 }
 
+const SINGLE_CHAT_TEMPLATE = JSON.parse(readFileSync(new URL("./single-chat.json", import.meta.url)).toString("utf8")) as Graph;
 const SINGLE_FAST_TEMPLATE = JSON.parse(readFileSync(new URL("./single-fast.json", import.meta.url)).toString("utf8")) as Graph;
 const SINGLE_TEMPLATE = JSON.parse(readFileSync(new URL("./single.json", import.meta.url)).toString("utf8")) as Graph;
 const SINGLE_HD_TEMPLATE = JSON.parse(readFileSync(new URL("./single-hd.json", import.meta.url)).toString("utf8")) as Graph;
 const MULTI_FAST_TEMPLATE = JSON.parse(readFileSync(new URL("./multi-fast.json", import.meta.url)).toString("utf8")) as Graph;
 const MULTI_TEMPLATE = JSON.parse(readFileSync(new URL("./multi.json", import.meta.url)).toString("utf8")) as Graph;
 const MULTI_HD_TEMPLATE = JSON.parse(readFileSync(new URL("./multi-hd.json", import.meta.url)).toString("utf8")) as Graph;
+
+const SINGLE_CHAT_CONTRACT: ReadonlyArray<readonly [string, string]> = [
+  ["1", "UNETLoader"], ["2", "CLIPLoader"], ["3", "VAELoader"],
+  ["4", "CLIPTextEncode"], ["5", "CLIPTextEncode"], ["6", "EmptySD3LatentImage"],
+  ["7", "KSampler"], ["43", "VAEDecode"], ["9", "PreviewImage"],
+  ["101", "HaDeSAnimaAttentionGuidance"], ["901", "PatchSageAttention"], ["902", "AnimaFirstBlockCache"],
+];
 
 const SINGLE_FAST_CONTRACT: ReadonlyArray<readonly [string, string]> = [
   ["1", "UNETLoader"], ["901", "PatchSageAttention"], ["902", "AnimaFirstBlockCache"], ["101", "HaDeSAnimaAttentionGuidance"],
@@ -166,6 +175,7 @@ export function validateAnima38bAccelInvariants(graph: Graph): void {
 
 export function validateAnima38bTemplates(
   templates: Anima38bTemplates = {
+    singleChat: SINGLE_CHAT_TEMPLATE,
     singleFast: SINGLE_FAST_TEMPLATE,
     single: SINGLE_TEMPLATE,
     singleHd: SINGLE_HD_TEMPLATE,
@@ -176,6 +186,7 @@ export function validateAnima38bTemplates(
   expectedUnet = "DeltaMix 3.8B V8.safetensors",
 ): void {
   const checks: ReadonlyArray<readonly [string, Graph, ReadonlyArray<readonly [string, string]>]> = [
+    ["single-chat", templates.singleChat, SINGLE_CHAT_CONTRACT],
     ["single-fast", templates.singleFast, SINGLE_FAST_CONTRACT],
     ["single", templates.single, SINGLE_CONTRACT],
     ["single-hd", templates.singleHd, SINGLE_HD_CONTRACT],
@@ -192,6 +203,7 @@ export function validateAnima38bTemplates(
     }
     validateAnima38bAccelInvariants(g);
   }
+  if (templates.singleChat["72"]) throw new Error("draw single-chat workflow contract mismatch: must not have Stage 2a node 72");
   if (templates.singleHd[FIRST_BLOCK_CACHE_NODE_ID]) throw new Error("draw single-hd workflow contract mismatch: must not have 902");
   if (templates.multi[FIRST_BLOCK_CACHE_NODE_ID]) throw new Error("draw multi workflow contract mismatch: must not have 902");
   if (templates.multiHd[FIRST_BLOCK_CACHE_NODE_ID]) throw new Error("draw multi-hd workflow contract mismatch: must not have 902");
@@ -246,6 +258,49 @@ interface DirectBuildInput {
   readonly ref?: { readonly strength: number; readonly inputName?: string };
   readonly modelFile?: string;
   readonly promptProfile?: DrawPromptProfile;
+}
+
+/** chat 单阶段极速注入器：克隆 single-chat.json，保留 901+902(fast)+101+可选 93 Role LoRA，零 Stage 2a。 */
+function buildChatGraph(args: DirectBuildInput): Graph {
+  const graph = structuredClone(SINGLE_CHAT_TEMPLATE);
+  if (args.modelFile) graph["1"].inputs.unet_name = args.modelFile;
+
+  let modelOut: Link = [FIRST_BLOCK_CACHE_NODE_ID, 0];
+  let clipOut: Link = ["2", 0];
+  if (args.role?.lora) {
+    assertValidAnimaLora(args.role.lora.file, args.role.lora.weight, "invalid draw role lora");
+    graph["93"] = createAnimaLoraNode(modelOut, clipOut, args.role.lora.file, args.role.lora.weight);
+    modelOut = ["93", 0];
+    clipOut = ["93", 1];
+  }
+  graph["101"].inputs.model = modelOut;
+  graph["7"].inputs.model = ["101", 0];
+  for (const id of ["4", "5"]) graph[id].inputs.clip = clipOut;
+
+  graph["7"].inputs.seed = args.seed ?? randomBytes(4).readUInt32BE();
+  if (args.cfg !== undefined) graph["7"].inputs.cfg = args.cfg;
+  const [fastW, fastH] = fitFastBaseSize(args.width ?? 1200, args.height ?? 1600, FAST_TARGET_PIXELS);
+  graph["6"].inputs.width = fastW;
+  graph["6"].inputs.height = fastH;
+
+  const stripScoreTags = args.promptProfile?.stripScoreTags;
+  const inject = args.role?.inject ? escapeInjected(normalizeTagForm(stripRoleSubjectTags(args.role.inject))) : "";
+  const promptText = normalizeAnimaPrompt(args.prompt, { stripScoreTags });
+  const body = isMultiSubjectPrompt(promptText)
+    ? insertRoleAfterSubjectCount(promptText, inject)
+    : joinPromptSegments([promptText, inject]);
+  graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [body], {
+    stripScoreTags,
+    prefixOverride: args.promptProfile?.qualityPrefix,
+    suffixOverride: args.promptProfile?.styleSuffix,
+    beforeSuffix: [args.pos],
+  });
+  graph["5"].inputs.text = renderNegativeTemplate(String(graph["5"].inputs.text), {
+    overrideBase: args.promptProfile?.negativeBaseline,
+    neg: args.neg,
+    stripScoreTags,
+  });
+  return graph;
 }
 
 /** fast 与 ref 注入器：克隆 single-fast.json；非 fast 删 902 回连 901（ref 38 步，直出兼容路径恢复 40 步），可选挂 HD 尾节点。 */
@@ -465,6 +520,7 @@ function validateAnima38bAccelSelfCheck(): void {
   const cases: readonly { readonly req: DrawBuildRequest; readonly expectCache: AnimaFbCacheProfile | undefined }[] = [
     { req: { ...base, mode: "single", fast: false }, expectCache: "single" },
     { req: { ...base, mode: "single", fast: false, hd: true }, expectCache: undefined },
+    { req: { ...base, mode: "chat", fast: true, hd: false }, expectCache: "fast" },
     { req: { ...base, mode: "fast", fast: true }, expectCache: "fast" },
     { req: { ...base, mode: "ref", fast: false, refInputName }, expectCache: undefined },
     { req: { ...base, mode: "ref", fast: true, refInputName }, expectCache: "fast" },
@@ -493,7 +549,7 @@ export const anima38bBackend: DrawBackend = {
   defaultModelFile: "DeltaMix 3.8B V8.safetensors",
   ratioSizes: ANIMA38B_RATIO_SIZES,
   capabilities: {
-    modes: { single: true, fast: true, ref: true, multi: true },
+    modes: { single: true, fast: true, chat: true, ref: true, multi: true },
     hd: true,
     styleModes: ["single", "fast", "ref"],
     framing: true,
@@ -561,6 +617,28 @@ export const anima38bBackend: DrawBackend = {
               refine: ["22", "27"],
               ...(request.hd ? { detail: ["96"] } : {}),
             },
+      };
+    }
+    if (request.mode === "chat") {
+      return {
+        graph: buildChatGraph({
+          prompt: request.layoutPrompt?.trim() ? request.layoutPrompt.trim() : request.prompt,
+          width: request.width,
+          height: request.height,
+          fast: true,
+          hd: false,
+          seed: request.seed,
+          role: request.role,
+          pos: request.pos,
+          neg: request.neg,
+          modelFile,
+          promptProfile: request.promptProfile,
+        }),
+        outputNode: "9",
+        outputType: "temp",
+        deadline: 10_000,
+        workingVariant: "draw_fast",
+        stageNodes: undefined,
       };
     }
     if (request.mode === "fast") {

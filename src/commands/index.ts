@@ -87,7 +87,7 @@ import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { ScreenshotConfig } from "../fish-config.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
-import { isGroupChatKey, isMasterUserOn, isPrivateChatKey, platformOfChatKey, type MasterMap } from "../channel/address.ts";
+import { baseChatKey, isGroupChatKey, isMasterUserOn, isPrivateChatKey, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import {
   codingCommandAllowed,
@@ -112,8 +112,10 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   master: string | MasterMap;
   /** DRAW_GROUPS 白名单群号：非主人仅在这些群可用 /draw。 */
   drawGroups: ReadonlySet<string>;
-  /** 可选：判定一个私聊 chatKey 是否在非主人好友白名单内（热配置现读，仅放行 /help、/new、/人格）。 */
+  /** 可选：判定一个私聊 chatKey 是否在非主人好友白名单内（热配置现读，放行 /help、/new、/人格、/chat-draw）。 */
   isFriendPrivate?: (chatKey: string) => boolean;
+  /** 可选：允许非主人群友发 `/chat-draw` 开关聊图模式的白名单 QQ 群号集合（热配置现读；缺省空集 = 仅主人可用）。 */
+  chatDrawAllowedGroups?: () => ReadonlySet<string>;
   /** 可选：允许非主人在群内触发 `/help` 的白名单群集合（通常同 .env GROUPS；缺省仅主人可用）。 */
   helpGroups?: ReadonlySet<string>;
   /** 可选：`/help` 非主人冷却表与秒数覆盖（测试注入用，生产默认共享表 + 30 秒）。 */
@@ -445,6 +447,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
         ehGroups: deps.ehGroups ?? EMPTY_GROUPS,
         avscanGroups: deps.avscanGroups ?? EMPTY_GROUPS,
         codingGroups: deps.codingGroups ?? EMPTY_GROUPS,
+        chatDrawGroups: deps.chatDrawAllowedGroups?.() ?? EMPTY_GROUPS,
       };
       if (!helpCommandAllowed(helpCtx)) return null;
       // 非主人触发 `/help` 受会话级冷却约束（主人豁免），冷却内静默不刷屏
@@ -469,6 +472,30 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
         quoteForce: true,
         at: Date.now(),
         key: `cmd-help:${msg.messageId ?? Date.now()}`,
+      });
+      await deps.drainLoop();
+      return text;
+    }
+
+    // ②f-2 `/chat-draw` 聊图极速模式状态切换：主人任意会话、白名单好友私聊、或 chatDraw.allowedGroups 白名单群放行；
+    //   其余非主人一律静默 null（不 scrub、不写配置）。
+    if (/^\/chat-draw$/i.test(msg.text.trim())) {
+      const allowed =
+        isMaster
+        || (isPrivateChatKey(msg.chatKey) && deps.isFriendPrivate?.(msg.chatKey) === true)
+        || (isGroupChatKey(msg.chatKey) && msg.groupId !== undefined && deps.chatDrawAllowedGroups?.().has(String(msg.groupId)) === true);
+      if (!allowed) return null;
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      const conv = await deps.conversationFor(msg.chatKey);
+      const enabled = deps.toggleChatDraw?.(baseChatKey(msg.chatKey)) === true;
+      const text = (enabled ? fish.prompts.messages["cmd_chat_draw_on"] : fish.prompts.messages["cmd_chat_draw_off"]) ?? "";
+      await fish.enqueue(conv.id, {
+        items: [text],
+        quote: true,
+        quoteId: msg.messageId,
+        quoteForce: true,
+        at: Date.now(),
+        key: `cmd:${msg.messageId ?? Date.now()}`,
       });
       await deps.drainLoop();
       return text;

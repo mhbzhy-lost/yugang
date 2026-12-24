@@ -1,6 +1,6 @@
 import type { DrawStageNodeMap, Graph } from "../engine.ts";
 
-export type DrawMode = "single" | "fast" | "ref" | "multi";
+export type DrawMode = "single" | "fast" | "chat" | "ref" | "multi";
 export type DrawMultiLayout = "left_right" | "top_bottom" | "foreground_background";
 export type DrawMultiFraming = "normal" | "wide" | "very_wide";
 /** 双人整体水平落位 5 档阶梯：left ↔ center_left ↔ center ↔ center_right ↔ right */
@@ -33,7 +33,7 @@ export interface DrawMultiPart {
 
 export interface DrawCapabilities {
   /** 每个模式是否有对应 workflow：false 时工具层在提交前直接明确拒绝，不做隐式降级 */
-  readonly modes: Readonly<Record<DrawMode, boolean>>;
+  readonly modes: Readonly<Record<Exclude<DrawMode, "chat">, boolean> & { readonly chat?: boolean }>;
   readonly hd: boolean;
   /** 是否支持角色卡 + 风格锚点多图参考管线（仅 anima3.8b-wan 为 true） */
   readonly characterCards?: boolean;

@@ -237,8 +237,27 @@ export interface RoundEngineDeps {
   notifyIdle?: (chatKey: string) => void;
   /** 本会话在途异步任务的尾段（[在途任务]…，已清洗；无在途返回空串），拼在当轮 user 尾部、不进 system。 */
   inflightHint?: (chatKey: string) => string;
+  /** 本会话是否已启用聊图极速模式且本地就绪无在途画图（用于注入当轮 user 尾注）。 */
+  chatDrawReadyOf?: (chatKey: string) => boolean;
   /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
   noteActivity?: (chatKey: string) => void;
+}
+
+export function appendChatDrawRoundHint(
+  content: string,
+  opts: {
+    enabled: boolean;
+    isGroup: boolean;
+    isSubagentResult: boolean;
+    messages: Readonly<Record<string, string>>;
+  },
+): string {
+  if (!opts.enabled || opts.isSubagentResult) return content;
+  const hint = opts.isGroup
+    ? opts.messages["chat_draw_group_hint"]
+    : opts.messages["chat_draw_private_hint"];
+  if (!hint) return content;
+  return `${content}\n\n${hint}`;
 }
 
 export interface RoundEngine {
@@ -472,6 +491,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     enrichRound,
     notifyIdle,
     inflightHint,
+    chatDrawReadyOf,
     noteActivity,
   } = deps;
 
@@ -710,6 +730,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 在途异步任务轻感知（[在途任务]…）：拼在身份锚点之后、只进当轮 user 尾段（保护前缀缓存），任何轮型都叠（回注轮自身也能看到其它在途任务）
       const inflightTail = inflightHint?.(chatKey) ?? "";
       if (inflightTail) content = `${content}\n\n${inflightTail}`;
+      content = appendChatDrawRoundHint(content, {
+        enabled: chatDrawReadyOf?.(chatKey) === true,
+        isGroup,
+        isSubagentResult,
+        messages: fish.prompts.messages,
+      });
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 

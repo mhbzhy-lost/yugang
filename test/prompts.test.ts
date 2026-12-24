@@ -42,6 +42,8 @@ const AGENT_FILES = [
   "local-draw/look-tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
+  "local-draw/chat-system.md",
+  "local-draw/chat-tool.json",
   "browser/system.md",
   "browser/tools.json",
   "news/system.md",

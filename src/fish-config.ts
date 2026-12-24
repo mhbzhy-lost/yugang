@@ -11,11 +11,12 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonAtomic } from "./lib/fs.ts";
 import { checkNewsTopics, NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig } from "./news-config.ts";
 export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig };
 
 import { FISH_CONFIG_PATH } from "./paths.ts";
-import { parseChatAddress } from "./channel/address.ts";
+import { baseChatKey, parseChatAddress } from "./channel/address.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
 import { arr, bool, compile, int, map, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -370,6 +371,22 @@ export const DEFAULT_CODING_CONFIG: CodingConfig = Object.freeze<CodingConfig>({
   defaultTheme: "dark",
 });
 
+/**
+ * 聊图极速模式热配置（2026-12-24）：按 baseChatKey 开启 10 秒本地单阶段出图伴随模式。
+ * 凭据不在这里，块内出现凭据样键名整块拒绝。
+ */
+export interface ChatDrawConfig {
+  /** 开启聊图模式的 baseChatKey 列表（不含 #人格 后缀，如 qq:group:123456 / qq:private:789012）。 */
+  readonly enabledChats: readonly string[];
+  /** 允许非主人群友发 `/chat-draw` 开关本群聊图模式的 QQ 群号白名单（纯数字字符串数组，默认 []）。 */
+  readonly allowedGroups: readonly string[];
+}
+
+export const CHAT_DRAW_DEFAULTS: ChatDrawConfig = Object.freeze<ChatDrawConfig>({
+  enabledChats: Object.freeze([]),
+  allowedGroups: Object.freeze([]),
+});
+
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
@@ -433,6 +450,8 @@ export interface FishConfig {
   screenshot: ScreenshotConfig;
   /** `/coding` 直通助手热配置：总开关、非主人冷却、闲置自动开新帖与卡片缺省主题；模型在 models.coding，凭据不在这里。 */
   coding: CodingConfig;
+  /** 聊图极速模式热配置：按 baseChatKey 开关，缺省 []（全关）。 */
+  chatDraw: ChatDrawConfig;
   /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
   browserEnabled: boolean;
   /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
@@ -1219,6 +1238,169 @@ export const checkCodingBlock: (raw: unknown) => FieldCheck<CodingConfig> = chec
   scanCredentials: true,
 });
 
+function mergeChatDraw(override: Partial<ChatDrawConfig> | undefined): ChatDrawConfig {
+  if (override === undefined) return CHAT_DRAW_DEFAULTS;
+  const enabledChats = override.enabledChats ?? CHAT_DRAW_DEFAULTS.enabledChats;
+  const allowedGroups = override.allowedGroups ?? CHAT_DRAW_DEFAULTS.allowedGroups;
+  return Object.freeze<ChatDrawConfig>({
+    enabledChats: Object.freeze([...enabledChats]),
+    allowedGroups: Object.freeze([...allowedGroups]),
+  });
+}
+
+function checkChatDrawAllowedGroups(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是纯数字群号字符串数组，已回默认`);
+    return { valid: false };
+  }
+  if (raw.length === 0) return { valid: true, value: [] };
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  const itemProblems: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      itemProblems.push(`${prefix} 含非字符串项（${String(item)}），已忽略`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!/^\d{5,15}$/.test(trimmed)) {
+      itemProblems.push(`${prefix} 含非法群号「${item}」，已忽略`);
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      valid.push(trimmed);
+    }
+  }
+  problems.push(...itemProblems);
+  if (valid.length === 0) {
+    problems.push(`${prefix} 全部项非法，已回默认`);
+    return { valid: false };
+  }
+  return { valid: true, value: valid };
+}
+
+function checkChatDrawEnabledChats(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是 baseChatKey 字符串数组，已回默认`);
+    return { valid: false };
+  }
+  if (raw.length === 0) return { valid: true, value: [] };
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  const itemProblems: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      itemProblems.push(`${prefix} 含非字符串项（${String(item)}），已忽略`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.includes("#") || parseChatAddress(trimmed) === undefined) {
+      itemProblems.push(`${prefix} 含非法 chatKey「${item}」（不含 #人格 后缀），已忽略`);
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      valid.push(trimmed);
+    }
+  }
+  problems.push(...itemProblems);
+  if (valid.length === 0) {
+    problems.push(`${prefix} 全部项非法，已回默认`);
+    return { valid: false };
+  }
+  return { valid: true, value: valid };
+}
+
+export const checkChatDrawBlock: (raw: unknown) => FieldCheck<ChatDrawConfig> = checkSoftObjectBlock<ChatDrawConfig, ChatDrawConfig>("chatDraw", {
+  enabledChats: { schema: arr(str()), reason: "chatDraw.enabledChats 必须是 baseChatKey 字符串数组，已回默认" },
+  allowedGroups: { schema: arr(str()), reason: "chatDraw.allowedGroups 必须是纯数字群号字符串数组，已回默认" },
+}, {
+  finalize: mergeChatDraw,
+  requireAtLeastOne: {
+    emptyReason: "chatDraw 至少要有一个合法字段（enabledChats / allowedGroups）",
+    withProblemsPrefix: "chatDraw 至少要有一个合法字段",
+  },
+  scanCredentials: true,
+  customFields: {
+    enabledChats: checkChatDrawEnabledChats,
+    allowedGroups: checkChatDrawAllowedGroups,
+  },
+});
+
+export function isChatDrawGroupAllowed(
+  config: ChatDrawConfig | undefined,
+  groupId: string | number | undefined,
+): boolean {
+  if (!config || groupId === undefined || groupId === null) return false;
+  const normalized = String(groupId).trim();
+  return normalized.length > 0 && config.allowedGroups.includes(normalized);
+}
+
+export function isChatDrawEnabled(config: ChatDrawConfig | undefined, chatKey: string | undefined): boolean {
+  if (!config || !chatKey) return false;
+  const trimmed = chatKey.trim();
+  if (!trimmed) return false;
+  const base = baseChatKey(trimmed);
+  return config.enabledChats.includes(base);
+}
+
+export function setChatDrawEnabledInConfig(filePath: string, chatKey: string, enabled: boolean): ChatDrawConfig {
+  const normalized = baseChatKey(chatKey.trim());
+  if (!normalized || parseChatAddress(normalized) === undefined) {
+    throw new Error(`invalid chatKey for chatDraw: ${chatKey}`);
+  }
+  let doc: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    if (!isPlainObject(parsed)) throw new Error("fish.config.json top-level must be a plain object");
+    doc = parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+  }
+  const existingBlock = isPlainObject(doc["chatDraw"]) ? doc["chatDraw"] : {};
+  const existingList = Array.isArray(existingBlock["enabledChats"])
+    ? existingBlock["enabledChats"].filter((item): item is string => typeof item === "string")
+    : [];
+  const nextSet = new Set(
+    existingList
+      .map((item) => item.trim())
+      .filter((item) => item && !item.includes("#") && parseChatAddress(item) !== undefined),
+  );
+  if (enabled) nextSet.add(normalized);
+  else nextSet.delete(normalized);
+  const nextBlock = { ...existingBlock, enabledChats: [...nextSet] };
+  const checked = checkChatDrawBlock(nextBlock);
+  if (!checked.ok) throw new Error(checked.reason);
+  const nextDoc = { ...doc, chatDraw: checked.value };
+  writeJsonAtomic(filePath, nextDoc, { indent: 2, trailingNewline: true });
+  return checked.value;
+}
+
+/** 原子切换单个会话的 chatDraw 开关（直接读盘后翻转），返回切换后的状态与最新配置。 */
+export function toggleChatDrawInConfig(
+  filePath: string,
+  chatKey: string,
+): { readonly enabled: boolean; readonly config: ChatDrawConfig } {
+  const normalized = baseChatKey(chatKey.trim());
+  if (!normalized || parseChatAddress(normalized) === undefined) {
+    throw new Error(`invalid chatKey for chatDraw: ${chatKey}`);
+  }
+  let currentlyEnabled = false;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    if (!isPlainObject(parsed)) throw new Error("fish.config.json top-level must be a plain object");
+    const block = isPlainObject(parsed["chatDraw"]) ? parsed["chatDraw"] : {};
+    const list = Array.isArray(block["enabledChats"]) ? block["enabledChats"] : [];
+    currentlyEnabled = list.some((item) => typeof item === "string" && item.trim() === normalized);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+  }
+  const nextEnabled = !currentlyEnabled;
+  const config = setChatDrawEnabledInConfig(filePath, normalized, nextEnabled);
+  return { enabled: nextEnabled, config };
+}
+
 /**
  * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
  * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。
@@ -1253,6 +1435,8 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "screenshot", effect: "hot", check: checkScreenshotBlock },
   // coding：/coding 直通助手总开关、非主人冷却、闲置自动开新帖与卡片缺省主题，热生效
   { name: "coding", effect: "hot", check: checkCodingBlock },
+  // chatDraw：聊图极速模式按会话开关，热生效
+  { name: "chatDraw", effect: "hot", check: checkChatDrawBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
@@ -1327,6 +1511,7 @@ const DEFAULTS: FishConfig = {
   asr: ASR_DEFAULTS,
   screenshot: SCREENSHOT_DEFAULTS,
   coding: DEFAULT_CODING_CONFIG,
+  chatDraw: CHAT_DRAW_DEFAULTS,
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
@@ -1363,6 +1548,7 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     slang: fromFile.slang ?? SLANG_DEFAULTS,
     screenshot: fromFile.screenshot ?? SCREENSHOT_DEFAULTS,
     coding: fromFile.coding ?? DEFAULT_CODING_CONFIG,
+    chatDraw: fromFile.chatDraw ?? CHAT_DRAW_DEFAULTS,
   };
 
   // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget

@@ -28,7 +28,8 @@ import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from 
 import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
-import { parseChatAddress } from "../../channel/address.ts";
+import { isPrivateChatKey, parseChatAddress } from "../../channel/address.ts";
+import { isMasterPrivateConversation } from "../../tools/fs-shared.ts";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
@@ -44,6 +45,7 @@ import {
   type DrawSubagentResult,
 } from "./index.ts";
 import { DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES, probeDrawChannels } from "./tools.ts";
+import { CHAT_DRAW_TIMEOUT_MS, runChatDrawFastPath } from "./chat-fast-path.ts";
 import { snapshotDispatchContextEnvelope } from "../context-envelope.ts";
 
 export { DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES, type DrawDispatchMode } from "./tools.ts";
@@ -92,6 +94,14 @@ export interface DispatchDrawExtraDeps {
   onDrawJobSettled?: (event: DrawJobSettledEvent) => void;
   /** agents/ 根目录；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
+  /** 按 chatKey 判定是否启用 10s 聊图极速模式。 */
+  chatDrawEnabledOf?: (chatKey: string) => boolean;
+  /** 解析会话当前人格名，供聊图模式自动匹配角色 LoRA。 */
+  personaOfChat?: (chatKey: string, conversationId: string) => string | undefined;
+  /** 本地无审查规划 LLM 端点（loopback HTTP）。 */
+  localDrawLlmUrl?: string;
+  /** 聊图极速模式端到端硬超时（毫秒，缺省 10_000）。 */
+  chatDrawTimeoutMs?: number;
 }
 
 export type DispatchDrawDeps = ToolPackageDeps & DispatchDrawExtraDeps;
@@ -207,9 +217,86 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
       const round = live?.run?.inputs?.[0];
       if (round === undefined) throw new Error(say("draw_dispatch_round_missing"));
 
-      // 3. 投递能力与热开关
+      // 3. 投递能力与会话归属（fail-closed）
       const deliver = deps.deliverOutbound;
       if (!deliver) throw new Error(say("draw_dispatch_unconfigured"));
+      const chatKey = deps.chatKeyOf?.(convKey);
+      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) {
+        const text = say(CHAT_UNKNOWN_KEY);
+        throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
+      }
+
+      // 3b. 聊图极速模式分支（仅纯文生图 auto/local 且无参考图走 10s 本地极速路径，全程静默 settle "none"；
+      //     显式带 refs 改图或 mode=gif/remote/qwen 仍走标准画师链路，避免静默丢弃用户参数）
+      if (deps.chatDrawEnabledOf?.(chatKey) === true && refs.length === 0 && (mode === "auto" || mode === "local")) {
+        if (
+          (deps.drawEnabled?.() ?? true) === false
+          || !deps.comfyUrl
+          || !deps.localDrawLlmUrl
+        ) {
+          throw new Error(say("draw_dispatch_unavailable"));
+        }
+        const chatTimeoutMs = deps.chatDrawTimeoutMs ?? CHAT_DRAW_TIMEOUT_MS;
+        let handle: ReturnType<typeof coordinator.enqueue>;
+        try {
+          handle = coordinator.enqueue({
+            chatKey,
+            kind: DRAW_SUBAGENT_KIND,
+            brief: prompt.slice(0, BRIEF_MAX),
+            timeoutMs: chatTimeoutMs + 5_000,
+          });
+        } catch (error) {
+          if (error instanceof AsyncJobBusyError) {
+            throw new Error(say(error.reason === "slot_busy" ? "draw_dispatch_inflight" : "draw_dispatch_group_busy"));
+          }
+          if (error instanceof AsyncJobsStoppedError) throw new Error(say("draw_dispatch_stopped"));
+          throw error;
+        }
+        const jobId = handle.jobId;
+        const llmUrl = deps.localDrawLlmUrl;
+        const persona = deps.personaOfChat?.(chatKey, convKey);
+        void (async () => {
+          const fastResult = await runChatDrawFastPath({
+            conversationId: convKey,
+            deliverConversationId: api.conversationId as ConversationId,
+            ...(deps.activeConversationIdOf ? { resolveDeliverConversationId: () => deps.activeConversationIdOf!(chatKey) } : {}),
+            chatKey,
+            jobId,
+            prompt,
+            ...(persona ? { persona } : {}),
+            ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+            signal: handle.signal,
+            deps,
+            localDrawLlmUrl: llmUrl,
+            deliverOutbound: deliver,
+            timeoutMs: chatTimeoutMs,
+          });
+          try {
+            await handle.settle(fastResult.outcome, "none");
+          } finally {
+            try {
+              deps.onDrawJobSettled?.({
+                conversationId: convKey,
+                jobId,
+                status: fastResult.status === "delivered" ? "delivered" : fastResult.status === "skipped" ? "aborted" : "failed",
+                delivered: fastResult.delivered,
+                ...(fastResult.status === "failed" && fastResult.reason ? { failure: fastResult.reason } : {}),
+              });
+            } catch {
+              // 观察回调异常不影响收尾
+            }
+          }
+        })().catch((error: unknown) => {
+          console.error(`[fish] chat-draw job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+        });
+        return { output: [{ type: "text", text: say("draw_dispatch_chat_accepted") }] };
+      }
+
+      // 3c. 好友白名单私聊硬闸：仅允许走上方 /chat-draw 极速通道；未开启聊图或传 refs / 非本地模式时一律拒掉，防白嫖常规画师
+      if (isPrivateChatKey(chatKey) && !isMasterPrivateConversation(deps, convKey)) {
+        throw new Error(say("draw_dispatch_chat_draw_only"));
+      }
+
       const availability = probeDrawChannels(deps, convKey);
       if (mode !== "auto" && !availability[CHANNEL_OF_MODE[mode]]) throw new Error(say("draw_dispatch_mode_unavailable", { mode }));
       if (mode === "auto" && !(availability.local || availability.remote || availability.gif)) throw new Error(say("draw_dispatch_unavailable"));
@@ -225,14 +312,6 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
       };
 
       // 6. 并发槽：同群同 kind 单飞；停机后拒绝
-      // 6. 并发槽：同群同 kind 单飞；停机后拒绝。会话归属必须解析出合法三段式 chatKey（platform:kind:id）：
-      //    未登记会话 / 宿主未注入 / 解析器吐回裸 conversationId 一律 fail-closed 拒单——回退裸 conversationId 进协调器，
-      //    回注阶段会按它新建幽灵群会话
-      const chatKey = deps.chatKeyOf?.(convKey);
-      if (typeof chatKey !== "string" || parseChatAddress(chatKey) === undefined) {
-        const text = say(CHAT_UNKNOWN_KEY);
-        throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
-      }
       // 宿主上下文信封（本轮引用原文 + 近期原话）必须在同步阶段抓取（原轮收尾后轮级登记即清空）
       const contextEnvelope = snapshotDispatchContextEnvelope({
         chatKey,

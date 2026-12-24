@@ -4,7 +4,7 @@
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
 import { join } from "node:path";
-import { AGENTS_ROOT, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
+import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { CodingSessionStore } from "../coding/session-store.ts";
@@ -12,7 +12,7 @@ import type { CodingHostDeps } from "../coding/host.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
-import { engageSettingsOf } from "../fish-config.ts";
+import { engageSettingsOf, isChatDrawEnabled, toggleChatDrawInConfig } from "../fish-config.ts";
 import { createEngageNext, FREE_BROWSE_QUIET_MS } from "../channel/engage-next.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
@@ -152,6 +152,12 @@ const roundEngine = createRoundEngine({
     });
   },
   inflightHint: (chatKey) => asyncJobsModule.formatInFlightHint(chatKey),
+  chatDrawReadyOf: (chatKey) =>
+    isChatDrawEnabled(state.fishConfig().config.chatDraw, chatKey)
+    && state.fishConfig().config.drawEnabled !== false
+    && Boolean(state.config.comfyUrl)
+    && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
+    && !asyncJobsModule.listForChat(chatKey).some((job) => job.kind === "draw" && job.status === "running"),
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
 });
@@ -321,6 +327,8 @@ const inbound = createInboundPipeline({
     const chatKey = sessions.chatKeyFor(conversationId);
     if (chatKey) state.applyWatched(chatKey, [...people]);
   },
+  toggleChatDraw: (chatKey) => toggleChatDrawInConfig(FISH_CONFIG_PATH, chatKey).enabled,
+  chatDrawAllowedGroups: () => new Set(state.fishConfig().config.chatDraw.allowedGroups),
   drainLoop: state.drainLoop,
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   inlineVisionOn: state.inlineVisionOn,

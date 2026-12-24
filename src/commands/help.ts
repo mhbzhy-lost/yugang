@@ -53,6 +53,7 @@ export interface HelpCommandContext {
   readonly ehGroups: ReadonlySet<string>;
   readonly avscanGroups: ReadonlySet<string>;
   readonly codingGroups: ReadonlySet<string>;
+  readonly chatDrawGroups?: ReadonlySet<string>;
   readonly messages: Readonly<Record<string, string | undefined>>;
 }
 
@@ -88,6 +89,7 @@ export function renderHelpText(ctx: HelpCommandContext): string {
       "/压缩",
       "/开看图",
       "/关看图",
+      "/chat-draw",
       "/draw",
       "/draw-direct",
       "/meta",
@@ -103,8 +105,8 @@ export function renderHelpText(ctx: HelpCommandContext): string {
   }
 
   if (isPrivate) {
-    const commands = ["/help", "/new（清空本私聊重新开始）", "/人格（查可用人格）", "/人格 <名>（切换人格）"].join("、");
-    const capabilities = "聊天、语音、表情包、识图、看视频、历史回溯";
+    const commands = ["/help", "/new（清空本私聊重新开始）", "/人格（查可用人格）", "/人格 <名>（切换人格）", "/chat-draw（开/关聊图模式）"].join("、");
+    const capabilities = "聊天、语音、表情包、识图、看视频、历史回溯、随聊配图（/chat-draw）";
     lines.push(messages["help_scene_friend_private"] ?? "");
     lines.push(renderTemplate(messages["help_commands_line"] ?? "{{commands}}", { commands }));
     lines.push(renderTemplate(messages["help_capabilities_line"] ?? "{{capabilities}}", { capabilities }));
@@ -127,6 +129,9 @@ export function renderHelpText(ctx: HelpCommandContext): string {
   }
   if (codingCommandAllowed(msg, master, ctx.codingGroups)) {
     groupCommands.push("/coding");
+  }
+  if (isMaster || (msg.groupId !== undefined && ctx.chatDrawGroups?.has(String(msg.groupId)) === true)) {
+    groupCommands.push("/chat-draw");
   }
   const capabilities = "@ 必答与自由插话、聊天、语音、表情包、识图、看视频、历史回溯、画图、调研、编程沙盒";
   lines.push(messages["help_scene_group"] ?? "");

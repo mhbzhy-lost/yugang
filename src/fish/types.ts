@@ -174,6 +174,11 @@ export interface FishOptions {
   wrapToolExecute?: (toolName: string, execute: ToolRegistration["execute"]) => ToolRegistration["execute"];
   /** 按会话取 TTS 配置（人格相关）；返回 undefined 表示这个会话没有语音能力。 */
   ttsOf?: (conversationId: string) => TtsConfig | undefined;
+  /** 聊图极速模式按会话开关与依赖（透传至 dispatch_draw）。 */
+  chatDrawEnabledOf?: ToolPackageDeps["chatDrawEnabledOf"];
+  personaOfChat?: ToolPackageDeps["personaOfChat"];
+  localDrawLlmUrl?: ToolPackageDeps["localDrawLlmUrl"];
+  chatDrawTimeoutMs?: ToolPackageDeps["chatDrawTimeoutMs"];
   /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入；缺省 = legacy（裁掉）。 */
   engagementOf?: (chatKey: string) => EngagementMode;
   /** 热梗百科总开关（fish.config.json 的 slang.enabled，热加载）；缺省视为开启。 */

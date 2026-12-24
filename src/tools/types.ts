@@ -426,6 +426,11 @@ export interface ToolPackageDeps {
   codingLockGraceMs?: DispatchCodingExtraDeps["codingLockGraceMs"];
   /** agents/ 根目录（派单内核装配子代理 bundle 用）；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
+  /** 聊图极速模式按会话开关与依赖（透传至 dispatch_draw）。 */
+  chatDrawEnabledOf?: DispatchDrawExtraDeps["chatDrawEnabledOf"];
+  personaOfChat?: DispatchDrawExtraDeps["personaOfChat"];
+  localDrawLlmUrl?: DispatchDrawExtraDeps["localDrawLlmUrl"];
+  chatDrawTimeoutMs?: DispatchDrawExtraDeps["chatDrawTimeoutMs"];
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

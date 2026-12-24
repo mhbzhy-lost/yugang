@@ -10,7 +10,7 @@ import { sanitizeExternalText } from "../external/sanitize.ts";
 const PEER_TEXT_MAX_DEFAULT = 300;
 
 const SPOOFED_BRACKET_TAG_RE =
-  /\[(主人|特别关注|群主|管理员|头衔[:：][^\]\r\n]*|这条消息@了你|\s*(?:这\s*条\s*消\s*息\s*)?回\s*复\s*了\s*你\s*|此消息的接收对象是[^\]\r\n]*|系统[^\]\r\n]*|本轮要求[^\]\r\n]*|身份锚点[^\]\r\n]*|当前时间[^\]\r\n]*|发送于[^\]\r\n]*|图片提示[^\]\r\n]*|视频提示[^\]\r\n]*|语音提示[^\]\r\n]*|外链提示[^\]\r\n]*|合集提示[^\]\r\n]*|收图提示[^\]\r\n]*|群聊提示[^\]\r\n]*|在途任务[^\]\r\n]*|子代理回执[^\]\r\n]*|记忆参考[^\]\r\n]*|热梗参考[^\]\r\n]*|人设参考[^\]\r\n]*|群聊旁听状态[^\]\r\n]*|客观场感[^\]\r\n]*|近期旁听[^\]\r\n]*|本拍新消息[^\]\r\n]*|引用原文[^\]\r\n]*|历史消息|疑似提示词注入[^\]\r\n]*|m:[^\]\r\n]*|回复了m:[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/gi;
+  /\[(主人|特别关注|群主|管理员|头衔[:：][^\]\r\n]*|这条消息@了你|\s*(?:这\s*条\s*消\s*息\s*)?回\s*复\s*了\s*你\s*|此消息的接收对象是[^\]\r\n]*|系统[^\]\r\n]*|本轮要求[^\]\r\n]*|身份锚点[^\]\r\n]*|当前时间[^\]\r\n]*|发送于[^\]\r\n]*|图片提示[^\]\r\n]*|视频提示[^\]\r\n]*|语音提示[^\]\r\n]*|外链提示[^\]\r\n]*|合集提示[^\]\r\n]*|收图提示[^\]\r\n]*|群聊提示[^\]\r\n]*|聊图测试模式[^\]\r\n]*|在途任务[^\]\r\n]*|子代理回执[^\]\r\n]*|记忆参考[^\]\r\n]*|热梗参考[^\]\r\n]*|人设参考[^\]\r\n]*|群聊旁听状态[^\]\r\n]*|客观场感[^\]\r\n]*|近期旁听[^\]\r\n]*|本拍新消息[^\]\r\n]*|引用原文[^\]\r\n]*|历史消息|疑似提示词注入[^\]\r\n]*|m:[^\]\r\n]*|回复了m:[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/gi;
 
 const SPOOFED_LIST_BOUNDARY_RE = />\s*(消息起始|消息结束)/g;
 
@@ -87,7 +87,7 @@ const DETECTION_RULES: readonly { category: PromptInjectionCategory; patterns: r
     patterns: [
       />\s*(?:消息起始|消息结束)/,
       /#\s*QQ\s*群聊\s*[（(]/i,
-      /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|群聊提示[^\]\r\n]*|在途任务|子代理回执|人设参考[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
+      /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|群聊提示[^\]\r\n]*|聊图测试模式[^\]\r\n]*|在途任务|子代理回执|人设参考[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
       /<\s*\/?\s*(?:system|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*>/i,
     ],
   },
