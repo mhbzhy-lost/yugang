@@ -402,3 +402,38 @@ test("dispatch_draw 聊图模式下显式 mode=gif 不进极速文生图分支�
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("好友白名单私聊未开启 /chat-draw 或带非本地 mode 时，dispatch_draw 硬拒绝防白嫖常规画师", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-friend-gate-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const { coordinator } = makeFakeCoordinator();
+    const manifest = loadManifest();
+    const tool = createDispatchDrawTool(manifest, {
+      prompts,
+      mediaRoot: tmp,
+      sandboxRoot: join(tmp, "sandbox"),
+      master: "99999",
+      comfyUrl: "http://127.0.0.1:8188",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      chatDrawEnabledOf: () => false,
+      chatKeyOf: () => "qq:private:22222",
+      asyncJobCoordinator: coordinator,
+      deliverOutbound: async () => undefined,
+    });
+    assert.ok(tool);
+    await assert.rejects(
+      tool.execute(
+        { prompt: "帮我画张图" },
+        {
+          conversationId: 1 as ConversationId,
+          snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r1" }] } } : undefined),
+        } as never,
+        {} as never,
+      ),
+      /仅在开启 \/chat-draw/,
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

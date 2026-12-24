@@ -50,8 +50,8 @@ export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 好友白名单私聊允许保留的工具集合（8 个）：仅基础聊天（5）+ 理解与回溯（3），
- * 静态剔除 config、dispatch_*、job_control 及群聊专属工具（零加载）。
+ * 好友白名单私聊允许保留的工具集合（9 个）：基础聊天（5）+ 理解与回溯（3）+ 聊图派单（1，仅 `/chat-draw` 开启时放行），
+ * 静态剔除 config、其它 dispatch_*、job_control 及群聊专属工具（零加载）。
  */
 export const FRIEND_PRIVATE_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "say_words",
@@ -62,12 +62,13 @@ export const FRIEND_PRIVATE_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "look",
   "video",
   "recall_messages",
+  "dispatch_draw",
 ]);
 
 /**
  * 会话级工具面（三态静态隔离）：
  *  - 主人私聊（isMasterPrivate !== false）：剔除群聊专属注册对象，保留 13 个（含 config）；
- *  - 好友白名单私聊（isMasterPrivate === false）：仅保留 FRIEND_PRIVATE_ALLOWED_TOOL_NAMES（8 个），其余全部剔除；
+ *  - 好友白名单私聊（isMasterPrivate === false）：仅保留 FRIEND_PRIVATE_ALLOWED_TOOL_NAMES（9 个），其余全部剔除；
  *  - 群聊、worker 或任何非私聊 / 未知 chatKey：一律 fail-closed 返回 `{ remove: privateOnlyRegs }`，
  *    绝不把运维配置工具泄露给未知会话。
  */

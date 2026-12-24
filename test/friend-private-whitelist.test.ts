@@ -87,7 +87,7 @@ describe("gate 动态好友私聊白名单", () => {
 });
 
 describe("sessionToolChangeFor 三态静态隔离", () => {
-  it("好友私聊严格只留 8 个基础/理解工具，静态剔除 config/dispatch_*/job_control/群聊专属", () => {
+  it("好友私聊严格只留 9 个基础/理解与聊图工具，静态剔除 config/其它 dispatch_*/job_control/群聊专属", () => {
     const allNames = [
       "say_words", "say_meme", "say_voice", "say_media", "react",
       "look", "video", "recall_messages",
@@ -103,9 +103,9 @@ describe("sessionToolChangeFor 三态静态隔离", () => {
     const removed = new Set(friendChange.remove.map((t) => t.name));
     const kept = allNames.filter((n) => !removed.has(n));
     assert.deepEqual(new Set(kept), FRIEND_PRIVATE_ALLOWED_TOOL_NAMES);
-    assert.equal(kept.length, 8);
+    assert.equal(kept.length, 9);
     assert.equal(removed.has("config"), true);
-    assert.equal(removed.has("dispatch_draw"), true);
+    assert.equal(removed.has("dispatch_draw"), false);
     assert.equal(removed.has("dispatch_coding"), true);
     assert.equal(removed.has("dispatch_meme_ingest"), true);
     assert.equal(removed.has("job_control"), true);

@@ -46,6 +46,7 @@ test("主人 /chat-draw 状态切换归一化 baseChatKey、回执正确且触�
     master: { qq: "99999" },
     drawGroups: new Set(),
     isFriendPrivate: (k) => k === "qq:private:22222",
+    chatDrawAllowedGroups: () => new Set(["888"]),
     conversationFor: async () => ({ id: 1 } as Conversation),
     drainLoop: async () => undefined,
     scrubRecentMessage: (chatKey, userId) => {
@@ -106,17 +107,35 @@ test("主人 /chat-draw 状态切换归一化 baseChatKey、回执正确且触�
   assert.equal(enabledChats.has("qq:private:99999"), false);
   assert.equal(scrubbed.length, 4);
 
-  // 非主人群友静默
-  const r3 = await handler(makeMsg({ userId: "12345", chatKey: "qq:group:100", text: "/chat-draw" }));
+  // 非白名单群非主人群友静默
+  const r3 = await handler(makeMsg({ userId: "12345", chatKey: "qq:group:100", groupId: "100", text: "/chat-draw" }));
   assert.equal(r3, null);
   assert.equal(toggledKeys.length, 4);
 
-  // 白名单好友私聊静默
-  const r4 = await handler(
+  // 白名单群非主人群友可发 /chat-draw 切换
+  const rGroupAllowed = await handler(makeMsg({ userId: "12345", chatKey: "qq:group:888", groupId: "888", text: "/chat-draw" }));
+  assert.equal(rGroupAllowed, prompts.messages["cmd_chat_draw_on"]);
+  assert.equal(toggledKeys.at(-1), "qq:group:888");
+  assert.equal(enabledChats.has("qq:group:888"), true);
+
+  // 白名单好友私聊可发 /chat-draw 切换（开 → 关）
+  const rFriendOn = await handler(
     makeMsg({ userId: "22222", chatKey: "qq:private:22222", groupId: undefined, text: "/chat-draw" }),
   );
-  assert.equal(r4, null);
-  assert.equal(toggledKeys.length, 4);
+  assert.equal(rFriendOn, prompts.messages["cmd_chat_draw_on"]);
+  assert.equal(enabledChats.has("qq:private:22222"), true);
+
+  const rFriendOff = await handler(
+    makeMsg({ userId: "22222", chatKey: "qq:private:22222", groupId: undefined, text: "/chat-draw" }),
+  );
+  assert.equal(rFriendOff, prompts.messages["cmd_chat_draw_off"]);
+  assert.equal(enabledChats.has("qq:private:22222"), false);
+
+  // 陌生人私聊静默
+  const rStranger = await handler(
+    makeMsg({ userId: "33333", chatKey: "qq:private:33333", groupId: undefined, text: "/chat-draw" }),
+  );
+  assert.equal(rStranger, null);
 });
 
 test("appendChatDrawRoundHint 按 enabled / isGroup / isSubagentResult 精确注入", () => {
@@ -168,7 +187,7 @@ test("stripHostRecallTail 剥离 [聊图测试模式] 尾注，prompt-guard 中�
   assert.ok(!stripped.includes("[聊图测试模式]"));
 });
 
-test("renderHelpText 主人私聊含 /chat-draw，非主人不含", () => {
+test("renderHelpText 主人私聊、白名单好友私聊与白名单群聊均含 /chat-draw，非白名单群不含", () => {
   const prompts = loadPrompts(PROMPT_ROOT);
   const masterHelp = renderHelpText({
     msg: makeMsg({ userId: "99999", chatKey: "qq:private:99999", groupId: undefined, text: "/help" }),
@@ -193,5 +212,31 @@ test("renderHelpText 主人私聊含 /chat-draw，非主人不含", () => {
     codingGroups: new Set(),
     messages: prompts.messages,
   });
-  assert.ok(!friendHelp.includes("/chat-draw"));
+  assert.ok(friendHelp.includes("/chat-draw"));
+
+  const allowedGroupHelp = renderHelpText({
+    msg: makeMsg({ userId: "12345", chatKey: "qq:group:888", groupId: "888", text: "/help" }),
+    master: { qq: "99999" },
+    drawGroups: new Set(),
+    screenshotGroups: new Set(),
+    ehGroups: new Set(),
+    avscanGroups: new Set(),
+    codingGroups: new Set(),
+    chatDrawGroups: new Set(["888"]),
+    messages: prompts.messages,
+  });
+  assert.ok(allowedGroupHelp.includes("/chat-draw"));
+
+  const otherGroupHelp = renderHelpText({
+    msg: makeMsg({ userId: "12345", chatKey: "qq:group:100", groupId: "100", text: "/help" }),
+    master: { qq: "99999" },
+    drawGroups: new Set(),
+    screenshotGroups: new Set(),
+    ehGroups: new Set(),
+    avscanGroups: new Set(),
+    codingGroups: new Set(),
+    chatDrawGroups: new Set(["888"]),
+    messages: prompts.messages,
+  });
+  assert.ok(!otherGroupHelp.includes("/chat-draw"));
 });

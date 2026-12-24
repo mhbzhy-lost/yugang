@@ -378,10 +378,13 @@ export const DEFAULT_CODING_CONFIG: CodingConfig = Object.freeze<CodingConfig>({
 export interface ChatDrawConfig {
   /** 开启聊图模式的 baseChatKey 列表（不含 #人格 后缀，如 qq:group:123456 / qq:private:789012）。 */
   readonly enabledChats: readonly string[];
+  /** 允许非主人群友发 `/chat-draw` 开关本群聊图模式的 QQ 群号白名单（纯数字字符串数组，默认 []）。 */
+  readonly allowedGroups: readonly string[];
 }
 
 export const CHAT_DRAW_DEFAULTS: ChatDrawConfig = Object.freeze<ChatDrawConfig>({
   enabledChats: Object.freeze([]),
+  allowedGroups: Object.freeze([]),
 });
 
 export interface FishConfig {
@@ -1236,10 +1239,45 @@ export const checkCodingBlock: (raw: unknown) => FieldCheck<CodingConfig> = chec
 });
 
 function mergeChatDraw(override: Partial<ChatDrawConfig> | undefined): ChatDrawConfig {
-  if (override === undefined || override.enabledChats === undefined) return CHAT_DRAW_DEFAULTS;
+  if (override === undefined) return CHAT_DRAW_DEFAULTS;
+  const enabledChats = override.enabledChats ?? CHAT_DRAW_DEFAULTS.enabledChats;
+  const allowedGroups = override.allowedGroups ?? CHAT_DRAW_DEFAULTS.allowedGroups;
   return Object.freeze<ChatDrawConfig>({
-    enabledChats: Object.freeze([...override.enabledChats]),
+    enabledChats: Object.freeze([...enabledChats]),
+    allowedGroups: Object.freeze([...allowedGroups]),
   });
+}
+
+function checkChatDrawAllowedGroups(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
+  if (!Array.isArray(raw)) {
+    problems.push(`${prefix} 必须是纯数字群号字符串数组，已回默认`);
+    return { valid: false };
+  }
+  if (raw.length === 0) return { valid: true, value: [] };
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  const itemProblems: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      itemProblems.push(`${prefix} 含非字符串项（${String(item)}），已忽略`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (!/^\d{5,15}$/.test(trimmed)) {
+      itemProblems.push(`${prefix} 含非法群号「${item}」，已忽略`);
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      valid.push(trimmed);
+    }
+  }
+  problems.push(...itemProblems);
+  if (valid.length === 0) {
+    problems.push(`${prefix} 全部项非法，已回默认`);
+    return { valid: false };
+  }
+  return { valid: true, value: valid };
 }
 
 function checkChatDrawEnabledChats(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
@@ -1276,15 +1314,28 @@ function checkChatDrawEnabledChats(raw: unknown, prefix: string, problems: strin
 
 export const checkChatDrawBlock: (raw: unknown) => FieldCheck<ChatDrawConfig> = checkSoftObjectBlock<ChatDrawConfig, ChatDrawConfig>("chatDraw", {
   enabledChats: { schema: arr(str()), reason: "chatDraw.enabledChats 必须是 baseChatKey 字符串数组，已回默认" },
+  allowedGroups: { schema: arr(str()), reason: "chatDraw.allowedGroups 必须是纯数字群号字符串数组，已回默认" },
 }, {
   finalize: mergeChatDraw,
   requireAtLeastOne: {
-    emptyReason: "chatDraw 至少要有一个合法字段（enabledChats）",
+    emptyReason: "chatDraw 至少要有一个合法字段（enabledChats / allowedGroups）",
     withProblemsPrefix: "chatDraw 至少要有一个合法字段",
   },
   scanCredentials: true,
-  customFields: { enabledChats: checkChatDrawEnabledChats },
+  customFields: {
+    enabledChats: checkChatDrawEnabledChats,
+    allowedGroups: checkChatDrawAllowedGroups,
+  },
 });
+
+export function isChatDrawGroupAllowed(
+  config: ChatDrawConfig | undefined,
+  groupId: string | number | undefined,
+): boolean {
+  if (!config || groupId === undefined || groupId === null) return false;
+  const normalized = String(groupId).trim();
+  return normalized.length > 0 && config.allowedGroups.includes(normalized);
+}
 
 export function isChatDrawEnabled(config: ChatDrawConfig | undefined, chatKey: string | undefined): boolean {
   if (!config || !chatKey) return false;

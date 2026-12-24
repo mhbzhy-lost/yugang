@@ -109,6 +109,8 @@ export interface InboundPipelineDeps {
   onWatchChanged?: WatchCommandDeps["onWatchChanged"];
   /** `/chat-draw` 状态切换落盘回调（已归一化为 baseChatKey，返回切换后状态）。 */
   toggleChatDraw?: (chatKey: string) => boolean;
+  /** 允许非主人群友发 `/chat-draw` 开关聊图模式的白名单 QQ 群号集合（热配置现读）。 */
+  chatDrawAllowedGroups?: () => ReadonlySet<string>;
   drainLoop: () => Promise<void>;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   /** 该会话是否 inline 直读（models.byGroup 按群比对生效的 main 与 vision）；入参为会话的原始 chatKey。 */
@@ -210,6 +212,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     groupMembersOf,
     onWatchChanged,
     toggleChatDraw,
+    chatDrawAllowedGroups,
     drainLoop,
     collectShard,
     inlineVisionOn,
@@ -434,6 +437,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     sandboxRoot,
       setLookDisabled,
       ...(toggleChatDraw ? { toggleChatDraw } : {}),
+      ...(chatDrawAllowedGroups ? { chatDrawAllowedGroups } : {}),
       conversationBusy,
       compactWithGuard,
       // `/关注` 机械命令：群成员名单校验与名单变更通知，缺省不注入即回 watch_no_members

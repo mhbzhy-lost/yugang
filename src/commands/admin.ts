@@ -145,12 +145,6 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
     deps.setLookDisabled(false);
     return { text: fish.prompts.messages["cmd_look_on"] ?? "" };
   }
-  if (/^\/chat-draw$/i.test(msg.text.trim())) {
-    const enabled = deps.toggleChatDraw?.(baseChatKey(msg.chatKey)) === true;
-    return {
-      text: (enabled ? fish.prompts.messages["cmd_chat_draw_on"] : fish.prompts.messages["cmd_chat_draw_off"]) ?? "",
-    };
-  }
   if (msg.text === "/压缩") {
     // 强制换页当前会话（无视阈值）：混入的重内容（图块等）立即清掉。
     // 会话在途或正在换页时以 busy_reply 拒绝，避免并发压坏活跃页。

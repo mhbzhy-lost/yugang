@@ -146,9 +146,10 @@
   },
   "_coding": "注释：/coding 直通助手热配置（编程问答：回答直通、不进主鱼上下文与长期记忆），改完下一条 /coding 即生效不重启。enabled=总开关（true 缺省；false 时 /coding 一律回未开启提示）；cooldownSeconds=非主人两次 /coding 最短间隔秒数（0–600 的整数，缺省 30，0 = 不限；主人豁免）；idleResetMinutes=会话闲置多少分钟后自动开新帖并销毁旧沙盒（5–240 的整数，缺省 30）；defaultTheme=Markdown 卡片缺省主题（light / dark，缺省 dark）。权限不在这里（主人任意会话可用，非主人仅 .env GROUPS 白名单 QQ 群可用）。模型在 config/models.json 的 models.coding（可选，缺省回退 main），凭据只读 config/auth.json，严禁把 apiKey / key / token / access / refresh / secret 之类的键写进这一块（整块拒绝）；未知键告警，全部非法才整块拒绝",
   "chatDraw": {
-    "enabledChats": []
+    "enabledChats": [],
+    "allowedGroups": []
   },
-  "_chatDraw": "注释：聊图极速模式（10 秒单阶段本地出图伴随模式）按会话热配置，缺省 [] 全关。enabledChats=baseChatKey 字符串数组（不含 #人格 后缀，如 qq:group:123456 / qq:private:789012）。严禁写入凭据键",
+  "_chatDraw": "注释：聊图极速模式（10 秒单阶段本地出图伴随模式）按会话热配置，缺省全关。enabledChats=已开启的 baseChatKey 字符串数组（不含 #人格 后缀，如 qq:group:123456 / qq:private:789012）；allowedGroups=允许非主人群友自己发 /chat-draw 开关本群聊图的 QQ 群号白名单（纯数字字符串数组，默认 []）。严禁写入凭据键",
   "browserEnabled": false,
   "browserMaxSteps": 12,
   "browserMaxPerRound": 2,

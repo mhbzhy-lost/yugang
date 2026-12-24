@@ -28,7 +28,8 @@ import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from 
 import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
-import { parseChatAddress } from "../../channel/address.ts";
+import { isPrivateChatKey, parseChatAddress } from "../../channel/address.ts";
+import { isMasterPrivateConversation } from "../../tools/fs-shared.ts";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { manifestParameters, toolFullDescription } from "../../tools/manifest.ts";
@@ -289,6 +290,11 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
           console.error(`[fish] chat-draw job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
         });
         return { output: [{ type: "text", text: say("draw_dispatch_chat_accepted") }] };
+      }
+
+      // 3c. 好友白名单私聊硬闸：仅允许走上方 /chat-draw 极速通道；未开启聊图或传 refs / 非本地模式时一律拒掉，防白嫖常规画师
+      if (isPrivateChatKey(chatKey) && !isMasterPrivateConversation(deps, convKey)) {
+        throw new Error(say("draw_dispatch_chat_draw_only"));
       }
 
       const availability = probeDrawChannels(deps, convKey);

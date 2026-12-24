@@ -328,6 +328,7 @@ const inbound = createInboundPipeline({
     if (chatKey) state.applyWatched(chatKey, [...people]);
   },
   toggleChatDraw: (chatKey) => toggleChatDrawInConfig(FISH_CONFIG_PATH, chatKey).enabled,
+  chatDrawAllowedGroups: () => new Set(state.fishConfig().config.chatDraw.allowedGroups),
   drainLoop: state.drainLoop,
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   inlineVisionOn: state.inlineVisionOn,
