@@ -150,6 +150,7 @@ export interface Debouncer<M extends DebounceMessage = ChannelMessage> {
   /** 丢掉窗口（压缩守卫命中、异常收尾用）。 */
   drop(chatKey: string, userId: string | number): boolean;
   size(): number;
+  hasPending(): boolean;
   dropAll(): void;
 }
 
@@ -266,6 +267,10 @@ export function createDebouncer<M extends DebounceMessage = ChannelMessage>(opti
 
     size() {
       return bursts.size;
+    },
+
+    hasPending() {
+      return bursts.size > 0;
     },
 
     dropAll() {

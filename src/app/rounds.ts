@@ -12,6 +12,8 @@ import {
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
+import { replayNow } from "./replay-hooks.ts";
+import type { ReplayRoundOutcome } from "./replay-control.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
@@ -273,6 +275,8 @@ export interface RoundEngine {
   scrubRecalledMessage(chatKey: string, messageId: string | number): void;
   /** 切人格或重置群会话时清零该群的连续潜水/接话计数。 */
   resetGroupPresence(chatKey: string): void;
+  /** 最近一次已完成轮次的回放观测结果（单调 seq，供 replay-control 校验）。 */
+  lastRoundOutcomeOf(chatKey: string): ReplayRoundOutcome | undefined;
 }
 
 /**
@@ -534,6 +538,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
   // 群聊旁听存在感（连续潜水 / 连续接话拍数）：单跳自判窗口头消费，切人格时重置
   const presenceTracker = createGroupPresenceTracker();
+  let outcomeSeq = 0;
+  const lastOutcomeByChat = new Map<string, ReplayRoundOutcome>();
 
   function maxArrivalSeq(messages: readonly { arrivalSeq?: number }[]): number | undefined {
     let best: number | undefined;
@@ -695,6 +701,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
      */
     let roundStatus: "done" | "aborted" | "error" = "error";
     const reactBefore = ledgerOf(convKey).lastReact;
+    const beforeCtxCount = await conv.context(ctx).then((v) => v.entries.length).catch(() => 0);
     try {
       await absorbSecrets(conv);
 
@@ -1172,6 +1179,30 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         console.log(`[鱼缸] ${chatKey} +${delta.total} tokens / ${delta.cost}`);
       }
 
+      const afterCtxView = await conv.context(ctx).catch(() => undefined);
+      const addedEntries = afterCtxView ? afterCtxView.entries.slice(beforeCtxCount) : [];
+      let assistantCalls = 0;
+      let silentTag = false;
+      for (const entry of addedEntries) {
+        const msg = (entry as { message?: { role?: unknown; content?: unknown } }).message;
+        if (msg?.role !== "assistant") continue;
+        assistantCalls += 1;
+        const blocks = Array.isArray(msg.content) ? msg.content : [];
+        const text = blocks
+          .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
+          .join("")
+          .trim();
+        if (text === "[潜水]") silentTag = true;
+      }
+      outcomeSeq += 1;
+      lastOutcomeByChat.set(chatKey, {
+        seq: outcomeSeq,
+        status: settled.status,
+        spokeCount: spokenTexts.length,
+        silentTag,
+        assistantCalls,
+      });
+
       const compacted = await compactWithGuard(conv, false, chatKey);
       if (compacted.compacted) {
         console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
@@ -1270,7 +1301,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const videoCtx = detectRoundVideoContext(
         orderByArrival([...background.map(({ quoted: _quoted, ...rest }) => rest), ...burst.messages]),
       );
-      const roundNow = Date.now();
+      const roundNow = replayNow();
       const roundContext = withContext(anchor, recentBucket, plan.messages, {
         master: masters,
         messages: fish.prompts.messages,
@@ -1527,7 +1558,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           return { ...item, text };
         })
         : fresh;
-      const roundNow = Date.now();
+      const roundNow = replayNow();
       const shardPlatform = platformOfChatKey(chatKey);
       const list = renderOpenMessageList(renderFresh, fish.prompts.messages,
         (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
@@ -1651,5 +1682,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     roundView,
     scrubRecalledMessage: recallScrubber.scrub,
     resetGroupPresence: (chatKey) => presenceTracker.reset(chatKey),
+    lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
   };
 }

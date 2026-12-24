@@ -141,6 +141,8 @@ export interface EngageNextDeps {
   clearTimer?: (timer: EngageTimer) => void;
   /** tick 周期（默认 1000ms）；留参数只为验证时注入。 */
   tickMs?: number;
+  /** 手动拍模式（仅离线回放）：tick 跳过自动 freeBeat 冲刷，仅由 flushNow 驱动。 */
+  manualBeats?: boolean;
   /** 拍长覆盖（毫秒）；缺省每 tick 现读 config().freeSeconds（缺省 60 秒）。留参数只为验证时注入。 */
   freeMs?: number;
   /** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍；
@@ -178,6 +180,12 @@ export interface EngageNext {
    * （宿主与工具侧据此拒绝零新增主动轮与一切浏览授权，fail closed）。
    */
   videoBrowseGateOf(chatKey: string): FreeBrowseGate | undefined;
+  /** 立即冲刷某群当前 shard（忽略宵禁与拍长，仅离线回放使用）。 */
+  flushNow(chatKey: string): Promise<"busy" | "empty" | "skipped" | "flushed">;
+  /** 当前 shard 中待冲刷消息的 stringified messageId 列表。 */
+  pendingShardIds(chatKey: string): readonly string[];
+  /** 是否仍有缓冲 shard 消息或未完成的异步 onShard 调用。 */
+  hasPendingWork(): boolean;
 }
 
 interface GroupPhase {
@@ -265,10 +273,10 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
    *  提交成功才算数：onShard 同步抛错或 Promise reject（onError 路径）时，整拍消息原子放回
    *  收集器队首（保持到达序）并入下一拍，绝不丢；onShard 返回 "skipped" 表示策略跳过，保留静默计时不重置，
    *  其余返回视为本拍已被受理，顺手清零静默计时与浏览门。 */
-  const flushShard = (chatKey: string, state: GroupPhase): void => {
+  const flushShard = (chatKey: string, state: GroupPhase): Promise<"skipped" | "flushed"> | "skipped" | "flushed" | "busy" | "empty" => {
     const shard = state.shard;
-    if (!shard || shard.messages.length === 0) return;
-    if (deps.busy(chatKey)) return;
+    if (!shard || shard.messages.length === 0) return "empty";
+    if (deps.busy(chatKey)) return "busy";
     const messages = shard.messages;
     shard.messages = [];
     state.lastCollectAt = undefined;
@@ -289,21 +297,29 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       const result = deps.onShard?.(chatKey, messages);
       if (result instanceof Promise) {
         state.pendingShards = (state.pendingShards ?? 0) + 1;
-        result.then(
+        return result.then(
           (outcome) => {
             state.pendingShards = Math.max(0, (state.pendingShards ?? 1) - 1);
-            if (outcome !== "skipped") onAccepted();
+            if (outcome !== "skipped") {
+              onAccepted();
+              return "flushed" as const;
+            }
+            return "skipped" as const;
           },
           (error) => {
             state.pendingShards = Math.max(0, (state.pendingShards ?? 1) - 1);
             recycle(error);
+            return "skipped" as const;
           },
         );
       } else if (result !== "skipped") {
         onAccepted();
+        return "flushed";
       }
+      return "skipped";
     } catch (error) {
       recycle(error);
+      return "skipped";
     }
   };
 
@@ -422,7 +438,7 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       const dt = state.lastTickAt === undefined ? 0 : Math.min(Math.max(0, at - state.lastTickAt), maxTickDtMs);
       state.lastTickAt = at;
       let flushed = false;
-      if (state.lastBeatAt !== undefined && at - state.lastBeatAt >= freeMsOf(cfg)) flushed = freeBeat(chatKey, state, at, cfg);
+      if (!deps.manualBeats && state.lastBeatAt !== undefined && at - state.lastBeatAt >= freeMsOf(cfg)) flushed = freeBeat(chatKey, state, at, cfg);
       if (!flushed) tickIdle(chatKey, state, at, dt, cfg);
     }
   };
@@ -484,6 +500,28 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
       const state = phases.get(chatKey);
       if (!state || state.windowId === undefined || state.videoTopic === undefined || state.videoBrowseOpen !== true) return undefined;
       return { windowId: state.windowId, topic: state.videoTopic, open: true };
+    },
+    async flushNow(chatKey) {
+      const state = phases.get(chatKey);
+      if (!state || !state.shard || state.shard.messages.length === 0) return "empty";
+      if (deps.busy(chatKey)) return "busy";
+      state.lastBeatAt = now();
+      state.droppedSinceBeat = 0;
+      return await flushShard(chatKey, state);
+    },
+    pendingShardIds(chatKey) {
+      const state = phases.get(chatKey);
+      if (!state?.shard) return [];
+      return state.shard.messages
+        .map((m) => m.messageId)
+        .filter((id): id is number | string => id !== undefined)
+        .map((id) => String(id));
+    },
+    hasPendingWork() {
+      for (const state of phases.values()) {
+        if ((state.shard?.messages.length ?? 0) > 0 || (state.pendingShards ?? 0) > 0) return true;
+      }
+      return false;
     },
   };
 }

@@ -14,6 +14,11 @@ import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf, isChatDrawEnabled, toggleChatDrawInConfig } from "../fish-config.ts";
 import { createEngageNext, FREE_BROWSE_QUIET_MS } from "../channel/engage-next.ts";
+import { isReplayManualBeatsEnabled, replayNow, setReplayNowOverride } from "./replay-hooks.ts";
+import { startReplayControlServerFromEnv, type ReplayControlServer } from "./replay-control.ts";
+import { sumUsage } from "../records/usage.ts";
+import { OutboxDoc } from "../store.ts";
+import { UsageDoc } from "@earendil-works/pi-durable";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
 import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
@@ -282,6 +287,8 @@ const engageNext = createEngageNext({
   },
   log: (message) => console.log(`[鱼缸] ${message}`),
   onError: (error) => console.error("[鱼缸] 搭话回调失败", error instanceof Error ? error.message : error),
+  now: replayNow,
+  manualBeats: isReplayManualBeatsEnabled(),
 });
 
 const inbound = createInboundPipeline({
@@ -414,12 +421,51 @@ export const {
   installSignals,
 } = lifecycle;
 
+let replayControlServer: ReplayControlServer | undefined;
+
 export async function startEngage(): Promise<void> {
   await weeklyModule.onStart?.();
   await snapshotModule.onStart?.();
   engageNext.start();
+  if (!replayControlServer) {
+    replayControlServer = await startReplayControlServerFromEnv({
+      engageNext,
+      hasDebouncerPending: () => inbound.debouncer.hasPending(),
+      isConversationBusy: (convKey) => roundEngine.isConversationBusy(convKey),
+      conversations: () => {
+        const list: { chatKey: string; id: typeof state.conversations extends Map<string, infer V> ? V["id"] : never }[] = [];
+        for (const [chatKey, conv] of state.conversations.entries()) list.push({ chatKey, id: conv.id });
+        return list;
+      },
+      asyncJobsIdle: () => asyncJobs.isIdle(),
+      pendingAsyncJobs: () => asyncJobs.pendingTotal(),
+      hasPendingOutbox: async () => {
+        const fish = state.getFish();
+        for (const conv of state.conversations.values()) {
+          const outbox = await fish.harness.snapshot(OutboxDoc, conv.id, state.ctx).catch(() => undefined);
+          if (outbox && (outbox.queue.length > 0 || outbox.sending !== undefined)) return true;
+        }
+        return false;
+      },
+      usageSnapshotOf: async (convId) => {
+        const fish = state.getFish();
+        const doc = await fish.harness.snapshot(UsageDoc, convId, state.ctx);
+        return sumUsage(doc);
+      },
+      lastRoundOutcomeOf: (chatKey) => roundEngine.lastRoundOutcomeOf(chatKey),
+      drainLoop: async () => {
+        await state.drainLoop();
+      },
+    });
+  }
 }
 export async function stopEngage(): Promise<void> {
+  if (replayControlServer) {
+    const srv = replayControlServer;
+    replayControlServer = undefined;
+    await srv.close();
+  }
+  setReplayNowOverride(null);
   await snapshotModule.onStop?.();
   await weeklyModule.onStop?.();
   engageNext.stop();

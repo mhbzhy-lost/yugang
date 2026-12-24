@@ -126,7 +126,9 @@ export interface AsyncJobCoordinator extends AsyncJobControl {
   formatInFlightHint(chatKey: string): string;
   briefsForChat(chatKey: string): readonly string[];
   pendingCount(chatKey: string): number;
+  pendingTotal(): number;
   inflightCount(): number;
+  isIdle(): boolean;
   /** 停机：中止全部在途、清空排队、释放槽位；之后 enqueue 拒绝、迟到 settle 不回注。 */
   stop(): Promise<void>;
 }
@@ -577,7 +579,13 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
     formatInFlightHint,
     briefsForChat,
     pendingCount: (chatKey) => pending.get(chatKey)?.length ?? 0,
+    pendingTotal: () => {
+      let total = 0;
+      for (const q of pending.values()) total += q.length;
+      return total;
+    },
     inflightCount: () => jobs.size,
+    isIdle: () => jobs.size === 0 && pumpTasks.size === 0 && [...pending.values()].every((q) => q.length === 0),
     stop,
   };
 }
