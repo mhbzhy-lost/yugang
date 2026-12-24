@@ -446,8 +446,6 @@ async function main(): Promise<number> {
       ...(parity.envValues["DAILY_QUOTA"] !== undefined ? { DAILY_QUOTA: parity.envValues["DAILY_QUOTA"] } : {}),
       ...(parity.envValues["QUIET_HOURS"] !== undefined ? { QUIET_HOURS: parity.envValues["QUIET_HOURS"] } : {}),
       ...(parity.envValues["THINKING_LEVEL"] !== undefined ? { THINKING_LEVEL: parity.envValues["THINKING_LEVEL"] } : {}),
-      ...(numOf(fishConfig["watchAmbientChance"]) !== undefined ? { WATCH_AMBIENT_CHANCE: String(numOf(fishConfig["watchAmbientChance"])) } : {}),
-      ...(numOf(fishConfig["ambientMinIntervalSeconds"]) !== undefined ? { AMBIENT_MIN_INTERVAL_SECONDS: String(numOf(fishConfig["ambientMinIntervalSeconds"])) } : {}),
       ...(numOf(fishConfig["toolTimeoutSeconds"]) !== undefined ? { TOOL_TIMEOUT_SECONDS: String(numOf(fishConfig["toolTimeoutSeconds"])) } : {}),
       ...(typeof fishConfig["thinking"] === "boolean" ? { THINKING_LEVEL: fishConfig["thinking"] ? "low" : "off" } : {}),
       ...(numOf(compact["maxTokens"]) !== undefined ? { COMPACT_MAX_TOKENS: String(numOf(compact["maxTokens"])) } : {}),

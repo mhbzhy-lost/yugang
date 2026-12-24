@@ -773,6 +773,8 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
       if (step.awaitIdle) {
         await awaitControlIdle(ready, step.idleTimeoutMs ?? Math.min(120_000, Math.max(10_000, ctx.deadline - Date.now() - 5_000)), ctx);
         console.log(`[itbed-step] #${i + 1} awaitIdle 完成（双确认空闲）`);
+        // awaitIdle 消耗真实时间后同步推进游标，避免后续 awaitMs 因目标时刻早于当前时钟退化为 0ms 瞬发
+        cursor = Math.max(cursor, Date.now() - ctx.t0);
       }
       cursor = Math.max(cursor, start) + (step.awaitMs ?? 0);
       if ((step.awaitMs ?? 0) > 0) {

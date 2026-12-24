@@ -50,6 +50,7 @@ export interface ReplayArgs {
   readonly dryRun: boolean;
   readonly out?: string;
   readonly mediaRoot?: string;
+  readonly memesDir?: string;
   readonly model?: string;
   readonly toolDefault: "real" | "mock";
   readonly mockTools: readonly string[];
@@ -83,6 +84,7 @@ export function replayUsage(): string {
   --dry-run                不调模型：只打印提取出的拍数、首尾拍样本与加载的观测目标
   --out <path>             写出完整 Markdown 报告
   --media-root <dir>       可选媒体根目录（仅拷贝被引图片进 sandbox 私有 assets，绝不软链）
+  --memes-dir <dir>        可选表情包源目录（含 index.json；单向拷贝进 sandbox 表情库）
   --model <spec>           faux | real | <provider>/<model>（缺省 real）
   --tool-default <mode>    real | mock（缺省 mock）
   --mock-tools <csv>       显式 mock 的工具列表
@@ -110,6 +112,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let dryRun = false;
   let out: string | undefined;
   let mediaRoot: string | undefined;
+  let memesDir: string | undefined;
   let model: string | undefined;
   let toolDefault: "real" | "mock" = "mock";
   let mockTools: string[] = [];
@@ -167,6 +170,9 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
         break;
       case "--media-root":
         mediaRoot = takeValue();
+        break;
+      case "--memes-dir":
+        memesDir = takeValue();
         break;
       case "--model":
         model = takeValue();
@@ -236,6 +242,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     dryRun,
     ...(out !== undefined ? { out } : {}),
     ...(mediaRoot !== undefined ? { mediaRoot } : {}),
+    ...(memesDir !== undefined ? { memesDir } : {}),
     ...(model !== undefined ? { model } : {}),
     toolDefault,
     mockTools,
@@ -894,7 +901,6 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   const portBase = await findFreePortBase();
   const configPatch = {
     engage: { freeBrowsePerHour: 0, freeSeconds: 3600 },
-    news: { enabled: false },
     slang: { enabled: false },
     asr: { enabled: false },
   };
@@ -919,6 +925,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   ];
   if (args.mockTools.length > 0) launchArgs.push("--mock-tools", args.mockTools.join(","));
   if (args.realTools.length > 0) launchArgs.push("--real-tools", args.realTools.join(","));
+  if (args.memesDir) launchArgs.push("--memes-dir", resolve(args.memesDir));
   if (stagedMedia.size > 0) launchArgs.push("--assets-dir", assetsDir);
 
   const proc = spawn(process.execPath, launchArgs, { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
@@ -1095,7 +1102,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     return 0;
   } finally {
     await stopLaunch(proc);
-    if (!args.keepSandbox) rmSync(sandboxDir, { recursive: true, force: true });
+    if (args.keepSandbox) console.log(`[replay-chatlog] sandbox 保留现场：${sandboxDir}`);
+    else rmSync(sandboxDir, { recursive: true, force: true });
   }
 }
 

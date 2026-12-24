@@ -1,6 +1,6 @@
 {
   "draw_dispatch_accepted": "已交给画师后台绘制（{{mode}}），画好会自动发到群里",
-  "draw_dispatch_chat_accepted": "已静默受理聊图极速出图（10 秒内直发成品，超时或繁忙自动跳过）；不要预告「正在画了」，继续用 say_words 自然回复即可",
+  "draw_dispatch_chat_accepted": "已静默受理聊图极速出图（10 秒内直发成品，超时或繁忙自动跳过）；不要预告「正在画了」。注意：普通正文对方看不见，本轮仍必须调用 say_words（或其它 say_* 出口工具）把回复发出去。",
   "draw_dispatch_chat_draw_only": "当前私聊仅在开启 /chat-draw 聊图模式时支持随聊配图，未开启或带参考图/非本地模式不可用",
   "draw_dispatch_round_missing": "无法确认当前轮次，暂时不能派画图任务",
   "draw_dispatch_prompt": "画面描述不合适：写一句清楚的话（1–4000 字）",
