@@ -611,7 +611,11 @@ test("removePendingIds：只删本次已处理的 toolCallId，并发轮交错�
   assert.match(stateSrc, /group_recall[\s\S]*recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "group", event\.groupId\), event\.messageId\)/, "群撤回写完墓碑后同步清理");
   assert.match(stateSrc, /onFriendRecall:[\s\S]*?recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "private", event\.userId\), event\.messageId\)/, "好友撤回写完墓碑后同步清理");
   const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
-  assert.match(runtimeSrc, /state\.setRecallScrubHook\(roundEngine\.scrubRecalledMessage\)/, "runtime 把撤回清理接到轮引擎");
+  assert.match(
+    runtimeSrc,
+    /state\.setRecallScrubHook\(\(chatKey, messageId\) => \{\s*roundEngine\.scrubRecalledMessage\(chatKey, messageId\);\s*inbound\.scrubPrivateBacklog\(chatKey, messageId\);\s*\}\);/,
+    "runtime 把撤回清理同时接到轮引擎与私聊待合并队列",
+  );
 });
 
 test("自由拍过滤撤回消息：filterRecalledShardItems 调用 recallScrubber.recalledMessageIds 剔除已撤回消息（源码守卫）", () => {
