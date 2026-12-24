@@ -57,6 +57,7 @@ import {
   TINY_MSG_THRESHOLD_CHARS,
   parseEngageDoc,
   parsePersonaExamples,
+  personaSignatureTokensOf,
   personaStyleProfileOf,
   pickVoiceExamples,
   VOICE_LENGTH_TIERS,
@@ -134,176 +135,47 @@ assert.ok([...longText].length > LONG_MSG_THRESHOLD_CHARS);
 
 // ───────────────────────── 1. parseEngageDoc ─────────────────────────
 
-test("parseEngageDoc：无 frontmatter 向后兼容只返回正文；空文档抛错", () => {
-  assert.deepEqual(parseEngageDoc("开口策略：有话头就接。", "x.md"), { body: "开口策略：有话头就接。" });
-  assert.deepEqual(parseEngageDoc("\n\n  开口策略：有话头就接。  \n", "x.md"), { body: "开口策略：有话头就接。"});
+test("parseEngageDoc：无 frontmatter 向后兼容返回空 signatureTokens；空文档抛错", () => {
+  assert.deepEqual(parseEngageDoc("开口策略：有话头就接。", "x.md"), { body: "开口策略：有话头就接。", signatureTokens: [] });
+  assert.deepEqual(parseEngageDoc("\n\n  开口策略：有话头就接。  \n", "x.md"), { body: "开口策略：有话头就接。", signatureTokens: [] });
   assert.throws(() => parseEngageDoc("   \n\t\n", "personas/X/engage.md"), /personas\/X\/engage\.md 没有正文/);
   // 正文里的分隔线不当作 frontmatter（只认顶部第一个非空行）
   const hr = "第一行\n---\n第二行";
-  assert.deepEqual(parseEngageDoc(hr, "x.md"), { body: hr });
+  assert.deepEqual(parseEngageDoc(hr, "x.md"), { body: hr, signatureTokens: [] });
 });
 
-test("parseEngageDoc：9 键全合法时解析出 profile、剥离 frontmatter、正文不含 ---", () => {
+test("parseEngageDoc：仅解析可选 signature_tokens 与正文，宽容忽略未知旧 frontmatter 键", () => {
   const parsed = parseEngageDoc(`---\n${FRONT}\n---\n\n鲸鱼娘的开口倾向：\n- 有话头就接\n`, "personas/鲸鱼娘/engage.md");
   assert.equal(parsed.body, "鲸鱼娘的开口倾向：\n- 有话头就接");
-  assert.equal(parsed.body.includes("---"), false, "frontmatter 绝不进正文（绝不进 {{engage}}）");
-  assert.deepEqual(parsed.profile, PROFILE);
-  assert.equal("profile" in parsed, true);
+  assert.equal(parsed.body.includes("---"), false, "frontmatter 绝不进正文");
+  assert.deepEqual(parsed.signatureTokens, ["哼", "本鱼"]);
+
+  const onlySig = parseEngageDoc("---\nsignature_tokens: ♪, ～ ,~，哈基米,哈基米\n---\n正文", "x.md");
+  assert.deepEqual(onlySig, { body: "正文", signatureTokens: ["♪", "～", "哈基米"] });
+
+  const withLegacyUnknown = parseEngageDoc("---\nlength_p50: 20\nfoo: bar\n---\n正文", "x.md");
+  assert.deepEqual(withLegacyUnknown, { body: "正文", signatureTokens: [] });
+
+  assert.deepEqual(parseEngageDoc("---\nsignature_tokens:  , ， \n---\n正文", "x.md").signatureTokens, []);
+  assert.equal(parseEngageDoc(`---\nsignature_tokens: ${Array.from({ length: 12 }, (_, i) => `词${i}`).join(",")}\n---\n正文`, "x.md").signatureTokens.length, 12);
+  assert.throws(
+    () => parseEngageDoc(`---\nsignature_tokens: ${Array.from({ length: 13 }, (_, i) => `词${i}`).join(",")}\n---\n正文`, "x.md"),
+    /signature_tokens 最多 12 个，收到 13 个/,
+  );
 });
 
 test("parseEngageDoc：空行与 # 注释忽略；CRLF 兼容；BOM 兼容", () => {
   const crlf = `\uFEFF---\r\n# 量化资产\r\n\r\n${FRONT.replace(/\n/g, "\r\n")}\r\n---\r\n正文\r\n`;
   const parsed = parseEngageDoc(crlf, "x.md");
   assert.equal(parsed.body, "正文");
-  assert.deepEqual(parsed.profile, PROFILE);
+  assert.deepEqual(parsed.signatureTokens, ["哼", "本鱼"]);
 });
 
-test("parseEngageDoc：未知键 / 缺键 / 重复键 / 坏格式 / 缺闭合 / 剥离后无正文 一律抛错并带 sourceLabel", () => {
+test("parseEngageDoc：缺闭合 / 剥离后无正文 / 重复 signature_tokens 一律抛错并带 sourceLabel", () => {
   const label = "personas/测试人格/engage.md";
-  // 未知键
-  assert.throws(
-    () => parseEngageDoc(`---\n${FRONT}\nfoo: 1\n---\n正文`, label),
-    new RegExp(`${label} frontmatter 不认识的键「foo」`),
-  );
-  // 旧 opener 键同样拒启（frontmatter 只放量化资产）
-  assert.throws(() => parseEngageDoc(`---\nopener: 你好\n---\n正文`, label), /不认识的键「opener」/);
-  // 缺键
-  const missing = FRONT.split("\n").filter((line) => !line.startsWith("riff_ratio"));
-  assert.throws(() => parseEngageDoc(`---\n${missing.join("\n")}\n---\n正文`, label), /缺少键：riff_ratio/);
-  // 重复键
-  assert.throws(() => parseEngageDoc(`---\n${FRONT}\nlength_p50: 20\n---\n正文`, label), /键重复：「length_p50」/);
-  // 坏格式（非 key: value、值缺失）
-  assert.throws(() => parseEngageDoc(`---\n${FRONT}\n这不是键值对\n---\n正文`, label), /第 11 行不是单行 key: value/);
-  assert.throws(() => parseEngageDoc(`---\nlength_p50\n---\n正文`, label), /第 2 行不是单行 key: value/);
-  // 缺闭合 ---
+  assert.throws(() => parseEngageDoc(`---\nsignature_tokens: 哼\nsignature_tokens: 本鱼\n---\n正文`, label), /键重复：「signature_tokens」/);
   assert.throws(() => parseEngageDoc(`---\n${FRONT}\n正文没有闭合`, label), /缺少闭合 ---/);
-  // 剥离后无正文
   assert.throws(() => parseEngageDoc(`---\n${FRONT}\n---\n\n   \n`, label), /剥离 frontmatter 后没有正文/);
-});
-
-test("parseEngageDoc：数值校验——length_p50 为 5..120 整数、ratio 在 [0,1]、五个 move ratio 之和约等于 1、招牌词上限 12", () => {
-  const label = "x.md";
-  const withLine = (key: string, value: string): string =>
-    FRONT.split("\n").map((line) => (line.startsWith(`${key}:`) ? `${key}: ${value}` : line)).join("\n");
-  // length_p50
-  for (const bad of ["4", "121", "16.5", "-1", "abc", "1e2"]) {
-    assert.throws(() => parseEngageDoc(`---\n${withLine("length_p50", bad)}\n---\n正文`, label), /length_p50 必须是 5\.\.120 的整数/, `length_p50=${bad}`);
-  }
-  assert.equal(parseEngageDoc(`---\n${withLine("length_p50", "5")}\n---\n正文`, label).profile?.lengthP50, 5);
-  assert.equal(parseEngageDoc(`---\n${withLine("length_p50", "120")}\n---\n正文`, label).profile?.lengthP50, 120);
-  // ratio 越界
-  assert.throws(() => parseEngageDoc(`---\n${withLine("long_ratio", "1.01")}\n---\n正文`, label), /long_ratio 必须在 \[0, 1\]/);
-  assert.throws(() => parseEngageDoc(`---\n${withLine("long_ratio", "-0.1")}\n---\n正文`, label), /long_ratio 必须在 \[0, 1\]/);
-  assert.throws(() => parseEngageDoc(`---\n${withLine("signature_ratio", "0.5abc")}\n---\n正文`, label), /signature_ratio 必须在 \[0, 1\]/);
-  assert.equal(parseEngageDoc(`---\n${withLine("long_ratio", "0")}\n---\n正文`, label).profile?.longRatio, 0);
-  assert.equal(parseEngageDoc(`---\n${withLine("long_ratio", "1")}\n---\n正文`, label).profile?.longRatio, 1);
-  // 五个 move ratio 之和：容差 ±0.011
-  assert.doesNotThrow(() => parseEngageDoc(`---\n${withLine("react_ratio", "0.299")}\n---\n正文`, label), "和 0.999 在容差内");
-  assert.throws(() => parseEngageDoc(`---\n${withLine("react_ratio", "0.25")}\n---\n正文`, label), /五个 \*_ratio 之和必须约为 1（容差 ±0\.011），收到 0\.950/);
-  assert.throws(() => parseEngageDoc(`---\n${withLine("react_ratio", "0.36")}\n---\n正文`, label), /收到 1\.060/);
-  // signature_tokens：中英文逗号切分、trim、去空、~ 归一去重、空值为 []、上限 12
-  assert.deepEqual(parseEngageDoc(`---\n${withLine("signature_tokens", "♪, ～ ,~，哈基米,哈基米")}\n---\n正文`, label).profile?.signatureTokens, ["♪", "～", "哈基米"]);
-  assert.deepEqual(parseEngageDoc(`---\n${withLine("signature_tokens", "")}\n---\n正文`, label).profile?.signatureTokens, []);
-  assert.deepEqual(parseEngageDoc(`---\n${withLine("signature_tokens", " , ， ")}\n---\n正文`, label).profile?.signatureTokens, []);
-  assert.deepEqual(parseEngageDoc(`---\n${withLine("signature_tokens", Array.from({ length: 12 }, (_, i) => `词${i}`).join(","))}\n---\n正文`, label).profile?.signatureTokens?.length, 12);
-  assert.throws(
-    () => parseEngageDoc(`---\n${withLine("signature_tokens", Array.from({ length: 13 }, (_, i) => `词${i}`).join(","))}\n---\n正文`, label),
-    /signature_tokens 最多 12 个，收到 13 个/,
-  );
-  assert.equal(ENGAGE_PROFILE_KEYS.length, 9);
-});
-
-test("parseEngageDoc：支持正交可选 5 键（tiny_ratio / short_ratio / multi_msg_ratio / rhetoric_ratio / metaphor_ratio）与越界/子集互斥校验", () => {
-  const label = "x.md";
-  assert.equal(TINY_MSG_THRESHOLD_CHARS, 5);
-  assert.equal(SHORT_MSG_THRESHOLD_CHARS, 10);
-  assert.equal(ENGAGE_PROFILE_KEYS.length, 9);
-  assert.deepEqual(ENGAGE_PROFILE_OPTIONAL_KEYS, ["tiny_ratio", "short_ratio", "multi_msg_ratio", "rhetoric_ratio", "metaphor_ratio"]);
-
-  // 未声明可选 5 键时，返回对象不得挂 undefined 属性键
-  const base = parseEngageDoc(`---\n${FRONT}\n---\n正文`, label).profile!;
-  assert.equal(Object.hasOwn(base, "tinyRatio"), false);
-  assert.equal(Object.hasOwn(base, "shortRatio"), false);
-  assert.equal(Object.hasOwn(base, "multiMsgRatio"), false);
-  assert.equal(Object.hasOwn(base, "rhetoricRatio"), false);
-  assert.equal(Object.hasOwn(base, "metaphorRatio"), false);
-
-  // 完整写入 5 键时精确解析
-  const full = parseEngageDoc(
-    `---\n${FRONT}\ntiny_ratio: 0.08\nshort_ratio: 0.30\nmulti_msg_ratio: 0.45\nrhetoric_ratio: 0.18\nmetaphor_ratio: 0.02\n---\n正文`,
-    label,
-  ).profile!;
-  assert.equal(full.tinyRatio, 0.08);
-  assert.equal(full.shortRatio, 0.3);
-  assert.equal(full.multiMsgRatio, 0.45);
-  assert.equal(full.rhetoricRatio, 0.18);
-  assert.equal(full.metaphorRatio, 0.02);
-
-  // 仅写单个可选键也合法，未写者仍不挂属性键
-  const partial = parseEngageDoc(`---\n${FRONT}\nshort_ratio: 0.25\n---\n正文`, label).profile!;
-  assert.equal(Object.hasOwn(partial, "tinyRatio"), false);
-  assert.equal(partial.shortRatio, 0.25);
-  assert.equal(Object.hasOwn(partial, "multiMsgRatio"), false);
-  assert.equal(Object.hasOwn(partial, "rhetoricRatio"), false);
-
-  const tinyOnly = parseEngageDoc(`---\n${FRONT}\ntiny_ratio: 0.06\n---\n正文`, label).profile!;
-  assert.equal(tinyOnly.tinyRatio, 0.06);
-  assert.equal(Object.hasOwn(tinyOnly, "shortRatio"), false);
-
-  // 边界合法值
-  const boundary = parseEngageDoc(
-    `---\n${FRONT}\nshort_ratio: 0.85\nmulti_msg_ratio: 1\nrhetoric_ratio: 0\n---\n正文`,
-    label,
-  ).profile!;
-  assert.equal(boundary.shortRatio, 0.85);
-  assert.equal(boundary.multiMsgRatio, 1);
-  assert.equal(boundary.rhetoricRatio, 0);
-  assert.equal(
-    parseEngageDoc(`---\n${FRONT}\nrhetoric_ratio: 1\n---\n正文`, label).profile?.rhetoricRatio,
-    1,
-  );
-
-  // 越界、废弃键与互斥拒启
-  assert.throws(
-    () => parseEngageDoc(`---\n${FRONT}\nshort_ratio: 1.1\n---\n正文`, label),
-    /short_ratio 必须在 \[0, 1\]/,
-  );
-  assert.throws(
-    () => parseEngageDoc(`---\n${FRONT}\nmulti_msg_ratio: 1.2\n---\n正文`, label),
-    /multi_msg_ratio 必须在 \[0, 1\]/,
-  );
-  for (const bad of ["1.05", "-0.1", ".2"]) {
-    assert.throws(
-      () => parseEngageDoc(`---\n${FRONT}\nrhetoric_ratio: ${bad}\n---\n正文`, label),
-      new RegExp(`${label} frontmatter 的 rhetoric_ratio 必须在 \\[0, 1\\]`),
-      `rhetoric_ratio=${bad}`,
-    );
-  }
-  assert.throws(
-    () => parseEngageDoc(`---\n${FRONT}\nlength_iqr_ratio: 0.55\n---\n正文`, label),
-    /不认识的键「length_iqr_ratio」/,
-  );
-  const long30 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.30");
-  assert.throws(
-    () => parseEngageDoc(`---\n${long30}\nshort_ratio: 0.80\n---\n正文`, label),
-    /short_ratio.*long_ratio/,
-  );
-  // F-3b28cea27518：严格容差 1e-9，拒绝 0.5005 + 0.50 = 1.0005，放行 0.30 + 0.70 = 1.0
-  const long50 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.50");
-  assert.throws(
-    () => parseEngageDoc(`---\n${long50}\nshort_ratio: 0.5005\n---\n正文`, label),
-    /short_ratio.*long_ratio/,
-  );
-  const long70 = FRONT.replace("long_ratio: 0.15", "long_ratio: 0.70");
-  assert.equal(parseEngageDoc(`---\n${long70}\nshort_ratio: 0.30\n---\n正文`, label).profile?.shortRatio, 0.3);
-  assert.throws(
-    () => parseEngageDoc(`---\n${long70}\ntiny_ratio: 0.35\n---\n正文`, label),
-    /tiny_ratio.*long_ratio/,
-  );
-  assert.throws(
-    () => parseEngageDoc(`---\n${FRONT}\ntiny_ratio: 0.30\nshort_ratio: 0.25\n---\n正文`, label),
-    /tiny_ratio.*不得大于 short_ratio/,
-  );
 });
 
 test("parsePersonaExamples 与 pickVoiceExamples：二维原声矩阵强校验、轮换去重与同档回退", () => {
@@ -391,52 +263,29 @@ test("parsePersonaExamples 与 pickVoiceExamples：二维原声矩阵强校验�
   assert.ok(!fallback.forbidBubbles.some((b) => b.length > 10));
 });
 
-test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontmatter、personaStyleProfileOf 逐个非空且回退默认", () => {
+test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontmatter、personaSignatureTokensOf 逐个可取且回退默认", () => {
   const prompts = loadPrompts(PROMPTS);
   const names = ["默认", ...Object.keys(prompts.personas)];
   assert.equal(names.length, 9);
-  assert.ok(prompts.personaStyleProfiles);
   for (const name of names) {
     const engage = personaEngageOf(prompts, name);
-    assert.equal(engage.startsWith("---"), false, `${name}：frontmatter 绝不进 {{engage}}`);
-    assert.equal(engage.includes("length_p50"), false, `${name}：原始数字绝不拼进 {{engage}}`);
+    assert.equal(engage.startsWith("---"), false, `${name}：frontmatter 绝不进正文`);
+    assert.equal(engage.includes("length_p50"), false, `${name}：原始数字绝不进正文`);
     assert.doesNotMatch(engage, /\{\{/, `${name}：正文不得残留模板变量`);
-    const profile = personaStyleProfileOf(prompts, name);
-    assert.ok(profile, `${name}：engage.md 必须带量化 frontmatter`);
-    const sum = Object.values(profile.moves).reduce((s, n) => s + n, 0);
-    assert.ok(Math.abs(sum - 1) <= 0.011, `${name}：五个 move ratio 之和约为 1，收到 ${sum}`);
-    assert.ok(profile.lengthP50 >= 5 && profile.lengthP50 <= 120);
   }
-  // 规格：9 份的具体数值（防手滑改错）；gemini 与 qwen 带正交可选控制键
-  type ExpectedRow = [
-    number, number, number, number, number, number, number, number, string[],
-    { readonly tinyRatio?: number; readonly shortRatio?: number; readonly multiMsgRatio?: number; readonly rhetoricRatio?: number; readonly metaphorRatio?: number }?,
-  ];
-  const expected: Record<string, ExpectedRow> = {
-    鲸鱼娘: [15, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.3, ["哼", "本鱼"]],
-    爱莉希雅: [26, 0.4, 0.22, 0.2, 0.32, 0.16, 0.1, 0.35, ["♪", "～", "哎呀", "嗯哼", "好啦"], { tinyRatio: 0.04, shortRatio: 0.12, multiMsgRatio: 0.35, rhetoricRatio: 0.1, metaphorRatio: 0.08 }],
-    grok: [16, 0.18, 0.25, 0.15, 0.22, 0.33, 0.05, 0.28, ["卧槽", "妈的", "草", "老娘"], { tinyRatio: 0.08, shortRatio: 0.32, multiMsgRatio: 0.38, rhetoricRatio: 0.1, metaphorRatio: 0.08 }],
-    凯尔希: [18, 0.3, 0.15, 0.1, 0.35, 0.05, 0.35, 0, []],
-    长征机: [18, 0.2, 0.25, 0.2, 0.25, 0.2, 0.1, 0.15, ["征酱"]],
-    qwen: [20, 0.25, 0.2, 0.2, 0.3, 0.2, 0.1, 0.25, ["本小姐", "小千千", "呀", "哟"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.12, metaphorRatio: 0.08 }],
-    claude: [20, 0.25, 0.2, 0.25, 0.25, 0.2, 0.1, 0, []],
-    gemini: [20, 0.25, 0.25, 0.2, 0.3, 0.15, 0.1, 0.25, ["～", "喵", "诶", "嘿嘿", "哼哼"], { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.4, rhetoricRatio: 0.1, metaphorRatio: 0.08 }],
-    默认: [16, 0.15, 0.3, 0.2, 0.25, 0.2, 0.05, 0.15, ["本鱼"]],
+  const expectedTokens: Record<string, string[]> = {
+    鲸鱼娘: ["哼", "本鱼"],
+    爱莉希雅: ["♪", "～", "哎呀", "嗯哼", "好啦"],
+    grok: ["卧槽", "妈的", "草", "老娘"],
+    凯尔希: [],
+    长征机: ["征酱"],
+    qwen: ["本小姐", "小千千", "呀", "哟"],
+    claude: [],
+    gemini: ["～", "喵", "诶", "嘿嘿", "哼哼"],
+    默认: ["本鱼"],
   };
-  for (const [name, [p50, long, react, ask, chime, riff, answer, sig, tokens, extra]] of Object.entries(expected)) {
-    const profile = personaStyleProfileOf(prompts, name);
-    assert.deepEqual(profile, {
-      lengthP50: p50,
-      longRatio: long,
-      moves: { react, ask, chime, riff, answer },
-      signatureRatio: sig,
-      signatureTokens: tokens,
-      ...(extra ?? {}),
-    }, `${name} 的量化资产`);
-  }
-  const geminiEngage = personaEngageOf(prompts, "gemini");
-  for (const key of ["tiny_ratio", "short_ratio", "multi_msg_ratio", "rhetoric_ratio", "metaphor_ratio"]) {
-    assert.equal(geminiEngage.includes(key), false, `gemini：${key} 绝不泄入 {{engage}}`);
+  for (const [name, tokens] of Object.entries(expectedTokens)) {
+    assert.deepEqual(personaSignatureTokensOf(prompts, name), tokens, `${name} 的 signature_tokens`);
   }
   // 凡携带 examples.md 的人格，全部样板气泡必须零比喻与零鱼八股自污染
   for (const [personaName, book] of Object.entries(prompts.personas)) {
@@ -449,17 +298,13 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
       }
     }
   }
-  // 回退：未登记人格名 / 未给名 → 默认人格；没有 personaStyleProfiles 的字面量 → undefined
-  assert.equal(personaStyleProfileOf(prompts, "不存在的人格"), personaStyleProfileOf(prompts, "默认"));
-  assert.equal(personaStyleProfileOf(prompts), personaStyleProfileOf(prompts, "默认"));
-  assert.equal(personaStyleProfileOf({} as never), undefined);
-  assert.equal(personaStyleProfileOf({ personaStyleProfiles: {} } as never), undefined);
-  assert.equal(personaStyleProfileOf({ personaStyleProfiles: { 凯尔希: PROFILE } } as never, "凯尔希"), PROFILE);
-  // 默认人格 book 也挂了 styleProfile（PromptSet 填充同步）
-  assert.ok((prompts as { personaStyleProfiles?: Record<string, unknown> }).personaStyleProfiles?.["默认"]);
+  // 回退：未登记人格名 / 未给名 → 默认人格
+  assert.deepEqual(personaSignatureTokensOf(prompts, "不存在的人格"), personaSignatureTokensOf(prompts, "默认"));
+  assert.deepEqual(personaSignatureTokensOf(prompts), personaSignatureTokensOf(prompts, "默认"));
+  assert.deepEqual(personaSignatureTokensOf({} as never), []);
 });
 
-test("engage.md frontmatter 坏了整仓拒启：loadPrompts 在人格目录层面抛错（未知键 / 和不为 1）", () => {
+test("engage.md 剥离后无正文整仓拒启；宽容忽略旧 frontmatter 键；无 frontmatter 仍可加载", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-engage-profile-"));
   try {
     const cp = (src: string, dest: string): void => {
@@ -473,14 +318,14 @@ test("engage.md frontmatter 坏了整仓拒启：loadPrompts 在人格目录层�
     cp(PROMPTS, dir);
     const target = join(dir, "personas", "qwen", "engage.md");
     writeFileSync(target, `---\n${FRONT}\nbogus: 1\n---\n正文`);
-    assert.throws(() => loadPrompts(dir), /personas\/qwen\/engage\.md frontmatter 不认识的键「bogus」/);
-    writeFileSync(target, `---\n${FRONT.replace("react_ratio: 0.30", "react_ratio: 0.50")}\n---\n正文`);
-    assert.throws(() => loadPrompts(dir), /五个 \*_ratio 之和必须约为 1/);
-    // 没写 frontmatter 的旧 engage.md 仍可加载（向后兼容），只是没有量化资产
+    assert.deepEqual(personaSignatureTokensOf(loadPrompts(dir), "qwen"), ["哼", "本鱼"]);
+    writeFileSync(target, `---\n${FRONT}\n---\n   \n`);
+    assert.throws(() => loadPrompts(dir), /剥离 frontmatter 后没有正文/);
+    // 没写 frontmatter 的旧 engage.md 仍可加载（向后兼容），只是 signatureTokens 为 []
     writeFileSync(target, "千问的开口策略：有话头就接。");
     const loaded = loadPrompts(dir);
     assert.equal(personaEngageOf(loaded, "qwen"), "千问的开口策略：有话头就接。");
-    assert.equal(personaStyleProfileOf(loaded, "qwen"), personaStyleProfileOf(loaded, "默认"), "没写 frontmatter 的人格回退默认人格的资产");
+    assert.deepEqual(personaSignatureTokensOf(loaded, "qwen"), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1217,20 +1062,19 @@ test("style-eval：evaluateStyleGroup 对照人格目标出红绿灯；evaluateS
     const filtered = evaluateStyleLogs({ now: NOW, days: 1, chatlogDir, plannerLogDir: plannerDir, group: "900001", persona: "grok", prompts: loadPrompts(PROMPTS) });
     assert.equal(filtered.groups.length, 1);
     assert.equal(filtered.groups[0]!.persona, "grok");
-    assert.equal(filtered.groups[0]!.p50.target, 16, "grok 的 P50 目标");
+    assert.equal(filtered.groups[0]!.hasProfile, false, "parseEngageDoc 简化后不再从 frontmatter 加载 styleProfile");
     // 渲染
     const text = renderStyleEvalReport(report);
-    assert.match(text, /-- 群 qq:group:900001（人格：鲸鱼娘；常规出站 3 条，move 归因 1 条）/);
+    assert.match(text, /-- 群 qq:group:900001（人格：鲸鱼娘，无量化资产 → 目标列全为 —；常规出站 3 条，move 归因 1 条）/);
     assert.match(text, /P50 字数/);
     assert.match(text, />28字占比/);
     assert.match(text, /0标点占比/);
     assert.match(text, /单段占比/);
     assert.match(text, /react 占比\(样本不足\)/);
     assert.match(text, /riff 占比\(样本不足\)/);
-    assert.match(text, /招牌词占比\(哼\/本鱼\)/);
-    assert.match(text, /🟢|🟡|🔴/);
+    assert.match(text, /招牌词占比/);
     const lights = styleEvalLightSummary(report);
-    assert.equal(lights.green + lights.yellow + lights.red > 0, true);
+    assert.equal(typeof lights.green, "number");
     // 空目录安全
     const empty = evaluateStyleLogs({ now: NOW, days: 1, chatlogDir: join(dir, "nope"), plannerLogDir: join(dir, "nope2"), prompts: loadPrompts(PROMPTS) });
     assert.equal(empty.groups.length, 0);
@@ -1376,13 +1220,11 @@ test("style-replay：--dry-run 冒烟（不调模型）：目录 / 单文件 / �
     const r1 = run(["--input", dir, "--persona", "鲸鱼娘", "--dry-run"]);
     assert.equal(r1.status, 0, r1.stderr);
     assert.match(r1.stdout, /过滤后提取 3 拍/);
-    assert.match(r1.stdout, /量化目标：P50 15 字 \/ >28 字 15% \/ react 30% · ask 20% · chime 25% · riff 20% · answer 5% \/ 招牌词 30%（哼、本鱼）/);
     assert.match(r1.stdout, /--dry-run：首拍样本[\s\S]*群友甲：今天发布会看了吗[\s\S]*--dry-run：末拍样本[\s\S]*群友乙：晚安了各位/);
     assert.match(r1.stdout, /--dry-run：将回放 3 拍（不调模型）/);
     const r2 = run(["--input", file, "--persona", "grok", "--beats", "2", "--dry-run"]);
     assert.equal(r2.status, 0, r2.stderr);
     assert.match(r2.stdout, /过滤后提取 2 拍/);
-    assert.match(r2.stdout, /招牌词 28%（卧槽、妈的、草、老娘）/);
     const r3 = run(["--input", file, "--persona", "不存在的人格", "--dry-run"]);
     assert.equal(r3.status, 2);
     assert.match(r3.stderr, /未登记/);

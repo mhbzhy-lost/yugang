@@ -15,8 +15,39 @@
  *  两类都按 token 过人格招牌词白名单。
  */
 import { renderTemplate } from "../prompt/index.ts";
-import { hitSignatureTokens } from "../engage-policy/style-drift.ts";
+import { normalizeSignatureText } from "../prompt/engage-profile.ts";
 import type { LedgerEntry } from "./ledger.ts";
+
+/** 文本是否命中任一招牌词（`~` / `～` 归一、英文不区分大小写）；白名单为空恒 false。 */
+export function hitSignatureTokens(text: string, tokens: readonly string[]): boolean {
+  if (tokens.length === 0) return false;
+  const haystack = normalizeSignatureText(text);
+  return tokens.some((token) => {
+    const needle = normalizeSignatureText(token);
+    return needle.length > 0 && haystack.includes(needle);
+  });
+}
+
+/**
+ * 往既有宿主尾注追加单行（无空行，确保 compact 的 HOST_TAIL_STRIP_PREFIXES 整段剥离）；
+ * 当轮尚无尾注时自动包一层 `header`。
+ */
+export function appendHostTailLine(
+  existing: string | undefined,
+  extraLine: string | undefined,
+  header: string,
+): string | undefined {
+  const cleanExtra = typeof extraLine === "string"
+    ? extraLine.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).join(" ")
+    : "";
+  if (!cleanExtra || !header) return existing;
+  if (typeof existing === "string" && existing.trim().length > 0) {
+    const lines = existing.trim().split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+    if (lines[0] === header) return [...lines, cleanExtra].join("\n");
+    return [header, ...lines, cleanExtra].join("\n");
+  }
+  return [header, cleanExtra].join("\n");
+}
 
 export type StyleHintCode = "style_hint_closer" | "style_hint_opener" | "style_hint_dash" | "style_hint_cliche";
 

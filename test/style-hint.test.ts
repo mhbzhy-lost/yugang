@@ -7,11 +7,13 @@ import {
   MEME_DRY_MIN_TEXTS,
   STYLE_HINT_WINDOW_MS,
   WATCHED_VOICE_HINT_PROBABILITY,
+  appendHostTailLine,
   buildExpressionHintLines,
   detectStyleHint,
   extractAiCliche,
   extractCloserToken,
   extractOpenerToken,
+  hitSignatureTokens,
   renderMasterVoiceHint,
   renderMemeDryHint,
   renderPrivateMasterVoiceHint,
@@ -806,4 +808,34 @@ test("shouldHintMemeDry：lastHintAt 防止同一干燥窗口逐轮重复施压�
     true,
     "累计满 5 条全新合格短文字后应允许再次轻推",
   );
+});
+
+test("hitSignatureTokens：~ / ～ 归一、英文不分大小写、任一命中即 true、空白名单恒 false", () => {
+  assert.equal(hitSignatureTokens("好耶～", ["♪", "～"]), true);
+  assert.equal(hitSignatureTokens("好耶~", ["♪", "～"]), true);
+  assert.equal(hitSignatureTokens("好耶~", ["♪", "~"]), true);
+  assert.equal(hitSignatureTokens("LOL 笑死", ["lol"]), true);
+  assert.equal(hitSignatureTokens("lol 笑死", ["LOL"]), true);
+  assert.equal(hitSignatureTokens("这没啥", ["哼", "本鱼"]), false);
+  assert.equal(hitSignatureTokens("本鱼觉得行", ["哼", "本鱼"]), true);
+  assert.equal(hitSignatureTokens("随便", []), false);
+  assert.equal(hitSignatureTokens("随便", ["", " "]), false);
+});
+
+test("appendHostTailLine：合并单段无空行、自动补 header、空行/空白/缺 header 兜底", () => {
+  assert.equal(
+    appendHostTailLine("[群聊提示]\n已有内容", "  新行一\n\n新行二  ", "[群聊提示]"),
+    "[群聊提示]\n已有内容\n新行一 新行二",
+  );
+  assert.equal(
+    appendHostTailLine("已有无头行", "补充", "[群聊提示]"),
+    "[群聊提示]\n已有无头行\n补充",
+  );
+  assert.equal(
+    appendHostTailLine(undefined, "补充", "[群聊提示]"),
+    "[群聊提示]\n补充",
+  );
+  assert.equal(appendHostTailLine("[群聊提示]\n原有", "   \n  ", "[群聊提示]"), "[群聊提示]\n原有");
+  assert.equal(appendHostTailLine(undefined, undefined, "[群聊提示]"), undefined);
+  assert.equal(appendHostTailLine("原有", "补充", ""), "原有");
 });

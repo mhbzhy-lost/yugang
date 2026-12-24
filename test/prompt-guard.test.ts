@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { detectPromptInjection, neutralizeSpoofedHostTags } from "../src/channel/prompt-guard.ts";
-import { cleanPeerText } from "../src/engage-policy/planner-agent.ts";
+import { cleanPeerText, detectPromptInjection, neutralizeSpoofedHostTags } from "../src/channel/prompt-guard.ts";
 import {
   SUBAGENT_RESULT_CLOSE_TAG,
   SUBAGENT_RESULT_OPEN_TAG,

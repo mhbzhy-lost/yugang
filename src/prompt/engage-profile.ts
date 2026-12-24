@@ -49,10 +49,10 @@ export interface PersonaStyleProfile {
   readonly metaphorRatio?: number;
 }
 
-/** engage.md 解析结果：`profile` 仅在带合法 frontmatter 时存在。 */
+/** engage.md 解析结果：剥离 frontmatter 后的正文 + 可选招牌口吻词列表。 */
 export interface ParsedEngageDoc {
   readonly body: string;
-  readonly profile?: PersonaStyleProfile;
+  readonly signatureTokens: readonly string[];
 }
 
 /** 五个 move ratio 的键（与 ENGAGE_REPLY_MOVES 同序）。 */
@@ -209,19 +209,34 @@ function parseProfileFrontmatter(lines: readonly string[], firstLineIndex: numbe
 
 /**
  * 解析一份 engage.md：
- *  - 无顶部 `---` frontmatter → `{ body: raw.trim() }`（正文为空抛错）；
- *  - 有顶部 frontmatter → 严格解析 9 键 profile，剥离后正文为空抛错。
+ *  - 顶部 `---` frontmatter（可选）仅提取 `signature_tokens`，宽容忽略其他旧键直至清理完毕；
+ *  - 无 frontmatter → `{ body: raw.trim(), signatureTokens: [] }`；
+ *  - 空文档、缺闭合 `---`、重复 `signature_tokens`、招牌词超上限或剥离后正文为空一律抛错。
  */
-export function parseEngageDoc(raw: string, sourceLabel: string): ParsedEngageDoc {
+export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEngageDoc {
   const text = raw.replace(/^\uFEFF/, "").trim();
   if (text.length === 0) throw new Error(`${sourceLabel} 没有正文`);
   const lines = text.split(/\r?\n/);
-  if (lines[0]!.trim() !== "---") return { body: text };
+  if (lines[0]!.trim() !== "---") return { body: text, signatureTokens: [] };
 
   const closeIdx = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
   if (closeIdx === -1) throw new Error(`${sourceLabel} frontmatter 缺少闭合 ---`);
   const body = lines.slice(closeIdx + 1).join("\n").trim();
   if (body.length === 0) throw new Error(`${sourceLabel} 剥离 frontmatter 后没有正文`);
-  const profile = parseProfileFrontmatter(lines.slice(1, closeIdx), 1, sourceLabel);
-  return { body, profile };
+
+  let rawSignatureTokens: string | undefined;
+  for (const line of lines.slice(1, closeIdx)) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    const kv = KEY_VALUE_RE.exec(trimmed);
+    if (!kv) continue;
+    const [, key, value] = kv as unknown as [string, string, string];
+    if (key !== "signature_tokens") continue;
+    if (rawSignatureTokens !== undefined) {
+      throw new Error(`${sourceLabel} frontmatter 键重复：「signature_tokens」`);
+    }
+    rawSignatureTokens = value.trim();
+  }
+  const signatureTokens = rawSignatureTokens !== undefined ? parseSignatureTokens(rawSignatureTokens, sourceLabel) : [];
+  return { body, signatureTokens };
 }

@@ -8,6 +8,7 @@
  * 任何渲染异常都只返回 undefined（放行无附注），绝不阻断群聊。
  */
 import { renderTemplate } from "../prompt/index.ts";
+import { appendHostTailLine } from "../egress/style-hint.ts";
 import { cleanPlannerLine, PLANNER_ANGLE_MAX } from "./planner-agent.ts";
 import type { EngageReplyMove, SocialStateSnapshot } from "./types.ts";
 
@@ -101,18 +102,8 @@ export function appendGuidanceLine(
   extraLine: string | undefined,
   messages: GuidanceMessages,
 ): string | undefined {
-  const cleanExtra = typeof extraLine === "string"
-    ? extraLine.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).join(" ")
-    : "";
-  if (!cleanExtra) return existingGuidance;
-  const header = messages["engage_policy_header"];
-  if (!header) return existingGuidance;
-  if (typeof existingGuidance === "string" && existingGuidance.trim().length > 0) {
-    const lines = existingGuidance.trim().split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
-    if (lines[0] === header) return [...lines, cleanExtra].join("\n");
-    return [header, ...lines, cleanExtra].join("\n");
-  }
-  return joinGuidance([cleanExtra], messages);
+  const header = messages["engage_policy_header"] ?? "";
+  return appendHostTailLine(existingGuidance, extraLine, header);
 }
 
 /** guide 模式（含 planner 降级）：按客观场感出附注（dense / quiet / neutral 三态原样），1v1 >= 2 轮附软退场提示。 */

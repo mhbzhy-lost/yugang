@@ -84,15 +84,8 @@ export interface StyleDriftReport {
   readonly multiMsgHigh?: boolean;
 }
 
-/** 文本是否命中任一招牌词（`~` / `～` 归一、英文不区分大小写）；白名单为空恒 false。 */
-export function hitSignatureTokens(text: string, tokens: readonly string[]): boolean {
-  if (tokens.length === 0) return false;
-  const haystack = normalizeSignatureText(text);
-  return tokens.some((token) => {
-    const needle = normalizeSignatureText(token);
-    return needle.length > 0 && haystack.includes(needle);
-  });
-}
+import { hitSignatureTokens } from "../egress/style-hint.ts";
+export { hitSignatureTokens };
 
 /** 码点中位数：偶数条取中间两条均值四舍五入。 */
 export function medianOf(values: readonly number[]): number {
