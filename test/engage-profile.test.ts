@@ -17,6 +17,7 @@ import {
   parsePersonaExamples,
   personaEngageOf,
   personaSignatureTokensOf,
+  personaStyleProfileOf,
   pickVoiceExamples,
 } from "../src/prompt/index.ts";
 import { REPO_ROOT } from "../src/paths.ts";
@@ -43,17 +44,18 @@ test("parseEngageDoc：无 frontmatter 向后兼容返回空 signatureTokens；�
   assert.deepEqual(parseEngageDoc(hr, "x.md"), { body: hr, signatureTokens: [] });
 });
 
-test("parseEngageDoc：仅解析可选 signature_tokens 与正文，宽容忽略未知旧 frontmatter 键", () => {
+test("parseEngageDoc：解析观测目标与 signature_tokens，宽容忽略已退役 move 比例与未知旧键", () => {
   const parsed = parseEngageDoc(`---\n${FRONT}\n---\n\n鲸鱼娘的开口分寸：\n- 有话头就接\n`, "personas/鲸鱼娘/engage.md");
   assert.equal(parsed.body, "鲸鱼娘的开口分寸：\n- 有话头就接");
   assert.equal(parsed.body.includes("---"), false, "frontmatter 绝不进正文");
   assert.deepEqual(parsed.signatureTokens, ["哼", "本鱼"]);
+  assert.deepEqual(parsed.profile, { lengthP50: 16, longRatio: 0.15, signatureRatio: 0.2, signatureTokens: ["哼", "本鱼"] });
 
   const onlySig = parseEngageDoc("---\nsignature_tokens: ♪, ～ ,~，哈基米,哈基米\n---\n正文", "x.md");
   assert.deepEqual(onlySig, { body: "正文", signatureTokens: ["♪", "～", "哈基米"] });
 
-  const withLegacyUnknown = parseEngageDoc("---\nlength_p50: 20\nfoo: bar\n---\n正文", "x.md");
-  assert.deepEqual(withLegacyUnknown, { body: "正文", signatureTokens: [] });
+  const withAlias = parseEngageDoc("---\nmulti_ratio: 0.40\nfoo: bar\n---\n正文", "x.md");
+  assert.deepEqual(withAlias.profile, { multiMsgRatio: 0.4, signatureTokens: [] });
 
   assert.deepEqual(parseEngageDoc("---\nsignature_tokens:  , ， \n---\n正文", "x.md").signatureTokens, []);
   assert.equal(parseEngageDoc(`---\nsignature_tokens: ${Array.from({ length: 12 }, (_, i) => `词${i}`).join(",")}\n---\n正文`, "x.md").signatureTokens.length, 12);
@@ -61,6 +63,8 @@ test("parseEngageDoc：仅解析可选 signature_tokens 与正文，宽容忽略
     () => parseEngageDoc(`---\nsignature_tokens: ${Array.from({ length: 13 }, (_, i) => `词${i}`).join(",")}\n---\n正文`, "x.md"),
     /signature_tokens 最多 12 个，收到 13 个/,
   );
+  assert.throws(() => parseEngageDoc("---\nlength_p50: 200\n---\n正文", "x.md"), /length_p50/);
+  assert.throws(() => parseEngageDoc("---\nlong_ratio: 1.5\n---\n正文", "x.md"), /long_ratio/);
 });
 
 test("parseEngageDoc：空行与 # 注释忽略；CRLF 兼容；BOM 兼容", () => {
@@ -137,6 +141,8 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   };
   for (const [name, tokens] of Object.entries(expectedTokens)) {
     assert.deepEqual(personaSignatureTokensOf(prompts, name), tokens, `${name} 的 signature_tokens`);
+    const profile = personaStyleProfileOf(prompts, name);
+    assert.ok(profile?.lengthP50 !== undefined && profile.longRatio !== undefined, `${name} 应保留观测目标`);
   }
   for (const [personaName, book] of Object.entries(prompts.personas)) {
     const matrix = book.examples;

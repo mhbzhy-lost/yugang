@@ -32,8 +32,8 @@ async function resolveRegisteredChatKey(
 
 export function makeFishExtension(
   name: string,
-  /** 人格设定（纯设定，不含场合规则）+ 该人格的场合补丁（可选）。 */
-  book: Pick<PersonaBook, "body" | "scenes">,
+  /** 人格设定（纯设定，不含场合规则）+ 该人格的场合补丁与开口分寸（可选）。 */
+  book: Pick<PersonaBook, "body" | "scenes" | "engage">,
   parts: {
     tools: readonly ToolRegistration[];
     prompts: PromptSet;
@@ -83,9 +83,14 @@ export function makeFishExtension(
             : parts.prompts.scenes[kind];
         // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
         const personaPatch = isFriendPrivate ? undefined : book.scenes?.[kind];
+        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入
+        const engageSection = kind === "group" && book.engage ? `## 开口分寸\n${book.engage}` : undefined;
+        const overlay = [personaPatch, engageSection]
+          .filter((text): text is string => typeof text === "string" && text.length > 0)
+          .join("\n\n") || undefined;
         return sceneTextOf(
           baseScene,
-          personaPatch,
+          overlay,
           parts.engagementOf(chatKey ?? ""),
         );
       }, { tag: false }),

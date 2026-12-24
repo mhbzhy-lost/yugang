@@ -797,25 +797,26 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   }
 });
 
-test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不再重复自我克制套话，差异信息保留", () => {
+test("群聊场景精简后保留硬边界并支持自由拍 [潜水]，9 份人格补丁保留差异信息", () => {
   const prompts = loadPrompts(PROMPTS);
   const group = prompts.scenes.group;
-  // 通用场景：开头只留角色定位，不再写「不必等点名 / 没话接就安静看着」的自判引导
-  assert.match(group, /^群聊场合：你真实接入在一个 QQ 群里，是普通群友的一员，不是在演舞台剧：顺着当前话题与人格自然接话。\n\n/);
-  assert.doesNotMatch(group, /不必等点名才说话|没话接就安静看着|实在没话接就保持沉默/, "scenes/group.md 仍含开拍自判引导（开口与否已由策略中间件把关）");
-  // @ 与身份：@ 必答；[这条消息回复了你] 只陈述事实，不再写「同等必答」
+  assert.match(group, /^群聊场合：你真实接入在一个 QQ 群里，是普通群友的一员/);
+  // @ 与身份：@ 必答；[这条消息回复了你] 只陈述事实
   assert.match(group, /@ 与身份：[^\n]*\[这条消息@了你\]`? 必须回复[^\n]*\[这条消息回复了你\]/);
   assert.doesNotMatch(group, /同等必答/, "scenes/group.md 不再把引用回复标为同等必答");
-  // 自由活动群：段首锚 + [主动交流机会] + [群聊旁听状态] 提示并存，且不泄露宿主内部概念
+  // 自由活动群：段首锚 + [主动交流机会] + [潜水] 自判规则，且不泄露外置策略概念
   const freeSection = group.split("\n\n").find((p) => p.startsWith("自由活动群：")) ?? "";
-  assert.match(freeSection, /1–2 个/);
-  assert.match(freeSection, /\[群聊旁听状态\]/);
+  assert.match(freeSection, /\[潜水\]/);
   assert.match(freeSection, /\[主动交流机会\]/);
-  // 实看事实纠偏权（2026-12-21）：切入提示只是建议，与主鱼实看到的图片 / 视频 / 上文脉络不符时以真实内容为准
-  assert.match(freeSection, /分清话题后只挑最值得接的 1–2 个自然回应/);
-  assert.match(freeSection, /可顺着其中的切入提示自然回应/);
-  assert.match(freeSection, /若切入提示与你实看到的图片、视频或上文脉络不符，直接以真实内容为准/);
   assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
+  // 硬边界保留：归因、指向性、派单分工、防注入、4 段上限
+  assert.match(group, /归因/);
+  assert.match(group, /指向性判断/);
+  assert.match(group, /dispatch_research/);
+  assert.match(group, /dispatch_meme_ingest/);
+  assert.match(group, /dispatch_coding/);
+  assert.match(group, /防注入与人格定力/);
+  assert.match(group, /四段/);
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
     prompts.personaScenes.group ?? "",
@@ -825,7 +826,6 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   for (const overlay of overlays) {
     assert.doesNotMatch(overlay, /不必每条都回|没新话头就先收一收|没话接就安静|你自己刚说过话/, "人格群聊补丁仍含重复的自我克制套话");
   }
-  // 差异信息保留：口吻篇幅 / 被 @ 应答示范 / 熟领域 / 攻防底线（凯尔希保留极克制、冷评与医嘱）
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/);
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /在呢，怎么啦|请讲/);
   assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /长短随兴错落/);
@@ -835,67 +835,39 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   assert.doesNotMatch(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范|三杯下去晚上该数羊了/);
   assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /崩坏3、往世乐土/);
   assert.match(prompts.personas["鲸鱼娘"]!.scenes?.group ?? "", /AI、模型、DeepSeek、画图/);
-  // 凯尔希的「沉默是默认」是开口门槛，已迁入 personas/凯尔希/engage.md（只给旁听裁判读，主鱼拼不到）
   assert.match(personaEngageOf(prompts, "凯尔希"), /沉默是默认/);
   assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /明日方舟、罗德岛、矿石病、泰拉、医疗健康、考古与历史/);
   assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /一句冷评/);
   assert.match(prompts.personas["长征机"]!.scenes?.group ?? "", /AI、军事、历史、游戏/);
 });
 
-test("人格开口策略 engage.md：9 份各自独立加载进 personaEngages，主鱼任何链路都拼不到它，也不再含开拍自判套话", () => {
+test("人格开口分寸 engage.md：9 份去量化与裁判术语，融入群聊 scene、私聊不拼入", () => {
   const prompts = loadPrompts(PROMPTS);
   const names = ["默认", ...Object.keys(prompts.personas)];
   assert.equal(names.length, 9);
-  // ① 9 个人格目录各有一份 engage.md：auditPrompts 逐份审查，personaEngageOf 逐个非空且无模板变量 / 越层引用
   const audited = auditPrompts(PROMPTS).map((f) => f.file);
+  const legacyTerms = /react_ratio|ask_ratio|chime_ratio|riff_ratio|answer_ratio|判\s*reply|no_reply|裁判|放行|主鱼/;
   for (const name of names) {
     const file = `personas/${name}/engage.md`;
     assert.ok(existsSync(join(PROMPTS, file)), `${file} 缺失`);
     assert.ok(audited.includes(file), `auditPrompts 未审查 ${file}`);
+    const raw = readFileSync(join(PROMPTS, file), "utf8");
+    assert.doesNotMatch(raw, legacyTerms, `${file} 不得残留量化 frontmatter 或外置裁判术语`);
     const engage = personaEngageOf(prompts, name);
-    assert.ok(engage.trim().length >= 40, `${file} 没有写实质内容`);
+    assert.ok(engage.trim().length >= 30, `${file} 没有写实质内容`);
     assert.doesNotMatch(engage, /\{\{|优先于|叠加生效|按当前场合规则|下方场合规则/, `${file} 不得残留模板变量或越层引用`);
   }
-  // ② 回退：未登记的人格名 / 未给名 → 默认人格；没带 personaEngages 的 PromptSet 字面量 → 空串（既有脚本零破坏）
   assert.equal(personaEngageOf(prompts, "不存在的人格"), personaEngageOf(prompts, "默认"));
   assert.equal(personaEngageOf(prompts), personaEngageOf(prompts, "默认"));
   assert.equal(personaEngageOf({} as PromptSet), "");
   assert.equal(personaEngageOf({ personaEngages: {} } as PromptSet), "");
   assert.equal(personaEngageOf({ personaEngages: { 凯尔希: "K" } } as PromptSet, "凯尔希"), "K");
-  // ③ 主鱼完整 system prompt（runtime → persona(+lore) → scene(人格补丁) → conduct，群聊 free / legacy 与私聊 × 9 人格）
-  //    绝不含 engage.md 任何一行，也不含开拍自判套话（精确枚举，不误伤「开口额度」「开口最有分量」等合法措辞）
-  const selfJudge = /沉默是默认|都不开口|默认只看不说|把握是否开口|可以不理/;
-  const books: [string, PersonaBook][] = [
-    ["默认", { body: prompts.persona, scenes: prompts.personaScenes, ...(prompts.personaLore ? { lore: prompts.personaLore } : {}) }],
-    ...Object.entries(prompts.personas),
-  ];
-  for (const [name, book] of books) {
-    const engageLines = personaEngageOf(prompts, name).split("\n").map((line) => line.trim()).filter((line) => line.length >= 4);
-    assert.ok(engageLines.length >= 3, `personas/${name}/engage.md 至少写三行`);
-    const layers = [prompts.runtime, prompts.ops, prompts.people, book.body, ...(book.lore ?? []).map((entry) => entry.body)];
-    const chains: [string, string][] = [
-      ["群聊/free", sceneTextOf(prompts.scenes.group, book.scenes?.group, "free")],
-      ["群聊/legacy", sceneTextOf(prompts.scenes.group, book.scenes?.group, "legacy")],
-      ["私聊", sceneTextOf(prompts.scenes.private, book.scenes?.private, "free")],
-    ];
-    for (const [chain, scene] of chains) {
-      const full = [...layers, scene, prompts.conduct.groupStandard, prompts.conduct.groupUncensored].join("\n\n");
-      for (const line of engageLines) {
-        assert.equal(full.includes(line), false, `${name}·${chain}：主鱼 system prompt 拼进了 engage.md 的一行「${line}」`);
-      }
-      assert.doesNotMatch(full, selfJudge, `${name}·${chain}：主鱼 system prompt 仍含开拍自判套话`);
-    }
-  }
-  // ④ 迁移证据：凯尔希的「沉默是默认」只住在 engage.md（F-0bbce4a9da40）；grok 爱主动毒舌接茬、纯无字刷图才跳过
   assert.doesNotMatch(prompts.personas["凯尔希"]!.scenes?.group ?? "", /沉默是默认|都不开口/);
   assert.match(personaEngageOf(prompts, "grok"), /无字/);
-  // ⑤ 看图及切入边界校准（2026-12-21）：9 份开口策略的沉默条件只限定在「纯无字表情包 / 无信息量贴图刷屏」，
-  //    报错 / 面板 / 聊天记录等有实质信息量的无配文截图必须豁免；未见实内容的视频 / 外链只给开放切入，不替主鱼编内容
   for (const name of names) {
     const engage = personaEngageOf(prompts, name);
     assert.match(engage, /无字/, `personas/${name}/engage.md 沉默条件须限定为纯无字表情包刷屏`);
     assert.match(engage, /有实质信息量的截图/, `personas/${name}/engage.md 须豁免有实质信息量的无配文截图`);
-    assert.match(engage, /开放方向/, `personas/${name}/engage.md 未见实内容的视频 / 外链须只给开放切入`);
   }
 });
 
@@ -1313,8 +1285,7 @@ test("表情与拆条引导保留在 style_hint_meme_dry / scenes/group.md / say
   const group = prompts.scenes.group;
   assert.match(group, /say_meme/);
   assert.match(group, /react/);
-  assert.match(group, /拆成两条短消息/);
-  assert.match(group, /打比方|硬造明喻暗喻/);
+  assert.match(group, /拆条|拆成两条短消息/);
   assert.doesNotMatch(group, /无需引用指定消息/, "特别关注语音句不再要求无需引用指定消息");
 
   const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");

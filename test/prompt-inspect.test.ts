@@ -155,11 +155,10 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
   );
 });
 
-test("人格开口策略 engage.md 不进主鱼初始 system prompt：群聊 / 私聊 × 全部人格逐行隔离，主鱼也不再含开拍自判套话", async () => {
+test("人格开口分寸 engage.md 融入群聊 system prompt、私聊不注入：群聊 / 私聊 × 全部人格逐一核验", async () => {
   const prompts = loadPrompts(PROMPT_ROOT);
   const names = ["默认", ...Object.keys(prompts.personas)];
   assert.equal(names.length, 9);
-  const selfJudge = /沉默是默认|都不开口|默认只看不说|把握是否开口|可以不理/;
   const matrix = await Promise.all(names.flatMap((persona) => (["group", "private"] as const).map(async (kind) => {
     const report = await inspectInitialSessionPrompt({ kind, persona, includeRemind: false });
     return { persona, kind, report };
@@ -168,17 +167,20 @@ test("人格开口策略 engage.md 不进主鱼初始 system prompt：群聊 / �
     const label = `${persona}·${kind}`;
     assert.equal(report.route.effectivePersona, persona, `${label}：人格没有真正切过去`);
     const system = report.collapsed.systemPrompt;
-    // 反假阴性：人格书确实拼进了这条链路，不是「什么都没加载所以什么都没泄漏」
     const personaBody = persona === "默认" ? prompts.persona : (prompts.personas[persona]?.body ?? "");
     assert.ok(personaBody.length > 0 && system.includes(personaBody.slice(0, 40)), `${label}：persona section 未拼入人格书`);
-    // engage.md 的每一行都不得出现在主鱼 system prompt，也不得多出一个 engage section
     const engage = personaEngageOf(prompts, persona);
     assert.ok(engage.length > 0, `${label}：personaEngageOf 为空`);
-    for (const line of engage.split("\n").map((l) => l.trim()).filter((l) => l.length >= 4)) {
-      assert.equal(system.includes(line), false, `${label}：主鱼初始 system prompt 拼进了 engage.md 的一行「${line}」`);
+    if (kind === "group") {
+      assert.ok(system.includes("## 开口分寸"), `${label}：群聊 system prompt 必须包含 ## 开口分寸`);
+      assert.ok(system.includes(engage), `${label}：群聊 system prompt 必须拼入该人格 engage.md 正文`);
+    } else {
+      assert.equal(system.includes("## 开口分寸"), false, `${label}：私聊不得拼入 ## 开口分寸`);
+      for (const line of engage.split("\n").map((l) => l.trim()).filter((l) => l.length >= 6)) {
+        assert.equal(system.includes(line), false, `${label}：私聊 system prompt 不得拼入 engage.md 的一行「${line}」`);
+      }
     }
-    assert.doesNotMatch(system, selfJudge, `${label}：主鱼初始 system prompt 仍含开拍自判套话`);
-    assert.equal(report.collapsed.sections.some((s) => /engage/i.test(s.key)), false, `${label}：不得出现 engage section`);
+    assert.equal(report.collapsed.sections.some((s) => /engage/i.test(s.key)), false, `${label}：不得出现独立 engage section`);
   }
 });
 

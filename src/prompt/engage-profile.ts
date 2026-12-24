@@ -1,30 +1,95 @@
 /**
- * 人格招牌口吻词资产：`prompt/personas/<名>/engage.md` 顶部可选 frontmatter 的 `signature_tokens` + 正文。
+ * 人格开口分寸与离线观测目标：`prompt/personas/<名>/engage.md` 顶部可选 frontmatter → `PersonaStyleProfile`。
+ *
+ * 约定：
+ *  - 正文作为「开口分寸」融入群聊 system prompt（私聊不注入），frontmatter 绝不进模型；
+ *  - frontmatter 仅保留长短句、修辞、比喻与招牌词等离线观测目标（`length_p50` / `long_ratio` /
+ *    `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（亦兼容 `multi_ratio`）/ `rhetoric_ratio` /
+ *    `metaphor_ratio` / `signature_ratio` / `signature_tokens`），不再含外置 planner move 五比例；
+ *  - 宽容忽略历史遗留的 `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` / `answer_ratio` 等未知键，
+ *    仅在空文档、缺闭合 `---`、重复键、数值越界、`signature_tokens` 超上限或剥离后正文为空时抛错；
+ *  - `signatureTokens` 同步喂给零成本本地 `src/egress/style-hint.ts`（运行时不再做滑窗强制干预）；
+ *    其余量化字段仅供离线观测 `scripts/style-eval.ts` 与 `scripts/style-replay.ts` 红绿灯打分。
  *
  * 本模块零副作用、零文件 IO：只解析字符串，路径与读取由 src/prompt/index.ts 负责。
  */
 
-/** 常规闲聊「偏长」阈值（Unicode 码点，供 examples.md 校验使用）。 */
+/** 常规闲聊「偏长」阈值（Unicode 码点）：超出即计入 long_ratio 分子。 */
 export const LONG_MSG_THRESHOLD_CHARS = 28;
-/** 常规闲聊「短句」阈值（Unicode 码点，供 examples.md 校验使用）。 */
+/** 常规闲聊「短句」阈值（Unicode 码点）：不超过即计入 short_ratio 分子。 */
 export const SHORT_MSG_THRESHOLD_CHARS = 10;
-/** 常规闲聊「极短词/单标点」阈值（Unicode 码点，供 examples.md 校验使用）。 */
+/** 常规闲聊「极短词/单标点」阈值（Unicode 码点）：不超过即计入 tiny_ratio 分子。 */
 export const TINY_MSG_THRESHOLD_CHARS = 5;
-
-/** engage.md 解析结果：剥离 frontmatter 后的正文 + 可选招牌口吻词列表。 */
-export interface ParsedEngageDoc {
-  readonly body: string;
-  readonly signatureTokens: readonly string[];
-}
 
 export const SIGNATURE_TOKENS_MAX = 12;
 
+/** 离线观测用的人格风格目标（不依赖 EngageReplyMove，不参与运行时强制干预）。 */
+export interface PersonaStyleProfile {
+  /** 常规闲聊字数中位数目标（码点，5..120；可选）。 */
+  readonly lengthP50?: number;
+  /** 超过 `LONG_MSG_THRESHOLD_CHARS` 的常规消息占比目标（[0, 1]；可选）。 */
+  readonly longRatio?: number;
+  /** 不超过 `SHORT_MSG_THRESHOLD_CHARS`（≤10 字）的短句占比目标（[0, 1]；可选）。 */
+  readonly shortRatio?: number;
+  /** 不超过 `TINY_MSG_THRESHOLD_CHARS`（≤5 字）的极短词占比目标（[0, 1]；可选）。 */
+  readonly tinyRatio?: number;
+  /** 单轮拆发多条（`spokeCount >= 2`）轮次占比目标（[0, 1]；可选）。 */
+  readonly multiMsgRatio?: number;
+  /** 八股修辞占比预算上限（[0, 1]；可选）。 */
+  readonly rhetoricRatio?: number;
+  /** 硬造比喻占比预算上限（[0, 1]；可选）。 */
+  readonly metaphorRatio?: number;
+  /** 带招牌口吻的消息占比目标（[0, 1]；可选）。 */
+  readonly signatureRatio?: number;
+  /** 招牌口吻词（中英文逗号切分、trim、去空、按 `~`/`～` 归一去重；可为空）。 */
+  readonly signatureTokens: readonly string[];
+}
+
+/** engage.md 解析结果：剥离 frontmatter 后的正文 + 招牌词列表 + 可选离线观测目标。 */
+export interface ParsedEngageDoc {
+  readonly body: string;
+  readonly signatureTokens: readonly string[];
+  readonly profile?: PersonaStyleProfile;
+}
+
+const OBSERVATION_KEYS = new Set([
+  "length_p50",
+  "long_ratio",
+  "short_ratio",
+  "tiny_ratio",
+  "multi_msg_ratio",
+  "multi_ratio",
+  "rhetoric_ratio",
+  "metaphor_ratio",
+  "signature_ratio",
+  "signature_tokens",
+]);
+
+const LENGTH_P50_MIN = 5;
+const LENGTH_P50_MAX = 120;
+const DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 const KEY_VALUE_RE = /^([A-Za-z0-9_]+):\s*(.*)$/;
 const TOKEN_SPLIT_RE = /[,，]/;
 
 /** 招牌词匹配归一：全角波浪号归半角、英文不区分大小写（文本与 token 两侧同一规则）。 */
 export function normalizeSignatureText(text: string): string {
   return text.replace(/～/g, "~").toLowerCase();
+}
+
+function parseLengthP50(raw: string, sourceLabel: string): number {
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(value) || value < LENGTH_P50_MIN || value > LENGTH_P50_MAX) {
+    throw new Error(`${sourceLabel} frontmatter 的 length_p50 必须是 ${LENGTH_P50_MIN}..${LENGTH_P50_MAX} 的整数，收到「${raw}」`);
+  }
+  return value;
+}
+
+function parseRatio(key: string, raw: string, sourceLabel: string): number {
+  const value = Number(raw);
+  if (!DECIMAL_RE.test(raw) || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`${sourceLabel} frontmatter 的 ${key} 必须在 [0, 1]，收到「${raw}」`);
+  }
+  return value;
 }
 
 function parseSignatureTokens(raw: string, sourceLabel: string): readonly string[] {
@@ -46,9 +111,9 @@ function parseSignatureTokens(raw: string, sourceLabel: string): readonly string
 
 /**
  * 解析一份 engage.md：
- *  - 顶部 `---` frontmatter（可选）仅提取 `signature_tokens`，宽容忽略其他旧键直至清理完毕；
- *  - 无 frontmatter → `{ body: raw.trim(), signatureTokens: [] }`；
- *  - 空文档、缺闭合 `---`、重复 `signature_tokens`、招牌词超上限或剥离后正文为空一律抛错。
+ *  - 无顶部 `---` frontmatter → `{ body: raw.trim(), signatureTokens: [] }`；
+ *  - 有顶部 `---` frontmatter → 提取 `signature_tokens` 与可选长短句/修辞观测目标，宽容忽略已退役的 move 比例与未知旧键；
+ *  - 空文档、缺闭合 `---`、重复观测键、越界数值、招牌词超上限或剥离后正文为空一律抛错。
  */
 export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEngageDoc {
   const text = raw.replace(/^\uFEFF/, "").trim();
@@ -61,19 +126,56 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
   const body = lines.slice(closeIdx + 1).join("\n").trim();
   if (body.length === 0) throw new Error(`${sourceLabel} 剥离 frontmatter 后没有正文`);
 
-  let rawSignatureTokens: string | undefined;
+  const raws = new Map<string, string>();
   for (const line of lines.slice(1, closeIdx)) {
     const trimmed = line.trim();
     if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
     const kv = KEY_VALUE_RE.exec(trimmed);
     if (!kv) continue;
     const [, key, value] = kv as unknown as [string, string, string];
-    if (key !== "signature_tokens") continue;
-    if (rawSignatureTokens !== undefined) {
-      throw new Error(`${sourceLabel} frontmatter 键重复：「signature_tokens」`);
+    if (!OBSERVATION_KEYS.has(key)) continue;
+    if (raws.has(key)) {
+      throw new Error(`${sourceLabel} frontmatter 键重复：「${key}」`);
     }
-    rawSignatureTokens = value.trim();
+    raws.set(key, value.trim());
   }
-  const signatureTokens = rawSignatureTokens !== undefined ? parseSignatureTokens(rawSignatureTokens, sourceLabel) : [];
-  return { body, signatureTokens };
+
+  const signatureTokens = raws.has("signature_tokens") ? parseSignatureTokens(raws.get("signature_tokens")!, sourceLabel) : [];
+  if (raws.size === 0) return { body, signatureTokens };
+
+  const lengthP50 = raws.has("length_p50") ? parseLengthP50(raws.get("length_p50")!, sourceLabel) : undefined;
+  const longRatio = raws.has("long_ratio") ? parseRatio("long_ratio", raws.get("long_ratio")!, sourceLabel) : undefined;
+  const shortRatio = raws.has("short_ratio") ? parseRatio("short_ratio", raws.get("short_ratio")!, sourceLabel) : undefined;
+  const tinyRatio = raws.has("tiny_ratio") ? parseRatio("tiny_ratio", raws.get("tiny_ratio")!, sourceLabel) : undefined;
+  const multiRaw = raws.has("multi_msg_ratio") ? raws.get("multi_msg_ratio")! : raws.get("multi_ratio");
+  const multiKey = raws.has("multi_msg_ratio") ? "multi_msg_ratio" : "multi_ratio";
+  const multiMsgRatio = multiRaw !== undefined ? parseRatio(multiKey, multiRaw, sourceLabel) : undefined;
+  const rhetoricRatio = raws.has("rhetoric_ratio") ? parseRatio("rhetoric_ratio", raws.get("rhetoric_ratio")!, sourceLabel) : undefined;
+  const metaphorRatio = raws.has("metaphor_ratio") ? parseRatio("metaphor_ratio", raws.get("metaphor_ratio")!, sourceLabel) : undefined;
+  const signatureRatio = raws.has("signature_ratio") ? parseRatio("signature_ratio", raws.get("signature_ratio")!, sourceLabel) : undefined;
+
+  const hasMetrics =
+    lengthP50 !== undefined
+    || longRatio !== undefined
+    || shortRatio !== undefined
+    || tinyRatio !== undefined
+    || multiMsgRatio !== undefined
+    || rhetoricRatio !== undefined
+    || metaphorRatio !== undefined
+    || signatureRatio !== undefined;
+
+  if (!hasMetrics) return { body, signatureTokens };
+
+  const profile: PersonaStyleProfile = {
+    ...(lengthP50 !== undefined ? { lengthP50 } : {}),
+    ...(longRatio !== undefined ? { longRatio } : {}),
+    ...(shortRatio !== undefined ? { shortRatio } : {}),
+    ...(tinyRatio !== undefined ? { tinyRatio } : {}),
+    ...(multiMsgRatio !== undefined ? { multiMsgRatio } : {}),
+    ...(rhetoricRatio !== undefined ? { rhetoricRatio } : {}),
+    ...(metaphorRatio !== undefined ? { metaphorRatio } : {}),
+    ...(signatureRatio !== undefined ? { signatureRatio } : {}),
+    signatureTokens,
+  };
+  return { body, signatureTokens, profile };
 }

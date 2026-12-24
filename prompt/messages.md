@@ -360,12 +360,3 @@ cmd_avscan_result_header: AVScan 识别结果（前 {{count}} 条）：
 cmd_avscan_result_item: {{n}}. {{code}}{{similarity}}{{time}}
 cmd_avscan_result_similarity: ｜{{percent}}%
 cmd_avscan_result_time: ｜命中 {{time}}
-
-# 风格软门禁（1-Strike Fail-Open，零阿拉伯数字；src/egress/style-envelope.ts 消费）
-style_gate_example_parrot: 不要照抄参考例句的原词，顺着眼前群友刚才的话用同款语气自己重新说一句
-style_gate_tiny: 这一拍只许回一个脱口极短词或单标点：删掉所有话题名词、人名和英文符号，只留极简一词重发
-style_gate_micro: 这一拍只需寥寥几字的极短脱口反应：删掉复述的话题主语、修饰词和后半句，只留最核心的短词重发
-style_gate_split_burst: 这一拍请像平时发聊天消息那样拆成两条短气泡分开发：把刚才这句话从停顿处拆开，连续调用两次 say_words 发出，单条里别塞长串逗号
-style_gate_tight_length: 近期长句偏密，这一拍把后半句修饰和总结收掉，只留最核心的一小句干脆重发
-style_gate_metaphor: 这一拍别打比方，也别拿屋子、锅灶做菜、账房战场之类借物换壳设喻或写「X还是那个X」金句，直接说事情原词本身重发
-style_gate_rhetoric: 这一拍别用引号拎对方原词，也别做场外总结点评，直接顺着话头说你自己的平实第一反应

@@ -34,6 +34,8 @@
     "e2e:prompt": "node --env-file-if-exists=.env scripts/e2e.ts --suite prompt",
     "slang": "node --env-file-if-exists=.env scripts/slang.ts",
     "lore": "node --env-file-if-exists=.env scripts/lore.ts",
+    "style:eval": "node scripts/style-eval.ts",
+    "style:replay": "node scripts/style-replay.ts",
     "tts": "node --env-file-if-exists=.env scripts/tts.ts",
     "deps": "node --env-file-if-exists=.env scripts/deps.ts",
     "smoke:news": "node scripts/news-real-model-smoke.ts",

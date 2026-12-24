@@ -9,6 +9,7 @@ import { isMasterPrivateChat, normalizeMasters } from "../channel/address.ts";
 import type { FishBase } from "./base.ts";
 import type { ModelRef } from "./types.ts";
 import { isUncensoredModel } from "../fish-config.ts";
+import { personaEngageOf } from "../prompt/index.ts";
 import { makeFishExtension } from "./extension.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
 
@@ -47,7 +48,8 @@ export function installExtensions(
   // 始终 fail-closed：未配主人时 isMasterPrivateOf 恒返回 false（绝不把非主人私聊回落成主人模板）
   const isMasterPrivateOf = (chatKey: string): boolean => isMasterPrivateChat(masters, chatKey);
 
-  const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes }, {
+  const defaultEngage = personaEngageOf(prompts) || undefined;
+  const fishExtension = makeFishExtension("fish", { body: prompts.persona, scenes: prompts.personaScenes, ...(defaultEngage ? { engage: defaultEngage } : {}) }, {
     tools,
     prompts,
     hasMaster,
@@ -60,7 +62,7 @@ export function installExtensions(
   const personaExtensions = new Map<string, Extension>();
   const openers: Record<string, string> = {};
   for (const [name, book] of Object.entries(prompts.personas)) {
-    personaExtensions.set(name, makeFishExtension(`fish:${name}`, { body: book.body, scenes: book.scenes }, {
+    personaExtensions.set(name, makeFishExtension(`fish:${name}`, { body: book.body, scenes: book.scenes, ...(book.engage ? { engage: book.engage } : {}) }, {
       tools: tools as readonly ToolRegistration[],
       prompts,
       hasMaster,

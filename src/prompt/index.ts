@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
 import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
-import { parseEngageDoc } from "./engage-profile.ts";
+import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
 import { parsePersonaExamples, type PersonaVoiceMatrix } from "./examples.ts";
 
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
@@ -43,6 +43,7 @@ export {
   normalizeSignatureText,
   parseEngageDoc,
   type ParsedEngageDoc,
+  type PersonaStyleProfile,
 } from "./engage-profile.ts";
 
 /** 独立子 Agent 的全部文件（相对 agentsRoot）：8 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理与 `/coding` 直通助手），审查与加载都只认这份清单。 */
@@ -85,6 +86,8 @@ export interface PersonaBook {
   engage?: string;
   /** 人格招牌口吻词：同目录 engage.md 顶部 frontmatter 的 `signature_tokens`，仅喂给本地 style-hint。 */
   signatureTokens?: readonly string[];
+  /** 离线观测目标：同目录 engage.md 顶部 frontmatter，仅供 style-eval / style-replay 打分，绝不进 system prompt。 */
+  styleProfile?: PersonaStyleProfile;
   /** 二维原声样板库：同目录 examples.md。 */
   examples?: PersonaVoiceMatrix;
 }
@@ -157,6 +160,10 @@ export interface PromptSet {
    */
   readonly personaSignatureTokens?: Readonly<Record<string, readonly string[]>>;
   /**
+   * 离线观测用的人格风格目标（可选）：key 是人格名（默认人格在「默认」），仅供 style-eval / style-replay 使用。
+   */
+  readonly personaStyleProfiles?: Readonly<Record<string, PersonaStyleProfile>>;
+  /**
    * 人格二维原声样板库（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/examples.md。
    */
   readonly personaExamples?: Readonly<Record<string, PersonaVoiceMatrix>>;
@@ -186,6 +193,16 @@ export function personaSignatureTokensOf(prompts: PromptSet, name?: string): rea
 }
 
 /**
+ * 离线观测用的人格风格目标：`prompts.personaStyleProfiles[name]`，未登记或未给名回退默认人格，都没有则返回 undefined。
+ */
+export function personaStyleProfileOf(prompts: PromptSet, name?: string): PersonaStyleProfile | undefined {
+  const table = prompts.personaStyleProfiles;
+  if (!table) return undefined;
+  if (name !== undefined && Object.hasOwn(table, name)) return table[name];
+  return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] : undefined;
+}
+
+/**
  * 人格二维原声样板库：`prompts.personaExamples[name]`，未登记的人格名或未给名回退默认人格，都没有则 undefined。
  * 调用方是自由拍尾注抽样；主鱼的 system prompt 装配不得使用它。
  */
@@ -205,17 +222,20 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   const personaEngages: Record<string, string> = {};
   const personaSignatureTokens: Record<string, readonly string[]> = {};
+  const personaStyleProfiles: Record<string, PersonaStyleProfile> = {};
   const personaExamples: Record<string, PersonaVoiceMatrix> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
   if (defaultBook.signatureTokens !== undefined) {
     personaSignatureTokens[DEFAULT_PERSONA_DIR] = defaultBook.signatureTokens;
   }
+  if (defaultBook.styleProfile) personaStyleProfiles[DEFAULT_PERSONA_DIR] = defaultBook.styleProfile;
   if (defaultBook.examples) personaExamples[DEFAULT_PERSONA_DIR] = defaultBook.examples;
   for (const [name, book] of Object.entries(personas)) {
     if (book.engage) personaEngages[name] = book.engage;
     if (book.signatureTokens !== undefined) {
       personaSignatureTokens[name] = book.signatureTokens;
     }
+    if (book.styleProfile) personaStyleProfiles[name] = book.styleProfile;
     if (book.examples) personaExamples[name] = book.examples;
   }
   return {
@@ -226,6 +246,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
     ...(Object.keys(personaEngages).length > 0 ? { personaEngages } : {}),
     ...(Object.keys(personaSignatureTokens).length > 0 ? { personaSignatureTokens } : {}),
+    ...(Object.keys(personaStyleProfiles).length > 0 ? { personaStyleProfiles } : {}),
     ...(Object.keys(personaExamples).length > 0 ? { personaExamples } : {}),
     scenes: {
       group: read(join(root, "scenes", "group.md")),
@@ -453,6 +474,7 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     const engage = parseEngageDoc(read(engagePath), `personas/${name}/engage.md`);
     book.engage = engage.body;
     book.signatureTokens = engage.signatureTokens;
+    if (engage.profile) book.styleProfile = engage.profile;
   }
 
   const examplesPath = join(personaDir, "examples.md");
