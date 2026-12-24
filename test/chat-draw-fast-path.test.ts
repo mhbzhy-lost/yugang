@@ -384,6 +384,49 @@ test("dispatch_draw 聊图模式受理回 draw_dispatch_chat_accepted 且结算�
   }
 });
 
+test("dispatch_draw 私聊聊图模式同步等待出图结算完毕后再返回（避免本地主模型与画图抢卡）", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-private-sync-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const { coordinator, settles } = makeFakeCoordinator();
+    const settledEvents: Array<{ status: string }> = [];
+    const manifest = loadManifest();
+    const tool = createDispatchDrawTool(manifest, {
+      onDrawJobSettled: (event) => {
+        settledEvents.push({ status: event.status });
+      },
+      prompts,
+      mediaRoot: tmp,
+      sandboxRoot: join(tmp, "sandbox"),
+      comfyUrl: "http://127.0.0.1:1",
+      localDrawLlmUrl: "http://127.0.0.1:1",
+      chatDrawEnabledOf: () => true,
+      chatKeyOf: () => "qq:private:999",
+      chatDrawTimeoutMs: 50,
+      asyncJobCoordinator: coordinator,
+      deliverOutbound: async () => undefined,
+    });
+    assert.ok(tool);
+    const out = await tool.execute(
+      { prompt: "画一只猫" },
+      {
+        conversationId: 2 as ConversationId,
+        snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r1" }] } } : undefined),
+      } as never,
+      {} as never,
+    );
+    const text = (out.output[0] as { text: string }).text;
+    assert.ok(text.includes("静默受理"));
+    // 无需 await done：私聊同步模式下，tool.execute 返回瞬间即已完成 settle 与观察回调
+    assert.equal(settles.length, 1);
+    assert.equal(settles[0]?.mode, "none");
+    assert.equal(settledEvents.length, 1);
+    assert.equal(settledEvents[0]!.status, "failed");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("dispatch_draw 聊图模式下显式 mode=gif 不进极速文生图分支，回落标准通道校验", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-fallthrough-"));
   try {

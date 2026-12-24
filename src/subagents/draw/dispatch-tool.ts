@@ -272,7 +272,8 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
         const jobId = handle.jobId;
         const llmUrl = deps.localDrawLlmUrl;
         const persona = deps.personaOfChat?.(chatKey, convKey);
-        void (async () => {
+        const contextSignal = (context as { signal?: AbortSignal } | undefined)?.signal;
+        const runChatJob = async (): Promise<void> => {
           const fastResult = await runChatDrawFastPath({
             conversationId: convKey,
             deliverConversationId: api.conversationId as ConversationId,
@@ -282,7 +283,7 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
             prompt,
             ...(persona ? { persona } : {}),
             ...(aspectRatio !== undefined ? { aspectRatio } : {}),
-            signal: handle.signal,
+            signal: contextSignal ? AbortSignal.any([handle.signal, contextSignal]) : handle.signal,
             deps,
             localDrawLlmUrl: llmUrl,
             deliverOutbound: deliver,
@@ -304,7 +305,18 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
               // 观察回调异常不影响收尾
             }
           }
-        })().catch((error: unknown) => {
+        };
+        // 私聊同步 await：私聊主模型常与聊图规划/ComfyUI 共享同一张本地 GPU，同步等待可彻底避免
+        // 主模型下一跳与 plan/comfy 抢卡；群聊主模型在云端，继续异步不阻塞出字。
+        if (isPrivateChatKey(chatKey)) {
+          try {
+            await runChatJob();
+          } catch (error: unknown) {
+            console.error(`[fish] chat-draw job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
+          }
+          return { output: [{ type: "text", text: say("draw_dispatch_chat_accepted") }] };
+        }
+        void runChatJob().catch((error: unknown) => {
           console.error(`[fish] chat-draw job crashed: ${cleanUpstreamText(error instanceof Error ? error.message : String(error), [], 200)}`);
         });
         return { output: [{ type: "text", text: say("draw_dispatch_chat_accepted") }] };
