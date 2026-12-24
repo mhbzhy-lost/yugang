@@ -4,14 +4,15 @@
  */
 import { resolve } from "node:path";
 import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
-import { entryMatchesQuery, listCharacters, normalizeKey } from "../characters.ts";
+import { CHARACTERS, entryMatchesQuery, listCharacters, normalizeKey, resolveCharacterParts } from "../characters.ts";
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { formatPngMetadata, readLookImage } from "../look/tool.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
-import type { DrawBackend } from "./backends/types.ts";
+import type { DrawBackend, DrawBuiltGraph, DrawRatio, DrawRoleInput } from "./backends/types.ts";
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
-import { resolveDrawRequest, tagOnlyDescriptionError, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+import { resolvePersonaDrawRole } from "./persona-role.ts";
+import { assembleDrawPrompt, resolveDrawRequest, tagOnlyDescriptionError, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
 
@@ -960,4 +961,145 @@ export async function planLocalDrawDirect(
   }
 
   throw new LocalDrawLlmError("invalid_args", lastError || "invalid draw-direct arguments");
+}
+
+const VALID_CHAT_DRAW_RATIOS: ReadonlySet<DrawRatio> = new Set([
+  "1:1",
+  "3:4",
+  "4:3",
+  "2:3",
+  "3:2",
+  "9:16",
+  "16:9",
+  "9:19.5",
+]);
+
+const KNOWN_CHARACTER_KEYS: ReadonlySet<string> = new Set(CHARACTERS.map((entry) => entry.key));
+
+export interface PlanLocalChatDrawInput {
+  prompt: string;
+  scene: "group" | "private";
+  persona?: string;
+  aspectRatio?: string;
+  llmUrl: string;
+  prompts: Pick<PromptSet, "drawChatLlm" | "drawChatToolSchema" | "messages">;
+  drawBackends?: ReadonlyMap<string, DrawBackend>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface LocalChatDrawPlanResult {
+  readonly built: DrawBuiltGraph;
+  readonly prompt: string;
+  readonly description?: string;
+  readonly character?: string;
+  readonly ratio: DrawRatio;
+}
+
+/** 聊图极速模式：单跳、非思考调用本地无审查 LLM，直接产出 anima3.8b single-chat 工作流图。 */
+export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<LocalChatDrawPlanResult> {
+  const baseUrl = localDrawLlmUrl(input.llmUrl);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const timeoutMs = input.timeoutMs ?? 8_000;
+
+  const personaRole = resolvePersonaDrawRole(input.persona);
+  const lines: string[] = [
+    input.scene === "private"
+      ? "场合：私聊（按描述忠实表现，不做额外保守收紧）"
+      : "场合：群聊（保持安全自然）",
+  ];
+  if (personaRole.characterKey) {
+    lines.push(`【当前出镜人格】${personaRole.persona} → character: "${personaRole.characterKey}"${personaRole.label ? `（${personaRole.label}）` : ""}`);
+  }
+  const explicitRatio = typeof input.aspectRatio === "string" ? input.aspectRatio.trim() : "";
+  if (explicitRatio && VALID_CHAT_DRAW_RATIOS.has(explicitRatio as DrawRatio)) {
+    lines.push(`比例：${explicitRatio}`);
+  }
+  lines.push(`画面：${input.prompt.trim()}`);
+
+  const messages: ChatMsg[] = [
+    { role: "system", content: input.prompts.drawChatLlm },
+    { role: "user", content: lines.join("\n") },
+  ];
+
+  const res = await requestCompletion(
+    baseUrl,
+    {
+      messages,
+      tools: [{ name: "draw", schema: input.prompts.drawChatToolSchema }],
+      temperature: 0.5,
+      maxTokens: 256,
+      enableThinking: false,
+    },
+    fetchImpl,
+    timeoutMs,
+    input.signal,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new LocalDrawLlmError("http_error", `local chat draw LLM HTTP ${res.status}: ${(res.text ?? "").slice(0, 200)}`);
+  }
+
+  const extracted = extractToolArgs(res.data);
+  if (!extracted.ok) {
+    throw new LocalDrawLlmError("invalid_args", extracted.error);
+  }
+  const rawArgs = extracted.args as Record<string, unknown>;
+  const rawPrompt = typeof rawArgs["prompt"] === "string" ? rawArgs["prompt"].trim() : "";
+  if (!rawPrompt) {
+    throw new LocalDrawLlmError("invalid_args", "chat draw prompt is empty");
+  }
+  const rawDesc = typeof rawArgs["description"] === "string" && rawArgs["description"].trim()
+    ? rawArgs["description"].trim()
+    : undefined;
+  assertPureEnglishTags({ prompt: rawPrompt, ...(rawDesc ? { description: rawDesc } : {}) });
+
+  const backend = getDrawBackend("anima3.8b", input.drawBackends);
+  if (!backend) {
+    throw new LocalDrawLlmError("invalid_args", "anima3.8b backend not found");
+  }
+
+  // 幻觉 character key 静默剔除，不阻断出图
+  const rawChar = typeof rawArgs["character"] === "string" ? rawArgs["character"].trim() : "";
+  let character: string | undefined;
+  let role: DrawRoleInput | undefined;
+  if (rawChar && KNOWN_CHARACTER_KEYS.has(rawChar)) {
+    const useDefaultClothes = rawArgs["clothes"] === true;
+    const lookup = resolveCharacterParts(
+      rawChar,
+      { loraFamily: backend.roleLoraFamily ?? backend.loraFamily },
+      { clothes: useDefaultClothes },
+    );
+    if (lookup.ok) {
+      character = lookup.entry.key;
+      role = lookup.resolved;
+    }
+  }
+
+  const toolRatio = typeof rawArgs["ratio"] === "string" ? rawArgs["ratio"].trim() : "";
+  const ratio: DrawRatio = VALID_CHAT_DRAW_RATIOS.has(explicitRatio as DrawRatio)
+    ? (explicitRatio as DrawRatio)
+    : VALID_CHAT_DRAW_RATIOS.has(toolRatio as DrawRatio)
+      ? (toolRatio as DrawRatio)
+      : "3:4";
+  const [width, height] = backend.ratioSizes[ratio];
+
+  const assembled = assembleDrawPrompt("anima3.8b", rawPrompt, rawDesc);
+  const built = backend.buildGraph({
+    mode: "chat",
+    fast: true,
+    prompt: assembled,
+    width,
+    height,
+    hd: false,
+    ...(role ? { role } : {}),
+  });
+
+  return {
+    built,
+    prompt: rawPrompt,
+    ...(rawDesc ? { description: rawDesc } : {}),
+    ...(character ? { character } : {}),
+    ratio,
+  };
 }

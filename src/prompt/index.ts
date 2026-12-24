@@ -54,6 +54,8 @@ const AGENT_FILES = [
   "local-draw/look-tool.json",
   "local-draw/direct-system.md",
   "local-draw/direct-tool.json",
+  "local-draw/chat-system.md",
+  "local-draw/chat-tool.json",
   "browser/system.md",
   "browser/tools.json",
   "news/system.md",
@@ -141,6 +143,10 @@ export interface PromptSet {
   drawModelGuides: Readonly<Record<string, string>>;
   /** 本地 /draw 的零云端出境 look 识图工具 Schema（来自 agents/local-draw/look-tool.json；缺文件 / 坏 JSON 一律抛错）。 */
   drawLlmLookToolSchema: Record<string, unknown>;
+  /** 聊图极速模式单跳无审查规划系统提示词（来自 agents/local-draw/chat-system.md）。 */
+  drawChatLlm: string;
+  /** 聊图极速模式单跳工具 Schema（来自 agents/local-draw/chat-tool.json）。 */
+  drawChatToolSchema: Record<string, unknown>;
   /** 隔离浏览器子代理系统提示词（models.browser；来自 agents/browser/system.md）。 */
   browserAgent: string;
   /** 隔离浏览器子代理工具 Schema（来自 agents/browser/tools.json）。 */
@@ -274,6 +280,8 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     drawDirectLlm: readAgent(join(agentsRoot, "local-draw", "direct-system.md")),
     drawDirectToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "direct-tool.json")), join(agentsRoot, "local-draw", "direct-tool.json")),
     drawLlmLookToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "look-tool.json")), join(agentsRoot, "local-draw", "look-tool.json")),
+    drawChatLlm: readAgent(join(agentsRoot, "local-draw", "chat-system.md")),
+    drawChatToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "chat-tool.json")), join(agentsRoot, "local-draw", "chat-tool.json")),
     drawModelGuides: parseDrawModelGuides(readAgent(join(agentsRoot, "draw-model-guides.md")), join(agentsRoot, "draw-model-guides.md")),
     browserAgent: readAgent(join(agentsRoot, "browser", "system.md")),
     browserToolsSchema: parseJsonObject(readAgent(join(agentsRoot, "browser", "tools.json")), join(agentsRoot, "browser", "tools.json")),
