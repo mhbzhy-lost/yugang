@@ -208,6 +208,8 @@ test("runChatDrawFastPath 共享 10s 总超时并在已提交后 best-effort POS
   try {
     const prompts = loadPrompts(PROMPT_ROOT);
     let interruptCalled = false;
+    let interruptContentType = "";
+    let interruptBody = "";
     let delivered = false;
     const started = Date.now();
     const res = await runChatDrawFastPath({
@@ -232,6 +234,9 @@ test("runChatDrawFastPath 共享 10s 总超时并在已提交后 best-effort POS
         const u = String(url);
         if (u.endsWith("/interrupt") && init?.method === "POST") {
           interruptCalled = true;
+          const headers = new Headers(init.headers);
+          interruptContentType = headers.get("content-type") ?? "";
+          interruptBody = typeof init.body === "string" ? init.body : "";
           return new Response("{}", { status: 200 });
         }
         await new Promise((r) => setTimeout(r, 120));
@@ -252,6 +257,8 @@ test("runChatDrawFastPath 共享 10s 总超时并在已提交后 best-effort POS
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 700, `shared deadline should abort around 450ms, got ${elapsed}ms`);
     assert.equal(interruptCalled, true);
+    assert.equal(interruptContentType, "application/json");
+    assert.equal(interruptBody, "{}");
     assert.equal(delivered, false);
     assert.equal(res.status, "skipped");
   } finally {
@@ -357,6 +364,40 @@ test("dispatch_draw 聊图模式受理回 draw_dispatch_chat_accepted 且结算�
     await done;
     assert.equal(settles.length, 1);
     assert.equal(settles[0]?.mode, "none");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("dispatch_draw 聊图模式下显式 mode=gif 不进极速文生图分支，回落标准通道校验", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-fallthrough-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const { coordinator } = makeFakeCoordinator();
+    const manifest = loadManifest();
+    const tool = createDispatchDrawTool(manifest, {
+      prompts,
+      mediaRoot: tmp,
+      sandboxRoot: join(tmp, "sandbox"),
+      comfyUrl: "http://127.0.0.1:8188",
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      chatDrawEnabledOf: () => true,
+      chatKeyOf: () => "qq:group:100",
+      asyncJobCoordinator: coordinator,
+      deliverOutbound: async () => undefined,
+    });
+    assert.ok(tool);
+    await assert.rejects(
+      tool.execute(
+        { prompt: "做个动图", mode: "gif" },
+        {
+          conversationId: 1 as ConversationId,
+          snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: [{ id: "r1" }] } } : undefined),
+        } as never,
+        {} as never,
+      ),
+      /gif/,
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

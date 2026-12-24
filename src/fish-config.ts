@@ -9,8 +9,9 @@
  * 校验：数值越界/枚举不对时保留旧值（或默认值）并打一行告警，绝不让鱼把自己调成刷屏机器。
  * 优先级：fish.config.json > .env > 内置默认（旧 env 仍认，避免线上配置一夜失效）。
  */
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonAtomic } from "./lib/fs.ts";
 import { checkNewsTopics, NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig } from "./news-config.ts";
 export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig };
 
@@ -1321,9 +1322,7 @@ export function setChatDrawEnabledInConfig(filePath: string, chatKey: string, en
   const checked = checkChatDrawBlock(nextBlock);
   if (!checked.ok) throw new Error(checked.reason);
   const nextDoc = { ...doc, chatDraw: checked.value };
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmpPath, `${JSON.stringify(nextDoc, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, filePath);
+  writeJsonAtomic(filePath, nextDoc, { indent: 2, trailingNewline: true });
   return checked.value;
 }
 

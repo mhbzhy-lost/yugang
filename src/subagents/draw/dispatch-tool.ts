@@ -225,8 +225,9 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
         throw new Error(text === CHAT_UNKNOWN_KEY ? CHAT_UNKNOWN_TEXT : text);
       }
 
-      // 3b. 聊图极速模式分支（绕过 probeDrawChannels 与 drawerChainOf，全程静默 settle "none"）
-      if (deps.chatDrawEnabledOf?.(chatKey) === true) {
+      // 3b. 聊图极速模式分支（仅纯文生图 auto/local 且无参考图走 10s 本地极速路径，全程静默 settle "none"；
+      //     显式带 refs 改图或 mode=gif/remote/qwen 仍走标准画师链路，避免静默丢弃用户参数）
+      if (deps.chatDrawEnabledOf?.(chatKey) === true && refs.length === 0 && (mode === "auto" || mode === "local")) {
         if (
           (deps.drawEnabled?.() ?? true) === false
           || !deps.comfyUrl

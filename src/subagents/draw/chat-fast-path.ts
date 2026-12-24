@@ -139,10 +139,21 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
         });
       } catch (err) {
         if (submitted && combinedSignal.aborted) {
-          void fetchImpl(`${baseComfyUrl}/interrupt`, {
-            method: "POST",
-            signal: AbortSignal.timeout(INTERRUPT_TIMEOUT_MS),
-          }).catch(() => undefined);
+          try {
+            const res = await fetchImpl(`${baseComfyUrl}/interrupt`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+              signal: AbortSignal.timeout(INTERRUPT_TIMEOUT_MS),
+            });
+            if (!res.ok) {
+              console.warn(`[chat-draw] ComfyUI /interrupt returned HTTP ${res.status}`);
+            }
+          } catch (interruptErr) {
+            console.warn(
+              `[chat-draw] ComfyUI /interrupt failed: ${interruptErr instanceof Error ? interruptErr.message : String(interruptErr)}`,
+            );
+          }
         }
         throw err;
       }
