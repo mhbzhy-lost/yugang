@@ -889,6 +889,7 @@ const HOST_TAIL_STRIP_PREFIXES = [
   "[子代理回执]",
   "[群聊旁听状态]",
   "[聊图测试模式]",
+  "[手头备选表情包",
 ] as const;
 
 /**

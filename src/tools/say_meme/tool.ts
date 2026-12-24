@@ -5,9 +5,11 @@
  * 挂成 media 发出去，并在成功回执里返回该图的 caption 缓解盲抽黑盒感。
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
+import { join } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { validateOutbound } from "../../egress/policy.ts";
-import { ledgerOf, recentMemeFiles, recordMemeSent } from "../../egress/ledger.ts";
+import { ledgerOf, recentMemeFiles, recordMemeSent, recordSentImage } from "../../egress/ledger.ts";
+import { computeImageFingerprint } from "../../media/image-fingerprint.ts";
 import { pickMemeMatch } from "../../media/meme-search.ts";
 import { renderTemplate } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -72,15 +74,22 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       checkCooldown(now());
 
       const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
-      const matched = await pickMemeMatch({
-        mediaRoot: limits.mediaRoot,
-        keyword: args.meme,
-        // 一级情绪词表唯一事实源 prompt/meme-tags.md：「一级词 + 自由词」时钉在该情绪池内选图
-        primaryMoods: deps.prompts.memeTags,
-        embedder: deps.memeEmbedder,
-        recentFiles: recentMemeFiles(convId),
-        ...(signal ? { signal } : {}),
-      });
+      const isSuggestToken = /^\s*\[?m\d+\]?\s*$/i.test(args.meme);
+      const suggested = deps.resolveSuggestedMeme?.(convId, args.meme);
+      if (isSuggestToken && !suggested) {
+        throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
+      }
+      const matched = suggested
+        ? { entry: suggested }
+        : await pickMemeMatch({
+            mediaRoot: limits.mediaRoot,
+            keyword: args.meme,
+            // 一级情绪词表唯一事实源 prompt/meme-tags.md：「一级词 + 自由词」时钉在该情绪池内选图
+            primaryMoods: deps.prompts.memeTags,
+            embedder: deps.memeEmbedder,
+            recentFiles: recentMemeFiles(convId),
+            ...(signal ? { signal } : {}),
+          });
       if (!matched) throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
 
       const media = `memes/${matched.entry.file}`;
@@ -128,6 +137,20 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       recordRoundQuoteSent(convId, round, claimedTarget);
       ledger.lastMemeAt = ts;
       recordMemeSent(convId, matched.entry.file, ts);
+      try {
+        const fp = await computeImageFingerprint(join(limits.mediaRoot, media));
+        if (fp) {
+          recordSentImage(convId, {
+            file: media,
+            caption: matched.entry.caption,
+            fingerprint: fp,
+            at: ts,
+            source: "meme",
+          });
+        }
+      } catch {
+        // 指纹记录 fail-open，绝不阻断发送回执
+      }
       const text = renderTemplate(deps.prompts.messages["say_meme_sent"] ?? "已发到群里（{{caption}}）", {
         caption: matched.entry.caption,
       });

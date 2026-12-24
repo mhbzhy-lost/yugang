@@ -12,6 +12,7 @@ import type { FishOptions } from "../harness.ts";
 export interface RoundEnrichInput {
   kind: "burst" | "shard";
   chatKey: string;
+  conversationId?: string;
   texts: readonly (string | undefined)[];
 }
 
@@ -92,18 +93,20 @@ export function createRuntimeRegistry(
     },
 
     async runEnrichRound(input) {
-      const hints: string[] = [];
-      for (const mod of modules) {
-        if (!mod.enrichRound) continue;
-        try {
-          const hint = await mod.enrichRound(input);
-          if (hint) hints.push(hint);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          warn(`[runtime] enrichRound(${mod.name}) 失败，已跳过: ${msg}`);
-        }
-      }
-      return hints;
+      const active = modules.filter((mod) => mod.enrichRound !== undefined);
+      if (active.length === 0) return [];
+      const results = await Promise.all(
+        active.map(async (mod) => {
+          try {
+            return await mod.enrichRound!(input);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            warn(`[runtime] enrichRound(${mod.name}) 失败，已跳过: ${msg}`);
+            return undefined;
+          }
+        }),
+      );
+      return results.filter((hint): hint is string => Boolean(hint));
     },
 
     async startAll() {

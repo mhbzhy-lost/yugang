@@ -14,6 +14,8 @@ import { buildSemanticRecallQuery, type MemoryApprovalPreparation, type MemoryIn
 import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
+import { hasRecentSentImages, matchRecentSentImage } from "../egress/ledger.ts";
+import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
@@ -575,6 +577,11 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       mctx.bucket.slice(-3).map((m) => memoryTextOf(m.text)),
     );
     const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
+    const matchSameSent = async (realPath: string) => {
+      if (!hasRecentSentImages(conv.id)) return undefined;
+      const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
+      return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
+    };
     const plan = await planPrivateRoundImages(
       msg,
       mediaRoot,
@@ -582,12 +589,14 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       fish.prompts.messages,
       undefined,
       chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), msg.chatKey),
+      matchSameSent,
     );
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,
       messages: fish.prompts.messages,
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
+      sameSentByRef: plan.sameSentByRef,
     }).content;
     await submitRound({
       chatKey: msg.chatKey,

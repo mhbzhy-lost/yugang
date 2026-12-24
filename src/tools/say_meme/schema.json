@@ -4,7 +4,7 @@
     "properties": {
       "meme": {
         "type": "string",
-        "description": "表情包关键词，空格分隔多个词（如「无语 敷衍」），自动挑一张贴题的当图发"
+        "description": "备选表情编号（如「m1」），或空格分隔的关键词（如「无语 敷衍」），自动挑一张贴题的当图发"
       },
       "quoteMsgId": {
         "type": "string",

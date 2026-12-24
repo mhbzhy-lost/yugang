@@ -349,6 +349,71 @@ function runReport(days: number, asJson: boolean): void {
   }
 }
 
+function parseAuditArgs(args: string[]): { limit: number; json: boolean } {
+  let limit = 30;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--json") {
+      json = true;
+    } else if (arg === "--limit") {
+      const next = Number(args[i + 1]);
+      if (Number.isFinite(next) && next >= 1 && next <= 500) {
+        limit = Math.floor(next);
+        i++;
+      } else {
+        console.error("--limit 需要 1–500 之间的整数");
+        process.exit(1);
+      }
+    }
+  }
+  return { limit, json };
+}
+
+function runAudit(limit: number, asJson: boolean): void {
+  const index = loadIndex();
+  const shortEntries = index.filter((e) => Array.from((e.caption ?? "").trim()).length < 12);
+  const noSepEntries = index.filter((e) => !/[｜|]/.test(e.caption ?? ""));
+  const flagged = index.filter(
+    (e) => Array.from((e.caption ?? "").trim()).length < 12 || !/[｜|]/.test(e.caption ?? ""),
+  );
+
+  const payload = {
+    total: index.length,
+    shortCaptionCount: shortEntries.length,
+    missingPragmaticSeparatorCount: noSepEntries.length,
+    flaggedCount: flagged.length,
+    items: flagged.slice(0, limit).map((e) => ({
+      file: e.file,
+      length: Array.from((e.caption ?? "").trim()).length,
+      hasSeparator: /[｜|]/.test(e.caption ?? ""),
+      caption: e.caption,
+      tags: e.tags,
+    })),
+  };
+
+  if (asJson) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  console.log(
+    `=== 表情包语用卡片巡检（只读）===\n总计：${payload.total} 张 | 短描述(<12字)：${payload.shortCaptionCount} 张 | 缺「｜」语用分隔：${payload.missingPragmaticSeparatorCount} 张 | 待补全：${payload.flaggedCount} 张`,
+  );
+  for (const item of payload.items) {
+    const flags = [
+      item.length < 12 ? `短(${item.length}字)` : "",
+      !item.hasSeparator ? "缺｜" : "",
+    ]
+      .filter(Boolean)
+      .join(",");
+    console.log(`  [${flags}] ${item.file}  ${item.caption}  [${item.tags.join(" ")}]`);
+  }
+  if (payload.flaggedCount > limit) {
+    console.log(`  …仅显示前 ${limit} 条（可用 --limit N 查看更多）`);
+  }
+}
+
 const rawArgs = process.argv.slice(2);
 const command = rawArgs[0] ?? "status";
 
@@ -361,7 +426,10 @@ if (command === "status") {
 } else if (command === "report" || command === "--report") {
   const { days, json } = parseReportArgs(rawArgs.slice(1));
   runReport(days, json);
+} else if (command === "audit" || command === "--audit") {
+  const { limit, json } = parseAuditArgs(rawArgs.slice(1));
+  runAudit(limit, json);
 } else {
-  console.error(`不认识的命令：${command}（支持 status / --report [--days N] [--json]；入库请让鱼用 meme_add）`);
+  console.error(`不认识的命令：${command}（支持 status / --report [--days N] [--json] / audit [--limit N] [--json]；入库请让鱼用 meme_add）`);
   process.exit(1);
 }

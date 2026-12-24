@@ -729,7 +729,7 @@ test("主人：9 个工具全开；look 可看待收目录；meme_inbox_scan 扫
   assert.equal(empty.text, RECEIPTS["dispatch_meme_ingest_inbox_empty"]);
 });
 
-test("meme_add / meme_update 强校验：ref 范围 / caption 1–60 / tags 1–8 且含一级情绪词；duplicate 带出已有条目并提示 meme_update", async () => {
+test("meme_add / meme_update 强校验：ref 范围 / caption 1–80 / tags 1–8 且含一级情绪词；duplicate 带出已有条目并提示 meme_update", async () => {
   const fx = makeFixture();
   writeImage(fx.mediaRoot, "inbound/1.png", 1);
   writeImage(fx.mediaRoot, "inbound/2.png", 9);
@@ -751,7 +751,7 @@ test("meme_add / meme_update 强校验：ref 范围 / caption 1–60 / tags 1–
   assert.equal((await exec(add, { ref: "inbound/2.png", caption: "", tags: ["开心"] })).text, RECEIPTS["dispatch_meme_ingest_add_caption"]);
   assert.equal((await exec(add, { ref: "inbound/2.png", caption: "   ", tags: ["开心"] })).text, RECEIPTS["dispatch_meme_ingest_add_caption"]);
   assert.equal((await exec(add, { ref: "inbound/2.png", caption: "https://evil.test/x", tags: ["开心"] })).text, RECEIPTS["dispatch_meme_ingest_add_caption"], "净化后为空也算不合格");
-  assert.equal((await exec(add, { ref: "inbound/2.png", caption: "字".repeat(61), tags: ["开心"] })).text, RECEIPTS["dispatch_meme_ingest_add_caption"]);
+  assert.equal((await exec(add, { ref: "inbound/2.png", caption: "字".repeat(81), tags: ["开心"] })).text, RECEIPTS["dispatch_meme_ingest_add_caption"]);
   assert.equal((await exec(add, { ref: "inbound/2.png", caption: 42 as never, tags: ["开心"] })).isError, true);
   // tags
   assert.equal((await exec(add, { ref: "inbound/2.png", caption: "猫", tags: [] })).text, RECEIPTS["dispatch_meme_ingest_add_tags"]);
@@ -783,6 +783,10 @@ test("meme_add / meme_update 强校验：ref 范围 / caption 1–60 / tags 1–
   assert.equal((await exec(update, { file: "old.png", appendTags: ["1", "2", "3", "4", "5", "6", "7", "8"] })).isError, true, "已有 1 个 + 追加 8 个 = 9 → 拒");
   assert.equal((await exec(update, { file: "../old.png", caption: "x" })).text, renderTemplate(RECEIPTS["dispatch_meme_ingest_update_missing"]!, { file: "../old.png" }));
   assert.equal(loadMemeIndex(fx.mediaRoot)[0]!.caption, "旧描述", "被拒的更新不碰索引");
+
+  const seventyFive = "熊猫头捂脸写着无语了｜群友说离谱话或冷笑话时敷衍接茬，带点嫌弃又好笑".padEnd(75, "哈");
+  assert.equal((await exec(update, { file: "old.png", caption: seventyFive })).isError, undefined, "75 字语用卡片描述应允许通过");
+  assert.equal(loadMemeIndex(fx.mediaRoot)[0]!.caption, seventyFive);
 
   const ok = await exec(update, { file: "old.png", caption: "倒开水警告", tags: ["无语", "倒开水"] });
   assert.match(ok.text, /^已更新：old\.png｜倒开水警告｜无语、倒开水$/);

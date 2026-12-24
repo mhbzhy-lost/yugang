@@ -30,6 +30,7 @@ import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
 import { createSlangModule, tryOpenSlangStore } from "../slang/runtime.ts";
+import { createMemeSuggestEnricher, MemeSuggestCache } from "../media/meme-suggest.ts";
 import { createBootRuntime } from "./boot.ts";
 import { createLifecycle } from "./lifecycle.ts";
 import { createRuntimeRegistry } from "./module.ts";
@@ -144,6 +145,42 @@ const snapshotModule = createSnapshotModule({
   log: (message) => console.log(`[鱼缸] ${message}`),
 });
 runtimeRegistry.register(snapshotModule);
+
+// 前置单跳表情包反应预判与候选编号缓存（方案 3）：与记忆召回并行，冷却期零 LLM 调用、1000ms 超时不污染熔断器
+const memeSuggestCache = new MemeSuggestCache();
+let cachedMemeSuggestEnricher: ReturnType<typeof createMemeSuggestEnricher> | undefined;
+runtimeRegistry.register({
+  name: "meme-suggest",
+  fishOptions: () => ({
+    resolveSuggestedMeme: (convId, token) => memeSuggestCache.resolve(convId, token),
+  }),
+  enrichRound: (input) => {
+    cachedMemeSuggestEnricher ??= createMemeSuggestEnricher({
+      mediaRoot: state.config.mediaRoot,
+      prompts: state.getFish().prompts,
+      cache: memeSuggestCache,
+      candidatesOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "worker")),
+      memeCooldownMs: () => Math.round(state.fishConfig().config.memeCooldownMinutes * 60_000),
+      models: state.models,
+      circuit: state.modelCircuit,
+      recordUsage: (chatKey, rawUsage) => {
+        const u = rawUsage as Partial<SubagentUsageEntry> | undefined;
+        if (!u || typeof u.input !== "number") return;
+        recordSubagentUsage(
+          chatKey,
+          {
+            input: u.input,
+            output: u.output ?? 0,
+            cacheRead: u.cacheRead ?? 0,
+            cacheWrite: u.cacheWrite ?? 0,
+          },
+          "system:meme-suggest",
+        );
+      },
+    });
+    return cachedMemeSuggestEnricher(input);
+  },
+});
 
 const roundEngine = createRoundEngine({
   conversationFor: sessions.conversationFor,

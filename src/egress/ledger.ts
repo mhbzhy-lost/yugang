@@ -6,9 +6,19 @@
  * 每轮开口次数的门禁不在账本里（sentThisRun 已删），由 say-shared 的轮闸统一管。
  */
 
+import { isSameImage, type ImageFingerprint } from "../media/image-fingerprint.ts";
+
 export interface LedgerEntry {
   text: string;
   at: number;
+}
+
+export interface SentImageRecord {
+  file: string;
+  caption?: string;
+  fingerprint: ImageFingerprint;
+  at: number;
+  source: "meme" | "media";
 }
 
 export interface Ledger {
@@ -19,19 +29,64 @@ export interface Ledger {
   lastMemeAt?: number;
   /** 最近发过的表情包文件（按发送时间升序，尾部最新），供选图降权避重。 */
   recentMemes?: { file: string; at: number }[];
+  /** 最近发过的出站图片指纹（按发送时间升序，尾部最新），供同图识别比对。 */
+  recentSentImages?: SentImageRecord[];
   /** 上一次实际注入 style_hint_meme_dry 尾注的时间：同一干燥窗口内防逐轮重复施压。 */
   lastMemeDryHintAt?: number;
 }
 
 const ledgers = new Map<string, Ledger>();
 
-export function ledgerOf(conversationId: string): Ledger {
-  let l = ledgers.get(conversationId);
+export function ledgerOf(conversationId: string | number): Ledger {
+  const key = String(conversationId);
+  let l = ledgers.get(key);
   if (!l) {
     l = { recent: [], secrets: [] };
-    ledgers.set(conversationId, l);
+    ledgers.set(key, l);
   }
   return l;
+}
+
+export function recordSentImage(
+  conversationId: string | number,
+  record: SentImageRecord,
+  keep = 20,
+): void {
+  if (keep <= 0) return;
+  const l = ledgerOf(conversationId);
+  const list = l.recentSentImages ?? (l.recentSentImages = []);
+  list.push(record);
+  if (list.length > keep) list.splice(0, list.length - keep);
+}
+
+export function hasRecentSentImages(
+  conversationId: string | number,
+  now = Date.now(),
+  windowMs = 60 * 60_000,
+): boolean {
+  const list = ledgerOf(conversationId).recentSentImages;
+  if (!list || list.length === 0) return false;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (now - list[i]!.at <= windowMs) return true;
+  }
+  return false;
+}
+
+export function matchRecentSentImage(
+  conversationId: string | number,
+  fp: ImageFingerprint | undefined,
+  now = Date.now(),
+  windowMs = 60 * 60_000,
+): SentImageRecord | undefined {
+  if (!fp) return undefined;
+  const list = ledgerOf(conversationId).recentSentImages;
+  if (!list || list.length === 0) return undefined;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const item = list[i]!;
+    if (now - item.at > windowMs) continue;
+    if (isSameImage(item.fingerprint, fp)) return item;
+  }
+  return undefined;
 }
 
 export function recordSent(conversationId: string, texts: readonly string[], now: number): void {

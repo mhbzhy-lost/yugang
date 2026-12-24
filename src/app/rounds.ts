@@ -16,7 +16,8 @@ import { isReplayModeAllowed, redactReplayText, replayNow } from "./replay-hooks
 import type { ReplayRoundOutcome } from "./replay-control.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival } from "../channel/types.ts";
-import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
+import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
+import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import { createGroupPresenceTracker, formatGroupPresenceStatus } from "../channel/group-presence.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
@@ -25,7 +26,7 @@ import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
-import { ledgerOf, recordMemeDryHint } from "../egress/ledger.ts";
+import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
 import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
 import { personaSignatureTokensOf, personaStyleProfileOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -1301,6 +1302,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         senderHistory,
         seenSeq,
       });
+      const matchSameSent = async (realPath: string) => {
+        if (!hasRecentSentImages(conv.id)) return undefined;
+        const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
+        return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
+      };
       const plan = await planRoundImages(
         anchor,
         burst.messages,
@@ -1312,6 +1318,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         undefined,
         background,
         chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
+        matchSameSent,
       );
       // 视频 / 链接语境从结构化消息按到达顺序判定（背景未读 + 本组），绝不拿 roundContext.seen（渲染正文）去猜：
       // 同人先发 B 站视频、紧接着评论一句，两条紧邻才算「在聊这个视频」
@@ -1330,6 +1337,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         seenSeq,
         imageNumbers: plan.numbers,
         gifFrames: plan.gifFrames,
+        sameSentByRef: plan.sameSentByRef,
         watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
         now: roundNow,
         ...(isGroupChatKey(anchor.chatKey)
@@ -1348,7 +1356,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         if (pending) {
           const expanded = await onebot.expandForwardAttachmentById(pending, anchor);
           if (expanded) {
-            recentForward = rewriteRoundForwardImages(expanded, plan.numbers, plan.gifFrames, fish.prompts.messages);
+            recentForward = rewriteRoundForwardImages(
+              expanded,
+              plan.numbers,
+              plan.gifFrames,
+              fish.prompts.messages,
+              plan.sameSentByRef,
+            );
             console.log(`[鱼缸] ${anchor.chatKey} 补展开最近合集`);
           }
         }
@@ -1384,6 +1398,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         enrichRound({
           kind: "burst",
           chatKey: anchor.chatKey,
+          conversationId: String(conv.id),
           texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
         }),
       ]);
@@ -1540,10 +1555,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         for (const ref of item.quoted?.images ?? []) pushRef(ref);
       }
       const shardChatRoot = chatSandboxRoot(config.sandboxRoot, chatKey);
+      const matchShardSameSent = async (realPath: string) => {
+        if (!hasRecentSentImages(conv.id)) return undefined;
+        const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
+        return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
+      };
       const imagePlan = await planInlineImages(refs, config.mediaRoot, inline, fish.prompts.messages, undefined, undefined, {
         maxImages: SHARD_INLINE_IMAGE_MAX,
         maxGifFrames: SHARD_GIF_MAX_FRAMES,
         ...(shardChatRoot ? { chatRoot: shardChatRoot } : {}),
+        matchSameSent: matchShardSameSent,
       });
       // look 兜底判定与 planRoundImages 同口径：非内联模式下，直发非 GIF 图或被引图没有编号（看不了）才需要 look；
       // 直发 GIF 有静默收图轮负责，不出 look 提示（与 answer 轮一致）；inline 模式下 look 直接附图块，同样不需要 look 提示
@@ -1557,22 +1578,31 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const videoCtx = detectRoundVideoContext(fresh);
       const collectHint = fishConfig().config.gifAutoCollect ? (fish.prompts.messages["image_gif_collect_hint"] ?? "") : "";
       let hasGifAutoCollect = false;
-      const renderFresh = inline
+      const rewriteRefs = new Set<string>([...imagePlan.numbers.keys(), ...imagePlan.sameSentByRef.keys()]);
+      const renderFresh = rewriteRefs.size > 0
         ? fresh.map((item) => {
           let text = item.text;
-          for (const [ref, n] of imagePlan.numbers) {
-            const frames = imagePlan.gifFrames.get(ref);
+          for (const ref of rewriteRefs) {
+            const needle = `[图片 ${ref}]`;
+            if (!text.includes(needle)) continue;
+            const n = imagePlan.numbers.get(ref);
+            const same = imagePlan.sameSentByRef.get(ref);
             let tag: string;
-            if (frames !== undefined) {
-              tag = gifTagOf(n, ref, frames, fish.prompts.messages);
-              if (collectHint.length > 0 && text.includes(`[图片 ${ref}]`)) {
-                tag = `${tag}${collectHint}`;
-                hasGifAutoCollect = true;
+            if (n !== undefined) {
+              const frames = imagePlan.gifFrames.get(ref);
+              if (frames !== undefined) {
+                tag = gifTagOf(n, ref, frames, fish.prompts.messages, same);
+                if (collectHint.length > 0) {
+                  tag = `${tag}${collectHint}`;
+                  hasGifAutoCollect = true;
+                }
+              } else {
+                tag = imageTagOf(n, ref, fish.prompts.messages, same);
               }
             } else {
-              tag = imageTagOf(n, ref, fish.prompts.messages);
+              tag = plainImageTagOf(ref, fish.prompts.messages, same);
             }
-            text = text.split(`[图片 ${ref}]`).join(tag);
+            text = text.split(needle).join(tag);
           }
           return { ...item, text };
         })
@@ -1590,19 +1620,28 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           },
         },
       );
-      const quoted = renderOpenQuotedText(fresh, fish.prompts.messages, imagePlan.numbers, imagePlan.gifFrames);
+      const quoted = renderOpenQuotedText(
+        fresh,
+        fish.prompts.messages,
+        imagePlan.numbers,
+        imagePlan.gifFrames,
+        imagePlan.sameSentByRef,
+      );
       const shardQuotedText = quotedTextOfRound(fresh);
       const sections = [list];
       if (quoted.length > 0) sections.push(quoted);
       if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
-      const enrichHints = await enrichRound({
-        kind: "shard",
-        chatKey,
-        texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
-      });
-      for (const hint of enrichHints) sections.push(hint);
       const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
-      const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
+      const [enrichHints, memoryHint] = await Promise.all([
+        enrichRound({
+          kind: "shard",
+          chatKey,
+          conversationId: String(conv.id),
+          texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
+        }),
+        fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" }),
+      ]);
+      for (const hint of enrichHints) sections.push(hint);
       if (memoryHint !== undefined) sections.push(memoryHint);
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
