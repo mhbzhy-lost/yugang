@@ -182,15 +182,24 @@ runtimeRegistry.register({
   },
 });
 
+/** 对外统一忙判定：覆盖 roundEngine 在途/换页以及私聊准备期（pipeline 内部自检仍直读 roundEngine.isConversationBusy，防自我死锁）。 */
+function isChatConversationBusy(convId: string | number): boolean {
+  const key = sessions.chatKeyFor(convId);
+  return roundEngine.isConversationBusy(convId) || (key !== undefined && inbound.isPrivatePreparing(key));
+}
+
 const roundEngine = createRoundEngine({
   conversationFor: sessions.conversationFor,
   sendBusyReplies: sessions.sendBusyReplies,
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   enrichRound: (input) => runtimeRegistry.runEnrichRound(input),
-  // 异步回注队列的唤醒点与在途尾段：协调器在下方创建，这里只做懒取值（闭包运行时它已就位）
+  // 异步回注队列的唤醒点与在途尾段：优先消费私聊待合并积压，无积压才放行异步回注（闭包运行时 inbound 与 asyncJobsModule 均已就位）
   notifyIdle: (chatKey) => {
-    asyncJobsModule.notifyIdle(chatKey).catch((error: unknown) => {
-      console.error(`[鱼缸] 异步回注出队异常 ${chatKey}`, error instanceof Error ? error.message : String(error));
+    void inbound.flushPrivateBacklog(chatKey).then((flushed) => {
+      if (flushed) return;
+      return asyncJobsModule.notifyIdle(chatKey);
+    }).catch((error: unknown) => {
+      console.error(`[鱼缸] 空闲队列出队异常 ${chatKey}`, error instanceof Error ? error.message : String(error));
     });
   },
   inflightHint: (chatKey) => asyncJobsModule.formatInFlightHint(chatKey),
@@ -203,8 +212,11 @@ const roundEngine = createRoundEngine({
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
 });
-// 群 / 好友撤回 → 轮引擎同步剔除流水与跳拍队列里的该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
-state.setRecallScrubHook(roundEngine.scrubRecalledMessage);
+// 群 / 好友撤回 → 轮引擎与私聊待合并队列同步剔除该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
+state.setRecallScrubHook((chatKey, messageId) => {
+  roundEngine.scrubRecalledMessage(chatKey, messageId);
+  inbound.scrubPrivateBacklog(chatKey, messageId);
+});
 export const { submitRound, flushBurst } = roundEngine;
 export const lastRoundOutcomeOf = roundEngine.lastRoundOutcomeOf;
 export const isConversationBusy = roundEngine.isConversationBusy;
@@ -212,11 +224,11 @@ export const roundView = roundEngine.roundView;
 
 /**
  * 异步任务调度器（Spec §3.3）：并发槽、空闲排队回注、停机、用量记账与 [在途任务] 尾段。
- * 忙判定统一走 roundEngine.isConversationBusy（覆盖群聊 / 非 engage 群 / 私聊）；回注轮走 roundEngine.submitRound，
+ * 忙判定统一走 isChatConversationBusy（覆盖群聊 / 非 engage 群 / 私聊及私聊准备期）；回注轮走 roundEngine.submitRound，
  * 由 rounds.ts 以 injection 级登记 round-guard 并在 triggerOf 里保持 userId 必空。
  */
 const asyncJobsModule: AsyncJobCoordinator = createAsyncJobCoordinator({
-  isConversationBusy: roundEngine.isConversationBusy,
+  isConversationBusy: isChatConversationBusy,
   conversationFor: sessions.conversationFor,
   submitRound: roundEngine.submitRound,
   recordUsage: recordSubagentUsage,
@@ -469,7 +481,8 @@ export async function startEngage(): Promise<void> {
     replayControlServer = await startReplayControlServerFromEnv({
       engageNext,
       hasDebouncerPending: () => inbound.debouncer.hasPending(),
-      isConversationBusy: (convKey) => roundEngine.isConversationBusy(convKey),
+      hasPrivateBacklogPending: () => inbound.hasPrivateBacklogPending(),
+      isConversationBusy: (convKey) => isChatConversationBusy(convKey),
       conversations: () => {
         const list: { chatKey: string; id: typeof state.conversations extends Map<string, infer V> ? V["id"] : never }[] = [];
         for (const [chatKey, conv] of state.conversations.entries()) list.push({ chatKey, id: conv.id });
@@ -507,6 +520,7 @@ export async function stopEngage(): Promise<void> {
   await snapshotModule.onStop?.();
   await weeklyModule.onStop?.();
   engageNext.stop();
+  inbound.clearPrivateBacklog();
 }
 export async function startNews(): Promise<void> {
   await newsModule.onStart?.();

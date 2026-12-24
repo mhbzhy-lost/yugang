@@ -7,7 +7,9 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import { withContext, type BurstMessage } from "../src/channel/debounce.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import { createInboundPipeline, createMessageCtx } from "../src/inbound/pipeline.ts";
+import { startReplayControlServer } from "../src/app/replay-control.ts";
 import type { SubmitRoundInput } from "../src/app/rounds.ts";
+import { readFileSync } from "node:fs";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 
@@ -394,4 +396,65 @@ test("/new 与 /切换人格 即使未传外层回调也无条件清空该会话
   mBusy = false;
   await masterRig.dispatch(makePrivateMsg(11, "/切换人格 猫娘", { chatKey: masterChat, userId: MASTER_QQ }));
   assert.equal(masterRig.pipeline.hasPrivateBacklogPending(), false);
+});
+
+test("replay-control /idle 纳入 hasPrivateBacklogPending 判定", async (t) => {
+  let pending = true;
+  const server = await startReplayControlServer({
+    port: 0,
+    token: "tok-test",
+    deps: {
+      engageNext: {
+        flushNow: async () => "flushed",
+        pendingShardIds: () => [],
+        hasPendingWork: () => false,
+      },
+      hasDebouncerPending: () => false,
+      hasPrivateBacklogPending: () => pending,
+      isConversationBusy: () => false,
+      conversations: () => [],
+      asyncJobsIdle: () => true,
+      pendingAsyncJobs: () => 0,
+      hasPendingOutbox: async () => false,
+      usageSnapshotOf: async () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 }),
+      lastRoundOutcomeOf: () => undefined,
+      drainLoop: async () => {},
+    },
+  });
+  t.after(() => server.close());
+
+  const getIdle = async () => {
+    const res = await fetch(`http://127.0.0.1:${server.port}/idle`, {
+      headers: { Authorization: "Bearer tok-test" },
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { idle: boolean; privateBacklogPending?: boolean };
+  };
+
+  const first = await getIdle();
+  assert.equal(first.idle, false);
+  assert.equal(first.privateBacklogPending, true);
+
+  pending = false;
+  const second = await getIdle();
+  assert.equal(second.idle, true);
+  assert.equal(second.privateBacklogPending, false);
+});
+
+test("runtime notifyIdle 优先消费私聊积压，无积压才放行 asyncJobs.notifyIdle", () => {
+  const runtimeSrc = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
+  assert.match(runtimeSrc, /inbound\.flushPrivateBacklog\(chatKey\)\.then\(\(flushed\) => \{\s*if \(flushed\) return;\s*return asyncJobsModule\.notifyIdle\(chatKey\);/);
+  assert.match(runtimeSrc, /isChatConversationBusy/);
+  assert.match(runtimeSrc, /hasPrivateBacklogPending: \(\) => inbound\.hasPrivateBacklogPending\(\)/);
+  assert.match(runtimeSrc, /inbound\.scrubPrivateBacklog\(chatKey, messageId\)/);
+  assert.match(runtimeSrc, /inbound\.clearPrivateBacklog\(\)/);
+});
+
+test("compactWithGuard 在异常退出时仍经 finally 触发 notifyIdle（不挂死积压）", () => {
+  const roundsSrc = readFileSync(new URL("../src/app/rounds.ts", import.meta.url), "utf8");
+  const start = roundsSrc.indexOf("async function compactWithGuard");
+  const end = roundsSrc.indexOf("async function flushBurst", start);
+  const body = roundsSrc.slice(start, end);
+  assert.match(body, /try\s*\{\s*return await compactQueue\.enqueue/);
+  assert.match(body, /finally\s*\{\s*[\s\S]*?if \(notifyIdle !== undefined && !isConversationBusy\(conv\.id\)\) notifyIdle\(chatKey\);/);
 });

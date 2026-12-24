@@ -1238,22 +1238,23 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
   async function compactWithGuard(conv: Conversation, force = false, chatKey = ""): Promise<CompactResult> {
     const fish = getFish();
-    return compactQueue.enqueue(conv.id, force, async () => {
-      const result = await fish.compact(conv, force);
-      // 换页成功：带图 entry 已离开活跃页，兜底集合直接清空（无需也无法再剥离）
-      if (result.compacted) pendingStripEntries.delete(String(conv.id));
-      if (result.fallback) {
-        const tpl = fish.prompts.messages["compact_fallback_log"] ?? "";
-        const reason = result.detail ?? "";
-        console.error(`[鱼缸] ${tpl ? renderTemplate(tpl, { chatKey, reason }) : `换页摘要失败 ${reason}`}`);
-      }
-      return result;
-    }).then((result) => {
-      // 独立 `/压缩` 路径：换页期间到达的回注只会排队（换页中判忙），换页结束且会话已空闲时必须在这里唤醒出队；
+    try {
+      return await compactQueue.enqueue(conv.id, force, async () => {
+        const result = await fish.compact(conv, force);
+        // 换页成功：带图 entry 已离开活跃页，兜底集合直接清空（无需也无法再剥离）
+        if (result.compacted) pendingStripEntries.delete(String(conv.id));
+        if (result.fallback) {
+          const tpl = fish.prompts.messages["compact_fallback_log"] ?? "";
+          const reason = result.detail ?? "";
+          console.error(`[鱼缸] ${tpl ? renderTemplate(tpl, { chatKey, reason }) : `换页摘要失败 ${reason}`}`);
+        }
+        return result;
+      });
+    } finally {
+      // 独立 `/压缩` 路径：换页期间到达的私聊积压与回注只会排队（换页中判忙），换页结束（含抛错）且会话已空闲时必须在这里唤醒出队；
       // 轮末自动换页仍在 submitRound 的 activeSubmitRounds 计数内（判忙），由其 finally 统一唤醒，这里不会重复。
       if (notifyIdle !== undefined && !isConversationBusy(conv.id)) notifyIdle(chatKey);
-      return result;
-    });
+    }
   }
 
   async function flushBurst(burst: PendingBurst): Promise<void> {

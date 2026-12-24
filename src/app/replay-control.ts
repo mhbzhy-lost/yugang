@@ -24,6 +24,7 @@ export interface ReplayRoundOutcome {
 export interface ReplayControlDeps {
   engageNext: Pick<EngageNext, "flushNow" | "pendingShardIds" | "hasPendingWork">;
   hasDebouncerPending: () => boolean;
+  hasPrivateBacklogPending?: () => boolean;
   isConversationBusy: (convKey: string | number) => boolean;
   conversations: () => Iterable<{ chatKey: string; id: ConversationId }>;
   asyncJobsIdle: () => boolean;
@@ -142,15 +143,17 @@ export async function startReplayControlServer(opts: {
         const asyncJobsIdle = deps.asyncJobsIdle();
         const pendingAsyncJobs = deps.pendingAsyncJobs();
         const debouncerPending = deps.hasDebouncerPending();
+        const privateBacklogPending = deps.hasPrivateBacklogPending?.() ?? false;
         const engagePending = deps.engageNext.hasPendingWork();
         const outboxPending = await deps.hasPendingOutbox();
-        const idle = !busyConv && asyncJobsIdle && !debouncerPending && !engagePending && !outboxPending;
+        const idle = !busyConv && asyncJobsIdle && !debouncerPending && !privateBacklogPending && !engagePending && !outboxPending;
         sendJson(res, 200, {
           idle,
           busyConv,
           asyncJobsIdle,
           pendingAsyncJobs,
           debouncerPending,
+          privateBacklogPending,
           engagePending,
           outboxPending,
           totalUsage,
