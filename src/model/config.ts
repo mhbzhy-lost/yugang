@@ -61,7 +61,6 @@ export type ModelRole =
   | "drawer"
   | "browser"
   | SubagentDialogueRole
-  | "planner"
   | "asr";
 
 /** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。coding 为 `/coding` 直通助手专用。 */
@@ -78,8 +77,8 @@ export const SUBAGENT_MODEL_ROLES: readonly SubagentModelRole[] = Object.freeze(
  * Spec §3.1 缺省回落链（不含角色自身；自身模型在前，未配置时跳过直接下探，main 恒为终点）：
  *   news / coding → 目标群 main；research → browser → worker → main；eh / sandbox / repo / worker / drawer → worker/main。
  */
-/** 缺省回落跳板角色：main / browser / worker 等对话角色，planner 绝不作跳板。 */
-type FallbackHopRole = Exclude<FallbackModelRole, "planner">;
+/** 缺省回落跳板角色：main / browser / worker 等对话角色。 */
+type FallbackHopRole = FallbackModelRole;
 
 const fallbackHops = (...hops: FallbackHopRole[]): readonly FallbackHopRole[] => Object.freeze(hops);
 
@@ -126,9 +125,9 @@ export interface AsrModelConfig {
 }
 
 /** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群 / 私聊覆盖；embedding / asr 全局独占，写进来直接拒启。 */
-export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "image" | "wan_image" | SubagentDialogueRole | "planner";
+export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "image" | "wan_image" | SubagentDialogueRole;
 
-/** models.byGroup[会话键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / planner / fallbacks.* 可写 null 显式禁用。 */
+/** models.byGroup[会话键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / fallbacks.* 可写 null 显式禁用。 */
 export interface GroupModelsOverrideFile {
   main?: RoleRef;
   vision?: RoleRef;
@@ -143,16 +142,12 @@ export interface GroupModelsOverrideFile {
   eh?: RoleRef;
   sandbox?: RoleRef;
   repo?: RoleRef;
-  /** 群聊策略裁判：null = 该群显式禁用（不回落全局 planner，也不误跑 fallbacks.planner）。 */
-  planner?: RoleRef | null;
   fallbacks?: GroupFallbacksOverrideFile;
 }
 
 export interface ModelsFile {
-  // asr 与 planner 同样独立于基础映射（可写 null = 未配置），所以基础映射要 Exclude 它们，否则 `asr: null` 会撞上交叉类型报错
-  models?: Partial<Record<Exclude<ModelRole, "planner" | "asr">, RoleRef>> & {
-    /** 群聊策略裁判（可选）：省略或全局 null 均表示未配，策略中间件自动降级 guide，绝不回退 main。 */
-    planner?: RoleRef | null;
+  // asr 独立于基础映射（可写 null = 未配置），所以基础映射要 Exclude 它
+  models?: Partial<Record<Exclude<ModelRole, "asr">, RoleRef>> & {
     /** 语音转写通道（可选，全局独占）：省略或 null 均表示未配，语音转写 fail closed。 */
     asr?: AsrRoleRef | null;
     embedding?: EmbeddingRoleRef;
@@ -283,8 +278,6 @@ export interface FishModelsSelection {
   repo: FishModelConfig;
   /** `/coding` 直通助手（models.coding，可选）：省略时与 main 完全相同。 */
   coding: FishModelConfig;
-  /** 群聊策略裁判（models.planner，可选）：省略或全局 null 时为 undefined，绝不走回退 main 的通用循环。 */
-  planner?: FishModelConfig;
   /** 角色级有序兜底链（已按顺序去重并剔除与各自当前主角色相同的项）。 */
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
   /**
@@ -318,8 +311,6 @@ export interface GroupModelsOverride {
   sandbox?: FishModelConfig;
   repo?: FishModelConfig;
   coding?: FishModelConfig;
-  /** undefined = 未覆盖（回落全局）；null = 该群显式禁用裁判。 */
-  planner?: FishModelConfig | null;
   /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该会话对应角色的兜底。 */
   fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>>;
   image?: { provider: string; modelId: string; proxy?: string };
@@ -342,8 +333,6 @@ export interface ResolvedGroupModels {
   sandbox: FishModelConfig;
   repo: FishModelConfig;
   coding: FishModelConfig;
-  /** 群聊策略裁判：会话覆盖命中优先，否则全局；两者皆缺席（含显式 null）即 undefined。 */
-  planner?: FishModelConfig;
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
   image?: FishModelsSelection["image"];
   wanImage?: FishModelsSelection["wanImage"];
@@ -365,7 +354,6 @@ export interface ProviderLoadOptions extends LoadOptions {
 export const MODEL_ROLES: readonly ModelRole[] = [
   "main", "vision", "image", "wan_image", "vision_fallback", "embedding", "drawer", "browser",
   ...SUBAGENT_DIALOGUE_ROLE_IDS,
-  "planner",
   "asr",
 ];
 
@@ -388,23 +376,26 @@ function readModelsFile(path: string): { file: ModelsFile; configSource: string 
   return { file: file as ModelsFile, configSource };
 }
 
-/** models 角色表的文件形状（models.<role>）：planner / asr 可写 null（全局显式未配置），其余角色写 null 等同省略。 */
-type ModelsRolesFile = Partial<Record<Exclude<ModelRole, "planner" | "asr">, RoleRef>> & { planner?: RoleRef | null; asr?: AsrRoleRef | null };
+/** models 角色表的文件形状（models.<role>）：asr 可写 null（全局显式未配置），其余角色写 null 等同省略。 */
+type ModelsRolesFile = Partial<Record<Exclude<ModelRole, "asr">, RoleRef>> & { asr?: AsrRoleRef | null };
 
-/** 读必填对话角色的引用；planner / asr 走独立分支（允许 null），不经这里。 */
-function roleRef(roles: ModelsRolesFile, role: Exclude<ModelRole, "planner" | "asr">): RoleRef {
+/** 读必填对话角色的引用；asr 走独立分支（允许 null），不经这里。 */
+function roleRef(roles: ModelsRolesFile, role: Exclude<ModelRole, "asr">): RoleRef {
   return validateRoleRefShape(roles[role], `models.${role}`);
 }
 
 /**
  * 读角色表（运行时唯一入口）。
- * 严格：旧 default 键、未知角色、缺失 provider、退役 auth/api 都直接报错，不做静默默认。
+ * 严格：旧 default 键、未知角色、缺失 provider、退役 auth/api 都直接报错；
+ * 向后兼容：存量配置残留的 planner（全局 / fallbacks / byGroup / byGroup.fallbacks）宽容忽略不抛错。
  */
 export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const { file, configSource } = readModelsFile(options.modelsPath ?? defaultModelsPath());
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
   for (const key of Object.keys(roles)) {
+    // 向后兼容存量线上配置：全局 models.planner 残留宽容忽略
+    if (key === "planner") continue;
     if (key !== "byGroup" && key !== "fallbacks" && !MODEL_ROLES.includes(key as ModelRole)) {
       throw new Error(`models 里不认识的角色：${key}`);
     }
@@ -473,10 +464,6 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     subagentRoles[role] = shared(`models.${role}`, roles[role] ?? mainRef);
   }
 
-  // 群聊策略裁判（models.planner）：独立可选角色，省略或全局 null 均为 undefined，绝不进上面回退 main 的通用循环
-  const plannerRef = roles.planner;
-  const planner = plannerRef ? shared("models.planner", plannerRef) : undefined;
-
   let wanImage: FishModelsSelection["wanImage"];
   if (roles.wan_image) wanImage = buildWanImage(file.providers, credentialsPath, "models.wan_image", roleRef(roles, "wan_image"));
 
@@ -544,8 +531,6 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
     fallbacks[role] = dedupeFallbackChain(subagentRoles[role], parsedGlobalFallbacks?.[role] ?? []);
   }
-  // planner 主选缺席时兜底链原样保留（只供有主选的群按序拼接），候选链解析在主选缺席时恒返回空
-  fallbacks.planner = planner ? dedupeFallbackChain(planner, parsedGlobalFallbacks?.planner ?? []) : dedupeWithin(parsedGlobalFallbacks?.planner ?? []);
   const resolvedVisionFallback = fallbacks.vision[0];
 
   const byGroup = roles.byGroup === undefined ? undefined : loadByGroup(roles.byGroup, file.providers, credentialsPath, shared);
@@ -557,7 +542,6 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     drawer,
     browser,
     ...subagentRoles,
-    ...(planner ? { planner } : {}),
     fallbacks,
     ...(image ? { image } : {}),
     ...(wanImage ? { wanImage } : {}),
@@ -615,7 +599,6 @@ const QQ_GROUP_KEY = /^\d+$/;
 export const GROUP_ROLES: readonly GroupModelRole[] = [
   "main", "vision", "vision_fallback", "drawer", "browser", "image", "wan_image",
   ...SUBAGENT_DIALOGUE_ROLE_IDS,
-  "planner",
 ];
 
 /** models.byGroup 的私聊覆盖键：所有平台的主人私聊会话（qq:private:* / wechat:private:*，含带 #人格 后缀）共用这一条；精确小写，不是平台名。 */
@@ -704,6 +687,8 @@ function loadByGroup(
       throw new Error(`${where} 不能为空对象（至少覆盖一个角色）`);
     }
     for (const role of entryRoles) {
+      // 向后兼容存量线上配置：分群 byGroup[g].planner 残留宽容忽略
+      if (role === "planner") continue;
       if (role === "embedding") {
         throw new Error(
           `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群 / 私聊覆盖，请只写在 models.embedding`,
@@ -720,7 +705,7 @@ function loadByGroup(
     }
 
     const refOf = (role: GroupModelRole): RoleRef =>
-      validateRoleRefShape(entry[role], `${where}.${role}`, "该角色不接受 null；只有 vision_fallback / wan_image / planner 可写 null 显式禁用");
+      validateRoleRefShape(entry[role], `${where}.${role}`, "该角色不接受 null；只有 vision_fallback / wan_image 可写 null 显式禁用");
 
     const override: GroupModelsOverride = {};
     if (entry.main !== undefined) override.main = shared(`${where}.main`, refOf("main"));
@@ -733,12 +718,11 @@ function loadByGroup(
     for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
       if (entry[role] !== undefined) override[role] = shared(`${where}.${role}`, refOf(role));
     }
-    // planner：undefined = 未覆盖（回落全局）；null = 该群显式禁用裁判（不回落全局，也不误跑 fallbacks.planner）
-    if (entry.planner !== undefined) {
-      override.planner = entry.planner === null ? null : shared(`${where}.planner`, refOf("planner"));
-    }
     if (entry.fallbacks !== undefined) {
-      override.fallbacks = parseFallbacksBlock(entry.fallbacks, `${where}.fallbacks`, shared, { allowNull: true, rejectEmptyObject: true });
+      const parsedGroupFallbacks = parseFallbacksBlock(entry.fallbacks, `${where}.fallbacks`, shared, { allowNull: true, rejectEmptyObject: true });
+      if (Object.keys(parsedGroupFallbacks).length > 0) {
+        override.fallbacks = parsedGroupFallbacks;
+      }
     }
     if (entry.vision_fallback !== undefined && override.fallbacks?.vision !== undefined) {
       throw new Error(`${where}.vision_fallback 与 ${where}.fallbacks.vision 不能同时配置（请统一使用其中一种写法）`);
@@ -747,7 +731,9 @@ function loadByGroup(
     if (entry.wan_image !== undefined) {
       override.wanImage = entry.wan_image === null ? null : buildWanImage(providers, credentialsPath, `${where}.wan_image`, refOf("wan_image"));
     }
-    byGroup[groupKey] = override;
+    if (Object.keys(override).length > 0) {
+      byGroup[groupKey] = override;
+    }
   }
   return Object.keys(byGroup).length > 0 ? byGroup : undefined;
 }
@@ -775,7 +761,7 @@ function optionalRole<T>(value: T | null | undefined, fallback: T | undefined): 
 export function resolveGroupModels(
   selection: Pick<FishModelsSelection, "main" | "vision" | "visionFallback" | "drawer" | "browser" | "image" | "wanImage" | "byGroup"> & {
     fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[]>>;
-  } & Partial<Record<SubagentDialogueRole, FishModelConfig>> & { planner?: FishModelConfig },
+  } & Partial<Record<SubagentDialogueRole, FishModelConfig>>,
   chatKey?: string,
 ): ResolvedGroupModels {
   const groupKey = chatKey === undefined ? undefined : modelsGroupOverrideKey(chatKey);
@@ -821,9 +807,6 @@ export function resolveGroupModels(
   for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
     fallbacks[role] = resolveRoleFallback(role, subagent[role]);
   }
-  // planner：会话覆盖（含 null 显式禁用）优先，否则全局；两者皆缺席即 undefined，绝不回落 main
-  const planner = optionalRole(override?.planner, selection.planner);
-  fallbacks.planner = planner ? resolveRoleFallback("planner", planner) : [];
 
   return {
     main,
@@ -832,32 +815,10 @@ export function resolveGroupModels(
     drawer,
     browser,
     ...subagent,
-    ...(planner ? { planner } : {}),
     fallbacks,
     image: optionalRole(override?.image, selection.image),
     wanImage: optionalRole(override?.wanImage, selection.wanImage),
   };
-}
-
-/**
- * 群聊策略裁判（models.planner）在某会话生效的有序候选链：[planner 主选, ...fallbacks.planner]，按 {provider, modelId} 保序去重。
- * - 目标群 byGroup[g].planner 显式 null，或全局未配 / 全局 null：恒返回空数组，**绝不追加 main 作隐式兜底终点**，
- *   也不在主选禁用时误跑 fallbacks.planner（调用方据此自动降级 guide，不偷跑 main）；
- * - 仅当主选存在时才按序拼接生效的 fallbacks.planner（含 byGroup[g].fallbacks.planner 覆盖 / null / [] 禁用）。
- */
-export function resolvePlannerModelChain(selection: FishModelsSelection, chatKey?: string): readonly SubagentModelRef[] {
-  const resolved = resolveGroupModels(selection, chatKey);
-  const primary = resolved.planner;
-  if (!primary) return [];
-  const out: SubagentModelRef[] = [{ provider: primary.providerId, modelId: primary.modelId }];
-  const seen = new Set<string>([`${primary.providerId}\0${primary.modelId}`]);
-  for (const cfg of resolved.fallbacks.planner) {
-    const key = `${cfg.providerId}\0${cfg.modelId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ provider: cfg.providerId, modelId: cfg.modelId });
-  }
-  return out;
 }
 
 /**

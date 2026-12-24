@@ -1152,8 +1152,8 @@ test("Clean：主识图候选 503 切纯文本兜底时，裁判任务帧的 [�
   const taskText = "[本拍新消息]\n[m:1] 甲(1): 看 [图片#1 inbound/err.png] 和 [图片#2 inbound/s.gif ·GIF2f]\n\n[客观场感]\n统计\n\n[本拍附图]\n[图片#1 压缩图]\n[图片#2 ·GIF2f]";
   const task: UserMessage = { role: "user", timestamp: 1, content: [{ type: "text", text: taskText }, IMAGE_BLOCK, IMAGE_BLOCK] } as unknown as UserMessage;
   const outcome = await runCleanSubagent({
-    agentName: "engage-planner",
-    role: "planner",
+    agentName: "research",
+    role: "research",
     systemPrompt: "p",
     tools: [],
     task,

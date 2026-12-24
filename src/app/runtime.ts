@@ -4,7 +4,7 @@
  * 保持向 src/index.ts 与既有测试/脚本的导出面不变。
  */
 import { join } from "node:path";
-import { AGENTS_ROOT, MEDIA_ROOT, PLANNER_LOG_DIR, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
+import { AGENTS_ROOT, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { CodingSessionStore } from "../coding/session-store.ts";
@@ -13,8 +13,6 @@ import { createHttpBrowserClient, type BrowserClient } from "../browser/client.t
 import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf } from "../fish-config.ts";
-import { createEngagePolicyMiddleware, createPlannerAuditLogger, sweepPlannerAuditLogs } from "../engage-policy/index.ts";
-import { personaEngageOf, personaExamplesOf, personaStyleProfileOf } from "../prompt/index.ts";
 import { createEngageNext } from "../channel/engage-next.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
@@ -34,7 +32,6 @@ import { createRoundEngine } from "./rounds.ts";
 import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, loadDeliveredDrawImageBlocks, type AsyncJobCoordinator } from "./async-jobs.ts";
 import { resolveDeepSeekSearchKey } from "./boot.ts";
-import { DEFAULT_PERSONA_NAME } from "../qq/voice-route.ts";
 import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
@@ -64,75 +61,6 @@ const sessions = createSessionResolver({
   drainLoop: state.drainLoop,
 });
 export const { conversationFor } = sessions;
-
-/**
- * 群聊发言策略中间件（自由拍前的「要不要开口」闸）：纯内存社交场感统计 + 可选 models.planner 裁判。
- * 全部依赖懒取值（鱼启动后才触碰 prompts / 会话快照）；modeOf 每拍热读 engage.policy（含 byGroup 覆盖）。
- */
-const engagePolicy = createEngagePolicyMiddleware({
-  modeOf: (chatKey) => engageSettingsOf(state.fishConfig().config, chatKey).policy,
-  // models.planner 候选链：未配 / 按群 null 禁用一律空数组 → 中间件自动降级 guide，绝不偷跑 main
-  plannerCandidatesOf: (chatKey) => state.plannerChainForChat(chatKey),
-  // 人格生效名的唯一事实源是会话快照（ChatsDoc.personas），不在 runtime 用映射键反查
-  personaTextOf: async (chatKey) => personaTextOf((await sessions.personaOfChatKey(chatKey)).effective),
-  // 人格开口倾向（personas/<名>/engage.md）同样只经会话快照取生效名；只给旁听裁判读，绝不拼入主鱼 system section
-  personaEngageOf: async (chatKey) => personaEngageOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
-  // 人格量化风格资产（engage.md frontmatter，frontmatter 绝不进 system prompt）：同源取生效名，只给滑窗偏差闭环与招牌词白名单消费
-  personaStyleProfileOf: async (chatKey) => personaStyleProfileOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
-  // 人格二维原声样板库（examples.md，绝不进 system prompt）：自由拍放行后对口抽样进 [群聊旁听状态] 尾注
-  personaExamplesOf: async (chatKey) => personaExamplesOf(state.getFish().prompts, (await sessions.personaOfChatKey(chatKey)).effective),
-  // 决策审计：每拍 decision / 放行拍 outcome 追加写 <PLANNER_LOG_DIR>/<YYYY-MM-DD>.jsonl（写失败静默，绝不影响群聊）；
-  // 人格名同源于会话快照，只在落审计时懒读
-  personaNameOf: async (chatKey) => (await sessions.personaOfChatKey(chatKey)).effective,
-  // 特别关注名单（已过滤主人，与 rounds.ts 同源）：仅向裁判透传 `[特别关注]` 行头标签
-  isWatched: (chatKey, userId) => state.watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
-  // 裁判视觉直读：传了媒体根与沙盒根，裁判才能按预算直读本拍 inbound 附图的压缩缩略图（3 张 / GIF 2 帧，准备阶段独立超时）
-  mediaRoot: state.config.mediaRoot,
-  sandboxRoot: state.config.sandboxRoot,
-  onAudit: createPlannerAuditLogger(PLANNER_LOG_DIR),
-  models: state.models,
-  messages: () => state.getFish().prompts.messages,
-  circuit: state.modelCircuit,
-  onUsage: (chatKey, entries) => {
-    for (const entry of entries) recordSubagentUsage(chatKey, entry, "system:planner");
-  },
-  log: (message) => console.log(message),
-});
-
-/** 人格文本单一事实源：prompt/personas/<名>/persona.md 正文（截 800 字）+ 群聊补丁 group.md（若存在）。 */
-function personaTextOf(persona: string): string {
-  const prompts = state.getFish().prompts;
-  const book = persona === DEFAULT_PERSONA_NAME
-    ? { body: prompts.persona, scenes: prompts.personaScenes }
-    : prompts.personas[persona];
-  if (book === undefined) return "";
-  return [Array.from(book.body).slice(0, 800).join(""), book.scenes?.group]
-    .filter((text): text is string => typeof text === "string" && text.length > 0)
-    .join("\n\n");
-}
-
-/**
- * 启动体检：白名单群里凡是生效 engage.policy=planner 却没有 models.planner 候选链的，提示一行（运行时已自动降级 guide，不阻塞）。
- */
-function warnPlannerWithoutModel(): void {
-  const hinted = new Set<string>();
-  for (const [platform, ids] of Object.entries(state.groupsByPlatform)) {
-    for (const id of ids ?? []) {
-      const chatKey = formatChatKey(platform as PlatformId, "group", id);
-      let planner = false;
-      let chain: readonly unknown[] = [];
-      try {
-        planner = engageSettingsOf(state.fishConfig().config, chatKey).policy === "planner";
-        chain = state.plannerChainForChat(chatKey);
-      } catch {
-        // 配置读失败：中间件自身会降级，这里不重复提示
-      }
-      if (!planner || chain.length > 0) continue;
-      hinted.add(`${platform}:${id}`);
-    }
-  }
-  if (hinted.size > 0) console.log(`[鱼缸] engage.policy=planner 但未配置 models.planner，已自动降级为 guide 模式（${[...hinted].join("、")}）`);
-}
 
 /** 子代理走 deps.models.streamSimple 不经 pi-durable 会话，拿到的已是单次增量：直接记入 var/usage/<day>/（不参与基线差分）。 */
 const recordSubagentUsage = (chatKey: string, entry: SubagentUsageEntry, label: string): void => {
@@ -226,8 +154,6 @@ const roundEngine = createRoundEngine({
   inflightHint: (chatKey) => asyncJobsModule.formatInFlightHint(chatKey),
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
-  // 群聊发言策略：自由拍 skip / allow + 跳拍未读补齐 + 轮结束出站摘要回报
-  engagePolicy,
 });
 // 群 / 好友撤回 → 轮引擎同步剔除流水与跳拍队列里的该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
 state.setRecallScrubHook(roundEngine.scrubRecalledMessage);
@@ -399,8 +325,6 @@ const inbound = createInboundPipeline({
   inlineVisionOn: state.inlineVisionOn,
   submitRound: roundEngine.submitRound,
   onFlushBurst: roundEngine.flushBurst,
-  // 群聊入站观测（社交场感统计）：仅群聊会话回调，失败不影响入站
-  onPolicyInbound: (chatKey, event) => engagePolicy.onInbound(chatKey, event),
   // 群内身份 / 专属头衔补齐（Task 5）：热命中同步、冷缓存单飞 await；缓存层绝不抛错
   resolveGroupSenderMeta: (chatKey, userId) => state.groupMemberMeta.resolve(chatKey, userId),
   // 消息截图机械命令（2026-12-19 Phase 2，解析与权限判定都在 src/commands）：非主人白名单 = .env GROUPS；热配置懒取值；
@@ -479,14 +403,6 @@ export async function startEngage(): Promise<void> {
   await weeklyModule.onStart?.();
   await snapshotModule.onStart?.();
   engageNext.start();
-  warnPlannerWithoutModel();
-  // planner-log 定期清理的启动触发：首拍前先把超期日文件清掉（此后由审计 logger 在切日时自清扫）；失败绝不影响启动
-  try {
-    const removed = sweepPlannerAuditLogs(PLANNER_LOG_DIR);
-    if (removed.length > 0) console.log(`[鱼缸] planner-log 保留期清理：删除 ${removed.length} 个超期日文件（${removed[0]} ~ ${removed[removed.length - 1]}）`);
-  } catch (error) {
-    console.warn("[鱼缸] planner-log 保留期清理失败", error instanceof Error ? error.message : String(error));
-  }
 }
 export async function stopEngage(): Promise<void> {
   await snapshotModule.onStop?.();

@@ -10,7 +10,8 @@
  *
  * 绝不拼入主鱼任何 system section；仅在自由拍放行时由 `pickVoiceExamples` 轮换抽取 ≤2 条拼入当轮 user 尾注。
  */
-import { ENGAGE_REPLY_MOVES, type EngageReplyMove } from "../engage-policy/types.ts";
+export const ENGAGE_REPLY_MOVES = ["react", "ask", "chime", "riff", "answer"] as const;
+export type EngageReplyMove = (typeof ENGAGE_REPLY_MOVES)[number];
 import { LONG_MSG_THRESHOLD_CHARS, SHORT_MSG_THRESHOLD_CHARS, TINY_MSG_THRESHOLD_CHARS } from "./engage-profile.ts";
 
 export const VOICE_LENGTH_TIERS = ["tiny", "micro", "single", "burst", "warm"] as const;

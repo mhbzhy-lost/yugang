@@ -47,8 +47,6 @@ const AGENT_FILES = [
   "browser/tools.json",
   "news/system.md",
   "news/tools.json",
-  "engage-planner/system.md",
-  "engage-planner/tool.json",
   "draw/system.md",
   "draw/tools.json",
   "research/system.md",
@@ -62,7 +60,7 @@ const AGENT_FILES = [
 ];
 /** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、Clean 多轮表情包管理、`/coding` 直通助手；代码助理 repo 与独立沙盒 sandbox 已于 2026-12-21 删除）。 */
 const AGENT_DIRS = [
-  "browser", "coding", "draw", "eh", "engage-planner", "local-draw", "meme-ingest", "news", "research",
+  "browser", "coding", "draw", "eh", "local-draw", "meme-ingest", "news", "research",
 ];
 
 /** `/coding` 直通命令的全部机械回执键（prompt/messages.md 唯一来源，src/ 不得硬编码）。 */
@@ -818,11 +816,6 @@ test("群聊开口自判引导瘦身后：通用场景与 9 份人格补丁不�
   assert.match(freeSection, /可顺着其中的切入提示自然回应/);
   assert.match(freeSection, /若切入提示与你实看到的图片、视频或上文脉络不符，直接以真实内容为准/);
   assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
-  // 同一护栏同步到裁判给主鱼的切入提示模板（engage_policy_planner_line）：angle 只是建议，实看事实优先
-  assert.equal(
-    loadPrompts(PROMPTS).messages["engage_policy_planner_line"],
-    "建议切入：{{angle}}（仅作参考，以实看内容为准）",
-  );
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
     prompts.personaScenes.group ?? "",
@@ -1312,20 +1305,8 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   rmSync(defaultLorePath);
 });
 
-test("精简动作尾注与表情/拆条正交分工：engage_policy_move_* 只留简短动作本质不捆绑拆条（防与 tiny/multi_high 互搏），拆条与表情引导落回 scenes/group.md 与 slot_burst/meme_dry", () => {
+test("表情与拆条引导保留在 style_hint_meme_dry / scenes/group.md / say_voice TOOL.md", () => {
   const prompts = loadPrompts(PROMPTS);
-  for (const key of [
-    "engage_policy_move_react",
-    "engage_policy_move_ask",
-    "engage_policy_move_chime",
-    "engage_policy_move_riff",
-    "engage_policy_move_answer",
-  ] as const) {
-    const line = prompts.messages[key] ?? "";
-    assert.ok(line.startsWith("说话方式倾向：") && [...line].length <= 36, `${key} 须保持精简（≤36 字）：${line}`);
-    assert.doesNotMatch(line, /拆成两条|连发/, `${key} 不得捆绑催拆条（拆条由 slot_burst / drift_multi_low 独立控制）`);
-  }
-  assert.match(prompts.messages["engage_policy_slot_burst"] ?? "", /拆两条短气泡/);
   assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /say_meme/);
   assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /react/);
 

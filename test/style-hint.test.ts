@@ -23,7 +23,6 @@ import {
   shouldHintMemeDry,
   shouldHintWatchedVoice,
 } from "../src/egress/style-hint.ts";
-import { appendGuidanceLine } from "../src/engage-policy/guidance.ts";
 import { historyInputProjection, stripHostRecallTail } from "../src/compact.ts";
 import { ledgerOf, recordMemeDryHint, recordMemeSent } from "../src/egress/ledger.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -516,17 +515,17 @@ test("detectStyleHint: 口癖按 token 过人格招牌词白名单（不是按�
   );
 });
 
-test("appendGuidanceLine: 复用 [群聊旁听状态] 单段且可被 stripHostRecallTail 整段剥离", () => {
+test("appendHostTailLine: 复用 [群聊旁听状态] 单段且可被 stripHostRecallTail 整段剥离", () => {
   const line = renderStyleHint({ code: "style_hint_closer", token: "哼" }, MESSAGES);
 
-  const merged = appendGuidanceLine("[群聊旁听状态]\n建议切入：顺着聊", line, MESSAGES);
+  const merged = appendHostTailLine("[群聊旁听状态]\n建议切入：顺着聊", line, MESSAGES.engage_policy_header);
   assert.equal(
     merged,
     "[群聊旁听状态]\n建议切入：顺着聊\n最近两句都带「哼」收尾，这句换种干脆收口。",
   );
   assert.ok(!merged?.includes("\n\n"));
 
-  const wrapped = appendGuidanceLine(undefined, line, MESSAGES);
+  const wrapped = appendHostTailLine(undefined, line, MESSAGES.engage_policy_header);
   assert.equal(
     wrapped,
     "[群聊旁听状态]\n最近两句都带「哼」收尾，这句换种干脆收口。",
@@ -540,8 +539,8 @@ test("appendGuidanceLine: 复用 [群聊旁听状态] 单段且可被 stripHostR
   assert.equal(stripHostRecallTail(sampleBurst), "> 消息起始\n[m:1] 群友(1): 在吗\n> 消息结束");
 
   // 无 extraLine 时原样返回
-  assert.equal(appendGuidanceLine("[群聊旁听状态]\n原有", undefined, MESSAGES), "[群聊旁听状态]\n原有");
-  assert.equal(appendGuidanceLine(undefined, undefined, MESSAGES), undefined);
+  assert.equal(appendHostTailLine("[群聊旁听状态]\n原有", undefined, MESSAGES.engage_policy_header), "[群聊旁听状态]\n原有");
+  assert.equal(appendHostTailLine(undefined, undefined, MESSAGES.engage_policy_header), undefined);
 });
 
 test("shouldHintMemeDry：近 2 小时连续 5 条常规短文字期间无表情包/贴表情且未在冷却期时触发，否则不触发", () => {
@@ -645,16 +644,17 @@ test("buildExpressionHintLines：组合输出顺序稳定，非群聊直接空�
   );
 });
 
-test("renderMemeDryHint 与 renderWatchedVoiceHint 拼入 appendGuidanceLine 后无空行且可被 stripHostRecallTail 完整剥离", () => {
+test("renderMemeDryHint 与 renderWatchedVoiceHint 拼入 appendHostTailLine 后无空行且可被 stripHostRecallTail 完整剥离", () => {
   const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const header = realMessages["engage_policy_header"] ?? "[群聊旁听状态]";
   const watchedLine = renderWatchedVoiceHint(realMessages);
   const memeDryLine = renderMemeDryHint(realMessages);
   assert.ok(watchedLine && watchedLine.length > 0 && !watchedLine.includes("\n"), "engage_policy_watched_voice 必须为非空单行");
   assert.ok(memeDryLine && memeDryLine.length > 0 && !memeDryLine.includes("\n"), "style_hint_meme_dry 必须为非空单行");
 
   let guidance: string | undefined = "[群聊旁听状态]\n建议切入：顺着聊";
-  guidance = appendGuidanceLine(guidance, watchedLine, realMessages);
-  guidance = appendGuidanceLine(guidance, memeDryLine, realMessages);
+  guidance = appendHostTailLine(guidance, watchedLine, header);
+  guidance = appendHostTailLine(guidance, memeDryLine, header);
   assert.ok(guidance?.startsWith("[群聊旁听状态]\n"), "仍以 engage_policy_header 开头");
   assert.ok(!guidance?.includes("\n\n"), "内部不得出现空行");
 
@@ -725,8 +725,8 @@ test("renderMasterVoiceHint 与 renderPrivateMasterVoiceHint：非空单行；�
   assert.ok(privateLine && privateLine.length > 0 && !privateLine.includes("\n"), "private_master_voice_hint 必须为非空单行");
   assert.ok(privateLine.startsWith("[语音提示] "), "private_master_voice_hint 必须以 [语音提示] 开头");
 
-  // 群聊版：经 appendGuidanceLine 并入 [群聊旁听状态]，内部无空行，整段被剥离
-  const guidance = appendGuidanceLine("[群聊旁听状态]\n建议切入：顺着聊", masterLine, realMessages);
+  // 群聊版：经 appendHostTailLine 并入 [群聊旁听状态]，内部无空行，整段被剥离
+  const guidance = appendHostTailLine("[群聊旁听状态]\n建议切入：顺着聊", masterLine, realMessages["engage_policy_header"] ?? "[群聊旁听状态]");
   assert.ok(guidance?.startsWith("[群聊旁听状态]\n"), "仍以 engage_policy_header 开头");
   assert.ok(!guidance?.includes("\n\n"), "内部不得出现空行");
   assert.equal(

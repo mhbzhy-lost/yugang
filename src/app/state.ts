@@ -33,7 +33,6 @@ import {
   loadFishModels,
   modelSupportsImage,
   resolveGroupModels,
-  resolvePlannerModelChain,
   thinkingOffWarning,
   type FishModelConfig,
   type ResolvedGroupModels,
@@ -356,8 +355,6 @@ const ensureFallbackRegistered = (cfg: FishModelConfig | null | undefined, label
 for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
   ensureFallbackRegistered(modelSelection[role], `子代理角色(${role})`);
 }
-// 群聊策略裁判（models.planner，可选）：配了独立 provider 同样挂进池并核对模型；未配 / null 时为 undefined，零动作
-ensureFallbackRegistered(modelSelection.planner, "群聊策略裁判(models.planner)");
 for (const role of FALLBACK_ROLES) {
   const list = modelSelection.fallbacks[role];
   for (const cfg of list) {
@@ -368,7 +365,7 @@ for (const role of FALLBACK_ROLES) {
   }
 }
 for (const [groupKey, entry] of Object.entries(modelSelection.byGroup ?? {})) {
-  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser, ...SUBAGENT_DIALOGUE_ROLE_IDS.map((role) => entry[role]), entry.planner]) {
+  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser, ...SUBAGENT_DIALOGUE_ROLE_IDS.map((role) => entry[role])]) {
     ensureFallbackRegistered(cfg, `分群模型(${groupKey})`);
   }
   for (const role of FALLBACK_ROLES) {
@@ -419,14 +416,6 @@ export function mainChainForChat(chatKey?: string): readonly FishModelConfig[] {
     chain.push(fb);
   }
   return chain;
-}
-
-/**
- * 某会话生效的群聊策略裁判候选链（models.planner + fallbacks.planner，含 byGroup 覆盖）：
- * 未配 / 全局 null / 该群 null 恒为空数组，策略中间件据此降级 guide，绝不偷跑 main。
- */
-export function plannerChainForChat(chatKey?: string): readonly { provider: string; modelId: string }[] {
-  return resolvePlannerModelChain(modelSelection, chatKey);
 }
 
 /** 返回某会话当前实际生效的主对话模型（优先在途轮活跃模型栈顶，否则按共享熔断器只读 peekActive）。 */

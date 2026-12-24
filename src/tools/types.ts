@@ -102,8 +102,6 @@ export interface RoundTrigger {
    */
   browseWindow?: string;
   browseTopic?: string;
-  /** 当拍动态风格软门禁包络（仅自由拍 ambient 由 Planner 调度产出；@ 轮 / 私聊 / injection 不生效）。 */
-  readonly styleEnvelope?: import("../egress/style-envelope.ts").BeatEgressEnvelope;
 }
 
 /** loadToolManifests 的动态上下文；词表为空时对应属性退化为普通字符串（与现行为一致）。 */
@@ -259,12 +257,6 @@ export interface ToolPackageDeps {
   /** 本轮出口工具的 execute 被进入时回调（成败都算一次）；宿主据此识别「零出口轮」。
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（经 noteSayEnqueued），被拒 / 取消 / 入队失败绝不带摘要。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;
-  /** 风格软门禁拒绝时的只读观测回调（供离线回放采集自纠轨迹；异常隔离、生产不传即零开销）。 */
-  onStyleGateRejected?: (event: {
-    readonly round: unknown;
-    readonly code: import("../egress/style-envelope.ts").StyleGateCode;
-    readonly text: string;
-  }) => void;
   /**
    * 重耗时工具（video/draw/draw_remote/meme_import/meme_add/restart）execute 入口的宿主回调：
    * 传本轮轮标识（LiveDoc 的 run.inputs[0]，拿不到就不调），宿主按「submissionId × 工具名」

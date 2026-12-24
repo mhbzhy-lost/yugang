@@ -300,12 +300,6 @@ test("state.ts：新角色 provider 挂载进共享 Models 池，byGroup 覆盖�
   assert.equal(other.research, state.modelSelection.research);
   assert.deepEqual(keys(resolveSubagentModelChain(other, "research")), ["p-research/m-research", "p-worker/m-worker", "p-main/m-main"], "browser 未配置跳过，worker 已配置在链上");
   assert.equal(other.news, state.modelSelection.main, "未配置的 news 与 main 同一对象");
-
-  // planner：独立 provider 挂进池，候选链只含 planner + fallbacks.planner，绝不夹带 main；byGroup null 该群为空
-  assert.ok(state.models.getModel("p-planner", "m-planner"), "全局 planner 的独立 provider 应已挂载");
-  assert.deepEqual(refKeys(state.plannerChainForChat("qq:group:20002")), ["p-planner/m-planner", "p-worker/m-worker"], "候选链不得夹带 main");
-  assert.deepEqual(refKeys(state.plannerChainForChat("qq:group:10002")), [], "byGroup[10002].planner=null 该群禁用");
-  assert.deepEqual(refKeys(state.plannerChainForChat("qq:group:10001")), ["p-planner/m-planner", "p-worker/m-worker"], "未覆盖 planner 的群照常走全局链");
 });
 
 test("config 工具：models_switch / models_clear 接受新角色，models_disable 一律拒绝", async (t) => {

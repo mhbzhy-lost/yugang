@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { loadFishModels, resolveGroupModels, resolvePlannerModelChain } from "../src/model/config.ts";
+import { loadFishModels, resolveGroupModels } from "../src/model/config.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -365,57 +365,62 @@ test("group=\"private\"：models_switch / models_disable / models_clear / models
   assert.equal(readFileSync(modelsPath, "utf8"), before, "非法调用不得落盘");
 });
 
-test("models.planner：models_switch 落盘 / models_disable 写 null（全局或按群）/ models_clear 清除，候选链绝不回退 main", async (t) => {
-  const { exec, modelsPath, credentialsPath } = makeTempConfigEnv(t);
+test("models.planner 四种存量残留形态全部宽容忽略不抛错；config 工具不再暴露 planner 角色", async (t) => {
+  // 1) 全局 models.planner + 全局 fallbacks.planner + 分群 byGroup.planner + 分群 byGroup.fallbacks.planner
+  const legacyAll = makeTempConfigEnv(t, {
+    planner: { provider: "dead-provider", model: "dead-model" },
+    fallbacks: {
+      planner: [{ provider: "dead-provider", model: "dead-fb" }],
+      main: [{ provider: "p2", model: "m-group-main" }],
+    },
+    byGroup: {
+      "123": {
+        planner: { provider: "dead-provider", model: "dead-group" },
+        fallbacks: { planner: [{ provider: "dead-provider", model: "dead-group-fb" }] },
+      },
+      "456": {
+        planner: null,
+        fallbacks: { planner: null },
+      },
+    },
+  });
+  const sel = loadFishModels({ modelsPath: legacyAll.modelsPath, credentialsPath: legacyAll.credentialsPath });
+  assert.equal("planner" in sel, false);
+  assert.equal("planner" in sel.fallbacks, false);
+  assert.equal(sel.main.modelId, "m-main");
+  assert.deepEqual(sel.fallbacks.main.map((c) => `${c.providerId}/${c.modelId}`), ["p2/m-group-main"]);
 
-  // models_switch 全局 planner → p1/m-alt；落盘后可解析且候选链仅含 planner
-  const sw = await exec({ action: "models_switch", role: "planner", provider: "p1", model: "m-alt" });
-  assert.match(sw, /planner/);
-  assert.match(sw, /p1\/m-alt/);
-  let raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: Record<string, unknown> };
-  assert.deepEqual(raw.models.planner, { provider: "p1", model: "m-alt" });
-  let sel = loadFishModels({ modelsPath, credentialsPath });
-  assert.deepEqual(resolvePlannerModelChain(sel, "qq:group:174408629").map((c) => `${c.provider}/${c.modelId}`), ["p1/m-alt"]);
+  // 2) 全局 planner: null 也宽容忽略
+  const legacyNull = makeTempConfigEnv(t, { planner: null });
+  const selNull = loadFishModels({ modelsPath: legacyNull.modelsPath, credentialsPath: legacyNull.credentialsPath });
+  assert.equal("planner" in selNull, false);
 
-  // models_disable 不传 group：全局 planner 写 null（显式禁用，不回落 main）
-  const disGlobal = await exec({ action: "models_disable", role: "planner" });
-  assert.match(disGlobal, /planner/);
-  raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: Record<string, unknown> };
-  assert.equal(raw.models.planner, null, "全局 planner 应写 null");
-  sel = loadFishModels({ modelsPath, credentialsPath });
-  assert.deepEqual(resolvePlannerModelChain(sel), []);
+  // 3) byGroup 仅含 planner（无其他角色）也不因空对象报错
+  const onlyPlanner = makeTempConfigEnv(t, {
+    byGroup: {
+      "789": { planner: { provider: "dead", model: "x" } },
+      "790": { fallbacks: { planner: [{ provider: "dead", model: "y" }] } },
+    },
+  });
+  const selOnly = loadFishModels({ modelsPath: onlyPlanner.modelsPath, credentialsPath: onlyPlanner.credentialsPath });
+  assert.equal(selOnly.main.modelId, "m-main");
 
-  // models_switch 按群覆盖 planner → 该群独立候选链；其他群仍为全局 null 禁用
-  await exec({ action: "models_switch", group: "174408629", role: "planner", provider: "p2", model: "m-group-main" });
-  sel = loadFishModels({ modelsPath, credentialsPath });
-  assert.deepEqual(resolvePlannerModelChain(sel, "qq:group:174408629").map((c) => `${c.provider}/${c.modelId}`), ["p2/m-group-main"]);
-  assert.deepEqual(resolvePlannerModelChain(sel, "qq:group:888888"), [], "其他群仍全局禁用");
-
-  // models_disable 传 group：该群 planner 写 null
-  const disGroup = await exec({ action: "models_disable", group: "888888", role: "planner" });
-  assert.match(disGroup, /888888/);
-  raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: { byGroup?: Record<string, Record<string, unknown>> } };
-  assert.equal(raw.models.byGroup?.["888888"]?.planner, null, "byGroup[888888].planner 应写 null");
-
-  // models_clear 按群清除 planner → 回落全局（null → 仍禁用）；再清除全局 → 回到未配置
-  const c1 = await exec({ action: "models_clear", group: "888888", role: "planner" });
-  assert.match(c1, /回落全局/);
-  sel = loadFishModels({ modelsPath, credentialsPath });
-  assert.deepEqual(resolvePlannerModelChain(sel, "qq:group:888888"), []);
-  const c2 = await exec({ action: "models_clear", role: "planner" });
-  assert.match(c2, /已清除全局/);
-  raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: Record<string, unknown> };
-  assert.equal("planner" in raw.models, false, "全局 planner 键应被删除");
-  sel = loadFishModels({ modelsPath, credentialsPath });
-  assert.equal(sel.planner, undefined);
-
-  // models_list 展示 planner 现状（null 显示为 off）
-  await exec({ action: "models_switch", role: "planner", provider: "p1", model: "m-alt" });
-  const listOut = await exec({ action: "models_list" });
-  assert.match(listOut, /planner=p1\/m-alt/);
-  await exec({ action: "models_disable", role: "planner" });
-  const listOff = await exec({ action: "models_list" });
-  assert.match(listOff, /planner=off/);
+  // 4) config 工具不再暴露 planner 角色
+  const env = makeTempConfigEnv(t);
+  await assert.rejects(
+    () => env.exec({ action: "models_switch", role: "planner", provider: "p1", model: "m-alt" }),
+    /role 只能是/,
+  );
+  await assert.rejects(
+    () => env.exec({ action: "models_disable", role: "planner" }),
+    /需要 group 和 role 两个参数/,
+  );
+  await assert.rejects(
+    () => env.exec({ action: "models_disable", group: "123", role: "planner" }),
+    /仅支持为群或私聊显式禁用/,
+  );
+  const listOut = await env.exec({ action: "models_list" });
+  assert.doesNotMatch(listOut, /\bplanner=/);
 });
 
 test("models.asr：全局独占只读角色，完整解析 / 缺凭据不拒启 / null 与省略即未配置 / 非法配置与 byGroup 覆盖拒启", (t) => {

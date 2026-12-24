@@ -99,8 +99,7 @@ export type FallbackModelRole =
   | "eh"
   | "sandbox"
   | "repo"
-  | "coding"
-  | "planner";
+  | "coding";
 
 export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "main",
@@ -114,7 +113,6 @@ export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "sandbox",
   "repo",
   "coding",
-  "planner",
 ]);
 
 /** 根形状校验只保证 providers 是表、models 若存在是对象；provider 条目惰性校验。 */
@@ -220,7 +218,7 @@ function describeErrors(errors: readonly ValidationError[]): string {
 export function validateModelsRootShape(raw: unknown, filePath: string): asserts raw is ModelsFileShape {
   if (!isPlainRecord(raw)) throw new Error(`models.json 不是对象（${filePath}）`);
   if ("default" in raw) {
-    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser，以及子代理角色 models.worker / news / research / eh / sandbox / repo / coding，与可选的群聊策略裁判 models.planner）");
+    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser，以及子代理角色 models.worker / news / research / eh / sandbox / repo / coding）");
   }
   const errors = ModelsRootValidator.errors(raw);
   const providers = errors.find((error) => error.path === "/providers");
@@ -322,6 +320,8 @@ export function validateFallbacksShape(
   if (rejectEmptyObject && roles.length === 0) throw new Error(`${label} 不能为空对象（至少配置一个角色或删除 fallbacks）`);
   const result: Partial<Record<FallbackModelRole, RoleRef[] | null>> = {};
   for (const role of roles) {
+    // 向后兼容存量线上配置：全局与分群 fallbacks.planner 残留宽容忽略不抛错
+    if (role === "planner") continue;
     if (!(FALLBACK_ROLES as readonly string[]).includes(role)) {
       throw new Error(`${label} 不支持角色「${role}」（仅支持 ${FALLBACK_ROLES.join(" / ")}）`);
     }

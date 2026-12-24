@@ -68,7 +68,7 @@ function createFixture(t: { after: (fn: () => void) => void }, modelsSection: Re
 }
 
 test("FALLBACK_ROLES 与全局 models.fallbacks：多级有序解析、对象复用及主角色/重复项去重", (t) => {
-  assert.deepEqual(modelConfig.FALLBACK_ROLES, ["main", "vision", "drawer", "browser", "worker", "news", "research", "eh", "sandbox", "repo", "coding", "planner"]);
+  assert.deepEqual(modelConfig.FALLBACK_ROLES, ["main", "vision", "drawer", "browser", "worker", "news", "research", "eh", "sandbox", "repo", "coding"]);
 
   const { modelsPath, credentialsPath } = createFixture(t, {
     main: { provider: "p1", model: "m-main" },
@@ -308,72 +308,24 @@ test("config 工具：models_list/read 干净渲染全局与 byGroup fallbacks�
   assert.equal(readFileSync(modelsPath, "utf8"), before);
 });
 
-test("models.planner：全局可选 / fallbacks.planner 保序去重 / 全局与 byGroup null 显式禁用，候选链绝不隐式回退 main", (t) => {
+test("models.planner 四种存量残留形态在 loadFishModels 下全部宽容忽略不抛错", (t) => {
   const chainKeys = (chain: readonly { providerId: string; modelId: string }[]): string[] => chain.map((c) => `${c.providerId}/${c.modelId}`);
-
-  // 1. 未配 planner：候选链恒为空（即便 main 与 fallbacks.main 都在），绝不偷跑 main
-  const none = createFixture(t, {
+  const legacyAll = createFixture(t, {
     main: { provider: "p1", model: "m-main" },
-    fallbacks: { main: [{ provider: "p2", model: "fb-1" }] },
+    planner: { provider: "dead", model: "x" },
+    fallbacks: { planner: [{ provider: "dead", model: "y" }], main: [{ provider: "p2", model: "fb-1" }] },
+    byGroup: {
+      "100": { planner: { provider: "dead", model: "z" }, fallbacks: { planner: [{ provider: "dead", model: "w" }] } },
+      "200": { planner: null, fallbacks: { planner: null } },
+    },
   });
-  const selNone = modelConfig.loadFishModels(none);
-  assert.equal(selNone.planner, undefined);
-  assert.deepEqual(resolvePlannerModelChainKeys(selNone), []);
-
-  // 2. 全局 planner + fallbacks.planner：按序去重；候选链返回 { provider, modelId } 形状
-  const global = createFixture(t, {
-    main: { provider: "p1", model: "m-main" },
-    planner: { provider: "p1", model: "flash-a" },
-    fallbacks: { planner: [{ provider: "p2", model: "flash-b" }, { provider: "p1", model: "flash-a" }] },
-  });
-  const selGlobal = modelConfig.loadFishModels(global);
-  assert.equal(`${selGlobal.planner!.providerId}/${selGlobal.planner!.modelId}`, "p1/flash-a");
-  assert.deepEqual(chainKeys(selGlobal.fallbacks.planner), ["p2/flash-b"], "与主选重复的兜底项剔除");
-  assert.deepEqual(resolvePlannerModelChainKeys(selGlobal), ["p1/flash-a", "p2/flash-b"]);
-
-  // 3. 全局 planner: null（显式禁用）：即便 fallbacks.planner 有配置也为空，且其他角色照常解析
-  const globalNull = createFixture(t, {
-    main: { provider: "p1", model: "m-main" },
-    planner: null,
-    fallbacks: { planner: [{ provider: "p2", model: "flash-b" }] },
-  });
-  const selNull = modelConfig.loadFishModels(globalNull);
-  assert.equal(selNull.planner, undefined);
-  assert.deepEqual(resolvePlannerModelChainKeys(selNull), []);
-  assert.equal(selNull.main.modelId, "m-main", "planner 禁用不影响 main");
-
-  // 4. byGroup[g].planner = null：仅该群禁用（不回落全局 planner，也不误跑 fallbacks.planner）
-  const groupNull = createFixture(t, {
-    main: { provider: "p1", model: "m-main" },
-    planner: { provider: "p1", model: "flash-a" },
-    fallbacks: { planner: [{ provider: "p2", model: "flash-b" }] },
-    byGroup: { "100": { planner: null } },
-  });
-  const selGroupNull = modelConfig.loadFishModels(groupNull);
-  assert.deepEqual(resolvePlannerModelChainKeys(selGroupNull, "qq:group:100"), [], "该群显式禁用");
-  assert.deepEqual(resolvePlannerModelChainKeys(selGroupNull, "qq:group:200"), ["p1/flash-a", "p2/flash-b"], "其他群不受影响");
-
-  // 5. byGroup[g].planner 覆盖 + fallbacks.planner: [] 禁用兜底：仅返回覆盖主选
-  const groupOverride = createFixture(t, {
-    main: { provider: "p1", model: "m-main" },
-    planner: { provider: "p1", model: "flash-a" },
-    fallbacks: { planner: [{ provider: "p2", model: "flash-b" }] },
-    byGroup: { "200": { planner: { provider: "p2", model: "local-small" }, fallbacks: { planner: [] } } },
-  });
-  const selGroupOverride = modelConfig.loadFishModels(groupOverride);
-  assert.deepEqual(resolvePlannerModelChainKeys(selGroupOverride, "qq:group:200"), ["p2/local-small"]);
-  assert.deepEqual(resolvePlannerModelChainKeys(selGroupOverride, "qq:group:100"), ["p1/flash-a", "p2/flash-b"], "未覆盖的群照常走全局链");
-
-  // 6. 非法形状拒启：planner 缺 model / byGroup planner 缺 provider
-  const badGlobal = createFixture(t, { main: { provider: "p1", model: "m-main" }, planner: { provider: "p1" } });
-  assert.throws(() => modelConfig.loadFishModels(badGlobal), /models\.planner/);
-  const badGroup = createFixture(t, { main: { provider: "p1", model: "m-main" }, byGroup: { "100": { planner: { model: "flash-a" } } } });
-  assert.throws(() => modelConfig.loadFishModels(badGroup), /planner/);
+  const sel = modelConfig.loadFishModels(legacyAll);
+  assert.equal("planner" in sel, false);
+  assert.equal("planner" in sel.fallbacks, false);
+  assert.deepEqual(chainKeys(sel.fallbacks.main), ["p2/fb-1"]);
+  assert.equal(sel.byGroup?.["100"], undefined);
+  assert.equal(sel.byGroup?.["200"], undefined);
 });
-
-function resolvePlannerModelChainKeys(selection: Parameters<typeof modelConfig.resolvePlannerModelChain>[0], chatKey?: string): string[] {
-  return modelConfig.resolvePlannerModelChain(selection, chatKey).map((c) => `${c.provider}/${c.modelId}`);
-}
 
 test("F-9c5ec08c8b72：全局 models.vision_fallback: null 等同省略，不与 fallbacks.vision 互斥拒启", (t) => {
   const { modelsPath, credentialsPath } = createFixture(t, {
@@ -466,14 +418,12 @@ test("models_fallbacks_set（全局）：有序写入 / 保序去重 / JSON 字�
 
   // 多角色并存；vision 链首即兼容字段 visionFallback
   await exec({ action: "models_fallbacks_set", role: "vision", fallbacks: [{ provider: "p3", model: "claude-fb" }] });
-  await exec({ action: "models_fallbacks_set", role: "planner", fallbacks: [{ provider: "p2", model: "flash-b" }] });
   const sel = load();
   assert.deepEqual(chainKeys(sel.fallbacks.main), ["p2/flash-b"]);
   assert.deepEqual(chainKeys(sel.fallbacks.vision), ["p3/claude-fb"]);
   assert.equal(sel.visionFallback?.modelId, "claude-fb");
-  assert.deepEqual(chainKeys(sel.fallbacks.planner), ["p2/flash-b"]);
   const list = await exec({ action: "models_list" });
-  assert.match(list, /全局兜底：.*fallbacks\.main=p2\/flash-b.*fallbacks\.vision=p3\/claude-fb.*fallbacks\.planner=p2\/flash-b/);
+  assert.match(list, /全局兜底：.*fallbacks\.main=p2\/flash-b.*fallbacks\.vision=p3\/claude-fb/);
   assert.ok(!list.includes("(非法)"), `不应出现 (非法)：\n${list}`);
   assert.match(await exec({ action: "read" }), /fallbacks\.vision=p3\/claude-fb/);
 
@@ -571,7 +521,6 @@ test("models_fallbacks_clear：group+role / 只传 group / 只传 role 三种语
   assert.match(noop1, /byGroup\[123\]\.fallbacks\.vision/);
   assert.match(noop1, /无需清除/);
   assert.equal(readFileSync(modelsPath, "utf8"), before, "noop 不写盘");
-  assert.match(await exec({ action: "models_fallbacks_clear", group: "123", role: "planner" }), /byGroup\[123\]\.fallbacks\.planner.*无需清除/);
   assert.match(await exec({ action: "models_fallbacks_clear", group: "777", role: "main" }), /byGroup\[777\]\.fallbacks\.main.*无需清除/);
   assert.match(await exec({ action: "models_fallbacks_clear", group: "777" }), /byGroup\[777\]\.fallbacks.*无需清除/);
   assert.equal(readFileSync(modelsPath, "utf8"), before);
@@ -603,7 +552,6 @@ test("models_fallbacks_clear：group+role / 只传 group / 只传 role 三种语
   assert.equal(selAfter.visionFallback, undefined);
   assert.equal(Object.hasOwn(readRaw().models, "byGroup"), true, "byGroup 仍保留 123");
   assert.match(await exec({ action: "models_fallbacks_clear", role: "main" }), /fallbacks\.main.*无需清除/);
-  assert.match(await exec({ action: "models_fallbacks_clear", role: "planner" }), /fallbacks\.planner.*无需清除/);
 
   // 私聊条目的清除回执
   await exec({ action: "models_fallbacks_set", group: "private", role: "main", fallbacks: [{ provider: "p3", model: "claude-fb" }] });
@@ -637,11 +585,11 @@ test("models_fallbacks_set / clear 非法输入拦截：不支持的角色、未
   const before = readFileSync(modelsPath, "utf8");
 
   // 不支持兜底链的角色：set 与 clear 都拒，并点名 11 个合法角色
-  for (const role of ["vision_fallback", "wan_image", "image", "embedding", "asr", "typo", "MAIN"]) {
-    await assertRejectsUnchanged(exec, modelsPath, { action: "models_fallbacks_set", role, fallbacks: [{ provider: "p2", model: "fb-1" }] }, /role 只能是 main \/ vision \/ drawer \/ browser \/ worker \/ news \/ research \/ eh \/ sandbox \/ repo \/ coding \/ planner/, `set 应拒绝 ${role}`);
+  for (const role of ["vision_fallback", "wan_image", "image", "embedding", "asr", "planner", "typo", "MAIN"]) {
+    await assertRejectsUnchanged(exec, modelsPath, { action: "models_fallbacks_set", role, fallbacks: [{ provider: "p2", model: "fb-1" }] }, /role 只能是 main \/ vision \/ drawer \/ browser \/ worker \/ news \/ research \/ eh \/ sandbox \/ repo \/ coding/, `set 应拒绝 ${role}`);
     await assertRejectsUnchanged(exec, modelsPath, { action: "models_fallbacks_clear", role }, /role 只能是/, `clear 应拒绝 ${role}`);
   }
-  // 12 个受支持角色全部放行（各写一次空链）
+  // 11 个受支持角色全部放行（各写一次空链）
   for (const role of modelConfig.FALLBACK_ROLES) {
     await exec({ action: "models_fallbacks_set", role, fallbacks: [] });
     assert.deepEqual(readRaw().models.fallbacks[role], []);

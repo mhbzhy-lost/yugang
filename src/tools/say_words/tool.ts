@@ -16,7 +16,6 @@
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { FREE_SPEAK_MAX_SEGMENTS, validateOutbound } from "../../egress/policy.ts";
-import { renderStyleGateRejection, validateStyleEnvelope } from "../../egress/style-envelope.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
 import { extractLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { ExternalAmmoDoc, ammoVideoUrlOf, applyAmmoClaim } from "../../external/ammo-store.ts";
@@ -27,7 +26,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, hasSpokenInRound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, tryConsumeStyleStrike, type OutboundPayload } from "../say-shared.ts";
+import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
 /** args 静态类型：与 TOOL.md 的参数 Schema 对应（quote 是 schema 已移除的旧布尔，运行时容忍）；
  *  运行时 Schema 只有 manifest 这一份。 */
@@ -49,8 +48,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
   const limits = deps.limits;
   if (!limits) return undefined;
   const now = deps.now ?? Date.now;
-  // 同会话并发调用计数：模型按 burst 要求在同一轮并发发出 ≥2 条 say_words 时，首条不应再被误判为「未拆条单发」
-  const inFlightByConv = new Map<string, number>();
 
   return defineTool({
     name: manifest.name,
@@ -59,8 +56,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
     parameters: manifestParameters<SayWordsArgs>(manifest),
     execute: async (args, api, context) => {
       const convKey = String(api.conversationId);
-      inFlightByConv.set(convKey, (inFlightByConv.get(convKey) ?? 0) + 1);
-      try {
       const { round, roundIds, trigger } = await resolveSayContext(api, deps, context);
       const chatKey = deps.chatKeyOf?.(convKey);
 
@@ -86,23 +81,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
       );
       if (rejection) throwSayRejection(deps.prompts.messages, rejection);
-
-      // 自由接话轮 1-Strike 风格软门禁：位于硬校验之后、链接白名单与 chargeSayRound 之前；
-      // 同轮最多拒绝 1 次且不扣 SAY_ROUND_LIMIT，第 2 次无条件 Fail-Open（硬安全校验照常生效）。
-      if (isFreeSpeakRound(trigger, chatKey) && trigger?.styleEnvelope !== undefined) {
-        const alreadySplitting = hasSpokenInRound(convKey, round) || (inFlightByConv.get(convKey) ?? 0) > 1;
-        const gateCode = validateStyleEnvelope(text, trigger.styleEnvelope, {
-          alreadySpokeInRound: alreadySplitting,
-        });
-        if (gateCode !== null && tryConsumeStyleStrike(convKey, round)) {
-          try {
-            deps.onStyleGateRejected?.({ round, code: gateCode, text });
-          } catch {
-            // 观测回调异常不影响软门禁主语义
-          }
-          throw new Error(renderStyleGateRejection(gateCode, deps.prompts.messages));
-        }
-      }
 
       const ammoId = String(args.ammoId ?? "").trim();
       let outboundText = text;
@@ -256,11 +234,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       recordRoundQuoteSent(convKey, round, ammoId.length === 0 ? claimedTarget : undefined);
       recordSent(api.conversationId, [outboundText], ts);
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
-      } finally {
-        const rem = (inFlightByConv.get(convKey) ?? 1) - 1;
-        if (rem <= 0) inFlightByConv.delete(convKey);
-        else inFlightByConv.set(convKey, rem);
-      }
     },
   });
 }

@@ -4,8 +4,7 @@
  * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
  *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown，不混 .json；
  *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json（本地 local-draw 画图 Agent、
- *    浏览器 browser、新闻 news、群聊旁听裁判 engage-planner 与 5 个异步子代理 draw / research / eh / sandbox /
- *    meme-ingest），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
+ *    浏览器 browser、新闻 news 与 4 个异步子代理 draw / research / eh / meme-ingest 及 coding），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
  *    异步子代理（news / draw / research / eh / sandbox / meme-ingest）统一经通用 loadAgentBundle(agentsRoot, name)
  *    装配 `{ systemPrompt, tools }`；Context-Fork 尾部任务模板读取器 loadAgentForkTemplate 只是通用工具（当前无生产 fork.md）；
  *  - agents/draw-model-guides.md：底模专属使用指南（`## <底模 key>` 一节一个底模），渲染进两个画图 Agent 的
@@ -23,7 +22,7 @@ import { createHash } from "node:crypto";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
 import { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
-import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
+import { parseEngageDoc } from "./engage-profile.ts";
 import { parsePersonaExamples, type PersonaVoiceMatrix } from "./examples.ts";
 
 export { parsePersonaLore, type PersonaLoreEntry } from "./lore.ts";
@@ -37,8 +36,6 @@ export {
   type VoiceLengthTier,
 } from "./examples.ts";
 export {
-  ENGAGE_PROFILE_KEYS,
-  ENGAGE_PROFILE_OPTIONAL_KEYS,
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
   TINY_MSG_THRESHOLD_CHARS,
@@ -46,11 +43,9 @@ export {
   normalizeSignatureText,
   parseEngageDoc,
   type ParsedEngageDoc,
-  type PersonaMoveTargets,
-  type PersonaStyleProfile,
 } from "./engage-profile.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：9 个子目录（本地画图 Agent、浏览器、新闻、群聊旁听裁判、4 个异步子代理与 `/coding` 直通助手；独立沙盒 sandbox 已于 2026-12-21 随统一沙盒基座删除），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：8 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理与 `/coding` 直通助手），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -64,8 +59,6 @@ const AGENT_FILES = [
   "browser/tools.json",
   "news/system.md",
   "news/tools.json",
-  "engage-planner/system.md",
-  "engage-planner/tool.json",
   "draw/system.md",
   "draw/tools.json",
   "research/system.md",
@@ -92,11 +85,7 @@ export interface PersonaBook {
   engage?: string;
   /** 人格招牌口吻词：同目录 engage.md 顶部 frontmatter 的 `signature_tokens`，仅喂给本地 style-hint。 */
   signatureTokens?: readonly string[];
-  /**
-   * 量化风格资产：同目录 engage.md 顶部 frontmatter（剥离后绝不进 `engage` 正文）；待 Task 2 移除。
-   */
-  styleProfile?: PersonaStyleProfile;
-  /** 二维原声样板库：同目录 examples.md，绝不拼入主鱼任何 system section，仅在自由拍放行时对口抽样进尾注。 */
+  /** 二维原声样板库：同目录 examples.md。 */
   examples?: PersonaVoiceMatrix;
 }
 
@@ -168,14 +157,7 @@ export interface PromptSet {
    */
   readonly personaSignatureTokens?: Readonly<Record<string, readonly string[]>>;
   /**
-   * 人格量化风格资产（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/engage.md 的 frontmatter。
-   * 只经 personaStyleProfileOf() 给偏差闭环 / 风格尾注 / 离线评测读，绝不拼入主鱼任何 system section；
-   * 可选字段是为了字面构造 PromptSet 的脚本零破坏。
-   */
-  readonly personaStyleProfiles?: Readonly<Record<string, PersonaStyleProfile>>;
-  /**
    * 人格二维原声样板库（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/examples.md。
-   * 只经 personaExamplesOf() 给自由拍尾注抽样消费，绝不拼入主鱼任何 system section。
    */
   readonly personaExamples?: Readonly<Record<string, PersonaVoiceMatrix>>;
 }
@@ -184,8 +166,7 @@ const DEFAULT_PERSONA_DIR = "默认";
 const ALLOWED_PERSONA_FILES = new Set(["persona.md", "group.md", "private.md", "lore.md", "engage.md", "examples.md"]);
 
 /**
- * 人格开口策略：`prompts.personaEngages[name]`，未登记的人格名或未给名回退默认人格，都没有则空串。
- * 调用方只有群聊旁听裁判（engage-planner）；主鱼的 system prompt 装配不得使用它。
+ * 人格开口分寸：`prompts.personaEngages[name]`，未登记的人格名或未给名回退默认人格，都没有则空串。
  */
 export function personaEngageOf(prompts: PromptSet, name?: string): string {
   const table = prompts.personaEngages;
@@ -202,17 +183,6 @@ export function personaSignatureTokensOf(prompts: PromptSet, name?: string): rea
   if (!table) return [];
   if (name !== undefined && Object.hasOwn(table, name)) return table[name] ?? [];
   return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] ?? [] : [];
-}
-
-/**
- * 人格量化风格资产：`prompts.personaStyleProfiles[name]`，未登记的人格名或未给名回退默认人格，都没有则 undefined
- * （该人格 engage.md 没写 frontmatter）。调用方是滑窗偏差闭环 / 事前风格尾注 / 离线评测；主鱼的 system prompt 装配不得使用它。
- */
-export function personaStyleProfileOf(prompts: PromptSet, name?: string): PersonaStyleProfile | undefined {
-  const table = prompts.personaStyleProfiles;
-  if (!table) return undefined;
-  if (name !== undefined && Object.hasOwn(table, name)) return table[name];
-  return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] : undefined;
 }
 
 /**
@@ -235,20 +205,17 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   const personaEngages: Record<string, string> = {};
   const personaSignatureTokens: Record<string, readonly string[]> = {};
-  const personaStyleProfiles: Record<string, PersonaStyleProfile> = {};
   const personaExamples: Record<string, PersonaVoiceMatrix> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
   if (defaultBook.signatureTokens !== undefined) {
     personaSignatureTokens[DEFAULT_PERSONA_DIR] = defaultBook.signatureTokens;
   }
-  if (defaultBook.styleProfile) personaStyleProfiles[DEFAULT_PERSONA_DIR] = defaultBook.styleProfile;
   if (defaultBook.examples) personaExamples[DEFAULT_PERSONA_DIR] = defaultBook.examples;
   for (const [name, book] of Object.entries(personas)) {
     if (book.engage) personaEngages[name] = book.engage;
     if (book.signatureTokens !== undefined) {
       personaSignatureTokens[name] = book.signatureTokens;
     }
-    if (book.styleProfile) personaStyleProfiles[name] = book.styleProfile;
     if (book.examples) personaExamples[name] = book.examples;
   }
   return {
@@ -259,7 +226,6 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
     ...(Object.keys(personaEngages).length > 0 ? { personaEngages } : {}),
     ...(Object.keys(personaSignatureTokens).length > 0 ? { personaSignatureTokens } : {}),
-    ...(Object.keys(personaStyleProfiles).length > 0 ? { personaStyleProfiles } : {}),
     ...(Object.keys(personaExamples).length > 0 ? { personaExamples } : {}),
     scenes: {
       group: read(join(root, "scenes", "group.md")),

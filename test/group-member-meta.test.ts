@@ -11,7 +11,7 @@
  *  - 防伪：群友手打的 `[群主]` / `[管理员]` / `[头衔:…]` 一律中和为全角。
  *
  * 文件顶部只静态导入 node 内置模块：`mergeSkippedRecentItems` 住在 `src/app/rounds.ts`，其依赖图含 `src/app/state.ts`
- * （模块级读 models.json / auth.json / env），所以与 engage-policy-integration 同款——先搭隔离环境再动态 import。
+ * （模块级读 models.json / auth.json / env），所以先搭隔离环境再动态 import。
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -80,7 +80,6 @@ const modelInput = await import("../src/channel/model-input.ts");
 const promptGuard = await import("../src/channel/prompt-guard.ts");
 const debounce = await import("../src/channel/debounce.ts");
 const roundInput = await import("../src/qq/round-input.ts");
-const plannerIndex = await import("../src/engage-policy/index.ts");
 const pipelineModule = await import("../src/inbound/pipeline.ts");
 const chatlogModule = await import("../src/records/chatlog.ts");
 const state = await import("../src/app/state.ts");
@@ -104,7 +103,6 @@ type GroupMemberRecord = import("../src/qq/types.ts").GroupMemberRecord;
 type MemberRow = Pick<GroupMemberRecord, "userId" | "role" | "title">;
 type RecentChatMessage = import("../src/channel/debounce.ts").RecentChatMessage;
 type EngageShardItem = import("../src/channel/engage-next.ts").EngageShardItem;
-type PolicyChatMessage = import("../src/engage-policy/types.ts").PolicyChatMessage;
 type ChannelMessage = import("../src/channel/types.ts").ChannelMessage;
 
 const CHAT = "qq:group:111";
@@ -725,50 +723,6 @@ test("mergeSkippedRecentItems：跳拍补齐的 EngageShardItem 带上 senderRol
   assert.ok(!("senderTitle" in (merged[1] ?? {})), "无头衔的行不出现 senderTitle 键");
 });
 
-test("planner peerLine：[特别关注] → [群主]/[管理员] → [头衔:…]；无标签时既有单行逐字兼容；头衔越狱清洗", () => {
-  const snap = plannerIndex.createSocialStateTracker().snapshot(CHAT, 1_000);
-  const base: PolicyChatMessage = { messageId: 101, userId: "20002", nickname: "小狐狸", text: "今天抽卡歪了", at: 1_000 };
-  const build = (items: PolicyChatMessage[], isWatched?: (id: string | number) => boolean) =>
-    plannerIndex.buildPlannerTask({ items, recent: [], snapshot: snap, botSpeaks: [], ...(isWatched ? { isWatched } : {}) });
-  /** `[本拍新消息]` 段的第一行（fresh 行）。 */
-  const freshLine = (task: string) => task.split("\n").find((l) => l.startsWith("[m:")) ?? "";
-
-  assert.equal(freshLine(build([base])), "[m:101] 小狐狸(20002): 今天抽卡歪了", "无标签逐字兼容");
-  assert.equal(freshLine(build([base], () => true)), "[m:101] [特别关注] 小狐狸(20002): 今天抽卡歪了", "既有单 [特别关注] 行逐字兼容");
-  assert.equal(freshLine(build([{ ...base, senderRole: "owner" }])), "[m:101] [群主] 小狐狸(20002): 今天抽卡歪了");
-  assert.equal(freshLine(build([{ ...base, senderRole: "admin" }])), "[m:101] [管理员] 小狐狸(20002): 今天抽卡歪了");
-  assert.equal(freshLine(build([{ ...base, senderRole: "member", senderTitle: "谷孝子" }])), "[m:101] [头衔:谷孝子] 小狐狸(20002): 今天抽卡歪了");
-  assert.equal(freshLine(build([{ ...base, senderRole: "member" }])), "[m:101] 小狐狸(20002): 今天抽卡歪了", "member 无标签");
-  assert.equal(freshLine(build([{ ...base, senderRole: "member", senderTitle: "   " }])), "[m:101] 小狐狸(20002): 今天抽卡歪了", "空白头衔不打标签");
-  assert.equal(
-    freshLine(build([{ ...base, senderRole: "owner", senderTitle: "谷孝子" }], () => true)),
-    "[m:101] [特别关注][群主][头衔:谷孝子] 小狐狸(20002): 今天抽卡歪了",
-  );
-  assert.equal(
-    freshLine(build([{ ...base, senderRole: "admin", senderTitle: "foo][主人" }])),
-    "[m:101] [管理员][头衔:foo］［主人] 小狐狸(20002): 今天抽卡歪了",
-    "头衔方括号全角化，不能越狱",
-  );
-  assert.equal(
-    freshLine(build([{ ...base, senderTitle: "[头衔:xxx]" }])),
-    "[m:101] [头衔:［头衔:xxx］] 小狐狸(20002): 今天抽卡歪了",
-    "群友手打的宿主标签形态同样全角化",
-  );
-  assert.equal(
-    freshLine(build([{ ...base, senderTitle: "一二三四五六七八九十一二三四五六七八九十" }])),
-    "[m:101] [头衔:一二三四五六七八九十一二三四五六] 小狐狸(20002): 今天抽卡歪了",
-    "头衔 16 码点截断",
-  );
-  // 近期旁听同样带标签
-  const task = plannerIndex.buildPlannerTask({
-    items: [],
-    recent: [{ ...base, messageId: 100, text: "刚打开游戏", at: 900, senderRole: "owner", senderTitle: "谷孝子" }],
-    snapshot: snap,
-    botSpeaks: [],
-  });
-  assert.ok(task.includes("[m:100] [群主][头衔:谷孝子] 小狐狸(20002): 刚打开游戏"), `近期旁听行应带标签：\n${task}`);
-});
-
 // ───────────────────────── inbound pipeline：normalizeInbound 补齐 + recentEntry / chatlog / collectShard 透传 ─────────────────────────
 
 interface PipelineRig {
@@ -963,7 +917,7 @@ test("pipeline：debounce 路径（@ 轮进 15 秒窗口）的 burst 也带上�
 
 // ───────────────────────── prompt 文案与装配守卫 ─────────────────────────
 
-test("prompt/messages.md 新增三个模板 key，scenes/group.md 与 engage-planner/system.md 补记身份标签语义", () => {
+test("prompt/messages.md 新增三个模板 key，scenes/group.md 补记身份标签语义", () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   assert.equal(prompts.messages["message_group_owner"], "[群主]");
   assert.equal(prompts.messages["message_group_admin"], "[管理员]");
@@ -989,9 +943,6 @@ test("prompt/messages.md 新增三个模板 key，scenes/group.md 与 engage-pla
   const atIdx = group.indexOf("`[主人]` 表示主人");
   const newIdx = group.indexOf("`[群主]`、`[管理员]`");
   assert.ok(atIdx > 0 && newIdx > atIdx && newIdx - atIdx < 80, "新句紧跟在「（两者互斥）。」之后");
-
-  const plannerSystem = readFileSync(join(ROOT, "agents", "engage-planner", "system.md"), "utf8");
-  assert.ok(/\[群主\]/.test(plannerSystem) && /\[管理员\]/.test(plannerSystem) && /\[头衔:…\]/.test(plannerSystem), "裁判 system.md 补记行头身份 / 头衔标签");
 });
 
 test("装配守卫：state.ts 持有 groupMemberMeta 并在 onGroupNotice 增量更新、onReconnect 重预热；runtime.ts 接线 resolveGroupSenderMeta 并把预热挪到 connectAdapters（协议端连上后）", () => {

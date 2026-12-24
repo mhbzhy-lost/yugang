@@ -23,11 +23,9 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { ledgerOf, recordMemeDryHint } from "../egress/ledger.ts";
-import { buildExpressionHintLines, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
-import { appendGuidanceLine } from "../engage-policy/guidance.ts";
-import { personaStyleProfileOf } from "../prompt/index.ts";
+import { appendHostTailLine, buildExpressionHintLines, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
+import { personaSignatureTokensOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
-import { renderTemplate } from "../prompt/index.ts";
 import {
   MEMORY_INBOUND_KIND,
   buildRecallQueryText,
@@ -46,7 +44,6 @@ import {
   type StripImagesOptions,
 } from "../round-image-strip.ts";
 import { shouldRetryRoundAttempt } from "../round-guard.ts";
-import type { BotRoundEvent, EngagePolicyMiddleware } from "../engage-policy/types.ts";
 import {
   IMAGE_REF_PATTERN,
   planInlineImages,
@@ -151,9 +148,10 @@ function appendExpressionHints(
     messages,
   });
   let acc = existingGuidance;
+  const header = messages["engage_policy_header"] ?? "";
   for (const line of lines) {
     const prev = acc;
-    acc = appendGuidanceLine(acc, line, messages);
+    acc = appendHostTailLine(acc, line, header);
     if (memeDryLine !== undefined && line === memeDryLine && acc !== prev) {
       recordMemeDryHint(convId, now);
     }
@@ -175,7 +173,6 @@ export interface SubmitRoundInput {
     kind?: RoundKind;
     browseWindow?: string;
     browseTopic?: string;
-    readonly styleEnvelope?: import("../egress/style-envelope.ts").BeatEgressEnvelope;
   };
   reply: boolean;
   /** 入站剥离的 pos: / neg: 直通段（burst / shard 多条已合并），仅画图工具消费。 */
@@ -220,9 +217,7 @@ export interface SubmitRoundInput {
    * 让回注轮在途时群友 @ 走 waitAmbientClear 等待，而不是被 pi-durable 合并进同一个 run 串味。
    */
   registerInFlight?: boolean;
-  /** 自由拍策略闸的决策 beatId（gateShardBeat 透传）：轮结束时随 onRoundFinished 回报，供审计关联「放行 → 是否开口」。 */
-  policyBeatId?: string;
-  /** 本拍群友原文（供轮回报风格样本精确识别 quoted_echo / prefix_parrot）。 */
+  /** 本拍群友原文（供轮回报风格样本参考）。 */
   peerTexts?: readonly string[];
   /** 是否为必答轮（控制零出口补跑）：私聊为 true，群聊 flushBurst 严格传 burst.mustAnswer（只有真 @ 才补跑）。 */
   mustAnswer?: boolean;
@@ -239,12 +234,6 @@ export interface RoundEngineDeps {
   notifyIdle?: (chatKey: string) => void;
   /** 本会话在途异步任务的尾段（[在途任务]…，已清洗；无在途返回空串），拼在当轮 user 尾部、不进 system。 */
   inflightHint?: (chatKey: string) => string;
-  /**
-   * 群聊发言策略中间件（自由拍前的「要不要开口」闸）：缺省不装 = 自由拍行为与接入前完全一致。
-   * 装上后每拍先评估，skip 不惊动主鱼且不推进已读水位，allow 时补齐跳拍未读并拼 [群聊旁听状态] 尾段；
-   * 任何群聊轮结束（answer / ambient / injection / subagent_result）都回报出站摘要，统计失败绝不影响出站。
-   */
-  engagePolicy?: EngagePolicyMiddleware;
   /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
   noteActivity?: (chatKey: string) => void;
 }
@@ -479,19 +468,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     notifyIdle,
     inflightHint,
     noteActivity,
-    engagePolicy,
   } = deps;
 
   /**
-   * 事前风格尾注的人格招牌词白名单：从当前生效人格的量化资产取 signature_tokens，经策略中间件确认当前滑窗未超标
-   * （超标时收回白名单，交还连句撞车提醒）。私聊 / 拿不到人格 / 任何异常一律空数组 = 与接入前完全一致。
+   * 事前风格尾注的人格招牌词白名单：直接从当前生效人格的 engage.md frontmatter 读取 `signature_tokens`。
+   * 私聊 / 拿不到人格 / 任何异常一律空数组。
    */
   function signatureAllowlistOf(chatKey: string, conv: Conversation): readonly string[] {
     try {
       if (!isGroupChatKey(chatKey)) return [];
       const fish = getFish();
-      const profile = personaStyleProfileOf(fish.prompts, personaOf(mappingKeys.get(String(conv.id)) ?? chatKey));
-      return engagePolicy?.allowedSignatureTokens?.(chatKey, profile) ?? [];
+      return personaSignatureTokensOf(fish.prompts, personaOf(mappingKeys.get(String(conv.id)) ?? chatKey));
     } catch {
       return [];
     }
@@ -610,8 +597,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         // 带 summary = 已成功入队的出站摘要：只记摘要，不重复计数（计数在进入 execute 时已记）
         if (!roundFirstSpeakAt.has(roundId)) {
           roundFirstSpeakAt.set(roundId, Date.now());
-          const seq = engagePolicy?.allocateSpeakSeq?.();
-          if (seq !== undefined) roundFirstSpeakSeq.set(roundId, seq);
         }
         const texts = roundSpokenTexts.get(roundId);
         if (texts !== undefined) texts.push(summary);
@@ -750,7 +735,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
-          ...(trigger.styleEnvelope !== undefined ? { styleEnvelope: trigger.styleEnvelope } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
@@ -1144,27 +1128,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     } finally {
       releaseTrackedInFlight();
       releaseActiveSubmit();
-      // 群聊轮结束回报（仅群聊）：轮级登记全部释放之后、空闲通知之前；非阻塞容错，统计失败绝不影响出站
-      if (engagePolicy !== undefined && isGroupChatKey(chatKey) && guardKind !== "worker") {
-        try {
-          engagePolicy.onRoundFinished(chatKey, {
-            at: Date.now(),
-            ...(firstSpeakAt !== undefined ? { firstSpeakAt } : {}),
-            ...(firstSpeakSeq !== undefined ? { firstSpeakSeq } : {}),
-            kind: guardKind,
-            // 真正入队出站的次数（被拒调用不计）：零发言轮让策略层知道鱼这一拍没开口
-            spokeCount: spokenTexts.length,
-            spokenTexts,
-            ...(input.peerTexts !== undefined && input.peerTexts.length > 0 ? { peerTexts: input.peerTexts } : {}),
-            // 轮结束状态：审计据此把「模型选择沉默」与「模型报错 / 轮前异常 / 被中止」分开，异常轮不计入 silent_allow
-            status: roundStatus,
-            // 自由拍放行轮带上策略决策 beatId，审计日志靠它把 decision 与 outcome 关联起来
-            ...(input.policyBeatId !== undefined ? { beatId: input.policyBeatId } : {}),
-          });
-        } catch (error) {
-          console.warn("[鱼缸] 群聊策略轮回报失败", chatKey, error instanceof Error ? error.message : String(error));
-        }
-      }
       // 空闲通知必须在在途计数递减之后：只有真正空闲（无在途提交、不换页、round-guard 清空）才唤醒异步回注队列
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }
@@ -1355,7 +1318,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         convId,
         hasWatchedSpeaker,
         hasMasterSpeaker,
-        appendGuidanceLine(undefined, styleLine, fish.prompts.messages),
+        appendHostTailLine(undefined, styleLine, fish.prompts.messages["engage_policy_header"] ?? ""),
         now,
         fish.prompts.messages,
       );
@@ -1416,54 +1379,15 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   }
 
   /**
-   * 自由拍策略闸（入参 recentSnapshot 必须是调用方在 await 之前冻结的近期快照；未装中间件时原样放行，与接入前一致）：
-   *  - skip → undefined：本拍不惊动主鱼，已读水位绝不推进；本拍完整条目（含 payload / replyIds）进待补齐队列；
-   *  - allow → 待补齐队列（完整条目优先）与本拍 incoming 合并，再从冻结的 recent 快照补齐队列之外的降级副本（受 freeBatchMax 封顶），
-   *    附 [群聊旁听状态]（可为空）；同时透传决策 `beatId`（`policyBeatId`），由 submitRound 在轮回报时带回。
+   * 自由拍撤回过滤（外置 planner 已移除，本拍直通主鱼自判）：保留 recallScrubber 二次过滤，确保被撤回消息不进模型。
    */
-  async function gateShardBeat(
-    chatKey: string,
-    convKey: string,
+  function filterRecalledShardItems(
     incoming: readonly EngageShardItem[],
-    seenSeq: number,
-    recentSnapshot: readonly RecentChatMessage[],
-  ): Promise<{
-    fresh: readonly EngageShardItem[];
-    policyGuidance: string | undefined;
-    policyBeatId: string | undefined;
-    policyStyleEnvelope: import("../egress/style-envelope.ts").BeatEgressEnvelope | undefined;
-  } | undefined> {
-    if (engagePolicy === undefined) {
-      return { fresh: incoming, policyGuidance: undefined, policyBeatId: undefined, policyStyleEnvelope: undefined };
-    }
-    const evalNow = Date.now();
-    // 撤回兜底：评估与合并期间新到的撤回由 recalledMessageIds 二次过滤（快照在 await 前冻结，撤回清理改不到它）
+  ): readonly EngageShardItem[] {
     const recalledMessageIds = recallScrubber.recalledMessageIds();
-    const notRecalled = (item: { messageId?: number | string | null }): boolean =>
-      !(item.messageId !== undefined && item.messageId !== null && recalledMessageIds.has(String(item.messageId)));
-    const liveIncoming = incoming.filter(notRecalled);
-    if (liveIncoming.length === 0) return undefined;
-    const decision = await engagePolicy.evaluate({ chatKey, items: liveIncoming, recent: recentSnapshot.filter(notRecalled), now: evalNow });
-    const { freeBatchMax } = engageSettingsOf(fishConfig().config, chatKey);
-    // evaluate 是 await：期间新到的撤回改不到已冻结的快照，返回后重取撤回集再过滤一遍，被撤回的消息绝不进 skip backlog 或 fresh
-    const postEvalRecalledIds = recallScrubber.recalledMessageIds();
-    const settledIncoming = liveIncoming.filter(
-      (item) => !(item.messageId !== undefined && item.messageId !== null && postEvalRecalledIds.has(String(item.messageId))),
+    return incoming.filter(
+      (item) => !(item.messageId !== undefined && item.messageId !== null && recalledMessageIds.has(String(item.messageId))),
     );
-    if (decision.action === "skip") {
-      if (settledIncoming.length > 0) {
-        skippedBacklog.set(convKey, stashSkippedShardItems(skippedBacklog.get(convKey) ?? [], settledIncoming, seenSeq, freeBatchMax));
-      }
-      return undefined;
-    }
-    const withBacklog = mergeSkippedShardItems(skippedBacklog.get(convKey) ?? [], settledIncoming, seenSeq, freeBatchMax, { recalledMessageIds: postEvalRecalledIds });
-    const fresh = mergeSkippedRecentItems(recentSnapshot, withBacklog, seenSeq, freeBatchMax, { recalledMessageIds: postEvalRecalledIds });
-    if (fresh.length === 0) return undefined;
-    // 合并跳拍 backlog 后用完整 fresh 原文刷新 styleEnvelope.peerTexts，防止漏检 backlog 里的 quoted_echo / prefix_parrot
-    const policyStyleEnvelope = decision.styleEnvelope !== undefined
-      ? { ...decision.styleEnvelope, peerTexts: fresh.map((m) => m.text) }
-      : undefined;
-    return { fresh, policyGuidance: decision.guidance, policyBeatId: decision.beatId, policyStyleEnvelope };
   }
 
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void> {
@@ -1487,11 +1411,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const seenSeq = seenSeqOf(conv.id);
       const incoming = items.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > seenSeq);
       if (incoming.length === 0) return "skipped";
-      // 近期快照在 await 前冻结：策略评估与未读补齐只读这一份，之后绝不再读 recent
-      const recentSnapshot = (recent.get(chatKey) ?? []).slice();
-      const gated = await gateShardBeat(chatKey, convKey, incoming, seenSeq, recentSnapshot);
-      if (gated === undefined) return "skipped";
-      const { fresh, policyGuidance, policyBeatId, policyStyleEnvelope } = gated;
+      const fresh = filterRecalledShardItems(incoming);
+      if (fresh.length === 0) return "skipped";
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();
@@ -1594,7 +1515,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         convId,
         hasWatchedSpeaker,
         hasMasterSpeaker,
-        appendGuidanceLine(policyGuidance, styleLine, fish.prompts.messages),
+        appendHostTailLine(undefined, styleLine, fish.prompts.messages["engage_policy_header"] ?? ""),
         now,
         fish.prompts.messages,
       );
@@ -1609,7 +1530,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         trigger: {
           mentionsBot: false,
           kind: "ambient",
-          ...(policyStyleEnvelope !== undefined ? { styleEnvelope: policyStyleEnvelope } : {}),
         },
         reply: false,
         entryKind: MEMORY_ENGAGE_KIND,
@@ -1625,7 +1545,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
         ...(payload !== undefined ? { bypass: payload } : {}),
         ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
-        ...(policyBeatId !== undefined ? { policyBeatId } : {}),
         inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
         peerTexts: fresh.map((m) => m.text),
         roundNow,
