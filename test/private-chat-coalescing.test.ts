@@ -458,3 +458,53 @@ test("compactWithGuard 在异常退出时仍经 finally 触发 notifyIdle（不�
   assert.match(body, /try\s*\{\s*return await compactQueue\.enqueue/);
   assert.match(body, /finally\s*\{\s*[\s\S]*?if \(notifyIdle !== undefined && !isConversationBusy\(conv\.id\)\) notifyIdle\(chatKey\);/);
 });
+
+test("flushPrivateBacklog：take 之前 conversationFor 持续 reject 时不自旋、不饿死事件循环，恢复后可继续消费", async () => {
+  let busy = true;
+  let shouldReject = false;
+  let convCalls = 0;
+  const rig = createRig({
+    conversationBusy: () => busy,
+    conversationFor: async () => {
+      convCalls += 1;
+      if (shouldReject) {
+        // 防测试进程被旧版无限微任务自旋卡死：超过 5 次主动退出故障态以暴露多调缺陷
+        if (convCalls < 5) throw new Error("SessionFailed: storage unavailable");
+        shouldReject = false;
+      }
+      return { id: "conv-private-1" as Conversation["id"] } as unknown as Conversation;
+    },
+  });
+
+  await rig.dispatch(makePrivateMsg(1, "攒批消息1"));
+  await rig.dispatch(makePrivateMsg(2, "攒批消息2"));
+  assert.equal(rig.pipeline.hasPrivateBacklogPending(), true);
+
+  busy = false;
+  shouldReject = true;
+  convCalls = 0;
+
+  let timerFired = false;
+  const timerDone = new Promise<void>((resolve) => {
+    setTimeout(() => {
+      timerFired = true;
+      resolve();
+    }, 10);
+  });
+
+  const ok = await rig.pipeline.flushPrivateBacklog(PRIVATE_CHAT);
+  await timerDone;
+
+  assert.equal(ok, false);
+  assert.equal(timerFired, true, "事件循环定时器必须正常触发，不得被微任务自旋饿死");
+  assert.equal(convCalls, 1, "take 之前 conversationFor 失败不得触发无退避自旋重试");
+  assert.equal(rig.pipeline.hasPrivateBacklogPending(), true, "未 take 的积压消息应保留，待恢复后再消费");
+
+  // 故障恢复后，下一次 flush 可正常合并消费这 2 条积压
+  shouldReject = false;
+  const recovered = await rig.pipeline.flushPrivateBacklog(PRIVATE_CHAT);
+  assert.equal(recovered, true);
+  assert.equal(rig.submitted.length, 1);
+  assert.match(rig.submitted[0]!.content, /攒批消息1/);
+  assert.match(rig.submitted[0]!.content, /攒批消息2/);
+});

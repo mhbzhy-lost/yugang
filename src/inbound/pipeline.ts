@@ -691,6 +691,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     if (!privateBacklog.markPreparing(chatKey)) return false;
     let handedOff = false;
     let sawBusy = false;
+    let took = false;
     try {
       const conv = await conversationFor(chatKey);
       if (conversationBusy(conv.id)) {
@@ -699,6 +700,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       }
       const batch = privateBacklog.take(chatKey);
       if (batch.length === 0) return false;
+      took = true;
       await runPreparedPrivateBatch(chatKey, conv, batch, recent.get(chatKey) ?? [], () => {
         handedOff = true;
         privateBacklog.clearPreparing(chatKey);
@@ -710,8 +712,10 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     } finally {
       if (!handedOff) {
         privateBacklog.clearPreparing(chatKey);
-        if (!sawBusy && privateBacklog.has(chatKey)) {
-          queueMicrotask(() => {
+        // 仅当本批已被 take 消费且期间又有新消息入队时才让出 macrotask 补跑；
+        // take 之前失败（如 conversationFor 持续 reject）绝不自旋重排，避免饿死事件循环与 SIGTERM。
+        if (took && !sawBusy && privateBacklog.has(chatKey)) {
+          setImmediate(() => {
             void flushPrivateBacklog(chatKey);
           });
         }
