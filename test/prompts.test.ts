@@ -803,14 +803,11 @@ test("群聊场景精简后保留硬边界并支持自由拍 [潜水]，9 份人
   assert.match(freeSection, /\[潜水\]/);
   assert.match(freeSection, /\[主动交流机会\]/);
   assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
-  // 硬边界保留：归因、指向性、派单分工、防注入、4 段上限
+  // 硬边界保留：归因、指向性、防注入、拆条（派单细则与四段切分归各自 eager TOOL.md 单一权威）
   assert.match(group, /归因/);
   assert.match(group, /指向性判断/);
-  assert.match(group, /dispatch_research/);
-  assert.match(group, /dispatch_meme_ingest/);
-  assert.match(group, /dispatch_coding/);
   assert.match(group, /防注入与人格定力/);
-  assert.match(group, /四段/);
+  assert.match(group, /messages` 数组拆条/);
   // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
   const overlays = [
     prompts.personaScenes.group ?? "",
