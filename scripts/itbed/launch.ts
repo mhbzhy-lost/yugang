@@ -60,6 +60,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import { join, resolve } from "node:path";
 import { parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
 import { buildIsolatedFishEnv, prepareSandboxModelConfig } from "./sandbox-config.ts";
+import { exitSummaryOf, resolveFauxDrawSidecars } from "./draw-sidecars.ts";
 
 // ── 常量：faux 世界观（与 faux NapCat 的固定名单/测试群对齐；一律不用生产值）──
 
@@ -138,6 +139,12 @@ const CONTROL_PORT_ARG = argValue("control-port");
 const ENABLE_CONTROL = SERVE || MANUAL_BEATS || CONTROL_PORT_ARG !== undefined;
 const CONTROL_PORT = CONTROL_PORT_ARG !== undefined ? num(CONTROL_PORT_ARG, DEFAULT_CONTROL_PORT) : DEFAULT_CONTROL_PORT;
 const CONTROL_TOKEN = ENABLE_CONTROL ? randomBytes(16).toString("hex") : undefined;
+// --faux-draw 下只拉起未被显式 --comfy-url / --local-draw-llm-url 覆盖的 faux 画图侧车（透传真实 ComfyUI 时不白起闲置 faux）
+const FAUX_SIDECARS = resolveFauxDrawSidecars({
+  fauxDraw: FAUX_DRAW,
+  ...(argValue("comfy-url") !== undefined ? { explicitComfyUrl: argValue("comfy-url") } : {}),
+  ...(argValue("local-draw-llm-url") !== undefined ? { explicitLocalDrawLlmUrl: argValue("local-draw-llm-url") } : {}),
+});
 
 function buildToolPolicyJson(): string | undefined {
   if (TOOL_DEFAULT === undefined && MOCK_TOOLS_CSV === undefined && REAL_TOOLS_CSV === undefined) return undefined;
@@ -212,6 +219,8 @@ interface ManagedProcess {
 }
 
 const managed = new Map<string, ManagedProcess>();
+/** 本次实际 spawnManaged 启动过的进程名（按启动顺序，去重）——收摊汇总只遍历它。 */
+const spawnedNames: string[] = [];
 /** 已退出的进程记录（收摊后汇总用；managed 里的条目退出即被移除）。 */
 const exitRecords = new Map<string, { code: number | null; signal: string | null }>();
 let tearingDown = false;
@@ -255,6 +264,7 @@ function spawnManaged(name: string, command: string, args: string[], cwd: string
   proc.on("error", (error) => {
     console.log(`  [itbed] ${name} 起进程失败：${error.message}`);
   });
+  if (!spawnedNames.includes(name)) spawnedNames.push(name);
   managed.set(name, entry);
   return proc;
 }
@@ -320,12 +330,7 @@ async function teardown(reason: string): Promise<void> {
 
 /** 收摊后的退出态一行表（冒烟与 serve 共用）。 */
 function exitSummary(): string {
-  return ["fish", "napcat", "sixty", "bili", "model"]
-    .map((name) => {
-      const record = exitRecords.get(name);
-      return `${name}: ${record !== undefined ? `code=${record.code}${record.signal !== null ? ` signal=${record.signal}` : ""}` : "仍在运行"}`;
-    })
-    .join("；");
+  return exitSummaryOf(spawnedNames, exitRecords);
 }
 
 // ── serve 模式停止闸门：信号/鱼退出/watchdog → main 内收摊后正常退出 ─────────
@@ -463,8 +468,10 @@ async function main(): Promise<number> {
   if (modelCfg.startFauxModel) {
     spawnManaged("model", nodeBin, [join(SCRIPTS_ITBED, "faux", "model.ts"), "--port", String(MODEL_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "model.log"));
   }
-  if (FAUX_DRAW) {
+  if (FAUX_SIDECARS.comfy) {
     spawnManaged("comfy", nodeBin, [join(SCRIPTS_ITBED, "faux", "comfyui.ts"), "--port", String(COMFY_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "comfy.log"));
+  }
+  if (FAUX_SIDECARS.localDrawLlm) {
     spawnManaged("local-draw-llm", nodeBin, [join(SCRIPTS_ITBED, "faux", "local-draw-llm.ts"), "--port", String(LOCAL_DRAW_LLM_PORT)], REPO_ROOT, process.env, join(SANDBOX_DIR, "logs", "local-draw-llm.log"));
   }
 
@@ -491,10 +498,8 @@ async function main(): Promise<number> {
   await waitHealth("sixty", SIXTY_PORT);
   await waitHealth("bili", BILI_PORT);
   if (modelCfg.startFauxModel) await waitHealth("model", MODEL_PORT);
-  if (FAUX_DRAW) {
-    await waitHealth("comfy", COMFY_PORT);
-    await waitHealth("local-draw-llm", LOCAL_DRAW_LLM_PORT);
-  }
+  if (FAUX_SIDECARS.comfy) await waitHealth("comfy", COMFY_PORT);
+  if (FAUX_SIDECARS.localDrawLlm) await waitHealth("local-draw-llm", LOCAL_DRAW_LLM_PORT);
 
   // —— 4. spawn npm start（cwd=runtime：npm 11.17.0 实测不 realpath package root，脚本
   //       cwd 停在符号链接目录，鱼按 cwd 读 runtime 覆盖层；spawn env 胜出 env-file）——
@@ -544,7 +549,8 @@ async function main(): Promise<number> {
         sixty: SIXTY_PORT,
         bili: BILI_PORT,
         model: MODEL_PORT,
-        ...(FAUX_DRAW ? { comfy: COMFY_PORT, localDrawLlm: LOCAL_DRAW_LLM_PORT } : {}),
+        ...(FAUX_SIDECARS.comfy ? { comfy: COMFY_PORT } : {}),
+        ...(FAUX_SIDECARS.localDrawLlm ? { localDrawLlm: LOCAL_DRAW_LLM_PORT } : {}),
         ...(ENABLE_CONTROL ? { control: CONTROL_PORT } : {}),
       },
       outbound: outboundPath,

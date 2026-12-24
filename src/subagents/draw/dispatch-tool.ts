@@ -45,7 +45,7 @@ import {
   type DrawSubagentResult,
 } from "./index.ts";
 import { DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES, probeDrawChannels } from "./tools.ts";
-import { CHAT_DRAW_TIMEOUT_MS, runChatDrawFastPath } from "./chat-fast-path.ts";
+import { CHAT_DRAW_TIMEOUT_MS, runChatDrawFastPath, type ChatDrawFastPathResult } from "./chat-fast-path.ts";
 import { snapshotDispatchContextEnvelope } from "../context-envelope.ts";
 
 export { DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES, type DrawDispatchMode } from "./tools.ts";
@@ -78,6 +78,21 @@ export interface DrawJobSettledEvent {
   readonly delivered: readonly string[];
   /** 失败回注摘要（已脱敏清洗）；delivered / aborted 时缺省。 */
   readonly failure?: string;
+  /** 收尾观测细节（仅日志用）：聊图极速路径的跳过原因与阶段耗时（如 `timeout, plan=10002ms`）；缺省不影响既有语义。 */
+  readonly detail?: string;
+}
+
+/** 协调器作业硬超时在聊图截止之外预留的 outbox 配速排队余量（主鱼同轮多条 say_* 每条 6s 配速时不误杀已画好的图）。 */
+export const CHAT_DRAW_OUTBOX_GRACE_MS = 60_000;
+
+/** 把聊图极速路径的原因与阶段耗时拼成一行可观测 detail（delivered 只记耗时，skipped / failed 带原因）。 */
+export function formatChatDrawDetail(result: ChatDrawFastPathResult): string {
+  const parts: string[] = [];
+  if (result.status !== "delivered" && result.reason) parts.push(result.reason);
+  if (result.planMs !== undefined) parts.push(`plan=${result.planMs}ms`);
+  if (result.comfyMs !== undefined) parts.push(`comfy=${result.comfyMs}ms`);
+  if (parts.length > 0) parts.push(`total=${result.durationMs}ms`);
+  return parts.join(", ");
 }
 
 /** 派单入口比工具包依赖多出来的宿主能力（Task 12 接线时并入 ToolPackageDeps；这里全部可选，缺即机械拒绝）。 */
@@ -237,13 +252,15 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
           throw new Error(say("draw_dispatch_unavailable"));
         }
         const chatTimeoutMs = deps.chatDrawTimeoutMs ?? CHAT_DRAW_TIMEOUT_MS;
+        const CHAT_DRAW_JOB_TIMEOUT_MS = chatTimeoutMs + CHAT_DRAW_OUTBOX_GRACE_MS;
         let handle: ReturnType<typeof coordinator.enqueue>;
         try {
           handle = coordinator.enqueue({
             chatKey,
             kind: DRAW_SUBAGENT_KIND,
             brief: prompt.slice(0, BRIEF_MAX),
-            timeoutMs: chatTimeoutMs + 5_000,
+            // 生图截止仍严格是 chatTimeoutMs（见下方 runChatDrawFastPath.timeoutMs）；这里多留的是出站排队余量
+            timeoutMs: CHAT_DRAW_JOB_TIMEOUT_MS,
           });
         } catch (error) {
           if (error instanceof AsyncJobBusyError) {
@@ -281,6 +298,7 @@ export function createDispatchDrawTool(manifest: ToolManifest, deps: DispatchDra
                 status: fastResult.status === "delivered" ? "delivered" : fastResult.status === "skipped" ? "aborted" : "failed",
                 delivered: fastResult.delivered,
                 ...(fastResult.status === "failed" && fastResult.reason ? { failure: fastResult.reason } : {}),
+                detail: formatChatDrawDetail(fastResult),
               });
             } catch {
               // 观察回调异常不影响收尾

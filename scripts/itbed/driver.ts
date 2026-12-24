@@ -38,6 +38,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { createServer, type AddressInfo } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { shouldPassFauxDraw } from "./draw-sidecars.ts";
 import { parseReplayToolPolicy, type ReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
 import {
   buildReplayUsageSummary,
@@ -688,7 +689,14 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
     if (effToolDefault) launchArgs.push("--tool-default", effToolDefault);
     if (effMockTools) launchArgs.push("--mock-tools", effMockTools);
     if (effRealTools) launchArgs.push("--real-tools", effRealTools);
-    if (options.fauxDrawOverride ?? scenario.fauxDraw) launchArgs.push("--faux-draw");
+    if (shouldPassFauxDraw({
+      ...(options.fauxDrawOverride !== undefined ? { fauxDrawOverride: options.fauxDrawOverride } : {}),
+      ...(options.comfyUrlOverride !== undefined ? { comfyUrlOverride: options.comfyUrlOverride } : {}),
+      ...(options.localDrawLlmUrlOverride !== undefined ? { localDrawLlmUrlOverride: options.localDrawLlmUrlOverride } : {}),
+      scenarioFauxDraw: scenario.fauxDraw,
+    })) {
+      launchArgs.push("--faux-draw");
+    }
     if (options.comfyUrlOverride) launchArgs.push("--comfy-url", options.comfyUrlOverride);
     if (options.localDrawLlmUrlOverride) launchArgs.push("--local-draw-llm-url", options.localDrawLlmUrlOverride);
     if (scenario.groups?.length) launchArgs.push("--groups", scenario.groups.join(","));

@@ -10,7 +10,7 @@ import { runExclusive } from "../src/tools/draw/engine.ts";
 import { resolveOutboundTarget } from "../src/egress/policy.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import type { ToolManifest } from "../src/tools/types.ts";
-import { createDispatchDrawTool } from "../src/subagents/draw/dispatch-tool.ts";
+import { CHAT_DRAW_OUTBOX_GRACE_MS, createDispatchDrawTool, formatChatDrawDetail } from "../src/subagents/draw/dispatch-tool.ts";
 import { runChatDrawFastPath } from "../src/subagents/draw/chat-fast-path.ts";
 import type { AsyncJobCoordinator, AsyncJobHandle } from "../src/app/async-jobs.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
@@ -42,10 +42,12 @@ function makeLlmToolResponse(args: Record<string, unknown>): Response {
 
 function makeFakeCoordinator(opts: { timeoutMs?: number } = {}) {
   const settles: Array<{ outcome: unknown; mode: string | undefined }> = [];
+  const enqueued: Array<{ timeoutMs: number }> = [];
   let resolveDone!: () => void;
   const done = new Promise<void>((r) => { resolveDone = r; });
   const coordinator: Pick<AsyncJobCoordinator, "enqueue"> = {
     enqueue(req) {
+      enqueued.push({ timeoutMs: req.timeoutMs });
       const ac = new AbortController();
       if (opts.timeoutMs) {
         setTimeout(() => ac.abort(new Error("job timeout")), opts.timeoutMs);
@@ -64,7 +66,7 @@ function makeFakeCoordinator(opts: { timeoutMs?: number } = {}) {
       return handle;
     },
   };
-  return { coordinator, settles, done };
+  return { coordinator, settles, enqueued, done };
 }
 
 function loadManifest(): ToolManifest {
@@ -336,9 +338,16 @@ test("dispatch_draw 聊图模式受理回 draw_dispatch_chat_accepted 且结算�
   const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-dispatch-"));
   try {
     const prompts = loadPrompts(PROMPT_ROOT);
-    const { coordinator, settles, done } = makeFakeCoordinator();
+    const { coordinator, settles, enqueued, done } = makeFakeCoordinator();
+    const settledEvents: Array<{ status: string; failure?: string; detail?: string }> = [];
+    let resolveSettled!: () => void;
+    const settledDone = new Promise<void>((r) => { resolveSettled = r; });
     const manifest = loadManifest();
     const tool = createDispatchDrawTool(manifest, {
+      onDrawJobSettled: (event) => {
+        settledEvents.push(event);
+        resolveSettled();
+      },
       prompts,
       mediaRoot: tmp,
       sandboxRoot: join(tmp, "sandbox"),
@@ -362,8 +371,14 @@ test("dispatch_draw 聊图模式受理回 draw_dispatch_chat_accepted 且结算�
     const text = (out.output[0] as { text: string }).text;
     assert.ok(text.includes("静默受理"));
     await done;
+    await settledDone;
     assert.equal(settles.length, 1);
     assert.equal(settles[0]?.mode, "none");
+    // 协调器作业硬超时 = 聊图截止 + outbox 排队余量（不再是 +5s）
+    assert.deepEqual(enqueued, [{ timeoutMs: 50 + CHAT_DRAW_OUTBOX_GRACE_MS }]);
+    assert.equal(settledEvents.length, 1);
+    assert.equal(settledEvents[0]!.status, "failed");
+    assert.match(settledEvents[0]!.detail ?? "", /^.*, plan=\d+ms, total=\d+ms$/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -433,6 +448,102 @@ test("好友白名单私聊未开启 /chat-draw 或带非本地 mode 时，dispa
       ),
       /仅在开启 \/chat-draw/,
     );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath 落盘后 deliverOutbound 跨过 10s 线仍 delivered，且不被误判 timeout", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-slowdeliver-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:group:100",
+      jobId: "job-slow",
+      prompt: "慢出站",
+      signal: new AbortController().signal,
+      timeoutMs: 1500,
+      deps: { prompts, mediaRoot: tmp, sandboxRoot: join(tmp, "sandbox"), comfyUrl: "http://127.0.0.1:8188" },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async () => {
+        await new Promise((r) => setTimeout(r, 1700)); // outbox 配速排队跨过截止线
+      },
+      fetchImpl: async () => makeLlmToolResponse({ prompt: "1girl, solo, waving", character: "deepseek" }),
+      execGraphImpl: async (_url, _graph, opts) => {
+        opts.onSubmitted?.("p1");
+        return PNG_BYTES;
+      },
+    });
+    assert.equal(res.status, "delivered");
+    assert.equal(res.reason, undefined);
+    assert.equal(res.planMs !== undefined && res.comfyMs !== undefined, true);
+    assert.ok(res.durationMs >= 1700);
+    assert.ok(formatChatDrawDetail(res).match(/^plan=\d+ms, comfy=\d+ms, total=\d+ms$/));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath 落盘后 deliverOutbound 抛错按 failed 带真实原因（deliver_failed），不归因 timeout", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-delfail-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:group:100",
+      jobId: "job-delfail",
+      prompt: "出站炸",
+      signal: new AbortController().signal,
+      timeoutMs: 1500,
+      deps: { prompts, mediaRoot: tmp, sandboxRoot: join(tmp, "sandbox"), comfyUrl: "http://127.0.0.1:8188" },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async () => {
+        await new Promise((r) => setTimeout(r, 1700));
+        throw new Error("outbox_full");
+      },
+      fetchImpl: async () => makeLlmToolResponse({ prompt: "1girl, solo, waving", character: "deepseek" }),
+      execGraphImpl: async () => PNG_BYTES,
+    });
+    assert.equal(res.status, "failed");
+    assert.equal(res.reason, "deliver_failed: outbox_full");
+    assert.equal(res.outcome.status, "failed");
+    assert.match(formatChatDrawDetail(res), /^deliver_failed: outbox_full, plan=\d+ms, comfy=\d+ms, total=\d+ms$/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChatDrawFastPath 超时跳过时回传 reason=timeout 与 plan 阶段耗时", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "yugang-cd-planto-"));
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const res = await runChatDrawFastPath({
+      conversationId: "1",
+      deliverConversationId: 1 as ConversationId,
+      chatKey: "qq:group:100",
+      jobId: "job-planto",
+      prompt: "规划超时",
+      signal: new AbortController().signal,
+      timeoutMs: 400,
+      deps: { prompts, mediaRoot: tmp, sandboxRoot: join(tmp, "sandbox"), comfyUrl: "http://127.0.0.1:8188" },
+      localDrawLlmUrl: "http://127.0.0.1:8895",
+      deliverOutbound: async () => undefined,
+      fetchImpl: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+      execGraphImpl: async () => {
+        throw new Error("should not reach comfy");
+      },
+    });
+    assert.equal(res.status, "skipped");
+    assert.equal(res.reason, "timeout");
+    assert.equal(res.comfyMs, undefined);
+    const detail = formatChatDrawDetail(res);
+    assert.match(detail, /^timeout, plan=\d+ms, total=\d+ms$/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

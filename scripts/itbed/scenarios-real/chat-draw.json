@@ -64,6 +64,11 @@
       "kind": "outbound",
       "desc": "至少发送一条群消息",
       "match": { "field": "action", "equals": "send_group_msg" }
+    },
+    {
+      "kind": "outbound",
+      "desc": "出站消息里含 image 段（3 次画图全 aborted、零图发出时此处必红）",
+      "match": "\"type\":\"image\""
     }
   ]
 }

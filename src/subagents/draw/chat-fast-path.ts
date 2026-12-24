@@ -1,7 +1,9 @@
 /**
  * 聊图极速模式（10s Fast Path）：
  * 单跳非思考本地无审查 LLM（LOCAL_DRAW_LLM_URL）→ runExclusive + anima3.8b single-chat 工作流 →
- * 写按会话沙盒 gen/ 并静默直发；全程共享同一个 10s AbortSignal 截止，锁忙 / 超时 / 任意失败一律静默跳过。
+ * 写按会话沙盒 gen/ 并静默直发；「规划 + ComfyUI 出图 + PNG 校验落盘」共享同一个 10s AbortSignal 截止，
+ * 锁忙 / 超时 / 任意失败一律静默跳过。落盘之后的 deliverOutbound（outbox 配速排队）不再受该截止约束：
+ * 出站成功即 delivered，出站抛错按 failed 带真实原因，绝不误归因为 timeout。
  */
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -10,7 +12,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { parseChatAddress } from "../../channel/address.ts";
 import { chatSandboxRoot, effectiveSandboxRoot, ensureSubdirInRootNoFollow } from "../../channel/chat-sandbox.ts";
 import { ComfyBusy, comfyUrl, execGraph, runExclusive } from "../../tools/draw/engine.ts";
-import { planLocalChatDraw } from "../../tools/draw/local-llm.ts";
+import { LocalDrawLlmError, planLocalChatDraw } from "../../tools/draw/local-llm.ts";
 import type { OutboundPayload } from "../../tools/say-shared.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentOutcome } from "../types.ts";
@@ -44,7 +46,18 @@ export interface ChatDrawFastPathResult {
   readonly status: "delivered" | "skipped" | "failed";
   readonly delivered: readonly string[];
   readonly reason?: string;
+  /** 规划（本地 LLM）阶段耗时；未进入该阶段时缺省。 */
+  readonly planMs?: number;
+  /** ComfyUI 出图阶段耗时（含 GPU 锁等待）；未进入该阶段时缺省。 */
+  readonly comfyMs?: number;
+  /** 端到端总耗时（含出站排队）。 */
+  readonly durationMs: number;
   readonly outcome: SubagentOutcome;
+}
+
+interface PhaseTimings {
+  planMs?: number;
+  comfyMs?: number;
 }
 
 function makeOutcome(
@@ -77,15 +90,24 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
     status: ChatDrawFastPathResult["status"],
     delivered: readonly string[],
     reason?: string,
+    phases: PhaseTimings = {},
   ): ChatDrawFastPathResult => {
     const durationMs = Date.now() - startedAt;
     const outcome = makeOutcome(
       status === "delivered" ? "ok" : status === "skipped" ? "aborted" : "failed",
-      reason ?? (delivered.length > 0 ? delivered.join("、") : status),
+      [reason ?? (delivered.length > 0 ? delivered.join("、") : status), ...formatPhaseTimings(phases)].join(", "),
       delivered,
       durationMs,
     );
-    return { status, delivered, ...(reason ? { reason } : {}), outcome };
+    return {
+      status,
+      delivered,
+      ...(reason ? { reason } : {}),
+      ...(phases.planMs !== undefined ? { planMs: phases.planMs } : {}),
+      ...(phases.comfyMs !== undefined ? { comfyMs: phases.comfyMs } : {}),
+      durationMs,
+      outcome,
+    };
   };
 
   if (
@@ -96,9 +118,12 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
     return done("skipped", [], "unavailable");
   }
 
+  const timings: PhaseTimings = {};
+  let produced: { genRef: string; targetConvId: ConversationId; payloads: OutboundPayload[] } | undefined;
   try {
     const address = parseChatAddress(input.chatKey);
     const scene = address?.kind === "private" ? "private" : "group";
+    const planStartedAt = Date.now();
     const planned = await planLocalChatDraw({
       prompt: input.prompt,
       scene,
@@ -111,12 +136,14 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
       timeoutMs: remainingMs(),
       signal: combinedSignal,
     });
+    timings.planMs = Date.now() - planStartedAt;
 
     if (combinedSignal.aborted) {
-      return done("skipped", [], "timeout");
+      return done("skipped", [], "timeout", timings);
     }
 
     const baseComfyUrl = comfyUrl(input.deps.comfyUrl);
+    const comfyStartedAt = Date.now();
     const png = await runExclusive(async () => {
       if ((input.deps.drawEnabled?.() ?? true) === false) {
         throw new Error("draw_disabled");
@@ -159,13 +186,15 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
       }
     });
 
+    timings.comfyMs = Date.now() - comfyStartedAt;
+
+    // —— 10s 截止只管到「PNG 校验落盘」为止；之后的出站排队不再看 combinedSignal ——
     if (combinedSignal.aborted) {
-      return done("skipped", [], "timeout");
+      return done("skipped", [], "timeout", timings);
     }
     if (png.length < PNG_MAGIC.length || !png.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-      return done("failed", [], "invalid_png");
+      return done("failed", [], "invalid_png", timings);
     }
-
     const chatRoot = chatSandboxRoot(
       effectiveSandboxRoot(input.deps.sandboxRoot, input.deps.mediaRoot),
       input.chatKey,
@@ -177,7 +206,10 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
     const genRef = `gen/${file}`;
 
     const targetConvId = (await input.resolveDeliverConversationId?.()) ?? input.deliverConversationId;
-    const payloads: OutboundPayload[] = [
+    produced = {
+      genRef,
+      targetConvId,
+      payloads: [
       {
         items: [],
         media: genRef,
@@ -185,17 +217,40 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
         at: Date.now(),
         key: `${input.conversationId}:chat_draw:${input.jobId}`,
       },
-    ];
-    await input.deliverOutbound(targetConvId, payloads);
-    return done("delivered", [genRef]);
+      ],
+    };
   } catch (err) {
-    if (err instanceof ComfyBusy) {
-      return done("skipped", [], "busy");
+    if (timings.comfyMs === undefined) {
+      // 规划阶段抛错（含超时）也要能看出卡在规划：记下规划耗时
+      timings.planMs ??= Date.now() - startedAt;
     }
-    if (combinedSignal.aborted) {
-      return done("skipped", [], "timeout");
+    if (err instanceof ComfyBusy) {
+      timings.comfyMs ??= Date.now() - startedAt - timings.planMs;
+      return done("skipped", [], "busy", timings);
+    }
+    if (combinedSignal.aborted || (err instanceof LocalDrawLlmError && err.code === "timeout")) {
+      // 规划 LLM 自带的同源计时器可能先一两毫秒于 combinedSignal 触发：同为截止到期，归 timeout 而非 failed
+      return done("skipped", [], "timeout", timings);
     }
     const reason = err instanceof Error ? err.message : String(err);
-    return done("failed", [], reason);
+    return done("failed", [], reason, timings);
   }
+  if (produced === undefined) {
+    return done("failed", [], "no_output", timings);
+  }
+  try {
+    await input.deliverOutbound(produced.targetConvId, produced.payloads);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return done("failed", [], `deliver_failed: ${reason}`, timings);
+  }
+  return done("delivered", [produced.genRef], undefined, timings);
+}
+
+/** 阶段耗时展示串（如 `plan=1850ms, comfy=5320ms`），只列已发生的阶段。 */
+function formatPhaseTimings(phases: PhaseTimings): string[] {
+  const parts: string[] = [];
+  if (phases.planMs !== undefined) parts.push(`plan=${phases.planMs}ms`);
+  if (phases.comfyMs !== undefined) parts.push(`comfy=${phases.comfyMs}ms`);
+  return parts;
 }
