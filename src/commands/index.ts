@@ -560,6 +560,9 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     } else if (watchCmd !== null) {
       text = await runWatchCommand(deps, conv, msg, watchCmd);
     } else {
+      if (msg.text.trim() === "/开聊图" || msg.text.trim() === "/关聊图") {
+        deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      }
       const admin = await runAdminCommand(deps, conv, msg);
       text = admin.text;
       media = admin.media;

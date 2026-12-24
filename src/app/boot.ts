@@ -21,7 +21,7 @@ import { createRecentMessagesOf } from "../fish/tool-surface.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
-import { compactTokenLimitOf } from "../fish-config.ts";
+import { compactTokenLimitOf, isChatDrawEnabled } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
@@ -318,6 +318,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       // 消息截图锚点白名单：本群近期流水（含群友引用过的消息）直接读内存流水，无需轮级中转
       recentMessageIdsOf,
       onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
+      chatDrawEnabledOf: (chatKey) => isChatDrawEnabled(fishConfig().config.chatDraw, chatKey),
+      personaOfChat: (chatKey, convId) => personaOf(mappingKeys.get(convId) ?? chatKey),
+      ...(process.env.LOCAL_DRAW_LLM_URL?.trim() ? { localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL.trim() } : {}),
       onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { configure, type Conversation, type ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
-import { isPrivateChatKey } from "../channel/address.ts";
+import { baseChatKey, isPrivateChatKey } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import { ChatsDoc } from "../store.ts";
 import { renderTemplate } from "../prompt/index.ts";
@@ -21,6 +21,8 @@ export interface AdminCommandDeps {
   /** 人设图所在根目录（personas/<人格>.png，相对引用，无 media/ 层）。 */
   mediaRoot: string;
   setLookDisabled: (disabled: boolean) => void;
+  /** 可选：开关当前会话的 10s 聊图极速模式（已归一化为 baseChatKey）。 */
+  setChatDrawEnabled?: (chatKey: string, enabled: boolean) => void;
   /** 会话在途或正在换页：/压缩 以 busy_reply 拒绝，避免并发压坏活跃页。 */
   conversationBusy: (convId: ConversationId) => boolean;
   /** 强制换页当前会话（无视阈值）；换页内部已按会话串行排班。 */
@@ -142,6 +144,14 @@ export async function runAdminCommand(deps: AdminCommandDeps, conv: Conversation
   if (msg.text === "/开看图") {
     deps.setLookDisabled(false);
     return { text: fish.prompts.messages["cmd_look_on"] ?? "" };
+  }
+  if (msg.text === "/开聊图") {
+    deps.setChatDrawEnabled?.(baseChatKey(msg.chatKey), true);
+    return { text: fish.prompts.messages["cmd_chat_draw_on"] ?? "" };
+  }
+  if (msg.text === "/关聊图") {
+    deps.setChatDrawEnabled?.(baseChatKey(msg.chatKey), false);
+    return { text: fish.prompts.messages["cmd_chat_draw_off"] ?? "" };
   }
   if (msg.text === "/压缩") {
     // 强制换页当前会话（无视阈值）：混入的重内容（图块等）立即清掉。

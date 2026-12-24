@@ -88,6 +88,8 @@ export function renderHelpText(ctx: HelpCommandContext): string {
       "/压缩",
       "/开看图",
       "/关看图",
+      "/开聊图",
+      "/关聊图",
       "/draw",
       "/draw-direct",
       "/meta",

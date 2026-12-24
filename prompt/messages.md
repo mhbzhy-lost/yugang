@@ -366,3 +366,8 @@ cmd_avscan_result_header: AVScan 识别结果（前 {{count}} 条）：
 cmd_avscan_result_item: {{n}}. {{code}}{{similarity}}{{time}}
 cmd_avscan_result_similarity: ｜{{percent}}%
 cmd_avscan_result_time: ｜命中 {{time}}
+# 聊图极速测试模式开关回执与轮次尾注（src/commands/admin.ts 与 src/app/rounds.ts 消费）：
+cmd_chat_draw_on: 本会话已开启聊图测试模式（每次文字回复搭配一张 10 秒极速本地生图），发 /关聊图 可随时恢复普通聊天。
+cmd_chat_draw_off: 本会话已关闭聊图测试模式，恢复普通聊天。
+chat_draw_group_hint: [聊图测试模式] 本轮如果你用 say_words 发言（非潜水），顺手调一次 dispatch_draw 配一张当下状态或与群友互动的画面；无需预告「在画了」，守住群聊安全尺度。
+chat_draw_private_hint: [聊图测试模式] 本轮回复时顺手调一次 dispatch_draw 配一张当下状态或与对方互动的画面（尺度同私聊自由发挥，可画神态、姿势、POV 或亲密互动）；无需预告「在画了」，正常说话与描写即可。
