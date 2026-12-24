@@ -67,6 +67,7 @@ const PORT = num(option("port", "FAUX_PORT", "8080"), 8080);
 const OUT_PATH = resolve(option("out", "FAUX_OUTBOUND", "outbound.jsonl"));
 const TOKEN = option("token", "FAUX_TOKEN", "");
 const SELF_ID = num(option("self", "FAUX_SELF_ID", "1000001"), 1000001);
+const MASTER_ID = num(option("master", "FAUX_MASTER_ID", "1000002"), 1000002);
 const HEARTBEAT_MS = num(option("heartbeat-ms", "FAUX_HEARTBEAT_MS", "15000"), 15000);
 const ASSETS_DIR = resolve(option("assets", "FAUX_ASSETS", join(import.meta.dirname, "assets")));
 const GROUP_IDS = option("groups", "FAUX_GROUPS", "424242")
@@ -86,7 +87,7 @@ interface Member {
 /** 名单：鱼（admin）、主人（群主）、若干假人。默认所有群共用一份。 */
 const ROSTER: Member[] = [
   { userId: SELF_ID, nickname: "鱼", role: "admin" },
-  { userId: 1000002, nickname: "主人", role: "owner" },
+  { userId: MASTER_ID, nickname: "主人", role: "owner" },
   { userId: 1000101, nickname: "小明", role: "member" },
   { userId: 1000102, nickname: "小红", role: "member" },
   { userId: 1000103, nickname: "阿强", role: "member" },
@@ -118,6 +119,26 @@ function ensureGroup(groupId: number): GroupFixture {
 function memberName(userId: number): string | undefined {
   return groups.values().next().value?.members.find((m) => m.userId === userId)?.nickname;
 }
+function coerceUserId(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.trunc(raw);
+  const s = String(raw ?? "").trim();
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n) && n > 0) return Math.trunc(n);
+  }
+  const h = createHash("sha256").update(s || "anon").digest().readUInt32BE(0);
+  return 2_000_000_000 + (h % 900_000_000);
+}
+function ensureMember(groupId: number, userId: number, nickname: string, role?: "owner" | "admin" | "member"): void {
+  const g = ensureGroup(groupId);
+  const existing = g.members.find((m) => m.userId === userId);
+  if (existing) {
+    if (nickname) existing.nickname = nickname;
+    if (role) existing.role = role;
+    return;
+  }
+  g.members.push({ userId, nickname: nickname || `群友${userId}`, role: role ?? "member" });
+}
 
 // ── 状态：消息登记（get_msg / 回复引用水合）、合集登记、自增 id ─────────────
 
@@ -127,7 +148,7 @@ interface StoredMessage {
 }
 const msgStore = new Map<string, StoredMessage>();
 const fwdStore = new Map<string, { sender: { nickname: string }[] }>(); // id → 节点数组
-let messageIdSeq = 10000;
+let messageIdSeq = 900_000_000;
 let forwardSeq = 0;
 let clientSeq = 0;
 
@@ -385,6 +406,7 @@ function dispatchAction(action: string, params: Record<string, unknown>, echo: u
       return { message_id: id };
     }
     case "set_msg_emoji_like":
+      recordOutbound(action, params, echo);
       return {};
     case "get_login_info":
       return { user_id: SELF_ID, nickname: "鱼" };
@@ -432,12 +454,16 @@ function assetUrl(name: string): string {
 interface InjectBody {
   kind?: string;
   groupId?: number;
-  userId?: number;
+  userId?: number | string;
   nickname?: string;
   messageId?: number | string;
   text?: string;
   at?: (string | number)[];
   quote?: number | string;
+  eventAt?: number;
+  senderRole?: "owner" | "admin" | "member";
+  senderTitle?: string;
+  seedQuoted?: { id: string | number; userId?: number | string; nickname?: string; text: string };
   image?: string;
   gif?: boolean;
   card?: { title?: string; desc?: string; url?: string };
@@ -506,8 +532,20 @@ function buildSegments(body: InjectBody): { segments: OneBotSegment[]; forwardId
 
 /** 注入构造事件帧；同时登记进 get_msg。返回 null = 参数不合法。 */
 function buildEvent(body: InjectBody): { event: Record<string, unknown>; messageId: number | string } | null {
-  const now = Math.floor(Date.now() / 1000);
+  const now =
+    typeof body.eventAt === "number" && Number.isFinite(body.eventAt)
+      ? Math.floor(body.eventAt > 1e11 ? body.eventAt / 1000 : body.eventAt)
+      : Math.floor(Date.now() / 1000);
   const kind = body.kind ?? "group";
+
+  if (body.seedQuoted) {
+    const qUserId = coerceUserId(body.seedQuoted.userId ?? 1000101);
+    const qNick = body.seedQuoted.nickname ?? memberName(qUserId) ?? `群友${qUserId}`;
+    rememberMessage(body.seedQuoted.id, {
+      sender: { user_id: qUserId, nickname: qNick, card: qNick },
+      message: [{ type: "text", data: { text: body.seedQuoted.text } }],
+    });
+  }
 
   if (body.raw) {
     const raw = { self_id: SELF_ID, time: now, ...body.raw };
@@ -532,14 +570,14 @@ function buildEvent(body: InjectBody): { event: Record<string, unknown>; message
         self_id: SELF_ID,
         time: now,
         group_id: groupId,
-        user_id: Number(body.userId ?? DEFAULT_SENDER.userId),
-        operator_id: Number(body.userId ?? DEFAULT_SENDER.userId),
+        user_id: coerceUserId(body.userId ?? DEFAULT_SENDER.userId),
+        operator_id: coerceUserId(body.userId ?? DEFAULT_SENDER.userId),
         message_id: messageId,
       },
     };
   }
 
-  const userId = Number(body.userId ?? DEFAULT_SENDER.userId);
+  const userId = coerceUserId(body.userId ?? DEFAULT_SENDER.userId);
   const nickname = body.nickname ?? memberName(userId) ?? `群友${userId}`;
   const messageId = body.messageId ?? nextMessageId();
   const { segments } = buildSegments(body);
@@ -547,7 +585,14 @@ function buildEvent(body: InjectBody): { event: Record<string, unknown>; message
   const rawMessage = segments
     .map((seg) => (seg.type === "text" ? String(seg.data?.text ?? "") : seg.type === "at" ? `@${seg.data?.qq}` : `[${seg.type}]`))
     .join("");
-  const sender = { user_id: userId, nickname, card: nickname, role: "member" };
+  const role = body.senderRole ?? (userId === MASTER_ID ? "owner" : userId === SELF_ID ? "admin" : "member");
+  const sender: Record<string, unknown> = {
+    user_id: userId,
+    nickname,
+    card: nickname,
+    role,
+    ...(body.senderTitle ? { title: body.senderTitle } : {}),
+  };
   const event: Record<string, unknown> = {
     post_type: "message",
     self_id: SELF_ID,
@@ -562,11 +607,11 @@ function buildEvent(body: InjectBody): { event: Record<string, unknown>; message
     event.message_type = "private";
   } else {
     const groupId = Number(body.groupId ?? groups.keys().next().value);
-    ensureGroup(groupId);
+    ensureMember(groupId, userId, nickname, role);
     event.message_type = "group";
     event.group_id = groupId;
   }
-  rememberMessage(messageId, { sender, message: segments });
+  rememberMessage(messageId, { sender: { user_id: userId, nickname, card: nickname }, message: segments });
   return { event, messageId };
 }
 
