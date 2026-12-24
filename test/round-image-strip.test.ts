@@ -98,7 +98,7 @@ test("当轮结算立刻剥离图片：本轮模型可见、下一轮零图片�
     faux.setResponses([
       (reqCtx) => {
         seenImagesPerCall.push(countImageBlocks(reqCtx.messages));
-        return fauxAssistantMessage([fauxToolCall("say_words", { text: "看到了" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("say_words", { messages: ["看到了"] })], { stopReason: "toolUse" });
       },
       (reqCtx) => {
         seenImagesPerCall.push(countImageBlocks(reqCtx.messages));

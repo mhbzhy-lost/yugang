@@ -262,7 +262,7 @@ test("主对话硬不可用自动切兜底 + 冷却跳过 + 冷却到期自动�
     // 正常回话先调 say_words 再收尾
     const hadToolResult = hasToolResultThisTurn((_ctx as { messages?: unknown[] }).messages ?? []);
     if (!hadToolResult) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: `来自 ${key}` } }], "toolUse"));
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: [`来自 ${key}`] } }], "toolUse"));
     }
     return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
   }) as unknown as typeof state.models.streamSimple;
@@ -368,7 +368,7 @@ test("Review Focus #2 & #1：多模态主模型轮内降级纯文本兜底（剥
     }
     const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
     if (!hadToolResult) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "纯文本兜底收到" } }], "toolUse"));
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["纯文本兜底收到"] } }], "toolUse"));
     }
     return makeStream(assistantMsg(model, [{ type: "text", text: "done" }], "stop"));
   }) as unknown as typeof state.models.streamSimple;
@@ -423,7 +423,7 @@ test("Review Focus #3：已开口轮（sayCount > 0）收尾 model_error 绝不 
     called.push(key);
     const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
     if (!hadToolResult) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "我已经说话了" } }], "toolUse"));
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["我已经说话了"] } }], "toolUse"));
     }
     // 尾流报 model_error
     return makeStream(assistantMsg(model, [], "error", "SSE 流中断/无响应超时（5s）"));
@@ -512,7 +512,7 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
         await round1Gate;
       }
       const msg = !hadToolResult
-        ? assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "ok" } }], "toolUse")
+        ? assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["ok"] } }], "toolUse")
         : assistantMsg(model, [{ type: "text", text: "done" }], "stop");
       stream.push({ type: "start", partial: msg });
       stream.push({ type: "done", reason: msg.stopReason, message: msg });
@@ -579,7 +579,7 @@ test("F-763db3d87a10 & F-5cab52925ca1：submitRound 提前成功/setConversation
   state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
     const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
     if (!hadToolResult) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "ok" } }], "toolUse"));
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["ok"] } }], "toolUse"));
     }
     return makeStream(assistantMsg(model, [{ type: "text", text: "done" }], "stop"));
   }) as unknown as typeof state.models.streamSimple;
@@ -641,7 +641,7 @@ test("F-763db3d87a10 & F-5cab52925ca1：submitRound 提前成功/setConversation
           await r1Gate;
         }
         const msg = !hadToolResult
-          ? assistantMsg(model, [{ type: "toolCall", id: "tc-c1", name: "say_words", arguments: { text: "r1" } }], "toolUse")
+          ? assistantMsg(model, [{ type: "toolCall", id: "tc-c1", name: "say_words", arguments: { messages: ["r1"] } }], "toolUse")
           : assistantMsg(model, [{ type: "text", text: "r1-done" }], "stop");
         stream.push({ type: "start", partial: msg });
         stream.push({ type: "done", reason: msg.stopReason, message: msg });
@@ -661,7 +661,7 @@ test("F-763db3d87a10 & F-5cab52925ca1：submitRound 提前成功/setConversation
         await r3Gate;
       }
       const msg = !hadToolResult
-        ? assistantMsg(model, [{ type: "toolCall", id: "tc-c3", name: "say_words", arguments: { text: "r3" } }], "toolUse")
+        ? assistantMsg(model, [{ type: "toolCall", id: "tc-c3", name: "say_words", arguments: { messages: ["r3"] } }], "toolUse")
         : assistantMsg(model, [{ type: "text", text: "r3-done" }], "stop");
       stream.push({ type: "start", partial: msg });
       stream.push({ type: "done", reason: msg.stopReason, message: msg });
@@ -814,7 +814,7 @@ test("候选循环合并回归 #2：context_overflow 强制换页后的重投—
         return makeStream(assistantMsg(model, [], "error", "context_length_exceeded"));
       }
       if (!hadToolResult) {
-        return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "换页后收到" } }], "toolUse"));
+        return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["换页后收到"] } }], "toolUse"));
       }
       return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
     }) as unknown as typeof state.models.streamSimple;
@@ -856,7 +856,7 @@ test("候选循环合并回归 #3：多候选已开口轮收尾 model_error 只�
   state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
     calls.push(`${model.provider}/${model.id}`);
     if (!hasToolResultThisTurn(ctxArg.messages)) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "我已经说话了" } }], "toolUse"));
+      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["我已经说话了"] } }], "toolUse"));
     }
     // 尾流报普通权重错误（upstream / normal，failover=true）：若没有「已开口」早退，这里会切下一候选
     return makeStream(assistantMsg(model, [], "error", "model_error"));
@@ -894,7 +894,7 @@ test("候选循环合并回归 #4：多候选末级候选遇 normal 权重错误
         return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
       }
       if (lastCandidateRecovers && key === "p-text/m-text" && calls.filter((c) => c === key).length === 2) {
-        return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { text: "末级重试成功" } }], "toolUse"));
+        return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["末级重试成功"] } }], "toolUse"));
       }
       return makeStream(assistantMsg(model, [], "error", detail));
     }) as unknown as typeof state.models.streamSimple;
@@ -961,7 +961,7 @@ test("双模型链 (a)：M1 open、M2 closed、忙态轮沿用 M1 失败时故�
         ? assistantMsg(model, [], "error", "SSE 首包无响应超时（25s）")
         : hadToolResult
           ? assistantMsg(model, [{ type: "text", text: "ok" }], "stop")
-          : assistantMsg(model, [{ type: "toolCall", id: "tc-2a", name: "say_words", arguments: { text: "r1" } }], "toolUse");
+          : assistantMsg(model, [{ type: "toolCall", id: "tc-2a", name: "say_words", arguments: { messages: ["r1"] } }], "toolUse");
       if (msg.stopReason === "error") {
         stream.push({ type: "error", reason: "error", error: msg });
         stream.end(msg);
@@ -1090,7 +1090,7 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
         ? assistantMsg(model, [], "error", "SSE 首包无响应超时（25s）")
         : hadToolResult
           ? assistantMsg(model, [{ type: "text", text: "ok" }], "stop")
-          : assistantMsg(model, [{ type: "toolCall", id: "tc-2c", name: "say_words", arguments: { text: "r" } }], "toolUse");
+          : assistantMsg(model, [{ type: "toolCall", id: "tc-2c", name: "say_words", arguments: { messages: ["r"] } }], "toolUse");
       if (msg.stopReason === "error") {
         stream.push({ type: "error", reason: "error", error: msg });
         stream.end(msg);

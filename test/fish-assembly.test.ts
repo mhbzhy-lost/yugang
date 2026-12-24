@@ -87,7 +87,7 @@ async function snapshotOf(fish: Fish, conversationId: Awaited<ReturnType<Fish["g
 /** 群会话里跑一轮：群友原话写 fish.inbound，faux 回 say_words + 文本。 */
 async function chatRound(fish: Fish, faux: ReturnType<typeof fauxProvider>, conversation: Awaited<ReturnType<Fish["group"]>>, text: string, inbound?: Partial<MemoryInbound>): Promise<void> {
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("say_words", { text: "在的" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { messages: ["在的"] })], { stopReason: "toolUse" }),
     fauxAssistantMessage("好了"),
   ]);
   await (await conversation.submit(

@@ -29,10 +29,11 @@ import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
-/** args 静态类型：与 TOOL.md 的参数 Schema 对应（quote 是 schema 已移除的旧布尔，运行时容忍）；
+/** args 静态类型：与 TOOL.md 的参数 Schema 对应（messages 为主参数；text 与 quote 仅作运行时旧形态兼容）；
  *  运行时 Schema 只有 manifest 这一份。 */
-interface SayWordsArgs {
-  text: string;
+export interface SayWordsArgs {
+  messages?: string[];
+  text?: string | string[];
   quoteMsgId?: string;
   /** 旧参数：schema 不再暴露；模型仍输出 quote:true 时按「引用本轮锚点」容忍，不报错。 */
   quote?: boolean;
@@ -62,6 +63,22 @@ export function splitGroupBubbleLines(text: string, isGroup: boolean): string[] 
   return lines;
 }
 
+/**
+ * 解析 say_words 输入气泡：优先取 `messages` 数组（群聊最多保留前 3 条）；
+ * 兼容旧 `text`（数组同规，单字符串保留群聊换行自动拆气泡兜底）。
+ */
+export function resolveSayWordsBubbles(args: Pick<SayWordsArgs, "messages" | "text">, isGroup: boolean): string[] {
+  const fromArray = (raw: readonly unknown[]): string[] => {
+    const cleaned = raw.map((item) => normalizeTextInput(item)).filter((item) => item.length > 0);
+    return isGroup ? cleaned.slice(0, GROUP_BUBBLE_MAX_LINES) : cleaned;
+  };
+  if (Array.isArray(args.messages)) return fromArray(args.messages);
+  if (Array.isArray(args.text)) return fromArray(args.text);
+  const single = normalizeTextInput(args.text);
+  if (!single) return [];
+  return splitGroupBubbleLines(single, isGroup);
+}
+
 /** 依赖不齐（缺出口限额）时返回 undefined，由注册方跳过。 */
 export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
   const limits = deps.limits;
@@ -77,9 +94,11 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       const convKey = String(api.conversationId);
       const { round, roundIds, trigger } = await resolveSayContext(api, deps, context);
       const chatKey = deps.chatKeyOf?.(convKey);
+      const isGroup = chatKey !== undefined && isGroupChatKey(chatKey);
 
-      const text = normalizeTextInput(args.text);
-      if (!text) throw new Error(deps.prompts.messages["empty"] ?? "empty");
+      const bubbles = resolveSayWordsBubbles(args, isGroup);
+      if (bubbles.length === 0) throw new Error(deps.prompts.messages["empty"] ?? "empty");
+      const text = bubbles.join("\n");
 
       // 引用参数（决策 6）：quoteMsgId 属本轮 quoteIds 窗口才有效，无效在开口计数前拒绝
       // 不占额度；旧 quote:true 运行时容忍（引用本轮锚点），机械必答引用链（quoteForce）
@@ -92,14 +111,16 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       const ts = now();
       const ledger = ledgerOf(api.conversationId);
-      // 群聊没被 @ 自由接话：单条最多 FREE_SPEAK_MAX_SEGMENTS 段，超出以 tool 错误回模型压短重写；
+      // 群聊没被 @ 自由接话：每条气泡最多 FREE_SPEAK_MAX_SEGMENTS 段，超出以 tool 错误回模型压短重写；
       // 这一步在 chargeSayRound 之前，被拒的尝试不占开口额度。被 @ / 私聊 / 无 trigger 的轮不钉上限
       const maxSegments = isFreeSpeakRound(trigger, chatKey) ? FREE_SPEAK_MAX_SEGMENTS : undefined;
-      const rejection = validateOutbound(
-        { messages: [text] },
-        { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
-      );
-      if (rejection) throwSayRejection(deps.prompts.messages, rejection);
+      for (const bubble of bubbles) {
+        const rejection = validateOutbound(
+          { messages: [bubble] },
+          { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
+        );
+        if (rejection) throwSayRejection(deps.prompts.messages, rejection);
+      }
 
       const ammoId = String(args.ammoId ?? "").trim();
       let outboundText = text;
@@ -211,7 +232,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         trigger !== undefined,
       );
 
-      const bubbles = splitGroupBubbleLines(outboundText, chatKey !== undefined && isGroupChatKey(chatKey));
       if (ammoId.length === 0) {
         const payloads: OutboundPayload[] = bubbles.map((bubble, idx) =>
           idx === 0

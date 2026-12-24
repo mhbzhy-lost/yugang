@@ -631,7 +631,7 @@ test("runForkSubagent：context 不含 systemPrompt / tools，前缀逐字节一
   const { models, calls } = makeFakeModels([
     toolCalls(
       [
-        { id: "k1", name: "say_words", arguments: { text: "我要直接发言" } },
+        { id: "k1", name: "say_words", arguments: { messages: ["我要直接发言"] } },
         { id: "k2", name: "config", arguments: { op: "restart" } },
       ],
       usage(5000, 20, 4500, 100),

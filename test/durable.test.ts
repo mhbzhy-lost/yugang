@@ -80,7 +80,7 @@ test("崩在发送前：重开后补发，且只补一次", async () => {
   const first = await built.fish;
   const conv = await first.group("qq:group:7");
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("say_words", { text: "在的" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { messages: ["在的"] })], { stopReason: "toolUse" }),
     fauxAssistantMessage("好了"),
   ]);
   await (await conv.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
@@ -110,7 +110,7 @@ test("发送失败保留未决：不重试，也不跳过队首发后面的", as
   try {
     const conv = await open.group("qq:group:9");
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { text: "喂" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["喂"] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await conv.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
@@ -331,10 +331,10 @@ test("tool-surface 同轮增量记录工具返回到 secrets 并拦截 say_words
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("remind", { action: "add", note: NOTE, offset_minutes: 30 })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
-        [fauxToolCall("say_words", { text: NOTE })],
+        [fauxToolCall("say_words", { messages: [NOTE] })],
         { stopReason: "toolUse" },
       ),
-      fauxAssistantMessage([fauxToolCall("say_words", { text: "好的知道了" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["好的知道了"] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("ok"),
     ]);
     await (await conv.submit({ type: "input", content: "看看" }, ctx)).wait(ctx);

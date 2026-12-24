@@ -522,7 +522,7 @@ async function boot(scripts: Map<string, RoundScript>): Promise<Stack> {
   };
 }
 
-const sayWords = (text: string) => fauxAssistantMessage([fauxToolCall("say_words", { text })], { stopReason: "toolUse" });
+const sayWords = (text: string) => fauxAssistantMessage([fauxToolCall("say_words", { messages: [text] })], { stopReason: "toolUse" });
 const react = (emoji: string, quoteMsgId?: string) =>
   fauxAssistantMessage([fauxToolCall("react", quoteMsgId === undefined ? { emoji } : { emoji, quoteMsgId })], { stopReason: "toolUse" });
 
