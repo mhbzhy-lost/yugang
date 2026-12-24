@@ -122,6 +122,56 @@ describe("MemeSuggestCache", () => {
   });
 });
 
+describe("createMemeSuggestEnricher 脱敏日志", () => {
+  it("命中 / 跳过 / 超时 各打一条日志，且绝不包含群友原话", async () => {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const mediaRoot = createTempMemeRoot(SAMPLE_ENTRIES);
+    const secretText = "我的密码是 hunter2请不要外传";
+    try {
+      const logs: string[] = [];
+      let now = 1000;
+      const base = {
+        mediaRoot,
+        prompts,
+        memeCooldownMs: () => 0,
+        candidatesOf: () => [{ provider: "fake", modelId: "fast" }],
+        now: () => now,
+        log: (msg: string) => logs.push(msg),
+      };
+      const hit = createMemeSuggestEnricher({ ...base, cache: new MemeSuggestCache(), invokeModel: async () => "无语 熊猫头" });
+      assert.match(await hit({ kind: "burst", chatKey: "qq:group:1", conversationId: "log-hit", texts: [secretText] }) ?? "", /手头备选/);
+      assert.equal(logs.pop(), "meme-suggest 命中 qq:group:1（0ms，候选 1 张：m1）");
+
+      const skip = createMemeSuggestEnricher({ ...base, cache: new MemeSuggestCache(), invokeModel: async () => "NONE" });
+      assert.equal(await skip({ kind: "burst", chatKey: "qq:group:1", conversationId: "log-skip", texts: [secretText] }), undefined);
+      assert.equal(logs.pop(), "meme-suggest 跳过 qq:group:1（0ms，无合适候选）");
+
+      const timedOut = createMemeSuggestEnricher({
+        ...base,
+        cache: new MemeSuggestCache(),
+        timeoutMs: 5,
+        invokeModel: async ({ signal }) => {
+          now = 2500;
+          return new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          });
+        },
+      });
+      assert.equal(await timedOut({ kind: "burst", chatKey: "qq:group:1", conversationId: "log-timeout", texts: [secretText] }), undefined);
+      assert.equal(logs.pop(), "meme-suggest 超时 qq:group:1（1500ms，fail-open）");
+      now = 1000;
+
+      const broken = createMemeSuggestEnricher({ ...base, cache: new MemeSuggestCache(), invokeModel: async () => { throw new Error("boom"); } });
+      assert.equal(await broken({ kind: "burst", chatKey: "qq:group:1", conversationId: "log-err", texts: [secretText] }), undefined);
+      assert.equal(logs.pop(), "meme-suggest 异常 qq:group:1（0ms，fail-open）");
+
+      assert.equal(logs.length, 0);
+    } finally {
+      rmSync(mediaRoot, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("createMemeSuggestEnricher", () => {
   it("short-circuits when conversationId missing, text empty after stripping placeholders, or in cooldown", async () => {
     const prompts = loadPrompts(PROMPT_ROOT);

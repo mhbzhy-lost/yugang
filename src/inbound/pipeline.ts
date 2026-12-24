@@ -591,6 +591,9 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), msg.chatKey),
       matchSameSent,
     );
+    if (plan.sameSentByRef.size > 0) {
+      console.log(`[鱼缸] 同图命中 ${msg.chatKey}（${plan.sameSentByRef.size} 张）`);
+    }
     const dmBase = withContext(plan.anchor, mctx.bucket, [], {
       master: masters,
       messages: fish.prompts.messages,
