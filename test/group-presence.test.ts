@@ -14,7 +14,7 @@ import {
   createReplayRoundCollector,
   isSilentReplyText,
   renderReplayReport,
-} from "../scripts/style-replay.ts";
+} from "../scripts/itbed/chatlog-replay.ts";
 import { evaluateStyleGroup } from "../scripts/style-eval.ts";
 
 const messages = loadPrompts(PROMPT_ROOT).messages;
@@ -139,12 +139,16 @@ test("style-replay 新链路辅助函数：识别 [潜水]、react 计入 spokeC
       file,
       `${JSON.stringify({ at: 1_766_000_000_000, chat: "qq:group:659976571", from: "1", nickname: "甲", text: "晚饭吃啥", kind: "in", msgId: "1" })}\n`,
     );
-    const res = spawnSync(process.execPath, ["scripts/style-replay.ts", "--input", file, "--persona", "鲸鱼娘", "--dry-run"], {
-      cwd: REPO_ROOT,
-      encoding: "utf8",
-    });
+    const res = spawnSync(
+      process.execPath,
+      ["scripts/itbed/replay.ts", "chatlog", "--input", file, "--persona", "鲸鱼娘", "--dry-run"],
+      {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      },
+    );
     assert.equal(res.status, 0, res.stderr || res.stdout);
-    assert.ok(res.stdout.includes("--dry-run"), res.stdout);
+    assert.ok(res.stdout.includes("dry-run"), res.stdout);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

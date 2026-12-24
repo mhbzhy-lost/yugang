@@ -1,0 +1,69 @@
+{
+  "name": "chat_draw_real_parity",
+  "model": "real",
+  "fauxDraw": true,
+  "timeoutMs": 300000,
+  "groups": ["424242"],
+  "masterQq": "1000002",
+  "configOverride": {
+    "privateWhitelist": ["1000101"],
+    "chatDraw": { "allowedGroups": ["424242"] },
+    "engage": { "freeBrowsePerHour": 0 }
+  },
+  "toolPolicy": {
+    "default": "mock",
+    "real": ["say_words", "say_media", "say_meme", "react", "dispatch_draw"]
+  },
+  "steps": [
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "/chat-draw" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "刚下班累死了，你现在在干嘛呀" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000002, "text": "/chat-draw" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000101, "text": "/chat-draw" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "private", "userId": 1000101, "text": "周末一起去海边喝咖啡吧" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "group", "groupId": 424242, "userId": 1000101, "text": "/chat-draw" },
+      "awaitIdle": true
+    },
+    {
+      "inject": { "kind": "group", "groupId": 424242, "userId": 1000101, "at": ["bot"], "text": "画一下你在工位摸鱼的样子" },
+      "awaitIdle": true
+    }
+  ],
+  "expects": [
+    {
+      "kind": "tool",
+      "desc": "真实 say_words 调用",
+      "match": { "fields": { "tool": "say_words", "mode": "real", "ok": true } }
+    },
+    {
+      "kind": "tool",
+      "desc": "真实 dispatch_draw 调用",
+      "match": { "fields": { "tool": "dispatch_draw", "mode": "real", "ok": true } }
+    },
+    {
+      "kind": "outbound",
+      "desc": "至少发送一条私聊消息",
+      "match": { "field": "action", "equals": "send_private_msg" }
+    },
+    {
+      "kind": "outbound",
+      "desc": "至少发送一条群消息",
+      "match": { "field": "action", "equals": "send_group_msg" }
+    }
+  ]
+}

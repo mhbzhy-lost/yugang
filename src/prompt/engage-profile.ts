@@ -9,7 +9,7 @@
  *  - 宽容忽略历史遗留的 `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` / `answer_ratio` 等未知键，
  *    仅在空文档、缺闭合 `---`、重复键、数值越界、`signature_tokens` 超上限或剥离后正文为空时抛错；
  *  - `signatureTokens` 同步喂给零成本本地 `src/egress/style-hint.ts`（运行时不再做滑窗强制干预）；
- *    其余量化字段仅供离线观测 `scripts/style-eval.ts` 与 `scripts/style-replay.ts` 红绿灯打分。
+ *    其余量化字段仅供离线观测 `scripts/style-eval.ts` 与 `scripts/itbed/chatlog-replay.ts` 红绿灯打分。
  *
  * 本模块零副作用、零文件 IO：只解析字符串，路径与读取由 src/prompt/index.ts 负责。
  */
