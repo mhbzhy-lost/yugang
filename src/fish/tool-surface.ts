@@ -269,7 +269,10 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
   const toolTimeoutMessage = prompts.messages["tool_timeout"] ?? "tool_timeout";
   const tools: readonly ToolRegistration[] = surface.tools.map((tool) => {
     const override = options.toolTimeoutOverrides?.[tool.name];
-    return wrapSurfaceTool(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
+    const wrapped = wrapSurfaceTool(tool, override === undefined ? toolTimeoutMs : override * 1000, toolTimeoutMessage);
+    // 极薄包装钩子（离线回放 / 测试）：只包已注册工具的 execute，清单与静态隔离不变
+    const hook = options.wrapToolExecute;
+    return hook ? { ...wrapped, execute: hook(tool.name, wrapped.execute) } : wrapped;
   });
 
   return { surface, registered, tools, deps: packageDeps };

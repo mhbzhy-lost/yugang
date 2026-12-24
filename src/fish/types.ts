@@ -14,6 +14,7 @@ import type {
   Extension,
   Harness,
   Storage,
+  ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { EgressLimits } from "../egress/policy.ts";
 import type { EngagementMode, DrawRemoteConfig } from "../fish-config.ts";
@@ -165,6 +166,12 @@ export interface FishOptions {
   toolTimeoutSeconds?: number;
   /** 个别工具的单独超时（秒）：只放宽指定工具，其余仍按 toolTimeoutSeconds。 */
   toolTimeoutOverrides?: Record<string, number>;
+  /**
+   * 已注册工具 execute 的极薄包装钩子（离线回放 / 测试注入用）：在超时、链接登记与 secrets 收割包装之外，
+   * 对每个**已注册**工具的 execute 套一层。只包装 execute，不改变工具清单、Schema 与会话级静态隔离；
+   * 缺省不包装。不得用它把子代理内部包挂回主鱼工具面（清单仍由 loader 与 sessionToolChangeFor 决定）。
+   */
+  wrapToolExecute?: (toolName: string, execute: ToolRegistration["execute"]) => ToolRegistration["execute"];
   /** 按会话取 TTS 配置（人格相关）；返回 undefined 表示这个会话没有语音能力。 */
   ttsOf?: (conversationId: string) => TtsConfig | undefined;
   /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入；缺省 = legacy（裁掉）。 */

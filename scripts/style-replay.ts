@@ -2,7 +2,8 @@
  * 离线灌真实群聊数据回放引擎（单跳群聊窗口 + 主模型 `[潜水]` 自判，纯 MemoryStorage，绝不碰 var/fish.db、绝不发 QQ）：
  *
  *   npm run style:replay -- --input <chatlog.jsonl | 目录> --persona <名> [--beats N] [--group <id>] [--gap-seconds N]
- *                                     [--exclude-from <昵称正则>] [--dry-run] [--out <report.md>]
+ *                                     [--exclude-from <昵称正则>] [--dry-run] [--out <report.md>] [--model <provider/model>]
+ *                                     [--mock-all-tools|--no-mock-all-tools] [--usd-rate R] [--prices <path>]
  *
  * 把原话簿（var/chatlog/<day>/<chatKey>.jsonl）里的群友消息按短窗聚合成回放拍，逐拍用生产同款群聊窗口头
  * （`# QQ群聊（我：<人格>｜<状态>）`）+ `GroupPresenceTracker` + 自由拍 `[潜水]` 自判提示 + 本地 `style-hint`
@@ -14,12 +15,15 @@
  *  - 非 dry-run 严格加载本机 config/models.json + config/auth.json；
  *  - 纯内存 `openFish({ storage: new MemoryStorage() })`，`emit` / `react` 全部拦截为本地捕获；媒体 / 工作目录走临时目录；
  *  - 只读 chatlog，不写任何仓库文件（`--out` 报告除外），不打印任何 key。
+ *  - 缺省 `--mock-all-tools`：对齐线上 15 工具面注册（哑协调器 + 哑截图服务 + 哑提醒任务），除 `say_*` / `react`（及有 `--media-root`
+ *    时的 `look`）外全部工具返回贴近线上格式的假成功，零外网请求、零子代理；每拍读会话累计 usage 汇总 token 与等效费用。
+ *    辅助内核（mock 层 / --model 校验 / 费用汇总）在 scripts/style-replay-mock.ts，此处只做 CLI 与主循环。
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MemoryStorage, type Conversation, type EntryId } from "@earendil-works/pi-durable";
+import { MemoryStorage, UsageDoc, type Conversation, type EntryId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openFish, type Fish } from "../src/harness.ts";
 import { createGroupPresenceTracker, formatGroupPresenceStatus } from "../src/channel/group-presence.ts";
@@ -28,7 +32,7 @@ import { loadPrompts, personaSignatureTokensOf, personaStyleProfileOf, type Pers
 import { DEFAULT_PERSONA } from "../src/fish/types.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { addFishProvider, createFishModels } from "../src/model/models.ts";
-import { loadFishModels, modelSupportsImage, resolveThinking } from "../src/model/config.ts";
+import { loadFishModels, loadProviderConfig, modelSupportsImage, resolveThinking } from "../src/model/config.ts";
 import { MODELS_CONFIG_PATH, PROMPT_ROOT } from "../src/paths.ts";
 import { gifTagOf, imageTagOf } from "../src/channel/model-input.ts";
 import { IMAGE_REF_PATTERN, planInlineImages } from "../src/qq/round-images.ts";
@@ -41,7 +45,19 @@ import {
   renderOpenQuotedText,
 } from "../src/qq/round-input.ts";
 import { stripRoundImagesWithStatus } from "../src/round-image-strip.ts";
-import type { OutboundPayload } from "../src/tools/say-shared.ts";
+import { sumUsage } from "../src/records/usage.ts";
+import {
+  REPLAY_DEFAULT_USD_RATE,
+  buildReplayUsageSummary,
+  createReplayMockLayer,
+  formatReplayUsage,
+  renderReplayUsageSection,
+  resolveReplayModelRef,
+  type ReplayUsageSummary,
+  summarizeReplayToolCalls,
+  type ReplayToolCall,
+} from "./style-replay-mock.ts";
+import { pricesFromModelsConfig, readPricesOverride } from "./cost.ts";
 import { evaluateStyleGroup, renderStyleEvalReport, type StyleEvalGroup, type StyleEvalSample } from "./style-eval.ts";
 
 export const REPLAY_DEFAULT_BEATS = 15;
@@ -60,6 +76,12 @@ export interface ReplayArgs {
   readonly dryRun: boolean;
   readonly out?: string;
   readonly mediaRoot?: string;
+  /** `--model <provider/model>`：覆盖 models.main（仅本次回放）。 */
+  readonly model?: string;
+  /** 缺省 true：全量工具假成功 mock。 */
+  readonly mockAllTools: boolean;
+  readonly usdRate: number;
+  readonly prices?: string;
 }
 
 export class ReplayHelp extends Error {
@@ -84,9 +106,16 @@ export function replayUsage(): string {
   --dry-run               不调模型：只打印提取出的拍数、首尾拍样本与加载的观测目标
   --out <path>            写出完整 Markdown 报告
   --media-root <dir>      可选媒体根目录（含 inbound/* 时自动开启主鱼多模态直读）
+  --model <provider/model> 覆盖本次回放的主模型（须在本机 config/models.json 的 providers 里，如 zai-coding-cn/glm-5.3-flash）
+  --mock-all-tools        （缺省开启）对齐线上 15 工具面：除 say_* / react（及有 --media-root 时的 look）外全部工具返回
+                          假成功，零外网请求、零子代理；报告附工具调用统计
+  --no-mock-all-tools     关闭 mock（工具按现有依赖真实执行；未注入的能力仍在执行期拒绝）
+  --usd-rate <R>          美元→人民币汇率（缺省 ${REPLAY_DEFAULT_USD_RATE}）
+  --prices <path>         单价覆盖 JSON（scripts/cost.ts 同款：{ "<model>": { input, cacheRead, output, currency? } }）
   --help                  打印本说明
 
-严格只读 chatlog；纯内存回放，绝不碰 var/fish.db、绝不发 QQ。`;
+严格只读 chatlog；纯内存回放，绝不碰 var/fish.db、绝不发 QQ。
+报告含：发言率 / 潜水率、红绿灯汇总、Token 与等效开支（input / cacheRead / output / 缓存命中率 / ¥$ / 每拍均价）、工具调用统计。`;
 }
 
 export function parseReplayArgs(args: readonly string[]): ReplayArgs {
@@ -99,6 +128,10 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let dryRun = false;
   let out: string | undefined;
   let mediaRoot: string | undefined;
+  let model: string | undefined;
+  let mockAllTools = true;
+  let usdRate: number | undefined;
+  let prices: string | undefined;
   const seen = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -147,6 +180,24 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
       case "--media-root":
         mediaRoot = takeValue();
         break;
+      case "--model":
+        model = takeValue();
+        break;
+      case "--mock-all-tools":
+        mockAllTools = true;
+        break;
+      case "--no-mock-all-tools":
+        mockAllTools = false;
+        break;
+      case "--usd-rate": {
+        const raw = Number(takeValue());
+        if (!Number.isFinite(raw) || raw <= 0) throw new Error(`--usd-rate 必须是正数，收到：${raw}`);
+        usdRate = raw;
+        break;
+      }
+      case "--prices":
+        prices = takeValue();
+        break;
       case "--help":
       case "-h":
         throw new ReplayHelp();
@@ -166,6 +217,10 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     dryRun,
     ...(out !== undefined ? { out } : {}),
     ...(mediaRoot !== undefined ? { mediaRoot } : {}),
+    ...(model !== undefined ? { model } : {}),
+    mockAllTools,
+    usdRate: usdRate ?? REPLAY_DEFAULT_USD_RATE,
+    ...(prices !== undefined ? { prices } : {}),
   };
 }
 
@@ -503,6 +558,12 @@ export function renderReplayReport(input: {
   readonly group: StyleEvalGroup;
   readonly files: number;
   readonly badLines: number;
+  /** 可选：Token 与等效开支 + 工具调用统计两节（缺省不渲染）。 */
+  readonly usage?: {
+    readonly summary: ReplayUsageSummary | undefined;
+    readonly toolCalls: readonly ReplayToolCall[];
+    readonly mockAllTools: boolean;
+  };
 }): string {
   const out: string[] = [];
   const { profile, runs } = input;
@@ -539,6 +600,10 @@ export function renderReplayReport(input: {
     else for (const text of run.spoken) out.push(`- 主鱼（${[...text].length} 字）：${firstSentence(text, 120)}`);
     out.push("");
   }
+  if (input.usage) {
+    out.push(renderReplayUsageSection(input.usage));
+    out.push("");
+  }
   out.push("## 红绿灯汇总");
   out.push("");
   out.push("```");
@@ -570,6 +635,11 @@ function assistantTextOf(entry: unknown): string {
 
 async function runReplay(args: ReplayArgs): Promise<number> {
   const chatKey = chatKeyOfGroup(args.group);
+  // --model 先于一切重活校验（非 dry-run）：provider / model 不在本机 config/models.json 直接列出可用项
+  const modelsFileRaw: unknown = args.dryRun || args.model === undefined || !existsSync(MODELS_CONFIG_PATH)
+    ? undefined
+    : JSON.parse(readFileSync(MODELS_CONFIG_PATH, "utf8"));
+  const modelRef = args.model !== undefined && modelsFileRaw !== undefined ? resolveReplayModelRef(modelsFileRaw, args.model) : undefined;
   const { lines, files, badLines } = loadChatlogLines(args.input);
   const exclude = excludeRegexOf(args.excludeFrom);
   const beats = buildReplayBeatsFromChatlog(lines, {
@@ -621,7 +691,16 @@ async function runReplay(args: ReplayArgs): Promise<number> {
 
   if (!existsSync(MODELS_CONFIG_PATH)) throw new Error(`缺少 ${MODELS_CONFIG_PATH}（非 dry-run 回放需要本机生产配置）`);
   const selection = loadFishModels({ modelsPath: MODELS_CONFIG_PATH });
+  if (args.model !== undefined) {
+    // --model：只换主模型（vision / drawer / browser 仍按本机配置）
+    if (modelsFileRaw === undefined) throw new Error(`缺少 ${MODELS_CONFIG_PATH}：--model 需要本机生产配置`);
+    const ref = modelRef ?? resolveReplayModelRef(modelsFileRaw, args.model);
+    selection.main = loadProviderConfig(ref.provider, { modelsPath: MODELS_CONFIG_PATH, modelId: ref.model });
+  }
+  const pricingConfig = modelsFileRaw ?? JSON.parse(readFileSync(MODELS_CONFIG_PATH, "utf8"));
   const fishConfig = loadFishConfig().config;
+  const mock = createReplayMockLayer({ mockAllTools: args.mockAllTools, keepRealLook: args.mediaRoot !== undefined });
+  const usageRows: { beatIndex: number; calls: number; usage: ReturnType<typeof sumUsage> }[] = [];
 
   const models = createFishModels(selection.main);
   for (const cfg of [selection.vision, selection.visionFallback, selection.drawer, selection.browser]) {
@@ -668,6 +747,12 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       engagementOf: () => "free",
       uncensoredModels: () => [],
       gifAutoCollect: () => false,
+      // 线上 15 工具面的注册前提（哑实现；mock 开启时工具调用在 wrapToolExecute 层即被拦截）
+      asyncJobCoordinator: mock.asyncJobCoordinator,
+      asyncJobs: mock.asyncJobs,
+      renderQqScreenshot: mock.renderQqScreenshot,
+      reminderTask: mock.reminderTask,
+      wrapToolExecute: mock.wrapToolExecute,
       inlineVisionOn: () => inlineVision,
       groupMembersOf: async () => {
         const seen = new Map<string, string>();
@@ -686,6 +771,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       now: () => replayNow,
     });
     conv = await fish.group(chatKey, undefined, args.persona);
+    if (args.mockAllTools) console.log("[回放] 工具 mock 全开：除 say_* / react 外全部假成功，零外网请求、零子代理");
 
     const evalSamples: StyleEvalSample[] = [];
     const roundSpokeCounts: number[] = [];
@@ -797,6 +883,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       for (const line of rhythmLines) console.log(`  节奏尾注: ${line}`);
 
       roundCollector.reset();
+      mock.setBeat(beatPos);
       let status = "done";
       let error: string | undefined;
       let silentTag = false;
@@ -824,8 +911,14 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         }
       }
       const { spokeCount: roundSpokeCount, reactedCount, spokenTexts: spoken } = roundCollector.drain();
+      const afterView = await conv.context(BACKGROUND_CONTEXT);
+      const assistantCalls = afterView.entries.slice(beforeCount).filter((e) => e.kind === "pi.assistant").length;
+      if (status === "done" && assistantCalls > 0) {
+        // 每拍读会话累计 usage（与 src/app/rounds.ts 同源：harness.snapshot(UsageDoc) → sumUsage）
+        const spent = sumUsage(await fish.harness.snapshot(UsageDoc, conv.id, BACKGROUND_CONTEXT));
+        usageRows.push({ beatIndex: beatPos, calls: assistantCalls, usage: spent });
+      }
       if (roundSpokeCount === 0 && reactedCount === 0) {
-        const afterView = await conv.context(BACKGROUND_CONTEXT);
         const lastAssistant = [...afterView.entries.slice(beforeCount)].reverse().find((e) => e.kind === "pi.assistant");
         silentTag = isSilentReplyText(assistantTextOf(lastAssistant));
       }
@@ -873,6 +966,24 @@ async function runReplay(args: ReplayArgs): Promise<number> {
     const silentTagRuns = runs.filter((r) => r.silentTag).length;
     console.log("");
     console.log(`发言率：${spokeRuns}/${runs.length}（${pct(spokeRuns, runs.length)}）｜潜水率：${silentRuns}/${runs.length}（${pct(silentRuns, runs.length)}，显式 [潜水] ${silentTagRuns}）`);
+    const lastUsage = usageRows.length > 0 ? usageRows[usageRows.length - 1]!.usage : undefined;
+    const usageSummary = lastUsage === undefined ? undefined : buildReplayUsageSummary({
+      model: selection.main.modelId,
+      usage: lastUsage,
+      calls: usageRows.reduce((n, r) => n + r.calls, 0),
+      beats: usageRows.length,
+      usdRate: args.usdRate,
+      custom: args.prices !== undefined ? readPricesOverride(args.prices) : undefined,
+      modelsConfig: pricesFromModelsConfig(pricingConfig),
+    });
+    console.log("");
+    console.log("Token 与等效开支：");
+    console.log(`  ${usageSummary === undefined ? "未采集到会话 usage（无成功拍）" : formatReplayUsage(usageSummary)}`);
+    console.log("工具调用统计：");
+    for (const row of summarizeReplayToolCalls(mock.calls)) {
+      console.log(`  ${row.name}：${row.calls} 次（mocked ${row.mocked} / 真实 ${row.calls - row.mocked}）`);
+    }
+    if (mock.calls.length === 0) console.log("  （本次回放主鱼未调用任何工具）");
     const group = evaluateStyleGroup(evalSamples, profile, chatKey, args.persona, { roundSpokeCounts });
     console.log(renderStyleEvalReport({
       window: { fromDay: fmtTime(beats[0]!.at).slice(0, 10), toDay: fmtTime(beats[beats.length - 1]!.at).slice(0, 10), days: 1 },
@@ -880,7 +991,10 @@ async function runReplay(args: ReplayArgs): Promise<number> {
       warnings: [],
       groups: [group],
     }));
-    const summary = renderReplayReport({ persona: args.persona, chatKey, profile, beats, runs, group, files, badLines });
+    const summary = renderReplayReport({
+      persona: args.persona, chatKey, profile, beats, runs, group, files, badLines,
+      usage: { summary: usageSummary, toolCalls: mock.calls, mockAllTools: args.mockAllTools },
+    });
     if (args.out) {
       writeFileSync(args.out, summary, { mode: 0o644 });
       console.log(`\n报告已写入 ${args.out}`);
