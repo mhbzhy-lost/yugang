@@ -1029,7 +1029,7 @@ export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<
       messages,
       tools: [{ name: "draw", schema: input.prompts.drawChatToolSchema }],
       temperature: 0.5,
-      maxTokens: 256,
+      maxTokens: 768,
       enableThinking: false,
     },
     fetchImpl,

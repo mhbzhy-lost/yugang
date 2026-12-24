@@ -87,7 +87,7 @@ test("planLocalChatDraw 单跳非思考调用、正确注入 scene/persona 并�
   assert.equal(calls, 1);
   assert.equal(capturedUrl, "http://127.0.0.1:8895/v1/chat/completions");
   assert.deepEqual(capturedBody["chat_template_kwargs"], { enable_thinking: false });
-  assert.equal(capturedBody["max_tokens"], 256);
+  assert.equal(capturedBody["max_tokens"], 768);
   assert.equal(capturedBody["tool_choice"], "required");
   const messages = capturedBody["messages"] as Array<{ role: string; content: string }>;
   const userMsg = messages.find((m) => m.role === "user")?.content ?? "";
