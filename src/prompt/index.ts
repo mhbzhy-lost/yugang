@@ -127,6 +127,8 @@ export interface PromptSet {
   people: string;
   /** 表情包一级情绪词表（prompt/meme-tags.md 里一行一个词），打标与检索都只认这些。 */
   memeTags: string[];
+  /** 前置单跳表情包反应预判器用户消息模板（prompt/meme-suggest.md）。 */
+  memeSuggest?: string;
   /** 本地轻量画图模型专用系统提示词（/draw 机械命令，含 {{models}}/{{characters}}/{{styles}}）。 */
   drawLlm: string;
   /** 本地轻量画图模型参数校验失败自纠提示词（含 {{error}}）。 */
@@ -273,6 +275,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
     memeTags: loadWordList(join(root, "meme-tags.md")),
+    ...(existsSync(join(root, "meme-suggest.md")) ? { memeSuggest: read(join(root, "meme-suggest.md")) } : {}),
     drawLlm: readAgent(join(agentsRoot, "local-draw", "system.md")),
     drawLlmRetry: readAgent(join(agentsRoot, "local-draw", "retry.md")),
     drawLlmToolSchema: parseJsonObject(readAgent(join(agentsRoot, "local-draw", "tool.json")), join(agentsRoot, "local-draw", "tool.json")),
@@ -619,6 +622,7 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "people.md",
     "meme-tags.md",
     "meme-retag.md",
+    ...(existsSync(join(root, "meme-suggest.md")) ? ["meme-suggest.md"] : []),
     "messages.md",
   ];
   const personasDir = join(root, "personas");

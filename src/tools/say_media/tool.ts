@@ -118,7 +118,7 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (relFile && !relFile.startsWith("..")) {
           recordMemeSent(convKey, relFile, ts);
           try {
-            memeCaption = loadMemeIndex(limits.mediaRoot).entries.find((e) => e.file === relFile)?.caption;
+            memeCaption = loadMemeIndex(limits.mediaRoot).find((e) => e.file === relFile)?.caption;
           } catch {
             // 索引读取失败仅省略 caption
           }
