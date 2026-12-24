@@ -12,7 +12,7 @@ import type { CodingHostDeps } from "../coding/host.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
-import { engageSettingsOf, isChatDrawEnabled, setChatDrawEnabledInConfig } from "../fish-config.ts";
+import { engageSettingsOf, isChatDrawEnabled, toggleChatDrawInConfig } from "../fish-config.ts";
 import { createEngageNext, FREE_BROWSE_QUIET_MS } from "../channel/engage-next.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
@@ -327,9 +327,7 @@ const inbound = createInboundPipeline({
     const chatKey = sessions.chatKeyFor(conversationId);
     if (chatKey) state.applyWatched(chatKey, [...people]);
   },
-  setChatDrawEnabled: (chatKey, enabled) => {
-    setChatDrawEnabledInConfig(FISH_CONFIG_PATH, chatKey, enabled);
-  },
+  toggleChatDraw: (chatKey) => toggleChatDrawInConfig(FISH_CONFIG_PATH, chatKey).enabled,
   drainLoop: state.drainLoop,
   collectShard: (chatKey, item) => engageNext.collectShard(chatKey, item),
   inlineVisionOn: state.inlineVisionOn,

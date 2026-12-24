@@ -8,6 +8,7 @@ import {
   isChatDrawEnabled,
   loadFishConfig,
   setChatDrawEnabledInConfig,
+  toggleChatDrawInConfig,
 } from "../src/fish-config.ts";
 
 function withTmpDir(fn: (dir: string) => void): void {
@@ -113,5 +114,22 @@ test("setChatDrawEnabledInConfig 原子创建、幂等开关、保留其它字�
     writeFileSync(file, "{bad json", "utf8");
     assert.throws(() => setChatDrawEnabledInConfig(file, "qq:group:123456", true));
     assert.equal(readFileSync(file, "utf8"), "{bad json");
+  });
+});
+
+test("toggleChatDrawInConfig 在开/关之间原子翻转并归一 baseChatKey", () => {
+  withTmpDir((dir) => {
+    const file = join(dir, "fish.config.json");
+    const t1 = toggleChatDrawInConfig(file, "qq:group:123456#鲸鱼娘");
+    assert.equal(t1.enabled, true);
+    assert.deepEqual(t1.config, { enabledChats: ["qq:group:123456"] });
+
+    const t2 = toggleChatDrawInConfig(file, "qq:group:123456");
+    assert.equal(t2.enabled, false);
+    assert.deepEqual(t2.config, { enabledChats: [] });
+
+    const t3 = toggleChatDrawInConfig(file, "qq:group:123456");
+    assert.equal(t3.enabled, true);
+    assert.deepEqual(t3.config, { enabledChats: ["qq:group:123456"] });
   });
 });

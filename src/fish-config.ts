@@ -1326,6 +1326,30 @@ export function setChatDrawEnabledInConfig(filePath: string, chatKey: string, en
   return checked.value;
 }
 
+/** 原子切换单个会话的 chatDraw 开关（直接读盘后翻转），返回切换后的状态与最新配置。 */
+export function toggleChatDrawInConfig(
+  filePath: string,
+  chatKey: string,
+): { readonly enabled: boolean; readonly config: ChatDrawConfig } {
+  const normalized = baseChatKey(chatKey.trim());
+  if (!normalized || parseChatAddress(normalized) === undefined) {
+    throw new Error(`invalid chatKey for chatDraw: ${chatKey}`);
+  }
+  let currentlyEnabled = false;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    if (!isPlainObject(parsed)) throw new Error("fish.config.json top-level must be a plain object");
+    const block = isPlainObject(parsed["chatDraw"]) ? parsed["chatDraw"] : {};
+    const list = Array.isArray(block["enabledChats"]) ? block["enabledChats"] : [];
+    currentlyEnabled = list.some((item) => typeof item === "string" && item.trim() === normalized);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+  }
+  const nextEnabled = !currentlyEnabled;
+  const config = setChatDrawEnabledInConfig(filePath, normalized, nextEnabled);
+  return { enabled: nextEnabled, config };
+}
+
 /**
  * 受控字段白名单（config 工具与 parseFile 的唯一来源）。
  * 逐字段的说明文案在 src/tools/config/TOOL.md 的字段表，两边必须同步改。

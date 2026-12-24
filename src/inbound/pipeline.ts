@@ -107,8 +107,8 @@ export interface InboundPipelineDeps {
   groupMembersOf?: WatchCommandDeps["groupMembersOf"];
   /** `/关注` 名单变更通知（整份新名单），宿主据此整份替换内存镜像。 */
   onWatchChanged?: WatchCommandDeps["onWatchChanged"];
-  /** `/开聊图` / `/关聊图` 开关落盘回调（已归一化为 baseChatKey）。 */
-  setChatDrawEnabled?: (chatKey: string, enabled: boolean) => void;
+  /** `/chat-draw` 状态切换落盘回调（已归一化为 baseChatKey，返回切换后状态）。 */
+  toggleChatDraw?: (chatKey: string) => boolean;
   drainLoop: () => Promise<void>;
   collectShard: (chatKey: string, item: EngageShardItem) => boolean;
   /** 该会话是否 inline 直读（models.byGroup 按群比对生效的 main 与 vision）；入参为会话的原始 chatKey。 */
@@ -209,7 +209,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     compactWithGuard,
     groupMembersOf,
     onWatchChanged,
-    setChatDrawEnabled,
+    toggleChatDraw,
     drainLoop,
     collectShard,
     inlineVisionOn,
@@ -433,7 +433,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       mediaRoot,
     sandboxRoot,
       setLookDisabled,
-      ...(setChatDrawEnabled ? { setChatDrawEnabled } : {}),
+      ...(toggleChatDraw ? { toggleChatDraw } : {}),
       conversationBusy,
       compactWithGuard,
       // `/关注` 机械命令：群成员名单校验与名单变更通知，缺省不注入即回 watch_no_members
