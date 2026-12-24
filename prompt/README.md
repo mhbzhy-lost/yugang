@@ -22,7 +22,7 @@ loopback `look`，只把围栏读到的图发给本机模型）；表情包管�
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `personas/<名>/lore.md` | 人格按需背景词条（可选，纯 Markdown，`## 标题` + `keys:`），不进 system prompt，按 `keys:` 规则优先 + 单人 burst/私聊 `models.embedding` 语义兜底（独立缓存 `var/persona-lore-vectors.json`）命中后拼入当轮 user 尾部 `[人设参考]` | 规则或语义命中的当轮 |
-| `personas/<名>/engage.md` | 人格独立开口策略（可选，纯 Markdown，9 个人格各一份）：该人格在群聊的开口门槛、沉默偏好与熟领域接茬偏置。只给群聊旁听裁判（`agents/engage-planner/`）读，绝不进主鱼 system prompt、开场白或 user 附注 | 群聊旁听裁判每一拍 |
+| `personas/<名>/engage.md` | 人格群聊开口分寸（可选，纯 Markdown，9 个人格各一份）：该人格的开口门槛、沉默偏好与熟领域接茬偏置。正文拼入群聊 `scene` section 的 `## 开口分寸`（私聊绝不拼入）；frontmatter 仅保留离线观测目标与本地 `style-hint` 招牌词白名单 `signature_tokens` | 群聊会话（观测目标供 `style:eval` / `style:replay` 离线评测） |
 | `ops.md` | 运维书，管理工具 `config`（含 `restart` 动作）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
@@ -71,7 +71,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 
 两套拼接规则（`src/fish/scene-text.ts` 装配，按会话 chatKey 的 kind 选）：
 
-- **群聊** = runtime + persona + `scenes/group.md` + 该人格的 `personas/<名>/group.md`（可选）
+- **群聊** = runtime + persona + `scenes/group.md` + 该人格的 `personas/<名>/group.md`（可选）+ `personas/<名>/engage.md` 正文（`## 开口分寸`，可选）
 - **私聊** = runtime + persona + `scenes/private.md` + 该人格的 `personas/<名>/private.md`（可选）
 
 人格补丁是同一人格在某个场合下自己的分寸（篇幅上的个性、被 `@` 的应答、熟领域、对群友的攻防），原样接在通用规则之后；
@@ -92,13 +92,8 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
   逐条链路通读，而不是只看单个文件
 - 没有 chatKey 的会话（root / worker 任务）没有场合，不注入 `scene` section，runtime 也不再带任何场合专属段落
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
-- 群聊场景与人格补丁不写「不必每条都回 / 刚说过话就收一收 / 没话接就安静看着 / 沉默是默认 / 琐碎日常可以不理」这类开拍自判套话：开不开口由 `engage.policy`
-  中间件在拍前判定，`allow` 时以 `[群聊旁听状态]` 宿主附注拼在当轮 user 尾部（不进 system prompt，compact 剥离、prompt-guard 防伪）；
-  补丁只写口吻篇幅、熟领域、被 `@` 应答风格与攻防底线，`[这条消息@了你]` 必答、`[这条消息回复了你]` 只作事实标签（`test/prompts.test.ts` 守卫）
-- 开口门槛、沉默偏好与熟领域接茬偏置只写在 `personas/<名>/engage.md`（人格独立开口策略，给旁听裁判读，是通用解而不是在裁判那儿堆小群特判）：
-  `src/prompt/index.ts` 把它单独加载进 `PromptSet.personaEngages`，只经 `personaEngageOf(prompts, name?)` 读取（未登记人格回退「默认」，
-  没有任何 `engage.md` 时为空串）；主鱼任何 system section、开场白与 `prompt:inspect` 渲染结果都不得出现 `engage.md` 的内容——
-  主鱼被放行后只管按人格自然说话，不再自己掂量要不要开口（`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫）
+- 群聊场景与人格补丁写口吻篇幅、熟领域、被 `@` 应答风格、硬边界与攻防底线；自由活动群里没人 `@` 时主模型可单跳自判输出 `[潜水]` 保持沉默（宿主在自由拍可信尾段追加 `[群聊提示]`，窗口头为 `# QQ群聊（我：{{persona}}｜{{status}}）`），`[这条消息@了你]` 必答、`[这条消息回复了你]` 只作事实标签（`test/prompts.test.ts` 守卫）
+- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 `scene` section（私聊与 `prompt:inspect` 私聊渲染绝不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio`）与本地 `style-hint` 招牌词白名单 `signature_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫）
 - 改 `runtime.md` 篇幅后按实测重标 `test/compact.test.ts` 的 `COMPACT_THRESHOLD_TOKENS`
 
 ## pi-durable 自带注入的处理

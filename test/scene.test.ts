@@ -86,8 +86,11 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
     const groupChat = "qq:group:4242";
     const groupScene = await renderSection(fish, groupChat, "scene");
     assert.match(groupScene ?? "", /^群聊场合：/);
-    // 默认人格的群聊补丁（personas/默认/group.md）接在通用规则之后；私聊没写补丁就只有通用规则
-    assert.ok(groupScene?.endsWith(prompts.personaScenes.group ?? "\u0000"), "personas/默认/group.md 没拼进默认人格的群聊");
+    // 默认人格的群聊补丁（personas/默认/group.md）与开口分寸（engage.md）依次接在通用规则之后；私聊没写补丁且不拼 engage.md
+    const defaultPatch = prompts.personaScenes.group ?? "\u0000";
+    const defaultEngage = prompts.personaEngages?.["默认"] ?? "";
+    assert.ok(groupScene?.includes(defaultPatch), "personas/默认/group.md 没拼进默认人格的群聊");
+    assert.ok(defaultEngage.length > 0 && groupScene?.endsWith(`## 开口分寸\n${defaultEngage}`), "personas/默认/engage.md 应作为 ## 开口分寸 拼在默认人格群聊末尾");
     assert.match(groupScene ?? "", /收场即翻篇/);
     assert.doesNotMatch(groupScene ?? "", /私聊场合/);
     // openFish 默认没有 engagementOf → legacy：自由活动段（含主动交流机会）完整裁掉
@@ -122,9 +125,10 @@ test("人格书：同一本设定拼群聊规则（带该人格的群聊补丁�
     assert.ok(overlay, `personas/${name}/group.md 没加载`);
 
     const groupScene = await renderSection(fish, "qq:group:4242", "scene", name);
-    // 通用群聊规则在前，人格补丁在后
+    // 通用群聊规则在前，人格补丁在后，末尾接 ## 开口分寸（engage.md）
     assert.match(groupScene ?? "", /^群聊场合：/);
-    assert.ok((groupScene ?? "").endsWith(overlay!), "群聊补丁应原样接在通用规则之后");
+    assert.ok((groupScene ?? "").includes(overlay!), "群聊补丁应原样接在通用规则之后");
+    assert.ok(book.engage && (groupScene ?? "").endsWith(`## 开口分寸\n${book.engage}`), "人格 engage.md 应作为 ## 开口分寸 拼在群聊末尾");
     assert.match(await renderSection(fish, "qq:group:4242", "persona", name) ?? "", new RegExp(`^${book.body.slice(0, 20)}`));
 
     const privateScene = await renderSection(fish, "qq:private:10001", "scene", name);

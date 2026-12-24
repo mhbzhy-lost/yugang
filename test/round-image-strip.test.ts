@@ -543,12 +543,8 @@ test("runtime.ts 接线契约：退役滞留滑窗、轮末立即剥图、失败
   const compactGuard = compactBody.slice(compactBody.indexOf("const result = await fish.compact(conv, force);"));
   assert.match(compactGuard, /if \(result\.compacted\) pendingStripEntries\.delete\(String\(conv\.id\)\)/, "换页成功后应清空该会话的剥图兜底集合");
 
-  // ── 跳拍待补齐队列（审查 F-4ffb63b2c032）：skip 入队完整条目、allow 合并、advanceSeenSeq 时按水位清理 ──
+  // ── 跳拍待补齐队列与水位联动（外置 planner / gateShardBeat 已退役，保留撤回清理与水位推进）──
   assert.match(engineHead, /const skippedBacklog = new Map<string, EngageShardItem\[\]>\(\)/, "按会话隔离的内存待补齐队列");
   assert.match(engineHead, /function advanceSeenSeq\([^)]*\)[^{]*\{[\s\S]*?skippedBacklog/, "advanceSeenSeq 必须同步淘汰待补齐队列里已被水位覆盖的条目");
-  const gate = src.slice(src.indexOf("async function gateShardBeat("), shardStart);
-  assert.ok(gate.length > 0 && gate.length < src.length - shardStart + 2000, "未找到 gateShardBeat");
-  assert.match(gate, /decision\.action === "skip"\) \{[\s\S]*?stashSkippedShardItems\(/, "skip 拍把完整 incoming（含 payload / replyIds）入队，而不是直接丢给 recent 重建");
-  assert.match(gate, /mergeSkippedShardItems\(/, "allow 拍先合并待补齐队列");
-  assert.ok(gate.indexOf("mergeSkippedShardItems(") < gate.indexOf("mergeSkippedRecentItems("), "队列里的完整条目优先于从 recent 重建的降级副本");
+  assert.match(shardBody, /filterRecalledShardItems\(/, "自由拍必须经过撤回消息过滤");
 });
