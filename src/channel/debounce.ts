@@ -412,6 +412,8 @@ export interface ContextOptions {
   gifFrames?: ReadonlyMap<string, number>;
   /** 当前轮参考时刻（毫秒）：距此 >= 15 分钟的背景/历史消息自动打 `[发送于…]` 标签；缺省不打。 */
   now?: number;
+  /** 可选群聊窗口头（仅实时群聊入站传入）：渲染为 `# QQ群聊（我：persona｜status）`。 */
+  groupWindow?: { persona: string; status: string };
 }
 
 /**
@@ -611,12 +613,19 @@ export function withContext(
   // 严格真实接收顺序（decisions §2）；旧流水没序号时 orderByArrival 保持原位
   //（背景在前、整组在后的保守序，与改版前一致）。
   const ordered = orderByArrival(slots);
+  const listOptions =
+    options.now !== undefined || options.groupWindow !== undefined
+      ? {
+          ...(options.now !== undefined ? { referenceNow: options.now } : {}),
+          ...(options.groupWindow !== undefined ? { groupWindow: options.groupWindow } : {}),
+        }
+      : undefined;
   const parts = [
     renderMessageList(
       ordered.map((slot) => slot.model),
       messages,
       "group",
-      options.now !== undefined ? { referenceNow: options.now } : undefined,
+      listOptions,
     ),
   ];
   // 列表后附加段（decisions §5.9）：先全部引用原文，再合集附件（自带合集在前、

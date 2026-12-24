@@ -122,4 +122,6 @@ test("zero_egress_nudge 文案已在 messages.md 定义并接入 runtime.ts", ()
   assert.ok(rounds.includes("shouldNudgeZeroEgress("));
   assert.ok(rounds.includes("mustAnswer: burst.mustAnswer"));
   assert.ok(rounds.includes('messages["zero_egress_nudge"]'));
+  assert.ok(prompts.messages["group_window_header"]?.includes("{{persona}}"));
+  assert.ok(prompts.messages["group_self_gate_hint"]?.includes("[潜水]"));
 });

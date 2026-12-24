@@ -335,12 +335,18 @@ const inbound = createInboundPipeline({
   screenshotConfig: () => state.fishConfig().config.screenshot,
   renderQqScreenshot: state.qqScreenshotService,
   groupNameOf: state.groupNameOf,
-  onPersonaSwitched: createPersonaSwitchWatchRefresher({
-    getPersonas: () => state.getFish().personas,
-    snapshotChats: () => state.getFish().harness.snapshot(ChatsDoc, state.ctx),
-    snapshotWatch: (convId) => state.getFish().harness.snapshot(WatchDoc, convId as never, state.ctx),
-    apply: (chatKey, people) => state.applyWatched(chatKey, people),
-  }),
+  onPersonaSwitched: (() => {
+    const refreshWatch = createPersonaSwitchWatchRefresher({
+      getPersonas: () => state.getFish().personas,
+      snapshotChats: () => state.getFish().harness.snapshot(ChatsDoc, state.ctx),
+      snapshotWatch: (convId) => state.getFish().harness.snapshot(WatchDoc, convId as never, state.ctx),
+      apply: (chatKey, people) => state.applyWatched(chatKey, people),
+    });
+    return async (chatKey, persona) => {
+      roundEngine.resetGroupPresence(chatKey);
+      await refreshWatch(chatKey, persona);
+    };
+  })(),
   // `/eh` 闸前直通命令接线：白名单 / 热开关 / eh 模型链 / 运行器 / 熔断器 / 用量记账
   ehGroups: state.config.ehGroups,
   browserEnabled: () => state.fishConfig().config.browserEnabled,

@@ -256,9 +256,19 @@ export function renderMessageLine(
   return `${prefix}${prefix.length > 0 ? " " : ""}${speaker}: ${body}`.trimEnd();
 }
 
-function listHeader(messages: MessageTable, kind: "group" | "private" | "history"): string {
+function listHeader(
+  messages: MessageTable,
+  kind: "group" | "private" | "history",
+  groupWindow?: { persona: string; status: string },
+): string {
   if (kind === "private") return messages["message_private_header"] ?? "私聊有新消息啦。";
   if (kind === "history") return messages["message_history_header"] ?? "[历史消息]";
+  if (groupWindow !== undefined) {
+    return renderTemplate(
+      messages["group_window_header"] ?? "# QQ群聊（我：{{persona}}｜{{status}}）",
+      { persona: groupWindow.persona, status: groupWindow.status },
+    );
+  }
   return messages["message_group_header"] ?? "群里有新消息啦。";
 }
 
@@ -270,7 +280,7 @@ export function renderMessageList(
   lines: readonly (ModelMessage | string)[],
   messages: MessageTable,
   kind: "group" | "private" | "history",
-  options?: { referenceNow?: number },
+  options?: { referenceNow?: number; groupWindow?: { persona: string; status: string } },
 ): string {
   const lineOptions =
     kind === "group" || options?.referenceNow !== undefined
@@ -281,7 +291,7 @@ export function renderMessageList(
       : undefined;
   const rendered = lines.map((line) => (typeof line === "string" ? line : renderMessageLine(line, messages, lineOptions)));
   return [
-    listHeader(messages, kind),
+    listHeader(messages, kind, options?.groupWindow),
     messages["message_list_start"] ?? MESSAGE_LIST_START,
     ...rendered,
     messages["message_list_end"] ?? MESSAGE_LIST_END,

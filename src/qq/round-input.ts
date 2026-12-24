@@ -89,7 +89,7 @@ export function renderOpenMessageList(
   messages: MessageTable,
   masterOf: (userId: string | number) => boolean,
   watchedOf: (userId: string | number) => boolean,
-  options?: { referenceNow?: number },
+  options?: { referenceNow?: number; groupWindow?: { persona: string; status: string } },
 ): string {
   const models: ModelMessage[] = items.map((item) => ({
     ...(item.messageId !== undefined ? { messageId: item.messageId } : {}),
@@ -280,6 +280,22 @@ export function appendConditionalRoundHints(
 
   if (hints.length === 0) return content;
   return `${content.trimEnd()}\n\n${hints.join("\n\n")}`;
+}
+
+const DEFAULT_GROUP_SELF_GATE_HINT =
+  "[群聊提示] 本轮没人 @ 你。如果你判断当前对话不值得插话、没话可接或按当前人格更适合继续旁听，请不要调用任何发言工具，直接输出 [潜水] 结束本轮；如果想开口或贴表情，直接调用 say_words / say_meme / say_voice / react。";
+
+/**
+ * 为自由拍（非 @ 且非主动交流机会）在可信尾段追加 `[群聊提示]` 自判指令（幂等）：
+ * 放在 `> 消息结束` 之后、`[身份锚点]` 之前；`compact.ts` 会按 `[群聊提示]` 前缀剥离。
+ */
+export function appendGroupSelfGateHint(content: string, messages: MessageTable): string {
+  if (!content) return content;
+  const tail = tailAfterMessageList(content, messages);
+  if (tail.includes("[群聊提示]")) return content;
+  const hint = messages["group_self_gate_hint"] ?? DEFAULT_GROUP_SELF_GATE_HINT;
+  if (!hint) return content;
+  return `${content.trimEnd()}\n\n${hint}`;
 }
 
 /**

@@ -856,6 +856,7 @@ export function historyInputProjection(text: string): { messages: string[]; atta
 
 const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
 const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
+const GROUP_WINDOW_HEADER_LINE_RE = /^#\s*QQ群聊[（(].*$/;
 const HOST_TAIL_STRIP_PREFIXES = [
   MEMORY_RECALL_PREFIX,
   PERSONA_LORE_PREFIX,
@@ -866,6 +867,7 @@ const HOST_TAIL_STRIP_PREFIXES = [
   "[外链提示]",
   "[合集提示]",
   "[收图提示]",
+  "[群聊提示]",
   "[在途任务]",
   "[子代理回执]",
   "[群聊旁听状态]",
@@ -891,7 +893,7 @@ export function stripHostRecallTail(text: string): string {
       .map((part) =>
         part
           .split("\n")
-          .filter((line) => !UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim()))
+          .filter((line) => !UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim()))
           .join("\n"),
       )
       .filter((part) => {
@@ -905,7 +907,7 @@ export function stripHostRecallTail(text: string): string {
   if (start >= 0 && end > start) {
     const beforeStart = lines
       .slice(0, start)
-      .filter((line) => !UNTRUSTED_GROUP_OPEN_LINE_RE.test(line.trim()));
+      .filter((line) => !UNTRUSTED_GROUP_OPEN_LINE_RE.test(line.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim()));
     const head = [...beforeStart, ...lines.slice(start, end + 1)].join("\n");
     const rest = dropHostSegments(lines.slice(end + 1).join("\n").replace(/^\n+/, ""));
     return rest.trim().length > 0 ? `${head}\n\n${rest}` : head;
@@ -1036,6 +1038,26 @@ function renderCountedEntriesFromView(
           at: typeof data?.at === "number" ? data.at : undefined,
           tailMessages,
         });
+      } else if (entry.kind === "pi.assistant") {
+        // 单跳自判静音标记 `[潜水]` 不进 fish.outbound，单独保留进换页摘要与尾巴，维持连续潜水记忆。
+        const assistantText = entryText(entry.model).trim();
+        if (assistantText === "[潜水]") {
+          const line = "我: [潜水]";
+          counted.push({
+            lines: [line],
+            chars: line.length,
+            at: entryTimestamp(entry),
+            tailMessages: [{
+              userId: self.userId,
+              nickname: self.nickname,
+              text: "[潜水]",
+              mentionsBot: false,
+              replyIds: [],
+              master: false,
+              watched: false,
+            }],
+          });
+        }
       }
     }
 

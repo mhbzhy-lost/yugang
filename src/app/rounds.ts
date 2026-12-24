@@ -15,6 +15,7 @@ import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateCh
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
+import { createGroupPresenceTracker, formatGroupPresenceStatus } from "../channel/group-presence.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
@@ -54,6 +55,7 @@ import {
 } from "../qq/round-images.ts";
 import {
   appendConditionalRoundHints,
+  appendGroupSelfGateHint,
   applyGroupInjectionGuard,
   assembleRoundContent,
   detectRoundVideoContext,
@@ -249,6 +251,8 @@ export interface RoundEngine {
   isConversationBusy(convKey: string | number): boolean;
   /** 群 / 好友撤回同步清理（审查 F-c2306b40cad5）：剔除 `recent` / `recentBySender` / 跳拍待补齐队列里的该消息，防跳拍暂存后被撤回的原话在下一放行拍回流模型。 */
   scrubRecalledMessage(chatKey: string, messageId: string | number): void;
+  /** 切人格或重置群会话时清零该群的连续潜水/接话计数。 */
+  resetGroupPresence(chatKey: string): void;
 }
 
 /**
@@ -453,7 +457,7 @@ function submissionAborted(record: SettledSubmissionRecord | undefined): boolean
 }
 
 /** 轮结束回报状态：done 正常；aborted 提交被主动中止；error 模型报错 / 候选链全败 / 轮前异常（尚未结算）。 */
-function roundStatusOf(record: SettledSubmissionRecord | undefined): BotRoundEvent["status"] {
+function roundStatusOf(record: SettledSubmissionRecord | undefined): "done" | "aborted" | "error" {
   if (record === undefined) return "error";
   if (record.status === "done") return "done";
   return submissionAborted(record) ? "aborted" : "error";
@@ -507,6 +511,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const skippedBacklog = new Map<string, EngageShardItem[]>();
   // 撤回同步清理：群 / 好友撤回（写完墓碑后由宿主经 RoundEngine.scrubRecalledMessage 触发）剔除流水与跳拍队列里的该消息
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
+  // 群聊旁听存在感（连续潜水 / 连续接话拍数）：单跳自判窗口头消费，切人格时重置
+  const presenceTracker = createGroupPresenceTracker();
 
   function maxArrivalSeq(messages: readonly { arrivalSeq?: number }[]): number | undefined {
     let best: number | undefined;
@@ -663,10 +669,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     let firstSpeakSeq: number | undefined;
     let totalSayCount = 0;
     /**
-     * 轮结束状态（群聊策略层审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
-     * 声明在 try 之外，finally 里的 onRoundFinished 才能读到（settled 本身是 try 块内作用域）。
+     * 轮结束状态（审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
      */
-    let roundStatus: BotRoundEvent["status"] = "error";
+    let roundStatus: "done" | "aborted" | "error" = "error";
+    const reactBefore = ledgerOf(convKey).lastReact;
     try {
       await absorbSecrets(conv);
 
@@ -684,12 +690,21 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         hasOtherExternalLinks: isGroup && input.hasOtherExternalLinks === true && !isSubagentResult,
         hasGifAutoCollect: input.hasGifAutoCollect === true && !isSubagentResult,
       });
+      const isFreeGroupBeat =
+        isGroup
+        && !isSubagentResult
+        && trigger.browseWindow === undefined
+        && !trigger.mentionsBot
+        && (roundKind === "ambient" || (roundKind === "answer" && input.mustAnswer === false));
+      const selfGatedContent = isFreeGroupBeat
+        ? appendGroupSelfGateHint(hintedContent, fish.prompts.messages)
+        : hintedContent;
       let content = isGroup
-        ? applyGroupInjectionGuard(hintedContent, {
+        ? applyGroupInjectionGuard(selfGatedContent, {
             messages: fish.prompts.messages,
             persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
           })
-        : hintedContent;
+        : selfGatedContent;
       // 在途异步任务轻感知（[在途任务]…）：拼在身份锚点之后、只进当轮 user 尾段（保护前缀缓存），任何轮型都叠（回注轮自身也能看到其它在途任务）
       const inflightTail = inflightHint?.(chatKey) ?? "";
       if (inflightTail) content = `${content}\n\n${inflightTail}`;
@@ -1114,6 +1129,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       await drainLoop();
 
+      if (isGroup && (roundKind === "ambient" || roundKind === "answer")) {
+        const reactedInRound = ledgerOf(convKey).lastReact !== reactBefore;
+        presenceTracker.recordOutcome(chatKey, totalSayCount > 0 || reactedInRound);
+      }
+
       const spent = await fish.harness.snapshot(UsageDoc, conv.id, ctx);
       const delta = usage.append(chatKey, sumUsage(spent), Date.now(), String(conv.id));
       if (delta) {
@@ -1230,6 +1250,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         gifFrames: plan.gifFrames,
         watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
         now: roundNow,
+        ...(isGroupChatKey(anchor.chatKey)
+          ? {
+              groupWindow: {
+                persona: personaOf(mappingKeys.get(String(conv.id)) ?? anchor.chatKey),
+                status: formatGroupPresenceStatus(presenceTracker.snapshot(anchor.chatKey), { mentionsBot: burst.mustAnswer }),
+              },
+            }
+          : {}),
       });
       let recentForward: ForwardAttachment | undefined;
       if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
@@ -1469,7 +1497,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const list = renderOpenMessageList(renderFresh, fish.prompts.messages,
         (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
         (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
-        { referenceNow: roundNow },
+        {
+          referenceNow: roundNow,
+          groupWindow: {
+            persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
+            status: formatGroupPresenceStatus(presenceTracker.snapshot(chatKey)),
+          },
+        },
       );
       const quoted = renderOpenQuotedText(fresh, fish.prompts.messages, imagePlan.numbers, imagePlan.gifFrames);
       const shardQuotedText = quotedTextOfRound(fresh);
@@ -1568,5 +1602,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     isConversationBusy,
     roundView,
     scrubRecalledMessage: recallScrubber.scrub,
+    resetGroupPresence: (chatKey) => presenceTracker.reset(chatKey),
   };
 }

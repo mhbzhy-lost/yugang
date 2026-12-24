@@ -89,3 +89,17 @@ test("runtime.ts 接线契约：submitRound 必须登记在途、已开口不重
   assert.match(body, /shouldRetryRoundAttempt\(/, "重试条件必须走 shouldRetryRoundAttempt（含 sayCount 门控）");
   assert.match(body, /totalSayCount\s*>\s*0[\s\S]*await drainLoop\(\)/, "已开口但收尾失败的轮次也必须 drainLoop 发出已入队回复");
 });
+
+test("rounds.ts 接线契约：接入 GroupPresenceTracker、groupWindow、自由拍 [潜水] 提示、react 记入 spoke 与 resetGroupPresence", () => {
+  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  assert.ok(src.includes("createGroupPresenceTracker("), "rounds.ts 必须实例化 createGroupPresenceTracker");
+  assert.ok(src.includes("groupWindow:"), "flushBurst / submitShardRound 必须传入 groupWindow");
+  assert.ok(src.includes("appendGroupSelfGateHint("), "自由拍必须追加 group_self_gate_hint");
+  assert.ok(src.includes("formatGroupPresenceStatus("), "窗口状态文案应经 formatGroupPresenceStatus 生成");
+  assert.ok(src.includes("lastReact !== reactBefore"), "react 应计入 spoke = true");
+  assert.ok(src.includes("presenceTracker.recordOutcome("), "submitRound 结束时应更新 GroupPresenceTracker");
+  assert.ok(src.includes("resetGroupPresence"), "RoundEngine 应暴露 resetGroupPresence 供切人格重置");
+
+  const runtime = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
+  assert.ok(runtime.includes("resetGroupPresence("), "runtime.ts 应在切人格时重置群聊旁听计数");
+});
