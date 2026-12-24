@@ -318,6 +318,12 @@ test("withPersonaLore：按需召回仅拼入 userMessage，不污染 system pro
     assert.ok(personaSec, "缺少 persona section");
     assert.doesNotMatch(personaSec.text, /春节免单活动背景备忘/, "lore 正文不得进入 system prompt persona section");
     assert.ok(withLore.userMessage.text.includes("[人设参考]"), "withPersonaLore 时 userMessage.text 应含 [人设参考]");
+    assert.ok(withLore.userMessage.text.includes("# QQ群聊（我：qwen｜有人@了你）"), "群聊 burst 观测应含 groupWindow 窗口头");
+    assert.ok(!withLore.userMessage.text.includes("[群聊提示]"), "群聊 @ burst 观测不应含 [群聊提示]");
+
+    const shardInspect = await inspectInitialSessionPrompt({ persona: "qwen", round: "shard" });
+    assert.ok(shardInspect.userMessage.text.includes("# QQ群聊（我：qwen｜旁听中）"), "群聊 shard 观测应含 groupWindow 窗口头");
+    assert.ok(shardInspect.userMessage.text.includes("[群聊提示]") && shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 观测应含 [群聊提示] [潜水]");
     assert.ok(withLore.userMessage.text.includes("春节免单活动背景备忘"));
     assert.equal(withLore.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
 

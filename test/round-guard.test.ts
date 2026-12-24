@@ -97,6 +97,8 @@ test("rounds.ts 接线契约：接入 GroupPresenceTracker、groupWindow、自�
   assert.ok(src.includes("appendGroupSelfGateHint("), "自由拍必须追加 group_self_gate_hint");
   assert.ok(src.includes("formatGroupPresenceStatus("), "窗口状态文案应经 formatGroupPresenceStatus 生成");
   assert.ok(src.includes("lastReact !== reactBefore"), "react 应计入 spoke = true");
+  assert.ok(src.includes("spokenTexts.length > 0 || reactedInRound"), "存在感记账必须只认真实成功出站或 react（不得用入口计数 totalSayCount）");
+  assert.ok(src.includes('roundKind !== "worker"'), "存在感记账应覆盖回注轮/主动轮实际开口");
   assert.ok(src.includes("presenceTracker.recordOutcome("), "submitRound 结束时应更新 GroupPresenceTracker");
   assert.ok(src.includes("resetGroupPresence"), "RoundEngine 应暴露 resetGroupPresence 供切人格重置");
 

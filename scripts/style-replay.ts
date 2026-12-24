@@ -279,8 +279,10 @@ export interface ReplayMessage {
   readonly eventAt?: number;
   readonly senderRole?: "owner" | "admin" | "member";
   readonly senderTitle?: string;
+  readonly replyIds?: readonly string[];
   readonly quoted?: {
-    readonly messageId: string;
+    readonly id: string;
+    readonly userId: string;
     readonly fromSelf: boolean;
     readonly nickname: string;
     readonly text: string;
@@ -355,7 +357,8 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
     const qTarget = line.quotedMsgId !== undefined ? byMsgId.get(line.quotedMsgId) : undefined;
     const quoted = qTarget !== undefined
       ? {
-          messageId: line.quotedMsgId!,
+          id: line.quotedMsgId!,
+          userId: qTarget.userId ?? qTarget.from,
           fromSelf: qTarget.kind === "out",
           nickname: qTarget.nickname ?? qTarget.from,
           text: qTarget.text,
@@ -371,6 +374,7 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
       ...(line.eventAt !== undefined ? { eventAt: line.eventAt } : {}),
       ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
       ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
+      ...(line.quotedMsgId !== undefined && line.quotedMsgId.length > 0 ? { replyIds: [line.quotedMsgId] } : {}),
       ...(quoted !== undefined ? { quoted } : {}),
     });
   }
@@ -459,7 +463,6 @@ export function createReplayRoundCollector() {
     },
     onReact(_emoji?: string): void {
       reactedCount += 1;
-      spokeCount += 1;
     },
     onEmit(payload: Pick<OutboundPayload, "items">): void {
       if (sawSayCall) return;
@@ -704,6 +707,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         wallAt: m.eventAt ?? m.at,
         ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
         ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
+        ...(m.replyIds !== undefined ? { replyIds: m.replyIds } : {}),
         ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
       }));
       const statusLabel = formatGroupPresenceStatus(presenceTracker.snapshot(chatKey));
@@ -756,6 +760,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
           at: m.wallAt,
           ...(m.senderRole !== undefined ? { senderRole: m.senderRole } : {}),
           ...(m.senderTitle !== undefined ? { senderTitle: m.senderTitle } : {}),
+          ...(m.replyIds !== undefined ? { replyIds: m.replyIds } : {}),
           ...(m.quoted !== undefined ? { quoted: m.quoted } : {}),
         })),
         messages,
@@ -806,7 +811,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
         }
       }
       const { spokeCount: roundSpokeCount, reactedCount, spokenTexts: spoken } = roundCollector.drain();
-      if (roundSpokeCount === 0) {
+      if (roundSpokeCount === 0 && reactedCount === 0) {
         const afterView = await conv.context(BACKGROUND_CONTEXT);
         const lastAssistant = [...afterView.entries.slice(beforeCount)].reverse().find((e) => e.kind === "pi.assistant");
         silentTag = isSilentReplyText(assistantTextOf(lastAssistant));
@@ -828,7 +833,7 @@ async function runReplay(args: ReplayArgs): Promise<number> {
           text: t,
         });
       }
-      if (roundSpokeCount === 0) {
+      if (roundSpokeCount === 0 && reactedCount === 0) {
         console.log(`  主鱼: ${silentTag ? "[潜水]" : "沉默"}（${status}${error ? ` · ${firstSentence(error, 80)}` : ""}）`);
       } else if (spoken.length === 0 && reactedCount > 0) {
         console.log(`  主鱼: 贴表情 ×${reactedCount}`);

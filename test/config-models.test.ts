@@ -421,6 +421,16 @@ test("models.planner 四种存量残留形态全部宽容忽略不抛错；confi
   );
   const listOut = await env.exec({ action: "models_list" });
   assert.doesNotMatch(listOut, /\bplanner=/);
+  // 存量 fallbacks.planner 与 byGroup[g].planner 只读不暴露，且清理最后一个有效角色时连带剔除残留避免僵尸群条目
+  const withLegacy = makeTempConfigEnv(t, {
+    fallbacks: { planner: [{ provider: "p1", model: "m2" }] },
+    byGroup: { "555": { vision: { provider: "p1", model: "m2" }, planner: { provider: "p1", model: "m2" } } },
+  });
+  const legacyList = await withLegacy.exec({ action: "models_list" });
+  assert.doesNotMatch(legacyList, /planner/, "models_list 不应暴露废弃 planner 残留");
+  await withLegacy.exec({ action: "models_clear", group: "555", role: "vision" });
+  const cleaned = JSON.parse(readFileSync(withLegacy.modelsPath, "utf8")) as { models?: { byGroup?: Record<string, unknown> } };
+  assert.equal(cleaned.models?.byGroup, undefined, "清理最后一个有效角色后残留 planner 键应被裁掉，不留空壳群条目");
 });
 
 test("models.asr：全局独占只读角色，完整解析 / 缺凭据不拒启 / null 与省略即未配置 / 非法配置与 byGroup 覆盖拒启", (t) => {

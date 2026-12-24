@@ -19,6 +19,8 @@ import {
   createCompactor,
   historyInputProjection,
   latestRequestTokens,
+  mechanicalTail,
+  MEMORY_ENGAGE_KIND,
   memoryTextOf,
   pruneStaleCarryOver,
   renderMemoryTranscript,
@@ -983,6 +985,107 @@ test("createCompactor：换页时保留 [潜水] 助手记录（其余普通 pi.
     const headText = JSON.stringify(head?.model ?? "");
     assert.ok(headText.includes("[潜水]"), `换页尾巴应保留 [潜水] 助手记录，实际: ${headText}`);
     assert.ok(!headText.includes("# QQ群聊（"), "换页尾巴不应含窗口头");
+  } finally {
+    await open.close();
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  }
+});
+
+test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（零 LLM 调用），含 toolCall 不当纯静音，且不挤占尾巴预算", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-m-"));
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-w-"));
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot,
+    workspaceRoot,
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const prompts = loadPrompts(PROMPTS);
+    const conv = await open.group("qq:group:998");
+    // 自由拍（MEMORY_ENGAGE_KIND）+ 纯 `[潜水]`：两者的 lines 都应为空 → 击穿不掉 no_summary_text 短路
+    faux.setResponses([fauxAssistantMessage("[潜水]")]);
+    await (
+      await conv.submit(
+        {
+          type: "input",
+          entry: { kind: MEMORY_ENGAGE_KIND },
+          content: "# QQ群聊（我：默认｜旁听中）\n> 消息起始\n[m:1] 甲(1): 随便聊聊\n> 消息结束",
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    let llmCalls = 0;
+    const origStream = models.streamSimple.bind(models);
+    models.streamSimple = ((...args) => {
+      llmCalls += 1;
+      return origStream(...args);
+    }) as typeof models.streamSimple;
+    const compactor = createCompactor({
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0].id },
+      prompts,
+      maxTokens: 1,
+      extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
+      memoryKeyOf: () => "默认",
+      savePendingMemories: async () => {},
+    });
+    const res = await compactor.maybeCompact(conv, true);
+    assert.equal(res.compacted, true);
+    assert.equal(res.fallback, true);
+    assert.equal(res.detail, "no_summary_text");
+    assert.equal(llmCalls, 0, "纯 [潜水] 页不得调剖面或记忆抽取 LLM");
+
+    // mechanicalTail：50 条真实消息 + 3 条 silentOnly `[潜水]`，真实消息一条不丢
+    const counted = [
+      ...Array.from({ length: 50 }, (_, i) => ({
+        lines: [`群友: msg-${i}`],
+        chars: 8,
+        at: 1000 + i,
+        tailMessages: [`[m:${i + 1}] 甲(1): msg-${i}`],
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        lines: [],
+        chars: 0,
+        at: 2000 + i,
+        silentOnly: true,
+        tailMessages: [`[m:s${i}] 鱼(9): [潜水]`],
+      })),
+    ];
+    const tail = mechanicalTail(counted, 50, prompts.messages);
+    const joined = tail.lines.join("\n");
+    assert.ok(joined.includes("msg-0") && joined.includes("msg-49"), "50 条真实对话不应被 [潜水] 挤出尾巴");
+    assert.ok(joined.includes("[潜水]"), "尾巴应保留 [潜水] 标记");
+
+    // 含 toolCall 的 `[潜水]` 不得被误判为纯静音轮
+    const conv2 = await open.group("qq:group:997");
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("react", { emoji: "赞" }), { type: "text", text: "[潜水]" }], { stopReason: "toolUse" }),
+      fauxAssistantMessage("好了"),
+    ]);
+    await (
+      await conv2.submit(
+        {
+          type: "input",
+          entry: { kind: MEMORY_ENGAGE_KIND },
+          content: "# QQ群聊（我：默认｜旁听中）\n> 消息起始\n[m:2] 甲(1): 点个赞\n> 消息结束",
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    const res2 = await compactor.maybeCompact(conv2, true);
+    assert.equal(res2.compacted, true);
+    const view2 = await conv2.context(ctx);
+    const head2 = view2.entries.find((e) => e.kind === "pi.reset");
+    assert.ok(!JSON.stringify(head2?.model ?? "").includes("[潜水]"), "含 toolCall 的 assistant 不应走纯 [潜水] 尾巴保留");
   } finally {
     await open.close();
     rmSync(mediaRoot, { recursive: true, force: true });

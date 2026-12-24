@@ -114,10 +114,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     }
   }
 
+  const DEPRECATED_MODEL_ROLES = new Set(["planner"]);
+
   function formatFallbacksSummary(raw: unknown): string[] {
     if (!isPlainObject(raw)) return ["fallbacks=(非法)"];
-    const entries = Object.entries(raw);
-    if (entries.length === 0) return ["fallbacks=(空对象，重启会拒启)"];
+    const entries = Object.entries(raw).filter(([fbRole]) => !DEPRECATED_MODEL_ROLES.has(fbRole));
+    if (entries.length === 0) return [];
     return entries.map(([fbRole, value]) => {
       if (value === null) return `fallbacks.${fbRole}=off`;
       if (!Array.isArray(value)) return `fallbacks.${fbRole}=(非法)`;
@@ -144,6 +146,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         continue;
       }
       const roles = Object.entries(rawEntry as Record<string, unknown>).flatMap(([role, ref]) => {
+        if (DEPRECATED_MODEL_ROLES.has(role)) return [];
         if (role === "fallbacks") return formatFallbacksSummary(ref);
         if (ref === null) return [`${role}=off`];
         if (ref && typeof ref === "object" && !Array.isArray(ref)) {
@@ -153,7 +156,9 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
         return [`${role}=(非法)`];
       });
       if (roles.length === 0) {
-        lines.push(`byGroup[${groupKey}]: (空对象，重启会拒启)`);
+        const rawKeys = Object.keys(rawEntry as Record<string, unknown>);
+        const hasOnlyDeprecated = rawKeys.length > 0 && rawKeys.every((k) => DEPRECATED_MODEL_ROLES.has(k));
+        if (!hasOnlyDeprecated) lines.push(`byGroup[${groupKey}]: (空对象，重启会拒启)`);
       } else {
         lines.push(`byGroup[${groupKey}]: ${roles.join(", ")}`);
       }
@@ -422,10 +427,17 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     return chain;
   }
 
-  /** 裁掉空容器：会话条目空了删群键，byGroup 空了删 byGroup 键（loadByGroup 对空对象一律拒启）。就地删，不重排其它键。 */
+  /** 裁掉空容器并清理废弃角色残留（如 planner）：会话条目空了删群键，byGroup 空了删 byGroup 键（loadByGroup 对空对象一律拒启）。 */
   function pruneByGroup(file: ModelsFile, byGroup: Record<string, unknown>, group: string): void {
     const entry = byGroup[group];
-    if (entry && Object.keys(entry).length === 0) delete byGroup[group];
+    if (isPlainObject(entry)) {
+      for (const oldRole of DEPRECATED_MODEL_ROLES) delete entry[oldRole];
+      if (isPlainObject(entry["fallbacks"])) {
+        for (const oldRole of DEPRECATED_MODEL_ROLES) delete entry["fallbacks"][oldRole];
+        if (Object.keys(entry["fallbacks"]).length === 0) delete entry["fallbacks"];
+      }
+      if (Object.keys(entry).length === 0) delete byGroup[group];
+    }
     if (Object.keys(byGroup).length === 0 && file.models) delete file.models.byGroup;
   }
 
@@ -495,6 +507,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     if (!isPlainObject(rawFallbacks)) badByGroupShape("models.fallbacks");
     if (!Object.hasOwn(rawFallbacks, role)) return fallbacksClearNoop(`fallbacks.${role}`);
     delete rawFallbacks[role];
+    for (const oldRole of DEPRECATED_MODEL_ROLES) delete rawFallbacks[oldRole];
     if (Object.keys(rawFallbacks).length === 0 && file.models) delete file.models.fallbacks;
     saveModelsFile(file);
     console.log(`[鱼缸] config models fallbacks clear ${role}`);
@@ -655,8 +668,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
             return { output: [{ type: "text", text: renderTemplate(p.messages["models_clear_noop"] ?? "{{target}}", { target }) }] };
           }
           delete rawEntry[role];
-          if (Object.keys(rawEntry).length === 0) delete rawByGroup[group];
-          if (Object.keys(rawByGroup).length === 0 && file.models) delete file.models.byGroup;
+          pruneByGroup(file, rawByGroup, group);
           saveModelsFile(file);
           console.log(`[鱼缸] config models clear byGroup[${group}].${role}`);
           return {

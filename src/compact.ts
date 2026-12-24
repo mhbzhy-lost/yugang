@@ -204,7 +204,8 @@ export function createCompactor(options: CompactorOptions): Compactor {
           transcript,
           previous,
         );
-        const profile = pruneStaleCarryOver(rawProfile, transcript, previous, counted.length, Date.now());
+        const nonSilentCount = counted.filter((entry) => !entry.silentOnly).length;
+        const profile = pruneStaleCarryOver(rawProfile, transcript, previous, nonSilentCount, Date.now());
         const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
 
         // 记忆抽取（T11 抽取评价机制）：在剖面生成成功之后、reset 之前（抽取行为零变化，
@@ -222,43 +223,45 @@ export function createCompactor(options: CompactorOptions): Compactor {
         if (memoryKey && options.extract && options.savePendingMemories) {
           try {
             const memoryTranscript = renderMemoryTranscriptFromView(view);
-            const known = options.knownMemory
-              ? await options.knownMemory(
-                  memoryKey,
-                  conversation.id,
-                  memoryTranscript.subjects.map((entry) => entry.subject),
-                )
-              : { text: "", subjects: [] };
-            const extractInput = {
-              transcript: memoryTranscript.transcript,
-              known: known.text,
-              subjects: [...known.subjects, ...memoryTranscript.subjects],
-              inboundTexts: memoryTranscript.inboundTexts,
-            };
-            const extractModel = options.extract.modelOf?.(conversation.id) ?? options.extract.model;
-            const extractFallbacks = options.extract.fallbacksOf?.(conversation.id) ?? [];
-            const outcome = await extractMemories(
-              {
-                ...options.extract,
-                model: extractModel,
-                ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
-                ...(options.extract.circuit ? { circuit: options.extract.circuit } : {}),
-              },
-              extractInput,
-            );
-            if (outcome.status === "parse_failed") {
-              // 解析失败不是零提取：单独上报，不写入计数，也不推进 lastExtractAt
-              throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
-            }
-            // 只入待审库，不直接 apply：未批准的 patch 不进任何记忆 doc；
-            // 空 patch 也推进 lastExtractAt（在待审写入的同一个 commit 里）
-            await options.savePendingMemories(memoryKey, outcome, conversation.id);
-            if (outcome.status === "ok") {
-              console.log(
-                `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`,
+            if (memoryTranscript.transcript.trim().length > 0) {
+              const known = options.knownMemory
+                ? await options.knownMemory(
+                    memoryKey,
+                    conversation.id,
+                    memoryTranscript.subjects.map((entry) => entry.subject),
+                  )
+                : { text: "", subjects: [] };
+              const extractInput = {
+                transcript: memoryTranscript.transcript,
+                known: known.text,
+                subjects: [...known.subjects, ...memoryTranscript.subjects],
+                inboundTexts: memoryTranscript.inboundTexts,
+              };
+              const extractModel = options.extract.modelOf?.(conversation.id) ?? options.extract.model;
+              const extractFallbacks = options.extract.fallbacksOf?.(conversation.id) ?? [];
+              const outcome = await extractMemories(
+                {
+                  ...options.extract,
+                  model: extractModel,
+                  ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
+                  ...(options.extract.circuit ? { circuit: options.extract.circuit } : {}),
+                },
+                extractInput,
               );
-            } else {
-              console.log("[鱼缸] 记忆无新候选");
+              if (outcome.status === "parse_failed") {
+                // 解析失败不是零提取：单独上报，不写入计数，也不推进 lastExtractAt
+                throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
+              }
+              // 只入待审库，不直接 apply：未批准的 patch 不进任何记忆 doc；
+              // 空 patch 也推进 lastExtractAt（在待审写入的同一个 commit 里）
+              await options.savePendingMemories(memoryKey, outcome, conversation.id);
+              if (outcome.status === "ok") {
+                console.log(
+                  `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`,
+                );
+              } else {
+                console.log("[鱼缸] 记忆无新候选");
+              }
             }
           } catch (error) {
             try {
@@ -557,7 +560,18 @@ export function mechanicalTail(
   limit: number,
   messages: Record<string, string>,
 ): { lines: string[]; entries: number; start: string; end: string } {
-  const tail = counted.slice(-limit);
+  // 纯 `[潜水]` 记录不占 limit 真实条目预算，避免挤掉正常对话尾巴；
+  // 选取最后 limit 条非 silentOnly 条目，并顺带保留其时间窗口内的 `[潜水]` 标记。
+  let startIdx = counted.length;
+  let keptReal = 0;
+  for (let i = counted.length - 1; i >= 0; i--) {
+    if (!counted[i]!.silentOnly) {
+      keptReal += 1;
+      startIdx = i;
+      if (keptReal >= limit) break;
+    }
+  }
+  const tail = keptReal === 0 ? counted.slice(-limit) : counted.slice(startIdx);
   const stamps = tail.map((e) => e.at).filter((at): at is number => typeof at === "number");
   const models = tail.flatMap((entry) => entry.tailMessages ?? historyInputProjection((entry.tailLines ?? []).join("\n")).messages);
   const attachments = tail.flatMap((entry) => entry.tailAttachments ?? historyInputProjection((entry.tailLines ?? []).join("\n")).attachments);
@@ -828,6 +842,8 @@ export interface CountedEntry {
   /** 新尾部：当页模型实际见过的引用/合集附件，统一放在完整历史列表之后。 */
   tailAttachments?: string[];
   speaker?: { userId: string; nickname: string };
+  /** 纯 `[潜水]` 助手记录：不进摘要 transcript、不计入 pruneStaleCarryOver 阈值、不挤占 mechanicalTail 真实条数预算。 */
+  silentOnly?: boolean;
 }
 
 /**
@@ -1039,14 +1055,14 @@ function renderCountedEntriesFromView(
           tailMessages,
         });
       } else if (entry.kind === "pi.assistant") {
-        // 单跳自判静音标记 `[潜水]` 不进 fish.outbound，单独保留进换页摘要与尾巴，维持连续潜水记忆。
-        const assistantText = entryText(entry.model).trim();
-        if (assistantText === "[潜水]") {
-          const line = "我: [潜水]";
+        // 纯 `[潜水]` 助手轮（无 toolCall 且正文仅为 `[潜水]`）：不进摘要 transcript（避免纯旁听页击穿 no_summary_text
+        // 与误淘 carry-over），仅标记 silentOnly 留在换页尾巴中维持连续潜水记忆。
+        if (isPureSilentAssistant(entry)) {
           counted.push({
-            lines: [line],
-            chars: line.length,
+            lines: [],
+            chars: 0,
             at: entryTimestamp(entry),
+            silentOnly: true,
             tailMessages: [{
               userId: self.userId,
               nickname: self.nickname,
@@ -1091,6 +1107,17 @@ function entryText(model: unknown): string {
 function isEmptyErrorAssistant(entry: { kind: string; model?: unknown }): boolean {
   if (entry.kind !== "pi.assistant" || !Array.isArray(entry.model) || entry.model.length === 0) return false;
   return entry.model.every((message) => (message as { stopReason?: unknown }).stopReason === "error") && !entryText(entry.model);
+}
+
+/** 判断 pi.assistant entry 是否为纯 `[潜水]` 静音轮（无 toolCall 块且去空白后文本恰好为 `[潜水]`）。 */
+function isPureSilentAssistant(entry: { kind: string; model?: unknown }): boolean {
+  if (entry.kind !== "pi.assistant" || !Array.isArray(entry.model) || entry.model.length === 0) return false;
+  for (const message of entry.model) {
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    if (content.some((block) => (block as { type?: unknown } | undefined)?.type === "toolCall")) return false;
+  }
+  return entryText(entry.model).trim() === "[潜水]";
 }
 
 export interface MemoryTranscript {

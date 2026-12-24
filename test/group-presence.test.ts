@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGroupPresenceTracker, formatGroupPresenceStatus } from "../src/channel/group-presence.ts";
 import { renderMessageList } from "../src/channel/model-input.ts";
-import { appendGroupSelfGateHint, applyGroupInjectionGuard, renderBrowseOpportunity } from "../src/qq/round-input.ts";
+import { appendGroupSelfGateHint, applyGroupInjectionGuard, renderBrowseOpportunity, renderOpenQuotedText } from "../src/qq/round-input.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import {
@@ -92,17 +92,26 @@ test("style-replay 新链路辅助函数：识别 [潜水]、react 计入 spokeC
   const collector = createReplayRoundCollector();
   collector.onReact("赞");
   const reacted = collector.drain();
-  assert.equal(reacted.spokeCount, 1);
+  assert.equal(reacted.spokeCount, 0, "react 不得混入 spokeCount（防虚高 multiMsgRatio）");
   assert.equal(reacted.reactedCount, 1);
 
   const beats = buildReplayBeatsFromChatlog(
     [
       { at: 1_000, chat: "qq:group:659976571", from: "1", nickname: "甲", text: "今天好冷", kind: "in", msgId: "1" },
-      { at: 200_000, chat: "qq:group:659976571", from: "2", nickname: "乙", text: "吃火锅去", kind: "in", msgId: "2" },
+      { at: 2_000, chat: "qq:group:659976571", from: "2", nickname: "乙", text: "确实", kind: "in", msgId: "2", quotedMsgId: "1" },
+      { at: 3_000, chat: "qq:group:659976571", from: "1", nickname: "甲", text: "走吃火锅", kind: "in", msgId: "3", quotedMsgId: "2" },
+      { at: 200_000, chat: "qq:group:659976571", from: "2", nickname: "乙", text: "吃火锅去", kind: "in", msgId: "4" },
     ],
     { gapMs: 120_000 },
   );
   assert.equal(beats.length, 2);
+  assert.equal(beats[0]!.messages[1]!.quoted?.id, "1");
+  assert.equal(beats[0]!.messages[1]!.quoted?.userId, "1");
+  assert.deepEqual(beats[0]!.messages[1]!.replyIds, ["1"]);
+  const quotedText = renderOpenQuotedText(beats[0]!.messages, messages);
+  assert.ok(quotedText.includes("[m:1]") && quotedText.includes("[m:2]"), `两处引用不得被 undefined 去重丢弃：${quotedText}`);
+  assert.ok(!quotedText.includes("undefined"), quotedText);
+  assert.ok(messages["group_self_gate_hint"]?.includes("不值得插话（如别人一对一对话"), "group_self_gate_hint 应为升级后的两点式文案");
 
   const group = evaluateStyleGroup([], undefined, "qq:group:659976571", "鲸鱼娘", { roundSpokeCounts: [1] });
   const report = renderReplayReport({

@@ -1129,9 +1129,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       await drainLoop();
 
-      if (isGroup && (roundKind === "ambient" || roundKind === "answer")) {
+      if (isGroup && roundKind !== "worker") {
         const reactedInRound = ledgerOf(convKey).lastReact !== reactBefore;
-        presenceTracker.recordOutcome(chatKey, totalSayCount > 0 || reactedInRound);
+        const spoke = spokenTexts.length > 0 || reactedInRound;
+        if (roundKind === "ambient" || roundKind === "answer" || spoke) {
+          presenceTracker.recordOutcome(chatKey, spoke);
+        }
       }
 
       const spent = await fish.harness.snapshot(UsageDoc, conv.id, ctx);

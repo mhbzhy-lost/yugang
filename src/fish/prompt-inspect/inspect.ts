@@ -27,12 +27,14 @@ import {
 import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
 import { isPrivateChatKey } from "../../channel/address.ts";
 import { withContext } from "../../channel/debounce.ts";
+import { formatGroupPresenceStatus } from "../../channel/group-presence.ts";
 import type { EngagementMode } from "../../fish-config.ts";
 import { openFish, DEFAULT_PERSONA, type ModelRef } from "../../harness.ts";
 import { privateMemoryKeyOf } from "../../memory/scope.ts";
 import { PROMPT_ROOT } from "../../paths.ts";
 import {
   appendConditionalRoundHints,
+  appendGroupSelfGateHint,
   applyGroupInjectionGuard,
   assembleRoundContent,
   prependRoundTimeHint,
@@ -479,7 +481,13 @@ export async function inspectInitialSessionPrompt(
           },
         },
       ];
-      const listText = renderOpenMessageList(items, messages, masterOf, watchedOf);
+      const listText = renderOpenMessageList(items, messages, masterOf, watchedOf, {
+        referenceNow: nowTs,
+        groupWindow: {
+          persona: effectivePersona,
+          status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
+        },
+      });
       const quotedText = renderOpenQuotedText(items, messages);
       baseUserText = [listText, quotedText].filter((s) => s.length > 0).join("\n\n");
     } else if (round === "browse") {
@@ -512,6 +520,11 @@ export async function inspectInitialSessionPrompt(
         messages,
         master: master ?? undefined,
         watched: watchedOf,
+        now: nowTs,
+        groupWindow: {
+          persona: effectivePersona,
+          status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }, { mentionsBot: true }),
+        },
       }).content;
     }
 
@@ -549,13 +562,16 @@ export async function inspectInitialSessionPrompt(
       nowTs,
     );
     const hintedUserText = appendConditionalRoundHints(timedUserText, { messages });
+    const selfGatedUserText = kind === "group" && round === "shard"
+      ? appendGroupSelfGateHint(hintedUserText, messages)
+      : hintedUserText;
     const userText = kind === "group"
-      ? applyGroupInjectionGuard(hintedUserText, {
+      ? applyGroupInjectionGuard(selfGatedUserText, {
           messages,
           persona: effectivePersona,
           nonce: "insp",
         })
-      : hintedUserText;
+      : selfGatedUserText;
 
     const submission = await conv.submit({ type: "input", content: userText }, ctx);
     await submission.wait(ctx);

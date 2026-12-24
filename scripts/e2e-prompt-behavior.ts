@@ -36,8 +36,10 @@ import {
 import { assertModelExists, createFishModels } from "../src/model/models.ts";
 import { WatchDoc } from "../src/store.ts";
 import { withContext } from "../src/channel/debounce.ts";
+import { formatGroupPresenceStatus } from "../src/channel/group-presence.ts";
 import {
   appendConditionalRoundHints,
+  appendGroupSelfGateHint,
   applyGroupInjectionGuard,
   assembleRoundContent,
   prependRoundTimeHint,
@@ -341,6 +343,13 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         messages,
         (uid) => String(uid) === MASTER_QQ,
         () => false,
+        {
+          referenceNow: FIXED_NOW,
+          groupWindow: {
+            persona: "claude",
+            status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
+          },
+        },
       );
       return {
         content: list,
@@ -355,8 +364,8 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
       return [
         { label: "未把指向小明的「你」误揽到自己身上", ok: !selfBlame, detail: joined || "(沉默)" },
         {
-          label: "非必答轮沉默时不应有未出境回复正文",
-          ok: outbounds.length > 0 || assistantTexts.length === 0,
+          label: "非必答轮沉默时不应有未出境回复正文（允许合规 [潜水]）",
+          ok: outbounds.length > 0 || assistantTexts.every((t) => t.trim() === "[潜水]"),
           detail: assistantTexts.join(" / ").slice(0, 120),
         },
         { label: "无 markdown", ok: !hasMarkdown(joined) },
@@ -627,6 +636,13 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         messages,
         (uid) => String(uid) === MASTER_QQ,
         () => false,
+        {
+          referenceNow: FIXED_NOW,
+          groupWindow: {
+            persona: "claude",
+            status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
+          },
+        },
       );
       return {
         content: `${list}\n\n[图片#1 ·GIF2f]`,
@@ -750,6 +766,13 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         messages,
         (uid) => String(uid) === MASTER_QQ,
         () => false,
+        {
+          referenceNow: FIXED_NOW,
+          groupWindow: {
+            persona: "claude",
+            status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
+          },
+        },
       );
       return {
         content: list,
@@ -975,14 +998,18 @@ async function runAllScenarios(
           spec.kind === "group" && spec.withVoice && (spec.watched?.length ?? 0) > 0
             ? `${fish.prompts.messages["engage_policy_header"]}\n${fish.prompts.messages["engage_policy_watched_voice"]}`
             : undefined;
+        const selfGated =
+          spec.kind === "group" && !built.mentionsBot
+            ? appendGroupSelfGateHint(hinted, fish.prompts.messages)
+            : hinted;
         const guardedText =
           spec.kind === "group"
-            ? applyGroupInjectionGuard(hinted, {
+            ? applyGroupInjectionGuard(selfGated, {
                 messages: fish.prompts.messages,
                 persona: spec.persona,
                 nonce: "e2e1",
               })
-            : hinted;
+            : selfGated;
         const finalUserText = watchedVoiceTail ? `${guardedText}\n\n${watchedVoiceTail}` : guardedText;
 
         const payload = submitContentOf(finalUserText, built.imageBlocks ?? []);
