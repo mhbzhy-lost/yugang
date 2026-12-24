@@ -1,7 +1,7 @@
 # IT bed 测试设施（scripts/itbed/）
 
 本地集成测试环境（IT bed）的脚本与设施，计划见 `docs/plans/2026-11-03-itbed.md`。
-当前进度：parity 清单与校验、faux NapCat / 60s / B 站、sandbox 启动器、确定性 faux 模型和场景驱动器均已接通；场景入口为 `npm run itbed:self-test`、`npm run itbed:smoke`、`npm run itbed:all`。
+当前进度：parity 清单与校验、faux NapCat / 60s / B 站 / ComfyUI / local-draw-llm、sandbox 启动器、确定性 faux 模型、控制面与统一离线回放入口 `scripts/itbed/replay.ts` 均已接通；入口为 `npm run replay`、`npm run style:replay`、`npm run itbed:self-test`、`npm run itbed:smoke`、`npm run itbed:all`（详见 `.agents/skills/offline-replay/SKILL.md`）。
 
 ---
 

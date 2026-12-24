@@ -105,7 +105,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 症状 | 先看一眼 | 详见 |
 |---|---|---|
 | 群里彻底没反应；`probe` 超时；日志无新 `[fish] gate` | 宿主 `nc -z 127.0.0.1 3001`、`pgrep -x QQ` | `references/troubleshooting.md` §1；QQ 起不来 / NapCat 不注入 / 登录态失效 → `mac-qq-napcat` skill |
-| 有消息进来但不回 / 话少 / 答非所问 / 回得快或慢 | `[fish] gate … -> skip:` / `enter:`、`自由拍 … 提交`、`这一轮没答上来`、`零出口轮`（外置 planner 已退役，自由拍由主模型单跳自判 `[潜水]`） | `references/troubleshooting.md` §2；风格观测/回放 → `npm run style:eval` / `npm run style:replay` |
+| 有消息进来但不回 / 话少 / 答非所问 / 回得快或慢 | `[fish] gate … -> skip:` / `enter:`、`自由拍 … 提交`、`这一轮没答上来`、`零出口轮`（外置 planner 已退役，自由拍由主模型单跳自判 `[潜水]`） | `references/troubleshooting.md` §2；风格观测/回放 → `npm run style:eval` / `npm run replay -- chatlog`（详见 `yugang-offline-replay` skill） |
 | 模型报错、`ping` 失败、额度 / 余额 | `fish.sh ping`、`fish.sh quota`、`npm run creds show` | `references/troubleshooting.md` §3 |
 | 语音没声音 | `voices` 配置、`[鱼缸] 语音合成失败` | `references/troubleshooting.md` §4 |
 | 视频看不了 / 合并转发不展开 / 新闻没发 / 表情包导不进 | 工具错误码 + 对应日志行 | `references/troubleshooting.md` §5 |
@@ -113,7 +113,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 表情包召回率 / 发图率 / 打标质量 | — | `yugang-meme-eval` skill |
 | 梗百科召回 / 预匹配误报 / `slang_lookup` 漏召 | — | `yugang-slang-eval` skill |
 | 人格背景词条（`lore.md` / `[人设参考]`）召回率 / 误触 / 向量覆盖 | — | `yugang-lore-eval` skill |
-| 鱼该接话时不出声 / 不该插话时乱接 / 风格与潜水率回放 | 外置 `planner` / `fish.sh planner` 已退役，改为单跳群聊窗口 + 主模型自判 `[潜水]` | `npm run style:eval` / `npm run style:replay`（`prompt/personas/<名>/engage.md` 开口分寸） |
+| 鱼该接话时不出声 / 不该插话时乱接 / 风格与潜水率回放 | 外置 `planner` / `fish.sh planner` 已退役，改为单跳群聊窗口 + 主模型自判 `[潜水]` | `npm run style:eval` / `npm run replay -- chatlog`（`yugang-offline-replay` skill） |
 
 ## Common Mistakes
 
