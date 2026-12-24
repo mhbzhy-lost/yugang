@@ -715,7 +715,16 @@ async function runReplay(args: ReplayArgs): Promise<number> {
 
       const hint = detectStyleHint(ledger, beat.at, { allowSignatureTokens: allow });
       const styleLine = hint ? renderStyleHint(hint, messages) : undefined;
-      const rhythmLines = renderRhythmHints(detectRhythmHints(ledger, beat.at, { allowSignatureTokens: allow }), messages);
+      const rhythmLines = renderRhythmHints(detectRhythmHints(ledger, beat.at, {
+        allowSignatureTokens: allow,
+        ...(profile ? {
+          targets: {
+            tinyRatio: profile.tinyRatio,
+            shortRatio: profile.shortRatio,
+            multiMsgRatio: profile.multiMsgRatio,
+          },
+        } : {}),
+      }), messages);
       const tailHeader = messages["engage_policy_header"] ?? "";
       let styleTail = appendHostTailLine(undefined, styleLine, tailHeader);
       for (const line of rhythmLines) styleTail = appendHostTailLine(styleTail, line, tailHeader);

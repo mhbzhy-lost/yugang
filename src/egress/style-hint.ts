@@ -64,6 +64,67 @@ export interface StyleHintOptions {
    * 缺省空数组 = 行为与接入前完全一致。
    */
   readonly allowSignatureTokens?: readonly string[];
+  /**
+   * PRD 节奏目标占比（[0, 1]）：仅 `detectRhythmHints` 使用。未传整体时走 DEFAULT_RHYTHM_TARGETS；
+   * 传入后按字段取值，`undefined` 或 `<= 0` 的池子关闭。
+   */
+  readonly targets?: StyleRhythmTargets;
+  /** PRD 抽签随机源，缺省 `Math.random`（仅供单测确定性注入）。 */
+  readonly rng?: () => number;
+}
+
+export interface StyleRhythmTargets {
+  /** ≤5 码点的极短句占比目标。 */
+  readonly tinyRatio?: number;
+  /** ≤10 码点的短句占比目标。 */
+  readonly shortRatio?: number;
+  /** 同拍拆发 ≥2 条的轮次占比目标。 */
+  readonly multiMsgRatio?: number;
+}
+
+/** 未接入人格目标时的缺省占比（与 style-eval 的通用观测口径对齐）。 */
+export const DEFAULT_RHYTHM_TARGETS: StyleRhythmTargets = { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.35 };
+/** `tiny` 池的码点上限。 */
+export const RHYTHM_TINY_MAX_CODEPOINTS = 5;
+/** `short` 池的码点上限。 */
+export const RHYTHM_SHORT_MAX_CODEPOINTS = 10;
+
+const PRD_STEP_ITERATIONS = 40;
+const prdStepCache = new Map<number, number>();
+
+/** 给定步长 c 的精确期望抽数 E[N] = 1 + Σ_{n≥2} Π_{j=1}^{n-1} (1 - min(1, j·c))。 */
+function prdExpectedDraws(c: number): number {
+  if (!(c > 0)) return Infinity;
+  let expect = 1;
+  let survive = 1;
+  const maxN = Math.ceil(1 / c) + 1;
+  for (let n = 2; n <= maxN; n++) {
+    survive *= 1 - Math.min(1, (n - 1) * c);
+    if (survive <= 0) break;
+    expect += survive;
+  }
+  return expect;
+}
+
+/**
+ * 求解 PRD 步长：对目标占比 p ∈ (0, 1) 二分出唯一 c ∈ (0, 1]，使期望占比 1 / E[N(c)] = p。
+ * E[N] 随 c 单调递减，故解唯一；p <= 0 返回 0（池子关闭），p >= 1 返回 1（每次必中）。结果按 p 缓存。
+ */
+export function solvePrdStep(target: number): number {
+  if (!(target > 0)) return 0;
+  if (target >= 1) return 1;
+  const cached = prdStepCache.get(target);
+  if (cached !== undefined) return cached;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < PRD_STEP_ITERATIONS; i++) {
+    const mid = (lo + hi) / 2;
+    if (1 / prdExpectedDraws(mid) < target) lo = mid;
+    else hi = mid;
+  }
+  const step = hi;
+  prdStepCache.set(target, step);
+  return step;
 }
 
 /** 仅统计最近 2 小时内的常规出站，隔半天新开话题不误触发。 */
@@ -451,10 +512,21 @@ function groupIntoBeats(eligibleNewestFirst: readonly LedgerEntry[]): LedgerEntr
   return beats;
 }
 
+/** 从最新一条往旧数，遇到第一条谓词为真之前的条数（无命中则为全部条数）。 */
+function countSinceLastHit<T>(itemsNewestFirst: readonly T[], hit: (item: T) => boolean): number {
+  for (let i = 0; i < itemsNewestFirst.length; i++) {
+    if (hit(itemsNewestFirst[i]!)) return i;
+  }
+  return itemsNewestFirst.length;
+}
+
 /**
  * 纯本地零成本节奏纠偏（每拍最多 2 条：至多 1 条招牌词抑制 + 至多 1 条长短/拆条节奏）：
  * - 招牌词：最近 2 条合格出站均命中 allowSignatureTokens → style_hint_signature；
- * - 节奏：按相邻 <= 15s 聚合成拍，针对连续单条中长句锁死在 burst 与 tiny/short 间按窗口拍数奇偶交替。
+ * - 节奏（PRD 抽卡软保底）：tiny（≤5 码点）/ short（≤10 码点）/ burst（同拍 ≥2 条）三个独立卡池，
+ *   各按自上次命中以来累计的条数（拍数）k 以概率 min(1, c·(k+1)) 抽签，步长 c = solvePrdStep(占比目标)，
+ *   使长期期望占比对齐人格 engage.md 目标；7–10 字只清零 kShort、不清零 kTiny，≤5 字同时清零两者。
+ *   多池同时命中按稀有度 tiny > short > burst 只出 1 条。
  */
 export function detectRhythmHints(
   recent: readonly LedgerEntry[],
@@ -481,23 +553,28 @@ export function detectRhythmHints(
     }
   }
 
-  const beats = groupIntoBeats(eligible);
-  const totalBeatsInWindow = groupIntoBeats(allEligible).length;
-  const lens = eligible.map((entry) => codePointsOf(entry.text.trim()).length);
-  const last3SingleBeat = beats.length >= 3 && beats.slice(0, 3).every((beat) => beat.length === 1);
-  const last2Over16 = lens.length >= 2 && lens[0]! > 16 && lens[1]! > 16;
-  const last3Over20 = lens.length >= 3 && lens[0]! > 20 && lens[1]! > 20 && lens[2]! > 20;
-  const last4NoShort = lens.length >= 4 && lens.slice(0, 4).every((len) => len > 10);
-  const last2Over24 = lens.length >= 2 && lens[0]! > 24 && lens[1]! > 24;
-  // 连续 3 拍单条且偏长时严格按 tiny → burst → short 三态轮换，避免任何分支连续 2 拍卡死。
-  const rotation: readonly StyleRhythmHintCode[] = ["style_hint_tiny", "style_hint_burst", "style_hint_short"];
+  const targets = options.targets ?? DEFAULT_RHYTHM_TARGETS;
+  const rng = options.rng ?? Math.random;
+  const lenOf = (entry: LedgerEntry): number => codePointsOf(entry.text.trim()).length;
+  const pity = (ratio: number | undefined, misses: number): number | undefined => {
+    const step = solvePrdStep(ratio ?? 0);
+    return step > 0 ? Math.min(1, step * (misses + 1)) : undefined;
+  };
 
-  if (last3SingleBeat && eligible.length >= 3 && last2Over16) {
-    hints.push({ code: rotation[totalBeatsInWindow % rotation.length]! });
-  } else if (last3Over20 && last4NoShort) {
-    hints.push({ code: "style_hint_tiny" });
-  } else if (last2Over24) {
-    hints.push({ code: "style_hint_short" });
+  const kTiny = countSinceLastHit(allEligible, (entry) => lenOf(entry) <= RHYTHM_TINY_MAX_CODEPOINTS);
+  const kShort = countSinceLastHit(allEligible, (entry) => lenOf(entry) <= RHYTHM_SHORT_MAX_CODEPOINTS);
+  const kBurst = countSinceLastHit(groupIntoBeats(allEligible), (beat) => beat.length >= 2);
+  // 稀有度优先级：tiny > short > burst。
+  const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
+    ["style_hint_tiny", pity(targets.tinyRatio, kTiny)],
+    ["style_hint_short", pity(targets.shortRatio, kShort)],
+    ["style_hint_burst", pity(targets.multiMsgRatio, kBurst)],
+  ];
+  for (const [code, prob] of pools) {
+    if (prob !== undefined && rng() < prob) {
+      hints.push({ code });
+      break;
+    }
   }
 
   return hints;

@@ -25,7 +25,7 @@ import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { ledgerOf, recordMemeDryHint } from "../egress/ledger.ts";
 import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
-import { personaSignatureTokensOf, renderTemplate } from "../prompt/index.ts";
+import { personaSignatureTokensOf, personaStyleProfileOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
   MEMORY_INBOUND_KIND,
@@ -1346,8 +1346,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ? detectStyleHint(recentLedger, now, { allowSignatureTokens })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
+      const styleProfile = isGroupChatKey(anchor.chatKey)
+        ? personaStyleProfileOf(fish.prompts, personaOf(mappingKeys.get(String(conv.id)) ?? anchor.chatKey))
+        : undefined;
       const rhythmLines = isGroupChatKey(anchor.chatKey)
-        ? renderRhythmHints(detectRhythmHints(recentLedger, now, { allowSignatureTokens }), fish.prompts.messages)
+        ? renderRhythmHints(detectRhythmHints(recentLedger, now, {
+          allowSignatureTokens,
+          ...(styleProfile ? {
+            targets: {
+              tinyRatio: styleProfile.tinyRatio,
+              shortRatio: styleProfile.shortRatio,
+              multiMsgRatio: styleProfile.multiMsgRatio,
+            },
+          } : {}),
+        }), fish.prompts.messages)
         : [];
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
@@ -1557,8 +1569,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ? detectStyleHint(recentLedger, now, { allowSignatureTokens })
         : null;
       const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
+      const styleProfile = isGroupChatKey(chatKey)
+        ? personaStyleProfileOf(fish.prompts, personaOf(mappingKeys.get(String(conv.id)) ?? chatKey))
+        : undefined;
       const rhythmLines = isGroupChatKey(chatKey)
-        ? renderRhythmHints(detectRhythmHints(recentLedger, now, { allowSignatureTokens }), fish.prompts.messages)
+        ? renderRhythmHints(detectRhythmHints(recentLedger, now, {
+          allowSignatureTokens,
+          ...(styleProfile ? {
+            targets: {
+              tinyRatio: styleProfile.tinyRatio,
+              shortRatio: styleProfile.shortRatio,
+              multiMsgRatio: styleProfile.multiMsgRatio,
+            },
+          } : {}),
+        }), fish.prompts.messages)
         : [];
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);

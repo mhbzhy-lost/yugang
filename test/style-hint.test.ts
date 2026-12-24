@@ -21,6 +21,7 @@ import {
   renderRhythmHints,
   renderStyleHint,
   renderWatchedVoiceHint,
+  solvePrdStep,
   shouldHintMasterVoice,
   shouldHintMemeDry,
   shouldHintWatchedVoice,
@@ -842,101 +843,94 @@ test("appendHostTailLine：合并单段无空行、自动补 header、空行/空
   assert.equal(appendHostTailLine("原有", "补充", ""), "原有");
 });
 
-test("detectRhythmHints 与 renderRhythmHints：招牌词抑制、长句→tiny/short、连续单条→burst 交替、同拍拆条重置且最多 2 行", () => {
+test("detectRhythmHints 与 renderRhythmHints：招牌词抑制", () => {
   const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
   const allow = ["喵", "～", "嘿嘿"];
 
   // 1. 招牌词：仅 1 条命中不触发，连续 2 条命中合并去重列出
-  assert.deepEqual(detectRhythmHints([entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow }), []);
-  assert.deepEqual(detectRhythmHints([entry("普通一句", 30_000), entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow }), []);
+  assert.deepEqual(detectRhythmHints([entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }), []);
+  assert.deepEqual(detectRhythmHints([entry("普通一句", 30_000), entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }), []);
   const sigOnly = detectRhythmHints(
     [entry("好耶~", 40_000), entry("嘿嘿喵", 10_000)],
     NOW,
-    { allowSignatureTokens: allow },
+    { allowSignatureTokens: allow, rng: () => 1 },
   );
   assert.deepEqual(sigOnly, [{ code: "style_hint_signature", tokens: ["喵", "嘿嘿", "～"] }]);
   const renderedSig = renderRhythmHints(sigOnly, realMessages);
   assert.equal(renderedSig.length, 1);
   assert.ok(renderedSig[0]!.includes("喵、嘿嘿、～"), renderedSig[0]);
 
-  // 2. 连续单条且偏长：严格按 tiny → burst → short 三态轮换，不会连两拍卡死在同一提示（满 8 条后仍轮换）
+});
+
+test("detectRhythmHints：PRD 三独立卡池、稀有度优先级与硬保底", () => {
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  const allow = ["喵", "～", "嘿嘿"];
   const longText = "我刚刚看了一下这段代码感觉整体思路还挺清晰的不过细节还能再压短";
-  const fourLong = [
-    entry(longText, 240_000),
-    entry(longText, 180_000),
-    entry(longText, 120_000),
-    entry(longText, 60_000),
-  ];
-  const r4 = detectRhythmHints(fourLong, NOW);
-  assert.deepEqual(r4, [{ code: "style_hint_burst" }]);
-  const fiveLong = [...fourLong, entry(longText, 30_000)];
-  const r5 = detectRhythmHints(fiveLong, NOW);
-  assert.deepEqual(r5, [{ code: "style_hint_short" }]);
-  const sixLong = [...fiveLong, entry(longText, 10_000)];
-  const r6 = detectRhythmHints(sixLong, NOW);
-  assert.deepEqual(r6, [{ code: "style_hint_tiny" }]);
-  // 饱和到 8 条以上依然三态轮换且绝不连续两拍重复
-  const seqCodes: string[] = [];
-  for (let k = 8; k <= 13; k++) {
-    const arr = Array.from({ length: k }, (_, i) => entry(longText, (k - i) * 30_000));
-    const code = detectRhythmHints(arr, NOW)[0]?.code;
-    assert.ok(code, `k=${k} 应有节奏提示`);
-    seqCodes.push(code);
+
+  // 零出站不触发
+  assert.deepEqual(detectRhythmHints([], NOW, { rng: () => 0 }), []);
+
+  // solvePrdStep：精确期望 1/E[N] 收敛到目标（误差 < 1e-4），边界值与缓存
+  for (const target of [0.07, 0.25, 0.4]) {
+    const c = solvePrdStep(target);
+    assert.ok(c > 0 && c <= 1, `c=${c}`);
+    let expect = 1;
+    let survive = 1;
+    for (let n = 2; n <= Math.ceil(1 / c) + 1; n++) {
+      survive *= 1 - Math.min(1, (n - 1) * c);
+      if (survive <= 0) break;
+      expect += survive;
+    }
+    assert.ok(Math.abs(1 / expect - target) < 1e-4, `target=${target} 实得 ${1 / expect}`);
+    assert.equal(solvePrdStep(target), c);
   }
-  for (let i = 1; i < seqCodes.length; i++) {
-    assert.notEqual(seqCodes[i], seqCodes[i - 1], `不得连续两拍卡死在 ${seqCodes[i]}`);
+  assert.equal(solvePrdStep(0), 0);
+  assert.equal(solvePrdStep(-1), 0);
+  assert.equal(solvePrdStep(1), 1);
+
+  // 稀有度优先级：rng=0 时三池同时命中只出 tiny
+  const fourLong = [240_000, 180_000, 120_000, 60_000].map((at) => entry(longText, at));
+  assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0 }), [{ code: "style_hint_tiny" }]);
+  assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0, targets: { shortRatio: 0.25, multiMsgRatio: 0.35 } }), [{ code: "style_hint_short" }]);
+  assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0, targets: { multiMsgRatio: 0.35 } }), [{ code: "style_hint_burst" }]);
+  assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0, targets: {} }), []);
+  assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0, targets: { tinyRatio: 0, shortRatio: 0.25 } }), [{ code: "style_hint_short" }]);
+
+  // tiny 不被 7–10 字饿死：连续 7 字只清零 kShort，kTiny 累积到硬保底必出 tiny
+  const seven = "这句刚好七个字";
+  assert.equal([...seven].length, 7);
+  const hardPity = Math.ceil(1 / solvePrdStep(0.07));
+  let tinyAt = -1;
+  for (let k = 1; k <= hardPity; k++) {
+    // 间隔 30s（> 15s 拆条窗口），确保全部 136 条都留在 2 小时统计窗口内。
+    const arr = Array.from({ length: k }, (_, i) => entry(seven, 30_000 * (k - i)));
+    const codes = detectRhythmHints(arr, NOW, { rng: () => 0.9999, targets: { tinyRatio: 0.07 } });
+    if (codes.length > 0) {
+      assert.deepEqual(codes, [{ code: "style_hint_tiny" }]);
+      tinyAt = k;
+      break;
+    }
   }
-  assert.deepEqual(new Set(seqCodes), new Set(["style_hint_tiny", "style_hint_burst", "style_hint_short"]));
+  assert.equal(tinyAt, hardPity - 1, "kTiny = ceil(1/c) - 1 时概率达到 1 触发硬保底");
+  // ≤5 字同时清零两池
+  assert.deepEqual(detectRhythmHints([entry(seven, 60_000), entry("嗯", 10_000)], NOW, { rng: () => 0.9999, targets: { tinyRatio: 0.07 } }), []);
 
-  // 3. 近 4 条含 1 条短句，但最近 2 条均 > 24 字且连单条 → 仍按三态轮换
-  const mediumLong = "这段话差不多有二十七个字左右用来触发短句提醒吧哈哈";
-  const withShort = [
-    entry("嗯行", 240_000),
-    entry(mediumLong, 180_000),
-    entry(mediumLong, 120_000),
-    entry(mediumLong, 60_000),
-  ];
-  assert.deepEqual(detectRhythmHints(withShort, NOW), [{ code: "style_hint_burst" }]);
-  assert.deepEqual(detectRhythmHints([...withShort, entry(mediumLong, 10_000)], NOW), [{ code: "style_hint_short" }]);
+  // 拆条池：最近一拍拆条清零 kBurst（概率降回 c），单条连拍后概率升至 2c
+  const split = [entry(longText, 60_000), entry(longText, 50_000)];
+  const burstMidRng = solvePrdStep(0.35) * 1.5;
+  assert.deepEqual(detectRhythmHints(split, NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), []);
+  assert.deepEqual(detectRhythmHints([...split, entry(longText, 10_000)], NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), [{ code: "style_hint_burst" }]);
 
-  // 4. 3 拍单条且最近 2 条 > 16（<= 24）：不再卡死在 burst，而是三态轮换
-  const mid18 = "这个东西看着确实还挺不错的值得试一下";
-  const mid3 = [entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
-  const midSeq = [
-    detectRhythmHints(mid3, NOW)[0]?.code,
-    detectRhythmHints([...mid3, entry(mid18, 5_000)], NOW)[0]?.code, // 注意 5s 会并入同拍，拉开到 30s
-  ];
-  void midSeq;
-  const mid4 = [entry(mid18, 180_000), entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
-  const mid5 = [entry(mid18, 240_000), entry(mid18, 180_000), entry(mid18, 120_000), entry(mid18, 60_000), entry(mid18, 10_000)];
-  assert.deepEqual(
-    [detectRhythmHints(mid3, NOW)[0]?.code, detectRhythmHints(mid4, NOW)[0]?.code, detectRhythmHints(mid5, NOW)[0]?.code],
-    ["style_hint_tiny", "style_hint_burst", "style_hint_short"],
-  );
-
-  // 5. 同拍 15s 内连发两条算拆条 → 不再满足 last3SingleBeat，仍可单独触发 tiny/short
-  const splitBurst = [
-    entry("嗯", 240_000),
-    entry(mid18, 120_000),
-    entry(mid18, 10_000),
-    entry(mid18, 5_000),
-  ];
-  assert.deepEqual(detectRhythmHints(splitBurst, NOW), []);
-
-  // 6. 上限 2 行（1 招牌词 + 1 节奏），且拼入 [群聊旁听状态] 后被 stripHostRecallTail 整段剥离
-  const both = detectRhythmHints(
-    [
-      entry(`${longText}喵`, 240_000),
-      entry(`${longText}喵`, 180_000),
-      entry(`${longText}喵`, 120_000),
-      entry(`${longText}喵`, 60_000),
-    ],
-    NOW,
-    { allowSignatureTokens: allow },
-  );
-  assert.equal(both.length, 2);
+  // 招牌词 + PRD 至多 2 行，且拼入 [群聊旁听状态] 后被 stripHostRecallTail 整段剥离
+  assert.deepEqual(detectRhythmHints([entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }), []);
+  const both = detectRhythmHints([entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)], NOW, {
+    allowSignatureTokens: allow,
+    rng: () => 0,
+  });
+  assert.deepEqual(both, [{ code: "style_hint_signature", tokens: ["喵"] }, { code: "style_hint_tiny" }]);
   const renderedBoth = renderRhythmHints(both, realMessages);
   assert.equal(renderedBoth.length, 2);
+  assert.ok(renderedBoth[0]!.includes("喵"), renderedBoth[0]);
   let tail: string | undefined;
   for (const line of renderedBoth) tail = appendHostTailLine(tail, line, realMessages["engage_policy_header"] ?? "[群聊旁听状态]");
   assert.equal(
