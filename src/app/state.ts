@@ -44,6 +44,7 @@ import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
 import type { Fish } from "../harness.ts";
 import { createGroupMemberMetaCache } from "../qq/group-member-meta.ts";
 import { OneBot } from "../qq/onebot.ts";
+import { resolveReplayLoopbackAssetOrigin } from "../qq/inbound-media.ts";
 import {
   baseChatKey,
   formatChatKey,
@@ -486,6 +487,8 @@ const eventLog = createEventLog(EVENTS_DIR, config.groups.length > 0 ? new Set(c
 const recallTombstones = createRecallTombstones(RECALL_TOMBSTONES_DIR);
 
 export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.mediaRoot, {
+  // 离线回放专用：仅 YUGANG_REPLAY=1 且非容器、onebotUrl 为 ws://127.0.0.1:<port> 时放行 faux 环回图源；生产恒 undefined
+  replayAssetOrigin: resolveReplayLoopbackAssetOrigin(config.onebotUrl),
   sandboxRoot: config.sandboxRoot,
   videoRoot: INBOUND_VIDEO_ROOT,
   videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),

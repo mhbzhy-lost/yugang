@@ -92,6 +92,9 @@ export interface Scenario {
   groups?: string[];
   masterQq?: string;
   timeoutMs?: number;
+  /** 表情包库源目录 / faux 注入图源目录（相对路径相对 REPO_ROOT 解析）；CLI 同名选项覆盖。 */
+  memesDir?: string;
+  assetsDir?: string;
   configOverride: Record<string, unknown>;
   steps: ScenarioStep[];
   expects: ExpectSpec[];
@@ -152,6 +155,14 @@ export function parseScenario(raw: unknown, source: string): Scenario {
     masterQq = raw["masterQq"].trim();
   }
   const timeoutMs = intField(raw, "timeoutMs", 1000, where);
+  const dirField = (key: "memesDir" | "assetsDir"): string | undefined => {
+    const value = raw[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || !value.trim()) throw new Error(`${where}：${key} 须为非空字符串`);
+    return resolve(REPO_ROOT, value.trim());
+  };
+  const memesDir = dirField("memesDir");
+  const assetsDir = dirField("assetsDir");
 
   const stepsRaw = raw["steps"] ?? [];
   if (!Array.isArray(stepsRaw)) throw new Error(`${where}：steps 须为数组`);
@@ -205,6 +216,8 @@ export function parseScenario(raw: unknown, source: string): Scenario {
     ...(groups !== undefined ? { groups } : {}),
     ...(masterQq !== undefined ? { masterQq } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(memesDir !== undefined ? { memesDir } : {}),
+    ...(assetsDir !== undefined ? { assetsDir } : {}),
     configOverride,
     steps,
     expects,
@@ -601,6 +614,8 @@ interface ScenarioRunOptions {
   fauxDrawOverride?: boolean;
   comfyUrlOverride?: string;
   localDrawLlmUrlOverride?: string;
+  memesDirOverride?: string;
+  assetsDirOverride?: string;
   usdRate?: number;
   pricesPath?: string;
 }
@@ -699,6 +714,10 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
     }
     if (options.comfyUrlOverride) launchArgs.push("--comfy-url", options.comfyUrlOverride);
     if (options.localDrawLlmUrlOverride) launchArgs.push("--local-draw-llm-url", options.localDrawLlmUrlOverride);
+    const effMemesDir = options.memesDirOverride ?? scenario.memesDir;
+    if (effMemesDir) launchArgs.push("--memes-dir", effMemesDir);
+    const effAssetsDir = options.assetsDirOverride ?? scenario.assetsDir;
+    if (effAssetsDir) launchArgs.push("--assets-dir", effAssetsDir);
     if (scenario.groups?.length) launchArgs.push("--groups", scenario.groups.join(","));
     if (scenario.masterQq) launchArgs.push("--master-qq", scenario.masterQq);
     console.log(`[itbed-driver] 场景「${scenario.name}」（${source}）：起 launch --serve（port-base=${portBase}，sandbox=${sandboxDir}）`);
@@ -870,6 +889,8 @@ const VALUE_FLAGS = new Set([
   "--real-tools",
   "--comfy-url",
   "--local-draw-llm-url",
+  "--memes-dir",
+  "--assets-dir",
   "--usd-rate",
   "--prices",
   "--out",
@@ -1062,6 +1083,12 @@ function runSelfTest(): number {
       "冲突 toolPolicy",
     );
   });
+  check("parse: memesDir / assetsDir 相对 REPO_ROOT 解析", () => {
+    const s = parseScenario({ name: "x", memesDir: "var/media/memes", assetsDir: "/abs/assets", steps: [{ awaitMs: 10 }], expects: [] }, "a.json");
+    eq(s.memesDir, resolve(REPO_ROOT, "var/media/memes"), "memesDir 相对路径");
+    eq(s.assetsDir, "/abs/assets", "assetsDir 绝对路径");
+    throws(() => parseScenario({ name: "x", memesDir: "", steps: [] }, "a"), "memesDir", "空 memesDir");
+  });
   check("tool: kind=tool 匹配与 kind=none 不受 tool 条目影响", () => {
     const toolEntry: AttributedEntry = {
       atMs: 10,
@@ -1109,6 +1136,8 @@ function printHelp(): void {
       "  --mock-tools CSV   指定 mock 工具列表\n" +
       "  --real-tools CSV   指定 real 工具列表\n" +
       "  --faux-draw        启动本地画图 faux 侧车",
+      "  --memes-dir D      表情包库源目录（拷进 sandbox var/media/memes；覆盖 scenario.memesDir）",
+      "  --assets-dir D     faux NapCat 注入图静态目录（覆盖 scenario.assetsDir）",
   );
 }
 
@@ -1141,6 +1170,8 @@ export async function runDriverCli(argv: readonly string[]): Promise<number> {
     fauxDrawOverride: hasFlagIn(argv, "faux-draw") ? true : undefined,
     comfyUrlOverride: argValueFrom(argv, "comfy-url"),
     localDrawLlmUrlOverride: argValueFrom(argv, "local-draw-llm-url"),
+    memesDirOverride: argValueFrom(argv, "memes-dir") !== undefined ? resolve(REPO_ROOT, argValueFrom(argv, "memes-dir")!) : undefined,
+    assetsDirOverride: argValueFrom(argv, "assets-dir") !== undefined ? resolve(REPO_ROOT, argValueFrom(argv, "assets-dir")!) : undefined,
     usdRate: usdRate !== undefined && Number.isFinite(usdRate) && usdRate > 0 ? usdRate : undefined,
     pricesPath: argValueFrom(argv, "prices"),
   };

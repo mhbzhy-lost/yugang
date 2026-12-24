@@ -15,7 +15,7 @@ import { DEFAULT_LIMITS } from "../egress/policy.ts";
 import { sniffImageMagic, toJpegViaWorkerAsync, usesSips } from "../media/image-ops.ts";
 import { renderForwardAttachment, type ForwardAttachment, type ForwardChildMessage, type QuotedMessage } from "./model-input.ts";
 import { downloadQqMediaBytes } from "../media/video-download.ts";
-import { defaultLookup, fetchInbound, type DnsLookup } from "./inbound-media.ts";
+import { defaultLookup, fetchInbound, type DnsLookup, type InboundFetchOptions } from "./inbound-media.ts";
 import { formatQqFace, formatQqMface } from "../screenshot/faces.ts";
 import {
   ALBUM_MAX_PAGES,
@@ -110,6 +110,9 @@ export type {
 
 /** OneBot 客户端选项：出站配速与逐条发送回调（宿主在构造时接线）。 */
 export interface OneBotOptions {
+  /** 离线回放专用环回图源 origin（`resolveReplayLoopbackAssetOrigin` 的产物）：仅回放模式下放行 faux NapCat 的
+   *  `http://127.0.0.1:<port>/assets/<文件名>` 直链跳过公网 / DNS 守卫；未传即生产逻辑，零放宽。 */
+  replayAssetOrigin?: string;
   /** 视频只在白名单群登记；缺省不开放此入口。 */
   videoGroupAllowed?: (groupId: number) => boolean;
   /** 出站配速（秒）：同会话相邻两次**物理消息**实际发送的最小间隔（0 = 关闭）；传函数则每次现取（热加载）。
@@ -239,6 +242,7 @@ export class OneBot {
   #shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
   /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）；解析结果逐个过公网 IP 校验。 */
   #lookup: DnsLookup;
+  #replayAssetOrigin: string | undefined;
   #transcribeVoice?: OneBotOptions["transcribeVoice"];
   #voiceAsrEnabled?: () => boolean;
   #downloadRecordUrl: NonNullable<OneBotOptions["downloadRecordUrl"]>;
@@ -287,6 +291,7 @@ export class OneBot {
     this.#heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 90_000;
     this.#onReconnect = options.onReconnect;
     this.#lookup = options.lookup ?? defaultLookup;
+    this.#replayAssetOrigin = options.replayAssetOrigin;
   }
 
   get selfId(): number {
@@ -1611,7 +1616,12 @@ export class OneBot {
     try {
       const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
 
-      const bytes = await fetchInbound(url, maxBytes, this.#lookup);
+      const bytes = await fetchInbound(
+        url,
+        maxBytes,
+        this.#lookup,
+        this.#replayAssetOrigin !== undefined ? { replayAssetOrigin: this.#replayAssetOrigin } : undefined,
+      );
       if (!bytes || bytes.length === 0) return null;
 
       // 按魔数认真实格式，按真实扩展名落盘；伪装扩展名会让 look 按 MIME 表发错标数据。

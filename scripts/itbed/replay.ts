@@ -23,6 +23,7 @@ function printHelp(): void {
   --model faux|real|<provider>/<model>
   --tool-default real|mock   --mock-tools <csv>   --real-tools <csv>
   --faux-draw                --comfy-url <url>    --local-draw-llm-url <url>
+  --memes-dir <dir>          --assets-dir <dir>   （scenario JSON 可写 memesDir / assetsDir，CLI 覆盖）
   --keep-sandbox             --timeout-ms <N>     --out <report.md>`);
 }
 

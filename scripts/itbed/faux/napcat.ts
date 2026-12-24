@@ -33,6 +33,7 @@
  * 注入 API（POST /inject，JSON；驱动器 I3 消费同一契约）：
  *   {kind:"group"(缺省)|"private"|"recall", groupId?, userId?, nickname?, messageId?,
  *    text?, at?:["bot"|"all"|"QQ号"...], quote?:消息id, image?:"test.jpg", gif?:true,
+ *    imageFromLastOutbound?:true | {jpegQuality?, resize?, filename?}（取该会话鱼最近一次发出的图；可做有损 JPEG 重编码验 dHash）,
  *    card?:{title,desc,url}, forward?:[{name,text}|{name,image}|...], replyForward?:"FWD-1",
  *    segments?:[原始 OneBot 段], raw?:{完整事件透传}}
  *   快捷字段按 reply → at → image/gif → card → forward → text 顺序拼段；
@@ -47,6 +48,14 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+  extractOutboundImage,
+  normalizeImageFromLastOutbound,
+  reencodeOutboundImage,
+  sessionKeyOf,
+  type ImageFromLastOutbound,
+  type OutboundImage,
+} from "./replay-image.ts";
 
 // ── 参数（CLI > 环境变量 > 缺省）─────────────────────────────────────────────
 
@@ -151,6 +160,12 @@ const fwdStore = new Map<string, { sender: { nickname: string }[] }>(); // id �
 let messageIdSeq = 900_000_000;
 let forwardSeq = 0;
 let clientSeq = 0;
+
+/** 回放专用：会话键 → 鱼最近一次发出的出站图（内存，不落盘）。 */
+const lastOutboundImages = new Map<string, OutboundImage>();
+/** 回放专用：/inject 动态生成的资产（内存，绝不写进 --assets 源目录），/assets/<name> 优先命中。 */
+const dynamicAssets = new Map<string, { bytes: Buffer; contentType: string }>();
+let dynamicAssetSeq = 0;
 
 function rememberMessage(id: number | string, stored: StoredMessage): void {
   msgStore.set(String(id), stored);
@@ -370,6 +385,9 @@ function respondFail(client: WsClient, echo: unknown, retcode: number, message: 
 /** 鱼发来的消息段数组登记进 get_msg（sender = 鱼），回复引用它时可水合。 */
 function rememberOutgoingMessage(params: Record<string, unknown>, id: number | string): void {
   const message = params.message;
+  const sessionKey = sessionKeyOf(params);
+  const image = sessionKey ? extractOutboundImage(params) : null;
+  if (sessionKey && image) lastOutboundImages.set(sessionKey, image);
   rememberMessage(id, {
     sender: { user_id: SELF_ID, nickname: "鱼", card: "鱼" },
     message: Array.isArray(message) ? (message as OneBotSegment[]) : [{ type: "text", data: { text: String(message ?? "") } }],
@@ -465,12 +483,31 @@ interface InjectBody {
   senderTitle?: string;
   seedQuoted?: { id: string | number; userId?: number | string; nickname?: string; text: string };
   image?: string;
+  imageFromLastOutbound?: ImageFromLastOutbound;
   gif?: boolean;
   card?: { title?: string; desc?: string; url?: string };
   forward?: ({ name?: string; text?: string; image?: string; gif?: boolean; segments?: OneBotSegment[] } | OneBotSegment[])[];
   replyForward?: string;
   segments?: OneBotSegment[];
   raw?: Record<string, unknown>;
+}
+
+/** 把该会话最近一次出站图登记成动态资产并回填 body.image；该会话没有出站图返回 false（HTTP 400）。 */
+async function applyImageFromLastOutbound(body: InjectBody): Promise<boolean> {
+  if (body.imageFromLastOutbound === undefined) return true;
+  const groupId = Number(body.groupId);
+  const sessionKey =
+    body.kind === "private"
+      ? sessionKeyOf({ user_id: body.userId })
+      : sessionKeyOf({ group_id: groupId || groups.keys().next().value });
+  const last = sessionKey ? lastOutboundImages.get(sessionKey) : undefined;
+  if (!last) return false;
+  const opts = normalizeImageFromLastOutbound(body.imageFromLastOutbound);
+  const reencoded = await reencodeOutboundImage(last, opts);
+  const name = opts?.filename ?? `last-${++dynamicAssetSeq}.${reencoded.ext}`;
+  dynamicAssets.set(name, { bytes: reencoded.bytes, contentType: reencoded.contentType });
+  body.image = name;
+  return true;
 }
 
 /** 注册一个合集：节点登记进 get_forward_msg，合集 id 也登记进 get_msg（回复引用可水合）。 */
@@ -634,6 +671,12 @@ const MIME: Record<string, string> = { ".gif": "image/gif", ".jpg": "image/jpeg"
 
 function serveAsset(name: string, res: ServerResponse): boolean {
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith(".")) return false;
+  const dynamic = dynamicAssets.get(name);
+  if (dynamic) {
+    res.writeHead(200, { "Content-Type": dynamic.contentType, "Content-Length": dynamic.bytes.length });
+    res.end(dynamic.bytes);
+    return true;
+  }
   const path = join(ASSETS_DIR, name);
   if (!path.startsWith(ASSETS_DIR) || !existsSync(path) || !statSync(path).isFile()) return false;
   res.writeHead(200, { "Content-Type": MIME[name.slice(name.lastIndexOf("."))] ?? "application/octet-stream" });
@@ -659,6 +702,21 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
+/** 构造并广播注入事件，回 200；构造不出回 400。 */
+function buildAndBroadcast(body: InjectBody, res: ServerResponse): void {
+  const built = buildEvent(body);
+  if (!built) {
+    sendJson(res, 400, { ok: false, error: "构造不出消息：给 text / segments / 快捷字段至少其一" });
+    return;
+  }
+  broadcast(JSON.stringify(built.event));
+  const at = (body.at ?? []).join(",");
+  console.log(
+    `  ↳ [inject] ${body.kind ?? "group"} ${body.groupId ?? groups.keys().next().value} from ${body.nickname ?? memberName(Number(body.userId ?? DEFAULT_SENDER.userId)) ?? body.userId}${at ? ` @[${at}]` : ""} segs=${summarizeMessage(built.event.message)} → id=${built.messageId}`,
+  );
+  sendJson(res, 200, { ok: true, messageId: built.messageId, event: built.event });
+}
+
 const server: Server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", `http://127.0.0.1:${PORT}`);
   if (url.pathname === "/health") {
@@ -682,15 +740,14 @@ const server: Server = createServer((req, res) => {
           sendJson(res, 200, { ok: true, messageId: built.messageId, event: built.event });
           return;
         }
-        const built = buildEvent(body);
-        if (!built) {
-          sendJson(res, 400, { ok: false, error: "构造不出消息：给 text / segments / 快捷字段至少其一" });
-          return;
-        }
-        broadcast(JSON.stringify(built.event));
-        const at = (body.at ?? []).join(",");
-        console.log(`  ↳ [inject] ${body.kind ?? "group"} ${body.groupId ?? groups.keys().next().value} from ${body.nickname ?? memberName(Number(body.userId ?? DEFAULT_SENDER.userId)) ?? body.userId}${at ? ` @[${at}]` : ""} segs=${summarizeMessage(built.event.message)} → id=${built.messageId}`);
-        sendJson(res, 200, { ok: true, messageId: built.messageId, event: built.event });
+        return applyImageFromLastOutbound(body).then((ok) => {
+          if (!ok) {
+            sendJson(res, 400, { ok: false, error: "imageFromLastOutbound：该会话还没有鱼发出的图片" });
+            return;
+          }
+          buildAndBroadcast(body, res);
+        });
+        return;
       })
       .catch((error: unknown) => sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }));
     return;

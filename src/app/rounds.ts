@@ -1321,6 +1321,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
         matchSameSent,
       );
+      if (plan.sameSentByRef.size > 0) {
+        console.log(`[鱼缸] 同图命中 ${anchor.chatKey}（${plan.sameSentByRef.size} 张）`);
+      }
       // 视频 / 链接语境从结构化消息按到达顺序判定（背景未读 + 本组），绝不拿 roundContext.seen（渲染正文）去猜：
       // 同人先发 B 站视频、紧接着评论一句，两条紧邻才算「在聊这个视频」
       // 背景行不渲染被引正文（withContext 只给「回复了谁」标签，见 debounce.ts）：判语境前剥掉背景行的 quoted，

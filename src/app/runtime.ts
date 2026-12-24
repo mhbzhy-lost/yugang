@@ -146,7 +146,7 @@ const snapshotModule = createSnapshotModule({
 });
 runtimeRegistry.register(snapshotModule);
 
-// 前置单跳表情包反应预判与候选编号缓存（方案 3）：与记忆召回并行，冷却期零 LLM 调用、1000ms 超时不污染熔断器
+// 前置单跳表情包反应预判与候选编号缓存（方案 3）：与记忆召回并行，冷却期零 LLM 调用、2500ms 超时不污染熔断器
 const memeSuggestCache = new MemeSuggestCache();
 let cachedMemeSuggestEnricher: ReturnType<typeof createMemeSuggestEnricher> | undefined;
 runtimeRegistry.register({
@@ -163,6 +163,7 @@ runtimeRegistry.register({
       memeCooldownMs: () => Math.round(state.fishConfig().config.memeCooldownMinutes * 60_000),
       models: state.models,
       circuit: state.modelCircuit,
+      log: (msg) => console.log(`[鱼缸] ${msg}`),
       recordUsage: (chatKey, rawUsage) => {
         const u = rawUsage as Partial<SubagentUsageEntry> | undefined;
         if (!u || typeof u.input !== "number") return;

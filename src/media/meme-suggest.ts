@@ -1,7 +1,7 @@
 /**
  * 前置单跳表情包反应预判与纯内存快速候选召回（方案 3）。
  *
- * 仅在群聊非冷却轮次运行：清洗脱敏最近消息 → 关思考快模型（外层 1000ms 超时、自定义 classifyError 不污染共享熔断器）
+ * 仅在群聊非冷却轮次运行：清洗脱敏最近消息 → 关思考快模型（外层 2500ms 超时、自定义 classifyError 不污染共享熔断器）
  * 输出 1–3 个反应检索词 → 纯内存词面筛选出最多 3 张去重候选图整桶写入按群 LRU 缓存 →
  * 以「短编号 + 完整 caption」（单换行无空行）注入入站尾段，供 say_meme 零盲抽编号直发。
  */
@@ -31,7 +31,7 @@ export interface MemeSuggestCacheOptions {
 
 const DEFAULT_CACHE_TTL_MS = 10 * 60_000;
 const DEFAULT_MAX_BUCKETS = 200;
-const DEFAULT_TIMEOUT_MS = 1000;
+const DEFAULT_TIMEOUT_MS = 2500;
 const DEFAULT_MAX_QUERIES = 3;
 const DEFAULT_MAX_CANDIDATES = 3;
 const PLACEHOLDER_RE = /\[(?:图片|视频|语音|转发合集|合集#\d+)[^\]]*\]/g;
@@ -212,6 +212,8 @@ export interface MemeSuggestDeps {
   timeoutMs?: number;
   now?: () => number;
   recordUsage?: (chatKey: string, usage: unknown) => void;
+  /** 可选脱敏日志（宿主接 console.log）：只打 chatKey / 耗时 / 候选 id，绝不打群友原话。 */
+  log?: (message: string) => void;
   /** 可选注入，便于单测替换快模型调用。 */
   invokeModel?: (opts: {
     model: FallbackModelRef;
@@ -282,6 +284,9 @@ export function createMemeSuggestEnricher(
 
     const timeoutController = new AbortController();
     const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    const startedMs = now();
+    const elapsed = () => Math.max(0, now() - startedMs);
+    const log = deps.log;
     let rawOutput = "";
     try {
       const result = await runWithModelFallback(
@@ -302,7 +307,7 @@ export function createMemeSuggestEnricher(
                 : undefined;
             const aborted = err instanceof Error && err.name === "AbortError";
             const classified = classifyFallbackError(detail, status, { aborted });
-            // 旁路预判永不击穿进程级共享熔断器（保留 failover 以便在 1000ms 预算内尝试下一候选）
+            // 旁路预判永不击穿进程级共享熔断器（保留 failover 以便在超时预算内尝试下一候选）
             return { ...classified, tripWeight: "none" };
           },
         },
@@ -335,6 +340,7 @@ export function createMemeSuggestEnricher(
     } catch {
       // fail-open：预判超时或故障绝不阻断聊天主链，同时清掉旧编号防止跨轮错指
       deps.cache.clear(convId);
+      log?.(`meme-suggest ${timeoutController.signal.aborted ? "超时" : "异常"} ${input.chatKey}（${elapsed()}ms，fail-open）`);
       return undefined;
     } finally {
       clearTimeout(timer);
@@ -343,6 +349,7 @@ export function createMemeSuggestEnricher(
     const queries = parseSuggestQueries(rawOutput, deps.prompts.memeTags);
     if (queries.length === 0) {
       deps.cache.clear(convId);
+      log?.(`meme-suggest 跳过 ${input.chatKey}（${elapsed()}ms，无合适候选）`);
       return undefined;
     }
 
@@ -354,10 +361,14 @@ export function createMemeSuggestEnricher(
     });
     if (picked.length === 0) {
       deps.cache.clear(convId);
+      log?.(`meme-suggest 跳过 ${input.chatKey}（${elapsed()}ms，无合适候选）`);
       return undefined;
     }
 
     deps.cache.set(convId, picked, now());
+    log?.(
+      `meme-suggest 命中 ${input.chatKey}（${elapsed()}ms，候选 ${picked.length} 张：${picked.map((p) => p.id).join(",")}）`,
+    );
     const header =
       deps.prompts.messages["meme_suggest_header"] ??
       "[手头备选表情包（仅作参考，不贴切就不用；想发可直接把编号如 m1 填给 say_meme）]";
