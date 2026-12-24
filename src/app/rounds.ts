@@ -24,7 +24,7 @@ import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
-import { ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
+import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
 import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
 import { personaSignatureTokensOf, personaStyleProfileOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -1253,6 +1253,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         seenSeq,
       });
       const matchSameSent = async (realPath: string) => {
+        if (!hasRecentSentImages(conv.id)) return undefined;
         const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
         return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
       };
@@ -1505,6 +1506,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }
       const shardChatRoot = chatSandboxRoot(config.sandboxRoot, chatKey);
       const matchShardSameSent = async (realPath: string) => {
+        if (!hasRecentSentImages(conv.id)) return undefined;
         const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
         return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
       };
@@ -1579,15 +1581,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const sections = [list];
       if (quoted.length > 0) sections.push(quoted);
       if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
-      const enrichHints = await enrichRound({
-        kind: "shard",
-        chatKey,
-        conversationId: String(conv.id),
-        texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
-      });
-      for (const hint of enrichHints) sections.push(hint);
       const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
-      const memoryHint = await fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" });
+      const [enrichHints, memoryHint] = await Promise.all([
+        enrichRound({
+          kind: "shard",
+          chatKey,
+          conversationId: String(conv.id),
+          texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
+        }),
+        fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" }),
+      ]);
+      for (const hint of enrichHints) sections.push(hint);
       if (memoryHint !== undefined) sections.push(memoryHint);
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
       // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；

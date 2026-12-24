@@ -14,7 +14,7 @@ import { buildSemanticRecallQuery, type MemoryApprovalPreparation, type MemoryIn
 import { renderTemplate } from "../prompt/index.ts";
 import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
-import { matchRecentSentImage } from "../egress/ledger.ts";
+import { hasRecentSentImages, matchRecentSentImage } from "../egress/ledger.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import { planPrivateRoundImages } from "../qq/round-images.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
@@ -578,6 +578,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     );
     const memoryHint = await fish.recallMemoryHint(conv.id, { speakers, text: memoryInbound.text, semanticText });
     const matchSameSent = async (realPath: string) => {
+      if (!hasRecentSentImages(conv.id)) return undefined;
       const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
       return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
     };

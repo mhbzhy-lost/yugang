@@ -7,6 +7,7 @@
  */
 import type { Models } from "@earendil-works/pi-ai/models";
 import { isGroupChatKey } from "../channel/address.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { ledgerOf, recentMemeFiles } from "../egress/ledger.ts";
 import {
@@ -16,7 +17,7 @@ import {
   type ModelCircuitBreaker,
 } from "../model/fallback.ts";
 import { renderTemplate, type PromptSet } from "../prompt/index.ts";
-import { loadMemeIndex, type MemeEntry } from "./meme-store.ts";
+import { loadMemeIndex, MEME_CAPTION_MAX, type MemeEntry } from "./meme-store.ts";
 
 export interface SuggestedMeme {
   id: string;
@@ -245,20 +246,35 @@ export function createMemeSuggestEnricher(
     const currentNow = now();
     const lastMemeAt = ledgerOf(convId).lastMemeAt;
     const cooldownMs = deps.memeCooldownMs();
-    if (lastMemeAt !== undefined && currentNow - lastMemeAt < cooldownMs) return undefined;
+    if (lastMemeAt !== undefined && currentNow - lastMemeAt < cooldownMs) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
 
     // 纯发图 / 空文本轮次零 LLM 调用
     const cleanedMessages = cleanInputMessages(input.texts);
-    if (cleanedMessages.length === 0) return undefined;
+    if (cleanedMessages.length === 0) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
 
     const entries = loadMemeIndex(deps.mediaRoot);
-    if (entries.length === 0) return undefined;
+    if (entries.length === 0) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
 
     const candidates = deps.candidatesOf(input.chatKey);
-    if (candidates.length === 0) return undefined;
+    if (candidates.length === 0) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
 
     const template = deps.prompts.memeSuggest;
-    if (!template) return undefined;
+    if (!template) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
     const prompt = renderTemplate(template, {
       moods: deps.prompts.memeTags.join("、"),
       messages: cleanedMessages.map((line) => `- ${line}`).join("\n"),
@@ -285,7 +301,9 @@ export function createMemeSuggestEnricher(
                 ? (err as { status: number }).status
                 : undefined;
             const aborted = err instanceof Error && err.name === "AbortError";
-            return classifyFallbackError(detail, status, { aborted });
+            const classified = classifyFallbackError(detail, status, { aborted });
+            // 旁路预判永不击穿进程级共享熔断器（保留 failover 以便在 1000ms 预算内尝试下一候选）
+            return { ...classified, tripWeight: "none" };
           },
         },
         async (ref) => {
@@ -315,14 +333,18 @@ export function createMemeSuggestEnricher(
       );
       rawOutput = result.value;
     } catch {
-      // fail-open：预判超时或故障绝不阻断聊天主链
+      // fail-open：预判超时或故障绝不阻断聊天主链，同时清掉旧编号防止跨轮错指
+      deps.cache.clear(convId);
       return undefined;
     } finally {
       clearTimeout(timer);
     }
 
     const queries = parseSuggestQueries(rawOutput, deps.prompts.memeTags);
-    if (queries.length === 0) return undefined;
+    if (queries.length === 0) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
 
     const picked = selectMemeCandidates({
       entries,
@@ -330,7 +352,10 @@ export function createMemeSuggestEnricher(
       primaryMoods: deps.prompts.memeTags,
       recentFiles: recentMemeFiles(convId),
     });
-    if (picked.length === 0) return undefined;
+    if (picked.length === 0) {
+      deps.cache.clear(convId);
+      return undefined;
+    }
 
     deps.cache.set(convId, picked, now());
     const header =
@@ -340,7 +365,9 @@ export function createMemeSuggestEnricher(
     const lines = picked.map((item) =>
       renderTemplate(itemTpl, {
         id: item.id,
-        caption: item.entry.caption,
+        caption: neutralizeSpoofedHostTags(
+          sanitizeExternalText(item.entry.caption, { maxLen: MEME_CAPTION_MAX }),
+        ),
       }),
     );
     return [header, ...lines].join("\n");

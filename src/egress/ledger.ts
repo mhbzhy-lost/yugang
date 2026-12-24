@@ -59,6 +59,19 @@ export function recordSentImage(
   if (list.length > keep) list.splice(0, list.length - keep);
 }
 
+export function hasRecentSentImages(
+  conversationId: string | number,
+  now = Date.now(),
+  windowMs = 60 * 60_000,
+): boolean {
+  const list = ledgerOf(conversationId).recentSentImages;
+  if (!list || list.length === 0) return false;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (now - list[i]!.at <= windowMs) return true;
+  }
+  return false;
+}
+
 export function matchRecentSentImage(
   conversationId: string | number,
   fp: ImageFingerprint | undefined,

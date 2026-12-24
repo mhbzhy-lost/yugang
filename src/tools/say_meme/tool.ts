@@ -74,7 +74,11 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       checkCooldown(now());
 
       const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
+      const isSuggestToken = /^\s*\[?m\d+\]?\s*$/i.test(args.meme);
       const suggested = deps.resolveSuggestedMeme?.(convId, args.meme);
+      if (isSuggestToken && !suggested) {
+        throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
+      }
       const matched = suggested
         ? { entry: suggested }
         : await pickMemeMatch({

@@ -10,7 +10,7 @@ import {
   hammingDistance64,
   isSameImage,
 } from "../src/media/image-fingerprint.ts";
-import { matchRecentSentImage, recordSentImage } from "../src/egress/ledger.ts";
+import { hasRecentSentImages, matchRecentSentImage, recordSentImage } from "../src/egress/ledger.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf } from "../src/channel/model-input.ts";
 import { hasCommentaryText } from "../src/qq/round-input.ts";
 import { planRoundImages } from "../src/qq/round-images.ts";
@@ -162,6 +162,9 @@ describe("ledger recentSentImages", () => {
     assert.equal(hit?.caption, "熊猫头捂脸");
 
     // 跨群隔离
+    assert.equal(hasRecentSentImages(convA, now + 5_000), true);
+    assert.equal(hasRecentSentImages(convB, now + 5_000), false);
+    assert.equal(hasRecentSentImages(convA, now + 60 * 60_000 + 1), false);
     assert.equal(matchRecentSentImage(convB, fp1, now + 5_000), undefined);
 
     // 超 60 分钟窗口失效
