@@ -58,7 +58,15 @@ function lastUserText(messages: Record<string, unknown>[]): string {
 
 function calledToolNames(messages: Record<string, unknown>[]): Set<string> {
   const names = new Set<string>();
-  for (const message of messages) {
+  let start = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      start = i + 1;
+      break;
+    }
+  }
+  for (let i = start; i < messages.length; i++) {
+    const message = messages[i]!;
     if (message.role !== "assistant") continue;
     const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     for (const call of calls) {
@@ -87,10 +95,16 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   if (userText.includes("看图")) {
     if (names.has("look")) return { tool: "look", args: { ref: "inbound/itbed.png" } };
   }
-  if (messages.some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
+  const lastUserIdx = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "user") return i;
+    }
+    return -1;
+  })();
+  if (messages.slice(lastUserIdx + 1).some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
   if (names.has("say_words")) {
     const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
-    return { tool: "say_words", args: { text: `IT bed 已收到：${summary}` } };
+    return { tool: "say_words", args: { messages: [`IT bed 已收到：${summary}`] } };
   }
   return { text: "IT bed 已收到。" };
 }

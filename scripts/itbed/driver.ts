@@ -37,6 +37,17 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseReplayToolPolicy, type ReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
+import {
+  buildReplayUsageSummary,
+  formatReplayUsage,
+  readSandboxUsageTotals,
+  readToolCallLog,
+  summarizeReplayToolCalls,
+} from "./replay-pricing.ts";
+import { readPricesOverride, pricesFromModelsConfig, DEFAULT_USD_RATE } from "../cost.ts";
+import { MODELS_CONFIG_PATH } from "../../src/paths.ts";
 import {
   clip,
   evaluateExpects,
@@ -53,7 +64,8 @@ const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const LAUNCH_TS = join(REPO_ROOT, "scripts", "itbed", "launch.ts");
 const DEFAULT_SCENARIO_DIR = join(REPO_ROOT, "scripts", "itbed", "scenarios");
 const DEFAULT_SANDBOX_ROOT = join(REPO_ROOT, "var", "itbed", "scenarios");
-const BUDGET_CAP_MS = 180_000; // 合同上限：单场景总预算不超过 180s
+const BUDGET_CAP_MS = 600_000; // 硬上限 600s（缺省仍为 180s）
+const DEFAULT_BUDGET_MS = 180_000;
 const READY_TIMEOUT_MS = 120_000; // 等 ready 的上限（launch 内部 connect 等待 90s + health）
 const INJECT_TIMEOUT_MS = 10_000; // 单次 /inject 请求上限
 const SIGTERM_GRACE_MS = 25_000; // launch teardown 最坏链路（鱼 10s+2s、faux 3s+2s×2）留 25s
@@ -65,11 +77,20 @@ const POLL_INTERVAL_MS = 250; // fish.log 时间归属的轮询分辨率
 export interface ScenarioStep {
   atMs?: number;
   awaitMs?: number;
+  awaitIdle?: boolean;
+  idleTimeoutMs?: number;
+  clockMs?: number;
   inject?: Record<string, unknown>;
 }
 
 export interface Scenario {
   name: string;
+  model?: string;
+  toolPolicy?: ReplayToolPolicy;
+  fauxDraw?: boolean;
+  groups?: string[];
+  masterQq?: string;
+  timeoutMs?: number;
   configOverride: Record<string, unknown>;
   steps: ScenarioStep[];
   expects: ExpectSpec[];
@@ -103,6 +124,34 @@ export function parseScenario(raw: unknown, source: string): Scenario {
     configOverride = raw["configOverride"];
   }
 
+  let model: string | undefined;
+  if (raw["model"] !== undefined) {
+    if (typeof raw["model"] !== "string" || raw["model"].trim().length === 0) throw new Error(`${where}：model 须为非空字符串`);
+    model = raw["model"].trim();
+  }
+  let toolPolicy: ReplayToolPolicy | undefined;
+  if (raw["toolPolicy"] !== undefined) {
+    toolPolicy = parseReplayToolPolicy(raw["toolPolicy"]);
+  }
+  let fauxDraw: boolean | undefined;
+  if (raw["fauxDraw"] !== undefined) {
+    if (typeof raw["fauxDraw"] !== "boolean") throw new Error(`${where}：fauxDraw 须为布尔`);
+    fauxDraw = raw["fauxDraw"];
+  }
+  let groups: string[] | undefined;
+  if (raw["groups"] !== undefined) {
+    if (!Array.isArray(raw["groups"]) || raw["groups"].some((g) => typeof g !== "string" || !g.trim())) {
+      throw new Error(`${where}：groups 须为非空字符串数组`);
+    }
+    groups = raw["groups"].map((g) => g.trim());
+  }
+  let masterQq: string | undefined;
+  if (raw["masterQq"] !== undefined) {
+    if (typeof raw["masterQq"] !== "string" || !raw["masterQq"].trim()) throw new Error(`${where}：masterQq 须为非空字符串`);
+    masterQq = raw["masterQq"].trim();
+  }
+  const timeoutMs = intField(raw, "timeoutMs", 1000, where);
+
   const stepsRaw = raw["steps"] ?? [];
   if (!Array.isArray(stepsRaw)) throw new Error(`${where}：steps 须为数组`);
   const steps: ScenarioStep[] = stepsRaw.map((stepRaw, i) => {
@@ -113,11 +162,19 @@ export function parseScenario(raw: unknown, source: string): Scenario {
     if (atMs !== undefined) step.atMs = atMs;
     const awaitMs = intField(stepRaw, "awaitMs", 0, stepWhere);
     if (awaitMs !== undefined) step.awaitMs = awaitMs;
+    if (stepRaw["awaitIdle"] !== undefined) {
+      if (typeof stepRaw["awaitIdle"] !== "boolean") throw new Error(`${stepWhere}：awaitIdle 须为布尔`);
+      step.awaitIdle = stepRaw["awaitIdle"];
+    }
+    const idleTimeoutMs = intField(stepRaw, "idleTimeoutMs", 100, stepWhere);
+    if (idleTimeoutMs !== undefined) step.idleTimeoutMs = idleTimeoutMs;
+    const clockMs = intField(stepRaw, "clockMs", 0, stepWhere);
+    if (clockMs !== undefined) step.clockMs = clockMs;
     if (stepRaw["inject"] !== undefined) {
       if (!isPlainObject(stepRaw["inject"])) throw new Error(`${stepWhere}：inject 须为对象（原样 POST 到 /inject）`);
       step.inject = stepRaw["inject"];
     }
-    if (step.inject === undefined && step.awaitMs === undefined) {
+    if (step.inject === undefined && step.awaitMs === undefined && !step.awaitIdle && step.clockMs === undefined) {
       throw new Error(`${stepWhere}：空步骤（须给 inject 或 awaitMs 至少其一）`);
     }
     return step;
@@ -139,7 +196,19 @@ export function parseScenario(raw: unknown, source: string): Scenario {
       throw new Error(`${where}.expects[${i}]：须给 match 或 count 至少其一`);
     }
   }
-  return { name, configOverride, steps, expects, spanMs: cursor };
+  return {
+    name,
+    ...(model !== undefined ? { model } : {}),
+    ...(toolPolicy !== undefined ? { toolPolicy } : {}),
+    ...(fauxDraw !== undefined ? { fauxDraw } : {}),
+    ...(groups !== undefined ? { groups } : {}),
+    ...(masterQq !== undefined ? { masterQq } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    configOverride,
+    steps,
+    expects,
+    spanMs: cursor,
+  };
 }
 
 // ── 小工具 ───────────────────────────────────────────────────────────────────
@@ -166,20 +235,28 @@ function isPortFree(port: number): Promise<boolean> {
   });
 }
 
-/** 找一个「连续四端口全空闲」的基址；给了 preferred 就只验证它（占用即报错）。 */
+/** 找一个「连续七端口全空闲」的基址（步长 8）；给了 preferred 就只验证它（占用即报错）。 */
 async function findFreePortBase(preferred: number | undefined): Promise<number> {
   if (preferred !== undefined) {
-    for (const port of [preferred, preferred + 1, preferred + 2, preferred + 3]) {
+    for (let offset = 0; offset < 7; offset++) {
+      const port = preferred + offset;
       if (!(await isPortFree(port))) throw new Error(`端口 ${port} 被占用（--port-base ${preferred} 不可用）`);
     }
     return preferred;
   }
-  const start = 4400 + 3 * Math.floor(Math.random() * 500);
+  const start = 4400 + 8 * Math.floor(Math.random() * 200);
   for (let attempt = 0; attempt < 60; attempt++) {
-    const base = start + 3 * attempt;
-    if ((await isPortFree(base)) && (await isPortFree(base + 1)) && (await isPortFree(base + 2)) && (await isPortFree(base + 3))) return base;
+    const base = start + 8 * attempt;
+    let allFree = true;
+    for (let offset = 0; offset < 7; offset++) {
+      if (!(await isPortFree(base + offset))) {
+        allFree = false;
+        break;
+      }
+    }
+    if (allFree) return base;
   }
-  throw new Error("找不到连续四个空闲端口（4400-6200 段耗尽？）");
+  throw new Error("找不到连续七个空闲端口");
 }
 
 function readJsonFile(path: string): unknown {
@@ -192,11 +269,16 @@ interface ReadyInfo {
   readyAt: string;
   pid: number;
   sandbox: string;
-  ports: { napcat: number; sixty: number; bili: number; model?: number };
+  ports: { napcat: number; sixty: number; bili: number; model?: number; comfy?: number; localDrawLlm?: number; control?: number };
   outbound: string;
+  toolCalls?: string;
   log: string;
   groupId: number;
   injectUrl: string;
+  controlUrl?: string;
+  controlToken?: string;
+  modelMode?: string;
+  mainModelId?: string;
 }
 
 class LaunchHandle {
@@ -436,6 +518,74 @@ async function postInject(url: string, body: Record<string, unknown>, ctx: RunCo
 
 // ── 单场景执行 ───────────────────────────────────────────────────────────────
 
+function parseToolCalls(path: string | undefined, ctx: RunContext): AttributedEntry[] {
+  if (!path || !existsSync(path)) return [];
+  const raw = statSync(path).size > 0 ? readFileSync(path, "utf8") : "";
+  const entries: AttributedEntry[] = [];
+  for (const line of raw.split("\n")) {
+    if (line.trim().length === 0) continue;
+    let json: unknown;
+    let atMs: number | null = null;
+    try {
+      json = JSON.parse(line) as Record<string, unknown>;
+      const at = (json as Record<string, unknown>)["at"];
+      if (typeof at === "string") {
+        const parsed = Date.parse(at);
+        if (Number.isFinite(parsed)) atMs = parsed - ctx.t0;
+      }
+    } catch {
+      json = undefined;
+    }
+    entries.push({ atMs, text: line, json, source: "tool" });
+  }
+  return entries;
+}
+
+async function controlPostClock(ready: ReadyInfo, nowMs: number, ctx: RunContext): Promise<void> {
+  if (!ready.controlUrl) throw new Error("ready 缺 controlUrl，无法调用 POST /clock");
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (ready.controlToken) headers["authorization"] = `Bearer ${ready.controlToken}`;
+  const res = await fetch(`${ready.controlUrl}/clock`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ nowMs }),
+    signal: AbortSignal.any([ctx.controller.signal, AbortSignal.timeout(5_000)]),
+  });
+  if (!res.ok) throw new Error(`POST /clock 失败：HTTP ${res.status}`);
+}
+
+async function awaitControlIdle(ready: ReadyInfo, timeoutMs: number, ctx: RunContext): Promise<{ totalUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; cost: number } }> {
+  if (!ready.controlUrl) throw new Error("ready 缺 controlUrl，无法调用 GET /idle");
+  const headers: Record<string, string> = {};
+  if (ready.controlToken) headers["authorization"] = `Bearer ${ready.controlToken}`;
+  await sleep(400);
+  const deadline = Math.min(ctx.deadline, Date.now() + timeoutMs);
+  let consecutiveIdle = 0;
+  let lastBody: { idle?: boolean; totalUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; cost: number } } = {};
+  while (Date.now() < deadline) {
+    checkBudget(ctx, "awaitIdle");
+    try {
+      const res = await fetch(`${ready.controlUrl}/idle`, {
+        headers,
+        signal: AbortSignal.any([ctx.controller.signal, AbortSignal.timeout(5_000)]),
+      });
+      if (res.ok) {
+        lastBody = (await res.json()) as typeof lastBody;
+        if (lastBody.idle === true) {
+          consecutiveIdle += 1;
+          if (consecutiveIdle >= 2) return lastBody;
+        } else {
+          consecutiveIdle = 0;
+        }
+      }
+    } catch {
+      consecutiveIdle = 0;
+    }
+    await sleep(250);
+  }
+  throw new Error(`awaitIdle 超时（${timeoutMs}ms 内未连续两次空闲）`);
+}
+
 interface ScenarioRunOptions {
   scenario: Scenario;
   source: string;
@@ -443,6 +593,15 @@ interface ScenarioRunOptions {
   sandboxRoot: string;
   keepSandbox: boolean;
   budgetMs: number;
+  modelOverride?: string;
+  toolDefaultOverride?: string;
+  mockToolsOverride?: string;
+  realToolsOverride?: string;
+  fauxDrawOverride?: boolean;
+  comfyUrlOverride?: string;
+  localDrawLlmUrlOverride?: string;
+  usdRate?: number;
+  pricesPath?: string;
 }
 
 interface ScenarioRunResult {
@@ -521,6 +680,19 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
     if (Object.keys(scenario.configOverride).length > 0) {
       launchArgs.push("--config-patch", JSON.stringify(scenario.configOverride));
     }
+    const effModel = options.modelOverride ?? scenario.model;
+    if (effModel) launchArgs.push("--model", effModel);
+    const effToolDefault = options.toolDefaultOverride ?? scenario.toolPolicy?.default;
+    const effMockTools = options.mockToolsOverride ?? (scenario.toolPolicy?.mock.length ? scenario.toolPolicy.mock.join(",") : undefined);
+    const effRealTools = options.realToolsOverride ?? (scenario.toolPolicy?.real.length ? scenario.toolPolicy.real.join(",") : undefined);
+    if (effToolDefault) launchArgs.push("--tool-default", effToolDefault);
+    if (effMockTools) launchArgs.push("--mock-tools", effMockTools);
+    if (effRealTools) launchArgs.push("--real-tools", effRealTools);
+    if (options.fauxDrawOverride ?? scenario.fauxDraw) launchArgs.push("--faux-draw");
+    if (options.comfyUrlOverride) launchArgs.push("--comfy-url", options.comfyUrlOverride);
+    if (options.localDrawLlmUrlOverride) launchArgs.push("--local-draw-llm-url", options.localDrawLlmUrlOverride);
+    if (scenario.groups?.length) launchArgs.push("--groups", scenario.groups.join(","));
+    if (scenario.masterQq) launchArgs.push("--master-qq", scenario.masterQq);
     console.log(`[itbed-driver] 场景「${scenario.name}」（${source}）：起 launch --serve（port-base=${portBase}，sandbox=${sandboxDir}）`);
     const launchProc = spawn(process.execPath, launchArgs, { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
     launch = new LaunchHandle(launchProc, launchLogPath);
@@ -551,12 +723,16 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
     sampler = new LogSampler(ready.log, ctx);
     sampler.start();
 
-    // —— 执行步骤（inject 原样 POST /inject；atMs 绝对锚点 / awaitMs 顺延）——
+    // —— 执行步骤（inject 原样 POST /inject；atMs 绝对锚点 / awaitMs 顺延 / awaitIdle 双确认空闲 / clockMs 拨钟）——
     let cursor = 0;
     for (const [i, step] of scenario.steps.entries()) {
       checkBudget(ctx, `步骤 #${i + 1}`);
       const start = step.atMs ?? cursor;
       await sleepUntil(ctx, start);
+      if (step.clockMs !== undefined) {
+        await controlPostClock(ready, step.clockMs, ctx);
+        console.log(`[itbed-step] #${i + 1} 时钟设为 ${step.clockMs}`);
+      }
       if (step.inject !== undefined) {
         const outcome = await postInject(ready.injectUrl, step.inject, ctx);
         const label = `#${i + 1} @t+${start}ms`;
@@ -566,6 +742,10 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
           console.log(`[itbed-step] 注入 ${label} 失败：${outcome.detail}`);
           result.stepErrors.push(`步骤 #${i + 1} 注入失败：${outcome.detail}`);
         }
+      }
+      if (step.awaitIdle) {
+        await awaitControlIdle(ready, step.idleTimeoutMs ?? Math.min(120_000, Math.max(10_000, ctx.deadline - Date.now() - 5_000)), ctx);
+        console.log(`[itbed-step] #${i + 1} awaitIdle 完成（双确认空闲）`);
       }
       cursor = Math.max(cursor, start) + (step.awaitMs ?? 0);
       if ((step.awaitMs ?? 0) > 0) {
@@ -581,10 +761,31 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
     checkBudget(ctx, "断言评测前");
     sampler.stop();
 
-    const view = { outbound: parseOutbound(ready.outbound, ctx), log: sampler.entries };
-    console.log(`[itbed-driver] 断言：outbound=${view.outbound.length} 条，log=${view.log.length} 行，expects=${scenario.expects.length} 项`);
+    const toolEntries = parseToolCalls(ready.toolCalls, ctx);
+    const view = { outbound: parseOutbound(ready.outbound, ctx), log: sampler.entries, tool: toolEntries };
+    console.log(`[itbed-driver] 断言：outbound=${view.outbound.length} 条，log=${view.log.length} 行，tool=${toolEntries.length} 条，expects=${scenario.expects.length} 项`);
     const { results, pass } = evaluateExpects(scenario.expects, view);
     console.log(formatReport(results));
+    const tcSummary = summarizeReplayToolCalls(readToolCallLog(ready.toolCalls));
+    if (tcSummary.length > 0) {
+      console.log(`[itbed-tools] ${tcSummary.map((r) => `${r.name}=${r.calls}(mock:${r.mocked})`).join(" ")}`);
+    }
+    const sbUsage = readSandboxUsageTotals(join(ready.sandbox, "var")).total;
+    if (sbUsage.total > 0) {
+      const modelsRaw = existsSync(MODELS_CONFIG_PATH) ? readFileSync(MODELS_CONFIG_PATH, "utf8") : "{}";
+      const customPrices = options.pricesPath ? readPricesOverride(resolve(options.pricesPath)) : undefined;
+      const modelsPrices = pricesFromModelsConfig(JSON.parse(modelsRaw));
+      const uSummary = buildReplayUsageSummary({
+        model: ready.mainModelId ?? "unknown",
+        usage: sbUsage,
+        calls: tcSummary.reduce((acc, r) => acc + r.calls, 0),
+        beats: scenario.steps.filter((s) => s.inject !== undefined).length,
+        usdRate: options.usdRate ?? DEFAULT_USD_RATE,
+        custom: customPrices,
+        modelsConfig: modelsPrices,
+      });
+      console.log(`[itbed-usage] ${formatReplayUsage(uSummary)}`);
+    }
     result.pass = pass && result.stepErrors.length === 0;
     result.failed = results.filter((r) => !r.pass).length;
     reportPrinted = true;
@@ -651,19 +852,34 @@ async function runScenario(options: ScenarioRunOptions): Promise<ScenarioRunResu
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
-function argValue(name: string): string | undefined {
-  const at = process.argv.indexOf(`--${name}`);
-  return at >= 0 && at + 1 < process.argv.length ? process.argv[at + 1] : undefined;
+const VALUE_FLAGS = new Set([
+  "--port-base",
+  "--sandbox-root",
+  "--timeout-ms",
+  "--model",
+  "--tool-default",
+  "--mock-tools",
+  "--real-tools",
+  "--comfy-url",
+  "--local-draw-llm-url",
+  "--usd-rate",
+  "--prices",
+  "--out",
+]);
+
+function argValueFrom(argv: readonly string[], name: string): string | undefined {
+  const at = argv.indexOf(`--${name}`);
+  return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined;
 }
-function hasFlag(name: string): boolean {
-  return process.argv.includes(`--${name}`);
+function hasFlagIn(argv: readonly string[], name: string): boolean {
+  return argv.includes(`--${name}`);
 }
-function positionalArgs(): string[] {
+function positionalArgsFrom(argv: readonly string[]): string[] {
   const out: string[] = [];
-  for (let i = 2; i < process.argv.length; i++) {
-    const arg = process.argv[i];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (arg.startsWith("--")) {
-      if (["--port-base", "--sandbox-root", "--timeout-ms"].includes(arg)) i++; // 带值 flag 跳过值
+      if (VALUE_FLAGS.has(arg)) i++;
       continue;
     }
     out.push(arg);
@@ -671,26 +887,9 @@ function positionalArgs(): string[] {
   return out;
 }
 
-function printHelp(): void {
-  console.log(
-    "IT bed 场景驱动器（Task I3）\n" +
-      "用法：\n" +
-      "  node scripts/itbed/driver.ts <scenario.json>   跑单个场景（\"-\" 读 stdin）\n" +
-      "  node scripts/itbed/driver.ts --all [目录]       顺序跑目录下全部 *.json（缺省 scripts/itbed/scenarios）\n" +
-      "  node scripts/itbed/driver.ts --self-test        纯逻辑自测（不联网、不起进程）\n" +
-      "选项：\n" +
-      "  --port-base N      指定 launch 端口基（缺省自动找连续 4 个空闲端口）\n" +
-      "  --sandbox-root D   sandbox 根目录（缺省 var/itbed/scenarios；同一场景并发跑请各自指定）\n" +
-      "  --keep-sandbox     通过也保留 sandbox 目录（缺省仅失败保留现场）\n" +
-      "  --timeout-ms N     单场景总预算（缺省 180000，硬上限 180000）\n" +
-      "流程：起 launch --serve → 等 [itbed-ready] 行 → 按步骤注入/等待 → 断言 outbound.jsonl 与 fish.log →\n" +
-      "SIGTERM 收摊（25s 宽限 + SIGKILL 兜底）→ PASS/FAIL 报告；失败时 sandbox 保留现场路径。",
-  );
-}
-
-function parseTimeoutMs(): number {
-  const raw = argValue("timeout-ms");
-  if (raw === undefined) return BUDGET_CAP_MS;
+function parseTimeoutMsFrom(argv: readonly string[]): number {
+  const raw = argValueFrom(argv, "timeout-ms");
+  if (raw === undefined) return DEFAULT_BUDGET_MS;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) throw new Error(`--timeout-ms 须为正数（收到 ${raw}）`);
   return Math.min(Math.floor(n), BUDGET_CAP_MS);
@@ -829,6 +1028,55 @@ function runSelfTest(): number {
       throw new Error(`报告格式不符：\n${text}`);
     }
   });
+  check("parse: 支持 model/toolPolicy/fauxDraw/groups/masterQq/awaitIdle/clockMs 并拒绝冲突 toolPolicy", () => {
+    const s = parseScenario(
+      {
+        name: "policy-test",
+        model: "faux",
+        fauxDraw: true,
+        groups: ["424242"],
+        masterQq: "1000002",
+        toolPolicy: { default: "mock", real: ["say_words"] },
+        steps: [{ inject: { kind: "group", text: "hi" }, awaitIdle: true, idleTimeoutMs: 5000, clockMs: 1700000000000 }],
+        expects: [{ kind: "tool", match: { fields: { tool: "say_words", mode: "real", ok: true } } }],
+      },
+      "policy.json",
+    );
+    eq((s as unknown as { model?: string }).model, "faux", "model");
+    eq((s as unknown as { fauxDraw?: boolean }).fauxDraw, true, "fauxDraw");
+    throws(
+      () =>
+        parseScenario(
+          { name: "bad-policy", toolPolicy: { default: "mock", mock: ["search"], real: ["search"] }, steps: [], expects: [] },
+          "bad.json",
+        ),
+      "冲突",
+      "冲突 toolPolicy",
+    );
+  });
+  check("tool: kind=tool 匹配与 kind=none 不受 tool 条目影响", () => {
+    const toolEntry: AttributedEntry = {
+      atMs: 10,
+      text: '{"tool":"dispatch_draw","mode":"real","ok":true}',
+      json: { tool: "dispatch_draw", mode: "real", ok: true },
+      source: "tool" as AttributedEntry["source"],
+    };
+    const r1 = evaluateExpects(
+      [normalizeExpect({ kind: "tool", match: { fields: { tool: "dispatch_draw", mode: "real", ok: true } } })],
+      { outbound: [], log: [], tool: [toolEntry] } as never,
+    );
+    eq(r1.pass, true, "tool 命中");
+    const r2 = evaluateExpects(
+      [normalizeExpect({ kind: "tool", match: { fields: { tool: "dispatch_draw", mode: "mock" } } })],
+      { outbound: [], log: [], tool: [toolEntry] } as never,
+    );
+    eq(r2.pass, false, "tool mode 不匹配");
+    const r3 = evaluateExpects(
+      [normalizeExpect({ kind: "none" })],
+      { outbound: [], log: [], tool: [toolEntry] } as never,
+    );
+    eq(r3.pass, true, "none 不受 tool 条目影响");
+  });
 
   console.log(`[self-test] ${failed === 0 ? "全部通过" : `${failed} 项失败`}`);
   return failed === 0 ? 0 : 1;
@@ -836,37 +1084,74 @@ function runSelfTest(): number {
 
 // ── 入口 ─────────────────────────────────────────────────────────────────────
 
-async function main(): Promise<number> {
-  if (hasFlag("help")) {
+function printHelp(): void {
+  console.log(
+    "IT bed 场景驱动器\n" +
+      "用法：\n" +
+      "  node scripts/itbed/driver.ts <scenario.json>   跑单个场景（\"-\" 读 stdin）\n" +
+      "  node scripts/itbed/driver.ts --all [目录]       顺序跑目录下全部 *.json（缺省 scripts/itbed/scenarios）\n" +
+      "  node scripts/itbed/driver.ts --self-test        纯逻辑自测（不联网、不起进程）\n" +
+      "选项：\n" +
+      "  --port-base N      指定 launch 端口基（缺省自动找连续 7 个空闲端口）\n" +
+      "  --sandbox-root D   sandbox 根目录（缺省 var/itbed/scenarios）\n" +
+      "  --keep-sandbox     通过也保留 sandbox 目录\n" +
+      "  --timeout-ms N     单场景总预算（缺省 180000，硬上限 600000）\n" +
+      "  --model MODE       faux | real | <provider>/<model>\n" +
+      "  --tool-default M   real | mock\n" +
+      "  --mock-tools CSV   指定 mock 工具列表\n" +
+      "  --real-tools CSV   指定 real 工具列表\n" +
+      "  --faux-draw        启动本地画图 faux 侧车",
+  );
+}
+
+export async function runDriverCli(argv: readonly string[]): Promise<number> {
+  if (hasFlagIn(argv, "help")) {
     printHelp();
     return 0;
   }
-  if (hasFlag("self-test")) return runSelfTest();
+  if (hasFlagIn(argv, "self-test")) return runSelfTest();
 
-  const sandboxRoot = resolve(argValue("sandbox-root") ?? DEFAULT_SANDBOX_ROOT);
-  const budgetMs = parseTimeoutMs();
-  const keepSandbox = hasFlag("keep-sandbox");
-  const portBaseRaw = argValue("port-base");
+  const sandboxRoot = resolve(argValueFrom(argv, "sandbox-root") ?? DEFAULT_SANDBOX_ROOT);
+  const cliBudgetMs = argValueFrom(argv, "timeout-ms") !== undefined ? parseTimeoutMsFrom(argv) : undefined;
+  const keepSandbox = hasFlagIn(argv, "keep-sandbox");
+  const portBaseRaw = argValueFrom(argv, "port-base");
   const portBase = portBaseRaw !== undefined ? Number(portBaseRaw) : undefined;
-  if (portBase !== undefined && (!Number.isInteger(portBase) || portBase <= 0 || portBase > 65533)) {
-    throw new Error(`--port-base 须为 1-65533 的整数（收到 ${portBaseRaw}）`);
+  if (portBase !== undefined && (!Number.isInteger(portBase) || portBase <= 0 || portBase > 65528)) {
+    throw new Error(`--port-base 须为 1-65528 的整数（收到 ${portBaseRaw}）`);
   }
+  const usdRateRaw = argValueFrom(argv, "usd-rate");
+  const usdRate = usdRateRaw !== undefined ? Number(usdRateRaw) : undefined;
 
-  const positionals = positionalArgs();
-  const runOptions = { portBase, sandboxRoot, keepSandbox, budgetMs };
+  const commonOverrides = {
+    portBase,
+    sandboxRoot,
+    keepSandbox,
+    modelOverride: argValueFrom(argv, "model"),
+    toolDefaultOverride: argValueFrom(argv, "tool-default"),
+    mockToolsOverride: argValueFrom(argv, "mock-tools"),
+    realToolsOverride: argValueFrom(argv, "real-tools"),
+    fauxDrawOverride: hasFlagIn(argv, "faux-draw") ? true : undefined,
+    comfyUrlOverride: argValueFrom(argv, "comfy-url"),
+    localDrawLlmUrlOverride: argValueFrom(argv, "local-draw-llm-url"),
+    usdRate: usdRate !== undefined && Number.isFinite(usdRate) && usdRate > 0 ? usdRate : undefined,
+    pricesPath: argValueFrom(argv, "prices"),
+  };
 
-  if (hasFlag("all")) {
+  const positionals = positionalArgsFrom(argv);
+
+  if (hasFlagIn(argv, "all")) {
     const dir = resolve(positionals[0] ?? DEFAULT_SCENARIO_DIR);
     if (!existsSync(dir)) throw new Error(`场景目录不存在：${dir}`);
     const files = readdirSync(dir).filter((file) => file.toLowerCase().endsWith(".json")).sort();
     if (files.length === 0) throw new Error(`场景目录没有 *.json：${dir}`);
-    console.log(`[itbed-all] 共 ${files.length} 个场景（目录 ${dir}，预算 ${budgetMs / 1000}s/场景）`);
+    console.log(`[itbed-all] 共 ${files.length} 个场景（目录 ${dir}）`);
     let passed = 0;
     for (const [i, file] of files.entries()) {
       const path = join(dir, file);
       console.log(`\n[itbed-all] (${i + 1}/${files.length}) ${file}`);
       const scenario = parseScenario(readJsonFile(path), path);
-      const result = await runScenario({ ...runOptions, scenario, source: path });
+      const budgetMs = Math.min(cliBudgetMs ?? scenario.timeoutMs ?? DEFAULT_BUDGET_MS, BUDGET_CAP_MS);
+      const result = await runScenario({ ...commonOverrides, budgetMs, scenario, source: path });
       if (result.pass) passed += 1;
     }
     console.log(`\n[itbed-all] ${passed}/${files.length} PASS`);
@@ -880,15 +1165,18 @@ async function main(): Promise<number> {
   }
   const raw = source === "-" ? (JSON.parse(readFileSync(0, "utf8")) as unknown) : readJsonFile(resolve(source));
   const scenario = parseScenario(raw, source === "-" ? "stdin" : source);
-  const result = await runScenario({ ...runOptions, scenario, source: source === "-" ? "stdin-scenario" : source });
+  const budgetMs = Math.min(cliBudgetMs ?? scenario.timeoutMs ?? DEFAULT_BUDGET_MS, BUDGET_CAP_MS);
+  const result = await runScenario({ ...commonOverrides, budgetMs, scenario, source: source === "-" ? "stdin-scenario" : source });
   return result.pass ? 0 : 1;
 }
 
-let exitCode = 1;
-try {
-  exitCode = await main();
-} catch (error) {
-  console.error(`[itbed-driver] 失败：${redact(error instanceof Error ? error.message : String(error))}`);
-} finally {
-  process.exit(exitCode);
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  let exitCode = 1;
+  try {
+    exitCode = await runDriverCli(process.argv.slice(2));
+  } catch (error) {
+    console.error(`[itbed-driver] 失败：${redact(error instanceof Error ? error.message : String(error))}`);
+  } finally {
+    process.exit(exitCode);
+  }
 }

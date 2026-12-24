@@ -34,7 +34,7 @@ export interface AttributedEntry {
   /** outbound 行解析出的 JSON；解析失败/日志行则缺省。 */
   json?: unknown;
   /** 条目来源（证据标注用）。 */
-  source?: "outbound" | "log";
+  source?: "outbound" | "log" | "tool";
 }
 
 /** 字段条件：至少一个键；对点路径取值做子集匹配。 */
@@ -57,7 +57,7 @@ export type MatchSpec =
 
 /** 归一后的 expect。 */
 export interface ExpectSpec {
-  kind: "outbound" | "log" | "none";
+  kind: "outbound" | "log" | "tool" | "none";
   match?: MatchSpec;
   afterMs?: number;
   withinMs?: number;
@@ -81,6 +81,7 @@ export interface ExpectResult {
 export interface ExpectView {
   outbound: AttributedEntry[];
   log: AttributedEntry[];
+  tool?: AttributedEntry[];
 }
 
 // ── 证据卫生：redact / clip ──────────────────────────────────────────────────
@@ -121,8 +122,8 @@ function compileRegex(source: string, flags: string | undefined, where: string):
 
 /** 归一字段条件；至少一个条件键，regex 须可编译。 */
 function normalizeCond(raw: unknown, where: string): FieldCond {
-  if (typeof raw === "string" || typeof raw === "number") return { equals: raw };
-  if (!isPlainObject(raw)) throw new Error(`${where}：字段条件须为字符串/数字/对象`);
+  if (typeof raw === "string" || typeof raw === "number" || typeof raw === "boolean") return { equals: raw };
+  if (!isPlainObject(raw)) throw new Error(`${where}：字段条件须为字符串/数字/布尔/对象`);
   const cond: FieldCond = {};
   let hasAny = false;
   if (raw["equals"] !== undefined) { cond.equals = raw["equals"]; hasAny = true; }
@@ -195,8 +196,8 @@ function intInRange(raw: unknown, min: number, where: string): number {
 export function normalizeExpect(raw: unknown, where = "expect"): ExpectSpec {
   if (!isPlainObject(raw)) throw new Error(`${where}：须为对象`);
   const kind = raw["kind"];
-  if (kind !== "outbound" && kind !== "log" && kind !== "none") {
-    throw new Error(`${where}：kind 须为 outbound | log | none（收到 ${JSON.stringify(kind)}）`);
+  if (kind !== "outbound" && kind !== "log" && kind !== "tool" && kind !== "none") {
+    throw new Error(`${where}：kind 须为 outbound | log | tool | none（收到 ${JSON.stringify(kind)}）`);
   }
   const spec: ExpectSpec = { kind };
   if (raw["desc"] !== undefined) {
@@ -274,7 +275,7 @@ function collectEvidence(pass: boolean, matched: AttributedEntry[], inWindowAll:
   if (pass) return [];
   const pool = matched.length > 0 ? matched : inWindowAll;
   const evidence = pool.slice(0, 3).map((entry) => {
-    const tag = entry.source === "log" ? "[日志]" : "[出站]";
+    const tag = entry.source === "log" ? "[日志]" : entry.source === "tool" ? "[工具]" : "[出站]";
     return `${tag} ${clip(redact(entry.text))}`;
   });
   if (pool.length > 3) evidence.push(`…（窗口内共 ${pool.length} 条，仅示前 3）`);
@@ -283,7 +284,7 @@ function collectEvidence(pass: boolean, matched: AttributedEntry[], inWindowAll:
 
 /** 评测单条 outbound/log 断言。 */
 function evaluateMatchExpect(expect: ExpectSpec, index: number, view: ExpectView): ExpectResult {
-  const source = expect.kind === "outbound" ? view.outbound : view.log;
+  const source = expect.kind === "outbound" ? view.outbound : expect.kind === "tool" ? (view.tool ?? []) : view.log;
   const matcher = makeMatcher(expect.match);
   const inWindowAll = source.filter((entry) => inWindow(expect, entry));
   const matched = matcher === null ? inWindowAll : inWindowAll.filter(matcher);
