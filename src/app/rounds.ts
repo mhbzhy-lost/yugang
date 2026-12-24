@@ -1197,19 +1197,23 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }
 
       const afterCtxView = beforeCtxCount === undefined ? undefined : await conv.context(ctx).catch(() => undefined);
-      const addedEntries = afterCtxView && beforeCtxCount !== undefined ? afterCtxView.entries.slice(beforeCtxCount) : [];
       let assistantCalls = 0;
       let silentTag = false;
-      for (const entry of addedEntries) {
-        const msg = (entry as { message?: { role?: unknown; content?: unknown } }).message;
-        if (msg?.role !== "assistant") continue;
-        assistantCalls += 1;
-        const blocks = Array.isArray(msg.content) ? msg.content : [];
-        const text = blocks
-          .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
-          .join("")
-          .trim();
-        if (text === "[潜水]") silentTag = true;
+      if (afterCtxView && beforeCtxCount !== undefined) {
+        for (let i = beforeCtxCount; i < afterCtxView.entries.length; i++) {
+          const contribs = afterCtxView.contributions[i] ?? [];
+          for (const rawMsg of contribs) {
+            const msg = rawMsg as { role?: unknown; content?: unknown } | undefined;
+            if (msg?.role !== "assistant") continue;
+            assistantCalls += 1;
+            const blocks = Array.isArray(msg.content) ? msg.content : [];
+            const text = blocks
+              .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
+              .join("")
+              .trim();
+            if (text === "[潜水]") silentTag = true;
+          }
+        }
       }
       outcomeSeq += 1;
       lastOutcomeByChat.set(chatKey, {
@@ -1438,6 +1442,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               tinyRatio: styleProfile.tinyRatio,
               shortRatio: styleProfile.shortRatio,
               multiMsgRatio: styleProfile.multiMsgRatio,
+              ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
             },
           } : {}),
         }), fish.prompts.messages)
@@ -1674,6 +1679,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               tinyRatio: styleProfile.tinyRatio,
               shortRatio: styleProfile.shortRatio,
               multiMsgRatio: styleProfile.multiMsgRatio,
+              ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
             },
           } : {}),
         }), fish.prompts.messages)

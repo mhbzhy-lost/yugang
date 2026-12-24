@@ -843,26 +843,53 @@ test("appendHostTailLine：合并单段无空行、自动补 header、空行/空
   assert.equal(appendHostTailLine("原有", "补充", ""), "原有");
 });
 
-test("detectRhythmHints 与 renderRhythmHints：招牌词抑制", () => {
+test("detectRhythmHints 与 renderRhythmHints：招牌词按拍抑制、仅禁重复词、遵守 signatureRatio 与短句互斥", () => {
   const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
   const allow = ["喵", "～", "嘿嘿"];
 
-  // 1. 招牌词：仅 1 条命中不触发，连续 2 条命中合并去重列出
+  // 1. 仅 1 拍命中不触发；同拍拆条 2 条（≤15s）分别带不同招牌词也不触发
   assert.deepEqual(detectRhythmHints([entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }), []);
   assert.deepEqual(detectRhythmHints([entry("普通一句", 30_000), entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }), []);
-  const sigOnly = detectRhythmHints(
-    [entry("好耶~", 40_000), entry("嘿嘿喵", 10_000)],
+  assert.deepEqual(
+    detectRhythmHints([entry("今天是平安夜喵", 12_000), entry("合法看戏时间～", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }),
+    [],
+    "同一拍内拆发两条气泡不得误触发招牌词禁用",
+  );
+
+  // 2. 连续 2 个不同拍（>15s）用不同招牌词不触发；连续 2 拍重复同一个词只禁那个重复词
+  assert.deepEqual(
+    detectRhythmHints([entry("好耶~", 40_000), entry("嘿嘿喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }),
+    [],
+    "连续 2 拍使用不同招牌词不构成同词刷屏",
+  );
+  const repeatedSig = detectRhythmHints(
+    [entry("好耶喵", 40_000), entry("嘿嘿喵", 10_000)],
     NOW,
     { allowSignatureTokens: allow, rng: () => 1 },
   );
-  assert.deepEqual(sigOnly, [{ code: "style_hint_signature", tokens: ["喵", "嘿嘿", "～"] }]);
-  const renderedSig = renderRhythmHints(sigOnly, realMessages);
+  assert.deepEqual(repeatedSig, [{ code: "style_hint_signature", tokens: ["喵"] }]);
+  const renderedSig = renderRhythmHints(repeatedSig, realMessages);
   assert.equal(renderedSig.length, 1);
-  assert.ok(renderedSig[0]!.includes("喵、嘿嘿、～"), renderedSig[0]);
+  assert.ok(renderedSig[0]!.includes("喵"), renderedSig[0]);
 
+  // 3. 连续 3 个不同拍全带招牌词（哪怕不同词）时提醒最新拍的词；但若未超 signatureRatio 仍不触发
+  const threeDiffBeats = [entry("好耶~", 90_000), entry("嘿嘿", 50_000), entry("来咯喵", 10_000)];
+  assert.deepEqual(
+    detectRhythmHints(threeDiffBeats, NOW, { allowSignatureTokens: allow, rng: () => 1, targets: { signatureRatio: 0.25 } }),
+    [{ code: "style_hint_signature", tokens: ["喵"] }],
+  );
+  assert.deepEqual(
+    detectRhythmHints(
+      [entry("普通一", 250_000), entry("普通二", 200_000), entry("普通三", 150_000), entry("普通四", 100_000), entry("好耶喵", 50_000), entry("嘿嘿喵", 10_000)],
+      NOW,
+      { allowSignatureTokens: allow, rng: () => 1, targets: { signatureRatio: 0.4 } },
+    ),
+    [],
+    "滑窗占比 2/6=33% 未超过 signatureRatio=0.40 时不触发",
+  );
 });
 
-test("detectRhythmHints：PRD 三独立卡池、稀有度优先级与硬保底", () => {
+test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷却、与 signature 互斥", () => {
   const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
   const allow = ["喵", "～", "嘿嘿"];
   const longText = "我刚刚看了一下这段代码感觉整体思路还挺清晰的不过细节还能再压短";
@@ -896,13 +923,34 @@ test("detectRhythmHints：PRD 三独立卡池、稀有度优先级与硬保底",
   assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0, targets: {} }), []);
   assert.deepEqual(detectRhythmHints(fourLong, NOW, { rng: () => 0, targets: { tinyRatio: 0, shortRatio: 0.25 } }), [{ code: "style_hint_short" }]);
 
+  // 1 拍冷却：上一拍刚发完短句（kShort=0），即使 rng=0 本拍也绝不连续触发 short；极短句同理
+  assert.deepEqual(
+    detectRhythmHints([entry(longText, 60_000), entry("红包警告", 10_000)], NOW, { rng: () => 0, targets: { shortRatio: 0.25 } }),
+    [],
+    "刚发过短句（kShort=0）下一拍不得连续触发 style_hint_short",
+  );
+  assert.deepEqual(
+    detectRhythmHints([entry(longText, 60_000), entry("嗯", 10_000)], NOW, { rng: () => 0, targets: { tinyRatio: 0.07, shortRatio: 0.25 } }),
+    [],
+    "刚发过极短句（kTiny=0 且 kShort=0）下一拍均不得连续触发",
+  );
+
+  // 同拍拆 3 条长气泡只算 1 拍，不会把 kShort 一次顶 +3
+  const oneBurstThreeBubbles = [entry(longText, 12_000), entry(longText, 11_000), entry(longText, 10_000)];
+  const shortMidRng = solvePrdStep(0.25) * 1.5;
+  assert.deepEqual(
+    detectRhythmHints(oneBurstThreeBubbles, NOW, { rng: () => shortMidRng, targets: { shortRatio: 0.25 } }),
+    [],
+    "1 拍 3 条气泡 kShort=1 概率仅 1c，不得按 3 条膨胀到 3c",
+  );
+
   // tiny 不被 7–10 字饿死：连续 7 字只清零 kShort，kTiny 累积到硬保底必出 tiny
   const seven = "这句刚好七个字";
   assert.equal([...seven].length, 7);
   const hardPity = Math.ceil(1 / solvePrdStep(0.07));
   let tinyAt = -1;
   for (let k = 1; k <= hardPity; k++) {
-    // 间隔 30s（> 15s 拆条窗口），确保全部 136 条都留在 2 小时统计窗口内。
+    // 间隔 30s（> 15s 拆条窗口），确保全部留在 2 小时统计窗口内。
     const arr = Array.from({ length: k }, (_, i) => entry(seven, 30_000 * (k - i)));
     const codes = detectRhythmHints(arr, NOW, { rng: () => 0.9999, targets: { tinyRatio: 0.07 } });
     if (codes.length > 0) {
@@ -911,9 +959,7 @@ test("detectRhythmHints：PRD 三独立卡池、稀有度优先级与硬保底",
       break;
     }
   }
-  assert.equal(tinyAt, hardPity - 1, "kTiny = ceil(1/c) - 1 时概率达到 1 触发硬保底");
-  // ≤5 字同时清零两池
-  assert.deepEqual(detectRhythmHints([entry(seven, 60_000), entry("嗯", 10_000)], NOW, { rng: () => 0.9999, targets: { tinyRatio: 0.07 } }), []);
+  assert.equal(tinyAt, hardPity, "kTiny = ceil(1/c) 时概率达到 1 触发硬保底");
 
   // 拆条池：最近一拍拆条清零 kBurst（概率降回 c），单条连拍后概率升至 2c
   const split = [entry(longText, 60_000), entry(longText, 50_000)];
@@ -921,13 +967,24 @@ test("detectRhythmHints：PRD 三独立卡池、稀有度优先级与硬保底",
   assert.deepEqual(detectRhythmHints(split, NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), []);
   assert.deepEqual(detectRhythmHints([...split, entry(longText, 10_000)], NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), [{ code: "style_hint_burst" }]);
 
-  // 招牌词 + PRD 至多 2 行，且拼入 [群聊旁听状态] 后被 stripHostRecallTail 整段剥离
-  assert.deepEqual(detectRhythmHints([entry("今天挺好喵", 10_000)], NOW, { allowSignatureTokens: allow, rng: () => 1 }), []);
-  const both = detectRhythmHints([entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)], NOW, {
+  // 互斥与共存：tiny/short 触发时绝不同时禁招牌词；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
+  const twoSigLong = [entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)];
+  assert.deepEqual(
+    detectRhythmHints(twoSigLong, NOW, { allowSignatureTokens: allow, rng: () => 0 }),
+    [{ code: "style_hint_tiny" }],
+    "tiny 触发时互斥跳过 style_hint_signature",
+  );
+  assert.deepEqual(
+    detectRhythmHints(twoSigLong, NOW, { allowSignatureTokens: allow, rng: () => 0, targets: { shortRatio: 0.25 } }),
+    [{ code: "style_hint_short" }],
+    "short 触发时互斥跳过 style_hint_signature",
+  );
+  const both = detectRhythmHints(twoSigLong, NOW, {
     allowSignatureTokens: allow,
     rng: () => 0,
+    targets: { multiMsgRatio: 0.35 },
   });
-  assert.deepEqual(both, [{ code: "style_hint_signature", tokens: ["喵"] }, { code: "style_hint_tiny" }]);
+  assert.deepEqual(both, [{ code: "style_hint_signature", tokens: ["喵"] }, { code: "style_hint_burst" }]);
   const renderedBoth = renderRhythmHints(both, realMessages);
   assert.equal(renderedBoth.length, 2);
   assert.ok(renderedBoth[0]!.includes("喵"), renderedBoth[0]);

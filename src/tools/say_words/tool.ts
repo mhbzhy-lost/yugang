@@ -15,6 +15,7 @@
  * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { isReplayModeAllowed, replayNow } from "../../app/replay-hooks.ts";
 import { isGroupChatKey } from "../../channel/address.ts";
 import { FREE_SPEAK_MAX_SEGMENTS, validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
@@ -277,11 +278,16 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         }
       }
 
-      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要与账本（共用同一 ts 以便同拍拆条聚合）
+      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要与账本（共用同一时间戳以便同拍拆条聚合）。
+      // 子代理异步回执（subagent_result / dispatch_research）与 worker 汇报不属于日常聊天，不写入风格账本，
+      // 避免长篇科普把短句 / 极短 / 表情冷场计数顶爆；回放模式对齐 replayNow() 以与 roundNow 一致。
       const sentBubbles = ammoId.length === 0 ? bubbles : [outboundText];
       for (const bubble of sentBubbles) noteSayEnqueued(deps, round, bubble);
       recordRoundQuoteSent(convKey, round, ammoId.length === 0 ? claimedTarget : undefined);
-      recordSent(api.conversationId, sentBubbles, ts);
+      if (trigger?.kind !== "subagent_result" && trigger?.kind !== "worker") {
+        const ledgerAt = isReplayModeAllowed() ? replayNow() : ts;
+        recordSent(api.conversationId, sentBubbles, ledgerAt);
+      }
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },
   });

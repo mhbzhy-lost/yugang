@@ -80,6 +80,8 @@ export interface StyleRhythmTargets {
   readonly shortRatio?: number;
   /** 同拍拆发 ≥2 条的轮次占比目标。 */
   readonly multiMsgRatio?: number;
+  /** 招牌词按拍占比目标（超过此占比且连续多拍命中才触发 style_hint_signature）。 */
+  readonly signatureRatio?: number;
 }
 
 /** 未接入人格目标时的缺省占比（与 style-eval 的通用观测口径对齐）。 */
@@ -522,11 +524,13 @@ function countSinceLastHit<T>(itemsNewestFirst: readonly T[], hit: (item: T) => 
 
 /**
  * 纯本地零成本节奏纠偏（每拍最多 2 条：至多 1 条招牌词抑制 + 至多 1 条长短/拆条节奏）：
- * - 招牌词：最近 2 条合格出站均命中 allowSignatureTokens → style_hint_signature；
- * - 节奏（PRD 抽卡软保底）：tiny（≤5 码点）/ short（≤10 码点）/ burst（同拍 ≥2 条）三个独立卡池，
- *   各按自上次命中以来累计的条数（拍数）k 以概率 min(1, c·(k+1)) 抽签，步长 c = solvePrdStep(占比目标)，
- *   使长期期望占比对齐人格 engage.md 目标；7–10 字只清零 kShort、不清零 kTiny，≤5 字同时清零两者。
- *   多池同时命中按稀有度 tiny > short > burst 只出 1 条。
+ * - 全部统一按「拍（beat）」统计（同拍拆发多条气泡算 1 拍，避免 1 拍内拆条把 kShort/kTiny 顶爆或误触招牌词双禁）；
+ * - 节奏（PRD 抽卡软保底）：tiny（≤5 码点）/ short（≤10 码点）/ burst（同拍 ≥2 条）三个独立卡池；
+ *   tiny 与 short 带 1 拍冷却（上一拍刚命中即 k=0 时概率为 0，杜绝连续两拍硬压短句），k≥1 按 min(1, c·k) 抽签，
+ *   7–10 字只清零 kShort、不清零 kTiny，≤5 字同时清零两者；多池同时命中按稀有度 tiny > short > burst 只出 1 条；
+ * - 招牌词：与 tiny / short 互斥（本拍已强制短句/极短句时不同时禁招牌词，保留短句里的人格口吻）；
+ *   在非短句拍中，需最近连续 ≥2 个不同拍均命中白名单（且若提供 signatureRatio 则滑窗拍占比须超标）才触发，
+ *   优先仅禁连续两拍重复出现的交集词；若两拍命中的是不同词，仅在连续 ≥3 个不同拍均命中时才提醒最新拍的词。
  */
 export function detectRhythmHints(
   recent: readonly LedgerEntry[],
@@ -541,18 +545,7 @@ export function detectRhythmHints(
   }
   if (allEligible.length === 0) return [];
 
-  const eligible = allEligible.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
-  const hints: StyleRhythmHint[] = [];
-
-  if (allow.length > 0 && eligible.length >= 2) {
-    const hit0 = matchedSignatureTokens(eligible[0]!.text, allow);
-    const hit1 = matchedSignatureTokens(eligible[1]!.text, allow);
-    if (hit0.length > 0 && hit1.length > 0) {
-      const tokens = [...new Set([...hit0, ...hit1])];
-      hints.push({ code: "style_hint_signature", tokens });
-    }
-  }
-
+  const beats = groupIntoBeats(allEligible);
   const targets = options.targets ?? DEFAULT_RHYTHM_TARGETS;
   const rng = options.rng ?? Math.random;
   const lenOf = (entry: LedgerEntry): number => codePointsOf(entry.text.trim()).length;
@@ -560,23 +553,66 @@ export function detectRhythmHints(
     const step = solvePrdStep(ratio ?? 0);
     return step > 0 ? Math.min(1, step * (misses + 1)) : undefined;
   };
+  const pityWithCooldown = (ratio: number | undefined, misses: number): number | undefined => {
+    const step = solvePrdStep(ratio ?? 0);
+    if (!(step > 0)) return undefined;
+    if (misses === 0) return 0;
+    return Math.min(1, step * misses);
+  };
 
-  const kTiny = countSinceLastHit(allEligible, (entry) => lenOf(entry) <= RHYTHM_TINY_MAX_CODEPOINTS);
-  const kShort = countSinceLastHit(allEligible, (entry) => lenOf(entry) <= RHYTHM_SHORT_MAX_CODEPOINTS);
-  const kBurst = countSinceLastHit(groupIntoBeats(allEligible), (beat) => beat.length >= 2);
+  const kTiny = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_TINY_MAX_CODEPOINTS));
+  const kShort = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_SHORT_MAX_CODEPOINTS));
+  const kBurst = countSinceLastHit(beats, (beat) => beat.length >= 2);
   // 稀有度优先级：tiny > short > burst。
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
-    ["style_hint_tiny", pity(targets.tinyRatio, kTiny)],
-    ["style_hint_short", pity(targets.shortRatio, kShort)],
+    ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
+    ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
     ["style_hint_burst", pity(targets.multiMsgRatio, kBurst)],
   ];
+  let rhythmHint: StyleRhythmHint | undefined;
   for (const [code, prob] of pools) {
     if (prob !== undefined && rng() < prob) {
-      hints.push({ code });
+      rhythmHint = { code };
       break;
     }
   }
 
+  const hints: StyleRhythmHint[] = [];
+  const blocksSignature = rhythmHint?.code === "style_hint_tiny" || rhythmHint?.code === "style_hint_short";
+  if (!blocksSignature && allow.length > 0 && beats.length >= 2) {
+    const sampleBeats = beats.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
+    const beatTokenLists = sampleBeats.map((beat) => {
+      const seen = new Set<string>();
+      const tokens: string[] = [];
+      for (const entry of beat) {
+        for (const token of matchedSignatureTokens(entry.text, allow)) {
+          if (seen.has(token)) continue;
+          seen.add(token);
+          tokens.push(token);
+        }
+      }
+      return tokens;
+    });
+    const hit0 = beatTokenLists[0]!;
+    const hit1 = beatTokenLists[1]!;
+    if (hit0.length > 0 && hit1.length > 0) {
+      const hitBeatCount = beatTokenLists.filter((tokens) => tokens.length > 0).length;
+      const ratioOk = targets.signatureRatio === undefined
+        || !(targets.signatureRatio > 0)
+        || hitBeatCount / sampleBeats.length > targets.signatureRatio;
+      if (ratioOk) {
+        const set1 = new Set(hit1);
+        const repeated = hit0.filter((token) => set1.has(token));
+        if (repeated.length > 0) {
+          hints.push({ code: "style_hint_signature", tokens: repeated });
+        } else if (beatTokenLists.length >= 3 && beatTokenLists[2]!.length > 0) {
+          hints.push({ code: "style_hint_signature", tokens: hit0 });
+        }
+      }
+    }
+  }
+
+  if (rhythmHint !== undefined) hints.push(rhythmHint);
   return hints;
 }
 
