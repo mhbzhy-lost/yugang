@@ -56,15 +56,15 @@ video_attachment: [视频 {{ref}} {{name}}]
 # compact.ts 的 HOST_TAIL_STRIP_PREFIXES 剥离、prompt-guard.ts 的 SPOOFED_BRACKET_TAG_RE 防伪均认 header 标签。
 engage_policy_header: [群聊旁听状态]
 # 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
-style_hint_closer: 最近两句都带「{{token}}」收尾，这句换种干脆收口。
-style_hint_opener: 最近两句都以「{{token}}」起头，这句换个自然起手直接聊。
-style_hint_dash: 最近两句都用了「——」，这句直接用简短口语顺着聊。
-style_hint_cliche: 刚才用到了偏套路的常见 AI 口癖「{{token}}」，接下来直接用大白话顺着眼前聊，避开这类记账、表态、甩锅或点评套话。
-style_hint_meme_dry: 最近连发了好几条纯文字，这拍情绪合适的话顺手配张 say_meme 表情包或用 react 贴个表情会更生动（按当前人格口吻与氛围自定，高冷或严肃话题可忽略）。
-style_hint_signature: 最近连着用了招牌口吻（{{tokens}}），这句先自然换个普通说法，别挂招牌词。
-style_hint_tiny: 最近几句都偏长，这拍若开口只蹦两三个字到七八字的极短脱口反应（不打逗号不展开），或直接用 react 贴个表情。
-style_hint_short: 最近连着偏长，这拍若开口把铺垫收掉，只留十来字以内的短句直接接。
-style_hint_burst: 最近连着都是单条说完，这拍若有停顿、先丢短词再补句或有两层意思，直接把 say_words 的 messages 传成 2–3 条短气泡，别塞成一条。
+style_hint_closer: 禁用「{{token}}」收尾，换个干脆收口。
+style_hint_opener: 禁用「{{token}}」起手，换个开头。
+style_hint_dash: 本拍禁用破折号「——」。
+style_hint_cliche: 禁用套话「{{token}}」，直接大白话说事。
+style_hint_meme_dry: 本拍优先配一张 say_meme 表情包或 react 贴表情。
+style_hint_signature: 本拍禁用招牌词（{{tokens}}）。
+style_hint_tiny: 本拍必须极短：若发言仅限 1–5 字（如「？」「草」「离谱」「笑死」「懂了」），禁止造句；或直接 react。
+style_hint_short: 本拍必须短句：若发言严格控制在 10 字以内，砍掉铺垫和逗号。
+style_hint_burst: 本拍拆分气泡：将 say_words 的 messages 拆成 2–3 条短句发出。
 engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且当前人格已配语音：若打算回应对方、内容在 200 字内且不含链接/代码，优先用 say_voice 发语音搭话（台词里直接叫对方名字或称呼，不用文字引用）。
 engage_policy_master_voice: 本轮有 [主人] 发言且当前人格已配语音：若打算回应主人、内容在 200 字内且不含链接/代码，可以顺手用 say_voice 发语音搭话（台词里直接叫对方称呼，不用文字引用）。
 private_master_voice_hint: [语音提示] 当前人格已配语音：本轮若适合语音回应、内容在 200 字内且不含链接/代码，可以顺手用 say_voice 发语音回复主人（只写说出口的台词，不要带括号动作）。
