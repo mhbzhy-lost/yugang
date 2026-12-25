@@ -64,11 +64,12 @@ style_hint_meme_dry: 本拍优先配一张 say_meme 表情包或 react 贴表情
 style_hint_signature: 本拍禁用招牌词（{{tokens}}）。
 style_hint_tiny: 本拍必须极短：若发言仅限 1–5 字（如{{examples}}），禁止造句。
 style_hint_tiny_plain: 本拍必须极短：若发言仅限 1–5 字，禁止造句。
-style_hint_short: 本拍必须短句：若发言严格控制在 10 字以内，砍掉铺垫和逗号。
+style_hint_short: 本拍尽量短句：若发言控制在 10 字左右，直接说重点、少铺垫。
 style_hint_burst: 本拍拆分气泡：将同一话题的 messages 拆成 2–3 条短句发出。
 style_hint_single: 同一话题（同一项 replies 的 messages）只发 1 条完整气泡，禁止把同一句话拆成多条。
 engage_policy_multi_topic: 本拍有多人多线发言：同一项 replies 里的 messages 只允许聊同一件事；确有多个无关话题都要接时，必须拆成 replies 里的独立项并各自挂 quoteMsgId（最多 2–3 项），其余无关消息直接无视，严禁把两个无关话题塞进同一项或无引用混发。
-style_hint_signature_dry: 最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻。
+style_hint_signature_dry: 最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻（如 {{tokens}}）。
+style_hint_energy_dry: 最近几拍语气偏平淡，本拍若合适可以自然带点感叹、笑意或更鲜活的口吻。
 style_hint_streak_brake: 你已连续插话 {{count}} 拍，本拍除非有人直接叫你或紧接你刚才的话茬，优先输出 [潜水] 留白。
 engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且当前人格已配语音：若打算回应对方、内容在 200 字内且不含链接/代码，优先用 say_voice 发语音搭话（台词里直接叫对方名字或称呼，不用文字引用）。
 engage_policy_master_voice: 本轮有 [主人] 发言且当前人格已配语音：若打算回应主人、内容在 200 字内且不含链接/代码，可以顺手用 say_voice 发语音搭话（台词里直接叫对方称呼，不用文字引用）。

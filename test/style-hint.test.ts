@@ -10,12 +10,14 @@ import {
   WATCHED_VOICE_HINT_PROBABILITY,
   appendHostTailLine,
   buildExpressionHintLines,
+  computeEffectiveStreakLimit,
   detectRhythmHints,
   detectStyleHint,
   extractAiCliche,
   extractCloserToken,
   extractOpenerToken,
   hitSignatureTokens,
+  latestBeatKeyOf,
   renderMasterVoiceHint,
   renderMemeDryHint,
   renderPrivateMasterVoiceHint,
@@ -1024,44 +1026,44 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
     "同一话题（同一项 replies 的 messages）只发 1 条完整气泡，禁止把同一句话拆成多条。",
   );
 
-  // 招牌词归零轻拉回：signatureRatio >= 0.25 且连续 6 拍零命中触发 style_hint_signature_dry
-  const sixPlainBeats = Array.from({ length: 6 }, (_, i) => entry(longText, 60_000 * (6 - i)));
+  // 招牌词归零轻拉回：signatureRatio >= 0.15 且连续 4 拍零命中触发 style_hint_signature_dry 并带 tokens
+  const fourPlainBeats = Array.from({ length: 4 }, (_, i) => entry(longText, 60_000 * (4 - i)));
   assert.deepEqual(
-    detectRhythmHints(sixPlainBeats, NOW, {
+    detectRhythmHints(fourPlainBeats, NOW, {
       allowSignatureTokens: allow,
       rng: () => 1,
-      targets: { signatureRatio: 0.25 },
+      targets: { signatureRatio: 0.15 },
     }),
-    [{ code: "style_hint_signature_dry" }],
+    [{ code: "style_hint_signature_dry", tokens: allow }],
   );
-  // 不满 6 拍 / signatureRatio < 0.25 / allow 为空 均不触发
+  // 不满 4 拍 / signatureRatio < 0.15 / allow 为空 均不触发
   assert.deepEqual(
-    detectRhythmHints(sixPlainBeats.slice(1), NOW, {
+    detectRhythmHints(fourPlainBeats.slice(1), NOW, {
       allowSignatureTokens: allow,
       rng: () => 1,
-      targets: { signatureRatio: 0.25 },
-    }),
-    [],
-  );
-  assert.deepEqual(
-    detectRhythmHints(sixPlainBeats, NOW, {
-      allowSignatureTokens: allow,
-      rng: () => 1,
-      targets: { signatureRatio: 0.2 },
+      targets: { signatureRatio: 0.15 },
     }),
     [],
   );
   assert.deepEqual(
-    detectRhythmHints(sixPlainBeats, NOW, {
+    detectRhythmHints(fourPlainBeats, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { signatureRatio: 0.1 },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    detectRhythmHints(fourPlainBeats, NOW, {
       allowSignatureTokens: [],
       rng: () => 1,
       targets: { signatureRatio: 0.25 },
     }),
     [],
   );
-  // 与 tiny/short 互斥
+  // 与 tiny 互斥
   assert.deepEqual(
-    detectRhythmHints(sixPlainBeats, NOW, {
+    detectRhythmHints(fourPlainBeats, NOW, {
       allowSignatureTokens: allow,
       rng: () => 0,
       targets: { tinyRatio: 0.07, signatureRatio: 0.25 },
@@ -1069,24 +1071,29 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
     [{ code: "style_hint_tiny" }],
   );
   assert.equal(
-    renderRhythmHints([{ code: "style_hint_signature_dry" }], realMessages)[0],
-    "最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻。",
+    renderRhythmHints([{ code: "style_hint_signature_dry", tokens: ["喵", "～"] }], realMessages)[0],
+    "最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻（如 喵、～）。",
   );
 
-  // 连说软刹 renderStreakBrakeHint：<2 返回 undefined，>=2 渲染 count
+  // 连说软刹 renderStreakBrakeHint：默认 limit=3（<3 返回 undefined，>=3 渲染 count）
   assert.equal(renderStreakBrakeHint(0, realMessages), undefined);
   assert.equal(renderStreakBrakeHint(1, realMessages), undefined);
+  assert.equal(renderStreakBrakeHint(2, realMessages), undefined);
   assert.equal(
     renderStreakBrakeHint(3, realMessages),
     "你已连续插话 3 拍，本拍除非有人直接叫你或紧接你刚才的话茬，优先输出 [潜水] 留白。",
   );
+  assert.equal(computeEffectiveStreakLimit(3, 0), 3);
+  assert.equal(computeEffectiveStreakLimit(1, -3), 1);
+  assert.equal(computeEffectiveStreakLimit(undefined, 1), 4);
+  assert.ok(renderStreakBrakeHint(2, realMessages, 2)?.includes("2"));
 
   // 接线守卫：rounds.ts 仅在自由拍（!burst.mustAnswer 与 submitShardRound）注入连说软刹，@ 必答轮绝不注入
   const roundsSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
   assert.equal((roundsSrc.match(/renderStreakBrakeHint\(/g) ?? []).length, 2, "flushBurst 自由拍与 submitShardRound 两处");
   assert.match(roundsSrc, /!burst\.mustAnswer[\s\S]{0,120}renderStreakBrakeHint\(/, "flushBurst 必须仅在 !burst.mustAnswer 时注入连说刹车");
 
-  // 互斥与共存：tiny/short 触发时绝不同时禁招牌词；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
+  // 互斥与共存：tiny 触发时绝不同时禁招牌词；short 不再屏蔽招牌词抑制；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
   const twoSigLong = [entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)];
   assert.deepEqual(
     detectRhythmHints(twoSigLong, NOW, { allowSignatureTokens: allow, rng: () => 0 }),
@@ -1095,8 +1102,8 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   );
   assert.deepEqual(
     detectRhythmHints(twoSigLong, NOW, { allowSignatureTokens: allow, rng: () => 0, targets: { shortRatio: 0.25 } }),
-    [{ code: "style_hint_short" }],
-    "short 触发时互斥跳过 style_hint_signature",
+    [{ code: "style_hint_signature", tokens: ["喵"] }, { code: "style_hint_short" }],
+    "short 不再屏蔽 style_hint_signature",
   );
   const both = detectRhythmHints(twoSigLong, NOW, {
     allowSignatureTokens: allow,
@@ -1152,6 +1159,155 @@ test("detectRhythmHints: 跨话题单气泡按 replyGroup 区分，不误判 bur
   assert.deepEqual(
     detectRhythmHints(legacyBurst, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 } }),
     [{ code: "style_hint_single" }],
+  );
+});
+
+test("detectRhythmHints：主动池跨拍冷却（抽签前过滤不饿死）、抑制刹车新拍立即复刹、burstBrake 三档与 energy_dry 互斥", () => {
+  const longText = "今天天气真不错大家准备去哪里玩啊";
+  const allow = ["喵", "～"];
+
+  // 1) 主动池跨拍冷却 + 抽签前过滤
+  const oneLong = [entry(longText, 10_000)];
+  const coolingShort = new Map([["style_hint_short" as const, { tickSeq: 10 }]]);
+  assert.deepEqual(
+    detectRhythmHints(oneLong, NOW, {
+      rng: () => 0,
+      targets: { shortRatio: 0.25, multiMsgRatio: 0.25 },
+      cooldown: { tickSeq: 11, cooldownTicks: 2, lastHints: coolingShort },
+    }),
+    [{ code: "style_hint_burst" }],
+    "short 冷却中应在抽签前过滤，不饿死后续 burst 池",
+  );
+  assert.deepEqual(
+    detectRhythmHints(oneLong, NOW, {
+      rng: () => 0,
+      targets: { shortRatio: 0.25 },
+      cooldown: { tickSeq: 12, cooldownTicks: 2, lastHints: coolingShort },
+    }),
+    [],
+    "tickSeq 12 - 10 <= 2 仍在冷却期内",
+  );
+  assert.deepEqual(
+    detectRhythmHints(oneLong, NOW, {
+      rng: () => 0,
+      targets: { shortRatio: 0.25 },
+      cooldown: { tickSeq: 13, cooldownTicks: 2, lastHints: coolingShort },
+    }),
+    [{ code: "style_hint_short" }],
+    "tickSeq 13 - 10 > 2 恢复允许",
+  );
+
+  // 2) burstBrake 三档（off / normal / strict）与 strict 超集性质
+  const oneBurst = [
+    { text: `${longText}一`, at: NOW - 10_000, beatId: "b1", replyGroup: "c1:0" },
+    { text: `${longText}二`, at: NOW - 10_000, beatId: "b1", replyGroup: "c1:0" },
+  ];
+  const threeBurst = [
+    { text: `${longText}1`, at: NOW - 120_000, beatId: "b1", replyGroup: "c1:0" },
+    { text: `${longText}2`, at: NOW - 120_000, beatId: "b1", replyGroup: "c1:0" },
+    { text: `${longText}3`, at: NOW - 60_000, beatId: "b2", replyGroup: "c2:0" },
+    { text: `${longText}4`, at: NOW - 60_000, beatId: "b2", replyGroup: "c2:0" },
+    { text: `${longText}5`, at: NOW - 10_000, beatId: "b3", replyGroup: "c3:0" },
+    { text: `${longText}6`, at: NOW - 10_000, beatId: "b3", replyGroup: "c3:0" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(threeBurst, NOW, { rng: () => 1, burstBrake: "off", targets: { multiMsgRatio: 0.25 } }),
+    [],
+    "off 档连拆 3 拍不出 style_hint_single",
+  );
+  assert.deepEqual(
+    detectRhythmHints(oneBurst, NOW, { rng: () => 1, burstBrake: "normal", targets: { multiMsgRatio: 0.25 } }),
+    [],
+    "normal 档仅拆 1 拍不出 style_hint_single",
+  );
+  assert.deepEqual(
+    detectRhythmHints(oneBurst, NOW, { rng: () => 1, burstBrake: "strict", targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+    "strict 档首拍拆条即刹",
+  );
+  assert.deepEqual(
+    detectRhythmHints(oneBurst, NOW, { rng: () => 1, burstBrake: "strict", targets: { multiMsgRatio: 0 } }),
+    [{ code: "style_hint_single" }],
+    "strict 档兼容 multiMsgRatio === 0",
+  );
+  const fourOfFiveBurst = [
+    { text: `${longText}0`, at: NOW - 240_000, beatId: "b0" },
+    ...threeBurst,
+    { text: `${longText}7`, at: NOW - 5_000, beatId: "b4", replyGroup: "c4:0" },
+    { text: `${longText}8`, at: NOW - 5_000, beatId: "b4", replyGroup: "c4:0" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(fourOfFiveBurst, NOW, { rng: () => 1, burstBrake: "strict", targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+    "strict 档是 normal 超集",
+  );
+
+  // 3) 抑制刹车冷却区分「无新出站拍」vs「新违规出站拍」
+  assert.equal(latestBeatKeyOf(oneBurst, NOW), "b1");
+  assert.deepEqual(
+    detectRhythmHints(oneBurst, NOW, {
+      rng: () => 1,
+      burstBrake: "strict",
+      targets: { multiMsgRatio: 0.25 },
+      cooldown: {
+        tickSeq: 6,
+        cooldownTicks: 2,
+        lastHints: new Map([["style_hint_single", { tickSeq: 5, lastBeatKey: "b1" }]]),
+      },
+    }),
+    [],
+    "无新出站拍（潜水）时冷却跳过",
+  );
+  assert.deepEqual(
+    detectRhythmHints(oneBurst, NOW, {
+      rng: () => 1,
+      burstBrake: "strict",
+      targets: { multiMsgRatio: 0.25 },
+      cooldown: {
+        tickSeq: 6,
+        cooldownTicks: 2,
+        lastHints: new Map([["style_hint_single", { tickSeq: 5, lastBeatKey: "b0" }]]),
+      },
+    }),
+    [{ code: "style_hint_single" }],
+    "出现新违规出站拍 b1 时无视冷却立即复刹",
+  );
+
+  // 4) signature_dry 与 energy_dry 互斥及 tiny 屏蔽
+  const fourPlain = Array.from({ length: 4 }, (_, i) => entry(longText, 60_000 * (4 - i)));
+  assert.deepEqual(
+    detectRhythmHints(fourPlain, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { energyRatio: 0.3 },
+    }),
+    [{ code: "style_hint_energy_dry" }],
+  );
+  assert.deepEqual(
+    detectRhythmHints(fourPlain, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { energyRatio: 0.12 },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    detectRhythmHints(fourPlain, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { signatureRatio: 0.25, energyRatio: 0.3 },
+    }),
+    [{ code: "style_hint_signature_dry", tokens: allow }],
+    "signature_dry 与 energy_dry 同时满足时优先 signature_dry 且仅出 1 条",
+  );
+  assert.deepEqual(
+    detectRhythmHints(fourPlain, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 0,
+      targets: { tinyRatio: 0.07, signatureRatio: 0.25, energyRatio: 0.3 },
+    }),
+    [{ code: "style_hint_tiny" }],
+    "tiny 屏蔽 signature_dry 与 energy_dry",
   );
 });
 

@@ -27,7 +27,24 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
-import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, isMultiTopicShard, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStreakBrakeHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
+import {
+  appendHostTailLine,
+  buildExpressionHintLines,
+  computeEffectiveStreakLimit,
+  detectRhythmHints,
+  detectStyleHint,
+  isMultiTopicShard,
+  latestBeatKeyOf,
+  renderMemeDryHint,
+  renderPrivateMasterVoiceHint,
+  renderRhythmHints,
+  renderStreakBrakeHint,
+  renderStyleHint,
+  shouldHintMasterVoice,
+  type StyleRhythmCooldownRecord,
+  type StyleRhythmHintCode,
+} from "../egress/style-hint.ts";
+import { styleTuningOf } from "../fish-config.ts";
 import { personaSignatureTokensOf, personaStyleProfileOf, personaTinyTokensOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
@@ -539,6 +556,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
   // 群聊旁听存在感（连续潜水 / 连续接话拍数）：单跳自判窗口头消费，切人格时重置
   const presenceTracker = createGroupPresenceTracker();
+  // 风格闭环跨拍冷却表（按 baseChatKey 隔离，resetGroupPresence 时同步清理）
+  const rhythmTickSeqByChat = new Map<string, number>();
+  const lastRhythmHintByChat = new Map<string, Map<StyleRhythmHintCode, StyleRhythmCooldownRecord>>();
   let outcomeSeq = 0;
   const lastOutcomeByChat = new Map<string, ReplayRoundOutcome>();
 
@@ -1397,26 +1417,51 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const tinyTokens = isGroupChatKey(anchor.chatKey)
         ? personaTinyTokensOf(fish.prompts, answerPersona)
         : [];
-      const rhythmLines = isGroupChatKey(anchor.chatKey)
-        ? renderRhythmHints(detectRhythmHints(recentLedger, now, {
-          allowSignatureTokens,
-          tinyTokens,
-          ...(styleProfile ? {
-            targets: {
-              tinyRatio: styleProfile.tinyRatio,
-              shortRatio: styleProfile.shortRatio,
-              multiMsgRatio: styleProfile.multiMsgRatio,
-              ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
-            },
-          } : {}),
-        }), fish.prompts.messages, { tinyTokens })
-        : [];
+      const answerIsGroup = isGroupChatKey(anchor.chatKey);
+      const answerBaseKey = baseChatKey(anchor.chatKey);
+      const answerActiveMain = answerIsGroup ? effectiveMainForChat(anchor.chatKey) : undefined;
+      const answerStyleTuning = answerActiveMain
+        ? styleTuningOf(fishConfig().config.style, answerActiveMain.providerId, answerActiveMain.modelId)
+        : undefined;
+      const answerStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, answerStyleTuning?.streakOffset);
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
-      for (const line of rhythmLines) hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
-      if (isGroupChatKey(anchor.chatKey) && !burst.mustAnswer) {
-        const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(anchor.chatKey).consecutiveSpeaks, fish.prompts.messages);
-        hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+      if (answerIsGroup) {
+        const tickSeq = (rhythmTickSeqByChat.get(answerBaseKey) ?? 0) + 1;
+        rhythmTickSeqByChat.set(answerBaseKey, tickSeq);
+        let streakLine: string | undefined;
+        if (isGroupChatKey(anchor.chatKey) && !burst.mustAnswer) {
+          streakLine = renderStreakBrakeHint(presenceTracker.snapshot(anchor.chatKey).consecutiveSpeaks, fish.prompts.messages, answerStreakLimit);
+        }
+        if (streakLine !== undefined) {
+          hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+        } else {
+          let lastHints = lastRhythmHintByChat.get(answerBaseKey);
+          if (!lastHints) {
+            lastHints = new Map();
+            lastRhythmHintByChat.set(answerBaseKey, lastHints);
+          }
+          const rhythmHints = detectRhythmHints(recentLedger, now, {
+            allowSignatureTokens,
+            tinyTokens,
+            burstBrake: answerStyleTuning?.burstBrake,
+            cooldown: { tickSeq, cooldownTicks: answerStyleTuning?.rhythmCooldownTicks ?? 2, lastHints },
+            ...(styleProfile ? {
+              targets: {
+                tinyRatio: styleProfile.tinyRatio,
+                shortRatio: styleProfile.shortRatio,
+                multiMsgRatio: styleProfile.multiMsgRatio,
+                ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
+                ...(styleProfile.energyRatio !== undefined ? { energyRatio: styleProfile.energyRatio } : {}),
+              },
+            } : {}),
+          });
+          const beatKey = latestBeatKeyOf(recentLedger, now);
+          for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
+          for (const line of renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens })) {
+            hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
+          }
+        }
       }
       const styleTail = appendExpressionHints(
         anchor.chatKey,
@@ -1643,26 +1688,48 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const tinyTokens = isGroupChatKey(chatKey)
         ? personaTinyTokensOf(fish.prompts, shardPersona)
         : [];
-      const rhythmLines = isGroupChatKey(chatKey)
-        ? renderRhythmHints(detectRhythmHints(recentLedger, now, {
-          allowSignatureTokens,
-          tinyTokens,
-          ...(styleProfile ? {
-            targets: {
-              tinyRatio: styleProfile.tinyRatio,
-              shortRatio: styleProfile.shortRatio,
-              multiMsgRatio: styleProfile.multiMsgRatio,
-              ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
-            },
-          } : {}),
-        }), fish.prompts.messages, { tinyTokens })
-        : [];
+      const shardIsGroup = isGroupChatKey(chatKey);
+      const shardBaseKey = baseChatKey(chatKey);
+      const shardActiveMain = shardIsGroup ? effectiveMainForChat(chatKey) : undefined;
+      const shardStyleTuning = shardActiveMain
+        ? styleTuningOf(fishConfig().config.style, shardActiveMain.providerId, shardActiveMain.modelId)
+        : undefined;
+      const shardStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, shardStyleTuning?.streakOffset);
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
-      for (const line of rhythmLines) hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
-      if (isGroupChatKey(chatKey)) {
-        const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages);
-        hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+      if (shardIsGroup) {
+        const tickSeq = (rhythmTickSeqByChat.get(shardBaseKey) ?? 0) + 1;
+        rhythmTickSeqByChat.set(shardBaseKey, tickSeq);
+        const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages, shardStreakLimit);
+        if (streakLine !== undefined) {
+          hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+        } else {
+          let lastHints = lastRhythmHintByChat.get(shardBaseKey);
+          if (!lastHints) {
+            lastHints = new Map();
+            lastRhythmHintByChat.set(shardBaseKey, lastHints);
+          }
+          const rhythmHints = detectRhythmHints(recentLedger, now, {
+            allowSignatureTokens,
+            tinyTokens,
+            burstBrake: shardStyleTuning?.burstBrake,
+            cooldown: { tickSeq, cooldownTicks: shardStyleTuning?.rhythmCooldownTicks ?? 2, lastHints },
+            ...(styleProfile ? {
+              targets: {
+                tinyRatio: styleProfile.tinyRatio,
+                shortRatio: styleProfile.shortRatio,
+                multiMsgRatio: styleProfile.multiMsgRatio,
+                ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
+                ...(styleProfile.energyRatio !== undefined ? { energyRatio: styleProfile.energyRatio } : {}),
+              },
+            } : {}),
+          });
+          const beatKey = latestBeatKeyOf(recentLedger, now);
+          for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
+          for (const line of renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens })) {
+            hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
+          }
+        }
         if (isMultiTopicShard(fresh)) {
           hostStyleTail = appendHostTailLine(hostStyleTail, fish.prompts.messages["engage_policy_multi_topic"], tailHeader);
         }
@@ -1729,7 +1796,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     isConversationBusy,
     roundView,
     scrubRecalledMessage: recallScrubber.scrub,
-    resetGroupPresence: (chatKey) => presenceTracker.reset(chatKey),
+    resetGroupPresence: (chatKey) => {
+      presenceTracker.reset(chatKey);
+      const bk = baseChatKey(chatKey);
+      rhythmTickSeqByChat.delete(bk);
+      lastRhythmHintByChat.delete(bk);
+    },
     lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
   };
 }

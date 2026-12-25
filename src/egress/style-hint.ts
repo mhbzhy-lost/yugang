@@ -15,7 +15,8 @@
  *  两类都按 token 过人格招牌词白名单。
  */
 import { renderTemplate } from "../prompt/index.ts";
-import { normalizeSignatureText } from "../prompt/engage-profile.ts";
+import { DEFAULT_STREAK_LIMIT, hasEmotionalEnergy, normalizeSignatureText } from "../prompt/engage-profile.ts";
+import type { BurstBrakeMode } from "../fish-config.ts";
 import type { LedgerEntry } from "./ledger.ts";
 
 /** 文本是否命中任一招牌词（`~` / `～` 归一、英文不区分大小写）；白名单为空恒 false。 */
@@ -74,8 +75,23 @@ export interface StyleHintOptions {
    * 传入后按字段取值，`undefined` 或 `<= 0` 的池子关闭。
    */
   readonly targets?: StyleRhythmTargets;
+  /** 拆条刹车强度：off 关闭 / normal 默认（连拆 2 拍或滑窗超标）/ strict 首拍拆条即刹（normal 超集）。 */
+  readonly burstBrake?: BurstBrakeMode;
+  /** 跨拍冷却状态（由 rounds.ts 按群维护）。 */
+  readonly cooldown?: StyleRhythmCooldown;
   /** PRD 抽签随机源，缺省 `Math.random`（仅供单测确定性注入）。 */
   readonly rng?: () => number;
+}
+
+export interface StyleRhythmCooldownRecord {
+  readonly tickSeq: number;
+  readonly lastBeatKey?: string;
+}
+
+export interface StyleRhythmCooldown {
+  readonly tickSeq: number;
+  readonly cooldownTicks: number;
+  readonly lastHints: ReadonlyMap<StyleRhythmHintCode, StyleRhythmCooldownRecord>;
 }
 
 export interface StyleRhythmTargets {
@@ -87,6 +103,23 @@ export interface StyleRhythmTargets {
   readonly multiMsgRatio?: number;
   /** 招牌词按拍占比目标（超过此占比且连续多拍命中才触发 style_hint_signature）。 */
   readonly signatureRatio?: number;
+  /** 显性情绪张力占比目标（>= 0.20 且连续 4 拍零命中触发 style_hint_energy_dry）。 */
+  readonly energyRatio?: number;
+}
+
+/** 合成连说耐受上限（最小为 1）。 */
+export function computeEffectiveStreakLimit(personaLimit: number | undefined, streakOffset: number | undefined): number {
+  return Math.max(1, (personaLimit ?? DEFAULT_STREAK_LIMIT) + (streakOffset ?? 0));
+}
+
+/** 获取最近一次合格出站拍的标识（beatId 优先，回退 String(at)），用于抑制刹车的新拍复刹判定。 */
+export function latestBeatKeyOf(recent: readonly LedgerEntry[], now: number): string | undefined {
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const entry = recent[i]!;
+    if (!isEligibleEntry(entry, now)) continue;
+    return entry.beatId ?? String(entry.at);
+  }
+  return undefined;
 }
 
 /** 未接入人格目标时的缺省占比（与 style-eval 的通用观测口径对齐）。 */
@@ -488,6 +521,7 @@ export function renderMemeDryHint(messages: StyleHintMessages): string | undefin
 export type StyleRhythmHintCode =
   | "style_hint_signature"
   | "style_hint_signature_dry"
+  | "style_hint_energy_dry"
   | "style_hint_tiny"
   | "style_hint_short"
   | "style_hint_burst"
@@ -633,12 +667,21 @@ export function detectRhythmHints(
 
   const beats = groupIntoBeats(allEligible);
   const targets = options.targets ?? DEFAULT_RHYTHM_TARGETS;
+  const burstBrake: BurstBrakeMode = options.burstBrake ?? "normal";
+  const cooldown = options.cooldown;
+  const currentBeatKey = allEligible[0]!.beatId ?? String(allEligible[0]!.at);
+  const isProactiveCoolingDown = (code: StyleRhythmHintCode): boolean => {
+    if (!cooldown || cooldown.cooldownTicks <= 0) return false;
+    const rec = cooldown.lastHints.get(code);
+    return rec !== undefined && cooldown.tickSeq - rec.tickSeq <= cooldown.cooldownTicks;
+  };
+  const isBrakeCoolingDown = (code: StyleRhythmHintCode): boolean => {
+    if (!cooldown || cooldown.cooldownTicks <= 0) return false;
+    const rec = cooldown.lastHints.get(code);
+    return rec !== undefined && rec.lastBeatKey === currentBeatKey && cooldown.tickSeq - rec.tickSeq <= cooldown.cooldownTicks;
+  };
   const rng = options.rng ?? Math.random;
   const lenOf = (entry: LedgerEntry): number => codePointsOf(entry.text.trim()).length;
-  const pity = (ratio: number | undefined, misses: number): number | undefined => {
-    const step = solvePrdStep(ratio ?? 0);
-    return step > 0 ? Math.min(1, step * (misses + 1)) : undefined;
-  };
   const pityWithCooldown = (ratio: number | undefined, misses: number): number | undefined => {
     const step = solvePrdStep(ratio ?? 0);
     if (!(step > 0)) return undefined;
@@ -651,13 +694,23 @@ export function detectRhythmHints(
   const kBurst = countSinceLastHit(beats, (beat) => isBurstBeat(beat));
   const consecutiveBurst = beats.length >= 2 && isBurstBeat(beats[0]!) && isBurstBeat(beats[1]!);
   const burstSample = beats.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
+  const burstRatio = burstSample.length > 0 ? burstSample.filter((beat) => isBurstBeat(beat)).length / burstSample.length : 0;
   const burstExcess =
     targets.multiMsgRatio !== undefined
     && targets.multiMsgRatio > 0
     && burstSample.length >= 3
-    && burstSample.filter((beat) => isBurstBeat(beat)).length / burstSample.length > targets.multiMsgRatio;
-  const shouldBrakeBurst = consecutiveBurst || burstExcess;
-  // 稀有度优先级：tiny > short > single（连拆 2 拍或滑窗拆条占比超标时反向刹车，阻断 burst）> burst。
+    && burstRatio > targets.multiMsgRatio;
+  const strictSingleBurst =
+    burstBrake === "strict"
+    && beats.length >= 1
+    && isBurstBeat(beats[0]!)
+    && (targets.multiMsgRatio === undefined || burstRatio > targets.multiMsgRatio);
+  const shouldBrakeBurst =
+    burstBrake === "off"
+      ? false
+      : consecutiveBurst || burstExcess || strictSingleBurst;
+  // 稀有度优先级：tiny > short > single（连拆 2 拍 / 滑窗超标 / strict 首拍拆条即刹，阻断 burst）> burst。
+  // 主动池在 rng() 抽签前过滤冷却项，防止冷却池饿死后续未冷却池。
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
     ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
     ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
@@ -665,18 +718,20 @@ export function detectRhythmHints(
   ];
   let rhythmHint: StyleRhythmHint | undefined;
   for (const [code, prob] of pools) {
-    if (prob !== undefined && rng() < prob) {
+    if (prob === undefined || isProactiveCoolingDown(code)) continue;
+    if (rng() < prob) {
       rhythmHint = { code };
       break;
     }
   }
-  if (rhythmHint === undefined && shouldBrakeBurst) {
+  if (rhythmHint === undefined && shouldBrakeBurst && !isBrakeCoolingDown("style_hint_single")) {
     rhythmHint = { code: "style_hint_single" };
   }
 
   const hints: StyleRhythmHint[] = [];
-  const blocksSignature = rhythmHint?.code === "style_hint_tiny" || rhythmHint?.code === "style_hint_short";
+  const blocksSignature = rhythmHint?.code === "style_hint_tiny";
   let emittedSignatureSuppress = false;
+  let emittedSignatureDry = false;
   if (!blocksSignature && allow.length > 0 && beats.length >= 2) {
     const sampleBeats = beats.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
     const beatTokenLists = sampleBeats.map((beat) => {
@@ -693,7 +748,7 @@ export function detectRhythmHints(
     });
     const hit0 = beatTokenLists[0]!;
     const hit1 = beatTokenLists[1]!;
-    if (hit0.length > 0 && hit1.length > 0) {
+    if (hit0.length > 0 && hit1.length > 0 && !isBrakeCoolingDown("style_hint_signature")) {
       const hitBeatCount = beatTokenLists.filter((tokens) => tokens.length > 0).length;
       const ratioOk = targets.signatureRatio === undefined
         || !(targets.signatureRatio > 0)
@@ -713,16 +768,36 @@ export function detectRhythmHints(
     if (
       !emittedSignatureSuppress
       && targets.signatureRatio !== undefined
-      && targets.signatureRatio >= 0.25
-      && beats.length >= 6
+      && targets.signatureRatio >= 0.15
+      && beats.length >= 4
+      && !isProactiveCoolingDown("style_hint_signature_dry")
     ) {
       const kSig = countSinceLastHit(
         beats,
         (beat) => beat.some((entry) => matchedSignatureTokens(entry.text, allow).length > 0),
       );
-      if (kSig >= 6) {
-        hints.push({ code: "style_hint_signature_dry" });
+      if (kSig >= 4) {
+        hints.push({ code: "style_hint_signature_dry", tokens: allow.slice(0, 5) });
+        emittedSignatureDry = true;
       }
+    }
+  }
+
+  if (
+    !blocksSignature
+    && !emittedSignatureSuppress
+    && !emittedSignatureDry
+    && targets.energyRatio !== undefined
+    && targets.energyRatio >= 0.2
+    && beats.length >= 4
+    && !isProactiveCoolingDown("style_hint_energy_dry")
+  ) {
+    const kEnergy = countSinceLastHit(
+      beats,
+      (beat) => beat.some((entry) => hasEmotionalEnergy(entry.text)),
+    );
+    if (kEnergy >= 4) {
+      hints.push({ code: "style_hint_energy_dry" });
     }
   }
 
@@ -770,7 +845,12 @@ export function renderRhythmHints(
         break;
       }
       case "style_hint_signature_dry": {
-        const line = messages["style_hint_signature_dry"];
+        const tpl = messages["style_hint_signature_dry"];
+        if (tpl) lines.push(renderTemplate(tpl, { tokens: (hint.tokens ?? []).join("、") }));
+        break;
+      }
+      case "style_hint_energy_dry": {
+        const line = messages["style_hint_energy_dry"];
         if (line) lines.push(line);
         break;
       }
@@ -779,9 +859,13 @@ export function renderRhythmHints(
   return lines;
 }
 
-/** 自由拍连说软刹：连续插话 ≥ 2 拍时提醒本拍优先 [潜水] 留白；< 2 拍返回 undefined。 */
-export function renderStreakBrakeHint(consecutiveSpeaks: number, messages: StyleHintMessages): string | undefined {
-  if (consecutiveSpeaks < 2) return undefined;
+/** 自由拍连说软刹：连续插话 ≥ limit（缺省 DEFAULT_STREAK_LIMIT）拍时提醒本拍优先 [潜水] 留白；否则返回 undefined。 */
+export function renderStreakBrakeHint(
+  consecutiveSpeaks: number,
+  messages: StyleHintMessages,
+  limit = DEFAULT_STREAK_LIMIT,
+): string | undefined {
+  if (consecutiveSpeaks < limit) return undefined;
   const tpl = messages["style_hint_streak_brake"];
   return tpl ? renderTemplate(tpl, { count: String(consecutiveSpeaks) }) : undefined;
 }
