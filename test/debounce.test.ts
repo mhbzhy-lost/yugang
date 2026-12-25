@@ -603,10 +603,7 @@ test("removePendingIds：只删本次已处理的 toolCallId，并发轮交错�
   rounds.removePendingIds(map, "conv", ["c2"]);
   assert.equal(map.has("conv"), false, "集合清空后删除会话键");
   rounds.removePendingIds(map, "missing", ["x"]);
-  // 接线守卫：成功路径必须按本次 callIds 逐个删除，不得整键 delete
-  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
-  assert.match(src, /clearPendingStripToolCallIds\(convKey, callIds\);/, "成功路径按本次 callIds 逐个删除");
-  assert.doesNotMatch(src, /clearPendingStripToolCallIds\(convKey\)[;,)]/, "不得整会话清空");
+  // 撤回墓碑清理接线守卫
   const stateSrc = readFileSync(fileURLToPath(new URL("../src/app/state.ts", import.meta.url)), "utf8");
   assert.match(stateSrc, /group_recall[\s\S]*recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "group", event\.groupId\), event\.messageId\)/, "群撤回写完墓碑后同步清理");
   assert.match(stateSrc, /onFriendRecall:[\s\S]*?recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "private", event\.userId\), event\.messageId\)/, "好友撤回写完墓碑后同步清理");

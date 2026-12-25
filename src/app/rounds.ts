@@ -44,8 +44,7 @@ import {
   canContinueOnEntry,
   retrySubmissionMode,
   shouldFallbackContinueToInput,
-  stripRoundImagesWithStatus,
-  type StripImagesOptions,
+  stripAllActiveImagesWithStatus,
 } from "../round-image-strip.ts";
 import { shouldRetryRoundAttempt } from "../round-guard.ts";
 import {
@@ -68,6 +67,7 @@ import {
   renderOpenQuotedText,
   quotedTextOfRound,
   rewriteInlineHintToLookFallback,
+  stripInlineImageHintOnly,
   submitContentOf,
 } from "../qq/round-input.ts";
 import { personaOf } from "../qq/voice-route.ts";
@@ -554,45 +554,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     return new Set(messages.flatMap((m) => (m.messageId !== undefined ? [String(m.messageId)] : [])));
   }
 
-  // 轮末剥图失败 / 未确认的兜底集合（按会话隔离的纯内存 entryId 集合，随进程生命周期）：下轮开跑前、纯文本候选接管前与轮末幂等补剥，确认剥离即移出
-  const pendingStripEntries = new Map<string, Set<EntryId>>();
-  function notePendingStrip(convKey: string, entryIds: readonly EntryId[]): void {
-    if (entryIds.length === 0) return;
-    let pending = pendingStripEntries.get(convKey);
-    if (pending === undefined) {
-      pending = new Set();
-      pendingStripEntries.set(convKey, pending);
-    }
-    for (const entryId of entryIds) pending.add(entryId);
-  }
-  function clearPendingStrip(convKey: string, entryIds: readonly EntryId[]): void {
-    const pending = pendingStripEntries.get(convKey);
-    if (pending === undefined) return;
-    for (const entryId of entryIds) pending.delete(entryId);
-    if (pending.size === 0) pendingStripEntries.delete(convKey);
-  }
-  function pendingImagesOf(convKey: string): EntryId[] {
-    return [...(pendingStripEntries.get(convKey) ?? [])];
-  }
-
-  // look 直返图块的 toolCallId 兜底集合（按会话隔离）：剥图失败 / 未确认时留到下轮补剥，确认剥离即清空。
-  const pendingStripToolCallIds = new Map<string, Set<string>>();
-  function notePendingStripToolCallIds(convKey: string, callIds: readonly string[]): void {
-    if (callIds.length === 0) return;
-    let pending = pendingStripToolCallIds.get(convKey);
-    if (pending === undefined) {
-      pending = new Set();
-      pendingStripToolCallIds.set(convKey, pending);
-    }
-    for (const callId of callIds) pending.add(callId);
-  }
-  function clearPendingStripToolCallIds(convKey: string, callIds: Iterable<string>): void {
-    removePendingIds(pendingStripToolCallIds, convKey, callIds);
-  }
-  function pendingStripToolCallIdsOf(convKey: string): string[] {
-    return [...(pendingStripToolCallIds.get(convKey) ?? [])];
-  }
-
   // 轮级登记（submitRound 登记，settle finally 清除）
   const triggerOf = new Map<string, RoundTrigger>();
   const bypassOf = new Map<string, BypassPayload>();
@@ -610,9 +571,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const roundQuotedText = new Map<string, string>();
   // 本轮 recall_messages 命中的历史消息 id（screenshot_messages 锚点白名单凭据）：随轮登记、轮 finally 清理
   const roundRecalledMsgIds = new Map<string, Set<string>>();
-  // 本轮 inline 附图与 look 直返图块的轮级登记（同上：submitRound 登记、轮末结算）
+  // 本轮 inline 附图的轮级登记（submitRound 登记、轮末结算）；look 直返图块随活跃页常驻至换页清理或纯文本切入前全页剥图
   const roundInlineRefs = new Map<string, ReadonlySet<string>>();
-  const roundToolImageCallIds = new Map<string, Set<string>>();
   const workingSent = new Map<string, Set<string>>();
   const drawStageSent = new Map<string, Set<string>>();
   const activeSubmitRounds = new Map<string, number>();
@@ -644,10 +604,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
     quotedTextOf: (roundId) => roundQuotedText.get(roundId),
     roundInlineRefsOf: (roundId) => roundInlineRefs.get(roundId),
-    noteRoundToolImage: (roundId, toolCallId) => {
-      const bucket = roundToolImageCallIds.get(roundId) ?? new Set<string>();
-      bucket.add(toolCallId);
-      roundToolImageCallIds.set(roundId, bucket);
+    noteRoundToolImage: () => {
+      // 图片随当前活跃页常驻至换页清理，不再按 toolCallId 在轮末扣图；保留回调签名以兼容 boot.ts / look。
     },
     noteRecalledMessageIds: (roundId, ids) => {
       const bucket = roundRecalledMsgIds.get(roundId) ?? new Set<string>();
@@ -763,9 +721,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
       const entryKind = input.entryKind ?? MEMORY_INBOUND_KIND;
-      let settled!: SettledSubmissionRecord;
+      let settled: SettledSubmissionRecord | undefined;
       const MAX_MODEL_ATTEMPTS = input.modelAttempts ?? 3;
-      // 本轮（一次 submitRound）用过的全部提交 id：重试 / continue 会换 subId，轮末结算 look 图块 toolCallId 时要整轮一起清
       const roundSubIds: string[] = [];
       const runSubmission = async (
         mode: "input" | "continue",
@@ -881,51 +838,34 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         : modelCircuit.selectCandidates(chainRefs);
 
       let lastWorkingTools: ReadonlySet<string> = new Set();
-      const placedImageEntries: EntryId[] = [];
-      /** 本轮（一次 submitRound 的全部 subId）look 直返图块的 toolCallId ∪ 上次没剥成的（下轮补剥）。 */
-      const roundToolImageCallIdsOf = (): string[] => {
-        const callIds = new Set(pendingStripToolCallIdsOf(convKey));
-        for (const id of roundSubIds) {
-          for (const callId of roundToolImageCallIds.get(id) ?? []) callIds.add(callId);
-        }
-        return [...callIds];
-      };
       /**
-       * 状态化剥图并结算兜底集合（非破坏性两阶段）：`stripRoundImagesWithStatus` 返回 ok / noop 即确认剥离（移出兜底集合）；
-       * 抛错或 unanswered 则记入兜底集合（下轮开跑前 / 纯文本候选接管前 / 轮末幂等重试），返回是否已全部确认。
-       * entry 目标与 look 直返图块的 toolCallId 都为空时直接返回 true。
+       * 仅在纯文本候选切入 / 降级前一次性剥离当前活跃页的全部 image block（历史轮 `user` 与 `look` 的 `pi.tool-result`）。
+       * 历史已结算 `user` entry 仅移除过时 `[图片提示]`，当前轮已落盘 `user` entry 改写为 `look` 提示。
+       * 返回 false（unanswered 或抛错）时由调用方安全中止该纯文本候选（fail-closed）。
        */
-      const stripImageEntries = async (entryIds: readonly EntryId[], label: string, options?: StripImagesOptions): Promise<boolean> => {
-        // look 直返图块没有 entry id 可提前跟踪：每次剥图都顺带按本轮（含上次没剥成的）toolCallId 名单精确剥离，文字标签保留。
-        const callIds = options?.toolCallIds ?? roundToolImageCallIdsOf();
-        if (entryIds.length === 0 && callIds.length === 0) return true;
-        const matchedToolEntries: EntryId[] = [];
+      const stripAllActiveImages = async (label: string, currentEntryId?: EntryId): Promise<boolean> => {
         try {
-          const outcome = await stripRoundImagesWithStatus(conv, entryIds, ctx, {
-            ...(options ?? {}),
-            toolCallIds: callIds,
-            onMatchedEntries: (ids) => {
-              matchedToolEntries.push(...ids);
-            },
+          const outcome = await stripAllActiveImagesWithStatus(conv, ctx, {
+            replaceText: (text, entryId) =>
+              entryId === currentEntryId
+                ? rewriteInlineHintToLookFallback(text, fish.prompts.messages)
+                : stripInlineImageHintOnly(text),
           });
           if (outcome.status === "unanswered") {
-            console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），留待下轮重试`);
-            notePendingStrip(convKey, entryIds);
-            notePendingStrip(convKey, matchedToolEntries);
-            notePendingStripToolCallIds(convKey, callIds);
+            console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），中止纯文本候选`);
             return false;
           }
-          clearPendingStrip(convKey, entryIds);
-          clearPendingStrip(convKey, matchedToolEntries);
-          clearPendingStripToolCallIds(convKey, callIds);
           return true;
         } catch (stripErr) {
-          console.warn(`[鱼缸] ${chatKey} ${label}失败，留待下轮重试`, stripErr instanceof Error ? stripErr.message : stripErr);
-          notePendingStrip(convKey, entryIds);
-          notePendingStrip(convKey, matchedToolEntries);
-          notePendingStripToolCallIds(convKey, callIds);
+          console.warn(`[鱼缸] ${chatKey} ${label}失败，中止纯文本候选`, stripErr instanceof Error ? stripErr.message : stripErr);
           return false;
         }
+      };
+      const clearActiveRoundImages = (): void => {
+        if (activeImageBlocks.length === 0) return;
+        content = rewriteInlineHintToLookFallback(content, fish.prompts.messages);
+        activeImageBlocks = [];
+        activeSubmitContent = submitContentOf(content, []);
       };
       let lastPlacedEntryId: EntryId | undefined;
       let forcedCompactRan = false;
@@ -975,7 +915,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           roundStatus = roundStatusOf(settled);
           if (settled.entry !== undefined) {
             lastPlacedEntryId = settled.entry;
-            if (activeImageBlocks.length > 0) placedImageEntries.push(settled.entry);
           }
           totalSayCount += run.sayCount;
           lastWorkingTools = run.workingTools;
@@ -1004,10 +943,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
           const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
           roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
-          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：上次剥图失败的残留图会直接进它的上下文，开跑前先安全补剥；
-          // 补剥失败 / 未确认时与 failover 同口径中止该候选，绝不把残留 base64 图提交给纯文本模型
+          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：开跑前一次性全页剥离活跃页残留图片并清空当轮待发图；
+          // 剥图失败 / 未确认时安全中止该候选，绝不把带图上下文提交给纯文本模型
           if (!modelSupportsImage(activeCfg)) {
-            if (!(await stripImageEntries(pendingImagesOf(convKey), "纯文本候选开跑前补剥残留图片"))) break candidateLoop;
+            if (!(await stripAllActiveImages("纯文本候选开跑前剥离活跃页图片", lastPlacedEntryId))) break candidateLoop;
+            clearActiveRoundImages();
           }
           // 熔断器记账对象：永远记到实际发起请求的模型（activeRef）。忙态入场的轮沿用在用的 M1 时，候选里可能只剩健康的 M2，
           // 但请求仍打向 M1——若按候选记账，M1 的故障会污染从未被调用的 M2 熔断器。
@@ -1028,7 +968,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               totalSubmits += 1;
               /** 单模型链的轮内尝试序号：单模型链下每次提交即一次尝试，与 totalSubmits 同值（多模型链不使用）。 */
               const attempt = totalSubmits;
-              // 单模型链：末次尝试前预置一次强制换页（硬不可用类不换页；只清 lastPlacedEntryId，不动 placedImageEntries）
+              // 单模型链：末次尝试前预置一次强制换页（硬不可用类不换页）
               if (isSingleModelChain && attempt === MAX_MODEL_ATTEMPTS && MAX_MODEL_ATTEMPTS > 1 && lastClassification?.tripWeight !== "immediate" && !forcedCompactRan) {
                 forcedCompactRan = true;
                 const cleared = await compactWithGuard(conv, true, chatKey);
@@ -1038,14 +978,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 }
               }
               await submitOnce();
-              if (settled.status === "done") {
+              if (settled?.status === "done") {
                 modelCircuit.recordSuccess(circuitRef);
                 break candidateLoop;
               }
 
-              const reason = (settled as { reason?: string }).reason;
-              const detail = (settled as { detail?: string }).detail ?? "";
-              const aborted = submissionAborted(settled);
+              const reason = (settled as { reason?: string } | undefined)?.reason;
+              const detail = (settled as { detail?: string } | undefined)?.detail ?? "";
+              const aborted = settled !== undefined ? submissionAborted(settled) : false;
               // 多模型链：本轮已开口后收尾异常只记失败、绝不切下一候选也不重试；非 model_error 直接中止候选环
               if (!isSingleModelChain && totalSayCount > 0) {
                 if (reason === "model_error") {
@@ -1055,7 +995,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               }
               if (reason !== "model_error") {
                 // 单模型链：是否重试交给 shouldRetryRoundAttempt 裁定（多模型链已在上方中止）
-                if (!isSingleModelChain || !shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+                if (!isSingleModelChain || !settled || !shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
                   break candidateLoop;
                 }
                 continue;
@@ -1069,15 +1009,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
                   lastPlacedEntryId = undefined;
-                  // 旧页的带图 entry 已离开活跃页：不再计入本轮待结算 / 待登记
-                  placedImageEntries.length = 0;
                   console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
                 if (!isSingleModelChain || attempt < MAX_MODEL_ATTEMPTS) continue;
               }
               modelCircuit.recordFailure(circuitRef, classification, failureOptions());
               if (isSingleModelChain) {
-                if (!shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
+                if (!settled || !shouldRetryRoundAttempt({ status: settled.status, reason, attempt, maxAttempts: MAX_MODEL_ATTEMPTS, sayCount: totalSayCount })) {
                   break candidateLoop;
                 }
                 console.log(`[鱼缸] ${chatKey} 模型错误，轮内重试 ${attempt}/${MAX_MODEL_ATTEMPTS - 1}`);
@@ -1090,21 +1028,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               // 此时切模会让并发轮拿着旧模型的预期跑在兜底上、纯文本兜底前的剥图还会剥掉并发轮的图——绝不用 stale 的 !wasBusyOnEntry 短路
               const canSwitchToNext = !compactQueue.isCompacting(convKey) && (activeSubmitRounds.get(convKey) ?? 0) <= 1;
               if (classification.failover && next && canSwitchToNext) {
-                // Plan Review Critical #3：多模态主模型轮内降级纯文本兜底前，必须先剥离已落盘图片 entry 与 submitContent 图片块，
-                // 并把宿主 [图片提示] 改写为 look 提示，避免兜底纯文本模型被「勿用 look 重读」误导。
+                // 多模态主模型轮内降级纯文本兜底前，一次性全页剥离活跃页所有图片块并同步清空当轮待发图
                 if (!modelSupportsImage(next.candidate.config)) {
-                  // 上次剥图失败的残留 image block 同样会进入纯文本候选的上下文：无论本轮有没有新图都先安全补剥并确认出队，
-                  // 失败 / 未确认则中止切换（兜底集合保留）
-                  if (!(await stripImageEntries(pendingImagesOf(convKey), "降级纯文本兜底前补剥残留图片"))) break candidateLoop;
-                  if (activeImageBlocks.length > 0) {
-                    const replaceText = (text: string): string =>
-                      rewriteInlineHintToLookFallback(text, fish.prompts.messages);
-                    if (!(await stripImageEntries(placedImageEntries, "降级纯文本兜底前剥离本轮图片", { replaceText }))) break candidateLoop;
-                    placedImageEntries.length = 0;
-                    content = replaceText(content);
-                    activeImageBlocks = [];
-                    activeSubmitContent = submitContentOf(content, []);
-                  }
+                  if (!(await stripAllActiveImages("降级纯文本兜底前剥离活跃页图片", lastPlacedEntryId))) break candidateLoop;
+                  clearActiveRoundImages();
                 }
                 console.warn(
                   `[鱼缸] ${chatKey} 模型降级 ${modelKey(activeRef)} -> ${modelKey(next.candidate)}（${classification.kind}）`,
@@ -1123,7 +1050,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             cand.releaseProbe();
           }
         }
-        if (shouldNudgeZeroEgress({
+        if (settled !== undefined && shouldNudgeZeroEgress({
           roundKind,
           status: settled.status,
           sayCount: totalSayCount,
@@ -1149,20 +1076,19 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       } finally {
         // 统一释放全部候选的半开探针租约（覆盖提前成功/break、以及 setConversationModel 抛错）
         for (const cand of candidates) cand.releaseProbe();
-        // 轮末立即剥图（群聊 / 私聊统一，护前缀缓存）：本轮落盘的带图 entry 连同上次失败的残留一并剥离；
-        //（两阶段非破坏：只有剥离被确认才移出兜底集合，失败 / 未确认留待下轮幂等重试；忙态入队不阻塞）
-        await stripImageEntries([...placedImageEntries, ...(pendingStripEntries.get(convKey) ?? [])], "轮末剥离图片");
-        for (const id of roundSubIds) roundToolImageCallIds.delete(id);
         if (roundActiveToken !== undefined) {
           popActiveMainForChat(chatKey, roundActiveToken);
           roundActiveToken = undefined;
         }
         releaseTrackedInFlight();
       }
-      if (settled.status !== "done") {
-        const why = [settled.status, (settled as { reason?: string }).reason, (settled as { detail?: string }).detail]
-          .filter(Boolean)
-          .join(" · ");
+      if (settled === undefined || settled.status !== "done") {
+        const finalStatus = settled?.status ?? "error";
+        const why = settled === undefined
+          ? "strip_failed_before_submit"
+          : [settled.status, (settled as { reason?: string }).reason, (settled as { detail?: string }).detail]
+              .filter(Boolean)
+              .join(" · ");
         if (totalSayCount > 0) {
           console.warn(`[鱼缸] ${chatKey} 这一轮已开口（say=${totalSayCount}），收尾模型异常不再重试：${why}`);
           await drainLoop();
@@ -1175,8 +1101,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         } else {
           console.log(`[鱼缸] ${chatKey} 失败轮换页未执行：${compacted.reason ?? "skipped"} entries=${compacted.entries ?? "-"} chars=${compacted.chars ?? "-"} tokens=${compacted.tokens ?? "-"}`);
         }
-        recordOutcome(settled.status, redactReplayText(why));
-        return settled.status;
+        recordOutcome(finalStatus, redactReplayText(why));
+        return finalStatus;
       }
 
       await drainLoop();
@@ -1245,8 +1171,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       return await compactQueue.enqueue(conv.id, force, async () => {
         const result = await fish.compact(conv, force);
-        // 换页成功：带图 entry 已离开活跃页，兜底集合直接清空（无需也无法再剥离）
-        if (result.compacted) pendingStripEntries.delete(String(conv.id));
         if (result.fallback) {
           const tpl = fish.prompts.messages["compact_fallback_log"] ?? "";
           const reason = result.detail ?? "";

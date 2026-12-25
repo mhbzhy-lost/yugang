@@ -136,7 +136,7 @@ export interface FishOptions {
    * 入参为该轮会话的原始 chatKey（按群比对该会话生效的 vision 与 main）。
    */
   inlineVisionOn?: (chatKey?: string) => boolean;
-  /** 本轮已 inline 附图的 ref 与 look 直返图块的 toolCallId 登记（轮末剥图凭据）。 */
+  /** 本轮已 inline 附图的 ref；noteRoundToolImage 为兼容保留的轻量 no-op（图片随活跃页常驻至换页清理，纯文本切入前全页剥图）。 */
   roundInlineRefsOf?: ToolPackageDeps["roundInlineRefsOf"];
   noteRoundToolImage?: ToolPackageDeps["noteRoundToolImage"];
   /**

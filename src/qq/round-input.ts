@@ -351,6 +351,28 @@ export function rewriteInlineHintToLookFallback(content: string, messages: Messa
   return rewriteTail(content);
 }
 
+/**
+ * 全页剥图清理历史已结算轮次的 user 消息时，仅移除过时的 `[图片提示] ...` 段落，
+ * 绝不注入 `[本轮要求]`（避免历史旧轮次误导当前纯文本模型）。
+ */
+export function stripInlineImageHintOnly(content: string): string {
+  const lines = content.split("\n");
+  const start = lines.indexOf(MESSAGE_LIST_START);
+  const end = start >= 0 ? lines.indexOf(MESSAGE_LIST_END, start + 1) : -1;
+  const stripTail = (tail: string): string =>
+    tail
+      .split(/\n\s*\n/)
+      .filter((part) => !part.trimStart().startsWith("[图片提示]") && part.trim().length > 0)
+      .join("\n\n");
+
+  if (start >= 0 && end > start) {
+    const head = lines.slice(0, end + 1).join("\n");
+    const rest = stripTail(lines.slice(end + 1).join("\n").replace(/^\n+/, ""));
+    return rest.length > 0 ? `${head}\n\n${rest}` : head;
+  }
+  return stripTail(content);
+}
+
 /** detectRoundVideoContext 的输入条目：宿主从结构化消息抽出的最小事实（不解析渲染后的正文）。 */
 export interface RoundVideoContextItem {
   /** 发送者 id：QQ 为 number、跨平台为 string，按 String() 比较。 */

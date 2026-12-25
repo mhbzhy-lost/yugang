@@ -3,9 +3,9 @@
  *  1. 重试去重：model_error 轮内重试在当前页已有已落盘输入时走 `type: "continue"`，
  *     避免把带 base64 图片的 user message 重复写进 transcript；仅在强制换页或 continue
  *     无法接续时回退 `type: "input"`。
- *  2. 图片剥离时机：每轮轮末（`finally` 释放在途登记前）立即剥离本轮落盘的 image block（群聊 / 私聊统一），护前缀缓存；
- *     剥离通过 pi-durable 的 `ContextEdit`（`fish.image_strip`）仅替换带图 user entry 为纯文本 messages，忙态入队后直接
- *     返回不阻塞等待，避免并发必答轮死锁。失败 / 未确认由轮引擎的兜底集合跟踪，下轮幂等重试（见 `src/app/rounds.ts`）。
+ *  2. 图片剥离时机：常规轮末不再剥图，图片随当前活跃页常驻至换页清理（保护前缀缓存与多轮聊图连续性）；
+ *     仅在切换 / 降级至纯文本候选模型前，由 `stripAllActiveImagesWithStatus` 一次性扫描当前活跃页全量剥图
+ *     （`fish.image_strip` `ContextEdit`，涵盖历史 `user` 与 `look` 的 `pi.tool-result`）。
  */
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -25,7 +25,7 @@ function matchesToolResult(entry: { id: EntryId; kind?: string }, messages: read
 }
 
 export interface StripImagesOptions {
-  /** 可选：剥离 image block 时同步改写同条消息的 text block（如多模态降级纯文本兜底时将 [图片提示] 切换为 look 提示）。 */
+  /** 可选：剥离 image block 时同步改写同条 user 消息的 text block（toolResult 等非 user 角色文本原样保留）。 */
   replaceText?: (text: string) => string;
   /** 可选：look 直返图块的 toolCallId——这些图块落在 pi.tool-result 里、没有 entry id 可提前跟踪，按调用 id 定位一并剥离（文字标签保留）。 */
   toolCallIds?: readonly string[];
@@ -48,10 +48,11 @@ export function stripImagesFromMessages(
     const hasImage = content.some((block) => (block as { type?: unknown } | null)?.type === "image");
     if (!hasImage) return message;
     changed = true;
+    const isUser = (message as { role?: unknown }).role === "user";
     const kept = content
       .filter((block) => (block as { type?: unknown } | null)?.type !== "image")
       .map((block) => {
-        if (options?.replaceText && (block as { type?: unknown; text?: unknown } | null)?.type === "text") {
+        if (isUser && options?.replaceText && (block as { type?: unknown; text?: unknown } | null)?.type === "text") {
           const text = (block as { text?: unknown }).text;
           if (typeof text === "string") {
             return { ...(block as Record<string, unknown>), text: options.replaceText(text) };
@@ -72,6 +73,51 @@ export interface StripImagesOutcome {
   readonly status: StripImagesStatus;
   /** 本次 write 替换的带图 entry 数（noop / unanswered 恒为 0）。 */
   readonly stripped: number;
+}
+
+async function submitImageStripEdits(
+  conv: Conversation,
+  edits: readonly ContextEdit[],
+  context: Context,
+): Promise<StripImagesOutcome> {
+  if (edits.length === 0) return { status: "noop", stripped: 0 };
+  const sub = await conv.submit(
+    {
+      type: "write",
+      entry: { kind: IMAGE_STRIP_ENTRY_KIND, edits: [...edits] },
+    },
+    context,
+  );
+  const rec = await sub.status(context);
+  if (rec.status === "unanswered") return { status: "unanswered", stripped: 0 };
+  return { status: "ok", stripped: edits.length };
+}
+
+/**
+ * 扫描当前活跃页 `view.entries` 中的全部条目，一次性剥离所有含 `type === "image"` 的内容块
+ * （涵盖历史轮 `user` 消息、`look` 的 `pi.tool-result` 与当前轮已落盘图块）。
+ * `replaceText` 仅作用于 `role === "user"` 消息，且透传 `entryId` 供调用方区分历史轮与当轮提示改写。
+ */
+export async function stripAllActiveImagesWithStatus(
+  conv: Conversation,
+  context: Context,
+  options?: { replaceText?: (text: string, entryId: EntryId) => string },
+): Promise<StripImagesOutcome> {
+  const view = await conv.context(context);
+  const edits: ContextEdit[] = [];
+  for (let i = 0; i < view.entries.length; i++) {
+    const entry = view.entries[i];
+    const effective = view.contributions[i] ?? [];
+    const stripped = stripImagesFromMessages(
+      effective,
+      options?.replaceText
+        ? { replaceText: (text) => options.replaceText!(text, entry.id) }
+        : undefined,
+    );
+    if (!stripped.changed) continue;
+    edits.push({ target: entry.id, action: "replace", messages: stripped.messages });
+  }
+  return submitImageStripEdits(conv, edits, context);
 }
 
 /**
@@ -105,17 +151,7 @@ export async function stripRoundImagesWithStatus(
   }
   if (edits.length === 0) return { status: "noop", stripped: 0 };
   options?.onMatchedEntries?.(matched);
-
-  const sub = await conv.submit(
-    {
-      type: "write",
-      entry: { kind: IMAGE_STRIP_ENTRY_KIND, edits },
-    },
-    context,
-  );
-  const rec = await sub.status(context);
-  if (rec.status === "unanswered") return { status: "unanswered", stripped: 0 };
-  return { status: "ok", stripped: edits.length };
+  return submitImageStripEdits(conv, edits, context);
 }
 
 /** 兼容包装：只关心替换了多少个 entry（unanswered 视为 0）；需要区分「未确认」的调用方一律用 `stripRoundImagesWithStatus`。 */

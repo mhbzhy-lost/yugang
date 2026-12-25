@@ -16,10 +16,12 @@ import {
   IMAGE_STRIP_ENTRY_KIND,
   retrySubmissionMode,
   shouldFallbackContinueToInput,
+  stripAllActiveImagesWithStatus,
   stripImagesFromMessages,
   stripRoundImages,
   stripRoundImagesWithStatus,
 } from "../src/round-image-strip.ts";
+import { rewriteInlineHintToLookFallback, stripInlineImageHintOnly } from "../src/qq/round-input.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -390,15 +392,16 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.match(body, /shouldFallbackContinueToInput\(/, "应处理 continue 的 nothing_to_answer 回退");
   assert.match(body, /runSubmission\("input",\s*submitContentOf\(nudgeText,\s*\[\]\)/, "zero_egress_nudge 必须固定使用 input 模式");
 
-  // 验证 finally 块内顺序：stripImageEntries → releaseTrackedInFlight；跨层 scope 队列已移除
-  const innerFinally = body.indexOf("// 轮末立即剥图");
+  // 验证 finally 块内不再执行常规轮末剥图，且释放探针租约 → 弹出活跃主模型 → 释放在途登记
+  const innerFinally = body.indexOf("      } finally {\n        // 统一释放全部候选");
   assert.notEqual(innerFinally, -1, "未找到内层 finally 块");
-  const finallyBlock = body.slice(innerFinally, innerFinally + 800);
-  // 轮末剥图收敛为 stripImageEntries（内部走两阶段 stripRoundImagesWithStatus 并结算兜底集合），finally 里仍先剥图再释放在途登记
-  const idxStrip = finallyBlock.indexOf("stripImageEntries(");
+  const finallyBlock = body.slice(innerFinally, body.indexOf("releaseTrackedInFlight();", innerFinally) + 30);
+  assert.doesNotMatch(finallyBlock, /stripImageEntries|stripAllActiveImages|stripRoundImages/, "finally 不得再执行轮末剥图");
+  const idxReleaseProbe = finallyBlock.indexOf("cand.releaseProbe()");
+  const idxPop = finallyBlock.indexOf("popActiveMainForChat(");
   const idxRelease = finallyBlock.indexOf("releaseTrackedInFlight()");
-  assert.ok(idxStrip !== -1 && idxRelease !== -1, "finally 块缺少关键清理调用");
-  assert.ok(idxStrip < idxRelease, "finally 顺序必须为 stripRoundImages → releaseTrackedInFlight");
+  assert.ok(idxReleaseProbe !== -1 && idxPop !== -1 && idxRelease !== -1, "finally 块缺少关键清理调用");
+  assert.ok(idxReleaseProbe < idxPop && idxPop < idxRelease, "finally 顺序必须为 releaseProbe → popActiveMainForChat → releaseTrackedInFlight");
   assert.doesNotMatch(body, /pushScope|shiftScope|scopeToken/, "动态记忆召回已改为 recallMemoryHint，submitRound 不应再操作 scope 队列");
 });
 
@@ -471,12 +474,160 @@ test("stripRoundImagesWithStatus：noop / ok / unanswered 三态；stripRoundIma
   assert.equal(await stripRoundImages(unansweredCompat.conv, [eid(1)], BACKGROUND_CONTEXT), 0, "unanswered 返回 0");
 });
 
-test("runtime.ts 接线契约：退役滞留滑窗、轮末立即剥图、失败兜底集合、纯文本候选前补剥、强制换页清 placedImageEntries、backlog 与水位联动", () => {
+test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-result 图与当轮图，仅对 user 改写提示且幂等", async () => {
+  const { faux, fish } = boot();
+  const open = await fish;
+  try {
+    const root = await open.harness.root(ctx, {
+      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
+    });
+    const r1Hint = "> 消息起始\n[m:1] 群友: [图片#1 inbound/a.png]\n> 消息结束\n\n[图片提示] 本轮消息中的图片已直接附在下面，勿用 look 重读。";
+    const r2Hint = "> 消息起始\n[m:2] 群友: [图片#1 inbound/b.png]\n> 消息结束\n\n[图片提示] 本轮消息中的图片已直接附在下面，勿用 look 重读。";
+
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["看到a了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("好了"),
+    ]);
+    const sub1 = await root.submit(
+      {
+        type: "input",
+        content: [
+          { type: "text", text: r1Hint },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      },
+      ctx,
+    );
+    const rec1 = await sub1.wait(ctx);
+    assert.equal(rec1.status, "done");
+
+    // 注入一条 look 返回图块的 pi.tool-result entry（并等待落盘）
+    const toolWrite = await root.submit(
+      {
+        type: "write",
+        entry: {
+          kind: "pi.tool-result",
+          data: {
+            toolCallId: "call_look_1",
+            toolName: "look",
+            content: [
+              { type: "text", text: "图片 inbound/a.png 已直接附在下面" },
+              { type: "image", data: "BBBB", mimeType: "image/png" },
+            ],
+            isError: false,
+          },
+          model: [
+            {
+              role: "toolResult",
+              toolCallId: "call_look_1",
+              toolName: "look",
+              content: [
+                { type: "text", text: "图片 inbound/a.png 已直接附在下面" },
+                { type: "image", data: "BBBB", mimeType: "image/png" },
+              ],
+              isError: false,
+              timestamp: Date.now(),
+            },
+          ],
+        },
+      },
+      ctx,
+    );
+    await toolWrite.wait(ctx);
+
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["看到b了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("好了"),
+    ]);
+    const sub2 = await root.submit(
+      {
+        type: "input",
+        content: [
+          { type: "text", text: r2Hint },
+          { type: "image", data: "CCCC", mimeType: "image/png" },
+        ],
+      },
+      ctx,
+    );
+    const rec2 = await sub2.wait(ctx);
+    assert.equal(rec2.status, "done");
+    const currentEntryId = rec2.entry;
+    assert.ok(currentEntryId !== undefined);
+
+    const messages = open.prompts.messages;
+    const outcome = await stripAllActiveImagesWithStatus(root, ctx, {
+      replaceText: (text, entryId) =>
+        entryId === currentEntryId
+          ? rewriteInlineHintToLookFallback(text, messages)
+          : stripInlineImageHintOnly(text),
+    });
+    assert.deepEqual(outcome, { status: "ok", stripped: 3 }, "历史 user + look tool-result + 当轮 user 共 3 条带图条目应全部剥离");
+
+    const after = await root.context(ctx);
+    for (const contrib of after.contributions) {
+      assert.equal(countImageBlocks(contrib), 0, "全页剥离后活跃上下文绝不能残留任何 image block");
+    }
+
+    const r1Contrib = after.contributions.find((contrib) => contrib.some((m) => (m as { role?: string }).role === "user" && JSON.stringify(m).includes("[m:1]")));
+    assert.ok(r1Contrib);
+    const r1Text = JSON.stringify(r1Contrib);
+    assert.ok(!r1Text.includes("[图片提示]"), "历史 user 应移除过时 [图片提示]");
+    assert.ok(!r1Text.includes("[本轮要求]"), "历史 user 绝不注入 [本轮要求]");
+
+    const r2Contrib = after.contributions.find((contrib) => contrib.some((m) => (m as { role?: string }).role === "user" && JSON.stringify(m).includes("[m:2]")));
+    assert.ok(r2Contrib);
+    const r2Text = JSON.stringify(r2Contrib);
+    assert.ok(!r2Text.includes("勿用 look"), "当轮 user 应移除过时内联提示（勿用 look）");
+    assert.ok(r2Text.includes("[本轮要求]"), "当轮 user 应注入 [本轮要求] look 提示");
+    assert.ok(r2Text.includes("用 look 看完图片后"), "当轮 user 应替换为非内联 look 护栏");
+
+    const toolContrib = after.contributions.find((contrib) =>
+      contrib.some((m) => (m as { role?: string; toolCallId?: string }).role === "toolResult" && (m as { toolCallId?: string }).toolCallId === "call_look_1"),
+    );
+    assert.ok(toolContrib);
+    const toolText = toolContrib
+      .flatMap((m) => (Array.isArray((m as { content?: unknown }).content) ? (m as { content: unknown[] }).content : []))
+      .filter((b): b is { type: "text"; text: string } => (b as { type?: unknown })?.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+    assert.equal(toolText, "图片 inbound/a.png 已直接附在下面", "pi.tool-result 文本必须原样保留，不得追加 [本轮要求]");
+
+    const second = await stripAllActiveImagesWithStatus(root, ctx, {
+      replaceText: (text) => rewriteInlineHintToLookFallback(text, messages),
+    });
+    assert.deepEqual(second, { status: "noop", stripped: 0 }, "二次全页剥图必须幂等返回 noop");
+  } finally {
+    await open.close();
+  }
+});
+
+test("stripAllActiveImagesWithStatus：write 返回 unanswered 或抛错时按原语义返回/上抛", async () => {
+  const viewEntries = [{ id: eid(1), kind: "fish.inbound" }];
+  const viewContribs: Message[][] = [[{ role: "user", content: [{ type: "text", text: "hi" }, { type: "image", data: "AA", mimeType: "image/png" }], timestamp: 0 }]];
+  const makeFakeConv = (opts: { writeStatus?: "done" | "unanswered"; throwOnSubmit?: Error }) => ({
+    context: async () => ({ entries: viewEntries, contributions: viewContribs }),
+    submit: async () => {
+      if (opts.throwOnSubmit) throw opts.throwOnSubmit;
+      return { status: async () => ({ status: opts.writeStatus ?? "done" }) };
+    },
+  } as unknown as Conversation);
+
+  const unanswered = await stripAllActiveImagesWithStatus(makeFakeConv({ writeStatus: "unanswered" }), ctx);
+  assert.deepEqual(unanswered, { status: "unanswered", stripped: 0 });
+
+  await assert.rejects(
+    () => stripAllActiveImagesWithStatus(makeFakeConv({ throwOnSubmit: new Error("write_boom") }), ctx),
+    /write_boom/,
+  );
+});
+
+test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切入/降级前全页剥图、settled 安全判空", () => {
   const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
   const stripSrc = readFileSync(fileURLToPath(new URL("../src/round-image-strip.ts", import.meta.url)), "utf8");
-  // 滞留滑窗整体退役：源码里不得残留任何窗口 / 滞留追踪
+  // 滞留滑窗与轮末扣图死状态整体退役
   assert.doesNotMatch(stripSrc, /WindowImageRetention|createWindowImageRetention|PLANNER_RECENT_WINDOW|RetainedImageEntry/, "round-image-strip.ts 不得再保留滑窗追踪器");
   assert.doesNotMatch(src, /createWindowImageRetention|PLANNER_RECENT_WINDOW|imageRetention|minArrivalSeq|imageFallbackStripped|settleImageRetention|stripRetainedImages/, "rounds.ts 不得残留滞留滑窗接线");
+  assert.doesNotMatch(src, /pendingStripEntries|pendingStripToolCallIds|placedImageEntries|roundToolImageCallIds|轮末剥离图片|stripImageEntries/, "rounds.ts 不得再保留轮末扣图与死跟踪集合");
   // SubmitRoundInput 不再有 maxArrivalSeq（窗口语义随之退役）
   const inputIface = src.slice(src.indexOf("export interface SubmitRoundInput {"), src.indexOf("export interface RoundEngineDeps {"));
   assert.doesNotMatch(inputIface, /maxArrivalSeq/, "SubmitRoundInput 不应再声明 maxArrivalSeq");
@@ -489,61 +640,44 @@ test("runtime.ts 接线契约：退役滞留滑窗、轮末立即剥图、失败
   assert.ok(engineStart !== -1 && submitStart > engineStart && compactStart > submitStart && burstStart > compactStart && shardStart > burstStart);
   const engineHead = src.slice(engineStart, submitStart);
   const submitBody = src.slice(submitStart, compactStart);
-  const compactBody = src.slice(compactStart, burstStart);
   const burstBody = src.slice(burstStart, shardStart);
   const shardBody = src.slice(shardStart, src.indexOf("\nasync function ", shardStart + 1));
 
-  // 轮引擎只持有一份极简的按会话失败兜底集合（不再有滑窗 / 预算记账）
-  assert.match(engineHead, /const pendingStripEntries = new Map<string, Set<EntryId>>\(\)/, "轮引擎应持有按会话隔离的轮末剥图失败兜底集合");
-  // 剥离必须拿明确状态：ok / noop 移出兜底集合，unanswered / 抛错记入
-  assert.match(submitBody, /stripRoundImagesWithStatus\(/, "剥离必须拿明确状态");
-  assert.match(submitBody, /outcome\.status === "unanswered"/, "unanswered 不可确认移除");
-  assert.match(submitBody, /notePendingStrip\(convKey, entryIds\)/, "抛错 / unanswered 必须记入兜底集合");
-  assert.match(submitBody, /clearPendingStrip\(convKey, entryIds\)/, "ok / noop 后才移出兜底集合");
-  // 纯文本候选：切换条件不再绑定 activeImageBlocks.length；无论本轮有无新图都先补剥上次失败的残留图，失败中止切换
-  assert.doesNotMatch(submitBody, /!modelSupportsImage\(next\.candidate\.config\) && activeImageBlocks\.length > 0/, "切换纯文本候选的前置剥离不得绑定本轮有新图");
+  // settled 必须可空，防止纯文本首选入场剥图失败直接 break candidateLoop 时抛 TypeError
+  assert.match(submitBody, /let settled: SettledSubmissionRecord \| undefined;/, "settled 必须初始化为可空类型");
+  assert.match(submitBody, /stripAllActiveImagesWithStatus\(/, "必须调用全页剥图 stripAllActiveImagesWithStatus");
+  assert.match(submitBody, /stripInlineImageHintOnly\(/, "历史已结算 user entry 必须只剥 [图片提示]");
+  assert.match(submitBody, /rewriteInlineHintToLookFallback\(text, fish\.prompts\.messages\)/, "当轮 user entry 必须改写为 look 提示");
+
+  // 全页剥图恰好 2 处：候选入场（!modelSupportsImage(activeCfg)）与 failover（!modelSupportsImage(next.candidate.config)）
+  assert.equal((submitBody.match(/await stripAllActiveImages\(/g) ?? []).length, 2, "全文件恰好 2 处全页剥图守卫点");
+  assert.match(
+    submitBody,
+    /if \(!modelSupportsImage\(activeCfg\)\) \{\s*if \(!\(await stripAllActiveImages\([^\n]*\)\)\) break candidateLoop;\s*clearActiveRoundImages\(\);/,
+    "纯文本候选入场必须全页剥图并在失败时 break candidateLoop，同时清空当轮待发图",
+  );
   const failover = submitBody.slice(submitBody.indexOf("if (classification.failover && next && canSwitchToNext) {"));
   const failoverBlock = failover.slice(0, failover.indexOf("sameModelRetried = false;"));
-  assert.match(failoverBlock, /if \(!modelSupportsImage\(next\.candidate\.config\)\) \{/, "只要下一候选是纯文本就进入前置补剥");
-  assert.match(failoverBlock, /if \(!\(await stripImageEntries\(pendingImagesOf\(convKey\), [^\n]*\)\)\) break candidateLoop;/, "残留图补剥失败 / 未确认必须中止切换");
-  assert.match(failoverBlock, /if \(activeImageBlocks\.length > 0\) \{/, "仅本轮有新图才剥本轮 entry 与改写提示");
-  assert.match(failoverBlock, /rewriteInlineHintToLookFallback\(text, fish\.prompts\.messages\)/, "failover 剥本轮图片必须把 [图片提示] 改写为 look 提示");
-  assert.match(failoverBlock, /if \(!\(await stripImageEntries\(placedImageEntries, [^\n]*\)\)\) break candidateLoop;/, "本轮图片剥离失败 / 未确认必须中止切换");
-  assert.match(failoverBlock, /activeImageBlocks = \[\];\s*activeSubmitContent = submitContentOf\(content, \[\]\);/, "failover 后续提交不得再带图片块");
-  // 首选即纯文本（单候选与多候选共用同一候选环）：开跑前先补剥上次失败的残留图，失败则中止提交
-  assert.ok(/if \(!modelSupportsImage\(activeCfg\)\) \{\s*if \(!\(await stripImageEntries\(pendingImagesOf\(convKey\), [^\n]*\)\)\) break candidateLoop;/.test(submitBody), "候选环（含单候选）开跑前补剥残留图，失败必须中止提交");
-  assert.equal((submitBody.match(/await stripImageEntries\(/g) ?? []).length, 4, "候选环开跑 + failover 残留 + failover 本轮 + finally 轮末四处状态化剥离");
-  // 强制换页成功：旧页的 placedImageEntries 同步清空（已离开活跃页，无需也无法再剥离）——单候选与多候选共用同一处 context_overflow 换页
-  assert.equal(
-    (submitBody.match(/cleared\.compacted\) \{\s*lastPlacedEntryId = undefined;\s*(?:\/\/[^\n]*\n\s*)?placedImageEntries\.length = 0;/g) ?? []).length,
-    1,
-    "context_overflow 强制换页成功要清空 placedImageEntries",
+  assert.match(
+    failoverBlock,
+    /if \(!modelSupportsImage\(next\.candidate\.config\)\) \{\s*if \(!\(await stripAllActiveImages\([^\n]*\)\)\) break candidateLoop;\s*clearActiveRoundImages\(\);/,
+    "failover 至纯文本候选必须全页剥图并在失败时 break candidateLoop，同时清空当轮待发图",
   );
-  // 单候选末次尝试前的预置换页是另一处：成功时只清 lastPlacedEntryId、不动 placedImageEntries（两处语义刻意不同，合并循环时不得抹平）
-  const forcedCompactBlocks = [...submitBody.matchAll(/if \(cleared\.compacted\) \{([\s\S]*?)\n\s*\}/g)].map((m) => m[1]!);
-  assert.equal(forcedCompactBlocks.length, 2, "预置换页（单候选）+ context_overflow 换页两处");
-  assert.equal(forcedCompactBlocks.filter((block) => block.includes("placedImageEntries.length = 0;")).length, 1, "仅 context_overflow 换页成功清空 placedImageEntries");
-  const presetCompact = forcedCompactBlocks.find((block) => !block.includes("placedImageEntries")) ?? "";
-  assert.match(presetCompact, /lastPlacedEntryId = undefined;/, "单候选预置换页成功只清 lastPlacedEntryId、不清 placedImageEntries");
-  // finally 顺序契约：轮末剥图（群聊 / 私聊统一，不带任何窗口判定）必须在释放在途登记之前
-  const stripFinally = submitBody.slice(submitBody.indexOf("// 轮末立即剥图"), submitBody.indexOf("// 轮末立即剥图") + 800);
-  const idxStrip = stripFinally.indexOf("await stripImageEntries(");
-  const idxRelease = stripFinally.indexOf("releaseTrackedInFlight()");
-  assert.ok(idxStrip !== -1 && idxRelease !== -1 && idxStrip < idxRelease, "finally 中轮末剥图必须在释放在途登记之前");
-  assert.match(stripFinally.slice(0, idxRelease), /\[\.\.\.placedImageEntries, \.\.\.\(pendingStripEntries\.get\(convKey\) \?\? \[\]\)\]/, "轮末剥离本轮 placedImageEntries 与上次失败的残留");
-  assert.doesNotMatch(stripFinally.slice(0, idxRelease), /isGroupChatKey|maxArrivalSeq|recent\.get/, "轮末剥图不得再按群聊 / 私聊 / 窗口分叉");
+
+  // finally 不得再执行轮末剥图
+  const finallyIdx = submitBody.indexOf("      } finally {\n        // 统一释放全部候选");
+  assert.ok(finallyIdx !== -1);
+  const finallyBlock = submitBody.slice(finallyIdx, submitBody.indexOf("releaseTrackedInFlight();", finallyIdx) + 30);
+  assert.doesNotMatch(finallyBlock, /stripAllActiveImages|stripRoundImages|stripImageEntries/, "finally 中不得再执行常规轮末剥图");
+
   assert.ok(burstBody.indexOf("recent.get(") < burstBody.indexOf("await submitRound("), "flushBurst 读取 recent 必须在 await submitRound 之前");
   assert.ok(!shardBody.slice(shardBody.indexOf("await submitRound(")).includes("recent.get("), "submitShardRound 在 await submitRound 之后不得读 recent");
-  // flushBurst / submitShardRound 不再向 submitRound 传 maxArrivalSeq，但仍按本轮覆盖的最大 arrivalSeq 推进水位
   assert.doesNotMatch(burstBody, /maxArrivalSeq: maxArrivalSeq\(/, "answer 轮不再传 maxArrivalSeq");
   assert.doesNotMatch(shardBody, /maxArrivalSeq: maxArrivalSeq\(/, "ambient 轮不再传 maxArrivalSeq");
   assert.match(burstBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(\[\.\.\.burst\.messages, \.\.\.roundContext\.seen\]\)\)/, "answer 轮仍按 burst + 注入背景的最大 arrivalSeq 推进水位");
   assert.match(shardBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(fresh\)\)/, "ambient 轮仍按本拍 fresh 的最大 arrivalSeq 推进水位");
-  // 换页成功后清空该会话的兜底集合（entry 已离开活跃页，无需也无法再剥离）
-  const compactGuard = compactBody.slice(compactBody.indexOf("const result = await fish.compact(conv, force);"));
-  assert.match(compactGuard, /if \(result\.compacted\) pendingStripEntries\.delete\(String\(conv\.id\)\)/, "换页成功后应清空该会话的剥图兜底集合");
 
-  // ── 跳拍待补齐队列与水位联动（外置 planner / gateShardBeat 已退役，保留撤回清理与水位推进）──
+  // ── 跳拍待补齐队列与水位联动（保留撤回清理与水位推进）──
   assert.match(engineHead, /const skippedBacklog = new Map<string, EngageShardItem\[\]>\(\)/, "按会话隔离的内存待补齐队列");
   assert.match(engineHead, /function advanceSeenSeq\([^)]*\)[^{]*\{[\s\S]*?skippedBacklog/, "advanceSeenSeq 必须同步淘汰待补齐队列里已被水位覆盖的条目");
   assert.match(shardBody, /filterRecalledShardItems\(/, "自由拍必须经过撤回消息过滤");

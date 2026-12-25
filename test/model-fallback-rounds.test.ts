@@ -1152,13 +1152,73 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
   assert.equal(calls.filter((c) => c === "p-text/m-text").length, 0, "并发在途时轮 1 不得切到 M2");
   assert.equal(setModelCalls.includes("p-text/m-text"), false, "并发在途时不得把会话模型改写为 M2");
   assert.equal(calls.filter((c) => c === "p-cloud/m-cloud").length, 3, "轮 1 仅一次 + 轮 2 两次：immediate 不重试");
-  // 未切纯文本兜底（M2 一次未调、会话模型未被改写）≠ 滞留图片：退役滞留滑窗后轮 1 的带图 entry 在轮末被统一立即剥离，不得跨拍滞留
-  //（真实 pi-durable 下该 write 可能排在并发轮 2 的落盘之后才生效，按有界轮询等待）
-  let stripped = false;
-  for (let i = 0; i < 50 && !stripped; i++) {
-    const view = await conv.context(ctx);
-    stripped = !view.contributions.some((contrib) => hasImageInMessages(contrib));
-    if (!stripped) await new Promise((r) => setTimeout(r, 20));
-  }
-  assert.equal(stripped, true, "轮 1 未切纯文本兜底时其带图 entry 也必须在轮末被剥离，不得跨拍滞留");
+  // 多模态主模型 M1 跑完后不再轮末扣图：图片随当前页常驻，直到换页清理或纯文本兜底接管
+  const afterR1 = await conv.context(ctx);
+  assert.equal(
+    afterR1.contributions.some((contrib) => hasImageInMessages(contrib)),
+    true,
+    "停止轮末扣图后，多模态 M1 的带图 entry 应常驻当前活跃页",
+  );
+});
+
+test("纯文本首选入场时全页剥图返回 unanswered：安全中止候选环且不抛 TypeError", async (t) => {
+  state.modelCircuit.reset();
+  // 打开双模型链 M1 的熔断器，使纯文本兜底 M2 成为 idx === 0 首选候选
+  state.modelCircuit.recordFailure(CHAIN2_M1, TRIP_IMMEDIATE);
+  t.after(() => state.modelCircuit.reset());
+
+  const conv = await runtime.conversationFor("qq:group:333");
+  const origStream = state.models.streamSimple;
+  t.after(() => {
+    state.models.streamSimple = origStream;
+  });
+  let textCalled = false;
+  state.models.streamSimple = ((model: { provider: string; id: string }) => {
+    if (model.provider === "p-text") textCalled = true;
+    const stream = createAssistantMessageEventStream();
+    const msg = assistantMsg(model, [{ type: "text", text: "ok" }], "stop");
+    stream.push({ type: "start", partial: msg });
+    stream.push({ type: "done", reason: "stop", message: msg });
+    stream.end(msg);
+    return stream;
+  }) as unknown as typeof state.models.streamSimple;
+
+  // 先在活跃页写入一条带图 entry
+  const seed = await conv.submit(
+    {
+      type: "input",
+      content: [
+        { type: "text", text: "> 消息起始\n[m:90] 群友: 老图\n> 消息结束" },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+      ],
+    },
+    ctx,
+  );
+  await seed.wait(ctx);
+
+  // 拦截 conv.submit，让 fish.image_strip write 返回 unanswered
+  const origSubmit = conv.submit.bind(conv);
+  t.after(() => {
+    conv.submit = origSubmit;
+  });
+  conv.submit = (async (req: Parameters<typeof conv.submit>[0], c: Parameters<typeof conv.submit>[1]) => {
+    if (req.type === "write" && (req as { entry?: { kind?: string } }).entry?.kind === "fish.image_strip") {
+      return {
+        id: "strip-unanswered",
+        status: async () => ({ status: "unanswered" as const }),
+        wait: async () => ({ status: "unanswered" as const }),
+      };
+    }
+    return origSubmit(req, c);
+  }) as typeof conv.submit;
+
+  const status = await runtime.submitRound({
+    chatKey: "qq:group:333",
+    conv,
+    content: "> 消息起始\n[m:91] 群友: 追问\n> 消息结束",
+    trigger: { messageId: "91", mentionsBot: true, userId: 1001, kind: "answer" },
+    reply: true,
+  });
+  assert.equal(status, "error", "全页剥图 unanswered 必须安全中止并返回 error，绝不抛 TypeError");
+  assert.equal(textCalled, false, "剥图未确认时绝不得放行带图上下文给纯文本模型");
 });

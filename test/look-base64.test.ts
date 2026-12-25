@@ -5,8 +5,8 @@
  *    本轮已经 inline 的图由 roundInlineRefsOf 识别并以 look_already_inline 拒，未入 inline 的图与历史回溯图照常返回
  *  - 单轮配额：最多 LOOK_ROUND_MAX 次调用、累计 LOOK_ROUND_MAX_BLOCKS 个图块，超限 look_round_limit；新轮重新计
  *  - 动图：.gif 经 extractGifFramesAsync 等距抽帧（透传 abortSignal）返回多张 JPEG 块；抽不到帧退回静态图路径
- *  - 轮末自动剥图：pi.tool-result 里的 image block 按 toolCallId 精确剥离、保留文字标签；absorb 对 toolResult 先剥图再 flatten
- *  - rounds.ts / boot.ts / 私聊链路接线契约：inlineRefs 透传、本轮 toolCallId 随轮结算、四处 stripImageEntries 不增不减
+ *  - 按需全页剥图：仅在纯文本候选切入/降级前调用 stripAllActiveImagesWithStatus，图片随当前页常驻至换页清理
+ *  - rounds.ts / boot.ts / 私聊链路接线契约：inlineRefs 透传、2 处 stripAllActiveImages 守卫点、无轮末扣图
  *
  * 图片全部放系统临时目录（假图：只有真实魔数、压缩必失败 → look 回退原始字节，断言确定性），不进仓库 fixture。
  */
@@ -410,29 +410,9 @@ test("rounds.ts / boot.ts / 私聊链路接线契约：inlineRefs 透传、toolC
   assert.match(rounds, /roundInlineRefsOf: \(roundId\) => roundInlineRefs\.get\(roundId\),/);
   assert.match(rounds, /roundInlineRefs\.delete\(subId\);/);
 
-  // look 产生的图块 toolCallId：只写不清于内层 finally（轮末剥图结算后才清）
-  assert.match(rounds, /const roundToolImageCallIds = new Map<string, Set<string>>\(\)/);
-  assert.match(rounds, /noteRoundToolImage: \(roundId, toolCallId\) => \{/);
-  const innerFinallyAt = rounds.indexOf("roundRecalledMsgIds.delete(subId)");
-  assert.ok(innerFinallyAt > 0, "内层 finally 锚点仍在");
-  assert.equal(
-    rounds.slice(innerFinallyAt - 400, innerFinallyAt + 400).includes("roundToolImageCallIds.delete"),
-    false,
-    "内层 finally 不得清本轮 toolCallId（轮末还要靠它剥 tool-result 里的图）",
-  );
-  assert.match(rounds, /roundToolImageCallIds\.delete\(/, "轮末结算后必须清理");
-  assert.match(rounds, /const pendingStripToolCallIds = new Map<string, Set<string>>\(\)/, "未答 / 失败的 toolCallId 留到下轮补剥");
-
-  // 剥图调用点：4 处不增不减；stripImageEntries 内部自动并入本轮 look 图块的 toolCallId（含上次没剥成的）
-  assert.equal((rounds.match(/await stripImageEntries\(/g) ?? []).length, 4);
-  const helperAt = rounds.indexOf("const stripImageEntries = async (");
-  assert.ok(helperAt > 0);
-  const helperBody = rounds.slice(helperAt, rounds.indexOf("\n      };\n", helperAt));
-  assert.match(helperBody, /const callIds = options\?\.toolCallIds \?\? roundToolImageCallIdsOf\(\);/, "toolCallIds 缺省取本轮登记 ∪ 待补剥名单");
-  assert.match(helperBody, /toolCallIds: callIds/, "两阶段剥离必须带上 toolCallIds");
-  const roundEnd = rounds.indexOf('"轮末剥离图片"');
-  assert.ok(roundEnd > 0);
-  assert.ok(rounds.indexOf("roundToolImageCallIds.delete(") > roundEnd, "轮末剥图之后才结算本轮 toolCallId");
+  // 轮末不再扣图：改为纯文本候选切入 / failover 降级前全页剥图（恰好 2 处）
+  assert.equal((rounds.match(/await stripAllActiveImages\(/g) ?? []).length, 2);
+  assert.doesNotMatch(rounds, /pendingStripToolCallIds|roundToolImageCallIds|轮末剥离图片|stripImageEntries/);
 
   // submitRound 调用点（burst / shard）与私聊链路都透传 inlineRefs
   const inlineRefPass = /inlineRefs: [^\n]*blocks\.length > 0 \? \[\.\.\.[^\n]*numbers\.keys\(\)\] : \[\],/g;
