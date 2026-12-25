@@ -34,6 +34,11 @@ import {
   createRoundRecallLookState,
 } from "./recall_look_runner.ts";
 import { ReactRunner, RemindRunner, WatchRunner } from "./remind_react_watch_runner.ts";
+import {
+  dispatchExtSidecarOrMasterTool,
+  runExtDailyNews,
+  runExtSlangSync,
+} from "./runtime_ext_tools.ts";
 
 const obj = { type: "object" };
 const spec = (name: string, description: string): ModelToolSpec => ({
@@ -51,7 +56,6 @@ export const EXT_PUBLIC_TOOLS: readonly ModelToolSpec[] = [
   spec("video", "查看 B 站视频卡片或观看内容"),
   spec("screenshot_messages", "截取群聊消息长图"),
   spec("draw_remote", "派发远程生图任务"),
-  spec("say_meme", "搜索并发送表情包"),
   spec("dispatch_meme_ingest", "派发表情包入库任务"),
   spec("slang_lookup", "查询梗百科词条"),
   spec("browser", "操作隔离浏览器访问公网页面"),
@@ -85,9 +89,8 @@ const writeJsonAtomic = (filePath: string, data: unknown, mode = 0o600): void =>
   fs.renameSync(tmp, filePath);
 };
 
-export function safePersonaDirName(persona: string): string {
-  return encodeURIComponent(persona.trim() || DEFAULT_PERSONA_NAME);
-}
+export const safePersonaDirName = (persona: string): string =>
+  encodeURIComponent(persona.trim() || DEFAULT_PERSONA_NAME);
 
 export function createFileLookSwitchStore(dataDir: string): LookSwitchStorePort {
   const filePath = path.join(dataDir, "look-switch.json");
@@ -140,7 +143,7 @@ export function createFileMemoryStore(dataDir: string): MemoryStorePort {
   };
 }
 
-function createFileReminderStore(dataDir: string): ReminderStorePort {
+function createFallbackReminderStore(dataDir: string): ReminderStorePort {
   const filePath = path.join(dataDir, "reminders.json");
   const load = () => readJsonFile<ReminderRecord[]>(filePath, []);
   const save = (list: ReminderRecord[]) => writeJsonAtomic(filePath, list);
@@ -167,7 +170,7 @@ function createFileReminderStore(dataDir: string): ReminderStorePort {
   };
 }
 
-function createFileWatchlistStore(dataDir: string): WatchlistStorePort {
+function createFallbackWatchlistStore(dataDir: string): WatchlistStorePort {
   const filePath = path.join(dataDir, "watchlist.json");
   const load = () => readJsonFile<Record<string, WatchlistEntry[]>>(filePath, {});
   return {
@@ -221,17 +224,14 @@ export function createExtRuntime(deps: {
     logger: deps.logger,
   });
   const remindRunner = new RemindRunner({
-    store: adapters.reminderStore ?? createFileReminderStore(deps.dataDir),
+    store: adapters.reminderStore ?? createFallbackReminderStore(deps.dataDir),
     clock: deps.clock,
     logger: deps.logger,
     tzOffsetMinutes: 480,
   });
-  const reactRunner = new ReactRunner({
-    clock: deps.clock,
-    sendReaction: async () => undefined,
-  });
+  const reactRunner = new ReactRunner({ clock: deps.clock, sendReaction: async () => undefined });
   const watchRunner = new WatchRunner({
-    store: adapters.watchlistStore ?? createFileWatchlistStore(deps.dataDir),
+    store: adapters.watchlistStore ?? createFallbackWatchlistStore(deps.dataDir),
     clock: deps.clock,
     masterId: deps.masterQq,
     getGroupMembers: async () => null,
@@ -258,8 +258,9 @@ export function createExtRuntime(deps: {
       const gid = ctx.sessionKey.startsWith("qq:group:")
         ? (ctx.sessionKey.slice(9).split("#")[0] ?? "")
         : "";
-      const input = call.args as unknown as RemindActionInput;
-      return JSON.stringify(await remindRunner.run(gid, ctx.sessionKey, input));
+      return JSON.stringify(
+        await remindRunner.run(gid, ctx.sessionKey, call.args as unknown as RemindActionInput),
+      );
     }
     if (call.name === "react") {
       return JSON.stringify(
@@ -273,29 +274,30 @@ export function createExtRuntime(deps: {
       );
     }
     if (call.name === "recall_messages") {
-      const state = createRoundRecallLookState();
       return JSON.stringify(
-        await recallLookRunner.runRecallMessages(ctx.sessionKey, call.args, state),
+        await recallLookRunner.runRecallMessages(
+          ctx.sessionKey,
+          call.args,
+          createRoundRecallLookState(),
+        ),
       );
     }
     if (call.name === "look") {
-      const state = createRoundRecallLookState();
       return JSON.stringify(
-        await recallLookRunner.runLook({ ref: String(call.args.ref ?? "") }, state),
+        await recallLookRunner.runLook(
+          { ref: String(call.args.ref ?? "") },
+          createRoundRecallLookState(),
+        ),
       );
     }
-    if (call.name === "slang_lookup" && adapters.slangStore) {
-      const cfg = deps.configManager.getConfig().slang;
-      if (!cfg.enabled) return JSON.stringify({ ok: false, code: "disabled", entries: [] });
-      const entries = await adapters.slangStore.search(String(call.args.query ?? ""));
-      return JSON.stringify({ ok: true, entries });
-    }
-    if (call.name === "say_meme" && adapters.memeStore) {
-      const matches = await adapters.memeStore.search(String(call.args.query ?? ""));
-      return JSON.stringify({ ok: matches.length > 0, matches });
-    }
-    const extKnown = EXT_PUBLIC_TOOLS.some((t) => t.name === call.name);
-    if (extKnown) {
+    const handled = await dispatchExtSidecarOrMasterTool(call, ctx, {
+      adapters,
+      configManager: deps.configManager,
+      lookSwitch,
+      clock: deps.clock,
+    });
+    if (handled !== null) return handled;
+    if (EXT_PUBLIC_TOOLS.some((t) => t.name === call.name)) {
       return JSON.stringify({
         ok: false,
         code: "service_unconfigured",
@@ -306,32 +308,31 @@ export function createExtRuntime(deps: {
   };
 
   const commandHandlers: ExtCommandHandlers = {
-    onVisionToggle: async (enabled) => {
-      await lookSwitch.setEnabled(enabled);
-    },
+    onVisionToggle: async (enabled) => void (await lookSwitch.setEnabled(enabled)),
     onDrawCommand: async () =>
       adapters.comfyUiClient || adapters.remoteDrawClient
         ? "画图适配器已就绪，请通过工具或任务队列调用"
         : "画图服务尚未在当前进程启用（请配置 COMFYUI_URL 与 LOCAL_DRAW_LLM_URL）",
     onReservedCommand: async (cmd, msg) => {
-      const gid = msg.groupId ?? "";
       if (cmd.slot === "memory") {
-        const res = await memoryManager.handleCommand({
-          text: msg.gateText,
-          isMaster: msg.userId === deps.masterQq,
-          isGroup: msg.kind === "group",
-          persona: DEFAULT_PERSONA_NAME,
-        });
-        return res.reply;
+        return (
+          await memoryManager.handleCommand({
+            text: msg.gateText,
+            isMaster: msg.userId === deps.masterQq,
+            isGroup: msg.kind === "group",
+            persona: DEFAULT_PERSONA_NAME,
+          })
+        ).reply;
       }
       if (cmd.slot === "follow") {
-        const res = await watchRunner.handleCommand({
-          groupId: gid,
-          text: msg.gateText,
-          isMaster: msg.userId === deps.masterQq,
-          chatKind: msg.kind,
-        });
-        return res.reply;
+        return (
+          await watchRunner.handleCommand({
+            groupId: msg.groupId ?? "",
+            text: msg.gateText,
+            isMaster: msg.userId === deps.masterQq,
+            chatKind: msg.kind,
+          })
+        ).reply;
       }
       if (cmd.slot === "screenshot") {
         return adapters.rendererClient
@@ -354,25 +355,22 @@ export function createExtRuntime(deps: {
     });
   };
 
-  const runDailyNews = async () => {
-    const newsCfg = deps.configManager.getConfig().news;
-    if (!adapters.hotlistClient || !newsCfg.targetGroup.trim()) return;
-    const sources = [...new Set(newsCfg.topics.flatMap((t) => t.sources))].slice(0, 3);
-    for (const source of sources) {
-      await adapters.hotlistClient.fetchSource(source, newsCfg.perTopicInput);
-    }
-    deps.logger.info(`每日新闻槽位已执行（目标群 ${newsCfg.targetGroup}）`);
-  };
+  const runDailyNews = () =>
+    runExtDailyNews({
+      adapters,
+      configManager: deps.configManager,
+      outbox: deps.outbox,
+      clock: deps.clock,
+      logger: deps.logger,
+    });
 
-  const runSlangSync = async () => {
-    const slangCfg = deps.configManager.getConfig().slang;
-    if (!slangCfg.enabled || !adapters.slangStore || !adapters.hotlistClient) return;
-    const sources = slangCfg.hotlistSources.slice(0, 3);
-    for (const source of sources) {
-      await adapters.hotlistClient.fetchSource(source, slangCfg.maxMissPerSync);
-    }
-    deps.logger.info("梗百科定时同步槽位已执行");
-  };
+  const runSlangSync = () =>
+    runExtSlangSync({
+      adapters,
+      configManager: deps.configManager,
+      clock: deps.clock,
+      logger: deps.logger,
+    });
 
   return {
     publicTools: EXT_PUBLIC_TOOLS,

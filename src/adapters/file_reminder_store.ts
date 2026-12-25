@@ -1,32 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ReminderRecord, ReminderStorePort } from "../domain/ports_ext.ts";
-
-function isNodeErrno(err: unknown, code: string): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    (err as { code?: unknown }).code === code
-  );
-}
-
-function atomicWriteJsonSync(filePath: string, data: unknown): void {
-  const dir = path.dirname(filePath);
-  mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    renameSync(tmp, filePath);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-}
+import { atomicWriteJsonSync, getFileMtimeMs, isNodeErrno } from "./file_store_io.ts";
 
 function cloneReminder(record: ReminderRecord): ReminderRecord {
   return {
@@ -46,6 +21,7 @@ function cloneReminder(record: ReminderRecord): ReminderRecord {
 export class FileReminderStore implements ReminderStorePort {
   private readonly filePath: string;
   private cache: ReminderRecord[] | null = null;
+  private cachedMtimeMs: number | null = null;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string) {
@@ -53,39 +29,38 @@ export class FileReminderStore implements ReminderStorePort {
   }
 
   async listActiveByGroup(groupId: string): Promise<readonly ReminderRecord[]> {
-    const list = this.loadList();
-    return list.filter((r) => r.groupId === groupId && !r.cancelled).map(cloneReminder);
+    return this.loadList()
+      .filter((r) => r.groupId === groupId && !r.cancelled)
+      .map(cloneReminder);
   }
 
   async listAllActive(): Promise<readonly ReminderRecord[]> {
-    const list = this.loadList();
-    return list.filter((r) => !r.cancelled).map(cloneReminder);
+    return this.loadList()
+      .filter((r) => !r.cancelled)
+      .map(cloneReminder);
   }
 
   async add(record: ReminderRecord): Promise<void> {
     await this.serialize(() => {
-      const list = this.loadList();
+      const next = this.loadList().map(cloneReminder);
       const cloned = cloneReminder(record);
-      const idx = list.findIndex((r) => r.id === cloned.id);
-      if (idx === -1) {
-        list.push(cloned);
-      } else {
-        list[idx] = cloned;
-      }
-      atomicWriteJsonSync(this.filePath, list);
+      const idx = next.findIndex((r) => r.id === cloned.id);
+      if (idx === -1) next.push(cloned);
+      else next[idx] = cloned;
+      this.commit(next);
     });
   }
 
   async cancel(id: string): Promise<boolean> {
     let cancelled = false;
     await this.serialize(() => {
-      const list = this.loadList();
-      const idx = list.findIndex((r) => r.id === id && !r.cancelled);
+      const next = this.loadList().map(cloneReminder);
+      const idx = next.findIndex((r) => r.id === id && !r.cancelled);
       if (idx === -1) return;
-      const existing = list[idx];
+      const existing = next[idx];
       if (!existing) return;
-      list[idx] = { ...existing, cancelled: true };
-      atomicWriteJsonSync(this.filePath, list);
+      next[idx] = { ...existing, cancelled: true };
+      this.commit(next);
       cancelled = true;
     });
     return cancelled;
@@ -93,21 +68,28 @@ export class FileReminderStore implements ReminderStorePort {
 
   async markTriggered(id: string, nextTriggerAtMs?: number): Promise<void> {
     await this.serialize(() => {
-      const list = this.loadList();
-      const idx = list.findIndex((r) => r.id === id);
+      const next = this.loadList().map(cloneReminder);
+      const idx = next.findIndex((r) => r.id === id);
       if (idx === -1) return;
-      const existing = list[idx];
+      const existing = next[idx];
       if (!existing) return;
-      list[idx] =
+      next[idx] =
         nextTriggerAtMs !== undefined
           ? { ...existing, triggerAtMs: nextTriggerAtMs }
           : { ...existing, cancelled: true };
-      atomicWriteJsonSync(this.filePath, list);
+      this.commit(next);
     });
   }
 
+  private commit(next: ReminderRecord[]): void {
+    const mtime = atomicWriteJsonSync(this.filePath, next);
+    this.cache = next;
+    this.cachedMtimeMs = mtime;
+  }
+
   private loadList(): ReminderRecord[] {
-    if (this.cache !== null) return this.cache;
+    const diskMtime = getFileMtimeMs(this.filePath);
+    if (this.cache !== null && diskMtime === this.cachedMtimeMs) return this.cache;
     try {
       const raw = readFileSync(this.filePath, "utf8");
       const parsed: unknown = JSON.parse(raw);
@@ -115,9 +97,11 @@ export class FileReminderStore implements ReminderStorePort {
         throw new Error(`Invalid reminders store format in ${this.filePath}`);
       }
       this.cache = parsed.map((item) => cloneReminder(item as ReminderRecord));
+      this.cachedMtimeMs = diskMtime;
     } catch (err) {
       if (isNodeErrno(err, "ENOENT")) {
         this.cache = [];
+        this.cachedMtimeMs = null;
       } else {
         throw err;
       }

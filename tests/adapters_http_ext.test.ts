@@ -57,7 +57,7 @@ describe("HttpHotlistClient", () => {
         ref: "sixty_news:1",
         source: "sixty_news",
         title: "早报条目A",
-        url: "https://60s.ex/today",
+        url: "https://60s.ex/today#item-1",
       },
     ]);
   });

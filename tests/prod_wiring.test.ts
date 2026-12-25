@@ -70,17 +70,17 @@ describe("ProdScheduler", () => {
       },
     });
 
-    await scheduler.tick(); // 10:29
+    await scheduler.tick(); // 10:29 -> catches up 03:30 slang slot once
     expect(reminders).toBe(1);
     expect(news).toBe(0);
-    expect(slang).toBe(0);
+    expect(slang).toBe(1);
 
     fake.setIso("2026-12-25T02:30:10Z"); // 10:30
     const r1 = await scheduler.tick();
     expect(r1.newsTriggered).toBe(true);
     expect(r1.slangSlotsTriggered).toEqual(["10:30"]);
     expect(news).toBe(1);
-    expect(slang).toBe(1);
+    expect(slang).toBe(2);
 
     // Same minute same day -> deduplicated
     fake.setIso("2026-12-25T02:30:45Z");
@@ -88,15 +88,15 @@ describe("ProdScheduler", () => {
     expect(r2.newsTriggered).toBe(false);
     expect(r2.slangSlotsTriggered).toEqual([]);
     expect(news).toBe(1);
-    expect(slang).toBe(1);
+    expect(slang).toBe(2);
 
     // Next day same slot -> triggers again
     fake.setIso("2026-12-26T02:30:05Z");
     const r3 = await scheduler.tick();
     expect(r3.newsTriggered).toBe(true);
-    expect(r3.slangSlotsTriggered).toEqual(["10:30"]);
+    expect(r3.slangSlotsTriggered).toEqual(["03:30", "10:30"]);
     expect(news).toBe(2);
-    expect(slang).toBe(2);
+    expect(slang).toBe(4);
     expect(reminders).toBe(4);
     expect(errors).toEqual([]);
   });

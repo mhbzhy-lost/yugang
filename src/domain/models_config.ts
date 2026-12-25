@@ -254,7 +254,10 @@ export function validateModelsConfig(raw: unknown): ModelsConfig {
     if (!isObj(mRaw.byGroup)) throw new Error("models.byGroup 必须是对象");
     const byGroup: Record<string, Partial<Record<ModelRole, ModelRef>>> = {};
     for (const [gk, e] of Object.entries(mRaw.byGroup)) {
-      if (!(gk === "private" || isValidQqId(gk) || OTHER_PLATFORM_RE.test(gk))) {
+      if (
+        gk.toLowerCase().startsWith("wechat:") ||
+        !(gk === "private" || isValidQqId(gk) || OTHER_PLATFORM_RE.test(gk))
+      ) {
         throw new Error(`models.byGroup 的群键「${gk}」不合法：QQ 群请直接用裸数字群号`);
       }
       if (!isObj(e) || Object.keys(e).length === 0) {

@@ -15,6 +15,10 @@ export const DEFAULT_MAX_READ_BYTES = 32_768;
 export const DEFAULT_MAX_SCRIPT_BYTES = 32_768;
 export const DEFAULT_MAX_CONCURRENT = 2;
 export const DEFAULT_MAX_GREP_MATCHES = 200;
+export const DEFAULT_MAX_FILES = 8;
+export const MAX_GREP_PATTERN_LEN = 256;
+export const GREP_FILE_TIMEOUT_MS = 250;
+export const GREP_TOTAL_TIMEOUT_MS = 2_000;
 
 export const ALLOWED_TOOLS = Object.freeze([
   "python3",
@@ -33,6 +37,37 @@ export const ALLOWED_TOOLS = Object.freeze([
   "printf",
   "ls",
 ]);
+
+const ALLOWED_COMMAND_SET = new Set([...ALLOWED_TOOLS, "sleep"]);
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function extractFirstCommandWord(segment) {
+  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (ENV_ASSIGN_RE.test(tok)) continue;
+    return tok.replace(/^["']|["']$/g, "");
+  }
+  return "";
+}
+
+function assertAllowedCommand(command) {
+  const segments = command.split(/&&|\|\||[;|\n]/);
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+    const head = extractFirstCommandWord(trimmed);
+    if (!head) continue;
+    const base = path.posix.basename(head);
+    if (!ALLOWED_COMMAND_SET.has(base)) {
+      throw new HttpError(403, "command_not_allowed", `command not in ALLOWED_TOOLS: ${base}`);
+    }
+  }
+}
+
+function isPotentiallyUnsafeRegex(pattern) {
+  // Reject classic catastrophic backtracking shapes like (a+)+, (a*)*, ([a-z]+)+
+  return /\([^)]*[+*][^)]*\)[+*]/.test(pattern);
+}
 
 const DRIVE_LETTER_RE = /^[a-zA-Z]:/;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -268,28 +303,40 @@ export function createSandboxServer(opts = {}) {
       if (!stat.isFile()) {
         throw new HttpError(400, "bad_request", "target is not a regular file");
       }
+      const hasRange = body.startLine !== undefined || body.endLine !== undefined;
+      if (hasRange) {
+        const startLine = Number.isInteger(body.startLine) && body.startLine >= 1 ? body.startLine : 1;
+        const requestedEnd =
+          Number.isInteger(body.endLine) && body.endLine >= startLine ? body.endLine : Number.POSITIVE_INFINITY;
+        const maxScanBytes = Math.min(stat.size, 8 * 1024 * 1024);
+        const fullBuf = Buffer.allocUnsafe(maxScanBytes);
+        const { bytesRead } = await fh.read(fullBuf, 0, maxScanBytes, 0);
+        const allLines = fullBuf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/);
+        const totalLines = allLines.length;
+        const endLine = Math.min(totalLines, requestedEnd);
+        const sliceText = startLine <= totalLines ? allLines.slice(startLine - 1, endLine).join("\n") : "";
+        const truncatedOut = truncateUtf8(Buffer.from(sliceText, "utf8"), maxReadBytes);
+        return {
+          path: target.relPath,
+          content: truncatedOut.text,
+          totalLines,
+          startLine,
+          endLine: Math.max(startLine, endLine),
+          truncated: truncatedOut.truncated || stat.size > maxScanBytes,
+        };
+      }
       const readLen = Math.min(stat.size, maxReadBytes);
       const buf = Buffer.allocUnsafe(readLen);
       const { bytesRead } = await fh.read(buf, 0, readLen, 0);
-      const rawText = buf.subarray(0, bytesRead).toString("utf8");
-      const allLines = rawText.split(/\r?\n/);
-      const totalLines = allLines.length;
-      const startLine = Number.isInteger(body.startLine) && body.startLine >= 1 ? body.startLine : 1;
-      const endLine =
-        Number.isInteger(body.endLine) && body.endLine >= startLine
-          ? Math.min(totalLines, body.endLine)
-          : totalLines;
-      const sliced =
-        body.startLine !== undefined || body.endLine !== undefined
-          ? allLines.slice(startLine - 1, endLine).join("\n")
-          : rawText;
+      const truncatedOut = truncateUtf8(buf.subarray(0, bytesRead), maxReadBytes);
+      const totalLines = truncatedOut.text.split(/\r?\n/).length;
       return {
         path: target.relPath,
-        content: sliced,
+        content: truncatedOut.text,
         totalLines,
-        startLine,
-        endLine,
-        truncated: stat.size > maxReadBytes,
+        startLine: 1,
+        endLine: totalLines,
+        truncated: stat.size > maxReadBytes || truncatedOut.truncated,
       };
     } finally {
       await fh.close();
@@ -351,8 +398,14 @@ export function createSandboxServer(opts = {}) {
     if (typeof pattern !== "string" || pattern.length === 0) {
       throw new HttpError(400, "bad_request", "pattern must be a non-empty string");
     }
+    if (pattern.length > MAX_GREP_PATTERN_LEN) {
+      throw new HttpError(400, "bad_request", `pattern exceeds ${MAX_GREP_PATTERN_LEN} chars`);
+    }
     let matcher;
     if (body.isRegex === true) {
+      if (isPotentiallyUnsafeRegex(pattern)) {
+        throw new HttpError(400, "bad_request", "regex pattern rejected (possible ReDoS)");
+      }
       try {
         const re = new RegExp(pattern);
         matcher = (line) => re.test(line);
@@ -371,47 +424,20 @@ export function createSandboxServer(opts = {}) {
 
     const matches = [];
     let truncated = false;
+    const totalDeadline = Date.now() + GREP_TOTAL_TIMEOUT_MS;
 
-    async function walk(currentDir) {
-      if (truncated) return;
-      const entries = await fsp.readdir(currentDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (truncated) return;
-        if (entry.name.toLowerCase() === "meme-inbox") continue;
-        if (entry.isSymbolicLink()) continue;
-        const full = path.join(currentDir, entry.name);
-        if (!isInsideRoot(workDir, full)) continue;
-        if (entry.isDirectory()) {
-          await walk(full);
-        } else if (entry.isFile()) {
-          const stat = await fsp.stat(full);
-          if (stat.size > maxReadBytes * 4) continue;
-          const content = await fsp.readFile(full, "utf8");
-          const lines = content.split(/\r?\n/);
-          const rel = path.relative(workDir, full).split(path.sep).join("/");
-          for (let i = 0; i < lines.length; i += 1) {
-            if (matcher(lines[i])) {
-              if (structured) {
-                matches.push({ path: rel, line: i + 1, text: lines[i].slice(0, 500) });
-              } else {
-                matches.push(`${rel}:${i + 1}:${lines[i].slice(0, 500)}`);
-              }
-              if (matches.length >= limit) {
-                truncated = true;
-                return;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    const startStat = await fsp.stat(startTarget.absPath);
-    if (startStat.isFile()) {
-      const content = await fsp.readFile(startTarget.absPath, "utf8");
+    async function scanFile(full) {
+      const stat = await fsp.stat(full);
+      if (stat.size > maxReadBytes * 4) return;
+      const content = await fsp.readFile(full, "utf8");
       const lines = content.split(/\r?\n/);
-      const rel = path.relative(workDir, startTarget.absPath).split(path.sep).join("/");
+      const rel = path.relative(workDir, full).split(path.sep).join("/");
+      const fileDeadline = Math.min(totalDeadline, Date.now() + GREP_FILE_TIMEOUT_MS);
       for (let i = 0; i < lines.length; i += 1) {
+        if ((i & 31) === 0 && Date.now() > fileDeadline) {
+          truncated = true;
+          return;
+        }
         if (matcher(lines[i])) {
           matches.push(
             structured
@@ -420,10 +446,38 @@ export function createSandboxServer(opts = {}) {
           );
           if (matches.length >= limit) {
             truncated = true;
-            break;
+            return;
           }
         }
       }
+    }
+
+    async function walk(currentDir) {
+      if (truncated || Date.now() > totalDeadline) {
+        truncated = truncated || Date.now() > totalDeadline;
+        return;
+      }
+      const entries = await fsp.readdir(currentDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (truncated || Date.now() > totalDeadline) {
+          truncated = true;
+          return;
+        }
+        if (entry.name.toLowerCase() === "meme-inbox") continue;
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(currentDir, entry.name);
+        if (!isInsideRoot(workDir, full)) continue;
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.isFile()) {
+          await scanFile(full);
+        }
+      }
+    }
+
+    const startStat = await fsp.stat(startTarget.absPath);
+    if (startStat.isFile()) {
+      await scanFile(startTarget.absPath);
     } else {
       await walk(startTarget.absPath);
     }
@@ -439,22 +493,12 @@ export function createSandboxServer(opts = {}) {
     if (Buffer.byteLength(command, "utf8") > maxScriptBytes) {
       throw new HttpError(413, "payload_too_large", "command exceeds maxScriptBytes");
     }
+    assertAllowedCommand(command);
+    if (Array.isArray(body.files) && body.files.length > DEFAULT_MAX_FILES) {
+      throw new HttpError(400, "too_many_files", `files exceeds limit (${DEFAULT_MAX_FILES})`);
+    }
     if (inFlightBash >= maxConcurrent) {
       throw new HttpError(429, "sandbox_busy", "sandbox concurrency limit reached");
-    }
-
-    if (Array.isArray(body.files)) {
-      for (const file of body.files) {
-        if (
-          typeof file !== "object" ||
-          file === null ||
-          typeof file.name !== "string" ||
-          typeof file.content !== "string"
-        ) {
-          throw new HttpError(400, "bad_request", "invalid files entry");
-        }
-        await handleWrite(workDir, { path: file.name, content: file.content });
-      }
     }
 
     const requestedTimeout = Number(body.timeoutMs ?? defaultTimeoutMs);
@@ -465,9 +509,24 @@ export function createSandboxServer(opts = {}) {
     inFlightBash += 1;
     const startedAt = Date.now();
     try {
+      if (Array.isArray(body.files)) {
+        for (const file of body.files) {
+          if (
+            typeof file !== "object" ||
+            file === null ||
+            typeof file.name !== "string" ||
+            typeof file.content !== "string"
+          ) {
+            throw new HttpError(400, "bad_request", "invalid files entry");
+          }
+          await handleWrite(workDir, { path: file.name, content: file.content });
+        }
+      }
+
       return await new Promise((resolve, reject) => {
         const child = spawn(shellBin, ["-c", command], {
           cwd: workDir,
+          detached: true,
           env: {
             PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
             HOME: workDir,
@@ -486,9 +545,20 @@ export function createSandboxServer(opts = {}) {
         let finished = false;
 
         const killChild = () => {
-          if (!finished && child.exitCode === null && !child.killed) {
-            child.kill("SIGKILL");
+          if (finished) return;
+          if (typeof child.pid === "number" && child.pid > 0) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              try {
+                if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+              } catch {
+                // ignore
+              }
+            }
           }
+          child.stdout?.destroy();
+          child.stderr?.destroy();
         };
 
         const timer = setTimeout(() => {
@@ -680,7 +750,7 @@ export function createSandboxServer(opts = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.PORT ?? process.env.SANDBOX_PORT ?? DEFAULT_PORT);
+  const port = Number(process.env.SANDBOX_PORT ?? process.env.PORT ?? DEFAULT_PORT);
   const host = process.env.HOST ?? "0.0.0.0";
   const server = createSandboxServer();
   server.listen(port, host, () => {

@@ -4,6 +4,7 @@ import {
   detectImageFormat,
 } from "../domain/draw_remote_policy.ts";
 import type { DrawRemoteProviderId, RemoteDrawClientPort } from "../domain/ports_ext.ts";
+import { readBoundedResponseBytes } from "./file_store_io.ts";
 
 const FORMAT_TO_MIME: Readonly<Record<ImageFormat, string>> = {
   png: "image/png",
@@ -12,7 +13,9 @@ const FORMAT_TO_MIME: Readonly<Record<ImageFormat, string>> = {
   gif: "image/gif",
 };
 
+const MAX_RESPONSE_BYTES = 25 * 1024 * 1024;
 const SECRET_PATTERNS: readonly RegExp[] = [
+  /\/\/[^/\s:@]+:[^/\s@]+@/g,
   /\bsk-[A-Za-z0-9_-]{6,}/gi,
   /\bAIza[0-9A-Za-z_-]{10,}/g,
   /\bBearer\s+[A-Za-z0-9._-]+/gi,
@@ -168,8 +171,16 @@ export class HttpRemoteDrawClient implements RemoteDrawClientPort {
 
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-      const res = await this.fetchImpl(cfg.url.trim(), {
+      if (cfg.apiKey) {
+        if (req.provider === "gemini") headers["x-goog-api-key"] = cfg.apiKey;
+        else headers.Authorization = `Bearer ${cfg.apiKey}`;
+      }
+      const baseUrl = cfg.url.trim().replace(/\/+$/, "");
+      const targetUrl =
+        req.provider === "gemini" && req.model && !baseUrl.includes(":generateContent")
+          ? `${baseUrl}/models/${encodeURIComponent(req.model)}:generateContent`
+          : baseUrl;
+      const res = await this.fetchImpl(targetUrl, {
         method: "POST",
         headers,
         body: JSON.stringify(buildRequestBody(req)),
@@ -187,11 +198,12 @@ export class HttpRemoteDrawClient implements RemoteDrawClientPort {
         });
       }
       const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+      const rawBytes = await readBoundedResponseBytes(res, MAX_RESPONSE_BYTES, "远程画图响应");
       let imageBytes: Uint8Array;
       if (contentType.startsWith("image/")) {
-        imageBytes = new Uint8Array(await res.arrayBuffer());
+        imageBytes = rawBytes;
       } else {
-        const payload: unknown = await res.json();
+        const payload: unknown = JSON.parse(new TextDecoder().decode(rawBytes));
         const decoded = extractBase64Image(payload);
         if (!decoded) {
           throw new RemoteDrawHttpError("远程画图响应缺少图片数据", {

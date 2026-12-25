@@ -1,7 +1,7 @@
 import type { Clock, Logger } from "../domain/ports.ts";
 
 const SHANGHAI_OFFSET_MS = 480 * 60_000;
-const DEFAULT_INTERVAL_MS = 60_000;
+export const DEFAULT_SCHEDULER_INTERVAL_MS = 15_000;
 const HHMM_RE = /^\d{2}:\d{2}$/;
 
 export interface ShanghaiClockStamp {
@@ -31,6 +31,7 @@ export interface ProdSchedulerDeps {
   readonly getSlangSyncSlots?: () => readonly string[];
   readonly runSlangSync?: () => Promise<unknown>;
   readonly intervalMs?: number;
+  readonly runImmediatelyOnStart?: boolean;
   readonly setIntervalFn?: (fn: () => void, ms: number) => unknown;
   readonly clearIntervalFn?: (handle: unknown) => void;
 }
@@ -47,15 +48,18 @@ export interface ProdSchedulerTickResult {
 export class ProdScheduler {
   private timer: unknown = null;
   private running = false;
-  private tickInFlight = false;
-  private readonly lastNewsRunDate = new Map<string, string>();
+  private reminderInFlight = false;
+  private taskInFlight = false;
+  private lastNewsDateKey = "";
   private readonly lastSlangRunDate = new Map<string, string>();
   private readonly intervalMs: number;
+  private readonly runImmediatelyOnStart: boolean;
   private readonly setIntervalFn: (fn: () => void, ms: number) => unknown;
   private readonly clearIntervalFn: (handle: unknown) => void;
 
   constructor(private readonly deps: ProdSchedulerDeps) {
-    this.intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
+    this.intervalMs = deps.intervalMs ?? DEFAULT_SCHEDULER_INTERVAL_MS;
+    this.runImmediatelyOnStart = deps.runImmediatelyOnStart ?? true;
     this.setIntervalFn = deps.setIntervalFn ?? ((fn, ms) => setInterval(fn, ms));
     this.clearIntervalFn =
       deps.clearIntervalFn ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
@@ -64,6 +68,9 @@ export class ProdScheduler {
   start(): void {
     if (this.running) return;
     this.running = true;
+    if (this.runImmediatelyOnStart) {
+      void this.tick();
+    }
     this.timer = this.setIntervalFn(() => {
       void this.tick();
     }, this.intervalMs);
@@ -83,40 +90,46 @@ export class ProdScheduler {
   }
 
   async tick(): Promise<ProdSchedulerTickResult> {
-    const { dateKey, hhmm } = getShanghaiDateAndMinute(this.deps.clock.nowMs());
-    if (this.tickInFlight) {
-      return {
-        skipped: true,
-        dateKey,
-        hhmm,
-        remindersTriggered: false,
-        newsTriggered: false,
-        slangSlotsTriggered: [],
-      };
-    }
-
-    this.tickInFlight = true;
+    const startStamp = getShanghaiDateAndMinute(this.deps.clock.nowMs());
     let remindersTriggered = false;
     let newsTriggered = false;
     const slangSlotsTriggered: string[] = [];
 
-    try {
+    if (!this.reminderInFlight) {
+      this.reminderInFlight = true;
       try {
         await this.deps.triggerReminders();
         remindersTriggered = true;
       } catch (err) {
         this.logError("提醒调度失败", err);
+      } finally {
+        this.reminderInFlight = false;
       }
+    }
 
+    if (this.taskInFlight) {
+      return {
+        skipped: !remindersTriggered,
+        dateKey: startStamp.dateKey,
+        hhmm: startStamp.hhmm,
+        remindersTriggered,
+        newsTriggered,
+        slangSlotsTriggered,
+      };
+    }
+
+    this.taskInFlight = true;
+    try {
+      const nowStamp = getShanghaiDateAndMinute(this.deps.clock.nowMs());
       const newsAt = this.deps.getNewsAt?.()?.trim();
       if (
         newsAt &&
         HHMM_RE.test(newsAt) &&
         this.deps.runDailyNews &&
-        hhmm === newsAt &&
-        this.lastNewsRunDate.get(newsAt) !== dateKey
+        nowStamp.hhmm >= newsAt &&
+        this.lastNewsDateKey !== nowStamp.dateKey
       ) {
-        this.lastNewsRunDate.set(newsAt, dateKey);
+        this.lastNewsDateKey = nowStamp.dateKey;
         newsTriggered = true;
         try {
           await this.deps.runDailyNews();
@@ -127,10 +140,13 @@ export class ProdScheduler {
 
       const rawSlots = this.deps.getSlangSyncSlots?.() ?? [];
       if (this.deps.runSlangSync && rawSlots.length > 0) {
+        const slangStamp = getShanghaiDateAndMinute(this.deps.clock.nowMs());
         const uniqueSlots = new Set(rawSlots.map((s) => s.trim()).filter((s) => HHMM_RE.test(s)));
         for (const slot of uniqueSlots) {
-          if (hhmm !== slot || this.lastSlangRunDate.get(slot) === dateKey) continue;
-          this.lastSlangRunDate.set(slot, dateKey);
+          if (slangStamp.hhmm < slot || this.lastSlangRunDate.get(slot) === slangStamp.dateKey) {
+            continue;
+          }
+          this.lastSlangRunDate.set(slot, slangStamp.dateKey);
           slangSlotsTriggered.push(slot);
           try {
             await this.deps.runSlangSync();
@@ -140,13 +156,13 @@ export class ProdScheduler {
         }
       }
     } finally {
-      this.tickInFlight = false;
+      this.taskInFlight = false;
     }
 
     return {
       skipped: false,
-      dateKey,
-      hhmm,
+      dateKey: startStamp.dateKey,
+      hhmm: startStamp.hhmm,
       remindersTriggered,
       newsTriggered,
       slangSlotsTriggered,

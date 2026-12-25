@@ -1,3 +1,4 @@
+import type { ModelsConfig } from "../domain/models_config.ts";
 import type { Logger } from "../domain/ports.ts";
 import type { DrawRemoteProviderId } from "../domain/ports_ext.ts";
 import { HttpBrowserSidecarClient } from "./browser_sidecar.ts";
@@ -35,6 +36,8 @@ export interface CreateProdAdaptersOptions {
   readonly dataDir: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly logger: Logger;
+  readonly modelsConfig?: ModelsConfig;
+  readonly apiKeys?: Readonly<Record<string, string>>;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -58,18 +61,33 @@ function safeCreate<T>(label: string, logger: Logger, factory: () => T): T | nul
 
 function buildRemoteDrawProviders(
   env: Readonly<Record<string, string | undefined>>,
+  modelsConfig?: ModelsConfig,
+  apiKeys?: Readonly<Record<string, string>>,
 ): Partial<Record<DrawRemoteProviderId, RemoteDrawProviderConfig>> {
   const providers: Partial<Record<DrawRemoteProviderId, RemoteDrawProviderConfig>> = {};
-  const specs: readonly { id: DrawRemoteProviderId; urlKey: string; keyEnv: string }[] = [
-    { id: "gpt", urlKey: "OPENAI_DRAW_URL", keyEnv: "OPENAI_API_KEY" },
+  const specs: readonly {
+    id: DrawRemoteProviderId;
+    urlKey: string;
+    keyEnv: string;
+    role?: "image" | "wan_image";
+  }[] = [
+    { id: "gpt", urlKey: "OPENAI_DRAW_URL", keyEnv: "OPENAI_API_KEY", role: "image" },
     { id: "gemini", urlKey: "GEMINI_DRAW_URL", keyEnv: "GEMINI_API_KEY" },
-    { id: "wan", urlKey: "WAN_DRAW_URL", keyEnv: "DASHSCOPE_API_KEY" },
+    { id: "wan", urlKey: "WAN_DRAW_URL", keyEnv: "DASHSCOPE_API_KEY", role: "wan_image" },
     { id: "qwen", urlKey: "QWEN_DRAW_URL", keyEnv: "DASHSCOPE_API_KEY" },
   ];
   for (const spec of specs) {
-    const url = readEnv(env, spec.urlKey);
+    let url = readEnv(env, spec.urlKey);
+    let apiKey = readEnv(env, spec.keyEnv);
+    if (!url && spec.role && modelsConfig) {
+      const ref = modelsConfig.models[spec.role];
+      const prov = ref ? modelsConfig.providers[ref.provider] : undefined;
+      if (ref && prov?.baseUrl) {
+        url = prov.baseUrl;
+        apiKey = apiKey || apiKeys?.[ref.provider] || "";
+      }
+    }
     if (!url) continue;
-    const apiKey = readEnv(env, spec.keyEnv);
     providers[spec.id] = apiKey ? { url, apiKey } : { url };
   }
   return providers;
@@ -106,20 +124,20 @@ export function createProdAdapters(opts: CreateProdAdaptersOptions): ProdAdapter
 
   const gptSovitsUrl = readEnv(env, "GPT_SOVITS_URL");
   const qwenTtsUrl = readEnv(env, "QWEN_TTS_URL");
-  const ttsClient =
-    gptSovitsUrl || qwenTtsUrl
-      ? safeCreate("tts", logger, () => {
-          const apiKey = readEnv(env, "TTS_API_KEY");
-          return new HttpTtsClient({
-            ...(gptSovitsUrl ? { gptSovitsUrl } : {}),
-            ...(qwenTtsUrl ? { qwenTtsUrl } : {}),
-            ...(apiKey ? { apiKey } : {}),
-            ...baseFetch,
-          });
-        })
-      : null;
+  const apiKeyTts = readEnv(env, "TTS_API_KEY");
+  const ttsClient = safeCreate(
+    "tts",
+    logger,
+    () =>
+      new HttpTtsClient({
+        ...(gptSovitsUrl ? { gptSovitsUrl } : {}),
+        ...(qwenTtsUrl ? { qwenTtsUrl } : {}),
+        ...(apiKeyTts ? { apiKey: apiKeyTts } : {}),
+        ...baseFetch,
+      }),
+  );
 
-  const drawProviders = buildRemoteDrawProviders(env);
+  const drawProviders = buildRemoteDrawProviders(env, opts.modelsConfig, opts.apiKeys);
   const remoteDrawClient =
     Object.keys(drawProviders).length > 0
       ? safeCreate(

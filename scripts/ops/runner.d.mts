@@ -30,6 +30,7 @@ export interface RunnerResult {
   ok: boolean;
   exitCode: number;
   failedStep?: string;
+  recoveryHint?: string;
   steps: StepResult[];
   commands: string[];
   dryRun: boolean;

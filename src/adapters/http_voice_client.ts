@@ -4,10 +4,12 @@ import {
   SAY_VOICE_MAX_AUDIO_BYTES,
   applyVoiceHotFix,
 } from "../domain/voice_asr_policy.ts";
+import { readBoundedResponseBytes } from "./file_store_io.ts";
 
 export const DEFAULT_TTS_TIMEOUT_MS = 30_000;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
+  /\/\/[^/\s:@]+:[^/\s@]+@/g,
   /\bsk-[A-Za-z0-9_-]{6,}/gi,
   /\bBearer\s+[A-Za-z0-9._-]+/gi,
   /(api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*["']?[^\s"',;}]+["']?/gi,
@@ -213,15 +215,8 @@ export class HttpTtsClient implements TtsClientPort {
           const detail = redactErrorText(await res.text().catch(() => ""));
           throw new Error(`HTTP ${res.status}: ${detail}`);
         }
-        const declaredLen = Number(res.headers.get("content-length") ?? "0");
-        if (Number.isFinite(declaredLen) && declaredLen > this.maxAudioBytes) {
-          throw new Error(`音频体积超限：${declaredLen}`);
-        }
-        const audio = new Uint8Array(await res.arrayBuffer());
+        const audio = await readBoundedResponseBytes(res, this.maxAudioBytes, "音频");
         if (audio.byteLength === 0) throw new Error("TTS 返回空音频");
-        if (audio.byteLength > this.maxAudioBytes) {
-          throw new Error(`音频体积超限：${audio.byteLength}`);
-        }
         const detectedMime = detectAudioMime(audio);
         if (!detectedMime) throw new Error("TTS 响应缺少有效音频魔数");
         return { audio, mime: detectedMime };

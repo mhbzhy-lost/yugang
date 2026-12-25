@@ -12,10 +12,9 @@ import { FileOutboxStore } from "../adapters/outbox_store.ts";
 import { createProdAdapters } from "../adapters/prod_adapters_factory.ts";
 import { FileSessionStore } from "../adapters/session_store.ts";
 import { fishLogger, systemClock, systemRandom } from "../adapters/system_clock.ts";
-import { createCompactSessionOps } from "../app/cli_ext_helpers.ts";
 import { HotConfigManager } from "../app/config_loader.ts";
 import { InboundPipeline } from "../app/inbound_pipeline.ts";
-import { runCompactAllOps, runDoctorOps, runPingOps, runStartPrecheck } from "../app/ops_runner.ts";
+import { runDoctorOps, runPingOps, runStartPrecheck } from "../app/ops_runner.ts";
 import { OutboxDispatcher } from "../app/outbox_dispatcher.ts";
 import { ProdScheduler } from "../app/prod_scheduler.ts";
 import { RoundOrchestrator } from "../app/round_orchestrator.ts";
@@ -24,7 +23,7 @@ import { createExtRuntime } from "../app/runtime_ext.ts";
 import { CircuitBreakerRegistry } from "../domain/circuit_breaker.ts";
 import { validateEnv } from "../domain/models_config.ts";
 import type { OutboxRecord, OutboxSendOutcome } from "../domain/ports.ts";
-import { EXT_COMMANDS, runExtCommand } from "./cli_ext.ts";
+import { EXT_COMMANDS, runCompactCommand, runExtCommand } from "./cli_ext.ts";
 
 const VALID_COMMANDS = new Set(["doctor", "ping", "start", "compact:all", ...EXT_COMMANDS]);
 
@@ -61,7 +60,13 @@ function createCoreRuntime(
     outbox,
     configManager,
     mediaGuardVerify: (relPath) => mediaGuard.verifyMedia(relPath, "image"),
-    adapters: createProdAdapters({ dataDir, env: opsEnv.env, logger: fishLogger }),
+    adapters: createProdAdapters({
+      dataDir,
+      env: opsEnv.env,
+      logger: fishLogger,
+      modelsConfig,
+      apiKeys,
+    }),
   });
   const orchestrator = new RoundOrchestrator({
     modelClient: new HttpModelClient(),
@@ -78,15 +83,6 @@ function createCoreRuntime(
     toolExecutor: ext.toolExecutor,
   });
   return { configManager, modelsConfig, sessionStore, outbox, orchestrator, ext };
-}
-
-async function runCompactCommand(opsEnv: NodeOpsEnv, args: readonly string[]): Promise<number> {
-  const rt = createCoreRuntime(opsEnv, async () => ({ kind: "not_sent", reason: "compact_only" }));
-  return runCompactAllOps(
-    opsEnv,
-    args,
-    createCompactSessionOps(rt.sessionStore, rt.orchestrator, fishLogger),
-  );
 }
 
 async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
@@ -170,8 +166,7 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     refs.onebot?.stop();
     process.exit(0);
   };
-  process.on("SIGINT", () => void shutdown());
-  process.on("SIGTERM", () => void shutdown());
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void shutdown());
   return 0;
 }
 
@@ -185,15 +180,19 @@ async function main(argv: readonly string[]): Promise<number> {
   if (EXT_COMMANDS.has(cmd)) return runExtCommand(cmd, opsEnv, argv.slice(1));
   if (cmd === "doctor") return runDoctorOps(opsEnv);
   if (cmd === "ping") return runPingOps(opsEnv, new HttpModelClient());
-  if (cmd === "compact:all") return runCompactCommand(opsEnv, argv.slice(1));
+  if (cmd === "compact:all") {
+    const rt = createCoreRuntime(opsEnv, async () => ({ kind: "not_sent", reason: "compact" }));
+    return runCompactCommand(opsEnv, argv.slice(1), rt.sessionStore, rt.orchestrator);
+  }
   return runStartCommand(opsEnv);
 }
 
-main(process.argv.slice(2))
-  .then((code) => {
+void main(process.argv.slice(2)).then(
+  (code) => {
     process.exitCode = code;
-  })
-  .catch((err) => {
+  },
+  (err) => {
     fishLogger.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
-  });
+  },
+);

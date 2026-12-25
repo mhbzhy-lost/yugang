@@ -177,12 +177,38 @@ function cleanStaleProfileLocks(profilesRoot) {
   }
 }
 
-function createUnavailableDriver() {
+function createUnavailableDriver(reason) {
+  const message =
+    reason ??
+    "browser driver is not configured: pass opts.driver or configure BROWSER_CDP_URL / agent-browser";
   return {
     async action() {
-      throw new Error("agent-browser driver is not configured");
+      throw new Error(message);
     },
     async close() {},
+  };
+}
+
+function createCdpHttpDriver(cdpBaseUrl) {
+  const base = cdpBaseUrl.replace(/\/+$/, "");
+  return {
+    async action({ action, params, signal }) {
+      const res = await fetch(`${base}/session/action`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, params }),
+        signal,
+      });
+      if (!res.ok) throw new Error(`CDP HTTP ${res.status}`);
+      return await res.json();
+    },
+    async close(runId) {
+      await fetch(`${base}/session/close`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runId }),
+      }).catch(() => {});
+    },
   };
 }
 
@@ -192,10 +218,14 @@ export function createBrowserServer(opts = {}) {
   const idleTimeoutMs = Math.max(20, Number(opts.idleTimeoutMs ?? IDLE_TIMEOUT_MS));
   const maxRetiredRunIds = Math.max(1, Number(opts.maxRetiredRunIds ?? MAX_RETIRED_RUN_IDS));
   const actionTimeoutMs = Math.max(50, Number(opts.actionTimeoutMs ?? ACTION_TIMEOUT_MS));
-  const driver = opts.driver ?? createUnavailableDriver();
+  const cdpUrl = opts.cdpUrl ?? process.env.BROWSER_CDP_URL ?? "";
+  const driver =
+    opts.driver ??
+    (cdpUrl ? createCdpHttpDriver(cdpUrl) : createUnavailableDriver());
 
   let activeRunId = null;
   let activeController = null;
+  let closing = false;
   let idleTimer = null;
   const retiredRunIds = new Set();
 
@@ -219,14 +249,9 @@ export function createBrowserServer(opts = {}) {
     clearIdleTimer();
     idleTimer = setTimeout(() => {
       const runToClose = activeRunId;
-      activeRunId = null;
-      if (activeController) {
-        activeController.abort();
-        activeController = null;
-      }
-      if (runToClose && typeof driver.close === "function") {
-        Promise.resolve(driver.close(runToClose)).catch(() => {});
-      }
+      if (!runToClose || closing) return;
+      markRetired(runToClose);
+      void closeRun(runToClose).catch(() => {});
     }, idleTimeoutMs);
     if (typeof idleTimer.unref === "function") idleTimer.unref();
   }
@@ -234,16 +259,23 @@ export function createBrowserServer(opts = {}) {
   async function closeRun(runId) {
     clearIdleTimer();
     markRetired(runId);
-    if (activeController) {
-      activeController.abort();
-      activeController = null;
-    }
-    activeRunId = null;
-    if (typeof driver.close === "function") {
-      await Promise.race([
-        Promise.resolve(driver.close(runId)),
-        new Promise((resolve) => setTimeout(resolve, CLOSE_TIMEOUT_MS).unref?.()),
-      ]);
+    closing = true;
+    try {
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+      if (typeof driver.close === "function") {
+        await Promise.race([
+          Promise.resolve(driver.close(runId)),
+          new Promise((resolve) => setTimeout(resolve, CLOSE_TIMEOUT_MS).unref?.()),
+        ]);
+      }
+    } finally {
+      if (activeRunId === runId) {
+        activeRunId = null;
+      }
+      closing = false;
     }
   }
 
@@ -331,13 +363,13 @@ export function createBrowserServer(opts = {}) {
       sendJson(res, 409, { ok: false, error: "stale_run", code: "stale_run" });
       return;
     }
-    if (activeRunId !== null && activeRunId !== runId) {
+    if (closing || activeController !== null || (activeRunId !== null && activeRunId !== runId)) {
       sendJson(res, 409, { ok: false, error: "busy", code: "busy" });
       return;
     }
 
     activeRunId = runId;
-    scheduleIdleClose();
+    clearIdleTimer();
 
     const controller = new AbortController();
     activeController = controller;
@@ -357,9 +389,6 @@ export function createBrowserServer(opts = {}) {
         params,
         signal: controller.signal,
       });
-      if (activeRunId === runId) {
-        scheduleIdleClose();
-      }
       sendJson(res, 200, result && typeof result === "object" ? result : { ok: true });
     } catch {
       sendJson(res, 500, { ok: false, error: "action_failed" });
@@ -367,6 +396,9 @@ export function createBrowserServer(opts = {}) {
       clearTimeout(timer);
       res.off("close", onDisconnect);
       if (activeController === controller) activeController = null;
+      if (activeRunId === runId && !closing) {
+        scheduleIdleClose();
+      }
     }
   });
 
@@ -382,9 +414,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const profilesRoot = process.env.BROWSER_PROFILES_ROOT ?? "/profiles";
   cleanStaleProfileLocks(profilesRoot);
-  const port = Number(process.env.PORT ?? process.env.BROWSER_PORT ?? DEFAULT_PORT);
+  const port = Number(process.env.BROWSER_PORT ?? process.env.PORT ?? DEFAULT_PORT);
   const host = process.env.HOST ?? "0.0.0.0";
-  const server = createBrowserServer({ token });
+  const cdpUrl = process.env.BROWSER_CDP_URL ?? "";
+  if (!cdpUrl) {
+    console.warn(
+      JSON.stringify({
+        service: "browser",
+        event: "driver_unconfigured",
+        hint: "Set BROWSER_CDP_URL to enable live browser actions",
+      }),
+    );
+  }
+  const server = createBrowserServer({ token, ...(cdpUrl ? { cdpUrl } : {}) });
   server.listen(port, host, () => {
     console.log(JSON.stringify({ service: "browser", event: "listening", host, port }));
   });

@@ -1,33 +1,8 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { WatchlistEntry, WatchlistStorePort } from "../domain/ports_ext.ts";
 import { WATCH_MAX_ENTRIES } from "../domain/recall_look_watch_policy.ts";
-
-function isNodeErrno(err: unknown, code: string): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    (err as { code?: unknown }).code === code
-  );
-}
-
-function atomicWriteJsonSync(filePath: string, data: unknown): void {
-  const dir = path.dirname(filePath);
-  mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    renameSync(tmp, filePath);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-}
+import { atomicWriteJsonSync, getFileMtimeMs, isNodeErrno } from "./file_store_io.ts";
 
 function cloneEntry(entry: WatchlistEntry): WatchlistEntry {
   return {
@@ -43,9 +18,18 @@ function trimFifo(entries: readonly WatchlistEntry[]): WatchlistEntry[] {
   return cloned.slice(cloned.length - WATCH_MAX_ENTRIES);
 }
 
+function cloneMap(map: Record<string, WatchlistEntry[]>): Record<string, WatchlistEntry[]> {
+  const next: Record<string, WatchlistEntry[]> = {};
+  for (const [gid, list] of Object.entries(map)) {
+    next[gid] = list.map(cloneEntry);
+  }
+  return next;
+}
+
 export class FileWatchlistStore implements WatchlistStorePort {
   private readonly filePath: string;
   private cache: Record<string, WatchlistEntry[]> | null = null;
+  private cachedMtimeMs: number | null = null;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string) {
@@ -60,14 +44,17 @@ export class FileWatchlistStore implements WatchlistStorePort {
 
   async save(groupId: string, entries: readonly WatchlistEntry[]): Promise<void> {
     await this.serialize(() => {
-      const map = this.loadMap();
-      map[groupId] = trimFifo(entries);
-      atomicWriteJsonSync(this.filePath, map);
+      const next = cloneMap(this.loadMap());
+      next[groupId] = trimFifo(entries);
+      const mtime = atomicWriteJsonSync(this.filePath, next);
+      this.cache = next;
+      this.cachedMtimeMs = mtime;
     });
   }
 
   private loadMap(): Record<string, WatchlistEntry[]> {
-    if (this.cache !== null) return this.cache;
+    const diskMtime = getFileMtimeMs(this.filePath);
+    if (this.cache !== null && diskMtime === this.cachedMtimeMs) return this.cache;
     try {
       const raw = readFileSync(this.filePath, "utf8");
       const parsed: unknown = JSON.parse(raw);
@@ -81,9 +68,11 @@ export class FileWatchlistStore implements WatchlistStorePort {
         }
       }
       this.cache = next;
+      this.cachedMtimeMs = diskMtime;
     } catch (err) {
       if (isNodeErrno(err, "ENOENT")) {
         this.cache = {};
+        this.cachedMtimeMs = null;
       } else {
         throw err;
       }

@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import { FileMemeStore } from "../adapters/file_meme_store.ts";
+import { FileSlangStore } from "../adapters/file_slang_store.ts";
 import type { NodeOpsEnv } from "../adapters/node_ops_env.ts";
 import { fishLogger, systemClock } from "../adapters/system_clock.ts";
 import {
-  createFileSlangStore,
-  createReadOnlyMemeStore,
+  createCompactSessionOps,
   createSlangHandlers,
   makeSmokeNewsCases,
   writeFileAtomicSync,
@@ -13,9 +14,25 @@ import { runMemesCli, runSlangCli } from "../app/meme_slang_runner.ts";
 import { runMemoryCli } from "../app/memory_manager.ts";
 import { runSmokeNewsCli } from "../app/news_runner.ts";
 import { runBrowserLoginCli, runCredsCli, runQuotaCli, runTtsCli } from "../app/ops_ext_runner.ts";
+import { runCompactAllOps } from "../app/ops_runner.ts";
+import type { RoundOrchestrator } from "../app/round_orchestrator.ts";
 import { createFileMemoryStore } from "../app/runtime_ext.ts";
 import { DEFAULT_PERSONA_NAME } from "../domain/personas.ts";
+import type { SessionStore } from "../domain/ports.ts";
 import type { OpsExtEnvPort } from "../domain/ports_ext.ts";
+
+export function runCompactCommand(
+  opsEnv: NodeOpsEnv,
+  args: readonly string[],
+  sessionStore: SessionStore,
+  orchestrator: RoundOrchestrator,
+): Promise<number> {
+  return runCompactAllOps(
+    opsEnv,
+    args,
+    createCompactSessionOps(sessionStore, orchestrator, fishLogger),
+  );
+}
 
 export const EXT_COMMANDS: ReadonlySet<string> = new Set([
   "memory",
@@ -93,9 +110,13 @@ export async function runExtCommand(
     );
   }
   if (cmd === "memes")
-    return runMemesCli(args, { store: createReadOnlyMemeStore(baseDir), writeStdout, writeStderr });
+    return runMemesCli(args, {
+      store: new FileMemeStore(path.join(baseDir, "var")),
+      writeStdout,
+      writeStderr,
+    });
   if (cmd === "slang") {
-    const store = createFileSlangStore(baseDir);
+    const store = new FileSlangStore(path.join(baseDir, "var"));
     return runSlangCli(args, {
       store,
       handlers: createSlangHandlers(store),

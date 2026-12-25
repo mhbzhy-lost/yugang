@@ -154,11 +154,59 @@ function escapeHtml(text) {
     .replaceAll('"', "&quot;");
 }
 
-function buildFallbackHtml(kind, payload) {
-  if (typeof payload.html === "string" && payload.html.length > 0) return payload.html;
-  const title = escapeHtml(payload.title ?? (kind === "qq" ? "QQ Messages" : "Markdown"));
-  const body = escapeHtml(payload.markdown ?? payload.body ?? JSON.stringify(payload));
-  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:sans-serif;margin:16px;white-space:pre-wrap;}</style></head><body><h3>${title}</h3><div>${body}</div></body></html>`;
+export function renderEscapedTemplate(kind, payload) {
+  const safeTheme = payload?.theme === "dark" ? "dark" : "light";
+  const bg = safeTheme === "dark" ? "#1e1f22" : "#f4f6f9";
+  const fg = safeTheme === "dark" ? "#f2f3f5" : "#1f2329";
+  const cardBg = safeTheme === "dark" ? "#2b2d31" : "#ffffff";
+  const muted = safeTheme === "dark" ? "#a0a5ad" : "#646a73";
+
+  if (kind === "qq") {
+    const msgs = Array.isArray(payload?.messages) ? payload.messages : [];
+    const items = msgs
+      .map((m) => {
+        if (typeof m === "string") {
+          return `<div class="bubble"><div class="text">${escapeHtml(m)}</div></div>`;
+        }
+        const sender = escapeHtml(m?.sender ?? m?.nickname ?? m?.userId ?? "成员");
+        const content = escapeHtml(m?.text ?? m?.content ?? "");
+        const time = m?.time ? `<span class="time">${escapeHtml(m.time)}</span>` : "";
+        return `<div class="bubble"><div class="meta"><strong>${sender}</strong>${time}</div><div class="text">${content}</div></div>`;
+      })
+      .join("");
+    const header = escapeHtml(payload?.title ?? payload?.groupName ?? payload?.groupId ?? "群聊记录");
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>body{font-family:'Noto Sans CJK SC',sans-serif;background:${bg};color:${fg};margin:0;padding:16px;width:408px;}h3{margin:0 0 12px;font-size:15px;}.bubble{background:${cardBg};border-radius:10px;padding:10px 12px;margin-bottom:10px;word-break:break-word;}.meta{font-size:12px;color:${muted};margin-bottom:4px;display:flex;gap:8px;}.text{font-size:14px;line-height:1.5;white-space:pre-wrap;}</style></head><body><h3>${header}</h3>${items || '<div class="bubble"><div class="text">(无消息)</div></div>'}</body></html>`;
+  }
+
+  const title = escapeHtml(payload?.title ?? "Markdown");
+  const subtitle = payload?.subtitle ? `<p class="sub">${escapeHtml(payload.subtitle)}</p>` : "";
+  const footer = payload?.footer ? `<footer>${escapeHtml(payload.footer)}</footer>` : "";
+  const bodyRaw = String(payload?.markdown ?? payload?.body ?? "");
+  const bodyHtml = escapeHtml(bodyRaw)
+    .split(/\r?\n/)
+    .map((line) => {
+      if (line.startsWith("### ")) return `<h4>${line.slice(4)}</h4>`;
+      if (line.startsWith("## ")) return `<h3>${line.slice(3)}</h3>`;
+      if (line.startsWith("# ")) return `<h2>${line.slice(2)}</h2>`;
+      if (line.startsWith("- ")) return `<div class="li">• ${line.slice(2)}</div>`;
+      return `<div>${line || "&nbsp;"}</div>`;
+    })
+    .join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>body{font-family:'Noto Sans CJK SC',sans-serif;background:${bg};color:${fg};margin:0;padding:24px;width:632px;}.card{background:${cardBg};border-radius:12px;padding:20px;line-height:1.6;word-break:break-word;}h1{margin:0 0 8px;font-size:20px;}h2,h3,h4{margin:12px 0 6px;}.sub{margin:0 0 12px;color:${muted};font-size:13px;}.li{padding-left:10px;}footer{margin-top:16px;font-size:12px;color:${muted};}</style></head><body><div class="card"><h1>${title}</h1>${subtitle}<div class="content">${bodyHtml}</div>${footer}</div></body></html>`;
+}
+
+export function estimateRenderHeight(kind, payload, viewport) {
+  if (kind === "qq") {
+    const msgs = Array.isArray(payload?.messages) ? payload.messages : [];
+    const lines = msgs.reduce((sum, m) => {
+      const text = typeof m === "string" ? m : String(m?.text ?? m?.content ?? "");
+      return sum + Math.max(1, Math.ceil(text.length / 26)) + 1;
+    }, 2);
+    return Math.max(viewport.minHeight, lines * 26 + 48);
+  }
+  const bodyRaw = String(payload?.markdown ?? payload?.body ?? "");
+  const lines = bodyRaw.split(/\r?\n/).reduce((sum, l) => sum + Math.max(1, Math.ceil(l.length / 40)), 4);
+  return Math.max(viewport.minHeight, lines * 24 + 96);
 }
 
 async function defaultChromiumRender({ kind, payload, signal, viewport }) {
@@ -166,16 +214,22 @@ async function defaultChromiumRender({ kind, payload, signal, viewport }) {
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "yugang-cdp-"));
   const htmlFile = path.join(tmpDir, "card.html");
   const outFile = path.join(tmpDir, "card.png");
+  const estimatedHeight = estimateRenderHeight(kind, payload, viewport);
+  const truncated = estimatedHeight > viewport.maxHeight;
+  const targetHeight = Math.min(viewport.maxHeight, Math.max(viewport.minHeight, estimatedHeight));
+  const dpr = viewport.deviceScaleFactor ?? 2;
   try {
-    await fsp.writeFile(htmlFile, buildFallbackHtml(kind, payload), "utf8");
+    await fsp.writeFile(htmlFile, renderEscapedTemplate(kind, payload), "utf8");
     const args = [
       "--headless=new",
       "--disable-gpu",
       "--no-sandbox",
       "--disable-dev-shm-usage",
       "--disable-background-networking",
+      "--disable-javascript",
+      `--force-device-scale-factor=${dpr}`,
       `--user-data-dir=${path.join(tmpDir, "profile")}`,
-      `--window-size=${viewport.width},${Math.min(1200, viewport.maxHeight)}`,
+      `--window-size=${viewport.width},${targetHeight}`,
       `--screenshot=${outFile}`,
       pathToFileURL(htmlFile).href,
     ];
@@ -203,7 +257,7 @@ async function defaultChromiumRender({ kind, payload, signal, viewport }) {
       });
     });
     const png = await fsp.readFile(outFile);
-    return { png, truncated: false };
+    return { png, truncated };
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -430,7 +484,7 @@ export function createRendererServer(opts = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   sweepStaleTmpDirs();
-  const port = Number(process.env.PORT ?? process.env.RENDERER_PORT ?? DEFAULT_PORT);
+  const port = Number(process.env.RENDERER_PORT ?? process.env.PORT ?? DEFAULT_PORT);
   const host = process.env.HOST ?? "0.0.0.0";
   const server = createRendererServer();
   server.listen(port, host, () => {

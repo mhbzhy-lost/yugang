@@ -22,6 +22,7 @@ function redact(raw: string): string {
 export interface HttpSandboxClientOptions {
   readonly baseUrl?: string;
   readonly rootDir?: string;
+  readonly scopeDir?: string;
   readonly token?: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
@@ -30,6 +31,7 @@ export interface HttpSandboxClientOptions {
 export class HttpSandboxClient implements SandboxExecPort {
   private readonly baseUrl: string;
   private readonly rootDir: string;
+  private readonly scopeDir: string | undefined;
   private readonly token: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
@@ -37,6 +39,7 @@ export class HttpSandboxClient implements SandboxExecPort {
   constructor(opts: HttpSandboxClientOptions = {}) {
     this.baseUrl = (opts.baseUrl ?? DEFAULT_SANDBOX_BASE_URL).replace(/\/+$/, "");
     this.rootDir = path.posix.resolve(opts.rootDir ?? DEFAULT_SANDBOX_ROOT);
+    this.scopeDir = opts.scopeDir?.trim() || undefined;
     this.token = opts.token ?? "";
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_SANDBOX_TIMEOUT_MS;
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -89,10 +92,12 @@ export class HttpSandboxClient implements SandboxExecPort {
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (this.token) headers.Authorization = `Bearer ${this.token}`;
+      const payload =
+        this.scopeDir && body.scopeDir === undefined ? { ...body, scopeDir: this.scopeDir } : body;
       const res = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
         method: "POST",
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify(payload),
         redirect: "error",
         signal: controller.signal,
       });

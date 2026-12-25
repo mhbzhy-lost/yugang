@@ -36,7 +36,7 @@ function createMockExecutor(
 }
 
 describe("scripts/ops/runner.mjs", () => {
-  it("runs deploy in strict 4-step order with stop fish before compact:all", async () => {
+  it("runs deploy in strict order with git clean check, -t 16 stop, container compact:all", async () => {
     const mock = createMockExecutor();
     const res = await runDeploy({ executor: mock.executor });
 
@@ -44,14 +44,17 @@ describe("scripts/ops/runner.mjs", () => {
     expect(res.exitCode).toBe(0);
     expect(res.dryRun).toBe(false);
     expect(mock.calls.map((c) => c.command)).toEqual([
-      "docker compose stop fish",
+      "git status --porcelain",
+      "docker compose stop -t 16 fish",
       "git pull --ff-only",
-      "npm run compact:all",
+      "docker compose run --rm fish npm run compact:all",
       "docker compose up -d --build",
     ]);
 
-    const stopIdx = mock.calls.findIndex((c) => c.command === "docker compose stop fish");
-    const compactIdx = mock.calls.findIndex((c) => c.command === "npm run compact:all");
+    const stopIdx = mock.calls.findIndex((c) => c.command === "docker compose stop -t 16 fish");
+    const compactIdx = mock.calls.findIndex(
+      (c) => c.command === "docker compose run --rm fish npm run compact:all",
+    );
     expect(stopIdx).toBeGreaterThanOrEqual(0);
     expect(compactIdx).toBeGreaterThan(stopIdx);
   });
@@ -67,12 +70,12 @@ describe("scripts/ops/runner.mjs", () => {
     expect(res.ok).toBe(true);
     expect(res.exitCode).toBe(0);
     expect(mock.calls.map((c) => c.command)).toEqual([
-      "docker compose stop fish",
+      "docker compose stop -t 16 fish",
       "docker compose up -d --build",
     ]);
   });
 
-  it("short-circuits deploy immediately on failure and returns non-zero exitCode", async () => {
+  it("short-circuits deploy immediately on failure and returns recoveryHint when stopped", async () => {
     const mock = createMockExecutor((call) => {
       if (call.command === "git pull --ff-only") {
         return { exitCode: 128, stderr: "not possible to fast-forward" };
@@ -85,15 +88,31 @@ describe("scripts/ops/runner.mjs", () => {
     expect(res.ok).toBe(false);
     expect(res.exitCode).toBe(128);
     expect(res.failedStep).toBe("git-pull");
+    expect(res.recoveryHint).toContain("docker compose up -d");
     expect(mock.calls.map((c) => c.command)).toEqual([
-      "docker compose stop fish",
+      "git status --porcelain",
+      "docker compose stop -t 16 fish",
       "git pull --ff-only",
     ]);
   });
 
+  it("aborts deploy before stop fish when working tree is dirty", async () => {
+    const mock = createMockExecutor((call) => {
+      if (call.command === "git status --porcelain") {
+        return { exitCode: 0, stdout: " M src/app/prod_scheduler.ts\n" };
+      }
+      return { exitCode: 0 };
+    });
+
+    const res = await runDeploy({ executor: mock.executor });
+    expect(res.ok).toBe(false);
+    expect(res.failedStep).toBe("git-clean-check");
+    expect(mock.calls.map((c) => c.command)).toEqual(["git status --porcelain"]);
+  });
+
   it("aborts deploy before compose up when compact:all fails", async () => {
     const mock = createMockExecutor((call) => {
-      if (call.command === "npm run compact:all") {
+      if (call.command === "docker compose run --rm fish npm run compact:all") {
         return { exitCode: 2, stderr: "compact failed" };
       }
       return { exitCode: 0 };
@@ -105,9 +124,10 @@ describe("scripts/ops/runner.mjs", () => {
     expect(res.exitCode).toBe(2);
     expect(res.failedStep).toBe("compact-all");
     expect(mock.calls.map((c) => c.command)).toEqual([
-      "docker compose stop fish",
+      "git status --porcelain",
+      "docker compose stop -t 16 fish",
       "git pull --ff-only",
-      "npm run compact:all",
+      "docker compose run --rm fish npm run compact:all",
     ]);
   });
 
@@ -124,9 +144,10 @@ describe("scripts/ops/runner.mjs", () => {
     expect(res.dryRun).toBe(true);
     expect(mock.calls).toHaveLength(0);
     expect(res.commands).toEqual([
-      "docker compose stop fish",
+      "git status --porcelain",
+      "docker compose stop -t 16 fish",
       "git pull --ff-only",
-      "npm run compact:all",
+      "docker compose run --rm fish npm run compact:all",
       "docker compose up -d --build",
     ]);
     expect(logs.every((line) => line.startsWith("[dry-run] "))).toBe(true);
@@ -254,7 +275,7 @@ describe("scripts/ops/cli.mjs", () => {
     });
     expect(code1).toBe(0);
     expect(mock.calls).toHaveLength(0);
-    expect(out.some((l) => l.includes("docker compose stop fish"))).toBe(true);
+    expect(out.some((l) => l.includes("docker compose stop -t 16 fish"))).toBe(true);
 
     const code2 = await runCli(["down", "-v"], {
       executor: mock.executor,

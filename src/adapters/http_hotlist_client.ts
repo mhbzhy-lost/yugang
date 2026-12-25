@@ -24,7 +24,28 @@ const DEFAULT_ROUTES: Readonly<Record<string, HotlistSourceRoute>> = {
   weibo_hot: { backend: "dailyhot", path: "/weibo" },
   baidu_hot: { backend: "dailyhot", path: "/baidu" },
   zhihu_hot: { backend: "dailyhot", path: "/zhihu" },
+  zhihu_daily: { backend: "dailyhot", path: "/zhihu-daily" },
   bili_hot: { backend: "dailyhot", path: "/bilibili" },
+  bilibili_hot: { backend: "dailyhot", path: "/bilibili" },
+  github: { backend: "dailyhot", path: "/github" },
+  "36kr": { backend: "dailyhot", path: "/36kr" },
+  ithome: { backend: "dailyhot", path: "/ithome" },
+  sspai: { backend: "dailyhot", path: "/sspai" },
+  geekpark: { backend: "dailyhot", path: "/geekpark" },
+  dgtle: { backend: "dailyhot", path: "/dgtle" },
+  ifanr: { backend: "dailyhot", path: "/ifanr" },
+  thepaper: { backend: "dailyhot", path: "/thepaper" },
+  qq_news: { backend: "dailyhot", path: "/qq-news" },
+  sina_news: { backend: "dailyhot", path: "/sina-news" },
+  toutiao: { backend: "dailyhot", path: "/toutiao" },
+  acfun: { backend: "dailyhot", path: "/acfun" },
+  ngabbs: { backend: "dailyhot", path: "/ngabbs" },
+  yystv: { backend: "dailyhot", path: "/yystv" },
+  miyoushe: { backend: "dailyhot", path: "/miyoushe" },
+  genshin: { backend: "dailyhot", path: "/genshin" },
+  starrail: { backend: "dailyhot", path: "/starrail" },
+  honkai: { backend: "dailyhot", path: "/honkai" },
+  "60s": { backend: "sixty", path: "/v2/60s" },
   sixty_news: { backend: "sixty", path: "/v2/60s" },
   sixty_weibo: { backend: "sixty", path: "/v2/weibo" },
   sixty_zhihu: { backend: "sixty", path: "/v2/zhihu" },
@@ -73,7 +94,7 @@ function isHttpUrl(url: string): boolean {
   return /^https?:\/\/\S+$/i.test(url);
 }
 
-function extractRawItems(payload: unknown): readonly unknown[] {
+function extractRawItems(payload: unknown, fallbackLink: string): readonly unknown[] {
   if (Array.isArray(payload)) return payload;
   const root = asRecord(payload);
   if (!root) return [];
@@ -83,9 +104,10 @@ function extractRawItems(payload: unknown): readonly unknown[] {
     if (Array.isArray(dataRec.list)) return dataRec.list;
     if (Array.isArray(dataRec.items)) return dataRec.items;
     if (Array.isArray(dataRec.news)) {
-      const link = readString(dataRec, ["link", "url"]);
-      return dataRec.news.map((entry) =>
-        typeof entry === "string" ? { title: entry, url: link } : entry,
+      const baseLink = readString(dataRec, ["link", "url"]) || fallbackLink;
+      const anchorBase = baseLink.split("#")[0] || fallbackLink;
+      return dataRec.news.map((entry, idx) =>
+        typeof entry === "string" ? { title: entry, url: `${anchorBase}#item-${idx + 1}` } : entry,
       );
     }
   }
@@ -93,9 +115,14 @@ function extractRawItems(payload: unknown): readonly unknown[] {
   return [];
 }
 
-function normalizeItems(source: string, payload: unknown, limit: number): HotlistItem[] {
+function normalizeItems(
+  source: string,
+  payload: unknown,
+  limit: number,
+  fallbackLink: string,
+): HotlistItem[] {
   const cap = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 10)));
-  const rawItems = extractRawItems(payload);
+  const rawItems = extractRawItems(payload, fallbackLink);
   const out: HotlistItem[] = [];
   for (let i = 0; i < rawItems.length && out.length < cap; i++) {
     const rec = asRecord(rawItems[i]);
@@ -180,7 +207,7 @@ export class HttpHotlistClient implements HotlistClientPort {
         throw new Error(`热榜服务 HTTP ${res.status} (${source})`);
       }
       const payload: unknown = await res.json();
-      return normalizeItems(source.trim(), payload, limit);
+      return normalizeItems(source.trim(), payload, limit, url);
     } catch (err) {
       if (timedOut) throw new Error(`热榜请求超时 (${source})`);
       if (externalSignal?.aborted) throw new Error(`热榜请求已中止 (${source})`);
