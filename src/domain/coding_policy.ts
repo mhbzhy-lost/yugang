@@ -72,7 +72,7 @@ export type CodingAccessDecision =
       readonly text: string;
     };
 
-const LEADING_PREFIX_RE = /^(?:\s+|@[^\s@]+\s*|\[图片(?:#\d+)?\]\s*|\[CQ:image,[^\]]*\]\s*)+/i;
+const LEADING_PREFIX_RE = /^(?:\s+|@[^\s@]+\s*|\[图片[^\]]*\]\s*|\[CQ:image,[^\]]*\]\s*)+/i;
 const CODING_CMD_RE = /^\/coding(?:\s+([\s\S]*)|$)/i;
 const RESET_ARG_RE = /^(?:new|reset)$/i;
 
@@ -126,7 +126,8 @@ export function parseCodingCommand(rawText: string): ParsedCodingCommand | null 
     return null;
   }
   const arg = (match[1] ?? "").trim();
-  if (arg.length === 0) {
+  const argWithoutImgs = arg.replace(/\[图片[^\]]*\]/g, "").trim();
+  if (argWithoutImgs.length === 0) {
     return { kind: "usage" };
   }
   if (RESET_ARG_RE.test(arg)) {

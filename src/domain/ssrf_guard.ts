@@ -65,15 +65,16 @@ export function parseIpv4Loose(host: string): [number, number, number, number] |
 }
 
 function isPrivateIpv4Octets(o: [number, number, number, number]): boolean {
-  const [a, b] = o;
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
+  const [a, b, c] = o;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true; // 0/8, 10/8, 127/8, multicast/reserved
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10
-  if (a === 127) return true; // 127.0.0.0/8
   if (a === 169 && b === 254) return true; // 169.254.0.0/16
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
   if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a >= 224) return true; // multicast / reserved
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24
   return false;
 }
 
@@ -118,44 +119,43 @@ function expandIpv6(raw: string): number[] | null {
   return [...left, ...new Array<number>(missing).fill(0), ...right];
 }
 
+function embeddedIpv4Private(hi: number, lo: number): boolean {
+  return isPrivateIpv4Octets([(hi >>> 8) & 0xff, hi & 0xff, (lo >>> 8) & 0xff, lo & 0xff]);
+}
+
 function isPrivateIpv6(raw: string): boolean {
   const g = expandIpv6(raw);
-  if (!g) return true; // fail-closed on malformed IPv6
-  const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
-  if (
-    g0 === undefined ||
-    g1 === undefined ||
-    g2 === undefined ||
-    g3 === undefined ||
-    g4 === undefined ||
-    g5 === undefined ||
-    g6 === undefined ||
-    g7 === undefined
-  ) {
-    return true;
-  }
-  const isAllZeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  if (!g || g.length !== 8) return true; // fail-closed on malformed IPv6
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const allZero4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
+  const allZero5 = allZero4 && g4 === 0;
   // :: or ::1
-  if (isAllZeroPrefix && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
-    return true;
+  if (allZero5 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+  // ::ffff:a.b.c.d (mapped), ::a.b.c.d (compat), ::ffff:0:a.b.c.d (SIIT)
+  if ((allZero5 && (g5 === 0xffff || g5 === 0)) || (allZero4 && g4 === 0xffff && g5 === 0)) {
+    return embeddedIpv4Private(g6, g7);
   }
-  // IPv4-mapped ::ffff:a.b.c.d or IPv4-compatible ::a.b.c.d
-  if (isAllZeroPrefix && (g5 === 0xffff || g5 === 0)) {
-    const octets: [number, number, number, number] = [
-      (g6 >>> 8) & 0xff,
-      g6 & 0xff,
-      (g7 >>> 8) & 0xff,
-      g7 & 0xff,
-    ];
-    return isPrivateIpv4Octets(octets);
+  // NAT64: 64:ff9b::/96 (check embedded IPv4) & 64:ff9b:1::/48 (local-use)
+  if (g0 === 0x0064 && g1 === 0xff9b) {
+    if (g2 === 0x0001) return true;
+    if (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return embeddedIpv4Private(g6, g7);
   }
-  // fc00::/7 (ULA)
-  if ((g0 & 0xfe00) === 0xfc00) return true;
-  // fe80::/10 (link-local)
-  if ((g0 & 0xffc0) === 0xfe80) return true;
-  // ff00::/8 (multicast)
-  if ((g0 & 0xff00) === 0xff00) return true;
-  return false;
+  // 6to4: 2002::/16 (embedded IPv4 in g1:g2)
+  if (g0 === 0x2002) return embeddedIpv4Private(g1, g2);
+  // Teredo (2001::/32), doc (2001:db8::/32), discard (100::/64)
+  if (g0 === 0x2001 && (g1 === 0 || g1 === 0x0db8)) return true;
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+  // ULA (fc00::/7), link-local (fe80::/10), multicast (ff00::/8)
+  return (g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xff00) === 0xff00;
 }
 
 export function isPrivateIp(rawIp: string): boolean {

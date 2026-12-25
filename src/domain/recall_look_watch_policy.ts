@@ -139,19 +139,15 @@ export function validateRecallRequest(
 
 export function renderUntrustedChatHistory(lines: readonly string[]): string {
   const sanitized = lines.map((line) =>
-    stripInvisible(line).replaceAll("</untrusted_chat_history>", "<\\/untrusted_chat_history>"),
+    stripInvisible(line).replace(/<(\/?\s*untrusted_chat_history\b)/gi, "<\\$1"),
   );
   return ["<untrusted_chat_history>", ...sanitized, "</untrusted_chat_history>"].join("\n");
 }
 
 export const formatLookNotFoundReply = (ref: string): string => `找不到这张图：${ref}`;
 export const formatLookNotImageReply = (ref: string): string => `不是图片：${ref}`;
-
 export function sanitizeLookDescription(raw: string): string {
-  const cps = Array.from(stripInvisible(raw));
-  return cps.length <= LOOK_DESCRIPTION_MAX_CODEPOINTS
-    ? cps.join("")
-    : cps.slice(0, LOOK_DESCRIPTION_MAX_CODEPOINTS).join("");
+  return Array.from(stripInvisible(raw)).slice(0, LOOK_DESCRIPTION_MAX_CODEPOINTS).join("");
 }
 
 export function validateLookRequest(
@@ -213,9 +209,9 @@ function matchWatchCmd(text: string, cmd: string): { args: string } | null {
 function extractBodyTargetAndRest(args: string): { target?: string; rest: string } {
   const s = args.trim();
   if (!s) return { rest: "" };
-  const paren = /^[(（]([A-Za-z0-9_-]+)[)）]\s*(.*)$/.exec(s);
+  const paren = /^@?[^\s()（）]*[(（]([A-Za-z0-9_-]+)[)）]\s*(.*)$/.exec(s);
   if (paren?.[1]) return { target: paren[1], rest: (paren[2] ?? "").trim() };
-  const atId = /^@([A-Za-z0-9_-]+)\s*(.*)$/.exec(s);
+  const atId = /^@(\d+)\s*(.*)$/.exec(s);
   if (atId?.[1]) return { target: atId[1], rest: (atId[2] ?? "").trim() };
   const tok = /^(\S+)\s*(.*)$/.exec(s);
   if (tok?.[1] && /^\d+$/.test(tok[1])) return { target: tok[1], rest: (tok[2] ?? "").trim() };
@@ -235,13 +231,14 @@ export function parseWatchCommand(input: WatchCommandInput): WatchCommand {
   if (!input.isMaster) return { kind: "silent" };
   if (input.chatKind !== "group") return { kind: "reply", text: WATCH_PRIVATE_DENIED_REPLY };
   if (listMatch) return { kind: "list" };
-
+  const rawArgs = (removeMatch ?? addMatch)?.args ?? "";
   const fallback = input.replyTargetId?.trim() || input.mentionTargetIds?.[0]?.trim() || undefined;
-  const parsed = extractBodyTargetAndRest((removeMatch ?? addMatch)?.args ?? "");
-  const userId = parsed.target ?? fallback ?? "";
-  if (!VALID_WATCH_ID_RE.test(userId) || /\s/.test(userId)) {
+  const parsed = extractBodyTargetAndRest(rawArgs);
+  if (removeMatch && rawArgs.length > 0 && (!parsed.target || parsed.rest.length > 0))
     return { kind: "reply", text: WATCH_BAD_TARGET_REPLY };
-  }
+  const userId = parsed.target ?? fallback ?? "";
+  if (!VALID_WATCH_ID_RE.test(userId) || /\s/.test(userId))
+    return { kind: "reply", text: WATCH_BAD_TARGET_REPLY };
   return removeMatch ? { kind: "remove", userId } : { kind: "add", userId, note: parsed.rest };
 }
 

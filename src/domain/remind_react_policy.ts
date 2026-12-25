@@ -106,7 +106,7 @@ export function validateRemindAction(
   nowMs: number,
   groupAliveCount: number,
   groupCap: number = REMIND_GROUP_ALIVE_CAP,
-  tzOffsetMinutes = 0,
+  tzOffsetMinutes = 480,
 ): RemindValidationResult {
   const action = input.action.trim();
   if (action === "list") return { ok: true, action: "list" };

@@ -52,16 +52,25 @@ const VALID_COMPOSE = [
   "    volumes: [./var/cliproxyapi:/data]",
   "  sandbox:",
   "    networks: [sandbox-net]",
+  "    read_only: true",
+  "    cap_drop: [ALL]",
+  "    security_opt: [no-new-privileges:true]",
   "    environment:",
   "      TZ: Asia/Shanghai",
   "    volumes:",
   "      - ./var/sandbox:/sandbox",
   "  renderer:",
   "    networks: [sandbox-net]",
+  "    read_only: true",
+  "    cap_drop: [ALL]",
+  "    security_opt: [no-new-privileges:true]",
   "    environment:",
   "      TZ: Asia/Shanghai",
   "  browser:",
   "    networks: [default]",
+  "    read_only: true",
+  "    cap_drop: [ALL]",
+  "    security_opt: [no-new-privileges:true]",
   "    environment:",
   "      TZ: Asia/Shanghai",
   "    volumes:",
@@ -145,6 +154,9 @@ describe("meme_slang_policy (MEME-01..05)", () => {
     expect(
       validateMemeIngestDispatch({ task: "收图", fromInbox: true }, false, false),
     ).toMatchObject({ ok: false, code: "forbidden_inbox" });
+    expect(
+      validateMemeIngestDispatch({ task: "收图", refs: ["inbound/a.gif"] }, false, false),
+    ).toMatchObject({ ok: false, code: "ref_not_in_round" });
     expect(
       validateMemeIngestDispatch(
         { task: "收图", refs: ["inbound/b.gif"], roundInboundRefs: ["inbound/a.gif"] },
@@ -274,6 +286,20 @@ describe("news_policy (NEWS-01..04)", () => {
     expect(digest.messages[0]).not.toContain("😀".repeat(61));
     expect(digest.messages[1]).toContain("明天见");
     expect(digest.links).toEqual(["https://github.com/example/model", "https://ithome.com/1"]);
+
+    const capped = assembleNewsSections(
+      [
+        {
+          topic: "AI",
+          items: Array.from({ length: 6 }, (_, i) => ({ summary: `条目${i}`, sourceRef: "AI-1" })),
+        },
+      ],
+      { "AI-1": src },
+      "2026-12-25",
+      "明天见",
+      { AI: 2 },
+    );
+    expect(capped.sections[0]?.items).toHaveLength(2);
   });
 
   it("NEWS-04: parses smoke:news subset args", () => {
@@ -290,6 +316,22 @@ describe("ops_ext_policy (OPS-01..04 & BROW-04)", () => {
     const bad = validateComposeTopology(`${COMPOSE_YAML}\nvolumes:\n  data-vol:\n`);
     expect(bad.ok).toBe(false);
     expect(bad.errors.some((e) => e.includes("named volume"))).toBe(true);
+    const exposed = validateComposeTopology(
+      COMPOSE_YAML.replace(
+        "  browser:\n    networks: [default]",
+        "  browser:\n    networks: [default]\n    ports: [9333:9333]",
+      ),
+    );
+    expect(exposed.ok).toBe(false);
+    expect(exposed.errors.some((e) => e.includes("ports"))).toBe(true);
+    const badRendererVol = validateComposeTopology(
+      COMPOSE_YAML.replace(
+        "  renderer:\n    networks: [sandbox-net]",
+        "  renderer:\n    networks: [sandbox-net]\n    volumes: [./var:/data]",
+      ),
+    );
+    expect(badRendererVol.ok).toBe(false);
+    expect(badRendererVol.errors.some((e) => e.includes("renderer"))).toBe(true);
   });
 
   it("OPS-02..04 & BROW-04: parses CLI args and redacts secrets", () => {

@@ -87,15 +87,11 @@ const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const VOICE_ENGINES = new Set<string>(["gpt-sovits", "qwen-tts"]);
 
 const codePointLen = (s: string): number => Array.from(s).length;
-const truncateCodePoints = (s: string, max: number): string => {
-  const cps = Array.from(s);
-  return cps.length <= max ? s : cps.slice(0, max).join("");
-};
+const truncateCodePoints = (s: string, max: number): string => Array.from(s).slice(0, max).join("");
 
 export function normalizeAsrMaxSeconds(raw: number | undefined): number {
   if (raw === undefined || !Number.isInteger(raw)) return ASR_MAX_SECONDS_DEFAULT;
-  if (raw < ASR_MAX_SECONDS_MIN || raw > ASR_MAX_SECONDS_MAX) return ASR_MAX_SECONDS_DEFAULT;
-  return raw;
+  return raw < ASR_MAX_SECONDS_MIN || raw > ASR_MAX_SECONDS_MAX ? ASR_MAX_SECONDS_DEFAULT : raw;
 }
 
 export function evaluateAsrGate(input: AsrGateInput): AsrGateResult {
@@ -175,13 +171,7 @@ export function applyAsrSegments(
 export function isForbiddenLocalRecordPath(raw: string): boolean {
   const s = raw.trim();
   if (s.length === 0) return false;
-  return (
-    s.startsWith("/") ||
-    s.startsWith("\\") ||
-    /^file:\/\//i.test(s) ||
-    DRIVE_LETTER_RE.test(s) ||
-    s.includes("..")
-  );
+  return !/^(?:https?:\/\/|data:)/i.test(s);
 }
 
 export const stripVoiceTags = (raw: string): string => raw.replace(VOICE_TAG_RE, "").trim();
@@ -243,6 +233,19 @@ export function validateVoiceProfileConfig(
   return { ok: true, profile };
 }
 
+function applyHotFixOutsideTags(text: string, hotFix?: Readonly<Record<string, string>>): string {
+  if (!hotFix) return text;
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(VOICE_TAG_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out += applyVoiceHotFix(text.slice(last, idx), hotFix);
+    out += m[0];
+    last = idx + m[0].length;
+  }
+  return last < text.length ? out + applyVoiceHotFix(text.slice(last), hotFix) : out;
+}
+
 export function validateSayVoice(
   req: SayVoiceRequest,
   voiceCfg: VoicePersonaConfig | null | undefined,
@@ -256,25 +259,22 @@ export function validateSayVoice(
   if (!platformSupportsVoice) return fail("platform_unsupported", "当前平台不支持语音发送");
   if (!voiceCfg) return fail("no_voice_profile", VOICE_UNAVAILABLE_REPLY);
   if (req.hasImageOrMeme) return fail("media_conflict", VOICE_WITH_MEDIA_REPLY);
-  const rawTrimmed = req.text.trim();
-  const plainText = stripVoiceTags(rawTrimmed);
+  const fixedText = applyHotFixOutsideTags(req.text.trim(), voiceCfg.hotFix).trim();
+  const plainText = stripVoiceTags(fixedText);
   if (plainText.length === 0) return fail("empty_text", "语音正文不能为空");
   const plainLength = codePointLen(plainText);
-  if (plainLength > SAY_VOICE_MAX_PLAIN_CHARS) {
+  if (plainLength > SAY_VOICE_MAX_PLAIN_CHARS)
     return fail("too_long", formatVoiceTooLongReply(plainLength));
-  }
-  const rawLength = codePointLen(rawTrimmed);
-  if (rawLength > SAY_VOICE_MAX_RAW_CHARS) {
+  const rawLength = codePointLen(fixedText);
+  if (rawLength > SAY_VOICE_MAX_RAW_CHARS)
     return fail("too_long", formatVoiceTooLongReply(rawLength));
-  }
-  if (req.audioBytes !== undefined && req.audioBytes > SAY_VOICE_MAX_AUDIO_BYTES) {
+  if (req.audioBytes !== undefined && req.audioBytes > SAY_VOICE_MAX_AUDIO_BYTES)
     return fail("audio_too_large", "单条语音音频超过 25 MiB 上限");
-  }
   return {
     ok: true,
     consumeQuota: true,
     engine: voiceCfg.engine,
-    text: applyVoiceHotFix(rawTrimmed, voiceCfg.hotFix),
+    text: fixedText,
     plainLength,
     rawLength,
     ...(voiceCfg.speed !== undefined ? { speed: voiceCfg.speed } : {}),

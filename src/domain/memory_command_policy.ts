@@ -84,13 +84,10 @@ export function gateMemoryCommand(input: {
   return { handled: true, action: "execute", command };
 }
 
+export const DEFAULT_MEMORY_PERSONA = "默认";
+
 export type MemoryCliReadAction =
-  | {
-      mode: "read";
-      report: true;
-      days: number;
-      json: boolean;
-    }
+  | { mode: "read"; report: true; days: number; json: boolean; persona: string }
   | {
       mode: "read";
       report: false;
@@ -101,9 +98,17 @@ export type MemoryCliReadAction =
     };
 
 export type MemoryCliWriteAction =
-  | { mode: "write"; op: "approve"; id: string; track: MemoryLayer; force: boolean; json: boolean }
-  | { mode: "write"; op: "reject"; target: string; force: boolean; json: boolean }
-  | { mode: "write"; op: "delete"; id: string; force: boolean; json: boolean };
+  | {
+      mode: "write";
+      op: "approve";
+      id: string;
+      track: MemoryLayer;
+      persona: string;
+      force: boolean;
+      json: boolean;
+    }
+  | { mode: "write"; op: "reject"; target: string; persona: string; force: boolean; json: boolean }
+  | { mode: "write"; op: "delete"; id: string; persona: string; force: boolean; json: boolean };
 
 export type MemoryCliParseResult =
   | { ok: true; action: MemoryCliReadAction | MemoryCliWriteAction }
@@ -212,8 +217,7 @@ export function parseMemoryCliArgs(argv: readonly string[]): MemoryCliParseResul
     deleteId !== undefined ? "--delete" : null,
   ].filter((x): x is string => x !== null);
 
-  const hasReadFlags =
-    persona !== undefined || chat !== undefined || pending || report || days !== undefined;
+  const hasReadFlags = chat !== undefined || pending || report || days !== undefined;
 
   if (writeOps.length > 1) {
     return { ok: false, error: `写操作互斥，一次只能执行一个：${writeOps.join("、")}` };
@@ -221,8 +225,11 @@ export function parseMemoryCliArgs(argv: readonly string[]): MemoryCliParseResul
   if (writeOps.length > 0 && hasReadFlags) {
     return { ok: false, error: "写操作与只读参数不能混用" };
   }
-  if (report && (persona !== undefined || chat !== undefined || pending || force)) {
-    return { ok: false, error: "--report 不能与其他参数组合（仅支持 --days 与 --json）" };
+  if (report && (chat !== undefined || pending || force)) {
+    return {
+      ok: false,
+      error: "--report 不能与其他参数组合（仅支持 --days、--persona 与 --json）",
+    };
   }
   if (persona !== undefined && chat !== undefined) {
     return { ok: false, error: "--persona 与 --chat 互斥，请二选一" };
@@ -231,30 +238,29 @@ export function parseMemoryCliArgs(argv: readonly string[]): MemoryCliParseResul
     return { ok: false, error: "--days 只能与 --report 一起使用" };
   }
 
-  if (approveId !== undefined) {
+  const effectivePersona = persona ?? DEFAULT_MEMORY_PERSONA;
+  const baseWrite = { persona: effectivePersona, force, json };
+  if (approveId !== undefined)
     return {
       ok: true,
-      action: { mode: "write", op: "approve", id: approveId, track: approveTrack, force, json },
+      action: { mode: "write", op: "approve", id: approveId, track: approveTrack, ...baseWrite },
     };
-  }
-  if (rejectTarget !== undefined) {
+  if (rejectTarget !== undefined)
     return {
       ok: true,
-      action: { mode: "write", op: "reject", target: rejectTarget, force, json },
+      action: { mode: "write", op: "reject", target: rejectTarget, ...baseWrite },
     };
-  }
-  if (deleteId !== undefined) {
-    return {
-      ok: true,
-      action: { mode: "write", op: "delete", id: deleteId, force, json },
-    };
-  }
+  if (deleteId !== undefined)
+    return { ok: true, action: { mode: "write", op: "delete", id: deleteId, ...baseWrite } };
 
   if (force) {
     return { ok: false, error: "--force 仅用于写操作（--approve / --reject / --delete）" };
   }
   if (report) {
-    return { ok: true, action: { mode: "read", report: true, days: days ?? 7, json } };
+    return {
+      ok: true,
+      action: { mode: "read", report: true, days: days ?? 7, json, persona: effectivePersona },
+    };
   }
 
   const readAction: MemoryCliReadAction = {

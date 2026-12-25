@@ -1,58 +1,28 @@
+import {
+  MEMORY_LIMITS,
+  type MemoryLimitsEnforcementResult,
+  PENDING_CAP,
+  codePointLength,
+  enforceMemoryLimits,
+  sliceCodePoints,
+} from "./memory_limits.ts";
 import type { MemoryFactEntry, MemoryPendingItem } from "./ports_ext.ts";
 
-export const PENDING_CAP = 200;
-
-export const MEMORY_LIMITS = {
+export {
+  MEMORY_LIMITS,
   PENDING_CAP,
-  people: 12,
-  factsPerPerson: 8,
-  textPerPerson: 320,
-  namesPerPerson: 5,
-  styleChars: 120,
-  catchphrasesPerPerson: 8,
-  catchphraseChars: 24,
-  lore: 40,
-  loreKeysMax: 5,
-  loreKeyCharsMax: 10,
-  loreTextCharsMax: 60,
-  cards: 60,
-  cardKeysMax: 5,
-  cardSubjectsMax: 8,
-  cardTextCharsMax: 80,
-  factMaxChars: 40,
-  expireMaxPerPage: 5,
-  expireQuoteMax: 60,
-  recallCooldownRounds: 4,
-  extractKnownInputMaxChars: 8000,
-  compatTotalChars: 900,
-} as const;
+  codePointLength,
+  enforceMemoryLimits,
+  sliceCodePoints,
+  type MemoryLimitsEnforcementResult,
+};
 
 const HEX18_RE = /^[0-9a-f]{18}$/i;
 const PENDING_ID_RE = /^(p-[0-9a-f]{18})(?:#([0-9]{2,}))?$/;
 
-export function codePointLength(text: string): number {
-  let count = 0;
-  for (const _ch of text) count += 1;
-  return count;
-}
-
-export function sliceCodePoints(text: string, maxCodePoints: number): string {
-  if (maxCodePoints <= 0) return "";
-  let out = "";
-  let count = 0;
-  for (const ch of text) {
-    if (count >= maxCodePoints) break;
-    out += ch;
-    count += 1;
-  }
-  return out;
-}
-
 export function makePendingId(hex18: string): string {
   const normalized = hex18.trim().toLowerCase();
-  if (!HEX18_RE.test(normalized)) {
-    throw new Error(`Invalid pending id hex18: ${hex18}`);
-  }
+  if (!HEX18_RE.test(normalized)) throw new Error(`Invalid pending id hex18: ${hex18}`);
   return `p-${normalized}`;
 }
 
@@ -81,12 +51,10 @@ export function allocatePendingChildIds(
   existingIds: readonly string[] = [],
 ): string[] {
   const parsedParent = parsePendingId(parentId);
-  if (!parsedParent || parsedParent.childIndex !== undefined) {
+  if (!parsedParent || parsedParent.childIndex !== undefined)
     throw new Error(`Invalid parent pending id: ${parentId}`);
-  }
-  if (!Number.isInteger(count) || count < 0) {
+  if (!Number.isInteger(count) || count < 0)
     throw new Error(`Invalid child allocation count: ${count}`);
-  }
   let maxIndex = 0;
   for (const raw of existingIds) {
     const parsed = parsePendingId(raw);

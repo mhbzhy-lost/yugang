@@ -78,9 +78,10 @@ export interface ScreenshotCommandInput {
   sessionKey: string;
   isMaster: boolean;
   allowedGroups?: ReadonlySet<string>;
+  requestedCount?: number;
 }
 export type ScreenshotCommandDecision =
-  | { allowed: true; groupId: string; shouldRecordCooldown: boolean }
+  | { allowed: true; groupId: string; count?: number; shouldRecordCooldown: boolean }
   | {
       allowed: false;
       reason: "not_group" | "group_forbidden" | "disabled" | "unconfigured" | "busy" | "cooldown";
@@ -108,11 +109,18 @@ export type ScreenshotToolDecision =
     }
   | {
       allowed: false;
-      reason: "disabled" | "not_group" | "anchor_out_of_range" | "busy" | "cooldown";
+      reason:
+        | "disabled"
+        | "unconfigured"
+        | "not_group"
+        | "anchor_out_of_range"
+        | "busy"
+        | "cooldown";
       reply: string;
       remainingSeconds?: number;
     };
 
+const QUOTE_AT_PREFIX_RE = /^(?:@[^\s@]+\s+)+/;
 const CMD_RE = /^\/(?:截图|screenshot)(?:[ \t\r\n]+([\s\S]*))?$/i;
 const COUNT_RE = /^\d+$/;
 const ANCHOR_RE = /^(?:\[m:)?(\d+)\]?$/i;
@@ -134,7 +142,8 @@ export function parseScreenshotCommand(
   rawText: string,
   hasReplyAnchor: boolean,
 ): ParsedScreenshotCommand | null {
-  const match = CMD_RE.exec(rawText.trim());
+  const cleaned = rawText.trim().replace(QUOTE_AT_PREFIX_RE, "").trim();
+  const match = CMD_RE.exec(cleaned);
   if (!match) return null;
   const defaultCount = hasReplyAnchor
     ? SCREENSHOT_DEFAULT_COUNT_WITH_REPLY
@@ -224,7 +233,14 @@ export function evaluateScreenshotCommand(
       remainingSeconds: remaining,
       reply: SCREENSHOT_COMMAND_MESSAGES.cooldown(remaining),
     };
-  return { allowed: true, groupId: parsed.id, shouldRecordCooldown: !input.isMaster };
+  return {
+    allowed: true,
+    groupId: parsed.id,
+    shouldRecordCooldown: !input.isMaster,
+    ...(input.requestedCount !== undefined
+      ? { count: clampScreenshotCount(input.requestedCount, config.maxMessages) }
+      : {}),
+  };
 }
 export function evaluateScreenshotTool(
   input: ScreenshotToolInput,
@@ -233,6 +249,12 @@ export function evaluateScreenshotTool(
 ): ScreenshotToolDecision {
   if (!config.enabled)
     return { allowed: false, reason: "disabled", reply: SCREENSHOT_TOOL_MESSAGES.disabled };
+  if (!config.configured)
+    return {
+      allowed: false,
+      reason: "unconfigured",
+      reply: SCREENSHOT_COMMAND_MESSAGES.unconfigured,
+    };
   const parsed = parseSessionKey(input.sessionKey);
   if (!parsed || parsed.kind !== "group")
     return { allowed: false, reason: "not_group", reply: SCREENSHOT_TOOL_MESSAGES.notGroup };

@@ -21,6 +21,7 @@ export const VISION_OFF_REPLY = "已关看图。网关视觉服务恢复后用 /
 const UNKNOWN_CMD_SUFFIX =
   "可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/截图、/coding";
 const IMAGE_PLACEHOLDER_RE = /\[图片[^\]]*\]/g;
+const LEADING_PREFIX_RE = /^(?:\s+|@[^\s@]+\s*|\[图片[^\]]*\]\s*)+/;
 
 export interface CommandInput {
   readonly text: string;
@@ -82,10 +83,8 @@ export function isHelpCooldownActive(
 
 function matchCmd(trimmed: string, cmd: string): { matched: true; args: string } | null {
   if (trimmed === cmd) return { matched: true, args: "" };
-  if (trimmed.startsWith(cmd) && /\s/.test(trimmed.charAt(cmd.length))) {
-    return { matched: true, args: trimmed.slice(cmd.length).trim() };
-  }
-  return null;
+  const sep = trimmed.startsWith(cmd) && /\s/.test(trimmed.charAt(cmd.length));
+  return sep ? { matched: true, args: trimmed.slice(cmd.length).trim() } : null;
 }
 
 function isMetaText(trimmed: string): boolean {
@@ -179,14 +178,16 @@ function routeReserved(trimmed: string, input: CommandInput, slot: ReservedSlot,
 }
 
 export function routeCommand(input: CommandInput): CommandAction {
-  const trimmed = input.text.trim();
+  const rawTrimmed = input.text.trim();
+  const trimmed = rawTrimmed.replace(LEADING_PREFIX_RE, "").trim();
   const metaHit = isMetaText(trimmed);
   if (!trimmed.startsWith("/") && !metaHit) {
     return { kind: "not_command" };
   }
 
-  // 1. /draw
-  const drawCmd = matchCmd(trimmed, "/draw");
+  // 1. /draw (case-insensitive)
+  const lower = trimmed.toLowerCase();
+  const drawCmd = matchCmd(lower, "/draw");
   if (drawCmd) {
     if (!input.isMaster && !input.drawAllowed) {
       return { kind: "silent", reason: "draw_forbidden" };
@@ -194,16 +195,17 @@ export function routeCommand(input: CommandInput): CommandAction {
     if (input.drawEnabled === false) return { kind: "reply", text: DRAW_DISABLED_REPLY };
     if (input.drawConfigured === false) return { kind: "reply", text: DRAW_UNCONFIGURED_REPLY };
     if (input.drawBusy) return { kind: "reply", text: DRAW_BUSY_REPLY };
-    if (drawCmd.args === "") return { kind: "reply", text: DRAW_USAGE_REPLY };
+    const drawArgs =
+      drawCmd.args === "" ? "" : trimmed.slice(trimmed.length - drawCmd.args.length).trim();
+    if (drawArgs === "") return { kind: "reply", text: DRAW_USAGE_REPLY };
     return {
       kind: "draw",
-      prompt: drawCmd.args,
+      prompt: drawArgs,
       bypassAllowed: input.isMaster || Boolean(input.bypassAllowed),
     };
   }
 
   // 2. /截图 (alias /screenshot) & /coding -> pass to downstream validator (do not drop non-master)
-  const lower = trimmed.toLowerCase();
   const shotMatch = matchCmd(trimmed, "/截图") ?? matchCmd(lower, "/screenshot");
   if (shotMatch) {
     return {
@@ -256,8 +258,12 @@ export function routeCommand(input: CommandInput): CommandAction {
   }
 
   // 10. 主人专属
-  const drawDirect = matchCmd(trimmed, "/draw-direct");
-  if (drawDirect) return { kind: "draw_direct", prompt: drawDirect.args };
+  const drawDirect = matchCmd(lower, "/draw-direct");
+  if (drawDirect) {
+    const directArgs =
+      drawDirect.args === "" ? "" : trimmed.slice(trimmed.length - drawDirect.args.length).trim();
+    return { kind: "draw_direct", prompt: directArgs };
+  }
 
   if (metaHit) {
     if (input.hasReplyImage) return { kind: "meta", source: "reply" };
@@ -277,15 +283,12 @@ export function routeCommand(input: CommandInput): CommandAction {
   const personaOrNew = routePersonaOrNew(trimmed, input);
   if (personaOrNew) return personaOrNew;
 
-  if (matchCmd(trimmed, "/压缩")) {
+  if (matchCmd(trimmed, "/压缩"))
     return input.sessionBusy ? { kind: "reply", text: BUSY_REPLY } : { kind: "compact" };
-  }
-  if (matchCmd(trimmed, "/开看图")) {
+  if (matchCmd(trimmed, "/开看图"))
     return { kind: "vision_toggle", enabled: true, reply: VISION_ON_REPLY };
-  }
-  if (matchCmd(trimmed, "/关看图")) {
+  if (matchCmd(trimmed, "/关看图"))
     return { kind: "vision_toggle", enabled: false, reply: VISION_OFF_REPLY };
-  }
 
   const cmdToken = trimmed.split(/\s+/)[0] ?? trimmed;
   return { kind: "reply", text: `不认识的指令：${cmdToken}。${UNKNOWN_CMD_SUFFIX}` };

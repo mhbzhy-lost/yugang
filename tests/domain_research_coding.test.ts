@@ -161,6 +161,7 @@ describe("research_video_policy: video & link whitelist (J2–J3, VID-*, LINK-*)
     expect(resolveVideoMode({ mode: "card" })).toBe("card");
     expect(resolveVideoMode({ withComments: true })).toBe("card");
     expect(resolveVideoMode({ withDanmaku: true })).toBe("card");
+    expect(resolveVideoMode({ withComments: false, withDanmaku: false })).toBe("watch");
 
     expect(
       validateVideoRequest(
@@ -243,7 +244,7 @@ describe("research_video_policy: video & link whitelist (J2–J3, VID-*, LINK-*)
     expect(isWhitelistExemptTool("recall_messages")).toBe(true);
     expect(isWhitelistExemptTool("remind")).toBe(true);
     expect(isWhitelistExemptTool("video", "card")).toBe(true);
-    expect(isWhitelistExemptTool("video", "watch")).toBe(false);
+    expect(isWhitelistExemptTool("video", "watch")).toBe(true);
     expect(isWhitelistExemptTool("web_search")).toBe(false);
     expect(MAX_WHITELIST_URLS).toBe(40);
     expect(extractNormalizedUrls("见 HTTPS://Example.COM/Path/AbC.")).toEqual([

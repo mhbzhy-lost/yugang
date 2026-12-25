@@ -174,18 +174,17 @@ export function validateBrowserActionRequest(req: unknown): BrowserActionValidat
       };
     }
   }
-  if (actionName === "navigate" && normalizedParams.url !== undefined) {
-    if (typeof normalizedParams.url !== "string") {
+  if (actionName === "navigate") {
+    if (!hasNonEmptyString(normalizedParams.url))
       return {
         ok: false,
         code: "invalid_url",
         reason: "navigate.url 必须是合法的公网 http/https 网址",
       };
-    }
-    const urlCheck = validatePublicHttpUrl(normalizedParams.url);
-    if (!urlCheck.ok) {
-      return { ok: false, code: urlCheck.code, reason: urlCheck.reason };
-    }
+    const urlCheck = validatePublicHttpUrl(normalizedParams.url as string);
+    if (!urlCheck.ok) return { ok: false, code: urlCheck.code, reason: urlCheck.reason };
+    if (isEhSiteUrl(urlCheck.url))
+      return { ok: false, code: "eh_blocked", reason: BROWSER_ERROR_MESSAGES.eh_blocked };
   }
 
   return { ok: true, request: { runId, action: actionName, step, params: normalizedParams } };

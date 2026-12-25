@@ -67,18 +67,9 @@ export interface EnvValidationResult {
   parsed: ParsedEnv;
 }
 
-const KNOWN_ROLES = new Set([
-  "main",
-  "vision",
-  "vision_fallback",
-  "drawer",
-  "browser",
-  "subagent",
-  "wan_image",
-  "image",
-  "embedding",
-  "asr",
-]);
+const KNOWN_ROLES = new Set(
+  "main,vision,vision_fallback,drawer,browser,subagent,wan_image,image,embedding,asr".split(","),
+);
 const FORBIDDEN_BY_GROUP = new Set(["embedding", "asr"]);
 const OTHER_PLATFORM_RE = /^(?!qq:)[a-z0-9_-]+:[^\s:]+$/;
 const DELETED_ENV_KEYS = ["COOLDOWN_MS", "DAILY_QUOTA", "QUIET_HOURS"];
@@ -86,7 +77,7 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 function isStrictComfyUrl(rawUrl: string): boolean {
-  if (rawUrl.includes("?") || rawUrl.includes("#") || rawUrl.endsWith("/")) return false;
+  if (rawUrl.includes("?") || rawUrl.includes("#")) return false;
   try {
     const u = new URL(rawUrl);
     return (
@@ -157,8 +148,12 @@ export function validateEnv(env: Record<string, string | undefined>): EnvValidat
   const bUrl = (env.BROWSER_SERVER_URL ?? "").trim();
   const bTok = (env.BROWSER_SERVER_TOKEN ?? "").trim();
   const bProxy = (env.BROWSER_PROXY ?? "").trim();
-  if (bUrl) parsed.browserServerUrl = bUrl;
-  if (bTok) parsed.browserServerToken = bTok;
+  if (bUrl && bTok) {
+    parsed.browserServerUrl = bUrl;
+    parsed.browserServerToken = bTok;
+  } else if (bUrl || bTok) {
+    warnings.push("BROWSER_SERVER_URL 与 BROWSER_SERVER_TOKEN 缺一，按未配置处理");
+  }
   if (bProxy) parsed.browserProxy = bProxy;
   return { ok: errors.length === 0, errors, warnings, parsed };
 }

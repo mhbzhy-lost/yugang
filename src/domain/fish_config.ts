@@ -115,25 +115,27 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isIntIn = (v: unknown, lo: number, hi: number): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
 
-function findCred(val: unknown): string | null {
-  if (Array.isArray(val)) return val.map(findCred).find((x) => x !== null) ?? null;
+function findCred(val: unknown, skipKey?: string): string | null {
+  if (Array.isArray(val))
+    return val.map((x) => findCred(x, skipKey)).find((x) => x !== null) ?? null;
   if (!isObj(val)) return null;
   for (const [k, v] of Object.entries(val)) {
+    if (skipKey && k === skipKey) continue;
     if (CRED_RE.test(k)) return k;
-    const hit = findCred(v);
+    const hit = findCred(v, skipKey);
     if (hit !== null) return hit;
   }
   return null;
 }
 
-function takeBlock(raw: Record<string, unknown>, name: string, w: string[]) {
+function takeBlock(raw: Record<string, unknown>, name: string, w: string[], skipKey?: string) {
   const val = raw[name];
   if (val === undefined) return null;
   if (!isObj(val)) {
     w.push(`${name} 不是对象，保留缺省`);
     return null;
   }
-  const cred = findCred(val);
+  const cred = findCred(val, skipKey);
   if (cred !== null) {
     w.push(`${name} 包含凭据样键名 ${cred}，整块拒绝`);
     return null;
@@ -155,7 +157,7 @@ const ENGAGE_RULES: FieldRule[] = [
 const BLOCK_RULES: Record<string, FieldRule[]> = {
   asr: [
     ["enabled", "bool"],
-    ["maxSeconds", "num", 5, 300, false],
+    ["maxSeconds", "num", 5, 300, true],
   ],
   screenshot: [
     ["enabled", "bool"],
@@ -165,7 +167,7 @@ const BLOCK_RULES: Record<string, FieldRule[]> = {
   ],
   coding: [
     ["enabled", "bool"],
-    ["cooldownSeconds", "num", 0, 600, false],
+    ["cooldownSeconds", "num", 0, 600, true],
     ["idleResetMinutes", "num", 5, 240, true],
     ["defaultTheme", "theme"],
   ],
@@ -276,7 +278,7 @@ export function validateFishConfig(raw: unknown): FishConfigResult {
     }
     c.privateWhitelist = [...valid];
   } else if (raw.privateWhitelist !== undefined) w.push("privateWhitelist 不是数组，保留缺省");
-  const vs = takeBlock(raw, "voices", w);
+  const vs = takeBlock(raw, "voices", w, "hotFix");
   if (vs) c.voices = parseVoicesBlock(vs, w);
   c.drawMainBackend = parseDrawMainBackend(raw.drawMainBackend, w);
   return { config: c, warnings: w };

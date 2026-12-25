@@ -348,9 +348,20 @@ describe("MEM-06 CLI args and live-process write guard", () => {
         op: "approve",
         id: "p-0123456789abcdef01",
         track: "private",
+        persona: "默认",
         force: false,
         json: false,
       },
+    });
+    const parsedWithPersona = parseMemoryCliArgs([
+      "--approve",
+      "p-0123456789abcdef01",
+      "--persona",
+      "凯尔希",
+    ]);
+    expect(parsedWithPersona).toMatchObject({
+      ok: true,
+      action: { mode: "write", op: "approve", persona: "凯尔希" },
     });
     const blocked = checkMemoryCliWriteGuard(true, false);
     expect(blocked.ok).toBe(false);
@@ -359,13 +370,16 @@ describe("MEM-06 CLI args and live-process write guard", () => {
   });
 
   it("enforces mutual exclusions between report, persona/chat, and read/write flags", () => {
-    expect(parseMemoryCliArgs(["--report", "--persona", "默认"]).ok).toBe(false);
+    expect(parseMemoryCliArgs(["--report", "--persona", "默认"])).toEqual({
+      ok: true,
+      action: { mode: "read", report: true, days: 7, json: false, persona: "默认" },
+    });
     expect(parseMemoryCliArgs(["--persona", "默认", "--chat", "qq:group:1"]).ok).toBe(false);
     expect(parseMemoryCliArgs(["--pending", "--delete", "f-1"]).ok).toBe(false);
     expect(parseMemoryCliArgs(["--days", "7"]).ok).toBe(false);
     expect(parseMemoryCliArgs(["--report", "--days", "14", "--json"])).toEqual({
       ok: true,
-      action: { mode: "read", report: true, days: 14, json: true },
+      action: { mode: "read", report: true, days: 14, json: true, persona: "默认" },
     });
   });
 });

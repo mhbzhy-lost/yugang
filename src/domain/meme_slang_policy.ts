@@ -41,7 +41,10 @@ export function isSafeMemePath(rawPath: string): boolean {
   if (!rawPath || rawPath.includes("\0") || rawPath.includes("\\") || rawPath.startsWith("/")) {
     return false;
   }
-  return !UNSAFE_PATH_RE.test(rawPath);
+  let normalized = rawPath;
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  if (!normalized || normalized.startsWith("/")) return false;
+  return !UNSAFE_PATH_RE.test(normalized);
 }
 
 export type MemeSelectionResult =
@@ -147,8 +150,7 @@ export function validateMemeIngestDispatch(
   if (refs.length > MEME_INGEST_MAX_REFS)
     return { ok: false, code: "too_many_refs", error: "refs 最多 50 张" };
 
-  const allowed =
-    input.roundInboundRefs !== undefined ? new Set(input.roundInboundRefs) : undefined;
+  const allowed = new Set(input.roundInboundRefs ?? []);
   for (const ref of refs) {
     if (ref.includes("\0") || ref.includes(".."))
       return { ok: false, code: "invalid_ref", error: `非法路径：${ref}` };
@@ -159,7 +161,7 @@ export function validateMemeIngestDispatch(
     if (!isMaster && m[1] !== "inbound") {
       return { ok: false, code: "forbidden_ref", error: "非主人仅允许引用 inbound/<file>" };
     }
-    if (!isMaster && allowed && !allowed.has(ref)) {
+    if (!isMaster && !allowed.has(ref)) {
       return { ok: false, code: "ref_not_in_round", error: `非本轮附带图片：${ref}` };
     }
   }

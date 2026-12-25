@@ -1,4 +1,5 @@
 import { extractNormalizedUrls } from "./egress_text_checks.ts";
+import { validatePublicHttpUrl } from "./ssrf_guard.ts";
 
 export type ResearchMode = "general" | "eh";
 export type VideoMode = "watch" | "card";
@@ -113,11 +114,11 @@ function isValidEhStartUrl(rawUrl: string): boolean {
   );
 }
 
-function isValidInboundRef(ref: string, allowedInbound: ReadonlySet<string> | null): boolean {
-  if (!ref.startsWith("inbound/") || ref.startsWith("inbound//")) return false;
-  if (ref.includes("\\") || ref.includes("..")) return false;
-  if (ref.slice("inbound/".length).trim().length === 0) return false;
-  return allowedInbound === null || allowedInbound.has(ref);
+function isValidInboundRef(ref: string, allowedInbound: ReadonlySet<string>): boolean {
+  if (!ref.startsWith("inbound/")) return false;
+  const file = ref.slice("inbound/".length);
+  if (!file || file.includes("/") || file.includes("\\") || file.includes("..")) return false;
+  return allowedInbound.has(ref);
 }
 
 export function validateResearchDispatch(
@@ -145,31 +146,37 @@ export function validateResearchDispatch(
       };
     }
     if (refs.length > 0) return { ok: false, reason: RESEARCH_REFS_NON_EH_TEXT };
-    if (len < 1 || len > RESEARCH_TASK_MAX_GENERAL) {
+    if (len < 1 || len > RESEARCH_TASK_MAX_GENERAL)
       return {
         ok: false,
         reason: `调研任务描述需在 1-${RESEARCH_TASK_MAX_GENERAL} 字之间（当前 ${len} 字）`,
       };
+    const safeUrls: string[] = [];
+    for (const u of urls) {
+      const check = validatePublicHttpUrl(u);
+      if (!check.ok) return { ok: false, reason: `起始网址不合法或被 SSRF 拦截：${check.reason}` };
+      safeUrls.push(check.url);
     }
-    return { ok: true, mode: "general", task, urls, refs: [], ackText: RESEARCH_ACK_GENERAL };
+    return {
+      ok: true,
+      mode: "general",
+      task,
+      urls: safeUrls,
+      refs: [],
+      ackText: RESEARCH_ACK_GENERAL,
+    };
   }
 
-  if (len < 1 || len > RESEARCH_TASK_MAX_EH) {
+  if (len < 1 || len > RESEARCH_TASK_MAX_EH)
     return {
       ok: false,
       reason: `EH 调研任务描述需在 1-${RESEARCH_TASK_MAX_EH} 字之间（当前 ${len} 字）`,
     };
-  }
-  const allowedInbound = input.inboundRefs ? new Set(input.inboundRefs) : null;
-  if (
-    refs.length > RESEARCH_EH_MAX_REFS ||
-    refs.some((r) => !isValidInboundRef(r, allowedInbound))
-  ) {
+  const allowedInbound = new Set(input.inboundRefs ?? []);
+  if (refs.length > RESEARCH_EH_MAX_REFS || refs.some((r) => !isValidInboundRef(r, allowedInbound)))
     return { ok: false, reason: RESEARCH_REFS_INVALID_TEXT };
-  }
-  if (urls.length > 1 || (urls.length === 1 && !isValidEhStartUrl(urls[0] ?? ""))) {
+  if (urls.length > 1 || (urls.length === 1 && !isValidEhStartUrl(urls[0] ?? "")))
     return { ok: false, reason: EH_START_ERR };
-  }
   return { ok: true, mode: "eh", task, urls, refs, ackText: RESEARCH_ACK_EH };
 }
 
@@ -184,7 +191,7 @@ export function extractBiliBvId(input: string): string | null {
 
 export function resolveVideoMode(input: VideoModeInput): VideoMode {
   if (input.mode === "card" || input.mode === "watch") return input.mode;
-  return input.withComments !== undefined || input.withDanmaku !== undefined ? "card" : "watch";
+  return input.withComments === true || input.withDanmaku === true ? "card" : "watch";
 }
 
 export function formatVideoFailure(
@@ -284,10 +291,6 @@ export function validateVideoRequest(
     : { ...base, effectiveDurationSeconds: duration };
 }
 
-export function isWhitelistExemptTool(toolName: string, mode?: string): boolean {
-  return (
-    toolName === "recall_messages" ||
-    toolName === "remind" ||
-    (toolName === "video" && mode === "card")
-  );
+export function isWhitelistExemptTool(toolName: string, _mode?: string): boolean {
+  return toolName === "recall_messages" || toolName === "remind" || toolName === "video";
 }

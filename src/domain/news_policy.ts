@@ -2,6 +2,8 @@ import type { HotlistItem } from "./ports_ext.ts";
 
 export const NEWS_SECTION_SPACING_MS = 3000;
 export const NEWS_SUMMARY_MAX_CODEPOINTS = 60;
+export const NEWS_DEFAULT_MAX_OUTPUT = 5;
+export const NEWS_HARD_MAX_OUTPUT = 10;
 export const NEWS_DEFAULT_CLOSING = "以上为今日早报，明天见。";
 
 const SHANGHAI_OFFSET_MS = 8 * 3_600_000;
@@ -88,19 +90,37 @@ function lookupSource(
     : undefined;
 }
 
+function resolveTopicMaxOutput(
+  topic: string,
+  limits?: ReadonlyMap<string, number> | Readonly<Record<string, number>>,
+): number {
+  const raw = !limits
+    ? NEWS_DEFAULT_MAX_OUTPUT
+    : limits instanceof Map
+      ? (limits.get(topic) ?? NEWS_DEFAULT_MAX_OUTPUT)
+      : Object.hasOwn(limits, topic)
+        ? ((limits as Readonly<Record<string, number>>)[topic] ?? NEWS_DEFAULT_MAX_OUTPUT)
+        : NEWS_DEFAULT_MAX_OUTPUT;
+  if (!Number.isFinite(raw)) return NEWS_DEFAULT_MAX_OUTPUT;
+  return Math.min(NEWS_HARD_MAX_OUTPUT, Math.max(1, Math.floor(raw)));
+}
+
 export function assembleNewsSections(
   draftSections: readonly NewsDraftSection[],
   sourceMap: ReadonlyMap<string, HotlistItem> | Readonly<Record<string, HotlistItem>>,
   broadcastDate: string,
   closing = NEWS_DEFAULT_CLOSING,
+  maxOutputByTopic?: ReadonlyMap<string, number> | Readonly<Record<string, number>>,
 ): AssembledNewsDigest {
   const validSections: { topic: string; items: AssembledNewsItem[] }[] = [];
 
   for (const section of draftSections) {
     const topic = section.topic.trim();
     if (!topic) continue;
+    const cap = resolveTopicMaxOutput(topic, maxOutputByTopic);
     const assembledItems: AssembledNewsItem[] = [];
     for (const draft of section.items) {
+      if (assembledItems.length >= cap) break;
       const ref = draft.sourceRef.trim();
       if (!ref) continue;
       const src = lookupSource(sourceMap, ref);

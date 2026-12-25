@@ -1,3 +1,5 @@
+import { parseSessionKey } from "./session_key.ts";
+
 export const DRAW_STATUS_MESSAGES = {
   usage:
     "用法：/draw <自然语言描述>（本地无审查 Anima 直出，支持多轮增量精调）；发 /draw reset（或 /draw 重置 / /draw 新图）可清空本会话上下文。",
@@ -144,7 +146,8 @@ export function parseDrawCommand(
 
 function isGroupInList(chatKey: string, isMaster: boolean, groups: readonly string[]): boolean {
   if (isMaster) return true;
-  const gid = /^qq:group:(\d+)$/.exec(chatKey.trim())?.[1];
+  const parsed = parseSessionKey(chatKey.trim());
+  const gid = parsed?.kind === "group" ? parsed.id : undefined;
   return Boolean(gid && groups.length > 0 && groups.includes(gid));
 }
 
