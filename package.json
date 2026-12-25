@@ -8,7 +8,11 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "doctor": "./bin/doctor",
+    "doctor": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts doctor",
+    "doctor:harness": "./bin/doctor",
+    "ping": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts ping",
+    "start": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts start",
+    "compact:all": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts compact:all",
     "verify:fast": "./bin/verify-fast",
     "verify:gate": "./bin/verify-gate",
     "verify:harness": "./bin/verify-harness",

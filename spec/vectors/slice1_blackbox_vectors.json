@@ -1,0 +1,814 @@
+{
+  "vectors": [
+    {
+      "id": "GATE-01",
+      "domain": "B",
+      "description": "私聊主人放行（必答）",
+      "input": {
+        "chat": "qq:private:20001",
+        "sender": "10001",
+        "text": "你好",
+        "env": {
+          "MASTER_QQ": "10001"
+        }
+      },
+      "expected": [
+        "触发模型轮",
+        "模型不可静音"
+      ]
+    },
+    {
+      "id": "GATE-02",
+      "domain": "B",
+      "description": "私聊白名单好友放行但不提权",
+      "input": {
+        "chat": "qq:private:20002",
+        "sender": "20002",
+        "text": "你好",
+        "config": {
+          "privateWhitelist": [
+            "20002"
+          ]
+        }
+      },
+      "expected": [
+        "触发模型轮",
+        "随后发 /meta 静默零回执",
+        "主人专属工具不注册"
+      ]
+    },
+    {
+      "id": "GATE-03",
+      "domain": "B",
+      "description": "私聊陌生人静默",
+      "input": {
+        "chat": "qq:private:20003",
+        "sender": "30003",
+        "text": "你好"
+      },
+      "expected": [
+        "零模型调用",
+        "零出站"
+      ]
+    },
+    {
+      "id": "GATE-04",
+      "domain": "B",
+      "description": "GROUPS 键缺失 → 所有群拒绝",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "text": "@鱼 在吗",
+        "env": {}
+      },
+      "expected": [
+        "拒绝（含主人）",
+        "零模型调用"
+      ]
+    },
+    {
+      "id": "GATE-05",
+      "domain": "B",
+      "description": "GROUPS 显式空 → 所有群放行",
+      "input": {
+        "chat": "qq:group:70002",
+        "sender": "10001",
+        "text": "@鱼 在吗",
+        "env": {
+          "GROUPS": ""
+        }
+      },
+      "expected": [
+        "放行且必答"
+      ]
+    },
+    {
+      "id": "GATE-06",
+      "domain": "B",
+      "description": "GROUPS 非空且不含该群 → 拒绝，主人也不例外",
+      "input": {
+        "chat": "qq:group:70003",
+        "sender": "10001",
+        "text": "@鱼 在吗",
+        "env": {
+          "GROUPS": "70001,70002"
+        }
+      },
+      "expected": [
+        "拒绝",
+        "零模型调用"
+      ]
+    },
+    {
+      "id": "GATE-07",
+      "domain": "B",
+      "description": "群内 @ → 必答并进 15 s 合并窗",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "at": true,
+        "t": 0
+      },
+      "expected": [
+        "t=15 s 触发一次模型轮",
+        "模型不可静音"
+      ]
+    },
+    {
+      "id": "GATE-08",
+      "domain": "B",
+      "description": "回复合集 / 自带合集但未 @ → 不展开、不触发",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10002",
+        "replyToForward": true,
+        "at": false
+      },
+      "expected": [
+        "不展开合集",
+        "零模型调用"
+      ]
+    },
+    {
+      "id": "GATE-09",
+      "domain": "B",
+      "description": "引用回复鱼但未 @ → 放行非必答（自由拍）",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10003",
+        "replyToBot": true,
+        "at": false
+      },
+      "expected": [
+        "进自由拍收集器",
+        "拍到时合成一轮，模型可静音"
+      ]
+    },
+    {
+      "id": "GATE-10",
+      "domain": "B",
+      "description": "非 @ 的纯表情 / 标点消息丢弃",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10004",
+        "at": false,
+        "text": "？！！[斜眼笑]"
+      },
+      "expected": [
+        "丢弃",
+        "零模型调用"
+      ]
+    },
+    {
+      "id": "TIME-01",
+      "domain": "B",
+      "description": "合并窗同发送者连发合并，锚点为最后一条",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "messages": [
+          {
+            "t": 0,
+            "text": "@鱼"
+          },
+          {
+            "t": 5,
+            "text": "今天天气"
+          },
+          {
+            "t": 10,
+            "text": "怎么样"
+          }
+        ]
+      },
+      "expected": [
+        "t=25 s 触发一次模型轮",
+        "引用锚点 = t=10 那条"
+      ]
+    },
+    {
+      "id": "TIME-02",
+      "domain": "B",
+      "description": "合并窗任一条 @ 整组必答；回复他人带引用样式",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "messages": [
+          {
+            "t": 0,
+            "text": "@鱼 帮我"
+          },
+          {
+            "t": 3,
+            "text": "回复一下他",
+            "replyTo": "other"
+          }
+        ]
+      },
+      "expected": [
+        "整组必答",
+        "出站带引用样式",
+        "引用锚点 = 最后一条"
+      ]
+    },
+    {
+      "id": "TIME-03",
+      "domain": "B",
+      "description": "自由拍 60 s 到拍；会话忙顺延；有 @ 组攒着让行",
+      "input": {
+        "chat": "qq:group:70001",
+        "at": false,
+        "config": {
+          "engage.freeSeconds": 60
+        },
+        "scenario": "t=0 入站，t=60 会话忙"
+      },
+      "expected": [
+        "t=60 不提交",
+        "t=120 提交",
+        "无消息丢失"
+      ]
+    },
+    {
+      "id": "TIME-04",
+      "domain": "B",
+      "description": "自由拍提交失败整拍原子回收不丢",
+      "input": {
+        "chat": "qq:group:70001",
+        "scenario": "到拍提交抛错"
+      },
+      "expected": [
+        "整拍回收进队首",
+        "下一拍重新提交"
+      ]
+    },
+    {
+      "id": "TIME-05",
+      "domain": "B",
+      "description": "宵禁边界 [02:00, 09:00)",
+      "input": {
+        "chat": "qq:group:70001",
+        "at": false,
+        "clock": [
+          "01:59:59",
+          "02:00:00",
+          "08:59:59",
+          "09:00:00"
+        ]
+      },
+      "expected": [
+        "01:59:59 提交拍",
+        "02:00:00 不提交",
+        "08:59:59 不提交",
+        "09:00:00 提交且含宵禁期间留存消息"
+      ]
+    },
+    {
+      "id": "TIME-06",
+      "domain": "B",
+      "description": "拍末防硬切：min(8 s, 拍长/3) 内有新消息顺延，硬上限 min(20 s, 拍长)",
+      "input": {
+        "chat": "qq:group:70001",
+        "at": false,
+        "messages": [
+          {
+            "t": 55
+          },
+          {
+            "t": 70
+          },
+          {
+            "t": 78
+          }
+        ]
+      },
+      "expected": [
+        "t=60 不切拍",
+        "t=80 硬切"
+      ]
+    },
+    {
+      "id": "TIME-07",
+      "domain": "B",
+      "description": "单拍上限 50 条，超出丢最旧",
+      "input": {
+        "chat": "qq:group:70001",
+        "at": false,
+        "count": 60
+      },
+      "expected": [
+        "提交 50 条",
+        "保留最新 50 条",
+        "日志计数"
+      ]
+    },
+    {
+      "id": "TIME-08",
+      "domain": "B",
+      "description": "自主开口间隔与冷场条件",
+      "input": {
+        "chat": "qq:group:70001",
+        "config": {
+          "engage.freeBrowsePerHour": 1
+        }
+      },
+      "expected": [
+        "T ∈ [2520, 4680] 秒",
+        "群内 5 min 前有消息 → 不开门",
+        "安静 ≥12 min 且累计满 T → 开门一次并清零"
+      ]
+    },
+    {
+      "id": "TIME-09",
+      "domain": "B",
+      "description": "宵禁不拦 @ 必答与私聊",
+      "input": {
+        "chat": "qq:group:70001",
+        "at": true,
+        "clock": "03:00:00"
+      },
+      "expected": [
+        "正常触发模型轮"
+      ]
+    },
+    {
+      "id": "CMD-01",
+      "domain": "C",
+      "description": "/help 群聊需在允许群名单且非主人 30 s 冷却",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10005",
+        "text": "/help",
+        "helpGroups": [
+          "70001"
+        ]
+      },
+      "expected": [
+        "首次强引用回执",
+        "30 s 内再发静默",
+        "主人豁免冷却"
+      ]
+    },
+    {
+      "id": "CMD-02",
+      "domain": "C",
+      "description": "/查询可用人格 回执列出 9 个人格",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "text": "/查询可用人格"
+      },
+      "expected": [
+        "可用人格：claude、gemini、grok、qwen、凯尔希、爱莉希雅、长征机、鲸鱼娘、默认（用 /切换人格 <名> 切换）"
+      ]
+    },
+    {
+      "id": "CMD-03",
+      "domain": "C",
+      "description": "/切换人格 命中 → 持久化 + 回执 + 开场白",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "text": "/切换人格 凯尔希"
+      },
+      "expected": [
+        "切换完成，当前人格：凯尔希",
+        "附 personas/凯尔希.png",
+        "无引用补发该人格开场白",
+        "后续轮人格为凯尔希"
+      ]
+    },
+    {
+      "id": "CMD-04",
+      "domain": "C",
+      "description": "/切换人格 未命中",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "text": "/切换人格 不存在"
+      },
+      "expected": [
+        "没有这个人格：不存在。claude、gemini、grok、qwen、凯尔希、爱莉希雅、长征机、鲸鱼娘、默认"
+      ]
+    },
+    {
+      "id": "CMD-05",
+      "domain": "C",
+      "description": "/new 群聊拒绝；私聊成功；忙时回执",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "text": "/new"
+      },
+      "expected": [
+        "/new 仅支持在私聊中使用；群聊换页请用 /压缩。",
+        "私聊成功：已开启全新的空白私聊会话，之前的对话已清空。",
+        "会话忙：正在忙，稍等一下再叫我"
+      ]
+    },
+    {
+      "id": "CMD-06",
+      "domain": "C",
+      "description": "/meta 无图回执",
+      "input": {
+        "chat": "qq:private:10001",
+        "sender": "10001",
+        "text": "/meta"
+      },
+      "expected": [
+        "请引用一张 PNG 图片发 /meta，或发 PNG 图时附带 /meta，即可直接提取正向 prompt（不经过主模型）。"
+      ]
+    },
+    {
+      "id": "CMD-07",
+      "domain": "C",
+      "description": "主人未知 /xxx 与 /压缩 回执",
+      "input": {
+        "chat": "qq:private:10001",
+        "sender": "10001",
+        "text": "/foo"
+      },
+      "expected": [
+        "不认识的指令：/foo。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan",
+        "/压缩 成功：已压缩：{{tokens}} tokens 换成新页（原 {{entries}} 条/{{chars}} 字）",
+        "/压缩 无可压：这个会话没什么可压的"
+      ]
+    },
+    {
+      "id": "EGR-01",
+      "domain": "D",
+      "description": "每轮第 7 次发言工具调用被拒",
+      "input": {
+        "round": "@ 必答轮",
+        "calls": 7
+      },
+      "expected": [
+        "前 6 次成功",
+        "第 7 次返回「这一轮发得太密了，先停一下」",
+        "第 7 次不出站"
+      ]
+    },
+    {
+      "id": "EGR-02",
+      "domain": "D",
+      "description": "say_words 群聊 4 条只发 3 条；单条 2–3 行 ≤120 码点自动拆气泡",
+      "input": {
+        "chat": "qq:group:70001",
+        "args": {
+          "messages": [
+            "一",
+            "二",
+            "三",
+            "四"
+          ]
+        }
+      },
+      "expected": [
+        "只出站 3 条",
+        "引用与 @ 只挂首条"
+      ]
+    },
+    {
+      "id": "EGR-03",
+      "domain": "D",
+      "description": "Markdown 与密钥 / 路径拒绝",
+      "input": {
+        "chat": "qq:group:70001",
+        "texts": [
+          "# 标题",
+          "**加粗**",
+          "- 列表",
+          "sk-abcdefgh123456",
+          "/Users/me/x",
+          "~/x",
+          "Bearer abcdefghijk"
+        ]
+      },
+      "expected": [
+        "不要用 {{what}}",
+        "里面有疑似 API key",
+        "里面有本机绝对路径",
+        "里面有本机路径",
+        "里面有鉴权头"
+      ]
+    },
+    {
+      "id": "EGR-04",
+      "domain": "D",
+      "description": "重复与抄袭检测",
+      "input": {
+        "chat": "qq:group:70001",
+        "recentSent": [
+          "今天天气不错啊。"
+        ],
+        "recentThought": "这段话是我从工具结果里一字不差抄来的二十四个字以上的内容"
+      },
+      "expected": [
+        "再发「今天天气不错啊」→ 刚说过一样的话，换个说法或者别说",
+        "发含连续 ≥24 字重合文本 → 这段是从思考或工具结果里抄的（连续 N 字重合），自己重说一遍"
+      ]
+    },
+    {
+      "id": "EGR-05",
+      "domain": "D",
+      "description": "自由接话轮单条 > 4 段拒绝；@ 轮与私聊不限",
+      "input": {
+        "chat": "qq:group:70001",
+        "freeTurn": true,
+        "text": "今天 天气 不错 我们 出去 玩吧"
+      },
+      "expected": [
+        "拒绝：没被 @ 自由接话时单条最多 4 段（…切成了 6 段）",
+        "@ 轮同文本放行",
+        "私聊同文本放行"
+      ]
+    },
+    {
+      "id": "EGR-06",
+      "domain": "D",
+      "description": "链接白名单",
+      "input": {
+        "chat": "qq:group:70001",
+        "text": "看这个 https://example.com/a",
+        "toolUrlsThisRound": []
+      },
+      "expected": [
+        "这个链接不是你这轮工具结果里出现过的（https://example.com/a）",
+        "若本轮工具结果含该 URL 则放行"
+      ]
+    },
+    {
+      "id": "EGR-07",
+      "domain": "D",
+      "description": "主动 @ 规则",
+      "input": {
+        "chat": "qq:group:70001",
+        "attempts": [
+          "all",
+          [
+            "1",
+            "2",
+            "3",
+            "4"
+          ],
+          "99999"
+        ]
+      },
+      "expected": [
+        "all → 拒",
+        "4 个 → 拒（最多 3）",
+        "非本群成员 → 拒（名单拿不到 fail-closed）"
+      ]
+    },
+    {
+      "id": "EGR-08",
+      "domain": "D",
+      "description": "零出口补跑仅限 @ 必答轮且仅一次",
+      "input": {
+        "round": "@ 必答轮，模型零发言"
+      },
+      "expected": [
+        "追加一次提醒",
+        "仍零发言则结束，不再补跑",
+        "自由拍零发言 → 不补跑"
+      ]
+    },
+    {
+      "id": "CFG-01",
+      "domain": "E",
+      "description": "fish.config.json 解析失败沿用上一份；凭据键整块拒绝",
+      "input": {
+        "actions": [
+          "写入合法配置",
+          "写入非法 JSON",
+          "写入含 apiKey 的受控块"
+        ]
+      },
+      "expected": [
+        "合法：热更新日志",
+        "非法 JSON：告警且沿用上一份好配置",
+        "apiKey：该块整块拒绝 + 告警"
+      ]
+    },
+    {
+      "id": "CFG-02",
+      "domain": "E",
+      "description": "privateWhitelist 非法项忽略；models.json 互斥与 byGroup 键校验",
+      "input": {
+        "config": {
+          "privateWhitelist": [
+            "123",
+            "abc"
+          ]
+        },
+        "models": {
+          "vision_fallback": {
+            "provider": "p",
+            "model": "m"
+          },
+          "fallbacks": {
+            "vision": [
+              {
+                "provider": "p",
+                "model": "m"
+              }
+            ]
+          }
+        }
+      },
+      "expected": [
+        "abc 忽略并告警，123 生效",
+        "启动错误：models.vision_fallback 与 models.fallbacks.vision 不能同时配置",
+        "byGroup 键「qq:group:123」→ models.byGroup 的群键「qq:group:123」不合法：QQ 群请直接用裸数字群号"
+      ]
+    },
+    {
+      "id": "FB-01",
+      "domain": "E",
+      "description": "熔断分类：401 一次熔断、429 两次熔断、取消不切不熔断",
+      "input": {
+        "errors": [
+          "HTTP 401",
+          "HTTP 429 ×2",
+          "调用方取消"
+        ]
+      },
+      "expected": [
+        "401：立即切兜底 + 熔断打开（冷却 180 s）",
+        "429 首次：切不熔断；第二次：熔断",
+        "取消：不切不熔断"
+      ]
+    },
+    {
+      "id": "FB-02",
+      "domain": "E",
+      "description": "冷却到期单探针；全链打开时降级尝试不拒发",
+      "input": {
+        "state": "主模型熔断打开已满 180 s"
+      },
+      "expected": [
+        "只放 1 个探针",
+        "探针成功 → 关闭并记「模型熔断恢复」",
+        "探针失败 → 重新打开",
+        "主备全开 → 按到期最早顺序尝试，不报全部失败"
+      ]
+    },
+    {
+      "id": "CMP-01",
+      "domain": "F",
+      "description": "换页阈值触发与 byModel 优先",
+      "input": {
+        "usage": {
+          "input": 20000,
+          "cacheRead": 85000
+        },
+        "config": {
+          "compact.maxTokens": 100000,
+          "byModel": {
+            "p": "90000"
+          }
+        }
+      },
+      "expected": [
+        "105000 ≥ 90000 → 本轮结束后换页",
+        "无 byModel 且 95000 → 不换页",
+        "usage 未知 → 不换页"
+      ]
+    },
+    {
+      "id": "CMP-02",
+      "domain": "F",
+      "description": "卡片生成 3 次失败 → 机械降级，尾部 50 条原文",
+      "input": {
+        "cardModel": "连续 3 次失败"
+      },
+      "expected": [
+        "日志：换页摘要失败，降级机械换页 <会话键> <reason>",
+        "新页 = 机械时间头 + 尾部最近 50 条原文",
+        "原页被替换（事务成功）"
+      ]
+    },
+    {
+      "id": "OBX-01",
+      "domain": "D",
+      "description": "Outbox 两阶段崩溃恢复：发送中超龄丢弃不重发",
+      "input": {
+        "state": "记录处于发送中，年龄 40 s（宽限 30 s）"
+      },
+      "expected": [
+        "丢弃队首",
+        "日志：丢弃中断的发送 40s",
+        "不重发"
+      ]
+    },
+    {
+      "id": "OBX-02",
+      "domain": "D",
+      "description": "待发 > 600 s 丢弃；明确未发出 → 丢弃继续；不确定 → 不重发",
+      "input": {
+        "states": [
+          "待发 601 s",
+          "发送方返回未发出",
+          "发送方状态不确定"
+        ]
+      },
+      "expected": [
+        "待发 601 s：丢弃过期消息",
+        "未发出：丢弃并继续下一条",
+        "不确定：留在发送中，不重发"
+      ]
+    },
+    {
+      "id": "OBX-03",
+      "domain": "D",
+      "description": "幂等键重复不重发；出站配速 6 s",
+      "input": {
+        "sameKeyTwice": true,
+        "pacing": 6
+      },
+      "expected": [
+        "同幂等键第二次入队不重发",
+        "同会话相邻两次发送间隔 ≥ 6 s",
+        "发送失败回滚配速槽"
+      ]
+    },
+    {
+      "id": "OB-01",
+      "domain": "A",
+      "description": "token 查询参数、首连失败不重连、重连退避序列",
+      "input": {
+        "env": {
+          "ONEBOT_WS_URL": "ws://127.0.0.1:3001",
+          "ONEBOT_TOKEN": "abc"
+        }
+      },
+      "expected": [
+        "连接 ws://127.0.0.1:3001?access_token=abc",
+        "首连握手超时 15 s 且失败不自动重连",
+        "成功后断链：重连延迟 base 1,2,4,8,16,30,30… s + jitter ∈ [0, min(1000, max(200, 0.2×base))) ms"
+      ]
+    },
+    {
+      "id": "OB-02",
+      "domain": "A",
+      "description": "心跳：90 s 静默 → get_status 探测 10 s → 失败断链重连",
+      "input": {
+        "silence": "95 s"
+      },
+      "expected": [
+        "静默满 90 s 发 get_status",
+        "探测超时 10 s",
+        "失败 → 断链进入重连"
+      ]
+    },
+    {
+      "id": "OB-03",
+      "domain": "A",
+      "description": "动作调用契约：retcode 非 0、20 s 超时、断链",
+      "input": {
+        "responses": [
+          "retcode 1404",
+          "无响应",
+          "连接断开"
+        ]
+      },
+      "expected": [
+        "OneBot 返回 1404",
+        "<action> 超时（20 s）",
+        "连接已断开"
+      ]
+    },
+    {
+      "id": "CLI-01",
+      "domain": "R",
+      "description": "doctor 与 ping 输出契约",
+      "input": {
+        "commands": [
+          "npm run doctor",
+          "npm run ping"
+        ]
+      },
+      "expected": [
+        "doctor 逐行 ✓/✗，末行「全都齐了，npm start」或「还有 N 项要补」，退出码 0",
+        "ping 失败打印「✗ 模型探测失败：…」退出码 1；成功「✓ 通了」；key 只显示「已加载 N 字符」"
+      ]
+    },
+    {
+      "id": "CLI-02",
+      "domain": "R",
+      "description": "start 拒启与 compact:all 护栏",
+      "input": {
+        "commands": [
+          "npm start（容器鱼在跑）",
+          "npm run compact:all（有活鱼）",
+          "npm run compact:all --dry-run"
+        ]
+      },
+      "expected": [
+        "start：stderr「[鱼缸] ✗ 容器鱼在跑（…），拒绝在宿主机再起一条——两边写同一个 var/fish.db 会撞号。」退出码 1",
+        "compact:all：「检测到 N 个正在运行的鱼进程：…请先停鱼：docker compose stop fish 或使用 --dry-run 只读预演；确需强行执行请加 --force.」",
+        "--dry-run：末行「[dry-run] 汇总：will_compact=A / skipped=B / failed=C（共 N 个）」"
+      ]
+    }
+  ]
+}

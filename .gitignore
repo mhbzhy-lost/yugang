@@ -4,3 +4,5 @@ dist/
 .harness/cache/
 .harness/metrics.jsonl
 .env
+var/
+config/auth.json

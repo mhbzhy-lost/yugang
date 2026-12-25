@@ -2,19 +2,46 @@
   "version": 1,
   "vectors": [
     {
-      "id": "greeting-basic",
-      "input": { "name": "Alice", "nowIso": "2026-12-25T00:00:00.000Z" },
-      "expected": "Hello, Alice! (2026-12-25T00:00:00.000Z)"
+      "id": "session-group",
+      "kind": "session_key",
+      "input": { "raw": "qq:group:70001#凯尔希" },
+      "expected": {
+        "kind": "group",
+        "id": "70001",
+        "persona": "凯尔希",
+        "baseKey": "qq:group:70001",
+        "fullKey": "qq:group:70001#凯尔希"
+      }
     },
     {
-      "id": "greeting-trim",
-      "input": { "name": "  Bob  ", "nowIso": "2026-12-25T12:30:00.000Z" },
-      "expected": "Hello, Bob! (2026-12-25T12:30:00.000Z)"
+      "id": "session-private",
+      "kind": "session_key",
+      "input": { "raw": "qq:private:10001" },
+      "expected": {
+        "kind": "private",
+        "id": "10001",
+        "baseKey": "qq:private:10001",
+        "fullKey": "qq:private:10001"
+      }
     },
     {
-      "id": "greeting-fallback",
-      "input": { "name": "   ", "nowIso": "2026-12-25T23:59:59.000Z" },
-      "expected": "Hello, World! (2026-12-25T23:59:59.000Z)"
+      "id": "normalize-bare-at",
+      "kind": "normalize",
+      "input": {
+        "selfId": "99999",
+        "message": {
+          "message_type": "group",
+          "group_id": "70001",
+          "user_id": "10001",
+          "message": "[CQ:at,qq=99999]   "
+        }
+      },
+      "expected": {
+        "dropped": false,
+        "mentioned": true,
+        "isBareAt": true,
+        "gateText": "（被 @ 了一下，没说话）"
+      }
     }
   ]
 }
