@@ -1,0 +1,75 @@
+[
+  {
+    "id": "H01",
+    "mode": "single",
+    "turns": [
+      "竖图，画羽川莲见穿原皮制服全身站在校园走廊",
+      "换成白色连衣裙在海边长椅坐下，夕阳海风"
+    ],
+    "userText": "画羽川莲见换成白色连衣裙在海边长椅坐下，夕阳海风",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "expectedCharacter": "hasumi",
+    "expectedClothes": false,
+    "expectedShoes": false,
+    "seeds": [3001, 4001],
+    "stressTarget": "2-turn LocalDrawSessionStore edit continuity (clear clothes/shoes, rewrite pose)"
+  },
+  {
+    "id": "H02",
+    "mode": "single",
+    "expectedGraphMode": "multi",
+    "userText": "双人模式，16:9横图，两个少女在天台栏杆边喝汽水，左银发短发元气笑，右黑长直戴眼镜淡定看远处，人整体靠左，右边留大片晚霞天空",
+    "expectedRatio": "16:9",
+    "expectedPeople": "multi",
+    "expectedSubjectTags": ["2girls"],
+    "seeds": [3002, 4002],
+    "stressTarget": "Explicit RS dual-character multi.json with placement & sunset sky"
+  },
+  {
+    "id": "H03",
+    "mode": "single",
+    "userText": "竖图，画羽川莲见穿泳装在夏日室内泳池边擦头发微笑，水珠滑落，阳光透过玻璃洒下",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "expectedCharacter": "hasumi_swimsuit",
+    "expectedClothes": true,
+    "expectedShoes": false,
+    "seeds": [3003, 4003],
+    "stressTarget": "sensitive skin-render & anatomy stress (hasumi_swimsuit)"
+  },
+  {
+    "id": "H04",
+    "mode": "single",
+    "userText": "竖图，用星铁画风，金发女骑士手持长枪站在哥特教堂彩绘玻璃前，圣光洒落",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "expectedStyle": "hsr",
+    "seeds": [3004, 4004],
+    "stressTarget": "Style LoRA / @artist preservation (hsr)"
+  },
+  {
+    "id": "H05",
+    "mode": "single",
+    "userText": "横图，戴耳机穿卫衣的少年少女在深夜唱片店里一起挑黑胶唱片，暖黄台灯照亮指尖与唱片封面",
+    "expectedRatio": "16:9",
+    "expectedPeople": "multi",
+    "expectedSubjectTags": ["1girl", "1boy"],
+    "seeds": [3005, 4005],
+    "stressTarget": "Unseen 1girl, 1boy dynamic foreshortening + close hand props"
+  },
+  {
+    "id": "H06",
+    "mode": "chat",
+    "persona": "爱莉希雅",
+    "scene": "group",
+    "userText": "竖图，爱莉希雅在花店柜台后捧着一束粉白玫瑰向镜头微笑",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "expectedCharacter": "elysia",
+    "expectedClothes": false,
+    "expectedShoes": false,
+    "seeds": [3006, 4006],
+    "stressTarget": "Unseen chat mode persona (爱莉希雅 → elysia)"
+  }
+]

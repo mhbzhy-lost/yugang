@@ -1,0 +1,123 @@
+[
+  {
+    "id": "C01",
+    "mode": "single",
+    "userText": "竖图，黑长直美少女在黄昏的教室窗边托腮看窗外，夕阳把她的头发和课桌染成暖金色，微微逆光",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "seeds": [1001, 2001],
+    "stressTarget": "Hand-on-cheek, warm backlighting, depth"
+  },
+  {
+    "id": "C02",
+    "mode": "single",
+    "userText": "横图，白发红瞳的女剑士在雨夜的古风屋顶上挥刀斩落雨滴，衣袂飞扬，刀锋泛着冷蓝微光",
+    "expectedRatio": "16:9",
+    "expectedPeople": "single",
+    "seeds": [1002, 2002],
+    "stressTarget": "Dynamic pose, weapon grip, rain/FX, wide framing"
+  },
+  {
+    "id": "C03",
+    "mode": "single",
+    "userText": "竖图，双马尾元气少女在咖啡馆吧台前双手端着一杯拉花拿铁递向镜头，脸上带着俏皮眨眼微笑，桌上有草莓蛋糕",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "seeds": [1003, 2003],
+    "stressTarget": "Two-hand cup grip (V8 hand stress!), POV props"
+  },
+  {
+    "id": "C04",
+    "mode": "single",
+    "userText": "16:9横图，两个高中女生在夏日海边堤坝上并排坐着吃冰棍，左边短发褐发女生大笑，右边长黑发女生戴草帽害羞偏头看海，蔚蓝大海和积雨云",
+    "expectedRatio": "16:9",
+    "expectedPeople": "multi",
+    "expectedSubjectTags": ["2girls"],
+    "seeds": [1004, 2004],
+    "stressTarget": "Dual-girl attribute binding, zero bleed"
+  },
+  {
+    "id": "C05",
+    "mode": "single",
+    "userText": "竖图，冬夜飘雪的商业街，穿着米色大衣的长发女生微笑着给身旁戴围巾的黑发男生系围巾，两人贴得很近，背景是暖黄色圣诞灯饰",
+    "expectedRatio": "3:4",
+    "expectedPeople": "multi",
+    "expectedSubjectTags": ["1girl", "1boy"],
+    "seeds": [1005, 2005],
+    "stressTarget": "Mixed-gender close interaction, hands, zero bleed"
+  },
+  {
+    "id": "C06",
+    "mode": "single",
+    "userText": "竖图，画爱莉希雅穿黑色露肩晚礼服在星空露台上端着香槟杯微笑",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "expectedCharacter": "elysia",
+    "expectedClothes": false,
+    "expectedShoes": false,
+    "seeds": [1006, 2006],
+    "stressTarget": "Role LoRA + outfit swap (roleInject position!)"
+  },
+  {
+    "id": "C07",
+    "mode": "single",
+    "userText": "2:3竖图，画羽川莲见穿原皮制服全身站在晴天的校园樱花大道上，微风吹动长发",
+    "expectedRatio": "2:3",
+    "expectedPeople": "single",
+    "expectedCharacter": "hasumi",
+    "expectedClothes": true,
+    "expectedShoes": true,
+    "seeds": [1007, 2007],
+    "stressTarget": "Full-body LoRA + original outfit + FaceDetailer"
+  },
+  {
+    "id": "C08",
+    "mode": "single",
+    "userText": "竖图，低角度仰拍，穿着赛博机能风外套的银发少女坐在天台栏杆上俯视镜头，背后是霓虹闪烁的雨后都市高楼",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "seeds": [1008, 2008],
+    "stressTarget": "Low-angle foreshortening, neon reflections"
+  },
+  {
+    "id": "C09",
+    "mode": "single",
+    "userText": "16:9横图，魔女少女独自坐在摆满古老魔导书、发光药水瓶和悬挂干花的阁楼书房里，壁炉火光与窗外月光交织，桌边趴着一只黑猫",
+    "expectedRatio": "16:9",
+    "expectedPeople": "single",
+    "seeds": [1009, 2009],
+    "stressTarget": "Dense background, dual warm/cool lighting, cat"
+  },
+  {
+    "id": "C10",
+    "mode": "single",
+    "userText": "画个下雨天在便利店门口躲雨的JK，有点委屈的样子",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "seeds": [1010, 2010],
+    "stressTarget": "Sparse colloquial Chinese → rich natural prompt"
+  },
+  {
+    "id": "C11",
+    "mode": "single",
+    "userText": "方图，和风少女撑着红油纸伞走在秋日红叶石阶上，水彩透明感与细腻光影，清冷唯美",
+    "expectedRatio": "1:1",
+    "expectedPeople": "single",
+    "seeds": [1011, 2011],
+    "stressTarget": "1:1, kimono, umbrella hand, delicate palette"
+  },
+  {
+    "id": "C12",
+    "mode": "chat",
+    "persona": "鲸鱼娘",
+    "scene": "group",
+    "userText": "竖图，鲸鱼娘在温暖的卧室地毯上抱着抱枕盘腿打游戏，屏幕蓝光照在脸上",
+    "expectedRatio": "3:4",
+    "expectedPeople": "single",
+    "expectedCharacter": "deepseek",
+    "expectedClothes": false,
+    "expectedShoes": false,
+    "seeds": [1012, 2012],
+    "stressTarget": "1-stage single-chat speed + LoRA + lighting"
+  }
+]
