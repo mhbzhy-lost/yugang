@@ -31,7 +31,7 @@ test("模型正文不出境，只有出口工具的 text 会", async () => {
   models.setProvider(faux.provider);
 
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("say_words", { messages: ["在的"] })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["在的"] }] })], { stopReason: "toolUse" }),
     // 这一句是「模型的真实输出」，绝对不许进群
     fauxAssistantMessage("我已经调用出口工具，把「在的」发送到群里了。"),
   ]);
@@ -73,7 +73,7 @@ test("从思考里抄来的话被拒，且以 tool 错误返回", async () => {
   const leaky = secret.slice(0, 40); // 40 字连续重合 > 24 阈值
 
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("say_words", { messages: [leaky] })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: [leaky] }] })], { stopReason: "toolUse" }),
     fauxAssistantMessage("那我闭嘴。"),
   ]);
 
@@ -102,7 +102,7 @@ test("从思考里抄来的话被拒，且以 tool 错误返回", async () => {
 
     // 下一轮（新的一轮）改口重说：硬上限按轮计，不株连下一轮
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["刚在听你们聊"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["刚在听你们聊"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了。"),
     ]);
     const next = await root.submit({ type: "input", content: "再说一次" }, ctx);

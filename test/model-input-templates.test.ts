@@ -649,7 +649,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
       notWatched,
     );
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["我待会儿去看看"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["我待会儿去看看"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await root.submit({

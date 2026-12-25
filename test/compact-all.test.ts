@@ -141,9 +141,9 @@ test("compactAllConversations: 活跃群聊/私聊强制换页、空会话/已 r
   try {
     // 1. 预置数据：活跃群聊、活跃私聊、空会话、已 reset 无新内容会话、worker:* 会话
     const seed = makeFauxModels([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["群里晚上好"] })]),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["群里晚上好"] }] })]),
       fauxAssistantMessage("done"),
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["私聊收到"] })]),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["私聊收到"] }] })]),
       fauxAssistantMessage("done"),
       fauxAssistantMessage("worker ok"),
     ]);

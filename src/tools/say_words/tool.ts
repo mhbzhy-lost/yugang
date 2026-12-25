@@ -1,18 +1,10 @@
 /**
  * say_words 工具包 —— 文字出口。
  *
- * 一次调用 = 一条消息（text 单条字符串）。mentions 校验、出口校验、每轮开口计数与
- * 入队全部走 say-shared.ts 的共享实现，这里只做参数面的窄适配。
- * 视频分享（2026-11-05 定稿）：分享视频就是「一句推荐语 + 一个链接」，没有专用字段。
- * 唯一的机械约束是链接白名单——文本里的每个 URL 都必须是本轮工具结果里真的出现过的
- * 那一条（src/egress/seen-links.ts，宿主在工具包装层机械登记），**或者**是本轮 video
- * 实际看过的那条视频的链接（按 BV 认，见 src/external/video-links.ts）；所以模型编不出
- * URL，也不能把群友贴的链接原样播出去。文本里出现 B 站 BV 链接时顺手记进会话私有池
- * （fish.video_pool，bili_search 用它过滤重复推荐），与 outbound/outbox 同一次提交。
- * 什么时候该看、该不该分享由 prompt 的 `[本轮要求]` 约束，工具不区分钟类型。
- * 旧外部弹药分享（ammoId，外部计划 E5）内核源码保留但模型 Schema 已不再暴露：
- * 分享门接线（wireAmmoShareHost）已随弹药管线停用摘除，这条链恒 fail closed。
- * 说明文字与参数 Schema 唯一来自 TOOL.md manifest。
+ * 按话题分组的 replies 数组（1–3 项），每项包含 messages（1–3 条短气泡）、可选 quoteMsgId 与 mentions；
+ * 运行时仍兼容旧扁平 messages / text / quote 参数。
+ * 群聊 replies.length >= 2 时强校验每项显式携带互不相同的合法 quoteMsgId，全部校验通过后才扣开口额度并单次原子入队。
+ * 账本按 reply 项写独立的 replyGroup，便于 style-hint 区分「同话题拆条（burst）」与「跨话题各发 1 条」。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { isReplayModeAllowed, replayNow } from "../../app/replay-hooks.ts";
@@ -30,9 +22,26 @@ import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
-/** args 静态类型：与 TOOL.md 的参数 Schema 对应（messages 为主参数；text 与 quote 仅作运行时旧形态兼容）；
+export interface SayWordsReplyInput {
+  messages?: string[];
+  text?: string | string[];
+  quoteMsgId?: string;
+  /** 旧参数：schema 不再暴露；模型仍输出 quote:true 时按「引用本轮锚点」容忍，不报错。 */
+  quote?: boolean;
+  mentions?: string[];
+}
+
+export interface ResolvedSayWordsReply {
+  bubbles: string[];
+  quoteMsgId?: string;
+  quote?: boolean;
+  mentions: string[];
+}
+
+/** args 静态类型：与 TOOL.md 的参数 Schema 对应（replies 为主参数；扁平 messages / text / quote 仅作运行时旧形态兼容）；
  *  运行时 Schema 只有 manifest 这一份。 */
 export interface SayWordsArgs {
+  replies?: SayWordsReplyInput[];
   messages?: string[];
   text?: string | string[];
   quoteMsgId?: string;
@@ -46,8 +55,9 @@ export interface SayWordsArgs {
   mentions?: string[];
 }
 
-/** 群聊换行自动拆气泡的上限（行数与总码点）及列表前缀识别（防误拆正经分点答复）。 */
+/** 群聊拆气泡与回复组上限（行数/条数/项数与总码点）及列表前缀识别（防误拆正经分点答复）。 */
 const GROUP_BUBBLE_MAX_LINES = 3;
+const GROUP_REPLIES_MAX_ITEMS = 3;
 const GROUP_BUBBLE_MAX_CODEPOINTS = 120;
 const LIST_PREFIX_RE = /^(?:[-*•·]|\d+[.)、])\s*/;
 
@@ -80,6 +90,42 @@ export function resolveSayWordsBubbles(args: Pick<SayWordsArgs, "messages" | "te
   return splitGroupBubbleLines(single, isGroup);
 }
 
+/**
+ * 解析 say_words 按话题分组的 replies：优先取 `args.replies`（过滤空气泡项，群聊封顶 3 项、每项封顶 3 条）；
+ * 否则兼容旧扁平 `{ messages / text, quoteMsgId, quote, mentions }` 包装成 1 项。
+ */
+export function resolveSayWordsReplies(args: SayWordsArgs, isGroup: boolean): ResolvedSayWordsReply[] {
+  const normalizeMentions = (raw: readonly string[] | undefined): string[] =>
+    [...new Set((raw ?? []).map((qq) => qq.trim()).filter((qq) => qq.length > 0))];
+
+  if (Array.isArray(args.replies)) {
+    const resolved: ResolvedSayWordsReply[] = [];
+    for (const item of args.replies) {
+      if (!item || typeof item !== "object") continue;
+      const bubbles = resolveSayWordsBubbles(item, isGroup);
+      if (bubbles.length === 0) continue;
+      resolved.push({
+        bubbles,
+        quoteMsgId: item.quoteMsgId,
+        quote: item.quote,
+        mentions: normalizeMentions(item.mentions),
+      });
+    }
+    return isGroup ? resolved.slice(0, GROUP_REPLIES_MAX_ITEMS) : resolved;
+  }
+
+  const bubbles = resolveSayWordsBubbles(args, isGroup);
+  if (bubbles.length === 0) return [];
+  return [
+    {
+      bubbles,
+      quoteMsgId: args.quoteMsgId,
+      quote: args.quote,
+      mentions: normalizeMentions(args.mentions),
+    },
+  ];
+}
+
 /** 依赖不齐（缺出口限额）时返回 undefined，由注册方跳过。 */
 export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps): ToolRegistration | undefined {
   const limits = deps.limits;
@@ -97,55 +143,78 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       const chatKey = deps.chatKeyOf?.(convKey);
       const isGroup = chatKey !== undefined && isGroupChatKey(chatKey);
 
-      const bubbles = resolveSayWordsBubbles(args, isGroup);
-      if (bubbles.length === 0) throw new Error(deps.prompts.messages["empty"] ?? "empty");
-      const text = bubbles.join("\n");
+      const replies = resolveSayWordsReplies(args, isGroup);
+      if (replies.length === 0) throw new Error(deps.prompts.messages["empty"] ?? "empty");
+      const allBubbles = replies.flatMap((reply) => reply.bubbles);
+      const fullText = allBubbles.join("\n");
 
       // 引用参数（决策 6）：quoteMsgId 属本轮 quoteIds 窗口才有效，无效在开口计数前拒绝
       // 不占额度；旧 quote:true 运行时容忍（引用本轮锚点），机械必答引用链（quoteForce）
       // 不受模型参数影响
-      const quoteArg = resolveQuoteArg(deps, trigger, args.quoteMsgId, args.quote);
+      const quoteArgs = replies.map((reply) => resolveQuoteArg(deps, trigger, reply.quoteMsgId, reply.quote));
 
-      // 主动 @：去重后整段机械校验（say-shared 唯一实现），任何一环缺失都 fail closed
-      const mentions = [...new Set((args.mentions ?? []).map((qq) => qq.trim()))];
-      await assertMentions(deps, api, trigger, mentions);
+      // 群聊多项 replies 硬门禁：每项必须显式传非空 quoteMsgId 且互不相同（防无引用混发多个无关话题）
+      if (isGroup && replies.length >= 2) {
+        const seenQuoteIds = new Set<string>();
+        for (let i = 0; i < replies.length; i++) {
+          const reply = replies[i]!;
+          const quoteArg = quoteArgs[i]!;
+          if (!reply.quoteMsgId?.trim() || !quoteArg.quote || quoteArg.quoteId === undefined) {
+            throw new Error(deps.prompts.messages["say_multi_reply_quote_required"] ?? "say_multi_reply_quote_required");
+          }
+          const qid = String(quoteArg.quoteId);
+          if (seenQuoteIds.has(qid)) {
+            throw new Error(renderTemplate(
+              deps.prompts.messages["say_multi_reply_quote_duplicate"] ?? "say_multi_reply_quote_duplicate",
+              { id: qid },
+            ));
+          }
+          seenQuoteIds.add(qid);
+        }
+      }
+
+      // 主动 @：逐项去重后整段机械校验（say-shared 唯一实现），任何一环缺失都 fail closed
+      for (const reply of replies) {
+        await assertMentions(deps, api, trigger, reply.mentions);
+      }
 
       const ts = now();
       const ledger = ledgerOf(api.conversationId);
       // 群聊没被 @ 自由接话：每条气泡最多 FREE_SPEAK_MAX_SEGMENTS 段，超出以 tool 错误回模型压短重写；
-      // 这一步在 chargeSayRound 之前，被拒的尝试不占开口额度。被 @ / 私聊 / 无 trigger 的轮不钉上限
+      // 这一步在 chargeSayRound 之前，被拒的尝试不占开口额度。被 @ / 私聊 / 无 trigger 的轮不钉上限。
+      // 同时逐条推进临时 seenRecent，确保同次调用跨项复读也被 duplicate 拦截且报错序号指向全局下标。
       const maxSegments = isFreeSpeakRound(trigger, chatKey) ? FREE_SPEAK_MAX_SEGMENTS : undefined;
-      for (const bubble of bubbles) {
+      const seenRecent = [...ledger.recent];
+      for (const [index, bubble] of allBubbles.entries()) {
         const rejection = validateOutbound(
           { messages: [bubble] },
-          { limits, now: ts, recent: ledger.recent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
+          { limits, now: ts, recent: seenRecent, secrets: ledger.secrets, ...(maxSegments !== undefined ? { maxSegments } : {}) },
         );
-        if (rejection) throwSayRejection(deps.prompts.messages, rejection);
+        if (rejection) throwSayRejection(deps.prompts.messages, { ...rejection, index });
+        seenRecent.push({ text: bubble, at: ts });
       }
 
       const ammoId = String(args.ammoId ?? "").trim();
-      let outboundText = text;
+      let outboundText = fullText;
+      const firstReply = replies[0]!;
+      const firstQuoteArg = quoteArgs[0]!;
       const payloadBase = {
-        ...(mentions.length === 0 ? {} : { mentions }),
+        ...(firstReply.mentions.length === 0 ? {} : { mentions: firstReply.mentions }),
         at: ts,
         key: `${api.conversationId}:${api.callId}`,
       };
       // 旧弹药链恒 fail closed，沿用未去重的引用字段；常规路径的引用字段在开口计数后经同轮去重生成
       const ammoQuoteFields = {
-        quote: quoteArg.quote,
-        ...(quoteArg.quoteId !== undefined ? { quoteId: quoteArg.quoteId } : {}),
+        quote: firstQuoteArg.quote,
+        ...(firstQuoteArg.quoteId !== undefined ? { quoteId: firstQuoteArg.quoteId } : {}),
         ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
       };
 
       // 链接白名单（2026-11-05）：文本里出现的每个 http(s) 链接都必须是**本轮工具结果
-      // 里真的出现过**的那一条（video 卡片、bili_video 卡片、search 摘要、新闻成品…由
-      // 宿主在工具包装层机械登记）。这样「分享一个视频」就只是「推荐语 + 链接」两个普通
-      // 东西，不再需要 videoBvid 这种专用字段；同时模型编不出 URL，也无法把群友贴的链接
-      // 原样播出去——想转发别人的链接，得先用工具打开一遍拿回 canonical 链接。
-      const links = extractLinks(text);
+      // 里真的出现过**的那一条。
+      const links = extractLinks(fullText);
       const sharedBvids: string[] = [];
       if (links.length > 0) {
-        // pi-durable 合并提交时 LiveDoc.run.inputs 可能包含多个 submissionId；按全部 roundIds 并集查 seen-links
         const allowed = new Set<string>();
         const lookupIds = roundIds && roundIds.length > 0 ? roundIds : round !== undefined ? [round] : [];
         for (const id of lookupIds) {
@@ -154,9 +223,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         const viewed = viewedVideoOf(round);
         const denied = links.filter((url) => {
           if (allowed.has(url)) return false;
-          // 本轮实际看过的视频：链接写法（query / 尾斜杠 / m.bilibili.com）可能和工具结果
-          // 的 canonical 形不完全一致，按 BV 认——「看过的视频就能分享」是 video 的承诺，
-          // 不能被字符串比对漏掉（2026-11-05 主人反馈：看了却发不出来）。
           const bvid = bvidOfUrl(url);
           return bvid === undefined || !viewed.has(bvid);
         });
@@ -167,31 +233,20 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
           ));
         }
       }
-      // 已分享的视频记进去重表（bili_search 用它过滤重复推荐）：纯机械——本条消息里出现的
-      // BV 号就记一笔，**不要求带链接**。2026-11-05 修：此前只认 URL，模型退化成「只发
-      // BV 号」（见 findProvenanceLeak 的链接豁免）时就不进表，于是同一条视频会被发第二遍。
-      for (const bvid of text.match(/BV[0-9A-Za-z]{10}/g) ?? []) {
+      for (const bvid of fullText.match(/BV[0-9A-Za-z]{10}/g) ?? []) {
         if (!sharedBvids.includes(bvid)) sharedBvids.push(bvid);
       }
 
       // 旧外部弹药分享（E5，已停用兼容保留）：Schema 不再暴露 ammoId，分享门接线已摘除，
       // 这条链恒 fail closed（ammo_gate_closed）；全链在出口校验之后、开口计数之前——任何失败路径都不占额度。
-      // 额度 peek 先行：claim 成功后 chargeSayRound 才不会再抛 say_once（避免条目卡在 claimed）
       if (ammoId.length > 0) {
         peekSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
-        // 门与宵禁：fail closed——chatKey 拿不到 / 非 open 窗 / 门未开 / 深夜，一律拒不 claim
         const gate = chatKey === undefined ? undefined : ammoShareGateOf(chatKey);
         if (gate === undefined || !gate.open) {
           throw new Error(deps.prompts.messages["ammo_gate_closed"] ?? "ammo_gate_closed");
         }
         if (ammoCurfewAt(ts)) throw new Error(deps.prompts.messages["ammo_curfew"] ?? "ammo_curfew");
-        // claim 与入队同一事务（工具调用内多次 commit 不可靠，且 claim+outbox 原子性更优：
-        // 任一环失败整体回滚，不会出现条目已 claimed 而消息没入队的裂缝）：
-        // 惰性 TTL sweep + 本窗未消费 + available → URL 宿主从 doc 渲染前缀 →
-        // appendEntry + outbox push；所需字段在事务内拷成纯值——事务返回后 result.item
-        // 是已分离的 doc proxy，不能再读（amro_submit 同款教训：只读 status）
         let claimed: { id: string; bvid: string } | undefined;
-        // 取消围栏（与 enqueueOutbound 同款）：超时/宿主取消后不得晚提交 claim 与 outbox
         throwIfSayCancelled(context);
         const outcome = await api.commit(async (tx) => {
           throwIfSayCancelled(context);
@@ -199,7 +254,7 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
           const result = applyAmmoClaim(doc, ammoId, gate.windowId, ts);
           if (result.status !== "ok") return result;
           claimed = { id: result.item.id, bvid: result.item.bvid };
-          const finalText = prefixAmmoLink(ammoVideoUrlOf(result.item), stripOutboundLinks(text));
+          const finalText = prefixAmmoLink(ammoVideoUrlOf(result.item), stripOutboundLinks(fullText));
           const payload: OutboundPayload = { items: [finalText], ...payloadBase, ...ammoQuoteFields };
           await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
           const box = await tx.doc(OutboxDoc, api.conversationId);
@@ -216,48 +271,66 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (outcome.status === "window_used") {
           throw new Error(deps.prompts.messages["ammo_window_used"] ?? "ammo_window_used");
         }
-        outboundText = prefixAmmoLink(ammoVideoUrlOf(claimed!), stripOutboundLinks(text));
+        outboundText = prefixAmmoLink(ammoVideoUrlOf(claimed!), stripOutboundLinks(fullText));
         registerAmmoShare(payloadBase.key, { id: claimed!.id, windowId: gate.windowId });
         console.log(`[鱼缸] 弹药分享 claim ${claimed!.bvid} 窗 ${gate.windowId}`);
       }
 
       // 每轮硬上限（四个 say_* 共享）：校验通过才计数，被拒的尝试不消耗额度
-      chargeSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
+      chargeSayRound(convKey, round, deps.prompts.messages["say_once"] ?? "already said this round");
 
-      // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
-      const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
-        String(api.conversationId),
-        round,
-        quoteArg,
-        isQuoteForced(trigger),
-        trigger !== undefined,
-      );
-
+      const claimedTargets: string[] = [];
       if (ammoId.length === 0) {
-        const payloads: OutboundPayload[] = bubbles.map((bubble, idx) =>
-          idx === 0
-            ? { items: [bubble], ...payloadBase, ...quoteFields }
-            : { items: [bubble], at: ts, key: `${api.conversationId}:${api.callId}:${idx}`, quote: false },
-        );
+        const isSinglePayload = replies.length === 1 && replies[0]!.bubbles.length === 1;
+        const payloads: OutboundPayload[] = [];
+        for (let rIdx = 0; rIdx < replies.length; rIdx++) {
+          const reply = replies[rIdx]!;
+          const quoteArg = quoteArgs[rIdx]!;
+          // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
+          const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
+            convKey,
+            round,
+            quoteArg,
+            isQuoteForced(trigger),
+            trigger !== undefined,
+          );
+          if (claimedTarget !== undefined) claimedTargets.push(claimedTarget);
+          for (let bIdx = 0; bIdx < reply.bubbles.length; bIdx++) {
+            const bubble = reply.bubbles[bIdx]!;
+            const key = isSinglePayload
+              ? `${api.conversationId}:${api.callId}`
+              : `${api.conversationId}:${api.callId}:${rIdx}:${bIdx}`;
+            if (bIdx === 0) {
+              payloads.push({
+                items: [bubble],
+                ...(reply.mentions.length === 0 ? {} : { mentions: reply.mentions }),
+                at: ts,
+                key,
+                ...quoteFields,
+              });
+            } else {
+              payloads.push({ items: [bubble], at: ts, key, quote: false });
+            }
+          }
+        }
+
         try {
           if (sharedBvids.length === 0 && payloads.length === 1) {
-            // 普通单条路径走共享入队（ammo 路径已在上方事务里入队）
             await enqueueOutbound(api, payloads[0]!, context);
           } else {
-            // 多气泡拆条或分享过视频：全部入队（及视频池记账）同一次事务提交，任一环失败整体回滚
+            // 多气泡 / 多话题 / 分享过视频：全部入队（及视频池记账）同一次事务提交，任一环失败整体回滚
             throwIfSayCancelled(context);
             await api.commit(async (tx) => {
               throwIfSayCancelled(context);
               if (sharedBvids.length > 0) {
-                // 去重表按 chatKey 绑定（同群换人格也共享历史）
-                const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(String(api.conversationId)), api.conversationId));
+                const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(convKey), api.conversationId));
                 for (const bvid of sharedBvids) {
                   applyVideoPoolAdd(
                     pool,
                     {
                       bvid,
                       title: viewedVideoTitleOf(round, bvid),
-                      note: stripOutboundLinks(text),
+                      note: stripOutboundLinks(fullText),
                       topic: "自选",
                     },
                     ts,
@@ -273,20 +346,29 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
             throwIfSayCancelled(context);
           }
         } catch (error) {
-          releaseRoundQuoteClaim(String(api.conversationId), round, claimedTarget);
+          for (const target of claimedTargets) {
+            releaseRoundQuoteClaim(convKey, round, target);
+          }
           throw error;
         }
       }
 
-      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要与账本（共用同一时间戳以便同拍拆条聚合）。
-      // 子代理异步回执（subagent_result / dispatch_research）与 worker 汇报不属于日常聊天，不写入风格账本，
-      // 避免长篇科普把短句 / 极短 / 表情冷场计数顶爆；回放模式对齐 replayNow() 以与 roundNow 一致。
-      const sentBubbles = ammoId.length === 0 ? bubbles : [outboundText];
+      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要；按 reply 项带独立 replyGroup 写入账本。
+      // 子代理异步回执（subagent_result / dispatch_research）与 worker 汇报不属于日常聊天，不写入风格账本。
+      const sentBubbles = ammoId.length === 0 ? allBubbles : [outboundText];
       for (const bubble of sentBubbles) noteSayEnqueued(deps, round, bubble);
-      recordRoundQuoteSent(convKey, round, ammoId.length === 0 ? claimedTarget : undefined);
+      if (ammoId.length === 0) {
+        for (const target of claimedTargets) recordRoundQuoteSent(convKey, round, target);
+      }
       if (trigger?.kind !== "subagent_result" && trigger?.kind !== "worker") {
         const ledgerAt = isReplayModeAllowed() ? replayNow() : ts;
-        recordSent(api.conversationId, sentBubbles, ledgerAt);
+        if (ammoId.length === 0) {
+          for (let rIdx = 0; rIdx < replies.length; rIdx++) {
+            recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`);
+          }
+        } else {
+          recordSent(api.conversationId, [outboundText], ledgerAt, `${api.callId}:0`);
+        }
       }
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
     },

@@ -729,7 +729,7 @@ state.models.streamSimple = ((model: { provider: string; id: string }, streamCtx
     if (gate) await gate;
     const msg = hasToolResultThisTurn(messages)
       ? assistantMsg(model, [{ type: "text", text: "ok" }], "stop")
-      : assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { messages: ["收到"] } }], "toolUse");
+      : assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { replies: [{ messages: ["收到"] }] } }], "toolUse");
     stream.push({ type: "start", partial: msg });
     stream.push({ type: "done", reason: msg.stopReason, message: msg });
     stream.end(msg);

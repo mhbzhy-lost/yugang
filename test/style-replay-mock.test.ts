@@ -130,7 +130,7 @@ test("per-tool policy: mock returns pi-durable { output } without side effects; 
   assert.match(await callTool(parts, "look", { ref: "inbound/a.png" }), /离线回放 mock/);
   assert.match(mockToolResult("some_new_tool", {}, 9), /some_new_tool 已执行（离线回放 mock/);
 
-  await callTool(parts, "say_words", { messages: ["在忙呢"] });
+  await callTool(parts, "say_words", { replies: [{ messages: ["在忙呢"] }] });
   const spoken = queued.filter((q) => typeof (q as { items?: unknown }).items !== "undefined") as { items: string[] }[];
   assert.deepEqual(spoken.at(-1)?.items, ["在忙呢"]);
   await callTool(parts, "react", { emoji: "滑稽" });

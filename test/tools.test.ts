@@ -630,13 +630,13 @@ test("say_* 每轮硬上限 SAY_ROUND_LIMIT（6）次静默熔断：四工具任
     // 同一轮四个出口工具混合调用满 SAY_ROUND_LIMIT 次均落进 outbox，第 7 次以 say_once 拒绝，不 emit
     const texts = ["头一句", "", "第三句", "第四句", "第五句", "第六句"];
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["头一句"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["头一句"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("say_media", { media: "gen/a.png" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["第三句"] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["第四句"] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["第五句"] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["第六句"] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["第七句"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第三句"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第四句"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第五句"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第六句"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第七句"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("说完了"),
     ]);
     const settled = await (await root.submit({ type: "input", content: "说两句" }, ctx)).wait(ctx);
@@ -654,7 +654,7 @@ test("say_* 每轮硬上限 SAY_ROUND_LIMIT（6）次静默熔断：四工具任
 
     // 下一轮（新的一轮）恢复：上限按轮计，不株连。
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["新一轮"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["新一轮"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("嗯"),
     ]);
     await (await root.submit({ type: "input", content: "再说" }, ctx)).wait(ctx);

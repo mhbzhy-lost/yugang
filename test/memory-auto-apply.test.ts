@@ -155,7 +155,7 @@ test("auto_apply_end_to_end_private_auto_and_public_fail_closed: 端到端仅纯
 
     // 写入一条群友原话（用于 EXPIRE 逐字校验）与鱼的回复
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["记下了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["记下了"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (
@@ -259,7 +259,7 @@ test("auto_apply_toctou_deleted_target_falls_back_to_pending: 事务外窗口目
     }, ctx);
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["记下了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["记下了"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (
@@ -353,7 +353,7 @@ test("auto_apply_toctou_deleted_lore_fallback_keeps_kind: lore 更新目标被�
     }, ctx);
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["记下了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["记下了"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (

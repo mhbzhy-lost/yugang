@@ -296,7 +296,7 @@ const toolCall = (name: string, args: Record<string, unknown>) => [{ type: "tool
 /** 子代理 / Fork 的纯文本收尾（不经出口工具）。 */
 const say = (text: string) => [{ type: "text", text }] as unknown as AssistantMessage["content"];
 /** 主鱼开口：必须经 say_words 出口工具。 */
-const sayWords = (text: string) => toolCall("say_words", { messages: [text] });
+const sayWords = (text: string) => toolCall("say_words", { replies: [{ messages: [text] }] });
 
 function lastUserText(messages: unknown[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {

@@ -104,7 +104,7 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   if (messages.slice(lastUserIdx + 1).some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
   if (names.has("say_words")) {
     const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
-    return { tool: "say_words", args: { messages: [`IT bed 已收到：${summary}`] } };
+    return { tool: "say_words", args: { replies: [{ messages: [`IT bed 已收到：${summary}`] }] } };
   }
   return { text: "IT bed 已收到。" };
 }

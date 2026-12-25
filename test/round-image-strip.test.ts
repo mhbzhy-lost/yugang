@@ -100,7 +100,7 @@ test("当轮结算立刻剥离图片：本轮模型可见、下一轮零图片�
     faux.setResponses([
       (reqCtx) => {
         seenImagesPerCall.push(countImageBlocks(reqCtx.messages));
-        return fauxAssistantMessage([fauxToolCall("say_words", { messages: ["看到了"] })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["看到了"] }] })], { stopReason: "toolUse" });
       },
       (reqCtx) => {
         seenImagesPerCall.push(countImageBlocks(reqCtx.messages));
@@ -485,7 +485,7 @@ test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-r
     const r2Hint = "> 消息起始\n[m:2] 群友: [图片#1 inbound/b.png]\n> 消息结束\n\n[图片提示] 本轮消息中的图片已直接附在下面，勿用 look 重读。";
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["看到a了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["看到a了"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     const sub1 = await root.submit(
@@ -536,7 +536,7 @@ test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-r
     await toolWrite.wait(ctx);
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { messages: ["看到b了"] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["看到b了"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     const sub2 = await root.submit(

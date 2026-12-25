@@ -281,3 +281,73 @@ test("resolveDedupedRoundQuote / recordRoundQuoteSent：无轮标识或不会挂
   assert.equal(resolveDedupedRoundQuote(conv, "r1", { quote: true, quoteId: "9" }, false, true).claimedTarget, "9");
   assert.equal(resolveDedupedRoundQuote(conv, "r1", { quote: true, quoteId: "9" }, false, true).quote, false);
 });
+
+test("⑥ 多项 replies 在 commit 抛错或第 2 项校验被拒时全量释放引用占位且不提前入队", async () => {
+  const { toolsFor, prompts } = makeEnv();
+  const outbox: Seen[] = [];
+
+  // (a) commit 抛错：两条目标 101 / 102 的引用占位均须释放，重试仍各自保留引用
+  const convA = freshConv();
+  const a = toolsFor(freeTrigger());
+  const apiA = makeApi(convA, "r-multi-a", outbox, 1);
+  await assert.rejects(
+    () =>
+      a.words.execute(
+        {
+          replies: [
+            { messages: ["回复甲"], quoteMsgId: "101" },
+            { messages: ["回复乙"], quoteMsgId: "102" },
+          ],
+        } as never,
+        apiA,
+        CTX,
+      ),
+    /commit boom/,
+  );
+  assert.equal(outbox.length, 0);
+  await a.words.execute(
+    {
+      replies: [
+        { messages: ["重试甲"], quoteMsgId: "101" },
+        { messages: ["重试乙"], quoteMsgId: "102" },
+      ],
+    } as never,
+    apiA,
+    CTX,
+  );
+  assert.deepEqual(quoteOf(outbox[0]), { quote: true, quoteId: "101", quoteForce: false });
+  assert.deepEqual(quoteOf(outbox[1]), { quote: true, quoteId: "102", quoteForce: false });
+
+  // (b) 第 2 项 validateOutbound 被拒（撞历史重复）：第 1 项既不入队也不占 quotedTargets 与轮次额度
+  const convB = freshConv();
+  const b = toolsFor(freeTrigger());
+  recordSent(convB, ["历史说过的话"], 1);
+  const apiB = makeApi(convB, "r-multi-b", outbox);
+  await assert.rejects(
+    () =>
+      b.words.execute(
+        {
+          replies: [
+            { messages: ["第一项正常"], quoteMsgId: "101" },
+            { messages: ["历史说过的话"], quoteMsgId: "102" },
+          ],
+        } as never,
+        apiB,
+        CTX,
+      ),
+    (e: unknown) => e instanceof Error && e.message.includes(prompts.messages["duplicate"] ?? "duplicate"),
+  );
+  assert.equal(outbox.length, 2, "第 2 项校验失败时第 1 项绝不能提前入队");
+  await b.words.execute(
+    {
+      replies: [
+        { messages: ["重新回复甲"], quoteMsgId: "101" },
+        { messages: ["重新回复乙"], quoteMsgId: "102" },
+      ],
+    } as never,
+    apiB,
+    CTX,
+  );
+  assert.deepEqual(quoteOf(outbox[2]), { quote: true, quoteId: "101", quoteForce: false });
+  assert.deepEqual(quoteOf(outbox[3]), { quote: true, quoteId: "102", quoteForce: false });
+});

@@ -577,9 +577,9 @@ test("/new 真实 openFish 闭环：清空私聊上下文，工具面按私聊�
 
   const faux = fauxProvider({ provider: "test-faux" });
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("say_words", { messages: ["旧会话收到"] })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["旧会话收到"] }] })], { stopReason: "toolUse" }),
     fauxAssistantMessage("done"),
-    fauxAssistantMessage([fauxToolCall("say_words", { messages: ["新会话你好"] })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["新会话你好"] }] })], { stopReason: "toolUse" }),
     fauxAssistantMessage("done"),
   ]);
   const models = createModels();

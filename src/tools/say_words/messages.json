@@ -3,5 +3,7 @@
   "say_mention_bad": "主动@只能填纯数字 QQ 号（从上下文里的「昵称(QQ号)」抄），不能填昵称或 all",
   "say_mention_too_many": "一次最多@3个人，先挑最该应声的",
   "say_mention_members_missing": "拿不到这个群的成员名单，没法核实要@谁，这条别@",
-  "say_mention_not_member": "{{userIds}} 不在这个群里，号可能抄错了，先核准再@"
+  "say_mention_not_member": "{{userIds}} 不在这个群里，号可能抄错了，先核准再@",
+  "say_multi_reply_quote_required": "同一次 say_words 拆成多项 replies 回复不同话题时，每一项都必须填 quoteMsgId；如果只是同一话题拆气泡，放进同一项的 messages 数组即可",
+  "say_multi_reply_quote_duplicate": "多项 replies 不能指向同一条 quoteMsgId（{{id}}）；同一话题拆多条气泡请放进同一项的 messages 数组"
 }

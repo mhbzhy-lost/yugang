@@ -11,6 +11,8 @@ import { isSameImage, type ImageFingerprint } from "../media/image-fingerprint.t
 export interface LedgerEntry {
   text: string;
   at: number;
+  /** 同一次 say_words 同一项 reply 的拆条气泡共享同一分组键，用于区分真 burst 与跨话题各发 1 条。 */
+  replyGroup?: string;
 }
 
 export interface SentImageRecord {
@@ -89,9 +91,16 @@ export function matchRecentSentImage(
   return undefined;
 }
 
-export function recordSent(conversationId: string, texts: readonly string[], now: number): void {
+export function recordSent(
+  conversationId: string,
+  texts: readonly string[],
+  now: number,
+  replyGroup?: string,
+): void {
   const l = ledgerOf(conversationId);
-  for (const text of texts) l.recent.push({ text, at: now });
+  for (const text of texts) {
+    l.recent.push(replyGroup !== undefined ? { text, at: now, replyGroup } : { text, at: now });
+  }
   if (l.recent.length > 200) l.recent.splice(0, l.recent.length - 200);
 }
 

@@ -505,7 +505,7 @@ test("Review Focus #4：read / grep / bash 输出的 URL 绝不进入 seen-links
     const root = await open.harness.root(ctx, { agent: { model } });
     faux.setResponses([
       fauxAssistantMessage(
-        [fauxToolCall("say_words", { messages: ["点这里 https://untrusted.example/secret"] })],
+        [fauxToolCall("say_words", { replies: [{ messages: ["点这里 https://untrusted.example/secret"] }] })],
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage("done"),
