@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -19,6 +20,7 @@ import {
   renderMemeDryHint,
   renderPrivateMasterVoiceHint,
   renderRhythmHints,
+  renderStreakBrakeHint,
   renderStyleHint,
   renderWatchedVoiceHint,
   solvePrdStep,
@@ -981,6 +983,94 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
     renderRhythmHints([{ code: "style_hint_tiny" }], realMessages)[0],
     "本拍必须极短：若发言仅限 1–5 字，禁止造句。",
   );
+  // 拆条反向刹车：连续 ≥2 拍都拆发 ≥2 条气泡时直接产出 style_hint_single 并阻断 burst（tiny/short 仍优先于 single）
+  const twoBurstBeats = [
+    entry(longText, 90_000),
+    entry(longText, 85_000),
+    entry(longText, 20_000),
+    entry(longText, 15_000),
+  ];
+  assert.deepEqual(
+    detectRhythmHints(twoBurstBeats, NOW, { rng: () => 0, targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+    "连续 2 拍拆发 >=2 条应触发 style_hint_single 并阻断 burst",
+  );
+  assert.deepEqual(
+    detectRhythmHints(twoBurstBeats, NOW, { rng: () => 0, targets: { tinyRatio: 0.07, multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_tiny" }],
+    "tiny 优先级高于 style_hint_single",
+  );
+  assert.deepEqual(
+    detectRhythmHints(twoBurstBeats, NOW, { rng: () => 0, targets: { shortRatio: 0.25, multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_short" }],
+    "short 优先级高于 style_hint_single",
+  );
+  assert.equal(
+    renderRhythmHints([{ code: "style_hint_single" }], realMessages)[0],
+    "本拍只发 1 条完整气泡，禁止拆成多条。",
+  );
+
+  // 招牌词归零轻拉回：signatureRatio >= 0.25 且连续 6 拍零命中触发 style_hint_signature_dry
+  const sixPlainBeats = Array.from({ length: 6 }, (_, i) => entry(longText, 60_000 * (6 - i)));
+  assert.deepEqual(
+    detectRhythmHints(sixPlainBeats, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { signatureRatio: 0.25 },
+    }),
+    [{ code: "style_hint_signature_dry" }],
+  );
+  // 不满 6 拍 / signatureRatio < 0.25 / allow 为空 均不触发
+  assert.deepEqual(
+    detectRhythmHints(sixPlainBeats.slice(1), NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { signatureRatio: 0.25 },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    detectRhythmHints(sixPlainBeats, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 1,
+      targets: { signatureRatio: 0.2 },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    detectRhythmHints(sixPlainBeats, NOW, {
+      allowSignatureTokens: [],
+      rng: () => 1,
+      targets: { signatureRatio: 0.25 },
+    }),
+    [],
+  );
+  // 与 tiny/short 互斥
+  assert.deepEqual(
+    detectRhythmHints(sixPlainBeats, NOW, {
+      allowSignatureTokens: allow,
+      rng: () => 0,
+      targets: { tinyRatio: 0.07, signatureRatio: 0.25 },
+    }),
+    [{ code: "style_hint_tiny" }],
+  );
+  assert.equal(
+    renderRhythmHints([{ code: "style_hint_signature_dry" }], realMessages)[0],
+    "最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻。",
+  );
+
+  // 连说软刹 renderStreakBrakeHint：<2 返回 undefined，>=2 渲染 count
+  assert.equal(renderStreakBrakeHint(0, realMessages), undefined);
+  assert.equal(renderStreakBrakeHint(1, realMessages), undefined);
+  assert.equal(
+    renderStreakBrakeHint(3, realMessages),
+    "你已连续插话 3 拍，本拍除非有人直接叫你或紧接你刚才的话茬，优先输出 [潜水] 留白。",
+  );
+
+  // 接线守卫：rounds.ts 仅在自由拍（!burst.mustAnswer 与 submitShardRound）注入连说软刹，@ 必答轮绝不注入
+  const roundsSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
+  assert.equal((roundsSrc.match(/renderStreakBrakeHint\(/g) ?? []).length, 2, "flushBurst 自由拍与 submitShardRound 两处");
+  assert.match(roundsSrc, /!burst\.mustAnswer[\s\S]{0,120}renderStreakBrakeHint\(/, "flushBurst 必须仅在 !burst.mustAnswer 时注入连说刹车");
 
   // 互斥与共存：tiny/short 触发时绝不同时禁招牌词；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
   const twoSigLong = [entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)];

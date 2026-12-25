@@ -27,7 +27,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
-import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
+import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStreakBrakeHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
 import { personaSignatureTokensOf, personaStyleProfileOf, personaTinyTokensOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
@@ -1379,6 +1379,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
       for (const line of rhythmLines) hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
+      if (isGroupChatKey(anchor.chatKey) && !burst.mustAnswer) {
+        const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(anchor.chatKey).consecutiveSpeaks, fish.prompts.messages);
+        hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+      }
       const styleTail = appendExpressionHints(
         anchor.chatKey,
         convId,
@@ -1621,6 +1625,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
       for (const line of rhythmLines) hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
+      if (isGroupChatKey(chatKey)) {
+        const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages);
+        hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+      }
       const mergedGuidance = appendExpressionHints(
         chatKey,
         convId,

@@ -478,9 +478,11 @@ export function renderMemeDryHint(messages: StyleHintMessages): string | undefin
 
 export type StyleRhythmHintCode =
   | "style_hint_signature"
+  | "style_hint_signature_dry"
   | "style_hint_tiny"
   | "style_hint_short"
-  | "style_hint_burst";
+  | "style_hint_burst"
+  | "style_hint_single";
 
 export interface StyleRhythmHint {
   readonly code: StyleRhythmHintCode;
@@ -568,11 +570,12 @@ export function detectRhythmHints(
   const kTiny = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_TINY_MAX_CODEPOINTS));
   const kShort = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_SHORT_MAX_CODEPOINTS));
   const kBurst = countSinceLastHit(beats, (beat) => beat.length >= 2);
-  // 稀有度优先级：tiny > short > burst。
+  const consecutiveBurst = beats.length >= 2 && beats[0]!.length >= 2 && beats[1]!.length >= 2;
+  // 稀有度优先级：tiny > short > single（连拆 2 拍反向刹车，阻断 burst）> burst。
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
     ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
     ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
-    ["style_hint_burst", pityWithCooldown(targets.multiMsgRatio, kBurst)],
+    ...(consecutiveBurst ? [] : ([["style_hint_burst", pityWithCooldown(targets.multiMsgRatio, kBurst)]] as const)),
   ];
   let rhythmHint: StyleRhythmHint | undefined;
   for (const [code, prob] of pools) {
@@ -581,9 +584,13 @@ export function detectRhythmHints(
       break;
     }
   }
+  if (rhythmHint === undefined && consecutiveBurst) {
+    rhythmHint = { code: "style_hint_single" };
+  }
 
   const hints: StyleRhythmHint[] = [];
   const blocksSignature = rhythmHint?.code === "style_hint_tiny" || rhythmHint?.code === "style_hint_short";
+  let emittedSignatureSuppress = false;
   if (!blocksSignature && allow.length > 0 && beats.length >= 2) {
     const sampleBeats = beats.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
     const beatTokenLists = sampleBeats.map((beat) => {
@@ -610,9 +617,25 @@ export function detectRhythmHints(
         const repeated = hit0.filter((token) => set1.has(token));
         if (repeated.length > 0) {
           hints.push({ code: "style_hint_signature", tokens: repeated });
+          emittedSignatureSuppress = true;
         } else if (beatTokenLists.length >= 3 && beatTokenLists[2]!.length > 0) {
           hints.push({ code: "style_hint_signature", tokens: hit0 });
+          emittedSignatureSuppress = true;
         }
+      }
+    }
+    if (
+      !emittedSignatureSuppress
+      && targets.signatureRatio !== undefined
+      && targets.signatureRatio >= 0.25
+      && beats.length >= 6
+    ) {
+      const kSig = countSinceLastHit(
+        beats,
+        (beat) => beat.some((entry) => matchedSignatureTokens(entry.text, allow).length > 0),
+      );
+      if (kSig >= 6) {
+        hints.push({ code: "style_hint_signature_dry" });
       }
     }
   }
@@ -655,9 +678,26 @@ export function renderRhythmHints(
         if (line) lines.push(line);
         break;
       }
+      case "style_hint_single": {
+        const line = messages["style_hint_single"];
+        if (line) lines.push(line);
+        break;
+      }
+      case "style_hint_signature_dry": {
+        const line = messages["style_hint_signature_dry"];
+        if (line) lines.push(line);
+        break;
+      }
     }
   }
   return lines;
+}
+
+/** 自由拍连说软刹：连续插话 ≥ 2 拍时提醒本拍优先 [潜水] 留白；< 2 拍返回 undefined。 */
+export function renderStreakBrakeHint(consecutiveSpeaks: number, messages: StyleHintMessages): string | undefined {
+  if (consecutiveSpeaks < 2) return undefined;
+  const tpl = messages["style_hint_streak_brake"];
+  return tpl ? renderTemplate(tpl, { count: String(consecutiveSpeaks) }) : undefined;
 }
 
 /** [特别关注] 语音提醒的触发概率（10%）：与 [主人] 语音提醒同一套概率尾注机制，同拍只掷一次骰子。 */
