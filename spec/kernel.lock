@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "algorithm": "sha256",
+  "files": {
+    "referee/kernel/contracts.mjs": "1658850ec8b780866e641fb11a26608eaf1ce7b586561b686509e5ad2be4ff61",
+    "referee/kernel/distiller.mjs": "cb22c0a707f742cd261dbdb4198347a4a6f599293ddbb270faa2a6c66339e224",
+    "referee/kernel/guard.mjs": "90ac486b3c2c323040fd92d5fa5732a4f673d0a7e44a66bef0578da5c83160c0",
+    "referee/kernel/kernel_lock.mjs": "e1d1eb5582e2d0ced2c1fda3b53769b20150fda2730149370e2c0feb93dbec53",
+    "referee/kernel/scheduler.mjs": "d8595fb16ea057578d9c0bebbf8c802b2b7dbbb01d9b18b6623dbe4756853da7",
+    "referee/kernel/strip_lexer.mjs": "a423a6f974cf5c61bb9425ddac4f27e563ffb824a1f8dfa88f14aa6a6ab62fe4",
+    "referee/kernel/telemetry.mjs": "6583a24f09cc609e5e221de0ddfa4c723a54dd8793eff8607a4d8bea54348c24"
+  }
+}

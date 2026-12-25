@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "id": "greeting-basic",
+      "input": { "name": "Alice", "nowIso": "2026-12-25T00:00:00.000Z" },
+      "expected": "Hello, Alice! (2026-12-25T00:00:00.000Z)"
+    },
+    {
+      "id": "greeting-trim",
+      "input": { "name": "  Bob  ", "nowIso": "2026-12-25T12:30:00.000Z" },
+      "expected": "Hello, Bob! (2026-12-25T12:30:00.000Z)"
+    },
+    {
+      "id": "greeting-fallback",
+      "input": { "name": "   ", "nowIso": "2026-12-25T23:59:59.000Z" },
+      "expected": "Hello, World! (2026-12-25T23:59:59.000Z)"
+    }
+  ]
+}

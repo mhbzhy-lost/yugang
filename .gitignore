@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.harness/logs/
+.harness/cache/
+.harness/metrics.jsonl
+.env

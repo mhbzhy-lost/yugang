@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "init-scaffold",
+      "title": "Bootstrap Yugang Clean-Room with node-referee harness",
+      "status": "passing"
+    }
+  ]
+}

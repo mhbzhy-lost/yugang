@@ -1,0 +1,26 @@
+{
+  "name": "yugang-clean",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Yugang Clean-Room",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "doctor": "./bin/doctor",
+    "verify:fast": "./bin/verify-fast",
+    "verify:gate": "./bin/verify-gate",
+    "verify:harness": "./bin/verify-harness",
+    "calibrate": "./bin/calibrate",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src tests vitest.config.ts",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "1.9.4",
+    "@types/node": "22.13.10",
+    "typescript": "5.7.3",
+    "vitest": "3.0.9"
+  }
+}
