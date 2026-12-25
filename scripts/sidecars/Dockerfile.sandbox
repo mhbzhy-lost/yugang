@@ -1,0 +1,23 @@
+FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+
+ENV TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    PORT=8090 \
+    SANDBOX_WORK_ROOT=/sandbox
+
+RUN groupadd -g 501 sidecar \
+ && useradd -u 501 -g 501 -m -s /usr/sbin/nologin sidecar \
+ && mkdir -p /app /sandbox /run/sandbox \
+ && chown 501:501 /app /sandbox /run/sandbox
+
+WORKDIR /app
+COPY scripts/sidecars/sandbox_server.mjs /app/sandbox_server.mjs
+RUN chown 501:501 /app/sandbox_server.mjs
+
+USER 501:501
+EXPOSE 8090
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+CMD ["node", "/app/sandbox_server.mjs"]
