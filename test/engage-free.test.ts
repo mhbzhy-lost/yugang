@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
+import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_INCOMPLETE_SETTLE_MS, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
 import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -200,6 +200,74 @@ test("拍末尾静默防硬切：settleMs=0 禁用顺延；注入 settleMs / max
   assert.equal(firedAt, 65, "注入的硬上限生效：60s + 5s 准时出拍");
   assert.equal(capped.submits.length, 1);
   capped.stop();
+});
+
+test("拍末尾静默防硬切：15s 短拍解耦 baseFreeMs/3，常规句尾(含左括号)静默满 8s 出拍", () => {
+  assert.equal(FREE_BEAT_INCOMPLETE_SETTLE_MS, 14_000);
+  const r = rig({ config: { freeSeconds: 15, freeBrowsePerHour: 0, freeBatchMax: 50 } });
+  r.engage.collectShard(GROUP, shardItem(1)); // t=0 建相位：拍边界 t=15
+  r.clock.advance(13_000); // t=13
+  r.engage.collectShard(GROUP, { ...shardItem(2), text: "正常一句（" });
+  r.clock.advance(7_000); // t=20：静默 7s < 8s → 仍顺延（不再被 15/3=5s 砍短）
+  assert.equal(r.submits.length, 0, "15s 短拍静默未满 8s 不得出拍");
+  r.clock.advance(1_000); // t=21：静默满 8s → 出拍
+  assert.equal(r.submits.length, 1);
+  assert.deepEqual(r.submits[0]?.items.map((m) => m.arrivalSeq), [1, 2]);
+  r.stop();
+});
+
+test("拍末尾静默防硬切：15s 短拍末条未完待续顺延至 14s，中途补完则回落 8s", () => {
+  // 未补完：延到静默满 14s 出拍
+  const wait = rig({ config: { freeSeconds: 15, freeBrowsePerHour: 0, freeBatchMax: 50 } });
+  wait.engage.collectShard(GROUP, shardItem(1)); // t=0
+  wait.clock.advance(13_000); // t=13
+  wait.engage.collectShard(GROUP, { ...shardItem(2), text: "我跟你们说" });
+  wait.clock.advance(13_000); // t=26：静默 13s < 14s → 仍顺延
+  assert.equal(wait.submits.length, 0, "未完待续静默未满 14s 不得出拍");
+  wait.clock.advance(1_000); // t=27：静默满 14s → 出拍
+  assert.equal(wait.submits.length, 1);
+  wait.stop();
+
+  // 中途补完：t=19 补常规句，回落按 8s 静默于 t=27 出拍
+  const resume = rig({ config: { freeSeconds: 15, freeBrowsePerHour: 0, freeBatchMax: 50 } });
+  resume.engage.collectShard(GROUP, shardItem(1)); // t=0
+  resume.clock.advance(13_000); // t=13
+  resume.engage.collectShard(GROUP, { ...shardItem(2), text: "我跟你们说" });
+  resume.clock.advance(6_000); // t=19：补完
+  resume.engage.collectShard(GROUP, { ...shardItem(3), text: "刚才踩坑了" });
+  resume.clock.advance(7_000); // t=26：静默 7s < 8s → 顺延
+  assert.equal(resume.submits.length, 0);
+  resume.clock.advance(1_000); // t=27：静默满 8s → 出拍
+  assert.equal(resume.submits.length, 1);
+  assert.deepEqual(resume.submits[0]?.items.map((m) => m.arrivalSeq), [1, 2, 3]);
+  resume.stop();
+});
+
+test("拍末尾静默防硬切：15s 短拍热聊持续发未完消息在 15s + 15s 硬上限准时出拍不饿死", () => {
+  const r = rig({ config: { freeSeconds: 15, freeBrowsePerHour: 0, freeBatchMax: 50 } });
+  let seq = 0;
+  r.engage.collectShard(GROUP, { ...shardItem((seq += 1)), text: "然后" }); // t=0 建相位：拍边界 t=15，硬上限 t=30
+  let firedAt: number | undefined;
+  for (let t = 1; t <= 33; t += 1) {
+    r.clock.advance(1_000);
+    if (r.submits.length === 1 && firedAt === undefined) firedAt = t;
+    if (t % 3 === 0) r.engage.collectShard(GROUP, { ...shardItem((seq += 1)), text: "然后" });
+  }
+  assert.equal(r.submits.length, 1);
+  assert.equal(firedAt, 30, "15s 短拍持续热聊必须在 15s + 15s 硬上限准时出拍");
+  r.stop();
+});
+
+test("拍末尾静默防硬切：maxSettleDelayMs 较小不反向压短未完待续尾窗，仅在拍后硬上限截断", () => {
+  const r = rig({ maxSettleDelayMs: 5_000 });
+  r.engage.collectShard(GROUP, shardItem(1)); // t=0 建相位：拍边界 t=60，硬上限 t=65
+  r.clock.advance(58_000); // t=58
+  r.engage.collectShard(GROUP, { ...shardItem(2), text: "但是" });
+  r.clock.advance(6_000); // t=64：拍后 4s < 5s（静默 6s > 5s，但未完待续尾窗 14s 未被压短）
+  assert.equal(r.submits.length, 0, "maxSettleDelayMs=5s 不得反向压短未完待续尾窗导致 t=63 提前切拍");
+  r.clock.advance(1_000); // t=65：触达拍后 5s 硬上限 → 出拍
+  assert.equal(r.submits.length, 1);
+  r.stop();
 });
 
 test("宵禁拍：有消息也不提交，消息保留到白天第一拍（2026-11-06 合并语义）", () => {

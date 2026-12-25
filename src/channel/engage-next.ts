@@ -31,10 +31,11 @@
  * 相位与收集器都只活在内存里：重启丢弃在途拍（宁少说一句，不补陈年旧话），
  * stop 清掉全部并留日志。
  *
- * 拍末尾静默防硬切（2026-12-21）：满 freeSeconds 准备出拍时，若收集器里最近 FREE_BEAT_SETTLE_MS（缺省 8 秒，受拍长 / 3
- * 封顶）内刚收到消息，本 tick 顺延不切拍（唯一不推进 lastBeatAt 的早退路径），等静默满 settleMs 再切，把「先发图、几秒后
- * 补配文」或连发拆句留在同一拍；自满拍起顺延触达 FREE_BEAT_MAX_SETTLE_DELAY_MS（缺省 20 秒，受拍长封顶）硬上限即准时
- * 出拍，热聊持续来消息也不会饿死。判据只用状态机 now() 记的 lastCollectAt，绝不读 message.at。
+ * 拍末尾静默防硬切（2026-12-21 / 2026-12-25 解耦短拍尾窗）：满 freeSeconds 准备出拍时，若收集器里最近 settleMs 内
+ * 刚收到消息，本 tick 顺延不切拍（唯一不推进 lastBeatAt 的早退路径）；普通尾窗取 min(FREE_BEAT_SETTLE_MS, floor(拍长 * 0.6))，
+ * 末条命中 isLikelyIncompleteMessage 时自适应顺延至 max(baseSettleMs, FREE_BEAT_INCOMPLETE_SETTLE_MS)；
+ * 自满拍起顺延触达 FREE_BEAT_MAX_SETTLE_DELAY_MS（缺省受拍长封顶）硬上限即准时出拍，热聊持续来消息也不会饿死。
+ * 判据只用状态机 now() 记的 lastCollectAt，绝不读 message.at。
  *
  * 平台无关（src/channel/）：群白名单经 engageGroupsIncludes 按 parseChatAddress 解析，
  * `qq:group:123` 与 `wechat:group:room1@chatroom` 同样识别，userId 接受 string | number。
@@ -42,6 +43,7 @@
 import { createHash } from "node:crypto";
 import { parseChatAddress, type PlatformId } from "./address.ts";
 import { isCurfewAt } from "./curfew.ts";
+import { isLikelyIncompleteMessage } from "./incomplete-turn.ts";
 import { VIDEO_TOPICS } from "../external/video-browse.ts";
 import type { BypassPayload, QuotedMessage } from "./types.ts";
 
@@ -53,8 +55,10 @@ export const DEFAULT_FREE_BROWSE_PER_HOUR = 1;
 export const FREE_BROWSE_QUIET_MS = 12 * 60_000;
 /** 单次 tick 可累计的静默时长上限（毫秒）：封顶休眠跳跃 / 解忙首 tick 的时钟步进。 */
 const MAX_TICK_DT_MS = 10_000;
-/** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍（缺省受拍长 / 3 封顶）。 */
+/** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍（缺省受 floor(拍长 * 0.6) 封顶）。 */
 export const FREE_BEAT_SETTLE_MS = 8_000;
+/** 末条明显话没说完时的自适应静默阈值（毫秒）：在基础尾窗之上至少等到该时长，仍受右侧 maxDelayMs 硬上限兜底。 */
+export const FREE_BEAT_INCOMPLETE_SETTLE_MS = 14_000;
 /** 顺延硬上限（毫秒）：自满拍起最多顺延这么久，热聊里持续来消息也必须准时出拍不饿死（缺省受拍长封顶）。 */
 export const FREE_BEAT_MAX_SETTLE_DELAY_MS = 20_000;
 
@@ -146,7 +150,8 @@ export interface EngageNextDeps {
   /** 拍长覆盖（毫秒）；缺省每 tick 现读 config().freeSeconds（缺省 60 秒）。留参数只为验证时注入。 */
   freeMs?: number;
   /** 拍末尾静默防硬切的静默阈值（毫秒）：满拍时收集器里最近这段时间内刚收到消息就顺延等静默再切拍；
-   *  缺省 min(FREE_BEAT_SETTLE_MS, 拍长 / 3)，传 0 即禁用顺延。留参数只为验证时注入。 */
+   *  缺省普通消息 min(FREE_BEAT_SETTLE_MS, floor(拍长 * 0.6))，未完待续消息 max(baseSettleMs, FREE_BEAT_INCOMPLETE_SETTLE_MS)；
+   *  传 0 即禁用顺延。留参数只为验证时注入。 */
   settleMs?: number;
   /** 顺延硬上限（毫秒）：自满拍起最多顺延这么久，触达即准时出拍；缺省 min(FREE_BEAT_MAX_SETTLE_DELAY_MS, 拍长)。留参数只为验证时注入。 */
   maxSettleDelayMs?: number;
@@ -350,14 +355,24 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
    *    超限丢弃条数留日志。
    *  返回 true 表示本拍刚提交了消息拍（调用方跳过本 tick 的静默累计，避免同 tick 累计或提前消耗随机数）。 */
   /** 拍末尾静默防硬切判定（仅在满拍且能出拍时调用）：收集器非空、最近一次收消息距今不足 settleMs、且自满拍起顺延不足
-   *  maxDelayMs——硬上限优先于静默阈值（settleMs 配得再大也按时出拍）。两者缺省分别受拍长 / 3 与拍长封顶。 */
+   *  maxDelayMs——硬上限优先于静默阈值（不反向压短 settleMs，仅由右侧独立兜底）。 */
   const shouldSettleBeat = (state: GroupPhase, at: number, baseFreeMs: number): boolean => {
     const lastCollectAt = state.lastCollectAt;
     const lastBeatAt = state.lastBeatAt;
     if (lastCollectAt === undefined || lastBeatAt === undefined) return false;
-    if ((state.shard?.messages.length ?? 0) === 0) return false;
-    const settleMs = deps.settleMs ?? Math.min(FREE_BEAT_SETTLE_MS, Math.floor(baseFreeMs / 3));
+    const messages = state.shard?.messages;
+    if (!messages || messages.length === 0) return false;
     const maxDelayMs = deps.maxSettleDelayMs ?? Math.min(FREE_BEAT_MAX_SETTLE_DELAY_MS, baseFreeMs);
+    let settleMs: number;
+    if (deps.settleMs !== undefined) {
+      settleMs = deps.settleMs;
+    } else {
+      const lastText = messages[messages.length - 1]?.text ?? "";
+      const baseSettleMs = Math.min(FREE_BEAT_SETTLE_MS, Math.floor(baseFreeMs * 0.6));
+      settleMs = isLikelyIncompleteMessage(lastText)
+        ? Math.max(baseSettleMs, FREE_BEAT_INCOMPLETE_SETTLE_MS)
+        : baseSettleMs;
+    }
     return at - lastCollectAt < settleMs && at - (lastBeatAt + baseFreeMs) < maxDelayMs;
   };
 
