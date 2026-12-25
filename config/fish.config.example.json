@@ -1,0 +1,130 @@
+{
+  "engage": {
+    "freeSeconds": 60,
+    "freeBrowsePerHour": 1,
+    "freeBatchMax": 50,
+    "byGroup": {
+      "123456789": {
+        "freeSeconds": 1200,
+        "freeBatchMax": 20,
+        "answerContextSize": 20,
+        "answerSenderHistorySize": 5
+      }
+    }
+  },
+  "sendPacingSeconds": 6,
+  "video": {
+    "browseMaxViewsPerRound": 5,
+    "dailyBudget": 60,
+    "audioEnabled": true,
+    "audioMaxSeconds": 180
+  },
+  "news": {
+    "at": "10:30",
+    "targetGroup": "",
+    "topics": [
+      {
+        "name": "AI",
+        "sources": ["github", "36kr", "ithome", "sspai", "geekpark"],
+        "prioritySources": ["github"],
+        "keywords": ["AI", "人工智能", "大模型", "机器学习", "AIGC"],
+        "exclude": ["财报", "IPO", "股价", "融资", "估值"],
+        "maxOutput": 4
+      },
+      {
+        "name": "科技数码",
+        "sources": ["dgtle", "ifanr", "ithome", "sspai", "geekpark", "36kr"],
+        "keywords": ["科技", "数码", "手机", "芯片", "发布会"],
+        "exclude": [],
+        "maxOutput": 2
+      },
+      {
+        "name": "时政",
+        "sources": ["thepaper", "qq_news", "sina_news"],
+        "keywords": ["时政", "国内", "国际", "外交", "政策"],
+        "exclude": [],
+        "maxOutput": 2
+      },
+      {
+        "name": "军事",
+        "sources": ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"],
+        "keywords": ["军事", "国防", "军演", "战机", "军舰"],
+        "exclude": [],
+        "maxOutput": 2
+      },
+      {
+        "name": "趣闻二次元",
+        "sources": ["bilibili_hot", "acfun", "ngabbs", "yystv", "miyoushe", "genshin", "starrail", "honkai", "weibo_hot"],
+        "keywords": ["二次元", "动漫", "新番", "番剧", "漫画", "轻小说", "cos", "cosplay", "漫展", "手办", "二游", "原神", "星穹铁道", "崩坏", "明日方舟", "终末地", "绝区零", "鸣潮", "碧蓝档案", "蔚蓝档案", "热梗", "游戏", "趣闻"],
+        "exclude": ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"],
+        "maxOutput": 2
+      }
+    ],
+    "perTopicInput": 20,
+    "perTopicOutput": 5
+  },
+  "thinking": false,
+  "compact": {
+    "maxTokens": 100000,
+    "byModel": {
+      "cliproxyapi-claude": 90000
+    }
+  },
+  "memeCooldownMinutes": 8,
+  "voices": {
+    "爱莉希雅": {
+      "engine": "qwen-tts",
+      "url": "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+      "model": "qwen-audio-3.0-tts-plus",
+      "voice": "qwen-audio-3.0-tts-plus-elysia30s-xxxxxxxx",
+      "provider": "qwen-token-plan-cn",
+      "language": "zh",
+      "speed": 1.08
+    }
+  },
+  "toolTimeoutSeconds": 30,
+  "gifAutoCollect": false,
+  "drawEnabled": true,
+  "drawMainBackend": "anima3.8b-wan",
+  "uncensoredModels": [],
+  "drawRemote": {
+    "enabled": true,
+    "provider": "qwen",
+    "models": {
+      "gpt": "gpt-image-2.6-flare",
+      "wan": "wan2.7-image",
+      "qwen": "qwen-image-3.0-pro",
+      "gemini": "gemini-3.1-flash-image"
+    }
+  },
+  "slang": {
+    "enabled": true,
+    "syncSlots": ["03:30"],
+    "hotlistSources": ["weibo_hot", "baidu_hot", "zhihu_hot", "bili_hot"],
+    "maxMissPerSync": 20
+  },
+  "asr": {
+    "enabled": true,
+    "maxSeconds": 60
+  },
+  "screenshot": {
+    "enabled": true,
+    "maxMessages": 12,
+    "cooldownSeconds": 30,
+    "defaultTheme": "light"
+  },
+  "coding": {
+    "enabled": true,
+    "cooldownSeconds": 30,
+    "idleResetMinutes": 30,
+    "defaultTheme": "dark"
+  },
+  "chatDraw": {
+    "enabledChats": [],
+    "allowedGroups": []
+  },
+  "browserEnabled": false,
+  "browserMaxSteps": 12,
+  "browserMaxPerRound": 2,
+  "privateWhitelist": []
+}

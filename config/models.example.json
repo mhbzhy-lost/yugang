@@ -1,0 +1,352 @@
+{
+  "models": {
+    "main": {
+      "provider": "zai-coding-cn",
+      "model": "glm-5.3-flash"
+    },
+    "vision": {
+      "provider": "zai-coding-cn",
+      "model": "glm-5.3-flash"
+    },
+    "vision_fallback": {
+      "provider": "cliproxyapi-codex",
+      "model": "gpt-5.4"
+    },
+    "browser": {
+      "provider": "zai-coding-cn",
+      "model": "glm-5.3-flash"
+    },
+    "coding": {
+      "provider": "zai-coding-cn",
+      "model": "glm-5.3-flash"
+    },
+    "fallbacks": {
+      "main": [
+        {
+          "provider": "deepseek",
+          "model": "deepseek-flash"
+        }
+      ]
+    },
+    "byGroup": {
+      "private": {
+        "main": {
+          "provider": "zai-coding-cn",
+          "model": "glm-5.3-flash"
+        }
+      }
+    },
+    "image": {
+      "provider": "cliproxyapi-codex",
+      "model": "gpt-image-2.6-flare"
+    },
+    "embedding": {
+      "provider": "dashscope",
+      "model": "text-embedding-v4",
+      "dimensions": 512
+    },
+    "asr": {
+      "provider": "qwen-token-plan-cn",
+      "model": "qwen-audio-3.0-asr-flash",
+      "language": "zh",
+      "enableItn": true
+    }
+  },
+  "providers": {
+    "deepseek": {
+      "api": "openai-completions",
+      "baseUrl": "https://api.deepseek.com",
+      "compat": {
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.006,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1000000,
+          "maxTokens": 384000,
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": true,
+            "thinkingFormat": "deepseek",
+            "supportsStrictMode": true
+          },
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "max": "max"
+          }
+        }
+      ]
+    },
+    "zai-coding-cn": {
+      "api": "openai-completions",
+      "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "compat": {
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "contextWindow": 1000000,
+          "cost": {
+            "cacheRead": 0.03,
+            "cacheWrite": 0,
+            "input": 0.15,
+            "output": 0.5
+          },
+          "id": "glm-5.3-flash",
+          "input": [
+            "text",
+            "image"
+          ],
+          "maxTokens": 131072,
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "high": null,
+            "low": null,
+            "max": null,
+            "medium": null,
+            "minimal": null,
+            "off": null,
+            "xhigh": null
+          },
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "thinkingFormat": "zai",
+            "supportsStrictMode": true,
+            "zaiToolStream": true
+          }
+        }
+      ]
+    },
+    "qoder-pool": {
+      "api": "openai-completions",
+      "baseUrl": "http://classi.jini.zeroling.com:8080/qoder/v1",
+      "compat": {
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "contextWindow": 1000000,
+          "cost": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 0,
+            "output": 0
+          },
+          "id": "DeepSeek-Flash",
+          "input": [
+            "text",
+            "image"
+          ],
+          "maxTokens": 32000,
+          "name": "DeepSeek-Flash",
+          "reasoning": true,
+          "samplingParams": {
+            "context_length": 1000000,
+            "model": "dfmodel"
+          },
+          "thinkingLevelMap": {
+            "high": "high",
+            "low": "low",
+            "max": "max",
+            "medium": null,
+            "minimal": null,
+            "off": "none",
+            "xhigh": "max"
+          }
+        }
+      ]
+    },
+    "cliproxyapi-codex": {
+      "api": "openai-responses",
+      "baseUrl": "http://cliproxyapi:8317/v1",
+      "models": [
+        {
+          "id": "gpt-5.4",
+          "name": "GPT-5.4 (via CLIProxyAPI)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 272000,
+          "maxTokens": 128000
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "name": "GPT-5.3 Codex (via CLIProxyAPI)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 272000,
+          "maxTokens": 128000
+        }
+      ]
+    },
+    "cliproxyapi-claude": {
+      "api": "anthropic-messages",
+      "baseUrl": "http://cliproxyapi:8317",
+      "models": [
+        {
+          "id": "claude-sonnet-4-5",
+          "name": "Claude Sonnet 4.5 (via CLIProxyAPI)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 200000,
+          "maxTokens": 64000
+        },
+        {
+          "id": "claude-opus-4-6",
+          "name": "Claude Opus 4.6 (via CLIProxyAPI)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 200000,
+          "maxTokens": 64000
+        }
+      ]
+    },
+    "cliproxyapi-gemini": {
+      "api": "google-generative-ai",
+      "baseUrl": "http://cliproxyapi:8317/v1beta",
+      "models": [
+        {
+          "id": "gemini-2.5-pro",
+          "name": "Gemini 2.5 Pro (via CLIProxyAPI)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1048576,
+          "maxTokens": 65536
+        },
+        {
+          "id": "gemini-2.5-flash",
+          "name": "Gemini 2.5 Flash (via CLIProxyAPI)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1048576,
+          "maxTokens": 65536
+        }
+      ]
+    },
+    "qwen-token-plan-cn": {
+      "api": "openai-completions",
+      "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+      "compat": {
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "qwen4-max",
+          "name": "Qwen4 Max",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1000000,
+          "maxTokens": 65536,
+          "compat": {
+            "thinkingFormat": "openai",
+            "supportsReasoningEffort": true,
+            "supportsDeveloperRole": false,
+            "supportsStrictMode": true,
+            "supportsUsageInStreaming": true,
+            "maxTokensField": "max_tokens"
+          },
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": "minimal",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          }
+        }
+      ]
+    },
+    "dashscope": {
+      "api": "openai-completions",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "models": [
+        {
+          "id": "text-embedding-v4"
+        }
+      ]
+    }
+  }
+}
