@@ -27,8 +27,9 @@ import { CircuitBreakerRegistry } from "../domain/circuit_breaker.ts";
 import { validateEnv } from "../domain/models_config.ts";
 import type { OutboxRecord, OutboxSendOutcome } from "../domain/ports.ts";
 import { parseSessionKey } from "../domain/session_key.ts";
+import { EXT_COMMANDS, runExtCommand } from "./cli_ext.ts";
 
-const VALID_COMMANDS = new Set(["doctor", "ping", "start", "compact:all"]);
+const VALID_COMMANDS = new Set(["doctor", "ping", "start", "compact:all", ...EXT_COMMANDS]);
 
 function createCoreRuntime(
   opsEnv: NodeOpsEnv,
@@ -176,6 +177,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return 1;
   }
   const opsEnv = new NodeOpsEnv();
+  if (EXT_COMMANDS.has(cmd)) return runExtCommand(cmd, opsEnv, argv.slice(1));
   if (cmd === "doctor") return runDoctorOps(opsEnv);
   if (cmd === "ping") return runPingOps(opsEnv, new HttpModelClient());
   if (cmd === "compact:all") return runCompactCommand(opsEnv, argv.slice(1));
