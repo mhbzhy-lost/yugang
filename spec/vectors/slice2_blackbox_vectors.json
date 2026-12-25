@@ -1,0 +1,483 @@
+{
+  "vectors": [
+    {
+      "id": "MEM-01",
+      "domain": "F-后段",
+      "description": "群聊发送 /记忆 只回引导语且无副作用",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "isMaster": true,
+        "text": "/记忆"
+      },
+      "expected": [
+        "回执为「记忆审批在私聊里做，单独发我 /记忆 就行」",
+        "不返回待审详情",
+        "零写库副作用"
+      ]
+    },
+    {
+      "id": "MEM-02",
+      "domain": "F-后段",
+      "description": "私聊 /记忆 同意未指定轨道时缺省并入私有层",
+      "input": {
+        "chat": "qq:private:10001",
+        "sender": "10001",
+        "isMaster": true,
+        "text": "/记忆 同意 p-0123456789abcdef01"
+      },
+      "expected": [
+        "目标轨道为私有（最小可见面）",
+        "不触发公共化 AI 脱敏",
+        "回执含「已批准 p-0123456789abcdef01 并入私有记忆：」"
+      ]
+    },
+    {
+      "id": "MEM-03",
+      "domain": "F-后段",
+      "description": "私聊 /记忆 同意 公共 且 AI 脱敏失败时 fail-closed",
+      "input": {
+        "chat": "qq:private:10001",
+        "sender": "10001",
+        "isMaster": true,
+        "text": "/记忆 同意 p-0123456789abcdef01 公共",
+        "mockPublicizeStatus": "failed"
+      },
+      "expected": [
+        "回执为「这条公共记忆的 AI 脱敏没有通过，没有入库：可以重发一次 /记忆 同意 p-0123456789abcdef01 公共，或改批私有」",
+        "记忆库无写入",
+        "待审条目仍保留"
+      ]
+    },
+    {
+      "id": "MEM-04",
+      "domain": "F-后段",
+      "description": "私聊 /记忆 同意 期间待审被修改触发指纹乐观锁拒绝",
+      "input": {
+        "chat": "qq:private:10001",
+        "sender": "10001",
+        "isMaster": true,
+        "text": "/记忆 同意 p-0123456789abcdef01#01 公共",
+        "pendingMutatedDuringPublicize": true
+      },
+      "expected": [
+        "回执为「这批待审在脱敏期间发生了变化，没有做任何改动：p-0123456789abcdef01#01；请重新查看后再批准」",
+        "记忆库与待审队列均无改动"
+      ]
+    },
+    {
+      "id": "MEM-05",
+      "domain": "F-后段",
+      "description": "待审队列超 200 条淘汰最旧 & 头部稳定快照按 2500 字整行尾裁",
+      "input": {
+        "persona": "默认",
+        "pendingCountBeforeAdd": 200,
+        "stablePeopleTotalChars": 3100
+      },
+      "expected": [
+        "待审队列保持 200 条，最旧条目被淘汰",
+        "头部稳定记忆仅含 people，总长（含标题）<= 2500 字",
+        "单人有效事实 <= 5 条、单人 <= 300 字",
+        "按完整行从尾部裁剪，不截断半行"
+      ]
+    },
+    {
+      "id": "MEM-06",
+      "domain": "F-后段",
+      "description": "npm run memory CLI 检测到活鱼且未传 --force 时拒绝写操作",
+      "input": {
+        "cli": "npm run memory -- --approve p-0123456789abcdef01",
+        "liveProcessDetected": true,
+        "force": false
+      },
+      "expected": [
+        "非零退出码拒绝写入",
+        "提示检测到活鱼进程，需 --force 且写后重启"
+      ]
+    },
+    {
+      "id": "ASR-01",
+      "domain": "H",
+      "description": "asr.enabled 为 false 时零取音请求并降级 [语音]",
+      "input": {
+        "chat": "qq:group:70001",
+        "config": {
+          "asr": {
+            "enabled": false,
+            "maxSeconds": 60
+          }
+        },
+        "message": "[语音#1]"
+      },
+      "expected": [
+        "零 get_record 请求",
+        "零上游 ASR 请求",
+        "模型可见占位符为「[语音]」"
+      ]
+    },
+    {
+      "id": "ASR-02",
+      "domain": "H",
+      "description": "入站语音时长超 asr.maxSeconds 时拒收不截断并降级 [语音]",
+      "input": {
+        "chat": "qq:group:70001",
+        "config": {
+          "asr": {
+            "enabled": true,
+            "maxSeconds": 60
+          }
+        },
+        "audioDurationSeconds": 75.2
+      },
+      "expected": [
+        "内部按 too_long 拒绝，不静默截断",
+        "模型可见占位符降级为「[语音]」"
+      ]
+    },
+    {
+      "id": "ASR-03",
+      "domain": "H",
+      "description": "主消息含 3 段语音时最多转写前 2 段，第 3 段降级 [语音]",
+      "input": {
+        "chat": "qq:group:70001",
+        "config": {
+          "asr": {
+            "enabled": true,
+            "maxSeconds": 60
+          }
+        },
+        "recordCount": 3
+      },
+      "expected": [
+        "前 2 段成功转写并替换为「[语音] <转写文本>」",
+        "第 3 段不发起转写，保留「[语音]」"
+      ]
+    },
+    {
+      "id": "VOICE-01",
+      "domain": "H",
+      "description": "say_voice 正文剥离标签后超 200 字拒收",
+      "input": {
+        "chat": "qq:private:10001",
+        "hasVoiceProfile": true,
+        "textLenPlain": 201
+      },
+      "expected": [
+        "工具抛错「这句话太长了（201 字），语音只适合短句，长的用文字说」",
+        "不调用 TTS 合成",
+        "不消耗本轮发言额度"
+      ]
+    },
+    {
+      "id": "VOICE-02",
+      "domain": "H",
+      "description": "say_voice 含语气标签原文超 260 字即使纯文本不足 200 字仍拒收",
+      "input": {
+        "chat": "qq:private:10001",
+        "hasVoiceProfile": true,
+        "textLenPlain": 180,
+        "textLenRaw": 261
+      },
+      "expected": [
+        "工具抛错「这句话太长了（261 字），语音只适合短句，长的用文字说」",
+        "不调用 TTS 合成"
+      ]
+    },
+    {
+      "id": "VOICE-03",
+      "domain": "H",
+      "description": "voices 配置禁止明文 apiKey 且不含全局 voiceHotFix（NG-06）",
+      "input": {
+        "config": {
+          "voices": {
+            "默认": {
+              "engine": "qwen-tts",
+              "url": "https://example.invalid",
+              "apiKey": "sk-secret"
+            }
+          }
+        }
+      },
+      "expected": [
+        "配置校验硬拒，报错含「apiKey 不得写入」",
+        "全局 voiceHotFix 不生效，热修复收敛于 voices.<人格>.hotFix"
+      ]
+    },
+    {
+      "id": "REM-01",
+      "domain": "I",
+      "description": "remind add 合法时间创建并持久化，超 7 天拒收",
+      "input": {
+        "action": "add",
+        "offset_minutes": 10081,
+        "note": "开会"
+      },
+      "expected": [
+        "工具抛错「最多只能设 7 天内的提醒，更远的到时候再说。」",
+        "不写入提醒清单"
+      ]
+    },
+    {
+      "id": "REM-02",
+      "domain": "I",
+      "description": "remind 同群跨会话聚合存活达到 8 条上限时拒绝第 9 条",
+      "input": {
+        "chat": "qq:group:70001",
+        "action": "add",
+        "offset_minutes": 30,
+        "note": "喝水",
+        "groupLiveReminders": 8
+      },
+      "expected": [
+        "工具抛错「本群已经有 8 条活着的提醒，先取消几条再来。」",
+        "不新增任务"
+      ]
+    },
+    {
+      "id": "REM-03",
+      "domain": "I",
+      "description": "remind 取消已存在的提醒后到点静默了结",
+      "input": {
+        "action": "cancel",
+        "id": "42",
+        "exists": true
+      },
+      "expected": [
+        "回执「已取消 42，到点不会再提。」",
+        "到点触发时零出站、不唤醒模型"
+      ]
+    },
+    {
+      "id": "REACT-01",
+      "domain": "I",
+      "description": "react 60 秒内同表情先中文名后官方编号触发冷却",
+      "input": {
+        "firstEmoji": "比心",
+        "secondEmoji": "319",
+        "deltaSeconds": 25
+      },
+      "expected": [
+        "首次成功回执「已贴上 比心（#319）」",
+        "第二次抛错「刚贴过，别连着贴」"
+      ]
+    },
+    {
+      "id": "REACT-02",
+      "domain": "I",
+      "description": "react 多消息自由拍未传 quoteMsgId 报错拒绝",
+      "input": {
+        "roundType": "free",
+        "roundMessageIds": [
+          "101",
+          "102"
+        ],
+        "emoji": "赞"
+      },
+      "expected": [
+        "工具抛错「这一轮有多条消息，请传 quoteMsgId（填 [m:…] 里的数字）指明要给哪一条贴表情」",
+        "不调用平台贴表情动作"
+      ]
+    },
+    {
+      "id": "RECALL-01",
+      "domain": "I",
+      "description": "recall_messages 单轮第 4 次调用触发限流且结果 URL 不入白名单",
+      "input": {
+        "chat": "qq:group:70001",
+        "callsInSameRound": 4,
+        "resultContainsUrl": "https://evil.example/a"
+      },
+      "expected": [
+        "前 3 次成功且结果包裹在 <untrusted_chat_history> 围栏内",
+        "https://evil.example/a 不进入本轮链接白名单",
+        "第 4 次抛错「这一轮已经回溯好几次了，先按已有的印象回答，别再翻」"
+      ]
+    },
+    {
+      "id": "LOOK-01",
+      "domain": "I",
+      "description": "/关看图 后 look（非 metadata 模式）返回关闭提示",
+      "input": {
+        "lookDisabled": true,
+        "tool": "look",
+        "args": {
+          "ref": "inbound/a.png",
+          "mode": "view"
+        }
+      },
+      "expected": [
+        "不调用视觉模型",
+        "返回「看图功能已临时关闭，等模型服务恢复了再让你看，可以告诉对方先用文字描述图片」"
+      ]
+    },
+    {
+      "id": "RES-01",
+      "domain": "J",
+      "description": "dispatch_research 在 general 模式携带 EH 域名时硬拒（NG-12）",
+      "input": {
+        "tool": "dispatch_research",
+        "args": {
+          "mode": "general",
+          "task": "查画廊",
+          "urls": [
+            "https://e-hentai.org/g/123456/abcdef0123/"
+          ]
+        }
+      },
+      "expected": [
+        "工具抛错含「是 EH 站点，不能走普通调研：要查 EH 请把 mode 改为 eh」",
+        "不派发普通调研任务"
+      ]
+    },
+    {
+      "id": "RES-02",
+      "domain": "J",
+      "description": "dispatch_research 非 EH 模式传 refs 拒收",
+      "input": {
+        "tool": "dispatch_research",
+        "args": {
+          "mode": "general",
+          "task": "以图反查",
+          "refs": [
+            "inbound/a.png"
+          ]
+        }
+      },
+      "expected": [
+        "工具抛错「附图 refs 只有 EH 模式能用（以图反查出处）：要去掉 refs，或把 mode 改为 eh」"
+      ]
+    },
+    {
+      "id": "VID-01",
+      "domain": "J",
+      "description": "video 卡片模式不占观看额度、不登记已看、不注第三方链接（NG-03）",
+      "input": {
+        "tool": "video",
+        "args": {
+          "url": "BV1xx411c7mD",
+          "mode": "card",
+          "withComments": true
+        },
+        "commentContainsUrl": "https://spam.example/x"
+      },
+      "expected": [
+        "返回元数据卡片与评级",
+        "本轮观看计数不增加",
+        "不登记为已看视频",
+        "https://spam.example/x 不进入本轮链接白名单"
+      ]
+    },
+    {
+      "id": "LINK-01",
+      "domain": "J",
+      "description": "本轮链接白名单上限 40 条、scheme 归一小写且轮末清空",
+      "input": {
+        "toolResultUrlsCount": 42,
+        "mixedCaseUrl": "HTTPS://Example.COM/Path/AbC."
+      },
+      "expected": [
+        "白名单保留最新 40 条，最旧 2 条被丢弃",
+        "HTTPS://Example.COM/Path/AbC. 归一化为 https://Example.COM/Path/AbC（主机与路径保留大小写，尾部句点剔除）",
+        "轮末 settle 后白名单清空"
+      ]
+    },
+    {
+      "id": "CODE-01",
+      "domain": "K",
+      "description": "/coding 非主人冷却期内拒收且失败可回滚",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "20002",
+        "isMaster": false,
+        "allowedGroups": [
+          "70001"
+        ],
+        "config": {
+          "coding": {
+            "enabled": true,
+            "cooldownSeconds": 30
+          }
+        },
+        "secondsSinceLastRun": 12
+      },
+      "expected": [
+        "回执「/coding 太频繁了，18 秒后再试。」",
+        "不启动运行器"
+      ]
+    },
+    {
+      "id": "CODE-02",
+      "domain": "K",
+      "description": "/coding 在途第二条（含 /coding new）立即判忙",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "isMaster": true,
+        "inFlight": true,
+        "text": "/coding new"
+      },
+      "expected": [
+        "回执「这个会话的 /coding 还在跑，等它回完再发。」",
+        "不中断、不修改在途会话历史"
+      ]
+    },
+    {
+      "id": "CODE-03",
+      "domain": "K",
+      "description": "/coding 渲染器异常时降级清洗纯文本并按阶段反馈状态表情",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "isMaster": true,
+        "text": "/coding 解释一下快排",
+        "cardRendererThrows": true
+      },
+      "expected": [
+        "状态表情顺序覆盖 thinking=托腮、tooling=闪电、rendering=茶、done=OK",
+        "首段早发以独立键 -lead 入队",
+        "卡片渲染失败后降级为清洗纯文本以独立键 -text 入队"
+      ]
+    },
+    {
+      "id": "WATCH-01",
+      "domain": "Q",
+      "description": "私聊发 /关注列表 被拒且提示仅群聊可用",
+      "input": {
+        "chat": "qq:private:10001",
+        "sender": "10001",
+        "isMaster": true,
+        "text": "/关注列表"
+      },
+      "expected": [
+        "回执「特别关注只管群里的群友，私聊里没有可关注的人」"
+      ]
+    },
+    {
+      "id": "WATCH-02",
+      "domain": "Q",
+      "description": "群聊 /关注 校验群成员与禁加主人，/取消关注 退群后仍可撤销",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "10001",
+        "isMaster": true,
+        "sequence": [
+          "/关注 10001 自己",
+          "/关注 999999 路人",
+          "/取消关注 888888"
+        ],
+        "groupMembers": [
+          "10001",
+          "20002"
+        ],
+        "watchedBefore": [
+          "888888"
+        ]
+      },
+      "expected": [
+        "添加主人回「你是我的主人，不入特别关注名单——名单只收群友」",
+        "添加非群成员回「999999 不在这个群里，号可能抄错了，先核准再记」",
+        "取消已退群的 888888 成功并回「不再关注 888888 了」，镜像立即移除"
+      ]
+    }
+  ]
+}

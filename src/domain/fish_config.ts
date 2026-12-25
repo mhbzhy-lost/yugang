@@ -1,6 +1,24 @@
+import {
+  DEFAULT_DRAW_REMOTE_CONFIG,
+  DEFAULT_NEWS_CONFIG,
+  DEFAULT_SLANG_CONFIG,
+  DEFAULT_VIDEO_CONFIG,
+  type DrawMainBackend,
+  type DrawRemoteConfig,
+  type NewsConfig,
+  type SlangConfig,
+  type VideoConfig,
+  type VoicePersonaConfig,
+  parseDrawMainBackend,
+  parseDrawRemoteBlock,
+  parseNewsBlock,
+  parseSlangBlock,
+  parseVideoBlock,
+  parseVoicesBlock,
+} from "./fish_config_ext.ts";
 import { isValidQqId } from "./session_key.ts";
 
-export type DrawRemoteProvider = "gpt" | "wan" | "qwen" | "gemini";
+export type { DrawRemoteProvider } from "./fish_config_ext.ts";
 export type ThemeMode = "light" | "dark";
 export interface EngageOverrides {
   freeSeconds?: number;
@@ -22,8 +40,10 @@ export interface FishConfig {
   toolTimeoutSeconds: number;
   memeCooldownMinutes: number;
   uncensoredModels: string[];
-  drawRemote: { enabled: boolean; provider: DrawRemoteProvider };
-  slang: { enabled: boolean; syncSlots: string[]; maxMissPerSync: number };
+  drawRemote: DrawRemoteConfig;
+  slang: SlangConfig;
+  news: NewsConfig;
+  video: VideoConfig;
   asr: { enabled: boolean; maxSeconds: number };
   screenshot: {
     enabled: boolean;
@@ -38,13 +58,13 @@ export interface FishConfig {
     defaultTheme: ThemeMode;
   };
   privateWhitelist: string[];
-  voices: Record<string, { engine: string }>;
+  voices: Record<string, VoicePersonaConfig>;
   browserEnabled: boolean;
   browserMaxSteps: number;
   browserMaxPerRound: number;
   drawEnabled: boolean;
-  drawBackend?: string;
-  drawMainBackend: string;
+  drawMainBackend: DrawMainBackend;
+  gifAutoCollect: boolean;
 }
 export interface FishConfigResult {
   config: FishConfig;
@@ -62,8 +82,14 @@ export const DEFAULT_FISH_CONFIG: FishConfig = {
   toolTimeoutSeconds: 30,
   memeCooldownMinutes: 8,
   uncensoredModels: [],
-  drawRemote: { enabled: true, provider: "qwen" },
-  slang: { enabled: true, syncSlots: ["03:30"], maxMissPerSync: 20 },
+  drawRemote: { ...DEFAULT_DRAW_REMOTE_CONFIG, models: { ...DEFAULT_DRAW_REMOTE_CONFIG.models } },
+  slang: {
+    ...DEFAULT_SLANG_CONFIG,
+    syncSlots: [...DEFAULT_SLANG_CONFIG.syncSlots],
+    hotlistSources: [...DEFAULT_SLANG_CONFIG.hotlistSources],
+  },
+  news: DEFAULT_NEWS_CONFIG,
+  video: { ...DEFAULT_VIDEO_CONFIG },
   asr: { enabled: true, maxSeconds: 60 },
   screenshot: { enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" },
   coding: { enabled: true, cooldownSeconds: 30, idleResetMinutes: 30, defaultTheme: "dark" },
@@ -74,15 +100,14 @@ export const DEFAULT_FISH_CONFIG: FishConfig = {
   browserMaxPerRound: 2,
   drawEnabled: true,
   drawMainBackend: "anima3.8b-wan",
+  gifAutoCollect: false,
 };
 
-const KNOWN_TOP = new Set([...Object.keys(DEFAULT_FISH_CONFIG), "drawBackend"]);
+const KNOWN_TOP = new Set(Object.keys(DEFAULT_FISH_CONFIG));
 const RETIRED = new Set(["salvagePlainReply", "ambientChance", "engagement", "thinkingLevel"]);
-const NON_GOALS = new Set(["weeklyGroupId", "planner"]);
+const NON_GOALS = new Set(["weeklyGroupId", "planner", "drawBackend", "voiceHotFix"]);
 const CRED_RE =
   /^(api[-_]?key|key|token|access([-_]?token)?|refresh([-_]?token)?|secret([-_]?key)?|api[-_]?secret)$/i;
-const REMOTE_PROVIDERS = new Set(["gpt", "wan", "qwen", "gemini"]);
-const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 const UNCENSORED_RE = /^[^/\s]+(\/(\*|[^/\s]+))?$/;
 const MODEL_KEY_RE = /^[^/\s]+(\/[^/\s]+)?$/;
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -128,11 +153,6 @@ const ENGAGE_RULES: FieldRule[] = [
   ["answerSenderHistorySize", "num", 0, 20, true],
 ];
 const BLOCK_RULES: Record<string, FieldRule[]> = {
-  drawRemote: [["enabled", "bool"]],
-  slang: [
-    ["enabled", "bool"],
-    ["maxMissPerSync", "num", 1, 50, true],
-  ],
   asr: [
     ["enabled", "bool"],
     ["maxSeconds", "num", 5, 300, false],
@@ -159,6 +179,7 @@ const TOP_RULES: FieldRule[] = [
   ["thinking", "bool"],
   ["browserEnabled", "bool"],
   ["drawEnabled", "bool"],
+  ["gifAutoCollect", "bool"],
 ];
 
 function applyRules(
@@ -226,19 +247,16 @@ export function validateFishConfig(raw: unknown): FishConfigResult {
   }
   for (const [name, rules] of Object.entries(BLOCK_RULES)) {
     const blk = takeBlock(raw, name, w);
-    if (!blk) continue;
-    applyRules(blk, top[name] as Record<string, unknown>, rules, name, w);
-    if (name === "drawRemote" && blk.provider !== undefined) {
-      if (typeof blk.provider === "string" && REMOTE_PROVIDERS.has(blk.provider))
-        c.drawRemote.provider = blk.provider as DrawRemoteProvider;
-      else w.push("drawRemote.provider 非法，保留缺省");
-    }
-    if (name === "slang" && Array.isArray(blk.syncSlots)) {
-      c.slang.syncSlots = blk.syncSlots.filter(
-        (s): s is string => typeof s === "string" && TIME_RE.test(s),
-      );
-    }
+    if (blk) applyRules(blk, top[name] as Record<string, unknown>, rules, name, w);
   }
+  const dr = takeBlock(raw, "drawRemote", w);
+  if (dr) parseDrawRemoteBlock(dr, c.drawRemote, w);
+  const sl = takeBlock(raw, "slang", w);
+  if (sl) parseSlangBlock(sl, c.slang, w);
+  const nw = takeBlock(raw, "news", w);
+  if (nw) parseNewsBlock(nw, c.news, w);
+  const vd = takeBlock(raw, "video", w);
+  if (vd) parseVideoBlock(vd, c.video, w);
   if (Array.isArray(raw.uncensoredModels)) {
     c.uncensoredModels = raw.uncensoredModels.filter(
       (s): s is string => typeof s === "string" && UNCENSORED_RE.test(s),
@@ -259,15 +277,7 @@ export function validateFishConfig(raw: unknown): FishConfigResult {
     c.privateWhitelist = [...valid];
   } else if (raw.privateWhitelist !== undefined) w.push("privateWhitelist 不是数组，保留缺省");
   const vs = takeBlock(raw, "voices", w);
-  if (vs) {
-    for (const [p, e] of Object.entries(vs)) {
-      if (isObj(e) && typeof e.engine === "string" && e.engine.trim())
-        c.voices[p] = { engine: e.engine.trim() };
-      else w.push(`voices.${p} 非法，已忽略`);
-    }
-  }
-  if (typeof raw.drawBackend === "string") c.drawBackend = raw.drawBackend;
-  if (typeof raw.drawMainBackend === "string" && raw.drawMainBackend.trim())
-    c.drawMainBackend = raw.drawMainBackend.trim();
+  if (vs) c.voices = parseVoicesBlock(vs, w);
+  c.drawMainBackend = parseDrawMainBackend(raw.drawMainBackend, w);
   return { config: c, warnings: w };
 }

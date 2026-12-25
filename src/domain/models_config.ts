@@ -52,8 +52,12 @@ export interface ParsedEnv {
   qqEnabled: boolean;
   isContainer: boolean;
   comfyuiUrl?: string;
+  localDrawLlmUrl?: string;
   rendererUrl?: string;
   rendererToken?: string;
+  browserServerUrl?: string;
+  browserServerToken?: string;
+  browserProxy?: string;
 }
 
 export interface EnvValidationResult {
@@ -81,10 +85,19 @@ const DELETED_ENV_KEYS = ["COOLDOWN_MS", "DAILY_QUOTA", "QUIET_HOURS"];
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-function isLoopback127(rawUrl: string): boolean {
+function isStrictComfyUrl(rawUrl: string): boolean {
+  if (rawUrl.includes("?") || rawUrl.includes("#") || rawUrl.endsWith("/")) return false;
   try {
     const u = new URL(rawUrl);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname === "127.0.0.1";
+    return (
+      u.protocol === "http:" &&
+      u.hostname === "127.0.0.1" &&
+      u.username === "" &&
+      u.password === "" &&
+      u.pathname === "/" &&
+      u.search === "" &&
+      u.hash === ""
+    );
   } catch {
     return false;
   }
@@ -127,15 +140,26 @@ export function validateEnv(env: Record<string, string | undefined>): EnvValidat
   };
   const comfy = (env.COMFYUI_URL ?? "").trim();
   if (comfy) {
-    if (isLoopback127(comfy)) parsed.comfyuiUrl = comfy;
-    else warnings.push("COMFYUI_URL 只认 127.0.0.1，已忽略");
+    if (isStrictComfyUrl(comfy)) parsed.comfyuiUrl = comfy;
+    else
+      warnings.push(
+        "COMFYUI_URL 仅接受 http://127.0.0.1[:port]（无 user/pass/path/query/hash），已忽略",
+      );
   }
+  const localDrawLlm = (env.LOCAL_DRAW_LLM_URL ?? "").trim();
+  if (localDrawLlm) parsed.localDrawLlmUrl = localDrawLlm;
   const rUrl = (env.RENDERER_URL ?? "").trim();
   const rTok = (env.RENDERER_TOKEN ?? "").trim();
   if (rUrl && rTok) {
     parsed.rendererUrl = rUrl;
     parsed.rendererToken = rTok;
   } else if (rUrl || rTok) warnings.push("RENDERER_URL 与 RENDERER_TOKEN 缺一，按未配置处理");
+  const bUrl = (env.BROWSER_SERVER_URL ?? "").trim();
+  const bTok = (env.BROWSER_SERVER_TOKEN ?? "").trim();
+  const bProxy = (env.BROWSER_PROXY ?? "").trim();
+  if (bUrl) parsed.browserServerUrl = bUrl;
+  if (bTok) parsed.browserServerToken = bTok;
+  if (bProxy) parsed.browserProxy = bProxy;
   return { ok: errors.length === 0, errors, warnings, parsed };
 }
 

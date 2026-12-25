@@ -1,17 +1,11 @@
 import { formatPersonaList, getBuiltinPersona, listAvailablePersonaNames } from "./personas.ts";
 
 export type CommandChatKind = "group" | "private";
-export type ReservedSlot =
-  | "screenshot"
-  | "eh"
-  | "avscan"
-  | "coding"
-  | "chat-draw"
-  | "memory"
-  | "follow";
+export type ReservedSlot = "screenshot" | "coding" | "memory" | "follow";
 
 export const HELP_COOLDOWN_MS = 30_000;
-export const DRAW_USAGE_REPLY = "用法：/draw <自然语言描述>（可选 pos: / neg: 直通段）";
+export const DRAW_USAGE_REPLY =
+  "用法：/draw <自然语言描述>（本地无审查 Anima 直出，支持多轮增量精调）；发 /draw reset（或 /draw 重置 / /draw 新图）可清空本会话上下文。";
 export const DRAW_DISABLED_REPLY = "本地画图总开关已关闭，暂不可用。";
 export const DRAW_UNCONFIGURED_REPLY =
   "未配置本地画图服务（需在 .env 配置合法的 127.0.0.1 COMFYUI_URL 与 LOCAL_DRAW_LLM_URL）。";
@@ -25,14 +19,8 @@ export const META_NO_IMAGE_REPLY =
 export const VISION_ON_REPLY = "已开看图";
 export const VISION_OFF_REPLY = "已关看图。网关视觉服务恢复后用 /开看图 重新打开";
 const UNKNOWN_CMD_SUFFIX =
-  "可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan";
+  "可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/截图、/coding";
 const IMAGE_PLACEHOLDER_RE = /\[图片[^\]]*\]/g;
-const PRE_HELP_SLOTS: readonly [ReservedSlot, string][] = [
-  ["screenshot", "/截图"],
-  ["eh", "/eh"],
-  ["avscan", "/avscan"],
-  ["coding", "/coding"],
-];
 
 export interface CommandInput {
   readonly text: string;
@@ -214,10 +202,23 @@ export function routeCommand(input: CommandInput): CommandAction {
     };
   }
 
-  // 2-5. /截图 -> /eh -> /avscan -> /coding
-  for (const [slot, cmd] of PRE_HELP_SLOTS) {
-    const res = routeReserved(trimmed, input, slot, cmd);
-    if (res) return res;
+  // 2. /截图 (alias /screenshot) & /coding -> pass to downstream validator (do not drop non-master)
+  const lower = trimmed.toLowerCase();
+  const shotMatch = matchCmd(trimmed, "/截图") ?? matchCmd(lower, "/screenshot");
+  if (shotMatch) {
+    return {
+      kind: "reserved",
+      slot: "screenshot",
+      args: trimmed.slice(trimmed.length - shotMatch.args.length).trim(),
+    };
+  }
+  const codingMatch = matchCmd(lower, "/coding");
+  if (codingMatch) {
+    return {
+      kind: "reserved",
+      slot: "coding",
+      args: trimmed.slice(trimmed.length - codingMatch.args.length).trim(),
+    };
   }
 
   // 6. /help (/帮助)
@@ -244,11 +245,7 @@ export function routeCommand(input: CommandInput): CommandAction {
     return { kind: "help", text: buildHelpText(input), quote: true, updateCooldown: false };
   }
 
-  // 7. /chat-draw
-  const chatDrawRes = routeReserved(trimmed, input, "chat-draw", "/chat-draw");
-  if (chatDrawRes) return chatDrawRes;
-
-  // 8. 好友私聊子集
+  // 7. 好友私聊子集
   if (!input.isMaster && input.chatKind === "private" && input.isFriendPrivate) {
     return routePersonaOrNew(trimmed, input) ?? { kind: "silent", reason: "friend_private_subset" };
   }
@@ -271,8 +268,10 @@ export function routeCommand(input: CommandInput): CommandAction {
   const memRes = routeReserved(trimmed, input, "memory", "/记忆");
   if (memRes) return memRes;
 
-  if (trimmed.startsWith("/关注")) {
-    return { kind: "reserved", slot: "follow", args: trimmed.slice("/关注".length).trim() };
+  const followMatch =
+    matchCmd(trimmed, "/关注") ?? matchCmd(trimmed, "/取消关注") ?? matchCmd(trimmed, "/关注列表");
+  if (followMatch) {
+    return { kind: "reserved", slot: "follow", args: trimmed };
   }
 
   const personaOrNew = routePersonaOrNew(trimmed, input);

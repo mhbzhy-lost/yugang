@@ -3,18 +3,20 @@ import {
   parseAndVerifyProfileCard,
   renderCompactedPage,
 } from "../domain/compaction_policy.ts";
-import type { EgressRequest } from "../domain/egress_policy.ts";
+import type { EgressRequest, PlannedBubble } from "../domain/egress_policy.ts";
 import {
   type ModelsConfig,
   validateAuthConfig,
   validateModelsConfig,
 } from "../domain/models_config.ts";
+import { buildIdempotencyKey } from "../domain/outbox_policy.ts";
 import type {
   Clock,
   Logger,
   ModelMessage,
   ModelToolCall,
   ModelToolSpec,
+  OutboxRecord,
   SessionEntry,
   SessionStore,
 } from "../domain/ports.ts";
@@ -167,6 +169,49 @@ export function buildRegisteredTools(
 ): ModelToolSpec[] {
   const base = [...DEFAULT_EGRESS_TOOLS, ...(publicTools ?? [])];
   return isMaster ? [...base, ...(masterOnlyTools ?? DEFAULT_MASTER_ONLY_TOOLS)] : base;
+}
+
+export function isUrlExemptCall(call: ModelToolCall): boolean {
+  if (call.name === "recall_messages" || call.name === "remind") return true;
+  if (call.name !== "video") return false;
+  return (
+    call.args.mode === "card" ||
+    (call.args.mode === undefined &&
+      (call.args.withComments !== undefined || call.args.withDanmaku !== undefined))
+  );
+}
+
+export function pushBoundedUnique(list: string[], value: string, maxLen: number): void {
+  if (list.includes(value)) return;
+  if (list.length >= maxLen) list.shift();
+  list.push(value);
+}
+
+export function buildEgressOutboxRecords(
+  sessionKey: string,
+  call: ModelToolCall,
+  bubbles: readonly PlannedBubble[],
+  nowMs: number,
+): OutboxRecord[] {
+  return bubbles.map((b, idx) => ({
+    id: `${sessionKey}-${call.id}-${idx}-${nowMs}`,
+    sessionKey,
+    idempotencyKey: buildIdempotencyKey({
+      kind: "utterance",
+      sessionKey,
+      toolCallId: call.id,
+      ...(bubbles.length > 1 ? { bubbleIndex: idx } : {}),
+    }),
+    payload: {
+      kind: call.name,
+      text: b.text,
+      mentions: b.mentions,
+      ...(b.replyTo ? { replyTo: b.replyTo } : {}),
+    },
+    status: "pending",
+    attempts: 0,
+    createdAtMs: nowMs,
+  }));
 }
 
 export function toEgressRequest(call: ModelToolCall): EgressRequest {

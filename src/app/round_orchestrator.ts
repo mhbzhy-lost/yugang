@@ -14,7 +14,6 @@ import {
 } from "../domain/egress_policy.ts";
 import { extractNormalizedUrls } from "../domain/egress_text_checks.ts";
 import type { ModelRef, ModelRole, ModelsConfig } from "../domain/models_config.ts";
-import { buildIdempotencyKey } from "../domain/outbox_policy.ts";
 import type {
   Clock,
   Logger,
@@ -23,7 +22,6 @@ import type {
   ModelResponse,
   ModelToolCall,
   ModelToolSpec,
-  OutboxRecord,
   SessionEntry,
   SessionStore,
   TokenUsage,
@@ -34,8 +32,11 @@ import {
   DEFAULT_EGRESS_TOOLS,
   DEFAULT_MASTER_ONLY_TOOLS,
   EGRESS_TOOL_NAMES,
+  buildEgressOutboxRecords,
   buildHistoryMessages,
   buildRegisteredTools,
+  isUrlExemptCall,
+  pushBoundedUnique,
   runCompaction,
   toEgressRequest,
 } from "./round_tools.ts";
@@ -139,11 +140,12 @@ export class RoundOrchestrator {
     let nudged = false;
     let usedModel: ModelRef | undefined;
     let lastUsage: TokenUsage | undefined;
-    const recordToolUrl = (url: string): void => {
-      if (toolUrls.length >= MAX_WHITELIST_URLS) return;
-      const norm = url.replace(/^https?:\/\//i, (s) => s.toLowerCase());
-      if (!toolUrls.includes(norm)) toolUrls.push(norm);
-    };
+    const recordToolUrl = (url: string): void =>
+      pushBoundedUnique(
+        toolUrls,
+        url.replace(/^https?:\/\//i, (s) => s.toLowerCase()),
+        MAX_WHITELIST_URLS,
+      );
     const rejectTool = (id: string, reason: string): void => {
       toolErrors.push(reason);
       messages.push({ role: "tool", toolCallId: id, content: reason });
@@ -170,25 +172,7 @@ export class RoundOrchestrator {
         return true;
       }
       const nowMs = this.opts.clock.nowMs();
-      const records: OutboxRecord[] = dec.bubbles.map((b, idx) => ({
-        id: `${input.sessionKey}-${call.id}-${idx}-${nowMs}`,
-        sessionKey: input.sessionKey,
-        idempotencyKey: buildIdempotencyKey({
-          kind: "utterance",
-          sessionKey: input.sessionKey,
-          toolCallId: call.id,
-          ...(dec.bubbles.length > 1 ? { bubbleIndex: idx } : {}),
-        }),
-        payload: {
-          kind: call.name,
-          text: b.text,
-          mentions: b.mentions,
-          ...(b.replyTo ? { replyTo: b.replyTo } : {}),
-        },
-        status: "pending",
-        attempts: 0,
-        createdAtMs: nowMs,
-      }));
+      const records = buildEgressOutboxRecords(input.sessionKey, call, dec.bubbles, nowMs);
       enqueuedCount += await this.opts.outbox.enqueue(records);
       await this.opts.outbox.flushSession(input.sessionKey);
       utterancesSent = dec.nextUtterancesSent;
@@ -243,7 +227,9 @@ export class RoundOrchestrator {
             });
             recentSources.push(out);
             if (recentSources.length > MAX_PLAGIARISM_SOURCES) recentSources.shift();
-            for (const u of extractNormalizedUrls(out)) recordToolUrl(u);
+            if (!isUrlExemptCall(call)) {
+              for (const u of extractNormalizedUrls(out)) recordToolUrl(u);
+            }
             messages.push({ role: "tool", toolCallId: call.id, content: out });
             needFollowUp = true;
           } else {
@@ -273,14 +259,17 @@ export class RoundOrchestrator {
       await runModel();
     }
     const usageToSave = lastUsage ?? existing?.lastUsage;
-    await this.opts.sessionStore.save({
-      sessionKey: input.sessionKey,
-      persona: input.persona,
-      entries: [...(existing?.entries ?? []), ...newEntries],
+    const savedMeta = {
       ...(existing?.groupName ? { groupName: existing.groupName } : {}),
       ...(existing?.members ? { members: existing.members } : {}),
       ...(existing?.profileCardJson ? { profileCardJson: existing.profileCardJson } : {}),
       ...(usageToSave ? { lastUsage: usageToSave } : {}),
+    };
+    await this.opts.sessionStore.save({
+      sessionKey: input.sessionKey,
+      persona: input.persona,
+      entries: [...(existing?.entries ?? []), ...newEntries],
+      ...savedMeta,
     });
 
     let compacted = false;

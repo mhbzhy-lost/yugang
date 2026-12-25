@@ -33,6 +33,7 @@ export interface OutboxRecord {
   createdAtMs: number;
   inflightAtMs?: number;
   sectionSpanSec?: number;
+  overrideSpacingMs?: number;
 }
 
 export type OutboxSendOutcome =

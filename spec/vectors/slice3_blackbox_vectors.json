@@ -1,0 +1,601 @@
+{
+  "vectors": [
+    {
+      "id": "SHOT-01",
+      "domain": "L",
+      "description": "/截图 无参数且无引用时默认截最近 5 条（浅色），并剔除命令自身",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "20001",
+        "text": "/截图",
+        "config": {
+          "screenshot": {
+            "enabled": true,
+            "maxMessages": 12,
+            "cooldownSeconds": 30,
+            "defaultTheme": "light"
+          }
+        }
+      },
+      "expected": [
+        "请求 count=5、theme=light",
+        "excludeMessageId 等于触发命令消息 id",
+        "向 renderer 发送 POST /render/qq-messages（宽 440px，高封顶 8000px）",
+        "成功回执为纯图 outbox 入队，记录该群冷却时间戳"
+      ]
+    },
+    {
+      "id": "SHOT-02",
+      "domain": "L",
+      "description": "/截图 超出条数上限 15 或非法参数时返回用法提示且不触达 renderer",
+      "input": {
+        "chat": "qq:group:70001",
+        "sender": "20001",
+        "text": "/截图 16 深色"
+      },
+      "expected": [
+        "零 renderer 请求",
+        "不占用群冷却窗口",
+        "回执精确匹配：用法：/截图 [条数 1-15] [浅色|深色]（或 /screenshot）。引用回复某条消息时从那条开始截，不带条数截 1 条；不引用则截最近几条，不带条数截 5 条。"
+      ]
+    },
+    {
+      "id": "SHOT-03",
+      "domain": "L",
+      "description": "/截图 与 screenshot_messages 共享群级冷却，非主人冷却中拒接而主人豁免",
+      "input": {
+        "sequence": [
+          {
+            "entry": "/截图 3",
+            "chat": "qq:group:70001",
+            "sender": "20001",
+            "elapsedSeconds": 0
+          },
+          {
+            "entry": "screenshot_messages",
+            "chat": "qq:group:70001",
+            "sender": "20002",
+            "elapsedSeconds": 10
+          },
+          {
+            "entry": "/截图 3",
+            "chat": "qq:group:70001",
+            "sender": "10001",
+            "elapsedSeconds": 12
+          }
+        ],
+        "env": {
+          "MASTER_QQ": "10001"
+        },
+        "config": {
+          "screenshot": {
+            "enabled": true,
+            "maxMessages": 12,
+            "cooldownSeconds": 30,
+            "defaultTheme": "light"
+          }
+        }
+      },
+      "expected": [
+        "第 1 次成功并开启 30s 群冷却",
+        "第 2 次工具调用被拒，提示剩余 20 秒",
+        "第 3 次主人豁免成功，且不刷新群友冷却窗口"
+      ]
+    },
+    {
+      "id": "SHOT-04",
+      "domain": "L",
+      "description": "screenshot_messages 拒绝不在本轮窗口/近期流水/回溯结果中的 anchor_message_id",
+      "input": {
+        "tool": "screenshot_messages",
+        "chat": "qq:group:70001",
+        "args": {
+          "anchor_message_id": "999999999"
+        },
+        "windowIds": [
+          "100",
+          "101"
+        ],
+        "recentIds": [
+          "102"
+        ],
+        "recalledIds": []
+      },
+      "expected": [
+        "zero renderer request",
+        "拒绝并提示该 id 不在可截范围内"
+      ]
+    },
+    {
+      "id": "SHOT-05",
+      "domain": "L",
+      "description": "renderer sidecar 并发排队上限与截断头契约（单飞+排队4，第6个429）",
+      "input": {
+        "endpoint": "POST /render/qq-messages",
+        "auth": "Bearer valid-token",
+        "concurrentRequests": 6,
+        "heightExceeds8000": true
+      },
+      "expected": [
+        "最多 1 个在途渲染 + 4 个排队",
+        "第 6 个并发请求立即返回 HTTP 429",
+        "超 8000px 成功响应含 Content-Type: image/png 与 X-Yugang-Truncated: 1",
+        "无有效 Bearer token 请求一律返回 401，但 GET /health 仍返回 200"
+      ]
+    },
+    {
+      "id": "DRAW-01",
+      "domain": "M",
+      "description": "DRAW_GROUPS 控制非主人 /draw 权限，主人恒允许",
+      "input": {
+        "env": {
+          "MASTER_QQ": "10001",
+          "DRAW_GROUPS": "70001"
+        },
+        "cases": [
+          {
+            "chat": "qq:group:70001",
+            "sender": "20001",
+            "text": "/draw 一只猫"
+          },
+          {
+            "chat": "qq:group:70002",
+            "sender": "20001",
+            "text": "/draw 一只猫"
+          },
+          {
+            "chat": "qq:group:70002",
+            "sender": "10001",
+            "text": "/draw 一只猫"
+          }
+        ]
+      },
+      "expected": [
+        "群 70001 非主人放行",
+        "群 70002 非主人拒绝/静默",
+        "群 70002 主人放行"
+      ]
+    },
+    {
+      "id": "DRAW-02",
+      "domain": "M",
+      "description": "/draw-direct 仅主人可用且缺失 pos: 返回用法提示",
+      "input": {
+        "env": {
+          "MASTER_QQ": "10001"
+        },
+        "cases": [
+          {
+            "sender": "20001",
+            "text": "/draw-direct pos: 1girl"
+          },
+          {
+            "sender": "10001",
+            "text": "/draw-direct neg: bad hands"
+          },
+          {
+            "sender": "10001",
+            "text": "/draw-direct pos: 1girl, smile neg: lowres"
+          }
+        ]
+      },
+      "expected": [
+        "非主人静默不执行",
+        "主人缺 pos: 返回 /draw-direct 用法提示",
+        "主人合法 pos:/neg: 正常进入直通画图管线"
+      ]
+    },
+    {
+      "id": "DRAW-03",
+      "domain": "M",
+      "description": "COMFYUI_URL 非 127.0.0.1 端点被 fail-closed 拒绝",
+      "input": {
+        "env": {
+          "COMFYUI_URL": "http://192.168.1.50:8188",
+          "LOCAL_DRAW_LLM_URL": "http://127.0.0.1:8080"
+        },
+        "text": "/draw 风景"
+      },
+      "expected": [
+        "不发起任何外部 HTTP 请求",
+        "回执精确匹配：未配置本地画图服务（需在 .env 配置合法的 127.0.0.1 COMFYUI_URL 与 LOCAL_DRAW_LLM_URL）。"
+      ]
+    },
+    {
+      "id": "DRAW-04",
+      "domain": "M",
+      "description": "drawRemote 配置热校验拒绝凭据键并收敛为单一 drawMainBackend",
+      "input": {
+        "config": {
+          "drawMainBackend": "anima3.8b-wan",
+          "drawRemote": {
+            "enabled": true,
+            "provider": "qwen",
+            "apiKey": "sk-should-be-rejected"
+          },
+          "gifAutoCollect": false
+        }
+      },
+      "expected": [
+        "drawRemote 含 apiKey 等凭据键时整块拒绝",
+        "drawMainBackend 仅接受 14 个内置后端枚举",
+        "不包含旧双轨 drawBackend 与 /chat-draw 补丁"
+      ]
+    },
+    {
+      "id": "DRAW-05",
+      "domain": "M",
+      "description": "draw_remote 对 gemini 通道同步拒绝 9:19.5 与 GIF 参考图且不锁轮",
+      "input": {
+        "tool": "draw_remote",
+        "config": {
+          "drawRemote": {
+            "enabled": true,
+            "provider": "gemini"
+          }
+        },
+        "cases": [
+          {
+            "prompt": "wallpaper",
+            "aspect_ratio": "9:19.5"
+          },
+          {
+            "prompt": "redraw",
+            "images": [
+              "inbound/sample.gif"
+            ]
+          }
+        ]
+      },
+      "expected": [
+        "同步阶段拒绝（submitted=false），不占用本轮提交锁",
+        "9:19.5 报错明确提示改用 9:16 或换 qwen/wan",
+        "GIF 参考图被参考图围栏拒绝"
+      ]
+    },
+    {
+      "id": "DRAW-06",
+      "domain": "M",
+      "description": "draw_remote qwen 通道参考图上限为 3 张，prompt 上限 4000 字",
+      "input": {
+        "tool": "draw_remote",
+        "config": {
+          "drawRemote": {
+            "enabled": true,
+            "provider": "qwen"
+          }
+        },
+        "args": {
+          "prompt": "test",
+          "images": [
+            "inbound/a.png",
+            "inbound/b.png",
+            "inbound/c.png",
+            "inbound/d.png"
+          ]
+        }
+      },
+      "expected": [
+        "同步拒绝：qwen 通道最多接受 3 张参考图",
+        "不发起远程生图 HTTP 请求"
+      ]
+    },
+    {
+      "id": "MEME-01",
+      "domain": "N",
+      "description": "say_meme 在 memeCooldownMinutes（默认 8 分钟）内拒绝二次发送",
+      "input": {
+        "tool": "say_meme",
+        "chat": "qq:group:70001",
+        "config": {
+          "memeCooldownMinutes": 8
+        },
+        "calls": [
+          {
+            "meme": "开心",
+            "elapsedSeconds": 0
+          },
+          {
+            "meme": "笑死",
+            "elapsedSeconds": 120
+          }
+        ]
+      },
+      "expected": [
+        "第 1 次成功发送并计入本轮发言上限（6 次）",
+        "第 2 次在 8 分钟冷却内被拒，零出站且不发远端 embedding 请求"
+      ]
+    },
+    {
+      "id": "MEME-02",
+      "domain": "N",
+      "description": "dispatch_meme_ingest 拒绝非主人使用 fromInbox: true",
+      "input": {
+        "tool": "dispatch_meme_ingest",
+        "chat": "qq:group:70001",
+        "sender": "20001",
+        "env": {
+          "MASTER_QQ": "10001"
+        },
+        "args": {
+          "task": "收收件箱里的图",
+          "fromInbox": true
+        }
+      },
+      "expected": [
+        "同步拒绝，不占并发槽，不启动子代理"
+      ]
+    },
+    {
+      "id": "MEME-03",
+      "domain": "N",
+      "description": "dispatch_meme_ingest 拒绝非主人引用非本轮附带的 inbound 图片",
+      "input": {
+        "tool": "dispatch_meme_ingest",
+        "chat": "qq:group:70001",
+        "sender": "20001",
+        "roundInboundRefs": [
+          "inbound/this-round.gif"
+        ],
+        "args": {
+          "task": "收图",
+          "refs": [
+            "inbound/other-round.gif"
+          ]
+        }
+      },
+      "expected": [
+        "同步拒绝，不占并发槽",
+        "仅允许本轮真实附过的 inbound/<file> 引用"
+      ]
+    },
+    {
+      "id": "MEME-04",
+      "domain": "N",
+      "description": "slang 热配置允许 syncSlots 为空数组（关闭定时同步）并限制 maxMissPerSync 在 1–50",
+      "input": {
+        "cases": [
+          {
+            "slang": {
+              "enabled": true,
+              "syncSlots": [],
+              "maxMissPerSync": 20
+            }
+          },
+          {
+            "slang": {
+              "enabled": true,
+              "syncSlots": [
+                "03:30"
+              ],
+              "maxMissPerSync": 80
+            }
+          }
+        ]
+      },
+      "expected": [
+        "syncSlots: [] 合法生效且不注册定时同步槽",
+        "maxMissPerSync: 80 告警并回退默认值 20"
+      ]
+    },
+    {
+      "id": "MEME-05",
+      "domain": "N",
+      "description": "npm run memes 严格只读，npm run slang 支持 --stats/--report/--sync",
+      "input": {
+        "commands": [
+          "npm run memes status",
+          "npm run memes -- --report --days 7 --json",
+          "npm run slang -- --stats"
+        ]
+      },
+      "expected": [
+        "memes CLI 绝不写入索引或数据库文件",
+        "slang CLI 支持探测、检索、同步、统计与回滚子命令且不进主鱼工具面"
+      ]
+    },
+    {
+      "id": "NEWS-01",
+      "domain": "O",
+      "description": "news 默认五板块按固定配额组装（AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2）",
+      "input": {
+        "config": {
+          "news": {
+            "at": "10:30",
+            "targetGroup": "70001"
+          }
+        },
+        "day": "2026-12-25"
+      },
+      "expected": [
+        "每日 10:30 触发，不实现 weeklyGroupId 周报",
+        "AI 板块 prioritySources 包含 github 且 maxOutput=4",
+        "首板块顶部带日期头，末板块底部带收尾语，单条摘要 ≤ 60 码点"
+      ]
+    },
+    {
+      "id": "NEWS-02",
+      "domain": "O",
+      "description": "失效 sourceRef 条目跳过，空板块跳过，全空则零发送",
+      "input": {
+        "digest": {
+          "sections": [
+            {
+              "topic": "AI",
+              "items": [
+                {
+                  "summary": "不存在的新闻",
+                  "sourceRef": "MISSING-1"
+                }
+              ]
+            }
+          ],
+          "closing": "明天见"
+        },
+        "validRefs": []
+      },
+      "expected": [
+        "渲染结果 messages 为空数组、links 为空数组",
+        "不发送只有日期头和收尾语的空早报"
+      ]
+    },
+    {
+      "id": "NEWS-03",
+      "domain": "O",
+      "description": "多板块新闻消息以 3000ms 固定间隔原子排槽出站",
+      "input": {
+        "sectionsCount": 3,
+        "globalSendPacingSeconds": 6
+      },
+      "expected": [
+        "3 条独立板块消息间隔固定为 3000ms",
+        "不被全局 sendPacingSeconds=6s 拉长"
+      ]
+    },
+    {
+      "id": "NEWS-04",
+      "domain": "O",
+      "description": "npm run smoke:news 使用隔离数据副本跑通全链路并写出 JSONL 证据",
+      "input": {
+        "command": "npm run smoke:news"
+      },
+      "expected": [
+        "不污染正式数据库与媒体目录",
+        "生成结构化 evidence.jsonl 记录抓料/改写/入队/排空结果"
+      ]
+    },
+    {
+      "id": "BROW-01",
+      "domain": "P",
+      "description": "browserEnabled 关闭时拒绝执行，开启后受 browserMaxPerRound（1–5）限制",
+      "input": {
+        "cases": [
+          {
+            "config": {
+              "browserEnabled": false
+            }
+          },
+          {
+            "config": {
+              "browserEnabled": true,
+              "browserMaxPerRound": 2
+            },
+            "roundCalls": 3
+          }
+        ]
+      },
+      "expected": [
+        "关闭时返回：隔离浏览器功能当前已关闭，需要先由主人开启 browserEnabled",
+        "第 3 次调用被拒并返回：这一轮浏览器调用次数已达上限，先整理已有结果吧"
+      ]
+    },
+    {
+      "id": "BROW-02",
+      "domain": "P",
+      "description": "SSRF 守卫拒绝内网地址、容器内部服务名与云元数据 URL",
+      "input": {
+        "urls": [
+          "http://127.0.0.1:9333/health",
+          "http://10.0.0.1/admin",
+          "http://sandbox:8090/health",
+          "http://metadata.google.internal/computeMetadata/v1/"
+        ]
+      },
+      "expected": [
+        "所有目标在发起导航前被拒绝",
+        "不向侧车发出内网请求"
+      ]
+    },
+    {
+      "id": "BROW-03",
+      "domain": "P",
+      "description": "browser sidecar 仅接受 10 个合法动作且 read 动作拒绝携带 url 参数",
+      "input": {
+        "endpoint": "POST /session/action",
+        "cases": [
+          {
+            "action": "read",
+            "params": {
+              "url": "https://example.com"
+            }
+          },
+          {
+            "action": "eval_js",
+            "params": {
+              "code": "1+1"
+            }
+          }
+        ]
+      },
+      "expected": [
+        "read 带 url 被拒（只读当前活动标签页）",
+        "未知动作 eval_js 被拒"
+      ]
+    },
+    {
+      "id": "BROW-04",
+      "domain": "P",
+      "description": "npm run browser:login 原子落盘 0600 storage-state.json 且不泄露 Cookie 明文",
+      "input": {
+        "command": "npm run browser:login -- --from-file cookies.json --replace"
+      },
+      "expected": [
+        "产物路径为 var/browser-profiles/default/storage-state.json，权限 0600",
+        "日志、错误与命令行参数中不包含任何 Cookie 明文",
+        "拒绝纯文本 Netscape cookies.txt"
+      ]
+    },
+    {
+      "id": "OPS-01",
+      "domain": "R-后段",
+      "description": "Compose 栈包含 7 个服务、双网络隔离、零 named volume",
+      "input": {
+        "topology": "docker compose"
+      },
+      "expected": [
+        "服务集合恰为 fish/sixty/dailyhot/cliproxyapi/sandbox/renderer/browser",
+        "sandbox-net 为 internal: true；sandbox 与 renderer 仅接入 sandbox-net；browser 仅接入 default",
+        "零 named volume，全 bind mount；所有容器 TZ=Asia/Shanghai"
+      ]
+    },
+    {
+      "id": "OPS-02",
+      "domain": "R-后段",
+      "description": "npm run creds show 绝不输出明文 API key",
+      "input": {
+        "command": "npm run creds show"
+      },
+      "expected": [
+        "仅报告各 provider 是否有 key、长度与来源",
+        "JSON 损坏时仅报文件路径，不输出原始解析异常"
+      ]
+    },
+    {
+      "id": "OPS-03",
+      "domain": "R-后段",
+      "description": "npm run quota -- --json 结构化输出不含密钥且退出码语义明确",
+      "input": {
+        "cases": [
+          "npm run quota -- --json",
+          "npm run quota -- nonexistent-provider"
+        ]
+      },
+      "expected": [
+        "正常或 unsupported/unconfigured 退出码为 0，JSON 不含密钥/token",
+        "指定不存在的 provider 退出码为 1"
+      ]
+    },
+    {
+      "id": "OPS-04",
+      "domain": "R-后段",
+      "description": "npm run tts 仅管理 fish.config.json 中声明的活跃实例端口",
+      "input": {
+        "command": "npm run tts status"
+      },
+      "expected": [
+        "活跃集取自 voices[*].url 端口，遗留实例不参与健康判定且不被 up/down 触碰",
+        "活跃集存在异常时退出码 1；无配置文件时 status/up 退出码 0、down 退出码 1"
+      ]
+    }
+  ]
+}

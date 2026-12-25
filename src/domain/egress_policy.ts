@@ -71,7 +71,7 @@ function validateMediaMutex(req: EgressRequest): string | null {
   const hasVoice = Boolean(req.hasVoice);
   const hasFile = Boolean(req.hasFile);
   if (hasFile && (hasMedia || hasVoice)) return "文件不能与媒体或语音同时发送";
-  if (hasVoice && hasMedia) return "语音与媒体不能同时发送";
+  if (hasVoice && hasMedia) return "语音不能和图片、表情包一起发，选一个";
   return null;
 }
 

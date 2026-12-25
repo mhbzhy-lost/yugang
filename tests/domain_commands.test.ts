@@ -190,7 +190,7 @@ describe("routeCommand", () => {
   it("CMD-07: handles unknown master commands, /压缩, and vision toggles", () => {
     expect(run({ text: "/foo", chatKind: "private", isMaster: true })).toEqual({
       kind: "reply",
-      text: "不认识的指令：/foo。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan",
+      text: "不认识的指令：/foo。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/截图、/coding",
     });
     expect(run({ text: "/压缩", chatKind: "group", isMaster: true })).toEqual({ kind: "compact" });
     expect(run({ text: "/压缩", chatKind: "group", isMaster: true, sessionBusy: true })).toEqual({
@@ -258,12 +258,23 @@ describe("routeCommand", () => {
 
     for (const [text, slot] of [
       ["/截图 5", "screenshot"],
-      ["/eh tag", "eh"],
-      ["/avscan x", "avscan"],
+      ["/screenshot 3", "screenshot"],
       ["/coding fix", "coding"],
-      ["/chat-draw hi", "chat-draw"],
+    ] as const) {
+      expect(run({ text, chatKind: "group", isMaster: true })).toMatchObject({
+        kind: "reserved",
+        slot,
+      });
+      expect(run({ text, chatKind: "group", isMaster: false })).toMatchObject({
+        kind: "reserved",
+        slot,
+      });
+    }
+    for (const [text, slot] of [
       ["/记忆", "memory"],
-      ["/关注添加 123", "follow"],
+      ["/关注 123 备注", "follow"],
+      ["/取消关注 123", "follow"],
+      ["/关注列表", "follow"],
     ] as const) {
       expect(run({ text, chatKind: "group", isMaster: true })).toMatchObject({
         kind: "reserved",
@@ -271,5 +282,9 @@ describe("routeCommand", () => {
       });
       expect(run({ text, chatKind: "group", isMaster: false }).kind).toBe("silent");
     }
+    expect(run({ text: "/关注一下我", chatKind: "group", isMaster: true }).kind).toBe("reply");
+    expect(run({ text: "/eh tag", chatKind: "group", isMaster: true }).kind).toBe("reply");
+    expect(run({ text: "/avscan x", chatKind: "group", isMaster: true }).kind).toBe("reply");
+    expect(run({ text: "/chat-draw hi", chatKind: "group", isMaster: true }).kind).toBe("reply");
   });
 });

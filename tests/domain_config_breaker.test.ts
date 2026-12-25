@@ -40,7 +40,18 @@ describe("fish_config (Spec E1 & CFG-01, CFG-02)", () => {
       screenshot: { enabled: true, maxMessages: 10, cooldownSeconds: 60, defaultTheme: "dark" },
       coding: { enabled: false, cooldownSeconds: 15, idleResetMinutes: 60, defaultTheme: "light" },
       privateWhitelist: ["123", "abc", 456, "0"],
-      voices: { 默认: { engine: "edge" }, 空: { engine: "" } },
+      voices: {
+        默认: {
+          engine: "gpt-sovits",
+          speed: 1.2,
+          url: "http://127.0.0.1:9880",
+          hotFix: { a: "b" },
+        },
+        非法引擎: { engine: "edge" },
+        空: { engine: "" },
+      },
+      drawMainBackend: "anima3.8b",
+      gifAutoCollect: true,
       browserEnabled: true,
       browserMaxSteps: 20,
       browserMaxPerRound: 3,
@@ -52,9 +63,19 @@ describe("fish_config (Spec E1 & CFG-01, CFG-02)", () => {
     expect(res.config.compact.byModel).toEqual({});
     expect(res.config.privateWhitelist).toEqual(["123", "456"]);
     expect(res.warnings.some((w) => w.includes("abc"))).toBe(true);
-    expect(res.config.voices).toEqual({ 默认: { engine: "edge" } });
+    expect(res.config.voices).toEqual({
+      默认: { engine: "gpt-sovits", speed: 1.2, url: "http://127.0.0.1:9880", hotFix: { a: "b" } },
+    });
     expect(res.config.slang.syncSlots).toEqual(["04:00"]);
-    expect(res.config.drawRemote).toEqual({ enabled: false, provider: "gpt" });
+    expect(res.config.drawRemote.enabled).toBe(false);
+    expect(res.config.drawRemote.provider).toBe("gpt");
+    expect(res.config.drawMainBackend).toBe("anima3.8b");
+    expect(res.config.gifAutoCollect).toBe(true);
+    const allBadSlots = validateFishConfig({ slang: { syncSlots: ["bad", "99:99"] } });
+    expect(allBadSlots.config.slang.syncSlots).toEqual(["03:30"]);
+    const nonGoalLegacy = validateFishConfig({ drawBackend: "old", voiceHotFix: { x: "y" } });
+    expect(nonGoalLegacy.warnings.some((w) => w.includes("drawBackend"))).toBe(true);
+    expect(nonGoalLegacy.warnings.some((w) => w.includes("voiceHotFix"))).toBe(true);
   });
 
   it("CFG-01: rejects entire controlled block if any nested credential key exists", () => {
@@ -134,6 +155,25 @@ describe("models_config (Spec E2, E3 & CFG-02)", () => {
     expect(badEnv.parsed.qqEnabled).toBe(false);
     expect(badEnv.parsed.comfyuiUrl).toBeUndefined();
     expect(badEnv.parsed.rendererUrl).toBeUndefined();
+    const extEnv = validateEnv({
+      ONEBOT_WS_URL: "ws://127.0.0.1:3001",
+      ONEBOT_TOKEN: "",
+      MASTER_QQ: "1",
+      GROUPS: "",
+      PROTOCOL_QQ: "2",
+      COMFYUI_URL: "http://127.0.0.1:8188/api",
+      LOCAL_DRAW_LLM_URL: "http://127.0.0.1:8080",
+      BROWSER_SERVER_URL: "http://browser:9333",
+      BROWSER_SERVER_TOKEN: "btok",
+      BROWSER_PROXY: "http://127.0.0.1:7890",
+    });
+    expect(extEnv.parsed.comfyuiUrl).toBeUndefined();
+    expect(extEnv.parsed).toMatchObject({
+      localDrawLlmUrl: "http://127.0.0.1:8080",
+      browserServerUrl: "http://browser:9333",
+      browserServerToken: "btok",
+      browserProxy: "http://127.0.0.1:7890",
+    });
   });
 
   it("CFG-02: rejects vision_fallback + fallbacks.vision and bad byGroup keys with exact messages", () => {

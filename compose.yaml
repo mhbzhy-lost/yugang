@@ -1,0 +1,149 @@
+services:
+  fish:
+    image: node:22-slim
+    container_name: yugang-fish
+    init: true
+    user: "501:501"
+    working_dir: /app
+    command: ["npm", "run", "start"]
+    networks:
+      - default
+      - sandbox-net
+    depends_on:
+      - sixty
+      - dailyhot
+      - cliproxyapi
+      - sandbox
+      - renderer
+      - browser
+    volumes:
+      - .:/app
+      - ./.node_modules-linux:/app/node_modules
+      - ./var:/data
+    environment:
+      TZ: Asia/Shanghai
+      YUGANG_CONTAINER: "1"
+      ONEBOT_WS_URL: ws://host.docker.internal:3001
+      COMFYUI_URL: http://127.0.0.1:8188
+      RENDERER_URL: http://renderer:9340
+      BROWSER_SERVER_URL: http://browser:9333
+      SIXTY_URL: http://sixty:4399
+      DAILYHOT_URL: http://dailyhot:6688
+      SANDBOX_URL: http://sandbox:8090
+      NO_PROXY: localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,host.docker.internal,.bilibili.com,.bilivideo.com,.hdslb.com,.b23.tv
+
+  sixty:
+    image: ghcr.io/vikiboss/60s@sha256:0000000000000000000000000000000000000000000000000000000000000001
+    container_name: yugang-60s
+    user: "501:501"
+    networks:
+      - default
+    expose:
+      - "4399"
+    environment:
+      TZ: Asia/Shanghai
+
+  dailyhot:
+    image: ghcr.io/imsyy/dailyhot-api@sha256:0000000000000000000000000000000000000000000000000000000000000002
+    container_name: yugang-dailyhot
+    user: "501:501"
+    networks:
+      - default
+    expose:
+      - "6688"
+    environment:
+      TZ: Asia/Shanghai
+
+  cliproxyapi:
+    image: ghcr.io/router-for-me/cli-proxy-api@sha256:0000000000000000000000000000000000000000000000000000000000000003
+    container_name: yugang-cliproxyapi
+    user: "501:501"
+    networks:
+      - default
+    expose:
+      - "8317"
+    volumes:
+      - ./var/cliproxyapi:/data
+    environment:
+      TZ: Asia/Shanghai
+
+  sandbox:
+    image: node:22-slim
+    container_name: yugang-sandbox
+    user: "501:501"
+    networks:
+      - sandbox-net
+    expose:
+      - "8090"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 768m
+    cpus: 1.0
+    volumes:
+      - ./var/sandbox:/sandbox
+    environment:
+      TZ: Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  renderer:
+    image: yugang-renderer:local
+    container_name: yugang-renderer
+    user: "501:501"
+    networks:
+      - sandbox-net
+    expose:
+      - "9340"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    shm_size: 512m
+    environment:
+      TZ: Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9340/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  browser:
+    image: yugang-browser:local
+    container_name: yugang-browser
+    user: "501:501"
+    networks:
+      - default
+    expose:
+      - "9333"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2g
+    shm_size: 1gb
+    volumes:
+      - ./var/browser-profiles:/profiles
+    environment:
+      TZ: Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9333/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  default:
+  sandbox-net:
+    internal: true

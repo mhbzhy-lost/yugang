@@ -75,9 +75,12 @@ export class OutboxDispatcher {
     baseId: string,
     sections: readonly Record<string, unknown>[],
     sectionIntervalSec: number,
+    overrideSpacingMs?: number,
   ): Promise<number> {
     const nowMs = this.clock.nowMs();
-    const totalSpanSec = Math.max(0, (sections.length - 1) * Math.max(0, sectionIntervalSec));
+    const spacingSec =
+      overrideSpacingMs !== undefined ? overrideSpacingMs / 1000 : sectionIntervalSec;
+    const totalSpanSec = Math.max(0, (sections.length - 1) * Math.max(0, spacingSec));
     const records: OutboxRecord[] = sections.map((payload, idx) => ({
       id: `${baseId}-s${idx}`,
       sessionKey,
@@ -92,6 +95,7 @@ export class OutboxDispatcher {
       attempts: 0,
       createdAtMs: nowMs,
       sectionSpanSec: totalSpanSec,
+      ...(overrideSpacingMs !== undefined ? { overrideSpacingMs } : {}),
     }));
     return this.enqueue(records);
   }
@@ -185,7 +189,11 @@ export class OutboxDispatcher {
 
       const nowMs = this.clock.nowMs();
       const prevAllowed = this.nextAllowedSendMs.get(sessionKey) ?? 0;
-      const pacingSec = bypassPacing ? 0 : this.getPacingSec();
+      const pacingSec = bypassPacing
+        ? 0
+        : head.overrideSpacingMs !== undefined
+          ? head.overrideSpacingMs / 1000
+          : this.getPacingSec();
       const action = decideNextOutboxAction(head, nowMs, {
         pacingSec,
         nextAllowedSendMs: bypassPacing ? 0 : prevAllowed,
