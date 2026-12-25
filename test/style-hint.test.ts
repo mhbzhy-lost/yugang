@@ -1208,3 +1208,25 @@ test("isMultiTopicShard: 豁免单人拍与同拍接龙，命中多发言人>=3�
     true,
   );
 });
+
+test("groupIntoBeats / latestBurstOf: 相邻两条均有不同 beatId 时即使间隔<=15s也不得折成单拍", () => {
+  const longText = "今天天气真不错大家准备去哪里玩啊";
+  // 间隔仅 10s（<= 15s），但 beatId 分别为 r1 与 r2 → 两拍各自 burst，必须触发 style_hint_single
+  const closeDifferentBeats = [
+    { text: `${longText}一`, at: NOW - 15_000, replyGroup: "c1:0", beatId: "r1" },
+    { text: `${longText}二`, at: NOW - 15_000, replyGroup: "c1:0", beatId: "r1" },
+    { text: `${longText}三`, at: NOW - 5_000, replyGroup: "c2:0", beatId: "r2" },
+    { text: `${longText}四`, at: NOW - 5_000, replyGroup: "c2:0", beatId: "r2" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(closeDifferentBeats, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+  );
+
+  // latestBurstOf 不应跨 beatId 吸附上一拍的强套话
+  const clichePrevBeat = [
+    { text: "行，我认了", at: NOW - 15_000, beatId: "r1" },
+    { text: "今天天气不错", at: NOW - 5_000, beatId: "r2" },
+  ];
+  assert.equal(detectStyleHint(clichePrevBeat, NOW), null, "上一拍(r1)强套话不得在间隔<=15s时跨拍吸附进 r2");
+});

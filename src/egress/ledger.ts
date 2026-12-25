@@ -13,6 +13,8 @@ export interface LedgerEntry {
   at: number;
   /** 同一次 say_words 同一项 reply 的拆条气泡共享同一分组键，用于区分真 burst 与跨话题各发 1 条。 */
   replyGroup?: string;
+  /** 所属轮次/拍标识（优先 round，否则 callId）：相邻两条均有 beatId 时严格按 beatId 切拍，避免短拍间隔<=15s误折叠。 */
+  beatId?: string;
 }
 
 export interface SentImageRecord {
@@ -96,10 +98,16 @@ export function recordSent(
   texts: readonly string[],
   now: number,
   replyGroup?: string,
+  beatId?: string,
 ): void {
   const l = ledgerOf(conversationId);
   for (const text of texts) {
-    l.recent.push(replyGroup !== undefined ? { text, at: now, replyGroup } : { text, at: now });
+    l.recent.push({
+      text,
+      at: now,
+      ...(replyGroup !== undefined ? { replyGroup } : {}),
+      ...(beatId !== undefined ? { beatId } : {}),
+    });
   }
   if (l.recent.length > 200) l.recent.splice(0, l.recent.length - 200);
 }

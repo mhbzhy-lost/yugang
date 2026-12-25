@@ -252,4 +252,29 @@ test("createSayWordsTool：replies 多话题原子入队、独立引用门禁、
   const priv = await makeHarness("conv-arr-priv", "qq:private:999").run({ text: "第一行\n第二行" });
   assert.equal(priv.queued.length, 1);
   assert.deepEqual(priv.queued[0]!.items, ["第一行\n第二行"]);
+
+  // F-079652c9a0df：空气泡项不得被静默丢弃以绕过 say_multi_reply_quote_required
+  const emptyItemBypass = makeHarness("conv-replies-empty-item", "qq:group:123");
+  await assert.rejects(
+    () =>
+      emptyItemBypass.run({
+        replies: [
+          { messages: ["   "], quoteMsgId: "500" },
+          { messages: ["无引用"] },
+        ],
+      }),
+    (e: unknown) => e instanceof Error && e.message.includes(prompts.messages["empty"]!),
+  );
+  assert.equal(emptyItemBypass.queued.length, 0);
+
+  // F-079652c9a0df：mentions 中的空串不得被静默滤除，必须触发 say_mention_bad
+  const emptyMention = makeHarness("conv-replies-empty-mention", "qq:group:123");
+  await assert.rejects(
+    () =>
+      emptyMention.run({
+        replies: [{ messages: ["正常"], mentions: [""] }],
+      }),
+    (e: unknown) => e instanceof Error && e.message.includes(prompts.messages["say_mention_bad"]!),
+  );
+  assert.equal(emptyMention.queued.length, 0);
 });

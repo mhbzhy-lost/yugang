@@ -96,7 +96,7 @@ export function resolveSayWordsBubbles(args: Pick<SayWordsArgs, "messages" | "te
  */
 export function resolveSayWordsReplies(args: SayWordsArgs, isGroup: boolean): ResolvedSayWordsReply[] {
   const normalizeMentions = (raw: readonly string[] | undefined): string[] =>
-    [...new Set((raw ?? []).map((qq) => qq.trim()).filter((qq) => qq.length > 0))];
+    [...new Set((raw ?? []).map((qq) => qq.trim()))];
 
   if (Array.isArray(args.replies)) {
     const resolved: ResolvedSayWordsReply[] = [];
@@ -143,6 +143,14 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       const chatKey = deps.chatKeyOf?.(convKey);
       const isGroup = chatKey !== undefined && isGroupChatKey(chatKey);
 
+      if (Array.isArray(args.replies)) {
+        const sliced = isGroup ? args.replies.slice(0, GROUP_REPLIES_MAX_ITEMS) : args.replies;
+        for (const item of sliced) {
+          if (!item || typeof item !== "object" || resolveSayWordsBubbles(item, isGroup).length === 0) {
+            throw new Error(deps.prompts.messages["empty"] ?? "empty");
+          }
+        }
+      }
       const replies = resolveSayWordsReplies(args, isGroup);
       if (replies.length === 0) throw new Error(deps.prompts.messages["empty"] ?? "empty");
       const allBubbles = replies.flatMap((reply) => reply.bubbles);
@@ -279,22 +287,24 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       // 每轮硬上限（四个 say_* 共享）：校验通过才计数，被拒的尝试不消耗额度
       chargeSayRound(convKey, round, deps.prompts.messages["say_once"] ?? "already said this round");
 
-      const claimedTargets: string[] = [];
+      const claimedTargets: { target: string; prevTarget?: string }[] = [];
       if (ammoId.length === 0) {
         const isSinglePayload = replies.length === 1 && replies[0]!.bubbles.length === 1;
         const payloads: OutboundPayload[] = [];
         for (let rIdx = 0; rIdx < replies.length; rIdx++) {
           const reply = replies[rIdx]!;
           const quoteArg = quoteArgs[rIdx]!;
-          // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
-          const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
+          // 同轮紧邻同目标引用去重：这里只读判定+原子认领，首引名额等真正入队成功后再记（recordRoundQuoteSent）
+          const { claimedTarget, prevTarget, ...quoteFields } = resolveDedupedRoundQuote(
             convKey,
             round,
             quoteArg,
             isQuoteForced(trigger),
             trigger !== undefined,
           );
-          if (claimedTarget !== undefined) claimedTargets.push(claimedTarget);
+          if (claimedTarget !== undefined) {
+            claimedTargets.push(prevTarget !== undefined ? { target: claimedTarget, prevTarget } : { target: claimedTarget });
+          }
           for (let bIdx = 0; bIdx < reply.bubbles.length; bIdx++) {
             const bubble = reply.bubbles[bIdx]!;
             const key = isSinglePayload
@@ -346,28 +356,30 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
             throwIfSayCancelled(context);
           }
         } catch (error) {
-          for (const target of claimedTargets) {
-            releaseRoundQuoteClaim(convKey, round, target);
+          for (let i = claimedTargets.length - 1; i >= 0; i--) {
+            const claim = claimedTargets[i]!;
+            releaseRoundQuoteClaim(convKey, round, claim.target, claim.prevTarget);
           }
           throw error;
         }
       }
 
-      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要；按 reply 项带独立 replyGroup 写入账本。
+      // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要；按 reply 项带独立 replyGroup 与统一 beatId 写入账本。
       // 子代理异步回执（subagent_result / dispatch_research）与 worker 汇报不属于日常聊天，不写入风格账本。
       const sentBubbles = ammoId.length === 0 ? allBubbles : [outboundText];
       for (const bubble of sentBubbles) noteSayEnqueued(deps, round, bubble);
       if (ammoId.length === 0) {
-        for (const target of claimedTargets) recordRoundQuoteSent(convKey, round, target);
+        for (const claim of claimedTargets) recordRoundQuoteSent(convKey, round, claim.target);
       }
       if (trigger?.kind !== "subagent_result" && trigger?.kind !== "worker") {
         const ledgerAt = isReplayModeAllowed() ? replayNow() : ts;
+        const beatId = round !== undefined ? String(round) : api.callId;
         if (ammoId.length === 0) {
           for (let rIdx = 0; rIdx < replies.length; rIdx++) {
-            recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`);
+            recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`, beatId);
           }
         } else {
-          recordSent(api.conversationId, [outboundText], ledgerAt, `${api.callId}:0`);
+          recordSent(api.conversationId, [outboundText], ledgerAt, `${api.callId}:0`, beatId);
         }
       }
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };

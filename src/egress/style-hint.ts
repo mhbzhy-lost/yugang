@@ -331,11 +331,20 @@ function isEligibleEntry(entry: LedgerEntry, now: number): boolean {
 }
 
 /** 最新一小波：从最新一条往前取与它相隔 ≤ LATEST_BURST_SPAN_MS 的紧邻常规短出站（同轮拆条的另一条落在这里）。 */
+/** 判断两条相邻（新 → 旧）出站记录是否同属一拍：都有 beatId 时严格按 beatId 比对，否则回退 <= LATEST_BURST_SPAN_MS。 */
+function isSameBeat(newer: LedgerEntry, older: LedgerEntry): boolean {
+  if (newer.beatId !== undefined && older.beatId !== undefined) {
+    return newer.beatId === older.beatId;
+  }
+  return newer.at - older.at <= LATEST_BURST_SPAN_MS;
+}
+
 function latestBurstOf(eligible: readonly LedgerEntry[]): LedgerEntry[] {
-  const newestAt = eligible[0]!.at;
-  const burst: LedgerEntry[] = [];
-  for (const entry of eligible) {
-    if (newestAt - entry.at > LATEST_BURST_SPAN_MS) break;
+  const burst: LedgerEntry[] = [eligible[0]!];
+  for (let i = 1; i < eligible.length; i++) {
+    const prev = eligible[i - 1]!;
+    const entry = eligible[i]!;
+    if (!isSameBeat(prev, entry)) break;
     burst.push(entry);
   }
   return burst;
@@ -507,12 +516,12 @@ function matchedSignatureTokens(text: string, tokens: readonly string[]): string
   return matched;
 }
 
-/** 将新→旧排列的合格出站按相邻 `at <= LATEST_BURST_SPAN_MS` 聚合成拍。 */
+/** 将新→旧排列的合格出站聚合成拍：相邻两条均有 beatId 时严格按 beatId 比对，否则按相邻 `at <= LATEST_BURST_SPAN_MS`。 */
 function groupIntoBeats(eligibleNewestFirst: readonly LedgerEntry[]): LedgerEntry[][] {
   const beats: LedgerEntry[][] = [];
   for (const entry of eligibleNewestFirst) {
     const current = beats[beats.length - 1];
-    if (current && current[current.length - 1]!.at - entry.at <= LATEST_BURST_SPAN_MS) {
+    if (current && isSameBeat(current[current.length - 1]!, entry)) {
       current.push(entry);
     } else {
       beats.push([entry]);

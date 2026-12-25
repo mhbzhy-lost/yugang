@@ -351,3 +351,40 @@ test("⑥ 多项 replies 在 commit 抛错或第 2 项校验被拒时全量释�
   assert.deepEqual(quoteOf(outbox[2]), { quote: true, quoteId: "101", quoteForce: false });
   assert.deepEqual(quoteOf(outbox[3]), { quote: true, quoteId: "102", quoteForce: false });
 });
+
+test("⑦ 同轮跨话题 A -> B -> A 切回原目标时保留引用框；commit 异常逆序回滚恢复 prevTarget", async () => {
+  const { toolsFor } = makeEnv();
+  const outbox: Seen[] = [];
+
+  // 先 say_meme(102)，再 say_words(replies: [101, 102])：切回 102 时必须保留引用框
+  const convABA = freshConv();
+  const aba = toolsFor(freeTrigger());
+  const apiABA = makeApi(convABA, "r-aba", outbox);
+  await aba.meme.execute({ meme: "鼓掌", quoteMsgId: "102" } as never, apiABA, CTX);
+  assert.deepEqual(quoteOf(outbox[0]), { quote: true, quoteId: "102", quoteForce: false });
+  await aba.words.execute(
+    {
+      replies: [
+        { messages: ["先聊甲话题"], quoteMsgId: "101" },
+        { messages: ["切回乙话题"], quoteMsgId: "102" },
+      ],
+    } as never,
+    apiABA,
+    CTX,
+  );
+  assert.deepEqual(quoteOf(outbox[1]), { quote: true, quoteId: "101", quoteForce: false });
+  assert.deepEqual(quoteOf(outbox[2]), { quote: true, quoteId: "102", quoteForce: false }, "切回 102 必须保留引用框");
+
+  // 回滚验证：先成功认领 102，再尝试 replies: [101, 102] 但 commit 抛错 → 逆序回滚后 lastQuotedTarget 必须恢复为 102
+  const convRb = freshConv();
+  chargeSayRound(convRb, "r-rb", "once");
+  const c0 = resolveDedupedRoundQuote(convRb, "r-rb", { quote: true, quoteId: "102" }, false, true);
+  assert.equal(c0.quote, true);
+  const c1 = resolveDedupedRoundQuote(convRb, "r-rb", { quote: true, quoteId: "101" }, false, true);
+  assert.equal(c1.quote, true);
+  // 模拟抛错逆序回滚 c1
+  releaseRoundQuoteClaim(convRb, "r-rb", c1.claimedTarget, (c1 as { prevTarget?: string }).prevTarget);
+  // 紧接着再引用 102，应因恢复了 lastQuotedTarget="102" 而被紧邻去重压掉
+  const c2 = resolveDedupedRoundQuote(convRb, "r-rb", { quote: true, quoteId: "102" }, false, true);
+  assert.equal(c2.quote, false, "回滚后 lastQuotedTarget 应恢复为 102");
+});

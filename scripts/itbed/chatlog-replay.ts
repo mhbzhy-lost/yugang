@@ -519,6 +519,7 @@ export interface ReplayBeatRun {
   readonly styleHint: string | undefined;
   readonly spoken: readonly string[];
   readonly spokeCount: number;
+  readonly topicBurstCounts?: readonly number[];
   readonly reactedCount: number;
   readonly silentTag: boolean;
   readonly status: string;
@@ -776,10 +777,12 @@ function readNewOutboundLines(path: string, offset: number): { nextOffset: numbe
 function extractSpokenFromOutbound(entries: readonly { action?: string; params?: { message?: unknown } }[]): {
   spoken: string[];
   spokeCount: number;
+  topicBurstCounts: number[];
   reactedCount: number;
 } {
   const spoken: string[] = [];
   let spokeCount = 0;
+  const topicBurstCounts: number[] = [];
   let reactedCount = 0;
   for (const entry of entries) {
     if (entry.action === "set_msg_emoji_like") {
@@ -789,6 +792,12 @@ function extractSpokenFromOutbound(entries: readonly { action?: string; params?:
     if (entry.action === "send_group_msg" || entry.action === "send_private_msg") {
       spokeCount += 1;
       const msg = entry.params?.message;
+      const hasReplySeg = Array.isArray(msg) && msg.some((seg) => seg && typeof seg === "object" && (seg as { type?: string }).type === "reply");
+      if (hasReplySeg || topicBurstCounts.length === 0) {
+        topicBurstCounts.push(1);
+      } else {
+        topicBurstCounts[topicBurstCounts.length - 1] = topicBurstCounts[topicBurstCounts.length - 1]! + 1;
+      }
       if (typeof msg === "string" && msg.trim()) {
         spoken.push(msg.trim());
       } else if (Array.isArray(msg)) {
@@ -800,7 +809,7 @@ function extractSpokenFromOutbound(entries: readonly { action?: string; params?:
       }
     }
   }
-  return { spoken, spokeCount, reactedCount };
+  return { spoken, spokeCount, topicBurstCounts, reactedCount };
 }
 
 function buildInjectPayload(
@@ -1057,6 +1066,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         styleHint: undefined,
         spoken: parsedOut.spoken,
         spokeCount: parsedOut.spokeCount,
+        topicBurstCounts: parsedOut.topicBurstCounts,
         reactedCount: parsedOut.reactedCount,
         silentTag,
         status,
@@ -1075,7 +1085,13 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       }
     }
 
-    const roundSpokeCounts = runs.filter((r) => r.spokeCount > 0).map((r) => r.spokeCount);
+    const roundSpokeCounts = runs.flatMap((r) =>
+      r.topicBurstCounts && r.topicBurstCounts.length > 0
+        ? r.topicBurstCounts
+        : r.spokeCount > 0
+          ? [r.spokeCount]
+          : [],
+    );
     const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, { roundSpokeCounts });
     const toolCalls = readToolCallLog(ready.toolCalls);
     const sbUsage = readSandboxUsageTotals(join(ready.sandbox, "var")).total;
