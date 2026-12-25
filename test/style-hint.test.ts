@@ -995,6 +995,19 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
     [{ code: "style_hint_single" }],
     "连续 2 拍拆发 >=2 条应触发 style_hint_single 并阻断 burst",
   );
+  // 滑窗超标刹车：即使交替 2-1-2 未连拆两拍，近 3 拍拆条占比 2/3 > 0.25 也必须触发 style_hint_single 并阻断 burst
+  const alternatingBurstBeats = [
+    entry(longText, 120_000),
+    entry(longText, 115_000),
+    entry(longText, 60_000),
+    entry(longText, 20_000),
+    entry(longText, 15_000),
+  ];
+  assert.deepEqual(
+    detectRhythmHints(alternatingBurstBeats, NOW, { rng: () => 0, targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+    "滑窗拆条占比超标（2/3 > 0.25）即使非连续也应触发 style_hint_single 并阻断 burst",
+  );
   assert.deepEqual(
     detectRhythmHints(twoBurstBeats, NOW, { rng: () => 0, targets: { tinyRatio: 0.07, multiMsgRatio: 0.25 } }),
     [{ code: "style_hint_tiny" }],

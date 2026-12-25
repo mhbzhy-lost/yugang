@@ -571,11 +571,18 @@ export function detectRhythmHints(
   const kShort = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_SHORT_MAX_CODEPOINTS));
   const kBurst = countSinceLastHit(beats, (beat) => beat.length >= 2);
   const consecutiveBurst = beats.length >= 2 && beats[0]!.length >= 2 && beats[1]!.length >= 2;
-  // 稀有度优先级：tiny > short > single（连拆 2 拍反向刹车，阻断 burst）> burst。
+  const burstSample = beats.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
+  const burstExcess =
+    targets.multiMsgRatio !== undefined
+    && targets.multiMsgRatio > 0
+    && burstSample.length >= 3
+    && burstSample.filter((beat) => beat.length >= 2).length / burstSample.length > targets.multiMsgRatio;
+  const shouldBrakeBurst = consecutiveBurst || burstExcess;
+  // 稀有度优先级：tiny > short > single（连拆 2 拍或滑窗拆条占比超标时反向刹车，阻断 burst）> burst。
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
     ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
     ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
-    ...(consecutiveBurst ? [] : ([["style_hint_burst", pityWithCooldown(targets.multiMsgRatio, kBurst)]] as const)),
+    ...(shouldBrakeBurst ? [] : ([["style_hint_burst", pityWithCooldown(targets.multiMsgRatio, kBurst)]] as const)),
   ];
   let rhythmHint: StyleRhythmHint | undefined;
   for (const [code, prob] of pools) {
@@ -584,7 +591,7 @@ export function detectRhythmHints(
       break;
     }
   }
-  if (rhythmHint === undefined && consecutiveBurst) {
+  if (rhythmHint === undefined && shouldBrakeBurst) {
     rhythmHint = { code: "style_hint_single" };
   }
 
