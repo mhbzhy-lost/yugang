@@ -31,6 +31,8 @@ const VALID_PROTOCOLS: ReadonlySet<string> = new Set<ModelProtocol>([
   "google-generative-ai",
 ]);
 
+const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
+
 function isModelProtocol(api: string): api is ModelProtocol {
   return VALID_PROTOCOLS.has(api);
 }
@@ -43,6 +45,7 @@ function sendViaHttpProxy(
   const proxy = new URL(proxyUrlStr);
   const proxyPort = proxy.port ? Number(proxy.port) : proxy.protocol === "https:" ? 443 : 80;
   const targetPort = target.port ? Number(target.port) : target.protocol === "https:" ? 443 : 80;
+  const signal = req.signal ?? AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS);
 
   return new Promise<HttpTransportResponse>((resolve, reject) => {
     const readResponse = (res: http.IncomingMessage): void => {
@@ -64,14 +67,15 @@ function sendViaHttpProxy(
     }
 
     if (target.protocol === "http:") {
-      const proxyReq = http.request(
+      const proxyMod = proxy.protocol === "https:" ? https : http;
+      const proxyReq = proxyMod.request(
         {
           hostname: proxy.hostname,
           port: proxyPort,
           method: req.method,
           path: target.toString(),
           headers: { ...req.headers, ...proxyHeaders, host: target.host },
-          ...(req.signal ? { signal: req.signal } : {}),
+          signal,
         },
         readResponse,
       );
@@ -87,7 +91,7 @@ function sendViaHttpProxy(
       method: "CONNECT",
       path: `${target.hostname}:${targetPort}`,
       headers: proxyHeaders,
-      ...(req.signal ? { signal: req.signal } : {}),
+      signal,
     });
 
     connectReq.on("connect", (res, socket) => {
@@ -105,7 +109,7 @@ function sendViaHttpProxy(
           headers: { ...req.headers, host: target.host },
           createConnection: () => tls.connect({ socket, servername: target.hostname }),
           agent: false,
-          ...(req.signal ? { signal: req.signal } : {}),
+          signal,
         },
         readResponse,
       );
@@ -127,7 +131,7 @@ async function defaultHttpTransport(req: HttpTransportRequest): Promise<HttpTran
     method: req.method,
     headers: req.headers,
     body: req.body,
-    ...(req.signal ? { signal: req.signal } : {}),
+    signal: req.signal ?? AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS),
   });
   const bodyText = await resp.text();
   return { status: resp.status, bodyText };

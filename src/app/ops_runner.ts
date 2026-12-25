@@ -37,13 +37,18 @@ function formatProcessLabels(procs: readonly OpsProcessInfo[]): string {
   return procs.map((p) => (p.pid !== undefined ? `${p.label}(pid=${p.pid})` : p.label)).join(", ");
 }
 
-function loadJsonFile(port: OpsEnvironmentPort, path: string): unknown | null {
+type JsonLoadResult =
+  | { exists: false; ok: true; value: null }
+  | { exists: true; ok: true; value: unknown }
+  | { exists: true; ok: false; error: string };
+
+function loadJsonFile(port: OpsEnvironmentPort, path: string): JsonLoadResult {
   const raw = port.readText(path);
-  if (raw === null) return null;
+  if (raw === null) return { exists: false, ok: true, value: null };
   try {
-    return JSON.parse(raw);
+    return { exists: true, ok: true, value: JSON.parse(raw) };
   } catch {
-    return null;
+    return { exists: true, ok: false, error: `${path} JSON 格式非法` };
   }
 }
 
@@ -98,19 +103,32 @@ export async function runDoctorOps(port: OpsEnvironmentPort): Promise<number> {
   if (!port.exists(MODELS_PATH)) {
     fail(MODELS_PATH, "找不到模型配置：先 cp 一份 config/models.example.json");
   } else {
-    const rawModels = loadJsonFile(port, MODELS_PATH);
-    try {
-      modelsCfg = validateModelsConfig(rawModels);
-      ok(MODELS_PATH);
-    } catch (err) {
-      fail(MODELS_PATH, err instanceof Error ? err.message : String(err));
+    const modelsRes = loadJsonFile(port, MODELS_PATH);
+    if (!modelsRes.ok) {
+      fail(MODELS_PATH, modelsRes.error);
+    } else {
+      try {
+        modelsCfg = validateModelsConfig(modelsRes.value);
+        ok(MODELS_PATH);
+      } catch (err) {
+        fail(MODELS_PATH, err instanceof Error ? err.message : String(err));
+      }
     }
   }
 
   if (port.exists(AUTH_PATH)) {
-    if (modelsCfg) {
+    const authRes = loadJsonFile(port, AUTH_PATH);
+    if (!authRes.ok) {
+      fail(AUTH_PATH, authRes.error);
+    } else if (
+      typeof authRes.value !== "object" ||
+      authRes.value === null ||
+      Array.isArray(authRes.value)
+    ) {
+      fail(AUTH_PATH, `${AUTH_PATH} 必须是 JSON 对象`);
+    } else if (modelsCfg) {
       try {
-        validateAuthConfig(loadJsonFile(port, AUTH_PATH), modelsCfg, AUTH_PATH);
+        validateAuthConfig(authRes.value, modelsCfg, AUTH_PATH);
         ok(AUTH_PATH);
       } catch (err) {
         fail(AUTH_PATH, err instanceof Error ? err.message : String(err));
@@ -141,8 +159,12 @@ export async function runPingOps(port: OpsEnvironmentPort, client: ModelClient):
   let modelsCfg: ModelsConfig;
   let keys: Record<string, string>;
   try {
-    modelsCfg = validateModelsConfig(loadJsonFile(port, MODELS_PATH));
-    keys = validateAuthConfig(loadJsonFile(port, AUTH_PATH), modelsCfg, AUTH_PATH);
+    const modelsRes = loadJsonFile(port, MODELS_PATH);
+    if (!modelsRes.ok) throw new Error(modelsRes.error);
+    modelsCfg = validateModelsConfig(modelsRes.value);
+    const authRes = loadJsonFile(port, AUTH_PATH);
+    if (!authRes.ok) throw new Error(authRes.error);
+    keys = validateAuthConfig(authRes.value, modelsCfg, AUTH_PATH);
   } catch (err) {
     port.writeStdout(`✗ 模型探测失败：${err instanceof Error ? err.message : String(err)}`);
     return 1;

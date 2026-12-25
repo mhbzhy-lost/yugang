@@ -1,37 +1,22 @@
 import * as ob from "../domain/onebot_protocol.ts";
-import type { Clock, Logger, OneBotTransport, Random } from "../domain/ports.ts";
+import type { OneBotTransport } from "../domain/ports.ts";
+import type {
+  OneBotWsClientOptions,
+  OneBotWsHandlers,
+  TimerHandle,
+  Timers,
+  WebSocketFactory,
+  WebSocketLike,
+} from "./onebot_ws_types.ts";
 
-export interface WebSocketLike {
-  onopen: ((e: unknown) => void) | null;
-  onmessage: ((e: { data: unknown }) => void) | null;
-  onerror: ((e: unknown) => void) | null;
-  onclose: ((e: unknown) => void) | null;
-  send(data: string): void;
-  close(code?: number, reason?: string): void;
-}
-export type WebSocketFactory = (url: string) => WebSocketLike;
-export type TimerHandle = ReturnType<typeof setTimeout>;
-export interface Timers {
-  setTimeout(fn: () => void, ms: number): TimerHandle;
-  clearTimeout(id: TimerHandle): void;
-  setInterval(fn: () => void, ms: number): TimerHandle;
-  clearInterval(id: TimerHandle): void;
-}
-export interface OneBotWsHandlers {
-  onMessage?: (f: Extract<ob.OneBotFrame, { kind: "message" }>) => void;
-  onNotice?: (f: Extract<ob.OneBotFrame, { kind: "notice" }>) => void;
-  onMetaEvent?: (f: Extract<ob.OneBotFrame, { kind: "meta_event" }>) => void;
-}
-export interface OneBotWsClientOptions {
-  url: string;
-  token: string;
-  clock: Clock;
-  random: Random;
-  logger: Logger;
-  webSocketFactory?: WebSocketFactory;
-  timers?: Timers;
-  handlers?: OneBotWsHandlers;
-}
+export type {
+  OneBotWsClientOptions,
+  OneBotWsHandlers,
+  TimerHandle,
+  Timers,
+  WebSocketFactory,
+  WebSocketLike,
+};
 type Pending = { resolve(v: unknown): void; reject(e: Error): void; timer: TimerHandle };
 const defaultTimers: Timers = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -59,6 +44,7 @@ export class OneBotWsClient implements OneBotTransport {
   private connectT: TimerHandle | null = null;
   private hbT: TimerHandle | null = null;
   private reconnT: TimerHandle | null = null;
+  private connectReject: ((err: Error) => void) | null = null;
   private readonly pending = new Map<string, Pending>();
 
   constructor(opts: OneBotWsClientOptions) {
@@ -81,6 +67,9 @@ export class OneBotWsClient implements OneBotTransport {
     if (this.ws) this.closeQuiet(this.ws);
     this.ws = null;
     this.connected = this.probing = false;
+    const rej = this.connectReject;
+    this.connectReject = null;
+    if (rej) rej(new Error("连接已断开"));
     this.failPending("连接已断开");
   }
 
@@ -110,18 +99,18 @@ export class OneBotWsClient implements OneBotTransport {
   async getGroupMemberList(groupId: string): Promise<readonly string[]> {
     const d = await this.callAction<unknown>("get_group_member_list", { group_id: toGid(groupId) });
     if (!Array.isArray(d)) return [];
+    const uid = (x: unknown) =>
+      typeof x === "object" && x ? (x as { user_id?: unknown }).user_id : null;
     return d
-      .map((x) => (typeof x === "object" && x ? (x as { user_id?: unknown }).user_id : null))
+      .map(uid)
       .filter((u): u is string | number => typeof u === "string" || typeof u === "number")
       .map(String);
   }
-
   async getGroupInfo(groupId: string): Promise<{ groupName: string } | null> {
     const d = await this.callAction<unknown>("get_group_info", { group_id: toGid(groupId) });
     const name = typeof d === "object" && d ? (d as { group_name?: unknown }).group_name : 0;
     return typeof name === "string" ? { groupName: name } : null;
   }
-
   private openOnce(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -134,6 +123,7 @@ export class OneBotWsClient implements OneBotTransport {
       this.ws = sock;
       const done = () => {
         settled = true;
+        this.connectReject = null;
         if (this.connectT !== null) this.timers.clearTimeout(this.connectT);
         this.connectT = null;
       };
@@ -143,6 +133,12 @@ export class OneBotWsClient implements OneBotTransport {
         if (this.ws === sock) this.ws = null;
         this.closeQuiet(sock);
         reject(new Error(msg));
+      };
+      this.connectReject = (err) => {
+        if (!settled) {
+          done();
+          reject(err);
+        }
       };
       this.connectT = this.timers.setTimeout(
         () => fail("OneBot WebSocket 握手超时"),
@@ -201,7 +197,7 @@ export class OneBotWsClient implements OneBotTransport {
     }, ob.ONEBOT_HEARTBEAT_CHECK_MS);
   }
   private onDrop(sock: WebSocketLike): void {
-    if (this.ws !== sock && !this.connected) return;
+    if (this.ws !== sock) return;
     this.closeQuiet(sock);
     if (this.ws === sock) this.ws = null;
     this.connected = this.probing = false;
@@ -230,14 +226,12 @@ export class OneBotWsClient implements OneBotTransport {
     }
     this.pending.clear();
   }
-
   private clearTimers(): void {
     if (this.connectT !== null) this.timers.clearTimeout(this.connectT);
     if (this.hbT !== null) this.timers.clearInterval(this.hbT);
     if (this.reconnT !== null) this.timers.clearTimeout(this.reconnT);
     this.connectT = this.hbT = this.reconnT = null;
   }
-
   private closeQuiet(s: WebSocketLike): void {
     s.onopen = s.onmessage = s.onerror = s.onclose = null;
     try {

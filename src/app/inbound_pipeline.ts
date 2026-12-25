@@ -1,10 +1,5 @@
 import { CoalescerState } from "../domain/coalescer.ts";
-import {
-  COMPACT_EMPTY_REPLY,
-  type CommandAction,
-  formatCompactSuccess,
-  routeCommand,
-} from "../domain/commands.ts";
+import { type CommandAction, routeCommand } from "../domain/commands.ts";
 import { canUseBypass, canUseDraw, evaluateGate } from "../domain/gate.ts";
 import {
   type NormalizedMessage,
@@ -13,9 +8,17 @@ import {
 } from "../domain/message_normalize.ts";
 import { type OneBotNoticeKind, classifyOneBotFrame } from "../domain/onebot_protocol.ts";
 import { DEFAULT_PERSONA_NAME } from "../domain/personas.ts";
-import type { Clock, Logger, OneBotTransport, Random, SessionStore } from "../domain/ports.ts";
+import type {
+  Clock,
+  Logger,
+  MediaGuard,
+  OneBotTransport,
+  Random,
+  SessionStore,
+} from "../domain/ports.ts";
 import { AutonomousBrowseState, FreeBeatCollector } from "../domain/timing_policy.ts";
 import type { HotConfigManager } from "./config_loader.ts";
+import { executeInboundCommand } from "./inbound_commands.ts";
 import type { OutboxDispatcher } from "./outbox_dispatcher.ts";
 import type { RoundOrchestrator, RoundResult } from "./round_orchestrator.ts";
 
@@ -34,6 +37,7 @@ export interface InboundPipelineOptions {
   readonly clock: Clock;
   readonly random: Random;
   readonly logger: Logger;
+  readonly mediaGuard?: MediaGuard;
   readonly onFriendRecall?: (raw: Record<string, unknown>) => Promise<void> | void;
   readonly onGroupUpload?: (raw: Record<string, unknown>) => Promise<void> | void;
   readonly onPoke?: (raw: Record<string, unknown>) => Promise<void> | void;
@@ -62,7 +66,7 @@ export class InboundPipeline {
   private readonly freeBeat = new FreeBeatCollector();
   private readonly browse = new AutonomousBrowseState();
   private readonly sessionChains = new Map<string, Promise<void>>();
-  private readonly busySessions = new Set<string>();
+  private readonly busyCounts = new Map<string, number>();
   private readonly groupMembersCache = new Map<string, readonly string[]>();
   private readonly knownGroups = new Set<string>();
   private readonly lastHelpAtMs = new Map<string, number>();
@@ -78,7 +82,7 @@ export class InboundPipeline {
   getSelfId = (): string => this.selfId;
   getCachedGroupMembers = (groupId: string): readonly string[] | null =>
     this.groupMembersCache.get(groupId) ?? null;
-  isSessionBusy = (sessionKey: string): boolean => this.busySessions.has(sessionKey);
+  isSessionBusy = (sessionKey: string): boolean => (this.busyCounts.get(sessionKey) ?? 0) > 0;
   isVisionEnabled = (): boolean => this.visionEnabled;
 
   async handleRawFrame(rawJson: string): Promise<InboundHandleResult> {
@@ -95,7 +99,18 @@ export class InboundPipeline {
 
     const norm = normalizeInboundMessage(frame.raw as unknown as RawOneBotMessage, this.selfId);
     if (norm.dropped) return { kind: "dropped", reason: norm.reason };
-    return this.runSerialized(norm.message.sessionKey, () => this.processMessage(norm.message));
+    const step = await this.runSerialized(norm.message.sessionKey, () =>
+      this.processMessage(norm.message),
+    );
+    if (step.kind === "deferred_private") {
+      try {
+        const result = await this.opts.orchestrator.runRound(step.input);
+        return { kind: "round_completed", sessionKey: step.input.sessionKey, result };
+      } finally {
+        this.leaveBusy(step.input.sessionKey);
+      }
+    }
+    return step;
   }
 
   async tick(nowMs = this.opts.clock.nowMs()): Promise<TickSummary> {
@@ -106,34 +121,41 @@ export class InboundPipeline {
 
     let coalescedRuns = 0;
     for (const batch of this.coalescer.collectReady(nowMs)) {
+      if (this.isSessionBusy(batch.sessionKey)) continue;
       const hasMixed = batch.messages.some((m) => !m.mentioned);
       const userText = batch.messages.map((m) => `${m.senderName}: ${m.modelText}`).join("\n");
       const windowIds = batch.messages
         .map((m) => m.messageId)
         .filter((id): id is string => id !== undefined);
       const gid = batch.anchorMessage.groupId;
-      await this.executeRound({
-        sessionKey: batch.sessionKey,
-        chatKind: batch.anchorMessage.kind,
-        ...(gid !== undefined ? { groupId: gid } : {}),
-        persona: batch.persona,
-        isMaster: batch.senderId === this.opts.masterQq,
-        isMandatoryAtTurn: batch.mandatory,
-        isFreeTurn: !batch.mandatory,
-        hasMixedNonAtInPendingWindow: hasMixed,
-        userText,
-        ...(batch.anchorMessageId !== undefined
-          ? {
-              triggerMessageId: batch.anchorMessageId,
-              ...(batch.shouldQuote || batch.mandatory
-                ? { forceQuoteMessageId: batch.anchorMessageId }
-                : {}),
-            }
-          : {}),
-        windowMessageIds: windowIds,
-        groupMembers: gid !== undefined ? this.getCachedGroupMembers(gid) : null,
-      });
-      coalescedRuns += 1;
+      try {
+        await this.executeRound({
+          sessionKey: batch.sessionKey,
+          chatKind: batch.anchorMessage.kind,
+          ...(gid !== undefined ? { groupId: gid } : {}),
+          persona: batch.persona,
+          isMaster: batch.senderId === this.opts.masterQq,
+          isMandatoryAtTurn: batch.mandatory,
+          isFreeTurn: !batch.mandatory,
+          hasMixedNonAtInPendingWindow: hasMixed,
+          userText,
+          ...(batch.anchorMessageId !== undefined
+            ? {
+                triggerMessageId: batch.anchorMessageId,
+                ...(batch.shouldQuote || batch.mandatory
+                  ? { forceQuoteMessageId: batch.anchorMessageId }
+                  : {}),
+              }
+            : {}),
+          windowMessageIds: windowIds,
+          groupMembers: gid !== undefined ? this.getCachedGroupMembers(gid) : null,
+        });
+        coalescedRuns += 1;
+      } catch (err) {
+        this.opts.logger.error(
+          `[鱼缸] 合并窗轮失败 ${batch.sessionKey}：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
 
     let freeBeatRuns = 0;
@@ -141,7 +163,7 @@ export class InboundPipeline {
     const readyBeats = this.freeBeat.tick(nowMs, {
       localHour,
       engage: cfg.engage,
-      isSessionBusy: (k) => this.busySessions.has(k),
+      isSessionBusy: (k) => this.isSessionBusy(k),
       hasActiveAtWindow: (k) => this.coalescer.hasAnyActiveWindow(k),
     });
     for (const beat of readyBeats) {
@@ -183,7 +205,7 @@ export class InboundPipeline {
         localHour,
         hasUnreadBuffer: this.freeBeat.pendingCount(chatKey) > 0,
         inFlightEval: this.coalescer.hasAnyActiveWindow(chatKey),
-        sessionBusy: this.busySessions.has(chatKey),
+        sessionBusy: this.isSessionBusy(chatKey),
         rand01: this.opts.random.next(),
       });
       if (res.open) browseOpens.push(res.windowId);
@@ -191,7 +213,13 @@ export class InboundPipeline {
     return { coalescedRuns, freeBeatRuns, requeuedBeats, browseOpens };
   }
 
-  private async processMessage(msg: NormalizedMessage): Promise<InboundHandleResult> {
+  private async processMessage(msg: NormalizedMessage): Promise<
+    | InboundHandleResult
+    | {
+        readonly kind: "deferred_private";
+        readonly input: Parameters<RoundOrchestrator["runRound"]>[0];
+      }
+  > {
     const cfg = this.opts.configManager.getConfig();
     if (msg.kind === "group" && msg.groupId) await this.ensureGroupCached(msg.groupId);
 
@@ -219,30 +247,49 @@ export class InboundPipeline {
       ...(this.opts.helpAllowedGroups ? { helpAllowedGroups: this.opts.helpAllowedGroups } : {}),
       nowMs,
       ...(lastHelp !== undefined ? { lastHelpAtMs: lastHelp } : {}),
-      sessionBusy: this.busySessions.has(msg.sessionKey),
-      hasReplyImage: msg.hasReply && msg.imageIds.length > 0,
+      sessionBusy: this.isSessionBusy(msg.sessionKey),
+      hasReplyImage: msg.hasReply || msg.imageIds.length > 0,
       hasPlaceholderImage: msg.imageIds.length > 0,
     });
     if (cmd.kind !== "not_command") {
-      await this.executeCommand(cmd, msg, nowMs);
+      await executeInboundCommand(
+        {
+          sessionStore: this.opts.sessionStore,
+          outbox: this.opts.outbox,
+          orchestrator: this.opts.orchestrator,
+          ...(this.opts.mediaGuard ? { mediaGuard: this.opts.mediaGuard } : {}),
+          setVisionEnabled: (en) => {
+            this.visionEnabled = en;
+          },
+          recordHelpAt: (gid, ms) => {
+            this.lastHelpAtMs.set(gid, ms);
+          },
+        },
+        cmd,
+        msg,
+        nowMs,
+      );
       return { kind: "command", action: cmd };
     }
 
     const session = await this.opts.sessionStore.load(msg.sessionKey);
     const persona = session?.persona ?? DEFAULT_PERSONA_NAME;
     if (gate.route === "private") {
-      const result = await this.executeRound({
-        sessionKey: msg.sessionKey,
-        chatKind: "private",
-        persona,
-        isMaster: gate.isMaster,
-        isMandatoryAtTurn: true,
-        isFreeTurn: false,
-        userText: msg.modelText,
-        ...(msg.messageId !== undefined ? { triggerMessageId: msg.messageId } : {}),
-        windowMessageIds: msg.messageId !== undefined ? [msg.messageId] : [],
-      });
-      return { kind: "round_completed", sessionKey: msg.sessionKey, result };
+      this.enterBusy(msg.sessionKey);
+      return {
+        kind: "deferred_private",
+        input: {
+          sessionKey: msg.sessionKey,
+          chatKind: "private",
+          persona,
+          isMaster: gate.isMaster,
+          isMandatoryAtTurn: true,
+          isFreeTurn: false,
+          userText: msg.modelText,
+          ...(msg.messageId !== undefined ? { triggerMessageId: msg.messageId } : {}),
+          windowMessageIds: msg.messageId !== undefined ? [msg.messageId] : [],
+        },
+      };
     }
 
     if (msg.groupId) this.browse.recordActivity(msg.groupId, nowMs);
@@ -268,89 +315,37 @@ export class InboundPipeline {
     return { kind: "queued_free_beat", sessionKey: msg.sessionKey };
   }
 
-  private async executeCommand(
-    cmd: CommandAction,
-    msg: NormalizedMessage,
-    nowMs: number,
-  ): Promise<void> {
-    const tid = msg.messageId ?? String(nowMs);
-    const send = async (
-      kind: string,
-      text: string,
-      extra?: { quote?: boolean; imagePath?: string },
-    ): Promise<void> => {
-      await this.opts.outbox.enqueueReceipt(msg.sessionKey, kind, tid, text, extra);
-      await this.opts.outbox.flushSession(msg.sessionKey);
-    };
-    if (cmd.kind === "help") {
-      if (cmd.updateCooldown && msg.groupId) this.lastHelpAtMs.set(msg.groupId, nowMs);
-      await send("help", cmd.text, { quote: true });
-    } else if (cmd.kind === "reply") {
-      await send("reply", cmd.text, cmd.quote !== undefined ? { quote: cmd.quote } : undefined);
-    } else if (cmd.kind === "switch_persona") {
-      const ex = await this.opts.sessionStore.load(msg.sessionKey);
-      await this.opts.sessionStore.save({
-        sessionKey: msg.sessionKey,
-        persona: cmd.persona,
-        entries: ex?.entries ?? [],
-        ...(ex?.groupName ? { groupName: ex.groupName } : {}),
-        ...(ex?.members ? { members: ex.members } : {}),
-      });
-      await this.opts.outbox.enqueueReceipt(
-        msg.sessionKey,
-        "switch_persona",
-        tid,
-        cmd.reply,
-        cmd.imagePath ? { imagePath: cmd.imagePath } : undefined,
-      );
-      if (cmd.opener)
-        await this.opts.outbox.enqueueReceipt(msg.sessionKey, "opener", tid, cmd.opener, {
-          quote: false,
-        });
-      await this.opts.outbox.flushSession(msg.sessionKey);
-    } else if (cmd.kind === "new_session") {
-      await this.opts.sessionStore.reset(msg.sessionKey, DEFAULT_PERSONA_NAME);
-      await send("new", cmd.reply);
-    } else if (cmd.kind === "compact") {
-      const ex = await this.opts.sessionStore.load(msg.sessionKey);
-      const cmp = await this.opts.orchestrator.compactSession(
-        msg.sessionKey,
-        msg.groupId,
-        ex?.persona ?? DEFAULT_PERSONA_NAME,
-      );
-      await send(
-        "compact",
-        cmp.compacted ? formatCompactSuccess(0, cmp.entries, cmp.chars) : COMPACT_EMPTY_REPLY,
-      );
-    } else if (cmd.kind === "vision_toggle") {
-      this.visionEnabled = cmd.enabled;
-      await send("vision", cmd.reply);
-    }
-  }
-
+  private enterBusy = (k: string): void => {
+    this.busyCounts.set(k, (this.busyCounts.get(k) ?? 0) + 1);
+  };
+  private leaveBusy = (k: string): void => {
+    const n = (this.busyCounts.get(k) ?? 1) - 1;
+    if (n <= 0) this.busyCounts.delete(k);
+    else this.busyCounts.set(k, n);
+  };
   private async executeRound(
     input: Parameters<RoundOrchestrator["runRound"]>[0],
   ): Promise<RoundResult> {
-    this.busySessions.add(input.sessionKey);
+    this.enterBusy(input.sessionKey);
     try {
       return await this.opts.orchestrator.runRound(input);
     } finally {
-      this.busySessions.delete(input.sessionKey);
+      this.leaveBusy(input.sessionKey);
     }
   }
-
   private async ensureGroupCached(groupId: string): Promise<void> {
     this.knownGroups.add(groupId);
     if (this.groupMembersCache.has(groupId)) return;
     try {
-      const members = await this.opts.transport.getGroupMemberList(groupId);
-      this.groupMembersCache.set(groupId, [...members]);
+      this.groupMembersCache.set(groupId, [
+        ...(await this.opts.transport.getGroupMemberList(groupId)),
+      ]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.opts.logger.warn(`[鱼缸] 拉取群成员失败（fail-closed）${groupId}：${msg}`);
+      this.opts.logger.warn(
+        `[鱼缸] 拉取群成员失败（fail-closed）${groupId}：${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
-
   private async dispatchNotice(
     kind: OneBotNoticeKind,
     raw: Record<string, unknown>,
@@ -360,8 +355,9 @@ export class InboundPipeline {
       else if (kind === "group_upload") await this.opts.onGroupUpload?.(raw);
       else if (kind === "poke") await this.opts.onPoke?.(raw);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.opts.logger.warn(`[鱼缸] notice 旁路处理失败（${kind}）：${msg}`);
+      this.opts.logger.warn(
+        `[鱼缸] notice 旁路处理失败（${kind}）：${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

@@ -22,33 +22,13 @@ import {
 } from "../app/ops_runner.ts";
 import { OutboxDispatcher } from "../app/outbox_dispatcher.ts";
 import { RoundOrchestrator } from "../app/round_orchestrator.ts";
+import { loadModelsAndAuthFrom, parseCsvEnv } from "../app/round_tools.ts";
 import { CircuitBreakerRegistry } from "../domain/circuit_breaker.ts";
-import {
-  type ModelsConfig,
-  validateAuthConfig,
-  validateEnv,
-  validateModelsConfig,
-} from "../domain/models_config.ts";
+import { validateEnv } from "../domain/models_config.ts";
 import type { OutboxRecord, OutboxSendOutcome } from "../domain/ports.ts";
 import { parseSessionKey } from "../domain/session_key.ts";
 
 const VALID_COMMANDS = new Set(["doctor", "ping", "start", "compact:all"]);
-const MODELS_PATH = "config/models.json";
-const AUTH_PATH = "config/auth.json";
-
-function loadModelsAndAuth(opsEnv: NodeOpsEnv): {
-  modelsConfig: ModelsConfig;
-  apiKeys: Record<string, string>;
-} {
-  const rawModels = opsEnv.readText(MODELS_PATH);
-  if (rawModels === null) {
-    throw new Error(`找不到模型配置：${MODELS_PATH}（先 cp 一份 config/models.example.json）`);
-  }
-  const modelsConfig = validateModelsConfig(JSON.parse(rawModels));
-  const rawAuth = opsEnv.readText(AUTH_PATH);
-  const apiKeys = validateAuthConfig(rawAuth ? JSON.parse(rawAuth) : null, modelsConfig, AUTH_PATH);
-  return { modelsConfig, apiKeys };
-}
 
 function createCoreRuntime(
   opsEnv: NodeOpsEnv,
@@ -63,7 +43,7 @@ function createCoreRuntime(
     logger: fishLogger,
   });
   configManager.init();
-  const { modelsConfig, apiKeys } = loadModelsAndAuth(opsEnv);
+  const { modelsConfig, apiKeys } = loadModelsAndAuthFrom((p) => opsEnv.readText(p));
   const sessionStore = new FileSessionStore(dataDir);
   const mediaGuard = new FileMediaGuard([dataDir, path.join(baseDir, "data")]);
   const outbox = new OutboxDispatcher({
@@ -72,6 +52,8 @@ function createCoreRuntime(
     logger: fishLogger,
     getPacingSec: () => configManager.getConfig().sendPacingSeconds,
     sender,
+    scheduleTimer: (ms, cb) => setTimeout(cb, ms),
+    cancelTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   });
   const orchestrator = new RoundOrchestrator({
     modelClient: new HttpModelClient(),
@@ -123,15 +105,20 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     fishLogger.error(`环境变量校验失败：${envCheck.errors.join("；")}`);
     return 1;
   }
-
+  if (!envCheck.parsed.qqEnabled) {
+    fishLogger.info("QQ_ENABLED=false，跳过 OneBot 启动");
+    return 0;
+  }
   const refs: { onebot?: OneBotWsClient; pipeline?: InboundPipeline } = {};
   const rt = createCoreRuntime(opsEnv, async (r) =>
     refs.onebot
       ? sendOutboxViaTransport(refs.onebot, r)
       : { kind: "not_sent", reason: "onebot_not_ready" },
   );
+  const logErr = (tag: string) => (err: unknown) =>
+    fishLogger.error(`${tag}：${err instanceof Error ? err.message : String(err)}`);
   const forward = (f: { raw: Record<string, unknown> }) => {
-    void refs.pipeline?.handleRawFrame(JSON.stringify(f.raw));
+    void refs.pipeline?.handleRawFrame(JSON.stringify(f.raw)).catch(logErr("入站处理失败"));
   };
   refs.onebot = new OneBotWsClient({
     url: envCheck.parsed.onebotWsUrl,
@@ -141,9 +128,16 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     logger: fishLogger,
     handlers: { onMessage: forward, onNotice: forward, onMetaEvent: forward },
   });
+  const drawGroups = parseCsvEnv(opsEnv.env.DRAW_GROUPS);
+  const bypassGroups = parseCsvEnv(opsEnv.env.BYPASS_GROUPS);
+  const helpAllowedGroups = parseCsvEnv(opsEnv.env.HELP_ALLOWED_GROUPS);
   refs.pipeline = new InboundPipeline({
     masterQq: envCheck.parsed.masterQq,
+    initialSelfId: envCheck.parsed.protocolQq,
     ...(envCheck.parsed.groups !== null ? { groups: envCheck.parsed.groups } : {}),
+    ...(drawGroups ? { drawGroups } : {}),
+    ...(bypassGroups ? { bypassGroups } : {}),
+    ...(helpAllowedGroups ? { helpAllowedGroups } : {}),
     transport: refs.onebot,
     configManager: rt.configManager,
     sessionStore: rt.sessionStore,
@@ -153,7 +147,6 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     random: systemRandom,
     logger: fishLogger,
   });
-
   await rt.outbox.recoverInterrupted();
   await refs.onebot.start();
   const mainRef = rt.modelsConfig.models.main;
@@ -161,7 +154,7 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     `已连接，模型 ${mainRef.provider}/${mainRef.model}，工具 say_words、say_media、say_meme、say_voice`,
   );
   fishLogger.info("平台 qq 已连接");
-  const tickTimer = setInterval(() => void refs.pipeline?.tick(), 1000);
+  const tickTimer = setInterval(() => void refs.pipeline?.tick().catch(logErr("tick 失败")), 1000);
   let closing = false;
   const shutdown = async () => {
     if (closing) return;

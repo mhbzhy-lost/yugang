@@ -27,31 +27,60 @@ export function getMtimeOrNull(filePath: string): number | null {
   }
 }
 
+function sanitizeWsUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.searchParams.has("access_token")) u.searchParams.set("access_token", "***");
+    return u.toString();
+  } catch {
+    return rawUrl.replace(/(access_token=)[^&\s]+/gi, "$1***");
+  }
+}
+
+function buildOutboxMessage(payload: Record<string, unknown>): string | Record<string, unknown>[] {
+  const text = typeof payload.text === "string" ? payload.text : "";
+  const replyTo = typeof payload.replyTo === "string" ? payload.replyTo : "";
+  const mentions = Array.isArray(payload.mentions)
+    ? payload.mentions.filter((m): m is string => typeof m === "string" && m.length > 0)
+    : [];
+  const imagePath = typeof payload.imagePath === "string" ? payload.imagePath : "";
+  const voicePath = typeof payload.voicePath === "string" ? payload.voicePath : "";
+  const filePath = typeof payload.filePath === "string" ? payload.filePath : "";
+  if (!replyTo && mentions.length === 0 && !imagePath && !voicePath && !filePath) return text;
+  const segs: Record<string, unknown>[] = [];
+  if (replyTo) segs.push({ type: "reply", data: { id: replyTo } });
+  for (const qq of mentions) segs.push({ type: "at", data: { qq } });
+  if (imagePath) segs.push({ type: "image", data: { file: imagePath } });
+  if (voicePath) segs.push({ type: "record", data: { file: voicePath } });
+  if (filePath) segs.push({ type: "file", data: { file: filePath } });
+  if (text) segs.push({ type: "text", data: { text } });
+  return segs;
+}
+
 export async function sendOutboxViaTransport(
   transport: OneBotTransport,
   record: OutboxRecord,
 ): Promise<OutboxSendOutcome> {
   const parsed = parseSessionKey(record.sessionKey);
   if (!parsed) return { kind: "not_sent", reason: "invalid_session_key" };
-  const text = typeof record.payload.text === "string" ? record.payload.text : "";
+  if (!transport.isConnected()) return { kind: "not_sent", reason: "连接未建立" };
+  const message = buildOutboxMessage(record.payload);
   const action = parsed.kind === "group" ? "send_group_msg" : "send_private_msg";
   const targetKey = parsed.kind === "group" ? "group_id" : "user_id";
   const targetId = /^\d+$/.test(parsed.id) ? Number(parsed.id) : parsed.id;
   try {
-    await transport.callAction(action, { [targetKey]: targetId, message: text });
+    await transport.callAction(action, { [targetKey]: targetId, message });
     return { kind: "sent" };
   } catch (err) {
     return { kind: "uncertain", reason: err instanceof Error ? err.message : String(err) };
   }
 }
-
 export interface NodeOpsEnvOptions {
   readonly baseDir?: string;
   readonly env?: Record<string, string | undefined>;
   readonly writeStdout?: (line: string) => void;
   readonly writeStderr?: (line: string) => void;
 }
-
 function execFileText(
   cmd: string,
   args: readonly string[],
@@ -152,8 +181,9 @@ export class NodeOpsEnv implements OpsEnvironmentPort {
         finish({ ok: false, detail: err instanceof Error ? err.message : String(err) });
         return;
       }
-      ws.onopen = () => finish({ ok: true, detail: url });
-      ws.onerror = () => finish({ ok: false, detail: `无法连接 ${url}` });
+      const safeUrl = sanitizeWsUrl(url);
+      ws.onopen = () => finish({ ok: true, detail: safeUrl });
+      ws.onerror = () => finish({ ok: false, detail: `无法连接 ${safeUrl}` });
       ws.onclose = () => finish({ ok: false, detail: "连接在握手完成前关闭" });
     });
   }
@@ -164,25 +194,23 @@ export class NodeOpsEnv implements OpsEnvironmentPort {
 
   async detectRunningProcesses(): Promise<readonly OpsProcessInfo[]> {
     const results: OpsProcessInfo[] = [];
-
-    const psRes = await execFileText("ps", ["-eo", "pid=,args="], 2000);
-    if (psRes.ok) {
-      const fullPs = await new Promise<string>((resolve) => {
-        execFile("ps", ["-eo", "pid=,args="], { timeout: 2000 }, (err, stdout) => {
-          resolve(err ? "" : stdout);
-        });
-      });
-      for (const line of fullPs.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const m = /^(\d+)\s+(.*)$/.exec(trimmed);
-        if (!m?.[1] || !m[2]) continue;
-        const pid = Number.parseInt(m[1], 10);
-        const args = m[2];
-        if (pid === process.pid) continue;
-        if (/(?:cli\.ts|yugang)\s+start\b/.test(args)) {
-          results.push({ kind: "host", pid, label: "host-fish" });
-        }
+    const fullPs = await new Promise<string>((resolve) => {
+      execFile(
+        "ps",
+        ["-eo", "pid=,ppid=,args="],
+        { timeout: 2000, maxBuffer: 10 * 1024 * 1024 },
+        (err, out) => resolve(err ? "" : out),
+      );
+    });
+    for (const line of fullPs.split(/\r?\n/)) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (!m?.[1] || !m[2] || !m[3]) continue;
+      const pid = Number.parseInt(m[1], 10);
+      const args = m[3];
+      if (pid === process.pid || pid === process.ppid) continue;
+      if (/\bgrep\b/.test(args)) continue;
+      if (/(?:^|[\s/'"])(?:cli\.ts|yugang)["']?\s+start\b/.test(args)) {
+        results.push({ kind: "host", pid, label: "host-fish" });
       }
     }
 
@@ -190,17 +218,15 @@ export class NodeOpsEnv implements OpsEnvironmentPort {
       execFile(
         "docker",
         ["ps", "--format", "{{.Names}}\t{{.Image}}"],
-        { timeout: 2000 },
-        (err, stdout) => {
-          resolve(err ? "" : stdout);
-        },
+        { timeout: 2000, maxBuffer: 2 * 1024 * 1024 },
+        (err, stdout) => resolve(err ? "" : stdout),
       );
     });
     for (const line of dockerOut.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const [name = "", image = ""] = trimmed.split("\t");
-      if (/\b(?:fish|yugang)\b/i.test(name) || /\byugang\b/i.test(image)) {
+      if (/^(?:yugang[-_])?fish(?:[-_]\d+)?$/i.test(name) || /yugang[-_]fish\b/i.test(image)) {
         results.push({ kind: "container", label: `docker:${name}` });
       }
     }

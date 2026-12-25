@@ -198,6 +198,8 @@ export function validateEgress(req: EgressRequest, state: EgressState): EgressDe
     if (text.length === 0) continue;
     const err = validateBubbleText(text, state, dedupSet, sources, allowedUrls);
     if (err) return { ok: false, reason: err };
+    const norm = normalizeForDedup(text);
+    if (norm.length > 0) dedupSet.add(norm);
   }
 
   const mentionCheck = validateMentions(req.mentions, state);

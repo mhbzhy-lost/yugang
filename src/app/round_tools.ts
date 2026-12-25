@@ -1,5 +1,134 @@
+import {
+  type ProfileCard,
+  parseAndVerifyProfileCard,
+  renderCompactedPage,
+} from "../domain/compaction_policy.ts";
 import type { EgressRequest } from "../domain/egress_policy.ts";
-import type { ModelToolCall, ModelToolSpec } from "../domain/ports.ts";
+import {
+  type ModelsConfig,
+  validateAuthConfig,
+  validateModelsConfig,
+} from "../domain/models_config.ts";
+import type {
+  Clock,
+  Logger,
+  ModelMessage,
+  ModelToolCall,
+  ModelToolSpec,
+  SessionEntry,
+  SessionStore,
+} from "../domain/ports.ts";
+
+export function loadModelsAndAuthFrom(
+  readText: (p: string) => string | null,
+  modelsPath = "config/models.json",
+  authPath = "config/auth.json",
+): { modelsConfig: ModelsConfig; apiKeys: Record<string, string> } {
+  const rawModels = readText(modelsPath);
+  if (rawModels === null) {
+    throw new Error(`找不到模型配置：${modelsPath}（先 cp 一份 config/models.example.json）`);
+  }
+  const modelsConfig = validateModelsConfig(JSON.parse(rawModels));
+  const rawAuth = readText(authPath);
+  const apiKeys = validateAuthConfig(rawAuth ? JSON.parse(rawAuth) : null, modelsConfig, authPath);
+  return { modelsConfig, apiKeys };
+}
+
+export function buildHistoryMessages(
+  entries: readonly SessionEntry[],
+  userText: string,
+): ModelMessage[] {
+  const msgs: ModelMessage[] = entries.map((e) => ({
+    role: e.role === "assistant" ? "assistant" : "user",
+    content: e.role === "system" ? `[前情摘要]\n${e.text}` : e.text,
+  }));
+  msgs.push({ role: "user", content: userText });
+  return msgs;
+}
+
+export function parseCsvEnv(raw: string | undefined): string[] | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export async function runCompaction(deps: {
+  sessionKey: string;
+  persona: string;
+  sessionStore: SessionStore;
+  clock: Clock;
+  logger: Logger;
+  callSummary: (prompt: string) => Promise<string>;
+}) {
+  const existing = await deps.sessionStore.load(deps.sessionKey);
+  const entries = existing?.entries ?? [];
+  if (entries.length === 0)
+    return { compacted: false, fallback: false, entries: 0, chars: 0, tokens: 0 };
+  const tokens = (existing?.lastUsage?.input ?? 0) + (existing?.lastUsage?.cacheRead ?? 0);
+  const chars = entries.reduce((sum, e) => sum + e.text.length, 0);
+  const startMs = entries[0]?.timestampMs ?? deps.clock.nowMs();
+  const endMs = entries[entries.length - 1]?.timestampMs ?? startMs;
+  const members = [...new Set(entries.map((e) => e.sender).filter((s): s is string => Boolean(s)))];
+  const meta = {
+    count: entries.length,
+    start: deps.clock.formatLocal(startMs),
+    end: deps.clock.formatLocal(endMs),
+    members,
+  };
+  const pageTexts = entries.map((e) => e.text).filter((t) => t.trim().length > 0);
+  let prevCard: ProfileCard | null = null;
+  if (existing?.profileCardJson) {
+    try {
+      prevCard = JSON.parse(existing.profileCardJson) as ProfileCard;
+    } catch {
+      prevCard = null;
+    }
+  }
+  let card: ProfileCard | null = null;
+  let fallback = true;
+  if (pageTexts.length > 0) {
+    const prompt = `请输出 JSON 剖面卡片：\n${pageTexts.join("\n")}`;
+    let lastReason = "invalid_profile_card";
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const parsed = parseAndVerifyProfileCard(
+          await deps.callSummary(prompt),
+          pageTexts,
+          prevCard,
+        );
+        if (parsed) {
+          card = parsed;
+          fallback = false;
+          break;
+        }
+        lastReason = "invalid_profile_card";
+      } catch (err) {
+        lastReason = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (fallback)
+      deps.logger.warn(`[鱼缸] 换页摘要失败，降级机械换页 ${deps.sessionKey} ${lastReason}`);
+  }
+  const rendered = renderCompactedPage(card, meta, entries);
+  const resetRec = await deps.sessionStore.reset(deps.sessionKey, deps.persona);
+  await deps.sessionStore.save({
+    ...resetRec,
+    ...(existing?.groupName ? { groupName: existing.groupName } : {}),
+    ...(existing?.members ? { members: existing.members } : {}),
+    entries: [
+      {
+        id: `cmp-${deps.clock.nowMs()}`,
+        role: "system",
+        text: rendered,
+        timestampMs: deps.clock.nowMs(),
+      },
+    ],
+    ...(card ? { profileCardJson: JSON.stringify(card) } : {}),
+  });
+  return { compacted: true, fallback, entries: entries.length, chars, tokens };
+}
 
 export const EGRESS_TOOL_NAMES = new Set(["say_words", "say_media", "say_meme", "say_voice"]);
 

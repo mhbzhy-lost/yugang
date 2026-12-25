@@ -115,13 +115,13 @@ export function parseAndVerifyProfileCard(
   const rawThreads = parsed.threads;
   const rawPromises = parsed.promises;
   const rawMood = parsed.mood;
-  if (rawThreads !== undefined && !Array.isArray(rawThreads)) return null;
-  if (rawPromises !== undefined && !Array.isArray(rawPromises)) return null;
-  if (rawMood !== undefined && typeof rawMood !== "string") return null;
+  if (!Array.isArray(rawThreads) || !Array.isArray(rawPromises) || typeof rawMood !== "string") {
+    return null;
+  }
 
   const allowedTexts = [...pageTexts, ...buildPrevQuotes(prevCard)];
   const threadMap = new Map<string, ProfileThread>();
-  for (const item of rawThreads ?? []) {
+  for (const item of rawThreads) {
     if (!isRecord(item)) continue;
     if (typeof item.quote !== "string" || typeof item.anchor !== "string") continue;
     if (item.status !== "open" && item.status !== "done") continue;
@@ -134,7 +134,7 @@ export function parseAndVerifyProfileCard(
   }
 
   const promiseMap = new Map<string, ProfilePromise>();
-  for (const item of rawPromises ?? []) {
+  for (const item of rawPromises) {
     if (!isRecord(item)) continue;
     if (typeof item.quote !== "string") continue;
     if (item.status !== "open" && item.status !== "done") continue;
@@ -143,6 +143,9 @@ export function parseAndVerifyProfileCard(
     if (!hitAnyText(quote, allowedTexts)) continue;
     promiseMap.set(quote, { quote, status: item.status });
   }
+
+  if (rawThreads.length > 0 && threadMap.size === 0) return null;
+  if (rawPromises.length > 0 && promiseMap.size === 0) return null;
 
   // Merge surviving open items from prevCard (evict old open items with zero hits on current page).
   if (prevCard) {

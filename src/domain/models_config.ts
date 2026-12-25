@@ -154,16 +154,27 @@ function checkRef(
   return { provider, model };
 }
 
+const PROTOCOL_ALIASES: Record<string, string> = {
+  anthropic: "anthropic-messages",
+  google: "google-generative-ai",
+};
+const VALID_PROTOCOLS = new Set([
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+]);
+
 function checkBaseUrl(id: string, baseUrl: string, api?: string): void {
   const n = baseUrl.replace(/\/+$/, "");
   if ((api === "openai-completions" || api === "openai-responses") && !n.endsWith("/v1")) {
     throw new Error(`providers.${id}.baseUrl (${api}) 必须以 /v1 结尾`);
   }
-  if (api === "anthropic" && n.endsWith("/v1")) {
-    throw new Error(`providers.${id}.baseUrl (anthropic) 不能带 /v1`);
+  if (api === "anthropic-messages" && n.endsWith("/v1")) {
+    throw new Error(`providers.${id}.baseUrl (${api}) 不能带 /v1`);
   }
-  if (api === "google" && !n.endsWith("/v1beta")) {
-    throw new Error(`providers.${id}.baseUrl (google) 必须以 /v1beta 结尾`);
+  if (api === "google-generative-ai" && !n.endsWith("/v1beta")) {
+    throw new Error(`providers.${id}.baseUrl (${api}) 必须以 /v1beta 结尾`);
   }
 }
 
@@ -179,7 +190,11 @@ export function validateModelsConfig(raw: unknown): ModelsConfig {
       throw new Error(`providers.${id} 缺少有效的 baseUrl`);
     }
     const baseUrl = e.baseUrl.trim();
-    const api = typeof e.api === "string" ? e.api.trim() : undefined;
+    const rawApi = typeof e.api === "string" ? e.api.trim() : undefined;
+    const api = rawApi ? (PROTOCOL_ALIASES[rawApi] ?? rawApi) : undefined;
+    if (api && !VALID_PROTOCOLS.has(api)) {
+      throw new Error(`providers.${id}.api 不支持：${rawApi}`);
+    }
     checkBaseUrl(id, baseUrl, api);
     const p: ProviderConfig = { baseUrl };
     if (api) p.api = api;

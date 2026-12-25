@@ -408,7 +408,7 @@ describe("RoundOrchestrator (GATE-02, EGR-07, EGR-08, CMP-01, CMP-02)", () => {
     const after = await sessions.load("qq:group:70001");
     expect(after?.entries).toHaveLength(1);
     const compactedText = after?.entries[0]?.text ?? "";
-    expect(compactedText).toContain("（前情 60 条");
+    expect(compactedText).toContain("（前情 62 条");
     expect(compactedText).toContain("第 59 条消息");
     expect(compactedText).not.toContain("第 9 条消息");
   });

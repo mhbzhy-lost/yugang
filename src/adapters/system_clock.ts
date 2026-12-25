@@ -17,14 +17,18 @@ export const systemRandom: Random = {
   next: () => Math.random(),
 };
 
+function withPrefix(msg: string): string {
+  return msg.startsWith("[鱼缸]") ? msg : `[鱼缸] ${msg}`;
+}
+
 export const fishLogger: Logger = {
   info: (msg: string) => {
-    process.stdout.write(`[鱼缸] ${msg}\n`);
+    process.stdout.write(`${withPrefix(msg)}\n`);
   },
   warn: (msg: string) => {
-    process.stderr.write(`[鱼缸] ${msg}\n`);
+    process.stderr.write(`${withPrefix(msg)}\n`);
   },
   error: (msg: string) => {
-    process.stderr.write(`[鱼缸] ${msg}\n`);
+    process.stderr.write(`${withPrefix(msg)}\n`);
   },
 };

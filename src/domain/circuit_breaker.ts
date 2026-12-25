@@ -159,6 +159,7 @@ export class CircuitBreakerRegistry {
   recordFailure(key: string, kind: ModelErrorKind, nowMs: number): RecordResult {
     const entry = this.getOrCreate(key);
     if (kind === "no_switch" || kind === "switch_only") {
+      entry.probeInFlight = false;
       return { tripped: false, recovered: false };
     }
     const cooldownSec = Math.round(this.cooldownMs / 1000);
@@ -212,9 +213,8 @@ export class CircuitBreakerRegistry {
         cooling.push({ ref, openUntilMs: entry.openUntilMs });
       }
     }
-    if (available.length > 0) return available;
     cooling.sort((a, b) => a.openUntilMs - b.openUntilMs);
-    return cooling.map((item) => item.ref);
+    return [...available, ...cooling.map((item) => item.ref)];
   }
 }
 
@@ -226,7 +226,8 @@ export function buildCandidateChain(
   modelsConfig: ModelsConfig,
 ): ModelRef[] {
   const { models } = modelsConfig;
-  const groupOverride = groupId !== undefined ? models.byGroup?.[groupId]?.[role] : undefined;
+  const scopeKey = groupId ?? "private";
+  const groupOverride = models.byGroup?.[scopeKey]?.[role];
   const primary =
     groupOverride ?? models[role] ?? (DEFAULT_TO_MAIN_ROLES.has(role) ? models.main : undefined);
   const fallbacks = models.fallbacks?.[role] ?? [];
@@ -243,5 +244,6 @@ export function buildCandidateChain(
 
   push(primary);
   for (const fb of fallbacks) push(fb);
+  if (role === "vision") push(models.vision_fallback);
   return chain;
 }

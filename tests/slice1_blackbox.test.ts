@@ -388,11 +388,16 @@ describe("slice1 blackbox vectors (48)", () => {
     );
     expect(r1.kind).toBe("round_completed");
     if (r1.kind === "round_completed") {
-      expect(r1.result.registeredToolNames).not.toContain("admin_exec");
+      expect(r1.result.registeredToolNames).not.toContain("draw_direct");
+      expect(r1.result.registeredToolNames).not.toContain("memory_write");
+      expect(r1.result.registeredToolNames).not.toContain("compact_session");
+      expect(r1.result.registeredToolNames).not.toContain("vision_toggle");
     }
     const masterTools = buildRegisteredTools(true).map((t) => t.name);
     const friendTools = buildRegisteredTools(false).map((t) => t.name);
-    expect(masterTools.length).toBeGreaterThanOrEqual(friendTools.length);
+    expect(masterTools).toContain("draw_direct");
+    expect(friendTools).not.toContain("draw_direct");
+    expect(masterTools.length).toBeGreaterThan(friendTools.length);
     const before = ctx.sent.length;
     await ctx.pipeline.handleRawFrame(
       rawMsg({
@@ -848,27 +853,24 @@ describe("slice1 blackbox vectors (48)", () => {
     });
   });
 
-  it("blackbox:CMD-03", () => {
-    const r = routeCommand({
-      text: "/切换人格 凯尔希",
-      chatKind: "group",
-      groupId: "70001",
-      isMaster: true,
-      isFriendPrivate: false,
-      drawAllowed: true,
-      bypassAllowed: true,
-      drawEnabled: true,
-      nowMs: 0,
-      sessionBusy: false,
-      hasReplyImage: false,
-      hasPlaceholderImage: false,
-    });
-    expect(r.kind).toBe("switch_persona");
-    if (r.kind === "switch_persona") {
-      expect(r.reply).toBe("切换完成，当前人格：凯尔希");
-      expect(r.imagePath).toBe("personas/凯尔希.png");
-      expect(Boolean(r.opener)).toBe(true);
-    }
+  it("blackbox:CMD-03", async () => {
+    const ctx = makePipeline({ masterQq: "10001", groups: ["70001"] });
+    const res = await ctx.pipeline.handleRawFrame(
+      rawMsg({
+        message_type: "group",
+        user_id: 10001,
+        group_id: 70001,
+        message_id: 301,
+        message: "/切换人格 凯尔希",
+      }),
+    );
+    expect(res.kind).toBe("command");
+    const payloads = ctx.sent.map((s) => s.payload);
+    expect(payloads[0]?.text).toBe("切换完成，当前人格：凯尔希");
+    expect(payloads[0]?.imagePath).toBe("personas/凯尔希.png");
+    expect(Boolean(payloads[1]?.text)).toBe(true);
+    expect(payloads[1]?.quote).toBe(false);
+    expect(payloads[1]?.replyTo).toBeUndefined();
   });
 
   it("blackbox:CMD-04", () => {
@@ -1279,8 +1281,17 @@ describe("slice1 blackbox vectors (48)", () => {
     const allOpen = br.orderCandidates(chain, 20_000);
     expect(allOpen.length).toBe(2);
     expect(allOpen[0]?.provider).toBe("p");
-    // Cooldown expired: allows exactly 1 probe for p/m1 while b/m2 is still cooling down.
-    expect(br.orderCandidates(chain, CIRCUIT_COOLDOWN_MS)).toHaveLength(1);
+    // Cooldown expired: allows exactly 1 half-open probe for p/m1, while keeping b/m2 as cooling fallback.
+    const afterCooldown = br.orderCandidates(chain, CIRCUIT_COOLDOWN_MS);
+    expect(afterCooldown.map((r) => `${r.provider}/${r.model}`)).toEqual(["p/m1", "b/m2"]);
+    expect(br.canAttempt("p/m1", CIRCUIT_COOLDOWN_MS)).toBe(true);
+    expect(br.canAttempt("p/m1", CIRCUIT_COOLDOWN_MS)).toBe(false);
+    // Probe failure immediately re-opens circuit.
+    const probeFail = br.recordFailure("p/m1", "transient_trip", CIRCUIT_COOLDOWN_MS);
+    expect(probeFail.tripped).toBe(true);
+    expect(probeFail.log).toContain("模型探活失败，重新熔断");
+    // Probe success recovers circuit.
+    expect(br.canAttempt("p/m1", CIRCUIT_COOLDOWN_MS * 2)).toBe(true);
     expect(br.recordSuccess("p/m1").log).toContain("模型熔断恢复");
   });
 

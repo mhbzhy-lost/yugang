@@ -27,10 +27,11 @@ export class OutboxDispatcher {
   private readonly logger: Logger;
   private readonly getPacingSec: () => number;
   private readonly sender: (record: OutboxRecord) => Promise<OutboxSendOutcome>;
-  private readonly scheduleTimer: ((delayMs: number, cb: () => void) => unknown) | undefined;
-  private readonly cancelTimer: ((handle: unknown) => void) | undefined;
-  private readonly flushingSessions = new Set<string>();
+  private readonly scheduleTimer: (delayMs: number, cb: () => void) => unknown;
+  private readonly cancelTimer: (handle: unknown) => void;
+  private readonly flushingPromises = new Map<string, Promise<number>>();
   private readonly rerunSessions = new Set<string>();
+  private readonly rerunBypass = new Map<string, boolean>();
   private readonly nextAllowedSendMs = new Map<string, number>();
   private readonly timers = new Map<string, unknown>();
 
@@ -40,8 +41,17 @@ export class OutboxDispatcher {
     this.logger = options.logger;
     this.getPacingSec = options.getPacingSec;
     this.sender = options.sender;
-    this.scheduleTimer = options.scheduleTimer;
-    this.cancelTimer = options.cancelTimer;
+    this.scheduleTimer =
+      options.scheduleTimer ??
+      ((ms, cb) => {
+        const t = setTimeout(cb, ms);
+        if (typeof t === "object" && t !== null && "unref" in t && typeof t.unref === "function") {
+          t.unref();
+        }
+        return t;
+      });
+    this.cancelTimer =
+      options.cancelTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
   }
 
   async enqueue(records: readonly OutboxRecord[]): Promise<number> {
@@ -97,7 +107,11 @@ export class OutboxDispatcher {
     const payload: Record<string, unknown> = {
       kind: "receipt",
       text,
-      ...(extra?.quote !== undefined ? { quote: extra.quote, replyTo: triggerMessageId } : {}),
+      ...(extra?.quote === true
+        ? { quote: true, replyTo: triggerMessageId }
+        : extra?.quote === false
+          ? { quote: false }
+          : {}),
       ...(extra?.imagePath !== undefined ? { imagePath: extra.imagePath } : {}),
     };
     const record: OutboxRecord = {
@@ -113,21 +127,31 @@ export class OutboxDispatcher {
   }
 
   async flushSession(sessionKey: string, bypassPacing = false): Promise<number> {
-    if (this.flushingSessions.has(sessionKey)) {
+    const inflight = this.flushingPromises.get(sessionKey);
+    if (inflight) {
       this.rerunSessions.add(sessionKey);
-      return 0;
+      if (bypassPacing) this.rerunBypass.set(sessionKey, true);
+      return inflight;
     }
-    this.flushingSessions.add(sessionKey);
-    let sentTotal = 0;
-    try {
-      do {
-        this.rerunSessions.delete(sessionKey);
-        sentTotal += await this.drainSession(sessionKey, bypassPacing);
-      } while (this.rerunSessions.has(sessionKey));
-      return sentTotal;
-    } finally {
-      this.flushingSessions.delete(sessionKey);
-    }
+    const task = (async () => {
+      let sentTotal = 0;
+      let currentBypass = bypassPacing;
+      try {
+        do {
+          this.rerunSessions.delete(sessionKey);
+          const nextBypass = currentBypass || Boolean(this.rerunBypass.get(sessionKey));
+          this.rerunBypass.delete(sessionKey);
+          currentBypass = nextBypass;
+          sentTotal += await this.drainSession(sessionKey, currentBypass);
+        } while (this.rerunSessions.has(sessionKey));
+        return sentTotal;
+      } finally {
+        this.flushingPromises.delete(sessionKey);
+        this.rerunBypass.delete(sessionKey);
+      }
+    })();
+    this.flushingPromises.set(sessionKey, task);
+    return task;
   }
 
   async flushAll(bypassPacing = false): Promise<number> {
@@ -206,7 +230,9 @@ export class OutboxDispatcher {
         await this.store.remove(head.id);
         continue;
       }
-      // Uncertain outcome: keep record inflight and never retry.
+      // Uncertain outcome: keep record inflight and schedule grace expiry check.
+      const elapsed = Math.max(0, this.clock.nowMs() - (head.inflightAtMs ?? nowMs));
+      this.scheduleFlush(sessionKey, Math.max(100, 30_000 - elapsed));
       break;
     }
 
@@ -233,7 +259,7 @@ export class OutboxDispatcher {
   }
 
   private scheduleFlush(sessionKey: string, waitMs: number): void {
-    if (!this.scheduleTimer || waitMs <= 0) return;
+    if (waitMs <= 0) return;
     this.clearTimer(sessionKey);
     const handle = this.scheduleTimer(waitMs, () => {
       this.timers.delete(sessionKey);
@@ -244,7 +270,7 @@ export class OutboxDispatcher {
 
   private clearTimer(sessionKey: string): void {
     const existing = this.timers.get(sessionKey);
-    if (existing !== undefined && this.cancelTimer) {
+    if (existing !== undefined) {
       this.cancelTimer(existing);
     }
     this.timers.delete(sessionKey);

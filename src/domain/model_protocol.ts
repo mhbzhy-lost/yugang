@@ -23,7 +23,6 @@ const isRec = (v: unknown): v is JsonObj =>
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
-
 function jsonArgs(raw: unknown): JsonObj {
   if (isRec(raw)) return raw;
   if (typeof raw !== "string") return {};
@@ -34,21 +33,14 @@ function jsonArgs(raw: unknown): JsonObj {
     return {};
   }
 }
-
 function mkResp(
   text: string,
   toolCalls: ModelToolCall[],
   thinking?: string,
   usage?: TokenUsage,
 ): ModelResponse {
-  return {
-    text,
-    ...(thinking ? { thinking } : {}),
-    toolCalls,
-    ...(usage ? { usage } : {}),
-  };
+  return { text, ...(thinking ? { thinking } : {}), toolCalls, ...(usage ? { usage } : {}) };
 }
-
 function mkUsage(input: number, cacheRead: number, output: number): TokenUsage {
   return {
     input: Math.max(0, input),
@@ -56,10 +48,11 @@ function mkUsage(input: number, cacheRead: number, output: number): TokenUsage {
     output: Math.max(0, output),
   };
 }
-
-function post(url: string, headers: Record<string, string>, body: JsonObj): ProtocolHttpRequest {
-  return { url, method: "POST", headers, body: JSON.stringify(body) };
-}
+const post = (
+  url: string,
+  headers: Record<string, string>,
+  body: JsonObj,
+): ProtocolHttpRequest => ({ url, method: "POST", headers, body: JSON.stringify(body) });
 
 export function normalizeProtocolBaseUrl(protocol: ModelProtocol, baseUrl: string): string {
   const clean = baseUrl.trim().replace(/\/+$/, "");
@@ -82,57 +75,80 @@ export function buildProtocolHttpRequest(
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     const messages: JsonObj[] = req.system ? [{ role: "system", content: req.system }] : [];
     for (const m of req.messages) {
-      messages.push({
-        role: m.role,
-        content: m.content,
-        ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
-      });
+      if (m.role === "assistant" && m.toolCalls?.length) {
+        const tool_calls = m.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+        }));
+        messages.push({ role: "assistant", content: m.content || null, tool_calls });
+      } else {
+        messages.push({
+          role: m.role,
+          content: m.content,
+          ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
+        });
+      }
     }
     const body: JsonObj = { model: req.model, messages };
-    if (tools) {
-      body.tools = tools.map((t) => ({
-        type: "function",
-        function: { name: t.name, description: t.description, parameters: t.parameters },
-      }));
-    }
+    if (tools) body.tools = tools.map((t) => ({ type: "function", function: t }));
     if (req.maxTokens !== undefined) body.max_tokens = req.maxTokens;
     return post(`${norm}/chat/completions`, headers, body);
   }
-
   if (protocol === "openai-responses") {
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-    const input = req.messages.map((m) =>
-      m.role === "tool"
-        ? { type: "function_call_output", call_id: m.toolCallId ?? "", output: m.content }
-        : { role: m.role, content: m.content },
-    );
+    const input: JsonObj[] = [];
+    for (const m of req.messages) {
+      if (m.role === "tool") {
+        input.push({
+          type: "function_call_output",
+          call_id: m.toolCallId ?? "",
+          output: m.content,
+        });
+      } else if (m.role === "assistant" && m.toolCalls?.length) {
+        if (m.content) input.push({ role: "assistant", content: m.content });
+        for (const tc of m.toolCalls) {
+          input.push({
+            type: "function_call",
+            call_id: tc.id,
+            name: tc.name,
+            arguments: JSON.stringify(tc.args),
+          });
+        }
+      } else input.push({ role: m.role, content: m.content });
+    }
     const body: JsonObj = { model: req.model, input };
     if (req.system) body.instructions = req.system;
     if (tools) body.tools = tools.map((t) => ({ type: "function", ...t }));
     if (req.maxTokens !== undefined) body.max_output_tokens = req.maxTokens;
     return post(`${norm}/responses`, headers, body);
   }
-
   if (protocol === "anthropic-messages") {
     if (apiKey) headers["x-api-key"] = apiKey;
     headers["anthropic-version"] = "2023-06-01";
-    const messages = req.messages.map((m) =>
-      m.role === "tool"
-        ? {
-            role: "user",
-            content: [{ type: "tool_result", tool_use_id: m.toolCallId ?? "", content: m.content }],
-          }
-        : { role: m.role, content: m.content },
-    );
+    const messages = req.messages.map((m) => {
+      if (m.role === "tool") {
+        return {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: m.toolCallId ?? "", content: m.content }],
+        };
+      }
+      if (m.role === "assistant" && m.toolCalls?.length) {
+        const blocks: JsonObj[] = m.content ? [{ type: "text", text: m.content }] : [];
+        for (const tc of m.toolCalls)
+          blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.args });
+        return { role: "assistant", content: blocks };
+      }
+      return { role: m.role, content: m.content };
+    });
     const body: JsonObj = { model: req.model, max_tokens: req.maxTokens ?? 4096, messages };
     if (req.system) body.system = req.system;
-    if (tools) {
+    if (tools)
       body.tools = tools.map((t) => ({
         name: t.name,
         description: t.description,
         input_schema: t.parameters,
       }));
-    }
     return post(`${norm}/v1/messages`, headers, body);
   }
 

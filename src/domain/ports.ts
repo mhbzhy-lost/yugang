@@ -86,6 +86,7 @@ export interface ModelMessage {
   role: "user" | "assistant" | "tool";
   content: string;
   toolCallId?: string;
+  toolCalls?: readonly ModelToolCall[];
 }
 
 export interface ModelToolSpec {
