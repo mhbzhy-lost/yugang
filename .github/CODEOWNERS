@@ -1,13 +1,25 @@
-# Referee, spec, harness, docs, and golden vector protection
-/referee/ @mhbzhy-lost
+# Referee submodule & fail-closed shims
+/.referee @mhbzhy-lost
+/.gitmodules @mhbzhy-lost
+/scripts/referee-exec.sh @mhbzhy-lost
+/doctor @mhbzhy-lost
+/verify-fast @mhbzhy-lost
+/verify-gate @mhbzhy-lost
+/calibrate @mhbzhy-lost
+
+# Specifications, vectors, evals & governance
 /spec/ @mhbzhy-lost
-/bin/ @mhbzhy-lost
+/evals/ @mhbzhy-lost
 /.github/ @mhbzhy-lost
 /.claude/ @mhbzhy-lost
 /.agents/ @mhbzhy-lost
-/evals/ @mhbzhy-lost
+/.cursorignore @mhbzhy-lost
+/.gitignore @mhbzhy-lost
 /AGENTS.md @mhbzhy-lost
 /CLAUDE.md @mhbzhy-lost
+/tsconfig.json @mhbzhy-lost
+/biome.json @mhbzhy-lost
+/vitest.config.ts @mhbzhy-lost
 /tests/smoke_vectors.test.ts @mhbzhy-lost
 /tests/slice1_blackbox.test.ts @mhbzhy-lost
 /tests/slice2_blackbox.test.ts @mhbzhy-lost

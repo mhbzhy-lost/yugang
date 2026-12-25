@@ -9,7 +9,7 @@
   },
   "scripts": {
     "doctor": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts doctor",
-    "doctor:harness": "./bin/doctor",
+    "doctor:harness": "./doctor",
     "ping": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts ping",
     "start": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts start",
     "compact:all": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/entrypoints/cli.ts compact:all",
@@ -25,10 +25,9 @@
     "up": "node scripts/ops/cli.mjs up",
     "down": "node scripts/ops/cli.mjs down",
     "ops": "node scripts/ops/cli.mjs ops",
-    "verify:fast": "./bin/verify-fast",
-    "verify:gate": "./bin/verify-gate",
-    "verify:harness": "./bin/verify-harness",
-    "calibrate": "./bin/calibrate",
+    "verify:fast": "./verify-fast",
+    "verify:gate": "./verify-gate",
+    "calibrate": "./calibrate",
     "typecheck": "tsc --noEmit",
     "lint": "biome check src tests vitest.config.ts",
     "test": "vitest run --config vitest.config.ts"

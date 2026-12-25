@@ -1,4 +1,4 @@
-name: Referee Gate
+name: referee-gate
 
 on:
   pull_request:
@@ -6,53 +6,62 @@ on:
   push:
     branches: [main, refactor]
 
-env:
-  CI: "true"
+permissions:
+  contents: read
 
 jobs:
-  referee-gate:
-    name: Trusted Referee Gate
+  gate:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    env:
+      CI: "true"
+      NODE_DISABLE_COMPILE_CACHE: "1"
     steps:
-      - name: Checkout repository with full history
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
+          cache: npm
 
-      - name: Install dependencies
+      - name: Install dependencies safely
         run: npm ci --ignore-scripts
 
-      - name: Verify untrusted pull request with base-branch referee
+      - name: Pull Request gate (trusted-SHA referee)
         if: github.event_name == 'pull_request'
         env:
-          CI: "true"
           BASE_REF: origin/${{ github.base_ref }}
+          BOOTSTRAP_SHA: ${{ vars.CI_REFEREE_BOOTSTRAP_SHA }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin "${{ github.base_ref }}"
-          TRUSTED_DIR="/tmp/trusted-referee"
-          rm -rf "$TRUSTED_DIR"
-          mkdir -p "$TRUSTED_DIR"
-          git archive "$BASE_REF" -- referee bin spec/kernel.lock | tar -x -C "$TRUSTED_DIR"
-          "$TRUSTED_DIR/bin/doctor" --repo-root "$PWD"
-          "$TRUSTED_DIR/bin/verify-gate" --repo-root "$PWD" --base "$BASE_REF"
-          "$TRUSTED_DIR/bin/verify-harness" --repo-root "$PWD" --base "$BASE_REF"
+          REFEREE_URL="$(git config --blob "${BASE_REF}:.gitmodules" --get submodule..referee.url 2>/dev/null || true)"
+          if [[ -z "$REFEREE_URL" ]]; then
+            REFEREE_URL="https://github.com/mhbzhy-lost/node-referee.git"
+          fi
+          TRUSTED_SHA="$({ git ls-tree "$BASE_REF" .referee 2>/dev/null || true; } | awk '{print $3}')"
+          if [[ -z "$TRUSTED_SHA" ]]; then
+            TRUSTED_SHA="${BOOTSTRAP_SHA:-}"
+          fi
+          if [[ -z "$TRUSTED_SHA" ]]; then
+            echo "ERROR: cannot resolve .referee gitlink on ${BASE_REF} and CI_REFEREE_BOOTSTRAP_SHA is unset" >&2
+            exit 1
+          fi
+          rm -rf /tmp/trusted-referee
+          git clone --no-checkout "$REFEREE_URL" /tmp/trusted-referee
+          git -C /tmp/trusted-referee checkout --detach "$TRUSTED_SHA"
+          /tmp/trusted-referee/bin/doctor --repo-root "$PWD"
+          /tmp/trusted-referee/bin/verify-gate --repo-root "$PWD" --base "$BASE_REF"
 
-      - name: Verify push on trusted branch
+      - name: Push gate (bootstrap baseline & canaries)
         if: github.event_name == 'push'
-        env:
-          CI: "true"
         run: |
           set -euo pipefail
-          ./bin/doctor
-          ./bin/verify-gate --bootstrap-baseline
-          ./bin/verify-harness
-          ./bin/calibrate canaries
+          git submodule update --init --depth 1 .referee
+          ./doctor
+          ./verify-gate --bootstrap-baseline
+          ./calibrate canaries

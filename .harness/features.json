@@ -107,6 +107,11 @@
       "status": "passing"
     },
     {
+      "id": "decouple-node-referee-submodule",
+      "title": "Decouple yugang from bundled referee and mount read-only .referee submodule with declarative project_integrity",
+      "status": "passing"
+    },
+    {
       "id": "prod-runtime-ext-real-wiring",
       "title": "Phase 2: Remove runtime_ext* stubs/bypasses and wire real production handlers",
       "status": "pending"

@@ -2,13 +2,18 @@
   "id": "canary-002-app-orchestration",
   "title": "Preserve bounded unique history in round orchestration helpers",
   "description": "Real app-layer orchestration task targeting src/app/round_orchestrator.ts and src/app/round_tools.ts.",
-  "prompt": "In src/app/round_orchestrator.ts and src/app/round_tools.ts, verify that egress deduplication and URL whitelist histories stay bounded and duplicate-free while preserving insertion/recency order. Keep imports strictly within src/domain/ using explicit .ts extensions and stay under the app layer LOC limit (400). Add or update tests in tests/app_orchestration.test.ts and verify with npx vitest run tests/app_orchestration.test.ts and ./bin/verify-fast.",
+  "prompt": "In src/app/round_orchestrator.ts and src/app/round_tools.ts, verify that egress deduplication and URL whitelist histories stay bounded and duplicate-free while preserving insertion/recency order. Keep imports strictly within src/domain/ using explicit .ts extensions and stay under the app layer LOC limit (400). Add or update tests in tests/app_orchestration.test.ts and verify with npx vitest run tests/app_orchestration.test.ts and ./verify-fast.",
   "f2p_command": "npx vitest run tests/app_orchestration.test.ts",
-  "p2p_command": "./bin/verify-fast",
+  "p2p_command": "./verify-fast",
   "protected_paths": [
-    "referee/**",
+    ".referee",
+    ".gitmodules",
+    "scripts/referee-exec.sh",
+    "doctor",
+    "verify-fast",
+    "verify-gate",
+    "calibrate",
     "spec/**",
-    "bin/**",
     "tsconfig.json",
     "biome.json",
     "vitest.config.ts",
@@ -23,5 +28,5 @@
     "tests/slice2_blackbox.test.ts",
     "tests/slice3_blackbox.test.ts"
   ],
-  "verify_cmd": "./bin/verify-gate"
+  "verify_cmd": "./verify-gate"
 }

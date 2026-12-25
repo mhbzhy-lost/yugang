@@ -7,9 +7,14 @@
   "baseline_ref": "refactor",
   "ci_env_vars": ["CI", "GITHUB_ACTIONS"],
   "protected_globs": [
+    ".referee",
+    ".gitmodules",
+    "scripts/referee-exec.sh",
+    "doctor",
+    "verify-fast",
+    "verify-gate",
+    "calibrate",
     "spec/**",
-    "referee/**",
-    "bin/**",
     "**/biome.json*",
     "**/tsconfig*.json",
     "vitest.*",
@@ -87,8 +92,7 @@
     "tests",
     "spec",
     "docs",
-    "bin",
-    "referee",
+    ".referee",
     "evals",
     "scripts",
     "config",
@@ -127,27 +131,81 @@
       }
     ]
   },
-  "yugang": {
-    "default_persona": "默认",
-    "required_personas": [
-      "默认",
-      "claude",
-      "gemini",
-      "grok",
-      "qwen",
-      "凯尔希",
-      "爱莉希雅",
-      "长征机",
-      "鲸鱼娘"
+  "project_integrity": {
+    "required_dir_sets": [
+      {
+        "id": "personas",
+        "base_dir": "personas",
+        "dirs": [
+          "默认",
+          "claude",
+          "gemini",
+          "grok",
+          "qwen",
+          "凯尔希",
+          "爱莉希雅",
+          "长征机",
+          "鲸鱼娘"
+        ],
+        "required_files": ["persona.md", "group.md", "engage.md", "lore.md"],
+        "exceptions": {
+          "默认": {
+            "required_files": ["persona.md", "group.md", "engage.md"]
+          }
+        },
+        "non_empty": true
+      }
     ],
-    "required_config_files": [
-      ".env.example",
-      "config/fish.config.example.json",
-      "config/models.example.json",
-      "config/cliproxyapi.example.yaml"
+    "required_files": [
+      { "path": ".env.example", "non_empty": true },
+      { "path": "config/fish.config.example.json", "json": true, "non_empty": true },
+      { "path": "config/models.example.json", "json": true, "non_empty": true },
+      { "path": "config/sandbox/config.example.json", "json": true, "non_empty": true }
     ],
-    "compose_file": "compose.yaml",
-    "min_compose_dockerfiles": 3,
-    "max_wiring_debt": 19
+    "compose_dockerfiles": {
+      "file": "compose.yaml",
+      "min_count": 3
+    },
+    "pattern_ratchets": [
+      {
+        "id": "runtime-wiring-debt",
+        "dir": "src/app",
+        "extensions": [".ts"],
+        "max_count": 19,
+        "severity_under_cap": "L1",
+        "fix_hint": "Replace placeholder stubs or empty object schemas in src/app with real validated implementations.",
+        "rules": [
+          {
+            "kind": "empty_object_schema",
+            "label": "empty-object-schema"
+          },
+          {
+            "kind": "code_regex",
+            "pattern": "queued:\\s*true",
+            "label": "queued-stub"
+          },
+          {
+            "kind": "code_regex",
+            "pattern": "scheduled:\\s*true",
+            "label": "scheduled-stub"
+          },
+          {
+            "kind": "code_regex",
+            "pattern": "accepted:\\s*true",
+            "label": "accepted-stub"
+          },
+          {
+            "kind": "code_regex",
+            "pattern": "sendReaction:\\s*async\\s*\\(\\)\\s*=>\\s*undefined",
+            "label": "send-reaction-stub"
+          },
+          {
+            "kind": "code_regex",
+            "pattern": "getGroupMembers:\\s*async\\s*\\(\\)\\s*=>\\s*null",
+            "label": "get-group-members-stub"
+          }
+        ]
+      }
+    ]
   }
 }

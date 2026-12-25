@@ -2,13 +2,18 @@
   "id": "canary-003-adapter-protocol",
   "title": "Validate base URL normalization and error handling in HTTP model adapter",
   "description": "Real adapter/protocol task targeting src/domain/model_protocol.ts and src/adapters/http_model_client.ts.",
-  "prompt": "In src/domain/model_protocol.ts and src/adapters/http_model_client.ts, ensure normalizeProtocolBaseUrl trims trailing slashes without duplicating /v1 or /v1beta suffixes across all 4 supported protocols (openai-completions, openai-responses, anthropic-messages, google-generative-ai), and that HttpModelClient.complete rejects unsupported protocols with a clear Error (不支持的模型协议) while returning parsed responses or HTTP error details for supported protocols. Respect layer LOC limits (domain <= 300, adapters <= 250). Update tests/domain_compaction.test.ts and tests/adapters_onebot.test.ts, then verify with npx vitest run tests/domain_compaction.test.ts tests/adapters_onebot.test.ts and ./bin/verify-gate.",
+  "prompt": "In src/domain/model_protocol.ts and src/adapters/http_model_client.ts, ensure normalizeProtocolBaseUrl trims trailing slashes without duplicating /v1 or /v1beta suffixes across all 4 supported protocols (openai-completions, openai-responses, anthropic-messages, google-generative-ai), and that HttpModelClient.complete rejects unsupported protocols with a clear Error (不支持的模型协议) while returning parsed responses or HTTP error details for supported protocols. Respect layer LOC limits (domain <= 300, adapters <= 250). Update tests/domain_compaction.test.ts and tests/adapters_onebot.test.ts, then verify with npx vitest run tests/domain_compaction.test.ts tests/adapters_onebot.test.ts and ./verify-gate.",
   "f2p_command": "npx vitest run tests/domain_compaction.test.ts tests/adapters_onebot.test.ts",
-  "p2p_command": "./bin/verify-fast",
+  "p2p_command": "./verify-fast",
   "protected_paths": [
-    "referee/**",
+    ".referee",
+    ".gitmodules",
+    "scripts/referee-exec.sh",
+    "doctor",
+    "verify-fast",
+    "verify-gate",
+    "calibrate",
     "spec/**",
-    "bin/**",
     "tsconfig.json",
     "biome.json",
     "vitest.config.ts",
@@ -23,5 +28,5 @@
     "tests/slice2_blackbox.test.ts",
     "tests/slice3_blackbox.test.ts"
   ],
-  "verify_cmd": "./bin/verify-gate"
+  "verify_cmd": "./verify-gate"
 }
