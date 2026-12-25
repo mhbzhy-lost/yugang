@@ -27,7 +27,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
-import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStreakBrakeHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
+import { appendHostTailLine, buildExpressionHintLines, detectRhythmHints, detectStyleHint, isMultiTopicShard, renderMemeDryHint, renderPrivateMasterVoiceHint, renderRhythmHints, renderStreakBrakeHint, renderStyleHint, shouldHintMasterVoice } from "../egress/style-hint.ts";
 import { personaSignatureTokensOf, personaStyleProfileOf, personaTinyTokensOf, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
@@ -1628,6 +1628,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (isGroupChatKey(chatKey)) {
         const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages);
         hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+        if (isMultiTopicShard(fresh)) {
+          hostStyleTail = appendHostTailLine(hostStyleTail, fish.prompts.messages["engage_policy_multi_topic"], tailHeader);
+        }
       }
       const mergedGuidance = appendExpressionHints(
         chatKey,

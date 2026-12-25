@@ -10,7 +10,7 @@
 # 标注已随新标签合同下线（回复msg:N 旧式文本同步废除）。
 message_group_header: 群里有新消息啦。
 group_window_header: # QQ群聊（我：{{persona}}｜{{status}}）
-group_self_gate_hint: [群聊提示] 本轮没人 @ 你，默认先旁听输出 [潜水]、不调发言工具；只在冲你来、对方紧接你刚才的话茬、或你真有熟领域信息增量/绝妙接梗时再开口（say_words / say_meme / say_voice / react）。
+group_self_gate_hint: [群聊提示] 本轮没人 @ 你，默认先旁听输出 [潜水]、不调发言工具；对方明显话没说完或还在铺垫时也先 [潜水] 等下一拍；只在冲你来、对方紧接你刚才的话茬、或你真有熟领域信息增量/绝妙接梗时再开口（say_words / say_meme / say_voice / react）。
 message_private_header: 私聊有新消息啦。
 message_history_header: [历史消息]
 message_list_start: > 消息起始
@@ -65,8 +65,9 @@ style_hint_signature: 本拍禁用招牌词（{{tokens}}）。
 style_hint_tiny: 本拍必须极短：若发言仅限 1–5 字（如{{examples}}），禁止造句。
 style_hint_tiny_plain: 本拍必须极短：若发言仅限 1–5 字，禁止造句。
 style_hint_short: 本拍必须短句：若发言严格控制在 10 字以内，砍掉铺垫和逗号。
-style_hint_burst: 本拍拆分气泡：将 say_words 的 messages 拆成 2–3 条短句发出。
-style_hint_single: 本拍只发 1 条完整气泡，禁止拆成多条。
+style_hint_burst: 本拍拆分气泡：将同一话题的 messages 拆成 2–3 条短句发出。
+style_hint_single: 同一话题（同一项 replies 的 messages）只发 1 条完整气泡，禁止把同一句话拆成多条。
+engage_policy_multi_topic: 本拍有多人多线发言：同一项 replies 里的 messages 只允许聊同一件事；确有多个无关话题都要接时，必须拆成 replies 里的独立项并各自挂 quoteMsgId（最多 2–3 项），其余无关消息直接无视，严禁把两个无关话题塞进同一项或无引用混发。
 style_hint_signature_dry: 最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻。
 style_hint_streak_brake: 你已连续插话 {{count}} 拍，本拍除非有人直接叫你或紧接你刚才的话茬，优先输出 [潜水] 留白。
 engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且当前人格已配语音：若打算回应对方、内容在 200 字内且不含链接/代码，优先用 say_voice 发语音搭话（台词里直接叫对方名字或称呼，不用文字引用）。

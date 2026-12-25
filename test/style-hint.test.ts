@@ -27,6 +27,7 @@ import {
   shouldHintMasterVoice,
   shouldHintMemeDry,
   shouldHintWatchedVoice,
+  isMultiTopicShard,
 } from "../src/egress/style-hint.ts";
 import { historyInputProjection, stripHostRecallTail } from "../src/compact.ts";
 import { ledgerOf, recordMemeDryHint, recordMemeSent } from "../src/egress/ledger.ts";
@@ -1020,7 +1021,7 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   );
   assert.equal(
     renderRhythmHints([{ code: "style_hint_single" }], realMessages)[0],
-    "本拍只发 1 条完整气泡，禁止拆成多条。",
+    "同一话题（同一项 replies 的 messages）只发 1 条完整气泡，禁止把同一句话拆成多条。",
   );
 
   // 招牌词归零轻拉回：signatureRatio >= 0.25 且连续 6 拍零命中触发 style_hint_signature_dry
@@ -1111,5 +1112,99 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   assert.equal(
     stripHostRecallTail(`> 消息起始\n[m:1] 甲(1): 嗨\n> 消息结束\n\n${tail}`),
     "> 消息起始\n[m:1] 甲(1): 嗨\n> 消息结束",
+  );
+});
+
+test("detectRhythmHints: 跨话题单气泡按 replyGroup 区分，不误判 burst 或触发 style_hint_single", () => {
+  const longText = "今天天气真不错大家准备去哪里玩啊";
+  // 连续 2 拍每拍 2 条不同 replyGroup（跨话题各发 1 条）→ 不算 burst，不触发 style_hint_single
+  const crossTopic = [
+    { text: `${longText}一`, at: NOW - 60_000, replyGroup: "c1:0" },
+    { text: `${longText}二`, at: NOW - 60_000, replyGroup: "c1:1" },
+    { text: `${longText}三`, at: NOW - 10_000, replyGroup: "c2:0" },
+    { text: `${longText}四`, at: NOW - 10_000, replyGroup: "c2:1" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(crossTopic, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 } }),
+    [],
+    "跨话题各发 1 条不应被误判为连续 burst",
+  );
+
+  // 连续 2 拍每拍同一 replyGroup 含 >=2 条 → 真 burst，触发 style_hint_single
+  const sameGroupBurst = [
+    { text: `${longText}一`, at: NOW - 60_000, replyGroup: "c1:0" },
+    { text: `${longText}二`, at: NOW - 60_000, replyGroup: "c1:0" },
+    { text: `${longText}三`, at: NOW - 10_000, replyGroup: "c2:0" },
+    { text: `${longText}四`, at: NOW - 10_000, replyGroup: "c2:0" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(sameGroupBurst, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+  );
+
+  // 兼容无 replyGroup 的旧条目：同拍 >=2 条仍算 burst
+  const legacyBurst = [
+    { text: `${longText}一`, at: NOW - 60_000 },
+    { text: `${longText}二`, at: NOW - 60_000 },
+    { text: `${longText}三`, at: NOW - 10_000 },
+    { text: `${longText}四`, at: NOW - 10_000 },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(legacyBurst, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 } }),
+    [{ code: "style_hint_single" }],
+  );
+});
+
+test("isMultiTopicShard: 豁免单人拍与同拍接龙，命中多发言人>=3条/跨>=60s/多拍外引用", () => {
+  // 单人连发 4 条（含 number/string userId 混用）→ false
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: 10001, at: 1_000 },
+      { messageId: 2, userId: "10001", at: 2_000 },
+      { messageId: 3, userId: " 10001 ", at: 3_000 },
+      { messageId: 4, userId: 10001, at: 90_000 },
+    ]),
+    false,
+  );
+  // 2 人各发 1 条且间隔 < 60s、无 >=2 拍外引用 → false
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: "10001", at: 1_000 },
+      { messageId: 2, userId: "10002", at: 20_000 },
+    ]),
+    false,
+  );
+  // 同拍双人接龙：甲回复拍外 100，乙回复拍内 101 → 拍外去重后仅 1 个目标 → false
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 101, userId: "10001", replyIds: ["100"], at: 1_000 },
+      { messageId: 102, userId: "10002", replyIds: ["101"], at: 5_000 },
+    ]),
+    false,
+  );
+  // 2 人发 >=3 条 → true
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: "10001", at: 1_000 },
+      { messageId: 2, userId: "10002", at: 2_000 },
+      { messageId: 3, userId: "10001", at: 3_000 },
+    ]),
+    true,
+  );
+  // 2 人各发 1 条但间隔 >= 60s → true
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: "10001", at: 1_000 },
+      { messageId: 2, userId: "10002", at: 61_000 },
+    ]),
+    true,
+  );
+  // 2 人各发 1 条且指向 2 个不同拍外 replyIds → true
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 101, userId: "10001", replyIds: ["100"], at: 1_000 },
+      { messageId: 102, userId: "10002", replyIds: ["200"], at: 5_000 },
+    ]),
+    true,
   );
 });

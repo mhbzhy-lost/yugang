@@ -521,6 +521,76 @@ function groupIntoBeats(eligibleNewestFirst: readonly LedgerEntry[]): LedgerEntr
   return beats;
 }
 
+/** 跨话题混杂拍检测的最小消息形状（与 EngageShardItem 结构兼容）。 */
+export interface MultiTopicShardItem {
+  readonly messageId?: number | string;
+  readonly userId: string | number;
+  readonly replyIds?: readonly string[];
+  readonly at: number;
+}
+
+/**
+ * 纯确定性判定一拍消息是否属于「多人多线混杂拍」（用于按需注入 engage_policy_multi_topic 尾注）：
+ * - 去重发言人（String(userId).trim()）< 2 → false；
+ * - ≥ 3 条 → true；
+ * - 剔除指向本拍内 messageId 的 replyIds 后，拍外不同引用目标 ≥ 2 → true；
+ * - 有限数字时间戳跨度 maxAt - minAt >= 60_000 → true；
+ * - 其余（如 2 人各 1 条且 <60s、同拍双人接龙）→ false。
+ */
+export function isMultiTopicShard(items: readonly MultiTopicShardItem[]): boolean {
+  const speakers = new Set<string>();
+  const inBeatIds = new Set<string>();
+  let minAt = Infinity;
+  let maxAt = -Infinity;
+  for (const item of items) {
+    const uid = String(item.userId).trim();
+    if (uid) speakers.add(uid);
+    if (item.messageId !== undefined) {
+      const mid = String(item.messageId).trim();
+      if (mid) inBeatIds.add(mid);
+    }
+    if (Number.isFinite(item.at)) {
+      if (item.at < minAt) minAt = item.at;
+      if (item.at > maxAt) maxAt = item.at;
+    }
+  }
+  if (speakers.size < 2) return false;
+  if (items.length >= 3) return true;
+  const externalReplyTargets = new Set<string>();
+  for (const item of items) {
+    for (const raw of item.replyIds ?? []) {
+      const id = String(raw).trim();
+      if (id && !inBeatIds.has(id)) externalReplyTargets.add(id);
+    }
+  }
+  if (externalReplyTargets.size >= 2) return true;
+  if (Number.isFinite(minAt) && Number.isFinite(maxAt) && maxAt - minAt >= 60_000) return true;
+  return false;
+}
+
+/**
+ * 判断一拍是否为真正的「同话题拆条（burst）」：
+ * - 任一具名 replyGroup 在该拍内出现 >= 2 条 → true；
+ * - 否则兼容无 replyGroup 的旧条目：无组条目数 >= 2 → true；
+ * - 跨话题各发 1 条（不同 replyGroup 各 1 条）→ false。
+ */
+function isBurstBeat(beat: readonly LedgerEntry[]): boolean {
+  if (beat.length < 2) return false;
+  const groupCounts = new Map<string, number>();
+  let ungrouped = 0;
+  for (const entry of beat) {
+    const group = entry.replyGroup;
+    if (group === undefined) {
+      ungrouped += 1;
+    } else {
+      const next = (groupCounts.get(group) ?? 0) + 1;
+      if (next >= 2) return true;
+      groupCounts.set(group, next);
+    }
+  }
+  return ungrouped >= 2;
+}
+
 /** 从最新一条往旧数，遇到第一条谓词为真之前的条数（无命中则为全部条数）。 */
 function countSinceLastHit<T>(itemsNewestFirst: readonly T[], hit: (item: T) => boolean): number {
   for (let i = 0; i < itemsNewestFirst.length; i++) {
@@ -569,14 +639,14 @@ export function detectRhythmHints(
 
   const kTiny = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_TINY_MAX_CODEPOINTS));
   const kShort = countSinceLastHit(beats, (beat) => beat.some((entry) => lenOf(entry) <= RHYTHM_SHORT_MAX_CODEPOINTS));
-  const kBurst = countSinceLastHit(beats, (beat) => beat.length >= 2);
-  const consecutiveBurst = beats.length >= 2 && beats[0]!.length >= 2 && beats[1]!.length >= 2;
+  const kBurst = countSinceLastHit(beats, (beat) => isBurstBeat(beat));
+  const consecutiveBurst = beats.length >= 2 && isBurstBeat(beats[0]!) && isBurstBeat(beats[1]!);
   const burstSample = beats.slice(0, STYLE_RHYTHM_SAMPLE_MAX);
   const burstExcess =
     targets.multiMsgRatio !== undefined
     && targets.multiMsgRatio > 0
     && burstSample.length >= 3
-    && burstSample.filter((beat) => beat.length >= 2).length / burstSample.length > targets.multiMsgRatio;
+    && burstSample.filter((beat) => isBurstBeat(beat)).length / burstSample.length > targets.multiMsgRatio;
   const shouldBrakeBurst = consecutiveBurst || burstExcess;
   // 稀有度优先级：tiny > short > single（连拆 2 拍或滑窗拆条占比超标时反向刹车，阻断 burst）> burst。
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
