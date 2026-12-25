@@ -10,7 +10,7 @@
 # 标注已随新标签合同下线（回复msg:N 旧式文本同步废除）。
 message_group_header: 群里有新消息啦。
 group_window_header: # QQ群聊（我：{{persona}}｜{{status}}）
-group_self_gate_hint: [群聊提示] 本轮没人 @ 你，默认先旁听输出 [潜水]、不调发言工具；对方明显话没说完或还在铺垫时也先 [潜水] 等下一拍；只在冲你来、对方紧接你刚才的话茬、或你真有熟领域信息增量/绝妙接梗时再开口（say_words / say_meme / say_voice / react）。
+group_self_gate_hint: [群聊提示] 本轮没人 @ 你，按群友直觉自判要不要接：有人冲你说话（哪怕没 @）、聊到你或紧接你刚才的话茬、或者有好玩的情绪和梗能顺口接一句就自然开口（say_words / say_meme / say_voice / react）；纯群友一对一互聊、刷其他机器人指令、没话接或对方明显话没说完时输出 [潜水]。
 message_private_header: 私聊有新消息啦。
 message_history_header: [历史消息]
 message_list_start: > 消息起始
