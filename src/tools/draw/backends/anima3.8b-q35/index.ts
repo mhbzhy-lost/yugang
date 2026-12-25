@@ -313,7 +313,9 @@ export function validateAnimaQ35Template(g: Graph, variant: AnimaQ35Variant, exp
     denoise: 1,
   });
   expectInputs(g, name, STAGE1_DECODE_NODE_ID, "VAEDecode", { samples: [K_SAMPLER_NODE_ID, 0], vae: [VAE_NODE_ID, 0] });
-  expectInputs(g, name, UPSCALE_MODEL_NODE_ID, "UpscaleModelLoader", { model_name: "4x-AnimeSharp.safetensors" });
+  expectInputs(g, name, UPSCALE_MODEL_NODE_ID, "UpscaleModelLoader", {
+    model_name: variant.fast ? "4x-AnimeSharp.safetensors" : "4x_IllustrationJaNai_V1_DAT2_190k.pth",
+  });
   expectInputs(g, name, UPSCALE_IMAGE_NODE_ID, "ImageUpscaleWithModel", {
     upscale_model: [UPSCALE_MODEL_NODE_ID, 0],
     image: [STAGE1_DECODE_NODE_ID, 0],
@@ -365,7 +367,7 @@ export function validateAnimaQ35Template(g: Graph, variant: AnimaQ35Variant, exp
     if (Number(g[FACE_DETAILER_NODE_ID]?.inputs.denoise) > 0.38) throw mismatch(name, "FaceDetailer denoise > 0.38");
     let finalImage: string = FACE_DETAILER_NODE_ID;
     if (variant.hd) {
-      expectInputs(g, name, "95", "UpscaleModelLoader", { model_name: "4x-AnimeSharp.safetensors" });
+      expectInputs(g, name, "95", "UpscaleModelLoader", { model_name: "4x_IllustrationJaNai_V1_DAT2_190k.pth" });
       expectInputs(g, name, "96", "ImageUpscaleWithModel", { upscale_model: ["95", 0], image: [FACE_DETAILER_NODE_ID, 0] });
       expectInputs(g, name, HD_SCALE_NODE_ID, "ImageScaleBy", { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 });
       finalImage = HD_SCALE_NODE_ID;

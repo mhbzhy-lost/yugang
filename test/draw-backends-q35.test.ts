@@ -193,7 +193,10 @@ test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.
       steps: variant.fast ? 12 : 20, cfg: variant.fast ? 4.5 : 3, sampler_name: "er_sde", scheduler: "beta", denoise: variant.fast ? 0.35 : 0.32,
     });
     assert.deepEqual(g["14"], { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } });
-    assert.deepEqual(g["21"], { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } });
+    assert.deepEqual(g["21"], {
+      class_type: "UpscaleModelLoader",
+      inputs: { model_name: variant.fast ? "4x-AnimeSharp.safetensors" : "4x_IllustrationJaNai_V1_DAT2_190k.pth" },
+    });
     assert.deepEqual(g["22"], { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["21", 0], image: ["14", 0] } });
     assert.deepEqual(g["23"], {
       class_type: "ImageScaleBy",
@@ -244,7 +247,7 @@ test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.
   assert.deepEqual(hd["10"], single["10"]);
   assert.deepEqual(hd["213"]!.inputs, { ...single["213"]!.inputs, model: ["4", 0] });
   assert.deepEqual(hd["27"]!.inputs, { ...single["27"]!.inputs, model: ["4", 0] });
-  assert.deepEqual(hd["95"], { class_type: "UpscaleModelLoader", inputs: { model_name: "4x-AnimeSharp.safetensors" } });
+  assert.deepEqual(hd["95"], { class_type: "UpscaleModelLoader", inputs: { model_name: "4x_IllustrationJaNai_V1_DAT2_190k.pth" } });
   assert.deepEqual(hd["96"], { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["95", 0], image: ["213", 0] } });
   assert.deepEqual(hd["97"], { class_type: "ImageScaleBy", inputs: { image: ["96", 0], upscale_method: "lanczos", scale_by: 0.375 } });
   assert.deepEqual(hd["38"], { class_type: "SaveImage", inputs: { images: ["97", 0], filename_prefix: "interaction/single-haystack/final" } });
@@ -667,7 +670,7 @@ test("engine 模型与 LoRA 清单预检：兼容 AnimaQ35V3ClipLoader.input.opt
   const objectInfo: Record<string, unknown> = {
     UNETLoader: { input: { required: { unet_name: [[Q35_UNET]] } } },
     VAELoader: { input: { required: { vae_name: [["qwen_image_vae.safetensors"]] } } },
-    UpscaleModelLoader: { input: { required: { model_name: ["COMBO", { options: ["4x-AnimeSharp.safetensors"] }] } } },
+    UpscaleModelLoader: { input: { required: { model_name: ["COMBO", { options: ["4x-AnimeSharp.safetensors", "4x_IllustrationJaNai_V1_DAT2_190k.pth"] }] } } },
     AnimaQ35V3Attach: { input: { required: { connector: [["anima_connector_only.safetensors"]] } } },
     UltralyticsDetectorProvider: { input: { required: { model_name: [["bbox/face_yolov8m.pt"]] } } },
   };
