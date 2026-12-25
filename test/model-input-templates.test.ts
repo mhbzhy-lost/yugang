@@ -319,7 +319,10 @@ interface HistoryHarnessOptions {
 }
 
 /** 真 harness 的换页入口：真实 submit 产出 fish.inbound/fish.outbound，再由真 compact 读 pi.reset。 */
-async function compactHistoryScene(submit: HistoryHarnessOptions["submit"]): Promise<Triggered> {
+async function compactHistoryScene(
+  submit: HistoryHarnessOptions["submit"],
+  compactResponses?: readonly string[],
+): Promise<Triggered> {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -345,7 +348,9 @@ async function compactHistoryScene(submit: HistoryHarnessOptions["submit"]): Pro
       current = at;
     };
     await submit(root, setNow, faux);
-    faux.setResponses([fauxAssistantMessage('{"threads":[{"quote":"并列第一这招最省事","anchor":"2123920686","status":"open"}],"promises":[{"quote":"我待会儿去看看","status":"open"}],"mood":"轻松闲聊"}')]);
+    const defaultProfile = '{"threads":[{"quote":"并列第一这招最省事","anchor":"2123920686","status":"open"}],"promises":[{"quote":"我待会儿去看看","status":"open"}],"mood":"轻松闲聊","recap":"阿蓝提议并列第一最省事，群员答应待会儿去看看，有人提醒看完记得说说。"}';
+    const replies = (compactResponses ?? [defaultProfile]).map((r) => fauxAssistantMessage(r));
+    faux.setResponses(replies);
     const compacted = await fish.compact(root);
     assert.equal(compacted.compacted, true, "真实 compact 未触发");
     const view = await root.context(ctx);
@@ -695,7 +700,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
       content: "再补充一句",
       entry: { kind: "fish.inbound", data: { chatKey: GROUP, userId: "1066598141", nickname: "阿蓝", text: "再补充一句" } },
     }, ctx)).wait(ctx);
-  }),
+  }, ["not-json", "not-json", "not-json"]),
 };
 
 // ── 权威矩阵与 helper 严格性 ─────────────────────────────────────────────
@@ -782,8 +787,6 @@ const REPAIR_NOTES: Record<string, string> = {
     "语音提示的机械门已于 2026-11-14 移除（主人裁定），本场景只剩 @ 轮视频规范；场景 id 仅作历史标识",
   news:
     "生产 repair 需要：renderNewsBroadcast 的 {{source}} 用 NewsItem.source 枚举 id（people/ithome），decisions §5.7 要求中文来源署名（人民网/IT之家）；线上真实 entry 也是 id 形态（docs/reports/2026-11-04-turn-input-shapes.md §3.6）",
-  history_forward:
-    "生产/文档裁定需要：换页尾巴是逐字投影，合集父消息行必然带 [转发合集]（自带合集只有 @ 才展开，故还带 [这条消息@了你]）标签；decisions §7.2 history-forward-tail 的该行没有任何标签",
 };
 
 // ── 16 个 scene：真实入口触发 + 精确比对 ──────────────────────────────────

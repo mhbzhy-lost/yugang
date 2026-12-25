@@ -290,6 +290,7 @@ compact_profile_threads_header: 进行中的话头/梗：
 compact_profile_promises_header: 你的未完话头与承诺：
 compact_profile_line: - 「{{quote}}」{{anchor}}（{{status}}）
 compact_profile_mood: 氛围：{{mood}}
+compact_profile_recap: 前情摘要：{{recap}}
 compact_outbound_draw: [已发送画图成品]
 compact_outbound_image: [已发送图片]
 compact_outbound_voice: [已发送语音]

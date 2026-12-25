@@ -171,7 +171,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 | 群档案 | transcript 里一条 `fish.group-profile` system 消息 | 整个会话 |
 | 人物档 | `prompt/people.md` → system section `people` | 永久（手工维护） |
 | 对话 | transcript | 到下一次换页 |
-| 换页剖面 | `prompt/handoff.md` 生成的剖面卡片 + 被压缩页尾部原文 | 跨换页 |
+| 换页剖面 | `prompt/handoff.md` 生成的纯摘要卡片（剖面 + 3–5 句纯事实前情，≤800 字） | 跨换页 |
 | 长期记忆·头部稳定块 | `fish.memory.snapshot`（会话级快照，群友人物画像，仅群聊）→ system section `memory` | 整页冻结：建会话 / 换页时刷新（保护前缀缓存） |
 | 长期记忆·轮内动态召回 | 按本轮话题现算说法与卡片（仅群聊）→ 当轮 user content 尾部 `[记忆参考]` | 仅当轮；不进摘要 / 抽取 / 换页尾巴 |
 
@@ -184,21 +184,21 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 攒到阈值（最近一次真实模型请求的 input + cacheRead 达 compact.maxTokens，缺省 35000）
   → 等这一轮完整结束
   → 把「群友说的话 + 鱼发出去的话」摊平（thinking / tool 调用 / tool 结果一律不进）
-  → 用主模型（models.main）读 prompt/handoff.md，产出严格字段化的剖面卡片
-  → conversation.reset(卡片 + 被压缩页尾部最近 50 条原文)   # 换一页，旧对话退出活跃上下文
+  → 用主模型（models.main）读 prompt/handoff.md，产出纯摘要卡片（剖面字段 + 3–5 句纯第三人称事实前情）
+  → conversation.reset(纯摘要卡片)   # 换一页，旧对话与图片一并退出活跃上下文
 ```
 
 几个刻意的选择：
 
 - **摘要只收对话本身**。tool 结果里有路径、命令输出、外部返回，进摘要就是下一次泄漏的来源。
 - **换页发生在这一轮正常结束之后**，不在模型跑到一半时动上下文。
-- **剖面卡片严格字段化**（≤300 字）：时间范围与活跃成员由代码纯机械生成，进行中的话头/梗与鱼的
-  未兑现承诺必须逐字引用原文（附 [m:id] 锚点，转述会被机械校验丢掉），氛围一行。
-- **逐字校验不过就不 reset**：有界重试耗尽后走机械降级换页（机械时间头 + 尾部原文，不经任何模型），
+- **纯摘要卡片**（≤800 字）：时间范围与活跃成员由代码纯机械生成，进行中的话头/梗与鱼的
+  未兑现承诺必须逐字引用原文（附 [m:id] 锚点，转述会被机械校验丢掉），氛围一行，外加 3–5 句纯第三人称事实前情。
+- **逐字校验不过就不 reset**：有界重试耗尽后走机械降级换页（机械时间头 + 双封顶短尾 ≤10 条真实条目且 ≤1500 字符、跳过 `[潜水]`，不经任何模型），
   换页必须总能完成，不许在失败页死循环。
 - **跨页只做字段级合并**：上一页剖面从 pi.reset head 提取，开着的话头/承诺 verbatim 带入、完结的
-  标掉，不重新叙事、不 summary-of-summary。
-- **尾巴只从被压缩页 transcript 机械截取**：保持原 entry 顺序与标注格式，不把鱼没见过的消息伪装成
+  标掉，不重新叙事、不 summary-of-summary（上一页自由文本 `recap` 不参与逐字校验）。
+- **降级尾巴只从被压缩页 transcript 机械截取**：跳过 `[潜水]` 行，保持原 entry 顺序与标注格式，不把鱼没见过的消息伪装成
   已读上下文。换页文本会被当成鱼自己的记忆，不是别人对它说的话。
 
 配置：`fish.config.json` 的 `compact.maxTokens`（缺省 35000）与 `compact.byModel`（provider 或 provider/model 覆盖，精确模型键优先）；按最近一次真实请求的 input+cacheRead，在完整轮次结束后换页，不截断消息。摘要固定用主模型（`models.main`）。

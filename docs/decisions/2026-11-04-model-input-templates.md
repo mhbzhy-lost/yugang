@@ -319,9 +319,9 @@ GIF 消息进入标准消息列表，任务放在列表后：
 
 ## 7. 压缩与换页历史
 
-### 7.1 压缩调用保持不变
+### 7.1 压缩调用
 
-`prompt/handoff.md` 不修改。压缩时仍将其替换变量后作为单条 user message：
+压缩时将 `prompt/handoff.md` 替换变量后作为单条 user message：
 
 ```text
 handoff.md 原文
@@ -329,11 +329,11 @@ handoff.md 原文
 {{previous}}   → 上一页剖面或“（无）”
 ```
 
-压缩输出仍为 `threads / promises / mood` JSON，剖面卡片与机械校验不变。
+压缩输出为 `threads / promises / mood / recap` JSON，正常换页只输出纯摘要卡片（≤800 字，不再附带原文尾巴）；LLM 全败时的机械降级路径保留双封顶短尾（≤10 条真实条目且 ≤1500 字符，跳过 `[潜水]`）。
 
 ### 7.2 换页历史头
 
-换页不是新建 conversation，而是同一会话 `conversation.reset()` 后形成 `pi.reset` user 历史头。其前部剖面卡片保持原样。以下具体值同时作为权威机械测试模板：
+换页不是新建 conversation，而是同一会话 `conversation.reset()` 后形成 `pi.reset` user 历史头。正常换页为纯摘要剖面卡片（不含 `[历史消息]` 原文尾巴）。以下具体值同时作为权威机械测试模板：
 
 <!-- input-template:history-profile -->
 ```text
@@ -344,9 +344,10 @@ handoff.md 原文
 你的未完话头与承诺：
 - 「我待会儿去看看」（未兑现）
 氛围：轻松闲聊
+前情摘要：阿蓝提议并列第一最省事，群员答应待会儿去看看，有人提醒看完记得说说。
 ```
 
-尾部不再混杂旧版 `鱼:` 行与重复的旧版 open 输入（2026-11-05 起统一为 `我:`，见 §7.2 模板），统一为标准消息列表：
+以下 `history-tail` 仅用于机械降级短尾的格式参考；当 LLM 全败触发 `mechanicalHandoff` 且被压缩页包含合集时，降级历史头保留该附件：
 
 <!-- input-template:history-tail -->
 ```text
@@ -363,10 +364,11 @@ Elysia(3768557204): 我待会儿去看看
 缺真实 id 就省略锚点，不编造、也不为了好看回头补一条不存在的时间线（与合集子消息“不伪造 ID/QQ”
 同一条规则）。群友行照常带锦点。
 
-当页模型实际见过合集时，尾部在完整历史列表后保留该附件。尾部是被压缩页输入的逐字投影，所以父消息行保留 `[转发合集]` 来源标记与 `[这条消息@了你]` 义务标记（与 §5.9 同一套标签；自带合集正是靠 @ 才展开）：
+当 LLM 全败走机械降级且当页模型实际见过合集时，降级历史头为单块（机械时间头 + 双封顶短尾 + 合集附件）：
 
-<!-- input-template:history-forward-tail -->
+<!-- input-template:history-forward-fallback -->
 ```text
+（前情 3 条 · 2026-11-04 10:00 ~ 2026-11-04 10:05）
 [历史消息]
 > 消息起始
 [m:2123920700][转发合集][这条消息@了你] 阿蓝(1066598141): [转发合集]
@@ -426,8 +428,8 @@ Elysia(3768557204): 我待会儿去看看
   {"scene":"forward_reply","templates":["forward-reply"]},
   {"scene":"forward_recent","templates":["forward-recent"]},
   {"scene":"forward_background","templates":["forward-background"]},
-  {"scene":"history_reset","templates":["history-profile","history-tail"]},
-  {"scene":"history_forward","templates":["history-profile","history-forward-tail"]}
+  {"scene":"history_reset","templates":["history-profile"]},
+  {"scene":"history_forward","templates":["history-forward-fallback"]}
 ]
 ```
 

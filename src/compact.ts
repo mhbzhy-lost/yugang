@@ -1,16 +1,16 @@
 /**
- * 上下文压缩：换页 + 剖面卡片（T12：剖面 + transcript 尾巴）。
+ * 上下文压缩：纯摘要换页（结构化剖面卡片 + 3–5 句纯第三人称事实前情）。
  *
  * pi-durable 自带的 compaction 会在中途注入一段库自带的提示词，我们关掉了（不可审查）。
- * 这里自己实现：攒到阈值后，让一个便宜模型读一遍最近的对话，产出一张严格字段化的
- * 剖面卡片，然后 conversation.reset(handoff)——换一页，鱼带着「卡片 + 被压缩页尾部
- * 最近 50 条原文」继续。尾巴只从被压缩页的 transcript 机械截取（不碰 recent / chatlog，
- * 不把鱼没见过的消息伪装成已读上下文），保持原 entry 顺序与标注格式，不二次渲染。
+ * 这里自己实现：攒到阈值后，让模型读一遍最近的对话，产出一张严格字段化的剖面卡片与
+ * 3–5 句纯第三人称事实前情（recap），然后 conversation.reset(handoff)——正常换页仅保留
+ * 纯摘要（总上限 800 字，不抄机器人原话、不带原文尾巴）。LLM 全败时的机械降级路径保留
+ * 双封顶短尾（≤10 条真实条目且 ≤1500 字符，跳过 [潜水] 行）。
  *
  * 三道机械防线：逐字引用校验（话头 / 承诺的 quote 与 [m:id] 锚点必须逐字命中本页
- * transcript 或上一页剖面原文，否则丢条目）；事务性（卡片校验通过才 reset，失败保留
- * 原页）；有界重试（3 次）耗尽后走既有机械降级换页——机械时间头 + 尾部原文，任何
- * 模型都不再参与，不许在失败页上死循环。
+ * transcript 或上一页剖面结构化条目，否则丢条目；上一页自由文本 recap 不入校验语料）；
+ * 事务性（卡片校验通过才 reset，失败保留原页）；有界重试（3 次）耗尽后走机械降级换页
+ * ——机械时间头 + 双封顶短尾原文，任何模型都不再参与，不许在失败页上死循环。
  *
  * 跨页抗漂移：上一页剖面从 pi.reset head 提取，字段级合并（还开着的话头 / 未兑现
  * 承诺 verbatim 带入、完结的标掉），不重新叙事、不 summary-of-summary；提取失败按
@@ -301,11 +301,12 @@ export interface ProfileItem {
   status: "open" | "done";
 }
 
-/** 换页剖面（T12）：时间范围与活跃成员纯机械生成（不经过模型），话头 / 承诺逐字引用，氛围一行。 */
+/** 换页剖面：时间范围与活跃成员纯机械生成，话头 / 承诺逐字引用，氛围一行，可选纯第三人称事实前情。 */
 export interface PageProfile {
   threads: ProfileItem[];
   promises: ProfileItem[];
   mood: string;
+  recap?: string;
 }
 
 /** 上一页剖面（字段级合并的输入）：profile 只保留还开着的条目；text 是旧页换页文本， */
@@ -317,11 +318,15 @@ interface PreviousProfile {
   at?: number;
 }
 
-/** 换页尾巴（机械降级与剖面页共用）的条数：机械截取，不经过模型。 */
-const FALLBACK_TAIL_ENTRIES = 50;
+/** 机械降级尾巴的条目上限与总字符上限：双封顶，不经过模型。 */
+const FALLBACK_TAIL_ENTRIES = 10;
+const FALLBACK_TAIL_MAX_CHARS = 1500;
 
-/** 剖面卡片（含时间头）的字数上限：机械裁决，超出时丢条目而不是放宽。 */
-const PROFILE_CARD_CHARS = 300;
+/** 剖面卡片（含时间头与前情摘要）的字数上限：机械裁决，超出时按序裁剪而不是放宽。 */
+const PROFILE_CARD_CHARS = 800;
+
+/** 前情摘要（recap）的单字段上限。 */
+const PROFILE_RECAP_CHARS = 450;
 
 /** 剖面单条逐字引用的上限：短语级的“话头/梗”，不是整句搬运。 */
 const PROFILE_QUOTE_CHARS = 40;
@@ -376,11 +381,11 @@ function profileItems(raw: unknown, corpus: string): ProfileItem[] {
 }
 
 /**
- * 模型输出的剖面 JSON 的严格解析与校验：只认 {threads, promises, mood} 形状；
+ * 模型输出的剖面 JSON 的严格解析与校验：只认 {threads, promises, mood, recap?} 形状；
  * JSON / 形状坏了直接抛异常（算一次失败，有界重试后走机械降级）；条目级逐字校验
  * 不过则丢条目（F15「丢字段或整次失败」两道都机械，不重新叙事、不事后补救）。
- * corpus = 本页 transcript + 上一页剖面原文：带入条目的 quote / 锚点在旧页已过同一道
- * 校验，逐字链不断。
+ * recap 省略时允许兼容产出无前情行卡片；给出非字符串时抛 profile_bad_shape。
+ * corpus = 本页 transcript + 上一页剖面结构化条目（不含上一页自由文本 recap）。
  */
 function parseProfileOutput(text: string, corpus: string): PageProfile {
   const start = text.indexOf("{");
@@ -393,13 +398,20 @@ function parseProfileOutput(text: string, corpus: string): PageProfile {
     throw new Error("profile_bad_json");
   }
   if (typeof parsed !== "object" || parsed === null) throw new Error("profile_bad_shape");
-  const shape = parsed as { threads?: unknown; promises?: unknown; mood?: unknown };
+  const shape = parsed as { threads?: unknown; promises?: unknown; mood?: unknown; recap?: unknown };
   const mood = typeof shape.mood === "string" ? shape.mood.replace(/\s+/g, " ").trim().slice(0, 60) : "";
   if (!mood) throw new Error("profile_bad_shape");
+  let recap: string | undefined;
+  if (shape.recap !== undefined) {
+    if (typeof shape.recap !== "string") throw new Error("profile_bad_shape");
+    const normalized = shape.recap.replace(/\s+/g, " ").trim().slice(0, PROFILE_RECAP_CHARS);
+    if (normalized) recap = normalized;
+  }
   return {
     threads: profileItems(shape.threads, corpus),
     promises: profileItems(shape.promises, corpus),
     mood,
+    ...(recap !== undefined ? { recap } : {}),
   };
 }
 
@@ -487,7 +499,7 @@ async function buildProfile(
     .filter((block): block is { type: "text"; text: string } => block.type === "text")
     .map((block) => block.text)
     .join("\n");
-  const corpus = previous ? `${transcript}\n${previous.text}` : transcript;
+  const corpus = previous ? `${transcript}\n${renderPreviousProfile(previous, options.prompts.messages)}` : transcript;
   try {
     return parseProfileOutput(text, corpus);
   } catch (err) {
@@ -546,37 +558,65 @@ async function profileBounded(
 }
 
 /**
- * 机械尾巴（挂点冻结的纯函数，12dab09/cbf5c41 起降级换页消费，T12 起正常剖面页共用）：
- * 取被压缩页 transcript 尾部最近 limit 条 counted entry 的原文，顺序与模型见过的标注
- * 格式（[m:id] 锚点 / [主人][特别关注] 打标 / 背景板声明）原样保留，不二次渲染。
- * 来源硬约束：只从被压缩页的 transcript 取——不碰 recent / chatlog，不把鱼没见过的
- * 消息伪装成已读上下文。engage_tick（开窗积压 / shard 背景板）行包含在内：T12 裁定
- * 背景板也是模型见过的内容，行进尾巴；但它们不进摘要输入（renderCountedEntries 的
- * lines 仍为空，摘要零变化；阈值字符数经 chars 计入，终审 #2）。
+ * 机械尾巴（专供降级路径 mechanicalHandoff 消费）：
+ * 从被压缩页 transcript 跳过 `[潜水]`（silentOnly）条目后取最后 limit 条真实条目，
+ * 按 tailMessages 消息粒度逆序累加并计入 renderMessageList 固定包裹头尾与附件分隔符，
+ * 严格遵守 <= limit 条且 <= maxChars 字符双上限。
  */
 export function mechanicalTail(
   counted: CountedEntry[],
   limit: number,
   messages: Record<string, string>,
+  maxChars = FALLBACK_TAIL_MAX_CHARS,
 ): { lines: string[]; entries: number; start: string; end: string } {
-  // 纯 `[潜水]` 记录不占 limit 真实条目预算，避免挤掉正常对话尾巴；
-  // 选取最后 limit 条非 silentOnly 条目，并顺带保留其时间窗口内的 `[潜水]` 标记。
-  let startIdx = counted.length;
-  let keptReal = 0;
-  for (let i = counted.length - 1; i >= 0; i--) {
-    if (!counted[i]!.silentOnly) {
-      keptReal += 1;
-      startIdx = i;
-      if (keptReal >= limit) break;
+  const realCounted = counted.filter((entry) => !entry.silentOnly);
+  const tail = realCounted.slice(-limit);
+  const stamps = tail.map((e) => e.at).filter((at): at is number => typeof at === "number");
+  const allMessages = tail.flatMap((entry) => entry.tailMessages ?? historyInputProjection((entry.tailLines ?? []).join("\n")).messages);
+  const allAttachments = tail.flatMap((entry) => entry.tailAttachments ?? historyInputProjection((entry.tailLines ?? []).join("\n")).attachments);
+
+  // 计算 renderMessageList(..., "history") 固定包裹开销（头尾行与换行）
+  const emptyWrap = renderMessageList([], messages, "history");
+  const wrapOverhead = emptyWrap.length > 0 ? emptyWrap.length + 1 : 0;
+
+  const keptMessages: string[] = [];
+  let usedMsgChars = 0;
+  for (let i = allMessages.length - 1; i >= 0; i--) {
+    const line = allMessages[i]!;
+    const sep = keptMessages.length > 0 ? 1 : 0;
+    const projected = wrapOverhead + usedMsgChars + sep + line.length;
+    if (projected <= maxChars) {
+      keptMessages.unshift(line);
+      usedMsgChars += sep + line.length;
+      continue;
+    }
+    if (keptMessages.length === 0) {
+      const room = Math.max(0, maxChars - wrapOverhead);
+      if (room > 0) {
+        keptMessages.push(line.slice(0, room));
+        usedMsgChars = room;
+      }
+    }
+    break;
+  }
+
+  let history = keptMessages.length > 0 ? renderMessageList(keptMessages, messages, "history") : "";
+  if (history.length > maxChars) history = history.slice(0, maxChars);
+
+  const keptAttachments: string[] = [];
+  let totalLen = history.length;
+  for (let i = allAttachments.length - 1; i >= 0; i--) {
+    const att = `\n${allAttachments[i]!}`;
+    // lines.join("\n") 会在 history 与附件之间加一个 "\n"
+    const joinSep = totalLen > 0 ? 1 : 0;
+    if (totalLen + joinSep + att.length <= maxChars) {
+      keptAttachments.unshift(att);
+      totalLen += joinSep + att.length;
     }
   }
-  const tail = keptReal === 0 ? counted.slice(-limit) : counted.slice(startIdx);
-  const stamps = tail.map((e) => e.at).filter((at): at is number => typeof at === "number");
-  const models = tail.flatMap((entry) => entry.tailMessages ?? historyInputProjection((entry.tailLines ?? []).join("\n")).messages);
-  const attachments = tail.flatMap((entry) => entry.tailAttachments ?? historyInputProjection((entry.tailLines ?? []).join("\n")).attachments);
-  const history = models.length > 0 ? renderMessageList(models, messages, "history") : "";
+
   return {
-    lines: history ? [history, ...attachments.map((attachment) => `\n${attachment}`)] : [],
+    lines: history ? [history, ...keptAttachments] : keptAttachments,
     entries: tail.length,
     start: stamps.length ? formatStamp(Math.min(...stamps)) : "?",
     end: stamps.length ? formatStamp(Math.max(...stamps)) : "?",
@@ -584,10 +624,8 @@ export function mechanicalTail(
 }
 
 /**
- * 机械降级的新页起点：不生成摘要，直接消费 mechanicalTail（被压缩页尾部最近 50 条
- * entry 的原文）搬进新页，头部加一行机械时间说明（起止时间与条数取自 entry 时间戳，
- * 模板 key 在 prompt/messages.md，缺 key 时用纯时间戳拼接兑底——降级路径必须无条件
- * 可渲染）。任何模型都不再参与。
+ * 机械降级的新页起点：不生成摘要，直接消费 mechanicalTail（双封顶短尾：≤10 条真实条目且 ≤1500 字符）
+ * 搬进新页，头部加一行机械时间说明（起止时间与条数取自 entry 时间戳）。任何模型都不再参与。
  */
 function mechanicalHandoff(counted: CountedEntry[], messages: Record<string, string>): string {
   const tail = mechanicalTail(counted, FALLBACK_TAIL_ENTRIES, messages);
@@ -600,13 +638,11 @@ function mechanicalHandoff(counted: CountedEntry[], messages: Record<string, str
 }
 
 /**
- * 正常路径的新页起点（T12）：剖面卡片（≤300 字）+ 被压缩页尾部最近 50 条原文。
- * 卡片与尾巴之间空一行；尾巴只从被压缩页 transcript 机械截取（mechanicalTail，与降级
- * 共用同一纯函数）。时间范围与活跃成员由代码从 entry 时间戳 / fish.inbound 结构化数据
- * 纯机械生成——模型不产出这两个字段，也就无从编造。
+ * 正常路径的新页起点：纯 Summary 剖面卡片（≤800 字，含可选 3–5 句纯第三人称事实前情），
+ * 不再拼接 [历史消息] 原文尾巴。时间范围与活跃成员由代码纯机械生成。
  */
 export function buildProfileHandoff(profile: PageProfile, counted: CountedEntry[], messages: Record<string, string>): string {
-  return [...renderProfileCard(profile, counted, messages), "", ...mechanicalTail(counted, FALLBACK_TAIL_ENTRIES, messages).lines].join("\n");
+  return renderProfileCard(profile, counted, messages).join("\n");
 }
 
 /**
@@ -636,10 +672,11 @@ export function pruneStaleCarryOver(
     threads: profile.threads.filter(keep),
     promises: profile.promises.filter(keep),
     mood: profile.mood,
+    ...(profile.recap ? { recap: profile.recap } : {}),
   };
 }
 
-/** 剖面卡片的机械渲染：时间头（整页口径）+ 成员 + 话头 + 承诺 + 氛围，总长 ≤ PROFILE_CARD_CHARS。 */
+/** 剖面卡片的机械渲染：时间头（整页口径）+ 成员 + 话头 + 承诺 + 氛围 + 可选前情摘要，总长 ≤ PROFILE_CARD_CHARS。 */
 function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messages: Record<string, string>): string[] {
   const stamps = counted.map((e) => e.at).filter((at): at is number => typeof at === "number");
   const header = renderTemplate(messages["compact_time_header"] ?? TIME_HEADER_FALLBACK, {
@@ -651,6 +688,7 @@ function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messag
 
   let threads = profile.threads;
   let promises = profile.promises;
+  let recap = profile.recap ?? "";
   const assemble = (): string[] => {
     const lines = [header];
     if (members.length > 0) lines.push(renderTemplate(messageOf(messages["compact_profile_members"], "compact_profile_members"), { members: members.join("、") }));
@@ -663,24 +701,31 @@ function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messag
       lines.push(...promises.map((item) => profileLine(item, PROMISE_STATUS[item.status], messages)));
     }
     lines.push(renderTemplate(messageOf(messages["compact_profile_mood"], "compact_profile_mood"), { mood: profile.mood }));
+    if (recap) {
+      lines.push(renderTemplate(messageOf(messages["compact_profile_recap"], "compact_profile_recap"), { recap }));
+    }
     return lines;
   };
 
   let lines = assemble();
-  // 300 字上限是机械裁决：超了丢条目而不是放宽。优先丢已完结（历史包袱），再丢话头，
-  // 承诺（鱼自己的欠账）最后丢；全丢完还超就截氛围行。逐字条目本身有长度/数量上限，
-  // 这里兑底的是模型仍写出长引用的极端情况。
+  // 800 字上限是机械裁决：超了按确定性顺序裁剪（每步严格缩短，绝不死循环）：
+  // 1. done threads → 2. done promises → 3. recap(>120字逐步收短) → 4. open threads → 5. open promises → 6. 置空 recap。
   while (lines.join("\n").length > PROFILE_CARD_CHARS) {
+    const overflow = lines.join("\n").length - PROFILE_CARD_CHARS;
     if (threads.some((item) => item.status === "done")) {
       const at = threads.findIndex((item) => item.status === "done");
       threads = threads.filter((_, i) => i !== at);
     } else if (promises.some((item) => item.status === "done")) {
       const at = promises.findIndex((item) => item.status === "done");
       promises = promises.filter((_, i) => i !== at);
+    } else if (recap && recap.length > 120) {
+      recap = recap.slice(0, Math.max(120, recap.length - Math.max(40, overflow))).trim();
     } else if (threads.length > 0) {
       threads = threads.slice(0, -1);
     } else if (promises.length > 0) {
       promises = promises.slice(0, -1);
+    } else if (recap) {
+      recap = "";
     } else {
       break;
     }
@@ -689,9 +734,9 @@ function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messag
   const overflow = lines.join("\n").length - PROFILE_CARD_CHARS;
   if (overflow > 0) {
     const body = lines.slice(0, -1);
-    const mood = lines[lines.length - 1];
+    const last = lines[lines.length - 1]!;
     const room = PROFILE_CARD_CHARS - body.join("\n").length - 1;
-    lines = room > 0 ? [...body, mood.slice(0, room)] : body;
+    lines = room > 0 ? [...body, last.slice(0, room)] : body;
   }
   return lines;
 }
