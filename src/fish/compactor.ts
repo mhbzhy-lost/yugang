@@ -8,6 +8,7 @@
  */
 import type { Harness } from "@earendil-works/pi-durable";
 import { createCompactor, MemoryExtractError, type Compactor } from "../compact.ts";
+import { DEFAULT_COMPACT_MAX_TOKENS } from "../fish-config.ts";
 import { buildCandidateChain, runWithModelFallback } from "../model/fallback.ts";
 import {
   aggregatePendingItems,
@@ -189,7 +190,7 @@ export function installCompactor(
     model: options.compact.model ?? options.model,
     prompts,
     selfOf: options.selfOf,
-    maxTokens: options.compact.maxTokens ?? 100_000,
+    maxTokens: options.compact.maxTokens ?? DEFAULT_COMPACT_MAX_TOKENS,
     ...(options.compact.limits ? { limits: options.compact.limits } : {}),
     ...(modelOfChat ? { modelOf: modelOfChat } : {}),
     ...(fallbacksOfChat ? { fallbacksOf: fallbacksOfChat } : {}),

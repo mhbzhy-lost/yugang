@@ -535,6 +535,8 @@ const checkCompactTokens = checkBySchema(num({ minimum: 1_000, maximum: 1_000_00
   normalize: Math.floor,
 });
 
+export const DEFAULT_COMPACT_MAX_TOKENS = 35_000;
+
 function checkCompact(raw: unknown): FieldCheck {
   if (!isPlainObject(raw)) return { ok: false, reason: "compact 必须是对象" };
   const c = raw;
@@ -542,7 +544,7 @@ function checkCompact(raw: unknown): FieldCheck {
   for (const legacy of ["maxEntries", "maxChars"]) {
     if (c[legacy] !== undefined) problems.push(`compact.${legacy} 已停用，换页只按 tokens`);
   }
-  const maxTokens = c["maxTokens"] === undefined ? { ok: true, value: 100_000 } as FieldCheck<number> : checkCompactTokens(c["maxTokens"]);
+  const maxTokens = c["maxTokens"] === undefined ? { ok: true, value: DEFAULT_COMPACT_MAX_TOKENS } as FieldCheck<number> : checkCompactTokens(c["maxTokens"]);
   if (!maxTokens.ok) return { ok: false, reason: "compact.maxTokens 必须在 1000–1000000" };
   const byModel: Record<string, number> = {};
   const rawOverrides = c["byModel"];
@@ -564,7 +566,6 @@ function checkCompact(raw: unknown): FieldCheck {
     ok: true,
     value: {
       maxTokens: maxTokens.value,
-      // 未写 byModel 时保留内置覆盖；只有显式写 {} 才是清空全部模型覆盖。
       ...(rawOverrides !== undefined ? { byModel } : {}),
     },
     ...(problems.length > 0 ? { problems } : {}),
@@ -1496,7 +1497,7 @@ const DEFAULTS: FishConfig = {
   news: NEWS_DEFAULTS,
   sendPacingSeconds: 6,
   thinking: false,
-  compact: { maxTokens: 100_000, byModel: { "cliproxyapi-claude": 90_000 } },
+  compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
   memeCooldownMinutes: 8,
   voices: {},
   voiceHotFix: {},
