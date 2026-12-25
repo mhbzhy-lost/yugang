@@ -293,6 +293,18 @@ test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是
   assert.match(q35Guide, /空间方位/);
   assert.match(q35Guide, /严禁使用模糊代词/);
   assert.match(q35Guide, /512 token/);
+  assert.ok(keys.includes("DeltaMix 3.8B V8"), "缺 DeltaMix 3.8B V8 的专属指南");
+  const v8Guide = guides["DeltaMix 3.8B V8"]!;
+  assert.match(v8Guide, /Qwen3 0\.6B/);
+  assert.match(v8Guide, /核心要素全部进 `prompt`/);
+  assert.match(v8Guide, /防道具克隆/);
+  assert.match(v8Guide, /closed umbrella/);
+  assert.match(v8Guide, /多人零代词/);
+  assert.match(v8Guide, /\*\*严禁\*\* `she` \/ `he` \/ `they` \/ `her` \/ `his` \/ `their` \/ `them`/);
+  assert.match(v8Guide, /避乱码招牌/);
+  assert.match(v8Guide, /signage/);
+  assert.match(v8Guide, /neon signs/);
+  assert.doesNotMatch(v8Guide, /\b(model|style)\b|characters\[/, "底模专属指南不得引用 /draw 专属字段 model / style / characters[");
   // 解析器：跳过开头一级标题与说明段；重复底模名与空正文直接报错；只认二级标题，三级子标题留在正文内
   assert.deepEqual(parseDrawModelGuides("# 标题\n\n说明段不是底模。\n\n## A\n\n正文一\n\n### 子标题\n- 条目\n\n## B\n正文二\n"), {
     A: "正文一\n\n### 子标题\n- 条目",

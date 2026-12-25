@@ -14,3 +14,10 @@
 - 必须用「核心短 tag, Description: 英文自然语言完整句子」混写，并拆成两个字段分别填：`prompt` 只写核心短 tag（人数、角色基础词、画风与镜头景别等，供 0.6B 锚定画风与特征），`description` 用流畅英文自然语言完整句子写主体、动作、服饰、环境与光影（供 Qwen 3.5 4B 接管构图与语义）。宿主会自动以 `, Description: ` 把两个字段机械拼接，不要在 `prompt` 里手写 `Description:` 前缀，也不要用句号 `.` 把自然语言直接接在 tag 后面。
 - 复杂构图与多人场景：`description` 先用一句总览定人数与各角色身份，再给每个角色独立起句并显式写绝对/相对空间方位（如 `on the left` / `top right` / `in the foreground` / `behind`）；多人时严禁使用模糊代词（`she` / `he` / `they` / `her` / `his`），每个动作、表情与手持物必须重复明确角色名或固定外貌称呼以防属性串台。
 - 避免 `(tag:1.3)` 类重度括号加权，改用自然语言细节与焦点描写强调主体；`prompt` 与 `description` 合计控制在约 250–350 英文词以内（不超过 512 token 窗口），把核心主体与空间布局放在前段，次要环境细节放后段。
+
+## DeltaMix 3.8B V8
+
+- **核心要素全部进 `prompt`，`description` 自然流畅**：`DeltaMix 3.8B V8` 走单路 Qwen3 0.6B 编码器，用户点名的全部核心视觉要素（人数、`solo`、景别 / 机位、核心动态与表情如 `dynamic pose` / `smile` / `looking away`、关键发色与服装主色、核心道具、天气与主要光源 / 装饰）必须直接用常见英文 Danbooru tag（小写空格，勿把 `16:9` / `3:4` 等画幅比例写进 `prompt`，未要求特写时不硬加 `upper body`）锚定在 `prompt` 里；`description` 用 2–3 句自然连贯的英文画面描写（约 55–95 词）补足动作、空间方位、光影与景深，忠实展开用户要求的画面与自然伴随环境，不硬套机械分段模板，不额外编造多余道具或强行改变未指定的衣服颜色，不堆质量词、不用 `(tag:1.3)` 重度加权，不在 `prompt` 里手写 `Description:` 或用句号接句子。
+- **防道具克隆与明确道具状态**：单个手持物在 `prompt` 和 `description` 中各自自然提一次即可，避免在多个分句反复重复或在背景堆砌同类复数物件；道具处于收起或搁置状态时写明状态词（如 `closed umbrella`），勿裸写泛词诱发悬浮或双份道具；双手动作保持物理合理，不写互相冲突的持握动作。
+- **正向状态与避乱码招牌**：正向槽严禁使用 `instead of`、`not looking at`、`without`、`no ...` 等否定对比措辞（`no humans` 除外），一律改写为正向可见状态（如 `looking away`）；街景、店面、霓虹都市等场景不要写 `signage`、`neon signs`、`menu board`、`chalkboard`、`shop signs` 等极易出乱码的文字牌词，改写具体的建筑门面与真实光影（如 `glass storefront`、`warm interior light`、`neon lights`、`wet reflections`、`light particles`），避免滥用贴出平面圆斑的 `colorful bokeh` 或生硬的 `(medium)` 媒介标签。
+- **多人零代词与主客清晰**：多人场景绝不写 `solo`，按用户描述写清每人各自的发色、发型与服装配饰差异（忠于用户已指定的身份服装，不擅自混搭突兀款式）；`description` 逐人写清左右方位，**严禁** `she` / `he` / `they` / `her` / `his` / `their` / `them`，统一用固定外貌称呼或 `the two`；不对等互动（甲替乙做某事）须把主动动作和指定表情写在同一句并明确绑定在施动者身上。

@@ -197,7 +197,7 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
   assert.doesNotMatch(buildAnimaCatalogVars(undefined, undefined, guides).models, /Krea 专属说明/);
 
   const prompts = loadPrompts(join(ROOT, "prompt"));
-  assert.deepEqual(Object.keys(prompts.drawModelGuides), ["oneObsessionAnima_v30", "DeltaMix 3.8B Q35 V6"]);
+  assert.deepEqual(Object.keys(prompts.drawModelGuides), ["oneObsessionAnima_v30", "DeltaMix 3.8B Q35 V6", "DeltaMix 3.8B V8"]);
   {
     const lines = buildAnimaCatalogVars(undefined, undefined, prompts.drawModelGuides).models.split("\n");
     const idx = lines.findIndex((l) => l.startsWith("- oneObsessionAnima_v30（"));
@@ -209,12 +209,18 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
     assert.match(lines[q35Idx + 1]!, /^ {2}- 必须用「核心短 tag, Description: 英文自然语言完整句子」混写/);
     assert.match(lines[q35Idx + 2]!, /^ {2}- 复杂构图与多人场景/);
     assert.match(lines[q35Idx + 3]!, /^ {2}- 避免 `\(tag:1\.3\)`/);
+    const v8Idx = lines.findIndex((l) => l.startsWith("- DeltaMix 3.8B V8（"));
+    assert.ok(v8Idx >= 0, "目录应包含 DeltaMix 3.8B V8");
+    assert.match(lines[v8Idx + 1]!, /^ {2}- \*\*核心要素全部进 `prompt`/);
+    assert.match(lines[v8Idx + 2]!, /^ {2}- \*\*防道具克隆与明确道具状态\*\*/);
+    assert.match(lines[v8Idx + 3]!, /^ {2}- \*\*正向状态与避乱码招牌\*\*/);
+    assert.match(lines[v8Idx + 4]!, /^ {2}- \*\*多人零代词与主客清晰\*\*/);
     // 传入 defaultBackendId="anima3.8b-q35" 时，defaultModel 与「当前默认」标记随热配置切换
     const q35Vars = buildAnimaCatalogVars(undefined, undefined, prompts.drawModelGuides, "anima3.8b-q35");
     assert.equal(q35Vars.defaultModel, "DeltaMix 3.8B Q35 V6");
     assert.match(q35Vars.models, /^- DeltaMix 3\.8B Q35 V6（[^）]*当前默认）/m);
     assert.doesNotMatch(q35Vars.models, /^- DeltaMix 3\.8B V8（[^）]*当前默认）/m);
-    const guided = new Set(["oneObsessionAnima_v30", "DeltaMix 3.8B Q35 V6"]);
+    const guided = new Set(["oneObsessionAnima_v30", "DeltaMix 3.8B Q35 V6", "DeltaMix 3.8B V8"]);
     for (const key of DRAW_MODEL_KEYS.filter((k) => !guided.has(k))) {
       const i = lines.findIndex((l) => l.startsWith(`- ${key}（`));
       if (i < 0) continue;
