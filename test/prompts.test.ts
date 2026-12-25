@@ -831,17 +831,17 @@ test("群聊场景精简后保留硬边界并支持自由拍 [潜水]，9 份人
   }
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/);
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /在呢，怎么啦|请讲/);
-  assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /长短随兴错落/);
-  assert.match(prompts.personas["grok"]!.scenes?.group ?? "", /短促口语/);
+  assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /脆生生口语/);
+  assert.match(prompts.personas["grok"]!.scenes?.group ?? "", /直球短促/);
   assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /大小姐的体面与锋利/);
-  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /利落爽快/);
+  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /温雅定力/);
   assert.doesNotMatch(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范|三杯下去晚上该数羊了/);
-  assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /崩坏3、往世乐土/);
-  assert.match(prompts.personas["鲸鱼娘"]!.scenes?.group ?? "", /AI、模型、DeepSeek、画图/);
+  assert.match(personaEngageOf(prompts, "爱莉希雅"), /崩坏3、往世乐土/);
+  assert.match(personaEngageOf(prompts, "鲸鱼娘"), /AI、模型、DeepSeek、画图/);
   assert.match(personaEngageOf(prompts, "凯尔希"), /沉默是默认/);
-  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /明日方舟、罗德岛、矿石病、泰拉、医疗健康、考古与历史/);
-  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /一句冷评/);
-  assert.match(prompts.personas["长征机"]!.scenes?.group ?? "", /AI、军事、历史、游戏/);
+  assert.match(personaEngageOf(prompts, "凯尔希"), /明日方舟、罗德岛、矿石病、泰拉、医疗健康、考古与历史/);
+  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /极简克制/);
+  assert.match(personaEngageOf(prompts, "长征机"), /AI、军事、历史、游戏/);
 });
 
 test("人格开口分寸 engage.md：9 份去量化与裁判术语，融入群聊 scene、私聊不拼入", () => {

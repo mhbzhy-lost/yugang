@@ -111,7 +111,7 @@ test("style-replay 新链路辅助函数：识别 [潜水]、react 计入 spokeC
   const quotedText = renderOpenQuotedText(beats[0]!.messages, messages);
   assert.ok(quotedText.includes("[m:1]") && quotedText.includes("[m:2]"), `两处引用不得被 undefined 去重丢弃：${quotedText}`);
   assert.ok(!quotedText.includes("undefined"), quotedText);
-  assert.ok(messages["group_self_gate_hint"]?.includes("不值得插话（如别人一对一对话"), "group_self_gate_hint 应为升级后的两点式文案");
+  assert.ok(messages["group_self_gate_hint"]?.includes("默认先旁听输出 [潜水]"), "group_self_gate_hint 应为默认旁听 [潜水] 姿态文案");
 
   const group = evaluateStyleGroup([], undefined, "qq:group:659976571", "鲸鱼娘", { roundSpokeCounts: [1] });
   const report = renderReplayReport({
