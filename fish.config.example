@@ -67,6 +67,13 @@
     "byModel": {}
   },
   "_compact": "注释：换页只按最近一次真实模型请求的 input+cacheRead tokens，在完整轮次结束后触发，不截断消息。maxTokens 为默认阈值；byModel 可按 provider 或 provider/model 覆盖，精确模型键优先。旧 maxEntries/maxChars 已停用",
+  "style": {
+    "streakOffset": 0,
+    "burstBrake": "normal",
+    "rhythmCooldownTicks": 2,
+    "byModel": {}
+  },
+  "_style": "注释：风格闭环三参数模型阻尼配置（热生效）。streakOffset=-3..5 整数（叠加到人格 streak_limit）；burstBrake=off|normal|strict（拆条刹车强度）；rhythmCooldownTicks=0..10 整数（主动提示跨拍冷却）；byModel 按 provider 或 provider/model 逐字段覆盖，精确模型键优先",
   "weeklyGroupId": "",
   "memeCooldownMinutes": 8,
   "voices": {

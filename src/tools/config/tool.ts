@@ -69,6 +69,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "video",
   "news",
   "compact",
+  "style",
   "voices",
   "voiceHotFix",
   "drawRemote",
@@ -792,6 +793,13 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const top = segments.shift() ?? "";
       if (top === "compact" && segments[0] === "byModel" && segments.length > 2) {
         segments = [segments[0], segments.slice(1).join(".")];
+      } else if (top === "style" && segments[0] === "byModel" && segments.length >= 2) {
+        const last = segments[segments.length - 1]!;
+        if (segments.length >= 3 && ["streakOffset", "burstBrake", "rhythmCooldownTicks"].includes(last)) {
+          segments = [segments[0], segments.slice(1, -1).join("."), last];
+        } else {
+          segments = [segments[0], segments.slice(1).join(".")];
+        }
       }
       const spec = CONFIG_FIELDS.find((candidate) => candidate.name === top);
       const invalidPath = segments.some((segment) => !segment || ["__proto__", "prototype", "constructor"].includes(segment));

@@ -234,6 +234,27 @@ test("config set compact.byModel.* 保留含点号的模型名而不按点拆层
   assert.equal(loadFishConfig().config.compact.byModel["google-antigravity/gemini-3.1-pro"], 80_000);
 });
 
+test("config set style.* 与 style.byModel.* 保留含点号模型键并拒绝非法枚举", async () => {
+  const tool = makeConfigTool();
+  writeConfig({});
+
+  await runSet(tool, "style.burstBrake", "strict");
+  assert.equal(loadFishConfig().config.style.burstBrake, "strict");
+
+  await runSet(tool, "style.byModel.zai-coding-cn/glm-5.4.burstBrake", "off");
+  const afterProp = loadFishConfig().config.style;
+  assert.equal(afterProp.byModel["zai-coding-cn/glm-5.4"]?.burstBrake, "off");
+
+  await runSet(tool, "style.byModel.zai-coding-cn/glm-5.4", { streakOffset: 1, burstBrake: "strict" });
+  const afterObj = loadFishConfig().config.style;
+  assert.deepEqual(afterObj.byModel["zai-coding-cn/glm-5.4"], { streakOffset: 1, burstBrake: "strict" });
+
+  const before = readFileSync(CONFIG_PATH, "utf8");
+  const err = await setRejection(tool, "style.byModel.zai-coding-cn/glm-5.4.burstBrake", "ultra");
+  assert.match(err, /burstBrake|style/);
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法 burstBrake 不得落盘");
+});
+
 test("createConfigLoader 文件被删除不抛 ENOENT，重建后下一次读取立刻热生效", () => {
   writeConfig({ drawBackend: "anima3.8b", drawEnabled: true });
   const load = createConfigLoader({ path: CONFIG_PATH });

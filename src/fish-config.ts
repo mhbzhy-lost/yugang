@@ -177,6 +177,47 @@ export function compactTokenLimitOf(config: CompactConfig, provider: string, mod
   return config.byModel[`${provider}/${modelId}`] ?? config.byModel[provider] ?? config.maxTokens;
 }
 
+export type BurstBrakeMode = "off" | "normal" | "strict";
+
+export interface StyleModelTuning {
+  readonly streakOffset?: number;
+  readonly burstBrake?: BurstBrakeMode;
+  readonly rhythmCooldownTicks?: number;
+}
+
+export interface StyleConfig {
+  readonly streakOffset: number;
+  readonly burstBrake: BurstBrakeMode;
+  readonly rhythmCooldownTicks: number;
+  readonly byModel: Record<string, StyleModelTuning>;
+}
+
+export interface ResolvedStyleTuning {
+  readonly streakOffset: number;
+  readonly burstBrake: BurstBrakeMode;
+  readonly rhythmCooldownTicks: number;
+}
+
+export const STYLE_DEFAULTS: StyleConfig = {
+  streakOffset: 0,
+  burstBrake: "normal",
+  rhythmCooldownTicks: 2,
+  byModel: {},
+};
+
+/** 三层字段级合并：精确 provider/model > provider > 顶层默认。 */
+export function styleTuningOf(config: StyleConfig, provider: string, modelId: string): ResolvedStyleTuning {
+  const byModel = config.byModel;
+  const prov = Object.hasOwn(byModel, provider) ? byModel[provider] : undefined;
+  const fullKey = `${provider}/${modelId}`;
+  const exact = Object.hasOwn(byModel, fullKey) ? byModel[fullKey] : undefined;
+  return {
+    streakOffset: exact?.streakOffset ?? prov?.streakOffset ?? config.streakOffset,
+    burstBrake: exact?.burstBrake ?? prov?.burstBrake ?? config.burstBrake,
+    rhythmCooldownTicks: exact?.rhythmCooldownTicks ?? prov?.rhythmCooldownTicks ?? config.rhythmCooldownTicks,
+  };
+}
+
 export interface GptSovitsVoiceConfig {
   /** 引擎类型：省略或 gpt-sovits 走本地单实例热切。 */
   engine?: "gpt-sovits";
@@ -406,6 +447,8 @@ export interface FishConfig {
   thinking: boolean;
   /** 换页阈值：按实际请求 tokens，支持按模型覆盖。 */
   compact: CompactConfig;
+  /** 风格闭环阻尼参数：按模型覆盖连说偏移、拆条刹车强度与主动提示冷却拍数（热生效）。 */
+  style: StyleConfig;
   /** 单次工具调用超时（秒）：某个工具卡住超过这么久就报错，不再干等。 */
   toolTimeoutSeconds: number;
   /** 表情包跨轮冷却（分钟）：同一群两次配图之间的最短间隔。 */
@@ -567,6 +610,84 @@ function checkCompact(raw: unknown): FieldCheck {
     value: {
       maxTokens: maxTokens.value,
       ...(rawOverrides !== undefined ? { byModel } : {}),
+    },
+    ...(problems.length > 0 ? { problems } : {}),
+  };
+}
+
+const STYLE_BURST_MODES = new Set<string>(["off", "normal", "strict"]);
+const STYLE_TUNING_KEYS = new Set<string>(["streakOffset", "burstBrake", "rhythmCooldownTicks"]);
+const STYLE_UNSAFE_KEYS = new Set<string>(["__proto__", "prototype", "constructor"]);
+const STYLE_MODEL_KEY_RE = /^\S+$/;
+
+function checkStyleTuningObject(
+  raw: Record<string, unknown>,
+  prefix: string,
+  problems: string[],
+  allowByModel: boolean,
+): StyleModelTuning {
+  const out: { streakOffset?: number; burstBrake?: BurstBrakeMode; rhythmCooldownTicks?: number } = {};
+  if (raw["streakOffset"] !== undefined) {
+    const v = coerceNumericInput(raw["streakOffset"]);
+    if (typeof v === "number" && Number.isInteger(v) && v >= -3 && v <= 5) {
+      out.streakOffset = v;
+    } else {
+      problems.push(`${prefix}.streakOffset 必须是 -3..5 的整数，已忽略`);
+    }
+  }
+  if (raw["burstBrake"] !== undefined) {
+    if (typeof raw["burstBrake"] === "string" && STYLE_BURST_MODES.has(raw["burstBrake"])) {
+      out.burstBrake = raw["burstBrake"] as BurstBrakeMode;
+    } else {
+      problems.push(`${prefix}.burstBrake 仅支持 off / normal / strict，已忽略`);
+    }
+  }
+  if (raw["rhythmCooldownTicks"] !== undefined) {
+    const v = coerceNumericInput(raw["rhythmCooldownTicks"]);
+    if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 10) {
+      out.rhythmCooldownTicks = v;
+    } else {
+      problems.push(`${prefix}.rhythmCooldownTicks 必须是 0..10 的整数，已忽略`);
+    }
+  }
+  for (const key of Object.keys(raw)) {
+    if (STYLE_TUNING_KEYS.has(key)) continue;
+    if (allowByModel && key === "byModel") continue;
+    problems.push(`${prefix}.${key} 不是受控字段，已忽略`);
+  }
+  return out;
+}
+
+function checkStyle(raw: unknown): FieldCheck {
+  if (!isPlainObject(raw)) return { ok: false, reason: "style 必须是对象" };
+  const problems: string[] = [];
+  const top = checkStyleTuningObject(raw, "style", problems, true);
+  const byModel: Record<string, StyleModelTuning> = {};
+  const rawOverrides = raw["byModel"];
+  if (rawOverrides !== undefined) {
+    if (!isPlainObject(rawOverrides)) {
+      problems.push("style.byModel 必须是对象，已忽略");
+    } else {
+      for (const [key, entry] of Object.entries(rawOverrides)) {
+        if (!STYLE_MODEL_KEY_RE.test(key) || STYLE_UNSAFE_KEYS.has(key)) {
+          problems.push(`style.byModel.${key || "(空键)"} 非法，已忽略`);
+          continue;
+        }
+        if (!isPlainObject(entry)) {
+          problems.push(`style.byModel.${key} 必须是对象，已忽略`);
+          continue;
+        }
+        byModel[key] = checkStyleTuningObject(entry, `style.byModel.${key}`, problems, false);
+      }
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      streakOffset: top.streakOffset ?? STYLE_DEFAULTS.streakOffset,
+      burstBrake: top.burstBrake ?? STYLE_DEFAULTS.burstBrake,
+      rhythmCooldownTicks: top.rhythmCooldownTicks ?? STYLE_DEFAULTS.rhythmCooldownTicks,
+      byModel,
     },
     ...(problems.length > 0 ? { problems } : {}),
   };
@@ -1417,6 +1538,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "sendPacingSeconds", effect: "hot", check: rangedCheck("sendPacingSeconds", 0, 60) },
   { name: "thinking", effect: "restart", check: boolCheck("thinking 必须是 true/false（false=关思考，true=该模型最低档）") },
   { name: "compact", effect: "hot", check: checkCompact },
+  { name: "style", effect: "hot", check: checkStyle },
   { name: "toolTimeoutSeconds", effect: "restart", check: rangedCheck("toolTimeoutSeconds", 5, 600) },
   { name: "memeCooldownMinutes", effect: "hot", check: rangedCheck("memeCooldownMinutes", 0, 240) },
   { name: "gifAutoCollect", effect: "hot", check: boolCheck("gifAutoCollect 必须是 true/false") },
@@ -1498,6 +1620,7 @@ const DEFAULTS: FishConfig = {
   sendPacingSeconds: 6,
   thinking: false,
   compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
+  style: STYLE_DEFAULTS,
   memeCooldownMinutes: 8,
   voices: {},
   voiceHotFix: {},
@@ -1540,6 +1663,11 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     ...DEFAULTS,
     ...fromFile,
     compact: { ...DEFAULTS.compact, ...(fromFile.compact ?? {}) },
+    style: {
+      ...STYLE_DEFAULTS,
+      ...(fromFile.style ?? {}),
+      byModel: { ...(fromFile.style?.byModel ?? {}) },
+    },
     engage: { ...DEFAULTS.engage, ...(fromFile.engage ?? {}) },
     ammo: { ...DEFAULTS.ammo, ...(fromFile.ammo ?? {}) },
     video: { ...DEFAULTS.video, ...(fromFile.video ?? {}) },
