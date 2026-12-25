@@ -1024,14 +1024,14 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
   try {
     const prompts = loadPrompts(PROMPTS);
     const conv = await open.group("qq:group:998");
-    // 自由拍（MEMORY_ENGAGE_KIND）+ 纯 `[潜水]`：两者的 lines 都应为空 → 击穿不掉 no_summary_text 短路
+    // 无群友消息的空自主拍（MEMORY_ENGAGE_KIND 无消息列表）+ 纯 `[潜水]`：两者的 lines 都应为空 → 命中 no_summary_text 短路
     faux.setResponses([fauxAssistantMessage("[潜水]")]);
     await (
       await conv.submit(
         {
           type: "input",
           entry: { kind: MEMORY_ENGAGE_KIND },
-          content: "# QQ群聊（我：默认｜旁听中）\n> 消息起始\n[m:1] 甲(1): 随便聊聊\n> 消息结束",
+          content: "# QQ群聊（我：默认｜旁听中）\n[主动交流机会] 群里冷场，自由决定要不要开口。",
         },
         ctx,
       )
@@ -1080,27 +1080,32 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
     assert.ok(!joined.includes("[潜水]"), "降级短尾应跳过 [潜水] 行");
     assert.ok(joined.length <= 1500, `降级短尾应 <= 1500 字符，实际 ${joined.length}`);
 
-    // 含 toolCall 的 `[潜水]` 不得被误判为纯静音轮
+    // 含 toolCall 的 `[潜水]` 不得被误判为纯静音轮；同时验证含群友消息的 MEMORY_ENGAGE_KIND 进入摘要 transcript 与活跃成员统计
     const conv2 = await open.group("qq:group:997");
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("react", { emoji: "赞" }), { type: "text", text: "[潜水]" }], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
+      fauxAssistantMessage('{"threads":[{"quote":"聊聊新显卡","anchor":"2","status":"open"}],"promises":[],"mood":"轻松","recap":"甲和乙讨论了新显卡与显存。"}'),
     ]);
     await (
       await conv2.submit(
         {
           type: "input",
           entry: { kind: MEMORY_ENGAGE_KIND },
-          content: "# QQ群聊（我：默认｜旁听中）\n> 消息起始\n[m:2] 甲(1): 点个赞\n> 消息结束",
+          content: "# QQ群聊（我：默认｜旁听中）\n> 消息起始\n[m:2] 甲(1001): 聊聊新显卡\n[m:3] 乙(1002): 48G显存真香\n> 消息结束",
         },
         ctx,
       )
     ).wait(ctx);
     const res2 = await compactor.maybeCompact(conv2, true);
     assert.equal(res2.compacted, true);
+    assert.equal(res2.fallback, undefined, "含群友消息的自由拍应走正常纯摘要路径而非 no_summary_text 降级");
     const view2 = await conv2.context(ctx);
     const head2 = view2.entries.find((e) => e.kind === "pi.reset");
-    assert.ok(!JSON.stringify(head2?.model ?? "").includes("[潜水]"), "含 toolCall 的 assistant 不应走纯 [潜水] 尾巴保留");
+    const head2Text = JSON.stringify(head2?.model ?? "");
+    assert.ok(!head2Text.includes("[潜水]"), "含 toolCall 的 assistant 不应走纯 [潜水] 尾巴保留");
+    assert.ok(head2Text.includes("聊聊新显卡") && head2Text.includes("[m:2]"), "自由拍群友消息应进入摘要 transcript 并通过逐字与锚点校验");
+    assert.ok(head2Text.includes("甲(1001)") && head2Text.includes("乙(1002)"), "自由拍群友发言者应计入活跃成员");
   } finally {
     await open.close();
     rmSync(mediaRoot, { recursive: true, force: true });

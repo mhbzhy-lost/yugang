@@ -769,12 +769,17 @@ function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messag
 /** 活跃成员 top≤5（纯机械统计）：按 fish.inbound 结构化数据里的 QQ 号计数，昵称取最新一条。 */
 function activeMembers(counted: CountedEntry[]): string[] {
   const stats = new Map<string, { nickname: string; n: number }>();
-  for (const entry of counted) {
-    if (entry.speaker === undefined) continue;
-    const hit = stats.get(entry.speaker.userId) ?? { nickname: entry.speaker.nickname, n: 0 };
-    hit.nickname = entry.speaker.nickname.slice(0, 12);
+  const bump = (speaker: { userId: string; nickname: string }): void => {
+    const hit = stats.get(speaker.userId) ?? { nickname: speaker.nickname, n: 0 };
+    hit.nickname = speaker.nickname.slice(0, 12);
     hit.n += 1;
-    stats.set(entry.speaker.userId, hit);
+    stats.set(speaker.userId, hit);
+  };
+  for (const entry of counted) {
+    if (entry.speaker !== undefined) bump(entry.speaker);
+    if (entry.speakers !== undefined) {
+      for (const s of entry.speakers) bump(s);
+    }
   }
   return [...stats.entries()]
     .sort((a, b) => b[1].n - a[1].n)
@@ -911,8 +916,25 @@ export interface CountedEntry {
   /** 新尾部：当页模型实际见过的引用/合集附件，统一放在完整历史列表之后。 */
   tailAttachments?: string[];
   speaker?: { userId: string; nickname: string };
-  /** 纯 `[潜水]` 助手记录：不进摘要 transcript、不计入 pruneStaleCarryOver 阈值、不挤占 mechanicalTail 真实条数预算。 */
+  /** 自由拍（fish.engage_tick）单条 entry 内聚合的多名群友发言者，供活跃成员机械统计。 */
+  speakers?: readonly { userId: string; nickname: string }[];
+  /** 纯 `[潜水]` 助手记录：不进摘要 transcript、不计入 pruneStaleCarryOver 阈值、不进降级短尾。 */
   silentOnly?: boolean;
+}
+
+const MESSAGE_LINE_SPEAKER_RE = /^(?:\[[^\]]+\])*\s*(.+?)\((\d+)\):/;
+
+/** 从标准群聊消息行（`[m:id][可选标签] 昵称(QQ): 正文`）提取真实群友发言者，供自由拍活跃成员统计。 */
+function extractSpeakersFromMessageLines(lines: readonly string[]): { userId: string; nickname: string }[] {
+  const out: { userId: string; nickname: string }[] = [];
+  for (const line of lines) {
+    const m = MESSAGE_LINE_SPEAKER_RE.exec(line.trim());
+    if (!m) continue;
+    const nickname = m[1]!.trim();
+    const userId = m[2]!.trim();
+    if (nickname && userId) out.push({ userId, nickname });
+  }
+  return out;
 }
 
 /**
@@ -1084,9 +1106,25 @@ function renderCountedEntriesFromView(
           tailAttachments: projection.attachments,
           ...(speaker ? { speaker } : {}),
         });
-      } else if (entry.kind === MEMORY_ENGAGE_KIND || entry.kind === MEMORY_WORKER_KIND || entry.kind === MEMORY_SUBAGENT_RESULT_KIND) {
-        // engage_tick / worker_round / subagent_result：计入阈值（entries 与 chars），不进摘要输入；原文行只进换页尾巴（tailLines），
-        // 时间戳保留给时间头
+      } else if (entry.kind === MEMORY_ENGAGE_KIND) {
+        // 自由拍（fish.engage_tick）：提取模型实际见过的群友消息行与附件送入摘要 transcript，
+        // 避免纯摘要换页时在自由活动群丢失非 @ 群友发言与活跃成员；空拍/纯自主浏览无消息行时 lines 仍为空。
+        const text = stripHostRecallTail(entryText(entry.model));
+        const projection = historyInputProjection(text);
+        const lines = projection.messages.length > 0
+          ? [...projection.messages.map((line) => `群友: ${line}`), ...projection.attachments]
+          : [];
+        const speakers = extractSpeakersFromMessageLines(projection.messages);
+        counted.push({
+          lines,
+          chars: text.length,
+          at: entryTimestamp(entry),
+          tailMessages: projection.messages,
+          tailAttachments: projection.attachments,
+          ...(speakers.length > 0 ? { speakers } : {}),
+        });
+      } else if (entry.kind === MEMORY_WORKER_KIND || entry.kind === MEMORY_SUBAGENT_RESULT_KIND) {
+        // worker_round / subagent_result：宿主任务帧不是群友原话，计入阈值与降级短尾，不进摘要输入
         const text = entryText(entry.model);
         const projection = historyInputProjection(text);
         counted.push({
