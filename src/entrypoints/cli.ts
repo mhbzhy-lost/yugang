@@ -9,6 +9,7 @@ import {
 } from "../adapters/node_ops_env.ts";
 import { OneBotWsClient } from "../adapters/onebot_ws.ts";
 import { FileOutboxStore } from "../adapters/outbox_store.ts";
+import { createProdAdapters } from "../adapters/prod_adapters_factory.ts";
 import { FileSessionStore } from "../adapters/session_store.ts";
 import { fishLogger, systemClock, systemRandom } from "../adapters/system_clock.ts";
 import { createCompactSessionOps } from "../app/cli_ext_helpers.ts";
@@ -16,6 +17,7 @@ import { HotConfigManager } from "../app/config_loader.ts";
 import { InboundPipeline } from "../app/inbound_pipeline.ts";
 import { runCompactAllOps, runDoctorOps, runPingOps, runStartPrecheck } from "../app/ops_runner.ts";
 import { OutboxDispatcher } from "../app/outbox_dispatcher.ts";
+import { ProdScheduler } from "../app/prod_scheduler.ts";
 import { RoundOrchestrator } from "../app/round_orchestrator.ts";
 import { loadModelsAndAuthFrom, parseCsvEnv } from "../app/round_tools.ts";
 import { createExtRuntime } from "../app/runtime_ext.ts";
@@ -59,6 +61,7 @@ function createCoreRuntime(
     outbox,
     configManager,
     mediaGuardVerify: (relPath) => mediaGuard.verifyMedia(relPath, "image"),
+    adapters: createProdAdapters({ dataDir, env: opsEnv.env, logger: fishLogger }),
   });
   const orchestrator = new RoundOrchestrator({
     modelClient: new HttpModelClient(),
@@ -146,14 +149,22 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     `已连接，模型 ${mainRef.provider}/${mainRef.model}，工具 ${rt.ext.publicTools.map((t) => t.name).join("、")}`,
   );
   fishLogger.info("平台 qq 已连接");
-  const tickTimer = setInterval(() => {
-    void refs.pipeline?.tick().catch(logErr("tick 失败"));
-    void rt.ext.tick().catch(logErr("ext tick 失败"));
-  }, 1000);
+  const scheduler = new ProdScheduler({
+    clock: systemClock,
+    logger: fishLogger,
+    triggerReminders: () => rt.ext.tick(),
+    getNewsAt: () => rt.configManager.getConfig().news.at,
+    runDailyNews: () => rt.ext.runDailyNews(),
+    getSlangSyncSlots: () => rt.configManager.getConfig().slang.syncSlots,
+    runSlangSync: () => rt.ext.runSlangSync(),
+  });
+  scheduler.start();
+  const tickTimer = setInterval(() => void refs.pipeline?.tick().catch(logErr("tick 失败")), 1000);
   let closing = false;
   const shutdown = async () => {
     if (closing) return;
     closing = true;
+    scheduler.stop();
     clearInterval(tickTimer);
     await rt.outbox.flushBeforeShutdown();
     refs.onebot?.stop();

@@ -1,6 +1,6 @@
 services:
   fish:
-    image: node:22-slim
+    image: node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
     container_name: yugang-fish
     init: true
     user: "501:501"
@@ -24,6 +24,7 @@ services:
       - ./var:/data
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
       YUGANG_CONTAINER: "1"
       ONEBOT_WS_URL: ws://host.docker.internal:3001
       ONEBOT_TOKEN: ${ONEBOT_TOKEN:-}
@@ -40,10 +41,10 @@ services:
       SIXTY_URL: http://sixty:4399
       DAILYHOT_URL: http://dailyhot:6688
       SANDBOX_URL: http://sandbox:8090
-      NO_PROXY: localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,host.docker.internal,.bilibili.com,.bilivideo.com,.hdslb.com,.b23.tv
+      NO_PROXY: localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv
 
   sixty:
-    image: ghcr.io/vikiboss/60s@sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+    image: vikiboss/60s@sha256:4fb543c55bb0187325c564f6fc7759dbb6cb701229748f59fcd6589a6e8d11f4
     container_name: yugang-60s
     user: "501:501"
     networks:
@@ -52,9 +53,10 @@ services:
       - "4399"
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
 
   dailyhot:
-    image: ghcr.io/imsyy/dailyhot-api@sha256:d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35
+    image: ghcr.io/imsyy/dailyhotapi@sha256:748fc79d29a422f512018e8a58ef1a0e20306dd6254637933960573fa37b1e5e
     container_name: yugang-dailyhot
     user: "501:501"
     networks:
@@ -63,9 +65,10 @@ services:
       - "6688"
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
 
   cliproxyapi:
-    image: ghcr.io/router-for-me/cli-proxy-api@sha256:4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce
+    image: eceasy/cli-proxy-api@sha256:fd49f56bfcfbfc424709e501f4f8c9ff6e28ff8d8d039eb75d28850201511879
     container_name: yugang-cliproxyapi
     user: "501:501"
     networks:
@@ -76,10 +79,15 @@ services:
       - ./var/cliproxyapi:/data
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
 
   sandbox:
-    image: node:22-slim
+    image: yugang-sandbox:latest
+    build:
+      context: .
+      dockerfile: scripts/sidecars/Dockerfile.sandbox
     container_name: yugang-sandbox
+    init: true
     user: "501:501"
     networks:
       - sandbox-net
@@ -97,6 +105,8 @@ services:
       - ./var/sandbox:/sandbox
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -104,8 +114,12 @@ services:
       retries: 3
 
   renderer:
-    image: yugang-renderer:local
+    image: yugang-renderer:latest
+    build:
+      context: .
+      dockerfile: scripts/sidecars/Dockerfile.renderer
     container_name: yugang-renderer
+    init: true
     user: "501:501"
     networks:
       - sandbox-net
@@ -121,6 +135,7 @@ services:
     shm_size: 512m
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
       RENDERER_TOKEN: ${RENDERER_TOKEN:-}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9340/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -129,8 +144,12 @@ services:
       retries: 3
 
   browser:
-    image: yugang-browser:local
+    image: yugang-browser:latest
+    build:
+      context: .
+      dockerfile: scripts/sidecars/Dockerfile.browser
     container_name: yugang-browser
+    init: true
     user: "501:501"
     networks:
       - default
@@ -148,6 +167,7 @@ services:
       - ./var/browser-profiles:/profiles
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
       BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
       BROWSER_PROXY: ${BROWSER_PROXY:-}
     healthcheck:

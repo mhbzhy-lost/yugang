@@ -5,12 +5,22 @@ import type { NormalizedMessage } from "../domain/message_normalize.ts";
 import { DEFAULT_PERSONA_NAME } from "../domain/personas.ts";
 import type { Clock, Logger, ModelToolCall, ModelToolSpec } from "../domain/ports.ts";
 import type {
+  AsrClientPort,
+  BrowserSidecarPort,
+  ComfyUiClientPort,
+  HotlistClientPort,
+  MemeStorePort,
   MemoryFactEntry,
   MemoryLayer,
   MemoryPendingItem,
   MemoryStorePort,
   ReminderRecord,
   ReminderStorePort,
+  RemoteDrawClientPort,
+  RendererClientPort,
+  SandboxExecPort,
+  SlangStorePort,
+  TtsClientPort,
   WatchlistEntry,
   WatchlistStorePort,
 } from "../domain/ports_ext.ts";
@@ -178,6 +188,21 @@ export interface ExtCommandHandlers {
   ) => Promise<string | undefined>;
 }
 
+export interface ExtRuntimeAdapters {
+  readonly reminderStore?: ReminderStorePort;
+  readonly watchlistStore?: WatchlistStorePort;
+  readonly memeStore?: MemeStorePort;
+  readonly slangStore?: SlangStorePort | null;
+  readonly hotlistClient?: HotlistClientPort;
+  readonly asrClient?: AsrClientPort | null;
+  readonly ttsClient?: TtsClientPort | null;
+  readonly remoteDrawClient?: RemoteDrawClientPort | null;
+  readonly sandboxClient?: SandboxExecPort;
+  readonly rendererClient?: RendererClientPort | null;
+  readonly browserClient?: BrowserSidecarPort | null;
+  readonly comfyUiClient?: ComfyUiClientPort | null;
+}
+
 export function createExtRuntime(deps: {
   dataDir: string;
   masterQq: string;
@@ -186,7 +211,9 @@ export function createExtRuntime(deps: {
   outbox: OutboxDispatcher;
   configManager: HotConfigManager;
   mediaGuardVerify?: (relPath: string) => Promise<unknown>;
+  adapters?: ExtRuntimeAdapters;
 }) {
+  const adapters = deps.adapters ?? {};
   const lookSwitch = createFileLookSwitchStore(deps.dataDir);
   const memoryManager = new MemoryManager({
     store: createFileMemoryStore(deps.dataDir),
@@ -194,7 +221,7 @@ export function createExtRuntime(deps: {
     logger: deps.logger,
   });
   const remindRunner = new RemindRunner({
-    store: createFileReminderStore(deps.dataDir),
+    store: adapters.reminderStore ?? createFileReminderStore(deps.dataDir),
     clock: deps.clock,
     logger: deps.logger,
     tzOffsetMinutes: 480,
@@ -204,7 +231,7 @@ export function createExtRuntime(deps: {
     sendReaction: async () => undefined,
   });
   const watchRunner = new WatchRunner({
-    store: createFileWatchlistStore(deps.dataDir),
+    store: adapters.watchlistStore ?? createFileWatchlistStore(deps.dataDir),
     clock: deps.clock,
     masterId: deps.masterQq,
     getGroupMembers: async () => null,
@@ -257,6 +284,16 @@ export function createExtRuntime(deps: {
         await recallLookRunner.runLook({ ref: String(call.args.ref ?? "") }, state),
       );
     }
+    if (call.name === "slang_lookup" && adapters.slangStore) {
+      const cfg = deps.configManager.getConfig().slang;
+      if (!cfg.enabled) return JSON.stringify({ ok: false, code: "disabled", entries: [] });
+      const entries = await adapters.slangStore.search(String(call.args.query ?? ""));
+      return JSON.stringify({ ok: true, entries });
+    }
+    if (call.name === "say_meme" && adapters.memeStore) {
+      const matches = await adapters.memeStore.search(String(call.args.query ?? ""));
+      return JSON.stringify({ ok: matches.length > 0, matches });
+    }
     const extKnown = EXT_PUBLIC_TOOLS.some((t) => t.name === call.name);
     if (extKnown) {
       return JSON.stringify({
@@ -273,7 +310,9 @@ export function createExtRuntime(deps: {
       await lookSwitch.setEnabled(enabled);
     },
     onDrawCommand: async () =>
-      "画图服务尚未在当前进程启用（请配置 COMFYUI_URL 与 LOCAL_DRAW_LLM_URL）",
+      adapters.comfyUiClient || adapters.remoteDrawClient
+        ? "画图适配器已就绪，请通过工具或任务队列调用"
+        : "画图服务尚未在当前进程启用（请配置 COMFYUI_URL 与 LOCAL_DRAW_LLM_URL）",
     onReservedCommand: async (cmd, msg) => {
       const gid = msg.groupId ?? "";
       if (cmd.slot === "memory") {
@@ -294,8 +333,16 @@ export function createExtRuntime(deps: {
         });
         return res.reply;
       }
-      if (cmd.slot === "screenshot") return "截图侧车尚未在当前进程配置（请配置 RENDERER_URL）";
-      if (cmd.slot === "coding") return "coding 模式尚未在当前进程配置沙盒与模型";
+      if (cmd.slot === "screenshot") {
+        return adapters.rendererClient
+          ? "截图侧车已就绪，请通过工具调用"
+          : "截图侧车尚未在当前进程配置（请配置 RENDERER_URL）";
+      }
+      if (cmd.slot === "coding") {
+        return adapters.sandboxClient
+          ? "coding 沙盒已就绪"
+          : "coding 模式尚未在当前进程配置沙盒与模型";
+      }
       return undefined;
     },
   };
@@ -307,6 +354,26 @@ export function createExtRuntime(deps: {
     });
   };
 
+  const runDailyNews = async () => {
+    const newsCfg = deps.configManager.getConfig().news;
+    if (!adapters.hotlistClient || !newsCfg.targetGroup.trim()) return;
+    const sources = [...new Set(newsCfg.topics.flatMap((t) => t.sources))].slice(0, 3);
+    for (const source of sources) {
+      await adapters.hotlistClient.fetchSource(source, newsCfg.perTopicInput);
+    }
+    deps.logger.info(`每日新闻槽位已执行（目标群 ${newsCfg.targetGroup}）`);
+  };
+
+  const runSlangSync = async () => {
+    const slangCfg = deps.configManager.getConfig().slang;
+    if (!slangCfg.enabled || !adapters.slangStore || !adapters.hotlistClient) return;
+    const sources = slangCfg.hotlistSources.slice(0, 3);
+    for (const source of sources) {
+      await adapters.hotlistClient.fetchSource(source, slangCfg.maxMissPerSync);
+    }
+    deps.logger.info("梗百科定时同步槽位已执行");
+  };
+
   return {
     publicTools: EXT_PUBLIC_TOOLS,
     masterOnlyTools: EXT_MASTER_ONLY_TOOLS,
@@ -316,8 +383,11 @@ export function createExtRuntime(deps: {
     reactRunner,
     watchRunner,
     recallLookRunner,
+    adapters,
     toolExecutor,
     commandHandlers,
     tick,
+    runDailyNews,
+    runSlangSync,
   };
 }
