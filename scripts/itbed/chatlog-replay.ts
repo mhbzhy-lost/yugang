@@ -60,6 +60,7 @@ export interface ReplayArgs {
   readonly prices?: string;
   readonly keepSandbox?: boolean;
   readonly beatTimeoutMs: number;
+  readonly configPatch?: Record<string, unknown>;
 }
 
 export class ReplayHelp extends Error {
@@ -94,6 +95,7 @@ export function replayUsage(): string {
   --usd-rate <R>           美元→人民币汇率（缺省 ${REPLAY_DEFAULT_USD_RATE}）
   --prices <path>          单价覆盖 JSON
   --beat-timeout-ms <N>    单拍注入 + 冲刷超时毫秒（缺省 ${REPLAY_DEFAULT_BEAT_TIMEOUT_MS}；超时的拍记为 error 并继续出报告）
+  --config-patch <json>    叠加到 sandbox fish.config.json 的 JSON 对象（如 {"thinking":true,"compact":{"maxTokens":35000}}）
   --keep-sandbox           保留 sandbox 目录
   --help                   打印本说明`;
 }
@@ -122,6 +124,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let prices: string | undefined;
   let keepSandbox = false;
   let beatTimeoutMs: number | undefined;
+  let configPatch: Record<string, unknown> | undefined;
   const seen = new Set<string>();
 
   for (let i = 0; i < args.length; i++) {
@@ -214,6 +217,18 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
         beatTimeoutMs = raw;
         break;
       }
+      case "--config-patch": {
+        const raw = takeValue();
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error(`--config-patch 不是合法 JSON：${raw}`);
+        }
+        if (!isRecord(parsed)) throw new Error("--config-patch 必须是 JSON 对象");
+        configPatch = parsed;
+        break;
+      }
       case "--help":
       case "-h":
         throw new ReplayHelp();
@@ -252,6 +267,7 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     ...(prices !== undefined ? { prices } : {}),
     keepSandbox,
     beatTimeoutMs: beatTimeoutMs ?? REPLAY_DEFAULT_BEAT_TIMEOUT_MS,
+    ...(configPatch !== undefined ? { configPatch } : {}),
   };
 }
 
@@ -899,10 +915,11 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   }
 
   const portBase = await findFreePortBase();
-  const configPatch = {
+  const configPatch: Record<string, unknown> = {
     engage: { freeBrowsePerHour: 0, freeSeconds: 3600 },
     slang: { enabled: false },
     asr: { enabled: false },
+    ...(args.configPatch ?? {}),
   };
   const launchArgs = [
     LAUNCH_TS,
