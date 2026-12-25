@@ -7,10 +7,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { REPO_ROOT } from "../src/paths.ts";
+import { AGENTS_ROOT, PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
 import {
   RATING_TOKEN_RE,
   applyExperimentalGraphTransforms,
+  buildGraphWithProfile,
   buildReplayMap,
   buildVlmHeaders,
   callVlmStructuredJson,
@@ -22,12 +24,16 @@ import {
   insertRoleAfterSubjectPrefix,
   parseJsonFromLlmText,
   parseSubcommandArgs,
+  postPatchSeeds,
+  readCompiledPrompts,
   stripPngTextChunks,
+  unsupportedCaseReason,
   validateRequiredVlmSchema,
   writeBlindPng,
 } from "../scripts/experiments/anima38b-eval.ts";
+import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import type { Graph } from "../src/tools/draw/engine.ts";
-import type { ResolvedDrawRequest } from "../src/tools/draw/prepare.ts";
+import { buildDrawGraph, resolveDrawRequest, type ResolvedDrawRequest } from "../src/tools/draw/prepare.ts";
 
 const EVAL_SCRIPT = join(REPO_ROOT, "scripts", "experiments", "anima38b-eval.ts");
 
@@ -621,5 +627,396 @@ test("parseJsonFromLlmText handles orphan </think> prefix and fenced JSON with i
     parseJsonFromLlmText("```json\n{\"notes\":\"saw ```code``` in sign\",\"winner\":\"TIE\"}\n```"),
     { notes: "saw ```code``` in sign", winner: "TIE" },
   );
+});
+
+// ---------------------------------------------------------------------------
+// 13. --backend anima3.8b-q35 + --sampler / --scheduler / --neg-override / --suffix-override
+// ---------------------------------------------------------------------------
+test("parseSubcommandArgs accepts --backend, --sampler, and --scheduler on run", () => {
+  const parsed = parseSubcommandArgs("run", [
+    "--arm",
+    "q35-exp",
+    "--backend",
+    "anima3.8b-q35",
+    "--sampler",
+    "dpmpp_2m",
+    "--scheduler",
+    "karras",
+    "--dry-run",
+  ]);
+  assert.equal(parsed.values.get("--backend"), "anima3.8b-q35");
+  assert.equal(parsed.values.get("--sampler"), "dpmpp_2m");
+  assert.equal(parsed.values.get("--scheduler"), "karras");
+});
+
+test("anima3.8b-q35 builds valid graph, patches seeds 11/27/213, reads inputs.prompt, and applies overrides", () => {
+  const prompts = loadPrompts(PROMPT_ROOT, AGENTS_ROOT);
+  const resolved = resolveDrawRequest(
+    {
+      prompt: "1girl, solo, standing, smile, blue sky, white shirt, looking at viewer, soft sunlight, clouds, breeze, clean lines",
+      description: "A cheerful anime girl standing outdoors under a bright blue sky with soft clouds.",
+      ratio: "3:4",
+      character: "elysia",
+      clothes: false,
+      shoes: false,
+    },
+    {
+      messages: prompts.messages,
+      drawBackend: () => "anima3.8b-q35",
+      drawBackends: DRAW_BACKENDS,
+      animaOnly: true,
+      allowRef: false,
+    },
+  );
+  assert.equal(resolved.backend.id, "anima3.8b-q35");
+
+  const built = buildGraphWithProfile(resolved, {
+    qualityPrefix: "eval_custom_prefix",
+    negativeBaseline: "eval_custom_neg",
+  });
+  applyExperimentalGraphTransforms(built.graph, resolved, {
+    roleFront: false,
+    facePromptMode: "default",
+    hadesPreset: "default",
+    sampler: "euler_ancestral",
+    scheduler: "normal",
+    prefixOverride: "eval_custom_prefix",
+  });
+  const patched = postPatchSeeds(built.graph, 1006, resolved.mode);
+  assert.deepEqual(patched.patches, { "11": 1006, "27": 101006, "213": 201006 });
+  assert.equal(built.graph["11"]?.inputs.seed, 1006);
+  assert.equal(built.graph["27"]?.inputs.seed, 101006);
+  assert.equal(built.graph["213"]?.inputs.seed, 201006);
+  assert.equal(built.graph["11"]?.inputs.sampler_name, "euler_ancestral");
+  assert.equal(built.graph["27"]?.inputs.sampler_name, "euler_ancestral");
+  assert.equal(built.graph["11"]?.inputs.scheduler, "normal");
+  assert.equal(built.graph["27"]?.inputs.scheduler, "normal");
+
+  const compiled = readCompiledPrompts(built.graph);
+  assert.equal(built.graph["7"]?.class_type, "AnimaQ35V3Prompt");
+  assert.equal(compiled.positive, built.graph["7"]?.inputs.prompt);
+  assert.equal(compiled.negative, "eval_custom_neg");
+  assert.match(compiled.positive, /^eval_custom_prefix,/);
+  assert.match(compiled.positive, /Description: A cheerful anime girl/);
+  // role.inject must stay before ", Description: "
+  const rolePos = compiled.positive.toLowerCase().indexOf("elysia");
+  const descPos = compiled.positive.indexOf("Description:");
+  assert.ok(rolePos >= 0 && descPos > rolePos, `expected role before Description in: ${compiled.positive}`);
+
+  // F-8214fb8bab53: styleSuffix / --suffix-override must be rejected on Q35 (leaks past Description:)
+  assert.throws(
+    () => buildGraphWithProfile(resolved, { styleSuffix: "eval_custom_suffix" }),
+    /styleSuffix is not supported on anima3\.8b-q35/,
+  );
+});
+
+test("computeLintReport applies anima3.8b-q35 prose budgets and enforces no_quality_spam", () => {
+  const longDesc = Array.from({ length: 180 }, (_, i) => `word${i}`).join(" ");
+  const longCompiled = Array.from({ length: 300 }, (_, i) => `tok${i}`).join(" ");
+  const reportQ35 = computeLintReport({
+    benchCase: {
+      id: "C01",
+      mode: "single",
+      userText: "test",
+      expectedRatio: "3:4",
+      expectedPeople: "single",
+      seeds: [1001],
+    },
+    args: {
+      prompt: "anime, masterpiece, best quality, absurdres, score_7, 1girl, solo, smile, sky, sunlight, wind, clean lines",
+      description: longDesc,
+      ratio: "3:4",
+    },
+    actualRatio: "3:4",
+    actualGraphMode: "single",
+    roleInject: "",
+    compiledPositive: `1girl, solo, ${longCompiled}`,
+    retries: 0,
+    backendId: "anima3.8b-q35",
+  });
+  assert.equal(reportQ35.items.find((i) => i.name === "no_quality_spam")?.pass, false);
+  assert.equal(reportQ35.items.find((i) => i.name === "description_word_budget")?.pass, true);
+  assert.equal(reportQ35.items.find((i) => i.name === "total_word_budget")?.pass, true);
+
+  const reportV8 = computeLintReport({
+    benchCase: {
+      id: "C01",
+      mode: "single",
+      userText: "test",
+      expectedRatio: "3:4",
+      expectedPeople: "single",
+      seeds: [1001],
+    },
+    args: {
+      prompt: "anime, masterpiece, best quality, absurdres, score_7, 1girl, solo, smile, sky, sunlight, wind, clean lines",
+      description: longDesc,
+      ratio: "3:4",
+    },
+    actualRatio: "3:4",
+    actualGraphMode: "single",
+    roleInject: "",
+    compiledPositive: `1girl, solo, ${longCompiled}`,
+    retries: 0,
+    backendId: "anima3.8b",
+  });
+  assert.equal(reportV8.items.find((i) => i.name === "no_quality_spam")?.pass, false);
+  assert.equal(reportV8.items.find((i) => i.name === "description_word_budget")?.pass, false);
+  assert.equal(reportV8.items.find((i) => i.name === "total_word_budget")?.pass, false);
+});
+
+test("cmdRun rejects unknown --backend and supports --backend anima3.8b-q35 --dry-run", () => {
+  const badProc = spawnSync(
+    process.execPath,
+    [EVAL_SCRIPT, "run", "--arm", "bad", "--backend", "no-such-backend", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(badProc.status, 0);
+  assert.match(badProc.stderr, /unknown --backend/);
+
+  const okProc = spawnSync(
+    process.execPath,
+    [EVAL_SCRIPT, "run", "--arm", "q35-dry", "--backend", "anima3.8b-q35", "--suite", "dev", "--cases", "C01,C04,C06,C07", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.equal(okProc.status, 0, okProc.stderr);
+  assert.match(okProc.stdout, /backend=anima3\.8b-q35/);
+  assert.match(okProc.stdout, /"11":1001,"27":101001,"213":201001/);
+  assert.match(okProc.stdout, /completed 4 cases/);
+});
+
+test("applyExperimentalGraphTransforms handles FaceDetailer node 212 consistently across Q35 and V8", () => {
+  const prompts = loadPrompts(PROMPT_ROOT, AGENTS_ROOT);
+  const resolvedQ35 = resolveDrawRequest(
+    {
+      prompt: "1girl, solo, smile, cafe",
+      description: "A girl smiles in a cafe.",
+      ratio: "3:4",
+    },
+    {
+      messages: prompts.messages,
+      drawBackend: () => "anima3.8b-q35",
+      drawBackends: DRAW_BACKENDS,
+      animaOnly: true,
+      allowRef: false,
+    },
+  );
+  assert.equal(resolvedQ35.backend.id, "anima3.8b-q35");
+  const gFull = buildDrawGraph(resolvedQ35).graph;
+  applyExperimentalGraphTransforms(gFull, resolvedQ35, { roleFront: false, facePromptMode: "detailed-full", hadesPreset: "default" });
+  assert.equal(gFull["212"]?.class_type, "AnimaQ35V3Prompt");
+  assert.deepEqual(gFull["213"]?.inputs.positive, ["212", 0]);
+  assert.equal(gFull["212"]?.inputs.prompt, `detailed eyes, detailed face, ${String(gFull["7"]?.inputs.prompt)}`);
+
+  const gHead = buildDrawGraph(resolvedQ35).graph;
+  applyExperimentalGraphTransforms(gHead, resolvedQ35, { roleFront: false, facePromptMode: "head-only", hadesPreset: "default" });
+  assert.equal(gHead["212"]?.class_type, "AnimaQ35V3Prompt");
+  assert.deepEqual(gHead["213"]?.inputs.positive, ["212", 0]);
+  assert.equal(gHead["212"]?.inputs.prompt, "detailed eyes, detailed face, smile");
+
+  const resolvedV8 = resolveDrawRequest(
+    {
+      prompt: "1girl, solo, smile, cafe",
+      description: "A girl smiles in a cafe.",
+      ratio: "3:4",
+    },
+    {
+      messages: prompts.messages,
+      drawBackend: () => "anima3.8b",
+      drawBackends: DRAW_BACKENDS,
+      animaOnly: true,
+      allowRef: false,
+    },
+  );
+  assert.equal(resolvedV8.backend.id, "anima3.8b");
+  const v8Full = buildDrawGraph(resolvedV8).graph;
+  applyExperimentalGraphTransforms(v8Full, resolvedV8, { roleFront: false, facePromptMode: "detailed-full", hadesPreset: "default" });
+  assert.equal(v8Full["212"]?.class_type, "CLIPTextEncode");
+  assert.equal(v8Full["212"]?.inputs.text, `detailed eyes, detailed face, ${String(v8Full["7"]?.inputs.text)}`);
+
+  const v8Head = buildDrawGraph(resolvedV8).graph;
+  applyExperimentalGraphTransforms(v8Head, resolvedV8, { roleFront: false, facePromptMode: "head-only", hadesPreset: "default" });
+  assert.equal(v8Head["212"]?.class_type, "CLIPTextEncode");
+  assert.equal(v8Head["212"]?.inputs.text, "detailed eyes, detailed face, smile");
+});
+
+// ---------------------------------------------------------------------------
+// 14. Stage 3 review regressions (F-2b3f01d75fc7, F-2111b58de7e5, F-5c85a2113ecd,
+//     F-4583ec1bf147, F-8214fb8bab53, F-5d41d59a3021, F-da7ba806f401)
+// ---------------------------------------------------------------------------
+test("unsupportedCaseReason and cmdRun skip chat/multi/style cases on anima3.8b-q35 without falling back to V8", () => {
+  const q35 = DRAW_BACKENDS.get("anima3.8b-q35")!;
+  const v8 = DRAW_BACKENDS.get("anima3.8b")!;
+  const chatCase = { id: "C12", mode: "chat" as const, userText: "x", expectedRatio: "3:4" as const, expectedPeople: "single" as const, seeds: [1] };
+  const multiCase = { id: "H02", mode: "single" as const, expectedGraphMode: "multi" as const, userText: "x", expectedRatio: "16:9" as const, expectedPeople: "multi" as const, seeds: [2] };
+  const styleCase = { id: "H04", mode: "single" as const, expectedStyle: "hsr", userText: "x", expectedRatio: "3:4" as const, expectedPeople: "single" as const, seeds: [3] };
+
+  assert.match(unsupportedCaseReason(chatCase, q35) ?? "", /chat/);
+  assert.match(unsupportedCaseReason(multiCase, q35) ?? "", /multi/);
+  assert.match(unsupportedCaseReason(styleCase, q35) ?? "", /hsr/);
+  assert.equal(unsupportedCaseReason(chatCase, v8), undefined);
+  assert.equal(unsupportedCaseReason(multiCase, v8), undefined);
+  assert.equal(unsupportedCaseReason(styleCase, v8), undefined);
+
+  const devDry = spawnSync(
+    process.execPath,
+    [EVAL_SCRIPT, "run", "--arm", "q35-dev-dry", "--backend", "anima3.8b-q35", "--suite", "dev", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.equal(devDry.status, 0, devDry.stderr);
+  assert.match(devDry.stdout, /\[dry-run:skip\] C12 unsupported on backend=anima3\.8b-q35/);
+  assert.doesNotMatch(devDry.stdout, /\[dry-run\] C12 .*backend=anima3\.8b\b(?!-q35)/);
+  assert.match(devDry.stdout, /completed 11 cases × 1 seed\(s\) \(1 skipped\)/);
+
+  const heldoutDry = spawnSync(
+    process.execPath,
+    [EVAL_SCRIPT, "run", "--arm", "q35-ho-dry", "--backend", "anima3.8b-q35", "--suite", "heldout", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.equal(heldoutDry.status, 0, heldoutDry.stderr);
+  assert.match(heldoutDry.stdout, /\[dry-run:skip\] H02 unsupported on backend=anima3\.8b-q35/);
+  assert.match(heldoutDry.stdout, /\[dry-run:skip\] H04 unsupported on backend=anima3\.8b-q35/);
+  assert.match(heldoutDry.stdout, /\[dry-run:skip\] H06 unsupported on backend=anima3\.8b-q35/);
+  assert.match(heldoutDry.stdout, /completed 3 cases × 1 seed\(s\) \(3 skipped\)/);
+
+  const dir = makeTempDir("anima-eval-skip-chat-");
+  try {
+    const outDir = join(dir, "out");
+    const realSkip = spawnSync(
+      process.execPath,
+      [EVAL_SCRIPT, "run", "--arm", "q35-c12", "--backend", "anima3.8b-q35", "--suite", "dev", "--cases", "C12", "--llm-only", "--out", outDir],
+      { encoding: "utf8" },
+    );
+    assert.equal(realSkip.status, 0, realSkip.stderr);
+    assert.match(realSkip.stdout, /\[skip:q35-c12\] C12 unsupported on backend=anima3\.8b-q35/);
+    const results = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8"));
+    assert.equal(results.records.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cmdRun rejects --role-front and --suffix-override on anima3.8b-q35, and applyExperimentalGraphTransforms guards roleFront on non-V8", () => {
+  const roleProc = spawnSync(
+    process.execPath,
+    [EVAL_SCRIPT, "run", "--arm", "rf", "--backend", "anima3.8b-q35", "--role-front", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(roleProc.status, 0);
+  assert.match(roleProc.stderr, /--role-front is only supported on --backend anima3\.8b/);
+
+  const sufProc = spawnSync(
+    process.execPath,
+    [EVAL_SCRIPT, "run", "--arm", "sf", "--backend", "anima3.8b-q35", "--suffix-override", "anime style", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(sufProc.status, 0);
+  assert.match(sufProc.stderr, /--suffix-override is not supported on --backend anima3\.8b-q35/);
+
+  const prompts = loadPrompts(PROMPT_ROOT, AGENTS_ROOT);
+  const resolvedQ35 = resolveDrawRequest(
+    {
+      prompt: "1girl, solo, smile",
+      description: "A smiling girl.",
+      character: "elysia",
+      ratio: "3:4",
+    },
+    {
+      messages: prompts.messages,
+      drawBackend: () => "anima3.8b-q35",
+      drawBackends: DRAW_BACKENDS,
+      animaOnly: true,
+      allowRef: false,
+    },
+  );
+  const g = buildDrawGraph(resolvedQ35).graph;
+  const before7 = g["7"]!.inputs.prompt;
+  g["25"] = { class_type: "AnimaQ35V3Prompt", inputs: { prompt: "fake-25" } };
+  applyExperimentalGraphTransforms(g, resolvedQ35, {
+    roleFront: true,
+    facePromptMode: "default",
+    hadesPreset: "default",
+  });
+  assert.equal(g["7"]!.inputs.prompt, before7);
+  assert.equal(g["25"]!.inputs.prompt, "fake-25");
+});
+
+test("applyExperimentalGraphTransforms patches --sampler and --scheduler on RSMultiCharacterSampler node 11", () => {
+  const multiGraph: Graph = {
+    "11": { class_type: "RSMultiCharacterSampler", inputs: { cfg: 4.5, sampler_name: "euler", scheduler: "simple" } },
+    "27": { class_type: "KSampler", inputs: { cfg: 4.2, sampler_name: "euler", scheduler: "simple" } },
+  };
+  const dummyResolved = { mode: "multi", positive: "2girls" } as ResolvedDrawRequest;
+  applyExperimentalGraphTransforms(multiGraph, dummyResolved, {
+    roleFront: false,
+    facePromptMode: "default",
+    hadesPreset: "default",
+    sampler: "dpmpp_2m",
+    scheduler: "karras",
+  });
+  assert.equal(multiGraph["11"]!.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(multiGraph["11"]!.inputs.scheduler, "karras");
+  assert.equal(multiGraph["27"]!.inputs.sampler_name, "dpmpp_2m");
+  assert.equal(multiGraph["27"]!.inputs.scheduler, "karras");
+});
+
+test("cmdRun rejects non-anima loraFamily backends and strips replayed args.model so --backend is locked", () => {
+  for (const bad of ["krea2", "anima3.8b-wan"]) {
+    const proc = spawnSync(
+      process.execPath,
+      [EVAL_SCRIPT, "run", "--arm", "bad-fam", "--backend", bad, "--dry-run"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(proc.status, 0, bad);
+    assert.match(proc.stderr, /loraFamily=/);
+  }
+
+  const dir = makeTempDir("anima-eval-lock-backend-");
+  try {
+    const replayDir = join(dir, "src");
+    const outDir = join(dir, "out");
+    mkdirSync(replayDir, { recursive: true });
+    writeFileSync(
+      join(replayDir, "results.json"),
+      JSON.stringify({
+        arm: "src",
+        suite: "dev",
+        timestamp: new Date().toISOString(),
+        config: {},
+        aggregate: {},
+        records: [
+          {
+            caseId: "C01",
+            seed: 1001,
+            args: {
+              prompt: "1girl, solo, smile, desk, sunset, window, warm light, classroom, uniform, gentle breeze",
+              description: "A girl sits by the sunset classroom window smiling warmly.",
+              ratio: "3:4",
+              model: "DeltaMix 3.8B V8",
+            },
+            argsJson: "{}",
+          },
+        ],
+      }),
+    );
+    const proc = spawnSync(
+      process.execPath,
+      [EVAL_SCRIPT, "run", "--arm", "locked-q35", "--backend", "anima3.8b-q35", "--suite", "dev", "--cases", "C01", "--replay-prompts-from", replayDir, "--llm-only", "--out", outDir],
+      { encoding: "utf8" },
+    );
+    assert.equal(proc.status, 0, proc.stderr);
+    const results = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8"));
+    assert.equal(results.records.length, 1);
+    assert.equal(results.records[0].error, undefined);
+    assert.equal(results.records[0].resolvedSummary.backendId, "anima3.8b-q35");
+    assert.equal(results.records[0].args.model, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("usage help lists all three --face-prompt-mode options", () => {
+  const proc = spawnSync(process.execPath, [EVAL_SCRIPT, "--help"], { encoding: "utf8" });
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.match(proc.stdout, /--face-prompt-mode default\|head-only\|detailed-full/);
 });
 

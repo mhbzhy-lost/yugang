@@ -29,8 +29,8 @@ import {
   stripRoleSubjectTags,
 } from "../../src/tools/draw/backends/anima-primitives.ts";
 import { ANIMA38B_DEFAULT_STYLE_SUFFIX, anima38bBackend } from "../../src/tools/draw/backends/anima3.8b/index.ts";
-import { DRAW_BACKENDS } from "../../src/tools/draw/backends/registry.ts";
-import type { DrawBuiltGraph, DrawPromptProfile, DrawRatio } from "../../src/tools/draw/backends/types.ts";
+import { DRAW_BACKENDS, getDrawBackend } from "../../src/tools/draw/backends/registry.ts";
+import type { DrawBackend, DrawBuiltGraph, DrawPromptProfile, DrawRatio } from "../../src/tools/draw/backends/types.ts";
 import { execGraph, type Graph } from "../../src/tools/draw/engine.ts";
 import {
   LocalDrawSessionStore,
@@ -41,7 +41,9 @@ import {
 import {
   assembleDrawPrompt,
   buildDrawGraph,
+  resolveDescriptionSlots,
   resolveDrawRequest,
+  usesDescriptionSeparator,
   type DrawArgs,
   type ResolvedDrawRequest,
 } from "../../src/tools/draw/prepare.ts";
@@ -52,7 +54,7 @@ import {
 
 type SuiteName = "dev" | "heldout";
 type ReasoningEffortOpt = "default" | "none" | "low" | "medium" | "high" | "xhigh";
-type FacePromptMode = "default" | "head-only";
+type FacePromptMode = "default" | "head-only" | "detailed-full";
 type HadesPreset = "default" | "anti-burn" | "high-adherence";
 
 interface BenchmarkCase {
@@ -339,6 +341,7 @@ const SUBCOMMAND_FLAG_SPECS: Readonly<Record<string, SubcommandFlagSpec>> = {
   run: {
     valueFlags: new Set([
       "--arm",
+      "--backend",
       "--suite",
       "--cases",
       "--seeds",
@@ -356,6 +359,8 @@ const SUBCOMMAND_FLAG_SPECS: Readonly<Record<string, SubcommandFlagSpec>> = {
       "--suffix-override",
       "--prefix-override",
       "--cfg",
+      "--sampler",
+      "--scheduler",
       "--chat-deadline",
       "--replay-prompts-from",
     ]),
@@ -895,6 +900,21 @@ export function extractHeadExprFromPrompt(rawPrompt: string, existingHead: strin
   return escapeInjected(normalizeTagForm(kept.join(", ")));
 }
 
+function readPromptNodeText(node: Graph[string] | undefined): string | undefined {
+  if (!node) return undefined;
+  if (typeof node.inputs.text === "string") return node.inputs.text;
+  if (typeof node.inputs.prompt === "string") return node.inputs.prompt;
+  return undefined;
+}
+
+function writePromptNodeText(node: Graph[string], value: string): void {
+  if (node.class_type === "AnimaQ35V3Prompt" || (node.inputs.text === undefined && node.inputs.prompt !== undefined)) {
+    node.inputs.prompt = value;
+  } else {
+    node.inputs.text = value;
+  }
+}
+
 export function applyExperimentalGraphTransforms(
   graph: Graph,
   resolved: ResolvedDrawRequest,
@@ -903,14 +923,17 @@ export function applyExperimentalGraphTransforms(
     facePromptMode: FacePromptMode;
     hadesPreset: HadesPreset;
     cfg?: number;
+    sampler?: string;
+    scheduler?: string;
     prefixOverride?: string;
     suffixOverride?: string;
     pos?: string;
   },
 ): void {
-  // 1. --role-front (single / single-hd non-multi-subject only)
+  // 1. --role-front (anima3.8b V8 single / single-hd non-multi-subject only; requires node 25)
   if (
     opts.roleFront &&
+    resolved.backend?.id === "anima3.8b" &&
     resolved.mode === "single" &&
     resolved.role?.inject &&
     graph["7"] &&
@@ -934,13 +957,13 @@ export function applyExperimentalGraphTransforms(
       // Build from canonical suffix so we don't duplicate static prefix/suffix
       const baselineTemplate = `{{PROMPT}}, ${ANIMA38B_DEFAULT_STYLE_SUFFIX}`;
       const positive = renderPromptTemplate(baselineTemplate, [frontBody], tplOpts);
-      graph["7"].inputs.text = positive;
-      graph["25"].inputs.text = positive;
+      writePromptNodeText(graph["7"], positive);
+      writePromptNodeText(graph["25"], positive);
     }
   }
 
-  // 2. --face-prompt-mode head-only (single / single-hd node 212)
-  if (opts.facePromptMode === "head-only" && graph["212"]) {
+  // 2. --face-prompt-mode head-only | detailed-full (single / single-hd node 212, or synthesized for Q35 FaceDetailer 213)
+  if (opts.facePromptMode !== "default") {
     const headBase = opts.prefixOverride !== undefined
       ? joinPromptSegments([opts.prefixOverride, "detailed eyes, detailed face"])
       : "detailed eyes, detailed face";
@@ -948,10 +971,33 @@ export function applyExperimentalGraphTransforms(
     const headRole = !isMulti && resolved.role?.inject
       ? filterRoleInjectForHeadOnly(resolved.role.inject)
       : "";
-    const headExpr = !isMulti
+    const headExpr = opts.facePromptMode === "head-only" && !isMulti
       ? extractHeadExprFromPrompt(resolved.positive, headRole)
       : "";
-    graph["212"].inputs.text = joinPromptSegments([headBase, headRole, headExpr]);
+    if (graph["212"]) {
+      if (opts.facePromptMode === "head-only") {
+        writePromptNodeText(graph["212"], joinPromptSegments([headBase, headRole, headExpr]));
+      } else {
+        const src7Text = graph["7"] ? readPromptNodeText(graph["7"]) : readPromptNodeText(graph["212"]);
+        writePromptNodeText(graph["212"], joinPromptSegments(["detailed eyes, detailed face", src7Text]));
+      }
+    } else if (
+      graph["213"]?.class_type === "FaceDetailer" &&
+      graph["7"]?.class_type === "AnimaQ35V3Prompt"
+    ) {
+      const src7 = graph["7"];
+      const q35FacePrompt = opts.facePromptMode === "detailed-full"
+        ? joinPromptSegments(["detailed eyes, detailed face", readPromptNodeText(src7)])
+        : joinPromptSegments([headBase, headRole, headExpr]);
+      graph["212"] = {
+        class_type: src7.class_type,
+        inputs: {
+          ...src7.inputs,
+          prompt: q35FacePrompt,
+        },
+      };
+      graph["213"].inputs.positive = ["212", 0];
+    }
   }
 
   // 3. --hades-preset
@@ -962,11 +1008,22 @@ export function applyExperimentalGraphTransforms(
     graph["101"].inputs.nag_tau = preset.nag_tau;
   }
 
+  const isCfgSampler = (ct: unknown): boolean => ct === "KSampler" || ct === "RSMultiCharacterSampler";
+
   // 4. --cfg
   if (opts.cfg !== undefined) {
-    const isCfgSampler = (ct: unknown): boolean => ct === "KSampler" || ct === "RSMultiCharacterSampler";
     if (isCfgSampler(graph["11"]?.class_type)) graph["11"]!.inputs.cfg = opts.cfg;
     if (isCfgSampler(graph["7"]?.class_type)) graph["7"]!.inputs.cfg = opts.cfg;
+  }
+
+  // 5. --sampler / --scheduler on primary Stage 1 (11 or 7) and Stage 2a (27 or 72) samplers
+  if (opts.sampler !== undefined || opts.scheduler !== undefined) {
+    for (const id of ["11", "7", "27", "72"]) {
+      const node = graph[id];
+      if (!isCfgSampler(node?.class_type)) continue;
+      if (opts.sampler !== undefined) node.inputs.sampler_name = opts.sampler;
+      if (opts.scheduler !== undefined) node.inputs.scheduler = opts.scheduler;
+    }
   }
 }
 
@@ -974,7 +1031,8 @@ export function applyExperimentalGraphTransforms(
  * 确定性 sampler seed post-patch（Carbon C1）：不重叠偏移覆盖全阶段节点。
  * - single / single-hd: "11"=seed, "27"=seed+100_000, "213"=seed+200_000
  * - multi / multi-fast / multi-hd: "11"=seed, "27"=seed+100_000
- * - single-fast: "7"=seed, "72"=seed+100_000
+ * - single-fast (Q35): "11"=seed, "27"=seed+100_000
+ * - single-fast (V8): "7"=seed, "72"=seed+100_000
  * - single-chat: "7"=seed
  */
 export function postPatchSeeds(graph: Graph, seed: number, mode: string): PatchedSeeds {
@@ -1006,6 +1064,11 @@ export function postPatchSeeds(graph: Graph, seed: number, mode: string): Patche
     }
     graph["72"].inputs.seed = seed + 100_000;
     patches["72"] = seed + 100_000;
+  } else if (graph["11"]?.class_type === "KSampler" && graph["27"]?.class_type === "KSampler") {
+    graph["11"].inputs.seed = seed;
+    patches["11"] = seed;
+    graph["27"].inputs.seed = seed + 100_000;
+    patches["27"] = seed + 100_000;
   } else if (graph["7"]?.class_type === "KSampler") {
     graph["7"].inputs.seed = seed;
     patches["7"] = seed;
@@ -1013,20 +1076,21 @@ export function postPatchSeeds(graph: Graph, seed: number, mode: string): Patche
   return { mode, patches };
 }
 
-function readCompiledPrompts(graph: Graph): { positive: string; negative: string; facePrompt?: string } {
+export function readCompiledPrompts(graph: Graph): { positive: string; negative: string; facePrompt?: string } {
   if (graph["301"]) {
-    const pos = typeof graph["25"]?.inputs.text === "string" ? graph["25"].inputs.text : String(graph["11"]?.inputs.prompt ?? "");
-    const neg = typeof graph["26"]?.inputs.text === "string" ? graph["26"].inputs.text : String(graph["11"]?.inputs.negative_prompt ?? "");
+    const pos = readPromptNodeText(graph["25"]) ?? String(graph["11"]?.inputs.prompt ?? "");
+    const neg = readPromptNodeText(graph["26"]) ?? String(graph["11"]?.inputs.negative_prompt ?? "");
     return { positive: pos, negative: neg };
   }
-  if (graph["7"]?.class_type === "CLIPTextEncode") {
-    const pos = String(graph["7"].inputs.text ?? "");
-    const neg = String(graph["8"]?.inputs.text ?? "");
-    const facePrompt = typeof graph["212"]?.inputs.text === "string" ? graph["212"].inputs.text : undefined;
+  const isTextNode = (ct: unknown): boolean => ct === "CLIPTextEncode" || ct === "AnimaQ35V3Prompt";
+  if (isTextNode(graph["7"]?.class_type)) {
+    const pos = readPromptNodeText(graph["7"]) ?? "";
+    const neg = readPromptNodeText(graph["8"]) ?? "";
+    const facePrompt = readPromptNodeText(graph["212"]);
     return { positive: pos, negative: neg, ...(facePrompt !== undefined ? { facePrompt } : {}) };
   }
-  if (graph["4"]?.class_type === "CLIPTextEncode") {
-    return { positive: String(graph["4"].inputs.text ?? ""), negative: String(graph["5"]?.inputs.text ?? "") };
+  if (isTextNode(graph["4"]?.class_type)) {
+    return { positive: readPromptNodeText(graph["4"]) ?? "", negative: readPromptNodeText(graph["5"]) ?? "" };
   }
   return { positive: "", negative: "" };
 }
@@ -1049,8 +1113,10 @@ export function computeLintReport(params: {
   roleInject: string;
   compiledPositive: string;
   retries: number;
+  backendId?: string;
 }): LintReport {
   const { benchCase, args, actualRatio, actualGraphMode, roleInject, compiledPositive, retries } = params;
+  const isQ35 = params.backendId === "anima3.8b-q35";
   const items: LintItem[] = [];
   const add = (name: string, pass: boolean, penalty: number, detail: string) => {
     items.push({ name, pass, penalty, detail });
@@ -1149,7 +1215,7 @@ export function computeLintReport(params: {
     }
   }
 
-  // 10. Duplicate workflow quality suffix spam
+  // 10. Duplicate workflow quality prefix/suffix spam (both V8 and Q35 templates inject quality tags)
   const spamMatch = QUALITY_SPAM_RE.exec(allRaw);
   add("no_quality_spam", !spamMatch, 6, spamMatch ? `found "${spamMatch[0]}"` : "clean");
 
@@ -1197,10 +1263,14 @@ export function computeLintReport(params: {
       ? `combinedPromptWords=${effectivePromptWords} (top=${promptWords}, chars=${charDescWords}, target 12-120)`
       : `promptWords=${promptWords} (target 12-55)`,
   );
-  const descBudgetOk = descriptionWords <= 95;
-  add("description_word_budget", descBudgetOk, 5, `descriptionWords=${descriptionWords} (target 0-95)`);
-  const totalBudgetOk = totalCompiledWords <= 240;
-  add("total_word_budget", totalBudgetOk, 6, `totalCompiledWords=${totalCompiledWords} (target <=240)`);
+  // 14. Word budgets: prompt 12–55 words (RS multi: combined top + characters[].description 12–120),
+  // description 0–95 (Q35: 0–260), total compiled <= 240 (Q35: <= 360)
+  const descMax = isQ35 ? 260 : 95;
+  const totalMax = isQ35 ? 360 : 240;
+  const descBudgetOk = descriptionWords <= descMax;
+  add("description_word_budget", descBudgetOk, 5, `descriptionWords=${descriptionWords} (target 0-${descMax})`);
+  const totalBudgetOk = totalCompiledWords <= totalMax;
+  add("total_word_budget", totalBudgetOk, 6, `totalCompiledWords=${totalCompiledWords} (target <=${totalMax})`);
 
   const deduction = items.reduce((sum, item) => (item.pass ? sum : sum + item.penalty), 0);
   const score = Math.max(0, Math.min(100, 100 - deduction));
@@ -1435,10 +1505,89 @@ function renderRunSummaryMd(results: ArmResultsFile, vlm?: VlmScoresFile): strin
 // Subcommand: run
 // ---------------------------------------------------------------------------
 
+export function unsupportedCaseReason(benchCase: BenchmarkCase, backend: DrawBackend): string | undefined {
+  if (benchCase.mode === "chat" && !backend.capabilities.modes.chat) {
+    return 'mode="chat" not supported';
+  }
+  if (benchCase.expectedGraphMode && !backend.capabilities.modes[benchCase.expectedGraphMode]) {
+    return `mode="${benchCase.expectedGraphMode}" not supported`;
+  }
+  if (benchCase.expectedStyle !== undefined && !backend.capabilities.styleModes.includes("single")) {
+    return `style="${benchCase.expectedStyle}" not supported`;
+  }
+  return undefined;
+}
+
+function stripModelArg(args: DrawArgs): DrawArgs {
+  if (args.model === undefined) return args;
+  const next = { ...args };
+  delete next.model;
+  return next;
+}
+
+function assertResolvedBackend(resolved: ResolvedDrawRequest, expectedBackendId: string): void {
+  if (resolved.backend.id !== expectedBackendId) {
+    throw new Error(`resolved backend "${resolved.backend.id}" does not match --backend "${expectedBackendId}"`);
+  }
+}
+
+export function buildGraphWithProfile(resolved: ResolvedDrawRequest, promptProfile?: DrawPromptProfile): DrawBuiltGraph {
+  if (!promptProfile) return buildDrawGraph(resolved);
+  if (resolved.backend.id === "anima3.8b-q35" && promptProfile.styleSuffix?.trim()) {
+    throw new Error(
+      "--suffix-override / promptProfile.styleSuffix is not supported on anima3.8b-q35 (Q35 places Description: last, so styleSuffix leaks into the prose slot; use --prefix-override or --pos instead)",
+    );
+  }
+  const commonFields = {
+    mode: resolved.mode,
+    fast: resolved.isFast,
+    ...(resolved.layoutPrompt !== undefined ? { layoutPrompt: resolved.layoutPrompt } : {}),
+    width: resolved.width,
+    height: resolved.height,
+    hd: resolved.hd,
+    ...(resolved.resolvedModelFile ? { modelFile: resolved.resolvedModelFile } : {}),
+    ...(resolved.role ? { role: resolved.role } : {}),
+    ...(resolved.style ? { style: resolved.style } : {}),
+    ...(resolved.parts ? { parts: resolved.parts } : {}),
+    ...(resolved.layout !== undefined ? { layout: resolved.layout } : {}),
+    ...(resolved.framing !== undefined ? { framing: resolved.framing } : {}),
+    ...(resolved.spacing !== undefined ? { spacing: resolved.spacing } : {}),
+    ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
+    promptProfile,
+  };
+  if (usesDescriptionSeparator(resolved.backend.id)) {
+    const slots = resolveDescriptionSlots(resolved.positive, resolved.description);
+    return resolved.backend.buildGraph({
+      ...commonFields,
+      prompt: slots.tags,
+      ...(slots.description !== undefined ? { description: slots.description } : {}),
+    });
+  }
+  return resolved.backend.buildGraph({
+    ...commonFields,
+    prompt: assembleDrawPrompt(resolved.backend.id, resolved.positive, resolved.description),
+  });
+}
+
 async function cmdRun(argv: readonly string[]): Promise<void> {
   const parsedArgs = parseSubcommandArgs("run", argv);
   const { values, bools } = parsedArgs;
   const arm = values.get("--arm")!;
+  const backendId = values.get("--backend") ?? "anima3.8b";
+  const drawBackends = DRAW_BACKENDS;
+  const backend = getDrawBackend(backendId, drawBackends);
+  if (!backend) {
+    throw new Error(`unknown --backend: "${backendId}"`);
+  }
+  if (backend.loraFamily !== "anima") {
+    const animaIds = [...drawBackends.values()]
+      .filter((b) => b.loraFamily === "anima")
+      .map((b) => b.id)
+      .join(", ");
+    throw new Error(
+      `--backend "${backendId}" has loraFamily="${backend.loraFamily}" (animaOnly harness only supports: ${animaIds})`,
+    );
+  }
   const suiteRaw = values.get("--suite") ?? "dev";
   if (suiteRaw !== "dev" && suiteRaw !== "heldout") {
     throw new Error(`--suite must be "dev" or "heldout", got "${suiteRaw}"`);
@@ -1469,7 +1618,11 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
   const roleFront = bools.has("--role-front");
 
   const facePromptModeRaw = values.get("--face-prompt-mode") ?? "default";
-  if (facePromptModeRaw !== "default" && facePromptModeRaw !== "head-only") {
+  if (
+    facePromptModeRaw !== "default" &&
+    facePromptModeRaw !== "head-only" &&
+    facePromptModeRaw !== "detailed-full"
+  ) {
     throw new Error(`invalid --face-prompt-mode: ${facePromptModeRaw}`);
   }
   const facePromptMode: FacePromptMode = facePromptModeRaw;
@@ -1483,7 +1636,21 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
   const negOverride = values.get("--neg-override");
   const suffixOverride = values.get("--suffix-override");
   const prefixOverride = values.get("--prefix-override");
+  if (roleFront && backendId !== "anima3.8b") {
+    throw new Error(
+      `--role-front is only supported on --backend anima3.8b (backend "${backendId}" has no node 25 / uses Description: dual-slot ordering)`,
+    );
+  }
+  if (suffixOverride?.trim() && backendId === "anima3.8b-q35") {
+    throw new Error(
+      "--suffix-override is not supported on --backend anima3.8b-q35 (Q35 places Description: last, so styleSuffix leaks into the prose slot; use --prefix-override or --pos instead)",
+    );
+  }
   const cfg = getOptionalNumber(values, "--cfg");
+  const sampler = values.get("--sampler")?.trim() || undefined;
+  const scheduler = values.get("--scheduler")?.trim() || undefined;
+  if (values.has("--sampler") && !sampler) throw new Error('invalid empty flag --sampler');
+  if (values.has("--scheduler") && !scheduler) throw new Error('invalid empty flag --scheduler');
   const chatDeadlineOverride = getOptionalNumber(values, "--chat-deadline");
   const replayFromDir = values.get("--replay-prompts-from");
   const llmOnly = bools.has("--llm-only");
@@ -1491,7 +1658,6 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
 
   const cases = loadSuite(suite, caseFilter);
   const prompts = loadPromptsWithOverrides({ guideFile, systemFile, retryFile });
-  const drawBackends = DRAW_BACKENDS;
   const tagsCsvPath = join(DATA_HOME, "danbooru.csv");
   const tagsCsv = existsSync(tagsCsvPath) ? tagsCsvPath : undefined;
 
@@ -1517,8 +1683,19 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
 
   const tracker = createMetricsFetch({ reasoningEffort, temperature });
   const records: CaseRunRecord[] = [];
+  let dryRunSkipped = 0;
 
   for (const benchCase of cases) {
+    const unsupported = unsupportedCaseReason(benchCase, backend);
+    if (unsupported) {
+      if (dryRun) {
+        dryRunSkipped++;
+        console.log(`[dry-run:skip] ${benchCase.id} unsupported on backend=${backendId}: ${unsupported}`);
+      } else {
+        console.log(`[skip:${arm}] ${benchCase.id} unsupported on backend=${backendId}: ${unsupported}`);
+      }
+      continue;
+    }
     const seeds = benchCase.seeds.slice(0, seedCount);
     for (const seed of seeds) {
       if (dryRun) {
@@ -1548,13 +1725,14 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
                 ...(benchCase.expectedShoes !== undefined ? { shoes: benchCase.expectedShoes } : {}),
                 ...(benchCase.expectedStyle ? { style: benchCase.expectedStyle } : {}),
               };
-        const resolved = resolveDrawRequest(fakeArgs, {
+        const resolved = resolveDrawRequest(stripModelArg(fakeArgs), {
           messages: prompts.messages,
-          drawBackend: () => "anima3.8b",
+          drawBackend: () => backendId,
           drawBackends,
           animaOnly: true,
           allowRef: false,
         });
+        assertResolvedBackend(resolved, backendId);
         const built = benchCase.mode === "chat"
           ? anima38bBackend.buildGraph({
               mode: "chat",
@@ -1566,31 +1744,14 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
               ...(resolved.role ? { role: resolved.role } : {}),
               ...(promptProfile ? { promptProfile } : {}),
             })
-          : promptProfile
-            ? resolved.backend.buildGraph({
-                mode: resolved.mode,
-                fast: resolved.isFast,
-                prompt: assembleDrawPrompt(resolved.backend.id, resolved.positive, resolved.description),
-                ...(resolved.layoutPrompt !== undefined ? { layoutPrompt: resolved.layoutPrompt } : {}),
-                width: resolved.width,
-                height: resolved.height,
-                hd: resolved.hd,
-                ...(resolved.resolvedModelFile ? { modelFile: resolved.resolvedModelFile } : {}),
-                ...(resolved.role ? { role: resolved.role } : {}),
-                ...(resolved.style ? { style: resolved.style } : {}),
-                ...(resolved.parts ? { parts: resolved.parts } : {}),
-                ...(resolved.layout !== undefined ? { layout: resolved.layout } : {}),
-                ...(resolved.framing !== undefined ? { framing: resolved.framing } : {}),
-                ...(resolved.spacing !== undefined ? { spacing: resolved.spacing } : {}),
-                ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
-                promptProfile,
-              })
-            : buildDrawGraph(resolved);
+          : buildGraphWithProfile(resolved, promptProfile);
         applyExperimentalGraphTransforms(built.graph, resolved, {
           roleFront,
           facePromptMode,
           hadesPreset,
           cfg,
+          sampler,
+          scheduler,
           prefixOverride,
           suffixOverride,
         });
@@ -1604,8 +1765,9 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
           roleInject: resolved.role?.inject ?? "",
           compiledPositive: compiled.positive,
           retries: 0,
+          backendId: resolved.backend.id,
         });
-        console.log(`[dry-run] ${benchCase.id} s=${seed} mode=${benchCase.mode === "chat" ? "chat" : resolved.mode} seeds=${JSON.stringify(patchedSeeds.patches)} rolePct=${lint.roleTriggerRatio ?? "-"} lint=${lint.score}`);
+        console.log(`[dry-run] ${benchCase.id} s=${seed} backend=${resolved.backend.id} mode=${benchCase.mode === "chat" ? "chat" : resolved.mode} seeds=${JSON.stringify(patchedSeeds.patches)} rolePct=${lint.roleTriggerRatio ?? "-"} lint=${lint.score}`);
         continue;
       }
 
@@ -1638,20 +1800,24 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
           if (!replayed) {
             throw new Error(`no valid non-error replay record for ${benchCase.id}#${seed}`);
           }
-          args = replayed.args;
+          args = stripModelArg(replayed.args);
           argsJson = replayed.argsJson;
           turn1 = replayed.turn1;
           resolved = resolveDrawRequest(args, {
             messages: prompts.messages,
-            drawBackend: () => "anima3.8b",
+            drawBackend: () => backendId,
             drawBackends,
             animaOnly: true,
             allowRef: false,
           });
+          assertResolvedBackend(resolved, backendId);
           const argRatio = typeof args.ratio === "string" ? args.ratio.trim() : "";
-          actualRatio = Object.hasOwn(anima38bBackend.ratioSizes, argRatio) ? (argRatio as DrawRatio) : "3:4";
+          actualRatio = Object.hasOwn(resolved.backend.ratioSizes, argRatio) ? (argRatio as DrawRatio) : "3:4";
           actualGraphMode = benchCase.mode === "chat" ? "chat" : resolved.mode;
         } else if (benchCase.mode === "chat") {
+          if (!backend.capabilities.modes.chat) {
+            throw new Error(`mode="chat" is not supported on backend "${backendId}"`);
+          }
           tracker.reset();
           const t0 = performance.now();
           const chatRes = await planLocalChatDraw({
@@ -1692,12 +1858,13 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
             },
             {
               messages: prompts.messages,
-              drawBackend: () => "anima3.8b",
+              drawBackend: () => backendId,
               drawBackends,
               animaOnly: true,
               allowRef: false,
             },
           );
+          assertResolvedBackend(resolved, backendId);
           // Reuse exact chatRes.built only if no promptProfile override; else rebuild cleanly with promptProfile
           if (!promptProfile) {
             built = chatRes.built;
@@ -1715,7 +1882,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
             llmUrl: llmOrigin,
             prompts,
             ...(tagsCsv ? { tagsCsv } : {}),
-            drawBackend: () => "anima3.8b",
+            drawBackend: () => backendId,
             drawBackends,
             store,
             fetchImpl: tracker.fetchImpl,
@@ -1739,18 +1906,27 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
             llmUrl: llmOrigin,
             prompts,
             ...(tagsCsv ? { tagsCsv } : {}),
-            drawBackend: () => "anima3.8b",
+            drawBackend: () => backendId,
             drawBackends,
             store,
             fetchImpl: tracker.fetchImpl,
             ...(reasoningEffort !== "default" ? { reasoningEffort } : {}),
           });
           llmMetrics = tracker.finish(performance.now() - t2Start);
-          args = res2.args;
+          args = stripModelArg(res2.args);
           argsJson = res2.argsJson;
-          resolved = res2.resolved;
+          resolved = res2.resolved.backend.id === backendId && res2.args.model === undefined
+            ? res2.resolved
+            : resolveDrawRequest(args, {
+                messages: prompts.messages,
+                drawBackend: () => backendId,
+                drawBackends,
+                animaOnly: true,
+                allowRef: false,
+              });
+          assertResolvedBackend(resolved, backendId);
           const argRatio = typeof args.ratio === "string" ? args.ratio.trim() : "";
-          actualRatio = Object.hasOwn(anima38bBackend.ratioSizes, argRatio) ? (argRatio as DrawRatio) : "3:4";
+          actualRatio = Object.hasOwn(resolved.backend.ratioSizes, argRatio) ? (argRatio as DrawRatio) : "3:4";
           actualGraphMode = resolved.mode;
         } else {
           const store = new LocalDrawSessionStore();
@@ -1763,24 +1939,36 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
             llmUrl: llmOrigin,
             prompts,
             ...(tagsCsv ? { tagsCsv } : {}),
-            drawBackend: () => "anima3.8b",
+            drawBackend: () => backendId,
             drawBackends,
             store,
             fetchImpl: tracker.fetchImpl,
             ...(reasoningEffort !== "default" ? { reasoningEffort } : {}),
           });
           llmMetrics = tracker.finish(performance.now() - t0);
-          args = planned.args;
+          args = stripModelArg(planned.args);
           argsJson = planned.argsJson;
-          resolved = planned.resolved;
+          resolved = planned.resolved.backend.id === backendId && planned.args.model === undefined
+            ? planned.resolved
+            : resolveDrawRequest(args, {
+                messages: prompts.messages,
+                drawBackend: () => backendId,
+                drawBackends,
+                animaOnly: true,
+                allowRef: false,
+              });
+          assertResolvedBackend(resolved, backendId);
           const argRatio = typeof args.ratio === "string" ? args.ratio.trim() : "";
-          actualRatio = Object.hasOwn(anima38bBackend.ratioSizes, argRatio) ? (argRatio as DrawRatio) : "3:4";
+          actualRatio = Object.hasOwn(resolved.backend.ratioSizes, argRatio) ? (argRatio as DrawRatio) : "3:4";
           actualGraphMode = resolved.mode;
         }
 
         // Build graph with promptProfile overrides if not already built
         if (!built && resolved) {
           if (actualGraphMode === "chat") {
+            if (!backend.capabilities.modes.chat) {
+              throw new Error(`mode="chat" is not supported on backend "${backendId}"`);
+            }
             const assembled = assembleDrawPrompt("anima3.8b", resolved.positive, resolved.description);
             built = anima38bBackend.buildGraph({
               mode: "chat",
@@ -1793,30 +1981,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
               ...(promptProfile ? { promptProfile } : {}),
             });
           } else {
-            // Re-build through backend directly when promptProfile is specified so overrides flow cleanly
-            if (promptProfile) {
-              const assembled = assembleDrawPrompt(resolved.backend.id, resolved.positive, resolved.description);
-              built = resolved.backend.buildGraph({
-                mode: resolved.mode,
-                fast: resolved.isFast,
-                prompt: assembled,
-                ...(resolved.layoutPrompt !== undefined ? { layoutPrompt: resolved.layoutPrompt } : {}),
-                width: resolved.width,
-                height: resolved.height,
-                hd: resolved.hd,
-                ...(resolved.resolvedModelFile ? { modelFile: resolved.resolvedModelFile } : {}),
-                ...(resolved.role ? { role: resolved.role } : {}),
-                ...(resolved.style ? { style: resolved.style } : {}),
-                ...(resolved.parts ? { parts: resolved.parts } : {}),
-                ...(resolved.layout !== undefined ? { layout: resolved.layout } : {}),
-                ...(resolved.framing !== undefined ? { framing: resolved.framing } : {}),
-                ...(resolved.spacing !== undefined ? { spacing: resolved.spacing } : {}),
-                ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
-                promptProfile,
-              });
-            } else {
-              built = buildDrawGraph(resolved);
-            }
+            built = buildGraphWithProfile(resolved, promptProfile);
           }
         }
 
@@ -1829,6 +1994,8 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
           facePromptMode,
           hadesPreset,
           cfg,
+          sampler,
+          scheduler,
           prefixOverride,
           suffixOverride,
         });
@@ -1843,6 +2010,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
           roleInject: resolved.role?.inject ?? "",
           compiledPositive: compiled.positive,
           retries: llmMetrics.retries,
+          backendId: resolved.backend.id,
         });
 
         const originalDeadline = built.deadline;
@@ -1863,7 +2031,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
             outputType: built.outputType,
             stageNodes: built.stageNodes,
             stageMap: built.stageMap,
-            extraModelFileFields: resolved.backend.extraModelFileFields,
+            extraModelFileFields: resolved.backend.extraModelFileFields ?? backend.extraModelFileFields,
             onSubmitted: () => {},
           });
           comfyMs = Math.round(performance.now() - c0);
@@ -1939,7 +2107,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
           args: args ?? { prompt: "" },
           argsJson,
           resolvedSummary: {
-            backendId: "anima3.8b",
+            backendId,
             mode: actualGraphMode,
             width: 0,
             height: 0,
@@ -1976,7 +2144,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
   }
 
   if (dryRun) {
-    console.log(`[dry-run] completed ${cases.length} cases × ${seedCount} seed(s)`);
+    console.log(`[dry-run] completed ${cases.length - dryRunSkipped} cases × ${seedCount} seed(s)${dryRunSkipped > 0 ? ` (${dryRunSkipped} skipped)` : ""}`);
     return;
   }
 
@@ -2001,6 +2169,7 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
     suite,
     timestamp: new Date().toISOString(),
     config: {
+      backendId,
       llmOrigin,
       comfyEndpoint,
       seedsPerCase: seedCount,
@@ -2016,6 +2185,8 @@ async function cmdRun(argv: readonly string[]): Promise<void> {
       suffixOverride: suffixOverride ?? null,
       prefixOverride: prefixOverride ?? null,
       cfg: cfg ?? null,
+      sampler: sampler ?? null,
+      scheduler: scheduler ?? null,
       chatDeadlineOverride: chatDeadlineOverride ?? null,
       replayFromDir: replayFromDir ?? null,
       llmOnly,
@@ -2895,13 +3066,13 @@ async function cmdBlindSingle(argv: readonly string[]): Promise<void> {
 
 function usage(): void {
   console.log(`Usage:
-  node scripts/experiments/anima38b-eval.ts run --arm <name> [--suite dev|heldout] [--cases C01,C02] [--seeds 1|2]
+  node scripts/experiments/anima38b-eval.ts run --arm <name> [--backend anima3.8b|anima3.8b-q35] [--suite dev|heldout] [--cases C01,C02] [--seeds 1|2]
     [--llm-url http://127.0.0.1:8895] [--comfy-url http://127.0.0.1:8188/] [--out <dir>]
     [--guide-file <path>] [--system-file <path>] [--retry-file <path>]
     [--reasoning-effort default|none|low|medium|high|xhigh] [--temperature <num>]
-    [--role-front] [--face-prompt-mode default|head-only]
+    [--role-front] [--face-prompt-mode default|head-only|detailed-full]
     [--neg-override <str>] [--suffix-override <str>] [--prefix-override <str>]
-    [--hades-preset default|anti-burn|high-adherence] [--cfg <num>] [--chat-deadline <ms>]
+    [--hades-preset default|anti-burn|high-adherence] [--cfg <num>] [--sampler <name>] [--scheduler <name>] [--chat-deadline <ms>]
     [--replay-prompts-from <armDir>] [--llm-only] [--dry-run]
 
   node scripts/experiments/anima38b-eval.ts score --dir <armDir> [--llm-url http://127.0.0.1:8895]
