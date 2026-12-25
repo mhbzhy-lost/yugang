@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import {
   BROWSER_IDLE_TIMEOUT_MS,
   BROWSER_MAX_CAPTURE_BYTES,
@@ -7,9 +6,9 @@ import {
   validateBrowserActionRequest,
 } from "../domain/browser_policy.ts";
 import type { BrowserSidecarPort } from "../domain/ports_ext.ts";
+import { TEXT_ENCODER, hasPngMagic, verifyBearerToken } from "./sidecar_helpers.ts";
 
-const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const TEXT_ENCODER = new TextEncoder();
+export { verifyBearerToken as verifyBrowserBearerToken };
 
 export class BrowserSidecarError extends Error {
   readonly code: string;
@@ -23,33 +22,13 @@ export class BrowserSidecarError extends Error {
   }
 }
 
-export function verifyBrowserBearerToken(
-  authHeader: string | undefined,
-  expectedToken: string,
-): boolean {
-  if (!expectedToken || typeof authHeader !== "string") return false;
-  if (!authHeader.startsWith("Bearer ")) return false;
-  const a = TEXT_ENCODER.encode(authHeader.slice("Bearer ".length));
-  const b = TEXT_ENCODER.encode(expectedToken);
-  if (a.byteLength !== b.byteLength) return false;
-  return timingSafeEqual(a, b);
-}
-
-function hasPngMagic(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < PNG_MAGIC.byteLength) return false;
-  for (let i = 0; i < PNG_MAGIC.byteLength; i += 1) {
-    if (bytes[i] !== PNG_MAGIC[i]) return false;
-  }
-  return true;
-}
-
 function decodeBase64(b64: string): Uint8Array {
   const cleaned = b64.replace(/^data:image\/png;base64,/i, "");
   return new Uint8Array(Buffer.from(cleaned, "base64"));
 }
 
-function validateSidecarPayload(data: Record<string, unknown>): void {
-  for (const field of ["html", "text", "content", "capture", "snapshot"]) {
+export function validateSidecarPayload(data: Record<string, unknown>): void {
+  for (const field of ["html", "text", "content", "capture", "snapshot", "markdown", "title"]) {
     const val = data[field];
     if (typeof val === "string") {
       const bytes = TEXT_ENCODER.encode(val).byteLength;
@@ -62,7 +41,7 @@ function validateSidecarPayload(data: Record<string, unknown>): void {
     }
   }
 
-  for (const field of ["screenshot", "pngBase64"]) {
+  for (const field of ["image", "screenshot", "pngBase64"]) {
     const val = data[field];
     if (typeof val === "string" && val.length > 0) {
       const bytes = decodeBase64(val);
@@ -209,11 +188,15 @@ export class BrowserSidecarGuard {
 
   authorize(authHeader: string | undefined): boolean {
     if (!this.token) return false;
-    return verifyBrowserBearerToken(authHeader, this.token);
+    return verifyBearerToken(authHeader, this.token);
   }
 
   checkBodySize(byteLength: number): boolean {
     return byteLength <= BROWSER_MAX_REQUEST_BYTES;
+  }
+
+  validateResponse(data: Record<string, unknown>): void {
+    validateSidecarPayload(data);
   }
 
   acquire(

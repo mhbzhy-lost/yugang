@@ -1,56 +1,19 @@
-import { timingSafeEqual } from "node:crypto";
 import type { RendererClientPort } from "../domain/ports_ext.ts";
+import { RENDERER_SERVER_TIMEOUT_MS } from "../domain/screenshot_policy.ts";
+import { RENDERER_STATUS_CODE, RendererError, type RendererErrorCode } from "./renderer_errors.ts";
+import {
+  DEFAULT_SIDECAR_TIMERS,
+  type SidecarTimers,
+  hasPngMagic,
+  verifyBearerToken,
+} from "./sidecar_helpers.ts";
 
+export { RendererError, type RendererErrorCode, hasPngMagic, verifyBearerToken };
 export const RENDERER_CLIENT_TIMEOUT_MS = 20_000;
 export const RENDERER_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const RENDERER_MAX_REQUEST_BYTES = 12 * 1024 * 1024;
 export const RENDERER_MAX_QUEUE = 4;
-
-const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const TEXT_ENCODER = new TextEncoder();
-
-export type RendererErrorCode =
-  | "screenshot_renderer_unauthorized"
-  | "screenshot_renderer_payload_too_large"
-  | "screenshot_renderer_busy"
-  | "screenshot_renderer_timeout"
-  | "screenshot_renderer_bad_request"
-  | "screenshot_renderer_bad_content_type"
-  | "screenshot_renderer_too_large"
-  | "screenshot_renderer_not_png"
-  | "screenshot_renderer_aborted"
-  | "screenshot_renderer_unreachable"
-  | "screenshot_renderer_failed";
-
-export class RendererError extends Error {
-  readonly code: RendererErrorCode;
-  readonly status?: number;
-  constructor(code: RendererErrorCode, message: string, status?: number) {
-    super(message);
-    this.name = "RendererError";
-    this.code = code;
-    if (status !== undefined) this.status = status;
-  }
-}
-
-export const hasPngMagic = (b: Uint8Array): boolean =>
-  b.byteLength >= PNG_MAGIC.byteLength && PNG_MAGIC.every((v, i) => b[i] === v);
-
-export function verifyBearerToken(authHeader: string | undefined, expected: string): boolean {
-  if (!expected || !authHeader?.startsWith("Bearer ")) return false;
-  const a = TEXT_ENCODER.encode(authHeader.slice(7));
-  const b = TEXT_ENCODER.encode(expected);
-  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
-}
-
-const mapStatusToCode = (status: number): RendererErrorCode => {
-  if (status === 401 || status === 403) return "screenshot_renderer_unauthorized";
-  if (status === 413) return "screenshot_renderer_payload_too_large";
-  if (status === 429) return "screenshot_renderer_busy";
-  if (status === 504) return "screenshot_renderer_timeout";
-  if (status === 400) return "screenshot_renderer_bad_request";
-  return "screenshot_renderer_failed";
-};
+export type RendererTimers = Omit<SidecarTimers, "now">;
 
 export interface RendererClientOptions {
   baseUrl: string;
@@ -80,12 +43,13 @@ export class HttpRendererClient implements RendererClientPort {
       method: "GET",
       redirect: "error",
     });
-    if (!res.ok)
+    if (!res.ok) {
       throw new RendererError(
         "screenshot_renderer_failed",
         `健康检查失败：${res.status}`,
         res.status,
       );
+    }
     const body = (await res.json()) as { ok?: unknown; engine?: unknown; authConfigured?: unknown };
     return {
       ok: Boolean(body.ok),
@@ -128,19 +92,18 @@ export class HttpRendererClient implements RendererClientPort {
         redirect: "error",
         signal: controller.signal,
       });
-      if (!res.ok)
-        throw new RendererError(mapStatusToCode(res.status), `HTTP ${res.status}`, res.status);
+      if (!res.ok) {
+        const code = RENDERER_STATUS_CODE[res.status] ?? "screenshot_renderer_failed";
+        throw new RendererError(code, `HTTP ${res.status}`, res.status);
+      }
       const ct = res.headers.get("content-type") ?? "";
-      if (!ct.toLowerCase().startsWith("image/png")) {
+      if (!ct.toLowerCase().startsWith("image/png"))
         throw new RendererError("screenshot_renderer_bad_content_type", `非 image/png：${ct}`);
-      }
       const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.byteLength > this.maxResponseBytes) {
+      if (buf.byteLength > this.maxResponseBytes)
         throw new RendererError("screenshot_renderer_too_large", `响应体超限：${buf.byteLength}`);
-      }
-      if (!hasPngMagic(buf)) {
+      if (!hasPngMagic(buf))
         throw new RendererError("screenshot_renderer_not_png", "响应体缺少 PNG 魔数");
-      }
       return { png: buf, truncated: res.headers.get("x-yugang-truncated") === "1" };
     } catch (err) {
       if (err instanceof RendererError) throw err;
@@ -166,12 +129,20 @@ interface QueuedTask<T> {
 export class RendererQueueGuard {
   private readonly token: string;
   private readonly maxQueue: number;
+  private readonly renderTimeoutMs: number;
+  private readonly timers: RendererTimers;
   private active = false;
   private readonly queue: QueuedTask<unknown>[] = [];
 
-  constructor(token: string | undefined, maxQueue = RENDERER_MAX_QUEUE) {
+  constructor(
+    token: string | undefined,
+    maxQueue = RENDERER_MAX_QUEUE,
+    opts?: { renderTimeoutMs?: number; timers?: RendererTimers },
+  ) {
     this.token = token ?? "";
     this.maxQueue = maxQueue;
+    this.renderTimeoutMs = opts?.renderTimeoutMs ?? RENDERER_SERVER_TIMEOUT_MS;
+    this.timers = opts?.timers ?? DEFAULT_SIDECAR_TIMERS;
   }
 
   health(): { ok: true; engine: "chromium-cdp"; authConfigured: boolean } {
@@ -193,9 +164,8 @@ export class RendererQueueGuard {
   ): { status: 200; promise: Promise<T> } | { status: 401 | 429; code: RendererErrorCode } {
     if (!this.authorize(authHeader))
       return { status: 401, code: "screenshot_renderer_unauthorized" };
-    if (this.active && this.queue.length >= this.maxQueue) {
+    if (this.active && this.queue.length >= this.maxQueue)
       return { status: 429, code: "screenshot_renderer_busy" };
-    }
     const promise = new Promise<T>((resolve, reject) => {
       const entry: QueuedTask<T> = {
         run: task,
@@ -206,10 +176,9 @@ export class RendererQueueGuard {
       if (signal) {
         entry.onAbort = () => {
           const idx = this.queue.indexOf(entry as QueuedTask<unknown>);
-          if (idx >= 0) {
-            this.queue.splice(idx, 1);
-            reject(new RendererError("screenshot_renderer_aborted", "排队请求已取消"));
-          }
+          if (idx < 0) return;
+          this.queue.splice(idx, 1);
+          reject(new RendererError("screenshot_renderer_aborted", "排队请求已取消"));
         };
         signal.addEventListener("abort", entry.onAbort, { once: true });
       }
@@ -231,15 +200,26 @@ export class RendererQueueGuard {
     }
     this.active = true;
     const controller = new AbortController();
+    let settled = false;
     const onAbort = () => controller.abort();
+    const finish = (err?: unknown, hasErr = false, value?: unknown) => {
+      if (settled) return;
+      settled = true;
+      this.timers.clearTimeout(timer);
+      next.signal?.removeEventListener("abort", onAbort);
+      if (hasErr) next.reject(err);
+      else next.resolve(value);
+      this.active = false;
+      this.drain();
+    };
+    const timer = this.timers.setTimeout(() => {
+      controller.abort();
+      finish(new RendererError("screenshot_renderer_timeout", "服务端渲染超时", 504), true);
+    }, this.renderTimeoutMs);
     next.signal?.addEventListener("abort", onAbort, { once: true });
-    next
-      .run(controller.signal)
-      .then(next.resolve, next.reject)
-      .finally(() => {
-        next.signal?.removeEventListener("abort", onAbort);
-        this.active = false;
-        this.drain();
-      });
+    next.run(controller.signal).then(
+      (v) => finish(undefined, false, v),
+      (e) => finish(e, true),
+    );
   }
 }
