@@ -7,6 +7,10 @@ multi_msg_ratio: 0.10
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.00
+energy_ratio: 0.03
+particle_ratio: 0.05
+speak_rate: 0.25
+streak_limit: 1
 signature_tokens:
 tiny_tokens: 知道了, 去睡, 办完了, 没必要, 不成立
 ---

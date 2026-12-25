@@ -7,6 +7,10 @@ multi_msg_ratio: 0.25
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.28
+energy_ratio: 0.25
+particle_ratio: 0.15
+speak_rate: 0.60
+streak_limit: 3
 signature_tokens: 卧槽, 妈的, 草, 老娘
 tiny_tokens: 就这？, 真假的, 离谱, 草, 卧槽
 ---

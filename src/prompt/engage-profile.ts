@@ -22,6 +22,27 @@ export const SHORT_MSG_THRESHOLD_CHARS = 10;
 export const TINY_MSG_THRESHOLD_CHARS = 5;
 
 export const SIGNATURE_TOKENS_MAX = 12;
+export const DEFAULT_STREAK_LIMIT = 3;
+
+const STREAK_LIMIT_MIN = 1;
+const STREAK_LIMIT_MAX = 10;
+
+const EMOTIONAL_ENERGY_RE =
+  /[！!]|[?？]{2,}|[?？][!！]|[!！][?？]|哈哈|噗|嘻嘻|嘿嘿|哼哼|笑死|乐死|QAQ|TvT|T_T|QwQ|OwO|UwU|orz|OTZ|:\)|:D|\b[xX][dD]\b|\^_\^|\^\^|>_<|≧▽≦|ヽ\([^)\n]*\)ﾉ|\p{Extended_Pictographic}/u;
+
+const NON_PARTICLE_WORDS_RE = /拿捏|捏造|捏脸|捏碎|咯血|咯吱|呐喊|唢呐|啰嗦|吆喝/g;
+const SOFT_PARTICLE_RE = /[呀啦咯捏嗷呐嘛哦哟诶欸♪]|(?<!\d)[～~]|[～~](?!\d)/;
+
+/** 检测文本是否带显性情绪张力信号（不含普通单问号，避免将冷静追问误计为高张力）。 */
+export function hasEmotionalEnergy(text: string): boolean {
+  return EMOTIONAL_ENERGY_RE.test(text);
+}
+
+/** 检测文本是否带软语气词/尾音（剔除常见非语气实词与数字区间波浪号）。 */
+export function hasSoftParticle(text: string): boolean {
+  const cleaned = text.replace(NON_PARTICLE_WORDS_RE, "");
+  return SOFT_PARTICLE_RE.test(cleaned);
+}
 
 /** 离线观测用的人格风格目标（不依赖 EngageReplyMove，不参与运行时强制干预）。 */
 export interface PersonaStyleProfile {
@@ -41,6 +62,14 @@ export interface PersonaStyleProfile {
   readonly metaphorRatio?: number;
   /** 带招牌口吻的消息占比目标（[0, 1]；可选）。 */
   readonly signatureRatio?: number;
+  /** 带显性情绪张力的消息占比目标（[0, 1]；可选）。 */
+  readonly energyRatio?: number;
+  /** 带软语气词/尾音的消息占比目标（[0, 1]；可选）。 */
+  readonly particleRatio?: number;
+  /** 自由拍开口率目标（[0, 1]；可选）。 */
+  readonly speakRate?: number;
+  /** 连续发言耐受拍数上限（1..10 整数；可选，缺省 DEFAULT_STREAK_LIMIT）。 */
+  readonly streakLimit?: number;
   /** 招牌口吻词（中英文逗号切分、trim、去空、按 `~`/`～` 归一去重；可为空）。 */
   readonly signatureTokens: readonly string[];
   /** 极短拍口癖词（1–5 字例词，供 `style_hint_tiny` 按人格渲染；可为空）。 */
@@ -65,6 +94,10 @@ const OBSERVATION_KEYS = new Set([
   "rhetoric_ratio",
   "metaphor_ratio",
   "signature_ratio",
+  "energy_ratio",
+  "particle_ratio",
+  "speak_rate",
+  "streak_limit",
   "signature_tokens",
   "tiny_tokens",
 ]);
@@ -92,6 +125,14 @@ function parseRatio(key: string, raw: string, sourceLabel: string): number {
   const value = Number(raw);
   if (!DECIMAL_RE.test(raw) || !Number.isFinite(value) || value < 0 || value > 1) {
     throw new Error(`${sourceLabel} frontmatter 的 ${key} 必须在 [0, 1]，收到「${raw}」`);
+  }
+  return value;
+}
+
+function parseStreakLimit(raw: string, sourceLabel: string): number {
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(value) || value < STREAK_LIMIT_MIN || value > STREAK_LIMIT_MAX) {
+    throw new Error(`${sourceLabel} frontmatter 的 streak_limit 必须是 ${STREAK_LIMIT_MIN}..${STREAK_LIMIT_MAX} 的整数，收到「${raw}」`);
   }
   return value;
 }
@@ -158,6 +199,10 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
   const rhetoricRatio = raws.has("rhetoric_ratio") ? parseRatio("rhetoric_ratio", raws.get("rhetoric_ratio")!, sourceLabel) : undefined;
   const metaphorRatio = raws.has("metaphor_ratio") ? parseRatio("metaphor_ratio", raws.get("metaphor_ratio")!, sourceLabel) : undefined;
   const signatureRatio = raws.has("signature_ratio") ? parseRatio("signature_ratio", raws.get("signature_ratio")!, sourceLabel) : undefined;
+  const energyRatio = raws.has("energy_ratio") ? parseRatio("energy_ratio", raws.get("energy_ratio")!, sourceLabel) : undefined;
+  const particleRatio = raws.has("particle_ratio") ? parseRatio("particle_ratio", raws.get("particle_ratio")!, sourceLabel) : undefined;
+  const speakRate = raws.has("speak_rate") ? parseRatio("speak_rate", raws.get("speak_rate")!, sourceLabel) : undefined;
+  const streakLimit = raws.has("streak_limit") ? parseStreakLimit(raws.get("streak_limit")!, sourceLabel) : undefined;
 
   const hasMetrics =
     lengthP50 !== undefined
@@ -167,7 +212,11 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
     || multiMsgRatio !== undefined
     || rhetoricRatio !== undefined
     || metaphorRatio !== undefined
-    || signatureRatio !== undefined;
+    || signatureRatio !== undefined
+    || energyRatio !== undefined
+    || particleRatio !== undefined
+    || speakRate !== undefined
+    || streakLimit !== undefined;
 
   if (!hasMetrics) return { body, signatureTokens, tinyTokens };
 
@@ -180,6 +229,10 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
     ...(rhetoricRatio !== undefined ? { rhetoricRatio } : {}),
     ...(metaphorRatio !== undefined ? { metaphorRatio } : {}),
     ...(signatureRatio !== undefined ? { signatureRatio } : {}),
+    ...(energyRatio !== undefined ? { energyRatio } : {}),
+    ...(particleRatio !== undefined ? { particleRatio } : {}),
+    ...(speakRate !== undefined ? { speakRate } : {}),
+    ...(streakLimit !== undefined ? { streakLimit } : {}),
     signatureTokens,
     ...(tinyTokens.length > 0 ? { tinyTokens } : {}),
   };

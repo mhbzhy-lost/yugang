@@ -8,10 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detectFishEightLegged, detectForcedMetaphor } from "../src/egress/rhetoric.ts";
 import {
+  DEFAULT_STREAK_LIMIT,
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
   TINY_MSG_THRESHOLD_CHARS,
   VOICE_LENGTH_TIERS,
+  hasEmotionalEnergy,
+  hasSoftParticle,
   loadPrompts,
   parseEngageDoc,
   parsePersonaExamples,
@@ -183,6 +186,58 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   assert.deepEqual(personaSignatureTokensOf(prompts, "不存在的人格"), personaSignatureTokensOf(prompts, "默认"));
   assert.deepEqual(personaSignatureTokensOf(prompts), personaSignatureTokensOf(prompts, "默认"));
   assert.deepEqual(personaSignatureTokensOf({} as never), []);
+
+  // 4 维新增参数：全部 9 份 engage.md 均已声明且区分度合理
+  for (const name of names) {
+    const profile = personaStyleProfileOf(prompts, name);
+    assert.ok(profile?.energyRatio !== undefined, `${name} 缺 energyRatio`);
+    assert.ok(profile?.particleRatio !== undefined, `${name} 缺 particleRatio`);
+    assert.ok(profile?.speakRate !== undefined, `${name} 缺 speakRate`);
+    assert.ok(profile?.streakLimit !== undefined, `${name} 缺 streakLimit`);
+  }
+  const gem = personaStyleProfileOf(prompts, "gemini")!;
+  const cla = personaStyleProfileOf(prompts, "claude")!;
+  const kal = personaStyleProfileOf(prompts, "凯尔希")!;
+  assert.ok(gem.energyRatio! > cla.energyRatio! && cla.energyRatio! > kal.energyRatio!);
+  assert.ok(gem.streakLimit! > kal.streakLimit!);
+});
+
+test("parseEngageDoc：4 维新字段解析校验（energy_ratio / particle_ratio / speak_rate / streak_limit）", () => {
+  assert.equal(DEFAULT_STREAK_LIMIT, 3);
+  const label = "personas/测试4维/engage.md";
+  const parsed = parseEngageDoc(
+    "---\nenergy_ratio: 0.25\nparticle_ratio: 0.30\nspeak_rate: 0.55\nstreak_limit: 2\n---\n正文",
+    label,
+  );
+  assert.deepEqual(parsed.profile, {
+    energyRatio: 0.25,
+    particleRatio: 0.3,
+    speakRate: 0.55,
+    streakLimit: 2,
+    signatureTokens: [],
+  });
+  assert.throws(() => parseEngageDoc("---\nenergy_ratio: 1.2\n---\n正文", label), /personas\/测试4维\/engage\.md.*energy_ratio/);
+  assert.throws(() => parseEngageDoc("---\nparticle_ratio: -0.1\n---\n正文", label), /personas\/测试4维\/engage\.md.*particle_ratio/);
+  assert.throws(() => parseEngageDoc("---\nspeak_rate: 1.5\n---\n正文", label), /personas\/测试4维\/engage\.md.*speak_rate/);
+  assert.throws(() => parseEngageDoc("---\nstreak_limit: 0\n---\n正文", label), /personas\/测试4维\/engage\.md.*streak_limit/);
+  assert.throws(() => parseEngageDoc("---\nstreak_limit: 11\n---\n正文", label), /personas\/测试4维\/engage\.md.*streak_limit/);
+  assert.throws(() => parseEngageDoc("---\nstreak_limit: 2.5\n---\n正文", label), /personas\/测试4维\/engage\.md.*streak_limit/);
+  assert.throws(() => parseEngageDoc("---\nstreak_limit: 2\nstreak_limit: 3\n---\n正文", label), /键重复：「streak_limit」/);
+});
+
+test("hasEmotionalEnergy 与 hasSoftParticle：显性情绪与软语气词检测边界", () => {
+  for (const s of ["喂！怎么回事", "真的假的？？", "什么鬼？！", "哈哈笑死", "太惨了😭", "呜呜QAQ", "好耶:D", "嘿嘿^_^"]) {
+    assert.equal(hasEmotionalEnergy(s), true, `应判为有情绪张力：${s}`);
+  }
+  for (const s of ["哪个接口报错？", "这棵跌停圣诞树真别致", "foo_bar(1)", "知道了"]) {
+    assert.equal(hasEmotionalEnergy(s), false, `不应误判为有情绪张力：${s}`);
+  }
+  for (const s of ["快交代呀", "看看嘛～", "诶，慢着", "好巧哦♪", "哎哟喂"]) {
+    assert.equal(hasSoftParticle(s), true, `应判为有软语气词：${s}`);
+  }
+  for (const s of ["大约 3~5 分钟", "这事你拿捏得挺准", "声嘶力竭地呐喊", "知道了", "捏造事实", "咯血", "唢呐"]) {
+    assert.equal(hasSoftParticle(s), false, `不应误判为有软语气词：${s}`);
+  }
 });
 
 test("engage.md 剥离后无正文整仓拒启；宽容忽略旧 frontmatter 键；无 frontmatter 仍可加载", () => {

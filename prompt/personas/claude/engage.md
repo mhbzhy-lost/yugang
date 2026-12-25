@@ -7,6 +7,10 @@ multi_msg_ratio: 0.20
 rhetoric_ratio: 0.12
 metaphor_ratio: 0.08
 signature_ratio: 0.00
+energy_ratio: 0.08
+particle_ratio: 0.12
+speak_rate: 0.40
+streak_limit: 2
 signature_tokens:
 tiny_tokens: 确实, 慢着, 不太像, 懂了, 倒也是
 ---

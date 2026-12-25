@@ -7,6 +7,10 @@ multi_msg_ratio: 0.22
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.15
+energy_ratio: 0.15
+particle_ratio: 0.20
+speak_rate: 0.50
+streak_limit: 2
 signature_tokens: 征酱
 tiny_tokens: 确实, 懂了, 行吧, 涉密, 原来如此
 ---

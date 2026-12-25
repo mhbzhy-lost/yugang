@@ -34,10 +34,13 @@ export {
   type VoiceLengthTier,
 } from "./examples.ts";
 export {
+  DEFAULT_STREAK_LIMIT,
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
   TINY_MSG_THRESHOLD_CHARS,
   SIGNATURE_TOKENS_MAX,
+  hasEmotionalEnergy,
+  hasSoftParticle,
   normalizeSignatureText,
   parseEngageDoc,
   type ParsedEngageDoc,

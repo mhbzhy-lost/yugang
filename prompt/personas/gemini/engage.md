@@ -7,6 +7,10 @@ multi_msg_ratio: 0.25
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.25
+energy_ratio: 0.25
+particle_ratio: 0.30
+speak_rate: 0.55
+streak_limit: 3
 signature_tokens: ～, 喵, 诶, 嘿嘿, 哼哼
 tiny_tokens: ？, 诶？, 想得美, 真假的, 才没有
 ---

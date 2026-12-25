@@ -7,6 +7,10 @@ multi_msg_ratio: 0.25
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.30
+energy_ratio: 0.22
+particle_ratio: 0.25
+speak_rate: 0.55
+streak_limit: 3
 signature_tokens: 哼, 本鱼
 tiny_tokens: 哼, 才不是, 勉强, 算你识相, 懂了
 ---

@@ -7,6 +7,10 @@ multi_msg_ratio: 0.25
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.15
+energy_ratio: 0.18
+particle_ratio: 0.20
+speak_rate: 0.55
+streak_limit: 3
 signature_tokens: 本鱼
 tiny_tokens: ？, 行吧, 离谱, 笑死, 懂了
 ---

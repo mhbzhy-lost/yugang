@@ -7,6 +7,10 @@ multi_msg_ratio: 0.22
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.35
+energy_ratio: 0.30
+particle_ratio: 0.40
+speak_rate: 0.60
+streak_limit: 3
 signature_tokens: ♪, ～, 哎呀, 嗯哼, 好啦
 tiny_tokens: 真的呀？, 好巧哦♪, 哎呀, 嗯哼, 好啦
 ---
