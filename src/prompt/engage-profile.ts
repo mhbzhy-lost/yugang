@@ -5,10 +5,10 @@
  *  - 正文作为「开口分寸」融入群聊 system prompt（私聊不注入），frontmatter 绝不进模型；
  *  - frontmatter 仅保留长短句、修辞、比喻与招牌词等离线观测目标（`length_p50` / `long_ratio` /
  *    `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（亦兼容 `multi_ratio`）/ `rhetoric_ratio` /
- *    `metaphor_ratio` / `signature_ratio` / `signature_tokens`），不再含外置 planner move 五比例；
+ *    `metaphor_ratio` / `signature_ratio` / `signature_tokens` / `tiny_tokens`），不再含外置 planner move 五比例；
  *  - 宽容忽略历史遗留的 `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` / `answer_ratio` 等未知键，
- *    仅在空文档、缺闭合 `---`、重复键、数值越界、`signature_tokens` 超上限或剥离后正文为空时抛错；
- *  - `signatureTokens` 同步喂给零成本本地 `src/egress/style-hint.ts`（运行时不再做滑窗强制干预）；
+ *    仅在空文档、缺闭合 `---`、重复键、数值越界、`signature_tokens` / `tiny_tokens` 超上限或剥离后正文为空时抛错；
+ *  - `signatureTokens` 与 `tinyTokens` 同步喂给零成本本地 `src/egress/style-hint.ts`（运行时不再做滑窗强制干预）；
  *    其余量化字段仅供离线观测 `scripts/style-eval.ts` 与 `scripts/itbed/chatlog-replay.ts` 红绿灯打分。
  *
  * 本模块零副作用、零文件 IO：只解析字符串，路径与读取由 src/prompt/index.ts 负责。
@@ -43,12 +43,15 @@ export interface PersonaStyleProfile {
   readonly signatureRatio?: number;
   /** 招牌口吻词（中英文逗号切分、trim、去空、按 `~`/`～` 归一去重；可为空）。 */
   readonly signatureTokens: readonly string[];
+  /** 极短拍口癖词（1–5 字例词，供 `style_hint_tiny` 按人格渲染；可为空）。 */
+  readonly tinyTokens?: readonly string[];
 }
 
-/** engage.md 解析结果：剥离 frontmatter 后的正文 + 招牌词列表 + 可选离线观测目标。 */
+/** engage.md 解析结果：剥离 frontmatter 后的正文 + 招牌词列表 + 极短拍口癖列表 + 可选离线观测目标。 */
 export interface ParsedEngageDoc {
   readonly body: string;
   readonly signatureTokens: readonly string[];
+  readonly tinyTokens: readonly string[];
   readonly profile?: PersonaStyleProfile;
 }
 
@@ -63,6 +66,7 @@ const OBSERVATION_KEYS = new Set([
   "metaphor_ratio",
   "signature_ratio",
   "signature_tokens",
+  "tiny_tokens",
 ]);
 
 const LENGTH_P50_MIN = 5;
@@ -92,34 +96,34 @@ function parseRatio(key: string, raw: string, sourceLabel: string): number {
   return value;
 }
 
-function parseSignatureTokens(raw: string, sourceLabel: string): readonly string[] {
+function parseTokenList(key: string, raw: string, sourceLabel: string): readonly string[] {
   const tokens: string[] = [];
   const seen = new Set<string>();
   for (const piece of raw.split(TOKEN_SPLIT_RE)) {
     const token = piece.trim();
     if (token.length === 0) continue;
-    const key = normalizeSignatureText(token);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const norm = normalizeSignatureText(token);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
     tokens.push(token);
   }
   if (tokens.length > SIGNATURE_TOKENS_MAX) {
-    throw new Error(`${sourceLabel} frontmatter 的 signature_tokens 最多 ${SIGNATURE_TOKENS_MAX} 个，收到 ${tokens.length} 个`);
+    throw new Error(`${sourceLabel} frontmatter 的 ${key} 最多 ${SIGNATURE_TOKENS_MAX} 个，收到 ${tokens.length} 个`);
   }
   return tokens;
 }
 
 /**
  * 解析一份 engage.md：
- *  - 无顶部 `---` frontmatter → `{ body: raw.trim(), signatureTokens: [] }`；
- *  - 有顶部 `---` frontmatter → 提取 `signature_tokens` 与可选长短句/修辞观测目标，宽容忽略已退役的 move 比例与未知旧键；
- *  - 空文档、缺闭合 `---`、重复观测键、越界数值、招牌词超上限或剥离后正文为空一律抛错。
+ *  - 无顶部 `---` frontmatter → `{ body: raw.trim(), signatureTokens: [], tinyTokens: [] }`；
+ *  - 有顶部 `---` frontmatter → 提取 `signature_tokens` / `tiny_tokens` 与可选长短句/修辞观测目标，宽容忽略已退役的 move 比例与未知旧键；
+ *  - 空文档、缺闭合 `---`、重复观测键、越界数值、token 列表超上限或剥离后正文为空一律抛错。
  */
 export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEngageDoc {
   const text = raw.replace(/^\uFEFF/, "").trim();
   if (text.length === 0) throw new Error(`${sourceLabel} 没有正文`);
   const lines = text.split(/\r?\n/);
-  if (lines[0]!.trim() !== "---") return { body: text, signatureTokens: [] };
+  if (lines[0]!.trim() !== "---") return { body: text, signatureTokens: [], tinyTokens: [] };
 
   const closeIdx = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
   if (closeIdx === -1) throw new Error(`${sourceLabel} frontmatter 缺少闭合 ---`);
@@ -140,8 +144,9 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
     raws.set(key, value.trim());
   }
 
-  const signatureTokens = raws.has("signature_tokens") ? parseSignatureTokens(raws.get("signature_tokens")!, sourceLabel) : [];
-  if (raws.size === 0) return { body, signatureTokens };
+  const signatureTokens = raws.has("signature_tokens") ? parseTokenList("signature_tokens", raws.get("signature_tokens")!, sourceLabel) : [];
+  const tinyTokens = raws.has("tiny_tokens") ? parseTokenList("tiny_tokens", raws.get("tiny_tokens")!, sourceLabel) : [];
+  if (raws.size === 0) return { body, signatureTokens, tinyTokens };
 
   const lengthP50 = raws.has("length_p50") ? parseLengthP50(raws.get("length_p50")!, sourceLabel) : undefined;
   const longRatio = raws.has("long_ratio") ? parseRatio("long_ratio", raws.get("long_ratio")!, sourceLabel) : undefined;
@@ -164,7 +169,7 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
     || metaphorRatio !== undefined
     || signatureRatio !== undefined;
 
-  if (!hasMetrics) return { body, signatureTokens };
+  if (!hasMetrics) return { body, signatureTokens, tinyTokens };
 
   const profile: PersonaStyleProfile = {
     ...(lengthP50 !== undefined ? { lengthP50 } : {}),
@@ -176,6 +181,7 @@ export function parseEngageDoc(raw: string, sourceLabel = "engage.md"): ParsedEn
     ...(metaphorRatio !== undefined ? { metaphorRatio } : {}),
     ...(signatureRatio !== undefined ? { signatureRatio } : {}),
     signatureTokens,
+    ...(tinyTokens.length > 0 ? { tinyTokens } : {}),
   };
-  return { body, signatureTokens, profile };
+  return { body, signatureTokens, tinyTokens, profile };
 }

@@ -62,7 +62,8 @@ style_hint_dash: 本拍禁用破折号「——」。
 style_hint_cliche: 禁用套话「{{token}}」，直接大白话说事。
 style_hint_meme_dry: 本拍优先配一张 say_meme 表情包或 react 贴表情。
 style_hint_signature: 本拍禁用招牌词（{{tokens}}）。
-style_hint_tiny: 本拍必须极短：若发言仅限 1–5 字（如「？」「草」「离谱」「笑死」「懂了」），禁止造句。
+style_hint_tiny: 本拍必须极短：若发言仅限 1–5 字（如{{examples}}），禁止造句。
+style_hint_tiny_plain: 本拍必须极短：若发言仅限 1–5 字，禁止造句。
 style_hint_short: 本拍必须短句：若发言严格控制在 10 字以内，砍掉铺垫和逗号。
 style_hint_burst: 本拍拆分气泡：将 say_words 的 messages 拆成 2–3 条短句发出。
 engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且当前人格已配语音：若打算回应对方、内容在 200 字内且不含链接/代码，优先用 say_voice 发语音搭话（台词里直接叫对方名字或称呼，不用文字引用）。

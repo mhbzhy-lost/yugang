@@ -3,11 +3,12 @@ length_p50: 16
 long_ratio: 0.15
 short_ratio: 0.32
 tiny_ratio: 0.08
-multi_msg_ratio: 0.38
+multi_msg_ratio: 0.25
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.15
 signature_tokens: 本鱼
+tiny_tokens: ？, 行吧, 离谱, 笑死, 懂了
 ---
 
 阿鱼的群聊开口分寸（手痒型，门槛低）：

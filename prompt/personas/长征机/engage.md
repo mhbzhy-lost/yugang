@@ -3,11 +3,12 @@ length_p50: 18
 long_ratio: 0.20
 short_ratio: 0.28
 tiny_ratio: 0.07
-multi_msg_ratio: 0.35
+multi_msg_ratio: 0.22
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.15
 signature_tokens: 征酱
+tiny_tokens: 确实, 懂了, 行吧, 涉密, 原来如此
 ---
 
 长征机（征酱）的群聊开口分寸（温和元气，门槛中低）：

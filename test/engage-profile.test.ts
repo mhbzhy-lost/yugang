@@ -18,6 +18,7 @@ import {
   personaEngageOf,
   personaSignatureTokensOf,
   personaStyleProfileOf,
+  personaTinyTokensOf,
   pickVoiceExamples,
 } from "../src/prompt/index.ts";
 import { REPO_ROOT } from "../src/paths.ts";
@@ -36,23 +37,31 @@ const FRONT = [
   "signature_tokens: 哼, 本鱼",
 ].join("\n");
 
-test("parseEngageDoc：无 frontmatter 向后兼容返回空 signatureTokens；空文档抛错", () => {
-  assert.deepEqual(parseEngageDoc("开口分寸：有话头就接。", "x.md"), { body: "开口分寸：有话头就接。", signatureTokens: [] });
-  assert.deepEqual(parseEngageDoc("\n\n  开口分寸：有话头就接。  \n", "x.md"), { body: "开口分寸：有话头就接。", signatureTokens: [] });
+test("parseEngageDoc：无 frontmatter 向后兼容返回空 signatureTokens / tinyTokens；空文档抛错", () => {
+  assert.deepEqual(parseEngageDoc("开口分寸：有话头就接。", "x.md"), { body: "开口分寸：有话头就接。", signatureTokens: [], tinyTokens: [] });
+  assert.deepEqual(parseEngageDoc("\n\n  开口分寸：有话头就接。  \n", "x.md"), { body: "开口分寸：有话头就接。", signatureTokens: [], tinyTokens: [] });
   assert.throws(() => parseEngageDoc("   \n\t\n", "personas/X/engage.md"), /personas\/X\/engage\.md 没有正文/);
   const hr = "第一行\n---\n第二行";
-  assert.deepEqual(parseEngageDoc(hr, "x.md"), { body: hr, signatureTokens: [] });
+  assert.deepEqual(parseEngageDoc(hr, "x.md"), { body: hr, signatureTokens: [], tinyTokens: [] });
 });
 
-test("parseEngageDoc：解析观测目标与 signature_tokens，宽容忽略已退役 move 比例与未知旧键", () => {
+test("parseEngageDoc：解析观测目标与 signature_tokens / tiny_tokens，宽容忽略已退役 move 比例与未知旧键", () => {
   const parsed = parseEngageDoc(`---\n${FRONT}\n---\n\n鲸鱼娘的开口分寸：\n- 有话头就接\n`, "personas/鲸鱼娘/engage.md");
   assert.equal(parsed.body, "鲸鱼娘的开口分寸：\n- 有话头就接");
   assert.equal(parsed.body.includes("---"), false, "frontmatter 绝不进正文");
   assert.deepEqual(parsed.signatureTokens, ["哼", "本鱼"]);
+  assert.deepEqual(parsed.tinyTokens, []);
   assert.deepEqual(parsed.profile, { lengthP50: 16, longRatio: 0.15, signatureRatio: 0.2, signatureTokens: ["哼", "本鱼"] });
 
   const onlySig = parseEngageDoc("---\nsignature_tokens: ♪, ～ ,~，哈基米,哈基米\n---\n正文", "x.md");
-  assert.deepEqual(onlySig, { body: "正文", signatureTokens: ["♪", "～", "哈基米"] });
+  assert.deepEqual(onlySig, { body: "正文", signatureTokens: ["♪", "～", "哈基米"], tinyTokens: [] });
+
+  const onlyTiny = parseEngageDoc("---\ntiny_tokens: 哼, 才不是, 哼\n---\n正文", "x.md");
+  assert.deepEqual(onlyTiny, { body: "正文", signatureTokens: [], tinyTokens: ["哼", "才不是"] });
+  assert.throws(
+    () => parseEngageDoc(`---\ntiny_tokens: ${Array.from({ length: 13 }, (_, i) => `词${i}`).join(",")}\n---\n正文`, "x.md"),
+    /tiny_tokens 最多 12 个，收到 13 个/,
+  );
 
   const withAlias = parseEngageDoc("---\nmulti_ratio: 0.40\nfoo: bar\n---\n正文", "x.md");
   assert.deepEqual(withAlias.profile, { multiMsgRatio: 0.4, signatureTokens: [] });
@@ -144,6 +153,23 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
     const profile = personaStyleProfileOf(prompts, name);
     assert.ok(profile?.lengthP50 !== undefined && profile.longRatio !== undefined, `${name} 应保留观测目标`);
   }
+  const expectedTinyTokens: Record<string, string[]> = {
+    默认: ["？", "行吧", "离谱", "笑死", "懂了"],
+    claude: ["确实", "慢着", "不太像", "懂了", "倒也是"],
+    gemini: ["？", "诶？", "想得美", "真假的", "才没有"],
+    grok: ["就这？", "真假的", "离谱", "草", "卧槽"],
+    qwen: ["倒也是", "慢着", "后来呢？", "行吧", "哟"],
+    凯尔希: ["知道了", "去睡", "办完了", "没必要", "不成立"],
+    爱莉希雅: ["真的呀？", "好巧哦♪", "哎呀", "嗯哼", "好啦"],
+    长征机: ["确实", "懂了", "行吧", "涉密", "原来如此"],
+    鲸鱼娘: ["哼", "才不是", "勉强", "算你识相", "懂了"],
+  };
+  for (const [name, tokens] of Object.entries(expectedTinyTokens)) {
+    assert.deepEqual(personaTinyTokensOf(prompts, name), tokens, `${name} 的 tiny_tokens`);
+  }
+  assert.deepEqual(personaTinyTokensOf(prompts, "不存在的人格"), personaTinyTokensOf(prompts, "默认"));
+  assert.deepEqual(personaTinyTokensOf(prompts), personaTinyTokensOf(prompts, "默认"));
+  assert.deepEqual(personaTinyTokensOf({} as never), []);
   for (const [personaName, book] of Object.entries(prompts.personas)) {
     const matrix = book.examples;
     if (!matrix) continue;

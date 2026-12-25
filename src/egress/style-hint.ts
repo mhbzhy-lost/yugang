@@ -65,6 +65,11 @@ export interface StyleHintOptions {
    */
   readonly allowSignatureTokens?: readonly string[];
   /**
+   * 人格极短拍口癖词（1–5 字例词，来自 engage.md frontmatter 的 `tiny_tokens`）：
+   * 传入非空数组时填入 `style_hint_tiny` 的 `{{examples}}`，否则降级 `style_hint_tiny_plain`。
+   */
+  readonly tinyTokens?: readonly string[];
+  /**
    * PRD 节奏目标占比（[0, 1]）：仅 `detectRhythmHints` 使用。未传整体时走 DEFAULT_RHYTHM_TARGETS；
    * 传入后按字段取值，`undefined` 或 `<= 0` 的池子关闭。
    */
@@ -85,7 +90,7 @@ export interface StyleRhythmTargets {
 }
 
 /** 未接入人格目标时的缺省占比（与 style-eval 的通用观测口径对齐）。 */
-export const DEFAULT_RHYTHM_TARGETS: StyleRhythmTargets = { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.35 };
+export const DEFAULT_RHYTHM_TARGETS: StyleRhythmTargets = { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.25 };
 /** `tiny` 池的码点上限。 */
 export const RHYTHM_TINY_MAX_CODEPOINTS = 5;
 /** `short` 池的码点上限。 */
@@ -567,7 +572,7 @@ export function detectRhythmHints(
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
     ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
     ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
-    ["style_hint_burst", pity(targets.multiMsgRatio, kBurst)],
+    ["style_hint_burst", pityWithCooldown(targets.multiMsgRatio, kBurst)],
   ];
   let rhythmHint: StyleRhythmHint | undefined;
   for (const [code, prob] of pools) {
@@ -617,7 +622,11 @@ export function detectRhythmHints(
 }
 
 /** 按字面量 key 查表渲染节奏纠偏尾注（供死文案守卫识别）。 */
-export function renderRhythmHints(hints: readonly StyleRhythmHint[], messages: StyleHintMessages): string[] {
+export function renderRhythmHints(
+  hints: readonly StyleRhythmHint[],
+  messages: StyleHintMessages,
+  options: { readonly tinyTokens?: readonly string[] } = {},
+): string[] {
   const lines: string[] = [];
   for (const hint of hints) {
     switch (hint.code) {
@@ -627,8 +636,13 @@ export function renderRhythmHints(hints: readonly StyleRhythmHint[], messages: S
         break;
       }
       case "style_hint_tiny": {
-        const line = messages["style_hint_tiny"];
-        if (line) lines.push(line);
+        const tinyTokens = options.tinyTokens ?? [];
+        if (tinyTokens.length > 0 && messages["style_hint_tiny"]) {
+          const examples = tinyTokens.map((token) => `「${token}」`).join("");
+          lines.push(renderTemplate(messages["style_hint_tiny"]!, { examples }));
+        } else if (messages["style_hint_tiny_plain"]) {
+          lines.push(messages["style_hint_tiny_plain"]!);
+        }
         break;
       }
       case "style_hint_short": {

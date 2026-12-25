@@ -93,7 +93,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - 没有 chatKey 的会话（root / worker 任务）没有场合，不注入 `scene` section，runtime 也不再带任何场合专属段落
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
 - 群聊场景与人格补丁写口吻篇幅、熟领域、被 `@` 应答风格、硬边界与攻防底线；自由活动群里没人 `@` 时主模型可单跳自判输出 `[潜水]` 保持沉默（宿主在自由拍可信尾段追加 `[群聊提示]`，窗口头为 `# QQ群聊（我：{{persona}}｜{{status}}）`），`[这条消息@了你]` 必答、`[这条消息回复了你]` 只作事实标签（`test/prompts.test.ts` 守卫）
-- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 `scene` section（私聊与 `prompt:inspect` 私聊渲染绝不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio`）与本地 `style-hint` 招牌词白名单 `signature_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫）
+- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 `scene` section（私聊与 `prompt:inspect` 私聊渲染绝不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio`）与本地 `style-hint` 招牌词白名单 `signature_tokens` / 极短拍口癖 `tiny_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫）
 - 改 `runtime.md` 篇幅后按实测重标 `test/compact.test.ts` 的 `COMPACT_THRESHOLD_TOKENS`
 
 ## pi-durable 自带注入的处理

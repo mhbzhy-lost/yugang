@@ -961,11 +961,26 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   }
   assert.equal(tinyAt, hardPity, "kTiny = ceil(1/c) 时概率达到 1 触发硬保底");
 
-  // 拆条池：最近一拍拆条清零 kBurst（概率降回 c），单条连拍后概率升至 2c
+  // 拆条池带 1 拍冷却：最近一拍刚拆条（kBurst=0）即使 rng=0 本拍也不连续触发；单条连拍后 kBurst=1 按 1c 抽签、kBurst=2 按 2c 抽签
   const split = [entry(longText, 60_000), entry(longText, 50_000)];
   const burstMidRng = solvePrdStep(0.35) * 1.5;
-  assert.deepEqual(detectRhythmHints(split, NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), []);
-  assert.deepEqual(detectRhythmHints([...split, entry(longText, 10_000)], NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), [{ code: "style_hint_burst" }]);
+  assert.deepEqual(detectRhythmHints(split, NOW, { rng: () => 0, targets: { multiMsgRatio: 0.35 } }), [], "刚拆过条（kBurst=0）有 1 拍冷却");
+  assert.deepEqual(detectRhythmHints([...split, entry(longText, 30_000)], NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), [], "kBurst=1 概率仅 1c");
+  assert.deepEqual(detectRhythmHints([...split, entry(longText, 30_000), entry(longText, 10_000)], NOW, { rng: () => burstMidRng, targets: { multiMsgRatio: 0.35 } }), [{ code: "style_hint_burst" }]);
+
+  // renderRhythmHints：style_hint_tiny 按人格 tinyTokens 渲染例词；空数组降级 style_hint_tiny_plain
+  assert.equal(
+    renderRhythmHints([{ code: "style_hint_tiny" }], realMessages, { tinyTokens: ["知道了", "去睡"] })[0],
+    "本拍必须极短：若发言仅限 1–5 字（如「知道了」「去睡」），禁止造句。",
+  );
+  assert.equal(
+    renderRhythmHints([{ code: "style_hint_tiny" }], realMessages, { tinyTokens: [] })[0],
+    "本拍必须极短：若发言仅限 1–5 字，禁止造句。",
+  );
+  assert.equal(
+    renderRhythmHints([{ code: "style_hint_tiny" }], realMessages)[0],
+    "本拍必须极短：若发言仅限 1–5 字，禁止造句。",
+  );
 
   // 互斥与共存：tiny/short 触发时绝不同时禁招牌词；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
   const twoSigLong = [entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)];

@@ -84,6 +84,8 @@ export interface PersonaBook {
   engage?: string;
   /** 人格招牌口吻词：同目录 engage.md 顶部 frontmatter 的 `signature_tokens`，仅喂给本地 style-hint。 */
   signatureTokens?: readonly string[];
+  /** 人格极短拍口癖词：同目录 engage.md 顶部 frontmatter 的 `tiny_tokens`，仅喂给本地 style-hint。 */
+  tinyTokens?: readonly string[];
   /** 离线观测目标：同目录 engage.md 顶部 frontmatter，仅供 style-eval / style-replay 打分，绝不进 system prompt。 */
   styleProfile?: PersonaStyleProfile;
   /** 二维原声样板库：同目录 examples.md。 */
@@ -160,6 +162,10 @@ export interface PromptSet {
    */
   readonly personaSignatureTokens?: Readonly<Record<string, readonly string[]>>;
   /**
+   * 人格极短拍口癖词（可选）：key 是人格名（默认人格在「默认」），value 是 prompt/personas/<名>/engage.md 的 tiny_tokens。
+   */
+  readonly personaTinyTokens?: Readonly<Record<string, readonly string[]>>;
+  /**
    * 离线观测用的人格风格目标（可选）：key 是人格名（默认人格在「默认」），仅供 style-eval / style-replay 使用。
    */
   readonly personaStyleProfiles?: Readonly<Record<string, PersonaStyleProfile>>;
@@ -187,6 +193,16 @@ export function personaEngageOf(prompts: PromptSet, name?: string): string {
  */
 export function personaSignatureTokensOf(prompts: PromptSet, name?: string): readonly string[] {
   const table = prompts.personaSignatureTokens;
+  if (!table) return [];
+  if (name !== undefined && Object.hasOwn(table, name)) return table[name] ?? [];
+  return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] ?? [] : [];
+}
+
+/**
+ * 人格极短拍口癖词：`prompts.personaTinyTokens[name]`，未登记人格名或未给名回退默认人格，都没有则返回空数组。
+ */
+export function personaTinyTokensOf(prompts: PromptSet, name?: string): readonly string[] {
+  const table = prompts.personaTinyTokens;
   if (!table) return [];
   if (name !== undefined && Object.hasOwn(table, name)) return table[name] ?? [];
   return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] ?? [] : [];
@@ -222,11 +238,15 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   const personaEngages: Record<string, string> = {};
   const personaSignatureTokens: Record<string, readonly string[]> = {};
+  const personaTinyTokens: Record<string, readonly string[]> = {};
   const personaStyleProfiles: Record<string, PersonaStyleProfile> = {};
   const personaExamples: Record<string, PersonaVoiceMatrix> = {};
   if (defaultBook.engage) personaEngages[DEFAULT_PERSONA_DIR] = defaultBook.engage;
   if (defaultBook.signatureTokens !== undefined) {
     personaSignatureTokens[DEFAULT_PERSONA_DIR] = defaultBook.signatureTokens;
+  }
+  if (defaultBook.tinyTokens !== undefined) {
+    personaTinyTokens[DEFAULT_PERSONA_DIR] = defaultBook.tinyTokens;
   }
   if (defaultBook.styleProfile) personaStyleProfiles[DEFAULT_PERSONA_DIR] = defaultBook.styleProfile;
   if (defaultBook.examples) personaExamples[DEFAULT_PERSONA_DIR] = defaultBook.examples;
@@ -234,6 +254,9 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     if (book.engage) personaEngages[name] = book.engage;
     if (book.signatureTokens !== undefined) {
       personaSignatureTokens[name] = book.signatureTokens;
+    }
+    if (book.tinyTokens !== undefined) {
+      personaTinyTokens[name] = book.tinyTokens;
     }
     if (book.styleProfile) personaStyleProfiles[name] = book.styleProfile;
     if (book.examples) personaExamples[name] = book.examples;
@@ -246,6 +269,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     ...(defaultBook.lore ? { personaLore: defaultBook.lore } : {}),
     ...(Object.keys(personaEngages).length > 0 ? { personaEngages } : {}),
     ...(Object.keys(personaSignatureTokens).length > 0 ? { personaSignatureTokens } : {}),
+    ...(Object.keys(personaTinyTokens).length > 0 ? { personaTinyTokens } : {}),
     ...(Object.keys(personaStyleProfiles).length > 0 ? { personaStyleProfiles } : {}),
     ...(Object.keys(personaExamples).length > 0 ? { personaExamples } : {}),
     scenes: {
@@ -476,6 +500,7 @@ function loadPersonaDir(personaDir: string, name: string): PersonaBook {
     const engage = parseEngageDoc(read(engagePath), `personas/${name}/engage.md`);
     book.engage = engage.body;
     book.signatureTokens = engage.signatureTokens;
+    book.tinyTokens = engage.tinyTokens;
     if (engage.profile) book.styleProfile = engage.profile;
   }
 

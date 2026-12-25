@@ -8,6 +8,7 @@ rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.00
 signature_tokens:
+tiny_tokens: 知道了, 去睡, 办完了, 没必要, 不成立
 ---
 
 凯尔希的群聊开口分寸（沉默是默认，门槛高）：

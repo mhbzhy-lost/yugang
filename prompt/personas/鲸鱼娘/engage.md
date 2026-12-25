@@ -3,11 +3,12 @@ length_p50: 15
 long_ratio: 0.15
 short_ratio: 0.32
 tiny_ratio: 0.08
-multi_msg_ratio: 0.38
+multi_msg_ratio: 0.25
 rhetoric_ratio: 0.10
 metaphor_ratio: 0.08
 signature_ratio: 0.30
 signature_tokens: 哼, 本鱼
+tiny_tokens: 哼, 才不是, 勉强, 算你识相, 懂了
 ---
 
 鲸鱼娘的群聊开口分寸（嘴硬心软的傲娇女仆，门槛偏低）：
