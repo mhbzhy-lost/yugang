@@ -1289,3 +1289,50 @@ test("mechanicalTail 双封顶：跳过 [潜水]、按消息粒度逆序保留�
   assert.ok(joined.includes("m19-"), "必须优先保留最新消息 m19");
   assert.ok(!joined.includes("m00-"), "最旧消息 m00 应被丢弃");
 });
+
+test("mechanicalTail 末条为 ModelMessage 且超 maxChars 截断时不抛 TypeError，且孤儿附件/时间头只统计存活条目", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const counted = [
+    // 旧条目：会被 1500 字上限淘汰，其附件绝不能进入降级输出，时间戳也不应虚报
+    ...Array.from({ length: 8 }, (_, i) => ({
+      lines: [`群友: old-${i}`],
+      chars: 250,
+      at: Date.UTC(2026, 11, 1, 10, i),
+      tailMessages: [`[m:${i + 1}] 甲(1): old-${i}-${"旧".repeat(220)}`],
+      tailAttachments: i === 0 ? [`[引用原文][m:0] 孤儿附件-${"孤".repeat(40)}`] : [],
+    })),
+    // 较新条目（存活）
+    {
+      lines: ["群友: new-8"],
+      chars: 20,
+      at: Date.UTC(2026, 11, 1, 10, 50),
+      tailMessages: ["[m:9] 乙(2): new-8-最新提问"],
+      tailAttachments: [],
+    },
+    // 末条为 fish.outbound 形态的 ModelMessage（超长触发 .slice）
+    {
+      lines: ["我: outbound"],
+      chars: 1800,
+      at: Date.UTC(2026, 11, 1, 10, 55),
+      tailMessages: [
+        {
+          nickname: "Elysia",
+          userId: "3768557204",
+          text: `末条超长回复-${"长".repeat(1700)}`,
+          mentionsBot: false,
+          replyIds: [],
+          master: false,
+          watched: false,
+        },
+      ],
+      tailAttachments: [],
+    },
+  ];
+  const tail = mechanicalTail(counted, 10, messages);
+  const joined = tail.lines.join("\n");
+  assert.ok(joined.length <= 1500, `总长必须 <= 1500，实际 ${joined.length}`);
+  assert.ok(joined.includes("末条超长回复-"), "末条 ModelMessage 必须先渲染再截断并保留开头");
+  assert.ok(!joined.includes("孤儿附件"), "被淘汰旧条目的孤儿附件绝不能进入降级输出");
+  assert.equal(tail.entries, 1, "entries 应只统计真正存活的条目数");
+  assert.equal(tail.start, tail.end, "起止时间应只覆盖存活条目，不虚报已淘汰旧条目");
+});

@@ -30,7 +30,7 @@ import {
   type FallbackErrorClassification,
   type ModelCircuitBreaker,
 } from "./model/fallback.ts";
-import { renderMessageList, type ModelMessage } from "./channel/model-input.ts";
+import { renderMessageLine, renderMessageList, type ModelMessage } from "./channel/model-input.ts";
 import { parseChatAddress } from "./channel/address.ts";
 import { neutralizeSpoofedHostTags } from "./channel/prompt-guard.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
@@ -571,22 +571,39 @@ export function mechanicalTail(
 ): { lines: string[]; entries: number; start: string; end: string } {
   const realCounted = counted.filter((entry) => !entry.silentOnly);
   const tail = realCounted.slice(-limit);
-  const stamps = tail.map((e) => e.at).filter((at): at is number => typeof at === "number");
-  const allMessages = tail.flatMap((entry) => entry.tailMessages ?? historyInputProjection((entry.tailLines ?? []).join("\n")).messages);
-  const allAttachments = tail.flatMap((entry) => entry.tailAttachments ?? historyInputProjection((entry.tailLines ?? []).join("\n")).attachments);
+
+  // 先把每个 entry 的 tailMessages 统一渲染为 string（避免对 ModelMessage 直接取 .length/.slice 抛错），
+  // 并记录所属 entryIdx，便于后续只收集存活条目的附件与起止时间。
+  const renderedMessages: { entryIdx: number; line: string }[] = [];
+  const entryAttachments: string[][] = [];
+  for (let entryIdx = 0; entryIdx < tail.length; entryIdx++) {
+    const entry = tail[entryIdx]!;
+    const proj = entry.tailMessages !== undefined && entry.tailAttachments !== undefined
+      ? undefined
+      : historyInputProjection((entry.tailLines ?? []).join("\n"));
+    const rawMsgs = entry.tailMessages ?? proj!.messages;
+    const rawAtts = entry.tailAttachments ?? proj!.attachments;
+    for (const msg of rawMsgs) {
+      const line = typeof msg === "string" ? msg : renderMessageLine(msg, messages);
+      renderedMessages.push({ entryIdx, line });
+    }
+    entryAttachments.push([...rawAtts]);
+  }
 
   // 计算 renderMessageList(..., "history") 固定包裹开销（头尾行与换行）
   const emptyWrap = renderMessageList([], messages, "history");
   const wrapOverhead = emptyWrap.length > 0 ? emptyWrap.length + 1 : 0;
 
   const keptMessages: string[] = [];
+  const keptEntryIndices = new Set<number>();
   let usedMsgChars = 0;
-  for (let i = allMessages.length - 1; i >= 0; i--) {
-    const line = allMessages[i]!;
+  for (let i = renderedMessages.length - 1; i >= 0; i--) {
+    const { entryIdx, line } = renderedMessages[i]!;
     const sep = keptMessages.length > 0 ? 1 : 0;
     const projected = wrapOverhead + usedMsgChars + sep + line.length;
     if (projected <= maxChars) {
       keptMessages.unshift(line);
+      keptEntryIndices.add(entryIdx);
       usedMsgChars += sep + line.length;
       continue;
     }
@@ -594,6 +611,7 @@ export function mechanicalTail(
       const room = Math.max(0, maxChars - wrapOverhead);
       if (room > 0) {
         keptMessages.push(line.slice(0, room));
+        keptEntryIndices.add(entryIdx);
         usedMsgChars = room;
       }
     }
@@ -603,21 +621,28 @@ export function mechanicalTail(
   let history = keptMessages.length > 0 ? renderMessageList(keptMessages, messages, "history") : "";
   if (history.length > maxChars) history = history.slice(0, maxChars);
 
+  // 只从真正存活的条目收集附件（从最新到最旧），遇到放不下直接 break，绝不跳过新附件拼旧孤儿附件
+  const survivingAttachments: string[] = [];
+  for (let entryIdx = 0; entryIdx < tail.length; entryIdx++) {
+    if (!keptEntryIndices.has(entryIdx)) continue;
+    survivingAttachments.push(...entryAttachments[entryIdx]!);
+  }
   const keptAttachments: string[] = [];
   let totalLen = history.length;
-  for (let i = allAttachments.length - 1; i >= 0; i--) {
-    const att = `\n${allAttachments[i]!}`;
+  for (let i = survivingAttachments.length - 1; i >= 0; i--) {
+    const att = `\n${survivingAttachments[i]!}`;
     // lines.join("\n") 会在 history 与附件之间加一个 "\n"
     const joinSep = totalLen > 0 ? 1 : 0;
-    if (totalLen + joinSep + att.length <= maxChars) {
-      keptAttachments.unshift(att);
-      totalLen += joinSep + att.length;
-    }
+    if (totalLen + joinSep + att.length > maxChars) break;
+    keptAttachments.unshift(att);
+    totalLen += joinSep + att.length;
   }
 
+  const keptEntries = tail.filter((_, entryIdx) => keptEntryIndices.has(entryIdx));
+  const stamps = keptEntries.map((e) => e.at).filter((at): at is number => typeof at === "number");
   return {
     lines: history ? [history, ...keptAttachments] : keptAttachments,
-    entries: tail.length,
+    entries: keptEntries.length,
     start: stamps.length ? formatStamp(Math.min(...stamps)) : "?",
     end: stamps.length ? formatStamp(Math.max(...stamps)) : "?",
   };

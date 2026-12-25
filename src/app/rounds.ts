@@ -931,6 +931,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             // 仍有并发轮在途，无法安全改写 AgentDoc.model：中止切换，绝不拿旧模型结果污染兜底模型熔断器
             break candidateLoop;
           }
+          const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
+          const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
+          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：必须在落盘 setConversationModel 与 pushActiveMainForChat 之前
+          // 先完成全页剥图，剥图失败 / 未确认时直接中止，绝不遗留「纯文本 AgentDoc.model + 带图活跃页」状态
+          if (!modelSupportsImage(activeCfg)) {
+            if (!(await stripAllActiveImages("纯文本候选开跑前剥离活跃页图片", lastPlacedEntryId))) break candidateLoop;
+            clearActiveRoundImages();
+          }
           if (canConfigureModel) {
             await fish.setConversationModel(conv.id, {
               model: { provider: cand.candidate.provider, modelId: cand.candidate.modelId },
@@ -940,15 +948,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           if (roundActiveToken !== undefined) {
             popActiveMainForChat(chatKey, roundActiveToken);
           }
-          const activeCfg = (idx === 0 && wasBusyOnEntry) ? effectiveMainForChat(chatKey) : cand.candidate.config;
-          const activeRef = { provider: activeCfg.providerId, modelId: activeCfg.modelId };
           roundActiveToken = pushActiveMainForChat(chatKey, activeCfg);
-          // 候选是纯文本模型（首选即纯文本，如多模态主模型熔断后兜底顶上）：开跑前一次性全页剥离活跃页残留图片并清空当轮待发图；
-          // 剥图失败 / 未确认时安全中止该候选，绝不把带图上下文提交给纯文本模型
-          if (!modelSupportsImage(activeCfg)) {
-            if (!(await stripAllActiveImages("纯文本候选开跑前剥离活跃页图片", lastPlacedEntryId))) break candidateLoop;
-            clearActiveRoundImages();
-          }
           // 熔断器记账对象：永远记到实际发起请求的模型（activeRef）。忙态入场的轮沿用在用的 M1 时，候选里可能只剩健康的 M2，
           // 但请求仍打向 M1——若按候选记账，M1 的故障会污染从未被调用的 M2 熔断器。
           const circuitRef = activeRef;

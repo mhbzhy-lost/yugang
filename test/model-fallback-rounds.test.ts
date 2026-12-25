@@ -1201,6 +1201,17 @@ test("纯文本首选入场时全页剥图返回 unanswered：安全中止候选
   t.after(() => {
     conv.submit = origSubmit;
   });
+  const fish = state.getFish();
+  const setModelCalls: string[] = [];
+  const origSetModel = fish.setConversationModel;
+  fish.setConversationModel = (async (...args: Parameters<typeof origSetModel>) => {
+    const [, cfg] = args;
+    setModelCalls.push(`${cfg.model.provider}/${cfg.model.modelId}`);
+    return origSetModel(...args);
+  }) as typeof fish.setConversationModel;
+  t.after(() => {
+    fish.setConversationModel = origSetModel;
+  });
   conv.submit = (async (req: Parameters<typeof conv.submit>[0], c: Parameters<typeof conv.submit>[1]) => {
     if (req.type === "write" && (req as { entry?: { kind?: string } }).entry?.kind === "fish.image_strip") {
       return {
@@ -1221,4 +1232,5 @@ test("纯文本首选入场时全页剥图返回 unanswered：安全中止候选
   });
   assert.equal(status, "error", "全页剥图 unanswered 必须安全中止并返回 error，绝不抛 TypeError");
   assert.equal(textCalled, false, "剥图未确认时绝不得放行带图上下文给纯文本模型");
+  assert.equal(setModelCalls.includes("p-text/m-text"), false, "剥图未确认前绝不得把 AgentDoc.model 改写为纯文本模型");
 });
