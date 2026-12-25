@@ -11,22 +11,17 @@ import { OneBotWsClient } from "../adapters/onebot_ws.ts";
 import { FileOutboxStore } from "../adapters/outbox_store.ts";
 import { FileSessionStore } from "../adapters/session_store.ts";
 import { fishLogger, systemClock, systemRandom } from "../adapters/system_clock.ts";
+import { createCompactSessionOps } from "../app/cli_ext_helpers.ts";
 import { HotConfigManager } from "../app/config_loader.ts";
 import { InboundPipeline } from "../app/inbound_pipeline.ts";
-import {
-  type CompactAllSessionOps,
-  runCompactAllOps,
-  runDoctorOps,
-  runPingOps,
-  runStartPrecheck,
-} from "../app/ops_runner.ts";
+import { runCompactAllOps, runDoctorOps, runPingOps, runStartPrecheck } from "../app/ops_runner.ts";
 import { OutboxDispatcher } from "../app/outbox_dispatcher.ts";
 import { RoundOrchestrator } from "../app/round_orchestrator.ts";
 import { loadModelsAndAuthFrom, parseCsvEnv } from "../app/round_tools.ts";
+import { createExtRuntime } from "../app/runtime_ext.ts";
 import { CircuitBreakerRegistry } from "../domain/circuit_breaker.ts";
 import { validateEnv } from "../domain/models_config.ts";
 import type { OutboxRecord, OutboxSendOutcome } from "../domain/ports.ts";
-import { parseSessionKey } from "../domain/session_key.ts";
 import { EXT_COMMANDS, runExtCommand } from "./cli_ext.ts";
 
 const VALID_COMMANDS = new Set(["doctor", "ping", "start", "compact:all", ...EXT_COMMANDS]);
@@ -56,6 +51,15 @@ function createCoreRuntime(
     scheduleTimer: (ms, cb) => setTimeout(cb, ms),
     cancelTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   });
+  const ext = createExtRuntime({
+    dataDir,
+    masterQq: opsEnv.env.MASTER_QQ ?? "",
+    clock: systemClock,
+    logger: fishLogger,
+    outbox,
+    configManager,
+    mediaGuardVerify: (relPath) => mediaGuard.verifyMedia(relPath, "image"),
+  });
   const orchestrator = new RoundOrchestrator({
     modelClient: new HttpModelClient(),
     breaker: new CircuitBreakerRegistry(),
@@ -66,36 +70,20 @@ function createCoreRuntime(
     outbox,
     clock: systemClock,
     logger: fishLogger,
-    toolExecutor: async (call) => {
-      if (call.name === "check_media" && typeof call.args.path === "string") {
-        return JSON.stringify(await mediaGuard.verifyMedia(call.args.path, "image"));
-      }
-      return JSON.stringify({ ok: false, reason: `未知工具：${call.name}` });
-    },
+    publicTools: ext.publicTools,
+    masterOnlyTools: ext.masterOnlyTools,
+    toolExecutor: ext.toolExecutor,
   });
-  return { configManager, modelsConfig, sessionStore, outbox, orchestrator };
+  return { configManager, modelsConfig, sessionStore, outbox, orchestrator, ext };
 }
 
 async function runCompactCommand(opsEnv: NodeOpsEnv, args: readonly string[]): Promise<number> {
   const rt = createCoreRuntime(opsEnv, async () => ({ kind: "not_sent", reason: "compact_only" }));
-  const sessionOps: CompactAllSessionOps = {
-    listSessionKeys: () => rt.sessionStore.listKeys(),
-    compactSession: async (key, { dryRun }) => {
-      const rec = await rt.sessionStore.load(key);
-      if (!rec || rec.entries.length === 0) return "skipped";
-      if (dryRun) return "will_compact";
-      try {
-        const parsed = parseSessionKey(key);
-        const gid = parsed?.kind === "group" ? parsed.id : undefined;
-        const res = await rt.orchestrator.compactSession(key, gid, rec.persona);
-        return res.compacted ? "compacted" : "skipped";
-      } catch (err) {
-        fishLogger.error(`压缩失败 ${key}: ${err instanceof Error ? err.message : String(err)}`);
-        return "failed";
-      }
-    },
-  };
-  return runCompactAllOps(opsEnv, args, sessionOps);
+  return runCompactAllOps(
+    opsEnv,
+    args,
+    createCompactSessionOps(rt.sessionStore, rt.orchestrator, fishLogger),
+  );
 }
 
 async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
@@ -132,9 +120,11 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
   const drawGroups = parseCsvEnv(opsEnv.env.DRAW_GROUPS);
   const bypassGroups = parseCsvEnv(opsEnv.env.BYPASS_GROUPS);
   const helpAllowedGroups = parseCsvEnv(opsEnv.env.HELP_ALLOWED_GROUPS);
+  const initialVisionEnabled = await rt.ext.lookSwitch.getEnabled();
   refs.pipeline = new InboundPipeline({
     masterQq: envCheck.parsed.masterQq,
     initialSelfId: envCheck.parsed.protocolQq,
+    initialVisionEnabled,
     ...(envCheck.parsed.groups !== null ? { groups: envCheck.parsed.groups } : {}),
     ...(drawGroups ? { drawGroups } : {}),
     ...(bypassGroups ? { bypassGroups } : {}),
@@ -144,6 +134,7 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
     sessionStore: rt.sessionStore,
     outbox: rt.outbox,
     orchestrator: rt.orchestrator,
+    extHandlers: rt.ext.commandHandlers,
     clock: systemClock,
     random: systemRandom,
     logger: fishLogger,
@@ -152,10 +143,13 @@ async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
   await refs.onebot.start();
   const mainRef = rt.modelsConfig.models.main;
   fishLogger.info(
-    `已连接，模型 ${mainRef.provider}/${mainRef.model}，工具 say_words、say_media、say_meme、say_voice`,
+    `已连接，模型 ${mainRef.provider}/${mainRef.model}，工具 ${rt.ext.publicTools.map((t) => t.name).join("、")}`,
   );
   fishLogger.info("平台 qq 已连接");
-  const tickTimer = setInterval(() => void refs.pipeline?.tick().catch(logErr("tick 失败")), 1000);
+  const tickTimer = setInterval(() => {
+    void refs.pipeline?.tick().catch(logErr("tick 失败"));
+    void rt.ext.tick().catch(logErr("ext tick 失败"));
+  }, 1000);
   let closing = false;
   const shutdown = async () => {
     if (closing) return;

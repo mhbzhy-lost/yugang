@@ -181,10 +181,20 @@ export class VoiceAsrRunner {
           };
         }
 
+        const remainingBeforeAsr = 15_000 - (this.deps.clock.nowMs() - startMs);
+        if (remainingBeforeAsr <= 0) {
+          return {
+            ok: false,
+            text: ASR_FALLBACK_PLACEHOLDER,
+            degraded: true,
+            reason: "budget_exhausted",
+          };
+        }
+
         try {
           const transcript = await this.deps.asrClient.transcribe(fetched.bytes, step.format, {
             maxSeconds: gate.maxSeconds,
-            timeoutMs: step.timeoutMs,
+            timeoutMs: remainingBeforeAsr,
           });
           const formatted = formatAsrResult(
             transcript,
@@ -297,10 +307,14 @@ export class VoiceAsrRunner {
       }
       return { ok: true, consumeQuota: true, relPath: pathCheck.relPath };
     } catch (err) {
-      await input.deleteAudio(pathCheck.relPath);
+      try {
+        await input.deleteAudio(pathCheck.relPath);
+      } catch {
+        // Ignore cleanup failure when surfacing sanitized error.
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.deps.logger.warn(`say_voice enqueue failed, audio cleaned: ${msg}`);
-      return { ok: false, consumeQuota: false, cleanedUp: true, error: msg };
+      return { ok: false, consumeQuota: false, cleanedUp: true, error: VOICE_SYNTH_FAILED_REPLY };
     }
   }
 }

@@ -21,6 +21,7 @@ import type { HotConfigManager } from "./config_loader.ts";
 import { executeInboundCommand } from "./inbound_commands.ts";
 import type { OutboxDispatcher } from "./outbox_dispatcher.ts";
 import type { RoundOrchestrator, RoundResult } from "./round_orchestrator.ts";
+import type { ExtCommandHandlers } from "./runtime_ext.ts";
 
 export interface InboundPipelineOptions {
   readonly masterQq: string;
@@ -38,6 +39,8 @@ export interface InboundPipelineOptions {
   readonly random: Random;
   readonly logger: Logger;
   readonly mediaGuard?: MediaGuard;
+  readonly extHandlers?: ExtCommandHandlers;
+  readonly initialVisionEnabled?: boolean;
   readonly onFriendRecall?: (raw: Record<string, unknown>) => Promise<void> | void;
   readonly onGroupUpload?: (raw: Record<string, unknown>) => Promise<void> | void;
   readonly onPoke?: (raw: Record<string, unknown>) => Promise<void> | void;
@@ -77,6 +80,9 @@ export class InboundPipeline {
   constructor(options: InboundPipelineOptions) {
     this.opts = options;
     this.selfId = options.initialSelfId ?? "";
+    if (options.initialVisionEnabled !== undefined) {
+      this.visionEnabled = options.initialVisionEnabled;
+    }
   }
 
   getSelfId = (): string => this.selfId;
@@ -258,6 +264,7 @@ export class InboundPipeline {
           outbox: this.opts.outbox,
           orchestrator: this.opts.orchestrator,
           ...(this.opts.mediaGuard ? { mediaGuard: this.opts.mediaGuard } : {}),
+          ...(this.opts.extHandlers ? { extHandlers: this.opts.extHandlers } : {}),
           setVisionEnabled: (en) => {
             this.visionEnabled = en;
           },

@@ -157,6 +157,7 @@ export interface BrowserSidecarPort {
     action: string;
     step: number;
     params: Record<string, unknown>;
+    resolvedIps?: readonly string[];
     signal?: AbortSignal;
   }): Promise<Record<string, unknown>>;
   abort(runId: string): Promise<void>;
@@ -179,6 +180,11 @@ export interface ComfyUiClientPort {
     onStage: (stage: string) => void,
     signal?: AbortSignal,
   ): Promise<void>;
+  waitForCompletion?(
+    promptId: string,
+    clientId: string,
+    opts: { maxWaitMs: number; onStage?: (stage: string) => void; signal?: AbortSignal },
+  ): Promise<{ done: boolean; error?: string; imageBytes?: Uint8Array }>;
 }
 
 export interface RemoteDrawClientPort {
@@ -225,6 +231,7 @@ export interface OpsExtEnvPort {
   env: Record<string, string | undefined>;
   readText(filePath: string): string | null;
   writeText(filePath: string, content: string, mode?: number): void;
+  writeFileAtomic?(filePath: string, content: string, mode?: number): void;
   exists(filePath: string): boolean;
   remove(filePath: string): void;
   probeHttp(

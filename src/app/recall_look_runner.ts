@@ -12,6 +12,8 @@ import {
   validateRecallRequest,
 } from "../domain/recall_look_watch_policy.ts";
 
+const LOOK_INLINE_MAX_BYTES = 4 * 1024 * 1024;
+
 export interface ArchiveMessageRecord {
   readonly id: string;
   readonly sessionKey: string;
@@ -261,6 +263,14 @@ export class RecallLookRunner {
         mime,
         sizeBytes: image.bytes.byteLength,
         content: `图片元信息：${check.relPath}（${mime}，${image.bytes.byteLength} 字节）`,
+      };
+    }
+
+    if (image.bytes.byteLength > LOOK_INLINE_MAX_BYTES) {
+      return {
+        ok: false,
+        content: `图片体积超出 4 MiB 内联上限：${check.relPath}`,
+        reason: "inline_too_large",
       };
     }
 

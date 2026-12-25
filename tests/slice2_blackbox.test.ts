@@ -999,6 +999,39 @@ describe("slice2 blackbox vector acceptance (28 vectors)", () => {
     });
     expect(r3.reply).toBe("不再关注 888888 了");
     expect(entries).toEqual([]);
+
+    // Successful add, context block injection, non-master silent, and 20-entry FIFO eviction.
+    const members = ["10001", ...Array.from({ length: 21 }, (_, i) => String(20001 + i))];
+    const fifoRunner = new WatchRunner({
+      store,
+      clock,
+      masterId: "10001",
+      getGroupMembers: async () => members,
+    });
+    const silentRes = await fifoRunner.handleCommand({
+      groupId: "70001",
+      text: "/关注 20001 偷看",
+      isMaster: false,
+      chatKind: "group",
+    });
+    expect(silentRes.handled).toBe(true);
+    expect(silentRes.reply).toBeUndefined();
+    for (let i = 0; i < 21; i += 1) {
+      const uid = String(20001 + i);
+      const added = await fifoRunner.handleCommand({
+        groupId: "70001",
+        text: `/关注 ${uid} 备注${i}`,
+        isMaster: true,
+        chatKind: "group",
+      });
+      expect(added.handled).toBe(true);
+    }
+    expect(entries.length).toBe(20);
+    expect(entries.some((e) => e.userId === "20001")).toBe(false);
+    expect(entries.some((e) => e.userId === "20021")).toBe(true);
+    const ctx = await fifoRunner.getContextBlock("70001", { "20021": "群友21" });
+    expect(ctx).toContain("20021");
+    expect(ctx).toContain("备注20");
   });
 
   it("spec coverage S1: all 28 slice2 vectors executed", () => {

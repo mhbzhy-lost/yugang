@@ -241,6 +241,7 @@ export class VideoRunner {
 
   resetRound(): void {
     this.viewsThisRound = 0;
+    this.watchedBvIds.clear();
     this.whitelist.clear();
   }
 
@@ -257,7 +258,7 @@ export class VideoRunner {
       dailyUsed: this.dailyUsed,
       browseMaxViewsPerRound: cfg.browseMaxViewsPerRound ?? VIDEO_DEFAULT_MAX_VIEWS_PER_ROUND,
       dailyBudget: cfg.dailyBudget ?? VIDEO_DEFAULT_DAILY_BUDGET,
-      asrEnabled: cfg.asrEnabled ?? false,
+      asrEnabled: cfg.asrEnabled ?? true,
       audioEnabled: cfg.audioEnabled ?? VIDEO_DEFAULT_AUDIO_ENABLED,
       audioMaxSeconds: cfg.audioMaxSeconds ?? VIDEO_DEFAULT_AUDIO_MAX_SECONDS,
       ...(this.rateLimitedReason !== undefined
@@ -296,20 +297,28 @@ export class VideoRunner {
         };
       }
 
-      const res = await this.deps.provider.watchVideo({
-        bvId: decision.bvId,
-        canonicalUrl: decision.canonicalUrl,
-        ...(decision.effectiveDurationSeconds !== undefined
-          ? { effectiveDurationSeconds: decision.effectiveDurationSeconds }
-          : {}),
-        truncated: decision.truncated,
-        transcribeAudio: decision.transcribeAudio,
-        audioMaxSeconds: decision.audioMaxSeconds,
-        ...(signal ? { signal } : {}),
-      });
-
+      // Synchronously reserve quota before awaiting watchVideo to prevent concurrent over-spend.
       this.viewsThisRound += 1;
       this.dailyUsed += 1;
+      let res: VideoProviderResult;
+      try {
+        res = await this.deps.provider.watchVideo({
+          bvId: decision.bvId,
+          canonicalUrl: decision.canonicalUrl,
+          ...(decision.effectiveDurationSeconds !== undefined
+            ? { effectiveDurationSeconds: decision.effectiveDurationSeconds }
+            : {}),
+          truncated: decision.truncated,
+          transcribeAudio: decision.transcribeAudio,
+          audioMaxSeconds: decision.audioMaxSeconds,
+          ...(signal ? { signal } : {}),
+        });
+      } catch (err) {
+        this.viewsThisRound = Math.max(0, this.viewsThisRound - 1);
+        this.dailyUsed = Math.max(0, this.dailyUsed - 1);
+        throw err;
+      }
+
       this.watchedBvIds.add(decision.bvId);
       const whitelistedCanonical = this.whitelist.registerExplicit(decision.canonicalUrl);
       return {

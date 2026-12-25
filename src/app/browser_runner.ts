@@ -180,30 +180,44 @@ export class BrowserRunner {
       };
     }
 
-    if (input.startUrl !== undefined && input.startUrl.trim().length > 0) {
-      const dnsCheck = await verifyPublicUrlWithDns(
-        input.startUrl,
-        this.dns,
-        this.dnsLimiter,
-        this.now(),
-      );
-      if (!dnsCheck.ok) {
-        return { ...dnsCheck, roundCallsUsed: input.roundCalls };
-      }
-    }
-
-    const runId = this.generateRunId();
+    // Synchronously claim single-flight lock before any await (DNS check, etc.).
     this.inFlight = true;
-    const roundCallsUsed = input.roundCalls + 1;
+    const runId = this.generateRunId();
+    let sidecarStarted = false;
+    let roundCallsUsed = input.roundCalls;
     let history: BrowserHistoryItem[] = [];
     let lastObservation = "";
     let lastTruncated = false;
     let steps = 0;
 
+    const safeAbort = async () => {
+      if (!sidecarStarted) return;
+      try {
+        await this.sidecar.abort(runId);
+      } catch {
+        // Ignore stale_run (409) or transport errors during abort cleanup.
+      }
+    };
+
     try {
+      let startResolvedIps: readonly string[] | undefined;
+      if (input.startUrl !== undefined && input.startUrl.trim().length > 0) {
+        const dnsCheck = await verifyPublicUrlWithDns(
+          input.startUrl,
+          this.dns,
+          this.dnsLimiter,
+          this.now(),
+        );
+        if (!dnsCheck.ok) {
+          return { ...dnsCheck, roundCallsUsed: input.roundCalls };
+        }
+        startResolvedIps = dnsCheck.resolvedIps;
+      }
+
+      roundCallsUsed = input.roundCalls + 1;
       for (let step = 0; step < startDecision.maxSteps; step += 1) {
         if (input.signal?.aborted) {
-          await this.sidecar.abort(runId);
+          await safeAbort();
           return {
             ok: false,
             code: "aborted",
@@ -250,6 +264,8 @@ export class BrowserRunner {
             roundCallsUsed,
           };
         }
+        let resolvedIps: readonly string[] | undefined = startResolvedIps;
+        let actionParams = val.request.params;
         if (val.request.action === "navigate") {
           const navUrl = val.request.params.url;
           if (typeof navUrl !== "string") {
@@ -269,9 +285,14 @@ export class BrowserRunner {
             this.now(),
           );
           if (!dnsCheck.ok) return { ...dnsCheck, runId, roundCallsUsed };
+          resolvedIps = dnsCheck.resolvedIps;
+          actionParams = { ...val.request.params, resolvedIps: [...dnsCheck.resolvedIps] };
         }
+        sidecarStarted = true;
         const rawResult = await this.sidecar.action({
           ...val.request,
+          params: actionParams,
+          ...(resolvedIps !== undefined ? { resolvedIps } : {}),
           ...(input.signal !== undefined ? { signal: input.signal } : {}),
         });
         steps += 1;
@@ -293,7 +314,7 @@ export class BrowserRunner {
       return { ok: true, runId, steps, summary: lastObservation, history, roundCallsUsed };
     } catch (err) {
       if (input.signal?.aborted) {
-        await this.sidecar.abort(runId);
+        await safeAbort();
         return {
           ok: false,
           code: "aborted",
@@ -306,12 +327,14 @@ export class BrowserRunner {
       const reply = err instanceof Error ? err.message : "浏览器侧车调用失败";
       return { ok: false, code: "sidecar_error", status: 502, reply, runId, roundCallsUsed };
     } finally {
-      this.inFlight = false;
-      try {
-        await this.sidecar.close(runId);
-      } catch {
-        // Ignore close errors after releasing lock.
+      if (sidecarStarted) {
+        try {
+          await this.sidecar.close(runId);
+        } catch {
+          // Ignore close errors before releasing lock.
+        }
       }
+      this.inFlight = false;
     }
   }
 }

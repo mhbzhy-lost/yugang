@@ -9,12 +9,10 @@ import {
   type CodingStatusPhase,
   evaluateCodingAccess,
   formatCodingFailure,
-  makeCodingIdempotencyKey,
   parseCodingCommand,
   scrubCodingObservation,
   shouldIdleReset,
 } from "../domain/coding_policy.ts";
-import { extractNormalizedUrls } from "../domain/egress_text_checks.ts";
 import type {
   Clock,
   ModelClient,
@@ -26,9 +24,28 @@ import type {
 } from "../domain/ports.ts";
 import type {
   BrowserSidecarPort,
+  DnsResolverPort,
   RendererClientPort,
   SandboxExecPort,
 } from "../domain/ports_ext.ts";
+import { DnsFailureLimiter } from "../domain/ssrf_guard.ts";
+import {
+  CODING_BASE_TOOLS as BASE_TOOLS,
+  CODING_MEME_INBOX_RE as FENCE_RE,
+  CODING_LOOK_SPEC as LOOK_SPEC,
+  appendAllowedUrls,
+  classifyCodingFailure as classifyFailure,
+  enqueueCodingPart,
+  execCodingSandboxTool,
+  filterDisallowedUrls,
+  isCodingAbort as isAbort,
+  isCodingFenced as isFenced,
+  makeCodingBrowserRunId,
+  runGuardedCodingBrowserAction,
+  splitCodingLead as splitLead,
+  strArg as str,
+} from "./coding_helpers.ts";
+import type { OutboxDispatcher } from "./outbox_dispatcher.ts";
 
 export const CODING_SEARCH_MAX_PER_TURN = 8;
 export const CODING_BROWSER_MAX_STEPS_PER_TURN = 30;
@@ -57,12 +74,14 @@ export interface CodingRunnerDeps {
   getConfig: () => CodingConfig;
   clock: Clock;
   outboxStore: OutboxStore;
+  outbox?: OutboxDispatcher;
   modelClient: ModelClient;
   resolveModel: () => CodingModelTarget | null;
   resolveSandboxRoot: (sessionKey: string, scopeId: string) => string;
   createSandbox: (sandboxRoot: string) => SandboxExecPort;
   search?: (query: string, signal?: AbortSignal) => Promise<string>;
   browser?: BrowserSidecarPort;
+  dns?: DnsResolverPort;
   look?: (sandboxRoot: string, ref: string, signal?: AbortSignal) => Promise<string>;
   renderer?: RendererClientPort;
   onStatusEmoji?: (event: CodingStatusEvent) => Promise<void> | void;
@@ -87,45 +106,12 @@ interface SessionState {
   history: ModelMessage[];
 }
 
-const FENCE_RE = /(?:^|[/\\])meme-inbox(?:[/\\]|$)/i;
-const mk = (name: string): ModelToolSpec => ({
-  name,
-  description: name,
-  parameters: { type: "object" },
-});
-const BASE_TOOLS = ["read", "write", "edit", "grep", "bash", "search", "browser"].map(mk);
-const LOOK_SPEC = mk("look");
-const str = (v: unknown, fb = "") => (typeof v === "string" ? v : fb);
-const isAbort = (e: unknown, s?: AbortSignal) =>
-  Boolean(s?.aborted) || (e instanceof Error && e.name === "AbortError");
-const isFenced = (p: string) => {
-  const n = p.trim().replaceAll("\\", "/");
-  return n.startsWith("/") || n.includes("..") || /^[a-zA-Z]:/.test(n) || FENCE_RE.test(n);
-};
-
-function classifyFailure(e: unknown, s?: AbortSignal): CodingFailureCode {
-  if (isAbort(e, s)) return "aborted";
-  const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
-  if (
-    msg.includes("timeout") ||
-    msg.includes("timed out") ||
-    (e instanceof Error && e.name === "TimeoutError")
-  )
-    return "timeout";
-  return msg.includes("max_steps") || msg.includes("max steps") ? "max_steps" : "internal";
-}
-function splitLead(raw: string): { lead?: string; body: string } {
-  const t = raw.trim();
-  const i = t.indexOf("\n\n");
-  if (i <= 0) return { body: t };
-  const lead = t.slice(0, i).trim();
-  const body = t.slice(i + 2).trim();
-  return lead && body ? { lead, body } : { body: t };
-}
 export class CodingRunner {
   private readonly deps: CodingRunnerDeps;
   private readonly sessions = new Map<string, SessionState>();
   private readonly inFlight = new Set<string>();
+  private readonly dnsLimiter = new DnsFailureLimiter();
+  private browserRunSeq = 0;
   constructor(deps: CodingRunnerDeps) {
     this.deps = deps;
   }
@@ -153,35 +139,29 @@ export class CodingRunner {
   }
   private async emit(req: CodingInboundRequest, p: CodingStatusPhase, out: CodingStatusPhase[]) {
     out.push(p);
-    const { sessionKey, messageId } = req;
-    const ev = {
-      sessionKey,
+    const ev: CodingStatusEvent = {
+      sessionKey: req.sessionKey,
       phase: p,
       emoji: CODING_STATUS_EMOJI[p],
-      ...(messageId ? { messageId } : {}),
+      ...(req.messageId ? { messageId: req.messageId } : {}),
     };
     await Promise.resolve(this.deps.onStatusEmoji?.(ev)).catch(() => {});
   }
-  private async send(
+  private send(
     req: CodingInboundRequest,
     part: "lead" | "card" | "text",
     payload: Record<string, unknown>,
     keys: string[],
   ) {
-    const t = this.deps.clock.nowMs();
-    const key = makeCodingIdempotencyKey(req.baseIdempotencyKey, part);
-    await this.deps.outboxStore.enqueue([
-      {
-        id: `${req.sessionKey}-${key}-${t}`,
-        sessionKey: req.sessionKey,
-        idempotencyKey: key,
-        payload,
-        status: "pending",
-        attempts: 0,
-        createdAtMs: t,
-      },
-    ]);
-    keys.push(key);
+    return enqueueCodingPart(
+      this.deps.outboxStore,
+      req.sessionKey,
+      req.baseIdempotencyKey,
+      part,
+      payload,
+      this.deps.clock.nowMs(),
+      keys,
+    );
   }
   private async execTool(
     call: ModelToolCall,
@@ -190,33 +170,19 @@ export class CodingRunner {
       sb: SandboxExecPort;
       cnt: Record<"search" | "browser" | "look", number>;
       urls: string[];
+      runId: string;
+      markBrowserStarted: () => void;
       sig?: AbortSignal;
     },
   ): Promise<string> {
-    const { root, sb, cnt, urls, sig } = ctx;
+    const { root, sb, cnt, urls, runId, markBrowserStarted, sig } = ctx;
     const [a, n] = [call.args, call.name];
     const f = (p: string) => scrubCodingObservation(`路径越界或受围栏限制：${p}`);
     let out = `未知工具：${n}`;
     try {
-      if (n === "read" || n === "write" || n === "edit") {
-        const p = str(a.path);
-        if (!p || isFenced(p)) return f(p);
-        sb.resolveSafePath(p);
-        if (n === "read") out = await sb.readFile(p);
-        else if (n === "write")
-          out = await sb.writeFile(p, str(a.content)).then(() => `已写入 ${p}`);
-        else
-          out = (await sb.editFile(p, str(a.target), str(a.replacement)))
-            ? `已编辑 ${p}`
-            : `未找到目标文本：${p}`;
-      } else if (n === "grep") {
-        const d = typeof a.dir === "string" ? a.dir : undefined;
-        if (d && isFenced(d)) return f(d);
-        out = (await sb.grep(str(a.pattern), d)).join("\n");
-      } else if (n === "bash") {
-        const r = await sb.bash(str(a.command), sig ? { signal: sig } : undefined);
-        out = `exit=${r.exitCode}\n${r.stdout}${r.stderr ? `\n${r.stderr}` : ""}`;
-      } else if (n === "search") {
+      const sbOut = await execCodingSandboxTool(call, sb, sig);
+      if (sbOut !== null) out = sbOut;
+      else if (n === "search") {
         if (cnt.search >= CODING_SEARCH_MAX_PER_TURN)
           return scrubCodingObservation(`search 单回合已达上限（${CODING_SEARCH_MAX_PER_TURN}）`);
         cnt.search += 1;
@@ -227,17 +193,23 @@ export class CodingRunner {
             `browser 单回合动作步数已达上限（${CODING_BROWSER_MAX_STEPS_PER_TURN}）`,
           );
         cnt.browser += 1;
-        const params = { ...((a.params ?? {}) as Record<string, unknown>), sandboxRoot: root };
-        const act = {
-          runId: str(a.runId, "coding-run-1"),
-          action: str(a.action, "snapshot"),
-          step: cnt.browser,
-          params,
-          ...(sig ? { signal: sig } : {}),
-        };
-        out = this.deps.browser
-          ? JSON.stringify(await this.deps.browser.action(act))
-          : "browser 工具未配置";
+        if (!this.deps.browser) out = "browser 工具未配置";
+        else {
+          markBrowserStarted();
+          const params = { ...((a.params ?? {}) as Record<string, unknown>), sandboxRoot: root };
+          const br = await runGuardedCodingBrowserAction({
+            browser: this.deps.browser,
+            runId,
+            step: cnt.browser,
+            action: str(a.action, "snapshot"),
+            params,
+            ...(this.deps.dns ? { dns: this.deps.dns } : {}),
+            dnsLimiter: this.dnsLimiter,
+            nowMs: this.deps.clock.nowMs(),
+            ...(sig ? { signal: sig } : {}),
+          });
+          out = br.ok ? br.output : `工具执行失败：${br.error}`;
+        }
       } else if (n === "look") {
         if (cnt.look >= CODING_LOOK_MAX_PER_TURN)
           return scrubCodingObservation(`look 单回合已达上限（${CODING_LOOK_MAX_PER_TURN}）`);
@@ -251,7 +223,7 @@ export class CodingRunner {
       out = `工具执行失败：${err instanceof Error ? err.message : String(err)}`;
     }
     const clean = scrubCodingObservation(out);
-    for (const u of extractNormalizedUrls(clean)) if (!urls.includes(u)) urls.push(u);
+    if (n === "search" || n === "browser") appendAllowedUrls(urls, clean);
     return clean;
   }
 
@@ -284,6 +256,9 @@ export class CodingRunner {
     const statusPhases: CodingStatusPhase[] = [];
     const deliveredKeys: string[] = [];
     const allowedUrls: string[] = [];
+    this.browserRunSeq += 1;
+    const browserRunId = makeCodingBrowserRunId(nowMs, this.browserRunSeq);
+    let browserStarted = false;
     const fail = async (
       code: CodingFailureCode,
       extra?: Partial<CodingRunResult>,
@@ -341,6 +316,10 @@ export class CodingRunner {
             sb: sandbox,
             cnt,
             urls: allowedUrls,
+            runId: browserRunId,
+            markBrowserStarted: () => {
+              browserStarted = true;
+            },
             ...(req.signal ? { sig: req.signal } : {}),
           };
           msgs.push({ role: "tool", toolCallId: c.id, content: await this.execTool(c, ctx) });
@@ -363,7 +342,7 @@ export class CodingRunner {
         await this.emit(req, "done", statusPhases);
         return { ...base, action: "empty", text: CODING_EMPTY_OUTPUT_TEXT };
       }
-      const { lead, body } = splitLead(scrubbed);
+      const { lead, body } = splitLead(filterDisallowedUrls(scrubbed, allowedUrls));
       if (lead) await this.send(req, "lead", { kind: "coding_lead", text: lead }, deliveredKeys);
       await this.emit(req, "rendering", statusPhases);
       let rendered = false;
@@ -386,12 +365,17 @@ export class CodingRunner {
       }
       if (!rendered)
         await this.send(req, "text", { kind: "coding_text", text: body }, deliveredKeys);
+      await this.deps.outbox?.flushSession(req.sessionKey);
       st.history = msgs;
       await this.emit(req, "done", statusPhases);
       return { ...base, action: "delivered", text: scrubbed, deliveredKeys };
     } catch (err) {
       return await fail(classifyFailure(err, req.signal));
     } finally {
+      if (browserStarted && this.deps.browser) {
+        const b = this.deps.browser;
+        await (req.signal?.aborted ? b.abort(browserRunId) : b.close(browserRunId)).catch(() => {});
+      }
       this.inFlight.delete(req.sessionKey);
     }
   }

@@ -3,6 +3,7 @@ import type { RendererClientPort } from "../domain/ports_ext.ts";
 import {
   SCREENSHOT_ARTIFACT_RE,
   SCREENSHOT_COMMAND_MESSAGES,
+  SCREENSHOT_RENDERER_ERROR_CODES,
   SCREENSHOT_RETENTION_DAYS,
   SCREENSHOT_TOOL_MESSAGES,
   type ScreenshotPolicyConfig,
@@ -11,6 +12,7 @@ import {
   evaluateScreenshotTool,
   parseScreenshotCommand,
 } from "../domain/screenshot_policy.ts";
+import { parseSessionKey } from "../domain/session_key.ts";
 import type { OutboxDispatcher } from "./outbox_dispatcher.ts";
 
 const RETENTION_MS = SCREENSHOT_RETENTION_DAYS * 86_400_000;
@@ -100,13 +102,22 @@ function isAbortSignal(err: unknown, signal?: AbortSignal): boolean {
   return code === "screenshot_renderer_aborted";
 }
 
+const ALLOWED_RENDERER_CODES = new Set<string>(SCREENSHOT_RENDERER_ERROR_CODES);
+
 function extractRendererErrorCode(err: unknown): string {
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { code?: unknown }).code;
-    if (typeof code === "string" && code.trim()) return code.trim();
+    if (typeof code === "string") {
+      const trimmed = code.trim();
+      if (ALLOWED_RENDERER_CODES.has(trimmed)) return trimmed;
+    }
   }
-  if (err instanceof Error && err.message.trim()) return err.message.trim();
   return "screenshot_renderer_failed";
+}
+
+function extractBareGroupId(sessionKey: string): string {
+  const parsed = parseSessionKey(sessionKey);
+  return parsed?.kind === "group" ? parsed.id : "";
 }
 
 export class ScreenshotRunner {
@@ -139,22 +150,11 @@ export class ScreenshotRunner {
   async handleCommand(req: ScreenshotCommandRequest): Promise<ScreenshotCommandResult> {
     const parsed = parseScreenshotCommand(req.rawText, Boolean(req.replyAnchorId));
     if (!parsed) return { handled: false, ok: false };
-    if (!parsed.ok) {
-      await this.enqueueReceipt(
-        req.sessionKey,
-        "screenshot_usage",
-        req.triggerMessageId,
-        parsed.reply,
-      );
-      return { handled: true, ok: false, code: "usage", reply: parsed.reply };
-    }
 
     const config = this.deps.getConfig();
     const nowMs = this.deps.clock.nowMs();
     const allowedGroups = this.deps.getAllowedGroups?.();
-    const preGroupId = req.sessionKey.startsWith("qq:group:")
-      ? req.sessionKey.slice("qq:group:".length)
-      : "";
+    const preGroupId = extractBareGroupId(req.sessionKey);
     const cmdLastAt = this.lastAtByGroup.get(preGroupId);
     const decision = evaluateScreenshotCommand(
       {
@@ -169,6 +169,39 @@ export class ScreenshotRunner {
         nowMs,
       },
     );
+
+    // Gate permissions before sending any usage receipt.
+    if (
+      !decision.allowed &&
+      (decision.reason === "not_group" ||
+        decision.reason === "group_forbidden" ||
+        decision.reason === "disabled")
+    ) {
+      if (decision.reply) {
+        await this.enqueueReceipt(
+          req.sessionKey,
+          `screenshot_${decision.reason}`,
+          req.triggerMessageId,
+          decision.reply,
+        );
+      }
+      return {
+        handled: true,
+        ok: false,
+        code: decision.reason,
+        ...(decision.reply !== undefined ? { reply: decision.reply } : {}),
+      };
+    }
+
+    if (!parsed.ok) {
+      await this.enqueueReceipt(
+        req.sessionKey,
+        "screenshot_usage",
+        req.triggerMessageId,
+        parsed.reply,
+      );
+      return { handled: true, ok: false, code: "usage", reply: parsed.reply };
+    }
 
     if (!decision.allowed) {
       if (decision.reply) {
@@ -235,6 +268,7 @@ export class ScreenshotRunner {
           { quote: false },
         );
       }
+      await this.deps.outbox.flushSession(req.sessionKey);
       if (shouldRecordCooldown) {
         this.lastAtByGroup.set(groupId, finishedAtMs);
       }
@@ -256,9 +290,7 @@ export class ScreenshotRunner {
   async handleTool(req: ScreenshotToolRequest): Promise<ScreenshotToolResult> {
     const config = this.deps.getConfig();
     const nowMs = this.deps.clock.nowMs();
-    const preGroupId = req.sessionKey.startsWith("qq:group:")
-      ? req.sessionKey.slice("qq:group:".length)
-      : "";
+    const preGroupId = extractBareGroupId(req.sessionKey);
     const toolLastAt = this.lastAtByGroup.get(preGroupId);
     const decision = evaluateScreenshotTool(
       {
@@ -341,6 +373,7 @@ export class ScreenshotRunner {
     await this.deps.outbox.enqueueReceipt(sessionKey, receiptType, triggerMessageId, text, {
       quote: true,
     });
+    await this.deps.outbox.flushSession(sessionKey);
   }
 
   private async safeCleanup(nowMs: number): Promise<void> {

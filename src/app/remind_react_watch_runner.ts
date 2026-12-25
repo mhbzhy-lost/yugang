@@ -39,6 +39,8 @@ export interface WatchRunnerDeps {
 
 export class RemindRunner {
   private readonly groupLocks = new Map<string, Promise<unknown>>();
+  private triggering = false;
+  private readonly triggeringIds = new Set<string>();
   private seq = 0;
 
   constructor(private readonly deps: RemindRunnerDeps) {}
@@ -74,7 +76,7 @@ export class RemindRunner {
         nowMs,
         active.length,
         REMIND_GROUP_ALIVE_CAP,
-        this.deps.tzOffsetMinutes ?? 0,
+        this.deps.tzOffsetMinutes ?? 480,
       );
       if (!checked.ok) {
         return { ok: false, reply: checked.error };
@@ -114,36 +116,51 @@ export class RemindRunner {
   async triggerDue(
     onTrigger: (record: ReminderRecord) => Promise<void>,
   ): Promise<{ triggeredIds: string[]; skippedCancelledIds: string[] }> {
-    const nowMs = this.deps.clock.nowMs();
-    const active = await this.deps.store.listAllActive();
     const triggeredIds: string[] = [];
     const skippedCancelledIds: string[] = [];
+    if (this.triggering) return { triggeredIds, skippedCancelledIds };
+    this.triggering = true;
+    try {
+      const nowMs = this.deps.clock.nowMs();
+      const active = await this.deps.store.listAllActive();
 
-    for (const record of active) {
-      if (record.cancelled) {
-        skippedCancelledIds.push(record.id);
-        continue;
+      for (const record of active) {
+        if (record.cancelled) {
+          skippedCancelledIds.push(record.id);
+          continue;
+        }
+        if (record.triggerAtMs > nowMs || this.triggeringIds.has(record.id)) continue;
+
+        const freshGroupActive = await this.deps.store.listActiveByGroup(record.groupId);
+        const stillAlive = freshGroupActive.find((r) => r.id === record.id && !r.cancelled);
+        if (!stillAlive) {
+          skippedCancelledIds.push(record.id);
+          continue;
+        }
+
+        this.triggeringIds.add(stillAlive.id);
+        try {
+          await onTrigger(stillAlive);
+          const nextTriggerAtMs =
+            stillAlive.repeat === "daily"
+              ? stillAlive.triggerAtMs + DAY_MS
+              : stillAlive.repeat === "weekly"
+                ? stillAlive.triggerAtMs + 7 * DAY_MS
+                : undefined;
+          await this.deps.store.markTriggered(stillAlive.id, nextTriggerAtMs);
+          triggeredIds.push(stillAlive.id);
+        } catch (err) {
+          this.deps.logger.warn(
+            `reminder trigger failed id=${stillAlive.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          this.triggeringIds.delete(stillAlive.id);
+        }
       }
-      if (record.triggerAtMs > nowMs) continue;
-
-      const freshGroupActive = await this.deps.store.listActiveByGroup(record.groupId);
-      const stillAlive = freshGroupActive.find((r) => r.id === record.id && !r.cancelled);
-      if (!stillAlive) {
-        skippedCancelledIds.push(record.id);
-        continue;
-      }
-
-      await onTrigger(stillAlive);
-      const nextTriggerAtMs =
-        stillAlive.repeat === "daily"
-          ? stillAlive.triggerAtMs + DAY_MS
-          : stillAlive.repeat === "weekly"
-            ? stillAlive.triggerAtMs + 7 * DAY_MS
-            : undefined;
-      await this.deps.store.markTriggered(stillAlive.id, nextTriggerAtMs);
-      triggeredIds.push(stillAlive.id);
+      return { triggeredIds, skippedCancelledIds };
+    } finally {
+      this.triggering = false;
     }
-    return { triggeredIds, skippedCancelledIds };
   }
 }
 

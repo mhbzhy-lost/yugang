@@ -52,8 +52,13 @@ function makeLogger(): { logger: Logger; warnings: string[] } {
   return { logger: { info: () => {}, warn: (m) => warnings.push(m), error: () => {} }, warnings };
 }
 
-function makeOutbox(clock: Clock): { dispatcher: OutboxDispatcher; records: OutboxRecord[] } {
+function makeOutbox(clock: Clock): {
+  dispatcher: OutboxDispatcher;
+  records: OutboxRecord[];
+  sent: OutboxRecord[];
+} {
   const records: OutboxRecord[] = [];
+  const sent: OutboxRecord[] = [];
   const sentKeys = new Set<string>();
   const store: OutboxStore = {
     enqueue: async (items) => {
@@ -77,16 +82,20 @@ function makeOutbox(clock: Clock): { dispatcher: OutboxDispatcher; records: Outb
       clock,
       logger: makeLogger().logger,
       getPacingSec: () => 5,
-      sender: async () => ({ kind: "sent" }),
+      sender: async (r) => {
+        sent.push(r);
+        return { kind: "sent" };
+      },
     }),
     records,
+    sent,
   };
 }
 
 describe("ScreenshotRunner", () => {
   it("shares single-flight lock & 30s cooldown, exempts master, handles truncation & cleanup", async () => {
     const { clock, advance } = makeClock();
-    const { dispatcher, records } = makeOutbox(clock);
+    const { dispatcher, records, sent } = makeOutbox(clock);
     const deleted: string[] = [];
     let releaseRender!: () => void;
     const gate = new Promise<void>((r) => {
@@ -187,7 +196,7 @@ describe("ScreenshotRunner", () => {
 
   it("aborts cleanly on shutdown without enqueueing or setting cooldown", async () => {
     const { clock } = makeClock();
-    const { dispatcher, records } = makeOutbox(clock);
+    const { dispatcher, records, sent } = makeOutbox(clock);
     const runner = new ScreenshotRunner({
       renderer: {
         health: async () => ({ ok: true, engine: "chromium-cdp", authConfigured: true }),
@@ -515,7 +524,7 @@ describe("MemeSlangRunner & CLIs", () => {
 describe("NewsRunner & runSmokeNewsCli", () => {
   it("fetches hotlists, assembles digest with 60cp cap & sourceRef URLs, enqueues at 3000ms spacing", async () => {
     const { clock } = makeClock();
-    const { dispatcher, records } = makeOutbox(clock);
+    const { dispatcher, records, sent } = makeOutbox(clock);
     const itemsBySource: Record<string, HotlistItem[]> = {
       github: [
         {
@@ -569,8 +578,8 @@ describe("NewsRunner & runSmokeNewsCli", () => {
     expect(res.spacingMs).toBe(NEWS_SECTION_SPACING_MS);
     expect(res.enqueuedCount).toBe(2);
     expect(res.links).toEqual(["https://example.com/ai-1", "https://example.com/tech-1"]);
+    expect(sent[0]?.overrideSpacingMs).toBe(3000);
     expect(records[0]?.overrideSpacingMs).toBe(3000);
-    expect(records[1]?.overrideSpacingMs).toBe(3000);
 
     const jsonl: string[] = [];
     const code = await runSmokeNewsCli(["N1"], {

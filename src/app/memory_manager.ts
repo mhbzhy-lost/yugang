@@ -1,8 +1,19 @@
 import * as cmdPol from "../domain/memory_command_policy.ts";
 import * as memPol from "../domain/memory_policy.ts";
 import * as memRen from "../domain/memory_render.ts";
+import { DEFAULT_PERSONA_NAME } from "../domain/personas.ts";
 import type { Clock, Logger } from "../domain/ports.ts";
 import type * as ext from "../domain/ports_ext.ts";
+import {
+  type MemoryTranscriptLine,
+  digestPendingBatch as digest,
+  docPrefix,
+  hex18,
+  matchPendingId as matchId,
+  sanitizeTranscriptForExtraction,
+} from "./memory_helpers.ts";
+
+export { type MemoryTranscriptLine, sanitizeTranscriptForExtraction };
 
 export type MemoryCandidateInput = Pick<
   ext.MemoryPendingItem,
@@ -12,11 +23,6 @@ export type MemoryCandidateInput = Pick<
   keys?: readonly string[];
   quote?: string;
 };
-export interface MemoryTranscriptLine {
-  role: "user" | "assistant" | "system" | "tool";
-  text: string;
-  sender?: string;
-}
 export interface MemoryManagerDeps {
   store: ext.MemoryStorePort;
   clock: Clock;
@@ -41,29 +47,6 @@ export interface MemoryCliEnv {
   nowMs?: () => number;
   publicize?: MemoryManagerDeps["publicize"];
   nextFactId?: MemoryManagerDeps["nextFactId"];
-}
-
-const docPrefix = (d: ext.MemoryDocKind) => (d === "people" ? "f" : d === "lore" ? "l" : "c");
-const hex18 = (ms: number, n: number) =>
-  `${ms.toString(16).padStart(12, "0")}${n.toString(16).padStart(6, "0")}`.slice(-18);
-const matchId = (it: ext.MemoryPendingItem, id: string) =>
-  memPol.parsePendingId(id)?.childIndex !== undefined
-    ? it.id === id
-    : it.id === id || it.parentId === id;
-const digest = (b: readonly ext.MemoryPendingItem[]) => {
-  const f = b[0];
-  return !f ? "" : b.length === 1 ? `${f.subject}：${f.text}` : `${f.subject} 等 ${b.length} 项`;
-};
-
-export function sanitizeTranscriptForExtraction(lines: readonly MemoryTranscriptLine[]): string {
-  const kept: string[] = [];
-  for (const line of lines) {
-    if (line.role === "system" || line.role === "tool") continue;
-    const i = line.text.indexOf(memRen.DYNAMIC_RECALL_TITLE);
-    const s = (i === -1 ? line.text : line.text.slice(0, i)).trim();
-    if (s) kept.push(`${line.sender ?? line.role}: ${s}`);
-  }
-  return kept.join("\n");
 }
 
 function applyBatch(
@@ -92,7 +75,7 @@ function applyBatch(
       ...(layer === "private" && sessionKey ? { sourceSessionKey: sessionKey } : {}),
     });
   }
-  return facts;
+  return memPol.enforceMemoryLimits(facts).facts;
 }
 
 export class MemoryManager {
@@ -214,7 +197,12 @@ export class MemoryManager {
   private async formatList(p: string): Promise<string> {
     const pending = await this.deps.store.listPending(p);
     if (!pending.length) return cmdPol.MEMORY_RECEIPTS.noPending();
-    const known = await this.deps.store.listFacts(p, "public");
+    const sks = [...new Set(pending.map((x) => x.sourceSessionKey).filter(Boolean))];
+    const layers = await Promise.all([
+      this.deps.store.listFacts(p, "public"),
+      ...sks.map((sk) => this.deps.store.listFacts(p, "private", sk)),
+    ]);
+    const known = layers.flat();
     const groups = new Map<string, ext.MemoryPendingItem[]>();
     for (const it of pending) {
       const k = it.parentId ?? it.id;
@@ -336,7 +324,8 @@ export async function runMemoryCli(
     return 1;
   }
   const a = parsed.action;
-  const p = (a.mode === "read" && !a.report ? a.persona : undefined) ?? env.persona ?? "default";
+  const p =
+    (a.mode === "read" && !a.report ? a.persona : undefined) ?? env.persona ?? DEFAULT_PERSONA_NAME;
   const emit = (s: string) => {
     env.writeStdout(s);
     return 0;

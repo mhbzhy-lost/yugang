@@ -20,6 +20,11 @@ import {
 import type { DrawRemoteConfig } from "../domain/fish_config_ext.ts";
 import type { Clock, Logger } from "../domain/ports.ts";
 import type { ComfyUiClientPort, RemoteDrawClientPort } from "../domain/ports_ext.ts";
+import { parseSessionKey } from "../domain/session_key.ts";
+import { classifyLlmError, defaultSleep } from "./draw_helpers.ts";
+
+const MAX_SUBMITTED_ROUNDS = 1000;
+const remoteGroupKey = (sk: string) => parseSessionKey(sk)?.baseKey ?? sk;
 
 export interface LocalDrawLlmPlan {
   workflow: Record<string, unknown>;
@@ -118,35 +123,6 @@ export type DrawRemoteSubmitResult =
     }
   | { ok: false; code: DrawRemoteFailCode; message: string; submitted: false; locksRound: false };
 
-function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error("aborted"));
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error("aborted"));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function classifyLlmError(err: unknown): "llm_timeout" | "llm_unreachable" | "invalid_params" {
-  const code =
-    typeof err === "object" && err !== null && "code" in err
-      ? String((err as { code?: unknown }).code).toLowerCase()
-      : "";
-  const msg =
-    `${err instanceof Error ? err.name : ""} ${err instanceof Error ? err.message : String(err)}`.toLowerCase();
-  return code.includes("timeout") || msg.includes("timeout")
-    ? "llm_timeout"
-    : code.includes("invalid") || msg.includes("invalid")
-      ? "invalid_params"
-      : "llm_unreachable";
-}
-
 export class DrawRunner {
   private localInFlight = false;
   private readonly remoteInFlightGroups = new Set<string>();
@@ -159,7 +135,7 @@ export class DrawRunner {
   }
 
   isRemoteGroupBusy(sessionKey: string): boolean {
-    return this.remoteInFlightGroups.has(sessionKey);
+    return this.remoteInFlightGroups.has(remoteGroupKey(sessionKey));
   }
 
   async handleLocalCommand(req: LocalDrawCommandRequest): Promise<LocalDrawCommandResult> {
@@ -168,22 +144,27 @@ export class DrawRunner {
     const parsed = parseDrawCommand(req.rawText, req.isMaster, bypass);
     if (parsed.kind === "none") return { handled: false, ok: false };
     if (parsed.kind === "ignored") return { handled: false, ok: false, code: parsed.reason };
-    if (parsed.kind === "usage" || parsed.kind === "direct_usage") {
+    if (
+      parsed.kind !== "draw_direct" &&
+      parsed.kind !== "direct_usage" &&
+      !isDrawGroupAllowed(req.sessionKey, req.isMaster, cfg.drawGroups ?? [])
+    )
+      return { handled: false, ok: false, code: "group_forbidden" };
+    if (parsed.kind === "usage" || parsed.kind === "direct_usage")
       return { handled: true, ok: false, code: parsed.kind, reply: parsed.message };
-    }
     if (parsed.kind === "reset") {
       this.deps.localLlm?.resetSession(req.sessionKey);
       return { handled: true, ok: true, code: "reset", reply: parsed.message };
     }
-    if (parsed.kind !== "draw" && parsed.kind !== "draw_direct") {
+    if (parsed.kind === "draw" && parsed.bypassRejected)
+      return {
+        handled: true,
+        ok: false,
+        code: "bypass_forbidden",
+        reply: "当前群未开启 pos:/neg: 直通权限",
+      };
+    if (parsed.kind !== "draw" && parsed.kind !== "draw_direct")
       return { handled: false, ok: false };
-    }
-    if (
-      parsed.kind === "draw" &&
-      !isDrawGroupAllowed(req.sessionKey, req.isMaster, cfg.drawGroups ?? [])
-    ) {
-      return { handled: false, ok: false, code: "group_forbidden" };
-    }
     if (!cfg.enabled)
       return { handled: true, ok: false, code: "disabled", reply: DRAW_MESSAGES.disabled };
     if (!isValidComfyUiUrl(cfg.comfyUiUrl) || !cfg.localLlmUrl?.trim() || !this.deps.localLlm) {
@@ -227,12 +208,16 @@ export class DrawRunner {
       };
       const clientId = req.clientId ?? `draw-${this.deps.clock.nowMs()}`;
       const { promptId } = await this.deps.comfyUi.submitWorkflow(workflow, clientId, req.signal);
-      const imageBytes = await this.pollForImage(
-        promptId,
-        cfg.pollIntervalMs ?? COMFY_POLL_INTERVAL_MS,
-        cfg.maxPolls ?? 40,
-        req.signal,
-      );
+      const pollMs = cfg.pollIntervalMs ?? COMFY_POLL_INTERVAL_MS;
+      const maxPolls = cfg.maxPolls ?? 40;
+      const imageBytes = this.deps.comfyUi.waitForCompletion
+        ? (
+            await this.deps.comfyUi.waitForCompletion(promptId, clientId, {
+              maxWaitMs: Math.max(1000, pollMs * maxPolls),
+              ...(req.signal ? { signal: req.signal } : {}),
+            })
+          ).imageBytes
+        : await this.pollForImage(promptId, pollMs, maxPolls, req.signal);
       if (
         !imageBytes ||
         imageBytes.byteLength > COMFY_MAX_OUTPUT_BYTES ||
@@ -268,7 +253,8 @@ export class DrawRunner {
 
   submitDrawRemote(req: DrawRemoteRequest): DrawRemoteSubmitResult {
     const config = this.deps.getRemoteConfig();
-    const roundKey = `${req.sessionKey}#${req.roundId}`;
+    const gKey = remoteGroupKey(req.sessionKey);
+    const roundKey = `${gKey}#${req.roundId}`;
     const hasCredentials = this.deps.hasRemoteCredentials
       ? this.deps.hasRemoteCredentials(config.provider)
       : true;
@@ -281,16 +267,20 @@ export class DrawRunner {
       config,
       {
         shuttingDown: Boolean(this.deps.isShuttingDown?.()),
-        groupInFlight: this.remoteInFlightGroups.has(req.sessionKey),
+        groupInFlight: this.remoteInFlightGroups.has(gKey),
         roundSubmitted: this.remoteSubmittedRounds.has(roundKey),
         hasCredentials,
       },
     );
     if (!precheck.ok) return precheck;
 
-    this.remoteInFlightGroups.add(req.sessionKey);
+    this.remoteInFlightGroups.add(gKey);
+    if (this.remoteSubmittedRounds.size >= MAX_SUBMITTED_ROUNDS) {
+      const oldest = this.remoteSubmittedRounds.values().next().value;
+      if (oldest !== undefined) this.remoteSubmittedRounds.delete(oldest);
+    }
     this.remoteSubmittedRounds.add(roundKey);
-    const taskPromise = this.runRemoteBackgroundTask(req, precheck);
+    const taskPromise = this.runRemoteBackgroundTask(req, gKey, roundKey, precheck);
     return {
       ok: true,
       accepted: true,
@@ -304,6 +294,8 @@ export class DrawRunner {
 
   private async runRemoteBackgroundTask(
     req: DrawRemoteRequest,
+    gKey: string,
+    roundKey: string,
     precheck: Extract<ReturnType<typeof precheckDrawRemote>, { ok: true }>,
   ): Promise<DrawRemoteBackgroundOutcome> {
     const controller = new AbortController();
@@ -370,7 +362,10 @@ export class DrawRunner {
     } finally {
       clearTimeout(timeoutId);
       req.signal?.removeEventListener("abort", onParentAbort);
-      this.remoteInFlightGroups.delete(req.sessionKey);
+      this.remoteInFlightGroups.delete(gKey);
+    }
+    if (!outcome.ok && !outcome.submitted) {
+      this.remoteSubmittedRounds.delete(roundKey);
     }
     if (!outcome.ok && outcome.aborted) return outcome;
     await req.onComplete?.(outcome);

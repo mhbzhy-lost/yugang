@@ -8,6 +8,7 @@ import { DEFAULT_PERSONA_NAME } from "../domain/personas.ts";
 import type { MediaGuard, SessionStore } from "../domain/ports.ts";
 import type { OutboxDispatcher } from "./outbox_dispatcher.ts";
 import type { RoundOrchestrator } from "./round_orchestrator.ts";
+import type { ExtCommandHandlers } from "./runtime_ext.ts";
 
 export interface CommandExecDeps {
   readonly sessionStore: SessionStore;
@@ -16,6 +17,7 @@ export interface CommandExecDeps {
   readonly mediaGuard?: MediaGuard;
   readonly setVisionEnabled: (enabled: boolean) => void;
   readonly recordHelpAt: (groupId: string, nowMs: number) => void;
+  readonly extHandlers?: ExtCommandHandlers;
 }
 
 export async function executeInboundCommand(
@@ -76,7 +78,14 @@ export async function executeInboundCommand(
     );
   } else if (cmd.kind === "vision_toggle") {
     deps.setVisionEnabled(cmd.enabled);
+    await deps.extHandlers?.onVisionToggle?.(cmd.enabled);
     await send("vision", cmd.reply);
+  } else if (cmd.kind === "draw" || cmd.kind === "draw_direct") {
+    const reply = await deps.extHandlers?.onDrawCommand?.(cmd, msg);
+    if (reply) await send(cmd.kind, reply, { quote: true });
+  } else if (cmd.kind === "reserved") {
+    const reply = await deps.extHandlers?.onReservedCommand?.(cmd, msg);
+    if (reply) await send(`reserved_${cmd.slot}`, reply, { quote: true });
   } else if (cmd.kind === "meta") {
     const target = msg.imageIds[0];
     if (deps.mediaGuard && target) {

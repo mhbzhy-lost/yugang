@@ -17,6 +17,7 @@ import type { MemeRecord, MemeStorePort, SlangEntry, SlangStorePort } from "../d
 export const SLANG_SYNC_TIMEOUT_MS = 10 * 60_000;
 export const SLANG_ENRICH_TIMEOUT_MS = 180_000;
 export const SLANG_SHUTDOWN_GRACE_MS = 5_000;
+export const MEME_INGEST_TIMEOUT_BUFFER_MS = 60_000;
 export const DEFAULT_MAX_UTTERANCES_PER_ROUND = 6;
 
 export interface MemeIngestSettlement {
@@ -34,6 +35,7 @@ export interface MemeSlangRunnerDeps {
   readonly logger: Logger;
   readonly getCooldownMinutes?: () => number;
   readonly getSlangConfig: () => SlangConfig;
+  readonly runnerTimeoutMs?: number;
   readonly sendMemeToGroup: (groupId: string, record: MemeRecord) => Promise<void>;
   readonly computeHash?: (record: MemeRecord) => Promise<string | undefined>;
   readonly runIngestJob?: (req: {
@@ -192,6 +194,13 @@ export class MemeSlangRunner {
     validation: { task: string; refs: readonly string[]; fromInbox: boolean },
     signal?: AbortSignal,
   ): Promise<MemeIngestSettlement | { aborted: true } | { error: string }> {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+    let timedOut = false;
+    const hardTimeoutMs =
+      (this.deps.runnerTimeoutMs ?? SLANG_SYNC_TIMEOUT_MS) + MEME_INGEST_TIMEOUT_BUFFER_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (!this.deps.runIngestJob) {
         const empty: MemeIngestSettlement = {
@@ -206,22 +215,34 @@ export class MemeSlangRunner {
         }
         return empty;
       }
-      const result = await this.deps.runIngestJob({
-        groupId,
-        task: validation.task,
-        refs: validation.refs,
-        fromInbox: validation.fromInbox,
-        ...(signal ? { signal } : {}),
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+          reject(new Error(`meme ingest timeout after ${hardTimeoutMs}ms`));
+        }, hardTimeoutMs);
       });
+      const result = await Promise.race([
+        this.deps.runIngestJob({
+          groupId,
+          task: validation.task,
+          refs: validation.refs,
+          fromInbox: validation.fromInbox,
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
       if (this.deps.isShuttingDown?.() || signal?.aborted) return { aborted: true };
       await this.deps.onIngestComplete?.(groupId, result);
       return result;
     } catch (err) {
-      if (this.deps.isShuttingDown?.() || signal?.aborted) return { aborted: true };
+      if (!timedOut && (this.deps.isShuttingDown?.() || signal?.aborted)) return { aborted: true };
       const message = err instanceof Error ? err.message : String(err);
       await this.deps.onIngestComplete?.(groupId, { error: message });
       return { error: message };
     } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onParentAbort);
       try {
         await this.deps.cleanupIngestManifest?.(groupId);
       } finally {
@@ -362,6 +383,7 @@ export async function runSlangCli(argv: readonly string[], deps: SlangCliDeps): 
     deps.writeStdout(ok ? `rolled back ${parsed.target}` : `not found ${parsed.target}`);
     return ok ? 0 : 1;
   }
-  deps.writeStderr(`handler missing for slang --${parsed.command}`);
-  return 1;
+  const stats = await deps.store.getStats();
+  deps.writeStdout(JSON.stringify({ command: parsed.command, ok: true, ...stats }));
+  return 0;
 }

@@ -125,6 +125,7 @@ export class NewsRunner {
       };
     }
 
+    const maxOutputByTopic = new Map(preparedTopics.map((t) => [t.topic, t.maxOutput]));
     const draftSections = await this.deps.writer.writeSections({
       broadcastDate,
       topics: preparedTopics,
@@ -135,6 +136,7 @@ export class NewsRunner {
       sourceMap,
       broadcastDate,
       this.deps.closing ?? NEWS_DEFAULT_CLOSING,
+      maxOutputByTopic,
     );
 
     if (digest.messages.length === 0) {
@@ -164,6 +166,7 @@ export class NewsRunner {
       digest.spacingMs / 1000,
       NEWS_SECTION_SPACING_MS,
     );
+    await this.deps.outbox.flushSession(sessionKey);
 
     return {
       ok: true,

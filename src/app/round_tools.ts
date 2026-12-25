@@ -172,13 +172,7 @@ export function buildRegisteredTools(
 }
 
 export function isUrlExemptCall(call: ModelToolCall): boolean {
-  if (call.name === "recall_messages" || call.name === "remind") return true;
-  if (call.name !== "video") return false;
-  return (
-    call.args.mode === "card" ||
-    (call.args.mode === undefined &&
-      (call.args.withComments !== undefined || call.args.withDanmaku !== undefined))
-  );
+  return call.name === "recall_messages" || call.name === "remind" || call.name === "video";
 }
 
 export function pushBoundedUnique(list: string[], value: string, maxLen: number): void {

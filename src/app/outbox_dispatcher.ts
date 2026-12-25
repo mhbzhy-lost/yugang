@@ -33,6 +33,7 @@ export class OutboxDispatcher {
   private readonly rerunSessions = new Set<string>();
   private readonly rerunBypass = new Map<string, boolean>();
   private readonly nextAllowedSendMs = new Map<string, number>();
+  private readonly nextOverrideAllowedSendMs = new Map<string, number>();
   private readonly timers = new Map<string, unknown>();
 
   constructor(options: OutboxDispatcherOptions) {
@@ -188,11 +189,14 @@ export class OutboxDispatcher {
       if (!head) break;
 
       const nowMs = this.clock.nowMs();
-      const prevAllowed = this.nextAllowedSendMs.get(sessionKey) ?? 0;
+      const hasOverride = head.overrideSpacingMs !== undefined;
+      const prevAllowed = hasOverride
+        ? (this.nextOverrideAllowedSendMs.get(sessionKey) ?? 0)
+        : (this.nextAllowedSendMs.get(sessionKey) ?? 0);
       const pacingSec = bypassPacing
         ? 0
-        : head.overrideSpacingMs !== undefined
-          ? head.overrideSpacingMs / 1000
+        : hasOverride
+          ? (head.overrideSpacingMs ?? 0) / 1000
           : this.getPacingSec();
       const action = decideNextOutboxAction(head, nowMs, {
         pacingSec,
@@ -228,7 +232,11 @@ export class OutboxDispatcher {
       }
 
       const effect = applySendOutcome(outcome, prevAllowed, action.nextReadyAtMs);
-      this.nextAllowedSendMs.set(sessionKey, effect.nextAllowedSendMs);
+      if (hasOverride) {
+        this.nextOverrideAllowedSendMs.set(sessionKey, effect.nextAllowedSendMs);
+      } else {
+        this.nextAllowedSendMs.set(sessionKey, effect.nextAllowedSendMs);
+      }
 
       if (effect.recordSentKey) {
         await this.safeRecordSentKey(head.idempotencyKey, nowMs);

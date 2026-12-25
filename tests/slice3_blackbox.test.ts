@@ -76,16 +76,20 @@ function makeOutbox(clock: Clock) {
       sentKeys.add(key);
     },
   };
+  const sent: OutboxRecord[] = [];
   const outbox = new OutboxDispatcher({
     store,
     clock,
     logger: makeLogger(),
     getPacingSec: () => 6,
-    sender: async () => ({ kind: "sent" }),
+    sender: async (r) => {
+      sent.push(r);
+      return { kind: "sent" };
+    },
     scheduleTimer: () => ({}),
     cancelTimer: () => {},
   });
-  return { outbox, records };
+  return { outbox, records, sent };
 }
 
 function makeOpsExtEnv(
@@ -128,7 +132,7 @@ describe("slice3 blackbox vector acceptance (28 vectors)", () => {
 
   it(track("SHOT-01"), async () => {
     const { clock } = makeClock();
-    const { outbox, records } = makeOutbox(clock);
+    const { outbox, sent } = makeOutbox(clock);
     const collected: Record<string, unknown>[] = [];
     const rendered: Record<string, unknown>[] = [];
     const runner = new ScreenshotRunner({
@@ -167,7 +171,7 @@ describe("slice3 blackbox vector acceptance (28 vectors)", () => {
     expect(res.ok).toBe(true);
     expect(collected[0]).toMatchObject({ groupId: "70001", count: 5, excludeMessageId: "cmd-99" });
     expect(rendered[0]).toMatchObject({ groupId: "70001", theme: "light" });
-    expect(records.some((r) => r.payload.imagePath === "out/shot-1.png")).toBe(true);
+    expect(sent.some((r) => r.payload.imagePath === "out/shot-1.png")).toBe(true);
     expect(runner.getLastCooldownMs("70001")).toBe(clock.nowMs());
   });
 
@@ -655,7 +659,7 @@ describe("slice3 blackbox vector acceptance (28 vectors)", () => {
 
   it(track("NEWS-03"), async () => {
     const { clock } = makeClock();
-    const { outbox, records } = makeOutbox(clock);
+    const { outbox, records, sent } = makeOutbox(clock);
     const runner = new NewsRunner({
       hotlist: {
         fetchSource: async (src) => [
@@ -678,7 +682,10 @@ describe("slice3 blackbox vector acceptance (28 vectors)", () => {
     expect(res.ok).toBe(true);
     expect(res.spacingMs).toBe(NEWS_SECTION_SPACING_MS);
     expect(res.spacingMs).toBe(3000);
-    expect(records.length).toBe(3);
+    // First section is immediately flushed and sent; remaining 2 wait at 3000ms spacing.
+    expect(sent.length).toBe(1);
+    expect(records.length).toBe(2);
+    expect(records.every((r) => r.overrideSpacingMs === 3000)).toBe(true);
   });
 
   it(track("NEWS-04"), async () => {
@@ -767,19 +774,21 @@ describe("slice3 blackbox vector acceptance (28 vectors)", () => {
 
   it(track("BROW-03"), () => {
     const r1 = validateBrowserActionRequest({
-      runId: "r1",
+      runId: "run-brow-03",
       action: "read",
       step: 0,
       params: { url: "https://example.com" },
     });
     expect(r1.ok).toBe(false);
+    if (!r1.ok) expect(r1.code).toBe("read_url_forbidden");
     const r2 = validateBrowserActionRequest({
-      runId: "r1",
+      runId: "run-brow-03",
       action: "eval_js",
       step: 0,
       params: { code: "1+1" },
     });
     expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.code).toBe("unknown_action");
     const guard = new BrowserSidecarGuard("tok");
     expect(guard.authorize("Bearer tok")).toBe(true);
     expect(guard.authorize(undefined)).toBe(false);

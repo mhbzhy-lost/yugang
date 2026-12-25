@@ -9,6 +9,15 @@ import {
   parseTtsArgs,
 } from "../domain/ops_ext_policy.ts";
 import type { OpsExtEnvPort } from "../domain/ports_ext.ts";
+import {
+  extractTtsUrls,
+  isObj,
+  keyOf,
+  loadAuth,
+  parseObj,
+  portOf,
+  probeOk,
+} from "./ops_ext_helpers.ts";
 
 export const DEFAULT_AUTH_PATH = "config/auth.json";
 export const DEFAULT_IMPORT_AUTH_PATH = "config/auth.import.json";
@@ -26,33 +35,6 @@ const KNOWN_PROVIDERS = [
 ] as const;
 const QUOTA_SUPPORTED = new Set(["deepseek", "zai-coding-cn"]);
 const QUOTA_UNSUPPORTED = new Set(["openai", "qwen", "gemini", "anthropic"]);
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-const parseObj = (raw: string): Record<string, unknown> | null => {
-  try {
-    const p: unknown = JSON.parse(raw);
-    return isObj(p) ? p : null;
-  } catch {
-    return null;
-  }
-};
-
-function keyOf(entry: unknown): string | null {
-  if (typeof entry === "string" && entry.length > 0) return entry;
-  if (!isObj(entry)) return null;
-  for (const f of ["apiKey", "key", "token", "access"]) {
-    if (typeof entry[f] === "string" && entry[f].length > 0) return entry[f];
-  }
-  return null;
-}
-
-const loadAuth = (env: OpsExtEnvPort, path: string) => {
-  const raw = env.readText(path);
-  if (raw === null) return { map: {} as Record<string, unknown>, bad: false };
-  const parsed = parseObj(raw);
-  return parsed ? { map: parsed, bad: false } : { map: {} as Record<string, unknown>, bad: true };
-};
 
 export interface CredsCliOptions {
   authPath?: string;
@@ -213,44 +195,6 @@ export interface TtsCliOptions {
   now?: () => number;
 }
 
-function extractTtsUrls(raw: string): string[] | null {
-  const cfg = parseObj(raw);
-  if (!cfg) return null;
-  const list = Array.isArray(cfg.voices)
-    ? cfg.voices
-    : isObj(cfg.voices)
-      ? Object.values(cfg.voices)
-      : [];
-  const urls: string[] = [];
-  const seen = new Set<string>();
-  for (const item of list) {
-    if (!isObj(item) || typeof item.url !== "string") continue;
-    const url = item.url.trim();
-    if (url && !seen.has(url)) {
-      seen.add(url);
-      urls.push(url);
-    }
-  }
-  return urls;
-}
-
-const portOf = (url: string): string => {
-  try {
-    const u = new URL(url);
-    return u.port || (u.protocol === "https:" ? "443" : "80");
-  } catch {
-    return "?";
-  }
-};
-
-async function probeOk(env: OpsExtEnvPort, url: string, timeoutMs: number): Promise<boolean> {
-  try {
-    return (await env.probeHttp(url, timeoutMs)).ok;
-  } catch {
-    return false;
-  }
-}
-
 export async function runTtsCli(
   argv: readonly string[],
   env: OpsExtEnvPort,
@@ -276,9 +220,11 @@ export async function runTtsCli(
     env.writeStderr(`配置文件损坏：${configPath}`);
     return 1;
   }
-  const probeMs = opts.probeTimeoutMs ?? TTS_PROBE_TIMEOUT_MS;
-  const pollMs = opts.pollIntervalMs ?? TTS_POLL_INTERVAL_MS;
-  const maxWaitMs = opts.maxWaitMs ?? TTS_UP_MAX_WAIT_MS;
+  const [probeMs, pollMs, maxWaitMs] = [
+    opts.probeTimeoutMs ?? TTS_PROBE_TIMEOUT_MS,
+    opts.pollIntervalMs ?? TTS_POLL_INTERVAL_MS,
+    opts.maxWaitMs ?? TTS_UP_MAX_WAIT_MS,
+  ];
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? (() => Date.now());
 
@@ -294,9 +240,13 @@ export async function runTtsCli(
     return bad ? 1 : 0;
   }
   if (parsed.command === "down") {
+    if (!env.runLocalServiceCmd) {
+      env.writeStderr("缺少本地 TTS 服务启停实现（runLocalServiceCmd）");
+      return 1;
+    }
     let failed = false;
     for (const url of urls) {
-      const res = (await env.runLocalServiceCmd?.("down", url)) ?? { ok: true, detail: "ok" };
+      const res = await env.runLocalServiceCmd("down", url);
       if (!res.ok) {
         failed = true;
         env.writeStderr(`停止失败 ${url}：${res.detail}`);
@@ -309,7 +259,11 @@ export async function runTtsCli(
     const startMs = now();
     let ok = await probeOk(env, url, probeMs);
     if (!ok) {
-      const started = (await env.runLocalServiceCmd?.("up", url)) ?? { ok: true, detail: "ok" };
+      if (!env.runLocalServiceCmd) {
+        env.writeStderr("缺少本地 TTS 服务启停实现（runLocalServiceCmd）");
+        return 1;
+      }
+      const started = await env.runLocalServiceCmd("up", url);
       if (!started.ok) {
         failed = true;
         env.writeStderr(`启动失败 ${url}：${started.detail}`);
@@ -378,10 +332,13 @@ export async function runBrowserLoginCli(
     }
     env.writeStdout(`已通过 SSH stdin 写入远端 storage-state（${parsed.ssh}，权限 0600）`);
   } else {
-    const tmp = `${target}.tmp`;
-    env.writeText(tmp, serialized, 0o600);
-    env.writeText(target, serialized, 0o600);
-    if (env.exists(tmp)) env.remove(tmp);
+    if (env.writeFileAtomic) env.writeFileAtomic(target, serialized, 0o600);
+    else {
+      const tmp = `${target}.tmp`;
+      env.writeText(tmp, serialized, 0o600);
+      env.writeText(target, serialized, 0o600);
+      if (env.exists(tmp)) env.remove(tmp);
+    }
     env.writeStdout(`已原子写入 ${target}（权限 0600）`);
   }
   if (
