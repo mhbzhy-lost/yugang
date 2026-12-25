@@ -1,6 +1,0 @@
-{
-  "write_unavailable": "隔离工作区当前不可用，暂时不能写入工作区文件",
-  "write_path": "path 必须是隔离工作区内的非空相对路径",
-  "write_content": "content 必须是字符串",
-  "write_failed": "写入隔离工作区文件失败"
-}

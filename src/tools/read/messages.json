@@ -1,6 +1,0 @@
-{
-  "read_unavailable": "隔离工作区当前不可用，暂时不能读取工作区文件",
-  "read_path": "path 必须是隔离工作区内的非空相对路径",
-  "read_range": "startLine 和 endLine 必须是正整数",
-  "read_failed": "读取隔离工作区文件失败"
-}

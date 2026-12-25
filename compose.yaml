@@ -1,147 +1,104 @@
-# 鱼缸容器栈（macmini / OrbStack / linux-arm64）。
-#
-#   docker compose up -d                      # 起栈
-#   docker compose logs -f fish               # 看日志
-#   git pull && docker compose restart fish   # **日常部署：秒级，不重建镜像**
-#   docker compose build fish && docker compose up -d fish   # 只在运行时依赖变了才需要
-#
-# 核心设计：**Docker 只提供隔离环境，源码不 baked**。
-# 鱼是快速迭代项目，源码从宿主仓库 bind mount 进 /app，改代码只需 git pull + 重启容器。
-# 镜像里只有运行时环境（node / ffmpeg / socat / python+av / heif-convert）与 node_modules 初值。
-#
-# 六个容器服务：fish（鱼）/ sixty（60s 新闻源）/ dailyhot（社区热榜聚合新闻源）/ cliproxyapi（订阅模型与生图协议网关）/ sandbox（无网受限沙盒）/ browser（隔离 agent-browser 浏览器）。
-# 协议端 QQ+NapCat 在宿主机 native 运行；语音在云端 Qwen TTS 或宿主机 GPT-SoVITS。
-# ComfyUI + Magnitude 在 ubuntu-5090d（Native Ubuntu），经宿主机 SSH 隧道，容器内由 socat 转发。
-#
-# 关键约束（改之前先读 docs/plans/2026-11-14-dockerize-fish-napcat.md）：
-#   • 依赖挂 `.node_modules-linux/`，**不能用仓库的 `node_modules/`**——后者是 macOS
-#     二进制，sharp 加载不了。lockfile 变化由 entrypoint 自动 npm ci 对齐
-#   • 仓库整目录挂载 → fish.config.json 是挂载目录里的普通文件，
-#     代码的 tmp+rename 原子写天然可用（单文件 bind mount 才会 EBUSY）
-#   • user 501:501 与宿主用户一致，否则写出的文件宿主机侧动不了
-#   • init: true 收僵尸（socat fork / 子进程）
-#   • TZ 必须是 Asia/Shanghai：宵禁 02:00–09:00 与 localDay() 切日都按本地时区
-#   • 不写 extra_hosts: host-gateway —— 那会覆盖 OrbStack 自带的
-#     host.docker.internal 映射（实测它本就直达宿主 loopback）
-
-name: yugang
-
 services:
   fish:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: yugang-fish:latest
+    image: node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
     container_name: yugang-fish
-    restart: unless-stopped
     init: true
+    stop_grace_period: 16s
     user: "501:501"
+    working_dir: /app
+    command: ["npm", "run", "start"]
+    networks:
+      - default
+      - sandbox-net
     depends_on:
       - sixty
       - dailyhot
       - cliproxyapi
       - sandbox
-      - browser
       - renderer
-    networks:
-      - default
-      - sandbox-net
-    # .env 提供必填项（MASTER_QQ / GROUPS / ONEBOT_TOKEN / PROTOCOL_QQ / COMFYUI_URL …）。
-    # 下面 environment 的值**胜过** env_file，用于覆盖容器内必须不同的地址。
-    env_file: .env
+      - browser
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - .:/app
+      - ./.node_modules-linux:/app/node_modules
+      - ./var:/data
     environment:
-      YUGANG_CONTAINER: "1"
-      YUGANG_HOME: /data
-      # MEDIA_ROOT 不覆盖：缺省从 DATA_HOME/media 派生 → /data/media → 宿主 ./var/media。
-      # 一条挂载就够，媒体与数据库同属 var/（能力保留：将来想把媒体放其它盘再设 MEDIA_ROOT）。
-      ONEBOT_WS_URL: ws://host.docker.internal:3001
-      SIXTY_BASE_URL: http://sixty:4399
-      DAILYHOT_BASE_URL: http://dailyhot:6688
-      SANDBOX_URL: http://sandbox:8090
-      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
-      BROWSER_SERVER_URL: http://browser:9333
-      BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
-      # 无网渲染 sidecar（QQ 消息截图）。与 sandbox 同网段（sandbox-net），NO_PROXY 必须含 renderer 才能直连。
-      RENDERER_URL: http://renderer:9340
-      RENDERER_TOKEN: ${RENDERER_TOKEN:-}
-      VIDEO_PYTHON: /opt/video-venv/bin/python
-      # 代理：.env 里是宿主 loopback，容器内必须改指宿主（否则 npm ci / 模型请求
-      # / 外部 HTTP 全部 ECONNREFUSED）。NO_PROXY 补上内网服务名与宿主别名，
-      # 让 napcat/sixty/dailyhot/cliproxyapi/sandbox/browser/socat 转发走直连，不绕代理。
-      HTTP_PROXY: http://host.docker.internal:7897
-      HTTPS_PROXY: http://host.docker.internal:7897
-      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
-      # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
-      # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
-      # fish.config.json 用仓库根默认路径（仓库整目录挂载，原子写可用），
-      # 与宿主形态共用同一份配置，不需要 YUGANG_FISH_CONFIG 覆盖。
       TZ: Asia/Shanghai
       LANG: C.UTF-8
-    volumes:
-      - .:/app                                     # **源码挂载**：git pull + restart 即完成部署
-      # 依赖也外挂，但指向**独立的 Linux 依赖目录**：仓库的 node_modules/ 是 macOS
-      # 二进制（sharp），Linux 加载不了，所以另开一份。已 gitignore。
-      - ./.node_modules-linux:/app/node_modules
-      # 数据全部留宿主（主人 2026-11-14 裁定）：fish.db / chatlog / usage / media 原地不动。
-      # 理由：不可再生数据只有 ~350KB（记忆/会话映射/outbox/watch），bind mount 让它
-      # 白得 Time Machine 覆盖；而 OrbStack 的虚拟磁盘 data.img.raw 带
-      # com_apple_backup_excludeItem，**TM 明确不备份**，放 volume 就得另建备份作业。
-      # 零拷贝迁移（WAL  checkpoint 风险消失）、回滚即「停容器起宿主鱼」、运维工作流不变。
-      - ./var:/data
-    healthcheck:
-      test: ["CMD", "pgrep", "-f", "node +(--[^ ]+ +)*[^ ]*src/index\\.ts"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 90s
+      YUGANG_CONTAINER: "1"
+      ONEBOT_WS_URL: ${ONEBOT_WS_URL:-ws://host.docker.internal:3001}
+      ONEBOT_TOKEN: ${ONEBOT_TOKEN:-}
+      MASTER_QQ: ${MASTER_QQ:-}
+      PROTOCOL_QQ: ${PROTOCOL_QQ:-}
+      GROUPS: ${GROUPS:-}
+      QQ_ENABLED: ${QQ_ENABLED:-true}
+      COMFYUI_URL: ${COMFYUI_URL:-http://127.0.0.1:8188}
+      RENDERER_URL: http://renderer:9340
+      RENDERER_TOKEN: ${RENDERER_TOKEN:-}
+      BROWSER_SERVER_URL: http://browser:9333
+      BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
+      BROWSER_PROXY: ${BROWSER_PROXY:-}
+      SIXTY_URL: http://sixty:4399
+      DAILYHOT_URL: http://dailyhot:6688
+      SANDBOX_URL: http://sandbox:8090
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
+      NO_PROXY: localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv
 
   sixty:
-    # 新闻源（微博/百度热榜 + slang 梗百科同步；社区热榜新闻主源见下方 dailyhot）。原为独立容器 60s，收进本栈统一管；
-    # 不发布宿主端口（fish 走内网）。digest 固定（2026-11-14 实测可拉）：与 napcat 同口径，不用浮动 latest。
     image: vikiboss/60s@sha256:4fb543c55bb0187325c564f6fc7759dbb6cb701229748f59fcd6589a6e8d11f4
     container_name: yugang-60s
-    restart: unless-stopped
+    user: "501:501"
+    networks:
+      - default
+    expose:
+      - "4399"
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
 
   dailyhot:
-    # 社区热榜聚合新闻源（imsyy/DailyHotApi 多架构 OCI index，amd64/arm64）。
-    # 仅内网暴露 http://dailyhot:6688，不发布宿主端口；与 sixty 互补（sixty 保留供 slang 与微博/百度热榜）。
     image: ghcr.io/imsyy/dailyhotapi@sha256:748fc79d29a422f512018e8a58ef1a0e20306dd6254637933960573fa37b1e5e
     container_name: yugang-dailyhot
-    restart: unless-stopped
+    user: "501:501"
+    networks:
+      - default
+    expose:
+      - "6688"
     environment:
       TZ: Asia/Shanghai
+      LANG: C.UTF-8
 
   cliproxyapi:
-    # 订阅模型与远程生图协议网关（eceasy/cli-proxy-api:v8.1.7 多架构 OCI index）。
-    # 仅在 compose 内网暴露 http://cliproxyapi:8317，不发布宿主机端口（避免与宿主 8317 冲突）。
-    # 配置与 OAuth 凭据全部落在 ./var/cliproxyapi（模板见 config/cliproxyapi.example.yaml）。
     image: eceasy/cli-proxy-api@sha256:fd49f56bfcfbfc424709e501f4f8c9ff6e28ff8d8d039eb75d28850201511879
     container_name: yugang-cliproxyapi
-    restart: unless-stopped
     user: "501:501"
-    command: ["./CLIProxyAPI", "-config", "/data/config.yaml"]
-    environment:
-      HOME: /data
-      TZ: Asia/Shanghai
+    networks:
+      - default
+    expose:
+      - "8317"
     volumes:
       - ./var/cliproxyapi:/data
+    environment:
+      TZ: Asia/Shanghai
+      LANG: C.UTF-8
 
   sandbox:
-    # 无网受限沙盒（主鱼与子代理共用的五件套 read / write / edit / grep / bash）。
-    # 仅接入 internal: true 的 sandbox-net（彻底断外网、不可达宿主机/sixty/cliproxyapi），
-    # 非特权 501:501 + 只读根文件系统 + cap_drop ALL（零 cap_add）+ Landlock LSM 内核级跨会话隔离。
-    # 仅共享绑定挂载 ./var/sandbox:/sandbox，绝不挂载仓库根、./var、./var/media 或 ./config。
+    image: yugang-sandbox:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.sandbox
-    image: yugang-sandbox:latest
+      dockerfile: scripts/sidecars/Dockerfile.sandbox
     container_name: yugang-sandbox
-    restart: unless-stopped
     init: true
     user: "501:501"
+    networks:
+      - sandbox-net
+    expose:
+      - "8090"
     read_only: true
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid,nodev
+      - /run/sandbox:size=4m,exec,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:
@@ -149,123 +106,93 @@ services:
     pids_limit: 64
     mem_limit: 768m
     cpus: 1.0
-    networks:
-      - sandbox-net
+    volumes:
+      - ./var/sandbox:/sandbox
     environment:
       TZ: Asia/Shanghai
       LANG: C.UTF-8
       SANDBOX_PORT: "8090"
-      SANDBOX_BIN_PARENT: /run/sandbox
-      SANDBOX_WORK_ROOT: /sandbox
-      SANDBOX_LANDLOCK_BIN: /usr/local/bin/landlock-exec
       SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=501,gid=501,mode=0700
-      - /run/sandbox:rw,exec,nosuid,nodev,size=4m,uid=501,gid=501,mode=0755
-    volumes:
-      - ./var/sandbox:/sandbox
-      - ./config/sandbox:/etc/sandbox:ro
-      - ./src/sandbox:/app/src/sandbox:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
 
   renderer:
-    # 无网渲染 sidecar `yugang-renderer`（QQ 单/多消息高保真截图，原生 Chromium CDP，零 npm 依赖，rootfs 只读）。
-    # 仅接入 internal: true 的 sandbox-net（彻底断外网），绝不接入 default，零宿主卷、零 named volume、不发布端口。
-    # init: true 负责回收 Chromium 子进程（cdp.mjs 以独立进程组启动，SIGTERM → 宽限 → SIGKILL 整组回收双保险）。
-    # 未配 RENDERER_TOKEN 时渲染器照常监听并通过 healthcheck（/health 回 authConfigured:false），渲染请求一律 401；
-    # 鱼侧按「未配置」收敛（不构造截图服务），不会再因缺令牌进入重启循环。
+    image: yugang-renderer:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.renderer
-    image: yugang-renderer:latest
+      dockerfile: scripts/sidecars/Dockerfile.renderer
     container_name: yugang-renderer
-    restart: unless-stopped
     init: true
     user: "501:501"
+    networks:
+      - sandbox-net
+    expose:
+      - "9340"
     read_only: true
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid,mode=1777
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Chromium 156（arm64）单次渲染线程与子进程峰值 + Node 26 线程池会顶穿 128（触发 SIGABRT 134），与 browser 同口径设 256。
     pids_limit: 256
     mem_limit: 1g
-    shm_size: "512m"
-    networks:
-      - sandbox-net
+    shm_size: 512m
     environment:
       TZ: Asia/Shanghai
       LANG: C.UTF-8
       HOME: /tmp
+      TMPDIR: /tmp
+      XDG_CONFIG_HOME: /tmp
+      XDG_CACHE_HOME: /tmp
       RENDERER_PORT: "9340"
       RENDERER_TOKEN: ${RENDERER_TOKEN:-}
-      CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9340/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9340/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 20s
 
   browser:
-    # 隔离浏览器 sidecar（agent-browser + 原生 Chromium，单 profile + 双层 SSRF 守卫代理，rootfs 只读）。
-    # 仅接入 default 网络（需经宿主机代理出公网），绝不接入 sandbox-net，绝不挂载 .env / ./config / fish.db。
+    image: yugang-browser:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.browser
-    image: yugang-browser:latest
+      dockerfile: scripts/sidecars/Dockerfile.browser
     container_name: yugang-browser
-    restart: unless-stopped
     init: true
     user: "501:501"
+    networks:
+      - default
+    expose:
+      - "9333"
     read_only: true
+    tmpfs:
+      - /tmp:size=256m,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     pids_limit: 256
     mem_limit: 2g
-    shm_size: "1gb"
-    networks:
-      - default
+    shm_size: 1gb
+    volumes:
+      - ./var/browser-profiles:/profiles
     environment:
       TZ: Asia/Shanghai
       LANG: C.UTF-8
-      HOME: /tmp
       BROWSER_PORT: "9333"
       BROWSER_SERVER_TOKEN: ${BROWSER_SERVER_TOKEN:-}
-      # 上游代理（宿主 Clash / Mihomo）。上游模式下 guard-proxy 不再替 Clash 做解析后内网 IP 校验（域名由 Clash 独立解析，
-      # DNS 重绑定 / Fake-IP 可指向宿主环回服务），因此上游 Clash 必须配置私网 / 环回 / 链路本地地址的 REJECT 规则；
-      # 容器侧 guard-proxy 只保留字面黑名单 + 无点单标签主机名一律 403 + dns_lookup_failed 结构化审计与滑动窗口
-      # （60 秒内第 5 次起 403）护栏。如需让容器内 DNS 失败一律 fail-closed，在 environment 追加 BROWSER_GUARD_STRICT_DNS=1。
-      BROWSER_PROXY: http://host.docker.internal:7897
-      AGENT_BROWSER_EXECUTABLE_PATH: /usr/bin/chromium
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,size=256m
-    volumes:
-      - ./var/browser-profiles:/profiles
+      BROWSER_PROXY: ${BROWSER_PROXY:-}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9333/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
 
 networks:
   default:
   sandbox-net:
     internal: true
-
-# **没有任何 named volume**（主人 2026-11-14：「那就直接都外挂吧」）。
-# 源码 / 依赖 / 数据 全部宿主 bind mount：
-#   • 一律在 Time Machine 覆盖范围内（OrbStack 虚拟磁盘带 backup_excludeItem，TM 不备份）
-#   • 宿主可直接查看 / 备份 / 清理，运维工作流不变
-#   • 零拷贝迁移，回滚即「停容器、起宿主鱼」
-#   • docker compose down -v 不会误删任何东西

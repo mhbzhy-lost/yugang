@@ -1,8 +1,0 @@
-{
-  "qoder-pool": { "key": "把 key 填在这里。这个文件是模板，config/auth.json 才是真凭据，已被 gitignore" },
-  "cliproxyapi-codex": { "key": "local" },
-  "cliproxyapi-claude": { "key": "local" },
-  "cliproxyapi-gemini": { "key": "local" },
-  "dashscope": { "key": "把百炼 API key 填在这里" },
-  "saucenao": { "key": "把 SauceNAO api_key 填在这里（/eh 子代理以图反查出处用，https://saucenao.com/user.php?page=search-api；不填即无反查能力）" }
-}

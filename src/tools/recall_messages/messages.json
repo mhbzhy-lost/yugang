@@ -1,6 +1,0 @@
-{
-  "recall_messages_unavailable": "这台机器上没有存原话簿，查不了历史消息；别再试，直接说不记得",
-  "recall_messages_need_query": "得说清要查什么：给关键词、发言人，或者要围绕哪条消息看上下文",
-  "recall_messages_round_limit": "这一轮已经回溯好几次了，先按已有的印象回答，别再翻",
-  "recall_messages_not_found": "没查到这段：可能太久以前、已经撤回，或者不在本群的记录里；别自己编"
-}

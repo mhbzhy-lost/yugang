@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "init-scaffold",
+      "title": "Bootstrap Yugang Clean-Room with node-referee harness",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-a-onebot",
+      "title": "Slice 1 Domain A: OneBot v11 / NapCat WebSocket & protocol",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-b-gate-timing",
+      "title": "Slice 1 Domain B: Gate routing, coalescer, free beat, curfew & browse",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-c-session-personas",
+      "title": "Slice 1 Domain C: Sessions, 9 personas & command routing",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-d-orchestration-egress",
+      "title": "Slice 1 Domain D: Orchestration, egress policy, media guard & outbox",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-e-config-breaker",
+      "title": "Slice 1 Domain E: Hot fish config, models/auth validation & circuit breaker",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-f-compaction",
+      "title": "Slice 1 Domain F: Page compaction, profile card & mechanical fallback",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-r-ops-cli",
+      "title": "Slice 1 Domain R: Ops CLI (doctor/ping/start/compact:all) wiring",
+      "status": "passing"
+    },
+    {
+      "id": "slice2-domain-f-memory",
+      "title": "Slice 2 Domain F-tail: Layered memory approval, optimistic lock, snapshot & CLI",
+      "status": "passing"
+    },
+    {
+      "id": "slice2-domain-h-voice-asr",
+      "title": "Slice 2 Domain H: Inbound ASR quotas, say_voice limits & per-persona voices",
+      "status": "passing"
+    },
+    {
+      "id": "slice2-domain-i-remind-react-recall-look",
+      "title": "Slice 2 Domain I: Reminders, reactions, recall_messages & look switch",
+      "status": "passing"
+    },
+    {
+      "id": "slice2-domain-j-research-video-links",
+      "title": "Slice 2 Domain J: dispatch_research EH fence, video card/watch & round URL whitelist",
+      "status": "passing"
+    },
+    {
+      "id": "slice2-domain-k-coding",
+      "title": "Slice 2 Domain K: /coding sandboxed runner, cooldown, busy & card fallback",
+      "status": "passing"
+    },
+    {
+      "id": "slice2-domain-q-watch",
+      "title": "Slice 2 Domain Q: Group watchlist commands & master/member guards",
+      "status": "passing"
+    },
+    {
+      "id": "slice3-domain-l-screenshot",
+      "title": "Slice 3 Domain L: /截图, screenshot_messages cooldown & renderer sidecar queue guard",
+      "status": "passing"
+    },
+    {
+      "id": "slice3-domain-m-draw",
+      "title": "Slice 3 Domain M: Local ComfyUI /draw, /draw-direct & draw_remote providers",
+      "status": "passing"
+    },
+    {
+      "id": "slice3-domain-n-meme-slang",
+      "title": "Slice 3 Domain N: say_meme cooldown, dispatch_meme_ingest & read-only memes/slang CLI",
+      "status": "passing"
+    },
+    {
+      "id": "slice3-domain-o-news",
+      "title": "Slice 3 Domain O: Daily news 5-topic broadcast, 3000ms spacing & smoke:news CLI",
+      "status": "passing"
+    },
+    {
+      "id": "slice3-domain-p-browser",
+      "title": "Slice 3 Domain P: Isolated browser runner, SSRF guard, action whitelist & browser:login",
+      "status": "passing"
+    },
+    {
+      "id": "slice3-domain-r-ops-ext",
+      "title": "Slice 3 Domain R-tail: Compose 7-service topology, creds/quota/tts CLI & cli_ext wiring",
+      "status": "passing"
+    }
+  ]
+}

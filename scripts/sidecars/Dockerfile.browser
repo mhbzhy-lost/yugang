@@ -1,0 +1,27 @@
+FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+
+ENV TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    BROWSER_PORT=9333 \
+    BROWSER_PROFILES_ROOT=/profiles \
+    AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium ca-certificates fonts-noto-cjk \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 501 sidecar \
+ && useradd -u 501 -g 501 -m -s /usr/sbin/nologin sidecar \
+ && mkdir -p /app /profiles \
+ && chown 501:501 /app /profiles
+
+WORKDIR /app
+COPY scripts/sidecars/browser_server.mjs /app/browser_server.mjs
+RUN chown 501:501 /app/browser_server.mjs
+
+USER 501:501
+EXPOSE 9333
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:9333/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+CMD ["node", "/app/browser_server.mjs"]

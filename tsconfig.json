@@ -1,46 +1,18 @@
 {
-  // 最小类型检查配置（多平台计划 Task 1）：与 Node strip-types 运行时一致的 ESM/nodenext 解析，
-  // 严格模式钉死 string | number 的 ID 漂移与可选字段。
-  //
-  // include 限定为新平台无关层与适配器（见 ledger Ruling）：仓库存量在非 strict 下仍有 630 处历史
-  // 类型告警，而 tsc 对 include 之外被传递引入的文件同样报错，所以只把闭包干净的层纳入根集合；
-  // 新层零反向依赖 src/qq/onebot.ts，一旦有人把它拉进来，这里会立刻报错。
   "compilerOptions": {
-    "noEmit": true,
-    "module": "nodenext",
-    "moduleResolution": "nodenext",
-    "allowImportingTsExtensions": true,
-    "target": "esnext",
-    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
     "types": ["node"]
   },
-  "include": [
-    "src/channel/**/*.ts",
-    "src/adapters/**/*.ts",
-    "src/app/adapters.ts",
-    "src/qq/types.ts",
-    "src/lib/**/*.ts",
-    "src/model/config-schema.ts",
-    "src/fish-config-schema.ts",
-    "src/asr.ts",
-    "src/media/video-download.ts",
-    "src/media/video-audio.ts",
-    "test/lib-shared.test.ts",
-    "test/model-config-schema.test.ts",
-    "test/fish-config-schema.test.ts",
-    "test/asr.test.ts",
-    "test/video-download.test.ts",
-    "test/video-audio.test.ts",
-    "test/channel-*.test.ts",
-    "test/qq-adapter.test.ts",
-    "test/wechat-*.test.ts",
-    "test/multiplatform-*.test.ts"
-  ],
-  // channel-core-coupling 穿过 compact / tools 等存量闭包（strict 历史告警尚未清理），运行时由 node --test 覆盖，
-  // 不进类型检查根集合；其余 channel-* 测试只依赖 src/channel/ 与 src/adapters/ 的干净闭包。
-  // multiplatform-concurrent 是 QQ+微信并发端到端验收（openFish + drain + 记忆抽取/召回），必然穿过
-  // src/harness.ts / compact.ts / memory/extract.ts / store.ts 同一批存量闭包（Ruling 见多平台 ledger），
-  // 同样只由 node --test 覆盖；src/adapters/wechat/** 与 test/wechat-*.test.ts 仍 strict 通过。
-  "exclude": ["test/channel-core-coupling.test.ts", "test/multiplatform-concurrent.test.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
 }

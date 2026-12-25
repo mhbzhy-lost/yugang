@@ -1,6 +1,0 @@
-{
-  "edit_unavailable": "隔离工作区当前不可用，暂时不能编辑工作区文件",
-  "edit_path": "path 必须是隔离工作区内的非空相对路径",
-  "edit_args": "oldText 必须是非空字符串且 newText 必须是字符串",
-  "edit_failed": "编辑隔离工作区文件失败"
-}
