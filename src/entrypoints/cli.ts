@@ -1,17 +1,199 @@
+import path from "node:path";
+import { FileMediaGuard } from "../adapters/file_media_guard.ts";
+import { HttpModelClient } from "../adapters/http_model_client.ts";
+import {
+  NodeOpsEnv,
+  getMtimeOrNull,
+  readTextOrNull,
+  sendOutboxViaTransport,
+} from "../adapters/node_ops_env.ts";
+import { OneBotWsClient } from "../adapters/onebot_ws.ts";
+import { FileOutboxStore } from "../adapters/outbox_store.ts";
+import { FileSessionStore } from "../adapters/session_store.ts";
 import { fishLogger, systemClock, systemRandom } from "../adapters/system_clock.ts";
+import { HotConfigManager } from "../app/config_loader.ts";
+import { InboundPipeline } from "../app/inbound_pipeline.ts";
+import {
+  type CompactAllSessionOps,
+  runCompactAllOps,
+  runDoctorOps,
+  runPingOps,
+  runStartPrecheck,
+} from "../app/ops_runner.ts";
+import { OutboxDispatcher } from "../app/outbox_dispatcher.ts";
+import { RoundOrchestrator } from "../app/round_orchestrator.ts";
+import { CircuitBreakerRegistry } from "../domain/circuit_breaker.ts";
+import {
+  type ModelsConfig,
+  validateAuthConfig,
+  validateEnv,
+  validateModelsConfig,
+} from "../domain/models_config.ts";
+import type { OutboxRecord, OutboxSendOutcome } from "../domain/ports.ts";
+import { parseSessionKey } from "../domain/session_key.ts";
 
 const VALID_COMMANDS = new Set(["doctor", "ping", "start", "compact:all"]);
+const MODELS_PATH = "config/models.json";
+const AUTH_PATH = "config/auth.json";
 
-function main(argv: readonly string[]): number {
+function loadModelsAndAuth(opsEnv: NodeOpsEnv): {
+  modelsConfig: ModelsConfig;
+  apiKeys: Record<string, string>;
+} {
+  const rawModels = opsEnv.readText(MODELS_PATH);
+  if (rawModels === null) {
+    throw new Error(`找不到模型配置：${MODELS_PATH}（先 cp 一份 config/models.example.json）`);
+  }
+  const modelsConfig = validateModelsConfig(JSON.parse(rawModels));
+  const rawAuth = opsEnv.readText(AUTH_PATH);
+  const apiKeys = validateAuthConfig(rawAuth ? JSON.parse(rawAuth) : null, modelsConfig, AUTH_PATH);
+  return { modelsConfig, apiKeys };
+}
+
+function createCoreRuntime(
+  opsEnv: NodeOpsEnv,
+  sender: (r: OutboxRecord) => Promise<OutboxSendOutcome>,
+) {
+  const baseDir = process.cwd();
+  const dataDir = path.join(baseDir, "var");
+  const configManager = new HotConfigManager({
+    configPath: path.join(baseDir, "fish.config.json"),
+    readFile: readTextOrNull,
+    getMtimeMs: getMtimeOrNull,
+    logger: fishLogger,
+  });
+  configManager.init();
+  const { modelsConfig, apiKeys } = loadModelsAndAuth(opsEnv);
+  const sessionStore = new FileSessionStore(dataDir);
+  const mediaGuard = new FileMediaGuard([dataDir, path.join(baseDir, "data")]);
+  const outbox = new OutboxDispatcher({
+    store: new FileOutboxStore(dataDir),
+    clock: systemClock,
+    logger: fishLogger,
+    getPacingSec: () => configManager.getConfig().sendPacingSeconds,
+    sender,
+  });
+  const orchestrator = new RoundOrchestrator({
+    modelClient: new HttpModelClient(),
+    breaker: new CircuitBreakerRegistry(),
+    modelsConfig,
+    apiKeys,
+    configManager,
+    sessionStore,
+    outbox,
+    clock: systemClock,
+    logger: fishLogger,
+    toolExecutor: async (call) => {
+      if (call.name === "check_media" && typeof call.args.path === "string") {
+        return JSON.stringify(await mediaGuard.verifyMedia(call.args.path, "image"));
+      }
+      return JSON.stringify({ ok: false, reason: `未知工具：${call.name}` });
+    },
+  });
+  return { configManager, modelsConfig, sessionStore, outbox, orchestrator };
+}
+
+async function runCompactCommand(opsEnv: NodeOpsEnv, args: readonly string[]): Promise<number> {
+  const rt = createCoreRuntime(opsEnv, async () => ({ kind: "not_sent", reason: "compact_only" }));
+  const sessionOps: CompactAllSessionOps = {
+    listSessionKeys: () => rt.sessionStore.listKeys(),
+    compactSession: async (key, { dryRun }) => {
+      const rec = await rt.sessionStore.load(key);
+      if (!rec || rec.entries.length === 0) return "skipped";
+      if (dryRun) return "will_compact";
+      try {
+        const parsed = parseSessionKey(key);
+        const gid = parsed?.kind === "group" ? parsed.id : undefined;
+        const res = await rt.orchestrator.compactSession(key, gid, rec.persona);
+        return res.compacted ? "compacted" : "skipped";
+      } catch (err) {
+        fishLogger.error(`压缩失败 ${key}: ${err instanceof Error ? err.message : String(err)}`);
+        return "failed";
+      }
+    },
+  };
+  return runCompactAllOps(opsEnv, args, sessionOps);
+}
+
+async function runStartCommand(opsEnv: NodeOpsEnv): Promise<number> {
+  const precheck = await runStartPrecheck(opsEnv);
+  if (precheck !== 0) return precheck;
+  const envCheck = validateEnv(opsEnv.env);
+  if (!envCheck.ok) {
+    fishLogger.error(`环境变量校验失败：${envCheck.errors.join("；")}`);
+    return 1;
+  }
+
+  const refs: { onebot?: OneBotWsClient; pipeline?: InboundPipeline } = {};
+  const rt = createCoreRuntime(opsEnv, async (r) =>
+    refs.onebot
+      ? sendOutboxViaTransport(refs.onebot, r)
+      : { kind: "not_sent", reason: "onebot_not_ready" },
+  );
+  const forward = (f: { raw: Record<string, unknown> }) => {
+    void refs.pipeline?.handleRawFrame(JSON.stringify(f.raw));
+  };
+  refs.onebot = new OneBotWsClient({
+    url: envCheck.parsed.onebotWsUrl,
+    token: envCheck.parsed.onebotToken,
+    clock: systemClock,
+    random: systemRandom,
+    logger: fishLogger,
+    handlers: { onMessage: forward, onNotice: forward, onMetaEvent: forward },
+  });
+  refs.pipeline = new InboundPipeline({
+    masterQq: envCheck.parsed.masterQq,
+    ...(envCheck.parsed.groups !== null ? { groups: envCheck.parsed.groups } : {}),
+    transport: refs.onebot,
+    configManager: rt.configManager,
+    sessionStore: rt.sessionStore,
+    outbox: rt.outbox,
+    orchestrator: rt.orchestrator,
+    clock: systemClock,
+    random: systemRandom,
+    logger: fishLogger,
+  });
+
+  await rt.outbox.recoverInterrupted();
+  await refs.onebot.start();
+  const mainRef = rt.modelsConfig.models.main;
+  fishLogger.info(
+    `已连接，模型 ${mainRef.provider}/${mainRef.model}，工具 say_words、say_media、say_meme、say_voice`,
+  );
+  fishLogger.info("平台 qq 已连接");
+  const tickTimer = setInterval(() => void refs.pipeline?.tick(), 1000);
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    clearInterval(tickTimer);
+    await rt.outbox.flushBeforeShutdown();
+    refs.onebot?.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  return 0;
+}
+
+async function main(argv: readonly string[]): Promise<number> {
   const cmd = argv[0] ?? "doctor";
   if (!VALID_COMMANDS.has(cmd)) {
     fishLogger.error(`未知命令：${cmd}（可选：doctor、ping、start、compact:all）`);
     return 1;
   }
-  const nowStr = systemClock.formatLocal(systemClock.nowMs());
-  const sample = Math.floor(systemRandom.next() * 1000);
-  fishLogger.info(`${cmd} 桩就绪（${nowStr} #${sample}）`);
-  return 0;
+  const opsEnv = new NodeOpsEnv();
+  if (cmd === "doctor") return runDoctorOps(opsEnv);
+  if (cmd === "ping") return runPingOps(opsEnv, new HttpModelClient());
+  if (cmd === "compact:all") return runCompactCommand(opsEnv, argv.slice(1));
+  return runStartCommand(opsEnv);
 }
 
-process.exitCode = main(process.argv.slice(2));
+main(process.argv.slice(2))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err) => {
+    fishLogger.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });

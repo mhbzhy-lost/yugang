@@ -5,6 +5,41 @@
       "id": "init-scaffold",
       "title": "Bootstrap Yugang Clean-Room with node-referee harness",
       "status": "passing"
+    },
+    {
+      "id": "slice1-domain-a-onebot",
+      "title": "Slice 1 Domain A: OneBot v11 / NapCat WebSocket & protocol",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-b-gate-timing",
+      "title": "Slice 1 Domain B: Gate routing, coalescer, free beat, curfew & browse",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-c-session-personas",
+      "title": "Slice 1 Domain C: Sessions, 9 personas & command routing",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-d-orchestration-egress",
+      "title": "Slice 1 Domain D: Orchestration, egress policy, media guard & outbox",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-e-config-breaker",
+      "title": "Slice 1 Domain E: Hot fish config, models/auth validation & circuit breaker",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-f-compaction",
+      "title": "Slice 1 Domain F: Page compaction, profile card & mechanical fallback",
+      "status": "passing"
+    },
+    {
+      "id": "slice1-domain-r-ops-cli",
+      "title": "Slice 1 Domain R: Ops CLI (doctor/ping/start/compact:all) wiring",
+      "status": "passing"
     }
   ]
 }
