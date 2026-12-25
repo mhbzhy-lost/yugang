@@ -1139,14 +1139,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       await drainLoop();
 
+      const spoken = spokenTexts.length > 0;
+      let reactedInRound = false;
       if (isGroup && roundKind !== "worker") {
-        const reactedInRound = ledgerOf(convKey).lastReact !== reactBefore;
-        const spoke = spokenTexts.length > 0 || reactedInRound;
+        reactedInRound = ledgerOf(convKey).lastReact !== reactBefore;
+        const spoke = spoken || reactedInRound;
         input.onOutcome?.(spoke);
         if (roundKind === "ambient" || roundKind === "answer" || spoke) {
-          presenceTracker.recordOutcome(chatKey, spoke);
+          presenceTracker.recordOutcome(chatKey, spoken ? "spoke" : reactedInRound ? "reacted" : "skipped");
         }
       }
+      const spokeAny = spoken || reactedInRound;
 
       const spent = await fish.harness.snapshot(UsageDoc, conv.id, ctx);
       const delta = usage.append(chatKey, sumUsage(spent), Date.now(), String(conv.id));
@@ -1169,7 +1172,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
               .join("")
               .trim();
-            if (text === "[潜水]") silentTag = true;
+            if (!spokeAny && text === "[潜水]") silentTag = true;
           }
         }
       }

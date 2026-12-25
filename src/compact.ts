@@ -1080,16 +1080,25 @@ export async function latestRequestTokens(conversation: Conversation): Promise<n
   return latestRequestTokensFromView(await conversation.context(ctx));
 }
 
-function renderCountedEntriesFromView(
+export function renderCountedEntriesFromView(
   view: ContextView,
   self: { nickname: string; userId: string } = { nickname: "Elysia", userId: "" },
   messages: Record<string, string> = {},
 ): CountedEntry[] {
   const counted: CountedEntry[] = [];
+  let spokeInCurrentTurn = false;
+  const pendingReactCallIds = new Set<string>();
 
   for (const entry of view.entries) {
       if (isEmptyErrorAssistant(entry)) continue;
+      if (entry.kind === "pi.reset") {
+        spokeInCurrentTurn = false;
+        pendingReactCallIds.clear();
+        continue;
+      }
       if (entry.kind === "pi.user" || entry.kind === MEMORY_INBOUND_KIND) {
+        spokeInCurrentTurn = false;
+        pendingReactCallIds.clear();
         const text = stripHostRecallTail(entryText(entry.model));
         const projection = historyInputProjection(text);
         const data = entry.kind === MEMORY_INBOUND_KIND ? (entry.data as Partial<MemoryInbound> | undefined) : undefined;
@@ -1107,6 +1116,8 @@ function renderCountedEntriesFromView(
           ...(speaker ? { speaker } : {}),
         });
       } else if (entry.kind === MEMORY_ENGAGE_KIND) {
+        spokeInCurrentTurn = false;
+        pendingReactCallIds.clear();
         // 自由拍（fish.engage_tick）：提取模型实际见过的群友消息行与附件送入摘要 transcript，
         // 避免纯摘要换页时在自由活动群丢失非 @ 群友发言与活跃成员；空拍/纯自主浏览无消息行时 lines 仍为空。
         const text = stripHostRecallTail(entryText(entry.model));
@@ -1124,6 +1135,8 @@ function renderCountedEntriesFromView(
           ...(speakers.length > 0 ? { speakers } : {}),
         });
       } else if (entry.kind === MEMORY_WORKER_KIND || entry.kind === MEMORY_SUBAGENT_RESULT_KIND) {
+        spokeInCurrentTurn = false;
+        pendingReactCallIds.clear();
         // worker_round / subagent_result：宿主任务帧不是群友原话，计入阈值与降级短尾，不进摘要输入
         const text = entryText(entry.model);
         const projection = historyInputProjection(text);
@@ -1135,6 +1148,7 @@ function renderCountedEntriesFromView(
           tailAttachments: projection.attachments,
         });
       } else if (entry.kind === "fish.outbound") {
+        spokeInCurrentTurn = true;
         const data = entry.data as { items?: string[]; media?: string; voice?: string; key?: string; at?: unknown; messageId?: number | string } | undefined;
         const rawItems = (data?.items ?? []).filter((text): text is string => typeof text === "string" && text.trim().length > 0);
         const media = typeof data?.media === "string" ? data.media.trim() : "";
@@ -1165,10 +1179,31 @@ function renderCountedEntriesFromView(
           at: typeof data?.at === "number" ? data.at : undefined,
           tailMessages,
         });
+      } else if (entry.kind === "pi.tool-result") {
+        const models = Array.isArray(entry.model) ? entry.model : [entry.model];
+        for (const raw of models) {
+          const msg = raw as { toolCallId?: unknown; isError?: unknown } | undefined;
+          const callId = typeof msg?.toolCallId === "string" ? msg.toolCallId : undefined;
+          if (callId && pendingReactCallIds.delete(callId) && msg?.isError !== true) {
+            spokeInCurrentTurn = true;
+          }
+        }
       } else if (entry.kind === "pi.assistant") {
+        if (Array.isArray(entry.model)) {
+          for (const message of entry.model) {
+            const content = (message as { content?: unknown }).content;
+            if (!Array.isArray(content)) continue;
+            for (const block of content) {
+              const tc = block as { type?: unknown; name?: unknown; id?: unknown } | undefined;
+              if (tc?.type === "toolCall" && tc.name === "react" && typeof tc.id === "string") {
+                pendingReactCallIds.add(tc.id);
+              }
+            }
+          }
+        }
         // 纯 `[潜水]` 助手轮（无 toolCall 且正文仅为 `[潜水]`）：不进摘要 transcript（避免纯旁听页击穿 no_summary_text
-        // 与误淘 carry-over），仅标记 silentOnly 留在换页尾巴中维持连续潜水记忆。
-        if (isPureSilentAssistant(entry)) {
+        // 与误淘 carry-over），仅标记 silentOnly 留在换页尾巴中维持连续潜水记忆；同轮已发言或成功贴表情则跳过。
+        if (!spokeInCurrentTurn && isPureSilentAssistant(entry)) {
           counted.push({
             lines: [],
             chars: 0,

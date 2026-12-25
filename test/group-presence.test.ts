@@ -49,6 +49,24 @@ test("createGroupPresenceTracker：初始态、跳过累加、开口清零并累
   assert.deepEqual(tracker.snapshot("qq:group:200"), { skippedBeats: 1, consecutiveSpeaks: 0 });
 });
 
+test("recordOutcome(\"reacted\")：清零 skippedBeats 但不递增 consecutiveSpeaks", () => {
+  const tracker = createGroupPresenceTracker();
+  tracker.recordOutcome("qq:group:300", "spoke");
+  tracker.recordOutcome("qq:group:300", "spoke");
+  assert.deepEqual(tracker.snapshot("qq:group:300"), { skippedBeats: 0, consecutiveSpeaks: 2 });
+
+  tracker.recordOutcome("qq:group:300", "reacted");
+  assert.deepEqual(tracker.snapshot("qq:group:300"), { skippedBeats: 0, consecutiveSpeaks: 2 });
+
+  tracker.recordOutcome("qq:group:300", "skipped");
+  tracker.recordOutcome("qq:group:300", "skipped");
+  tracker.recordOutcome("qq:group:300", "skipped");
+  assert.deepEqual(tracker.snapshot("qq:group:300"), { skippedBeats: 3, consecutiveSpeaks: 0 });
+
+  tracker.recordOutcome("qq:group:300", "reacted");
+  assert.deepEqual(tracker.snapshot("qq:group:300"), { skippedBeats: 0, consecutiveSpeaks: 0 });
+});
+
 test("renderMessageList groupWindow 与 appendGroupSelfGateHint：仅传 groupWindow 渲染窗口头，自由拍加 [潜水] 提示，主动交流机会不受影响", () => {
   const line = {
     messageId: "42",
@@ -111,7 +129,8 @@ test("style-replay 新链路辅助函数：识别 [潜水]、react 计入 spokeC
   const quotedText = renderOpenQuotedText(beats[0]!.messages, messages);
   assert.ok(quotedText.includes("[m:1]") && quotedText.includes("[m:2]"), `两处引用不得被 undefined 去重丢弃：${quotedText}`);
   assert.ok(!quotedText.includes("undefined"), quotedText);
-  assert.ok(messages["group_self_gate_hint"]?.includes("默认先旁听输出 [潜水]"), "group_self_gate_hint 应为默认旁听 [潜水] 姿态文案");
+  assert.ok(messages["group_self_gate_hint"]?.includes("按群友直觉自判要不要接"), "group_self_gate_hint 应为自然群友姿态文案");
+  assert.ok(messages["group_self_gate_hint"]?.includes("已调用发言或贴表情工具后直接结束，不要再输出 [潜水]"), "group_self_gate_hint 应禁止发完话后尾随 [潜水]");
 
   const group = evaluateStyleGroup([], undefined, "qq:group:659976571", "鲸鱼娘", { roundSpokeCounts: [1] });
   const report = renderReplayReport({

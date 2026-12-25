@@ -24,6 +24,7 @@ import {
   MEMORY_ENGAGE_KIND,
   memoryTextOf,
   pruneStaleCarryOver,
+  renderCountedEntriesFromView,
   renderMemoryTranscript,
   renderMemoryTranscriptFromView,
   renderTranscript,
@@ -1340,4 +1341,40 @@ test("mechanicalTail 末条为 ModelMessage 且超 maxChars 截断时不抛 Type
   assert.ok(!joined.includes("孤儿附件"), "被淘汰旧条目的孤儿附件绝不能进入降级输出");
   assert.equal(tail.entries, 1, "entries 应只统计真正存活的条目数");
   assert.equal(tail.start, tail.end, "起止时间应只覆盖存活条目，不虚报已淘汰旧条目");
+});
+
+test("renderCountedEntriesFromView：同轮已有 fish.outbound 或成功 react 后尾随 [潜水] 不入 tailMessages；say_* 拒发后改判 [潜水] 与纯潜水轮照常保留 silentOnly", () => {
+  const silentAssistant = (at: number) => ({
+    kind: "pi.assistant",
+    model: [{ role: "assistant", content: [{ type: "text", text: "[潜水]" }], timestamp: at }],
+  });
+  const view = {
+    entries: [
+      // ① fish.inbound → say_words → fish.outbound → 尾随 [潜水]（跳过）
+      { kind: "fish.inbound", data: { userId: "1", nickname: "甲" }, model: [{ role: "user", content: "[m:1] 甲(1): 你好", timestamp: 1000 }] },
+      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c1", name: "say_words", arguments: {} }], timestamp: 1001 }] },
+      { kind: "fish.outbound", data: { items: ["嗨"], at: 1002 } },
+      silentAssistant(1003),
+      // ② fish.engage_tick → react → tool-result(ok) → 尾随 [潜水]（跳过）
+      { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:2] 乙(2): 晚饭吃啥", timestamp: 2000 }] },
+      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c2", name: "react", arguments: {} }], timestamp: 2001 }] },
+      { kind: "pi.tool-result", model: { role: "toolResult", toolCallId: "c2", toolName: "react", isError: false, content: [{ type: "text", text: "ok" }] } },
+      silentAssistant(2003),
+      // ③ fish.engage_tick → say_words → tool-result(isError:true，无 fish.outbound) → [潜水]（保留 silentOnly）
+      { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:3] 丙(3): 哈哈", timestamp: 3000 }] },
+      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c3", name: "say_words", arguments: {} }], timestamp: 3001 }] },
+      { kind: "pi.tool-result", model: { role: "toolResult", toolCallId: "c3", toolName: "say_words", isError: true, content: [{ type: "text", text: "too_many_segments" }] } },
+      silentAssistant(3003),
+      // ④ 独立 fish.worker_round 后接 fish.engage_tick → 纯 [潜水]（保留 silentOnly）
+      { kind: "fish.worker_round", model: [{ role: "user", content: "[任务帧]", timestamp: 4000 }] },
+      { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:4] 丁(4): 走吧", timestamp: 4001 }] },
+      silentAssistant(4002),
+    ],
+  };
+
+  const counted = renderCountedEntriesFromView(view as never, { nickname: "Elysia", userId: "9" });
+  const silentEntries = counted.filter((entry) => entry.silentOnly);
+  assert.equal(silentEntries.length, 2, `应仅保留 2 条合法 silentOnly，实际 ${silentEntries.length}`);
+  assert.equal(silentEntries[0]!.at, 3003);
+  assert.equal(silentEntries[1]!.at, 4002);
 });

@@ -3,8 +3,10 @@
  *
  * 替代外置 planner 的复杂场感状态，只维护最轻量的两个计数：
  * - skippedBeats：连续潜水（未开口且未贴表情）拍数；
- * - consecutiveSpeaks：连续接话（开口或贴表情）拍数。
+ * - consecutiveSpeaks：连续发言（开口）拍数；贴表情（reacted）清零 skippedBeats 但不累加 consecutiveSpeaks。
  */
+
+export type GroupPresenceOutcome = "spoke" | "reacted" | "skipped";
 
 export interface GroupPresenceSnapshot {
   readonly skippedBeats: number;
@@ -13,7 +15,7 @@ export interface GroupPresenceSnapshot {
 
 export interface GroupPresenceTracker {
   snapshot(chatKey: string): GroupPresenceSnapshot;
-  recordOutcome(chatKey: string, spoke: boolean): void;
+  recordOutcome(chatKey: string, outcome: boolean | GroupPresenceOutcome): void;
   reset(chatKey: string): void;
 }
 
@@ -25,14 +27,17 @@ export function createGroupPresenceTracker(): GroupPresenceTracker {
     snapshot(chatKey) {
       return states.get(chatKey) ?? INITIAL_SNAPSHOT;
     },
-    recordOutcome(chatKey, spoke) {
+    recordOutcome(chatKey, outcome) {
       const prev = states.get(chatKey) ?? INITIAL_SNAPSHOT;
-      states.set(
-        chatKey,
-        spoke
-          ? { skippedBeats: 0, consecutiveSpeaks: prev.consecutiveSpeaks + 1 }
-          : { skippedBeats: prev.skippedBeats + 1, consecutiveSpeaks: 0 },
-      );
+      const normalized: GroupPresenceOutcome =
+        typeof outcome === "boolean" ? (outcome ? "spoke" : "skipped") : outcome;
+      if (normalized === "spoke") {
+        states.set(chatKey, { skippedBeats: 0, consecutiveSpeaks: prev.consecutiveSpeaks + 1 });
+      } else if (normalized === "reacted") {
+        states.set(chatKey, { skippedBeats: 0, consecutiveSpeaks: prev.consecutiveSpeaks });
+      } else {
+        states.set(chatKey, { skippedBeats: prev.skippedBeats + 1, consecutiveSpeaks: 0 });
+      }
     },
     reset(chatKey) {
       states.delete(chatKey);

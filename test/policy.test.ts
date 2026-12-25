@@ -429,3 +429,24 @@ test("validateOutbound：maxSegments 钉段数上限（缺省不限），too_man
   // 段数在 too_long 之后判：字数超限仍先报 too_long
   assert.equal(validateOutbound({ messages: [five] }, ctx({ limits: { ...DEFAULT_LIMITS, mediaRoot: "/tmp/yugang-media", maxChars: 3 }, maxSegments: 2 }))?.code, "too_long");
 });
+
+test("splitSpeakSegments：中英字母间单个排版空格不切段，URL 与中文间空格、中文间空格及数字边界照常切", () => {
+  assert.deepEqual(
+    splitSpeakSegments("那是那是，主人给的 token 管饱，所以我也给你卖力干活呀～"),
+    ["那是那是", "主人给的 token 管饱", "所以我也给你卖力干活呀"],
+  );
+  assert.deepEqual(
+    splitSpeakSegments("放心，你是给我喂 token 的，留着你还有用喵"),
+    ["放心", "你是给我喂 token 的", "留着你还有用喵"],
+  );
+  assert.deepEqual(
+    splitSpeakSegments("开源自己部署才是它的主场，API 这边就是来陪跑的～"),
+    ["开源自己部署才是它的主场", "API 这边就是来陪跑的"],
+  );
+  assert.deepEqual(splitSpeakSegments("一 二 三 四 五"), ["一", "二", "三", "四", "五"]);
+  assert.deepEqual(splitSpeakSegments("12:30 见，GPT-5 别迟到"), ["12:30", "见", "GPT-5", "别迟到"]);
+  assert.deepEqual(
+    splitSpeakSegments("这视频绝了 https://www.bilibili.com/video/BV1xx411c7mD 快去看"),
+    ["这视频绝了", "https://www.bilibili.com/video/BV1xx411c7mD", "快去看"],
+  );
+});

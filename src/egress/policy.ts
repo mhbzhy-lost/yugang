@@ -117,13 +117,15 @@ const PAIRED_WRAPS: readonly RegExp[] = [
 ];
 const PAIR_STRIP_ROUNDS = 8;
 
-/** 数字内标点、千分位逗号、紧跟数字的百分号、字母数字间的连字符与撇号：不切段。 */
+/** 数字内标点、千分位逗号、紧跟数字的百分号、字母数字间的连字符与撇号、中英字母间单个排版空格：不切段。 */
 const INLINE_KEEP: readonly RegExp[] = [
   /(?<=\d)[.:/\-~～](?=\d)/g,
   /(?<=\d),(?=\d{3}(?!\d))/g,
   /(?<=\d)[%％]/g,
   /(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])/g,
   /(?<=[A-Za-z])'(?=[A-Za-z])/g,
+  /(?<=[\p{Script=Han}]) (?=[A-Za-z])/gu,
+  /(?<=[A-Za-z]) (?=[\p{Script=Han}])/gu,
 ];
 
 /** 把受保护字符换成私有区（PUA）占位符：既非空白也非标点，切段正则切不动；切完再逐段还原。 */
@@ -163,11 +165,11 @@ class SegmentProtector {
  */
 export function splitSpeakSegments(text: string): string[] {
   const protector = new SegmentProtector();
-  // 1. URL 原子化：整体不切，尾部句末标点留在链接外
+  // 1. URL 原子化：整段 URL 体用单码点掩码，避免边界暴露 [A-Za-z]；尾部句末标点留在链接外
   let masked = text.replace(URL_ATOM, (match) => {
     const tail = URL_TAIL_PUNCT.exec(match)?.[0] ?? "";
     const body = tail.length === 0 ? match : match.slice(0, -tail.length);
-    return protector.maskPunct(body) + tail;
+    return protector.mask(body) + tail;
   });
   // 2. 成对引号 / 书名号 / 括号：迭代剥除开闭符号本身（嵌套靠多轮收敛）
   for (let round = 0; round < PAIR_STRIP_ROUNDS; round++) {
