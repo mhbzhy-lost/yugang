@@ -10,10 +10,29 @@ import { appendMetric } from "./kernel/telemetry.mjs";
 import { loadSlots } from "./slots/index.mjs";
 import { runVerifyHarness } from "./verify_harness.mjs";
 
+const DEFAULT_CI_VARS = ["CI", "GITHUB_ACTIONS"];
+
+function isCiEnvironment(env, archConfig) {
+  const extra = Array.isArray(archConfig?.ci_env_vars) ? archConfig.ci_env_vars : [];
+  const vars = [...new Set([...DEFAULT_CI_VARS, ...extra])];
+  return vars.some((k) => {
+    const val = String(env?.[k] ?? "").trim();
+    return val !== "" && val.toLowerCase() !== "false";
+  });
+}
+
+function isInsideDir(child, parent) {
+  const realChild = fs.existsSync(child) ? fs.realpathSync(child) : path.resolve(child);
+  const realParent = fs.existsSync(parent) ? fs.realpathSync(parent) : path.resolve(parent);
+  const rel = path.relative(realParent, realChild);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 function parseArgs(argv) {
   let repoRoot = process.cwd();
   let hasFilter = false;
   let bootstrapBaseline = false;
+  let baseRef;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--repo-root") {
@@ -25,6 +44,15 @@ function parseArgs(argv) {
       const val = arg.slice("--repo-root=".length);
       if (!val || val.startsWith("-")) throw new Error("--repo-root requires a non-empty directory path");
       repoRoot = path.resolve(val);
+    } else if (arg === "--base") {
+      const val = argv[i + 1];
+      if (!val || val.startsWith("-")) throw new Error("--base requires a non-empty git ref");
+      baseRef = val;
+      i += 1;
+    } else if (arg.startsWith("--base=")) {
+      const val = arg.slice("--base=".length);
+      if (!val || val.startsWith("-")) throw new Error("--base requires a non-empty git ref");
+      baseRef = val;
     } else if (arg === "--filter" || arg.startsWith("--filter=")) {
       hasFilter = true;
       if (arg === "--filter" && argv[i + 1] && !argv[i + 1].startsWith("-")) i += 1;
@@ -34,7 +62,7 @@ function parseArgs(argv) {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
-  return { repoRoot, hasFilter, bootstrapBaseline };
+  return { repoRoot, hasFilter, bootstrapBaseline, baseRef };
 }
 
 function loadArchConfig(repoRoot) {
@@ -53,15 +81,12 @@ function loadArchConfig(repoRoot) {
   }
 }
 
-async function loadSlotsForRepo(repoRoot, lane) {
-  const targetIndex = path.join(repoRoot, "referee", "slots", "index.mjs");
-  if (fs.existsSync(targetIndex)) {
-    const mod = await import(`${pathToFileURL(targetIndex).href}?t=${Date.now()}`);
-    if (typeof mod.loadSlots === "function") return mod.loadSlots({ lane });
-    const all = Array.isArray(mod.ALL_SLOTS) ? mod.ALL_SLOTS : [];
-    return lane ? all.filter((s) => s.manifest?.lane === lane) : all;
+function countSkipped(targets) {
+  let total = 0;
+  for (const t of targets) {
+    total += Number(t.meta?.numPendingTests || 0) + Number(t.meta?.numTodoTests || 0);
   }
-  return loadSlots({ lane });
+  return total;
 }
 
 export async function runVerifyGate({
@@ -69,6 +94,7 @@ export async function runVerifyGate({
   env = process.env,
   hasFilter = false,
   bootstrapBaseline = false,
+  baseRef,
 }) {
   if (hasFilter) {
     const v = makeViolation({
@@ -90,6 +116,21 @@ export async function runVerifyGate({
   }
 
   const startedAt = performance.now();
+  const refereeDir = import.meta.dirname;
+  if (isInsideDir(repoRoot, refereeDir)) {
+    return {
+      ok: false,
+      lines: [
+        "[FAIL] verify-gate | targets=0 | l0=1 | 0ms | authoritative=false",
+        `  - [L0 repo-root-inside-referee] repoRoot (${repoRoot}) must not be inside referee directory (${refereeDir})`,
+      ],
+      logPath: null,
+      overrideActive: false,
+      authoritative: false,
+      durationMs: 0,
+    };
+  }
+
   const arch = loadArchConfig(repoRoot);
   if (arch.error) {
     let nestedError = null;
@@ -132,18 +173,21 @@ export async function runVerifyGate({
       durationMs: Math.round(performance.now() - startedAt),
       authoritative: false,
       overrideActive: false,
+      stdoutLines: distilled.lines.length,
+      skippedCount: 0,
       targets: [],
     });
     return { ok: false, lines: distilled.lines, logPath: distilled.logPath, durationMs: 0 };
   }
 
-  const overrideActive = env.NODE_REFEREE_ALLOW_PROTECTED_EDIT === "1";
+  const inCi = isCiEnvironment(env, arch.config);
+  const overrideActive = !inCi && env.NODE_REFEREE_ALLOW_PROTECTED_EDIT === "1";
 
   let fastSlots;
   let gateSlots;
   try {
-    fastSlots = await loadSlotsForRepo(repoRoot, "fast");
-    gateSlots = await loadSlotsForRepo(repoRoot, "gate");
+    fastSlots = loadSlots({ lane: "fast" });
+    gateSlots = loadSlots({ lane: "gate" });
   } catch (err) {
     const v = makeViolation({
       ruleId: "slot-load-failed",
@@ -167,7 +211,7 @@ export async function runVerifyGate({
   const sched = await runSlots({
     slots: [...fastSlots, ...gateSlots],
     lane: "gate",
-    ctx: { repoRoot, archConfig: arch.config, env, bootstrapBaseline },
+    ctx: { repoRoot, archConfig: arch.config, env, bootstrapBaseline, baseRef },
     filterIds: [],
   });
 
@@ -175,7 +219,7 @@ export async function runVerifyGate({
   const violations = [];
 
   // Chain fast-meta harness check whenever verify-gate runs
-  const harnessRes = await runVerifyHarness({ repoRoot, mode: "fast-meta", env });
+  const harnessRes = await runVerifyHarness({ repoRoot, mode: "fast-meta", env, baseRef });
   if (!harnessRes.ok) {
     const failedGate = harnessRes.gates.find((g) => !g.ok);
     const msg = failedGate ? `${failedGate.id}: ${failedGate.detail}` : "fast-meta harness check failed";
@@ -238,6 +282,8 @@ export async function runVerifyGate({
     durationMs,
     authoritative: true,
     overrideActive,
+    stdoutLines: distilled.lines.length,
+    skippedCount: countSkipped(targets),
     targets: targets.map((t) => ({ id: t.id, ok: t.ok, durationMs: t.durationMs })),
   });
 
@@ -256,7 +302,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     args = parseArgs(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(
-      `[VERIFY-GATE] ${err.message}\nUsage: ./bin/verify-gate [--repo-root <dir>] [--bootstrap-baseline]\n`,
+      `[VERIFY-GATE] ${err.message}\nUsage: ./bin/verify-gate [--repo-root <dir>] [--base <ref>] [--bootstrap-baseline]\n`,
     );
     process.exit(1);
   }

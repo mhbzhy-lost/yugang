@@ -5,7 +5,8 @@ description: Safely add or update an L3 referee slot without modifying the locke
 
 # Evolve Referee Slot
 
-1. Never edit `referee/kernel/**` or `spec/kernel.lock` for business tasks.
-2. Add or modify a slot in `referee/slots/slot_*.mjs` exporting `manifest`, `probeEnvironment`, and `run`.
-3. Keep fast lane slot `budgetMs` sum `<= 10000` and `slot_caps.fast <= 6`.
-4. Register the slot in `referee/slots/index.mjs` and run `./bin/verify-harness`.
+1. Do not modify L1 kernel files (`referee/kernel/**` or `spec/kernel.lock`) unless a kernel-level contract change is strictly required and explicitly approved.
+2. Add or update an L3 slot in `referee/slots/slot_<name>.mjs` exporting `manifest`, `probeEnvironment`, and `run`, with `selftestFile` pointing to its paired selftest.
+3. Add a paired adversarial selftest at `referee/selftest/test_slot_<name>.test.mjs` covering both pass and fail/bypass cases.
+4. Respect `slot_caps` in `spec/architecture.json` (`fast <= 6`, `gate <= 6`) and keep the `fast` lane `budgetMs` sum `<= 10000` (10s SLO).
+5. Register the slot in `referee/slots/index.mjs` and run `./bin/verify-harness` to verify kernel purity, lock integrity, and all selftests.

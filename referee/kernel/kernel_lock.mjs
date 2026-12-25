@@ -40,21 +40,25 @@ export function writeKernelLock(repoRoot) {
   return hashes;
 }
 
-export function verifyKernelLock(repoRoot) {
-  const lockPath = path.join(repoRoot, LOCK_REL_PATH);
-  if (!fs.existsSync(lockPath)) {
-    return { ok: false, mismatches: [`missing lockfile: ${LOCK_REL_PATH}`] };
+export function verifyKernelLockAgainstText(repoRoot, lockText) {
+  if (typeof lockText !== "string" || lockText.trim() === "") {
+    return { ok: false, mismatches: [`missing or empty lockfile: ${LOCK_REL_PATH}`] };
   }
 
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+    parsed = JSON.parse(lockText);
   } catch (err) {
     return { ok: false, mismatches: [`invalid JSON in ${LOCK_REL_PATH}: ${err.message}`] };
   }
 
-  if (!parsed || typeof parsed !== "object" || !parsed.files || typeof parsed.files !== "object" ||
-    Array.isArray(parsed.files)) {
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !parsed.files ||
+    typeof parsed.files !== "object" ||
+    Array.isArray(parsed.files)
+  ) {
     return { ok: false, mismatches: [`invalid files map in ${LOCK_REL_PATH}`] };
   }
 
@@ -77,4 +81,12 @@ export function verifyKernelLock(repoRoot) {
   }
 
   return { ok: mismatches.length === 0, mismatches };
+}
+
+export function verifyKernelLock(repoRoot) {
+  const lockPath = path.join(repoRoot, LOCK_REL_PATH);
+  if (!fs.existsSync(lockPath)) {
+    return { ok: false, mismatches: [`missing lockfile: ${LOCK_REL_PATH}`] };
+  }
+  return verifyKernelLockAgainstText(repoRoot, fs.readFileSync(lockPath, "utf8"));
 }

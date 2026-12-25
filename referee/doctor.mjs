@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeProbeResult } from "./kernel/contracts.mjs";
 import { loadSlots } from "./slots/index.mjs";
 
@@ -42,19 +42,34 @@ function loadArchConfig(repoRoot) {
   }
 }
 
-async function loadSlotsForRepo(repoRoot) {
-  const targetIndex = path.join(repoRoot, "referee", "slots", "index.mjs");
-  if (fs.existsSync(targetIndex)) {
-    const mod = await import(`${pathToFileURL(targetIndex).href}?t=${Date.now()}`);
-    if (typeof mod.loadSlots === "function") return mod.loadSlots();
-    if (Array.isArray(mod.ALL_SLOTS)) return mod.ALL_SLOTS;
-  }
-  return loadSlots();
+const REFEREE_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function isInsideRefereeDir(repoRoot) {
+  const resolvedRoot = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : path.resolve(repoRoot);
+  const resolvedRef = fs.existsSync(REFEREE_DIR) ? fs.realpathSync(REFEREE_DIR) : path.resolve(REFEREE_DIR);
+  const rel = path.relative(resolvedRef, resolvedRoot);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 export async function runDoctor({ repoRoot, json = false }) {
   const startedAt = performance.now();
   const probes = [];
+
+  if (isInsideRefereeDir(repoRoot)) {
+    probes.push(
+      makeProbeResult({
+        id: "repo_root_boundary",
+        status: "fail",
+        detail: `repoRoot (${repoRoot}) must not be inside the referee directory (${REFEREE_DIR})`,
+        fixHint: "Pass the target repository root directory, not a path inside referee/.",
+      }),
+    );
+    const durationMs = Math.round(performance.now() - startedAt);
+    if (json) {
+      process.stdout.write(`${JSON.stringify({ ok: false, durationMs, probes }, null, 2)}\n`);
+    }
+    return { ok: false, durationMs, probes };
+  }
 
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   probes.push(
@@ -117,19 +132,7 @@ export async function runDoctor({ repoRoot, json = false }) {
     }),
   );
 
-  let slots = [];
-  try {
-    slots = await loadSlotsForRepo(repoRoot);
-  } catch (err) {
-    probes.push(
-      makeProbeResult({
-        id: "slot_loader",
-        status: "fail",
-        detail: err instanceof Error ? err.message : String(err),
-        fixHint: "Fix syntax or import errors in referee/slots/index.mjs.",
-      }),
-    );
-  }
+  const slots = loadSlots();
 
   const ctx = { repoRoot, archConfig: arch.config || {}, env: process.env };
   const slotProbes = await Promise.all(

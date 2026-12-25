@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeViolation } from "./kernel/contracts.mjs";
 import { distillReport } from "./kernel/distiller.mjs";
 import { runSlots } from "./kernel/scheduler.mjs";
@@ -53,19 +53,38 @@ function loadArchConfig(repoRoot) {
   }
 }
 
-async function loadSlotsForRepo(repoRoot, lane) {
-  const targetIndex = path.join(repoRoot, "referee", "slots", "index.mjs");
-  if (fs.existsSync(targetIndex)) {
-    const mod = await import(`${pathToFileURL(targetIndex).href}?t=${Date.now()}`);
-    if (typeof mod.loadSlots === "function") return mod.loadSlots({ lane });
-    const all = Array.isArray(mod.ALL_SLOTS) ? mod.ALL_SLOTS : [];
-    return lane ? all.filter((s) => s.manifest?.lane === lane) : all;
+const REFEREE_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function isInsideRefereeDir(repoRoot) {
+  const resolvedRoot = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : path.resolve(repoRoot);
+  const resolvedRef = fs.existsSync(REFEREE_DIR) ? fs.realpathSync(REFEREE_DIR) : path.resolve(REFEREE_DIR);
+  const rel = path.relative(resolvedRef, resolvedRoot);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function countSkipped(targets) {
+  let total = 0;
+  for (const t of targets) {
+    total += Number(t.meta?.numPendingTests || 0) + Number(t.meta?.numTodoTests || 0);
   }
-  return loadSlots({ lane });
+  return total;
 }
 
 export async function runVerifyFast({ repoRoot, filterIds = [], env = process.env }) {
   const startedAt = performance.now();
+  if (isInsideRefereeDir(repoRoot)) {
+    return {
+      ok: false,
+      lines: [
+        "[FAIL] verify-fast | targets=0 | l0=1 | 0ms | authoritative=false",
+        `  - [L0 repo-root-inside-referee] repoRoot (${repoRoot}) must not be inside referee directory (${REFEREE_DIR})`,
+      ],
+      logPath: null,
+      overrideActive: false,
+      authoritative: false,
+      durationMs: 0,
+    };
+  }
   const arch = loadArchConfig(repoRoot);
   if (arch.error) {
     const v = makeViolation({
@@ -90,6 +109,8 @@ export async function runVerifyFast({ repoRoot, filterIds = [], env = process.en
       durationMs: Math.round(performance.now() - startedAt),
       authoritative: false,
       overrideActive: false,
+      stdoutLines: distilled.lines.length,
+      skippedCount: 0,
       targets: [],
     });
     return {
@@ -101,34 +122,7 @@ export async function runVerifyFast({ repoRoot, filterIds = [], env = process.en
     };
   }
 
-  let slots;
-  try {
-    slots = await loadSlotsForRepo(repoRoot, "fast");
-  } catch (err) {
-    const v = makeViolation({
-      ruleId: "slot-load-failed",
-      severity: "L0",
-      file: "referee/slots/index.mjs",
-      message: `failed to load slots: ${err instanceof Error ? err.message : String(err)}`,
-      fixHint: "Fix syntax or import errors in referee/slots/.",
-    });
-    const distilled = distillReport({
-      command: "verify-fast",
-      repoRoot,
-      targets: [],
-      violations: [v],
-      durationMs: Math.round(performance.now() - startedAt),
-      overrideActive: false,
-      authoritative: false,
-    });
-    return {
-      ok: false,
-      lines: distilled.lines,
-      logPath: distilled.logPath,
-      authoritative: false,
-      durationMs: Math.round(performance.now() - startedAt),
-    };
-  }
+  const slots = loadSlots({ lane: "fast" });
 
   const sched = await runSlots({
     slots,
@@ -153,6 +147,8 @@ export async function runVerifyFast({ repoRoot, filterIds = [], env = process.en
     durationMs: sched.durationMs,
     authoritative: sched.authoritative,
     overrideActive: false,
+    stdoutLines: distilled.lines.length,
+    skippedCount: countSkipped(sched.targets),
     targets: sched.targets.map((t) => ({ id: t.id, ok: t.ok, durationMs: t.durationMs })),
   });
 

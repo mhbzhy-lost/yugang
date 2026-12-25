@@ -100,6 +100,21 @@
       "id": "slice3-domain-r-ops-ext",
       "title": "Slice 3 Domain R-tail: Compose 7-service topology, creds/quota/tts CLI & cli_ext wiring",
       "status": "passing"
+    },
+    {
+      "id": "rl-harness-v2-trust-and-gates",
+      "title": "Upgrade RL-Isomorphic harness trust boundary, CI untrusted-PR referee gate, host deny guards, docs, skills, and real canary tasks",
+      "status": "passing"
+    },
+    {
+      "id": "prod-runtime-ext-real-wiring",
+      "title": "Phase 2: Remove runtime_ext* stubs/bypasses and wire real production handlers",
+      "status": "pending"
+    },
+    {
+      "id": "prod-multimodal-image-pipeline",
+      "title": "Phase 2: Wire 4-protocol multimodal image transport, real look image reads, and fix online image lifecycle",
+      "status": "pending"
     }
   ]
 }

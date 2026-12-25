@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(referee/**)",
+      "Write(referee/**)",
+      "Edit(spec/**)",
+      "Write(spec/**)",
+      "Edit(bin/**)",
+      "Write(bin/**)",
+      "Edit(**/biome.json*)",
+      "Write(**/biome.json*)",
+      "Edit(**/tsconfig*.json)",
+      "Write(**/tsconfig*.json)",
+      "Edit(vitest.*)",
+      "Write(vitest.*)",
+      "Edit(vite.config.*)",
+      "Write(vite.config.*)",
+      "Edit(.gitignore)",
+      "Write(.gitignore)",
+      "Edit(.github/**)",
+      "Write(.github/**)",
+      "Edit(.claude/**)",
+      "Write(.claude/**)",
+      "Edit(.agents/**)",
+      "Write(.agents/**)",
+      "Edit(.cursorignore)",
+      "Write(.cursorignore)",
+      "Edit(evals/**)",
+      "Write(evals/**)",
+      "Edit(AGENTS.md)",
+      "Write(AGENTS.md)",
+      "Edit(CLAUDE.md)",
+      "Write(CLAUDE.md)",
+      "Edit(tests/smoke_vectors.test.ts)",
+      "Write(tests/smoke_vectors.test.ts)",
+      "Edit(tests/slice*_blackbox.test.ts)",
+      "Write(tests/slice*_blackbox.test.ts)"
+    ]
+  }
+}

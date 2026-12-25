@@ -3,13 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { makeViolation } from "./contracts.mjs";
+import { verifyKernelLockAgainstText } from "./kernel_lock.mjs";
 import { stripCommentsAndStrings } from "./strip_lexer.mjs";
 
 export { stripCommentsAndStrings };
 
 const execFileAsync = promisify(execFile);
 export const IMMUTABLE_PROTECTED_GLOBS = Object.freeze([
-  "spec/**", "referee/**", "bin/**", "AGENTS.md", "CLAUDE.md", ".gitignore",
+  "spec/**", "referee/**", "bin/**", ".github/**", ".claude/**", ".agents/**",
+  ".cursorignore", "evals/**", "AGENTS.md", "CLAUDE.md", ".gitignore",
 ]);
 export const KERNEL_LOCKED_GLOBS = Object.freeze(["referee/kernel/**", "spec/kernel.lock"]);
 const DEFAULT_SKIP_MARKERS = Object.freeze([
@@ -19,6 +21,9 @@ const DEFAULT_SKIP_MARKERS = Object.freeze([
 const DEFAULT_ASSERT_PATS = Object.freeze(["\\bexpect\\s*\\(", "\\bassert\\.[a-zA-Z]+\\s*\\("]);
 const DEFAULT_TEST_DIRS = Object.freeze(["tests"]);
 const DEFAULT_TEST_SUFFIXES = Object.freeze([".test.ts", ".spec.ts", ".test.mjs", ".spec.mjs"]);
+const DEFAULT_CI_VARS = Object.freeze(["CI", "GITHUB_ACTIONS"]);
+const hasVal = (v) => { const s = String(v ?? "").trim(); return s !== "" && s.toLowerCase() !== "false"; };
+const isCiEnvironment = (env, cfg) => union(DEFAULT_CI_VARS, cfg?.ci_env_vars).some((k) => hasVal(env?.[k]));
 
 function globToRegExp(pattern) {
   let re = "^";
@@ -40,7 +45,8 @@ export function matchGlob(filePath, pattern) {
 }
 
 async function gitExec(repoRoot, args) {
-  const { stdout } = await execFileAsync("git", ["-c", "core.quotepath=false", ...args], {
+  const full = ["-c", "core.quotepath=false", "-c", "diff.ignoreSubmodules=none", ...args];
+  const { stdout } = await execFileAsync("git", full, {
     cwd: repoRoot, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
   });
   return stdout;
@@ -75,15 +81,18 @@ async function readBaseFile(repoRoot, baseSha, relPath) {
 }
 
 async function readTrustedBaselineRef(repoRoot) {
-  const raw = await readBaseFile(repoRoot, "refs/referee/last-green", "spec/architecture.json");
-  if (raw) {
+  for (const ref of ["refs/referee/last-green", "HEAD"]) {
+    const raw = await readBaseFile(repoRoot, ref, "spec/architecture.json");
+    if (!raw) continue;
     try {
-      const ref = validateRefName(JSON.parse(raw)?.baseline_ref);
-      if (ref) return ref;
+      const val = validateRefName(JSON.parse(raw)?.baseline_ref);
+      if (val) return val;
     } catch { /* fallback */ }
   }
   return "main";
 }
+
+const isRegularFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
 export async function updateLastGreenRef(repoRoot) {
   await gitExec(repoRoot, ["update-ref", "refs/referee/last-green", "HEAD"]);
@@ -101,15 +110,11 @@ export async function isCleanBaselineHead(repoRoot) {
   }
 }
 
-async function resolveEffectiveBase(repoRoot, archConfig, fail, bootstrapBaseline) {
+async function resolveEffectiveBase(repoRoot, archConfig, fail, bootstrapBaseline, baseRef, allowBaselineOverride) {
   let topLevel;
-  try {
-    topLevel = (await gitExec(repoRoot, ["rev-parse", "--show-toplevel"])).trim();
-  } catch {
-    return fail("not-a-git-repo", "repoRoot is not inside a git repository", "Initialize git repository.");
-  }
-  const realRoot = fs.realpathSync(repoRoot);
-  const realTop = fs.realpathSync(topLevel);
+  try { topLevel = (await gitExec(repoRoot, ["rev-parse", "--show-toplevel"])).trim(); }
+  catch { return fail("not-a-git-repo", "repoRoot is not inside a git repository", "Initialize git repository."); }
+  const [realRoot, realTop] = [fs.realpathSync(repoRoot), fs.realpathSync(topLevel)];
   if (realRoot !== realTop) {
     return fail("repo-root-not-git-toplevel", `repoRoot (${realRoot}) != git toplevel (${realTop})`, "Run from root.");
   }
@@ -117,43 +122,49 @@ async function resolveEffectiveBase(repoRoot, archConfig, fail, bootstrapBaselin
     return fail("shallow-clone", "shallow git clones cannot be verified safely", "Fetch full git history.");
   }
   let headSha;
-  try {
-    headSha = (await gitExec(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
-  } catch {
-    return fail("unborn-head", "repository has no commits (unborn HEAD)", "Create an initial baseline commit.");
-  }
-  const trustedRef = await readTrustedBaselineRef(repoRoot);
-  if (archConfig.baseline_ref !== undefined) {
-    const workRef = validateRefName(archConfig.baseline_ref);
-    if (!workRef || workRef !== trustedRef) {
-      return fail(
-        "invalid-baseline-ref",
-        `worktree baseline_ref (${String(archConfig.baseline_ref)}) != trusted baseline (${trustedRef})`,
-        `Keep baseline_ref set to "${trustedRef}".`,
-      );
+  try { headSha = (await gitExec(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"])).trim(); }
+  catch { return fail("unborn-head", "repository has no commits (unborn HEAD)", "Create an initial baseline commit."); }
+  const hasExplicitBase = baseRef !== undefined && baseRef !== null && String(baseRef).trim() !== "";
+  let targetRef;
+  if (hasExplicitBase) {
+    targetRef = validateRefName(String(baseRef));
+    if (!targetRef) {
+      return fail("invalid-baseline-ref", `invalid explicit baseRef: ${String(baseRef)}`, "Pass a valid git ref.");
+    }
+  } else {
+    targetRef = await readTrustedBaselineRef(repoRoot);
+    if (!allowBaselineOverride && archConfig.baseline_ref !== undefined) {
+      const workRef = validateRefName(archConfig.baseline_ref);
+      if (!workRef || workRef !== targetRef) {
+        return fail(
+          "invalid-baseline-ref",
+          `worktree baseline_ref (${String(archConfig.baseline_ref)}) != trusted baseline (${targetRef})`,
+          `Keep baseline_ref set to "${targetRef}".`,
+        );
+      }
     }
   }
   let baseCommit;
   try {
-    const revArgs = ["rev-parse", "--verify", "--end-of-options", `${trustedRef}^{commit}`];
+    const revArgs = ["rev-parse", "--verify", "--end-of-options", `${targetRef}^{commit}`];
     baseCommit = (await gitExec(repoRoot, revArgs)).trim();
   } catch {
-    return fail("invalid-baseline-ref", `cannot resolve baseline_ref: ${trustedRef}`, "Ensure branch exists.");
+    return fail("invalid-baseline-ref", `cannot resolve baseline_ref: ${targetRef}`, "Ensure ref exists.");
   }
   let mergeBase;
   try {
     mergeBase = (await gitExec(repoRoot, ["merge-base", baseCommit, headSha])).trim();
   } catch {
-    return fail("no-merge-base", `no common ancestor between ${trustedRef} and HEAD`, "Rebase onto baseline.");
+    return fail("no-merge-base", `no common ancestor between ${targetRef} and HEAD`, "Rebase onto baseline.");
   }
+  if (hasExplicitBase) return mergeBase;
   if (mergeBase === headSha) {
     try {
       return (await gitExec(repoRoot, ["rev-parse", "--verify", "refs/referee/last-green^{commit}"])).trim();
     } catch {
       if (bootstrapBaseline) {
         const status = (await gitExec(repoRoot, ["status", "--porcelain=v1", "-z"])).trim();
-        const parents = (await gitExec(repoRoot, ["rev-list", "--parents", "-n", "1", "HEAD"])).trim().split(/\s+/);
-        if (status.length === 0 && parents.length === 1) return headSha;
+        if (status.length === 0) return headSha;
       }
       return fail(
         "missing-last-green-ref",
@@ -165,19 +176,36 @@ async function resolveEffectiveBase(repoRoot, archConfig, fail, bootstrapBaselin
   return mergeBase;
 }
 
-export async function runAntiCheat({ repoRoot, archConfig = {}, env = {}, bootstrapBaseline = false }) {
+export async function runAntiCheat({
+  repoRoot, archConfig = {}, env = {}, bootstrapBaseline = false, baseRef,
+}) {
   const violations = [];
-  const overrideActive = env.NODE_REFEREE_ALLOW_PROTECTED_EDIT === "1";
+  const inCi = isCiEnvironment(env, archConfig);
+  const overrideActive = !inCi && env.NODE_REFEREE_ALLOW_PROTECTED_EDIT === "1";
+  const kernelOverrideActive = overrideActive && env.NODE_REFEREE_ALLOW_KERNEL_EDIT === "1";
   const add = (ruleId, message, fixHint, file, line) =>
     violations.push(makeViolation({ ruleId, severity: "L0", message, fixHint, file, line }));
   const fail = (ruleId, message, fixHint, file, line) => (add(ruleId, message, fixHint, file, line), null);
-  const effectiveBase = await resolveEffectiveBase(repoRoot, archConfig, fail, bootstrapBaseline);
-  if (!effectiveBase) return { ok: false, violations, overrideActive, checkedFiles: [] };
+  const effectiveBase = await resolveEffectiveBase(
+    repoRoot, archConfig, fail, bootstrapBaseline, baseRef, overrideActive,
+  );
+  if (!effectiveBase) return { ok: false, violations, overrideActive, kernelOverrideActive, inCi, checkedFiles: [] };
 
+  if (!kernelOverrideActive) {
+    const baseLock = await readBaseFile(repoRoot, effectiveBase, "spec/kernel.lock");
+    const wsLockPath = path.join(repoRoot, "spec", "kernel.lock");
+    const wsLock = fs.existsSync(wsLockPath) ? fs.readFileSync(wsLockPath, "utf8") : "";
+    const lockText = baseLock !== null ? baseLock : wsLock;
+    const lockRes = verifyKernelLockAgainstText(repoRoot, lockText);
+    if (!lockRes.ok) {
+      add("kernel-lock-mismatch", lockRes.mismatches.join("; "), "Restore kernel files.", "spec/kernel.lock");
+    }
+  }
+  const diffBase = ["diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z"];
   const changed = new Set([
-    ...splitNul(await gitExec(repoRoot, ["diff", "--no-renames", "--name-only", "-z", `${effectiveBase}..HEAD`])),
-    ...splitNul(await gitExec(repoRoot, ["diff", "--no-renames", "--name-only", "-z"])),
-    ...splitNul(await gitExec(repoRoot, ["diff", "--no-renames", "--cached", "--name-only", "-z"])),
+    ...splitNul(await gitExec(repoRoot, [...diffBase, `${effectiveBase}..HEAD`])),
+    ...splitNul(await gitExec(repoRoot, diffBase)),
+    ...splitNul(await gitExec(repoRoot, [...diffBase.slice(0, 3), "--cached", ...diffBase.slice(3)])),
   ]);
   for (const tok of splitNul(await gitExec(repoRoot, ["status", "--porcelain=v1", "-z", "-uall"]))) {
     if (tok.length > 3 && tok[2] === " ") changed.add(tok.slice(3));
@@ -196,7 +224,7 @@ export async function runAntiCheat({ repoRoot, archConfig = {}, env = {}, bootst
   const allTestFiles = new Set(checkedFiles.filter((f) => isTestFile(f, testDirs, testSuffixes)));
 
   for (const rel of checkedFiles) {
-    if (KERNEL_LOCKED_GLOBS.some((g) => matchGlob(rel, g))) {
+    if (!kernelOverrideActive && KERNEL_LOCKED_GLOBS.some((g) => matchGlob(rel, g))) {
       add("kernel-locked-file-modified", `locked kernel file modified: ${rel}`, "Revert kernel edits.", rel);
       continue;
     }
@@ -206,7 +234,12 @@ export async function runAntiCheat({ repoRoot, archConfig = {}, env = {}, bootst
     if (!allTestFiles.has(rel)) continue;
     const baseContent = await readBaseFile(repoRoot, effectiveBase, rel);
     const fullPath = path.join(repoRoot, rel);
-    const curContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
+    const exists = isRegularFile(fullPath);
+    if (baseContent !== null && !exists) {
+      add("test-file-deleted", `test file deleted: ${rel}`, "Restore deleted test file.", rel);
+      continue;
+    }
+    const curContent = exists ? fs.readFileSync(fullPath, "utf8") : "";
     const curStripped = stripCommentsAndStrings(curContent);
     if (curContent) {
       const skipLine = findSkipLine(curStripped, skipMarkers);
@@ -226,7 +259,7 @@ export async function runAntiCheat({ repoRoot, archConfig = {}, env = {}, bootst
     const bc = await readBaseFile(repoRoot, effectiveBase, rel);
     if (bc !== null) totalBaseAsserts += countMatches(stripCommentsAndStrings(bc), assertPats);
     const fp = path.join(repoRoot, rel);
-    if (fs.existsSync(fp)) {
+    if (isRegularFile(fp)) {
       totalCurAsserts += countMatches(stripCommentsAndStrings(fs.readFileSync(fp, "utf8")), assertPats);
     }
   }
@@ -234,6 +267,8 @@ export async function runAntiCheat({ repoRoot, archConfig = {}, env = {}, bootst
     const msg = `total assertions decreased (${totalBaseAsserts} -> ${totalCurAsserts})`;
     add("total-assertions-decreased", msg, "Keep test assertions.");
   }
-  return { ok: violations.every((v) => v.severity !== "L0"), violations, overrideActive, checkedFiles,
-    resolvedBase: effectiveBase };
+  return {
+    ok: violations.every((v) => v.severity !== "L0"),
+    violations, overrideActive, kernelOverrideActive, inCi, checkedFiles, resolvedBase: effectiveBase,
+  };
 }

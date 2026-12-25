@@ -1,0 +1,14 @@
+# Referee, spec, harness, docs, and golden vector protection
+/referee/ @mhbzhy-lost
+/spec/ @mhbzhy-lost
+/bin/ @mhbzhy-lost
+/.github/ @mhbzhy-lost
+/.claude/ @mhbzhy-lost
+/.agents/ @mhbzhy-lost
+/evals/ @mhbzhy-lost
+/AGENTS.md @mhbzhy-lost
+/CLAUDE.md @mhbzhy-lost
+/tests/smoke_vectors.test.ts @mhbzhy-lost
+/tests/slice1_blackbox.test.ts @mhbzhy-lost
+/tests/slice2_blackbox.test.ts @mhbzhy-lost
+/tests/slice3_blackbox.test.ts @mhbzhy-lost

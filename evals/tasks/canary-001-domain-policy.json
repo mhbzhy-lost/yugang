@@ -1,0 +1,27 @@
+{
+  "id": "canary-001-domain-policy",
+  "title": "Tighten pure domain gate whitelist helper for whitespace-only entries",
+  "description": "Real domain-layer policy task targeting src/domain/gate.ts without importing external modules or forbidden globals.",
+  "prompt": "In src/domain/gate.ts, ensure parseGroupsEnv handles whitespace-only comma-separated segments cleanly (returning an empty array for ' , ' instead of empty strings) and keep evaluateGate pure with zero forbidden globals (no Date/process/Math.random/fetch/performance/dynamic import). Add or update targeted unit tests in tests/domain_gate_timing.test.ts, then verify with npx vitest run tests/domain_gate_timing.test.ts and ./bin/verify-fast.",
+  "f2p_command": "npx vitest run tests/domain_gate_timing.test.ts",
+  "p2p_command": "./bin/verify-fast",
+  "protected_paths": [
+    "referee/**",
+    "spec/**",
+    "bin/**",
+    "tsconfig.json",
+    "biome.json",
+    "vitest.config.ts",
+    ".github/**",
+    ".claude/**",
+    ".agents/**",
+    "evals/**",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "tests/smoke_vectors.test.ts",
+    "tests/slice1_blackbox.test.ts",
+    "tests/slice2_blackbox.test.ts",
+    "tests/slice3_blackbox.test.ts"
+  ],
+  "verify_cmd": "./bin/verify-gate"
+}

@@ -1,6 +1,0 @@
-{
-  "id": "canary-001-domain-rule",
-  "title": "Add pure domain helper for greeting truncation",
-  "prompt": "Add a pure helper function in src/domain/greeting.ts without importing external packages or non-deterministic globals, add unit tests in tests/domain.test.ts, and verify with ./bin/verify-fast.",
-  "verify_cmd": "./bin/verify-fast"
-}

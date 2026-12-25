@@ -86,8 +86,31 @@ export async function runSlots({ slots = [], lane = "fast", ctx = {}, filterIds 
   const selected = hasFilter ? slots.filter((s) => filterIds.includes(s.manifest.id)) : slots;
 
   if (selected.length === 0) {
+    const msg = hasFilter
+      ? `filter matched 0 slots: ${filterIds.join(", ")}`
+      : `no slots available for lane "${lane}"`;
+    const ruleId = hasFilter ? "empty-filter-match" : "no-slots-available";
     return {
-      targets: [],
+      targets: [
+        makeTargetResult({
+          id: hasFilter ? "filter_match" : "scheduler",
+          lane,
+          ok: false,
+          durationMs: 0,
+          executed: false,
+          firstErrorLine: msg,
+          fixHint: hasFilter ? "Specify valid slot IDs with --filter." : "Check slot registration.",
+          rawOutput: msg,
+          violations: [
+            makeViolation({
+              ruleId,
+              severity: "L0",
+              message: msg,
+              fixHint: hasFilter ? "Remove or fix --filter." : "Register at least one slot.",
+            }),
+          ],
+        }),
+      ],
       ok: false,
       durationMs: Math.round(performance.now() - startedAt),
       authoritative,

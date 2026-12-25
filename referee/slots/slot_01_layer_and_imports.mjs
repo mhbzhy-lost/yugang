@@ -13,15 +13,83 @@ export const manifest = {
 
 const SOURCE_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
-function walkFiles(dirPath, rootDir, out = []) {
+function isInsideRepo(repoRootReal, candidateReal) {
+  const rel = path.relative(repoRootReal, candidateReal);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function walkFiles(dirPath, rootDir, out = [], violations = null, visitedRealPaths = new Set(), rootReal = null) {
   if (!fs.existsSync(dirPath)) return out;
+  const repoReal = rootReal || fs.realpathSync(rootDir);
+  let dirReal;
+  try {
+    dirReal = fs.realpathSync(dirPath);
+  } catch {
+    return out;
+  }
+  if (!isInsideRepo(repoReal, dirReal)) {
+    if (violations) {
+      violations.push(
+        makeViolation({
+          ruleId: "symlink-escapes-repo",
+          severity: "L0",
+          file: path.relative(rootDir, dirPath).replace(/\\/g, "/"),
+          message: `directory symlink escapes repository root: ${path.relative(rootDir, dirPath).replace(/\\/g, "/")}`,
+          fixHint: "Remove the symlink or point it inside the repository root.",
+        }),
+      );
+    }
+    return out;
+  }
+  if (visitedRealPaths.has(dirReal)) return out;
+  visitedRealPaths.add(dirReal);
+
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     if (entry.name === "node_modules" || entry.name === ".git") continue;
     const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      walkFiles(full, rootDir, out);
+    const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+    if (entry.isSymbolicLink()) {
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync(full);
+      } catch {
+        if (violations) {
+          violations.push(
+            makeViolation({
+              ruleId: "symlink-escapes-repo",
+              severity: "L0",
+              file: rel,
+              message: `broken symlink cannot be verified inside repository root: ${rel}`,
+              fixHint: "Remove the broken symlink.",
+            }),
+          );
+        }
+        continue;
+      }
+      if (!isInsideRepo(repoReal, targetReal)) {
+        if (violations) {
+          violations.push(
+            makeViolation({
+              ruleId: "symlink-escapes-repo",
+              severity: "L0",
+              file: rel,
+              message: `symlink escapes repository root: ${rel}`,
+              fixHint: "Remove the symlink or point it inside the repository root.",
+            }),
+          );
+        }
+        continue;
+      }
+      const st = fs.statSync(targetReal);
+      if (st.isDirectory()) {
+        walkFiles(full, rootDir, out, violations, visitedRealPaths, repoReal);
+      } else if (st.isFile() && SOURCE_EXTS.has(path.extname(entry.name))) {
+        out.push(rel);
+      }
+    } else if (entry.isDirectory()) {
+      walkFiles(full, rootDir, out, violations, visitedRealPaths, repoReal);
     } else if (entry.isFile() && SOURCE_EXTS.has(path.extname(entry.name))) {
-      out.push(path.relative(rootDir, full).replace(/\\/g, "/"));
+      out.push(rel);
     }
   }
   return out;
@@ -143,9 +211,15 @@ function resolveRelativeImport(repoRoot, fromRel, spec) {
     );
   }
 
+  const repoRootReal = fs.realpathSync(repoRoot);
   for (const cand of candidates) {
     if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-      return path.relative(repoRoot, cand).replace(/\\/g, "/");
+      const candReal = fs.realpathSync(cand);
+      const realRel = path.relative(repoRootReal, candReal).replace(/\\/g, "/");
+      if (!isInsideRepo(repoRootReal, candReal)) {
+        return realRel.startsWith("..") ? realRel : `../${realRel}`;
+      }
+      return realRel;
     }
   }
   return null;
@@ -225,8 +299,8 @@ export async function run(ctx) {
   ];
   const locLimits = archConfig.loc_limits || { domain: 300, app: 400, adapters: 250, entrypoints: 200 };
 
-  const srcFiles = walkFiles(path.join(repoRoot, "src"), repoRoot).sort();
-  const testFiles = walkFiles(path.join(repoRoot, "tests"), repoRoot).sort();
+  const srcFiles = walkFiles(path.join(repoRoot, "src"), repoRoot, [], violations).sort();
+  const testFiles = walkFiles(path.join(repoRoot, "tests"), repoRoot, [], violations).sort();
   const graph = new Map();
 
   for (const rel of srcFiles) {
@@ -316,6 +390,19 @@ export async function run(ctx) {
               line,
               message: `unresolved relative import "${spec}" in ${rel}`,
               fixHint: "Fix the relative path or ensure the target file exists.",
+            }),
+          );
+          continue;
+        }
+        if (resolved.startsWith("..")) {
+          violations.push(
+            makeViolation({
+              ruleId: "symlink-escapes-repo",
+              severity: "L0",
+              file: rel,
+              line,
+              message: `relative import "${spec}" resolves outside repository root (${resolved})`,
+              fixHint: "Do not import files or symlinks pointing outside the repository root.",
             }),
           );
           continue;

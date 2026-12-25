@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { validateSlotManifest } from "./kernel/contracts.mjs";
-import { verifyKernelLock, writeKernelLock } from "./kernel/kernel_lock.mjs";
+import { verifyKernelLock, verifyKernelLockAgainstText, writeKernelLock } from "./kernel/kernel_lock.mjs";
 import { stripCommentsAndStrings } from "./kernel/strip_lexer.mjs";
 import { appendMetric } from "./kernel/telemetry.mjs";
 
@@ -11,6 +11,21 @@ const FORBIDDEN_KERNEL_LITERALS = ["sample-node-app", "greeting", "smoke_vectors
 const MAX_KERNEL_EFF_LOC = 260;
 const MAX_KERNEL_LINE_LEN = 120;
 const VALID_MODES = new Set(["chassis", "spawned", "fast-meta"]);
+const DEFAULT_CI_VARS = ["CI", "GITHUB_ACTIONS"];
+
+function isCiEnvironment(env) {
+  return DEFAULT_CI_VARS.some((k) => {
+    const val = String(env?.[k] ?? "").trim();
+    return val !== "" && val.toLowerCase() !== "false";
+  });
+}
+
+function isInsideDir(child, parent) {
+  const realChild = fs.existsSync(child) ? fs.realpathSync(child) : path.resolve(child);
+  const realParent = fs.existsSync(parent) ? fs.realpathSync(parent) : path.resolve(parent);
+  const rel = path.relative(realParent, realChild);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
 
 function stripCommentsPreserveStrings(source) {
   const n = source.length;
@@ -73,6 +88,12 @@ function stripCommentsPreserveStrings(source) {
   return out.join("");
 }
 
+function validateRefName(raw) {
+  const ref = typeof raw === "string" ? raw.trim() : "";
+  if (!ref || /^(HEAD|@)/.test(ref) || ref.includes("..") || /[~^:\s]/.test(ref)) return null;
+  return ref;
+}
+
 function checkGate1KernelPurity(repoRoot) {
   const kernelDir = path.join(repoRoot, "referee", "kernel");
   if (!fs.existsSync(kernelDir)) {
@@ -120,7 +141,6 @@ function checkGate1KernelPurity(repoRoot) {
       issues.push(`${entry.name}: forbidden createRequire call`);
     }
     if (/\bimport\s*\(\s*(?!["']node:|["']\.\/)/.test(fullyStripped)) {
-      // Catch non-literal dynamic import expressions in code
       const dynExpr = fullyStripped.match(/\bimport\s*\(/);
       if (dynExpr && !noComments.match(/\bimport\s*\(\s*["'](?:node:|\.\/)/)) {
         issues.push(`${entry.name}: forbidden dynamic import()`);
@@ -139,8 +159,10 @@ function checkGate1KernelPurity(repoRoot) {
   };
 }
 
-async function checkGate2SlotProtocol(repoRoot, isChassis) {
-  const indexPath = path.join(repoRoot, "referee", "slots", "index.mjs");
+async function checkGate2SlotProtocol(repoRoot) {
+  const refereeHome = path.resolve(import.meta.dirname, "..");
+  const trustedRoot = path.resolve(repoRoot) === refereeHome ? repoRoot : refereeHome;
+  const indexPath = path.join(trustedRoot, "referee", "slots", "index.mjs");
   if (!fs.existsSync(indexPath)) {
     return { id: "gate_2_slot_protocol", ok: false, detail: "missing referee/slots/index.mjs" };
   }
@@ -172,6 +194,7 @@ async function checkGate2SlotProtocol(repoRoot, isChassis) {
     return { id: "gate_2_slot_protocol", ok: false, detail: "no slots registered in ALL_SLOTS" };
   }
 
+  const selftestDirExists = fs.existsSync(path.join(trustedRoot, "referee", "selftest"));
   const issues = [];
   let fastCount = 0;
   let gateCount = 0;
@@ -188,8 +211,8 @@ async function checkGate2SlotProtocol(repoRoot, isChassis) {
     } else if (slot.manifest?.lane === "gate") {
       gateCount += 1;
     }
-    if (isChassis && slot.manifest?.selftestFile) {
-      if (!fs.existsSync(path.join(repoRoot, slot.manifest.selftestFile))) {
+    if (selftestDirExists && slot.manifest?.selftestFile) {
+      if (!fs.existsSync(path.join(trustedRoot, slot.manifest.selftestFile))) {
         issues.push(`${slot.manifest.id}: missing selftestFile ${slot.manifest.selftestFile}`);
       }
     }
@@ -211,8 +234,58 @@ async function checkGate2SlotProtocol(repoRoot, isChassis) {
   };
 }
 
-function checkGate3KernelLock(repoRoot, relock, env) {
+function resolveBaseLockText(repoRoot, baseRef) {
+  const validRef = validateRefName(baseRef);
+  if (!validRef) return { error: `invalid baseRef: ${String(baseRef)}`, lockText: null };
+  let mergeBase;
+  try {
+    const baseCommit = execFileSync(
+      "git",
+      ["rev-parse", "--verify", "--end-of-options", `${validRef}^{commit}`],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+    const headCommit = execFileSync(
+      "git",
+      ["rev-parse", "--verify", "HEAD^{commit}"],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+    mergeBase = execFileSync(
+      "git",
+      ["merge-base", baseCommit, headCommit],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  } catch (err) {
+    return { error: `failed to resolve merge-base for ${validRef}: ${err.message}`, lockText: null };
+  }
+  try {
+    const lockText = execFileSync("git", ["show", `${mergeBase}:spec/kernel.lock`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { error: null, lockText, mergeBase };
+  } catch (err) {
+    const stderr = String(err?.stderr || err?.message || "");
+    if (stderr.includes("does not exist in") || stderr.includes("exists on disk, but not in")) {
+      return { error: null, lockText: null, mergeBase };
+    }
+    return {
+      error: `failed to read spec/kernel.lock at ${mergeBase}: ${stderr.trim() || "git show failed"}`,
+      lockText: null,
+    };
+  }
+}
+
+function checkGate3KernelLock(repoRoot, relock, env, baseRef) {
+  const inCi = isCiEnvironment(env);
   if (relock) {
+    if (inCi) {
+      return {
+        id: "gate_3_kernel_lock",
+        ok: false,
+        detail: "--relock is forbidden in CI",
+      };
+    }
     if (env.NODE_REFEREE_ALLOW_KERNEL_EDIT !== "1") {
       return {
         id: "gate_3_kernel_lock",
@@ -232,6 +305,26 @@ function checkGate3KernelLock(repoRoot, relock, env) {
       ok: true,
       detail: `relocked ${Object.keys(hashes).length} kernel files`,
     };
+  }
+
+  const kernelOverrideActive =
+    !inCi &&
+    env.NODE_REFEREE_ALLOW_PROTECTED_EDIT === "1" &&
+    env.NODE_REFEREE_ALLOW_KERNEL_EDIT === "1";
+  const hasBaseRef = baseRef !== undefined && baseRef !== null && String(baseRef).trim() !== "";
+  if (hasBaseRef && !kernelOverrideActive) {
+    const baseLock = resolveBaseLockText(repoRoot, baseRef);
+    if (baseLock.error) {
+      return { id: "gate_3_kernel_lock", ok: false, detail: baseLock.error };
+    }
+    if (baseLock.lockText !== null) {
+      const res = verifyKernelLockAgainstText(repoRoot, baseLock.lockText);
+      return {
+        id: "gate_3_kernel_lock",
+        ok: res.ok,
+        detail: res.ok ? `kernel.lock verified against ${baseLock.mergeBase}` : res.mismatches.join("; "),
+      };
+    }
   }
 
   const res = verifyKernelLock(repoRoot);
@@ -263,7 +356,9 @@ function checkGate4Selftest(repoRoot, env) {
       counts: { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 },
     };
   }
-  const selftestDir = path.join(repoRoot, "referee", "selftest");
+  const refereeHome = path.resolve(import.meta.dirname, "..");
+  const trustedRoot = path.resolve(repoRoot) === refereeHome ? repoRoot : refereeHome;
+  const selftestDir = path.join(trustedRoot, "referee", "selftest");
   if (!fs.existsSync(selftestDir)) {
     return {
       gate: { id: "gate_4_selftest", ok: false, detail: "missing referee/selftest directory" },
@@ -278,13 +373,17 @@ function checkGate4Selftest(repoRoot, env) {
     };
   }
   const absFiles = files.map((f) => path.join(selftestDir, f));
+  const childEnv = { ...env };
+  delete childEnv.NODE_REFEREE_ALLOW_PROTECTED_EDIT;
+  delete childEnv.NODE_REFEREE_ALLOW_KERNEL_EDIT;
+  childEnv.NODE_REFEREE_IN_SELFTEST = "1";
   let output = "";
   let exitCode = 0;
   try {
     output = execFileSync(process.execPath, ["--test", "--test-reporter=tap", ...absFiles], {
-      cwd: repoRoot,
+      cwd: trustedRoot,
       encoding: "utf8",
-      env: { ...env, NODE_REFEREE_IN_SELFTEST: "1" },
+      env: childEnv,
       maxBuffer: 16 * 1024 * 1024,
     });
   } catch (err) {
@@ -303,7 +402,39 @@ function checkGate4Selftest(repoRoot, env) {
   };
 }
 
-export async function runVerifyHarness({ repoRoot, relock = false, mode, env = process.env }) {
+export async function runVerifyHarness({ repoRoot, relock = false, mode, env = process.env, baseRef }) {
+  if (isInsideDir(repoRoot, import.meta.dirname)) {
+    return {
+      ok: false,
+      mode: mode ? String(mode) : "unknown",
+      selftestCount: 0,
+      skippedCount: 0,
+      todoCount: 0,
+      gates: [
+        {
+          id: "repo_root_validation",
+          ok: false,
+          detail: `repoRoot (${repoRoot}) must not be inside referee directory (${import.meta.dirname})`,
+        },
+      ],
+    };
+  }
+  if (!fs.existsSync(repoRoot)) {
+    return {
+      ok: false,
+      mode: mode ? String(mode) : "unknown",
+      selftestCount: 0,
+      skippedCount: 0,
+      todoCount: 0,
+      gates: [
+        {
+          id: "repo_root_validation",
+          ok: false,
+          detail: `repoRoot does not exist: ${repoRoot}`,
+        },
+      ],
+    };
+  }
   if (mode !== undefined && !VALID_MODES.has(mode)) {
     return {
       ok: false,
@@ -323,17 +454,16 @@ export async function runVerifyHarness({ repoRoot, relock = false, mode, env = p
   const hasTemplates = fs.existsSync(path.join(repoRoot, "templates"));
   const hasBinInit = fs.existsSync(path.join(repoRoot, "bin", "init"));
   const resolvedMode = mode || (hasTemplates || hasBinInit ? "chassis" : "spawned");
-  const isChassis = resolvedMode === "chassis";
 
   const g1 = checkGate1KernelPurity(repoRoot);
-  const g2 = await checkGate2SlotProtocol(repoRoot, isChassis);
-  const g3 = checkGate3KernelLock(repoRoot, relock, env);
+  const g2 = await checkGate2SlotProtocol(repoRoot);
+  const g3 = checkGate3KernelLock(repoRoot, relock, env, baseRef);
   const gates = [g1, g2, g3];
 
   let selftestCount = 0;
   let skippedCount = 0;
   let todoCount = 0;
-  if (isChassis) {
+  if (resolvedMode !== "fast-meta") {
     const g4Res = checkGate4Selftest(repoRoot, env);
     gates.push(g4Res.gate);
     selftestCount = g4Res.counts.pass;
@@ -349,6 +479,7 @@ function parseArgs(argv) {
   let repoRoot = process.cwd();
   let relock = false;
   let mode;
+  let baseRef;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--repo-root") {
@@ -360,6 +491,15 @@ function parseArgs(argv) {
       const val = arg.slice("--repo-root=".length);
       if (!val || val.startsWith("-")) throw new Error("--repo-root requires a non-empty directory path");
       repoRoot = path.resolve(val);
+    } else if (arg === "--base") {
+      const val = argv[i + 1];
+      if (!val || val.startsWith("-")) throw new Error("--base requires a non-empty git ref");
+      baseRef = val;
+      i += 1;
+    } else if (arg.startsWith("--base=")) {
+      const val = arg.slice("--base=".length);
+      if (!val || val.startsWith("-")) throw new Error("--base requires a non-empty git ref");
+      baseRef = val;
     } else if (arg === "--relock") {
       relock = true;
     } else if (arg.startsWith("--mode=")) {
@@ -377,7 +517,7 @@ function parseArgs(argv) {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
-  return { repoRoot, relock, mode };
+  return { repoRoot, relock, mode, baseRef };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
@@ -386,13 +526,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     args = parseArgs(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(
-      `[VERIFY-HARNESS] ${err.message}\nUsage: ./bin/verify-harness [--repo-root <dir>] [--mode <chassis|spawned|fast-meta>] [--relock]\n`,
+      `[VERIFY-HARNESS] ${err.message}\n` +
+        "Usage: ./bin/verify-harness [--repo-root <dir>] [--mode <chassis|spawned|fast-meta>] " +
+        "[--base <ref>] [--relock]\n",
     );
     process.exit(1);
   }
   const res = await runVerifyHarness(args);
   process.stdout.write(
-    `[VERIFY-HARNESS] ${res.ok ? "PASS" : "FAIL"} | mode=${res.mode} | selftest=${res.selftestCount} | skipped=${res.skippedCount} | todo=${res.todoCount}\n`,
+    `[VERIFY-HARNESS] ${res.ok ? "PASS" : "FAIL"} | mode=${res.mode} | ` +
+      `selftest=${res.selftestCount} | skipped=${res.skippedCount} | todo=${res.todoCount}\n`,
   );
   for (const g of res.gates) {
     process.stdout.write(`  [${g.ok ? "PASS" : "FAIL"}] ${g.id}: ${g.detail}\n`);

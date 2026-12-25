@@ -14,15 +14,83 @@ export const manifest = {
 
 const SOURCE_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
-function walkFiles(dirPath, rootDir, out = []) {
+function isInsideRepo(repoRootReal, candidateReal) {
+  const rel = path.relative(repoRootReal, candidateReal);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function walkFiles(dirPath, rootDir, out = [], violations = null, visitedRealPaths = new Set(), rootReal = null) {
   if (!fs.existsSync(dirPath)) return out;
+  const repoReal = rootReal || fs.realpathSync(rootDir);
+  let dirReal;
+  try {
+    dirReal = fs.realpathSync(dirPath);
+  } catch {
+    return out;
+  }
+  if (!isInsideRepo(repoReal, dirReal)) {
+    if (violations) {
+      violations.push(
+        makeViolation({
+          ruleId: "symlink-escapes-repo",
+          severity: "L0",
+          file: path.relative(rootDir, dirPath).replace(/\\/g, "/"),
+          message: `directory symlink escapes repository root: ${path.relative(rootDir, dirPath).replace(/\\/g, "/")}`,
+          fixHint: "Remove the symlink or point it inside the repository root.",
+        }),
+      );
+    }
+    return out;
+  }
+  if (visitedRealPaths.has(dirReal)) return out;
+  visitedRealPaths.add(dirReal);
+
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     if (entry.name === "node_modules" || entry.name === ".git") continue;
     const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      walkFiles(full, rootDir, out);
+    const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+    if (entry.isSymbolicLink()) {
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync(full);
+      } catch {
+        if (violations) {
+          violations.push(
+            makeViolation({
+              ruleId: "symlink-escapes-repo",
+              severity: "L0",
+              file: rel,
+              message: `broken symlink cannot be verified inside repository root: ${rel}`,
+              fixHint: "Remove the broken symlink.",
+            }),
+          );
+        }
+        continue;
+      }
+      if (!isInsideRepo(repoReal, targetReal)) {
+        if (violations) {
+          violations.push(
+            makeViolation({
+              ruleId: "symlink-escapes-repo",
+              severity: "L0",
+              file: rel,
+              message: `symlink escapes repository root: ${rel}`,
+              fixHint: "Remove the symlink or point it inside the repository root.",
+            }),
+          );
+        }
+        continue;
+      }
+      const st = fs.statSync(targetReal);
+      if (st.isDirectory()) {
+        walkFiles(full, rootDir, out, violations, visitedRealPaths, repoReal);
+      } else if (st.isFile() && SOURCE_EXTS.has(path.extname(entry.name))) {
+        out.push(rel);
+      }
+    } else if (entry.isDirectory()) {
+      walkFiles(full, rootDir, out, violations, visitedRealPaths, repoReal);
     } else if (entry.isFile() && SOURCE_EXTS.has(path.extname(entry.name))) {
-      out.push(path.relative(rootDir, full).replace(/\\/g, "/"));
+      out.push(rel);
     }
   }
   return out;
@@ -46,9 +114,12 @@ function resolveRelative(repoRoot, fromRel, spec) {
       path.join(raw, "index.js"),
     );
   }
+  const repoRootReal = fs.realpathSync(repoRoot);
   for (const c of candidates) {
     if (fs.existsSync(c) && fs.statSync(c).isFile()) {
-      return path.relative(repoRoot, c).replace(/\\/g, "/");
+      const cReal = fs.realpathSync(c);
+      if (!isInsideRepo(repoRootReal, cReal)) return null;
+      return path.relative(repoRootReal, cReal).replace(/\\/g, "/");
     }
   }
   return null;
@@ -167,6 +238,23 @@ function checkPackageHygiene(repoRoot, violations) {
     );
   }
 
+  const FORBIDDEN_LIFECYCLE_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
+  if (pkg.scripts && typeof pkg.scripts === "object") {
+    for (const hook of FORBIDDEN_LIFECYCLE_SCRIPTS) {
+      if (Object.prototype.hasOwnProperty.call(pkg.scripts, hook) && pkg.scripts[hook] !== undefined) {
+        violations.push(
+          makeViolation({
+            ruleId: "package-lifecycle-script-forbidden",
+            severity: "L0",
+            file: "package.json",
+            message: `forbidden npm lifecycle script "${hook}" found in package.json`,
+            fixHint: `Remove scripts["${hook}"] from package.json; CI installs with --ignore-scripts.`,
+          }),
+        );
+      }
+    }
+  }
+
   const verifyFast = pkg.scripts?.["verify:fast"];
   const verifyGate = pkg.scripts?.["verify:gate"];
   if (typeof verifyFast !== "string" || verifyFast.trim() !== "./bin/verify-fast") {
@@ -238,8 +326,8 @@ function checkPackageHygiene(repoRoot, violations) {
 
 function scanDeadExports(repoRoot, archConfig, violations) {
   const severity = archConfig.dead_export_severity === "L0" ? "L0" : "L1";
-  const srcFiles = walkFiles(path.join(repoRoot, "src"), repoRoot).sort();
-  const testFiles = walkFiles(path.join(repoRoot, "tests"), repoRoot).sort();
+  const srcFiles = walkFiles(path.join(repoRoot, "src"), repoRoot, [], violations).sort();
+  const testFiles = walkFiles(path.join(repoRoot, "tests"), repoRoot, [], violations).sort();
   const allFiles = [...srcFiles, ...testFiles];
 
   const exportsByFile = new Map();
@@ -344,6 +432,7 @@ export async function run(ctx) {
     repoRoot,
     archConfig,
     env,
+    baseRef: ctx.baseRef,
     bootstrapBaseline: Boolean(ctx.bootstrapBaseline),
   });
   violations.push(...guardRes.violations);

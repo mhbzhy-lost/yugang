@@ -1,0 +1,58 @@
+name: Referee Gate
+
+on:
+  pull_request:
+    branches: [main, refactor]
+  push:
+    branches: [main, refactor]
+
+env:
+  CI: "true"
+
+jobs:
+  referee-gate:
+    name: Trusted Referee Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify untrusted pull request with base-branch referee
+        if: github.event_name == 'pull_request'
+        env:
+          CI: "true"
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          TRUSTED_DIR="/tmp/trusted-referee"
+          rm -rf "$TRUSTED_DIR"
+          mkdir -p "$TRUSTED_DIR"
+          git archive "$BASE_REF" -- referee bin spec/kernel.lock | tar -x -C "$TRUSTED_DIR"
+          "$TRUSTED_DIR/bin/doctor" --repo-root "$PWD"
+          "$TRUSTED_DIR/bin/verify-gate" --repo-root "$PWD" --base "$BASE_REF"
+          "$TRUSTED_DIR/bin/verify-harness" --repo-root "$PWD" --base "$BASE_REF"
+
+      - name: Verify push on trusted branch
+        if: github.event_name == 'push'
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          ./bin/doctor
+          ./bin/verify-gate --bootstrap-baseline
+          ./bin/verify-harness
+          ./bin/calibrate canaries

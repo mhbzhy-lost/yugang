@@ -4,7 +4,8 @@
     "title": "Yugang Clean-Room",
     "archetype": "node-ts-esm"
   },
-  "baseline_ref": "main",
+  "baseline_ref": "refactor",
+  "ci_env_vars": ["CI", "GITHUB_ACTIONS"],
   "protected_globs": [
     "spec/**",
     "referee/**",
@@ -14,9 +15,17 @@
     "vitest.*",
     "vite.config.*",
     ".gitignore",
+    ".github/**",
+    ".claude/**",
+    ".agents/**",
+    ".cursorignore",
+    "evals/**",
     "AGENTS.md",
     "CLAUDE.md",
-    "tests/smoke_vectors.test.ts"
+    "tests/smoke_vectors.test.ts",
+    "tests/slice1_blackbox.test.ts",
+    "tests/slice2_blackbox.test.ts",
+    "tests/slice3_blackbox.test.ts"
   ],
   "slo": {
     "doctor_max_ms": 2000,
@@ -87,6 +96,8 @@
     "var",
     ".harness",
     ".agents",
+    ".github",
+    ".claude",
     ".git",
     "node_modules",
     "dist"
@@ -97,6 +108,46 @@
   },
   "vectors": {
     "smoke_file": "spec/vectors/smoke_vectors.json",
-    "stats_tag": "[NODE_REF_STATS]"
+    "stats_tag": "[NODE_REF_STATS]",
+    "blackbox_suites": [
+      {
+        "vectors_file": "spec/vectors/slice1_blackbox_vectors.json",
+        "test_file": "tests/slice1_blackbox.test.ts",
+        "prefix": "blackbox:"
+      },
+      {
+        "vectors_file": "spec/vectors/slice2_blackbox_vectors.json",
+        "test_file": "tests/slice2_blackbox.test.ts",
+        "prefix": "blackbox:"
+      },
+      {
+        "vectors_file": "spec/vectors/slice3_blackbox_vectors.json",
+        "test_file": "tests/slice3_blackbox.test.ts",
+        "prefix": "blackbox:"
+      }
+    ]
+  },
+  "yugang": {
+    "default_persona": "默认",
+    "required_personas": [
+      "默认",
+      "claude",
+      "gemini",
+      "grok",
+      "qwen",
+      "凯尔希",
+      "爱莉希雅",
+      "长征机",
+      "鲸鱼娘"
+    ],
+    "required_config_files": [
+      ".env.example",
+      "config/fish.config.example.json",
+      "config/models.example.json",
+      "config/cliproxyapi.example.yaml"
+    ],
+    "compose_file": "compose.yaml",
+    "min_compose_dockerfiles": 3,
+    "max_wiring_debt": 19
   }
 }
