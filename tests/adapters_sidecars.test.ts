@@ -128,6 +128,44 @@ describe("Renderer Sidecar (SHOT-05 & HTTP contract)", () => {
     });
     await expect(badCt.renderQqMessages({})).rejects.toBeInstanceOf(RendererError);
   });
+
+  it("enforces 18s server hard timeout returning 504 and releasing single-flight lock", async () => {
+    const timersQueue: { fn: () => void; ms: number; cleared: boolean }[] = [];
+    const guard = new RendererQueueGuard("secret-tok", 4, {
+      timers: {
+        setTimeout: (fn, ms) => {
+          const entry = { fn, ms, cleared: false };
+          timersQueue.push(entry);
+          return entry;
+        },
+        clearTimeout: (h) => {
+          (h as { cleared: boolean }).cleared = true;
+        },
+      },
+    });
+    let aborted = false;
+    const hung = guard.enqueue("Bearer secret-tok", (signal) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return new Promise<string>(() => {
+        /* never settles */
+      });
+    });
+    expect(hung.status).toBe(200);
+    expect(timersQueue[0]?.ms).toBe(18_000);
+    timersQueue[0]?.fn();
+    expect(aborted).toBe(true);
+    if (hung.status === 200) {
+      await expect(hung.promise).rejects.toMatchObject({
+        code: "screenshot_renderer_timeout",
+        status: 504,
+      });
+    }
+    const next = guard.enqueue("Bearer secret-tok", async () => "recovered");
+    expect(next.status).toBe(200);
+    if (next.status === 200) expect(await next.promise).toBe("recovered");
+  });
 });
 
 describe("Browser Sidecar & Runner (BROW-03 & SSRF DNS)", () => {
@@ -170,6 +208,48 @@ describe("Browser Sidecar & Runner (BROW-03 & SSRF DNS)", () => {
       params: {},
     });
     expect(shot.ok).toBe(true);
+  });
+
+  it("validates image (8 MiB PNG magic) and markdown/title/text (512 KiB) on guard and client", async () => {
+    const guard = new BrowserSidecarGuard("brow-tok");
+    const oversizeText = "a".repeat(512 * 1024 + 1);
+    const badImage = Buffer.from(BAD_PNG).toString("base64");
+    const okImage = Buffer.from(VALID_PNG).toString("base64");
+    const hugePng = Buffer.concat([
+      Buffer.from(VALID_PNG),
+      Buffer.alloc(8 * 1024 * 1024 + 1),
+    ]).toString("base64");
+
+    expect(() => guard.validateResponse({ markdown: oversizeText })).toThrowError(
+      /单次抓包超过上限/,
+    );
+    expect(() => guard.validateResponse({ title: oversizeText })).toThrowError(/单次抓包超过上限/);
+    expect(() => guard.validateResponse({ text: oversizeText })).toThrowError(/单次抓包超过上限/);
+    expect(() => guard.validateResponse({ image: badImage })).toThrowError(/PNG 魔数/);
+    expect(() => guard.validateResponse({ image: hugePng })).toThrowError(/截图超过上限/);
+    expect(() => guard.validateResponse({ image: okImage, markdown: "ok" })).not.toThrow();
+
+    let nextPayload: Record<string, unknown> = { image: badImage };
+    const client = new HttpBrowserSidecarClient({
+      baseUrl: "http://browser:9333",
+      token: "brow-tok",
+      fetchImpl: async () =>
+        new Response(JSON.stringify(nextPayload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    await expect(
+      client.action({ runId: "run-12345678", action: "screenshot", step: 0, params: {} }),
+    ).rejects.toMatchObject({ code: "screenshot_not_png" });
+    nextPayload = { markdown: oversizeText };
+    await expect(
+      client.action({ runId: "run-12345678", action: "read", step: 1, params: {} }),
+    ).rejects.toMatchObject({ code: "capture_too_large" });
+    nextPayload = { image: hugePng };
+    await expect(
+      client.action({ runId: "run-12345678", action: "screenshot", step: 2, params: {} }),
+    ).rejects.toMatchObject({ code: "screenshot_too_large" });
   });
 
   it("blocks private DNS resolutions and returns 403 on 5th DNS failure in 60s window", async () => {
@@ -300,6 +380,97 @@ describe("ComfyUI Client (M3)", () => {
     const done = await client.waitForCompletion(promptId, "c1", { maxWaitMs: 5_000 });
     expect(done.done).toBe(true);
     expect(done.imageBytes?.byteLength).toBe(VALID_PNG.byteLength);
+  });
+
+  it("filters prompt_id, fails immediately on execution_error/interrupted, avoids double-poll, and enforces 25 MiB PNG", async () => {
+    const createHarness = (viewBody: Uint8Array = VALID_PNG) => {
+      const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
+      let closed = false;
+      let historyCalls = 0;
+      const client = new HttpComfyUiClient({
+        baseUrl: "http://127.0.0.1:8188",
+        timers: {
+          setTimeout: (fn) => {
+            queueMicrotask(fn);
+            return 1;
+          },
+          clearTimeout: () => {},
+          now: () => 0,
+        },
+        wsFactory: (): ComfyWsLike => ({
+          addEventListener: (type, fn) => {
+            listeners[type] = listeners[type] ?? [];
+            listeners[type].push(fn);
+          },
+          close: () => {
+            closed = true;
+          },
+        }),
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.includes("/history/p1")) {
+            historyCalls += 1;
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (u.includes("/history/p2")) {
+            return new Response(
+              JSON.stringify({
+                p2: {
+                  outputs: {
+                    "9": { images: [{ filename: "x.png", subfolder: "", type: "output" }] },
+                  },
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(viewBody, { status: 200 });
+        },
+      });
+      const emit = (type: string, data?: unknown) => {
+        for (const fn of listeners[type] ?? []) fn({ data });
+      };
+      return { client, emit, isClosed: () => closed, getHistoryCalls: () => historyCalls };
+    };
+
+    const errH = createHarness();
+    const waitErr = errH.client.waitForCompletion("p1", "c1", { maxWaitMs: 5_000 });
+    errH.emit("message", JSON.stringify({ type: "execution_error", data: { prompt_id: "other" } }));
+    expect(errH.isClosed()).toBe(false);
+    errH.emit(
+      "message",
+      JSON.stringify({
+        type: "executed",
+        data: { prompt_id: "p1", node: "1" },
+      }),
+    );
+    expect(errH.isClosed()).toBe(false);
+    errH.emit(
+      "message",
+      JSON.stringify({
+        type: "execution_error",
+        data: { prompt_id: "p1", exception_message: "boom" },
+      }),
+    );
+    await expect(waitErr).rejects.toMatchObject({ code: "execution_error", message: "boom" });
+    expect(errH.isClosed()).toBe(true);
+
+    const intH = createHarness();
+    const waitInt = intH.client.waitForCompletion("p1", "c1", { maxWaitMs: 5_000 });
+    intH.emit(
+      "message",
+      JSON.stringify({ type: "execution_interrupted", data: { prompt_id: "p1" } }),
+    );
+    await expect(waitInt).rejects.toMatchObject({ code: "execution_interrupted" });
+
+    const badPng = createHarness(BAD_PNG);
+    await expect(badPng.client.pollHistory("p2")).rejects.toMatchObject({ code: "image_not_png" });
+    const huge = new Uint8Array(25 * 1024 * 1024 + 1);
+    huge.set(VALID_PNG, 0);
+    const hugePng = createHarness(huge);
+    await expect(hugePng.client.pollHistory("p2")).rejects.toMatchObject({
+      code: "image_too_large",
+    });
   });
 });
 

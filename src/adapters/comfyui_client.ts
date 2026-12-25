@@ -3,12 +3,14 @@ import {
   COMFY_POLL_INTERVAL_MS,
   COMFY_REQUEST_TIMEOUT_MS,
   COMFY_SUBMIT_TIMEOUT_MS,
-  classifyComfyWsMessage,
   isValidComfyUiUrl,
 } from "../domain/draw_policy.ts";
 import type { ComfyUiClientPort } from "../domain/ports_ext.ts";
+import { type ComfyWsLike, firstComfyImageRef, watchComfyProgress } from "./comfyui_ws.ts";
+import { DEFAULT_SIDECAR_TIMERS, type SidecarTimers, hasPngMagic } from "./sidecar_helpers.ts";
 
-const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+export type { ComfyWsLike };
+export type ComfyTimers = SidecarTimers;
 
 export class ComfyUiError extends Error {
   readonly code: string;
@@ -17,17 +19,6 @@ export class ComfyUiError extends Error {
     this.name = "ComfyUiError";
     this.code = code;
   }
-}
-
-export interface ComfyTimers {
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
-  now(): number;
-}
-
-export interface ComfyWsLike {
-  addEventListener(type: string, listener: (ev: { data?: unknown }) => void): void;
-  close(): void;
 }
 
 export interface ComfyUiClientOptions {
@@ -39,35 +30,6 @@ export interface ComfyUiClientOptions {
   requestTimeoutMs?: number;
   pollIntervalMs?: number;
   maxOutputBytes?: number;
-}
-
-const DEFAULT_TIMERS: ComfyTimers = {
-  setTimeout: (fn, ms) => setTimeout(fn, ms),
-  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-  now: () => Date.now(),
-};
-
-const hasPngMagic = (b: Uint8Array): boolean =>
-  b.byteLength >= PNG_MAGIC.byteLength && PNG_MAGIC.every((v, i) => b[i] === v);
-
-function firstImageRef(entry: Record<string, unknown>) {
-  const outputs = entry.outputs;
-  if (typeof outputs !== "object" || outputs === null) return null;
-  for (const node of Object.values(outputs as Record<string, unknown>)) {
-    const imgs =
-      typeof node === "object" && node !== null ? (node as Record<string, unknown>).images : null;
-    const first = Array.isArray(imgs) ? imgs[0] : null;
-    if (typeof first !== "object" || first === null) continue;
-    const img = first as Record<string, unknown>;
-    if (typeof img.filename === "string" && img.filename.length > 0) {
-      return {
-        filename: img.filename,
-        subfolder: typeof img.subfolder === "string" ? img.subfolder : "",
-        type: typeof img.type === "string" ? img.type : "output",
-      };
-    }
-  }
-  return null;
 }
 
 export class HttpComfyUiClient implements ComfyUiClientPort {
@@ -88,7 +50,7 @@ export class HttpComfyUiClient implements ComfyUiClientPort {
     this.baseUrl = opts.baseUrl.trim().replace(/\/+$/, "");
     this.wsBaseUrl = this.baseUrl.replace(/^http:/i, "ws:");
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.timers = opts.timers ?? DEFAULT_TIMERS;
+    this.timers = opts.timers ?? DEFAULT_SIDECAR_TIMERS;
     if (opts.wsFactory !== undefined) this.wsFactory = opts.wsFactory;
     this.submitTimeoutMs = opts.submitTimeoutMs ?? COMFY_SUBMIT_TIMEOUT_MS;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? COMFY_REQUEST_TIMEOUT_MS;
@@ -132,7 +94,7 @@ export class HttpComfyUiClient implements ComfyUiClientPort {
     const rec = entry as Record<string, unknown>;
     const st = rec.status as { status_str?: unknown } | undefined;
     if (st?.status_str === "error") return { done: true, error: "ComfyUI 执行失败" };
-    const ref = firstImageRef(rec);
+    const ref = firstComfyImageRef(rec);
     if (!ref) return { done: false };
     const url = `${this.baseUrl}/view?${new URLSearchParams(ref)}`;
     const imgRes = await this.req(url, { method: "GET" }, this.requestTimeoutMs, signal);
@@ -146,43 +108,13 @@ export class HttpComfyUiClient implements ComfyUiClientPort {
   }
 
   watchProgress(
-    _promptId: string,
+    promptId: string,
     clientId: string,
     onStage: (stage: string) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (!this.wsFactory) return Promise.resolve();
-    const ws = this.wsFactory(`${this.wsBaseUrl}/ws?clientId=${encodeURIComponent(clientId)}`);
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener("abort", finish);
-        try {
-          ws.close();
-        } catch {
-          /* ignore */
-        }
-        resolve();
-      };
-      signal?.addEventListener("abort", finish, { once: true });
-      ws.addEventListener("message", (ev) => {
-        let data: unknown = ev.data;
-        if (typeof data === "string") {
-          try {
-            data = JSON.parse(data);
-          } catch {
-            return;
-          }
-        }
-        const cls = classifyComfyWsMessage(data);
-        if (cls.kind === "stage") onStage(cls.stage);
-        else if (cls.kind === "terminal") finish();
-      });
-      ws.addEventListener("close", finish);
-      ws.addEventListener("error", finish);
-    });
+    const wsUrl = `${this.wsBaseUrl}/ws?clientId=${encodeURIComponent(clientId)}`;
+    return watchComfyProgress(this.wsFactory, wsUrl, promptId, onStage, signal);
   }
 
   async waitForCompletion(
@@ -191,19 +123,39 @@ export class HttpComfyUiClient implements ComfyUiClientPort {
     opts: { maxWaitMs: number; onStage?: (stage: string) => void; signal?: AbortSignal },
   ): Promise<{ done: boolean; error?: string; imageBytes?: Uint8Array }> {
     const deadline = this.timers.now() + opts.maxWaitMs;
+    const wsUrl = `${this.wsBaseUrl}/ws?clientId=${encodeURIComponent(clientId)}`;
     let wakeFn: (() => void) | null = null;
-    let wsDone = false;
-    void this.watchProgress(promptId, clientId, (s) => opts.onStage?.(s), opts.signal).then(() => {
-      wsDone = true;
+    let wsWake = false;
+    let wsError: ComfyUiError | null = null;
+    const wake = () => {
+      wsWake = true;
       wakeFn?.();
-    });
+    };
+    void watchComfyProgress(
+      this.wsFactory,
+      wsUrl,
+      promptId,
+      (s) => opts.onStage?.(s),
+      opts.signal,
+      (info) => {
+        if (!info.ok) {
+          wsError = new ComfyUiError(info.reason, info.error ?? `ComfyUI ${info.reason}`);
+        }
+        wake();
+      },
+      wake,
+    ).then(wake);
     while (this.timers.now() <= deadline) {
+      if (wsError) throw wsError;
       if (opts.signal?.aborted) throw new ComfyUiError("aborted", "ComfyUI 等待已中止");
       const polled = await this.pollHistory(promptId, opts.signal);
       if (polled.done) return polled;
-      if (wsDone) {
-        const finalPoll = await this.pollHistory(promptId, opts.signal);
-        if (finalPoll.done) return finalPoll;
+      if (wsError) throw wsError;
+      if (wsWake) {
+        wsWake = false;
+        const followUp = await this.pollHistory(promptId, opts.signal);
+        if (followUp.done) return followUp;
+        if (wsError) throw wsError;
       }
       await new Promise<void>((resolve) => {
         let done = false;
@@ -211,11 +163,14 @@ export class HttpComfyUiClient implements ComfyUiClientPort {
           if (done) return;
           done = true;
           this.timers.clearTimeout(handle);
+          opts.signal?.removeEventListener("abort", finish);
           if (wakeFn === finish) wakeFn = null;
           resolve();
         };
         const handle = this.timers.setTimeout(finish, this.pollIntervalMs);
+        opts.signal?.addEventListener("abort", finish, { once: true });
         wakeFn = finish;
+        if (wsWake || wsError || opts.signal?.aborted) finish();
       });
     }
     throw new ComfyUiError("timeout", "ComfyUI 等待出图超时");
