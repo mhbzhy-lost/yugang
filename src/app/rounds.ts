@@ -39,7 +39,7 @@ import {
 } from "../memory/index.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
-import { shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
+import { isLeakedAmbientPlainText, shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
 import {
   canContinueOnEntry,
   retrySubmissionMode,
@@ -1050,6 +1050,34 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             cand.releaseProbe();
           }
         }
+        const reactedBeforeNudge = ledgerOf(convKey).lastReact !== reactBefore;
+        let leakedPlainText = false;
+        if (
+          roundKind === "ambient"
+          && settled !== undefined
+          && settled.status === "done"
+          && totalSayCount === 0
+          && !reactedBeforeNudge
+        ) {
+          const view = await conv.context(ctx).catch(() => undefined);
+          if (view) {
+            outer: for (let i = view.entries.length - 1; i >= 0; i--) {
+              const contribs = view.contributions[i] ?? [];
+              for (let j = contribs.length - 1; j >= 0; j--) {
+                const msg = contribs[j] as { role?: unknown; content?: unknown } | undefined;
+                if (msg?.role === "user") break outer;
+                if (msg?.role !== "assistant") continue;
+                const blocks = Array.isArray(msg.content) ? msg.content : [];
+                const text = blocks
+                  .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
+                  .join("")
+                  .trim();
+                leakedPlainText = isLeakedAmbientPlainText(text);
+                break outer;
+              }
+            }
+          }
+        }
         if (settled !== undefined && shouldNudgeZeroEgress({
           roundKind,
           status: settled.status,
@@ -1057,10 +1085,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           workingTools: lastWorkingTools,
           alreadyNudged: false,
           mustAnswer: input.mustAnswer ?? (isGroupChatKey(chatKey) ? trigger.mentionsBot : true),
+          leakedPlainText,
+          reacted: reactedBeforeNudge,
         })) {
-          const nudgeText = fish.prompts.messages["zero_egress_nudge"];
+          const nudgeText = roundKind === "ambient"
+            ? fish.prompts.messages["zero_egress_nudge_ambient"]
+            : fish.prompts.messages["zero_egress_nudge"];
           if (nudgeText) {
-            console.log(`[鱼缸] ${chatKey} 零出口轮：模型没调 say_*，提醒补跑 1 次`);
+            console.log(`[鱼缸] ${chatKey} 零出口轮（${roundKind}）：模型没调 say_*，提醒补跑 1 次`);
             const nudgeRun = await runSubmission("input", submitContentOf(nudgeText, []), false);
             settled = nudgeRun.result;
             roundStatus = roundStatusOf(settled);

@@ -327,6 +327,7 @@ round_gif_collect_hint: [收图提示] 本轮含宿主标注的直发 GIF 收录
 # 必答轮（@ / 私聊）零出口补跑提醒（src/app/runtime.ts 消费）：
 # 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
 zero_egress_nudge: [宿主提醒] 你刚才只输出了普通正文，没有调用出口工具，对方什么都没收到。这一轮必须回复，请立刻调用 say_words（或其它 say_* 出口工具）把要说的话发出去。
+zero_egress_nudge_ambient: [宿主提醒] 你刚才只输出了普通正文，没有调用出口工具，群里什么都没收到。如果要接话，请立刻调用 say_words（或 say_meme / react）把话发出去；如果不打算接话，只输出 [潜水]。
 cmd_draw_usage: 用法：/draw <自然语言描述>（本地无审查 Anima 直出，支持多轮增量精调）；发 /draw reset（或 /draw 重置 / /draw 新图）可清空本会话上下文。
 cmd_draw_reset: 已清空本会话的 /draw 画图上下文，下一条将从全新画面开始。
 cmd_draw_disabled: 本地画图总开关已关闭，暂不可用。

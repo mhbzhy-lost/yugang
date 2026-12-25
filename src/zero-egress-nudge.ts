@@ -24,21 +24,43 @@ export interface ZeroEgressNudgeInput {
   sayCount: number;
   workingTools?: ReadonlySet<string>;
   alreadyNudged: boolean;
-  /** 显式 false 时绝不补跑（用于群聊同发送者 pending 窗混入非 @ 消息）；缺省按 true 兼容单测与私聊。 */
+  /** 显式 false 时 answer 轮绝不补跑（用于群聊同发送者 pending 窗混入非 @ 消息）；缺省按 true 兼容单测与私聊。 */
   mustAnswer?: boolean;
+  /** 自由拍（ambient）中模型未调出口工具却输出了非空、非 `[潜水]` 的实质正文（视为忘调 say_* 漏发）。 */
+  leakedPlainText?: boolean;
+  /** 本轮是否已通过 react 贴表情完成轻表态（已贴表情视为已有出口，不因附带心里话而误补跑）。 */
+  reacted?: boolean;
+}
+
+const SILENT_TAG_RE = /^\[潜水\][。！!~～\s]*$/;
+
+/**
+ * 判定自由拍末条 assistant 纯文本是否属于「忘调 say_* 的漏发正文」：
+ * 空串或标准 `[潜水]`（允许尾随空白/轻标点）视为合法沉默，返回 false；
+ * 其余任何实质正文（含把工具名写进正文的 `[say_meme ...]`）均返回 true。
+ */
+export function isLeakedAmbientPlainText(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  return !SILENT_TAG_RE.test(trimmed);
 }
 
 /** 判定本轮结束后是否应向模型追加一次零出口补跑提醒。 */
 export function shouldNudgeZeroEgress(input: ZeroEgressNudgeInput): boolean {
   if (input.alreadyNudged) return false;
-  if (input.mustAnswer === false) return false;
-  if (input.roundKind !== "answer") return false;
   if (input.status !== "done") return false;
   if (input.sayCount > 0) return false;
+  if (input.reacted === true) return false;
   if (input.workingTools) {
     for (const tool of input.workingTools) {
       if (DIRECT_EGRESS_TOOL_FAMILIES.has(tool)) return false;
     }
   }
-  return true;
+  if (input.roundKind === "answer") {
+    return input.mustAnswer !== false;
+  }
+  if (input.roundKind === "ambient") {
+    return input.leakedPlainText === true;
+  }
+  return false;
 }

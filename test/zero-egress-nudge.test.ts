@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { DIRECT_EGRESS_TOOL_FAMILIES, shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
+import { DIRECT_EGRESS_TOOL_FAMILIES, isLeakedAmbientPlainText, shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -114,14 +114,93 @@ test("runtime.ts：draw_remote 改为异步投递（取消 working_draw_remote �
   assert.ok(!/\bgptImage\b/.test(boot), "boot 不应再构造 gptImage 通道");
 });
 
+test("shouldNudgeZeroEgress + isLeakedAmbientPlainText：自由拍仅在漏吐非 [潜水] 正文且未贴表情时补跑 1 次", () => {
+  for (const okSilent of ["", "   ", "[潜水]", " [潜水] ", "[潜水]。"]) {
+    assert.equal(isLeakedAmbientPlainText(okSilent), false, `合法沉默不应判定为漏发: ${JSON.stringify(okSilent)}`);
+  }
+  for (const leaked of [
+    "诶，罗斯福10号，圣诞夜来瓶修道士啤酒",
+    "[say_meme 抱歉 无语 趴着]",
+    "哈哈哈哈 [潜水]",
+  ]) {
+    assert.equal(isLeakedAmbientPlainText(leaked), true, `实质正文应判定为漏发: ${JSON.stringify(leaked)}`);
+  }
+
+  // 自由拍漏发实质正文且未调 say_* / react（即便 mustAnswer=false）→ 补跑 1 次
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "ambient",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      mustAnswer: false,
+      leakedPlainText: true,
+      reacted: false,
+    }),
+    true,
+  );
+
+  // 已贴表情（react）或已补跑或未漏发（[潜水]）→ 绝不补跑
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "ambient",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      mustAnswer: false,
+      leakedPlainText: true,
+      reacted: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "ambient",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: true,
+      mustAnswer: false,
+      leakedPlainText: true,
+      reacted: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "ambient",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      mustAnswer: false,
+      leakedPlainText: false,
+      reacted: false,
+    }),
+    false,
+  );
+  // injection 轮即便 leakedPlainText=true 也不补跑
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "injection",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      leakedPlainText: true,
+    }),
+    false,
+  );
+});
+
 test("zero_egress_nudge 文案已在 messages.md 定义并接入 runtime.ts", () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   assert.ok(prompts.messages["zero_egress_nudge"]?.includes("say_words"));
+  assert.ok(prompts.messages["zero_egress_nudge_ambient"]?.includes("say_words"));
+  assert.ok(prompts.messages["zero_egress_nudge_ambient"]?.includes("[潜水]"));
 
   const rounds = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
   assert.ok(rounds.includes("shouldNudgeZeroEgress("));
   assert.ok(rounds.includes("mustAnswer: burst.mustAnswer"));
   assert.ok(rounds.includes('messages["zero_egress_nudge"]'));
+  assert.ok(rounds.includes('messages["zero_egress_nudge_ambient"]'));
   assert.ok(prompts.messages["group_window_header"]?.includes("{{persona}}"));
   assert.ok(prompts.messages["group_self_gate_hint"]?.includes("[潜水]"));
 });
