@@ -21,6 +21,8 @@ import {
   LONG_MSG_THRESHOLD_CHARS,
   SHORT_MSG_THRESHOLD_CHARS,
   TINY_MSG_THRESHOLD_CHARS,
+  hasEmotionalEnergy,
+  hasSoftParticle,
 } from "../src/prompt/engage-profile.ts";
 import { hitSignatureTokens } from "../src/egress/style-hint.ts";
 import {
@@ -78,7 +80,16 @@ export interface StyleEvalGroup {
   readonly metaphor: StyleMetric;
   readonly metaphorBreakdown: Readonly<Record<MetaphorKind, number>>;
   readonly signatureTokens: readonly string[];
+  /** 招牌词占比。 */
   readonly signature: StyleMetric;
+  /** 显性情绪张力占比（双向 ±0.10/±0.20）。 */
+  readonly energyRatio: StyleMetric;
+  /** 软语气词/尾音占比（双向 ±0.10/±0.20）。 */
+  readonly particleRatio: StyleMetric;
+  /** 可选：自由拍开口率（仅当传入 totalBeats > 0 时计算）。 */
+  readonly speakRate?: StyleMetric;
+  /** 可选：非文字表达率（say_meme/say_voice/react 成功次数 ÷ spokeBeats；spokeBeats === 0 时为 0）。 */
+  readonly mediaRate?: number;
   /** 极短词占比（≤5 字）；target 仅当人格声明 tinyRatio 时存在。 */
   readonly tinyRatio: { readonly actual: number; readonly target?: number };
   /** 短句占比（≤10 字）；target 仅当人格声明 shortRatio 时存在。 */
@@ -383,7 +394,12 @@ export function evaluateStyleGroup(
   profile: PersonaStyleProfile | undefined,
   chatKey: string,
   persona: string,
-  options: { readonly roundSpokeCounts?: readonly number[] } = {},
+  options: {
+    readonly roundSpokeCounts?: readonly number[];
+    readonly totalBeats?: number;
+    readonly spokeBeats?: number;
+    readonly expressiveMediaCount?: number;
+  } = {},
 ): StyleEvalGroup {
   const chars = samples.map((s) => s.chars);
   const p50 = medianOf(chars);
@@ -426,6 +442,20 @@ export function evaluateStyleGroup(
   const signature = samples.length === 0 || tokens.length === 0
     ? 0
     : samples.filter((s) => hitSignatureTokens(s.text, tokens)).length / samples.length;
+  const energyActual = samples.length === 0
+    ? 0
+    : samples.filter((s) => hasEmotionalEnergy(s.text)).length / samples.length;
+  const particleActual = samples.length === 0
+    ? 0
+    : samples.filter((s) => hasSoftParticle(s.text)).length / samples.length;
+  const speakRate =
+    options.totalBeats !== undefined && options.totalBeats > 0
+      ? lightOfRatio((options.spokeBeats ?? 0) / options.totalBeats, profile?.speakRate)
+      : undefined;
+  const mediaRate =
+    options.expressiveMediaCount !== undefined
+      ? ((options.spokeBeats ?? 0) > 0 ? options.expressiveMediaCount / options.spokeBeats! : 0)
+      : undefined;
   const tinyActual = chars.length === 0 ? 0 : chars.filter((n) => n <= TINY_MSG_THRESHOLD_CHARS).length / chars.length;
   const shortActual = chars.length === 0 ? 0 : chars.filter((n) => n <= SHORT_MSG_THRESHOLD_CHARS).length / chars.length;
   const spokeCounts = (options.roundSpokeCounts ?? []).filter((n) => n > 0);
@@ -454,6 +484,10 @@ export function evaluateStyleGroup(
     signature: profile === undefined || tokens.length === 0 || profile.signatureRatio === undefined
       ? { actual: signature, light: "none" }
       : lightOfRatio(signature, profile.signatureRatio),
+    energyRatio: lightOfRatio(energyActual, profile?.energyRatio),
+    particleRatio: lightOfRatio(particleActual, profile?.particleRatio),
+    ...(speakRate !== undefined ? { speakRate } : {}),
+    ...(mediaRate !== undefined ? { mediaRate } : {}),
     tinyRatio: { actual: tinyActual, ...(profile?.tinyRatio !== undefined ? { target: profile.tinyRatio } : {}) },
     shortRatio: { actual: shortActual, ...(profile?.shortRatio !== undefined ? { target: profile.shortRatio } : {}) },
     lengthIqrRatio: iqrRatioOf(chars),
@@ -540,6 +574,14 @@ export function renderStyleEvalReport(report: StyleEvalReport): string {
       : "";
     out.push(`${row("比喻占比", g.metaphor)}${metaphorNote}`);
     out.push(row(`招牌词占比${g.signatureTokens.length > 0 ? `(${g.signatureTokens.join("/")})` : "(无)"}`, g.signature));
+    out.push(row("情绪张力占比", g.energyRatio));
+    out.push(row("语气词占比", g.particleRatio));
+    if (g.speakRate !== undefined) {
+      out.push(row("自由拍开口率", g.speakRate));
+    }
+    if (g.mediaRate !== undefined) {
+      out.push(row("非文字表达率", { actual: g.mediaRate, light: "none" }));
+    }
     if (g.multiMsgRatio !== undefined) {
       out.push(row(`多条率(均${g.multiMsgRatio.burstMean.toFixed(2)}条)`, lightOfRatio(g.multiMsgRatio.actual, g.multiMsgRatio.target)));
     }
@@ -554,6 +596,9 @@ export function styleEvalLightSummary(report: StyleEvalReport): { green: number;
       g.p50,
       g.long,
       g.signature,
+      g.energyRatio,
+      g.particleRatio,
+      ...(g.speakRate !== undefined ? [g.speakRate] : []),
       g.rhetoric,
       g.metaphor,
       lightOfTinyRatio(g.tinyRatio.actual, g.tinyRatio.target),

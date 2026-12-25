@@ -1092,8 +1092,18 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           ? [r.spokeCount]
           : [],
     );
-    const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, { roundSpokeCounts });
     const toolCalls = readToolCallLog(ready.toolCalls);
+    const expressiveMediaCount = toolCalls.filter(
+      (c) => c.ok && (c.tool === "say_meme" || c.tool === "say_voice" || c.tool === "react"),
+    ).length;
+    const totalBeats = runs.length;
+    const spokeBeats = runs.filter((r) => r.spokeCount > 0 || r.reactedCount > 0).length;
+    const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, {
+      roundSpokeCounts,
+      totalBeats,
+      spokeBeats,
+      expressiveMediaCount,
+    });
     const sbUsage = readSandboxUsageTotals(join(ready.sandbox, "var")).total;
     const modelsRaw = existsSync(MODELS_CONFIG_PATH) ? readFileSync(MODELS_CONFIG_PATH, "utf8") : "{}";
     const customPrices = args.prices ? readPricesOverride(resolve(args.prices)) : undefined;
