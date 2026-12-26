@@ -396,7 +396,7 @@ test("主人 /meta：scrub 后提取，回执强引用且键 cmd-meta:${id}（�
 
 test("主人 /切换人格：先取旧会话再写 ChatsDoc，回执（带人设图、强引用、键 cmd:${id}）先于开场白（无图无引用、键 opener:${id}）", async () => {
   const rig = makeRig();
-  const result = await rig.handler(makeMsg("/切换人格 傲娇", { userId: MASTER }));
+  const result = await rig.handler(makeMsg("/人格 傲娇", { userId: MASTER }));
   assert.equal(result, renderTemplate(messages["cmd_switched"] ?? "", { persona: "傲娇" }));
   assert.equal(rig.chats.personas?.[GROUP], "傲娇", "切换只写 ChatsDoc.personas 状态");
   assert.deepEqual(rig.events, [
@@ -426,8 +426,8 @@ test("主人 /切换人格：先取旧会话再写 ChatsDoc，回执（带人设
 
   // 未知人格：不写状态、只回 cmd_bad_persona
   const bad = makeRig();
-  const reply = await bad.handler(makeMsg("/切换人格 不存在", { userId: MASTER }));
-  assert.equal(reply, renderTemplate(messages["cmd_bad_persona"] ?? "", { persona: "不存在", list: "默认、傲娇" }));
+  const reply = await bad.handler(makeMsg("/人格 不存在", { userId: MASTER }));
+  assert.equal(reply, renderTemplate(messages["cmd_bad_persona"] ?? "", { persona: "不存在", list: "1. 默认\n2. 傲娇" }));
   assert.deepEqual(bad.chats, {});
   assert.deepEqual(bad.events, ["conversationFor:" + GROUP, "enqueue:cmd:100", "drain"]);
 });
@@ -487,42 +487,44 @@ test("主人 /评：已移除，落入 cmd_unknown 且回执不含 /评", async 
   assert.deepEqual(lastOf(rig, "cmd:100").items, [result]);
 });
 
-test("主人 /记忆：群内只经 memoryCommandReply 回引导语；私聊公共批准先过 AI 脱敏，失败 fail closed 回 cmd_memory_publicize_failed", async () => {
+test("主人 /记忆：路由已移除（保留后台长期记忆内核），统一落入 cmd_unknown", async () => {
   const group = makeRig();
   const guided = await group.handler(makeMsg("/记忆", { userId: MASTER }));
-  assert.equal(guided, "[memory list]");
-  assert.deepEqual(group.memoryReplies, [[GROUP, { kind: "list" }]], "群内 /记忆 无副作用，只经 memoryCommandReply 回引导语（不触发脱敏）");
-  assert.deepEqual(group.events, ["conversationFor:" + GROUP, "memoryCommandReply", "enqueue:cmd:100", "drain"]);
+  assert.equal(guided, renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/记忆" }));
+  assert.deepEqual(group.memoryReplies, [], "/记忆 已从命令路由器移除，不调用 memoryCommandReply");
+  assert.deepEqual(group.events, ["conversationFor:" + GROUP, "enqueue:cmd:100", "drain"]);
 
   const failed = makeRig({ publicize: "failed" });
   const rejected = await failed.handler(makeMsg("/记忆 同意 abc 公共", { userId: MASTER, chatKey: PRIVATE }));
-  assert.equal(rejected, renderTemplate(messages["cmd_memory_publicize_failed"] ?? "", { id: "abc" }));
-  assert.deepEqual(failed.memoryReplies, [], "脱敏失败不得执行批准");
-  assert.deepEqual(failed.events, ["conversationFor:" + PRIVATE, "publicize:abc", "enqueue:cmd:100", "drain"]);
+  assert.equal(rejected, renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/记忆" }));
+  assert.deepEqual(failed.memoryReplies, [], "未命中旧命令");
+  assert.deepEqual(failed.events, ["conversationFor:" + PRIVATE, "enqueue:cmd:100", "drain"]);
 
   const ok = makeRig({ publicize: "ok" });
-  assert.equal(await ok.handler(makeMsg("/记忆 同意 abc 公共", { userId: MASTER, chatKey: PRIVATE })), "[memory approve]");
-  assert.equal(ok.memoryReplies.length, 1);
-  assert.equal(ok.memoryReplies[0]!.length, 3, "脱敏通过的 preparation 随命令进入最终事务");
-  assert.deepEqual(ok.memoryReplies[0]![1], { kind: "approve", id: "abc", track: "公共" });
+  assert.equal(await ok.handler(makeMsg("/记忆 同意 abc 公共", { userId: MASTER, chatKey: PRIVATE })), renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/记忆" }));
+  assert.equal(ok.memoryReplies.length, 0);
+  assert.equal(ok.events.includes("publicize:abc"), false);
 
-  // 私有批准与群内批准都不触发脱敏
   const privateTrack = makeRig({ publicize: "failed" });
-  assert.equal(await privateTrack.handler(makeMsg("/记忆 同意 abc", { userId: MASTER, chatKey: PRIVATE })), "[memory approve]");
+  assert.equal(await privateTrack.handler(makeMsg("/记忆 同意 abc", { userId: MASTER, chatKey: PRIVATE })), renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/记忆" }));
   assert.equal(privateTrack.events.includes("publicize:abc"), false);
 });
 
-test("主人管理命令与未知指令：/查询可用人格、/开看图、/关看图、/未知指令 都经 outbox 强引用回执（键 cmd:${id}）", async () => {
+test("主人管理命令与未知指令：/人格、已移除旧命令（/查询可用人格、/开看图、/关看图）、/未知指令 都经 outbox 强引用回执（键 cmd:${id}）", async () => {
   const personas = makeRig();
-  assert.equal(await personas.handler(makeMsg("/查询可用人格", { userId: MASTER })), renderTemplate(messages["cmd_personas"] ?? "", { list: "默认、傲娇" }));
-  assert.deepEqual(lastOf(personas, "cmd:100").items, [renderTemplate(messages["cmd_personas"] ?? "", { list: "默认、傲娇" })]);
+  const listOut = await personas.handler(makeMsg("/人格", { userId: MASTER }));
+  assert.ok(listOut?.includes("1. 默认") && listOut?.includes("2. 傲娇"));
+  assert.deepEqual(lastOf(personas, "cmd:100").items, [listOut]);
+
+  const legacyList = makeRig();
+  assert.equal(await legacyList.handler(makeMsg("/查询可用人格", { userId: MASTER })), renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/查询可用人格" }));
 
   const off = makeRig();
-  assert.equal(await off.handler(makeMsg("/关看图", { userId: MASTER })), messages["cmd_look_off"]);
-  assert.ok(off.events.includes("setLookDisabled:true"));
+  assert.equal(await off.handler(makeMsg("/关看图", { userId: MASTER })), renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/关看图" }));
+  assert.equal(off.events.includes("setLookDisabled:true"), false);
   const on = makeRig();
-  assert.equal(await on.handler(makeMsg("/开看图", { userId: MASTER })), messages["cmd_look_on"]);
-  assert.ok(on.events.includes("setLookDisabled:false"));
+  assert.equal(await on.handler(makeMsg("/开看图", { userId: MASTER })), renderTemplate(messages["cmd_unknown"] ?? "", { cmd: "/开看图" }));
+  assert.equal(on.events.includes("setLookDisabled:false"), false);
 
   const unknown = makeRig();
   const reply = await unknown.handler(makeMsg("/未知指令", { userId: MASTER }));

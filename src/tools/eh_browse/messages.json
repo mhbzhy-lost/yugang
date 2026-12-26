@@ -6,5 +6,8 @@
   "eh_browse_url_bad": "请提供合法的 e-hentai.org 或 exhentai.org 画廊（/g/...）或阅读页（/s/...）链接",
   "eh_browse_509": "站点返回 509 看图配额限流图，暂时无法拉取原图",
   "eh_browse_image_bad": "未能拉取到有效图片文件（响应为空、非图片或格式异常）",
-  "eh_browse_page_missing": "未能定位到该画廊指定页的阅读链接"
+  "eh_browse_page_missing": "未能定位到该画廊指定页的阅读链接",
+  "research_eh_saucenao_nokey": "还没配置 SauceNAO 反查凭据，以图反查用不了：改用 search 反查作品名 / 作者，或按画面特征描述后用 eh_browse 搜",
+  "research_eh_saucenao_used": "这个任务已经反查过 2 次了，先用拿到的候选继续，不要换图重试",
+  "research_eh_saucenao_image": "image 得是任务「附图」或「引用图片」里给出的图片路径（inbound/… 或 eh/… 开头的图片文件），其它路径一律不认"
 }

@@ -81,6 +81,8 @@ export interface SubagentOutcome {
   readonly filePaths?: readonly string[];
   /** 宿主已直接发到当前会话的成品文件（相对 mediaRoot）：回注帧改用「已直发」提示，主鱼不必也不能再发；与 `filePaths` 互斥。 */
   readonly deliveredFilePaths?: readonly string[];
+  /** 全能 Worker 内核自主画图已直发路径（相对 mediaRoot）：用于替代硬编码 job.kind === "draw"。 */
+  readonly drawDeliveredPaths?: readonly string[];
   readonly usage: readonly SubagentUsageEntry[];
   readonly error?: string;
   readonly steps: number;

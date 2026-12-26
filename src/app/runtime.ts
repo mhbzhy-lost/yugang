@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
-import { CodingSessionStore } from "../coding/session-store.ts";
-import type { CodingHostDeps } from "../coding/host.ts";
+import { loadAgentBundle } from "../prompt/index.ts";
+import { createWorkerHostDeps, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
+import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
 import { createQqDownloadFetcher } from "../commands/download-input.ts";
 import { resolveAria2Config } from "../external/aria2.ts";
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
@@ -212,7 +213,7 @@ const roundEngine = createRoundEngine({
     && state.fishConfig().config.drawEnabled !== false
     && Boolean(process.env.COMFYUI_URL?.trim())
     && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
-    && !asyncJobsModule.listForChat(chatKey).some((job) => job.kind === "draw" && job.status === "running"),
+    && !asyncJobsModule.listForChat(chatKey).some((job) => (job.kind === "draw" || job.kind === "worker") && job.status === "running"),
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
 });
@@ -248,55 +249,48 @@ export const asyncJobs: AsyncJobCoordinator = asyncJobsModule;
 /** 停机钩子：src/index.ts 经 app.onStop 注册在 drainOnStop 之后（逆序执行 ⇒ 先中止在途任务再冲刷 outbox）。 */
 export const stopAsyncJobs = asyncJobsModule.stop;
 
-// ── `/coding` 闸前直通命令与主鱼派单 `dispatch_coding` 共享的宿主装配（解析、权限闸、单飞与回执在 src/commands/coding.ts，
-//    回合编排在 src/coding/host.ts；这里只做懒取值依赖，同一份 CodingHostDeps 同时注入 boot 与 inbound pipeline）──
-const codingSandboxClientOf = (): SandboxClient | undefined => newsSandboxClient();
-const codingStore = new CodingSessionStore();
-// 浏览器侧车客户端按需现建（与主鱼 browser 工具同源取 BROWSER_SERVER_URL / BROWSER_SERVER_TOKEN；未配即 undefined → 工具回 browser_unavailable）
-const codingBrowserClientOf = (): BrowserClient | undefined => {
-  const baseUrl = process.env.BROWSER_SERVER_URL?.trim();
-  if (!baseUrl) return undefined;
-  const token = process.env.BROWSER_SERVER_TOKEN?.trim();
-  return createHttpBrowserClient({ baseUrl, ...(token ? { token } : {}), ...(token ? { extraSecrets: [token] } : {}) });
-};
-/** 两个入口共用的 coding 宿主依赖：热配置 / coding 模型链 / 渲染器 / 表情状态灯 / 用量全部懒取值。 */
-const codingHost: CodingHostDeps = {
-  config: () => state.fishConfig().config.coding,
-  store: codingStore,
-  candidatesOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "coding")),
+// ── 统一全能一次性 Worker 宿主装配（主鱼 dispatch 与人类 /do 共享；无多轮 CodingSessionStore）──
+const workerHost = createWorkerHostDeps({
   models: state.models,
+  systemTemplate: loadAgentBundle(AGENTS_ROOT, "worker").systemPrompt,
+  ehGroups: state.config.ehGroups,
+  aria2Configured: Boolean(resolveAria2Config()),
+  toolsetDeps: createRuntimeToolsetDeps({ getToolDeps: () => state.getFish().toolDeps, harnessOf: () => state.getFish().harness as unknown as HarnessRemindFacade, ctx: state.ctx,
+    conversationIdOf: async (chatKey) => (await sessions.conversationFor(chatKey)).id as never, renderQqScreenshot: state.qqScreenshotService, agentsRoot: AGENTS_ROOT }),
+  drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
+  gifAutoCollectOf: () => state.fishConfig().config.gifAutoCollect === true,
+  screenshotAvailable: Boolean(process.env.RENDERER_URL?.trim() && process.env.RENDERER_TOKEN?.trim()),
+  extraSecrets: (() => {
+    const s = resolveAria2Config()?.secret;
+    return s ? [s] : [];
+  })(),
   mediaRoot: state.config.mediaRoot,
-  sandboxRoot: state.config.sandboxRoot,
-  agentsRoot: AGENTS_ROOT,
-  sandboxClientOf: codingSandboxClientOf,
-  browserEnabled: () => state.fishConfig().config.browserEnabled,
-  browserClientOf: codingBrowserClientOf,
-  // 浏览器子代理角色链不经 resolveSubagentModelChain（browser 不是对话子代理角色）：主引用 + fallbacks.browser（按群覆盖已 resolve）
-  browserChainOf: (chatKey) => {
-    const resolved = state.modelsForChat(chatKey);
-    return subagentRefsOfChain([resolved.browser, ...resolved.fallbacks.browser]);
+  resolveCandidates: (chatKey) => {
+    const m = state.modelsForChat(chatKey ?? "");
+    const pick = (ref: unknown) => {
+      const r = ref as { provider?: string; modelId?: string; id?: string; ref?: { provider?: string; modelId?: string } } | undefined;
+      const provider = r?.provider ?? r?.ref?.provider;
+      const id = r?.modelId ?? r?.id ?? r?.ref?.modelId;
+      return provider && id ? { provider, id } : undefined;
+    };
+    return resolveUnifiedWorkerCandidates({ coding: pick(m.coding), research: pick(m.research), worker: pick(m.worker), main: pick(m.main) });
   },
-  visionModel: state.visionModel,
-  visionFallbacks: subagentRefsOfChain(state.modelSelection.fallbacks.vision),
-  searchKey: resolveDeepSeekSearchKey(state.modelSelection.main.credentialsPath),
-  geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
-  modelCircuit: state.modelCircuit,
-  // Markdown 卡片渲染：RENDERER_URL / RENDERER_TOKEN 任一缺失即 undefined → /coding 降级纯文本出站
-  renderMarkdownCard: createMarkdownCardRendererFromEnv(process.env, {
-    screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
-    screenshotsRootOf: (chatKey) => {
-      const root = chatSandboxRoot(state.config.sandboxRoot, chatKey);
-      return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT;
-    },
-  }),
-  // 动态表情状态灯：经会话 chatKey 找适配器；平台无 react 能力（如微信）时抛错由命令静默忽略
-  reactToMessage: async (chatKey, messageId, emojiId) => {
-    const adapter = state.registry.forChatKey(chatKey);
-    if (!adapter?.react) throw new Error("platform_unsupported_react");
-    await adapter.react(chatKey, messageId, emojiId);
+  enqueueOutbox: async (item) => {
+    const chatKey = typeof item.chatKey === "string" ? item.chatKey : "";
+    if (!chatKey) return;
+    const conv = await sessions.conversationFor(chatKey);
+    const items = Array.isArray(item.items) ? (item.items as string[]) : typeof item.text === "string" ? [item.text] : [];
+    const media = typeof item.mediaRef === "string" ? item.mediaRef : typeof item.media === "string" ? item.media : undefined;
+    const key = typeof item.key === "string" ? item.key : `worker:${Date.now().toString(36)}`;
+    await state.getFish().enqueue(conv.id, { items, ...(media ? { media } : {}), at: Date.now(), key });
+    await drainLoop();
   },
-  recordUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
-};
+  renderMarkdownCard: (() => {
+    const r = createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: SCREENSHOTS_MEDIA_ROOT, screenshotsRootOf: (chatKey) => { const root = chatSandboxRoot(state.config.sandboxRoot, chatKey); return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT; } });
+    return r ? async (md: string, chatKey?: string) => (await r({ markdown: md }, chatKey ?? ""))?.mediaRef : undefined;
+  })(),
+  onUsage: (entry, chatKey) => recordSubagentUsage(chatKey ?? "", entry, "worker"),
+});
 
 export const bootRuntime = createBootRuntime({
   runtimeRegistry,
@@ -305,8 +299,8 @@ export const bootRuntime = createBootRuntime({
   conversationFor: sessions.conversationFor,
   roundView: roundEngine.roundView,
   asyncJobs: asyncJobsModule,
-  // dispatch_coding 与 /coding 共享同一份宿主依赖（同一 store 与单飞锁表）
-  codingHost,
+  workerHost,
+  ehGroups: state.config.ehGroups,
 });
 
 const publicizePendingForApproval = createMemoryPublicizer({
@@ -431,9 +425,10 @@ const inbound = createInboundPipeline({
   geminiSearch: resolveGeminiSearchConfig(state.modelSelection.main.configSource, state.modelSelection.main.credentialsPath),
   // `/eh` 子代理以图反查 `saucenao`：凭据同源取 auth.json 的 saucenao.key，未配置即无反查能力（工具执行期按 isError 回未配置）
   sauceNaoKey: resolveSauceNaoKey(state.modelSelection.main.credentialsPath),
-  // `/coding` 闸前直通命令：非主人白名单 = .env GROUPS（仅 QQ 平台群聊生效）；宿主依赖与 dispatch_coding 共用同一份 codingHost
+  // `/do` 闸前直通命令：非主人白名单 = .env GROUPS（仅 QQ 平台群聊生效）
   codingGroups: new Set(state.config.groups),
-  coding: codingHost,
+  workerHost,
+  ehGroups: state.config.ehGroups,
   download: {
     aria2Config: () => resolveAria2Config(),
     downloadDir: () => resolveEffectiveDownloadDir(state.fishConfig().config.download.dir, resolveAria2Config()?.downloadDir),

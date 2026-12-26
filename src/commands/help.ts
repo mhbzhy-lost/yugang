@@ -9,7 +9,7 @@ import { drawCommandAllowed } from "./draw.ts";
 import { screenshotCommandAllowed } from "./screenshot.ts";
 import { ehCommandAllowed } from "./eh.ts";
 import { avscanCommandAllowed } from "./avscan.ts";
-import { codingCommandAllowed } from "./coding.ts";
+import { doCommandAllowed } from "./worker.ts";
 
 const HELP_CMD_RE = /^\/(?:help|帮助)$/i;
 
@@ -84,18 +84,15 @@ export function renderHelpText(ctx: HelpCommandContext): string {
     const commands = [
       "/help",
       "/new",
-      "/人格（或 /查询可用人格、/切换人格 <名>）",
-      "/记忆",
+      "/人格（支持序号/模糊/无空格切换）",
       "/压缩",
-      "/开看图",
-      "/关看图",
       "/chat-draw",
       "/draw",
       "/draw-direct",
       "/meta",
       "/eh",
       "/avscan",
-      "/coding",
+      "/do",
       "/download",
     ].join("、");
     const capabilities = "聊天、语音、表情包、识图、看视频、历史回溯、画图、编程沙盒、表情库管理、运维配置（config）";
@@ -128,8 +125,8 @@ export function renderHelpText(ctx: HelpCommandContext): string {
   if (avscanCommandAllowed(msg, ctx.avscanGroups, master)) {
     groupCommands.push("/avscan");
   }
-  if (codingCommandAllowed(msg, master, ctx.codingGroups)) {
-    groupCommands.push("/coding");
+  if (doCommandAllowed(msg, master, ctx.codingGroups)) {
+    groupCommands.push("/do");
   }
   if (isMaster || (msg.groupId !== undefined && ctx.chatDrawGroups?.has(String(msg.groupId)) === true)) {
     groupCommands.push("/chat-draw");
@@ -140,7 +137,7 @@ export function renderHelpText(ctx: HelpCommandContext): string {
   lines.push(renderTemplate(messages["help_capabilities_line"] ?? "{{capabilities}}", { capabilities }));
 
   if (isMaster) {
-    const extra = ["/人格（查/切）", "/关注", "/取消关注", "/关注列表", "/压缩", "/开看图", "/关看图", "/draw-direct", "/meta", "/download"].join("、");
+    const extra = ["/人格（查/切）", "/关注", "/取消关注", "/关注列表", "/压缩", "/draw-direct", "/meta", "/download"].join("、");
     lines.push(renderTemplate(messages["help_master_extra_line"] ?? "{{commands}}", { commands: extra }));
   }
 

@@ -258,6 +258,10 @@ export interface FishOptions {
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
   /** dispatch_coding 任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onCodingJobSettled?: ToolPackageDeps["onCodingJobSettled"];
+  /** 统一全能一次性 Worker 宿主依赖（主鱼 dispatch 与人类 /do 共享）。 */
+  workerHost?: ToolPackageDeps["workerHost"];
+  /** EH 白名单群集合（fail-closed 判定策略用）。 */
+  ehGroups?: ToolPackageDeps["ehGroups"];
   /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
   codingHost?: ToolPackageDeps["codingHost"];
   /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）。 */
@@ -397,4 +401,6 @@ export interface Fish {
   /** 不经模型直接往 outbox 里排队一条（宿主侧机械回复专用，同样走唯一出口）；recordTranscript=true 时同事务写入 fish.outbound。 */
   enqueue(conversationId: ConversationId, payload: OutboundPayload, options?: { recordTranscript?: boolean }): Promise<void>;
   close(): Promise<void>;
+  /** 装配进各工具包的生产依赖（与 installToolSurface 同一份）；统一 Worker 宿主据此复用检索 / EH / 表情 / 画图内核，零第二份实现。 */
+  readonly toolDeps?: import("../tools/types.ts").ToolPackageDeps;
 }

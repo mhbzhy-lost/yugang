@@ -1,0 +1,292 @@
+/**
+ * 生产级全能一次性 Worker 工具装配器（≤350 LOC）。
+ * 严格按 `policy` 权限与环境变量/客户端可用性按需挂载真实生产内核（零第二份实现），
+ * 供 `src/app/worker-wiring.ts` 的 `defaultBuildToolset` 与单测直接复用。
+ */
+import { join } from "node:path";
+import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
+import { loadAgentBundle, loadPrompts } from "../prompt/index.ts";
+import { loadToolManifests } from "../tools/manifest.ts";
+import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
+import { createBaseSandboxTools } from "../subagents/sandbox-base.ts";
+import { createDownloadSubagentTools } from "../subagents/download/tools.ts";
+import { createResearchSubagentTools } from "../subagents/research/tools.ts";
+import { createEhSubagentTools } from "../subagents/eh/tools.ts";
+import { createMemeManagerTools } from "../subagents/meme-ingest/tools.ts";
+import type { ToolPackageDeps } from "../tools/types.ts";
+import type { WorkerRemindStore } from "./worker-wiring-runtime.ts";
+import { createAria2Client, type Aria2Client } from "../external/aria2.ts";
+import { createBlackboxBrowserTool } from "../worker/blackbox-browser.ts";
+import { createBlackboxDrawTool } from "../worker/blackbox-draw.ts";
+import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../worker/kernels.ts";
+import { buildWorkerToolset, type WorkerToolset } from "../worker/tools.ts";
+import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import type { ExecuteWorkerTurnInput, WorkerCapabilityPolicy } from "../worker/types.ts";
+import type { ScreenshotRequest, ScreenshotResult } from "../screenshot/index.ts";
+import type { ToolManifest } from "../tools/types.ts";
+
+export interface ProductionWorkerToolsetDeps {
+  readonly mediaRoot: string;
+  readonly agentsRoot?: string;
+  readonly promptRoot?: string;
+  readonly toolsRoot?: string;
+  readonly memeTags?: readonly string[];
+  readonly messages?: Record<string, string>;
+  readonly manifests?: readonly ToolManifest[];
+  readonly sandboxUrl?: string;
+  readonly sandboxClient?: SandboxClient;
+  readonly browserBrowse?: (args: {
+    task: string;
+    startUrl?: string;
+    blockedUrl: (url: string) => boolean;
+    signal: AbortSignal;
+  }) => Promise<SubagentToolResult>;
+  readonly runDraw?: (args: {
+    prompt: string;
+    ref?: string;
+    ratio?: string;
+    conversationId: string;
+    drawScopeId: string;
+    signal: AbortSignal;
+  }) => Promise<SubagentOutcome>;
+  readonly researchToolsOverride?: readonly SubagentTool[];
+  readonly ehToolsOverride?: readonly SubagentTool[];
+  readonly memeToolsOverride?: readonly SubagentTool[];
+  readonly aria2?: Aria2Client;
+  readonly aria2Configured?: boolean;
+  readonly aria2Secret?: string;
+  readonly downloadDir?: string;
+  readonly chatlogRoot?: string;
+  readonly renderQqScreenshot?: (req: ScreenshotRequest, signal?: AbortSignal) => Promise<ScreenshotResult>;
+  readonly master?: string;
+  /** 主鱼装配进各工具包的生产依赖（fish.toolDeps）：给了才挂载检索 / EH / 表情 / 画图 / 浏览器内核。 */
+  readonly toolPackage?: ToolPackageDeps;
+  /** remind 持久化面（生产为 fish.harness 真实 RemindersDoc）；缺省不挂载 remind。 */
+  readonly remindStore?: WorkerRemindStore;
+}
+
+export interface CreateProductionWorkerToolsetInput {
+  readonly input: ExecuteWorkerTurnInput;
+  readonly policy: WorkerCapabilityPolicy;
+  readonly currentDate: string;
+  readonly drawScopeId: string;
+  readonly signal: AbortSignal;
+  readonly deps: ProductionWorkerToolsetDeps;
+}
+
+let cachedPromptMeta: { memeTags: string[]; messages: Record<string, string>; manifests: ToolManifest[] } | undefined;
+
+function defaultPromptMeta(promptRoot: string, toolsRoot: string): { memeTags: string[]; messages: Record<string, string>; manifests: ToolManifest[] } {
+  if (cachedPromptMeta && promptRoot === PROMPT_ROOT) return cachedPromptMeta;
+  const prompts = loadPrompts(promptRoot);
+  const manifests = [...loadToolManifests(toolsRoot, { memeTags: prompts.memeTags }).values()];
+  const messages: Record<string, string> = { ...prompts.messages };
+  for (const m of manifests) {
+    for (const [k, v] of Object.entries(m.messages)) {
+      if (!(k in messages)) messages[k] = v;
+    }
+  }
+  const meta = { memeTags: [...prompts.memeTags], messages, manifests };
+  if (promptRoot === PROMPT_ROOT) cachedPromptMeta = meta;
+  return meta;
+}
+
+/** 真实检索内核（search / bili_search / x_search / slang_lookup）：复用调研子代理的 createResearchSubagentTools，按 policy 裁剪可见面。 */
+function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: ExecuteWorkerTurnInput): SubagentTool[] {
+  const names = new Set(["search", "bili_search", "x_search", "slang_lookup"]);
+  const bundle = loadAgentBundle(agentsRoot, "research");
+  const { tools } = createResearchSubagentTools({
+    deps,
+    specs: bundle.tools,
+    conversationId: input.conversationId,
+    chatKey: input.chatKey,
+    jobId: input.jobId,
+    visibleTools: [...names] as never,
+  });
+  return tools.filter((tool) => names.has(tool.name));
+}
+
+/** 真实 EH 内核（eh_browse / saucenao）：复用 EH 管家 createEhSubagentTools（seen-links 按 jobId 登记）。 */
+function realEhTools(deps: ToolPackageDeps, agentsRoot: string, input: ExecuteWorkerTurnInput): SubagentTool[] {
+  const names = new Set(["eh_browse", "saucenao"]);
+  const bundle = loadAgentBundle(agentsRoot, "eh");
+  const { tools } = createEhSubagentTools({
+    deps,
+    specs: bundle.tools,
+    conversationId: input.conversationId,
+    jobId: input.jobId,
+  });
+  return tools.filter((tool) => names.has(tool.name));
+}
+
+/** 真实表情包管理内核：复用 Meme Manager createMemeManagerTools，按 policy 裁剪（主人专属工具只对 memeMasterManage 挂载）。 */
+function realMemeTools(
+  deps: ToolPackageDeps,
+  agentsRoot: string,
+  policy: WorkerCapabilityPolicy,
+  input: ExecuteWorkerTurnInput,
+  messages: Record<string, string>,
+  memeTags: readonly string[],
+): SubagentTool[] {
+  const bundle = loadAgentBundle(agentsRoot, "meme-ingest");
+  const allowed = new Set<string>();
+  if (policy.memeRead) allowed.add("meme_search").add("meme_list");
+  if (policy.memeAdd || policy.memeMasterManage) allowed.add("meme_add").add("meme_update");
+  if (policy.memeMasterManage) allowed.add("meme_remove").add("meme_inbox_scan");
+  const { tools } = createMemeManagerTools({
+    deps,
+    specs: bundle.tools,
+    conversationId: input.conversationId,
+    jobId: input.jobId,
+    refs: [],
+    fromInbox: policy.memeMasterManage,
+    isMaster: policy.memeMasterManage,
+    messages,
+    moods: memeTags,
+  });
+  return tools.filter((tool) => allowed.has(tool.name));
+}
+
+export function createProductionWorkerToolset({
+  input,
+  policy,
+  currentDate,
+  drawScopeId,
+  signal,
+  deps,
+}: CreateProductionWorkerToolsetInput): WorkerToolset {
+  const agentsRoot = deps.agentsRoot ?? AGENTS_ROOT;
+  const promptRoot = deps.promptRoot ?? PROMPT_ROOT;
+  const toolsRoot = deps.toolsRoot ?? join(promptRoot, "..", "src", "tools");
+  const meta =
+    deps.memeTags && deps.messages && deps.manifests
+      ? { memeTags: [...deps.memeTags], messages: deps.messages, manifests: [...deps.manifests] }
+      : defaultPromptMeta(promptRoot, toolsRoot);
+
+  const pkg = deps.toolPackage;
+  // 1. 沙盒五件套（policy.sandbox && SANDBOX_URL / sandboxClient）
+  const sandboxClient =
+    policy.sandbox
+      ? (deps.sandboxClient ?? pkg?.sandboxClient ?? (deps.sandboxUrl?.trim() ? createSandboxClient({ baseUrl: deps.sandboxUrl.trim() }) : undefined))
+      : undefined;
+  const sandboxTools: SubagentTool[] = sandboxClient
+    ? createBaseSandboxTools({ client: sandboxClient, scopeDir: input.chatDir }).tools
+    : [];
+
+  // 2. 检索工具（search / bili_search / x_search / slang_lookup）
+  const researchTools: SubagentTool[] =
+    policy.web && pkg
+      ? [...(deps.researchToolsOverride ?? realResearchTools(pkg, agentsRoot, input))]
+      : [];
+
+  // 3. 黑盒 browser_browse（强制 blockedUrl: isEhDomainUrl）
+  const browserTool: SubagentTool | undefined =
+    policy.web && deps.browserBrowse ? createBlackboxBrowserTool({ runBrowse: deps.browserBrowse }) : undefined;
+
+  // 4. 黑盒 generate_image（固定 drawScopeId + isDrawScopeUncertain 禁重）
+  const drawDeliveredPaths = new Set<string>();
+  const drawTool: SubagentTool | undefined =
+    policy.draw && deps.runDraw
+      ? createBlackboxDrawTool({ conversationId: input.conversationId, drawScopeId, drawDeliveredPaths, runDraw: deps.runDraw })
+      : undefined;
+
+  // 5. EH 工具（policy.eh）
+  const ehTools: SubagentTool[] = policy.eh
+    ? [...(deps.ehToolsOverride ?? (pkg ? realEhTools(pkg, agentsRoot, input) : []))]
+    : [];
+
+  // 6. 下载工具（policy.download && aria2）
+  let downloadTools: SubagentTool[] = [];
+  if (policy.download && deps.aria2) {
+    const aria2 = deps.aria2;
+    const bundle = loadAgentBundle(agentsRoot, "download");
+    downloadTools = [
+      ...createDownloadSubagentTools({
+        specs: bundle.tools,
+        aria2,
+        ...(deps.downloadDir ? { downloadDir: deps.downloadDir } : {}),
+        ...(deps.aria2Secret ? { secretToRedact: deps.aria2Secret } : {}),
+      }).tools,
+    ];
+  }
+
+  // 7. 表情包管理工具（policy.memeRead / memeAdd / memeMasterManage）
+  const memeTools: SubagentTool[] =
+    policy.memeRead || policy.memeAdd || policy.memeMasterManage
+      ? [...(deps.memeToolsOverride ?? (pkg ? realMemeTools(pkg, agentsRoot, policy, input, meta.messages, meta.memeTags) : []))]
+      : [];
+
+  // 8. 脱耦内核工具（recall_messages / screenshot_messages / remind），共享回合级 recalledMessageIds
+  const recalledMessageIds = new Set<string>();
+  const extraTools: SubagentTool[] = [];
+  if (policy.recall) {
+    extraTools.push({
+      name: "recall_messages",
+      description: "按关键词/发言人检索当前会话历史原话簿。",
+      parameters: { type: "object", properties: { query: { type: "string" }, sender: { type: "string" }, around_message_id: { type: "string" }, days: { type: "integer" }, limit: { type: "integer" } } },
+      execute: (args) => execRecallKernel(args, { chatKey: input.chatKey, chatlogRoot: deps.chatlogRoot, recalledMessageIds, messages: meta.messages }),
+    });
+  }
+  if (policy.screenshot) {
+    extraTools.push({
+      name: "screenshot_messages",
+      description: "截取当前 QQ 群聊消息生成图片引用。",
+      parameters: { type: "object", properties: { count: { type: "integer" }, theme: { type: "string", enum: ["light", "dark"] }, anchor_message_id: { type: "string" } } },
+      execute: (args) =>
+        deps.renderQqScreenshot
+          ? execScreenshotKernel(args, {
+              chatKey: input.chatKey,
+              isMaster: input.isMaster,
+              master: deps.master,
+              senderId: input.senderId,
+              recalledMessageIds,
+              renderQqScreenshot: deps.renderQqScreenshot,
+              messages: meta.messages,
+              signal,
+            })
+          : { isError: true, text: meta.messages["screenshot_messages_disabled"] ?? "screenshot_messages_disabled" },
+    });
+  }
+  const remindStore = deps.remindStore;
+  if (policy.remind && remindStore) {
+    extraTools.push({
+      name: "remind",
+      description: "管理当前群聊的定时提醒任务。",
+      parameters: { type: "object", properties: { action: { type: "string", enum: ["add", "list", "cancel"] }, clock_time: { type: "string" }, offset_minutes: { type: "number" }, note: { type: "string" }, id: { type: "string" } }, required: ["action"] },
+      execute: (args) =>
+        execRemindKernel(args, {
+          conversationId: 0,
+          reminderTask: remindStore,
+          messages: meta.messages,
+          snapshotReminders: remindStore.snapshot,
+          commitAdd: remindStore.commitAdd,
+          commitCancel: remindStore.commitCancel,
+        }),
+    });
+  }
+
+  return buildWorkerToolset({
+    policy,
+    conversationId: input.conversationId,
+    chatKey: input.chatKey,
+    jobId: input.jobId,
+    drawScopeId,
+    currentDate,
+    signal,
+    agentsRoot,
+    promptRoot,
+    manifests: meta.manifests,
+    mediaRoot: deps.mediaRoot,
+    memeTags: meta.memeTags,
+    messages: meta.messages,
+    sandboxTools,
+    researchTools,
+    ...(browserTool ? { browserTool } : {}),
+    ...(drawTool ? { drawTool } : {}),
+    ehTools,
+    downloadTools,
+    memeTools,
+    extraTools,
+    drawDeliveredPaths,
+  });
+}

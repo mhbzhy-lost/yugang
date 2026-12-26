@@ -67,6 +67,12 @@ export function snapshotDrawSession(conversationId: string): LocalDrawSnapshot {
   return drawSessions.snapshot(conversationId);
 }
 
+/** 机械核验某 (conversationId, scopeId) 是否已提交过 ComfyUI POST 但尚未正常收口（禁止同回合二次 POST）。 */
+export function isDrawScopeUncertain(conversationId: string, scopeId: string): boolean {
+  const state = scopes.get(conversationId, scopeId);
+  return state !== undefined && state.submitted === true && state.used !== true;
+}
+
 /** 单测用：清空指定会话的画师增量历史。 */
 export function resetDrawSessionForTest(conversationId: string): void {
   drawSessions.reset(conversationId);

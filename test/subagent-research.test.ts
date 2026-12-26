@@ -1860,7 +1860,7 @@ test("派单上下文信封 · 安全降级：信封依赖抛错照常受理派�
 
 
 // ───────────────────────── dispatch_research(mode="eh") 的 refs：以图反查（fail-closed） ─────────────────────────
-const DISPATCH_MESSAGES = JSON.parse(readFileSync(new URL("../src/tools/dispatch_research/messages.json", import.meta.url), "utf8")) as Record<string, string>;
+const DISPATCH_MESSAGES = JSON.parse(readFileSync(new URL("../src/tools/search/messages.json", import.meta.url), "utf8")) as Record<string, string>;
 const REFS_ONLY = DISPATCH_MESSAGES["research_refs_eh_only"]!;
 const REFS_BAD = DISPATCH_MESSAGES["research_eh_bad_ref"]!;
 assert.ok(REFS_ONLY && REFS_BAD, "messages.json 必须有 research_refs_eh_only / research_eh_bad_ref");

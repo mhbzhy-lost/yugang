@@ -191,7 +191,7 @@ test("root 路由审查视图与建会话同口径：套用 sessionToolChangeFor
   assert.ok(!names.includes("config"), `root 路由工具面不得含 config，实际：${names.join(",")}`);
   assert.deepEqual([...report.tools.privateOnlyTools], [], "审查报告不得再把 config 计为暴露的私聊专属工具");
   assert.ok(!report.diagnostics.some((d) => d.code === "group_chat_exposes_private_tools"), `root 路由零 P0 工具面泄漏：${JSON.stringify(report.diagnostics.filter((d) => d.severity === "P0"))}`);
-  assert.ok(names.includes("say_words") && names.includes("dispatch_research"), "其余 eager 工具照常在册");
+  assert.ok(names.includes("say_words") && names.includes("dispatch"), "其余 eager 工具照常在册");
   // 群聊 / 私聊路由行为不变：私聊仍全量含 config
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   assert.ok(priv.tools.eager.map((t) => t.name).includes("config"), "私聊仍含 config");
@@ -342,27 +342,25 @@ test("lore.md 直接并入 system prompt persona section（群聊与私聊共享
   }
 });
 
-test("双向静态隔离：私聊剔除 3 个群聊专属工具后 deferred 归零、零 P0；群聊专属工具泄进私聊路由判 P0；dispatch_meme_ingest 对私聊开放", async () => {
+test("双向静态隔离：私聊保留 9 工具（含 config & dispatch），群聊 8 工具零 P0；好友私聊剔除 config 保留 dispatch", async () => {
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   const names = priv.tools.eager.map((t) => t.name);
-  // 2026-12-19 Phase 2：screenshot_messages（按需注册的群聊专属直通工具）加入集合；2026-12-21 统一沙盒基座：dispatch_sandbox 删除
-  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), ["dispatch_research", "remind", "screenshot_messages"]);
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), []);
   for (const name of GROUP_ONLY_TOOL_NAMES) {
     assert.ok(!names.includes(name), `私聊工具面不得含群聊专属工具 ${name}，实际：${names.join(",")}`);
   }
-  assert.equal(names.length, 13, `私聊工具面必须恰好 13 个（12 共用 + config；2026-12-22 主鱼瘦身：五件套下沉、新增 dispatch_coding），实际：${names.join(",")}`);
-  assert.ok(names.includes("react"), "react 贴表情对私聊开放（2026-12-21 恢复）");
-  assert.ok(names.includes("dispatch_meme_ingest"), "dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放（主人私聊可派表情入库）");
-  // 2026-12-22 主鱼瘦身：沙盒五件套下沉为子代理内部包，私聊工具面只剩派单入口 dispatch_coding；dispatch_sandbox 早已删除
-  assert.ok(names.includes("dispatch_coding"), `私聊工具面必须含派单入口 dispatch_coding，实际：${names.join(",")}`);
+  assert.equal(names.length, 9, `私聊工具面必须恰好 9 个（8 共用 + config），实际：${names.join(",")}`);
+  assert.ok(names.includes("config"), "私聊工具面必须保留 config");
+  assert.ok(names.includes("react"), "react 贴表情对私聊开放");
+  assert.ok(names.includes("dispatch"), `私聊工具面必须含统一派单入口 dispatch，实际：${names.join(",")}`);
   for (const name of ["read", "write", "edit", "grep", "bash"]) {
     assert.ok(!names.includes(name), `沙盒五件套 ${name} 已下沉，不得出现在私聊工具面，实际：${names.join(",")}`);
   }
   assert.ok(!names.includes("dispatch_sandbox"), "dispatch_sandbox 已随统一沙盒基座删除，不得回到私聊工具面");
   const grp = await inspectInitialSessionPrompt({ kind: "group" });
   const groupNames = grp.tools.eager.map((t) => t.name);
-  assert.equal(groupNames.length, 14, `群聊工具面必须恰好 14 个（未配 RENDERER_URL 时 screenshot_messages 不注册；2026-12-22 主鱼瘦身与回溯瘦身），实际：${groupNames.join(",")}`);
-  assert.ok(groupNames.includes("dispatch_coding"), `群聊工具面必须含派单入口 dispatch_coding，实际：${groupNames.join(",")}`);
+  assert.equal(groupNames.length, 8, `群聊工具面必须恰好 8 个（say_words/say_meme/say_media/say_voice/react/look/video/dispatch），实际：${groupNames.join(",")}`);
+  assert.ok(groupNames.includes("dispatch"), `群聊工具面必须含统一派单入口 dispatch，实际：${groupNames.join(",")}`);
   for (const name of ["read", "write", "edit", "grep", "bash"]) {
     assert.ok(!groupNames.includes(name), `沙盒五件套 ${name} 已下沉，不得出现在群聊工具面，实际：${groupNames.join(",")}`);
   }

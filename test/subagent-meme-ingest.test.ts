@@ -61,7 +61,7 @@ const prompts = loadPrompts(join(ROOT, "prompt"));
 const BUNDLE = loadAgentBundle(AGENTS, "meme-ingest");
 const PNG = readFileSync(fileURLToPath(new URL("./fixtures/dot.png", import.meta.url)));
 /** 回执文案直接读真实的 src/tools/dispatch_meme_ingest/messages.json（与 TOOL.md 同一份，不在测试里复制）。 */
-const RECEIPTS: Readonly<Record<string, string>> = JSON.parse(readFileSync(join(ROOT, "src", "tools", "dispatch_meme_ingest", "messages.json"), "utf8"));
+const RECEIPTS: Readonly<Record<string, string>> = JSON.parse(readFileSync(join(ROOT, "src", "tools", "meme", "messages.json"), "utf8"));
 const MESSAGES: Readonly<Record<string, string>> = { ...prompts.messages, ...RECEIPTS };
 const MOODS = prompts.memeTags;
 

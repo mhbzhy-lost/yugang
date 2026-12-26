@@ -71,7 +71,7 @@ function makeFakeCoordinator(opts: { timeoutMs?: number } = {}) {
 
 function loadManifest(): ToolManifest {
   const map = loadToolManifests(join(process.cwd(), "src/tools"), { memeTags: [] });
-  return map.get("dispatch_draw")!;
+  return map.get("draw")!;
 }
 
 test("chatDrawEnabledOf 为 false 时走原画师路径，不触发 chat 受理文案", async () => {

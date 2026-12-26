@@ -43,15 +43,11 @@ export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
  *  - dispatch_meme_ingest 不在此列（2026-12-17 表情包管理改造 Wave 0）：主人私聊可派表情入库（Meme Manager），
  *    群聊非主人仍由入口双态硬闸（gifAutoCollect + 本轮围栏凭据）管控。
  */
-export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "remind",
-  "dispatch_research",
-  "screenshot_messages",
-]);
+export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([]);
 
 /**
- * 好友白名单私聊允许保留的工具集合（9 个）：基础聊天（5）+ 理解与回溯（3）+ 聊图派单（1，仅 `/chat-draw` 开启时放行），
- * 静态剔除 config、其它 dispatch_*、job_control 及群聊专属工具（零加载）。
+ * 好友白名单私聊允许保留的工具集合（8 个）：基础聊天（5）+ 理解（2）+ 统一派单（1，仅 `/chat-draw` 开启时走本地快通道），
+ * 静态剔除 config（零加载）。
  */
 export const FRIEND_PRIVATE_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "say_words",
@@ -61,8 +57,7 @@ export const FRIEND_PRIVATE_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "react",
   "look",
   "video",
-  "recall_messages",
-  "dispatch_draw",
+  "dispatch",
 ]);
 
 /**

@@ -1,0 +1,21 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["run", "list", "cancel"],
+        "description": "操作类型：run（缺省，派发新任务）、list（查看本会话在途任务）、cancel（取消指定在途任务）"
+      },
+      "task": {
+        "type": "string",
+        "description": "action=run 时必填：自然语言任务说明，写清目标、约束与期望产出（不要拆解后台工具步骤）"
+      },
+      "jobId": {
+        "type": "string",
+        "description": "action=cancel 时必填：要取消的任务 ID"
+      }
+    },
+    "additionalProperties": false
+  }
+}

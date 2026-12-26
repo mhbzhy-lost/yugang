@@ -224,12 +224,10 @@ test("isAgentConfigAligned：tools 为 null / { add } / 字符串 remove / 多�
 });
 
 test("installStartupMigrations：AgentDoc 与目标全字段一致时跳过 configure，但仍预热 conversationModelCache", async () => {
-  // 私聊 remove 集合故意与 sessionToolChangeFor 的字典序相反：集合一致即视为对齐
-  // watch 已于 2026-12-22 迁出工具面：现役群聊专属为 remind / dispatch_research / screenshot_messages
-  const registered = new Map([reg("config"), reg("screenshot_messages"), reg("remind"), reg("dispatch_research")]);
+  const registered = new Map([reg("config"), reg("dispatch"), reg("say_words")]);
   const drafts = new Map<number, Record<string, unknown>>([
     [101, alignedDraft({ thinkingLevel: "high" })],
-    [102, alignedDraft({ thinkingLevel: "high", tools: { remove: ["screenshot_messages", "remind", "dispatch_research"] } })],
+    [102, (() => { const d = alignedDraft({ thinkingLevel: "high" }); delete d.tools; return d; })()],
   ]);
   const fake = fakeHarness({ "qq:group:1": 101, "qq:private:2": 102 }, drafts);
 
@@ -238,10 +236,9 @@ test("installStartupMigrations：AgentDoc 与目标全字段一致时跳过 conf
   assert.deepEqual(fake.configured, [], "全对齐的会话不得触发 configure");
   assert.equal(fake.commitCalls(), 1, "判等仍在同一次事务内完成");
   assert.deepEqual(drafts.get(101), alignedDraft({ thinkingLevel: "high" }), "已对齐的草稿原样不动");
-  assert.deepEqual(
-    drafts.get(102),
-    alignedDraft({ thinkingLevel: "high", tools: { remove: ["screenshot_messages", "remind", "dispatch_research"] } }),
-  );
+  const expected102 = alignedDraft({ thinkingLevel: "high" });
+  delete expected102.tools;
+  assert.deepEqual(drafts.get(102), expected102);
   assert.deepEqual(
     [...cache.entries()],
     [["101", "faux\0faux-1\0high"], ["102", "faux\0faux-1\0high"]],

@@ -25,6 +25,7 @@ import { compactTokenLimitOf, isChatDrawEnabled } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
+import type { WorkerHostDeps } from "../worker/types.ts";
 import type { CodingHostDeps } from "../coding/host.ts";
 import { createCodingOutboundDeliver } from "./coding-outbound.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
@@ -150,7 +151,11 @@ export interface BootRuntimeDeps {
    */
   asyncJobs: AsyncJobCoordinator;
   onFishOpened?: (fish: Fish) => void;
-  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提；宿主没传则派单执行期机械拒绝。 */
+  /** 统一全能一次性 Worker 宿主依赖。 */
+  workerHost?: WorkerHostDeps;
+  /** EH 白名单群集合。 */
+  ehGroups?: ReadonlySet<string>;
+  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（保留可选类型桩）。 */
   codingHost?: CodingHostDeps;
 }
 
@@ -245,8 +250,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       toolTimeoutOverrides: {
         say_voice: 250,
         video: 90,
-        screenshot_messages: 45,
-        dispatch_draw: 40,
+        dispatch: 40,
       },
       memeCooldownMs: () => Math.round(fishConfig().config.memeCooldownMinutes * 60_000),
       sendPacingSeconds: () => fishConfig().config.sendPacingSeconds,
@@ -339,6 +343,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       // dispatch_coding：与 /coding 共享宿主依赖、专家直发出站与收尾日志；宿主没传 codingHost 时派单执行期机械拒绝
       deliverCodingOutbound,
+      ...(deps.workerHost ? { workerHost: deps.workerHost } : {}),
+      ...(deps.ehGroups ? { ehGroups: deps.ehGroups } : {}),
       ...(deps.codingHost ? { codingHost: deps.codingHost } : {}),
       onCodingJobSettled: (event) => console.log(`[鱼缸] coding后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       modelCircuit,

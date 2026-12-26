@@ -30,7 +30,6 @@ import type { RecentChatMessage } from "../qq/debounce.ts";
 import type { splitBypass } from "../qq/bypass.ts";
 import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation } from "../memory/index.ts";
-import { parseMemoryCommand } from "../memory/index.ts";
 import type { DrawStage } from "../tools/draw/engine.ts";
 import type { DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import type { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
@@ -47,7 +46,7 @@ import {
   type LocalDrawCommandResult,
 } from "./draw.ts";
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
-import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
+import type { MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, runFriendPrivateCommand, isFriendPrivateSelfCommand, type AdminCommandDeps } from "./admin.ts";
 import {
   HELP_DEFAULT_COOLDOWN_SECONDS,
@@ -91,7 +90,9 @@ import { baseChatKey, isGroupChatKey, isMasterUserOn, isPrivateChatKey, platform
 import type { ChannelMessage } from "../channel/types.ts";
 import { prepareCommandMessage } from "./group-mention.ts";
 import { dispatchDownloadCommand, parseDownloadCommand, sharedDownloadInFlight, type DownloadHostDeps, type runDownloadCommand as defaultRunDownloadCommand } from "./download.ts";
-import { codingCommandAllowed, isCodingCommandText, parseCodingCommand, releaseCodingLock, replyCodingInFlight, runCodingCommand as defaultRunCodingCommand, sharedCodingInFlight, tryAcquireCodingLock, type CodingCommandDeps, type CodingHostDeps } from "./coding.ts";
+import { doCommandAllowed, parseDoCommand, runDoCommand, sharedWorkerInFlight } from "./worker.ts";
+import { releaseWorkerLock, tryAcquireWorkerLock } from "../worker/host.ts";
+import type { WorkerHostDeps } from "../worker/types.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
@@ -180,14 +181,14 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
-  /** 非主人可用 `/coding` 的 QQ 群号白名单（宿主注入 `.env GROUPS`；缺省空集 = 没有群可用，fail-closed）。 */
+  /** 可选：非主人可用 `/do` 的 QQ 群号白名单。 */
   codingGroups?: ReadonlySet<string>;
-  /** `/coding` 宿主依赖（热配置 / 会话存储 / 模型链 / 渲染 / 表情状态灯）；缺省不注入即不执行运行器。 */
-  coding?: CodingHostDeps;
-  /** `/coding` 单飞锁（缺省模块级）。 */
-  codingInFlight?: Set<string>;
-  /** 测试注入：替换默认 runCodingCommand。 */
-  runCodingCommand?: typeof defaultRunCodingCommand;
+  /** 可选：`/do` 宿主依赖。 */
+  workerHost?: WorkerHostDeps;
+  /** 可选：`/do` 单飞锁。 */
+  workerInFlight?: Set<string>;
+  /** 测试注入：占位兼容旧字段。 */
+  runCodingCommand?: unknown;
   download?: DownloadHostDeps; downloadInFlight?: Set<string>; runDownloadCommand?: typeof defaultRunDownloadCommand;
 }
 
@@ -293,7 +294,7 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     const isMetaCmd = isMetaCommand(msg.text);
     const isDrawCmd = isDrawCommandText(msg.text);
     const isAvscanCmd = isAvscanCommandText(msg.text, msg.quoted?.userId);
-    const isCodingCmd = isCodingCommandText(msg.text, msg.quoted?.userId, msg.mentionsBot);
+    const isCodingCmd = parseDoCommand(msg.text, msg.quoted?.userId, msg.mentions, msg.mentionsBot) !== null;
     const isEhCmd = isEhCommandText(msg.text, msg.quoted?.userId);
     const downloadCmd = parseDownloadCommand(msg.text, msg.quoted?.userId, msg.mentions, msg.mentionsBot);
     const watchCmd = parseWatchCommand(msg.text, msg.quoted?.userId);
@@ -404,27 +405,23 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       );
     }
 
-    // ②e /coding 闸前直通命令（主人任意会话、非主人仅 QQ 平台 GROUPS 白名单群）：命中且放行时在首个 await 前同步依次
-    //   scrub（命令原文与图片占位符不进云端）与原子抢占 chatKey 单飞锁；抢不到锁时取回执会话后回 coding_in_flight，
-    //   绝不碰在途会话历史；抢到则取回执会话直通 Coding 运行器。取会话本身也在锁的 try/finally 内（取会话失败同样释放），
-    //   只有抢到锁的那条才释放。微信群同 ID / 私聊非主人静默 null。
-    const codingCommand = parseCodingCommand(msg.text, msg.quoted?.userId, msg.mentionsBot);
-    if (codingCommand) {
-      if (!codingCommandAllowed(msg, deps.master, deps.codingGroups ?? EMPTY_GROUPS)) return null;
+    // ②e /do 一次性全能 Worker 闸前直通命令（取代旧 /coding，无多轮历史）
+    const doCommand = parseDoCommand(msg.text, msg.quoted?.userId, msg.mentions, msg.mentionsBot);
+    if (doCommand) {
+      if (!doCommandAllowed(msg, deps.master, deps.codingGroups ?? EMPTY_GROUPS)) return null;
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-      const inFlight = deps.codingInFlight ?? sharedCodingInFlight();
-      const locked = tryAcquireCodingLock(msg.chatKey, inFlight);
+      const inFlight = deps.workerInFlight ?? deps.workerHost?.inFlightLocks ?? sharedWorkerInFlight();
+      if (!tryAcquireWorkerLock(msg.chatKey, inFlight)) {
+        await deps.workerHost?.enqueueOutbox?.({ chatKey: msg.chatKey, kind: "text", text: "当前会话已有后台任务在运行，请稍后再试。", key: `do-busy:${msg.messageId ?? Date.now()}` });
+        return "busy";
+      }
       try {
-        const conv = await deps.conversationFor(msg.chatKey);
-        if (!locked) return replyCodingInFlight({ msg, conv, command: codingCommand, signal: deps.drawRemoteAbort().signal }, { getFish: () => fish, drainLoop: deps.drainLoop });
-        const host = deps.coding;
-        if (!host) return null;
-        return await (deps.runCodingCommand ?? defaultRunCodingCommand)(
-          { msg, conv, command: codingCommand, signal: deps.drawRemoteAbort().signal },
-          { ...host, getFish: () => fish, drainLoop: deps.drainLoop, master: deps.master },
+        return await runDoCommand(
+          { msg, command: doCommand, signal: deps.drawRemoteAbort().signal, lockAcquired: true, inFlight, isMaster },
+          { workerHost: deps.workerHost },
         );
       } finally {
-        if (locked) releaseCodingLock(msg.chatKey, inFlight);
+        releaseWorkerLock(msg.chatKey, inFlight);
       }
     }
 
@@ -575,14 +572,11 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       return items[0] ?? "[meta]";
     }
 
-    // ⑦ 主人 /记忆（审批调度见 memory.ts）、/关注（watch.ts）、管理命令与未知 /xxx（admin.ts）：统一经下方通用尾部入 outbox
+    // ⑦ 主人 /关注（watch.ts）、管理命令（/人格、/压缩、/new）与未知 /xxx（admin.ts）；/记忆 机械命令已移除（保留后台长期记忆内核）
     let text: string;
     let media: string | undefined;
     let opener: string | undefined;
-    const memoryCommand = parseMemoryCommand(msg.text);
-    if (memoryCommand) {
-      text = await runMemoryCommand(deps, msg, memoryCommand);
-    } else if (watchCmd !== null) {
+    if (watchCmd !== null) {
       text = await runWatchCommand(deps, conv, msg, watchCmd);
     } else {
       const admin = await runAdminCommand(deps, conv, msg);

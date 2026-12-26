@@ -200,7 +200,7 @@ image_gif_tag: [图片#{{n}} {{ref}} ·动图{{frames}}帧]
 image_gif_same_as_sent_tag: [图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图：「{{caption}}」]
 image_gif_same_as_sent_tag_plain: [图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图]
 image_gif_compressed_tag: [图片#{{n}} 压缩图 ·动图{{frames}}帧按时间顺序，同一张GIF]
-image_gif_collect_hint: 值得收就派dispatch_meme_ingest收它（refs填这条路径），不值得就不收
+image_gif_collect_hint: 值得收就派dispatch收它（task写清inbound路径），不值得就不收
 
 # 搭话的主动轮文案（2026-11-04 模型输入决策 §5.6；2026-11-06 开窗两态退役后唯一入口是
 # 自由活动群静默计时到点打开的 engage.freeBrowsePerHour 自主门——门开时提交「主动交流机会」轮）；
@@ -212,14 +212,12 @@ ctx_browse_active_header: [主动交流机会]
 ctx_browse_active_line: 当前没有新消息，轮到你主动活跃一下气氛。本次方向：{{topic}}（自主派单时不必先在群里预告，等结果回来再决定要不要发）。
 ctx_browse_actions_header: [可选动作]
 ctx_browse_action_1: 1. 直接开口：顺着本次方向或群里最近的话题抛个随感、开个话头，用 say_words / say_meme / say_voice 聊两句。
-ctx_browse_action_2: 2. 逛 B 站分享：派 dispatch_research 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。
-ctx_browse_action_3: 3. 冲浪搬新鲜事：派 dispatch_research 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。
-ctx_browse_action_4: 4. 翻旧账捞话头：用 recall_messages 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。
+ctx_browse_action_2: 2. 逛 B 站分享：派 dispatch 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。
+ctx_browse_action_3: 3. 冲浪搬新鲜事：派 dispatch 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。
+ctx_browse_action_4: 4. 翻旧账捞话头：派 dispatch 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。
 
 # 主人 / 指令的闸前机械回执（不进模型）
-bypass_placeholder: （一条画图指令：图片的细节发送者已单独指定，直接用 dispatch_draw 派一张就好）
-cmd_look_off: 已关看图。网关视觉服务恢复后用 /开看图 重新打开
-cmd_look_on: 已开看图
+bypass_placeholder: （一条画图指令：图片的细节发送者已单独指定，直接用 dispatch 派一张就好）
 cmd_compacted: 已压缩：{{tokens}} tokens 换成新页（原 {{entries}} 条/{{chars}} 字）
 cmd_compact_skip: 这个会话没什么可压的
 cmd_new_ok: 已开启全新的空白私聊会话，之前的对话已清空。
@@ -227,10 +225,9 @@ cmd_new_private_only: /new 仅支持在私聊中使用；群聊换页请用 /压
 # 主人经 config(action=restart) 重启后，宿主启动恢复（src/app/lifecycle.ts）按 restart.notice.json 向原会话发的固定确认；
 # 2026-12-16 随 restart 并入 config 从工具包 messages.json 迁入中心（停用包不再持有 tool-messages）
 restart_done: 重启完成，配置已生效。
-cmd_personas: 可用人格：{{list}}（用 /切换人格 <名> 切换）
 cmd_switched: 切换完成，当前人格：{{persona}}
 cmd_bad_persona: 没有这个人格：{{persona}}。{{list}}
-cmd_unknown: 不认识的指令：{{cmd}}。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan、/download
+cmd_unknown: 不认识的指令：{{cmd}}。可用：/help、/人格、/压缩、/new（仅私聊）、/do、/eh、/avscan、/download、/draw、/截图
 # /download 闸前机械命令回执（src/commands/download.ts 消费）
 cmd_download_usage: 用法：/download <磁力链接 | http(s) 直链 | 指令>（如查进度、列队列、移除 <GID>），或引用含磁力/直链/合集的消息回复 /download
 cmd_download_not_configured: /download 未配置 aria2 RPC（需同时设置 ARIA2_RPC_URL 与 ARIA2_RPC_SECRET）
@@ -326,9 +323,9 @@ round_look_image_hint: 图片：用 look 看图后，除非有人明确让你识
 round_video_attachment_hint: 视频：本轮含群视频附件 [视频 qqvideo:…]；若要接视频话题或对方要求看，先用 video 填 ref 查看关键画面与音轨转写，勿凭文件名脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面或字幕，也别说「看完啦」「看了眼」。
 round_video_link_hint: 视频：本轮含 B 站视频链接；若要接视频话题，先用 video 填 url 查看画面、弹幕与音轨转写，勿凭标题脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面、字幕或弹幕，也别说「看完啦」「看了眼」。
 round_video_commentary_hint: 视频：本轮有群友发了视频或 B 站链接并配了紧邻文字评论，两者属同一语境；若接话头必须先调 video 查看画面与音轨，群视频填 ref、B 站填 url，再结合实际内容与对方的话回应，勿脱离视频或凭标题脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面、字幕或弹幕，也别说「看完啦」「看了眼」。
-round_external_link_hint: 外链：本轮含非 B 站外部链接，video 不直接支持；想看页面内容再接话可按需派 dispatch_research 借助浏览器或沙盒查看，没看到内容绝不凭标题硬圆。
+round_external_link_hint: 外链：本轮含非 B 站外部链接，video 不直接支持；想看页面内容再接话可按需派 dispatch 借助浏览器或沙盒查看，没看到内容绝不凭标题硬圆。
 round_forward_attachment_hint: 合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。
-round_gif_collect_hint: 收图：本轮含宿主标注的直发 GIF 候选项；值得收藏时派 dispatch_meme_ingest 收录，refs 填标注里的 inbound 路径，不值得则无视。
+round_gif_collect_hint: 收图：本轮含宿主标注的直发 GIF 候选项；值得收藏时派 dispatch 收录并在 task 中写明 inbound 路径，不值得则无视。
 
 # 必答轮（@ / 私聊）零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
 # 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
@@ -392,5 +389,5 @@ cmd_avscan_result_time: ｜命中 {{time}}
 # 聊图极速测试模式开关回执与轮次尾注（src/commands/admin.ts 与 src/app/rounds.ts 消费）：
 cmd_chat_draw_on: 本会话已开启聊图测试模式（每次文字回复搭配一张 10 秒极速本地生图），再发 /chat-draw 可随时关闭。
 cmd_chat_draw_off: 本会话已关闭聊图测试模式，恢复普通聊天。
-chat_draw_group_hint: 聊图测试模式：本轮若用 say_words 发言且非潜水，顺手调一次 dispatch_draw 配一张当下状态或群友互动画面，可与 say_words 并行；无需预告「在画了」，守住群聊安全尺度。
-chat_draw_private_hint: 聊图测试模式：本轮回复时顺手调一次 dispatch_draw 配一张当下状态或与对方互动画面，尺度同私聊自由发挥，可与 say_words 并行；双人肢体互动优先写第三人称双人同框并明确双方性别与姿态，避免写成对镜头单人 POV；无需预告「在画了」，正常用 say_words 说话。
+chat_draw_group_hint: 聊图测试模式：本轮若用 say_words 发言且非潜水，顺手调一次 dispatch 配一张当下状态或群友互动画面，可与 say_words 并行；无需预告「在画了」，守住群聊安全尺度。
+chat_draw_private_hint: 聊图测试模式：本轮回复时顺手调一次 dispatch 配一张当下状态或与对方互动画面，尺度同私聊自由发挥，可与 say_words 并行；双人肢体互动优先写第三人称双人同框并明确双方性别与姿态，避免写成对镜头单人 POV；无需预告「在画了」，正常用 say_words 说话。

@@ -1,0 +1,237 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { resolveWorkerPolicy } from "../src/worker/policy.ts";
+import { createProductionWorkerToolset } from "../src/app/worker-wiring-tools.ts";
+import { createHarnessRemindStore, createRuntimeToolsetDeps } from "../src/app/worker-wiring-runtime.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
+import type { ToolPackageDeps } from "../src/tools/types.ts";
+import type { ExecuteWorkerTurnInput } from "../src/worker/types.ts";
+
+/** 最小主鱼工具包依赖桩：只给真实内核工厂构造期要读的字段，零网络。 */
+function stubToolPackage(over: Partial<ToolPackageDeps> = {}): ToolPackageDeps {
+  const prompts = loadPrompts(PROMPT_ROOT);
+  return {
+    prompts,
+    mediaRoot: "/tmp/m",
+    master: "10000",
+    sandboxClient: { exec: async () => ({ ok: true }) } as never,
+    ...over,
+  } as unknown as ToolPackageDeps;
+}
+
+/** 逐个执行全部工具，断言没有任何回执是 `<name>_unavailable` 占位 stub。 */
+async function assertNoPlaceholderStubs(toolset: ReturnType<typeof createProductionWorkerToolset>): Promise<void> {
+  for (const tool of toolset.tools) {
+    const result = await Promise.resolve(tool.execute({ action: "list", query: "x" } as never, { signal: new AbortController().signal } as never)).catch((e: unknown) => ({ isError: true, text: `thrown:${e instanceof Error ? e.message : String(e)}` }));
+    assert.notEqual(result.text, `${tool.name}_unavailable`, `${tool.name} still a placeholder stub`);
+    assert.doesNotMatch(result.text, /_unavailable$/, `${tool.name} placeholder stub`);
+  }
+}
+
+function makeInput(over: Partial<ExecuteWorkerTurnInput> = {}): ExecuteWorkerTurnInput {
+  return {
+    conversationId: "conv-prod-1",
+    chatKey: "qq:group:10001",
+    chatDir: "qq_group_10001",
+    kind: "group",
+    groupId: "10001",
+    senderId: "999",
+    isMaster: true,
+    deliveryMode: "inject",
+    task: "测试生产装配",
+    jobId: "job-prod-1",
+    drawScopeId: "draw-prod-1",
+    ...over,
+  };
+}
+
+test("createProductionWorkerToolset mounts full real toolset for master group when all services configured", async () => {
+  const policy = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "10001",
+    isMaster: true,
+    ehGroups: new Set(["10001"]),
+    aria2Configured: true,
+    drawEnabled: true,
+    remindAvailable: true,
+    screenshotAvailable: true,
+    recallAvailable: true,
+  })!;
+
+  const toolset = createProductionWorkerToolset({
+    input: makeInput(),
+    policy,
+    currentDate: "2026-12-26",
+    drawScopeId: "draw-prod-1",
+    signal: new AbortController().signal,
+    deps: {
+      mediaRoot: "/tmp/m",
+      sandboxClient: { exec: async () => ({ ok: true }) } as never,
+      toolPackage: stubToolPackage(),
+      browserBrowse: async ({ blockedUrl }) => ({ text: blockedUrl("https://e-hentai.org/") ? "blocked" : "browse-ok" }),
+      runDraw: async () => ({ status: "ok", summary: "drawn", verifiedUrls: [], mediaPaths: ["gen/a.png"], usage: [], steps: 1, durationMs: 1 }),
+      chatlogRoot: "/tmp/chatlog-none",
+      master: "10000",
+      remindStore: {
+        snapshot: async () => [],
+        commitAdd: async ({ item }) => `t-${item.at}`,
+        commitCancel: async () => true,
+      },
+      aria2: {
+        addMagnet: async () => ({ gid: "1234567890abcdef" }),
+        addUri: async () => ({ gid: "1234567890abcdef" }),
+        tellStatus: async () => ({}),
+        list: async () => ({ active: [], waiting: [], stopped: [] }),
+        remove: async () => "ok",
+      } as never,
+      renderQqScreenshot: async () => ({ absPath: "/tmp/a.png", mediaRef: "screenshots/a.png", messageCount: 1, truncated: false }),
+    },
+  });
+
+  const names = new Set(toolset.tools.map((t) => t.name));
+  assert.ok(names.size > 15, `expected full toolset, got ${names.size}: ${[...names].join(",")}`);
+  for (const expected of [
+    "read_guide",
+    "read", "write", "edit", "grep", "bash",
+    "search", "bili_search", "x_search", "slang_lookup",
+    "browser_browse",
+    "generate_image",
+    "eh_browse",
+    "magnet_download", "http_download",
+    "meme_search", "meme_list", "meme_add", "meme_update", "meme_remove", "meme_inbox_scan",
+    "recall_messages", "screenshot_messages", "remind",
+  ]) {
+    assert.ok(names.has(expected), `missing tool: ${expected}`);
+  }
+  // 真实内核装配：检索 / EH / 表情工具来自生产工厂（描述非空、schema 为 object），不是占位 stub
+  const search = toolset.tools.find((t) => t.name === "search")!;
+  assert.equal((search.parameters as { type?: string }).type, "object");
+  assert.ok(search.description.length > 0);
+  await assertNoPlaceholderStubs(toolset);
+});
+
+test("createProductionWorkerToolset fails closed when non-master or optional services unconfigured", () => {
+  const memberPolicy = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "10001",
+    isMaster: false,
+    ehGroups: new Set(),
+    aria2Configured: false,
+    drawEnabled: false,
+    gifAutoCollect: false,
+  })!;
+
+  const toolset = createProductionWorkerToolset({
+    input: makeInput({ isMaster: false }),
+    policy: memberPolicy,
+    currentDate: "2026-12-26",
+    drawScopeId: "draw-member-1",
+    signal: new AbortController().signal,
+    deps: {
+      mediaRoot: "/tmp/m",
+    },
+  });
+
+  const names = new Set(toolset.tools.map((t) => t.name));
+  assert.equal(names.has("read_guide"), true);
+  assert.equal(names.has("bash"), false, "no sandbox URL/client -> no sandbox tools");
+  assert.equal(names.has("browser_browse"), false, "no browser URL -> no browser_browse");
+  assert.equal(names.has("generate_image"), false, "drawEnabled=false -> no generate_image");
+  assert.equal(names.has("eh_browse"), false, "non-EH group non-master -> no eh_browse");
+  assert.equal(names.has("magnet_download"), false, "non-master -> no magnet_download");
+  assert.equal(names.has("http_download"), false, "non-master -> no http_download");
+  assert.equal(names.has("meme_remove"), false, "non-master -> no meme_remove");
+  assert.equal(names.has("meme_inbox_scan"), false, "non-master -> no meme_inbox_scan");
+});
+
+test("createProductionWorkerToolset: no toolPackage -> kernels stay unmounted (fail-closed), zero placeholder stubs", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "10001", isMaster: true, ehGroups: new Set(["10001"]), aria2Configured: true, drawEnabled: true })!;
+  const toolset = createProductionWorkerToolset({ input: makeInput(), policy, currentDate: "2026-12-26", drawScopeId: "d", signal: new AbortController().signal, deps: { mediaRoot: "/tmp/m" } });
+  const names = new Set(toolset.tools.map((t) => t.name));
+  for (const absent of ["search", "eh_browse", "meme_search", "browser_browse", "generate_image", "magnet_download", "remind"]) {
+    assert.equal(names.has(absent), false, `${absent} must not mount without its real kernel deps`);
+  }
+  assert.equal(names.has("recall_messages"), true);
+  assert.equal(names.has("screenshot_messages"), true);
+  await assertNoPlaceholderStubs(toolset);
+});
+
+type FakeItem = import("../src/tools/remind/task.ts").ReminderItem;
+
+test("remind 内核走 remindStore 真实快照 / 事务：add 写入、list 读回、cancel 取消", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "10001", isMaster: true, remindAvailable: true })!;
+  const items: FakeItem[] = [];
+  const toolset = createProductionWorkerToolset({
+    input: makeInput(),
+    policy,
+    currentDate: "2026-12-26",
+    drawScopeId: "d",
+    signal: new AbortController().signal,
+    deps: {
+      mediaRoot: "/tmp/m",
+      remindStore: {
+        snapshot: async () => items,
+        commitAdd: async ({ item }) => {
+          items.push({ ...item, id: "1" });
+          return "1";
+        },
+        commitCancel: async (id, now) => {
+          const it = items.find((i) => i.id === id && i.canceledAt === undefined);
+          if (!it) return false;
+          it.canceledAt = now;
+          return true;
+        },
+      },
+    },
+  });
+  const remind = toolset.tools.find((t) => t.name === "remind")!;
+  const ctx = { signal: new AbortController().signal } as never;
+  const added = await remind.execute({ action: "add", note: "喝水", offset_minutes: 30 } as never, ctx);
+  assert.equal(added.isError, undefined, added.text);
+  assert.equal(items.length, 1);
+  assert.match((await remind.execute({ action: "list" } as never, ctx)).text, /喝水/);
+  const canceled = await remind.execute({ action: "cancel", id: "1" } as never, ctx);
+  assert.equal(canceled.isError, undefined, canceled.text);
+  assert.ok(items[0]!.canceledAt !== undefined);
+  assert.equal((await remind.execute({ action: "cancel", id: "1" } as never, ctx)).isError, true);
+});
+
+test("createHarnessRemindStore：经 harness.snapshot / commit 写 RemindersDoc 并 tx.createTask", async () => {
+  const doc = { items: [] as FakeItem[] };
+  const created: unknown[] = [];
+  let commitCalls = 0;
+  const harness = {
+    snapshot: async () => doc,
+    commit: async (fn: (tx: unknown) => unknown) => {
+      commitCalls += 1;
+      await fn({ doc: async () => doc, createTask: async (_task: unknown, input: unknown) => (created.push(input), 7) });
+    },
+  } as never;
+  let convId = 0;
+  const store = createHarnessRemindStore({ harness, ctx: {} as never, conversationIdOf: async () => (++convId as never), task: {} as never });
+  assert.deepEqual(await store.snapshot(), []);
+  const payload = { note: "n", at: 1, repeat: "none" as const, by: "b" };
+  assert.equal(await store.commitAdd({ item: { ...payload, createdAt: 1 }, payload }), "7");
+  assert.equal(doc.items[0]!.id, "7");
+  assert.deepEqual(created, [payload]);
+  assert.equal(await store.commitCancel("7", 99), true);
+  assert.equal(doc.items[0]!.canceledAt, 99);
+  assert.equal(await store.commitCancel("nope", 99), false);
+  assert.equal(commitCalls, 3);
+});
+
+test("createRuntimeToolsetDeps：主鱼 toolDeps 缺席只给最小依赖；aria2 只从 env 同源解析，缺席内核不挂载", () => {
+  const mk = (getToolDeps: () => ToolPackageDeps | undefined, env: NodeJS.ProcessEnv) =>
+    createRuntimeToolsetDeps({ getToolDeps, harnessOf: () => undefined, ctx: {} as never, conversationIdOf: async () => 1 as never, renderQqScreenshot: undefined, env, agentsRoot: AGENTS_ROOT })(makeInput());
+  const bare = mk(() => undefined, {});
+  assert.equal(bare.toolPackage, undefined);
+  assert.equal(bare.aria2, undefined);
+  assert.equal(typeof bare.chatlogRoot, "string");
+  const withAria = mk(() => stubToolPackage(), { ARIA2_RPC_URL: "http://127.0.0.1:6800/jsonrpc", ARIA2_RPC_SECRET: "s3cr3t" });
+  assert.ok(withAria.aria2, "aria2 client resolved from env");
+  assert.equal(withAria.aria2Secret, "s3cr3t");
+  assert.equal(withAria.browserBrowse, undefined, "browser model/client absent -> browser kernel not mounted");
+  assert.equal(withAria.runDraw, undefined, "deliverOutbound absent -> draw kernel not mounted");
+  assert.equal(withAria.remindStore, undefined, "harness absent -> remind store not mounted");
+});

@@ -42,6 +42,7 @@ import type { SubagentModelRef } from "../subagents/types.ts";
 export function skipsSeenLinkHarvest(name: string): boolean {
   return (
     (BASE_SANDBOX_TOOL_NAMES as readonly string[]).includes(name) ||
+    name === "dispatch" ||
     name.startsWith("dispatch_") ||
     name === "browser" ||
     name === "eh_browse" ||
@@ -217,6 +218,8 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
     // dispatch_coding（2026-12-22 主鱼瘦身）：与 /coding 共享宿主依赖、专家直发出站与看门狗宽限；缺省不注入即执行期机械拒绝
     ...(options.onCodingJobSettled ? { onCodingJobSettled: options.onCodingJobSettled } : {}),
+    ...(options.workerHost ? { workerHost: options.workerHost } : {}),
+    ...(options.ehGroups ? { ehGroups: options.ehGroups } : {}),
     ...(options.codingHost ? { codingHost: options.codingHost } : {}),
     ...(options.deliverCodingOutbound ? { deliverCodingOutbound: options.deliverCodingOutbound } : {}),
     ...(options.codingLockGraceMs !== undefined ? { codingLockGraceMs: options.codingLockGraceMs } : {}),

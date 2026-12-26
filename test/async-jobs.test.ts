@@ -85,7 +85,7 @@ const { MEMORY_SUBAGENT_RESULT_KIND, stripHostRecallTail, renderMemoryTranscript
 const { neutralizeSpoofedHostTags, detectPromptInjection } = await import("../src/channel/prompt-guard.ts");
 const { SUBAGENT_RESULT_OPEN_TAG } = await import("../src/external/sanitize.ts");
 const { isTriggeredByMaster } = await import("../src/tools/fs-shared.ts");
-const { createJobControlTool } = await import("../src/tools/job_control/tool.ts");
+const { createDispatchTool } = await import("../src/tools/dispatch/tool.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
@@ -228,29 +228,29 @@ test("并发槽：同群同 kind 报 slot_busy、单群超 3 个报 group_busy�
   assert.equal(h.submitted.length, 0);
 });
 
-test("job_control：按 chatKey 严格隔离——跨群 cancel 返回 not_found，本群 list/cancel 生效并中止信号", async () => {
+test("dispatch(list/cancel)：按 chatKey 严格隔离——跨群 cancel 返回未找到，本群 list/cancel 生效并中止信号", async () => {
   const h = makeHarness();
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
-  const manifest = manifests.get("job_control");
-  assert.ok(manifest, "job_control 四件套必须能被 manifest 解析");
+  const manifest = manifests.get("dispatch");
+  assert.ok(manifest, "dispatch 工具包必须能被 manifest 解析");
   const chatKeyOf = (conversationId: string) => ({ c1: "qq:group:1", c2: "qq:group:2" } as Record<string, string>)[conversationId];
-  const tool = createJobControlTool(manifest, { prompts, asyncJobs: h.coordinator, chatKeyOf } as unknown as ToolPackageDeps);
-  assert.ok(tool, "宿主给了 asyncJobs 就必须注册 job_control");
-  assert.equal(createJobControlTool(manifest, { prompts } as unknown as ToolPackageDeps), undefined, "无 asyncJobs 不注册");
+  const tool = createDispatchTool(manifest, { prompts, asyncJobs: h.coordinator, asyncJobCoordinator: h.coordinator, chatKeyOf } as unknown as ToolPackageDeps);
+  assert.ok(tool, "宿主给了 asyncJobCoordinator 就必须注册 dispatch");
+  assert.equal(createDispatchTool(manifest, { prompts } as unknown as ToolPackageDeps), undefined, "无 asyncJobCoordinator 不注册");
   const job = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "research", brief: "本群任务" });
 
   const textOf = (result: { output: { type: string; text?: string }[] }) => result.output.map((block) => block.text ?? "").join("\n");
-  const api = (conversationId: string) => ({ conversationId }) as never;
+  const api = (conversationId: string) => ({ conversationId, snapshot: async () => ({ run: { inputs: [] } }) }) as never;
   const cross = textOf((await tool.execute({ action: "cancel", jobId: job.jobId }, api("c2"), undefined as never)) as never);
-  assert.match(cross, /没有这个在途任务|not_found/, "他群 cancel 必须按 job_not_found 回执");
+  assert.match(cross, /未找到|not_found/, "他群 cancel 必须按未找到回执");
   assert.equal(job.signal.aborted, false, "他群不得中止本群任务");
   const listed = textOf((await tool.execute({ action: "list" }, api("c2"), undefined as never)) as never);
   assert.ok(!listed.includes(job.jobId), "他群 list 不得看到本群任务");
   const mine = textOf((await tool.execute({ action: "list" }, api("c1"), undefined as never)) as never);
   assert.ok(mine.includes(job.jobId) && mine.includes("本群任务"));
   const ok = textOf((await tool.execute({ action: "cancel", jobId: job.jobId }, api("c1"), undefined as never)) as never);
-  assert.match(ok, new RegExp(`已取消.*${job.jobId}|${job.jobId}.*已取消`), "本群 cancel 成功");
+  assert.match(ok, new RegExp(`取消.*${job.jobId}|${job.jobId}.*取消`), "本群 cancel 成功");
   assert.equal(job.signal.aborted, true);
   assert.equal(h.coordinator.cancel("qq:group:1", "no-such"), false);
   // cancel 只置取消标记并中止信号：后台协程仍在收尾（可能还在写库 / 发请求），并发槽必须保留到它真正 settle，
@@ -466,7 +466,7 @@ test("回注帧透传 outcome.filePaths：成功帧尾部附宿主文件清单�
   const failed = renderSubagentResultFrame({ status: "failed", brief: "任务 B", summary: "出错了", filePaths: ["sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
   assert.equal(failed.includes("sandbox/1700000000000-abcdef-pack.zip"), false, "失败帧不附文件清单");
   const draw = renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "流萤上树", summary: "gen/a.png", filePaths: ["sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
-  assert.equal(draw.includes("sandbox/1700000000000-abcdef-pack.zip"), false, "自主画图帧不附文件清单");
+  assert.equal(draw.includes("sandbox/1700000000000-abcdef-pack.zip"), true, "组合任务画图帧亦保留文件清单提示（F-f6d7e3c05eb4）");
   const plain = renderSubagentResultFrame({ status: "ok", brief: "任务 C", summary, filePaths: [] }, prompts.messages);
   assert.equal(plain.includes("pack.zip"), false, "没有文件时不附提示");
   assert.throws(
