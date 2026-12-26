@@ -49,13 +49,9 @@ import { createDrawTool } from "./draw/tool.ts";
 import { createEditTool } from "./edit/tool.ts";
 import { createQwenDrawTool } from "./qwen_draw/tool.ts";
 import { createDrawRemoteTool } from "./draw_remote/tool.ts";
-import { createDispatchCodingTool } from "./dispatch_coding/tool.ts";
-import { createDispatchDrawTool } from "./dispatch_draw/tool.ts";
-import { createDispatchMemeIngestTool } from "./dispatch_meme_ingest/tool.ts";
-import { createDispatchResearchTool } from "./dispatch_research/tool.ts";
+import { createDispatchTool } from "./dispatch/tool.ts";
 import { createEhBrowseTool } from "./eh_browse/tool.ts";
 import { createGrepTool } from "./grep/tool.ts";
-import { createJobControlTool } from "./job_control/tool.ts";
 import { createLookTool } from "./look/tool.ts";
 import { createMemeTool } from "./meme/tool.ts";
 import { createMemeAddTool } from "./meme_add/tool.ts";
@@ -84,16 +80,12 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   bili_search: createBiliSearchTool,
   browser: createBrowserTool,
   config: createConfigTool,
+  dispatch: createDispatchTool,
   draw: createDrawTool,
   draw_remote: createDrawRemoteTool,
-  dispatch_coding: createDispatchCodingTool,
-  dispatch_draw: createDispatchDrawTool,
-  dispatch_meme_ingest: createDispatchMemeIngestTool,
-  dispatch_research: createDispatchResearchTool,
   eh_browse: createEhBrowseTool,
   edit: createEditTool,
   grep: createGrepTool,
-  job_control: createJobControlTool,
   look: createLookTool,
   meme: createMemeTool,
   meme_add: createMemeAddTool,
@@ -141,11 +133,12 @@ export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "eh_browse",
   "meme", "meme_import", "meme_add",
   "read", "write", "edit", "grep", "bash",
+  "remind", "screenshot_messages", "recall_messages",
 ]);
 
-/** 异步派单入口（极薄四件套壳，转调 src/subagents/<name>/dispatch-tool.ts）：唯一能看到子代理视图文案的主鱼工具（EH 派单并入 dispatch_research 的 mode: "eh" 分支）。 */
+/** 异步派单入口：唯一统一派单工具 dispatch。 */
 export const SUBAGENT_DISPATCH_TOOL_PACKAGES: ReadonlySet<string> = new Set([
-  "dispatch_coding", "dispatch_draw", "dispatch_research", "dispatch_meme_ingest",
+  "dispatch",
 ]);
 
 /** loader 的产出：已启用工具的注册对象与 manifest（同序，按工具名排序）。 */

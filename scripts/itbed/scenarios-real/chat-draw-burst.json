@@ -12,7 +12,7 @@
   },
   "toolPolicy": {
     "default": "mock",
-    "real": ["say_words", "say_media", "say_meme", "react", "dispatch_draw"]
+    "real": ["say_words", "say_media", "say_meme", "react", "dispatch"]
   },
   "steps": [
     {
@@ -62,8 +62,8 @@
     },
     {
       "kind": "tool",
-      "desc": "真实 dispatch_draw 调用",
-      "match": { "fields": { "tool": "dispatch_draw", "mode": "real", "ok": true } }
+      "desc": "真实 dispatch 调用",
+      "match": { "fields": { "tool": "dispatch", "mode": "real", "ok": true } }
     },
     {
       "kind": "outbound",

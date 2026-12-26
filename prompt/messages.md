@@ -218,8 +218,6 @@ ctx_browse_action_4: 4. 翻旧账捞话头：用 recall_messages 翻翻群里早
 
 # 主人 / 指令的闸前机械回执（不进模型）
 bypass_placeholder: （一条画图指令：图片的细节发送者已单独指定，直接用 dispatch_draw 派一张就好）
-cmd_look_off: 已关看图。网关视觉服务恢复后用 /开看图 重新打开
-cmd_look_on: 已开看图
 cmd_compacted: 已压缩：{{tokens}} tokens 换成新页（原 {{entries}} 条/{{chars}} 字）
 cmd_compact_skip: 这个会话没什么可压的
 cmd_new_ok: 已开启全新的空白私聊会话，之前的对话已清空。
@@ -227,7 +225,6 @@ cmd_new_private_only: /new 仅支持在私聊中使用；群聊换页请用 /压
 # 主人经 config(action=restart) 重启后，宿主启动恢复（src/app/lifecycle.ts）按 restart.notice.json 向原会话发的固定确认；
 # 2026-12-16 随 restart 并入 config 从工具包 messages.json 迁入中心（停用包不再持有 tool-messages）
 restart_done: 重启完成，配置已生效。
-cmd_personas: 可用人格：{{list}}（用 /切换人格 <名> 切换）
 cmd_switched: 切换完成，当前人格：{{persona}}
 cmd_bad_persona: 没有这个人格：{{persona}}。{{list}}
 cmd_unknown: 不认识的指令：{{cmd}}。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan、/download

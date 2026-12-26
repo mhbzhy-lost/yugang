@@ -96,6 +96,7 @@ function argText(args: unknown, ...keys: string[]): string {
 export function mockToolResult(name: string, args: unknown, seq: number): string {
   const job = `mock-job-${seq}`;
   switch (name) {
+    case "dispatch":
     case "dispatch_research":
       return `已交给调研代理后台查资料（${argText(args, "query", "question", "topic") || "mock"}），查完会把结论带回群里；异步任务 ${job} 已受理，稍后完成后会回注结果。[离线回放 mock]`;
     case "dispatch_draw":
