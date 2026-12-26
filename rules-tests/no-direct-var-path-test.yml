@@ -4,5 +4,7 @@ valid:
   - 'const p = join(DATA_HOME, "logs");'
 invalid:
   - 'const p = join(ROOT, "var");'
+  - 'const p = join(ROOT, "var", "fish.db");'
   - 'const p = resolve(".", "var");'
   - 'const p = "../var/fish.db";'
+  - 'const p = "./var/fish.db";'

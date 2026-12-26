@@ -198,7 +198,7 @@ function checkCompose(repoRoot: string, spec: ArchitectureSpec): Violation[] {
   return violations;
 }
 
-const REL_IMPORT_RE = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']|import\s*\(\s*["'](\.[^"']+)["']\s*\)/g;
+const REL_IMPORT_CLEAN_RE = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?(?=\s)|import\s*\(/g;
 
 function layerIndexOf(relFile: string, order: readonly string[]): number {
   for (let i = 0; i < order.length; i += 1) {
@@ -223,42 +223,40 @@ function checkLayersAndCycles(repoRoot: string, spec: ArchitectureSpec): Violati
     if (srcLayer < 0 && !inCycleScope) continue;
 
     const abs = join(repoRoot, rel);
-    const clean = stripJsCommentsAndStrings(readFileSync(abs, "utf8"));
-    const deps: string[] = [];
-    // Use raw source for import specifiers since lexer strips string contents
     const raw = readFileSync(abs, "utf8");
-    const rawLines = raw.split("\n");
-    const cleanLines = clean.split("\n");
-    for (let li = 0; li < rawLines.length; li += 1) {
-      const rl = rawLines[li]!;
-      const cl = cleanLines[li] ?? "";
-      if (!/\b(?:import|export)\b/.test(cl)) continue;
-      REL_IMPORT_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = REL_IMPORT_RE.exec(rl)) !== null) {
-        const specPath = m[1] ?? m[2] ?? "";
-        if (!specPath) continue;
-        let resolved = normRel(relative(repoRoot, normalize(resolve(dirname(abs), specPath))));
-        if (!existsSync(join(repoRoot, resolved)) && existsSync(join(repoRoot, `${resolved}.ts`))) {
-          resolved = `${resolved}.ts`;
-        }
-        const dstLayer = layerIndexOf(resolved, order);
-        if (srcLayer >= 0 && dstLayer >= 0 && dstLayer > srcLayer) {
-          violations.push({
-            severity: "L0",
-            slotId: "02-arch-contracts",
-            rule: "layer-order",
-            file: rel,
-            line: li + 1,
-            message: `layer violation: ${order[srcLayer]} must not import ${order[dstLayer]} (${resolved})`,
-            fixHint: "invert dependency or move shared type to lower layer",
-          });
-        }
-        if (inCycleScope && existsSync(join(repoRoot, resolved))) {
-          deps.push(resolved);
-        }
+    const clean = stripJsCommentsAndStrings(raw);
+    const deps: string[] = [];
+    // Match import/export keywords on comment-stripped text, then read the literal specifier at the exact same offset in raw
+    const importStmtRe = /\b(?:import|export)\b[^;\n]*(?:\n[^;\n]*){0,12}?;/g;
+    importStmtRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = importStmtRe.exec(clean)) !== null) {
+      const rawSlice = raw.slice(m.index, m.index + m[0].length);
+      const specMatch = rawSlice.match(/(?:\bfrom\s+|import\s*\(\s*|^\s*import\s+)["'](\.[^"']+)["']/);
+      const specPath = specMatch ? specMatch[1]! : "";
+      if (!specPath) continue;
+      const lineNum = clean.slice(0, m.index).split("\n").length;
+      let resolved = normRel(relative(repoRoot, normalize(resolve(dirname(abs), specPath))));
+      if (!existsSync(join(repoRoot, resolved)) && existsSync(join(repoRoot, `${resolved}.ts`))) {
+        resolved = `${resolved}.ts`;
+      }
+      const dstLayer = layerIndexOf(resolved, order);
+      if (srcLayer >= 0 && dstLayer >= 0 && dstLayer > srcLayer) {
+        violations.push({
+          severity: "L0",
+          slotId: "02-arch-contracts",
+          rule: "layer-order",
+          file: rel,
+          line: lineNum,
+          message: `layer violation: ${order[srcLayer]} must not import ${order[dstLayer]} (${resolved})`,
+          fixHint: "invert dependency or move shared type to lower layer",
+        });
+      }
+      if (inCycleScope && existsSync(join(repoRoot, resolved))) {
+        deps.push(resolved);
       }
     }
+    void REL_IMPORT_CLEAN_RE;
     if (inCycleScope) graph.set(rel, deps);
   }
 
@@ -342,9 +340,9 @@ function checkEnvSync(repoRoot: string, spec: ArchitectureSpec): Violation[] {
   walkTsFiles(repoRoot, join(repoRoot, spec.env_sync.scan_dir), files);
   const reported = new Set<string>();
   for (const rel of files.sort()) {
-    const lines = readFileSync(join(repoRoot, rel), "utf8").split("\n");
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i]!;
+    const cleanLines = stripJsCommentsAndStrings(readFileSync(join(repoRoot, rel), "utf8")).split("\n");
+    for (let i = 0; i < cleanLines.length; i += 1) {
+      const line = cleanLines[i]!;
       envRe.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = envRe.exec(line)) !== null) {

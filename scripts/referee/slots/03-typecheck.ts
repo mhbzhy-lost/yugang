@@ -12,7 +12,12 @@ function findTscBin(repoRoot: string): string {
   return existsSync(local) ? local : "tsc";
 }
 
-function runTsc(repoRoot: string, projectPath: string): { ok: boolean; output: string; errorCount: number } {
+function runTsc(repoRoot: string, projectPath: string): {
+  ok: boolean;
+  output: string;
+  errorCount: number;
+  configOrCrashError: boolean;
+} {
   const tsc = findTscBin(repoRoot);
   try {
     const out = execFileSync(tsc, ["--noEmit", "-p", projectPath], {
@@ -21,12 +26,14 @@ function runTsc(repoRoot: string, projectPath: string): { ok: boolean; output: s
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    return { ok: true, output: out, errorCount: 0 };
+    return { ok: true, output: out, errorCount: 0, configOrCrashError: false };
   } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
+    const e = err as { status?: number | null; stdout?: string; stderr?: string; message?: string; code?: string };
     const output = `${e.stdout ?? ""}\n${e.stderr ?? ""}`.trim() || e.message || "tsc failed";
     const errorCount = (output.match(/error TS\d+:/g) ?? []).length;
-    return { ok: false, output, errorCount };
+    const hasConfigError = /error TS(?:50\d\d|18003):/.test(output);
+    const crashed = e.status === null || e.code === "ENOENT" || errorCount === 0 || hasConfigError;
+    return { ok: false, output, errorCount, configOrCrashError: crashed };
   }
 }
 
@@ -94,7 +101,8 @@ export const slotTypecheckRatchet: SlotRunner = {
     const started = performance.now();
     const harnessDir = join(ctx.repoRoot, ".harness");
     mkdirSync(harnessDir, { recursive: true });
-    const ratchetPath = join(harnessDir, "tsconfig.ratchet.json");
+    const uniqueSuffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+    const ratchetPath = join(harnessDir, `tsconfig.ratchet.${uniqueSuffix}.json`);
     const cfg = {
       compilerOptions: {
         noEmit: true,
@@ -111,6 +119,30 @@ export const slotTypecheckRatchet: SlotRunner = {
     writeFileSync(ratchetPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     try {
       const res = runTsc(ctx.repoRoot, ratchetPath);
+      if (res.configOrCrashError) {
+        const rawLogPath = writeRawLog(ctx.logDir, "03-typecheck-ratchet", res.output);
+        return {
+          slotId: "03-typecheck-ratchet",
+          ok: false,
+          durationMs: Math.round(performance.now() - started),
+          targetsPassed: 0,
+          targetsTotal: 1,
+          skippedCount: 0,
+          violations: [
+            {
+              severity: "L0",
+              slotId: "03-typecheck-ratchet",
+              rule: "tsc-ratchet-error",
+              file: "spec/architecture.json",
+              line: 1,
+              message: res.output.split("\n")[0] ?? "tsc ratchet crashed or failed with config error",
+              fixHint: `inspect ${rawLogPath}`,
+            },
+          ],
+          failures: [],
+          rawLogPath,
+        };
+      }
       const baseline = ctx.spec.typecheck.full_strict_error_baseline;
       if (res.errorCount <= baseline) {
         return {

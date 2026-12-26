@@ -45,17 +45,31 @@ export const slotPrompts: SlotRunner = {
   async run(ctx: SlotContext): Promise<SlotResult> {
     const started = performance.now();
     const promptRoot = join(ctx.repoRoot, "prompt");
+    const agentsRoot = join(ctx.repoRoot, "agents");
     // Dynamic runtime URL import keeps the legacy non-strict src/app/boot.ts closure
     // out of root tsconfig.json strict checking while still running in-process.
     const [policyMod, promptMod, toolsMod, remindMod, inspectMod] = await Promise.all([
       importRepoModule<{ DEFAULT_LIMITS: Record<string, unknown> }>(ctx.repoRoot, "src/egress/policy.ts"),
-      importRepoModule<{ loadPrompts: (root: string) => unknown }>(ctx.repoRoot, "src/prompt/index.ts"),
-      importRepoModule<{ loadToolSurface: (deps: unknown) => Promise<{ manifests: readonly { name: string; deferred?: boolean }[] }> }>(ctx.repoRoot, "src/tools/index.ts"),
+      importRepoModule<{
+        loadPrompts: (root: string, agentsRoot?: string) => unknown;
+        auditPrompts: (root: string) => unknown[];
+        auditAgents: (root: string) => unknown[];
+      }>(ctx.repoRoot, "src/prompt/index.ts"),
+      importRepoModule<{
+        loadToolSurface: (deps: unknown) => Promise<{
+          tools: readonly { name: string; deferred?: boolean }[];
+          manifests: readonly { name: string }[];
+        }>;
+      }>(ctx.repoRoot, "src/tools/index.ts"),
       importRepoModule<{ makeReminderTask: (deps: unknown) => unknown }>(ctx.repoRoot, "src/tools/remind/task.ts"),
-      importRepoModule<{ inspectPromptMatrix: (opts: { promptRoot: string }) => Promise<PromptMatrixSummaryRow[]> }>(ctx.repoRoot, "src/fish/prompt-inspect.ts"),
+      importRepoModule<{
+        inspectPromptMatrix: (opts: { promptRoot: string; allPersonas?: boolean }) => Promise<PromptMatrixSummaryRow[]>;
+      }>(ctx.repoRoot, "src/fish/prompt-inspect.ts"),
     ]);
 
-    const prompts = promptMod.loadPrompts(promptRoot);
+    const prompts = promptMod.loadPrompts(promptRoot, agentsRoot);
+    promptMod.auditPrompts(promptRoot);
+    promptMod.auditAgents(agentsRoot);
     const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ref-prompts-"));
     try {
       const surface = await toolsMod.loadToolSurface({
@@ -73,21 +87,21 @@ export const slotPrompts: SlotRunner = {
         },
       });
       const violations: Violation[] = [];
-      for (const m of surface.manifests) {
-        if (m.deferred === true) {
+      for (const tool of surface.tools) {
+        if (tool.deferred === true) {
           violations.push({
             severity: "L0",
             slotId: "04-prompts",
             rule: "tool-deferred",
-            file: `src/tools/${m.name}`,
+            file: `src/tools/${tool.name}`,
             line: 1,
-            message: `tool ${m.name} must be eager (deferred: true is forbidden)`,
-            fixHint: "remove deferred flag from tool manifest",
+            message: `tool ${tool.name} must be eager (deferred: true is forbidden)`,
+            fixHint: "remove deferred flag from tool definition",
           });
         }
       }
 
-      const matrix = await inspectMod.inspectPromptMatrix({ promptRoot });
+      const matrix = await inspectMod.inspectPromptMatrix({ promptRoot, allPersonas: true });
       violations.push(...evaluatePromptMatrixRows(matrix));
 
       const ok = !violations.some((v) => v.severity === "L0");

@@ -1,5 +1,27 @@
 id: no-child-process-in-tools
 snapshots:
+  "const cp = await import(\"node:child_process\");":
+    labels:
+    - source: import("node:child_process")
+      style: primary
+      start: 17
+      end: 45
+  "const cp2 = process.getBuiltinModule(\"node:child_process\");":
+    labels:
+    - source: process.getBuiltinModule("node:child_process")
+      style: primary
+      start: 12
+      end: 58
+  "export { execSync } from \"node:child_process\";":
+    labels:
+    - source: export { execSync } from "node:child_process";
+      style: primary
+      start: 0
+      end: 46
+    - source: "\"node:child_process\""
+      style: secondary
+      start: 25
+      end: 45
   "import { execFileSync } from \"node:child_process\";":
     labels:
     - source: import { execFileSync } from "node:child_process";

@@ -38,18 +38,24 @@ export function parseNodeTestTap(opts: {
   const lines = opts.stdout.split("\n");
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    const m = line.match(/^not ok \d+ - (.+)$/);
+    const m = line.match(/^\s*not ok \d+ - (.+)$/);
     if (!m) continue;
     const name = m[1]!.trim();
     let firstErrorLine = "test failed";
-    for (let j = i + 1; j < Math.min(lines.length, i + 25); j += 1) {
+    for (let j = i + 1; j < Math.min(lines.length, i + 30); j += 1) {
       const sub = lines[j]!.trim();
       const errMatch = sub.match(/^error:\s*(.+)$/);
       if (errMatch) {
-        firstErrorLine = errMatch[1]!.replace(/^'|'$/g, "").trim();
+        const val = errMatch[1]!.trim();
+        if (val === "|-" || val === "|") {
+          const nextLine = (lines[j + 1] ?? "").trim();
+          firstErrorLine = nextLine || "test failed";
+        } else {
+          firstErrorLine = val.replace(/^'|'$/g, "").trim();
+        }
         break;
       }
-      if (/^(?:ok|not ok) \d+ - /.test(sub)) break;
+      if (/^\s*(?:ok|not ok) \d+ - /.test(lines[j]!)) break;
     }
     failures.push({ name, firstErrorLine });
   }
@@ -186,6 +192,28 @@ export const slotTestFast: SlotRunner = {
     // Avoid recursive self-invocation: test/referee-cli-e2e.test.ts spawns verify-fast.ts.
     // It is still executed by `npm test` and `06-full-gate` (with YUGANG_REFEREE_INNER_TEST=1).
     targets = targets.filter((t) => t !== "test/referee-cli-e2e.test.ts");
+    if (targets.length === 0) {
+      return {
+        slotId: "05-test-fast",
+        ok: false,
+        durationMs: Math.round(performance.now() - started),
+        targetsPassed: 0,
+        targetsTotal: 0,
+        skippedCount: 0,
+        violations: [
+          {
+            severity: "L0",
+            slotId: "05-test-fast",
+            rule: "zero-targets",
+            file: "test/",
+            line: 1,
+            message: "no fast test targets selected after filtering",
+            fixHint: "ensure fast_test_core_contracts includes at least one valid test file",
+          },
+        ],
+        failures: [],
+      };
+    }
     const childEnv: NodeJS.ProcessEnv = { ...ctx.env, YUGANG_REFEREE_INNER_TEST: "1" };
     // Node's test runner sets NODE_TEST_CONTEXT for child processes; strip it so nested TAP stays on stdout.
     delete childEnv.NODE_TEST_CONTEXT;

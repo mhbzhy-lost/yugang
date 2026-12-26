@@ -85,9 +85,13 @@ test("slotArchContracts 逐项检出 AGENTS 超限/死链、compose 违规、越
       ].join("\n"),
     );
     writeFileRel(dir, ".env.example", "# KNOWN_VAR=1\n");
-    writeFileRel(dir, "src/lib/a.ts", 'import { b } from "../channel/b.ts";\nimport { c } from "./c.ts";\nexport const a = b + c;\n');
+    writeFileRel(
+      dir,
+      "src/lib/a.ts",
+      'import {\n  b,\n} from "../channel/b.ts";\nimport { c } from "./c.ts";\nexport const a = b + c;\n',
+    );
     writeFileRel(dir, "src/lib/c.ts", 'import { a } from "./a.ts";\nexport const c = a;\n');
-    writeFileRel(dir, "src/channel/b.ts", "export const b = process.env.BRAND_NEW_SECRET ?? '';\n");
+    writeFileRel(dir, "src/channel/b.ts", "// process.env.COMMENTED_ONLY\nexport const b = process.env.BRAND_NEW_SECRET ?? '';\n");
     const longSrc = Array.from({ length: 605 }, (_, i) => `export const v${i} = ${i};`).join("\n");
     writeFileRel(dir, "src/big.ts", `${longSrc}\n`);
 

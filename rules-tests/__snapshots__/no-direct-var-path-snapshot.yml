@@ -6,12 +6,24 @@ snapshots:
       style: primary
       start: 10
       end: 26
+  const p = "./var/fish.db";:
+    labels:
+    - source: "\"./var/fish.db\""
+      style: primary
+      start: 10
+      end: 25
   "const p = join(ROOT, \"var\");":
     labels:
     - source: join(ROOT, "var")
       style: primary
       start: 10
       end: 27
+  "const p = join(ROOT, \"var\", \"fish.db\");":
+    labels:
+    - source: join(ROOT, "var", "fish.db")
+      style: primary
+      start: 10
+      end: 38
   "const p = resolve(\".\", \"var\");":
     labels:
     - source: resolve(".", "var")

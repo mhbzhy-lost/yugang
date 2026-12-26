@@ -4,3 +4,6 @@ valid:
 invalid:
   - 'import { execFileSync } from "node:child_process";'
   - 'import { spawn } from "child_process";'
+  - 'const cp = await import("node:child_process");'
+  - 'export { execSync } from "node:child_process";'
+  - 'const cp2 = process.getBuiltinModule("node:child_process");'
