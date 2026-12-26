@@ -77,7 +77,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "asr",
   "screenshot",
   "coding",
-  "chatDraw",
+  "chatDraw", "download",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */

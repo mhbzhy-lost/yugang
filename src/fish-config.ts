@@ -13,8 +13,8 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "./lib/fs.ts";
 import { checkNewsTopics, NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig } from "./news-config.ts";
-export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig };
-
+import { checkDownloadConfigBlock, DEFAULT_DOWNLOAD_CONFIG, type DownloadConfig } from "./fish-config-download.ts";
+export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig, DEFAULT_DOWNLOAD_CONFIG, type DownloadConfig };
 import { FISH_CONFIG_PATH } from "./paths.ts";
 import { baseChatKey, parseChatAddress } from "./channel/address.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
@@ -496,6 +496,8 @@ export interface FishConfig {
   coding: CodingConfig;
   /** 聊图极速模式热配置：按 baseChatKey 开关，缺省 []（全关）。 */
   chatDraw: ChatDrawConfig;
+  /** 下载子代理热配置：可配置下载目录（dir）。 */
+  download: DownloadConfig;
   /** 隔离浏览器子代理总开关（2026-12-08 新增，热生效）：缺省 false；true 时允许 browser 工具调度 sidecar。 */
   browserEnabled: boolean;
   /** 浏览器子代理单次调用最大动作步数（1–30 的整数，缺省 12，热生效）。 */
@@ -1567,14 +1569,11 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
-  // asr：enabled 同时管控 QQ 入站语音与视频音轨转写（video.audioEnabled 为视频侧独立开关），热生效
   { name: "asr", effect: "hot", check: checkAsrBlock },
-  // screenshot：QQ 消息截图（/截图 与 screenshot_messages）总开关、单张条数、同群冷却与缺省主题，热生效
   { name: "screenshot", effect: "hot", check: checkScreenshotBlock },
-  // coding：/coding 直通助手总开关、非主人冷却、闲置自动开新帖与卡片缺省主题，热生效
   { name: "coding", effect: "hot", check: checkCodingBlock },
-  // chatDraw：聊图极速模式按会话开关，热生效
   { name: "chatDraw", effect: "hot", check: checkChatDrawBlock },
+  { name: "download", effect: "hot", check: checkDownloadConfigBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
   { name: "browserMaxSteps", effect: "hot", check: integerCheck("browserMaxSteps", 1, 30) },
   { name: "browserMaxPerRound", effect: "hot", check: integerCheck("browserMaxPerRound", 1, 5) },
@@ -1650,7 +1649,7 @@ const DEFAULTS: FishConfig = {
   asr: ASR_DEFAULTS,
   screenshot: SCREENSHOT_DEFAULTS,
   coding: DEFAULT_CODING_CONFIG,
-  chatDraw: CHAT_DRAW_DEFAULTS,
+  chatDraw: CHAT_DRAW_DEFAULTS, download: DEFAULT_DOWNLOAD_CONFIG,
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
@@ -1692,7 +1691,7 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     slang: fromFile.slang ?? SLANG_DEFAULTS,
     screenshot: fromFile.screenshot ?? SCREENSHOT_DEFAULTS,
     coding: fromFile.coding ?? DEFAULT_CODING_CONFIG,
-    chatDraw: fromFile.chatDraw ?? CHAT_DRAW_DEFAULTS,
+    chatDraw: fromFile.chatDraw ?? CHAT_DRAW_DEFAULTS, download: fromFile.download ?? DEFAULT_DOWNLOAD_CONFIG,
   };
 
   // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget
