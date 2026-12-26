@@ -623,5 +623,5 @@ test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
   // 2026-12-17 Wave 0：GROUP_ONLY_TOOL_NAMES 只剩 3 个（remind / dispatch_research / screenshot_messages；watch 已于 2026-12-22 迁出为 /关注 机械命令），私聊场合层仍不得指引它们；
   // dispatch_meme_ingest 已开放给主人私聊，这里不再禁止它出现（是否写进 private.md 由 Group A 决定）
   assert.doesNotMatch(privateMd, /dispatch_research|dispatch_sandbox|\bremind\b|\bwatch\b/, "私聊场合层不得指引剩余 3 个群聊专属工具（watch 作为已迁出名字一并守卫）");
-  assert.deepEqual(["remind", "dispatch_research"].filter((n) => !GROUP_ONLY_TOOL_NAMES.has(n)), [], "私聊场合层守卫的 2 个工具名与 GROUP_ONLY_TOOL_NAMES 对齐");
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES], [], "GROUP_ONLY_TOOL_NAMES 保留空导出");
 });
