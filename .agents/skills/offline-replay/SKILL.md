@@ -72,6 +72,34 @@ npm run itbed:all         # 顺序跑 scripts/itbed/scenarios/*.json 全部假�
 npm run itbed:smoke       # 最小冒烟闭环
 ```
 
+### 5. 在 macmini 隔离容器内回放本地分支（借用线上媒体/原话簿与凭据，零污染线上）
+
+当本地机器缺少线上 `var/media` / `var/chatlog` / 代理或想借 macmini 跑多路/真实 Worker 回放时，复用 `yugang-fish:latest` 镜像但**严格隔离在 `/tmp/yugang-<tag>`**：
+
+1. **必备环境要点**：
+   - 非交互 bash 必须前置 `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"`（否则找不到 `docker` / `node`）。
+   - 镜像内置 `ENV YUGANG_CONTAINER=1`：容器启动**必须传 `-e YUGANG_CONTAINER=`**（紧跟在 `--env-file` 之后）才允许 `YUGANG_REPLAY=1`，否则会触发 fail-closed 拒启。
+   - 必须用 `--entrypoint bash` 覆写镜像默认启鱼入口，并以只读方式挂载宿主机 Linux 依赖 `-v "$HOME/yugang/.node_modules-linux:/work/node_modules:ro"` 与媒体 `-v "$HOME/yugang/var/media:/media:ro"`。
+   - 本地源码打包须同时包含 `src prompt agents scripts browser-server package.json tsconfig.json fish.config.example`。
+   - **原话簿路径与时间字段**：位于 `$HOME/yugang/var/chatlog/<YYYY-MM-DD>/<chatKey>.jsonl`（日期目录在前），时间戳字段为毫秒整数 `at`（非 ISO 字符串）。
+   - **测试未上线模型（如 `qwen3.8-flash`）**：只修改 `/tmp/yugang-<tag>/work/config/models.json` 临时副本（顶层键是 `providers` 与 `models.*`，不是 `roles`），严禁修改 `$HOME/yugang/config/models.json`；**对混合思考模型（如 `qwen3.8-flash`）务必保持 `"reasoning": true` + `"compat": { "thinkingFormat": "qwen", "supportsReasoningEffort": true }`**，切忌设成 `"reasoning": false`，否则 `pi-ai` 不会发 `enable_thinking: false`，服务端会默认全功率开深度思考拖慢换页。
+   - **Sandbox 产物位置**：传 `-e TMPDIR=/out/tmp` + `--keep-sandbox` 时，沙盒落在 `/out/tmp/yugang-chatlog-replay-*`（含 `logs/fish.log` 与 `logs/tool-calls.jsonl`）；结束后务必 `rm -rf /tmp/yugang-<tag>*` 清场。
+
+```bash
+# macmini 侧标准容器执行骨架（通过 home_exec_bg 运行）
+docker run --rm --network host --entrypoint bash \
+  -v "$WORK/work:/work" -v "$WORK/out:/out" \
+  -v "$HOME/yugang/.node_modules-linux:/work/node_modules:ro" \
+  -v "$HOME/yugang/var/media:/media:ro" \
+  --env-file "$HOME/yugang/.env" \
+  -e YUGANG_CONTAINER= -e TMPDIR=/out/tmp -e NODE_OPTIONS="" \
+  -w /work yugang-fish:latest \
+  -c 'node scripts/itbed/replay.ts chatlog --input /out/slice.jsonl --persona <名> \
+      --media-root /media --memes-dir /media/memes --model <provider>/<model> \
+      --real-tools say_words,say_media,say_meme,react,look,dispatch \
+      --beat-timeout-ms 180000 --keep-sandbox --out /out/report.md'
+```
+
 ## 场景目录与现有样例
 
 | 目录 | 定位 | 现有代表样例 |
@@ -125,6 +153,8 @@ npm run itbed:smoke       # 最小冒烟闭环
 | 5090D 首次 `/chat-draw` 回放全在 10s 超时跳过 | 本地 Magnitude（8895）模型冷启动加载显存会顶满 10s 硬超时；预热或重跑一次热态即可（正常 ~7s） |
 | 混淆 `--memes-dir` 与 `chatlog --media-root` | 场景模式挂载表情库用 `memesDir` / `--memes-dir`（源目录须含真实文件 `index.json`）；注入测试图片目录用 `assetsDir` / `--assets-dir`；`--media-root` 仅用于 `chatlog` 子命令 |
 | 场景跑过自动清沙盒看不到详情 | 加 `--keep-sandbox` 保留 `var/itbed/scenarios/<slug>/`（失败时默认自动保留） |
+| 容器内报 `禁止在容器环境（YUGANG_CONTAINER=1）中启用 YUGANG_REPLAY=1` | 仅在临时离线回放容器中显式传 `-e YUGANG_CONTAINER=` 清空镜像内置变量（绝不在生产容器清空） |
+| 真实 Worker 拍超过 60s 报等待空闲超时 | 已修复 `awaitIdle` 跟随 `--beat-timeout-ms`；真实 Worker 回放建议传 `--beat-timeout-ms 180000` |
 
 ## 证据文件与边界说明
 

@@ -739,9 +739,21 @@ function sleep(ms: number): Promise<void> {
 function waitReady(proc: ChildProcess, timeoutMs = 120_000): Promise<ReadyInfo> {
   return new Promise((res, rej) => {
     let rest = "";
-    const timer = setTimeout(() => rej(new Error(`launch ${timeoutMs / 1000}s 内未就绪`)), timeoutMs);
+    const tail: string[] = [];
+    const pushTail = (stream: "stdout" | "stderr", chunk: Buffer): void => {
+      for (const raw of chunk.toString("utf8").split(/\r?\n/)) {
+        const line = raw.trimEnd();
+        if (!line) continue;
+        tail.push(`[${stream}] ${line}`);
+        if (tail.length > 25) tail.shift();
+      }
+    };
+    const formatTail = (): string => (tail.length > 0 ? `\n--- launch 输出尾部 ---\n${tail.join("\n")}` : "");
+    const timer = setTimeout(() => rej(new Error(`launch ${timeoutMs / 1000}s 内未就绪${formatTail()}`)), timeoutMs);
     timer.unref();
+    const onStderr = (chunk: Buffer) => pushTail("stderr", chunk);
     const onData = (chunk: Buffer) => {
+      pushTail("stdout", chunk);
       rest += chunk.toString("utf8");
       const lines = rest.split("\n");
       rest = lines.pop() ?? "";
@@ -750,15 +762,20 @@ function waitReady(proc: ChildProcess, timeoutMs = 120_000): Promise<ReadyInfo> 
         if (m) {
           clearTimeout(timer);
           proc.stdout?.off("data", onData);
+          proc.stderr?.off("data", onStderr);
+          // 就绪后持续排空管道，避免长回放写满 64KB 管道缓冲区卡死子进程
+          proc.stdout?.resume();
+          proc.stderr?.resume();
           res(JSON.parse(m[1]!) as ReadyInfo);
           return;
         }
       }
     };
     proc.stdout?.on("data", onData);
+    proc.stderr?.on("data", onStderr);
     proc.once("exit", (code) => {
       clearTimeout(timer);
-      rej(new Error(`launch 提前退出 code=${code}`));
+      rej(new Error(`launch 提前退出 code=${code}${formatTail()}`));
     });
   });
 }
@@ -975,7 +992,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     "--config-patch",
     JSON.stringify(configPatch),
     "--serve-max-ms",
-    "600000",
+    String(Math.max(600_000, beats.length * 30_000)),
   ];
   if (args.mockTools.length > 0) launchArgs.push("--mock-tools", args.mockTools.join(","));
   if (args.realTools.length > 0) launchArgs.push("--real-tools", args.realTools.join(","));
@@ -1081,7 +1098,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         });
         continue;
       }
-      await awaitIdle(60_000);
+      await awaitIdle(args.beatTimeoutMs);
 
       const delta = readNewOutboundLines(ready.outbound, outOffset);
       outOffset = delta.nextOffset;
