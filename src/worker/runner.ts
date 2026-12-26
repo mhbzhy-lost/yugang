@@ -18,7 +18,7 @@ import type { SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../su
 import type { WorkerRunInput, WorkerRunResult } from "./types.ts";
 
 const DEFAULT_MAX_STEPS = 20;
-const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "browser_browse"]);
+const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "image_search", "browser_browse"]);
 
 interface StreamEventLike {
   readonly type?: string;

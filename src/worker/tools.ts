@@ -13,7 +13,7 @@ import type { ToolManifest } from "../tools/types.ts";
 import { createReadGuideTool } from "./guides.ts";
 import type { WorkerCapabilityPolicy } from "./types.ts";
 
-const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "browser_browse"]);
+const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "image_search", "browser_browse"]);
 const MEME_MASTER_ONLY_TOOLS = new Set(["meme_remove", "meme_inbox_scan"]);
 const MEME_WRITE_GATED_TOOLS = new Set(["meme_add", "meme_update", "meme_remove", "meme_inbox_scan"]);
 const DOWNLOAD_GATED_TOOLS = new Set(["magnet_download", "http_download"]);

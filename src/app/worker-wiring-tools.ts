@@ -18,6 +18,11 @@ import type { WorkerRemindStore } from "./worker-wiring-runtime.ts";
 import { createAria2Client, type Aria2Client } from "../external/aria2.ts";
 import { createBlackboxBrowserTool } from "../worker/blackbox-browser.ts";
 import { createBlackboxDrawTool } from "../worker/blackbox-draw.ts";
+import {
+  createWorkerFetchImageTool,
+  createWorkerImageSearchTool,
+  createWorkerLookTool,
+} from "../worker/image-tools.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../worker/kernels.ts";
 import { buildWorkerToolset, type WorkerToolset } from "../worker/tools.ts";
 import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
@@ -174,11 +179,35 @@ export function createProductionWorkerToolset({
     ? createBaseSandboxTools({ client: sandboxClient, scopeDir: input.chatDir }).tools
     : [];
 
-  // 2. 检索工具（search / bili_search / x_search / slang_lookup）
+  // 2. 检索工具（search / bili_search / x_search / slang_lookup + image_search + fetch_image）
   const researchTools: SubagentTool[] =
     policy.web && pkg
       ? [...(deps.researchToolsOverride ?? realResearchTools(pkg, agentsRoot, input))]
       : [];
+  const effectiveMediaRoot = deps.mediaRoot || pkg?.mediaRoot || "";
+  if (policy.web && pkg?.searchKey && effectiveMediaRoot) {
+    researchTools.push(
+      createWorkerImageSearchTool({
+        apiKey: pkg.searchKey,
+        mediaRoot: effectiveMediaRoot,
+        sandboxRoot: pkg.sandboxRoot,
+        chatKey: input.chatKey,
+        isMaster: input.isMaster,
+        maxMediaBytes: pkg.limits?.maxMediaBytes,
+        messages: meta.messages,
+      }),
+    );
+  }
+  if (policy.web && policy.sandbox && effectiveMediaRoot && (sandboxClient || pkg)) {
+    researchTools.push(
+      createWorkerFetchImageTool({
+        mediaRoot: effectiveMediaRoot,
+        sandboxRoot: pkg?.sandboxRoot,
+        chatKey: input.chatKey,
+        maxBytes: pkg?.limits?.maxMediaBytes,
+      }),
+    );
+  }
 
   // 3. 黑盒 browser_browse（强制 blockedUrl: isEhDomainUrl）
   const browserTool: SubagentTool | undefined =
@@ -220,6 +249,17 @@ export function createProductionWorkerToolset({
   // 8. 脱耦内核工具（recall_messages / screenshot_messages / remind），共享回合级 recalledMessageIds
   const recalledMessageIds = new Set<string>();
   const extraTools: SubagentTool[] = [];
+  if (!policy.chatDrawFastOnly && pkg?.models && (pkg.visionModelOf?.(input.conversationId) ?? pkg.visionModel)) {
+    extraTools.push(
+      createWorkerLookTool({
+        deps: pkg,
+        conversationId: input.conversationId,
+        chatKey: input.chatKey,
+        isMaster: input.isMaster,
+        messages: meta.messages,
+      }),
+    );
+  }
   if (policy.recall) {
     extraTools.push({
       name: "recall_messages",

@@ -355,3 +355,47 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
     globalThis.fetch = prevFetch;
   }
 });
+
+test("createRuntimeToolsetDeps: 仅配置 browserServerUrl（无 browserClient）时仍正确挂载 browser_browse，并按能力挂载 image_search / fetch_image / look", () => {
+  const fakeModels = {
+    getModel: (provider: string, id: string) => (provider === "qwen" && id === "m" ? { provider, id } : undefined),
+  } as never;
+  const toolPkg = stubToolPackage({
+    searchKey: "ds-key",
+    browserServerUrl: "http://browser:9333",
+    browserServerToken: "tok",
+    browserModel: { provider: "qwen", modelId: "m" },
+    visionModel: { provider: "qwen", modelId: "m" },
+    models: fakeModels,
+  });
+  const deps = createRuntimeToolsetDeps({
+    getToolDeps: () => toolPkg,
+    harnessOf: () => undefined,
+    ctx: {} as never,
+    conversationIdOf: async () => 1 as never,
+    renderQqScreenshot: undefined,
+    env: {},
+    agentsRoot: AGENTS_ROOT,
+  })(makeInput());
+  assert.ok(deps.browserBrowse, "browser_browse must mount from browserServerUrl even when browserClient is undefined");
+
+  const policy = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "10001",
+    isMaster: false,
+    drawEnabled: false,
+  })!;
+  const toolset = createProductionWorkerToolset({
+    input: makeInput({ isMaster: false }),
+    policy,
+    currentDate: "2026-12-27",
+    drawScopeId: "d",
+    signal: new AbortController().signal,
+    deps,
+  });
+  const names = new Set(toolset.tools.map((t) => t.name));
+  assert.equal(names.has("browser_browse"), true);
+  assert.equal(names.has("image_search"), true);
+  assert.equal(names.has("fetch_image"), true);
+  assert.equal(names.has("look"), true);
+});
