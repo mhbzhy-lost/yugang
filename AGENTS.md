@@ -15,6 +15,7 @@ Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路
 | `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md` | 人格 4 轴 × 模型 3 参数风格闭环与 `<system-reminder>` 围栏外指令分频决策 |
 | `.agents/skills/ops/SKILL.md` | 线上 macmini 容器部署、协议端、额度、TTS 与排障 |
 | `.agents/skills/offline-replay/SKILL.md` | 线上对等离线回放（`npm run replay` / `npm run style:replay`） |
+| `.agents/skills/evolve-referee/SKILL.md` | 确定性裁判底盘（`spec/architecture.json`、保护区演进与棘轮下调） |
 
 ## 1. 入口与装配边界
 
@@ -72,5 +73,9 @@ npm run typecheck                           # TypeScript 类型检查
 npm run prompts                             # 校验全部 prompt 与工具四件套（改文案必跑）
 npm run prompt:inspect -- --matrix --all-personas  # 同源初始会话路由矩阵与 P0/P1 诊断
 npm run style:replay                        # 真进程线上对等风格回放（见 offline-replay skill）
+npm run verify:fast                         # 快速裁判车道（≤10s / ≤50 行）
+npm run verify:gate                         # 全量门禁车道（含 strict 棘轮与 itbed 自测）
+npm run verify:harness                      # 校验微内核锁、LOC 与 ast-grep 规则单测
+npm run calibrate -- slo                    # 审计近期 SLO、canary 或 pi-worker 轨迹
 .agents/skills/ops/scripts/fish.sh deploy   # 线上部署（部署前必须停鱼并离线压缩换页）
 ```
