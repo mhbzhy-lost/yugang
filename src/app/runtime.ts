@@ -283,7 +283,7 @@ const workerHost = createWorkerHostDeps({
     const media = typeof item.mediaRef === "string" ? item.mediaRef : typeof item.media === "string" ? item.media : undefined;
     const key = typeof item.key === "string" ? item.key : `worker:${Date.now().toString(36)}`;
     await state.getFish().enqueue(conv.id, { items, ...(media ? { media } : {}), at: Date.now(), key });
-    await drainLoop();
+    await state.drainLoop();
   },
   renderMarkdownCard: (() => {
     const r = createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: SCREENSHOTS_MEDIA_ROOT, screenshotsRootOf: (chatKey) => { const root = chatSandboxRoot(state.config.sandboxRoot, chatKey); return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT; } });

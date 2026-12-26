@@ -66,7 +66,19 @@ async function surface(render: RenderQqScreenshot | undefined, extra: Partial<To
     ...extra,
   } as ToolPackageDeps;
   const loaded = await loadToolSurface(deps);
-  return { surface: loaded, deps, prompts, mediaRoot };
+  const allManifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  const shotManifest = allManifests.get("screenshot_messages");
+  if (shotManifest) Object.assign(prompts.messages, shotManifest.messages);
+  const shotTool = shotManifest ? createScreenshotMessagesTool(shotManifest, deps) : undefined;
+  return {
+    surface: {
+      ...loaded,
+      tools: shotTool ? [...loaded.tools, shotTool] : loaded.tools,
+    },
+    deps,
+    prompts,
+    mediaRoot,
+  };
 }
 
 const round = { id: "r-shot" };

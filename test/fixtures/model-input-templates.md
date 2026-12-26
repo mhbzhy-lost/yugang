@@ -187,9 +187,9 @@ fallback 视觉模型路径：
 
 [可选动作]
 1. 直接开口：顺着本次方向或群里最近的话题抛个随感、开个话头，用 say_words / say_meme / say_voice 聊两句。
-2. 逛 B 站分享：派 dispatch_research 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。
-3. 冲浪搬新鲜事：派 dispatch_research 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。
-4. 翻旧账捞话头：用 recall_messages 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。
+2. 逛 B 站分享：派 dispatch 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。
+3. 冲浪搬新鲜事：派 dispatch 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。
+4. 翻旧账捞话头：派 dispatch 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。
 ```
 
 不预选具体视频，不注入 ammoId，不附加“后续有新的动作可以加在这里”等元说明。
