@@ -12,6 +12,7 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/provid
 import { createSession } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { openFish, type Fish } from "../src/harness.ts";
+import { assertNoLiveFishForMemoryWrite } from "../scripts/memory.ts";
 import {
   aggregatePendingItems,
   applyPatch,
@@ -416,15 +417,17 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   await session.close(ctx);
 
   const env = { ...process.env, YUGANG_HOME: home };
-  const listed = await exec(process.execPath, ["--env-file-if-exists=.env", "scripts/memory.ts", "--pending"], { cwd: ROOT, env });
+  const memoryScript = join(ROOT, "scripts", "memory.ts");
+  const listed = await exec(process.execPath, [memoryScript, "--pending"], { cwd: ROOT, env });
   assert.match(listed.stdout, /p-residual#01/);
   assert.match(listed.stdout, /p-residual#02/);
   assert.match(listed.stdout, /只批乙/);
   assert.match(listed.stdout, /仅失效、无替代：f-independent-cli/);
-  const approved = await exec(process.execPath, ["--env-file-if-exists=.env", "scripts/memory.ts", "--approve", "p-residual#02"], { cwd: ROOT, env });
+  // 操作 mkdtempSync 临时库，与宿主机活鱼物理隔离，显式传 --force 避开宿主进程护栏
+  const approved = await exec(process.execPath, [memoryScript, "--approve", "p-residual#02", "--force"], { cwd: ROOT, env });
   assert.match(approved.stdout, /剩余 2 项/);
   // 纯资料公共子项不调用模型，覆盖 CLI prepare + fingerprint + 最终事务。
-  const publicApproved = await exec(process.execPath, ["--env-file-if-exists=.env", "scripts/memory.ts", "--approve", "p-cli-profile#02", "公共"], { cwd: ROOT, env });
+  const publicApproved = await exec(process.execPath, [memoryScript, "--approve", "p-cli-profile#02", "公共", "--force"], { cwd: ROOT, env });
   assert.match(publicApproved.stdout, /剩余 1 项/);
 
   const verifySession = createSession(await openNodeSqliteStorage(join(home, "fish.db")));
@@ -440,6 +443,80 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   } finally {
     await verifySession.close(ctx);
   }
+});
+
+test("assertNoLiveFishForMemoryWrite: import 零副作用、活鱼 fail-closed 拦截、容器态跳过 docker 检测、--force 告警放行", () => {
+  // 无活鱼：放行
+  assert.doesNotThrow(() => {
+    assertNoLiveFishForMemoryWrite({
+      force: false,
+      detectHost: () => [],
+      detectContainer: () => [],
+    });
+  });
+
+  // 宿主活鱼：fail-closed 抛错并提示 --force
+  assert.throws(
+    () => {
+      assertNoLiveFishForMemoryWrite({
+        force: false,
+        isContainer: false,
+        detectHost: () => ["35493 node src/index.ts"],
+        detectContainer: () => [],
+      });
+    },
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.match(msg, /正在运行的鱼进程/);
+      assert.match(msg, /--force/);
+      return true;
+    },
+  );
+
+  // 容器活鱼：fail-closed 抛错且包含容器名
+  assert.throws(
+    () => {
+      assertNoLiveFishForMemoryWrite({
+        force: false,
+        isContainer: false,
+        detectHost: () => [],
+        detectContainer: () => ["docker: yugang-fish（容器鱼）"],
+      });
+    },
+    /yugang-fish/,
+  );
+
+  // isContainer: true 时跳过 detectContainer，但 detectHost 非空仍抛错
+  let containerCalled = false;
+  assert.throws(
+    () => {
+      assertNoLiveFishForMemoryWrite({
+        force: false,
+        isContainer: true,
+        detectHost: () => ["123 node src/index.ts"],
+        detectContainer: () => {
+          containerCalled = true;
+          return [];
+        },
+      });
+    },
+    /正在运行的鱼进程/,
+  );
+  assert.equal(containerCalled, false);
+
+  // force: true 时放行并输出 1 条含 --force 的警告
+  const warnings: string[] = [];
+  assert.doesNotThrow(() => {
+    assertNoLiveFishForMemoryWrite({
+      force: true,
+      isContainer: false,
+      detectHost: () => ["35493 node src/index.ts"],
+      detectContainer: () => [],
+      warn: (msg) => warnings.push(msg),
+    });
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /--force/);
 });
 
 test("publicSafeText 拦截零宽字符绕过且 publicizePatch 透传超时 signal", async () => {
