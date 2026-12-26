@@ -1,0 +1,167 @@
+{
+  "tools": [
+    {
+      "name": "read_guide",
+      "description": "按需读取领域 SOP（meme / eh / download）或指定已授权工具的完整使用指南（TOOL.md 正文）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "指南主题：meme / eh / download 或已授权工具名"
+          }
+        },
+        "required": ["topic"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "browser_browse",
+      "description": "隔离浏览器深挖公网非 EH 网页，返回摘要与核验链接。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "本次网页检索或交互任务的目标与需要提取的信息"
+          },
+          "startUrl": {
+            "type": "string",
+            "description": "可选：起始公网 http:// 或 https:// 网址"
+          }
+        },
+        "required": ["task"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "generate_image",
+      "description": "执行一次画图或改图任务（内部走专职画图子代理，单回合只允许一次提交）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "画面需求描述（中文或英文）"
+          },
+          "ref": {
+            "type": "string",
+            "description": "可选：参考图相对路径（inbound/... 或 gen/...）"
+          },
+          "ratio": {
+            "type": "string",
+            "description": "可选：宽高比，如 3:4、16:9、1:1"
+          }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "saucenao",
+      "description": "以图反查出处（SauceNAO），返回候选作品名、作者与相似度线索。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "图片相对路径（inbound/... 或 eh/...）"
+          }
+        },
+        "required": ["image"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meme_search",
+      "description": "按一级情绪词与自由词在表情库里检索条目。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mood": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "limit": { "type": "integer" }
+        },
+        "required": ["mood"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meme_list",
+      "description": "列出表情库条目，可按关键词过滤。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string" },
+          "limit": { "type": "integer" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meme_inbox_scan",
+      "description": "扫描本地待收目录 meme-inbox/（仅主人可用）。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meme_update",
+      "description": "修改表情库条目的描述与标签。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string" },
+          "caption": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "appendTags": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["file"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meme_remove",
+      "description": "删除表情库条目与文件（仅主人可用）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string" }
+        },
+        "required": ["file"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "magnet_download",
+      "description": "通过 aria2 管理磁力与下载队列（仅主人可用）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["add", "status", "list", "remove"] },
+          "uri": { "type": "string" },
+          "gid": { "type": "string" },
+          "force": { "type": "boolean" },
+          "limit": { "type": "integer" }
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "http_download",
+      "description": "提交公网 HTTP/HTTPS 直链下载到 aria2（仅主人可用）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "filename": { "type": "string" }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

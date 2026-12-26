@@ -71,6 +71,7 @@ const AGENT_FILES = [
   "meme-ingest/tools.json",
   "coding/system.md", "coding/tools.json",
   "download/system.md", "download/tools.json",
+  "worker/system.md", "worker/tools.json",
 ];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
