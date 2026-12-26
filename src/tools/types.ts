@@ -17,6 +17,7 @@ import type { runDrawRemote } from "../media/draw-remote/index.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { WorkerHostDeps } from "../worker/types.ts";
 import type { DispatchDrawExtraDeps } from "../subagents/draw/dispatch-tool.ts";
 import type { DispatchResearchExtraDeps } from "../subagents/research/dispatch-tool.ts";
 import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
@@ -420,6 +421,10 @@ export interface ToolPackageDeps {
   onEhJobSettled?: DispatchEhExtraDeps["onEhJobSettled"];
   onMemeIngestJobSettled?: DispatchMemeIngestExtraDeps["onMemeIngestJobSettled"];
   onCodingJobSettled?: DispatchCodingExtraDeps["onCodingJobSettled"];
+  /** 统一全能一次性 Worker 宿主依赖（主鱼 dispatch 与人类 /do 共享）。 */
+  workerHost?: WorkerHostDeps;
+  /** EH 白名单群集合（fail-closed 判定策略用）。 */
+  ehGroups?: ReadonlySet<string>;
   /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
   codingHost?: DispatchCodingExtraDeps["codingHost"];
   /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）；缺省机械拒绝。 */

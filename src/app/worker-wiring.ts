@@ -1,0 +1,71 @@
+/**
+ * 统一全能 Worker 装配模块（从 src/app/runtime.ts 抽离，守住 runtime.ts LOC 棘轮）。
+ * 模型候选链独立走 coding -> research -> worker -> main，绝不修改 SUBAGENT_ROLE_FALLBACK_CHAIN.worker。
+ */
+import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { runWorkerTurn } from "../worker/runner.ts";
+import type { WorkerHostDeps } from "../worker/types.ts";
+
+export interface WorkerCandidateModel {
+  readonly provider: string;
+  readonly id: string;
+  readonly thinkingLevel?: ModelThinkingLevel;
+}
+
+export interface UnifiedWorkerModelSlots {
+  readonly coding?: WorkerCandidateModel;
+  readonly research?: WorkerCandidateModel;
+  readonly worker?: WorkerCandidateModel;
+  readonly main?: WorkerCandidateModel;
+}
+
+/** 全能 Worker 候选链：coding → research → worker → main（去重保序）。 */
+export function resolveUnifiedWorkerCandidates(slots: UnifiedWorkerModelSlots): WorkerCandidateModel[] {
+  const ordered = [slots.coding, slots.research, slots.worker, slots.main];
+  const out: WorkerCandidateModel[] = [];
+  const seen = new Set<string>();
+  for (const item of ordered) {
+    if (!item) continue;
+    const key = `${item.provider}:${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+export interface WorkerWiringInput {
+  readonly models: Models;
+  readonly systemTemplate: string;
+  readonly ehGroups: ReadonlySet<string>;
+  readonly aria2Configured: boolean;
+  readonly extraSecrets?: readonly string[];
+  readonly resolveCandidates: () => readonly WorkerCandidateModel[];
+  readonly buildToolset?: WorkerHostDeps["buildToolset"];
+  readonly enqueueOutbox?: WorkerHostDeps["enqueueOutbox"];
+  readonly renderMarkdownCard?: WorkerHostDeps["renderMarkdownCard"];
+  readonly deliverEhFiles?: WorkerHostDeps["deliverEhFiles"];
+  readonly onUsage?: WorkerHostDeps["onUsage"];
+  readonly now?: WorkerHostDeps["now"];
+  readonly log?: WorkerHostDeps["log"];
+}
+
+export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps {
+  return {
+    inFlightLocks: new Set<string>(),
+    ehGroups: wiring.ehGroups,
+    aria2Configured: wiring.aria2Configured,
+    ...(wiring.extraSecrets ? { extraSecrets: wiring.extraSecrets } : {}),
+    ...(wiring.buildToolset ? { buildToolset: wiring.buildToolset } : {}),
+    runTurn: runWorkerTurn,
+    models: wiring.models,
+    resolveCandidates: wiring.resolveCandidates,
+    systemTemplate: wiring.systemTemplate,
+    ...(wiring.enqueueOutbox ? { enqueueOutbox: wiring.enqueueOutbox } : {}),
+    ...(wiring.renderMarkdownCard ? { renderMarkdownCard: wiring.renderMarkdownCard } : {}),
+    ...(wiring.deliverEhFiles ? { deliverEhFiles: wiring.deliverEhFiles } : {}),
+    ...(wiring.onUsage ? { onUsage: wiring.onUsage } : {}),
+    ...(wiring.now ? { now: wiring.now } : {}),
+    ...(wiring.log ? { log: wiring.log } : {}),
+  };
+}

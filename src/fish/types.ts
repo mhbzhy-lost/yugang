@@ -258,6 +258,10 @@ export interface FishOptions {
   onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
   /** dispatch_coding 任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
   onCodingJobSettled?: ToolPackageDeps["onCodingJobSettled"];
+  /** 统一全能一次性 Worker 宿主依赖（主鱼 dispatch 与人类 /do 共享）。 */
+  workerHost?: ToolPackageDeps["workerHost"];
+  /** EH 白名单群集合（fail-closed 判定策略用）。 */
+  ehGroups?: ToolPackageDeps["ehGroups"];
   /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
   codingHost?: ToolPackageDeps["codingHost"];
   /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）。 */

@@ -162,6 +162,8 @@ interface PendingDelivery {
   filePaths: readonly string[];
   /** 宿主已直发的成品文件：回注帧改附「已直发」提示（与 `filePaths` 互斥）。 */
   deliveredFilePaths: readonly string[];
+  /** 全能 Worker 自主画图已直发路径（相对 mediaRoot）。 */
+  drawDeliveredPaths: readonly string[];
   enqueuedAt: number;
 }
 
@@ -261,24 +263,26 @@ export function renderSubagentResultFrame(
     kind?: string;
     filePaths?: readonly string[];
     deliveredFilePaths?: readonly string[];
+    drawDeliveredPaths?: readonly string[];
   },
   messages: Readonly<Record<string, string>>,
 ): string {
+  const isDrawDelivered = input.kind === "draw" || (input.drawDeliveredPaths?.length ?? 0) > 0;
   const template =
     input.status !== "ok"
       ? messages["subagent_result_failed_frame"]
-      : input.kind === "draw"
+      : isDrawDelivered
         ? messages["subagent_draw_delivered_frame"]
         : messages["subagent_result_frame"];
   const missing =
     input.status !== "ok"
       ? "subagent_result_failed_frame"
-      : input.kind === "draw"
+      : isDrawDelivered
         ? "subagent_draw_delivered_frame"
         : "subagent_result_frame";
   if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
   const frame = renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
-  if (input.status !== "ok" || input.kind === "draw") return frame;
+  if (input.status !== "ok" || isDrawDelivered) return frame;
   let out = frame;
   const delivered = [...new Set(input.deliveredFilePaths ?? [])];
   if (delivered.length > 0) {
@@ -357,7 +361,8 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
   function enqueue(input: AsyncJobEnqueueInput): AsyncJobHandle {
     if (shutdown) throw new AsyncJobsStoppedError();
     const kindKey = kindKeyOf(input.chatKey, input.kind);
-    if ((perKind.get(kindKey) ?? 0) >= maxPerKind) throw new AsyncJobBusyError("slot_busy", input.chatKey, input.kind);
+    const kindLimit = input.kind === "worker" ? Math.max(maxPerKind, 2) : maxPerKind;
+    if ((perKind.get(kindKey) ?? 0) >= kindLimit) throw new AsyncJobBusyError("slot_busy", input.chatKey, input.kind);
     if ((perChat.get(input.chatKey) ?? 0) >= maxPerChat) throw new AsyncJobBusyError("group_busy", input.chatKey, input.kind);
     const jobId = `job-${now().toString(36)}-${(seq++).toString(36)}`;
     const controller = new AbortController();
@@ -430,6 +435,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
                 mediaPaths: [...new Set(outcome.mediaPaths)],
                 filePaths: [...new Set(outcome.filePaths ?? [])],
                 deliveredFilePaths: [...new Set(outcome.deliveredFilePaths ?? [])],
+                drawDeliveredPaths: [...new Set(outcome.drawDeliveredPaths ?? [])],
                 enqueuedAt: now(),
               });
               pending.set(job.chatKey, queue);
@@ -514,14 +520,15 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       }
       if (shutdown) return;
       try {
+        const drawPaths = item.drawDeliveredPaths.length > 0 ? item.drawDeliveredPaths : (item.kind === "draw" ? item.mediaPaths : []);
         const imageBlocks =
-          item.kind === "draw" && item.status === "ok" && item.mediaPaths.length > 0 && deps.loadDrawImageBlocks
-            ? await deps.loadDrawImageBlocks(item.mediaPaths, item.chatKey).catch(() => [])
+          (item.kind === "draw" || item.drawDeliveredPaths.length > 0) && item.status === "ok" && drawPaths.length > 0 && deps.loadDrawImageBlocks
+            ? await deps.loadDrawImageBlocks(drawPaths, item.chatKey).catch(() => [])
             : [];
         await deps.submitRound({
           chatKey,
           conv,
-          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths, deliveredFilePaths: item.deliveredFilePaths },
+          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths, deliveredFilePaths: item.deliveredFilePaths, drawDeliveredPaths: item.drawDeliveredPaths },
           deps.messages(),
         ),
           trigger: {
