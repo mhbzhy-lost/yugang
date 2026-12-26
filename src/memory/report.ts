@@ -150,9 +150,15 @@ function extractText(content: unknown): string {
 
 function extractRecallBlock(userText: string): string | undefined {
   const lines = userText.split("\n");
+  const fenceClose = lines.findIndex((line) => /^<\/untrusted_(?:group|private)_chat>$/.test(line.trim()));
   const start = lines.indexOf("> 消息起始");
   const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
-  const searchRegion = start >= 0 && end > start ? lines.slice(end + 1).join("\n") : userText;
+  const searchRegion =
+    fenceClose >= 0
+      ? lines.slice(fenceClose + 1).join("\n")
+      : start >= 0 && end > start
+        ? lines.slice(end + 1).join("\n")
+        : userText;
   for (const part of searchRegion.split(/\n\s*\n/)) {
     const trimmed = part.trim();
     if (trimmed.startsWith(MEMORY_RECALL_PREFIX)) return trimmed;

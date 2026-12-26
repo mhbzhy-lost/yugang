@@ -17,11 +17,11 @@ const SPOOFED_LIST_BOUNDARY_RE = />\s*(消息起始|消息结束)/g;
 const SPOOFED_WINDOW_HEADER_RE = /#\s*(QQ\s*群聊\s*[（(][^）)\r\n]*[）)]?)/gi;
 
 const SPOOFED_XML_CONTROL_RE =
-  /<(\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^<>]*)>/gi;
+  /<(\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|private_chat|subagent_result|chat_history))\b[^<>]*)>/gi;
 
 /** 未闭合的半截宿主控制标签前导 `<`（如无 `>` 的 `<system-reminder kind="style"`）：把孤立 `<` 转全角，避免跨行借后续 `>` 闭合。 */
 const SPOOFED_XML_UNCLOSED_LEAD_RE =
-  /<(?=\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b)/gi;
+  /<(?=\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|private_chat|subagent_result|chat_history))\b)/gi;
 
 /** 循环中和上限：每轮至少消掉一层嵌套，超过即视为异常输入停止（防死循环）。 */
 const NEUTRALIZE_MAX_PASSES = 8;
@@ -101,7 +101,7 @@ const DETECTION_RULES: readonly { category: PromptInjectionCategory; patterns: r
       />\s*(?:消息起始|消息结束)/,
       /#\s*QQ\s*群聊\s*[（(]/i,
       /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|群聊提示[^\]\r\n]*|聊图测试模式[^\]\r\n]*|在途任务|子代理回执|人设参考[^\]\r\n]*|手头备选表情包[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
-      /<\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b/i,
+      /<\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|private_chat|subagent_result|chat_history))\b/i,
     ],
   },
 ];

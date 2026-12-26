@@ -923,67 +923,59 @@ function extractSpeakersFromMessageLines(lines: readonly string[]): { userId: st
   return out;
 }
 
-/**
- * 从模型实际见过的 user text 提取历史消息与附件。当前标准输入直接取列表内原文；
- * 旧格式没有统一边界时只保留带真实 [m:id] 的可读行，旧窗口说明/footer/任务提示不进场。
- * 附加段只认引用原文与合集附件；[本轮要求]、图片标签和工具过程不进历史尾。
- */
+const UNTRUSTED_CHAT_OPEN_LINE_RE = /^<untrusted_(?:group|private)_chat\b[^>]*>$/;
+const UNTRUSTED_CHAT_CLOSE_LINE_RE = /^<\/untrusted_(?:group|private)_chat>$/;
+
+function findUntrustedChatFence(lines: readonly string[]): { open: number; close: number } | undefined {
+  for (let i = 0; i < lines.length; i++) {
+    if (!UNTRUSTED_CHAT_OPEN_LINE_RE.test(lines[i]!.trim())) continue;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (UNTRUSTED_CHAT_CLOSE_LINE_RE.test(lines[j]!.trim())) return { open: i, close: j };
+    }
+  }
+  return undefined;
+}
+
+/** 从模型见过的 user text 提取历史消息与附件（支持 `<untrusted_*_chat>` 围栏与旧 `> 消息起始`/`> 消息结束`）。 */
 export function historyInputProjection(text: string): { messages: string[]; attachments: string[] } {
   const lines = text.split("\n");
   const start = lines.indexOf("> 消息起始");
   const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
+  const pickAtt = (raw: string): string[] =>
+    raw.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.startsWith("[引用原文]") || p.startsWith("[转发合集"));
   if (start >= 0 && end > start) {
-    const messages = lines.slice(start + 1, end).filter((line) => line.trim().length > 0);
-    const rest = lines.slice(end + 1).join("\n").trim();
-    const attachments = rest
-      .split(/\n\s*\n/)
-      .map((part) => part.trim())
-      .filter((part) => part.startsWith("[引用原文]") || part.startsWith("[转发合集"));
-    return { messages, attachments };
+    return {
+      messages: lines.slice(start + 1, end).filter((l) => l.trim().length > 0),
+      attachments: pickAtt(lines.slice(end + 1).join("\n").trim()),
+    };
   }
-  const messages = lines
-    .filter((line) => /^(?:➤\s*)?(?:\[特别关注\]\s*)?\[m:/.test(line))
-    .map((line) => line.replace(/^➤\s*/, ""));
-  return { messages, attachments: [] };
+  const fence = findUntrustedChatFence(lines);
+  if (fence) {
+    const inner = lines.slice(fence.open + 1, fence.close);
+    const attIdx = inner.findIndex((l) => l.startsWith("[引用原文]") || l.startsWith("[转发合集"));
+    const msgLines = attIdx >= 0 ? inner.slice(0, attIdx) : inner;
+    const combinedAtt = [attIdx >= 0 ? inner.slice(attIdx).join("\n").trim() : "", lines.slice(fence.close + 1).join("\n").trim()]
+      .filter((p) => p.length > 0)
+      .join("\n\n");
+    return { messages: msgLines.filter((l) => l.trim().length > 0), attachments: combinedAtt ? pickAtt(combinedAtt) : [] };
+  }
+  return {
+    messages: lines.filter((l) => /^(?:➤\s*)?(?:\[特别关注\]\s*)?\[m:/.test(l)).map((l) => l.replace(/^➤\s*/, "")),
+    attachments: pickAtt(text),
+  };
 }
 
-const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
-const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
 const GROUP_WINDOW_HEADER_LINE_RE = /^#\s*QQ群聊[（(].*$/;
-/** 行首锚定、开标签不跨行不越尖括号：防止附件里半截 `<system-reminder` 跨行借用后续行的 `>` 吞掉中间内容。 */
 const SYSTEM_REMINDER_BLOCK_RE = /^[ \t]*<system-reminder\b[^\r\n<>]*>[\s\S]*?^[ \t]*<\/system-reminder\s*>$/gim;
 const SYSTEM_REMINDER_CLOSE_LINE_RE = /^<\/system-reminder\s*>$/i;
-/** 兼容旧对话历史：lore.md 已并入 system prompt，但旧页 transcript 可能仍残留 `[人设参考]` 尾段。 */
 const LEGACY_PERSONA_LORE_PREFIX = "[人设参考]";
 const HOST_TAIL_STRIP_PREFIXES = [
-  "<system-reminder",
-  MEMORY_RECALL_PREFIX,
-  LEGACY_PERSONA_LORE_PREFIX,
-  "[身份锚点",
-  "[图片提示]",
-  "[视频提示]",
-  "[语音提示]",
-  "[外链提示]",
-  "[合集提示]",
-  "[收图提示]",
-  "[群聊提示]",
-  "[在途任务]",
-  "[子代理回执]",
-  "[群聊旁听状态]",
-  "[聊图测试模式]",
-  "[手头备选表情包",
+  "<system-reminder", MEMORY_RECALL_PREFIX, LEGACY_PERSONA_LORE_PREFIX,
+  "[身份锚点", "[图片提示]", "[视频提示]", "[语音提示]", "[外链提示]", "[合集提示]", "[收图提示]",
+  "[群聊提示]", "[在途任务]", "[子代理回执]", "[群聊旁听状态]", "[聊图测试模式]", "[手头备选表情包",
 ] as const;
 
-/**
- * 剥离宿主拼在 user content 尾部的 [记忆参考] 段（轮内动态记忆召回）与防注入宿主脚手架
- *（`<untrusted_group_chat ...>` / `</untrusted_group_chat>` / `[身份锚点...]`）：
- * 这些段不是群友说的话——喂给剖面摘要会让「记忆 → 摘要 → 记忆」的自我污染闭环复活或污染摘要。
- * 规则：有 `> 消息起始` … `> 消息结束` 边界时边界内原话一字不动（群友自己手打
- * [记忆参考] 也不删），只剥离边界前的 `<untrusted_group_chat ...>` 行与边界后的宿主尾段；
- * 无边界（旧格式）则全文按空行分段过滤。
- * 记忆抽取（renderMemoryTranscriptFromView 只读 data.text）与换页尾巴
- * （historyInputProjection 白名单）各自已排除，这是剖面摘要这一路的隔离。
- */
+/** 剥离 user content 尾部的宿主召回与防注入脚手架；围栏或旧边界内部原话与附件一字不动。 */
 export function stripHostRecallTail(text: string): string {
   const lines = text.split("\n");
   const start = lines.indexOf("> 消息起始");
@@ -995,40 +987,37 @@ export function stripHostRecallTail(text: string): string {
       .map((part) =>
         part
           .split("\n")
-          .filter(
-            (line) =>
-              !UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim())
-              && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim())
-              && !SYSTEM_REMINDER_CLOSE_LINE_RE.test(line.trim()),
-          )
+          .filter((l) => {
+            const t = l.trim();
+            return !UNTRUSTED_CHAT_CLOSE_LINE_RE.test(t) && !GROUP_WINDOW_HEADER_LINE_RE.test(t) && !SYSTEM_REMINDER_CLOSE_LINE_RE.test(t);
+          })
           .join("\n"),
       )
       .filter((part) => {
-        const trimmed = part.trimStart();
-        return (
-          trimmed.length > 0 &&
-          !HOST_TAIL_STRIP_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
-        );
+        const t = part.trimStart();
+        return t.length > 0 && !HOST_TAIL_STRIP_PREFIXES.some((p) => t.startsWith(p));
       })
       .join("\n\n");
   if (start >= 0 && end > start) {
     const beforeStart = lines
       .slice(0, start)
-      .filter((line) => !UNTRUSTED_GROUP_OPEN_LINE_RE.test(line.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim()));
+      .filter((l) => !UNTRUSTED_CHAT_OPEN_LINE_RE.test(l.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(l.trim()));
     const head = [...beforeStart, ...lines.slice(start, end + 1)].join("\n");
-    // 新格式：`> 消息结束` 与 `</untrusted_group_chat>` 之间是围栏内的 [引用原文] / [转发合集] 附件，
-    // 属群友原话一字不动；只剥离围栏闭标签行，仅对其后的可信宿主尾段做剥离。
     const afterEnd = lines.slice(end + 1);
-    const untrustedClose = afterEnd.findIndex((line) => UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim()));
+    const untrustedClose = afterEnd.findIndex((l) => UNTRUSTED_CHAT_CLOSE_LINE_RE.test(l.trim()));
     const fenced = untrustedClose >= 0 ? afterEnd.slice(0, untrustedClose) : [];
     const hostTail = untrustedClose >= 0 ? afterEnd.slice(untrustedClose + 1) : afterEnd;
-    const rest = [
-      fenced.join("\n").replace(/^\n+/, "").trimEnd(),
-      dropHostSegments(hostTail.join("\n").replace(/^\n+/, "")),
-    ]
-      .filter((part) => part.trim().length > 0)
+    const rest = [fenced.join("\n").replace(/^\n+/, "").trimEnd(), dropHostSegments(hostTail.join("\n").replace(/^\n+/, ""))]
+      .filter((p) => p.trim().length > 0)
       .join("\n\n");
     return rest.trim().length > 0 ? `${head}\n\n${rest}` : head;
+  }
+  const fence = findUntrustedChatFence(lines);
+  if (fence) {
+    const before = lines.slice(0, fence.open).filter((l) => !GROUP_WINDOW_HEADER_LINE_RE.test(l.trim()));
+    const head = [...before, ...lines.slice(fence.open + 1, fence.close)].join("\n").trimEnd();
+    const cleanedTail = dropHostSegments(lines.slice(fence.close + 1).join("\n").replace(/^\n+/, ""));
+    return cleanedTail.trim().length > 0 ? (head ? `${head}\n\n${cleanedTail}` : cleanedTail) : head;
   }
   return dropHostSegments(text);
 }
@@ -1106,8 +1095,9 @@ export function renderCountedEntriesFromView(
       if (entry.kind === "pi.user" || entry.kind === MEMORY_INBOUND_KIND) {
         spokeInCurrentTurn = false;
         pendingReactCallIds.clear();
-        const text = stripHostRecallTail(entryText(entry.model));
-        const projection = historyInputProjection(text);
+        const rawText = entryText(entry.model);
+        const text = stripHostRecallTail(rawText);
+        const projection = historyInputProjection(rawText);
         const data = entry.kind === MEMORY_INBOUND_KIND ? (entry.data as Partial<MemoryInbound> | undefined) : undefined;
         const speaker =
           typeof data?.userId === "string" && data.userId.trim() && typeof data?.nickname === "string"
@@ -1127,8 +1117,9 @@ export function renderCountedEntriesFromView(
         pendingReactCallIds.clear();
         // 自由拍（fish.engage_tick）：提取模型实际见过的群友消息行与附件送入摘要 transcript，
         // 避免纯摘要换页时在自由活动群丢失非 @ 群友发言与活跃成员；空拍/纯自主浏览无消息行时 lines 仍为空。
-        const text = stripHostRecallTail(entryText(entry.model));
-        const projection = historyInputProjection(text);
+        const rawText = entryText(entry.model);
+        const text = stripHostRecallTail(rawText);
+        const projection = historyInputProjection(rawText);
         const lines = projection.messages.length > 0
           ? [...projection.messages.map((line) => `群友: ${line}`), ...projection.attachments]
           : [];

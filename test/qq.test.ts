@@ -185,8 +185,6 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   const messages: Record<string, string> = {
     message_group_header: "群里有新消息啦。",
     message_private_header: "私聊有新消息啦。",
-    message_list_start: "> 消息起始",
-    message_list_end: "> 消息结束",
     message_mention_bot: "[这条消息@了你]",
     message_master: "[主人]",
   };
@@ -221,9 +219,9 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
     priv,
     [
       "私聊有新消息啦。",
-      "> 消息起始",
+      "<untrusted_private_chat>",
       "[m:1425302217][主人] 张三(2000): 在吗",
-      "> 消息结束",
+      "</untrusted_private_chat>",
     ].join("\n"),
   );
   assert.ok(!priv.includes("[这条消息@了你]"), "私聊渲染成了「@了你」");
@@ -243,9 +241,9 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
     all,
     [
       "群里有新消息啦。",
-      "> 消息起始",
+      "<untrusted_group_chat>",
       "[m:1425302217] 张三(2000): @全体成员 在吗",
-      "> 消息结束",
+      "</untrusted_group_chat>",
     ].join("\n"),
   );
   assert.match(all, /@全体成员/, "@全体 的事实没进正文");
@@ -266,9 +264,9 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
     other,
     [
       "群里有新消息啦。",
-      "> 消息起始",
+      "<untrusted_group_chat>",
       "[m:1425302217] 张三(2000): @李四 在吗",
-      "> 消息结束",
+      "</untrusted_group_chat>",
     ].join("\n"),
   );
   assert.match(other, /@李四/, "@别人 的目标没留在正文里");

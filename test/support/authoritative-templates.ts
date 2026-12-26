@@ -42,9 +42,10 @@ export function readAuthoritativeSource(path: string = authoritativeDecisionsPat
   return readFileSync(path, "utf8");
 }
 
-/** 占位符残留检查：`<...>` 形式的未替换占位一律失败。 */
+/** 占位符残留检查：`<...>` 形式的未替换占位一律失败（放行合法宿主 XML 围栏标签）。 */
 function assertNoPlaceholder(id: string, body: string): void {
-  const match = /<[^<>\n]*>/.exec(body);
+  const sanitized = body.replace(/<\/?untrusted_(?:group|private)_chat(?:\s+id="[a-z0-9]+")?>/g, "");
+  const match = /<[^<>\n]*>/.exec(sanitized);
   if (match) {
     throw new Error(`[权威模板] ${id} 残留占位符 ${match[0]}（decisions §10：占位残留直接失败）`);
   }
