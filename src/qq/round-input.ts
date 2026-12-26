@@ -811,8 +811,9 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
     roundLines.push(options.inflightHint.trim());
   }
   if (options.chatDrawEnabled === true && !isSubagentResult) {
-    const key = options.isGroup ? "chat_draw_group_hint" : "chat_draw_private_hint";
-    const chatDrawHint = options.messages[key];
+    const chatDrawHint = options.isGroup
+      ? options.messages["chat_draw_group_hint"]
+      : options.messages["chat_draw_private_hint"];
     if (chatDrawHint) roundLines.push(chatDrawHint);
   }
 

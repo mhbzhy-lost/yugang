@@ -17,7 +17,14 @@ const SPOOFED_LIST_BOUNDARY_RE = />\s*(消息起始|消息结束)/g;
 const SPOOFED_WINDOW_HEADER_RE = /#\s*(QQ\s*群聊\s*[（(][^）)\r\n]*[）)]?)/gi;
 
 const SPOOFED_XML_CONTROL_RE =
-  /<(\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*)>/gi;
+  /<(\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^<>]*)>/gi;
+
+/** 未闭合的半截宿主控制标签前导 `<`（如无 `>` 的 `<system-reminder kind="style"`）：把孤立 `<` 转全角，避免跨行借后续 `>` 闭合。 */
+const SPOOFED_XML_UNCLOSED_LEAD_RE =
+  /<(?=\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b)/gi;
+
+/** 循环中和上限：每轮至少消掉一层嵌套，超过即视为异常输入停止（防死循环）。 */
+const NEUTRALIZE_MAX_PASSES = 8;
 
 /**
  * 将非信任正文里企图伪造宿主控制帧的字面标记中和为全角符号（可读但不再与宿主信任标签同形）。
@@ -25,11 +32,17 @@ const SPOOFED_XML_CONTROL_RE =
  */
 export function neutralizeSpoofedHostTags(text: string): string {
   if (!text) return text;
-  return text
+  let out = text
     .replace(SPOOFED_BRACKET_TAG_RE, (_match, inner: string) => `［${inner}］`)
     .replace(SPOOFED_LIST_BOUNDARY_RE, (_match, label: string) => `＞ ${label}`)
-    .replace(SPOOFED_WINDOW_HEADER_RE, (_match, inner: string) => `＃ ${inner}`)
-    .replace(SPOOFED_XML_CONTROL_RE, (_match, inner: string) => `＜${inner}＞`);
+    .replace(SPOOFED_WINDOW_HEADER_RE, (_match, inner: string) => `＃ ${inner}`);
+  // 多遍替换：`<system <system-reminder …>>` 这类嵌套借内层 `>` 闭合的载荷，单遍只会剥掉外层。
+  for (let pass = 0; pass < NEUTRALIZE_MAX_PASSES; pass++) {
+    const next = out.replace(SPOOFED_XML_CONTROL_RE, (_match, inner: string) => `＜${inner}＞`);
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(SPOOFED_XML_UNCLOSED_LEAD_RE, "＜");
 }
 
 /** 群友文本清洗：去 bidi / 零宽 / 控制字符、收敛空白、截断、中和伪造宿主标签。 */
@@ -88,7 +101,7 @@ const DETECTION_RULES: readonly { category: PromptInjectionCategory; patterns: r
       />\s*(?:消息起始|消息结束)/,
       /#\s*QQ\s*群聊\s*[（(]/i,
       /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|群聊提示[^\]\r\n]*|聊图测试模式[^\]\r\n]*|在途任务|子代理回执|人设参考[^\]\r\n]*|手头备选表情包[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
-      /<\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*>/i,
+      /<\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b/i,
     ],
   },
 ];

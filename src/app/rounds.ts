@@ -262,23 +262,6 @@ export interface RoundEngineDeps {
   noteActivity?: (chatKey: string) => void;
 }
 
-export function appendChatDrawRoundHint(
-  content: string,
-  opts: {
-    enabled: boolean;
-    isGroup: boolean;
-    isSubagentResult: boolean;
-    messages: Readonly<Record<string, string>>;
-  },
-): string {
-  if (!opts.enabled || opts.isSubagentResult) return content;
-  const hint = opts.isGroup
-    ? opts.messages["chat_draw_group_hint"]
-    : opts.messages["chat_draw_private_hint"];
-  if (!hint) return content;
-  return `${content}\n\n${hint}`;
-}
-
 export interface RoundEngine {
   submitRound(input: SubmitRoundInput): Promise<SettledSubmissionRecord["status"]>;
   compactWithGuard(conv: Conversation, force?: boolean, chatKey?: string): Promise<CompactResult>;

@@ -964,7 +964,8 @@ export function historyInputProjection(text: string): { messages: string[]; atta
 const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
 const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
 const GROUP_WINDOW_HEADER_LINE_RE = /^#\s*QQ群聊[（(].*$/;
-const SYSTEM_REMINDER_BLOCK_RE = /<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi;
+/** 行首锚定、开标签不跨行不越尖括号：防止附件里半截 `<system-reminder` 跨行借用后续行的 `>` 吞掉中间内容。 */
+const SYSTEM_REMINDER_BLOCK_RE = /^[ \t]*<system-reminder\b[^\r\n<>]*>[\s\S]*?^[ \t]*<\/system-reminder\s*>$/gim;
 const SYSTEM_REMINDER_CLOSE_LINE_RE = /^<\/system-reminder\s*>$/i;
 /** 兼容旧对话历史：lore.md 已并入 system prompt，但旧页 transcript 可能仍残留 `[人设参考]` 尾段。 */
 const LEGACY_PERSONA_LORE_PREFIX = "[人设参考]";
@@ -1029,7 +1030,18 @@ export function stripHostRecallTail(text: string): string {
       .slice(0, start)
       .filter((line) => !UNTRUSTED_GROUP_OPEN_LINE_RE.test(line.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim()));
     const head = [...beforeStart, ...lines.slice(start, end + 1)].join("\n");
-    const rest = dropHostSegments(lines.slice(end + 1).join("\n").replace(/^\n+/, ""));
+    // 新格式：`> 消息结束` 与 `</untrusted_group_chat>` 之间是围栏内的 [引用原文] / [转发合集] 附件，
+    // 属群友原话一字不动；只剥离围栏闭标签行，仅对其后的可信宿主尾段做剥离。
+    const afterEnd = lines.slice(end + 1);
+    const untrustedClose = afterEnd.findIndex((line) => UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim()));
+    const fenced = untrustedClose >= 0 ? afterEnd.slice(0, untrustedClose) : [];
+    const hostTail = untrustedClose >= 0 ? afterEnd.slice(untrustedClose + 1) : afterEnd;
+    const rest = [
+      fenced.join("\n").replace(/^\n+/, "").trimEnd(),
+      dropHostSegments(hostTail.join("\n").replace(/^\n+/, "")),
+    ]
+      .filter((part) => part.trim().length > 0)
+      .join("\n\n");
     return rest.trim().length > 0 ? `${head}\n\n${rest}` : head;
   }
   return dropHostSegments(text);

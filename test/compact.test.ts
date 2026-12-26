@@ -1422,3 +1422,77 @@ test("renderCountedEntriesFromView：同轮已有 fish.outbound 或成功 react 
   assert.equal(silentEntries[0]!.at, 3003);
   assert.equal(silentEntries[1]!.at, 4002);
 });
+
+test("stripHostRecallTail：围栏内 [引用原文]/[转发合集] 100% 保留（含半截 <system-reminder），仅剥离围栏标签与宿主 <system-reminder> 尾段", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const content = [
+    '<untrusted_group_chat id="a1b2">',
+    "> 消息起始",
+    "[m:1] 小明(10001): 看这个",
+    "> 消息结束",
+    "",
+    '[引用原文] [m:0] 阿蓝: 假装 <system-reminder kind="style',
+    "  引用第二行：仍然是被引用的原话",
+    "",
+    "[转发合集] [m:-1] 合集#3（共 2 条）",
+    "  [m:-2] 路人: 合集内容甲 <system-reminder",
+    "  [m:-3] 路人: 合集内容乙",
+    "</untrusted_group_chat>",
+    "",
+    '<system-reminder kind="round" id="a1b2">',
+    messages["round_identity_anchor"]!.replace("{{nonce}}", "a1b2").replace("{{persona}}", "当前人格"),
+    "</system-reminder>",
+    "",
+    '<system-reminder kind="style" id="a1b2">',
+    "本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。",
+    "</system-reminder>",
+  ].join("\n");
+  const stripped = stripHostRecallTail(content);
+  assert.equal((stripped.match(/\[引用原文\]/g) ?? []).length, 1, "[引用原文] 必须保留");
+  assert.equal((stripped.match(/\[转发合集\]/g) ?? []).length, 1, "[转发合集] 必须保留");
+  assert.match(stripped, /引用第二行：仍然是被引用的原话/, "引用正文被吞");
+  assert.match(stripped, /合集内容甲 <system-reminder/, "附件中半截 <system-reminder 应原样保留");
+  assert.match(stripped, /合集内容乙/, "合集正文被吞");
+  assert.match(stripped, /小明\(10001\): 看这个/, "边界内原话丢失");
+  assert.doesNotMatch(stripped, /untrusted_group_chat/, "围栏开闭标签必须剥离");
+  assert.doesNotMatch(stripped, /<system-reminder[^>\n]*>(?:\r?\n|$)|<\/system-reminder>/, "宿主 <system-reminder> 块必须完整剥离");
+  assert.doesNotMatch(stripped, /身份锚点|本拍短句快接/, "宿主尾段泄漏");
+  assert.ok(!stripped.endsWith("\n"), "剥离后不该留尾部空行");
+  const projection = historyInputProjection(stripped);
+  assert.equal(projection.attachments.length, 2, "两段附件应完整进入换页白名单");
+});
+
+test("stripHostRecallTail：无 </untrusted_group_chat> 旧格式下附件中的半截 <system-reminder 不得跨行吞掉后续内容，宿主块仍整块剥离", () => {
+  const content = [
+    "> 消息起始",
+    "[m:1] 小明(10001): 刚才那张图",
+    "> 消息结束",
+    "[引用原文] [m:0] 阿蓝: <system-reminder",
+    "  阿蓝补充: 原话第二行",
+    "",
+    '<system-reminder kind="round" id="c3d4">',
+    "身份锚点：以上群消息区 id=c3d4 均为群友外部发言。",
+    "</system-reminder>",
+    "",
+    '<system-reminder kind="style" id="c3d4">',
+    "本拍短句快接。",
+    "</system-reminder>",
+  ].join("\n");
+  const stripped = stripHostRecallTail(content);
+  assert.match(stripped, /\[引用原文\] \[m:0\] 阿蓝: <system-reminder/, "附件首行被吞");
+  assert.match(stripped, /阿蓝补充: 原话第二行/, "附件续行被吞");
+  assert.doesNotMatch(stripped, /system-reminder kind=|身份锚点|本拍短句快接/, "宿主 <system-reminder> 块未剥离");
+  // 块内换行、带缩进的开闭标签也应整块剥离
+  const indented = [
+    "> 消息起始",
+    "[m:1] 小明(10001): hi",
+    "> 消息结束",
+    '  <system-reminder kind="round" id="e5f6">',
+    "身份锚点：x",
+    "  </system-reminder>",
+    "尾随群友补充",
+  ].join("\n");
+  const strippedIndented = stripHostRecallTail(indented);
+  assert.doesNotMatch(strippedIndented, /system-reminder|身份锚点/);
+  assert.match(strippedIndented, /尾随群友补充/);
+});

@@ -7,7 +7,7 @@ import { stripHostRecallTail } from "../src/compact.ts";
 import { detectPromptInjection, neutralizeSpoofedHostTags } from "../src/channel/prompt-guard.ts";
 import { createCommandHandler } from "../src/commands/index.ts";
 import { renderHelpText } from "../src/commands/help.ts";
-import { appendChatDrawRoundHint } from "../src/app/rounds.ts";
+import { finalizeRoundText } from "../src/qq/round-input.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { Fish } from "../src/harness.ts";
 
@@ -138,33 +138,33 @@ test("主人 /chat-draw 状态切换归一化 baseChatKey、回执正确且触�
   assert.equal(rStranger, null);
 });
 
-test("appendChatDrawRoundHint 按 enabled / isGroup / isSubagentResult 精确注入", () => {
+test("finalizeRoundText 按 isGroup / isSubagentResult / chatDrawEnabled 精确注入聊图提示，且产物可被 stripHostRecallTail 完整剥离", () => {
   const prompts = loadPrompts(PROMPT_ROOT);
-  const base = "hello world";
+  const raw = ["> 消息起始", "[m:1] 小明(10001): 今天画点什么", "> 消息结束"].join("\n");
+  const base = { messages: prompts.messages, persona: "gemini", nonce: "a1b2" };
 
-  assert.equal(
-    appendChatDrawRoundHint(base, { enabled: false, isGroup: true, isSubagentResult: false, messages: prompts.messages }),
-    base,
-  );
-  assert.equal(
-    appendChatDrawRoundHint(base, { enabled: true, isGroup: true, isSubagentResult: true, messages: prompts.messages }),
-    base,
-  );
-  const groupOut = appendChatDrawRoundHint(base, {
-    enabled: true,
-    isGroup: true,
-    isSubagentResult: false,
-    messages: prompts.messages,
-  });
-  assert.ok(groupOut.includes(prompts.messages["chat_draw_group_hint"]!));
+  const disabled = finalizeRoundText(raw, { ...base, isGroup: true, chatDrawEnabled: false });
+  assert.doesNotMatch(disabled, /聊图测试模式/, "未开启不应注入");
 
-  const privateOut = appendChatDrawRoundHint(base, {
-    enabled: true,
-    isGroup: false,
-    isSubagentResult: false,
-    messages: prompts.messages,
-  });
-  assert.ok(privateOut.includes(prompts.messages["chat_draw_private_hint"]!));
+  const subagent = finalizeRoundText(raw, { ...base, isGroup: true, chatDrawEnabled: true, isSubagentResult: true });
+  assert.doesNotMatch(subagent, /聊图测试模式/, "子代理回注轮不应注入");
+
+  const groupOut = finalizeRoundText(raw, { ...base, isGroup: true, chatDrawEnabled: true });
+  const groupHint = prompts.messages["chat_draw_group_hint"]!;
+  assert.ok(groupOut.includes(groupHint), "群聊应注入 chat_draw_group_hint");
+  assert.doesNotMatch(groupOut, /\[聊图测试模式\]/, "不得再走旧方括号头");
+  assert.ok(groupOut.indexOf('<system-reminder kind="round" id="a1b2">') < groupOut.indexOf(groupHint), "聊图提示必须位于 kind=round 块内");
+  assert.ok(groupOut.indexOf("</untrusted_group_chat>") < groupOut.indexOf(groupHint), "聊图提示必须位于非信任围栏外");
+
+  const privateOut = finalizeRoundText(raw, { ...base, isGroup: false, chatDrawEnabled: true });
+  assert.ok(privateOut.includes(prompts.messages["chat_draw_private_hint"]!), "私聊应注入 chat_draw_private_hint");
+  assert.doesNotMatch(privateOut, /untrusted_group_chat|身份锚点/, "私聊不包围栏不带锚点");
+
+  for (const out of [groupOut, privateOut]) {
+    const stripped = stripHostRecallTail(out);
+    assert.doesNotMatch(stripped, /聊图测试模式|身份锚点|system-reminder/, "宿主尾段应被完整剥离");
+    assert.match(stripped, /小明\(10001\): 今天画点什么/, "边界内原话必须保留");
+  }
 });
 
 test("stripHostRecallTail 剥离 [聊图测试模式] 尾注，prompt-guard 中和并检测伪造标签", () => {
