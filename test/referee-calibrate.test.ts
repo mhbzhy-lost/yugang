@@ -7,6 +7,7 @@ import type { ArchitectureSpec, TelemetryRecord } from "../scripts/referee/kerne
 import {
   auditSlo,
   classifyAutopsyEvents,
+  parseAutopsyLimit,
   runCanarySuite,
 } from "../scripts/referee/calibrate.ts";
 
@@ -54,6 +55,15 @@ test("classifyAutopsyEvents 精准命中 6 大归因分类", () => {
   assert.ok(summary.counts.state_leakage >= 1);
   assert.ok(summary.counts.genuine_model_limit >= 1);
   assert.ok(summary.recommendations.length >= 1);
+});
+
+test("parseAutopsyLimit 对非法或非正整数回退默认值杜绝 NaN", () => {
+  assert.equal(parseAutopsyLimit(undefined), 20);
+  assert.equal(parseAutopsyLimit("10"), 10);
+  assert.equal(parseAutopsyLimit("abc"), 20);
+  assert.equal(parseAutopsyLimit("-5"), 20);
+  assert.equal(parseAutopsyLimit("0"), 20);
+  assert.equal(parseAutopsyLimit("3.5"), 20);
 });
 
 test("runCanarySuite 使用最小合成夹具在 <2s 内验证 4/4 故障拦截", async () => {

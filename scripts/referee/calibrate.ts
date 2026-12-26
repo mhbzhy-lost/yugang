@@ -203,6 +203,13 @@ export async function runCanarySuite(spec: ArchitectureSpec): Promise<{
   }
 }
 
+export function parseAutopsyLimit(raw: string | undefined, fallback: number = 20): number {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) return fallback;
+  return n;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0] ?? "slo";
@@ -232,7 +239,7 @@ async function main(): Promise<void> {
     const dirIdx = args.indexOf("--dir");
     const limitIdx = args.indexOf("--limit");
     const logsDir = dirIdx >= 0 && args[dirIdx + 1] ? args[dirIdx + 1]! : join(homedir(), ".pi/agent/pi-worker/logs");
-    const limit = limitIdx >= 0 && args[limitIdx + 1] ? Math.max(1, Number(args[limitIdx + 1])) : 20;
+    const limit = parseAutopsyLimit(limitIdx >= 0 ? args[limitIdx + 1] : undefined, 20);
     const events: Record<string, unknown>[] = [];
     if (existsSync(logsDir)) {
       const files = readdirSync(logsDir)

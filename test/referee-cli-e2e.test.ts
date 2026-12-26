@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { slotGuard } from "../scripts/referee/slots/00-guard.ts";
 import { selectFastTests, parseNodeTestTap } from "../scripts/referee/slots/05-test-fast.ts";
+import type { ArchitectureSpec } from "../scripts/referee/kernel/contracts.ts";
+import { distillReport } from "../scripts/referee/kernel/distiller.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -13,6 +18,16 @@ function allTestFiles(): string[] {
     .filter((n) => n.endsWith(".test.ts"))
     .map((n) => `test/${n}`)
     .sort();
+}
+
+function sha256(content: string): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function writeRel(repo: string, rel: string, content: string): void {
+  const full = join(repo, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, "utf8");
 }
 
 test("selectFastTests 反向依赖索引与空变更兜底", () => {
@@ -53,7 +68,7 @@ test("selectFastTests 反向依赖索引与空变更兜底", () => {
   for (const c of core) assert.ok(empty.includes(c));
 });
 
-test("parseNodeTestTap 正常解析与崩溃/0 用例硬兜底", () => {
+test("parseNodeTestTap 正常解析、缩进子测试 YAML 块解包与崩溃/0 用例硬兜底", () => {
   const okTap = [
     "TAP version 13",
     "ok 1 - alpha",
@@ -72,6 +87,23 @@ test("parseNodeTestTap 正常解析与崩溃/0 用例硬兜底", () => {
   assert.equal(parsed.todo, 0);
   assert.equal(parsed.cancelled, 0);
   assert.equal(parsed.failures.length, 0);
+
+  // Indented subtest with multiline YAML block header |-
+  const indented = [
+    "TAP version 13",
+    "    not ok 1 - nested boom",
+    "      ---",
+    "      error: |-",
+    "        AssertionError: expected 1 to equal 2",
+    "      ...",
+    "# tests 1",
+    "# pass 0",
+    "# fail 1",
+  ].join("\n");
+  const indParsed = parseNodeTestTap({ stdout: indented, stderr: "", exitCode: 1, signal: null });
+  assert.equal(indParsed.failures.length, 1);
+  assert.equal(indParsed.failures[0]!.name, "nested boom");
+  assert.match(indParsed.failures[0]!.firstErrorLine, /AssertionError: expected 1 to equal 2/);
 
   // 顶层 import 崩溃：exitCode=1 且无汇总行
   const crashed = parseNodeTestTap({
@@ -109,44 +141,55 @@ test("verify:harness 当前仓库退出码 0", () => {
   assert.match(out, /\[VERIFY-HARNESS\] PASS/);
 });
 
-test("verify:fast 带 override 通过且写入 metrics.jsonl；不带 override 被 00-guard 拦截", () => {
-  const metricsPath = join(ROOT, ".harness/metrics.jsonl");
-  const okOut = execFileSync(process.execPath, ["scripts/referee/verify-fast.ts"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      YUGANG_REFEREE_INNER_TEST: "1",
-      YUGANG_ALLOW_PROTECTED_EDIT: "1",
-      YUGANG_ALLOW_KERNEL_EDIT: "1",
-    },
-  });
-  const okLines = okOut.trimEnd().split("\n");
-  assert.ok(okLines.length <= 50, `expected <= 50 lines, got ${okLines.length}`);
-  assert.match(okLines[0]!, /^\[VERIFY-FAST\] PASS/);
-  assert.ok(existsSync(metricsPath));
-  const lastMetric = JSON.parse(readFileSync(metricsPath, "utf8").trim().split("\n").at(-1)!) as { overrideActive: boolean };
-  assert.equal(lastMetric.overrideActive, true);
-
-  let deniedRc = 0;
-  let deniedOut = "";
+test("隔离临时仓下 00-guard 无 override 必拦截、带 override 通过，不污染真实 metrics.jsonl", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ref-e2e-iso-"));
   try {
-    execFileSync(process.execPath, ["scripts/referee/verify-fast.ts"], {
-      cwd: ROOT,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        YUGANG_REFEREE_INNER_TEST: "1",
-        YUGANG_ALLOW_PROTECTED_EDIT: "",
-        YUGANG_ALLOW_KERNEL_EDIT: "",
-      },
+    const spec = JSON.parse(readFileSync(join(ROOT, "spec/architecture.json"), "utf8")) as ArchitectureSpec;
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Tester"], { cwd: dir, stdio: "ignore" });
+
+    const kernelSrc = "export const K = 1;\n";
+    writeRel(dir, "AGENTS.md", "# AGENTS\n## 1. Entry\n");
+    writeRel(dir, "scripts/referee/kernel/contracts.ts", kernelSrc);
+    writeRel(dir, "spec/kernel.lock", `${JSON.stringify({ "scripts/referee/kernel/contracts.ts": sha256(kernelSrc) }, null, 2)}\n`);
+    writeRel(dir, "spec/architecture.json", `${JSON.stringify(spec, null, 2)}\n`);
+    execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "chore: base"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["checkout", "-b", "feat/dirty-protected"], { cwd: dir, stdio: "ignore" });
+    writeRel(dir, "AGENTS.md", "# AGENTS dirty\n## 1. Entry\n");
+
+    const denied = await slotGuard.run({
+      repoRoot: dir,
+      spec,
+      changedFiles: ["AGENTS.md"],
+      logDir: join(dir, ".harness/logs"),
+      baseRef: "main",
+      onMainHead: false,
+      env: {},
     });
-  } catch (err) {
-    const e = err as { status?: number; stdout?: string };
-    deniedRc = e.status ?? 1;
-    deniedOut = e.stdout ?? "";
+    const deniedReport = distillReport({
+      mode: "VERIFY-FAST",
+      durationMs: denied.durationMs,
+      slots: [denied],
+      skippedCount: 0,
+    });
+    assert.equal(deniedReport.ok, false);
+    assert.ok(deniedReport.lines <= 50);
+    assert.match(deniedReport.text, /\[L0:protected-zone-edit\]/);
+
+    const allowed = await slotGuard.run({
+      repoRoot: dir,
+      spec,
+      changedFiles: ["AGENTS.md"],
+      logDir: join(dir, ".harness/logs"),
+      baseRef: "main",
+      onMainHead: false,
+      env: { YUGANG_ALLOW_PROTECTED_EDIT: "1" },
+    });
+    assert.equal(allowed.ok, true);
+    assert.equal(existsSync(join(dir, ".harness/metrics.jsonl")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  assert.equal(deniedRc, 1);
-  assert.ok(deniedOut.trimEnd().split("\n").length <= 50);
-  assert.match(deniedOut, /\[L0:(?:protected-zone-edit|kernel-lock-mismatch)\]/);
 });

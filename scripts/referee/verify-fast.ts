@@ -37,7 +37,8 @@ async function main(): Promise<void> {
     maxLines: spec.slo.max_stdout_lines,
   });
 
-  appendMetric(join(repoRoot, ".harness", "metrics.jsonl"), {
+  const metricsPath = process.env.YUGANG_REFEREE_METRICS_PATH || join(repoRoot, ".harness", "metrics.jsonl");
+  appendMetric(metricsPath, {
     ts: new Date().toISOString(),
     lane: "fast",
     ok: report.ok,
