@@ -79,7 +79,7 @@ npm run itbed:smoke       # 最小冒烟闭环
 1. **必备环境要点**：
    - 非交互 bash 必须前置 `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"`（否则找不到 `docker` / `node`）。
    - 镜像内置 `ENV YUGANG_CONTAINER=1`：容器启动**必须传 `-e YUGANG_CONTAINER=`**（紧跟在 `--env-file` 之后）才允许 `YUGANG_REPLAY=1`，否则会触发 fail-closed 拒启。
-   - 必须用 `--entrypoint bash` 覆写镜像默认启鱼入口，并以只读方式挂载宿主机 Linux 依赖 `-v "$HOME/yugang/.node_modules-linux:/work/node_modules:ro"` 与媒体 `-v "$HOME/yugang/var/media:/media:ro"`。
+   - 必须用 `--entrypoint bash` 覆写镜像默认启鱼入口，并以只读方式挂载宿主机 Linux 依赖 `-v "$HOME/yugang/.node_modules-linux:/work/node_modules:ro"`、表情库 `-v "$HOME/yugang/var/media:/media:ro"` 与对应群的沙盒入站图 `-v "$HOME/yugang/var/sandbox/<chatDir>:/chat-media:ro"`（分群沙盒化后新入站图在 `var/sandbox/<chatDir>/inbound/`，`--media-root /chat-media` 才能读到实图；`--memes-dir /media/memes`）。
    - 本地源码打包须同时包含 `src prompt agents scripts browser-server package.json tsconfig.json fish.config.example`。
    - **原话簿路径与时间字段**：位于 `$HOME/yugang/var/chatlog/<YYYY-MM-DD>/<chatKey>.jsonl`（日期目录在前），时间戳字段为毫秒整数 `at`（非 ISO 字符串）。
    - **测试未上线模型（如 `qwen3.8-flash`）**：只修改 `/tmp/yugang-<tag>/work/config/models.json` 临时副本（顶层键是 `providers` 与 `models.*`，不是 `roles`），严禁修改 `$HOME/yugang/config/models.json`；**对混合思考模型（如 `qwen3.8-flash`）务必保持 `"reasoning": true` + `"compat": { "thinkingFormat": "qwen", "supportsReasoningEffort": true }`**，切忌设成 `"reasoning": false`，否则 `pi-ai` 不会发 `enable_thinking: false`，服务端会默认全功率开深度思考拖慢换页。

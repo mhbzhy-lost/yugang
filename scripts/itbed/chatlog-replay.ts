@@ -950,7 +950,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   }
 
   const sandboxDir = mkdtempSync(join(tmpdir(), "yugang-chatlog-replay-"));
-  const assetsDir = join(sandboxDir, "assets");
+  // launch.ts 启动时会清空 --sandbox-dir，故媒体暂存目录必须建在 sandboxDir 之外，避免被 launch.ts 删空导致 [图片 读不到]
+  const assetsDir = args.mediaRoot ? mkdtempSync(join(tmpdir(), "yugang-chatlog-assets-")) : "";
   const stagedMedia = new Map<string, string>();
   if (args.mediaRoot) {
     const refs: string[] = [];
@@ -1197,6 +1198,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     return 0;
   } finally {
     await stopLaunch(proc);
+    if (assetsDir) rmSync(assetsDir, { recursive: true, force: true });
     if (args.keepSandbox) console.log(`[replay-chatlog] sandbox 保留现场：${sandboxDir}`);
     else rmSync(sandboxDir, { recursive: true, force: true });
   }
