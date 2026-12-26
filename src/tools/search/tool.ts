@@ -86,17 +86,22 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     throw new Error(deps.prompts.messages["search_round_missing"] ?? "当前轮次不可用，无法搜索");
   }
 
-  // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
-  const limit = maxCalls !== undefined && Number.isInteger(maxCalls) && maxCalls > 0 ? maxCalls : SEARCH_MAX_PER_ROUND;
-  const state = SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
-  if (state.inFlight + state.succeeded >= limit) {
+  // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。maxCalls === Infinity 时不设上限。
+  const unlimited = maxCalls === Infinity;
+  const limit = unlimited
+    ? Infinity
+    : (maxCalls !== undefined && Number.isInteger(maxCalls) && maxCalls > 0 ? maxCalls : SEARCH_MAX_PER_ROUND);
+  const state = unlimited
+    ? undefined
+    : SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
+  if (state && state.inFlight + state.succeeded >= limit) {
     throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜满了");
   }
-  state.inFlight += 1;
+  if (state) state.inFlight += 1;
   const entry = state;
   let settled = false;
   const settle = (ok: boolean): void => {
-    if (settled) return;
+    if (settled || !entry) return;
     settled = true;
     if (SEARCHED.get(scope.conversationId, scope.scopeKey) !== entry) return;
     entry.inFlight = Math.max(0, entry.inFlight - 1);

@@ -150,13 +150,15 @@ export interface XSearchKernelInput {
   proxyUrl?: string;
   now?: () => number;
   signal?: AbortSignal;
+  /** 本 scope 的搜索次数上限；缺省 X_SEARCH_MAX_PER_ROUND，传 Infinity 时不设上限。 */
+  maxCalls?: number;
 }
 
 /**
  * x_search 纯内核：参数校验、每轮 3 次额度锁与三条分支（直拉 / 时间线 / 关键词），全靠显式 scopeKey，不读 LiveDoc。
  * 缺 geminiSearch 时关键词分支才抛 x_search_noconfig，直拉与时间线分支不需要它。
  */
-export async function execXSearchKernel({ args, scope, deps, proxyFetch, proxyUrl, now, signal }: XSearchKernelInput): Promise<KernelTextOutput> {
+export async function execXSearchKernel({ args, scope, deps, proxyFetch, proxyUrl, now, signal, maxCalls }: XSearchKernelInput): Promise<KernelTextOutput> {
   const messages = deps.prompts.messages;
   const rawQuery = typeof args.query === "string" ? args.query : "";
   const authorArg = args.author;
@@ -195,16 +197,22 @@ export async function execXSearchKernel({ args, scope, deps, proxyFetch, proxyUr
   if (round === undefined || round === null) {
     throw new Error(messages["x_search_round_missing"] ?? "x_search_round_missing");
   }
-  // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。
-  const state = X_SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
-  if (state.inFlight + state.succeeded >= X_SEARCH_MAX_PER_ROUND) {
+  // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。maxCalls === Infinity 时不设上限。
+  const unlimited = maxCalls === Infinity;
+  const limitCalls = unlimited
+    ? Infinity
+    : (maxCalls !== undefined && Number.isInteger(maxCalls) && maxCalls > 0 ? maxCalls : X_SEARCH_MAX_PER_ROUND);
+  const state = unlimited
+    ? undefined
+    : X_SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
+  if (state && state.inFlight + state.succeeded >= limitCalls) {
     throw new Error(messages["x_search_used"] ?? "x_search_used");
   }
-  state.inFlight += 1;
+  if (state) state.inFlight += 1;
   const entry = state;
   let settled = false;
   const settle = (ok: boolean): void => {
-    if (settled) return;
+    if (settled || !entry) return;
     settled = true;
     if (X_SEARCHED.get(scope.conversationId, scope.scopeKey) !== entry) return;
     entry.inFlight = Math.max(0, entry.inFlight - 1);

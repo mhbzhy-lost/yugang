@@ -17,7 +17,7 @@ import { renderTemplate } from "../prompt/index.ts";
 import type { SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
 import type { WorkerRunInput, WorkerRunResult } from "./types.ts";
 
-const DEFAULT_MAX_STEPS = 16;
+const DEFAULT_MAX_STEPS = 20;
 const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "browser_browse"]);
 
 interface StreamEventLike {
@@ -310,6 +310,63 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
       }
 
       if (!completedCleanly) {
+        if (anyToolExecuted && !input.signal.aborted) {
+          messages.push({
+            role: "user",
+            content: "已达最大工具轮数，请停止调用工具，直接基于前面已拿到的工具结果整理并给出最终答复；未能查全的部分如实说明即可。",
+            timestamp: Date.now(),
+          } as Message);
+          let wrapText = "";
+          try {
+            const wrapStream = input.streamFn
+              ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: [], messages }, { signal: input.signal })
+              : (input.models.streamSimple as unknown as (
+                  m: unknown,
+                  ctx: unknown,
+                  opts?: unknown,
+                ) => AsyncIterable<unknown>)(
+                  model,
+                  { systemPrompt: frozenSystemPrompt, tools: [], messages },
+                  { signal: input.signal, reasoning: candidate.thinkingLevel },
+                );
+            for await (const rawEv of wrapStream) {
+              const ev = rawEv as StreamEventLike;
+              if (ev.type === "text_delta") {
+                if (typeof ev.delta === "string") wrapText += ev.delta;
+                else if (typeof ev.text === "string") wrapText += ev.text;
+              } else if (ev.type === "error") {
+                const errObj = ev.error as { errorMessage?: string; message?: string } | undefined;
+                throw new Error(errObj?.errorMessage ?? errObj?.message ?? String(ev.error ?? "upstream_error"));
+              } else if (ev.type === "done") {
+                if (ev.message) {
+                  const entry = usageFromMessage(candidate.provider, candidate.id, ev.message.usage as unknown as Record<string, unknown>, ttftMs);
+                  if (entry) {
+                    usage.push(entry);
+                    input.onUsage?.(entry);
+                  }
+                  if (ev.message.stopReason === "error") {
+                    throw new Error(ev.message.errorMessage ?? "upstream_error");
+                  }
+                  const msgText = textFromAssistantMessage(ev.message);
+                  if (msgText.length > 0) wrapText = msgText;
+                } else {
+                  if (typeof ev.text === "string" && ev.text.length > 0) wrapText = ev.text;
+                  const entry = usageFromMessage(candidate.provider, candidate.id, ev.usage as unknown as Record<string, unknown>, ttftMs);
+                  if (entry) {
+                    usage.push(entry);
+                    input.onUsage?.(entry);
+                  }
+                }
+              }
+            }
+          } catch {
+            if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+          }
+          if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+          if (wrapText.trim().length > 0) {
+            return mkResult("ok", wrapText);
+          }
+        }
         return mkResult("failed", "", `max_steps: 已达最大工具轮数 ${maxSteps}`);
       }
       return mkResult("ok", finalText);

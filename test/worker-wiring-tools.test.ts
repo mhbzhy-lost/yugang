@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { createProductionWorkerToolset } from "../src/app/worker-wiring-tools.ts";
 import { createHarnessRemindStore, createRuntimeToolsetDeps } from "../src/app/worker-wiring-runtime.ts";
+import { pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "../src/app/worker-wiring.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
@@ -234,4 +235,123 @@ test("createRuntimeToolsetDeps：主鱼 toolDeps 缺席只给最小依赖；aria
   assert.equal(withAria.browserBrowse, undefined, "browser model/client absent -> browser kernel not mounted");
   assert.equal(withAria.runDraw, undefined, "deliverOutbound absent -> draw kernel not mounted");
   assert.equal(withAria.remindStore, undefined, "harness absent -> remind store not mounted");
+});
+
+test("pickWorkerCandidateModel: 兼容 FishModelConfig(providerId/modelId) 与 ModelRef(provider/id)", () => {
+  const fromFishConfig = pickWorkerCandidateModel({ providerId: "qwen-token-plan-cn", modelId: "qwen3.8-flash" });
+  assert.deepEqual(fromFishConfig, { provider: "qwen-token-plan-cn", id: "qwen3.8-flash" });
+  const fromRef = pickWorkerCandidateModel({ provider: "zai-coding-cn", modelId: "glm-5.4" });
+  assert.deepEqual(fromRef, { provider: "zai-coding-cn", id: "glm-5.4" });
+  const chain = resolveUnifiedWorkerCandidates({
+    coding: fromFishConfig,
+    research: fromFishConfig,
+    worker: fromRef,
+    main: fromFishConfig,
+  });
+  assert.deepEqual(chain, [
+    { provider: "qwen-token-plan-cn", id: "qwen3.8-flash" },
+    { provider: "zai-coding-cn", id: "glm-5.4" },
+  ]);
+});
+
+test("createProductionWorkerToolset: search / bili_search / x_search / slang_lookup 解除单工具调用次数上限（连续 5 次不拒）", async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        results: [
+          {
+            title: "测试视频_哔哩哔哩_bilibili",
+            url: "https://www.bilibili.com/video/BV1xx411c7mD",
+            snippet: "简介片段",
+            summary: "摘要",
+          },
+          {
+            title: "普通网页",
+            url: "https://example.com/item",
+            snippet: "摘要",
+            summary: "摘要",
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+
+  try {
+    const policy = resolveWorkerPolicy({
+      kind: "group",
+      groupId: "10001",
+      isMaster: true,
+      ehGroups: new Set(),
+      aria2Configured: false,
+      drawEnabled: false,
+    })!;
+
+    let slangCalls = 0;
+    const toolset = createProductionWorkerToolset({
+      input: makeInput({ jobId: "job-unlimited-1" }),
+      policy,
+      currentDate: "2026-12-26",
+      drawScopeId: "draw-unlimited-1",
+      signal: new AbortController().signal,
+      deps: {
+        mediaRoot: "/tmp/m",
+        toolPackage: stubToolPackage({
+          searchKey: "test-key",
+          slangEnabled: () => true,
+          slangLookup: async () => {
+            slangCalls += 1;
+            return {
+              hits: [
+                {
+                  score: 0.9,
+                  entry: {
+                    id: "s1",
+                    canonicalName: "测试梗",
+                    kind: "slang",
+                    aliases: [],
+                    entities: [],
+                    associations: [],
+                    meaning: "测试释义",
+                    usageHint: "",
+                  },
+                },
+              ],
+              matchLevel: "high",
+              bridgeMatched: true,
+              degraded: false,
+              suggestedSearchQueries: [],
+            } as never;
+          },
+        }),
+      },
+    });
+
+    const ctx = { signal: new AbortController().signal } as never;
+    const byName = new Map(toolset.tools.map((t) => [t.name, t]));
+    const search = byName.get("search")!;
+    const biliSearch = byName.get("bili_search")!;
+    const xSearch = byName.get("x_search")!;
+    const slangLookup = byName.get("slang_lookup")!;
+
+    for (let i = 1; i <= 5; i += 1) {
+      const sRes = await search.execute({ query: `q${i}`, scope: "cn" } as never, ctx);
+      assert.equal(sRes.isError, undefined, `search #${i} failed: ${sRes.text}`);
+
+      const bRes = await biliSearch.execute({ query: `b${i}`, days: 0 } as never, ctx);
+      assert.equal(bRes.isError, undefined, `bili_search #${i} failed: ${bRes.text}`);
+
+      const lRes = await slangLookup.execute({ query: `梗${i}` } as never, ctx);
+      assert.equal(lRes.isError, undefined, `slang_lookup #${i} failed: ${lRes.text}`);
+    }
+    assert.equal(slangCalls, 5);
+
+    // x_search: 通过直拉推文链接避开外网 proxy 配置，验证第 4、5 次绝不报额度拒绝（x_search_used）
+    for (let i = 1; i <= 5; i += 1) {
+      const xRes = await xSearch.execute({ query: `https://x.com/tester/status/${1000000000 + i}` } as never, ctx);
+      assert.doesNotMatch(xRes.text, /x_search_used|搜满|上限|额度/, `x_search #${i} hit quota limit: ${xRes.text}`);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });

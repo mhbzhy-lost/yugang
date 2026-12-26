@@ -287,6 +287,8 @@ export interface BiliSearchKernelInput {
   audit?: (line: string) => void;
   pool: BiliSearchPoolAccess;
   signal?: AbortSignal;
+  /** 本 scope 的搜索次数上限；缺省 BILI_SEARCH_MAX_PER_ROUND，传 Infinity 时不设上限。 */
+  maxCalls?: number;
 }
 
 /** 返回条目里未命中本群历史池（新鲜）的条数：放宽重搜的触发口径。 */
@@ -300,7 +302,7 @@ function freshCountOf(result: BiliSearchFunnelResult, inLibrary: ReadonlyMap<str
  * bili_search 纯内核：参数校验、每轮 2 次额度租约、本群历史池标提示、机械漏斗与放宽重搜、写 seen，全靠显式 scopeKey，不读 LiveDoc。
  * 缺 searchKey 时抛 bili_search_nokey（与 search 一致）。
  */
-export async function execBiliSearchKernel({ args, scope, deps, search: searchOption, filters: filtersOption, audit: auditOption, pool, signal }: BiliSearchKernelInput): Promise<KernelTextOutput> {
+export async function execBiliSearchKernel({ args, scope, deps, search: searchOption, filters: filtersOption, audit: auditOption, pool, signal, maxCalls }: BiliSearchKernelInput): Promise<KernelTextOutput> {
   const messages = deps.prompts.messages;
   const search = searchOption ?? deepseekSearch;
   const getFilters = filtersOption ?? createBiliFiltersLoader();
@@ -326,16 +328,22 @@ export async function execBiliSearchKernel({ args, scope, deps, search: searchOp
   if (round === undefined || round === null) {
     throw new Error(messages["bili_search_round_missing"] ?? "bili_search_round_missing");
   }
-  // 检查与占位之间没有 await：同一会话/轮的并发调用不会一起越过上限。
-  const lease = BILI_SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, count: 0 }));
-  if (lease.count >= BILI_SEARCH_MAX_PER_ROUND) {
+  // 检查与占位之间没有 await：同一会话/轮的并发调用不会一起越过上限。maxCalls === Infinity 时不设上限。
+  const unlimited = maxCalls === Infinity;
+  const limit = unlimited
+    ? Infinity
+    : (maxCalls !== undefined && Number.isInteger(maxCalls) && maxCalls > 0 ? maxCalls : BILI_SEARCH_MAX_PER_ROUND);
+  const lease = unlimited
+    ? undefined
+    : BILI_SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, count: 0 }));
+  if (lease && lease.count >= limit) {
     throw new Error(messages["bili_search_used"] ?? "bili_search_used");
   }
-  lease.count += 1;
+  if (lease) lease.count += 1;
   const held = lease;
   let released = false;
   const release = (): void => {
-    if (released) return;
+    if (released || !held) return;
     released = true;
     if (BILI_SEARCHED.get(scope.conversationId, scope.scopeKey) === held) {
       held.count -= 1;

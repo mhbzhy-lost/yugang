@@ -438,3 +438,91 @@ test("createWorkerHostDeps provides real default buildToolset/deliverEhFiles, fo
   assert.ok(!cardTexts[0]!.includes("https://evil.unverified.example/phish"));
   assert.equal(outbox.length, 1);
 });
+
+test("runWorkerTurn maxSteps wrap-up: (a) non-empty summary returns ok preserving verifiedUrls; (b) empty wrap-up falls back to failed max_steps", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+  const tools = [
+    {
+      name: "search",
+      description: "search",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({
+        text: "result",
+        verifiedUrls: ["https://example.com/verified-1"],
+      }),
+    },
+  ];
+
+  // (a) 耗尽 maxSteps 后无工具收尾返回非空正文 -> ok + 保留 verifiedUrls
+  const seenToolCounts: number[] = [];
+  const okWrap = await runWorkerTurn({
+    conversationId: "conv-wrap-ok",
+    jobId: "job-wrap-ok",
+    task: "调研任务",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-26",
+    maxSteps: 2,
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools,
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* (_model: unknown, ctx: unknown) {
+      const toolList = (ctx as { tools: unknown[] }).tools;
+      seenToolCounts.push(toolList.length);
+      if (toolList.length > 0) {
+        const call = { type: "toolCall" as const, id: `c-${seenToolCounts.length}`, name: "search", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield {
+          type: "done",
+          message: {
+            role: "assistant",
+            content: [call],
+            stopReason: "toolUse",
+            usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 },
+          },
+        };
+      } else {
+        yield { type: "text_delta", delta: "基于已有检索结果整理：完成。" };
+        yield {
+          type: "done",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "基于已有检索结果整理：完成。" }],
+            stopReason: "stop",
+            usage: { input: 6, output: 4, cacheRead: 0, cacheWrite: 0 },
+          },
+        };
+      }
+    },
+  });
+  assert.deepEqual(seenToolCounts, [1, 1, 0]);
+  assert.equal(okWrap.status, "ok");
+  assert.equal(okWrap.rawText, "基于已有检索结果整理：完成。");
+  assert.deepEqual(okWrap.verifiedUrls, ["https://example.com/verified-1"]);
+  assert.equal(okWrap.usage.length, 3);
+
+  // (b) 耗尽 maxSteps 后收尾仍无正文（只吐 toolCall） -> failed + max_steps
+  const failWrap = await runWorkerTurn({
+    conversationId: "conv-wrap-empty",
+    jobId: "job-wrap-empty",
+    task: "无限工具循环",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-26",
+    maxSteps: 2,
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools,
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      const call = { type: "toolCall" as const, id: `c-${Math.random()}`, name: "search", arguments: {} };
+      yield { type: "toolcall_end", toolCall: call };
+      yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+    },
+  });
+  assert.equal(failWrap.status, "failed");
+  assert.ok(failWrap.error?.includes("max_steps"));
+});

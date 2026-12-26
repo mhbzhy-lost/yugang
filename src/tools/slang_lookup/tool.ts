@@ -79,7 +79,8 @@ export interface SlangLookupKernelInput {
  */
 export async function execSlangLookupKernel(input: SlangLookupKernelInput): Promise<KernelTextOutput> {
   const { args, scope, deps, signal } = input;
-  const maxPerScope = Math.max(1, Math.floor(input.maxPerScope ?? SLANG_MAX_PER_ROUND));
+  const unlimited = input.maxPerScope === Infinity;
+  const maxPerScope = unlimited ? Infinity : Math.max(1, Math.floor(input.maxPerScope ?? SLANG_MAX_PER_ROUND));
   const messages = deps.prompts.messages;
 
   if (deps.slangEnabled?.() === false) {
@@ -100,21 +101,25 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
       ? Math.min(5, Math.max(1, Math.floor(args.limit)))
       : undefined;
 
-  // 检查与占位之间没有 await：同作用域并发调用在 await 前同步占位，超额立即拒绝。
-  const entry = SLANG_SCOPES.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({
-    scopeKey,
-    inFlight: 0,
-    succeeded: 0,
-    pending: false,
-  }));
-  if (entry.inFlight + entry.succeeded >= maxPerScope) {
+  // 检查与占位之间没有 await：同作用域并发调用在 await 前同步占位，超额立即拒绝。maxPerScope === Infinity 时不设上限。
+  const entry = unlimited
+    ? undefined
+    : SLANG_SCOPES.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({
+        scopeKey,
+        inFlight: 0,
+        succeeded: 0,
+        pending: false,
+      }));
+  if (entry && entry.inFlight + entry.succeeded >= maxPerScope) {
     throw new Error(messages["slang_limit"] ?? "这一轮已经查过 3 次热梗了，先用已知结果或改用 search 核实");
   }
-  entry.inFlight += 1;
-  entry.pending = true;
+  if (entry) {
+    entry.inFlight += 1;
+    entry.pending = true;
+  }
   let settled = false;
   const settle = (ok: boolean): void => {
-    if (settled) return;
+    if (settled || !entry) return;
     settled = true;
     if (SLANG_SCOPES.get(scope.conversationId, scope.scopeKey) !== entry) return;
     entry.inFlight = Math.max(0, entry.inFlight - 1);

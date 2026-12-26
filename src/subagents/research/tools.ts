@@ -36,7 +36,7 @@ import type { BiliFilters } from "../../external/bili-client.ts";
 import { sanitizeUrl } from "../../external/sanitize.ts";
 import type { VideoPoolState } from "../../external/video-pool.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
-import { createSlangLookupTool } from "../../tools/slang_lookup/tool.ts";
+import { createSlangLookupTool, execSlangLookupKernel } from "../../tools/slang_lookup/tool.ts";
 import { execBiliSearchKernel, type BiliSearchPoolAccess } from "../../tools/bili_search/tool.ts";
 import { tryAcquireBrowserLock } from "../../tools/browser-shared.ts";
 import { ScopeStateTable } from "../../tools/kernel-scope.ts";
@@ -178,6 +178,8 @@ export interface ResearchSubagentToolsInput {
   readonly kernelOptions?: ResearchKernelOptions;
   /** 会话生效的人格（嵌套浏览器代理审计用；缺省默认人格）。 */
   readonly persona?: string;
+  /** 为 true 时解除 search / x_search / bili_search / slang_lookup 的单工具次数上限（统一交由外层 maxSteps 控制）。 */
+  readonly unlimitedQuotas?: boolean;
 }
 
 /** 任务期观察账：派单层与宿主日志消费；browserRunIds / browserVerifiedUrls 供测试与审计。 */
@@ -334,6 +336,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         args: argsOf(args) as never,
         scope,
         deps: jobDeps,
+        ...(input.unlimitedQuotas === true ? { maxCalls: Infinity } : {}),
         ...(kernel.searchFetch !== undefined ? { fetch: kernel.searchFetch } : {}),
         ...(kernel.searchRedirectFetch !== undefined ? { redirectFetch: kernel.searchRedirectFetch } : {}),
         // 代理回退读 deps.xSearchProxy（与主鱼 search 工具同口径）：内核级桩只给测试用，生产不得因缺桩而静默直连
@@ -349,6 +352,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         args: argsOf(args) as never,
         scope,
         deps: jobDeps,
+        ...(input.unlimitedQuotas === true ? { maxCalls: Infinity } : {}),
         ...(kernel.xSearchProxyFetch !== undefined ? { proxyFetch: kernel.xSearchProxyFetch } : {}),
         ...((kernel.xSearchProxyUrl ?? deps.xSearchProxy) !== undefined ? { proxyUrl: (kernel.xSearchProxyUrl ?? deps.xSearchProxy)! } : {}),
         // 固定时钟回退读 deps.now：主鱼工具同口径，子代理不得落回裸 Date.now
@@ -364,6 +368,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         args: argsOf(args) as never,
         scope,
         deps: jobDeps,
+        ...(input.unlimitedQuotas === true ? { maxCalls: Infinity } : {}),
         ...(kernel.biliSearch !== undefined ? { search: kernel.biliSearch as never } : {}),
         ...(kernel.biliFilters !== undefined ? { filters: kernel.biliFilters } : {}),
         ...(kernel.biliAudit !== undefined ? { audit: kernel.biliAudit } : {}),
@@ -373,20 +378,21 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
       return searchObservation(output.output);
     }, ctx));
 
-  // ---- 可选只读热梗百科：复用主鱼注册体（工厂期建一次），轮标识换成 jobId（每任务 3 次上限由 SLANG_MAX_PER_ROUND 机械生效） ----
-  const slangRegistration = visible.has("slang_lookup")
-    ? createSlangLookupTool(
-        {
-          name: "slang_lookup",
-          description: specOf.get("slang_lookup")?.description ?? "slang_lookup",
-          guide: "",
-          parameters: (specOf.get("slang_lookup")?.parameters ?? { type: "object" }) as ToolManifest["parameters"],
-          messages: {},
-          path: "",
-        },
-        slangDeps,
-      )
-    : undefined;
+  // ---- 可选只读热梗百科：unlimitedQuotas 时直调内核放开上限并保持 feedbackConversationId 闭环；否则复用主鱼注册体（每任务 3 次） ----
+  const slangRegistration =
+    visible.has("slang_lookup") && input.unlimitedQuotas !== true
+      ? createSlangLookupTool(
+          {
+            name: "slang_lookup",
+            description: specOf.get("slang_lookup")?.description ?? "slang_lookup",
+            guide: "",
+            parameters: (specOf.get("slang_lookup")?.parameters ?? { type: "object" }) as ToolManifest["parameters"],
+            messages: {},
+            path: "",
+          },
+          slangDeps,
+        )
+      : undefined;
   // 以合成会话 id 隔离主鱼同会话在途轮的额度状态；snapshot 只需给出 jobId 作轮标识
   const slangApi = {
     conversationId: `research:${input.conversationId}:${input.jobId}`,
@@ -395,6 +401,17 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
   };
   add("slang_lookup", (args, ctx) =>
     tracked(async () => {
+      if (input.unlimitedQuotas === true) {
+        const output = await execSlangLookupKernel({
+          args: argsOf(args) as never,
+          scope: { conversationId: slangApi.conversationId, scopeKey: input.jobId, round: input.jobId },
+          deps: slangDeps,
+          maxPerScope: Infinity,
+          feedbackConversationId,
+          signal: ctx.signal,
+        });
+        return plainObservation(output.output);
+      }
       if (!slangRegistration) return { text: "slang_unavailable", isError: true };
       const result = await slangRegistration.execute(argsOf(args) as never, slangApi as never, { abortSignal: ctx.signal } as never);
       if (!("output" in result) || !Array.isArray(result.output)) return { text: "slang_unavailable", isError: true };
