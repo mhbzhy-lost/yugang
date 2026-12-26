@@ -16,7 +16,7 @@
 在 `zai-coding-cn/glm-5.3-flash`、`compact.maxTokens = 35000`、`style = { streakOffset: -1, burstBrake: "strict", rhythmCooldownTicks: 2 }` 的 80 拍真进程线上对等回放基线（`92c78312`，38 条常规出站）中：
 - 总体 11 项红绿灯为 **6 🟢 / 5 🟡 / 0 🔴**（详见 §5）；
 - 在高水位区（25k–35k）动态尾注明显钝化：看板词/招牌词（`sig`）与短句/情绪（`short` / `energy`）更容易漂移，而换页（`pi.reset`）后遵循率立刻回升。
-- **运维建议**：仓内已有热配置项 `compact.byModel`（`src/fish-config.ts`），建议线上对 `zai-coding-cn/glm-5.3-flash` 将换页阈值收紧到 `22000–25000`，与本 ADR 的尾注反训练坑改造叠加生效。
+- **运维与阈值建议**：线上实测头部固定开销为 **15.8k–16.8k tokens**（35k 阈值下约留 19.9k 聊天空间、撑 40 轮），因此**不建议**把 `compact.byModel` 压到 22k（只剩 6k 过于紧迫）；优先靠 `<system-reminder>` 语法分频与绝对末尾置位修复高水位钝化，确需下探时也仅建议 **28k–30k**。
 
 ## 2. 正交双层参数架构
 
@@ -68,6 +68,8 @@
 ## 5. 验收门禁与 80 拍 35k 全上下文回放对照表
 
 固定参数：`gemini` @ `qq:group:659976571`，`zai-coding-cn/glm-5.3-flash`，`--max-beats 80`，`compact.maxTokens = 35000`，`style = { streakOffset: -1, burstBrake: "strict", rhythmCooldownTicks: 2 }`。
+
+> **离线回放优先原则**：绝大多数机制、水位漂移与接茬问题必须在上线前由离线回放暴露（80 拍 35k 全上下文分水位回放 + badcase 场景回归集，含 2026-12-26 09:06–09:08 主动发问隔 GIF 后秒 `[潜水]` 案例）；线上仅做语气微调与新 badcase 采集反哺回放集。
 
 | 指标 | 目标 | 改造前基线（`92c78312`） | 改造后（待 Task 5 回填） |
 | --- | --- | --- | --- |
