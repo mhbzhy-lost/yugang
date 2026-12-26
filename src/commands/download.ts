@@ -44,7 +44,6 @@ export interface DownloadCommandDeps extends DownloadHostDeps {
 }
 
 const DOWNLOAD_CMD_RE = /^\/download(?:\s+([\s\S]*))?$/i;
-const BOT_MENTION_PREFIX_RE = /^(?:@[^\s\u3000]+[\s\u3000]+)+/;
 const DEFAULT_AUTO_DOWNLOAD_INSTRUCTION = "自动检测消息中的可下载链接并按支持情况提交下载（已重复的告知 GID，暂不支持的如实说明）。";
 
 const SHARED_DOWNLOAD_IN_FLIGHT = new Set<string>();
@@ -65,8 +64,18 @@ function stripLeadingCommandNoise(
     out = out.replace(nameRe, "");
   }
   out = out.replace(IMAGE_PLACEHOLDER_RE, "").trimStart();
-  if (mentionsBot) {
-    out = out.replace(BOT_MENTION_PREFIX_RE, "");
+  if (mentionsBot && mentions?.length) {
+    const botTokens: string[] = [];
+    for (const m of mentions) {
+      if (m.kind !== "bot") continue;
+      if (m.name && m.qq) botTokens.push(`${escapeRegExp(m.name)}\\(${escapeRegExp(m.qq)}\\)`);
+      if (m.name) botTokens.push(escapeRegExp(m.name));
+      if (m.qq) botTokens.push(escapeRegExp(m.qq));
+    }
+    if (botTokens.length > 0) {
+      const botRe = new RegExp(`^@(?:${botTokens.join("|")})(?:[ \\t\\u3000]+|(?=/)|$)`);
+      out = out.replace(botRe, "");
+    }
   }
   return out.trim();
 }
@@ -155,6 +164,7 @@ export async function runDownloadCommand(
     msg: input.msg,
     bodyText: input.command.instruction,
     fetcher: deps.fetcher,
+    signal: input.signal,
   });
   if (input.signal?.aborted) return "[download-aborted]";
 

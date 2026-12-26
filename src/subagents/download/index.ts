@@ -112,11 +112,14 @@ export async function runDownloadSubagent(input: DownloadSubagentInput): Promise
 
   const replyText = sanitizeDownloadReply(outcome.summary ?? "", input.aria2Secret);
 
+  const sanitizeFail = (raw: string): string =>
+    sanitizeDownloadReply(raw, input.aria2Secret) || "下载操作失败";
+
   if (outcome.status !== "ok") {
     return {
       outcome,
       replyText,
-      failure: outcome.error || (outcome.status === "aborted" ? "下载任务已取消或超时" : "下载子代理执行失败"),
+      failure: sanitizeFail(outcome.error || (outcome.status === "aborted" ? "下载任务已取消或超时" : "下载子代理执行失败")),
       submittedGids: [...tracker.submittedGids],
     };
   }
@@ -125,7 +128,7 @@ export async function runDownloadSubagent(input: DownloadSubagentInput): Promise
     return {
       outcome,
       replyText,
-      failure: tracker.lastError || "下载工具全部调用失败",
+      failure: sanitizeFail(tracker.lastError || "下载工具全部调用失败"),
       submittedGids: [...tracker.submittedGids],
     };
   }

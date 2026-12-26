@@ -265,4 +265,49 @@ describe("runDownloadSubagent end-to-end tool loop", () => {
     assert.equal(res.failure, undefined);
     assert.match(res.replyText, /没检出/);
   });
+
+  it("sanitizes URLs and aria2Secret from failure field when all tool calls fail", async () => {
+    const bundle = loadAgentBundle(AGENTS_ROOT, "download");
+    const aria2: Aria2Client = {
+      async addMagnet() {
+        throw new Error(`upstream http://aria2:6800/jsonrpc?token=${SECRET} failed`);
+      },
+      async tellStatus() {
+        throw new Error("unused");
+      },
+      async listTasks() {
+        throw new Error("unused");
+      },
+      async removeTask() {
+        throw new Error("unused");
+      },
+    };
+    const { models } = makeMockModels([
+      {
+        stopReason: "toolUse",
+        content: [
+          { type: "toolCall", id: "tc1", name: "magnet_download", arguments: { action: "add", uri: MAGNET_A } },
+        ],
+      },
+      {
+        stopReason: "stop",
+        content: [{ type: "text", text: "提交失败" }],
+      },
+    ]);
+
+    const res = await runDownloadSubagent({
+      instruction: "下载",
+      detectedLinks: [],
+      aria2,
+      aria2Secret: SECRET,
+      systemPrompt: bundle.systemPrompt,
+      specs: bundle.tools,
+      models,
+      candidates: [{ provider: "mock", modelId: "mock-model" }],
+      signal: new AbortController().signal,
+    });
+    assert.ok(res.failure);
+    assert.doesNotMatch(res.failure, /https?:\/\//i);
+    assert.ok(!res.failure.includes(SECRET));
+  });
 });

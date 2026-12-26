@@ -34,6 +34,7 @@ export interface ExpandDownloadInputOptions {
   readonly msg: ChannelMessage;
   readonly bodyText: string;
   readonly fetcher?: DownloadMessageFetcher;
+  readonly signal?: AbortSignal;
   readonly maxDepth?: number;
   readonly maxNodes?: number;
   readonly maxTotalChars?: number;
@@ -112,20 +113,29 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
   const scanChunks: string[] = [];
   let expandedForwardCount = 0;
   let expandedNodeCount = 0;
+  let inlineSeq = 0;
   let truncated = false;
   let hasSourceContent = false;
+
+  const isAborted = (): boolean => opts.signal?.aborted === true;
 
   if (opts.bodyText.trim().length > 0) {
     scanChunks.push(opts.bodyText);
   }
 
   async function expandForwardById(
-    forwardId: string,
+    forwardId: string | undefined,
     depth: number,
     inlineFallback: RawForwardNode[] | null,
     indent: string,
   ): Promise<void> {
-    if (visitedForwardIds.has(forwardId)) {
+    if (isAborted()) {
+      truncated = true;
+      return;
+    }
+    const hasRealId = Boolean(forwardId);
+    const key = forwardId ?? `inline-${++inlineSeq}`;
+    if (visitedForwardIds.has(key)) {
       renderedLines.push(`${indent}[已展开合集引用]`);
       return;
     }
@@ -139,11 +149,11 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
       return;
     }
 
-    visitedForwardIds.add(forwardId);
+    visitedForwardIds.add(key);
     let nodes: readonly RawForwardNode[] | null = null;
-    if (fetcher?.fetchForwardNodes) {
+    if (hasRealId && fetcher?.fetchForwardNodes && !isAborted()) {
       try {
-        nodes = await fetcher.fetchForwardNodes(chatKey, forwardId);
+        nodes = await fetcher.fetchForwardNodes(chatKey, forwardId!);
       } catch {
         nodes = null;
       }
@@ -152,14 +162,18 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
       nodes = inlineFallback;
     }
     if (!nodes || nodes.length === 0) {
-      renderedLines.push(`${indent}[合集 ${forwardId} 无法展开]`);
+      renderedLines.push(`${indent}[合集 ${key} 无法展开]`);
       return;
     }
 
     expandedForwardCount += 1;
     hasSourceContent = true;
-    renderedLines.push(`${indent}[合集消息 ${forwardId}（共 ${nodes.length} 条）]`);
+    renderedLines.push(`${indent}[合集消息 ${key}（共 ${nodes.length} 条）]`);
     for (const node of nodes) {
+      if (isAborted()) {
+        truncated = true;
+        break;
+      }
       if (expandedNodeCount >= maxNodes) {
         truncated = true;
         renderedLines.push(`${indent}  [超出最大展开条数 ${maxNodes}，已截断]`);
@@ -207,9 +221,13 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
           scanChunks.push(fileName);
         }
       } else if (seg.type === "forward") {
-        const fwdId = typeof data.id === "string" && data.id.trim()
-          ? data.id.trim()
-          : `inline-${expandedForwardCount + 1}`;
+        const rawId = data.id;
+        const fwdId =
+          typeof rawId === "number" && Number.isFinite(rawId)
+            ? String(rawId)
+            : typeof rawId === "string" && rawId.trim()
+              ? rawId.trim()
+              : undefined;
         const inlineFallback = parseInlineNodes(data.content);
         await expandForwardById(fwdId, depth, inlineFallback, indent);
       }
@@ -218,7 +236,7 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
 
   const quotedId = opts.msg.quoted?.id ?? opts.msg.replyIds?.[0];
   let fetchedQuoted: RawFetchedMessage | null = null;
-  if (quotedId && fetcher?.fetchMessage) {
+  if (quotedId && fetcher?.fetchMessage && !isAborted()) {
     try {
       fetchedQuoted = await fetcher.fetchMessage(chatKey, quotedId);
     } catch {
@@ -292,13 +310,16 @@ export function createQqDownloadFetcher(onebot: {
   return {
     async fetchMessage(chatKey, messageId) {
       if (!chatKey.startsWith("qq:") || !messageId) return null;
-      const data = await onebot.call(
+      const raw = await onebot.call(
         "get_msg",
         { message_id: messageId },
         AbortSignal.timeout(FETCH_TIMEOUT_MS),
       );
-      if (!data || typeof data !== "object") return null;
-      const rec = data as Record<string, unknown>;
+      if (!raw || typeof raw !== "object") return null;
+      const envelope = raw as Record<string, unknown>;
+      const rec = (envelope.data && typeof envelope.data === "object" && !Array.isArray(envelope.data)
+        ? envelope.data
+        : envelope) as Record<string, unknown>;
       const sender = (rec.sender && typeof rec.sender === "object" ? rec.sender : {}) as Record<string, unknown>;
       const nickname =
         typeof sender.card === "string" && sender.card

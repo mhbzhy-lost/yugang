@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import { prepareCommandMessage } from "../src/commands/group-mention.ts";
 import { createCommandHandler } from "../src/commands/index.ts";
+import { promoteDegradedSelfMentions } from "../src/qq/onebot-parse.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 
@@ -130,7 +131,7 @@ describe("prepareCommandMessage", () => {
     }
   });
 
-  it("does not strip non-quoted @other mentions when checking commands", () => {
+  it("does not strip non-quoted @other mentions, handles spaced quoted cards, avoids prefix truncation, and protects private @scope/pkg", () => {
     const res = prepareCommandMessage(
       baseMsg({
         text: "@别人 /help",
@@ -144,6 +145,65 @@ describe("prepareCommandMessage", () => {
     );
     assert.ok(res);
     assert.equal(res.text, "@别人 /help");
+
+    // Quoted author card containing spaces
+    const spaced = prepareCommandMessage(
+      baseMsg({
+        text: "@John Doe(20002) /download",
+        mentionsBot: true,
+        quoted: { id: "q1", userId: "20002", nickname: "John Doe", text: "magnet:...", images: [] },
+        mentions: [
+          { qq: "20002", name: "John Doe", kind: "other" },
+          { qq: "10000", name: "鱼", kind: "bot" },
+        ],
+      }),
+    );
+    assert.equal(spaced?.text, "/download");
+
+    // Must not truncate @鱼雷(99999) by prefix @鱼
+    const torpedo = prepareCommandMessage(
+      baseMsg({
+        text: "@鱼雷(99999) /help",
+        mentionsBot: true,
+        mentions: [
+          { qq: "99999", name: "鱼雷", kind: "other" },
+          { qq: "10000", name: "鱼", kind: "bot" },
+        ],
+      }),
+    );
+    assert.equal(torpedo?.text, "@鱼雷(99999) /help");
+
+    // Private chat with mentionsBot: true and no mentions must NOT hijack @types/node or @scope/new
+    const privPkg = prepareCommandMessage(
+      baseMsg({
+        chatKey: "qq:private:10001",
+        kind: "private",
+        groupId: undefined,
+        text: "@types/node 怎么装",
+        mentionsBot: true,
+      }),
+    );
+    assert.equal(privPkg?.text, "@types/node 怎么装");
+
+    const privNew = prepareCommandMessage(
+      baseMsg({
+        chatKey: "qq:private:10001",
+        kind: "private",
+        groupId: undefined,
+        text: "@scope/new",
+        mentionsBot: true,
+      }),
+    );
+    assert.equal(privNew?.text, "@scope/new");
+
+    // Degraded self mention immediately followed by `/` (e.g. @鱼/download) must be promoted
+    const promoted = promoteDegradedSelfMentions(
+      [{ type: "text", data: { text: "@鱼/download" } }],
+      10000,
+      ["鱼"],
+    );
+    assert.equal(promoted.promoted, true);
+    assert.equal(promoted.segments[0]?.type, "at");
   });
 });
 

@@ -205,7 +205,7 @@ export function promoteDegradedSelfMentions(
 
   const body = normalized.map(escapeRegExp).join("|");
   const pattern = new RegExp(
-    `(^|[\\s\\u200b\\u200c\\u200d\\ufeff])@(${body})(?=$|[\\s\\u200b\\u200c\\u200d\\ufeff,，。！？!?:：;；、)）\\]】》>'"”’])`,
+    `(^|[\\s\\u200b\\u200c\\u200d\\ufeff])@(${body})(?=$|[\\s\\u200b\\u200c\\u200d\\ufeff/,，。！？!?:：;；、)）\\]】》>'"”’])`,
     "giu",
   );
 

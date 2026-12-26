@@ -218,6 +218,47 @@ describe("expandDownloadInput", () => {
     const inlineRes = await expandDownloadInput({ msg, bodyText: "", fetcher: inlineFetcher });
     assert.ok(inlineRes.detectedLinks.some((l) => l.infoHash === HASH_B));
 
+    // Numeric forward.id + empty inline forward followed by valid inline forward (no key collision)
+    let fetchedIds: string[] = [];
+    const mixedFetcher: DownloadMessageFetcher = {
+      async fetchMessage() {
+        return {
+          messageId: "m-mixed",
+          segments: [
+            { type: "forward", data: { id: 987654 } },
+            { type: "forward", data: { content: [] } },
+            { type: "forward", data: { content: [{ sender: { nickname: "second" }, message: [{ type: "text", data: { text: MAGNET_C } }] }] } },
+          ],
+        };
+      },
+      async fetchForwardNodes(_chatKey, id) {
+        fetchedIds.push(id);
+        if (id === "987654") return [{ sender: { nickname: "num" }, message: [{ type: "text", data: { text: MAGNET_A } }] }];
+        return null;
+      },
+    };
+    const mixedRes = await expandDownloadInput({ msg, bodyText: "", fetcher: mixedFetcher });
+    assert.deepEqual(fetchedIds, ["987654"]);
+    assert.ok(mixedRes.detectedLinks.some((l) => l.infoHash === HASH_A));
+    assert.ok(mixedRes.detectedLinks.some((l) => l.infoHash === HASH_C));
+
+    // AbortSignal stops expansion immediately
+    const ac = new AbortController();
+    ac.abort();
+    let abortedCalled = false;
+    await expandDownloadInput({
+      msg,
+      bodyText: "",
+      signal: ac.signal,
+      fetcher: {
+        async fetchMessage() {
+          abortedCalled = true;
+          return null;
+        },
+      },
+    });
+    assert.equal(abortedCalled, false);
+
     const brokenFetcher: DownloadMessageFetcher = {
       async fetchMessage() {
         throw new Error("network boom");
@@ -235,6 +276,17 @@ describe("createQqDownloadFetcher", () => {
     const fetcher = createQqDownloadFetcher({
       async call(action, params) {
         calls.push({ action, params });
+        if (params?.message_id === "env") {
+          return {
+            status: "ok",
+            retcode: 0,
+            data: {
+              message_id: 1,
+              sender: { nickname: "信封用户", user_id: 20004 },
+              message: [{ type: "text", data: { text: MAGNET_B } }],
+            },
+          };
+        }
         if (params?.message_id === "arr") {
           return {
             message_id: "arr",
@@ -264,5 +316,10 @@ describe("createQqDownloadFetcher", () => {
     const cq = await fetcher.fetchMessage?.("qq:group:1", "cq");
     assert.equal(cq?.nickname, "CQ用户");
     assert.ok((cq?.segments ?? []).some((s) => s.type === "text" && String(s.data?.text).includes(MAGNET_A)));
+
+    const env = await fetcher.fetchMessage?.("qq:group:1", "env");
+    assert.equal(env?.nickname, "信封用户");
+    assert.equal(env?.userId, "20004");
+    assert.ok((env?.segments ?? []).some((s) => s.type === "text" && String(s.data?.text).includes(MAGNET_B)));
   });
 });

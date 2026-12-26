@@ -6,6 +6,7 @@
  * - 输出 URI 手动拼接字面量 `magnet:?xt=urn:btih:<40小写hex>`，绝不把冒号 percent-encode；
  * - 纯 v2 `urn:btmh:` 与其他未装配工具的候选下载链接仅在 `detectDownloadableLinks` 标记 `supported: false`。
  */
+import { BlockList, isIP } from "node:net";
 import { BIDI_RE, CONTROL_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
 
 export interface MagnetLink {
@@ -42,9 +43,9 @@ const MAGNET_PREFIX_RE = /^magnet:\?/i;
 const HAS_SPACE_OR_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\s]/;
 const ALLOWED_TRACKER_SCHEMES = new Set(["http:", "https:", "udp:", "ws:", "wss:"]);
 
-const MAGNET_SCAN_RE = /magnet:\?[^\s<>"'{}|\\^`]+/gi;
+const MAGNET_SCAN_RE = /magnet:\?[^\s<>"'{}|\\^`\[\]\u0080-\uFFFF]+/gi;
 const URL_SCAN_RE = /https?:\/\/[^\s<>"'{}|\\^`]+/gi;
-const TRAILING_PUNCT_RE = /[.,;:!?'"，。；：！？、》〉」』】”’]+$/;
+const TRAILING_PUNCT_RE = /[.,;:!?'"\]，。；：！？、》〉」』】”’]+$/;
 
 const EH_GALLERY_RE = /^https?:\/\/(?:e-hentai|exhentai)\.org\/g\/\d+\/[0-9a-f]+(?:\/|$)/i;
 const DIRECT_FILE_EXT_RE = /\.(?:torrent|zip|rar|7z|tar\.gz|tgz|tar\.xz|tar\.bz2|mp4|mkv|avi|mov|flv|webm|mp3|flac|wav|iso|pdf|epub)$/i;
@@ -87,6 +88,48 @@ function cleanDisplayName(raw: string): string | undefined {
     : codepoints.slice(0, MAX_DISPLAY_NAME_CODEPOINTS).join("");
 }
 
+const BLOCKED_TRACKER_IPS = (() => {
+  const list = new BlockList();
+  // IPv4 unspecified / private / CGNAT / loopback / link-local
+  list.addSubnet("0.0.0.0", 8, "ipv4");
+  list.addSubnet("10.0.0.0", 8, "ipv4");
+  list.addSubnet("100.64.0.0", 10, "ipv4");
+  list.addSubnet("127.0.0.0", 8, "ipv4");
+  list.addSubnet("169.254.0.0", 16, "ipv4");
+  list.addSubnet("172.16.0.0", 12, "ipv4");
+  list.addSubnet("192.168.0.0", 16, "ipv4");
+  // IPv6 unspecified / loopback / ULA / link-local
+  list.addAddress("::", "ipv6");
+  list.addAddress("::1", "ipv6");
+  list.addSubnet("fc00::", 7, "ipv6");
+  list.addSubnet("fe80::", 10, "ipv6");
+  return list;
+})();
+
+const BLOCKED_TRACKER_SUFFIXES = [".local", ".localhost", ".internal"] as const;
+const NUMERIC_OR_OCTAL_HOST_RE = /^(?:\d+|0x[0-9a-f]+)(?:\.(?:\d+|0x[0-9a-f]+)){0,3}$/i;
+
+function isBlockedTrackerHost(rawHostname: string): boolean {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) return true;
+  if (host === "localhost" || BLOCKED_TRACKER_SUFFIXES.some((s) => host.endsWith(s))) return true;
+  const ipVer = isIP(host);
+  if (ipVer === 4) return BLOCKED_TRACKER_IPS.check(host, "ipv4");
+  if (ipVer === 6) {
+    if (BLOCKED_TRACKER_IPS.check(host, "ipv6")) return true;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+    if (mapped && BLOCKED_TRACKER_IPS.check(mapped[1], "ipv4")) return true;
+    // Also block hex-form IPv4-mapped IPv6 (e.g. ::ffff:7f00:1)
+    if (host.startsWith("::ffff:")) return true;
+    return false;
+  }
+  // Reject bare single-label hostnames (e.g. aria2, fish, sandbox, browser, renderer, cliproxyapi)
+  if (!host.includes(".")) return true;
+  // Reject decimal/hex/octal obfuscated IPv4 literals not accepted as canonical dotted-quad by isIP
+  if (NUMERIC_OR_OCTAL_HOST_RE.test(host)) return true;
+  return false;
+}
+
 function cleanTracker(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 512 || HAS_SPACE_OR_CONTROL_RE.test(trimmed)) return null;
@@ -97,6 +140,7 @@ function cleanTracker(raw: string): string | null {
     return null;
   }
   if (!ALLOWED_TRACKER_SCHEMES.has(parsed.protocol)) return null;
+  if (isBlockedTrackerHost(parsed.hostname)) return null;
   return trimmed;
 }
 

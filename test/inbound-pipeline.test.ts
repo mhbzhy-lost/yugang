@@ -186,8 +186,8 @@ test("normalizeInbound：主人的 /draw-direct pos: ... neg: ... 不提前剥�
   const { pipeline } = makeRig({ bypassGroups: ["100000"] });
   const raw = "/draw-direct pos: 1girl, standing outdoors neg: blurry, lowres";
 
-  // 主人：命令体自带的 pos: / neg: 原样保留给 commandsStage 的 /draw-direct 解析器
-  const master = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: MASTER, text: raw }));
+  // 主人：命令体自带的 pos: / neg: 原样保留给 commandsStage 的 /draw-direct 解析器（群聊须 @本鱼）
+  const master = createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: MASTER, text: raw, mentionsBot: true }));
   await pipeline.normalizeInbound(master, async () => {});
   assert.equal(master.bypass, null, "/draw-direct 命令不做全局直通段剥离");
   assert.equal(master.msg.text, raw);

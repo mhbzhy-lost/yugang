@@ -32,11 +32,13 @@ function buildBotMentionPatterns(mentions?: readonly ChannelMention[]): string[]
   return tokens;
 }
 
+const MENTION_BOUNDARY = "(?:[ \\t\\u3000]+|(?=(?:\\[图片\\s+[^\\]]+\\][ \\t\\u3000]*)?\\/)|$)";
+
 function buildQuotedAuthorPatterns(msg: ChannelMessage): string[] {
   const qid = msg.quoted?.userId?.trim();
   if (!qid) return [];
   const patterns: string[] = [
-    `[^\\s\\u3000@/]*\\(${escapeRegExp(qid)}\\)`,
+    `[^\\r\\n@]*?\\(${escapeRegExp(qid)}\\)`,
     escapeRegExp(qid),
   ];
   const firstNonBot = msg.mentions?.find((m) => m.kind !== "bot");
@@ -52,6 +54,7 @@ function trimEdgeSpaces(s: string): string {
 
 function stripLeadingMentions(text: string, msg: ChannelMessage): string {
   let out = text;
+  const isGroup = isGroupChatKey(msg.chatKey);
   const botTokens = buildBotMentionPatterns(msg.mentions);
   const quotedTokens = buildQuotedAuthorPatterns(msg);
 
@@ -59,26 +62,26 @@ function stripLeadingMentions(text: string, msg: ChannelMessage): string {
     const prev = out;
     out = trimEdgeSpaces(out);
 
-    // 剥离精确匹配被引作者的前导 @（不误伤 @别人）
+    // 剥离精确匹配被引作者的前导 @（允许名片含空格/斜杠，且必须带词/命令边界防截断）
     if (quotedTokens.length > 0) {
-      const qRe = new RegExp(`^@(?:${quotedTokens.join("|")})[ \\t\\u3000]*`);
+      const qRe = new RegExp(`^@(?:${quotedTokens.join("|")})${MENTION_BOUNDARY}`);
       if (qRe.test(out)) {
         out = out.replace(qRe, "");
         continue;
       }
     }
 
-    // 剥离精确匹配的 @本鱼（含无空格紧接 /cmd 或图片前缀）
-    if (msg.mentionsBot === true && botTokens.length > 0) {
-      const bRe = new RegExp(`^@(?:${botTokens.join("|")})[ \\t\\u3000]*`);
+    // 仅群聊剥离 @本鱼（私聊固定 mentionsBot=true 且无 mentions，避免误把 @types/node 改成 /node）
+    if (isGroup && msg.mentionsBot === true && botTokens.length > 0) {
+      const bRe = new RegExp(`^@(?:${botTokens.join("|")})${MENTION_BOUNDARY}`);
       if (bRe.test(out)) {
         out = out.replace(bRe, "");
         continue;
       }
     }
 
-    // 无结构化 mentions 时，若 mentionsBot === true，兼容前导 @任意昵称 紧接 / 或 [图片 ...] /
-    if (msg.mentionsBot === true && botTokens.length === 0) {
+    // 群聊无结构化 mentions 时，若 mentionsBot === true，兼容前导 @昵称 紧接 / 或 [图片 ...] /
+    if (isGroup && msg.mentionsBot === true && botTokens.length === 0) {
       const next = out.replace(GENERIC_LEADING_BOT_AT_RE, "");
       if (next !== out) {
         out = next;
@@ -93,7 +96,7 @@ function stripLeadingMentions(text: string, msg: ChannelMessage): string {
 }
 
 function stripTrailingBotMention(text: string, msg: ChannelMessage): string {
-  if (msg.mentionsBot !== true) return text;
+  if (!isGroupChatKey(msg.chatKey) || msg.mentionsBot !== true) return text;
   const botTokens = buildBotMentionPatterns(msg.mentions);
   if (botTokens.length === 0) return text;
   const trailRe = new RegExp(`[ \\t\\u3000]+@(?:${botTokens.join("|")})[ \\t\\u3000]*$`);

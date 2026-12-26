@@ -91,17 +91,30 @@ describe("resolveAria2Config", () => {
 
 describe("download hot config (src/fish-config-download.ts + fish-config + config tool)", () => {
   it("validates download.dir paths and rejects traversal/system roots/control chars", () => {
-    assert.deepEqual(validateDownloadDir(""), { ok: true, value: "" });
-    assert.deepEqual(validateDownloadDir("yugang"), { ok: true, value: "yugang" });
-    assert.deepEqual(validateDownloadDir("anime/2026"), { ok: true, value: "anime/2026" });
-    assert.deepEqual(validateDownloadDir("v1..v2"), { ok: true, value: "v1..v2" });
-    assert.deepEqual(validateDownloadDir("/downloads/movies"), { ok: true, value: "/downloads/movies" });
-    assert.deepEqual(validateDownloadDir("/Volumes/WD HC320/视频"), { ok: true, value: "/Volumes/WD HC320/视频" });
+    assert.deepEqual(validateDownloadDir("", {}), { ok: true, value: "" });
+    assert.deepEqual(validateDownloadDir("yugang", { ARIA2_DOWNLOAD_DIR: "/downloads" }), { ok: true, value: "yugang" });
+    assert.deepEqual(validateDownloadDir("anime/2026", { ARIA2_DOWNLOAD_DIR: "/downloads" }), { ok: true, value: "anime/2026" });
+    assert.deepEqual(validateDownloadDir("v1..v2", { ARIA2_DOWNLOAD_DIR: "/downloads" }), { ok: true, value: "v1..v2" });
+    assert.deepEqual(validateDownloadDir("/downloads/movies", { ARIA2_DOWNLOAD_DIR: "/downloads" }), { ok: true, value: "/downloads/movies" });
+    assert.deepEqual(validateDownloadDir("/Volumes/WD HC320/视频", {}), { ok: true, value: "/Volumes/WD HC320/视频" });
 
-    for (const bad of ["../etc", "a/./b", "a/../b", "..\\etc", "a\0b", "a\nb", "/tmp", "/tmp/x", "/config", "/etc/passwd", "/proc/1", "/var/log", "/app/src", "/data/x", 123]) {
-      const res = validateDownloadDir(bad);
+    // Container mode rejects absolute paths outside /downloads at write-time
+    assert.equal(validateDownloadDir("/Volumes/WD HC320/视频", { ARIA2_DOWNLOAD_DIR: "/downloads" }).ok, false);
+    assert.equal(validateDownloadDir("/Volumes/WD HC320/视频", { YUGANG_CONTAINER: "1" }).ok, false);
+    // External mode without ARIA2_DOWNLOAD_DIR rejects relative subdirs
+    assert.equal(validateDownloadDir("anime", {}).ok, false);
+
+    for (const bad of ["../etc", "a/./b", "a/../b", "..\\etc", "a\0b", "a\nb", "/tmp", "/tmp/x", "/config", "/etc/passwd", "/proc/1", "/var/log", "/app/src", "/data/x", "/private/tmp", "/System/Library", "/usr/local", "/root", 123]) {
+      const res = validateDownloadDir(bad, { ARIA2_DOWNLOAD_DIR: "/downloads" });
       assert.equal(res.ok, false, `expected reject for ${JSON.stringify(bad)}`);
     }
+    // sanitizeEnvDownloadDir also blocks system roots like /config
+    const badEnvDir = resolveAria2Config({
+      ARIA2_RPC_URL: "http://aria2:6800/jsonrpc",
+      ARIA2_RPC_SECRET: SECRET,
+      ARIA2_DOWNLOAD_DIR: "/config",
+    });
+    assert.equal(badEnvDir?.downloadDir, undefined);
   });
 
   it("checks download block with credential guard and download.dir error prefix", () => {
@@ -123,51 +136,58 @@ describe("download hot config (src/fish-config-download.ts + fish-config + confi
     assert.equal(resolveEffectiveDownloadDir("/downloads/movies", "/downloads"), "/downloads/movies");
     // Container mode blocks absolute paths outside /downloads
     assert.equal(resolveEffectiveDownloadDir("/Volumes/WD HC320/视频", "/downloads"), undefined);
-    // External mode allows valid non-system absolute paths
+    // External mode allows valid non-system absolute paths; rejects relative when envDownloadDir unset
     assert.equal(resolveEffectiveDownloadDir("/Volumes/WD HC320/视频", undefined), "/Volumes/WD HC320/视频");
-    assert.equal(resolveEffectiveDownloadDir("anime", undefined), "/downloads/anime");
+    assert.equal(resolveEffectiveDownloadDir("anime", undefined), undefined);
     assert.equal(resolveEffectiveDownloadDir("anime", "/Volumes/WD HC320/下载"), "/Volumes/WD HC320/下载/anime");
   });
 
   it("integrates with loadFishConfig and createConfigTool set download.dir", async () => {
-    const cfgPath = TEMP_CFG_PATH;
-    const defaults = loadFishConfig({ path: cfgPath });
-    assert.deepEqual(defaults.config.download, DEFAULT_DOWNLOAD_CONFIG);
+    const prevEnv = process.env.ARIA2_DOWNLOAD_DIR;
+    process.env.ARIA2_DOWNLOAD_DIR = "/downloads";
+    try {
+      const cfgPath = TEMP_CFG_PATH;
+      const defaults = loadFishConfig({ path: cfgPath });
+      assert.deepEqual(defaults.config.download, DEFAULT_DOWNLOAD_CONFIG);
 
-    writeFileSync(cfgPath, JSON.stringify({ download: { dir: "init" } }), "utf8");
-    const loaded = loadFishConfig({ path: cfgPath });
-    assert.deepEqual(loaded.config.download, { dir: "init" });
+      writeFileSync(cfgPath, JSON.stringify({ download: { dir: "init" } }), "utf8");
+      const loaded = loadFishConfig({ path: cfgPath });
+      assert.deepEqual(loaded.config.download, { dir: "init" });
 
-    const prompts = loadPrompts(join(ROOT, "prompt"));
-    const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
-    mergeToolMessages(manifests, prompts.messages);
-    const reg = createConfigTool(manifests.get("config")!, {
-      prompts,
-      mediaRoot: TEMP_DIR,
-      master: "10001",
-      chatKeyOf: () => "qq:private:10001",
-      triggerOf: () => ({ mentionsBot: false, userId: 10001 }),
-    } as any);
-    assert.ok(reg);
+      const prompts = loadPrompts(join(ROOT, "prompt"));
+      const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
+      mergeToolMessages(manifests, prompts.messages);
+      const reg = createConfigTool(manifests.get("config")!, {
+        prompts,
+        mediaRoot: TEMP_DIR,
+        master: "10001",
+        chatKeyOf: () => "qq:private:10001",
+        triggerOf: () => ({ mentionsBot: false, userId: 10001 }),
+      } as any);
+      assert.ok(reg);
 
-    const api = {
-      conversationId: "conv-private",
-      snapshot: async () => ({ run: { inputs: [{}] } }),
-    };
-    const setOk = (await (reg as any).execute({ action: "set", field: "download.dir", value: "anime" }, api, {})) as {
-      output: Array<{ text: string }>;
-    };
-    assert.match(setOk.output.map((o) => o.text).join("\n"), /anime/);
-    assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).download.dir, "anime");
+      const api = {
+        conversationId: "conv-private",
+        snapshot: async () => ({ run: { inputs: [{}] } }),
+      };
+      const setOk = (await (reg as any).execute({ action: "set", field: "download.dir", value: "anime" }, api, {})) as {
+        output: Array<{ text: string }>;
+      };
+      assert.match(setOk.output.map((o) => o.text).join("\n"), /anime/);
+      assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).download.dir, "anime");
 
-    await (reg as any).execute({ action: "set", field: "download.dir", value: "" }, api, {});
-    assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).download.dir, "");
+      await (reg as any).execute({ action: "set", field: "download.dir", value: "" }, api, {});
+      assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).download.dir, "");
 
-    await assert.rejects(
-      () => (reg as any).execute({ action: "set", field: "download.dir", value: "../etc" }, api, {}),
-      /download\.dir/,
-    );
-    assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).download.dir, "");
+      await assert.rejects(
+        () => (reg as any).execute({ action: "set", field: "download.dir", value: "../etc" }, api, {}),
+        /download\.dir/,
+      );
+      assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).download.dir, "");
+    } finally {
+      if (prevEnv === undefined) delete process.env.ARIA2_DOWNLOAD_DIR;
+      else process.env.ARIA2_DOWNLOAD_DIR = prevEnv;
+    }
   });
 });
 
@@ -412,6 +432,100 @@ describe("createAria2Client", () => {
         err instanceof Aria2Error &&
         err.code === "rpc_error" &&
         !err.message.includes(SECRET),
+    );
+  });
+
+  it("follows followedBy GID in tellStatus/removeTask, rejects multicall faults, and uses tellStopped offset -1", async () => {
+    const calls: Array<{ method: string; params: unknown[] }> = [];
+    const client = createAria2Client(
+      { rpcUrl: "http://aria2:6800/jsonrpc", secret: SECRET },
+      {
+        fetch: async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as { id: string; method: string; params: unknown[] };
+          calls.push({ method: body.method, params: body.params });
+          if (body.method === "aria2.tellStatus" && body.params[1] === "aaaa000000000001") {
+            return jsonResponse({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                gid: "aaaa000000000001",
+                status: "complete",
+                followedBy: ["bbbb000000000002"],
+                totalLength: "100",
+                completedLength: "100",
+              },
+            });
+          }
+          if (body.method === "aria2.tellStatus" && body.params[1] === "bbbb000000000002") {
+            return jsonResponse({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                gid: "bbbb000000000002",
+                status: "active",
+                totalLength: "2000",
+                completedLength: "400",
+                downloadSpeed: "100",
+                bittorrent: { info: { name: "RealContent.mkv" } },
+              },
+            });
+          }
+          if (body.method === "aria2.remove" || body.method === "aria2.removeDownloadResult") {
+            return jsonResponse({ jsonrpc: "2.0", id: body.id, result: "OK" });
+          }
+          if (body.method === "system.multicall") {
+            return jsonResponse({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: [
+                [[{ gid: "1111111111111111", status: "active" }, { gid: "2222222222222222", status: "active" }]],
+                [[]],
+                [[]],
+              ],
+            });
+          }
+          throw new Error(`unexpected: ${body.method}`);
+        },
+      },
+    );
+
+    const status = await client.tellStatus("aaaa000000000001");
+    assert.equal(status.gid, "bbbb000000000002");
+    assert.equal(status.status, "active");
+    assert.equal(status.name, "RealContent.mkv");
+
+    await client.removeTask("aaaa000000000001");
+    const removedGids = calls.filter((c) => c.method === "aria2.remove").map((c) => c.params[1]);
+    assert.deepEqual(removedGids, ["bbbb000000000002", "aaaa000000000001"]);
+
+    const list = await client.listTasks({ limit: 1 });
+    assert.equal(list.active.length, 2, "tellActive must not be sliced by limit");
+    const mc = calls.find((c) => c.method === "system.multicall")!;
+    const sub = mc.params[0] as Array<{ methodName: string; params: unknown[] }>;
+    assert.equal(sub[2].methodName, "aria2.tellStopped");
+    assert.equal(sub[2].params[1], -1);
+
+    // Multicall fault must throw auth_failed and redact secret
+    const faultClient = createAria2Client(
+      { rpcUrl: "http://aria2:6800/jsonrpc", secret: SECRET },
+      {
+        fetch: async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as { id: string };
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: [{ faultCode: 1, faultString: `Unauthorized secret=${SECRET}` }],
+          });
+        },
+      },
+    );
+    await assert.rejects(
+      () => faultClient.listTasks(),
+      (err: unknown) => err instanceof Aria2Error && err.code === "auth_failed" && !err.message.includes(SECRET),
+    );
+    await assert.rejects(
+      () => faultClient.addMagnet(MAGNET_A),
+      (err: unknown) => err instanceof Aria2Error && err.code === "auth_failed" && !err.message.includes(SECRET),
     );
   });
 

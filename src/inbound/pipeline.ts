@@ -23,6 +23,7 @@ import { createCommandHandler, type CommandBypass, type CommandHandler } from ".
 import type { WatchCommandDeps } from "../commands/watch.ts";
 import type { CodingHostDeps } from "../commands/coding.ts";
 import type { DownloadHostDeps } from "../commands/download.ts";
+import { prepareCommandMessage } from "../commands/group-mention.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
@@ -407,7 +408,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
 
     // 主人的 /draw-direct 命令体自带 pos: / neg:（完整提示词，由 commandsStage 的解析器独占）：不做全局直通段剥离，
     // 否则 pos: 段会被提前剥走、/draw-direct 退化为 usage；非主人 /draw-direct 不被命令层受理，照常剥离
-    const skipForDrawDirect = isMasterUserOn(masters, platformOfChatKey(msg.chatKey), msg.userId) && isDrawDirectCommandText(msg.text);
+    const cmdCandidate = prepareCommandMessage(msg);
+    const skipForDrawDirect = isMasterUserOn(masters, platformOfChatKey(msg.chatKey), msg.userId) && cmdCandidate !== null && isDrawDirectCommandText(cmdCandidate.text);
     const bypass = !skipForDrawDirect && bypassAllowed(msg.userId, msg.groupId, masters, bypassGroups, msg.chatKey)
       ? splitBypass(msg.text)
       : null;

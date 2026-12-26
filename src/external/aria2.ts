@@ -7,6 +7,7 @@
  * - 所有错误文案均经 `cleanUpstreamText(msg, [config.secret], 300)` 抹除密钥字面量。
  */
 import { posix } from "node:path";
+import { isBlockedSystemRoot } from "../fish-config-download.ts";
 import { cleanUpstreamText } from "../media/draw-remote/redact.ts";
 import { normalizeMagnetUri } from "./magnet.ts";
 
@@ -31,6 +32,7 @@ export interface Aria2TaskStatus {
   readonly dir?: string;
   readonly errorCode?: string;
   readonly errorMessage?: string;
+  readonly followedBy?: readonly string[];
 }
 
 export interface Aria2AddResult {
@@ -96,6 +98,7 @@ const ARIA2_STATUS_KEYS = [
   "dir",
   "errorCode",
   "errorMessage",
+  "followedBy",
   "bittorrent",
   "files",
 ] as const;
@@ -108,7 +111,8 @@ function sanitizeEnvDownloadDir(raw: string | undefined): string | undefined {
   }
   if (trimmed.split("/").some((seg) => seg === "." || seg === "..")) return undefined;
   const normalized = posix.normalize(trimmed).replace(/\/+$/, "") || "/";
-  return normalized === "/" ? undefined : normalized;
+  if (normalized === "/" || isBlockedSystemRoot(normalized)) return undefined;
+  return normalized;
 }
 
 /** 从环境变量解析 aria2 配置；缺 URL 或缺 secret 一律返回 undefined（fail-closed）。 */
@@ -173,6 +177,9 @@ function parseTaskStatus(raw: unknown, secret: string): Aria2TaskStatus {
     ? cleanUpstreamText(rec.errorMessage, [secret], 240)
     : undefined;
   const numSeeders = rec.numSeeders !== undefined ? toNumber(rec.numSeeders) : undefined;
+  const followedBy = Array.isArray(rec.followedBy)
+    ? rec.followedBy.filter((g): g is string => typeof g === "string" && GID_RE.test(g)).map((g) => g.toLowerCase())
+    : undefined;
   return {
     gid: typeof rec.gid === "string" ? rec.gid : "",
     status: typeof rec.status === "string" ? rec.status : "unknown",
@@ -188,6 +195,7 @@ function parseTaskStatus(raw: unknown, secret: string): Aria2TaskStatus {
     ...(typeof rec.dir === "string" && rec.dir ? { dir: rec.dir } : {}),
     ...(typeof rec.errorCode === "string" && rec.errorCode && rec.errorCode !== "0" ? { errorCode: rec.errorCode } : {}),
     ...(errorMessage ? { errorMessage } : {}),
+    ...(followedBy && followedBy.length > 0 ? { followedBy } : {}),
   };
 }
 
@@ -210,6 +218,38 @@ export function createAria2Client(
   const hashLocks = new Map<string, Promise<unknown>>();
 
   const redact = (msg: string): string => cleanUpstreamText(msg, [config.secret], 300) || "aria2 请求失败";
+
+  function unwrapMulticallItem(entry: unknown): unknown[] {
+    if (Array.isArray(entry) && Array.isArray(entry[0])) return entry[0];
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const rec = entry as Record<string, unknown>;
+      const rawMsg =
+        typeof rec.faultString === "string"
+          ? rec.faultString
+          : typeof rec.message === "string"
+            ? rec.message
+            : JSON.stringify(rec);
+      const rawCode = rec.faultCode ?? rec.code;
+      const isAuth =
+        rawCode === 1 || /unauthorized|secret|auth/i.test(rawMsg);
+      const code: Aria2ErrorCode = isAuth ? "auth_failed" : "rpc_error";
+      throw new Aria2Error(code, `aria2 multicall 错误：${redact(rawMsg)}`);
+    }
+    throw new Aria2Error("rpc_error", "aria2 multicall 返回格式异常");
+  }
+
+  async function removeSingleGid(validGid: string, force: boolean, signal?: AbortSignal): Promise<void> {
+    const method = force ? "aria2.forceRemove" : "aria2.remove";
+    try {
+      await rpc<string>(method, [token, validGid], signal);
+    } catch (err) {
+      if (err instanceof Aria2Error && err.code === "rpc_error" && /not found/i.test(err.message)) {
+        await rpc<string>("aria2.removeDownloadResult", [token, validGid], signal);
+        return;
+      }
+      throw err;
+    }
+  }
 
   async function withHashLock<T>(infoHash: string, fn: () => Promise<T>): Promise<T> {
     const prev = hashLocks.get(infoHash) ?? Promise.resolve();
@@ -285,9 +325,7 @@ export function createAria2Client(
           ],
         ], addOpts?.signal);
 
-        const unwrap = (entry: unknown): unknown[] =>
-          Array.isArray(entry) && Array.isArray(entry[0]) ? entry[0] : [];
-        const existing = [...unwrap(queued?.[0]), ...unwrap(queued?.[1])]
+        const existing = [...unwrapMulticallItem(queued?.[0]), ...unwrapMulticallItem(queued?.[1])]
           .map((item) => parseTaskStatus(item, config.secret))
           .find((task) => task.infoHash === parsed.infoHash);
 
@@ -321,9 +359,23 @@ export function createAria2Client(
     },
 
     async tellStatus(gid, signal) {
-      const validGid = assertValidGid(gid);
-      const result = await rpc<unknown>("aria2.tellStatus", [token, validGid, [...ARIA2_STATUS_KEYS]], signal);
-      return parseTaskStatus(result, config.secret);
+      let currentGid = assertValidGid(gid);
+      const seen = new Set<string>([currentGid]);
+      let status = parseTaskStatus(
+        await rpc<unknown>("aria2.tellStatus", [token, currentGid, [...ARIA2_STATUS_KEYS]], signal),
+        config.secret,
+      );
+      for (let hop = 0; hop < 2; hop += 1) {
+        const nextGid = status.status === "complete" ? status.followedBy?.[0] : undefined;
+        if (!nextGid || seen.has(nextGid)) break;
+        seen.add(nextGid);
+        currentGid = nextGid;
+        status = parseTaskStatus(
+          await rpc<unknown>("aria2.tellStatus", [token, currentGid, [...ARIA2_STATUS_KEYS]], signal),
+          config.secret,
+        );
+      }
+      return status;
     },
 
     async listTasks(listOpts) {
@@ -332,33 +384,36 @@ export function createAria2Client(
         [
           { methodName: "aria2.tellActive", params: [token, [...ARIA2_STATUS_KEYS]] },
           { methodName: "aria2.tellWaiting", params: [token, 0, limit, [...ARIA2_STATUS_KEYS]] },
-          { methodName: "aria2.tellStopped", params: [token, 0, limit, [...ARIA2_STATUS_KEYS]] },
+          { methodName: "aria2.tellStopped", params: [token, -1, limit, [...ARIA2_STATUS_KEYS]] },
         ],
       ], listOpts?.signal);
-      const unwrap = (entry: unknown): Aria2TaskStatus[] =>
-        Array.isArray(entry) && Array.isArray(entry[0])
-          ? entry[0].slice(0, limit).map((item) => parseTaskStatus(item, config.secret))
-          : [];
       return {
-        active: unwrap(result?.[0]),
-        waiting: unwrap(result?.[1]),
-        stopped: unwrap(result?.[2]),
+        active: unwrapMulticallItem(result?.[0]).map((item) => parseTaskStatus(item, config.secret)),
+        waiting: unwrapMulticallItem(result?.[1]).slice(0, limit).map((item) => parseTaskStatus(item, config.secret)),
+        stopped: unwrapMulticallItem(result?.[2]).slice(0, limit).map((item) => parseTaskStatus(item, config.secret)),
       };
     },
 
     async removeTask(gid, removeOpts) {
       const validGid = assertValidGid(gid);
-      const method = removeOpts?.force ? "aria2.forceRemove" : "aria2.remove";
+      const force = removeOpts?.force === true;
+      let followedGids: string[] = [];
       try {
-        await rpc<string>(method, [token, validGid], removeOpts?.signal);
-        return { gid: validGid, removed: true };
-      } catch (err) {
-        if (err instanceof Aria2Error && err.code === "rpc_error" && /not found/i.test(err.message)) {
-          await rpc<string>("aria2.removeDownloadResult", [token, validGid], removeOpts?.signal);
-          return { gid: validGid, removed: true };
-        }
-        throw err;
+        const info = parseTaskStatus(
+          await rpc<unknown>("aria2.tellStatus", [token, validGid, [...ARIA2_STATUS_KEYS]], removeOpts?.signal),
+          config.secret,
+        );
+        if (info.followedBy?.length) followedGids = [...info.followedBy];
+      } catch {
+        // Metadata/task lookup failure falls through to direct remove attempt.
       }
+      for (const fg of followedGids) {
+        if (fg !== validGid) {
+          await removeSingleGid(fg, force, removeOpts?.signal);
+        }
+      }
+      await removeSingleGid(validGid, force, removeOpts?.signal);
+      return { gid: validGid, removed: true };
     },
   };
 }

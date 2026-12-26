@@ -18,9 +18,29 @@ export interface DownloadConfig {
 export const DEFAULT_DOWNLOAD_CONFIG: DownloadConfig = { dir: "" };
 
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
-const SYSTEM_ROOT_PREFIXES = ["/tmp", "/config", "/etc", "/proc", "/var", "/app", "/data"] as const;
+const SYSTEM_ROOT_PREFIXES = [
+  "/tmp",
+  "/config",
+  "/etc",
+  "/proc",
+  "/var",
+  "/app",
+  "/data",
+  "/private",
+  "/System",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/root",
+  "/dev",
+  "/sys",
+  "/boot",
+  "/opt",
+  "/Library",
+] as const;
 
-function isBlockedSystemRoot(path: string): boolean {
+export function isBlockedSystemRoot(path: string): boolean {
   const normalized = posix.normalize(path);
   return SYSTEM_ROOT_PREFIXES.some((root) => normalized === root || normalized.startsWith(`${root}/`));
 }
@@ -29,8 +49,15 @@ function hasUnsafeSegment(path: string): boolean {
   return path.split("/").some((seg) => seg === "." || seg === "..");
 }
 
+function isContainerDownloadMode(env: NodeJS.ProcessEnv): boolean {
+  return env.ARIA2_DOWNLOAD_DIR?.trim() === "/downloads" || env.YUGANG_CONTAINER === "1";
+}
+
 /** 校验 `download.dir` 单个字符串值；失败文案不带字段前缀（由上层拼成 `download.dir ...`）。 */
-export function validateDownloadDir(raw: unknown): { ok: true; value: string } | { ok: false; reason: string } {
+export function validateDownloadDir(
+  raw: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): { ok: true; value: string } | { ok: false; reason: string } {
   if (typeof raw !== "string") return { ok: false, reason: "必须是字符串" };
   const trimmed = raw.trim();
   if (trimmed === "") return { ok: true, value: "" };
@@ -39,13 +66,20 @@ export function validateDownloadDir(raw: unknown): { ok: true; value: string } |
   if (trimmed.includes("\\")) return { ok: false, reason: "不能包含反斜杠" };
   if (hasUnsafeSegment(trimmed)) return { ok: false, reason: "不能包含 '.' 或 '..' 路径段" };
 
+  const containerMode = isContainerDownloadMode(env);
   if (trimmed.startsWith("/")) {
     const normalized = posix.normalize(trimmed).replace(/\/+$/, "") || "/";
     if (normalized === "/") return { ok: false, reason: "不能是根目录 '/'" };
     if (isBlockedSystemRoot(normalized)) return { ok: false, reason: `禁止写入系统敏感目录（${normalized}）` };
+    if (containerMode && normalized !== "/downloads" && !normalized.startsWith("/downloads/")) {
+      return { ok: false, reason: "容器模式下仅允许相对子目录或 /downloads 子路径" };
+    }
     return { ok: true, value: normalized };
   }
 
+  if (!containerMode && !env.ARIA2_DOWNLOAD_DIR?.trim()) {
+    return { ok: false, reason: "外接模式下未配置 ARIA2_DOWNLOAD_DIR 时请填写绝对路径" };
+  }
   return { ok: true, value: trimmed.replace(/\/+$/, "") };
 }
 
@@ -89,21 +123,18 @@ export function checkDownloadConfigBlock(raw: unknown): FieldCheck<DownloadConfi
  * - 容器模式（`envDownloadDir === "/downloads"`）拒绝 `/downloads` 以外的绝对路径。
  */
 export function resolveEffectiveDownloadDir(configDir: string | undefined, envDownloadDir?: string): string | undefined {
-  const validated = validateDownloadDir(configDir ?? "");
+  const effectiveEnv: NodeJS.ProcessEnv = envDownloadDir !== undefined ? { ARIA2_DOWNLOAD_DIR: envDownloadDir } : {};
+  const validated = validateDownloadDir(configDir ?? "", effectiveEnv);
   if (!validated.ok || validated.value === "") return undefined;
 
-  const baseRoot = (envDownloadDir && envDownloadDir.trim().startsWith("/")
-    ? posix.normalize(envDownloadDir.trim()).replace(/\/+$/, "")
-    : "") || "/downloads";
-  const isContainerMode = envDownloadDir?.trim() === "/downloads";
-
   if (validated.value.startsWith("/")) {
-    if (isContainerMode && validated.value !== "/downloads" && !validated.value.startsWith("/downloads/")) {
-      return undefined;
-    }
     return validated.value;
   }
 
+  const baseRoot = envDownloadDir && envDownloadDir.trim().startsWith("/")
+    ? posix.normalize(envDownloadDir.trim()).replace(/\/+$/, "")
+    : undefined;
+  if (!baseRoot) return undefined;
   const joined = posix.join(baseRoot, validated.value);
   if (isBlockedSystemRoot(joined)) return undefined;
   return joined;

@@ -65,6 +65,25 @@ describe("normalizeMagnetUri", () => {
     assert.ok(m.trackers.includes("wss://wss.example.com"));
   });
 
+  it("blocks SSRF loopback, private IP, single-label, and internal tracker hostnames", () => {
+    const raw = [
+      `magnet:?xt=urn:btih:${SAMPLE_HEX_LOWER}`,
+      "tr=" + encodeURIComponent("http://127.0.0.1:6800/announce"),
+      "tr=" + encodeURIComponent("http://host.docker.internal:7897/announce"),
+      "tr=" + encodeURIComponent("http://aria2:6800/announce"),
+      "tr=" + encodeURIComponent("http://192.168.1.1/a"),
+      "tr=" + encodeURIComponent("http://10.0.0.1/a"),
+      "tr=" + encodeURIComponent("http://172.16.0.1/a"),
+      "tr=" + encodeURIComponent("http://169.254.169.254/latest/meta-data"),
+      "tr=" + encodeURIComponent("http://[::1]/a"),
+      "tr=" + encodeURIComponent("http://[::ffff:127.0.0.1]/a"),
+      "tr=" + encodeURIComponent("udp://tracker.opentrackr.org:1337/announce"),
+    ].join("&");
+    const m = normalizeMagnetUri(raw);
+    assert.ok(m);
+    assert.deepEqual(m.trackers, ["udp://tracker.opentrackr.org:1337/announce"]);
+  });
+
   it("normalizes 32-char base32 v1 magnet to canonical 40-hex", () => {
     const m = normalizeMagnetUri(`magnet:?xt=urn:btih:${SAMPLE_BASE32}&dn=Base32Sample`);
     assert.ok(m);
@@ -122,6 +141,14 @@ describe("extractMagnetLinks", () => {
     assert.equal(links[0].infoHash, SAMPLE_HEX_LOWER);
     assert.equal(links[1].infoHash, SECOND_HEX);
     assert.equal(links[1].displayName, "Ep01");
+  });
+
+  it("handles square brackets and immediate Chinese suffixes around bare magnets", () => {
+    const text = `[magnet:?xt=urn:btih:${SAMPLE_HEX_LOWER}] 以及 magnet:?xt=urn:btih:${SECOND_HEX}，这是资源`;
+    const links = extractMagnetLinks(text);
+    assert.equal(links.length, 2);
+    assert.equal(links[0].infoHash, SAMPLE_HEX_LOWER);
+    assert.equal(links[1].infoHash, SECOND_HEX);
   });
 
   it("deduplicates hex and base32 forms of the same infoHash, keeping richer metadata", () => {

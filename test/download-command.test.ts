@@ -130,6 +130,10 @@ describe("parseDownloadCommand", () => {
       parseDownloadCommand("@别人 /download", "20002", [{ qq: "88888", name: "别人", kind: "other" }]),
       null,
     );
+    assert.equal(
+      parseDownloadCommand("@别人(99999) /download", undefined, [{ qq: "99999", name: "别人", kind: "other" }, { qq: "10000", name: "鱼", kind: "bot" }], true),
+      null,
+    );
     assert.equal(parseDownloadCommand("帮我下载一下"), null);
   });
 });
