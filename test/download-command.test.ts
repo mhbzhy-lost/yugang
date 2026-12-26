@@ -23,14 +23,13 @@ const GID_A = "0123456789abcdef";
 
 function baseMsg(overrides: Partial<ChannelMessage> = {}): ChannelMessage {
   return {
-    id: "m1",
     messageId: "m1",
     platform: "qq",
     chatKey: "qq:group:12345",
-    chatKind: "group",
+    kind: "group",
     userId: "10001",
     groupId: "12345",
-    senderName: "主人",
+    nickname: "主人",
     text: "/download",
     mentionsBot: false,
     replyIds: [],
@@ -157,10 +156,10 @@ describe("createCommandHandler /download gate & execution", () => {
       mediaRoot: "/tmp/yugang-test/media",
       master: "10001",
       drawGroups: new Set(["12345"]),
-      scrubRecentMessage: (_chatKey, _userId, msgId) => {
+      scrubRecentMessage: (_chatKey: string, _userId: string, msgId?: string | number) => {
         scrubbed.push(String(msgId ?? ""));
       },
-      conversationFor: async (chatKey) => {
+      conversationFor: async (chatKey: string) => {
         convCalls += 1;
         return { id: `conv-${chatKey}` } as any;
       },
@@ -193,7 +192,7 @@ describe("createCommandHandler /download gate & execution", () => {
         aria2Client: opts.aria2Configured === false ? undefined : mockAria2(),
         chainOf: () => opts.chain ?? [{ provider: "mock", modelId: "mock-model" }],
         models: opts.models ?? makeMockModels(`已提交 TestAnime (GID: ${GID_A})`),
-        recordUsage: (chatKey, entries, label) => {
+        recordUsage: (chatKey: string, entries: readonly unknown[], label: string) => {
           usageRecorded.push({ chatKey, label, count: entries.length });
         },
         fetcher: opts.fetcher,
@@ -205,8 +204,8 @@ describe("createCommandHandler /download gate & execution", () => {
 
   it("silently ignores non-master /download in group and private without scrubbing or opening conversation", async () => {
     const s = setup();
-    const resGroup = await s.handler(baseMsg({ userId: "20002", text: "@搬运工(30003) /download", quoted: { id: "q1", userId: "30003", senderName: "搬运工", text: MAGNET_A } }));
-    const resPrivate = await s.handler(baseMsg({ userId: "20002", chatKey: "qq:private:20002", chatKind: "private", groupId: undefined }));
+    const resGroup = await s.handler(baseMsg({ userId: "20002", text: "@搬运工(30003) /download", quoted: { id: "q1", userId: "30003", nickname: "搬运工", text: MAGNET_A, images: [] } }));
+    const resPrivate = await s.handler(baseMsg({ userId: "20002", chatKey: "qq:private:20002", kind: "private", groupId: undefined }));
     assert.equal(resGroup, null);
     assert.equal(resPrivate, null);
     assert.equal(s.scrubbed.length, 0);
@@ -256,7 +255,7 @@ describe("createCommandHandler /download gate & execution", () => {
         text: "@搬运工(20002) /download",
         mentionsBot: false,
         replyIds: ["m-fwd"],
-        quoted: { id: "m-fwd", userId: "20002", senderName: "搬运工", text: "[聊天记录]" },
+        quoted: { id: "m-fwd", userId: "20002", nickname: "搬运工", text: "[聊天记录]", images: [] },
       }),
     );
     assert.match(res ?? "", /TestAnime/);
@@ -292,10 +291,10 @@ describe("/help visibility for /download", () => {
       messages: prompts.messages,
     };
 
-    const masterPriv = renderHelpText({ ...common, msg: baseMsg({ chatKey: "qq:private:10001", chatKind: "private", groupId: undefined }) });
-    const masterGroup = renderHelpText({ ...common, msg: baseMsg({ chatKey: "qq:group:12345", chatKind: "group" }) });
-    const friendPriv = renderHelpText({ ...common, msg: baseMsg({ userId: "20002", chatKey: "qq:private:20002", chatKind: "private", groupId: undefined }) });
-    const memberGroup = renderHelpText({ ...common, msg: baseMsg({ userId: "20002", chatKey: "qq:group:12345", chatKind: "group" }) });
+    const masterPriv = renderHelpText({ ...common, msg: baseMsg({ chatKey: "qq:private:10001", kind: "private", groupId: undefined }) });
+    const masterGroup = renderHelpText({ ...common, msg: baseMsg({ chatKey: "qq:group:12345", kind: "group" }) });
+    const friendPriv = renderHelpText({ ...common, msg: baseMsg({ userId: "20002", chatKey: "qq:private:20002", kind: "private", groupId: undefined }) });
+    const memberGroup = renderHelpText({ ...common, msg: baseMsg({ userId: "20002", chatKey: "qq:group:12345", kind: "group" }) });
 
     assert.match(masterPriv, /\/download/);
     assert.match(masterGroup, /\/download/);

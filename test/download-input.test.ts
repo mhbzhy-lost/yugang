@@ -20,12 +20,13 @@ const MAGNET_C = `magnet:?xt=urn:btih:${HASH_C}&dn=ShowC`;
 
 function baseMsg(overrides: Partial<ChannelMessage> = {}): ChannelMessage {
   return {
-    id: "m1",
+    messageId: "m1",
     platform: "qq",
     chatKey: "qq:group:12345",
-    chatKind: "group",
+    kind: "group",
+    groupId: "12345",
     userId: "10001",
-    senderName: "主人",
+    nickname: "主人",
     text: "/download",
     mentionsBot: false,
     replyIds: [],
@@ -42,8 +43,9 @@ describe("expandDownloadInput", () => {
       quoted: {
         id: "m-long",
         userId: "20002",
-        senderName: "群友",
+        nickname: "群友",
         text: longPrefix.slice(0, 200),
+        images: [],
       },
     });
     const fetcher: DownloadMessageFetcher = {
@@ -71,7 +73,7 @@ describe("expandDownloadInput", () => {
     const msg = baseMsg({
       replyIds: ["m-fwd"],
       mentionsBot: false,
-      quoted: { id: "m-fwd", userId: "20002", senderName: "搬运工", text: "[聊天记录]" },
+      quoted: { id: "m-fwd", userId: "20002", nickname: "搬运工", text: "[聊天记录]", images: [] },
     });
     const cardJson = JSON.stringify({
       meta: {
@@ -128,7 +130,7 @@ describe("expandDownloadInput", () => {
     };
     const msg = baseMsg({
       replyIds: ["m-nest"],
-      quoted: { id: "m-nest", userId: "20002", senderName: "u", text: "[聊天记录]" },
+      quoted: { id: "m-nest", userId: "20002", nickname: "u", text: "[聊天记录]", images: [] },
     });
     const fetcher: DownloadMessageFetcher = {
       async fetchMessage() {
@@ -167,7 +169,7 @@ describe("expandDownloadInput", () => {
     }));
     const msg = baseMsg({
       replyIds: ["m-big"],
-      quoted: { id: "m-big", userId: "20002", senderName: "u", text: "[聊天记录]" },
+      quoted: { id: "m-big", userId: "20002", nickname: "u", text: "[聊天记录]", images: [] },
     });
     const fetcher: DownloadMessageFetcher = {
       async fetchMessage() {
@@ -187,7 +189,7 @@ describe("expandDownloadInput", () => {
   it("supports inline nested forward nodes (seg.data.content) and falls back when fetcher fails", async () => {
     const msg = baseMsg({
       replyIds: ["m-inline"],
-      quoted: { id: "m-inline", userId: "20002", senderName: "u", text: `fallback ${MAGNET_A}` },
+      quoted: { id: "m-inline", userId: "20002", nickname: "u", text: `fallback ${MAGNET_A}`, images: [] },
     });
     const inlineFetcher: DownloadMessageFetcher = {
       async fetchMessage() {

@@ -30,6 +30,7 @@ describe("docker/Dockerfile.aria2", () => {
 
 describe("docker/aria2-entrypoint.mjs", () => {
   it("generates secure config with secret, DHT persistence, and session resume", async () => {
+    // @ts-expect-error -- pure .mjs container entrypoint has no .d.ts
     const mod = await import("../docker/aria2-entrypoint.mjs");
     const withSecret = mod.buildAria2Conf(
       { ARIA2_RPC_SECRET: "my-secret-value" },
@@ -56,6 +57,7 @@ describe("docker/aria2-entrypoint.mjs", () => {
   });
 
   it("restricts RPC to loopback with ephemeral secret when ARIA2_RPC_SECRET is unset", async () => {
+    // @ts-expect-error -- pure .mjs container entrypoint has no .d.ts
     const mod = await import("../docker/aria2-entrypoint.mjs");
     const withoutSecret = mod.buildAria2Conf({}, { sessionExists: false });
     assert.equal(withoutSecret.secretConfigured, false);

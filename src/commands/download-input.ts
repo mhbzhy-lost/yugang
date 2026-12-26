@@ -228,22 +228,22 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
 
   if (fetchedQuoted && fetchedQuoted.segments.length > 0) {
     hasSourceContent = true;
-    const author = fetchedQuoted.nickname || fetchedQuoted.userId || opts.msg.quoted?.senderName || "引用消息";
+    const author = fetchedQuoted.nickname || fetchedQuoted.userId || opts.msg.quoted?.nickname || "引用消息";
     const parts: string[] = [];
     await expandSegments(fetchedQuoted.segments, 0, "  ", parts);
     if (parts.length > 0) renderedLines.push(`[引用 ${author}]: ${parts.join(" ")}`);
   } else if (opts.msg.quoted) {
     hasSourceContent = true;
     const q = opts.msg.quoted;
-    const author = q.senderName || q.userId || "引用消息";
+    const author = q.nickname || q.userId || "引用消息";
     if (q.text) {
       renderedLines.push(`[引用 ${author}]: ${q.text}`);
       scanChunks.push(q.text);
     }
     if (q.forward?.id) {
       await expandForwardById(q.forward.id, 0, null, "  ");
-    } else if (q.forward?.lines?.length) {
-      const text = q.forward.lines.join("\n");
+    } else if (q.forward?.children?.length) {
+      const text = q.forward.children.map((c) => `${c.nickname}: ${c.text}`).join("\n");
       renderedLines.push(`[引用合集]:\n${text}`);
       scanChunks.push(text);
     }
@@ -263,9 +263,9 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
   if (opts.msg.forward?.id) {
     hasSourceContent = true;
     await expandForwardById(opts.msg.forward.id, 0, null, "");
-  } else if (opts.msg.forward?.lines?.length) {
+  } else if (opts.msg.forward?.children?.length) {
     hasSourceContent = true;
-    const text = opts.msg.forward.lines.join("\n");
+    const text = opts.msg.forward.children.map((c) => `${c.nickname}: ${c.text}`).join("\n");
     renderedLines.push(`[合集消息]:\n${text}`);
     scanChunks.push(text);
   }
