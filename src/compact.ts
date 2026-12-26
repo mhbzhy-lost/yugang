@@ -192,82 +192,67 @@ export function createCompactor(options: CompactorOptions): Compactor {
         }
       }
 
+      const extractAbort = new AbortController();
+      const memoryKey = options.memoryKeyOf?.(conversation.id);
+      if (!memoryKey && options.extract !== undefined) {
+        console.log("[鱼缸] 无记忆 key，跳过记忆抽取");
+      }
+      const reportExtractErr = (error: unknown): void => {
+        try { options.onError?.(new MemoryExtractError(error)); } catch { /* 记录失败不能阻止 reset */ }
+      };
+      // 剖面卡片与记忆抽取均只读压缩前的只读 view 快照、零数据依赖，并发发起以砍半锁群耗时；
+      // 落库（savePendingMemories）仍在剖面成功后执行，剖面失败走机械降级时立即 abort 抽取且零副作用。
+      const startMemoryExtract = (): Promise<ExtractSaved | undefined> | undefined => {
+        if (!memoryKey || !options.extract || !options.savePendingMemories) return undefined;
+        const mt = renderMemoryTranscriptFromView(view);
+        if (mt.transcript.trim().length === 0) return undefined;
+        const extractCfg = options.extract;
+        return (async (): Promise<ExtractSaved | undefined> => {
+          const known = options.knownMemory
+            ? await options.knownMemory(memoryKey, conversation.id, mt.subjects.map((e) => e.subject))
+            : { text: "", subjects: [] };
+          if (extractAbort.signal.aborted) return undefined;
+          const extractFallbacks = extractCfg.fallbacksOf?.(conversation.id) ?? [];
+          const outcome = await extractMemories(
+            {
+              ...extractCfg,
+              model: extractCfg.modelOf?.(conversation.id) ?? extractCfg.model,
+              ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
+              ...(extractCfg.circuit ? { circuit: extractCfg.circuit } : {}),
+              signal: extractAbort.signal,
+            },
+            { transcript: mt.transcript, known: known.text, subjects: [...known.subjects, ...mt.subjects], inboundTexts: mt.inboundTexts },
+          );
+          if (extractAbort.signal.aborted) return undefined;
+          if (outcome.status === "parse_failed") throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
+          return outcome;
+        })().catch((error) => {
+          if (!extractAbort.signal.aborted) reportExtractErr(error);
+          return undefined;
+        });
+      };
+
       try {
-        // T12 正常路径：剖面卡片（严格字段化 + 逐字校验），不再生成自由叙事摘要。
-        // 上一页剖面从 pi.reset head 提取作字段级合并的输入；提取失败按无旧剖面处理（首换页语义）。
         const previous = extractPreviousProfileFromView(view);
-        const rawProfile = await profileBounded(
-          options,
-          conversation.id,
-          options.modelOf?.(conversation.id) ?? options.model,
-          transcript,
-          previous,
-        );
+        const profileTask = profileBounded(options, conversation.id, options.modelOf?.(conversation.id) ?? options.model, transcript, previous);
+        const extractTask = startMemoryExtract();
+        const rawProfile = await profileTask;
         const nonSilentCount = counted.filter((entry) => !entry.silentOnly).length;
         const profile = pruneStaleCarryOver(rawProfile, transcript, previous, nonSilentCount, Date.now());
         const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
-
-        // 记忆抽取（T11 抽取评价机制）：在剖面生成成功之后、reset 之前（抽取行为零变化，
-        // 仍吃 renderMemoryTranscript 的结构化原始转录）。任何异常（含
-        // knownMemory、savePendingMemories 和 onError 自身抛错）都不得阻止后面的 reset——
-        // 宁可没记上，不能不换页。解析失败（parse_failed）不计零提取、不推进 lastExtractAt，
-        // 单独走 MemoryExtractError 上报；零提取（empty）按人格累计，达阈值用宽松复查提示词
-        // 重跑本页一次（只一次不循环；复查失败不清计数、不阻塞换页）。
-        // 无 memory key（worker 会话隔离，harness 不登记）双重 fail-closed：不注入、不抽取，
-        // 只做换页；留一行日志让隔离可核对。
-        const memoryKey = options.memoryKeyOf?.(conversation.id);
-        if (!memoryKey && options.extract !== undefined) {
-          console.log("[鱼缸] 无记忆 key，跳过记忆抽取");
-        }
-        if (memoryKey && options.extract && options.savePendingMemories) {
+        if (extractTask && memoryKey && options.savePendingMemories) {
           try {
-            const memoryTranscript = renderMemoryTranscriptFromView(view);
-            if (memoryTranscript.transcript.trim().length > 0) {
-              const known = options.knownMemory
-                ? await options.knownMemory(
-                    memoryKey,
-                    conversation.id,
-                    memoryTranscript.subjects.map((entry) => entry.subject),
-                  )
-                : { text: "", subjects: [] };
-              const extractInput = {
-                transcript: memoryTranscript.transcript,
-                known: known.text,
-                subjects: [...known.subjects, ...memoryTranscript.subjects],
-                inboundTexts: memoryTranscript.inboundTexts,
-              };
-              const extractModel = options.extract.modelOf?.(conversation.id) ?? options.extract.model;
-              const extractFallbacks = options.extract.fallbacksOf?.(conversation.id) ?? [];
-              const outcome = await extractMemories(
-                {
-                  ...options.extract,
-                  model: extractModel,
-                  ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
-                  ...(options.extract.circuit ? { circuit: options.extract.circuit } : {}),
-                },
-                extractInput,
-              );
-              if (outcome.status === "parse_failed") {
-                // 解析失败不是零提取：单独上报，不写入计数，也不推进 lastExtractAt
-                throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
-              }
-              // 只入待审库，不直接 apply：未批准的 patch 不进任何记忆 doc；
-              // 空 patch 也推进 lastExtractAt（在待审写入的同一个 commit 里）
+            const outcome = await extractTask;
+            if (outcome) {
               await options.savePendingMemories(memoryKey, outcome, conversation.id);
-              if (outcome.status === "ok") {
-                console.log(
-                  `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`,
-                );
-              } else {
-                console.log("[鱼缸] 记忆无新候选");
-              }
+              console.log(
+                outcome.status === "ok"
+                  ? `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`
+                  : "[鱼缸] 记忆无新候选",
+              );
             }
           } catch (error) {
-            try {
-              options.onError?.(new MemoryExtractError(error));
-            } catch {
-              /* 记录失败不能阻止 reset */
-            }
+            reportExtractErr(error);
           }
         }
 
@@ -275,6 +260,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
         await notifyAfterReset(options, conversation.id);
         return { compacted: true, ...measured };
       } catch (error) {
+        extractAbort.abort();
         // 剖面生成有界重试全败（含逐字校验/JSON 形状不过）：机械降级换页——换页必须总能
         // 完成，不许在失败页上死循环。新页 = 机械时间头 + 被压缩页尾部最近 50 条 entry 的
         // 原文（顺序与格式照旧），照常 reset；reset 失败则保持原行为：报错、保留原页。
@@ -471,7 +457,7 @@ async function buildProfile(
     );
   }
 
-  const prompt = renderTemplate(await loadHandoff(options), {
+  const prompt = renderTemplate(loadHandoff(options), {
     transcript,
     previous: previous ? renderPreviousProfile(previous, options.prompts.messages) : "（无）",
   });
@@ -480,7 +466,7 @@ async function buildProfile(
     const stream = options.models.streamSimple(
       profileModel,
       { messages: [{ role: "user", content: prompt }] },
-      { signal: AbortSignal.timeout(180_000) },
+      { signal: AbortSignal.timeout(180_000), cacheRetention: "none" },
     );
     message = await stream.result();
   } catch (err) {
@@ -871,7 +857,7 @@ function errorDigest(error: unknown): string {
   return detail ? `${name}: ${detail}` : name;
 }
 
-async function loadHandoff(options: CompactorOptions): Promise<string> {
+function loadHandoff(options: CompactorOptions): string {
   const template = options.prompts.handoff;
   if (!template) throw new Error("prompt/handoff.md 没有加载进来");
   return template;

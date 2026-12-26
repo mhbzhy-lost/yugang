@@ -91,8 +91,8 @@ export async function extractMemories(
     async (ref) => {
       const model = options.models.getModel(ref.provider, ref.modelId);
       if (!model) throw new Error(`找不到记忆抽取用的模型：${ref.provider}/${ref.modelId}`);
-      const signal = options.signal ?? AbortSignal.timeout(180_000);
-      const stream = options.models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal });
+      const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(180_000)]) : AbortSignal.timeout(180_000);
+      const stream = options.models.streamSimple(model, { messages: [{ role: "user", content: prompt }] }, { signal, cacheRetention: "none" });
       const message = await stream.result();
       // 网关拦截/断流只回来一条 error 消息（content 为空）：翻成异常走抽取失败通道，
       // 不算 parse_failed（那是「模型回了但输出不可解析」），也不算零提取
