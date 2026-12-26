@@ -121,11 +121,13 @@ test("CI 环境忽略本地 YUGANG_ALLOW_PROTECTED_EDIT", () => {
 });
 
 test(".agents/hooks.json 以 .agents/ 为 cwd 执行仍拦截受保护写操作且不报 MODULE_NOT_FOUND", () => {
-  const hooksCfg = JSON.parse(readFileSync(join(ROOT, ".agents/hooks.json"), "utf8")) as {
-    hooks: { PreToolUse: Array<{ name?: string; matcher?: string; hooks: Array<{ command: string }> }> };
-  };
-  const entry = hooksCfg.hooks.PreToolUse[0]!;
-  assert.equal(entry.name, "protected-zone-guard");
+  const hooksCfg = JSON.parse(readFileSync(join(ROOT, ".agents/hooks.json"), "utf8")) as Record<
+    string,
+    { PreToolUse: Array<{ matcher?: string; hooks: Array<{ type?: string; command: string }> }> }
+  >;
+  const group = hooksCfg["protected-zone-guard"];
+  assert.ok(group, "顶层键必须为钩子名 protected-zone-guard");
+  const entry = group.PreToolUse[0]!;
   assert.match(entry.matcher ?? "", /multi_edit/);
   const parts = entry.hooks[0]!.command.split(/\s+/);
   const res = spawnSync(parts[0]!, parts.slice(1), {
