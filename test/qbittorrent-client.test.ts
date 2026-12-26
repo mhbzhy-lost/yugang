@@ -113,11 +113,11 @@ test("createQBittorrentClient: 自动登录、403 重登、磁力去重与提交
   );
 
   // 1. 提交新磁力
-  const added = await client.addMagnet(MAGNET_A);
+  const added = await client.addMagnet(MAGNET_A, { dir: "/downloads/sub" });
   assert.equal(added.duplicate, false);
   assert.equal(added.gid, HASH_A);
   assert.equal(added.infoHash, HASH_A);
-  assert.equal(added.dir, "/downloads");
+  assert.equal(added.dir, "/downloads/sub");
   assert.equal(loginCalls, 1);
 
   // 2. 再次提交同磁力触发 403 自动重登 + 去重返回 duplicate: true
@@ -125,6 +125,15 @@ test("createQBittorrentClient: 自动登录、403 重登、磁力去重与提交
   assert.equal(dup.duplicate, true);
   assert.equal(dup.gid, HASH_A);
   assert.equal(loginCalls, 2);
+
+  // 2b. 容器 /downloads 路径自动映射到宿主机原生 downloadDir
+  const nativeClient = createQBittorrentClient(
+    { baseUrl: "http://qb:8080", username: "admin", password: "super-secret-pw", downloadDir: "/Volumes/WD HC320/下载" },
+    { fetch: mockFetch },
+  );
+  const mapped = await nativeClient.addMagnet(`magnet:?xt=urn:btih:${HASH_B}`, { dir: "/downloads/anime" });
+  assert.equal(mapped.dir, "/Volumes/WD HC320/下载/anime");
+  torrents.delete(HASH_B);
 
   // 3. 加入完成态与排队态任务，校验 listTasks 分桶与 tellStatus 前缀匹配
   torrents.set(HASH_B, {
@@ -235,27 +244,14 @@ test("createCompositeDownloadClient: 磁力走 qB、直链走 aria2、列表双�
   assert.deepEqual(qbOnly.secrets, ["pw"]);
 });
 
-test("compose.yaml: qbittorrent sidecar 固定 digest、长语法绑定外置盘且不阻断 fish 启动", () => {
+test("compose.yaml: fish 指向宿主机原生 qBittorrent（不挂容器版避免 VirtioFS 机械盘拖死）", () => {
   const compose = readFileSync(join(ROOT, "compose.yaml"), "utf8");
-  const qbStart = compose.indexOf("\n  qbittorrent:");
-  assert.ok(qbStart > 0, "qbittorrent service missing in compose.yaml");
-  const nextSection = compose.indexOf("\nnetworks:", qbStart);
-  const qbBlock = compose.slice(qbStart, nextSection > qbStart ? nextSection : undefined);
-
-  assert.match(qbBlock, /image:\s*lscr\.io\/linuxserver\/qbittorrent@sha256:[0-9a-f]{64}/);
-  assert.match(qbBlock, /container_name:\s*yugang-qbittorrent/);
-  assert.match(qbBlock, /16881:16881\/tcp/);
-  assert.match(qbBlock, /16881:16881\/udp/);
-  assert.doesNotMatch(qbBlock, /8080:8080/);
-  assert.match(qbBlock, /create_host_path:\s*false/);
-  assert.match(qbBlock, /\$\{QBITTORRENT_CONFIG_DIR:-\.\.\/yugang-qbittorrent\}:\/config/);
-  assert.doesNotMatch(qbBlock, /\.\/var\/qbittorrent:\/config/);
+  assert.equal(compose.indexOf("\n  qbittorrent:"), -1, "qbittorrent should run native on macOS host, not inside OrbStack container");
 
   const fishStart = compose.indexOf("\n  fish:");
   const sixtyStart = compose.indexOf("\n  sixty:");
   const fishBlock = compose.slice(fishStart, sixtyStart);
-  assert.match(fishBlock, /QBITTORRENT_URL:\s*http:\/\/qbittorrent:8080/);
-  assert.match(fishBlock, /NO_PROXY:.*\bqbittorrent\b/);
-  const dependsBlock = fishBlock.match(/depends_on:[\s\S]*?(?=\n\s{4}\w+:)/)?.[0] ?? "";
-  assert.doesNotMatch(dependsBlock, /\bqbittorrent\b/);
+  assert.match(fishBlock, /QBITTORRENT_URL:\s*\$\{QBITTORRENT_URL:-http:\/\/host\.docker\.internal:18080\}/);
+  assert.match(fishBlock, /QBITTORRENT_DOWNLOAD_DIR:\s*\$\{QBITTORRENT_DOWNLOAD_DIR:-\/Volumes\/WD HC320\/下载\}/);
+  assert.match(fishBlock, /NO_PROXY:.*\bhost\.docker\.internal\b/);
 });

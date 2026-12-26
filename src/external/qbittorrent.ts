@@ -322,13 +322,25 @@ export function createQBittorrentClient(
     }
   }
 
+  function resolveSavePath(rawDir: string | undefined): string | undefined {
+    const requested = sanitizeDownloadDir(rawDir);
+    if (!requested) return config.downloadDir;
+    if (config.downloadDir && config.downloadDir !== "/downloads") {
+      if (requested === "/downloads") return config.downloadDir;
+      if (requested.startsWith("/downloads/")) {
+        return `${config.downloadDir}${requested.slice("/downloads".length)}`;
+      }
+    }
+    return requested;
+  }
+
   return {
     async addMagnet(uri, opts): Promise<Aria2AddResult> {
       const normalized = normalizeMagnetUri(uri);
       if (!normalized) {
         throw new Aria2Error("invalid_magnet", "仅支持合法的 BitTorrent v1 磁力链接（magnet:?xt=urn:btih:...）");
       }
-      const dir = sanitizeDownloadDir(opts?.dir) ?? config.downloadDir;
+      const dir = resolveSavePath(opts?.dir);
       return withInfoHashLock(normalized.infoHash, async () => {
         const existing = await fetchTorrents(`?hashes=${encodeURIComponent(normalized.infoHash)}`, opts?.signal);
         if (existing.length > 0) {
