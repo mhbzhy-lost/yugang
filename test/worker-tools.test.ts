@@ -146,7 +146,7 @@ test("blackbox generate_image pins single drawScopeId per turn and hard-blocks r
           mediaRoot,
           comfyUrl: "http://127.0.0.1:8188",
           prompts: { messages: {} } as never,
-          drawExec: async (_url, _graph, opts) => {
+          drawExec: async (_url: string, _graph: unknown, opts?: { onSubmitted?: () => void }) => {
             postCount += 1;
             opts?.onSubmitted?.();
             throw new Error("socket hang up");
@@ -332,7 +332,7 @@ test("decoupled kernels execute recall_messages -> screenshot_messages and remin
       recalledMessageIds: recalledIds,
       renderQqScreenshot: async (req) => {
         renderedAnchor = req.anchorMessageId;
-        return { mediaRef: "screenshot/s1.png", messageCount: 3, truncated: false };
+        return { absPath: "/tmp/s1.png", mediaRef: "screenshot/s1.png", messageCount: 3, truncated: false };
       },
       messages: {},
     },

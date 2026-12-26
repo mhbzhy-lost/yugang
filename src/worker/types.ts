@@ -4,12 +4,13 @@
  */
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ChatKind } from "../channel/address.ts";
-import type { OutboxItem } from "../channel/outbox.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { SubagentTool, SubagentUsageEntry } from "../subagents/types.ts";
-import type { TriggerSnapshot } from "../tools/types.ts";
-import type { VideoPoolEntry } from "../video/pool.ts";
 import type { ToolManifest } from "../tools/types.ts";
+
+export type WorkerOutboxItem = Record<string, unknown>;
+export type WorkerTriggerSnapshot = Record<string, unknown>;
+export type WorkerVideoPoolEntry = Record<string, unknown>;
 
 export type WorkerGuideTopic = "meme" | "eh" | "download" | string;
 export type WorkerDeliveryMode = "direct" | "inject";
@@ -81,7 +82,7 @@ export interface WorkerRunResult {
   readonly filePaths: readonly string[];
   readonly drawDeliveredPaths: readonly string[];
   readonly ehFiles: readonly string[];
-  readonly ehPasswords: readonly Record<string, string>;
+  readonly ehPasswords: readonly Record<string, string>[];
   readonly usage: readonly SubagentUsageEntry[];
   readonly error?: string;
   readonly steps: number;
@@ -103,9 +104,9 @@ export interface ExecuteWorkerTurnInput {
   readonly task: string;
   readonly jobId: string;
   readonly drawScopeId: string;
-  readonly triggerSnapshot?: TriggerSnapshot;
+  readonly triggerSnapshot?: WorkerTriggerSnapshot;
   readonly roundMediaRefs?: readonly string[];
-  readonly videoPoolSnapshot?: readonly VideoPoolEntry[];
+  readonly videoPoolSnapshot?: readonly WorkerVideoPoolEntry[];
   readonly currentDate?: string;
   readonly lockAcquired?: boolean;
   readonly abortTimeoutMs?: number;
@@ -123,7 +124,7 @@ export interface ExecuteWorkerTurnResult {
   readonly deliveredFilePaths: readonly string[];
   readonly drawDeliveredPaths: readonly string[];
   readonly ehFiles: readonly string[];
-  readonly ehPasswords: readonly Record<string, string>;
+  readonly ehPasswords: readonly Record<string, string>[];
   readonly usage: readonly SubagentUsageEntry[];
   readonly error?: string;
   readonly steps: number;
@@ -167,13 +168,13 @@ export interface WorkerHostDeps {
   readonly resolveCandidates: () => readonly { readonly provider: string; readonly id: string; readonly thinkingLevel?: ModelThinkingLevel }[];
   readonly systemTemplate: string;
   readonly manifests?: readonly ToolManifest[];
-  readonly enqueueOutbox?: (item: OutboxItem) => Promise<void> | void;
+  readonly enqueueOutbox?: (item: WorkerOutboxItem) => Promise<void> | void;
   readonly renderMarkdownCard?: (markdown: string, chatDir?: string) => Promise<string | undefined>;
   readonly deliverEhFiles?: (opts: {
     chatKey: string;
     files: readonly string[];
     passwords: Readonly<Record<string, string>>;
-    enqueue: (item: OutboxItem) => Promise<void> | void;
+    enqueue: (item: WorkerOutboxItem) => Promise<void> | void;
   }) => Promise<string[]>;
   readonly onUsage?: (entry: SubagentUsageEntry) => void;
   readonly now?: () => Date;

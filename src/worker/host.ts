@@ -131,7 +131,7 @@ export async function executeWorkerTurn(
     const filePaths = [...new Set([...built.filePaths, ...runRes.filePaths])];
     const drawDeliveredPaths = [...new Set([...built.drawDeliveredPaths, ...runRes.drawDeliveredPaths])];
     const ehFiles = built.ehFiles.length > 0 ? [...built.ehFiles] : [...runRes.ehFiles];
-    const ehPasswords = Object.keys(built.ehPasswords).length > 0 ? built.ehPasswords : {};
+    const ehPasswordsObj = Object.keys(built.ehPasswords).length > 0 ? built.ehPasswords : {};
     const deliveredFilePaths: string[] = [];
 
     if (input.deliveryMode === "direct" && deps.enqueueOutbox) {
@@ -139,7 +139,7 @@ export async function executeWorkerTurn(
         const sent = await deps.deliverEhFiles({
           chatKey: input.chatKey,
           files: ehFiles,
-          passwords: ehPasswords,
+          passwords: ehPasswordsObj,
           enqueue: async (item) => {
             await deps.enqueueOutbox?.(item);
           },
@@ -188,7 +188,7 @@ export async function executeWorkerTurn(
       deliveredFilePaths,
       drawDeliveredPaths,
       ehFiles,
-      ehPasswords: Object.keys(ehPasswords).length > 0 ? [ehPasswords] : [],
+      ehPasswords: Object.keys(ehPasswordsObj).length > 0 ? [ehPasswordsObj] : [],
       usage: runRes.usage,
       ...(runRes.error ? { error: runRes.error } : {}),
       steps: runRes.steps,

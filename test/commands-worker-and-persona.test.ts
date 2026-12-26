@@ -5,7 +5,7 @@ import { resolvePersonaQuery } from "../src/commands/persona-match.ts";
 import { doCommandAllowed, parseDoCommand, runDoCommand, sharedWorkerInFlight } from "../src/commands/worker.ts";
 import { handleAdminCommand, handleFriendPrivateCommand } from "../src/commands/admin.ts";
 import { tryAcquireWorkerLock } from "../src/worker/host.ts";
-import type { ChannelMessage } from "../src/channel/address.ts";
+import type { ChannelMessage } from "../src/channel/types.ts";
 import type { PromptSet } from "../src/prompt/index.ts";
 
 test("resolvePersonaQuery supports no-space, index 1..N, case-insensitive, unique prefix/substring, and ambiguity listing", () => {

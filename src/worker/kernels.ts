@@ -11,7 +11,16 @@ import { ScreenshotFetchError } from "../screenshot/fetch-messages.ts";
 import { ScreenshotRenderError } from "../screenshot/client.ts";
 import { ScreenshotInFlightError, type ScreenshotRequest, type ScreenshotResult } from "../screenshot/index.ts";
 import type { SubagentToolResult } from "../subagents/types.ts";
-import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, type ReminderItem, type ReminderPayload } from "../tools/remind/task.ts";
+import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, type ReminderItem } from "../tools/remind/task.ts";
+
+export interface ReminderPayload {
+  readonly note: string;
+  readonly at: number;
+  readonly repeat: "none" | "daily" | "weekly";
+  readonly by: string;
+  readonly target?: string;
+  readonly persona?: string;
+}
 
 const DEFAULT_SHOT_CONFIG = {
   enabled: true,

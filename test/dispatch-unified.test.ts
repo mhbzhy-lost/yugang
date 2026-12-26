@@ -70,7 +70,7 @@ test("dispatch rejects friend-private when chatDraw is disabled, snapshots conte
   );
 
   // list / cancel 按 chatKey 隔离，run 同步冻结 roundMediaRefs 与 trigger
-  const jobsByChat = new Map<string, Array<{ jobId: string; kind: string; brief: string; status: string; startedAt: number }>>();
+  const jobsByChat = new Map<string, Array<{ jobId: string; kind: string; brief: string; status: "running" | "ok" | "failed" | "aborted"; startedAt: number }>>();
   let capturedSnapshot: { roundMediaRefs?: readonly string[]; brief?: string } | undefined;
 
   const runRes = await runDispatchAction(

@@ -6,7 +6,7 @@ import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { resolveUnifiedWorkerCandidates } from "../src/app/worker-wiring.ts";
 import { renderSubagentResultFrame } from "../src/app/async-jobs.ts";
 import { SUBAGENT_ROLE_FALLBACK_CHAIN } from "../src/model/config.ts";
-import type { OutboxItem } from "../src/channel/outbox.ts";
+import type { WorkerOutboxItem } from "../src/worker/types.ts";
 
 test("resolveUnifiedWorkerCandidates walks coding -> research -> worker -> main without mutating SUBAGENT_ROLE_FALLBACK_CHAIN.worker", () => {
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.worker, ["main"]);
@@ -155,7 +155,7 @@ test("runWorkerTurn runs one-shot (no history), freezes currentDate, keeps syste
 
 test("executeWorkerTurn honors lockAcquired token (no self-deadlock), releases lock on abort watchdog, and delivers cards / EH zip / drawDeliveredPaths", async () => {
   const inFlight = new Set<string>();
-  const outbox: OutboxItem[] = [];
+  const outbox: WorkerOutboxItem[] = [];
   let ehDelivered = false;
 
   const baseDeps = {
@@ -165,7 +165,7 @@ test("executeWorkerTurn honors lockAcquired token (no self-deadlock), releases l
     models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
     resolveCandidates: () => [{ provider: "p1", id: "m1" }],
     systemTemplate: "date={{currentDate}}",
-    enqueueOutbox: async (item: OutboxItem) => {
+    enqueueOutbox: async (item: WorkerOutboxItem) => {
       outbox.push(item);
     },
     renderMarkdownCard: async () => "rendered/card.png",

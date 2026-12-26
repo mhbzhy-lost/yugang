@@ -9,9 +9,9 @@ import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-d
 import { isGroupChatKey, isMasterUserOn, parseChatAddress, type ChatKind } from "../../channel/address.ts";
 import { resolveWorkerPolicy } from "../../worker/policy.ts";
 import { executeWorkerTurn } from "../../worker/host.ts";
-import type { VideoPoolEntry } from "../../video/pool.ts";
+import type { WorkerTriggerSnapshot, WorkerVideoPoolEntry } from "../../worker/types.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
-import type { AsyncJobInfo, ToolManifest, ToolPackageDeps, TriggerSnapshot } from "../types.ts";
+import type { AsyncJobInfo, ToolManifest, ToolPackageDeps } from "../types.ts";
 
 export interface DispatchArgs {
   action?: "run" | "list" | "cancel";
@@ -24,8 +24,8 @@ export interface DispatchEnqueuePayload {
   readonly brief: string;
   readonly task: string;
   readonly roundMediaRefs?: readonly string[];
-  readonly triggerSnapshot?: TriggerSnapshot;
-  readonly videoPoolSnapshot?: readonly VideoPoolEntry[];
+  readonly triggerSnapshot?: WorkerTriggerSnapshot;
+  readonly videoPoolSnapshot?: readonly WorkerVideoPoolEntry[];
 }
 
 export interface DispatchActionContext {
@@ -41,8 +41,8 @@ export interface DispatchActionContext {
   readonly ehGroups: ReadonlySet<string>;
   readonly aria2Configured: boolean;
   readonly roundMediaRefs?: readonly string[];
-  readonly triggerSnapshot?: TriggerSnapshot;
-  readonly videoPoolSnapshot?: readonly VideoPoolEntry[];
+  readonly triggerSnapshot?: WorkerTriggerSnapshot;
+  readonly videoPoolSnapshot?: readonly WorkerVideoPoolEntry[];
   readonly runFastChatDraw?: (task: string) => Promise<{ text: string }>;
   readonly enqueueWorkerJob: (payload: DispatchEnqueuePayload) => { jobId: string } | Promise<{ jobId: string }>;
   readonly listJobs: (chatKey: string) => readonly AsyncJobInfo[];
