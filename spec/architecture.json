@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "slo": {
+    "slo_window_runs": 10,
+    "verify_fast_max_ms": 10000,
+    "verify_gate_max_ms": 35000,
+    "max_stdout_lines": 50,
+    "max_conditional_skips": 12
+  },
+  "kernel": {
+    "dir": "scripts/referee/kernel",
+    "lock_file": "spec/kernel.lock",
+    "max_loc_per_file": 350,
+    "override_env": "YUGANG_ALLOW_KERNEL_EDIT"
+  },
+  "protected_zone": {
+    "override_env": "YUGANG_ALLOW_PROTECTED_EDIT",
+    "ci_approved_env": "YUGANG_CI_PROTECTED_APPROVED",
+    "ci_env_vars": [
+      "CI",
+      "GITHUB_ACTIONS",
+      "GITLAB_CI",
+      "BUILDKITE"
+    ],
+    "protected_globs": [
+      "spec/**",
+      "rules/**",
+      "sgconfig.yml",
+      "AGENTS.md",
+      ".agents/hooks.json",
+      ".claude/**",
+      "tsconfig.json",
+      "scripts/referee/**",
+      "test/index-registration.test.ts",
+      "test/harness-assembly.test.ts",
+      "test/tools.test.ts",
+      "test/model-input-templates.test.ts",
+      "test/egress-policy.test.ts",
+      "test/prompt-guard.test.ts",
+      "test/sanitize.test.ts",
+      "test/sanitize-external.test.ts",
+      "test/referee-*.test.ts"
+    ]
+  },
+  "anti_cheat": {
+    "test_globs": [
+      "test/*.test.ts"
+    ],
+    "hard_skip_patterns": [
+      "\\b(?:test|it|describe)\\.(?:skip|todo|only)\\s*\\(",
+      "\\b(?:skip|todo|only)\\s*:\\s*(?:true|[\"'`])"
+    ],
+    "assertion_regex": "\\bassert(?:\\.[a-zA-Z]+)?\\s*\\("
+  },
+  "docs": {
+    "agents_file": "AGENTS.md",
+    "agents_max_bytes": 12288,
+    "required_headings": [
+      "## 1.",
+      "## 2.",
+      "## 3.",
+      "## 4.",
+      "## 5.",
+      "## 6.",
+      "## 7."
+    ],
+    "tracked_path_prefixes": [
+      "src/",
+      "test/",
+      "scripts/",
+      "prompt/",
+      "agents/",
+      "docs/",
+      "spec/",
+      "rules/",
+      ".agents/"
+    ],
+    "tracked_root_files": [
+      "README.md",
+      "compose.yaml",
+      "package.json",
+      "tsconfig.json",
+      "sgconfig.yml"
+    ]
+  },
+  "layers": {
+    "order": [
+      "src/lib",
+      "src/channel",
+      "src/adapters"
+    ],
+    "forbid_cycles_in": [
+      "src/lib",
+      "src/channel",
+      "src/adapters"
+    ]
+  },
+  "loc_ratchet": {
+    "default_max_loc": 600,
+    "scan_dir": "src",
+    "overrides": {}
+  },
+  "typecheck": {
+    "strict_tsconfig": "tsconfig.json",
+    "ratchet_include": [
+      "src/**/*.ts",
+      "test/**/*.ts",
+      "scripts/**/*.ts"
+    ],
+    "full_strict_error_baseline": 1521
+  },
+  "compose": {
+    "file": "compose.yaml",
+    "local_build_images": [
+      "yugang-fish:latest",
+      "yugang-sandbox:latest",
+      "yugang-renderer:latest",
+      "yugang-browser:latest"
+    ],
+    "forbid_top_level_volumes": true,
+    "fish_required_env_keys": [
+      "TZ",
+      "NO_PROXY"
+    ]
+  },
+  "env_sync": {
+    "env_example": ".env.example",
+    "scan_dir": "src",
+    "allowed_undocumented": []
+  },
+  "fast_test_core_contracts": [
+    "test/index-registration.test.ts",
+    "test/harness-assembly.test.ts",
+    "test/tools.test.ts",
+    "test/model-input-templates.test.ts",
+    "test/prompt-guard.test.ts",
+    "test/egress-policy.test.ts",
+    "test/referee-kernel.test.ts"
+  ]
+}
