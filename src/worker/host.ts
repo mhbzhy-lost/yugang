@@ -188,6 +188,9 @@ export async function executeWorkerTurn(
         ? sanitizeSubagentSummary(runRes.summary, { secrets: deps.extraSecrets })
         : runRes.summary;
 
+    deps.log?.(
+      `${input.jobId} ${runRes.status} steps=${runRes.steps} ms=${runRes.durationMs} tools=${built.tools.length} urls=${verifiedUrls.length}${runRes.error ? ` err=${runRes.error}` : ""}`,
+    );
     return {
       status: runRes.status,
       summary,

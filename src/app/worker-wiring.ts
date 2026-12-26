@@ -21,6 +21,14 @@ export interface UnifiedWorkerModelSlots {
   readonly main?: WorkerCandidateModel;
 }
 
+/** 从 FishModelConfig（providerId/modelId）或 ModelRef（provider/modelId|id）提取 Worker 候选模型。 */
+export function pickWorkerCandidateModel(ref: unknown): WorkerCandidateModel | undefined {
+  const r = ref as { providerId?: string; provider?: string; modelId?: string; id?: string; ref?: { providerId?: string; provider?: string; modelId?: string } } | undefined;
+  const provider = r?.providerId ?? r?.provider ?? r?.ref?.providerId ?? r?.ref?.provider;
+  const id = r?.modelId ?? r?.id ?? r?.ref?.modelId;
+  return provider && id ? { provider, id } : undefined;
+}
+
 /** 全能 Worker 候选链：coding → research → worker → main（去重保序）。 */
 export function resolveUnifiedWorkerCandidates(slots: UnifiedWorkerModelSlots): WorkerCandidateModel[] {
   const ordered = [slots.coding, slots.research, slots.worker, slots.main];

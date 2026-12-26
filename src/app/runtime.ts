@@ -8,7 +8,7 @@ import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLAN
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
-import { createWorkerHostDeps, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
+import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
 import { createQqDownloadFetcher } from "../commands/download-input.ts";
 import { resolveAria2Config } from "../external/aria2.ts";
@@ -267,14 +267,14 @@ const workerHost = createWorkerHostDeps({
   mediaRoot: state.config.mediaRoot,
   resolveCandidates: (chatKey) => {
     const m = state.modelsForChat(chatKey ?? "");
-    const pick = (ref: unknown) => {
-      const r = ref as { provider?: string; modelId?: string; id?: string; ref?: { provider?: string; modelId?: string } } | undefined;
-      const provider = r?.provider ?? r?.ref?.provider;
-      const id = r?.modelId ?? r?.id ?? r?.ref?.modelId;
-      return provider && id ? { provider, id } : undefined;
-    };
-    return resolveUnifiedWorkerCandidates({ coding: pick(m.coding), research: pick(m.research), worker: pick(m.worker), main: pick(m.main) });
+    return resolveUnifiedWorkerCandidates({
+      coding: pickWorkerCandidateModel(m.coding),
+      research: pickWorkerCandidateModel(m.research),
+      worker: pickWorkerCandidateModel(m.worker),
+      main: pickWorkerCandidateModel(m.main),
+    });
   },
+  log: (msg) => console.log(`[鱼缸] worker ${msg}`),
   enqueueOutbox: async (item) => {
     const chatKey = typeof item.chatKey === "string" ? item.chatKey : "";
     if (!chatKey) return;
