@@ -259,7 +259,12 @@ const workerHost = createWorkerHostDeps({
   })(),
   resolveCandidates: () => {
     const m = state.modelsForChat("");
-    const pick = (ref: { provider: string; id: string } | undefined) => (ref ? { provider: ref.provider, id: ref.id } : undefined);
+    const pick = (ref: unknown) => {
+      const r = ref as { provider?: string; modelId?: string; id?: string; ref?: { provider?: string; modelId?: string } } | undefined;
+      const provider = r?.provider ?? r?.ref?.provider;
+      const id = r?.modelId ?? r?.id ?? r?.ref?.modelId;
+      return provider && id ? { provider, id } : undefined;
+    };
     return resolveUnifiedWorkerCandidates({
       coding: pick(m.coding),
       research: pick(m.research),
@@ -267,13 +272,16 @@ const workerHost = createWorkerHostDeps({
       main: pick(m.main),
     });
   },
-  renderMarkdownCard: createMarkdownCardRendererFromEnv(process.env, {
-    screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
-    screenshotsRootOf: (chatKey) => {
-      const root = chatSandboxRoot(state.config.sandboxRoot, chatKey);
-      return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT;
-    },
-  }),
+  renderMarkdownCard: (() => {
+    const r = createMarkdownCardRendererFromEnv(process.env, {
+      screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
+      screenshotsRootOf: (chatKey) => {
+        const root = chatSandboxRoot(state.config.sandboxRoot, chatKey);
+        return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT;
+      },
+    });
+    return r ? async (md: string, chatKey?: string) => (await r({ markdown: md }, chatKey ?? ""))?.mediaRef : undefined;
+  })(),
   onUsage: (entry) => recordSubagentUsage("", entry, "worker"),
 });
 

@@ -155,7 +155,7 @@ async function runPersonaOrNewCommand(
   }
   const persona = matched.persona;
   await fish.harness.commit(async (tx) => {
-    const doc = await tx.doc(ChatsDoc);
+    const doc = (await tx.doc(ChatsDoc as never)) as { personas?: Record<string, string> };
     doc.personas ??= {};
     doc.personas[msg.chatKey] = persona;
   }, deps.ctx);

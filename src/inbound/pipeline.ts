@@ -146,8 +146,7 @@ export interface InboundPipelineDeps {
   onPersonaSwitched?: (chatKey: string, persona: string) => Promise<void>;
   /** 可选：私聊 `/new` 重置会话后联动销毁该会话绑定的宿主工作区（主鱼会话沙盒 `conv:<id>`）。 */
   onConversationReset?: (convId: ConversationId) => Promise<void> | void;
-  /** `/eh` 闸前直通命令：白名单群 / 热开关 / 模型链 / 运行器 / 熔断器 / 用量回调。 */
-  ehGroups?: ReadonlySet<string>;
+  ehGroups?: ReadonlySet<string>; /** 统一全能一次性 Worker 宿主依赖（`/do` 入口）。 */ workerHost?: import("../worker/types.ts").WorkerHostDeps;
   /** 非主人可用 `/avscan` 的 QQ 群号白名单（宿主注入 `.env GROUPS`，与 screenshotGroups 同口径）；缺省空集 = 任意 QQ 群（私聊非主人一律不放行）。 */
   avscanGroups?: ReadonlySet<string>;
   browserEnabled?: () => boolean;
@@ -233,7 +232,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     groupNameOf,
     onPersonaSwitched,
     onConversationReset,
-    ehGroups,
+    ehGroups, workerHost,
     avscanGroups,
     browserEnabled,
     ehChainOf,
@@ -470,7 +469,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         if (key) privateBacklog.clearChat(key);
         await onConversationReset?.(convId);
       },
-      ...(ehGroups ? { ehGroups } : {}),
+      ...(ehGroups ? { ehGroups } : {}), ...(workerHost ? { workerHost } : {}),
       // `/avscan` 截图搜番机械命令：非主人白名单 = .env GROUPS（与 /截图 同口径透传）
       ...(avscanGroups ? { avscanGroups } : {}),
       ...(browserEnabled ? { browserEnabled } : {}),
