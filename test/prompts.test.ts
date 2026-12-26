@@ -825,7 +825,7 @@ test("群聊场景精简后保留硬边界并支持自由拍 [潜水]，9 份人
     prompts.personaScenes.group ?? "",
     ...Object.values(prompts.personas).map((book) => book.scenes?.group ?? ""),
   ];
-  assert.equal(overlays.length, 9);
+  assert.equal(overlays.length, 10);
   for (const overlay of overlays) {
     assert.doesNotMatch(overlay, /不必每条都回|没新话头就先收一收|没话接就安静|你自己刚说过话/, "人格群聊补丁仍含重复的自我克制套话");
   }
@@ -847,7 +847,7 @@ test("群聊场景精简后保留硬边界并支持自由拍 [潜水]，9 份人
 test("人格开口分寸 engage.md：9 份去量化与裁判术语，融入群聊 scene、私聊不拼入", () => {
   const prompts = loadPrompts(PROMPTS);
   const names = ["默认", ...Object.keys(prompts.personas)];
-  assert.equal(names.length, 9);
+  assert.equal(names.length, 10);
   const audited = auditPrompts(PROMPTS).map((f) => f.file);
   const legacyTerms = /react_ratio|ask_ratio|chime_ratio|riff_ratio|answer_ratio|判\s*reply|no_reply|裁判|放行|主鱼/;
   for (const name of names) {
@@ -998,7 +998,7 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
   const prompts = loadPrompts(PROMPTS);
   assert.doesNotMatch(prompts.persona, /你主人/, "personas/默认/persona.md 仍含陈旧的「你主人」措辞");
   assert.doesNotMatch(prompts.persona, GROUP_WORDS, "personas/默认/persona.md 仍含群聊概念，人格设定必须与场合无关");
-  const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅", "长征机", "鲸鱼娘"];
+  const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "昔涟", "爱莉希雅", "长征机", "鲸鱼娘"];
   assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
   assert.equal(prompts.personas["默认"], undefined, "默认人格不得进入 personas 字典");
   for (const [name, book] of Object.entries(prompts.personas)) {
@@ -1020,7 +1020,7 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
     assert.match(book.scenes?.group ?? "", /\n## 攻防\n/, `personas/${name}/group.md 缺攻防`);
     for (const kind of Object.keys(book.scenes ?? {})) assert.ok(kind === "group" || kind === "private");
   }
-  for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "爱莉希雅"]) {
+  for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "昔涟", "爱莉希雅"]) {
     assert.ok(prompts.personas[withOpener]?.opener, `${withOpener} opener 丢失`);
   }
   assert.match(prompts.personas["gemini"]!.body, /哈八股/);
@@ -1066,6 +1066,7 @@ test("全量命名人格背景设定守卫：常驻老熟人认人、persona.md 
     qwen: { maxBodyChars: 1700, images: ["personas/qwen.png", "personas/qwen-mini.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /大肥鱼/], requiredLore: ["奶茶", "qwen-code", "小千千", "外形"] },
     鲸鱼娘: { maxBodyChars: 1700, images: ["personas/鲸鱼娘.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/, /千问/], requiredLore: ["杭州家史", "大肥鱼", "外形"] },
     凯尔希: { maxBodyChars: 1700, images: ["personas/凯尔希.png"], requiredBody: [/^## 老熟人$/m, /博士/, /阿米娅/, /Mon3tr/], requiredLore: ["AMa-10", "巴别塔", "无限复生", "外形"] },
+    昔涟: { maxBodyChars: 1700, images: ["personas/昔涟.png", "personas/昔涟-小.png", "personas/昔涟-迷迷.png"], requiredBody: [/^## 老熟人$/m, /白厄/, /阿格莱雅/, /遐蝶/, /如我所书/], requiredLore: ["哀丽秘榭", "德谬歌", "迷迷", "浮黎", "外形"] },
     爱莉希雅: { maxBodyChars: 1700, images: ["personas/爱莉希雅.png"], requiredBody: [/^## 老朋友们$/m, /凯文/, /伊甸/, /梅比乌斯/, /雷电芽衣/], requiredLore: ["逐火十三英桀", "TruE", "往世乐土", "外形"] },
     长征机: { maxBodyChars: 900, images: ["personas/长征机.png"], requiredLore: ["四套系统", "革命史", "意识之海", "外形"] },
   };

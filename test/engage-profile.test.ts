@@ -130,10 +130,10 @@ test("parsePersonaExamples 与 pickVoiceExamples：二维原声矩阵强校验�
   assert.throws(() => parsePersonaExamples("## tiny · react\n- 这句六个字啦", label), /personas\/试作\/examples\.md/);
 });
 
-test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontmatter、personaSignatureTokensOf 逐个可取且回退默认", () => {
+test("10 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontmatter、personaSignatureTokensOf 逐个可取且回退默认", () => {
   const prompts = loadPrompts(PROMPTS);
   const names = ["默认", ...Object.keys(prompts.personas)];
-  assert.equal(names.length, 9);
+  assert.equal(names.length, 10);
   for (const name of names) {
     const engage = personaEngageOf(prompts, name);
     assert.equal(engage.startsWith("---"), false, `${name}：frontmatter 绝不进正文`);
@@ -142,9 +142,10 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
   }
   const expectedTokens: Record<string, string[]> = {
     鲸鱼娘: ["哼", "本鱼"],
-    爱莉希雅: ["♪", "～", "哎呀", "嗯哼", "好啦"],
+    爱莉希雅: ["♪", "～", "哎呀", "哦", "对不对", "不是吗", "嗯哼", "好啦"],
     grok: ["卧槽", "妈的", "草", "老娘"],
     凯尔希: [],
+    昔涟: ["♪", "人家", "伙伴", "嘻", "锵锵", "呀"],
     长征机: ["征酱"],
     qwen: ["本小姐", "小千千", "呀", "哟"],
     claude: [],
@@ -163,7 +164,8 @@ test("9 份真实 engage.md：全部合法、personaEngageOf 正文不含 frontm
     grok: ["就这？", "真假的", "离谱", "草", "卧槽"],
     qwen: ["倒也是", "慢着", "后来呢？", "行吧", "哟"],
     凯尔希: ["知道了", "去睡", "办完了", "没必要", "不成立"],
-    爱莉希雅: ["真的呀？", "好巧哦♪", "哎呀", "嗯哼", "好啦"],
+    昔涟: ["嘻", "锵锵！", "催更！", "记下了", "真巧", "好呀"],
+    爱莉希雅: ["对不对？", "夸夸你哦", "真的呀？", "哎呀", "嗯哼", "好啦"],
     长征机: ["确实", "懂了", "行吧", "涉密", "原来如此"],
     鲸鱼娘: ["哼", "才不是", "勉强", "算你识相", "懂了"],
   };

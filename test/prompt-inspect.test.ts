@@ -158,7 +158,7 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
 test("人格开口分寸 engage.md 融入群聊 system prompt、私聊不注入：群聊 / 私聊 × 全部人格逐一核验", async () => {
   const prompts = loadPrompts(PROMPT_ROOT);
   const names = ["默认", ...Object.keys(prompts.personas)];
-  assert.equal(names.length, 9);
+  assert.equal(names.length, 10);
   const matrix = await Promise.all(names.flatMap((persona) => (["group", "private"] as const).map(async (kind) => {
     const report = await inspectInitialSessionPrompt({ kind, persona, includeRemind: false });
     return { persona, kind, report };
