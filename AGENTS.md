@@ -13,6 +13,7 @@ Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路
 | `docs/decisions/2026-11-03-engagement-next-water.md` | 自由水群事件分片、去重与沉默边界决策 |
 | `docs/decisions/2026-11-04-model-input-templates.md` | 模型输入消息行标签、图片/合集/换页模板权威合同 |
 | `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md` | 人格 4 轴 × 模型 3 参数风格闭环与 `<system-reminder>` 围栏外指令分频决策 |
+| `docs/decisions/2026-12-26-unified-worker-and-tool-slimming.md` | 主鱼 8 工具瘦身、全一次性全能二级 Worker 与命令面精简决策 |
 | `.agents/skills/ops/SKILL.md` | 线上 macmini 容器部署、协议端、额度、TTS 与排障 |
 | `.agents/skills/offline-replay/SKILL.md` | 线上对等离线回放（`npm run replay` / `npm run style:replay`） |
 | `.agents/skills/evolve-referee/SKILL.md` | 确定性裁判底盘（`spec/architecture.json`、保护区演进与棘轮下调） |
@@ -21,7 +22,7 @@ Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路
 
 - **`src/index.ts` 只做注册**：仅保留 `app.use(...)` / `app.onFlush(...)` / `app.onStart/onStop(...)` 与启动调用，业务放 `src/app/runtime.ts`（`test/index-registration.test.ts` 守卫）。
 - **`src/harness.ts` 只做装配**：仅保留 `.install(...)` 链式调用，新能力放 `src/fish/`（`test/harness-assembly.test.ts` 守卫）。
-- **机械 `/` 指令统一放 `src/commands/`**：`src/commands/index.ts` 是唯一路由器，拦截顺序即权限闸（`/draw` → `/截图` → `/eh` → `/avscan` → `/coding` → 非主人静默 → 主人命令），严禁调换。`/coding` 命中放行后必须在首个 `await`（`conversationFor`）前**同步依次**执行 `scrubRecentMessage` 与原子 `tryAcquireCodingLock(chatKey)`（`finally` 释放，与主鱼 `dispatch_coding` 共用同一份 `CodingHostDeps` 单飞锁），所有回执经 `fish.enqueue` 出站、绝不传 `recordTranscript: true`。
+- **机械 `/` 指令统一放 `src/commands/`**：`src/commands/index.ts` 是唯一路由器，拦截顺序即权限闸（`/draw` → `/截图` → `/eh` → `/avscan` → `/do` → `/help` → `/chat-draw` → 好友私聊自控 → 非主人静默 → 主人命令含 `/download`），严禁调换。`/do` 命中放行后必须在首个 `await` 前**同步依次**执行 `scrubRecentMessage` 与原子 `tryAcquireWorkerLock(chatKey)`（`finally` 释放，与主鱼 `dispatch` 共用同一份 `WorkerHostDeps.inFlightLocks` 单飞锁），撞锁经 outbox 回忙回执绝不返回 `null`，所有回执经 `fish.enqueue` 出站、绝不传 `recordTranscript: true`。
 - **分群隔离**：一群一 Conversation、一群一持久化沙盒目录 `./var/sandbox/<chatDir>/`（`src/channel/chat-sandbox.ts`），禁止跨群共享会话或工作目录。
 
 ## 2. Prompt 与工具包契约
@@ -29,9 +30,9 @@ Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路
 - **模型可见文案只有三个来源**：`prompt/`（纯 Markdown，禁混 `.json`）、`agents/<name>/`（独立子 Agent 提示词与工具 Schema，含 `agents/draw-model-guides.md`）、`src/tools/<name>/TOOL.md`。禁止在 `src/` 内嵌人格、协议或工具说明；`{{var}}` 严格替换，缺变量抛错。
 - **system prompt 四层拼接**：`runtime`（协议）→ `persona`（`personas/<名>/persona.md` + 并入的 `lore.md`）→ `scene`（`scenes/<group|private>.md` + 可选人格补丁，群聊额外拼入 `engage.md` 正文，私聊绝不拼）→ `conduct`（仅群聊置于末尾，`standard` / `uncensored` 互斥）。各层不得写层间优先级表述或互相转指。
 - **围栏外宿主指令分频**（详见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`）：围栏内消息行与纯参考数据（`[图片#N 压缩图]` / `[热梗参考]` / `[记忆参考]` / `[手头备选表情包]`）保留 `[...]`；围栏外普通轮控制指令统一经 `src/qq/round-input.ts` 的 `finalizeRoundText` 打包为 `<system-reminder kind="round" [id]>`，动态风格尾注经 `hostStyleTailLines` 独立置绝对末尾 `<system-reminder kind="style" [id]>`；`zero_egress_nudge*` 由代码经 `wrapSystemReminder` 包壳。
-- **工具包四件套与双向校验**：`src/tools/<name>/` 含 `TOOL.md` / `schema.json` / `tool.ts`（+ 可选 `messages.json`），须在 `src/tools/loader.ts` 登记（`test/tools.test.ts` 守卫）。主鱼工具面全静态 eager，按会话隔离（群聊剔除 `config`、私聊剔除 `remind` / `dispatch_research` / `screenshot_messages`）；唯一动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
-- **窄接口禁令与三大隔离 sidecar**：宿主/主鱼进程严禁引入 shell、脚本解释器、通用仓库写工具或 MCP server。唯一豁免：`compose.yaml` 的无网 `sandbox`（Landlock 锁死当前 `<chatDir>/`）、有网 `browser`（双层 SSRF 守卫代理 + 单 profile `default/`）、无网 `renderer`（`/render/qq-messages` 与 `/render/markdown`，fail-closed Bearer 鉴权）。五件套 `read` / `write` / `edit` / `grep` / `bash` 已下沉为子代理内部包，沙盒活一律派 `dispatch_coding`。
-- **`/coding` 直通运行器**：`src/commands/coding.ts` + `src/coding/`（与 `dispatch_coding` 共享 `CodingSessionStore` 与单飞锁，`epoch` 隔离历史）；不设 `/coding stop`，回答经独立出站通道发 Markdown 卡片或纯文本。
+- **工具包四件套与双向校验**：`src/tools/<name>/` 含 `TOOL.md` / `schema.json` / `tool.ts`（+ 可选 `messages.json`），须在 `src/tools/loader.ts` 登记（`test/tools.test.ts` 守卫）。主鱼工具面全静态 eager（群聊 8 工具 / 主人私聊 9 工具含 `config` / 好友私聊 `dispatch` 锁死本地 `/chat-draw` 快通道），`remind` / `screenshot_messages` / `recall_messages` 已下沉至 `SUBAGENT_INTERNAL_TOOL_PACKAGES`（共 22 内部包）；唯一动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
+- **窄接口禁令与三大隔离 sidecar**：宿主/主鱼进程严禁引入 shell、脚本解释器、通用仓库写工具或 MCP server。唯一豁免：`compose.yaml` 的无网 `sandbox`（Landlock 锁死当前 `<chatDir>/`）、有网 `browser`（双层 SSRF 守卫代理 + 单 profile `default/`）、无网 `renderer`（`/render/qq-messages` 与 `/render/markdown`，fail-closed Bearer 鉴权）。五件套 `read` / `write` / `edit` / `grep` / `bash` 已下沉为子代理内部包，后台重活与组合操作一律经主鱼唯一 `dispatch` 或人类 `/do` 派给全能一次性二级 Worker。
+- **全能一次性二级 Worker 与 `/do` 直通入口**：`src/worker/` + `src/commands/worker.ts` + `src/app/worker-wiring*.ts`（全一次性无多轮历史，靠引用消息与 `<chatDir>/` 沙盒文件接续；复用 `TOOL.md` 两层结构与 3 份领域 SOP 经 `read_guide` 按需读取，`/do` 回答经独立出站通道发 Markdown 卡片或纯文本）。
 
 ## 3. 出口与安全红线
 
@@ -63,7 +64,7 @@ Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路
 - **本地画图**：一模型一管线，底模差异写进 `agents/draw-model-guides.md`（不写进 `src/`）；去噪与采样约束由 `test/draw-*.test.ts` 守卫。
 - **角色 LoRA**：1 皮肤 = 1 条目，真源在 `src/tools/characters.ts`。
 - **表情包与 QQ 表情**：表情词表 `prompt/meme-tags.md` 不进 system prompt；QQ 贴表情真源在 `src/screenshot/faces.ts`（中文名/别名/官方编号/Unicode → 标准 id + 真实 label）。
-- **QQ 截图与语音**：未配 `RENDERER_URL` / `RENDERER_TOKEN` 时 `screenshot_messages` 不注册、`/coding` 降级纯文本；语音音色与凭据严格 fail-closed 隔离。
+- **QQ 截图与语音**：未配 `RENDERER_URL` / `RENDERER_TOKEN` 时 Worker 禁用 `screenshot_messages`、`/do` 降级纯文本；语音音色与凭据严格 fail-closed 隔离。
 
 ## 7. 常用命令
 

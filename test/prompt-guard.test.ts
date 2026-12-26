@@ -697,7 +697,7 @@ test("媒体条件提示文案逐字一致：视频提示先调 video（不误�
   const external = messages["round_external_link_hint"]!;
   assert.ok(external.startsWith("外链："));
   assert.ok(external.includes("video 不直接支持"));
-  assert.ok(external.includes("dispatch_research"));
+  assert.ok(external.includes("dispatch"));
   assert.ok(external.includes("绝不凭标题硬圆"));
   assert.ok(!external.includes("绝不用 sandbox/browser"), "不得与用户意图相反地禁止 sandbox/browser");
   assert.ok(!external.includes("绝不用 look / video"));
