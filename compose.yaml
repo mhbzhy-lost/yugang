@@ -289,6 +289,8 @@ services:
       XDG_CACHE_HOME: /tmp
       XDG_CONFIG_HOME: /tmp
       ARIA2_RPC_SECRET: ${ARIA2_RPC_SECRET:-}
+      # 规则模式上游代理（HTTP/HTTPS 直链与 HTTP(S) Tracker 走宿主机代理；填 none/direct 可关闭直连）。
+      ARIA2_PROXY: ${ARIA2_PROXY:-http://host.docker.internal:7897}
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=501,gid=501,mode=0700
     volumes:

@@ -70,6 +70,25 @@ describe("docker/aria2-entrypoint.mjs", () => {
     const match = withoutSecret.confText.match(/^rpc-secret=(.+)$/m);
     assert.ok(match && match[1].length >= 16, "must generate strong ephemeral rpc-secret");
   });
+
+  it("writes all-proxy and no-proxy when ARIA2_PROXY is a valid http(s) URL, and ignores none/direct/invalid values", async () => {
+    // @ts-expect-error -- pure .mjs container entrypoint has no .d.ts
+    const mod = await import("../docker/aria2-entrypoint.mjs");
+    const withProxy = mod.buildAria2Conf(
+      { ARIA2_RPC_SECRET: "s", ARIA2_PROXY: "http://host.docker.internal:7897" },
+      { sessionExists: false },
+    );
+    assert.equal(withProxy.proxy, "http://host.docker.internal:7897");
+    assert.match(withProxy.confText, /^all-proxy=http:\/\/host\.docker\.internal:7897$/m);
+    assert.match(withProxy.confText, /^no-proxy=.*host\.docker\.internal/m);
+
+    for (const bad of ["", "none", "direct", "socks5://127.0.0.1:1080", "http://bad\nseed-time=999"]) {
+      const res = mod.buildAria2Conf({ ARIA2_RPC_SECRET: "s", ARIA2_PROXY: bad }, { sessionExists: false });
+      assert.equal(res.proxy, undefined);
+      assert.doesNotMatch(res.confText, /^all-proxy=/m);
+      assert.doesNotMatch(res.confText, /^seed-time=999$/m);
+    }
+  });
 });
 
 describe("compose.yaml aria2 sidecar invariants", () => {
@@ -103,6 +122,7 @@ describe("compose.yaml aria2 sidecar invariants", () => {
     assert.match(aria2Block, /XDG_CACHE_HOME:\s*\/tmp/);
     assert.match(aria2Block, /XDG_CONFIG_HOME:\s*\/tmp/);
     assert.match(aria2Block, /TZ:\s*Asia\/Shanghai/);
+    assert.match(aria2Block, /ARIA2_PROXY:\s*\$\{ARIA2_PROXY:-http:\/\/host\.docker\.internal:7897\}/);
     assert.match(aria2Block, /healthcheck:/);
     assert.match(aria2Block, /pgrep.*aria2c/);
 

@@ -12,12 +12,29 @@ import { pathToFileURL } from "node:url";
 const CONF_PATH = "/tmp/aria2.conf";
 const SESSION_PATH = "/config/aria2.session";
 const DHT_PATH = "/config/dht.dat";
+const ARIA2_NO_PROXY =
+  "localhost,127.0.0.1,::1,fish,aria2,sandbox,browser,renderer,sixty,dailyhot,cliproxyapi,host.docker.internal";
+
+function parseAria2Proxy(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /^(?:none|direct)$/i.test(trimmed)) return undefined;
+  if (/[\r\n\s]/.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) return undefined;
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
 
 export function buildAria2Conf(env = process.env, opts = {}) {
   const rawSecret = typeof env.ARIA2_RPC_SECRET === "string" ? env.ARIA2_RPC_SECRET.trim() : "";
   const secretConfigured = rawSecret.length > 0;
   const secret = secretConfigured ? rawSecret : randomBytes(24).toString("hex");
   const sessionExists = opts.sessionExists ?? existsSync(SESSION_PATH);
+  const proxy = parseAria2Proxy(env.ARIA2_PROXY);
 
   const lines = [
     "dir=/downloads",
@@ -25,6 +42,7 @@ export function buildAria2Conf(env = process.env, opts = {}) {
     `rpc-listen-all=${secretConfigured ? "true" : "false"}`,
     "rpc-listen-port=6800",
     `rpc-secret=${secret}`,
+    ...(proxy ? [`all-proxy=${proxy}`, `no-proxy=${ARIA2_NO_PROXY}`] : []),
     "continue=true",
     "auto-file-renaming=true",
     "max-connection-per-server=8",
@@ -44,7 +62,7 @@ export function buildAria2Conf(env = process.env, opts = {}) {
     "bt-save-metadata=false",
   ];
 
-  return { confText: `${lines.join("\n")}\n`, secretConfigured };
+  return { confText: `${lines.join("\n")}\n`, secretConfigured, proxy };
 }
 
 function main() {
