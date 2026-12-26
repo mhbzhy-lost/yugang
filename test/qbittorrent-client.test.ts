@@ -55,7 +55,7 @@ test("createQBittorrentClient: 自动登录、403 重登、磁力去重与提交
       }
       return new Response(loginCalls === 1 ? "Ok." : null, {
         status: loginCalls === 1 ? 200 : 204,
-        headers: { "set-cookie": `SID=sid-${loginCalls}; HttpOnly; Path=/` },
+        headers: { "set-cookie": loginCalls === 1 ? `SID=sid-${loginCalls}; HttpOnly; Path=/` : `QBT_SID_8080=sid-${loginCalls}; HttpOnly; Path=/` },
       });
     }
 

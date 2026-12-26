@@ -164,8 +164,8 @@ function extractSidCookie(res: Response): string | undefined {
         return single ? [single] : [];
       })();
   for (const c of cookies) {
-    const m = /(?:^|;\s*)SID=([^;\s]+)/i.exec(c);
-    if (m?.[1]) return `SID=${m[1]}`;
+    const m = /(?:^|;\s*)((?:QBT_)?SID(?:_\d+)?=[^;\s]+)/i.exec(c);
+    if (m?.[1]) return m[1];
   }
   return undefined;
 }
