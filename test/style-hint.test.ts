@@ -8,6 +8,9 @@ import {
   MEME_DRY_MIN_TEXTS,
   STYLE_HINT_WINDOW_MS,
   WATCHED_VOICE_HINT_PROBABILITY,
+  SYSTEM_REMINDER_OPEN,
+  SYSTEM_REMINDER_CLOSE,
+  wrapSystemReminder,
   appendHostTailLine,
   buildExpressionHintLines,
   computeEffectiveStreakLimit,
@@ -845,7 +848,7 @@ test("appendHostTailLine：合并单段无空行、自动补 header、空行/空
   );
   assert.equal(appendHostTailLine("[群聊提示]\n原有", "   \n  ", "[群聊提示]"), "[群聊提示]\n原有");
   assert.equal(appendHostTailLine(undefined, undefined, "[群聊提示]"), undefined);
-  assert.equal(appendHostTailLine("原有", "补充", ""), "原有");
+  assert.throws(() => appendHostTailLine("原有", "补充", ""), /header/);
 });
 
 test("detectRhythmHints 与 renderRhythmHints：招牌词按拍抑制、仅禁重复词、遵守 signatureRatio 与短句互斥", () => {
@@ -976,15 +979,15 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   // renderRhythmHints：style_hint_tiny 按人格 tinyTokens 渲染例词；空数组降级 style_hint_tiny_plain
   assert.equal(
     renderRhythmHints([{ code: "style_hint_tiny" }], realMessages, { tinyTokens: ["知道了", "去睡"] })[0],
-    "本拍必须极短：若发言仅限 1–5 字（如「知道了」「去睡」），禁止造句。",
+    "本拍极短回复：若发言只回 1–5 字，例如 「知道了」「去睡」，直接接词不造句。",
   );
   assert.equal(
     renderRhythmHints([{ code: "style_hint_tiny" }], realMessages, { tinyTokens: [] })[0],
-    "本拍必须极短：若发言仅限 1–5 字，禁止造句。",
+    "本拍极短回复：若发言只回 1–5 字，直接接词不造句。",
   );
   assert.equal(
     renderRhythmHints([{ code: "style_hint_tiny" }], realMessages)[0],
-    "本拍必须极短：若发言仅限 1–5 字，禁止造句。",
+    "本拍极短回复：若发言只回 1–5 字，直接接词不造句。",
   );
   // 拆条反向刹车：连续 ≥2 拍都拆发 ≥2 条气泡时直接产出 style_hint_single 并阻断 burst（tiny/short 仍优先于 single）
   const twoBurstBeats = [
@@ -1041,7 +1044,7 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   );
   assert.equal(
     renderRhythmHints([{ code: "style_hint_single" }], realMessages)[0],
-    "同一话题（同一项 replies 的 messages）只发 1 条完整气泡，禁止把同一句话拆成多条。",
+    "本拍单气泡发送：同一话题在 replies 的 messages 里只发 1 条完整的话，不拆条。",
   );
 
   // 招牌词归零轻拉回：signatureRatio >= 0.15 且连续 4 拍零命中触发 style_hint_signature_dry 并带 tokens
@@ -1090,7 +1093,7 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   );
   assert.equal(
     renderRhythmHints([{ code: "style_hint_signature_dry", tokens: ["喵", "～"] }], realMessages)[0],
-    "最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻（如 喵、～）。",
+    "最近几拍口吻偏平，本拍自然带回你的标志口吻，例如 「喵」、「～」。",
   );
 
   // 连说软刹 renderStreakBrakeHint：默认 limit=3（<3 返回 undefined，>=3 渲染 count）
@@ -1099,7 +1102,7 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   assert.equal(renderStreakBrakeHint(2, realMessages), undefined);
   assert.equal(
     renderStreakBrakeHint(3, realMessages),
-    "你已连续插话 3 拍，本拍除非有人直接叫你或紧接你刚才的话茬，优先输出 [潜水] 留白。",
+    "你已连续插话 3 拍，本拍优先输出 [潜水] 留白，除非有人直接叫你或紧接你刚才的话茬。",
   );
   assert.equal(computeEffectiveStreakLimit(3, 0), 3);
   assert.equal(computeEffectiveStreakLimit(1, -3), 1);
@@ -1112,11 +1115,13 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   assert.match(roundsSrc, /!burst\.mustAnswer[\s\S]{0,120}renderStreakBrakeHint\(/, "flushBurst 必须仅在 !burst.mustAnswer 时注入连说刹车");
   // F-b16ebc9d0aff：命中连说软刹的那一拍不得再并发追加表情/语音轻推（否则同段同时要求 [潜水] 与配 say_meme），也不空耗 recordMemeDryHint
   assert.equal(
-    (roundsSrc.match(/streakBraked \? hostStyleTail : appendExpressionHints\(/g) ?? []).length,
+    (roundsSrc.match(/streakBraked \? hostStyleLines : appendExpressionHints\(/g) ?? []).length,
     2,
     "flushBurst 与 submitShardRound 两处 appendExpressionHints 必须受 streakBraked 短路",
   );
   assert.equal((roundsSrc.match(/streakBraked = streakLine !== undefined;/g) ?? []).length, 2, "两处均记录 streakBraked");
+  assert.match(roundsSrc, /skipLengthHints:\s*burst\.mustAnswer/, "flushBurst 必须对 @ 必答轮传 skipLengthHints: burst.mustAnswer");
+  assert.match(roundsSrc, /hostStyleTailLines/, "flushBurst / submitShardRound 必须经 hostStyleTailLines 透传动态尾注");
 
   // 互斥与共存：tiny 触发时绝不同时禁招牌词；short 不再屏蔽招牌词抑制；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
   const twoSigLong = [entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)];
@@ -1389,18 +1394,18 @@ test("detectRhythmHints：主动池跨拍冷却（抽签前过滤不饿死）、
   );
 });
 
-test("isMultiTopicShard: 豁免单人拍与同拍接龙，命中多发言人>=3条/跨>=60s/多拍外引用", () => {
+test("isMultiTopicShard: 收紧阈值（>=2 拍外引用 / >=3 人且 >=4 条 / >=2 人且 >=3 条且跨 >=120s）", () => {
   // 单人连发 4 条（含 number/string userId 混用）→ false
   assert.equal(
     isMultiTopicShard([
       { messageId: 1, userId: 10001, at: 1_000 },
       { messageId: 2, userId: "10001", at: 2_000 },
       { messageId: 3, userId: " 10001 ", at: 3_000 },
-      { messageId: 4, userId: 10001, at: 90_000 },
+      { messageId: 4, userId: "10001", at: 150_000 },
     ]),
     false,
   );
-  // 2 人各发 1 条且间隔 < 60s、无 >=2 拍外引用 → false
+  // 2 人各发 1 条且间隔 < 120s、无 >=2 拍外引用 → false
   assert.equal(
     isMultiTopicShard([
       { messageId: 1, userId: "10001", at: 1_000 },
@@ -1416,20 +1421,47 @@ test("isMultiTopicShard: 豁免单人拍与同拍接龙，命中多发言人>=3�
     ]),
     false,
   );
-  // 2 人发 >=3 条 → true
+  // 2 人发 3 条且 < 120s、无 >=2 拍外引用 → false
   assert.equal(
     isMultiTopicShard([
       { messageId: 1, userId: "10001", at: 1_000 },
       { messageId: 2, userId: "10002", at: 2_000 },
       { messageId: 3, userId: "10001", at: 3_000 },
     ]),
-    true,
+    false,
   );
-  // 2 人各发 1 条但间隔 >= 60s → true
+  // 2 人各发 1 条跨 150s（items.length < 3）→ false
   assert.equal(
     isMultiTopicShard([
       { messageId: 1, userId: "10001", at: 1_000 },
-      { messageId: 2, userId: "10002", at: 61_000 },
+      { messageId: 2, userId: "10002", at: 151_000 },
+    ]),
+    false,
+  );
+  // 2 人 3 条且跨 >= 120s → true
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: "10001", at: 1_000 },
+      { messageId: 2, userId: "10002", at: 2_000 },
+      { messageId: 3, userId: "10001", at: 122_000 },
+    ]),
+    true,
+  );
+  // 3 人各 1 条 → false；3 人 4 条 → true
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: "10001", at: 1_000 },
+      { messageId: 2, userId: "10002", at: 2_000 },
+      { messageId: 3, userId: "10003", at: 3_000 },
+    ]),
+    false,
+  );
+  assert.equal(
+    isMultiTopicShard([
+      { messageId: 1, userId: "10001", at: 1_000 },
+      { messageId: 2, userId: "10002", at: 2_000 },
+      { messageId: 3, userId: "10003", at: 3_000 },
+      { messageId: 4, userId: "10001", at: 4_000 },
     ]),
     true,
   );
@@ -1441,6 +1473,58 @@ test("isMultiTopicShard: 豁免单人拍与同拍接龙，命中多发言人>=3�
     ]),
     true,
   );
+});
+
+test("wrapSystemReminder / appendHostTailLine 空头抛错 / skipLengthHints / 反训练坑文案守卫", () => {
+  assert.equal(SYSTEM_REMINDER_OPEN, "<system-reminder>");
+  assert.equal(SYSTEM_REMINDER_CLOSE, "</system-reminder>");
+  assert.equal(
+    wrapSystemReminder(["行1", "", "  行2  "], { kind: "style", id: "a1b2" }),
+    '<system-reminder kind="style" id="a1b2">\n行1\n行2\n</system-reminder>',
+  );
+  assert.equal(wrapSystemReminder(["", "   "], { kind: "style" }), "");
+  assert.equal(wrapSystemReminder("单行"), "<system-reminder>\n单行\n</system-reminder>");
+
+  assert.throws(() => appendHostTailLine(undefined, "内容", ""), /header/);
+  const normalized = appendHostTailLine("<system-reminder>\n旧行", "新行", "<system-reminder>", "</system-reminder>");
+  assert.equal(normalized, "<system-reminder>\n旧行\n新行\n</system-reminder>");
+  assert.equal((normalized?.match(/<system-reminder>/g) ?? []).length, 1);
+
+  const longText = "我刚刚看了一下这段代码感觉整体思路还挺清晰的不过细节还能再压短";
+  const fourLong = [240_000, 180_000, 120_000, 60_000].map((at) => entry(longText, at));
+  assert.deepEqual(
+    detectRhythmHints(fourLong, NOW, { rng: () => 0, skipLengthHints: true, targets: { tinyRatio: 0.07, shortRatio: 0.25 } }),
+    [],
+    "skipLengthHints=true 时跳过 style_hint_tiny 与 style_hint_short",
+  );
+  assert.deepEqual(
+    detectRhythmHints(fourLong, NOW, { rng: () => 0, skipLengthHints: true }),
+    [{ code: "style_hint_burst" }],
+    "skipLengthHints=true 时不影响 style_hint_burst",
+  );
+  assert.deepEqual(
+    detectRhythmHints([entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)], NOW, {
+      allowSignatureTokens: ["喵"],
+      rng: () => 0,
+      skipLengthHints: true,
+      targets: { tinyRatio: 0.07, shortRatio: 0.25 },
+    }),
+    [{ code: "style_hint_signature", tokens: ["喵"] }],
+    "skipLengthHints=true 时仍保留招牌词检查",
+  );
+
+  const realMessages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
+  assert.equal(realMessages["engage_policy_header"], undefined, "engage_policy_header 应已删除");
+  for (const key of Object.keys(realMessages)) {
+    if (key.startsWith("style_hint_") || key.startsWith("engage_policy_")) {
+      const val = realMessages[key] ?? "";
+      assert.doesNotMatch(val, /[（）()]/, `${key} 不得含中英文圆括号：${val}`);
+    }
+  }
+  assert.ok(!realMessages["style_hint_dash"]?.includes("句号"), "style_hint_dash 不应提及句号");
+  assert.ok(realMessages["style_hint_short"]?.includes("10 字以内"), "style_hint_short 应明确 10 字以内");
+  assert.ok(realMessages["style_hint_energy_dry"]?.includes("感叹") && realMessages["style_hint_energy_dry"]?.includes("笑声"));
+  assert.match(renderRhythmHints([{ code: "style_hint_signature", tokens: ["喵", "～"] }], realMessages)[0] ?? "", /「喵」、「～」/);
 });
 
 test("groupIntoBeats / latestBurstOf: 相邻两条均有不同 beatId 时即使间隔<=15s也不得折成单拍", () => {

@@ -28,7 +28,6 @@ import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
 import {
-  appendHostTailLine,
   buildExpressionHintLines,
   computeEffectiveStreakLimit,
   detectRhythmHints,
@@ -41,6 +40,7 @@ import {
   renderStreakBrakeHint,
   renderStyleHint,
   shouldHintMasterVoice,
+  wrapSystemReminder,
   type StyleRhythmCooldownRecord,
   type StyleRhythmHintCode,
 } from "../egress/style-hint.ts";
@@ -126,28 +126,28 @@ import {
 } from "./state.ts";
 
 /**
- * 在 [群聊旁听状态] 尾段按需追加「特别关注有音色语音提示」与「表情冷场轻推」（单段无空行，换页自动剥离）；
- * 群聊的 [主人] 语音提醒走同一段（与特别关注语音提示同拍互斥），私聊则按概率在尾部单独追加 `[语音提示]` 段。
+ * 收集当轮表达式轻推与语音提醒行（群聊返回待包入 `<system-reminder kind="style">` 的干净文本行；
+ * 私聊则按概率返回 `[privateHint]`，未知 / 非法 chatKey fail-closed 原样返回）。
  */
 function appendExpressionHints(
   chatKey: string,
   convId: string,
   hasWatchedSpeaker: boolean,
   hasMasterSpeaker: boolean,
-  existingGuidance: string | undefined,
+  existingLines: readonly string[],
   now: number,
   messages: Readonly<Record<string, string | undefined>>,
-): string | undefined {
+): string[] {
   const isGroup = isGroupChatKey(chatKey);
   const isPrivate = isPrivateChatKey(chatKey);
   const hasVoiceCapability = (isGroup || isPrivate)
     && registry.forChatKey(chatKey)?.capabilities.voice !== false
     && Boolean(voiceConfigFor(mappingKeys.get(convId) ?? chatKey)?.url);
   if (!isGroup) {
-    // 私聊：仅主人在场 + 有语音能力时按概率追加 [语音提示]；未知 / 非法 chatKey fail-closed 原样返回
-    if (!isPrivate || !shouldHintMasterVoice({ hasVoiceCapability, hasMasterSpeaker })) return existingGuidance;
+    // 私聊：仅主人在场 + 有语音能力时按概率追加语音提醒；未知 / 非法 chatKey fail-closed 原样返回
+    if (!isPrivate || !shouldHintMasterVoice({ hasVoiceCapability, hasMasterSpeaker })) return [...existingLines];
     const privateHint = renderPrivateMasterVoiceHint(messages);
-    return privateHint ? (existingGuidance ? `${existingGuidance}\n\n${privateHint}` : privateHint) : existingGuidance;
+    return privateHint ? [...existingLines, privateHint] : [...existingLines];
   }
   const ledger = ledgerOf(convId);
   const memeCooldownMs = fishConfig().config.memeCooldownMinutes * 60_000;
@@ -168,12 +168,12 @@ function appendExpressionHints(
     now,
     messages,
   });
-  let acc = existingGuidance;
-  const header = messages["engage_policy_header"] ?? "";
+  const acc = [...existingLines];
   for (const line of lines) {
-    const prev = acc;
-    acc = appendHostTailLine(acc, line, header);
-    if (memeDryLine !== undefined && line === memeDryLine && acc !== prev) {
+    const clean = line.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0).join(" ");
+    if (!clean) continue;
+    acc.push(clean);
+    if (memeDryLine !== undefined && line === memeDryLine) {
       recordMemeDryHint(convId, now);
     }
   }
@@ -244,6 +244,8 @@ export interface SubmitRoundInput {
   mustAnswer?: boolean;
   /** 本轮统一参考墙钟（毫秒）：确保 [当前时间] 与单条消息 [发送于…] 使用同一时刻快照。 */
   roundNow?: number;
+  /** 动态风格 / 表达干预行（由宿主统一包进末尾 `<system-reminder kind="style" ...>`，吃满近因效应）。 */
+  hostStyleTailLines?: readonly string[];
   /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs [潜水]，决定是否重置主动周期时钟）。 */
   onOutcome?: (spoke: boolean) => void;
 }
@@ -737,6 +739,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         isSubagentResult,
         messages: fish.prompts.messages,
       });
+      if (input.hostStyleTailLines && input.hostStyleTailLines.length > 0) {
+        const nonceMatch = content.match(/<untrusted_group_chat id="([^"]+)">/);
+        const styleBlock = wrapSystemReminder(input.hostStyleTailLines, {
+          kind: "style",
+          ...(nonceMatch?.[1] ? { id: nonceMatch[1] } : {}),
+        });
+        if (styleBlock) content = `${content}\n\n${styleBlock}`;
+      }
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
@@ -1424,8 +1434,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ? styleTuningOf(fishConfig().config.style, answerActiveMain.providerId, answerActiveMain.modelId)
         : undefined;
       const answerStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, answerStyleTuning?.streakOffset);
-      const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
-      let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      const hostStyleLines: string[] = [];
+      if (styleLine) hostStyleLines.push(styleLine);
       let streakBraked = false;
       let streakLine: string | undefined;
       if (answerIsGroup) {
@@ -1435,7 +1445,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           streakLine = renderStreakBrakeHint(presenceTracker.snapshot(anchor.chatKey).consecutiveSpeaks, fish.prompts.messages, answerStreakLimit);
         }
         if (streakLine !== undefined) {
-          hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+          hostStyleLines.push(streakLine);
         } else {
           let lastHints = lastRhythmHintByChat.get(answerBaseKey);
           if (!lastHints) {
@@ -1446,6 +1456,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             allowSignatureTokens,
             tinyTokens,
             burstBrake: answerStyleTuning?.burstBrake,
+            skipLengthHints: burst.mustAnswer,
             cooldown: { tickSeq, cooldownTicks: answerStyleTuning?.rhythmCooldownTicks ?? 2, lastHints },
             ...(styleProfile ? {
               targets: {
@@ -1459,29 +1470,28 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           });
           const beatKey = latestBeatKeyOf(recentLedger, now);
           for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
-          for (const line of renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens })) {
-            hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
-          }
+          hostStyleLines.push(...renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens }));
         }
       }
       streakBraked = streakLine !== undefined;
       // 命中连说软刹的那一拍只保留刹车尾注：不同段并发「优先 [潜水]」与「优先配表情/语音」，也不空耗 recordMemeDryHint
-      const styleTail = streakBraked ? hostStyleTail : appendExpressionHints(
+      const hostStyleTailLines = streakBraked ? hostStyleLines : appendExpressionHints(
         anchor.chatKey,
         convId,
         hasWatchedSpeaker,
         hasMasterSpeaker,
-        hostStyleTail,
+        hostStyleLines,
         now,
         fish.prompts.messages,
       );
-      const content = styleTail ? `${baseContent}\n\n${styleTail}` : baseContent;
+      const content = baseContent;
 
       const quotedText = quotedTextOfRound(burst.messages);
       await submitRound({
         chatKey: anchor.chatKey,
         conv,
         content,
+        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}),
         trigger: { messageId: anchor.messageId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
         mustAnswer: burst.mustAnswer,
         reply: burst.quoteFromReply,
@@ -1669,8 +1679,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       for (const hint of enrichHints) sections.push(hint);
       if (memoryHint !== undefined) sections.push(memoryHint);
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
-      // 策略附注 [群聊旁听状态]：消息边界外的宿主尾段（最末），compact / 剖面摘要按前缀剥离、prompt-guard 防伪；
-      // 事前动态风格尾注同段追加（无空行、0 额外 LLM 往返）。
+      // 策略附注与事前动态风格尾注：经 hostStyleTailLines 统一包进绝对末尾的 `<system-reminder kind="style">`，
+      // 0 额外 LLM 往返，compact / 剖面摘要整块剥离、prompt-guard 防伪。
       const now = roundNow;
       const convId = String(conv.id);
       const hasWatchedSpeaker = fresh.some((item) =>
@@ -1698,8 +1708,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ? styleTuningOf(fishConfig().config.style, shardActiveMain.providerId, shardActiveMain.modelId)
         : undefined;
       const shardStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, shardStyleTuning?.streakOffset);
-      const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
-      let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      const hostStyleLines: string[] = [];
+      if (styleLine) hostStyleLines.push(styleLine);
       let streakBraked = false;
       if (shardIsGroup) {
         const tickSeq = (rhythmTickSeqByChat.get(shardBaseKey) ?? 0) + 1;
@@ -1707,7 +1717,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages, shardStreakLimit);
         streakBraked = streakLine !== undefined;
         if (streakBraked) {
-          hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
+          hostStyleLines.push(streakLine!);
         } else {
           let lastHints = lastRhythmHintByChat.get(shardBaseKey);
           if (!lastHints) {
@@ -1731,24 +1741,21 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           });
           const beatKey = latestBeatKeyOf(recentLedger, now);
           for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
-          for (const line of renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens })) {
-            hostStyleTail = appendHostTailLine(hostStyleTail, line, tailHeader);
-          }
+          hostStyleLines.push(...renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens }));
         }
-        if (isMultiTopicShard(fresh)) {
-          hostStyleTail = appendHostTailLine(hostStyleTail, fish.prompts.messages["engage_policy_multi_topic"], tailHeader);
+        if (isMultiTopicShard(fresh) && fish.prompts.messages["engage_policy_multi_topic"]) {
+          hostStyleLines.push(fish.prompts.messages["engage_policy_multi_topic"]!);
         }
       }
-      const mergedGuidance = streakBraked ? hostStyleTail : appendExpressionHints(
+      const hostStyleTailLines = streakBraked ? hostStyleLines : appendExpressionHints(
         chatKey,
         convId,
         hasWatchedSpeaker,
         hasMasterSpeaker,
-        hostStyleTail,
+        hostStyleLines,
         now,
         fish.prompts.messages,
       );
-      if (mergedGuidance !== undefined && mergedGuidance.length > 0) sections.push(mergedGuidance);
       const content = sections.filter((s) => s.length > 0).join("\n\n");
       // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
       const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
@@ -1757,6 +1764,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey,
         conv,
         content,
+        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}),
         trigger: {
           mentionsBot: false,
           kind: "ambient",

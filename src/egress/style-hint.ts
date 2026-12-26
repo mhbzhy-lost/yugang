@@ -2,7 +2,8 @@
  * 群聊事前动态风格漂移检测（Dynamic Author's Note）：纯函数、零副作用、零人格名、零硬编码文案。
  * 扫描当前会话最近 2 小时内的出站账本（ledger.recent），过滤掉多行/超长/含链接的播报型消息，
  * 若最近连续 2 条常规短聊天撞上相同尾缀、相同开头引子或破折号「——」，给出一条最显著提醒 code + token，
- * 由宿主拼入当轮 `[群聊旁听状态]` 尾段（0 额外 LLM 往返、护前缀缓存、换页自动剥离）。
+ * 由宿主拼入当轮 `<system-reminder kind="style">` 尾块（0 额外 LLM 往返、护前缀缓存、换页自动剥离）。
+ * 架构决策见 docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md。
  * 人格招牌词白名单（`allowSignatureTokens`，来自 engage.md frontmatter 的 signature_tokens）：撞车的 token 命中白名单时
  * 不报警（那是人格本色，占比是否超标由滑窗偏差闭环按人格目标接管），继续检查下一个优先级；唯一例外是招牌起手词——
  * 最近连续 3 条都以它起头时照常提醒 opener（白名单挡得住两句，挡不住刷屏）。
@@ -29,25 +30,62 @@ export function hitSignatureTokens(text: string, tokens: readonly string[]): boo
   });
 }
 
+export const SYSTEM_REMINDER_OPEN = "<system-reminder>";
+export const SYSTEM_REMINDER_CLOSE = "</system-reminder>";
+
+/**
+ * 将宿主控制指令行统一包成 `<system-reminder>` XML 块（内部无空行，便于换页整块剥离）。
+ * 全部行均为空白时返回空字符串。
+ */
+export function wrapSystemReminder(
+  body: string | readonly string[],
+  attrs?: { readonly kind?: "round" | "style"; readonly id?: string },
+): string {
+  const rawLines = typeof body === "string" ? body.split(/\r?\n/) : body;
+  const lines = rawLines
+    .flatMap((item) => item.split(/\r?\n/))
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return "";
+  const attrParts: string[] = [];
+  if (attrs?.kind) attrParts.push(`kind="${attrs.kind}"`);
+  if (attrs?.id) attrParts.push(`id="${attrs.id}"`);
+  const open = attrParts.length > 0 ? `<system-reminder ${attrParts.join(" ")}>` : SYSTEM_REMINDER_OPEN;
+  return [open, ...lines, SYSTEM_REMINDER_CLOSE].join("\n");
+}
+
 /**
  * 往既有宿主尾注追加单行（无空行，确保 compact 的 HOST_TAIL_STRIP_PREFIXES 整段剥离）；
- * 当轮尚无尾注时自动包一层 `header`。
+ * 当轮尚无尾注时自动包一层 `header`（与可选 `footer`）；空 `header` 直接抛错防静默吞掉整段尾注。
  */
 export function appendHostTailLine(
   existing: string | undefined,
   extraLine: string | undefined,
   header: string,
+  footer?: string,
 ): string | undefined {
+  if (!header || header.trim().length === 0) {
+    throw new Error("appendHostTailLine: header 不能为空");
+  }
   const cleanExtra = typeof extraLine === "string"
     ? extraLine.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).join(" ")
     : "";
-  if (!cleanExtra || !header) return existing;
+  if (!cleanExtra) return existing;
+  const cleanHeader = header.trim();
+  const cleanFooter = footer?.trim();
+  const bodyLines: string[] = [];
   if (typeof existing === "string" && existing.trim().length > 0) {
     const lines = existing.trim().split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
-    if (lines[0] === header) return [...lines, cleanExtra].join("\n");
-    return [header, ...lines, cleanExtra].join("\n");
+    let start = 0;
+    let end = lines.length;
+    if (lines[0] === cleanHeader) start = 1;
+    if (cleanFooter && end > start && lines[end - 1] === cleanFooter) end -= 1;
+    bodyLines.push(...lines.slice(start, end));
   }
-  return [header, cleanExtra].join("\n");
+  bodyLines.push(cleanExtra);
+  return cleanFooter
+    ? [cleanHeader, ...bodyLines, cleanFooter].join("\n")
+    : [cleanHeader, ...bodyLines].join("\n");
 }
 
 export type StyleHintCode = "style_hint_closer" | "style_hint_opener" | "style_hint_dash" | "style_hint_cliche";
@@ -79,6 +117,8 @@ export interface StyleHintOptions {
   readonly burstBrake?: BurstBrakeMode;
   /** 跨拍冷却状态（由 rounds.ts 按群维护）。 */
   readonly cooldown?: StyleRhythmCooldown;
+  /** @ 必答拍传 true：跳过 style_hint_tiny 与 style_hint_short 长度压制，避免把正经提问强压成 1–5 字。 */
+  readonly skipLengthHints?: boolean;
   /** PRD 抽签随机源，缺省 `Math.random`（仅供单测确定性注入）。 */
   readonly rng?: () => number;
 }
@@ -575,10 +615,10 @@ export interface MultiTopicShardItem {
 /**
  * 纯确定性判定一拍消息是否属于「多人多线混杂拍」（用于按需注入 engage_policy_multi_topic 尾注）：
  * - 去重发言人（String(userId).trim()）< 2 → false；
- * - ≥ 3 条 → true；
  * - 剔除指向本拍内 messageId 的 replyIds 后，拍外不同引用目标 ≥ 2 → true；
- * - 有限数字时间戳跨度 maxAt - minAt >= 60_000 → true；
- * - 其余（如 2 人各 1 条且 <60s、同拍双人接龙）→ false。
+ * - 去重发言人 ≥ 3 且消息条数 ≥ 4 → true；
+ * - 消息条数 ≥ 3 且有限数字时间戳跨度 maxAt - minAt >= 120_000 → true；
+ * - 其余（如 2 人 2–3 条短接龙、3 人各 1 条、2 人 2 条跨 150s）→ false。
  */
 export function isMultiTopicShard(items: readonly MultiTopicShardItem[]): boolean {
   const speakers = new Set<string>();
@@ -598,7 +638,6 @@ export function isMultiTopicShard(items: readonly MultiTopicShardItem[]): boolea
     }
   }
   if (speakers.size < 2) return false;
-  if (items.length >= 3) return true;
   const externalReplyTargets = new Set<string>();
   for (const item of items) {
     for (const raw of item.replyIds ?? []) {
@@ -607,7 +646,8 @@ export function isMultiTopicShard(items: readonly MultiTopicShardItem[]): boolea
     }
   }
   if (externalReplyTargets.size >= 2) return true;
-  if (Number.isFinite(minAt) && Number.isFinite(maxAt) && maxAt - minAt >= 60_000) return true;
+  if (speakers.size >= 3 && items.length >= 4) return true;
+  if (items.length >= 3 && Number.isFinite(minAt) && Number.isFinite(maxAt) && maxAt - minAt >= 120_000) return true;
   return false;
 }
 
@@ -712,10 +752,12 @@ export function detectRhythmHints(
       ? false
       : consecutiveBurst || burstExcess || strictSingleBurst;
   // 稀有度优先级：tiny > short > single（连拆 2 拍 / 滑窗超标 / strict 首拍拆条即刹，阻断 burst）> burst。
-  // 主动池在 rng() 抽签前过滤冷却项，防止冷却池饿死后续未冷却池。
+  // 主动池在 rng() 抽签前过滤冷却项，防止冷却池饿死后续未冷却池；@ 必答拍（skipLengthHints）跳过 tiny/short。
   const pools: readonly [StyleRhythmHintCode, number | undefined][] = [
-    ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
-    ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
+    ...(options.skipLengthHints ? [] : ([
+      ["style_hint_tiny", pityWithCooldown(targets.tinyRatio, kTiny)],
+      ["style_hint_short", pityWithCooldown(targets.shortRatio, kShort)],
+    ] as const)),
     ...(shouldBrakeBurst ? [] : ([["style_hint_burst", pityWithCooldown(targets.multiMsgRatio, kBurst)]] as const)),
   ];
   let rhythmHint: StyleRhythmHint | undefined;
@@ -818,7 +860,7 @@ export function renderRhythmHints(
     switch (hint.code) {
       case "style_hint_signature": {
         const tpl = messages["style_hint_signature"];
-        if (tpl) lines.push(renderTemplate(tpl, { tokens: (hint.tokens ?? []).join("、") }));
+        if (tpl) lines.push(renderTemplate(tpl, { tokens: (hint.tokens ?? []).map((t) => `「${t}」`).join("、") }));
         break;
       }
       case "style_hint_tiny": {
@@ -848,7 +890,7 @@ export function renderRhythmHints(
       }
       case "style_hint_signature_dry": {
         const tpl = messages["style_hint_signature_dry"];
-        if (tpl) lines.push(renderTemplate(tpl, { tokens: (hint.tokens ?? []).join("、") }));
+        if (tpl) lines.push(renderTemplate(tpl, { tokens: (hint.tokens ?? []).map((t) => `「${t}」`).join("、") }));
         break;
       }
       case "style_hint_energy_dry": {

@@ -993,10 +993,10 @@ async function runAllScenarios(
           hasVideoAttachments: built.hasVideoAttachments ?? false,
           hasGifAutoCollect: built.hasGifAutoCollect ?? false,
         });
-        // 与生产 src/app/rounds.ts 自由拍一致：`</untrusted_group_chat>` + [身份锚点] 之后、空行、最末尾段 [群聊旁听状态]
+        // 与生产 src/app/rounds.ts 自由拍一致：`</untrusted_group_chat>` + 护栏之后、最末尾 `<system-reminder kind="style">`
         const watchedVoiceTail =
           spec.kind === "group" && spec.withVoice && (spec.watched?.length ?? 0) > 0
-            ? `${fish.prompts.messages["engage_policy_header"]}\n${fish.prompts.messages["engage_policy_watched_voice"]}`
+            ? `<system-reminder kind="style" id="e2e1">\n${fish.prompts.messages["engage_policy_watched_voice"]}\n</system-reminder>`
             : undefined;
         const selfGated =
           spec.kind === "group" && !built.mentionsBot

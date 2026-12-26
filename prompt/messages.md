@@ -52,27 +52,25 @@ forward_read_failed: [转发合集读取失败]
 
 video_attachment: [视频 {{ref}} {{name}}]
 
-# 群聊宿主尾注：拼在群聊 user content 尾部、> 消息结束 之后，作为独立段落（内部不得有空行）；
-# compact.ts 的 HOST_TAIL_STRIP_PREFIXES 剥离、prompt-guard.ts 的 SPOOFED_BRACKET_TAG_RE 防伪均认 header 标签。
-engage_policy_header: [群聊旁听状态]
-# 群聊事前动态风格尾注（src/egress/style-hint.ts 消费）：复用 [群聊旁听状态] 尾段注入，零额外 LLM 往返。
-style_hint_closer: 禁用「{{token}}」收尾，换个干脆收口。
-style_hint_opener: 禁用「{{token}}」起手，换个开头。
-style_hint_dash: 本拍禁用破折号「——」。
-style_hint_cliche: 禁用套话「{{token}}」，直接大白话说事。
-style_hint_meme_dry: 本拍优先配一张 say_meme 表情包或 react 贴表情。
-style_hint_signature: 本拍禁用招牌词（{{tokens}}）。
-style_hint_tiny: 本拍必须极短：若发言仅限 1–5 字（如{{examples}}），禁止造句。
-style_hint_tiny_plain: 本拍必须极短：若发言仅限 1–5 字，禁止造句。
-style_hint_short: 本拍尽量短句：若发言控制在 10 字左右，直接说重点、少铺垫。
-style_hint_burst: 本拍拆分气泡：将同一话题的 messages 拆成 2–3 条短句发出。
-style_hint_single: 同一话题（同一项 replies 的 messages）只发 1 条完整气泡，禁止把同一句话拆成多条。
-engage_policy_multi_topic: 本拍有多人多线发言：同一项 replies 里的 messages 只允许聊同一件事；确有多个无关话题都要接时，必须拆成 replies 里的独立项并各自挂 quoteMsgId（最多 2–3 项），其余无关消息直接无视，严禁把两个无关话题塞进同一项或无引用混发。
-style_hint_signature_dry: 最近几拍口吻偏平，本拍可自然带回一点你自己的标志口吻（如 {{tokens}}）。
-style_hint_energy_dry: 最近几拍语气偏平淡，本拍若合适可以自然带点感叹、笑意或更鲜活的口吻。
-style_hint_streak_brake: 你已连续插话 {{count}} 拍，本拍除非有人直接叫你或紧接你刚才的话茬，优先输出 [潜水] 留白。
-engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且当前人格已配语音：若打算回应对方、内容在 200 字内且不含链接/代码，优先用 say_voice 发语音搭话（台词里直接叫对方名字或称呼，不用文字引用）。
-engage_policy_master_voice: 本轮有 [主人] 发言且当前人格已配语音：若打算回应主人、内容在 200 字内且不含链接/代码，可以顺手用 say_voice 发语音搭话（台词里直接叫对方称呼，不用文字引用）。
+# 群聊事前动态风格与表达尾注（src/egress/style-hint.ts 消费，架构决策见 docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md）：
+# 统一由宿主包进 `<system-reminder kind="style" ...>` 置绝对末尾，零额外 LLM 往返、零圆括号降权。
+style_hint_closer: 换个收口，别再用「{{token}}」结尾。
+style_hint_opener: 换个开头，别再用「{{token}}」起手。
+style_hint_dash: 本拍不用破折号「——」，直接用逗号或空格断句。
+style_hint_cliche: 换句大白话说事，避开套话「{{token}}」。
+style_hint_meme_dry: 本拍优先配一张 say_meme 表情包或用 react 贴个表情。
+style_hint_signature: 本拍换个口吻，停用招牌词 {{tokens}}，直接用平常话接。
+style_hint_tiny: 本拍极短回复：若发言只回 1–5 字，例如 {{examples}}，直接接词不造句。
+style_hint_tiny_plain: 本拍极短回复：若发言只回 1–5 字，直接接词不造句。
+style_hint_short: 本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。
+style_hint_burst: 本拍分条连发：同一话题的 messages 拆成 2–3 条短气泡发出。
+style_hint_single: 本拍单气泡发送：同一话题在 replies 的 messages 里只发 1 条完整的话，不拆条。
+engage_policy_multi_topic: 本拍有多条并行话题：每项 replies 只接一件事；接多个无关话题就拆独立项并各自挂 quoteMsgId，最多 2 项。
+style_hint_signature_dry: 最近几拍口吻偏平，本拍自然带回你的标志口吻，例如 {{tokens}}。
+style_hint_energy_dry: 最近几拍语气偏平，本拍放开情绪，自然带点感叹！、笑声或反问？，按你自己的口吻来。
+style_hint_streak_brake: 你已连续插话 {{count}} 拍，本拍优先输出 [潜水] 留白，除非有人直接叫你或紧接你刚才的话茬。
+engage_policy_watched_voice: 本轮有 [特别关注] 群友发言且已配语音：若回应且 200 字内无链接/代码，优先用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。
+engage_policy_master_voice: 本轮有 [主人] 发言且已配语音：若回应且 200 字内无链接/代码，可顺手用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。
 private_master_voice_hint: [语音提示] 当前人格已配语音：本轮若适合语音回应、内容在 200 字内且不含链接/代码，可以顺手用 say_voice 发语音回复主人（只写说出口的台词，不要带括号动作）。
 
 # 出口共享：四个 say_* 的策略码、回执与轮内状态

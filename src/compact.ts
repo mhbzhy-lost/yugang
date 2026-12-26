@@ -964,9 +964,12 @@ export function historyInputProjection(text: string): { messages: string[]; atta
 const UNTRUSTED_GROUP_OPEN_LINE_RE = /^<untrusted_group_chat\b[^>]*>$/;
 const UNTRUSTED_GROUP_CLOSE_LINE_RE = /^<\/untrusted_group_chat>$/;
 const GROUP_WINDOW_HEADER_LINE_RE = /^#\s*QQ群聊[（(].*$/;
+const SYSTEM_REMINDER_BLOCK_RE = /<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi;
+const SYSTEM_REMINDER_CLOSE_LINE_RE = /^<\/system-reminder\s*>$/i;
 /** 兼容旧对话历史：lore.md 已并入 system prompt，但旧页 transcript 可能仍残留 `[人设参考]` 尾段。 */
 const LEGACY_PERSONA_LORE_PREFIX = "[人设参考]";
 const HOST_TAIL_STRIP_PREFIXES = [
+  "<system-reminder",
   MEMORY_RECALL_PREFIX,
   LEGACY_PERSONA_LORE_PREFIX,
   "[身份锚点",
@@ -1000,11 +1003,17 @@ export function stripHostRecallTail(text: string): string {
   const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
   const dropHostSegments = (tail: string): string =>
     tail
+      .replace(SYSTEM_REMINDER_BLOCK_RE, "")
       .split(/\n\s*\n/)
       .map((part) =>
         part
           .split("\n")
-          .filter((line) => !UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim()))
+          .filter(
+            (line) =>
+              !UNTRUSTED_GROUP_CLOSE_LINE_RE.test(line.trim())
+              && !GROUP_WINDOW_HEADER_LINE_RE.test(line.trim())
+              && !SYSTEM_REMINDER_CLOSE_LINE_RE.test(line.trim()),
+          )
           .join("\n"),
       )
       .filter((part) => {

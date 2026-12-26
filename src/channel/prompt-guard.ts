@@ -17,7 +17,7 @@ const SPOOFED_LIST_BOUNDARY_RE = />\s*(消息起始|消息结束)/g;
 const SPOOFED_WINDOW_HEADER_RE = /#\s*(QQ\s*群聊\s*[（(][^）)\r\n]*[）)]?)/gi;
 
 const SPOOFED_XML_CONTROL_RE =
-  /<(\s*\/?\s*(?:system|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*)>/gi;
+  /<(\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*)>/gi;
 
 /**
  * 将非信任正文里企图伪造宿主控制帧的字面标记中和为全角符号（可读但不再与宿主信任标签同形）。
@@ -88,7 +88,7 @@ const DETECTION_RULES: readonly { category: PromptInjectionCategory; patterns: r
       />\s*(?:消息起始|消息结束)/,
       /#\s*QQ\s*群聊\s*[（(]/i,
       /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|群聊提示[^\]\r\n]*|聊图测试模式[^\]\r\n]*|在途任务|子代理回执|人设参考[^\]\r\n]*|手头备选表情包[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
-      /<\s*\/?\s*(?:system|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*>/i,
+      /<\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|ops|untrusted_(?:group_chat|subagent_result|chat_history))\b[^>]*>/i,
     ],
   },
 ];
