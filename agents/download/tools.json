@@ -1,0 +1,36 @@
+[
+  {
+    "name": "magnet_download",
+    "description": "通过 aria2 JSON-RPC 管理 BitTorrent v1 磁力链接下载任务（add 提交即回执、status 查单任务进度、list 列队列、remove 取消或移除任务）。仅接受合法 v1 magnet:?xt=urn:btih: 链接，拒绝 http/https/file 等非磁力地址。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["add", "status", "list", "remove"],
+          "description": "操作类型：add（提交磁力）、status（查进度）、list（列队列）、remove（取消/移除）"
+        },
+        "uri": {
+          "type": "string",
+          "description": "action=add 时必填：完整的 v1 magnet:?xt=urn:btih:... 磁力链接"
+        },
+        "gid": {
+          "type": "string",
+          "description": "action=status 或 action=remove 时必填：16 位十六进制 aria2 GID"
+        },
+        "force": {
+          "type": "boolean",
+          "description": "action=remove 时可选：是否强制移除（缺省 false）"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "action=list 时可选：waiting/stopped 各最多返回条数（1–30，缺省 15）"
+        }
+      },
+      "required": ["action"],
+      "additionalProperties": false
+    }
+  }
+]

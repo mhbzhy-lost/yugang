@@ -56,10 +56,12 @@ const AGENT_FILES = [
   "meme-ingest/tools.json",
   "coding/system.md",
   "coding/tools.json",
+  "download/system.md",
+  "download/tools.json",
 ];
 /** agents/ 下的全部子 Agent 目录（Spec §2：本地画图 Agent、浏览器、新闻、群聊旁听裁判、画师、调研、EH、Clean 多轮表情包管理、`/coding` 直通助手；代码助理 repo 与独立沙盒 sandbox 已于 2026-12-21 删除）。 */
 const AGENT_DIRS = [
-  "browser", "coding", "draw", "eh", "local-draw", "meme-ingest", "news", "research",
+  "browser", "coding", "download", "draw", "eh", "local-draw", "meme-ingest", "news", "research",
 ];
 
 /** `/coding` 直通命令的全部机械回执键（prompt/messages.md 唯一来源，src/ 不得硬编码）。 */
