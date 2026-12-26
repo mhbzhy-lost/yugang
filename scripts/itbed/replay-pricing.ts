@@ -66,7 +66,11 @@ export interface ReplayToolCall {
 /** Read tool-calls.jsonl emitted by replay hooks. Returns [] if absent. */
 export function readToolCallLog(logPath: string | undefined): ReplayToolCall[] {
   if (!logPath || !existsSync(logPath)) return [];
-  const raw = readFileSync(logPath, "utf8");
+  return parseToolCallLog(readFileSync(logPath, "utf8"));
+}
+
+/** 解析 tool-calls.jsonl 文本（可传某拍新增的片段），供回放按拍切分统计。 */
+export function parseToolCallLog(raw: string): ReplayToolCall[] {
   const out: ReplayToolCall[] = [];
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();

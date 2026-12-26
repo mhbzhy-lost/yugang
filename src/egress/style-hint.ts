@@ -675,10 +675,12 @@ export function detectRhythmHints(
     const rec = cooldown.lastHints.get(code);
     return rec !== undefined && cooldown.tickSeq - rec.tickSeq <= cooldown.cooldownTicks;
   };
-  const isBrakeCoolingDown = (code: StyleRhythmHintCode): boolean => {
+  // 抑制刹车冷却：同一出站拍（或潜水）内不连刹；仅出现「新的出站拍且该拍仍违规」时无视冷却立即复刹
+  const isBrakeCoolingDown = (code: StyleRhythmHintCode, hasNewViolation: boolean): boolean => {
     if (!cooldown || cooldown.cooldownTicks <= 0) return false;
     const rec = cooldown.lastHints.get(code);
-    return rec !== undefined && rec.lastBeatKey === currentBeatKey && cooldown.tickSeq - rec.tickSeq <= cooldown.cooldownTicks;
+    if (rec === undefined || cooldown.tickSeq - rec.tickSeq > cooldown.cooldownTicks) return false;
+    return rec.lastBeatKey === currentBeatKey || !hasNewViolation;
   };
   const rng = options.rng ?? Math.random;
   const lenOf = (entry: LedgerEntry): number => codePointsOf(entry.text.trim()).length;
@@ -697,7 +699,7 @@ export function detectRhythmHints(
   const burstRatio = burstSample.length > 0 ? burstSample.filter((beat) => isBurstBeat(beat)).length / burstSample.length : 0;
   const burstExcess =
     targets.multiMsgRatio !== undefined
-    && targets.multiMsgRatio > 0
+    && targets.multiMsgRatio >= 0
     && burstSample.length >= 3
     && burstRatio > targets.multiMsgRatio;
   const strictSingleBurst =
@@ -724,7 +726,7 @@ export function detectRhythmHints(
       break;
     }
   }
-  if (rhythmHint === undefined && shouldBrakeBurst && !isBrakeCoolingDown("style_hint_single")) {
+  if (rhythmHint === undefined && shouldBrakeBurst && !isBrakeCoolingDown("style_hint_single", isBurstBeat(beats[0]!))) {
     rhythmHint = { code: "style_hint_single" };
   }
 
@@ -748,7 +750,7 @@ export function detectRhythmHints(
     });
     const hit0 = beatTokenLists[0]!;
     const hit1 = beatTokenLists[1]!;
-    if (hit0.length > 0 && hit1.length > 0 && !isBrakeCoolingDown("style_hint_signature")) {
+    if (hit0.length > 0 && hit1.length > 0 && !isBrakeCoolingDown("style_hint_signature", hit0.length > 0)) {
       const hitBeatCount = beatTokenLists.filter((tokens) => tokens.length > 0).length;
       const ratioOk = targets.signatureRatio === undefined
         || !(targets.signatureRatio > 0)

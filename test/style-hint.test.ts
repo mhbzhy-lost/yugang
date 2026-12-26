@@ -1011,6 +1011,24 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
     [{ code: "style_hint_single" }],
     "滑窗拆条占比超标（2/3 > 0.25）即使非连续也应触发 style_hint_single 并阻断 burst",
   );
+  // F-2fcdb64d9d8c：multiMsgRatio = 0 表示「禁拆条」，> 0 的写法会让 0 档刹车全部失效
+  assert.deepEqual(
+    detectRhythmHints(alternatingBurstBeats, NOW, { rng: () => 1, targets: { multiMsgRatio: 0 } }),
+    [{ code: "style_hint_single" }],
+    "normal 档 multiMsgRatio = 0：[拆, 单, 拆] 滑窗 2/3 超标必须触发 style_hint_single",
+  );
+  const singleNewestBurstOlder = [
+    entry(longText, 120_000),
+    entry(longText, 115_000),
+    entry(longText, 60_000),
+    entry(longText, 55_000),
+    entry(longText, 15_000),
+  ];
+  assert.deepEqual(
+    detectRhythmHints(singleNewestBurstOlder, NOW, { rng: () => 1, burstBrake: "strict", targets: { multiMsgRatio: 0 } }),
+    [{ code: "style_hint_single" }],
+    "strict 档 multiMsgRatio = 0：[单(最新), 拆, 拆] 滑窗超标必须触发 style_hint_single",
+  );
   assert.deepEqual(
     detectRhythmHints(twoBurstBeats, NOW, { rng: () => 0, targets: { tinyRatio: 0.07, multiMsgRatio: 0.25 } }),
     [{ code: "style_hint_tiny" }],
@@ -1092,6 +1110,13 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   const roundsSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
   assert.equal((roundsSrc.match(/renderStreakBrakeHint\(/g) ?? []).length, 2, "flushBurst 自由拍与 submitShardRound 两处");
   assert.match(roundsSrc, /!burst\.mustAnswer[\s\S]{0,120}renderStreakBrakeHint\(/, "flushBurst 必须仅在 !burst.mustAnswer 时注入连说刹车");
+  // F-b16ebc9d0aff：命中连说软刹的那一拍不得再并发追加表情/语音轻推（否则同段同时要求 [潜水] 与配 say_meme），也不空耗 recordMemeDryHint
+  assert.equal(
+    (roundsSrc.match(/streakBraked \? hostStyleTail : appendExpressionHints\(/g) ?? []).length,
+    2,
+    "flushBurst 与 submitShardRound 两处 appendExpressionHints 必须受 streakBraked 短路",
+  );
+  assert.equal((roundsSrc.match(/streakBraked = streakLine !== undefined;/g) ?? []).length, 2, "两处均记录 streakBraked");
 
   // 互斥与共存：tiny 触发时绝不同时禁招牌词；short 不再屏蔽招牌词抑制；burst 触发时可与 signature 共存并被 stripHostRecallTail 整段剥离
   const twoSigLong = [entry(`${longText}喵`, 60_000), entry(`${longText}喵`, 10_000)];
@@ -1271,6 +1296,59 @@ test("detectRhythmHints：主动池跨拍冷却（抽签前过滤不饿死）、
     }),
     [{ code: "style_hint_single" }],
     "出现新违规出站拍 b1 时无视冷却立即复刹",
+  );
+  // 3b) F-9111e1992a2f：刹车后模型遵从发出合规单气泡新拍 → 滑窗占比未降回前不得无冷却连刹；新拍仍拆条才立即复刹
+  const brakeRec = { tickSeq: 5, lastBeatKey: "b1" };
+  const cooled = { tickSeq: 6, cooldownTicks: 2, lastHints: new Map([["style_hint_single", brakeRec]]) };
+  const beatEntry = (beatId: string, agoMs: number) => ({ text: longText, at: NOW - agoMs, beatId });
+  const twoSplitOneSingle = [beatEntry("b0", 120_000), beatEntry("b0", 115_000), beatEntry("b1", 60_000), beatEntry("b2", 20_000), beatEntry("b2", 15_000)];
+  const alternatingThenCompliant = [...twoSplitOneSingle, beatEntry("b3", 5_000)];
+  const alternatingThenBurst = [...twoSplitOneSingle, beatEntry("b3", 6_000), beatEntry("b3", 5_000)];
+  assert.deepEqual(
+    detectRhythmHints(alternatingThenCompliant, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 }, cooldown: cooled }),
+    [],
+    "新拍合规单气泡：滑窗仍超标但无新违规，冷却窗口内跳过",
+  );
+  assert.deepEqual(
+    detectRhythmHints(alternatingThenCompliant, NOW, { rng: () => 1, burstBrake: "strict", targets: { multiMsgRatio: 0.25 }, cooldown: cooled }),
+    [],
+    "strict 档新拍合规单气泡同样受冷却跳过",
+  );
+  assert.deepEqual(
+    detectRhythmHints(alternatingThenBurst, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 }, cooldown: cooled }),
+    [{ code: "style_hint_single" }],
+    "新拍仍拆条：无视冷却立即复刹",
+  );
+  assert.deepEqual(
+    detectRhythmHints(alternatingThenCompliant, NOW, { rng: () => 1, targets: { multiMsgRatio: 0.25 }, cooldown: { ...cooled, tickSeq: 8 } }),
+    [{ code: "style_hint_single" }],
+    "冷却窗口（2 拍）过后滑窗仍超标照常再刹",
+  );
+  // signature 抑制刹车同口径：上一拍 b1 已因连续命中招牌词被刹，新拍 b2 不带招牌词则不再连刹
+  const sigBrakeCooldown = {
+    tickSeq: 6,
+    cooldownTicks: 2,
+    lastHints: new Map([["style_hint_signature", { tickSeq: 5, lastBeatKey: "b1" }]]),
+  };
+  const sigThenClean = [
+    { text: `${longText}喵`, at: NOW - 60_000, beatId: "b0" },
+    { text: `${longText}喵`, at: NOW - 30_000, beatId: "b1" },
+    { text: longText, at: NOW - 5_000, beatId: "b2" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(sigThenClean, NOW, { allowSignatureTokens: allow, rng: () => 1, cooldown: sigBrakeCooldown }),
+    [],
+    "新拍不带招牌词：signature 刹车受冷却跳过",
+  );
+  const sigThenSig = [
+    { text: `${longText}喵`, at: NOW - 60_000, beatId: "b0" },
+    { text: `${longText}喵`, at: NOW - 30_000, beatId: "b1" },
+    { text: `${longText}喵`, at: NOW - 5_000, beatId: "b2" },
+  ];
+  assert.deepEqual(
+    detectRhythmHints(sigThenSig, NOW, { allowSignatureTokens: allow, rng: () => 1, cooldown: sigBrakeCooldown }),
+    [{ code: "style_hint_signature", tokens: ["喵"] }],
+    "新拍仍连续命中招牌词：无视冷却立即复刹",
   );
 
   // 4) signature_dry 与 energy_dry 互斥及 tiny 屏蔽

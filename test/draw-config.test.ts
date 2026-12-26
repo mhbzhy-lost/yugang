@@ -255,6 +255,25 @@ test("config set style.* 与 style.byModel.* 保留含点号模型键并拒绝�
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法 burstBrake 不得落盘");
 });
 
+test("config set style：全非法对象与含凭据键对象拒盘且不抹掉存量 style，含 token 的模型键照常放行（F-8cfb8cae2137）", async () => {
+  const tool = makeConfigTool();
+  writeConfig({ style: { burstBrake: "strict", streakOffset: 1, byModel: { "zai-coding-cn/glm-5.4": { burstBrake: "off" } } } });
+  const before = readFileSync(CONFIG_PATH, "utf8");
+
+  for (const bad of [{ bogus: 1 }, { byModel: { "a/b": { bogus: 1 } } }, { apiKey: "sk-xxx" }, { byModel: { "a/b": { token: "t" } } }]) {
+    const err = await setRejection(tool, "style", bad);
+    assert.match(err, /style|凭据/i, JSON.stringify(bad));
+    assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, `config set style ${JSON.stringify(bad)} 不得落盘`);
+  }
+  const loaded = loadFishConfig().config.style;
+  assert.equal(loaded.burstBrake, "strict");
+  assert.deepEqual(loaded.byModel["zai-coding-cn/glm-5.4"], { burstBrake: "off" });
+
+  const msg = await runSet(tool, "style.byModel.qwen-token-plan-cn.burstBrake", "strict");
+  assert.match(msg, /已把 style 改成/);
+  assert.equal(loadFishConfig().config.style.byModel["qwen-token-plan-cn"]?.burstBrake, "strict");
+});
+
 test("createConfigLoader 文件被删除不抛 ENOENT，重建后下一次读取立刻热生效", () => {
   writeConfig({ drawBackend: "anima3.8b", drawEnabled: true });
   const load = createConfigLoader({ path: CONFIG_PATH });

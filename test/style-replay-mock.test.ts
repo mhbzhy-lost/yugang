@@ -25,6 +25,7 @@ import {
   formatReplayUsage,
   listReplayModelRefs,
   parseReplayModelSpec,
+  readToolCallLog,
   renderReplayUsageSection,
   resolveReplayModelRef,
 } from "../scripts/itbed/replay-pricing.ts";
@@ -35,6 +36,8 @@ import {
   loadChatlogLines,
   parseReplayArgs,
   renderReplayReport,
+  isSpokeBeatRun,
+  summarizeBeatToolCalls,
 } from "../scripts/itbed/chatlog-replay.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -151,6 +154,61 @@ test("model spec parsing and validation", () => {
   assert.deepEqual(listReplayModelRefs(file), ["deepseek/deepseek-chat", "zai-coding-cn/glm-5.3-flash", "zai-coding-cn/glm-5.4"]);
   assert.deepEqual(resolveReplayModelRef(file, "deepseek/deepseek-chat"), { provider: "deepseek", model: "deepseek-chat" });
   assert.throws(() => resolveReplayModelRef(file, "nope/glm-5.4"), /找不到 provider「nope」/);
+});
+
+test("回放口径：纯 mock say_voice 拍计入发言拍、失败/超时拍不统计、表达类媒体按成功拍去重（F-738f25cedf41）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-replay-toolcalls-"));
+  const logPath = join(dir, "tool-calls.jsonl");
+  const line = (tool: string, ok: boolean, conversationId = "c1") => JSON.stringify({ tool, mode: "mock", ok, conversationId });
+  writeFileSync(logPath, [line("say_voice", true), line("say_meme", false), line("say_voice", true), line("react", true, "c2")].join("\n"));
+  const calls = readToolCallLog(logPath);
+  // 纯语音拍：只切到本拍第一条 say_voice，计入 voicedCount 且无 outbound 文字
+  assert.deepEqual(summarizeBeatToolCalls(calls.slice(0, 1)), { voicedCount: 1, hasExpressiveMedia: true });
+  assert.deepEqual(summarizeBeatToolCalls(calls.slice(1, 3)), { voicedCount: 1, hasExpressiveMedia: true }, "失败的 say_meme 不计");
+  assert.deepEqual(summarizeBeatToolCalls([]), { voicedCount: 0, hasExpressiveMedia: false });
+  const beat = { index: 1, at: 0, messages: [] } as unknown as Parameters<typeof renderReplayReport>[0]["runs"][number]["beat"];
+  const voicedRun = {
+    beat,
+    statusLabel: "完成",
+    styleHint: undefined,
+    spoken: [],
+    spokeCount: 0,
+    reactedCount: 0,
+    voicedCount: 1,
+    hasExpressiveMedia: true,
+    silentTag: false,
+    status: "done",
+  };
+  const errorRun = { ...voicedRun, voicedCount: 0, hasExpressiveMedia: false, statusLabel: "失败", status: "error", error: "注入/冲刷失败：超时" };
+  const silentRun = { ...voicedRun, voicedCount: 0, hasExpressiveMedia: false };
+  assert.equal(isSpokeBeatRun(voicedRun), true, "纯语音拍算发言");
+  assert.equal(isSpokeBeatRun(errorRun), false, "失败拍不算发言");
+  assert.equal(isSpokeBeatRun(silentRun), false);
+  const report = renderReplayReport({
+    persona: "默认",
+    chatKey: "qq:group:1",
+    profile: undefined,
+    beats: [beat],
+    runs: [voicedRun, errorRun, silentRun],
+    group: evaluateStyleGroup([], undefined, "qq:group:1", "默认", {
+      roundSpokeCounts: [],
+      totalBeats: 3,
+      spokeBeats: 1,
+      expressiveMediaCount: 1,
+    }),
+    files: 1,
+    badLines: 0,
+  });
+  assert.match(report, /发言 1 \/ 3（33%）/);
+  assert.match(report, /主鱼：语音 ×1/);
+  const media = evaluateStyleGroup([], undefined, "qq:group:1", "默认", {
+    roundSpokeCounts: [],
+    totalBeats: 2,
+    spokeBeats: 1,
+    expressiveMediaCount: 1,
+  });
+  assert.ok(media.mediaRate <= 1, `mediaRate 应 ≤ 1：${media.mediaRate}`);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("CLI: --tool-default / --mock-tools / --real-tools / aliases / --model / --usd-rate / --prices", () => {

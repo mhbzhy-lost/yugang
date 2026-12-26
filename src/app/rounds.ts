@@ -1426,10 +1426,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const answerStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, answerStyleTuning?.streakOffset);
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      let streakBraked = false;
+      let streakLine: string | undefined;
       if (answerIsGroup) {
         const tickSeq = (rhythmTickSeqByChat.get(answerBaseKey) ?? 0) + 1;
         rhythmTickSeqByChat.set(answerBaseKey, tickSeq);
-        let streakLine: string | undefined;
         if (isGroupChatKey(anchor.chatKey) && !burst.mustAnswer) {
           streakLine = renderStreakBrakeHint(presenceTracker.snapshot(anchor.chatKey).consecutiveSpeaks, fish.prompts.messages, answerStreakLimit);
         }
@@ -1463,7 +1464,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           }
         }
       }
-      const styleTail = appendExpressionHints(
+      streakBraked = streakLine !== undefined;
+      // 命中连说软刹的那一拍只保留刹车尾注：不同段并发「优先 [潜水]」与「优先配表情/语音」，也不空耗 recordMemeDryHint
+      const styleTail = streakBraked ? hostStyleTail : appendExpressionHints(
         anchor.chatKey,
         convId,
         hasWatchedSpeaker,
@@ -1697,11 +1700,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const shardStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, shardStyleTuning?.streakOffset);
       const tailHeader = fish.prompts.messages["engage_policy_header"] ?? "";
       let hostStyleTail = appendHostTailLine(undefined, styleLine, tailHeader);
+      let streakBraked = false;
       if (shardIsGroup) {
         const tickSeq = (rhythmTickSeqByChat.get(shardBaseKey) ?? 0) + 1;
         rhythmTickSeqByChat.set(shardBaseKey, tickSeq);
         const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages, shardStreakLimit);
-        if (streakLine !== undefined) {
+        streakBraked = streakLine !== undefined;
+        if (streakBraked) {
           hostStyleTail = appendHostTailLine(hostStyleTail, streakLine, tailHeader);
         } else {
           let lastHints = lastRhythmHintByChat.get(shardBaseKey);
@@ -1734,7 +1739,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           hostStyleTail = appendHostTailLine(hostStyleTail, fish.prompts.messages["engage_policy_multi_topic"], tailHeader);
         }
       }
-      const mergedGuidance = appendExpressionHints(
+      const mergedGuidance = streakBraked ? hostStyleTail : appendExpressionHints(
         chatKey,
         convId,
         hasWatchedSpeaker,

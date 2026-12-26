@@ -25,6 +25,7 @@ import {
   readSandboxUsageTotals,
   readToolCallLog,
   renderReplayUsageSection,
+  parseToolCallLog,
   type ReplayToolCall,
   type ReplayUsageSummary,
 } from "./replay-pricing.ts";
@@ -521,9 +522,29 @@ export interface ReplayBeatRun {
   readonly spokeCount: number;
   readonly topicBurstCounts?: readonly number[];
   readonly reactedCount: number;
+  /** 本拍成功完成的 say_voice 次数（mock 语音不写 outbound.jsonl，只能从 tool-calls.jsonl 统计）。 */
+  readonly voicedCount: number;
+  /** 本拍成功完成的非文字表达（say_meme / say_voice / react）。 */
+  readonly hasExpressiveMedia: boolean;
   readonly silentTag: boolean;
   readonly status: string;
   readonly error?: string;
+}
+
+const EXPRESSIVE_TOOL_NAMES = new Set(["say_meme", "say_voice", "react"]);
+
+/** 单拍 tool-calls.jsonl 片段 → 本拍成功的 say_voice 次数与是否含非文字表达（失败的调用不计）。 */
+export function summarizeBeatToolCalls(calls: readonly ReplayToolCall[]): { voicedCount: number; hasExpressiveMedia: boolean } {
+  const okCalls = calls.filter((c) => c.ok);
+  return {
+    voicedCount: okCalls.filter((c) => c.tool === "say_voice").length,
+    hasExpressiveMedia: okCalls.some((c) => EXPRESSIVE_TOOL_NAMES.has(c.tool)),
+  };
+}
+
+/** 发言拍口径：出了文字 / 贴了表情 / 成功发了语音（mock 语音不写 outbound.jsonl，按 voicedCount 计）。 */
+export function isSpokeBeatRun(run: Pick<ReplayBeatRun, "spokeCount" | "reactedCount" | "voicedCount">): boolean {
+  return run.spokeCount > 0 || run.reactedCount > 0 || (run.voicedCount ?? 0) > 0;
 }
 
 function fmtTime(at: number): string {
@@ -619,7 +640,7 @@ export function renderReplayReport(input: {
 }): string {
   const out: string[] = [];
   const { profile, runs } = input;
-  const spokeRuns = runs.filter((r) => r.spokeCount > 0 || r.reactedCount > 0).length;
+  const spokeRuns = runs.filter(isSpokeBeatRun).length;
   const silentRuns = runs.length - spokeRuns;
   const silentTagRuns = runs.filter((r) => r.silentTag).length;
   out.push(`# 风格回放报告（真进程 · 线上对等）：${input.persona} @ ${input.chatKey}`);
@@ -647,6 +668,7 @@ export function renderReplayReport(input: {
     if (run.styleHint) out.push(`- 风格尾注：${run.styleHint}`);
     if (run.error) out.push(`- ⚠ 轮失败：${run.error}`);
     if (run.spoken.length === 0 && run.reactedCount > 0) out.push(`- 主鱼：贴表情 ×${run.reactedCount}（${run.status}）`);
+    else if (run.spoken.length === 0 && run.voicedCount > 0) out.push(`- 主鱼：语音 ×${run.voicedCount}（${run.status}）`);
     else if (run.spoken.length === 0 && run.spokeCount > 0) out.push(`- 主鱼：非文字消息 ×${run.spokeCount}（${run.status}）`);
     else if (run.spoken.length === 0) out.push(`- 主鱼：${run.silentTag ? "[潜水]" : "沉默"}（${run.status}）`);
     else for (const text of run.spoken) out.push(`- 主鱼（${[...text].length} 字）：${firstSentence(text, 120)}`);
@@ -756,11 +778,16 @@ function outboundSize(path: string): number {
   return existsSync(path) ? statSync(path).size : 0;
 }
 
-function readNewOutboundLines(path: string, offset: number): { nextOffset: number; entries: { action?: string; params?: { message?: unknown } }[] } {
-  if (!existsSync(path)) return { nextOffset: 0, entries: [] };
+/** 读 offset 之后新增的 jsonl 文本片段（按字节偏移切分，半行由调用方 JSON.parse 失败时跳过）。 */
+function readNewJsonlText(path: string, offset: number): { nextOffset: number; text: string } {
+  if (!existsSync(path)) return { nextOffset: 0, text: "" };
   const buf = readFileSync(path);
-  if (buf.length <= offset) return { nextOffset: buf.length, entries: [] };
-  const slice = buf.subarray(offset).toString("utf8");
+  if (buf.length <= offset) return { nextOffset: buf.length, text: "" };
+  return { nextOffset: buf.length, text: buf.subarray(offset).toString("utf8") };
+}
+
+function readNewOutboundLines(path: string, offset: number): { nextOffset: number; entries: { action?: string; params?: { message?: unknown } }[] } {
+  const { nextOffset, text: slice } = readNewJsonlText(path, offset);
   const entries: { action?: string; params?: { message?: unknown } }[] = [];
   for (const line of slice.split("\n")) {
     const t = line.trim();
@@ -771,7 +798,7 @@ function readNewOutboundLines(path: string, offset: number): { nextOffset: numbe
       // skip
     }
   }
-  return { nextOffset: buf.length, entries };
+  return { nextOffset, entries };
 }
 
 function extractSpokenFromOutbound(entries: readonly { action?: string; params?: { message?: unknown } }[]): {
@@ -1018,6 +1045,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       const wallAt = beat.messages[beat.messages.length - 1]?.eventAt ?? beat.at;
       await postClock(wallAt);
       outOffset = outboundSize(ready.outbound);
+      const toolOffset = outboundSize(ready.toolCalls);
 
       let flushBody: { status?: string; outcome?: { seq: number; status: string; spokeCount: number; silentTag: boolean; assistantCalls: number; error?: string }; error?: string };
       try {
@@ -1045,6 +1073,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           spoken: [],
           spokeCount: 0,
           reactedCount: 0,
+          voicedCount: 0,
+          hasExpressiveMedia: false,
           silentTag: false,
           status: "error",
           error,
@@ -1060,6 +1090,10 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       const silentTag = outcome?.silentTag === true;
       const status = outcome?.status ?? flushBody.status ?? "unknown";
       const error = outcome?.error ?? flushBody.error;
+      // 只统计本拍新增、且本拍成功完成（排除 error / 超时拍残留调用）的工具调用
+      const beatToolSummary = status !== "done"
+        ? { voicedCount: 0, hasExpressiveMedia: false }
+        : summarizeBeatToolCalls(parseToolCallLog(readNewJsonlText(ready.toolCalls, toolOffset).text));
       runs.push({
         beat,
         statusLabel: status === "done" ? "完成" : (status === "error" ? "失败" : status),
@@ -1068,6 +1102,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         spokeCount: parsedOut.spokeCount,
         topicBurstCounts: parsedOut.topicBurstCounts,
         reactedCount: parsedOut.reactedCount,
+        voicedCount: beatToolSummary.voicedCount,
+        hasExpressiveMedia: beatToolSummary.hasExpressiveMedia,
         silentTag,
         status,
         ...(error ? { error } : {}),
@@ -1093,11 +1129,10 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           : [],
     );
     const toolCalls = readToolCallLog(ready.toolCalls);
-    const expressiveMediaCount = toolCalls.filter(
-      (c) => c.ok && (c.tool === "say_meme" || c.tool === "say_voice" || c.tool === "react"),
-    ).length;
+    // 分子分母同源：按成功拍去重计数，保证 0 <= mediaRate <= 1
+    const expressiveMediaCount = runs.filter((r) => r.status === "done" && r.hasExpressiveMedia).length;
     const totalBeats = runs.length;
-    const spokeBeats = runs.filter((r) => r.spokeCount > 0 || r.reactedCount > 0).length;
+    const spokeBeats = runs.filter(isSpokeBeatRun).length;
     const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, {
       roundSpokeCounts,
       totalBeats,

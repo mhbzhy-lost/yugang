@@ -24,6 +24,7 @@ import {
   checkSoftField,
   checkSoftObjectBlock,
   coerceNumericInput,
+  findCredentialKey,
   isPlainObject,
   trimStringInput,
   type SoftFieldSpec,
@@ -625,7 +626,7 @@ function checkStyleTuningObject(
   prefix: string,
   problems: string[],
   allowByModel: boolean,
-): StyleModelTuning {
+): StyleModelTuning & { credentialProblem?: string } {
   const out: { streakOffset?: number; burstBrake?: BurstBrakeMode; rhythmCooldownTicks?: number } = {};
   if (raw["streakOffset"] !== undefined) {
     const v = coerceNumericInput(raw["streakOffset"]);
@@ -653,6 +654,10 @@ function checkStyleTuningObject(
   for (const key of Object.keys(raw)) {
     if (STYLE_TUNING_KEYS.has(key)) continue;
     if (allowByModel && key === "byModel") continue;
+    // 只查调优对象自身的属性键（byModel 下的模型键名如 qwen-token-plan-cn 不在此列）：凭据绝不进 fish.config.json
+    if (findCredentialKey({ [key]: raw[key] }, prefix) !== undefined) {
+      return { ...out, credentialProblem: `${prefix}.${key} 形似凭据键，style 不接受凭据` };
+    }
     problems.push(`${prefix}.${key} 不是受控字段，已忽略`);
   }
   return out;
@@ -662,6 +667,7 @@ function checkStyle(raw: unknown): FieldCheck {
   if (!isPlainObject(raw)) return { ok: false, reason: "style 必须是对象" };
   const problems: string[] = [];
   const top = checkStyleTuningObject(raw, "style", problems, true);
+  const credentialProblem = top.credentialProblem;
   const byModel: Record<string, StyleModelTuning> = {};
   const rawOverrides = raw["byModel"];
   if (rawOverrides !== undefined) {
@@ -677,9 +683,18 @@ function checkStyle(raw: unknown): FieldCheck {
           problems.push(`style.byModel.${key} 必须是对象，已忽略`);
           continue;
         }
-        byModel[key] = checkStyleTuningObject(entry, `style.byModel.${key}`, problems, false);
+        const tuning = checkStyleTuningObject(entry, `style.byModel.${key}`, problems, false);
+        if (tuning.credentialProblem !== undefined) return { ok: false, reason: tuning.credentialProblem };
+        byModel[key] = tuning;
       }
     }
+  }
+  if (credentialProblem !== undefined) return { ok: false, reason: credentialProblem };
+  // 全非法 / 空对象不得 ok:true 静默把存量 style / byModel 抹成默认值
+  const hasValidTop = Object.keys(top).some((key) => STYLE_TUNING_KEYS.has(key));
+  const hasValidByModel = Object.values(byModel).some((entry) => Object.keys(entry).length > 0);
+  if (!hasValidTop && !hasValidByModel && (problems.length > 0 || Object.keys(raw).length === 0)) {
+    return { ok: false, reason: problems[0] ?? "style 没有任何有效的调优字段" };
   }
   return {
     ok: true,
