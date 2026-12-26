@@ -953,6 +953,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   const portBase = await findFreePortBase();
   const configPatch: Record<string, unknown> = {
     engage: { freeBrowsePerHour: 0, freeSeconds: 3600 },
+    sendPacingSeconds: 0,
     slang: { enabled: false },
     asr: { enabled: false },
     ...(args.configPatch ?? {}),
@@ -990,7 +991,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     if (ready.controlToken) ctrlHeaders["authorization"] = `Bearer ${ready.controlToken}`;
 
     const awaitIdle = async (timeoutMs = 120_000): Promise<void> => {
-      await sleep(300);
+      await sleep(50);
       const deadline = Date.now() + timeoutMs;
       let streak = 0;
       while (Date.now() < deadline) {
@@ -1004,7 +1005,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
             streak = 0;
           }
         }
-        await sleep(250);
+        await sleep(50);
       }
       throw new Error("等待空闲超时");
     };
@@ -1034,14 +1035,13 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     // Switch persona via real inbound message, wait idle, and advance outbound offset so switch receipt/opener never leaks into Beat 1.
     if (args.persona !== "默认") {
       await injectMsg({ kind: "group", groupId, userId: 1000002, text: `/人格 ${args.persona}`, at: ["bot"] });
-      await awaitIdle(60_000);
     }
+    await awaitIdle(60_000);
     let outOffset = outboundSize(ready.outbound);
 
     const runs: ReplayBeatRun[] = [];
     const evalSamples: StyleEvalSample[] = [];
     for (const beat of beats) {
-      await awaitIdle(60_000);
       const wallAt = beat.messages[beat.messages.length - 1]?.eventAt ?? beat.at;
       await postClock(wallAt);
       outOffset = outboundSize(ready.outbound);
