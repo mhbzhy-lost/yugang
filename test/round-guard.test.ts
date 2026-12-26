@@ -94,7 +94,7 @@ test("rounds.ts 接线契约：接入 GroupPresenceTracker、groupWindow、自�
   const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
   assert.ok(src.includes("createGroupPresenceTracker("), "rounds.ts 必须实例化 createGroupPresenceTracker");
   assert.ok(src.includes("groupWindow:"), "flushBurst / submitShardRound 必须传入 groupWindow");
-  assert.ok(src.includes("appendGroupSelfGateHint("), "自由拍必须追加 group_self_gate_hint");
+  assert.ok(src.includes("finalizeRoundText(") && src.includes("isFreeGroupBeat"), "自由拍必须经 finalizeRoundText 注入 group_self_gate_hint");
   assert.ok(src.includes("formatGroupPresenceStatus("), "窗口状态文案应经 formatGroupPresenceStatus 生成");
   assert.ok(src.includes("lastReact !== reactBefore"), "react 应计入 spoke = true");
   assert.ok(src.includes("spokenTexts.length > 0") && src.includes('spoken ? "spoke" : reactedInRound ? "reacted" : "skipped"'), "存在感记账必须区分 spoke / reacted / skipped 且只认真实成功出站或 react（不得用入口计数 totalSayCount）");
