@@ -3,8 +3,11 @@
  * 模型候选链独立走 coding -> research -> worker -> main，绝不修改 SUBAGENT_ROLE_FALLBACK_CHAIN.worker。
  */
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { buildOutboundFilePayloads } from "../subagents/eh/outbound-files.ts";
+import { buildWorkerToolset } from "../worker/tools.ts";
 import { runWorkerTurn } from "../worker/runner.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
+import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
 
 export interface WorkerCandidateModel {
   readonly provider: string;
@@ -39,11 +42,12 @@ export interface WorkerWiringInput {
   readonly systemTemplate: string;
   readonly ehGroups: ReadonlySet<string>;
   readonly aria2Configured: boolean;
+  readonly mediaRoot?: string;
   readonly gifAutoCollectOf?: (chatKey: string) => boolean;
   readonly drawEnabledOf?: () => boolean;
   readonly screenshotAvailable?: boolean;
   readonly extraSecrets?: readonly string[];
-  readonly resolveCandidates: () => readonly WorkerCandidateModel[];
+  readonly resolveCandidates: (chatKey?: string) => readonly WorkerCandidateModel[];
   readonly buildToolset?: WorkerHostDeps["buildToolset"];
   readonly enqueueOutbox?: WorkerHostDeps["enqueueOutbox"];
   readonly renderMarkdownCard?: WorkerHostDeps["renderMarkdownCard"];
@@ -54,6 +58,53 @@ export interface WorkerWiringInput {
 }
 
 export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps {
+  const defaultBuildToolset: NonNullable<WorkerHostDeps["buildToolset"]> = ({
+    input,
+    policy,
+    currentDate,
+    drawScopeId,
+    signal,
+  }) => {
+    const built = buildWorkerToolset({
+      policy,
+      conversationId: input.conversationId,
+      chatKey: input.chatKey,
+      jobId: input.jobId,
+      drawScopeId,
+      currentDate,
+      signal,
+      agentsRoot: AGENTS_ROOT,
+      promptRoot: PROMPT_ROOT,
+      mediaRoot: wiring.mediaRoot ?? "",
+      memeTags: [],
+      messages: {},
+    });
+    return {
+      tools: built.tools,
+      verifiedUrls: built.verifiedUrls,
+      mediaPaths: built.mediaPaths,
+      filePaths: built.filePaths,
+      drawDeliveredPaths: built.drawDeliveredPaths,
+      ehFiles: built.ehFiles,
+      ehPasswords: built.ehPasswords,
+    };
+  };
+
+  const defaultDeliverEhFiles: NonNullable<WorkerHostDeps["deliverEhFiles"]> = async ({
+    chatKey,
+    files,
+    enqueue,
+  }) => {
+    const payloads = buildOutboundFilePayloads(files, {
+      keyPrefix: `worker-eh:${chatKey}`,
+      at: Date.now(),
+    });
+    for (const payload of payloads) {
+      await enqueue({ chatKey, kind: "file", ...payload } as never);
+    }
+    return [...files];
+  };
+
   return {
     inFlightLocks: new Set<string>(),
     ehGroups: wiring.ehGroups,
@@ -62,14 +113,14 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
     ...(wiring.drawEnabledOf ? { drawEnabledOf: wiring.drawEnabledOf } : {}),
     ...(wiring.screenshotAvailable !== undefined ? { screenshotAvailable: wiring.screenshotAvailable } : {}),
     ...(wiring.extraSecrets ? { extraSecrets: wiring.extraSecrets } : {}),
-    ...(wiring.buildToolset ? { buildToolset: wiring.buildToolset } : {}),
+    buildToolset: wiring.buildToolset ?? defaultBuildToolset,
     runTurn: runWorkerTurn,
     models: wiring.models,
     resolveCandidates: wiring.resolveCandidates,
     systemTemplate: wiring.systemTemplate,
     ...(wiring.enqueueOutbox ? { enqueueOutbox: wiring.enqueueOutbox } : {}),
     ...(wiring.renderMarkdownCard ? { renderMarkdownCard: wiring.renderMarkdownCard } : {}),
-    ...(wiring.deliverEhFiles ? { deliverEhFiles: wiring.deliverEhFiles } : {}),
+    deliverEhFiles: wiring.deliverEhFiles ?? defaultDeliverEhFiles,
     ...(wiring.onUsage ? { onUsage: wiring.onUsage } : {}),
     ...(wiring.now ? { now: wiring.now } : {}),
     ...(wiring.log ? { log: wiring.log } : {}),

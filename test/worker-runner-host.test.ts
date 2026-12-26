@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { runWorkerTurn } from "../src/worker/runner.ts";
 import { executeWorkerTurn, releaseWorkerLock, tryAcquireWorkerLock } from "../src/worker/host.ts";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
-import { resolveUnifiedWorkerCandidates } from "../src/app/worker-wiring.ts";
+import { createWorkerHostDeps, resolveUnifiedWorkerCandidates } from "../src/app/worker-wiring.ts";
 import { renderSubagentResultFrame } from "../src/app/async-jobs.ts";
 import { SUBAGENT_ROLE_FALLBACK_CHAIN } from "../src/model/config.ts";
 import type { WorkerOutboxItem } from "../src/worker/types.ts";
@@ -352,4 +352,89 @@ test("runWorkerTurn speaks real @earendil-works/pi-ai streamSimple events (text_
   });
   assert.equal(maxRes.status, "failed");
   assert.ok(maxRes.error?.includes("max_steps"));
+});
+
+test("createWorkerHostDeps provides real default buildToolset/deliverEhFiles, forwards chatKey, and host direct mode strips unverified URLs", async () => {
+  const seenChatKeys: string[] = [];
+  const usageChatKeys: string[] = [];
+  const cardTexts: string[] = [];
+  const outbox: WorkerOutboxItem[] = [];
+
+  const hostDeps = createWorkerHostDeps({
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    systemTemplate: "date={{currentDate}}",
+    ehGroups: new Set(["g-eh"]),
+    aria2Configured: true,
+    mediaRoot: "/tmp/m",
+    resolveCandidates: (chatKey) => {
+      seenChatKeys.push(chatKey ?? "");
+      return [{ provider: "p1", id: "m1" }];
+    },
+    onUsage: (_entry, chatKey) => {
+      usageChatKeys.push(chatKey ?? "");
+    },
+    renderMarkdownCard: async (md, ck) => {
+      cardTexts.push(`${ck}:${md}`);
+      return "screenshots/card.png";
+    },
+    enqueueOutbox: async (item) => {
+      outbox.push(item);
+    },
+  });
+  assert.equal(typeof hostDeps.buildToolset, "function");
+  assert.equal(typeof hostDeps.deliverEhFiles, "function");
+
+  const directRes = await executeWorkerTurn(
+    {
+      conversationId: "conv-filter",
+      chatKey: "qq:group:42",
+      chatDir: "qq_group_42",
+      kind: "group",
+      groupId: "42",
+      isMaster: true,
+      deliveryMode: "direct",
+      task: "检查 https://user-link.example.com/a",
+      jobId: "j-filter",
+      drawScopeId: "d-filter",
+    },
+    {
+      ...hostDeps,
+      buildToolset: () => ({
+        tools: [],
+        verifiedUrls: new Set(["https://verified.example.com/ok"]),
+        mediaPaths: new Set(),
+        filePaths: new Set(),
+        drawDeliveredPaths: new Set(),
+        ehFiles: [],
+        ehPasswords: {},
+      }),
+      runTurn: async (turnInput) => {
+        turnInput.onUsage?.({ provider: "p1", model: "m1", input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
+        return {
+          status: "ok",
+          summary: "ok",
+          rawText: "已核验 https://verified.example.com/ok 和用户 https://user-link.example.com/a 以及未核验 https://evil.unverified.example/phish",
+          verifiedUrls: ["https://verified.example.com/ok"],
+          mediaPaths: [],
+          filePaths: [],
+          drawDeliveredPaths: [],
+          ehFiles: [],
+          ehPasswords: [],
+          usage: [],
+          steps: 1,
+          durationMs: 1,
+          firstParagraphSent: false,
+        };
+      },
+    },
+  );
+  assert.equal(directRes.status, "ok");
+  assert.deepEqual(seenChatKeys, ["qq:group:42"]);
+  assert.deepEqual(usageChatKeys, ["qq:group:42"]);
+  assert.equal(cardTexts.length, 1);
+  assert.ok(cardTexts[0]!.startsWith("qq:group:42:"));
+  assert.ok(cardTexts[0]!.includes("https://verified.example.com/ok"));
+  assert.ok(cardTexts[0]!.includes("https://user-link.example.com/a"));
+  assert.ok(!cardTexts[0]!.includes("https://evil.unverified.example/phish"));
+  assert.equal(outbox.length, 1);
 });

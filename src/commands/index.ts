@@ -411,7 +411,10 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
       if (!doCommandAllowed(msg, deps.master, deps.codingGroups ?? EMPTY_GROUPS)) return null;
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
       const inFlight = deps.workerInFlight ?? deps.workerHost?.inFlightLocks ?? sharedWorkerInFlight();
-      if (!tryAcquireWorkerLock(msg.chatKey, inFlight)) return "busy";
+      if (!tryAcquireWorkerLock(msg.chatKey, inFlight)) {
+        await deps.workerHost?.enqueueOutbox?.({ chatKey: msg.chatKey, kind: "text", text: "当前会话已有后台任务在运行，请稍后再试。", key: `do-busy:${msg.messageId ?? Date.now()}` });
+        return "busy";
+      }
       try {
         return await runDoCommand(
           { msg, command: doCommand, signal: deps.drawRemoteAbort().signal, lockAcquired: true, inFlight, isMaster },

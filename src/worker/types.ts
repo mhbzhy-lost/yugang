@@ -173,7 +173,7 @@ export interface WorkerHostDeps {
   };
   readonly runTurn: (input: WorkerRunInput) => Promise<WorkerRunResult>;
   readonly models: Models;
-  readonly resolveCandidates: () => readonly { readonly provider: string; readonly id: string; readonly thinkingLevel?: ModelThinkingLevel }[];
+  readonly resolveCandidates: (chatKey?: string) => readonly { readonly provider: string; readonly id: string; readonly thinkingLevel?: ModelThinkingLevel }[];
   readonly systemTemplate: string;
   readonly manifests?: readonly ToolManifest[];
   readonly enqueueOutbox?: (item: WorkerOutboxItem) => Promise<void> | void;
@@ -184,7 +184,7 @@ export interface WorkerHostDeps {
     passwords: Readonly<Record<string, string>>;
     enqueue: (item: WorkerOutboxItem) => Promise<void> | void;
   }) => Promise<string[]>;
-  readonly onUsage?: (entry: SubagentUsageEntry) => void;
+  readonly onUsage?: (entry: SubagentUsageEntry, chatKey?: string) => void;
   readonly now?: () => Date;
   readonly log?: (level: "info" | "warn" | "error", message: string, data?: Record<string, unknown>) => void;
 }

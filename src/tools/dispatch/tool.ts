@@ -11,6 +11,8 @@ import { chatSandboxDirOf } from "../../channel/chat-sandbox.ts";
 import { resolveWorkerPolicy } from "../../worker/policy.ts";
 import { executeWorkerTurn } from "../../worker/host.ts";
 import type { WorkerTriggerSnapshot, WorkerVideoPoolEntry } from "../../worker/types.ts";
+import { VideoPoolDoc, videoPoolKeyOf } from "../../external/video-pool.ts";
+import { runChatDrawFastPath } from "../../subagents/draw/chat-fast-path.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { AsyncJobInfo, ToolManifest, ToolPackageDeps } from "../types.ts";
 
@@ -138,6 +140,27 @@ export function createDispatchTool(
       const roundMediaRefs = round !== undefined ? deps.roundMediaRefsOf?.(round) : undefined;
       const chatDrawEnabled = deps.chatDrawEnabledOf?.(chatKey) === true;
       const chatDir = chatSandboxDirOf(chatKey) ?? chatKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const rawPool = (await api.snapshot(VideoPoolDoc, videoPoolKeyOf(chatKey, api.conversationId), context)) as
+        | { entries?: WorkerVideoPoolEntry[] }
+        | undefined;
+      const videoPoolSnapshot = Array.isArray(rawPool?.entries) ? [...rawPool.entries] : undefined;
+      const deliverOutbound = deps.deliverOutbound;
+      const runFastChatDraw =
+        chatDrawEnabled && deps.comfyUrl && deps.localDrawLlmUrl && deliverOutbound
+          ? async (task: string) => {
+              const fast = await runChatDrawFastPath({
+                prompt: task,
+                comfyUrl: deps.comfyUrl!,
+                localDrawLlmUrl: deps.localDrawLlmUrl!,
+                mediaRoot: deps.mediaRoot,
+                signal: context.abortSignal,
+                deliver: async (mediaRef) => {
+                  await deliverOutbound(convId, { items: [], media: mediaRef, at: Date.now(), key: `chat-draw:${Date.now().toString(36)}` });
+                },
+              } as never);
+              return { text: fast.status === "ok" ? "已生成配图并发送。" : `快速配图未完成：${fast.reason ?? fast.status}` };
+            }
+          : undefined;
 
       const res = await runDispatchAction(args, {
         conversationId: convId,
@@ -153,6 +176,8 @@ export function createDispatchTool(
         aria2Configured: deps.workerHost?.aria2Configured ?? false,
         ...(roundMediaRefs ? { roundMediaRefs } : {}),
         ...(trigger ? { triggerSnapshot: trigger } : {}),
+        ...(videoPoolSnapshot ? { videoPoolSnapshot } : {}),
+        ...(runFastChatDraw ? { runFastChatDraw } : {}),
         enqueueWorkerJob: (payload) => {
           const host = deps.workerHost;
           if (!host) {
@@ -181,6 +206,9 @@ export function createDispatchTool(
               ...(payload.triggerSnapshot ? { triggerSnapshot: payload.triggerSnapshot } : {}),
               ...(payload.roundMediaRefs ? { roundMediaRefs: payload.roundMediaRefs } : {}),
               ...(payload.videoPoolSnapshot ? { videoPoolSnapshot: payload.videoPoolSnapshot } : {}),
+              gifAutoCollect: host.gifAutoCollectOf?.(payload.chatKey),
+              drawEnabled: host.drawEnabledOf?.(),
+              screenshotAvailable: host.screenshotAvailable,
               signal: handle.signal,
             },
             host,

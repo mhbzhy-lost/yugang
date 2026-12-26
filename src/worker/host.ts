@@ -7,6 +7,8 @@
  */
 import { localDay } from "../records/usage.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
+import { extractLinks } from "../egress/seen-links.ts";
+import { filterUnverifiedUrls } from "../coding/runner.ts";
 import { resolveWorkerPolicy } from "./policy.ts";
 import type { ExecuteWorkerTurnInput, ExecuteWorkerTurnResult, WorkerHostDeps } from "./types.ts";
 
@@ -122,10 +124,10 @@ export async function executeWorkerTurn(
       tools: built.tools,
       systemPrompt: deps.systemTemplate,
       models: deps.models,
-      candidateModels: deps.resolveCandidates(),
+      candidateModels: deps.resolveCandidates(input.chatKey),
       extraSecrets: deps.extraSecrets,
       onFirstParagraph: input.onFirstParagraph,
-      onUsage: deps.onUsage,
+      onUsage: deps.onUsage ? (entry) => deps.onUsage?.(entry, input.chatKey) : undefined,
       log: deps.log,
     });
 
@@ -151,8 +153,13 @@ export async function executeWorkerTurn(
 
     if (input.deliveryMode === "direct" && deps.enqueueOutbox) {
       if (runRes.status === "ok" && runRes.rawText.trim()) {
+        const allowedUrls = new Set<string>([
+          ...verifiedUrls,
+          ...extractLinks(input.task),
+        ]);
+        const safeText = filterUnverifiedUrls(runRes.rawText, allowedUrls);
         const cardRef = deps.renderMarkdownCard
-          ? await deps.renderMarkdownCard(runRes.rawText, input.chatKey).catch(() => undefined)
+          ? await deps.renderMarkdownCard(safeText, input.chatKey).catch(() => undefined)
           : undefined;
         if (cardRef) {
           await deps.enqueueOutbox({
@@ -164,7 +171,7 @@ export async function executeWorkerTurn(
           await deps.enqueueOutbox({
             chatKey: input.chatKey,
             kind: "text",
-            text: runRes.rawText,
+            text: safeText,
           } as never);
         }
       } else if (runRes.status !== "ok" && runRes.error) {

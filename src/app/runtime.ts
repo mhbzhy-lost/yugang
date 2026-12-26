@@ -261,32 +261,32 @@ const workerHost = createWorkerHostDeps({
     const s = resolveAria2Config()?.secret;
     return s ? [s] : [];
   })(),
-  resolveCandidates: () => {
-    const m = state.modelsForChat("");
+  mediaRoot: state.config.mediaRoot,
+  resolveCandidates: (chatKey) => {
+    const m = state.modelsForChat(chatKey ?? "");
     const pick = (ref: unknown) => {
       const r = ref as { provider?: string; modelId?: string; id?: string; ref?: { provider?: string; modelId?: string } } | undefined;
       const provider = r?.provider ?? r?.ref?.provider;
       const id = r?.modelId ?? r?.id ?? r?.ref?.modelId;
       return provider && id ? { provider, id } : undefined;
     };
-    return resolveUnifiedWorkerCandidates({
-      coding: pick(m.coding),
-      research: pick(m.research),
-      worker: pick(m.worker),
-      main: pick(m.main),
-    });
+    return resolveUnifiedWorkerCandidates({ coding: pick(m.coding), research: pick(m.research), worker: pick(m.worker), main: pick(m.main) });
+  },
+  enqueueOutbox: async (item) => {
+    const chatKey = typeof item.chatKey === "string" ? item.chatKey : "";
+    if (!chatKey) return;
+    const conv = await sessions.conversationFor(chatKey);
+    const items = Array.isArray(item.items) ? (item.items as string[]) : typeof item.text === "string" ? [item.text] : [];
+    const media = typeof item.mediaRef === "string" ? item.mediaRef : typeof item.media === "string" ? item.media : undefined;
+    const key = typeof item.key === "string" ? item.key : `worker:${Date.now().toString(36)}`;
+    await state.getFish().enqueue(conv.id, { items, ...(media ? { media } : {}), at: Date.now(), key });
+    await drainLoop();
   },
   renderMarkdownCard: (() => {
-    const r = createMarkdownCardRendererFromEnv(process.env, {
-      screenshotsRoot: SCREENSHOTS_MEDIA_ROOT,
-      screenshotsRootOf: (chatKey) => {
-        const root = chatSandboxRoot(state.config.sandboxRoot, chatKey);
-        return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT;
-      },
-    });
+    const r = createMarkdownCardRendererFromEnv(process.env, { screenshotsRoot: SCREENSHOTS_MEDIA_ROOT, screenshotsRootOf: (chatKey) => { const root = chatSandboxRoot(state.config.sandboxRoot, chatKey); return root ? join(root, "screenshots") : SCREENSHOTS_MEDIA_ROOT; } });
     return r ? async (md: string, chatKey?: string) => (await r({ markdown: md }, chatKey ?? ""))?.mediaRef : undefined;
   })(),
-  onUsage: (entry) => recordSubagentUsage("", entry, "worker"),
+  onUsage: (entry, chatKey) => recordSubagentUsage(chatKey ?? "", entry, "worker"),
 });
 
 export const bootRuntime = createBootRuntime({
