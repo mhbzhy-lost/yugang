@@ -53,5 +53,6 @@ export function buildFish(state: FishParts): Fish {
     drain: state.drain,
     enqueue: state.enqueue,
     close: state.close,
+    toolDeps: state.deps,
   };
 }

@@ -9,6 +9,7 @@ import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
+import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
 import { createQqDownloadFetcher } from "../commands/download-input.ts";
 import { resolveAria2Config } from "../external/aria2.ts";
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
@@ -254,6 +255,8 @@ const workerHost = createWorkerHostDeps({
   systemTemplate: loadAgentBundle(AGENTS_ROOT, "worker").systemPrompt,
   ehGroups: state.config.ehGroups,
   aria2Configured: Boolean(resolveAria2Config()),
+  toolsetDeps: createRuntimeToolsetDeps({ getToolDeps: () => state.getFish().toolDeps, harnessOf: () => state.getFish().harness as unknown as HarnessRemindFacade, ctx: state.ctx,
+    conversationIdOf: async (chatKey) => (await sessions.conversationFor(chatKey)).id as never, renderQqScreenshot: state.qqScreenshotService, agentsRoot: AGENTS_ROOT }),
   drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
   gifAutoCollectOf: () => state.fishConfig().config.gifAutoCollect === true,
   screenshotAvailable: Boolean(process.env.RENDERER_URL?.trim() && process.env.RENDERER_TOKEN?.trim()),

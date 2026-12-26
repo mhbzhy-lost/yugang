@@ -401,4 +401,6 @@ export interface Fish {
   /** 不经模型直接往 outbox 里排队一条（宿主侧机械回复专用，同样走唯一出口）；recordTranscript=true 时同事务写入 fish.outbound。 */
   enqueue(conversationId: ConversationId, payload: OutboundPayload, options?: { recordTranscript?: boolean }): Promise<void>;
   close(): Promise<void>;
+  /** 装配进各工具包的生产依赖（与 installToolSurface 同一份）；统一 Worker 宿主据此复用检索 / EH / 表情 / 画图内核，零第二份实现。 */
+  readonly toolDeps?: import("../tools/types.ts").ToolPackageDeps;
 }

@@ -5,7 +5,7 @@
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { buildOutboundFilePayloads } from "../subagents/eh/outbound-files.ts";
 import { runWorkerTurn } from "../worker/runner.ts";
-import type { WorkerHostDeps } from "../worker/types.ts";
+import type { ExecuteWorkerTurnInput, WorkerHostDeps } from "../worker/types.ts";
 import { createProductionWorkerToolset, type ProductionWorkerToolsetDeps } from "./worker-wiring-tools.ts";
 
 export interface WorkerCandidateModel {
@@ -46,7 +46,8 @@ export interface WorkerWiringInput {
   readonly drawEnabledOf?: () => boolean;
   readonly screenshotAvailable?: boolean;
   readonly extraSecrets?: readonly string[];
-  readonly toolsetDeps?: Partial<ProductionWorkerToolsetDeps>;
+  /** 按回合现解析的生产内核依赖（runtime 传 createRuntimeToolsetDeps(...)）；静态片段仅供单测覆盖。 */
+  readonly toolsetDeps?: Partial<ProductionWorkerToolsetDeps> | ((input: ExecuteWorkerTurnInput) => Partial<ProductionWorkerToolsetDeps>);
   readonly resolveCandidates: (chatKey?: string) => readonly WorkerCandidateModel[];
   readonly buildToolset?: WorkerHostDeps["buildToolset"];
   readonly enqueueOutbox?: WorkerHostDeps["enqueueOutbox"];
@@ -74,9 +75,7 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
       deps: {
         mediaRoot: wiring.mediaRoot ?? "",
         sandboxUrl: process.env.SANDBOX_URL,
-        browserServerUrl: process.env.BROWSER_SERVER_URL,
-        aria2Configured: wiring.aria2Configured,
-        ...wiring.toolsetDeps,
+        ...(typeof wiring.toolsetDeps === "function" ? wiring.toolsetDeps(input) : (wiring.toolsetDeps ?? {})),
       },
     });
     return {
