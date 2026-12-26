@@ -254,6 +254,14 @@ test("verifyHarnessIntegrity 拦截超长内核、非法向上导入、无授权
     assert.equal(bad.ok, false);
     assert.ok(bad.violations.some((v) => v.rule === "kernel-max-loc"));
     assert.ok(bad.violations.some((v) => v.rule === "kernel-illegal-import"));
+
+    // 中文未跟踪文件内容变化必须改变工作区指纹（core.quotePath=false）
+    const specPath = join(f.dir, "spec/architecture.json");
+    writeFileRel(f.dir, "prompt/personas/长征机.md", "v1");
+    const fpZh1 = computeWorkspaceFingerprint(f.dir, specPath);
+    writeFileRel(f.dir, "prompt/personas/长征机.md", "v2");
+    const fpZh2 = computeWorkspaceFingerprint(f.dir, specPath);
+    assert.notEqual(fpZh1, fpZh2);
   } finally {
     f.cleanup();
   }

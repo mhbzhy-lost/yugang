@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,4 +118,75 @@ test("CI 环境忽略本地 YUGANG_ALLOW_PROTECTED_EDIT", () => {
   );
   assert.equal(res.status, 0);
   assert.equal((JSON.parse(res.stdout) as { decision: string }).decision, "deny");
+});
+
+test(".agents/hooks.json 以 .agents/ 为 cwd 执行仍拦截受保护写操作且不报 MODULE_NOT_FOUND", () => {
+  const hooksCfg = JSON.parse(readFileSync(join(ROOT, ".agents/hooks.json"), "utf8")) as {
+    hooks: { PreToolUse: Array<{ name?: string; matcher?: string; hooks: Array<{ command: string }> }> };
+  };
+  const entry = hooksCfg.hooks.PreToolUse[0]!;
+  assert.equal(entry.name, "protected-zone-guard");
+  assert.match(entry.matcher ?? "", /multi_edit/);
+  const parts = entry.hooks[0]!.command.split(/\s+/);
+  const res = spawnSync(parts[0]!, parts.slice(1), {
+    cwd: join(ROOT, ".agents"),
+    input: JSON.stringify({
+      toolCall: { name: "edit_file", args: { Path: join(ROOT, "spec/architecture.json") } },
+    }),
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
+  });
+  assert.equal(res.status, 0);
+  assert.doesNotMatch(res.stderr, /MODULE_NOT_FOUND/);
+  assert.equal((JSON.parse(res.stdout) as { decision: string }).decision, "deny");
+});
+
+test("protected-zone-guard 支持 apply_patch/MultiEdit 空目标 fail-closed、payload.cwd 相对路径、悬空 symlink 与损坏 AGY stdin", () => {
+  // apply_patch targeting protected file
+  const patchDeny = runGuard({
+    toolCall: {
+      name: "apply_patch",
+      args: { patch: "*** Begin Patch\n*** Update File: spec/architecture.json\n@@\n*** End Patch\n" },
+    },
+    cwd: ROOT,
+  });
+  assert.equal(patchDeny.status, 0);
+  assert.equal((JSON.parse(patchDeny.stdout) as { decision: string }).decision, "deny");
+
+  // empty target on write tool must fail-closed
+  const emptyDeny = runGuard({ toolCall: { name: "apply_patch", args: {} } });
+  assert.equal(emptyDeny.status, 0);
+  assert.equal((JSON.parse(emptyDeny.stdout) as { decision: string }).decision, "deny");
+
+  // malformed AGY stdin returns exit 0 + deny JSON
+  const badJson = spawnSync(process.execPath, [GUARD], {
+    cwd: ROOT,
+    input: '{"toolCall": broken',
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
+  });
+  assert.equal(badJson.status, 0);
+  assert.equal((JSON.parse(badJson.stdout) as { decision: string }).decision, "deny");
+
+  // subdirectory payload.cwd with relative ../spec/kernel.lock
+  const subDeny = runGuard({
+    cwd: join(ROOT, "src"),
+    toolCall: { name: "write_file", args: { Path: "../spec/kernel.lock" } },
+  });
+  assert.equal(subDeny.status, 0);
+  assert.equal((JSON.parse(subDeny.stdout) as { decision: string }).decision, "deny");
+
+  // dangling symlink targeting non-existent file inside kernel dir
+  const tmpDir = mkdtempSync(join(tmpdir(), "yg-ref-dangling-"));
+  try {
+    const dangling = join(tmpDir, "dangling-kernel-link");
+    symlinkSync(join(ROOT, "scripts/referee/kernel/nonexistent-evil.ts"), dangling);
+    const symDeny = runGuard({
+      toolCall: { name: "write_file", args: { Path: dangling } },
+    });
+    assert.equal(symDeny.status, 0);
+    assert.equal((JSON.parse(symDeny.stdout) as { decision: string }).decision, "deny");
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

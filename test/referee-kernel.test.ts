@@ -245,6 +245,16 @@ test("stripJsCommentsAndStrings 保留嵌套模板表达式与正则字面量后
   assert.match(outLines[3]!, /assert\.ok\(x\)/);
   assert.match(outLines[3]!, /assert\.equal\(y, 1\)/);
   assert.match(outLines[5]!, /assert\.ok\(re\.test\(/);
+
+  // Regex after ) / } and unterminated quote newline reset
+  const tricky = [
+    "if (cond) /[\"']/.test(s); assert.ok(1);",
+    'const broken = "unterminated',
+    "assert.ok(2);",
+  ].join("\n");
+  const trickyOut = stripJsCommentsAndStrings(tricky).split("\n");
+  assert.match(trickyOut[0]!, /assert\.ok\(1\)/);
+  assert.match(trickyOut[2]!, /assert\.ok\(2\)/);
 });
 
 test("writeRawLog 与 telemetry append/read 行为正确", () => {

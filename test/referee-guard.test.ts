@@ -111,6 +111,7 @@ test("IMMUTABLE_PROTECTED_GLOBS 必含钩子与规范路径", () => {
     ".claude/**",
     "spec/**",
     "rules/**",
+    "rules-tests/**",
     "scripts/referee/**",
     "AGENTS.md",
   ]) {
@@ -118,6 +119,38 @@ test("IMMUTABLE_PROTECTED_GLOBS 必含钩子与规范路径", () => {
       IMMUTABLE_PROTECTED_GLOBS.includes(required),
       `missing immutable glob: ${required}`,
     );
+  }
+});
+
+test("guard 忽略工作树 spec 自削弱控制字段、main 未提交态仍校 HEAD kernel.lock、跨行 skip 必抓", () => {
+  const f = initFixtureRepo();
+  try {
+    // On main HEAD, uncommitted tamper of kernel + kernel.lock must STILL be caught
+    const tampered = "export const K = 999;\n";
+    writeFileRel(f.dir, "scripts/referee/kernel/contracts.ts", tampered);
+    writeFileRel(f.dir, "spec/kernel.lock", `${JSON.stringify(computeKernelHashes(f.dir, f.spec.kernel.dir), null, 2)}\n`);
+    const poisonedSpec = makeBaseSpec();
+    poisonedSpec.kernel.override_env = "SHLVL";
+    poisonedSpec.protected_zone.ci_env_vars = [];
+    const mainTamper = checkKernelLock({ repoRoot: f.dir, spec: poisonedSpec, env: { SHLVL: "1" } });
+    assert.ok(mainTamper.violations.some((v) => v.rule === "kernel-lock-mismatch"));
+
+    // Multiline skip: true and suite.skip must be caught
+    writeFileRel(
+      f.dir,
+      "test/multiline-skip.test.ts",
+      [
+        'test("ml", {',
+        "  skip: true,",
+        "}, () => {});",
+        'suite.skip("s", () => {});',
+      ].join("\n"),
+    );
+    const skips = scanHardSkips({ repoRoot: f.dir, spec: f.spec });
+    assert.ok(skips.some((v) => v.line === 2));
+    assert.ok(skips.some((v) => v.line === 4));
+  } finally {
+    f.cleanup();
   }
 });
 

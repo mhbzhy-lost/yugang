@@ -14,6 +14,7 @@ import {
   type Violation,
 } from "./kernel/contracts.ts";
 import { checkKernelLock, computeKernelHashes } from "./kernel/guard.ts";
+import { stripJsCommentsAndStrings } from "./kernel/lexer.ts";
 
 export interface VerifyHarnessOptions {
   repoRoot: string;
@@ -22,7 +23,15 @@ export interface VerifyHarnessOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-const IMPORT_RE = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)/g;
+const STATIC_IMPORT_EXPORT_RE = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\w{},*$]*?\s+from\s+)?["']([^"']+)["']/g;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:["']([^"']+)["']|([^)]+))\s*\)/g;
+const REQUIRE_RE = /\brequire\s*\(\s*(?:["']([^"']+)["']|([^)]+))\s*\)/g;
+const GET_BUILTIN_RE = /\bprocess\.getBuiltinModule\s*\(\s*(?:["']([^"']+)["']|([^)]+))\s*\)/g;
+
+function isAllowedKernelImport(target: string): boolean {
+  if (target.startsWith("node:")) return true;
+  return target.startsWith("./") && !target.includes("..") && target.endsWith(".ts");
+}
 
 function checkKernelSources(repoRoot: string, spec: ArchitectureSpec): Violation[] {
   const kernelDir = join(repoRoot, spec.kernel.dir);
@@ -43,8 +52,8 @@ function checkKernelSources(repoRoot: string, spec: ArchitectureSpec): Violation
   for (const name of readdirSync(kernelDir).sort()) {
     if (!name.endsWith(".ts")) continue;
     const rel = `${spec.kernel.dir}/${name}`;
-    const src = readFileSync(join(kernelDir, name), "utf8");
-    const lines = src.split("\n").length;
+    const raw = readFileSync(join(kernelDir, name), "utf8");
+    const lines = raw.split("\n").length;
     if (lines > maxLoc) {
       violations.push({
         severity: "L0",
@@ -56,21 +65,59 @@ function checkKernelSources(repoRoot: string, spec: ArchitectureSpec): Violation
         fixHint: "split or tighten kernel module to stay within 350 LOC",
       });
     }
-    IMPORT_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = IMPORT_RE.exec(src)) !== null) {
-      const target = m[1] ?? m[2] ?? "";
-      if (target.startsWith("node:")) continue;
-      if (target.startsWith("./") && !target.includes("..") && target.endsWith(".ts")) continue;
-      violations.push({
-        severity: "L0",
-        slotId: "verify-harness",
-        rule: "kernel-illegal-import",
-        file: rel,
-        line: 1,
-        message: `illegal import "${target}" in L1 micro-kernel`,
-        fixHint: "kernel may only import node:* builtins or sibling ./*.ts files",
-      });
+    const clean = stripJsCommentsAndStrings(raw);
+    const checkSpec = (start: number, end: number, label: string) => {
+      const rawSlice = raw.slice(start, end);
+      const sm = rawSlice.match(/["']([^"']+)["']/);
+      const target = sm ? sm[1]! : "";
+      if (!target || !isAllowedKernelImport(target)) {
+        violations.push({
+          severity: "L0",
+          slotId: "verify-harness",
+          rule: "kernel-illegal-import",
+          file: rel,
+          line: raw.slice(0, start).split("\n").length,
+          message: `illegal ${label} "${target || rawSlice.trim()}" in L1 micro-kernel`,
+          fixHint: "kernel may only import node:* builtins or sibling ./*.ts files",
+        });
+      }
+    };
+
+    // Match static import/export specifiers using clean-line offsets to skip comments/strings
+    const cleanLines = clean.split("\n");
+    const rawLines = raw.split("\n");
+    for (let li = 0; li < cleanLines.length; li += 1) {
+      const cl = cleanLines[li]!;
+      const rl = rawLines[li] ?? "";
+      if (/\b(?:import|export)\b/.test(cl)) {
+        STATIC_IMPORT_EXPORT_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = STATIC_IMPORT_EXPORT_RE.exec(rl)) !== null) {
+          const target = m[1]!;
+          if (!isAllowedKernelImport(target)) {
+            violations.push({
+              severity: "L0",
+              slotId: "verify-harness",
+              rule: "kernel-illegal-import",
+              file: rel,
+              line: li + 1,
+              message: `illegal import "${target}" in L1 micro-kernel`,
+              fixHint: "kernel may only import node:* builtins or sibling ./*.ts files",
+            });
+          }
+        }
+      }
+    }
+    for (const [re, label] of [
+      [DYNAMIC_IMPORT_RE, "dynamic import"],
+      [REQUIRE_RE, "require"],
+      [GET_BUILTIN_RE, "getBuiltinModule"],
+    ] as const) {
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(clean)) !== null) {
+        checkSpec(m.index, m.index + m[0].length, label);
+      }
     }
   }
   return violations;
@@ -139,7 +186,7 @@ export function verifyHarnessIntegrity(opts: VerifyHarnessOptions): {
       });
     } else {
       try {
-        execFileSync("ast-grep", ["test"], {
+        execFileSync(env.AST_GREP_BIN || "ast-grep", ["test"], {
           cwd: opts.repoRoot,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],

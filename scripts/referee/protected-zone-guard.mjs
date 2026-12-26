@@ -3,10 +3,11 @@
  * - AGY payload (`toolCall`): blocks with exit 0 + stdout JSON {"decision":"deny","reason":"..."}
  * - Claude Code payload (`tool_name`/`tool_input`): blocks with exit 2 + stderr
  * - Read-only tools are always allowed.
- * - Resolves macOS APFS case-folding, `..` traversal, and symlinks via nearest existing ancestor realpathSync.native.
+ * - Uses payload.cwd when present, checks BOTH lexical and realpath (including dangling symlinks),
+ *   and refuses empty target extraction on write tools (fail-closed).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const IMMUTABLE_PROTECTED_GLOBS = [
@@ -19,6 +20,12 @@ const IMMUTABLE_PROTECTED_GLOBS = [
   ".agents/hooks.json",
   ".claude/**",
 ];
+
+const DEFAULT_KERNEL_DIR = "scripts/referee/kernel";
+const DEFAULT_KERNEL_OVERRIDE_ENV = "YUGANG_ALLOW_KERNEL_EDIT";
+const DEFAULT_PROTECTED_OVERRIDE_ENV = "YUGANG_ALLOW_PROTECTED_EDIT";
+const DEFAULT_CI_APPROVED_ENV = "YUGANG_CI_PROTECTED_APPROVED";
+const DEFAULT_CI_ENV_VARS = ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE"];
 
 const AGY_WRITE_TOOLS = new Set(["write_file", "edit_file", "apply_patch", "multi_edit"]);
 const CLAUDE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -34,22 +41,14 @@ function globToRegExp(pattern) {
     const ch = norm[i];
     if (ch === "*") {
       if (norm[i + 1] === "*") {
-        if (norm[i + 2] === "/") {
-          re += "(?:.*/)?";
-          i += 2;
-        } else {
-          re += ".*";
-          i += 1;
-        }
+        re += norm[i + 2] === "/" ? (i += 2, "(?:.*/)?") : (i += 1, ".*");
       } else {
         re += "[^/]*";
       }
     } else if (ch === "?") {
       re += "[^/]";
-    } else if (".+^${}()|[]\\".includes(ch)) {
-      re += `\\${ch}`;
     } else {
-      re += ch;
+      re += ".+^${}()|[]\\".includes(ch) ? `\\${ch}` : ch;
     }
   }
   return new RegExp(`${re}$`);
@@ -59,17 +58,47 @@ function matchGlob(relPath, pattern) {
   return globToRegExp(pattern).test(normRel(relPath).toLowerCase());
 }
 
-function realpathWithMissingTail(targetPath) {
-  let cur = resolve(targetPath);
+function realpathWithMissingTail(targetPath, depth = 0) {
+  if (depth > 20) return resolve(targetPath);
+  const abs = resolve(targetPath);
+  // Check whether the path itself is a symlink (even a dangling one!)
+  try {
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) {
+      const linkTarget = readlinkSync(abs);
+      const next = isAbsolute(linkTarget) ? linkTarget : resolve(dirname(abs), linkTarget);
+      return realpathWithMissingTail(next, depth + 1);
+    }
+    return realpathSync.native(abs);
+  } catch {
+    // Missing leaf: walk upward to nearest existing entry (including dangling symlink)
+  }
+  let cur = abs;
   const tail = [];
-  while (!existsSync(cur)) {
+  while (true) {
+    let existsOrLink = false;
+    try {
+      const st = lstatSync(cur);
+      existsOrLink = true;
+      if (st.isSymbolicLink()) {
+        const linkTarget = readlinkSync(cur);
+        const next = isAbsolute(linkTarget) ? linkTarget : resolve(dirname(cur), linkTarget);
+        const resolvedBase = realpathWithMissingTail(next, depth + 1);
+        return tail.length > 0 ? join(resolvedBase, ...tail) : resolvedBase;
+      }
+    } catch {
+      existsOrLink = false;
+    }
+    if (existsOrLink) {
+      const baseReal = existsSync(cur) ? realpathSync.native(cur) : cur;
+      return tail.length > 0 ? join(baseReal, ...tail) : baseReal;
+    }
     const parent = dirname(cur);
     if (parent === cur) break;
     tail.unshift(basename(cur));
     cur = parent;
   }
-  const baseReal = existsSync(cur) ? realpathSync.native(cur) : cur;
-  return tail.length > 0 ? join(baseReal, ...tail) : baseReal;
+  return tail.length > 0 ? join(cur, ...tail) : cur;
 }
 
 function findRepoRoot(startDir) {
@@ -83,7 +112,7 @@ function findRepoRoot(startDir) {
   } catch {
     // fallback
   }
-  return realpathSync.native(startDir);
+  return existsSync(startDir) ? realpathSync.native(startDir) : resolve(startDir);
 }
 
 function readJsonSafe(path) {
@@ -94,36 +123,63 @@ function readJsonSafe(path) {
   }
 }
 
-function loadSpecAndProtectedGlobs(repoRoot) {
-  const spec = readJsonSafe(join(repoRoot, "spec/architecture.json")) ?? {};
-  const globs = new Set([...IMMUTABLE_PROTECTED_GLOBS, ...(spec.protected_zone?.protected_globs ?? [])]);
-  try {
-    const mb = execFileSync("git", ["merge-base", "HEAD", "main"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (mb) {
-      const baseRaw = execFileSync("git", ["show", `${mb}:spec/architecture.json`], {
+function loadTrustedConfig(repoRoot) {
+  const workSpec = readJsonSafe(join(repoRoot, "spec/architecture.json")) ?? {};
+  let baseSpec = null;
+  for (const ref of ["origin/main", "main"]) {
+    try {
+      const mb = execFileSync("git", ["merge-base", "HEAD", ref], {
         cwd: repoRoot,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
-      });
-      const baseSpec = JSON.parse(baseRaw);
-      for (const g of baseSpec.protected_zone?.protected_globs ?? []) globs.add(g);
+      }).trim();
+      if (mb) {
+        const raw = execFileSync("git", ["show", `${mb}:spec/architecture.json`], {
+          cwd: repoRoot,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        baseSpec = JSON.parse(raw);
+        break;
+      }
+    } catch {
+      continue;
     }
-  } catch {
-    // no main branch or merge-base
   }
-  return { spec, globs: Array.from(globs) };
+  // Never let dirty worktree spec weaken control fields; trust merge-base or immutable defaults.
+  const control = baseSpec ?? {};
+  const globs = new Set([
+    ...IMMUTABLE_PROTECTED_GLOBS,
+    ...(baseSpec?.protected_zone?.protected_globs ?? []),
+    ...(workSpec?.protected_zone?.protected_globs ?? []),
+  ]);
+  return {
+    globs: Array.from(globs),
+    kernelDir: control.kernel?.dir ?? DEFAULT_KERNEL_DIR,
+    kernelOverrideEnv: control.kernel?.override_env ?? DEFAULT_KERNEL_OVERRIDE_ENV,
+    protectedOverrideEnv: control.protected_zone?.override_env ?? DEFAULT_PROTECTED_OVERRIDE_ENV,
+    ciApprovedEnv: control.protected_zone?.ci_approved_env ?? DEFAULT_CI_APPROVED_ENV,
+    ciEnvVars: control.protected_zone?.ci_env_vars ?? DEFAULT_CI_ENV_VARS,
+  };
 }
 
-function isCiEnv(spec, env) {
-  const vars = spec.protected_zone?.ci_env_vars ?? ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE"];
-  return vars.some((k) => {
+function isCiEnv(ciEnvVars, env) {
+  return ciEnvVars.some((k) => {
     const v = env[k];
     return v !== undefined && v !== "" && v !== "0" && v !== "false";
   });
+}
+
+function extractPatchPaths(patchText) {
+  const out = [];
+  if (typeof patchText !== "string") return out;
+  const re = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
+  let m;
+  while ((m = re.exec(patchText)) !== null) {
+    const p = m[1].trim();
+    if (p) out.push(p);
+  }
+  return out;
 }
 
 function extractTargetPaths(payload, isAgy) {
@@ -131,13 +187,27 @@ function extractTargetPaths(payload, isAgy) {
   if (isAgy) {
     const args = payload.toolCall?.args ?? {};
     for (const k of ["Path", "path", "file_path", "filePath", "TargetFile"]) {
-      if (typeof args[k] === "string") raw.push(args[k]);
+      if (typeof args[k] === "string" && args[k].trim()) raw.push(args[k]);
+    }
+    if (typeof args.patch === "string") raw.push(...extractPatchPaths(args.patch));
+    if (typeof args.Patch === "string") raw.push(...extractPatchPaths(args.Patch));
+    if (Array.isArray(args.edits)) {
+      for (const e of args.edits) {
+        if (typeof e?.file_path === "string" && e.file_path.trim()) raw.push(e.file_path);
+        if (typeof e?.Path === "string" && e.Path.trim()) raw.push(e.Path);
+      }
     }
   } else {
     const input = payload.tool_input ?? {};
     for (const k of ["file_path", "path", "notebook_path", "filePath"]) {
-      if (typeof input[k] === "string") raw.push(input[k]);
+      if (typeof input[k] === "string" && input[k].trim()) raw.push(input[k]);
     }
+    if (Array.isArray(input.edits)) {
+      for (const e of input.edits) {
+        if (typeof e?.file_path === "string" && e.file_path.trim()) raw.push(e.file_path);
+      }
+    }
+    if (typeof input.patch === "string") raw.push(...extractPatchPaths(input.patch));
   }
   return raw;
 }
@@ -167,7 +237,8 @@ let payload;
 try {
   payload = JSON.parse(rawInput);
 } catch {
-  respondDeny(false, "protected-zone-guard: malformed JSON payload");
+  const looksAgy = rawInput.includes('"toolCall"');
+  respondDeny(looksAgy, "protected-zone-guard: malformed JSON payload");
 }
 
 const isAgy = typeof payload?.toolCall === "object" && payload.toolCall !== null;
@@ -178,46 +249,46 @@ if (!isWriteTool) {
   respondAllow(isAgy);
 }
 
-const repoRoot = findRepoRoot(process.cwd());
-const { spec, globs } = loadSpecAndProtectedGlobs(repoRoot);
-const kernelDir = spec.kernel?.dir ?? "scripts/referee/kernel";
-const kernelOverrideEnv = spec.kernel?.override_env ?? "YUGANG_ALLOW_KERNEL_EDIT";
-const protectedOverrideEnv = spec.protected_zone?.override_env ?? "YUGANG_ALLOW_PROTECTED_EDIT";
-const ciApprovedEnv = spec.protected_zone?.ci_approved_env ?? "YUGANG_CI_PROTECTED_APPROVED";
-const inCi = isCiEnv(spec, process.env);
-
 const targets = extractTargetPaths(payload, isAgy);
-for (const rawTarget of targets) {
-  const abs = isAbsolute(rawTarget) ? rawTarget : resolve(repoRoot, rawTarget);
-  const realTarget = realpathWithMissingTail(abs);
-  const rel = normRel(relative(repoRoot, realTarget));
-  if (rel.startsWith("..")) continue;
+if (targets.length === 0) {
+  respondDeny(isAgy, `Blocked write tool "${toolName}": could not extract any target file path (fail-closed).`);
+}
+
+const baseCwd = typeof payload?.cwd === "string" && payload.cwd.trim() ? payload.cwd : process.cwd();
+const repoRoot = findRepoRoot(baseCwd);
+const cfg = loadTrustedConfig(repoRoot);
+const inCi = isCiEnv(cfg.ciEnvVars, process.env);
+const kernelPrefix = `${normRel(cfg.kernelDir).toLowerCase()}/`;
+
+function checkOneCandidate(rel) {
+  if (!rel || rel.startsWith("..")) return null;
   const relLower = rel.toLowerCase();
-  const isKernel = relLower.startsWith(`${normRel(kernelDir).toLowerCase()}/`);
-  if (isKernel) {
+  if (relLower.startsWith(kernelPrefix)) {
     const allowed = inCi
-      ? process.env[ciApprovedEnv] === "1"
-      : process.env[kernelOverrideEnv] === "1";
+      ? process.env[cfg.ciApprovedEnv] === "1"
+      : process.env[cfg.kernelOverrideEnv] === "1";
     if (!allowed) {
-      respondDeny(
-        isAgy,
-        `Blocked write to L1 micro-kernel file "${rel}". Set ${kernelOverrideEnv}=1 (local) or ${ciApprovedEnv}=1 (trusted CI) to modify.`,
-      );
+      return `Blocked write to L1 micro-kernel file "${rel}". Set ${cfg.kernelOverrideEnv}=1 (local) or ${cfg.ciApprovedEnv}=1 (trusted CI) to modify.`;
     }
-    continue;
+    return null;
   }
-  const hitProtected = globs.some((g) => matchGlob(rel, g));
-  if (hitProtected) {
+  if (cfg.globs.some((g) => matchGlob(rel, g))) {
     const allowed = inCi
-      ? process.env[ciApprovedEnv] === "1"
-      : process.env[protectedOverrideEnv] === "1";
+      ? process.env[cfg.ciApprovedEnv] === "1"
+      : process.env[cfg.protectedOverrideEnv] === "1";
     if (!allowed) {
-      respondDeny(
-        isAgy,
-        `Blocked write to protected zone file "${rel}". Set ${protectedOverrideEnv}=1 (local) or ${ciApprovedEnv}=1 (trusted CI) to modify.`,
-      );
+      return `Blocked write to protected zone file "${rel}". Set ${cfg.protectedOverrideEnv}=1 (local) or ${cfg.ciApprovedEnv}=1 (trusted CI) to modify.`;
     }
   }
+  return null;
+}
+
+for (const rawTarget of targets) {
+  const abs = isAbsolute(rawTarget) ? resolve(rawTarget) : resolve(baseCwd, rawTarget);
+  const lexicalRel = normRel(relative(repoRoot, abs));
+  const realRel = normRel(relative(repoRoot, realpathWithMissingTail(abs)));
+  const err = checkOneCandidate(lexicalRel) ?? checkOneCandidate(realRel);
+  if (err) respondDeny(isAgy, err);
 }
 
 respondAllow(isAgy);

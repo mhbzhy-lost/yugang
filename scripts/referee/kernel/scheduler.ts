@@ -42,7 +42,7 @@ export function computeWorkspaceFingerprint(repoRoot: string, specPath: string):
   const hash = createHash("sha256");
   hash.update(runGit(repoRoot, ["rev-parse", "HEAD"])?.trim() ?? "NO_HEAD");
   hash.update("\0");
-  const rawStatus = runGit(repoRoot, ["status", "--porcelain", "-uall"]) ?? "";
+  const rawStatus = runGit(repoRoot, ["-c", "core.quotePath=false", "status", "--porcelain", "-uall"]) ?? "";
   const statusLines = rawStatus
     .split("\n")
     .filter((line) => line.trimEnd().length >= 4 && !line.slice(3).trim().replace(/^"|"$/g, "").startsWith(".harness/"));
