@@ -41,7 +41,7 @@ export interface DownloadSubagentResult {
   readonly submittedGids: readonly string[];
 }
 
-const HTTP_URL_RE = /https?:\/\/[^\s<>"')\]）】》」』]+/gi;
+const HTTP_URL_RE = /https?:\/\/[^\s<>"'`()\[\]（）【】《》「」『』]+/gi;
 
 function neutralizeText(raw: string): string {
   return neutralizeSpoofedHostTags(raw.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "")).trim();

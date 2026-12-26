@@ -189,10 +189,12 @@ describe("renderDownloadTask & sanitizeDownloadReply", () => {
   });
 
   it("strips unverified http(s) URLs and redacts aria2 secret from final reply", () => {
-    const raw = `<untrusted_subagent_result>\n已提交 Frieren，详见 https://evil.example.com/phish ，错误 token=${SECRET}\n</untrusted_subagent_result>`;
+    const raw = `<untrusted_subagent_result>\n已提交 Frieren，详见 https://evil.example.com/phish 与 \`https://example.com/a.zip\`（直链），错误 token=${SECRET}\n</untrusted_subagent_result>`;
     const clean = sanitizeDownloadReply(raw, SECRET);
     assert.doesNotMatch(clean, /<untrusted_subagent_result>/);
     assert.doesNotMatch(clean, /https:\/\/evil\.example\.com/);
+    assert.doesNotMatch(clean, /https:\/\/example\.com/);
+    assert.ok(clean.includes("`[已移除外链]`（直链）"), `外链剥离不得吞掉反引号与中文括号：${clean}`);
     assert.ok(!clean.includes(SECRET));
     assert.match(clean, /已提交 Frieren/);
   });
