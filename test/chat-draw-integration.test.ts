@@ -18,6 +18,7 @@ function makeMsg(overrides: Partial<ChannelMessage>): ChannelMessage {
     userId: "10001",
     groupId: "100",
     text: "",
+    mentionsBot: true,
     messageId: "m1",
     at: Date.now(),
     ...overrides,

@@ -107,7 +107,7 @@ function makeMsg(text: string, over: Partial<IncomingMessage> = {}): IncomingMes
     userId: 10001,
     nickname: "路人",
     text,
-    mentionsBot: false,
+    mentionsBot: true,
     images: [],
     imageSegments: [],
     replyIds: [],

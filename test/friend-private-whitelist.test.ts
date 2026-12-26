@@ -232,7 +232,7 @@ describe("/help 与好友私聊 /new /人格 机械命令", () => {
         userId,
         nickname: "tester",
         text,
-        mentionsBot: false,
+        mentionsBot: Boolean(groupId),
         messageId: String(Math.random()),
         ...(groupId ? { groupId } : {}),
       });

@@ -56,7 +56,7 @@ function makeMsg(text: string, over: Partial<ChannelMessage> = {}): ChannelMessa
     userId: "20001",
     nickname: "群友甲",
     text,
-    mentionsBot: false,
+    mentionsBot: true,
     images: [],
     replyIds: [],
     messageId: "m1",

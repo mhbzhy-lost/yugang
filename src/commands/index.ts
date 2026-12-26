@@ -89,6 +89,7 @@ import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { baseChatKey, isGroupChatKey, isMasterUserOn, isPrivateChatKey, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
+import { prepareCommandMessage } from "./group-mention.ts";
 import { dispatchDownloadCommand, parseDownloadCommand, sharedDownloadInFlight, type DownloadHostDeps, type runDownloadCommand as defaultRunDownloadCommand } from "./download.ts";
 import { codingCommandAllowed, isCodingCommandText, parseCodingCommand, releaseCodingLock, replyCodingInFlight, runCodingCommand as defaultRunCodingCommand, sharedCodingInFlight, tryAcquireCodingLock, type CodingCommandDeps, type CodingHostDeps } from "./coding.ts";
 
@@ -283,7 +284,9 @@ async function sendDrawResult(
 
 /** 统一机械命令入口（平台无关消息）：返回回执文本表示已拦截（不再进闸前链路），返回 null 表示放行。 */
 export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
-  return async function handleCommand(msg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
+  return async function handleCommand(rawMsg: ChannelMessage, bypass?: CommandBypass): Promise<string | null> {
+    const msg = prepareCommandMessage(rawMsg);
+    if (!msg) return null;
     // ① 非 `/` 且非 /meta（/meta 可带 [图片 ...] 占位符前缀）、非带占位符前缀的 /draw、非带占位符前缀的 /avscan、
    //   /draw-direct 保持 ^ 锚定不剥占位符，带图前缀的 /draw-direct 不在此被拦。
     //   手机 QQ 引用回复群友再发 `/eh …` 时正文是 `@被引作者 /eh …`（不以 / 开头）：只有 @ 精确匹配被引作者才算 /eh，放行到 ②c。

@@ -105,7 +105,7 @@ function makeMsg(text: string, over: Partial<ChannelMessage> = {}): ChannelMessa
     userId: MEMBER,
     nickname: "路人",
     text,
-    mentionsBot: false,
+    mentionsBot: true,
     images: [],
     imageSegments: [],
     replyIds: [],

@@ -122,7 +122,7 @@ function makeRig(options: { master?: string; members?: Member[]; people?: Watche
 }
 
 function msgOf(text: string, extra: Partial<ChannelMessage> = {}): ChannelMessage {
-  return { chatKey: GROUP, userId: MASTER, text, mentionsBot: false, messageId: "m-1", ...extra } as ChannelMessage;
+  return { chatKey: GROUP, userId: MASTER, text, mentionsBot: true, messageId: "m-1", ...extra } as ChannelMessage;
 }
 
 const QUOTED = { id: "q-1", nickname: "前辈", userId: "10002", text: "在吗", images: [] as string[] };

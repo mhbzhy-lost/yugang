@@ -31,7 +31,7 @@ function baseMsg(overrides: Partial<ChannelMessage> = {}): ChannelMessage {
     groupId: "12345",
     nickname: "主人",
     text: "/download",
-    mentionsBot: false,
+    mentionsBot: true,
     replyIds: [],
     ts: Date.now(),
     ...overrides,
@@ -237,7 +237,7 @@ describe("createCommandHandler /download gate & execution", () => {
     assert.match(rUsage ?? "", /用法|引用/);
   });
 
-  it("expands quoted forward without @bot, runs download subagent, records usage, and enqueues outbox receipt", async () => {
+  it("expands quoted forward with @bot, runs download subagent, records usage, and enqueues outbox receipt", async () => {
     const seenTools: string[][] = [];
     const s = setup({
       models: makeMockModels(`已提交 TestAnime (GID: ${GID_A})`, seenTools),
@@ -252,8 +252,12 @@ describe("createCommandHandler /download gate & execution", () => {
     });
     const res = await s.handler(
       baseMsg({
-        text: "@搬运工(20002) /download",
-        mentionsBot: false,
+        text: "@搬运工(20002) @鱼 /download",
+        mentionsBot: true,
+        mentions: [
+          { qq: "20002", name: "搬运工", kind: "other" },
+          { qq: "10000", name: "鱼", kind: "bot" },
+        ],
         replyIds: ["m-fwd"],
         quoted: { id: "m-fwd", userId: "20002", nickname: "搬运工", text: "[聊天记录]", images: [] },
       }),

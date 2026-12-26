@@ -699,7 +699,7 @@ test("② 画师：成功直发 outbox + fish.outbound 且不唤醒主鱼；失�
   let nextCalled = false;
   await runtime.commandsStage(createMessageCtx({
     chatKey: GROUP, platform: "qq", kind: "group", groupId: "222", userId: "10001", nickname: "主人",
-    text: "/draw reset", messageId: "60", mentionsBot: false, images: [], imageSegments: [], replyIds: [],
+    text: "/draw reset", messageId: "60", mentionsBot: true, images: [], imageSegments: [], replyIds: [],
   } as never), async () => {
     nextCalled = true;
   });
