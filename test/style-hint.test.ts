@@ -1548,3 +1548,36 @@ test("groupIntoBeats / latestBurstOf: 相邻两条均有不同 beatId 时即使�
   ];
   assert.equal(detectStyleHint(clichePrevBeat, NOW), null, "上一拍(r1)强套话不得在间隔<=15s时跨拍吸附进 r2");
 });
+
+test("detectRhythmHints / latestBeatKeyOf: 按说话条数回看（不按 2 小时清零），跨数小时/跨天照常累积 kTiny 与 kEnergy", () => {
+  const longText = "今天天气真不错大家准备去哪里玩啊";
+  // 每拍间隔 5 小时（全部早于 2 小时窗口之外），模拟低频群跨两天连说 5 拍长句零感叹
+  const sparseBeats = Array.from({ length: 5 }, (_, i) => ({
+    text: `${longText}${i}`,
+    at: NOW - (5 - i) * 5 * 3600_000,
+    beatId: `sparse-${i}`,
+  }));
+  assert.equal(latestBeatKeyOf(sparseBeats, NOW), "sparse-4", "latestBeatKeyOf 跨小时同样命中最近合格拍");
+  assert.deepEqual(
+    detectRhythmHints(sparseBeats, NOW, { rng: () => 0, targets: { tinyRatio: 0.07 } }),
+    [{ code: "style_hint_tiny" }],
+    "跨多小时无 2h 清零，kTiny=5 时照常可触发 style_hint_tiny",
+  );
+  assert.deepEqual(
+    detectRhythmHints(sparseBeats, NOW, { rng: () => 1, targets: { energyRatio: 0.25 } }),
+    [{ code: "style_hint_energy_dry" }],
+    "跨多小时连说 5 拍平句照常触发 style_hint_energy_dry",
+  );
+});
+
+test("detectStyleHint: 过度显式回指/垫词（倒是/这句/这话/这题/这标题）按弱口癖处理，单次放行、累计>=2触发", () => {
+  assert.equal(detectStyleHint([entry("这句说得对", 1_000)], NOW), null, "单次出现不误报");
+  assert.deepEqual(
+    detectStyleHint([entry("这句属实扎心", 30_000), entry("这句说得对", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "这句" },
+  );
+  assert.deepEqual(
+    detectStyleHint([entry("这账倒是不亏", 30_000), entry("这点倒是真的", 1_000)], NOW),
+    { code: "style_hint_cliche", token: "倒是" },
+  );
+});

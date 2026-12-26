@@ -152,15 +152,18 @@ export function computeEffectiveStreakLimit(personaLimit: number | undefined, st
   return Math.max(1, (personaLimit ?? DEFAULT_STREAK_LIMIT) + (streakOffset ?? 0));
 }
 
-/** 获取最近一次合格出站拍的标识（beatId 优先，回退 String(at)），用于抑制刹车的新拍复刹判定。 */
-export function latestBeatKeyOf(recent: readonly LedgerEntry[], now: number): string | undefined {
+/** 获取最近一次合格出站拍的标识（beatId 优先，回退 String(at)），按条数回看与 detectRhythmHints 口径一致，用于抑制刹车的新拍复刹判定。 */
+export function latestBeatKeyOf(recent: readonly LedgerEntry[], _now: number): string | undefined {
   for (let i = recent.length - 1; i >= 0; i--) {
     const entry = recent[i]!;
-    if (!isEligibleEntry(entry, now)) continue;
+    if (!isShortChatEntry(entry)) continue;
     return entry.beatId ?? String(entry.at);
   }
   return undefined;
 }
+
+/** 节奏闭环按说话条数回看的合格短出站上限（对齐 ledger.recent 200 条环形上限，不按小时清零，避免低频群或跨午休/隔夜把 kTiny/kShort/kEnergy 饿死）。 */
+export const STYLE_RHYTHM_LOOKBACK_ENTRIES = 200;
 
 /** 未接入人格目标时的缺省占比（与 style-eval 的通用观测口径对齐）。 */
 export const DEFAULT_RHYTHM_TARGETS: StyleRhythmTargets = { tinyRatio: 0.07, shortRatio: 0.25, multiMsgRatio: 0.25 };
@@ -376,40 +379,37 @@ const AI_CLICHE_RULES: readonly ClicheRule[] = [
   lit("管够", "soft"),
   lit("翘尾巴", "soft"),
   lit("尾巴都要翘", "soft"),
-  lit("见好就收", "soft"),
-  lit("浅尝辄止", "soft"),
-  lit("话糙理不糙", "soft"),
+  lit("见好就收", "soft"), lit("浅尝辄止", "soft"), lit("话糙理不糙", "soft"),
+  // 弱：过度显式回指与转折垫词（近 6 条累计 ≥2 次提醒省掉）
+  ...(["倒是", "这句", "这话", "这题", "这标题"] as const).map((t) => lit(t, "soft")),
 ];
 
-/**
- * 从一条出站文本里提取 AI 口癖（纯函数）：按规则顺序报第一条命中，强套话永远压过弱网感词；没有命中返回 undefined。
- */
+/** 从出站文本提取 AI 口癖（按规则顺序，强套话优先于弱网感词）。 */
 export function extractAiCliche(text: string): AiClicheHit | undefined {
   for (const rule of AI_CLICHE_RULES) {
     const match = rule.re.exec(text);
-    if (match === null) continue;
-    return { token: rule.reportMatch === true ? match[0] : rule.token, strength: rule.strength };
+    if (match !== null) return { token: rule.reportMatch === true ? match[0] : rule.token, strength: rule.strength };
   }
   return undefined;
 }
 
-/** 过滤出适合做口吻统计的常规短聊天消息（窗口内、单行、码点 ≤ 180、不含 URL）。 */
-function isEligibleEntry(entry: LedgerEntry, now: number): boolean {
-  if (now - entry.at > STYLE_HINT_WINDOW_MS) return false;
-  if (entry.text.includes("\n") || entry.text.includes("\r")) return false;
-  if (URL_RE.test(entry.text)) return false;
+/** 过滤常规短聊天消息（单行、码点 ≤ 180、不含 URL；不看时间窗）。 */
+function isShortChatEntry(entry: LedgerEntry): boolean {
+  if (entry.text.includes("\n") || entry.text.includes("\r") || URL_RE.test(entry.text)) return false;
   const trimmed = entry.text.trim();
-  if (!trimmed) return false;
-  return codePointsOf(trimmed).length <= STYLE_HINT_MAX_CODEPOINTS;
+  return trimmed.length > 0 && codePointsOf(trimmed).length <= STYLE_HINT_MAX_CODEPOINTS;
 }
 
-/** 最新一小波：从最新一条往前取与它相隔 ≤ LATEST_BURST_SPAN_MS 的紧邻常规短出站（同轮拆条的另一条落在这里）。 */
-/** 判断两条相邻（新 → 旧）出站记录是否同属一拍：都有 beatId 时严格按 beatId 比对，否则回退 <= LATEST_BURST_SPAN_MS。 */
+/** 过滤 2 小时窗口内常规短聊天消息（复读检测与表情冷场提醒用）。 */
+function isEligibleEntry(entry: LedgerEntry, now: number): boolean {
+  return now - entry.at <= STYLE_HINT_WINDOW_MS && isShortChatEntry(entry);
+}
+
+/** 判断两条相邻（新 → 旧）出站记录是否同属一拍。 */
 function isSameBeat(newer: LedgerEntry, older: LedgerEntry): boolean {
-  if (newer.beatId !== undefined && older.beatId !== undefined) {
-    return newer.beatId === older.beatId;
-  }
-  return newer.at - older.at <= LATEST_BURST_SPAN_MS;
+  return newer.beatId !== undefined && older.beatId !== undefined
+    ? newer.beatId === older.beatId
+    : newer.at - older.at <= LATEST_BURST_SPAN_MS;
 }
 
 function latestBurstOf(eligible: readonly LedgerEntry[]): LedgerEntry[] {
@@ -694,14 +694,14 @@ function countSinceLastHit<T>(itemsNewestFirst: readonly T[], hit: (item: T) => 
  */
 export function detectRhythmHints(
   recent: readonly LedgerEntry[],
-  now: number,
+  _now: number,
   options: StyleHintOptions = {},
 ): StyleRhythmHint[] {
   const allow = options.allowSignatureTokens ?? [];
   const allEligible: LedgerEntry[] = [];
-  for (let i = recent.length - 1; i >= 0; i--) {
+  for (let i = recent.length - 1; i >= 0 && allEligible.length < STYLE_RHYTHM_LOOKBACK_ENTRIES; i--) {
     const entry = recent[i]!;
-    if (isEligibleEntry(entry, now)) allEligible.push(entry);
+    if (isShortChatEntry(entry)) allEligible.push(entry);
   }
   if (allEligible.length === 0) return [];
 
