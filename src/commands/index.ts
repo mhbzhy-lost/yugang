@@ -89,18 +89,8 @@ import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
 import { baseChatKey, isGroupChatKey, isMasterUserOn, isPrivateChatKey, platformOfChatKey, type MasterMap } from "../channel/address.ts";
 import type { ChannelMessage } from "../channel/types.ts";
-import {
-  codingCommandAllowed,
-  isCodingCommandText,
-  parseCodingCommand,
-  releaseCodingLock,
-  replyCodingInFlight,
-  runCodingCommand as defaultRunCodingCommand,
-  sharedCodingInFlight,
-  tryAcquireCodingLock,
-  type CodingCommandDeps,
-  type CodingHostDeps,
-} from "./coding.ts";
+import { dispatchDownloadCommand, parseDownloadCommand, sharedDownloadInFlight, type DownloadHostDeps, type runDownloadCommand as defaultRunDownloadCommand } from "./download.ts";
+import { codingCommandAllowed, isCodingCommandText, parseCodingCommand, releaseCodingLock, replyCodingInFlight, runCodingCommand as defaultRunCodingCommand, sharedCodingInFlight, tryAcquireCodingLock, type CodingCommandDeps, type CodingHostDeps } from "./coding.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
@@ -197,6 +187,7 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   codingInFlight?: Set<string>;
   /** 测试注入：替换默认 runCodingCommand。 */
   runCodingCommand?: typeof defaultRunCodingCommand;
+  download?: DownloadHostDeps; downloadInFlight?: Set<string>; runDownloadCommand?: typeof defaultRunDownloadCommand;
 }
 
 /** /截图 白名单缺省值：未注入即任意 QQ 群（主人判定仍在 screenshotCommandAllowed 内）。 */
@@ -301,9 +292,9 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     const isAvscanCmd = isAvscanCommandText(msg.text, msg.quoted?.userId);
     const isCodingCmd = isCodingCommandText(msg.text, msg.quoted?.userId, msg.mentionsBot);
     const isEhCmd = isEhCommandText(msg.text, msg.quoted?.userId);
-    // `/关注` 机械命令（2026-12-22 自 watch 工具迁出）：解析与执行在 src/commands/watch.ts
+    const downloadCmd = parseDownloadCommand(msg.text, msg.quoted?.userId, msg.mentions, msg.mentionsBot);
     const watchCmd = parseWatchCommand(msg.text, msg.quoted?.userId);
-    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isCodingCmd && !isEhCmd && watchCmd === null) return null;
+    if (!msg.text.startsWith("/") && !isMetaCmd && !isDrawCmd && !isAvscanCmd && !isCodingCmd && !isEhCmd && downloadCmd === null && watchCmd === null) return null;
     // 主人判定按消息所在平台取号（isMasterUserOn）：平台无法判定时只在恰好配了一个平台的主人时回退比对
     const isMaster = isMasterUserOn(deps.master, platformOfChatKey(msg.chatKey), msg.userId);
     const fish = deps.getFish();
@@ -530,6 +521,10 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
 
     // ③ 非主人其余一律静默（不剔除 recent、不写任何状态）
     if (!isMaster) return null;
+    if (downloadCmd !== null && deps.download) {
+      deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
+      return dispatchDownloadCommand({ msg, command: downloadCmd, inFlight: deps.downloadInFlight ?? sharedDownloadInFlight(), host: deps.download, run: deps.runDownloadCommand, conversationFor: deps.conversationFor, getFish: deps.getFish, drainLoop: deps.drainLoop, signal: deps.drawRemoteAbort().signal });
+    }
 
     // `/关注` / `/取消关注` 写库类命令同步 scrub（与 /coding 同款，命令原文不进旁听簿）；`/关注列表` 只读不 scrub
     if (watchCmd !== null && watchCmd.action !== "list") {

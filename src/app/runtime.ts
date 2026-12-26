@@ -9,6 +9,9 @@ import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { CodingSessionStore } from "../coding/session-store.ts";
 import type { CodingHostDeps } from "../coding/host.ts";
+import { createQqDownloadFetcher } from "../commands/download-input.ts";
+import { resolveAria2Config } from "../external/aria2.ts";
+import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
 import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
@@ -431,6 +434,15 @@ const inbound = createInboundPipeline({
   // `/coding` 闸前直通命令：非主人白名单 = .env GROUPS（仅 QQ 平台群聊生效）；宿主依赖与 dispatch_coding 共用同一份 codingHost
   codingGroups: new Set(state.config.groups),
   coding: codingHost,
+  download: {
+    aria2Config: () => resolveAria2Config(),
+    downloadDir: () => resolveEffectiveDownloadDir(state.fishConfig().config.download.dir, resolveAria2Config()?.downloadDir),
+    chainOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "worker")),
+    models: state.models,
+    modelCircuit: state.modelCircuit,
+    recordUsage: (chatKey, entries, label) => { for (const entry of entries) recordSubagentUsage(chatKey, entry, label); },
+    fetcher: createQqDownloadFetcher(state.onebot),
+  },
 });
 export const {
   debouncer,

@@ -22,6 +22,7 @@ import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import type { WatchCommandDeps } from "../commands/watch.ts";
 import type { CodingHostDeps } from "../commands/coding.ts";
+import type { DownloadHostDeps } from "../commands/download.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { GeminiSearchConfig } from "../external/x-search.ts";
@@ -162,9 +163,7 @@ export interface InboundPipelineDeps {
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
-  /** `/coding` 闸前直通命令：非主人白名单（`.env GROUPS`，仅 QQ 平台群聊生效）与宿主依赖（解析、权限、单飞与回执都在 src/commands）。 */
-  codingGroups?: ReadonlySet<string>;
-  coding?: CodingHostDeps;
+  codingGroups?: ReadonlySet<string>; coding?: CodingHostDeps; download?: DownloadHostDeps;
 }
 
 export interface InboundPipeline {
@@ -246,8 +245,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     geminiSearch,
     xSearchProxy,
     sauceNaoKey,
-    codingGroups,
-    coding,
+    codingGroups, coding, download,
   } = deps;
 
   const isWhitelistedPrivate = (platform: string, userId: string): boolean => {
@@ -485,9 +483,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(geminiSearch ? { geminiSearch } : {}),
       ...(xSearchProxy !== undefined ? { xSearchProxy } : {}),
       ...(sauceNaoKey !== undefined ? { sauceNaoKey } : {}),
-      // `/coding` 闸前直通命令：白名单与宿主依赖透传（解析、权限闸、单飞锁与回执都在 src/commands/coding.ts）
-      ...(codingGroups ? { codingGroups } : {}),
-      ...(coding ? { coding } : {}),
+      ...(codingGroups ? { codingGroups } : {}), ...(coding ? { coding } : {}), ...(download ? { download } : {}),
       // 好友白名单私聊自控命令（/help /new /人格）与群聊 `/help` 白名单
       isFriendPrivate: (chatKey) => {
         const addr = parseChatAddress(chatKey);

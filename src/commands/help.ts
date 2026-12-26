@@ -96,6 +96,7 @@ export function renderHelpText(ctx: HelpCommandContext): string {
       "/eh",
       "/avscan",
       "/coding",
+      "/download",
     ].join("、");
     const capabilities = "聊天、语音、表情包、识图、看视频、历史回溯、画图、编程沙盒、表情库管理、运维配置（config）";
     lines.push(messages["help_scene_master_private"] ?? "");
@@ -139,7 +140,7 @@ export function renderHelpText(ctx: HelpCommandContext): string {
   lines.push(renderTemplate(messages["help_capabilities_line"] ?? "{{capabilities}}", { capabilities }));
 
   if (isMaster) {
-    const extra = ["/人格（查/切）", "/关注", "/取消关注", "/关注列表", "/压缩", "/开看图", "/关看图", "/draw-direct", "/meta"].join("、");
+    const extra = ["/人格（查/切）", "/关注", "/取消关注", "/关注列表", "/压缩", "/开看图", "/关看图", "/draw-direct", "/meta", "/download"].join("、");
     lines.push(renderTemplate(messages["help_master_extra_line"] ?? "{{commands}}", { commands: extra }));
   }
 

@@ -230,7 +230,14 @@ restart_done: 重启完成，配置已生效。
 cmd_personas: 可用人格：{{list}}（用 /切换人格 <名> 切换）
 cmd_switched: 切换完成，当前人格：{{persona}}
 cmd_bad_persona: 没有这个人格：{{persona}}。{{list}}
-cmd_unknown: 不认识的指令：{{cmd}}。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan
+cmd_unknown: 不认识的指令：{{cmd}}。可用：/help、/查询可用人格、/切换人格 <名>、/记忆、/压缩、/new（仅私聊）、/开看图、/关看图、/eh、/avscan、/download
+# /download 闸前机械命令回执（src/commands/download.ts 消费）
+cmd_download_usage: 用法：/download <磁力链接或指令>（如查进度、列队列、移除 <GID>），或引用含磁力/合集的消息回复 /download
+cmd_download_not_configured: /download 未配置 aria2 RPC（需同时设置 ARIA2_RPC_URL 与 ARIA2_RPC_SECRET）
+cmd_download_busy: 当前会话已有正在处理的 /download 任务，请稍后再试
+cmd_download_no_model: 没有可用的下载子代理模型（请检查 config/models.json）
+cmd_download_failed: /download 执行失败：{{reason}}
+cmd_download_empty: /download 子代理未返回有效内容
 help_scene_master_private: 当前场景：主人私聊（全量权限）
 help_scene_friend_private: 当前场景：好友私聊（独立会话，不参与长期记忆）
 help_scene_group: 当前场景：群聊
