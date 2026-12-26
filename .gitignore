@@ -31,3 +31,6 @@ fish.config.json
 
 # Python 字节码缓存（scripts/comfy-tuner 的单测会 import 同目录模块而产生）
 __pycache__/
+
+# 裁判底盘本地日志、缓存与遥测
+.harness/
