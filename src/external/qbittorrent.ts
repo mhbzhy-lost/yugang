@@ -213,8 +213,10 @@ export function createQBittorrentClient(
           headers: { "content-type": "application/x-www-form-urlencoded" },
           body: body.toString(),
         });
-        const text = await readBodyCapped(res, 4096, { signal: s }).catch(() => "");
-        if (!res.ok || text.trim() !== "Ok.") {
+        const text = res.status === 204 ? "" : await readBodyCapped(res, 4096, { signal: s }).catch(() => "");
+        const trimmed = text.trim();
+        const okBody = res.status === 204 || trimmed === "Ok." || trimmed === "";
+        if (!res.ok || !okBody) {
           throw new Aria2Error("auth_failed", redact(`qBittorrent 登录失败（HTTP ${res.status}）`));
         }
         const cookie = extractSidCookie(res);

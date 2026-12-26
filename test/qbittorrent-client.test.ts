@@ -53,8 +53,8 @@ test("createQBittorrentClient: 自动登录、403 重登、磁力去重与提交
       if (params.get("password") !== "super-secret-pw") {
         return new Response("Fails.", { status: 200 });
       }
-      return new Response("Ok.", {
-        status: 200,
+      return new Response(loginCalls === 1 ? "Ok." : null, {
+        status: loginCalls === 1 ? 200 : 204,
         headers: { "set-cookie": `SID=sid-${loginCalls}; HttpOnly; Path=/` },
       });
     }
