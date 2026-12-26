@@ -178,6 +178,7 @@ export const DEFAULT_PRICES: Readonly<Record<string, PriceEntry>> = {
   "glm-5.3-flash": price(0.8, 0.23, 2.8, CNY),
   "glm-5.3-flashx": price(2, 0.57, 7, CNY),
   "qwen4-max": price(10, 0.5, 30, CNY),
+  "qwen3.8-flash": price(0.8, 0.1, 2.7, CNY),
   "deepseek-v4.1-flash*": price(0.3, 0.006, 1.2, USD),
   "deepseek-flash": price(0.3, 0.006, 1.2, USD),
   "text-embedding-v4": price(0.5, 0, 0, CNY),
