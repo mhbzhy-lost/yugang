@@ -82,7 +82,11 @@ import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
 import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
-import { CodingSessionStore } from "../src/coding/session-store.ts";
+const CodingSessionStore = class {
+  snapshot() { return { epoch: 0, turns: [] }; }
+  commit() {}
+  reset() {}
+};
 import { createSandboxClient } from "../src/sandbox/client.ts";
 import { createCodingOutboundDeliver } from "../src/app/coding-outbound.ts";
 import { createMarkdownCardRendererFromEnv } from "../src/app/screenshot-wiring.ts";

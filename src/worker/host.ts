@@ -58,6 +58,9 @@ export async function executeWorkerTurn(
     ehGroups: deps.ehGroups,
     aria2Configured: deps.aria2Configured,
     roundMediaRefs: input.roundMediaRefs,
+    gifAutoCollect: input.gifAutoCollect ?? deps.gifAutoCollectOf?.(input.chatKey),
+    drawEnabled: input.drawEnabled ?? deps.drawEnabledOf?.(),
+    screenshotAvailable: input.screenshotAvailable ?? deps.screenshotAvailable,
   });
   if (!policy) {
     return emptyResult("denied", startedAt, "worker_denied");
@@ -134,22 +137,22 @@ export async function executeWorkerTurn(
     const ehPasswordsObj = Object.keys(built.ehPasswords).length > 0 ? built.ehPasswords : {};
     const deliveredFilePaths: string[] = [];
 
-    if (input.deliveryMode === "direct" && deps.enqueueOutbox) {
-      if (ehFiles.length > 0 && deps.deliverEhFiles) {
-        const sent = await deps.deliverEhFiles({
-          chatKey: input.chatKey,
-          files: ehFiles,
-          passwords: ehPasswordsObj,
-          enqueue: async (item) => {
-            await deps.enqueueOutbox?.(item);
-          },
-        });
-        deliveredFilePaths.push(...sent);
-      }
+    if (ehFiles.length > 0 && deps.deliverEhFiles && deps.enqueueOutbox) {
+      const sent = await deps.deliverEhFiles({
+        chatKey: input.chatKey,
+        files: ehFiles,
+        passwords: ehPasswordsObj,
+        enqueue: async (item) => {
+          await deps.enqueueOutbox?.(item);
+        },
+      });
+      deliveredFilePaths.push(...sent);
+    }
 
+    if (input.deliveryMode === "direct" && deps.enqueueOutbox) {
       if (runRes.status === "ok" && runRes.rawText.trim()) {
         const cardRef = deps.renderMarkdownCard
-          ? await deps.renderMarkdownCard(runRes.rawText, input.chatDir).catch(() => undefined)
+          ? await deps.renderMarkdownCard(runRes.rawText, input.chatKey).catch(() => undefined)
           : undefined;
         if (cardRef) {
           await deps.enqueueOutbox({

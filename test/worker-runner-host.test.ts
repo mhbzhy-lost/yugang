@@ -263,3 +263,93 @@ test("executeWorkerTurn honors lockAcquired token (no self-deadlock), releases l
   );
   assert.equal(frame, "DRAW:画一只猫|已画好");
 });
+
+test("runWorkerTurn speaks real @earendil-works/pi-ai streamSimple events (text_delta.delta / toolcall_end.toolCall / done.message / toolResult) and fails on maxSteps", async () => {
+  const seenRoles: string[] = [];
+  let step = 0;
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+  const res = await runWorkerTurn({
+    conversationId: "conv-piai",
+    jobId: "job-piai",
+    task: "测试真实 pi-ai 事件",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-26",
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "pong" }),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* (_model: unknown, ctx: unknown) {
+      const messages = (ctx as { messages: Array<{ role: string }> }).messages;
+      for (const m of messages) seenRoles.push(m.role);
+      step += 1;
+      if (step === 1) {
+        const call = { type: "toolCall" as const, id: "call-1", name: "ping", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield {
+          type: "done",
+          message: {
+            role: "assistant",
+            content: [call],
+            stopReason: "toolUse",
+            usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 },
+          },
+        };
+      } else {
+        yield { type: "text_delta", delta: "收到 " };
+        yield { type: "text_delta", delta: "pong！" };
+        yield {
+          type: "done",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "收到 pong！" }],
+            stopReason: "stop",
+            usage: { input: 7, output: 4, cacheRead: 2, cacheWrite: 0 },
+          },
+        };
+      }
+    },
+  });
+  assert.equal(res.status, "ok");
+  assert.equal(res.rawText, "收到 pong！");
+  assert.ok(seenRoles.includes("toolResult"), "must feed back ToolResultMessage with role: 'toolResult'");
+  assert.equal(res.usage.length, 2);
+
+  // maxSteps 耗尽必须返回 status: "failed", error: "max_steps"
+  const maxRes = await runWorkerTurn({
+    conversationId: "conv-max",
+    jobId: "job-max",
+    task: "无限工具循环",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-26",
+    maxSteps: 2,
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "pong" }),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      const call = { type: "toolCall" as const, id: `c-${Math.random()}`, name: "ping", arguments: {} };
+      yield { type: "toolcall_end", toolCall: call };
+      yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+    },
+  });
+  assert.equal(maxRes.status, "failed");
+  assert.ok(maxRes.error?.includes("max_steps"));
+});

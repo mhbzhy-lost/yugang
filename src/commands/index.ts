@@ -30,7 +30,6 @@ import type { RecentChatMessage } from "../qq/debounce.ts";
 import type { splitBypass } from "../qq/bypass.ts";
 import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation } from "../memory/index.ts";
-import { parseMemoryCommand } from "../memory/index.ts";
 import type { DrawStage } from "../tools/draw/engine.ts";
 import type { DrawWorkingVariant } from "../tools/draw/backends/types.ts";
 import type { LocalDrawSessionStore } from "../tools/draw/local-llm.ts";
@@ -47,7 +46,7 @@ import {
   type LocalDrawCommandResult,
 } from "./draw.ts";
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
-import { runMemoryCommand, type MemoryCommandDeps } from "./memory.ts";
+import type { MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, runFriendPrivateCommand, isFriendPrivateSelfCommand, type AdminCommandDeps } from "./admin.ts";
 import {
   HELP_DEFAULT_COOLDOWN_SECONDS,
@@ -411,8 +410,8 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
     if (doCommand) {
       if (!doCommandAllowed(msg, deps.master, deps.codingGroups ?? EMPTY_GROUPS)) return null;
       deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq);
-      const inFlight = deps.workerInFlight ?? sharedWorkerInFlight();
-      if (!tryAcquireWorkerLock(msg.chatKey, inFlight)) return null;
+      const inFlight = deps.workerInFlight ?? deps.workerHost?.inFlightLocks ?? sharedWorkerInFlight();
+      if (!tryAcquireWorkerLock(msg.chatKey, inFlight)) return "busy";
       try {
         return await runDoCommand(
           { msg, command: doCommand, signal: deps.drawRemoteAbort().signal, lockAcquired: true, inFlight, isMaster },

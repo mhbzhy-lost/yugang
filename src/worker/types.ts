@@ -107,6 +107,11 @@ export interface ExecuteWorkerTurnInput {
   readonly triggerSnapshot?: WorkerTriggerSnapshot;
   readonly roundMediaRefs?: readonly string[];
   readonly videoPoolSnapshot?: readonly WorkerVideoPoolEntry[];
+  readonly quotedText?: string;
+  readonly quotedImages?: readonly string[];
+  readonly gifAutoCollect?: boolean;
+  readonly drawEnabled?: boolean;
+  readonly screenshotAvailable?: boolean;
   readonly currentDate?: string;
   readonly lockAcquired?: boolean;
   readonly abortTimeoutMs?: number;
@@ -136,6 +141,9 @@ export interface WorkerHostDeps {
   readonly inFlightLocks: Set<string>;
   readonly ehGroups: ReadonlySet<string>;
   readonly aria2Configured: boolean;
+  readonly gifAutoCollectOf?: (chatKey: string) => boolean;
+  readonly drawEnabledOf?: () => boolean;
+  readonly screenshotAvailable?: boolean;
   readonly extraSecrets?: readonly string[];
   readonly sandboxClient?: SandboxClient;
   readonly resolveChatSandboxRoot?: (chatDir: string) => string | undefined;

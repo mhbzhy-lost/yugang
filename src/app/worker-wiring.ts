@@ -39,6 +39,9 @@ export interface WorkerWiringInput {
   readonly systemTemplate: string;
   readonly ehGroups: ReadonlySet<string>;
   readonly aria2Configured: boolean;
+  readonly gifAutoCollectOf?: (chatKey: string) => boolean;
+  readonly drawEnabledOf?: () => boolean;
+  readonly screenshotAvailable?: boolean;
   readonly extraSecrets?: readonly string[];
   readonly resolveCandidates: () => readonly WorkerCandidateModel[];
   readonly buildToolset?: WorkerHostDeps["buildToolset"];
@@ -55,6 +58,9 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
     inFlightLocks: new Set<string>(),
     ehGroups: wiring.ehGroups,
     aria2Configured: wiring.aria2Configured,
+    ...(wiring.gifAutoCollectOf ? { gifAutoCollectOf: wiring.gifAutoCollectOf } : {}),
+    ...(wiring.drawEnabledOf ? { drawEnabledOf: wiring.drawEnabledOf } : {}),
+    ...(wiring.screenshotAvailable !== undefined ? { screenshotAvailable: wiring.screenshotAvailable } : {}),
     ...(wiring.extraSecrets ? { extraSecrets: wiring.extraSecrets } : {}),
     ...(wiring.buildToolset ? { buildToolset: wiring.buildToolset } : {}),
     runTurn: runWorkerTurn,

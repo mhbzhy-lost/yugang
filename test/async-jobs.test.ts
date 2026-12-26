@@ -466,7 +466,7 @@ test("回注帧透传 outcome.filePaths：成功帧尾部附宿主文件清单�
   const failed = renderSubagentResultFrame({ status: "failed", brief: "任务 B", summary: "出错了", filePaths: ["sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
   assert.equal(failed.includes("sandbox/1700000000000-abcdef-pack.zip"), false, "失败帧不附文件清单");
   const draw = renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "流萤上树", summary: "gen/a.png", filePaths: ["sandbox/1700000000000-abcdef-pack.zip"] }, prompts.messages);
-  assert.equal(draw.includes("sandbox/1700000000000-abcdef-pack.zip"), false, "自主画图帧不附文件清单");
+  assert.equal(draw.includes("sandbox/1700000000000-abcdef-pack.zip"), true, "组合任务画图帧亦保留文件清单提示（F-f6d7e3c05eb4）");
   const plain = renderSubagentResultFrame({ status: "ok", brief: "任务 C", summary, filePaths: [] }, prompts.messages);
   assert.equal(plain.includes("pack.zip"), false, "没有文件时不附提示");
   assert.throws(

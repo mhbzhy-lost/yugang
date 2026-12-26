@@ -7,6 +7,7 @@
  */
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { isGroupChatKey, isMasterUserOn, parseChatAddress, type ChatKind } from "../../channel/address.ts";
+import { chatSandboxDirOf } from "../../channel/chat-sandbox.ts";
 import { resolveWorkerPolicy } from "../../worker/policy.ts";
 import { executeWorkerTurn } from "../../worker/host.ts";
 import type { WorkerTriggerSnapshot, WorkerVideoPoolEntry } from "../../worker/types.ts";
@@ -131,15 +132,17 @@ export function createDispatchTool(
         | undefined;
       const round = live?.run?.inputs?.[0];
       const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
-      const isMaster = trigger?.userId !== undefined && isMasterUserOn(deps.master, addr?.platform ?? "qq", trigger.userId);
+      const masterRef = deps.masters ?? deps.master;
+      const isMaster = trigger?.userId !== undefined && isMasterUserOn(masterRef, addr?.platform ?? "qq", trigger.userId);
       const isFriendPrivate = !isGroup && !isMaster;
       const roundMediaRefs = round !== undefined ? deps.roundMediaRefsOf?.(round) : undefined;
       const chatDrawEnabled = deps.chatDrawEnabledOf?.(chatKey) === true;
+      const chatDir = chatSandboxDirOf(chatKey) ?? chatKey.replace(/[^a-zA-Z0-9_-]/g, "_");
 
       const res = await runDispatchAction(args, {
         conversationId: convId,
         chatKey,
-        chatDir: chatKey.replaceAll(":", "-"),
+        chatDir,
         kind: isGroup ? "group" : "private",
         ...(isGroup && addr ? { groupId: addr.id } : {}),
         ...(trigger?.userId !== undefined ? { senderId: String(trigger.userId) } : {}),
@@ -151,38 +154,46 @@ export function createDispatchTool(
         ...(roundMediaRefs ? { roundMediaRefs } : {}),
         ...(trigger ? { triggerSnapshot: trigger } : {}),
         enqueueWorkerJob: (payload) => {
+          const host = deps.workerHost;
+          if (!host) {
+            throw new Error("dispatch_denied: 后台 Worker 宿主未装配");
+          }
           const handle = coordinator.enqueue({
             chatKey: payload.chatKey,
             kind: "worker",
             brief: payload.brief,
             ...(trigger?.messageId !== undefined ? { originMsgId: trigger.messageId } : {}),
           });
-          if (deps.workerHost) {
-            const host = deps.workerHost;
-            void executeWorkerTurn(
-              {
-                conversationId: convId,
-                chatKey: payload.chatKey,
-                chatDir: chatKey.replaceAll(":", "-"),
-                kind: isGroup ? "group" : "private",
-                ...(isGroup && addr ? { groupId: addr.id } : {}),
-                ...(trigger?.userId !== undefined ? { senderId: String(trigger.userId) } : {}),
-                isMaster,
-                isFriendPrivate,
-                deliveryMode: "inject",
-                task: payload.task,
-                jobId: handle.jobId,
-                drawScopeId: `draw-${handle.jobId}`,
-                ...(payload.triggerSnapshot ? { triggerSnapshot: payload.triggerSnapshot } : {}),
-                ...(payload.roundMediaRefs ? { roundMediaRefs: payload.roundMediaRefs } : {}),
-                ...(payload.videoPoolSnapshot ? { videoPoolSnapshot: payload.videoPoolSnapshot } : {}),
-                signal: handle.signal,
-              },
-              host,
-            ).then((outcome) =>
-              handle.settle({
-                status: outcome.status === "ok" ? "ok" : outcome.status === "aborted" ? "aborted" : "failed",
-                summary: outcome.summary,
+          void executeWorkerTurn(
+            {
+              conversationId: convId,
+              chatKey: payload.chatKey,
+              chatDir,
+              kind: isGroup ? "group" : "private",
+              ...(isGroup && addr ? { groupId: addr.id } : {}),
+              ...(trigger?.userId !== undefined ? { senderId: String(trigger.userId) } : {}),
+              isMaster,
+              isFriendPrivate,
+              deliveryMode: "inject",
+              task: payload.task,
+              jobId: handle.jobId,
+              drawScopeId: `draw-${handle.jobId}`,
+              ...(payload.triggerSnapshot ? { triggerSnapshot: payload.triggerSnapshot } : {}),
+              ...(payload.roundMediaRefs ? { roundMediaRefs: payload.roundMediaRefs } : {}),
+              ...(payload.videoPoolSnapshot ? { videoPoolSnapshot: payload.videoPoolSnapshot } : {}),
+              signal: handle.signal,
+            },
+            host,
+          )
+            .then((outcome) => {
+              const status = outcome.status === "ok" ? "ok" : outcome.status === "aborted" ? "aborted" : "failed";
+              const fallbackSummary =
+                status === "ok"
+                  ? outcome.summary
+                  : outcome.summary || outcome.error || (outcome.status === "busy" ? "当前会话已有后台任务在运行" : "后台任务执行失败");
+              return handle.settle({
+                status,
+                summary: fallbackSummary,
                 verifiedUrls: outcome.verifiedUrls,
                 mediaPaths: outcome.mediaPaths,
                 filePaths: outcome.filePaths,
@@ -193,9 +204,21 @@ export function createDispatchTool(
                 steps: outcome.steps,
                 durationMs: outcome.durationMs,
                 ...(outcome.ttftMs !== undefined ? { ttftMs: outcome.ttftMs } : {}),
-              }),
-            );
-          }
+              });
+            })
+            .catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              return handle.settle({
+                status: "failed",
+                summary: `后台任务执行异常：${msg.slice(0, 200)}`,
+                verifiedUrls: [],
+                mediaPaths: [],
+                usage: [],
+                error: msg,
+                steps: 0,
+                durationMs: 0,
+              });
+            });
           return { jobId: handle.jobId };
         },
         listJobs: (key) => deps.asyncJobs?.listForChat(key) ?? [],

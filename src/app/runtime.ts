@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
+import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createQqDownloadFetcher } from "../commands/download-input.ts";
 import { resolveAria2Config } from "../external/aria2.ts";
@@ -250,9 +251,12 @@ export const stopAsyncJobs = asyncJobsModule.stop;
 // ── 统一全能一次性 Worker 宿主装配（主鱼 dispatch 与人类 /do 共享；无多轮 CodingSessionStore）──
 const workerHost = createWorkerHostDeps({
   models: state.models,
-  systemTemplate: "",
-  ehGroups: new Set(state.config.groups),
+  systemTemplate: loadAgentBundle(AGENTS_ROOT, "worker").systemPrompt,
+  ehGroups: state.config.ehGroups,
   aria2Configured: Boolean(resolveAria2Config()),
+  drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
+  gifAutoCollectOf: () => state.fishConfig().config.gifAutoCollect === true,
+  screenshotAvailable: Boolean(process.env.RENDERER_URL?.trim() && process.env.RENDERER_TOKEN?.trim()),
   extraSecrets: (() => {
     const s = resolveAria2Config()?.secret;
     return s ? [s] : [];
@@ -293,6 +297,7 @@ export const bootRuntime = createBootRuntime({
   roundView: roundEngine.roundView,
   asyncJobs: asyncJobsModule,
   workerHost,
+  ehGroups: state.config.ehGroups,
 });
 
 const publicizePendingForApproval = createMemoryPublicizer({
@@ -420,6 +425,7 @@ const inbound = createInboundPipeline({
   // `/do` 闸前直通命令：非主人白名单 = .env GROUPS（仅 QQ 平台群聊生效）
   codingGroups: new Set(state.config.groups),
   workerHost,
+  ehGroups: state.config.ehGroups,
   download: {
     aria2Config: () => resolveAria2Config(),
     downloadDir: () => resolveEffectiveDownloadDir(state.fishConfig().config.download.dir, resolveAria2Config()?.downloadDir),

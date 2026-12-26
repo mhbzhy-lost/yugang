@@ -32,7 +32,12 @@ import {
   type RunCodingTurnInput,
   type RunCodingTurnResult,
 } from "./runner.ts";
-import type { CodingSessionStore } from "./session-store.ts";
+/** 已移除的 CodingSessionStore 兼容类型桩（全一次性 Worker 后不再持有跨轮历史）。 */
+export type CodingSessionStore = {
+  snapshot: (key: string) => unknown;
+  commit: (key: string, entry: unknown) => void;
+  reset: (key: string) => void;
+};
 
 /** 动态表情状态灯：阶段 → QQ 表情中文名（全部经 resolveQqEmojiInput 解析标准 id；平台无 react 能力或调用失败时静默忽略）。 */
 export const CODING_STATUS_EMOJIS = Object.freeze({

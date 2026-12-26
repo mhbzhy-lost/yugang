@@ -282,7 +282,7 @@ export function renderSubagentResultFrame(
         : "subagent_result_frame";
   if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
   const frame = renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
-  if (input.status !== "ok" || isDrawDelivered) return frame;
+  if (input.status !== "ok") return frame;
   let out = frame;
   const delivered = [...new Set(input.deliveredFilePaths ?? [])];
   if (delivered.length > 0) {
