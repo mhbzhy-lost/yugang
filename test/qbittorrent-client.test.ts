@@ -248,7 +248,8 @@ test("compose.yaml: qbittorrent sidecar 固定 digest、长语法绑定外置盘
   assert.match(qbBlock, /16881:16881\/udp/);
   assert.doesNotMatch(qbBlock, /8080:8080/);
   assert.match(qbBlock, /create_host_path:\s*false/);
-  assert.match(qbBlock, /\.\/var\/qbittorrent:\/config/);
+  assert.match(qbBlock, /\$\{QBITTORRENT_CONFIG_DIR:-\.\.\/yugang-qbittorrent\}:\/config/);
+  assert.doesNotMatch(qbBlock, /\.\/var\/qbittorrent:\/config/);
 
   const fishStart = compose.indexOf("\n  fish:");
   const sixtyStart = compose.indexOf("\n  sixty:");

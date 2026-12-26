@@ -329,7 +329,8 @@ services:
       WEBUI_PORT: "8080"
       TORRENTING_PORT: "16881"
     volumes:
-      - ./var/qbittorrent:/config
+      # 必须放在仓库目录之外（不放 ./var/qbittorrent），避免 qBittorrent 创建的 ipc-socket 嵌套在 fish 的 .:/app / ./var:/data 下触发 OrbStack 挂载死锁。
+      - ${QBITTORRENT_CONFIG_DIR:-../yugang-qbittorrent}:/config
       - type: bind
         source: ${ARIA2_HOST_DOWNLOAD_DIR:-/Volumes/WD HC320/下载}
         target: /downloads
