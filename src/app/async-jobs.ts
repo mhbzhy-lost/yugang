@@ -9,8 +9,8 @@
  *  3. 空闲排队回注：会话忙（在途提交 / 换页 / round-guard 在途轮，由 rounds.ts 的 isConversationBusy 统一判定）时
  *     推入按 chatKey 隔离的 FIFO，等 rounds.ts 轮收尾 finally 的 notifyIdle 再出队；等待超过 TTL 丢弃并记日志。
  *     回注轮解析当前 chatKey 最新映射的会话（切人格后不往冷会话投递），trigger.userId 必空、kind=subagent_result。
- *  4. 在途轻感知：formatInFlightHint 渲染 `[在途任务]` 尾段（简述经 sanitizeExternalText maxLen 60 + 中和伪造宿主标签），
- *     由 rounds.ts 拼在当轮 user 尾部，绝不进 system prompt。
+ *  4. 在途轻感知：formatInFlightHint 渲染 `在途任务：…` 文本（简述经 sanitizeExternalText maxLen 60 + 中和伪造宿主标签），
+ *     由 finalizeRoundText 包进当轮 `<system-reminder kind="round">` 块，绝不进 system prompt。
  *  5. 槽位看门狗：硬超时 / cancel 只是 abort 信号，协程可能无视信号挂死；abort 后起宽限看门狗（缺省 30s），
  *     到期仍未 settle 就强制释放并发槽并打 slot_forced_release 告警，迟到 settle 照常落账但不再回注。
  *
@@ -54,7 +54,7 @@ export interface AsyncJobEnqueueInput {
   chatKey: string;
   /** 任务类型（browser / draw / research / eh_browse / meme_ingest …），自由字符串，按 (chatKey, kind) 单飞。 */
   kind: string;
-  /** 任务简述（外部文本）：登记时即清洗截断，用于 [在途任务] 尾段、job_control 列表与回注帧。 */
+  /** 任务简述（外部文本）：登记时即清洗截断，用于 在途任务 提醒、job_control 列表与回注帧。 */
   brief: string;
   /** 原请求消息 id：回注轮 trigger.messageId 并进 quoteIds，供主鱼自然引用原请求。 */
   originMsgId?: number | string;

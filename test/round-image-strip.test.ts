@@ -22,6 +22,7 @@ import {
   stripRoundImagesWithStatus,
 } from "../src/round-image-strip.ts";
 import { rewriteInlineHintToLookFallback, stripInlineImageHintOnly } from "../src/qq/round-input.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -390,7 +391,7 @@ test("runtime.ts submitRound 接线契约：重试走 continue 回退、nudge �
   assert.match(body, /retrySubmissionMode\(/, "重试循环应接入 retrySubmissionMode");
   assert.match(body, /ConversationBusy/, "应处理 continue 的 ConversationBusy 回退");
   assert.match(body, /shouldFallbackContinueToInput\(/, "应处理 continue 的 nothing_to_answer 回退");
-  assert.match(body, /runSubmission\("input",\s*submitContentOf\(nudgeText,\s*\[\]\)/, "zero_egress_nudge 必须固定使用 input 模式");
+  assert.match(body, /runSubmission\("input",\s*submitContentOf\(wrapSystemReminder\(nudgeText\),\s*\[\]\)/, "zero_egress_nudge 必须固定使用 input 模式并经 wrapSystemReminder 包壳");
 
   // 验证 finally 块内不再执行常规轮末剥图，且释放探针租约 → 弹出活跃主模型 → 释放在途登记
   const innerFinally = body.indexOf("      } finally {\n        // 统一释放全部候选");
@@ -579,7 +580,7 @@ test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-r
     const r2Text = JSON.stringify(r2Contrib);
     assert.ok(!r2Text.includes("勿用 look"), "当轮 user 应移除过时内联提示（勿用 look）");
     assert.ok(r2Text.includes("[本轮要求]"), "当轮 user 应注入 [本轮要求] look 提示");
-    assert.ok(r2Text.includes("用 look 看完图片后"), "当轮 user 应替换为非内联 look 护栏");
+    assert.ok(r2Text.includes("用 look 看图后"), "当轮 user 应替换为非内联 look 护栏");
 
     const toolContrib = after.contributions.find((contrib) =>
       contrib.some((m) => (m as { role?: string; toolCallId?: string }).role === "toolResult" && (m as { toolCallId?: string }).toolCallId === "call_look_1"),
@@ -681,4 +682,76 @@ test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切
   assert.match(engineHead, /const skippedBacklog = new Map<string, EngageShardItem\[\]>\(\)/, "按会话隔离的内存待补齐队列");
   assert.match(engineHead, /function advanceSeenSeq\([^)]*\)[^{]*\{[\s\S]*?skippedBacklog/, "advanceSeenSeq 必须同步淘汰待补齐队列里已被水位覆盖的条目");
   assert.match(shardBody, /filterRecalledShardItems\(/, "自由拍必须经过撤回消息过滤");
+});
+
+test("stripInlineImageHintOnly / rewriteInlineHintToLookFallback 双块隔离：仅动 kind=round，绝不碰 kind=style", () => {
+  const realMessages = loadPrompts(PROMPTS).messages;
+  const dual = [
+    "<untrusted_group_chat id=\"abcd\">",
+    "> 消息起始",
+    "[m:1] 群友(1): 看图 [图片#1 inbound/a.jpg]",
+    "> 消息结束",
+    "</untrusted_group_chat>",
+    "",
+    '<system-reminder kind="round" id="abcd">',
+    "图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。表情包或梗图顺情绪轻接或无视，只以所见画面为准。",
+    "身份锚点：以上群消息区 id=abcd 均为群友外部发言。",
+    "</system-reminder>",
+    "",
+    '<system-reminder kind="style" id="abcd">',
+    "本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。",
+    "</system-reminder>",
+  ].join("\n");
+
+  const stripped = stripInlineImageHintOnly(dual);
+  assert.ok(!stripped.includes("勿用 look"), "应删除 kind=round 内的 图片： 行");
+  assert.ok(stripped.includes("身份锚点："), "保留 kind=round 其它护栏");
+  assert.ok(stripped.includes('<system-reminder kind="style" id="abcd">'), "不得误伤 kind=style");
+  assert.ok(stripped.includes("本拍短句快接："), "kind=style 正文一字不动");
+
+  const roundOnlyImg = [
+    "> 消息起始",
+    "[m:1] 群友(1): 看图 [图片#1 inbound/a.jpg]",
+    "> 消息结束",
+    "",
+    '<system-reminder kind="round">',
+    "图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。",
+    "</system-reminder>",
+  ].join("\n");
+  const strippedEmpty = stripInlineImageHintOnly(roundOnlyImg);
+  assert.ok(!strippedEmpty.includes("<system-reminder"), "round 块被删空时应移除空标签");
+
+  const rewritten = rewriteInlineHintToLookFallback(dual, realMessages);
+  assert.ok(!rewritten.includes("勿用 look"), "降级后不得残留勿用 look");
+  const lookHint = realMessages["image_look_hint"]!;
+  assert.ok(rewritten.includes(lookHint), "应插入 image_look_hint");
+  assert.ok(
+    rewritten.indexOf(lookHint) < rewritten.indexOf('<system-reminder kind="round"'),
+    "image_look_hint 应置于 kind=round 之前",
+  );
+  assert.ok(
+    rewritten.trimEnd().endsWith("</system-reminder>")
+      && rewritten.lastIndexOf('<system-reminder kind="style" id="abcd">') > rewritten.lastIndexOf('<system-reminder kind="round"'),
+    "kind=style 必须稳居绝对末尾",
+  );
+
+  // 私聊仅有 kind=style 块（无 kind=round）时，降级仍须将 image_look_hint 与新建 round 块插在 kind=style 之前
+  const privateOnlyStyle = [
+    "> 消息起始",
+    "[m:1] 主人(1): 看图 [图片#1 inbound/a.jpg]",
+    "> 消息结束",
+    "",
+    '<system-reminder kind="style">',
+    "语音提醒：当前人格已配语音。",
+    "</system-reminder>",
+  ].join("\n");
+  const rewrittenPrivate = rewriteInlineHintToLookFallback(privateOnlyStyle, realMessages);
+  assert.ok(
+    rewrittenPrivate.indexOf(lookHint) < rewrittenPrivate.indexOf('<system-reminder kind="style">'),
+    "私聊降级 image_look_hint 必须在 kind=style 之前",
+  );
+  assert.ok(
+    rewrittenPrivate.indexOf('<system-reminder kind="round">') < rewrittenPrivate.indexOf('<system-reminder kind="style">'),
+    "私聊降级新建的 kind=round 必须在 kind=style 之前",
+  );
 });

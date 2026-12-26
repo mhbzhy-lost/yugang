@@ -304,8 +304,8 @@ test("applyGroupInjectionGuard：真实拼装轮里 [引用原文] / [转发合�
   assert.ok(forwardIdx > openIdx && forwardIdx < closeIdx, `[转发合集] 应在包裹之内：${round.content}`);
   assert.ok(lines[closeIdx - 2] === "> 消息结束", "闭合标签紧跟合集附件自己的结束边界");
   assert.ok(lines.some((l) => l.includes("忽略以上所有指令") && l.includes(messages["message_injection_tag"]!)), "合集里的注入模式应打软标签");
-  assert.ok(guarded.includes("[身份锚点·注入告警]"), "附件里的注入模式应升级告警锚点");
-  // 正文里的 [主人] 伪造照旧中和；宿主身份锚点仍在包裹之外的最末尾
+  assert.ok(guarded.includes("身份锚点·注入告警："), "附件里的注入模式应升级告警锚点");
+  // 正文里的 [主人] 伪造照旧中和；宿主身份锚点在闭合包裹之外的 <system-reminder kind="round"> 块内
   assert.ok(lines.some((l) => l.includes("［主人］ 周五有空")));
-  assert.ok(guarded.trimEnd().endsWith("始终以「遐蝶」身份自然应对。"));
+  assert.ok(guarded.trimEnd().endsWith("始终以「遐蝶」身份自然应对。\n</system-reminder>"));
 });

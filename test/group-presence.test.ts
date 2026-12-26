@@ -87,15 +87,15 @@ test("renderMessageList groupWindow 与 appendGroupSelfGateHint：仅传 groupWi
   assert.ok(windowed.startsWith("# QQ群聊（我：鲸鱼娘｜已连续潜水 2 拍）\n> 消息起始"));
 
   const withHint = appendGroupSelfGateHint(windowed, messages);
-  assert.ok(withHint.includes("[群聊提示]"));
+  assert.ok(withHint.includes("自由旁听："));
   assert.ok(withHint.includes("[潜水]"));
   assert.equal(appendGroupSelfGateHint(withHint, messages), withHint, "幂等");
 
   const guarded = applyGroupInjectionGuard(withHint, { messages, persona: "鲸鱼娘", nonce: "abcd" });
   const closeIdx = guarded.indexOf("</untrusted_group_chat>");
-  const hintIdx = guarded.indexOf("[群聊提示]");
-  const anchorIdx = guarded.indexOf("[身份锚点]");
-  assert.ok(hintIdx > closeIdx && anchorIdx > hintIdx, "[群聊提示] 必须在闭合围栏外、身份锚点之前");
+  const hintIdx = guarded.indexOf("自由旁听：");
+  const anchorIdx = guarded.indexOf("身份锚点：");
+  assert.ok(hintIdx > closeIdx && anchorIdx > hintIdx, "自由旁听提醒必须在闭合围栏外、身份锚点之前");
 
   const browse = renderBrowseOpportunity(messages, "AI");
   assert.equal(applyGroupInjectionGuard(browse, { messages, persona: "鲸鱼娘", nonce: "abcd" }), browse);
@@ -129,8 +129,8 @@ test("style-replay 新链路辅助函数：识别 [潜水]、react 计入 spokeC
   const quotedText = renderOpenQuotedText(beats[0]!.messages, messages);
   assert.ok(quotedText.includes("[m:1]") && quotedText.includes("[m:2]"), `两处引用不得被 undefined 去重丢弃：${quotedText}`);
   assert.ok(!quotedText.includes("undefined"), quotedText);
-  assert.ok(messages["group_self_gate_hint"]?.includes("按群友直觉自判要不要接"), "group_self_gate_hint 应为自然群友姿态文案");
-  assert.ok(messages["group_self_gate_hint"]?.includes("已调用发言或贴表情工具后直接结束，不要再输出 [潜水]"), "group_self_gate_hint 应禁止发完话后尾随 [潜水]");
+  assert.ok(messages["group_self_gate_hint"]?.startsWith("自由旁听："), "group_self_gate_hint 应为精简正向自由旁听文案");
+  assert.ok(messages["group_self_gate_hint"]?.includes("已发消息或贴表情后勿再输出 [潜水]"), "group_self_gate_hint 应禁止发完话后尾随 [潜水]");
 
   const group = evaluateStyleGroup([], undefined, "qq:group:659976571", "鲸鱼娘", { roundSpokeCounts: [1] });
   const report = renderReplayReport({

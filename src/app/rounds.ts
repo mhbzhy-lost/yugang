@@ -73,12 +73,9 @@ import {
   SHARD_INLINE_IMAGE_MAX,
 } from "../qq/round-images.ts";
 import {
-  appendConditionalRoundHints,
-  appendGroupSelfGateHint,
-  applyGroupInjectionGuard,
   assembleRoundContent,
   detectRoundVideoContext,
-  prependRoundTimeHint,
+  finalizeRoundText,
   renderBrowseOpportunity,
   renderOpenMessageList,
   renderOpenQuotedText,
@@ -701,12 +698,22 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       await absorbSecrets(conv);
 
-      const timedContent = prependRoundTimeHint(input.content, fish.prompts.messages, input.roundNow);
-      // 回注轮（subagent_result）帧里自带结论，四类媒体/链接提示与 GIF 收图提示一律关闭；[外链提示] 仅群聊轮输出
+      // 回注轮（subagent_result）帧里自带结论，媒体/链接/收图提示一律关闭；外链提示仅群聊轮输出
       const isSubagentResult = roundKind === "subagent_result";
       const isGroup = isGroupChatKey(chatKey);
-      const hintedContent = appendConditionalRoundHints(timedContent, {
+      const isFreeGroupBeat =
+        isGroup
+        && !isSubagentResult
+        && trigger.browseWindow === undefined
+        && !trigger.mentionsBot
+        && (roundKind === "ambient" || (roundKind === "answer" && input.mustAnswer === false));
+      let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
+        isGroup,
+        isFreeGroupBeat,
+        isSubagentResult,
+        persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
+        roundNow: input.roundNow,
         hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && !isSubagentResult,
         hasLookImages: input.hasLookImages === true && !isSubagentResult,
         hasVideoAttachments: (input.videoRefs?.length ?? 0) > 0 && !isSubagentResult,
@@ -714,39 +721,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         hasVideoCommentary: input.hasVideoCommentary === true && !isSubagentResult,
         hasOtherExternalLinks: isGroup && input.hasOtherExternalLinks === true && !isSubagentResult,
         hasGifAutoCollect: input.hasGifAutoCollect === true && !isSubagentResult,
+        inflightHint: inflightHint?.(chatKey) ?? "",
+        chatDrawEnabled: chatDrawReadyOf?.(chatKey) === true,
+        hostStyleTailLines: input.hostStyleTailLines,
       });
-      const isFreeGroupBeat =
-        isGroup
-        && !isSubagentResult
-        && trigger.browseWindow === undefined
-        && !trigger.mentionsBot
-        && (roundKind === "ambient" || (roundKind === "answer" && input.mustAnswer === false));
-      const selfGatedContent = isFreeGroupBeat
-        ? appendGroupSelfGateHint(hintedContent, fish.prompts.messages)
-        : hintedContent;
-      let content = isGroup
-        ? applyGroupInjectionGuard(selfGatedContent, {
-            messages: fish.prompts.messages,
-            persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
-          })
-        : selfGatedContent;
-      // 在途异步任务轻感知（[在途任务]…）：拼在身份锚点之后、只进当轮 user 尾段（保护前缀缓存），任何轮型都叠（回注轮自身也能看到其它在途任务）
-      const inflightTail = inflightHint?.(chatKey) ?? "";
-      if (inflightTail) content = `${content}\n\n${inflightTail}`;
-      content = appendChatDrawRoundHint(content, {
-        enabled: chatDrawReadyOf?.(chatKey) === true,
-        isGroup,
-        isSubagentResult,
-        messages: fish.prompts.messages,
-      });
-      if (input.hostStyleTailLines && input.hostStyleTailLines.length > 0) {
-        const nonceMatch = content.match(/<untrusted_group_chat id="([^"]+)">/);
-        const styleBlock = wrapSystemReminder(input.hostStyleTailLines, {
-          kind: "style",
-          ...(nonceMatch?.[1] ? { id: nonceMatch[1] } : {}),
-        });
-        if (styleBlock) content = `${content}\n\n${styleBlock}`;
-      }
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
 
@@ -1123,7 +1101,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             : fish.prompts.messages["zero_egress_nudge"];
           if (nudgeText) {
             console.log(`[鱼缸] ${chatKey} 零出口轮（${roundKind}）：模型没调 say_*，提醒补跑 1 次`);
-            const nudgeRun = await runSubmission("input", submitContentOf(nudgeText, []), false);
+            const nudgeRun = await runSubmission("input", submitContentOf(wrapSystemReminder(nudgeText), []), false);
             settled = nudgeRun.result;
             roundStatus = roundStatusOf(settled);
             totalSayCount += nudgeRun.sayCount;

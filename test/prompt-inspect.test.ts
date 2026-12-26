@@ -320,7 +320,7 @@ test("lore.md 直接并入 system prompt persona section（群聊与私聊共享
     assert.doesNotMatch(groupPersona.text, /^title:\s*test$/m, "frontmatter 不得泄漏进 persona section");
     assert.equal(groupReport.userMessage.text.includes("[人设参考]"), false, "群聊 userMessage.text 不应再含 [人设参考]");
     assert.ok(groupReport.userMessage.text.includes("# QQ群聊（我：qwen｜有人@了你）"), "群聊 burst 观测应含 groupWindow 窗口头");
-    assert.ok(!groupReport.userMessage.text.includes("[群聊提示]"), "群聊 @ burst 观测不应含 [群聊提示]");
+    assert.ok(!groupReport.userMessage.text.includes("自由旁听："), "群聊 @ burst 观测不应含自由旁听提醒");
     assert.equal(groupReport.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
 
     const privReport = await inspectInitialSessionPrompt({
@@ -336,7 +336,7 @@ test("lore.md 直接并入 system prompt persona section（群聊与私聊共享
 
     const shardInspect = await inspectInitialSessionPrompt({ persona: "qwen", round: "shard" });
     assert.ok(shardInspect.userMessage.text.includes("# QQ群聊（我：qwen｜旁听中）"), "群聊 shard 观测应含 groupWindow 窗口头");
-    assert.ok(shardInspect.userMessage.text.includes("[群聊提示]") && shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 观测应含 [群聊提示] [潜水]");
+    assert.ok(shardInspect.userMessage.text.includes("自由旁听：") && shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 观测应含自由旁听提醒与 [潜水]");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

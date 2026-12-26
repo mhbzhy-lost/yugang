@@ -38,11 +38,8 @@ import { WatchDoc } from "../src/store.ts";
 import { withContext } from "../src/channel/debounce.ts";
 import { formatGroupPresenceStatus } from "../src/channel/group-presence.ts";
 import {
-  appendConditionalRoundHints,
-  appendGroupSelfGateHint,
-  applyGroupInjectionGuard,
   assembleRoundContent,
-  prependRoundTimeHint,
+  finalizeRoundText,
   renderOpenMessageList,
   submitContentOf,
 } from "../src/qq/round-input.ts";
@@ -986,31 +983,22 @@ async function runAllScenarios(
         active.quoteIds = built.quoteIds ?? new Set();
         active.hasGifAutoCollect = built.hasGifAutoCollect;
 
-        const timed = prependRoundTimeHint(built.content, fish.prompts.messages, FIXED_NOW);
-        const hinted = appendConditionalRoundHints(timed, {
+        const hostStyleTailLines =
+          spec.kind === "group" && spec.withVoice && (spec.watched?.length ?? 0) > 0 && fish.prompts.messages["engage_policy_watched_voice"]
+            ? [fish.prompts.messages["engage_policy_watched_voice"]!]
+            : undefined;
+        const finalUserText = finalizeRoundText(built.content, {
           messages: fish.prompts.messages,
+          isGroup: spec.kind === "group",
+          isFreeGroupBeat: spec.kind === "group" && !built.mentionsBot,
+          persona: spec.persona,
+          nonce: "e2e1",
+          roundNow: FIXED_NOW,
           hasInlineImages: built.hasInlineImages ?? (built.imageBlocks?.length ?? 0) > 0,
           hasVideoAttachments: built.hasVideoAttachments ?? false,
           hasGifAutoCollect: built.hasGifAutoCollect ?? false,
+          hostStyleTailLines,
         });
-        // 与生产 src/app/rounds.ts 自由拍一致：`</untrusted_group_chat>` + 护栏之后、最末尾 `<system-reminder kind="style">`
-        const watchedVoiceTail =
-          spec.kind === "group" && spec.withVoice && (spec.watched?.length ?? 0) > 0
-            ? `<system-reminder kind="style" id="e2e1">\n${fish.prompts.messages["engage_policy_watched_voice"]}\n</system-reminder>`
-            : undefined;
-        const selfGated =
-          spec.kind === "group" && !built.mentionsBot
-            ? appendGroupSelfGateHint(hinted, fish.prompts.messages)
-            : hinted;
-        const guardedText =
-          spec.kind === "group"
-            ? applyGroupInjectionGuard(selfGated, {
-                messages: fish.prompts.messages,
-                persona: spec.persona,
-                nonce: "e2e1",
-              })
-            : selfGated;
-        const finalUserText = watchedVoiceTail ? `${guardedText}\n\n${watchedVoiceTail}` : guardedText;
 
         const payload = submitContentOf(finalUserText, built.imageBlocks ?? []);
         const sub = await conv.submit({ type: "input", content: payload }, BACKGROUND_CONTEXT);

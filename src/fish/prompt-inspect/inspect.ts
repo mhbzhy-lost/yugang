@@ -33,11 +33,8 @@ import { openFish, DEFAULT_PERSONA, type ModelRef } from "../../harness.ts";
 import { privateMemoryKeyOf } from "../../memory/scope.ts";
 import { PROMPT_ROOT } from "../../paths.ts";
 import {
-  appendConditionalRoundHints,
-  appendGroupSelfGateHint,
-  applyGroupInjectionGuard,
   assembleRoundContent,
-  prependRoundTimeHint,
+  finalizeRoundText,
   renderBrowseOpportunity,
   renderOpenMessageList,
   renderOpenQuotedText,
@@ -543,22 +540,17 @@ export async function inspectInitialSessionPrompt(
       );
     }
 
-    const timedUserText = prependRoundTimeHint(
+    const userText = finalizeRoundText(
       assembleRoundContent(baseUserText, { memoryHint }, messages),
-      messages,
-      nowTs,
+      {
+        messages,
+        isGroup: kind === "group",
+        isFreeGroupBeat: kind === "group" && round === "shard",
+        persona: effectivePersona,
+        nonce: "insp",
+        roundNow: nowTs,
+      },
     );
-    const hintedUserText = appendConditionalRoundHints(timedUserText, { messages });
-    const selfGatedUserText = kind === "group" && round === "shard"
-      ? appendGroupSelfGateHint(hintedUserText, messages)
-      : hintedUserText;
-    const userText = kind === "group"
-      ? applyGroupInjectionGuard(selfGatedUserText, {
-          messages,
-          persona: effectivePersona,
-          nonce: "insp",
-        })
-      : selfGatedUserText;
 
     const submission = await conv.submit({ type: "input", content: userText }, ctx);
     await submission.wait(ctx);

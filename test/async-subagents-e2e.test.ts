@@ -606,7 +606,7 @@ test("① 调研：派单当轮秒回、在途期间照常聊天、遇忙排队�
   await runtime.submitRound({ chatKey: GROUP, conv, content: roundText(2, "群友", "@鱼 在吗"), trigger: friendTrigger(2), reply: false });
   const chatCall = mainCalls()[inFlight]!;
   assert.ok(chatCall, "在途期间群友的轮必须到达模型");
-  assert.ok(chatCall.text.includes("[在途任务]") && chatCall.text.includes("查一下最近大模型的新闻"), "在途尾段进入当轮 user 尾部");
+  assert.ok(chatCall.text.includes("在途任务：") && chatCall.text.includes("查一下最近大模型的新闻"), "在途尾段进入当轮 user 尾部");
   await waitFor(() => sendsWithText("在的，忙着呢").length >= 1, "在途期间主鱼照常聊天");
   assert.equal(runtime.asyncJobs.listForChat(GROUP)[0]?.status, "running");
 
