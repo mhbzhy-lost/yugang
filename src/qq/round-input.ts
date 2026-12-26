@@ -188,7 +188,7 @@ const DEFAULT_VIDEO_LINK_HINT =
 const DEFAULT_VIDEO_COMMENTARY_HINT =
   "视频：本轮有群友发了视频或 B 站链接并配了紧邻文字评论，两者属同一语境；若接话头必须先调 video 查看画面与音轨，群视频填 ref、B 站填 url，再结合实际内容与对方的话回应，勿脱离视频或凭标题脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面、字幕或弹幕，也别说「看完啦」「看了眼」。";
 const DEFAULT_EXTERNAL_LINK_HINT =
-  "外链：本轮含非 B 站外部链接，video 不直接支持；想看页面内容再接话可按需派 dispatch_research 借助浏览器或沙盒查看，没看到内容绝不凭标题硬圆。";
+  "外链：本轮含非 B 站外部链接，video 不直接支持；想看页面内容再接话可按需派 dispatch 借助浏览器或沙盒查看，没看到内容绝不凭标题硬圆。";
 const DEFAULT_FORWARD_ATTACHMENT_HINT =
   "合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。";
 const DEFAULT_GIF_COLLECT_HINT =
