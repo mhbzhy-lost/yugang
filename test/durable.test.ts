@@ -47,7 +47,11 @@ async function boot(dbPath: string, outbox: string[], failFirst = 0, withReminde
     },
     react: () => {},
     ...(withReminder
-      ? { reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }) }
+      ? {
+          reminderTask: makeReminderTask({ messages: () => ({}), drain: async () => {}, log: () => {} }),
+          asyncJobs: { listForChat: () => [], cancel: () => false },
+          asyncJobCoordinator: { enqueue: () => { throw new Error("stub"); } } as never,
+        }
       : {}),
   });
   return { faux, fish, emitCalls: () => emitCalls };
@@ -329,7 +333,7 @@ test("tool-surface 同轮增量记录工具返回到 secrets 并拦截 say_words
   try {
     const conv = await fish.group("qq:group:secret");
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("remind", { action: "add", note: NOTE, offset_minutes: 30 })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("dispatch", { action: "cancel", jobId: NOTE })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [fauxToolCall("say_words", { replies: [{ messages: [NOTE] }] })],
         { stopReason: "toolUse" },

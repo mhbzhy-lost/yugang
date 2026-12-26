@@ -1033,7 +1033,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
 
     // Switch persona via real inbound message, wait idle, and advance outbound offset so switch receipt/opener never leaks into Beat 1.
     if (args.persona !== "默认") {
-      await injectMsg({ kind: "group", groupId, userId: 1000002, text: `/人格 ${args.persona}` });
+      await injectMsg({ kind: "group", groupId, userId: 1000002, text: `/人格 ${args.persona}`, at: ["bot"] });
       await awaitIdle(60_000);
     }
     let outOffset = outboundSize(ready.outbound);

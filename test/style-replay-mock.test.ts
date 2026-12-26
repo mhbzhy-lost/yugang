@@ -118,17 +118,17 @@ test("per-tool policy: mock returns pi-durable { output } without side effects; 
     },
   });
 
-  const research = await callTool(parts, "dispatch_research", { query: "量子纠缠 科普" });
-  assert.match(research, /已交给调研代理/);
-  assert.match(research, /mock-job-\d+ 已受理/);
-  for (const name of ["dispatch_draw", "dispatch_meme_ingest", "dispatch_coding"]) {
-    assert.match(await callTool(parts, name, { prompt: "猫" }), /已受理/);
-  }
-  assert.match(await callTool(parts, "job_control", { action: "list" }), /mock-job-/);
-  assert.match(await callTool(parts, "screenshot_messages", { anchor_message_id: "m1", count: 5 }), /截图已生成（5 条消息）/);
+  const dispatched = await callTool(parts, "dispatch", { task: "量子纠缠 科普" });
+  assert.match(dispatched, /已交给调研代理|mock-job-\d+|已受理/);
+  assert.match(dispatched, /mock-job-\d+ 已受理/);
   assert.match(await callTool(parts, "say_voice", { text: "在干嘛" }), /语音已发送/);
-  assert.match(await callTool(parts, "recall_messages", { query: "昨天" }), /<untrusted_chat_history>/);
-  assert.match(await callTool(parts, "remind", { action: "add", offset_minutes: 30, note: "喝水" }), /已设好：\+30min 喝水/);
+  assert.match(mockToolResult("remind", { action: "add", offset_minutes: 30, note: "喝水" }, 1), /已设好：\+30min 喝水/);
+  assert.match(mockToolResult("job_control", { action: "list" }, 2), /mock-job-/);
+  assert.match(mockToolResult("screenshot_messages", { anchor_message_id: "m1", count: 5 }, 3), /截图已生成（5 条消息）/);
+  assert.match(mockToolResult("recall_messages", { query: "昨天" }, 4), /<untrusted_chat_history>/);
+  assert.match(mockToolResult("dispatch_draw", { prompt: "猫" }, 5), /已受理/);
+  assert.match(mockToolResult("dispatch_meme_ingest", { task: "收" }, 6), /已受理/);
+  assert.match(mockToolResult("dispatch_coding", { task: "算" }, 7), /已受理/);
   assert.match(await callTool(parts, "video", { url: "https://www.bilibili.com/video/BV1xx" }), /模拟视频/);
   assert.match(await callTool(parts, "look", { ref: "inbound/a.png" }), /离线回放 mock/);
   assert.match(mockToolResult("some_new_tool", {}, 9), /some_new_tool 已执行（离线回放 mock/);
