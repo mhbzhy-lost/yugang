@@ -86,6 +86,8 @@ export interface BuildIsolatedFishEnvOpts {
   napcatPort: number;
   sixtyPort: number;
   biliPort: number;
+  /** 仅在真模型且显式放行真实 video 工具时为 true：清空 BILI_BASE_URL 回退真实 B 站 API（缺省一律指向本地 faux B 站）。 */
+  useRealBili?: boolean;
   wsToken: string;
   groups: readonly string[];
   masterQq: string;
@@ -120,9 +122,9 @@ export function buildIsolatedFishEnv(opts: BuildIsolatedFishEnvOpts): NodeJS.Pro
     WEEKLY_GROUP_ID: opts.groups[0] ?? "",
     BYPASS_GROUPS: "",
     AMBIENT_CHANCE_BY_GROUP: "",
-    // Faux upstreams
+    // Faux upstreams（真模型显式放行 video 工具时 BILI_BASE_URL 置空回退真实 B 站 API）
     SIXTY_BASE_URL: `http://127.0.0.1:${opts.sixtyPort}`,
-    BILI_BASE_URL: `http://127.0.0.1:${opts.biliPort}`,
+    BILI_BASE_URL: opts.useRealBili ? "" : `http://127.0.0.1:${opts.biliPort}`,
     // Isolated sandbox paths
     YUGANG_ROOT: opts.runtimeDir,
     YUGANG_HOME: opts.sbVar,

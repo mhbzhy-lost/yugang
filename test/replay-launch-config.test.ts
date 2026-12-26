@@ -168,11 +168,26 @@ describe("sandbox-config", () => {
       explicitComfyUrl: "http://127.0.0.1:4404",
     });
     assert.equal(env.COMFYUI_URL, "http://127.0.0.1:4404");
+    assert.equal(env.BILI_BASE_URL, "http://127.0.0.1:4402");
     assert.equal(env.LOCAL_DRAW_LLM_URL, "");
     assert.equal(env.RENDERER_URL, "");
     assert.equal(env.SANDBOX_URL, "");
     assert.equal(env.BROWSER_SERVER_URL, "");
     assert.equal(env.BROWSER_SERVER_TOKEN, "");
+
+    const realBiliEnv = buildIsolatedFishEnv({
+      runtimeDir: "/tmp/rt",
+      sbVar: "/tmp/sb/var",
+      napcatPort: 4400,
+      sixtyPort: 4401,
+      biliPort: 4402,
+      useRealBili: true,
+      wsToken: "tok",
+      groups: ["424242"],
+      masterQq: "1000002",
+      protocolQq: "1000001",
+    });
+    assert.equal(realBiliEnv.BILI_BASE_URL, "");
   });
 
   it("stageReferencedMediaAssets copies only referenced files without touching source dir", () => {

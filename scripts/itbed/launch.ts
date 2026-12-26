@@ -422,6 +422,11 @@ async function main(): Promise<number> {
   // —— 2. 注入 env（spawn env 优先级高于 npm start 的 env-file；真实 token 一律不进 sandbox）——
   const compact = (fishConfig["compact"] ?? {}) as Record<string, unknown>;
   const toolPolicyJson = buildToolPolicyJson();
+  const explicitRealTools = (REAL_TOOLS_CSV ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0);
+  const useRealBili = modelCfg.mode === "real" && explicitRealTools.includes("video");
   const fishEnv: NodeJS.ProcessEnv = buildIsolatedFishEnv({
     baseEnv: process.env,
     runtimeDir,
@@ -429,6 +434,7 @@ async function main(): Promise<number> {
     napcatPort: NAPCAT_PORT,
     sixtyPort: SIXTY_PORT,
     biliPort: BILI_PORT,
+    useRealBili,
     wsToken: FAUX_WS_TOKEN,
     groups: ACTIVE_GROUPS,
     masterQq: MASTER_QQ_ARG,
