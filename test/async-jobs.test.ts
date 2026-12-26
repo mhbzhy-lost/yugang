@@ -448,8 +448,8 @@ test("回注帧渲染：缺文案直接抛错；brief/summary 严格替换", () 
   assert.ok(failed.includes("出错了"));
   const drawDelivered = renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "流萤上树", summary: "gen/a.png" }, prompts.messages);
   assert.match(drawDelivered, /^\[子代理回执\]/);
-  assert.match(drawDelivered, /不要再重复调 say_media 发图/);
-  assert.match(drawDelivered, /用 say_words/);
+  assert.match(drawDelivered, /自主画图「流萤上树」已直接发送/);
+  assert.match(drawDelivered, /缩略图附末尾/);
   assert.ok(drawDelivered.includes("流萤上树") && drawDelivered.includes("gen/a.png"));
   assert.throws(() => renderSubagentResultFrame({ status: "ok", brief: "x", summary: "y" }, {}), /subagent_result_frame/);
   assert.throws(() => renderSubagentResultFrame({ status: "ok", kind: "draw", brief: "x", summary: "y" }, {}), /subagent_draw_delivered_frame/);
@@ -507,8 +507,8 @@ test("协调器 settle 的 deliveredFilePaths 经 PendingDelivery → pumpPass �
   const content = String(h.submitted[0]!.content);
   assert.match(content, /\[子代理回执\]/);
   assert.ok(content.includes("- a.zip") && !content.includes("1700000000000-deadbeef"), "回注帧带已直发展示文件名");
-  assert.ok(content.includes("宿主已经直接发到当前聊天"), "回注帧含已直发提示文案");
-  assert.equal(content.includes("宿主已落盘保留"), false, "没有未发文件时不附未发提示");
+  assert.ok(content.includes("宿主已直接发送"), "回注帧含已直发提示文案");
+  assert.equal(content.includes("已落盘"), false, "没有未发文件时不附未发提示");
   const b = h.coordinator.enqueue({ chatKey: "qq:group:1", kind: "eh_browse", brief: "部分发", originMsgId: 56 });
   await b.settle({ ...outcome("ok", "部分"), filePaths: ["sandbox/x-c.zip"], deliveredFilePaths: ["eh/a.zip"] }, "inject");
   await waitFor(() => h.submitted.length === 2, "第二个回注轮提交");
@@ -580,7 +580,7 @@ test("自主画图回注附成品缩略图：loadDeliveredDrawImageBlocks 严格
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(submitted.length, 1);
     assert.equal(submitted[0]!.imageBlocks?.length, 1, "回注轮应附带成品缩略图 imageBlocks");
-    assert.match(submitted[0]!.content, /成品缩略图已附在消息末尾/);
+    assert.match(submitted[0]!.content, /缩略图附末尾/);
   } finally {
     rmSync(mediaDir, { recursive: true, force: true });
   }

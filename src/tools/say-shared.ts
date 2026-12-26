@@ -182,7 +182,8 @@ export function resolveQuoteArg(
   // 模型点名的 quoteMsgId 一律按字符串比对（[m:…] 锚点就是字符串）；锚点 messageId 保留原类型
   // （QQ 协议给 number、微信给 string），平台适配器在发送边界统一 String() 化。
   const raw = (typeof quoteMsgId === "string" ? quoteMsgId : quoteMsgId == null ? "" : String(quoteMsgId)).trim();
-  const id = raw.startsWith("[m:") && raw.endsWith("]") ? raw.slice(3, -1).trim() : raw;
+  const unwrapped = raw.startsWith("[m:") && raw.endsWith("]") ? raw.slice(3, -1).trim() : raw;
+  const id = /^m:/i.test(unwrapped) ? unwrapped.slice(2).trim() : unwrapped;
   if (id.length > 0) {
     if (trigger?.quoteIds?.has(id)) return { quote: true, quoteId: id };
     throw new Error(deps.prompts.messages["quote_msg_invalid"] ?? "quote_msg_invalid");

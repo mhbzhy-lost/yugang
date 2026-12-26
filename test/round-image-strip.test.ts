@@ -580,7 +580,7 @@ test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-r
     const r2Text = JSON.stringify(r2Contrib);
     assert.ok(!r2Text.includes("勿用 look"), "当轮 user 应移除过时内联提示（勿用 look）");
     assert.ok(r2Text.includes("[本轮要求]"), "当轮 user 应注入 [本轮要求] look 提示");
-    assert.ok(r2Text.includes("用 look 看图后"), "当轮 user 应替换为非内联 look 护栏");
+    assert.ok(!r2Text.includes("图片："), "当轮 user 降级后不再注入冗余的图片：行");
 
     const toolContrib = after.contributions.find((contrib) =>
       contrib.some((m) => (m as { role?: string; toolCallId?: string }).role === "toolResult" && (m as { toolCallId?: string }).toolCallId === "call_look_1"),

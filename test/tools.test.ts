@@ -1148,9 +1148,9 @@ test("remind target 人物指向记录、到点文案软约束与无 trigger 时
   // 到点文案渲染：有 target 时走 reminder_due_targeted（附带 mentions 软约束），无 target 走原模板
   const targetedText = renderReminderDue(prompts.messages, createdInputs[0] as { note: string; by: string; target?: string });
   assert.match(targetedText, /大肥鱼（123456）/);
-  assert.match(targetedText, /mentions @ 对应的人/);
+  assert.match(targetedText, /mentions @ 对方/);
   const plainText = renderReminderDue(prompts.messages, { note: "开会", by: "小明" });
-  assert.doesNotMatch(plainText, /mentions @/);
+  assert.match(plainText, /发起人：小明（请用 mentions @ 对方）/);
 
   // assertMentions：无 trigger 时放行合法群成员，仍拦截不在群里的号码
   const deps = {

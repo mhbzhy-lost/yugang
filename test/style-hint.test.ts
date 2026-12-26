@@ -1102,7 +1102,7 @@ test("detectRhythmHints：按拍统计 PRD 三独立卡池、tiny/short 1 拍冷
   assert.equal(renderStreakBrakeHint(2, realMessages), undefined);
   assert.equal(
     renderStreakBrakeHint(3, realMessages),
-    "你已连续插话 3 拍，本拍优先输出 [潜水] 留白，除非有人直接叫你或紧接你刚才的话茬。",
+    "连插提醒：你已连续插话 3 拍；除非被点名或追问，本拍输出 [潜水]。",
   );
   assert.equal(computeEffectiveStreakLimit(3, 0), 3);
   assert.equal(computeEffectiveStreakLimit(1, -3), 1);

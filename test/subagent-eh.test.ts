@@ -1202,7 +1202,7 @@ test("全部工具调用失败按 failed 回注：模型说明经失败帧（没
   assert.match(failed.failure!, /503/);
   const frame = down.harness.submitted[0]!;
   assert.match(frame.content, /\[子代理回执\]/);
-  assert.match(frame.content, /没跑成/);
+  assert.match(frame.content, /失败：/);
   assert.match(frame.content, /EH 站点现在返回 503/);
   assert.equal(frame.content.includes("eh/"), false, "没抓到图就不编造落盘路径");
   assert.equal(frame.pendingSeenUrls, undefined, "零核验链接就不注入 pendingSeenUrls");
@@ -1572,8 +1572,8 @@ test("EH 派单宿主直发文件：status=ok 且平台 file 能力为真时，c
   assert.deepEqual(fixture.settled[0]!.filePaths, ["pack.zip"], "onEhJobSettled 仍报全量产出清单");
   await waitFor(() => fixture.harness.submitted.length === 1, "回注轮提交");
   const frame = String(fixture.harness.submitted[0]!.content);
-  assert.ok(frame.includes("宿主已经直接发到当前聊天") && frame.includes("- pack.zip"), "回注帧用「已直发」提示");
-  assert.equal(frame.includes("宿主已落盘保留"), false, "不再附未发提示");
+  assert.ok(frame.includes("宿主已直接发送") && frame.includes("- pack.zip"), "回注帧用「已直发」提示");
+  assert.equal(frame.includes("产出文件（已落盘"), false, "不再附未发提示");
 });
 
 test("EH 派单直发降级：平台无 file 能力（false / undefined）或 deliverOutbound 缺失时零直发，zip 留在 outcome.filePaths 走未发提示", async () => {
@@ -1590,7 +1590,7 @@ test("EH 派单直发降级：平台无 file 能力（false / undefined）或 de
     assert.equal(fd.attempts.length, 0, `${variant}：绝不调 deliverOutbound`);
     assert.equal(fixture.settled[0]!.deliveredFilePaths, undefined, `${variant}：无已直发`);
     const frame = String(fixture.harness.submitted[0]!.content);
-    assert.ok(frame.includes("宿主已落盘保留") && frame.includes("pack.zip"), `${variant}：降级为未发提示`);
+    assert.ok(frame.includes("已落盘") && frame.includes("pack.zip"), `${variant}：降级为未发提示`);
   }
 });
 
@@ -1613,7 +1613,7 @@ test("EH 派单直发抛错：吞掉并告警，不阻断 settle 与用量落账
   assert.equal(fd.delivered.length, 0, "抛错不算发出");
   assert.equal(fixture.settled[0]!.deliveredFilePaths, undefined, "抛错不记已直发");
   const frame = String(fixture.harness.submitted[0]!.content);
-  assert.ok(frame.includes("宿主已落盘保留") && frame.includes("pack.zip"), "失败文件留在未发清单");
+  assert.ok(frame.includes("已落盘") && frame.includes("pack.zip"), "失败文件留在未发清单");
   assert.ok(warnings.some((w) => w.includes("pack") || w.includes("直发")), "打告警日志");
 });
 
@@ -1635,7 +1635,7 @@ test("EH 派单直发围栏：基座收获的 browser/ 禁区成品经 filterOut
   assert.deepEqual(fixture.settled[0]!.filePaths, ["browser/step.zip"], "基座确实收获了这个路径");
   assert.equal(fd.delivered.length, 0, "禁区文件零直发");
   assert.equal(fixture.settled[0]!.deliveredFilePaths, undefined);
-  assert.ok(String(fixture.harness.submitted[0]!.content).includes("宿主已落盘保留"), "留在未发清单");
+  assert.ok(String(fixture.harness.submitted[0]!.content).includes("已落盘"), "留在未发清单");
 });
 
 test("EH 基座五件套：伪造魔数的图片成品不收集；任务失败（步数耗尽）不收集", async () => {

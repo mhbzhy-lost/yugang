@@ -241,8 +241,8 @@ export interface SubmitRoundInput {
   mustAnswer?: boolean;
   /** 本轮统一参考墙钟（毫秒）：确保 [当前时间] 与单条消息 [发送于…] 使用同一时刻快照。 */
   roundNow?: number;
-  /** 动态风格 / 表达干预行（由宿主统一包进末尾 `<system-reminder kind="style" ...>`，吃满近因效应）。 */
-  hostStyleTailLines?: readonly string[];
+  /** 动态风格/表达干预行与连插刹车标志。 */
+  hostStyleTailLines?: readonly string[]; streakBraked?: boolean;
   /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs [潜水]，决定是否重置主动周期时钟）。 */
   onOutcome?: (spoke: boolean) => void;
 }
@@ -706,7 +706,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         hasGifAutoCollect: input.hasGifAutoCollect === true && !isSubagentResult,
         inflightHint: inflightHint?.(chatKey) ?? "",
         chatDrawEnabled: chatDrawReadyOf?.(chatKey) === true,
-        hostStyleTailLines: input.hostStyleTailLines,
+        hostStyleTailLines: input.hostStyleTailLines, streakBraked: input.streakBraked,
       });
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
@@ -1452,7 +1452,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey: anchor.chatKey,
         conv,
         content,
-        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}),
+        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}), ...(streakBraked ? { streakBraked: true } : {}),
         trigger: { messageId: anchor.messageId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
         mustAnswer: burst.mustAnswer,
         reply: burst.quoteFromReply,
@@ -1704,7 +1704,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
           hostStyleLines.push(...renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens }));
         }
-        if (isMultiTopicShard(fresh) && fish.prompts.messages["engage_policy_multi_topic"]) {
+        if (!streakBraked && isMultiTopicShard(fresh) && fish.prompts.messages["engage_policy_multi_topic"]) {
           hostStyleLines.push(fish.prompts.messages["engage_policy_multi_topic"]!);
         }
       }
@@ -1725,7 +1725,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey,
         conv,
         content,
-        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}),
+        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}), ...(streakBraked ? { streakBraked: true } : {}),
         trigger: {
           mentionsBot: false,
           kind: "ambient",

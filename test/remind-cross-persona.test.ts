@@ -50,10 +50,11 @@ test("renderReminderDue：同人格走原模板，跨人格走 cross 模板（�
     { note: "检查DDR5", by: "小明" },
     { activePersona: "grok", originPersona: "qwen" },
   );
-  assert.match(crossPlain, /qwen/);
-  assert.match(crossPlain, /小明/);
-  assert.match(crossPlain, /检查DDR5/);
-  assert.doesNotMatch(crossPlain, /mentions @/);
+  assert.match(crossPlain, /记录人格：qwen/);
+  assert.match(crossPlain, /发起人：小明/);
+  assert.match(crossPlain, /事项：检查DDR5/);
+  assert.match(crossPlain, /mentions @ 对方/);
+  assert.doesNotMatch(crossPlain, /提醒对象：/);
 
   // 3. 跨人格有 target（input.persona 优先于 options.originPersona）
   const crossTargeted = renderReminderDue(
@@ -61,9 +62,9 @@ test("renderReminderDue：同人格走原模板，跨人格走 cross 模板（�
     { note: "收衣服", by: "小明", target: "大肥鱼（123456）", persona: "长征机" },
     { activePersona: "grok", originPersona: "默认" },
   );
-  assert.match(crossTargeted, /长征机/);
-  assert.match(crossTargeted, /大肥鱼（123456）/);
-  assert.match(crossTargeted, /mentions @ 对应的人/);
+  assert.match(crossTargeted, /记录人格：长征机/);
+  assert.match(crossTargeted, /提醒对象：大肥鱼（123456）/);
+  assert.match(crossTargeted, /mentions @ 对方/);
 });
 
 test("makeReminderTask due 相位：跨人格唤醒活跃会话、维护原会话清单、resolveTarget 缺省或返回 undefined 时回退原会话", async () => {

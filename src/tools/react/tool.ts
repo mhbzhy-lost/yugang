@@ -21,10 +21,11 @@ interface ReactArgs {
   quoteMsgId?: string;
 }
 
-/** 剥离 [m:123] 包装，与 say-shared.ts 的 resolveQuoteArg 保持同口径。 */
+/** 剥离 [m:123] 或 m:123 前缀，与 say-shared.ts 的 resolveQuoteArg 保持同口径。 */
 function normalizeMsgId(raw: unknown): string {
   const trimmed = (typeof raw === "string" ? raw : raw == null ? "" : String(raw)).trim();
-  return trimmed.startsWith("[m:") && trimmed.endsWith("]") ? trimmed.slice(3, -1).trim() : trimmed;
+  const unwrapped = trimmed.startsWith("[m:") && trimmed.endsWith("]") ? trimmed.slice(3, -1).trim() : trimmed;
+  return /^m:/i.test(unwrapped) ? unwrapped.slice(2).trim() : unwrapped;
 }
 
 /** 依赖不齐（缺贴表情实现）时返回 undefined，由注册方跳过。 */

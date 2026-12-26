@@ -371,7 +371,7 @@ export function createMemeSuggestEnricher(
     );
     const header =
       deps.prompts.messages["meme_suggest_header"] ??
-      "[手头备选表情包（仅作参考，不贴切就不用；想发可直接把编号如 m1 填给 say_meme）]";
+      "[手头备选表情包]";
     const itemTpl = deps.prompts.messages["meme_suggest_item"] ?? "- [{{id}}] {{caption}}";
     const lines = picked.map((item) =>
       renderTemplate(itemTpl, {

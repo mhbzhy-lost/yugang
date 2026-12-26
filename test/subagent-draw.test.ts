@@ -603,7 +603,7 @@ test("显式模式只暴露该通道工具：mode=gif 且远程关闭时画师�
   assert.match(String(fixture.calls[0]!.context.messages[0]!.content), /模式：gif/);
   assert.equal(fixture.delivered.length, 0, "没有作品就没有直发");
   const injected = fixture.harness.submitted[0]!;
-  assert.match(injected.content, /没跑成：[\s\S]*画师没有产出任何图片/);
+  assert.match(injected.content, /失败：[\s\S]*画师没有产出任何图片/);
   assert.equal(fixture.settled[0]!.status, "failed");
   assert.equal(fixture.settled[0]!.failure, MESSAGES["draw_dispatch_no_output"]);
   assert.equal(fixture.harness.coordinator.inflightCount(), 0);
@@ -649,7 +649,7 @@ test("失败脱敏回注主鱼：远程通道非停机失败不向群里直发�
   assert.equal(injected.reply, false);
   assert.equal(injected.registerInFlight, true);
   assert.equal(injected.pendingSeenUrls, undefined, "画师不核验任何 URL");
-  assert.match(injected.content, /^\[子代理回执\]\n你之前接下的后台任务「.*」没跑成：/);
+  assert.match(injected.content, /^\[子代理回执\] 任务「.*」失败：/);
   assert.ok(injected.content.includes("<untrusted_subagent_result>"));
   assert.ok(!injected.content.includes(secret), "回注摘要零原始密钥");
   assert.ok(!injected.content.includes("Bearer sk-"), "通用凭证形态也脱敏");
@@ -1433,9 +1433,7 @@ test("自主轮（injection / ambient）画图直发成品后回注主鱼补一�
     if (expectInject) {
       assert.equal(fixture.harness.submitted.length, 1, `${kind} 自主画图完成后必须回注一轮让主鱼补一句交代`);
       const content = String(fixture.harness.submitted[0]!.content);
-      assert.match(content, /^\[子代理回执\]/);
-      assert.match(content, /你刚才自主起意画的那张图「流萤上树掏鸟窝」已经画好并由宿主直接发到群里了/);
-      assert.match(content, /不要再重复调 say_media 发图/);
+      assert.match(content, /^\[子代理回执\] 自主画图「流萤上树掏鸟窝」已直接发送（缩略图附末尾）：/);
       assert.match(content, /gen\/firefly\.png/);
     } else {
       assert.equal(fixture.harness.submitted.length, 0, "answer 点名画图当轮已预告，成品直发后不再回注");
