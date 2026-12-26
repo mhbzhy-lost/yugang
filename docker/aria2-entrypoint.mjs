@@ -14,6 +14,29 @@ const SESSION_PATH = "/config/aria2.session";
 const DHT_PATH = "/config/dht.dat";
 const ARIA2_NO_PROXY =
   "localhost,127.0.0.1,::1,fish,aria2,sandbox,browser,renderer,sixty,dailyhot,cliproxyapi,host.docker.internal";
+/** 内置公共 BT Tracker（含 HTTP/HTTPS 走规则代理与主流 UDP），解决裸磁力冷启动拉不到元数据的问题。 */
+const DEFAULT_BT_TRACKERS = [
+  "https://tracker.moeblog.cn:443/announce",
+  "https://tracker.tamersunion.org:443/announce",
+  "https://tracker.gbitt.info:443/announce",
+  "http://tracker.opentrackr.org:1337/announce",
+  "https://tracker.loligirl.cn:443/announce",
+  "http://tracker.bt4g.com:2095/announce",
+  "http://tracker.files.fm:6969/announce",
+  "https://tr.burnabyhighstar.com:443/announce",
+  "https://tracker.yemekyedim.com:443/announce",
+  "http://open.acgnxtracker.com:80/announce",
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://open.demonii.com:1337/announce",
+  "udp://exodus.desync.com:6969/announce",
+  "udp://tracker.openbittorrent.com:6969/announce",
+  "udp://explodie.org:6969/announce",
+  "udp://tracker.tiny-vps.com:6969/announce",
+  "udp://tracker.dler.org:6969/announce",
+  "udp://p4p.arenabg.com:1337/announce",
+];
 
 function parseAria2Proxy(raw) {
   if (typeof raw !== "string") return undefined;
@@ -55,6 +78,11 @@ export function buildAria2Conf(env = process.env, opts = {}) {
     "enable-dht=true",
     `dht-file-path=${DHT_PATH}`,
     "dht-entry-point=dht.transmissionbt.com:6881",
+    "enable-peer-exchange=true",
+    "bt-max-peers=100",
+    "bt-tracker-connect-timeout=10",
+    "bt-tracker-timeout=10",
+    `bt-tracker=${DEFAULT_BT_TRACKERS.join(",")}`,
     "bt-enable-lpd=false",
     "seed-time=0",
     "max-concurrent-downloads=5",
