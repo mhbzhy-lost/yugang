@@ -42,6 +42,7 @@ import type { SubagentModelRef } from "../subagents/types.ts";
 export function skipsSeenLinkHarvest(name: string): boolean {
   return (
     (BASE_SANDBOX_TOOL_NAMES as readonly string[]).includes(name) ||
+    name === "dispatch" ||
     name.startsWith("dispatch_") ||
     name === "browser" ||
     name === "eh_browse" ||
