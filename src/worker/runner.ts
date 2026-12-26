@@ -5,6 +5,7 @@
  * - 候选链按调用方传入顺序（coding → research → worker → main）降级，一旦执行过任意工具即严禁 failover；
  * - 全部输出与错误经 sanitizeSubagentSummary + redactSecrets(extraSecrets) 脱敏。
  */
+import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { redactSecrets } from "../lib/redact.ts";
 import { renderTemplate } from "../prompt/index.ts";
@@ -12,6 +13,7 @@ import type { SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../su
 import type { WorkerRunInput, WorkerRunResult } from "./types.ts";
 
 const DEFAULT_MAX_STEPS = 16;
+const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "browser_browse"]);
 
 interface StreamEventLike {
   readonly type?: string;
@@ -210,7 +212,12 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             }
           }
           if (!res.isError) {
-            for (const u of res.verifiedUrls ?? []) verifiedUrls.add(u);
+            if (VERIFIED_URL_SOURCES.has(tc.name)) {
+              for (const u of res.verifiedUrls ?? []) {
+                const trimmed = u.trim();
+                if (/^https?:\/\//i.test(trimmed) && !isEhDomainUrl(trimmed)) verifiedUrls.add(trimmed);
+              }
+            }
             for (const p of res.mediaPaths ?? []) mediaPaths.add(p);
           }
           messages.push({
