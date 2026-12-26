@@ -212,7 +212,7 @@ const roundEngine = createRoundEngine({
     && state.fishConfig().config.drawEnabled !== false
     && Boolean(process.env.COMFYUI_URL?.trim())
     && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
-    && !asyncJobsModule.listForChat(chatKey).some((job) => job.kind === "draw" && job.status === "running"),
+    && !asyncJobsModule.listForChat(chatKey).some((job) => (job.kind === "draw" || job.kind === "worker") && job.status === "running"),
   // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
 });

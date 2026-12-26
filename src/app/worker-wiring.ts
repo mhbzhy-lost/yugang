@@ -4,10 +4,9 @@
  */
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { buildOutboundFilePayloads } from "../subagents/eh/outbound-files.ts";
-import { buildWorkerToolset } from "../worker/tools.ts";
 import { runWorkerTurn } from "../worker/runner.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
-import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
+import { createProductionWorkerToolset, type ProductionWorkerToolsetDeps } from "./worker-wiring-tools.ts";
 
 export interface WorkerCandidateModel {
   readonly provider: string;
@@ -47,6 +46,7 @@ export interface WorkerWiringInput {
   readonly drawEnabledOf?: () => boolean;
   readonly screenshotAvailable?: boolean;
   readonly extraSecrets?: readonly string[];
+  readonly toolsetDeps?: Partial<ProductionWorkerToolsetDeps>;
   readonly resolveCandidates: (chatKey?: string) => readonly WorkerCandidateModel[];
   readonly buildToolset?: WorkerHostDeps["buildToolset"];
   readonly enqueueOutbox?: WorkerHostDeps["enqueueOutbox"];
@@ -65,19 +65,19 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
     drawScopeId,
     signal,
   }) => {
-    const built = buildWorkerToolset({
+    const built = createProductionWorkerToolset({
+      input,
       policy,
-      conversationId: input.conversationId,
-      chatKey: input.chatKey,
-      jobId: input.jobId,
-      drawScopeId,
       currentDate,
+      drawScopeId,
       signal,
-      agentsRoot: AGENTS_ROOT,
-      promptRoot: PROMPT_ROOT,
-      mediaRoot: wiring.mediaRoot ?? "",
-      memeTags: [],
-      messages: {},
+      deps: {
+        mediaRoot: wiring.mediaRoot ?? "",
+        sandboxUrl: process.env.SANDBOX_URL,
+        browserServerUrl: process.env.BROWSER_SERVER_URL,
+        aria2Configured: wiring.aria2Configured,
+        ...wiring.toolsetDeps,
+      },
     });
     return {
       tools: built.tools,
