@@ -48,6 +48,11 @@ describe("docker/aria2-entrypoint.mjs", () => {
     assert.match(withSecret.confText, /^seed-time=0$/m);
     assert.match(withSecret.confText, /^enable-dht=true$/m);
     assert.match(withSecret.confText, /^bt-enable-lpd=false$/m);
+    assert.match(withSecret.confText, /^continue=true$/m);
+    assert.match(withSecret.confText, /^auto-file-renaming=true$/m);
+    assert.match(withSecret.confText, /^max-connection-per-server=8$/m);
+    assert.match(withSecret.confText, /^split=8$/m);
+    assert.match(withSecret.confText, /^min-split-size=4M$/m);
 
     const noSession = mod.buildAria2Conf(
       { ARIA2_RPC_SECRET: "my-secret-value" },

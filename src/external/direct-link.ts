@@ -207,7 +207,13 @@ export async function verifyDirectDownloadUrl(
       throw new DirectLinkError("probe_failed", `直链探针失败（${method}）：${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const rejected = (url: string, hostname: string, status?: number): DirectLinkVerification => ({ url, hostname, headRejected: true, ...(status ? { httpStatus: status } : {}) });
+  const rejected = (normalized: NormalizedDirectUrl, status?: number): DirectLinkVerification => ({
+    url: normalized.url,
+    hostname: normalized.hostname,
+    headRejected: true,
+    ...(normalized.suggestedFilename ? { filename: normalized.suggestedFilename } : {}),
+    ...(status ? { httpStatus: status } : {}),
+  });
   const isProbeFailure = (err: unknown): boolean => err instanceof DirectLinkError && err.code === "probe_failed";
 
   let current = rawUrl;
@@ -220,13 +226,14 @@ export async function verifyDirectDownloadUrl(
     try {
       res = await probe(normalized.url, "HEAD");
     } catch (err) {
-      if (isProbeFailure(err)) return rejected(normalized.url, normalized.hostname);
+      if (isProbeFailure(err)) return rejected(normalized);
       throw err;
     }
+    void res.body?.cancel?.().catch(() => {});
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
-      if (!location) return rejected(normalized.url, normalized.hostname, res.status);
+      if (!location) return rejected(normalized, res.status);
       if (hop >= maxRedirects) throw new DirectLinkError("invalid_url", `直链重定向超过 ${maxRedirects} 跳上限`);
       try {
         current = new URL(location, normalized.url).href;
@@ -240,11 +247,12 @@ export async function verifyDirectDownloadUrl(
     if (HEAD_REJECTED_STATUSES.has(res.status)) {
       try {
         const ranged = await probe(normalized.url, "GET");
+        void ranged.body?.cancel?.().catch(() => {});
         if (isOk(ranged.status)) return buildOk(normalized, ranged);
       } catch (err) {
         if (!isProbeFailure(err)) throw err;
       }
     }
-    return rejected(normalized.url, normalized.hostname, res.status);
+    return rejected(normalized, res.status);
   }
 }
