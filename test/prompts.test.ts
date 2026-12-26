@@ -1026,7 +1026,8 @@ test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 o
   assert.match(prompts.personas["gemini"]!.body, /哈八股/);
   assert.match(prompts.personas["gemini"]!.body, /脑子里常忍不住列一二三/);
   assert.match(prompts.personas["凯尔希"]!.body, /办完了。改了两处，一处要你拍板。/);
-  assert.match(prompts.personas["爱莉希雅"]!.body, /这可难倒爱莉希雅了/);
+  assert.match(prompts.personas["爱莉希雅"]!.body, /这可难倒爱莉了/);
+  assert.match(prompts.personas["爱莉希雅"]!.body, /不用全名「爱莉希雅」自称/);
   assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/, "claude 的群聊篇幅口吻应住在 personas/claude/group.md");
   // 场合补丁不进开场白、不另成一本人格书
   assert.equal(prompts.personas["爱莉希雅.group"], undefined);
