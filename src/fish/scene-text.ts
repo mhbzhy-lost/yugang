@@ -1,10 +1,10 @@
 /**
  * 场合层（群聊 / 私聊）的模型可见装配。
  *
- * system prompt 自上而下三层：runtime（人格、场合都无关的协议）→ persona（纯人格设定）→ scene（场合规则）。
- * 场合规则分通用与人格两份：prompt/scenes/<kind>.md 是所有人格共用的群聊 / 私聊分寸；
- * prompt/personas/<名>/group.md / private.md 是该人格自己的口吻补丁，接在通用规则之后。
- * 于是人格书可以是任意设定，同一本人格书既能拼群聊规则也能拼私聊规则。
+ * system prompt 自上而下按「稳定性严格递减」分层：
+ * runtime → people → scene（纯场景） → conduct（群聊）/ ops（主人私聊） → persona（含场景补丁 + 群聊 engage） → group_profile → memory → watched。
+ * `scene` section 只渲染通用场合规则（prompt/scenes/<kind>.md），跨全群跨人格共享前缀缓存；
+ * 人格补丁（prompt/personas/<名>/group.md / private.md）与群聊开口分寸（engage.md）随人格并入 `persona` section。
  *
  * 会话 → 场合只认 chatKey 的 kind：worker / 未登记会话没有 chatKey，不注入场合（它们既不是群聊也不是私聊）。
  *

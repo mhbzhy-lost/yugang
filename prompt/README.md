@@ -22,7 +22,7 @@ loopback `look`，只把围栏读到的图发给本机模型）；表情包管�
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `personas/<名>/lore.md` | 人格背景词条（可选，纯 Markdown），保留在各人格目录便于维护；加载时剥离 frontmatter 与遗留 `keys:` 行后直接紧跟 `persona.md` 并入 system prompt 的 `persona` section（不再按需召回） | 每次请求（群聊与私聊共享、吃前缀缓存） |
-| `personas/<名>/engage.md` | 人格群聊开口分寸（可选，纯 Markdown，9 个人格各一份）：该人格的开口门槛、沉默偏好与熟领域接茬偏置。正文拼入群聊 `scene` section 的 `## 开口分寸`（私聊绝不拼入）；frontmatter 仅保留离线观测目标与本地 `style-hint` 招牌词白名单 `signature_tokens` | 群聊会话（观测目标供 `style:eval` / `style:replay` 离线评测） |
+| `personas/<名>/engage.md` | 人格群聊开口分寸（可选，纯 Markdown，9 个人格各一份）：该人格的开口门槛、沉默偏好与熟领域接茬偏置。正文拼入群聊 `persona` section 的 `## 开口分寸`（私聊绝不拼入）；frontmatter 仅保留离线观测目标与本地 `style-hint` 招牌词白名单 `signature_tokens` | 群聊会话（观测目标供 `style:eval` / `style:replay` 离线评测） |
 | `ops.md` | 运维书，管理工具 `config`（含 `restart` 动作）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
@@ -59,20 +59,25 @@ loopback `look`，只把围栏读到的图发给本机模型）；表情包管�
   会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊静态剔除 3 个群聊专属工具，群聊与未知会话 fail-closed 剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`
 - 想要看到实际渲染结果（含全部工具包、runtime 与会话路由矩阵）：`npm run prompts`
 
-## 三层拼接：runtime → persona → scene
+## 分层拼接：稳定性严格递减
 
-system prompt 自上而下三层，各管各的，谁也不许越界写别人的内容：
+system prompt 按稳定性严格递减排列，各管各的，谁也不许越界写别人的内容：
+
+`runtime` → `people` → `scene`（纯场景）→ `conduct`（群聊）/ `ops`（主人私聊）→ `persona`（含场景补丁 + 群聊 engage）→ `group_profile` → `memory` → `watched`
 
 | 层 | 文件 | 管什么 | 不管什么 |
 |---|---|---|---|
 | runtime | `runtime.md` | 协议：信任边界、出口工具协议（上限为静默防刷屏熔断，不对模型提示）、工具加载、时间、引用、看图汇报 | 人格；群聊或私聊的篇幅与分寸 |
-| persona | `personas/<名>/persona.md`（默认在 `personas/默认/persona.md`） | 纯人格设定：身份、口吻、来历、老熟人、形象、与主人的关系、表情包 | 场合规则（一两句、何时插话、对群友的攻防） |
-| scene | `scenes/<kind>.md` + `personas/<名>/<kind>.md` | 场合规则：群聊与私聊各一套 | 人格设定 |
+| people | `people.md` | 人物档（仅主人/关系等静态设定） | 动态画像与群梗 |
+| scene | `scenes/<kind>.md` | 纯通用场合规则（群聊 / 主人私聊 / 好友私聊各一套，跨全群跨人格共享前缀缓存） | 人格设定与补丁 |
+| conduct / ops | `conduct/group-*.md` / `ops.md` | 群聊道德标准（与 `ops` 互斥）或主人私聊运维书 | 另一场合规则 |
+| persona | `personas/<名>/persona.md` + `lore.md` + `<kind>.md` + 群聊 `engage.md` | 人格设定、来历、与主人的关系、场景口吻补丁与群聊开口分寸（好友私聊跳过 `private.md`） | 通用场合规则 |
 
-两套拼接规则（`src/fish/scene-text.ts` 装配，按会话 chatKey 的 kind 选）：
+两套拼接规则（`src/fish/extension.ts` 与 `src/fish/scene-text.ts` 装配，按会话 chatKey 的 kind 选）：
 
-- **群聊** = runtime + persona + `scenes/group.md` + 该人格的 `personas/<名>/group.md`（可选）+ `personas/<名>/engage.md` 正文（`## 开口分寸`，可选）
-- **私聊** = runtime + persona + `scenes/private.md` + 该人格的 `personas/<名>/private.md`（可选）
+- **群聊** = `runtime` + `people` + `scenes/group.md`（纯场景）+ `conduct` + (`persona.md` + `lore.md` + `personas/<名>/group.md` + `## 开口分寸\n` + `engage.md`) + `group_profile` + `memory` + `watched`
+- **主人私聊** = `runtime` + `people` + `scenes/private.md`（纯场景）+ `ops` + (`persona.md` + `lore.md` + `personas/<名>/private.md`) + `watched`
+- **好友私聊** = `runtime` + `people` + `scenes/private-friend.md`（纯场景）+ (`persona.md` + `lore.md`) + `watched`
 
 人格补丁是同一人格在某个场合下自己的分寸（篇幅上的个性、被 `@` 的应答、熟领域、对群友的攻防），原样接在通用规则之后；
 通用规则只写所有人格共用的东西（怎么读群消息、@ 与身份、附件、自由活动协议），凡是个人格说法不同的都住进补丁，
@@ -94,7 +99,7 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
 - 群聊场景与人格补丁写口吻篇幅、熟领域、被 `@` 应答风格、硬边界与攻防底线；自由活动群里没人 `@` 时主模型可单跳自判输出 `[潜水]` 保持沉默（宿主在自由拍可信尾段 `<system-reminder kind="round">` 块内追加自由旁听提醒，窗口头为 `# QQ群聊（我：{{persona}}｜{{status}}）`），`[这条消息@了你]` 必答、`[这条消息回复了你]` 只作事实标签（`test/prompts.test.ts` 守卫）
 - 围栏外普通轮宿主控制指令与动态风格尾注采用 `<system-reminder kind="round|style">` 两段式 XML 分频（详见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`）：纯参考数据（`[图片#N 压缩图]` / `[热梗参考]` / `[记忆参考]` / `[手头备选表情包]`）保留低权 `[...]`，控制指令由 `src/qq/round-input.ts` 的 `finalizeRoundText` 统一包壳，动态风格干预置绝对末尾；零主 system prompt 变动。
-- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 `scene` section（私聊与 `prompt:inspect` 私聊渲染绝不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio` / `energy_ratio` / `particle_ratio` / `speak_rate` / `streak_limit`）与本地 `style-hint` 招牌词白名单 `signature_tokens` / 极短拍口癖 `tiny_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫；双层正交风格闭环与阻尼设计见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`）
+- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 `persona` section（私聊与 `prompt:inspect` 私聊渲染绝不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio` / `energy_ratio` / `particle_ratio` / `speak_rate` / `streak_limit`）与本地 `style-hint` 招牌词白名单 `signature_tokens` / 极短拍口癖 `tiny_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫；双层正交风格闭环与阻尼设计见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`）
 - 改 `runtime.md` 篇幅后按实测重标 `test/compact.test.ts` 的 `COMPACT_THRESHOLD_TOKENS`
 
 ## pi-durable 自带注入的处理
@@ -102,8 +107,8 @@ system prompt 自上而下三层，各管各的，谁也不许越界写别人的
 - **compaction 已禁用**（`settings.compaction.enabled = false`）。否则上下文超限时库会中途注入一段
   它自己的总结提示词，我们既看不到也改不了。
 - **system prompt 的 section 全部来自本项目扩展**。pi-durable 不添加任何内置 section，
-  transcript 里的 `pi.system` 只会出现 `runtime` / `persona` / `scene` / `ops` / `people`
-  / `group_profile` / `memory` / `watched` / `conduct`（后五者按需占位，`conduct` 置于群聊末尾）。表情包库存不进 system：动态库存提前注入会让
+  transcript 里的 `pi.system` 只会出现 `runtime` / `people` / `scene` / `conduct` / `ops`
+  / `persona` / `group_profile` / `memory` / `watched`（`conduct` 与 `ops` 互斥紧跟 `scene`，`watched` 置于最末尾）。表情包库存不进 system：动态库存提前注入会让
   openai-completions 前缀缓存整轮失效，改由 `say_meme` 与表情入库子代理内部的 `meme_search` / `meme_list` 经共用检索内核 `src/tools/meme/shared.ts` 完成（`meme` 已于 2026-12-22 下沉为子代理内部包）。
 - 剩下两处库内固定文本无法覆盖，已记录在此以备审查：
   - `Tool result unavailable: history ends before this call completed.`（上下文被截断时的占位）

@@ -62,12 +62,12 @@ export function makeFishExtension(
     name,
     tools: parts.tools,
     sections: [
-      // 运行时协议：能力边界、输入信任、出口、错误处理；人格、场合都无关，不随人格换页。
+      // 1. 运行时协议：能力边界、输入信任、出口、错误处理；全局最稳定，跨全群跨人格共享前缀缓存。
       section("runtime", () => parts.prompts.runtime, { tag: false }),
-      // 人格设定：身份、口吻、来历、与主人的关系（persona.md 后紧接清洗后的 lore.md，群聊与私聊共享、全程吃前缀缓存）。
-      section("persona", () => [book.body, book.lore].filter((text): text is string => typeof text === "string" && text.length > 0).join("\n\n"), { tag: false }),
-      // 场合规则：按会话 chatKey 的 kind 拼 scenes/group.md 或 scenes/private.md，人格自己的口吻补丁接在其后；
-      // 群聊的自由活动段按搭话模式裁剪；worker / 未登记会话没有场合，不占位（装配见 scene-text.ts）
+      // 2. 手工维护的人物档：比对话记忆更牢，和 handoff 互补；全局稳定块，紧跟 runtime 共享前缀。
+      section("people", () => parts.prompts.people, { tag: true }),
+      // 3. 纯场合规则：按会话 chatKey 的 kind 拼 scenes/group.md 或 scenes/private(-friend).md；
+      // 不含人格补丁与 engage.md，跨全群跨人格共享前缀缓存；群聊自由活动段按搭话模式裁剪；worker / 未登记会话不占位。
       section("scene", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
@@ -81,20 +81,25 @@ export function makeFishExtension(
           isFriendPrivate && parts.prompts.privateFriendScene !== undefined
             ? parts.prompts.privateFriendScene
             : parts.prompts.scenes[kind];
-        // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
-        const personaPatch = isFriendPrivate ? undefined : book.scenes?.[kind];
-        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入
-        const engageSection = kind === "group" && book.engage ? `## 开口分寸\n${book.engage}` : undefined;
-        const overlay = [personaPatch, engageSection]
-          .filter((text): text is string => typeof text === "string" && text.length > 0)
-          .join("\n\n") || undefined;
-        return sceneTextOf(
-          baseScene,
-          overlay,
-          parts.engagementOf(chatKey ?? ""),
-        );
+        return sceneTextOf(baseScene, undefined, parts.engagementOf(chatKey ?? ""));
       }, { tag: false }),
-      // 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为主人私聊会话时注入（好友私聊绝不注入）
+      // 4a. 群聊道德与尺度标准：仅群聊会话注入（与 ops 互斥，均紧跟 scene 之后），按启动期冻结的 uncensoredModels
+      // 对当前会话实际运行模型（AgentDoc.model，fallback 切模 / 探针回切时自动同步；拿不到时回退静态主模型）判定。
+      section("conduct", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        if (sceneKindOf(chatKey) !== "group") return undefined;
+        const agent = input.read
+          ? (await input.read.snapshot(AgentDoc, input.conversationId, context)) as { model?: ModelRef } | undefined
+          : undefined;
+        const activeModel =
+          agent?.model && typeof agent.model.provider === "string" && typeof agent.model.modelId === "string"
+            ? agent.model
+            : undefined;
+        return parts.isUncensoredModelOf?.(chatKey ?? "", activeModel)
+          ? parts.prompts.conduct.groupUncensored
+          : parts.prompts.conduct.groupStandard;
+      }, { tag: false }),
+      // 4b. 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为主人私聊会话时注入（与 conduct 互斥，好友私聊绝不注入）
       section("ops", async (input, context) => {
         if (!parts.hasMaster) return undefined;
         const chatKey = await resolveChatKey(input, context);
@@ -102,16 +107,32 @@ export function makeFishExtension(
         if (parts.isMasterPrivateOf !== undefined && !parts.isMasterPrivateOf(chatKey)) return undefined;
         return parts.prompts.ops;
       }, { tag: true }),
-      // 手工维护的人物档：比对话记忆更牢，和 handoff 互补
-      section("people", () => parts.prompts.people, { tag: true }),
-      // 群档案：会话级文档（建群会话时写入），仅非 worker:* 且非私聊的群会话注入
+      // 5. 人格设定（按会话拼装）：persona.md + lore.md + 人格场合补丁 + 群聊 engage.md（## 开口分寸）；
+      // 好友私聊跳过含「主人」称谓的私聊补丁；无 chatKey 的 worker / root 只拼 [body, lore]。
+      section("persona", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        const kind = sceneKindOf(chatKey);
+        const isFriendPrivate =
+          kind === "private" &&
+          chatKey !== undefined &&
+          parts.isMasterPrivateOf !== undefined &&
+          !parts.isMasterPrivateOf(chatKey);
+        // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
+        const personaPatch = kind !== undefined && !isFriendPrivate ? book.scenes?.[kind] : undefined;
+        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入
+        const engageSection = kind === "group" && book.engage ? `## 开口分寸\n${book.engage}` : undefined;
+        return [book.body, book.lore, personaPatch, engageSection]
+          .filter((text): text is string => typeof text === "string" && text.length > 0)
+          .join("\n\n");
+      }, { tag: false }),
+      // 6. 群档案：会话级文档（建群会话时写入），仅非 worker:* 且非私聊的群会话注入
       section("group_profile", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;
         const snap = await input.read.snapshot(GroupProfileDoc, input.conversationId, context);
         return snap?.text || undefined;
       }, { tag: true }),
-      // 长期记忆头部稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
+      // 7. 长期记忆头部稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
       // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空或非当前 schema 时不占位。
       // 排在动态 watched section 之前，避免增删关注名单打穿 memory 前缀缓存。
       // 轮内动态召回（说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
@@ -129,7 +150,7 @@ export function makeFishExtension(
         if (!snap || snap.schema !== MEMORY_SNAPSHOT_SCHEMA) return undefined;
         return snap.text || undefined;
       }, { tag: true }),
-      // 特别关注名单：会话级文档，每次请求重新渲染（换页不动它），空名单不占位
+      // 8. 特别关注名单：会话级文档，每次请求重新渲染（换页不动它），置于最末尾保护前缀缓存，空名单不占位
       section("watched", async (input, context) => {
         const snapshot = await input.read.snapshot(WatchDoc, input.conversationId, context);
         const people = snapshot?.people ?? [];
@@ -138,23 +159,6 @@ export function makeFishExtension(
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),
-      // 群聊道德与尺度标准：仅群聊会话注入（私聊 / worker / root 返回 undefined），两份互斥标准按启动期冻结的 uncensoredModels
-      // 对当前会话实际运行模型（AgentDoc.model，fallback 切模 / 探针回切时自动同步；拿不到时回退静态主模型）判定；
-      // 置于 system prompt 最末尾（紧邻对话历史），避免被中段长文（people / memory）稀释注意力。
-      section("conduct", async (input, context) => {
-        const chatKey = await resolveChatKey(input, context);
-        if (sceneKindOf(chatKey) !== "group") return undefined;
-        const agent = input.read
-          ? (await input.read.snapshot(AgentDoc, input.conversationId, context)) as { model?: ModelRef } | undefined
-          : undefined;
-        const activeModel =
-          agent?.model && typeof agent.model.provider === "string" && typeof agent.model.modelId === "string"
-            ? agent.model
-            : undefined;
-        return parts.isUncensoredModelOf?.(chatKey ?? "", activeModel)
-          ? parts.prompts.conduct.groupUncensored
-          : parts.prompts.conduct.groupStandard;
-      }, { tag: false }),
     ],
   });
 }

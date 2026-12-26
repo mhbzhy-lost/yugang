@@ -613,12 +613,10 @@ test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
   // （私聊静态剔除 dispatch_research / dispatch_sandbox，点名会让私聊链路指引调用不存在的工具）；
   // 具体派单指引下沉到 scenes/group.md，群聊 / 私聊两条链路各自自洽。dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放，
   // runtime.md 暂不点名它（私聊场景指引由 Group A 按需落到 scenes/private.md）
-  assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "runtime.md 不得点名群聊专属工具");
-  assert.match(runtimeMd, /联网调研类后台工具/, "runtime 用通用协议表述覆盖「有则派、无则直说不知道」");
-  assert.match(groupMd, /热梗百科[^。]*dispatch/, "热梗派单指引住在群聊场合层");
-  // 2026-12-21 统一沙盒基座：沙盒活改由主鱼在会话自带的隔离工作区里直接用五件套完成（群聊 / 私聊同样可用），派单 dispatch_sandbox 已删除
+  assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "runtime.md 不得点名旧子代理专属工具");
+  assert.match(runtimeMd, /带年份派 `dispatch` 现查/, "runtime 用统一 dispatch 协议表述覆盖「现查/直说不知道」");
+  assert.match(runtimeMd, /表情包管理[^。]*`dispatch`/, "表情包管理派单入口归 runtime + dispatch/TOOL.md 统一维护");
   assert.doesNotMatch(groupMd, /dispatch_sandbox/, "群聊场合层不得再指引已删除的 dispatch_sandbox");
-  assert.match(groupMd, /表情包管理[^。]*dispatch/, "表情包管理派单指引住在群聊场合层");
   const privateMd = readFileSync(join(PROMPTS, "scenes", "private.md"), "utf8");
   // 2026-12-17 Wave 0：GROUP_ONLY_TOOL_NAMES 只剩 3 个（remind / dispatch_research / screenshot_messages；watch 已于 2026-12-22 迁出为 /关注 机械命令），私聊场合层仍不得指引它们；
   // dispatch_meme_ingest 已开放给主人私聊，这里不再禁止它出现（是否写进 private.md 由 Group A 决定）

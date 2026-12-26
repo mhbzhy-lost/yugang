@@ -78,20 +78,22 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
   try {
     const root = await fish.harness.root(ctx);
     const keys = (await root.agent(ctx)).sections.map((s) => s.key);
-    // 层次顺序：协议 → 人格 → 场合（工具面全静态 eager，不再有 tool_catalog section）
-    assert.ok(keys.indexOf("runtime") < keys.indexOf("persona"));
-    assert.ok(keys.indexOf("persona") < keys.indexOf("scene"));
+    // 层次顺序：按稳定性严格递减 runtime → people → scene → conduct → ops → persona → group_profile → memory → watched
+    assert.deepEqual(
+      keys,
+      ["runtime", "people", "scene", "conduct", "ops", "persona", "group_profile", "memory", "watched"],
+      `section 顺序不符：${keys.join(" -> ")}`,
+    );
     assert.ok(!keys.includes("tool_catalog"), "不得再有 tool_catalog section");
 
     const groupChat = "qq:group:4242";
     const groupScene = await renderSection(fish, groupChat, "scene");
     assert.match(groupScene ?? "", /^群聊场合：/);
-    // 默认人格的群聊补丁（personas/默认/group.md）与开口分寸（engage.md）依次接在通用规则之后；私聊没写补丁且不拼 engage.md
+    // scene section 只渲染纯通用群聊规则（不含人格补丁与 engage.md），跨全群跨人格共享前缀缓存
     const defaultPatch = prompts.personaScenes.group ?? "\u0000";
     const defaultEngage = prompts.personaEngages?.["默认"] ?? "";
-    assert.ok(groupScene?.includes(defaultPatch), "personas/默认/group.md 没拼进默认人格的群聊");
-    assert.ok(defaultEngage.length > 0 && groupScene?.endsWith(`## 开口分寸\n${defaultEngage}`), "personas/默认/engage.md 应作为 ## 开口分寸 拼在默认人格群聊末尾");
-    assert.match(groupScene ?? "", /收场即翻篇/);
+    assert.equal(groupScene?.includes(defaultPatch), false, "scene section 不得再包含人格群聊补丁");
+    assert.equal(groupScene?.includes("## 开口分寸"), false, "scene section 不得再包含 ## 开口分寸");
     assert.doesNotMatch(groupScene ?? "", /私聊场合/);
     // openFish 默认没有 engagementOf → legacy：自由活动段（含主动交流机会）完整裁掉
     assert.doesNotMatch(groupScene ?? "", new RegExp(`^${FREE_SECTION_PREFIX}：`, "m"));
@@ -99,7 +101,12 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
     assert.match(sceneTextOf(prompts.scenes.group, undefined, "free"), new RegExp(`^${FREE_SECTION_PREFIX}：`, "m"));
     assert.match(sceneTextOf(prompts.scenes.group, undefined, "free"), /主动交流机会/);
     assert.equal(await renderSection(fish, groupChat, "runtime"), prompts.runtime);
-    assert.equal(await renderSection(fish, groupChat, "persona"), prompts.persona);
+    // 默认人格的群聊补丁（personas/默认/group.md）与开口分寸（engage.md）依次并入群聊 persona section
+    const groupPersona = await renderSection(fish, groupChat, "persona");
+    assert.ok(groupPersona?.startsWith(prompts.persona), "group persona 应以 persona.md 开头");
+    assert.ok(groupPersona?.includes(defaultPatch), "personas/默认/group.md 应拼进默认人格的群聊 persona section");
+    assert.ok(defaultEngage.length > 0 && groupPersona?.endsWith(`## 开口分寸\n${defaultEngage}`), "personas/默认/engage.md 应作为 ## 开口分寸 拼在默认人格群聊 persona 末尾");
+    assert.match(groupPersona ?? "", /收场即翻篇/);
 
     const privateChat = "qq:private:10001";
     const privateScene = await renderSection(fish, privateChat, "scene");
@@ -107,7 +114,7 @@ test("默认人格：群聊拼 group 规则，私聊拼 private 规则，runtime
     assert.equal(await renderSection(fish, privateChat, "runtime"), prompts.runtime);
     assert.equal(await renderSection(fish, privateChat, "persona"), prompts.persona);
 
-    // 没有场合的会话（root / worker）：scene section 占位为空，runtime 与 persona 照常
+    // 没有场合的会话（root / worker）：scene section 占位为空，runtime 与 persona 照常（persona 只含 [body, lore]）
     assert.equal(await renderSection(fish, undefined, "scene"), undefined);
     assert.equal(await renderSection(fish, undefined, "persona"), prompts.persona);
   } finally {
@@ -125,18 +132,23 @@ test("人格书：同一本设定拼群聊规则（带该人格的群聊补丁�
     assert.ok(overlay, `personas/${name}/group.md 没加载`);
 
     const groupScene = await renderSection(fish, "qq:group:4242", "scene", name);
-    // 通用群聊规则在前，人格补丁在后，末尾接 ## 开口分寸（engage.md）
+    // scene section 只渲染纯通用群聊规则（不含人格补丁与 engage.md）
     assert.match(groupScene ?? "", /^群聊场合：/);
-    assert.ok((groupScene ?? "").includes(overlay!), "群聊补丁应原样接在通用规则之后");
-    assert.ok(book.engage && (groupScene ?? "").endsWith(`## 开口分寸\n${book.engage}`), "人格 engage.md 应作为 ## 开口分寸 拼在群聊末尾");
-    const expectedPersona = [book.body, book.lore].filter((text): text is string => Boolean(text)).join("\n\n");
-    assert.equal(await renderSection(fish, "qq:group:4242", "persona", name), expectedPersona);
+    assert.equal((groupScene ?? "").includes(overlay!), false, "scene section 不应包含人格群聊补丁");
+    assert.equal((groupScene ?? "").includes("## 开口分寸"), false, "scene section 不应包含 ## 开口分寸");
+
+    const groupPersona = await renderSection(fish, "qq:group:4242", "persona", name);
+    // persona section 拼装：[body, lore, groupPatch, ## 开口分寸\nengage]
+    const expectedBasePersona = [book.body, book.lore].filter((text): text is string => Boolean(text)).join("\n\n");
+    assert.ok((groupPersona ?? "").startsWith(expectedBasePersona), "群聊 persona 应以 [body, lore] 开头");
+    assert.ok((groupPersona ?? "").includes(overlay!), "群聊补丁应并入群聊 persona section");
+    assert.ok(book.engage && (groupPersona ?? "").endsWith(`## 开口分寸\n${book.engage}`), "人格 engage.md 应作为 ## 开口分寸 拼在群聊 persona 末尾");
 
     const privateScene = await renderSection(fish, "qq:private:10001", "scene", name);
     // 没写 private 补丁的人格：私聊只拼通用规则，群聊补丁不得漏进来
     assert.equal(book.scenes?.private, undefined);
     assert.equal(privateScene, prompts.scenes.private);
-    assert.equal(await renderSection(fish, "qq:private:10001", "persona", name), expectedPersona);
+    assert.equal(await renderSection(fish, "qq:private:10001", "persona", name), expectedBasePersona);
   } finally {
     await fish.close();
   }
@@ -237,7 +249,7 @@ test("section(scene) 冷启动回退：chatKeyOf 为空时从 ChatsDoc.chats 还
   assert.equal(await sceneSection.render({ conversationId: 999, read } as never, ctx), undefined);
 });
 
-test("makeFishExtension：群聊按 isUncensoredModelOf 选择 conduct section（标准 vs 开放）并置于末尾，私聊绝不注入 conduct", async () => {
+test("makeFishExtension：群聊按 isUncensoredModelOf 选择 conduct section（标准 vs 开放）并紧跟 scene 后，私聊绝不注入 conduct", async () => {
   const prompts = loadPrompts(PROMPTS);
   assert.ok(prompts.conduct.groupStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
   assert.ok(prompts.conduct.groupUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
@@ -266,7 +278,9 @@ test("makeFishExtension：群聊按 isUncensoredModelOf 选择 conduct section�
   const sceneSection = ext.sections?.find((s) => s.key === "scene");
   assert.ok(conductSection, "缺少 conduct section");
   assert.ok(sceneSection, "缺少 scene section");
-  assert.equal(ext.sections?.[ext.sections.length - 1]?.key, "conduct", "conduct 应位于 extension sections 末尾");
+  const sectionKeys = (ext.sections ?? []).map((s) => s.key);
+  assert.equal(sectionKeys.indexOf("conduct"), sectionKeys.indexOf("scene") + 1, "conduct 应紧跟在 scene 之后");
+  assert.equal(sectionKeys[sectionKeys.length - 1], "watched", "watched 应位于 extension sections 末尾");
 
   // 默认未命中 uncensoredModels：群聊注入标准版，私聊不注入
   const stdGroup = await conductSection.render({ conversationId: 1 } as never, ctx);

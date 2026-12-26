@@ -272,22 +272,25 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   assert.ok(memSections.includes("memory"), "应包含 memory section");
   assert.ok(memSections.includes("watched"), "应包含 watched section");
   assert.ok(memSections.includes("conduct"), "应包含 conduct section");
-  assert.ok(
-    memSections.indexOf("people") < memSections.indexOf("group_profile") &&
-      memSections.indexOf("group_profile") < memSections.indexOf("memory") &&
-      memSections.indexOf("memory") < memSections.indexOf("watched") &&
-      memSections.indexOf("watched") < memSections.indexOf("conduct"),
-    `section 顺序应为 people < group_profile < memory < watched < conduct，实际：${memSections.join(" -> ")}`,
+  assert.deepEqual(
+    memSections,
+    ["runtime", "people", "scene", "conduct", "persona", "group_profile", "memory", "watched"],
+    `群聊 section 顺序应按稳定性严格递减，实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
-    "conduct",
-    `群聊 conduct 应位于 system prompt 最末尾，实际：${memSections.join(" -> ")}`,
+    "watched",
+    `群聊 watched 应位于 system prompt 最末尾，实际：${memSections.join(" -> ")}`,
   );
-  assert.equal(
-    freeUnc.collapsed.sections[freeUnc.collapsed.sections.length - 1]?.key,
-    "conduct",
-    "无 watched/memory 时群聊 conduct 同样位于最末尾",
+  assert.deepEqual(
+    freeUnc.collapsed.sections.map((s) => s.key),
+    ["runtime", "people", "scene", "conduct", "persona", "group_profile"],
+    "无 watched/memory 时群聊 conduct 应紧跟 scene 之后、persona 之前",
+  );
+  assert.deepEqual(
+    priv.collapsed.sections.map((s) => s.key),
+    ["runtime", "people", "scene", "ops", "persona"],
+    "主人私聊 section 顺序应为 runtime -> people -> scene -> ops -> persona",
   );
   assert.equal(
     withMemAndWatch.diagnostics.some((d) => d.code === "dynamic_section_before_frozen_memory"),
