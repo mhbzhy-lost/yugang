@@ -62,7 +62,7 @@ style_hint_meme_dry: 本拍优先配一张 say_meme 表情包或用 react 贴个
 style_hint_signature: 本拍换个口吻，停用招牌词 {{tokens}}，直接用平常话接。
 style_hint_tiny: 本拍极短回复：若发言只回 1–5 字，例如 {{examples}}，直接接词不造句。
 style_hint_tiny_plain: 本拍极短回复：若发言只回 1–5 字，直接接词不造句。
-style_hint_short: 本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。
+style_hint_short: 本拍必须短句：若发言严格控制在 8 字以内，只发 1 个单句、不用逗号，砍掉铺垫直接抛结论。
 style_hint_burst: 本拍分条连发：同一话题的 messages 拆成 2–3 条短气泡发出。
 style_hint_single: 本拍单气泡发送：同一话题在 replies 的 messages 里只发 1 条完整的话，不拆条。
 engage_policy_multi_topic: 本拍有多条并行话题：每项 replies 只接一件事；接多个无关话题就拆独立项并各自挂 quoteMsgId，最多 2 项。

@@ -1522,7 +1522,7 @@ test("wrapSystemReminder / appendHostTailLine 空头抛错 / skipLengthHints / �
     }
   }
   assert.ok(!realMessages["style_hint_dash"]?.includes("句号"), "style_hint_dash 不应提及句号");
-  assert.ok(realMessages["style_hint_short"]?.includes("10 字以内"), "style_hint_short 应明确 10 字以内");
+  assert.match(realMessages["style_hint_short"] ?? "", /[89] 字以内|10 字以内/, "style_hint_short 应明确短句字数硬上限");
   assert.ok(realMessages["style_hint_energy_dry"]?.includes("感叹") && realMessages["style_hint_energy_dry"]?.includes("笑声"));
   assert.match(renderRhythmHints([{ code: "style_hint_signature", tokens: ["喵", "～"] }], realMessages)[0] ?? "", /「喵」、「～」/);
 });
