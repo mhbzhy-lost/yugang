@@ -7,8 +7,9 @@
  */
 import type { Conversation } from "@earendil-works/pi-durable";
 import type { ChannelMention, ChannelMessage } from "../channel/types.ts";
-import { createAria2Client, type Aria2Client, type Aria2Config } from "../external/aria2.ts";
+import { createAria2Client, formatBytes, type Aria2Client, type Aria2Config, type Aria2TaskStatus } from "../external/aria2.ts";
 import { createCompositeDownloadClient, createQBittorrentClient, type QBittorrentConfig } from "../external/qbittorrent.ts";
+import { cleanUpstreamText } from "../media/draw-remote/redact.ts";
 import type { verifyDirectDownloadUrl } from "../external/direct-link.ts";
 import type { Fish } from "../harness.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
@@ -50,6 +51,76 @@ export interface DownloadCommandDeps extends DownloadHostDeps {
 
 const DOWNLOAD_CMD_RE = /^\/download(?:\s+([\s\S]*))?$/i;
 const DEFAULT_AUTO_DOWNLOAD_INSTRUCTION = "自动检测消息中的可下载链接（v1 磁力与公网 http(s) 直链）并按支持情况提交下载（已重复的告知 GID，暂不支持或被安全校验拒绝的如实说明）。";
+
+const LIST_QUERY_RE =
+  /^(?:list|ls|队列|进度|状态|(?:查|看|查询|查看|看看|查一下|看一下|查下|看下)?(?:下载)?(?:进度|状态|队列|情况|列表)|(?:下|下载)(?:了)?(?:多少|完|好了|到哪)(?:了|啦|没|吗|呢)?)[？?！!。.]*$/i;
+const STATUS_BY_ID_RE = /^(?:status|查|查询|查进度|进度|状态)\s+([0-9a-f]{8,40})$/i;
+const REMOVE_BY_ID_RE = /^(?:remove|rm|cancel|del|delete|取消|删除|移除)\s+([0-9a-f]{8,40})$/i;
+
+type MechanicalDownloadOp =
+  | { readonly kind: "list" }
+  | { readonly kind: "status"; readonly id: string }
+  | { readonly kind: "remove"; readonly id: string };
+
+export function parseMechanicalDownloadOp(instruction: string, hasQuotedOrForward: boolean): MechanicalDownloadOp | null {
+  if (hasQuotedOrForward) return null;
+  const trimmed = instruction.trim();
+  if (!trimmed) return null;
+  if (LIST_QUERY_RE.test(trimmed)) return { kind: "list" };
+  const statusMatch = STATUS_BY_ID_RE.exec(trimmed);
+  if (statusMatch?.[1]) return { kind: "status", id: statusMatch[1].toLowerCase() };
+  const removeMatch = REMOVE_BY_ID_RE.exec(trimmed);
+  if (removeMatch?.[1]) return { kind: "remove", id: removeMatch[1].toLowerCase() };
+  return null;
+}
+
+function formatMechanicalTaskLine(task: Aria2TaskStatus): string {
+  const parts = [
+    `[${task.status}] ${task.name}`,
+    `进度 ${task.progressPercent}% (${formatBytes(task.completedLength)} / ${formatBytes(task.totalLength)})`,
+  ];
+  if (task.downloadSpeed > 0) parts.push(`↓${formatBytes(task.downloadSpeed)}/s`);
+  if (task.connections > 0) parts.push(`连接 ${task.connections}`);
+  if (task.numSeeders !== undefined && task.numSeeders > 0) parts.push(`做种 ${task.numSeeders}`);
+  parts.push(`ID: ${task.gid.slice(0, 12)}`);
+  if (task.errorMessage) parts.push(`错误: ${task.errorMessage}`);
+  return parts.join(" | ");
+}
+
+async function runMechanicalDownloadOp(
+  op: MechanicalDownloadOp,
+  client: Aria2Client,
+  secrets: readonly string[],
+  signal?: AbortSignal,
+): Promise<string> {
+  try {
+    if (op.kind === "list") {
+      const list = await client.listTasks({ limit: 30, signal });
+      const stopped = list.stopped.filter((t) => t.status !== "removed");
+      const sections: string[] = [];
+      if (list.active.length > 0) {
+        sections.push(`下载中 (${list.active.length})：\n${list.active.map((t, i) => `${i + 1}. ${formatMechanicalTaskLine(t)}`).join("\n")}`);
+      }
+      if (list.waiting.length > 0) {
+        sections.push(`排队中 (${list.waiting.length})：\n${list.waiting.map((t, i) => `${i + 1}. ${formatMechanicalTaskLine(t)}`).join("\n")}`);
+      }
+      if (stopped.length > 0) {
+        sections.push(`已完成/停止 (${stopped.length})：\n${stopped.map((t, i) => `${i + 1}. ${formatMechanicalTaskLine(t)}`).join("\n")}`);
+      }
+      return sections.length > 0 ? sections.join("\n\n") : "当前下载队列为空。";
+    }
+    if (op.kind === "status") {
+      const task = await client.tellStatus(op.id, signal);
+      return formatMechanicalTaskLine(task);
+    }
+    const res = await client.removeTask(op.id, { signal });
+    return `已移除下载任务：${res.gid}`;
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const clean = cleanUpstreamText(raw, secrets, 240) || "未知错误";
+    return `下载查询/操作失败：${clean}`;
+  }
+}
 
 const SHARED_DOWNLOAD_IN_FLIGHT = new Set<string>();
 
@@ -166,6 +237,25 @@ export async function runDownloadCommand(
     );
   }
 
+  const aria2 =
+    deps.aria2Client ??
+    createCompositeDownloadClient({
+      ...(qbCfg ? { qbittorrent: createQBittorrentClient(qbCfg) } : {}),
+      ...(aria2Cfg ? { aria2: createAria2Client(aria2Cfg) } : {}),
+    });
+  const secrets = [qbCfg?.password, aria2Cfg?.secret].filter((s): s is string => Boolean(s));
+
+  // 纯查询/取消指令走零 LLM 机械快通道：毫秒直出完整文件名与进度，不经云端内容审核。
+  const hasQuotedOrForward = Boolean(
+    input.msg.quoted || input.msg.forward || (input.msg.replyIds && input.msg.replyIds.length > 0),
+  );
+  const mechanicalOp = parseMechanicalDownloadOp(input.command.instruction, hasQuotedOrForward);
+  if (mechanicalOp) {
+    const receipt = await runMechanicalDownloadOp(mechanicalOp, aria2, secrets, input.signal);
+    if (input.signal?.aborted) return "[download-aborted]";
+    return enqueueReceipt(input, deps, receipt);
+  }
+
   const expanded = await expandDownloadInput({
     msg: input.msg,
     bodyText: input.command.instruction,
@@ -192,12 +282,6 @@ export async function runDownloadCommand(
   }
 
   const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, "download");
-  const aria2 =
-    deps.aria2Client ??
-    createCompositeDownloadClient({
-      ...(qbCfg ? { qbittorrent: createQBittorrentClient(qbCfg) } : {}),
-      ...(aria2Cfg ? { aria2: createAria2Client(aria2Cfg) } : {}),
-    });
   const instruction = input.command.instruction || DEFAULT_AUTO_DOWNLOAD_INSTRUCTION;
 
   const result = await runDownloadSubagent({

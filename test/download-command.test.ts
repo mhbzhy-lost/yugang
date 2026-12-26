@@ -7,6 +7,7 @@ import type { ChannelMessage } from "../src/channel/types.ts";
 import {
   isDownloadCommandText,
   parseDownloadCommand,
+  parseMechanicalDownloadOp,
   tryAcquireDownloadLock,
   releaseDownloadLock,
 } from "../src/commands/download.ts";
@@ -286,6 +287,43 @@ describe("createCommandHandler /download gate & execution", () => {
     const res = await s.handler(baseMsg({ text: "/download 查进度" }));
     assert.equal(res, "[download-aborted]");
     assert.equal(s.enqueued.length, 0);
+  });
+
+  it("handles pure list / status / remove queries mechanically without invoking LLM and filters removed items", async () => {
+    assert.deepEqual(parseMechanicalDownloadOp("下多少了", false), { kind: "list" });
+    assert.deepEqual(parseMechanicalDownloadOp("查进度", false), { kind: "list" });
+    assert.deepEqual(parseMechanicalDownloadOp("list", false), { kind: "list" });
+    assert.deepEqual(parseMechanicalDownloadOp(`查 ${HASH_A}`, false), { kind: "status", id: HASH_A });
+    assert.deepEqual(parseMechanicalDownloadOp(`取消 ${GID_A}`, false), { kind: "remove", id: GID_A });
+    assert.equal(parseMechanicalDownloadOp("下多少了", true), null);
+    assert.equal(parseMechanicalDownloadOp("只下第2个", false), null);
+
+    let llmCalled = false;
+    const explodingModels = {
+      getModel: () => {
+        llmCalled = true;
+        throw new Error("should not call LLM for mechanical query");
+      },
+      streamSimple: () => {
+        llmCalled = true;
+        throw new Error("should not call LLM for mechanical query");
+      },
+    } as unknown as SubagentModels;
+
+    const s = setup({ models: explodingModels });
+    const res = await s.handler(baseMsg({ text: "/download 下多少了" }));
+    assert.equal(llmCalled, false);
+    assert.equal(res, "当前下载队列为空。");
+    assert.equal(s.usageRecorded.length, 0);
+    assert.equal(s.enqueued.length, 1);
+
+    const statusRes = await s.handler(baseMsg({ text: `/download 查 ${GID_A}` }));
+    assert.equal(llmCalled, false);
+    assert.match(statusRes ?? "", /TestAnime.*50%/);
+
+    const rmRes = await s.handler(baseMsg({ text: `/download 取消 ${GID_A}` }));
+    assert.equal(llmCalled, false);
+    assert.match(rmRes ?? "", new RegExp(GID_A));
   });
 });
 
