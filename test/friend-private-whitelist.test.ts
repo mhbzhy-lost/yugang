@@ -113,6 +113,8 @@ describe("sessionToolChangeFor 三态静态隔离", () => {
     assert.equal(masterChange, null);
     assert.equal(new Set(allNames).has("config"), true);
     assert.equal(new Set(allNames).has("dispatch"), true);
+    assert.equal(removed.has("say_words"), false);
+    assert.equal(removed.has("say_meme"), false);
   });
 });
 

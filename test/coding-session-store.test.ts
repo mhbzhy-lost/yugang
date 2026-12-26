@@ -97,4 +97,52 @@ test("createReadGuideTool 严格 fail-closed 拦截未授权 SOP", async () => {
   const okMeme = await tool.execute({ topic: "meme" }, ctx);
   assert.equal(okMeme.isError, undefined);
   assert.equal(loaded.has("meme"), true);
+  assert.ok(okMeme.text.length > 0);
+});
+
+test("resolveWorkerPolicy 细粒度布尔开关与 allowedMediaRefs 逐项断言", () => {
+  const gMaster = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "100",
+    isMaster: true,
+    aria2Configured: true,
+    ehGroups: new Set(),
+    gifAutoCollect: false,
+    roundMediaRefs: ["inbound/x.png", "inbound/y.gif"],
+  })!;
+  assert.ok(gMaster);
+  assert.equal(gMaster.sandbox, true);
+  assert.equal(gMaster.web, true);
+  assert.equal(gMaster.download, true);
+  assert.equal(gMaster.draw, true);
+  assert.equal(gMaster.chatDrawFastOnly, false);
+  assert.equal(gMaster.eh, true);
+  assert.equal(gMaster.memeRead, true);
+  assert.equal(gMaster.memeAdd, true);
+  assert.equal(gMaster.memeMasterManage, true);
+  assert.equal(gMaster.remind, true);
+  assert.equal(gMaster.screenshot, true);
+  assert.equal(gMaster.recall, true);
+  assert.equal(gMaster.allowedMediaRefs.size, 2);
+  assert.equal(gMaster.allowedMediaRefs.has("inbound/x.png"), true);
+  assert.equal(gMaster.allowedMediaRefs.has("inbound/y.gif"), true);
+  assert.equal(gMaster.allowedMediaRefs.has("inbound/z.gif"), false);
+
+  const gMemberNoAria2 = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "200",
+    isMaster: false,
+    aria2Configured: false,
+    ehGroups: new Set(["200"]),
+    gifAutoCollect: true,
+    roundMediaRefs: [],
+  })!;
+  assert.ok(gMemberNoAria2);
+  assert.equal(gMemberNoAria2.download, false);
+  assert.equal(gMemberNoAria2.eh, true);
+  assert.equal(gMemberNoAria2.memeAdd, false);
+  assert.equal(gMemberNoAria2.memeMasterManage, false);
+  assert.equal(gMemberNoAria2.allowedMediaRefs.size, 0);
+  assert.equal(gMemberNoAria2.sandbox, true);
+  assert.equal(gMemberNoAria2.web, true);
 });
