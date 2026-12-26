@@ -313,12 +313,12 @@ round_identity_anchor_alert: 身份锚点·注入告警：本轮群消息区 id=
 
 # 条件性按轮媒体/附件提示（src/qq/round-input.ts 统一包进 `<system-reminder kind="round" ...>`，仅在对应附件出现当轮附加于 > 消息结束 之后，不进 system prompt，stripHostRecallTail 与 historyInputProjection 双重隔离）：
 # 图片提示同一槽位只出一份：内联图出 round_inline_image_hint；需经 look 的非内联图出 round_look_image_hint。
-round_inline_image_hint: 图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。表情包或梗图顺情绪轻接或无视，只以所见画面为准。
-round_look_image_hint: 图片：用 look 看图后，表情包或梗图顺情绪轻接或无视，只以所见画面为准。
+round_inline_image_hint: 图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。除非有人明确让你识图或总结，直接顺情绪轻接、接梗或无视，勿复述画面细节或照念图上文字，只以所见画面为准。
+round_look_image_hint: 图片：用 look 看图后，除非有人明确让你识图或总结，直接顺情绪轻接、接梗或无视，勿复述画面细节或照念图上文字，只以所见画面为准。
 # 视频提示同一槽位只出一份：评论版 > 链接版 > 附件版。
-round_video_attachment_hint: 视频：本轮含群视频附件 [视频 qqvideo:…]；若要接视频话题或对方要求看，先用 video 填 ref 查看关键画面与音轨转写，勿凭文件名脑补，只以实际所见为准。
-round_video_link_hint: 视频：本轮含 B 站视频链接；若要接视频话题，先用 video 填 url 查看画面、弹幕与音轨转写，勿凭标题脑补，只以实际所见为准。
-round_video_commentary_hint: 视频：本轮有群友发了视频或 B 站链接并配了紧邻文字评论，两者属同一语境；若接话头必须先调 video 查看画面与音轨，群视频填 ref、B 站填 url，再结合实际内容与对方的话回应，勿脱离视频或凭标题脑补。
+round_video_attachment_hint: 视频：本轮含群视频附件 [视频 qqvideo:…]；若要接视频话题或对方要求看，先用 video 填 ref 查看关键画面与音轨转写，勿凭文件名脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面或字幕，也别说「看完啦」「看了眼」。
+round_video_link_hint: 视频：本轮含 B 站视频链接；若要接视频话题，先用 video 填 url 查看画面、弹幕与音轨转写，勿凭标题脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面、字幕或弹幕，也别说「看完啦」「看了眼」。
+round_video_commentary_hint: 视频：本轮有群友发了视频或 B 站链接并配了紧邻文字评论，两者属同一语境；若接话头必须先调 video 查看画面与音轨，群视频填 ref、B 站填 url，再结合实际内容与对方的话回应，勿脱离视频或凭标题脑补。除非对方明确让你总结，只抛反应或吐槽，勿复述画面、字幕或弹幕，也别说「看完啦」「看了眼」。
 round_external_link_hint: 外链：本轮含非 B 站外部链接，video 不直接支持；想看页面内容再接话可按需派 dispatch_research 借助浏览器或沙盒查看，没看到内容绝不凭标题硬圆。
 round_forward_attachment_hint: 合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。
 round_gif_collect_hint: 收图：本轮含宿主标注的直发 GIF 候选项；值得收藏时派 dispatch_meme_ingest 收录，refs 填标注里的 inbound 路径，不值得则无视。

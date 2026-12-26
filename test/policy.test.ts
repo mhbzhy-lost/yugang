@@ -359,13 +359,16 @@ test("splitSpeakSegments：URL 整体是原子 token，尾部句末标点留在�
 });
 
 test("splitSpeakSegments：数字内标点、千分位、百分号、词内连字符与撇号不切段", () => {
-  for (const one of ["12:30", "3.5", "2026-12-15", "3/4", "3~5", "1～2", "1,000", "1,234,567", "80%的把握", "80％的把握", "GPT-5", "so-vits-svc", "don't"]) {
+  for (const one of ["12:30", "3.5", "2026-12-15", "3/4", "3~5", "1～2", "1,000", "1,234,567", "80%的把握", "80％的把握", "GPT-5", "so-vits-svc", "don't",
+    "V4.1 Flash", "GPT 5", "5 小时额度", "开源 V4.1 Flash", "2026 年"]) {
     assert.deepEqual(splitSpeakSegments(one), [one], `${one} 应是 1 段`);
   }
   assert.deepEqual(splitSpeakSegments("1,2,3"), ["1", "2", "3"], "枚举逗号不是千分位，照常切");
   assert.deepEqual(splitSpeakSegments("1,0000"), ["1", "0000"], "千分位只认恰好三位");
   assert.deepEqual(splitSpeakSegments("1.一 2.二"), ["1", "一", "2", "二"], "数字后跟中文的「1.」是枚举序号，照常切");
   assert.deepEqual(splitSpeakSegments("12:30 见，GPT-5 别迟到"), ["12:30", "见", "GPT-5", "别迟到"]);
+  assert.deepEqual(splitSpeakSegments("V4.1 Flash 5 小时额度够用，AI Pro 稳"), ["V4.1 Flash 5 小时额度够用", "AI", "Pro 稳"], "字母↔数字、数字→汉字单空格受保护，纯英文词间空格仍切段");
+  assert.deepEqual(splitSpeakSegments("用了 3 小时"), ["用了", "3 小时"], "汉字→数字空格不属本规则保护范围，照常切");
 });
 
 test("splitSpeakSegments：成对引号 / 书名号 / 括号剥除开闭符号但不吞内部正文，内部逗号仍切段", () => {

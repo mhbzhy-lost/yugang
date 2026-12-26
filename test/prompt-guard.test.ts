@@ -679,6 +679,8 @@ test("媒体条件提示文案逐字一致：视频提示先调 video（不误�
     assert.ok(hint.startsWith("视频："), `${key} 以「视频：」开头`);
     assert.ok(hint.includes("video"), `${key} 必须提及 video 工具`);
     assert.ok(!hint.includes("无音轨"), `${key} 不得误写「无音轨」`);
+    assert.ok(hint.includes("勿复述画面"), `${key} 必须叮嘱勿复述画面`);
+    assert.ok(hint.includes("别说「看完啦」「看了眼」"), `${key} 必须禁止「看完啦」「看了眼」开场报备`);
   }
   assert.ok(messages["round_video_attachment_hint"]!.includes("填 ref 查看关键画面"));
   assert.ok(messages["round_video_attachment_hint"]!.includes("勿凭文件名脑补"));
@@ -704,8 +706,11 @@ test("媒体条件提示文案逐字一致：视频提示先调 video（不误�
   for (const key of ["round_inline_image_hint", "round_look_image_hint"] as const) {
     const hint = messages[key]!;
     assert.ok(hint.startsWith("图片："), `${key} 以「图片：」开头`);
-    assert.ok(hint.includes("顺情绪轻接或无视"), `${key}`);
+    assert.ok(hint.includes("顺情绪轻接、接梗或无视"), `${key}`);
     assert.ok(hint.includes("只以所见画面为准"), `${key}`);
+    assert.ok(hint.includes("勿复述画面细节或照念图上文字"), `${key} 必须叮嘱勿复述画面、勿照念图上文字`);
+    assert.ok(!/[（(]/.test(hint), `${key} 零圆括号`);
+    assert.ok(!/^\[|\[\s/.test(hint), `${key} 不得方括号开头`);
   }
   assert.ok(messages["round_inline_image_hint"]!.includes("勿用 look"), "内联版保留「勿用 look」");
   assert.ok(messages["round_look_image_hint"]!.includes("用 look 看图后"), "look 版从「用 look 看图后」起句");
