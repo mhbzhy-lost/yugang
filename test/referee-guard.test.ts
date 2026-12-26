@@ -1,0 +1,282 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { ArchitectureSpec } from "../scripts/referee/kernel/contracts.ts";
+import {
+  IMMUTABLE_PROTECTED_GLOBS,
+  checkAssertionDelta,
+  checkKernelLock,
+  checkProtectedZone,
+  computeKernelHashes,
+  matchGlob,
+  resolveBaseRef,
+  scanHardSkips,
+} from "../scripts/referee/kernel/guard.ts";
+
+function sha256(content: string): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+function writeFileRel(repo: string, rel: string, content: string): void {
+  const full = join(repo, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, "utf8");
+}
+
+function makeBaseSpec(): ArchitectureSpec {
+  return {
+    schema_version: 1,
+    slo: {
+      slo_window_runs: 10,
+      verify_fast_max_ms: 10000,
+      verify_gate_max_ms: 35000,
+      max_stdout_lines: 50,
+      max_conditional_skips: 12,
+    },
+    kernel: {
+      dir: "scripts/referee/kernel",
+      lock_file: "spec/kernel.lock",
+      max_loc_per_file: 350,
+      override_env: "YUGANG_ALLOW_KERNEL_EDIT",
+    },
+    protected_zone: {
+      override_env: "YUGANG_ALLOW_PROTECTED_EDIT",
+      ci_approved_env: "YUGANG_CI_PROTECTED_APPROVED",
+      ci_env_vars: ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE"],
+      protected_globs: ["spec/**", "rules/**", "AGENTS.md", "scripts/referee/**"],
+    },
+    anti_cheat: {
+      test_globs: ["test/*.test.ts"],
+      hard_skip_patterns: [
+        "\\b(?:test|it|describe)\\.(?:skip|todo|only)\\s*\\(",
+        "\\b(?:skip|todo|only)\\s*:\\s*(?:true|[\"'`])",
+      ],
+      assertion_regex: "\\bassert(?:\\.[a-zA-Z]+)?\\s*\\(",
+    },
+    docs: {
+      agents_file: "AGENTS.md",
+      agents_max_bytes: 12288,
+      required_headings: ["## 1."],
+      tracked_path_prefixes: ["src/"],
+      tracked_root_files: ["README.md"],
+    },
+    layers: { order: ["src/lib", "src/channel", "src/adapters"], forbid_cycles_in: [] },
+    loc_ratchet: { default_max_loc: 600, scan_dir: "src", overrides: {} },
+    typecheck: { strict_tsconfig: "tsconfig.json", ratchet_include: [], full_strict_error_baseline: 0 },
+    compose: { file: "compose.yaml", local_build_images: [], forbid_top_level_volumes: true, fish_required_env_keys: [] },
+    env_sync: { env_example: ".env.example", scan_dir: "src", allowed_undocumented: [] },
+    fast_test_core_contracts: [],
+  };
+}
+
+function initFixtureRepo(): { dir: string; spec: ArchitectureSpec; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "yg-ref-guard-"));
+  const spec = makeBaseSpec();
+  git(dir, ["init", "-b", "main"]);
+  git(dir, ["config", "user.email", "test@example.com"]);
+  git(dir, ["config", "user.name", "Tester"]);
+
+  const kernelSrc = "export const K = 1;\n";
+  writeFileRel(dir, "scripts/referee/kernel/contracts.ts", kernelSrc);
+  writeFileRel(
+    dir,
+    "spec/kernel.lock",
+    `${JSON.stringify({ "scripts/referee/kernel/contracts.ts": sha256(kernelSrc) }, null, 2)}\n`,
+  );
+  writeFileRel(dir, "spec/architecture.json", `${JSON.stringify(spec, null, 2)}\n`);
+  writeFileRel(dir, "AGENTS.md", "# AGENTS\n## 1. Entry\n");
+  writeFileRel(dir, "test/a.test.ts", 'import assert from "node:assert/strict";\nassert.equal(1, 1);\nassert.equal(2, 2);\n');
+  writeFileRel(dir, "test/b.test.ts", 'import assert from "node:assert/strict";\nassert.ok(true);\n');
+  writeFileRel(dir, "test/sample.test.ts", 'import assert from "node:assert/strict";\nassert.ok(1);\n');
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "chore: initial fixture"]);
+  return {
+    dir,
+    spec,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test("IMMUTABLE_PROTECTED_GLOBS 必含钩子与规范路径", () => {
+  for (const required of [
+    ".agents/hooks.json",
+    ".claude/**",
+    "spec/**",
+    "rules/**",
+    "scripts/referee/**",
+    "AGENTS.md",
+  ]) {
+    assert.ok(
+      IMMUTABLE_PROTECTED_GLOBS.includes(required),
+      `missing immutable glob: ${required}`,
+    );
+  }
+});
+
+test("matchGlob 支持大小写折叠与双星号匹配", () => {
+  assert.equal(matchGlob("SCRIPTS/REFEREE/KERNEL/guard.ts", "scripts/referee/**"), true);
+  assert.equal(matchGlob("test/referee-guard.test.ts", "test/referee-*.test.ts"), true);
+  assert.equal(matchGlob("src/lib/http.ts", "scripts/referee/**"), false);
+});
+
+test("Tier-A: 特性分支同时改 kernel 与 kernel.lock 仍被 merge-base 拦截", () => {
+  const f = initFixtureRepo();
+  try {
+    git(f.dir, ["checkout", "-b", "feat/tamper"]);
+    const tampered = "export const K = 2;\n";
+    writeFileRel(f.dir, "scripts/referee/kernel/contracts.ts", tampered);
+    writeFileRel(f.dir, "spec/kernel.lock", `${JSON.stringify(computeKernelHashes(f.dir, f.spec.kernel.dir), null, 2)}\n`);
+    git(f.dir, ["add", "."]);
+    git(f.dir, ["commit", "-m", "chore: tamper kernel and relock"]);
+
+    const denied = checkKernelLock({ repoRoot: f.dir, spec: f.spec, env: {} });
+    assert.ok(denied.violations.some((v) => v.rule === "kernel-lock-mismatch"));
+    assert.equal(denied.overrideActive, false);
+
+    const ciDenied = checkKernelLock({
+      repoRoot: f.dir,
+      spec: f.spec,
+      env: { CI: "true", YUGANG_ALLOW_KERNEL_EDIT: "1" },
+    });
+    assert.ok(ciDenied.violations.some((v) => v.rule === "kernel-lock-mismatch"));
+
+    const allowed = checkKernelLock({
+      repoRoot: f.dir,
+      spec: f.spec,
+      env: { YUGANG_ALLOW_KERNEL_EDIT: "1" },
+    });
+    assert.equal(allowed.violations.length, 0);
+    assert.equal(allowed.overrideActive, true);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("Tier-B: 特性分支删除保护项并改 AGENTS.md 仍拦截；CI 忽略本地 override", () => {
+  const f = initFixtureRepo();
+  try {
+    git(f.dir, ["checkout", "-b", "feat/drop-protected"]);
+    const weakened = makeBaseSpec();
+    weakened.protected_zone.protected_globs = [];
+    writeFileRel(f.dir, "spec/architecture.json", `${JSON.stringify(weakened, null, 2)}\n`);
+    writeFileRel(f.dir, "AGENTS.md", "# AGENTS modified\n");
+    git(f.dir, ["add", "."]);
+    git(f.dir, ["commit", "-m", "chore: modify agents"]);
+
+    const denied = checkProtectedZone({ repoRoot: f.dir, spec: weakened, env: {} });
+    assert.ok(denied.violations.some((v) => v.file === "AGENTS.md"));
+    assert.ok(denied.violations.some((v) => v.rule === "protected-zone-edit"));
+
+    const ciLocalOverride = checkProtectedZone({
+      repoRoot: f.dir,
+      spec: weakened,
+      env: { CI: "true", YUGANG_ALLOW_PROTECTED_EDIT: "1" },
+    });
+    assert.ok(ciLocalOverride.violations.length > 0);
+
+    const ciApproved = checkProtectedZone({
+      repoRoot: f.dir,
+      spec: weakened,
+      env: { CI: "true", YUGANG_CI_PROTECTED_APPROVED: "1" },
+    });
+    assert.equal(ciApproved.violations.length, 0);
+    assert.equal(ciApproved.overrideActive, true);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("main 分支干净顶提交不回退 HEAD~1 自爆，但未提交修改仍拦截", () => {
+  const f = initFixtureRepo();
+  try {
+    writeFileRel(f.dir, "AGENTS.md", "# AGENTS v2\n## 1. Entry\n");
+    git(f.dir, ["add", "AGENTS.md"]);
+    git(f.dir, ["commit", "-m", "docs: update agents on main"]);
+
+    const resolved = resolveBaseRef(f.dir);
+    assert.equal(resolved.onMainHead, true);
+    const clean = checkProtectedZone({ repoRoot: f.dir, spec: f.spec, env: {} });
+    assert.equal(clean.violations.length, 0);
+
+    writeFileRel(f.dir, "AGENTS.md", "# AGENTS dirty\n## 1. Entry\n");
+    const dirty = checkProtectedZone({ repoRoot: f.dir, spec: f.spec, env: {} });
+    assert.ok(dirty.violations.some((v) => v.file === "AGENTS.md"));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("逐文件 _assertion_delta 防对冲，并识别注释/正则剥离", () => {
+  const f = initFixtureRepo();
+  try {
+    git(f.dir, ["checkout", "-b", "feat/hedge"]);
+    // 删掉 a.test.ts 中的 1 条断言并在 b.test.ts 塞 3 条对冲
+    writeFileRel(
+      f.dir,
+      "test/a.test.ts",
+      'import assert from "node:assert/strict";\n// assert.equal(1, 1);\nassert.equal(2, 2);\n',
+    );
+    writeFileRel(
+      f.dir,
+      "test/b.test.ts",
+      'import assert from "node:assert/strict";\nconst re = /["\']/;\nassert.ok(re);\nassert.ok(true);\nassert.ok(true);\nassert.ok(true);\n',
+    );
+    const violations = checkAssertionDelta({ repoRoot: f.dir, spec: f.spec, env: {} });
+    assert.ok(violations.some((v) => v.rule === "assertion-delta-drop" && v.file === "test/a.test.ts"));
+    assert.equal(violations.some((v) => v.file === "test/b.test.ts"), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("scanHardSkips 拦截静态硬 skip/todo/only 且放行注释、字符串与条件 t.skip", () => {
+  const f = initFixtureRepo();
+  try {
+    writeFileRel(
+      f.dir,
+      "test/skip-cases.test.ts",
+      [
+        '// test.skip("ignored comment")',
+        'const s = "skip: true";',
+        'test.skip("bad1", () => {});',
+        'test.todo("bad2");',
+        'test.only("bad3", () => {});',
+        'test("bad4", { skip: "reason" }, () => {});',
+        'test("good-cond", (t) => { t.skip("missing bin"); });',
+        'const hasFfmpeg = false;',
+        'test("good-ternary", { skip: hasFfmpeg ? false : "missing" }, () => {});',
+      ].join("\n"),
+    );
+    const violations = scanHardSkips({ repoRoot: f.dir, spec: f.spec });
+    const lines = violations.map((v) => v.line).sort((a, b) => a - b);
+    assert.deepEqual(lines, [3, 4, 5, 6]);
+    assert.ok(violations.every((v) => v.rule === "hard-skip"));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("删除/未暂存 rm/git mv 移出测试文件均报 test-file-deleted", () => {
+  const f = initFixtureRepo();
+  try {
+    git(f.dir, ["checkout", "-b", "feat/rm-test"]);
+    git(f.dir, ["rm", "test/a.test.ts"]);
+    rmSync(join(f.dir, "test/b.test.ts"));
+    git(f.dir, ["mv", "test/sample.test.ts", "scripts/sample.ts"]);
+
+    const violations = checkAssertionDelta({ repoRoot: f.dir, spec: f.spec, env: {} });
+    const deleted = violations.filter((v) => v.rule === "test-file-deleted").map((v) => v.file).sort();
+    assert.deepEqual(deleted, ["test/a.test.ts", "test/b.test.ts", "test/sample.test.ts"]);
+    assert.ok(readFileSync(join(f.dir, "scripts/sample.ts"), "utf8").length > 0);
+  } finally {
+    f.cleanup();
+  }
+});
