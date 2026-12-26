@@ -12,6 +12,7 @@ import { sanitizeUrl } from "../external/sanitize.ts";
 import { createAria2Client, resolveAria2Config } from "../external/aria2.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
+import { researchBrowserClientOf } from "../subagents/research/tools.ts";
 import { runDrawSubagent } from "../subagents/draw/index.ts";
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import type { SubagentOutcome, SubagentToolResult } from "../subagents/types.ts";
@@ -98,6 +99,11 @@ export function createHarnessRemindStore(args: {
 function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: string): string {
   const lines = [`摘要：${result.summary || "（无）"}`, `动作数：${result.steps.length}`];
   for (const url of result.verifiedFinalUrls) lines.push(`核验网址：${url}`);
+  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
+  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
+  if (result.indexFile || result.sandboxFiles.length > 0) {
+    lines.push("提示：可用 read / grep 翻看抓包正文，用 look 查看截图（browser/ 目录截图不可直接 say_media 发送）。");
+  }
   if (result.warnings.length > 0) lines.push(`告警：${result.warnings.join("；")}`);
   if (result.error) lines.push(`错误：${result.error}`);
   if (closeWarning) lines.push(closeWarning);
@@ -106,7 +112,7 @@ function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: 
 
 /** 生产 browser_browse 内核：侧车全局单飞 + 嵌套浏览器子代理（EH 域名围栏贯穿整个嵌套会话）+ 仅上报核验过的 finalUrl。 */
 export function createWorkerBrowserBrowse(deps: ToolPackageDeps, conversationId: string): ProductionWorkerToolsetDeps["browserBrowse"] {
-  const client = deps.browserClient;
+  const client = researchBrowserClientOf(deps);
   const models = deps.models;
   const modelRef = deps.browserModelOf?.(conversationId) ?? deps.browserModel;
   if (!client || !models || !modelRef || !models.getModel(modelRef.provider, modelRef.modelId)) return undefined;
