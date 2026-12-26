@@ -1,0 +1,20 @@
+id: no-ts-ignore-nocheck
+snapshots:
+  /* @ts-ignore */:
+    labels:
+    - source: /* @ts-ignore */
+      style: primary
+      start: 0
+      end: 16
+  // @ts-ignore:
+    labels:
+    - source: // @ts-ignore
+      style: primary
+      start: 0
+      end: 13
+  // @ts-nocheck:
+    labels:
+    - source: // @ts-nocheck
+      style: primary
+      start: 0
+      end: 14

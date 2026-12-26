@@ -1,0 +1,5 @@
+id: no-process-exit-in-business
+valid:
+  - 'throw new Error("boom");'
+invalid:
+  - 'process.exit(1);'

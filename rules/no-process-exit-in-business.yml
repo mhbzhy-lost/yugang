@@ -1,0 +1,15 @@
+id: no-process-exit-in-business
+language: TypeScript
+severity: error
+files:
+  - "src/**"
+ignores:
+  - "src/app/lifecycle.ts"
+  - "src/app/shutdown.ts"
+  - "src/app/boot.ts"
+  - "src/sandbox/server.ts"
+  - "src/tools/config/restart.ts"
+rule:
+  pattern: process.exit($$$)
+message: "禁止在业务模块中直接调用 process.exit()"
+note: "请抛出异常或返回错误结果，由 src/app/lifecycle.ts / shutdown.ts 统一管理进程退出"

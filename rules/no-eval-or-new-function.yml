@@ -1,0 +1,11 @@
+id: no-eval-or-new-function
+language: TypeScript
+severity: error
+files:
+  - "src/**"
+rule:
+  any:
+    - pattern: eval($$$)
+    - pattern: new Function($$$)
+message: "禁止使用 eval 或 new Function 动态执行代码"
+note: "请改用显式解析或安全的数据映射表"

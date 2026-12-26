@@ -1,0 +1,11 @@
+id: no-hard-test-skip
+valid:
+  - 'test("cond", (t) => { t.skip("missing binary"); });'
+  - 'test("ternary", { skip: hasBin ? false : "missing" }, () => {});'
+  - 'writeStyleAnchors(root, { skip: "02" });'
+invalid:
+  - 'test.skip("a", () => {});'
+  - 'test.todo("b");'
+  - 'test.only("c", () => {});'
+  - 'test("d", { skip: true }, () => {});'
+  - 'test("e", { skip: "reason" }, () => {});'

@@ -1,0 +1,22 @@
+id: no-direct-var-path
+language: TypeScript
+severity: error
+files:
+  - "src/**"
+ignores:
+  - "src/paths.ts"
+  - "src/tools/fs-shared.ts"
+rule:
+  any:
+    - pattern: join($$$, "var")
+    - pattern: join($$$, 'var')
+    - pattern: join($$$, "var", $$$)
+    - pattern: join($$$, 'var', $$$)
+    - pattern: resolve($$$, "var")
+    - pattern: resolve($$$, 'var')
+    - pattern: resolve($$$, "var", $$$)
+    - pattern: resolve($$$, 'var', $$$)
+    - kind: string
+      regex: "^[\"']\\.\\.?/var(?:/|[\"'])"
+message: "禁止在业务代码中直接拼写 var 路径"
+note: "所有运行时与数据路径必须从 src/paths.ts（如 DATA_HOME / REPO_ROOT）统一派生"

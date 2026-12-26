@@ -1,0 +1,27 @@
+id: no-child-process-in-tools
+language: TypeScript
+severity: error
+files:
+  - "src/tools/**"
+ignores:
+  - "src/tools/config/restart.ts"
+rule:
+  any:
+    - kind: import_statement
+      has:
+        field: source
+        regex: "(node:)?child_process"
+    - kind: export_statement
+      has:
+        field: source
+        regex: "(node:)?child_process"
+    - pattern: import("node:child_process")
+    - pattern: import('node:child_process')
+    - pattern: import("child_process")
+    - pattern: import('child_process')
+    - pattern: require("child_process")
+    - pattern: require("node:child_process")
+    - pattern: process.getBuiltinModule("child_process")
+    - pattern: process.getBuiltinModule("node:child_process")
+message: "禁止在 src/tools/** 业务工具中直接引入 child_process"
+note: "主鱼工具严禁直接执行宿主进程；沙盒操作请派发 dispatch_coding"

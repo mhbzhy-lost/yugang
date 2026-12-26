@@ -1,0 +1,15 @@
+{
+  "protected-zone-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|apply_patch|multi_edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/referee/protected-zone-guard.mjs"
+          }
+        ]
+      }
+    ]
+  }
+}

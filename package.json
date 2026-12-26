@@ -42,7 +42,11 @@
     "itbed": "node scripts/itbed/driver.ts --all",
     "itbed:all": "node scripts/itbed/driver.ts --all",
     "itbed:self-test": "node scripts/itbed/driver.ts --self-test",
-    "itbed:smoke": "node scripts/itbed/launch.ts"
+    "itbed:smoke": "node scripts/itbed/launch.ts",
+    "verify:fast": "node scripts/referee/verify-fast.ts",
+    "verify:gate": "node scripts/referee/verify-gate.ts",
+    "verify:harness": "node scripts/referee/verify-harness.ts",
+    "calibrate": "node scripts/referee/calibrate.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.7.0",

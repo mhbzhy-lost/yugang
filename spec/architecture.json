@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "slo": {
+    "slo_window_runs": 10,
+    "verify_fast_max_ms": 10000,
+    "verify_gate_max_ms": 35000,
+    "max_stdout_lines": 50,
+    "max_conditional_skips": 12
+  },
+  "kernel": {
+    "dir": "scripts/referee/kernel",
+    "lock_file": "spec/kernel.lock",
+    "max_loc_per_file": 350,
+    "override_env": "YUGANG_ALLOW_KERNEL_EDIT"
+  },
+  "protected_zone": {
+    "override_env": "YUGANG_ALLOW_PROTECTED_EDIT",
+    "ci_approved_env": "YUGANG_CI_PROTECTED_APPROVED",
+    "ci_env_vars": [
+      "CI",
+      "GITHUB_ACTIONS",
+      "GITLAB_CI",
+      "BUILDKITE"
+    ],
+    "protected_globs": [
+      "spec/**",
+      "rules/**",
+      "rules-tests/**",
+      "sgconfig.yml",
+      "AGENTS.md",
+      ".agents/hooks.json",
+      ".claude/**",
+      "tsconfig.json",
+      "scripts/referee/**",
+      "test/index-registration.test.ts",
+      "test/harness-assembly.test.ts",
+      "test/tools.test.ts",
+      "test/model-input-templates.test.ts",
+      "test/egress-policy.test.ts",
+      "test/prompt-guard.test.ts",
+      "test/sanitize.test.ts",
+      "test/sanitize-external.test.ts",
+      "test/referee-*.test.ts"
+    ]
+  },
+  "anti_cheat": {
+    "test_globs": [
+      "test/*.test.ts"
+    ],
+    "hard_skip_patterns": [
+      "\\b(?:test|it|describe)\\.(?:skip|todo|only)\\s*\\(",
+      "\\b(?:skip|todo|only)\\s*:\\s*(?:true|[\"'`])"
+    ],
+    "assertion_regex": "\\bassert(?:\\.[a-zA-Z]+)?\\s*\\("
+  },
+  "docs": {
+    "agents_file": "AGENTS.md",
+    "agents_max_bytes": 12288,
+    "required_headings": [
+      "## 1.",
+      "## 2.",
+      "## 3.",
+      "## 4.",
+      "## 5.",
+      "## 6.",
+      "## 7."
+    ],
+    "tracked_path_prefixes": [
+      "src/",
+      "test/",
+      "scripts/",
+      "prompt/",
+      "agents/",
+      "docs/",
+      "spec/",
+      "rules/",
+      ".agents/"
+    ],
+    "tracked_root_files": [
+      "README.md",
+      "compose.yaml",
+      "package.json",
+      "tsconfig.json",
+      "sgconfig.yml"
+    ]
+  },
+  "layers": {
+    "order": [
+      "src/lib",
+      "src/channel",
+      "src/adapters"
+    ],
+    "forbid_cycles_in": [
+      "src/lib",
+      "src/channel",
+      "src/adapters"
+    ]
+  },
+  "loc_ratchet": {
+    "default_max_loc": 600,
+    "scan_dir": "src",
+    "overrides": {
+      "src/adapters/wechat/ilink-client.ts": 696,
+      "src/app/rounds.ts": 1782,
+      "src/app/state.ts": 787,
+      "src/asr.ts": 973,
+      "src/browser/agent.ts": 782,
+      "src/channel/debounce.ts": 698,
+      "src/coding/runner.ts": 736,
+      "src/commands/index.ts": 621,
+      "src/compact.ts": 1382,
+      "src/egress/style-hint.ts": 1009,
+      "src/external/bili-client.ts": 948,
+      "src/external/news-client.ts": 928,
+      "src/external/x-search.ts": 742,
+      "src/fish-config.ts": 1742,
+      "src/fish/prompt-inspect/db.ts": 677,
+      "src/fish/prompt-inspect/inspect.ts": 719,
+      "src/inbound/pipeline.ts": 799,
+      "src/memory/reconcile.ts": 786,
+      "src/model/config.ts": 938,
+      "src/prompt/index.ts": 683,
+      "src/qq/onebot-parse.ts": 812,
+      "src/qq/onebot.ts": 1722,
+      "src/qq/round-input.ts": 845,
+      "src/sandbox/fs-ops.ts": 601,
+      "src/screenshot/fetch-messages.ts": 792,
+      "src/slang/report.ts": 607,
+      "src/slang/store.ts": 1101,
+      "src/subagents/draw/tools.ts": 717,
+      "src/tools/characters.ts": 606,
+      "src/tools/config/tool.ts": 831,
+      "src/tools/draw/backends/anima2.9b/regional-multi.ts": 768,
+      "src/tools/draw/backends/anima2b-v30e25/regional-multi.ts": 769,
+      "src/tools/draw/backends/anima3.8b-q35/index.ts": 676,
+      "src/tools/draw/backends/anima3.8b-v30e25/index.ts": 620,
+      "src/tools/draw/backends/anima3.8b-v30e25/regional-multi.ts": 772,
+      "src/tools/draw/backends/anima3.8b-wan/index.ts": 643,
+      "src/tools/draw/backends/anima3.8b/index.ts": 701,
+      "src/tools/draw/backends/anima3.8b/regional-multi.ts": 772,
+      "src/tools/draw/backends/glossline-3.8b/index.ts": 651,
+      "src/tools/draw/backends/glossline-3.8b/regional-multi.ts": 772,
+      "src/tools/draw/backends/hooch-2.9b/regional-multi.ts": 768,
+      "src/tools/draw/backends/miaomiao-2.9b/regional-multi.ts": 768,
+      "src/tools/draw/backends/nova-2.9b/regional-multi.ts": 768,
+      "src/tools/draw/backends/nova-reorange-2.9b/regional-multi.ts": 768,
+      "src/tools/draw/local-llm.ts": 1089,
+      "src/tools/eh_browse/tool.ts": 817,
+      "src/tools/look/tool.ts": 890,
+      "src/tools/video/tool.ts": 669
+    }
+  },
+  "typecheck": {
+    "strict_tsconfig": "tsconfig.json",
+    "ratchet_include": [
+      "src/**/*.ts",
+      "test/**/*.ts",
+      "scripts/**/*.ts"
+    ],
+    "full_strict_error_baseline": 1523
+  },
+  "compose": {
+    "file": "compose.yaml",
+    "local_build_images": [
+      "yugang-fish:latest",
+      "yugang-sandbox:latest",
+      "yugang-renderer:latest",
+      "yugang-browser:latest"
+    ],
+    "forbid_top_level_volumes": true,
+    "fish_required_env_keys": [
+      "TZ",
+      "NO_PROXY"
+    ]
+  },
+  "env_sync": {
+    "env_example": ".env.example",
+    "scan_dir": "src",
+    "allowed_undocumented": [
+      "AVATARS_MEDIA_ROOT",
+      "SANDBOX_BIN_PARENT",
+      "SANDBOX_LANDLOCK_BIN",
+      "SANDBOX_PORT",
+      "SANDBOX_WORK_ROOT",
+      "SCREENSHOTS_MEDIA_ROOT",
+      "WEEKLY_GROUP_ID"
+    ]
+  },
+  "fast_test_core_contracts": [
+    "test/index-registration.test.ts",
+    "test/harness-assembly.test.ts",
+    "test/tools.test.ts",
+    "test/model-input-templates.test.ts",
+    "test/prompt-guard.test.ts",
+    "test/egress-policy.test.ts",
+    "test/referee-kernel.test.ts"
+  ]
+}

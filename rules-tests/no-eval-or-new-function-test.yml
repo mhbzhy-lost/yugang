@@ -1,0 +1,6 @@
+id: no-eval-or-new-function
+valid:
+  - 'export const x = JSON.parse("{}");'
+invalid:
+  - 'export const x = eval("1 + 1");'
+  - 'export const fn = new Function("return 1");'
