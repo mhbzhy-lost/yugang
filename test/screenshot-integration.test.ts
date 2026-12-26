@@ -27,6 +27,7 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import type { Fish } from "../src/harness.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { execScreenshotKernel } from "../src/worker/kernels.ts";
 import { loadToolSurface } from "../src/tools/loader.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
@@ -327,8 +328,22 @@ test("B. 主鱼在 QQ 群调用 screenshot_messages 拿到 ref，随后 say_medi
     groupNameOf: (chatKey) => (chatKey === GROUP ? "鱼塘" : undefined),
   } as ToolPackageDeps);
 
-  const tool = toolNamed(loaded.tools, "screenshot_messages");
-  const out = textOf(await tool.execute({ count: 3, theme: "浅色" }, makeApi(), freshCtx()));
+  const shotRes = await execScreenshotKernel(
+    { count: 3, theme: "light" },
+    {
+      chatKey: GROUP,
+      isMaster: false,
+      master: MASTER,
+      recalledMessageIds: new Set<string>(),
+      screenshotCooldown: { remainingSeconds: () => 0, mark: () => {} } as never,
+      renderQqScreenshot: rig.render,
+      screenshotConfig: () => ({ enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" }),
+      groupName: "鱼塘",
+      messages: prompts.messages,
+    },
+  );
+  assert.equal(shotRes.isError, undefined, shotRes.text);
+  const out = shotRes.text;
   const ref = /screenshots\/\d{13}-[0-9a-f]{8}\.png/.exec(out)?.[0];
   assert.ok(ref, `回执必须含 ref：${out}`);
 
@@ -386,11 +401,11 @@ test("C. createScreenshotServiceFromEnv：RENDERER_URL 或 RENDERER_TOKEN 任一
 
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
 
-test("D. boot.ts：toolTimeoutOverrides.screenshot_messages === 45，且 openFish 注入 renderQqScreenshot / screenshotConfig / groupNameOf", () => {
+test("D. boot.ts：toolTimeoutOverrides.dispatch === 40，且 openFish 注入 renderQqScreenshot / screenshotConfig / groupNameOf", () => {
   const boot = read("src/app/boot.ts");
   const overrides = /toolTimeoutOverrides:\s*\{([\s\S]*?)\n\s*\},/.exec(boot);
   assert.ok(overrides, "toolTimeoutOverrides 字面量必须存在");
-  assert.equal(/\bscreenshot_messages:\s*(\d+)\b/.exec(overrides[1])?.[1], "45");
+  assert.equal(/\bdispatch:\s*(\d+)\b/.exec(overrides[1])?.[1], "40");
   // baseOptions 字面量很长且含嵌套函数：取「const baseOptions」到「openFish(...collectFishOptions(baseOptions))」之间的整段
   const start = boot.indexOf("const baseOptions");
   const end = boot.indexOf("openFish(runtimeRegistry.collectFishOptions(baseOptions))");

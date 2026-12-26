@@ -120,7 +120,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
     assert.equal(below.reason, "below_threshold");
 
     // 第二轮：长消息把实际请求推过阈值；完整进入本轮后才换页
-    const longMessage = "完整长消息".repeat(600);
+    const longMessage = "完整长消息".repeat(2500);
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["刚在刷手机"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),

@@ -87,12 +87,11 @@ describe("gate 动态好友私聊白名单", () => {
 });
 
 describe("sessionToolChangeFor 三态静态隔离", () => {
-  it("好友私聊严格只留 9 个基础/理解与聊图工具，静态剔除 config/其它 dispatch_*/job_control/群聊专属", () => {
+  it("好友私聊严格只留 8 个基础/理解与统一派单工具，静态剔除 config/旧工具", () => {
     const allNames = [
       "say_words", "say_meme", "say_voice", "say_media", "react",
-      "look", "video", "recall_messages",
-      "dispatch_draw", "dispatch_coding", "dispatch_meme_ingest", "dispatch_research",
-      "job_control", "config", "remind", "screenshot_messages",
+      "look", "video", "dispatch",
+      "config", "remind", "screenshot_messages", "recall_messages",
     ];
     const registered = new Map<string, ToolRegistration>(
       allNames.map((name) => [name, { name } as unknown as ToolRegistration]),
@@ -103,19 +102,17 @@ describe("sessionToolChangeFor 三态静态隔离", () => {
     const removed = new Set(friendChange.remove.map((t) => t.name));
     const kept = allNames.filter((n) => !removed.has(n));
     assert.deepEqual(new Set(kept), FRIEND_PRIVATE_ALLOWED_TOOL_NAMES);
-    assert.equal(kept.length, 9);
+    assert.equal(kept.length, 8);
     assert.equal(removed.has("config"), true);
-    assert.equal(removed.has("dispatch_draw"), false);
-    assert.equal(removed.has("dispatch_coding"), true);
-    assert.equal(removed.has("dispatch_meme_ingest"), true);
-    assert.equal(removed.has("job_control"), true);
+    assert.equal(removed.has("dispatch"), false);
+    assert.equal(removed.has("remind"), true);
+    assert.equal(removed.has("screenshot_messages"), true);
+    assert.equal(removed.has("recall_messages"), true);
 
     const masterChange = sessionToolChangeFor(registered, "qq:private:10001", { isMasterPrivate: true });
-    assert.ok(masterChange && !Array.isArray(masterChange) && "remove" in masterChange);
-    const masterRemoved = new Set(masterChange.remove.map((t) => t.name));
-    assert.equal(masterRemoved.has("config"), false);
-    assert.equal(masterRemoved.has("dispatch_draw"), false);
-    assert.equal(masterRemoved.has("remind"), true);
+    assert.equal(masterChange, null);
+    assert.equal(new Set(allNames).has("config"), true);
+    assert.equal(new Set(allNames).has("dispatch"), true);
   });
 });
 
