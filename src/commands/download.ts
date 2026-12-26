@@ -1,13 +1,14 @@
 /**
  * `/download` 闸前机械命令：仅主人可用（私聊与群聊均可，非主人静默 null）。
  *
- * 复用 Clean 下载专职子代理（无 sandbox，工具箱仅含 `magnet_download`），
- * 自动无截断展开引用消息与嵌套合集并检测可下载链接；
+ * 复用 Clean 下载专职子代理（无 sandbox，工具箱仅含 `magnet_download` + `http_download`），
+ * 自动无截断展开引用消息与嵌套合集并检测可下载链接（v1 磁力与公网 http(s) 直链）；
  * 全部回执经 `fish.enqueue` 出站（绝不传 `recordTranscript: true`），幂等键前缀 `cmd-download`。
  */
 import type { Conversation } from "@earendil-works/pi-durable";
 import type { ChannelMention, ChannelMessage } from "../channel/types.ts";
 import { createAria2Client, type Aria2Client, type Aria2Config } from "../external/aria2.ts";
+import type { verifyDirectDownloadUrl } from "../external/direct-link.ts";
 import type { Fish } from "../harness.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { AGENTS_ROOT } from "../paths.ts";
@@ -29,6 +30,8 @@ export interface DownloadHostDeps {
   readonly modelCircuit?: ModelCircuitBreaker;
   readonly recordUsage?: (chatKey: string, entries: readonly SubagentUsageEntry[], label: string) => void;
   readonly fetcher?: DownloadMessageFetcher;
+  /** 单测注入以隔离外网；生产缺省用 `verifyDirectDownloadUrl`。 */
+  readonly verifyDirectUrl?: typeof verifyDirectDownloadUrl;
 }
 
 export interface DownloadCommandInput {
@@ -44,7 +47,7 @@ export interface DownloadCommandDeps extends DownloadHostDeps {
 }
 
 const DOWNLOAD_CMD_RE = /^\/download(?:\s+([\s\S]*))?$/i;
-const DEFAULT_AUTO_DOWNLOAD_INSTRUCTION = "自动检测消息中的可下载链接并按支持情况提交下载（已重复的告知 GID，暂不支持的如实说明）。";
+const DEFAULT_AUTO_DOWNLOAD_INSTRUCTION = "自动检测消息中的可下载链接（v1 磁力与公网 http(s) 直链）并按支持情况提交下载（已重复的告知 GID，暂不支持或被安全校验拒绝的如实说明）。";
 
 const SHARED_DOWNLOAD_IN_FLIGHT = new Set<string>();
 
@@ -172,7 +175,7 @@ export async function runDownloadCommand(
     return enqueueReceipt(
       input,
       deps,
-      messages["cmd_download_usage"] ?? "用法：/download <磁力或指令>，或引用含磁力/合集的消息回复 /download。",
+      messages["cmd_download_usage"] ?? "用法：/download <磁力链接 | http(s) 直链 | 指令>，或引用含磁力/直链/合集的消息回复 /download。",
     );
   }
 
@@ -203,6 +206,7 @@ export async function runDownloadCommand(
     circuit: deps.modelCircuit,
     candidates,
     signal: input.signal ?? new AbortController().signal,
+    verifyDirectUrl: deps.verifyDirectUrl,
   });
 
   if (result.outcome.usage.length > 0) {

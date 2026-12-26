@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { AGENTS_ROOT } from "../src/paths.ts";
 import { auditAgents, loadAgentBundle } from "../src/prompt/index.ts";
 import type { Aria2Client } from "../src/external/aria2.ts";
+import { DirectLinkError } from "../src/external/direct-link.ts";
 import {
   DOWNLOAD_SUBAGENT_TOOL_NAMES,
   createDownloadSubagentTools,
@@ -26,6 +27,10 @@ function mockAria2(): Aria2Client & { addCalls: string[] } {
   const addCalls: string[] = [];
   return {
     addCalls,
+    async addHttpUrl(url, opts) {
+      addCalls.push(url);
+      return { gid: GID_A, url, ...(opts?.filename ? { filename: opts.filename } : {}), duplicate: false, dir: "/downloads" };
+    },
     async addMagnet(uri) {
       addCalls.push(uri);
       return {
@@ -114,11 +119,15 @@ function makeMockModels(steps: Array<{ content: unknown[]; stopReason?: string }
 }
 
 describe("download subagent bundle and tool isolation", () => {
-  it("loads agents/download bundle with only magnet_download and registers in auditAgents", () => {
+  it("loads agents/download bundle with only magnet_download + http_download and registers in auditAgents", () => {
     const bundle = loadAgentBundle(AGENTS_ROOT, "download");
     assert.ok(bundle.systemPrompt.length > 0);
-    assert.deepEqual(bundle.tools.map((t) => t.name), ["magnet_download"]);
-    assert.deepEqual([...DOWNLOAD_SUBAGENT_TOOL_NAMES], ["magnet_download"]);
+    assert.deepEqual(bundle.tools.map((t) => t.name), ["magnet_download", "http_download"]);
+    assert.deepEqual([...DOWNLOAD_SUBAGENT_TOOL_NAMES], ["magnet_download", "http_download"]);
+    const http = bundle.tools.find((t) => t.name === "http_download")!;
+    assert.deepEqual((http.parameters as Record<string, unknown>).required, ["url"]);
+    assert.equal((http.parameters as Record<string, unknown>).additionalProperties, false);
+    assert.match(bundle.systemPrompt, /http_download/);
 
     const files = auditAgents(AGENTS_ROOT).map((f) => f.file);
     assert.ok(files.includes("download/system.md"));
@@ -134,7 +143,7 @@ describe("download subagent bundle and tool isolation", () => {
       maxSubmits: 2,
       secretToRedact: SECRET,
     });
-    assert.equal(tools.length, 1);
+    assert.equal(tools.length, 2);
     assert.equal(tools[0].name, "magnet_download");
     const tool = tools[0];
     const ctx = { signal: new AbortController().signal, step: 1 };
@@ -161,6 +170,82 @@ describe("download subagent bundle and tool isolation", () => {
 
     const rem = await tool.execute({ action: "remove", gid: GID_A }, ctx);
     assert.match(rem.text, /已移除/);
+  });
+
+  it("http_download verifies the direct URL off-network, shares the submit cap, and never echoes the raw URL", async () => {
+    const bundle = loadAgentBundle(AGENTS_ROOT, "download");
+    const aria2 = mockAria2();
+    const verified: string[] = [];
+    const { tools, tracker } = createDownloadSubagentTools({
+      specs: bundle.tools,
+      aria2,
+      maxSubmits: 2,
+      secretToRedact: SECRET,
+      verifyDirectUrl: async (raw, opts) => {
+        verified.push(raw);
+        assert.ok(opts?.signal);
+        if (raw.includes("blocked")) throw new DirectLinkError("ssrf_blocked", "解析到内网地址，禁止下载");
+        return { url: raw, hostname: "cdn.example.com", filename: "Ep01.mkv", contentLength: 2048, headRejected: false };
+      },
+    });
+    const http = tools.find((t) => t.name === "http_download")!;
+    const ctx = { signal: new AbortController().signal, step: 1 };
+
+    const local = await http.execute({ url: "http://192.168.1.1/a.zip" }, ctx);
+    assert.equal(local.isError, true);
+    assert.equal(verified.length, 0);
+
+    const badName = await http.execute({ url: "https://cdn.example.com/a.zip", filename: "../x" }, ctx);
+    assert.equal(badName.isError, true);
+    assert.equal(verified.length, 0);
+
+    const ssrf = await http.execute({ url: "https://cdn.example.com/blocked.zip" }, ctx);
+    assert.equal(ssrf.isError, true);
+    assert.match(ssrf.text, /内网/);
+    assert.equal(aria2.addCalls.length, 0);
+
+    const ok = await http.execute({ url: "https://cdn.example.com/Ep01.mkv?token=abc#x" }, ctx);
+    assert.equal(Boolean(ok.isError), false);
+    assert.match(ok.text, /Ep01\.mkv/);
+    assert.match(ok.text, new RegExp(GID_A));
+    assert.match(ok.text, /2\.0 KB/);
+    assert.doesNotMatch(ok.text, /https?:\/\//);
+    // 被安全校验拒绝的提交同样计入上限
+    assert.deepEqual(verified, ["https://cdn.example.com/blocked.zip", "https://cdn.example.com/Ep01.mkv?token=abc"]);
+    assert.equal(aria2.addCalls.length, 1);
+
+    const over = await http.execute({ url: "https://cdn.example.com/c.zip" }, ctx);
+    assert.equal(over.isError, true);
+    assert.match(over.text, /上限/);
+    assert.equal(aria2.addCalls.length, 1);
+    assert.deepEqual(tracker.submittedGids, [GID_A]);
+  });
+
+  it("http_download marks a duplicate and redacts secrets / URLs from aria2 failures", async () => {
+    const bundle = loadAgentBundle(AGENTS_ROOT, "download");
+    const aria2: Aria2Client = {
+      ...mockAria2(),
+      async addHttpUrl(url) {
+        if (url.includes("dup")) return { gid: GID_A, url, filename: "dup.zip", duplicate: true, status: "active" };
+        throw new Error(`aria2 网络错误 token=${SECRET} https://aria2:6800/jsonrpc`);
+      },
+    };
+    const { tools } = createDownloadSubagentTools({
+      specs: bundle.tools,
+      aria2,
+      secretToRedact: SECRET,
+      verifyDirectUrl: async (raw) => ({ url: raw, hostname: "example.com", headRejected: false }),
+    });
+    const http = tools.find((t) => t.name === "http_download")!;
+    const ctx = { signal: new AbortController().signal, step: 1 };
+    const dup = await http.execute({ url: "https://example.com/dup.zip" }, ctx);
+    assert.equal(Boolean(dup.isError), false);
+    assert.match(dup.text, /已在队列中/);
+    assert.match(dup.text, /dup\.zip/);
+    const failed = await http.execute({ url: "https://example.com/err.zip" }, ctx);
+    assert.equal(failed.isError, true);
+    assert.ok(!failed.text.includes(SECRET));
+    assert.doesNotMatch(failed.text, /https?:\/\//);
   });
 });
 
@@ -201,7 +286,7 @@ describe("renderDownloadTask & sanitizeDownloadReply", () => {
 });
 
 describe("runDownloadSubagent end-to-end tool loop", () => {
-  it("runs clean subagent with only magnet_download tool and returns unwrapped reply", async () => {
+  it("runs clean subagent with only download tools and returns unwrapped reply", async () => {
     const bundle = loadAgentBundle(AGENTS_ROOT, "download");
     const aria2 = mockAria2();
     const { models, seenToolNames } = makeMockModels([
@@ -235,7 +320,7 @@ describe("runDownloadSubagent end-to-end tool loop", () => {
 
     assert.equal(res.outcome.status, "ok");
     assert.equal(res.failure, undefined);
-    assert.deepEqual(seenToolNames, [["magnet_download"], ["magnet_download"]]);
+    assert.deepEqual(seenToolNames, [["magnet_download", "http_download"], ["magnet_download", "http_download"]]);
     assert.equal(aria2.addCalls.length, 1);
     assert.deepEqual(res.submittedGids, [GID_A]);
     assert.match(res.replyText, /Frieren/);
@@ -268,11 +353,42 @@ describe("runDownloadSubagent end-to-end tool loop", () => {
     assert.match(res.replyText, /没检出/);
   });
 
+  it("http_download e2e uses the injected verifyDirectUrl", async () => {
+    const bundle = loadAgentBundle(AGENTS_ROOT, "download");
+    const aria2 = mockAria2();
+    const { models } = makeMockModels([
+      {
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "tc1", name: "http_download", arguments: { url: "https://cdn.example.com/Ep02.mkv" } }],
+      },
+      { stopReason: "stop", content: [{ type: "text", text: "已提交下载：Ep02.mkv" }] },
+    ]);
+    const res = await runDownloadSubagent({
+      instruction: "下载这个",
+      detectedLinks: [{ kind: "direct_file", raw: "https://cdn.example.com/Ep02.mkv", normalized: "direct:https://cdn.example.com/Ep02.mkv", supported: true, displayName: "Ep02.mkv" }],
+      aria2,
+      aria2Secret: SECRET,
+      systemPrompt: bundle.systemPrompt,
+      specs: bundle.tools,
+      models,
+      candidates: [{ provider: "mock", modelId: "mock-model" }],
+      signal: new AbortController().signal,
+      verifyDirectUrl: async (raw) => ({ url: raw, hostname: "cdn.example.com", headRejected: false }),
+    });
+    assert.equal(res.outcome.status, "ok");
+    assert.equal(res.failure, undefined);
+    assert.deepEqual(aria2.addCalls, ["https://cdn.example.com/Ep02.mkv"]);
+    assert.match(res.replyText, /Ep02/);
+  });
+
   it("sanitizes URLs and aria2Secret from failure field when all tool calls fail", async () => {
     const bundle = loadAgentBundle(AGENTS_ROOT, "download");
     const aria2: Aria2Client = {
       async addMagnet() {
         throw new Error(`upstream http://aria2:6800/jsonrpc?token=${SECRET} failed`);
+      },
+      async addHttpUrl() {
+        throw new Error("unused");
       },
       async tellStatus() {
         throw new Error("unused");

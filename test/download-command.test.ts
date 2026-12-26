@@ -43,6 +43,9 @@ function mockAria2(): Aria2Client {
     async addMagnet() {
       return { gid: GID_A, infoHash: HASH_A, displayName: "TestAnime", duplicate: false, dir: "/downloads" };
     },
+    async addHttpUrl(url, opts) {
+      return { gid: GID_A, url, ...(opts?.filename ? { filename: opts.filename } : {}), duplicate: false, dir: "/downloads" };
+    },
     async tellStatus(gid) {
       return {
         gid,
@@ -269,7 +272,7 @@ describe("createCommandHandler /download gate & execution", () => {
     assert.match(res ?? "", /TestAnime/);
     assert.equal(s.scrubbed.length, 1);
     assert.ok(seenTools.length >= 1);
-    assert.ok(seenTools.every((names) => names.length === 1 && names[0] === "magnet_download"));
+    assert.ok(seenTools.every((names) => names.length === 2 && names.join(",") === "magnet_download,http_download"));
     assert.equal(s.usageRecorded.length, 1);
     assert.equal(s.usageRecorded[0].label, "subagent:download:cmd");
     assert.equal(s.enqueued.length, 1);

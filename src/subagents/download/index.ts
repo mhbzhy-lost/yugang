@@ -1,8 +1,9 @@
 /**
- * /download 独立下载子代理（Clean 模式、显式无 sandbox、工具箱仅含下载工具）。
+ * /download 独立下载子代理（Clean 模式、显式无 sandbox、工具箱仅含 `magnet_download` + `http_download`）。
  */
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import type { Aria2Client } from "../../external/aria2.ts";
+import type { verifyDirectDownloadUrl } from "../../external/direct-link.ts";
 import type { DetectedDownloadLink } from "../../external/magnet.ts";
 import { stripSubagentSummaryWrapper } from "../../external/sanitize.ts";
 import { BIDI_RE, ZERO_WIDTH_RE, redactSecrets } from "../../lib/redact.ts";
@@ -32,6 +33,8 @@ export interface DownloadSubagentInput {
   readonly signal: AbortSignal;
   readonly maxSteps?: number;
   readonly timeoutMs?: number;
+  /** 单测注入以隔离外网；生产缺省用 `verifyDirectDownloadUrl`。 */
+  readonly verifyDirectUrl?: typeof verifyDirectDownloadUrl;
 }
 
 export interface DownloadSubagentResult {
@@ -93,6 +96,7 @@ export async function runDownloadSubagent(input: DownloadSubagentInput): Promise
     aria2: input.aria2,
     downloadDir: input.downloadDir,
     secretToRedact: input.aria2Secret,
+    verifyDirectUrl: input.verifyDirectUrl,
   });
 
   const outcome = await runCleanSubagent({

@@ -115,9 +115,9 @@ describe("expandDownloadInput", () => {
     assert.equal(res.hasSourceContent, true);
     assert.equal(res.expandedForwardCount, 1);
     assert.equal(res.expandedNodeCount, 3);
-    const hashes = res.detectedLinks.filter((l) => l.supported).map((l) => l.infoHash);
+    const hashes = res.detectedLinks.filter((l) => l.kind === "magnet" && l.supported).map((l) => l.infoHash);
     assert.deepEqual(hashes, [HASH_A, HASH_B]);
-    assert.ok(res.detectedLinks.some((l) => l.kind === "direct_file" && !l.supported));
+    assert.ok(res.detectedLinks.some((l) => l.kind === "direct_file" && l.supported && l.displayName === "pack.zip"));
     assert.match(res.expandedSourceText, /readme\.torrent/);
   });
 

@@ -165,7 +165,7 @@ describe("extractMagnetLinks", () => {
 });
 
 describe("detectDownloadableLinks", () => {
-  it("marks v1 magnets as supported and v2 / EH / direct file URLs as unsupported with reasons", () => {
+  it("marks v1 magnets and public direct files as supported, v2 / EH / video pages as unsupported with reasons", () => {
     const text = [
       `v1: magnet:?xt=urn:btih:${SAMPLE_HEX_LOWER}&dn=Show`,
       `v2: magnet:?xt=urn:btmh:${SAMPLE_BTMH}&dn=OnlyV2`,
@@ -196,7 +196,10 @@ describe("detectDownloadableLinks", () => {
 
     const directFiles = detected.filter((d) => d.kind === "direct_file");
     assert.equal(directFiles.length, 3);
-    assert.ok(directFiles.every((d) => !d.supported && d.unsupportedReason));
+    assert.ok(directFiles.every((d) => d.supported && d.unsupportedReason === undefined));
+    assert.equal(directFiles.find((d) => d.raw.includes("archive.zip"))?.displayName, "archive.zip");
+    assert.equal(directFiles.find((d) => d.raw.includes("clip.mp4"))?.displayName, "clip.mp4");
+    assert.equal(directFiles.find((d) => d.raw.includes("file.torrent"))?.normalized, "direct:https://example.com/file.torrent");
 
     const video = detected.find((d) => d.kind === "video_page");
     assert.ok(video);
@@ -205,6 +208,22 @@ describe("detectDownloadableLinks", () => {
     // Pure non-downloadable SSRF URLs are not reported as download candidates
     assert.ok(!detected.some((d) => d.raw.includes("127.0.0.1")));
     assert.ok(!detected.some((d) => d.raw.includes("file://")));
+  });
+
+  it("marks direct files on private / credentialed hosts as unsupported with the SSRF reason", () => {
+    const detected = detectDownloadableLinks([
+      "http://192.168.1.10/share/a.zip",
+      "https://user:pw@example.com/b.zip",
+      "http://localhost/c.rar",
+      "https://example.com/d.7z",
+      "https://example.com/e.txt",
+    ].join("\n"));
+    const directFiles = detected.filter((d) => d.kind === "direct_file");
+    assert.equal(directFiles.length, 4);
+    const blocked = directFiles.filter((d) => !d.supported);
+    assert.equal(blocked.length, 3);
+    assert.ok(blocked.every((d) => d.unsupportedReason === "内网或非法地址，禁止下载"));
+    assert.equal(directFiles.find((d) => d.raw.endsWith("d.7z"))?.supported, true);
   });
 
   it("caps detected links at 30 entries and excludes v2 from extractMagnetLinks", () => {

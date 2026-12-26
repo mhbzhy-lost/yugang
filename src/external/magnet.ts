@@ -4,10 +4,11 @@
  * - 只放行 BitTorrent v1 `urn:btih:`（40 位 hex 或 32 位 RFC 4648 base32）；
  * - 混合 v1+v2 磁力遍历 `params.getAll("xt")` 优先取 `urn:btih:`；
  * - 输出 URI 手动拼接字面量 `magnet:?xt=urn:btih:<40小写hex>`，绝不把冒号 percent-encode；
+ * - 公网 http(s) 直链文件经 `normalizeDirectDownloadUrl` 校验通过标 `supported: true`（由 `http_download` 承接）；
  * - 纯 v2 `urn:btmh:` 与其他未装配工具的候选下载链接仅在 `detectDownloadableLinks` 标记 `supported: false`。
  */
-import { BlockList, isIP } from "node:net";
 import { BIDI_RE, CONTROL_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
+import { isBlockedHostOrIp, normalizeDirectDownloadUrl } from "./direct-link.ts";
 
 export interface MagnetLink {
   readonly uri: string;
@@ -48,7 +49,8 @@ const URL_SCAN_RE = /https?:\/\/[^\s<>"'{}|\\^`]+/gi;
 const TRAILING_PUNCT_RE = /[.,;:!?'"\]，。；：！？、》〉」』】”’]+$/;
 
 const EH_GALLERY_RE = /^https?:\/\/(?:e-hentai|exhentai)\.org\/g\/\d+\/[0-9a-f]+(?:\/|$)/i;
-const DIRECT_FILE_EXT_RE = /\.(?:torrent|zip|rar|7z|tar\.gz|tgz|tar\.xz|tar\.bz2|mp4|mkv|avi|mov|flv|webm|mp3|flac|wav|iso|pdf|epub)$/i;
+const DIRECT_FILE_EXT_RE = /\.(?:torrent|zip|rar|7z|tar|gz|tgz|xz|bz2|iso|dmg|pkg|apk|exe|msi|pdf|epub|mp4|mkv|avi|mov|flv|webm|mp3|flac|wav|deb|rpm|bin|cbz|cbr)$/i;
+const DIRECT_FILE_BLOCKED_REASON = "内网或非法地址，禁止下载";
 const VIDEO_PAGE_RE = /^https?:\/\/(?:(?:www|m)\.)?(?:bilibili\.com\/video\/|b23\.tv\/|youtube\.com\/watch|youtu\.be\/)/i;
 
 /** RFC 4648 base32（32 字符 / 160 bit）无损解码为 40 位小写 hex；非法输入返回 null。 */
@@ -88,48 +90,6 @@ function cleanDisplayName(raw: string): string | undefined {
     : codepoints.slice(0, MAX_DISPLAY_NAME_CODEPOINTS).join("");
 }
 
-const BLOCKED_TRACKER_IPS = (() => {
-  const list = new BlockList();
-  // IPv4 unspecified / private / CGNAT / loopback / link-local
-  list.addSubnet("0.0.0.0", 8, "ipv4");
-  list.addSubnet("10.0.0.0", 8, "ipv4");
-  list.addSubnet("100.64.0.0", 10, "ipv4");
-  list.addSubnet("127.0.0.0", 8, "ipv4");
-  list.addSubnet("169.254.0.0", 16, "ipv4");
-  list.addSubnet("172.16.0.0", 12, "ipv4");
-  list.addSubnet("192.168.0.0", 16, "ipv4");
-  // IPv6 unspecified / loopback / ULA / link-local
-  list.addAddress("::", "ipv6");
-  list.addAddress("::1", "ipv6");
-  list.addSubnet("fc00::", 7, "ipv6");
-  list.addSubnet("fe80::", 10, "ipv6");
-  return list;
-})();
-
-const BLOCKED_TRACKER_SUFFIXES = [".local", ".localhost", ".internal"] as const;
-const NUMERIC_OR_OCTAL_HOST_RE = /^(?:\d+|0x[0-9a-f]+)(?:\.(?:\d+|0x[0-9a-f]+)){0,3}$/i;
-
-function isBlockedTrackerHost(rawHostname: string): boolean {
-  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (!host) return true;
-  if (host === "localhost" || BLOCKED_TRACKER_SUFFIXES.some((s) => host.endsWith(s))) return true;
-  const ipVer = isIP(host);
-  if (ipVer === 4) return BLOCKED_TRACKER_IPS.check(host, "ipv4");
-  if (ipVer === 6) {
-    if (BLOCKED_TRACKER_IPS.check(host, "ipv6")) return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-    if (mapped && BLOCKED_TRACKER_IPS.check(mapped[1], "ipv4")) return true;
-    // Also block hex-form IPv4-mapped IPv6 (e.g. ::ffff:7f00:1)
-    if (host.startsWith("::ffff:")) return true;
-    return false;
-  }
-  // Reject bare single-label hostnames (e.g. aria2, fish, sandbox, browser, renderer, cliproxyapi)
-  if (!host.includes(".")) return true;
-  // Reject decimal/hex/octal obfuscated IPv4 literals not accepted as canonical dotted-quad by isIP
-  if (NUMERIC_OR_OCTAL_HOST_RE.test(host)) return true;
-  return false;
-}
-
 function cleanTracker(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 512 || HAS_SPACE_OR_CONTROL_RE.test(trimmed)) return null;
@@ -140,7 +100,7 @@ function cleanTracker(raw: string): string | null {
     return null;
   }
   if (!ALLOWED_TRACKER_SCHEMES.has(parsed.protocol)) return null;
-  if (isBlockedTrackerHost(parsed.hostname)) return null;
+  if (isBlockedHostOrIp(parsed.hostname)) return null;
   return trimmed;
 }
 
@@ -250,7 +210,8 @@ export function extractMagnetLinks(text: string): MagnetLink[] {
  * 可扩展的可下载链接预检：
  * - v1 磁力：`supported: true`
  * - 纯 v2 `urn:btmh:` 磁力：`supported: false`
- * - EH 画廊 / 直链文件 / 视频页面：`supported: false`（尚未装配对应下载工具）
+ * - 公网直链文件：`supported: true`（`http_download`）；内网/非法直链：`supported: false`
+ * - EH 画廊 / 视频页面：`supported: false`（尚未装配对应下载工具）
  */
 export function detectDownloadableLinks(text: string): DetectedDownloadLink[] {
   if (typeof text !== "string" || text.length === 0) return [];
@@ -325,12 +286,14 @@ export function detectDownloadableLinks(text: string): DetectedDownloadLink[] {
         unsupportedReason: "当前下载工具箱暂未接入视频站点下载工具",
       });
     } else if (DIRECT_FILE_EXT_RE.test(parsed.pathname)) {
+      const normalizedDirect = normalizeDirectDownloadUrl(rawUrl);
       push({
         kind: "direct_file",
         raw: rawUrl,
         normalized: `direct:${parsed.origin}${parsed.pathname}`,
-        supported: false,
-        unsupportedReason: "当前下载工具箱仅支持磁力链接（magnet:?），暂不支持 HTTP 直链/种子 URL 下载",
+        ...(normalizedDirect
+          ? { supported: true, ...(normalizedDirect.suggestedFilename ? { displayName: normalizedDirect.suggestedFilename } : {}) }
+          : { supported: false, unsupportedReason: DIRECT_FILE_BLOCKED_REASON }),
       });
     }
   }

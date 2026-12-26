@@ -239,6 +239,54 @@ describe("createAria2Client", () => {
     assert.deepEqual(calls[1].params[2], { dir: "/downloads/anime" });
   });
 
+  it("addHttpUrl validates URL/filename with zero fetch calls, dedupes by uri and sends token + dir + out", async () => {
+    let fetchCount = 0;
+    const invalid = createAria2Client({ rpcUrl: "http://aria2:6800/jsonrpc", secret: SECRET }, {
+      fetch: async () => {
+        fetchCount += 1;
+        throw new Error("must not fetch");
+      },
+    });
+    await assert.rejects(invalid.addHttpUrl("http://127.0.0.1/a.zip"), (err: unknown) => err instanceof Aria2Error && err.code === "invalid_url");
+    await assert.rejects(invalid.addHttpUrl("ftp://example.com/a.zip"), (err: unknown) => err instanceof Aria2Error && err.code === "invalid_url");
+    await assert.rejects(invalid.addHttpUrl("https://example.com/a.zip", { filename: "../x" }), (err: unknown) => err instanceof Aria2Error && err.code === "invalid_filename");
+    await assert.rejects(invalid.addHttpUrl("https://example.com/a.zip", { filename: ".hidden" }), (err: unknown) => err instanceof Aria2Error && err.code === "invalid_filename");
+    assert.equal(fetchCount, 0);
+
+    const calls: Array<{ method: string; params: unknown[] }> = [];
+    const client = createAria2Client({ rpcUrl: "http://aria2:6800/jsonrpc", secret: SECRET }, {
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { id: string; method: string; params: unknown[] };
+        calls.push({ method: body.method, params: body.params });
+        if (body.method === "system.multicall") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: [[[]], [[{ gid: "aaaaaaaaaaaaaaaa", status: "waiting", totalLength: "5", files: [{ uris: [{ uri: "https://cdn.example.com/old.zip" }] }] }]]],
+          });
+        }
+        return jsonResponse({ jsonrpc: "2.0", id: body.id, result: "bbbbbbbbbbbbbbbb" });
+      },
+    });
+    const dup = await client.addHttpUrl("https://cdn.example.com/old.zip");
+    assert.equal(dup.duplicate, true);
+    assert.equal(dup.gid, "aaaaaaaaaaaaaaaa");
+    assert.equal(dup.status, "waiting");
+    assert.equal(calls.length, 1);
+
+    const added = await client.addHttpUrl("https://example.com/a.zip#frag", { filename: " Show.zip ", dir: "/downloads/anime" });
+    assert.equal(added.duplicate, false);
+    assert.equal(added.gid, "bbbbbbbbbbbbbbbb");
+    assert.equal(added.url, "https://example.com/a.zip");
+    assert.equal(added.filename, "Show.zip");
+    assert.equal(added.dir, "/downloads/anime");
+    const add = calls[calls.length - 1];
+    assert.equal(add.method, "aria2.addUri");
+    assert.equal(add.params[0], `token:${SECRET}`);
+    assert.deepEqual(add.params[1], ["https://example.com/a.zip"]);
+    assert.deepEqual(add.params[2], { dir: "/downloads/anime", out: "Show.zip" });
+  });
+
   it("returns duplicate: true without calling addUri when infoHash is already queued", async () => {
     let addUriCalled = false;
     const client = createAria2Client(

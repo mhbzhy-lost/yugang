@@ -3,12 +3,14 @@
  *
  * - `ARIA2_RPC_URL` 与 `ARIA2_RPC_SECRET` 均非空才视为已配置；
  * - `addMagnet` 内部再次经 `normalizeMagnetUri` 校验，硬拒绝 http/https/file 等非磁力 scheme；
+ * - `addHttpUrl` 内部再次经 `normalizeDirectDownloadUrl` + `sanitizeDownloadFilename` 纵深防御，按 URL 去重；
  * - 进程内按 `infoHash` 互斥串行化并发 `addMagnet`，并先查 `tellActive` + `tellWaiting` 去重；
  * - 所有错误文案均经 `cleanUpstreamText(msg, [config.secret], 300)` 抹除密钥字面量。
  */
 import { posix } from "node:path";
 import { isBlockedSystemRoot } from "../fish-config-download.ts";
 import { cleanUpstreamText } from "../media/draw-remote/redact.ts";
+import { normalizeDirectDownloadUrl, sanitizeDownloadFilename } from "./direct-link.ts";
 import { normalizeMagnetUri } from "./magnet.ts";
 
 export interface Aria2Config {
@@ -50,6 +52,15 @@ export interface Aria2ListResult {
   readonly stopped: readonly Aria2TaskStatus[];
 }
 
+export interface Aria2AddHttpResult {
+  readonly gid: string;
+  readonly url: string;
+  readonly filename?: string;
+  readonly duplicate: boolean;
+  readonly status?: string;
+  readonly dir?: string;
+}
+
 export interface Aria2RemoveResult {
   readonly gid: string;
   readonly removed: boolean;
@@ -57,6 +68,8 @@ export interface Aria2RemoveResult {
 
 export type Aria2ErrorCode =
   | "invalid_magnet"
+  | "invalid_url"
+  | "invalid_filename"
   | "invalid_gid"
   | "auth_failed"
   | "rpc_error"
@@ -76,6 +89,7 @@ export class Aria2Error extends Error {
 
 export interface Aria2Client {
   addMagnet(uri: string, opts?: { dir?: string; signal?: AbortSignal }): Promise<Aria2AddResult>;
+  addHttpUrl(url: string, opts?: { filename?: string; dir?: string; signal?: AbortSignal }): Promise<Aria2AddHttpResult>;
   tellStatus(gid: string, signal?: AbortSignal): Promise<Aria2TaskStatus>;
   listTasks(opts?: { limit?: number; signal?: AbortSignal }): Promise<Aria2ListResult>;
   removeTask(gid: string, opts?: { force?: boolean; signal?: AbortSignal }): Promise<Aria2RemoveResult>;
@@ -310,6 +324,16 @@ export function createAria2Client(
     return payload.result as T;
   }
 
+  const fetchQueueRaw = async (signal?: AbortSignal): Promise<Record<string, unknown>[]> => {
+    const queued = await rpc<unknown[]>("system.multicall", [
+      [
+        { methodName: "aria2.tellActive", params: [token, [...ARIA2_STATUS_KEYS]] },
+        { methodName: "aria2.tellWaiting", params: [token, 0, 1000, [...ARIA2_STATUS_KEYS]] },
+      ],
+    ], signal);
+    return [...unwrapMulticallItem(queued?.[0]), ...unwrapMulticallItem(queued?.[1])] as Record<string, unknown>[];
+  };
+
   return {
     async addMagnet(uri, addOpts) {
       const parsed = normalizeMagnetUri(uri);
@@ -318,14 +342,7 @@ export function createAria2Client(
       }
 
       return withHashLock(parsed.infoHash, async () => {
-        const queued = await rpc<unknown[]>("system.multicall", [
-          [
-            { methodName: "aria2.tellActive", params: [token, [...ARIA2_STATUS_KEYS]] },
-            { methodName: "aria2.tellWaiting", params: [token, 0, 1000, [...ARIA2_STATUS_KEYS]] },
-          ],
-        ], addOpts?.signal);
-
-        const existing = [...unwrapMulticallItem(queued?.[0]), ...unwrapMulticallItem(queued?.[1])]
+        const existing = (await fetchQueueRaw(addOpts?.signal))
           .map((item) => parseTaskStatus(item, config.secret))
           .find((task) => task.infoHash === parsed.infoHash);
 
@@ -352,6 +369,40 @@ export function createAria2Client(
           gid,
           infoHash: parsed.infoHash,
           ...(parsed.displayName ? { displayName: parsed.displayName } : {}),
+          duplicate: false,
+          ...(effectiveDir ? { dir: effectiveDir } : {}),
+        };
+      });
+    },
+
+    async addHttpUrl(url, addOpts) {
+      const normalized = normalizeDirectDownloadUrl(url);
+      if (!normalized) throw new Aria2Error("invalid_url", "直链地址非法：仅支持公网 http/https 直链，禁止内网地址与内嵌凭据");
+      const filename = addOpts?.filename === undefined ? undefined : sanitizeDownloadFilename(addOpts.filename);
+      if (filename === null) throw new Aria2Error("invalid_filename", "保存文件名非法（须为不含路径分隔符与控制字符的单段文件名）");
+
+      return withHashLock(`url:${normalized.url}`, async () => {
+        const existingRaw = (await fetchQueueRaw(addOpts?.signal)).find((item) =>
+          Array.isArray(item.files) && (item.files as Array<{ uris?: Array<{ uri?: unknown }> }>).some((f) =>
+            Array.isArray(f.uris) && f.uris.some((u) => typeof u.uri === "string" && u.uri === normalized.url)));
+        if (existingRaw) {
+          const existing = parseTaskStatus(existingRaw, config.secret);
+          return { gid: existing.gid, url: normalized.url, duplicate: true, status: existing.status, ...(existing.dir ? { dir: existing.dir } : {}) };
+        }
+
+        const effectiveDir = addOpts?.dir ?? config.downloadDir;
+        const rpcOpts: Record<string, string> = {};
+        if (effectiveDir) rpcOpts.dir = effectiveDir;
+        if (filename) rpcOpts.out = filename;
+        const gid = await rpc<string>(
+          "aria2.addUri",
+          [token, [normalized.url], ...(Object.keys(rpcOpts).length > 0 ? [rpcOpts] : [])],
+          addOpts?.signal,
+        );
+        return {
+          gid,
+          url: normalized.url,
+          ...(filename ? { filename } : {}),
           duplicate: false,
           ...(effectiveDir ? { dir: effectiveDir } : {}),
         };
