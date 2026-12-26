@@ -165,7 +165,8 @@
       "yugang-fish:latest",
       "yugang-sandbox:latest",
       "yugang-renderer:latest",
-      "yugang-browser:latest"
+      "yugang-browser:latest",
+      "yugang-aria2:latest"
     ],
     "forbid_top_level_volumes": true,
     "fish_required_env_keys": [

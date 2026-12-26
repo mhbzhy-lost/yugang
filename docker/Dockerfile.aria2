@@ -1,0 +1,22 @@
+# 独立 aria2 磁力下载 sidecar（linux/arm64 + amd64）。
+# 复用鱼缸根 Dockerfile 的 digest 固定基线，零 npm 依赖，非特权 uid/gid 501。
+FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends aria2 ca-certificates procps \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd -g 501 aria2 \
+  && useradd -u 501 -g 501 -m -d /tmp -s /usr/sbin/nologin aria2 \
+  && aria2c --version \
+  && mkdir -p /app /config /downloads \
+  && chown 501:501 /app /config /downloads
+
+ENV HOME=/tmp \
+  XDG_CACHE_HOME=/tmp \
+  XDG_CONFIG_HOME=/tmp \
+  TZ=Asia/Shanghai
+
+COPY docker/aria2-entrypoint.mjs /app/aria2-entrypoint.mjs
+
+USER 501:501
+CMD ["node", "/app/aria2-entrypoint.mjs"]
