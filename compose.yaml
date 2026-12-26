@@ -64,17 +64,21 @@ services:
       # 无网渲染 sidecar（QQ 消息截图）。与 sandbox 同网段（sandbox-net），NO_PROXY 必须含 renderer 才能直连。
       RENDERER_URL: http://renderer:9340
       RENDERER_TOKEN: ${RENDERER_TOKEN:-}
-      # aria2 磁力下载 sidecar（不设硬阻断 depends_on，防止外置盘拔出拖垮主鱼启动）。
+      # aria2 HTTP/HTTPS 直链下载 sidecar & qBittorrent BT 磁力下载 sidecar（均不设硬阻断 depends_on，防止外置盘拔出拖垮主鱼启动）。
       ARIA2_RPC_URL: http://aria2:6800/jsonrpc
       ARIA2_RPC_SECRET: ${ARIA2_RPC_SECRET:-}
       ARIA2_DOWNLOAD_DIR: /downloads
+      QBITTORRENT_URL: http://qbittorrent:8080
+      QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
+      QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD:-}
+      QBITTORRENT_DOWNLOAD_DIR: /downloads
       VIDEO_PYTHON: /opt/video-venv/bin/python
       # 代理：.env 里是宿主 loopback，容器内必须改指宿主（否则 npm ci / 模型请求
       # / 外部 HTTP 全部 ECONNREFUSED）。NO_PROXY 补上内网服务名与宿主别名，
       # 让 napcat/sixty/dailyhot/cliproxyapi/sandbox/browser/socat 转发走直连，不绕代理。
       HTTP_PROXY: http://host.docker.internal:7897
       HTTPS_PROXY: http://host.docker.internal:7897
-      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,aria2,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
+      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,aria2,qbittorrent,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
       # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
       # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
       # fish.config.json 用仓库根默认路径（仓库整目录挂载，原子写可用），
@@ -306,6 +310,37 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  qbittorrent:
+    # 独立 qBittorrent BT 磁力下载 sidecar（libtorrent 引擎，uTP + NAT 打洞 + 强 DHT；WebUI 仅内网 8080，不暴露宿主端口）。
+    # /downloads 与 aria2 共用长语法 create_host_path: false 防止外置盘未挂载时在 /Volumes 建幽灵目录。
+    image: lscr.io/linuxserver/qbittorrent@sha256:9bcd82a33cb07a1e22b132f3cc68bb3ac999442da8bed17728d5cf1f4b3eb5af
+    container_name: yugang-qbittorrent
+    restart: unless-stopped
+    networks:
+      - default
+    ports:
+      - "16881:16881/tcp"
+      - "16881:16881/udp"
+    environment:
+      PUID: "501"
+      PGID: "501"
+      TZ: Asia/Shanghai
+      WEBUI_PORT: "8080"
+      TORRENTING_PORT: "16881"
+    volumes:
+      - ./var/qbittorrent:/config
+      - type: bind
+        source: ${ARIA2_HOST_DOWNLOAD_DIR:-/Volumes/WD HC320/下载}
+        target: /downloads
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
 networks:
   default:

@@ -8,6 +8,7 @@
 import type { Conversation } from "@earendil-works/pi-durable";
 import type { ChannelMention, ChannelMessage } from "../channel/types.ts";
 import { createAria2Client, type Aria2Client, type Aria2Config } from "../external/aria2.ts";
+import { createCompositeDownloadClient, createQBittorrentClient, type QBittorrentConfig } from "../external/qbittorrent.ts";
 import type { verifyDirectDownloadUrl } from "../external/direct-link.ts";
 import type { Fish } from "../harness.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
@@ -22,6 +23,7 @@ export type ParsedDownloadCommand = { readonly instruction: string };
 
 export interface DownloadHostDeps {
   readonly aria2Config?: () => Aria2Config | undefined;
+  readonly qbittorrentConfig?: () => QBittorrentConfig | undefined;
   readonly downloadDir?: () => string | undefined;
   readonly aria2Client?: Aria2Client;
   readonly agentsRoot?: string;
@@ -155,11 +157,12 @@ export async function runDownloadCommand(
   const messages = deps.getFish().prompts.messages;
 
   const aria2Cfg = deps.aria2Config?.();
-  if (!aria2Cfg && !deps.aria2Client) {
+  const qbCfg = deps.qbittorrentConfig?.();
+  if (!aria2Cfg && !qbCfg && !deps.aria2Client) {
     return enqueueReceipt(
       input,
       deps,
-      messages["cmd_download_not_configured"] ?? "未配置 aria2 RPC（需同时设置 ARIA2_RPC_URL 与 ARIA2_RPC_SECRET）。",
+      messages["cmd_download_not_configured"] ?? "未配置下载后端（需配置 QBITTORRENT_URL/PASSWORD 或 ARIA2_RPC_URL/SECRET）。",
     );
   }
 
@@ -189,7 +192,12 @@ export async function runDownloadCommand(
   }
 
   const bundle = loadAgentBundle(deps.agentsRoot ?? AGENTS_ROOT, "download");
-  const aria2 = deps.aria2Client ?? createAria2Client(aria2Cfg!);
+  const aria2 =
+    deps.aria2Client ??
+    createCompositeDownloadClient({
+      ...(qbCfg ? { qbittorrent: createQBittorrentClient(qbCfg) } : {}),
+      ...(aria2Cfg ? { aria2: createAria2Client(aria2Cfg) } : {}),
+    });
   const instruction = input.command.instruction || DEFAULT_AUTO_DOWNLOAD_INSTRUCTION;
 
   const result = await runDownloadSubagent({
@@ -199,7 +207,7 @@ export async function runDownloadCommand(
     sourceTruncated: expanded.truncated,
     aria2,
     downloadDir: deps.downloadDir?.(),
-    aria2Secret: aria2Cfg?.secret,
+    aria2Secret: qbCfg?.password ?? aria2Cfg?.secret,
     systemPrompt: bundle.systemPrompt,
     specs: bundle.tools,
     models: deps.models,

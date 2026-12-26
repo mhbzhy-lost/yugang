@@ -9,7 +9,7 @@ import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent
 import { createBrowserSandboxSink } from "../browser/sandbox-sink.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { sanitizeUrl } from "../external/sanitize.ts";
-import { createAria2Client, resolveAria2Config } from "../external/aria2.ts";
+import { resolveDownloadBackends } from "../external/qbittorrent.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { researchBrowserClientOf } from "../subagents/research/tools.ts";
@@ -206,15 +206,16 @@ export function createWorkerDrawRunner(
   };
 }
 
-/** 生产下载内核：aria2 RPC（.env 同源解析，绝不写死地址）+ 热配置下载目录。 */
+/** 生产下载内核：qBittorrent（BT 磁力）+ aria2（HTTP 直链）双后端复合客户端（.env 同源解析）+ 热配置下载目录。 */
 export function createWorkerDownloadDeps(env: NodeJS.ProcessEnv, configDownloadDir?: string): Pick<ProductionWorkerToolsetDeps, "aria2" | "aria2Secret" | "downloadDir" | "aria2Configured"> {
-  const cfg = resolveAria2Config(env);
-  if (!cfg) return { aria2Configured: false };
+  const resolved = resolveDownloadBackends(env);
+  const client = resolved.createClient();
+  if (!resolved.configured || !client) return { aria2Configured: false };
   return {
     aria2Configured: true,
-    aria2: createAria2Client(cfg),
-    aria2Secret: cfg.secret,
-    downloadDir: resolveEffectiveDownloadDir(configDownloadDir, cfg.downloadDir),
+    aria2: client,
+    aria2Secret: resolved.secrets[0],
+    downloadDir: resolveEffectiveDownloadDir(configDownloadDir, resolved.defaultDownloadDir),
   };
 }
 

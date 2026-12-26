@@ -12,6 +12,7 @@ import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCan
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
 import { createQqDownloadFetcher } from "../commands/download-input.ts";
 import { resolveAria2Config } from "../external/aria2.ts";
+import { resolveDownloadBackends, resolveQBittorrentConfig } from "../external/qbittorrent.ts";
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
@@ -254,16 +255,13 @@ const workerHost = createWorkerHostDeps({
   models: state.models,
   systemTemplate: loadAgentBundle(AGENTS_ROOT, "worker").systemPrompt,
   ehGroups: state.config.ehGroups,
-  aria2Configured: Boolean(resolveAria2Config()),
+  aria2Configured: resolveDownloadBackends().configured,
   toolsetDeps: createRuntimeToolsetDeps({ getToolDeps: () => state.getFish().toolDeps, harnessOf: () => state.getFish().harness as unknown as HarnessRemindFacade, ctx: state.ctx,
     conversationIdOf: async (chatKey) => (await sessions.conversationFor(chatKey)).id as never, renderQqScreenshot: state.qqScreenshotService, agentsRoot: AGENTS_ROOT }),
   drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
   gifAutoCollectOf: () => state.fishConfig().config.gifAutoCollect === true,
   screenshotAvailable: Boolean(process.env.RENDERER_URL?.trim() && process.env.RENDERER_TOKEN?.trim()),
-  extraSecrets: (() => {
-    const s = resolveAria2Config()?.secret;
-    return s ? [s] : [];
-  })(),
+  extraSecrets: [...resolveDownloadBackends().secrets],
   mediaRoot: state.config.mediaRoot,
   resolveCandidates: (chatKey) => {
     const m = state.modelsForChat(chatKey ?? "");
@@ -431,7 +429,8 @@ const inbound = createInboundPipeline({
   ehGroups: state.config.ehGroups,
   download: {
     aria2Config: () => resolveAria2Config(),
-    downloadDir: () => resolveEffectiveDownloadDir(state.fishConfig().config.download.dir, resolveAria2Config()?.downloadDir),
+    qbittorrentConfig: () => resolveQBittorrentConfig(),
+    downloadDir: () => resolveEffectiveDownloadDir(state.fishConfig().config.download.dir, resolveDownloadBackends().defaultDownloadDir),
     chainOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "worker")),
     models: state.models,
     modelCircuit: state.modelCircuit,

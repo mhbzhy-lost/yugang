@@ -1,7 +1,7 @@
 [
   {
     "name": "magnet_download",
-    "description": "通过 aria2 JSON-RPC 管理下载任务：add 提交 BitTorrent v1 磁力链接（仅接受合法 magnet:?xt=urn:btih:，拒绝 http/https/file 等非磁力地址）；status 查单任务进度、list 列队列、remove 取消或移除任务（status/list/remove 对磁力与 http_download 直链任务的 GID 通用）。",
+    "description": "管理下载任务（BT 磁力自动走 qBittorrent / 回落 aria2）：add 提交 BitTorrent v1 磁力链接（仅接受合法 magnet:?xt=urn:btih:，拒绝 http/https/file 等非磁力地址）；status 查单任务进度、list 列队列、remove 取消或移除任务（status/list/remove 对磁力与 http_download 直链任务通用）。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -16,7 +16,7 @@
         },
         "gid": {
           "type": "string",
-          "description": "action=status 或 action=remove 时必填：16 位十六进制 aria2 GID"
+          "description": "action=status 或 action=remove 时必填：任务 ID（40 位十六进制磁力 hash 或 16 位十六进制 aria2 GID）"
         },
         "force": {
           "type": "boolean",

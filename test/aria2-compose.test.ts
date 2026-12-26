@@ -101,8 +101,8 @@ describe("compose.yaml aria2 sidecar invariants", () => {
 
     const aria2Start = compose.indexOf("\n  aria2:");
     assert.ok(aria2Start > 0, "aria2 service missing in compose.yaml");
-    const nextSection = compose.indexOf("\nnetworks:", aria2Start);
-    const aria2Block = compose.slice(aria2Start, nextSection > aria2Start ? nextSection : undefined);
+    const nextService = compose.slice(aria2Start + 9).search(/\n(?:  [a-z0-9_-]+:|networks:)/);
+    const aria2Block = nextService > 0 ? compose.slice(aria2Start, aria2Start + 9 + nextService) : compose.slice(aria2Start);
 
     assert.match(aria2Block, /dockerfile:\s*docker\/Dockerfile\.aria2/);
     assert.match(aria2Block, /image:\s*yugang-aria2:latest/);
