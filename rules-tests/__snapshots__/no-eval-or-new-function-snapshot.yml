@@ -1,0 +1,14 @@
+id: no-eval-or-new-function
+snapshots:
+  export const fn = new Function("return 1");:
+    labels:
+    - source: new Function("return 1")
+      style: primary
+      start: 18
+      end: 42
+  export const x = eval("1 + 1");:
+    labels:
+    - source: eval("1 + 1")
+      style: primary
+      start: 17
+      end: 30

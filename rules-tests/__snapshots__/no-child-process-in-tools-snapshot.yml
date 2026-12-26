@@ -1,0 +1,22 @@
+id: no-child-process-in-tools
+snapshots:
+  "import { execFileSync } from \"node:child_process\";":
+    labels:
+    - source: import { execFileSync } from "node:child_process";
+      style: primary
+      start: 0
+      end: 50
+    - source: "\"node:child_process\""
+      style: secondary
+      start: 29
+      end: 49
+  "import { spawn } from \"child_process\";":
+    labels:
+    - source: import { spawn } from "child_process";
+      style: primary
+      start: 0
+      end: 38
+    - source: "\"child_process\""
+      style: secondary
+      start: 22
+      end: 37

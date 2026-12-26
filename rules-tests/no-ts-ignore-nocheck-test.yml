@@ -1,0 +1,8 @@
+id: no-ts-ignore-nocheck
+valid:
+  - "export const a: number = 1;"
+  - "// @ts-expect-error intentional test"
+invalid:
+  - "// @ts-ignore"
+  - "// @ts-nocheck"
+  - "/* @ts-ignore */"

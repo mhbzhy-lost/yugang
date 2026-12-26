@@ -1,0 +1,20 @@
+id: no-direct-var-path
+snapshots:
+  const p = "../var/fish.db";:
+    labels:
+    - source: "\"../var/fish.db\""
+      style: primary
+      start: 10
+      end: 26
+  "const p = join(ROOT, \"var\");":
+    labels:
+    - source: join(ROOT, "var")
+      style: primary
+      start: 10
+      end: 27
+  "const p = resolve(\".\", \"var\");":
+    labels:
+    - source: resolve(".", "var")
+      style: primary
+      start: 10
+      end: 29

@@ -1,0 +1,8 @@
+id: no-process-exit-in-business
+snapshots:
+  process.exit(1);:
+    labels:
+    - source: process.exit(1)
+      style: primary
+      start: 0
+      end: 15

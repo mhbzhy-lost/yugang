@@ -1,0 +1,80 @@
+id: no-hard-test-skip
+snapshots:
+  "test(\"d\", { skip: true }, () => {});":
+    labels:
+    - source: "skip: true"
+      style: primary
+      start: 12
+      end: 22
+    - source: skip
+      style: secondary
+      start: 12
+      end: 16
+    - source: "true"
+      style: secondary
+      start: 18
+      end: 22
+    - source: test
+      style: secondary
+      start: 0
+      end: 4
+    - source: "test(\"d\", { skip: true }, () => {})"
+      style: secondary
+      start: 0
+      end: 35
+    - source: "(\"d\", { skip: true }, () => {})"
+      style: secondary
+      start: 4
+      end: 35
+    - source: "{ skip: true }"
+      style: secondary
+      start: 10
+      end: 24
+  "test(\"e\", { skip: \"reason\" }, () => {});":
+    labels:
+    - source: "skip: \"reason\""
+      style: primary
+      start: 12
+      end: 26
+    - source: skip
+      style: secondary
+      start: 12
+      end: 16
+    - source: "\"reason\""
+      style: secondary
+      start: 18
+      end: 26
+    - source: test
+      style: secondary
+      start: 0
+      end: 4
+    - source: "test(\"e\", { skip: \"reason\" }, () => {})"
+      style: secondary
+      start: 0
+      end: 39
+    - source: "(\"e\", { skip: \"reason\" }, () => {})"
+      style: secondary
+      start: 4
+      end: 39
+    - source: "{ skip: \"reason\" }"
+      style: secondary
+      start: 10
+      end: 28
+  "test.only(\"c\", () => {});":
+    labels:
+    - source: test.only("c", () => {})
+      style: primary
+      start: 0
+      end: 24
+  "test.skip(\"a\", () => {});":
+    labels:
+    - source: test.skip("a", () => {})
+      style: primary
+      start: 0
+      end: 24
+  test.todo("b");:
+    labels:
+    - source: test.todo("b")
+      style: primary
+      start: 0
+      end: 14

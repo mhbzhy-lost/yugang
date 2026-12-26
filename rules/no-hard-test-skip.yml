@@ -1,0 +1,38 @@
+id: no-hard-test-skip
+language: TypeScript
+severity: error
+files:
+  - "test/**"
+rule:
+  any:
+    - pattern: test.skip($$$)
+    - pattern: test.todo($$$)
+    - pattern: test.only($$$)
+    - pattern: it.skip($$$)
+    - pattern: it.todo($$$)
+    - pattern: it.only($$$)
+    - pattern: describe.skip($$$)
+    - pattern: describe.todo($$$)
+    - pattern: describe.only($$$)
+    - kind: pair
+      inside:
+        kind: object
+        inside:
+          kind: arguments
+          inside:
+            kind: call_expression
+            has:
+              field: function
+              regex: "^(test|it|describe)$"
+      all:
+        - has:
+            field: key
+            regex: "^(skip|todo|only)$"
+        - has:
+            field: value
+            any:
+              - kind: "true"
+              - kind: string
+              - kind: template_string
+message: "禁止静态硬 skip/todo/only 跳过或锁定测试"
+note: "请移除硬跳过/only；若依赖可选二进制，请改用运行时条件 t.skip(reason) 或三元表达式"

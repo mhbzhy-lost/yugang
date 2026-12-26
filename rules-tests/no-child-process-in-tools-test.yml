@@ -1,0 +1,6 @@
+id: no-child-process-in-tools
+valid:
+  - 'import { readFileSync } from "node:fs";'
+invalid:
+  - 'import { execFileSync } from "node:child_process";'
+  - 'import { spawn } from "child_process";'

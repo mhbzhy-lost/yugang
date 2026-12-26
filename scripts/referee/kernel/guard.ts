@@ -238,7 +238,8 @@ export function scanHardSkips(opts: { repoRoot: string; spec: ArchitectureSpec }
       }
       propKeyRe.lastIndex = 0;
       let m: RegExpExecArray | null;
-      while ((m = propKeyRe.exec(clean)) !== null) {
+      const isTestCallLine = /\b(?:test|it|describe)\s*\(/.test(clean);
+      if (isTestCallLine) while ((m = propKeyRe.exec(clean)) !== null) {
         if (rawPropValRe.test(raw.slice(m.index + m[0].length))) {
           violations.push(mkV("hard-skip", rel, i + 1, "static hard skip/todo/only literal option is forbidden", "use a runtime predicate instead of a literal true/string option"));
           break;

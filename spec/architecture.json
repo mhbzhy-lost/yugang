@@ -25,6 +25,7 @@
     "protected_globs": [
       "spec/**",
       "rules/**",
+      "rules-tests/**",
       "sgconfig.yml",
       "AGENTS.md",
       ".agents/hooks.json",

@@ -1,0 +1,8 @@
+id: no-direct-var-path
+valid:
+  - 'import { DATA_HOME } from "./paths.ts";'
+  - 'const p = join(DATA_HOME, "logs");'
+invalid:
+  - 'const p = join(ROOT, "var");'
+  - 'const p = resolve(".", "var");'
+  - 'const p = "../var/fish.db";'
