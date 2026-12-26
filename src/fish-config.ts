@@ -581,7 +581,7 @@ const checkCompactTokens = checkBySchema(num({ minimum: 1_000, maximum: 1_000_00
   normalize: Math.floor,
 });
 
-export const DEFAULT_COMPACT_MAX_TOKENS = 35_000;
+export const DEFAULT_COMPACT_MAX_TOKENS = 24_000;
 
 function checkCompact(raw: unknown): FieldCheck {
   if (!isPlainObject(raw)) return { ok: false, reason: "compact 必须是对象" };
