@@ -107,7 +107,11 @@ export function parseSpeakerOutput(
     return { action: "silent", bubbles: [], quoteIds: [] };
   }
   const maxBubbles = Math.max(1, options.maxBubbles ?? DEFAULT_MAX_BUBBLES);
-  const tagRe = new RegExp(`^\\s*${escapeRegExp(options.replyPrefix)}([^\\]\\s]+)\\]\\s*`);
+  const rawPrefix = options.replyPrefix;
+  const prefixPattern = rawPrefix.endsWith(":") || rawPrefix.endsWith("\uFF1A")
+    ? `${escapeRegExp(rawPrefix.slice(0, -1))}[:\uFF1A]\\s*`
+    : escapeRegExp(rawPrefix);
+  const tagRe = new RegExp(`^\\s*(?:${prefixPattern}|\\[m[:\uFF1A]\\s*)([^\\]\\s]+)\\]\\s*`);
   const bubbles: string[] = [];
   const quoteIds: (string | undefined)[] = [];
   for (const raw of text.split(/\n+/)) {

@@ -123,3 +123,16 @@ test("parseSpeakerOutput：extraSilentTokens 命中即 silent（纯包零中文�
   assert.equal(parseSpeakerOutput("[r:1]hi", new Set("1"), opts).action, "speak");
   assert.equal(parseSpeakerOutput("[legacy]", new Set(), { silentToken: "[x]", replyPrefix: "[r:" }).action, "speak");
 });
+
+test("parseSpeakerOutput：兼容全角冒号 [引用：id] 与行首 [m:id] 回声，防止原始标签泄漏进群", () => {
+  const opts = { silentToken: "[沉默]", replyPrefix: "[引用:" };
+  const allowed = new Set(["1631359767", "2012093963", "2009140511"]);
+  const out = parseSpeakerOutput(
+    "[引用：1631359767] 总结一句\n[m:2012093963] 防抖加个时间窗\n[m:999999] 伪造编号剥离",
+    allowed,
+    opts,
+  );
+  assert.equal(out.action, "speak");
+  assert.deepEqual(out.bubbles, ["总结一句", "防抖加个时间窗", "伪造编号剥离"]);
+  assert.deepEqual([...out.quoteIds], ["1631359767", "2012093963", undefined]);
+});
