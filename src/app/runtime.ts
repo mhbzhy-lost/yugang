@@ -8,8 +8,7 @@ import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLAN
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { groupBrainBridge, toContextMessage } from "./group-brain-bridge.ts";
-import { groupStreamHost } from "./group-stream-host.ts";
-import { isMasterUserOn, platformOfChatKey } from "../channel/address.ts";
+import { appendPipelineGroupInbound, groupStreamHost } from "./group-stream-host.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
@@ -19,13 +18,13 @@ import { resolveDownloadBackends, resolveQBittorrentConfig } from "../external/q
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
 import { createHttpBrowserClient, type BrowserClient } from "../browser/client.ts";
 import { createSnapshotModule } from "./snapshot-module.ts";
-import { baseChatKey, formatChatKey, isGroupChatKey, type PlatformId } from "../channel/address.ts";
+import { baseChatKey, formatChatKey, isGroupChatKey, isMasterUserOn, platformOfChatKey, type PlatformId } from "../channel/address.ts";
 import { engageSettingsOf, isChatDrawEnabled, toggleChatDrawInConfig } from "../fish-config.ts";
 import { createEngageNext, FREE_BROWSE_QUIET_MS } from "../channel/engage-next.ts";
 import { isReplayManualBeatsEnabled, replayNow, setReplayNowOverride } from "./replay-hooks.ts";
 import { startReplayControlServerFromEnv, type ReplayControlServer } from "./replay-control.ts";
 import { sumUsage } from "../records/usage.ts";
-import { OutboxDoc } from "../store.ts";
+import { ChatsDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { UsageDoc } from "@earendil-works/pi-durable";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
@@ -39,15 +38,13 @@ import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
 import { createSlangModule, tryOpenSlangStore } from "../slang/runtime.ts";
 import { createMemeSuggestEnricher, MemeSuggestCache } from "../media/meme-suggest.ts";
-import { createBootRuntime } from "./boot.ts";
+import { createBootRuntime, resolveDeepSeekSearchKey } from "./boot.ts";
 import { createLifecycle } from "./lifecycle.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
 import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, loadDeliveredDrawImageBlocks, type AsyncJobCoordinator } from "./async-jobs.ts";
-import { resolveDeepSeekSearchKey } from "./boot.ts";
 import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
-import { ChatsDoc, WatchDoc } from "../store.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
 import * as state from "./state.ts";
 
@@ -225,7 +222,6 @@ const roundEngine = createRoundEngine({
 state.setRecallScrubHook((chatKey, messageId) => {
   roundEngine.scrubRecalledMessage(chatKey, messageId);
   inbound.scrubPrivateBacklog(chatKey, messageId);
-  if (isGroupChatKey(chatKey)) groupStreamHost.appendRecall(chatKey, String(messageId), replayNow());
 });
 export const { submitRound, flushBurst } = roundEngine;
 export const lastRoundOutcomeOf = roundEngine.lastRoundOutcomeOf;
@@ -359,31 +355,12 @@ const inbound = createInboundPipeline({
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
   recordPeerMessage: (chatKey, line, msg) => {
-    groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, line.at ?? replayNow(), {}));
+    const at = line.at ?? replayNow();
+    groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, at, {}));
     const plat = platformOfChatKey(chatKey);
-    groupStreamHost.appendInbound(chatKey, {
-      ...(line.messageId !== undefined ? { id: line.messageId } : {}),
-      userId: line.userId,
-      nickname: line.nickname,
-      text: line.text,
-      at: line.at ?? replayNow(),
-      ...(line.senderRole ? { senderRole: line.senderRole } : {}),
-      ...(line.senderTitle ? { senderTitle: line.senderTitle } : {}),
-      ...(plat !== undefined && isMasterUserOn(state.masters, plat, line.userId) ? { master: true } : {}),
-      ...(state.watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) ? { watched: true } : {}),
-      ...(msg?.mentionsBot ? { mentionsBot: true } : {}),
-      ...(line.mentionTargets?.length ? { mentionTargets: line.mentionTargets } : {}),
-      ...(line.quoted ? { reply: { id: line.quoted.id, author: line.quoted.nickname, ...(line.quoted.fromSelf ? { isSelf: true } : {}), preview: line.quoted.text, ...(line.quoted.images?.length ? { images: line.quoted.images } : {}) } } : {}),
-      ...(msg?.images?.length ? { images: msg.images.map((img) => ({ ref: img.ref, ...(img.isGif ? { isGif: true } : {}) })) } : {}),
-      ...(msg?.videos?.length ? { videos: msg.videos.map((v) => ({ ref: v.ref, ...(v.name ? { name: v.name } : {}) })) } : {}),
-      ...(msg?.forward ? { forward: { ...(msg.forward.id ? { id: msg.forward.id } : {}), ...(msg.forward.total !== undefined ? { total: msg.forward.total } : {}) } } : {}),
-      ...(line.mediaOnly ? { mediaOnly: line.mediaOnly } : {}),
-    });
+    appendPipelineGroupInbound(groupStreamHost, chatKey, line, msg, { at, master: plat !== undefined && isMasterUserOn(state.masters, plat, line.userId), watched: state.watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) === true });
   },
-  scrubRecentMessage: (chatKey, userId, messageId, arrivalSeq) => {
-    state.scrubRecentMessage(chatKey, userId, messageId, arrivalSeq);
-    if (messageId !== undefined) groupStreamHost.removeByMsgId(chatKey, messageId);
-  },
+  scrubRecentMessage: (chatKey, userId, messageId, arrivalSeq) => { state.scrubRecentMessage(chatKey, userId, messageId, arrivalSeq); if (messageId !== undefined) groupStreamHost.removeByMsgId(chatKey, messageId); },
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,
   fishConfig: state.fishConfig,

@@ -356,30 +356,31 @@ test("flag 推进：answer 与 ambient 轮只推到本轮实际覆盖序号，�
   const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
 
   const flushStart = runtime.indexOf("async function flushBurst(");
+  const browseStart = runtime.indexOf("async function submitBrowseOpportunity(");
   const shardStart = runtime.indexOf("async function submitShardRound(");
-  assert.ok(flushStart > 0 && shardStart > flushStart, "未找到 flushBurst / submitShardRound");
-  const flushBody = runtime.slice(flushStart, shardStart);
+  assert.ok(flushStart > 0 && browseStart > flushStart && shardStart > browseStart, "未找到 flushBurst / submitBrowseOpportunity / submitShardRound");
+  const flushBody = runtime.slice(flushStart, browseStart);
   const shardBody = runtime.slice(shardStart);
 
-  // flushBurst（answer 轮）：只按本轮 burst + 注入背景推进水位；submitRound 之后不得再读 recent
-  const flushAfterSubmit = flushBody.slice(flushBody.indexOf("await submitRound("));
+  // flushBurst（answer 轮）：群聊与私聊分支在各自 await submitRound 之后均不得再读 recent
+  const flushLastSubmit = flushBody.slice(flushBody.lastIndexOf("await submitRound("));
   assert.ok(
-    flushAfterSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]))"),
+    flushLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]))"),
     "answer 轮必须按本轮实际覆盖的 burst + roundContext.seen 推进水位",
   );
   assert.ok(
-    !flushAfterSubmit.includes("recent.get("),
+    !flushLastSubmit.includes("recent.get("),
     "answer 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
   );
 
   // submitShardRound（ambient 轮）：只按本拍实际提交的 fresh 推进水位；submitRound 之后不得再读 recent
-  const shardAfterSubmit = shardBody.slice(shardBody.indexOf("await submitRound("));
+  const shardLastSubmit = shardBody.slice(shardBody.lastIndexOf("await submitRound("));
   assert.ok(
-    shardAfterSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq(fresh))"),
+    shardLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq(fresh))"),
     "ambient 轮必须只按本拍实际提交的 fresh 推进水位",
   );
   assert.ok(
-    !shardAfterSubmit.includes("recent.get("),
+    !shardLastSubmit.includes("recent.get("),
     "ambient 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
   );
 });

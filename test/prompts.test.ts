@@ -1453,8 +1453,8 @@ test("群聊大脑 / 零工具发声资产：AGENT_FILES 登记、prompts.groupB
     assert.ok(prompts[key].trim().length > 200, `PromptSet.${key} 不应为空`);
   }
   const brain = prompts.groupBrain;
-  for (const tag of ["[m:id]", "[回复了m:id]", "[这条消息@了你]", "[这条消息回复了你]", "[此消息的接收对象是", "[主人]", "[特别关注]", "[群主]", "[管理员]", "[头衔:", "[引用原文]", "[转发合集]"]) {
-    assert.ok(brain.includes(tag), `group-brain/system.md 应承接消息行标签 ${tag}`);
+  for (const tag of ["定时拍", "必答拍", "自由拍", "anchorSeq", "read_stream", "grep_stream", "mentionsBot", "mentionTargets", "reply", "media", "sameAsSent", "forward", "recalled", "job_done"]) {
+    assert.ok(brain.includes(tag), `group-brain/system.md 应承接三触发与纯日志 JSONL 协议字段 ${tag}`);
   }
   assert.match(brain, /submit_situation_brief/);
   assert.match(brain, /"handoff"/);

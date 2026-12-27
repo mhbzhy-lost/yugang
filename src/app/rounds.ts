@@ -1691,7 +1691,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     submitShardRound,
     isConversationBusy,
     roundView,
-    scrubRecalledMessage: recallScrubber.scrub,
+    scrubRecalledMessage: (chatKey, messageId) => {
+      recallScrubber.scrub(chatKey, messageId);
+      if (isGroupChatKey(chatKey)) groupStreamHost.appendRecall(chatKey, String(messageId), replayNow());
+    },
     resetGroupPresence: (chatKey) => {
       groupBrain.reset(chatKey);
     },

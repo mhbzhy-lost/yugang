@@ -302,3 +302,57 @@ export function createGroupStreamHost(): GroupStreamHost {
 }
 
 export const groupStreamHost = createGroupStreamHost();
+
+/** 管线入站群消息 → 无损写入宿主事件流（下沉自 runtime.ts 保持薄门面 LOC 棘轮）。 */
+export function appendPipelineGroupInbound(
+  host: GroupStreamHost,
+  chatKey: string,
+  line: {
+    readonly messageId?: number | string;
+    readonly userId: string | number;
+    readonly nickname: string;
+    readonly text: string;
+    readonly at?: number;
+    readonly senderRole?: "owner" | "admin" | "member";
+    readonly senderTitle?: string;
+    readonly mentionTargets?: readonly string[];
+    readonly quoted?: { readonly id: string; readonly nickname: string; readonly fromSelf?: boolean; readonly text: string; readonly images?: readonly string[] };
+    readonly mediaOnly?: "gif" | "image";
+  },
+  msg: {
+    readonly mentionsBot?: boolean;
+    readonly images?: readonly { readonly ref: string; readonly isGif?: boolean }[];
+    readonly videos?: readonly { readonly ref: string; readonly name?: string }[];
+    readonly forward?: { readonly id?: string; readonly total?: number };
+  } | undefined,
+  opts: { readonly at: number; readonly master?: boolean; readonly watched?: boolean },
+): void {
+  host.appendInbound(chatKey, {
+    ...(line.messageId !== undefined ? { id: line.messageId } : {}),
+    userId: line.userId,
+    nickname: line.nickname,
+    text: line.text,
+    at: line.at ?? opts.at,
+    ...(line.senderRole ? { senderRole: line.senderRole } : {}),
+    ...(line.senderTitle ? { senderTitle: line.senderTitle } : {}),
+    ...(opts.master ? { master: true } : {}),
+    ...(opts.watched ? { watched: true } : {}),
+    ...(msg?.mentionsBot ? { mentionsBot: true } : {}),
+    ...(line.mentionTargets?.length ? { mentionTargets: line.mentionTargets } : {}),
+    ...(line.quoted
+      ? {
+          reply: {
+            id: line.quoted.id,
+            author: line.quoted.nickname,
+            ...(line.quoted.fromSelf ? { isSelf: true } : {}),
+            preview: line.quoted.text,
+            ...(line.quoted.images?.length ? { images: line.quoted.images } : {}),
+          },
+        }
+      : {}),
+    ...(msg?.images?.length ? { images: msg.images.map((img) => ({ ref: img.ref, ...(img.isGif ? { isGif: true } : {}) })) } : {}),
+    ...(msg?.videos?.length ? { videos: msg.videos.map((v) => ({ ref: v.ref, ...(v.name ? { name: v.name } : {}) })) } : {}),
+    ...(msg?.forward ? { forward: { ...(msg.forward.id ? { id: msg.forward.id } : {}), ...(msg.forward.total !== undefined ? { total: msg.forward.total } : {}) } } : {}),
+    ...(line.mediaOnly ? { mediaOnly: line.mediaOnly } : {}),
+  });
+}
