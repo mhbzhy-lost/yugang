@@ -23,3 +23,24 @@ subagent_result_failed_frame: [子代理回执] 任务「{{brief}}」失败：{{
 subagent_draw_delivered_frame: [子代理回执] 自主画图「{{brief}}」已直接发送（缩略图附末尾）：{{summary}}
 subagent_result_files_hint: \n产出文件（已落盘，勿用 say_media 或 look 发送/读取）：\n{{files}}
 subagent_result_files_delivered_hint: \n产出文件（宿主已直接发送，勿重复发送）：\n{{files}}
+# Worker 专属回执帧（src/worker/、src/app/worker-wiring-*.ts）；缩进与拼接留在代码
+worker_draw_delivered: 已生成图片并准备交付。
+worker_image_search_empty: 没搜到匹配的图片结果。
+worker_image_search_untitled: （无标题）
+worker_image_search_site: [{{site}}]
+worker_image_search_score: (score={{score}})
+worker_image_search_source_page: 来源页：{{url}}
+worker_image_search_direct_url: 图片直链：{{url}}
+worker_image_search_origin_url: 原图地址：{{url}}
+worker_image_search_thumbnail: 缩略图：{{url}}
+worker_image_search_alt: 图注：{{alt}}
+worker_image_search_brief: 摘要：{{brief}}
+worker_browser_obs_summary: 摘要：{{summary}}
+worker_browser_obs_summary_empty: （无）
+worker_browser_obs_steps: 动作数：{{steps}}
+worker_browser_obs_verified_url: 核验网址：{{url}}
+worker_browser_obs_index_file: 沙盒索引：{{file}}
+worker_browser_obs_sandbox_files: 沙盒抓包文件（共 {{count}} 个）：{{files}}
+worker_browser_obs_hint: 提示：可用 read / grep 翻看抓包正文，用 look 查看截图（browser/ 目录截图不可直接 say_media 发送）。
+worker_browser_obs_warnings: 告警：{{warnings}}
+worker_browser_obs_error: 错误：{{error}}

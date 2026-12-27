@@ -212,9 +212,9 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
 });
 
-test("messages/ 领域目录：6 个文件全量加载、252 条 key 零丢失零重名，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
+test("messages/ 领域目录：6 个文件全量加载、272 条 key 零丢失零重名，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
   const centerKeys = Object.keys(loadPrompts(PROMPTS).messages);
-  assert.equal(centerKeys.length, 252, "中心文案 key 总数必须与拆分前一致");
+  assert.equal(centerKeys.length, 272, "中心文案 key 总数必须与拆分前一致");
   assert.equal(existsSync(join(PROMPTS, "messages.md")), false, "根级旧 prompt/messages.md 必须删除");
   assert.deepEqual(readdirSync(join(PROMPTS, "messages")).sort(), [...PROMPT_MESSAGE_FILES].sort(), "messages/ 只允许 6 个登记文件");
   const perFile = PROMPT_MESSAGE_FILES.map((file) => Object.keys(parseMessageTable(readFileSync(join(PROMPTS, "messages", file), "utf8"), file)));
@@ -298,7 +298,7 @@ test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，l
 
 test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读且不污染缓存；requireMessage 缺 key（含 {}）fail-fast", () => {
   assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。");
-  assert.equal(Object.keys(loadDefaultMessages()).length, 252);
+  assert.equal(Object.keys(loadDefaultMessages()).length, 272);
   const tmp = mkdtempSync(join(tmpdir(), "yg-default-"));
   try {
     mkdirSync(join(tmp, "messages"), { recursive: true });
@@ -1022,7 +1022,7 @@ test("人格开口分寸 engage.md：9 份去量化与裁判术语，融入群�
   }
 });
 
-test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312529f1）", () => {
+test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312729f1）", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-persona-symlink-"));
   const outside = mkdtempSync(join(tmpdir(), "yg-persona-symlink-outside-"));
   try {

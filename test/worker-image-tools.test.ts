@@ -16,6 +16,7 @@ import {
 } from "../src/worker/image-tools.ts";
 import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 
@@ -369,6 +370,7 @@ test("Worker image_search / fetch_image / look 端到端组合与权限隔离", 
         models: {} as never,
         visionModel: { provider: "p", modelId: "m" },
       } as unknown as ToolPackageDeps,
+      manifest: loadToolManifests(join(PROMPT_ROOT, "..", "src", "tools"), { memeTags: [] }).get("look")!,
       conversationId: "conv-1",
       chatKey,
       isMaster: false,

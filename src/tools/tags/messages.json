@@ -7,6 +7,8 @@
   "tags_character_meta": "LoRA: {{lora}} · 建议权重 {{weight}} · 底模 {{base}}",
   "tags_character_source": "来源：{{source}}",
   "tags_character_parts": "可注入部件：{{parts}}（默认只注人物，需要原皮衣服或鞋再传 clothes / shoes）",
+  "tags_parts_with_shoes": "人物 / 衣服 / 鞋",
+  "tags_parts_basic": "人物 / 衣服",
   "tags_character_hint": "把 {{key}} 这个角色皮肤 key 直接传给画图工具的 character（如 character: \"{{key}}\"；画师 draw 里角色卡库有的角色改传 characters），画面描述里照常写清人物；需要原皮衣服或鞋就传 clothes / shoes；触发词与服装词均由宿主机械注入，不用自己抄英文 tag",
   "tags_multi_head": "【角色皮肤】「{{keyword}}」共有 {{n}} 个皮肤条目：",
   "tags_multi_hint": "每个皮肤都是独立角色条目：把具体皮肤 key（如 {{key}}）直接传给画图工具的 character，需要穿该皮肤的原皮衣服或鞋再传 clothes / shoes",

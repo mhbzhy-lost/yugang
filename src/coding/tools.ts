@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { PromptSet } from "../prompt/index.ts";
+import { loadPromptText, type PromptSet } from "../prompt/index.ts";
 import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent.ts";
 import type { BrowserClient } from "../browser/client.ts";
 import { createBrowserSandboxSink } from "../browser/sandbox-sink.ts";
@@ -330,7 +330,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
         if (!shrunk.ok) return { text: shrunk.reason === "too_big" ? "media_big" : "look_type", isError: true };
         if (shrunk.buffer.byteLength > CODING_LOOK_MAX_BYTES) return { text: "media_big", isError: true };
         if (!options.visionModel) return { text: "look_novision", isError: true };
-        const basePrompt = options.prompts.messages["look_describe"] ?? "描述这张图";
+        const basePrompt = options.prompts.messages["look_describe"] ?? loadPromptText("frames/vision-describe.md");
         const described = await describeImage(
           {
             models: options.models as never,

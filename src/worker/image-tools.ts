@@ -32,7 +32,10 @@ import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { isLookDisabled, LOOK_INLINE_RAW_FALLBACK_MAX_BYTES, readLookImage } from "../tools/look/tool.ts";
-import type { ToolPackageDeps } from "../tools/types.ts";
+import type { ToolPackageDeps, ToolManifest } from "../tools/types.ts";
+import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
+import type { AgentToolSpec } from "../prompt/index.ts";
+import { workerToolSpec } from "./specs.ts";
 
 const IMAGE_SEARCH_DEFAULT_COUNT = 6;
 const IMAGE_SEARCH_MAX_COUNT = 10;
@@ -109,26 +112,27 @@ function parseRegionArg(raw: unknown): DeepSeekImageRegion | undefined {
   return region;
 }
 
-function formatImageSearchResults(items: readonly DeepSeekImageSearchItem[]): string {
-  if (items.length === 0) return "没搜到匹配的图片结果。";
+/** 图片搜索结果文案（prefixes / 标签）唯一来自 prompt/messages/subagents.md；缩进与拼接留在代码。 */
+function formatImageSearchResults(items: readonly DeepSeekImageSearchItem[], messages: Readonly<Record<string, string>> | undefined): string {
+  if (items.length === 0) return requireMessage(messages, "worker_image_search_empty");
   return items
     .map((item, idx) => {
-      const title = cleanSearchText(item.rawTitle, 80) || "（无标题）";
-      const site = item.siteName ? ` [${cleanSearchText(item.siteName, 32)}]` : "";
-      const score = item.rerankScore !== undefined ? ` (score=${item.rerankScore.toFixed(2)})` : "";
-      const lines = [`${idx + 1}. ${title}${site}${score}`, `   来源页：${item.url}`];
+      const title = cleanSearchText(item.rawTitle, 80) || requireMessage(messages, "worker_image_search_untitled");
+      const site = item.siteName ? ` ${renderPromptMessage(messages, "worker_image_search_site", { site: cleanSearchText(item.siteName, 32) })}` : "";
+      const score = item.rerankScore !== undefined ? ` ${renderPromptMessage(messages, "worker_image_search_score", { score: item.rerankScore.toFixed(2) })}` : "";
+      const lines = [`${idx + 1}. ${title}${site}${score}`, `   ${renderPromptMessage(messages, "worker_image_search_source_page", { url: item.url })}`];
       const directUrl = item.image.url ?? item.image.originUrl;
-      if (directUrl) lines.push(`   图片直链：${directUrl}`);
+      if (directUrl) lines.push(`   ${renderPromptMessage(messages, "worker_image_search_direct_url", { url: directUrl })}`);
       if (item.image.originUrl && item.image.originUrl !== directUrl) {
-        lines.push(`   原图地址：${item.image.originUrl}`);
+        lines.push(`   ${renderPromptMessage(messages, "worker_image_search_origin_url", { url: item.image.originUrl })}`);
       }
       if (item.image.thumbnailUrl && item.image.thumbnailUrl !== directUrl) {
-        lines.push(`   缩略图：${item.image.thumbnailUrl}`);
+        lines.push(`   ${renderPromptMessage(messages, "worker_image_search_thumbnail", { url: item.image.thumbnailUrl })}`);
       }
       const alt = cleanSearchText(item.image.imageAlt, 120);
-      if (alt) lines.push(`   图注：${alt}`);
+      if (alt) lines.push(`   ${renderPromptMessage(messages, "worker_image_search_alt", { alt })}`);
       const brief = cleanSearchText(item.rawSummary, 160) || cleanSearchText(item.rawSnippet, 160);
-      if (brief) lines.push(`   摘要：${brief}`);
+      if (brief) lines.push(`   ${renderPromptMessage(messages, "worker_image_search_brief", { brief })}`);
       return lines.join("\n");
     })
     .join("\n\n");
@@ -142,6 +146,8 @@ export interface WorkerImageSearchToolOptions {
   readonly isMaster?: boolean;
   readonly maxMediaBytes?: number;
   readonly messages?: Readonly<Record<string, string>>;
+  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
   /** 测试注入点；缺省调用 deepseekImageSearch。 */
   readonly searchImage?: (opts: DeepSeekImageSearchOptions) => Promise<DeepSeekImageSearchItem[]>;
 }
@@ -149,52 +155,14 @@ export interface WorkerImageSearchToolOptions {
 export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions): SubagentTool {
   const maxBytes = opts.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
   const searchFn = opts.searchImage ?? deepseekImageSearch;
-  const messages = (opts.messages ?? {}) as Record<string, string>;
+  const messages = opts.messages;
+  const lookMessages = (opts.messages ?? {}) as Record<string, string>;
+  const spec = workerToolSpec(opts.specs, "image_search");
 
   return {
-    name: "image_search",
-    description:
-      "DeepSeek 图片搜索：支持以文搜图（text_to_image）与以图搜图（image_to_image，可传本地 ref 或公网 imageUrl，可选 region 局部框选）。返回来源页与可直接传给 fetch_image 下载的图片直链。",
-    parameters: {
-      type: "object",
-      properties: {
-        mode: {
-          type: "string",
-          enum: ["text_to_image", "image_to_image"],
-          description: "搜索模式；省略时若传了 ref 或 imageUrl 则走 image_to_image，否则走 text_to_image",
-        },
-        query: {
-          type: "string",
-          description: "搜索关键词（text_to_image 必填；image_to_image 可选作辅助描述）",
-        },
-        ref: {
-          type: "string",
-          description: "以图搜图用的本地图片相对路径（如 inbound/xxx.jpg、gen/xxx.png、browser/xxx/step-01.png），与 imageUrl 二选一",
-        },
-        imageUrl: {
-          type: "string",
-          description: "以图搜图用的公网 http(s) 图片链接，与 ref 二选一",
-        },
-        region: {
-          type: "object",
-          description: "可选：局部搜图相对坐标 [0,1]（x_min, y_min, x_max, y_max）",
-          properties: {
-            x_min: { type: "number", minimum: 0, maximum: 1 },
-            y_min: { type: "number", minimum: 0, maximum: 1 },
-            x_max: { type: "number", minimum: 0, maximum: 1 },
-            y_max: { type: "number", minimum: 0, maximum: 1 },
-          },
-          additionalProperties: false,
-        },
-        count: {
-          type: "integer",
-          minimum: 1,
-          maximum: IMAGE_SEARCH_MAX_COUNT,
-          description: `返回条数（1–${IMAGE_SEARCH_MAX_COUNT}，缺省 ${IMAGE_SEARCH_DEFAULT_COUNT}）`,
-        },
-      },
-      additionalProperties: false,
-    },
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       const rawQuery = typeof args.query === "string" ? args.query.trim() : "";
       const rawRef = typeof args.ref === "string" ? args.ref.trim() : "";
@@ -227,7 +195,7 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
           });
           const verifiedUrls = [...new Set(items.map((i) => i.url).filter((u) => !isEhDomainUrl(u)))];
           return {
-            text: formatImageSearchResults(items),
+            text: formatImageSearchResults(items, messages),
             ...(verifiedUrls.length > 0 ? { verifiedUrls } : {}),
           };
         } catch (err) {
@@ -256,7 +224,7 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
           return { isError: true, text: `本地图片不可读（${target.reason}）：${rawRef}` };
         }
         try {
-          const { bytes } = readLookImage(target.root, target.full, rawRef, maxBytes, messages, false);
+          const { bytes } = readLookImage(target.root, target.full, rawRef, maxBytes, lookMessages, false);
           imageInput = {
             base64: bytes.toString("base64"),
             ...(region ? { region } : {}),
@@ -289,7 +257,7 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
         });
         const verifiedUrls = [...new Set(items.map((i) => i.url).filter((u) => !isEhDomainUrl(u)))];
         return {
-          text: formatImageSearchResults(items),
+          text: formatImageSearchResults(items, messages),
           ...(verifiedUrls.length > 0 ? { verifiedUrls } : {}),
         };
       } catch (err) {
@@ -307,6 +275,8 @@ export interface WorkerFetchImageToolOptions {
   readonly sandboxRoot?: string;
   readonly chatKey?: string;
   readonly maxBytes?: number;
+  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
   /** 测试注入点；缺省调用 fetchPublicImage。 */
   readonly fetchImage?: (opts: FetchPublicImageOptions) => Promise<FetchPublicImageResult>;
 }
@@ -314,25 +284,11 @@ export interface WorkerFetchImageToolOptions {
 export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): SubagentTool {
   const fetchFn = opts.fetchImage ?? fetchPublicImage;
 
+  const spec = workerToolSpec(opts.specs, "fetch_image");
   return {
-    name: "fetch_image",
-    description:
-      "经 SSRF 安全守卫下载单张公网图片（PNG/JPEG/GIF/WebP，≤15 MiB）保存到当前会话沙盒 gen/ 目录，返回可供 look 核验及主鱼 say_media 发送的相对路径。",
-    parameters: {
-      type: "object",
-      properties: {
-        url: {
-          type: "string",
-          description: "公网 http:// 或 https:// 图片直链（优先传 image_search 返回的「图片直链」）",
-        },
-        filename: {
-          type: "string",
-          description: "可选：简短英文/数字标签（仅作文件名后缀，自动落盘到 gen/ 目录）",
-        },
-      },
-      required: ["url"],
-      additionalProperties: false,
-    },
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       const url = typeof args.url === "string" ? args.url.trim() : "";
       if (!url) return { isError: true, text: "缺少要下载的图片 url。" };
@@ -372,6 +328,8 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
 
 export interface WorkerLookToolOptions {
   readonly deps: ToolPackageDeps;
+  /** look 工具包的 ToolManifest：description / parameters 唯一来源（src/tools/look/TOOL.md + schema.json）。 */
+  readonly manifest: ToolManifest;
   readonly conversationId: string;
   readonly chatKey?: string;
   readonly isMaster?: boolean;
@@ -389,24 +347,14 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
   const describeFn = opts.describe ?? describeImage;
   const disabledFn = opts.lookDisabled ?? isLookDisabled;
 
+  const { manifest } = opts;
   return {
-    name: "look",
-    description:
-      "只读查看当前会话沙盒或媒体目录里的图片（inbound/、gen/、browser/、memes/），返回画面文字描述。下载或裁图后务必先 look 核验画面内容，禁止盲猜。",
-    parameters: {
-      type: "object",
-      properties: {
-        ref: {
-          type: "string",
-          description: "图片相对路径（如 gen/web-xxx.jpg、inbound/xxx.png、browser/<runId>/step-01.png）",
-        },
-      },
-      required: ["ref"],
-      additionalProperties: false,
-    },
+    name: manifest.name,
+    description: manifest.description,
+    parameters: manifest.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       if (disabledFn()) {
-        return { isError: true, text: messages["look_cmd_off"] ?? "看图功能当前已关闭。" };
+        return { isError: true, text: requireMessage(messages, "look_cmd_off") };
       }
       const ref = typeof args.ref === "string" ? args.ref.trim() : "";
       if (!ref) return { isError: true, text: "缺少要查看的图片 ref。" };

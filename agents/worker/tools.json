@@ -2,16 +2,18 @@
   "tools": [
     {
       "name": "read_guide",
-      "description": "按需读取领域 SOP（meme / eh / download）或指定已授权工具的完整使用指南（TOOL.md 正文）。",
+      "description": "按需读取领域 SOP（meme / eh / download）或指定已授权工具的完整使用指南（TOOL.md 正文）。调用领域工具前先读取对应指南。",
       "parameters": {
         "type": "object",
         "properties": {
           "topic": {
             "type": "string",
-            "description": "指南主题：meme / eh / download 或已授权工具名"
+            "description": "指南主题：领域 SOP（meme / eh / download）或已授权工具名（如 remind / screenshot_messages / recall_messages / bash）"
           }
         },
-        "required": ["topic"],
+        "required": [
+          "topic"
+        ],
         "additionalProperties": false
       }
     },
@@ -30,7 +32,9 @@
             "description": "可选：起始公网 http:// 或 https:// 网址"
           }
         },
-        "required": ["task"],
+        "required": [
+          "task"
+        ],
         "additionalProperties": false
       }
     },
@@ -53,7 +57,9 @@
             "description": "可选：宽高比，如 3:4、16:9、1:1"
           }
         },
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "additionalProperties": false
       }
     },
@@ -68,7 +74,9 @@
             "description": "图片相对路径（inbound/... 或 eh/...）"
           }
         },
-        "required": ["image"],
+        "required": [
+          "image"
+        ],
         "additionalProperties": false
       }
     },
@@ -78,11 +86,22 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "mood": { "type": "string" },
-          "tags": { "type": "array", "items": { "type": "string" } },
-          "limit": { "type": "integer" }
+          "mood": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer"
+          }
         },
-        "required": ["mood"],
+        "required": [
+          "mood"
+        ],
         "additionalProperties": false
       }
     },
@@ -92,8 +111,12 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "query": { "type": "string" },
-          "limit": { "type": "integer" }
+          "query": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
         },
         "additionalProperties": false
       }
@@ -108,29 +131,18 @@
       }
     },
     {
-      "name": "meme_update",
-      "description": "修改表情库条目的描述与标签。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "file": { "type": "string" },
-          "caption": { "type": "string" },
-          "tags": { "type": "array", "items": { "type": "string" } },
-          "appendTags": { "type": "array", "items": { "type": "string" } }
-        },
-        "required": ["file"],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "meme_remove",
       "description": "删除表情库条目与文件（仅主人可用）。",
       "parameters": {
         "type": "object",
         "properties": {
-          "file": { "type": "string" }
+          "file": {
+            "type": "string"
+          }
         },
-        "required": ["file"],
+        "required": [
+          "file"
+        ],
         "additionalProperties": false
       }
     },
@@ -140,13 +152,31 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "action": { "type": "string", "enum": ["add", "status", "list", "remove"] },
-          "uri": { "type": "string" },
-          "gid": { "type": "string" },
-          "force": { "type": "boolean" },
-          "limit": { "type": "integer" }
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "status",
+              "list",
+              "remove"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          },
+          "gid": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer"
+          }
         },
-        "required": ["action"],
+        "required": [
+          "action"
+        ],
         "additionalProperties": false
       }
     },
@@ -156,10 +186,100 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "url": { "type": "string" },
-          "filename": { "type": "string" }
+          "url": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          }
         },
-        "required": ["url"],
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "image_search",
+      "description": "DeepSeek 图片搜索：支持以文搜图（text_to_image）与以图搜图（image_to_image，可传本地 ref 或公网 imageUrl，可选 region 局部框选）。返回来源页与可直接传给 fetch_image 下载的图片直链。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "text_to_image",
+              "image_to_image"
+            ],
+            "description": "搜索模式；省略时若传了 ref 或 imageUrl 则走 image_to_image，否则走 text_to_image"
+          },
+          "query": {
+            "type": "string",
+            "description": "搜索关键词（text_to_image 必填；image_to_image 可选作辅助描述）"
+          },
+          "ref": {
+            "type": "string",
+            "description": "以图搜图用的本地图片相对路径（如 inbound/xxx.jpg、gen/xxx.png、browser/xxx/step-01.png），与 imageUrl 二选一"
+          },
+          "imageUrl": {
+            "type": "string",
+            "description": "以图搜图用的公网 http(s) 图片链接，与 ref 二选一"
+          },
+          "region": {
+            "type": "object",
+            "description": "可选：局部搜图相对坐标 [0,1]（x_min, y_min, x_max, y_max）",
+            "properties": {
+              "x_min": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "y_min": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "x_max": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "y_max": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "返回条数（1–10，缺省 6）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "fetch_image",
+      "description": "经 SSRF 安全守卫下载单张公网图片（PNG/JPEG/GIF/WebP，≤15 MiB）保存到当前会话沙盒 gen/ 目录，返回可供 look 核验及主鱼 say_media 发送的相对路径。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "公网 http:// 或 https:// 图片直链（优先传 image_search 返回的「图片直链」）"
+          },
+          "filename": {
+            "type": "string",
+            "description": "可选：简短英文/数字标签（仅作文件名后缀，自动落盘到 gen/ 目录）"
+          }
+        },
+        "required": [
+          "url"
+        ],
         "additionalProperties": false
       }
     }

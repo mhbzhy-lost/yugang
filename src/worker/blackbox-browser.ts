@@ -3,7 +3,9 @@
  * 拦截 startUrl 与浏览途中任何 EH 域跳转，并对返回 verifiedUrls 二次过滤 !isEhDomainUrl。
  */
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import type { AgentToolSpec } from "../prompt/index.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import { workerToolSpec } from "./specs.ts";
 
 export interface BlackboxBrowserArgs {
   readonly task: string;
@@ -13,6 +15,8 @@ export interface BlackboxBrowserArgs {
 }
 
 export interface BlackboxBrowserOptions {
+  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
   readonly runBrowse: (args: BlackboxBrowserArgs) => Promise<SubagentToolResult>;
 }
 
@@ -29,18 +33,11 @@ function filterNonEhHttpUrls(urls: readonly string[] | undefined): string[] {
 }
 
 export function createBlackboxBrowserTool(opts: BlackboxBrowserOptions): SubagentTool {
+  const spec = workerToolSpec(opts.specs, "browser_browse");
   return {
-    name: "browser_browse",
-    description: "隔离浏览器深挖公网非 EH 网页，返回摘要与核验链接。",
-    parameters: {
-      type: "object",
-      properties: {
-        task: { type: "string", description: "本次网页检索或交互任务的目标与需要提取的信息" },
-        startUrl: { type: "string", description: "可选：起始公网 http:// 或 https:// 网址" },
-      },
-      required: ["task"],
-      additionalProperties: false,
-    },
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       const task = typeof args.task === "string" ? args.task.trim() : "";
       if (!task) return { isError: true, text: "browser_task_required" };

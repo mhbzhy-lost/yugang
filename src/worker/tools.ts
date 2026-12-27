@@ -1,6 +1,7 @@
 /**
  * 全能一次性 Worker 静态工具集装配：
- * - 工具描述只暴露 manifest.description（一句话摘要）+ schema.json，不拼厚 guide；
+ * - 工具 description / parameters 双源清零：Worker 专属工具取 agents/worker/tools.json，已有工具包者取 ToolManifest
+ *   （一句话摘要 + schema.json，不拼厚 guide）；代码里不手写 Schema；
  * - 领域工具（eh_browse / magnet_download / http_download / meme_* 写操作）加 read_guide 轻门禁；
  * - meme_add 强制校验 ref 属于冻结的 policy.allowedMediaRefs（非主人）；
  * - verifiedUrls 仅收 search / bili_search / x_search / browser_browse 显式核验的非 EH http(s) URL；
@@ -10,7 +11,9 @@
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ToolManifest } from "../tools/types.ts";
+import type { AgentToolSpec } from "../prompt/index.ts";
 import { createReadGuideTool } from "./guides.ts";
+import { loadWorkerToolSpecs, workerToolSpec } from "./specs.ts";
 import type { WorkerCapabilityPolicy } from "./types.ts";
 
 const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "image_search", "browser_browse"]);
@@ -42,6 +45,8 @@ export interface BuildWorkerToolsetInput {
   readonly agentsRoot?: string;
   readonly promptRoot?: string;
   readonly manifests?: readonly ToolManifest[];
+  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 agentsRoot ?? AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
   readonly mediaRoot: string;
   readonly memeTags: readonly string[];
   readonly messages: Record<string, string>;
@@ -81,6 +86,7 @@ function wrapTool(
   tool: SubagentTool,
   opts: {
     manifestByName: Map<string, ToolManifest>;
+    workerSpecs: readonly AgentToolSpec[];
     policy: WorkerCapabilityPolicy;
     loadedGuides: Set<string>;
     verifiedUrls: Set<string>;
@@ -88,7 +94,14 @@ function wrapTool(
     filePaths: Set<string>;
   },
 ): SubagentTool {
-  const shortDesc = opts.manifestByName.get(tool.name)?.description ?? tool.description;
+  // 双源清零：Worker 专属工具取 agents/worker/tools.json，其余有工具包者取 ToolManifest；都没有才沿用工具自带（外部子代理 bundle）。
+  const workerSpec = opts.workerSpecs.find((t) => t.name === tool.name);
+  const manifest = opts.manifestByName.get(tool.name);
+  const schema = workerSpec
+    ? { description: workerSpec.description, parameters: workerSpec.parameters }
+    : manifest
+      ? { description: manifest.description, parameters: manifest.parameters }
+      : { description: tool.description, parameters: tool.parameters };
   const requiredGuide = EH_GATED_TOOLS.has(tool.name)
     ? "eh"
     : DOWNLOAD_GATED_TOOLS.has(tool.name)
@@ -99,8 +112,8 @@ function wrapTool(
 
   return {
     name: tool.name,
-    description: shortDesc,
-    parameters: tool.parameters,
+    description: schema.description,
+    parameters: schema.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       if (requiredGuide && !opts.loadedGuides.has(requiredGuide)) {
         return {
@@ -131,52 +144,51 @@ function wrapTool(
 function createStubMemeTools(
   policy: WorkerCapabilityPolicy,
   memeDeps: NonNullable<BuildWorkerToolsetInput["memeDeps"]>,
+  specs: readonly AgentToolSpec[],
+  manifestByName: ReadonlyMap<string, ToolManifest>,
 ): SubagentTool[] {
   const out: SubagentTool[] = [];
+  // Worker 专属桩工具：Schema 唯一来自 agents/worker/tools.json；meme_add 有独立工具包，取 ToolManifest。
+  const stub = (name: string, execute: SubagentTool["execute"], spec: AgentToolSpec | ToolManifest): SubagentTool => ({
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
+    execute,
+  });
   if (policy.memeRead) {
-    out.push({
-      name: "meme_search",
-      description: "按一级情绪词与自由词在表情库里检索条目。",
-      parameters: { type: "object", properties: { mood: { type: "string" } }, required: ["mood"] },
-      execute: () => ({ text: JSON.stringify(memeDeps.store?.search?.() ?? []) }),
-    });
-    out.push({
-      name: "meme_list",
-      description: "列出表情库条目，可按关键词过滤。",
-      parameters: { type: "object", properties: { query: { type: "string" } } },
-      execute: () => ({ text: JSON.stringify(memeDeps.store?.list?.() ?? []) }),
-    });
+    out.push(stub("meme_search", () => ({ text: JSON.stringify(memeDeps.store?.search?.() ?? []) }), workerToolSpec(specs, "meme_search")));
+    out.push(stub("meme_list", () => ({ text: JSON.stringify(memeDeps.store?.list?.() ?? []) }), workerToolSpec(specs, "meme_list")));
   }
   if (policy.memeAdd) {
-    out.push({
-      name: "meme_add",
-      description: "把一张图收进表情库。",
-      parameters: {
-        type: "object",
-        properties: { ref: { type: "string" }, caption: { type: "string" }, tags: { type: "array" } },
-        required: ["ref", "caption", "tags"],
-      },
-      execute: async (args) => {
-        const res = await memeDeps.store?.add?.(args);
-        return { text: JSON.stringify(res ?? { status: "ok" }) };
-      },
-    });
+    out.push(
+      stub(
+        "meme_add",
+        async (args) => {
+          const res = await memeDeps.store?.add?.(args);
+          return { text: JSON.stringify(res ?? { status: "ok" }) };
+        },
+        requireToolManifest(manifestByName, "meme_add"),
+      ),
+    );
   }
   if (policy.memeMasterManage) {
-    out.push({
-      name: "meme_remove",
-      description: "删除表情库条目与文件（仅主人可用）。",
-      parameters: { type: "object", properties: { file: { type: "string" } }, required: ["file"] },
-      execute: (args) => ({ text: JSON.stringify(memeDeps.store?.remove?.(args) ?? { status: "ok" }) }),
-    });
-    out.push({
-      name: "meme_inbox_scan",
-      description: "扫描本地待收目录 meme-inbox/（仅主人可用）。",
-      parameters: { type: "object", properties: {} },
-      execute: () => ({ text: "[]" }),
-    });
+    out.push(
+      stub(
+        "meme_remove",
+        (args) => ({ text: JSON.stringify(memeDeps.store?.remove?.(args) ?? { status: "ok" }) }),
+        workerToolSpec(specs, "meme_remove"),
+      ),
+    );
+    out.push(stub("meme_inbox_scan", () => ({ text: "[]" }), workerToolSpec(specs, "meme_inbox_scan")));
   }
   return out;
+}
+
+/** 已有工具包者（look / meme_add / recall_messages / screenshot_messages / remind）严格取 ToolManifest，缺则抛错。 */
+export function requireToolManifest(manifestByName: ReadonlyMap<string, ToolManifest>, name: string): ToolManifest {
+  const manifest = manifestByName.get(name);
+  if (!manifest) throw new Error(`Worker 工具 ${name} 缺少 ToolManifest（src/tools/${name}/TOOL.md + schema.json）`);
+  return manifest;
 }
 
 export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolset {
@@ -191,6 +203,7 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
   const manifestByName = new Map<string, ToolManifest>(
     (input.manifests ?? []).map((m) => [m.name, m]),
   );
+  const workerSpecs = input.specs ?? loadWorkerToolSpecs(input.agentsRoot);
 
   const tools: SubagentTool[] = [];
   const seen = new Set<string>();
@@ -200,7 +213,7 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
     tools.push(
       tool.name === "read_guide"
         ? tool
-        : wrapTool(tool, { manifestByName, policy: input.policy, loadedGuides, verifiedUrls, mediaPaths, filePaths }),
+        : wrapTool(tool, { manifestByName, workerSpecs, policy: input.policy, loadedGuides, verifiedUrls, mediaPaths, filePaths }),
     );
   };
 
@@ -210,6 +223,7 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
       ...(input.agentsRoot ? { agentsRoot: input.agentsRoot } : {}),
       ...(input.promptRoot ? { promptRoot: input.promptRoot } : {}),
       ...(input.manifests ? { manifests: input.manifests } : {}),
+      specs: workerSpecs,
       loadedGuides,
     }),
   );
@@ -231,7 +245,7 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
     for (const t of input.downloadTools ?? []) add(t);
   }
 
-  const memeSource = input.memeTools ?? (input.memeDeps ? createStubMemeTools(input.policy, input.memeDeps) : []);
+  const memeSource = input.memeTools ?? (input.memeDeps ? createStubMemeTools(input.policy, input.memeDeps, workerSpecs, manifestByName) : []);
   for (const t of memeSource) {
     if (MEME_MASTER_ONLY_TOOLS.has(t.name) && !input.policy.memeMasterManage) continue;
     if (t.name === "meme_add" && !input.policy.memeAdd) continue;
@@ -259,3 +273,5 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
     recalledMessageIds,
   };
 }
+
+export { workerToolSpec } from "./specs.ts";

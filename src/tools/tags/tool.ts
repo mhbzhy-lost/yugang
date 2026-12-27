@@ -17,7 +17,7 @@
  * 说明文字与参数 Schema 唯一来自 TOOL.md / schema.json / messages.json（factory 只消费 manifest）。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import {
   findCharacters,
   findShoeSection,
@@ -126,7 +126,9 @@ function renderMultiSkins(
   ];
   if (first.source) lines.push(renderTemplate(messages["tags_character_source"] ?? "{{source}}", { source: first.source }));
   for (const entry of entries) {
-    const parts = findShoeSection(entry) ? "人物 / 衣服 / 鞋" : "人物 / 衣服";
+    const parts = findShoeSection(entry)
+      ? requireMessage(messages, "tags_parts_with_shoes")
+      : requireMessage(messages, "tags_parts_basic");
     lines.push(`- ${entry.key} · ${entry.name}（${parts}）`);
   }
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {

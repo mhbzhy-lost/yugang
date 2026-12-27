@@ -23,7 +23,7 @@ import {
   type FallbackErrorClassification,
   type ModelCircuitBreaker,
 } from "../model/fallback.ts";
-import type { PromptSet } from "../prompt/index.ts";
+import { loadPromptText, type PromptSet } from "../prompt/index.ts";
 import { sleepCancellable } from "./wan-video.ts";
 
 export interface DescribeDeps {
@@ -71,7 +71,7 @@ export async function describeImage(
 ): Promise<DescribeResult> {
   if (!deps.models || !deps.visionModel) return { ok: false, reason: "failed" };
   // 提示词按调用方分流：主鱼聊天 look 传 look_describe_chat（先标图片类型）；draw 子代理 look 与 video 抽帧不传，沿用 look_describe
-  const promptText = promptTextOverride ?? deps.prompts.messages["look_describe"] ?? "描述这张图";
+  const promptText = promptTextOverride ?? deps.prompts.messages["look_describe"] ?? loadPromptText("frames/vision-describe.md");
   const fallbacks = deps.visionFallbacks ?? (deps.visionFallbackModel ? [deps.visionFallbackModel] : []);
   const chain = buildCandidateChain(deps.visionModel, fallbacks);
   const selected = deps.circuit
