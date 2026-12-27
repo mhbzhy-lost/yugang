@@ -3,12 +3,13 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
+  "workspaces": ["packages/*"],
   "description": "鱼缸：基于 pi-durable 的 QQ 群「群员」，出口即能力",
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test \"test/*.test.ts\" \"packages/*/test/*.test.ts\"",
     "test:browser-e2e": "node --test-reporter=spec scripts/browser-e2e.ts",
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env src/index.ts",

@@ -17,7 +17,7 @@ export const slotFullGate: SlotRunner = {
     const started = performance.now();
     const childEnv: NodeJS.ProcessEnv = { ...ctx.env, YUGANG_REFEREE_INNER_TEST: "1" };
     delete childEnv.NODE_TEST_CONTEXT;
-    const testProc = await runProc(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.ts"], {
+    const testProc = await runProc(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.ts", "packages/*/test/*.test.ts"], {
       cwd: ctx.repoRoot,
       maxBuffer: 64 * 1024 * 1024,
       env: childEnv,

@@ -394,7 +394,7 @@ async function main(): Promise<number> {
   symlinkSync(join(REPO_ROOT, "package.json"), join(runtimeDir, "package.json"), "file");
   mkdirSync(join(runtimeDir, "config"), { recursive: true });
   // agents / assets 与 prompt 同步软链：YUGANG_ROOT=runtime 时缺省落 runtime/{agents,assets}
-  for (const name of ["src", "prompt", "agents", "assets", "node_modules"]) {
+  for (const name of ["src", "prompt", "agents", "assets", "node_modules", "packages"]) {
     symlinkSync(join(REPO_ROOT, name), join(runtimeDir, name), "dir");
   }
   const modelCfg = prepareSandboxModelConfig({

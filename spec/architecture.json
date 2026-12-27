@@ -45,7 +45,8 @@
   },
   "anti_cheat": {
     "test_globs": [
-      "test/*.test.ts"
+      "test/*.test.ts",
+      "packages/*/test/*.test.ts"
     ],
     "hard_skip_patterns": [
       "\\b(?:test|it|describe)\\.(?:skip|todo|only)\\s*\\(",
@@ -69,6 +70,7 @@
       "src/",
       "test/",
       "scripts/",
+      "packages/",
       "prompt/",
       "agents/",
       "docs/",
@@ -155,7 +157,9 @@
     "ratchet_include": [
       "src/**/*.ts",
       "test/**/*.ts",
-      "scripts/**/*.ts"
+      "scripts/**/*.ts",
+      "packages/*/src/**/*.ts",
+      "packages/*/test/**/*.ts"
     ],
     "full_strict_error_baseline": 1523
   },
