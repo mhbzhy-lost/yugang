@@ -10,7 +10,7 @@ export interface ReplayToolPolicy {
   readonly real: readonly string[];
 }
 
-export const REPLAY_DEFAULT_REAL_TOOLS: readonly string[] = ["say_words", "say_media", "say_meme", "react"];
+export const REPLAY_DEFAULT_REAL_TOOLS: readonly string[] = ["say_words", "say_media", "say_meme", "react", "submit_situation_brief"];
 
 function normalizeToolList(raw: unknown, field: "mock" | "real"): string[] {
   if (raw === undefined) return [];
