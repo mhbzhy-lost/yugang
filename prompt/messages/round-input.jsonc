@@ -148,8 +148,8 @@
   // speaker_* / brain_fallback_* 是宿主侧协议常量与回退文案。{{var}} 经 renderTemplate 严格替换（缺变量抛错）。
   "brain_speaker_context": {
     // 当前拍（原始群聊原话）的标题与简报各字段的标签
-    "brain_beat_label": "【眼前这一拍·群聊原话】\n",
-    "brain_brief_header": "【情境简报】\n",
+    "brain_beat_label": "眼前这一拍群聊原话：\n",
+    "brain_brief_header": "情境简报：\n",
     "brain_scene_label": "现场：",
     "brain_action_label": "判定：",
     "brain_handoff_action": "值得你看一眼，说不说由你定",
@@ -161,15 +161,15 @@
     "brain_reference_line": "- [{{kind}}] 消息 {{msgId}} → 指向 {{targets}}：{{note}}\n",
     "brain_focus_label": "重点消息：",
     // 社交场（@yugang/context 的 SocialSnapshot）：窗口、条数、活跃人数、我方占比、安静拍数、一对一状态
-    "brain_social_header": "【社交场】\n",
+    "brain_social_header": "社交场：\n",
     "brain_social_line": "近 {{windowMin}} 分钟 {{messageCount}} 条，{{activeSpeakers}} 人在说话，我方占 {{selfShare}}，已安静 {{quietBeats}} 拍；一对一：{{oneOnOne}}\n",
     "brain_one_on_one_active": "正在和某个人一来一回（已交替 {{alternations}} 次）",
     "brain_one_on_one_idle": "无",
     // 我方在刚才几拍里说过的话
-    "brain_self_header": "【我方刚才说过】\n",
+    "brain_self_header": "我方刚才说过：\n",
     "brain_self_line": "- {{text}}\n",
     // 近窗群聊历史
-    "brain_history_header": "【近窗群聊】\n",
+    "brain_history_header": "近窗群聊：\n",
     "brain_message_line": "[m:{{msgId}}] {{name}}（{{time}}）：{{text}}\n",
     "brain_msg_id_open": "[m:",
     "brain_msg_id_close": "]",
@@ -183,11 +183,11 @@
     "brain_self_feedback_prefix": "我方刚说过：",
     "speaker_must_reply_retry": "这一拍有人 @ 你，必须开口回应；刚才的回复没有发出任何内容，请重新直接写出要说的话，不要输出 [沉默]。",
     "speaker_rejection_retry": "你刚才拟的回复未通过发送校验，本次未发出。\n草稿：\n{{draft}}\n报错原因：\n{{errors}}\n请按报错原因修正后直接重新输出要发到群里的话（仍须符合群聊口语与格式要求，不要解释）。",
-    "speaker_pace_shorten": "【篇幅提示】本拍简短收住，十来字以内一句带过即可。",
-    "speaker_pace_single": "【篇幅提示】本拍只发 1 条气泡即可，不要拆成多条。",
-    "speaker_pace_tiny": "【篇幅提示】本拍只给一个 2–5 字的极短反应即可，别展开。",
-    "speaker_pace_short": "【篇幅提示】本拍顺嘴回一句 6–10 字短句即可。",
-    "speaker_pace_multi": "【篇幅提示】本拍可以拆成 2 条短气泡说，中间用空行隔开。",
+    "speaker_pace_shorten": "本拍简短收住，十来字以内一句带过即可。",
+    "speaker_pace_single": "本拍只发 1 条气泡即可，不要拆成多条。",
+    "speaker_pace_tiny": "本拍只给一个 2–5 字的极短反应即可，别展开。",
+    "speaker_pace_short": "本拍顺嘴回一句 6–10 字短句即可。",
+    "speaker_pace_multi": "本拍可以拆成 2 条短气泡说，中间用空行隔开。",
     "brain_identity_line": "当前群内机器人称呼：{{persona}}",
   },
   // 群聊三触发极短输入（src/app/rounds.ts 消费）：零正文的极短唤醒句，配合 read_stream / grep_stream 按需拉取纯日志 JSONL。

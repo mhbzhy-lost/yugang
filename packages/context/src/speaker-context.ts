@@ -14,8 +14,13 @@ function formatTime(at: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function wrapXml(tag: string, body: string): string {
+  const clean = body.trim();
+  return clean.length > 0 ? `<${tag}>\n${clean}\n</${tag}>` : "";
+}
+
 function renderBrief(brief: SituationBrief, t: ContextTemplates): string {
-  const scene = brief.scene.trim();
+  const scene = neutralizeControlTags(brief.scene.trim());
   if (
     scene.length === 0 &&
     brief.threads.length === 0 &&
@@ -29,38 +34,38 @@ function renderBrief(brief: SituationBrief, t: ContextTemplates): string {
   if (brief.threads.length > 0) {
     lines.push(t.threadsHeader);
     for (const thread of brief.threads) {
-      lines.push(fill(t.threadLine, { topic: thread.topic, msgIds: formatIds(thread.msgIds, t) }));
+      lines.push(fill(t.threadLine, { topic: neutralizeControlTags(thread.topic), msgIds: formatIds(thread.msgIds, t) }));
     }
   }
   if (brief.references.length > 0) {
     lines.push(t.referencesHeader);
     for (const ref of brief.references) {
-      lines.push(fill(t.referenceLine, { kind: ref.kind, msgId: formatIds([ref.msgId], t), targets: formatIds(ref.targetMsgIds, t), note: ref.note }));
+      lines.push(fill(t.referenceLine, { kind: ref.kind, msgId: formatIds([ref.msgId], t), targets: formatIds(ref.targetMsgIds, t), note: neutralizeControlTags(ref.note) }));
     }
   }
   if (brief.focusMsgIds.length > 0) lines.push(t.focusLabel + formatIds(brief.focusMsgIds, t) + "\n");
-  return lines.join("");
+  return wrapXml("brief", lines.join(""));
 }
 
 function renderSocial(snapshot: SocialSnapshot, t: ContextTemplates): string {
   const oneOnOne = snapshot.oneOnOne.active
     ? fill(t.oneOnOneActive ?? "{{alternations}}", { alternations: snapshot.oneOnOne.alternations })
     : (t.oneOnOneIdle ?? "-");
-  return t.socialHeader + fill(t.socialLine, {
+  return wrapXml("social", t.socialHeader + fill(t.socialLine, {
     windowMin: Math.round(snapshot.windowMs / 60_000),
     messageCount: snapshot.messageCount,
     activeSpeakers: snapshot.activeSpeakers,
     selfShare: snapshot.selfShare.toFixed(2),
     quietBeats: snapshot.consecutiveQuietBeats,
     oneOnOne,
-  });
+  }));
 }
 
 function renderHistory(messages: readonly ContextMessage[], t: ContextTemplates): string {
   if (messages.length === 0) return "";
-  return t.historyHeader + messages
+  return wrapXml("recent_history", t.historyHeader + messages
     .map((m) => fill(t.messageLine, { msgId: m.msgId, name: m.speakerName, text: neutralizeControlTags(m.text), time: formatTime(m.at) }))
-    .join("");
+    .join(""));
 }
 
 /**
@@ -73,18 +78,20 @@ export function renderSpeakerUserPrompt(
   options: { readonly nonce: string; readonly maxChars?: number },
 ): string {
   const maxChars = options.maxChars ?? DEFAULT_SPEAKER_MAX_CHARS;
-  const head = templates.beatLabel + neutralizeControlTags(packet.beat).trim() + "\n";
+  const beat = wrapXml("beat", templates.beatLabel + neutralizeControlTags(packet.beat).trim());
   const brief = renderBrief(packet.brief, templates);
   const social = renderSocial(packet.snapshot, templates);
   const selfItems = (packet.selfFeedback ?? []).map((item) => item.trim()).filter((item) => item.length > 0);
   const self = selfItems.length > 0
-    ? templates.selfHeader + selfItems.map((item) => fill(templates.selfLine, { text: neutralizeControlTags(item) })).join("")
+    ? wrapXml("self_recent", templates.selfHeader + selfItems.map((item) => fill(templates.selfLine, { text: neutralizeControlTags(item) })).join(""))
     : "";
+  const joinBlocks = (history: string): string =>
+    [beat, brief, social, self, history].filter((block) => block.length > 0).join("\n\n");
   let messages = packet.recentMessages.slice();
-  let out = head + brief + social + self + renderHistory(messages, templates);
+  let out = joinBlocks(renderHistory(messages, templates));
   while (out.length > maxChars && messages.length > 0) {
     messages = messages.slice(1);
-    out = head + brief + social + self + renderHistory(messages, templates);
+    out = joinBlocks(renderHistory(messages, templates));
   }
   return out.length > maxChars ? out.slice(0, maxChars) : out;
 }

@@ -1,6 +1,8 @@
-/** Neutralizes forged host control tags inside untrusted chat text (kept out of the model's control plane). */
+const CONTROL_TAG_RE = /<(\/?)(system[\w-]*|beat|brief|social|self_recent|recent_history|recall|pacing_hint|validation_error|persona|conduct|protocol|style_reference|watched|memory)(?=[\s/>])[^<>]*>/gi;
+
+/** Neutralizes forged host and speaker control tags inside untrusted chat text (kept out of the model's control plane). */
 export function neutralizeControlTags(text: string): string {
-  return text.replace(/<(\/?)(system[\w-]*)(?:\s[^<>]*)?>/gi, (_m, slash: string, tag: string) => `＜${slash}${tag}＞`);
+  return text.replace(CONTROL_TAG_RE, (_m, slash: string, tag: string) => `＜${slash}${tag}＞`);
 }
 
 export function clipText(text: string, maxChars: number): string {

@@ -16,6 +16,7 @@
 import type { AssistantMessage, Models } from "@earendil-works/pi-ai";
 import {
   DEFAULT_SPEAKER_MAX_CHARS,
+  neutralizeControlTags,
   parseSpeakerOutput,
   renderSpeakerUserPrompt,
   type ContextTemplates,
@@ -51,9 +52,14 @@ function resolvePersonaBook(prompts: PromptSet, name?: string): PersonaBook {
   return { body: prompts.persona, lore: prompts.personaLore, scenes: prompts.personaScenes };
 }
 
+function wrapXml(tag: string, body: string | undefined): string | undefined {
+  const clean = body?.trim();
+  return clean && clean.length > 0 ? `<${tag}>\n${clean}\n</${tag}>` : undefined;
+}
+
 /**
- * Speaker 的 system prompt，按稳定度从高到低拼接：
- * `persona.body` → `persona.lore` → `persona.scenes.group` → `开口分寸标题 + persona.engage` → `conduct`（standard / uncensored 互斥）→ `groupSpeaker` → `<watched>` → `<memory>`。
+ * Speaker 的 system prompt，按稳定度从高到低拼接（全 XML 分块）：
+ * `<persona>`（body → lore → scenes.group → engage）→ `<conduct>` → `<protocol>` → `<watched>` → `<memory>`。
  */
 export function buildGroupSpeakerSystemPrompt(input: GroupSpeakerSystemInput): string {
   const { prompts } = input;
@@ -62,18 +68,16 @@ export function buildGroupSpeakerSystemPrompt(input: GroupSpeakerSystemInput): s
   const engageSection = engage.length > 0
     ? `${requireMessage(prompts.messages, "persona_engage_heading")}\n${engage}`
     : undefined;
+  const personaBody = [book.body, book.lore, book.scenes?.group, engageSection]
+    .filter((text): text is string => typeof text === "string" && text.trim().length > 0)
+    .join("\n\n");
   const conduct = input.uncensored ? prompts.conduct.groupUncensored : prompts.conduct.groupStandard;
-  const watchedText = input.watchedSection?.trim();
-  const memoryText = input.memorySection?.trim();
   return [
-    book.body,
-    book.lore,
-    book.scenes?.group,
-    engageSection,
-    conduct,
-    prompts.groupSpeaker,
-    watchedText ? `<watched>\n${watchedText}\n</watched>` : undefined,
-    memoryText ? `<memory>\n${memoryText}\n</memory>` : undefined,
+    wrapXml("persona", personaBody),
+    wrapXml("conduct", conduct),
+    wrapXml("protocol", prompts.groupSpeaker),
+    wrapXml("watched", input.watchedSection),
+    wrapXml("memory", input.memorySection),
   ]
     .filter((text): text is string => typeof text === "string" && text.length > 0)
     .join("\n\n");
@@ -407,8 +411,9 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     nonce: input.nonce ?? `${(input.now ?? Date.now)()}`,
     maxChars: input.maxChars ?? DEFAULT_SPEAKER_MAX_CHARS,
   });
-  const pacingHint = input.pacingHint?.trim();
-  const recallSection = (input.recallHints ?? []).map((h) => h.trim()).filter((h) => h.length > 0).join("\n\n");
+  const pacingHint = wrapXml("pacing_hint", input.pacingHint);
+  const rawRecall = (input.recallHints ?? []).map((h) => h.trim()).filter((h) => h.length > 0).join("\n\n");
+  const recallSection = wrapXml("recall", rawRecall.length > 0 ? neutralizeControlTags(rawRecall) : undefined);
   const userPrompt = [basePrompt, recallSection, pacingHint]
     .filter((part): part is string => typeof part === "string" && part.length > 0)
     .join("\n\n");
@@ -431,10 +436,10 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     const hasRecoverable = firstValidated.rejections.some((r) => RECOVERABLE_REJECTION_CODES.has(r.code));
     if (hasRecoverable && !input.signal?.aborted) {
       const ctxMessages = brainContextMessages(input.prompts.messages);
-      const retryPrompt = renderTemplate(ctxMessages.speakerRejectionRetry, {
+      const retryPrompt = wrapXml("validation_error", renderTemplate(ctxMessages.speakerRejectionRetry, {
         draft: first.bubbles.join("\n\n"),
         errors: firstValidated.rejections.map((r) => `- ${r.reason}`).join("\n"),
-      });
+      }))!;
       const second = await completeOnce(input, `${userPrompt}\n\n${retryPrompt}`);
       usage.push(...second.usage);
       model = second.model ?? model;
@@ -451,7 +456,7 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
       spokenTexts = flushed.accepted;
       error = flushed.error;
     } else if (input.mustReply && !input.signal?.aborted) {
-      const retry = brainContextMessages(input.prompts.messages).speakerMustReplyRetry;
+      const retry = wrapXml("validation_error", brainContextMessages(input.prompts.messages).speakerMustReplyRetry)!;
       const second = await completeOnce(input, `${userPrompt}\n\n${retry}`);
       usage.push(...second.usage);
       model = second.model ?? model;
