@@ -715,6 +715,13 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     const internalKeys = [...internalManifests.values()].flatMap((m) => Object.keys(m.messages));
     assert.ok(internalKeys.length > 100, "内部包文案应原样保留在各自 messages.json（零破坏）");
     assert.deepEqual(internalKeys.filter((key) => defined.has(key)), [], "子代理内部包的 tool-messages 不得并入主鱼中心视图");
+    // Task 5：内部包 messages.json 同样零死 key——每个 key 都要在 src/ 里被引用（S2）
+    assert.deepEqual(
+      [...new Set(internalKeys)].filter((key) => !referenced.has(key)),
+      [],
+      "子代理内部包 messages.json 里有没人引用的文案 key",
+    );
+    assert.equal(new Set(internalKeys).size, internalKeys.length, "不同内部包的 messages.json 里有重复 key");
     // 内部包仍受完整性校验：每个都有 TOOL.md + schema.json + tool.ts（loader 每次启动都会核）
     for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
       assert.ok(manifests.has(name), `src/tools/${name}/TOOL.md 缺失（内部包不得删目录规避校验）`);
@@ -1382,6 +1389,13 @@ function referencedMessageKeys(source: string): string[] {
   // `t(` 是 Task 3 起各模块对 renderPromptMessage(messages, key, vars, promptRoot) 的本地别名（文案表随 messages / promptRoot 透传）
   keysOfCalls(source, "say(", keys);
   keysOfCalls(source, "t(", keys);
+  // Task 5：sandbox-shared 的 remoteCode → sbx_err_* 映射表以对象字面量值出现（`code: "sbx_err_x",`），按行识别
+  for (const match of source.matchAll(/^\s+[a-z0-9_]+: "(sbx_[a-z0-9_]+)",$/gm)) keys.add(match[1]!);
+  // Task 5：动态 key——sandbox-shared 的 `${op}_unavailable` / `${op}_failed`（op ∈ 五件套）与 remind 的 `error.key`
+  for (const match of source.matchAll(/`\$\{op\}_([a-z]+)`/g)) {
+    for (const op of ["read", "write", "edit", "bash", "grep"]) keys.add(`${op}_${match[1]}`);
+  }
+  for (const match of source.matchAll(/\bkey: "([a-z][a-z0-9_]+)",/g)) keys.add(match[1]!);
   return [...keys];
 }
 

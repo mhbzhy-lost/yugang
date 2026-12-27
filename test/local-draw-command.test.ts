@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { toolMessages } from "./support/tool-messages.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { runExclusive } from "../src/tools/draw/engine.ts";
 import { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
@@ -769,7 +770,7 @@ test("runLocalDrawCommand：出图成功把 genRef 写进会话历史，同会�
   const store = new LocalDrawSessionStore();
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-ldraw-look-"));
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
-  const prompts = loadPrompts(join(ROOT, "prompt"));
+  const prompts = { ...loadPrompts(join(ROOT, "prompt")), messages: toolMessages("look", "draw") };
   assert.ok(prompts.drawLlmLookToolSchema, "agents/local-draw/look-tool.json 必须已被 loadPrompts 可选加载");
 
   const bodies: Array<{ tools?: Array<{ function: { name: string } }>; messages: Array<{ role: string; content: unknown }> }> = [];

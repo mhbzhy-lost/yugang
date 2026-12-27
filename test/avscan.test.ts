@@ -52,9 +52,10 @@ import { AVSCAN_OUTPUT_MAX_BYTES, IMAGE_SPEC, shrinkForAvscanAsync } from "../sr
 import type { WorkerResponseMessage } from "../src/media/image-worker.ts";
 import { createScreenshotCooldown } from "../src/screenshot/cooldown.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const messages = loadPrompts(join(ROOT, "prompt")).messages;
+const messages = allToolMessages();
 
 const MASTER = "1";
 const GROUP = "qq:group:100";
@@ -863,12 +864,12 @@ test("路由器：读图围栏——文件不存在 / 符号链接越界 / 魔�
 
   // 不存在的文件：ref 形状合法才能走到读图，fence 回 missing
   const missing = await send("inbound/nope.jpg", "600");
-  assert.equal(missing, messages["cmd_avscan_image_invalid"].replace("{{reason}}", "inbound/nope.jpg"));
+  assert.equal(missing, messages["cmd_avscan_image_invalid"].replace("{{reason}}", "找不到这张图：inbound/nope.jpg"));
 
   // 伪装：扩展名 .jpg 但内容不是图片（魔数嗅探拒绝）
   writeFileSync(join(rig.mediaRoot, "inbound", "fake.jpg"), "definitely not an image");
   const fake = await send("inbound/fake.jpg", "601");
-  assert.equal(fake, messages["cmd_avscan_image_invalid"].replace("{{reason}}", "inbound/fake.jpg"));
+  assert.equal(fake, messages["cmd_avscan_image_invalid"].replace("{{reason}}", "不是图片：inbound/fake.jpg"));
 
   // 压图失败
   const ref = await writeInboundJpeg(rig.mediaRoot);

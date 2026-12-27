@@ -459,7 +459,7 @@ describe("concurrent runEnrichRound and say_meme candidate ID fast-path", () => 
       const sentPayloads: unknown[] = [];
 
       const tool = createSayMemeTool(manifest, {
-        prompts,
+        prompts: { ...prompts, messages: { ...prompts.messages, ...manifest.messages } },
         mediaRoot,
         limits: { ...DEFAULT_LIMITS, mediaRoot },
         memeCooldownMs: () => 8 * 60_000,

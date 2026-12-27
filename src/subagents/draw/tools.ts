@@ -493,7 +493,10 @@ async function describeFencedImage(input: {
   const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
   let metadata: string | undefined;
   if (isPng) {
-    metadata = formatPngMetadata(read.bytes, ref, emptyMetadataText, (messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid")));
+    metadata = formatPngMetadata(read.bytes, ref, emptyMetadataText, (messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid")), {
+      positive: requireMessage(messages, "look_prompt_positive"),
+      negative: requireMessage(messages, "look_prompt_negative"),
+    });
   }
   // gen/ 出图无条件附元数据（即使没有可读 prompt 也说明）；群友图只在真的带 ComfyUI prompt 时才附
   const metadataBlock = metadata !== undefined && (isGenRef || !metadata.startsWith(emptyMetadataText))
@@ -620,7 +623,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
       description: spec.description,
       guide: "",
       parameters: spec.parameters as ToolManifest["parameters"],
-      messages: {},
+      messages: deps.prompts.messages,
       path: "",
     };
     return createTagsTool(manifest, jobDeps);

@@ -33,9 +33,10 @@ import { makeReminderTask } from "../src/tools/remind/task.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 import { createQqScreenshotService, resetScreenshotInFlightForTest, type RenderQqScreenshot, type ScreenshotOneBot } from "../src/screenshot/index.ts";
 import { createScreenshotServiceFromEnv, type ScreenshotServiceHostDeps } from "../src/app/screenshot-wiring.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const messages = loadPrompts(join(ROOT, "prompt")).messages;
+const messages = allToolMessages();
 
 const GROUP = "qq:group:100";
 const MASTER = "1";
@@ -339,7 +340,7 @@ test("B. 主鱼在 QQ 群调用 screenshot_messages 拿到 ref，随后 say_medi
       renderQqScreenshot: rig.render,
       screenshotConfig: () => ({ enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" }),
       groupName: "鱼塘",
-      messages: prompts.messages,
+      messages,
     },
   );
   assert.equal(shotRes.isError, undefined, shotRes.text);

@@ -273,7 +273,7 @@ export function renderReminderDue(
       : renderPromptMessage(messages, "reminder_due_cross", vars)
     : target.length > 0
       ? renderPromptMessage(messages, "reminder_due_targeted", vars)
-      : renderTemplate(messages["reminder_due"] ?? "[定时任务到点] 发起人：{{by}}{{mentionHint}}\n事项：{{note}}", vars);
+      : renderTemplate(requireMessage(messages, "reminder_due"), vars);
   return raw.replaceAll("\\n", "\n");
 }
 

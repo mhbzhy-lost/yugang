@@ -47,7 +47,7 @@ import { biliOpusUrl, biliVideoBvidOfUrl, biliVideoUrl } from "../../external/vi
 import { rememberViewedVideoTitle } from "../../external/video-pool.ts";
 import { recordSeenLinks } from "../../egress/seen-links.ts";
 import { loadFishConfig } from "../../fish-config.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { describeImage, type DescribeDeps } from "../../media/describe.ts";
 import { extractVideoFrames, describeVideoFrames, pickVideoTimestamps, videoTime, type VideoFrames } from "../../media/video.ts";
 import {
@@ -144,15 +144,15 @@ export function videoErrorText(raw: string, error: unknown, messages: Record<str
     .trim()
     .slice(0, 120);
   if (/日预算已用尽/.test(reason)) {
-    return renderTemplate(messages["video_budget_exhausted"] ?? "今天看视频的额度用完了：{{reason}}", { reason });
+    return renderTemplate(requireMessage(messages, "video_budget_exhausted"), { reason });
   }
   if (/触发风控|熔断/.test(reason)) {
-    return renderTemplate(messages["video_risk_control"] ?? "B 站今天限流了：{{reason}}", { reason });
+    return renderTemplate(requireMessage(messages, "video_risk_control"), { reason });
   }
-  if (/^B站/.test(reason)) {
-    return renderTemplate(messages["video_unavailable"] ?? "这次没能打开视频：{{reason}}", { reason });
+  if (/^b23\.tv expand failed|^B站/.test(reason)) {
+    return renderTemplate(requireMessage(messages, "video_unavailable"), { reason });
   }
-  return renderTemplate(messages["video_failed"] ?? "视频没打开：{{url}}", { url: raw });
+  return renderTemplate(requireMessage(messages, "video_failed"), { url: raw });
 }
 
 /**
@@ -228,14 +228,14 @@ function renderVideoAudio(audio: VideoAudioOk, messages: ToolPackageDeps["prompt
   const transcript = clipVideoTranscript(audio.text, VIDEO_AUDIO_MAX_CHARS, audio.textTruncated === true);
   const scope = transcript.textTruncated
     ? (partial
-      ? renderTemplate(messages["video_audio_scope_partial_text_capped"] ?? "", { covered, duration })
-      : renderTemplate(messages["video_audio_scope_text_capped"] ?? "", { covered }))
+      ? renderTemplate(requireMessage(messages, "video_audio_scope_partial_text_capped"), { covered, duration })
+      : renderTemplate(requireMessage(messages, "video_audio_scope_text_capped"), { covered }))
     : (partial
-      ? renderTemplate(messages["video_audio_scope_partial"] ?? "", { covered, duration })
-      : renderTemplate(messages["video_audio_scope_full"] ?? "", { covered }));
+      ? renderTemplate(requireMessage(messages, "video_audio_scope_partial"), { covered, duration })
+      : renderTemplate(requireMessage(messages, "video_audio_scope_full"), { covered }));
   return {
     scope,
-    header: renderTemplate(messages["video_audio_header"] ?? "", { scope }),
+    header: renderTemplate(requireMessage(messages, "video_audio_header"), { scope }),
     text: transcript.text,
   };
 }
@@ -320,7 +320,7 @@ export function createVideoTool(
     const ok = res.ok;
     const status = res.status;
     await Promise.resolve(res.body?.cancel()).catch(() => undefined);
-    if (!ok) throw new Error(`B站短链展开失败：HTTP ${status}`);
+    if (!ok) throw new Error(`b23.tv expand failed: HTTP ${status}`);
     return target;
   }
 
@@ -375,23 +375,23 @@ export function createVideoTool(
       // 核实卡片不抽帧、不算看过，不占这份额度：否则本轮看满视频后连核实一张卡片都会被误拦。
       const maxViews = Math.max(1, loadFishConfig().config.video.browseMaxViewsPerRound);
       if (!isCardMode && round !== undefined && viewedResourceCount(round) >= maxViews) {
-        throw new Error(deps.prompts.messages["video_browse_limit"] ?? "video_browse_limit");
+        throw new Error(requireMessage(deps.prompts.messages, "video_browse_limit"));
       }
 
       if ((typeof args.url === "string") === (typeof args.ref === "string")) throw new Error(deps.prompts.messages["video_source_choice"]);
       const raw = (args.url ?? args.ref ?? "").trim();
       if (!raw || raw.length > 4096) {
-        throw new Error(deps.prompts.messages["video_invalid"] ?? "链接不对");
+        throw new Error(requireMessage(deps.prompts.messages, "video_invalid"));
       }
       // 核实模式的参数校验一律在任何 try 之外抛出（与 video_source_choice / video_invalid 同位）：
       // 这些是模型填错了参数，必须原话告知怎么改，不能落进下面的 catch 被 videoErrorText 吞成「视频没打开」。
       // 带了核实开关却不是 card 模式（含显式 mode: "watch"）：拒绝，不静默吞参数。
       if (!isCardMode && cardOptions) {
-        throw new Error(deps.prompts.messages["video_card_options_need_card"] ?? "video_card_options_need_card");
+        throw new Error(requireMessage(deps.prompts.messages, "video_card_options_need_card"));
       }
       // 群视频附件没有可核实的 B 站卡片
       if (isCardMode && args.ref !== undefined) {
-        throw new Error(deps.prompts.messages["video_card_bili_only"] ?? "video_card_bili_only");
+        throw new Error(requireMessage(deps.prompts.messages, "video_card_bili_only"));
       }
       if (args.ref !== undefined) {
         if (!deps.downloadVideo || round === undefined) throw new Error(qqErrors["video_ref_denied"] ?? "video_ref_denied");
@@ -413,7 +413,7 @@ export function createVideoTool(
         // 严格校验（审查修复 F-7c3aa87ad91c）：只认裸 BV 号（整串）或 bilibili.com/video/BV… 链接，
         // 不再无边界子串匹配——否则 /opus/、非 B 站链接、带 12 位 BV 字样的畸形串都会被误认成可核实的视频。
         const bvid = cardBvidOf(target);
-        if (!bvid) throw new Error(deps.prompts.messages["video_card_invalid"] ?? "video_card_invalid");
+        if (!bvid) throw new Error(requireMessage(deps.prompts.messages, "video_card_invalid"));
         const client = options.client ?? getBiliClient();
         try {
           // 不登记 viewed、不缓存标题、不计额度、不登记 seen-links（未真正观看的 BV 绝不进出站白名单）；
@@ -421,7 +421,7 @@ export function createVideoTool(
           const text = await buildBiliVideoReport(
             client,
             { bvid, withComments: args.withComments === true, withDanmaku: args.withDanmaku === true },
-            signal,
+            deps.prompts.messages, signal,
           );
           return { output: [{ type: "text", text }] };
         } catch (error) {
@@ -504,12 +504,12 @@ export function createVideoTool(
               }
             }
             const head = [
-              `${author}${published ? ` · ${published}` : ""} 的图文动态`,
+              renderTemplate(requireMessage(deps.prompts.messages, "video_opus_head"), { author: `${author}${published ? ` · ${published}` : ""}` }),
               sanitizeExternalText(body, { maxLen: 600 }),
             ].filter((s) => s.length > 0);
             // canonical 链接由宿主渲染（模型不写 URL）：模型分享这条动态时直接抄它
             head.push(
-              renderTemplate(deps.prompts.messages["video_canonical_url"] ?? "", { url: biliOpusUrl(opusId) }),
+              renderTemplate(requireMessage(deps.prompts.messages, "video_canonical_url"), { url: biliOpusUrl(opusId) }),
             );
 
             let picText = "";
@@ -526,7 +526,7 @@ export function createVideoTool(
                     if (bytes === null) return null;
                     // 被内容审核拒/描述失败的单张图直接跳过，不影响其它图
                     const described = await describeImage(vision, bytes.toString("base64"), res.headers.get("content-type")?.split(";")[0] ?? "image/jpeg", signal);
-                    return described.ok ? `[图${index + 1}] ${described.text.replace(/\s+/g, " ").slice(0, 200)}` : null;
+                    return described.ok ? renderTemplate(requireMessage(deps.prompts.messages, "video_opus_image"), { n: String(index + 1), desc: described.text.replace(/\s+/g, " ").slice(0, 200) }) : null;
                   } catch (error) {
                     if (isAbortOrCancelled(error, signal)) throw error;
                     return null;
@@ -535,7 +535,7 @@ export function createVideoTool(
               );
               const lines = described.filter((x): x is string => x !== null);
               if (lines.length > 0) {
-                picText = "\n" + (deps.prompts.messages["video_frames_header"] ?? "") + "\n" + lines.join("\n");
+                picText = "\n" + (requireMessage(deps.prompts.messages, "video_frames_header")) + "\n" + lines.join("\n");
               }
             }
 
@@ -568,15 +568,15 @@ export function createVideoTool(
 
         const head = [
           `《${sanitizeExternalText(d.title, { maxLen: 60 })}》`,
-          `UP主 ${sanitizeExternalText(d.owner.name, { maxLen: 60 }) || "?"} · ${Math.round(duration / 60)} 分钟 · 播放 ${d.stat.view.toLocaleString()}`,
+          renderTemplate(requireMessage(deps.prompts.messages, "video_watch_head"), { name: sanitizeExternalText(d.owner.name, { maxLen: 60 }) || "?", minutes: String(Math.round(duration / 60)), views: d.stat.view.toLocaleString() }),
           // canonical 链接由宿主渲染（模型不写 URL）：分享这条视频时直接抄它，
           // say_words 的出口白名单也会按它登记（2026-11-05：以前这里没链接，
           // 模型拼的 URL 一律被白名单拒，看过的视频发不出去）
-          renderTemplate(deps.prompts.messages["video_canonical_url"] ?? "", { url: biliVideoUrl(bv) }),
+          renderTemplate(requireMessage(deps.prompts.messages, "video_canonical_url"), { url: biliVideoUrl(bv) }),
         ];
         if (truncated) {
           head.push(
-            renderTemplate(deps.prompts.messages["video_truncated"] ?? "", { minutes: String(maxMinutes) }),
+            renderTemplate(requireMessage(deps.prompts.messages, "video_truncated"), { minutes: String(maxMinutes) }),
           );
         }
         const desc = sanitizeExternalText(d.desc, { maxLen: 200 });
@@ -591,7 +591,7 @@ export function createVideoTool(
           const picked = uniq.length >= 4 ? uniq.slice(0, 6) : hot.map((x) => x.text);
           danmakuText =
             "\n" +
-            (deps.prompts.messages["video_danmaku_header"] ?? "") +
+            (requireMessage(deps.prompts.messages, "video_danmaku_header")) +
             "\n" +
             picked.map((t) => `· ${sanitizeExternalText(t, { maxLen: 40 })}`).join("\n");
         }
@@ -616,7 +616,7 @@ export function createVideoTool(
           if (replies.length > 0) {
             comments =
               "\n" +
-              (deps.prompts.messages["video_comments_header"] ?? "") +
+              (requireMessage(deps.prompts.messages, "video_comments_header")) +
               "\n" +
               replies.map((c, i) => `${i + 1}. ${sanitizeExternalText(c.message, { maxLen: 100 })}`).join("\n");
           }

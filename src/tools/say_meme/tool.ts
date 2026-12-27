@@ -11,7 +11,7 @@ import { validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recentMemeFiles, recordMemeSent, recordSentImage } from "../../egress/ledger.ts";
 import { computeImageFingerprint } from "../../media/image-fingerprint.ts";
 import { pickMemeMatch } from "../../media/meme-search.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
@@ -58,7 +58,7 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       const ledger = ledgerOf(convId);
 
       // 前置校验：额度已满、参数非法或处于冷却期时尽早拒绝，避免白发远端 embedding
-      peekSayRound(convId, round, deps.prompts.messages["say_once"] ?? "already said this round");
+      peekSayRound(convId, round, requireMessage(deps.prompts.messages, "say_once"));
       const quoteArg = resolveQuoteArg(deps, trigger, args.quoteMsgId, args.quote);
       const mentions = [...new Set((args.mentions ?? []).map((qq) => qq.trim()))];
       await assertMentions(deps, api, trigger, mentions);
@@ -68,7 +68,7 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       const checkCooldown = (t: number) => {
         const cooldownMs = getCooldownMs();
         if (ledger.lastMemeAt !== undefined && t - ledger.lastMemeAt < cooldownMs) {
-          throw new Error(deps.prompts.messages["say_meme_cooldown"] ?? "say_meme_cooldown");
+          throw new Error(requireMessage(deps.prompts.messages, "say_meme_cooldown"));
         }
       };
       checkCooldown(now());
@@ -77,7 +77,7 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       const isSuggestToken = /^\s*\[?m\d+\]?\s*$/i.test(args.meme);
       const suggested = deps.resolveSuggestedMeme?.(convId, args.meme);
       if (isSuggestToken && !suggested) {
-        throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
+        throw new Error(requireMessage(deps.prompts.messages, "say_meme_nomatch"));
       }
       const matched = suggested
         ? { entry: suggested }
@@ -90,12 +90,12 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
             recentFiles: recentMemeFiles(convId),
             ...(signal ? { signal } : {}),
           });
-      if (!matched) throw new Error(deps.prompts.messages["say_meme_nomatch"] ?? "say_meme_nomatch");
+      if (!matched) throw new Error(requireMessage(deps.prompts.messages, "say_meme_nomatch"));
 
       const media = `memes/${matched.entry.file}`;
       // 挑出来的路径也过一遍 inbox 围栏：索引被污染（file 带 ../ 逃逸）时不给直达出口
       if (inMemeInbox(limits.mediaRoot, media)) {
-        throw new Error(deps.prompts.messages["say_media_inbox"] ?? "say_media_inbox");
+        throw new Error(requireMessage(deps.prompts.messages, "say_media_inbox"));
       }
 
       // 异步挑图返回后重取时间戳并复核冷却
@@ -108,7 +108,7 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       );
       if (rejection) throwSayRejection(deps.prompts.messages, rejection);
 
-      chargeSayRound(convId, round, deps.prompts.messages["say_once"] ?? "already said this round");
+      chargeSayRound(convId, round, requireMessage(deps.prompts.messages, "say_once"));
 
       // 同轮同目标引用去重：这里只读判定，首引名额等真正入队成功后再记（recordRoundQuoteSent）
       const { claimedTarget, ...quoteFields } = resolveDedupedRoundQuote(
@@ -151,7 +151,7 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       } catch {
         // 指纹记录 fail-open，绝不阻断发送回执
       }
-      const text = renderTemplate(deps.prompts.messages["say_meme_sent"] ?? "已发到群里（{{caption}}）", {
+      const text = renderTemplate(requireMessage(deps.prompts.messages, "say_meme_sent"), {
         caption: matched.entry.caption,
       });
       return { output: [{ type: "text", text }] };

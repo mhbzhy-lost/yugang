@@ -1,0 +1,18 @@
+{
+  "dispatch_list_empty": "当前会话没有在途后台任务。",
+  "dispatch_list_head": "当前会话在途任务（{{count}}）：",
+  "dispatch_job_line": "- {{jobId}} [{{status}}] {{brief}}",
+  "dispatch_cancel_job_required": "请提供要取消的 jobId。",
+  "dispatch_cancel_requested": "已请求取消任务 {{jobId}}。",
+  "dispatch_cancel_not_found": "未找到当前会话的可取消任务：{{jobId}}",
+  "dispatch_task_required": "缺少 task 说明",
+  "dispatch_denied_session": "当前会话未开启后台派单能力",
+  "dispatch_denied_fast_lane": "本地极速画图通道未接线",
+  "dispatch_denied_host": "后台 Worker 宿主未装配",
+  "dispatch_accepted": "已派发后台任务 {{jobId}}，完成后将自动回报。",
+  "dispatch_fast_done": "已生成配图并发送。",
+  "dispatch_fast_failed": "快速配图未完成：{{reason}}",
+  "dispatch_failed_summary": "后台任务执行异常：{{message}}",
+  "dispatch_result_busy": "当前会话已有后台任务在运行",
+  "dispatch_result_failed": "后台任务执行失败"
+}

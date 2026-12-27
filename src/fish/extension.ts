@@ -5,7 +5,7 @@
  * `harness.ts` 的 installExtensions 调这里的 makeFishExtension。
  */
 import { AgentDoc, defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { renderPromptMessage, requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
+import { requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import type { ModelRef } from "./types.ts";
 import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
@@ -119,9 +119,9 @@ export function makeFishExtension(
           !parts.isMasterPrivateOf(chatKey);
         // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
         const personaPatch = kind !== undefined && !isFriendPrivate ? book.scenes?.[kind] : undefined;
-        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入（messages 表单行，段头与正文间的换行写作字面 \n）
+        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入（段头取自 messages 表，换行由代码拼接）
         const engageSection = kind === "group" && book.engage
-          ? renderPromptMessage(parts.prompts.messages, "persona_engage_section", { engage: book.engage }).replaceAll("\\n", "\n")
+          ? `${requireMessage(parts.prompts.messages, "persona_engage_heading")}\n${book.engage}`
           : undefined;
         return [book.body, book.lore, personaPatch, engageSection]
           .filter((text): text is string => typeof text === "string" && text.length > 0)

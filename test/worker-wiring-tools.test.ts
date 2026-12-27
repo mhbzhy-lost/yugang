@@ -8,10 +8,11 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 import type { ExecuteWorkerTurnInput } from "../src/worker/types.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 
 /** 最小主鱼工具包依赖桩：只给真实内核工厂构造期要读的字段，零网络。 */
 function stubToolPackage(over: Partial<ToolPackageDeps> = {}): ToolPackageDeps {
-  const prompts = loadPrompts(PROMPT_ROOT);
+  const prompts = { ...loadPrompts(PROMPT_ROOT), messages: allToolMessages() };
   return {
     prompts,
     mediaRoot: "/tmp/m",

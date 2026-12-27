@@ -152,12 +152,12 @@ export async function execScreenshotKernel(
 ): Promise<SubagentToolResult> {
   const cfg = deps.screenshotConfig?.() ?? DEFAULT_SHOT_CONFIG;
   if (!cfg.enabled) {
-    return { isError: true, text: deps.messages["screenshot_messages_disabled"] ?? "screenshot_messages_disabled" };
+    return { isError: true, text: requireMessage(deps.messages, "screenshot_messages_disabled") };
   }
   const platform = platformOfChatKey(deps.chatKey);
   const address = parseChatAddress(deps.chatKey);
   if (platform !== "qq" || !isGroupChatKey(deps.chatKey) || !address) {
-    return { isError: true, text: deps.messages["screenshot_messages_group_only"] ?? "screenshot_messages_group_only" };
+    return { isError: true, text: requireMessage(deps.messages, "screenshot_messages_group_only") };
   }
 
   let anchorMessageId: string | undefined;
@@ -171,7 +171,7 @@ export async function execScreenshotKernel(
       return {
         isError: true,
         text: renderTemplate(
-          deps.messages["screenshot_messages_anchor_not_in_window"] ?? "anchor_not_in_window:{{id}}",
+          requireMessage(deps.messages, "screenshot_messages_anchor_not_in_window"),
           { id },
         ),
       };
@@ -187,7 +187,7 @@ export async function execScreenshotKernel(
     return {
       isError: true,
       text: renderTemplate(
-        deps.messages["screenshot_messages_cooldown"] ?? "cooldown:{{seconds}}",
+        requireMessage(deps.messages, "screenshot_messages_cooldown"),
         { seconds: String(remaining) },
       ),
     };
@@ -211,7 +211,7 @@ export async function execScreenshotKernel(
     );
     if (!isMaster) cooldown.mark(address.id);
     const done = renderTemplate(
-      deps.messages["screenshot_messages_done"] ?? "已截图 {{count}} 条：{{ref}}",
+      requireMessage(deps.messages, "screenshot_messages_done"),
       { count: String(result.messageCount), ref: result.mediaRef },
     );
     const text = result.truncated && deps.messages["screenshot_messages_truncated"]
@@ -220,7 +220,7 @@ export async function execScreenshotKernel(
     return { text, mediaPaths: [result.mediaRef] };
   } catch (err) {
     if (err instanceof ScreenshotInFlightError) {
-      return { isError: true, text: deps.messages["screenshot_messages_in_flight"] ?? "screenshot_messages_in_flight" };
+      return { isError: true, text: requireMessage(deps.messages, "screenshot_messages_in_flight") };
     }
     const code = err instanceof ScreenshotFetchError
       ? err.message
@@ -229,7 +229,7 @@ export async function execScreenshotKernel(
         : "screenshot_failed";
     return {
       isError: true,
-      text: renderTemplate(deps.messages["screenshot_messages_failed"] ?? "screenshot_failed:{{code}}", { code }),
+      text: renderTemplate(requireMessage(deps.messages, "screenshot_messages_failed"), { code }),
     };
   }
 }

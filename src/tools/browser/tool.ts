@@ -28,6 +28,7 @@ import { roundScopeKey, ScopeStateTable } from "../kernel-scope.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
 import { resolveSandboxClient } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
+import { requireMessage } from "../../prompt/index.ts";
 
 const MAX_TASK_CHARS = 2000;
 const DEFAULT_MAX_STEPS = 12;
@@ -172,13 +173,13 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
     parameters: manifestParameters<BrowserArgs>(manifest),
     execute: async (args, api, context) => {
       if (deps.browserEnabled?.() === false) {
-        throw new Error(messages["browser_disabled"] ?? "隔离浏览器功能当前已关闭");
+        throw new Error(requireMessage(messages, "browser_disabled"));
       }
 
       const extraSecrets = deps.browserServerToken?.trim() ? [deps.browserServerToken.trim()] : [];
       const client = resolveBrowserClient(deps, extraSecrets);
       if (!client) {
-        throw new Error(messages["browser_unavailable"] ?? "隔离浏览器服务当前不可用");
+        throw new Error(requireMessage(messages, "browser_unavailable"));
       }
 
       // 浏览器子代理模型按会话现解析（models.byGroup）：回调给了就盖过静态 browserModel，未覆盖的会话仍用静态值
@@ -189,50 +190,50 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         (ref) => Boolean(deps.models!.getModel(ref.provider, ref.modelId)),
       );
       if (!hasMountedCandidate) {
-        throw new Error(messages["browser_model_missing"] ?? "隔离浏览器子代理模型未配置或未挂载");
+        throw new Error(requireMessage(messages, "browser_model_missing"));
       }
 
       const task = typeof args.task === "string" ? args.task.trim() : "";
       if (task.length === 0 || task.length > MAX_TASK_CHARS) {
-        throw new Error(messages["browser_task_bad"] ?? "task 不能为空且不能超过 2000 字");
+        throw new Error(requireMessage(messages, "browser_task_bad"));
       }
 
       let startUrl: string | undefined;
       if (args.startUrl !== undefined) {
         if (typeof args.startUrl !== "string") {
-          throw new Error(messages["browser_url_bad"] ?? "startUrl 必须是合法的公网 http/https 网址");
+          throw new Error(requireMessage(messages, "browser_url_bad"));
         }
         const trimmedUrl = args.startUrl.trim();
         if (trimmedUrl.length > 0) {
           const check = validateBrowserUrl(trimmedUrl);
           if (!check.ok) {
-            throw new Error(messages["browser_url_bad"] ?? "startUrl 必须是合法的公网 http/https 网址");
+            throw new Error(requireMessage(messages, "browser_url_bad"));
           }
           startUrl = check.url;
         }
       }
 
       if (isBrowserBusy()) {
-        throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
+        throw new Error(requireMessage(messages, "browser_busy"));
       }
 
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       if (round === undefined || round === null) {
-        throw new Error(messages["browser_round_missing"] ?? "当前轮次不可用");
+        throw new Error(requireMessage(messages, "browser_round_missing"));
       }
 
       // 在任何后续 await 前同步校验全局锁与轮内占位，确保并发竞态下既互斥又不误扣额度
       if (isBrowserBusy()) {
-        throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
+        throw new Error(requireMessage(messages, "browser_busy"));
       }
 
-      const limitMessage = messages["browser_limit_reached"] ?? "这一轮浏览器调用次数已达上限";
+      const limitMessage = requireMessage(messages, "browser_limit_reached");
       const slot = acquireBrowserRoundSlot(deps, api.conversationId, roundScopeKey(round), limitMessage);
       const releaseBrowserLock = tryAcquireBrowserLock();
       if (!releaseBrowserLock) {
         slot.settle(false);
-        throw new Error(messages["browser_busy"] ?? "当前已有其他浏览器任务正在运行");
+        throw new Error(requireMessage(messages, "browser_busy"));
       }
 
       // 轮末清场：无论成功 / 中止 / 抛错，都先 client.close(runId) 再释放单飞锁（跨 runId 强清场）

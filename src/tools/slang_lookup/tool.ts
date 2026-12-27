@@ -12,7 +12,7 @@
  *    （异常隔离），供装配层 `feedback.ts` 无感收集后续 `search` 反哺。
  */
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { isSlangLookupGap } from "../../slang/feedback.ts";
 import type { SlangQueryInput } from "../../slang/types.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -84,17 +84,17 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
   const messages = deps.prompts.messages;
 
   if (deps.slangEnabled?.() === false) {
-    throw new Error(messages["slang_disabled"] ?? "热梗百科当前已关闭");
+    throw new Error(requireMessage(messages, "slang_disabled"));
   }
   if (!deps.slangLookup) {
-    throw new Error(messages["slang_unavailable"] ?? "热梗百科暂时不可用（本地库未就绪）");
+    throw new Error(requireMessage(messages, "slang_unavailable"));
   }
 
   const entities = cleanTerms(args.entities, MAX_ENTITIES);
   const clues = cleanTerms(args.clues, MAX_CLUES);
   const query = typeof args.query === "string" ? args.query.trim().slice(0, MAX_QUERY_LEN) : "";
   if (entities.length === 0 && clues.length === 0 && query.length === 0) {
-    throw new Error(messages["slang_empty_query"] ?? "至少填写 entities、clues 或 query 中的一项");
+    throw new Error(requireMessage(messages, "slang_empty_query"));
   }
   const limit =
     typeof args.limit === "number" && Number.isFinite(args.limit)
@@ -111,7 +111,7 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
         pending: false,
       }));
   if (entry && entry.inFlight + entry.succeeded >= maxPerScope) {
-    throw new Error(messages["slang_limit"] ?? "这一轮已经查过 3 次热梗了，先用已知结果或改用 search 核实");
+    throw new Error(requireMessage(messages, "slang_limit"));
   }
   if (entry) {
     entry.inFlight += 1;
@@ -155,19 +155,19 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
       }
     }
 
-    const degradedNote = result.degraded ? (messages["slang_degraded_note"] ?? "，向量已降级为词面检索") : "";
+    const degradedNote = result.degraded ? (requireMessage(messages, "slang_degraded_note")) : "";
     const bridgeStatus =
       clues.length === 0
-        ? (messages["slang_bridge_not_needed"] ?? "无需桥接")
+        ? (requireMessage(messages, "slang_bridge_not_needed"))
         : result.bridgeMatched
-          ? (messages["slang_bridge_matched"] ?? "已桥接")
-          : (messages["slang_bridge_unmatched"] ?? "未桥接");
-    const emptyField = messages["slang_empty_field"] ?? "无";
+          ? (requireMessage(messages, "slang_bridge_matched"))
+          : (requireMessage(messages, "slang_bridge_unmatched"));
+    const emptyField = requireMessage(messages, "slang_empty_field");
     const lines: string[] = [];
 
     if (result.hits.length > 0) {
       lines.push(
-        renderTemplate(messages["slang_hit_header"] ?? "热梗百科命中（置信度：{{matchLevel}}，桥接：{{bridgeStatus}}{{degradedNote}}）：", {
+        renderTemplate(requireMessage(messages, "slang_hit_header"), {
           matchLevel: result.matchLevel,
           bridgeStatus,
           degradedNote,
@@ -194,7 +194,7 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
       }
     } else {
       lines.push(
-        renderTemplate(messages["slang_miss_header"] ?? "热梗百科未直接闭环（置信度：{{matchLevel}}{{degradedNote}}）。", {
+        renderTemplate(requireMessage(messages, "slang_miss_header"), {
           matchLevel: result.matchLevel,
           degradedNote,
         }),
@@ -203,14 +203,14 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
 
     if (result.relatedEntries && result.relatedEntries.length > 0) {
       lines.push(
-        renderTemplate(messages["slang_related_line"] ?? "关联词条（可按需继续查询）：{{entries}}", {
+        renderTemplate(requireMessage(messages, "slang_related_line"), {
           entries: result.relatedEntries.join("、"),
         }),
       );
     }
 
     if (result.suggestedSearchQueries.length > 0) {
-      lines.push(messages["slang_suggest_header"] ?? "建议改用 search 核实，参考搜词：");
+      lines.push(requireMessage(messages, "slang_suggest_header"));
       for (const q of result.suggestedSearchQueries) {
         lines.push(`- ${q}`);
       }
@@ -233,7 +233,7 @@ export function createSlangLookupTool(manifest: ToolManifest, deps: ToolPackageD
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       const round = live?.run?.inputs?.[0];
       if (round === undefined || round === null) {
-        throw new Error(deps.prompts.messages["slang_round_missing"] ?? "当前轮次不可用，无法查询热梗百科");
+        throw new Error(requireMessage(deps.prompts.messages, "slang_round_missing"));
       }
       // 主鱼：round 派生 scopeKey（对象按身份编号，与原 Object.is(state.round, round) 语义一致）；缺口回调带原始 conversationId
       return execSlangLookupKernel({

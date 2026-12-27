@@ -398,7 +398,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
             description: specOf.get("slang_lookup")?.description ?? "slang_lookup",
             guide: "",
             parameters: (specOf.get("slang_lookup")?.parameters ?? { type: "object" }) as ToolManifest["parameters"],
-            messages: {},
+            messages: deps.prompts.messages,
             path: "",
           },
           slangDeps,

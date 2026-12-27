@@ -11,6 +11,7 @@ import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactSecretsTwice } from "../lib/redact.ts";
+import { loadDefaultMessages } from "../prompt/index.ts";
 import { sniffImageMagic } from "../media/image-ops.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
 import { loadToolManifests, toolFullDescription } from "../tools/manifest.ts";
@@ -57,7 +58,8 @@ export function baseSandboxSpecs(): BaseSandboxSpecs {
   const root = fileURLToPath(new URL("../tools/", import.meta.url));
   const manifests = loadToolManifests(root, { memeTags: [] });
   const specs = new Map<BaseSandboxToolName, { description: string; parameters: Record<string, unknown> }>();
-  const messages: Record<string, string> = {};
+  // 宿主侧：五件套回执头 / 截断 / 按 code 映射的错误文案在中心表 sbx_*，须与五件套包文案合并
+  const messages: Record<string, string> = { ...loadDefaultMessages() };
   for (const name of BASE_SANDBOX_TOOL_NAMES) {
     const manifest: ToolManifest | undefined = manifests.get(name);
     if (!manifest) throw new Error(`五件套工具包缺失：src/tools/${name}/`);

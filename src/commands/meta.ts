@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { formatPngMetadata, readLookImage, splitOutboundText } from "../tools/look/tool.ts";
+import { renderTemplate, requireMessage } from "../prompt/index.ts";
 
 export { IMAGE_REF_PATTERN };
 
@@ -46,7 +47,7 @@ export function extractMetaReplyItems(input: {
     }
   }
   if (refs.length === 0) {
-    return [messages["cmd_meta_usage"] ?? "请引用一张 PNG 图片发 /meta"];
+    return [requireMessage(messages, "cmd_meta_usage")];
   }
   const targetRef = refs[0]!;
   const root = resolve(mediaRoot);
@@ -56,17 +57,18 @@ export function extractMetaReplyItems(input: {
       ? resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: targetRef })
       : ({ ok: true, root, full: resolve(root, targetRef), real: resolve(root, targetRef), fromLegacy: true } as const);
     if (!resolved.ok) {
-      throw new Error(messages["look_missing"] ?? targetRef);
+      throw new Error(renderTemplate(requireMessage(messages, "look_missing"), { ref: targetRef }));
     }
     const { bytes } = readLookImage(resolved.root, resolved.full, targetRef, META_MAX_BYTES, messages, true);
     const extracted = formatPngMetadata(
       bytes,
       targetRef,
-      messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt",
-      messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
+      requireMessage(messages, "look_metadata_empty"),
+      requireMessage(messages, "look_metadata_invalid"),
+      { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") },
     );
-    return splitOutboundText(extracted);
+    return splitOutboundText(extracted, requireMessage(messages, "look_outbound_truncated"));
   } catch (err) {
-    return [err instanceof Error ? err.message : (messages["look_metadata_invalid"] ?? "无法解析 PNG")];
+    return [err instanceof Error ? err.message : requireMessage(messages, "look_metadata_invalid")];
   }
 }

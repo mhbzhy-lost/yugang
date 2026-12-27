@@ -10,6 +10,7 @@ import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { describeImage } from "../src/media/describe.ts";
 import { createLookTool } from "../src/tools/look/tool.ts";
+const LABELS = { positive: "正向 Prompt：", negative: "负向 Prompt：" };
 import { extractNegativePrompt, extractPositivePrompt, formatPngMetadata } from "../src/tools/look/tool.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -94,21 +95,21 @@ test("formatPngMetadata：输出正向与负向 Prompt，无 prompt 或仅 workf
       text: "1girl, solo, silver hair\nNegative prompt: lowres, bad hands\nSteps: 28, Model: secret.safetensors",
     },
   ]);
-  const textOk = formatPngMetadata(pngOk, "inbound/a.png", "EMPTY", "INVALID");
+  const textOk = formatPngMetadata(pngOk, "inbound/a.png", "EMPTY", "INVALID", LABELS);
   assert.equal(textOk, "正向 Prompt：\n1girl, solo, silver hair\n\n负向 Prompt：\nlowres, bad hands");
   assert.doesNotMatch(textOk, /Steps:|secret\.safetensors/);
 
   const pngPosOnly = makePngWithText([
     { keyword: "parameters", text: "1girl, solo, blue dress\nSteps: 20" },
   ]);
-  assert.equal(formatPngMetadata(pngPosOnly, "inbound/p.png", "EMPTY", "INVALID"), "正向 Prompt：\n1girl, solo, blue dress");
+  assert.equal(formatPngMetadata(pngPosOnly, "inbound/p.png", "EMPTY", "INVALID", LABELS), "正向 Prompt：\n1girl, solo, blue dress");
 
   const pngWorkflowOnly = makePngWithText([{ keyword: "workflow", text: '{"nodes":[]}' }]);
-  const textEmpty = formatPngMetadata(pngWorkflowOnly, "inbound/b.png", "EMPTY", "INVALID");
+  const textEmpty = formatPngMetadata(pngWorkflowOnly, "inbound/b.png", "EMPTY", "INVALID", LABELS);
   assert.match(textEmpty, /^EMPTY/);
 
   const notPng = Buffer.from("not a png");
-  const textInvalid = formatPngMetadata(notPng, "inbound/c.jpg", "EMPTY", "INVALID");
+  const textInvalid = formatPngMetadata(notPng, "inbound/c.jpg", "EMPTY", "INVALID", LABELS);
   assert.match(textInvalid, /^INVALID/);
 });
 
@@ -146,7 +147,7 @@ test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再
   assert.ok(rawJson.length > 3000);
 
   const png = makePngWithText([{ keyword: "prompt", text: rawJson }]);
-  const out = formatPngMetadata(png, "inbound/big.png", "EMPTY", "INVALID");
+  const out = formatPngMetadata(png, "inbound/big.png", "EMPTY", "INVALID", LABELS);
   assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt\n\n负向 Prompt：\nworst quality, negative");
 });
 

@@ -12,10 +12,10 @@ import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../src/worker/kernels.ts";
 import { execLocalDrawKernel, isDrawScopeUncertain } from "../src/tools/draw/tool.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
-import { readFileSync } from "node:fs";
+import { allToolMessages } from "./support/tool-messages.ts";
 
-// remind 内核吃的是 remind 工具包自己的 tool-messages（非主鱼中心视图）。
-const REMIND_MESSAGES = JSON.parse(readFileSync(new URL("../src/tools/remind/messages.json", import.meta.url), "utf8")) as Record<string, string>;
+// remind / screenshot 内核吃各自工具包的 tool-messages：用与生产子代理视图等价的全量表。
+const REMIND_MESSAGES = allToolMessages();
 
 function makeTempMedia(): string {
   const dir = mkdtempSync(join(tmpdir(), "yg-worker-tools-"));
@@ -56,7 +56,7 @@ test("buildWorkerToolset strips unauthorized tools and enforces meme_add allowed
       manifests,
       mediaRoot,
       memeTags: ["开心", "疑惑"],
-      messages: {},
+      messages: allToolMessages(),
       memeDeps: {
         store: {
           dir: join(mediaRoot, "memes"),
@@ -149,7 +149,7 @@ test("blackbox generate_image pins single drawScopeId per turn and hard-blocks r
         deps: {
           mediaRoot,
           comfyUrl: "http://127.0.0.1:8188",
-          prompts: { messages: {} } as never,
+          prompts: { messages: allToolMessages() } as never,
           drawExec: async (_url: string, _graph: unknown, opts?: { onSubmitted?: () => void }) => {
             postCount += 1;
             opts?.onSubmitted?.();
@@ -246,7 +246,7 @@ test("blackbox browser_browse blocks EH domains and verifiedUrls rejects EH/down
       manifests: [],
       mediaRoot,
       memeTags: ["开心"],
-      messages: {},
+      messages: allToolMessages(),
       researchTools: [
         {
           name: "search",

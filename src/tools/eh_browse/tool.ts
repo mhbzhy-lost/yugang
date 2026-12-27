@@ -47,7 +47,7 @@ import {
   type EhSite,
   type EhToplistPeriod,
 } from "./parser.ts";
-import { buildStoreZip, estimateStoreZipSize, generateZipPassword, type StoreZipEntry } from "./zip.ts";
+import { buildStoreZip, estimateStoreZipSize, generateZipPassword, type StoreZipEntry } from "./zip.ts"; import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 
 interface EhBrowseArgs {
   action: "search" | "popular" | "toplist" | "gallery" | "page" | "pack";
@@ -127,11 +127,11 @@ function assertHtmlStatusOk(status: number, scene: string): void {
 
 function writeEhImage(mediaRoot: string, imageUrl: string, bytes: Buffer, messages: Record<string, string>): string {
   if (isEhPlaceholderImage(imageUrl, bytes)) {
-    throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流或占位图");
+    throw new Error(requireMessage(messages, "eh_browse_509"));
   }
   const ext = detectImageExtFromBytes(bytes);
   if (!ext) {
-    throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+    throw new Error(requireMessage(messages, "eh_browse_image_bad"));
   }
   const fileName = `${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
   writeFileInRootNoFollow(mediaRoot, `eh/${fileName}`, bytes);
@@ -227,16 +227,16 @@ function mapFetchError(err: unknown, messages: Record<string, string>): Error {
       return toAbortError(err);
     }
     if (BLOCKED_CODES.has(err.code)) {
-      return new Error(messages["eh_browse_blocked"] ?? "目标网址被安全守卫拦截，已拒绝访问");
+      return new Error(requireMessage(messages, "eh_browse_blocked"));
     }
     if (NETWORK_CODES.has(err.code)) {
-      return new Error(messages["eh_browse_network"] ?? "访问 e-hentai / exhentai 超时或网络错误");
+      return new Error(requireMessage(messages, "eh_browse_network"));
     }
     if (err.code === "response_too_large") {
-      return new Error(messages["eh_browse_too_large"] ?? "上游响应超过大小上限");
+      return new Error(requireMessage(messages, "eh_browse_too_large"));
     }
     if (IMAGE_BAD_CODES.has(err.code)) {
-      return new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+      return new Error(requireMessage(messages, "eh_browse_image_bad"));
     }
   }
   return err instanceof Error ? err : new Error(String(err));
@@ -265,7 +265,7 @@ async function fetchImage(
   try {
     const res = await ehFetch({ url, mode: "image", timeoutMs: IMAGE_FETCH_TIMEOUT_MS, signal });
     if (res.status < 200 || res.status >= 300 || !res.bytes || res.bytes.byteLength === 0) {
-      throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+      throw new Error(requireMessage(messages, "eh_browse_image_bad"));
     }
     return { bytes: res.bytes, finalUrl: res.finalUrl || url };
   } catch (err) {
@@ -357,7 +357,7 @@ export async function execEhBrowseKernel(
   const ehFetch = ehFetchOption ?? resolveEhFetch(deps);
   const round = scope.round;
   if (deps.browserEnabled?.() === false) {
-    throw new Error(messages["eh_browse_disabled"] ?? "隔离浏览器总开关已关闭");
+    throw new Error(requireMessage(messages, "eh_browse_disabled"));
   }
 
   if (args.action === "search") {
@@ -442,7 +442,7 @@ export async function execEhBrowseKernel(
   if (args.action === "gallery") {
     const ref = typeof args.url === "string" ? parseEhGalleryUrl(args.url) : null;
     if (!ref) {
-      throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊链接");
+      throw new Error(requireMessage(messages, "eh_browse_url_bad"));
     }
     const { html, status } = await fetchHtml(ehFetch, ref.canonicalUrl, signal, messages);
     const gal = parseEhGalleryHtml(html, ref.canonicalUrl);
@@ -497,7 +497,7 @@ export async function execEhBrowseKernel(
     const readerRef = parseEhReaderUrl(rawUrl);
     const galleryRef = readerRef ? null : parseEhGalleryUrl(rawUrl);
     if (!readerRef && !galleryRef) {
-      throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊或阅读页链接");
+      throw new Error(requireMessage(messages, "eh_browse_url_bad"));
     }
 
     const verifiedUrls: string[] = [];
@@ -530,10 +530,10 @@ export async function execEhBrowseKernel(
     }
     assertHtmlStatusOk(rStatus, "打开阅读页");
     if (reader.is509) {
-      throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流图");
+      throw new Error(requireMessage(messages, "eh_browse_509"));
     }
     if (!reader.imageUrl) {
-      throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
+      throw new Error(requireMessage(messages, "eh_browse_image_bad"));
     }
 
     const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
@@ -604,7 +604,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const readerRef = parseEhReaderUrl(rawUrl);
   const galleryRef = readerRef ? null : parseEhGalleryUrl(rawUrl);
   if (!readerRef && !galleryRef) {
-    throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊或阅读页链接");
+    throw new Error(requireMessage(messages, "eh_browse_url_bad"));
   }
   const gid = (readerRef ?? galleryRef)!.gid;
   const clampPage = (value: number): number => Math.max(1, Math.min(2000, Math.floor(value)));
@@ -673,10 +673,10 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
       }
       assertHtmlStatusOk(status, "打开阅读页");
       if (reader.is509) {
-        throw new Error(messages["eh_browse_509"] ?? "站点返回 509 看图配额限流图，暂时无法拉取原图");
+        throw new Error(requireMessage(messages, "eh_browse_509"));
       }
       if (!reader.imageUrl) {
-        throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
+        throw new Error(requireMessage(messages, "eh_browse_image_bad"));
       }
       const actualPage = reader.page ?? parseEhReaderUrl(currentReaderUrl)?.page ?? cursorPage;
       cursorPage = actualPage;
@@ -691,11 +691,11 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
 
       const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
       if (isEhPlaceholderImage(reader.imageUrl, img.bytes)) {
-        throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流或占位图");
+        throw new Error(requireMessage(messages, "eh_browse_509"));
       }
       const ext = detectImageExtFromBytes(img.bytes);
       if (!ext) {
-        throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+        throw new Error(requireMessage(messages, "eh_browse_image_bad"));
       }
       const entryName = `${String(actualPage).padStart(4, "0")}.${ext}`;
 
@@ -759,7 +759,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const firstPage = packedPages[0];
   const lastPage = packedPages[packedPages.length - 1];
   if (firstPage === undefined || lastPage === undefined) {
-    throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+    throw new Error(requireMessage(messages, "eh_browse_image_bad"));
   }
   const safeFilename = sanitizePackFilename(args.filename, gid, firstPage, lastPage);
   const password = generateZipPassword();

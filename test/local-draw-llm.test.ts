@@ -11,6 +11,7 @@ import { Q35_POSITIVE_TEMPLATE } from "../src/tools/draw/backends/anima3.8b-q35/
 import { listCharacters } from "../src/tools/characters.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
+import { toolMessages } from "./support/tool-messages.ts";
 import {
   LocalDrawLlmError,
   LocalDrawSessionStore,
@@ -25,7 +26,7 @@ import {
 } from "../src/tools/draw/local-llm.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const PROMPTS = loadPrompts(join(ROOT, "prompt"));
+const PROMPTS = { ...loadPrompts(join(ROOT, "prompt")), messages: toolMessages("look", "tags") };
 
 function okToolResponse(args: unknown, asObject = false): Response {
   return new Response(
@@ -478,7 +479,7 @@ test("buildAnimaCatalog / planLocalDraw：同角色全部皮肤按需召回；cl
   const sec = (entry: typeof yuuka, title: string) => entry.sections.find((s) => s.title === title)!;
   const trim = (s: string) => s.replace(/,\s*$/, "");
   // 并入 draw 工具专属文案
-  const messages = { ...PROMPTS.messages };
+  const messages = { ...loadPrompts(join(ROOT, "prompt")).messages };
   mergeToolMessages(loadToolManifests(join(ROOT, "src", "tools"), { memeTags: PROMPTS.memeTags }), messages);
   const prompts = { ...PROMPTS, messages };
   const plan = (chatKey: string, reply: unknown) =>
@@ -1590,7 +1591,7 @@ test("lookLocalDrawImage：围栏——白名单内但文件缺失 / 超限 / �
       ["inbound/missing.png", /inbound\/missing\.png/],
       ["inbound/big.png", /图片太大了/],
       ["inbound/fake.png", /inbound\/fake\.png/],
-      ["inbound", /^inbound$/],
+      ["inbound", /^找不到这张图：inbound$/],
     ];
     for (const [ref, expected] of cases) {
       await assert.rejects(

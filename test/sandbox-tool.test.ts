@@ -21,7 +21,7 @@ import { LiveDoc, MemoryStorage, type ToolRegistration } from "@earendil-works/p
 import { openFish } from "../src/harness.ts";
 import { AUTH_PATH, BROWSER_MEDIA_ROOT, DATA_HOME, MEDIA_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { clearAllSeenLinks, seenLinksOf } from "../src/egress/seen-links.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { loadDefaultMessages, loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { createBashTool } from "../src/tools/bash/tool.ts";
@@ -284,7 +284,7 @@ test("execSandboxOpKernel：按 scopeDir 调用；缺失 scopeDir 时 fail-close
       return { path: req.path, bytes: req.content.length };
     },
   });
-  const messages = { write_path: "path 不能为空", write_content: "content 必须是字符串", write_unavailable: "隔离工作区当前不可用" };
+  const messages = { ...loadDefaultMessages(), write_unavailable: "隔离工作区当前不可用" };
   await execSandboxOpKernel("write", { scopeDir: "qq_group_2002", client: stub, messages, args: { path: "s.py", content: "x" } });
   assert.deepEqual(seen, ["qq_group_2002"]);
   await assert.rejects(
@@ -331,7 +331,8 @@ test("bash 不暴露 files：exec 请求只含 scopeDir / command / timeoutMs；
   assert.equal(busy.text, prompts.messages["bash_busy"]);
   mode = "fail";
   const fail = await callKernel(bash, { command: "ls" }, api);
-  assert.match(fail.text, new RegExp(`^${prompts.messages["bash_failed"]}（boom）$`));
+  // HTTP 5xx 无稳定 code：按状态映射 sbx_err_http，并附客户端 message
+  assert.equal(fail.text, `${prompts.messages["bash_failed"]}（${renderTemplate(prompts.messages["sbx_err_http"], { status: "500" })}：boom）`);
   // 缺省超时 10s；上限 20s 钳制由 sidecar 裁定
   mode = "ok";
   await callKernel(bash, { command: "ls" }, api);

@@ -17,7 +17,7 @@
 import { join, resolve } from "node:path";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { extractGifFramesAsync } from "../../media/gif-frames.ts";
@@ -236,7 +236,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
           data = shrunk.buffer.toString("base64");
           mimeType = shrunk.mimeType;
         } else if (shrunk.reason === "too_large") {
-          return lookFailed(ref, messages["media_big"] ?? "图太大");
+          return lookFailed(ref, requireMessage(messages, "media_big"));
         } else {
           data = read.bytes.toString("base64");
           mimeType = read.mime;
@@ -261,11 +261,11 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
         mimeType,
         ctx.signal,
       );
-      if (isDescribeFiltered(described)) return lookFailed(ref, messages["look_filtered"] ?? "被内容审核拦下");
-      if (!described.ok) return lookFailed(ref, messages["look_unstable"] ?? "看不了");
+      if (isDescribeFiltered(described)) return lookFailed(ref, requireMessage(messages, "look_filtered"));
+      if (!described.ok) return lookFailed(ref, requireMessage(messages, "look_unstable"));
       // 图注是外部不可信文本（OCR 出的链接 / 零宽 / bidi 都可能夹带）：进子代理会话前过基础清洗，链接不登记
       const text = sanitizeExternalText(described.text, { maxLen: MEME_INGEST_LOOK_TEXT_MAX });
-      if (!text) return lookFailed(ref, messages["look_unstable"] ?? "看不了");
+      if (!text) return lookFailed(ref, requireMessage(messages, "look_unstable"));
       return { text: `${ref}：${text}` };
     }),
 

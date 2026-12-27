@@ -8,7 +8,7 @@
  * 数据不合法直接抛错（坏数据等于启动失败），与词表类数据同款处理，不做静默降级。
  * 模型可见文字只来自 TOOL.md / messages.json，这里不产出任何文案。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync } from "node:fs"; import { requireMessage } from "../prompt/index.ts";
 
 export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "zzz" | "genshin" | "azurpromilia" | "style";
 
@@ -370,14 +370,14 @@ export function outfitSections(entry: CharacterEntry): readonly CharacterSection
 /** 默认服装段：优先标题为「默认服装」的段，否则首个服装段；角色没有任何服装段时为 undefined。 */
 export function defaultClothesSection(entry: CharacterEntry): CharacterSection | undefined {
   const outfits = outfitSections(entry);
-  return outfits.find((section) => normalizeSectionKey(section.title) === "默认服装") ?? outfits[0];
+  return outfits.find((section) => normalizeSectionKey(section.title) === normalizeSectionKey(requireMessage(undefined, "char_default_clothes_title"))) ?? outfits[0];
 }
 
 /** 独立鞋段查找：优先「鞋 / 默认服装」，否则首个鞋段；无独立鞋段返回 undefined。 */
 export function findShoeSection(entry: CharacterEntry): CharacterSection | undefined {
   const shoes = entry.sections.filter(isFootwearSection);
   if (shoes.length === 0) return undefined;
-  return shoes.find((section) => normalizeSectionKey(section.title) === normalizeSectionKey("鞋 / 默认服装")) ?? shoes[0];
+  return shoes.find((section) => normalizeSectionKey(section.title) === normalizeSectionKey(requireMessage(undefined, "char_shoes_default_title"))) ?? shoes[0];
 }
 
 /** 在给定段列表里命中一段：先精确比标题（去装饰符号）与 alias，再按 token 覆盖率匹配；歧义时不猜。 */

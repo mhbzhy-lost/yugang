@@ -31,5 +31,6 @@
   "research_eh_stopped": "后台任务已停机，EH 任务没派出去",
   "research_eh_timeout": "EH 管家跑超时了",
   "research_eh_no_output": "EH 管家没有产出任何结果",
-  "research_eh_accepted": "已交给 EH 管家后台去找，找到会把结果送来"
+  "research_eh_accepted": "已交给 EH 管家后台去找，找到会把结果送来",
+  "search_no_result": "没搜到相关结果"
 }

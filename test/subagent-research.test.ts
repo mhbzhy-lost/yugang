@@ -38,6 +38,7 @@ import type { SubagentToolContext, SubagentToolResult } from "../src/subagents/t
 import { EH_MEDIA_FOOTER, runEhSubagent } from "../src/subagents/eh/index.ts";
 import { EH_SUBAGENT_TOOL_NAMES } from "../src/subagents/eh/tools.ts";
 import type { EhJobSettledEvent } from "../src/subagents/eh/dispatch-tool.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 import {
   RESEARCH_SUBAGENT_TOOL_NAMES,
   createResearchSubagentTools,
@@ -101,7 +102,7 @@ const EH_RECEIPTS: Readonly<Record<string, string>> = {
   research_eh_no_output: "EH 管家没有产出任何结果",
   research_eh_accepted: "已交给 EH 管家后台去找，找到会把结果送来",
 };
-const ALL_MESSAGES: Readonly<Record<string, string>> = { ...prompts.messages, ...RECEIPTS, ...EH_RECEIPTS };
+const ALL_MESSAGES: Readonly<Record<string, string>> = { ...allToolMessages(), ...RECEIPTS, ...EH_RECEIPTS };
 
 /** Spec §2.2 精确参数 Schema（防跨波次漂移）；2026-12-16 增 mode（eh 分流）。 */
 const DISPATCH_SCHEMA = {

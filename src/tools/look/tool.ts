@@ -22,7 +22,7 @@ import { inflateSync } from "node:zlib";
 import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep, extname, relative } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
@@ -118,7 +118,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const metadata = args.mode === "metadata";
       const convId = String(api.conversationId);
       if (!metadata && lookDisabled) {
-        return { output: [{ type: "text", text: deps.prompts.messages["look_cmd_off"] ?? "看图已关" }] };
+        return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "look_cmd_off") }] };
       }
       const ref = args.ref.trim().replace(/^\[|\]$/g, "").replace(/^sandbox:/, "");
       const chatKey = deps.chatKeyOf?.(convId) ?? deps.sessionScopeOf?.(convId)?.chatKey;
@@ -128,7 +128,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       let inInbox = false;
       if (inInboxLexical) {
         inInbox = full === inboxDir || full.startsWith(inboxDir + sep);
-        if (!inInbox) throw new Error(renderTemplate(deps.prompts.messages["look_outside"] ?? "{{ref}}", { ref }));
+        if (!inInbox) throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_outside"), { ref }));
       } else {
         const target = resolveOutboundTarget({
           ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
@@ -146,9 +146,9 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
 
       const localRef = relative(targetRoot, full).split(sep).join("/");
       const mime = MIME[extname(full).toLowerCase()];
-      if (!mime) throw new Error(renderTemplate(deps.prompts.messages["look_type"] ?? "{{ref}}", { ref }));
+      if (!mime) throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_type"), { ref }));
       if (metadata && mime !== "image/png") {
-        throw new Error(renderTemplate(deps.prompts.messages["look_metadata_invalid"] ?? "{{ref}}", { ref }));
+        throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_metadata_invalid"), { ref }));
       }
       {
         // 导入轮：只认本轮 meme_import 清单里、且本轮触发是主人的 inbox 图，额度按清单张数（上限 50）；
@@ -164,18 +164,18 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         const inlineOn = !metadata && deps.inlineVisionOn?.(deps.chatKeyOf?.(convId)) === true;
         const scope = round === undefined ? undefined : scopeOf(String(api.conversationId), round);
         if (inlineOn && scope !== undefined && deps.roundInlineRefsOf?.(round)?.has(localRef)) {
-          throw new Error(renderTemplate(deps.prompts.messages["look_already_inline"] ?? "look_already_inline", { ref }));
+          throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_already_inline"), { ref }));
         }
 
         if (inInbox) {
           // 两道闸都是机械判定：主人与否看本轮触发，清单看当前 LiveDoc 的 round
-          if (!byMaster) throw new Error(renderTemplate(deps.prompts.messages["look_inbox_master"] ?? "{{ref}}", { ref }));
+          if (!byMaster) throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_inbox_master"), { ref }));
           if (roundId === undefined || !memeImportHas(roundId, localRef)) {
-            throw new Error(renderTemplate(deps.prompts.messages["look_inbox_outside"] ?? "{{ref}}", { ref }));
+            throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_inbox_outside"), { ref }));
           }
           // 读之前再把来源验一遍（lstat/realpath/大小/文件头）：登记后被换成链接也读不到
           if (!checkMemeSource(root, localRef, maxBytes).ok) {
-            throw new Error(renderTemplate(deps.prompts.messages["look_missing"] ?? "{{ref}}", { ref }));
+            throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_missing"), { ref }));
           }
         }
 
@@ -183,12 +183,9 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           // 与普通 look 同一道读取前机械闸：realpath 围栏 + maxMediaBytes + 魔数（这里只认 PNG）。
           const { bytes } = readLookImage(targetRoot, full, ref, maxBytes, deps.prompts.messages, true);
           const text = formatPngMetadata(
-            bytes,
-            localRef,
-            deps.prompts.messages["look_metadata_empty"] ?? "PNG 没有可读的文本元数据",
-            deps.prompts.messages["look_metadata_invalid"] ?? "不是可解析的 PNG 文件",
-          );
-          const items = splitOutboundText(text);
+            bytes, localRef, requireMessage(deps.prompts.messages, "look_metadata_empty"), requireMessage(deps.prompts.messages, "look_metadata_invalid"),
+            { positive: requireMessage(deps.prompts.messages, "look_prompt_positive"), negative: requireMessage(deps.prompts.messages, "look_prompt_negative") });
+          const items = splitOutboundText(text, requireMessage(deps.prompts.messages, "look_outbound_truncated"));
           const hash = createHash("sha256").update(bytes).digest("hex");
           const ts = Date.now();
           // 幂等键不依赖 api.callId（每次调用/每代都换，重放会重复发）：
@@ -214,7 +211,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           throwIfSayCancelled(context);
           // 机械审计摘要：只有 ref/条数/长度/hash/key，正文不落 transcript、也不进日志。
           console.log(`[鱼缸] look metadata ref=${localRef} items=${items.length} chars=${text.length} hash=${hash.slice(0, 32)} key=${key}`);
-          return { output: [{ type: "text", text: deps.prompts.messages["look_metadata_sent"] ?? "metadata_sent" }] };
+          return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "look_metadata_sent") }] };
         }
 
         const importing = inInbox && roundId !== undefined && memeImportHas(roundId, localRef);
@@ -223,12 +220,12 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         if (importing && roundId !== undefined) {
           // 看过的重复看不占额度（也不重复花视觉调用）：直接让它去 meme_add
           if (memeImportLooked(roundId, localRef)) {
-            throw new Error(renderTemplate(deps.prompts.messages["look_import_seen"] ?? "{{ref}}", { ref: localRef }));
+            throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_import_seen"), { ref: localRef }));
           }
           const importCap = Math.min(memeImportLookLimit(roundId) ?? MEME_IMPORT_MAX, MEME_IMPORT_MAX);
           if (memeImportLookedCount(roundId) >= importCap) {
             throw new Error(
-              renderTemplate(deps.prompts.messages["look_import_used"] ?? "{{count}}", {
+              renderTemplate(requireMessage(deps.prompts.messages, "look_import_used"), {
                 count: String(importCap),
                 limit: String(importCap),
                 ref: localRef,
@@ -244,7 +241,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
             : undefined;
         if (budget !== undefined && budget.calls >= LOOK_ROUND_MAX) {
           throw new Error(
-            renderTemplate(deps.prompts.messages["look_round_limit"] ?? "look_round_limit", {
+            renderTemplate(requireMessage(deps.prompts.messages, "look_round_limit"), {
               calls: String(LOOK_ROUND_MAX),
               blocks: String(LOOK_ROUND_MAX_BLOCKS),
             }),
@@ -259,26 +256,26 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           if (read.mime === "image/gif") {
             const plan = await (gifFramesForTest ?? extractGifFramesAsync)(read.real, 4, { shrink: shrinkForModelAsync, signal: context.abortSignal });
             for (const frame of plan?.frames ?? []) images.push({ type: "image", data: frame, mimeType: "image/jpeg" });
-            if (images.length > 0) label = renderTemplate(deps.prompts.messages["look_direct_gif"] ?? "look_direct_gif", { ref, count: String(images.length) });
+            if (images.length > 0) label = renderTemplate(requireMessage(deps.prompts.messages, "look_direct_gif"), { ref, count: String(images.length) });
           }
           if (images.length === 0) {
             const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });
             if (shrunk.ok) {
               images.push({ type: "image", data: shrunk.buffer.toString("base64"), mimeType: shrunk.mimeType });
             } else if (shrunk.reason === "too_large") {
-              throw new Error(deps.prompts.messages["look_type"] ?? "look_type");
+              throw new Error(requireMessage(deps.prompts.messages, "look_type"));
             } else if (read.bytes.byteLength > LOOK_INLINE_RAW_FALLBACK_MAX_BYTES) {
-              throw new Error(deps.prompts.messages["look_type"] ?? "look_type");
+              throw new Error(requireMessage(deps.prompts.messages, "look_type"));
             } else {
               images.push({ type: "image", data: read.bytes.toString("base64"), mimeType: read.mime });
             }
-            label = renderTemplate(deps.prompts.messages["look_direct"] ?? "look_direct", { ref });
+            label = renderTemplate(requireMessage(deps.prompts.messages, "look_direct"), { ref });
           }
           if (budget !== undefined) {
             if (budget.blocks + images.length > LOOK_ROUND_MAX_BLOCKS) {
               budget.calls -= 1;
               throw new Error(
-                renderTemplate(deps.prompts.messages["look_round_limit"] ?? "look_round_limit", {
+                renderTemplate(requireMessage(deps.prompts.messages, "look_round_limit"), {
                   calls: String(LOOK_ROUND_MAX),
                   blocks: String(LOOK_ROUND_MAX_BLOCKS),
                 }),
@@ -299,7 +296,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           data = shrunk.buffer.toString("base64");
           outMime = shrunk.mimeType;
         } else if (shrunk.reason === "too_large") {
-          throw new Error(renderTemplate(deps.prompts.messages["look_type"] ?? "{{ref}}", { ref }));
+          throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "look_type"), { ref }));
         } else {
           data = read.bytes.toString("base64");
           outMime = mime;
@@ -333,16 +330,16 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         throwIfSayCancelled(context);
         if (isDescribeFiltered(described)) {
           // 内容审核拒（主模型或兜底）：确定性失败，明确说这张看不了、可换一张，别让人等重试
-          throw new Error(deps.prompts.messages["look_filtered"] ?? "这张图被内容审核拦下了");
+          throw new Error(requireMessage(deps.prompts.messages, "look_filtered"));
         }
         if (!described.ok) {
-          return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
+          return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "look_unstable") }] };
         }
         // 视觉描述是外部不可信文本（图里 OCR 出的第三方 URL / 零宽 / bidi 都可能夹带）：进主会话前过基础清洗；
         // 链接不做登记（look 在 skipsSeenLinkHarvest 名单内），清洗不掉的 URL 也进不了出站白名单（F-493e7a68ff93）
         const describedText = sanitizeExternalText(described.text, { maxLen: DESCRIBED_TEXT_MAX });
         if (describedText.length === 0) {
-          return { output: [{ type: "text", text: deps.prompts.messages["look_unstable"] ?? "看不了" }] };
+          return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "look_unstable") }] };
         }
         // 真的看成了才打标（导入轮清单额度）：没描述成功不算「看过」（否则清单里的图永远 meme_add 不了）
         if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
@@ -369,27 +366,27 @@ export function readLookImage(
   const fence = fenceReadablePath(root, full);
   if (!fence.ok) {
     const key = fence.reason === "missing" ? "look_missing" : "look_outside";
-    throw new Error(renderTemplate(messages[key] ?? "{{ref}}", { ref }));
+    throw new Error(renderTemplate(requireMessage(messages, key), { ref }));
   }
   const real = fence.real;
   let size: number;
   try {
     size = statSync(real).size;
   } catch {
-    throw new Error(renderTemplate(messages["look_missing"] ?? "{{ref}}", { ref }));
+    throw new Error(renderTemplate(requireMessage(messages, "look_missing"), { ref }));
   }
   if (size > maxBytes) {
-    throw new Error(renderTemplate(messages["media_big"] ?? "{{size}}", { size: (size / 1048576).toFixed(1) }));
+    throw new Error(renderTemplate(requireMessage(messages, "media_big"), { size: (size / 1048576).toFixed(1) }));
   }
   const bytes = readBoundedFile(real, maxBytes);
-  if (!bytes) throw new Error(renderTemplate(messages["look_missing"] ?? "{{ref}}", { ref }));
+  if (!bytes) throw new Error(renderTemplate(requireMessage(messages, "look_missing"), { ref }));
   const ext = extname(real).toLowerCase();
   const mime = MIME[ext];
   const sniff = sniffImageMagic(bytes.subarray(0, 16));
   // 魔数必须与扩展名一致且是模型直收格式；metadata 只认 PNG。
   if (!mime || !sniff || sniff.convert || sniff.ext !== SNIFF_EXT[ext] || (pngOnly && sniff.ext !== "png")) {
     const key = pngOnly ? "look_metadata_invalid" : "look_type";
-    throw new Error(renderTemplate(messages[key] ?? "{{ref}}", { ref }));
+    throw new Error(renderTemplate(requireMessage(messages, key), { ref }));
   }
   return { real, bytes, mime };
 }
@@ -848,7 +845,7 @@ export function extractPositivePrompt(entries: readonly PngTextEntry[]): string 
 
 /** 拆成出站条目：单条 ≤1800、最多 8 条；优先在换行处切，保留可读换行。
  *  总长已在 formatPngMetadata 把住（≤12000），8×1800 足够容纳，不会丢尾。 */
-export function splitOutboundText(text: string): string[] {
+export function splitOutboundText(text: string, truncatedMark: string): string[] {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > 0 && chunks.length < OUTBOUND_MAX_ITEMS) {
@@ -864,13 +861,14 @@ export function splitOutboundText(text: string): string[] {
   }
   if (rest.length > 0 && chunks.length > 0) {
     const last = chunks[chunks.length - 1]!;
-    const mark = "…[已截断]";
-    chunks[chunks.length - 1] = last.length + mark.length <= OUTBOUND_ITEM_LIMIT ? last + mark : last.slice(0, OUTBOUND_ITEM_LIMIT - mark.length) + mark;
+    chunks[chunks.length - 1] = last.length + truncatedMark.length <= OUTBOUND_ITEM_LIMIT ? last + truncatedMark : last.slice(0, OUTBOUND_ITEM_LIMIT - truncatedMark.length) + truncatedMark;
   }
   return chunks.length > 0 ? chunks : [text];
 }
 
-export function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string, invalidText: string): string {
+export type PngPromptLabels = { positive: string; negative: string };
+
+export function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string, invalidText: string, labels: PngPromptLabels): string {
   const entries = decodePngText(bytes);
   const safeRef = sanitizeMetadataText(ref);
   if (entries === null) return `${invalidText}\nref: ${safeRef}`;
@@ -879,10 +877,10 @@ export function formatPngMetadata(bytes: Buffer, ref: string, emptyText: string,
   if (!positive && !negative) return `${emptyText}\nref: ${safeRef}`;
   const blocks: string[] = [];
   if (positive) {
-    blocks.push(`正向 Prompt：\n${maskSensitiveText(sanitizeMetadataText(positive))}`);
+    blocks.push(`${labels.positive}\n${maskSensitiveText(sanitizeMetadataText(positive))}`);
   }
   if (negative) {
-    blocks.push(`负向 Prompt：\n${maskSensitiveText(sanitizeMetadataText(negative))}`);
+    blocks.push(`${labels.negative}\n${maskSensitiveText(sanitizeMetadataText(negative))}`);
   }
   const full = blocks.join("\n\n");
   return full.length > PNG_METADATA_TOTAL ? `${full.slice(0, PNG_METADATA_TOTAL)}…[truncated]` : full;

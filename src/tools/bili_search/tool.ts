@@ -43,7 +43,7 @@ import {
   videoPoolKeyOf,
   type VideoPoolState,
 } from "../../external/video-pool.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -320,7 +320,7 @@ export async function execBiliSearchKernel({ args, scope, deps, search: searchOp
     throw new Error(messages["bili_search_bad_days"] ?? "bili_search_bad_days");
   }
   if (!deps.searchKey) {
-    throw new Error(messages["bili_search_nokey"] ?? "bili_search_nokey");
+    throw new Error(requireMessage(messages, "bili_search_nokey"));
   }
 
   // 每轮限 2 次：scopeKey 与 search / 出口工具同源。缺轮标识拒绝，避免无法绑定额度。

@@ -5,7 +5,7 @@
  * cat=5（meta 元信息）仍在加载期直接丢弃。
  */
 import { existsSync, readFileSync } from "node:fs";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 
 export const MIN_GENERAL_DANBOORU_COUNT = 1000;
 
@@ -183,16 +183,16 @@ export function lookupDanbooruTags(
   messages: Record<string, string> = {},
 ): string {
   const texts = {
-    line: messages["tags_local_line"] ?? "{{tag}} ({{category}}, {{count}})",
-    none: messages["tags_local_none"] ?? "未找到匹配的热门 Danbooru tag（通用词仅保留热度>=1000；可换近义英文词或直接用自然语言描述）",
-    argsInvalid: messages["tags_local_args_invalid"] ?? "参数格式不正确：需要对象，包含 keyword 或 keywords",
-    noKeyword: messages["tags_local_no_keyword"] ?? "请提供 keyword 或 keywords",
-    keywordsInvalid: messages["tags_keywords_invalid"] ?? "keywords 必须是非空字符串数组",
-    keywordTooLong: messages["tags_keyword_too_long"] ?? "关键词太长",
-    tooManyKeywords: messages["tags_too_many_keywords"] ?? "一次最多查 10 个词",
-    categoryInvalid: messages["tags_category_invalid"] ?? "category 只能是 general / character / artist / copyright 之一（不查 meta 元信息）",
-    empty: messages["tags_empty"] ?? "词表未就绪",
-    batchHead: messages["tags_batch_head"] ?? "【{{keyword}}】",
+    line: requireMessage(messages, "tags_local_line"),
+    none: requireMessage(messages, "tags_local_none"),
+    argsInvalid: requireMessage(messages, "tags_local_args_invalid"),
+    noKeyword: requireMessage(messages, "tags_local_no_keyword"),
+    keywordsInvalid: requireMessage(messages, "tags_keywords_invalid"),
+    keywordTooLong: requireMessage(messages, "tags_keyword_too_long"),
+    tooManyKeywords: requireMessage(messages, "tags_too_many_keywords"),
+    categoryInvalid: requireMessage(messages, "tags_category_invalid"),
+    empty: requireMessage(messages, "tags_empty"),
+    batchHead: requireMessage(messages, "tags_batch_head"),
   };
 
   if (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs)) {

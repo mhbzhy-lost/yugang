@@ -32,5 +32,21 @@
   "video_audio_scope_full": "完整 {{covered}}",
   "video_audio_scope_partial": "仅前 {{covered}}，共 {{duration}}",
   "video_audio_scope_text_capped": "前 {{covered}}，正文已达长度上限",
-  "video_audio_scope_partial_text_capped": "仅前 {{covered}}，共 {{duration}}，正文已达长度上限"
+  "video_audio_scope_partial_text_capped": "仅前 {{covered}}，共 {{duration}}，正文已达长度上限",
+  "video_card_up": "UP：{{name}}",
+  "video_card_area": "分区：{{name}}",
+  "video_card_duration": "时长：{{value}}",
+  "video_card_published": "发布：{{value}}",
+  "video_card_stats": "播放 {{view}} · 弹幕 {{danmaku}} · 赞 {{like}} · 币 {{coin}} · 收藏 {{favorite}} · 分享 {{share}}",
+  "video_card_desc": "简介：{{desc}}",
+  "video_card_auth_person": "个人认证",
+  "video_card_auth_org": "机构认证",
+  "video_card_auth_none": "无认证",
+  "video_card_auth_with_desc": "{{kind}}（{{desc}}）",
+  "video_card_up_rating": "UP 评级（软筛参考）：{{name}} · 粉丝 {{fans}} · 等级 {{level}} · {{auth}}",
+  "video_card_hot_replies": "热评：",
+  "video_card_danmaku": "高能弹幕：",
+  "video_opus_head": "{{author}} 的图文动态",
+  "video_opus_image": "[图{{n}}] {{desc}}",
+  "video_watch_head": "UP主 {{name}} · {{minutes}} 分钟 · 播放 {{views}}"
 }

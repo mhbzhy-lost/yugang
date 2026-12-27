@@ -24,9 +24,10 @@ import type { RecentChatMessage } from "../src/qq/debounce.ts";
 import type { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import { ChatsDoc } from "../src/store.ts";
 import type { MemoryApprovalPreparation } from "../src/memory/index.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const messages = loadPrompts(join(ROOT, "prompt")).messages;
+const messages = allToolMessages();
 
 /** 构造最小合法 PNG（含指定 tEXt 块，CRC 占位，decodePngText 不验 CRC）。 */
 function makePngWithText(entries: Array<{ keyword: string; text: string }>): Buffer {

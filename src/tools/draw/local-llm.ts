@@ -594,7 +594,7 @@ export async function lookLocalDrawImage(input: LocalDrawLookInput): Promise<str
   const isPng = mime === "image/png";
   // look_metadata_* 登记在 src/tools/look/messages.json（视图可见时沿用）；未挂 look 时回落默认文案表 draw_look_metadata_*，绝不裸字面兜底
   const metadata = isPng
-    ? formatPngMetadata(bytes, ref, (messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_look_metadata_empty")), (messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid")))
+    ? formatPngMetadata(bytes, ref, messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_look_metadata_empty"), messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid"), { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") })
     : null;
 
   let visionText: string | null = null;

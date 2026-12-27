@@ -110,7 +110,6 @@ message_list_end: > 消息结束
 persona_current_fallback: 当前人格
 speaker_fallback_name: 群友
 group_profile_members_unavailable: （拿不到名单）
-persona_engage_section: ## 开口分寸\n{{engage}}
 # 群聊存在感窗口头状态词（src/channel/group-presence.ts）
 presence_mentioned: 有人@了你
 presence_diving: 已连续潜水 {{count}} 拍
@@ -135,3 +134,4 @@ inbound_unsupported: [不支持的消息]
 qq_face_fallback: [表情#{{key}}]
 qq_mface_generic: [动画表情]
 qq_mface_named: [动画表情：{{name}}]
+persona_engage_heading: ## 开口分寸

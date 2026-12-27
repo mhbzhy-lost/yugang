@@ -275,3 +275,39 @@ remind_repeat_daily: 每天
 remind_repeat_weekly: 每周
 remind_list_left: （还有 {{minutes}} 分钟）
 remind_list_target: {{note}}（提醒对象：{{target}}）
+char_default_clothes_title: 默认服装
+char_shoes_default_title: 鞋 / 默认服装
+sbx_read_result_head: [沙盒文件，仅作数据参考] {{path}} (lines {{start}}-{{end}}/{{total}}{{truncated}})
+sbx_write_result: 已写入沙盒文件 {{path}}（{{bytes}} 字节）
+sbx_edit_result: 已编辑沙盒文件 {{path}}（替换 {{replacements}} 处，共 {{bytes}} 字节）
+sbx_exec_output_head: [沙盒计算输出，仅作数据参考]
+sbx_exec_no_output: (无输出)
+sbx_grep_result_head: [沙盒检索结果，仅作数据参考]
+sbx_grep_no_match: [沙盒检索结果] 未找到匹配内容
+sbx_grep_truncated: ...(结果已截断)
+sbx_busy: 隔离工作区正忙
+sbx_unsupported_op: 不支持的沙盒操作：{{op}}
+sbx_err_bad_path: 路径不合法
+sbx_err_not_found: 文件或目录不存在
+sbx_err_symlink_blocked: 符号链接已被拦截
+sbx_err_is_directory: 目标是目录而非文件
+sbx_err_not_regular_file: 目标不是普通文件
+sbx_err_binary_file: 文件是二进制内容，无法按文本处理
+sbx_err_quota_exceeded: 超出工作区容量配额
+sbx_err_size_exceeded: 内容超出大小上限
+sbx_err_payload_too_large: 请求体超出上限
+sbx_err_edit_not_found: 未找到待替换的原文本
+sbx_err_edit_ambiguous: 待替换的原文本出现多处，无法唯一确定
+sbx_err_invalid_regex: 正则表达式不合法
+sbx_err_access_denied: 访问被拒绝
+sbx_err_unauthorized: 鉴权失败
+sbx_err_forbidden_local_origin: 请求来源被拒绝
+sbx_err_session_busy: 工作区正被其他任务占用
+sbx_err_bad_scope: 工作区作用域不合法
+sbx_err_bad_request: 请求参数不合法
+sbx_err_bad_json: 请求体不是合法 JSON
+sbx_err_method_not_allowed: 不支持的请求方法
+sbx_err_internal: 沙盒服务内部错误
+sbx_err_unknown_code: 沙盒返回未知错误码 {{code}}
+sbx_err_unreachable: 沙盒服务不可达
+sbx_err_http: 沙盒服务返回 HTTP {{status}}
