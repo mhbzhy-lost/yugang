@@ -42,7 +42,7 @@ test("群聊集成 1：自由拍主鱼调 submit_situation_brief(ignore) 后立�
     promptRoot: PROMPT_ROOT,
     mediaRoot,
     workspaceRoot,
-    emit: (p) => { emitted.push(...p.items); },
+    emit: (_convId, p) => { emitted.push(...p.items); },
     react: () => {},
     triggerOf: () => ({ quoteIds: ["501"] }),
     onSituationBrief: (subId, brief) => { briefs.set(subId, brief); },
@@ -199,4 +199,63 @@ test("群聊集成 3：@ 拍主鱼未交棒 → buildFallbackBrief 兜底交棒 
   assert.equal(result.silent, false);
   assert.deepEqual([...result.spokenTexts], ["在呢"]);
   assert.deepEqual(enqueued, ["在呢"]);
+});
+
+test("群聊集成 4：离线回放历史事件时钟下，Speaker 出站 payload.at 仍走真实墙钟，不被 drain 误当过期消息丢弃", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-gbi-m4-"));
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-gbi-w4-"));
+  const emitted: string[] = [];
+  const wallNow = Date.now();
+  const historicalAt = wallNow - 5 * 24 * 3600_000;
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+    promptRoot: PROMPT_ROOT,
+    mediaRoot,
+    workspaceRoot,
+    now: () => wallNow,
+    emit: (_convId, p) => { emitted.push(...p.items); },
+    react: () => {},
+  });
+  try {
+    const conv = await open.group("qq:group:777004");
+    const result = await runGroupSpeaker({
+      prompts,
+      chatKey: "qq:group:777004",
+      conversationId: String(conv.id),
+      packet: {
+        beat: "[m:801] 丁(3): 今晚吃啥",
+        brief: { action: "handoff", reason: "闲聊", scene: "约饭", threads: [], references: [], focusMsgIds: ["801"] },
+        snapshot: createGroupBrainBridge().snapshot("qq:group:777004"),
+        recentMessages: [{ msgId: "801", speakerId: "3", speakerName: "丁", text: "今晚吃啥", at: historicalAt }],
+      },
+      candidates: [{ provider: "test", modelId: "speaker-1" }],
+      circuit: createModelCircuitBreaker(),
+      isUncensoredModelOf: () => false,
+      quoteIds: ["801"],
+      mustReply: false,
+      seenLinks: new Set(),
+      now: () => wallNow,
+      enqueue: async (payload, options) => {
+        assert.equal(payload.at, wallNow, "出站 payload.at 必须是墙钟，不得填历史回放时间");
+        await open.enqueue(conv.id, payload, options);
+      },
+      completeText: async () => ({
+        text: "吃火锅去",
+        usage: { provider: "test", model: "speaker-1", input: 5, output: 4, cacheRead: 0, cacheWrite: 0 },
+      }),
+    });
+    assert.deepEqual([...result.spokenTexts], ["吃火锅去"]);
+    const sent = await open.drain([conv.id]);
+    assert.equal(sent, 1, "墙钟时间戳的出站消息必须被 drain 正常发出");
+    assert.deepEqual(emitted, ["吃火锅去"]);
+  } finally {
+    await open.close();
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  }
 });

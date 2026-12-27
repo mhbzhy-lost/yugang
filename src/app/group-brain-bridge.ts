@@ -40,7 +40,10 @@ export interface GroupHandoffInput {
   readonly seenLinks: ReadonlySet<string>;
   readonly enqueue: RunGroupSpeakerInput["enqueue"];
   readonly onSayCall?: (text: string) => void;
+  /** 真实墙钟（outbox TTL / 出站账本 / usage 记账必须走真实墙钟，否则离线回放历史时间戳会被 drain 当过期消息丢弃）。 */
   readonly now?: () => number;
+  /** 逻辑事件时钟（离线回放时为历史拍时间戳，仅用于场感 tracker 与 firstSpeakAt；缺省同 now）。 */
+  readonly eventNow?: () => number;
 }
 
 export interface GroupHandoffOutcome {
@@ -142,8 +145,9 @@ export function createGroupBrainBridge(): GroupBrainBridge {
       const candidates = speakerCandidatesForChat(chatKey);
       const uncensored = fishConfig().config.uncensoredModels;
       const brief = input.brief ?? buildFallbackBrief(input.recentMessages, templates.brainFallbackScene);
-      const clock = input.now ?? Date.now;
-      const now = clock();
+      const wallClock = input.now ?? Date.now;
+      const eventClock = input.eventNow ?? wallClock;
+      const wallNow = wallClock();
       const ledger = ledgerOf(input.convId);
       const result: RunGroupSpeakerResult = await runGroupSpeaker({
         prompts: fish.prompts,
@@ -163,18 +167,19 @@ export function createGroupBrainBridge(): GroupBrainBridge {
         enqueue: input.enqueue,
         onSayCall: input.onSayCall,
         models,
-        now: clock,
+        now: wallClock,
       });
       for (const entry of result.usage) {
-        usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, now, "speaker");
+        usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, wallNow, "speaker");
       }
       if (result.error !== undefined) console.warn(`[鱼缸] ${chatKey} Speaker 异常：${result.error}`);
       if (result.spokenTexts.length === 0) {
         recordSilentBeat(chatKey);
         return { status: result.error !== undefined ? "error" : "silent", spokenTexts: [] };
       }
-      recordBotSpeak(chatKey, result.spokenTexts, result.firstSpeakAt ?? now);
-      return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: result.firstSpeakAt };
+      const eventAt = eventClock();
+      recordBotSpeak(chatKey, result.spokenTexts, eventAt);
+      return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: eventAt };
     },
   };
 }

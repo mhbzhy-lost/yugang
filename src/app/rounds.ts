@@ -722,11 +722,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               ...(trigger.messageId !== undefined ? { anchorMsgId: String(trigger.messageId) } : {}),
               seenLinks: seenLinksOf(subId),
               enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
-              now: () => input.roundNow ?? replayNow(),
+              eventNow: () => input.roundNow ?? replayNow(),
               onSayCall: (text) => {
                 spokenTexts.push(text);
                 sayCount += 1;
-                totalSayCount += 1;
                 if (firstSpeakAt === undefined) firstSpeakAt = input.roundNow ?? replayNow();
               },
             });
