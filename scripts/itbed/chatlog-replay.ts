@@ -5,7 +5,7 @@
  * 零 MemoryStorage 旁路，100% 线上对等。
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -65,7 +65,6 @@ export interface ReplayArgs {
   readonly realTools: readonly string[];
   readonly usdRate: number;
   readonly prices?: string;
-  readonly keepSandbox?: boolean;
   readonly beatTimeoutMs: number;
   readonly configPatch?: Record<string, unknown>;
 }
@@ -104,7 +103,6 @@ export function replayUsage(): string {
   --prices <path>          单价覆盖 JSON
   --beat-timeout-ms <N>    单拍注入 + 冲刷超时毫秒（缺省 ${REPLAY_DEFAULT_BEAT_TIMEOUT_MS}；超时的拍记为 error 并继续出报告）
   --config-patch <json>    叠加到 sandbox fish.config.json 的 JSON 对象（如 {"thinking":true,"compact":{"maxTokens":35000}}）
-  --keep-sandbox           保留 sandbox 目录
   --help                   打印本说明`;
 }
 
@@ -133,7 +131,6 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let realTools: string[] = [];
   let usdRate: number | undefined;
   let prices: string | undefined;
-  let keepSandbox = false;
   let beatTimeoutMs: number | undefined;
   let configPatch: Record<string, unknown> | undefined;
   const seen = new Set<string>();
@@ -231,9 +228,6 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
       case "--prices":
         prices = takeValue();
         break;
-      case "--keep-sandbox":
-        keepSandbox = true;
-        break;
       case "--beat-timeout-ms": {
         const raw = Number(takeValue());
         if (!Number.isInteger(raw) || raw < 1_000 || raw > 3_600_000) throw new Error(`--beat-timeout-ms 必须是 1000..3600000 的整数，收到：${raw}`);
@@ -299,7 +293,6 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     realTools: finalRealTools,
     usdRate: usdRate ?? REPLAY_DEFAULT_USD_RATE,
     ...(prices !== undefined ? { prices } : {}),
-    keepSandbox,
     beatTimeoutMs: beatTimeoutMs ?? REPLAY_DEFAULT_BEAT_TIMEOUT_MS,
     ...(configPatch !== undefined ? { configPatch } : {}),
   };
@@ -1335,9 +1328,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     return 0;
   } finally {
     await stopLaunch(proc);
-    if (assetsDir) rmSync(assetsDir, { recursive: true, force: true });
-    if (args.keepSandbox) console.log(`[replay-chatlog] sandbox 保留现场：${sandboxDir}`);
-    else rmSync(sandboxDir, { recursive: true, force: true });
+    console.log(`[replay-chatlog] 留痕现场：${sandboxDir}`);
   }
 }
 
