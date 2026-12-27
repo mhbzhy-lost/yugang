@@ -19,6 +19,7 @@ import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
+import { createTimedGate } from "../channel/timed-gate.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, SPEAKER_REPLY_ENTRY_KIND, type CompactResult } from "../compact.ts";
@@ -495,6 +496,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
   // 群聊 Brain → Speaker 交棒桥（客观场感 / 简报槽 / 交棒编排；会话键隔离在桥内）
   const groupBrain = groupBrainBridge;
+  const timedGate = createTimedGate();
   let outcomeSeq = 0;
   const lastOutcomeByChat = new Map<string, ReplayRoundOutcome>();
 
@@ -1114,6 +1116,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       const spoken = spokenTexts.length > 0;
       if (isGroup && roundKind !== "worker") {
+        timedGate.noteOutcome(chatKey, { spoke: spoken, now: input.roundNow ?? replayNow() });
         input.onOutcome?.(spoken);
         if (groupOutcome?.status === "spoke") {
           groupStreamHost.appendSelf(chatKey, { text: groupOutcome.spokenTexts.join("\n"), at: input.roundNow ?? replayNow() });
@@ -1530,7 +1533,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (fresh.length === 0) return "skipped";
       if (isGroupChatKey(chatKey)) {
         const timedChance = engageSettingsOf(fishConfig().config, chatKey).timedChance;
-        if (timedChance <= 0 || (timedChance < 1 && (deps.timedRandom ?? Math.random)() >= timedChance)) {
+        const gateDecision = timedGate.decide(chatKey, {
+          now: replayNow(),
+          hasReplyToSelf: fresh.some((m) => m.quoted?.fromSelf === true),
+          timedChance,
+          random: deps.timedRandom ?? Math.random,
+        });
+        if (!gateDecision.allow) {
           const skipPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20 });
           if (skipPlan) {
             groupStreamHost.markReadUpTo(chatKey, skipPlan.window.maxSeq);
@@ -1735,6 +1744,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     },
     resetGroupPresence: (chatKey) => {
       groupBrain.reset(chatKey);
+      timedGate.reset(chatKey);
     },
     lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
   };
