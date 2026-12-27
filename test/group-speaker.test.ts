@@ -155,6 +155,66 @@ test("@ 必答拍首条无引用标签时按 anchorMsgId 兜底引用", async ()
   assert.equal(String(h.enqueued[0]!.payload.quoteId), "101");
 });
 
+test("引用目标按气泡下标对齐：气泡 0 无标签不引用，气泡 1 的合法 [引用:id] 挂到气泡 1", async () => {
+  const protocol = speakerProtocolOptions(prompts.messages);
+  const h = harness({ replies: [`先接一句\n\n${protocol.replyPrefix}101]再回乙`] });
+  const result = await runGroupSpeaker(h.input);
+  assert.deepEqual([...result.spokenTexts], ["先接一句", "再回乙"]);
+  assert.equal(h.enqueued.length, 2);
+  assert.equal(h.enqueued[0]!.payload.quote, false);
+  assert.equal(h.enqueued[0]!.payload.quoteId, undefined);
+  assert.equal(h.enqueued[1]!.payload.quote, true);
+  assert.equal(String(h.enqueued[1]!.payload.quoteId), "101");
+});
+
+test("@ 必答拍：气泡 0 仅含非法 id 标签（空正文丢弃）不得吞掉气泡 1 的合法引用与 quoteForce", async () => {
+  const protocol = speakerProtocolOptions(prompts.messages);
+  const h = harness({ replies: [`${protocol.replyPrefix}999]\n${protocol.replyPrefix}101]在的`], mustReply: true });
+  await runGroupSpeaker(h.input);
+  assert.equal(h.enqueued.length, 1);
+  assert.equal(h.enqueued[0]!.payload.quote, true);
+  assert.equal(String(h.enqueued[0]!.payload.quoteId), "101");
+  assert.equal(h.enqueued[0]!.payload.quoteForce, true);
+});
+
+test("Speaker 输出旧人格遗留令牌 [潜水] → 静默不入群、不补跑", async () => {
+  const h = harness({ replies: ["[潜水]", "不该被调用"] });
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(result.silent, true);
+  assert.deepEqual([...result.spokenTexts], []);
+  assert.equal(h.enqueued.length, 0);
+  assert.equal(h.requests.length, 1);
+  const forced = harness({ replies: ["[潜水]", "补跑这句"], mustReply: true });
+  const r2 = await runGroupSpeaker(forced.input);
+  assert.equal(forced.requests.length, 2);
+  assert.deepEqual([...r2.spokenTexts], ["补跑这句"]);
+});
+
+test("2 气泡、第 2 条 enqueue 抛错、双候选链：不切候选重跑，保留第 1 条 spokenTexts 并记 error", async () => {
+  const h = harness({ replies: ["第一句\n\n第二句"] });
+  let attempts = 0;
+  const input: RunGroupSpeakerInput = {
+    ...h.input,
+    completeText: async (request) => {
+      attempts += 1;
+      h.requests.push(request);
+      return { text: "第一句\n\n第二句", usage: { provider: request.model.provider, modelId: request.model.modelId, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+    },
+    enqueue: async (payload) => {
+      h.enqueued.push({ payload, recordTranscript: true });
+      if (payload.items[0] === "第二句") throw new Error("outbox down");
+    },
+  };
+  const result = await runGroupSpeaker(input);
+  assert.equal(attempts, 1, "入队抛错绝不能触发候选切换重跑");
+  assert.equal(h.requests[0]!.model.modelId, SPEAKER_A.modelId);
+  assert.deepEqual([...result.spokenTexts], ["第一句"]);
+  assert.equal(result.silent, false, "已发声拍不得误报为安静拍");
+  assert.equal(result.model, SPEAKER_A.modelId);
+  assert.ok(result.error !== undefined && result.error.includes("outbox down"));
+  assert.equal(result.firstSpeakAt !== undefined, true);
+});
+
 test("自由拍输出 [沉默]：零入队、silent: true、绝不补跑", async () => {
   const protocol = speakerProtocolOptions(prompts.messages);
   const h = harness({ replies: [`${protocol.silentToken}`, "不该被调用"] });

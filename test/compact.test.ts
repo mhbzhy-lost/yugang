@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,8 @@ import {
 } from "../src/compact.ts";
 import { MEMORY_RECALL_PREFIX, renderDynamicMemoryHint } from "../src/memory/render.ts";
 import { assembleRoundContent } from "../src/qq/round-input.ts";
+import { parseSpeakerOutput } from "@yugang/context";
+import { speakerProtocolOptions } from "../src/app/context-templates.ts";
 import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
@@ -1524,10 +1526,15 @@ test("旧剖面回读：正则由 context-memory.md 的 compact_profile_line 模
   assert.throws(() => previousProfileLineRe({}), /缺少文案 key/);
 });
 
-test("协议锚点对齐：消息起始/结束与 [潜水] 在 messages.md 与代码常量之间单一事实源", () => {
+test("协议锚点对齐：消息起始/结束与 Speaker 沉默令牌在 round-input.jsonc、group-speaker 协议与代码常量之间单一事实源", () => {
   const messages = loadPrompts(PROMPTS).messages;
   assert.equal(messages["message_list_start"], MESSAGE_LIST_START);
   assert.equal(messages["message_list_end"], MESSAGE_LIST_END);
-  assert.ok(messages["zero_egress_nudge_ambient"]!.includes("潜水"));
+  const silentToken = messages["speaker_silent_token"]!;
+  assert.ok(silentToken.startsWith("[") && silentToken.endsWith("]"), "speaker_silent_token 须为方括号令牌");
+  const groupSpeaker = readFileSync(join(PROMPTS, "..", "agents", "group-speaker", "system.md"), "utf8");
+  assert.ok(groupSpeaker.includes(silentToken), "agents/group-speaker/system.md 的沉默令牌须与 speaker_silent_token 一致");
+  assert.ok(parseSpeakerOutput(silentToken, new Set(), speakerProtocolOptions(messages)).action === "silent");
+  assert.ok(parseSpeakerOutput(messages["speaker_legacy_silent_token"]!, new Set(), speakerProtocolOptions(messages)).action === "silent");
   assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
 });

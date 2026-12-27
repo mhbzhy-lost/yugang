@@ -50,7 +50,7 @@ class Scanner {
       if (ch === "\n") {
         this.line++;
         this.pos++;
-      } else if (ch === " " || ch === "\t" || ch === "\r" || ch === "\f" || ch === "\v") {
+      } else if (/\s/.test(ch)) {
         this.pos++;
       } else if (ch === "/" && raw[this.pos + 1] === "/") {
         this.pos += 2;
@@ -119,7 +119,9 @@ class Scanner {
       return { kind: "punct", value: ch, line };
     }
     // 其余一律视为单个「非法原子」（数字 / true / false / null / 裸 key），由解析器按位置报错。
-    const atom = /^[^\s",:{}[\]]+/.exec(this.raw.slice(this.pos))![0]!;
+    const atomMatch = /^[^\s",:{}[\]]+/.exec(this.raw.slice(this.pos));
+    if (atomMatch === null) this.fail(line, "无法识别的字符");
+    const atom = atomMatch[0]!;
     this.pos += atom.length;
     return { kind: "other", value: atom, line };
   }

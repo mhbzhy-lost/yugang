@@ -21,7 +21,7 @@ import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
-import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
+import { MEMORY_ENGAGE_KIND, SPEAKER_REPLY_ENTRY_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../egress/seen-links.ts";
@@ -609,6 +609,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
      * 轮结束状态（审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
      */
     let roundStatus: "done" | "aborted" | "error" = "error";
+    // 私聊零出口补跑契约：本轮起点的最近一次贴表情账本（补跑前比对，已贴过表情即视为已回应）
+    const reactBefore = ledgerOf(convKey).lastReact;
     // 回放观测用：本轮起点的上下文条数（仅离线回放模式读取，生产零开销；读不到保持 undefined，绝不兜底为 0 把整段历史当成本轮增量）
     const beforeCtxCount = isReplayModeAllowed()
       ? await conv.context(ctx).then((v) => v.entries.length).catch(() => undefined)
@@ -756,6 +758,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           onebot.videos?.clear(subId);
           clearViewedVideos(subId);
           clearSeenLinks(subId);
+          groupBrain.clearBrief(subId);
           bypassOf.delete(subId);
           roundGifRefs.delete(subId);
           roundMediaRefs.delete(subId);
@@ -1009,6 +1012,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             cand.releaseProbe();
           }
         }
+        const reactedBeforeNudge = ledgerOf(convKey).lastReact !== reactBefore;
         if (settled !== undefined && shouldNudgeZeroEgress({
           roundKind,
           status: settled.status,
@@ -1017,10 +1021,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           alreadyNudged: false,
           mustAnswer: input.mustAnswer ?? (isGroupChatKey(chatKey) ? trigger.mentionsBot : true),
           chatKey,
+          reacted: reactedBeforeNudge,
         })) {
-          const nudgeText = roundKind === "ambient"
-            ? fish.prompts.messages["zero_egress_nudge_ambient"]
-            : fish.prompts.messages["zero_egress_nudge"];
+          const nudgeText = fish.prompts.messages["zero_egress_nudge"];
           if (nudgeText) {
             console.log(`[鱼缸] ${chatKey} 零出口轮（${roundKind}）：模型没调 say_*，提醒补跑 1 次`);
             const nudgeRun = await runSubmission("input", submitContentOf(wrapSystemReminder(nudgeText), []), false);
@@ -1087,6 +1090,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       let assistantCalls = 0;
       if (afterCtxView && beforeCtxCount !== undefined) {
         for (let i = beforeCtxCount; i < afterCtxView.entries.length; i++) {
+          // fish.speaker_reply 是 Speaker 发言的被动回写，不是主鱼模型调用
+          if (afterCtxView.entries[i]?.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
           const contribs = afterCtxView.contributions[i] ?? [];
           for (const rawMsg of contribs) {
             const msg = rawMsg as { role?: unknown; content?: unknown } | undefined;

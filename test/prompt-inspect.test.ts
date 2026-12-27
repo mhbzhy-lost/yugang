@@ -179,6 +179,7 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
       assert.ok(report.collapsed.sections.some((s) => s.key === "group_brain"), `${label}：缺少 group_brain section`);
     } else {
       assert.equal(system.includes("## 开口分寸"), false, `${label}：私聊不得拼入 ## 开口分寸`);
+      assert.ok(system.includes(personaBody.slice(0, 40)), `${label}：私聊必须拼入该人格的人格书`);
       for (const line of engage.split("\n").map((l) => l.trim()).filter((l) => l.length >= 6)) {
         assert.equal(system.includes(line), false, `${label}：私聊 system prompt 不得拼入 engage.md 的一行「${line}」`);
       }

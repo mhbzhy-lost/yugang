@@ -20,6 +20,7 @@ import { runGroupSpeaker, type SpeakerCompletionRequest } from "../src/app/group
 import { SPEAKER_REPLY_ENTRY_KIND, renderCountedEntriesFromView } from "../src/compact.ts";
 import { openFish } from "../src/harness.ts";
 import { createModelCircuitBreaker } from "../src/model/fallback.ts";
+import type { SubagentUsageEntry } from "../src/subagents/types.ts";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 
@@ -165,6 +166,123 @@ test("群聊集成 2：handoff → Speaker 零工具发声 → enqueue(recordTra
   } as never);
   const rendered = counted.flatMap((c) => c.lines).join("\n");
   assert.equal(rendered.split("走啊，九点见").length - 1, 1, "fish.speaker_reply 不得造成我方发言双计");
+});
+
+test("群聊集成 2b：bridge.handoff spoke 分支端到端——人格透传、第 2 拍 selfFeedback 带上第 1 拍我方发言、引用 / usage / recordBotSpeak 全部生效", async () => {
+  const chatKey = "qq:group:777002b";
+  const requests: SpeakerCompletionRequest[] = [];
+  const usage: { chatKey: string; entry: SubagentUsageEntry; at: number }[] = [];
+  const enqueued: { quote: boolean; quoteId?: string; quoteForce?: boolean; at: number; items: string[]; recordTranscript: boolean }[] = [];
+  let clock = 10_000;
+  const bridge = createGroupBrainBridge({
+    prompts,
+    candidatesForChat: () => [{ provider: "test", modelId: "speaker-1" }],
+    isUncensoredModelOf: () => false,
+    now: () => clock,
+    socialNow: () => clock,
+    recordUsage: (key, entry, at) => { usage.push({ chatKey: key, entry, at }); },
+    completeText: async (req) => {
+      requests.push(req);
+      const text = requests.length === 1 ? "[引用:901]走啊，九点见" : "九点老地方";
+      return { text, usage: { provider: "test", model: "speaker-1", input: 5, output: 4, cacheRead: 0, cacheWrite: 0 } };
+    },
+  });
+  const brief: SituationBrief = { action: "handoff", reason: "群友邀约", scene: "约游戏", threads: [], references: [], focusMsgIds: ["901"] };
+  const recent: ContextMessage[] = [{ msgId: "901", speakerId: "1", speakerName: "乙", text: "今晚打游戏吗", at: clock }];
+  bridge.recordPeerMessage(chatKey, recent[0]!);
+  const first = await bridge.handoff({
+    chatKey,
+    convId: chatKey,
+    beat: "[m:901] 乙(1): 今晚打游戏吗",
+    brief,
+    mustAnswer: true,
+    recentMessages: recent,
+    quoteIds: ["901"],
+    seenLinks: new Set(),
+    enqueue: async (payload, options) => {
+      enqueued.push({
+        quote: payload.quote === true,
+        ...(payload.quoteId !== undefined ? { quoteId: String(payload.quoteId) } : {}),
+        ...(payload.quoteForce !== undefined ? { quoteForce: payload.quoteForce === true } : {}),
+        at: payload.at,
+        items: payload.items,
+        recordTranscript: options?.recordTranscript === true,
+      });
+    },
+  });
+  assert.equal(first.status, "spoke");
+  assert.deepEqual([...first.spokenTexts], ["走啊，九点见"]);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]!.systemPrompt.includes(prompts.persona.slice(0, 40)), "personaName 指向的人格书必须注入 Speaker system prompt");
+  assert.doesNotMatch(requests[0]!.userPrompt, /走啊，九点见/, "首拍尚无我方发言可回灌");
+  // @ 必答拍 + 行首合法 [引用:901]：首气泡带引用与 quoteForce
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0]!.quote, true);
+  assert.equal(enqueued[0]!.quoteId, "901");
+  assert.equal(enqueued[0]!.quoteForce, true);
+  assert.equal(enqueued[0]!.recordTranscript, true);
+  assert.equal(enqueued[0]!.at, clock, "出站墙钟取 deps.now");
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0]!.chatKey, chatKey);
+  assert.equal(usage[0]!.entry.model, "speaker-1");
+  assert.equal(usage[0]!.at, clock);
+  assert.deepEqual([...bridge.snapshot(chatKey).recentSelfUtterances], [{ text: "走啊，九点见", at: clock }]);
+
+  // 第 2 拍：selfFeedback 必须带上第 1 拍我方发言
+  clock += 5_000;
+  const second = await bridge.handoff({
+    chatKey,
+    convId: chatKey,
+    beat: "[m:901] 乙(1): 今晚打游戏吗",
+    brief,
+    mustAnswer: true,
+    recentMessages: [],
+    quoteIds: ["901"],
+    seenLinks: new Set(),
+    enqueue: async () => {},
+  });
+  assert.equal(second.status, "spoke");
+  assert.equal(requests.length, 2);
+  assert.match(requests[1]!.userPrompt, /走啊，九点见/);
+});
+
+test("群聊集成 2c：回放拨钟下 peers / self / tracker 共用 socialNow，1v1 交替与 selfShare 正常推进", async () => {
+  const chatKey = "qq:group:777002c";
+  let clock = 1_000;
+  const requests: SpeakerCompletionRequest[] = [];
+  const bridge = createGroupBrainBridge({
+    prompts,
+    candidatesForChat: () => [{ provider: "test", modelId: "speaker-1" }],
+    isUncensoredModelOf: () => false,
+    now: () => clock,
+    socialNow: () => clock,
+    recordUsage: () => {},
+    completeText: async (req) => {
+      requests.push(req);
+      return { text: "在呢", usage: { provider: "test", model: "speaker-1", input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+    },
+  });
+  const speak = (msgId: string, text: string) =>
+    bridge.handoff({
+      chatKey,
+      convId: chatKey,
+      beat: `[m:${msgId}] 乙(1): ${text}`,
+      brief: { action: "handoff", reason: "被点名", scene: "闲聊", threads: [], references: [], focusMsgIds: [msgId] },
+      mustAnswer: true,
+      recentMessages: [{ msgId, speakerId: "1", speakerName: "乙", text, at: clock }],
+      quoteIds: [msgId],
+      seenLinks: new Set(),
+      enqueue: async () => {},
+    });
+  bridge.recordPeerMessage(chatKey, { msgId: "a1", speakerId: "1", speakerName: "乙", text: "在吗", at: clock });
+  await speak("a1", "在吗");
+  clock += 1_000;
+  bridge.recordPeerMessage(chatKey, { msgId: "a2", speakerId: "1", speakerName: "乙", text: "再说一句", at: clock });
+  const snapshot = bridge.snapshot(chatKey);
+  assert.equal(snapshot.messageCount, 3, "peers 两条 + self 一条都在同一拨钟滑窗内，不得因墙钟与回放钟错位被滑出");
+  assert.equal(snapshot.selfShare, 1 / 3);
+  assert.equal(snapshot.oneOnOne.active, true, "乙 → 我 → 乙 交替后 1v1 激活");
+  assert.equal(snapshot.oneOnOne.alternations, 3);
 });
 
 test("群聊集成 3：@ 拍主鱼未交棒 → buildFallbackBrief 兜底交棒 Speaker 正常出站，零裸正文泄露", async () => {

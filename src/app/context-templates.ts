@@ -37,11 +37,12 @@ export function buildContextTemplates(messages: MessageTable | undefined): Conte
   };
 }
 
-/** Speaker 输出解析协议常量（沉默令牌与引用前缀）。 */
-export function speakerProtocolOptions(messages: MessageTable | undefined): { silentToken: string; replyPrefix: string } {
+/** Speaker 输出解析协议常量（沉默令牌、引用前缀；旧人格遗留沉默令牌仅作防御性兜底）。 */
+export function speakerProtocolOptions(messages: MessageTable | undefined): { silentToken: string; replyPrefix: string; extraSilentTokens: string[] } {
   return {
     silentToken: requireMessage(messages, "speaker_silent_token"),
     replyPrefix: requireMessage(messages, "speaker_reply_prefix"),
+    extraSilentTokens: [requireMessage(messages, "speaker_legacy_silent_token")],
   };
 }
 

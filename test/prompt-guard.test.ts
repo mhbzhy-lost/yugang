@@ -1157,7 +1157,7 @@ test("finalizeRoundText：双块隔离、共享 nonce、不被引用原文挤掉
     assert.doesNotMatch(val, /[（）()]/, `${key} 不得含中英文圆括号：${val}`);
   }
   assert.ok(!messages["zero_egress_nudge"]!.includes("\\n"), "zero_egress_nudge 不得含字面 \\n");
-  assert.ok(!messages["zero_egress_nudge_ambient"]!.includes("\\n"), "zero_egress_nudge_ambient 不得含字面 \\n");
+  assert.ok(!messages["speaker_legacy_silent_token"]!.includes("\\n"), "speaker_legacy_silent_token 不得含字面 \\n");
 });
 
 test("neutralizeSpoofedHostTags + detectPromptInjection：覆盖 <system-reminder> 及变体", () => {

@@ -89,31 +89,40 @@ function escapeRegExp(text: string): string {
  * Zero-tool speaker output: `[silentToken]` or empty text means silence; otherwise blank lines and
  * newlines split bubbles (capped at `maxBubbles`). A line-leading reply tag is kept only for ids in
  * `allowedMsgIds`; any other id is stripped from the bubble and never surfaced as a quote.
+ * `quoteIds[i]` is the reply target of `bubbles[i]` (`undefined` when none); the two arrays stay the same length.
  */
 export function parseSpeakerOutput(
   rawText: string,
   allowedMsgIds: ReadonlySet<string>,
-  options: { readonly silentToken: string; readonly replyPrefix: string; readonly maxBubbles?: number },
+  options: {
+    readonly silentToken: string;
+    readonly replyPrefix: string;
+    readonly maxBubbles?: number;
+    /** Additional whole-output silence tokens (legacy persona wording); any hit means silence. */
+    readonly extraSilentTokens?: readonly string[];
+  },
 ): ParsedSpeakerOutput {
   const text = rawText.trim();
-  if (text.length === 0 || text.includes(options.silentToken)) {
+  if (text.length === 0 || text.includes(options.silentToken) || (options.extraSilentTokens ?? []).some((token) => text.includes(token))) {
     return { action: "silent", bubbles: [], quoteIds: [] };
   }
   const maxBubbles = Math.max(1, options.maxBubbles ?? DEFAULT_MAX_BUBBLES);
   const tagRe = new RegExp(`^\\s*${escapeRegExp(options.replyPrefix)}([^\\]\\s]+)\\]\\s*`);
   const bubbles: string[] = [];
-  const quoteIds: string[] = [];
+  const quoteIds: (string | undefined)[] = [];
   for (const raw of text.split(/\n+/)) {
     const bubble = raw.trim();
     if (bubble.length === 0) continue;
     const m = bubble.match(tagRe);
     let body = bubble;
+    let quoteId: string | undefined;
     if (m) {
       body = bubble.slice(m[0].length).trim();
-      if (allowedMsgIds.has(m[1]) && !quoteIds.includes(m[1])) quoteIds.push(m[1]);
+      if (allowedMsgIds.has(m[1]) && !quoteIds.includes(m[1])) quoteId = m[1];
     }
     if (body.length === 0) continue;
     bubbles.push(body);
+    quoteIds.push(quoteId);
     if (bubbles.length >= maxBubbles) break;
   }
   if (bubbles.length === 0) return { action: "silent", bubbles: [], quoteIds: [] };

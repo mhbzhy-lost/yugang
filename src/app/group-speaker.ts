@@ -9,8 +9,9 @@
  * - system 绝不含 runtime.md、dispatch / video / look 工具 schema 或任何 `style_hint_*`；
  * - 请求对象绝不携带 `tools` 字段（连 `tools: undefined` 都不放）；
  * - 未在当轮 `seenLinks` 快照内的外链、密钥、Markdown、超长、超段数、近期重复一律硬拒绝不入队；
- * - 自由拍沉默直接返回，绝不补跑、绝不写任何 `[潜水]`；只有 `@` 必答拍首轮无声才带提示补跑最多 1 次；
- * - 全部模型可见文案来自 `prompts` / `prompts.messages`，本文件零硬编码。
+ * - 自由拍沉默直接返回，绝不补跑；只有 `@` 必答拍首轮无声才带提示补跑最多 1 次；
+ * - 全部模型可见文案来自 `prompts` / `prompts.messages`，本文件零硬编码；
+ * - 模型补全与出站入队分两阶段：入队中途抛错只记 `error`、保留已成功入队的气泡，绝不再切候选重跑（防重复发言）。
  */
 import type { AssistantMessage, Models } from "@earendil-works/pi-ai";
 import {
@@ -174,9 +175,10 @@ export interface RunGroupSpeakerResult {
 }
 
 interface AttemptOutcome {
-  readonly accepted: string[];
-  /** 被安全防线拒发的条数（含重复引用被降级以外的拒绝）。 */
-  readonly rejected: number;
+  readonly action: "silent" | "speak";
+  readonly bubbles: readonly string[];
+  /** 与 `bubbles` 等长的逐气泡引用目标（无合法标签即 `undefined`）。 */
+  readonly quoteIds: readonly (string | undefined)[];
   readonly usage: SubagentUsageEntry[];
   readonly model?: string;
 }
@@ -189,26 +191,16 @@ function decideQuote(target: string | undefined, usedTargets: Set<string>): { qu
 }
 
 /**
- * 执行一次 Speaker 调用 + 解析 + 安全校验 + 入队。返回被接受的气泡；`accepted` 为空即本拍无声。
+ * 阶段一：在候选链内只做模型补全与确定性解析（零出站副作用）；`action === "silent"` 即本拍无声。
  */
-async function attemptOnce(
+async function completeOnce(
   input: RunGroupSpeakerInput,
   userPrompt: string,
 ): Promise<AttemptOutcome> {
-  const templates: ContextTemplates = buildContextTemplates(input.prompts.messages);
   const protocol = speakerProtocolOptions(input.prompts.messages);
   const allowedMsgIds = new Set(input.quoteIds);
-  const seen = new Set(input.seenLinks);
-  const limits = input.limits ?? { ...DEFAULT_LIMITS, mediaRoot: "." };
-  const now = input.now ?? Date.now;
-  const recent: { text: string; at: number }[] = (input.recent ?? []).map((entry) => ({ text: entry.text, at: entry.at }));
-  const secrets = input.secrets ?? [];
-  const nonce = input.nonce ?? `${now()}`;
   const completeText = input.completeText ?? (input.models ? createSpeakerCompleter(input.models) : undefined);
   if (!completeText) throw new Error("runGroupSpeaker: completeText or models is required");
-
-  const accepted: string[] = [];
-  const usedQuoteTargets = new Set<string>();
   const usage: SubagentUsageEntry[] = [];
   const result = await runWithModelFallback<AttemptOutcome, SubagentModelRef>(
     {
@@ -227,48 +219,67 @@ async function attemptOnce(
       const completion = await completeText({ model: ref, systemPrompt, userPrompt, ...(input.signal ? { signal: input.signal } : {}) });
       usage.push(completion.usage);
       const parsed = parseSpeakerOutput(completion.text, allowedMsgIds, protocol);
-      if (parsed.action === "silent") return { accepted: [], rejected: 0, usage, model: ref.modelId };
-      let rejected = 0;
-      for (const [index, bubble] of parsed.bubbles.entries()) {
-        const links = extractLinks(bubble);
-        const unverified = links.some((url) => !seen.has(url));
-        const rejection = unverified
-          ? { code: "unverified_link" as const }
-          : validateOutbound({ messages: [bubble] }, {
-              limits,
-              now: now(),
-              recent: [...recent, ...accepted.map((text) => ({ text, at: now() }))],
-              secrets,
-              ...(input.mustReply ? {} : { maxSegments: FREE_SPEAK_MAX_SEGMENTS }),
-            });
-        if (rejection) {
-          rejected++;
-          continue;
-        }
-        const target = parsed.quoteIds[index];
-        const first = index === 0;
-        const quote = input.mustReply && first
-          ? decideQuote(target ?? input.anchorMsgId, usedQuoteTargets)
-          : decideQuote(target, usedQuoteTargets);
-        const at = now();
-        const payload: OutboundPayload = {
-          items: [bubble],
-          quote: quote.quote,
-          ...(quote.quoteId !== undefined ? { quoteId: quote.quoteId } : {}),
-          ...(input.mustReply && first ? { quoteForce: true } : {}),
-          at,
-          // 避开 cmd-/dispatch-/busy: 等系统前缀 → chatlog 记为 "say"（S1）
-          key: `${input.conversationId}:speaker:${nonce}:${accepted.length}`,
-        };
-        await input.enqueue(payload, { recordTranscript: true });
-        recordSent(input.conversationId, [bubble], at);
-        accepted.push(bubble);
-        input.onSayCall?.(bubble);
-      }
-      return { accepted, rejected, usage, model: ref.modelId };
+      return { action: parsed.action, bubbles: parsed.bubbles, quoteIds: parsed.quoteIds, usage, model: ref.modelId };
     },
   );
   return result.value;
+}
+
+/**
+ * 阶段二：候选链之外，逐气泡过安全防线并入队记账。返回 `{ accepted, error }`：某条入队抛错即停止后续气泡并记 `error`，
+ * 已成功入队的气泡原样保留——绝不触发候选切换重跑，也不把已发声拍误报为安静拍。
+ */
+async function flushBubbles(
+  input: RunGroupSpeakerInput,
+  attempt: AttemptOutcome,
+): Promise<{ accepted: string[]; error?: string }> {
+  if (attempt.action === "silent") return { accepted: [] };
+  const seen = new Set(input.seenLinks);
+  const limits = input.limits ?? { ...DEFAULT_LIMITS, mediaRoot: "." };
+  const now = input.now ?? Date.now;
+  const recent: { text: string; at: number }[] = (input.recent ?? []).map((entry) => ({ text: entry.text, at: entry.at }));
+  const secrets = input.secrets ?? [];
+  const nonce = input.nonce ?? `${now()}`;
+  const accepted: string[] = [];
+  const usedQuoteTargets = new Set<string>();
+  for (const [index, bubble] of attempt.bubbles.entries()) {
+    const links = extractLinks(bubble);
+    const unverified = links.some((url) => !seen.has(url));
+    const rejection = unverified
+      ? { code: "unverified_link" as const }
+      : validateOutbound({ messages: [bubble] }, {
+          limits,
+          now: now(),
+          recent: [...recent, ...accepted.map((text) => ({ text, at: now() }))],
+          secrets,
+          ...(input.mustReply ? {} : { maxSegments: FREE_SPEAK_MAX_SEGMENTS }),
+        });
+    if (rejection) continue;
+    const target = attempt.quoteIds[index];
+    const first = index === 0;
+    const quote = input.mustReply && first
+      ? decideQuote(target ?? input.anchorMsgId, usedQuoteTargets)
+      : decideQuote(target, usedQuoteTargets);
+    const at = now();
+    const payload: OutboundPayload = {
+      items: [bubble],
+      quote: quote.quote,
+      ...(quote.quoteId !== undefined ? { quoteId: quote.quoteId } : {}),
+      ...(input.mustReply && first ? { quoteForce: true } : {}),
+      at,
+      // 避开 cmd-/dispatch-/busy: 等系统前缀 → chatlog 记为 "say"（S1）
+      key: `${input.conversationId}:speaker:${nonce}:${accepted.length}`,
+    };
+    try {
+      await input.enqueue(payload, { recordTranscript: true });
+    } catch (err) {
+      return { accepted, error: err instanceof Error ? err.message : String(err) };
+    }
+    recordSent(input.conversationId, [bubble], at);
+    accepted.push(bubble);
+    input.onSayCall?.(bubble);
+  }
+  return { accepted };
 }
 
 /**
@@ -289,16 +300,20 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
   let error: string | undefined;
 
   try {
-    const first = await attemptOnce(input, userPrompt);
+    const first = await completeOnce(input, userPrompt);
     usage.push(...first.usage);
     model = first.model;
-    spokenTexts = first.accepted;
-    if (spokenTexts.length === 0 && input.mustReply && !input.signal?.aborted) {
+    const flushed = await flushBubbles(input, first, 0);
+    spokenTexts = flushed.accepted;
+    error = flushed.error;
+    if (spokenTexts.length === 0 && error === undefined && input.mustReply && !input.signal?.aborted) {
       const retry = brainContextMessages(input.prompts.messages).speakerMustReplyRetry;
-      const second = await attemptOnce(input, `${userPrompt}\n\n${retry}`);
+      const second = await completeOnce(input, `${userPrompt}\n\n${retry}`);
       usage.push(...second.usage);
       model = second.model ?? model;
-      spokenTexts = second.accepted;
+      const retried = await flushBubbles(input, second, 1);
+      spokenTexts = retried.accepted;
+      error = retried.error;
     }
     if (spokenTexts.length > 0) firstSpeakAt = (input.now ?? Date.now)();
   } catch (err) {

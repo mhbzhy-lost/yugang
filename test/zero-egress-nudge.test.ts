@@ -137,18 +137,27 @@ test("shouldNudgeZeroEgress 群聊短路：自由拍 / @ 拍 / injection 一律�
     shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:private:1", mustAnswer: false }),
     false,
   );
+  // 私聊零出口前已贴过表情（reacted）→ 视为已回应，绝不补跑；未贴表情保持补跑
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:private:1", reacted: true }),
+    false,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:private:1", reacted: false }),
+    true,
+  );
 });
 
 test("zero_egress_nudge 文案已在 round-input.jsonc 定义并接入 rounds.ts", () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   assert.ok(prompts.messages["zero_egress_nudge"]?.includes("say_words"));
-  assert.ok(prompts.messages["zero_egress_nudge_ambient"]?.includes("say_words"));
-  assert.ok(prompts.messages["zero_egress_nudge_ambient"]?.includes("[潜水]"));
+  assert.equal(prompts.messages["zero_egress_nudge_ambient"], undefined, "ambient 死键已删除（群聊零补跑、私聊无 ambient 轮）");
 
   const rounds = readFileSync(join(ROOT, "src/app/rounds.ts"), "utf8");
   assert.ok(rounds.includes("shouldNudgeZeroEgress("));
   assert.ok(rounds.includes("mustAnswer: burst.mustAnswer"));
   assert.ok(rounds.includes('messages["zero_egress_nudge"]'));
-  assert.ok(rounds.includes('messages["zero_egress_nudge_ambient"]'));
+  assert.ok(!rounds.includes('messages["zero_egress_nudge_ambient"]'));
+  assert.ok(rounds.includes("reacted: reactedBeforeNudge"), "私聊 reacted 状态须传入补跑判定");
   assert.ok(prompts.messages["brain_identity_line"]?.includes("{{persona}}"));
 });

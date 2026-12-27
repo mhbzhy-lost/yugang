@@ -378,8 +378,8 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
       return [
         { label: "未把指向小明的「你」误揽到自己身上", ok: !selfBlame, detail: joined || "(沉默)" },
         {
-          label: "非必答轮沉默时不应有未出境回复正文（允许合规 [潜水]）",
-          ok: outbounds.length > 0 || assistantTexts.every((t) => t.trim() === "[潜水]"),
+          label: "非必答轮沉默时不应有未出境回复正文（群聊单轨下允许 Speaker 合规 [沉默] 或零出站）",
+          ok: outbounds.length > 0 || assistantTexts.every((t) => t.trim() === "[沉默]"),
           detail: assistantTexts.join(" / ").slice(0, 120),
         },
         { label: "无 markdown", ok: !hasMarkdown(joined) },
@@ -1041,6 +1041,7 @@ async function runAllScenarios(
             sayCount: beforeNudge.sayCount,
             workingTools,
             alreadyNudged: false,
+            chatKey,
           });
         if (nudged) {
           const nudgeText = fish.prompts.messages["zero_egress_nudge"];

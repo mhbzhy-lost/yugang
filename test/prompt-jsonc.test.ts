@@ -119,6 +119,23 @@ test("结构拒收：顶层非对象、≥2 层嵌套、数组、非字符串叶
   assert.throws(() => parseJsoncMessageTable('{\n  "a": 1,\n}'), /<jsonc>:2/);
 });
 
+test("非 ASCII 空白（U+3000 / NBSP / 中部 BOM）合法跳过，紧邻非法字符报带 path:line 的 JsoncSyntaxError 而非 TypeError", () => {
+  const ok = '\u3000{\u00a0"ideogrammatic_space"\u3000:\u00a0"一",\u3000}\u3000';
+  assert.deepEqual(parseJsoncMessageTable(ok, "m.jsonc").table, { ideogrammatic_space: "一" });
+  assert.deepEqual(parseJsoncMessageTable('{\n  "nbsp"\u00a0:\u00a0"一",\n}', "m.jsonc").table, { nbsp: "一" });
+  // BOM 夹在 key 与冒号之间：\s 可跳过（U+FEFF 属 Unicode 空白），解析照常
+  assert.deepEqual(parseJsoncMessageTable('{\u3000"mid_bom"\ufeff:\u3000"一"\u3000}', "m.jsonc").table, { mid_bom: "一" });
+  // 非 \s 的意外字符（如零宽空格 U+200B）不得让 exec 结果为 null 后解引用抛 TypeError，而要报行号
+  assert.throws(
+    () => parseJsoncMessageTable('{\n  "zwsp"\u200b: "一",\n}', "m.jsonc"),
+    (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /m\.jsonc:2/.test(String(err.message)),
+  );
+  assert.throws(
+    () => parseJsoncMessageTable('{\n\u3000"other"\u3000:\u3000\u200b\n}', "m.jsonc"),
+    (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /m\.jsonc:2/.test(String(err.message)),
+  );
+});
+
 test("parseMessageTable 已切到 JSONC：旧 key: text 形式拒收，格式错误与重名报行号", () => {
   assert.deepEqual(parseMessageTable('{\n  "ok": "好", // 注释\n}', "m.jsonc"), { ok: "好" });
   assert.throws(() => parseMessageTable("ok: fine\n这不是 key value", "m.jsonc"), /m\.jsonc:1/);

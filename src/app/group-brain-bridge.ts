@@ -2,7 +2,8 @@
  * 群聊 Brain → Speaker 交棒桥（Task 6）：
  * - per-chat 客观场感（`createSocialStateTracker`，入站 observe / 沉默拍 markBeat / 我方发言回灌）；
  * - 按轮 subId 暂存主鱼 `submit_situation_brief` 写入的 SituationBrief（每拍开始清空）；
- * - 交棒判定与 Speaker 调用编排：ignore 且非必答 → 沉默拍（零 [潜水] 入史）；handoff 或必答 → Speaker（未交棒用回退简报兜底，绝不裸发主鱼正文）。
+ * - 交棒判定与 Speaker 调用编排：ignore 且非必答 → 沉默拍（零沉默令牌入史）；handoff 或必答 → Speaker（未交棒用回退简报兜底，绝不裸发主鱼正文）。
+ * - 时钟：出站账本 / usage 走真实墙钟，场感 tracker 与 peers / self 回灌统一走 `socialNow`（离线回放拨钟时三者一致）。
  */
 import {
   buildFallbackBrief,
@@ -20,6 +21,12 @@ import { ledgerOf } from "../egress/ledger.ts";
 import { SPEAKER_REPLY_ENTRY_KIND } from "../compact.ts";
 import { runGroupSpeaker, type RunGroupSpeakerInput, type RunGroupSpeakerResult } from "./group-speaker.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
+import type { Models } from "@earendil-works/pi-ai";
+import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
+import type { ModelCircuitBreaker } from "../model/fallback.ts";
+import type { PromptSet } from "../prompt/index.ts";
+import type { SpeakerCompleter } from "./group-speaker.ts";
+import { replayNow } from "./replay-hooks.ts";
 import { brainContextMessages } from "./context-templates.ts";
 import { fishConfig, getFish, modelCircuit, models, speakerCandidatesForChat, usage } from "./state.ts";
 
@@ -100,14 +107,28 @@ export async function writeSpeakerReplyFeedback(
   }
 }
 
-export function createGroupBrainBridge(): GroupBrainBridge {
+/** 桥的可注入依赖：缺省全部沿用 `state.ts` 生产单例；单测注入 fake 以直接驱动 `handoff`。 */
+export interface GroupBrainBridgeDeps {
+  readonly prompts?: PromptSet;
+  readonly completeText?: SpeakerCompleter;
+  readonly candidatesForChat?: (chatKey: string) => readonly SubagentModelRef[];
+  readonly recordUsage?: (chatKey: string, entry: SubagentUsageEntry, at: number) => void;
+  readonly isUncensoredModelOf?: (chatKey: string, activeModel?: { provider: string; modelId: string }) => boolean;
+  /** 真实墙钟（出站账本 / usage）。 */
+  readonly now?: () => number;
+  /** 社交场感 tracker 时钟（peers / self / markBeat 共用；离线回放拨钟时注入 `replayNow`）。 */
+  readonly socialNow?: () => number;
+}
+
+export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBrainBridge {
   const trackers = new Map<string, SocialStateTracker>();
   const briefs = new Map<string, SituationBrief>();
   let selfSeq = 0;
+  const socialNow = deps.socialNow ?? deps.now ?? replayNow;
   const trackerOf = (chatKey: string): SocialStateTracker => {
     let tracker = trackers.get(chatKey);
     if (!tracker) {
-      tracker = createSocialStateTracker();
+      tracker = createSocialStateTracker({ now: socialNow });
       trackers.set(chatKey, tracker);
     }
     return tracker;
@@ -140,24 +161,30 @@ export function createGroupBrainBridge(): GroupBrainBridge {
         recordSilentBeat(chatKey);
         return { status: "brain_ignore", spokenTexts: [] };
       }
-      const fish = getFish();
-      const templates = brainContextMessages(fish.prompts.messages);
-      const candidates = speakerCandidatesForChat(chatKey);
-      const uncensored = fishConfig().config.uncensoredModels;
+      const prompts = deps.prompts ?? getFish().prompts;
+      const templates = brainContextMessages(prompts.messages);
+      const candidates = deps.candidatesForChat?.(chatKey) ?? speakerCandidatesForChat(chatKey);
       const brief = input.brief ?? buildFallbackBrief(input.recentMessages, templates.brainFallbackScene);
-      const wallClock = input.now ?? Date.now;
+      const wallClock = input.now ?? deps.now ?? Date.now;
       const eventClock = input.eventNow ?? wallClock;
       const wallNow = wallClock();
       const ledger = ledgerOf(input.convId);
+      const snapshot = trackerOf(chatKey).snapshot();
       const result: RunGroupSpeakerResult = await runGroupSpeaker({
-        prompts: fish.prompts,
+        prompts,
         chatKey,
         conversationId: input.convId,
         ...(input.personaName !== undefined ? { personaName: input.personaName } : {}),
-        packet: { beat: input.beat, brief, snapshot: trackerOf(chatKey).snapshot(), recentMessages: input.recentMessages },
+        packet: {
+          beat: input.beat,
+          brief,
+          snapshot,
+          recentMessages: input.recentMessages,
+          selfFeedback: snapshot.recentSelfUtterances.map((u) => u.text),
+        },
         candidates,
         circuit: modelCircuit,
-        isUncensoredModelOf: (key, active) => key === chatKey && isUncensoredModel(uncensored, active?.provider, active?.modelId),
+        isUncensoredModelOf: deps.isUncensoredModelOf ?? ((key, active) => key === chatKey && isUncensoredModel(fishConfig().config.uncensoredModels, active?.provider, active?.modelId)),
         quoteIds: input.quoteIds,
         ...(input.anchorMsgId !== undefined ? { anchorMsgId: input.anchorMsgId } : {}),
         mustReply: input.mustAnswer,
@@ -166,11 +193,12 @@ export function createGroupBrainBridge(): GroupBrainBridge {
         secrets: ledger.secrets,
         enqueue: input.enqueue,
         onSayCall: input.onSayCall,
-        models,
+        ...(deps.completeText ? { completeText: deps.completeText } : { models }),
         now: wallClock,
       });
       for (const entry of result.usage) {
-        usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, wallNow, "speaker");
+        if (deps.recordUsage) deps.recordUsage(chatKey, entry, wallNow);
+        else usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, wallNow, "speaker");
       }
       if (result.error !== undefined) console.warn(`[鱼缸] ${chatKey} Speaker 异常：${result.error}`);
       if (result.spokenTexts.length === 0) {

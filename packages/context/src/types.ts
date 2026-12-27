@@ -100,7 +100,8 @@ export interface SpeakerInputPacket {
 export interface ParsedSpeakerOutput {
   readonly action: "silent" | "speak";
   readonly bubbles: readonly string[];
-  readonly quoteIds: readonly string[];
+  /** Reply target per bubble (same length as `bubbles`); `undefined` when the bubble carries no valid reply tag. */
+  readonly quoteIds: readonly (string | undefined)[];
 }
 
 export type SituationBriefValidation =

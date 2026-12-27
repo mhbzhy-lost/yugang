@@ -1507,6 +1507,6 @@ test("brain_speaker_context 分组：buildContextTemplates 键集与 @yugang/con
   }
   assert.match(brain.brainIdentityLine, /机器人称呼/);
   assert.deepEqual(parseSpeakerOutput("[沉默]", new Set(), protocol), { action: "silent", bubbles: [], quoteIds: [] });
-  assert.deepEqual(parseSpeakerOutput("[引用:12]好\n\n再来", new Set(["12"]), protocol), { action: "speak", bubbles: ["好", "再来"], quoteIds: ["12"] });
+  assert.deepEqual(parseSpeakerOutput("[引用:12]好\n\n再来", new Set(["12"]), protocol), { action: "speak", bubbles: ["好", "再来"], quoteIds: ["12", undefined] });
   assert.throws(() => buildContextTemplates({}), /缺少文案 key/);
 });

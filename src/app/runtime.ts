@@ -355,7 +355,7 @@ const inbound = createInboundPipeline({
   recent: state.recent,
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
-  recordPeerMessage: (chatKey, line) => groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, line.at ?? Date.now(), {})),
+  recordPeerMessage: (chatKey, line) => groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, line.at ?? replayNow(), {})),
   scrubRecentMessage: state.scrubRecentMessage,
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,

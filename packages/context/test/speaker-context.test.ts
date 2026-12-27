@@ -83,7 +83,7 @@ test("parseSpeakerOutput：[沉默] 与空输出降级 silent", () => {
 
 test("parseSpeakerOutput：空行/换行拆气泡，至多 3 条", () => {
   const out = parseSpeakerOutput("第一句\n\n第二句\n第三句\n第四句", new Set(), { silentToken: "[沉默]", replyPrefix: "[引用:" });
-  assert.deepEqual(out, { action: "speak", bubbles: ["第一句", "第二句", "第三句"], quoteIds: [] });
+  assert.deepEqual(out.quoteIds, [undefined, undefined, undefined]);
   const two = parseSpeakerOutput("只有一句", new Set(), { silentToken: "[沉默]", replyPrefix: "[引用:" });
   assert.deepEqual(two.bubbles, ["只有一句"]);
   const custom = parseSpeakerOutput("1\n2\n3\n4", new Set(), { silentToken: "[沉默]", replyPrefix: "[引用:", maxBubbles: 4 });
@@ -94,8 +94,32 @@ test("parseSpeakerOutput：行首 [引用:id] 仅放行 allowedMsgIds 内的 id�
   const out = parseSpeakerOutput("[引用:102]回这句\n[引用:999]伪造的\n[引用:103]", new Set(["102", "103"]), { silentToken: "[沉默]", replyPrefix: "[引用:" });
   assert.equal(out.action, "speak");
   assert.deepEqual(out.bubbles, ["回这句", "伪造的"]);
-  assert.deepEqual([...out.quoteIds], ["102", "103"]);
+  assert.deepEqual([...out.quoteIds], ["102", undefined]);
   const mid = parseSpeakerOutput("话中[引用:102]不算行首", new Set(["102"]), { silentToken: "[沉默]", replyPrefix: "[引用:" });
-  assert.deepEqual([...mid.quoteIds], []);
+  assert.deepEqual([...mid.quoteIds], [undefined]);
   assert.equal(mid.bubbles[0], "话中[引用:102]不算行首");
+});
+
+test("parseSpeakerOutput：quoteIds 与 bubbles 按气泡下标一一对齐，无标签 / 非法 id 为 undefined", () => {
+  const opts = { silentToken: "[沉默]", replyPrefix: "[引用:" };
+  const mixed = parseSpeakerOutput("回甲一句\n[引用:5]回乙一句", new Set("5"), opts);
+  assert.equal(mixed.action, "speak");
+  assert.deepEqual(mixed.bubbles, ["回甲一句", "回乙一句"]);
+  assert.deepEqual([...mixed.quoteIds], [undefined, "5"]);
+  assert.equal(mixed.quoteIds.length, mixed.bubbles.length);
+  // 气泡 0 仅含非法 id 的标签（空正文被丢弃），气泡 1 的合法引用必须落在下标 0，不被污染
+  const tagOnly = parseSpeakerOutput("[引用:999]\n[引用:5]回乙一句", new Set("5"), opts);
+  assert.deepEqual(tagOnly.bubbles, ["回乙一句"]);
+  assert.deepEqual([...tagOnly.quoteIds], ["5"]);
+  // 同轮同目标重复引用：第二条不再带引用目标
+  const dup = parseSpeakerOutput("[引用:5]甲\n[引用:5]乙", new Set("5"), opts);
+  assert.deepEqual([...dup.quoteIds], ["5", undefined]);
+});
+
+test("parseSpeakerOutput：extraSilentTokens 命中即 silent（纯包零中文，令牌由宿主注入）", () => {
+  const opts = { silentToken: "[x]", replyPrefix: "[r:", extraSilentTokens: ["[legacy]"] };
+  assert.deepEqual(parseSpeakerOutput("[legacy]", new Set(), opts), { action: "silent", bubbles: [], quoteIds: [] });
+  assert.deepEqual(parseSpeakerOutput("[r:1]hi\n[legacy]", new Set("1"), opts), { action: "silent", bubbles: [], quoteIds: [] });
+  assert.equal(parseSpeakerOutput("[r:1]hi", new Set("1"), opts).action, "speak");
+  assert.equal(parseSpeakerOutput("[legacy]", new Set(), { silentToken: "[x]", replyPrefix: "[r:" }).action, "speak");
 });

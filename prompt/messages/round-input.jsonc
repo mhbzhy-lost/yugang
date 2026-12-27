@@ -112,7 +112,6 @@
     // 必答轮（@ / 私聊）零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
     // 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
     "zero_egress_nudge": "你刚才只输出了普通正文，没有调用出口工具，对方什么都没收到。这一轮必须回复，请立刻调用 say_words 或其它 say_* 出口工具把要说的话发出去。",
-    "zero_egress_nudge_ambient": "你刚才只输出了普通正文，没有调用出口工具，群里什么都没收到。如果要接话，请立刻调用 say_words、say_meme 或 react 把话发出去；如果不打算接话，只输出 [潜水]。",
     // /chat-draw 聊图测试模式轮次尾注（进模型，src/app/rounds.ts 消费；开关回执 cmd_chat_draw_* 在 human-commands.md）
     "chat_draw_group_hint": "聊图测试模式：已开启。",
     "chat_draw_private_hint": "聊图测试模式：已开启。",
@@ -177,6 +176,8 @@
     "brain_msg_id_separator": "] [m:",
     // 零工具 Speaker 的输出协议常量与宿主侧回退文案
     "speaker_silent_token": "[沉默]",
+    // 兼容旧人格文案的防御性兜底：Speaker 输出该遗留令牌同样判沉默（不入群、不补跑）
+    "speaker_legacy_silent_token": "[潜水]",
     "speaker_reply_prefix": "[引用:",
     "brain_fallback_scene": "本拍没有可用的客观分析，只有眼前这些原话。",
     "brain_self_feedback_prefix": "我方刚说过：",
