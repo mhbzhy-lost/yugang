@@ -535,7 +535,14 @@ function registerForward(ownerName: string, nodes: InjectBody["forward"]): { id:
 /** 快捷字段 → 段数组；顺序 reply → at → image/gif → card → forward → text。 */
 function buildSegments(body: InjectBody): { segments: OneBotSegment[]; forwardId?: string } {
   const segments: OneBotSegment[] = [];
-  if (body.segments !== undefined) return { segments: body.segments };
+  if (body.segments !== undefined) {
+    for (const target of body.at ?? []) {
+      const qq = target === "bot" ? String(SELF_ID) : String(target);
+      segments.push({ type: "at", data: { qq, ...(qq !== "all" ? { name: memberName(Number(qq)) ?? qq } : {}) } });
+    }
+    segments.push(...body.segments);
+    return { segments };
+  }
   if (body.quote !== undefined) segments.push({ type: "reply", data: { id: String(body.quote) } });
   if (body.replyForward !== undefined) segments.push({ type: "reply", data: { id: String(body.replyForward) } });
   for (const target of body.at ?? []) {

@@ -305,11 +305,14 @@ export interface ReplayChatlogLine {
   readonly chat: string;
   readonly from: string;
   readonly text: string;
-  readonly kind: "in" | "out";
+  readonly kind: "in" | "out" | "recall" | "free_browse";
   readonly userId?: string;
   readonly nickname?: string;
   readonly msgId?: string;
   readonly quotedMsgId?: string;
+  readonly targetMsgId?: string;
+  readonly topic?: string;
+  readonly mentionsBot?: boolean;
   readonly senderRole?: "owner" | "admin" | "member";
   readonly senderTitle?: string;
   readonly eventAt?: number;
@@ -326,8 +329,13 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
   } catch {
     return undefined;
   }
-  if (!isRecord(parsed) || typeof parsed.at !== "number" || typeof parsed.chat !== "string" || typeof parsed.text !== "string") return undefined;
-  if (parsed.kind !== "in" && parsed.kind !== "out") return undefined;
+  if (!isRecord(parsed) || typeof parsed.at !== "number" || typeof parsed.chat !== "string") return undefined;
+  if (parsed.kind !== "in" && parsed.kind !== "out" && parsed.kind !== "recall" && parsed.kind !== "free_browse") return undefined;
+  const text = typeof parsed.text === "string"
+    ? parsed.text
+    : (parsed.kind === "recall" || parsed.kind === "free_browse" ? "" : undefined);
+  if (text === undefined) return undefined;
+  if (parsed.kind === "recall" && (typeof parsed.targetMsgId !== "string" || parsed.targetMsgId.length === 0)) return undefined;
   const rawEventAt =
     typeof parsed.eventAt === "number" && Number.isFinite(parsed.eventAt) && parsed.eventAt > 0
       ? (parsed.eventAt < 1e11 ? parsed.eventAt * 1000 : parsed.eventAt)
@@ -336,12 +344,15 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
     at: parsed.at,
     chat: parsed.chat,
     from: typeof parsed.from === "string" ? parsed.from : "",
-    text: parsed.text,
+    text,
     kind: parsed.kind,
     ...(typeof parsed.userId === "string" ? { userId: parsed.userId } : {}),
     ...(typeof parsed.nickname === "string" ? { nickname: parsed.nickname } : {}),
     ...(parsed.msgId !== undefined ? { msgId: String(parsed.msgId) } : {}),
     ...(parsed.quotedMsgId !== undefined ? { quotedMsgId: String(parsed.quotedMsgId) } : {}),
+    ...(typeof parsed.targetMsgId === "string" && parsed.targetMsgId.length > 0 ? { targetMsgId: parsed.targetMsgId } : {}),
+    ...(typeof parsed.topic === "string" && parsed.topic.length > 0 ? { topic: parsed.topic } : {}),
+    ...(parsed.mentionsBot === true ? { mentionsBot: true } : {}),
     ...(parsed.role === "owner" || parsed.role === "admin" || parsed.role === "member" ? { senderRole: parsed.role } : {}),
     ...(typeof parsed.title === "string" ? { senderTitle: parsed.title } : {}),
     ...(rawEventAt !== undefined ? { eventAt: rawEventAt } : {}),
@@ -424,6 +435,10 @@ export interface ReplayMessage {
   readonly nickname: string;
   readonly text: string;
   readonly at: number;
+  readonly kind?: "in" | "recall" | "free_browse";
+  readonly targetMsgId?: string;
+  readonly topic?: string;
+  readonly mentionsBot?: boolean;
   readonly eventAt?: number;
   readonly senderRole?: "owner" | "admin" | "member";
   readonly senderTitle?: string;
@@ -461,19 +476,26 @@ export interface SlidingWindowPlan {
   readonly startIndex: number;
 }
 
+function isPreGateCommandText(text: string): boolean {
+  const stripped = text.replace(/\[图片\s+[^\]]+\]/g, "").trimStart();
+  return stripped.startsWith("/");
+}
+
 function filterReplayInbound(
   lines: readonly ReplayChatlogLine[],
   opts: { readonly chatKey?: string; readonly excludeFrom?: RegExp },
 ): ReplayChatlogLine[] {
   const exclude = opts.excludeFrom;
   return lines.filter((line) => {
-    if (line.kind !== "in") return false;
+    if (line.kind !== "in" && line.kind !== "recall" && line.kind !== "free_browse") return false;
     if (opts.chatKey !== undefined && line.chat !== opts.chatKey) return false;
-    const text = line.text.trim();
-    if (text.length === 0 || text.startsWith("/")) return false;
-    if (exclude !== undefined) {
-      const name = line.nickname ?? line.from;
-      if (name.length > 0 && exclude.test(name)) return false;
+    if (line.kind === "in") {
+      const text = line.text.trim();
+      if (text.length === 0) return false;
+      if (exclude !== undefined) {
+        const name = line.nickname ?? line.from;
+        if (name.length > 0 && exclude.test(name)) return false;
+      }
     }
     return true;
   });
@@ -503,6 +525,10 @@ function toReplayMessage(
     nickname: nickname.length > 0 ? nickname : userId,
     text: line.text,
     at: line.at,
+    ...(line.kind === "recall" || line.kind === "free_browse" ? { kind: line.kind } : {}),
+    ...(line.targetMsgId !== undefined ? { targetMsgId: line.targetMsgId } : {}),
+    ...(line.topic !== undefined ? { topic: line.topic } : {}),
+    ...(line.mentionsBot === true ? { mentionsBot: true } : {}),
     ...(line.eventAt !== undefined ? { eventAt: line.eventAt } : {}),
     ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
     ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
@@ -979,6 +1005,7 @@ function buildInjectPayload(
     nickname: msg.nickname,
     messageId: msg.messageId,
     eventAt: wallAt,
+    ...(msg.mentionsBot ? { at: ["bot"] } : {}),
     ...(msg.senderRole ? { senderRole: msg.senderRole } : {}),
     ...(msg.senderTitle ? { senderTitle: msg.senderTitle } : {}),
     ...(msg.quoted
@@ -1203,21 +1230,66 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       outOffset = outboundSize(ready.outbound);
       const toolOffset = outboundSize(ready.toolCalls);
 
-      let flushBody: { status?: string; outcome?: { seq: number; status: string; spokeCount: number; assistantCalls: number; error?: string }; error?: string };
+      let flushBody: { status?: string; outcome?: { seq: number; status: string; spokeCount: number; assistantCalls: number; error?: string }; error?: string } = {};
       try {
-      const expectedIds: string[] = [];
-      for (const msg of beat.messages) {
-        const id = await injectMsg(buildInjectPayload(groupId, msg, ready.ports.napcat, stagedMedia));
-        expectedIds.push(id);
-      }
+        const expectedIds: string[] = [];
+        for (const msg of beat.messages) {
+          if (msg.kind === "free_browse") {
+            const fbRes = await fetch(`${ready.controlUrl}/free-browse`, {
+              method: "POST",
+              headers: ctrlHeaders,
+              body: JSON.stringify({ chatKey, ...(msg.topic ? { topic: msg.topic } : {}) }),
+              signal: AbortSignal.timeout(args.beatTimeoutMs),
+            });
+            if (fbRes.ok) flushBody = (await fbRes.json()) as typeof flushBody;
+            else flushBody = { status: "error", error: `POST /free-browse 失败：HTTP ${fbRes.status}` };
+            await awaitIdle(args.beatTimeoutMs);
+            continue;
+          }
+          if (msg.kind === "recall") {
+            if (msg.targetMsgId) {
+              await injectMsg({ kind: "recall", groupId, messageId: msg.targetMsgId, userId: msg.userId });
+            }
+            continue;
+          }
+          const id = await injectMsg(buildInjectPayload(groupId, msg, ready.ports.napcat, stagedMedia));
+          if (!msg.mentionsBot && !isPreGateCommandText(msg.text)) {
+            expectedIds.push(id);
+          }
+        }
 
-      const flushRes = await fetch(`${ready.controlUrl}/flush-beat`, {
-        method: "POST",
-        headers: ctrlHeaders,
-        body: JSON.stringify({ chatKey, expectMessageIds: expectedIds, waitMs: 10_000 }),
-        signal: AbortSignal.timeout(args.beatTimeoutMs),
-      });
-      flushBody = (await flushRes.json()) as typeof flushBody;
+        if (expectedIds.length > 0) {
+          const flushRes = await fetch(`${ready.controlUrl}/flush-beat`, {
+            method: "POST",
+            headers: ctrlHeaders,
+            body: JSON.stringify({ chatKey, expectMessageIds: expectedIds, waitMs: 10_000 }),
+            signal: AbortSignal.timeout(args.beatTimeoutMs),
+          });
+          flushBody = (await flushRes.json()) as typeof flushBody;
+        } else {
+          // 闸前未授权 / 命令会被路由器静默放行进 pendingShardIds，须补一次空 expect 的 flush 避免 /idle 永久为 false
+          if (beat.messages.some((m) => m.kind !== "free_browse" && m.kind !== "recall" && isPreGateCommandText(m.text))) {
+            const flushDeadline = Date.now() + args.beatTimeoutMs;
+            await sleep(200);
+            while (Date.now() < flushDeadline) {
+              const flushRes = await fetch(`${ready.controlUrl}/flush-beat`, {
+                method: "POST",
+                headers: ctrlHeaders,
+                body: JSON.stringify({ chatKey, expectMessageIds: [], waitMs: 10_000 }),
+                signal: AbortSignal.timeout(args.beatTimeoutMs),
+              });
+              const extra = (await flushRes.json()) as typeof flushBody;
+              if (flushRes.status === 409) {
+                await sleep(100);
+                continue;
+              }
+              if (!flushBody.status) flushBody = extra.status === "empty" ? { status: "done" } : extra;
+              break;
+            }
+          }
+          await awaitIdle(args.beatTimeoutMs);
+          if (!flushBody.status) flushBody = { status: "done" };
+        }
       } catch (err) {
         // 单拍超时 / 失败不中止整场：记为 error 拍，继续跑完并照常落盘报告
         const error = `注入/冲刷失败：${err instanceof Error ? err.message : String(err)}`;
