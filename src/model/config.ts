@@ -179,6 +179,7 @@ export interface FishModelConfig {
   proxy?: string;
   /** provider 级分阶段 SSE 无响应超时（毫秒）；省略走全局默认 25s / 5s。 */
   sseTimeout?: { firstEventTimeoutMs?: number; chunkIdleTimeoutMs?: number };
+  thinkingLevel?: ResolvedThinking; // 角色引用显式声明的思考强度；缺省 = 不指定
 }
 
 /** 与 fish-config 的 ThinkingLevel 结构一致（就地声明避开循环 import）。 */
@@ -410,10 +411,10 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const mainRef = roleRef(roles, "main");
   const credentialsPath = options.credentialsPath ?? defaultAuthPath(configSource);
 
-  // 同一 {provider, model} 只建一份 FishModelConfig：全局角色之间、全局与 byGroup 之间都共用同一对象。
+  // 同一 {provider, model, thinking} 只建一份 FishModelConfig：全局角色之间、全局与 byGroup 之间都共用同一对象。
   const builtByRef = new Map<string, FishModelConfig>();
   const shared = (where: string, ref: RoleRef): FishModelConfig => {
-    const cacheKey = `${ref.provider}\0${ref.model}`;
+    const cacheKey = `${ref.provider}\0${ref.model}\0${ref.thinking ?? ""}`;
     const hit = builtByRef.get(cacheKey);
     if (hit) return hit;
     const built = buildConfig(file.providers, configSource, credentialsPath, where, ref);
@@ -423,16 +424,14 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const main = shared("models.main", mainRef);
 
   const visionRef = roles.vision ?? mainRef;
-  const vision = visionRef.provider === mainRef.provider && visionRef.model === mainRef.model
-    ? main
-    : shared("models.vision", visionRef);
+  const vision = sameRef(visionRef, mainRef) ? main : shared("models.vision", visionRef);
 
   let visionFallback: FishModelConfig | undefined;
   if (roles.vision_fallback) {
     const fallbackRef = roleRef(roles, "vision_fallback");
-    visionFallback = fallbackRef.provider === mainRef.provider && fallbackRef.model === mainRef.model
+    visionFallback = sameRef(fallbackRef, mainRef)
       ? main
-      : fallbackRef.provider === visionRef.provider && fallbackRef.model === visionRef.model
+      : sameRef(fallbackRef, visionRef)
         ? vision
         : shared("models.vision_fallback", fallbackRef);
   }
@@ -458,7 +457,7 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
           : shared("models.browser", browserRef);
 
   // 子代理细粒度角色（worker / news / research / eh / sandbox / repo / coding）：可选，缺省回退 main；
-  // shared() 按 {provider, model} 复用同一对象，所以与 main / drawer / browser 同款的配置天然共享实例
+  // shared() 按 {provider, model, thinking} 复用同一对象，所以与 main / drawer / browser 同款的配置天然共享实例
   const subagentRoles = {} as Record<SubagentDialogueRole, FishModelConfig>;
   for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
     subagentRoles[role] = shared(`models.${role}`, roles[role] ?? mainRef);
@@ -850,7 +849,7 @@ export function resolveSubagentModelChain(resolved: ResolvedGroupModels, role: S
 }
 
 function sameRef(a: RoleRef, b: RoleRef): boolean {
-  return a.provider === b.provider && a.model === b.model;
+  return a.provider === b.provider && a.model === b.model && (a.thinking ?? undefined) === (b.thinking ?? undefined);
 }
 
 function buildConfig(
@@ -887,6 +886,7 @@ function buildConfig(
     credentialsPath,
     ...(provider.proxy ? { proxy: provider.proxy } : {}),
     ...(sseTimeout ? { sseTimeout } : {}),
+    ...(typeof ref.thinking === "string" ? { thinkingLevel: ref.thinking } : {}),
   };
 }
 

@@ -449,3 +449,17 @@ test("createRuntimeToolsetDeps: 仅配置 browserServerUrl（无 browserClient�
   assert.equal(names.has("fetch_image"), true);
   assert.equal(names.has("look"), true);
 });
+
+test("pickWorkerCandidateModel / resolveUnifiedWorkerCandidates：透传 thinkingLevel，coding 与 main 同模型时保留 coding 的 high", () => {
+  const fromFishConfig = pickWorkerCandidateModel({ providerId: "zai-coding-cn", modelId: "glm-5.4", thinkingLevel: "high" });
+  assert.deepEqual(fromFishConfig, { provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "high" });
+  const fromRef = pickWorkerCandidateModel({ provider: "p", id: "m", thinkingLevel: "low" });
+  assert.deepEqual(fromRef, { provider: "p", id: "m", thinkingLevel: "low" });
+  assert.deepEqual(pickWorkerCandidateModel({ ref: { provider: "p", modelId: "m", thinking: "medium" } }), { provider: "p", id: "m", thinkingLevel: "medium" });
+  assert.deepEqual(pickWorkerCandidateModel({ providerId: "p", modelId: "m" }), { provider: "p", id: "m" }, "无 thinking 不挂字段");
+
+  const main = pickWorkerCandidateModel({ providerId: "zai-coding-cn", modelId: "glm-5.4" })!;
+  const chain = resolveUnifiedWorkerCandidates({ coding: fromFishConfig, main });
+  assert.deepEqual(chain, [{ provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "high" }], "同 provider:id 去重后保留首个（coding）的 thinkingLevel");
+  assert.deepEqual(resolveUnifiedWorkerCandidates({ main }), [main], "只有 main 时不凭空产生 thinkingLevel");
+});

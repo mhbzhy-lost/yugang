@@ -378,3 +378,59 @@ test("coding 热配置四处同步：fish.config.example 与 config TOOL.md 白�
   const toolRow = toolMd.split("\n").find((line) => line.startsWith("| coding |")) ?? "";
   assert.doesNotMatch(toolRow, /groups|timeoutSeconds|maxImages/, "TOOL.md coding 行不得再有 groups / timeoutSeconds / maxImages");
 });
+
+/* ───────────── models.<role>.thinking：角色级思考强度 ───────────── */
+
+test("loadFishModels：coding.thinking=high 与同模型无 thinking 的 main 实例隔离，null 等同省略，非法值抛中文错，byGroup 覆盖 main 后 coding 仍保留 thinkingLevel", () => {
+  const main = { provider: "p1", model: "m-main" };
+  const sel = loadFishModels(createModelsFixture({ main, coding: { provider: "p1", model: "m-main", thinking: "high" } }));
+  assert.equal("thinkingLevel" in sel.main, false, "未配 thinking 的 main 不挂 thinkingLevel 字段");
+  assert.equal(sel.coding?.thinkingLevel, "high");
+  assert.notEqual(sel.coding, sel.main, "同 {provider, model} 但 thinking 不同 → 不同实例");
+  assert.equal(sel.coding?.providerId, "p1");
+  assert.equal(sel.coding?.modelId, "m-main");
+
+  // 同 thinking 的角色仍共享实例；null 等同省略
+  const shared = loadFishModels(createModelsFixture({
+    main,
+    coding: { provider: "p1", model: "m-main", thinking: "high" },
+    research: { provider: "p1", model: "m-main", thinking: "high" },
+    worker: { provider: "p1", model: "m-main", thinking: null },
+  }));
+  assert.equal(shared.coding, shared.research, "同 {provider, model, thinking} 复用同一对象");
+  assert.equal(shared.worker, shared.main, "thinking: null 等同省略 → 与 main 共享");
+  assert.equal("thinkingLevel" in shared.main, false);
+
+  // byGroup 只覆盖 main：coding 仍保持自身配置与 thinkingLevel
+  const byGroupSel = loadFishModels(createModelsFixture({
+    main,
+    coding: { provider: "p1", model: "m-main", thinking: "high" },
+    byGroup: { "456": { main: { provider: "p2", model: "m-browser" } } },
+  }));
+  const r456 = resolveGroupModels(byGroupSel, "qq:group:456");
+  assert.equal(r456.main.modelId, "m-browser");
+  assert.equal(r456.coding, byGroupSel.coding, "群覆盖 main 不影响 coding");
+  assert.equal(r456.coding.thinkingLevel, "high");
+  assert.deepEqual(
+    resolveSubagentModelChain(r456, "coding").map((c) => `${c.providerId}/${c.modelId}`),
+    ["p1/m-main", "p2/m-browser"],
+  );
+
+  // 未配 thinking 时行为不变：coding 与 main 同一对象
+  const plain = loadFishModels(createModelsFixture({ main, coding: { provider: "p1", model: "m-main" } }));
+  assert.equal(plain.coding, plain.main);
+  assert.equal(resolveGroupModels(plain, "qq:group:456").coding, resolveGroupModels(plain, "qq:group:456").main);
+
+  for (const [where, modelsSection, label] of [
+    ["全局", { main, coding: { provider: "p1", model: "m-main", thinking: "ultra" } }, "models.coding"],
+    ["fallbacks", { main, fallbacks: { coding: [{ provider: "p1", model: "m-main", thinking: 1 }] } }, "models.fallbacks.coding[0]"],
+  ] as const) {
+    assert.throws(
+      () => loadFishModels(createModelsFixture(modelsSection as Record<string, unknown>)),
+      (err: unknown) => err instanceof Error && err.message.startsWith(`${label}.thinking 必须是 off / minimal / low / medium / high / xhigh / max 之一`),
+      `${where} 的非法 thinking 必须报中文错`,
+    );
+  }
+  assert.equal(schema.ROLE_THINKING_LEVELS.includes("high"), true);
+  assert.deepEqual([...schema.ROLE_THINKING_LEVELS], ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+});

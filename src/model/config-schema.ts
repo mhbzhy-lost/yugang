@@ -81,7 +81,13 @@ export interface ProviderConfig {
 export interface RoleRef {
   provider: string;
   model: string;
+  /** 可选思考强度（与 pi-ai ModelThinkingLevel 同一档位表）；缺省或 null 等同省略。 */
+  thinking?: RoleThinkingLevel;
 }
+
+/** 角色级思考强度白名单（与 @earendil-works/pi-ai MODEL_THINKING_LEVELS 同序）。 */
+export const ROLE_THINKING_LEVELS = Object.freeze(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const);
+export type RoleThinkingLevel = (typeof ROLE_THINKING_LEVELS)[number];
 
 /**
  * 角色级兜底链可配置的角色（models.fallbacks.* 与 byGroup[g].fallbacks.*）：
@@ -234,6 +240,12 @@ export function validateModelsRootShape(raw: unknown, filePath: string): asserts
  */
 export function validateRoleRefShape(raw: unknown, label: string, note?: string): RoleRef {
   if (!RoleRefValidator.check(raw)) throw new Error(`${label} 必须同时写 provider 和 model${note ? `（${note}）` : ""}`);
+  const thinking = (raw as { thinking?: unknown }).thinking;
+  if (thinking !== undefined && thinking !== null && !(ROLE_THINKING_LEVELS as readonly unknown[]).includes(thinking)) {
+    throw new Error(
+      `${label}.thinking 必须是 ${ROLE_THINKING_LEVELS.join(" / ")} 之一（收到 ${JSON.stringify(thinking)}）`,
+    );
+  }
   return raw;
 }
 

@@ -7,6 +7,10 @@ import { createWorkerHostDeps, resolveUnifiedWorkerCandidates } from "../src/app
 import { renderSubagentResultFrame } from "../src/app/async-jobs.ts";
 import { SUBAGENT_ROLE_FALLBACK_CHAIN } from "../src/model/config.ts";
 import type { WorkerOutboxItem } from "../src/worker/types.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createFishModels } from "../src/model/models.ts";
+import type { FishModelConfig } from "../src/model/config.ts";
 
 test("resolveUnifiedWorkerCandidates walks coding -> research -> worker -> main without mutating SUBAGENT_ROLE_FALLBACK_CHAIN.worker", () => {
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.worker, ["main"]);
@@ -525,4 +529,136 @@ test("runWorkerTurn maxSteps wrap-up: (a) non-empty summary returns ok preservin
   });
   assert.equal(failWrap.status, "failed");
   assert.ok(failWrap.error?.includes("max_steps"));
+});
+
+test("runWorkerTurn：candidate.thinkingLevel 以 reasoning 透传给 streamFn 与 models.streamSimple（主循环与 maxSteps 收尾）", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+  const base = {
+    conversationId: "conv-thinking",
+    jobId: "job-thinking",
+    task: "测试思考透传",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-26",
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [{ name: "ping", description: "ping", parameters: { type: "object", properties: {} }, execute: async () => ({ text: "pong" }) }],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1", thinkingLevel: "high" }],
+  } as const;
+
+  // (a) streamFn 路径：两处调用都收到 reasoning: "high"
+  const streamFnOpts: unknown[] = [];
+  let step = 0;
+  await runWorkerTurn({
+    ...base,
+    streamFn: async function* (_m: unknown, _ctx: unknown, opts?: unknown) {
+      streamFnOpts.push(opts);
+      const call = { type: "toolCall" as const, id: "c", name: "ping", arguments: {} };
+      if (step === 0) {
+        step += 1;
+        yield { type: "thinking_delta", delta: "想一想" };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } } };
+      } else {
+        yield { type: "text_delta", delta: "好" };
+        yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "好" }], stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } } };
+      }
+    },
+  });
+  assert.deepEqual(streamFnOpts, [{ signal: base.signal, reasoning: "high" }, { signal: base.signal, reasoning: "high" }]);
+
+  // (b) streamSimple 路径：maxSteps 收尾调用同样带 reasoning
+  const simpleOpts: unknown[] = [];
+  const wrapCalls: unknown[] = [];
+  await runWorkerTurn({
+    ...base,
+    maxSteps: 1,
+    models: {
+      getModel: (p: string, id: string) => ({ provider: p, id }),
+      streamSimple: (_m: unknown, _ctx: unknown, opts?: unknown) => {
+        (opts as { tools?: unknown }).tools === undefined ? simpleOpts.push(opts) : wrapCalls.push(opts);
+        return (async function* () {
+          const call = { type: "toolCall" as const, id: "c", name: "ping", arguments: {} };
+          yield { type: "toolcall_end", toolCall: call };
+          yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } } };
+        })();
+      },
+    } as never,
+  });
+  assert.equal(wrapCalls.length + simpleOpts.length, 2, "主循环 + 收尾各一次");
+  for (const opts of [...wrapCalls, ...simpleOpts]) assert.deepEqual(opts, { signal: base.signal, reasoning: "high" });
+});
+
+test("端到端：真实 createFishModels（zai 协议）收到 reasoning=high 时请求体为 thinking.enabled + reasoning_effort:high", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c: Buffer) => (raw += c.toString("utf8")));
+    req.on("end", () => {
+      bodies.push(JSON.parse(raw));
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+        `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "glm-5.4", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.write(chunk({ role: "assistant", content: "好的" }, null));
+      res.write(chunk({}, "stop"));
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const cfg: FishModelConfig = {
+      providerId: "zai-coding-cn",
+      modelId: "glm-5.4",
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      api: "openai-completions",
+      // 与本机 models.json 的 glm-5.4 条目同形状：reasoning + zai thinkingFormat + supportsReasoningEffort + thinkingLevelMap
+      models: [{
+        id: "glm-5.4",
+        name: "glm-5.4",
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 8192,
+        maxTokens: 512,
+        thinkingLevelMap: { low: "low", high: "high", max: "max", off: null, minimal: null, medium: null, xhigh: null },
+        compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: true, maxTokensField: "max_tokens", thinkingFormat: "zai", supportsStrictMode: true, zaiToolStream: true },
+      }],
+      key: "test-key",
+      keySource: "test",
+      configSource: "test",
+      credentialsPath: "test",
+    };
+    const models = createFishModels(cfg);
+    const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+    const run = (thinkingLevel: "high" | "off" | undefined) =>
+      runWorkerTurn({
+        conversationId: "conv-zai",
+        jobId: "job-zai",
+        task: "hi",
+        policy,
+        deliveryMode: "inject",
+        currentDate: "2026-12-26",
+        signal: new AbortController().signal,
+        systemPrompt: "date={{currentDate}}",
+        tools: [],
+        models,
+        candidateModels: [{ provider: "zai-coding-cn", id: "glm-5.4", ...(thinkingLevel ? { thinkingLevel } : {}) }],
+      });
+    const res = await run("high");
+    assert.equal(res.status, "ok", res.error);
+    assert.deepEqual((bodies[0] as { thinking: unknown }).thinking, { type: "enabled", clear_thinking: false });
+    assert.equal((bodies[0] as { reasoning_effort: unknown }).reasoning_effort, "high");
+    // "off"：显式归一为 undefined，防止 pi-ai 在 thinkingLevelMap.off=null 时把 "off" 向上 clamp 成 low
+    await run("off");
+    assert.deepEqual((bodies[1] as { thinking: unknown }).thinking, { type: "disabled" });
+    assert.equal("reasoning_effort" in (bodies[1] as object), false);
+    // 未指定：thinking disabled
+    await run(undefined);
+    assert.deepEqual((bodies[2] as { thinking: unknown }).thinking, { type: "disabled" });
+    assert.equal("reasoning_effort" in (bodies[2] as object), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

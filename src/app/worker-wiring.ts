@@ -23,10 +23,15 @@ export interface UnifiedWorkerModelSlots {
 
 /** 从 FishModelConfig（providerId/modelId）或 ModelRef（provider/modelId|id）提取 Worker 候选模型。 */
 export function pickWorkerCandidateModel(ref: unknown): WorkerCandidateModel | undefined {
-  const r = ref as { providerId?: string; provider?: string; modelId?: string; id?: string; ref?: { providerId?: string; provider?: string; modelId?: string } } | undefined;
+  const r = ref as {
+    providerId?: string; provider?: string; modelId?: string; id?: string;
+    thinkingLevel?: ModelThinkingLevel; thinking?: string;
+    ref?: { providerId?: string; provider?: string; modelId?: string; thinkingLevel?: ModelThinkingLevel; thinking?: string };
+  } | undefined;
   const provider = r?.providerId ?? r?.provider ?? r?.ref?.providerId ?? r?.ref?.provider;
   const id = r?.modelId ?? r?.id ?? r?.ref?.modelId;
-  return provider && id ? { provider, id } : undefined;
+  const thinkingLevel = (r?.thinkingLevel ?? r?.thinking ?? r?.ref?.thinkingLevel ?? r?.ref?.thinking) as ModelThinkingLevel | undefined;
+  return provider && id ? { provider, id, ...(thinkingLevel ? { thinkingLevel } : {}) } : undefined;
 }
 
 /** 全能 Worker 候选链：coding → research → worker → main（去重保序）。 */

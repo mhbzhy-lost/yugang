@@ -156,8 +156,9 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
         if (input.signal.aborted) return mkResult("aborted", "", "aborted");
 
         const stepStart = Date.now();
+        const reasoning = candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel;
         const stream = input.streamFn
-          ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: frozenTools, messages }, { signal: input.signal })
+          ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: frozenTools, messages }, { signal: input.signal, reasoning })
           : (input.models.streamSimple as unknown as (
               m: unknown,
               ctx: unknown,
@@ -165,7 +166,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             ) => AsyncIterable<unknown>)(
               model,
               { systemPrompt: frozenSystemPrompt, tools: frozenTools, messages },
-              { signal: input.signal, reasoning: candidate.thinkingLevel },
+              { signal: input.signal, reasoning },
             );
 
         const toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
@@ -175,7 +176,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
 
         for await (const rawEv of stream) {
           const ev = rawEv as StreamEventLike;
-          if (!sawFirst && (ev.type === "text_delta" || ev.type === "done" || ev.type === "tool_call" || ev.type === "toolcall_end")) {
+          if (!sawFirst && (ev.type === "text_delta" || ev.type === "thinking_delta" || ev.type === "done" || ev.type === "tool_call" || ev.type === "toolcall_end")) {
             sawFirst = true;
             if (ttftMs === undefined) ttftMs = Date.now() - stepStart;
           }
@@ -318,8 +319,9 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
           } as Message);
           let wrapText = "";
           try {
+            const reasoning = candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel;
             const wrapStream = input.streamFn
-              ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: [], messages }, { signal: input.signal })
+              ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: [], messages }, { signal: input.signal, reasoning })
               : (input.models.streamSimple as unknown as (
                   m: unknown,
                   ctx: unknown,
@@ -327,7 +329,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
                 ) => AsyncIterable<unknown>)(
                   model,
                   { systemPrompt: frozenSystemPrompt, tools: [], messages },
-                  { signal: input.signal, reasoning: candidate.thinkingLevel },
+                  { signal: input.signal, reasoning },
                 );
             for await (const rawEv of wrapStream) {
               const ev = rawEv as StreamEventLike;
