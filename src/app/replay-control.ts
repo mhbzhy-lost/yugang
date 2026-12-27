@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { EngageNext } from "../channel/engage-next.ts";
 import type { UsageSnapshot } from "../records/usage.ts";
+import { groupStreamHost, type GroupInboundStreamInput } from "./group-stream-host.ts";
 import { isReplayModeAllowed, setReplayNowOverride } from "./replay-hooks.ts";
 
 export interface ReplayRoundOutcome {
@@ -21,7 +22,7 @@ export interface ReplayRoundOutcome {
 }
 
 export interface ReplayControlDeps {
-  engageNext: Pick<EngageNext, "flushNow" | "pendingShardIds" | "hasPendingWork">;
+  engageNext: Pick<EngageNext, "flushNow" | "pendingShardIds" | "hasPendingWork"> & Partial<Pick<EngageNext, "triggerBrowseNow">>;
   hasDebouncerPending: () => boolean;
   hasPrivateBacklogPending?: () => boolean;
   isConversationBusy: (convKey: string | number) => boolean;
@@ -196,6 +197,95 @@ export async function startReplayControlServer(opts: {
           return;
         }
         if (status === "empty") {
+          sendJson(res, 200, { status });
+          return;
+        }
+        await deps.drainLoop();
+        const after = deps.lastRoundOutcomeOf(chatKey);
+        sendJson(res, 200, {
+          status,
+          ...(after && after.seq > beforeSeq ? { outcome: after } : {}),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/warm-read") {
+        const body = await readJsonBody(req);
+        const chatKey = typeof body.chatKey === "string" ? body.chatKey.trim() : "";
+        if (!chatKey) {
+          sendJson(res, 400, { error: "missing_chatKey" });
+          return;
+        }
+        if (!Array.isArray(body.messages)) {
+          sendJson(res, 400, { error: "invalid_messages" });
+          return;
+        }
+        const markRead = body.markRead !== false;
+        let lastSeq = 0;
+        let count = 0;
+        for (const raw of body.messages) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            sendJson(res, 400, { error: "invalid_message_item" });
+            return;
+          }
+          const item = raw as Record<string, unknown>;
+          const userId = typeof item.userId === "string" || typeof item.userId === "number" ? item.userId : "";
+          const nickname = typeof item.nickname === "string" ? item.nickname : "";
+          const text = typeof item.text === "string" ? item.text : "";
+          const at = typeof item.at === "number" && Number.isFinite(item.at) ? item.at : 0;
+          const replyRaw = item.reply && typeof item.reply === "object" && !Array.isArray(item.reply)
+            ? (item.reply as Record<string, unknown>)
+            : undefined;
+          const input: GroupInboundStreamInput = {
+            ...(typeof item.id === "string" || typeof item.id === "number" ? { id: item.id } : {}),
+            userId,
+            nickname,
+            text,
+            at,
+            ...(item.senderRole === "owner" || item.senderRole === "admin" || item.senderRole === "member" ? { senderRole: item.senderRole } : {}),
+            ...(typeof item.senderTitle === "string" ? { senderTitle: item.senderTitle } : {}),
+            ...(typeof item.mentionsBot === "boolean" ? { mentionsBot: item.mentionsBot } : {}),
+            ...(Array.isArray(item.mentionTargets) ? { mentionTargets: item.mentionTargets.map((t) => String(t)) } : {}),
+            ...(replyRaw && (typeof replyRaw.id === "string" || typeof replyRaw.id === "number")
+              ? {
+                  reply: {
+                    id: replyRaw.id,
+                    ...(typeof replyRaw.author === "string" ? { author: replyRaw.author } : {}),
+                    ...(typeof replyRaw.isSelf === "boolean" ? { isSelf: replyRaw.isSelf } : {}),
+                    ...(typeof replyRaw.preview === "string" ? { preview: replyRaw.preview } : {}),
+                  },
+                }
+              : {}),
+            entered: true,
+          };
+          lastSeq = groupStreamHost.appendInbound(chatKey, input).seq;
+          count += 1;
+        }
+        if (markRead && lastSeq > 0) groupStreamHost.markReadUpTo(chatKey, lastSeq);
+        sendJson(res, 200, { ok: true, count, lastSeq, markedRead: markRead });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/free-browse") {
+        const body = await readJsonBody(req);
+        const chatKey = typeof body.chatKey === "string" ? body.chatKey.trim() : "";
+        if (!chatKey) {
+          sendJson(res, 400, { error: "missing_chatKey" });
+          return;
+        }
+        const trigger = deps.engageNext.triggerBrowseNow;
+        if (!trigger) {
+          sendJson(res, 501, { error: "free_browse_unavailable" });
+          return;
+        }
+        const topic = typeof body.topic === "string" && body.topic.trim().length > 0 ? body.topic.trim() : undefined;
+        const beforeSeq = deps.lastRoundOutcomeOf(chatKey)?.seq ?? 0;
+        const status = await trigger(chatKey, topic);
+        if (status === "busy") {
+          sendJson(res, 409, { status, error: "conversation_busy" });
+          return;
+        }
+        if (status === "disabled") {
           sendJson(res, 200, { status });
           return;
         }

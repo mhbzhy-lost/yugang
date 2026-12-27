@@ -36,6 +36,8 @@ const LAUNCH_TS = join(REPO_ROOT, "scripts", "itbed", "launch.ts");
 
 export const REPLAY_DEFAULT_BEATS = 15;
 export const REPLAY_DEFAULT_GAP_SECONDS = 120;
+export const REPLAY_DEFAULT_WARMUP = 30;
+export const REPLAY_DEFAULT_STEP_SECONDS = 90;
 export const REPLAY_DEFAULT_GROUP = "659976571";
 export const REPLAY_DEFAULT_EXCLUDE = "大肥鱼|怀特|阿蓝|能工智人";
 export const REPLAY_DEFAULT_BEAT_TIMEOUT_MS = 180_000;
@@ -45,6 +47,11 @@ export interface ReplayArgs {
   readonly input: string;
   readonly persona: string;
   readonly beats: number;
+  readonly beatsExplicit?: boolean;
+  readonly window?: number;
+  readonly warmup: number;
+  readonly stepSeconds: number;
+  readonly offset?: number;
   readonly group: string;
   readonly gapSeconds: number;
   readonly excludeFrom: string;
@@ -79,7 +86,11 @@ export function replayUsage(): string {
   --persona <名>           回放人格（如 鲸鱼娘 / 爱莉希雅 / grok，须在 prompt/personas/ 下）
 
 选项：
-  --beats <N>              最多回放多少拍（缺省 ${REPLAY_DEFAULT_BEATS}）
+  --beats <N>              最多回放多少拍（缺省 ${REPLAY_DEFAULT_BEATS}；滑窗模式下作为最大回放拍数封顶）
+  --window <N>             启用连续消息滑窗模式，选取连续 N 条消息（20..1000；缺省取尾部）
+  --warmup <M>             滑窗前 M 条静默预热并标已读（缺省 ${REPLAY_DEFAULT_WARMUP}，须 < N）
+  --step-seconds <S>       滑窗模式每拍时间步长秒数（缺省 ${REPLAY_DEFAULT_STEP_SECONDS}）
+  --offset <idx>           滑窗模式 0-based 起始下标（缺省取尾部连续 N 条）
   --group <id>             群号（缺省从文件名提取，再缺省 ${REPLAY_DEFAULT_GROUP}）
   --gap-seconds <N>        聚合成同一拍的时间间隔（缺省 ${REPLAY_DEFAULT_GAP_SECONDS}）
   --exclude-from <正则>    排除的群内 bot 昵称正则（逗号分隔；缺省 ${REPLAY_DEFAULT_EXCLUDE}）
@@ -109,6 +120,10 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let input: string | undefined;
   let persona: string | undefined;
   let beats: number | undefined;
+  let windowSize: number | undefined;
+  let warmup: number | undefined;
+  let stepSeconds: number | undefined;
+  let offset: number | undefined;
   let group: string | undefined;
   let gapSeconds: number | undefined;
   let excludeFrom: string | undefined;
@@ -152,6 +167,30 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
         const raw = Number(takeValue());
         if (!Number.isInteger(raw) || raw < 1 || raw > 500) throw new Error(`--beats 必须是 1..500 的整数，收到：${raw}`);
         beats = raw;
+        break;
+      }
+      case "--window": {
+        const raw = Number(takeValue());
+        if (!Number.isInteger(raw) || raw < 20 || raw > 1000) throw new Error(`--window 必须是 20..1000 的整数，收到：${raw}`);
+        windowSize = raw;
+        break;
+      }
+      case "--warmup": {
+        const raw = Number(takeValue());
+        if (!Number.isInteger(raw) || raw < 0) throw new Error(`--warmup 必须是非负整数，收到：${raw}`);
+        warmup = raw;
+        break;
+      }
+      case "--step-seconds": {
+        const raw = Number(takeValue());
+        if (!Number.isFinite(raw) || raw < 1 || raw > 86_400) throw new Error(`--step-seconds 必须是 1..86400，收到：${raw}`);
+        stepSeconds = raw;
+        break;
+      }
+      case "--offset": {
+        const raw = Number(takeValue());
+        if (!Number.isInteger(raw) || raw < 0) throw new Error(`--offset 必须是非负整数，收到：${raw}`);
+        offset = raw;
         break;
       }
       case "--group":
@@ -248,10 +287,21 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   // Validate immediately for conflict detection
   parseReplayToolPolicy({ default: toolDefault, mock: mockTools, real: finalRealTools });
 
+  const finalWarmup = warmup ?? REPLAY_DEFAULT_WARMUP;
+  const finalStepSeconds = stepSeconds ?? REPLAY_DEFAULT_STEP_SECONDS;
+  if (windowSize !== undefined && finalWarmup >= windowSize) {
+    throw new Error(`--warmup 必须小于 --window（收到 warmup=${finalWarmup}, window=${windowSize}）`);
+  }
+
   return {
     input,
     persona,
     beats: beats ?? REPLAY_DEFAULT_BEATS,
+    ...(beats !== undefined ? { beatsExplicit: true } : {}),
+    ...(windowSize !== undefined ? { window: windowSize } : {}),
+    warmup: finalWarmup,
+    stepSeconds: finalStepSeconds,
+    ...(offset !== undefined ? { offset } : {}),
     group: group ?? REPLAY_DEFAULT_GROUP,
     gapSeconds: gapSeconds ?? REPLAY_DEFAULT_GAP_SECONDS,
     excludeFrom: excludeFrom ?? REPLAY_DEFAULT_EXCLUDE,
@@ -432,17 +482,31 @@ function hasReadableText(text: string): boolean {
   return text.replace(MEDIA_PLACEHOLDER_RE, "").trim().length > 0;
 }
 
-export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[], options: ReplayBeatOptions): ReplayBeat[] {
-  const gapMs = Math.max(1, options.gapMs);
-  const exclude = options.excludeFrom;
-  const skipMediaOnly = options.skipMediaOnlyBeats ?? true;
-  const byMsgId = new Map<string, ReplayChatlogLine>();
-  for (const line of lines) {
-    if (line.msgId !== undefined && line.msgId.length > 0) byMsgId.set(line.msgId, line);
-  }
-  const inbound = lines.filter((line) => {
+export interface SlidingWindowPlanOptions {
+  readonly chatKey?: string;
+  readonly excludeFrom?: RegExp;
+  readonly windowSize: number;
+  readonly warmupSize: number;
+  readonly stepSeconds: number;
+  readonly offset?: number;
+  readonly maxBeats?: number;
+}
+
+export interface SlidingWindowPlan {
+  readonly warmup: readonly ReplayMessage[];
+  readonly beats: readonly ReplayBeat[];
+  readonly totalWindowMessages: number;
+  readonly startIndex: number;
+}
+
+function filterReplayInbound(
+  lines: readonly ReplayChatlogLine[],
+  opts: { readonly chatKey?: string; readonly excludeFrom?: RegExp },
+): ReplayChatlogLine[] {
+  const exclude = opts.excludeFrom;
+  return lines.filter((line) => {
     if (line.kind !== "in") return false;
-    if (options.chatKey !== undefined && line.chat !== options.chatKey) return false;
+    if (opts.chatKey !== undefined && line.chat !== opts.chatKey) return false;
     const text = line.text.trim();
     if (text.length === 0 || text.startsWith("/")) return false;
     if (exclude !== undefined) {
@@ -451,6 +515,101 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
     }
     return true;
   });
+}
+
+function toReplayMessage(
+  line: ReplayChatlogLine,
+  fallbackIndex: number,
+  byMsgId: ReadonlyMap<string, ReplayChatlogLine>,
+): ReplayMessage {
+  const userId = line.userId ?? line.from;
+  const nickname = line.nickname ?? line.from;
+  const qTarget = line.quotedMsgId !== undefined ? byMsgId.get(line.quotedMsgId) : undefined;
+  const quoted = qTarget !== undefined
+    ? {
+        id: line.quotedMsgId!,
+        userId: qTarget.userId ?? qTarget.from,
+        fromSelf: qTarget.kind === "out",
+        nickname: qTarget.nickname ?? qTarget.from,
+        text: qTarget.text,
+        images: [...qTarget.text.matchAll(IMAGE_REF_PATTERN)].map((m) => m[1]!).filter(Boolean),
+      }
+    : undefined;
+  return {
+    messageId: line.msgId ?? `${line.at}-${userId}-${fallbackIndex}`,
+    userId,
+    nickname: nickname.length > 0 ? nickname : userId,
+    text: line.text,
+    at: line.at,
+    ...(line.eventAt !== undefined ? { eventAt: line.eventAt } : {}),
+    ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
+    ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
+    ...(line.quotedMsgId !== undefined && line.quotedMsgId.length > 0 ? { replyIds: [line.quotedMsgId] } : {}),
+    ...(quoted !== undefined ? { quoted } : {}),
+  };
+}
+
+export function buildSlidingWindowPlan(
+  lines: readonly ReplayChatlogLine[],
+  opts: SlidingWindowPlanOptions,
+): SlidingWindowPlan {
+  const byMsgId = new Map<string, ReplayChatlogLine>();
+  for (const line of lines) {
+    if (line.msgId !== undefined && line.msgId.length > 0) byMsgId.set(line.msgId, line);
+  }
+  const inbound = filterReplayInbound(lines, opts);
+  if (inbound.length === 0) {
+    return { warmup: [], beats: [], totalWindowMessages: 0, startIndex: 0 };
+  }
+  const windowSize = Math.max(1, Math.floor(opts.windowSize));
+  const startIndex = opts.offset !== undefined
+    ? Math.min(Math.max(0, Math.floor(opts.offset)), inbound.length - 1)
+    : Math.max(0, inbound.length - windowSize);
+  const windowLines = inbound.slice(startIndex, startIndex + windowSize);
+  const warmupCount = windowLines.length <= 1
+    ? 0
+    : Math.min(Math.max(0, Math.floor(opts.warmupSize)), windowLines.length - 1);
+  const warmup = windowLines.slice(0, warmupCount).map((line, i) => toReplayMessage(line, i, byMsgId));
+  const stepLines = windowLines.slice(warmupCount);
+  const stepMs = Math.max(1, opts.stepSeconds) * 1000;
+  const beats: ReplayBeat[] = [];
+  let current: ReplayMessage[] = [];
+  let currentAt: number | undefined;
+  let currentChat: string | undefined;
+  const flush = (): void => {
+    if (current.length === 0 || currentAt === undefined) return;
+    beats.push({ index: beats.length + 1, at: currentAt, messages: current });
+    current = [];
+    currentAt = undefined;
+    currentChat = undefined;
+  };
+  for (let i = 0; i < stepLines.length; i++) {
+    const line = stepLines[i]!;
+    if (currentAt !== undefined && (line.at - currentAt > stepMs || line.chat !== currentChat)) flush();
+    if (currentAt === undefined) {
+      currentAt = line.at;
+      currentChat = line.chat;
+    }
+    current.push(toReplayMessage(line, warmupCount + i, byMsgId));
+  }
+  flush();
+  const finalBeats = opts.maxBeats !== undefined && beats.length > opts.maxBeats ? beats.slice(0, opts.maxBeats) : beats;
+  return {
+    warmup,
+    beats: finalBeats,
+    totalWindowMessages: windowLines.length,
+    startIndex,
+  };
+}
+
+export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[], options: ReplayBeatOptions): ReplayBeat[] {
+  const gapMs = Math.max(1, options.gapMs);
+  const skipMediaOnly = options.skipMediaOnlyBeats ?? true;
+  const byMsgId = new Map<string, ReplayChatlogLine>();
+  for (const line of lines) {
+    if (line.msgId !== undefined && line.msgId.length > 0) byMsgId.set(line.msgId, line);
+  }
+  const inbound = filterReplayInbound(lines, options);
   const beats: ReplayBeat[] = [];
   let current: ReplayMessage[] = [];
   let currentAt: number | undefined;
@@ -470,31 +629,7 @@ export function buildReplayBeatsFromChatlog(lines: readonly ReplayChatlogLine[],
       currentAt = line.at;
       currentChat = line.chat;
     }
-    const userId = line.userId ?? line.from;
-    const nickname = line.nickname ?? line.from;
-    const qTarget = line.quotedMsgId !== undefined ? byMsgId.get(line.quotedMsgId) : undefined;
-    const quoted = qTarget !== undefined
-      ? {
-          id: line.quotedMsgId!,
-          userId: qTarget.userId ?? qTarget.from,
-          fromSelf: qTarget.kind === "out",
-          nickname: qTarget.nickname ?? qTarget.from,
-          text: qTarget.text,
-          images: [...qTarget.text.matchAll(IMAGE_REF_PATTERN)].map((m) => m[1]!).filter(Boolean),
-        }
-      : undefined;
-    current.push({
-      messageId: line.msgId ?? `${line.at}-${userId}-${current.length}`,
-      userId,
-      nickname: nickname.length > 0 ? nickname : userId,
-      text: line.text,
-      at: line.at,
-      ...(line.eventAt !== undefined ? { eventAt: line.eventAt } : {}),
-      ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
-      ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
-      ...(line.quotedMsgId !== undefined && line.quotedMsgId.length > 0 ? { replyIds: [line.quotedMsgId] } : {}),
-      ...(quoted !== undefined ? { quoted } : {}),
-    });
+    current.push(toReplayMessage(line, current.length, byMsgId));
   }
   flush();
   return options.maxBeats !== undefined && beats.length > options.maxBeats ? beats.slice(-options.maxBeats) : beats;
@@ -526,11 +661,23 @@ export interface ReplayBeatRun {
   readonly voicedCount: number;
   /** 本拍成功完成的非文字表达（say_meme / say_voice / react）。 */
   readonly hasExpressiveMedia: boolean;
+  /** 本拍工具调用计数摘要（如 read_stream×1, grep_stream×1）。 */
+  readonly toolSummary?: string;
   readonly status: string;
   readonly error?: string;
 }
 
 const EXPRESSIVE_TOOL_NAMES = new Set(["say_meme", "say_voice", "react"]);
+
+/** 汇总单拍工具调用次数为紧凑摘要（如 read_stream×1, grep_stream×1）。 */
+export function formatBeatToolSummary(calls: readonly ReplayToolCall[]): string {
+  if (calls.length === 0) return "";
+  const counts = new Map<string, number>();
+  for (const c of calls) {
+    counts.set(c.tool, (counts.get(c.tool) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([tool, n]) => `${tool}×${n}`).join(", ");
+}
 
 /** 单拍 tool-calls.jsonl 片段 → 本拍成功的 say_voice 次数与是否含非文字表达（失败的调用不计）。 */
 export function summarizeBeatToolCalls(calls: readonly ReplayToolCall[]): { voicedCount: number; hasExpressiveMedia: boolean } {
@@ -622,6 +769,13 @@ function pct(part: number, total: number): string {
   return total === 0 ? "0%" : `${((part / total) * 100).toFixed(0)}%`;
 }
 
+export interface ReplayWindowMeta {
+  readonly totalWindowMessages: number;
+  readonly warmupCount: number;
+  readonly stepSeconds: number;
+  readonly startIndex: number;
+}
+
 export function renderReplayReport(input: {
   readonly persona: string;
   readonly chatKey: string;
@@ -631,6 +785,7 @@ export function renderReplayReport(input: {
   readonly group: StyleEvalGroup;
   readonly files: number;
   readonly badLines: number;
+  readonly windowMeta?: ReplayWindowMeta;
   readonly usage?: {
     readonly summary: ReplayUsageSummary | undefined;
     readonly toolCalls: readonly ReplayToolCall[];
@@ -643,6 +798,9 @@ export function renderReplayReport(input: {
   const silentRuns = runs.length - spokeRuns;
   out.push(`# 风格回放报告（真进程 · 线上对等）：${input.persona} @ ${input.chatKey}`);
   out.push("");
+  if (input.windowMeta) {
+    out.push(`- 滑窗模式：连续 ${input.windowMeta.totalWindowMessages} 条（预热 ${input.windowMeta.warmupCount} 条已读 + ${runs.length} 拍滑动推进，步长 ${input.windowMeta.stepSeconds}s）`);
+  }
   out.push(`- 原话簿文件 ${input.files} 个，坏行 ${input.badLines} 行；提取 ${input.beats.length} 拍，回放 ${runs.length} 拍`);
   out.push(`- 发言 ${spokeRuns} / ${runs.length}（${pct(spokeRuns, runs.length)}）｜沉默 ${silentRuns} / ${runs.length}（${pct(silentRuns, runs.length)}）`);
   if (profile) {
@@ -660,7 +818,10 @@ export function renderReplayReport(input: {
   out.push("");
   for (const run of runs) {
     const wallAt = run.beat.messages[run.beat.messages.length - 1]?.eventAt ?? run.beat.at;
-    out.push(`### 拍 ${run.beat.index} · ${fmtTime(wallAt)}（${run.statusLabel}）`);
+    const headingExtra = input.windowMeta
+      ? `，新增 ${run.beat.messages.length} 条${run.toolSummary ? `，${run.toolSummary}` : ""}`
+      : "";
+    out.push(`### 拍 ${run.beat.index} · ${fmtTime(wallAt)}（${run.statusLabel}${headingExtra}）`);
     for (const m of run.beat.messages.slice(0, 4)) out.push(`- ${m.nickname}：${firstSentence(m.text)}`);
     if (run.beat.messages.length > 4) out.push(`- …另有 ${run.beat.messages.length - 4} 条`);
     if (run.styleHint) out.push(`- 风格尾注：${run.styleHint}`);
@@ -921,18 +1082,46 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     : (inferReplayGroupId(inputPath, files, lines) ?? args.group);
   const groupId = Number(groupIdStr) || Number(REPLAY_DEFAULT_GROUP);
   const chatKey = chatKeyOfGroup(groupIdStr);
-  const beats = buildReplayBeatsFromChatlog(lines, {
-    chatKey,
-    excludeFrom: excludeRegexOf(args.excludeFrom),
-    gapMs: args.gapSeconds * 1000,
-    maxBeats: args.beats,
-  });
+  const excludeFrom = excludeRegexOf(args.excludeFrom);
+  let warmupMessages: readonly ReplayMessage[] = [];
+  let beats: ReplayBeat[];
+  let windowMeta: ReplayWindowMeta | undefined;
+  if (args.window !== undefined) {
+    const plan = buildSlidingWindowPlan(lines, {
+      chatKey,
+      excludeFrom,
+      windowSize: args.window,
+      warmupSize: args.warmup,
+      stepSeconds: args.stepSeconds,
+      ...(args.offset !== undefined ? { offset: args.offset } : {}),
+      ...(args.beatsExplicit ? { maxBeats: args.beats } : {}),
+    });
+    warmupMessages = plan.warmup;
+    beats = [...plan.beats];
+    windowMeta = {
+      totalWindowMessages: plan.totalWindowMessages,
+      warmupCount: plan.warmup.length,
+      stepSeconds: args.stepSeconds,
+      startIndex: plan.startIndex,
+    };
+  } else {
+    beats = buildReplayBeatsFromChatlog(lines, {
+      chatKey,
+      excludeFrom,
+      gapMs: args.gapSeconds * 1000,
+      maxBeats: args.beats,
+    });
+  }
 
   const prompts = loadPrompts(PROMPT_ROOT);
   const profile = personaStyleProfileOf(prompts, args.persona);
 
   if (args.dryRun) {
-    console.log(`[replay-chatlog] dry-run：${files} 文件，坏行 ${badLines}，提取 ${beats.length} 拍（${args.persona} @ ${chatKey}）`);
+    if (windowMeta) {
+      console.log(`[replay-chatlog] dry-run 滑窗模式：连续 ${windowMeta.totalWindowMessages} 条（预热 ${windowMeta.warmupCount} 条已读 + ${beats.length} 拍滑动推进，步长 ${windowMeta.stepSeconds}s，起始下标 ${windowMeta.startIndex}）`);
+    } else {
+      console.log(`[replay-chatlog] dry-run：${files} 文件，坏行 ${badLines}，提取 ${beats.length} 拍（${args.persona} @ ${chatKey}）`);
+    }
     if (beats[0]) console.log(`  首拍：${fmtTime(beats[0].at)}（${beats[0].messages.length} 条）`);
     if (beats.length > 1) {
       const last = beats[beats.length - 1]!;
@@ -1055,6 +1244,37 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     await awaitIdle(60_000);
     let outOffset = outboundSize(ready.outbound);
 
+    if (warmupMessages.length > 0) {
+      const lastWarm = warmupMessages[warmupMessages.length - 1]!;
+      await postClock(lastWarm.eventAt ?? lastWarm.at);
+      const warmPayload = warmupMessages.map((msg) => ({
+        id: msg.messageId,
+        userId: msg.userId,
+        nickname: msg.nickname,
+        text: msg.text,
+        at: msg.eventAt ?? msg.at,
+        ...(msg.senderRole ? { senderRole: msg.senderRole } : {}),
+        ...(msg.senderTitle ? { senderTitle: msg.senderTitle } : {}),
+        ...(msg.quoted
+          ? {
+              reply: {
+                id: msg.quoted.id,
+                author: msg.quoted.nickname,
+                isSelf: msg.quoted.fromSelf,
+                preview: msg.quoted.text,
+              },
+            }
+          : {}),
+      }));
+      const warmRes = await fetch(`${ready.controlUrl}/warm-read`, {
+        method: "POST",
+        headers: ctrlHeaders,
+        body: JSON.stringify({ chatKey, messages: warmPayload, markRead: true }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!warmRes.ok) throw new Error(`POST /warm-read 失败：HTTP ${warmRes.status}`);
+    }
+
     const runs: ReplayBeatRun[] = [];
     const evalSamples: StyleEvalSample[] = [];
     for (const beat of beats) {
@@ -1105,9 +1325,11 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       const status = outcome?.status ?? flushBody.status ?? "unknown";
       const error = outcome?.error ?? flushBody.error;
       // 只统计本拍新增、且本拍成功完成（排除 error / 超时拍残留调用）的工具调用
+      const beatCalls = status !== "done" ? [] : parseToolCallLog(readNewJsonlText(ready.toolCalls, toolOffset).text);
       const beatToolSummary = status !== "done"
         ? { voicedCount: 0, hasExpressiveMedia: false }
-        : summarizeBeatToolCalls(parseToolCallLog(readNewJsonlText(ready.toolCalls, toolOffset).text));
+        : summarizeBeatToolCalls(beatCalls);
+      const toolSummary = formatBeatToolSummary(beatCalls);
       runs.push({
         beat,
         statusLabel: status === "done" ? "完成" : (status === "error" ? "失败" : status),
@@ -1118,6 +1340,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         reactedCount: parsedOut.reactedCount,
         voicedCount: beatToolSummary.voicedCount,
         hasExpressiveMedia: beatToolSummary.hasExpressiveMedia,
+        ...(toolSummary ? { toolSummary } : {}),
         status,
         ...(error ? { error } : {}),
       });
@@ -1178,6 +1401,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       group: evalGroup,
       files,
       badLines,
+      ...(windowMeta ? { windowMeta } : {}),
       usage: {
         summary: usageSummary,
         toolCalls,

@@ -191,6 +191,8 @@ export interface EngageNext {
   pendingShardIds(chatKey: string): readonly string[];
   /** 是否仍有缓冲 shard 消息或未完成的异步 onShard 调用。 */
   hasPendingWork(): boolean;
+  /** 手动触发一次自主浏览轮（忽略静默计时与宵禁，仅离线回放使用）。 */
+  triggerBrowseNow(chatKey: string, topic?: string): Promise<"ok" | "busy" | "disabled">;
 }
 
 interface GroupPhase {
@@ -539,6 +541,20 @@ export function createEngageNext(deps: EngageNextDeps): EngageNext {
         if ((state.shard?.messages.length ?? 0) > 0 || (state.pendingShards ?? 0) > 0) return true;
       }
       return false;
+    },
+    async triggerBrowseNow(chatKey, topic) {
+      if (!deps.onFreeIdle) return "disabled";
+      if (deps.busy(chatKey)) return "busy";
+      const at = now();
+      const state = ensureState(chatKey, at);
+      const resolvedTopic = topic && topic.trim().length > 0 ? topic.trim() : (VIDEO_TOPICS[0] ?? "idle");
+      const windowId = `replay-browse-${Date.now().toString(36)}`;
+      state.windowId = windowId;
+      state.videoTopic = resolvedTopic;
+      state.videoBrowseOpen = true;
+      resetIdle(state);
+      await deps.onFreeIdle(chatKey, { windowId, topic: resolvedTopic, open: true });
+      return "ok";
     },
   };
 }

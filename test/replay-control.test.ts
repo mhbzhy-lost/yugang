@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createEngageNext } from "../src/channel/engage-next.ts";
 import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
+import { groupStreamHost } from "../src/app/group-stream-host.ts";
 import { replayNow, setReplayNowOverride } from "../src/app/replay-hooks.ts";
 import { startReplayControlServer, startReplayControlServerFromEnv, type ReplayControlDeps } from "../src/app/replay-control.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -88,6 +89,36 @@ describe("engage-next manualBeats & flushNow", () => {
 
     // Flushing empty returns "empty"
     assert.equal(await engage.flushNow("qq:group:123"), "empty");
+    // No onFreeIdle -> disabled
+    assert.equal(await engage.triggerBrowseNow("qq:group:123"), "disabled");
+    engage.stop();
+  });
+
+  it("supports triggerBrowseNow when onFreeIdle is wired", async () => {
+    let isBusy = false;
+    const triggered: { chatKey: string; windowId: string; topic: string; open: boolean }[] = [];
+    const engage = createEngageNext({
+      groups: () => ["qq:group:456"],
+      busy: () => isBusy,
+      manualBeats: true,
+      onFreeIdle: async (chatKey, gate) => {
+        triggered.push({ chatKey, windowId: gate.windowId, topic: gate.topic, open: gate.open });
+      },
+      config: () => ({ freeSeconds: 3600, freeBrowsePerHour: 0, freeBatchMax: 50 }),
+    });
+
+    isBusy = true;
+    assert.equal(await engage.triggerBrowseNow("qq:group:456", "anime"), "busy");
+    assert.equal(triggered.length, 0);
+
+    isBusy = false;
+    assert.equal(await engage.triggerBrowseNow("qq:group:456", "anime"), "ok");
+    assert.equal(triggered.length, 1);
+    assert.equal(triggered[0]?.chatKey, "qq:group:456");
+    assert.match(triggered[0]?.windowId ?? "", /^replay-browse-/);
+    assert.equal(triggered[0]?.topic, "anime");
+    assert.equal(triggered[0]?.open, true);
+    assert.equal(engage.videoBrowseGateOf("qq:group:456")?.open, true);
     engage.stop();
   });
 });
@@ -246,6 +277,117 @@ describe("replay-control loopback server", () => {
       assert.equal(timeoutRes.status, 408);
     } finally {
       setReplayNowOverride(null);
+      await srv.close();
+    }
+  });
+
+  it("supports POST /warm-read (y=20 context pool) and POST /free-browse", async () => {
+    const testChatKey = "qq:group:999001";
+    groupStreamHost.resetChat(testChatKey);
+    let seq = 0;
+    let browseStatus: "ok" | "busy" | "disabled" = "ok";
+    const browseCalls: { chatKey: string; topic?: string }[] = [];
+
+    const deps = makeBaseDeps({
+      engageNext: {
+        flushNow: async () => "empty",
+        pendingShardIds: () => [],
+        hasPendingWork: () => false,
+        triggerBrowseNow: async (chatKey, topic) => {
+          browseCalls.push({ chatKey, ...(topic !== undefined ? { topic } : {}) });
+          if (browseStatus === "ok") seq += 1;
+          return browseStatus;
+        },
+      },
+      lastRoundOutcomeOf: (ck) =>
+        ck === testChatKey && seq > 0
+          ? { seq, status: "done", spokeCount: 1, assistantCalls: 1 }
+          : undefined,
+    });
+
+    const srv = await startReplayControlServer({ port: 0, token: "warm-tok", deps });
+    const base = `http://127.0.0.1:${srv.port}`;
+    const auth = { Authorization: "Bearer warm-tok", "Content-Type": "application/json" };
+
+    try {
+      // Invalid body -> 400
+      const badWarm = await fetch(`${base}/warm-read`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ chatKey: testChatKey, messages: "not-array" }),
+      });
+      assert.equal(badWarm.status, 400);
+
+      // Warm-read 30 messages and markRead=true
+      const baseAt = 1700000000000;
+      const warmMessages = Array.from({ length: 30 }, (_, i) => ({
+        id: `w-${i + 1}`,
+        userId: `${1000 + i}`,
+        nickname: `U${i}`,
+        text: `warm ${i + 1}`,
+        at: baseAt + i * 1000,
+      }));
+      const warmRes = await fetch(`${base}/warm-read`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ chatKey: testChatKey, messages: warmMessages, markRead: true }),
+      });
+      assert.equal(warmRes.status, 200);
+      assert.deepEqual(await warmRes.json(), { ok: true, count: 30, lastSeq: 30, markedRead: true });
+
+      // Immediately after warm-read, planTimedWindow must see 0 unread
+      assert.equal(await groupStreamHost.planTimedWindow(testChatKey), undefined);
+
+      // After 3 new inbound messages, anchorSeq=31, minSeq=11 (y=20 context), maxSeq=33
+      for (let i = 0; i < 3; i++) {
+        groupStreamHost.appendInbound(testChatKey, {
+          id: `n-${i + 1}`,
+          userId: "2000",
+          nickname: "NewUser",
+          text: `new ${i + 1}`,
+          at: baseAt + 40_000 + i * 1000,
+          entered: true,
+        });
+      }
+      const planned = await groupStreamHost.planTimedWindow(testChatKey);
+      assert.ok(planned);
+      assert.equal(planned.window.anchorSeq, 31);
+      assert.equal(planned.window.minSeq, 11);
+      assert.equal(planned.window.maxSeq, 33);
+      assert.equal(planned.unreadCount, 3);
+
+      // POST /free-browse ok
+      const browseRes = await fetch(`${base}/free-browse`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ chatKey: testChatKey, topic: "game" }),
+      });
+      assert.equal(browseRes.status, 200);
+      const browseBody = (await browseRes.json()) as { status: string; outcome?: { seq: number } };
+      assert.equal(browseBody.status, "ok");
+      assert.equal(browseBody.outcome?.seq, 1);
+      assert.deepEqual(browseCalls, [{ chatKey: testChatKey, topic: "game" }]);
+
+      // POST /free-browse busy -> 409
+      browseStatus = "busy";
+      const busyRes = await fetch(`${base}/free-browse`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ chatKey: testChatKey }),
+      });
+      assert.equal(busyRes.status, 409);
+
+      // POST /free-browse disabled -> 200
+      browseStatus = "disabled";
+      const disabledRes = await fetch(`${base}/free-browse`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ chatKey: testChatKey }),
+      });
+      assert.equal(disabledRes.status, 200);
+      assert.deepEqual(await disabledRes.json(), { status: "disabled" });
+    } finally {
+      groupStreamHost.resetChat(testChatKey);
       await srv.close();
     }
   });
