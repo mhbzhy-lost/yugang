@@ -16,7 +16,7 @@ import {
 } from "../prompt/engage-profile.ts";
 
 export const WINDOW_BEATS = 16;
-const MIN_BEATS_FOR_PACING = 3;
+const MIN_BEATS_FOR_PACING = 2;
 
 export type SpeakerLengthNudgeKind = "shorten" | "single" | "tiny" | "short" | "multi";
 
@@ -51,6 +51,7 @@ function median(values: readonly number[]): number {
 /** 创建 per-chat 隔离的 Speaker 篇幅拨片状态机。 */
 export function createSpeakerLengthPacer(): SpeakerLengthPacer {
   const windows = new Map<string, BeatRecord[]>();
+  const lastNudges = new Map<string, SpeakerLengthNudgeKind>();
 
   return {
     pick(chatKey, { profile, mustReply, hasSceneFacts }) {
@@ -74,44 +75,41 @@ export function createSpeakerLengthPacer(): SpeakerLengthPacer {
       const actualP50 = median(allLengths);
       const actualMultiRatio = multiBeats / records.length;
 
-      if (
+      const needsShorten =
         (profile.longRatio !== undefined && actualLongRatio > profile.longRatio + 0.12)
-        || (profile.lengthP50 !== undefined && actualP50 > profile.lengthP50 + 6)
-      ) {
-        return "shorten";
-      }
-
-      if (profile.multiMsgRatio !== undefined && actualMultiRatio > profile.multiMsgRatio + 0.18) {
-        return "single";
-      }
-
-      if (
+        || (profile.lengthP50 !== undefined && actualP50 > profile.lengthP50 + 6);
+      const needsSingle = profile.multiMsgRatio !== undefined && actualMultiRatio > profile.multiMsgRatio + 0.18;
+      const needsTiny =
         profile.tinyRatio !== undefined
         && profile.tinyRatio > 0
         && actualTinyRatio < profile.tinyRatio - 0.03
-      ) {
-        const droughtWindow = Math.max(4, Math.round(1 / profile.tinyRatio));
-        const tail = allLengths.slice(-droughtWindow);
-        if (tail.every((len) => len > TINY_MSG_THRESHOLD_CHARS)) {
-          return "tiny";
-        }
-      }
-
-      if (profile.shortRatio !== undefined && actualShortRatio < profile.shortRatio - 0.10) {
-        return "short";
-      }
-
-      if (
+        && allLengths.slice(-Math.max(4, Math.round(1 / profile.tinyRatio))).every((len) => len > TINY_MSG_THRESHOLD_CHARS);
+      const needsShort = profile.shortRatio !== undefined && actualShortRatio < profile.shortRatio - 0.10;
+      const needsMulti =
         profile.multiMsgRatio !== undefined
         && profile.multiMsgRatio > 0
         && actualMultiRatio < profile.multiMsgRatio - 0.12
         && records.length >= 4
-        && records.slice(-4).every((beat) => beat.bubbleLengths.length === 1)
-      ) {
-        return "multi";
+        && records.slice(-4).every((beat) => beat.bubbleLengths.length === 1);
+
+      let chosen: SpeakerLengthNudgeKind | undefined;
+      if (needsShorten) {
+        chosen = "shorten";
+      } else if (needsSingle && lastNudges.get(chatKey) === "single" && (needsTiny || needsShort)) {
+        // 防饿死：上一轮刚推过 single，本轮优先轮转到 tiny / short
+        chosen = needsTiny ? "tiny" : "short";
+      } else if (needsSingle) {
+        chosen = "single";
+      } else if (needsTiny) {
+        chosen = "tiny";
+      } else if (needsShort) {
+        chosen = "short";
+      } else if (needsMulti) {
+        chosen = "multi";
       }
 
-      return undefined;
+      if (chosen !== undefined) lastNudges.set(chatKey, chosen);
+      return chosen;
     },
 
     record(chatKey, spokenTexts, nudged) {
@@ -132,6 +130,7 @@ export function createSpeakerLengthPacer(): SpeakerLengthPacer {
 
     reset(chatKey) {
       windows.delete(chatKey);
+      lastNudges.delete(chatKey);
     },
   };
 }

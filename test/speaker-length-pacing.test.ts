@@ -17,10 +17,9 @@ const PROFILE: PersonaStyleProfile = {
   signatureTokens: [],
 };
 
-test("冷启动（< 3 拍）与缺 profile / mustReply / hasSceneFacts 一律跳过", () => {
+test("冷启动（< 2 拍）与缺 profile / mustReply / hasSceneFacts 一律跳过", () => {
   const pacer = createSpeakerLengthPacer();
   assert.equal(pacer.pick("g1", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), undefined);
-  pacer.record("g1", ["这是一条非常非常非常非常非常非常非常非常非常长的句子"], false);
   pacer.record("g1", ["这是一条非常非常非常非常非常非常非常非常非常长的句子"], false);
   assert.equal(pacer.pick("g1", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), undefined);
 
@@ -47,11 +46,21 @@ test("空发言 record 不污染窗口与休眠状态", () => {
   const pacer = createSpeakerLengthPacer();
   const longText = "这是一条非常非常非常非常非常非常非常非常非常长的句子";
   pacer.record("g1", [longText], false);
-  pacer.record("g1", [longText], false);
   pacer.record("g1", [], true);
   assert.equal(pacer.pick("g1", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), undefined);
   pacer.record("g1", [longText], false);
   assert.equal(pacer.pick("g1", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), "shorten");
+});
+
+test("single 不饿死 tiny/short：上一轮推过 single 后下一非休眠拍轮转到 tiny 或 short", () => {
+  const pacer = createSpeakerLengthPacer();
+  const med = "八个字的正常回复";
+  for (let i = 0; i < 10; i++) pacer.record("g", [med, med], false);
+  assert.equal(pacer.pick("g", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), "single");
+  pacer.record("g", [med, med], true);
+  assert.equal(pacer.pick("g", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), undefined);
+  pacer.record("g", [med, med], false);
+  assert.equal(pacer.pick("g", { profile: PROFILE, mustReply: false, hasSceneFacts: false }), "tiny");
 });
 
 test("5 档优先级：shorten > single > tiny > short > multi", () => {
