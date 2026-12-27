@@ -78,14 +78,14 @@ function resolveReadableImageRef(opts: {
 function parseRegionArg(raw: unknown): DeepSeekImageRegion | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("region 必须是包含 x_min/y_min/x_max/y_max 的对象");
+    throw new Error(requireMessage(undefined, "worker_image_region_object"));
   }
   const r = raw as Record<string, unknown>;
   const numOrUndef = (k: string): number | undefined => {
     const v = r[k];
     if (v === undefined || v === null) return undefined;
     if (typeof v !== "number" || !Number.isFinite(v)) {
-      throw new Error(`region.${k} 必须是 0 到 1 之间的数字`);
+      throw new Error(renderPromptMessage(undefined, "worker_image_region_range", { k }));
     }
     return v;
   };
@@ -104,10 +104,10 @@ function parseRegionArg(raw: unknown): DeepSeekImageRegion | undefined {
   const hiX = region.x_max ?? 1;
   const hiY = region.y_max ?? 1;
   if (loX < 0 || loX > 1 || loY < 0 || loY > 1 || hiX < 0 || hiX > 1 || hiY < 0 || hiY > 1) {
-    throw new Error("region 坐标必须在 [0, 1] 范围内");
+    throw new Error(requireMessage(undefined, "worker_image_region_bounds"));
   }
   if (!(hiX > loX) || !(hiY > loY)) {
-    throw new Error("region 必须满足 x_max > x_min 且 y_max > y_min");
+    throw new Error(requireMessage(undefined, "worker_image_region_order"));
   }
   return region;
 }
@@ -181,9 +181,9 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
       }
 
       if (mode === "text_to_image") {
-        if (!rawQuery) return { isError: true, text: "text_to_image 必须提供非空 query。" };
+        if (!rawQuery) return { isError: true, text: requireMessage(undefined, "worker_image_t2i_query_required") };
         if (rawRef || rawImageUrl) {
-          return { isError: true, text: "text_to_image 不能传 ref/imageUrl；以图搜图请将 mode 设为 image_to_image。" };
+          return { isError: true, text: requireMessage(undefined, "worker_image_t2i_no_ref") };
         }
         try {
           const items = await searchFn({
@@ -200,15 +200,15 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
           };
         } catch (err) {
           if (err instanceof SearchResponseError) {
-            return { isError: true, text: `图片搜索失败：${err.message}` };
+            return { isError: true, text: renderPromptMessage(undefined, "worker_image_search_failed", { error: err.message }) };
           }
-          return { isError: true, text: `图片搜索出错：${err instanceof Error ? err.message : String(err)}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_search_error", { error: err instanceof Error ? err.message : String(err) }) };
         }
       }
 
       // image_to_image
       if ((rawRef && rawImageUrl) || (!rawRef && !rawImageUrl)) {
-        return { isError: true, text: "image_to_image 必须且只能提供 ref（本地图）或 imageUrl（公网图）中的一个。" };
+        return { isError: true, text: requireMessage(undefined, "worker_image_i2i_one_of") };
       }
 
       let imageInput: DeepSeekImageSearchOptions["image"];
@@ -221,7 +221,7 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
           allowInbox: opts.isMaster === true,
         });
         if (!target.ok) {
-          return { isError: true, text: `本地图片不可读（${target.reason}）：${rawRef}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_local_unreadable", { reason: target.reason, ref: rawRef }) };
         }
         try {
           const { bytes } = readLookImage(target.root, target.full, rawRef, maxBytes, lookMessages, false);
@@ -230,15 +230,15 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
             ...(region ? { region } : {}),
           };
         } catch (err) {
-          return { isError: true, text: `读取本地图片失败：${err instanceof Error ? err.message : String(err)}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_local_read_error", { error: err instanceof Error ? err.message : String(err) }) };
         }
       } else {
         const checked = validateBrowserUrl(rawImageUrl);
         if (!checked.ok) {
-          return { isError: true, text: `imageUrl 被安全守卫拦截：${checked.reason}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_url_blocked", { reason: checked.reason }) };
         }
         if (isEhDomainUrl(checked.url)) {
-          return { isError: true, text: "EH 域名图片请走 eh_browse / saucenao，禁止传给 image_search。" };
+          return { isError: true, text: requireMessage(undefined, "worker_image_eh_use_browse") };
         }
         imageInput = {
           url: checked.url,
@@ -262,9 +262,9 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
         };
       } catch (err) {
         if (err instanceof SearchResponseError) {
-          return { isError: true, text: `以图搜图失败：${err.message}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_i2i_failed", { error: err.message }) };
         }
-        return { isError: true, text: `以图搜图出错：${err instanceof Error ? err.message : String(err)}` };
+        return { isError: true, text: renderPromptMessage(undefined, "worker_image_i2i_error", { error: err instanceof Error ? err.message : String(err) }) };
       }
     },
   };
@@ -291,7 +291,7 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
     parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       const url = typeof args.url === "string" ? args.url.trim() : "";
-      if (!url) return { isError: true, text: "缺少要下载的图片 url。" };
+      if (!url) return { isError: true, text: requireMessage(undefined, "worker_image_download_url_required") };
       const filenameHint = typeof args.filename === "string" ? args.filename.trim() : undefined;
 
       const mediaRootResolved = resolve(opts.mediaRoot);
@@ -299,7 +299,7 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
         ? chatSandboxRoot(effectiveSandboxRoot(opts.sandboxRoot, mediaRootResolved), opts.chatKey)
         : undefined;
       if (opts.chatKey && !chatRoot) {
-        return { isError: true, text: "当前会话沙盒目录不可用，无法保存图片。" };
+        return { isError: true, text: requireMessage(undefined, "worker_image_no_sandbox") };
       }
       const destDir = join(chatRoot ?? mediaRootResolved, "gen");
 
@@ -313,14 +313,14 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
         });
         const kb = (res.bytes / 1024).toFixed(1);
         return {
-          text: `已下载图片并保存到 ${res.relPath}（${kb} KB，${res.ext}）。建议先用 look("${res.relPath}") 确认画面内容后再交付主鱼发群。`,
+          text: renderPromptMessage(undefined, "worker_image_downloaded", { path: res.relPath, kb, ext: res.ext, relPath: res.relPath }),
           mediaPaths: [res.relPath],
         };
       } catch (err) {
         if (err instanceof ImageFetchError) {
-          return { isError: true, text: `下载图片失败（${err.code}）：${err.message}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_download_failed", { code: err.code, error: err.message }) };
         }
-        return { isError: true, text: `下载图片出错：${err instanceof Error ? err.message : String(err)}` };
+        return { isError: true, text: renderPromptMessage(undefined, "worker_image_download_error", { error: err instanceof Error ? err.message : String(err) }) };
       }
     },
   };
@@ -357,7 +357,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
         return { isError: true, text: requireMessage(messages, "look_cmd_off") };
       }
       const ref = typeof args.ref === "string" ? args.ref.trim() : "";
-      if (!ref) return { isError: true, text: "缺少要查看的图片 ref。" };
+      if (!ref) return { isError: true, text: requireMessage(undefined, "worker_image_look_ref_required") };
 
       const chatKey = opts.chatKey ?? deps.chatKeyOf?.(conversationId) ?? deps.sessionScopeOf?.(conversationId)?.chatKey;
       const target = resolveReadableImageRef({
@@ -368,7 +368,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
         allowInbox: opts.isMaster === true,
       });
       if (!target.ok) {
-        return { isError: true, text: `无法查看图片（${target.reason}）：${ref}` };
+        return { isError: true, text: renderPromptMessage(undefined, "worker_image_look_failed", { reason: target.reason, ref }) };
       }
 
       let real: string;
@@ -391,7 +391,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
           b64 = bytes.toString("base64");
           sendMime = mime;
         } else {
-          return { isError: true, text: `动图抽帧失败且原图过大，无法识图：${ref}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_gif_too_large", { ref }) };
         }
       } else {
         const shrunk = await shrinkForModelAsync(real, ctx.signal);
@@ -402,7 +402,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
           b64 = bytes.toString("base64");
           sendMime = mime;
         } else {
-          return { isError: true, text: `图片预处理失败（${shrunk.reason}）：${ref}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_image_preprocess_failed", { reason: shrunk.reason, ref }) };
         }
       }
 
@@ -425,11 +425,11 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
       if (!res.ok) {
         return {
           isError: true,
-          text: isDescribeFiltered(res) ? "这张图被视觉模型内容安全拦截，无法识别。" : "视觉模型识图失败，请稍后再试。",
+          text: isDescribeFiltered(res) ? requireMessage(undefined, "worker_image_describe_filtered") : requireMessage(undefined, "worker_image_describe_failed"),
         };
       }
       const clean = neutralizeSpoofedHostTags(sanitizeExternalText(res.text, { maxLen: WORKER_LOOK_TEXT_MAX }));
-      return { text: clean || "（视觉模型未返回描述）" };
+      return { text: clean || requireMessage(undefined, "worker_image_describe_empty") };
     },
   };
 }

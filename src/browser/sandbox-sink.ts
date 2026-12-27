@@ -1,3 +1,4 @@
+import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
 /**
  * 浏览器抓包 → 沙盒工作区同步桥（计划 B 单轨：每步一份 `content` + `contentKind`）。
  *
@@ -447,7 +448,7 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
   return {
     async saveStepCapture(step, meta, rawContent, contentKind, signal) {
       if (!sandboxDir && !opts.sandboxClient) {
-        return { files: [], warning: "sandbox_unavailable: sandboxDir 与 sandboxClient 均未配置，跳过写入抓包文件" };
+        return { files: [], warning: requireMessage(undefined, "browser_warn_no_sink") };
       }
 
       const stepNo = Math.max(0, Math.floor(step));
@@ -482,16 +483,16 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
 
     async saveScreenshot(step, _meta, pngBytes) {
       if (!sandboxDir) {
-        return { files: [], warning: "sandbox_unavailable: screenshot 需要本地 sandboxDir" };
+        return { files: [], warning: requireMessage(undefined, "browser_warn_no_screenshot_dir") };
       }
       if (!Buffer.isBuffer(pngBytes) || pngBytes.byteLength === 0) {
-        return { files: [], warning: "invalid_screenshot: PNG 字节为空" };
+        return { files: [], warning: requireMessage(undefined, "browser_warn_empty_png") };
       }
       if (pngBytes.byteLength > MAX_SCREENSHOT_BYTES) {
-        return { files: [], warning: `invalid_screenshot: PNG 超过 ${MAX_SCREENSHOT_BYTES} 字节上限` };
+        return { files: [], warning: renderPromptMessage(undefined, "browser_warn_png_too_large", { max: String(MAX_SCREENSHOT_BYTES) }) };
       }
       if (pngBytes.byteLength < PNG_MAGIC.byteLength || !pngBytes.subarray(0, PNG_MAGIC.byteLength).equals(PNG_MAGIC)) {
-        return { files: [], warning: "invalid_screenshot: PNG 魔数校验失败" };
+        return { files: [], warning: requireMessage(undefined, "browser_warn_png_magic") };
       }
 
       const stepNo = Math.max(0, Math.floor(step));
@@ -511,7 +512,7 @@ export function createBrowserSandboxSink(opts: CreateBrowserSandboxSinkOptions):
 
     async saveIndex(trace, signal) {
       if (!sandboxDir && !opts.sandboxClient) {
-        return { warning: "sandbox_unavailable: sandboxDir 与 sandboxClient 均未配置，跳过写入 index.json" };
+        return { warning: requireMessage(undefined, "browser_warn_no_index_sink") };
       }
 
       const indexFile = `browser/${safeRunId}/index.json`;

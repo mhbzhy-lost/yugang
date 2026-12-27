@@ -17,7 +17,7 @@
 import { join, resolve } from "node:path";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
-import { renderTemplate, requireMessage } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { extractGifFramesAsync } from "../../media/gif-frames.ts";
@@ -227,7 +227,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       let mimeType: string;
       if (read.mime === "image/gif") {
         const frames = await extractGifFramesAsync(read.real, 1, { signal: ctx.signal });
-        if (!frames || frames.frames.length === 0) return lookFailed(ref, "抽帧失败");
+        if (!frames || frames.frames.length === 0) return lookFailed(ref, requireMessage(undefined, "meme_ingest_gif_no_frames"));
         data = frames.frames[0]!;
         mimeType = "image/jpeg";
       } else {
@@ -289,7 +289,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       if (hits.length === 0) return { text: say("dispatch_meme_ingest_search_empty") };
       const shown = hits.slice(0, limit);
       return {
-        text: [`共 ${hits.length} 张`, ...shown.map((entry, index) => `${index + 1}. ${lineOf(entry)}`), ...(hits.length > limit ? [`（只显示前 ${limit} 张）`] : [])].join("\n"),
+        text: [renderPromptMessage(undefined, "meme_ingest_search_count", { count: String(hits.length) }), ...shown.map((entry, index) => `${index + 1}. ${lineOf(entry)}`), ...(hits.length > limit ? [renderPromptMessage(undefined, "meme_ingest_search_truncated", { limit: String(limit) })] : [])].join("\n"),
       };
     }),
 
@@ -305,7 +305,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       for (const ref of refs) allowed.add(ref);
       registerMemeImportJob(input.jobId, refs);
       const head = say("dispatch_meme_ingest_inbox_ok", { count: String(refs.length), refs: refs.join("、") });
-      return { text: scan.skipped.length > 0 ? `${head}\n跳过：${scan.skipped.join("、")}` : head };
+      return { text: scan.skipped.length > 0 ? `${head}\n${say("dispatch_meme_ingest_skipped", { skipped: scan.skipped.join("、") })}` : head };
     }),
 
     meme_add: guard(async (args) => {

@@ -163,7 +163,7 @@ function renderDetail(
       lines.push(`[${section.title}] ${section.tags.replace(/,\s*$/, "")}`);
     }
   } else {
-    const parts = findShoeSection(entry) ? "人物 / 衣服 / 鞋" : "人物 / 衣服";
+    const parts = requireMessage(messages, findShoeSection(entry) ? "tags_parts_with_shoes" : "tags_parts_default");
     lines.push(renderTemplate(messages["tags_character_parts"] ?? "{{parts}}", { parts }));
   }
 

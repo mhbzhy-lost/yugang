@@ -1,3 +1,4 @@
+import { requireMessage } from "../prompt/index.ts";
 /**
  * Context-Fork 的只读会话快照（Spec §3.2「Context-Fork 模式」）。
  *
@@ -73,7 +74,7 @@ export async function captureForkSnapshot(conv: ConversationSnapshotSource, ctx:
   const agent = await conv.agent(ctx);
   const model = agent.model as SubagentModelRef | undefined;
   if (!model || typeof model.provider !== "string" || typeof model.modelId !== "string") {
-    throw new ForkContextError("model_missing", "model_missing: 会话未解析出主模型，无法派发 Context-Fork 子代理");
+    throw new ForkContextError("model_missing", requireMessage(undefined, "fork_context_model_missing"));
   }
   const { trimmed, removed } = trimIncompleteToolUseTail(view.messages);
   return {

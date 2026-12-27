@@ -459,7 +459,7 @@ export function assertPureEnglishTags(args: DrawArgs, messages?: Readonly<Record
     for (const part of args.characters) {
       if (part && typeof part.description === "string") {
         if (HAN_RE.test(part.description)) {
-          throw new Error("characters[].description contains Chinese characters; translate into pure English Danbooru tags");
+          throw new Error(requireMessage(messages, "draw_err_description_chinese_en"));
         }
         if (!HAS_ENGLISH_WORD_RE.test(part.description)) {
           throw new Error("characters[].description must contain English Danbooru tags (not empty or placeholder)");
@@ -500,7 +500,7 @@ export function assertPureDanbooruTags(args: DrawArgs, backendId?: string): void
     const offender = findNaturalLanguageSentence(text);
     if (offender !== undefined) {
       throw new Error(
-        `This model requires pure comma-separated Danbooru tags only (no natural language sentences or periods); rewrite ${field} using concise Danbooru tags (offending text: "${offender}")`,
+        renderPromptMessage(undefined, "draw_err_tag_only_rewrite", { field, offender }),
       );
     }
   };
@@ -531,17 +531,17 @@ const INBOUND_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const GEN_REF_RE = /^gen\/[A-Za-z0-9][A-Za-z0-9._-]*\.png$/;
 
 const LOOK_SYSTEM_PROMPT =
-  "你是本地画图助手的看图模块。用简短中文客观描述画面里与画图有关的信息：人物（人数、发色、瞳色、表情、服装、鞋）、动作与姿势、构图与镜头（景别、视角）、场景、光影与画风。只写看得见的内容，不推测图外信息，不给人名或地点，不给建议。";
-const LOOK_DEFAULT_QUESTION = "描述这张图的画面：人物外貌与服装、动作、构图与镜头、场景与光影。";
-const LOOK_REF_NOT_ALLOWED = "只能看清单里列出的图（inbound/… 或 gen/…）：{{ref}}（清单没列的路径不要编造）";
-const LOOK_ARGS_INVALID = "look 参数格式不正确：需要 JSON 对象，ref 必须是清单里的图片路径字符串";
-const LOOK_FALLBACK_WITH_METADATA = "当前本地模型不支持视觉看图，已仅提供本地元数据，请依据文字要求与已知参数规划";
-const LOOK_FALLBACK_PLAIN = "当前本地模型不支持视觉看图，这张图没有可读的本地元数据，请依据文字要求与已知参数规划";
-const LOOK_FAILED = "本地看图失败（{{reason}}），请依据文字要求与已知参数规划，别硬编图里的内容";
-const LOOK_NOTE_HEADER = "【可看图片】";
-const LOOK_NOTE_INBOUND_LABEL = "本轮附图 / 引用图：";
-const LOOK_NOTE_GEN_LABEL = "本会话历史出图：";
-const LOOK_NOTE_LATEST_MARK = "（最近一张）";
+  requireMessage(undefined, "draw_local_look_system_prompt");
+const LOOK_DEFAULT_QUESTION = requireMessage(undefined, "draw_local_look_default_question");
+const LOOK_REF_NOT_ALLOWED = requireMessage(undefined, "draw_local_look_ref_not_allowed");
+const LOOK_ARGS_INVALID = requireMessage(undefined, "draw_local_look_args_invalid");
+const LOOK_FALLBACK_WITH_METADATA = requireMessage(undefined, "draw_local_look_fallback_with_metadata");
+const LOOK_FALLBACK_PLAIN = requireMessage(undefined, "draw_local_look_fallback_plain");
+const LOOK_FAILED = requireMessage(undefined, "draw_local_look_failed");
+const LOOK_NOTE_HEADER = requireMessage(undefined, "draw_local_look_note_header");
+const LOOK_NOTE_INBOUND_LABEL = requireMessage(undefined, "draw_local_look_note_inbound_label");
+const LOOK_NOTE_GEN_LABEL = requireMessage(undefined, "draw_local_look_note_gen_label");
+const LOOK_NOTE_LATEST_MARK = requireMessage(undefined, "draw_local_look_note_latest_mark");
 
 export interface LocalDrawLookInput {
   ref: string;
@@ -594,7 +594,7 @@ export async function lookLocalDrawImage(input: LocalDrawLookInput): Promise<str
   const isPng = mime === "image/png";
   // look_metadata_* 登记在 src/tools/look/messages.json（视图可见时沿用）；未挂 look 时回落默认文案表 draw_look_metadata_*，绝不裸字面兜底
   const metadata = isPng
-    ? formatPngMetadata(bytes, ref, messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_look_metadata_empty"), messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid"), { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") })
+    ? formatPngMetadata(bytes, ref, messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_local_look_metadata_empty"), messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_local_look_metadata_invalid"), { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") })
     : null;
 
   let visionText: string | null = null;

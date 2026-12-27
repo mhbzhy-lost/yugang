@@ -601,6 +601,7 @@ test("eh_browse 升级：封禁页变体、星级评分、popular/toplist 专用
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-eh-upgrade-"));
   t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
   const prompts = loadPrompts(PROMPT_ROOT);
+  Object.assign(prompts.messages, loadToolManifests(join(REPO_ROOT, "src", "tools"), { memeTags: prompts.memeTags }).get("eh_browse")!.messages);
   const requested: string[] = [];
   const ehFetch: EhHttpFetch = async (req) => {
     requested.push(req.url);

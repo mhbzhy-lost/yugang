@@ -1,3 +1,4 @@
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 /**
  * Gemini 远程文生图 / 改图客户端：走标准 Gemini Generative Language API（兼容 CLIProxyAPI 与官方端点）。
  *
@@ -34,7 +35,7 @@ const DEFAULT_TIMEOUT_MS = DRAW_REMOTE_TIMEOUT_MS;
 const GEMINI = "gemini" as const;
 
 /** gemini 通道对 9:19.5 的确定性拒绝文案（工具层同步预检与通道内共用同一份）。 */
-export const GEMINI_UNSUPPORTED_RATIO_MESSAGE = "gemini 通道不支持 9:19.5（手机竖屏壁纸）比例，可改用 9:16 或换 qwen / wan 通道";
+export const GEMINI_UNSUPPORTED_RATIO_MESSAGE = requireMessage(undefined, "gemini_unsupported_ratio");
 
 export interface GeminiImageRequest {
   /** 标准 Gemini API 基址（含 /v1beta，如 http://cliproxyapi:8317/v1beta）。尾斜杠自动剥除。 */
@@ -118,8 +119,8 @@ export async function generateGeminiImage(request: GeminiImageRequest): Promise<
   /** POST 之后的异常统一在这里定级：宿主取消原样上抛，其余（超时 / 断网 / 坏包）一律结果不明。 */
   const afterPost = (error: unknown, what: string): unknown => {
     if (signal?.aborted) return error;
-    if (isTimeoutError(error) || isAbortError(error)) return fail(`gemini ${what}超时（${formatTimeoutLabel(timeoutMs)}），结果不明`, true, error);
-    return fail(`gemini ${what}失败：${clean(errorMessage(error))}`, true, error);
+    if (isTimeoutError(error) || isAbortError(error)) return fail(renderPromptMessage(undefined, "gemini_timeout_unknown", { what, label: formatTimeoutLabel(timeoutMs) }), true, error);
+    return fail(renderPromptMessage(undefined, "gemini_failed", { what, detail: clean(errorMessage(error)) }), true, error);
   };
   const rethrowIfAborted = (): void => {
     if (merged.aborted) throw afterPost(merged.reason, "读取响应");

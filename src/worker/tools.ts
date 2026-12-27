@@ -12,6 +12,7 @@ import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { AgentToolSpec } from "../prompt/index.ts";
+import { renderPromptMessage } from "../prompt/index.ts";
 import { createReadGuideTool } from "./guides.ts";
 import { loadWorkerToolSpecs, workerToolSpec } from "./specs.ts";
 import type { WorkerCapabilityPolicy } from "./types.ts";
@@ -118,14 +119,14 @@ function wrapTool(
       if (requiredGuide && !opts.loadedGuides.has(requiredGuide)) {
         return {
           isError: true,
-          text: `请先调用 read_guide("${requiredGuide}") 阅读该领域 SOP 后再调用 ${tool.name}。`,
+          text: renderPromptMessage(undefined, "worker_read_guide_first", { guide: requiredGuide, tool: tool.name }),
         };
       }
 
       if (tool.name === "meme_add" && !opts.policy.memeMasterManage) {
         const ref = typeof args.ref === "string" ? args.ref.trim() : "";
         if (!ref || !opts.policy.allowedMediaRefs.has(ref)) {
-          return { isError: true, text: `meme_add ref 不在本轮允许范围（allowedMediaRefs）内：${ref}` };
+          return { isError: true, text: renderPromptMessage(undefined, "worker_meme_ref_not_allowed", { ref }) };
         }
       }
 

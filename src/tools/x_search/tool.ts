@@ -35,7 +35,7 @@ import {
   type GeminiSearchConfig,
   type XStatusRef,
 } from "../../external/x-search.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -103,8 +103,9 @@ export function renderXTweet(index: number, detail: FxTweetDetail): string {
     detail.views !== undefined ? `看 ${detail.views}` : undefined,
     detail.mediaSummary,
   ].filter((part): part is string => part !== undefined);
-  const lines = [`${index}. @${detail.authorHandle} ${detail.authorName} · ${detail.createdAt}`, `   ${detail.text || "（无正文）"}`];
-  if (detail.quote !== undefined) lines.push(`   引用 @${detail.quote.authorHandle}：${detail.quote.text || "（无正文）"}`);
+  const noBody = requireMessage(undefined, "x_search_no_text");
+  const lines = [`${index}. @${detail.authorHandle} ${detail.authorName} · ${detail.createdAt}`, `   ${detail.text || noBody}`];
+  if (detail.quote !== undefined) lines.push(renderPromptMessage(undefined, "x_search_quote", { handle: detail.quote.authorHandle, text: detail.quote.text || noBody }));
   if (stats.length > 0) lines.push(`   ${stats.join(" · ")}`);
   lines.push(`   ${detail.canonicalUrl}`);
   return lines.join("\n");
@@ -123,7 +124,7 @@ export function renderGeminiFallback(summary: string, sources: readonly { title:
   const picked = sources.slice(0, limit);
   if (picked.length > 0) {
     if (lines.length > 0) lines.push("");
-    lines.push("来源：");
+    lines.push(requireMessage(undefined, "x_search_sources_label"));
     picked.forEach((source, i) => {
       lines.push(`${i + 1}. ${source.title}`);
       lines.push(`   ${source.url}`);

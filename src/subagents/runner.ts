@@ -1,4 +1,4 @@
-import { renderTemplate, requireMessage } from "../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../prompt/index.ts";
 /**
  * 统一 Subagent 运行器（Spec §3.2）：进程内、无写库的多步工具循环，基于 `deps.models.streamSimple` 抽象。
  *
@@ -348,7 +348,7 @@ async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutc
         async (ref) => {
           const activeModel = options.models.getModel(ref.provider, ref.modelId);
           if (!activeModel) {
-            throw new SubagentRunnerError("model_missing", `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
+            throw new SubagentRunnerError("model_missing", renderPromptMessage(undefined, "subagent_model_missing", { provider: ref.provider, model: ref.modelId }));
           }
           // 多模态能力按候选模型实时判定（2026-12-21 群聊裁判视觉直读）：识图候选原样透传含 image block 的历史；
           // 切到纯文本兜底候选（input 无 image / 省略 input / 协议不受支持）时整条历史（含 messages[0] 的任务帧）
@@ -398,17 +398,17 @@ async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutc
     if (calls.length === 0) {
       const summary = sanitizeSubagentSummary(textOf(message), { secrets: run.secrets });
       if (!summary) {
-        return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, "empty_summary: 子代理未产出任何文本");
+        return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, requireMessage(undefined, "subagent_empty_summary"));
       }
       return finish("ok", summary, verifiedUrls, mediaPaths, usage, steps, run);
     }
 
     if (steps >= maxSteps) {
-      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, `max_steps_exceeded: 已达最大工具轮数 ${maxSteps}`);
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, renderPromptMessage(undefined, "subagent_max_steps", { maxSteps: String(maxSteps) }));
     }
     steps += 1;
     messages.push(message);
-    const turn = await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, "unknown_tool: 该工具不存在");
+    const turn = await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, requireMessage(undefined, "subagent_unknown_tool"));
     if (turn.stopped) {
       // 工具已自行交付：不再发总结轮 LLM；缺省 summary 为空串而非 empty_summary 失败
       return finish("ok", turn.terminalSummary ? sanitizeSubagentSummary(turn.terminalSummary, { secrets: run.secrets }) : "", verifiedUrls, mediaPaths, usage, steps, run);
@@ -462,7 +462,7 @@ export async function runForkSubagent(options: ForkSubagentOptions): Promise<Sub
 
   const activeModel = options.models.getModel(ref.provider, ref.modelId);
   if (!activeModel) {
-    return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, `model_missing: ${ref.provider}/${ref.modelId} 未挂载`);
+    return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, renderPromptMessage(undefined, "subagent_model_missing", { provider: ref.provider, model: ref.modelId }));
   }
   const reasoning = reasoningOf(options.snapshot.thinkingLevel);
 
@@ -506,7 +506,7 @@ export async function runForkSubagent(options: ForkSubagentOptions): Promise<Sub
       return finish("ok", truncateChars(raw, MAX_FORK_SUMMARY_CHARS), verifiedUrls, mediaPaths, usage, steps, run);
     }
     if (steps >= maxTurns) {
-      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, `max_turns_exceeded: 已达最大 Fork 轮数 ${maxTurns}`);
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, renderPromptMessage(undefined, "subagent_max_turns", { maxTurns: String(maxTurns) }));
     }
     steps += 1;
     messages.push(message);

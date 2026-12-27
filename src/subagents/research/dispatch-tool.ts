@@ -36,7 +36,7 @@
  * 显式 general 或未自动识别到 EH 模式时一律 research_eh_mode_required，要求显式 mode: "eh" 且把合法画廊 / 阅读页链接放进 urls。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
+import { requireMessage, loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import type { AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import type { FishModelConfig } from "../../model/config.ts";
@@ -83,7 +83,7 @@ const BRIEF_MAX = 200;
 const CRASH_SUMMARY_MAX = 500;
 /** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
 const CHAT_UNKNOWN_KEY = "research_dispatch_chat_unknown";
-const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派调研任务";
+const CHAT_UNKNOWN_TEXT = requireMessage(undefined, "research_chat_unknown");
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**

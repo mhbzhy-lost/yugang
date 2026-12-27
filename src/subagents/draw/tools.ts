@@ -407,7 +407,7 @@ async function execDrawRemoteInSubagent(
       onSubmitted: () => {
         // 提交前复核热开关：关闭则抛、不置 submitted（可重试）
         if ((deps.drawRemote?.() ?? DRAW_REMOTE_DEFAULTS).enabled === false) {
-          throw new DrawRemoteError(provider, "disabled", "draw_remote 已被热关闭（drawRemote.enabled=false），请求未发出", false);
+          throw new DrawRemoteError(provider, "disabled", requireMessage(undefined, "draw_remote_hot_disabled"), false);
         }
       },
     });

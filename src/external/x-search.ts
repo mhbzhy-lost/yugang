@@ -1,3 +1,4 @@
+import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
 /**
  * X / Twitter 检索共享客户端（2026-12-03 融合版，x_search 工具专用）。
  *
@@ -198,8 +199,8 @@ function mediaSummaryOf(media: unknown): string | undefined {
   const count = (key: string): number => (Array.isArray(record[key]) ? (record[key] as unknown[]).length : 0);
   const parts: string[] = [];
   const photos = count("photos");
-  if (photos > 0) parts.push(`${photos} 张图`);
-  if (count("videos") > 0) parts.push("视频");
+  if (photos > 0) parts.push(renderPromptMessage(undefined, "x_search_photos", { photos: String(photos) }));
+  if (count("videos") > 0) parts.push(requireMessage(undefined, "x_search_videos"));
   if (count("animated_gif") > 0 || count("gifs") > 0) parts.push("GIF");
   return parts.length > 0 ? parts.join("/") : undefined;
 }
@@ -211,7 +212,7 @@ function createdAtOf(tweet: Record<string, unknown>): string {
   const raw = typeof tweet.created_at === "string" ? tweet.created_at : "";
   const parsed = raw.length > 0 ? Date.parse(raw) : Number.NaN;
   if (Number.isFinite(parsed)) return utc8DateTimeOf(parsed);
-  return cleanSearchText(raw, 40) || "时间未知";
+  return cleanSearchText(raw, 40) || requireMessage(undefined, "x_search_time_unknown");
 }
 
 /** 作者 handle：校验合法，不合法回退调用方给的 handle（它已过校验）。 */
@@ -232,7 +233,7 @@ function extractTweet(tweet: unknown, fallbackHandle: string, fallbackId: string
   const rawId = typeof t.id === "string" || typeof t.id === "number" ? String(t.id) : "";
   const tweetId = rawId.length > 0 ? rawId : fallbackId;
   if (!X_TWEET_ID_RE.test(tweetId)) throw new XSearchResponseError("响应格式不对");
-  const authorName = cleanSearchText((t.author as Record<string, unknown> | undefined)?.name, 40) || "未知作者";
+  const authorName = cleanSearchText((t.author as Record<string, unknown> | undefined)?.name, 40) || requireMessage(undefined, "x_search_author_unknown");
   const authorHandle = handleOf(t.author, fallbackHandle);
   const canonicalUrl = sanitizeUrl(`https://x.com/${authorHandle}/status/${tweetId}`);
   if (canonicalUrl === undefined) throw new XSearchResponseError("响应格式不对");
@@ -386,7 +387,7 @@ function syndicationTweetToDetail(tweet: unknown, fallbackHandle: string): FxTwe
   if (canonicalUrl === undefined) return undefined;
   const detail: FxTweetDetail = {
     tweetId: rawId,
-    authorName: name.length > 0 ? name : "未知作者",
+    authorName: name.length > 0 ? name : requireMessage(undefined, "x_search_author_unknown"),
     authorHandle: handle,
     canonicalUrl,
     text: cleanSearchText(typeof t.full_text === "string" ? t.full_text : t.text, 400),
@@ -621,7 +622,7 @@ async function resolveGroundingSources(
     } catch {
       continue;
     }
-    pending.push({ title: cleanSearchText(web?.title, 80) || "无标题", uri, needsRedirect: host === GROUNDING_REDIRECT_HOST });
+    pending.push({ title: cleanSearchText(web?.title, 80) || requireMessage(undefined, "x_search_untitled"), uri, needsRedirect: host === GROUNDING_REDIRECT_HOST });
   }
   const resolved = await Promise.all(
     pending.map(async (item): Promise<GeminiSearchSource | undefined> => {
@@ -677,15 +678,14 @@ export async function geminiGoogleSearch(options: GeminiGoogleSearchOptions): Pr
   }
 
   const days = options.days ?? 0;
-  const afterHint = days > 0 ? `重点关注最近 ${days} 天（${utc8DateOf((options.now ?? Date.now)() - days * DAY_MS)} 之后）的内容。` : "";
+  const afterHint = days > 0 ? renderPromptMessage(undefined, "x_search_after_hint", { days: String(days), date: utc8DateOf((options.now ?? Date.now)() - days * DAY_MS) }) : "";
   const lead =
     options.mode === "web"
-      ? `用 Google Search 检索与「${options.query}」相关的外网最新信息、事实与资料。${afterHint}`
-      : `用 Google Search 检索与「${options.query}」相关的 X (Twitter) 推文和外网最新讨论。${afterHint}`;
+      ? renderPromptMessage(undefined, "x_search_lead_web", { query: options.query, afterHint })
+      : renderPromptMessage(undefined, "x_search_lead_x", { query: options.query, afterHint });
   const prompt = [
     lead,
-    "用简洁中文总结关键事实（核心结论、关键细节与时间），分点列出。",
-    "严禁编造任何 URL 或推文 ID；正文里不要写链接，来源由系统另行附带。",
+    requireMessage(undefined, "x_search_summarize"), requireMessage(undefined, "x_search_no_fabricate"),
   ].join("\n");
 
   const { signal, dispose } = composeSignal(external, timeoutMs, "gemini search");

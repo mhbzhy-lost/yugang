@@ -61,7 +61,7 @@ export const BILI_SEARCH_FETCH_COUNT = 20;
 /** 窗口内新鲜候选（未命中本群历史池的返回条目）低于此数才触发自动放宽重搜。 */
 export const BILI_SEARCH_FALLBACK_MIN = 3;
 /** 命中本群历史池的行尾状态词（纯文本，绝不是链接）。 */
-export const BILI_SEARCH_LIBRARY_HINT = { shared: "本群已分享", seen: "近期已见" } as const;
+export const BILI_SEARCH_LIBRARY_HINT = { shared: requireMessage(undefined, "bili_lib_shared"), seen: requireMessage(undefined, "bili_lib_seen") } as const;
 /** 每轮最多成功搜索次数（支持换词重试一次；空结果/失败/中止不计数）。 */
 export const BILI_SEARCH_MAX_PER_ROUND = 2;
 /** 整次执行（首呼 + 放宽）的总超时预算；外层工具超时缺省 30s，这里留足余量。 */
@@ -127,7 +127,7 @@ export function cleanBiliVideoTitle(rawTitle: string): string {
   let title = cleanSearchText(rawTitle, 200);
   for (const re of TITLE_SUFFIX_RES) title = title.replace(re, "");
   title = title.trim();
-  return title.length > 0 ? title : "无标题";
+  return title.length > 0 ? title : requireMessage(undefined, "bili_untitled");
 }
 
 /** 简介优先 snippet；空时回退 summary 首个非空行（去 # 前缀），避开侧边栏推荐噪音。 */
@@ -244,9 +244,9 @@ export function runBiliSearchFunnel(
   //    字段内竖线换全角，内嵌 URL 已在清洗时抹除
   const picked = survivors.slice(0, limit);
   const rows = picked.map(({ bvid, item, title, brief }) => {
-    const t = cleanSearchText(title, 60).replaceAll("|", "｜") || "无标题";
+    const t = cleanSearchText(title, 60).replaceAll("|", "｜") || requireMessage(undefined, "bili_untitled");
     const b = cleanSearchText(brief, 60).replaceAll("|", "｜");
-    const date = item.publishedAtMs !== undefined ? utc8DateOf(item.publishedAtMs) : "日期未知";
+    const date = item.publishedAtMs !== undefined ? utc8DateOf(item.publishedAtMs) : requireMessage(undefined, "bili_date_unknown");
     const hit = libraryHit.get(bvid);
     return [t, date, b, bvid, ...(hit !== undefined ? [BILI_SEARCH_LIBRARY_HINT[hit]] : [])].join("|");
   });

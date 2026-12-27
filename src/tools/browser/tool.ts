@@ -28,7 +28,7 @@ import { roundScopeKey, ScopeStateTable } from "../kernel-scope.ts";
 import { isBrowserBusy, tryAcquireBrowserLock } from "../browser-shared.ts";
 import { resolveSandboxClient } from "../sandbox-shared.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { requireMessage } from "../../prompt/index.ts";
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 
 const MAX_TASK_CHARS = 2000;
 const DEFAULT_MAX_STEPS = 12;
@@ -136,29 +136,29 @@ function formatBrowserToolOutput(
   closeWarning?: string,
 ): string {
   const lines: string[] = [
-    `[浏览器子代理结果] runId=${result.runId} steps=${result.steps.length}${result.aborted ? " (已中止/未完全结束)" : ""}`,
+    renderPromptMessage(undefined, "browser_tool_result_header", { runId: result.runId, steps: String(result.steps.length), flag: result.aborted ? requireMessage(undefined, "browser_result_aborted") : "" }),
   ];
   if (result.error) {
-    lines.push(`状态说明：${result.error}`);
+    lines.push(renderPromptMessage(undefined, "browser_tool_status", { error: result.error }));
   }
-  lines.push(`摘要：\n${result.summary}`);
+  lines.push(`${requireMessage(undefined, "browser_tool_summary")}\n${result.summary}`);
   if (result.verifiedFinalUrls.length > 0) {
-    lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((u) => `- ${u}`).join("\n")}`);
+    lines.push(`${requireMessage(undefined, "browser_tool_verified_urls")}\n${result.verifiedFinalUrls.map((u) => `- ${u}`).join("\n")}`);
   }
   if (result.indexFile) {
-    lines.push(`沙盒索引：${result.indexFile}`);
+    lines.push(renderPromptMessage(undefined, "browser_tool_index", { file: result.indexFile }));
   }
   if (result.sandboxFiles.length > 0) {
-    lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
+lines.push(renderPromptMessage(undefined, "browser_tool_sandbox_files", { count: String(result.sandboxFiles.length), files: result.sandboxFiles.join(", ") }));
   }
   if (result.indexFile || result.sandboxFiles.length > 0) {
     lines.push(
-      "提示：如需核对完整网页正文、表格或长列表，请用 grep / read / bash（可用 python3 解析 index.json 与 step-NN.md / step-NN.txt / step-NN-pK.* 分片）读取上述沙盒文件；如有 step-NN.png 截图，可直接引用发送或查看。",
+      requireMessage(undefined, "browser_tool_tip"),
     );
   }
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
   if (warnings.length > 0) {
-    lines.push(`告警：${warnings.join("；")}`);
+    lines.push(renderPromptMessage(undefined, "browser_tool_warnings", { warnings: warnings.join("；") }));
   }
   return lines.join("\n");
 }
@@ -324,7 +324,7 @@ export function createBrowserTool(manifest: ToolManifest, deps: ToolPackageDeps)
         if (context?.abortSignal?.aborted) {
           slot.settle(result.steps.length > 0);
           const abortReason = context.abortSignal.reason;
-          throw abortReason instanceof Error ? abortReason : new Error(result.error ?? "浏览器任务已中止");
+          throw abortReason instanceof Error ? abortReason : new Error(result.error ?? requireMessage(undefined, "browser_result_aborted"));
         }
 
         if (result.verifiedFinalUrls.length > 0) {

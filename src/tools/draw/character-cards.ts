@@ -133,27 +133,27 @@ function readVerifiedAsset(id: string, absPath: string, ext: "png" | "jpg"): Dis
   try {
     const st = lstatSync(absPath);
     if (!st.isFile() || st.size <= 0 || st.size > MAX_STATIC_CARD_BYTES) {
-      throw new CardAssetError(`静态图片资产不可用或大小越界：${id}`);
+      throw new CardAssetError(renderPromptMessage(undefined, "card_asset_unavailable", { id }));
     }
     realFile = realpathSync(absPath);
   } catch (err) {
     if (err instanceof CardAssetError) throw err;
-    throw new CardAssetError(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_read_failed", { id }));
   }
   if (!isInsideRealDir(expectedDir, realFile) || realFile !== absPath) {
-    throw new CardAssetError(`静态图片资产路径校验失败（疑似符号链接逃逸）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_path_invalid", { id }));
   }
   let bytes: Buffer;
   try {
     bytes = readFileSync(realFile);
   } catch {
-    throw new CardAssetError(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_read_failed2", { id }));
   }
   if (bytes.length === 0 || bytes.length > MAX_STATIC_CARD_BYTES) {
-    throw new CardAssetError(`静态图片资产字节大小越界：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_size_invalid", { id }));
   }
   if (!hasValidImageMagic(bytes, ext)) {
-    throw new CardAssetError(`静态图片资产格式校验失败（非合法 ${ext.toUpperCase()} 文件）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_format_invalid", { ext: ext.toUpperCase(), id }));
   }
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { id, absPath: realFile, ext, sha256, bytes };
@@ -274,7 +274,7 @@ export function resolveCardBundle(
       effectiveWeight < MIN_CARD_LORA_WEIGHT ||
       effectiveWeight > MAX_CARD_LORA_WEIGHT
     ) {
-      throw new Error(`角色卡 ${entry.key} 的 LoRA 权重非法：${effectiveWeight}`);
+      throw new Error(renderPromptMessage(undefined, "card_lora_weight_invalid", { key: entry.key, weight: String(effectiveWeight) }));
     }
 
     const lora = resolveEntryLora(entry, ANIMA_WAN_TARGET);

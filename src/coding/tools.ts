@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { Usage } from "@earendil-works/pi-ai";
-import { loadPromptText, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
+import { requireMessage, loadPromptText, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
 import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent.ts";
 import type { BrowserClient } from "../browser/client.ts";
 import { createBrowserSandboxSink } from "../browser/sandbox-sink.ts";
@@ -173,7 +173,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
   });
 
   const search: SubagentTool = {
-    ...(specOf.get("search") ?? { name: "search", description: "联网搜索", parameters: { type: "object" } }),
+    ...(specOf.get("search") ?? { name: "search", description: requireMessage(undefined, "coding_tool_search_desc"), parameters: { type: "object" } }),
     execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
       tracker.searchCalls += 1;
       try {
@@ -195,7 +195,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
   };
 
   const browser: SubagentTool = {
-    ...(specOf.get("browser") ?? { name: "browser", description: "隔离浏览器", parameters: { type: "object" } }),
+    ...(specOf.get("browser") ?? { name: "browser", description: requireMessage(undefined, "coding_tool_browser_desc"), parameters: { type: "object" } }),
     execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
       const client = options.browserEnabled ? options.browserClient : undefined;
       const chain = options.browserChain ?? [];
@@ -283,7 +283,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
   if (options.textOnly) {
     const viewable = new Set((options.viewableMediaRefs ?? []).map(normalizeMediaRef));
     const look: SubagentTool = {
-      ...(specOf.get("look") ?? { name: "look", description: "看一张图", parameters: { type: "object" } }),
+      ...(specOf.get("look") ?? { name: "look", description: requireMessage(undefined, "coding_tool_look_desc"), parameters: { type: "object" } }),
       execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
         tracker.lookCalls += 1;
         if (tracker.lookCalls > CODING_LOOK_MAX_CALLS) return { text: "look_used", isError: true };
@@ -342,7 +342,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
           shrunk.buffer.toString("base64"),
           shrunk.mimeType,
           ctx.signal,
-          question ? `${basePrompt}\n重点确认：${question}` : undefined,
+          question ? `${basePrompt}\n${renderPromptMessage(undefined, "coding_look_question", { question })}` : undefined,
         );
         if (!described.ok) return { text: isDescribeFiltered(described) ? "look_filtered" : "look_failed", isError: true };
         // 视觉模型的描述是外部文本：基础清洗 + 2000 码点截断，绝不登记其中的 URL

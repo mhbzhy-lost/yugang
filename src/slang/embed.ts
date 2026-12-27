@@ -1,3 +1,4 @@
+import { requireMessage } from "../prompt/index.ts";
 /**
  * 阿里云百炼（dashscope）OpenAI 兼容 `/embeddings` 客户端与降级封装。
  *
@@ -326,7 +327,7 @@ export function createEmbeddingClient(
       const vectors = await embedTexts(["probe"], signal);
       const first = vectors[0];
       if (!first) {
-        return { ok: false, reason: "bad_response: 未返回向量" };
+        return { ok: false, reason: requireMessage(undefined, "embed_bad_response") };
       }
       return {
         ok: true,

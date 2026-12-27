@@ -19,7 +19,7 @@ import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { GeminiSearchConfig } from "./x-search.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { AGENTS_ROOT, SANDBOX_ROOT } from "../paths.ts";
-import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
+import { requireMessage, renderPromptMessage, loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import { runCleanSubagent } from "../subagents/runner.ts";
 import type {
@@ -97,14 +97,14 @@ export interface NewsAgentTaskOptions {
  */
 export function buildNewsAgentTask(candidates: NewsCandidateInput, options?: NewsAgentTaskOptions): string {
   if (!options || (options.topicLimits === undefined && options.prioritySourcesByTopic === undefined)) return candidates.prompt;
-  const quotas = options.feeds.map((feed) => `${feed.topic}（最多 ${topicOutputLimitOf(feed.topic, options.perTopicOutput, options.topicLimits)} 条）`);
+  const quotas = options.feeds.map((feed) => renderPromptMessage(undefined, "news_quota_item", { topic: feed.topic, limit: String(topicOutputLimitOf(feed.topic, options.perTopicOutput, options.topicLimits)) }));
   const hints = options.feeds.flatMap((feed) => {
     const sources = options.prioritySourcesByTopic?.get(feed.topic);
     return sources && sources.length > 0 ? [newsPriorityHintOf(feed.topic, sources)] : [];
   });
   const guide = [
-    quotas.length > 0 ? `板块配额：${quotas.join("、")}。` : "",
-    hints.length > 0 ? `重点来源：${hints.join("；")}。` : "",
+    quotas.length > 0 ? renderPromptMessage(undefined, "news_quota_header", { quotas: quotas.join("、") }) : "",
+    hints.length > 0 ? renderPromptMessage(undefined, "news_priority_header", { hints: hints.join("；") }) : "",
   ].filter(Boolean).join("\n");
   if (guide.length === 0) return candidates.prompt;
   // 清单已自带播报日期头时导览插在日期头之后，绝不把日期头挤到导览下面
@@ -175,7 +175,7 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
   const candidates =
     options.candidates ?? buildNewsCandidateInput(feeds, options.localDay !== undefined ? { localDay: options.localDay } : {});
   const bundle = loadNewsAgentBundle(options.agentsRoot);
-  if (modelChain.length === 0) return { ok: false, reason: "model_missing: news 角色无可用模型", usage: [], steps: 0 };
+  if (modelChain.length === 0) return { ok: false, reason: requireMessage(undefined, "news_model_missing"), usage: [], steps: 0 };
 
   const specs = new Map(bundle.tools.map((tool) => [tool.name, tool] as const));
   const runId = randomUUID();
@@ -293,5 +293,5 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
   if (outcome.status !== "ok") {
     return { ok: false, reason: outcome.error ?? outcome.status, ...base };
   }
-  return { ok: false, reason: "no_digest: 子代理未提交结构化选材", ...base };
+  return { ok: false, reason: requireMessage(undefined, "news_no_digest"), ...base };
 }

@@ -75,5 +75,6 @@
   "draw_dispatch_unconfigured": "宿主未装配异步出图投递回调",
   "draw_dispatch_no_model": "画师模型没配置好",
   "draw_dispatch_timeout": "画师生图超时",
-  "draw_dispatch_no_output": "画师没有产出任何图片"
+  "draw_dispatch_no_output": "画师没有产出任何图片",
+  "draw_err_description_chinese_en": "characters[].description contains Chinese characters; translate into pure English Danbooru tags"
 }

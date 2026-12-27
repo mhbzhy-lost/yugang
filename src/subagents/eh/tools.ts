@@ -49,6 +49,7 @@ import { clearSeenLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { preprocessForSauceNao, searchSauceNao, type SauceNaoSearchResult } from "../../external/saucenao.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 import { execEhBrowseKernel, type EhBrowseKernelInput } from "../../tools/eh_browse/tool.ts";
 import { normalizeImportSource } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
@@ -148,23 +149,23 @@ export function extractEhPackFiles(textOutput: string, mediaRoot: string): strin
  */
 export function formatSauceNaoResult(result: SauceNaoSearchResult): string {
   const quota: string[] = [];
-  if (result.shortRemaining !== undefined) quota.push(`短窗 ${result.shortRemaining} 次`);
-  if (result.longRemaining !== undefined) quota.push(`今日 ${result.longRemaining} 次`);
-  const quotaText = quota.length > 0 ? `；剩余额度：${quota.join(" / ")}` : "";
+if (result.shortRemaining !== undefined) quota.push(renderPromptMessage(undefined, "eh_quota_short", { count: String(result.shortRemaining) }));
+if (result.longRemaining !== undefined) quota.push(renderPromptMessage(undefined, "eh_quota_long", { count: String(result.longRemaining) }));
+  const quotaText = quota.length > 0 ? renderPromptMessage(undefined, "eh_quota_text", { quota: quota.join(" / ") }) : "";
   const { candidates } = result;
-  if (candidates.length === 0) return `SauceNAO 没有找到任何候选${quotaText}`;
-  const lines = [`SauceNAO 反查到 ${candidates.length} 条候选（按相似度降序${quotaText}）：`];
+  if (candidates.length === 0) return renderPromptMessage(undefined, "eh_saucenao_empty", { quotaText });
+ const lines = [renderPromptMessage(undefined, "eh_saucenao_header", { count: String(candidates.length), quotaText })];
   candidates.forEach((c, i) => {
-    lines.push(`${i + 1}. 相似度 ${c.similarity.toFixed(2)}%${c.indexName ? `｜${c.indexName}` : ""}`);
+    lines.push(renderPromptMessage(undefined, "eh_saucenao_candidate", { index: String(i + 1), similarity: c.similarity.toFixed(2), name: c.indexName ? `｜${c.indexName}` : "" }));
     const row = (label: string, value: string | undefined): void => {
       if (value) lines.push(`   ${label}：${value}`);
     };
-    row("日文名", c.jpName);
-    row("英文名", c.engName);
-    row("标题", c.title);
-    row("来源作品", c.source);
-    row("作者 / 社团", c.creator);
-    row("页码 / 话数", c.part);
+    row(requireMessage(undefined, "eh_field_jp"), c.jpName);
+    row(requireMessage(undefined, "eh_field_eng"), c.engName);
+    row(requireMessage(undefined, "eh_field_title"), c.title);
+    row(requireMessage(undefined, "eh_field_source"), c.source);
+    row(requireMessage(undefined, "eh_field_creator"), c.creator);
+    row(requireMessage(undefined, "eh_field_part"), c.part);
   });
   return lines.join("\n");
 }

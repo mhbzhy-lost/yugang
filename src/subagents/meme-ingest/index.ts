@@ -222,7 +222,7 @@ function failureSummaryOf(outcome: SubagentOutcome, tracker: MemeManagerToolTrac
       : error.startsWith("empty_summary")
         ? noOutput
         : (error || lastError || noOutput);
-  if (lastError && !error.startsWith("empty_summary") && lastError !== reason) reason = `${reason}（最近工具错误：${lastError}）`;
+  if (lastError && !error.startsWith("empty_summary") && lastError !== reason) reason = renderPromptMessage(undefined, "meme_ingest_reason_last_error", { reason, lastError });
   return cleanUpstreamText(reason, [], MEME_INGEST_FAILURE_MAX) || noOutput;
 }
 

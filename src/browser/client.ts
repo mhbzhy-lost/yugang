@@ -1,3 +1,4 @@
+import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
 /**
  * 隔离浏览器 Sidecar HTTP RPC 客户端（计划 B：agent-browser 单轨协议）。
  *
@@ -139,7 +140,7 @@ export function parseBrowserActionResult(data: Record<string, unknown>, fallback
     return {
       ok: false,
       ...base,
-      error: typeof data["error"] === "string" && data["error"] ? data["error"] : "浏览器动作失败",
+      error: typeof data["error"] === "string" && data["error"] ? data["error"] : requireMessage(undefined, "browser_action_failed"),
     };
   }
   const tabs = parseTabs(data["tabs"]);
@@ -223,8 +224,8 @@ export function createHttpBrowserClient(opts: CreateHttpBrowserClientOptions): B
     if (!res.ok) {
       const obj = isPlainObject(parsed) ? parsed : {};
       const remoteCode = typeof obj["error"] === "string" ? obj["error"] : undefined;
-      const rawMsg = typeof obj["message"] === "string" ? obj["message"] : remoteCode ?? `浏览器 HTTP ${res.status}`;
-      const safeMsg = sanitizeBrowserCaptureText(rawMsg, 300, secrets) || `浏览器 HTTP ${res.status}`;
+      const rawMsg = typeof obj["message"] === "string" ? obj["message"] : String(remoteCode ?? renderPromptMessage(undefined, "browser_http_status", { status: String(res.status) }))
+ const safeMsg = sanitizeBrowserCaptureText(rawMsg, 300, secrets) || renderPromptMessage(undefined, "browser_http_status", { status: String(res.status) });
 
       if (res.status === 401) {
         throw new BrowserClientError("unauthorized", "浏览器侧车鉴权失败", { status: 401, remoteCode });

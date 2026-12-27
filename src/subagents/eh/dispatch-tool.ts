@@ -25,7 +25,7 @@
  * 由 dispatch_research 与停用包的 createDispatchEhTool 薄壳共用，回执文案经 say 回调由调用方按自己的 key 提供）。
  */
 import { LiveDoc, defineTool, type ConversationId, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
-import { loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
+import { requireMessage, loadAgentBundle, renderTemplate, type AgentBundle } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { parseChatAddress } from "../../channel/address.ts";
@@ -95,7 +95,7 @@ export const EH_DISPATCH_JOB_TIMEOUT_MS = EH_SUBAGENT_TIMEOUT_MS + 60_000;
 const BRIEF_MAX = 200;
 /** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
 const CHAT_UNKNOWN_KEY = "eh_dispatch_chat_unknown";
-const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派 EH 任务";
+const CHAT_UNKNOWN_TEXT = requireMessage(undefined, "eh_chat_unknown");
 
 export interface EhJobSettledEvent {
   readonly conversationId: string;

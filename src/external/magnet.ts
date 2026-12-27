@@ -1,3 +1,4 @@
+import { requireMessage } from "../prompt/index.ts";
 /**
  * 磁力链接规范化、去重提取与可扩展可下载链接检测（纯函数，零网络依赖）。
  *
@@ -50,7 +51,7 @@ const TRAILING_PUNCT_RE = /[.,;:!?'"\]，。；：！？、》〉」』】”’
 
 const EH_GALLERY_RE = /^https?:\/\/(?:e-hentai|exhentai)\.org\/g\/\d+\/[0-9a-f]+(?:\/|$)/i;
 const DIRECT_FILE_EXT_RE = /\.(?:torrent|zip|rar|7z|tar|gz|tgz|xz|bz2|iso|dmg|pkg|apk|exe|msi|pdf|epub|mp4|mkv|avi|mov|flv|webm|mp3|flac|wav|deb|rpm|bin|cbz|cbr)$/i;
-const DIRECT_FILE_BLOCKED_REASON = "内网或非法地址，禁止下载";
+const DIRECT_FILE_BLOCKED_REASON = requireMessage(undefined, "dl_direct_blocked");
 const VIDEO_PAGE_RE = /^https?:\/\/(?:(?:www|m)\.)?(?:bilibili\.com\/video\/|b23\.tv\/|youtube\.com\/watch|youtu\.be\/)/i;
 
 /** RFC 4648 base32（32 字符 / 160 bit）无损解码为 40 位小写 hex；非法输入返回 null。 */
@@ -254,7 +255,7 @@ export function detectDownloadableLinks(text: string): DetectedDownloadLink[] {
       normalized: `magnet_v2:${btmh.toLowerCase()}`,
       supported: false,
       ...(displayName ? { displayName } : {}),
-      unsupportedReason: "aria2 暂不支持纯 BitTorrent v2（urn:btmh）磁力链接",
+      unsupportedReason: requireMessage(undefined, "dl_unsupported_btv2"),
     });
   }
 
@@ -275,7 +276,7 @@ export function detectDownloadableLinks(text: string): DetectedDownloadLink[] {
         raw: rawUrl,
         normalized: `eh:${parsed.origin}${parsed.pathname}`.toLowerCase(),
         supported: false,
-        unsupportedReason: "当前下载工具箱暂未接入 EH 画廊下载工具",
+        unsupportedReason: requireMessage(undefined, "dl_unsupported_eh"),
       });
     } else if (VIDEO_PAGE_RE.test(rawUrl)) {
       push({
@@ -283,7 +284,7 @@ export function detectDownloadableLinks(text: string): DetectedDownloadLink[] {
         raw: rawUrl,
         normalized: `video:${parsed.origin}${parsed.pathname}${parsed.search}`,
         supported: false,
-        unsupportedReason: "当前下载工具箱暂未接入视频站点下载工具",
+        unsupportedReason: requireMessage(undefined, "dl_unsupported_video"),
       });
     } else if (DIRECT_FILE_EXT_RE.test(parsed.pathname)) {
       const normalizedDirect = normalizeDirectDownloadUrl(rawUrl);

@@ -1,0 +1,2718 @@
+[
+  {
+    "file": "src/adapters/qq/index.ts",
+    "sha1": "143dce79703bf5565950f6f06ba900aea4e1bb03",
+    "category": "human",
+    "reason": "QQ 号解析失败的参数名（只进日志）",
+    "preview": "群号"
+  },
+  {
+    "file": "src/adapters/qq/index.ts",
+    "sha1": "9013849179494daede5d11e456b83f1131fafcd5",
+    "category": "human",
+    "reason": "QQ 号解析失败的参数名（只进日志）",
+    "preview": "账号"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-client.ts",
+    "sha1": "1d0ee61937f5d781f25e51f865cf44ddb9b9c9e7",
+    "category": "human",
+    "reason": "适配器错误文案（只进日志 / 运维）",
+    "preview": "客户端超时"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-client.ts",
+    "sha1": "c5482421f238cd696ea45463200664b1fde3f440",
+    "category": "human",
+    "reason": "适配器错误文案（只进日志 / 运维）",
+    "preview": "iLink botToken 已失效（errcode -14）"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "0c519aaf746dddf6b935cc91f6dcb099fbc56391",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "[图片 读不到]"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "254e12edc7a27b1e3dccb15ed9f73aed8b7c539d",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "微信发送中途失败："
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "37cd7df0d07fc7bb1b866a93dc90374b3cbb1c53",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "[视频]"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "3e8509a939376d16b6ba6bb7084e5cb136810fc9",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "[图片"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "7a84db7f461cb86d9e3d43b4838ae5871f6ee6dc",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "微信发送失败："
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "9b15337232eb4a9a3fdb7f57ca36de659fd06406",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "[图片 未下载]"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "dab7e76ad69f0ea009663a67d76064c7745eae9f",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "[文件]"
+  },
+  {
+    "file": "src/adapters/wechat/ilink-transport.ts",
+    "sha1": "de4af49d4da2c076dc54319778b07fd1bf6f114e",
+    "category": "protocol",
+    "reason": "微信入站媒体占位符（协议）；发送失败文案只进日志",
+    "preview": "[语音]"
+  },
+  {
+    "file": "src/app/rounds.ts",
+    "sha1": "3e8509a939376d16b6ba6bb7084e5cb136810fc9",
+    "category": "protocol",
+    "reason": "图片占位符 needle 与 [潜水] 标签（协议）；剥离日志理由只进日志",
+    "preview": "[图片"
+  },
+  {
+    "file": "src/app/rounds.ts",
+    "sha1": "463dc089d8abf6ebe1a317a6b1ebf99682c1c48d",
+    "category": "protocol",
+    "reason": "图片占位符 needle 与 [潜水] 标签（协议）；剥离日志理由只进日志",
+    "preview": "降级纯文本兜底前剥离活跃页图片"
+  },
+  {
+    "file": "src/app/rounds.ts",
+    "sha1": "cd35c459b5793d63ee548ca420038709a1caae98",
+    "category": "protocol",
+    "reason": "图片占位符 needle 与 [潜水] 标签（协议）；剥离日志理由只进日志",
+    "preview": "[潜水]"
+  },
+  {
+    "file": "src/app/rounds.ts",
+    "sha1": "ee7310c68d0c6a76d600bd2273c02fcdadb18e24",
+    "category": "protocol",
+    "reason": "图片占位符 needle 与 [潜水] 标签（协议）；剥离日志理由只进日志",
+    "preview": "纯文本候选开跑前剥离活跃页图片"
+  },
+  {
+    "file": "src/app/sessions.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/app/state.ts",
+    "sha1": "7a5228c2a237d86cf17e11e99f66bbf50544f5ef",
+    "category": "human",
+    "reason": "熔断器注册标签（日志）",
+    "preview": "子代理角色("
+  },
+  {
+    "file": "src/app/state.ts",
+    "sha1": "95694904061634e79e2d7e45841477c6fc8d00d4",
+    "category": "human",
+    "reason": "熔断器注册标签（日志）",
+    "preview": "分群模型("
+  },
+  {
+    "file": "src/app/state.ts",
+    "sha1": "a7a5ffb6c6a1f3ba5e14bf5aa20ca1dad0c900fc",
+    "category": "human",
+    "reason": "熔断器注册标签（日志）",
+    "preview": "全局兜底("
+  },
+  {
+    "file": "src/app/state.ts",
+    "sha1": "b99824c427e7c4728b0f084864b7496602b0f0f8",
+    "category": "human",
+    "reason": "熔断器注册标签（日志）",
+    "preview": "分群兜底("
+  },
+  {
+    "file": "src/app/worker-wiring-runtime.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/asr.ts",
+    "sha1": "8fdc4112a445e945cffd6480b1625c44c27705a3",
+    "category": "human",
+    "reason": "ASR 超时 / 请求失败文案（只进日志与回执）",
+    "preview": "请求失败"
+  },
+  {
+    "file": "src/asr.ts",
+    "sha1": "c0778e2e08256788a0f2dd5fda4009d207ad3433",
+    "category": "human",
+    "reason": "ASR 超时 / 请求失败文案（只进日志与回执）",
+    "preview": "ASR 请求超时（"
+  },
+  {
+    "file": "src/asr.ts",
+    "sha1": "fe9652c753bb6e934af14452688d625f8cdf99b7",
+    "category": "human",
+    "reason": "ASR 超时 / 请求失败文案（只进日志与回执）",
+    "preview": "音频转码超时（"
+  },
+  {
+    "file": "src/channel/debounce.ts",
+    "sha1": "3e8509a939376d16b6ba6bb7084e5cb136810fc9",
+    "category": "protocol",
+    "reason": "图片占位符 needle（协议）",
+    "preview": "[图片"
+  },
+  {
+    "file": "src/channel/model-input.ts",
+    "sha1": "0bcea322c4f0c456436e58a62b3cfa7bb379cca1",
+    "category": "protocol",
+    "reason": "消息列表 / 潜水协议定界符",
+    "preview": "> 消息结束"
+  },
+  {
+    "file": "src/channel/model-input.ts",
+    "sha1": "200b7614a39dd36b891da619452b371a4ed3ef3a",
+    "category": "protocol",
+    "reason": "消息列表 / 潜水协议定界符",
+    "preview": "> 消息起始"
+  },
+  {
+    "file": "src/channel/model-input.ts",
+    "sha1": "cd35c459b5793d63ee548ca420038709a1caae98",
+    "category": "protocol",
+    "reason": "消息列表 / 潜水协议定界符",
+    "preview": "[潜水]"
+  },
+  {
+    "file": "src/coding/host.ts",
+    "sha1": "515676bfc63f91a7c4da1de74620f30fe843a02a",
+    "category": "data",
+    "reason": "QQ 表情名（托腮 / 闪电，数据值）",
+    "preview": "托腮"
+  },
+  {
+    "file": "src/coding/host.ts",
+    "sha1": "796ce9f91b44e21f64f9c7f7ec1b6597bd6e4e25",
+    "category": "data",
+    "reason": "QQ 表情名（托腮 / 闪电，数据值）",
+    "preview": "闪电"
+  },
+  {
+    "file": "src/coding/runner.ts",
+    "sha1": "f2934b5c83d2b2e20fc3c102c9c0cdb55386c640",
+    "category": "protocol",
+    "reason": "未核验外链占位符（协议）",
+    "preview": "[链接已移除]"
+  },
+  {
+    "file": "src/commands/group-mention.ts",
+    "sha1": "f4e38bf9e08c5d45d30e43afef9f7050c8f7ab67",
+    "category": "protocol",
+    "reason": "@ 边界正则串（含图片占位符）",
+    "preview": "(?:[ \\t\\u3000]+|(?=(?:\\[图片\\s+[^\\]]+\\][ \\t\\u3000]*)?\\/)|$)"
+  },
+  {
+    "file": "src/commands/index.ts",
+    "sha1": "2eaf8ef5d8136a7ab717214db2ae58e050303247",
+    "category": "human",
+    "reason": "/do 忙回执经 outbox 直发人类",
+    "preview": "当前会话已有后台任务在运行，请稍后再试。"
+  },
+  {
+    "file": "src/commands/memory.ts",
+    "sha1": "4f270f1396c717d60cc1f4c0a1b0c6f277fa2a40",
+    "category": "data",
+    "reason": "记忆 track 值「公共 / 私有」（存储键）",
+    "preview": "公共"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "07080388933d0f6a2ea13058a0bfbda7daee6eea",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[合集提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "0b47b6da2b929c654468c67bb5480e61b1a71409",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[人设参考]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "13c21dee05554d0b543a4f86b20230a0c7775a55",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[手头备选表情包"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "3ea3d3b6585aba35a40518fd5395f0f4d2a9a42d",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[子代理回执]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "5a49cd28bc695d31a7ccdcc5cb5be0c464622dc6",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[转发合集"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "662f4a42827c2e6f74bdb7513c57d4c3e0045c47",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[群聊旁听状态]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "6bee8e800ab5709aa439eb21de4fc93aa8cb0803",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[视频提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "7e8f145ac27c0f7ffc7381d6e76596e64bf8d0ba",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[语音提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "91a0156e0d1f323452180f9eb814427faecdbc86",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[身份锚点"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "9adc6a25d230cb52a7500dce63d08d36192be527",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[引用原文]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "a4b2bcf95d783ccc009051fa57c25dc6a3575883",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[收图提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "ad4d00bb15d087e4e74a401db55bd7012aff5acf",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[群聊提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "bdf994e3926a8adf653400a4ed58bb9f9462c1ed",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[在途任务]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "c6a4f6e2cecd92910fbfafe4e7bd434f0b0448f4",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[外链提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "e215fc25e62a087a4b76449922249f29d6dd69bf",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[图片提示]"
+  },
+  {
+    "file": "src/compact.ts",
+    "sha1": "eea80c18957b1253143bb03ae85b25df960b94dc",
+    "category": "protocol",
+    "reason": "换页剥离锚点（历史方括号段定界符）",
+    "preview": "[聊图测试模式]"
+  },
+  {
+    "file": "src/external/ammo-store.ts",
+    "sha1": "2305ee3ca36ff7f57a29cc0e27f2ea6e8a1a01c0",
+    "category": "data",
+    "reason": "语料库主题词表（数据）",
+    "preview": "游戏"
+  },
+  {
+    "file": "src/external/ammo-store.ts",
+    "sha1": "45950317489531f6ca97d62f95c0337f430b35b4",
+    "category": "data",
+    "reason": "语料库主题词表（数据）",
+    "preview": "二次元"
+  },
+  {
+    "file": "src/external/ammo-store.ts",
+    "sha1": "88f7e951625dc9e7bdb8594e2e609e7b0b1b6761",
+    "category": "data",
+    "reason": "语料库主题词表（数据）",
+    "preview": "数码"
+  },
+  {
+    "file": "src/external/ammo-store.ts",
+    "sha1": "b28ddc80303d9147f334516704c388e9c1e32558",
+    "category": "data",
+    "reason": "语料库主题词表（数据）",
+    "preview": "军事"
+  },
+  {
+    "file": "src/external/ammo-store.ts",
+    "sha1": "d1aa62c00a87f527452c4caca3d8d7bc2cb056ed",
+    "category": "data",
+    "reason": "语料库主题词表（数据）",
+    "preview": "之前"
+  },
+  {
+    "file": "src/external/ammo-store.ts",
+    "sha1": "d85226b10ae9aa070a541d21670ead6ef4803033",
+    "category": "data",
+    "reason": "语料库主题词表（数据）",
+    "preview": "天前"
+  },
+  {
+    "file": "src/external/aria2.ts",
+    "sha1": "abfc5200aae9d60cd2172bc6de54b67743b12e70",
+    "category": "human",
+    "reason": "aria2 错误脱敏兜底（外层再经 download_reply_failed 托管）",
+    "preview": "aria2 请求失败"
+  },
+  {
+    "file": "src/external/avscan.ts",
+    "sha1": "b8bb31e17014487c11d921d06a4255203a3707ba",
+    "category": "data",
+    "reason": "图片封面判定标签（数据）",
+    "preview": "封面"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "01dc4d096aa84b0e1b9243a7d25ec7436fcdf86c",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "合集"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "041a859e8b4515358b92b8f8c72c712876b4cc3f",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "不转不是"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "05e246058e9a5d37a9cf75a65e0617764e043a3f",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "99%的人"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "0ff548be04c5c6a0b45e30f594b16a27b721d552",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "不明真相"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "1023ed069e2f993fddb2f1a132aaba2fed2d2f53",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "主页(查看|领取)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "1361e9329f83a05a523220bd0eb7cb0213610958",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "薅羊毛"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "142c750658800c8b6f02ae2b4c3234920eeee120",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "^AI(观察|实验室)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "1c5f76422eef4eec3d58410174b2c103d0186d85",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "^AI(剪辑|视频)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "1d31f71e20d815e04695032d97f705f2faf3a4af",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "网赚"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "2dd73e8059b638b1b7eb40f8bfaa801da1555203",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "后悔没看"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "3c03f47a69979d15f6f5ec5860bac5a496a1c9fd",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "国外网友"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "523b683df33e4f237454dc1ce6562490adfe7e76",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "惊呆"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "5bd73043237b0f4ffabb6ae9eaa174bb98ee78c4",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "盘点"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "5d10aa004caa04bd1f68833c97f73fe202cc8066",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "马上删"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "64ad8b338c780adc244c35923e026a970ad2a9fe",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "全网最低"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "6a52111a0cb52f6ec0f9ec47a4c2dd7029b8924e",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "胆小勿入"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "7e9f56c324c461a71be9bf0dfa1aa6fe43dcae52",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "^AI(说|看|聊|讲)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "8214da93632003e79f25935f155232d7b7d3e5cf",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "(限时|仅限).{0,4}(优惠|特价)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "853007f340d909d30896eb2f103756ffff8bf99c",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "GPT(说|聊|看)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "97001976b75cb04a45f830c9e5635649d85c633f",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "速看"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "9c6ae97a889fa5bfade54e7a8e7268f833d5d6a3",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "史上最[全强]"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "a354f01645b310d62c53b0ed2fb195588e2e399c",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "UC[-_ ]?(震惊部|编辑部)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "a8d9d627fd5cfcefe5e357c9e30e0f6c31d3a28e",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "(全自动|一键)生成"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "add0edf78b7309ce5490139aa70620d0fb5ac7ec",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "优惠券|领券|折扣|返利"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "ae7c5c32efdf4eaf2062b3a5622b5cfca574dd33",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "老外看[傻呆蒙]"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "b1d36de006ae33144dbe075f338321e2851451d7",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "转发这条"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "b2d3f762f6a4fcf98882b02ebe8002e0bdb07e60",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "UC[-_ ]?(头条|浏览器)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "b2fc609810ba0481d4f02aa80f1a8f89581b9b73",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "^每日?(推荐|分享|剪辑)$"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "b42746f3b942989f890f2b6b018be459362da4c3",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "吓坏"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "b4822ef7c2820a89c617218f0b4e7963086ff1cd",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "删前"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "b4c39d930c3a5f1bfbee07fef7ba1d3a96882ac2",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "搬运(工|社)?$"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "baedabdda09b0716d061f15ced1aa1a005d932c4",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "吓死"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "bf6023d38c3f9765cc76360f28a01a91db75b52d",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "素材君"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "c20a84eda7324436f004f5654e23cd3a689baadc",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "营销号"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "c2e8b4f53320aef208b798814146f4518b9c1271",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "剪辑侠"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "c62b4799d331abdad27e09cb80584a18c99117e1",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "(淘宝|拼多多|京东)搜索"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "cf874af8a7a625b2b99826576a4b56479e21aa24",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "人工智能(实验室|观察)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "d0118b3c04dd8855d212799723bd319ae4394df7",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "AI(生成|出品|制作)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "dc5e0e86573c29b77c4d32db99d4673d2468f974",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "不看后悔"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "dca8ced2d01c0753cc1e30aa07cfb3d121198117",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "内幕曝光"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "dece3154285c23c13f3faea4d9e0724c78667ff0",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "UC[-_ ]?资讯"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "dfb2509f08905170ed721aa361000445298af869",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "看完删"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "e5a12fe5bb24e3a8a7c8ae7410cf75f5572557ba",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "(关注|私信|加).{0,4}(领|送|进群|拿)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "eb0086dba49e404669b9588ff137893cbafd5e2e",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "排行[榜行]"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "f0860b46fce8f253a0480778afb5f243cb49abd9",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "最后一天"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "f0b8557242b23fe3c7228febf08ed5e3ed90a1bb",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "震惊"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "f1b72b8eea406cad1e2f333f5221bb1d219aba13",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "年度大盘点"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "f257731010eb6041e99aa754a0bc9c4c66c41e4b",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "^AI(先生|小姐)"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "f786862f35ecdec8b850eaf8b4429b774d8da1a2",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "(微信|公众号|QQ|qq)[:：\\s]*[0-9a-zA-Z_\\-]{5,}"
+  },
+  {
+    "file": "src/external/bili-client.ts",
+    "sha1": "ff1b65c0f6f41be16e7f031d54439f492c56f75a",
+    "category": "data",
+    "reason": "B 站接口字段正则与分区名（站点数据，不进模型）",
+    "preview": "(点击|戳).{0,4}(链接|购买|下单)"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "0a243470fafd0efb21d50451b5510da4806a90a4",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "人民网"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "27206b52afb69a8c569554a681a9d8e7244c92a6",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "崩坏3"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "2a94f76d04f46aacd04f7d51fb50d554a17863d6",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "澎湃"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "33320d0134c899ff12f3d790bf9fc91153b7a862",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "微博热搜"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "3c4065adbc5f4e52dbf70b8a3c2bec8e94c770b1",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "界面"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "3dcb48ea616fe08769a5b69dbac84c888f806b23",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "少数派"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "401e7d6b07c7f7fd4890a1ccb150b578838ddde2",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "知乎日报"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "4323dfada2ac0b87b90b8bd2d3113fa959d6c411",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "极客公园"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "472cc0ca93701863d5e7ffc953fed20f7081c807",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "腾讯新闻"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "53665a7dddb6938114bb5337159f5ec668e4000e",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "爱范儿"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "5b1499e21910712d7eab42e8096b8086f1252bd5",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "新浪新闻"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "69818635e8ff1bdb36cf20c21648ef582c492921",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "IT之家"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "7affcb1f73dc860e9d35acc64b8d6907bd4f322a",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "游研社"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "7d7afc10ec136e6fe67489ea53f91b6e0b85a1f0",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "B站热搜"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "8a57cdecb88476a34d14e986c6de5f7bc9b07022",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "知乎热榜"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "9011a954f0eed85b4c7453d85788ffbfde361bcc",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "新闻全源失败："
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "9720908f31411d298f61ecbae7d845b61a465070",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "今日头条"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "990536e5874f0fbb6b15c2d2bba1f8dc6b32d17e",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "数字尾巴"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "aa9b54bc70e89f1b55b23ac42577891abc1d6e41",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "百度热搜"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "d1e09fd070a34c29ecfdbd5f0b91b7c2d8ea8c25",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "虎嗅"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "df8fb4203c0d17ca23391d2f51b0da4464dd1c5b",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "原神"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "e96dfa8899c2a431f3354ee643becea8e58000ed",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "星穹铁道"
+  },
+  {
+    "file": "src/external/news-client.ts",
+    "sha1": "fc432ca2037cc9c5b59a287c6fc49f37418cec1f",
+    "category": "data",
+    "reason": "新闻源名称与栏目词表（配置数据，不进模型）",
+    "preview": "米游社"
+  },
+  {
+    "file": "src/external/news-runtime.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/external/qbittorrent.ts",
+    "sha1": "7714d39bdfdf421d28ff60f52ee5b0372030b94a",
+    "category": "protocol",
+    "reason": "任务名前缀 [元数据获取中]（任务行协议标签）与错误脱敏兜底",
+    "preview": "qBittorrent 请求失败"
+  },
+  {
+    "file": "src/external/qbittorrent.ts",
+    "sha1": "ce9503a9ad8b05b19ed7e79460544b8676cdf6e6",
+    "category": "protocol",
+    "reason": "任务名前缀 [元数据获取中]（任务行协议标签）与错误脱敏兜底",
+    "preview": "[元数据获取中]"
+  },
+  {
+    "file": "src/external/video-browse.ts",
+    "sha1": "2305ee3ca36ff7f57a29cc0e27f2ea6e8a1a01c0",
+    "category": "data",
+    "reason": "视频站点栏目名（站点数据）",
+    "preview": "游戏"
+  },
+  {
+    "file": "src/external/video-browse.ts",
+    "sha1": "45950317489531f6ca97d62f95c0337f430b35b4",
+    "category": "data",
+    "reason": "视频站点栏目名（站点数据）",
+    "preview": "二次元"
+  },
+  {
+    "file": "src/external/video-browse.ts",
+    "sha1": "88f7e951625dc9e7bdb8594e2e609e7b0b1b6761",
+    "category": "data",
+    "reason": "视频站点栏目名（站点数据）",
+    "preview": "数码"
+  },
+  {
+    "file": "src/external/video-browse.ts",
+    "sha1": "c3ff12d429634459ad7f82e6675017644c5af052",
+    "category": "data",
+    "reason": "视频站点栏目名（站点数据）",
+    "preview": "自由发挥"
+  },
+  {
+    "file": "src/fish/memory-admin.ts",
+    "sha1": "4f270f1396c717d60cc1f4c0a1b0c6f277fa2a40",
+    "category": "data",
+    "reason": "记忆 track 值「公共 / 私有」（存储键）",
+    "preview": "公共"
+  },
+  {
+    "file": "src/fish/memory-admin.ts",
+    "sha1": "6858674b8830f3e9737d3cc1208b075eecd0e2cc",
+    "category": "data",
+    "reason": "记忆 track 值「公共 / 私有」（存储键）",
+    "preview": "私有"
+  },
+  {
+    "file": "src/fish/scene-text.ts",
+    "sha1": "42d73b8c3eccc14f7165a1d8e20901a8bd1650db",
+    "category": "data",
+    "reason": "群配置 section 键名（配置数据）",
+    "preview": "自由活动群"
+  },
+  {
+    "file": "src/fish/types.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/inbound/pipeline.ts",
+    "sha1": "b6e53abdbeb9da8702c81ea5909e921df3f86c2b",
+    "category": "protocol",
+    "reason": "卡片占位符 [卡片#N]（协议）",
+    "preview": "[卡片#"
+  },
+  {
+    "file": "src/media/describe.ts",
+    "sha1": "06e949aa536a8c725d070449d28319f483710bdd",
+    "category": "human",
+    "reason": "媒体看图降级日志（只进日志）",
+    "preview": "[鱼缸] 看图"
+  },
+  {
+    "file": "src/media/describe.ts",
+    "sha1": "1730167e555e85cd99278df36f3b95d976377f25",
+    "category": "human",
+    "reason": "媒体看图降级日志（只进日志）",
+    "preview": "描述为空"
+  },
+  {
+    "file": "src/media/describe.ts",
+    "sha1": "3e3c8068bb0e7b637c1d7018d3bd2a644c9e8dad",
+    "category": "human",
+    "reason": "媒体看图降级日志（只进日志）",
+    "preview": "失败"
+  },
+  {
+    "file": "src/media/describe.ts",
+    "sha1": "bc2cd509987a944efeb14c23f7c1ac3a25314a7e",
+    "category": "human",
+    "reason": "媒体看图降级日志（只进日志）",
+    "preview": "[鱼缸] 看图被滤 content_filtered"
+  },
+  {
+    "file": "src/media/describe.ts",
+    "sha1": "cac7a6268cef7897b5bd8097e74181924815d4b2",
+    "category": "human",
+    "reason": "媒体看图降级日志（只进日志）",
+    "preview": "[鱼缸] 看图失败"
+  },
+  {
+    "file": "src/media/describe.ts",
+    "sha1": "f3937f2f3f83334ffea16e2c8cbb3498785a703a",
+    "category": "human",
+    "reason": "媒体看图降级日志（只进日志）",
+    "preview": "[鱼缸] 看图放弃"
+  },
+  {
+    "file": "src/media/meme-search.ts",
+    "sha1": "c1c14a428e94e1c8fda8fde0440620737f74f094",
+    "category": "data",
+    "reason": "meme 档位名「按标签」（数据值）",
+    "preview": "按标签"
+  },
+  {
+    "file": "src/media/meme-suggest.ts",
+    "sha1": "f258f253c211fabec938da15b65434ee730a977c",
+    "category": "protocol",
+    "reason": "手头备选表情包围栏定界符",
+    "preview": "[手头备选表情包]"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "1d57c0fe68f233805661a0f67e74524a25213d4c",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "什么"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "3d271de707e031c3f9f091f0faa54326da642f29",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "哈哈哈"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "43de9ee222b6706a8b49bb0941b32506d69b5cd6",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "是的"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "6f409884bb8c2e40c5086ee04a2d4356173864a4",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "怎么"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "955b7fbe8ace81297c87ae89f0b2084ade5a2751",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "哈哈"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "c98bd1e6b6a07e78b1557273045b6d95b6c15739",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "为什么"
+  },
+  {
+    "file": "src/memory/extract.ts",
+    "sha1": "e5d9c6c8a8ec071e6c1c82ec73f585865b40230b",
+    "category": "data",
+    "reason": "记忆抽取停用词 / 是非短答词表（数据）",
+    "preview": "不是"
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "16b607c2a7bdd2dd7918abb06ed44367622de239",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "已知人物×"
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "33ddf12a99b8eb8cd3c11c9bc34f2168f21e85fd",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "（信号："
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "46b64b21f0107b4021e9b490d2d1d6b0b5ee2bf3",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "卡片"
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "5893af7465986d66b6e3d8c1522d4e3f7b3c265d",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "事实冲突×"
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "618dfee53a6c758c84df50e5aebdbc73600d20b4",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "淘汰"
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "83017d9e7b511f8ae530ebc6f70bf308d85497a7",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "取代"
+  },
+  {
+    "file": "src/memory/pending.ts",
+    "sha1": "fcf0c3400aae825570d381f7758457caaebd3981",
+    "category": "human",
+    "reason": "待审记忆列表机械摘要（主人回执，非模型文案）",
+    "preview": "说法"
+  },
+  {
+    "file": "src/memory/query.ts",
+    "sha1": "1a72aeb0f208d62d1702ceb8cc1ff410c5f0bbe2",
+    "category": "human",
+    "reason": "/记忆 主人指令解析（回执直发人类）",
+    "preview": "/记忆"
+  },
+  {
+    "file": "src/memory/query.ts",
+    "sha1": "4f270f1396c717d60cc1f4c0a1b0c6f277fa2a40",
+    "category": "human",
+    "reason": "/记忆 主人指令解析（回执直发人类）",
+    "preview": "公共"
+  },
+  {
+    "file": "src/memory/query.ts",
+    "sha1": "4fd037dd7cc72accc51106875ef8ca315450a800",
+    "category": "human",
+    "reason": "/记忆 主人指令解析（回执直发人类）",
+    "preview": "拒绝 全部"
+  },
+  {
+    "file": "src/memory/query.ts",
+    "sha1": "6858674b8830f3e9737d3cc1208b075eecd0e2cc",
+    "category": "human",
+    "reason": "/记忆 主人指令解析（回执直发人类）",
+    "preview": "私有"
+  },
+  {
+    "file": "src/memory/render.ts",
+    "sha1": "cf59d81f3ce994e15cf7eac42811adadb2de78b1",
+    "category": "protocol",
+    "reason": "记忆参考围栏定界符",
+    "preview": "[记忆参考]"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "0bffa73f7cd89f97b25b6de918ef96f562b7f223",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "厉害"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "0c353429c978156a8690a48b0be1cea57f902a48",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "我靠"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "3625c49cbd71d68776f0b7f880a74305c23e9c5b",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "笑死"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "4c56bae695b91a7efce350afdbb1c4f0810110fb",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "好吧"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "5852d6055f36fda845d1246a3e8452414057168d",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "卧槽"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "5a0d90699993bfd78b4a72244462edcba70640a3",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "来了"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "79176103e6df6bfad424dc54570641a5d4f315a6",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "可以"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "7fbdd5ccea4dee4651629edf8f57586694cce97c",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "离谱"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "8e6b84e7756fdd389948125aea707f9d04c3e818",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "牛逼"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "8eb7e3e7eb514d0726a3e59710c50db9d0553168",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "麻了"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "955b7fbe8ace81297c87ae89f0b2084ade5a2751",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "哈哈"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "9f4b9510ac2fab158cd05ffd6b020830e8713ab5",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "确实"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "a61b1c3fc6fa2bfb27c0588dd22ad2e11287851d",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "嘿嘿"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "ab1637fd602ef3f66aad9f2436381327e3cd2590",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "嘻嘻"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "b3b23d1a808d783ebcc24c199c8ff6d5d5c81739",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "明白"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "ba759dd8419f580b4a37d887b7135440f7c1e544",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "哦哦"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "c48c2e622de776cb52aaae98560455ee4b8bd201",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "牛批"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "默认"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "cabb32232638f9f8e540d939e6a703d76751c0ae",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "难绷"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "cb3216f85e5b08fe3fb19c953b322a1b60abea25",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "呜呜"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "d1031f90de4e15314954a793415747f334775de8",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "嗯嗯"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "e0c2ffebc31dd95054d97155c591be4a0d859620",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "呵呵"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "e37d13e3d717e6910cb4d19df63ed669dc386bd4",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "收到"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "e474234e905383f73e407c103425a6fef527d69e",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "没事"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "e59322daee476ff026d3c92c89bf867acbce1a3b",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "啊啊"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "e8b67408b3ae67f2cc7721940c97284b13f108a3",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "好的"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "efc404a198eba3b598a43be70115a053ff114569",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "绷不住"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "fc39647498eefe578268a2d5d29c33d909a23cd6",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "好耶"
+  },
+  {
+    "file": "src/memory/scope.ts",
+    "sha1": "fe64b62ea4c799d11ff3930d31e5cdeee42ac9a4",
+    "category": "data",
+    "reason": "低信号填充词表（记忆抽取停用词，不进模型）",
+    "preview": "行吧"
+  },
+  {
+    "file": "src/memory/vectors.ts",
+    "sha1": "5619682fabfa3cfa4e5642778f9dd621e4fa67c5",
+    "category": "human",
+    "reason": "召回降级日志",
+    "preview": "（此前静默"
+  },
+  {
+    "file": "src/qq/onebot-parse.ts",
+    "sha1": "123d4ae25036780548e14e66eecb60dee36d10c4",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 与 @全体成员（协议）",
+    "preview": "全体成员"
+  },
+  {
+    "file": "src/qq/onebot-parse.ts",
+    "sha1": "514458a76d009227534cba206a8c21ca0dc94692",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 与 @全体成员（协议）",
+    "preview": "[语音#"
+  },
+  {
+    "file": "src/qq/onebot-parse.ts",
+    "sha1": "51a749d4d049e6ee2ed67b8cb41d643b89d3a04b",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 与 @全体成员（协议）",
+    "preview": "[视频#"
+  },
+  {
+    "file": "src/qq/onebot-parse.ts",
+    "sha1": "9f212077819e27a12d7ede0f962850c7fa08139f",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 与 @全体成员（协议）",
+    "preview": "@全体成员"
+  },
+  {
+    "file": "src/qq/onebot-parse.ts",
+    "sha1": "b6e53abdbeb9da8702c81ea5909e921df3f86c2b",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 与 @全体成员（协议）",
+    "preview": "[卡片#"
+  },
+  {
+    "file": "src/qq/onebot-parse.ts",
+    "sha1": "e7aa6ad64229116108a5129087808f5a6d45a2d2",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 与 @全体成员（协议）",
+    "preview": "[图片#"
+  },
+  {
+    "file": "src/qq/onebot.ts",
+    "sha1": "51a749d4d049e6ee2ed67b8cb41d643b89d3a04b",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [卡片#N]（协议）",
+    "preview": "[视频#"
+  },
+  {
+    "file": "src/qq/onebot.ts",
+    "sha1": "b6e53abdbeb9da8702c81ea5909e921df3f86c2b",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [卡片#N]（协议）",
+    "preview": "[卡片#"
+  },
+  {
+    "file": "src/qq/onebot.ts",
+    "sha1": "e7aa6ad64229116108a5129087808f5a6d45a2d2",
+    "category": "protocol",
+    "reason": "入站媒体占位符 [图片#N] / [视频#N] / [卡片#N]（协议）",
+    "preview": "[图片#"
+  },
+  {
+    "file": "src/qq/round-images.ts",
+    "sha1": "3e8509a939376d16b6ba6bb7084e5cb136810fc9",
+    "category": "protocol",
+    "reason": "图片占位符 needle（协议）",
+    "preview": "[图片"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "18f1fd9e88366c2d42b2e146112561437fc5b07b",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周四"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "254556737b5d78e636bbf2fd7f6b15c9c01580cd",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周三"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "4344fc1363f02a085e7d6938f58e6f90f807051f",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周五"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "5a49cd28bc695d31a7ccdcc5cb5be0c464622dc6",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "[转发合集"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "7544ec9bb3f3c729427b6a5d5075ba7adc8c9048",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "[合集#"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "792c34e70d1f5b19b0f7ce424ec69ba5295e4cf4",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周一"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "8f03441d4b77eb80b12a1efd462b78932f33e357",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周二"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "91a0156e0d1f323452180f9eb814427faecdbc86",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "[身份锚点"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "9adc6a25d230cb52a7500dce63d08d36192be527",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "[引用原文]"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "c3405710e02a309cf4f54cd312cdab84f4407a8b",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周日"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "e215fc25e62a087a4b76449922249f29d6dd69bf",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "[图片提示]"
+  },
+  {
+    "file": "src/qq/round-input.ts",
+    "sha1": "f0c6199aa0c15ef11f79abab5db9c1b25f4e99bc",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "周六"
+  },
+  {
+    "file": "src/qq/voice-route.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/sandbox/client.ts",
+    "sha1": "fc6a7374a4c5e2a7dbe4e996c2acb009bf1b5674",
+    "category": "human",
+    "reason": "沙盒 HTTP 错误兜底（外层经 sbx_err_* 托管渲染）",
+    "preview": "沙盒 HTTP"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "123d4ae25036780548e14e66eecb60dee36d10c4",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "全体成员"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "190103820020a7ae206b898b88dc34598f12757d",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[引用消息]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "37cd7df0d07fc7bb1b866a93dc90374b3cbb1c53",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[视频]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "400fc57766fc6803de92ac9137e0bab7dcd26bd1",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[联系人]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "4f622a639dae6cc8623b3a4ead5103f207ab1f9f",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[图片]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "75861e54207e6775adc747d5fae445adb71d3e98",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[消息]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "9627c316710fc31ad85d3f68d7eec4b5975e7dfc",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[链接]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "9af8999869a44d5b6080da98b2676a6fd2c2138c",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[转发]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "a887cc7fa0026ff8de3a8fcbf3071c6d1af3c576",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[卡片]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "b335b2ea7ba6337a65ecc678dc6796c2b2ad4a05",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[音乐分享]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "b591c8fe8f67dce6351c20aac98501933dcfb360",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[商城表情]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "bc6449789953f3ae5dc3594680cc5f481b720fce",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[空消息]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "cdf7322222f8da002d7e8661ed5e2efa3a87d20f",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[位置]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "dab7e76ad69f0ea009663a67d76064c7745eae9f",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[文件]"
+  },
+  {
+    "file": "src/screenshot/fetch-messages.ts",
+    "sha1": "de4af49d4da2c076dc54319778b07fd1bf6f114e",
+    "category": "human",
+    "reason": "QQ 消息截图渲染占位符（渲染给人看，不进模型）",
+    "preview": "[语音]"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "0244de9d7ecbc245fdc8c8ff5aaefba40e3e3f29",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "老板娘"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "039c836eb2c5f94c13fa4253aadcf566f4e90bff",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "大哥哥"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "08b10ccfa7265311ef653feff629a13d1c3c78b1",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "调侃"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "09cb1e8408e5dd38586cb07e6f749f0aa9c6ed34",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "我同学"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "0c317d65ad305d9a47e5ef4cf8991cddc45ba416",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "快手"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "0de98c100a1706e3732f5ddc23d33db438bcb1a2",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "小哥哥"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "141d89458f8990ee5cbaa8d16cfa063d5e740908",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "自嘲"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "17d44448d9228e5e1d82f657ab57b528acd38d36",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "大小姐"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "2139bf5eb18efa86201e8449737bcb9d4133dd07",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "家人们"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "21a8e41cf6b5b2e4aa3e4f7de6514bca6d397898",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "抖音"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "25849378cb5df052eb1f8eeea3f366b6a5629351",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "男朋友"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "2ae8f43a93e61d2b5b303598d2af55abc6cc5c51",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "叔叔"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "2bd3dcc635f4f292dc286e61a40ae6543972200a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "马赛克"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "2d4e3b70d0ee45e608e389be1c82a00fb9041bae",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "姐姐"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "3c38562f0257f0e3866dc1f4db432d45fe167af5",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "吐槽"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "3d647cfdc349d377815256f6397a2acbbb79afeb",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "妹妹"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "4021ef1ba388d83a220c9bc8eeb84a3fbc895571",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "没毛病"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "40730a900499213625ecac13260c8b8579ed6a3a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "一辈子"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "40cd22f83a3ac9b81d2d7f525e938360f0a86091",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "复读"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "44922ddfd7ceb0c9f3e1023c29bb88e1f1b49c52",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "空耳"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "45950317489531f6ca97d62f95c0337f430b35b4",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "二次元"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "45d501bfd1a17dfe7d803ec70d98a0f269c8b16b",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "打马赛克"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "494f23d624bb3f7d6149c3a2cc282b443cab2b10",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "老师"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "4ef6618c74f516d162c425682b8e1ddb17aa59c2",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "评论区"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "52ebc033653eba53c233d80e65c5200f33d45483",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "想多了"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "54c08d6f33cf7fd10e81b010938fd8a6e196df8e",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "表情包"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "552caeb5bd540dc59cae5b73aa6b2a55a2c6f3b6",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "医生"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "5e311c5ebc053c9843c0ec384081cf60f0e386bc",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "知乎"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "5e3472d85fa4333e71694d51acde6f08d99a62c7",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "不平衡"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "68406df395e4974a29b5f71b5637e8583ad44237",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "微信"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "696f7840b036479899acc4336c72b2f2796f1c8d",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "是个"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "6efb05246b7579ad22ccb44cbbc41ee7f6fec120",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "安排"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "6f79f365edd2cd2715e3adfb2fb59df93cc3a259",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "一口气"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "784a58bd74eb9c647aea7757c44cb63df2f43335",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "推特"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "80ae5f17a34b2725f88852fbcf92c9f317368b1a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "阴阳怪气"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "85f5a413eb3b4896dd83452605559f6b5156837e",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "豆瓣"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "8895053ec0e3720aab3c68dc48facb7247f6c2b7",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "油管"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "8ad799cc67afc000d83be0b12b6d2612be162c52",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "反讽"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "92d8d1a505319d20af5f502def73eeeaec5213f2",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "同事"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "940e0b06d0773db81bd1d3760460b9f1d18b353f",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "老板"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "9612b1d325da9ac2590b855180d3efa314a37db6",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "自我介绍"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "9893f15e9cf32dd23290fabb3c483fa38344c9a4",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "孩子们"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "9d972e7230430f99f4a7922fddeb99d18c585c4c",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "微博"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "9e0e8bf014b14e79a0500a08ebde75c07261faca",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "好好说话"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "9ee019519536906951dc5761d40df2ed576bd9ff",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "有点东西"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "9f9f4b49d6b981c3c426b1a6ef7a4475a79d7ea0",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "鬼畜"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "a6930063ea42c818406f4a095acbbd73eb542013",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "一鼓作气"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "a6cf810212db8cacd2ee2245379467f9f6549873",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "存在感"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "a8ccbd39133bbe264f364174eddd51ef7cc78618",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "虎扑"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "aab40b763414f3c95449adb522e1c7883070d032",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "打电话"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "b4b9a2345924482dff87055ebfa33b8afa7e573d",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "安排上了"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "b5ba5309bf4ab6a58567e0760078b4ca7391aad2",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "贴吧"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "b91fac808bdeb79ced0ea6af49c3c4c6883a4b6a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "哥哥"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "ba7ca7d1560423cea6d3cb3b6081d5b7dd860708",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "弹幕刷屏"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "bf795b2847d7213e8df933c7d92bb56f159cb659",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "爷爷"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "bfe711b501651223a1e1cc100b6d9b729f1a3793",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "不知道"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "c0ffae80b1e889d4f86efdc0b9bd98e62310f961",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "讲道理"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "c24c2c376dc94f11a5d4ffc188534bedb3941c12",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "女朋友"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "c560c19c26ed16994d657c0789215edfc91e5556",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "同学"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "cd3165a1bdb4c15312bed134baba67827e91ccc0",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "百度贴吧"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "d2e678868da7152302e03a6f8d225318aa7307d5",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "我同事"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "d490b5fd608ecbf4d4ca4d6bfeca63819e2f79a1",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "朋友"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "d61f999a2911ddd302c8470de5e9c5988768da48",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "弟弟"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "d85fae56d81b09532601e60af15b931300ea96df",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "弹幕"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "d95f604c997244e5bd3d5f41bb1a6b0f0dc34102",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "我的一个朋友"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "da1fd957dc66e7362f7ab5cca00985b0928803cb",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "哔哩哔哩"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "db70740e14bd06418c12affe07e6657b644bee20",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "小姐姐"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "e2866d0815bbaedcc05fc01742b8213e644b1fe7",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "小红书"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "e4767df8bd88da9291ed070ee5ba82187dcc3417",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "谐音梗"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "e58f73287de52e680d288fd77af731ea23c8aa2a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "我一个朋友"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "e6f9583214a69ba65cc8664842a540991494f948",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "标题党"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "e732833db2a154ef522d50f9eb42d116288828d0",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "我哥们儿"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "f1916d4c675ee961a4330e195a677c8bb7767f5a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "兄弟"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "f77023c803dc02b2326d5efc84eb6c95cba75bbe",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "吐槽役"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "f8b10657485fd5fd0f9f9abfdbf2290e71d15d9a",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "阿姨"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "fd8daf41bc35493c7dee2c11a30dfdde71c28b17",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "萌娘百科"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "fe4c23d62830bac300167a0314bdbe8038172497",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "奶奶"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "fe64b62ea4c799d11ff3930d31e5cdeee42ac9a4",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "行吧"
+  },
+  {
+    "file": "src/slang/broad-tags.ts",
+    "sha1": "ff72329c343f9ad0c0fb9af102ee9f2905dbed4f",
+    "category": "data",
+    "reason": "梗百科泛标签词表（检索用，不进模型）",
+    "preview": "我认识的一个人"
+  },
+  {
+    "file": "src/slang/embed.ts",
+    "sha1": "1e2b42cb6550b3fe0829d7af0dc00ae99cbd96f5",
+    "category": "human",
+    "reason": "Embedding 超时 / 探测日志",
+    "preview": "探测失败"
+  },
+  {
+    "file": "src/slang/embed.ts",
+    "sha1": "66ac59939edadafbcd6735552d542e8d3946265b",
+    "category": "human",
+    "reason": "Embedding 超时 / 探测日志",
+    "preview": "Embedding 请求超时（"
+  },
+  {
+    "file": "src/slang/embed.ts",
+    "sha1": "8fdc4112a445e945cffd6480b1625c44c27705a3",
+    "category": "human",
+    "reason": "Embedding 超时 / 探测日志",
+    "preview": "请求失败"
+  },
+  {
+    "file": "src/slang/hotlist.ts",
+    "sha1": "9b8b3da09acdf6fbd8f337a31947c5921e004de0",
+    "category": "human",
+    "reason": "热榜拉取日志",
+    "preview": "超时(>"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "01e84eee18e3d1a9f27ab22d407a009e68fe6273",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "流行时间"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "1ea3365ff3317865305a0d2f55f87846ac2d8dff",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:欧美网络流行语句"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "2804c3b68703068836c38c3ce95dd3165e65c91f",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "相关条目"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "34432b4ed255d38a80652d6fcfe17b26fec1cfd9",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:汉语新词"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "405417cd27adadee4ce9c42ecf72630f15f461ff",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:ACG圈成句"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "69dacab0eb2fad1fea0e35dc445fcd427c2af867",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "用语名称"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "6a3ad45e61f73030d1a0dbafa217fe067cb61be2",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "流行出处"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "8fe86476dd317a3a5a95870ecdfdd38af1eb16b1",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:定型文"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "bbf6435d251a4514f90e3943afc491653f83b7ee",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:弹幕网站成句"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "da7dc85d631a09e53c1510fafb236fc620ec896e",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "其他表述"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "dae1bc761c7410805d7b49a77b6d09dd1e9f679b",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:弹幕网站用语"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "de643c2bfb19525a2cd782f9689ceceb73657bd7",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:空耳歌词"
+  },
+  {
+    "file": "src/slang/moegirl.ts",
+    "sha1": "ec545296b8301ad300c553770ddcb551fb513c69",
+    "category": "data",
+    "reason": "萌娘百科分类名映射（站点数据，不进模型）",
+    "preview": "Category:中国网络流行语句"
+  },
+  {
+    "file": "src/slang/retrieve.ts",
+    "sha1": "3f969521d1b42970f5658332cb9246b55a6d47d6",
+    "category": "data",
+    "reason": "向量检索查询模板（检索用，不进模型）",
+    "preview": "外号 梗 调侃"
+  },
+  {
+    "file": "src/slang/retrieve.ts",
+    "sha1": "e335f25bd5e3d43c3448251980cdd57bcf077ecc",
+    "category": "data",
+    "reason": "向量检索查询模板（检索用，不进模型）",
+    "preview": "什么梗"
+  },
+  {
+    "file": "src/slang/retrieve.ts",
+    "sha1": "f30866667c661bc4bd9524b23750f9b04dcd9ed1",
+    "category": "data",
+    "reason": "向量检索查询模板（检索用，不进模型）",
+    "preview": "什么梗 出处"
+  },
+  {
+    "file": "src/slang/sync-log.ts",
+    "sha1": "21359125a230bdcb24befef9a4d1c5a47df9de47",
+    "category": "human",
+    "reason": "梗百科同步日志",
+    "preview": "slang sync 完成：miss="
+  },
+  {
+    "file": "src/slang/sync-log.ts",
+    "sha1": "4afd79554c7e8140b481e8e1a10cc237b37091eb",
+    "category": "human",
+    "reason": "梗百科同步日志",
+    "preview": "slang sync 失败："
+  },
+  {
+    "file": "src/slang/sync-log.ts",
+    "sha1": "5f76edc5de7b87a1a66e3cbb852f9f91695570bf",
+    "category": "human",
+    "reason": "梗百科同步日志",
+    "preview": "未知错误"
+  },
+  {
+    "file": "src/slang/sync-log.ts",
+    "sha1": "aba837af1cb7aa655b69dbe33aa036cbc41e08ab",
+    "category": "human",
+    "reason": "梗百科同步日志",
+    "preview": "[鱼缸]"
+  },
+  {
+    "file": "src/slang/sync-log.ts",
+    "sha1": "fde2fbd3d2680151d4c1fe5724778b639cd00f49",
+    "category": "human",
+    "reason": "梗百科同步日志",
+    "preview": "slang sync 完成"
+  },
+  {
+    "file": "src/subagents/eh/tools.ts",
+    "sha1": "1ed743619a0f01156b23b3202fd62db2495d783b",
+    "category": "human",
+    "reason": "EH 工具声明启动期校验（运维日志）",
+    "preview": "agents/eh/tools.json 缺少工具声明："
+  },
+  {
+    "file": "src/subagents/eh/tools.ts",
+    "sha1": "fb1d492255d73f9e5c3e08ad25bb3e8a8d8143b5",
+    "category": "human",
+    "reason": "EH 工具声明启动期校验（运维日志）",
+    "preview": "agents/eh/tools.json 登记了未知工具："
+  },
+  {
+    "file": "src/subagents/research/dispatch-tool.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/subagents/research/tools.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/subagents/sandbox-base.ts",
+    "sha1": "ca44f4359701cdb112947f0b718d18cf1e63e20e",
+    "category": "human",
+    "reason": "子代理工具包启动期装配校验（运维日志）",
+    "preview": "五件套工具包缺失：src/tools/"
+  },
+  {
+    "file": "src/subagents/sandbox-base.ts",
+    "sha1": "cb97dbde16a7818d1f351a4af009d1ee7b7b4fc8",
+    "category": "human",
+    "reason": "子代理工具包启动期装配校验（运维日志）",
+    "preview": "sandbox_base_tool_conflict: 子代理领域工具与标准五件套重名："
+  },
+  {
+    "file": "src/tools/browser/tool.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "默认人格目录名",
+    "preview": "默认"
+  },
+  {
+    "file": "src/tools/draw/persona-role.ts",
+    "sha1": "4e481355f31e9901f0c57e9145d400cd38f84b34",
+    "category": "data",
+    "reason": "人格目录名 → 出图角色映射",
+    "preview": "鲸鱼娘"
+  },
+  {
+    "file": "src/tools/draw/persona-role.ts",
+    "sha1": "a117bea22c96faa8b39ba0a593b1d92497763a98",
+    "category": "data",
+    "reason": "人格目录名 → 出图角色映射",
+    "preview": "凯尔希"
+  },
+  {
+    "file": "src/tools/draw/persona-role.ts",
+    "sha1": "a77f8c22864a6bf247c8754d3090e3bf10a883cc",
+    "category": "data",
+    "reason": "人格目录名 → 出图角色映射",
+    "preview": "爱莉希雅"
+  },
+  {
+    "file": "src/tools/draw/persona-role.ts",
+    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
+    "category": "data",
+    "reason": "人格目录名 → 出图角色映射",
+    "preview": "默认"
+  },
+  {
+    "file": "src/tools/meme/tool.ts",
+    "sha1": "c1c14a428e94e1c8fda8fde0440620737f74f094",
+    "category": "data",
+    "reason": "meme 档位名「按标签」（与向量库标签对账的数据值）",
+    "preview": "按标签"
+  },
+  {
+    "file": "src/tools/recall_messages/tool.ts",
+    "sha1": "b9d05d981e928146159df324d17f35f2851833d6",
+    "category": "human",
+    "reason": "缺文案启动期错误（运维日志）",
+    "preview": "recall_messages: 缺文案"
+  },
+  {
+    "file": "src/tools/say_media/tool.ts",
+    "sha1": "4f622a639dae6cc8623b3a4ead5103f207ab1f9f",
+    "category": "human",
+    "reason": "出站审计备注标签（只进日志）",
+    "preview": "[图片]"
+  },
+  {
+    "file": "src/tools/say_meme/tool.ts",
+    "sha1": "51a5a5401900149d7853d849f1d234ef915dd6bb",
+    "category": "human",
+    "reason": "出站审计备注标签（只进日志）",
+    "preview": "[表情包:"
+  },
+  {
+    "file": "src/tools/say_words/tool.ts",
+    "sha1": "a6ee3a678bac22dd0fa48d67fd62bfa86a490c8a",
+    "category": "data",
+    "reason": "话题档位名「自选」（数据值）",
+    "preview": "自选"
+  },
+  {
+    "file": "src/tools/say-shared.ts",
+    "sha1": "171d9bb60f4cc8d6267719862166c877ade1ab67",
+    "category": "human",
+    "reason": "缺文案启动期错误（运维日志）",
+    "preview": "prompt/messages.md 缺少文案："
+  },
+  {
+    "file": "src/tools/tags/danbooru.ts",
+    "sha1": "1a0fdce8f88fbf4546c79557b061f6fbe7420d6e",
+    "category": "data",
+    "reason": "Danbooru 分类 id → 中文名（数据映射）",
+    "preview": "通用"
+  },
+  {
+    "file": "src/tools/tags/danbooru.ts",
+    "sha1": "687c35c229c7f92dbd67d1e3335727bbe5db42c6",
+    "category": "data",
+    "reason": "Danbooru 分类 id → 中文名（数据映射）",
+    "preview": "画师"
+  },
+  {
+    "file": "src/tools/tags/danbooru.ts",
+    "sha1": "6b26695e4dce255f473473e039a3cf0e4be4ef12",
+    "category": "data",
+    "reason": "Danbooru 分类 id → 中文名（数据映射）",
+    "preview": "角色"
+  },
+  {
+    "file": "src/tools/tags/danbooru.ts",
+    "sha1": "f394cdc91dd8ad284495968e5e4f8aa8a7aab578",
+    "category": "data",
+    "reason": "Danbooru 分类 id → 中文名（数据映射）",
+    "preview": "作品"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "0a8c5146d851a1bea877bd5c2dbb41874224d5d5",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "双人构图指南"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "0f1e64280ef7c369bb5ccc1f458077762efa802a",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "站位"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "1b5fdfd36cee9a3de207ca7f4cd51fa192f8f436",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "双人"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "28311f6dd0892218f74dc33421a91574b3c7853e",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "多人"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "2850026f61457cb828cae690886061ae6443c6ae",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "双人互动"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "39ea88de56c40fcb30456b82426c11115c916428",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "构图指南"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "477f5f46af37a71b52b8b1a6420822fa22b60873",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "互动"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "5e2676cb50298d90c112de550c69da1bb482a02d",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "多人构图"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "6fa371b57de818357c60780eb8c903bc6f40bf75",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "构图"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "870bf528767fb86ea33f9fa35119270fd90bd7d5",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "遮挡构图"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "9830020761482813f08e9c72fb04bdd27eaadf4d",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "遮挡"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "a9605fdd79a2101674d0aa9a253e67cb84a87eba",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "姿势"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "aaa0ab613599d19eefba7cbd9eb5694d4ed14bae",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "同框"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "c3f432acd09c2096374c153a0e388e66006ff1d1",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "视角"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "c486625ca6bfd00b481a3543acafeb504f880411",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "两人"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "d9d9827827e1cd5727fbd2ce65c9c5723ba38579",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "动作"
+  },
+  {
+    "file": "src/tools/tags/guides.ts",
+    "sha1": "e302d507d7961998ab3c31239fb7a61ed4949a28",
+    "category": "data",
+    "reason": "构图指南主题词表（检索关键词，不进模型）",
+    "preview": "双人构图"
+  },
+  {
+    "file": "src/tools/tags/tool.ts",
+    "sha1": "15b817e416a2b77571c49cc887b00aa001f3169e",
+    "category": "data",
+    "reason": "tags list 口令同义词表",
+    "preview": "词表"
+  },
+  {
+    "file": "src/tools/tags/tool.ts",
+    "sha1": "d46f82fdf0737a98342dd7ecacdf6d14e30ac868",
+    "category": "data",
+    "reason": "tags list 口令同义词表",
+    "preview": "列表"
+  },
+  {
+    "file": "src/worker/specs.ts",
+    "sha1": "c7273e128a80048206de26a564aa1cf29b51daea",
+    "category": "human",
+    "reason": "Worker 工具声明启动期校验（运维日志）",
+    "preview": "agents/worker/tools.json 缺少 Worker 专属工具："
+  },
+  {
+    "file": "src/worker/tools.ts",
+    "sha1": "40c7e1d0d7ff49cf552ab029dd6eaa2ce556d219",
+    "category": "human",
+    "reason": "Worker 工具清单启动期校验（运维日志）",
+    "preview": "缺少 ToolManifest（src/tools/"
+  },
+  {
+    "file": "src/worker/tools.ts",
+    "sha1": "5a841b8a3d480071d8e96e2ee20708a3a8926345",
+    "category": "human",
+    "reason": "Worker 工具清单启动期校验（运维日志）",
+    "preview": "Worker 工具"
+  }
+]

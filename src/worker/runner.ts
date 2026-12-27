@@ -13,7 +13,7 @@ import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "@ea
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { redactSecrets } from "../lib/redact.ts";
-import { loadPromptText, renderTemplate } from "../prompt/index.ts";
+import { renderPromptMessage, loadPromptText, renderTemplate } from "../prompt/index.ts";
 import type { SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
 import type { WorkerRunInput, WorkerRunResult } from "./types.ts";
 
@@ -369,7 +369,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             return mkResult("ok", wrapText);
           }
         }
-        return mkResult("failed", "", `max_steps: 已达最大工具轮数 ${maxSteps}`);
+        return mkResult("failed", "", renderPromptMessage(undefined, "worker_max_steps", { maxSteps: String(maxSteps) }));
       }
       return mkResult("ok", finalText);
     } catch (err) {

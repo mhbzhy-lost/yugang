@@ -12,7 +12,7 @@
  *    （异常隔离），供装配层 `feedback.ts` 无感收集后续 `search` 反哺。
  */
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { renderTemplate, requireMessage } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { isSlangLookupGap } from "../../slang/feedback.ts";
 import type { SlangQueryInput } from "../../slang/types.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -176,9 +176,7 @@ export async function execSlangLookupKernel(input: SlangLookupKernelInput): Prom
       for (let i = 0; i < result.hits.length; i++) {
         const hit = result.hits[i]!;
         lines.push(
-          renderTemplate(
-            messages["slang_hit_entry"] ??
-              "{{index}}. {{canonicalName}}（{{kind}}）\n   别名：{{aliases}}\n   关联实体：{{entities}}\n   关联意象：{{associations}}\n   释义：{{meaning}}\n   玩法：{{usageHint}}",
+          renderPromptMessage(messages, "slang_hit_entry",
             {
               index: String(i + 1),
               canonicalName: hit.entry.canonicalName,

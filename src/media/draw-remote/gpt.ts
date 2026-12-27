@@ -1,3 +1,4 @@
+import { requireMessage } from "../../prompt/index.ts";
 /**
  * draw_remote 的 gpt 通道：包一层 generateGptImages（标准 OpenAI Images API）。
  *
@@ -27,9 +28,9 @@ const GPT = "gpt" as const;
 const DEFAULT_TIMEOUT_MS = DRAW_REMOTE_TIMEOUT_MS;
 
 const CLIENT_FAILURES: Readonly<Record<string, string>> = {
-  gpt_image_empty: "上游没有返回图片",
-  gpt_image_too_small: "返回的图片过小",
-  gpt_image_response_too_large: "上游响应超过体积上限",
+  gpt_image_empty: requireMessage(undefined, "gpt_reason_image_empty"),
+  gpt_image_too_small: requireMessage(undefined, "gpt_reason_image_too_small"),
+  gpt_image_response_too_large: requireMessage(undefined, "gpt_reason_image_response_too_large"),
 };
 
 export async function runGptChannel(request: DrawRemoteChannelRequest): Promise<string[]> {

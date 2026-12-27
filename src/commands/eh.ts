@@ -37,7 +37,7 @@
 import { randomUUID } from "node:crypto";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { AGENTS_ROOT } from "../paths.ts";
-import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
+import { loadAgentBundle, renderPromptMessage, requireMessage, type AgentBundle } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { ChannelMessage, QuotedMessage } from "../channel/types.ts";
@@ -69,9 +69,9 @@ import {
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 
 const COMMAND_RE = /^\/eh(?=$|[\s\u3000])/i;
-const DEFAULT_URL_TASK = "查看这个画廊的详情、评分、标签并下载封面";
+const DEFAULT_URL_TASK = requireMessage(undefined, "eh_default_url_task");
 /** 纯 `/eh` 只带图（本条附图或被引消息的图）时的缺省任务：以图反查出处 → EX 站内确定画廊 → 详情 / 核验链接 / 封面（打包由用户另行说明）。 */
-export const DEFAULT_IMAGE_TASK = "用 saucenao 反查这张图的本子出处，并在 EX 站内找到对应画廊的详情、核验链接与封面";
+export const DEFAULT_IMAGE_TASK = requireMessage(undefined, "eh_default_image_task");
 const DIRECT_TEXT_MAX = 1200;
 const DIRECT_MEDIA_MAX = 3;
 /** 引用原文进子代理上下文的独立上限（码点）；与 `task` 的 1000 字上限互不占用。 */
@@ -400,12 +400,12 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
   const url = "url" in command ? command.url : undefined;
   if ("usage" in command && !hasImages) {
     done("usage");
-    return replyText(messages["cmd_eh_usage"] ?? "用法：/eh <描述>", `cmd-eh-usage:${outboxKeyBase}`);
+    return replyText(requireMessage(messages, "cmd_eh_usage"), `cmd-eh-usage:${outboxKeyBase}`);
   }
   if ("tooLong" in command) {
     done("too_long");
     return replyText(
-      renderTemplate(messages["cmd_eh_task_long"] ?? "任务描述超过 {{max}} 字上限", {
+      renderPromptMessage(messages, "cmd_eh_task_long", {
         max: String(EH_DISPATCH_TASK_MAX),
       }),
       `cmd-eh-long:${outboxKeyBase}`,
@@ -413,25 +413,25 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
   }
   if (deps.browserEnabled?.() === false) {
     done("disabled");
-    return replyText(messages["cmd_eh_disabled"] ?? "EH 浏览总开关已关闭", `cmd-eh-disabled:${outboxKeyBase}`);
+    return replyText(requireMessage(messages, "cmd_eh_disabled"), `cmd-eh-disabled:${outboxKeyBase}`);
   }
   const candidates = deps.ehChainOf?.(msg.chatKey) ?? [];
   if (!deps.models || candidates.length === 0) {
     done("no_model");
-    return replyText(messages["cmd_eh_no_model"] ?? "未配置 EH 子代理模型", `cmd-eh-nomodel:${outboxKeyBase}`);
+    return replyText(requireMessage(messages, "cmd_eh_no_model"), `cmd-eh-nomodel:${outboxKeyBase}`);
   }
 
   const inFlight = deps.inFlight ?? defaultInFlight;
   if (inFlight.has(msg.chatKey)) {
     // 忙碌回执使用独立 runId 幂等键，绝不占用首任务的 cmd-eh:${outboxKeyBase}
     done("busy");
-    return replyText(messages["cmd_eh_busy"] ?? "已有 /eh 任务进行中", `cmd-eh-busy:${msg.chatKey}:${runId}`);
+    return replyText(requireMessage(messages, "cmd_eh_busy"), `cmd-eh-busy:${msg.chatKey}:${runId}`);
   }
   inFlight.add(msg.chatKey);
 
   try {
     await fish.enqueue(conv.id, {
-      items: [messages["cmd_eh_working"] ?? "正在直通 EH 检索…"],
+      items: [requireMessage(messages, "cmd_eh_working")],
       quote: true,
       ...(msg.messageId !== undefined ? { quoteId: msg.messageId } : {}),
       quoteForce: true,
@@ -482,7 +482,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       const safeReason = filterDirectEhLinks(cleanUpstreamText(reasonRaw, [], 300), []) || "未知错误";
       done("failed", ` fail=${cleanUpstreamText(safeReason, [], 60)}`);
       return replyText(
-        renderTemplate(messages["cmd_eh_failed"] ?? "EH 检索失败：{{reason}}", { reason: safeReason }),
+        renderPromptMessage(messages, "cmd_eh_failed", { reason: safeReason }),
         `cmd-eh:${outboxKeyBase}`,
       );
     }
@@ -515,7 +515,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
     }
     if (!cleanedText && mediaPaths.length === 0 && filePaths.length === 0) {
       done("empty", ` steps=${result.outcome.steps}`);
-      return replyText(messages["cmd_eh_empty"] ?? "未拿到可发送的结果或图片", `cmd-eh:${outboxKeyBase}`);
+      return replyText(requireMessage(messages, "cmd_eh_empty"), `cmd-eh:${outboxKeyBase}`);
     }
 
     if (cleanedText) {
