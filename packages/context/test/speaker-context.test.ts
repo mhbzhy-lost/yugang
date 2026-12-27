@@ -21,13 +21,15 @@ function packet(overrides: Partial<SpeakerInputPacket> = {}): SpeakerInputPacket
   };
 }
 
-test("经模板渲染全部标题与标签，顺序：本拍 → 简报 → 场感 → 我方 → 群聊记录", () => {
+test("经模板渲染全部标题与标签，顺序：本拍 → 简报 → 场感 → 我方 → 群聊记录（不渲染 action/reason）", () => {
   const out = renderSpeakerUserPrompt(packet(), TEMPLATES, { nonce: "n1" });
   const order = ["【本拍】", "《情境简报》", "【场感】", "【我方最近】", "【群聊记录】"].map((h) => out.indexOf(h));
   assert.ok(order.every((i) => i >= 0), out);
   assert.deepEqual([...order].sort((a, b) => a - b), order);
-  assert.match(out, /动作：交棒/);
-  assert.match(out, /理由：被点名/);
+  assert.doesNotMatch(out, /动作：/);
+  assert.doesNotMatch(out, /理由：/);
+  assert.doesNotMatch(out, /被点名/);
+  assert.doesNotMatch(out, /handoff|ignore/);
   assert.match(out, /场面：热闹/);
   assert.match(out, /- 午饭 <1,2>/);
   assert.match(out, /- <2> -> <1>（他）/);
@@ -38,10 +40,26 @@ test("经模板渲染全部标题与标签，顺序：本拍 → 简报 → 场�
   assert.ok(out.length <= 4200);
 });
 
+test("纯文字空 scene 省略场面行；简报四字段全空时省略整个简报块", () => {
+  const noScene = renderSpeakerUserPrompt(packet({
+    brief: brief({ scene: "   ", threads: [{ topic: "午饭", msgIds: ["1"] }], references: [], focusMsgIds: ["1"] }),
+  }), TEMPLATES, { nonce: "n" });
+  assert.match(noScene, /《情境简报》/);
+  assert.doesNotMatch(noScene, /场面：/);
+  assert.match(noScene, /- 午饭 <1>/);
+
+  const allEmpty = renderSpeakerUserPrompt(packet({
+    brief: brief({ action: "handoff", reason: "给宿主看的理由", scene: "", threads: [], references: [], focusMsgIds: [] }),
+  }), TEMPLATES, { nonce: "n" });
+  assert.doesNotMatch(allEmpty, /《情境简报》/);
+  assert.doesNotMatch(allEmpty, /给宿主看的理由/);
+  assert.doesNotMatch(allEmpty, /动作：|理由：|场面：/);
+});
+
 test("零硬编码文案：模板中的自定义词全部原样出现", () => {
-  const out = renderSpeakerUserPrompt(packet(), { ...TEMPLATES, briefHeader: "ZZ-BRIEF-ZZ", handoffAction: "ZZ-GO-ZZ", selfLine: "SELF<{{text}}>\n" }, { nonce: "n" });
+  const out = renderSpeakerUserPrompt(packet(), { ...TEMPLATES, briefHeader: "ZZ-BRIEF-ZZ", sceneLabel: "ZZ-SCENE:", selfLine: "SELF<{{text}}>\n" }, { nonce: "n" });
   assert.match(out, /ZZ-BRIEF-ZZ/);
-  assert.match(out, /ZZ-GO-ZZ/);
+  assert.match(out, /ZZ-SCENE:热闹/);
   assert.match(out, /SELF<我早上吃了面>/);
   assert.doesNotMatch(out, /《情境简报》/);
 });
@@ -61,7 +79,8 @@ test("超预算时优先裁最早群聊记录，保留本拍与情境简报", ()
   assert.ok(out.length <= 700, String(out.length));
   assert.match(out, /\[@鱼\] 在吗/);
   assert.match(out, /《情境简报》/);
-  assert.match(out, /理由：被点名/);
+  assert.match(out, /场面：热闹/);
+  assert.doesNotMatch(out, /理由：/);
   assert.doesNotMatch(out, /\[1\] /);
   assert.match(out, /\[12\] /);
 });

@@ -15,10 +15,17 @@ function formatTime(at: number): string {
 }
 
 function renderBrief(brief: SituationBrief, t: ContextTemplates): string {
+  const scene = brief.scene.trim();
+  if (
+    scene.length === 0 &&
+    brief.threads.length === 0 &&
+    brief.references.length === 0 &&
+    brief.focusMsgIds.length === 0
+  ) {
+    return "";
+  }
   const lines: string[] = [t.briefHeader];
-  lines.push(fill(t.sceneLabel + "{{scene}}\n", { scene: brief.scene }));
-  lines.push(t.actionLabel + (brief.action === "handoff" ? t.handoffAction : t.ignoreAction) + "\n");
-  lines.push(t.reasonLabel + brief.reason + "\n");
+  if (scene.length > 0) lines.push(fill(t.sceneLabel + "{{scene}}\n", { scene }));
   if (brief.threads.length > 0) {
     lines.push(t.threadsHeader);
     for (const thread of brief.threads) {
