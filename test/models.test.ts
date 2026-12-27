@@ -31,6 +31,7 @@ import {
   type SupportedProviderApi,
   type FishModelConfig,
 } from "../src/model/config.ts";
+import { resolveSpeakerModelChain } from "../src/model/speaker-chain.ts";
 import type { AddressInfo } from "node:net";
 import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Model } from "@earendil-works/pi-ai";
 import {
@@ -1373,4 +1374,53 @@ test("config/models.example.json：byGroup.private 示例与全局 main 同 ref�
   const selection = loadFishModels({ modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
   assert.ok(selection.byGroup?.private?.main, "模板应包含 byGroup.private 示例");
   assert.equal(selection.byGroup!.private!.main, selection.main, "模板里私聊覆盖应与全局 main 一致，避免 cp 后悄悄改变私聊模型");
+});
+
+test("models.speaker：可选角色全局 / byGroup / fallbacks.speaker 全量接线，shared() 复用实例，候选链按序去重", () => {
+  const { modelsPath, credentialsPath } = scratch();
+  const file = JSON.parse(readFileSync(modelsPath, "utf8"));
+  file.models.speaker = { provider: "gw", model: "Slow" };
+  file.models.fallbacks = { speaker: [{ provider: "gw", model: "Slow" }, { provider: "gw", model: "Fast" }] };
+  file.models.byGroup = { "123456": { speaker: { provider: "gw", model: "Fast" }, fallbacks: { speaker: [{ provider: "gw", model: "Slow" }] } } };
+  writeFileSync(modelsPath, JSON.stringify(file));
+
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(selection.speaker?.modelId, "Slow", "全局 models.speaker 应解析为独立角色");
+  assert.notEqual(selection.speaker, selection.main, "配了独立模型时 speaker 与 main 不是同一对象");
+  assert.deepEqual(selection.fallbacks.speaker.map((cfg) => cfg.modelId), ["Fast"], "fallbacks.speaker 剔除与主角色相同的项后保序");
+
+  const globalChain = resolveSpeakerModelChain(resolveGroupModels(selection));
+  assert.deepEqual(globalChain.map((cfg) => cfg.modelId), ["Slow", "Fast"], "全局候选链 = speaker + fallbacks.speaker + main（去重）");
+
+  const group = resolveGroupModels(selection, "qq:group:123456");
+  assert.equal(group.speaker, selection.main, "byGroup.speaker 与 main 同 ref 时复用同一实例");
+  assert.deepEqual(group.fallbacks.speaker.map((cfg) => cfg.modelId), ["Slow"]);
+  assert.deepEqual(resolveSpeakerModelChain(group).map((cfg) => cfg.modelId), ["Fast", "Slow"], "分群覆盖优先于全局 speaker");
+  assert.deepEqual(resolveSpeakerModelChain(resolveGroupModels(selection, "qq:group:999")).map((cfg) => cfg.modelId), ["Slow", "Fast"], "未覆盖的群回落全局");
+});
+
+test("models.speaker 未配置：与 main 同一对象，候选链自动回落该会话 main + fallbacks.main", () => {
+  const { modelsPath, credentialsPath } = scratch();
+  const file = JSON.parse(readFileSync(modelsPath, "utf8"));
+  file.models.fallbacks = { main: [{ provider: "gw", model: "Slow" }] };
+  file.models.byGroup = { private: { main: { provider: "gw", model: "Slow" } } };
+  writeFileSync(modelsPath, JSON.stringify(file));
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(selection.speaker, selection.main, "未配 speaker 时与 main 同一对象");
+  assert.deepEqual(selection.fallbacks.speaker, []);
+  assert.deepEqual(resolveSpeakerModelChain(resolveGroupModels(selection)).map((cfg) => cfg.modelId), ["Fast", "Slow"]);
+  assert.deepEqual(resolveSpeakerModelChain(resolveGroupModels(selection, "qq:private:1")).map((cfg) => cfg.modelId), ["Slow"], "私聊覆盖只改 main 时 speaker 跟随该会话 main");
+});
+
+test("存量 models.planner 残留（全局 / fallbacks / byGroup）仍宽容忽略，不影响 speaker 角色启动", () => {
+  const { modelsPath, credentialsPath } = scratch();
+  const file = JSON.parse(readFileSync(modelsPath, "utf8"));
+  file.models.planner = { provider: "gw", model: "Slow" };
+  file.models.fallbacks = { planner: [{ provider: "gw", model: "Slow" }], speaker: [{ provider: "gw", model: "Slow" }] };
+  file.models.byGroup = { "123456": { planner: { provider: "gw", model: "Slow" }, speaker: { provider: "gw", model: "Slow" } } };
+  writeFileSync(modelsPath, JSON.stringify(file));
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(selection.speaker, selection.main);
+  assert.deepEqual(resolveSpeakerModelChain(resolveGroupModels(selection, "qq:group:123456")).map((cfg) => cfg.modelId), ["Slow", "Fast"]);
+  assert.equal(Object.hasOwn(selection.fallbacks, "planner"), false, "planner 兜底链不进解析结果");
 });

@@ -4,7 +4,7 @@
  * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
  *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown（中心文案表仅 messages/*.jsonc）；
  *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json（本地 local-draw 画图 Agent、
- *    浏览器 browser、新闻 news 与 4 个异步子代理 draw / research / eh / meme-ingest 及 coding），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
+ *    浏览器 browser、新闻 news 与 4 个异步子代理 draw / research / eh / meme-ingest 及 coding、群聊大脑 group-brain 与零工具发声 group-speaker），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
  *    异步子代理（news / draw / research / eh / sandbox / meme-ingest）统一经通用 loadAgentBundle(agentsRoot, name)
  *    装配 `{ systemPrompt, tools }`；Context-Fork 尾部任务模板读取器 loadAgentForkTemplate 只是通用工具（当前无生产 fork.md）；
  *  - agents/draw-model-guides.md：底模专属使用指南（`## <底模 key>` 一节一个底模），渲染进两个画图 Agent 的
@@ -59,7 +59,7 @@ export {
   renderPromptMessage, renderTemplate, requireMessage,
 } from "./messages.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：8 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理与 `/coding` 直通助手），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：10 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理、`/coding` 直通助手、群聊大脑与零工具发声），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -81,7 +81,7 @@ const AGENT_FILES = [
   "eh/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
-  "coding/system.md", "coding/tools.json", "download/system.md", "download/tools.json", "worker/system.md", "worker/tools.json",
+  "coding/system.md", "coding/tools.json", "download/system.md", "download/tools.json", "worker/system.md", "worker/tools.json", "group-brain/system.md", "group-speaker/system.md",
 ];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
@@ -135,6 +135,8 @@ export interface PromptSet {
   slangWikiEnrich: string;
   /** 群档案模板，建会话时渲染一次。 */
   groupProfile: string;
+  /** 群聊零人格客观大脑（agents/group-brain/system.md）与零工具纯文本发声协议（agents/group-speaker/system.md）。 */
+  groupBrain: string; groupSpeaker: string;
   /** 运维书：管理工具（模型切换 / 重启）的使用约束，常驻 section。 */
   ops: string;
   /** 手工维护的人物档，作为常驻 section。 */
@@ -312,6 +314,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     slangExtract: read(join(root, "slang-extract.md")),
     slangWikiEnrich: read(join(root, "slang-wiki-enrich.md")),
     groupProfile: read(join(root, "group-profile.md")),
+    groupBrain: readAgent(join(agentsRoot, "group-brain", "system.md")), groupSpeaker: readAgent(join(agentsRoot, "group-speaker", "system.md")),
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
     memeTags: loadWordList(join(root, "meme-tags.md")),

@@ -64,9 +64,9 @@ export type ModelRole =
   | "asr";
 
 /** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。coding 为 `/coding` 直通助手专用。 */
-export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo" | "coding";
+export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo" | "coding" | "speaker";
 
-export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo", "coding"]);
+export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker"]);
 
 /** 子代理运行器可请求的模型角色：既有 drawer + 7 个细粒度角色；main / browser 只作回落跳板不单独派发。 */
 export type SubagentModelRole = "worker" | "news" | "drawer" | "research" | "eh" | "sandbox" | "repo" | "coding";
@@ -137,6 +137,7 @@ export interface GroupModelsOverrideFile {
   image?: RoleRef;
   wan_image?: RoleRef | null;
   worker?: RoleRef;
+  speaker?: RoleRef;
   news?: RoleRef;
   research?: RoleRef;
   eh?: RoleRef;
@@ -273,6 +274,7 @@ export interface FishModelsSelection {
   eh: FishModelConfig;
   sandbox: FishModelConfig;
   repo: FishModelConfig;
+  speaker: FishModelConfig;
   /** `/coding` 直通助手（models.coding，可选）：省略时与 main 完全相同。 */
   coding: FishModelConfig;
   /** 角色级有序兜底链（已按顺序去重并剔除与各自当前主角色相同的项）。 */
@@ -308,6 +310,7 @@ export interface GroupModelsOverride {
   sandbox?: FishModelConfig;
   repo?: FishModelConfig;
   coding?: FishModelConfig;
+  speaker?: FishModelConfig;
   /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该会话对应角色的兜底。 */
   fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>>;
   image?: { provider: string; modelId: string; proxy?: string };
@@ -330,6 +333,7 @@ export interface ResolvedGroupModels {
   sandbox: FishModelConfig;
   repo: FishModelConfig;
   coding: FishModelConfig;
+  speaker: FishModelConfig;
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
   image?: FishModelsSelection["image"];
   wanImage?: FishModelsSelection["wanImage"];

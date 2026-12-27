@@ -20,6 +20,10 @@
       "provider": "zai-coding-cn",
       "model": "glm-5.3-flash"
     },
+    "speaker": {
+      "provider": "zai-coding-cn",
+      "model": "glm-5.3-flash"
+    },
     "fallbacks": {
       "main": [
         {

@@ -34,6 +34,9 @@ import {
   requireMessage,
 } from "../src/prompt/index.ts";
 import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
+import { buildContextTemplates, brainContextMessages, speakerProtocolOptions } from "../src/app/context-templates.ts";
+import { parseSpeakerOutput, renderSpeakerUserPrompt } from "@yugang/context";
+import type { ContextTemplates } from "@yugang/context";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
@@ -74,6 +77,8 @@ const AGENT_FILES = [
   "meme-ingest/tools.json",
   "coding/system.md",
   "coding/tools.json",
+  "group-brain/system.md",
+  "group-speaker/system.md",
   "download/system.md",
   "download/tools.json",
   "worker/system.md",
@@ -81,7 +86,7 @@ const AGENT_FILES = [
 ];
 /** agents/ 下的全部子 Agent 目录（含新增统一全能 Worker `worker`）。 */
 const AGENT_DIRS = [
-  "browser", "coding", "download", "draw", "eh", "local-draw", "meme-ingest", "news", "research", "worker",
+  "browser", "coding", "download", "draw", "eh", "group-brain", "group-speaker", "local-draw", "meme-ingest", "news", "research", "worker",
 ];
 
 /** `/coding` 直通命令的全部机械回执键（prompt/messages.md 唯一来源，src/ 不得硬编码）。 */
@@ -1446,4 +1451,69 @@ test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占
   assert.ok(text.includes("自然语言"), "dispatch/TOOL.md 明确自然语言 task");
   assert.ok(text.includes("/chat-draw"), "dispatch/TOOL.md 明确好友私聊 /chat-draw 快通道");
   assert.ok(text.includes("权限校验"), "dispatch/TOOL.md 明确高权限操作由宿主校验");
+});
+
+test("群聊大脑 / 零工具发声资产：AGENT_FILES 登记、prompts.groupBrain / groupSpeaker 非空且承载关键协议", () => {
+  const prompts = loadPrompts(PROMPTS);
+  for (const key of ["groupBrain", "groupSpeaker"] as const) {
+    assert.equal(typeof prompts[key], "string", `PromptSet.${key} 应为字符串`);
+    assert.ok(prompts[key].trim().length > 200, `PromptSet.${key} 不应为空`);
+  }
+  const brain = prompts.groupBrain;
+  for (const tag of ["[m:id]", "[回复了m:id]", "[这条消息@了你]", "[这条消息回复了你]", "[此消息的接收对象是", "[主人]", "[特别关注]", "[群主]", "[管理员]", "[头衔:", "[引用原文]", "[转发合集]"]) {
+    assert.ok(brain.includes(tag), `group-brain/system.md 应承接消息行标签 ${tag}`);
+  }
+  assert.match(brain, /submit_situation_brief/);
+  assert.match(brain, /"handoff"/);
+  assert.match(brain, /"ignore"/);
+  for (const field of ["action", "reason", "scene", "threads", "topic", "msgIds", "references", "kind", "targetMsgIds", "note", "focusMsgIds"]) {
+    assert.ok(brain.includes(field), `group-brain/system.md 应说明 submit_situation_brief 字段 ${field}`);
+  }
+  for (const tool of ["look", "video", "dispatch"]) assert.ok(brain.includes(tool), `group-brain/system.md 应提及工具 ${tool}`);
+  assert.match(brain, /严禁替 Speaker|严禁.*人格/);
+  assert.doesNotMatch(brain, /backgroundFacts/, "视觉事实写入 scene，不出现已废弃的 backgroundFacts 字段");
+
+  const speaker = prompts.groupSpeaker;
+  assert.ok(speaker.includes("[沉默]"), "自由拍不说话只输出 [沉默]");
+  assert.ok(speaker.includes("[引用:"), "引用格式为行首 [引用:id]");
+  assert.match(speaker, /@/);
+  assert.match(speaker, /3/);
+  assert.match(speaker, /禁止|严禁/);
+  assert.doesNotMatch(speaker, /submit_situation_brief|dispatch|look/, "Speaker 零工具，不得提及任何工具名");
+});
+
+test("brain_speaker_context 分组：buildContextTemplates 键集与 @yugang/context 的 ContextTemplates 逐字段对齐，协议常量可读", () => {
+  const messages = loadDefaultMessages();
+  const templates = buildContextTemplates(messages);
+  const expected: readonly (keyof ContextTemplates)[] = [
+    "beatLabel", "sceneLabel", "briefHeader", "actionLabel", "handoffAction", "ignoreAction", "reasonLabel",
+    "threadsHeader", "threadLine", "referencesHeader", "referenceLine", "focusLabel",
+    "socialHeader", "socialLine", "oneOnOneActive", "oneOnOneIdle", "selfHeader", "selfLine",
+    "historyHeader", "messageLine", "msgIdOpen", "msgIdClose", "msgIdSeparator",
+  ];
+  for (const key of expected) {
+    assert.equal(typeof templates[key], "string", `ContextTemplates.${key} 应为字符串`);
+    assert.ok((templates[key] as string).trim().length > 0, `ContextTemplates.${key} 不应为空`);
+  }
+  const rendered = renderSpeakerUserPrompt({
+    beat: "本拍原话",
+    brief: { action: "handoff", reason: "r", scene: "s", threads: [{ topic: "t", msgIds: ["1"] }], references: [{ kind: "pronoun", msgId: "2", targetMsgIds: ["1"], note: "n" }], focusMsgIds: ["1"] },
+    snapshot: { windowMs: 60_000, messageCount: 3, activeSpeakers: 2, selfShare: 0.3, consecutiveQuietBeats: 1, oneOnOne: { active: true, alternations: 2, speakers: ["a"] }, recentSelfUtterances: [] },
+    recentMessages: [{ msgId: "1", speakerId: "u1", speakerName: "甲", text: "你好", at: 0 }],
+    selfFeedback: ["刚说过：嗨"],
+  }, templates, { ...speakerProtocolOptions(messages), nonce: "n", maxChars: 4200 });
+  assert.ok(rendered.length > 0);
+  assert.equal(rendered.includes("{{"), false, "全部模板变量均已替换，无死占位符");
+  assert.ok(rendered.includes("你"));
+  const protocol = speakerProtocolOptions(messages);
+  assert.equal(protocol.silentToken, "[沉默]");
+  assert.equal(protocol.replyPrefix, "[引用:");
+  const brain = brainContextMessages(messages);
+  for (const key of ["brainFallbackScene", "brainSelfFeedbackPrefix", "speakerMustReplyRetry", "brainIdentityLine"] as const) {
+    assert.equal(typeof brain[key], "string", `${key} 应为字符串`);
+  }
+  assert.match(brain.brainIdentityLine, /机器人称呼/);
+  assert.deepEqual(parseSpeakerOutput("[沉默]", new Set(), protocol), { action: "silent", bubbles: [], quoteIds: [] });
+  assert.deepEqual(parseSpeakerOutput("[引用:12]好\n\n再来", new Set(["12"]), protocol), { action: "speak", bubbles: ["好", "再来"], quoteIds: ["12"] });
+  assert.throws(() => buildContextTemplates({}), /缺少文案 key/);
 });

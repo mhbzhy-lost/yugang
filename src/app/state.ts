@@ -18,10 +18,8 @@ import {
   INBOUND_VIDEO_ROOT,
   MEDIA_ROOT,
   PROMPT_ROOT,
-  RECALL_TOMBSTONES_DIR,
-  REPO_ROOT,
-  SANDBOX_ROOT,
-  SCREENSHOTS_MEDIA_ROOT,
+  RECALL_TOMBSTONES_DIR, REPO_ROOT,
+  SANDBOX_ROOT, SCREENSHOTS_MEDIA_ROOT,
   WORKSPACE_ROOT,
 } from "../paths.ts";
 import { createEventLog } from "../records/events.ts";
@@ -38,6 +36,7 @@ import {
   type ResolvedGroupModels,
 } from "../model/config.ts";
 import { createModelCircuitBreaker, type ModelCircuitBreaker } from "../model/fallback.ts";
+import { speakerCandidatesOf } from "../model/speaker-chain.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
@@ -439,6 +438,7 @@ export function effectiveMainForChat(chatKey?: string): FishModelConfig {
 export function modelsForChat(chatKey?: string): ResolvedGroupModels {
   return resolveGroupModels(modelSelection, chatKey);
 }
+export const speakerCandidatesForChat = (chatKey: string): ReturnType<typeof speakerCandidatesOf> => speakerCandidatesOf(modelsForChat(chatKey));
 
 /** 搭话判定的唯一入口（next-only，2026-11 起）：该会话是否为 GROUPS 白名单群。
  *  gate / 状态机 / runtime 裁剪 / in-flight 登记全部走这里，不许各自判断；

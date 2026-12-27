@@ -92,6 +92,7 @@ export type RoleThinkingLevel = (typeof ROLE_THINKING_LEVELS)[number];
 /**
  * 角色级兜底链可配置的角色（models.fallbacks.* 与 byGroup[g].fallbacks.*）：
  * 对话角色 main / vision / drawer / browser + 子代理细粒度角色 worker / news / research / eh / sandbox / repo / coding（Spec §3.1）
+ * + 群聊零工具发声角色 speaker（可选，缺省与 main 同一对象）；
  * + 群聊发言策略裁判 planner（独立可选角色，候选链绝不隐式回退 main）。
  */
 export type FallbackModelRole =
@@ -105,7 +106,8 @@ export type FallbackModelRole =
   | "eh"
   | "sandbox"
   | "repo"
-  | "coding";
+  | "coding"
+  | "speaker";
 
 export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "main",
@@ -119,6 +121,7 @@ export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "sandbox",
   "repo",
   "coding",
+  "speaker",
 ]);
 
 /** 根形状校验只保证 providers 是表、models 若存在是对象；provider 条目惰性校验。 */

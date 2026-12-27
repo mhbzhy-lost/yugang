@@ -8,7 +8,7 @@
  *      （群键 = QQ 裸群号 / <platform>:<id>；私聊统一用 "private"，所有平台的主人私聊共用）：
  *      写盘后由 action=restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
  *      角色级有序兜底链（全局 models.fallbacks[role] / 按会话 byGroup[g].fallbacks[role]）由 models_fallbacks_set 整条改写、
- *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 11 个角色，每项 {provider, model} 须在 providers 清单里，
+ *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 12 个角色，每项 {provider, model} 须在 providers 清单里，
  *      [] = 清空全局链或在指定会话显式禁用（不回落全局）；同作用域 vision_fallback 与 fallbacks.vision 互斥（口径与 loadFishModels 一致：
  *      全局 vision_fallback: null 等同省略，按会话则只要键在就算冲突），清空后逐级裁掉空容器，绝不留下重启拒启的空对象；
  *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）；
