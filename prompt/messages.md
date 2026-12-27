@@ -127,10 +127,11 @@ news_closing: ——{{closing}}
 # 定时任务到点注入轮（src/tools/remind/，fish.reminder durable task 的 due 相位）：
 # {{note}}=要做的事、{{by}}=谁让设的（task 侧兜底「大家」）。单行模板（messages.md 一行一条），
 # 分行由 \n 转义在渲染后展开；到点必答。
-reminder_due: [定时任务到点]\n发起人：{{by}}（请用 mentions @ 对方）\n事项：{{note}}
-reminder_due_targeted: [定时任务到点]\n发起人：{{by}}\n提醒对象：{{target}}（请用 mentions @ 对方）\n事项：{{note}}
-reminder_due_cross: [定时任务到点]\n发起人：{{by}}（请用 mentions @ 对方）\n记录人格：{{persona}}\n事项：{{note}}
-reminder_due_cross_targeted: [定时任务到点]\n发起人：{{by}}\n记录人格：{{persona}}\n提醒对象：{{target}}（请用 mentions @ 对方）\n事项：{{note}}
+reminder_due: [定时任务到点]\n发起人：{{by}}{{mentionHint}}\n事项：{{note}}
+reminder_due_targeted: [定时任务到点]\n发起人：{{by}}\n提醒对象：{{target}}{{mentionHint}}\n事项：{{note}}
+reminder_due_cross: [定时任务到点]\n发起人：{{by}}{{mentionHint}}\n记录人格：{{persona}}\n事项：{{note}}
+reminder_due_cross_targeted: [定时任务到点]\n发起人：{{by}}\n记录人格：{{persona}}\n提醒对象：{{target}}{{mentionHint}}\n事项：{{note}}
+reminder_due_mention: （请用 mentions: ["{{userId}}"] @ 对方）
 tool_timeout: 这个工具卡住超过半分钟了，先别重试，换个办法或者说句话
 
 # 重耗时工具执行中的宿主机械提示（工具 execute 入口经 outbox 发出，不是模型发言）：

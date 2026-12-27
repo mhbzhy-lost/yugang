@@ -30,6 +30,10 @@ export interface ReminderItem {
   by: string;
   /** 可选：有明确人物指向时的被提醒对象（昵称/QQ号），到点在提醒文案中软约束 @ 对应的人。 */
   target?: string;
+  /** 可选：发起人真实 userId / QQ 号（宿主自动捕获，到点据此精确 @；存量历史条目无此字段）。 */
+  byUserId?: string;
+  /** 可选：被提醒对象真实 userId / QQ 号（经群成员校验；存量历史条目无此字段）。 */
+  targetUserId?: string;
   /** 可选：设定该提醒时所在的人格名（兼容存量无此字段的历史条目）。 */
   persona?: string;
   /** 创建时间（epoch ms）。 */
@@ -67,7 +71,129 @@ export interface ReminderInput {
   repeat: "none" | "daily" | "weekly";
   by: string;
   target?: string;
+  byUserId?: string;
+  targetUserId?: string;
   persona?: string;
+}
+
+/** 身份解析用的群成员（与 ToolPackageDeps.membersOf 返回项兼容：nickname 可缺省）。 */
+export interface ReminderMember {
+  userId: string;
+  nickname?: string;
+  card?: string;
+  displayName?: string;
+}
+
+export interface ReminderIdentityInput {
+  by?: string;
+  byUserId?: string;
+  target?: string;
+  targetUserId?: string;
+  /** 宿主捕获的本轮触发者 id（主鱼工具 / Worker 入口注入）。 */
+  senderId?: string;
+  members?: readonly ReminderMember[];
+}
+
+/** 解析失败：`key` 是 remind 工具 messages 键，`field` 是出错的参数名。 */
+export interface ReminderIdentityError {
+  key: "remind_id_invalid" | "remind_member_invalid";
+  field: "by_user_id" | "target_user_id";
+}
+
+export interface ReminderIdentityResult {
+  /** 解析失败原因（undefined = 成功）。 */
+  error?: ReminderIdentityError;
+  by: string;
+  target: string;
+  byUserId?: string;
+  targetUserId?: string;
+}
+
+/** QQ 号长度区间：文本兜底提取只认这个区间的纯数字。 */
+const QQ_ID_RE = /^\d{5,16}$/;
+const QQ_IN_TEXT_RE = /[（(]\s*(\d{5,16})\s*[)）]/;
+
+/** 显式传入的 id 规范化：trim 后非空、无空白、≤64、不能是 all；不合法返回 undefined。 */
+export function normalizeReminderUserId(raw: string | number | undefined): string | undefined {
+  const id = String(raw ?? "").trim();
+  if (id.length === 0 || id.length > 64 || /\s/.test(id) || id === "all") return undefined;
+  return id;
+}
+
+/** 从展示文本兜底提取 QQ 号：「昵称（123456）」/「昵称(123456)」括号内纯数字，或整段就是纯数字。 */
+export function extractReminderUserId(text: string): string | undefined {
+  const t = text.trim();
+  if (QQ_ID_RE.test(t)) return t;
+  const m = QQ_IN_TEXT_RE.exec(t);
+  return m?.[1];
+}
+
+function memberDisplay(m: ReminderMember | undefined): string {
+  if (!m) return "";
+  for (const name of [m.card, m.displayName, m.nickname]) {
+    const n = (name ?? "").trim();
+    if (n.length > 0) return n;
+  }
+  return "";
+}
+
+/**
+ * add 时解析发起人 / 被提醒对象的真实 userId（主鱼工具与 Worker 内核共用，零第二份实现）。
+ * - 显式 id：不合法 → remind_id_invalid；有群成员名单且不在群内 → remind_member_invalid（fail-closed）。
+ * - byUserId：显式 > 宿主 senderId > `by` 文本括号提取（后两者须在群内才采纳）。
+ * - targetUserId：显式 > `target` 文本括号/纯数字（须在群内）> 群成员名单精确重名（仅唯一命中才采纳，绝不猜）。
+ * - 拿到 id 而展示名为空时用成员展示名（card/displayName/nickname）补全。
+ */
+export function resolveReminderIdentity(input: ReminderIdentityInput, options?: { clean?: (text: string) => string }): ReminderIdentityResult {
+  const clean = options?.clean ?? ((t: string) => t);
+  const members = input.members ?? [];
+  const roster = members.length > 0 ? members : undefined;
+  const findMember = (id: string) => roster?.find((m) => m.userId === id);
+  const inRoster = (id: string) => roster === undefined || findMember(id) !== undefined;
+
+  let by = clean(input.by ?? "").slice(0, 24).trim();
+  let target = clean(input.target ?? "").slice(0, 48).trim();
+  let byUserId: string | undefined;
+  let targetUserId: string | undefined;
+
+  // —— 发起人 ——
+  if (input.byUserId !== undefined && input.byUserId.trim() !== "") {
+    const id = normalizeReminderUserId(input.byUserId);
+    if (!id) return { by: "", target: "", error: { key: "remind_id_invalid", field: "by_user_id" } };
+    if (!inRoster(id)) return { by: "", target: "", error: { key: "remind_member_invalid", field: "by_user_id" } };
+    byUserId = id;
+  } else {
+    const sender = normalizeReminderUserId(input.senderId);
+    if (sender && inRoster(sender)) byUserId = sender;
+    if (!byUserId && by) {
+      const id = extractReminderUserId(by);
+      if (id && inRoster(id)) byUserId = id;
+    }
+  }
+  if (byUserId && by.length === 0) by = memberDisplay(findMember(byUserId)).slice(0, 24);
+
+  // —— 被提醒对象 ——
+  if (input.targetUserId !== undefined && input.targetUserId.trim() !== "") {
+    const id = normalizeReminderUserId(input.targetUserId);
+    if (!id) return { by: "", target: "", error: { key: "remind_id_invalid", field: "target_user_id" } };
+    if (!inRoster(id)) return { by: "", target: "", error: { key: "remind_member_invalid", field: "target_user_id" } };
+    targetUserId = id;
+  } else if (target) {
+    const id = extractReminderUserId(target);
+    if (id && inRoster(id)) targetUserId = id;
+    else if (roster) {
+      const hits = roster.filter((m) => [m.card, m.nickname, m.displayName].some((n) => n?.trim() === target));
+      if (hits.length === 1) targetUserId = hits[0]!.userId;
+    }
+  }
+  if (targetUserId && target.length === 0) target = memberDisplay(findMember(targetUserId)).slice(0, 48);
+
+  return {
+    by,
+    target,
+    ...(byUserId ? { byUserId } : {}),
+    ...(targetUserId ? { targetUserId } : {}),
+  };
 }
 
 /** 相位：wait=睡到 at；due=触发（周期任务触发后再睡回 due）。 */
@@ -113,48 +239,55 @@ export function nextDueAt(at: number, repeat: "daily" | "weekly", now: number): 
   return next;
 }
 
-/** 渲染定时任务到点注入轮的文案：有 target 附带 @ 软约束，跨人格接手时走 reminder_due_cross*。 */
+/** 到点注入轮的 mention 提示模板缺省值（正式文案在 prompt/messages.md 的 reminder_due_mention）。 */
+const DEFAULT_MENTION_HINT = '（请用 mentions: ["{{userId}}"] @ 对方）';
+
+/**
+ * 渲染定时任务到点注入轮的文案：有 target 附带 @ 软约束，跨人格接手时走 reminder_due_cross*。
+ * @ 指令只在能明确拿到合法 QQ 号时输出（定向提醒只认 targetUserId，绝不回退到发起人；拿不到就不要求 @）。
+ */
 export function renderReminderDue(
   messages: Record<string, string>,
-  input: Pick<ReminderInput, "note" | "by" | "target" | "persona">,
+  input: Pick<ReminderInput, "note" | "by" | "byUserId" | "target" | "targetUserId" | "persona">,
   options?: { activePersona?: string; originPersona?: string },
 ): string {
   const by = input.by.length > 0 ? input.by : "大家";
-  const target = (input.target ?? "").trim();
+  const targetText = (input.target ?? "").trim();
+  // 定向提醒：只认被提醒对象的号；普通提醒：只认发起人的号。两边都不互相回退。
+  const targeted = targetText.length > 0 || (input.targetUserId ?? "").trim().length > 0;
+  const candidate = targeted
+    ? input.targetUserId ?? extractReminderUserId(targetText)
+    : input.byUserId ?? extractReminderUserId(by);
+  const mentionUserId = candidate !== undefined ? normalizeReminderUserId(candidate) : undefined;
+  const mentionHint = mentionUserId
+    ? renderTemplate(messages["reminder_due_mention"] ?? DEFAULT_MENTION_HINT, { userId: mentionUserId })
+    : "";
+  const withId = (text: string) =>
+    mentionUserId && !text.includes(mentionUserId) ? `${text}(${mentionUserId})` : text;
+  const byDisplay = targeted ? by : withId(by);
+  const target = targeted ? (targetText.length > 0 ? withId(targetText) : (mentionUserId ?? "")) : "";
   const originPersona = (input.persona ?? options?.originPersona ?? "").trim();
   const activePersona = (options?.activePersona ?? "").trim();
   const crossPersona = originPersona.length > 0 && activePersona.length > 0 && originPersona !== activePersona;
+  const vars = { note: input.note, by: byDisplay, target, persona: originPersona, mentionHint };
   const raw = crossPersona
     ? target.length > 0
       ? renderTemplate(
           messages["reminder_due_cross_targeted"] ??
-            "[定时任务到点] 「{{persona}}」留下的提醒（{{by}}提的）：{{note}}（请 @ {{target}}）",
-          {
-            note: input.note,
-            by,
-            target,
-            persona: originPersona,
-          },
+            "[定时任务到点] 发起人：{{by}}\n记录人格：{{persona}}\n提醒对象：{{target}}{{mentionHint}}\n事项：{{note}}",
+          vars,
         )
       : renderTemplate(
           messages["reminder_due_cross"] ??
-            "[定时任务到点] 「{{persona}}」留下的提醒（{{by}}提的）：{{note}}",
-          {
-            note: input.note,
-            by,
-            persona: originPersona,
-          },
+            "[定时任务到点] 发起人：{{by}}{{mentionHint}}\n记录人格：{{persona}}\n事项：{{note}}",
+          vars,
         )
     : target.length > 0
-      ? renderTemplate(messages["reminder_due_targeted"] ?? "[定时任务到点] {{note}}（请 @ {{target}}）", {
-          note: input.note,
-          by,
-          target,
-        })
-      : renderTemplate(messages["reminder_due"] ?? "[定时任务到点] {{note}}", {
-          note: input.note,
-          by,
-        });
+      ? renderTemplate(
+          messages["reminder_due_targeted"] ?? "[定时任务到点] 发起人：{{by}}\n提醒对象：{{target}}{{mentionHint}}\n事项：{{note}}",
+          vars,
+        )
+      : renderTemplate(messages["reminder_due"] ?? "[定时任务到点] 发起人：{{by}}{{mentionHint}}\n事项：{{note}}", vars);
   return raw.replaceAll("\\n", "\n");
 }
 

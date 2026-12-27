@@ -10,7 +10,7 @@
  * 都由模型换算；工具只做机械校验（过去的、超 7 天的、note 超长的全拒）。
  * 依赖不满足（宿主没给 reminderTask）时 factory 返回 undefined，不注册。
  */
-import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { baseChatKey } from "../../channel/address.ts";
 import { personaOf } from "../../qq/voice-route.ts";
 import { renderTemplate } from "../../prompt/index.ts";
@@ -18,7 +18,15 @@ import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { ChatsDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, RemindersDoc, type ReminderItem } from "./task.ts";
+import {
+  REMIND_CAP,
+  REMIND_MAX_AHEAD_MS,
+  REMIND_NOTE_MAX,
+  RemindersDoc,
+  resolveReminderIdentity,
+  type ReminderIdentityError,
+  type ReminderItem,
+} from "./task.ts";
 
 interface RemindArgs {
   action: "add" | "list" | "cancel";
@@ -31,8 +39,33 @@ interface RemindArgs {
   by?: string;
   /** 可选：被提醒的对象（昵称/QQ号），到点在提醒文案里软约束 @ 对应的人。 */
   target?: string;
+  /** 可选：发起人 QQ 号；缺省由宿主取本轮触发者的 userId。 */
+  by_user_id?: string;
+  /** 可选：被提醒对象 QQ 号（须为本群成员，否则拒绝）。 */
+  target_user_id?: string;
   repeat?: "daily" | "weekly";
   id?: string;
+}
+
+/** 身份解析失败统一回执（messages 在 remind 工具包内，渲染 {{field}}）。 */
+function identityErrorText(error: ReminderIdentityError, messages: Record<string, string>): string {
+  return renderTemplate(messages[error.key] ?? `${error.key}:{{field}}`, { field: error.field });
+}
+
+/** 当前触发轮的触发者 userId（与 say-shared 同源取法：LiveDoc 首个输入 → triggerOf）；没有触发消息时为 undefined。 */
+async function triggerSenderIdOf(
+  api: { snapshot?: (...args: never[]) => Promise<unknown>; conversationId: unknown },
+  deps: ToolPackageDeps,
+  context: unknown,
+): Promise<string | undefined> {
+  if (typeof api.snapshot !== "function") return undefined;
+  const live = (await api.snapshot(LiveDoc as never, api.conversationId as never, context as never)) as
+    | { run?: { inputs?: unknown[] } }
+    | undefined;
+  const round = live?.run?.inputs?.[0];
+  if (round === undefined) return undefined;
+  const userId = deps.triggerOf?.(round)?.userId;
+  return userId === undefined ? undefined : String(userId);
 }
 
 /** 钟面时间 HH:MM → 今天的 epoch ms；已过（比 now 早超 1 分钟）顺延到明天同一时刻。 */
@@ -129,8 +162,19 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
         if (note.length === 0 || note.length > REMIND_NOTE_MAX) {
           throw new Error(messages["remind_note_bad"] ?? "remind_note_bad");
         }
-        const by = cleanEcho(args.by ?? "").slice(0, 24);
-        const target = cleanEcho(args.target ?? "").slice(0, 48);
+        const identity = resolveReminderIdentity(
+          {
+            by: args.by,
+            byUserId: args.by_user_id,
+            target: args.target,
+            targetUserId: args.target_user_id,
+            senderId: await triggerSenderIdOf(api as never, deps, context),
+            members: await deps.membersOf?.(String(convId)),
+          },
+          { clean: cleanEcho },
+        );
+        if (identity.error) throw new Error(identityErrorText(identity.error, messages));
+        const { by, target, byUserId, targetUserId } = identity;
         const repeat: "none" | "daily" | "weekly" = args.repeat ?? "none";
         // 时间语义只有两种，当前时间由宿主注入（deps.now），模型侧不存在「传当前时间」的入口：
         //   clock_time  钟面 HH:MM（今天，已过顺延明天）——「固定什么时候提醒」
@@ -172,6 +216,8 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
                 repeat,
                 by,
                 ...(target.length > 0 ? { target } : {}),
+                ...(byUserId ? { byUserId } : {}),
+                ...(targetUserId ? { targetUserId } : {}),
                 ...(persona ? { persona } : {}),
               },
               { ownership: { kind: "conversation" }, conversationId: convId, background: true },
@@ -183,6 +229,8 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
               repeat,
               by,
               ...(target.length > 0 ? { target } : {}),
+              ...(byUserId ? { byUserId } : {}),
+              ...(targetUserId ? { targetUserId } : {}),
               ...(persona ? { persona } : {}),
               createdAt: now,
             });

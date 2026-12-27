@@ -365,3 +365,36 @@ test("decoupled kernels execute recall_messages -> screenshot_messages and remin
   assert.equal(docItems.length, 1);
   assert.ok(remindRes.text.includes("task-1") || remindRes.text.includes("喝水提醒"));
 });
+
+test("execRemindKernel add：senderId 自动作 byUserId、target_user_id 透传、非成员 fail-closed 返回 isError", async () => {
+  const members = [{ userId: "10001", nickname: "小明" }, { userId: "123456", nickname: "大肥鱼" }];
+  const added: Array<{ item: Record<string, unknown>; payload: Record<string, unknown> }> = [];
+  const deps = {
+    conversationId: 7,
+    now: Date.UTC(2026, 11, 26, 10, 0, 0),
+    persona: "grok",
+    senderId: "10001",
+    reminderTask: {},
+    messages: {},
+    membersOf: async () => members,
+    snapshotReminders: async () => [],
+    commitAdd: async ({ item, payload }: never) => {
+      added.push({ item: item as never, payload: payload as never });
+      return "t-1";
+    },
+    commitCancel: async () => false,
+  } as never;
+  const ok = await execRemindKernel({ action: "add", offset_minutes: 30, note: "收衣服", target: "大肥鱼" }, deps);
+  assert.equal(ok.isError, undefined, ok.text);
+  assert.deepEqual(added[0]!.payload, {
+    note: "收衣服", at: Date.UTC(2026, 11, 26, 10, 30, 0), repeat: "none", by: "小明", byUserId: "10001", target: "大肥鱼", targetUserId: "123456", persona: "grok",
+  });
+  assert.equal((added[0]!.item as { targetUserId?: string }).targetUserId, "123456");
+
+  const rejected = await execRemindKernel({ action: "add", offset_minutes: 30, note: "x", target_user_id: "99999" }, deps);
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.text, /target_user_id/);
+  const badBy = await execRemindKernel({ action: "add", offset_minutes: 30, note: "x", by_user_id: "all" }, deps);
+  assert.equal(badBy.isError, true);
+  assert.equal(added.length, 1, "拒绝后不得写入");
+});

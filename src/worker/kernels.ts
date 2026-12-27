@@ -11,16 +11,15 @@ import { ScreenshotFetchError } from "../screenshot/fetch-messages.ts";
 import { ScreenshotRenderError } from "../screenshot/client.ts";
 import { ScreenshotInFlightError, type ScreenshotRequest, type ScreenshotResult } from "../screenshot/index.ts";
 import type { SubagentToolResult } from "../subagents/types.ts";
-import { REMIND_CAP, REMIND_MAX_AHEAD_MS, REMIND_NOTE_MAX, type ReminderItem } from "../tools/remind/task.ts";
-
-export interface ReminderPayload {
-  readonly note: string;
-  readonly at: number;
-  readonly repeat: "none" | "daily" | "weekly";
-  readonly by: string;
-  readonly target?: string;
-  readonly persona?: string;
-}
+import {
+  REMIND_CAP,
+  REMIND_MAX_AHEAD_MS,
+  REMIND_NOTE_MAX,
+  resolveReminderIdentity,
+  type ReminderInput,
+  type ReminderItem,
+  type ReminderMember,
+} from "../tools/remind/task.ts";
 
 const DEFAULT_SHOT_CONFIG = {
   enabled: true,
@@ -238,11 +237,15 @@ export async function execScreenshotKernel(
 export interface RemindKernelDeps {
   readonly conversationId: number;
   readonly persona?: string;
+  /** 本轮触发者 userId：缺省时自动作为发起人 byUserId。 */
+  readonly senderId?: string;
+  /** 当前群成员名单（身份校验用）；缺省不校验。 */
+  readonly membersOf?: () => Promise<readonly ReminderMember[] | undefined>;
   readonly now?: number;
   readonly reminderTask: unknown;
   readonly messages: Record<string, string>;
   readonly snapshotReminders: () => Promise<readonly ReminderItem[]>;
-  readonly commitAdd: (entry: { item: Omit<ReminderItem, "id">; payload: ReminderPayload }) => Promise<string>;
+  readonly commitAdd: (entry: { item: Omit<ReminderItem, "id">; payload: ReminderInput }) => Promise<string>;
   readonly commitCancel: (id: string, now: number) => Promise<boolean>;
 }
 
@@ -259,8 +262,15 @@ export async function execRemindKernel(
     if (note.length === 0 || note.length > REMIND_NOTE_MAX) {
       return { isError: true, text: msg["remind_note_bad"] ?? "remind_note_bad" };
     }
-    const by = sanitizeExternalText(typeof args.by === "string" ? args.by : "").slice(0, 24);
-    const target = sanitizeExternalText(typeof args.target === "string" ? args.target : "").slice(0, 48);
+    const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+    const identity = resolveReminderIdentity(
+      { by: str(args.by), byUserId: str(args.by_user_id), target: str(args.target), targetUserId: str(args.target_user_id), senderId: deps.senderId, members: await deps.membersOf?.() },
+      { clean: sanitizeExternalText },
+    );
+    if (identity.error) {
+      return { isError: true, text: renderTemplate(msg[identity.error.key] ?? `${identity.error.key}:{{field}}`, { field: identity.error.field }) };
+    }
+    const { by, target, byUserId, targetUserId } = identity;
     const repeat = args.repeat === "daily" || args.repeat === "weekly" ? args.repeat : "none";
 
     let at: number | undefined;
@@ -282,23 +292,17 @@ export async function execRemindKernel(
         text: renderTemplate(msg["remind_cap"] ?? "remind_cap:{{cap}}", { cap: String(REMIND_CAP) }),
       };
     }
-    const payload: ReminderPayload = {
+    const payload: ReminderInput = {
       note,
       at,
       repeat,
       by,
       ...(target.length > 0 ? { target } : {}),
+      ...(byUserId ? { byUserId } : {}),
+      ...(targetUserId ? { targetUserId } : {}),
       ...(deps.persona ? { persona: deps.persona } : {}),
     };
-    const item: Omit<ReminderItem, "id"> = {
-      at,
-      note,
-      repeat,
-      by,
-      ...(target.length > 0 ? { target } : {}),
-      ...(deps.persona ? { persona: deps.persona } : {}),
-      createdAt: now,
-    };
+    const item: Omit<ReminderItem, "id"> = { ...payload, createdAt: now };
     const id = await deps.commitAdd({ item, payload });
     return {
       text: renderTemplate(msg["remind_added"] ?? "已设定提醒 {{id}}（{{time}}）：{{note}}", {

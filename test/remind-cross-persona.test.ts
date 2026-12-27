@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -14,6 +15,7 @@ import {
   RemindersDoc,
   makeReminderTask,
   renderReminderDue,
+  resolveReminderIdentity,
   type ReminderInput,
   type ReminderItem,
 } from "../src/tools/remind/task.ts";
@@ -53,7 +55,7 @@ test("renderReminderDue：同人格走原模板，跨人格走 cross 模板（�
   assert.match(crossPlain, /记录人格：qwen/);
   assert.match(crossPlain, /发起人：小明/);
   assert.match(crossPlain, /事项：检查DDR5/);
-  assert.match(crossPlain, /mentions @ 对方/);
+  assert.doesNotMatch(crossPlain, /mentions/, "发起人昵称无 QQ 号：不附加任何 @ 要求");
   assert.doesNotMatch(crossPlain, /提醒对象：/);
 
   // 3. 跨人格有 target（input.persona 优先于 options.originPersona）
@@ -64,7 +66,125 @@ test("renderReminderDue：同人格走原模板，跨人格走 cross 模板（�
   );
   assert.match(crossTargeted, /记录人格：长征机/);
   assert.match(crossTargeted, /提醒对象：大肥鱼（123456）/);
-  assert.match(crossTargeted, /mentions @ 对方/);
+  assert.match(crossTargeted, /提醒对象：大肥鱼（123456）（请用 mentions: \["123456"\] @ 对方）/);
+});
+
+test("renderReminderDue：8 种组合（普通/定向 × 同人格/跨人格 × 有号/无号）——有号才精确 @，无号不要求 @，定向绝不回退到发起人", () => {
+  const { prompts } = loadMergedManifests();
+  const m = prompts.messages;
+  assert.equal(m["reminder_due_mention"], '（请用 mentions: ["{{userId}}"] @ 对方）');
+  const same = { activePersona: "grok", originPersona: "grok" };
+  const cross = { activePersona: "grok", originPersona: "qwen" };
+  const plain = { note: "喝水", by: "小明", byUserId: "10001" };
+  const plainNoId = { note: "喝水", by: "征酱自己" };
+  const targeted = { note: "收衣服", by: "征酱自己", byUserId: "10001", target: "大肥鱼（123456）", targetUserId: "123456" };
+  const targetedNoId = { note: "收衣服", by: "征酱自己", byUserId: "10001", target: "大肥鱼" };
+
+  // 1 普通 × 同人格 × 有号
+  const t1 = renderReminderDue(m, plain, same);
+  assert.equal(t1, '[定时任务到点]\n发起人：小明(10001)（请用 mentions: ["10001"] @ 对方）\n事项：喝水');
+  // 2 普通 × 同人格 × 无号（存量旧任务）
+  const t2 = renderReminderDue(m, plainNoId, same);
+  assert.equal(t2, "[定时任务到点]\n发起人：征酱自己\n事项：喝水");
+  // 3 定向 × 同人格 × 有号（展示文案已有该号则保持原样）
+  const t3 = renderReminderDue(m, targeted, same);
+  assert.equal(t3, '[定时任务到点]\n发起人：征酱自己\n提醒对象：大肥鱼（123456）（请用 mentions: ["123456"] @ 对方）\n事项：收衣服');
+  // 4 定向 × 同人格 × 无号：绝不回退 @ 发起人 10001
+  const t4 = renderReminderDue(m, targetedNoId, same);
+  assert.equal(t4, "[定时任务到点]\n发起人：征酱自己\n提醒对象：大肥鱼\n事项：收衣服");
+  // 5 普通 × 跨人格 × 有号
+  const t5 = renderReminderDue(m, plain, cross);
+  assert.equal(t5, '[定时任务到点]\n发起人：小明(10001)（请用 mentions: ["10001"] @ 对方）\n记录人格：qwen\n事项：喝水');
+  // 6 普通 × 跨人格 × 无号
+  const t6 = renderReminderDue(m, plainNoId, cross);
+  assert.equal(t6, "[定时任务到点]\n发起人：征酱自己\n记录人格：qwen\n事项：喝水");
+  // 7 定向 × 跨人格 × 有号
+  const t7 = renderReminderDue(m, targeted, cross);
+  assert.equal(t7, '[定时任务到点]\n发起人：征酱自己\n记录人格：qwen\n提醒对象：大肥鱼（123456）（请用 mentions: ["123456"] @ 对方）\n事项：收衣服');
+  // 8 定向 × 跨人格 × 无号
+  const t8 = renderReminderDue(m, targetedNoId, cross);
+  assert.equal(t8, "[定时任务到点]\n发起人：征酱自己\n记录人格：qwen\n提醒对象：大肥鱼\n事项：收衣服");
+  for (const text of [t2, t4, t6, t8]) assert.doesNotMatch(text, /mentions|10001/);
+  // 文本括号兜底：无显式 id 也能从 by / target 文本提取；只有 targetUserId 无 target 文本时直接用号
+  assert.match(renderReminderDue(m, { note: "x", by: "大家", target: "阿毛(234567)" }, same), /提醒对象：阿毛\(234567\)（请用 mentions: \["234567"\]/);
+  assert.match(renderReminderDue(m, { note: "x", by: "阿毛（234567）" }, same), /发起人：阿毛（234567）（请用 mentions: \["234567"\]/);
+  assert.equal(renderReminderDue(m, { note: "x", by: "甲", targetUserId: "234567" }, same), '[定时任务到点]\n发起人：甲\n提醒对象：234567（请用 mentions: ["234567"] @ 对方）\n事项：x');
+  assert.doesNotMatch(renderReminderDue(m, { note: "x", by: "大家", target: "all", targetUserId: "all" }, same), /mentions/);
+  assert.equal(renderReminderDue(m, { note: "x", by: "" }, same), "[定时任务到点]\n发起人：大家\n事项：x");
+});
+
+test("resolveReminderIdentity：senderId 自动捕获、括号/唯一昵称解析、重名不猜、非成员与非法 id fail-closed", () => {
+  const members = [
+    { userId: "10001", nickname: "小明" },
+    { userId: "123456", nickname: "大肥鱼", card: "肥鱼" },
+    { userId: "20002", nickname: "阿毛" },
+    { userId: "20003", nickname: "阿毛" },
+  ];
+  // 显式 by_user_id 优先于 senderId；by 为空时用成员展示名补全
+  const explicit = resolveReminderIdentity({ byUserId: " 123456 ", senderId: "10001", members });
+  assert.equal(explicit.error, undefined);
+  assert.deepEqual([explicit.by, explicit.byUserId, explicit.target], ["肥鱼", "123456", ""]);
+  // senderId 作为 byUserId
+  const auto = resolveReminderIdentity({ by: "小明", senderId: 10001, members } as never);
+  assert.deepEqual([auto.by, auto.byUserId], ["小明", "10001"]);
+  // senderId 不在群内：不采纳
+  assert.equal(resolveReminderIdentity({ by: "小明", senderId: "99999", members }).byUserId, undefined);
+  // by 文本括号兜底
+  assert.equal(resolveReminderIdentity({ by: "大肥鱼（123456）", members }).byUserId, "123456");
+  assert.equal(resolveReminderIdentity({ by: "路人（888888）", members }).byUserId, undefined);
+  // target_user_id 显式：合法成员采纳；非成员 / 非法 fail-closed
+  const targeted = resolveReminderIdentity({ by: "小明", targetUserId: "123456", members });
+  assert.deepEqual([targeted.target, targeted.targetUserId], ["肥鱼", "123456"]);
+  assert.deepEqual(resolveReminderIdentity({ targetUserId: "99999", members }).error, { key: "remind_member_invalid", field: "target_user_id" });
+  assert.deepEqual(resolveReminderIdentity({ byUserId: "all", members }).error, { key: "remind_id_invalid", field: "by_user_id" });
+  assert.deepEqual(resolveReminderIdentity({ targetUserId: "12 3", members }).error, { key: "remind_id_invalid", field: "target_user_id" });
+  // target 文本括号 / 纯数字
+  assert.equal(resolveReminderIdentity({ target: "大肥鱼（123456）", members }).targetUserId, "123456");
+  assert.equal(resolveReminderIdentity({ target: "123456", members }).targetUserId, "123456");
+  assert.equal(resolveReminderIdentity({ target: "路人（888888）", members }).targetUserId, undefined);
+  // 唯一昵称精确命中才采纳；重名与 0 命中不猜
+  assert.equal(resolveReminderIdentity({ target: "大肥鱼", members }).targetUserId, "123456");
+  assert.equal(resolveReminderIdentity({ target: " 肥鱼 ", members }).targetUserId, "123456");
+  assert.equal(resolveReminderIdentity({ target: "阿毛", members }).targetUserId, undefined);
+  assert.equal(resolveReminderIdentity({ target: "路人", members }).targetUserId, undefined);
+  // 无成员名单：显式 id 不校验成员、昵称不猜
+  const noRoster = resolveReminderIdentity({ targetUserId: "99999", target: "路人" });
+  assert.deepEqual([noRoster.error, noRoster.targetUserId], [undefined, "99999"]);
+  assert.equal(resolveReminderIdentity({ target: "路人" }).targetUserId, undefined);
+});
+
+test("createRemindTool add：宿主自动捕获触发者 senderId 作 byUserId、target_user_id 透传、非群成员拒绝", async () => {
+  const { prompts, manifests } = loadMergedManifests();
+  const createdInputs: Array<{ by: string; byUserId?: string; target?: string; targetUserId?: string }> = [];
+  const state = { items: [] as ReminderItem[] };
+  const task = makeReminderTask({ messages: () => prompts.messages, drain: async () => {}, log: () => {} });
+  const remind = createRemindTool(manifests.get("remind")!, {
+    prompts,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-rem-identity-")),
+    now: () => 1_700_000_000_000,
+    reminderTask: task,
+    react: () => {},
+    membersOf: async () => [{ nickname: "大肥鱼", userId: "123456" }, { nickname: "小明", userId: "10001" }],
+    triggerOf: (round: unknown) => (round === "round-1" ? { mentionsBot: true, userId: 10001 } : undefined),
+  } as never)!;
+  const api = {
+    conversationId: 1,
+    snapshot: async (doc: unknown) => (doc === LiveDoc ? { run: { inputs: ["round-1"] } } : doc === RemindersDoc ? state : undefined),
+    commit: async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ doc: async () => state, createTask: async (_t: unknown, input: never) => { createdInputs.push(input); return 42; } }),
+  } as never;
+
+  await remind.execute({ action: "add", offset_minutes: 10, note: "收衣服", target: "大肥鱼" } as never, api, ctx);
+  assert.deepEqual(createdInputs[0], { note: "收衣服", at: 1_700_000_600_000, repeat: "none", by: "小明", byUserId: "10001", target: "大肥鱼", targetUserId: "123456" });
+  assert.deepEqual([state.items[0]!.byUserId, state.items[0]!.targetUserId], ["10001", "123456"]);
+
+  await assert.rejects(
+    () => remind.execute({ action: "add", offset_minutes: 10, note: "x", by: "小明", target_user_id: "99999" } as never, api, ctx),
+    /target_user_id 填的 QQ 号不在本群成员里/,
+  );
+  assert.equal(createdInputs.length, 1, "非成员 target_user_id 拒绝后不得建任务");
+  const schema = manifests.get("remind")!.parameters as { properties: Record<string, unknown> };
+  for (const key of ["by", "by_user_id", "target", "target_user_id", "repeat"]) assert.ok(key in schema.properties, `schema 缺 ${key}`);
 });
 
 test("makeReminderTask due 相位：跨人格唤醒活跃会话、维护原会话清单、resolveTarget 缺省或返回 undefined 时回退原会话", async () => {

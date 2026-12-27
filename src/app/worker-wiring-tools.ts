@@ -292,11 +292,19 @@ export function createProductionWorkerToolset({
   if (policy.remind && remindStore) {
     extraTools.push({
       name: "remind",
-      description: "管理当前群聊的定时提醒任务。",
-      parameters: { type: "object", properties: { action: { type: "string", enum: ["add", "list", "cancel"] }, clock_time: { type: "string" }, offset_minutes: { type: "number" }, note: { type: "string" }, id: { type: "string" } }, required: ["action"] },
+      description: "管理当前群聊的定时提醒任务（add 设提醒 / list 查看 / cancel 取消）。",
+      // 参数面直接复用 remind 工具包 schema（含 by / target / target_user_id / repeat）；manifest 缺失才回退内置精简版
+      parameters: meta.manifests.find((m) => m.name === "remind")?.parameters ?? {
+        type: "object",
+        properties: { action: { type: "string", enum: ["add", "list", "cancel"] }, clock_time: { type: "string" }, offset_minutes: { type: "number" }, note: { type: "string" }, by: { type: "string" }, by_user_id: { type: "string" }, target: { type: "string" }, target_user_id: { type: "string" }, repeat: { type: "string", enum: ["daily", "weekly"] }, id: { type: "string" } },
+        required: ["action"],
+      },
       execute: (args) =>
         execRemindKernel(args, {
-          conversationId: 0,
+          conversationId: Number(input.conversationId) || 0,
+          senderId: input.senderId,
+          persona: pkg?.sessionScopeOf?.(input.conversationId)?.persona?.trim() || undefined,
+          membersOf: pkg?.membersOf ? () => pkg.membersOf!(input.conversationId) : undefined,
           reminderTask: remindStore,
           messages: meta.messages,
           snapshotReminders: remindStore.snapshot,

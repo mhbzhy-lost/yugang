@@ -23,9 +23,17 @@
         "type": "string",
         "description": "add 用：谁让设的（昵称），到点提醒里说明出处"
       },
+      "by_user_id": {
+        "type": "string",
+        "description": "add 可选：发起人的 QQ 号；不填时宿主自动记当前触发人的号，一般无需填"
+      },
       "target": {
         "type": "string",
         "description": "add 可选：被提醒的对象（昵称或「昵称（QQ号）」）；若定时任务有明确的人物指向性则填上，到点提醒时会要求 @ 对应的人"
+      },
+      "target_user_id": {
+        "type": "string",
+        "description": "add 可选：被提醒对象的 QQ 号（须是本群成员，不在群里会被拒绝）；知道对方 QQ 号时填上，到点提醒才能精确 @ 到人"
       },
       "repeat": {
         "type": "string",

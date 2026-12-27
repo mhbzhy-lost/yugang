@@ -187,15 +187,65 @@ test("remind 内核走 remindStore 真实快照 / 事务：add 写入、list 读
     },
   });
   const remind = toolset.tools.find((t) => t.name === "remind")!;
+  // schema 复用 remind 工具包（含 by / target / target_user_id / repeat），不再漏曝参数
+  const remindProps = (remind.parameters as { properties: Record<string, unknown> }).properties;
+  for (const key of ["action", "clock_time", "offset_minutes", "note", "by", "by_user_id", "target", "target_user_id", "repeat", "id"]) {
+    assert.ok(key in remindProps, `remind schema 缺 ${key}`);
+  }
   const ctx = { signal: new AbortController().signal } as never;
-  const added = await remind.execute({ action: "add", note: "喝水", offset_minutes: 30 } as never, ctx);
+  const added = await remind.execute({ action: "add", note: "喝水", offset_minutes: 30, target: "大肥鱼" } as never, ctx);
   assert.equal(added.isError, undefined, added.text);
   assert.equal(items.length, 1);
+  // senderId / persona / membersOf 正确透传：无 toolPackage 时 membersOf 缺省，senderId 仍作 byUserId
+  assert.equal(items[0]!.byUserId, "999");
+  assert.equal(items[0]!.targetUserId, undefined);
   assert.match((await remind.execute({ action: "list" } as never, ctx)).text, /喝水/);
   const canceled = await remind.execute({ action: "cancel", id: "1" } as never, ctx);
   assert.equal(canceled.isError, undefined, canceled.text);
   assert.ok(items[0]!.canceledAt !== undefined);
   assert.equal((await remind.execute({ action: "cancel", id: "1" } as never, ctx)).isError, true);
+});
+
+test("createProductionWorkerToolset remind：透传 toolPackage 的 persona 与 membersOf（唯一昵称对上号、非成员 target_user_id 拒绝）", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "10001", isMaster: true, remindAvailable: true })!;
+  const items: FakeItem[] = [];
+  const pkg = stubToolPackage() as { sessionScopeOf?: unknown; membersOf?: unknown };
+  let askedConv: string | undefined;
+  const toolset = createProductionWorkerToolset({
+    input: makeInput(),
+    policy,
+    currentDate: "2026-12-26",
+    drawScopeId: "d",
+    signal: new AbortController().signal,
+    deps: {
+      mediaRoot: "/tmp/m",
+      toolPackage: {
+        ...pkg,
+        sessionScopeOf: () => ({ chatKey: "qq:group:10001", persona: "grok" }),
+        membersOf: async (convId: string) => {
+          askedConv = convId;
+          return [{ nickname: "大肥鱼", userId: "123456" }, { nickname: "主人", userId: "999" }];
+        },
+      } as never,
+      remindStore: {
+        snapshot: async () => items,
+        commitAdd: async ({ item, payload }) => {
+          items.push({ ...item, id: "1" });
+          return (payload as { persona?: string }).persona ?? "no-persona";
+        },
+        commitCancel: async () => true,
+      },
+    },
+  });
+  const remind = toolset.tools.find((t) => t.name === "remind")!;
+  const ctx = { signal: new AbortController().signal } as never;
+  const added = await remind.execute({ action: "add", note: "喝水", offset_minutes: 30, target: "大肥鱼" } as never, ctx);
+  assert.match(added.text, /编号 grok/, "persona 经 sessionScopeOf 透传");
+  assert.equal(askedConv, "conv-prod-1");
+  assert.deepEqual([items[0]!.byUserId, items[0]!.targetUserId], ["999", "123456"]);
+  const rejected = await remind.execute({ action: "add", note: "x", offset_minutes: 30, target_user_id: "99999" } as never, ctx);
+  assert.equal(rejected.isError, true);
+  assert.equal(items.length, 1);
 });
 
 test("createHarnessRemindStore：经 harness.snapshot / commit 写 RemindersDoc 并 tx.createTask", async () => {
