@@ -25,6 +25,7 @@ import {
   type LocalDrawPlanResult,
 } from "../tools/draw/local-llm.ts";
 import { buildDrawGraph, type ResolvedDrawRequest } from "../tools/draw/prepare.ts";
+import { withSubagentMessagesTable } from "../tools/subagent-messages.ts";
 
 export type DrawCommand =
   | { kind: "usage" }
@@ -340,6 +341,7 @@ export async function runLocalDrawCommand(
     imageRefs?: readonly string[];
   },
 ): Promise<LocalDrawCommandResult> {
+  deps = { ...deps, prompts: { ...deps.prompts, messages: withSubagentMessagesTable(deps.prompts.messages) } };
   const messages = deps.prompts.messages;
   const sessionKey = ctx.sessionKey ?? ctx.chatKey;
 
@@ -404,6 +406,7 @@ export async function runLocalDrawDirectCommand(
   deps: LocalDrawDirectCommandDeps,
   ctx: { chatKey: string; command: DrawDirectCommand; bypass?: LocalDrawBypass | null },
 ): Promise<LocalDrawCommandResult> {
+  deps = { ...deps, prompts: { ...deps.prompts, messages: withSubagentMessagesTable(deps.prompts.messages) } };
   if (ctx.command.kind === "usage") {
     return { text: requireMessage(deps.prompts.messages, "cmd_draw_direct_usage") };
   }

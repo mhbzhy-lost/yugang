@@ -32,8 +32,9 @@ import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { isLookDisabled, LOOK_INLINE_RAW_FALLBACK_MAX_BYTES, readLookImage } from "../tools/look/tool.ts";
-import type { ToolPackageDeps, ToolManifest } from "../tools/types.ts";
-import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
+import type { ToolPackageDeps } from "../tools/types.ts";
+import { loadDefaultMessages, renderPromptMessage, requireMessage } from "../prompt/index.ts";
+import { withSubagentMessagesTable } from "../tools/subagent-messages.ts";
 import type { AgentToolSpec } from "../prompt/index.ts";
 import { workerToolSpec } from "./specs.ts";
 
@@ -75,17 +76,17 @@ function resolveReadableImageRef(opts: {
   return { ok: true, root: target.root, full: target.full };
 }
 
-function parseRegionArg(raw: unknown): DeepSeekImageRegion | undefined {
+function parseRegionArg(raw: unknown, messages: Readonly<Record<string, string>>): DeepSeekImageRegion | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(requireMessage(undefined, "worker_image_region_object"));
+    throw new Error(requireMessage(messages, "worker_image_region_object"));
   }
   const r = raw as Record<string, unknown>;
   const numOrUndef = (k: string): number | undefined => {
     const v = r[k];
     if (v === undefined || v === null) return undefined;
     if (typeof v !== "number" || !Number.isFinite(v)) {
-      throw new Error(renderPromptMessage(undefined, "worker_image_region_range", { k }));
+      throw new Error(renderPromptMessage(messages, "worker_image_region_range", { k }));
     }
     return v;
   };
@@ -104,10 +105,10 @@ function parseRegionArg(raw: unknown): DeepSeekImageRegion | undefined {
   const hiX = region.x_max ?? 1;
   const hiY = region.y_max ?? 1;
   if (loX < 0 || loX > 1 || loY < 0 || loY > 1 || hiX < 0 || hiX > 1 || hiY < 0 || hiY > 1) {
-    throw new Error(requireMessage(undefined, "worker_image_region_bounds"));
+    throw new Error(requireMessage(messages, "worker_image_region_bounds"));
   }
   if (!(hiX > loX) || !(hiY > loY)) {
-    throw new Error(requireMessage(undefined, "worker_image_region_order"));
+    throw new Error(requireMessage(messages, "worker_image_region_order"));
   }
   return region;
 }
@@ -155,8 +156,8 @@ export interface WorkerImageSearchToolOptions {
 export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions): SubagentTool {
   const maxBytes = opts.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
   const searchFn = opts.searchImage ?? deepseekImageSearch;
-  const messages = opts.messages;
-  const lookMessages = (opts.messages ?? {}) as Record<string, string>;
+  const messages = withSubagentMessagesTable({ ...loadDefaultMessages(), ...(opts.messages ?? {}) });
+  const lookMessages = messages;
   const spec = workerToolSpec(opts.specs, "image_search");
 
   return {
@@ -175,15 +176,15 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
 
       let region: DeepSeekImageRegion | undefined;
       try {
-        region = parseRegionArg(args.region);
+        region = parseRegionArg(args.region, messages);
       } catch (err) {
         return { isError: true, text: err instanceof Error ? err.message : String(err) };
       }
 
       if (mode === "text_to_image") {
-        if (!rawQuery) return { isError: true, text: requireMessage(undefined, "worker_image_t2i_query_required") };
+        if (!rawQuery) return { isError: true, text: requireMessage(messages, "worker_image_t2i_query_required") };
         if (rawRef || rawImageUrl) {
-          return { isError: true, text: requireMessage(undefined, "worker_image_t2i_no_ref") };
+          return { isError: true, text: requireMessage(messages, "worker_image_t2i_no_ref") };
         }
         try {
           const items = await searchFn({
@@ -200,15 +201,15 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
           };
         } catch (err) {
           if (err instanceof SearchResponseError) {
-            return { isError: true, text: renderPromptMessage(undefined, "worker_image_search_failed", { error: err.message }) };
+            return { isError: true, text: renderPromptMessage(messages, "worker_image_search_failed", { error: err.message }) };
           }
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_search_error", { error: err instanceof Error ? err.message : String(err) }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_search_error", { error: err instanceof Error ? err.message : String(err) }) };
         }
       }
 
       // image_to_image
       if ((rawRef && rawImageUrl) || (!rawRef && !rawImageUrl)) {
-        return { isError: true, text: requireMessage(undefined, "worker_image_i2i_one_of") };
+        return { isError: true, text: requireMessage(messages, "worker_image_i2i_one_of") };
       }
 
       let imageInput: DeepSeekImageSearchOptions["image"];
@@ -221,7 +222,7 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
           allowInbox: opts.isMaster === true,
         });
         if (!target.ok) {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_local_unreadable", { reason: target.reason, ref: rawRef }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_local_unreadable", { reason: target.reason, ref: rawRef }) };
         }
         try {
           const { bytes } = readLookImage(target.root, target.full, rawRef, maxBytes, lookMessages, false);
@@ -230,15 +231,15 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
             ...(region ? { region } : {}),
           };
         } catch (err) {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_local_read_error", { error: err instanceof Error ? err.message : String(err) }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_local_read_error", { error: err instanceof Error ? err.message : String(err) }) };
         }
       } else {
         const checked = validateBrowserUrl(rawImageUrl);
         if (!checked.ok) {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_url_blocked", { reason: checked.reason }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_url_blocked", { reason: checked.reason }) };
         }
         if (isEhDomainUrl(checked.url)) {
-          return { isError: true, text: requireMessage(undefined, "worker_image_eh_use_browse") };
+          return { isError: true, text: requireMessage(messages, "worker_image_eh_use_browse") };
         }
         imageInput = {
           url: checked.url,
@@ -262,9 +263,9 @@ export function createWorkerImageSearchTool(opts: WorkerImageSearchToolOptions):
         };
       } catch (err) {
         if (err instanceof SearchResponseError) {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_i2i_failed", { error: err.message }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_i2i_failed", { error: err.message }) };
         }
-        return { isError: true, text: renderPromptMessage(undefined, "worker_image_i2i_error", { error: err instanceof Error ? err.message : String(err) }) };
+        return { isError: true, text: renderPromptMessage(messages, "worker_image_i2i_error", { error: err instanceof Error ? err.message : String(err) }) };
       }
     },
   };
@@ -279,10 +280,12 @@ export interface WorkerFetchImageToolOptions {
   readonly specs?: readonly AgentToolSpec[];
   /** 测试注入点；缺省调用 fetchPublicImage。 */
   readonly fetchImage?: (opts: FetchPublicImageOptions) => Promise<FetchPublicImageResult>;
+  readonly messages?: Readonly<Record<string, string>>;
 }
 
 export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): SubagentTool {
   const fetchFn = opts.fetchImage ?? fetchPublicImage;
+  const messages = withSubagentMessagesTable({ ...loadDefaultMessages(), ...(opts.messages ?? {}) });
 
   const spec = workerToolSpec(opts.specs, "fetch_image");
   return {
@@ -291,7 +294,7 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
     parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       const url = typeof args.url === "string" ? args.url.trim() : "";
-      if (!url) return { isError: true, text: requireMessage(undefined, "worker_image_download_url_required") };
+      if (!url) return { isError: true, text: requireMessage(messages, "worker_image_download_url_required") };
       const filenameHint = typeof args.filename === "string" ? args.filename.trim() : undefined;
 
       const mediaRootResolved = resolve(opts.mediaRoot);
@@ -299,7 +302,7 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
         ? chatSandboxRoot(effectiveSandboxRoot(opts.sandboxRoot, mediaRootResolved), opts.chatKey)
         : undefined;
       if (opts.chatKey && !chatRoot) {
-        return { isError: true, text: requireMessage(undefined, "worker_image_no_sandbox") };
+        return { isError: true, text: requireMessage(messages, "worker_image_no_sandbox") };
       }
       const destDir = join(chatRoot ?? mediaRootResolved, "gen");
 
@@ -313,14 +316,14 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
         });
         const kb = (res.bytes / 1024).toFixed(1);
         return {
-          text: renderPromptMessage(undefined, "worker_image_downloaded", { path: res.relPath, kb, ext: res.ext, relPath: res.relPath }),
+          text: renderPromptMessage(messages, "worker_image_downloaded", { path: res.relPath, kb, ext: res.ext, relPath: res.relPath }),
           mediaPaths: [res.relPath],
         };
       } catch (err) {
         if (err instanceof ImageFetchError) {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_download_failed", { code: err.code, error: err.message }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_download_failed", { code: err.code, error: err.message }) };
         }
-        return { isError: true, text: renderPromptMessage(undefined, "worker_image_download_error", { error: err instanceof Error ? err.message : String(err) }) };
+        return { isError: true, text: renderPromptMessage(messages, "worker_image_download_error", { error: err instanceof Error ? err.message : String(err) }) };
       }
     },
   };
@@ -328,8 +331,8 @@ export function createWorkerFetchImageTool(opts: WorkerFetchImageToolOptions): S
 
 export interface WorkerLookToolOptions {
   readonly deps: ToolPackageDeps;
-  /** look 工具包的 ToolManifest：description / parameters 唯一来源（src/tools/look/TOOL.md + schema.json）。 */
-  readonly manifest: ToolManifest;
+  /** Worker 专属 look Schema（agents/worker/tools.json，仅 ref）；缺省读 AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
   readonly conversationId: string;
   readonly chatKey?: string;
   readonly isMaster?: boolean;
@@ -343,21 +346,21 @@ export interface WorkerLookToolOptions {
 export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool {
   const { deps, conversationId } = opts;
   const maxBytes = deps.limits?.maxMediaBytes ?? DEFAULT_LIMITS.maxMediaBytes;
-  const messages = (opts.messages ?? deps.prompts.messages) as Record<string, string>;
+  const messages = withSubagentMessagesTable({ ...loadDefaultMessages(), ...deps.prompts.messages, ...(opts.messages ?? {}) }) as Record<string, string>;
   const describeFn = opts.describe ?? describeImage;
   const disabledFn = opts.lookDisabled ?? isLookDisabled;
 
-  const { manifest } = opts;
+  const spec = workerToolSpec(opts.specs, "look");
   return {
-    name: manifest.name,
-    description: manifest.description,
-    parameters: manifest.parameters as SubagentTool["parameters"],
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       if (disabledFn()) {
         return { isError: true, text: requireMessage(messages, "look_cmd_off") };
       }
       const ref = typeof args.ref === "string" ? args.ref.trim() : "";
-      if (!ref) return { isError: true, text: requireMessage(undefined, "worker_image_look_ref_required") };
+      if (!ref) return { isError: true, text: requireMessage(messages, "worker_image_look_ref_required") };
 
       const chatKey = opts.chatKey ?? deps.chatKeyOf?.(conversationId) ?? deps.sessionScopeOf?.(conversationId)?.chatKey;
       const target = resolveReadableImageRef({
@@ -368,7 +371,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
         allowInbox: opts.isMaster === true,
       });
       if (!target.ok) {
-        return { isError: true, text: renderPromptMessage(undefined, "worker_image_look_failed", { reason: target.reason, ref }) };
+        return { isError: true, text: renderPromptMessage(messages, "worker_image_look_failed", { reason: target.reason, ref }) };
       }
 
       let real: string;
@@ -391,7 +394,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
           b64 = bytes.toString("base64");
           sendMime = mime;
         } else {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_gif_too_large", { ref }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_gif_too_large", { ref }) };
         }
       } else {
         const shrunk = await shrinkForModelAsync(real, ctx.signal);
@@ -402,7 +405,7 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
           b64 = bytes.toString("base64");
           sendMime = mime;
         } else {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_image_preprocess_failed", { reason: shrunk.reason, ref }) };
+          return { isError: true, text: renderPromptMessage(messages, "worker_image_preprocess_failed", { reason: shrunk.reason, ref }) };
         }
       }
 
@@ -425,11 +428,11 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
       if (!res.ok) {
         return {
           isError: true,
-          text: isDescribeFiltered(res) ? requireMessage(undefined, "worker_image_describe_filtered") : requireMessage(undefined, "worker_image_describe_failed"),
+          text: isDescribeFiltered(res) ? requireMessage(messages, "worker_image_describe_filtered") : requireMessage(messages, "worker_image_describe_failed"),
         };
       }
       const clean = neutralizeSpoofedHostTags(sanitizeExternalText(res.text, { maxLen: WORKER_LOOK_TEXT_MAX }));
-      return { text: clean || requireMessage(undefined, "worker_image_describe_empty") };
+      return { text: clean || requireMessage(messages, "worker_image_describe_empty") };
     },
   };
 }

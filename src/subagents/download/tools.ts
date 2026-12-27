@@ -174,8 +174,9 @@ export function createDownloadSubagentTools(input: {
         okCalls += 1;
         if (!submittedGids.includes(res.gid)) submittedGids.push(res.gid);
         const label = res.filename ?? verified.filename ?? normalized.suggestedFilename ?? verified.hostname;
-        const size = verified.contentLength !== undefined ? renderPromptMessage(undefined, "download_task_size", { size: verified.contentLength !== undefined ? ` | ${renderPromptMessage(undefined, "download_task_size", { size: formatBytes(verified.contentLength) })}` : "" }) : "";
-        const dir = res.dir ? renderPromptMessage(undefined, "download_task_dir_suffix", { dir: res.dir ? ` | ${renderPromptMessage(undefined, "download_task_dir_suffix", { dir: res.dir })}` : "" }) : "";
+        // 大小 / 目录后缀各自单层渲染（模板自带 " | " 前缀，直接拼进 added / dup 帧）
+        const size = verified.contentLength !== undefined ? renderPromptMessage(undefined, "download_task_size", { size: formatBytes(verified.contentLength) }) : "";
+        const dir = res.dir ? renderPromptMessage(undefined, "download_task_dir_suffix", { dir: res.dir }) : "";
         return {
           text: res.duplicate
             ? renderPromptMessage(undefined, "download_direct_dup", { label, gid: res.gid, status: res.status ?? "queued", dir })

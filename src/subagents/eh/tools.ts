@@ -55,6 +55,7 @@ import { normalizeImportSource } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../types.ts";
+import { withSubagentMessages } from "../../tools/subagent-messages.ts";
 
 /** 内核级测试注入口（与调研子代理 `ResearchKernelOptions` 同风格）：`search` 的 fetch / 重定向 fetch / 代理；线上缺省由内核按配置走直连或 `deps.xSearchProxy`。 */
 export interface EhKernelOptions {
@@ -180,17 +181,19 @@ interface MutableTracker {
 }
 
 export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: SubagentTool[]; tracker: EhEvidenceTracker } {
+  // 防御纵深：直接调用方（单测 / 独立入口）传入中心视图 deps 时补齐内部包文案，内核不得因缺 key 崩溃
+  const deps = withSubagentMessages(input.deps);
   const tracker: MutableTracker = { mediaPaths: [], filePaths: [], filePasswords: {}, calls: 0, okCalls: 0 };
-  const mediaRoot = input.deps.mediaRoot;
-  const chatKey = input.deps.chatKeyOf?.(input.conversationId) ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey;
-  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, mediaRoot), chatKey) : undefined;
+  const mediaRoot = deps.mediaRoot;
+  const chatKey = deps.chatKeyOf?.(input.conversationId) ?? deps.sessionScopeOf?.(input.conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, mediaRoot), chatKey) : undefined;
   const artifactRoot = chatRoot ?? mediaRoot;
   const jobId = input.jobId;
-  const messages = input.deps.prompts.messages;
+  const messages = deps.prompts.messages;
   // search 的代理回退读 deps.xSearchProxy（与主鱼 search 工具、调研子代理同口径）；内核级桩只给测试用
-  const searchProxyUrl = input.kernelOptions?.searchProxyUrl ?? input.deps.xSearchProxy;
+  const searchProxyUrl = input.kernelOptions?.searchProxyUrl ?? deps.xSearchProxy;
   // saucenao：凭据只在内存里从 deps 取（绝不进观测文本）；预处理 / fetch / 代理三项内核级桩只给测试用
-  const sauceNaoKey = typeof input.deps.sauceNaoKey === "string" && input.deps.sauceNaoKey.trim().length > 0 ? input.deps.sauceNaoKey.trim() : undefined;
+  const sauceNaoKey = typeof deps.sauceNaoKey === "string" && deps.sauceNaoKey.trim().length > 0 ? deps.sauceNaoKey.trim() : undefined;
   const sauceNaoPreprocess = input.kernelOptions?.sauceNaoPreprocess ?? preprocessForSauceNao;
   const sauceNaoFetch = input.kernelOptions?.sauceNaoFetch;
   const sauceNaoProxyUrl = input.kernelOptions?.sauceNaoProxyUrl;
@@ -221,7 +224,7 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
             const output = await execSearchKernel({
               args: args as never,
               scope: { conversationId: input.conversationId, scopeKey: jobId, round: jobId },
-              deps: input.deps,
+              deps: deps,
               ...(input.kernelOptions?.searchFetch !== undefined ? { fetch: input.kernelOptions.searchFetch } : {}),
               ...(input.kernelOptions?.searchRedirectFetch !== undefined ? { redirectFetch: input.kernelOptions.searchRedirectFetch } : {}),
               ...(searchProxyUrl !== undefined ? { proxyUrl: searchProxyUrl } : {}),
@@ -275,7 +278,7 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
           const result = await execEhBrowseKernel({
             args: args as unknown as EhBrowseKernelInput["args"],
             scope: { conversationId: input.conversationId, scopeKey: jobId, round: jobId },
-            deps: input.deps,
+            deps: deps,
             signal: toolCtx.signal,
             ...(input.kernelOptions?.packDelayMs !== undefined ? { packDelayMs: input.kernelOptions.packDelayMs } : {}),
             ...(input.kernelOptions?.packMaxBytes !== undefined ? { packMaxBytes: input.kernelOptions.packMaxBytes } : {}),

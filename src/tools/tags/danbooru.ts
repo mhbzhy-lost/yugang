@@ -29,12 +29,16 @@ export const CATEGORY_CODES: Readonly<Record<DanbooruCategory, number>> = {
   character: 4,
 };
 
-export const CATEGORY_LABELS: Readonly<Record<number, string>> = {
-  0: "通用",
-  1: "画师",
-  3: "作品",
-  4: "角色",
-};
+/** Danbooru 分类展示名（进模型）：文案来自 tags/messages.json 的 tags_category_*。 */
+export function categoryLabel(category: number, messages: Readonly<Record<string, string>> | undefined): string {
+  switch (category) {
+    case 0: return requireMessage(messages, "tags_category_general");
+    case 1: return requireMessage(messages, "tags_category_artist");
+    case 3: return requireMessage(messages, "tags_category_copyright");
+    case 4: return requireMessage(messages, "tags_category_character");
+    default: return "?";
+  }
+}
 
 export const MAX_KEYWORD_LENGTH = 200;
 export const MAX_BATCH_ITEMS = 10;
@@ -151,11 +155,12 @@ export function renderDanbooruRows(
   template: string,
   rows: readonly DanbooruRow[],
   formatCount: (n: number) => string = (n) => n.toLocaleString(),
+  messages?: Readonly<Record<string, string>>,
 ): string {
   return rows
     .map((r) => renderTemplate(template, {
       tag: displayTag(r),
-      category: CATEGORY_LABELS[r.category] ?? "?",
+      category: categoryLabel(r.category, messages),
       count: formatCount(r.count),
     }))
     .join("\n");
@@ -231,7 +236,7 @@ export function lookupDanbooruTags(
   if (batch === undefined) {
     const top = related(rows, single, SINGLE_DANBOORU_LIMIT, category);
     if (top.length === 0) return texts.none;
-    return renderDanbooruRows(texts.line, top, (n) => String(n));
+    return renderDanbooruRows(texts.line, top, (n) => String(n), messages);
   }
 
   const list: string[] = [];
@@ -250,7 +255,7 @@ export function lookupDanbooruTags(
   for (const item of list) {
     sections.push(renderTemplate(texts.batchHead, { keyword: item }));
     const top = related(rows, item, BATCH_DANBOORU_LIMIT, category);
-    sections.push(top.length > 0 ? renderDanbooruRows(texts.line, top, (n) => String(n)) : texts.none);
+    sections.push(top.length > 0 ? renderDanbooruRows(texts.line, top, (n) => String(n), messages) : texts.none);
   }
   return sections.join("\n");
 }

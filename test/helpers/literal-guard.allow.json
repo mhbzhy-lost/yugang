@@ -934,15 +934,8 @@
     "file": "src/external/qbittorrent.ts",
     "sha1": "7714d39bdfdf421d28ff60f52ee5b0372030b94a",
     "category": "protocol",
-    "reason": "任务名前缀 [元数据获取中]（任务行协议标签）与错误脱敏兜底",
+    "reason": "aria2Status 抓取失败时的任务行降级名（外层经托管错误文案渲染）",
     "preview": "qBittorrent 请求失败"
-  },
-  {
-    "file": "src/external/qbittorrent.ts",
-    "sha1": "ce9503a9ad8b05b19ed7e79460544b8676cdf6e6",
-    "category": "protocol",
-    "reason": "任务名前缀 [元数据获取中]（任务行协议标签）与错误脱敏兜底",
-    "preview": "[元数据获取中]"
   },
   {
     "file": "src/external/video-browse.ts",
@@ -1480,21 +1473,21 @@
     "file": "src/qq/round-input.ts",
     "sha1": "18f1fd9e88366c2d42b2e146112561437fc5b07b",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周四"
   },
   {
     "file": "src/qq/round-input.ts",
     "sha1": "254556737b5d78e636bbf2fd7f6b15c9c01580cd",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周三"
   },
   {
     "file": "src/qq/round-input.ts",
     "sha1": "4344fc1363f02a085e7d6938f58e6f90f807051f",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周五"
   },
   {
@@ -1515,14 +1508,14 @@
     "file": "src/qq/round-input.ts",
     "sha1": "792c34e70d1f5b19b0f7ce424ec69ba5295e4cf4",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周一"
   },
   {
     "file": "src/qq/round-input.ts",
     "sha1": "8f03441d4b77eb80b12a1efd462b78932f33e357",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周二"
   },
   {
@@ -1543,7 +1536,7 @@
     "file": "src/qq/round-input.ts",
     "sha1": "c3405710e02a309cf4f54cd312cdab84f4407a8b",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周日"
   },
   {
@@ -1564,7 +1557,7 @@
     "file": "src/qq/round-input.ts",
     "sha1": "f0c6199aa0c15ef11f79abab5db9c1b25f4e99bc",
     "category": "data",
-    "reason": "默认人格目录名",
+    "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周六"
   },
   {
@@ -1578,7 +1571,7 @@
     "file": "src/sandbox/client.ts",
     "sha1": "fc6a7374a4c5e2a7dbe4e996c2acb009bf1b5674",
     "category": "human",
-    "reason": "沙盒 HTTP 错误兜底（外层经 sbx_err_* 托管渲染）",
+    "reason": "沙盒容器侧机器码兜底串（容器禁 import prompt，宿主经 sbx_err_* 托管渲染）",
     "preview": "沙盒 HTTP"
   },
   {
@@ -2532,34 +2525,6 @@
     "category": "human",
     "reason": "缺文案启动期错误（运维日志）",
     "preview": "prompt/messages.md 缺少文案："
-  },
-  {
-    "file": "src/tools/tags/danbooru.ts",
-    "sha1": "1a0fdce8f88fbf4546c79557b061f6fbe7420d6e",
-    "category": "data",
-    "reason": "Danbooru 分类 id → 中文名（数据映射）",
-    "preview": "通用"
-  },
-  {
-    "file": "src/tools/tags/danbooru.ts",
-    "sha1": "687c35c229c7f92dbd67d1e3335727bbe5db42c6",
-    "category": "data",
-    "reason": "Danbooru 分类 id → 中文名（数据映射）",
-    "preview": "画师"
-  },
-  {
-    "file": "src/tools/tags/danbooru.ts",
-    "sha1": "6b26695e4dce255f473473e039a3cf0e4be4ef12",
-    "category": "data",
-    "reason": "Danbooru 分类 id → 中文名（数据映射）",
-    "preview": "角色"
-  },
-  {
-    "file": "src/tools/tags/danbooru.ts",
-    "sha1": "f394cdc91dd8ad284495968e5e4f8aa8a7aab578",
-    "category": "data",
-    "reason": "Danbooru 分类 id → 中文名（数据映射）",
-    "preview": "作品"
   },
   {
     "file": "src/tools/tags/guides.ts",

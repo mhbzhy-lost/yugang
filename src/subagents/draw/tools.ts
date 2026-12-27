@@ -56,10 +56,9 @@ import { execWanGifKernel } from "../../tools/wan_gif/tool.ts";
 import { createTagsTool } from "../../tools/tags/tool.ts";
 import { formatPngMetadata, readLookImage } from "../../tools/look/tool.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
+import { withSubagentMessages } from "../../tools/subagent-messages.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../types.ts";
-
-// ───────────────────────── 模式 / 通道 / 工具名 ─────────────────────────
 
 /** 派单模式（Spec §2.2 `mode` 枚举）：auto 由画师按任务选通道，其余钉死单条通道。 */
 export type DrawDispatchMode = "auto" | "local" | "remote" | "qwen" | "gif";
@@ -558,7 +557,8 @@ async function describeFencedImage(input: {
  * 任何工具抛错都由运行器落为 isError 观测；这里额外把错误文本记进 tracker.lastError（失败回注的唯一文案来源）。
  */
 export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: readonly SubagentTool[]; tracker: DrawDeliveryTracker } {
-  const { deps, specs, conversationId, jobId, snapshot, deliverOutbound } = input;
+  const { specs, conversationId, jobId, snapshot, deliverOutbound } = input;
+  const deps = withSubagentMessages(input.deps); // 防御纵深：中心视图 deps 补齐内部包文案，直接调用方传 fish.prompts 也不缺 key
   const tracker = new Tracker();
   const visible = new Set<string>(input.visibleTools ?? specs.map((spec) => spec.name));
   const specOf = new Map(specs.map((spec) => [spec.name, spec] as const));

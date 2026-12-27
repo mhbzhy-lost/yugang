@@ -17,6 +17,7 @@ import type { OutboundPayload } from "../../tools/say-shared.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentOutcome } from "../types.ts";
 import type { DrawDeliverOutbound } from "./index.ts";
+import { withSubagentMessagesTable } from "../../tools/subagent-messages.ts";
 
 export const CHAT_DRAW_TIMEOUT_MS = 25_000;
 
@@ -130,7 +131,7 @@ export async function runChatDrawFastPath(input: ChatDrawFastPathInput): Promise
       ...(input.persona ? { persona: input.persona } : {}),
       ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
       llmUrl: input.localDrawLlmUrl,
-      prompts: input.deps.prompts,
+      prompts: { ...input.deps.prompts, messages: withSubagentMessagesTable(input.deps.prompts.messages) },
       ...(input.deps.drawBackends ? { drawBackends: input.deps.drawBackends } : {}),
       ...(input.deps.tagsCsv ? { tagsCsv: input.deps.tagsCsv } : {}),
       fetchImpl,

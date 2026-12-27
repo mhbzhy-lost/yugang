@@ -61,5 +61,17 @@
   "models_fallbacks_clear_private_role_done": "已清除私聊的 {{role}} 兜底链覆盖（该角色回落全局兜底链），restart 后生效",
   "models_fallbacks_clear_group_all_done": "已清除群 {{group}} 的全部兜底链覆盖（全部角色回落全局兜底链），restart 后生效",
   "models_fallbacks_clear_private_all_done": "已清除私聊的全部兜底链覆盖（全部角色回落全局兜底链），restart 后生效",
-  "models_fallbacks_clear_global_done": "已清除全局 {{role}} 的兜底链配置，restart 后生效"
+  "models_fallbacks_clear_global_done": "已清除全局 {{role}} 的兜底链配置，restart 后生效",
+  "config_summary_fallbacks_invalid": "fallbacks=(非法)",
+  "config_summary_fallback_role_invalid": "fallbacks.{{role}}=(非法)",
+  "config_summary_bygroup_invalid": "byGroup[{{group}}]: (非法条目)",
+  "config_summary_bygroup_empty": "byGroup[{{group}}]: (空对象，重启会拒启)",
+  "config_summary_role_invalid": "{{role}}=(非法)",
+  "config_summary_role_unset": "{{role}}=(未配置)",
+  "config_summary_embedding_unset": "embedding=(未配置)",
+  "config_summary_asr_unset": "asr=(未配置)",
+  "config_summary_global_fallbacks": "全局兜底：{{fallbacks}}",
+  "config_summary_no_models": "(空)",
+  "config_summary_field_unset": "(未配置)",
+  "config_write_parent_not_object": "{{field}} 的父级不是对象"
 }

@@ -24,6 +24,7 @@ import { CHATLOG_DIR } from "../paths.ts";
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
 import type { ProductionWorkerToolsetDeps } from "./worker-wiring-tools.ts";
 import type { ExecuteWorkerTurnInput } from "../worker/types.ts";
+import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 const BROWSER_MAX_STEPS_CAP = 30;
 const BROWSER_MAX_STEPS_DEFAULT = 12;
@@ -204,7 +205,7 @@ export function createWorkerDrawRunner(
       ...(ratio ? { aspectRatio: ratio } : {}),
       snapshot: { bypass: undefined, trigger: undefined },
       signal,
-      deps,
+      deps: withSubagentMessages(deps),
       deliverOutbound: deliver,
       systemPrompt: bundle.systemPrompt,
       specs: bundle.tools,

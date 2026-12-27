@@ -32,6 +32,7 @@ import { createNewsRunStore, newsOutboxKeyOf, newsRunKeyOf, type NewsBroadcast, 
 import { NEWS_SANDBOX_PER_TOPIC_INPUT } from "./news-sandbox.ts";
 import { createScheduler, nodeTimers, type Scheduler } from "./scheduler.ts";
 import type { GeminiSearchConfig } from "./x-search.ts";
+import { withSubagentMessagesTable } from "../tools/subagent-messages.ts";
 
 export interface NewsRuntimeConfig {
   topics: readonly NewsTopicConfig[];
@@ -213,7 +214,7 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
           ...(sandboxClient ? { sandboxClient } : {}),
           ...(search.searchKey !== undefined ? { searchKey: search.searchKey } : {}),
           ...(search.geminiSearch !== undefined ? { geminiSearch: search.geminiSearch } : {}),
-          toolMessages: getFish().prompts.messages,
+          toolMessages: withSubagentMessagesTable(getFish().prompts.messages),
           modelChain: chainOf(chatKey).map((config) => ({ provider: config.providerId, modelId: config.modelId })),
           models,
           ...(circuit ? { circuit } : {}),

@@ -44,6 +44,7 @@ import { execSlangLookupKernel } from "../../tools/slang_lookup/tool.ts";
 import { registerMemeImportJob, scanMemeInbox } from "../../tools/meme_import/shared.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolExecutor, SubagentToolResult } from "../types.ts";
+import { withSubagentMessages, withSubagentMessagesTable } from "../../tools/subagent-messages.ts";
 
 /** 9 个工具 = agents/meme-ingest/tools.json 的工具名（顺序即工具面顺序）。 */
 export const MEME_MANAGER_TOOL_NAMES = [
@@ -138,7 +139,9 @@ const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.m
 
 /** 装配 9 个内部工具：每个工具 = 内核执行 → 文本清洗；内核抛出的错误在这里接住并记入 tracker.lastError。 */
 export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManagerTools {
-  const { deps, messages } = input;
+  // 防御纵深：直接调用方传入中心视图 deps 时补齐内部包文案（search / slang_lookup 回执）
+  const messages = withSubagentMessagesTable(input.messages);
+  const deps = withSubagentMessages(input.deps);
   const root = resolve(deps.mediaRoot);
   const chatKey = deps.chatKeyOf?.(input.conversationId) ?? deps.sessionScopeOf?.(input.conversationId)?.chatKey;
   const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;

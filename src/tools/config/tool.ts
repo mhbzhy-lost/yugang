@@ -119,17 +119,17 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
   const DEPRECATED_MODEL_ROLES = new Set(["planner"]);
 
   function formatFallbacksSummary(raw: unknown): string[] {
-    if (!isPlainObject(raw)) return ["fallbacks=(非法)"];
+    if (!isPlainObject(raw)) return [p.messages["config_summary_fallbacks_invalid"] ?? ""];
     const entries = Object.entries(raw).filter(([fbRole]) => !DEPRECATED_MODEL_ROLES.has(fbRole));
     if (entries.length === 0) return [];
     return entries.map(([fbRole, value]) => {
       if (value === null) return `fallbacks.${fbRole}=off`;
-      if (!Array.isArray(value)) return `fallbacks.${fbRole}=(非法)`;
+      if (!Array.isArray(value)) return renderTemplate(p.messages["config_summary_fallback_role_invalid"] ?? "{{role}}", { role: fbRole });
       if (value.length === 0) return `fallbacks.${fbRole}=off`;
       const parts: string[] = [];
       for (const item of value) {
         if (!isPlainObject(item) || typeof item["provider"] !== "string" || typeof item["model"] !== "string") {
-          return `fallbacks.${fbRole}=(非法)`;
+          return renderTemplate(p.messages["config_summary_fallback_role_invalid"] ?? "{{role}}", { role: fbRole });
         }
         parts.push(`${item["provider"]}/${item["model"]}`);
       }
@@ -144,7 +144,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     const lines: string[] = [];
     for (const [groupKey, rawEntry] of Object.entries(rawByGroup as Record<string, unknown>)) {
       if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
-        lines.push(`byGroup[${groupKey}]: (非法条目)`);
+        lines.push(renderTemplate(p.messages["config_summary_bygroup_invalid"] ?? "{{group}}", { group: groupKey }));
         continue;
       }
       const roles = Object.entries(rawEntry as Record<string, unknown>).flatMap(([role, ref]) => {
@@ -155,12 +155,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
           const { provider, model } = ref as { provider?: unknown; model?: unknown };
           if (typeof provider === "string" && typeof model === "string") return [`${role}=${provider}/${model}`];
         }
-        return [`${role}=(非法)`];
+        return [renderTemplate(p.messages["config_summary_role_invalid"] ?? "{{role}}", { role })];
       });
       if (roles.length === 0) {
         const rawKeys = Object.keys(rawEntry as Record<string, unknown>);
         const hasOnlyDeprecated = rawKeys.length > 0 && rawKeys.every((k) => DEPRECATED_MODEL_ROLES.has(k));
-        if (!hasOnlyDeprecated) lines.push(`byGroup[${groupKey}]: (空对象，重启会拒启)`);
+        if (!hasOnlyDeprecated) lines.push(renderTemplate(p.messages["config_summary_bygroup_empty"] ?? "{{group}}", { group: groupKey }));
       } else {
         lines.push(`byGroup[${groupKey}]: ${roles.join(", ")}`);
       }
@@ -174,23 +174,23 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     const current = ROLES.map((role) => {
       const ref = file.models?.[role];
       if (ref === null) return `${role}=off`;
-      return ref ? `${role}=${ref.provider}/${ref.model}` : `${role}=(未配置)`;
+      return ref ? `${role}=${ref.provider}/${ref.model}` : renderTemplate(p.messages["config_summary_role_unset"] ?? "{{role}}", { role });
     }).join("; ");
     const emb = file.models?.embedding;
     const embText = emb
       ? `embedding=${emb.provider}/${emb.model} (dims ${emb.dimensions ?? 512})`
-      : "embedding=(未配置)";
+      : p.messages["config_summary_embedding_unset"] ?? "";
     // asr 与 embedding 同为全局独占只读角色：null = 显式关闭（off），缺失 = 未配置；改它要手改 config/models.json 后重启
     const asr = file.models?.asr;
-    const asrText = asr === null ? "asr=off" : asr ? `asr=${asr.provider}/${asr.model}` : "asr=(未配置)";
+    const asrText = asr === null ? "asr=off" : asr ? `asr=${asr.provider}/${asr.model}` : (p.messages["config_summary_asr_unset"] ?? "");
     const rawGlobalFallbacks = (file.models as { fallbacks?: unknown } | undefined)?.fallbacks;
     const globalFallbackLines = rawGlobalFallbacks === undefined
       ? []
       : isPlainObject(rawGlobalFallbacks) && Object.keys(rawGlobalFallbacks).length === 0
         ? []
-        : [`全局兜底：${formatFallbacksSummary(rawGlobalFallbacks).join(", ")}`];
+        : [renderTemplate(p.messages["config_summary_global_fallbacks"] ?? "{{fallbacks}}", { fallbacks: formatFallbacksSummary(rawGlobalFallbacks).join(", ") })];
     const available = Object.entries(file.providers ?? {}).map(
-      ([name, provider]) => `- ${name}: ${(provider.models ?? []).map((m) => m.id).join(", ") || "(空)"}`,
+      ([name, provider]) => `- ${name}: ${(provider.models ?? []).map((m) => m.id).join(", ") || (p.messages["config_summary_no_models"] ?? "")}`,
     );
     return [
       `${p.messages["models_list_prefix"] ?? ""}${current}; ${embText}; ${asrText}`,
@@ -209,7 +209,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       `${p.messages["config_read_config_header"] ?? ""}（${source}）`,
       ...CONFIG_FIELDS.map((spec) => {
         const value = (config as Record<string, unknown>)[spec.name];
-        const rendered = value === undefined ? "(未配置)" : show(value);
+        const rendered = value === undefined ? (p.messages["config_summary_field_unset"] ?? "") : show(value);
         return `- ${spec.name} = ${rendered}（${effectLabel(spec.effect)}）`;
       }),
     ];
@@ -253,7 +253,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       for (const segment of path.slice(0, -1)) {
         const next = cursor[segment];
         if (next !== undefined && (!next || typeof next !== "object" || Array.isArray(next))) {
-          return { ok: false, reason: `${spec.name}.${path.join(".")} 的父级不是对象` };
+          return { ok: false, reason: renderTemplate(p.messages["config_write_parent_not_object"] ?? "{{field}}", { field: `${spec.name}.${path.join(".")}` }) };
         }
         cursor[segment] = next ?? {};
         cursor = cursor[segment] as Record<string, unknown>;

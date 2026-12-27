@@ -35,6 +35,19 @@ test("合成负例：≥2 汉字的字符串字面量与模板分段必拦并给
   assert.equal(hits[0]?.text, "请分析这张图");
 });
 
+test("SQL 放行只认多词句式：单首词 Select / Create / With / Explain 的英文提示词不再误放行", () => {
+  const slips = [
+    'const a = "Select the best option and explain your reasoning carefully before calling any tool next."; ',
+    'const b = "Create a short summary of the conversation so far before you answer the user question."; ',
+    'const c = "With the given context in mind, answer the question briefly and clearly without extra detail."; ',
+    'const d = "Explain why the previous step failed and what you will do next to fix it now."; ',
+    'const e = "Update your plan after each tool result and keep the final answer under three sentences."; ',
+    'const f = "Begin by listing every assumption you made before writing any code for the task."; ',
+  ];
+  assert.equal(scan(slips.join("\n")).length, slips.length);
+  assert.deepEqual(scan(['const s = "PRAGMA journal_mode = WAL";', 'const s2 = "SELECT name FROM sqlite_master";', 'const s3 = "BEGIN";'].join("\n")), []);
+});
+
 test("合成负例：长度 ≥60 且含 ≥8 个英文词的自然语言指令必拦", () => {
   const hits = scan(
     "const p = \"prompt must contain complete English Danbooru tags and describe the full scene clearly\";",

@@ -200,6 +200,23 @@
       }
     },
     {
+      "name": "look",
+      "description": "看一张当前会话沙盒里的图片：传消息里中括号给出的引用（如 inbound/ab12.png、gen/xxx.png、eh/…、browser/<runId>/step-NN.png），返回视觉模型对画面内容的客观描述。主鱼已经直读并附在本轮的图不用再看；不看图也能回答时不要调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "图片引用，原样传中括号里的内容；仅认当前会话沙盒内 inbound/、gen/、eh/、screenshots/、browser/ 下的文件"
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "image_search",
       "description": "DeepSeek 图片搜索：支持以文搜图（text_to_image）与以图搜图（image_to_image，可传本地 ref 或公网 imageUrl，可选 region 局部框选）。返回来源页与可直接传给 fetch_image 下载的图片直链。",
       "parameters": {

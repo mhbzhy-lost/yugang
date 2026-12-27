@@ -40,6 +40,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { loadToolManifests } from "./manifest.ts";
+import { SUBAGENT_INTERNAL_TOOL_PACKAGES, withSubagentMessages } from "./subagent-messages.ts";
 import type { ToolPackageDeps, ToolPackageFactory, ToolManifest } from "./types.ts";
 import { createBiliSearchTool } from "./bili_search/tool.ts";
 import { createBashTool } from "./bash/tool.ts";
@@ -127,14 +128,13 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  * 子代理继续经 src/subagents/sandbox-base.ts 的 createBaseSandboxTools 复用同一组五件套 factory（回执由各自 manifest 自带，
  * 不进中心 messages）。
  */
-export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
-  "draw", "qwen_draw", "draw_remote", "wan_gif", "tags",
-  "search", "x_search", "bili_search", "browser", "slang_lookup",
-  "eh_browse",
-  "meme", "meme_import", "meme_add",
-  "read", "write", "edit", "grep", "bash",
-  "remind", "screenshot_messages", "recall_messages",
-]);
+export {
+  internalToolMessages,
+  mergeSubagentMessages,
+  subagentMessagesFor,
+  withSubagentMessagesTable,
+} from "./subagent-messages.ts";
+export { SUBAGENT_INTERNAL_TOOL_PACKAGES, withSubagentMessages };
 
 /** 异步派单入口：唯一统一派单工具 dispatch。 */
 export const SUBAGENT_DISPATCH_TOOL_PACKAGES: ReadonlySet<string> = new Set([
@@ -183,8 +183,8 @@ export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurfac
   // 中心视图：active 工具包（不含子代理内部包）的专属文案就地并入 deps.prompts.messages，工具执行代码、
   // 宿主 section 与 scripts 都只认这一个 map。撞车（工具 ↔ 工具、工具 ↔ 中心）在 mergeToolMessages 里直接抛错，
   // 绝不静默覆盖。子代理内部包的 tool-messages 不并入这里（内部包文案不是主鱼模型可见面）。
-  const { subagent } = buildToolMessageViews(manifests, deps.prompts.messages);
-  const subagentDeps: ToolPackageDeps = { ...deps, prompts: { ...deps.prompts, messages: subagent } };
+  buildToolMessageViews(manifests, deps.prompts.messages);
+  const subagentDeps = withSubagentMessages(deps);
 
   // 完整性校验对全部包（含子代理内部包）照旧：双向一一对应 + tool.ts 存在性
   for (const name of Object.keys(FACTORIES)) {

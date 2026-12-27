@@ -35,5 +35,9 @@
   "tags_local_none": "未找到匹配的热门 Danbooru tag（通用词仅保留热度>=1000；可换近义英文词或直接用自然语言描述）",
   "tags_local_args_invalid": "参数格式不正确：需要对象，包含 keyword 或 keywords",
   "tags_local_no_keyword": "请提供 keyword 或 keywords",
-  "tags_parts_default": "人物 / 衣服"
+  "tags_parts_default": "人物 / 衣服",
+  "tags_category_general": "通用",
+  "tags_category_artist": "画师",
+  "tags_category_copyright": "作品",
+  "tags_category_character": "角色"
 }

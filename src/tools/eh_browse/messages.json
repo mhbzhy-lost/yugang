@@ -50,7 +50,7 @@
   "eh_browse_rating": "评分 {{rating}}",
   "eh_browse_reader_blocked": "打开阅读页受阻（HTTP {{status}}）：{{blocked}}",
   "eh_browse_reader_url": "阅读页：{{url}}",
-  "eh_browse_sample_pages": "前几页阅读链接：{{links=sample.map((p) }}",
+  "eh_browse_sample_pages": "前几页阅读链接：{{links}}",
   "eh_browse_scene_open_gallery": "打开画廊",
   "eh_browse_scene_open_gallery_slice": "打开画廊分页",
   "eh_browse_scene_open_reader": "打开阅读页",

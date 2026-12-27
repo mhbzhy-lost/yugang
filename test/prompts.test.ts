@@ -1386,6 +1386,8 @@ function referencedMessageKeys(source: string): string[] {
   keysOfCalls(source, "requireMessage(", keys);
   keysOfCalls(source, "renderPromptMessage(", keys);
   keysOfCalls(source, "inboundSeg(", keys);
+  // image-fetch 的 fetchImageError(code, "key", vars) 是 renderPromptMessage 的同义包装
+  keysOfCalls(source, "fetchImageError(", keys);
   // `t(` 是 Task 3 起各模块对 renderPromptMessage(messages, key, vars, promptRoot) 的本地别名（文案表随 messages / promptRoot 透传）
   keysOfCalls(source, "say(", keys);
   keysOfCalls(source, "t(", keys);

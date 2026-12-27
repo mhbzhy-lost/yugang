@@ -21,7 +21,7 @@ import {
   createWorkerImageSearchTool,
   createWorkerLookTool,
 } from "../src/worker/image-tools.ts";
-import { buildWorkerToolset } from "../src/worker/tools.ts";
+import { buildWorkerToolset, loadDomainToolSpecs } from "../src/worker/tools.ts";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { runWorkerTurn } from "../src/worker/runner.ts";
 
@@ -38,12 +38,12 @@ function expectSameAsSpec(tool: { name: string; description: string; parameters:
   assert.deepEqual(tool.parameters, spec.parameters, `${name} parameters 必须逐字来自 agents/worker/tools.json`);
 }
 
-test("agents/worker/tools.json：含 image_search / fetch_image，不含已有工具包的 look / meme_add 与悬空的 meme_update", () => {
+test("agents/worker/tools.json：含 Worker 专属 look / image_search / fetch_image，不含已有工具包的 meme_add 与悬空的 meme_update", () => {
   const names = workerSpecs.map((t) => t.name);
-  for (const required of ["read_guide", "browser_browse", "generate_image", "saucenao", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "magnet_download", "http_download", "image_search", "fetch_image"]) {
+  for (const required of ["look", "read_guide", "browser_browse", "generate_image", "saucenao", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "magnet_download", "http_download", "image_search", "fetch_image"]) {
     assert.ok(names.includes(required), `缺 ${required}`);
   }
-  for (const forbidden of ["look", "meme_add", "meme_update"]) {
+  for (const forbidden of ["mode", "meme_add", "meme_update", "eh_browse"]) {
     assert.ok(!names.includes(forbidden), `${forbidden} 不应在 agents/worker/tools.json 里重复声明`);
   }
   // read_guide 以代码现行文案为准
@@ -66,7 +66,12 @@ test("Worker 专属工具工厂：description / parameters 逐字来自 agents/w
   }
 });
 
-test("buildWorkerToolset：所有工具 description / parameters 逐字来自 agents/worker/tools.json 或 ToolManifest（不采信手写文案）", () => {
+test("Worker 专属 look Schema 与 execute 一致：仅 ref，不声明主鱼专属的 mode", () => {
+  const spec = specOf("look");
+  assert.deepEqual(Object.keys(spec.parameters.properties ?? {}), ["ref"]);
+});
+
+test("buildWorkerToolset：所有工具 description / parameters 逐字来自领域 tools.json / agents/worker/tools.json 或 ToolManifest（不采信手写文案）", () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-wtspec-"));
   const manifests = [...loadToolManifests(join(PROMPT_ROOT, "..", "src", "tools"), { memeTags: ["开心"] }).values()];
   const manifestOf = (name: string) => {
@@ -116,7 +121,6 @@ test("buildWorkerToolset：所有工具 description / parameters 逐字来自 ag
             models: {},
             visionModel: { provider: "p", modelId: "m" },
           } as never,
-          manifest: manifestOf("look"),
           conversationId: "conv",
           lookDisabled: () => false,
           describe: async () => ({ ok: true, text: "t" }),
@@ -132,7 +136,16 @@ test("buildWorkerToolset：所有工具 description / parameters 逐字来自 ag
       assert.ok(names.includes(expected), `工具面缺 ${expected}`);
     }
     assert.ok(names.includes("meme_add"), "主人策略应带 meme_add（桩，Schema 取 ToolManifest）");
+    const domainSpecs = loadDomainToolSpecs(AGENTS_ROOT);
+    for (const name of ["saucenao", "magnet_download", "http_download", "meme_search"]) {
+      const tool = toolset.tools.find((t) => t.name === name)!;
+      const domain = domainSpecs.get(name)!;
+      assert.equal(tool.description, domain.description, `${name} description 必须保留领域 tools.json 的完整说明`);
+      assert.deepEqual(tool.parameters, domain.parameters, `${name} parameters 必须保留领域 tools.json 的完整约束`);
+      assert.notDeepEqual(tool.parameters, handmade);
+    }
     for (const tool of toolset.tools) {
+      if (domainSpecs.has(tool.name)) continue;
       const spec = workerSpecs.find((t) => t.name === tool.name);
       if (spec) {
         expectSameAsSpec(tool, tool.name);
@@ -141,6 +154,23 @@ test("buildWorkerToolset：所有工具 description / parameters 逐字来自 ag
       assert.equal(tool.description, manifestOf(tool.name).description, `${tool.name} description 必须来自 ToolManifest`);
       assert.deepEqual(tool.parameters, manifestOf(tool.name).parameters, `${tool.name} parameters 必须来自 ToolManifest`);
     }
+  } finally {
+    rmSync(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("Worker 图片工具：注入的 messages 贯穿渲染，且不再被空表阻断默认表回落", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-wtspec-msg-"));
+  try {
+    const injected = createWorkerImageSearchTool({ apiKey: "k", mediaRoot, messages: { worker_image_search_empty: "自定义空结果" }, searchImage: async () => [] });
+    const res = await injected.execute({ query: "猫" }, { signal: new AbortController().signal, step: 1 });
+    assert.equal(res.text, "自定义空结果");
+    const emptyTable = createWorkerImageSearchTool({ apiKey: "k", mediaRoot, messages: {}, searchImage: async () => [] });
+    const fallback = await emptyTable.execute({ query: "猫" }, { signal: new AbortController().signal, step: 1 });
+    assert.ok(fallback.text && fallback.text !== "自定义空结果" && !/缺少文案 key/.test(fallback.text));
+    const fetchTool = createWorkerFetchImageTool({ mediaRoot, messages: {} });
+    const missingUrl = await fetchTool.execute({}, { signal: new AbortController().signal, step: 1 });
+    assert.ok(missingUrl.isError && !/缺少文案 key/.test(missingUrl.text));
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }

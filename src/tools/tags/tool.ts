@@ -31,7 +31,7 @@ import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
   BATCH_DANBOORU_LIMIT,
-  CATEGORY_LABELS,
+  categoryLabel,
   MAX_BATCH_ITEM_LENGTH,
   MAX_BATCH_ITEMS,
   MAX_KEYWORD_LENGTH,
@@ -78,7 +78,7 @@ class TagsCsvMissingError extends Error {
 }
 
 function renderDanbooru(messages: Record<string, string>, rows: readonly DanbooruRow[]): string {
-  return renderDanbooruRows(messages["tags_character_danbooru"] ?? "{{tag}}", rows);
+  return renderDanbooruRows(messages["tags_character_danbooru"] ?? "{{tag}}", rows, undefined, messages);
 }
 
 /** category 运行时校验：缺省 / 空串 = 不过滤；其余必须是四个合法值之一（大小写不敏感），meta 一律拒绝。 */
@@ -134,7 +134,7 @@ function renderMultiSkins(
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
     lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
       tag: displayTag(row),
-      category: CATEGORY_LABELS[row.category] ?? "?",
+      category: categoryLabel(row.category, deps.prompts.messages as Record<string, string>),
       count: row.count.toLocaleString(),
     }));
   }
@@ -171,7 +171,7 @@ function renderDetail(
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
     lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
       tag: displayTag(row),
-      category: CATEGORY_LABELS[row.category] ?? "?",
+      category: categoryLabel(row.category, deps.prompts.messages as Record<string, string>),
       count: row.count.toLocaleString(),
     }));
   }

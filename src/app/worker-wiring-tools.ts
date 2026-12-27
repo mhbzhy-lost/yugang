@@ -30,6 +30,7 @@ import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subag
 import type { ExecuteWorkerTurnInput, WorkerCapabilityPolicy } from "../worker/types.ts";
 import type { ScreenshotRequest, ScreenshotResult } from "../screenshot/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
+import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 export interface ProductionWorkerToolsetDeps {
   readonly mediaRoot: string;
@@ -178,7 +179,8 @@ export function createProductionWorkerToolset({
   const workerSpecs = loadWorkerToolSpecs(agentsRoot);
   const manifestByName = new Map<string, ToolManifest>(meta.manifests.map((m) => [m.name, m]));
 
-  const pkg = deps.toolPackage;
+  // 子代理视图：中心文案 + 内部包文案（search / eh_browse / look 等内核的回执 key 不得缺）
+  const pkg = deps.toolPackage ? withSubagentMessages(deps.toolPackage) : undefined;
   // 1. 沙盒五件套（policy.sandbox && SANDBOX_URL / sandboxClient）
   const sandboxClient =
     policy.sandbox
@@ -268,7 +270,7 @@ export function createProductionWorkerToolset({
         chatKey: input.chatKey,
         isMaster: input.isMaster,
         messages: meta.messages,
-        manifest: requireToolManifest(manifestByName, "look"),
+        specs: workerSpecs,
       }),
     );
   }

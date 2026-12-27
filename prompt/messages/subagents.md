@@ -92,6 +92,7 @@ draw_tag_entry_plain: - {{key}} | {{name}}
 draw_err_prompt_chinese: prompt contains Chinese characters; translate all descriptions into pure English Danbooru tags
 draw_err_prompt_no_english: prompt must contain complete English Danbooru tags (not empty or '...' placeholder); translate the full scene and characters into English
 draw_err_description_no_english: description must contain complete English sentences (not empty or '...' placeholder); write the scene description in English or omit it
+draw_err_description_chinese_en: characters[].description contains Chinese characters; translate into pure English Danbooru tags
 draw_chat_scene_private: 场合：私聊（按描述忠实表现，不做额外保守收紧）
 draw_chat_scene_group: 场合：群聊（保持安全自然）
 draw_chat_persona: 【当前出镜人格】{{persona}} → character: "{{key}}"
@@ -325,6 +326,7 @@ download_removed: 已移除任务 | GID: {{gid}}
 download_action_bad: 不支持的操作类型：{{action}}（仅支持 add / status / list / remove）
 download_direct_invalid: 直链地址非法：仅支持公网 http/https 直链，禁止内网地址与内嵌凭据
 download_filename_invalid: 保存文件名非法（须为不含路径分隔符与控制字符的单段文件名）
+download_task_metadata_pending: [元数据获取中] {{name}}
 download_task_size:  | 大小: {{size}}
 download_direct_dup: 已在队列中（未重复提交）| 名称: {{label}} | GID: {{gid}} | 状态: {{status}}{{dir}}
 download_direct_added: 已提交直链下载 | 名称: {{label}} | GID: {{gid}}{{size}}{{dir}}
@@ -506,3 +508,18 @@ draw_err_tag_only_rewrite: This model requires pure comma-separated Danbooru tag
 draw_look_metadata_empty: 这张 PNG 没有可读的正向 prompt
 draw_look_metadata_invalid: 这不是可解析的 PNG 文件
 draw_err_description_chinese: description contains Chinese characters; write the natural-language scene description in pure English
+# fetch_image（Worker 公网抓图，失败原因回给模型）
+fetch_image_err_url_blocked: 目标链接被安全守卫拦截：{{reason}}
+fetch_image_err_eh_blocked: EH 域名图片请走 eh_browse，禁止用 fetch_image 下载
+fetch_image_err_dns_failed: DNS 解析失败，已拒绝访问：{{host}}
+fetch_image_err_dns_empty: DNS 无可用地址：{{host}}
+fetch_image_err_dns_private: 目标域名解析到私网或保留地址，已阻断
+fetch_image_err_redirect_no_location: 重定向缺少 Location（HTTP {{status}}）
+fetch_image_err_too_many_redirects: 重定向次数超过上限（{{max}}）
+fetch_image_err_redirect_url_invalid: 重定向目标 URL 非法
+fetch_image_err_redirect_not_converged: 重定向未收敛
+fetch_image_err_http_error: 下载失败（HTTP {{status}}）
+fetch_image_err_not_image: 目标不是图片内容（{{type}}）
+fetch_image_err_too_large: 图片体积超过上限（>{{mib}} MiB）
+fetch_image_err_invalid_image_bytes: 下载内容未通过图片魔数校验（仅支持 PNG / JPEG / GIF / WebP）
+fetch_image_err_dest_invalid: 落盘路径越界

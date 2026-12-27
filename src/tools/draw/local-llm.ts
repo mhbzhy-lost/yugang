@@ -13,6 +13,7 @@ import type { DrawBackend, DrawBuiltGraph, DrawRatio, DrawRoleInput } from "./ba
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
 import { resolvePersonaDrawRole } from "./persona-role.ts";
 import { assembleDrawPrompt, resolveDrawRequest, tagOnlyDescriptionError, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+import { withSubagentMessagesTable } from "../subagent-messages.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
 
@@ -589,12 +590,12 @@ export async function lookLocalDrawImage(input: LocalDrawLookInput): Promise<str
   }
   const baseUrl = localDrawLlmUrl(input.llmUrl);
   const root = resolve(input.mediaRoot);
-  const messages = input.prompts.messages;
+  // 子代理视图：中心文案 + 内部包 + look 包文案（look_metadata_* / look_prompt_* 真源在 src/tools/look/messages.json），直接调用方只传 loadPrompts() 也不缺 key
+  const messages = withSubagentMessagesTable(input.prompts.messages);
   const { bytes, mime } = readLookImage(root, resolve(root, ref), ref, LOCAL_DRAW_LOOK_MAX_BYTES, messages, false);
   const isPng = mime === "image/png";
-  // look_metadata_* 登记在 src/tools/look/messages.json（视图可见时沿用）；未挂 look 时回落默认文案表 draw_look_metadata_*，绝不裸字面兜底
   const metadata = isPng
-    ? formatPngMetadata(bytes, ref, messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_local_look_metadata_empty"), messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_local_look_metadata_invalid"), { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") })
+    ? formatPngMetadata(bytes, ref, requireMessage(messages, "look_metadata_empty"), requireMessage(messages, "look_metadata_invalid"), { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") })
     : null;
 
   let visionText: string | null = null;

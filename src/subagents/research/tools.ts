@@ -49,6 +49,7 @@ import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import { renderPromptMessage, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import { isEhDomainUrl } from "../eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../types.ts";
+import { withSubagentMessages } from "../../tools/subagent-messages.ts";
 
 /** 调研子代理的全部内部工具名（与 `agents/research/tools.json` 一一对应）。 */
 export const RESEARCH_SUBAGENT_TOOL_NAMES = Object.freeze(["search", "x_search", "bili_search", "browser", "slang_lookup"] as const);
@@ -255,7 +256,8 @@ function renderBrowserObservation(result: BrowserSubagentResult, closeWarning: s
  * 只给 browser 抓包落盘用（写进 `researchSandboxScopeOf(jobId)` 这同一个任务沙盒，五件套由运行器基座挂载）。
  */
 export function createResearchSubagentTools(input: ResearchSubagentToolsInput): { tools: SubagentTool[]; tracker: ResearchTracker } {
-  const deps = input.deps;
+  // 防御纵深：直接调用方传入中心视图 deps 时补齐内部包文案（search / bili_search / slang_lookup / browser 回执）
+  const deps = withSubagentMessages(input.deps);
   const specOf = new Map<string, AgentToolSpec>();
   for (const spec of input.specs) specOf.set(spec.name, spec);
   const messages = deps.prompts.messages;

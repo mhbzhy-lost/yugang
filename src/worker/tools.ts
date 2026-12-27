@@ -1,6 +1,7 @@
 /**
  * 全能一次性 Worker 静态工具集装配：
- * - 工具 description / parameters 双源清零：Worker 专属工具取 agents/worker/tools.json，已有工具包者取 ToolManifest
+ * - 工具 description / parameters 多源清零：领域工具取 agents/{eh,download,meme-ingest}/tools.json，已有工具包者取 ToolManifest，
+ *   Worker 专属工具取 agents/worker/tools.json
  *   （一句话摘要 + schema.json，不拼厚 guide）；代码里不手写 Schema；
  * - 领域工具（eh_browse / magnet_download / http_download / meme_* 写操作）加 read_guide 轻门禁；
  * - meme_add 强制校验 ref 属于冻结的 policy.allowedMediaRefs（非主人）；
@@ -10,9 +11,10 @@
  */
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import { AGENTS_ROOT } from "../paths.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { AgentToolSpec } from "../prompt/index.ts";
-import { renderPromptMessage } from "../prompt/index.ts";
+import { loadAgentBundle, renderPromptMessage } from "../prompt/index.ts";
 import { createReadGuideTool } from "./guides.ts";
 import { loadWorkerToolSpecs, workerToolSpec } from "./specs.ts";
 import type { WorkerCapabilityPolicy } from "./types.ts";
@@ -22,6 +24,16 @@ const MEME_MASTER_ONLY_TOOLS = new Set(["meme_remove", "meme_inbox_scan"]);
 const MEME_WRITE_GATED_TOOLS = new Set(["meme_add", "meme_update", "meme_remove", "meme_inbox_scan"]);
 const DOWNLOAD_GATED_TOOLS = new Set(["magnet_download", "http_download"]);
 const EH_GATED_TOOLS = new Set(["eh_browse"]);
+/** 有独立领域 tools.json 的子代理包：其工具 Schema 在 Worker 内保持完整，不被 agents/worker/tools.json 的桩覆盖。 */
+const DOMAIN_TOOL_AGENT_BUNDLES = ["eh", "download", "meme-ingest"] as const;
+
+export function loadDomainToolSpecs(agentsRoot: string | undefined): ReadonlyMap<string, AgentToolSpec> {
+  const map = new Map<string, AgentToolSpec>();
+  for (const name of DOMAIN_TOOL_AGENT_BUNDLES) {
+    for (const spec of loadAgentBundle(agentsRoot ?? AGENTS_ROOT, name).tools) map.set(spec.name, spec);
+  }
+  return map;
+}
 
 export interface WorkerToolset {
   readonly tools: SubagentTool[];
@@ -48,6 +60,8 @@ export interface BuildWorkerToolsetInput {
   readonly manifests?: readonly ToolManifest[];
   /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 agentsRoot ?? AGENTS_ROOT。 */
   readonly specs?: readonly AgentToolSpec[];
+  /** 领域子代理工具 Schema（agents/{eh,download,meme-ingest}/tools.json，按 name 索引）；缺省读 agentsRoot ?? AGENTS_ROOT。 */
+  readonly domainToolSpecs?: ReadonlyMap<string, AgentToolSpec>;
   readonly mediaRoot: string;
   readonly memeTags: readonly string[];
   readonly messages: Record<string, string>;
@@ -88,6 +102,8 @@ function wrapTool(
   opts: {
     manifestByName: Map<string, ToolManifest>;
     workerSpecs: readonly AgentToolSpec[];
+    domainSpecs: ReadonlyMap<string, AgentToolSpec>;
+    messages: Readonly<Record<string, string>>;
     policy: WorkerCapabilityPolicy;
     loadedGuides: Set<string>;
     verifiedUrls: Set<string>;
@@ -95,14 +111,18 @@ function wrapTool(
     filePaths: Set<string>;
   },
 ): SubagentTool {
-  // 双源清零：Worker 专属工具取 agents/worker/tools.json，其余有工具包者取 ToolManifest；都没有才沿用工具自带（外部子代理 bundle）。
+  // Schema 来源优先级（前者胜出）：领域子代理 tools.json（eh / download / meme-ingest 的完整参数说明与约束）
+  // → ToolManifest（有独立工具包者）→ agents/worker/tools.json（Worker 专属工具与桩工具）→ 工具自带（外部子代理 bundle）。
   const workerSpec = opts.workerSpecs.find((t) => t.name === tool.name);
+  const domainSpec = opts.domainSpecs.get(tool.name);
   const manifest = opts.manifestByName.get(tool.name);
-  const schema = workerSpec
-    ? { description: workerSpec.description, parameters: workerSpec.parameters }
+  const schema = domainSpec
+    ? { description: domainSpec.description, parameters: domainSpec.parameters }
     : manifest
       ? { description: manifest.description, parameters: manifest.parameters }
-      : { description: tool.description, parameters: tool.parameters };
+      : workerSpec
+        ? { description: workerSpec.description, parameters: workerSpec.parameters }
+        : { description: tool.description, parameters: tool.parameters };
   const requiredGuide = EH_GATED_TOOLS.has(tool.name)
     ? "eh"
     : DOWNLOAD_GATED_TOOLS.has(tool.name)
@@ -119,14 +139,14 @@ function wrapTool(
       if (requiredGuide && !opts.loadedGuides.has(requiredGuide)) {
         return {
           isError: true,
-          text: renderPromptMessage(undefined, "worker_read_guide_first", { guide: requiredGuide, tool: tool.name }),
+          text: renderPromptMessage(opts.messages, "worker_read_guide_first", { guide: requiredGuide, tool: tool.name }),
         };
       }
 
       if (tool.name === "meme_add" && !opts.policy.memeMasterManage) {
         const ref = typeof args.ref === "string" ? args.ref.trim() : "";
         if (!ref || !opts.policy.allowedMediaRefs.has(ref)) {
-          return { isError: true, text: renderPromptMessage(undefined, "worker_meme_ref_not_allowed", { ref }) };
+          return { isError: true, text: renderPromptMessage(opts.messages, "worker_meme_ref_not_allowed", { ref }) };
         }
       }
 
@@ -205,6 +225,7 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
     (input.manifests ?? []).map((m) => [m.name, m]),
   );
   const workerSpecs = input.specs ?? loadWorkerToolSpecs(input.agentsRoot);
+  const domainSpecs = input.domainToolSpecs ?? loadDomainToolSpecs(input.agentsRoot);
 
   const tools: SubagentTool[] = [];
   const seen = new Set<string>();
@@ -214,7 +235,7 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
     tools.push(
       tool.name === "read_guide"
         ? tool
-        : wrapTool(tool, { manifestByName, workerSpecs, policy: input.policy, loadedGuides, verifiedUrls, mediaPaths, filePaths }),
+        : wrapTool(tool, { manifestByName, workerSpecs, domainSpecs, messages: input.messages, policy: input.policy, loadedGuides, verifiedUrls, mediaPaths, filePaths }),
     );
   };
 

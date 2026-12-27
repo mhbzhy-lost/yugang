@@ -67,6 +67,7 @@ import {
   type EhSubagentResult,
 } from "../subagents/eh/index.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
+import { withSubagentMessagesTable } from "../tools/subagent-messages.ts";
 
 const COMMAND_RE = /^\/eh(?=$|[\s\u3000])/i;
 const DEFAULT_URL_TASK = requireMessage(undefined, "eh_default_url_task");
@@ -451,7 +452,7 @@ export async function runEhCommand(input: EhCommandInput, deps: EhCommandDeps): 
       ...(ownImages.length > 0 ? { images: ownImages } : {}),
       signal: signal ?? new AbortController().signal,
       deps: {
-        prompts: fish.prompts,
+        prompts: { ...fish.prompts, messages: withSubagentMessagesTable(fish.prompts.messages) },
         mediaRoot: deps.mediaRoot,
         ...(deps.sandboxRoot !== undefined ? { sandboxRoot: deps.sandboxRoot } : {}),
         ...(deps.browserEnabled ? { browserEnabled: deps.browserEnabled } : {}),

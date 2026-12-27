@@ -72,8 +72,9 @@ const HAN_MIN = 2;
 const ENGLISH_MIN_LENGTH = 60;
 const ENGLISH_MIN_WORDS = 8;
 const PREVIEW_MAX = 80;
+/** 仅匹配真实多词 SQL / PRAGMA 句式；单首词（Select / Create / With / Explain …）不再误放行英文提示词。 */
 const SQL_RE =
-  /^\s*(?:select|insert|update|delete|create|drop|alter|pragma|with|begin|commit|rollback|vacuum|explain|attach|detach|from|where|group|order|join|left|inner|on|limit|values|set)\b/i;
+  /^\s*(?:select\b[\s\S]*?\bfrom\b|insert\s+(?:or\s+\w+\s+)?into\b|update\s+[\w."`]+\s+set\b|delete\s+from\b|create\s+(?:unique\s+)?(?:temp(?:orary)?\s+)?(?:table|index|view|trigger)\b|alter\s+table\b|drop\s+(?:table|index|view|trigger)\b|pragma\s+\S+\s*(?:=|\()|begin\s+(?:deferred|immediate|exclusive)\b|group\s+by\b|with\s+\w+\s+as\s*\(|explain\s+query\s+plan\b|(?:commit|rollback|vacuum|attach|detach)\s*;?\s*$)/i;
 const URL_RE = /^(?:https?|wss?|file|data):\/\//i;
 const UA_RE = /^Mozilla\/5\.0\b/;
 const PATH_RE = /^(?:\.{1,2}\/|\/|node:)/;
@@ -121,7 +122,6 @@ export const EXEMPT_NON_MODEL_FILES: readonly ExemptNonModelFile[] = [
   { glob: "src/slang/report.ts", reason: "梗百科观测报表，只进 CLI 与日志" },
   { glob: "src/fish/prompt-inspect/**", reason: "prompt 路由矩阵审查 CLI，输出只给人" },
   { glob: "src/tools/characters.ts", reason: "角色卡启动期校验，报错只给运维" },
-  { glob: "src/tools/config/tool.ts", reason: "config 工具：仅主人私聊的模型配置摘要，直发人类不进模型" },
   { glob: "src/tools/draw/backends/**", reason: "ComfyUI 工作流模板契约与出图 tag 常量（进画图后端，不进 LLM）" },
   { glob: "src/commands/draw.ts", reason: "/draw 机械指令回执直发人类（RESET_TOKENS 为主人重置口令词表）" },
   { glob: "src/commands/download.ts", reason: "/download 机械指令回执直发人类" },
@@ -271,16 +271,28 @@ function isSyntacticallyExcluded(node: ts.StringLiteralLike, sf: ts.SourceFile):
     if (LOG_CALLEE_RE.test(callee)) return true;
   }
   // 异常消息：throw 与 `new *Error(...)` 的文案默认只进日志 / 运维（模型边界层除外，见 MODEL_BOUNDARY_PREFIXES）
-  if (!MODEL_BOUNDARY_PREFIXES.some((p) => sf.fileName.startsWith(p))) {
-    for (let p = node.parent; p; p = p.parent) {
-      if (ts.isThrowStatement(p)) return true;
-      if (ts.isNewExpression(p) && /Error$/.test(p.expression.getText())) return true;
+  const strictBoundary = STRICT_BOUNDARY_PREFIXES.some((p) => sf.fileName.startsWith(p));
+  const outerBoundary = MODEL_BOUNDARY_PREFIXES.some((p) => sf.fileName.startsWith(p));
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isThrowStatement(p) && !strictBoundary && !isModelFacingThrow(p)) return true;
+    if (ts.isNewExpression(p) && /Error$/.test(p.expression.getText())) {
+      // 外围域（external / media / browser）仅对会被 catch 后回给模型的错误类从严；其余错误文案只进日志
+      if (strictBoundary) return false;
+      if (outerBoundary) return !MODEL_FACING_ERROR_CLASSES.has(p.expression.getText());
+      return true;
     }
   }
   return false;
 }
 /** 模型边界层：这里的异常文案可能被 catch 后原样回给模型，不得享受异常消息豁免。 */
-const MODEL_BOUNDARY_PREFIXES = ["src/tools/", "src/worker/", "src/subagents/"];
+const STRICT_BOUNDARY_PREFIXES = ["src/tools/", "src/worker/", "src/subagents/"];
+export const MODEL_BOUNDARY_PREFIXES = [...STRICT_BOUNDARY_PREFIXES, "src/external/", "src/media/", "src/browser/"];
+/** 外围域里会被 catch 后把 message 原样回给模型 / 子代理的错误类：其文案按模型可见文本从严。 */
+const MODEL_FACING_ERROR_CLASSES = new Set(["ImageFetchError"]);
+function isModelFacingThrow(node: ts.ThrowStatement): boolean {
+  const expr = node.expression;
+  return ts.isNewExpression(expr) ? MODEL_FACING_ERROR_CLASSES.has(expr.expression.getText()) : false;
+}
 
 function classify(text: string): LiteralViolation["kind"] | undefined {
   if (countHan(text) >= HAN_MIN) return "han";

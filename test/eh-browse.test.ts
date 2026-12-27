@@ -226,6 +226,9 @@ test("eh_browse 工具：search（seen-links 防洗白）、gallery（下封面�
   assert.ok(coverMatch, `gallery 应返回封面路径 eh/...jpg，实得:\n${galText}`);
   assert.equal(existsSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, coverMatch[0])), true);
   assert.equal(readFileSync(join(chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:659976571")!, coverMatch[0])).equals(SAMPLE_JPG), true);
+  // F-98c1635a7aed：预览页链接模板占位符不得损坏
+  assert.match(galText, /P1=https:\/\/exhentai\.org\/s\/[0-9a-f]+\/4404649-1/i, `sample 非空时应渲染预览页链接，实得:\n${galText}`);
+  assert.doesNotMatch(galText, /\{\{|sample\.map/, "不得残留畸形占位符");
 
   // 3) page from gallery URL -> multi-hop gallery -> reader -> image
   fetchedUrls.length = 0;
