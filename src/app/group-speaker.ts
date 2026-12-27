@@ -25,13 +25,13 @@ import type { FallbackModelRef, ModelCircuitBreaker } from "../model/fallback.ts
 import { runWithModelFallback } from "../model/fallback.ts";
 import { getStreamTiming } from "../model/models.ts";
 import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
-import { DEFAULT_LIMITS, FREE_SPEAK_MAX_SEGMENTS, validateOutbound, type EgressLimits } from "../egress/policy.ts";
+import { DEFAULT_LIMITS, FREE_SPEAK_MAX_SEGMENTS, validateOutbound, type EgressLimits, type RejectionCode } from "../egress/policy.ts";
 import { extractLinks } from "../egress/seen-links.ts";
 import { recordSent } from "../egress/ledger.ts";
 import type { LedgerEntry } from "../egress/ledger.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import { brainContextMessages, buildContextTemplates, speakerProtocolOptions } from "./context-templates.ts";
-import { personaEngageOf, requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
+import { personaEngageOf, renderTemplate, requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
 
 export interface GroupSpeakerSystemInput {
   readonly prompts: PromptSet;
@@ -162,7 +162,16 @@ export interface RunGroupSpeakerInput {
   readonly now?: () => number;
   readonly nonce?: string;
   readonly maxChars?: number;
+  /** 尾部轻量篇幅拨片（零口癖例词，仅附在当轮 userPrompt 末尾，不进 systemPrompt / 历史）。 */
+  readonly pacingHint?: string;
   readonly signal?: AbortSignal;
+}
+
+export interface SpeakerBubbleRejection {
+  readonly index: number;
+  readonly code: RejectionCode | "unverified_link";
+  readonly reason: string;
+  readonly preview: string;
 }
 
 export interface RunGroupSpeakerResult {
@@ -171,6 +180,7 @@ export interface RunGroupSpeakerResult {
   readonly usage: readonly SubagentUsageEntry[];
   readonly model?: string;
   readonly silent: boolean;
+  readonly rejected?: readonly SpeakerBubbleRejection[];
   readonly error?: string;
 }
 
@@ -225,44 +235,124 @@ async function completeOnce(
   return result.value;
 }
 
+const RECOVERABLE_REJECTION_CODES: ReadonlySet<SpeakerBubbleRejection["code"]> = new Set([
+  "too_many_segments",
+  "markdown",
+  "duplicate",
+  "too_long",
+]);
+
+interface AcceptedBubble {
+  readonly bubble: string;
+  readonly quoteId: string | undefined;
+}
+
+function formatRejectionReason(
+  messages: Readonly<Record<string, string>> | undefined,
+  code: SpeakerBubbleRejection["code"],
+  vars: Record<string, string>,
+): string {
+  const key = code === "unverified_link" ? "say_link_not_allowed" : code;
+  const template = messages?.[key];
+  if (!template) return code;
+  try {
+    return renderTemplate(template, vars);
+  } catch {
+    return code;
+  }
+}
+
+function formatRejectionPreview(code: SpeakerBubbleRejection["code"], bubble: string): string {
+  if (code === "secret") return "[redacted]";
+  const collapsed = bubble.replace(/\s+/g, " ").trim();
+  const chars = [...collapsed];
+  return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : collapsed;
+}
+
+function warnRejections(
+  chatKey: string,
+  attemptLabel: string,
+  rejections: readonly SpeakerBubbleRejection[],
+): void {
+  for (const r of rejections) {
+    console.warn(`[鱼缸] ${chatKey} Speaker 气泡校验拒发 (attempt=${attemptLabel} index=${r.index} code=${r.code}) reason=${r.reason} preview=${r.preview}`);
+  }
+}
+
 /**
- * 阶段二：候选链之外，逐气泡过安全防线并入队记账。返回 `{ accepted, error }`：某条入队抛错即停止后续气泡并记 `error`，
- * 已成功入队的气泡原样保留——绝不触发候选切换重跑，也不把已发声拍误报为安静拍。
+ * 阶段 A：零副作用预检。逐条检查外链与 `validateOutbound`（同拍前面已通过的气泡并入 `recent` 供后面查重）。
  */
-async function flushBubbles(
+function validateAttemptBubbles(
   input: RunGroupSpeakerInput,
   attempt: AttemptOutcome,
-): Promise<{ accepted: string[]; error?: string }> {
-  if (attempt.action === "silent") return { accepted: [] };
+): { accepted: AcceptedBubble[]; rejections: SpeakerBubbleRejection[] } {
+  if (attempt.action === "silent") return { accepted: [], rejections: [] };
   const seen = new Set(input.seenLinks);
   const limits = input.limits ?? { ...DEFAULT_LIMITS, mediaRoot: "." };
   const now = input.now ?? Date.now;
   const recent: { text: string; at: number }[] = (input.recent ?? []).map((entry) => ({ text: entry.text, at: entry.at }));
   const secrets = input.secrets ?? [];
+  const accepted: AcceptedBubble[] = [];
+  const rejections: SpeakerBubbleRejection[] = [];
+
+  for (const [index, bubble] of attempt.bubbles.entries()) {
+    const links = extractLinks(bubble);
+    const badUrl = links.find((url) => !seen.has(url));
+    if (badUrl !== undefined) {
+      const code = "unverified_link" as const;
+      rejections.push({
+        index,
+        code,
+        reason: formatRejectionReason(input.prompts.messages, code, { url: badUrl }),
+        preview: formatRejectionPreview(code, bubble),
+      });
+      continue;
+    }
+    const ts = now();
+    const rejection = validateOutbound(
+      { messages: [bubble] },
+      {
+        limits,
+        now: ts,
+        recent: [...recent, ...accepted.map((item) => ({ text: item.bubble, at: ts }))],
+        secrets,
+        ...(input.mustReply ? {} : { maxSegments: FREE_SPEAK_MAX_SEGMENTS }),
+      },
+    );
+    if (rejection) {
+      rejections.push({
+        index,
+        code: rejection.code,
+        reason: formatRejectionReason(input.prompts.messages, rejection.code, rejection.vars ?? {}),
+        preview: formatRejectionPreview(rejection.code, bubble),
+      });
+      continue;
+    }
+    accepted.push({ bubble, quoteId: attempt.quoteIds[index] });
+  }
+  return { accepted, rejections };
+}
+
+/**
+ * 阶段 B：出站入队记账。某条入队抛错即停止后续气泡并记 `error`，已成功入队的气泡原样保留——
+ * 绝不触发候选切换重跑，也不把已发声拍误报为安静拍。
+ */
+async function enqueueAcceptedBubbles(
+  input: RunGroupSpeakerInput,
+  acceptedBubbles: readonly AcceptedBubble[],
+): Promise<{ accepted: string[]; error?: string }> {
+  const now = input.now ?? Date.now;
   const nonce = input.nonce ?? `${now()}`;
   const accepted: string[] = [];
   const usedQuoteTargets = new Set<string>();
-  for (const [index, bubble] of attempt.bubbles.entries()) {
-    const links = extractLinks(bubble);
-    const unverified = links.some((url) => !seen.has(url));
-    const rejection = unverified
-      ? { code: "unverified_link" as const }
-      : validateOutbound({ messages: [bubble] }, {
-          limits,
-          now: now(),
-          recent: [...recent, ...accepted.map((text) => ({ text, at: now() }))],
-          secrets,
-          ...(input.mustReply ? {} : { maxSegments: FREE_SPEAK_MAX_SEGMENTS }),
-        });
-    if (rejection) continue;
-    const target = attempt.quoteIds[index];
+  for (const [index, item] of acceptedBubbles.entries()) {
     const first = index === 0;
     const quote = input.mustReply && first
-      ? decideQuote(target ?? input.anchorMsgId, usedQuoteTargets)
-      : decideQuote(target, usedQuoteTargets);
+      ? decideQuote(item.quoteId ?? input.anchorMsgId, usedQuoteTargets)
+      : decideQuote(item.quoteId, usedQuoteTargets);
     const at = now();
     const payload: OutboundPayload = {
-      items: [bubble],
+      items: [item.bubble],
       quote: quote.quote,
       ...(quote.quoteId !== undefined ? { quoteId: quote.quoteId } : {}),
       ...(input.mustReply && first ? { quoteForce: true } : {}),
@@ -275,25 +365,29 @@ async function flushBubbles(
     } catch (err) {
       return { accepted, error: err instanceof Error ? err.message : String(err) };
     }
-    recordSent(input.conversationId, [bubble], at);
-    accepted.push(bubble);
-    input.onSayCall?.(bubble);
+    recordSent(input.conversationId, [item.bubble], at);
+    accepted.push(item.bubble);
+    input.onSayCall?.(item.bubble);
   }
   return { accepted };
 }
 
 /**
- * 跑一拍群聊 Speaker：组装纯文本 user prompt → 零工具补全 → 解析 → 安全校验 → 入队记账。
- * - 自由拍解析为 `silent`：直接返回 `{ spokenTexts: [], silent: true }`，不补跑、不写任何 `[潜水]`；
+ * 跑一拍群聊 Speaker：组装纯文本 user prompt → 零工具补全 → 解析 → 零副作用预检 → 告警/重写/入队记账。
+ * - 首轮命中可恢复规则拒发（`too_many_segments`/`markdown`/`duplicate`/`too_long`）：首轮 0 入队，带草稿与报错原地重写最多 1 次；
+ * - 自由拍解析为 `silent` 或仅被不可恢复安全规则拒发：直接返回并记录拒发告警，不补跑；
  * - `@` 必答拍首轮无声（`silent` 或全部气泡被安全拒发）：带 `speaker_must_reply_retry` 原地补跑最多 1 次。
  */
 export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunGroupSpeakerResult> {
   const templates = buildContextTemplates(input.prompts.messages);
-  const userPrompt = renderSpeakerUserPrompt(input.packet, templates, {
+  const basePrompt = renderSpeakerUserPrompt(input.packet, templates, {
     nonce: input.nonce ?? `${(input.now ?? Date.now)()}`,
     maxChars: input.maxChars ?? DEFAULT_SPEAKER_MAX_CHARS,
   });
+  const pacingHint = input.pacingHint?.trim();
+  const userPrompt = pacingHint ? `${basePrompt}\n\n${pacingHint}` : basePrompt;
   const usage: SubagentUsageEntry[] = [];
+  const allRejections: SpeakerBubbleRejection[] = [];
   let spokenTexts: string[] = [];
   let firstSpeakAt: number | undefined;
   let model: string | undefined;
@@ -303,17 +397,46 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     const first = await completeOnce(input, userPrompt);
     usage.push(...first.usage);
     model = first.model;
-    const flushed = await flushBubbles(input, first, 0);
-    spokenTexts = flushed.accepted;
-    error = flushed.error;
-    if (spokenTexts.length === 0 && error === undefined && input.mustReply && !input.signal?.aborted) {
+    const firstValidated = validateAttemptBubbles(input, first);
+    if (firstValidated.rejections.length > 0) {
+      warnRejections(input.chatKey, "0", firstValidated.rejections);
+      allRejections.push(...firstValidated.rejections);
+    }
+    const hasRecoverable = firstValidated.rejections.some((r) => RECOVERABLE_REJECTION_CODES.has(r.code));
+    if (hasRecoverable && !input.signal?.aborted) {
+      const ctxMessages = brainContextMessages(input.prompts.messages);
+      const retryPrompt = renderTemplate(ctxMessages.speakerRejectionRetry, {
+        draft: first.bubbles.join("\n\n"),
+        errors: firstValidated.rejections.map((r) => `- ${r.reason}`).join("\n"),
+      });
+      const second = await completeOnce(input, `${userPrompt}\n\n${retryPrompt}`);
+      usage.push(...second.usage);
+      model = second.model ?? model;
+      const secondValidated = validateAttemptBubbles(input, second);
+      if (secondValidated.rejections.length > 0) {
+        warnRejections(input.chatKey, "1", secondValidated.rejections);
+        allRejections.push(...secondValidated.rejections);
+      }
+      const flushed = await enqueueAcceptedBubbles(input, secondValidated.accepted);
+      spokenTexts = flushed.accepted;
+      error = flushed.error;
+    } else if (firstValidated.accepted.length > 0) {
+      const flushed = await enqueueAcceptedBubbles(input, firstValidated.accepted);
+      spokenTexts = flushed.accepted;
+      error = flushed.error;
+    } else if (input.mustReply && !input.signal?.aborted) {
       const retry = brainContextMessages(input.prompts.messages).speakerMustReplyRetry;
       const second = await completeOnce(input, `${userPrompt}\n\n${retry}`);
       usage.push(...second.usage);
       model = second.model ?? model;
-      const retried = await flushBubbles(input, second, 1);
-      spokenTexts = retried.accepted;
-      error = retried.error;
+      const secondValidated = validateAttemptBubbles(input, second);
+      if (secondValidated.rejections.length > 0) {
+        warnRejections(input.chatKey, "1", secondValidated.rejections);
+        allRejections.push(...secondValidated.rejections);
+      }
+      const flushed = await enqueueAcceptedBubbles(input, secondValidated.accepted);
+      spokenTexts = flushed.accepted;
+      error = flushed.error;
     }
     if (spokenTexts.length > 0) firstSpeakAt = (input.now ?? Date.now)();
   } catch (err) {
@@ -326,6 +449,7 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     usage,
     ...(model !== undefined ? { model } : {}),
     silent: spokenTexts.length === 0,
+    ...(allRejections.length > 0 ? { rejected: allRejections } : {}),
     ...(error !== undefined ? { error } : {}),
   };
 }

@@ -25,9 +25,11 @@ import type { Models } from "@earendil-works/pi-ai";
 import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { PromptSet } from "../prompt/index.ts";
+import { personaStyleProfileOf } from "../prompt/index.ts";
 import type { SpeakerCompleter } from "./group-speaker.ts";
 import { replayNow } from "./replay-hooks.ts";
-import { brainContextMessages } from "./context-templates.ts";
+import { brainContextMessages, speakerPacingHints } from "./context-templates.ts";
+import { createSpeakerLengthPacer } from "./speaker-length-pacing.ts";
 import { fishConfig, getFish, modelCircuit, models, speakerCandidatesForChat, usage } from "./state.ts";
 
 const BRIEF_IGNORE = "ignore" as const;
@@ -123,6 +125,7 @@ export interface GroupBrainBridgeDeps {
 export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBrainBridge {
   const trackers = new Map<string, SocialStateTracker>();
   const briefs = new Map<string, SituationBrief>();
+  const pacer = createSpeakerLengthPacer();
   let selfSeq = 0;
   const socialNow = deps.socialNow ?? deps.now ?? replayNow;
   const trackerOf = (chatKey: string): SocialStateTracker => {
@@ -146,7 +149,10 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
     recordSilentBeat,
     recordBotSpeak,
     snapshot: (chatKey) => trackerOf(chatKey).snapshot(),
-    reset: (chatKey) => trackers.delete(chatKey),
+    reset: (chatKey) => {
+      trackers.delete(chatKey);
+      pacer.reset(chatKey);
+    },
     clearBrief: (subId) => { briefs.delete(subId); },
     onSituationBrief: (subId, brief) => { briefs.set(subId, brief); },
     takeBrief: (subId) => {
@@ -170,11 +176,19 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
       const wallNow = wallClock();
       const ledger = ledgerOf(input.convId);
       const snapshot = trackerOf(chatKey).snapshot();
+      const profile = personaStyleProfileOf(prompts, input.personaName);
+      const nudgeKind = pacer.pick(chatKey, {
+        profile,
+        mustReply: input.mustAnswer,
+        hasSceneFacts: brief.scene.trim().length > 0,
+      });
+      const pacingHint = nudgeKind !== undefined ? speakerPacingHints(prompts.messages)[nudgeKind] : undefined;
       const result: RunGroupSpeakerResult = await runGroupSpeaker({
         prompts,
         chatKey,
         conversationId: input.convId,
         ...(input.personaName !== undefined ? { personaName: input.personaName } : {}),
+        ...(pacingHint !== undefined ? { pacingHint } : {}),
         packet: {
           beat: input.beat,
           brief,
@@ -207,6 +221,7 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
       }
       const eventAt = eventClock();
       recordBotSpeak(chatKey, result.spokenTexts, eventAt);
+      pacer.record(chatKey, result.spokenTexts, nudgeKind !== undefined);
       return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: eventAt };
     },
   };

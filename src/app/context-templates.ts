@@ -62,17 +62,32 @@ export function renderSocialLine(snapshot: SocialSnapshot, messages: MessageTabl
   }).trim();
 }
 
-/** 宿主侧（回退简报、自反馈、必答重试、身份行）使用的零散文案。 */
+/** 宿主侧（回退简报、自反馈、必答重试、拒发重写、身份行）使用的零散文案。 */
 export function brainContextMessages(messages: MessageTable | undefined): {
   brainFallbackScene: string;
   brainSelfFeedbackPrefix: string;
   speakerMustReplyRetry: string;
+  speakerRejectionRetry: string;
   brainIdentityLine: string;
 } {
   return {
     brainFallbackScene: requireMessage(messages, "brain_fallback_scene"),
     brainSelfFeedbackPrefix: requireMessage(messages, "brain_self_feedback_prefix"),
     speakerMustReplyRetry: requireMessage(messages, "speaker_must_reply_retry"),
+    speakerRejectionRetry: requireMessage(messages, "speaker_rejection_retry"),
     brainIdentityLine: requireMessage(messages, "brain_identity_line"),
+  };
+}
+
+/** Speaker 尾部轻量篇幅拨片（零口癖例词，纯档位提示）。 */
+export function speakerPacingHints(
+  messages: MessageTable | undefined,
+): Record<"shorten" | "single" | "tiny" | "short" | "multi", string> {
+  return {
+    shorten: requireMessage(messages, "speaker_pace_shorten"),
+    single: requireMessage(messages, "speaker_pace_single"),
+    tiny: requireMessage(messages, "speaker_pace_tiny"),
+    short: requireMessage(messages, "speaker_pace_short"),
+    multi: requireMessage(messages, "speaker_pace_multi"),
   };
 }

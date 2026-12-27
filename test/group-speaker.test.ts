@@ -65,6 +65,8 @@ function harness(options: {
     seenLinks: new Set(options.seenLinks ?? []),
     nonce: "n1",
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
+    ...(options.recent !== undefined ? { recent: options.recent } : {}),
+    ...(options.pacingHint !== undefined ? { pacingHint: options.pacingHint } : {}),
     enqueue: async (payload, enqueueOptions) => {
       enqueued.push({ payload, recordTranscript: enqueueOptions?.recordTranscript === true });
     },
@@ -348,4 +350,69 @@ test("voice-hint：特别关注 / 主人 0.1 概率语音提醒，文案只从 m
   lines.length = 0;
   appendVoiceHintLines({ lines, isGroup: false, hasVoiceCapability: true, hasWatchedSpeaker: true, random: () => 0, messages });
   assert.deepEqual(lines, []);
+});
+
+test("自由拍命中可恢复拒发（too_many_segments / markdown / duplicate）：首轮 0 入队、带草稿和报错重写 1 次并入队", async () => {
+  const segDraft = "第一段，第二段，第三段，第四段，第五段。";
+  const hSeg = harness({ replies: [segDraft, "精简后的这一句"] });
+  const rSeg = await runGroupSpeaker(hSeg.input);
+  assert.equal(hSeg.requests.length, 2);
+  assert.ok(hSeg.requests[1]!.userPrompt.includes(segDraft));
+  assert.ok(hSeg.requests[1]!.userPrompt.includes("段"));
+  assert.deepEqual([...rSeg.spokenTexts], ["精简后的这一句"]);
+  assert.equal(hSeg.enqueued.length, 1);
+  assert.ok(rSeg.rejected?.some((r) => r.code === "too_many_segments"));
+
+  const mdDraft = "**重点**来了";
+  const hMd = harness({ replies: [mdDraft, "重点来了"] });
+  const rMd = await runGroupSpeaker(hMd.input);
+  assert.equal(hMd.requests.length, 2);
+  assert.ok(hMd.requests[1]!.userPrompt.includes(mdDraft));
+  assert.deepEqual([...rMd.spokenTexts], ["重点来了"]);
+  assert.ok(rMd.rejected?.some((r) => r.code === "markdown"));
+
+  const hDup = harness({
+    replies: ["刚说过的话", "换个说法"],
+    recent: [{ text: "刚说过的话", at: Date.now() }],
+  });
+  const rDup = await runGroupSpeaker(hDup.input);
+  assert.equal(hDup.requests.length, 2);
+  assert.ok(hDup.requests[1]!.userPrompt.includes("刚说过的话"));
+  assert.deepEqual([...rDup.spokenTexts], ["换个说法"]);
+  assert.ok(rDup.rejected?.some((r) => r.code === "duplicate"));
+});
+
+test("重写后仍超段：最多重试 1 次不死循环，记入 result.rejected 且不静默", async () => {
+  const bad1 = "甲，乙，丙，丁，戊。";
+  const bad2 = "一，二，三，四，五。";
+  const h = harness({ replies: [bad1, bad2, "不该被调用"] });
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.enqueued.length, 0);
+  assert.equal(result.silent, true);
+  assert.equal(result.rejected?.length, 2);
+  assert.equal(result.rejected?.[0]?.code, "too_many_segments");
+  assert.equal(result.rejected?.[1]?.code, "too_many_segments");
+});
+
+test("命中 secret：result.rejected 中 preview 必为 [redacted]，绝不含明文密钥", async () => {
+  const rawKey = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+  const h = harness({ replies: [`我的密钥是 ${rawKey}`] });
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(h.enqueued.length, 0);
+  assert.equal(result.silent, true);
+  assert.equal(result.rejected?.length, 1);
+  assert.equal(result.rejected?.[0]?.code, "secret");
+  assert.equal(result.rejected?.[0]?.preview, "[redacted]");
+  assert.ok(!result.rejected![0]!.reason.includes(rawKey));
+  assert.ok(!result.rejected![0]!.preview.includes(rawKey));
+});
+
+test("传入 pacingHint：挂在 userPrompt 末尾且不进 systemPrompt", async () => {
+  const hint = "【篇幅提示】本拍简短收住，十来字以内一句带过即可。";
+  const h = harness({ replies: ["好呀"], pacingHint: hint });
+  await runGroupSpeaker(h.input);
+  assert.equal(h.requests.length, 1);
+  assert.ok(h.requests[0]!.userPrompt.endsWith(hint));
+  assert.ok(!h.requests[0]!.systemPrompt.includes(hint));
 });
