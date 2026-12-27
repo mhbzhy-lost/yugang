@@ -79,6 +79,7 @@ export interface GroupPagePolicy {
   readonly readCount: number;
   readonly maxReadMessages: number;
   readonly onReset?: () => void;
+  readonly takeMemoryTranscript?: () => { readonly transcript: MemoryTranscript; readonly commit: () => void };
 }
 
 export interface CompactorOptions {

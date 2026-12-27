@@ -481,3 +481,44 @@ test("8. appendPipelineGroupInbound 始终以 opts.at 覆盖 line.at", async () 
   assert.equal(first?.msgId, "q1");
   assert.equal(first?.at, 222_222);
 });
+
+test("9. snapshotEventsForMemory / markExtractedUpTo: 未 commit 不推进、commit 后不重复、排除 recalled/entered:false/job_done、保留 msg 与 self", () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1009";
+  assert.deepEqual(host.snapshotEventsForMemory(chatKey), { events: [], upToSeq: 0 });
+
+  const e1 = host.appendInbound(chatKey, { id: "m1", userId: "10001", nickname: "Alice", text: "第一条原话", at: 1_760_000_000_000 });
+  host.appendInbound(chatKey, { id: "m2", userId: "10002", nickname: "Bob", text: "被撤回的话", at: 1_760_000_001_000 });
+  host.appendInbound(chatKey, { id: "m3", userId: "10003", nickname: "Carol", text: "宵禁消息", at: 1_760_000_002_000, entered: false });
+  const e4 = host.appendSelf(chatKey, { id: "s1", text: "我方发言", at: 1_760_000_003_000 });
+  host.appendJobDone(chatKey, { jobId: "j1", summary: "任务完成", at: 1_760_000_004_000 });
+  const recallEv = host.appendRecall(chatKey, "m2", 1_760_000_005_000);
+  void recallEv;
+
+  const snap1 = host.snapshotEventsForMemory(chatKey);
+  assert.deepEqual(snap1.events.map((e) => e.id), [e1.id, e4.id]);
+  assert.equal(snap1.upToSeq, 6);
+
+  // 未调用 markExtractedUpTo 时再次快照仍返回相同区间（reset 失败不丢消息）
+  const snap1Again = host.snapshotEventsForMemory(chatKey);
+  assert.deepEqual(snap1Again.events.map((e) => e.id), [e1.id, e4.id]);
+  assert.equal(snap1Again.upToSeq, 6);
+
+  // resetPageReadCount 不影响 lastExtractedSeq 与未提交事件
+  host.resetPageReadCount(chatKey);
+  assert.deepEqual(host.snapshotEventsForMemory(chatKey).events.map((e) => e.id), [e1.id, e4.id]);
+
+  // 提交游标后不再重复返回
+  host.markExtractedUpTo(chatKey, snap1.upToSeq);
+  assert.deepEqual(host.snapshotEventsForMemory(chatKey), { events: [], upToSeq: 6 });
+
+  // 游标只增不减
+  host.markExtractedUpTo(chatKey, 2);
+  assert.deepEqual(host.snapshotEventsForMemory(chatKey), { events: [], upToSeq: 6 });
+
+  // 新消息到来后只返回 (6 .. latestSeq]
+  const e7 = host.appendInbound(chatKey, { id: "m7", userId: "10004", nickname: "Dave", text: "新消息", at: 1_760_000_006_000 });
+  const snap2 = host.snapshotEventsForMemory(chatKey);
+  assert.deepEqual(snap2.events.map((e) => e.id), [e7.id]);
+  assert.equal(snap2.upToSeq, 7);
+});

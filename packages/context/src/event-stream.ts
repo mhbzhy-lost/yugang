@@ -1,6 +1,6 @@
 import { clipText, neutralizeControlTags } from "./text.ts";
 
-export const DEFAULT_MAX_EVENTS = 400;
+export const DEFAULT_MAX_EVENTS = 1000;
 export const DEFAULT_TIMED_X = 10;
 export const DEFAULT_TIMED_Y = 20;
 export const DEFAULT_MENTION_Z = 10;

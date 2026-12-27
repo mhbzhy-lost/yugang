@@ -6,8 +6,19 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
-import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
-import { renderMemoryTranscriptFromView, type CompactorOptions, type CompactResult, type GroupPagePolicy } from "./compact.ts";
+import type { StreamEvent } from "@yugang/context";
+import { parseChatAddress } from "./channel/address.ts";
+import { loadDefaultMessages, renderPromptMessage, type MessageTable } from "./prompt/index.ts";
+import { extractMemories } from "./memory/extract.ts";
+import {
+  memoryTextOf,
+  normalizeMemoryLine,
+  renderMemoryTranscriptFromView,
+  type CompactorOptions,
+  type CompactResult,
+  type GroupPagePolicy,
+  type MemoryTranscript,
+} from "./compact.ts";
 
 /** 高水位极端防爆熔断：日常完全按 groupReadMessages 触发，绝不被私聊 maxTokens 抢先触发。 */
 export const GROUP_PAGE_HIGH_WATER_TOKENS = 200_000;
@@ -28,13 +39,71 @@ export interface DirectGroupResetParams {
   readonly reportExtractErr: (error: unknown) => void;
 }
 
+/** 时间戳 → 本地「MM-DD」：与 compact.ts 抽取转录行日期锚点保持一致。 */
+function dayStamp(ts: number | undefined): string {
+  if (ts === undefined || !Number.isFinite(ts) || ts <= 0) return "";
+  const at = new Date(ts);
+  return `${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+}
+
+/**
+ * 由宿主纯日志事件流（groupStreamHost）渲染长期记忆抽提转录：
+ * - 仅收纯群友原话（kind="msg" 且 !recalled && entered !== false）与我方发言（kind="self"）；
+ * - 绝不混入工具结果、宿主提示词、job_done 或已撤回内容；
+ * - inboundTexts 只含群友原话（不含我方发言）。
+ */
+export function renderMemoryTranscriptFromStreamEvents(
+  chatKey: string,
+  events: readonly StreamEvent[],
+  messages: MessageTable = loadDefaultMessages(),
+): MemoryTranscript {
+  const selfLine = (text: string): string => renderPromptMessage(messages, "compact_self_speaker_line", { text });
+  const platform = parseChatAddress(chatKey)?.platform;
+  const lines: string[] = [];
+  const subjects = new Map<string, string>();
+  const inboundTexts: string[] = [];
+
+  for (const ev of events) {
+    if (ev.kind === "msg") {
+      if (ev.recalled || ev.entered === false) continue;
+      const text = typeof ev.text === "string" ? memoryTextOf(ev.text) : "";
+      const rawNickname = typeof ev.from?.name === "string" ? normalizeMemoryLine(ev.from.name) : "";
+      const userId = typeof ev.from?.id === "string" ? ev.from.id.trim() : "";
+      const nickname = rawNickname || userId;
+      const subject =
+        platform === "wechat" && userId
+          ? `wechat:${userId}`
+          : /^\d{4,12}$/.test(userId)
+            ? `qq:${userId}`
+            : `name:${nickname.slice(0, 20)}`;
+      if (!subjects.has(subject)) subjects.set(subject, nickname);
+      if (text) {
+        const stamp = dayStamp(ev.at);
+        lines.push(`${stamp ? `[${stamp}] ` : ""}${nickname}(${subject}): ${text}`);
+        inboundTexts.push(text);
+      }
+    } else if (ev.kind === "self") {
+      const stamp = dayStamp(ev.at);
+      for (const raw of (ev.text ?? "").split(/\r?\n/)) {
+        const text = normalizeMemoryLine(raw);
+        if (text) lines.push(`${stamp ? `[${stamp}] ` : ""}${selfLine(text)}`);
+      }
+    }
+  }
+
+  return {
+    transcript: lines.join("\n"),
+    subjects: [...subjects.entries()].map(([subject, name]) => ({ subject, name })),
+    inboundTexts,
+  };
+}
+
 /** 非阻塞异步记忆抽提 + 落库：全链路 try/catch 交 reportExtractErr，绝不产生 unhandledRejection。 */
-function startDetachedMemoryExtract(params: DirectGroupResetParams, memoryKey: string): void {
-  const { options, conversation, view, reportExtractErr } = params;
+function startDetachedMemoryExtract(params: DirectGroupResetParams, memoryKey: string, mt: MemoryTranscript): void {
+  const { options, conversation, reportExtractErr } = params;
   const extractCfg = options.extract;
   const save = options.savePendingMemories;
   if (!extractCfg || !save) return;
-  const mt = renderMemoryTranscriptFromView(view);
   if (mt.transcript.trim().length === 0) return;
   void (async (): Promise<void> => {
     const known = options.knownMemory
@@ -73,16 +142,19 @@ export async function directGroupReset(params: DirectGroupResetParams): Promise<
   if (!triggered) return { compacted: false, reason: "below_threshold", ...measured };
 
   const memoryKey = options.memoryKeyOf?.(conversation.id);
-  let mt: ReturnType<typeof renderMemoryTranscriptFromView>;
+  let streamSnap: ReturnType<NonNullable<GroupPagePolicy["takeMemoryTranscript"]>> | undefined;
+  let mt: MemoryTranscript;
   try {
-    mt = renderMemoryTranscriptFromView(view);
+    streamSnap = groupPage.takeMemoryTranscript?.();
+    mt = streamSnap ? streamSnap.transcript : renderMemoryTranscriptFromView(view);
     await conversation.reset(undefined, ctx);
   } catch (error) {
     options.onError?.(error);
     return { compacted: false, reason: "failed", ...measured, entries: view.entries.length };
   }
+  streamSnap?.commit();
   groupPage.onReset?.();
   await notifyAfterReset(params.options, conversation.id);
-  if (memoryKey) startDetachedMemoryExtract(params, memoryKey);
+  if (memoryKey) startDetachedMemoryExtract(params, memoryKey, mt);
   return { compacted: true, directReset: true, ...measured, entries: view.entries.length, chars: mt.transcript.length };
 }

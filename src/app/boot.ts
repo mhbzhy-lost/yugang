@@ -29,6 +29,7 @@ import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
 import type { CodingHostDeps } from "../coding/host.ts";
 import { createCodingOutboundDeliver } from "./coding-outbound.ts";
+import { renderMemoryTranscriptFromStreamEvents } from "../compact-group.ts";
 import { groupStreamHost } from "./group-stream-host.ts";
 import { replayNow } from "./replay-hooks.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
@@ -525,6 +526,13 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
             readCount: groupStreamHost.readCountInPage(chatKey),
             maxReadMessages: fishConfig().config.compact.groupReadMessages,
             onReset: () => groupStreamHost.resetPageReadCount(chatKey),
+            takeMemoryTranscript: () => {
+              const snap = groupStreamHost.snapshotEventsForMemory(chatKey);
+              return {
+                transcript: renderMemoryTranscriptFromStreamEvents(chatKey, snap.events, getFish().prompts.messages),
+                commit: () => groupStreamHost.markExtractedUpTo(chatKey, snap.upToSeq),
+              };
+            },
           };
         },
         modelOf: (conversationId) => {

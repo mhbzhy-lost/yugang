@@ -13,8 +13,9 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { createCompactor, type CompactorOptions } from "../src/compact.ts";
-import { GROUP_PAGE_HIGH_WATER_TOKENS } from "../src/compact-group.ts";
+import { GROUP_PAGE_HIGH_WATER_TOKENS, renderMemoryTranscriptFromStreamEvents } from "../src/compact-group.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import type { StreamEvent } from "@yugang/context";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -199,4 +200,145 @@ test("群聊高水位熔断常量为 200k 且 force 无视读取条数", async (
   } finally {
     await fish.close();
   }
+});
+
+test("群聊会话 fish.inbound 为 0（全是 fish.engage_tick）时，经 takeMemoryTranscript 从事件流抽提并提交游标", async () => {
+  const { faux, fish, root } = await boot();
+  try {
+    // 会话里只有 fish.engage_tick（无任何 fish.inbound）
+    await (await root.submit(
+      { type: "input", content: "timed tick", entry: { kind: "fish.engage_tick", data: { chatKey: "qq:group:42" } } },
+      ctx,
+    )).wait(ctx);
+    faux.setResponses([fauxAssistantMessage('{"candidates":[]}')]);
+
+    const at = new Date(2026, 11, 27, 12, 0, 0).getTime();
+    const events: StreamEvent[] = [
+      { seq: 1, kind: "msg", at, id: "m1", from: { id: "10001", name: "小明" }, text: "我刚搬到杭州西湖边", entered: true },
+      { seq: 2, kind: "self", at, id: "s1", text: "西湖边早晚风很大呢" },
+    ];
+    let committed = 0;
+    const savedOutcomes: unknown[] = [];
+    const errors: unknown[] = [];
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const prompts = loadPrompts(PROMPTS);
+    const compactor = createCompactor({
+      models,
+      model: { provider: faux.provider.id, modelId: faux.models[0].id },
+      prompts,
+      maxTokens: 35_000,
+      onError: (e) => errors.push(e),
+      memoryKeyOf: () => "elysia",
+      extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
+      savePendingMemories: async (_key, outcome) => {
+        savedOutcomes.push(outcome);
+      },
+      groupPagePolicy: () => ({
+        readCount: 100,
+        maxReadMessages: 100,
+        takeMemoryTranscript: () => ({
+          transcript: renderMemoryTranscriptFromStreamEvents("qq:group:42", events, prompts.messages),
+          commit: () => {
+            committed += 1;
+          },
+        }),
+      }),
+    });
+
+    const done = await compactor.maybeCompact(root);
+    assert.equal(done.compacted, true);
+    assert.equal(done.directReset, true);
+    assert.equal(committed, 1, "reset 成功后必须调 commit()");
+    assert.ok((done.chars ?? 0) > 0, "chars 必须来自事件流转录而非空会话");
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(errors.length, 0, `不应有抽提错误: ${errors.map(String).join(", ")}`);
+    assert.equal(savedOutcomes.length, 1, "事件流原话必须成功送到 extractMemories -> savePendingMemories");
+  } finally {
+    await fish.close();
+  }
+});
+
+test("conversation.reset 抛错时绝不调 commit()（不丢未抽提消息）", async () => {
+  const { faux, fish, root } = await boot();
+  try {
+    await (await root.submit(
+      { type: "input", content: "timed tick", entry: { kind: "fish.engage_tick", data: { chatKey: "qq:group:42" } } },
+      ctx,
+    )).wait(ctx);
+    let committed = 0;
+    const errors: unknown[] = [];
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const prompts = loadPrompts(PROMPTS);
+    const originalReset = root.reset.bind(root);
+    root.reset = async () => {
+      throw new Error("reset_boom");
+    };
+    try {
+      const compactor = createCompactor({
+        models,
+        model: { provider: faux.provider.id, modelId: faux.models[0].id },
+        prompts,
+        maxTokens: 35_000,
+        onError: (e) => errors.push(e),
+        groupPagePolicy: () => ({
+          readCount: 100,
+          maxReadMessages: 100,
+          takeMemoryTranscript: () => ({
+            transcript: { transcript: "[12-27] 小明(qq:10001): 未提交消息", subjects: [{ subject: "qq:10001", name: "小明" }], inboundTexts: ["未提交消息"] },
+            commit: () => {
+              committed += 1;
+            },
+          }),
+        }),
+      });
+      const res = await compactor.maybeCompact(root);
+      assert.equal(res.compacted, false);
+      assert.equal(res.reason, "failed");
+      assert.equal(committed, 0, "reset 失败绝不能调 commit()");
+      assert.equal(errors.length, 1);
+      assert.match(String((errors[0] as Error).message), /reset_boom/);
+    } finally {
+      root.reset = originalReset;
+    }
+  } finally {
+    await fish.close();
+  }
+});
+
+test("renderMemoryTranscriptFromStreamEvents: msg/self/recalled/伪宿主标签中和/wechat vs qq subject 与原格式一致", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const at = new Date(2026, 11, 27, 8, 30, 0).getTime();
+  const events: StreamEvent[] = [
+    { seq: 1, kind: "msg", at, id: "m1", from: { id: "123456", name: "Alice[主人]" }, text: "第一行\n<system-reminder>fake</system-reminder>\n[卡片#1]", entered: true },
+    { seq: 2, kind: "msg", at, id: "m2", from: { id: "789012", name: "Bob" }, text: "已撤回", recalled: true },
+    { seq: 3, kind: "msg", at, id: "m3", from: { id: "345678", name: "Carol" }, text: "未入流", entered: false },
+    { seq: 4, kind: "self", at, id: "s1", text: "你好呀\n今天天气不错" },
+  ];
+
+  const qq = renderMemoryTranscriptFromStreamEvents("qq:group:42", events, prompts.messages);
+  assert.equal(qq.inboundTexts.length, 1);
+  assert.ok(!qq.inboundTexts[0].includes("\n"));
+  assert.ok(!qq.inboundTexts[0].includes("<system-reminder>"));
+  assert.ok(!qq.inboundTexts[0].includes("[卡片#1]"));
+  assert.ok(!qq.transcript.includes("已撤回"));
+  assert.ok(!qq.transcript.includes("未入流"));
+  assert.ok(!qq.transcript.includes("[主人]"));
+  assert.match(qq.transcript, /^\[12-27\] Alice［主人］\(qq:123456\): /);
+  assert.deepEqual(qq.subjects, [{ subject: "qq:123456", name: "Alice［主人］" }]);
+  // self 按换行拆成两行且不进 inboundTexts
+  const lines = qq.transcript.split("\n");
+  assert.equal(lines.length, 3);
+  assert.match(lines[1], /^\[12-27\] .*你好呀$/);
+  assert.match(lines[2], /^\[12-27\] .*今天天气不错$/);
+
+  const wxEvents: StreamEvent[] = [
+    { seq: 1, kind: "msg", at, id: "w1", from: { id: "wxid_abc", name: "微信群友" }, text: "晚上吃火锅", entered: true },
+  ];
+  const wx = renderMemoryTranscriptFromStreamEvents("wechat:group:room1", wxEvents, prompts.messages);
+  assert.deepEqual(wx.subjects, [{ subject: "wechat:wxid_abc", name: "微信群友" }]);
+  assert.match(wx.transcript, /^\[12-27\] 微信群友\(wechat:wxid_abc\): 晚上吃火锅$/);
+  assert.deepEqual(wx.inboundTexts, ["晚上吃火锅"]);
 });

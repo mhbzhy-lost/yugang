@@ -85,6 +85,10 @@ export interface GroupStreamHost {
   speakerPacketSliceOf(subId: string): SpeakerPacketSlice;
   digestOf(chatKey: string, fromSeq: number, toSeq: number): string;
   markReadUpTo(chatKey: string, seq: number): void;
+  /** 取出 `(lastExtractedSeq .. latestSeq]` 内可供长期记忆抽提的纯群友原话与我方发言快照；不推进游标，待 reset 成功后调 markExtractedUpTo。 */
+  snapshotEventsForMemory(chatKey: string): { readonly events: readonly StreamEvent[]; readonly upToSeq: number };
+  /** reset 成功后推进已抽提游标（单调递增，不回退）。 */
+  markExtractedUpTo(chatKey: string, seq: number): void;
   /** 本页经 read_stream / grep_stream 真实读进 Brain 上下文的事件条数（unavailable / budget_exceeded / out_of_range 不计）。 */
   readCountInPage(chatKey: string): number;
   /** 群聊起新页 / 切人格 / 会话重置时归零本页读取计数；绝不清空事件流与 lastReadSeq。 */
@@ -93,7 +97,7 @@ export interface GroupStreamHost {
   resetChat(chatKey: string): void;
 }
 
-interface ChatStreamState { readonly stream: GroupEventStream; lastReadSeq: number; readCountInPage: number }
+interface ChatStreamState { readonly stream: GroupEventStream; lastReadSeq: number; lastExtractedSeq: number; readCountInPage: number }
 interface RoundStreamSlot { readonly chatKey: string; readonly window: StreamWindow | undefined; readonly budget: RoundStreamBudget; readonly allowedMsgIds: Set<string> }
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
@@ -179,7 +183,7 @@ export function createGroupStreamHost(): GroupStreamHost {
   const rounds = new Map<string, RoundStreamSlot>();
   const chatOf = (chatKey: string): ChatStreamState => {
     let state = chats.get(chatKey);
-    if (!state) chats.set(chatKey, (state = { stream: createGroupEventStream(), lastReadSeq: 0, readCountInPage: 0 }));
+    if (!state) chats.set(chatKey, (state = { stream: createGroupEventStream(), lastReadSeq: 0, lastExtractedSeq: 0, readCountInPage: 0 }));
     return state;
   };
   const acquire = (subId: string): RoundStreamSlot | { readonly ok: false; readonly code: "unavailable" | "budget_exceeded" } => {
@@ -324,6 +328,20 @@ export function createGroupStreamHost(): GroupStreamHost {
     markReadUpTo: (chatKey, seq) => {
       const state = chatOf(chatKey);
       if (seq > state.lastReadSeq) state.lastReadSeq = seq;
+    },
+    snapshotEventsForMemory(chatKey) {
+      const state = chats.get(chatKey);
+      if (!state) return { events: [], upToSeq: 0 };
+      const { latestSeq } = state.stream.bounds();
+      if (latestSeq <= state.lastExtractedSeq) return { events: [], upToSeq: state.lastExtractedSeq };
+      const events = state.stream
+        .slice(state.lastExtractedSeq + 1, latestSeq)
+        .filter((ev) => (ev.kind === "msg" && !ev.recalled && ev.entered !== false) || ev.kind === "self");
+      return { events, upToSeq: latestSeq };
+    },
+    markExtractedUpTo(chatKey, seq) {
+      const state = chats.get(chatKey);
+      if (state && seq > state.lastExtractedSeq) state.lastExtractedSeq = seq;
     },
     readCountInPage: (chatKey) => chats.get(chatKey)?.readCountInPage ?? 0,
     resetPageReadCount: (chatKey) => {

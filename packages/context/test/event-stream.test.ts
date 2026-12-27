@@ -54,17 +54,17 @@ test("firstEnteredSeqAfter 过滤非 entered / self / job_done / recall", () => 
   assert.equal(stream.firstEnteredSeqAfter(1), real.seq);
 });
 
-test("DEFAULT_MAX_EVENTS = 400 环形淘汰同步清理 id->seq 索引", () => {
-  assert.equal(DEFAULT_MAX_EVENTS, 400);
+test("DEFAULT_MAX_EVENTS = 1000 环形淘汰同步清理 id->seq 索引", () => {
+  assert.equal(DEFAULT_MAX_EVENTS, 1000);
   const stream = createGroupEventStream();
-  for (let i = 1; i <= 405; i++) {
+  for (let i = 1; i <= 1005; i++) {
     stream.append({ kind: "msg", at: i, id: `m${i}`, text: `msg-${i}`, entered: true });
   }
-  assert.deepEqual(stream.bounds(), { oldestSeq: 6, latestSeq: 405, size: 400 });
+  assert.deepEqual(stream.bounds(), { oldestSeq: 6, latestSeq: 1005, size: 1000 });
   assert.equal(stream.findSeqByMsgId("m1"), undefined);
   assert.equal(stream.findSeqByMsgId("m5"), undefined);
   assert.equal(stream.findSeqByMsgId("m6"), 6);
-  assert.equal(stream.findSeqByMsgId("m405"), 405);
+  assert.equal(stream.findSeqByMsgId("m1005"), 1005);
 });
 
 test("read: 默认从 anchorSeq 起读、hasMoreBefore、钳制、自动 reply.seq/preview 省略与长文截断", () => {
