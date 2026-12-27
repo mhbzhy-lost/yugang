@@ -550,7 +550,7 @@ const checkCompactTokens = checkBySchema(num({ minimum: 1_000, maximum: 1_000_00
 
 export const DEFAULT_COMPACT_MAX_TOKENS = 35_000;
 /** 群聊一页经 read_stream / grep_stream 读满多少条就直接起新页（零 compact LLM 总结，记忆抽提异步解耦）。 */
-export const DEFAULT_COMPACT_GROUP_READ_MESSAGES = 200;
+export const DEFAULT_COMPACT_GROUP_READ_MESSAGES = 100;
 const checkCompactGroupRead = checkBySchema(num({ minimum: 10, maximum: 2_000 }), "compact.groupReadMessages 必须在 10–2000", {
   preprocess: coerceNumericInput,
   normalize: Math.floor,

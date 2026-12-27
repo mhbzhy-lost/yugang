@@ -1,7 +1,7 @@
 /**
  * 群聊按读取条数直接起新页（零 compact LLM 总结）：
  * 主鱼经 read_stream / grep_stream 累计读进上下文的事件条数（groupStreamHost.readCountInPage）达到
- * `compact.groupReadMessages`（缺省 200）时，不做剖面摘要，直接空 handoff reset 出洁净新页；
+ * `compact.groupReadMessages`（缺省 100，热生效）时，不做剖面摘要，直接空 handoff reset 出洁净新页；
  * 记忆抽提基于 reset 前的只读 view 快照，以非阻塞异步方式独立进行，绝不阻塞新页下一拍。
  */
 import type { Context } from "@earendil-works/chord/context";
