@@ -1121,35 +1121,43 @@ export function renderCountedEntriesFromView(
         const rawText = entryText(entry.model);
         const text = stripHostRecallTail(rawText);
         const projection = historyInputProjection(rawText);
-        const data = entry.kind === MEMORY_INBOUND_KIND ? (entry.data as Partial<MemoryInbound> | undefined) : undefined;
+        const data = entry.kind === MEMORY_INBOUND_KIND ? (entry.data as (Partial<MemoryInbound> & { streamDigest?: unknown }) | undefined) : undefined;
+        const digest = typeof data?.streamDigest === "string" ? data.streamDigest.trim() : "";
         const speaker =
           typeof data?.userId === "string" && data.userId.trim() && typeof data?.nickname === "string"
             ? { userId: data.userId.trim(), nickname: data.nickname.trim() }
             : undefined;
-        const lines = text ? [groupLine(text)] : [];
+        const rawDigestLines = digest ? digest.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+        const lines = rawDigestLines.length > 0 ? rawDigestLines.map((l) => groupLine(l)) : (text ? [groupLine(text)] : []);
+        const digestSpeakers = rawDigestLines.length > 0 ? extractSpeakersFromMessageLines(rawDigestLines) : [];
         counted.push({
           lines,
           chars: lines.join("\n").length,
           at: entryTimestamp(entry),
           tailMessages: projection.messages,
           tailAttachments: projection.attachments,
-          ...(speaker ? { speaker } : {}),
+          ...(speaker ? { speaker } : digestSpeakers.length > 0 ? { speakers: digestSpeakers } : {}),
         });
       } else if (entry.kind === MEMORY_ENGAGE_KIND) {
         spokeInCurrentTurn = false;
         pendingReactCallIds.clear();
-        // 自由拍（fish.engage_tick）：提取模型实际见过的群友消息行与附件送入摘要 transcript，
-        // 避免纯摘要换页时在自由活动群丢失非 @ 群友发言与活跃成员；空拍/纯自主浏览无消息行时 lines 仍为空。
+        // 自由拍（fish.engage_tick）：优先用 data.streamDigest 还原极短触发轮的群友发言与活跃成员；
+        // 旧格式条目继续从正文提取消息行；空拍/纯自主浏览无消息行时 lines 仍为空。
         const rawText = entryText(entry.model);
         const text = stripHostRecallTail(rawText);
         const projection = historyInputProjection(rawText);
-        const lines = projection.messages.length > 0
-          ? [...projection.messages.map((line) => groupLine(line)), ...projection.attachments]
-          : [];
-        const speakers = extractSpeakersFromMessageLines(projection.messages);
+        const digestRaw = (entry.data as { streamDigest?: unknown } | undefined)?.streamDigest;
+        const digest = typeof digestRaw === "string" ? digestRaw.trim() : "";
+        const digestLines = digest ? digest.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+        const lines = digestLines.length > 0
+          ? digestLines.map((line) => groupLine(line))
+          : projection.messages.length > 0
+            ? [...projection.messages.map((line) => groupLine(line)), ...projection.attachments]
+            : [];
+        const speakers = extractSpeakersFromMessageLines(digestLines.length > 0 ? digestLines : projection.messages);
         counted.push({
           lines,
-          chars: text.length,
+          chars: lines.join("\n").length || text.length,
           at: entryTimestamp(entry),
           tailMessages: projection.messages,
           tailAttachments: projection.attachments,
@@ -1203,7 +1211,8 @@ export function renderCountedEntriesFromView(
       } else if (entry.kind === "pi.tool-result") {
         const models = Array.isArray(entry.model) ? entry.model : [entry.model];
         for (const raw of models) {
-          const msg = raw as { toolCallId?: unknown; isError?: unknown } | undefined;
+          const msg = raw as { toolCallId?: unknown; toolName?: unknown; isError?: unknown } | undefined;
+          if (msg?.toolName === "read_stream" || msg?.toolName === "grep_stream") continue;
           const callId = typeof msg?.toolCallId === "string" ? msg.toolCallId : undefined;
           if (callId && pendingReactCallIds.delete(callId) && msg?.isError !== true) {
             spokeInCurrentTurn = true;

@@ -184,6 +184,13 @@
     "speaker_must_reply_retry": "这一拍有人 @ 你，必须开口回应；刚才的回复没有发出任何内容，请重新直接写出要说的话，不要输出 [沉默]。",
     "brain_identity_line": "当前群内机器人称呼：{{persona}}",
   },
+  // 群聊三触发极短输入（src/app/rounds.ts 消费）：零正文的极短唤醒句，配合 read_stream / grep_stream 按需拉取纯日志 JSONL。
+  "brain_triggers": {
+    "brain_trigger_timed": "定时拍：看看群里的新消息（可检索范围 seq={{minSeq}}..{{maxSeq}}，锚点 seq={{anchorSeq}}，未读 {{unreadCount}} 条）{{extra}}",
+    "brain_trigger_mention": "必答拍：有人@你了，看看什么事（@消息 id={{mentionMsgId}} seq={{anchorSeq}}，可检索范围 seq={{minSeq}}..{{maxSeq}}）{{extra}}",
+    "brain_trigger_free": "自由拍：群里已经安静了一阵（参考方向：{{topic}}），可选动作：{{actions}}{{extra}}",
+    "brain_free_actions": "1) 构思自然话题直接 submit_situation_brief(handoff) 交给发声层；2) 用 dispatch 查点近期热梗/资讯再决定；3) 没必要强聊则直接 submit_situation_brief(ignore)",
+  },
   // 进模型 · 语音出口提醒（自 2026-12-27 群聊单轨切换后只供 Speaker / 私聊宿主注入）
   "voice_hints": {
     "engage_policy_watched_voice": "本轮有 [特别关注] 群友发言且已配语音：若回应且 200 字内无链接/代码，优先用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。",

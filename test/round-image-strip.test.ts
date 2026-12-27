@@ -671,7 +671,10 @@ test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切
   const finallyBlock = submitBody.slice(finallyIdx, submitBody.indexOf("releaseTrackedInFlight();", finallyIdx) + 30);
   assert.doesNotMatch(finallyBlock, /stripAllActiveImages|stripRoundImages|stripImageEntries/, "finally 中不得再执行常规轮末剥图");
 
-  assert.ok(burstBody.indexOf("recent.get(") < burstBody.indexOf("await submitRound("), "flushBurst 读取 recent 必须在 await submitRound 之前");
+  const privateBurstBody = burstBody.includes("const engageSettings = engageSettingsOf(")
+    ? burstBody.slice(burstBody.indexOf("const engageSettings = engageSettingsOf("))
+    : burstBody;
+  assert.ok(privateBurstBody.indexOf("recent.get(") < privateBurstBody.indexOf("await submitRound("), "flushBurst 私聊分支读取 recent 必须在 await submitRound 之前");
   assert.ok(!shardBody.slice(shardBody.indexOf("await submitRound(")).includes("recent.get("), "submitShardRound 在 await submitRound 之后不得读 recent");
   assert.doesNotMatch(burstBody, /maxArrivalSeq: maxArrivalSeq\(/, "answer 轮不再传 maxArrivalSeq");
   assert.doesNotMatch(shardBody, /maxArrivalSeq: maxArrivalSeq\(/, "ambient 轮不再传 maxArrivalSeq");

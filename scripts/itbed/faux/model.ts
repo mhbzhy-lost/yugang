@@ -95,20 +95,27 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   if (userText.includes("看图")) {
     if (names.has("look")) return { tool: "look", args: { ref: "inbound/itbed.png" } };
   }
+  if (names.has("read_stream") && !called.has("read_stream") && (userText.includes("定时拍") || userText.includes("必答拍"))) {
+    return { tool: "read_stream", args: {} };
+  }
   const lastUserIdx = (() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i]?.role === "user") return i;
     }
     return -1;
   })();
-  if (messages.slice(lastUserIdx + 1).some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
+  const toolText = messages.slice(lastUserIdx + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content)).join(" ");
   if (names.has("submit_situation_brief")) {
-    const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
+    if (names.has("look") && (userText.includes("看图") || toolText.includes("看图"))) {
+      return { tool: "look", args: { ref: "inbound/itbed.png" } };
+    }
+    const summary = (toolText || userText).replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
     return {
       tool: "submit_situation_brief",
       args: { action: "handoff", reason: "itbed 测试交棒", scene: `群友发言：${summary}`, threads: [], references: [], focusMsgIds: [] },
     };
   }
+  if (messages.slice(lastUserIdx + 1).some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
   if (names.has("say_words")) {
     const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
     return { tool: "say_words", args: { replies: [{ messages: [`IT bed 已收到：${summary}`] }] } };

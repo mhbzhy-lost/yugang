@@ -18,7 +18,7 @@ import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { createRecentMessagesOf } from "../fish/tool-surface.ts";
-import { loadDefaultMessages } from "../prompt/index.ts";
+import { loadDefaultMessages, renderPromptMessage } from "../prompt/index.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
@@ -29,6 +29,8 @@ import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
 import type { CodingHostDeps } from "../coding/host.ts";
 import { createCodingOutboundDeliver } from "./coding-outbound.ts";
+import { groupStreamHost } from "./group-stream-host.ts";
+import { replayNow } from "./replay-hooks.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
@@ -217,9 +219,15 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
     const deliverDrawnOutbound: NonNullable<FishOptions["deliverOutbound"]> = async (conversationId, payloads) => {
       if (drawRemoteAbort.signal.aborted) return;
       const fish = getFish();
+      const targetChatKey = chatKeyFor(conversationId);
       for (const payload of payloads) {
         if (drawRemoteAbort.signal.aborted) return;
         await fish.enqueue(conversationId, payload, { recordTranscript: true });
+        if (targetChatKey && isGroupChatKey(targetChatKey)) {
+          const mediaTag = payload.media ? renderPromptMessage(fish.prompts.messages, "inbound_image_ref", { ref: payload.media }) : "";
+          const text = [...payload.items, ...(mediaTag ? [mediaTag] : [])].join(" ").trim();
+          if (text) groupStreamHost.appendSelf(targetChatKey, { text, at: replayNow() });
+        }
       }
       if (!drawRemoteAbort.signal.aborted) await drainLoop();
     };
@@ -440,6 +448,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
       onSayCall: (roundId, summary) => roundView.onSayCall(String(roundId), summary),
       onSituationBrief: (roundId, brief) => roundView.onSituationBrief?.(String(roundId), brief),
+      readGroupStream: (roundId, args) => groupStreamHost.readForRound(roundId, args),
+      grepGroupStream: (roundId, args) => groupStreamHost.grepForRound(roundId, args),
+      streamMsgIdsOf: (roundId) => groupStreamHost.allowedMsgIdsOf(roundId),
       onLongWork: (tool, submissionId) => {
         const round = submissionId === undefined || submissionId === null ? "" : String(submissionId);
         const conv = round === "" ? undefined : roundView.roundConvOf(round);

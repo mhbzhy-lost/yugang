@@ -16,6 +16,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import { buildFallbackBrief, type ContextMessage, type SituationBrief } from "@yugang/context";
 import { brainContextMessages } from "../src/app/context-templates.ts";
 import { createGroupBrainBridge, writeSpeakerReplyFeedback } from "../src/app/group-brain-bridge.ts";
+import { createGroupStreamHost } from "../src/app/group-stream-host.ts";
 import { runGroupSpeaker, type SpeakerCompletionRequest } from "../src/app/group-speaker.ts";
 import { SPEAKER_REPLY_ENTRY_KIND, renderCountedEntriesFromView } from "../src/compact.ts";
 import { openFish } from "../src/harness.ts";
@@ -376,4 +377,66 @@ test("群聊集成 4：离线回放历史事件时钟下，Speaker 出站 payloa
     rmSync(mediaRoot, { recursive: true, force: true });
     rmSync(workspaceRoot, { recursive: true, force: true });
   }
+});
+
+test("群聊集成 5：三触发自主流召回（定时拍/必答拍/自由拍 fail-closed/异步回注不推进未读/重试共享 3 次预算）", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:777005";
+  // 无未读时 planTimedWindow 返回 undefined（定时拍 skipped）
+  assert.equal(await host.planTimedWindow(chatKey), undefined);
+
+  host.appendInbound(chatKey, { id: "901", userId: "1", nickname: "甲", text: "今天天气不错", at: 1000 });
+  host.appendInbound(chatKey, { id: "902", userId: "2", nickname: "乙", text: "@Elysia 晚上打游戏吗", mentionsBot: true, at: 2000 });
+
+  // 定时拍规划 + 绑定共享预算（重试时 old/new subId 共用 3 次）
+  const timedPlan = await host.planTimedWindow(chatKey, { x: 10, y: 20 });
+  assert.ok(timedPlan);
+  assert.equal(timedPlan.unreadCount, 2);
+  const sharedBudget = host.createRoundBudget(3);
+  host.bindRoundWindow("sub-a", chatKey, timedPlan.window, sharedBudget);
+  host.bindRoundWindow("sub-b", chatKey, timedPlan.window, sharedBudget);
+
+  const r1 = host.readForRound("sub-a", {});
+  assert.equal(r1.ok, true);
+  if (r1.ok) assert.ok(r1.msgIds.includes("902"));
+  const r2 = host.grepForRound("sub-a", { query: "天气" });
+  assert.equal(r2.ok, true);
+  const r3 = host.readForRound("sub-b", { fromSeq: timedPlan.window.minSeq });
+  assert.equal(r3.ok, true);
+  const r4 = host.readForRound("sub-b", {});
+  assert.equal(r4.ok, false);
+  if (!r4.ok) assert.equal(r4.code, "budget_exceeded");
+
+  // speakerPacketSliceOf 提供 beat / recentMessages / quoteIds
+  const slice = host.speakerPacketSliceOf("sub-a");
+  assert.ok(slice.beat.includes("[m:902]"));
+  assert.ok(slice.quoteIds.includes("901"));
+  assert.ok(slice.quoteIds.includes("902"));
+
+  // 标记已读 + appendSelf 自反馈进流
+  host.markReadUpTo(chatKey, timedPlan.window.maxSeq);
+  assert.equal(await host.planTimedWindow(chatKey), undefined);
+  host.appendSelf(chatKey, { text: "走啊九点见", at: 3000 });
+
+  // 自由拍：window === undefined → 流工具 fail-closed
+  host.bindRoundWindow("sub-free", chatKey, undefined, host.createRoundBudget(3));
+  const rf = host.readForRound("sub-free", {});
+  assert.equal(rf.ok, false);
+  if (!rf.ok) assert.equal(rf.code, "unavailable");
+
+  // 异步回注：appendJobDone + planMentionWindow 可回看起源对话且不推进未读
+  host.appendInbound(chatKey, { id: "903", userId: "3", nickname: "丙", text: "新未读消息", at: 4000 });
+  host.appendJobDone(chatKey, { jobId: "job-1", summary: "调研完成", at: 4500 });
+  const jobPlan = await host.planMentionWindow(chatKey, "902", { z: 10 });
+  assert.ok(jobPlan);
+  host.bindRoundWindow("sub-job", chatKey, jobPlan.window, host.createRoundBudget(3));
+  const rj = host.readForRound("sub-job", {});
+  assert.equal(rj.ok, true);
+  if (rj.ok) assert.ok(rj.text.includes("902"));
+  // 未推进未读，新消息 903 仍为未读
+  const nextTimed = await host.planTimedWindow(chatKey);
+  assert.ok(nextTimed);
+  assert.equal(nextTimed.unreadCount, 1);
+
+  for (const id of ["sub-a", "sub-b", "sub-free", "sub-job"]) host.clearRound(id);
 });

@@ -8,6 +8,8 @@ import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLAN
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { groupBrainBridge, toContextMessage } from "./group-brain-bridge.ts";
+import { groupStreamHost } from "./group-stream-host.ts";
+import { isMasterUserOn, platformOfChatKey } from "../channel/address.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
@@ -223,6 +225,7 @@ const roundEngine = createRoundEngine({
 state.setRecallScrubHook((chatKey, messageId) => {
   roundEngine.scrubRecalledMessage(chatKey, messageId);
   inbound.scrubPrivateBacklog(chatKey, messageId);
+  if (isGroupChatKey(chatKey)) groupStreamHost.appendRecall(chatKey, String(messageId), replayNow());
 });
 export const { submitRound, flushBurst } = roundEngine;
 export const lastRoundOutcomeOf = roundEngine.lastRoundOutcomeOf;
@@ -355,7 +358,28 @@ const inbound = createInboundPipeline({
   recent: state.recent,
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
-  recordPeerMessage: (chatKey, line) => groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, line.at ?? replayNow(), {})),
+  recordPeerMessage: (chatKey, line, msg) => {
+    groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, line.at ?? replayNow(), {}));
+    const plat = platformOfChatKey(chatKey);
+    groupStreamHost.appendInbound(chatKey, {
+      ...(line.messageId !== undefined ? { id: line.messageId } : {}),
+      userId: line.userId,
+      nickname: line.nickname,
+      text: msg?.text ?? line.text,
+      at: line.at ?? replayNow(),
+      ...(line.senderRole ? { senderRole: line.senderRole } : {}),
+      ...(line.senderTitle ? { senderTitle: line.senderTitle } : {}),
+      ...(plat !== undefined && isMasterUserOn(state.masters, plat, line.userId) ? { master: true } : {}),
+      ...(state.watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) ? { watched: true } : {}),
+      ...(msg?.mentionsBot ? { mentionsBot: true } : {}),
+      ...(line.mentionTargets?.length ? { mentionTargets: line.mentionTargets } : {}),
+      ...(line.quoted ? { reply: { id: line.quoted.id, author: line.quoted.nickname, ...(line.quoted.fromSelf ? { isSelf: true } : {}), preview: line.quoted.text, ...(line.quoted.images?.length ? { images: line.quoted.images } : {}) } } : {}),
+      ...(msg?.images?.length ? { images: msg.images.map((img) => ({ ref: img.ref, ...(img.isGif ? { isGif: true } : {}) })) } : {}),
+      ...(msg?.videos?.length ? { videos: msg.videos.map((v) => ({ ref: v.ref, ...(v.name ? { name: v.name } : {}) })) } : {}),
+      ...(msg?.forward ? { forward: { ...(msg.forward.id ? { id: msg.forward.id } : {}), ...(msg.forward.total !== undefined ? { total: msg.forward.total } : {}) } } : {}),
+      ...(line.mediaOnly ? { mediaOnly: line.mediaOnly } : {}),
+    });
+  },
   scrubRecentMessage: state.scrubRecentMessage,
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,

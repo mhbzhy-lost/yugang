@@ -26,8 +26,9 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../egress/seen-links.ts";
 import { groupBrainBridge, toContextMessage, writeSpeakerReplyFeedback, type GroupHandoffOutcome } from "./group-brain-bridge.ts";
+import { groupStreamHost } from "./group-stream-host.ts";
 import { brainContextMessages } from "./context-templates.ts";
-import type { ContextMessage } from "@yugang/context";
+import type { ContextMessage, StreamWindow } from "@yugang/context";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
 import { renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
 import { wrapSystemReminder } from "@yugang/context";
@@ -191,6 +192,10 @@ export interface SubmitRoundInput {
   /** 群聊交棒用：当拍注入窗口原文（Speaker 的 beat）与客观消息列表（Speaker 的 recentMessages）。 */
   beatText?: string;
   beatMessages?: readonly ContextMessage[];
+  /** 群聊三触发事件流检索窗口（定时拍/必答拍/异步回注绑定，自由拍为 undefined）。 */
+  streamWindow?: StreamWindow;
+  /** 群聊三触发极短唤醒句：跳过 `<untrusted_group_chat>` 围栏包装。 */
+  skipChatFence?: boolean;
   /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs 沉默，决定是否重置主动周期时钟）。 */
   onOutcome?: (spoke: boolean) => void;
 }
@@ -632,16 +637,25 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 回注轮（subagent_result）帧里自带结论，媒体/链接/收图提示一律关闭；外链提示仅群聊轮输出
       const isSubagentResult = roundKind === "subagent_result";
       const isGroup = isGroupChatKey(chatKey);
-      const isFreeGroupBeat =
-        isGroup
-        && !isSubagentResult
-        && trigger.browseWindow === undefined
-        && !trigger.mentionsBot
-        && (roundKind === "ambient" || (roundKind === "answer" && input.mustAnswer === false));
+      let effectiveStreamWindow = input.streamWindow;
+      if (isGroup && isSubagentResult) {
+        groupStreamHost.appendJobDone(chatKey, {
+          jobId: String(trigger.messageId ?? "job"),
+          summary: input.content.replace(/\s+/g, " ").trim().slice(0, 200),
+          at: input.roundNow ?? replayNow(),
+        });
+        const originId = trigger.messageId ?? [...(input.quoteIds ?? [])][0];
+        if (originId !== undefined) {
+          const jobPlan = await groupStreamHost.planMentionWindow(chatKey, originId, { z: 10 });
+          if (jobPlan) effectiveStreamWindow = jobPlan.window;
+        }
+      }
+      const roundStreamBudget = groupStreamHost.createRoundBudget();
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
         isSubagentResult,
+        skipChatFence: input.skipChatFence === true,
         persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
         roundNow: input.roundNow,
         hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && !isSubagentResult,
@@ -666,6 +680,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         payloadContent: typeof activeSubmitContent,
         recordEntry: boolean,
       ): Promise<{ result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> }> => {
+        const streamDigest = isGroup && effectiveStreamWindow
+          ? groupStreamHost.digestOf(chatKey, effectiveStreamWindow.minSeq, effectiveStreamWindow.maxSeq)
+          : "";
+        const entryData = streamDigest
+          ? { ...(input.memory?.inbound ?? {}), streamDigest } as MemoryInbound
+          : input.memory?.inbound;
         const submission = mode === "continue"
           ? await conv.submit({ type: "continue" }, ctx)
           : await conv.submit(
@@ -673,13 +693,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 type: "input",
                 content: payloadContent,
                 entry: recordEntry
-                  ? (input.memory !== undefined ? { kind: entryKind, data: input.memory.inbound } : { kind: entryKind })
+                  ? (entryData !== undefined ? { kind: entryKind, data: entryData } : { kind: entryKind })
                   : undefined,
               },
               ctx,
             );
         const subId = String(submission.id);
         roundSubIds.push(subId);
+        groupStreamHost.bindRoundWindow(subId, chatKey, effectiveStreamWindow, roundStreamBudget);
         // 异步回注轮的显式 verifiedUrls：拿到 subId 立即登记，随本轮 finally 清账（其它轮不传即零开销）
         if (input.pendingSeenUrls !== undefined && input.pendingSeenUrls.length > 0) recordSeenLinks(subId, input.pendingSeenUrls);
         if (isGroupChatKey(chatKey)) {
@@ -712,15 +733,29 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           // ── 群聊交棒（S7）：仍在轮级 try 内、clearSeenLinks / 释放 inFlight 之前；简报由 submit_situation_brief 写入 ──
           if (isGroup && roundKind !== "worker" && result.status === "done") {
             const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
+            const brief = groupBrain.takeBrief(subId);
+            const slice = effectiveStreamWindow ? groupStreamHost.speakerPacketSliceOf(subId) : undefined;
+            const isFreeBrowse = trigger.browseWindow !== undefined && !effectiveStreamWindow;
+            const handoffBeat = isSubagentResult
+              ? (input.beatText ?? content)
+              : isFreeBrowse
+                ? (brief?.scene ?? "")
+                : (slice?.beat || input.beatText || brief?.scene || "");
+            const handoffMessages = isFreeBrowse
+              ? []
+              : (slice && slice.recentMessages.length > 0 ? slice.recentMessages : (input.beatMessages ?? []));
+            const handoffQuoteIds = isFreeBrowse
+              ? []
+              : [...new Set([...(input.quoteIds ?? []), ...(slice?.quoteIds ?? [])])];
             groupOutcome = await groupBrain.handoff({
               chatKey,
               convId: convKey,
               personaName: activePersona,
-              beat: input.beatText ?? content,
-              brief: groupBrain.takeBrief(subId),
+              beat: handoffBeat,
+              brief,
               mustAnswer: input.mustAnswer ?? trigger.mentionsBot,
-              recentMessages: input.beatMessages ?? [],
-              quoteIds: [...(input.quoteIds ?? [])],
+              recentMessages: handoffMessages,
+              quoteIds: handoffQuoteIds,
               ...(trigger.messageId !== undefined ? { anchorMsgId: String(trigger.messageId) } : {}),
               seenLinks: seenLinksOf(subId),
               enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
@@ -1046,6 +1081,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           roundActiveToken = undefined;
         }
         releaseTrackedInFlight();
+        for (const id of roundSubIds) groupStreamHost.clearRound(id);
       }
       if (settled === undefined || settled.status !== "done") {
         const finalStatus = settled?.status ?? "error";
@@ -1076,6 +1112,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (isGroup && roundKind !== "worker") {
         input.onOutcome?.(spoken);
         if (groupOutcome?.status === "spoke") {
+          groupStreamHost.appendSelf(chatKey, { text: groupOutcome.spokenTexts.join("\n"), at: input.roundNow ?? replayNow() });
           await writeSpeakerReplyFeedback(conv, ctx, groupOutcome.spokenTexts, brainContextMessages(fish.prompts.messages).brainSelfFeedbackPrefix);
         }
       }
@@ -1184,6 +1221,55 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       preRegistered = true;
     }
     try {
+      if (isGroupChatKey(anchor.chatKey)) {
+        const mentionMsgId = burst.messages.find((m) => m.mentionsBot)?.messageId ?? anchor.messageId;
+        const streamPlan = mustAnswer
+          ? await groupStreamHost.planMentionWindow(anchor.chatKey, mentionMsgId, { z: 10 })
+          : await groupStreamHost.planTimedWindow(anchor.chatKey, { x: 10, y: 20 });
+        if (!streamPlan) return;
+        const triggerText = mustAnswer
+          ? renderTemplate(fish.prompts.messages["brain_trigger_mention"] ?? "", {
+              mentionMsgId: mentionMsgId !== undefined ? String(mentionMsgId) : "",
+              anchorSeq: String(streamPlan.window.anchorSeq),
+              minSeq: String(streamPlan.window.minSeq),
+              maxSeq: String(streamPlan.window.maxSeq),
+              extra: "",
+            })
+          : renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
+              minSeq: String(streamPlan.window.minSeq),
+              maxSeq: String(streamPlan.window.maxSeq),
+              anchorSeq: String(streamPlan.window.anchorSeq),
+              unreadCount: String(streamPlan.unreadCount),
+              extra: "",
+            });
+        const roundNow = replayNow();
+        const memoryInbound: MemoryInbound = {
+          chatKey: anchor.chatKey,
+          userId: String(anchor.userId),
+          nickname: anchor.nickname,
+          text: rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text),
+        };
+        const payload = mergeBurstPayload(burst.messages);
+        const settledStatus = await submitRound({
+          chatKey: anchor.chatKey,
+          conv,
+          content: triggerText,
+          skipChatFence: true,
+          streamWindow: streamPlan.window,
+          trigger: { messageId: mentionMsgId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
+          mustAnswer: burst.mustAnswer,
+          reply: burst.quoteFromReply,
+          videoRefs: streamPlan.videoRefs,
+          ...(streamPlan.gifRefs.length > 0 ? { gifRefs: streamPlan.gifRefs } : {}),
+          ...(streamPlan.mediaRefs.length > 0 ? { mediaRefs: streamPlan.mediaRefs } : {}),
+          ...(payload !== undefined ? { bypass: payload } : {}),
+          memory: { inbound: memoryInbound, speakers: [{ subject: formatSubjectId(platformOfChatKey(anchor.chatKey) ?? "qq", anchor.userId), name: anchor.nickname }] },
+          roundNow,
+        });
+        if (settledStatus === "done") groupStreamHost.markReadUpTo(anchor.chatKey, streamPlan.window.maxSeq);
+        advanceSeenSeq(conv.id, maxArrivalSeq(burst.messages));
+        return;
+      }
       const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
       const recentBucket = (recent.get(anchor.chatKey) ?? []).slice();
       const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId))?.slice();
@@ -1345,12 +1431,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       console.log(`[鱼缸] ${chatKey} 主动轮放弃（忙）`);
       return;
     }
-    const content = renderBrowseOpportunity(fish.prompts.messages, gate.topic);
+    const content = isGroupChatKey(chatKey)
+      ? renderTemplate(fish.prompts.messages["brain_trigger_free"] ?? "", {
+          topic: gate.topic,
+          actions: fish.prompts.messages["brain_free_actions"] ?? "",
+          extra: "",
+        })
+      : renderBrowseOpportunity(fish.prompts.messages, gate.topic);
     console.log(`[鱼缸] ${chatKey} 主动轮提交（browse 门开）`);
     await submitRound({
       chatKey,
       conv,
       content,
+      skipChatFence: isGroupChatKey(chatKey),
+      streamWindow: undefined,
       trigger: { mentionsBot: false, kind: "injection", browseWindow: gate.windowId, browseTopic: gate.topic },
       reply: false,
       entryKind: MEMORY_ENGAGE_KIND,
@@ -1392,6 +1486,41 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (incoming.length === 0) return "skipped";
       const fresh = filterRecalledShardItems(incoming);
       if (fresh.length === 0) return "skipped";
+      if (isGroupChatKey(chatKey)) {
+        const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20 });
+        if (!streamPlan) return "skipped";
+        const triggerText = renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
+          minSeq: String(streamPlan.window.minSeq),
+          maxSeq: String(streamPlan.window.maxSeq),
+          anchorSeq: String(streamPlan.window.anchorSeq),
+          unreadCount: String(streamPlan.unreadCount),
+          extra: "",
+        });
+        const roundNow = replayNow();
+        const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
+        let spokeInShard = false;
+        const settledStatus = await submitRound({
+          chatKey,
+          conv,
+          content: triggerText,
+          skipChatFence: true,
+          streamWindow: streamPlan.window,
+          trigger: { mentionsBot: false, kind: "ambient" },
+          reply: false,
+          entryKind: MEMORY_ENGAGE_KIND,
+          videoRefs: streamPlan.videoRefs,
+          ...(streamPlan.gifRefs.length > 0 ? { gifRefs: streamPlan.gifRefs } : {}),
+          ...(streamPlan.mediaRefs.length > 0 ? { mediaRefs: streamPlan.mediaRefs } : {}),
+          ...(payload !== undefined ? { bypass: payload } : {}),
+          peerTexts: fresh.map((m) => m.text),
+          roundNow,
+          onOutcome: (spoke) => { spokeInShard = spoke; },
+        });
+        if (settledStatus === "done") groupStreamHost.markReadUpTo(chatKey, streamPlan.window.maxSeq);
+        advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
+        if (!spokeInShard) return "skipped";
+        return;
+      }
       const inline = inlineVisionOn(chatKey);
       const refs: string[] = [];
       const seenRefs = new Set<string>();

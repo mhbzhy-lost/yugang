@@ -665,18 +665,21 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   chatDrawEnabled?: boolean;
   /** 是否为子代理回注轮。 */
   isSubagentResult?: boolean;
+  /** 群聊三触发极短唤醒句：跳过 `<untrusted_group_chat>` 围栏与身份锚点。 */
+  skipChatFence?: boolean;
 }
 
 /** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
 export function finalizeRoundText(content: string, options: FinalizeRoundTextOptions): string {
   const timed = prependRoundTimeHint(content, options.messages, options.roundNow);
   const isSubagentResult = options.isSubagentResult === true;
+  const skipFence = isSubagentResult || options.skipChatFence === true;
 
   let body = timed;
   let nonce: string | undefined;
   let anchorLine: string | undefined;
 
-  if (!isSubagentResult) {
+  if (!skipFence) {
     const fenced = fenceUntrustedChat(timed, {
       tag: options.isGroup ? "untrusted_group_chat" : "untrusted_private_chat",
       messages: options.messages,
@@ -693,7 +696,7 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
   }
 
   const roundLines: string[] = [];
-  if (!isSubagentResult) {
+  if (!skipFence) {
     roundLines.push(...collectConditionalRoundHintLines(timed, {
       messages: options.messages,
       hasInlineImages: options.hasInlineImages,

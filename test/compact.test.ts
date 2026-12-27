@@ -1413,6 +1413,38 @@ test("renderCountedEntriesFromView：跳过 fish.speaker_reply 防与 fish.outbo
   assert.ok(joined.includes("晚饭吃啥"), "应保留 fish.engage_tick 群友消息");
 });
 
+test("renderCountedEntriesFromView：带 streamDigest 的极短触发条目还原群友原话并跳过 read_stream/grep_stream 原始 JSONL 回包", () => {
+  const view = {
+    entries: [
+      {
+        kind: "fish.engage_tick",
+        data: { streamDigest: "甲: 晚上吃火锅吗\n乙: 走啊八点见" },
+        model: [{ role: "user", content: "定时拍：看看群里的新消息（可检索范围 seq=1..2，锚点 seq=1，未读 2 条）", timestamp: 1000 }],
+      },
+      {
+        kind: "pi.tool-result",
+        model: [
+          { toolCallId: "tc-1", toolName: "read_stream", content: [{ type: "text", text: "{\"seq\":1,\"text\":\"raw jsonl\"}" }] },
+          { toolCallId: "tc-2", toolName: "grep_stream", content: [{ type: "text", text: "{\"seq\":2,\"text\":\"raw grep\"}" }] },
+        ],
+      },
+      {
+        kind: "fish.inbound",
+        data: { userId: "1", nickname: "甲", streamDigest: "甲: @Elysia 在吗" },
+        model: [{ role: "user", content: "必答拍：有人@你了，看看什么事", timestamp: 2000 }],
+      },
+    ],
+  };
+
+  const counted = renderCountedEntriesFromView(view as never, { nickname: "Elysia", userId: "9" });
+  const joined = counted.flatMap((entry) => entry.lines).join("\n");
+  assert.ok(joined.includes("晚上吃火锅吗"), "streamDigest 应还原 timed 拍群友原话");
+  assert.ok(joined.includes("走啊八点见"), "streamDigest 应保留多行原话");
+  assert.ok(joined.includes("@Elysia 在吗"), "streamDigest 应还原 mention 拍群友原话");
+  assert.ok(!joined.includes("raw jsonl"), "应跳过 read_stream 原始 JSONL 回包");
+  assert.ok(!joined.includes("raw grep"), "应跳过 grep_stream 原始 JSONL 回包");
+});
+
 test("stripHostRecallTail：围栏内 [引用原文]/[转发合集] 100% 保留（含半截 <system-reminder），仅剥离围栏标签与宿主 <system-reminder> 尾段", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const content = [
