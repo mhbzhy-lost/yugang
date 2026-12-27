@@ -38,6 +38,8 @@ describe("replay chatlog real-process E2E (faux model)", () => {
           "659976571",
           "--model",
           "faux",
+          "--warmup",
+          "1",
           "--beats",
           "2",
           "--out",
@@ -51,6 +53,7 @@ describe("replay chatlog real-process E2E (faux model)", () => {
       );
       assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
       const report = readFileSync(reportPath, "utf8");
+      assert.match(report, /滑窗模式：连续 3 条（预热 1 条已读 \+ 2 拍滑动推进，步长 90s）/);
       assert.match(report, /提取 2 拍，回放 2 拍/);
       assert.match(report, /03:05:00/);
       assert.match(report, /05:05:00/);

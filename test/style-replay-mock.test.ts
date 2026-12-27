@@ -211,12 +211,11 @@ test("回放口径：纯 mock say_voice 拍计入发言拍、失败/超时拍不
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("CLI: --tool-default / --mock-tools / --real-tools / aliases / --model / --usd-rate / --prices", () => {
+test("CLI: --tool-default / --mock-tools / --real-tools / --model / --usd-rate / --prices", () => {
   const base = ["--input", "chatlog", "--persona", "默认"];
   const dflt = parseReplayArgs(base);
   assert.equal(dflt.toolDefault, "mock");
   assert.deepEqual(dflt.realTools, [...REPLAY_DEFAULT_REAL_TOOLS]);
-  assert.equal(dflt.mockAllTools, true);
 
   const explicit = parseReplayArgs([
     ...base,
@@ -237,8 +236,9 @@ test("CLI: --tool-default / --mock-tools / --real-tools / aliases / --model / --
   assert.equal(explicit.usdRate, 7.3);
   assert.equal(explicit.prices, "/tmp/p.json");
 
-  assert.equal(parseReplayArgs([...base, "--no-mock-all-tools"]).toolDefault, "real");
-  assert.equal(parseReplayArgs([...base, "--mock-all-tools"]).toolDefault, "mock");
+  assert.throws(() => parseReplayArgs([...base, "--no-mock-all-tools"]), /不认识的参数：--no-mock-all-tools/);
+  assert.throws(() => parseReplayArgs([...base, "--mock-all-tools"]), /不认识的参数：--mock-all-tools/);
+  assert.throws(() => parseReplayArgs([...base, "--gap-seconds", "60"]), /不认识的参数：--gap-seconds/);
   assert.throws(() => parseReplayArgs([...base, "--usd-rate", "-1"]), /--usd-rate 必须是正数/);
   assert.throws(() => parseReplayArgs([...base, "--tool-default", "mock", "--mock-tools", "say_words", "--real-tools", "say_words"]), /冲突/);
   assert.equal(dflt.beatTimeoutMs, 180_000, "--beat-timeout-ms 缺省 180s");

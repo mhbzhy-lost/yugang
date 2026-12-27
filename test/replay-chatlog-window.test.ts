@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  REPLAY_DEFAULT_STEP_SECONDS,
+  REPLAY_DEFAULT_WARMUP,
+  REPLAY_DEFAULT_WINDOW,
   buildSlidingWindowPlan,
   formatBeatToolSummary,
   parseReplayArgs,
   renderReplayReport,
+  replayUsage,
+  runChatlogReplayCli,
   type ReplayBeatRun,
   type ReplayChatlogLine,
 } from "../scripts/itbed/chatlog-replay.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { evaluateStyleGroup } from "../scripts/style-eval.ts";
 
 function makeLine(index: number, at: number, overrides?: Partial<ReplayChatlogLine>): ReplayChatlogLine {
@@ -116,7 +124,21 @@ describe("buildSlidingWindowPlan", () => {
     assert.equal(sliced.beats[0]?.messages[0]?.messageId, "m-4");
   });
 
-  it("parses sliding window CLI flags and validates warmup < window", () => {
+  it("parses sliding window CLI defaults, rejects legacy flags, and validates warmup < window", () => {
+    const dflt = parseReplayArgs(["--input", "a.jsonl", "--persona", "鲸鱼娘"]);
+    assert.equal(dflt.window, REPLAY_DEFAULT_WINDOW);
+    assert.equal(dflt.window, 150);
+    assert.equal(dflt.warmup, REPLAY_DEFAULT_WARMUP);
+    assert.equal(dflt.warmup, 30);
+    assert.equal(dflt.stepSeconds, REPLAY_DEFAULT_STEP_SECONDS);
+    assert.equal(dflt.stepSeconds, 90);
+    assert.equal(dflt.warmupExplicit, undefined);
+
+    // --window accepts 1..1000 and clamps implicit warmup when window <= default warmup
+    const smallWindow = parseReplayArgs(["--input", "a.jsonl", "--persona", "鲸鱼娘", "--window", "10"]);
+    assert.equal(smallWindow.window, 10);
+    assert.equal(smallWindow.warmup, 0);
+
     const parsed = parseReplayArgs([
       "--input",
       "a.jsonl",
@@ -135,6 +157,7 @@ describe("buildSlidingWindowPlan", () => {
     ]);
     assert.equal(parsed.window, 150);
     assert.equal(parsed.warmup, 30);
+    assert.equal(parsed.warmupExplicit, true);
     assert.equal(parsed.stepSeconds, 90);
     assert.equal(parsed.offset, 12);
     assert.equal(parsed.beats, 5);
@@ -144,6 +167,46 @@ describe("buildSlidingWindowPlan", () => {
       () => parseReplayArgs(["--input", "a.jsonl", "--persona", "鲸鱼娘", "--window", "40", "--warmup", "40"]),
       /--warmup 必须小于 --window/,
     );
+    assert.throws(
+      () => parseReplayArgs(["--input", "a.jsonl", "--persona", "鲸鱼娘", "--gap-seconds", "120"]),
+      /不认识的参数：--gap-seconds/,
+    );
+    assert.throws(
+      () => parseReplayArgs(["--input", "a.jsonl", "--persona", "鲸鱼娘", "--mock-all-tools"]),
+      /不认识的参数：--mock-all-tools/,
+    );
+    assert.throws(
+      () => parseReplayArgs(["--input", "a.jsonl", "--persona", "鲸鱼娘", "--no-mock-all-tools"]),
+      /不认识的参数：--no-mock-all-tools/,
+    );
+
+    const usage = replayUsage();
+    assert.doesNotMatch(usage, /--gap-seconds|--mock-all-tools|--no-mock-all-tools/);
+    assert.match(usage, /--window/);
+  });
+
+  it("auto-clamps implicit warmup to 0 for tiny fixtures in dry-run CLI", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "yg-replay-tiny-"));
+    const inputPath = join(dir, "qq_group_659976571.jsonl");
+    const t0 = new Date(2026, 11, 25, 16, 0, 0).getTime();
+    writeFileSync(
+      inputPath,
+      [
+        makeLine(0, t0),
+        makeLine(1, t0 + 180_000),
+      ].map((l) => JSON.stringify(l)).join("\n") + "\n",
+    );
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...items: unknown[]) => { logs.push(items.join(" ")); };
+    try {
+      const code = await runChatlogReplayCli(["--input", inputPath, "--persona", "鲸鱼娘", "--dry-run"]);
+      assert.equal(code, 0);
+      assert.match(logs.join("\n"), /连续 2 条（预热 0 条已读 \+ 2 拍滑动推进/);
+    } finally {
+      console.log = origLog;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("formats beat tool summary and sliding window report header", () => {
