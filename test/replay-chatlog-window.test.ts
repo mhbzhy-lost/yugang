@@ -231,8 +231,8 @@ describe("buildSlidingWindowPlan", () => {
         beat,
         statusLabel: "完成",
         styleHint: undefined,
-        spoken: [],
-        spokeCount: 0,
+        spoken: ["回复一条", "补充一条"],
+        spokeCount: 2,
         reactedCount: 0,
         voicedCount: 0,
         hasExpressiveMedia: false,
@@ -252,6 +252,8 @@ describe("buildSlidingWindowPlan", () => {
       windowMeta: { totalWindowMessages: 150, warmupCount: 30, stepSeconds: 90, startIndex: 0 },
     });
     assert.match(report, /滑窗模式：连续 150 条（预热 30 条已读 \+ 1 拍滑动推进，步长 90s）/);
+    assert.match(report, /我方消息占比：全窗 2 \/ 152（1%，倍率 1\.01×）｜活跃拍 2 \/ 4（50%，倍率 2\.00×）/);
     assert.match(report, /新增 2 条，read_stream×1, grep_stream×1/);
+    assert.doesNotMatch(report, /自由拍开口率/);
   });
 });

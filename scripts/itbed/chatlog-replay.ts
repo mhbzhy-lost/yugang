@@ -721,13 +721,22 @@ export function renderReplayReport(input: {
   const { profile, runs } = input;
   const spokeRuns = runs.filter(isSpokeBeatRun).length;
   const silentRuns = runs.length - spokeRuns;
+  const outboundMsgs = runs.reduce((sum, r) => sum + (r.spoken.length > 0 ? r.spoken.length : r.spokeCount), 0);
+  const activePeerMsgs = runs.reduce((sum, r) => sum + r.beat.messages.length, 0);
+  const windowPeerMsgs = input.windowMeta?.totalWindowMessages ?? activePeerMsgs;
+  const shareLabel = (peer: number): string => {
+    const total = peer + outboundMsgs;
+    const ratio = peer > 0 ? ((outboundMsgs + peer) / peer).toFixed(2) : "1.00";
+    return `${outboundMsgs} / ${total}（${pct(outboundMsgs, total)}，倍率 ${ratio}×）`;
+  };
   out.push(`# 风格回放报告（真进程 · 线上对等）：${input.persona} @ ${input.chatKey}`);
   out.push("");
   if (input.windowMeta) {
     out.push(`- 滑窗模式：连续 ${input.windowMeta.totalWindowMessages} 条（预热 ${input.windowMeta.warmupCount} 条已读 + ${runs.length} 拍滑动推进，步长 ${input.windowMeta.stepSeconds}s）`);
   }
   out.push(`- 原话簿文件 ${input.files} 个，坏行 ${input.badLines} 行；提取 ${input.beats.length} 拍，回放 ${runs.length} 拍`);
-  out.push(`- 发言 ${spokeRuns} / ${runs.length}（${pct(spokeRuns, runs.length)}）｜沉默 ${silentRuns} / ${runs.length}（${pct(silentRuns, runs.length)}）`);
+  out.push(`- 我方消息占比：全窗 ${shareLabel(windowPeerMsgs)}｜活跃拍 ${shareLabel(activePeerMsgs)}`);
+  out.push(`- 逐拍发言：${spokeRuns} / ${runs.length} 拍（${pct(spokeRuns, runs.length)}）｜沉默 ${silentRuns} / ${runs.length} 拍（${pct(silentRuns, runs.length)}）`);
   if (profile) {
     const parts: string[] = [];
     if (profile.lengthP50 !== undefined) parts.push(`P50 ${profile.lengthP50} 字`);
@@ -1276,13 +1285,11 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           : [],
     );
     const toolCalls = readToolCallLog(ready.toolCalls);
-    // 分子分母同源：按成功拍去重计数，保证 0 <= mediaRate <= 1
+    // 分子分母同源：按成功拍去重计数，保证 0 <= mediaRate <= 1；滑窗回放以「我方消息占比/倍率」衡量吵不吵，不再透传失真的按拍开口率
     const expressiveMediaCount = runs.filter((r) => r.status === "done" && r.hasExpressiveMedia).length;
-    const totalBeats = runs.length;
     const spokeBeats = runs.filter(isSpokeBeatRun).length;
     const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, {
       roundSpokeCounts,
-      totalBeats,
       spokeBeats,
       expressiveMediaCount,
     });

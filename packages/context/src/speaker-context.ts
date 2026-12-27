@@ -112,18 +112,24 @@ export function parseSpeakerOutput(
   const prefixPattern = rawPrefix.endsWith(":") || rawPrefix.endsWith("\uFF1A")
     ? `${escapeRegExp(rawPrefix.slice(0, -1))}[:\uFF1A]\\s*`
     : escapeRegExp(rawPrefix);
-  const tagRe = new RegExp(`^\\s*(?:${prefixPattern}|\\[m[:\uFF1A]\\s*)([^\\]\\s]+)\\]\\s*`);
+  const leadingTagRe = new RegExp(`^\\s*(?:${prefixPattern}|\\[m[:\uFF1A]\\s*)([^\\]\\s]+)\\]\\s*`);
+  const trailingTagRe = new RegExp(`\\s*(?:${prefixPattern}|\\[m[:\uFF1A]\\s*)([^\\]\\s]+)\\]\\s*$`);
   const bubbles: string[] = [];
   const quoteIds: (string | undefined)[] = [];
   for (const raw of text.split(/\n+/)) {
-    const bubble = raw.trim();
-    if (bubble.length === 0) continue;
-    const m = bubble.match(tagRe);
-    let body = bubble;
+    let body = raw.trim();
+    if (body.length === 0) continue;
     let quoteId: string | undefined;
-    if (m) {
-      body = bubble.slice(m[0].length).trim();
-      if (allowedMsgIds.has(m[1]) && !quoteIds.includes(m[1])) quoteId = m[1];
+    const takeQuote = (id: string): void => {
+      if (quoteId === undefined && allowedMsgIds.has(id) && !quoteIds.includes(id)) quoteId = id;
+    };
+    for (let m = body.match(leadingTagRe); m; m = body.match(leadingTagRe)) {
+      takeQuote(m[1]);
+      body = body.slice(m[0].length).trim();
+    }
+    for (let m = body.match(trailingTagRe); m; m = body.match(trailingTagRe)) {
+      takeQuote(m[1]);
+      body = body.slice(0, body.length - m[0].length).trim();
     }
     if (body.length === 0) continue;
     bubbles.push(body);

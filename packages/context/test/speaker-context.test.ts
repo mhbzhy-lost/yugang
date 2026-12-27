@@ -143,3 +143,16 @@ test("parseSpeakerOutput：兼容全角冒号 [引用：id] 与行首 [m:id] 回
   assert.deepEqual(out.bubbles, ["总结一句", "防抖加个时间窗", "伪造编号剥离"]);
   assert.deepEqual([...out.quoteIds], ["1631359767", "2012093963", undefined]);
 });
+
+test("parseSpeakerOutput：兼容行尾 [引用:id] / [引用：id] / [m:id] 标签，提取合法引用并防泄漏", () => {
+  const opts = { silentToken: "[沉默]", replyPrefix: "[引用:" };
+  const allowed = new Set(["103649695", "2012093963"]);
+  const out = parseSpeakerOutput(
+    "哟，被自己举的例子带进去了吧～[引用:103649695]\n全角行尾也能接 [引用：2012093963]\n非法行尾剥离[引用:999999][m:888]",
+    allowed,
+    opts,
+  );
+  assert.equal(out.action, "speak");
+  assert.deepEqual(out.bubbles, ["哟，被自己举的例子带进去了吧～", "全角行尾也能接", "非法行尾剥离"]);
+  assert.deepEqual([...out.quoteIds], ["103649695", "2012093963", undefined]);
+});
