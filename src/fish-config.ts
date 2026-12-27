@@ -52,6 +52,8 @@ export interface EngageConfig {
    *  answerContextSize 截断影响，但同受已读标记过滤（不输入早于 flag 的消息），与群背景
    *  去重后按真实到达顺序合并进同一条时间线。 */
   answerSenderHistorySize?: number;
+  /** 定时拍触发概率（0–1，缺省 0.2，允许小数）：未中直接推进已读锚点跳过本拍，不影响 @ 必答与自由拍。 */
+  timedChance: number;
   /** 按群覆盖（群号 → 差异化参数）：命中键覆盖全局缺省，未命中键/群用全局值。
    *  大群降频的专用旋钮（如 freeSeconds 拉到 1200 = 20 分钟看一眼）。 */
   byGroup?: Record<string, EngageGroupOverride>;
@@ -64,6 +66,7 @@ export interface EngageGroupOverride {
   freeBatchMax?: number;
   answerContextSize?: number;
   answerSenderHistorySize?: number;
+  timedChance?: number;
 }
 
 /** engage 参数的运行侧合并视图（消费点统一走它，不各自读 config.engage）。 */
@@ -73,6 +76,7 @@ export interface EngageSettings {
   freeBatchMax: number;
   answerContextSize?: number;
   answerSenderHistorySize?: number;
+  timedChance: number;
 }
 
 /** byGroup 的键：QQ 群保持裸群号（存量配置零迁移）；其他平台为 `<platform>:<id>`（config 加载器校验键为纯数字群号，本期只会命中 QQ）。 */
@@ -90,6 +94,7 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
     freeSeconds: override?.freeSeconds ?? config.engage.freeSeconds,
     freeBrowsePerHour: override?.freeBrowsePerHour ?? config.engage.freeBrowsePerHour,
     freeBatchMax: override?.freeBatchMax ?? config.engage.freeBatchMax,
+    timedChance: override?.timedChance ?? config.engage.timedChance,
     ...(override?.answerContextSize !== undefined || config.engage.answerContextSize !== undefined
       ? { answerContextSize: override?.answerContextSize ?? config.engage.answerContextSize }
       : {}),
@@ -103,6 +108,7 @@ export const ENGAGE_DEFAULTS: EngageConfig = {
   freeSeconds: 60,
   freeBrowsePerHour: 1,
   freeBatchMax: 50,
+  timedChance: 0.2,
 };
 
 /**
@@ -881,6 +887,7 @@ const ENGAGE_RANGES = {
   freeBatchMax: [1, 200],
   answerContextSize: [1, 100],
   answerSenderHistorySize: [0, 20],
+  timedChance: [0, 1],
 } as const satisfies Record<keyof EngageGroupOverride, readonly [number, number]>;
 type EngageNumericKey = keyof typeof ENGAGE_RANGES;
 const ENGAGE_OVERRIDE_KEYS: ReadonlySet<string> = new Set(Object.keys(ENGAGE_RANGES));
@@ -891,6 +898,7 @@ const ENGAGE_RANGE_TEXT: Record<EngageNumericKey, string> = {
   freeBatchMax: "freeBatchMax 必须在 1–200",
   answerContextSize: "answerContextSize 必须在 1–100",
   answerSenderHistorySize: "answerSenderHistorySize 必须在 0–20",
+  timedChance: "timedChance 必须在 0–1",
 };
 
 /** engage 数值字段规格：`scope` 是点路径前缀（engage 或 engage.byGroup.<群号>），告警 = `${scope}.${片段}${suffix}`。 */
@@ -900,7 +908,7 @@ function engageNumericField(key: EngageNumericKey, scope: string, suffix: string
     schema: num({ minimum: lo, maximum: hi }),
     reason: `${scope}.${ENGAGE_RANGE_TEXT[key]}${suffix}`,
     preprocess: coerceNumericInput,
-    ...(key === "freeBrowsePerHour" ? {} : { normalize: Math.floor }),
+    ...(key === "freeBrowsePerHour" || key === "timedChance" ? {} : { normalize: Math.floor }),
   };
 }
 

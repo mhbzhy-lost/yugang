@@ -214,6 +214,8 @@ export interface RoundEngineDeps {
   chatDrawReadyOf?: (chatKey: string) => boolean;
   /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
   noteActivity?: (chatKey: string) => void;
+  /** 定时拍概率门随机数源（缺省 Math.random，仅单测注入用）。 */
+  timedRandom?: () => number;
 }
 
 export interface RoundEngine {
@@ -1527,6 +1529,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const fresh = filterRecalledShardItems(incoming);
       if (fresh.length === 0) return "skipped";
       if (isGroupChatKey(chatKey)) {
+        const timedChance = engageSettingsOf(fishConfig().config, chatKey).timedChance;
+        if (timedChance <= 0 || (timedChance < 1 && (deps.timedRandom ?? Math.random)() >= timedChance)) {
+          const skipPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20 });
+          if (skipPlan) {
+            groupStreamHost.markReadUpTo(chatKey, skipPlan.window.maxSeq);
+            console.log(`[鱼缸] ${chatKey} 定时拍概率门未中（p=${timedChance}），已推进锚点至 seq=${skipPlan.window.maxSeq}`);
+          }
+          advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
+          groupBrain.recordSilentBeat(chatKey);
+          return "skipped";
+        }
         const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20, matchSameSent: createGroupSameSentMatcher(chatKey, conv.id) });
         if (!streamPlan) return "skipped";
         const triggerText = renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {

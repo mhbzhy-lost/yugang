@@ -38,6 +38,8 @@ describe("replay chatlog real-process E2E (faux model)", () => {
           "659976571",
           "--model",
           "faux",
+          "--config-patch",
+          JSON.stringify({ engage: { timedChance: 1 } }),
           "--warmup",
           "1",
           "--beats",

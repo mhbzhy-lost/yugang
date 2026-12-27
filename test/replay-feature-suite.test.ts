@@ -124,6 +124,8 @@ describe("replay feature-suite dataset and extended events", () => {
           MEDIA_ROOT,
           "--model",
           "faux",
+          "--config-patch",
+          JSON.stringify({ engage: { timedChance: 1 } }),
           "--beat-timeout-ms",
           "60000",
           "--out",
