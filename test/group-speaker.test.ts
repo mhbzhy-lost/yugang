@@ -67,6 +67,9 @@ function harness(options: {
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
     ...(options.recent !== undefined ? { recent: options.recent } : {}),
     ...(options.pacingHint !== undefined ? { pacingHint: options.pacingHint } : {}),
+    ...(options.watchedSection !== undefined ? { watchedSection: options.watchedSection } : {}),
+    ...(options.memorySection !== undefined ? { memorySection: options.memorySection } : {}),
+    ...(options.recallHints !== undefined ? { recallHints: options.recallHints } : {}),
     enqueue: async (payload, enqueueOptions) => {
       enqueued.push({ payload, recordTranscript: enqueueOptions?.recordTranscript === true });
     },
@@ -415,4 +418,48 @@ test("传入 pacingHint：挂在 userPrompt 末尾且不进 systemPrompt", async
   assert.equal(h.requests.length, 1);
   assert.ok(h.requests[0]!.userPrompt.endsWith(hint));
   assert.ok(!h.requests[0]!.systemPrompt.includes(hint));
+});
+
+test("buildGroupSpeakerSystemPrompt：未传 watched/memory 零标签；传入时按 groupSpeaker → <watched> → <memory> 置末", () => {
+  const clean = buildGroupSpeakerSystemPrompt({ prompts });
+  assert.ok(!clean.includes("<watched>"));
+  assert.ok(!clean.includes("<memory>"));
+  const blank = buildGroupSpeakerSystemPrompt({ prompts, watchedSection: "   ", memorySection: "\n" });
+  assert.ok(!blank.includes("<watched>"));
+  assert.ok(!blank.includes("<memory>"));
+
+  const withBoth = buildGroupSpeakerSystemPrompt({
+    prompts,
+    watchedSection: "特别关注名单：\n玛导(1452290058)：爱加班",
+    memorySection: "- 玛导 B站有声书 523 小时",
+  });
+  const idxProto = withBoth.indexOf(prompts.groupSpeaker);
+  const idxWatched = withBoth.indexOf("<watched>");
+  const idxMemory = withBoth.indexOf("<memory>");
+  assert.ok(idxProto >= 0 && idxWatched > idxProto && idxMemory > idxWatched);
+  assert.ok(withBoth.endsWith("</memory>"));
+});
+
+test("runGroupSpeaker：watchedSection/memorySection 进 systemPrompt 末尾，recallHints 进 userPrompt 且不进 systemPrompt", async () => {
+  const watchedSection = "特别关注名单：\n玛导(1452290058)：周末加班";
+  const memorySection = "- B站听有声书 523 小时";
+  const recallHint = "[记忆参考]\n玛导上周刚说又去公司了";
+  const pacingHint = "【篇幅提示】简短一句。";
+  const h = harness({
+    replies: ["玛导又来加班啦"],
+    watchedSection,
+    memorySection,
+    recallHints: [recallHint],
+    pacingHint,
+  });
+  await runGroupSpeaker(h.input);
+  assert.equal(h.requests.length, 1);
+  const req = h.requests[0]!;
+  assert.ok(req.systemPrompt.includes(`<watched>\n${watchedSection}\n</watched>`));
+  assert.ok(req.systemPrompt.includes(`<memory>\n${memorySection}\n</memory>`));
+  assert.ok(req.systemPrompt.indexOf("<watched>") < req.systemPrompt.indexOf("<memory>"));
+  assert.ok(!req.systemPrompt.includes(recallHint));
+  assert.ok(req.userPrompt.includes(recallHint));
+  assert.ok(req.userPrompt.endsWith(pacingHint));
+  assert.ok(req.userPrompt.indexOf(recallHint) < req.userPrompt.indexOf(pacingHint));
 });

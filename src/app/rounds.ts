@@ -197,6 +197,8 @@ export interface SubmitRoundInput {
   streamWindow?: StreamWindow;
   /** 群聊三触发极短唤醒句：跳过 `<untrusted_group_chat>` 围栏包装。 */
   skipChatFence?: boolean;
+  /** 群聊当拍动态召回（`[记忆参考]` / `[热梗参考]`），双端直连透传给 Speaker 当轮 userPrompt。 */
+  recallHints?: readonly string[];
   /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs 沉默，决定是否重置主动周期时钟）。 */
   onOutcome?: (spoke: boolean) => void;
 }
@@ -759,6 +761,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               quoteIds: handoffQuoteIds,
               ...(trigger.messageId !== undefined ? { anchorMsgId: String(trigger.messageId) } : {}),
               seenLinks: seenLinksOf(subId),
+              ...(input.recallHints && input.recallHints.length > 0 ? { recallHints: input.recallHints } : {}),
               enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
               eventNow: () => input.roundNow ?? replayNow(),
               onSayCall: (text) => {
@@ -1211,6 +1214,44 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
   }
 
+  async function recallGroupDynamicHints(
+    fish: ReturnType<typeof getFish>,
+    convId: Conversation["id"],
+    chatKey: string,
+    messages: readonly { readonly userId: number | string; readonly nickname: string; readonly text: string; readonly quoted?: { readonly text?: string } }[],
+    anchor: { readonly userId: number | string; readonly nickname: string; readonly text: string; readonly quoted?: { readonly text?: string } } | undefined,
+    mode: "burst" | "ambient",
+  ): Promise<string[]> {
+    const platform = platformOfChatKey(chatKey) ?? "qq";
+    const speakers: { subject: string; name: string }[] = [];
+    for (const m of messages) {
+      const subject = formatSubjectId(platform, m.userId);
+      if (!speakers.some((s) => s.subject === subject)) speakers.push({ subject, name: m.nickname });
+    }
+    const rawOf = (m: { readonly text: string }) => rawMemoryText.get(m as RecentChatMessage) ?? memoryTextOf(m.text);
+    const recallText = buildRecallQueryText(
+      messages.flatMap((m) => [rawOf(m), m.quoted?.text]),
+    );
+    const semanticText = buildSemanticRecallQuery(
+      anchor ? [rawOf(anchor), anchor.quoted?.text] : [],
+      messages.filter((m) => m !== anchor).flatMap((m) => [rawOf(m), m.quoted?.text]),
+    );
+    const [memoryHint, enrichHints] = await Promise.all([
+      fish.recallMemoryHint(
+        convId,
+        { speakers, text: recallText, ...(semanticText ? { semanticText } : {}) },
+        mode === "ambient" ? { mode: "ambient" } : undefined,
+      ),
+      enrichRound({
+        kind: mode === "ambient" ? "shard" : "burst",
+        chatKey,
+        conversationId: String(convId),
+        texts: messages.flatMap((m) => [m.text, m.quoted?.text]),
+      }),
+    ]);
+    return [...(memoryHint ? [memoryHint] : []), ...enrichHints].filter((h) => h.trim().length > 0);
+  }
+
   async function flushBurst(burst: PendingBurst): Promise<void> {
     const fish = getFish();
     const anchor = burst.anchor;
@@ -1254,13 +1295,15 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ? await groupStreamHost.planMentionWindow(anchor.chatKey, mentionMsgId, { z: 10, matchSameSent })
           : await groupStreamHost.planTimedWindow(anchor.chatKey, { x: 10, y: 20, matchSameSent });
         if (!streamPlan) return;
+        const recallHints = await recallGroupDynamicHints(fish, conv.id, anchor.chatKey, burst.messages, anchor, "burst");
+        const extra = recallHints.length > 0 ? `\n\n${recallHints.join("\n\n")}` : "";
         const triggerText = mustAnswer
           ? renderTemplate(fish.prompts.messages["brain_trigger_mention"] ?? "", {
               mentionMsgId: mentionMsgId !== undefined ? String(mentionMsgId) : "",
               anchorSeq: String(streamPlan.window.anchorSeq),
               minSeq: String(streamPlan.window.minSeq),
               maxSeq: String(streamPlan.window.maxSeq),
-              extra: "",
+              extra,
             })
           : renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
               minSeq: String(streamPlan.window.minSeq),
@@ -1268,7 +1311,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               anchorSeq: String(streamPlan.window.anchorSeq),
               unreadCount: String(streamPlan.unreadCount),
               social: renderSocialLine(groupBrain.snapshot(anchor.chatKey), fish.prompts.messages),
-              extra: "",
+              extra,
             });
         const roundNow = replayNow();
         const memoryInbound: MemoryInbound = {
@@ -1283,6 +1326,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           conv,
           content: triggerText,
           skipChatFence: true,
+          ...(recallHints.length > 0 ? { recallHints } : {}),
           streamWindow: streamPlan.window,
           trigger: { messageId: mentionMsgId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
           mustAnswer: burst.mustAnswer,
@@ -1530,13 +1574,15 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (isGroupChatKey(chatKey)) {
         const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20, matchSameSent: createGroupSameSentMatcher(chatKey, conv.id) });
         if (!streamPlan) return "skipped";
+        const recallHints = await recallGroupDynamicHints(fish, conv.id, chatKey, fresh, undefined, "ambient");
+        const extra = recallHints.length > 0 ? `\n\n${recallHints.join("\n\n")}` : "";
         const triggerText = renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
           minSeq: String(streamPlan.window.minSeq),
           maxSeq: String(streamPlan.window.maxSeq),
           anchorSeq: String(streamPlan.window.anchorSeq),
           unreadCount: String(streamPlan.unreadCount),
           social: renderSocialLine(groupBrain.snapshot(chatKey), fish.prompts.messages),
-          extra: "",
+          extra,
         });
         const roundNow = replayNow();
         const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
@@ -1546,6 +1592,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           conv,
           content: triggerText,
           skipChatFence: true,
+          ...(recallHints.length > 0 ? { recallHints } : {}),
           streamWindow: streamPlan.window,
           trigger: { mentionsBot: false, kind: "ambient" },
           reply: false,

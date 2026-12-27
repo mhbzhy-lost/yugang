@@ -38,6 +38,10 @@ export interface GroupSpeakerSystemInput {
   readonly personaName?: string;
   /** 由调用方按当前选中 Speaker 模型经 `isUncensoredModelOf(chatKey, activeModel)` 判定（S6）。 */
   readonly uncensored?: boolean;
+  /** 特别关注稳定块（由宿主与 Brain 共用 `formatWatchedSection` 同源渲染；未传或空白时不占位）。 */
+  readonly watchedSection?: string;
+  /** 长期记忆稳定块（`MemorySnapshotDoc.text`；未传或空白时不占位，置于 system prompt 最末）。 */
+  readonly memorySection?: string;
 }
 
 /** 默认人格书：`prompt/personas/默认/`，具名人格未登记时同样回退到这里。 */
@@ -49,7 +53,7 @@ function resolvePersonaBook(prompts: PromptSet, name?: string): PersonaBook {
 
 /**
  * Speaker 的 system prompt，按稳定度从高到低拼接：
- * `persona.body` → `persona.lore` → `persona.scenes.group` → `开口分寸标题 + persona.engage` → `conduct`（standard / uncensored 互斥）→ `groupSpeaker`。
+ * `persona.body` → `persona.lore` → `persona.scenes.group` → `开口分寸标题 + persona.engage` → `conduct`（standard / uncensored 互斥）→ `groupSpeaker` → `<watched>` → `<memory>`。
  */
 export function buildGroupSpeakerSystemPrompt(input: GroupSpeakerSystemInput): string {
   const { prompts } = input;
@@ -59,7 +63,18 @@ export function buildGroupSpeakerSystemPrompt(input: GroupSpeakerSystemInput): s
     ? `${requireMessage(prompts.messages, "persona_engage_heading")}\n${engage}`
     : undefined;
   const conduct = input.uncensored ? prompts.conduct.groupUncensored : prompts.conduct.groupStandard;
-  return [book.body, book.lore, book.scenes?.group, engageSection, conduct, prompts.groupSpeaker]
+  const watchedText = input.watchedSection?.trim();
+  const memoryText = input.memorySection?.trim();
+  return [
+    book.body,
+    book.lore,
+    book.scenes?.group,
+    engageSection,
+    conduct,
+    prompts.groupSpeaker,
+    watchedText ? `<watched>\n${watchedText}\n</watched>` : undefined,
+    memoryText ? `<memory>\n${memoryText}\n</memory>` : undefined,
+  ]
     .filter((text): text is string => typeof text === "string" && text.length > 0)
     .join("\n\n");
 }
@@ -164,6 +179,12 @@ export interface RunGroupSpeakerInput {
   readonly maxChars?: number;
   /** 尾部轻量篇幅拨片（零口癖例词，仅附在当轮 userPrompt 末尾，不进 systemPrompt / 历史）。 */
   readonly pacingHint?: string;
+  /** 特别关注稳定块（直挂 Speaker systemPrompt 尾部 `<watched>`）。 */
+  readonly watchedSection?: string;
+  /** 长期记忆稳定块（直挂 Speaker systemPrompt 最末 `<memory>`）。 */
+  readonly memorySection?: string;
+  /** 当拍动态召回（`[记忆参考]` / `[热梗参考]`，仅附在当轮 userPrompt、绝不进 systemPrompt 或历史）。 */
+  readonly recallHints?: readonly string[];
   readonly signal?: AbortSignal;
 }
 
@@ -225,6 +246,8 @@ async function completeOnce(
         prompts: input.prompts,
         personaName: input.personaName,
         uncensored: input.isUncensoredModelOf?.(input.chatKey, ref) === true,
+        ...(input.watchedSection !== undefined ? { watchedSection: input.watchedSection } : {}),
+        ...(input.memorySection !== undefined ? { memorySection: input.memorySection } : {}),
       });
       const completion = await completeText({ model: ref, systemPrompt, userPrompt, ...(input.signal ? { signal: input.signal } : {}) });
       usage.push(completion.usage);
@@ -385,7 +408,10 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     maxChars: input.maxChars ?? DEFAULT_SPEAKER_MAX_CHARS,
   });
   const pacingHint = input.pacingHint?.trim();
-  const userPrompt = pacingHint ? `${basePrompt}\n\n${pacingHint}` : basePrompt;
+  const recallSection = (input.recallHints ?? []).map((h) => h.trim()).filter((h) => h.length > 0).join("\n\n");
+  const userPrompt = [basePrompt, recallSection, pacingHint]
+    .filter((part): part is string => typeof part === "string" && part.length > 0)
+    .join("\n\n");
   const usage: SubagentUsageEntry[] = [];
   const allRejections: SpeakerBubbleRejection[] = [];
   let spokenTexts: string[] = [];

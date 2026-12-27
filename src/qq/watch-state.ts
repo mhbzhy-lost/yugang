@@ -9,8 +9,24 @@
  * 纯函数，不碰存储：装载、watch 工具变更通知、测试都用同一套规则。
  */
 import { baseChatKey } from "../channel/address.ts";
+import { requireMessage } from "../prompt/index.ts";
 import { DEFAULT_PERSONA_NAME } from "./voice-route.ts";
 import type { WatchedPerson } from "../store.ts";
+
+/**
+ * 渲染 `<watched>` 稳定块正文（Brain 的 `section("watched")` 与 Speaker 直连共用同一格式，防止漂移）。
+ * 空名单返回 undefined（不占位）。
+ */
+export function formatWatchedSection(
+  people: readonly WatchedPerson[] | undefined,
+  messages: Readonly<Record<string, string>>,
+): string | undefined {
+  if (!people || people.length === 0) return undefined;
+  const header = requireMessage(messages, "watch_section_header");
+  const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
+  const rendered = [header, ...lines].filter((line) => line.length > 0).join("\n");
+  return rendered.length > 0 ? rendered : undefined;
+}
 
 export interface WatchedEntry {
   name?: string;

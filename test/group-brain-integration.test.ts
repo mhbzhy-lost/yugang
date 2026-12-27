@@ -440,3 +440,46 @@ test("群聊集成 5：三触发自主流召回（定时拍/必答拍/自由拍 
 
   for (const id of ["sub-a", "sub-b", "sub-free", "sub-job"]) host.clearRound(id);
 });
+
+test("群聊集成 5：bridge.handoff 自动经 readSpeakerContext 直连 <watched>/<memory> 并透传 recallHints", async () => {
+  const chatKey = "qq:group:777005";
+  const requests: SpeakerCompletionRequest[] = [];
+  const readCalls: string[] = [];
+  const bridge = createGroupBrainBridge({
+    prompts,
+    candidatesForChat: () => [{ provider: "test", modelId: "speaker-1" }],
+    isUncensoredModelOf: () => false,
+    recordUsage: () => {},
+    readSpeakerContext: async (convId) => {
+      readCalls.push(convId);
+      return {
+        watchedSection: "特别关注名单：\n玛导(1452290058)：爱加班",
+        memorySection: "- B站有声书 523 小时",
+      };
+    },
+    completeText: async (req) => {
+      requests.push(req);
+      return { text: "玛导又听有声书啦", usage: { provider: "test", model: "speaker-1", input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
+    },
+  });
+  const recallHint = "[热梗参考]\n玛导：周末加班王";
+  const out = await bridge.handoff({
+    chatKey,
+    convId: "conv-777005",
+    beat: "[m:801] 玛导(1452290058): 我又在公司",
+    brief: { action: "handoff", reason: "必答", scene: "", threads: [], references: [], focusMsgIds: ["801"] },
+    mustAnswer: true,
+    recentMessages: [{ msgId: "801", speakerId: "1452290058", speakerName: "玛导", text: "我又在公司", at: 5000 }],
+    quoteIds: ["801"],
+    recallHints: [recallHint],
+    seenLinks: new Set(),
+    enqueue: async () => {},
+  });
+  assert.equal(out.status, "spoke");
+  assert.deepEqual(readCalls, ["conv-777005"]);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]!.systemPrompt.includes("<watched>\n特别关注名单：\n玛导(1452290058)：爱加班\n</watched>"));
+  assert.ok(requests[0]!.systemPrompt.includes("<memory>\n- B站有声书 523 小时\n</memory>"));
+  assert.ok(!requests[0]!.systemPrompt.includes(recallHint));
+  assert.ok(requests[0]!.userPrompt.includes(recallHint));
+});

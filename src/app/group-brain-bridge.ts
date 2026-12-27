@@ -30,7 +30,9 @@ import type { SpeakerCompleter } from "./group-speaker.ts";
 import { replayNow } from "./replay-hooks.ts";
 import { brainContextMessages, speakerPacingHints } from "./context-templates.ts";
 import { createSpeakerLengthPacer } from "./speaker-length-pacing.ts";
-import { fishConfig, getFish, modelCircuit, models, speakerCandidatesForChat, usage } from "./state.ts";
+import { formatWatchedSection } from "../qq/watch-state.ts";
+import { MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc, type MemorySnapshotState, type WatchState } from "../store.ts";
+import { ctx, fishConfig, getFish, modelCircuit, models, speakerCandidatesForChat, usage } from "./state.ts";
 
 const BRIEF_IGNORE = "ignore" as const;
 
@@ -53,6 +55,12 @@ export interface GroupHandoffInput {
   readonly now?: () => number;
   /** 逻辑事件时钟（离线回放时为历史拍时间戳，仅用于场感 tracker 与 firstSpeakAt；缺省同 now）。 */
   readonly eventNow?: () => number;
+  /** 直连 Speaker 的 `<watched>` 稳定块；未传且 `memorySection` 也未传时自动读 `WatchDoc`。 */
+  readonly watchedSection?: string;
+  /** 直连 Speaker 的 `<memory>` 稳定块；未传且 `watchedSection` 也未传时自动读 `MemorySnapshotDoc`。 */
+  readonly memorySection?: string;
+  /** 当拍动态召回（`[记忆参考]` / `[热梗参考]`），直挂 Speaker 当轮 userPrompt。 */
+  readonly recallHints?: readonly string[];
 }
 
 export interface GroupHandoffOutcome {
@@ -120,6 +128,27 @@ export interface GroupBrainBridgeDeps {
   readonly now?: () => number;
   /** 社交场感 tracker 时钟（peers / self / markBeat 共用；离线回放拨钟时注入 `replayNow`）。 */
   readonly socialNow?: () => number;
+  /** 可选覆盖 Speaker 上下文（`<watched>` / `<memory>`）读取器；缺省读 `getFish()` 快照。 */
+  readonly readSpeakerContext?: (convId: string) => Promise<{ watchedSection?: string; memorySection?: string }>;
+}
+
+async function defaultReadSpeakerContext(convId: string): Promise<{ watchedSection?: string; memorySection?: string }> {
+  try {
+    const fish = getFish();
+    const convKey = convId as never;
+    const [watchSnap, memSnap] = await Promise.all([
+      fish.harness.snapshot(WatchDoc, convKey, ctx) as Promise<WatchState | undefined>,
+      fish.harness.snapshot(MemorySnapshotDoc, convKey, ctx) as Promise<MemorySnapshotState | undefined>,
+    ]);
+    const watchedSection = formatWatchedSection(watchSnap?.people, fish.prompts.messages);
+    const memorySection = memSnap && memSnap.schema === MEMORY_SNAPSHOT_SCHEMA && memSnap.text ? memSnap.text : undefined;
+    return {
+      ...(watchedSection !== undefined ? { watchedSection } : {}),
+      ...(memorySection !== undefined ? { memorySection } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBrainBridge {
@@ -182,6 +211,18 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
         mustReply: input.mustAnswer,
         hasSceneFacts: brief.scene.trim().length > 0,
       });
+      let watchedSection = input.watchedSection;
+      let memorySection = input.memorySection;
+      if (watchedSection === undefined && memorySection === undefined) {
+        const readCtx = deps.readSpeakerContext ?? defaultReadSpeakerContext;
+        try {
+          const loaded = await readCtx(input.convId);
+          watchedSection = loaded.watchedSection;
+          memorySection = loaded.memorySection;
+        } catch {
+          // fail-open：读取失败或测试未 boot getFish() 时不阻塞发言
+        }
+      }
       const pacingHint = nudgeKind !== undefined ? speakerPacingHints(prompts.messages)[nudgeKind] : undefined;
       const result: RunGroupSpeakerResult = await runGroupSpeaker({
         prompts,
@@ -189,6 +230,9 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
         conversationId: input.convId,
         ...(input.personaName !== undefined ? { personaName: input.personaName } : {}),
         ...(pacingHint !== undefined ? { pacingHint } : {}),
+        ...(watchedSection !== undefined ? { watchedSection } : {}),
+        ...(memorySection !== undefined ? { memorySection } : {}),
+        ...(input.recallHints && input.recallHints.length > 0 ? { recallHints: input.recallHints } : {}),
         packet: {
           beat: input.beat,
           brief,

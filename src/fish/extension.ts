@@ -5,13 +5,14 @@
  * `harness.ts` 的 installExtensions 调这里的 makeFishExtension。
  */
 import { AgentDoc, defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
+import { type PersonaBook, type PromptSet } from "../prompt/index.ts";
+import { formatWatchedSection } from "../qq/watch-state.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import type { ModelRef } from "./types.ts";
 import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
 import { baseChatKeyOf } from "../memory/scope.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
-import { ChatsDoc, GroupProfileDoc, MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc } from "../store.ts";
+import { ChatsDoc, GroupProfileDoc, MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc, type WatchState } from "../store.ts";
 
 /** 从 ChatsDoc.chats 解析非 worker:* 会话对应的原始 chatKey（剥除人格前后缀）。 */
 async function resolveRegisteredChatKey(
@@ -127,12 +128,8 @@ export function makeFishExtension(
       }, { tag: true }),
       // 7. 特别关注名单：会话级文档，每次请求重新渲染（换页不动它），置于 memory 之前以保护头部稳定前缀，空名单不占位
       section("watched", async (input, context) => {
-        const snapshot = await input.read.snapshot(WatchDoc, input.conversationId, context);
-        const people = snapshot?.people ?? [];
-        if (people.length === 0) return undefined;
-        const header = requireMessage(parts.prompts.messages, "watch_section_header");
-        const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
-        return [header, ...lines].filter((line) => line.length > 0).join("\n");
+        const snapshot = (await input.read.snapshot(WatchDoc, input.conversationId, context)) as WatchState | undefined;
+        return formatWatchedSection(snapshot?.people, parts.prompts.messages);
       }, { tag: true }),
       // 8. 长期记忆稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，置于 system prompt 绝对最末尾
       // 并按时间升序追加排列（越新越往后排），使记忆增长绝不破坏前面任何段的前缀缓存。
