@@ -273,8 +273,11 @@ test("runWatchCommand 直接调用：未注入 onWatchChanged / groupMembersOf �
   assert.deepEqual(watchDoc.people, []);
 });
 
-test("文案迁入中心：prompt/messages.md 收齐 watch_* 回执，src/tools/watch 四件套已删除", () => {
-  const md = readFileSync(join(ROOT, "prompt", "messages.md"), "utf8");
+test("文案迁入中心：prompt/messages/*.md 收齐 watch_* 回执，src/tools/watch 四件套已删除", () => {
+  // watch_section_header（进模型的特别关注头）住 context-memory.md；机械回执 watch_* 住 human-commands.md
+  const md = ["context-memory.md", "human-commands.md"]
+    .map((file) => readFileSync(join(ROOT, "prompt", "messages", file), "utf8"))
+    .join("\n");
   for (const key of [
     "watch_section_header", "watch_added", "watch_removed", "watch_not_found", "watch_empty", "watch_need_id",
     "watch_need_note", "watch_unknown_member", "watch_no_members", "watch_is_master", "watch_group_only",

@@ -747,7 +747,7 @@ test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silen
   }
   const index = readFileSync(join(REPO_ROOT, "src", "index.ts"), "utf8");
   assert.doesNotMatch(index, /app\.use\(news/);
-  const messages = readFileSync(join(REPO_ROOT, "prompt", "messages.md"), "utf8");
+  const messages = readFileSync(join(REPO_ROOT, "prompt", "messages", "human-commands.md"), "utf8");
   assert.doesNotMatch(messages, /news_preparing_reply|say_silent/);
   for (const key of ["news_header", "news_topic", "news_item", "news_closing"]) assert.match(messages, new RegExp(`^${key}: `, "m"), key);
   const example = readFileSync(join(REPO_ROOT, "fish.config.example"), "utf8");

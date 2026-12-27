@@ -917,13 +917,13 @@ test("pipeline：debounce 路径（@ 轮进 15 秒窗口）的 burst 也带上�
 
 // ───────────────────────── prompt 文案与装配守卫 ─────────────────────────
 
-test("prompt/messages.md 新增三个模板 key，scenes/group.md 补记身份标签语义", () => {
+test("prompt/messages/round-input.md 新增三个模板 key，scenes/group.md 补记身份标签语义", () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   assert.equal(prompts.messages["message_group_owner"], "[群主]");
   assert.equal(prompts.messages["message_group_admin"], "[管理员]");
   assert.equal(prompts.messages["message_group_title"], "[头衔:{{title}}]");
   // 三个 key 紧跟 message_watched 之后
-  const raw = readFileSync(join(ROOT, "prompt", "messages.md"), "utf8");
+  const raw = readFileSync(join(ROOT, "prompt", "messages", "round-input.md"), "utf8");
   const watchedAt = raw.indexOf("message_watched: [特别关注]");
   const ownerAt = raw.indexOf("message_group_owner: [群主]");
   const adminAt = raw.indexOf("message_group_admin: [管理员]");
