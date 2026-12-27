@@ -816,12 +816,12 @@ test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 f
   };
   const scope = { speakers: [{ subject: "qq:10001", name: "小明" }], text: "今晚吃火锅" };
 
-  // 头部稳定块：渲染全部有效 people，按 updatedAt 降序，单人最多 5 条有效事实
+  // 末尾稳定块：渲染全部有效 people，先按 updatedAt 降序选人，再按首次出现时间 firstSeenAt 升序追加排列，单人最多 5 条有效事实（升序）
   const stable = renderStableMemorySection(state, messages)!;
   assert.ok(stable, "有人物时 renderStableMemorySection 应返回非空");
   const stableLines = stable.split("\n");
   assert.equal(stableLines[0], messages["memory_section_header"]);
-  assert.match(stableLines[1]!, /^- 小明（qq:10001）：/, "有别名应渲染为 别名（subject）");
+  assert.match(stableLines[1]!, /^- 小明（qq:10001）：/, "有别名应渲染为 别名（subject），最早出现排在最前");
   assert.match(stableLines[2]!, /^- qq:10002：无别名成员（2026-11）$/, "无别名不得重复 qq:10002（qq:10002）");
   assert.doesNotMatch(stable, /已失效事实|最老第六条应被截掉|\u200b|<memory>/);
   assert.match(stable, /自带全角锚点（2026-11）(?!（)/, "已有全角锚点不重复追加");
@@ -830,23 +830,31 @@ test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 f
   assert.match(stable, /口头禅：冲/);
   assert.equal(renderStableMemorySection(emptyMemory(), messages), undefined);
 
-  // 头部超 2500 字时按完整行从尾裁剪，不出现半行截断或孤立标题
+  // 头部超 2500 字时按 updatedAt 降序选出最新活跃人物，再按首次出现时间升序渲染，不出现半行截断或孤立标题
   const bigPeople: MemoryState["people"] = {};
   for (let i = 0; i < 30; i++) {
     const subject = `qq:${20000 + i}`;
     bigPeople[subject] = {
       subject,
       names: [`成员${i}`],
-      facts: [{ id: `fb-${i}`, subject, text: `${"测".repeat(120)}`, at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+      facts: [{ id: `fb-${i}`, subject, text: `${"测".repeat(120)}`, at: Date.UTC(2026, 10, 1 + i), source: "stated", hits: 1 }],
       catchphrases: [],
       updatedAt: 100 - i,
     };
   }
   const trimmedStable = renderStableMemorySection({ version: 1, people: bigPeople, lore: [], cards: [] }, messages)!;
   assert.ok(trimmedStable.length <= MEMORY_CAPS.stableRenderChars, `头部渲染 ${trimmedStable.length} 超 2500`);
-  for (const line of trimmedStable.split("\n").slice(1)) {
-    assert.match(line, /^- 成员\d+（qq:\d+）：.+（2026-11）$/, "每行必须完整，不得半行截断");
+  const trimmedLines = trimmedStable.split("\n").slice(1);
+  const renderedIndices = trimmedLines.map((line) => Number(/^- 成员(\d+)（qq:\d+）：.+（2026-\d{2}）$/.exec(line)?.[1] ?? -1));
+  for (const idx of renderedIndices) {
+    assert.ok(idx >= 0, "每行必须完整，不得半行截断");
   }
+  assert.deepEqual(
+    renderedIndices,
+    [...renderedIndices].sort((a, b) => a - b),
+    "超 2500 字裁剪后仍必须按首次出现时间升序排列",
+  );
+  assert.ok(!renderedIndices.includes(29), "应优先淘汰最久未活跃的人");
 
   // 动态召回：仅含 lore + cards，不输出人物画像块（cards 仍可通过 subjects 命中在场发言人）
   const hint = renderDynamicMemoryHint(state, scope, messages)!;
@@ -960,6 +968,7 @@ test("renderStableMemorySection 单人超 300 字时优先整条弹出最旧事�
   assert.ok(personLine.length <= MEMORY_CAPS.stableCharsPerPerson, `单人行长度 ${personLine.length} 超过 300`);
   assert.ok(personLine.includes("最新第一条"), "应保留最新事实");
   assert.ok(!personLine.includes("最旧第五条"), "应优先整条弹出最旧事实");
+  assert.ok(personLine.indexOf("第三条") < personLine.indexOf("第二条") && personLine.indexOf("第二条") < personLine.indexOf("最新第一条"), "保留的事实必须按时间升序排列（越新越往后）");
   assert.ok(personLine.endsWith("（2026-12）"), `应保留完整月份锚点，不应半截括号：${personLine}`);
   assert.equal((personLine.match(/（/g) ?? []).length, (personLine.match(/）/g) ?? []).length, "不得出现未闭合括号");
 
@@ -975,6 +984,100 @@ test("renderStableMemorySection 单人超 300 字时优先整条弹出最旧事�
   const emojiLine = renderStableMemorySection(emojiState, { memory_section_header: "群友画像" })!.split("\n")[1]!;
   assert.ok(emojiLine.length <= MEMORY_CAPS.stableCharsPerPerson);
   assert.equal(emojiLine.isWellFormed(), true, "emoji 截断不得产生孤立代理项");
+});
+
+test("renderStableMemorySection 按时间升序追加：新增人物与新增事实均严格保留旧前缀字节", () => {
+  const header = { memory_section_header: "群友画像" };
+  const base: MemoryState = {
+    version: 1,
+    people: {
+      "qq:1": {
+        subject: "qq:1",
+        names: ["老甲"],
+        facts: [{ id: "f1", subject: "qq:1", text: "爱喝咖啡", at: Date.UTC(2026, 8, 1), source: "stated", hits: 1 }],
+        style: "冷静",
+        catchphrases: ["稳"],
+        updatedAt: 100,
+      },
+      "qq:2": {
+        subject: "qq:2",
+        names: ["老乙"],
+        facts: [{ id: "f2", subject: "qq:2", text: "爱打篮球", at: Date.UTC(2026, 9, 1), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 200,
+      },
+    },
+    lore: [],
+    cards: [],
+  };
+  const before = renderStableMemorySection(base, header)!;
+
+  // 1. 新增人物（更新时间戳最新）严格追加到末尾，已有老人物前缀字节完全一致
+  const withNewPerson: MemoryState = {
+    ...base,
+    people: {
+      ...base.people,
+      "qq:3": {
+        subject: "qq:3",
+        names: ["新人丙"],
+        facts: [{ id: "f3", subject: "qq:3", text: "刚进群", at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+        catchphrases: [],
+        updatedAt: 300,
+      },
+    },
+  };
+  const afterNewPerson = renderStableMemorySection(withNewPerson, header)!;
+  assert.ok(afterNewPerson.startsWith(`${before}\n`), `新增人物必须严格追加在末尾，before=${before}\nafter=${afterNewPerson}`);
+  assert.match(afterNewPerson.split("\n").at(-1)!, /^- 新人丙（qq:3）：刚进群（2026-11）$/);
+
+  // 2. 老人物（qq:1）新增事实时，style/catchphrases 与旧事实前缀完全一致，新事实追加在该行末尾
+  const oldLine = renderStableMemorySection(
+    { version: 1, people: { "qq:1": base.people["qq:1"]! }, lore: [], cards: [] },
+    header,
+  )!;
+  const updatedOldPersonLine = renderStableMemorySection(
+    {
+      version: 1,
+      people: {
+        "qq:1": {
+          ...base.people["qq:1"]!,
+          facts: [
+            ...base.people["qq:1"]!.facts,
+            { id: "f1-new", subject: "qq:1", text: "最近迷上手冲", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 },
+          ],
+          updatedAt: 400,
+        },
+      },
+      lore: [],
+      cards: [],
+    },
+    header,
+  )!;
+  assert.ok(updatedOldPersonLine.startsWith(`${oldLine}；`), `单人新增事实必须严格追加在该行末尾，old=${oldLine}\nnew=${updatedOldPersonLine}`);
+  assert.ok(updatedOldPersonLine.endsWith("最近迷上手冲（2026-12）"));
+
+  // 3. 多人中即使 qq:1 的 updatedAt 变成最新，其在整块中的位置仍由 firstSeenAt 钉在最前不跳位
+  const reordered = renderStableMemorySection(
+    {
+      version: 1,
+      people: {
+        ...withNewPerson.people,
+        "qq:1": {
+          ...base.people["qq:1"]!,
+          facts: [
+            ...base.people["qq:1"]!.facts,
+            { id: "f1-new", subject: "qq:1", text: "最近迷上手冲", at: Date.UTC(2026, 11, 1), source: "stated", hits: 1 },
+          ],
+          updatedAt: 500,
+        },
+      },
+      lore: [],
+      cards: [],
+    },
+    header,
+  )!;
+  const namesOrder = reordered.split("\n").slice(1).map((l) => /^- ([^（]+)（/.exec(l)?.[1]);
+  assert.deepEqual(namesOrder, ["老甲", "老乙", "新人丙"], "老人物更新后不得跳位到新人后面");
 });
 
 function stateWithEntries(): MemoryState {

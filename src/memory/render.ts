@@ -157,6 +157,14 @@ function formatFactWithAnchor(rawText: string, at: number): string | undefined {
   return TRAILING_MONTH_ANCHOR_RE.test(safe) ? safe : `${safe}（${monthAnchor(at)}）`;
 }
 
+function firstSeenAt(person: MemoryPerson): number {
+  let earliest: number | undefined;
+  for (const fact of person.facts) {
+    if (earliest === undefined || fact.at < earliest) earliest = fact.at;
+  }
+  return earliest ?? person.updatedAt;
+}
+
 function renderStablePersonLine(person: MemoryPerson): string | undefined {
   const safeSubject = sectionSafe(person.subject);
   if (!safeSubject) return undefined;
@@ -166,26 +174,37 @@ function renderStablePersonLine(person: MemoryPerson): string | undefined {
   const activeFacts = person.facts
     .filter((fact) => fact.invalidAt === undefined)
     .sort((a, b) => b.at - a.at)
-    .slice(0, MEMORY_CAPS.stableFactsPerPerson);
+    .slice(0, MEMORY_CAPS.stableFactsPerPerson)
+    .sort((a, b) => a.at - b.at);
 
-  const segments: string[] = [];
-  for (const fact of activeFacts) {
-    const line = formatFactWithAnchor(fact.text, fact.at);
-    if (line !== undefined) segments.push(line);
-  }
+  const metaSegments: string[] = [];
   if (person.style) {
     const safeStyle = sectionSafe(person.style);
-    if (safeStyle) segments.push(renderPromptMessage(loadDefaultMessages(), "memory_person_style", { text: safeStyle }));
+    if (safeStyle) metaSegments.push(renderPromptMessage(loadDefaultMessages(), "memory_person_style", { text: safeStyle }));
   }
   if (person.catchphrases.length > 0) {
     const phrases = person.catchphrases.map(sectionSafe).filter((p) => p.length > 0);
-    if (phrases.length > 0) segments.push(renderPromptMessage(loadDefaultMessages(), "memory_person_catchphrases", { items: phrases.join(" / ") }));
+    if (phrases.length > 0) metaSegments.push(renderPromptMessage(loadDefaultMessages(), "memory_person_catchphrases", { items: phrases.join(" / ") }));
   }
-  if (segments.length === 0) return undefined;
+
+  const factSegments: string[] = [];
+  for (const fact of activeFacts) {
+    const line = formatFactWithAnchor(fact.text, fact.at);
+    if (line !== undefined) factSegments.push(line);
+  }
+  if (metaSegments.length === 0 && factSegments.length === 0) return undefined;
 
   const prefix = `- ${label}：`;
-  const total = () => prefix.length + segments.join("；").length;
-  while (total() > MEMORY_CAPS.stableCharsPerPerson && segments.length > 1) segments.pop();
+  const allSegments = () => [...metaSegments, ...factSegments];
+  const total = () => prefix.length + allSegments().join("；").length;
+  // 超单人预算时优先整条淘汰最旧事实（保持其余事实升序且风格/口头禅稳定在段首以吃前缀缓存）
+  while (total() > MEMORY_CAPS.stableCharsPerPerson && factSegments.length > 1) {
+    factSegments.shift();
+  }
+  while (total() > MEMORY_CAPS.stableCharsPerPerson && metaSegments.length > 0 && factSegments.length + metaSegments.length > 1) {
+    metaSegments.pop();
+  }
+  const segments = allSegments();
   if (total() > MEMORY_CAPS.stableCharsPerPerson) {
     const sliceCodePoints = (text: string, maxLen: number): string => {
       const chars = [...text];
@@ -208,27 +227,34 @@ function renderStablePersonLine(person: MemoryPerson): string | undefined {
 }
 
 /**
- * 头部稳定记忆 section（整页冻结，仅在建会话与 compact 换页后刷新，保护前缀缓存）：
- * 仅渲染 state.people（按 updatedAt 降序、同值按 subject 字典序），单人最多 5 条有效事实、
- * 单人 ≤300 字，整块含标题受 MEMORY_CAPS.stableRenderChars（2500 字）约束按完整行从尾裁剪。
+ * 末尾稳定记忆 section（置于 system prompt 绝对最末，仅在建会话与 compact 换页后刷新）：
+ * 仅渲染 state.people；先按 updatedAt 降序（同值按 subject 字典序）选出预算内最新活跃人物集合
+ * （整块含标题 ≤ MEMORY_CAPS.stableRenderChars = 2500 字），再按首次出现时间 firstSeenAt 升序排列
+ * （老人物钉在前面字节不动，新增人物严格追加在末尾，最大化 KV 前缀缓存复用）。
  */
 export function renderStableMemorySection(state: MemoryState, messages: Record<string, string>): string | undefined {
-  const sorted = Object.values(state.people).sort(
+  const candidates = Object.values(state.people).sort(
     (a, b) => b.updatedAt - a.updatedAt || a.subject.localeCompare(b.subject),
   );
-  const personLines: string[] = [];
-  for (const person of sorted) {
-    const line = renderStablePersonLine(person);
-    if (line) personLines.push(line);
-  }
-  if (personLines.length === 0) return undefined;
-
   const header = sectionSafe(messages["memory_section_header"] ?? "");
-  const allLines = header ? [header, ...personLines] : personLines;
-  const kept = [...allLines];
-  while (kept.length > 0 && kept.join("\n").length > MEMORY_CAPS.stableRenderChars) kept.pop();
-  if (kept.length === 0 || (header && kept.length === 1 && kept[0] === header)) return undefined;
-  return kept.join("\n");
+  let usedChars = header ? header.length : 0;
+  const selected: { person: MemoryPerson; line: string }[] = [];
+
+  for (const person of candidates) {
+    const line = renderStablePersonLine(person);
+    if (!line) continue;
+    const cost = (usedChars > 0 ? 1 : 0) + line.length;
+    if (usedChars + cost > MEMORY_CAPS.stableRenderChars) break;
+    selected.push({ person, line });
+    usedChars += cost;
+  }
+  if (selected.length === 0) return undefined;
+
+  selected.sort(
+    (a, b) => firstSeenAt(a.person) - firstSeenAt(b.person) || a.person.subject.localeCompare(b.person.subject),
+  );
+  const lines = selected.map((item) => item.line);
+  return header ? [header, ...lines].join("\n") : lines.join("\n");
 }
 
 /** 共享动态尾段渲染入口（含真实保留下来的冷却键，被尾裁丢弃的条目不会进入 emittedKeys）。 */

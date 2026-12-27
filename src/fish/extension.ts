@@ -125,9 +125,18 @@ export function makeFishExtension(
         const snap = await input.read.snapshot(GroupProfileDoc, input.conversationId, context);
         return snap?.text || undefined;
       }, { tag: true }),
-      // 7. 长期记忆头部稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，整页冻结、仅在
-      // 建会话与 compact 换页后刷新（保护头部前缀缓存）；快照为空或非当前 schema 时不占位。
-      // 排在动态 watched section 之前，避免增删关注名单打穿 memory 前缀缓存。
+      // 7. 特别关注名单：会话级文档，每次请求重新渲染（换页不动它），置于 memory 之前以保护头部稳定前缀，空名单不占位
+      section("watched", async (input, context) => {
+        const snapshot = await input.read.snapshot(WatchDoc, input.conversationId, context);
+        const people = snapshot?.people ?? [];
+        if (people.length === 0) return undefined;
+        const header = requireMessage(parts.prompts.messages, "watch_section_header");
+        const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
+        return [header, ...lines].filter((line) => line.length > 0).join("\n");
+      }, { tag: true }),
+      // 8. 长期记忆稳定块（群友人物画像）：只读会话级快照 MemorySnapshotDoc，置于 system prompt 绝对最末尾
+      // 并按时间升序追加排列（越新越往后排），使记忆增长绝不破坏前面任何段的前缀缓存。
+      // 快照仅在建会话与 compact 换页后刷新；快照为空或非当前 schema 时不占位。
       // 轮内动态召回（说法/卡片）由宿主经 fish.recallMemoryHint 拼在当轮 user content 尾部的
       // [记忆参考] 段，不在这里渲染。worker:* 与私聊（qq:private:*）会话严格不注入。改动这里或
       // renderMemoryTranscript 的白名单前必读 src/memory/model.ts 的安全边界注释：记忆抽取只读
@@ -142,15 +151,6 @@ export function makeFishExtension(
         const snap = await input.read.snapshot(MemorySnapshotDoc, input.conversationId, context);
         if (!snap || snap.schema !== MEMORY_SNAPSHOT_SCHEMA) return undefined;
         return snap.text || undefined;
-      }, { tag: true }),
-      // 8. 特别关注名单：会话级文档，每次请求重新渲染（换页不动它），置于最末尾保护前缀缓存，空名单不占位
-      section("watched", async (input, context) => {
-        const snapshot = await input.read.snapshot(WatchDoc, input.conversationId, context);
-        const people = snapshot?.people ?? [];
-        if (people.length === 0) return undefined;
-        const header = requireMessage(parts.prompts.messages, "watch_section_header");
-        const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
-        return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),
     ],
   });

@@ -263,13 +263,13 @@ export function buildDiagnostics(params: {
     });
   }
 
-  const watchedIdx = sectionKeys.indexOf("watched");
   const memoryIdx = sectionKeys.indexOf("memory");
-  if (watchedIdx >= 0 && memoryIdx >= 0 && watchedIdx < memoryIdx) {
+  if (memoryIdx >= 0 && memoryIdx < sectionKeys.length - 1) {
+    const afterKeys = sectionKeys.slice(memoryIdx + 1).join(", ");
     diags.push({
-      code: "dynamic_section_before_frozen_memory",
+      code: "section_after_tail_memory",
       severity: "P1",
-      message: "动态 section（watched）排在整页冻结的 memory section 之前，变更关注名单会打穿后续前缀缓存。",
+      message: `memory section 应置于 system prompt 最末尾以最大化追加前缀缓存，但其后仍存在：${afterKeys}。`,
     });
   }
 

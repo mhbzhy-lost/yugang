@@ -231,7 +231,7 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   assert.equal(compacted.diagnostics.filter((d) => d.severity === "P1").length, 0);
 });
 
-test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变、私聊 ops / 记忆隔离、memory 排在 watched 之前", async () => {
+test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变、私聊 ops / 记忆隔离、memory 置于 watched 之后（绝对最末）", async () => {
   const [freeStd, legacyStd, freeUnc, priv, privNoMaster, withMemAndWatch] = await Promise.all([
     inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: false }),
     inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", uncensored: false }),
@@ -280,13 +280,13 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.ok(memSections.includes("group_brain"), "应包含 group_brain section");
   assert.deepEqual(
     memSections,
-    ["runtime", "people", "group_brain", "group_profile", "memory", "watched"],
-    `群聊 section 顺序应为 runtime → people → group_brain → group_profile → memory → watched（零 scene / conduct / persona），实际：${memSections.join(" -> ")}`,
+    ["runtime", "people", "group_brain", "group_profile", "watched", "memory"],
+    `群聊 section 顺序应为 runtime → people → group_brain → group_profile → watched → memory（零 scene / conduct / persona），实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
-    "watched",
-    `群聊 watched 应位于 system prompt 最末尾，实际：${memSections.join(" -> ")}`,
+    "memory",
+    `群聊 memory 应位于 system prompt 最末尾，实际：${memSections.join(" -> ")}`,
   );
   assert.deepEqual(
     freeUnc.collapsed.sections.map((s) => s.key),
@@ -299,9 +299,9 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
     "主人私聊 section 顺序应为 runtime -> people -> scene -> ops -> persona",
   );
   assert.equal(
-    withMemAndWatch.diagnostics.some((d) => d.code === "dynamic_section_before_frozen_memory"),
+    withMemAndWatch.diagnostics.some((d) => d.code === "section_after_tail_memory"),
     false,
-    "memory 在 watched 之前不应触发 dynamic_section_before_frozen_memory",
+    "memory 位于最末尾不应触发 section_after_tail_memory",
   );
   assert.ok(
     withMemAndWatch.userMessage.text.includes("[记忆参考]"),
@@ -408,8 +408,8 @@ test("buildDiagnostics 回归守卫：准确检出全部 P0/P1 诊断（含全�
     sections: [
       { key: "runtime", chars: 100, sharePct: 50, tagged: false, text: "" },
       { key: "ops", chars: 50, sharePct: 25, tagged: true, text: "" },
-      { key: "watched", chars: 20, sharePct: 10, tagged: true, text: "" },
       { key: "memory", chars: 30, sharePct: 15, tagged: true, text: "" },
+      { key: "watched", chars: 20, sharePct: 10, tagged: true, text: "" },
     ],
     privateOnlyTools: ["config"],
   });
@@ -418,7 +418,7 @@ test("buildDiagnostics 回归守卫：准确检出全部 P0/P1 诊断（含全�
   assert.ok(groupCodes.has("system_content_precedes_sections"));
   assert.ok(groupCodes.has("group_chat_has_ops_section"));
   assert.ok(groupCodes.has("group_chat_exposes_private_tools"));
-  assert.ok(groupCodes.has("dynamic_section_before_frozen_memory"));
+  assert.ok(groupCodes.has("section_after_tail_memory"));
   assert.equal(groupDiags.find((d) => d.code === "group_chat_exposes_private_tools")?.severity, "P0");
 
   // 全静态 eager 守卫：deferred 残留 / tool_catalog section 都是 P0；worker / root 路由暴露私聊专属工具同样是 P0
