@@ -16,6 +16,7 @@ import {
 import type { RecentChatMessage } from "../channel/debounce.ts";
 import { isGroupChatKey } from "../channel/address.ts";
 import { isUncensoredModel } from "../fish-config.ts";
+import { ledgerOf } from "../egress/ledger.ts";
 import { SPEAKER_REPLY_ENTRY_KIND } from "../compact.ts";
 import { runGroupSpeaker, type RunGroupSpeakerInput, type RunGroupSpeakerResult } from "./group-speaker.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
@@ -27,6 +28,8 @@ const BRIEF_IGNORE = "ignore" as const;
 export interface GroupHandoffInput {
   readonly chatKey: string;
   readonly convId: string;
+  /** 本群当前激活人格名（透传给 Speaker 加载完整人格书与开口分寸）。 */
+  readonly personaName?: string;
   /** 当拍注入窗口原文（已渲染、未包宿主指令）。 */
   readonly beat: string;
   readonly brief: SituationBrief | undefined;
@@ -37,6 +40,7 @@ export interface GroupHandoffInput {
   readonly seenLinks: ReadonlySet<string>;
   readonly enqueue: RunGroupSpeakerInput["enqueue"];
   readonly onSayCall?: (text: string) => void;
+  readonly now?: () => number;
 }
 
 export interface GroupHandoffOutcome {
@@ -138,11 +142,14 @@ export function createGroupBrainBridge(): GroupBrainBridge {
       const candidates = speakerCandidatesForChat(chatKey);
       const uncensored = fishConfig().config.uncensoredModels;
       const brief = input.brief ?? buildFallbackBrief(input.recentMessages, templates.brainFallbackScene);
-      const now = Date.now();
+      const clock = input.now ?? Date.now;
+      const now = clock();
+      const ledger = ledgerOf(input.convId);
       const result: RunGroupSpeakerResult = await runGroupSpeaker({
         prompts: fish.prompts,
         chatKey,
         conversationId: input.convId,
+        ...(input.personaName !== undefined ? { personaName: input.personaName } : {}),
         packet: { beat: input.beat, brief, snapshot: trackerOf(chatKey).snapshot(), recentMessages: input.recentMessages },
         candidates,
         circuit: modelCircuit,
@@ -151,10 +158,12 @@ export function createGroupBrainBridge(): GroupBrainBridge {
         ...(input.anchorMsgId !== undefined ? { anchorMsgId: input.anchorMsgId } : {}),
         mustReply: input.mustAnswer,
         seenLinks: input.seenLinks,
+        recent: ledger.recent,
+        secrets: ledger.secrets,
         enqueue: input.enqueue,
         onSayCall: input.onSayCall,
         models,
-        now: () => now,
+        now: clock,
       });
       for (const entry of result.usage) {
         usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, now, "speaker");

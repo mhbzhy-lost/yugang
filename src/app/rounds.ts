@@ -705,14 +705,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
         try {
           const result = await submission.wait(ctx);
-          const sayCount = sayCalled.get(subId) ?? 0;
+          let sayCount = sayCalled.get(subId) ?? 0;
           const workingTools = new Set(workingSent.get(subId) ?? []);
           // ── 群聊交棒（S7）：仍在轮级 try 内、clearSeenLinks / 释放 inFlight 之前；简报由 submit_situation_brief 写入 ──
           if (isGroup && roundKind !== "worker" && result.status === "done") {
+            const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
             groupOutcome = await groupBrain.handoff({
               chatKey,
               convId: convKey,
-              beat: input.beatText ?? (typeof payloadContent === "string" ? payloadContent : ""),
+              personaName: activePersona,
+              beat: input.beatText ?? content,
               brief: groupBrain.takeBrief(subId),
               mustAnswer: input.mustAnswer ?? trigger.mentionsBot,
               recentMessages: input.beatMessages ?? [],
@@ -720,10 +722,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               ...(trigger.messageId !== undefined ? { anchorMsgId: String(trigger.messageId) } : {}),
               seenLinks: seenLinksOf(subId),
               enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
+              now: () => input.roundNow ?? replayNow(),
               onSayCall: (text) => {
                 spokenTexts.push(text);
+                sayCount += 1;
                 totalSayCount += 1;
-                if (firstSpeakAt === undefined) firstSpeakAt = Date.now();
+                if (firstSpeakAt === undefined) firstSpeakAt = input.roundNow ?? replayNow();
               },
             });
           }
