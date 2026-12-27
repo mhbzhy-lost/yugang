@@ -212,9 +212,9 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
 });
 
-test("messages/ 领域目录：6 个文件全量加载、272 条 key 零丢失零重名，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
+test("messages/ 领域目录：6 个文件全量加载、272+205 条 key 零丢失零重名，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
   const centerKeys = Object.keys(loadPrompts(PROMPTS).messages);
-  assert.equal(centerKeys.length, 272, "中心文案 key 总数必须与拆分前一致");
+  assert.equal(centerKeys.length, 477, "中心文案 key 总数必须与拆分前一致");
   assert.equal(existsSync(join(PROMPTS, "messages.md")), false, "根级旧 prompt/messages.md 必须删除");
   assert.deepEqual(readdirSync(join(PROMPTS, "messages")).sort(), [...PROMPT_MESSAGE_FILES].sort(), "messages/ 只允许 6 个登记文件");
   const perFile = PROMPT_MESSAGE_FILES.map((file) => Object.keys(parseMessageTable(readFileSync(join(PROMPTS, "messages", file), "utf8"), file)));
@@ -298,7 +298,7 @@ test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，l
 
 test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读且不污染缓存；requireMessage 缺 key（含 {}）fail-fast", () => {
   assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。");
-  assert.equal(Object.keys(loadDefaultMessages()).length, 272);
+  assert.equal(Object.keys(loadDefaultMessages()).length, 477);
   const tmp = mkdtempSync(join(tmpdir(), "yg-default-"));
   try {
     mkdirSync(join(tmp, "messages"), { recursive: true });
@@ -336,8 +336,12 @@ test("referencedMessageKeys 识别 requireMessage / renderPromptMessage / loadDe
     'const b = renderPromptMessage(m, "k2", {});',
     'const c = loadDefaultMessages()["k3"];',
     'const d = messages["k4"];',
+    'const e = t("k5");',
+    'const f = t(flag ? "k6" : "k7", { a: 1 });',
+    'const g = at("k8"); // 非词边界，不算',
+    'const h = say("k9");',
   ].join("\n");
-  assert.deepEqual(referencedMessageKeys(source), ["k4", "k1", "k2", "k3"]);
+  assert.deepEqual(referencedMessageKeys(source), ["k4", "k1", "k2", "k3", "k9", "k5", "k6", "k7"]);
 });
 
 test("prompt/ 下（含子目录）零 .json：独立画图 Agent 的 Schema 只住 agents/，prompt/ 回归纯 Markdown", () => {
@@ -1369,11 +1373,20 @@ function referencedMessageKeys(source: string): string[] {
   for (const match of source.matchAll(/messages\["([a-z0-9_]+)"\]/g)) keys.add(match[1]!);
   for (const match of source.matchAll(/(?:requireMessage|renderPromptMessage)\(\s*[^,()]+,\s*"([a-z][a-z0-9_]+)"/g)) keys.add(match[1]!);
   for (const match of source.matchAll(/loadDefaultMessages\([^)]*\)\["([a-z][a-z0-9_]+)"\]/g)) keys.add(match[1]!);
-  for (let index = 0; (index = source.indexOf("say(", index)) !== -1; index += 4) {
+  // `t(` 是 Task 3 起各模块对 renderPromptMessage(messages, key, vars, promptRoot) 的本地别名（文案表随 messages / promptRoot 透传）
+  keysOfCalls(source, "say(", keys);
+  keysOfCalls(source, "t(", keys);
+  return [...keys];
+}
+
+/** 扫描 `name(` 调用的整个实参段（括号配对、跳过字符串里的括号），收集其中所有文案 key 字面量（含三元分支）。 */
+function keysOfCalls(source: string, call: string, keys: Set<string>): Set<string> {
+  for (let index = 0; (index = source.indexOf(call, index)) !== -1; index += call.length) {
+    if (call === "t(" && /[A-Za-z0-9_$]/.test(source[index - 1] ?? "")) continue;
     let depth = 0;
     let quote: string | undefined;
     let argument = "";
-    for (let cursor = index + 3; cursor < source.length; cursor++) {
+    for (let cursor = index + call.length; cursor < source.length; cursor++) {
       const char = source[cursor]!;
       if (quote !== undefined) {
         if (char === "\\") cursor++;
@@ -1391,7 +1404,7 @@ function referencedMessageKeys(source: string): string[] {
     }
     for (const match of argument.matchAll(/"([a-z][a-z0-9_]+)"/g)) keys.add(match[1]!);
   }
-  return [...keys];
+  return keys;
 }
 
 test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占位符，≤900 字", () => {

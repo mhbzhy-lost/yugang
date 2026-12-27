@@ -14,7 +14,10 @@ import { join } from "node:path";
 import type { AssistantMessage, ImageContent, Models, TextContent, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
-import type { PromptSet } from "../prompt/index.ts";
+import { renderPromptMessage, type PromptSet } from "../prompt/index.ts";
+
+/** 无 messages 注入：任务帧 / 观测提示 / 保底摘要统一读 prompt/messages/subagents.md（t 为 renderPromptMessage 别名）。 */
+const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars);
 import type { BrowserActionResult, BrowserClient, BrowserContentKind } from "./client.ts";
 import {
   hasSensitiveUrlCredentials,
@@ -353,7 +356,7 @@ function formatLlmObservation(
   if (res.title) lines.push(`title: ${sanitizeBrowserCaptureText(res.title, 200, extraSecrets)}`);
   if (!res.ok) lines.push(`error: ${sanitizeBrowserCaptureText(res.error, 300, extraSecrets)}`);
   if (sandboxFiles.length > 0) lines.push(`sandboxFiles: ${sandboxFiles.join(", ")}`);
-  if (atMaxSteps) lines.push("note: 已达最大步数，请立即总结当前结果，不要再调用工具。");
+  if (atMaxSteps) lines.push(t("browser_max_steps_note"));
 
   if (res.ok && res.tabs && res.tabs.length > 0) {
     lines.push("", "[Tabs]");
@@ -373,7 +376,7 @@ function formatLlmObservation(
     }
   }
 
-  return truncateUtf8(lines.join("\n"), MAX_LLM_OBSERVATION_BYTES, "\n...(观测已截断，完整内容已同步沙盒)");
+  return truncateUtf8(lines.join("\n"), MAX_LLM_OBSERVATION_BYTES, `\n${t("browser_obs_truncated")}`);
 }
 
 function buildInitialUserMessage(
@@ -383,23 +386,18 @@ function buildInitialUserMessage(
   extraSecrets: readonly string[],
 ): string {
   const safeTask = sanitizeBrowserCaptureText(task, 4000, extraSecrets);
-  const parts = [`任务：${safeTask}`];
-  if (startUrl && startUrl.trim()) {
-    const safeUrl = sanitizeBrowserCaptureText(startUrl.trim(), 2000, extraSecrets);
-    parts.push(`初始网址（startUrl）：${safeUrl}`);
-  }
-  parts.push(`最大步数：${maxSteps} 步。请直接调用浏览器工具完成任务，并在最后用简洁中文总结结果。`);
+  const parts = [t("browser_task", { task: safeTask })];
+  const safeUrl = startUrl?.trim() ? sanitizeBrowserCaptureText(startUrl.trim(), 2000, extraSecrets) : "";
+  if (startUrl?.trim()) parts.push(t("browser_start_url", { url: safeUrl }));
+  parts.push(t("browser_max_steps", { max: String(maxSteps) }));
   return parts.join("\n");
 }
 
 /** 最终汇总被截断（stopReason=length 且无文本）时的保底摘要：说明已完成步数并列出沙盒文件，供上层直接 read / grep。 */
 function buildTruncatedSummary(steps: readonly BrowserAuditStep[], sandboxFiles: readonly string[]): string {
-  const lines = [`浏览器任务的最终汇总被模型输出截断，但已完成 ${steps.length} 步操作，成果已保留。`];
-  if (sandboxFiles.length > 0) {
-    lines.push("沙盒文件（可直接 read / grep 读取完整内容）：", ...sandboxFiles.map((f) => `- ${f}`));
-  } else {
-    lines.push("本轮没有落盘的沙盒文件。");
-  }
+  const lines = [t("browser_truncated_summary", { steps: String(steps.length) })];
+  if (sandboxFiles.length > 0) lines.push(t("browser_sandbox_files_header"), ...sandboxFiles.map((f) => `- ${f}`));
+  else lines.push(t("browser_no_sandbox_files"));
   return lines.join("\n");
 }
 
@@ -745,9 +743,9 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
 
   if (!summary) {
     if (aborted) {
-      summary = finalError ? `浏览器任务未完成：${finalError}` : "浏览器任务已中止";
+      summary = finalError ? t("browser_summary_incomplete", { error: finalError }) : t("browser_summary_aborted");
     } else if (steps.length > 0) {
-      summary = "浏览器任务已完成";
+      summary = t("browser_summary_done");
     }
   }
 

@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { Usage } from "@earendil-works/pi-ai";
-import { loadPromptText, type PromptSet } from "../prompt/index.ts";
+import { loadPromptText, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
 import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent.ts";
 import type { BrowserClient } from "../browser/client.ts";
 import { createBrowserSandboxSink } from "../browser/sandbox-sink.ts";
@@ -268,7 +268,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
         for (const url of result.verifiedFinalUrls) recordVerifiedUrl(tracker, sanitizeUrl(url));
         const empty = result.aborted && result.steps.length === 0;
         return {
-          text: renderBrowserObservation(result, closeWarning, secrets),
+          text: renderBrowserObservation(result, closeWarning, secrets, options.prompts.messages),
           ...(empty ? { isError: true } : {}),
         };
       } finally {
@@ -358,15 +358,27 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
 }
 
 /** 回给 coding 模型的浏览器观测：摘要 + 已核验停留网址 + 沙盒抓包文件（供 read / grep 翻看）。 */
-function renderBrowserObservation(result: BrowserSubagentResult, closeWarning: string | undefined, secrets: readonly string[]): string {
-  const lines = [`[浏览器结果] steps=${result.steps.length}${result.aborted ? "（已中止 / 未完全结束）" : ""}`];
-  if (result.error) lines.push(`状态说明：${result.error}`);
-  if (result.summary) lines.push(`摘要：\n${result.summary}`);
-  if (result.verifiedFinalUrls.length > 0) lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((url) => `- ${url}`).join("\n")}`);
-  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
-  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
-  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 grep / read 读取上述沙盒文件核对完整正文、表格或长列表。");
+function renderBrowserObservation(
+  result: BrowserSubagentResult,
+  closeWarning: string | undefined,
+  secrets: readonly string[],
+  messages: Readonly<Record<string, string>>,
+): string {
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
+  const lines = [
+    t("coding_browser_result_header", { steps: String(result.steps.length), aborted: result.aborted ? t("coding_browser_aborted") : "" }),
+  ];
+  if (result.error) lines.push(t("coding_browser_status", { error: result.error }));
+  if (result.summary) lines.push(t("coding_browser_summary"), result.summary);
+  if (result.verifiedFinalUrls.length > 0) {
+    lines.push(t("coding_browser_verified_header"), ...result.verifiedFinalUrls.map((url) => `- ${url}`));
+  }
+  if (result.indexFile) lines.push(t("coding_browser_index", { file: result.indexFile }));
+  if (result.sandboxFiles.length > 0) {
+    lines.push(t("coding_browser_sandbox_files", { count: String(result.sandboxFiles.length), files: result.sandboxFiles.join(", ") }));
+  }
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push(t("coding_browser_hint"));
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
-  if (warnings.length > 0) lines.push(`告警：${warnings.join("；")}`);
+  if (warnings.length > 0) lines.push(t("coding_browser_warnings", { warnings: warnings.join("；") }));
   return cleanObservation(lines.join("\n"), secrets);
 }

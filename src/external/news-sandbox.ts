@@ -10,6 +10,7 @@
  *  - 纯落盘：零 LLM、零 DB；写入失败直接抛错，由 news-agent 决定降级为内联清单。
  */
 import { splitUtf8ByBytes } from "../browser/sandbox-sink.ts";
+import { loadPromptText, renderPromptMessage, renderTemplate, requireMessage } from "../prompt/index.ts";
 import { sanitizeSandboxOutput, type SandboxClient } from "../sandbox/client.ts";
 import {
   NEWS_DAY_HEADER_PREFIX,
@@ -71,11 +72,13 @@ export interface NewsSandboxWriteOptions {
   readonly topicLimits?: ReadonlyMap<string, number>;
   /** 各板块重点来源（`news.topics[].prioritySources`）：写在索引各板块下，提示编辑优先翻看。 */
   readonly prioritySourcesByTopic?: ReadonlyMap<string, readonly string[]>;
+  /** prompt 资产根（任务帧 / 索引说明 / 单行字段头均按此根现读）；缺省用仓库默认根。 */
+  readonly promptRoot?: string;
   readonly signal?: AbortSignal;
 }
 
 const INDEX_FILE = "news/index.md";
-const UNKNOWN_DATE_LABEL = "日期未知";
+const UNKNOWN_DATE_LABEL = requireMessage(undefined, "news_date_unknown");
 
 interface TopicGroup {
   readonly topic: string;
@@ -111,11 +114,11 @@ function countBy(items: readonly NewsItem[]): Map<string, number> {
 }
 
 /** 单 topic 源料正文：标题行 + 播报日期 / 条数 + 逐条候选行（不含链接）。 */
-function renderTopicFile(group: TopicGroup, localDay: string | undefined): string {
+function renderTopicFile(group: TopicGroup, localDay: string | undefined, promptRoot?: string): string {
   const head = [`# ${group.topic}`];
   const meta = [
     localDay ? `${NEWS_DAY_HEADER_PREFIX}${localDay}` : "",
-    `本板块共 ${group.entries.length} 条`,
+    renderPromptMessage(undefined, "news_topic_count", { count: String(group.entries.length) }, promptRoot),
   ].filter(Boolean);
   if (meta.length > 0) head.push(...meta);
   return [...head, "", ...group.entries.map((entry) => formatNewsCandidateLine(entry.item, entry.ref))].join("\n");
@@ -123,36 +126,35 @@ function renderTopicFile(group: TopicGroup, localDay: string | undefined): strin
 
 /** 索引正文：每个 topic 的文件 / 专属上限 / 重点来源 / 日期范围 / 来源分布 / 日期未知条目。 */
 function renderIndexFile(layout: Omit<NewsSandboxLayout, "indexFile">, options: NewsSandboxWriteOptions): string {
+  const { promptRoot } = options;
+  const t = (key: string, vars: Record<string, string>): string => renderPromptMessage(undefined, key, vars, promptRoot);
   // 上限未知（既没登记也没给缺省值）时不写上限行，绝不写成「最多 0 条」误导编辑
   const limitOf = (topic: string): number | undefined => {
     const limit = topicOutputLimitOf(topic, options.perTopicOutput ?? Number.NaN, options.topicLimits);
     return Number.isInteger(limit) && limit >= 1 ? limit : undefined;
   };
-  const lines = ["# 新闻源料索引"];
+  const lines = [t("news_index_title", {})];
   if (layout.localDay) lines.push(`${NEWS_DAY_HEADER_PREFIX}${layout.localDay}`);
-  lines.push(
-    [
-      `每条格式：[编号] (来源 · 日期) 标题 — 简介；共 ${layout.total} 条，本目录不含链接。`,
-      "条目排序：配置了重点来源的板块优先置顶该来源条目，其余普通来源按关键词命中优先并跨源轮转兜底。",
-    ].join(" "),
-  );
+  // 索引说明两行由 frames/news-sandbox-index.md 提供（{{total}}），渲染后与原先两行以空格拼接逐字等价
+  lines.push(renderTemplate(loadPromptText("frames/news-sandbox-index.md", promptRoot), { total: String(layout.total) }));
   for (const topic of layout.topics) {
-    lines.push("", `## ${topic.order}. ${topic.topic}`);
-    lines.push(`- 文件：${topic.files.map((file) => `${file.path}（${file.count} 条）`).join("、")}`);
+    lines.push("", t("news_index_topic_heading", { order: String(topic.order), topic: topic.topic }));
+    lines.push(t("news_index_file", { files: topic.files.map((file) => t("news_index_file_item", { path: file.path, count: String(file.count) })).join("、") }));
     const limit = limitOf(topic.topic);
-    if (limit !== undefined) lines.push(`- 上限：最多 ${limit} 条`);
+    if (limit !== undefined) lines.push(t("news_index_limit", { limit: String(limit) }));
     const priority = options.prioritySourcesByTopic?.get(topic.topic);
-    if (priority && priority.length > 0) lines.push(`- 重点来源：${priority.map(newsSourceLabelOf).join(" / ")}`);
+    if (priority && priority.length > 0) lines.push(t("news_index_priority", { sources: priority.map(newsSourceLabelOf).join(" / ") }));
+    const unknownRefs = topic.unknownDateRefs.map((ref) => `[${ref}]`).join(" ");
     if (topic.dateFrom !== undefined && topic.dateTo !== undefined) {
       const unknown = topic.unknownDateRefs.length > 0
-        ? `；日期未知 ${topic.unknownDateRefs.length} 条（${topic.unknownDateRefs.map((ref) => `[${ref}]`).join(" ")}），拿不准时间线可 search 核实`
+        ? t("news_index_date_unknown", { count: String(topic.unknownDateRefs.length), refs: unknownRefs })
         : "";
-      lines.push(`- 日期：${topic.dateFrom === topic.dateTo ? topic.dateFrom : `${topic.dateFrom} ~ ${topic.dateTo}`}${unknown}`);
+      lines.push(t("news_index_date", { range: topic.dateFrom === topic.dateTo ? topic.dateFrom : `${topic.dateFrom} ~ ${topic.dateTo}`, unknown }));
     } else if (topic.unknownDateRefs.length > 0) {
-      lines.push(`- 日期：全部未知（${topic.unknownDateRefs.length} 条），拿不准时间线可 search 核实`);
+      lines.push(t("news_index_date_all_unknown", { count: String(topic.unknownDateRefs.length) }));
     }
     const sources = [...topic.sources.entries()].map(([source, count]) => `${newsSourceLabelOf(source)} ${count}`).join(" · ");
-    if (sources.length > 0) lines.push(`- 来源：${sources}`);
+    if (sources.length > 0) lines.push(t("news_index_sources", { sources }));
   }
   return lines.join("\n");
 }
@@ -174,7 +176,7 @@ export async function writeNewsCandidatesToSandbox(
 
   const topics: NewsSandboxTopic[] = [];
   for (const group of groupByTopic(candidates.entries)) {
-    const body = sanitizeSandboxOutput(renderTopicFile(group, options.localDay), NEWS_SANDBOX_TOPIC_MAX_CHARS);
+    const body = sanitizeSandboxOutput(renderTopicFile(group, options.localDay, options.promptRoot), NEWS_SANDBOX_TOPIC_MAX_CHARS);
     const chunks = splitUtf8ByBytes(body, NEWS_SANDBOX_MAX_FILE_BYTES);
     const files: NewsSandboxFile[] = [];
     for (let i = 0; i < chunks.length; i++) {
@@ -215,27 +217,28 @@ export interface NewsSandboxTaskOptions {
   readonly topicLimits?: ReadonlyMap<string, number>;
   /** 各板块重点来源（`news.topics[].prioritySources`）：单独一行提示编辑优先翻看。 */
   readonly prioritySourcesByTopic?: ReadonlyMap<string, readonly string[]>;
+  readonly promptRoot?: string;
 }
 
 /** 沙盒模式下子代理的初始任务：只有播报日期、板块与各自上限、重点来源、文件入口——极度清爽，不塞全量清单。 */
 export function buildNewsSandboxTask(layout: NewsSandboxLayout, options: NewsSandboxTaskOptions): string {
-  const lines: string[] = [];
-  if (layout.localDay) lines.push(`${NEWS_DAY_HEADER_PREFIX}${layout.localDay}`, "");
-  lines.push(
-    `今天的新闻原始源料已放进沙盒 news/ 目录（共 ${layout.total} 条）。先 read 读 ${layout.indexFile} 看全貌，`,
-    "再用 grep / read 按需翻阅筛选。",
-    "",
-    "板块（顺序即提交 sections 的顺序，括号内为该板块的条数上限）：",
-  );
-  for (const topic of layout.topics) {
+  const { promptRoot } = options;
+  const t = (key: string, vars: Record<string, string>): string => renderPromptMessage(undefined, key, vars, promptRoot);
+  const topicLines = layout.topics.map((topic) => {
     const limit = topicOutputLimitOf(topic.topic, options.perTopicOutput, options.topicLimits);
-    lines.push(`- ${topic.topic}（最多 ${limit} 条）：${topic.files.map((file) => file.path).join("、")}（共 ${topic.count} 条）`);
-  }
+    return t("news_sandbox_topic", { topic: topic.topic, limit: String(limit), files: topic.files.map((file) => file.path).join("、"), count: String(topic.count) });
+  });
   const hints = layout.topics.flatMap((topic) => {
     const sources = options.prioritySourcesByTopic?.get(topic.topic);
     return sources && sources.length > 0 ? [newsPriorityHintOf(topic.topic, sources)] : [];
   });
-  if (hints.length > 0) lines.push("", `重点来源：${hints.join("；")}。`);
-  lines.push("", "选材改写好后调用 submit_news_digest 交稿。");
-  return lines.join("\n");
+  // 多行壳读 frames/news-sandbox-task.md：{{day_header}}=「播报日期：…\n」（无日期为空串），{{priority_block}}=「\n重点来源：…。\n」（无则空串）
+  return renderTemplate(loadPromptText("frames/news-sandbox-task.md", promptRoot), {
+    day_header: layout.localDay ? `${NEWS_DAY_HEADER_PREFIX}${layout.localDay}\n\n` : "",
+    total: String(layout.total),
+    index_file: layout.indexFile,
+    topics: topicLines.join("\n"),
+    priority_block: hints.length > 0 ? `\n${t("news_sandbox_priority", { hints: hints.join("；") })}\n` : "",
+    submit: t("news_sandbox_submit", {}),
+  });
 }

@@ -23,6 +23,7 @@ import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
 import { renderContextEnvelopeBlock, type DispatchContextEnvelope } from "../context-envelope.ts";
+import { requireMessage } from "../../prompt/index.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
@@ -108,16 +109,19 @@ export function renderResearchTask(input: {
   readonly task: string;
   readonly urls: readonly string[];
   readonly contextEnvelope?: DispatchContextEnvelope;
+  readonly messages?: Readonly<Record<string, string>>;
+  readonly promptRoot?: string;
 }): string {
   const task = neutralizeSpoofedHostTags(input.task).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").trim();
   const urls = input.urls.map((url) => url.trim()).filter((url) => url.length > 0);
-  const lines = ["调研任务"];
+  const { messages, promptRoot } = input;
+  const lines = [requireMessage(messages, "research_task_title", promptRoot)];
   if (urls.length > 0) {
-    lines.push("起始网址：");
+    lines.push(requireMessage(messages, "research_start_urls_header", promptRoot));
     for (const url of urls) lines.push(`- ${url}`);
   }
-  lines.push("要求：", task);
-  const envelope = renderContextEnvelopeBlock(input.contextEnvelope);
+  lines.push(requireMessage(messages, "task_request", promptRoot), task);
+  const envelope = renderContextEnvelopeBlock(input.contextEnvelope, promptRoot);
   if (envelope) lines.push("", envelope);
   return lines.join("\n");
 }
@@ -164,7 +168,12 @@ export async function runResearchSubagent(input: ResearchSubagentInput): Promise
     role: "research",
     systemPrompt: input.systemPrompt,
     tools,
-    task: renderResearchTask({ task: input.task, urls: input.urls, ...(input.contextEnvelope ? { contextEnvelope: input.contextEnvelope } : {}) }),
+    task: renderResearchTask({
+      task: input.task,
+      urls: input.urls,
+      ...(input.contextEnvelope ? { contextEnvelope: input.contextEnvelope } : {}),
+      ...(input.deps.prompts.messages ? { messages: input.deps.prompts.messages } : {}),
+    }),
     candidates: input.candidates,
     models: input.models,
     ...(input.circuit ? { circuit: input.circuit } : {}),

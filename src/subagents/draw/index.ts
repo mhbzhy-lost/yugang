@@ -17,7 +17,7 @@
  * 进画师前中和伪造宿主标签并剔除 bidi / 零宽字符，绝不拼进 system prompt；角色卡库 `{{characterCards}}` 在装配时
  * 渲染进静态 systemPrompt（磁盘目录，任务期不变，保护前缀缓存）。
  */
-import type { AgentToolSpec } from "../../prompt/index.ts";
+import { loadPromptText, renderPromptMessage, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
@@ -128,7 +128,9 @@ export function renderDrawSystemPrompt(input: {
   const backend = getDrawBackend(backendId, input.deps.drawBackends);
   const supportsCards = backend?.capabilities.characterCards === true;
   const catalog = supportsCards && input.hasExplicitRef !== true ? loadAvailableCharacterCards(input.deps.drawCardsRoot) : undefined;
-  const characterCards = catalog ? formatCardCatalogForDrawer(catalog) : "当前未配置角色卡";
+  const characterCards = catalog
+    ? formatCardCatalogForDrawer(catalog, { messages: input.deps.prompts.messages })
+    : requireMessage(input.deps.prompts.messages, "draw_card_catalog_empty");
   return input.systemPrompt.replace(/\{\{characterCards\}\}/g, characterCards);
 }
 
@@ -145,36 +147,41 @@ export function renderDrawTask(input: {
   readonly deps?: ToolPackageDeps;
   readonly drawModelGuides?: Readonly<Record<string, string>>;
   readonly contextEnvelope?: DispatchContextEnvelope;
+  readonly promptRoot?: string;
 }): string {
   const prompt = neutralizeSpoofedHostTags(input.prompt).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").trim();
-  const lines = ["画图任务", `模式：${input.mode}`];
-  if (input.refs.length > 0) lines.push(`参考图：${input.refs.join("、")}`);
-  if (input.aspectRatio !== undefined && input.mode !== "gif") lines.push(`比例：${input.aspectRatio}`);
-  lines.push("要求：", prompt);
+  // 任务帧标签：deps 可达时走 deps.prompts.messages（中心视图），否则回落默认文案表（均登记在 prompt/messages/subagents.md）
+  const { promptRoot } = input;
+  const messages = input.deps?.prompts.messages;
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars, promptRoot);
+  const lines = [t("draw_task_title"), t("draw_task_mode", { mode: input.mode })];
+  if (input.refs.length > 0) lines.push(t("draw_task_refs", { refs: input.refs.join("、") }));
+  if (input.aspectRatio !== undefined && input.mode !== "gif") lines.push(t("draw_task_ratio", { ratio: input.aspectRatio }));
+  lines.push(t("draw_task_request"), prompt);
   const { conversationId, deps } = input;
-  const envelope = renderContextEnvelopeBlock(input.contextEnvelope);
+  const envelope = renderContextEnvelopeBlock(input.contextEnvelope, promptRoot);
   if (envelope) lines.push("", envelope);
   if (conversationId === undefined || deps === undefined) return lines.join("\n");
 
   const normalizedRefs = input.refs.map((ref) => normalizeRefInput(ref)).filter((ref): ref is string => ref !== undefined);
   const hasExplicitRef = normalizedRefs.length > 0;
   if (hasExplicitRef && input.mode !== "gif") {
-    lines.push("", "（上层已提供参考图，本次为改图模式：`draw` 的 `ref` 原样填入给定路径、忽略 ratio、不要传 characters；不要照搬历史里旧文生图的设定，在 layout_prompt 写清基于参考图改什么、保留什么，在 prompt 写改后画面的 V8 质感描述）");
+    lines.push("", loadPromptText("frames/draw-edit-guidance.md", promptRoot));
   }
   const session = snapshotDrawSession(conversationId);
   const backendId = activeMainDrawBackendId(deps);
   const backend = getDrawBackend(backendId, deps.drawBackends);
   const cardCatalog = backend?.capabilities.characterCards === true && !hasExplicitRef ? loadAvailableCharacterCards(deps.drawCardsRoot) : undefined;
-  const roleRecall = buildRoleRecallBlock(prompt, session.turns, backend, cardCatalog, hasExplicitRef);
+  const roleRecall = buildRoleRecallBlock(prompt, session.turns, backend, cardCatalog, hasExplicitRef, { messages, promptRoot });
   if (roleRecall) lines.push("", roleRecall);
-  const history = buildDrawHistoryBlock(session.turns);
+  const history = buildDrawHistoryBlock(session.turns, { messages, promptRoot });
   if (history) lines.push("", history);
   if (backendId !== MAIN_DRAW_BACKEND_ID) {
     const guideKey = drawModelKeyOfBackend(backendId);
     const guideLines = renderDrawModelGuideLines(guideKey ?? backendId, input.drawModelGuides);
-    lines.push("", `【底模写法提示】当前接的不是默认的 Wan 双轨底模（${backendId}）：layout_prompt 可以不传，prompt 按下面该底模的硬性要求写。`);
+    lines.push("", t("draw_backend_hint", { backend: backendId }));
     if (guideLines.length > 0) lines.push(...guideLines);
-    else lines.push("  （该底模没有额外指南：按系统提示的默认写法，核心 tag + 英文自然语言画面描述）");
+    else lines.push(`  ${t("draw_backend_guide_missing")}`);
   }
   return lines.join("\n");
 }

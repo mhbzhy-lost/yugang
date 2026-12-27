@@ -22,7 +22,7 @@
  */
 import { extname, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { renderTemplate, type AgentToolSpec } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
 import {
   chatSandboxRoot,
@@ -488,19 +488,16 @@ async function describeFencedImage(input: {
   const read = input.fenced;
   const isGenRef = ref.startsWith("gen/");
   const isPng = read.mime === "image/png";
-  const emptyMetadataText = messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt";
+  // look_metadata_* 登记在 src/tools/look/messages.json（中心视图静态可见），缺 key 直接抛错而非裸字面兜底
+  const emptyMetadataText = (messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_look_metadata_empty"));
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
   let metadata: string | undefined;
   if (isPng) {
-    metadata = formatPngMetadata(
-      read.bytes,
-      ref,
-      emptyMetadataText,
-      messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
-    );
+    metadata = formatPngMetadata(read.bytes, ref, emptyMetadataText, (messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid")));
   }
   // gen/ 出图无条件附元数据（即使没有可读 prompt 也说明）；群友图只在真的带 ComfyUI prompt 时才附
   const metadataBlock = metadata !== undefined && (isGenRef || !metadata.startsWith(emptyMetadataText))
-    ? `【PNG 元数据】\n${metadata}`
+    ? `${t("draw_png_metadata_header")}\n${metadata}`
     : undefined;
 
   let visionText: string | undefined;
@@ -545,10 +542,10 @@ async function describeFencedImage(input: {
     if (signal?.aborted) throw error;
     if (metadataBlock === undefined) throw new Error(reason);
     // gen/ 出图：视觉没看成也把元数据交给画师，并说明看图失败（绝不硬编图里的内容）
-    return `${metadataBlock}\n\n【视觉描述】${messages["draw_look_failed"] ?? "draw_look_failed"}（${reason.slice(0, 120)}）`;
+    return `${metadataBlock}\n\n${t("draw_vision_header")}${t("draw_look_failed")}（${reason.slice(0, 120)}）`;
   }
-  const blocks = [`【视觉描述】${visionText}`];
-  if (question) blocks.unshift(`（重点确认：${question}）`);
+  const blocks = [`${t("draw_vision_header")}${visionText}`];
+  if (question) blocks.unshift(t("draw_vision_question", { question }));
   if (metadataBlock) blocks.push(metadataBlock);
   return blocks.join("\n\n");
 }

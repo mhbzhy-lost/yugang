@@ -46,7 +46,7 @@ import { resolveSandboxClient } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import { execXSearchKernel } from "../../tools/x_search/tool.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
-import type { AgentToolSpec } from "../../prompt/index.ts";
+import { renderPromptMessage, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import { isEhDomainUrl } from "../eh/dispatch-tool.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../types.ts";
 
@@ -222,16 +222,27 @@ function plainObservation(output: KernelTextOutput["output"]): SubagentToolResul
 }
 
 /** 浏览器观测回执（单轨抓包，无截屏提示）；沙盒路径供基座 grep / read 翻看。 */
-function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: string): string {
-  const lines = [`[浏览器子代理结果] runId=${result.runId} steps=${result.steps.length}${result.aborted ? " (已中止/未完全结束)" : ""}`];
-  if (result.error) lines.push(`状态说明：${result.error}`);
-  lines.push(`摘要：\n${result.summary}`);
-  if (result.verifiedFinalUrls.length > 0) lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((u) => `- ${u}`).join("\n")}`);
-  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
-  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
-  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 grep / read 读取上述沙盒文件，核对完整正文、表格或长列表。");
+function renderBrowserObservation(result: BrowserSubagentResult, closeWarning: string | undefined, messages: Readonly<Record<string, string>>): string {
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
+  const lines = [
+    t("research_browser_result_header", {
+      run_id: String(result.runId),
+      steps: String(result.steps.length),
+      aborted: result.aborted ? ` ${t("research_browser_aborted")}` : "",
+    }),
+  ];
+  if (result.error) lines.push(t("research_browser_status", { error: result.error }));
+  lines.push(t("research_browser_summary"), result.summary);
+  if (result.verifiedFinalUrls.length > 0) {
+    lines.push(t("research_browser_verified_header"), ...result.verifiedFinalUrls.map((u) => `- ${u}`));
+  }
+  if (result.indexFile) lines.push(t("research_browser_index", { file: result.indexFile }));
+  if (result.sandboxFiles.length > 0) {
+    lines.push(t("research_browser_sandbox_files", { count: String(result.sandboxFiles.length), files: result.sandboxFiles.join(", ") }));
+  }
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push(t("research_browser_hint"));
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
-  if (warnings.length > 0) lines.push(`告警：${warnings.join("；")}`);
+  if (warnings.length > 0) lines.push(t("research_browser_warnings", { warnings: warnings.join("；") }));
   return lines.join("\n");
 }
 
@@ -508,7 +519,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         }
         if (ctx.signal.aborted) {
           slot.settle(result.steps.length > 0);
-          throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error(result.error ?? "浏览器任务已中止");
+          throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error(result.error ?? requireMessage(messages, "research_browser_aborted_error"));
         }
         // 成功拿到结果：先清场再回执（close 失败只记告警，不影响已出结果）
         await closeSession();
@@ -521,7 +532,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         const empty = result.aborted && result.steps.length === 0;
         slot.settle(!empty);
         return {
-          text: renderBrowserObservation(result, closeWarning),
+          text: renderBrowserObservation(result, closeWarning, messages),
           ...(empty ? { isError: true } : {}),
           ...(verifiedUrls.length > 0 ? { verifiedUrls } : {}),
         };

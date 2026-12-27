@@ -34,6 +34,7 @@ import {
 } from "../coding/host.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import { IMAGE_PLACEHOLDER_RE, stripQuotedAuthorAt } from "./avscan.ts";
+import { requireMessage } from "../prompt/index.ts";
 
 export { CODING_STATUS_EMOJIS, remainderAfterLead, type CodingHostDeps } from "../coding/host.ts";
 
@@ -206,7 +207,7 @@ export async function runCodingCommand(input: CodingCommandInput, deps: CodingCo
     if (!quotedText && quotedImages.length === 0 && ownImages.length === 0) {
       return reply({ key: "coding_usage_hint" }, `cmd-coding-usage:${msg.chatKey}:${cmdKey}`);
     }
-    prompt = quotedText ? "请分析这条引用消息" : "请分析这张图";
+    prompt = quotedText ? requireMessage(undefined, "coding_prompt_analyze_quoted") : requireMessage(undefined, "coding_prompt_analyze_image");
   }
 
   // 冷却只限非主人（主人豁免，也不占用群友的冷却窗口）；按群隔离
