@@ -5,7 +5,10 @@
  * - 成功后登记 drawDeliveredPaths 供宿主异步回注渲染。
  */
 import { isDrawScopeUncertain } from "../tools/draw/tool.ts";
+import type { AgentToolSpec } from "../prompt/index.ts";
+import { requireMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import { workerToolSpec } from "./specs.ts";
 
 export interface BlackboxDrawRunArgs {
   readonly prompt: string;
@@ -20,23 +23,20 @@ export interface BlackboxDrawOptions {
   readonly conversationId: string;
   readonly drawScopeId: string;
   readonly drawDeliveredPaths: Set<string>;
+  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
+  /** 文案表；缺省读中心 prompt/messages。 */
+  readonly messages?: Readonly<Record<string, string>>;
   readonly runDraw: (args: BlackboxDrawRunArgs) => Promise<SubagentOutcome>;
 }
 
 export function createBlackboxDrawTool(opts: BlackboxDrawOptions): SubagentTool {
+  const spec = workerToolSpec(opts.specs, "generate_image");
+  const deliveredText = requireMessage(opts.messages, "worker_draw_delivered");
   return {
-    name: "generate_image",
-    description: "执行一次画图或改图任务（内部走专职画图子代理，单回合只允许一次提交）。",
-    parameters: {
-      type: "object",
-      properties: {
-        prompt: { type: "string", description: "画面需求描述（中文或英文）" },
-        ref: { type: "string", description: "可选：参考图相对路径（inbound/... 或 gen/...）" },
-        ratio: { type: "string", description: "可选：宽高比，如 3:4、16:9、1:1" },
-      },
-      required: ["prompt"],
-      additionalProperties: false,
-    },
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
     async execute(args, ctx): Promise<SubagentToolResult> {
       const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
       if (!prompt) return { isError: true, text: "draw_prompt_required" };
@@ -67,7 +67,7 @@ export function createBlackboxDrawTool(opts: BlackboxDrawOptions): SubagentTool 
         if (path.trim()) opts.drawDeliveredPaths.add(path.trim());
       }
       return {
-        text: outcome.summary || "已生成图片并准备交付。",
+        text: outcome.summary || deliveredText,
         mediaPaths: outcome.mediaPaths,
       };
     },

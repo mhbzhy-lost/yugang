@@ -1,3 +1,4 @@
+import { requireMessage } from "../prompt/index.ts";
 /**
  * SauceNAO 以图反查共享客户端（2026-12-21，EH 子代理 `saucenao` 工具专用，src/subagents/eh/tools.ts 消费）。
  *
@@ -117,11 +118,11 @@ export function resolveSauceNaoKey(credentialsPath: string = AUTH_PATH): string 
 
 /** readLookImage 的回执文案：外部客户端没有工具包 messages，这里只给机械错误细节（ref / size 由 readLookImage 渲染）。 */
 const LOOK_MESSAGES: Readonly<Record<string, string>> = {
-  look_missing: "图片不存在或不可读：{{ref}}",
-  look_outside: "图片不在媒体目录内：{{ref}}",
-  media_big: "图片超过 {{size}} MB 上限",
-  look_type: "不是可识别的图片文件（只认 PNG / JPEG / GIF / WebP）：{{ref}}",
-  look_metadata_invalid: "不是可识别的图片文件：{{ref}}",
+  look_missing: requireMessage(undefined, "look_read_look_missing"),
+  look_outside: requireMessage(undefined, "look_read_look_outside"),
+  media_big: requireMessage(undefined, "look_read_media_big"),
+  look_type: requireMessage(undefined, "look_read_look_type"),
+  look_metadata_invalid: requireMessage(undefined, "look_read_look_metadata_invalid"),
 };
 
 function throwIfAborted(signal: AbortSignal | undefined): void {

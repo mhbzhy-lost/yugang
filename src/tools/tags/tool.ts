@@ -17,7 +17,7 @@
  * 说明文字与参数 Schema 唯一来自 TOOL.md / schema.json / messages.json（factory 只消费 manifest）。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import {
   findCharacters,
   findShoeSection,
@@ -31,7 +31,7 @@ import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import {
   BATCH_DANBOORU_LIMIT,
-  CATEGORY_LABELS,
+  categoryLabel,
   MAX_BATCH_ITEM_LENGTH,
   MAX_BATCH_ITEMS,
   MAX_KEYWORD_LENGTH,
@@ -78,7 +78,7 @@ class TagsCsvMissingError extends Error {
 }
 
 function renderDanbooru(messages: Record<string, string>, rows: readonly DanbooruRow[]): string {
-  return renderDanbooruRows(messages["tags_character_danbooru"] ?? "{{tag}}", rows);
+  return renderDanbooruRows(messages["tags_character_danbooru"] ?? "{{tag}}", rows, undefined, messages);
 }
 
 /** category 运行时校验：缺省 / 空串 = 不过滤；其余必须是四个合法值之一（大小写不敏感），meta 一律拒绝。 */
@@ -126,13 +126,15 @@ function renderMultiSkins(
   ];
   if (first.source) lines.push(renderTemplate(messages["tags_character_source"] ?? "{{source}}", { source: first.source }));
   for (const entry of entries) {
-    const parts = findShoeSection(entry) ? "人物 / 衣服 / 鞋" : "人物 / 衣服";
+    const parts = findShoeSection(entry)
+      ? requireMessage(messages, "tags_parts_with_shoes")
+      : requireMessage(messages, "tags_parts_basic");
     lines.push(`- ${entry.key} · ${entry.name}（${parts}）`);
   }
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
     lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
       tag: displayTag(row),
-      category: CATEGORY_LABELS[row.category] ?? "?",
+      category: categoryLabel(row.category, deps.prompts.messages as Record<string, string>),
       count: row.count.toLocaleString(),
     }));
   }
@@ -161,7 +163,7 @@ function renderDetail(
       lines.push(`[${section.title}] ${section.tags.replace(/,\s*$/, "")}`);
     }
   } else {
-    const parts = findShoeSection(entry) ? "人物 / 衣服 / 鞋" : "人物 / 衣服";
+    const parts = requireMessage(messages, findShoeSection(entry) ? "tags_parts_with_shoes" : "tags_parts_default");
     lines.push(renderTemplate(messages["tags_character_parts"] ?? "{{parts}}", { parts }));
   }
 
@@ -169,7 +171,7 @@ function renderDetail(
   for (const row of related(rows, keyword, RELATED_LIMIT, category)) {
     lines.push(renderTemplate(messages["tags_character_danbooru"] ?? "{{tag}}", {
       tag: displayTag(row),
-      category: CATEGORY_LABELS[row.category] ?? "?",
+      category: categoryLabel(row.category, deps.prompts.messages as Record<string, string>),
       count: row.count.toLocaleString(),
     }));
   }

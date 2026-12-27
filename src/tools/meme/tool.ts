@@ -9,7 +9,7 @@ import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-d
 import { recentMemeFiles } from "../../egress/ledger.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { searchMemesByMood } from "../../media/meme-search.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
 import { countMoods, loadMemeIndex } from "./shared.ts";
@@ -34,7 +34,7 @@ export function createMemeTool(manifest: ToolManifest, deps: ToolPackageDeps): T
     execute: async (args, api, context) => {
       const entries = loadMemeIndex(deps.mediaRoot);
       if (entries.length === 0) {
-        throw new Error(deps.prompts.messages["meme_empty"] ?? "表情包库是空的");
+        throw new Error(requireMessage(deps.prompts.messages, "meme_empty"));
       }
 
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
@@ -47,12 +47,12 @@ export function createMemeTool(manifest: ToolManifest, deps: ToolPackageDeps): T
       const rawTags = (args.tags ?? []).map((t) => t.trim()).filter(Boolean);
       const byTag = mood === "按标签";
       if (byTag && rawTags.length === 0) {
-        throw new Error(deps.prompts.messages["meme_tag_required"] ?? "按标签得带 tags");
+        throw new Error(requireMessage(deps.prompts.messages, "meme_tag_required"));
       }
 
       // 前置 USED 校验：避免同一轮重复调用时白耗远端 embedding
       if (round !== undefined && USED.get(api.conversationId) === round) {
-        throw new Error(deps.prompts.messages["meme_used"] ?? "这一轮挑过了");
+        throw new Error(requireMessage(deps.prompts.messages, "meme_used"));
       }
 
       const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
@@ -72,11 +72,11 @@ export function createMemeTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           .map((x) => `${x.mood}(${x.count})`)
           .join("、");
         const text = byTag
-          ? renderTemplate(deps.prompts.messages["meme_no_tag"] ?? "{{tags}}", {
+          ? renderTemplate(requireMessage(deps.prompts.messages, "meme_no_tag"), {
               tags: rawTags.join("、"),
               inventory,
             })
-          : renderTemplate(deps.prompts.messages["meme_no_mood"] ?? "{{mood}}", {
+          : renderTemplate(requireMessage(deps.prompts.messages, "meme_no_mood"), {
               mood,
               inventory,
             });
@@ -89,12 +89,12 @@ export function createMemeTool(manifest: ToolManifest, deps: ToolPackageDeps): T
         .join("\n");
       const text =
         result.mode === "mood_fallback"
-          ? renderTemplate(deps.prompts.messages["meme_mood_fallback"] ?? "{{list}}", {
+          ? renderTemplate(requireMessage(deps.prompts.messages, "meme_mood_fallback"), {
               mood,
               tags: rawTags.join("、"),
               list,
             })
-          : renderTemplate(deps.prompts.messages["meme_pick"] ?? "{{list}}", { list });
+          : renderTemplate(requireMessage(deps.prompts.messages, "meme_pick"), { list });
       return { output: [{ type: "text", text }] };
     },
   });

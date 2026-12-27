@@ -150,13 +150,13 @@ export function buildStoreZip(entries: readonly StoreZipEntry[], nowOrOpts: Date
   const flags = encrypted ? (FLAGS_UTF8 | FLAGS_ENCRYPTED) : FLAGS_UTF8;
 
   if (entries.length > MAX_UINT16) {
-    throw new Error(`ZIP 条目数超过 ${MAX_UINT16}（未支持 ZIP64）`);
+    throw new Error(`ZIP entry count over ${MAX_UINT16} (ZIP64 unsupported)`);
   }
   const names = entries.map((entry) => Buffer.from(entry.name, "utf8"));
   for (let i = 0; i < entries.length; i += 1) {
-    if (names[i]!.byteLength > MAX_UINT16) throw new Error(`ZIP 条目 #${i} 文件名超过 65535 字节`);
+    if (names[i]!.byteLength > MAX_UINT16) throw new Error(`ZIP entry #${i} name over 65535 bytes`);
     if (entries[i]!.data.byteLength + (encrypted ? ZIP_ENCRYPTION_HEADER_SIZE : 0) > MAX_UINT32) {
-      throw new Error(`ZIP 条目 #${i} 超过 4 GiB（未支持 ZIP64）`);
+      throw new Error(`ZIP entry #${i} over 4 GiB (ZIP64 unsupported)`);
     }
   }
   const checksums = entries.map((entry) => crc32(entry.data));
@@ -167,7 +167,7 @@ export function buildStoreZip(entries: readonly StoreZipEntry[], nowOrOpts: Date
     entries.map((entry) => ({ name: entry.name, byteLength: entry.data.byteLength })),
     { encrypted },
   );
-  if (total > MAX_UINT32) throw new Error(`ZIP 总体积超过 4 GiB（未支持 ZIP64）`);
+  if (total > MAX_UINT32) throw new Error(`ZIP total over 4 GiB (ZIP64 unsupported)`);
 
   const { time, date } = dosDateTime(now);
   const out = Buffer.allocUnsafe(total);
@@ -232,6 +232,6 @@ export function buildStoreZip(entries: readonly StoreZipEntry[], nowOrOpts: Date
   out.writeUInt32LE(centralStart, offset); offset += 4;
   out.writeUInt16LE(0, offset); offset += 2; // comment length
 
-  if (offset !== total) throw new Error(`ZIP 布局计算不一致：写出 ${offset} 字节，预估 ${total} 字节`);
+  if (offset !== total) throw new Error(`ZIP layout mismatch: wrote ${offset} bytes, estimated ${total}`);
   return out;
 }

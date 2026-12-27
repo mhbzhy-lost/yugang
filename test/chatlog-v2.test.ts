@@ -14,6 +14,7 @@ import { createInboundPipeline } from "../src/inbound/pipeline.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import { orderByArrival } from "../src/channel/types.ts";
 import { createEmit } from "../src/app/emit.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 
 // ─── createChatlog：有值才写、空值省略 ───
 
@@ -130,7 +131,7 @@ function makeRig(appended: ChatlogEntry[]) {
   const pipeline = createInboundPipeline({
     getFish: () => ({
       prompts: {
-        messages: { card_link: "[卡片 {{title}} {{url}}]", card_bilibili: "[B {{title}} {{url}}]", video_attachment: "[视频 {{ref}} {{name}}]" },
+        messages: { ...loadDefaultMessages(), card_link: "[卡片 {{title}} {{url}}]", card_bilibili: "[B {{title}} {{url}}]", video_attachment: "[视频 {{ref}} {{name}}]" },
       },
       enqueue: async () => {},
       drainLoop: async () => {},

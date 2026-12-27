@@ -7,7 +7,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
+import { loadPromptText, renderTemplate } from "../prompt/index.ts";
+import type { AgentToolSpec } from "../prompt/index.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import { workerToolSpec } from "./specs.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { WorkerCapabilityPolicy } from "./types.ts";
 
@@ -17,6 +20,8 @@ export interface ReadGuideToolOptions {
   readonly promptRoot?: string;
   readonly manifests?: readonly ToolManifest[];
   readonly loadedGuides?: Set<string>;
+  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
+  readonly specs?: readonly AgentToolSpec[];
 }
 
 const SANDBOX_TOOL_NAMES = new Set(["read", "write", "edit", "grep", "bash"]);
@@ -46,7 +51,7 @@ function loadMemeTagsText(promptRoot: string): string {
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith("#"));
   if (lines.length === 0) return "";
-  return `\n\n## 一级情绪词表（prompt/meme-tags.md）\n${lines.join("、")}`;
+  return renderTemplate(loadPromptText("frames/worker-meme-tags-section.md", promptRoot), { tags: lines.join("、") });
 }
 
 export function createReadGuideTool(opts: ReadGuideToolOptions): SubagentTool {
@@ -56,21 +61,11 @@ export function createReadGuideTool(opts: ReadGuideToolOptions): SubagentTool {
     (opts.manifests ?? []).map((m) => [m.name, m]),
   );
 
+  const spec = workerToolSpec(opts.specs, "read_guide");
   return {
-    name: "read_guide",
-    description:
-      "按需读取领域 SOP（meme / eh / download）或指定已授权工具的完整使用指南（TOOL.md 正文）。调用领域工具前先读取对应指南。",
-    parameters: {
-      type: "object",
-      properties: {
-        topic: {
-          type: "string",
-          description: "指南主题：领域 SOP（meme / eh / download）或已授权工具名（如 remind / screenshot_messages / recall_messages / bash）",
-        },
-      },
-      required: ["topic"],
-      additionalProperties: false,
-    },
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters as SubagentTool["parameters"],
     execute(args): SubagentToolResult {
       const rawTopic = typeof args.topic === "string" ? args.topic.trim() : "";
       if (!rawTopic) {

@@ -17,9 +17,9 @@
  * 由 src/tools/loader.ts 的 manifest loader 读取（PromptSet 只保留共享文案与人格）。
  */
 import { readFileSync, existsSync, readdirSync, statSync, type Stats } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS_ROOT } from "../paths.ts";
+import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
 import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
 import { parsePersonaExamples, type PersonaVoiceMatrix } from "./examples.ts";
@@ -46,6 +46,18 @@ export {
   type ParsedEngageDoc,
   type PersonaStyleProfile,
 } from "./engage-profile.ts";
+
+import {
+  PROMPT_FRAME_FILES, PROMPT_GUIDE_FILES, PROMPT_MESSAGE_FILES,
+  loadAssetDir, loadDefaultMessages, loadMessageDir, loadPromptText, readLabeled,
+  renderPromptMessage, renderTemplate, requireMessage,
+} from "./messages.ts";
+
+export {
+  PROMPT_FRAME_FILES, PROMPT_GUIDE_FILES, PROMPT_MESSAGE_FILES,
+  loadDefaultMessages, loadMessageDir, loadPromptText, parseMessageTable, readLabeled,
+  renderPromptMessage, renderTemplate, requireMessage,
+} from "./messages.ts";
 
 /** 独立子 Agent 的全部文件（相对 agentsRoot）：8 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理与 `/coding` 直通助手），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
@@ -152,6 +164,13 @@ export interface PromptSet {
   /** 隔离浏览器子代理工具 Schema（来自 agents/browser/tools.json）。 */
   browserToolsSchema: Record<string, unknown>;
   messages: Record<string, string>;
+  /**
+   * 长指南（prompt/guides/*.md，key = 文件名去 .md）。接口上可选是为了字面构造 PromptSet 的脚本零破坏；
+   * loadPrompts() 运行时始终完整填充。
+   */
+  readonly guides?: Readonly<Record<string, string>>;
+  /** 多行 / 单轮提示模板（prompt/frames/*.md，key = 文件名去 .md）；可选理由同 guides。 */
+  readonly frames?: Readonly<Record<string, string>>;
   /** 人格书：key 是人格名（prompt/personas/<名>/ 的目录名，不含「默认」）。仅默认人格时为空。 */
   personas: Record<string, PersonaBook>;
   /**
@@ -231,6 +250,7 @@ export function personaExamplesOf(prompts: PromptSet, name?: string): PersonaVoi
   return Object.hasOwn(table, DEFAULT_PERSONA_DIR) ? table[DEFAULT_PERSONA_DIR] : undefined;
 }
 
+
 /**
  * 加载全部模型可见文案：主鱼从 `root`（prompt/），独立子 Agent 从 `agentsRoot`（agents/）。
  * `agentsRoot` 缺省回落到 paths.ts 的 AGENTS_ROOT —— 只覆盖 promptRoot（测试/脚本把 prompt/ 拷到临时目录）时
@@ -306,10 +326,13 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     drawModelGuides: parseDrawModelGuides(readAgent(join(agentsRoot, "draw-model-guides.md")), join(agentsRoot, "draw-model-guides.md")),
     browserAgent: readAgent(join(agentsRoot, "browser", "system.md")),
     browserToolsSchema: parseJsonObject(readAgent(join(agentsRoot, "browser", "tools.json")), join(agentsRoot, "browser", "tools.json")),
-    messages: parseMessageTable(read(join(root, "messages.md")), join(root, "messages.md")),
+    messages: loadMessageDir(join(root, "messages")),
+    guides: loadAssetDir(root, "guides", PROMPT_GUIDE_FILES),
+    frames: loadAssetDir(root, "frames", PROMPT_FRAME_FILES),
     personas,
   };
 }
+
 
 /** 通用子 Agent 的工具声明（与 pi-ai Tool / SubagentToolSpec 同形，直接可喂 streamSimple 的 tools）。 */
 export interface AgentToolSpec {
@@ -549,13 +572,6 @@ function readAgent(path: string): string {
   return readLabeled(path, "agent");
 }
 
-/** 缺失/空文件直接报错，并在文案里点明是 prompt/ 还是 agent 文件，排查时不用猜目录。 */
-function readLabeled(path: string, label: "prompt" | "agent"): string {
-  if (!existsSync(path)) throw new Error(`缺少 ${label} 文件：${path}`);
-  const text = readFileSync(path, "utf8").trim();
-  if (text.length === 0) throw new Error(`${label} 文件是空的：${path}`);
-  return text;
-}
 
 function parseJsonObject(text: string, path: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(text);
@@ -565,19 +581,6 @@ function parseJsonObject(text: string, path: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-/** `key: text` 一行一条，`#` 开头是注释。 */
-export function parseMessageTable(text: string, path = "messages.md"): Record<string, string> {
-  const table: Record<string, string> = {};
-  for (const [index, raw] of text.split(/\r?\n/).entries()) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const match = /^([a-z0-9_]+):\s*(.+)$/.exec(line);
-    if (!match) throw new Error(`${path}:${index + 1} 不是 "key: text" 形式：${line}`);
-    if (Object.hasOwn(table, match[1])) throw new Error(`${path}:${index + 1} 重复的文案 key：${match[1]}`);
-    table[match[1]] = match[2].trim();
-  }
-  return table;
-}
 
 /**
  * 底模专属使用指南解析：`## <底模 key>` 起一段，段正文（trim 后）原样注入画图 Agent 底模目录对应条目下方。
@@ -613,13 +616,6 @@ export function parseDrawModelGuides(text: string, path = "draw-model-guides.md"
   return Object.fromEntries(guides);
 }
 
-/** `{{name}}` 严格替换：缺变量直接报错，避免半渲染的 prompt 偷偷上线。 */
-export function renderTemplate(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (_all, name: string) => {
-    if (!Object.hasOwn(vars, name) || vars[name] === undefined) throw new Error(`prompt 模板缺少变量：${name}`);
-    return vars[name];
-  });
-}
 
 /** 审查用：列出 prompt/ 下所有文件、大小与 sha256（纯 Markdown；独立子 Agent 在 agents/，见 auditAgents；工具说明在 src/tools/<name>/TOOL.md）。 */
 export function auditPrompts(root: string): { file: string; bytes: number; sha256: string }[] {
@@ -642,7 +638,9 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "meme-tags.md",
     "meme-retag.md",
     ...(existsSync(join(root, "meme-suggest.md")) ? ["meme-suggest.md"] : []),
-    "messages.md",
+    ...PROMPT_MESSAGE_FILES.map((file) => join("messages", file)),
+    ...PROMPT_GUIDE_FILES.map((file) => join("guides", file)),
+    ...PROMPT_FRAME_FILES.map((file) => join("frames", file)),
   ];
   const personasDir = join(root, "personas");
   const collectPersonaDir = (name: string): void => {

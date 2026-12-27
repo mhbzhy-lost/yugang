@@ -50,5 +50,6 @@
   "dispatch_meme_ingest_summary_updated": "改标 {{count}} 张：{{files}}",
   "dispatch_meme_ingest_summary_removed": "删除 {{count}} 张：{{files}}",
   "dispatch_meme_ingest_summary_failed": "{{count}} 张没收成：{{items}}",
-  "dispatch_meme_ingest_summary_footer": "［宿主核对］{{parts}}"
+  "dispatch_meme_ingest_summary_footer": "［宿主核对］{{parts}}",
+  "dispatch_meme_ingest_skipped": "跳过：{{skipped}}"
 }

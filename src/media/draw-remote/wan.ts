@@ -1,3 +1,4 @@
+import { requireMessage } from "../../prompt/index.ts";
 /**
  * draw_remote 的 wan / qwen 通道：两条都包一层 generateWanImage（百炼 Token Plan 原生多模态生图接口），
  * 共用 models.json 的 qwen-token-plan-cn 一个 provider 与 auth.json 的同一把 API key——区别只在模型名、
@@ -46,9 +47,9 @@ const SIZE_BY_ASPECT_RATIO: Readonly<Record<DrawRemoteAspectRatio, string>> = Ob
  * 不在表里的（网络异常、JSON 解析失败等）走脱敏后的原文。
  */
 const CLIENT_FAILURES: Readonly<Record<string, string>> = {
-  wan_image_empty: "上游没有返回图片",
-  wan_image_too_small: "返回的图片过小",
-  wan_image_not_image: "返回的内容不是图片",
+  wan_image_empty: requireMessage(undefined, "wan_reason_image_empty"),
+  wan_image_too_small: requireMessage(undefined, "wan_reason_image_too_small"),
+  wan_image_not_image: requireMessage(undefined, "wan_reason_image_not_image"),
 };
 
 const DEFAULT_TIMEOUT_MS = DRAW_REMOTE_TIMEOUT_MS;

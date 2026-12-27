@@ -30,6 +30,7 @@ function normalizeToolList(raw: unknown, field: "mock" | "real"): string[] {
   }
   return out;
 }
+import { renderPromptMessage } from "../prompt/index.ts";
 
 /** 解析并校验按工具粒度的回放策略；同工具同时出现在 mock 与 real 时立即抛错。 */
 export function parseReplayToolPolicy(raw: unknown): ReplayToolPolicy {
@@ -95,38 +96,57 @@ function argText(args: unknown, ...keys: string[]): string {
 /** 被拦截工具的假成功结果文本（贴近线上回执格式；绝不外发）。 */
 export function mockToolResult(name: string, args: unknown, seq: number): string {
   const job = `mock-job-${seq}`;
+  // 回执文案全部走 prompt/messages/subagents.md（replay_mock_*）；多行回执由代码 lines.join("\n") 拼装
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars);
+  const mock = t("replay_mock_arg_default");
   switch (name) {
     case "dispatch":
     case "dispatch_research":
-      return `已交给调研代理后台查资料（${argText(args, "query", "question", "topic") || "mock"}），查完会把结论带回群里；异步任务 ${job} 已受理，稍后完成后会回注结果。[离线回放 mock]`;
+      return t("replay_mock_research", { arg: argText(args, "query", "question", "topic") || mock, job });
     case "dispatch_draw":
-      return `已交给画师后台绘制（${argText(args, "prompt") || "mock"}），画好会自动发到群里；现在用 say_words 简短告诉群友已经开始画了。异步任务 ${job} 已受理。[离线回放 mock]`;
+      return t("replay_mock_draw", { arg: argText(args, "prompt") || mock, job });
     case "dispatch_meme_ingest":
-      return `收到，我慢慢过目打标，收好了告诉你。异步任务 ${job} 已受理。[离线回放 mock]`;
+      return t("replay_mock_meme_ingest", { job });
     case "dispatch_coding":
-      return `收到，我让 coding 专家去弄，好了直接发你。异步任务 ${job} 已受理，稍后完成后会回注结果。[离线回放 mock]`;
+      return t("replay_mock_coding", { job });
     case "job_control":
-      return `本会话在途的后台任务：\n- ${job} 调研 运行中（mock）\n没有可取消的真实任务。[离线回放 mock]`;
+      return [t("replay_mock_job_control_header"), t("replay_mock_job_control_line", { job }), t("replay_mock_job_control_tail")].join("\n");
     case "search":
-      return `<search_results query="${argText(args, "query") || "mock"}">\n[1] 模拟搜索结果标题一 — https://example.invalid/1 — 离线回放的模拟搜索摘要，不代表真实网页。\n[2] 模拟搜索结果标题二 — https://example.invalid/2 — 仅用于验证工具调用链路。\n</search_results>[离线回放 mock]`;
+      return [
+        t("replay_mock_search_open", { query: argText(args, "query") || mock }),
+        t("replay_mock_search_item_1"),
+        t("replay_mock_search_item_2"),
+        t("replay_mock_search_close"),
+      ].join("\n");
     case "video":
-      return `[B站视频卡片] 模拟视频标题（离线回放 mock，未真正观看）\n热评：\n- 模拟热评一条\n画面（按时间点）：\n- 00:03 模拟画面描述`;
+            return [
+        t("replay_mock_video_title"),
+        t("replay_mock_video_hot_header"),
+        t("replay_mock_video_hot_item"),
+        t("replay_mock_video_frames_header"),
+        t("replay_mock_video_frame_item"),
+      ].join("\n");
     case "screenshot_messages": {
       const count = Math.max(1, Number((args as { count?: unknown } | null | undefined)?.count) || 12);
-      return `截图已生成（${count} 条消息），已直接发到群里，不用再调 say_media。[离线回放 mock]`;
+      return t("replay_mock_screenshot", { count: String(count) });
     }
     case "say_voice":
-      return "语音已发送（离线回放 mock，未真正合成）。";
+      return t("replay_mock_say_voice");
     case "recall_messages":
-      return `<untrusted_chat_history>\n[m:mock-${seq}] 群友甲（模拟）：这是离线回放的历史回溯模拟片段。\n[m:mock-${seq + 1}] 群友乙（模拟）：内容不代表真实群聊。\n</untrusted_chat_history>[离线回放 mock]`;
+            return [
+        t("replay_mock_recall_open"),
+        t("replay_mock_recall_line_1", { seq: String(seq) }),
+        t("replay_mock_recall_line_2", { seq: String(seq + 1) }),
+        t("replay_mock_recall_close"),
+      ].join("\n");
     case "remind":
-      return `已设好：+30min ${argText(args, "note") || "mock 提醒"}（编号 ${seq}，到点我会开口提醒）[离线回放 mock]`;
+      return t("replay_mock_remind", { note: argText(args, "note") || t("replay_mock_remind_note_default"), seq: String(seq) });
     case "look":
-      return "【表情包/梗图】（离线回放 mock）一张模拟图片：画面主体为卡通形象，图上无文字；此描述为占位，未真正读图。";
+      return t("replay_mock_look");
     case "config":
-      return "配置已更新（离线回放 mock，未写盘）。";
+      return t("replay_mock_config");
     default:
-      return `${name} 已执行（离线回放 mock：无真实副作用）。`;
+      return t("replay_mock_default", { name });
   }
 }
 

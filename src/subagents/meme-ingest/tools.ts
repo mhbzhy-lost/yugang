@@ -17,7 +17,7 @@
 import { join, resolve } from "node:path";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { extractGifFramesAsync } from "../../media/gif-frames.ts";
@@ -44,6 +44,7 @@ import { execSlangLookupKernel } from "../../tools/slang_lookup/tool.ts";
 import { registerMemeImportJob, scanMemeInbox } from "../../tools/meme_import/shared.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolExecutor, SubagentToolResult } from "../types.ts";
+import { withSubagentMessages, withSubagentMessagesTable } from "../../tools/subagent-messages.ts";
 
 /** 9 个工具 = agents/meme-ingest/tools.json 的工具名（顺序即工具面顺序）。 */
 export const MEME_MANAGER_TOOL_NAMES = [
@@ -138,7 +139,9 @@ const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.m
 
 /** 装配 9 个内部工具：每个工具 = 内核执行 → 文本清洗；内核抛出的错误在这里接住并记入 tracker.lastError。 */
 export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManagerTools {
-  const { deps, messages } = input;
+  // 防御纵深：直接调用方传入中心视图 deps 时补齐内部包文案（search / slang_lookup 回执）
+  const messages = withSubagentMessagesTable(input.messages);
+  const deps = withSubagentMessages(input.deps);
   const root = resolve(deps.mediaRoot);
   const chatKey = deps.chatKeyOf?.(input.conversationId) ?? deps.sessionScopeOf?.(input.conversationId)?.chatKey;
   const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), chatKey) : undefined;
@@ -227,7 +230,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       let mimeType: string;
       if (read.mime === "image/gif") {
         const frames = await extractGifFramesAsync(read.real, 1, { signal: ctx.signal });
-        if (!frames || frames.frames.length === 0) return lookFailed(ref, "抽帧失败");
+        if (!frames || frames.frames.length === 0) return lookFailed(ref, requireMessage(undefined, "meme_ingest_gif_no_frames"));
         data = frames.frames[0]!;
         mimeType = "image/jpeg";
       } else {
@@ -236,7 +239,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
           data = shrunk.buffer.toString("base64");
           mimeType = shrunk.mimeType;
         } else if (shrunk.reason === "too_large") {
-          return lookFailed(ref, messages["media_big"] ?? "图太大");
+          return lookFailed(ref, requireMessage(messages, "media_big"));
         } else {
           data = read.bytes.toString("base64");
           mimeType = read.mime;
@@ -261,11 +264,11 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
         mimeType,
         ctx.signal,
       );
-      if (isDescribeFiltered(described)) return lookFailed(ref, messages["look_filtered"] ?? "被内容审核拦下");
-      if (!described.ok) return lookFailed(ref, messages["look_unstable"] ?? "看不了");
+      if (isDescribeFiltered(described)) return lookFailed(ref, requireMessage(messages, "look_filtered"));
+      if (!described.ok) return lookFailed(ref, requireMessage(messages, "look_unstable"));
       // 图注是外部不可信文本（OCR 出的链接 / 零宽 / bidi 都可能夹带）：进子代理会话前过基础清洗，链接不登记
       const text = sanitizeExternalText(described.text, { maxLen: MEME_INGEST_LOOK_TEXT_MAX });
-      if (!text) return lookFailed(ref, messages["look_unstable"] ?? "看不了");
+      if (!text) return lookFailed(ref, requireMessage(messages, "look_unstable"));
       return { text: `${ref}：${text}` };
     }),
 
@@ -289,7 +292,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       if (hits.length === 0) return { text: say("dispatch_meme_ingest_search_empty") };
       const shown = hits.slice(0, limit);
       return {
-        text: [`共 ${hits.length} 张`, ...shown.map((entry, index) => `${index + 1}. ${lineOf(entry)}`), ...(hits.length > limit ? [`（只显示前 ${limit} 张）`] : [])].join("\n"),
+        text: [renderPromptMessage(undefined, "meme_ingest_search_count", { count: String(hits.length) }), ...shown.map((entry, index) => `${index + 1}. ${lineOf(entry)}`), ...(hits.length > limit ? [renderPromptMessage(undefined, "meme_ingest_search_truncated", { limit: String(limit) })] : [])].join("\n"),
       };
     }),
 
@@ -305,7 +308,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
       for (const ref of refs) allowed.add(ref);
       registerMemeImportJob(input.jobId, refs);
       const head = say("dispatch_meme_ingest_inbox_ok", { count: String(refs.length), refs: refs.join("、") });
-      return { text: scan.skipped.length > 0 ? `${head}\n跳过：${scan.skipped.join("、")}` : head };
+      return { text: scan.skipped.length > 0 ? `${head}\n${say("dispatch_meme_ingest_skipped", { skipped: scan.skipped.join("、") })}` : head };
     }),
 
     meme_add: guard(async (args) => {

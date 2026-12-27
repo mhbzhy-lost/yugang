@@ -17,7 +17,7 @@
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SearchResponseError, cleanSearchText, deepseekSearch } from "../../external/deepseek-search.ts";
 import { geminiGoogleSearch } from "../../external/x-search.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { ScopeStateTable, scopeOf, type KernelScope, type KernelTextOutput } from "../kernel-scope.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
@@ -67,23 +67,23 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   const conversationId = scope.conversationId as ConversationId;
   const query = args.query.trim();
   if (!query || query.length > 128) {
-    throw new Error(deps.prompts.messages["search_query"] ?? "query 长度不对");
+    throw new Error(requireMessage(deps.prompts.messages, "search_query"));
   }
   const searchScope = args.scope ?? "cn";
   if (searchScope !== "cn" && searchScope !== "global") {
-    throw new Error(deps.prompts.messages["search_scope"] ?? "scope 只能填 cn 或 global");
+    throw new Error(requireMessage(deps.prompts.messages, "search_scope"));
   }
   if (searchScope === "cn" && !deps.searchKey) {
-    throw new Error(deps.prompts.messages["search_nokey"] ?? "没有配置搜索凭据");
+    throw new Error(requireMessage(deps.prompts.messages, "search_nokey"));
   }
   if (searchScope === "global" && !deps.geminiSearch) {
-    throw new Error(deps.prompts.messages["search_global_noconfig"] ?? "没有配置外网 Google 搜索通道");
+    throw new Error(requireMessage(deps.prompts.messages, "search_global_noconfig"));
   }
 
   // 每轮限 3 次：scopeKey 与出口工具的轮计数同源（主鱼 = 轮标识，子代理 = jobId）。缺轮标识时拒绝联网，避免无法绑定额度。
   const round = scope.round;
   if (round === undefined || round === null) {
-    throw new Error(deps.prompts.messages["search_round_missing"] ?? "当前轮次不可用，无法搜索");
+    throw new Error(requireMessage(deps.prompts.messages, "search_round_missing"));
   }
 
   // 检查与占位之间没有 await：同一会话/轮的并发调用在任何 await 前同步占位，超额立即拒。maxCalls === Infinity 时不设上限。
@@ -95,7 +95,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     ? undefined
     : SEARCHED.resolve(scope.conversationId, scope.scopeKey, (scopeKey) => ({ scopeKey, inFlight: 0, succeeded: 0 }));
   if (state && state.inFlight + state.succeeded >= limit) {
-    throw new Error(deps.prompts.messages["search_used"] ?? "这一轮搜满了");
+    throw new Error(requireMessage(deps.prompts.messages, "search_used"));
   }
   if (state) state.inFlight += 1;
   const entry = state;
@@ -127,7 +127,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
       const sources = searched.sources.slice(0, 5);
       if (searched.summary.length === 0 && sources.length === 0) {
         settle(false);
-        return { output: [{ type: "text", text: "没搜到相关结果" }], verifiedUrls: [] };
+        return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "search_no_result") }], verifiedUrls: [] };
       }
       settle(true);
       try {
@@ -163,7 +163,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     }));
     if (list.length === 0) {
       settle(false);
-      return { output: [{ type: "text", text: "没搜到相关结果" }], verifiedUrls: [] };
+      return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "search_no_result") }], verifiedUrls: [] };
     }
     settle(true);
     try {
@@ -184,7 +184,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     settle(false);
     // search_used 在请求前抛出；AbortError 与网络异常也必须原样透出，不能伪装成 search_failed。
     if (!(error instanceof SearchResponseError)) throw error;
-    throw new Error(renderTemplate(deps.prompts.messages["search_failed"] ?? "搜索没成功，换个说法或直接说不知道", { query }));
+    throw new Error(renderTemplate(requireMessage(deps.prompts.messages, "search_failed"), { query }));
   }
 }
 

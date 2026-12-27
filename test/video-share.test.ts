@@ -207,7 +207,7 @@ test("video 工具 b23.tv 短链展开大小写不敏感（F-961a80240f19）：H
     await assert.rejects(
       () => tool.execute(args as never, api(), { abortSignal: new AbortController().signal } as never),
       (e: unknown) =>
-        e instanceof Error && e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "B站短链展开失败：HTTP 503" }),
+        e instanceof Error && e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "b23.tv expand failed: HTTP 503" }),
       `${JSON.stringify(args)} 大写短链必须进入短链展开（按「没能打开」分诊），而不是跳过展开直接判非法`,
     );
     assert.equal(fetchCalls, 1, `${JSON.stringify(args)} 恰好发起一次短链展开请求`);
@@ -392,9 +392,10 @@ test("video card 模式内核（buildBiliVideoReport）：透传 signal 到 Bili
     snapshot: () => ({ day: "2026-11-28", used: 0, budget: 60, intervalMs: 0, tripped: [], hasBuvid3: true }),
   } as BiliClient;
 
-  await (buildBiliVideoReport as (c: BiliClient, a: unknown, s?: AbortSignal) => Promise<string>)(
+  await (buildBiliVideoReport as (c: BiliClient, a: unknown, m: unknown, s?: AbortSignal) => Promise<string>)(
     mockClient,
     { bvid: "BV1eqZJYaESc", withComments: true, withDanmaku: true },
+    prompts.messages,
     ctrl.signal,
   );
   assert.deepEqual(seenSignals, [ctrl.signal, ctrl.signal, ctrl.signal, ctrl.signal]);
@@ -743,7 +744,7 @@ test("video b23.tv 短链非 2xx：先释放 body 再报打开失败（videoErro
       () => tool.execute(args as never, api(), { abortSignal: new AbortController().signal } as never),
       (e: unknown) =>
         e instanceof Error &&
-        e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "B站短链展开失败：HTTP 503" }),
+        e.message === renderTemplate(prompts.messages["video_unavailable"] ?? "", { reason: "b23.tv expand failed: HTTP 503" }),
       `${JSON.stringify(args)} 应按「没能打开」分诊并带上 HTTP 状态`,
     );
   }

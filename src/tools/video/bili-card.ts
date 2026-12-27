@@ -17,6 +17,7 @@
  */
 import { type BiliClient } from "../../external/bili-client.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
+import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 
 /** 文本字段各自的清洗上限（字）：卡片紧凑可读，口碑信号按合同收窄。 */
 const LIMITS = { title: 80, name: 30, tname: 20, desc: 200, officialDesc: 60, reply: 50, danmaku: 40 };
@@ -96,8 +97,11 @@ function pickHighEnergy(danmaku: { time: number; text: string }[], limit: number
 export async function buildBiliVideoReport(
   client: BiliClient,
   args: BiliCardArgs,
+  messages: Readonly<Record<string, string>>,
   signal?: AbortSignal,
 ): Promise<string> {
+  const t = (key: string, vars?: Record<string, string>): string =>
+    renderTemplate(requireMessage(messages, key), vars ?? {});
   const isCancelled = (error: unknown): boolean =>
     Boolean(signal?.aborted) || (error instanceof Error && error.name === "AbortError");
   const card = await client.view(args.bvid, signal);
@@ -105,32 +109,35 @@ export async function buildBiliVideoReport(
 
   lines.push(`《${sanitizeExternalText(card.title, { maxLen: LIMITS.title })}》`);
   const meta = [
-    `UP：${sanitizeExternalText(card.owner.name, { maxLen: LIMITS.name })}`,
-    ...(card.tname ? [`分区：${sanitizeExternalText(card.tname, { maxLen: LIMITS.tname })}`] : []),
-    `时长：${fmtDuration(card.durationSeconds)}`,
-    `发布：${fmtDate(card.pubdate)}`,
+    t("video_card_up", { name: sanitizeExternalText(card.owner.name, { maxLen: LIMITS.name }) }),
+    ...(card.tname ? [t("video_card_area", { name: sanitizeExternalText(card.tname, { maxLen: LIMITS.tname }) })] : []),
+    t("video_card_duration", { value: fmtDuration(card.durationSeconds) }),
+    t("video_card_published", { value: fmtDate(card.pubdate) }),
   ];
   lines.push(meta.join(" · "));
   const stat = card.stat;
   const count = (n: number): string => n.toLocaleString();
   lines.push(
-    `播放 ${count(stat.view)} · 弹幕 ${count(stat.danmaku)} · 赞 ${count(stat.like)}` +
-      ` · 币 ${count(stat.coin)} · 收藏 ${count(stat.favorite)} · 分享 ${count(stat.share)}`,
+    t("video_card_stats", {
+      view: count(stat.view), danmaku: count(stat.danmaku), like: count(stat.like),
+      coin: count(stat.coin), favorite: count(stat.favorite), share: count(stat.share),
+    }),
   );
   const desc = sanitizeExternalText(card.desc, { maxLen: LIMITS.desc });
-  if (desc) lines.push(`简介：${desc}`);
+  if (desc) lines.push(t("video_card_desc", { desc }));
 
   // UP 评级（card 端点）：软筛信号，评级段落拉不到不影响主卡片
   if (card.owner.mid > 0) {
     try {
       const up = await client.upCard(card.owner.mid, signal);
-      const kind = up.officialType === 0 ? "个人认证" : up.officialType === 1 ? "机构认证" : "";
+      const kind = up.officialType === 0 ? t("video_card_auth_person") : up.officialType === 1 ? t("video_card_auth_org") : "";
       const auth = kind
-        ? `${kind}${up.officialDesc ? `（${sanitizeExternalText(up.officialDesc, { maxLen: LIMITS.officialDesc })}）` : ""}`
-        : "无认证";
+        ? (up.officialDesc ? t("video_card_auth_with_desc", { kind, desc: sanitizeExternalText(up.officialDesc, { maxLen: LIMITS.officialDesc }) }) : kind)
+        : t("video_card_auth_none");
       lines.push(
-        `UP 评级（软筛参考）：${sanitizeExternalText(up.name, { maxLen: LIMITS.name })}` +
-          ` · 粉丝 ${count(up.fans)} · 等级 ${up.level} · ${auth}`,
+        t("video_card_up_rating", {
+          name: sanitizeExternalText(up.name, { maxLen: LIMITS.name }), fans: count(up.fans), level: String(up.level), auth,
+        }),
       );
     } catch (error) {
       if (isCancelled(error)) throw error;
@@ -146,7 +153,7 @@ export async function buildBiliVideoReport(
         .map((r) => sanitizeExternalText(r.message, { maxLen: LIMITS.reply }))
         .filter((m) => m.length > 0);
       if (messages.length > 0) {
-        lines.push("热评：");
+        lines.push(t("video_card_hot_replies"));
         messages.forEach((m, i) => lines.push(`${i + 1}. ${m}`));
       }
     } catch (error) {
@@ -160,7 +167,7 @@ export async function buildBiliVideoReport(
     try {
       const picks = pickHighEnergy(parseDanmakuXml(await client.danmakuXml(String(card.cid), signal)), HIGH_ENERGY);
       if (picks.length > 0) {
-        lines.push("高能弹幕：");
+        lines.push(t("video_card_danmaku"));
         for (const text of picks) lines.push(`· ${text}`);
       }
     } catch (error) {

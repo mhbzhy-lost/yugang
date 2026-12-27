@@ -1,3 +1,4 @@
+import { renderPromptMessage } from "../prompt/index.ts";
 /**
  * 统一全能 Worker 执行宿主（主鱼 dispatch 与人类 /do 共享）：
  * - 单飞锁支持 lockAcquired 令牌（调用方入口同步抢锁后透传 true，绝不自锁）；
@@ -178,7 +179,7 @@ export async function executeWorkerTurn(
         await deps.enqueueOutbox({
           chatKey: input.chatKey,
           kind: "text",
-          text: `任务执行失败：${runRes.error}`,
+          text: renderPromptMessage(undefined, "worker_task_failed", { error: runRes.error }),
         } as never);
       }
     }

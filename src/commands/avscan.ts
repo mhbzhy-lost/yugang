@@ -24,7 +24,7 @@ import type { ChannelMessage } from "../channel/types.ts";
 import { AvscanError, searchAvscan, type AvscanResult } from "../external/avscan.ts";
 import type { Fish } from "../harness.ts";
 import { shrinkForAvscanAsync, type AvscanShrinkResult } from "../media/image-ops.ts";
-import { renderTemplate } from "../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../prompt/index.ts";
 import { createScreenshotCooldown, type ScreenshotCooldown } from "../screenshot/cooldown.ts";
 import { readLookImage } from "../tools/look/tool.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
@@ -255,7 +255,7 @@ export async function runAvscanCommand(input: AvscanCommandInput, deps: AvscanCo
         ? resolveChatOrLegacyReadable({ chatRoot, legacyMediaRoot: root, relPath: ref })
         : ({ ok: true, root, full: resolve(root, ref), real: resolve(root, ref), fromLegacy: true } as const);
       if (!resolved.ok) {
-        throw new Error(messages["look_missing"] ?? ref);
+        throw new Error(renderTemplate(requireMessage(messages, "look_missing"), { ref }));
       }
       const { real } = readLookImage(resolved.root, resolved.full, ref, AVSCAN_INPUT_MAX_BYTES, messages, false);
       const shrunk = await (deps.shrink ?? shrinkForAvscanAsync)(real, signal);

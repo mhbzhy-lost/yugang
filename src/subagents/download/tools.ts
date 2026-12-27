@@ -6,7 +6,7 @@ import { Aria2Error, formatBytes, type Aria2Client, type Aria2TaskStatus } from 
 import { DirectLinkError, normalizeDirectDownloadUrl, sanitizeDownloadFilename, verifyDirectDownloadUrl } from "../../external/direct-link.ts";
 import { normalizeMagnetUri } from "../../external/magnet.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
-import type { AgentToolSpec } from "../../prompt/index.ts";
+import { renderPromptMessage, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import type { SubagentTool, SubagentToolResult } from "../types.ts";
 
 export const DOWNLOAD_SUBAGENT_TOOL_NAMES = ["magnet_download", "http_download"] as const;
@@ -22,13 +22,13 @@ export interface DownloadEvidenceTracker {
 function formatTaskLine(task: Aria2TaskStatus): string {
   const parts = [
     `[${task.status}] ${task.name} (GID: ${task.gid})`,
-    `进度: ${task.progressPercent}% (${formatBytes(task.completedLength)} / ${formatBytes(task.totalLength)})`,
+ renderPromptMessage(undefined, "download_task_progress", { progress: String(task.progressPercent), done: formatBytes(task.completedLength), total: formatBytes(task.totalLength) })
   ];
   if (task.downloadSpeed > 0) parts.push(`↓${formatBytes(task.downloadSpeed)}/s`);
-  if (task.connections > 0) parts.push(`连接:${task.connections}`);
-  if (task.numSeeders !== undefined && task.numSeeders > 0) parts.push(`做种:${task.numSeeders}`);
-  if (task.dir) parts.push(`目录:${task.dir}`);
-  if (task.errorMessage) parts.push(`错误:${task.errorMessage}`);
+if (task.connections > 0) parts.push(renderPromptMessage(undefined, "download_task_connections", { connections: String(task.connections) }));
+if (task.numSeeders !== undefined && task.numSeeders > 0) parts.push(renderPromptMessage(undefined, "download_task_seeders", { seeders: String(task.numSeeders) }));
+  if (task.dir) parts.push(renderPromptMessage(undefined, "download_task_dir", { dir: task.dir }));
+  if (task.errorMessage) parts.push(renderPromptMessage(undefined, "download_task_error", { error: task.errorMessage }));
   return parts.join(" | ");
 }
 
@@ -51,7 +51,7 @@ export function createDownloadSubagentTools(input: {
   const secrets = input.secretToRedact ? [input.secretToRedact] : [];
   const HTTP_URL_RE = /https?:\/\/[^\s<>"'`\[\]（）]+/gi;
   const redact = (msg: string): string =>
-    cleanUpstreamText(msg.replace(HTTP_URL_RE, "[已移除外链]"), secrets, 300) || "下载操作失败";
+    cleanUpstreamText(msg.replace(HTTP_URL_RE, requireMessage(undefined, "download_link_redacted")), secrets, 300) || requireMessage(undefined, "download_reply_failed");
 
   let calls = 0;
   let okCalls = 0;
@@ -81,10 +81,10 @@ export function createDownloadSubagentTools(input: {
           const uri = typeof args.uri === "string" ? args.uri : "";
           const normalized = normalizeMagnetUri(uri);
           if (!normalized) {
-            return fail("仅支持合法的 BitTorrent v1 magnet:?xt=urn:btih: 磁力链接");
+            return fail(requireMessage(undefined, "download_magnet_invalid"));
           }
           if (submitAttempts >= maxSubmits) {
-            return fail(`单次 /download 最多提交 ${maxSubmits} 条下载任务（磁力 + 直链合计），已达上限`);
+            return fail(renderPromptMessage(undefined, "download_submit_limit", { maxSubmits: String(maxSubmits) }));
           }
           submitAttempts += 1;
           const res = await input.aria2.addMagnet(normalized.uri, {
@@ -96,8 +96,8 @@ export function createDownloadSubagentTools(input: {
           const label = res.displayName || normalized.infoHash.slice(0, 12);
           return {
             text: res.duplicate
-              ? `已在队列中（未重复提交）| 名称: ${label} | GID: ${res.gid} | 状态: ${res.status ?? "queued"}`
-              : `已提交下载 | 名称: ${label} | GID: ${res.gid} | infoHash: ${res.infoHash}${res.dir ? ` | 目录: ${res.dir}` : ""}`,
+              ? renderPromptMessage(undefined, "download_magnet_dup", { label, gid: res.gid, status: res.status ?? "queued" })
+              : renderPromptMessage(undefined, "download_magnet_added", { label, gid: res.gid, infoHash: res.infoHash, dir: res.dir ? ` | ${renderPromptMessage(undefined, "download_task_dir", { dir: res.dir })}` : "" }),
           };
         }
 
@@ -114,15 +114,15 @@ export function createDownloadSubagentTools(input: {
           okCalls += 1;
           const sections: string[] = [];
           if (list.active.length > 0) {
-            sections.push(`活跃 (${list.active.length}):\n${list.active.map((t) => `- ${formatTaskLine(t)}`).join("\n")}`);
+            sections.push(`${renderPromptMessage(undefined, "download_list_active", { count: String(list.active.length) })}\n${list.active.map((t) => `- ${formatTaskLine(t)}`).join("\n")}`);
           }
           if (list.waiting.length > 0) {
-            sections.push(`等待 (${list.waiting.length}):\n${list.waiting.map((t) => `- ${formatTaskLine(t)}`).join("\n")}`);
+            sections.push(`${renderPromptMessage(undefined, "download_list_waiting", { count: String(list.waiting.length) })}\n${list.waiting.map((t) => `- ${formatTaskLine(t)}`).join("\n")}`);
           }
           if (list.stopped.length > 0) {
-            sections.push(`已结束 (${list.stopped.length}):\n${list.stopped.map((t) => `- ${formatTaskLine(t)}`).join("\n")}`);
+            sections.push(`${renderPromptMessage(undefined, "download_list_stopped", { count: String(list.stopped.length) })}\n${list.stopped.map((t) => `- ${formatTaskLine(t)}`).join("\n")}`);
           }
-          return { text: sections.length > 0 ? sections.join("\n") : "当前 aria2 下载队列为空。" };
+          return { text: sections.length > 0 ? sections.join("\n") : requireMessage(undefined, "download_list_empty") };
         }
 
         if (action === "remove") {
@@ -130,10 +130,10 @@ export function createDownloadSubagentTools(input: {
           const force = args.force === true;
           const res = await input.aria2.removeTask(gid, { force, signal: ctx.signal });
           okCalls += 1;
-          return { text: `已移除任务 | GID: ${res.gid}` };
+          return { text: renderPromptMessage(undefined, "download_removed", { gid: res.gid }) };
         }
 
-        return fail(`不支持的操作类型：${action || "(空)"}（仅支持 add / status / list / remove）`);
+        return fail(renderPromptMessage(undefined, "download_action_bad", { action: action || "(empty)" }));
       } catch (err) {
         if (err instanceof Aria2Error) return fail(err.message);
         return fail(err instanceof Error ? err.message : String(err));
@@ -151,11 +151,11 @@ export function createDownloadSubagentTools(input: {
       const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
       try {
         const normalized = normalizeDirectDownloadUrl(typeof args.url === "string" ? args.url : "");
-        if (!normalized) return fail("直链地址非法：仅支持公网 http/https 直链，禁止内网地址与内嵌凭据");
+        if (!normalized) return fail(requireMessage(undefined, "download_direct_invalid"));
         const filename = args.filename === undefined ? undefined : sanitizeDownloadFilename(args.filename);
-        if (filename === null) return fail("保存文件名非法（须为不含路径分隔符与控制字符的单段文件名）");
+        if (filename === null) return fail(requireMessage(undefined, "download_filename_invalid"));
         if (submitAttempts >= maxSubmits) {
-          return fail(`单次 /download 最多提交 ${maxSubmits} 条下载任务（磁力 + 直链合计），已达上限`);
+          return fail(renderPromptMessage(undefined, "download_submit_limit", { maxSubmits: String(maxSubmits) }));
         }
         submitAttempts += 1;
 
@@ -174,12 +174,13 @@ export function createDownloadSubagentTools(input: {
         okCalls += 1;
         if (!submittedGids.includes(res.gid)) submittedGids.push(res.gid);
         const label = res.filename ?? verified.filename ?? normalized.suggestedFilename ?? verified.hostname;
-        const size = verified.contentLength !== undefined ? ` | 大小: ${formatBytes(verified.contentLength)}` : "";
-        const dir = res.dir ? ` | 目录: ${res.dir}` : "";
+        // 大小 / 目录后缀各自单层渲染（模板自带 " | " 前缀，直接拼进 added / dup 帧）
+        const size = verified.contentLength !== undefined ? renderPromptMessage(undefined, "download_task_size", { size: formatBytes(verified.contentLength) }) : "";
+        const dir = res.dir ? renderPromptMessage(undefined, "download_task_dir_suffix", { dir: res.dir }) : "";
         return {
           text: res.duplicate
-            ? `已在队列中（未重复提交）| 名称: ${label} | GID: ${res.gid} | 状态: ${res.status ?? "queued"}${dir}`
-            : `已提交直链下载 | 名称: ${label} | GID: ${res.gid}${size}${dir}`,
+            ? renderPromptMessage(undefined, "download_direct_dup", { label, gid: res.gid, status: res.status ?? "queued", dir })
+            : renderPromptMessage(undefined, "download_direct_added", { label, gid: res.gid, size, dir }),
         };
       } catch (err) {
         if (err instanceof Aria2Error) return fail(err.message);

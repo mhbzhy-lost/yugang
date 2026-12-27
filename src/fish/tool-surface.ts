@@ -5,6 +5,7 @@
  * 这是装配链第一步：后面的 extensions / harness 都要消费 `tools` 与 `surface.manifests`。
  */
 import { LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { requireMessage } from "../prompt/index.ts";
 import { recordTurnSecret } from "../egress/absorb.ts";
 import { REJECTION_CODES } from "../egress/policy.ts";
 import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
@@ -75,14 +76,16 @@ export interface ToolSurfaceParts {
  */
 export function createRecentMessagesOf(
   recent: ReadonlyMap<string, readonly RecentChatMessage[]>,
+  messages: Readonly<Record<string, string>>,
 ): NonNullable<FishBase["options"]["recentMessagesOf"]> {
+  const fallbackName = requireMessage(messages, "speaker_fallback_name");
   return (chatKey, limit = 15) => {
     const bucket = recent.get(baseChatKey(chatKey)) ?? [];
     const wanted = Number.isFinite(limit) ? Math.floor(limit) : 15;
     const size = Math.max(1, Math.min(30, wanted));
     return bucket
       .slice(-size)
-      .map((item) => sanitizeExternalText(`${item.nickname || item.userId || "群友"}: ${item.text}`, { maxLen: 300 }));
+      .map((item) => sanitizeExternalText(`${item.nickname || item.userId || fallbackName}: ${item.text}`, { maxLen: 300 }));
   };
 }
 

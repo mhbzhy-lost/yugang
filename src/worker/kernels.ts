@@ -4,7 +4,7 @@
  */
 import { baseChatKey, isGroupChatKey, isMasterUserOn, parseChatAddress, platformOfChatKey } from "../channel/address.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
-import { renderTemplate } from "../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../prompt/index.ts";
 import { queryChatlogHistory } from "../records/chatlog-query.ts";
 import { sharedScreenshotCooldown, type ScreenshotCooldown } from "../screenshot/cooldown.ts";
 import { ScreenshotFetchError } from "../screenshot/fetch-messages.ts";
@@ -152,12 +152,12 @@ export async function execScreenshotKernel(
 ): Promise<SubagentToolResult> {
   const cfg = deps.screenshotConfig?.() ?? DEFAULT_SHOT_CONFIG;
   if (!cfg.enabled) {
-    return { isError: true, text: deps.messages["screenshot_messages_disabled"] ?? "screenshot_messages_disabled" };
+    return { isError: true, text: requireMessage(deps.messages, "screenshot_messages_disabled") };
   }
   const platform = platformOfChatKey(deps.chatKey);
   const address = parseChatAddress(deps.chatKey);
   if (platform !== "qq" || !isGroupChatKey(deps.chatKey) || !address) {
-    return { isError: true, text: deps.messages["screenshot_messages_group_only"] ?? "screenshot_messages_group_only" };
+    return { isError: true, text: requireMessage(deps.messages, "screenshot_messages_group_only") };
   }
 
   let anchorMessageId: string | undefined;
@@ -171,7 +171,7 @@ export async function execScreenshotKernel(
       return {
         isError: true,
         text: renderTemplate(
-          deps.messages["screenshot_messages_anchor_not_in_window"] ?? "anchor_not_in_window:{{id}}",
+          requireMessage(deps.messages, "screenshot_messages_anchor_not_in_window"),
           { id },
         ),
       };
@@ -187,7 +187,7 @@ export async function execScreenshotKernel(
     return {
       isError: true,
       text: renderTemplate(
-        deps.messages["screenshot_messages_cooldown"] ?? "cooldown:{{seconds}}",
+        requireMessage(deps.messages, "screenshot_messages_cooldown"),
         { seconds: String(remaining) },
       ),
     };
@@ -211,7 +211,7 @@ export async function execScreenshotKernel(
     );
     if (!isMaster) cooldown.mark(address.id);
     const done = renderTemplate(
-      deps.messages["screenshot_messages_done"] ?? "已截图 {{count}} 条：{{ref}}",
+      requireMessage(deps.messages, "screenshot_messages_done"),
       { count: String(result.messageCount), ref: result.mediaRef },
     );
     const text = result.truncated && deps.messages["screenshot_messages_truncated"]
@@ -220,7 +220,7 @@ export async function execScreenshotKernel(
     return { text, mediaPaths: [result.mediaRef] };
   } catch (err) {
     if (err instanceof ScreenshotInFlightError) {
-      return { isError: true, text: deps.messages["screenshot_messages_in_flight"] ?? "screenshot_messages_in_flight" };
+      return { isError: true, text: requireMessage(deps.messages, "screenshot_messages_in_flight") };
     }
     const code = err instanceof ScreenshotFetchError
       ? err.message
@@ -229,7 +229,7 @@ export async function execScreenshotKernel(
         : "screenshot_failed";
     return {
       isError: true,
-      text: renderTemplate(deps.messages["screenshot_messages_failed"] ?? "screenshot_failed:{{code}}", { code }),
+      text: renderTemplate(requireMessage(deps.messages, "screenshot_messages_failed"), { code }),
     };
   }
 }
@@ -260,7 +260,7 @@ export async function execRemindKernel(
   if (action === "add") {
     const note = sanitizeExternalText(typeof args.note === "string" ? args.note : "");
     if (note.length === 0 || note.length > REMIND_NOTE_MAX) {
-      return { isError: true, text: msg["remind_note_bad"] ?? "remind_note_bad" };
+      return { isError: true, text: requireMessage(msg, "remind_note_bad") };
     }
     const str = (v: unknown) => (typeof v === "string" ? v : undefined);
     const identity = resolveReminderIdentity(
@@ -280,16 +280,16 @@ export async function execRemindKernel(
       const mins = Number(args.offset_minutes);
       if (Number.isFinite(mins) && mins > 0) at = now + Math.round(mins * 60_000);
     }
-    if (at === undefined) return { isError: true, text: msg["remind_time_bad"] ?? "remind_time_bad" };
-    if (at <= now + 30_000) return { isError: true, text: msg["remind_time_past"] ?? "remind_time_past" };
-    if (at - now > REMIND_MAX_AHEAD_MS) return { isError: true, text: msg["remind_time_far"] ?? "remind_time_far" };
+    if (at === undefined) return { isError: true, text: requireMessage(msg, "remind_time_bad") };
+    if (at <= now + 30_000) return { isError: true, text: requireMessage(msg, "remind_time_past") };
+    if (at - now > REMIND_MAX_AHEAD_MS) return { isError: true, text: requireMessage(msg, "remind_time_far") };
 
     const existing = await deps.snapshotReminders();
     const live = existing.filter((i) => i.canceledAt === undefined).length;
     if (live >= REMIND_CAP) {
       return {
         isError: true,
-        text: renderTemplate(msg["remind_cap"] ?? "remind_cap:{{cap}}", { cap: String(REMIND_CAP) }),
+        text: renderPromptMessage(msg, "remind_cap", { cap: String(REMIND_CAP) }),
       };
     }
     const payload: ReminderInput = {
@@ -305,7 +305,7 @@ export async function execRemindKernel(
     const item: Omit<ReminderItem, "id"> = { ...payload, createdAt: now };
     const id = await deps.commitAdd({ item, payload });
     return {
-      text: renderTemplate(msg["remind_added"] ?? "已设定提醒 {{id}}（{{time}}）：{{note}}", {
+      text: renderPromptMessage(msg, "remind_added", {
         id,
         time: formatAt(at),
         note,
@@ -318,29 +318,33 @@ export async function execRemindKernel(
       .filter((i) => i.canceledAt === undefined)
       .sort((a, b) => a.at - b.at);
     if (existing.length === 0) {
-      return { text: msg["remind_list_empty"] ?? "remind_list_empty" };
+      return { text: requireMessage(msg, "remind_list_empty") };
     }
     const lines = existing.map((i) => {
-      const when = i.repeat === "none" ? formatAt(i.at) : `${i.repeat === "daily" ? "每天" : "每周"}${formatAt(i.at).slice(10)}`;
-      const left = i.repeat === "none" ? `（还有 ${Math.max(1, Math.round((i.at - now) / 60_000))} 分钟）` : "";
-      const noteText = i.target ? `${sanitizeExternalText(i.note)}（提醒对象：${sanitizeExternalText(i.target)}）` : sanitizeExternalText(i.note);
-      return renderTemplate(msg["remind_list_item"] ?? "{{id}} {{when}} {{note}}{{left}}", {
+      const when = i.repeat === "none"
+        ? formatAt(i.at)
+        : requireMessage(msg, i.repeat === "daily" ? "remind_repeat_daily" : "remind_repeat_weekly") + formatAt(i.at).slice(10);
+      const left = i.repeat === "none" ? renderPromptMessage(msg, "remind_list_left", { minutes: String(Math.max(1, Math.round((i.at - now) / 60_000))) }) : "";
+      const noteText = i.target
+        ? renderPromptMessage(msg, "remind_list_target", { note: sanitizeExternalText(i.note), target: sanitizeExternalText(i.target) })
+        : sanitizeExternalText(i.note);
+      return renderPromptMessage(msg, "remind_list_item", {
         id: i.id,
         when,
         note: noteText,
         left,
       });
     });
-    return { text: `${msg["remind_list_header"] ?? "当前提醒："}\n${lines.join("\n")}` };
+    return { text: `${requireMessage(msg, "remind_list_header")}\n${lines.join("\n")}` };
   }
 
   if (action === "cancel") {
     const id = typeof args.id === "string" ? args.id.trim() : "";
-    if (!id) return { isError: true, text: msg["remind_cancel_missing"] ?? "remind_cancel_missing" };
+    if (!id) return { isError: true, text: requireMessage(msg, "remind_cancel_missing") };
     const ok = await deps.commitCancel(id, now);
-    if (!ok) return { isError: true, text: msg["remind_cancel_missing"] ?? "remind_cancel_missing" };
-    return { text: renderTemplate(msg["remind_cancel_done"] ?? "已取消提醒 {{id}}", { id }) };
+    if (!ok) return { isError: true, text: requireMessage(msg, "remind_cancel_missing") };
+    return { text: renderPromptMessage(msg, "remind_cancel_done", { id }) };
   }
 
-  return { isError: true, text: msg["remind_bad_action"] ?? "remind_bad_action" };
+  return { isError: true, text: requireMessage(msg, "remind_bad_action") };
 }

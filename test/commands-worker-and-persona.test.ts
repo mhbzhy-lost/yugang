@@ -7,6 +7,7 @@ import { handleAdminCommand, handleFriendPrivateCommand } from "../src/commands/
 import { tryAcquireWorkerLock } from "../src/worker/host.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { PromptSet } from "../src/prompt/index.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 
 test("resolvePersonaQuery supports no-space, index 1..N, case-insensitive, unique prefix/substring, and ambiguity listing", () => {
   const list = ["默认", "爱莉希雅", "昔涟", "claude", "gemini", "grok"];
@@ -122,7 +123,7 @@ test("handleAdminCommand upgrades /人格 (no-space & index) and drops /开看�
       昔涟: { body: "x", opener: "嗨" },
       claude: { body: "c" },
     },
-    messages: {},
+    messages: loadDefaultMessages(),
   } as unknown as PromptSet;
   let currentPersona = "默认";
   const adminDeps = {

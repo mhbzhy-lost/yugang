@@ -16,6 +16,7 @@ import {
 } from "../src/worker/image-tools.ts";
 import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
+import { loadToolManifests } from "../src/tools/manifest.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 

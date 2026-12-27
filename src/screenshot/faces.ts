@@ -1,3 +1,4 @@
+import { loadDefaultMessages, renderPromptMessage, requireMessage } from "../prompt/index.ts";
 /**
  * QQ 小表情（face 段）与贴表情回应（emoji_likes_list）的纯文案映射，供消息截图渲染、QQ 入站消息解析（让鱼看懂群友发的表情）
  * 与 react 贴表情工具共用——表情 id ↔ 名称的唯一事实源。
@@ -330,7 +331,7 @@ export function qqFaceName(id: string | number | null | undefined): string | und
 export function formatQqFace(id: string | number | null | undefined): string {
   const key = String(id ?? "").trim();
   const name = qqFaceName(key);
-  return name ? `[${name}]` : `[表情#${key}]`;
+  return name ? `[${name}]` : renderPromptMessage(loadDefaultMessages(), "qq_face_fallback", { key });
 }
 
 /** mface summary 里没有信息量的通用标记（剥掉括号后只剩这几个词时视同没给）。 */
@@ -348,8 +349,8 @@ export function formatQqMface(summary: string | null | undefined): string {
     .replace(/^\[+/, "")
     .replace(/\]+$/, "")
     .trim();
-  if (inner.length === 0 || MFACE_GENERIC_SUMMARIES.has(inner.toLowerCase())) return "[动画表情]";
-  return `[动画表情：${Array.from(inner).slice(0, 40).join("")}]`;
+  if (inner.length === 0 || MFACE_GENERIC_SUMMARIES.has(inner.toLowerCase())) return requireMessage(loadDefaultMessages(), "qq_mface_generic");
+  return renderPromptMessage(loadDefaultMessages(), "qq_mface_named", { name: Array.from(inner).slice(0, 40).join("") });
 }
 
 /**

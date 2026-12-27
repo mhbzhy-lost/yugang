@@ -25,6 +25,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { localDay } from "../records/usage.ts";
 import { buildCandidateChain, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import { renderTemplate, type PromptSet } from "../prompt/index.ts";
+import { knownCardsHeader, knownLoreHeader } from "./known.ts";
 import {
   FACT_TEXT_CHARS,
   MEMORY_CAPS,
@@ -152,7 +153,7 @@ function indexKnown(known: string): KnownIndex {
   let current: string | undefined;
   for (const line of known.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed === "[已记说法]" || trimmed === "[已记卡片]") break;
+    if (trimmed === knownLoreHeader() || trimmed === knownCardsHeader()) break;
     const first = trimmed.split(/\s+/)[0] ?? "";
     if (FACT_ID_RE.test(first)) {
       if (current !== undefined) idToSubject.set(first, current);

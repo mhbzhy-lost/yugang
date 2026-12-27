@@ -6,6 +6,7 @@
  */
 
 import { isVideoName } from "../media/inbound-video.ts";
+import { loadDefaultMessages, renderPromptMessage } from "../prompt/index.ts";
 import { formatQqFace, formatQqMface } from "../screenshot/faces.ts";
 import type {
   EssenceMessageRecord,
@@ -24,6 +25,7 @@ import type {
   RawOneBotMessage,
   ShareCard,
 } from "./types.ts";
+export const inboundSeg = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(loadDefaultMessages(), key, vars); // 入站媒体占位符唯一来源 round-input.md 的 inbound_* 模板
 
 export function senderName(response: any): string {
   const sender = (response?.data ?? response)?.sender ?? {};
@@ -509,13 +511,11 @@ function flattenEssenceContent(content: unknown): string {
       const data = isRecord(seg["data"]) ? seg["data"] : {};
       if (type === "text") text += ` ${strOf(data["text"])} `;
       else if (type === "at") text += ` @${strOf(data["qq"])} `;
-      else if (type === "image") text += " [图片] ";
+      else if (type === "image") text += ` ${inboundSeg("inbound_seg_image")} `;
       else if (type === "face") text += ` ${formatQqFace(data["id"])} `;
       else if (type === "mface") text += ` ${formatQqMface(strOf(data["summary"]))} `;
-      else if (type === "record") text += " [语音] ";
-      else if (type === "video") text += " [视频] ";
-      else if (type === "file") text += " [文件] ";
-      else if (type === "json") text += " [卡片] ";
+      else if (type === "record" || type === "video" || type === "file" || type === "json")
+        text += ` ${inboundSeg(type === "record" ? "inbound_seg_record" : type === "video" ? "inbound_seg_video" : type === "file" ? "inbound_seg_file" : "inbound_seg_card")} `;
       else if (type === "reply" || type === "forward" || type === "") continue;
       else text += ` [${type}] `;
     }
@@ -724,7 +724,7 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
           both(` [卡片#${cards.length}] `);
           cards.push(card);
         } else {
-          both(" [卡片] ");
+          both(` ${inboundSeg("inbound_seg_card")} `);
         }
       } else if (seg.type === "forward") {
         forwardIds.push(String(seg.data?.["id"] ?? ""));
@@ -742,7 +742,7 @@ export function parseEvent(frame: OneBotEvent, selfId: number): IncomingMessage 
   // 裸 @（只 @ 不带字）不丢弃：以最小占位文本继续走闸和链路，
   // 否则 chatlog 无痕，用户观感是鱼不理人。非 @ 的空文本维持丢弃。
   // 门闸文本为空才算「没说话」：被 @ 且只发了表情时 text 里已有 [doge]，不被占位覆写，模型看得懂「@ 她发了个 doge」。
-  if (!gate && mentionsBot && !text) text = "（被 @ 了一下，没说话）";
+  if (!gate && mentionsBot && !text) text = inboundSeg("inbound_mention_at_only");
   // 抠掉 @ 标记后只剩标点/空白/符号（含 emoji）的，也算没内容：这类消息不值得占一次抽签。
   // @ 了鱼（mentionsBot）不受此限——被点名就算只发个问号也要答；带回复/合集段的也不受此限——
   // 它们的正文可能全在引用/合集里（水合在 #onFrame），同步阶段不能丢。

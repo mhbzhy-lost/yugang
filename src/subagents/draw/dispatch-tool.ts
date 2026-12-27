@@ -25,7 +25,7 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
+import { requireMessage, loadAgentBundle, renderTemplate } from "../../prompt/index.ts";
 import { AGENTS_ROOT } from "../../paths.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator } from "../../app/async-jobs.ts";
 import { isPrivateChatKey, parseChatAddress } from "../../channel/address.ts";
@@ -66,7 +66,7 @@ export const DRAW_DISPATCH_JOB_TIMEOUT_MS = DRAW_SUBAGENT_TIMEOUT_MS + 60_000;
 const BRIEF_MAX = 200;
 /** chatKey 解析不出合法会话地址时的同步回执 key（文案表暂无此键则回落内联文案，绝不裸吐 key 给模型）。 */
 const CHAT_UNKNOWN_KEY = "draw_dispatch_chat_unknown";
-const CHAT_UNKNOWN_TEXT = "拿不到当前会话归属，暂时不能派画图任务";
+const CHAT_UNKNOWN_TEXT = requireMessage(undefined, "draw_chat_unknown");
 const REF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const REF_PREFIXES = ["inbound/", "gen/"];
 

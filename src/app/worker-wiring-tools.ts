@@ -5,7 +5,7 @@
  */
 import { join } from "node:path";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
-import { loadAgentBundle, loadPrompts } from "../prompt/index.ts";
+import { loadAgentBundle, loadPrompts, requireMessage } from "../prompt/index.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
 import { createBaseSandboxTools } from "../subagents/sandbox-base.ts";
@@ -24,11 +24,13 @@ import {
   createWorkerLookTool,
 } from "../worker/image-tools.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../worker/kernels.ts";
-import { buildWorkerToolset, type WorkerToolset } from "../worker/tools.ts";
+import { buildWorkerToolset, requireToolManifest, type WorkerToolset } from "../worker/tools.ts";
+import { loadWorkerToolSpecs } from "../worker/specs.ts";
 import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ExecuteWorkerTurnInput, WorkerCapabilityPolicy } from "../worker/types.ts";
 import type { ScreenshotRequest, ScreenshotResult } from "../screenshot/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
+import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 export interface ProductionWorkerToolsetDeps {
   readonly mediaRoot: string;
@@ -153,6 +155,11 @@ function realMemeTools(
   return tools.filter((tool) => allowed.has(tool.name));
 }
 
+/** 已有工具包者（recall_messages / screenshot_messages / remind）的 name / description / parameters 逐字来自 ToolManifest。 */
+function manifestSchema(manifest: ToolManifest): Pick<SubagentTool, "name" | "description" | "parameters"> {
+  return { name: manifest.name, description: manifest.description, parameters: manifest.parameters as SubagentTool["parameters"] };
+}
+
 export function createProductionWorkerToolset({
   input,
   policy,
@@ -168,8 +175,12 @@ export function createProductionWorkerToolset({
     deps.memeTags && deps.messages && deps.manifests
       ? { memeTags: [...deps.memeTags], messages: deps.messages, manifests: [...deps.manifests] }
       : defaultPromptMeta(promptRoot, toolsRoot);
+  // 双源清零：Worker 专属工具 Schema 取 agents/worker/tools.json；已有工具包者取 ToolManifest，代码不手写。
+  const workerSpecs = loadWorkerToolSpecs(agentsRoot);
+  const manifestByName = new Map<string, ToolManifest>(meta.manifests.map((m) => [m.name, m]));
 
-  const pkg = deps.toolPackage;
+  // 子代理视图：中心文案 + 内部包文案（search / eh_browse / look 等内核的回执 key 不得缺）
+  const pkg = deps.toolPackage ? withSubagentMessages(deps.toolPackage) : undefined;
   // 1. 沙盒五件套（policy.sandbox && SANDBOX_URL / sandboxClient）
   const sandboxClient =
     policy.sandbox
@@ -195,6 +206,7 @@ export function createProductionWorkerToolset({
         isMaster: input.isMaster,
         maxMediaBytes: pkg.limits?.maxMediaBytes,
         messages: meta.messages,
+        specs: workerSpecs,
       }),
     );
   }
@@ -205,19 +217,20 @@ export function createProductionWorkerToolset({
         sandboxRoot: pkg?.sandboxRoot,
         chatKey: input.chatKey,
         maxBytes: pkg?.limits?.maxMediaBytes,
+        specs: workerSpecs,
       }),
     );
   }
 
   // 3. 黑盒 browser_browse（强制 blockedUrl: isEhDomainUrl）
   const browserTool: SubagentTool | undefined =
-    policy.web && deps.browserBrowse ? createBlackboxBrowserTool({ runBrowse: deps.browserBrowse }) : undefined;
+    policy.web && deps.browserBrowse ? createBlackboxBrowserTool({ runBrowse: deps.browserBrowse, specs: workerSpecs }) : undefined;
 
   // 4. 黑盒 generate_image（固定 drawScopeId + isDrawScopeUncertain 禁重）
   const drawDeliveredPaths = new Set<string>();
   const drawTool: SubagentTool | undefined =
     policy.draw && deps.runDraw
-      ? createBlackboxDrawTool({ conversationId: input.conversationId, drawScopeId, drawDeliveredPaths, runDraw: deps.runDraw })
+      ? createBlackboxDrawTool({ conversationId: input.conversationId, drawScopeId, drawDeliveredPaths, runDraw: deps.runDraw, specs: workerSpecs, messages: meta.messages })
       : undefined;
 
   // 5. EH 工具（policy.eh）
@@ -257,23 +270,22 @@ export function createProductionWorkerToolset({
         chatKey: input.chatKey,
         isMaster: input.isMaster,
         messages: meta.messages,
+        specs: workerSpecs,
       }),
     );
   }
   if (policy.recall) {
     extraTools.push({
-      name: "recall_messages",
-      description: "按关键词/发言人检索当前会话历史原话簿。",
-      parameters: { type: "object", properties: { query: { type: "string" }, sender: { type: "string" }, around_message_id: { type: "string" }, days: { type: "integer" }, limit: { type: "integer" } } },
-      execute: (args) => execRecallKernel(args, { chatKey: input.chatKey, chatlogRoot: deps.chatlogRoot, recalledMessageIds, messages: meta.messages }),
+      ...manifestSchema(requireToolManifest(manifestByName, "recall_messages")),
+      execute
+: (args) => execRecallKernel(args, { chatKey: input.chatKey, chatlogRoot: deps.chatlogRoot, recalledMessageIds, messages: meta.messages }),
     });
   }
   if (policy.screenshot) {
     extraTools.push({
-      name: "screenshot_messages",
-      description: "截取当前 QQ 群聊消息生成图片引用。",
-      parameters: { type: "object", properties: { count: { type: "integer" }, theme: { type: "string", enum: ["light", "dark"] }, anchor_message_id: { type: "string" } } },
-      execute: (args) =>
+      ...manifestSchema(requireToolManifest(manifestByName, "screenshot_messages")),
+      execute
+: (args) =>
         deps.renderQqScreenshot
           ? execScreenshotKernel(args, {
               chatKey: input.chatKey,
@@ -285,20 +297,14 @@ export function createProductionWorkerToolset({
               messages: meta.messages,
               signal,
             })
-          : { isError: true, text: meta.messages["screenshot_messages_disabled"] ?? "screenshot_messages_disabled" },
+          : { isError: true, text: requireMessage(meta.messages, "screenshot_messages_disabled") },
     });
   }
   const remindStore = deps.remindStore;
   if (policy.remind && remindStore) {
+    // 参数面直接复用 remind 工具包 schema（含 by / target / target_user_id / repeat）
     extraTools.push({
-      name: "remind",
-      description: "管理当前群聊的定时提醒任务（add 设提醒 / list 查看 / cancel 取消）。",
-      // 参数面直接复用 remind 工具包 schema（含 by / target / target_user_id / repeat）；manifest 缺失才回退内置精简版
-      parameters: meta.manifests.find((m) => m.name === "remind")?.parameters ?? {
-        type: "object",
-        properties: { action: { type: "string", enum: ["add", "list", "cancel"] }, clock_time: { type: "string" }, offset_minutes: { type: "number" }, note: { type: "string" }, by: { type: "string" }, by_user_id: { type: "string" }, target: { type: "string" }, target_user_id: { type: "string" }, repeat: { type: "string", enum: ["daily", "weekly"] }, id: { type: "string" } },
-        required: ["action"],
-      },
+      ...manifestSchema(requireToolManifest(manifestByName, "remind")),
       execute: (args) =>
         execRemindKernel(args, {
           conversationId: Number(input.conversationId) || 0,

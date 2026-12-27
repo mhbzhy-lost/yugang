@@ -1,5 +1,5 @@
 /** 共享的画图参数校验、模型/词表解析与 ComfyUI 图装配（供 draw 工具与 /draw 机械命令共用）。 */
-import { renderTemplate } from "../../prompt/index.ts";
+import { requireMessage, renderPromptMessage, renderTemplate } from "../../prompt/index.ts";
 import { resolveCharacterParts, resolveStyle, type CharacterPartsOptions, type LoraTarget } from "../characters.ts";
 import { appendDescriptionSegment, joinPromptSegments, stripDescriptionPrefix, stripTrailingTagPunct } from "./backends/anima-primitives.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
@@ -97,11 +97,11 @@ export interface BuildDrawGraphRuntime {
 }
 
 const MODE_LABELS: Readonly<Record<DrawMode, string>> = {
-  single: "单人从零画",
-  fast: "快速",
-  chat: "聊图极速",
-  ref: "改图",
-  multi: "双人同框",
+  single: requireMessage(undefined, "draw_mode_single"),
+  fast: requireMessage(undefined, "draw_mode_fast"),
+  chat: requireMessage(undefined, "draw_mode_chat"),
+  ref: requireMessage(undefined, "draw_mode_ref"),
+  multi: requireMessage(undefined, "draw_mode_multi"),
 };
 
 /** 以字面 `Description:` 分隔 tag 区与自然语言区的底模（AnimaQ35V3Prompt 链路）；其余自然语言底模机械用 `. ` 衔接。 */
@@ -119,8 +119,8 @@ export function tagOnlyDescriptionError(backendId?: string): Error {
   const key = backendId === undefined
     ? undefined
     : [...DRAW_MODELS.values()].find((spec) => spec.backendId === backendId)?.key ?? backendId;
-  const subject = key ? `Model "${key}"` : "This model";
-  return new Error(`${subject} only accepts pure comma-separated Danbooru tags. Omit "description" and put only concise Danbooru tags in "prompt".`);
+  const subject = key ? renderPromptMessage(undefined, "draw_err_tag_only_subject_model", { key }) : requireMessage(undefined, "draw_err_tag_only_subject");
+  return new Error(renderPromptMessage(undefined, "draw_err_tag_only", { subject }));
 }
 
 /** description 槽校验：非字符串拒绝；null / trim 后空串视为未传；长度上限缺省 2000（超长复用 draw_prompt 文案）。 */

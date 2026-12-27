@@ -11,7 +11,7 @@ import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.t
 import { sanitizeUrl } from "../external/sanitize.ts";
 import { resolveDownloadBackends } from "../external/qbittorrent.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
-import { loadAgentBundle } from "../prompt/index.ts";
+import { loadAgentBundle, renderPromptMessage, requireMessage } from "../prompt/index.ts";
 import { researchBrowserClientOf } from "../subagents/research/tools.ts";
 import { runDrawSubagent } from "../subagents/draw/index.ts";
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
@@ -24,6 +24,7 @@ import { CHATLOG_DIR } from "../paths.ts";
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
 import type { ProductionWorkerToolsetDeps } from "./worker-wiring-tools.ts";
 import type { ExecuteWorkerTurnInput } from "../worker/types.ts";
+import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 const BROWSER_MAX_STEPS_CAP = 30;
 const BROWSER_MAX_STEPS_DEFAULT = 12;
@@ -96,22 +97,34 @@ export function createHarnessRemindStore(args: {
   return store;
 }
 
-function renderBrowserObservation(result: BrowserSubagentResult, closeWarning?: string): string {
-  const lines = [`摘要：${result.summary || "（无）"}`, `动作数：${result.steps.length}`];
-  for (const url of result.verifiedFinalUrls) lines.push(`核验网址：${url}`);
-  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
-  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
-  if (result.indexFile || result.sandboxFiles.length > 0) {
-    lines.push("提示：可用 read / grep 翻看抓包正文，用 look 查看截图（browser/ 目录截图不可直接 say_media 发送）。");
+/** browser_browse 观测帧文案（标签 / 空值 / 提示）唯一来自 prompt/messages/subagents.md。 */
+function renderBrowserObservation(
+  messages: Readonly<Record<string, string>> | undefined,
+  result: BrowserSubagentResult,
+  closeWarning?: string,
+): string {
+  const lines = [
+    renderPromptMessage(messages, "worker_browser_obs_summary", { summary: result.summary || requireMessage(messages, "worker_browser_obs_summary_empty") }),
+    renderPromptMessage(messages, "worker_browser_obs_steps", { steps: String(result.steps.length) }),
+  ];
+  for (const url of result.verifiedFinalUrls) lines.push(renderPromptMessage(messages, "worker_browser_obs_verified_url", { url }));
+  if (result.indexFile) lines.push(renderPromptMessage(messages, "worker_browser_obs_index_file", { file: result.indexFile }));
+  if (result.sandboxFiles.length > 0) {
+    lines.push(renderPromptMessage(messages, "worker_browser_obs_sandbox_files", { count: String(result.sandboxFiles.length), files: result.sandboxFiles.join(", ") }));
   }
-  if (result.warnings.length > 0) lines.push(`告警：${result.warnings.join("；")}`);
-  if (result.error) lines.push(`错误：${result.error}`);
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push(requireMessage(messages, "worker_browser_obs_hint"));
+  if (result.warnings.length > 0) lines.push(renderPromptMessage(messages, "worker_browser_obs_warnings", { warnings: result.warnings.join("；") }));
+  if (result.error) lines.push(renderPromptMessage(messages, "worker_browser_obs_error", { error: result.error }));
   if (closeWarning) lines.push(closeWarning);
   return lines.join("\n");
 }
 
 /** 生产 browser_browse 内核：侧车全局单飞 + 嵌套浏览器子代理（EH 域名围栏贯穿整个嵌套会话）+ 仅上报核验过的 finalUrl。 */
 export function createWorkerBrowserBrowse(deps: ToolPackageDeps, conversationId: string): ProductionWorkerToolsetDeps["browserBrowse"] {
+  // 观测帧文案取中心 prompt/messages（subagents.md）；deps.prompts.messages 缺 key 即抛错。
+  const observationMessages = deps.prompts.messages;
+  const renderObservation = (result: BrowserSubagentResult, closeWarning?: string) =>
+    renderBrowserObservation(observationMessages, result, closeWarning);
   const client = researchBrowserClientOf(deps);
   const models = deps.models;
   const modelRef = deps.browserModelOf?.(conversationId) ?? deps.browserModel;
@@ -155,7 +168,7 @@ export function createWorkerBrowserBrowse(deps: ToolPackageDeps, conversationId:
         .filter((url): url is string => url !== undefined);
       const empty = result.aborted && result.steps.length === 0;
       return {
-        text: renderBrowserObservation(result, closeWarning),
+        text: renderObservation(result, closeWarning),
         ...(empty ? { isError: true } : {}),
         ...(verifiedUrls.length > 0 ? { verifiedUrls } : {}),
       } as SubagentToolResult;
@@ -192,7 +205,7 @@ export function createWorkerDrawRunner(
       ...(ratio ? { aspectRatio: ratio } : {}),
       snapshot: { bypass: undefined, trigger: undefined },
       signal,
-      deps,
+      deps: withSubagentMessages(deps),
       deliverOutbound: deliver,
       systemPrompt: bundle.systemPrompt,
       specs: bundle.tools,

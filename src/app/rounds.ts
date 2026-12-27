@@ -840,7 +840,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             replaceText: (text, entryId) =>
               entryId === currentEntryId
                 ? rewriteInlineHintToLookFallback(text, fish.prompts.messages)
-                : stripInlineImageHintOnly(text),
+                : stripInlineImageHintOnly(text, fish.prompts.messages),
           });
           if (outcome.status === "unanswered") {
             console.warn(`[鱼缸] ${chatKey} ${label}未确认（unanswered），中止纯文本候选`);
@@ -1302,7 +1302,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ? {
               groupWindow: {
                 persona: personaOf(mappingKeys.get(String(conv.id)) ?? anchor.chatKey),
-                status: formatGroupPresenceStatus(presenceTracker.snapshot(anchor.chatKey), { mentionsBot: burst.mustAnswer }),
+                status: formatGroupPresenceStatus(presenceTracker.snapshot(anchor.chatKey), { mentionsBot: burst.mustAnswer }, fish.prompts.messages),
               },
             }
           : {}),
@@ -1447,7 +1447,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       );
       const content = baseContent;
 
-      const quotedText = quotedTextOfRound(burst.messages);
+      const quotedText = quotedTextOfRound(burst.messages, fish.prompts.messages);
       await submitRound({
         chatKey: anchor.chatKey,
         conv,
@@ -1612,7 +1612,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           referenceNow: roundNow,
           groupWindow: {
             persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
-            status: formatGroupPresenceStatus(presenceTracker.snapshot(chatKey)),
+            status: formatGroupPresenceStatus(presenceTracker.snapshot(chatKey), undefined, fish.prompts.messages),
           },
         },
       );
@@ -1623,7 +1623,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         imagePlan.gifFrames,
         imagePlan.sameSentByRef,
       );
-      const shardQuotedText = quotedTextOfRound(fresh);
+      const shardQuotedText = quotedTextOfRound(fresh, fish.prompts.messages);
       const sections = [list];
       if (quoted.length > 0) sections.push(quoted);
       if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));

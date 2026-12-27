@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { allToolMessages } from "./support/tool-messages.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORK = mkdtempSync(join(tmpdir(), "yg-agent-bundle-"));
@@ -393,9 +394,12 @@ test("execSandboxOpKernel 五件套（read / write / edit / grep / bash）：不
   await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "" } }), (err: unknown) => err instanceof Error && err.message === "command 不能为空且长度不能超过上限");
   await assert.rejects(() => execSandboxOpKernel("write", { ...base, client: undefined }), (err: unknown) => err instanceof Error && err.message === messages["write_unavailable"]);
   assert.equal(seen.length, before, "校验失败与不可用都不得触达 sidecar");
-  // messages 为空时退化成内置文案（不抛 key 名以外的异常）
-  const bare = await execSandboxOpKernel("read", { ...base, args: { path: "notes.txt" }, messages: {} });
-  assert.match(textOf(bare), /notes\.txt/);
+  // messages 为空时 fail-fast：缺 key 直接抛「缺少文案 key」，绝不回落内置文案，也不得触达 sidecar（调用发生在渲染前）
+  await assert.rejects(
+    () => execSandboxOpKernel("read", { ...base, args: { path: "notes.txt" }, messages: {} }),
+    (err: unknown) => err instanceof Error && err.message === "缺少文案 key：sbx_read_result_head",
+  );
+  assert.equal(seen.length, before + 1, "缺 key 报错发生在 sidecar 调用之后：只多出这一次 read，零多余触达");
 });
 
 /** 画师直出的合法双轨 10 键参数（二级规划器已拍平：没有规划注入钩子，内核零 LLM 校验这组参数）。 */

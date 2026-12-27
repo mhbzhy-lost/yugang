@@ -14,7 +14,7 @@ import type { verifyDirectDownloadUrl } from "../external/direct-link.ts";
 import type { Fish } from "../harness.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { AGENTS_ROOT } from "../paths.ts";
-import { loadAgentBundle, renderTemplate } from "../prompt/index.ts";
+import { loadAgentBundle, renderTemplate, requireMessage } from "../prompt/index.ts";
 import { runDownloadSubagent } from "../subagents/download/index.ts";
 import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { IMAGE_PLACEHOLDER_RE, stripQuotedAuthorAt } from "./avscan.ts";
@@ -50,7 +50,7 @@ export interface DownloadCommandDeps extends DownloadHostDeps {
 }
 
 const DOWNLOAD_CMD_RE = /^\/download(?:\s+([\s\S]*))?$/i;
-const DEFAULT_AUTO_DOWNLOAD_INSTRUCTION = "自动检测消息中的可下载链接（v1 磁力与公网 http(s) 直链）并按支持情况提交下载（已重复的告知 GID，暂不支持或被安全校验拒绝的如实说明）。";
+const DEFAULT_AUTO_DOWNLOAD_INSTRUCTION = requireMessage(undefined, "download_instruction_auto");
 
 const LIST_QUERY_RE =
   /^(?:list|ls|队列|进度|状态|(?:查|看|查询|查看|看看|查一下|看一下|查下|看下)?(?:下载)?(?:进度|状态|队列|情况|列表)|(?:下|下载)(?:了)?(?:多少|完|好了|到哪)(?:了|啦|没|吗|呢)?)[？?！!。.]*$/i;
@@ -217,7 +217,7 @@ export async function replyDownloadBusy(
   deps: Pick<DownloadCommandDeps, "getFish" | "drainLoop">,
 ): Promise<string> {
   const messages = deps.getFish().prompts.messages;
-  return enqueueReceipt(input, deps, messages["cmd_download_busy"] ?? "当前会话已有正在处理的 /download 任务，请稍后再试。", "busy");
+  return enqueueReceipt(input, deps, requireMessage(messages, "cmd_download_busy"), "busy");
 }
 
 export async function runDownloadCommand(
@@ -233,7 +233,7 @@ export async function runDownloadCommand(
     return enqueueReceipt(
       input,
       deps,
-      messages["cmd_download_not_configured"] ?? "未配置下载后端（需配置 QBITTORRENT_URL/PASSWORD 或 ARIA2_RPC_URL/SECRET）。",
+      requireMessage(messages, "cmd_download_not_configured"),
     );
   }
 
@@ -268,7 +268,7 @@ export async function runDownloadCommand(
     return enqueueReceipt(
       input,
       deps,
-      messages["cmd_download_usage"] ?? "用法：/download <磁力链接 | http(s) 直链 | 指令>，或引用含磁力/直链/合集的消息回复 /download。",
+      requireMessage(messages, "cmd_download_usage"),
     );
   }
 
@@ -277,7 +277,7 @@ export async function runDownloadCommand(
     return enqueueReceipt(
       input,
       deps,
-      messages["cmd_download_no_model"] ?? "没有可用的下载子代理模型（请检查 config/models.json）。",
+      requireMessage(messages, "cmd_download_no_model"),
     );
   }
 
@@ -307,12 +307,12 @@ export async function runDownloadCommand(
   if (input.signal?.aborted) return "[download-aborted]";
 
   if (result.failure) {
-    const template = messages["cmd_download_failed"] ?? "下载指令执行失败：{{reason}}";
+    const template = requireMessage(messages, "cmd_download_failed");
     return enqueueReceipt(input, deps, renderTemplate(template, { reason: result.failure }));
   }
 
   if (!result.replyText) {
-    return enqueueReceipt(input, deps, messages["cmd_download_empty"] ?? "下载子代理没有返回有效内容。");
+    return enqueueReceipt(input, deps, requireMessage(messages, "cmd_download_empty"));
   }
 
   return enqueueReceipt(input, deps, result.replyText);

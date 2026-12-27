@@ -13,5 +13,7 @@
   "remind_cap": "本群已经有 {{cap}} 条活着的提醒，先取消几条再来。",
   "remind_bad_action": "action 只支持 add、list 或 cancel。",
   "remind_id_invalid": "{{field}} 填的不是合法 QQ 号：只能填纯数字号或留空，别瞎编。",
-  "remind_member_invalid": "{{field}} 填的 QQ 号不在本群成员里，拒绝设定；拿不准就留空或只写昵称。"
+  "remind_member_invalid": "{{field}} 填的 QQ 号不在本群成员里，拒绝设定；拿不准就留空或只写昵称。",
+  "remind_list_minutes_left": "（还有 {{minutes}} 分钟）",
+  "remind_list_with_target": "{{note}}（提醒对象：{{target}}）"
 }

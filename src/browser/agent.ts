@@ -14,7 +14,10 @@ import { join } from "node:path";
 import type { AssistantMessage, ImageContent, Models, TextContent, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
-import type { PromptSet } from "../prompt/index.ts";
+import { requireMessage, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
+
+/** 无 messages 注入：任务帧 / 观测提示 / 保底摘要统一读 prompt/messages/subagents.md（t 为 renderPromptMessage 别名）。 */
+const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars);
 import type { BrowserActionResult, BrowserClient, BrowserContentKind } from "./client.ts";
 import {
   hasSensitiveUrlCredentials,
@@ -37,7 +40,7 @@ const MAX_AUDIT_EXCERPT_BYTES = 2048;
 const MAX_AUDIT_PARAM_JSON_BYTES = 1024;
 const CLEANUP_TIMEOUT_MS = 5_000;
 /** 域名围栏命中时的机械错误文案（工具观测 / 审计步骤 / 终止原因共用）。 */
-const URL_BLOCKED_ERROR = "url_blocked: 目标网址在禁止访问的域名名单内，已阻断";
+const URL_BLOCKED_ERROR = requireMessage(undefined, "browser_url_blocked");
 
 export type BrowserSubagentErrorCode = "model_missing" | "invalid_schema";
 
@@ -231,7 +234,7 @@ function modelSupportsImage(model: unknown): boolean {
   return Array.isArray(input) && input.includes("image");
 }
 
-const TEXT_MODEL_SCREENSHOT_HINT = "(截图已落盘沙盒，但当前模型不支持图像输入，请使用 read 或 snapshot 获取页面文本)";
+const TEXT_MODEL_SCREENSHOT_HINT = requireMessage(undefined, "browser_text_model_screenshot_hint");
 
 function stripImagesForTextModel(messages: readonly AgentMessage[]): AgentMessage[] {
   return messages.map((msg) => {
@@ -245,8 +248,8 @@ function stripImagesForTextModel(messages: readonly AgentMessage[]): AgentMessag
   });
 }
 
-const FOLDED_SCREENSHOT_HINT = "(历史截图已省略，完整图片已同步沙盒)";
-const FOLDED_OBSERVATION_MARK = "...(历史观测已折叠，完整内容已同步沙盒)";
+const FOLDED_SCREENSHOT_HINT = requireMessage(undefined, "browser_folded_screenshot_hint");
+const FOLDED_OBSERVATION_MARK = requireMessage(undefined, "browser_folded_observation_mark");
 /** 观测正文节名：出现即视为元信息头结束，之后的行都是可折叠正文。 */
 const OBSERVATION_SECTION_RE = /^\[(Page Markdown|ARIA Snapshot|Tabs)\]$/;
 
@@ -353,7 +356,7 @@ function formatLlmObservation(
   if (res.title) lines.push(`title: ${sanitizeBrowserCaptureText(res.title, 200, extraSecrets)}`);
   if (!res.ok) lines.push(`error: ${sanitizeBrowserCaptureText(res.error, 300, extraSecrets)}`);
   if (sandboxFiles.length > 0) lines.push(`sandboxFiles: ${sandboxFiles.join(", ")}`);
-  if (atMaxSteps) lines.push("note: 已达最大步数，请立即总结当前结果，不要再调用工具。");
+  if (atMaxSteps) lines.push(t("browser_max_steps_note"));
 
   if (res.ok && res.tabs && res.tabs.length > 0) {
     lines.push("", "[Tabs]");
@@ -373,7 +376,7 @@ function formatLlmObservation(
     }
   }
 
-  return truncateUtf8(lines.join("\n"), MAX_LLM_OBSERVATION_BYTES, "\n...(观测已截断，完整内容已同步沙盒)");
+  return truncateUtf8(lines.join("\n"), MAX_LLM_OBSERVATION_BYTES, `\n${t("browser_obs_truncated")}`);
 }
 
 function buildInitialUserMessage(
@@ -383,23 +386,18 @@ function buildInitialUserMessage(
   extraSecrets: readonly string[],
 ): string {
   const safeTask = sanitizeBrowserCaptureText(task, 4000, extraSecrets);
-  const parts = [`任务：${safeTask}`];
-  if (startUrl && startUrl.trim()) {
-    const safeUrl = sanitizeBrowserCaptureText(startUrl.trim(), 2000, extraSecrets);
-    parts.push(`初始网址（startUrl）：${safeUrl}`);
-  }
-  parts.push(`最大步数：${maxSteps} 步。请直接调用浏览器工具完成任务，并在最后用简洁中文总结结果。`);
+  const parts = [t("browser_task", { task: safeTask })];
+  const safeUrl = startUrl?.trim() ? sanitizeBrowserCaptureText(startUrl.trim(), 2000, extraSecrets) : "";
+  if (startUrl?.trim()) parts.push(t("browser_start_url", { url: safeUrl }));
+  parts.push(t("browser_max_steps", { max: String(maxSteps) }));
   return parts.join("\n");
 }
 
 /** 最终汇总被截断（stopReason=length 且无文本）时的保底摘要：说明已完成步数并列出沙盒文件，供上层直接 read / grep。 */
 function buildTruncatedSummary(steps: readonly BrowserAuditStep[], sandboxFiles: readonly string[]): string {
-  const lines = [`浏览器任务的最终汇总被模型输出截断，但已完成 ${steps.length} 步操作，成果已保留。`];
-  if (sandboxFiles.length > 0) {
-    lines.push("沙盒文件（可直接 read / grep 读取完整内容）：", ...sandboxFiles.map((f) => `- ${f}`));
-  } else {
-    lines.push("本轮没有落盘的沙盒文件。");
-  }
+  const lines = [t("browser_truncated_summary", { steps: String(steps.length) })];
+  if (sandboxFiles.length > 0) lines.push(t("browser_sandbox_files_header"), ...sandboxFiles.map((f) => `- ${f}`));
+  else lines.push(t("browser_no_sandbox_files"));
   return lines.join("\n");
 }
 
@@ -450,7 +448,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
     if (runSignal.aborted) {
       aborted = true;
       needRemoteAbort = true;
-      finalError = "浏览器子代理执行已中止或超时";
+      finalError = requireMessage(undefined, "browser_aborted");
       break;
     }
 
@@ -514,7 +512,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       const safe = (err as { safeMessage?: string } | null)?.safeMessage;
       const rawMsg = safe ?? (err instanceof Error ? err.message : String(err));
       finalError = runSignal.aborted
-        ? "浏览器子代理执行已中止或超时"
+        ? requireMessage(undefined, "browser_aborted")
         : sanitizeBrowserCaptureText(rawMsg, 300, extraSecrets) || "browser subagent request failed";
       break;
     }
@@ -550,15 +548,15 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       if (runSignal.aborted) {
         aborted = true;
         needRemoteAbort = true;
-        finalError = "浏览器子代理执行已中止或超时";
+        finalError = requireMessage(undefined, "browser_aborted");
         stopLoop = true;
         break;
       }
 
       if (call.argumentsError || !allowedTools.has(call.name)) {
         const errDetail = call.argumentsError
-          ? `参数格式错误: ${sanitizeBrowserCaptureText(call.argumentsError, 200, extraSecrets)}`
-          : `未知浏览器工具: ${sanitizeBrowserCaptureText(call.name, 64, extraSecrets)}`;
+          ? renderPromptMessage(undefined, "browser_bad_tool_args", { detail: sanitizeBrowserCaptureText(call.argumentsError, 200, extraSecrets) })
+          : renderPromptMessage(undefined, "browser_unknown_tool", { name: sanitizeBrowserCaptureText(call.name, 64, extraSecrets) });
         messages.push({
           role: "toolResult",
           toolCallId: call.id,
@@ -587,7 +585,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
 
       if (steps.length >= maxSteps) {
         aborted = true;
-        finalError = `已达到最大步数限制 (${maxSteps})`;
+        finalError = renderPromptMessage(undefined, "browser_agent_max_steps", { maxSteps: String(maxSteps) });
         stopLoop = true;
         break;
       }
@@ -611,7 +609,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         needRemoteAbort = true;
         const rawMsg = err instanceof Error ? err.message : String(err);
         finalError = runSignal.aborted
-          ? "浏览器子代理执行已中止或超时"
+          ? requireMessage(undefined, "browser_aborted")
           : sanitizeBrowserCaptureText(rawMsg, 300, extraSecrets) || "browser action failed";
         stopLoop = true;
         break;
@@ -731,7 +729,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
 
   if (!aborted && !summary && llmTurns >= maxLlmTurns) {
     aborted = true;
-    finalError = `已达到最大轮次限制 (${maxLlmTurns})`;
+    finalError = renderPromptMessage(undefined, "browser_max_turns", { maxLlmTurns: String(maxLlmTurns) });
   }
 
   if (needRemoteAbort) {
@@ -745,9 +743,9 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
 
   if (!summary) {
     if (aborted) {
-      summary = finalError ? `浏览器任务未完成：${finalError}` : "浏览器任务已中止";
+      summary = finalError ? t("browser_summary_incomplete", { error: finalError }) : t("browser_summary_aborted");
     } else if (steps.length > 0) {
-      summary = "浏览器任务已完成";
+      summary = t("browser_summary_done");
     }
   }
 

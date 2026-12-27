@@ -64,6 +64,7 @@ export type EhHttpFetchErrorCode =
   | "aborted"
   | "network";
 
+/** 本层只抛机器码 + 英文诊断（进日志）；给模型看的文案一律由 tool.ts `mapFetchError` 按 code 从 messages 渲染。 */
 export class EhHttpFetchError extends Error {
   readonly code: EhHttpFetchErrorCode;
   /** 上游 HTTP 状态（仅 `upstream_http_error`）。 */
@@ -229,28 +230,28 @@ async function guardUrl(
   const verdict = validateBrowserUrl(rawUrl);
   if (!verdict.ok) {
     const code: EhHttpFetchErrorCode = isUrlVerdictCode(verdict.reason) ? verdict.reason : "invalid_url";
-    throw new EhHttpFetchError(code, `eh_browse 拒绝访问该网址（${code}）`);
+    throw new EhHttpFetchError(code, `eh_browse url rejected (${code})`);
   }
   const url = new URL(verdict.url);
   if (url.protocol !== "https:") {
-    throw new EhHttpFetchError("blocked_scheme", "eh_browse 只允许 https 网址");
+    throw new EhHttpFetchError("blocked_scheme", "eh_browse requires https");
   }
   if (!isAllowedEhHost(url.hostname, mode)) {
-    throw new EhHttpFetchError("host_not_allowed", `eh_browse 不允许访问主机 ${verdict.hostname}`);
+    throw new EhHttpFetchError("host_not_allowed", `eh_browse host not allowed: ${verdict.hostname}`);
   }
 
   let addresses: readonly { address: string; family: number }[];
   try {
     addresses = await lookup(url.hostname, { all: true });
   } catch (err) {
-    throw new EhHttpFetchError("dns_lookup_failed", `解析 ${verdict.hostname} 失败`, { cause: err });
+    throw new EhHttpFetchError("dns_lookup_failed", `dns lookup failed: ${verdict.hostname}`, { cause: err });
   }
   if (!Array.isArray(addresses) || addresses.length === 0) {
-    throw new EhHttpFetchError("dns_lookup_failed", `解析 ${verdict.hostname} 无结果`);
+    throw new EhHttpFetchError("dns_lookup_failed", `dns lookup empty: ${verdict.hostname}`);
   }
   for (const entry of addresses) {
     if (!entry || typeof entry.address !== "string" || isBlockedAfterProxyExemption(entry.address, viaProxy)) {
-      throw new EhHttpFetchError("dns_blocked", `${verdict.hostname} 解析到受限地址，已拒绝访问`);
+      throw new EhHttpFetchError("dns_blocked", `${verdict.hostname} resolves to blocked address`);
     }
   }
   return { url, hostname: verdict.hostname };
@@ -290,13 +291,13 @@ function abortCodeFor(signal: AbortSignal, timeoutSignal: AbortSignal, outer: Ab
 function wrapTransportError(err: unknown, signal: AbortSignal, timeoutSignal: AbortSignal, outer: AbortSignal | undefined): EhHttpFetchError {
   if (signal.aborted) {
     const code = abortCodeFor(signal, timeoutSignal, outer);
-    return new EhHttpFetchError(code, code === "timeout" ? "访问上游超时" : "访问上游已被取消", { cause: err });
+    return new EhHttpFetchError(code, code === "timeout" ? "upstream timeout" : "upstream fetch aborted", { cause: err });
   }
   if (isAbortError(err, signal)) {
-    return new EhHttpFetchError("timeout", "访问上游超时", { cause: err });
+    return new EhHttpFetchError("timeout", "upstream timeout", { cause: err });
   }
   const detail = err instanceof Error ? err.message : String(err);
-  return new EhHttpFetchError("network", `访问上游失败：${detail.slice(0, 160)}`, { cause: err });
+  return new EhHttpFetchError("network", `upstream fetch failed: ${detail.slice(0, 160)}`, { cause: err });
 }
 
 async function readCapped(response: Response, maxBytes: number, signal: AbortSignal, timeoutSignal: AbortSignal, outer: AbortSignal | undefined): Promise<Buffer> {
@@ -304,7 +305,7 @@ async function readCapped(response: Response, maxBytes: number, signal: AbortSig
     return await readBytesCapped(response, maxBytes, { signal, label: "eh_browse" });
   } catch (err) {
     if (err instanceof ResponseTooLargeError) {
-      throw new EhHttpFetchError("response_too_large", `eh_browse 上游响应超过 ${maxBytes} 字节上限`, {
+      throw new EhHttpFetchError("response_too_large", `eh_browse response over ${maxBytes} bytes`, {
         cause: err,
       });
     }
@@ -317,7 +318,7 @@ async function readCapped(response: Response, maxBytes: number, signal: AbortSig
  */
 export async function ehHttpFetch(options: EhHttpFetchOptions): Promise<EhHttpFetchResult> {
   if (options.signal?.aborted) {
-    throw new EhHttpFetchError("aborted", "访问上游已被取消");
+    throw new EhHttpFetchError("aborted", "upstream fetch aborted");
   }
   const timeoutMs =
     typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
@@ -334,7 +335,7 @@ export async function ehHttpFetch(options: EhHttpFetchOptions): Promise<EhHttpFe
     doFetch = options.fetchImpl;
   } else if (viaProxy) {
     const proxied = createProxyFetch(proxyUrl, { idleTimeoutMs: timeoutMs });
-    if (!proxied) throw new EhHttpFetchError("network", "eh_browse 代理配置无效");
+    if (!proxied) throw new EhHttpFetchError("network", "eh_browse proxy config invalid");
     doFetch = proxied;
   } else {
     doFetch = globalThis.fetch;
@@ -360,7 +361,7 @@ export async function ehHttpFetch(options: EhHttpFetchOptions): Promise<EhHttpFe
       if (location) {
         await cancelBody(response);
         if (hop >= EH_MAX_REDIRECTS) {
-          throw new EhHttpFetchError("too_many_redirects", `eh_browse 跳转超过 ${EH_MAX_REDIRECTS} 跳`);
+          throw new EhHttpFetchError("too_many_redirects", `eh_browse redirects over ${EH_MAX_REDIRECTS}`);
         }
         let next: GuardedUrl;
         try {
@@ -368,7 +369,7 @@ export async function ehHttpFetch(options: EhHttpFetchOptions): Promise<EhHttpFe
           next = await guardUrl(nextUrl.href, options.mode, lookup, viaProxy);
         } catch (err) {
           if (err instanceof EhHttpFetchError && err.code !== "dns_lookup_failed") {
-            throw new EhHttpFetchError("redirect_blocked", `eh_browse 拒绝跟随跳转（${err.code}）`, { cause: err });
+            throw new EhHttpFetchError("redirect_blocked", `eh_browse redirect blocked (${err.code})`, { cause: err });
           }
           throw err;
         }
@@ -382,17 +383,17 @@ export async function ehHttpFetch(options: EhHttpFetchOptions): Promise<EhHttpFe
     if (options.mode === "image") {
       if (response.status < 200 || response.status >= 300) {
         await cancelBody(response);
-        throw new EhHttpFetchError("upstream_http_error", `eh_browse 上游图片 HTTP ${response.status}`, {
+        throw new EhHttpFetchError("upstream_http_error", `eh_browse image HTTP ${response.status}`, {
           status: response.status,
         });
       }
       if (!contentType.startsWith("image/")) {
         await cancelBody(response);
-        throw new EhHttpFetchError("non_image_response", `eh_browse 上游返回非图片内容（${contentType || "未知类型"}）`);
+        throw new EhHttpFetchError("non_image_response", `eh_browse non-image response (${contentType || "unknown"})`);
       }
       const bytes = await readCapped(response, maxBytes, signal, timeoutSignal, options.signal);
       if (bytes.byteLength === 0) {
-        throw new EhHttpFetchError("empty_image_response", "eh_browse 上游图片响应为空");
+        throw new EhHttpFetchError("empty_image_response", "eh_browse empty image response");
       }
       return { finalUrl, status: response.status, contentType, bytes };
     }

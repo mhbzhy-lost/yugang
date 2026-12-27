@@ -17,9 +17,10 @@ import { join } from "node:path";
 import { systemSandboxDirOf } from "../channel/chat-sandbox.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { GeminiSearchConfig } from "./x-search.ts";
+import type { AgentToolSpec } from "../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { AGENTS_ROOT, SANDBOX_ROOT } from "../paths.ts";
-import { loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
+import { requireMessage, renderPromptMessage, loadAgentBundle, renderTemplate, type AgentBundle } from "../prompt/index.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import { runCleanSubagent } from "../subagents/runner.ts";
 import type {
@@ -44,6 +45,7 @@ import {
   type NewsDigest,
 } from "./news-broadcast.ts";
 import { buildNewsSandboxTask, writeNewsCandidatesToSandbox, type NewsSandboxLayout } from "./news-sandbox.ts";
+import { withSubagentMessagesTable } from "../tools/subagent-messages.ts";
 
 export const NEWS_AGENT_NAME = "news";
 export const NEWS_AGENT_TOOL_NAME = "submit_news_digest";
@@ -97,14 +99,14 @@ export interface NewsAgentTaskOptions {
  */
 export function buildNewsAgentTask(candidates: NewsCandidateInput, options?: NewsAgentTaskOptions): string {
   if (!options || (options.topicLimits === undefined && options.prioritySourcesByTopic === undefined)) return candidates.prompt;
-  const quotas = options.feeds.map((feed) => `${feed.topic}（最多 ${topicOutputLimitOf(feed.topic, options.perTopicOutput, options.topicLimits)} 条）`);
+  const quotas = options.feeds.map((feed) => renderPromptMessage(undefined, "news_quota_item", { topic: feed.topic, limit: String(topicOutputLimitOf(feed.topic, options.perTopicOutput, options.topicLimits)) }));
   const hints = options.feeds.flatMap((feed) => {
     const sources = options.prioritySourcesByTopic?.get(feed.topic);
     return sources && sources.length > 0 ? [newsPriorityHintOf(feed.topic, sources)] : [];
   });
   const guide = [
-    quotas.length > 0 ? `板块配额：${quotas.join("、")}。` : "",
-    hints.length > 0 ? `重点来源：${hints.join("；")}。` : "",
+    quotas.length > 0 ? renderPromptMessage(undefined, "news_quota_header", { quotas: quotas.join("、") }) : "",
+    hints.length > 0 ? renderPromptMessage(undefined, "news_priority_header", { hints: hints.join("；") }) : "",
   ].filter(Boolean).join("\n");
   if (guide.length === 0) return candidates.prompt;
   // 清单已自带播报日期头时导览插在日期头之后，绝不把日期头挤到导览下面
@@ -169,13 +171,48 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
  * 跑一次独立新闻改写。`ok: true` 的 `digest` 已过 `validateNewsDigest`，调用方只需
  * `renderNewsBroadcast` 后经 outbox 发布；任何失败都只返回原因，不抛错。
  */
+/**
+ * 联网核实腿：复用主鱼 search 内核，独立 scopeKey（= 本次沙盒作用域）、每期 NEWS_SEARCH_MAX_PER_RUN 次；不接 onSearchSuccess，
+ * 不进群聊 seen-links。空白 key（auth.json 里 deepseek.key 为空串）视同未配置 → 不挂载（返回 undefined）。
+ * 文案走子代理视图（中心表 + 内部包 tool-messages，经 withSubagentMessagesTable），零结果 / 限额 / 异常均不缺 key。
+ */
+export function createNewsSearchTool(
+  options: Pick<NewsSubagentOptions, "searchKey" | "geminiSearch" | "toolMessages">,
+  spec: AgentToolSpec,
+  newsScopeKey: string,
+): SubagentTool | undefined {
+  const searchKey = options.searchKey !== undefined && options.searchKey.trim().length > 0 ? options.searchKey.trim() : undefined;
+  if (searchKey === undefined && options.geminiSearch === undefined) return undefined;
+  const kernelDeps = {
+    prompts: { messages: withSubagentMessagesTable(options.toolMessages ?? {}) },
+    mediaRoot: "",
+    ...(searchKey !== undefined ? { searchKey } : {}),
+    ...(options.geminiSearch !== undefined ? { geminiSearch: options.geminiSearch } : {}),
+  } as unknown as ToolPackageDeps;
+  return {
+    name: spec.name,
+    description: spec.description,
+    parameters: spec.parameters,
+    execute: async (args, ctx): Promise<SubagentToolResult> => {
+      const out = await execSearchKernel({
+        args: args as never,
+        scope: { conversationId: NEWS_SEARCH_SCOPE_OWNER, scopeKey: newsScopeKey, round: newsScopeKey },
+        deps: kernelDeps,
+        maxCalls: NEWS_SEARCH_MAX_PER_RUN,
+        signal: ctx.signal,
+      });
+      return { text: out.output.map((block) => block.text).join("\n") };
+    },
+  };
+}
+
 export async function runNewsSubagent(options: NewsSubagentOptions): Promise<NewsSubagentResult> {
   const { feeds, persona, perTopicOutput, modelChain, models } = options;
   const log = options.log ?? ((message: string) => console.warn(`[鱼缸] ${message}`));
   const candidates =
     options.candidates ?? buildNewsCandidateInput(feeds, options.localDay !== undefined ? { localDay: options.localDay } : {});
   const bundle = loadNewsAgentBundle(options.agentsRoot);
-  if (modelChain.length === 0) return { ok: false, reason: "model_missing: news 角色无可用模型", usage: [], steps: 0 };
+  if (modelChain.length === 0) return { ok: false, reason: requireMessage(undefined, "news_model_missing"), usage: [], steps: 0 };
 
   const specs = new Map(bundle.tools.map((tool) => [tool.name, tool] as const));
   const runId = randomUUID();
@@ -208,35 +245,8 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
   let draft: NewsDigest | undefined;
   const submit = specs.get(NEWS_AGENT_TOOL_NAME)!;
   const tools: SubagentTool[] = [];
-  const toolMessages = options.toolMessages ?? {};
-
-  // ---- 联网核实腿：复用主鱼 search 内核，独立 scopeKey（= 本次沙盒作用域）、每期 NEWS_SEARCH_MAX_PER_RUN 次；不接 onSearchSuccess，不进群聊 seen-links ----
-  // 空白 key（auth.json 里 deepseek.key 为空串）视同未配置
-  const searchKey = options.searchKey !== undefined && options.searchKey.trim().length > 0 ? options.searchKey : undefined;
-  if (searchKey !== undefined || options.geminiSearch !== undefined) {
-    const spec = specs.get("search")!;
-    const kernelDeps = {
-      prompts: { messages: toolMessages },
-      mediaRoot: "",
-      ...(searchKey !== undefined ? { searchKey } : {}),
-      ...(options.geminiSearch !== undefined ? { geminiSearch: options.geminiSearch } : {}),
-    } as unknown as ToolPackageDeps;
-    tools.push({
-      name: spec.name,
-      description: spec.description,
-      parameters: spec.parameters,
-      execute: async (args, ctx): Promise<SubagentToolResult> => {
-        const out = await execSearchKernel({
-          args: args as never,
-          scope: { conversationId: NEWS_SEARCH_SCOPE_OWNER, scopeKey: newsScopeKey, round: newsScopeKey },
-          deps: kernelDeps,
-          maxCalls: NEWS_SEARCH_MAX_PER_RUN,
-          signal: ctx.signal,
-        });
-        return { text: out.output.map((block) => block.text).join("\n") };
-      },
-    });
-  }
+  const searchTool = createNewsSearchTool(options, specs.get("search")!, newsScopeKey);
+  if (searchTool) tools.push(searchTool);
 
   // ---- 终结工具：始终挂载 ----
   tools.push({
@@ -293,5 +303,5 @@ export async function runNewsSubagent(options: NewsSubagentOptions): Promise<New
   if (outcome.status !== "ok") {
     return { ok: false, reason: outcome.error ?? outcome.status, ...base };
   }
-  return { ok: false, reason: "no_digest: 子代理未提交结构化选材", ...base };
+  return { ok: false, reason: requireMessage(undefined, "news_no_digest"), ...base };
 }

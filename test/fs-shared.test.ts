@@ -14,6 +14,7 @@ import { isBlockedRepoPath, fenceReadablePath, SAND_ROOT } from "../src/tools/fs
 import { REPO_ROOT } from "../src/paths.ts";
 import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
 import { chatSandboxDirOf } from "../src/channel/chat-sandbox.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 import {
   BASE_SANDBOX_TOOL_NAMES,
   execSandboxOpKernel,
@@ -123,7 +124,7 @@ function recordingClient(): { client: SandboxClient; calls: Array<{ op: string; 
 
 test("五件套内核：同一会话共享同一 scopeDir、不同会话隔离，全部经同一 client 出境（零宿主路径）", async () => {
   const { client, calls } = recordingClient();
-  const messages: Record<string, string> = {};
+  const messages = allToolMessages();
   const scopeA = chatSandboxDirOf("qq:group:1001")!;
   const scopeB = chatSandboxDirOf("qq:group:1002")!;
   assert.notEqual(scopeA, scopeB);

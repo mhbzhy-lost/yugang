@@ -22,7 +22,7 @@
  */
 import { extname, resolve, sep } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { renderTemplate, type AgentToolSpec } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
 import {
   chatSandboxRoot,
@@ -56,10 +56,9 @@ import { execWanGifKernel } from "../../tools/wan_gif/tool.ts";
 import { createTagsTool } from "../../tools/tags/tool.ts";
 import { formatPngMetadata, readLookImage } from "../../tools/look/tool.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
+import { withSubagentMessages } from "../../tools/subagent-messages.ts";
 import type { RoundTrigger, ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../types.ts";
-
-// ───────────────────────── 模式 / 通道 / 工具名 ─────────────────────────
 
 /** 派单模式（Spec §2.2 `mode` 枚举）：auto 由画师按任务选通道，其余钉死单条通道。 */
 export type DrawDispatchMode = "auto" | "local" | "remote" | "qwen" | "gif";
@@ -407,7 +406,7 @@ async function execDrawRemoteInSubagent(
       onSubmitted: () => {
         // 提交前复核热开关：关闭则抛、不置 submitted（可重试）
         if ((deps.drawRemote?.() ?? DRAW_REMOTE_DEFAULTS).enabled === false) {
-          throw new DrawRemoteError(provider, "disabled", "draw_remote 已被热关闭（drawRemote.enabled=false），请求未发出", false);
+          throw new DrawRemoteError(provider, "disabled", requireMessage(undefined, "draw_remote_hot_disabled"), false);
         }
       },
     });
@@ -488,19 +487,19 @@ async function describeFencedImage(input: {
   const read = input.fenced;
   const isGenRef = ref.startsWith("gen/");
   const isPng = read.mime === "image/png";
-  const emptyMetadataText = messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt";
+  // look_metadata_* 登记在 src/tools/look/messages.json（中心视图静态可见），缺 key 直接抛错而非裸字面兜底
+  const emptyMetadataText = (messages["look_metadata_empty"] ?? requireMessage(undefined, "draw_look_metadata_empty"));
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
   let metadata: string | undefined;
   if (isPng) {
-    metadata = formatPngMetadata(
-      read.bytes,
-      ref,
-      emptyMetadataText,
-      messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
-    );
+    metadata = formatPngMetadata(read.bytes, ref, emptyMetadataText, (messages["look_metadata_invalid"] ?? requireMessage(undefined, "draw_look_metadata_invalid")), {
+      positive: requireMessage(messages, "look_prompt_positive"),
+      negative: requireMessage(messages, "look_prompt_negative"),
+    });
   }
   // gen/ 出图无条件附元数据（即使没有可读 prompt 也说明）；群友图只在真的带 ComfyUI prompt 时才附
   const metadataBlock = metadata !== undefined && (isGenRef || !metadata.startsWith(emptyMetadataText))
-    ? `【PNG 元数据】\n${metadata}`
+    ? `${t("draw_png_metadata_header")}\n${metadata}`
     : undefined;
 
   let visionText: string | undefined;
@@ -545,10 +544,10 @@ async function describeFencedImage(input: {
     if (signal?.aborted) throw error;
     if (metadataBlock === undefined) throw new Error(reason);
     // gen/ 出图：视觉没看成也把元数据交给画师，并说明看图失败（绝不硬编图里的内容）
-    return `${metadataBlock}\n\n【视觉描述】${messages["draw_look_failed"] ?? "draw_look_failed"}（${reason.slice(0, 120)}）`;
+    return `${metadataBlock}\n\n${t("draw_vision_header")}${t("draw_look_failed")}（${reason.slice(0, 120)}）`;
   }
-  const blocks = [`【视觉描述】${visionText}`];
-  if (question) blocks.unshift(`（重点确认：${question}）`);
+  const blocks = [`${t("draw_vision_header")}${visionText}`];
+  if (question) blocks.unshift(t("draw_vision_question", { question }));
   if (metadataBlock) blocks.push(metadataBlock);
   return blocks.join("\n\n");
 }
@@ -558,7 +557,8 @@ async function describeFencedImage(input: {
  * 任何工具抛错都由运行器落为 isError 观测；这里额外把错误文本记进 tracker.lastError（失败回注的唯一文案来源）。
  */
 export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: readonly SubagentTool[]; tracker: DrawDeliveryTracker } {
-  const { deps, specs, conversationId, jobId, snapshot, deliverOutbound } = input;
+  const { specs, conversationId, jobId, snapshot, deliverOutbound } = input;
+  const deps = withSubagentMessages(input.deps); // 防御纵深：中心视图 deps 补齐内部包文案，直接调用方传 fish.prompts 也不缺 key
   const tracker = new Tracker();
   const visible = new Set<string>(input.visibleTools ?? specs.map((spec) => spec.name));
   const specOf = new Map(specs.map((spec) => [spec.name, spec] as const));
@@ -623,7 +623,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
       description: spec.description,
       guide: "",
       parameters: spec.parameters as ToolManifest["parameters"],
-      messages: {},
+      messages: deps.prompts.messages,
       path: "",
     };
     return createTagsTool(manifest, jobDeps);

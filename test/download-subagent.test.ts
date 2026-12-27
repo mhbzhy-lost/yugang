@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AGENTS_ROOT } from "../src/paths.ts";
 import { auditAgents, loadAgentBundle } from "../src/prompt/index.ts";
+import { renderPromptMessage } from "../src/prompt/messages.ts";
 import type { Aria2Client } from "../src/external/aria2.ts";
 import { DirectLinkError } from "../src/external/direct-link.ts";
 import {
@@ -210,6 +211,15 @@ describe("download subagent bundle and tool isolation", () => {
     assert.match(ok.text, new RegExp(GID_A));
     assert.match(ok.text, /2\.0 KB/);
     assert.doesNotMatch(ok.text, /https?:\/\//);
+    // F-a42ef10791fc / F-46f69336c8c0：大小与目录后缀单层渲染，无重复前缀、无多余空格
+    const expectedSize = renderPromptMessage(undefined, "download_task_size", { size: "2.0 KB" });
+    const expectedDir = renderPromptMessage(undefined, "download_task_dir_suffix", { dir: "/downloads" });
+    assert.ok(ok.text.includes(expectedSize), `应含单层大小后缀，实得:\n${ok.text}`);
+    assert.ok(!/大小: 大小:/.test(ok.text), "大小前缀不得重复");
+    assert.ok(!/\{\{/.test(ok.text), "不得残留模板占位符");
+    assert.ok(!/\|\s*\|/.test(ok.text), "不得出现空段分隔符");
+    assert.ok(ok.text.includes(expectedDir), `应含单层目录后缀，实得:\n${ok.text}`);
+    assert.ok(!/目录: 目录:/.test(ok.text), "目录前缀不得重复");
     // 被安全校验拒绝的提交同样计入上限
     assert.deepEqual(verified, ["https://cdn.example.com/blocked.zip", "https://cdn.example.com/Ep01.mkv?token=abc"]);
     assert.equal(aria2.addCalls.length, 1);

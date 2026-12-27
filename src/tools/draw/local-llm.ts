@@ -3,7 +3,7 @@
  * 全部请求只打 127.0.0.1 的本地模型（LOCAL_DRAW_LLM_URL），图片原始字节绝不离开本机。
  */
 import { resolve } from "node:path";
-import { renderTemplate, type PromptSet } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage, type PromptSet } from "../../prompt/index.ts";
 import { CHARACTERS, entryMatchesQuery, listCharacters, normalizeKey, resolveCharacterParts } from "../characters.ts";
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { formatPngMetadata, readLookImage } from "../look/tool.ts";
@@ -13,6 +13,7 @@ import type { DrawBackend, DrawBuiltGraph, DrawRatio, DrawRoleInput } from "./ba
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
 import { resolvePersonaDrawRole } from "./persona-role.ts";
 import { assembleDrawPrompt, resolveDrawRequest, tagOnlyDescriptionError, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";
+import { withSubagentMessagesTable } from "../subagent-messages.ts";
 
 export type LocalDrawErrorCode = "unreachable" | "timeout" | "invalid_args" | "http_error" | "aborted";
 
@@ -150,12 +151,15 @@ export function buildAnimaCatalogVars(
   queryText?: string,
   modelGuides?: Readonly<Record<string, string>>,
   defaultBackendId?: string,
+  /** 文案表（中心视图）；缺省回落默认 prompt/messages/subagents.md。 */
+  messages?: Readonly<Record<string, string>>,
 ): {
   models: string;
   characters: string;
   styles: string;
   defaultModel: string;
 } {
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
   const effectiveDefaultBackend = defaultBackendId ?? DEFAULT_DRAW_BACKEND;
   let defaultModel = "DeltaMix 3.8B V8";
   for (const spec of DRAW_MODELS.values()) {
@@ -169,13 +173,13 @@ export function buildAnimaCatalogVars(
     const backend = getDrawBackend(spec.backendId, drawBackends);
     if (!backend || backend.loraFamily !== "anima") continue;
     const caps: string[] = [];
-    caps.push(backend.capabilities.modes.multi ? "支持双人" : "不支持双人");
-    if (backend.capabilities.hd) caps.push("支持高清");
-    if (backend.capabilities.modes.fast) caps.push("支持快速");
-    if (isTagOnlyDrawBackend(spec.backendId)) caps.unshift("纯 Danbooru tag");
-    if (spec.key === defaultModel) caps.push("当前默认");
+    caps.push(t(backend.capabilities.modes.multi ? "draw_cap_multi" : "draw_cap_no_multi"));
+    if (backend.capabilities.hd) caps.push(t("draw_cap_hd"));
+    if (backend.capabilities.modes.fast) caps.push(t("draw_cap_fast"));
+    if (isTagOnlyDrawBackend(spec.backendId)) caps.unshift(t("draw_cap_tag_only"));
+    if (spec.key === defaultModel) caps.push(t("draw_cap_default"));
     const aliases = DRAW_MODEL_ALIASES[spec.key];
-    const aliasPart = aliases?.length ? `别名：${aliases.join(" / ")}；` : "";
+    const aliasPart = aliases?.length ? t("draw_model_alias", { alias: aliases.join(" / ") }) : "";
     modelLines.push(`- ${spec.key}（${aliasPart}${caps.join("、")}）`);
     modelLines.push(...renderDrawModelGuideLines(spec.key, modelGuides));
   }
@@ -205,20 +209,20 @@ export function buildAnimaCatalogVars(
   for (const entry of all) {
     const aliases = entry.match.slice(0, 4).join("/");
     if (entry.group === "style") {
-      styleLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
+      styleLines.push(t(aliases ? "draw_tag_entry" : "draw_tag_entry_plain", { key: entry.key, name: entry.name, alias: aliases }));
     } else {
       if (!isRecalled(entry.key)) continue;
       if (filterByQuery && charLines.length >= LOCAL_CATALOG_MAX_CHARACTERS) continue;
-      charLines.push(`- ${entry.key} | ${entry.name}${aliases ? ` (${aliases})` : ""}`);
+      charLines.push(t(aliases ? "draw_tag_entry" : "draw_tag_entry_plain", { key: entry.key, name: entry.name, alias: aliases }));
     }
   }
 
   return {
-    models: modelLines.join("\n") || `- ${defaultModel}（当前默认）`,
+    models: modelLines.join("\n") || t("draw_models_fallback", { model: defaultModel }),
     characters:
       charLines.join("\n") ||
-      (filterByQuery ? "（本次未点名内置角色，直接用英文外貌 tag 描述人物，不要填 character）" : "（无）"),
-    styles: styleLines.join("\n") || "（无）",
+      (filterByQuery ? t("draw_chars_no_recalled") : t("draw_catalog_none")),
+    styles: styleLines.join("\n") || t("draw_catalog_none"),
     defaultModel,
   };
 }
@@ -433,30 +437,30 @@ async function requestCompletion(
 const HAN_RE = /\p{Script=Han}/u;
 const HAS_ENGLISH_WORD_RE = /[a-zA-Z]{2,}/;
 
-export function assertPureEnglishTags(args: DrawArgs): void {
+export function assertPureEnglishTags(args: DrawArgs, messages?: Readonly<Record<string, string>>): void {
   if (typeof args.prompt === "string") {
     if (HAN_RE.test(args.prompt)) {
-      throw new Error("prompt contains Chinese characters; translate all descriptions into pure English Danbooru tags");
+      throw new Error(requireMessage(messages, "draw_err_prompt_chinese"));
     }
     if (!HAS_ENGLISH_WORD_RE.test(args.prompt)) {
-      throw new Error("prompt must contain complete English Danbooru tags (not empty or '...' placeholder); translate the full scene and characters into English");
+      throw new Error(requireMessage(messages, "draw_err_prompt_no_english"));
     }
   }
   // 双槽第二槽：英文自然语言画面描述同样过纯英文闸（空白视为未传）
   const description = typeof args.description === "string" ? args.description.trim() : "";
   if (description) {
     if (HAN_RE.test(description)) {
-      throw new Error("description contains Chinese characters; write the natural-language scene description in pure English");
+      throw new Error(requireMessage(messages, "draw_err_description_chinese"));
     }
     if (!HAS_ENGLISH_WORD_RE.test(description)) {
-      throw new Error("description must contain complete English sentences (not empty or '...' placeholder); write the scene description in English or omit it");
+      throw new Error(requireMessage(messages, "draw_err_description_no_english"));
     }
   }
   if (Array.isArray(args.characters)) {
     for (const part of args.characters) {
       if (part && typeof part.description === "string") {
         if (HAN_RE.test(part.description)) {
-          throw new Error("characters[].description contains Chinese characters; translate into pure English Danbooru tags");
+          throw new Error(requireMessage(messages, "draw_err_description_chinese_en"));
         }
         if (!HAS_ENGLISH_WORD_RE.test(part.description)) {
           throw new Error("characters[].description must contain English Danbooru tags (not empty or placeholder)");
@@ -497,7 +501,7 @@ export function assertPureDanbooruTags(args: DrawArgs, backendId?: string): void
     const offender = findNaturalLanguageSentence(text);
     if (offender !== undefined) {
       throw new Error(
-        `This model requires pure comma-separated Danbooru tags only (no natural language sentences or periods); rewrite ${field} using concise Danbooru tags (offending text: "${offender}")`,
+        renderPromptMessage(undefined, "draw_err_tag_only_rewrite", { field, offender }),
       );
     }
   };
@@ -528,17 +532,17 @@ const INBOUND_REF_RE = /^inbound\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const GEN_REF_RE = /^gen\/[A-Za-z0-9][A-Za-z0-9._-]*\.png$/;
 
 const LOOK_SYSTEM_PROMPT =
-  "你是本地画图助手的看图模块。用简短中文客观描述画面里与画图有关的信息：人物（人数、发色、瞳色、表情、服装、鞋）、动作与姿势、构图与镜头（景别、视角）、场景、光影与画风。只写看得见的内容，不推测图外信息，不给人名或地点，不给建议。";
-const LOOK_DEFAULT_QUESTION = "描述这张图的画面：人物外貌与服装、动作、构图与镜头、场景与光影。";
-const LOOK_REF_NOT_ALLOWED = "只能看清单里列出的图（inbound/… 或 gen/…）：{{ref}}（清单没列的路径不要编造）";
-const LOOK_ARGS_INVALID = "look 参数格式不正确：需要 JSON 对象，ref 必须是清单里的图片路径字符串";
-const LOOK_FALLBACK_WITH_METADATA = "当前本地模型不支持视觉看图，已仅提供本地元数据，请依据文字要求与已知参数规划";
-const LOOK_FALLBACK_PLAIN = "当前本地模型不支持视觉看图，这张图没有可读的本地元数据，请依据文字要求与已知参数规划";
-const LOOK_FAILED = "本地看图失败（{{reason}}），请依据文字要求与已知参数规划，别硬编图里的内容";
-const LOOK_NOTE_HEADER = "【可看图片】";
-const LOOK_NOTE_INBOUND_LABEL = "本轮附图 / 引用图：";
-const LOOK_NOTE_GEN_LABEL = "本会话历史出图：";
-const LOOK_NOTE_LATEST_MARK = "（最近一张）";
+  requireMessage(undefined, "draw_local_look_system_prompt");
+const LOOK_DEFAULT_QUESTION = requireMessage(undefined, "draw_local_look_default_question");
+const LOOK_REF_NOT_ALLOWED = requireMessage(undefined, "draw_local_look_ref_not_allowed");
+const LOOK_ARGS_INVALID = requireMessage(undefined, "draw_local_look_args_invalid");
+const LOOK_FALLBACK_WITH_METADATA = requireMessage(undefined, "draw_local_look_fallback_with_metadata");
+const LOOK_FALLBACK_PLAIN = requireMessage(undefined, "draw_local_look_fallback_plain");
+const LOOK_FAILED = requireMessage(undefined, "draw_local_look_failed");
+const LOOK_NOTE_HEADER = requireMessage(undefined, "draw_local_look_note_header");
+const LOOK_NOTE_INBOUND_LABEL = requireMessage(undefined, "draw_local_look_note_inbound_label");
+const LOOK_NOTE_GEN_LABEL = requireMessage(undefined, "draw_local_look_note_gen_label");
+const LOOK_NOTE_LATEST_MARK = requireMessage(undefined, "draw_local_look_note_latest_mark");
 
 export interface LocalDrawLookInput {
   ref: string;
@@ -586,16 +590,12 @@ export async function lookLocalDrawImage(input: LocalDrawLookInput): Promise<str
   }
   const baseUrl = localDrawLlmUrl(input.llmUrl);
   const root = resolve(input.mediaRoot);
-  const messages = input.prompts.messages;
+  // 子代理视图：中心文案 + 内部包 + look 包文案（look_metadata_* / look_prompt_* 真源在 src/tools/look/messages.json），直接调用方只传 loadPrompts() 也不缺 key
+  const messages = withSubagentMessagesTable(input.prompts.messages);
   const { bytes, mime } = readLookImage(root, resolve(root, ref), ref, LOCAL_DRAW_LOOK_MAX_BYTES, messages, false);
   const isPng = mime === "image/png";
   const metadata = isPng
-    ? formatPngMetadata(
-        bytes,
-        ref,
-        messages["look_metadata_empty"] ?? "这张 PNG 没有可读的正向 prompt",
-        messages["look_metadata_invalid"] ?? "这不是可解析的 PNG 文件",
-      )
+    ? formatPngMetadata(bytes, ref, requireMessage(messages, "look_metadata_empty"), requireMessage(messages, "look_metadata_invalid"), { positive: requireMessage(messages, "look_prompt_positive"), negative: requireMessage(messages, "look_prompt_negative") })
     : null;
 
   let visionText: string | null = null;
@@ -676,7 +676,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
   const recallQuery = [input.userText, ...snap.turns.flatMap((t) => [t.user, t.argsJson])].join(" ");
   const systemPrompt = renderTemplate(
     input.prompts.drawLlm,
-    buildAnimaCatalogVars(input.drawBackends, recallQuery, input.prompts.drawModelGuides, input.drawBackend?.()),
+    buildAnimaCatalogVars(input.drawBackends, recallQuery, input.prompts.drawModelGuides, input.drawBackend?.(), input.prompts.messages),
   );
 
   // look：本轮附图 / 引用图（只认安全 inbound/）+ 本会话历史出图 genRef（最近一张在前）；三者齐备才挂 look
@@ -819,7 +819,7 @@ export async function planLocalDraw(input: PlanLocalDrawInput): Promise<LocalDra
       lastError = extracted.error;
     } else {
       try {
-        assertPureEnglishTags(extracted.args);
+        assertPureEnglishTags(extracted.args, input.prompts.messages);
         const normalizedArgs = extracted.args;
         const resolved = resolveDrawRequest(normalizedArgs, {
           messages: input.prompts.messages,
@@ -930,7 +930,7 @@ export async function planLocalDrawDirect(
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const systemPrompt = renderTemplate(
     input.prompts.drawDirectLlm,
-    buildAnimaCatalogVars(input.drawBackends, header, undefined, input.drawBackend?.()),
+    buildAnimaCatalogVars(input.drawBackends, header, undefined, input.drawBackend?.(), input.prompts.messages),
   );
   let messages: ChatMsg[] = [{ role: "system", content: systemPrompt }, { role: "user", content: header }];
 
@@ -1018,19 +1018,19 @@ export interface LocalChatDrawPlanResult {
  */
 export async function planLocalChatDraw(input: PlanLocalChatDrawInput): Promise<LocalChatDrawPlanResult> {
   const personaRole = resolvePersonaDrawRole(input.persona);
-  const lines: string[] = [
-    input.scene === "private"
-      ? "场合：私聊（按描述忠实表现，不做额外保守收紧）"
-      : "场合：群聊（保持安全自然）",
-  ];
+  const { messages } = input.prompts;
+  const t = (key: string, vars: Record<string, string>): string => renderPromptMessage(messages, key, vars);
+  const lines: string[] = [t(input.scene === "private" ? "draw_chat_scene_private" : "draw_chat_scene_group", {})];
   if (personaRole.characterKey) {
-    lines.push(`【当前出镜人格】${personaRole.persona} → character: "${personaRole.characterKey}"${personaRole.label ? `（${personaRole.label}）` : ""}`);
+    lines.push(
+      `${t("draw_chat_persona", { persona: personaRole.persona, key: personaRole.characterKey })}${personaRole.label ? t("draw_chat_persona_label", { label: personaRole.label }) : ""}`,
+    );
   }
   const explicitRatio = typeof input.aspectRatio === "string" ? input.aspectRatio.trim() : "";
   if (explicitRatio && VALID_CHAT_DRAW_RATIOS.has(explicitRatio as DrawRatio)) {
-    lines.push(`比例：${explicitRatio}`);
+    lines.push(t("draw_chat_ratio", { ratio: explicitRatio }));
   }
-  lines.push(`画面：${input.prompt.trim()}`);
+  lines.push(t("draw_chat_scene_prompt", { prompt: input.prompt.trim() }));
 
   const planned = await planLocalDraw({
     chatKey: `chat-draw:${input.scene}`,

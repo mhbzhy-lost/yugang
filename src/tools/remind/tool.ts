@@ -13,7 +13,7 @@
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { baseChatKey } from "../../channel/address.ts";
 import { personaOf } from "../../qq/voice-route.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { requireMessage, renderPromptMessage, renderTemplate } from "../../prompt/index.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { ChatsDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -263,15 +263,15 @@ export function createRemindTool(manifest: ToolManifest, deps: ToolPackageDeps):
         const lines = aggregated.map(({ item: i, ownerPersona }) => {
           const when = i.repeat === "none"
             ? formatAt(i.at)
-            : `${i.repeat === "daily" ? "每天" : "每周"}${formatAt(i.at).slice(10)}`;
+            : `${i.repeat === "daily" ? requireMessage(messages, "remind_repeat_daily") : requireMessage(messages, "remind_repeat_weekly")}${formatAt(i.at).slice(10)}`;
           const left = i.repeat === "none"
-            ? `（还有 ${Math.max(1, Math.round((i.at - now) / 60_000))} 分钟）`
+? renderPromptMessage(messages, "remind_list_minutes_left", { minutes: String(Math.max(1, Math.round((i.at - now) / 60_000))) })
             : "";
           // 存量条目也过一遍清洗（旧库里的 note 可能早于入口清洗）
-          const noteText = i.target ? `${cleanEcho(i.note)}（提醒对象：${cleanEcho(i.target)}）` : cleanEcho(i.note);
+          const noteText = i.target ? renderPromptMessage(messages, "remind_list_with_target", { note: cleanEcho(i.note), target: cleanEcho(i.target) }) : cleanEcho(i.note);
           const itemPersona = (i.persona ?? "").trim() || (ownerPersona ?? "").trim();
           const personaSuffix = itemPersona
-            ? renderTemplate(messages["remind_list_persona"] ?? "（由 {{persona}} 设定）", {
+            ? renderPromptMessage(messages, "remind_list_persona", {
                 persona: cleanEcho(itemPersona),
               })
             : "";

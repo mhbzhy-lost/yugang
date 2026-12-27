@@ -12,6 +12,10 @@ import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../src/worker/kernels.ts";
 import { execLocalDrawKernel, isDrawScopeUncertain } from "../src/tools/draw/tool.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
+
+// remind / screenshot 内核吃各自工具包的 tool-messages：用与生产子代理视图等价的全量表。
+const REMIND_MESSAGES = allToolMessages();
 
 function makeTempMedia(): string {
   const dir = mkdtempSync(join(tmpdir(), "yg-worker-tools-"));
@@ -52,7 +56,7 @@ test("buildWorkerToolset strips unauthorized tools and enforces meme_add allowed
       manifests,
       mediaRoot,
       memeTags: ["开心", "疑惑"],
-      messages: {},
+      messages: allToolMessages(),
       memeDeps: {
         store: {
           dir: join(mediaRoot, "memes"),
@@ -145,7 +149,7 @@ test("blackbox generate_image pins single drawScopeId per turn and hard-blocks r
         deps: {
           mediaRoot,
           comfyUrl: "http://127.0.0.1:8188",
-          prompts: { messages: {} } as never,
+          prompts: { messages: allToolMessages() } as never,
           drawExec: async (_url: string, _graph: unknown, opts?: { onSubmitted?: () => void }) => {
             postCount += 1;
             opts?.onSubmitted?.();
@@ -242,7 +246,7 @@ test("blackbox browser_browse blocks EH domains and verifiedUrls rejects EH/down
       manifests: [],
       mediaRoot,
       memeTags: ["开心"],
-      messages: {},
+      messages: allToolMessages(),
       researchTools: [
         {
           name: "search",
@@ -334,7 +338,7 @@ test("decoupled kernels execute recall_messages -> screenshot_messages and remin
         renderedAnchor = req.anchorMessageId;
         return { absPath: "/tmp/s1.png", mediaRef: "screenshot/s1.png", messageCount: 3, truncated: false };
       },
-      messages: {},
+      messages: REMIND_MESSAGES,
     },
   );
   assert.equal(shotRes.isError, undefined);
@@ -350,7 +354,7 @@ test("decoupled kernels execute recall_messages -> screenshot_messages and remin
       conversationId: 1,
       now: Date.UTC(2026, 11, 26, 10, 0, 0),
       reminderTask,
-      messages: {},
+      messages: REMIND_MESSAGES,
       snapshotReminders: async () => docItems as never,
       commitAdd: async ({ item, payload }) => {
         docItems.push(item as unknown as Record<string, unknown>);
@@ -375,7 +379,7 @@ test("execRemindKernel add：senderId 自动作 byUserId、target_user_id 透传
     persona: "grok",
     senderId: "10001",
     reminderTask: {},
-    messages: {},
+    messages: REMIND_MESSAGES,
     membersOf: async () => members,
     snapshotReminders: async () => [],
     commitAdd: async ({ item, payload }: never) => {

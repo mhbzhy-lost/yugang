@@ -5,12 +5,18 @@
  *   - 补入 lore 与 cards 段（无内部 l-/c- ID），避免模型反复抽取已记梗或卡片，也不诱导对 lore/card 产出无效 SUPERSEDE；
  *   - 三段分预算（people 5000 + lore 1500 + cards 1500 = MEMORY_CAPS.knownChars 8000）。
  */
+import { requireMessage } from "../prompt/index.ts";
 import { MEMORY_CAPS, type MemoryState } from "./model.ts";
 import { byAgeHits } from "./patch.ts";
 import { monthAnchor } from "./render.ts";
 
-export const KNOWN_LORE_HEADER = "[已记说法]";
-export const KNOWN_CARDS_HEADER = "[已记卡片]";
+/** 已知记忆分节头：唯一来源 prompt/messages/context-memory.md（抽取器按同一头截断，见 memory/extract.ts）。 */
+export function knownLoreHeader(): string {
+  return requireMessage(undefined, "memory_known_lore_header");
+}
+export function knownCardsHeader(): string {
+  return requireMessage(undefined, "memory_known_cards_header");
+}
 
 export const KNOWN_BUDGETS = {
   people: 5000,
@@ -70,11 +76,12 @@ export function renderKnownMemoryForExtract(
   const loreLines: string[] = [];
   if (state.lore.length > 0) {
     const sortedLore = [...state.lore].sort((a, b) => byAgeHits(b, a));
-    let loreChars = KNOWN_LORE_HEADER.length;
+    const loreHeader = knownLoreHeader();
+    let loreChars = loreHeader.length;
     for (const item of sortedLore) {
       const line = `- [${item.keys.join("/")}] ${item.text}`;
       if (loreChars + 1 + line.length > KNOWN_BUDGETS.lore) break;
-      if (loreLines.length === 0) loreLines.push(KNOWN_LORE_HEADER);
+      if (loreLines.length === 0) loreLines.push(loreHeader);
       loreLines.push(line);
       loreChars += 1 + line.length;
     }
@@ -84,11 +91,12 @@ export function renderKnownMemoryForExtract(
   const cardLines: string[] = [];
   if (state.cards.length > 0) {
     const sortedCards = [...state.cards].sort((a, b) => b.importance - a.importance || b.at - a.at);
-    let cardChars = KNOWN_CARDS_HEADER.length;
+    const cardHeader = knownCardsHeader();
+    let cardChars = cardHeader.length;
     for (const card of sortedCards) {
       const line = `- [${card.keys.join("/")}] ${card.text}`;
       if (cardChars + 1 + line.length > KNOWN_BUDGETS.cards) break;
-      if (cardLines.length === 0) cardLines.push(KNOWN_CARDS_HEADER);
+      if (cardLines.length === 0) cardLines.push(cardHeader);
       cardLines.push(line);
       cardChars += 1 + line.length;
     }

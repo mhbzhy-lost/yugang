@@ -152,8 +152,8 @@ test("dosDateTime：标准 DOS 日期时间（本地时区、2 秒精度、年�
 });
 
 test("buildStoreZip：超限输入直接抛错，绝不产出截断 / 损坏的 ZIP", () => {
-  assert.throws(() => buildStoreZip([{ name: "x", data: { byteLength: 0x1_0000_0000 } as Buffer }]), /超过 4 GiB/);
-  assert.throws(() => buildStoreZip([{ name: "a".repeat(70_000), data: Buffer.alloc(1) }]), /文件名超过/);
+  assert.throws(() => buildStoreZip([{ name: "x", data: { byteLength: 0x1_0000_0000 } as Buffer }]), /over 4 GiB/);
+  assert.throws(() => buildStoreZip([{ name: "a".repeat(70_000), data: Buffer.alloc(1) }]), /name over 65535/);
 });
 
 test("buildStoreZip：系统 unzip -t 完整无损、unzip -p 解出的字节与原始数据一致（跨实现交叉验证）", (t) => {

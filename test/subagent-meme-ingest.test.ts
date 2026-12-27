@@ -29,6 +29,7 @@ import { stripSubagentSummaryWrapper } from "../src/external/sanitize.ts";
 import { loadMemeIndex, md5OfFile } from "../src/media/meme-store.ts";
 import { clearMemeImportJob, memeImportJobRefs } from "../src/tools/meme_import/shared.ts";
 import type { SubagentTool } from "../src/subagents/types.ts";
+import { toolMessages } from "./support/tool-messages.ts";
 import {
   MEME_INGEST_AGENT_NAME,
   MEME_INGEST_MAX_STEPS,
@@ -62,7 +63,7 @@ const BUNDLE = loadAgentBundle(AGENTS, "meme-ingest");
 const PNG = readFileSync(fileURLToPath(new URL("./fixtures/dot.png", import.meta.url)));
 /** 回执文案直接读真实的 src/tools/dispatch_meme_ingest/messages.json（与 TOOL.md 同一份，不在测试里复制）。 */
 const RECEIPTS: Readonly<Record<string, string>> = JSON.parse(readFileSync(join(ROOT, "src", "tools", "meme", "messages.json"), "utf8"));
-const MESSAGES: Readonly<Record<string, string>> = { ...prompts.messages, ...RECEIPTS };
+const MESSAGES: Readonly<Record<string, string>> = { ...toolMessages("meme", "search") };
 const MOODS = prompts.memeTags;
 
 /** Spec §2.2 精确参数 Schema（防跨波次漂移；顶层字段不变）。 */
@@ -820,7 +821,7 @@ test("meme_remove（主人）：删条目 + 删文件；meme_search / meme_list 
   assert.match(slang.text, /热梗百科暂时不可用/);
 
   // search：没配 searchKey → 明确拒绝；配了之后每任务 3 次
-  assert.match((await exec(byName("search"), { query: "倒开水 梗" })).text, /没有配置搜索凭据/);
+  assert.match((await exec(byName("search"), { query: "倒开水 梗" })).text, /还没配置搜索凭据/, "search：缺凭据时用 search 包的拒绝文案");
   const realFetch = globalThis.fetch;
   let searchCalls = 0;
   globalThis.fetch = (async () => {

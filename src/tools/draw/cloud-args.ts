@@ -12,7 +12,7 @@
  *
  * 同文件收拢画师任务帧的两段纯文本附注：无卡角色 LoRA 按需召回块与历史上下文块，只拼入 user 消息、不进 systemPrompt。
  */
-import { renderTemplate } from "../../prompt/index.ts";
+import { loadPromptText, renderPromptMessage, renderTemplate } from "../../prompt/index.ts";
 import { normalizeKey, recallCharactersForQuery } from "../characters.ts";
 import type { LocalDrawSnapshot, LocalDrawTurn } from "./local-llm.ts";
 import { assertPureDanbooruTags, assertPureEnglishTags } from "./local-llm.ts";
@@ -130,7 +130,7 @@ export function prepareCloudDrawArgs(input: PrepareCloudDrawArgsInput): Prepared
     throw new Error(messages["draw_prompt"] ?? "draw_prompt");
   }
   // 3. prompt / description 纯英文硬闸（所有底模）；tag-only 底模再过 Danbooru 纯 tag 闸（description 非空直接拒）
-  assertPureEnglishTags(args);
+  assertPureEnglishTags(args, messages);
   if (isTagOnlyDrawBackend(backendId)) assertPureDanbooruTags(args, backendId);
   // 4. 已落盘角色卡的角色不得误降级为无卡 LoRA 兜底（d=0.75）：提示改走 characters（角色卡 d=0.40 更还原）
   const cardCatalog = input.cardCatalog;
@@ -153,7 +153,7 @@ export function prepareCloudDrawArgs(input: PrepareCloudDrawArgsInput): Prepared
     if (!cardCatalog || !cardCatalog.ready || !resolved.backend.capabilities.characterCards) {
       throw new Error(messages["draw_card_unavailable"] ?? "draw_card_unavailable");
     }
-    cardBundle = resolveCardBundle(args.cardCharacters, cardCatalog);
+    cardBundle = resolveCardBundle(args.cardCharacters, cardCatalog, messages);
   }
   // 写入增量历史的 argsJson 剥掉 ref，将 cardCharacters 还原为 schema 一致的 characters 键名，并保留 character / clothes / shoes
   const { ref: _ref, cardCharacters, ...restArgs } = args;
@@ -191,7 +191,9 @@ export function buildRoleRecallBlock(
   activeBackend: DrawBackend | undefined,
   cardCatalog: AvailableCardCatalog | undefined,
   hasExplicitRef: boolean,
+  options: { readonly messages?: Readonly<Record<string, string>>; readonly promptRoot?: string } = {},
 ): string | undefined {
+  const { messages, promptRoot } = options;
   if (!activeBackend) return undefined;
   const loraTarget = roleLoraTargetOf(activeBackend);
   if (loraTarget.loraFamily !== "anima") return undefined;
@@ -199,22 +201,30 @@ export function buildRoleRecallBlock(
   const text = [queryText, ...turns.flatMap((turn) => [turn.user, turn.argsJson])].join("\n");
   const recalled = recallCharactersForQuery(text, { excludeKeys, loraTarget });
   if (recalled.length === 0) return undefined;
-  const lines = ["【可用角色 LoRA 兜底（无角色卡，仅单人可用）】", "以下是用户可能点名、已有本地 LoRA 但未制作角色卡的角色；仅单人画面时在 character 传入对应 key，prompt 仍需写清人物外貌："];
-  for (const entry of recalled) {
-    const aliases = entry.match.slice(0, 4).join("/");
-    lines.push(`- ${entry.key} | ${entry.name}（别名：${aliases}）`);
-  }
-  return lines.join("\n");
+  // 多行壳读 frames/draw-role-recall.md（{{items}}），单行条目读文案表 draw_role_recall_item
+  const items = recalled
+    .map((entry) => renderPromptMessage(messages, "draw_role_recall_item", { key: entry.key, name: entry.name, aliases: entry.match.slice(0, 4).join("/") }, promptRoot))
+    .join("\n");
+  return renderTemplate(loadPromptText("frames/draw-role-recall.md", promptRoot), { items });
 }
 
 /** 历史上下文以纯文本结构化块拼入当轮 user 消息（不伪造 AssistantMessage，保护前缀缓存）；没有历史时返回 undefined。 */
-export function buildDrawHistoryBlock(turns: readonly LocalDrawTurn[]): string | undefined {
+export function buildDrawHistoryBlock(
+  turns: readonly LocalDrawTurn[],
+  options: { readonly messages?: Readonly<Record<string, string>>; readonly promptRoot?: string } = {},
+): string | undefined {
+  const { messages, promptRoot } = options;
   if (turns.length === 0) return undefined;
   const lines = turns.map((turn, index) => {
-    const ref = turn.genRef ? `，出图路径 ${turn.genRef}` : "";
-    return `第 ${index + 1} 轮\n用户：${turn.user}\ndraw 参数：${turn.argsJson}${ref}`;
+    const ref = turn.genRef ? renderPromptMessage(messages, "draw_history_gen_ref", { ref: turn.genRef }, promptRoot) : "";
+    return [
+      renderPromptMessage(messages, "draw_history_turn", { index: String(index + 1) }, promptRoot),
+      renderPromptMessage(messages, "draw_history_user", { user: turn.user }, promptRoot),
+      `${renderPromptMessage(messages, "draw_history_args", { args: turn.argsJson }, promptRoot)}${ref}`,
+    ].join("\n");
   });
-  return `【历史上下文】以下是本会话此前的画图轮次，仅用于增量精调或引用出图路径：\n${lines.join("\n\n")}`;
+  // 多行壳读 frames/draw-history.md（{{turns}}），逐轮单行标签读文案表 draw_history_*
+  return renderTemplate(loadPromptText("frames/draw-history.md", promptRoot), { turns: lines.join("\n\n") });
 }
 
 /** 历史快照里的全部出图路径（归一化后），作为 `ref` 白名单的 sessionGenRefs 来源。 */

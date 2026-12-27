@@ -17,5 +17,8 @@
   "look_direct_gif": "动图 {{ref}} 已按时间顺序等距抽出 {{count}} 帧附在下面",
   "look_metadata_sent": "PNG 正向 prompt 已直接发到当前 QQ 会话，不要再次复述或调用 say_words 重发",
   "look_metadata_empty": "这张 PNG 没有可读的正向 prompt，已将机械结果直接发到当前 QQ 会话",
-  "look_metadata_invalid": "这不是可解析的 PNG 文件，无法提取正向 prompt"
+  "look_metadata_invalid": "这不是可解析的 PNG 文件，无法提取正向 prompt",
+  "look_prompt_positive": "正向 Prompt：",
+  "look_prompt_negative": "负向 Prompt：",
+  "look_outbound_truncated": "…[已截断]"
 }

@@ -11,6 +11,7 @@
  */
 import { isAbortError, toAbortError } from "../lib/abort.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
 import { normalizeTerm } from "./store.ts";
 import type { RawWikiMeme } from "./wiki-import.ts";
 
@@ -217,18 +218,18 @@ export function cleanMoegirlWikitext(wikitext: string): { infoboxAliases: string
 
   const infoParts: string[] = [];
   for (const [key, label] of [
-    ["用语名称", "名称"],
-    ["其他表述", "其他表述"],
-    ["流行出处", "出处"],
-    ["流行时间", "流行时间"],
-    ["相关条目", "相关条目"],
+    ["用语名称", requireMessage(undefined, "moegirl_field_name")],
+    ["其他表述", requireMessage(undefined, "moegirl_field_aliases")],
+    ["流行出处", requireMessage(undefined, "moegirl_field_origin")],
+    ["流行时间", requireMessage(undefined, "moegirl_field_time")],
+    ["相关条目", requireMessage(undefined, "moegirl_field_related")],
   ] as const) {
     const raw = infoboxFields.get(key);
     if (!raw) continue;
     const cleaned = sanitizeExternalText(stripWikitext(raw), { maxLen: 200 });
     if (cleaned) infoParts.push(`${label}：${cleaned}`);
   }
-  const infoboxSummary = infoParts.length > 0 ? `【用语信息】${infoParts.join("；")}` : "";
+  const infoboxSummary = infoParts.length > 0 ? renderPromptMessage(undefined, "moegirl_info_header", { text: infoParts.join("；") }) : "";
   const summary = sanitizeExternalText([infoboxSummary, body].filter(Boolean).join(" "), {
     maxLen: SUMMARY_MAX,
   });
@@ -380,7 +381,10 @@ export async function fetchMoegirlDataset(options: {
       const category = titles.get(originNorm)?.category ?? titles.get(norm)?.category ?? "";
       const categoryLabel = category.replace(/^Category:/i, "");
       const origin = sanitizeExternalText(
-        [`萌娘百科分类：${categoryLabel}`, infoboxAliases.length > 0 ? `其他表述：${infoboxAliases.join("、")}` : ""]
+        [
+          renderPromptMessage(undefined, "moegirl_category_line", { category: categoryLabel }),
+          infoboxAliases.length > 0 ? renderPromptMessage(undefined, "moegirl_aliases_line", { aliases: infoboxAliases.join("、") }) : "",
+        ]
           .filter(Boolean)
           .join("；"),
         { maxLen: 600 },

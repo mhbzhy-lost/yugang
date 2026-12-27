@@ -18,7 +18,7 @@
 import { extname, relative, resolve, sep } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../../channel/chat-sandbox.ts";
-import { renderTemplate } from "../../prompt/index.ts";
+import { requireMessage, renderPromptMessage, renderTemplate } from "../../prompt/index.ts";
 import { DRAW_REMOTE_DEFAULTS, type DrawRemoteConfig, type DrawRemoteProvider } from "../../fish-config.ts";
 import { MODELS_CONFIG_PATH } from "../../paths.ts";
 import {
@@ -174,7 +174,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
       if (deps.drawRemoteSignal?.aborted) throw new Error(say("disabled"));
       const deliver = deps.deliverDrawRemote;
       if (!deliver) {
-        throw new Error(say("unconfigured", { reason: "宿主未装配异步出图投递回调" }));
+        throw new Error(say("unconfigured", { reason: renderPromptMessage(undefined, "draw_remote_callback_missing", {}) }));
       }
 
       const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as { run?: { inputs?: unknown[] } } | undefined;
@@ -309,7 +309,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
             },
             onSubmitted: () => {
               if (configOf().enabled === false) {
-                throw new DrawRemoteError(provider, "disabled", "draw_remote 已被热关闭（drawRemote.enabled=false），请求未发出", false);
+                throw new DrawRemoteError(provider, "disabled", requireMessage(undefined, "draw_remote_hot_disabled"), false);
               }
             },
           });
@@ -320,7 +320,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
               console.error(
                 `[fish] draw_remote background timeout: ${provider} ${model} / ${elapsed}ms / ${formatStages(stages)}`,
               );
-              await notifyFailure(`${provider} 生图超时（${formatTimeoutLabel(jobTimeoutMs)}）`);
+              await notifyFailure(renderPromptMessage(undefined, "draw_remote_timeout", { provider, label: formatTimeoutLabel(jobTimeoutMs) }));
               settled = { status: "failed" };
             } else {
               console.log(
@@ -350,7 +350,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
               console.error(
                 `[fish] draw_remote background timeout: ${provider} ${model} / ${elapsed}ms / ${formatStages(stages)}`,
               );
-              await notifyFailure(`${provider} 生图超时（${formatTimeoutLabel(jobTimeoutMs)}）`);
+              await notifyFailure(renderPromptMessage(undefined, "draw_remote_timeout2", { provider, label: formatTimeoutLabel(jobTimeoutMs) }));
               settled = { status: "failed" };
             } else {
               settled = { status: "aborted" };
@@ -392,7 +392,7 @@ export function createDrawRemoteTool(manifest: ToolManifest, deps: ToolPackageDe
               `[fish] draw_remote background failed(job_timeout): ${provider} ${model} / ${elapsed}ms / ${stageSummary}`,
             );
             if (!imageDeliverAttempted) {
-              await notifyFailure(`${provider} 生图超时（${formatTimeoutLabel(jobTimeoutMs)}）`);
+              await notifyFailure(renderPromptMessage(undefined, "draw_remote_timeout3", { provider, label: formatTimeoutLabel(jobTimeoutMs) }));
             }
             settled = { status: "failed", error };
           } else if (error instanceof DrawRemoteError) {

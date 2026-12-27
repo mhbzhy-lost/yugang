@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,8 +25,10 @@ import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../src/egress/seen
 import { VideoPoolDoc } from "../src/external/video-pool.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests, toolFullDescription } from "../src/tools/manifest.ts";
-import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
-import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
+import { buildToolMessageViews, mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { BASE_SANDBOX_TOOL_NAMES, execSandboxOpKernel } from "../src/tools/sandbox-shared.ts";
+import { runDispatchAction, type DispatchActionContext } from "../src/tools/dispatch/tool.ts";
+import { SandboxClientError, type SandboxClient } from "../src/sandbox/client.ts";
 import { createReactTool } from "../src/tools/react/tool.ts";
 import { createSayVoiceTool } from "../src/tools/say_voice/tool.ts";
 import { createSayWordsTool } from "../src/tools/say_words/tool.ts";
@@ -41,6 +43,7 @@ import { planInlineImages, planRoundImages } from "../src/qq/round-images.ts";
 import type { RecentChatMessage } from "../src/qq/debounce.ts";
 import type { RoundTrigger } from "../src/tools/types.ts";
 import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -199,7 +202,7 @@ test("recentMessagesOf（宿主 createRecentMessagesOf）：按 baseChatKey 取�
     { userId: "10003", nickname: "老王", text: long, at: 3 },
     { userId: "", nickname: "", text: "丁\n戊", at: 4 },
   ];
-  const recentMessagesOf = createRecentMessagesOf(new Map([["qq:group:1", bucket]]));
+  const recentMessagesOf = createRecentMessagesOf(new Map([["qq:group:1", bucket]]), loadDefaultMessages());
   assert.deepEqual(recentMessagesOf("qq:group:1#默认"), [
     "10001: 甲",
     "小红: 乙 丙",
@@ -213,7 +216,7 @@ test("recentMessagesOf（宿主 createRecentMessagesOf）：按 baseChatKey 取�
   assert.deepEqual(recentMessagesOf("qq:private:10001"), [], "没有原话的会话返回空数组，不抛错");
   // 缺省 limit = 15：31 条只取末尾 15 条
   const many = Array.from({ length: 31 }, (_, i) => ({ userId: String(i), nickname: `n${i}`, text: `t${i}`, at: i }));
-  const defaults = createRecentMessagesOf(new Map([["qq:group:9", many]]));
+  const defaults = createRecentMessagesOf(new Map([["qq:group:9", many]]), loadDefaultMessages());
   assert.deepEqual(defaults("qq:group:9").slice(0, 1), ["n16: t16"], "缺省 15 条从第 17 条（0 基 16）开始");
   assert.equal(defaults("qq:group:9").length, 15);
 });
@@ -375,7 +378,7 @@ test("统一 dispatch 的参数 Schema 逐字对齐契约（收编旧 4 dispatch
 
 test("统一 dispatch 跳过通用 withSeenLinkHarvest：action=list 回执里原样吐回的外链不进本轮 seen-links 白名单", async () => {
   const { surface: parts } = await surface({
-    listForChat: () => [{ jobId: "job-x", brief: "看 https://evil.example/brief", kind: "worker" }],
+    listForChat: () => [{ jobId: "job-x", brief: "看 https://evil.example/brief", kind: "worker", startedAt: 0, status: "running" as const }],
     cancel: () => false,
   });
   const dispatchTool = parts.tools.find((t) => t.name === "dispatch");
@@ -1291,4 +1294,189 @@ test("say_words：pi-durable 合并提交时按 live.run.inputs 全部 roundIds 
     clearSeenLinks(msgRound);
     clearSeenLinks(subagentRound);
   }
+});
+
+// =====================================================================================
+// Task 5：模型可见文案全量托管（31 包 messages.json 齐全、沙盒容器隔离解耦、生产视图分支零「缺少文案 key」）
+// =====================================================================================
+
+const REPO_SRC = fileURLToPath(new URL("../src/", import.meta.url));
+
+function toolPackageDirs(): string[] {
+  return readdirSync(TOOL_ROOT, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(TOOL_ROOT, entry.name, "TOOL.md")))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+test("Task 5：全部 31 个工具包目录均具备合法非空 messages.json（纯字符串值的对象）", () => {
+  const dirs = toolPackageDirs();
+  assert.equal(dirs.length, 31);
+  for (const name of dirs) {
+    const file = join(TOOL_ROOT, name, "messages.json");
+    assert.ok(existsSync(file), `src/tools/${name}/messages.json 缺失`);
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    assert.ok(typeof parsed === "object" && parsed !== null && !Array.isArray(parsed), `${name}/messages.json 必须是对象`);
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    assert.ok(entries.length > 0, `${name}/messages.json 不得为空`);
+    for (const [key, value] of entries) {
+      assert.match(key, /^[a-z][a-z0-9_]*$/, `${name}/messages.json 非法 key：${key}`);
+      assert.equal(typeof value, "string", `${name}/messages.json:${key} 必须是字符串`);
+    }
+  }
+});
+
+test("Task 5：src/sandbox/** 静态零 import src/prompt 与 src/paths（compose 的 sandbox 容器不挂载 prompt/）", () => {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts")) files.push(full);
+    }
+  };
+  walk(join(REPO_SRC, "sandbox"));
+  assert.ok(files.length >= 5, "应扫到沙盒容器与宿主客户端源码");
+  const importRe = /(?:from\s+|import\s*\(\s*|require\(\s*)["']([^"']+)["']/g;
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(importRe)) {
+      const spec = match[1]!;
+      const bare = spec.startsWith(".") ? spec.replace(/^(\.\.?\/)+/, "") : spec;
+      assert.ok(!/(^|\/)prompt(\/|\.ts|$)/.test(bare), `${file} 不得 import src/prompt（${spec}）`);
+      assert.ok(!/(^|\/)paths\.ts$/.test(bare), `${file} 不得 import src/paths（${spec}）`);
+    }
+  }
+});
+
+function dispatchCtx(overrides: Partial<DispatchActionContext> = {}): DispatchActionContext {
+  return {
+    conversationId: "conv-d",
+    chatKey: "qq:group:1001",
+    chatDir: "qq_group_1001",
+    kind: "group",
+    groupId: "1001",
+    isMaster: false,
+    ehGroups: new Set<string>(),
+    aria2Configured: false,
+    enqueueWorkerJob: () => ({ jobId: "job-1" }),
+    listJobs: () => [],
+    cancelJob: () => false,
+    ...overrides,
+  };
+}
+
+test("Task 5：dispatch 与 sandbox-shared 在生产中心 / 子代理视图下各分支回执零「缺少文案 key」、零兜底", async () => {
+  const prompts = loadPrompts(PROMPTS);
+  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
+  const { center, subagent } = buildToolMessageViews(manifests, prompts.messages);
+  assert.ok(manifests.has("dispatch"), "dispatch manifest 必须在册");
+  assert.ok(manifests.get("dispatch")!.messages && Object.keys(manifests.get("dispatch")!.messages).length > 0, "dispatch 必须自带 messages.json");
+
+  // —— dispatch：全部在途列表 / 取消 / 派发确认 / 拒绝 / 异常回执 ——
+  const jobs = [{ jobId: "job-a", status: "running", brief: "整理表格" }] as never[];
+  const dispatchTexts: string[] = [];
+  const run = async (args: Record<string, unknown>, ctxOverrides: Partial<DispatchActionContext> = {}) => {
+    try {
+      const res = await runDispatchAction(args as never, dispatchCtx(ctxOverrides), subagent);
+      dispatchTexts.push(res.text);
+      return { ok: true as const, text: res.text };
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      dispatchTexts.push(text);
+      return { ok: false as const, text };
+    }
+  };
+  (await run({ action: "list" })).text;
+  (await run({ action: "list" }, { listJobs: () => jobs })).text;
+  (await run({ action: "cancel" })).text;
+  (await run({ action: "cancel", jobId: "job-x" })).text;
+  (await run({ action: "cancel", jobId: "job-a" }, { cancelJob: () => true })).text;
+  (await run({})).text;
+  // 群聊非 eh 群 → 拒绝
+  (await run({ task: "跑一下" })).text;
+  // eh 群但宿主未装配 workerHost（enqueue 抛错）
+  (await run({ task: "找本子" }, { ehGroups: new Set(["1001"]) })).text;
+  // chat-draw 快通道：未接线 / 已接线
+  await run({ task: "画只猫" }, { kind: "private", isFriendPrivate: true, chatDrawEnabled: true });
+  await run({ task: "画只猫" }, { kind: "private", isFriendPrivate: true, chatDrawEnabled: true, runFastChatDraw: async () => ({ text: "fast" }) });
+  for (const text of dispatchTexts) {
+    assert.ok(text.trim().length > 0, "dispatch 回执不得为空");
+    assert.doesNotMatch(text, /缺少文案 key|undefined/, `dispatch 回执：${text}`);
+  }
+  // 生产接线：dispatch 作为派单入口拿子代理视图
+  const dispatchSource = readFileSync(join(TOOL_ROOT, "dispatch", "tool.ts"), "utf8");
+  assert.match(dispatchSource, /runDispatchAction\(args, \{[\s\S]*?\}, deps\.prompts\.messages\)/, "createDispatchTool 必须把 deps.prompts.messages 传给 runDispatchAction");
+  assert.doesNotMatch(dispatchSource, /\?\?\s*"[^"]*[\u4e00-\u9fff]/, "dispatch/tool.ts 不得残留 `?? \"中文\"` 兜底");
+
+  // —— sandbox-shared：校验 / 成功 / 截断 / 空结果 / 忙 / 不可用 / 容器报错 ——
+  const okStub: SandboxClient = {
+    read: async (req) => ({ path: req.path, content: "a\nb\n", totalLines: 9, startLine: 1, endLine: 2, truncated: req.endLine !== undefined }),
+    write: async (req) => ({ path: req.path, bytes: Buffer.byteLength(req.content, "utf8") }),
+    edit: async (req) => ({ path: req.path, replacements: 1, bytes: 12 }),
+    grep: async (req) => req.pattern === "none"
+      ? { matches: [], truncated: false }
+      : { matches: [{ path: "a.py", line: 1, text: "hit" }], truncated: req.pattern === "many" },
+    exec: async (req) => req.command === "empty"
+      ? { exitCode: 0, signal: null, timedOut: false, stdout: "", stderr: "", truncated: false, durationMs: 1, allowedTools: [] }
+      : { exitCode: 1, signal: null, timedOut: true, stdout: "out", stderr: "err", truncated: true, durationMs: 2, allowedTools: ["python3"] },
+  };
+  const sandboxTexts: string[] = [];
+  const exec = async (op: "read" | "write" | "edit" | "grep" | "bash", args: Record<string, unknown>, client: SandboxClient | undefined = undefined, scopeDir = "qq_group_1001") => {
+    try {
+      const res = await execSandboxOpKernel(op, { args: args as never, scopeDir, client, messages: subagent });
+      sandboxTexts.push(res.output.map((item) => item.text ?? "").join("\n"));
+    } catch (err) {
+      sandboxTexts.push(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const goodArgs = { read: { path: "a.py" }, write: { path: "a.py", content: "x" }, edit: { path: "a.py", oldText: "x", newText: "y" }, grep: { pattern: "x" }, bash: { command: "ls" } } as const;
+  for (const op of ["read", "write", "edit", "grep", "bash"] as const) {
+    await exec(op, goodArgs[op], undefined); // 未配置客户端
+    await exec(op, goodArgs[op], undefined, ""); // 无作用域目录
+  }
+  // 参数校验（不触达 sidecar）
+  await exec("read", {});
+  await exec("read", { path: "a.py", startLine: 0 });
+  await exec("write", {});
+  await exec("write", { path: "a.py", content: 1 });
+  await exec("edit", {});
+  await exec("edit", { path: "a.py", oldText: "", newText: "y" });
+  await exec("bash", {});
+  await exec("bash", { command: "ls", timeoutSeconds: 0 });
+  await exec("grep", {});
+  // 成功 / 截断 / 空结果
+  await exec("read", { path: "a.py" }, okStub);
+  await exec("read", { path: "a.py", endLine: 2 }, okStub);
+  await exec("write", { path: "a.py", content: "x" }, okStub);
+  await exec("edit", { path: "a.py", oldText: "x", newText: "y" }, okStub);
+  await exec("grep", { pattern: "none" }, okStub);
+  await exec("grep", { pattern: "many" }, okStub);
+  await exec("grep", { pattern: "x" }, okStub);
+  await exec("bash", { command: "empty" }, okStub);
+  await exec("bash", { command: "python3 s.py", timeoutSeconds: 5 }, okStub);
+  // 客户端错误：不可用 / 忙 / 容器按 code 报错 / HTTP 状态
+  const failStub = (error: SandboxClientError): SandboxClient => new Proxy({}, { get: () => async () => { throw error; } }) as never;
+  const remoteCodes = ["bad_path", "symlink_blocked", "not_found", "is_directory", "binary_file", "quota_exceeded", "edit_not_found", "edit_ambiguous", "invalid_regex", "session_busy", "access_denied", "bad_request", "unauthorized", "forbidden_local_origin", "payload_too_large", "sandbox_busy", "internal_error", "bad_json", "method_not_allowed", "not_found_route", "unknown_code_xyz"];
+  for (const op of ["read", "write", "edit", "grep", "bash"] as const) {
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("unavailable", "ECONNREFUSED")));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("busy", "busy")));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("bad_request", "bad", { status: 400, remoteCode: remoteCodes[0] })));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("http_error", "boom", { status: 500 })));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("http_error", "boom", { status: 401, remoteCode: "unauthorized" })));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("http_error", "boom", { status: 429, remoteCode: "sandbox_busy" })));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("http_error", "boom", { status: 413, remoteCode: "payload_too_large" })));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("http_error", "gate", { status: 502 })));
+    await exec(op, goodArgs[op], failStub(new SandboxClientError("invalid_response", "not json")));
+    for (const code of remoteCodes) {
+      await exec(op, goodArgs[op], failStub(new SandboxClientError("http_error", "x", { status: 400, remoteCode: code })));
+    }
+  }
+  for (const text of sandboxTexts) {
+    assert.ok(text.trim().length > 0, "sandbox 回执不得为空");
+    assert.doesNotMatch(text, /缺少文案 key|undefined|\[object Object\]/, `sandbox 回执：${text}`);
+  }
+  const sharedSource = readFileSync(join(TOOL_ROOT, "sandbox-shared.ts"), "utf8");
+  assert.doesNotMatch(sharedSource, /\?\?\s*"[^"]*[\u4e00-\u9fff]/, "sandbox-shared.ts 不得残留 `?? \"中文\"` 兜底");
+  assert.doesNotMatch(sharedSource, /new Error\(\s*`?\[[^\]]*[\u4e00-\u9fff]/, "sandbox-shared.ts 不得直写中文方括号回执");
 });

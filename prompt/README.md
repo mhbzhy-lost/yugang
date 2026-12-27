@@ -27,33 +27,52 @@ loopback `look`，只把围栏读到的图发给本机模型）；表情包管�
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
 | `handoff.md` | 上下文压缩时让模型写备忘的提示词，`{{transcript}}` 处填入对话 | 换页时 |
-| `messages.md` | 宿主/共享层文案：出口策略码与回执、fs 共用拒绝、section 标签、`ctx_*` 标注、`/` 指令回执（指令解析与权限闸在 `src/commands/`，这里只存文案）。工具专属回执不在本文件——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
+| `messages/*.md` | 托管文案（单行 `key: text`，按领域拆 6 个文件）：进模型 5 个——`round-input.md`（轮输入控制指令 / 标签占位符）、`style-hints.md`（风格尾注）、`egress-errors.md`（出口策略码与回执、fs 共用拒绝）、`context-memory.md`（记忆 / 换页 / 梗百科）、`subagents.md`（全部子代理、Worker、浏览器与外部客户端的任务帧、工具回执与报错）；不进模型 1 个——`human-commands.md`（`/` 指令直发人类的回执，指令解析与权限闸在 `src/commands/`）。工具专属回执不在本目录——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时与中心表合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
+| `guides/*.md` | 长指南（`draw-composition.md`），按需整篇渲染，不进 system prompt | 用到时 |
+| `frames/*.md` | 多行 / 单轮提示模板（`vision-describe.md`、`model-probe.md` 等）：凡带换行语义的模板一律放这里，不进 `messages/*.md` | 调用时 |
 | `meme-tags.md` | 表情包一级情绪词表（受控词表，动态解析进 `meme.mood` 的 enum） | 每次请求 |
 
 现在实际在用的文件：`runtime.md`、`scenes/group.md`、`scenes/private.md`、`conduct/group-standard.md`、`conduct/group-uncensored.md`、`ops.md`、`people.md`、`group-profile.md`、
-`handoff.md`、`messages.md`、`meme-tags.md`、`memory-extract.md`、`memory-reconcile.md`、`memory-publicize.md`、
+`handoff.md`、`messages/*.md`（6 个）、`guides/*.md`、`frames/*.md`、`meme-tags.md`、`memory-extract.md`、`memory-reconcile.md`、`memory-publicize.md`、
 `slang-extract.md`、`slang-wiki-enrich.md`、`personas/<名>/{persona.md,group.md?,private.md?,lore.md?,engage.md?}`（含 `personas/默认/`；`meme-retag.md` 仅由 `scripts/retag-memes.ts` 离线使用）。
 工具说明与工具专属文案不在本目录：它们唯一来自 `src/tools/<name>/` 四件套——`TOOL.md`（frontmatter 摘要 + 正文使用指南）、
 `schema.json`（严格 JSON Schema，`parameters` 是唯一顶层键）、`tool.ts`（实现，由 `src/tools/loader.ts` 校验存在）、
 可选 `messages.json`（工具专属回执文案）。`src/tools/manifest.ts` 严格解析，`src/tools/loader.ts` 注册并把工具文案合并进全局 messages 视图；
 `TOOL.md` 正文里再出现旧的 `---tool-schema` / `---tool-messages` 块围栏会直接拒启。旧 `prompt/tools/*.md`
 平铺文档已删除，不要再建。
-`npm test` 会检查三件事，防止这里变成垃圾堆：
+`npm test` 会检查四件事，防止这里变成垃圾堆：
 
 - 本目录（含子目录）不得出现任何 `.json`：独立 Agent 的 Schema 住在 `agents/<name>/`，不再回流
-- messages 文案（`messages.md` + 各工具包 `messages.json` 合并后的视图）里每一条都必须被代码引用
+- messages 文案（`prompt/messages/*.md` + 各工具包 `messages.json` 合并后的视图）里每一条都必须被代码引用
   （错误码集合 ∪ `messages["x"]` 字面量）
+- `src/**/*.ts` 零未登记的模型输入硬编码：`test/no-embedded-prompts.test.ts` 用 TypeScript Compiler API
+  （`test/helpers/literal-guard.ts`，仅测试侧依赖 `typescript`）遍历全部 `StringLiteral` /
+  `NoSubstitutionTemplateLiteral` / `TemplateHead|Middle|Tail`，含 ≥2 个汉字或「长度 ≥60 且 ≥8 个英文词」的
+  自然语言句即命中；命中后只允许四类出口——语法排除（注释、import/export 路径、正则与 `new RegExp`、SQL、
+  URL / UA、`console.*` / `log*` 日志实参）、文件级纯非模型域 `EXEMPT_NON_MODEL_FILES`（启动期配置校验、CLI / 报表、
+  人类直发回执、容器隔离侧 `src/sandbox/*`、QQ 表情真源 `faces.ts` 等，逐项带理由）、行内注解
+  `// literal-guard: data|human|protocol <理由>`（作用于整条语句）与棘轮白名单
+  `test/helpers/literal-guard.allow.json`（`{ file, sha1, category, reason, preview }`，任一条目在 `src/` 不再命中即
+  判 `staleAllowEntries` 失败，只减不增）。本门禁为 2026-12-27 计划 Task 6 新建补齐，取代原先「≥12 汉字扫描」的说明；
+  模型可见文本一律迁出到 `prompt/messages/*.md` 或 `src/tools/<name>/messages.json`，严禁靠白名单或注解糊弄
 - 每个 `src/tools/<name>/` 工具包都要对应一个真实注册的工具（manifest ↔ loader factory 名单双向校验，
   缺 `tool.ts` 或孤儿文档都拒启）
 
 规则：
 
 - `{{name}}` 是严格替换，缺变量直接抛错——不允许半渲染的 prompt 上线
-- `messages.md` 一行一条 `key: text`，缺 key 会在启动时报错；工具回执只引 key，不在代码里写文案。
+- `messages/*.md` 一行一条 `key: text`（换行用 `\n` 转义、渲染后由代码展开；多行帧由代码 `lines.join("\n")`
+  拼装），缺 key 会在启动时报错；工具回执只引 key，不在代码里写文案。
   工具专属回执住在各自工具包的 `messages.json`（key 只认 `^[a-z][a-z0-9_]*$`，可含 `{{var}}`）；
-  想加某个工具的文案就去那里加，宿主/共享层文案才进本目录的 `messages.md`
-- `src/` 里不允许出现大段 prompt 字面量，`npm test` 会扫描（阈值：单条字面量 ≥ 12 个汉字）；
-  `TOOL.md` 是唯一例外——它本来就是模型侧文字，只是随工具包放在 `src/tools/<name>/` 里
+  想加某个工具的文案就去那里加，宿主/共享层与子代理文案才进本目录的 `messages/*.md`。
+  沙盒容器隔离边界：`compose.yaml` 的 `sandbox` / `renderer` 容器内不挂载 `prompt/`，`src/sandbox/{server,workspace,fs-ops,policy}.ts`
+  只返英文机器码，模型可读文案由宿主侧经 `sbx_err_*` 托管渲染；`agents/` 经 `AGENTS_ROOT` 注入，覆盖 `YUGANG_ROOT`
+  的脚本与测试须同步补 `agents` 软链
+- 协议定界符豁免表（围栏外宿主指令与历史锚点，属 `protocol`，留在代码 / 中心表常量）：`> 消息起始` / `> 消息结束`、
+  `[潜水]`、`[图片#N]` / `[视频#N]` / `[语音#N]` / `[卡片#N]` / `[图片 <ref>]`、`[引用原文]` / `[转发合集…]`、
+  `[记忆参考]`、`[手头备选表情包]`、`<system-reminder kind="round|style">`（经 `wrapSystemReminder` 包壳）
+- `src/` 里不允许出现模型可见的文案字面量，`npm test` 的 AST 门禁会拦（见上「检查四件事」）；
+  `TOOL.md` 与 `messages.json` 是唯一例外——它们本来就是模型侧文字，只是随工具包放在 `src/tools/<name>/` 里
 - **加一个工具 = `src/tools/<name>/` 放四件套 `TOOL.md` + `schema.json` + `tool.ts`（+ 可选 `messages.json`），
   并在 `src/tools/loader.ts` 的 factory 名单加一行**，没有第三种位置；主鱼工具面全静态 eager（没有 deferred / tool_search / tool_catalog），
   会话级可见面由 `src/tools/catalog.ts` 的 `sessionToolChangeFor` 在建会话时落盘（私聊静态剔除 3 个群聊专属工具，群聊与未知会话 fail-closed 剔除 `config`）。唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`

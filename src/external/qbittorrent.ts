@@ -27,6 +27,7 @@ import {
   type Aria2TaskStatus,
 } from "./aria2.ts";
 import { normalizeMagnetUri } from "./magnet.ts";
+import { renderPromptMessage } from "../prompt/index.ts";
 
 export interface QBittorrentConfig {
   readonly baseUrl: string;
@@ -136,7 +137,7 @@ function toTaskStatus(raw: RawQbTorrent): Aria2TaskStatus {
   const numLeechs = Number.isFinite(raw.num_leechs) ? Math.max(0, Math.trunc(Number(raw.num_leechs))) : 0;
   const status = mapQbState(raw.state, progress);
   const rawName = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : hash.slice(0, 12);
-  const name = raw.state === "metaDL" || raw.state === "forcedMetaDL" ? `[元数据获取中] ${rawName}` : rawName;
+  const name = raw.state === "metaDL" || raw.state === "forcedMetaDL" ? renderPromptMessage(undefined, "download_task_metadata_pending", { name: rawName }) : rawName;
   const savePath = typeof raw.save_path === "string" && raw.save_path.trim() ? raw.save_path.trim() : undefined;
 
   return {

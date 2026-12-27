@@ -47,7 +47,7 @@ import {
   type EhSite,
   type EhToplistPeriod,
 } from "./parser.ts";
-import { buildStoreZip, estimateStoreZipSize, generateZipPassword, type StoreZipEntry } from "./zip.ts";
+import { buildStoreZip, estimateStoreZipSize, generateZipPassword, type StoreZipEntry } from "./zip.ts"; import { renderPromptMessage, renderTemplate, requireMessage } from "../../prompt/index.ts";
 
 interface EhBrowseArgs {
   action: "search" | "popular" | "toplist" | "gallery" | "page" | "pack";
@@ -119,19 +119,19 @@ function cleanText(raw: string, maxChars: number): string {
   return sanitizeExternalText(raw, { maxLen: maxChars }).replace(/\s+/g, " ").trim();
 }
 
-function assertHtmlStatusOk(status: number, scene: string): void {
+function assertHtmlStatusOk(status: number, scene: string, messages: Record<string, string>): void {
   if (status < 200 || status >= 400) {
-    throw new Error(`${scene}失败（上游 HTTP ${status}，可能遇到风控、限流或页面不存在）`);
+    throw new Error(renderPromptMessage(messages, "eh_browse_http_fail", { scene, status: String(status) }));
   }
 }
 
 function writeEhImage(mediaRoot: string, imageUrl: string, bytes: Buffer, messages: Record<string, string>): string {
   if (isEhPlaceholderImage(imageUrl, bytes)) {
-    throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流或占位图");
+    throw new Error(requireMessage(messages, "eh_browse_509"));
   }
   const ext = detectImageExtFromBytes(bytes);
   if (!ext) {
-    throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+    throw new Error(requireMessage(messages, "eh_browse_image_bad"));
   }
   const fileName = `${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
   writeFileInRootNoFollow(mediaRoot, `eh/${fileName}`, bytes);
@@ -199,22 +199,22 @@ async function locateGalleryReaderUrl(
   messages: Record<string, string>,
 ): Promise<{ gallery: EhGalleryResult; readerUrl: string | undefined }> {
   const { html, status } = await fetchHtml(ehFetch, galleryRef.canonicalUrl, signal, messages);
-  let gal = parseEhGalleryHtml(html, galleryRef.canonicalUrl);
+  let gal = parseEhGalleryHtml(html, galleryRef.canonicalUrl, messages);
   if (gal.blocked) {
-    throw new Error(`打开画廊受阻（HTTP ${status}）：${gal.blocked}`);
+    throw new Error(renderPromptMessage(messages, "eh_browse_gallery_blocked", { status: String(status), blocked: gal.blocked }));
   }
-  assertHtmlStatusOk(status, "打开画廊");
+  assertHtmlStatusOk(status, requireMessage(messages, "eh_browse_scene_open_gallery"), messages);
   let matched = gal.pageLinks.find((p) => p.page === requestedPage);
   if (!matched && gal.pageLinks.length > 0 && requestedPage > gal.pageLinks[gal.pageLinks.length - 1]!.page) {
     const perSlice = Math.max(1, gal.pageLinks.length);
     const sliceIdx = Math.floor((requestedPage - 1) / perSlice);
     const sliceUrl = `${galleryRef.canonicalUrl}?p=${sliceIdx}`;
     const { html: sliceHtml, status: sliceStatus } = await fetchHtml(ehFetch, sliceUrl, signal, messages);
-    gal = parseEhGalleryHtml(sliceHtml, galleryRef.canonicalUrl);
+    gal = parseEhGalleryHtml(sliceHtml, galleryRef.canonicalUrl, messages);
     if (gal.blocked) {
-      throw new Error(`打开画廊分页受阻（HTTP ${sliceStatus}）：${gal.blocked}`);
+      throw new Error(renderPromptMessage(messages, "eh_browse_gallery_slice_blocked", { sliceStatus: String(sliceStatus), blocked: gal.blocked }));
     }
-    assertHtmlStatusOk(sliceStatus, "打开画廊分页");
+    assertHtmlStatusOk(sliceStatus, requireMessage(messages, "eh_browse_scene_open_gallery_slice"), messages);
     matched = gal.pageLinks.find((p) => p.page === requestedPage);
   }
   return { gallery: gal, readerUrl: matched?.url };
@@ -227,16 +227,16 @@ function mapFetchError(err: unknown, messages: Record<string, string>): Error {
       return toAbortError(err);
     }
     if (BLOCKED_CODES.has(err.code)) {
-      return new Error(messages["eh_browse_blocked"] ?? "目标网址被安全守卫拦截，已拒绝访问");
+      return new Error(requireMessage(messages, "eh_browse_blocked"));
     }
     if (NETWORK_CODES.has(err.code)) {
-      return new Error(messages["eh_browse_network"] ?? "访问 e-hentai / exhentai 超时或网络错误");
+      return new Error(requireMessage(messages, "eh_browse_network"));
     }
     if (err.code === "response_too_large") {
-      return new Error(messages["eh_browse_too_large"] ?? "上游响应超过大小上限");
+      return new Error(requireMessage(messages, "eh_browse_too_large"));
     }
     if (IMAGE_BAD_CODES.has(err.code)) {
-      return new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+      return new Error(requireMessage(messages, "eh_browse_image_bad"));
     }
   }
   return err instanceof Error ? err : new Error(String(err));
@@ -265,7 +265,7 @@ async function fetchImage(
   try {
     const res = await ehFetch({ url, mode: "image", timeoutMs: IMAGE_FETCH_TIMEOUT_MS, signal });
     if (res.status < 200 || res.status >= 300 || !res.bytes || res.bytes.byteLength === 0) {
-      throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+      throw new Error(requireMessage(messages, "eh_browse_image_bad"));
     }
     return { bytes: res.bytes, finalUrl: res.finalUrl || url };
   } catch (err) {
@@ -294,14 +294,14 @@ function formatGalleryListLines(
   header: string,
   parsed: { totalResultsText?: string; nextCursor?: string; items: EhSearchItem[] },
   verifiedUrls: string[],
-  includeNext: boolean,
+  includeNext: boolean, messages: Record<string, string>,
 ): string[] {
   const lines: string[] = [header];
   if (parsed.totalResultsText) {
-    lines.push(`统计：${cleanText(parsed.totalResultsText, 80)}`);
+    lines.push(renderPromptMessage(messages, "eh_browse_search_total", { total: cleanText(parsed.totalResultsText, 80) }));
   }
   if (parsed.items.length === 0) {
-    lines.push("未找到匹配的画廊条目。");
+    lines.push(requireMessage(messages, "eh_browse_search_empty"));
   } else {
     for (let i = 0; i < parsed.items.length; i += 1) {
       const item = parsed.items[i]!;
@@ -320,7 +320,7 @@ function formatGalleryListLines(
     }
   }
   if (includeNext && parsed.nextCursor) {
-    lines.push(`下一页游标：next=${parsed.nextCursor}`);
+    lines.push(renderPromptMessage(messages, "eh_browse_search_next", { next: parsed.nextCursor }));
   }
   return lines;
 }
@@ -357,7 +357,7 @@ export async function execEhBrowseKernel(
   const ehFetch = ehFetchOption ?? resolveEhFetch(deps);
   const round = scope.round;
   if (deps.browserEnabled?.() === false) {
-    throw new Error(messages["eh_browse_disabled"] ?? "隔离浏览器总开关已关闭");
+    throw new Error(requireMessage(messages, "eh_browse_disabled"));
   }
 
   if (args.action === "search") {
@@ -377,21 +377,21 @@ export async function execEhBrowseKernel(
     let next: string | undefined;
     if (args.next !== undefined && args.next !== "") {
       if (typeof args.next !== "string" || !/^\d{1,12}$/.test(args.next.trim())) {
-        throw new Error("非法 next 游标：必须是 1–12 位纯数字 gid");
+        throw new Error(requireMessage(messages, "eh_browse_next_invalid"));
       }
       next = args.next.trim();
     }
     const targetUrl = buildEhSearchUrl(site, query, { minRating, excludeCategories, next });
     const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
-    const parsed = parseEhSearchHtml(html, limit);
+    const parsed = parseEhSearchHtml(html, limit, messages);
     if (parsed.blocked) {
-      throw new Error(`访问 ${site} 受阻（HTTP ${status}）：${parsed.blocked}`);
+      throw new Error(renderPromptMessage(messages, "eh_browse_search_blocked", { site, status: String(status), blocked: parsed.blocked }));
     }
-    assertHtmlStatusOk(status, `访问 ${site}`);
+    assertHtmlStatusOk(status, renderPromptMessage(messages, "eh_browse_scene_search", { site }), messages);
 
     const verifiedUrls: string[] = [finalUrl];
-    const header = `[eh_browse search] site=${site} status=${status}${query ? ` query=${cleanText(query, 80)}` : " (首页)"}${minRating ? ` minRating=${minRating}` : ""}${excludeCategories?.length ? ` exclude=${excludeCategories.join(",")}` : ""}`;
-    const lines = formatGalleryListLines(header, parsed, verifiedUrls, true);
+    const header = `[eh_browse search] site=${site} status=${status}${query ? ` query=${cleanText(query, 80)}` : requireMessage(messages, "eh_browse_search_home")}${minRating ? ` minRating=${minRating}` : ""}${excludeCategories?.length ? ` exclude=${excludeCategories.join(",")}` : ""}`;
+    const lines = formatGalleryListLines(header, parsed, verifiedUrls, true, messages);
     if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }
@@ -404,14 +404,14 @@ export async function execEhBrowseKernel(
         : 10;
     const targetUrl = buildEhPopularUrl(site);
     const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
-    const parsed = parseEhSearchHtml(html, limit);
+    const parsed = parseEhSearchHtml(html, limit, messages);
     if (parsed.blocked) {
-      throw new Error(`访问 ${site} 热门榜受阻（HTTP ${status}）：${parsed.blocked}`);
+      throw new Error(renderPromptMessage(messages, "eh_browse_popular_blocked", { site, status: String(status), blocked: parsed.blocked }));
     }
-    assertHtmlStatusOk(status, `访问 ${site} 热门榜`);
+    assertHtmlStatusOk(status, renderPromptMessage(messages, "eh_browse_scene_popular", { site }), messages);
 
     const verifiedUrls: string[] = [finalUrl];
-    const lines = formatGalleryListLines(`[eh_browse popular] site=${site} status=${status}`, parsed, verifiedUrls, false);
+    const lines = formatGalleryListLines(`[eh_browse popular] site=${site} status=${status}`, parsed, verifiedUrls, false, messages);
     if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }
@@ -427,14 +427,14 @@ export async function execEhBrowseKernel(
         : 10;
     const targetUrl = buildEhToplistUrl(period);
     const { html, finalUrl, status } = await fetchHtml(ehFetch, targetUrl, signal, messages);
-    const parsed = parseEhSearchHtml(html, limit);
+    const parsed = parseEhSearchHtml(html, limit, messages);
     if (parsed.blocked) {
-      throw new Error(`访问 e-hentai 排行榜受阻（HTTP ${status}）：${parsed.blocked}`);
+      throw new Error(renderPromptMessage(messages, "eh_browse_toplist_blocked", { status: String(status), blocked: parsed.blocked }));
     }
-    assertHtmlStatusOk(status, "访问 e-hentai 排行榜");
+    assertHtmlStatusOk(status, requireMessage(messages, "eh_browse_scene_toplist"), messages);
 
     const verifiedUrls: string[] = [finalUrl];
-    const lines = formatGalleryListLines(`[eh_browse toplist] period=${period} status=${status}`, parsed, verifiedUrls, false);
+    const lines = formatGalleryListLines(`[eh_browse toplist] period=${period} status=${status}`, parsed, verifiedUrls, false, messages);
     if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }
@@ -442,14 +442,14 @@ export async function execEhBrowseKernel(
   if (args.action === "gallery") {
     const ref = typeof args.url === "string" ? parseEhGalleryUrl(args.url) : null;
     if (!ref) {
-      throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊链接");
+      throw new Error(requireMessage(messages, "eh_browse_url_bad"));
     }
     const { html, status } = await fetchHtml(ehFetch, ref.canonicalUrl, signal, messages);
-    const gal = parseEhGalleryHtml(html, ref.canonicalUrl);
+    const gal = parseEhGalleryHtml(html, ref.canonicalUrl, messages);
     if (gal.blocked) {
-      throw new Error(`打开画廊受阻（HTTP ${status}）：${gal.blocked}`);
+      throw new Error(renderPromptMessage(messages, "eh_browse_gallery_blocked", { status: String(status), blocked: gal.blocked }));
     }
-    assertHtmlStatusOk(status, "打开画廊");
+    assertHtmlStatusOk(status, requireMessage(messages, "eh_browse_scene_open_gallery"), messages);
 
     let coverRelPath: string | undefined;
     if (args.downloadCover === true && gal.coverUrl) {
@@ -460,16 +460,14 @@ export async function execEhBrowseKernel(
     const verifiedUrls: string[] = [ref.canonicalUrl];
     const lines: string[] = [
       `[eh_browse gallery] ${cleanText(gal.title || `Gallery ${ref.gid}`, 180)}`,
-      ...(gal.titleJpn ? [`日文标题：${cleanText(gal.titleJpn, 180)}`] : []),
-      `链接：${ref.canonicalUrl}`,
-      `信息：${[
-        gal.category ? cleanText(gal.category, 30) : "",
-        gal.pages !== null ? `${gal.pages} 页` : "",
-        gal.fileSize ? cleanText(gal.fileSize, 30) : "",
-        gal.rating ? `评分 ${cleanText(gal.rating, 16)}` : "",
-        gal.uploader ? `上传者 ${cleanText(gal.uploader, 40)}` : "",
-        gal.posted ? `发布 ${cleanText(gal.posted, 30)}` : "",
-      ].filter(Boolean).join(" | ")}`,
+      ...(gal.titleJpn ? [renderPromptMessage(messages, "eh_browse_jpn_title", { title: cleanText(gal.titleJpn, 180) })] : []),
+      renderPromptMessage(messages, "eh_browse_link", { url: ref.canonicalUrl }),
+      renderPromptMessage(messages, "eh_browse_info", { info: [
+        gal.category ? cleanText(gal.category, 30) : "",  gal.fileSize ? cleanText(gal.fileSize, 30) : "",
+        gal.pages !== null ? renderPromptMessage(messages, "eh_browse_pages", { pages: String(gal.pages) }) : "",
+        gal.rating ? renderPromptMessage(messages, "eh_browse_rating", { rating: cleanText(gal.rating, 16) }) : "",
+        gal.uploader ? renderPromptMessage(messages, "eh_browse_uploader", { uploader: cleanText(gal.uploader, 40) }) : "", gal.posted ? renderPromptMessage(messages, "eh_browse_posted", { posted: cleanText(gal.posted, 30) }) : "",
+      ].filter(Boolean).join(" | ") }),
     ];
 
     const tagLines: string[] = [];
@@ -477,15 +475,15 @@ export async function execEhBrowseKernel(
       tagLines.push(`  - ${cleanText(ns, 24)}: ${vals.slice(0, 15).map((v) => cleanText(v, 40)).join(", ")}`);
     }
     if (tagLines.length > 0) {
-      lines.push(`标签：\n${tagLines.slice(0, 12).join("\n")}`);
+      lines.push(renderPromptMessage(messages, "eh_browse_tags", { tags: tagLines.slice(0, 12).join("\n") }));
     }
     if (gal.pageLinks.length > 0) {
       const sample = gal.pageLinks.slice(0, 5);
       for (const pl of sample) verifiedUrls.push(pl.url);
-      lines.push(`前几页阅读链接：${sample.map((p) => `P${p.page}=${p.url}`).join(" ; ")}`);
+      lines.push(renderPromptMessage(messages, "eh_browse_sample_pages", { links: sample.map((p) => `P${p.page}=${p.url}`).join(" ; ") }));
     }
     if (coverRelPath) {
-      lines.push(`封面已保存（可直接传给 say_media 发送）：${coverRelPath}`);
+      lines.push(renderPromptMessage(messages, "eh_browse_cover_saved", { path: coverRelPath }));
     }
 
     if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
@@ -497,7 +495,7 @@ export async function execEhBrowseKernel(
     const readerRef = parseEhReaderUrl(rawUrl);
     const galleryRef = readerRef ? null : parseEhGalleryUrl(rawUrl);
     if (!readerRef && !galleryRef) {
-      throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊或阅读页链接");
+      throw new Error(requireMessage(messages, "eh_browse_url_bad"));
     }
 
     const verifiedUrls: string[] = [];
@@ -517,23 +515,23 @@ export async function execEhBrowseKernel(
       galleryTitle = located.gallery.title;
       const matched = located.readerUrl;
       if (!matched) {
-        throw new Error(messages["eh_browse_page_missing"] ?? `未能定位到第 ${requestedPage} 页阅读链接`);
+        throw new Error(renderPromptMessage(messages, "eh_browse_page_missing", { page: String(requestedPage) }));
       }
       targetReaderUrl = matched;
       verifiedUrls.push(matched);
     }
 
     const { html: rHtml, status: rStatus } = await fetchHtml(ehFetch, targetReaderUrl, signal, messages);
-    const reader = parseEhReaderHtml(rHtml);
+    const reader = parseEhReaderHtml(rHtml, messages);
     if (reader.blocked) {
-      throw new Error(`打开阅读页受阻（HTTP ${rStatus}）：${reader.blocked}`);
+    throw new Error(renderPromptMessage(messages, "eh_browse_reader_blocked", { status: String(rStatus), blocked: reader.blocked }));
     }
-    assertHtmlStatusOk(rStatus, "打开阅读页");
+    assertHtmlStatusOk(rStatus, requireMessage(messages, "eh_browse_scene_open_reader"), messages);
     if (reader.is509) {
-      throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流图");
+      throw new Error(requireMessage(messages, "eh_browse_509"));
     }
     if (!reader.imageUrl) {
-      throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
+      throw new Error(requireMessage(messages, "eh_browse_image_bad"));
     }
 
     const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
@@ -545,12 +543,12 @@ export async function execEhBrowseKernel(
     if (round !== undefined) recordSeenLinks(round, verifiedUrls.flatMap(ehEquivalentUrls));
     const lines: string[] = [
       `[eh_browse page]${galleryTitle ? ` ${cleanText(galleryTitle, 140)}` : ""}`,
-      `阅读页：${targetReaderUrl}`,
+      renderPromptMessage(messages, "eh_browse_reader_url", { url: targetReaderUrl }),
       ...(reader.page !== undefined && reader.totalPages !== undefined
-        ? [`页码：${reader.page} / ${reader.totalPages}`]
+? [renderPromptMessage(messages, "eh_browse_page_of", { page: String(reader.page), total: String(reader.totalPages) })]
         : []),
-      ...(reader.nextUrl ? [`下一页：${reader.nextUrl}`] : []),
-      `图片已保存（${img.bytes.byteLength} 字节，可直接传给 say_media 发送）：${relPath}`,
+      ...(reader.nextUrl ? [renderPromptMessage(messages, "eh_browse_next_page", { url: reader.nextUrl })] : []),
+ renderPromptMessage(messages, "eh_browse_image_saved", { bytes: String(img.bytes.byteLength), path: relPath })
     ];
     return { output: [{ type: "text", text: lines.join("\n") }] };
   }
@@ -568,7 +566,7 @@ export async function execEhBrowseKernel(
     });
   }
 
-  throw new Error("不支持的 action");
+  throw new Error(requireMessage(messages, "eh_browse_action_bad"));
 }
 
 /** pack 停止原因：done = 抓到用户要的末页 / 画廊末页；pages_limit = 撞单次页数上限；size_limit = 单卷体积护栏；error = 中途出错（已抓页照常打包）。 */
@@ -604,7 +602,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const readerRef = parseEhReaderUrl(rawUrl);
   const galleryRef = readerRef ? null : parseEhGalleryUrl(rawUrl);
   if (!readerRef && !galleryRef) {
-    throw new Error(messages["eh_browse_url_bad"] ?? "请提供合法的画廊或阅读页链接");
+    throw new Error(requireMessage(messages, "eh_browse_url_bad"));
   }
   const gid = (readerRef ?? galleryRef)!.gid;
   const clampPage = (value: number): number => Math.max(1, Math.min(2000, Math.floor(value)));
@@ -612,11 +610,11 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const startPage = startPageArg ?? readerRef?.page ?? 1;
   if (readerRef && startPageArg !== undefined && startPageArg !== readerRef.page) {
     // 阅读页链接里没有画廊 token，无法反查画廊分页定位别的页码：只能从该页起，要换起点请改传画廊链接
-    throw new Error(`阅读页链接只能从第 ${readerRef.page} 页开始抓；要从第 ${startPageArg} 页抓请改传画廊链接（/g/…）`);
+  throw new Error(renderPromptMessage(messages, "eh_browse_pack_start_from_reader", { readerPage: String(readerRef.page), startPage: String(startPageArg) }));
   }
   const endPage = typeof args.endPage === "number" && Number.isFinite(args.endPage) ? clampPage(args.endPage) : undefined;
   if (endPage !== undefined && endPage < startPage) {
-    throw new Error(`endPage（${endPage}）不能小于 startPage（${startPage}）`);
+  throw new Error(renderPromptMessage(messages, "eh_browse_pack_page_order", { endPage: String(endPage), startPage: String(startPage) }));
   }
   const maxPages = Math.max(1, Math.floor(ctx.maxPages));
   const maxBytes = Math.max(1, Math.floor(ctx.maxBytes));
@@ -637,7 +635,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
     galleryTitle = located.gallery.title;
     totalPages = located.gallery.pages ?? undefined;
     if (!located.readerUrl) {
-      throw new Error(messages["eh_browse_page_missing"] ?? `未能定位到第 ${startPage} 页阅读链接`);
+      throw new Error(renderPromptMessage(messages, "eh_browse_page_missing", { page: String(startPage) }));
     }
     currentReaderUrl = located.readerUrl;
     verifiedUrls.push(located.readerUrl);
@@ -658,7 +656,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
     if (signal?.aborted) throw toAbortError(signal.reason);
     if (fetched >= maxPages) {
       // 硬保险：每轮要么装进一页要么收口，正常路径到不了这里（站点若反复吐回同一页也不会无限循环）
-      stopNote = `已到单次 ${maxPages} 页的处理上限，已在此收口`;
+      stopNote = renderPromptMessage(messages, "eh_browse_pack_pages_limit", { maxPages: String(maxPages) });
       break;
     }
     if (fetched > 0 && delayMs > 0) {
@@ -667,16 +665,16 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
     fetched += 1;
     try {
       const { html, status } = await fetchHtml(ehFetch, currentReaderUrl, signal, messages);
-      const reader = parseEhReaderHtml(html);
+      const reader = parseEhReaderHtml(html, messages);
       if (reader.blocked) {
-        throw new Error(`打开阅读页受阻（HTTP ${status}）：${reader.blocked}`);
+        throw new Error(renderPromptMessage(messages, "eh_browse_reader_blocked", { status: String(status), blocked: reader.blocked }));
       }
-      assertHtmlStatusOk(status, "打开阅读页");
+      assertHtmlStatusOk(status, requireMessage(messages, "eh_browse_scene_open_reader"), messages);
       if (reader.is509) {
-        throw new Error(messages["eh_browse_509"] ?? "站点返回 509 看图配额限流图，暂时无法拉取原图");
+        throw new Error(requireMessage(messages, "eh_browse_509"));
       }
       if (!reader.imageUrl) {
-        throw new Error(messages["eh_browse_image_bad"] ?? "未在阅读页找到图片地址");
+        throw new Error(requireMessage(messages, "eh_browse_image_bad"));
       }
       const actualPage = reader.page ?? parseEhReaderUrl(currentReaderUrl)?.page ?? cursorPage;
       cursorPage = actualPage;
@@ -691,11 +689,11 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
 
       const img = await fetchImage(ehFetch, reader.imageUrl, signal, messages);
       if (isEhPlaceholderImage(reader.imageUrl, img.bytes)) {
-        throw new Error(messages["eh_browse_509"] ?? "站点返回 509 限流或占位图");
+        throw new Error(requireMessage(messages, "eh_browse_509"));
       }
       const ext = detectImageExtFromBytes(img.bytes);
       if (!ext) {
-        throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+        throw new Error(requireMessage(messages, "eh_browse_image_bad"));
       }
       const entryName = `${String(actualPage).padStart(4, "0")}.${ext}`;
 
@@ -706,7 +704,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
       ], { encrypted: true });
       if (projected > maxBytes) {
         if (entries.length === 0) {
-          throw new Error(`第 ${actualPage} 页原图 ${img.bytes.byteLength} 字节，加上本页即超过单卷体积上限 ${maxBytes} 字节，无法打包`);
+        throw new Error(renderPromptMessage(messages, "eh_browse_pack_page_too_large", { page: String(actualPage), bytes: String(img.bytes.byteLength), limit: String(maxBytes) }));
         }
         stopReason = "size_limit";
         nextStartPage = actualPage;
@@ -734,12 +732,12 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
       } else if (galleryRef) {
         const located = await locateGalleryReaderUrl(ehFetch, galleryRef, actualPage + 1, signal, messages);
         if (!located.readerUrl) {
-          stopNote = `阅读页没有下一页链接，画廊分页里也没找到第 ${actualPage + 1} 页，已在此收口`;
+ stopNote = renderPromptMessage(messages, "eh_browse_pack_no_next", { page: String(actualPage + 1) });
           break;
         }
         currentReaderUrl = located.readerUrl;
       } else {
-        stopNote = "阅读页没有下一页链接（阅读页起点拿不到画廊分页），已在此收口";
+        stopNote = requireMessage(messages, "eh_browse_pack_no_next_no_gallery");
         break;
       }
       verifiedUrls.push(currentReaderUrl);
@@ -748,7 +746,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
       // 第 1 页就失败：没有可交付的东西，直接抛错；之后失败：已抓到的前 k 页照常打包，不浪费已消耗的配额
       if (entries.length === 0) throw err;
       stopReason = "error";
-      stopNote = `中途出错已停手（不重试）：${cleanText(err instanceof Error ? err.message : String(err), 200)}`;
+      stopNote = renderPromptMessage(messages, "eh_browse_pack_stopped", { reason: cleanText(err instanceof Error ? err.message : String(err), 200) });
       nextStartPage = cursorPage;
       // 只有当前阅读页就是出错的那一页时才能当续抓入口；若是在翻画廊分页时出错，当前阅读页已装包、不能指回去
       nextReaderUrl = parseEhReaderUrl(currentReaderUrl)?.page === cursorPage ? currentReaderUrl : undefined;
@@ -759,7 +757,7 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const firstPage = packedPages[0];
   const lastPage = packedPages[packedPages.length - 1];
   if (firstPage === undefined || lastPage === undefined) {
-    throw new Error(messages["eh_browse_image_bad"] ?? "未能拉取到有效图片文件");
+    throw new Error(requireMessage(messages, "eh_browse_image_bad"));
   }
   const safeFilename = sanitizePackFilename(args.filename, gid, firstPage, lastPage);
   const password = generateZipPassword();
@@ -772,24 +770,24 @@ async function execEhPack(args: EhBrowseArgs, ctx: EhPackContext): Promise<Kerne
   const innerNames = firstPage === lastPage ? entries[0]!.name : `${entries[0]!.name} … ${entries[entries.length - 1]!.name}`;
   const lines: string[] = [
     `[eh_browse pack] ${cleanText(galleryTitle || `Gallery ${gid}`, 180)}`,
-    `已打包：第 ${firstPage}–${lastPage} 页，共 ${entries.length} 页${totalPages !== undefined ? `（画廊共 ${totalPages} 页）` : ""}`,
-    `文件：${safeFilename}（${zip.byteLength} 字节 / ${mb} MB，加密 STORE 模式 zip，包内按页码命名 ${innerNames}；宿主会直接把这个加密压缩包当文件发到群里，回复时请一并告知解压密码）`,
-    `解压密码：${password}`,
+    renderPromptMessage(messages, "eh_browse_pack_done", { first: String(firstPage), last: String(lastPage), count: String(entries.length), total: totalPages !== undefined ? renderPromptMessage(messages, "eh_browse_pack_total_pages", { total: String(totalPages) }) : "" }),
+    renderPromptMessage(messages, "eh_browse_pack_file", { filename: safeFilename, bytes: String(zip.byteLength), mb, names: innerNames }),
+    renderPromptMessage(messages, "eh_browse_pack_password", { password: String(password) }),
     // 路径独占一行且标签紧贴冒号：子代理整行抄进结论时，/eh 出口的 INTERNAL_PATH_LINE_RE 能把整行干净剥掉
-    `压缩包：${relPath}`,
+    renderPromptMessage(messages, "eh_browse_pack_path", { path: relPath }),
   ];
   if (stopReason === "pages_limit") {
-    lines.push(`提前收口：已达单次最多 ${maxPages} 页上限，后面的页需要再调一次 pack。`);
+    lines.push(renderPromptMessage(messages, "eh_browse_pack_pages_capped", { maxPages: String(maxPages) }));
   } else if (stopReason === "size_limit") {
-    lines.push(`提前收口：再加第 ${nextStartPage} 页就会超过单卷体积上限（${maxBytes} 字节），后面的页需要再调一次 pack 打下一卷。`);
+    lines.push(renderPromptMessage(messages, "eh_browse_pack_size_capped", { page: String(nextStartPage), limit: String(maxBytes) }));
   } else if (stopNote) {
-    lines.push(stopReason === "error" ? stopNote : `备注：${stopNote}`);
+    lines.push(stopReason === "error" ? stopNote : renderPromptMessage(messages, "eh_browse_pack_note", { note: stopNote }));
   }
   if (nextStartPage !== undefined) {
     lines.push(
-      `续抓建议：再调一次 eh_browse(action="pack", url=${galleryRef?.canonicalUrl ?? "同一画廊链接"}, startPage=${nextStartPage})`,
+      renderPromptMessage(messages, "eh_browse_pack_resume", { url: galleryRef?.canonicalUrl ?? requireMessage(messages, "eh_browse_pack_same_gallery"), startPage: String(nextStartPage) }),
     );
-    if (nextReaderUrl) lines.push(`下一页阅读链接：${nextReaderUrl}`);
+    if (nextReaderUrl) lines.push(renderPromptMessage(messages, "eh_browse_next_reader_link", { url: nextReaderUrl }));
   }
   return { output: [{ type: "text", text: lines.join("\n") }] };
 }

@@ -40,6 +40,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { loadToolManifests } from "./manifest.ts";
+import { SUBAGENT_INTERNAL_TOOL_PACKAGES, withSubagentMessages } from "./subagent-messages.ts";
 import type { ToolPackageDeps, ToolPackageFactory, ToolManifest } from "./types.ts";
 import { createBiliSearchTool } from "./bili_search/tool.ts";
 import { createBashTool } from "./bash/tool.ts";
@@ -127,19 +128,39 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  * 子代理继续经 src/subagents/sandbox-base.ts 的 createBaseSandboxTools 复用同一组五件套 factory（回执由各自 manifest 自带，
  * 不进中心 messages）。
  */
-export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
-  "draw", "qwen_draw", "draw_remote", "wan_gif", "tags",
-  "search", "x_search", "bili_search", "browser", "slang_lookup",
-  "eh_browse",
-  "meme", "meme_import", "meme_add",
-  "read", "write", "edit", "grep", "bash",
-  "remind", "screenshot_messages", "recall_messages",
-]);
+export {
+  internalToolMessages,
+  mergeSubagentMessages,
+  subagentMessagesFor,
+  withSubagentMessagesTable,
+} from "./subagent-messages.ts";
+export { SUBAGENT_INTERNAL_TOOL_PACKAGES, withSubagentMessages };
 
 /** 异步派单入口：唯一统一派单工具 dispatch。 */
 export const SUBAGENT_DISPATCH_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "dispatch",
 ]);
+
+/**
+ * 产出两份模型可见文案视图（生产 loadToolSurface 与门禁单测共用同一函数）：
+ *  - center：中心视图 = deps.prompts.messages 原地并入全部 active 工具包的专属文案（工具执行代码、宿主 section 与
+ *    scripts 都只认这一个 map）；
+ *  - subagent：子代理视图 = 中心视图的拷贝 + 全部 SUBAGENT_INTERNAL_TOOL_PACKAGES 的 tool-messages，只喂给派单入口
+ *    dispatch 的 factory（薄壳转调的内核从 deps.prompts.messages 现读自己与底层内核的回执）。主鱼任何代码都拿不到这份
+ *    map（防内部回执泄进主鱼模型可见面）。
+ * 撞车（工具 ↔ 工具、工具 ↔ 中心）在 mergeToolMessages 里直接抛错，绝不静默覆盖。
+ */
+export function buildToolMessageViews(
+  manifests: ReadonlyMap<string, ToolManifest>,
+  center: Record<string, string>,
+): { center: Record<string, string>; subagent: Record<string, string> } {
+  const activeManifests = new Map([...manifests].filter(([name]) => !SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
+  mergeToolMessages(activeManifests, center);
+  const subagentManifests = new Map([...manifests].filter(([name]) => SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
+  const subagent: Record<string, string> = { ...center };
+  mergeToolMessages(subagentManifests, subagent);
+  return { center, subagent };
+}
 
 /** loader 的产出：已启用工具的注册对象与 manifest（同序，按工具名排序）。 */
 export interface ToolSurface {
@@ -162,15 +183,8 @@ export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurfac
   // 中心视图：active 工具包（不含子代理内部包）的专属文案就地并入 deps.prompts.messages，工具执行代码、
   // 宿主 section 与 scripts 都只认这一个 map。撞车（工具 ↔ 工具、工具 ↔ 中心）在 mergeToolMessages 里直接抛错，
   // 绝不静默覆盖。子代理内部包的 tool-messages 不并入这里（内部包文案不是主鱼模型可见面）。
-  const activeManifests = new Map([...manifests].filter(([name]) => !SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
-  mergeToolMessages(activeManifests, deps.prompts.messages);
-  // 子代理视图：中心视图的拷贝 + 19 个内部包的 tool-messages，只喂给 4 个 dispatch_* 的 factory（薄壳转调的
-  // src/subagents/<name>/dispatch-tool.ts 内核从 deps.prompts.messages 现读自己与底层内核的回执）。与中心视图同样
-  // 禁止 key 撞车；主鱼任何代码都拿不到这份 map（防内部回执泄进主鱼模型可见面）。
-  const subagentManifests = new Map([...manifests].filter(([name]) => SUBAGENT_INTERNAL_TOOL_PACKAGES.has(name)));
-  const subagentMessages: Record<string, string> = { ...deps.prompts.messages };
-  mergeToolMessages(subagentManifests, subagentMessages);
-  const subagentDeps: ToolPackageDeps = { ...deps, prompts: { ...deps.prompts, messages: subagentMessages } };
+  buildToolMessageViews(manifests, deps.prompts.messages);
+  const subagentDeps = withSubagentMessages(deps);
 
   // 完整性校验对全部包（含子代理内部包）照旧：双向一一对应 + tool.ts 存在性
   for (const name of Object.keys(FACTORIES)) {

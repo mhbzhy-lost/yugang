@@ -9,6 +9,7 @@ import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { ChannelMessage } from "../channel/types.ts";
 import { detectDownloadableLinks, type DetectedDownloadLink } from "../external/magnet.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../lib/redact.ts";
+import { renderPromptMessage } from "../prompt/index.ts";
 import { parseCqSegments, parseShareCard } from "../qq/onebot-parse.ts";
 import type { OneBotSegment } from "../qq/types.ts";
 
@@ -38,6 +39,8 @@ export interface ExpandDownloadInputOptions {
   readonly maxDepth?: number;
   readonly maxNodes?: number;
   readonly maxTotalChars?: number;
+  /** prompt 资产根（行标签文案按此根现读）；缺省用仓库默认根。 */
+  readonly promptRoot?: string;
 }
 
 export interface ExpandedDownloadInput {
@@ -102,6 +105,8 @@ function sanitizeSourceText(raw: string, maxChars: number): { text: string; trun
 }
 
 export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Promise<ExpandedDownloadInput> {
+  // 引用 / 合集展开的行标签走文案表（prompt/messages/subagents.md）；缩进等排版留在代码
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars, opts.promptRoot);
   const maxDepth = opts.maxDepth ?? DEFAULT_MAX_DEPTH;
   const maxNodes = opts.maxNodes ?? DEFAULT_MAX_NODES;
   const maxTotalChars = opts.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS;
@@ -136,12 +141,12 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
     const hasRealId = Boolean(forwardId);
     const key = forwardId ?? `inline-${++inlineSeq}`;
     if (visitedForwardIds.has(key)) {
-      renderedLines.push(`${indent}[已展开合集引用]`);
+      renderedLines.push(indent + t("dl_expanded_forward"));
       return;
     }
     if (depth >= maxDepth) {
       truncated = true;
-      renderedLines.push(`${indent}[嵌套转发（超出展开深度）]`);
+      renderedLines.push(indent + t("dl_nested_too_deep"));
       return;
     }
     if (expandedNodeCount >= maxNodes) {
@@ -162,13 +167,13 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
       nodes = inlineFallback;
     }
     if (!nodes || nodes.length === 0) {
-      renderedLines.push(`${indent}[合集 ${key} 无法展开]`);
+      renderedLines.push(indent + t("dl_forward_unexpandable", { key }));
       return;
     }
 
     expandedForwardCount += 1;
     hasSourceContent = true;
-    renderedLines.push(`${indent}[合集消息 ${key}（共 ${nodes.length} 条）]`);
+    renderedLines.push(indent + t("dl_forward_open", { key, count: String(nodes.length) }));
     for (const node of nodes) {
       if (isAborted()) {
         truncated = true;
@@ -176,15 +181,15 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
       }
       if (expandedNodeCount >= maxNodes) {
         truncated = true;
-        renderedLines.push(`${indent}  [超出最大展开条数 ${maxNodes}，已截断]`);
+        renderedLines.push(`${indent}  ${t("dl_max_nodes", { max: String(maxNodes) })}`);
         break;
       }
       expandedNodeCount += 1;
-      const author = node.sender.nickname || node.sender.userId || "群友";
+      const author = node.sender.nickname || node.sender.userId || t("dl_author_default");
       const nodeParts: string[] = [];
       await expandSegments(node.message, depth + 1, `${indent}  `, nodeParts);
       if (nodeParts.length > 0) {
-        renderedLines.push(`${indent}  ${author}: ${nodeParts.join(" ")}`);
+        renderedLines.push(t("dl_node_line", { indent: `${indent}  `, author, parts: nodeParts.join(" ") }));
       }
     }
   }
@@ -210,14 +215,14 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
         if (card) {
           const cardSummary = [card.title, card.desc, card.url].filter(Boolean).join(" | ");
           if (cardSummary) {
-            outParts.push(`[分享卡片: ${cardSummary}]`);
+            outParts.push(t("dl_share_card", { summary: cardSummary }));
             scanChunks.push(cardSummary);
           }
         }
       } else if (seg.type === "file") {
         const fileName = String(data.file ?? data.name ?? "").trim();
         if (fileName) {
-          outParts.push(`[文件: ${fileName}]`);
+          outParts.push(t("dl_file", { name: fileName }));
           scanChunks.push(fileName);
         }
       } else if (seg.type === "forward") {
@@ -246,23 +251,23 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
 
   if (fetchedQuoted && fetchedQuoted.segments.length > 0) {
     hasSourceContent = true;
-    const author = fetchedQuoted.nickname || fetchedQuoted.userId || opts.msg.quoted?.nickname || "引用消息";
+    const author = fetchedQuoted.nickname || fetchedQuoted.userId || opts.msg.quoted?.nickname || t("dl_quote_author_default");
     const parts: string[] = [];
     await expandSegments(fetchedQuoted.segments, 0, "  ", parts);
-    if (parts.length > 0) renderedLines.push(`[引用 ${author}]: ${parts.join(" ")}`);
+    if (parts.length > 0) renderedLines.push(t("dl_quote", { author, text: parts.join(" ") }));
   } else if (opts.msg.quoted) {
     hasSourceContent = true;
     const q = opts.msg.quoted;
-    const author = q.nickname || q.userId || "引用消息";
+    const author = q.nickname || q.userId || t("dl_quote_author_default");
     if (q.text) {
-      renderedLines.push(`[引用 ${author}]: ${q.text}`);
+      renderedLines.push(t("dl_quote", { author, text: q.text }));
       scanChunks.push(q.text);
     }
     if (q.forward?.id) {
       await expandForwardById(q.forward.id, 0, null, "  ");
     } else if (q.forward?.children?.length) {
       const text = q.forward.children.map((c) => `${c.nickname}: ${c.text}`).join("\n");
-      renderedLines.push(`[引用合集]:\n${text}`);
+      renderedLines.push(`${t("dl_quote_forward")}\n${text}`);
       scanChunks.push(text);
     }
   }
@@ -272,7 +277,7 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
     for (const card of opts.msg.cards) {
       const summary = [card.title, card.desc, card.url].filter(Boolean).join(" | ");
       if (summary) {
-        renderedLines.push(`[分享卡片]: ${summary}`);
+        renderedLines.push(t("dl_share_card_short", { summary }));
         scanChunks.push(summary);
       }
     }
@@ -284,7 +289,7 @@ export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Pro
   } else if (opts.msg.forward?.children?.length) {
     hasSourceContent = true;
     const text = opts.msg.forward.children.map((c) => `${c.nickname}: ${c.text}`).join("\n");
-    renderedLines.push(`[合集消息]:\n${text}`);
+    renderedLines.push(`${t("dl_forward")}\n${text}`);
     scanChunks.push(text);
   }
 

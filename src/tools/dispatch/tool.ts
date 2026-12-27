@@ -5,7 +5,9 @@
  * - action="list" | "cancel"：严格按本会话 chatKey 隔离查询 / 取消。
  * - tool-surface 的 skipsSeenLinkHarvest 必须包含 "dispatch"，防 list 回显未核验 URL 洗白进 seen-links。
  */
+import { readFileSync } from "node:fs";
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 import { isGroupChatKey, isMasterUserOn, parseChatAddress, type ChatKind } from "../../channel/address.ts";
 import { chatSandboxDirOf } from "../../channel/chat-sandbox.ts";
 import { resolveWorkerPolicy } from "../../worker/policy.ts";
@@ -52,29 +54,37 @@ export interface DispatchActionContext {
   readonly cancelJob: (chatKey: string, jobId: string) => boolean;
 }
 
+/** 直接调用方（单测 / 非工具面调用）缺省使用本包自带的 messages.json；生产经 deps.prompts.messages（子代理视图）。 */
+let ownMessages: Record<string, string> | undefined;
+function dispatchOwnMessages(): Record<string, string> {
+  ownMessages ??= JSON.parse(readFileSync(new URL("./messages.json", import.meta.url), "utf8")) as Record<string, string>;
+  return ownMessages;
+}
+
 export async function runDispatchAction(
   args: DispatchArgs,
   ctx: DispatchActionContext,
+  messages: Record<string, string> = dispatchOwnMessages(),
 ): Promise<{ text: string }> {
   const action = args.action ?? "run";
 
   if (action === "list") {
     const jobs = ctx.listJobs(ctx.chatKey);
-    if (jobs.length === 0) return { text: "当前会话没有在途后台任务。" };
-    const lines = jobs.map((j) => `- ${j.jobId} [${j.status}] ${j.brief}`);
-    return { text: `当前会话在途任务（${jobs.length}）：\n${lines.join("\n")}` };
+    if (jobs.length === 0) return { text: requireMessage(messages, "dispatch_list_empty") };
+    const lines = jobs.map((j) => renderPromptMessage(messages, "dispatch_job_line", { jobId: j.jobId, status: j.status, brief: j.brief }));
+    return { text: `${renderPromptMessage(messages, "dispatch_list_head", { count: String(jobs.length) })}\n${lines.join("\n")}` };
   }
 
   if (action === "cancel") {
     const jobId = (args.jobId ?? "").trim();
-    if (!jobId) return { text: "请提供要取消的 jobId。" };
+    if (!jobId) return { text: requireMessage(messages, "dispatch_cancel_job_required") };
     const ok = ctx.cancelJob(ctx.chatKey, jobId);
-    return { text: ok ? `已请求取消任务 ${jobId}。` : `未找到当前会话的可取消任务：${jobId}` };
+    return { text: renderPromptMessage(messages, ok ? "dispatch_cancel_requested" : "dispatch_cancel_not_found", { jobId }) };
   }
 
   const task = (args.task ?? "").trim();
   if (!task) {
-    throw new Error("dispatch_task_required: 缺少 task 说明");
+    throw new Error(`dispatch_task_required: ${requireMessage(messages, "dispatch_task_required")}`);
   }
 
   const policy = resolveWorkerPolicy({
@@ -88,12 +98,12 @@ export async function runDispatchAction(
     roundMediaRefs: ctx.roundMediaRefs,
   });
   if (!policy) {
-    throw new Error("dispatch_denied: 当前会话未开启后台派单能力");
+    throw new Error(`dispatch_denied: ${requireMessage(messages, "dispatch_denied_session")}`);
   }
 
   if (policy.chatDrawFastOnly) {
     if (!ctx.runFastChatDraw) {
-      throw new Error("dispatch_denied: 本地极速画图通道未接线");
+      throw new Error(`dispatch_denied: ${requireMessage(messages, "dispatch_denied_fast_lane")}`);
     }
     return ctx.runFastChatDraw(task);
   }
@@ -109,7 +119,7 @@ export async function runDispatchAction(
     ...(ctx.triggerSnapshot ? { triggerSnapshot: ctx.triggerSnapshot } : {}),
     ...(frozenVideoPool ? { videoPoolSnapshot: frozenVideoPool } : {}),
   });
-  return { text: `已派发后台任务 ${queued.jobId}，完成后将自动回报。` };
+  return { text: renderPromptMessage(messages, "dispatch_accepted", { jobId: queued.jobId }) };
 }
 
 export function createDispatchTool(
@@ -158,7 +168,11 @@ export function createDispatchTool(
                   await deliverOutbound(convId, { items: [], media: mediaRef, at: Date.now(), key: `chat-draw:${Date.now().toString(36)}` });
                 },
               } as never);
-              return { text: fast.status === "ok" ? "已生成配图并发送。" : `快速配图未完成：${fast.reason ?? fast.status}` };
+              return {
+                text: fast.status === "ok"
+                  ? requireMessage(deps.prompts.messages, "dispatch_fast_done")
+                  : renderPromptMessage(deps.prompts.messages, "dispatch_fast_failed", { reason: fast.reason ?? fast.status }),
+              };
             }
           : undefined;
 
@@ -181,7 +195,7 @@ export function createDispatchTool(
         enqueueWorkerJob: (payload) => {
           const host = deps.workerHost;
           if (!host) {
-            throw new Error("dispatch_denied: 后台 Worker 宿主未装配");
+            throw new Error(`dispatch_denied: ${requireMessage(deps.prompts.messages, "dispatch_denied_host")}`);
           }
           const handle = coordinator.enqueue({
             chatKey: payload.chatKey,
@@ -218,7 +232,7 @@ export function createDispatchTool(
               const fallbackSummary =
                 status === "ok"
                   ? outcome.summary
-                  : outcome.summary || outcome.error || (outcome.status === "busy" ? "当前会话已有后台任务在运行" : "后台任务执行失败");
+                  : outcome.summary || outcome.error || requireMessage(deps.prompts.messages, outcome.status === "busy" ? "dispatch_result_busy" : "dispatch_result_failed");
               return handle.settle({
                 status,
                 summary: fallbackSummary,
@@ -238,7 +252,7 @@ export function createDispatchTool(
               const msg = err instanceof Error ? err.message : String(err);
               return handle.settle({
                 status: "failed",
-                summary: `后台任务执行异常：${msg.slice(0, 200)}`,
+                summary: renderPromptMessage(deps.prompts.messages, "dispatch_failed_summary", { message: msg.slice(0, 200) }),
                 verifiedUrls: [],
                 mediaPaths: [],
                 usage: [],
@@ -251,7 +265,7 @@ export function createDispatchTool(
         },
         listJobs: (key) => deps.asyncJobs?.listForChat(key) ?? [],
         cancelJob: (key, id) => deps.asyncJobs?.cancel(key, id) ?? false,
-      });
+      }, deps.prompts.messages);
 
       return { output: [{ type: "text", text: res.text }] };
     },

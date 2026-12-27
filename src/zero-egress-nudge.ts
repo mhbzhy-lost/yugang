@@ -1,3 +1,4 @@
+import { DIVE_TAG } from "./channel/model-input.ts";
 /**
  * 必答轮（@ / 私聊）零出口自动提醒补跑门（2026-11-25）。
  *
@@ -32,7 +33,7 @@ export interface ZeroEgressNudgeInput {
   reacted?: boolean;
 }
 
-const SILENT_TAG_RE = /^\[潜水\][。！!~～\s]*$/;
+const SILENT_TAG_RE = new RegExp(`^${DIVE_TAG.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[。！!~～\\s]*$`);
 
 /**
  * 判定自由拍末条 assistant 纯文本是否属于「忘调 say_* 的漏发正文」：

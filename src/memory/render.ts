@@ -1,3 +1,4 @@
+import { loadDefaultMessages, renderPromptMessage } from "../prompt/index.ts";
 import type { RoundScope } from "./scope.ts";
 import {
   MEMORY_CAPS,
@@ -174,11 +175,11 @@ function renderStablePersonLine(person: MemoryPerson): string | undefined {
   }
   if (person.style) {
     const safeStyle = sectionSafe(person.style);
-    if (safeStyle) segments.push(`风格：${safeStyle}`);
+    if (safeStyle) segments.push(renderPromptMessage(loadDefaultMessages(), "memory_person_style", { text: safeStyle }));
   }
   if (person.catchphrases.length > 0) {
     const phrases = person.catchphrases.map(sectionSafe).filter((p) => p.length > 0);
-    if (phrases.length > 0) segments.push(`口头禅：${phrases.join(" / ")}`);
+    if (phrases.length > 0) segments.push(renderPromptMessage(loadDefaultMessages(), "memory_person_catchphrases", { items: phrases.join(" / ") }));
   }
   if (segments.length === 0) return undefined;
 

@@ -4,7 +4,7 @@
  * - /draw-direct：仅主人，prompt 由主人直给，本地 LLM 只按前置参数挑 LoRA / 比例 / 底模 / 档位（无状态）。
  */
 import { randomUUID } from "node:crypto";
-import type { PromptSet } from "../prompt/index.ts";
+import { requireMessage, type PromptSet } from "../prompt/index.ts";
 import { isMasterUserOn, type MasterMap, type PlatformId } from "../channel/address.ts";
 import {
   chatSandboxRoot,
@@ -25,6 +25,7 @@ import {
   type LocalDrawPlanResult,
 } from "../tools/draw/local-llm.ts";
 import { buildDrawGraph, type ResolvedDrawRequest } from "../tools/draw/prepare.ts";
+import { withSubagentMessagesTable } from "../tools/subagent-messages.ts";
 
 export type DrawCommand =
   | { kind: "usage" }
@@ -240,23 +241,23 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
   const log = deps.log ?? ((m: string) => console.error(m));
 
   if (!deps.drawEnabled()) {
-    return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
+    return { text: requireMessage(messages, "cmd_draw_disabled") };
   }
 
   let comfyEndpoint: string;
   try {
     if (!deps.comfyUrl?.trim()) {
-      return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
+      return { text: requireMessage(messages, "cmd_draw_unconfigured") };
     }
     comfyEndpoint = normalizeComfyUrl(deps.comfyUrl.trim());
   } catch (err) {
     log(`[fish] ${ctx.logLabel} invalid endpoint: ${err instanceof Error ? err.message : String(err)}`);
-    return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
+    return { text: requireMessage(messages, "cmd_draw_unconfigured") };
   }
 
   const inFlight = deps.inFlightChats ?? defaultInFlightChats;
   if (inFlight.has(ctx.chatKey)) {
-    return { text: messages["cmd_draw_busy"] ?? "当前已有画图任务进行中。" };
+    return { text: requireMessage(messages, "cmd_draw_busy") };
   }
   inFlight.add(ctx.chatKey);
 
@@ -264,7 +265,7 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
     const plan = await ctx.plan();
 
     if (!deps.drawEnabled()) {
-      return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
+      return { text: requireMessage(messages, "cmd_draw_disabled") };
     }
 
     const exec = deps.drawExec ?? execGraph;
@@ -295,7 +296,7 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
     });
 
     if (deps.signal?.aborted) {
-      return { text: messages["cmd_draw_comfy_failed"] ?? "出图已中断。" };
+      return { text: requireMessage(messages, "cmd_draw_comfy_failed") };
     }
 
     const chatRoot = chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot), ctx.chatKey);
@@ -307,23 +308,23 @@ async function runLocalDrawPipeline(deps: LocalDrawDirectCommandDeps, ctx: Local
     return { media };
   } catch (err) {
     if (err instanceof DrawDisabledBeforeSubmitError) {
-      return { text: messages["cmd_draw_disabled"] ?? "本地画图已关闭。" };
+      return { text: requireMessage(messages, "cmd_draw_disabled") };
     }
     if (err instanceof ComfyBusy) {
-      return { text: messages["cmd_draw_busy"] ?? "当前已有画图任务进行中。" };
+      return { text: requireMessage(messages, "cmd_draw_busy") };
     }
     if (err instanceof LocalDrawUnconfiguredError) {
-      return { text: messages["cmd_draw_unconfigured"] ?? "未配置本地画图服务。" };
+      return { text: requireMessage(messages, "cmd_draw_unconfigured") };
     }
     if (err instanceof LocalDrawLlmError) {
       log(`[fish] ${ctx.logLabel} llm failed (${err.code}): ${err.message}`);
-      if (err.code === "unreachable") return { text: messages["cmd_draw_llm_unreachable"] ?? "本地画图模型不可达。" };
-      if (err.code === "timeout") return { text: messages["cmd_draw_llm_timeout"] ?? "本地画图模型超时。" };
-      if (err.code === "invalid_args") return { text: messages["cmd_draw_invalid_args"] ?? "本地画图模型未能生成合法参数。" };
-      return { text: messages["cmd_draw_llm_unreachable"] ?? "本地画图模型调用失败。" };
+      if (err.code === "unreachable") return { text: requireMessage(messages, "cmd_draw_llm_unreachable") };
+      if (err.code === "timeout") return { text: requireMessage(messages, "cmd_draw_llm_timeout") };
+      if (err.code === "invalid_args") return { text: requireMessage(messages, "cmd_draw_invalid_args") };
+      return { text: requireMessage(messages, "cmd_draw_llm_unreachable") };
     }
     log(`[fish] ${ctx.logLabel} comfy failed: ${err instanceof Error ? err.message : String(err)}`);
-    return { text: messages["cmd_draw_comfy_failed"] ?? "本地 ComfyUI 出图失败。" };
+    return { text: requireMessage(messages, "cmd_draw_comfy_failed") };
   } finally {
     inFlight.delete(ctx.chatKey);
   }
@@ -340,15 +341,16 @@ export async function runLocalDrawCommand(
     imageRefs?: readonly string[];
   },
 ): Promise<LocalDrawCommandResult> {
+  deps = { ...deps, prompts: { ...deps.prompts, messages: withSubagentMessagesTable(deps.prompts.messages) } };
   const messages = deps.prompts.messages;
   const sessionKey = ctx.sessionKey ?? ctx.chatKey;
 
   if (ctx.command.kind === "usage") {
-    return { text: messages["cmd_draw_usage"] ?? "用法：/draw <画面描述>；/draw reset 清空上下文" };
+    return { text: requireMessage(messages, "cmd_draw_usage") };
   }
   if (ctx.command.kind === "reset") {
     deps.store.reset(sessionKey);
-    return { text: messages["cmd_draw_reset"] ?? "已清空当前会话的 /draw 画图上下文。" };
+    return { text: requireMessage(messages, "cmd_draw_reset") };
   }
 
   let plan: LocalDrawPlanResult | undefined;
@@ -404,8 +406,9 @@ export async function runLocalDrawDirectCommand(
   deps: LocalDrawDirectCommandDeps,
   ctx: { chatKey: string; command: DrawDirectCommand; bypass?: LocalDrawBypass | null },
 ): Promise<LocalDrawCommandResult> {
+  deps = { ...deps, prompts: { ...deps.prompts, messages: withSubagentMessagesTable(deps.prompts.messages) } };
   if (ctx.command.kind === "usage") {
-    return { text: deps.prompts.messages["cmd_draw_direct_usage"] ?? "用法：/draw-direct pos: <正向提示词> [neg: <负向提示词>]" };
+    return { text: requireMessage(deps.prompts.messages, "cmd_draw_direct_usage") };
   }
   const inboundNeg = ctx.bypass?.neg?.trim() ?? "";
   const negBypass = [inboundNeg, ctx.command.neg?.trim() ?? ""].filter(Boolean).join(", ");

@@ -14,7 +14,24 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { auditAgents, auditPrompts, loadAgentBundle, loadPrompts, parseDrawModelGuides, parseMessageTable, personaEngageOf, personaExamplesOf, renderTemplate } from "../src/prompt/index.ts";
+import {
+  PROMPT_FRAME_FILES,
+  PROMPT_GUIDE_FILES,
+  PROMPT_MESSAGE_FILES,
+  auditAgents,
+  auditPrompts,
+  loadAgentBundle,
+  loadDefaultMessages,
+  loadPrompts,
+  loadPromptText,
+  parseDrawModelGuides,
+  parseMessageTable,
+  personaEngageOf,
+  personaExamplesOf,
+  renderPromptMessage,
+  renderTemplate,
+  requireMessage,
+} from "../src/prompt/index.ts";
 import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
@@ -193,6 +210,140 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
   assert.ok(files.includes("slang-wiki-enrich.md"), "auditPrompts 缺少 slang-wiki-enrich.md");
   // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
+});
+
+test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名零空值，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
+  const centerKeys = Object.keys(loadPrompts(PROMPTS).messages);
+  assert.ok(centerKeys.length > 400, "中心文案 key 应全部登记在 messages/ 下");
+  assert.equal(new Set(centerKeys).size, centerKeys.length, "合并视图零重复 key");
+  assert.ok(Object.values(loadPrompts(PROMPTS).messages).every((text) => typeof text === "string" && text.trim().length > 0), "零空值");
+  assert.equal(existsSync(join(PROMPTS, "messages.md")), false, "根级旧 prompt/messages.md 必须删除");
+  assert.deepEqual(readdirSync(join(PROMPTS, "messages")).sort(), [...PROMPT_MESSAGE_FILES].sort(), "messages/ 只允许 6 个登记文件");
+  const perFile = PROMPT_MESSAGE_FILES.map((file) => Object.keys(parseMessageTable(readFileSync(join(PROMPTS, "messages", file), "utf8"), file)));
+  assert.equal(perFile.flat().length, centerKeys.length, "6 文件 key 总和 = 合并视图条数");
+  assert.equal(new Set(perFile.flat()).size, centerKeys.length, "跨文件零重名");
+  assert.ok(perFile.every((keys) => keys.length > 0));
+  assert.deepEqual(new Set(centerKeys), new Set(perFile.flat()));
+  // 领域归属抽查（顺序：round-input / style-hints / egress-errors / context-memory / subagents / human-commands）
+  const expected: Record<string, string[]> = {
+    "round-input.md": ["message_group_header", "message_history_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_action_1", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
+    "style-hints.md": ["style_hint_closer", "style_hint_streak_brake", "engage_policy_master_voice", "private_master_voice_hint"],
+    "egress-errors.md": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
+    "context-memory.md": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
+    "subagents.md": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
+    "human-commands.md": ["cmd_compacted", "cmd_memory_ok", "coding_failed", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing", "compact_fallback_log", "cmd_chat_draw_on"],
+  };
+  for (const [file, keys] of Object.entries(expected)) {
+    const got = perFile[PROMPT_MESSAGE_FILES.indexOf(file)]!;
+    for (const key of keys) assert.ok(got.includes(key), `${key} 应在 ${file}`);
+  }
+  assert.equal(loadPrompts(PROMPTS).messages["message_group_header"], "群里有新消息啦。");
+
+  const tmp = mkdtempSync(join(tmpdir(), "yg-msgdir-"));
+  try {
+    // 根级残留旧 messages.md 拒启
+    cpSync(PROMPTS, join(tmp, "legacy"), { recursive: true });
+    writeFileSync(join(tmp, "legacy", "messages.md"), "old: 1\n");
+    assert.throws(() => loadPrompts(join(tmp, "legacy"), AGENTS_ROOT), /messages\.md/);
+    // 未知文件拒启
+    cpSync(PROMPTS, join(tmp, "unknown"), { recursive: true });
+    writeFileSync(join(tmp, "unknown", "messages", "extra.md"), "extra: 1\n");
+    assert.throws(() => loadPrompts(join(tmp, "unknown"), AGENTS_ROOT), /extra\.md/);
+    // .json 拒启
+    cpSync(PROMPTS, join(tmp, "json"), { recursive: true });
+    writeFileSync(join(tmp, "json", "messages", "round-input.json"), "{}");
+    assert.throws(() => loadPrompts(join(tmp, "json"), AGENTS_ROOT), /round-input\.json/);
+    // 跨文件重名：报出两个文件名与行号
+    cpSync(PROMPTS, join(tmp, "dup"), { recursive: true });
+    const stylePath = join(tmp, "dup", "messages", "style-hints.md");
+    writeFileSync(stylePath, `${readFileSync(stylePath, "utf8")}\nsay_sent: 重复\n`);
+    assert.throws(
+      () => loadPrompts(join(tmp, "dup"), AGENTS_ROOT),
+      (error: unknown) => {
+        const text = String((error as Error).message);
+        return /say_sent/.test(text) && /egress-errors\.md:\d+/.test(text) && /style-hints\.md:\d+/.test(text);
+      },
+      "跨文件重名必须报出两个文件名与行号",
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，loadPromptText 按 promptRoot 隔离缓存", () => {
+  const prompts = loadPrompts(PROMPTS);
+  assert.deepEqual(Object.keys(prompts.guides ?? {}), PROMPT_GUIDE_FILES.map((f) => f.replace(/\.md$/, "")));
+  assert.deepEqual(Object.keys(prompts.frames ?? {}), PROMPT_FRAME_FILES.map((f) => f.replace(/\.md$/, "")));
+  assert.equal(PROMPT_FRAME_FILES.length, 9);
+  assert.match(prompts.guides!["draw-composition"]!, /双人|构图/);
+  assert.equal(prompts.frames!["vision-describe"], "描述这张图");
+  assert.equal(prompts.frames!["model-probe"], "只回复两个字：在的");
+  assert.equal(prompts.frames!["worker-meme-tags-section"], "## 一级情绪词表（prompt/meme-tags.md）\n{{tags}}");
+  for (const key of ["draw-role-recall", "draw-history", "news-sandbox-task"]) assert.match(prompts.frames![key]!, /\{\{[a-z_]+\}\}/, `${key} 应含模板变量`);
+  // 缓存隔离：自定义 promptRoot 现读、不污染默认根
+  const tmp = mkdtempSync(join(tmpdir(), "yg-frames-"));
+  try {
+    mkdirSync(join(tmp, "frames"), { recursive: true });
+    writeFileSync(join(tmp, "frames", "vision-describe.md"), "自定义识图");
+    assert.equal(loadPromptText("frames/vision-describe.md", tmp), "自定义识图");
+    assert.equal(loadPromptText("frames/vision-describe.md"), "描述这张图");
+    assert.equal(loadPromptText("frames/vision-describe.md", join(tmp, ".")), "自定义识图");
+    // 空文件 / 缺文件 / 越界路径抛错
+    writeFileSync(join(tmp, "frames", "empty.md"), "  \n");
+    assert.throws(() => loadPromptText("frames/empty.md", tmp), /空/);
+    assert.throws(() => loadPromptText("frames/missing.md", tmp), /缺少/);
+    assert.throws(() => loadPromptText("../README.md", tmp), /非法/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读且不污染缓存；requireMessage 缺 key（含 {}）fail-fast", () => {
+  assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。");
+  assert.deepEqual(Object.keys(loadDefaultMessages()), Object.keys(loadPrompts(PROMPTS).messages), "默认缓存与 promptRoot 解析出的 key 集合一致");
+  const tmp = mkdtempSync(join(tmpdir(), "yg-default-"));
+  try {
+    mkdirSync(join(tmp, "messages"), { recursive: true });
+    for (const file of PROMPT_MESSAGE_FILES) cpSync(join(PROMPTS, "messages", file), join(tmp, "messages", file));
+    const roundPath = join(tmp, "messages", "round-input.md");
+    writeFileSync(roundPath, readFileSync(roundPath, "utf8").replace("群里有新消息啦。", "自定义新消息。"));
+    assert.equal(loadDefaultMessages(tmp)["message_group_header"], "自定义新消息。");
+    assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。", "自定义根不得污染默认缓存");
+    assert.equal(requireMessage(undefined, "message_group_header", tmp), "自定义新消息。");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  assert.equal(requireMessage({ foo: "bar" }, "foo"), "bar");
+  assert.throws(() => requireMessage({}, "message_group_header"), /缺少文案 key：message_group_header/);
+  assert.throws(() => requireMessage({ foo: "bar" }, "missing"), /缺少文案 key/);
+  assert.throws(() => requireMessage({ foo: " " }, "foo"), /缺少文案 key/);
+  assert.equal(requireMessage(undefined, "message_group_header"), "群里有新消息啦。");
+  assert.equal(renderPromptMessage(undefined, "too_long", { length: "3", limit: "2" }), "太长了（3 字，上限 2），压成一句群里的话");
+  assert.equal(renderPromptMessage({ k: "{{a}}-{{b}}" }, "k", { a: "x", b: "y" }), "x-y");
+  assert.throws(() => renderPromptMessage(undefined, "too_long", { length: "3" }), /缺少变量：limit/);
+  assert.throws(() => renderPromptMessage({}, "too_long", {}), /缺少文案 key/);
+});
+
+test("auditPrompts 列全 messages/*.md、guides/*.md 与 frames/*.md", () => {
+  const files = auditPrompts(PROMPTS).map((f) => f.file);
+  for (const file of PROMPT_MESSAGE_FILES) assert.ok(files.includes(`messages/${file}`), `auditPrompts 缺少 messages/${file}`);
+  for (const file of PROMPT_GUIDE_FILES) assert.ok(files.includes(`guides/${file}`), `auditPrompts 缺少 guides/${file}`);
+  for (const file of PROMPT_FRAME_FILES) assert.ok(files.includes(`frames/${file}`), `auditPrompts 缺少 frames/${file}`);
+  assert.equal(files.includes("messages.md"), false, "auditPrompts 不得再列根级 messages.md");
+});
+
+test("referencedMessageKeys 识别 requireMessage / renderPromptMessage / loadDefaultMessages 新 helper", () => {
+  const source = [
+    'const a = requireMessage(m, "k1");',
+    'const b = renderPromptMessage(m, "k2", {});',
+    'const c = loadDefaultMessages()["k3"];',
+    'const d = messages["k4"];',
+    'const e = t("k5");',
+    'const f = t(flag ? "k6" : "k7", { a: 1 });',
+    'const g = at("k8"); // 非词边界，不算',
+    'const h = say("k9");',
+  ].join("\n");
+  assert.deepEqual(referencedMessageKeys(source), ["k4", "k1", "k2", "k3", "k9", "k5", "k6", "k7"]);
 });
 
 test("prompt/ 下（含子目录）零 .json：独立画图 Agent 的 Schema 只住 agents/，prompt/ 回归纯 Markdown", () => {
@@ -564,6 +715,13 @@ test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
     const internalKeys = [...internalManifests.values()].flatMap((m) => Object.keys(m.messages));
     assert.ok(internalKeys.length > 100, "内部包文案应原样保留在各自 messages.json（零破坏）");
     assert.deepEqual(internalKeys.filter((key) => defined.has(key)), [], "子代理内部包的 tool-messages 不得并入主鱼中心视图");
+    // Task 5：内部包 messages.json 同样零死 key——每个 key 都要在 src/ 里被引用（S2）
+    assert.deepEqual(
+      [...new Set(internalKeys)].filter((key) => !referenced.has(key)),
+      [],
+      "子代理内部包 messages.json 里有没人引用的文案 key",
+    );
+    assert.equal(new Set(internalKeys).size, internalKeys.length, "不同内部包的 messages.json 里有重复 key");
     // 内部包仍受完整性校验：每个都有 TOOL.md + schema.json + tool.ts（loader 每次启动都会核）
     for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
       assert.ok(manifests.has(name), `src/tools/${name}/TOOL.md 缺失（内部包不得删目录规避校验）`);
@@ -877,7 +1035,7 @@ test("人格开口分寸 engage.md：9 份去量化与裁判术语，融入群�
   }
 });
 
-test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312529f1）", () => {
+test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312729f1）", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-persona-symlink-"));
   const outside = mkdtempSync(join(tmpdir(), "yg-persona-symlink-outside-"));
   try {
@@ -1222,11 +1380,35 @@ function sourceLiterals(dir: string): string[] {
 function referencedMessageKeys(source: string): string[] {
   const keys = new Set<string>();
   for (const match of source.matchAll(/messages\["([a-z0-9_]+)"\]/g)) keys.add(match[1]!);
-  for (let index = 0; (index = source.indexOf("say(", index)) !== -1; index += 4) {
+  for (const match of source.matchAll(/(?:requireMessage|renderPromptMessage)\(\s*[^,()]+,\s*"([a-z][a-z0-9_]+)"/g)) keys.add(match[1]!);
+  for (const match of source.matchAll(/loadDefaultMessages\([^)]*\)\["([a-z][a-z0-9_]+)"\]/g)) keys.add(match[1]!);
+  // Task 4：首参为函数调用（如 requireMessage(loadDefaultMessages(), "key")）时上面的窄正则不命中；叶子模块的 inboundSeg("key") 是同义包装
+  keysOfCalls(source, "requireMessage(", keys);
+  keysOfCalls(source, "renderPromptMessage(", keys);
+  keysOfCalls(source, "inboundSeg(", keys);
+  // image-fetch 的 fetchImageError(code, "key", vars) 是 renderPromptMessage 的同义包装
+  keysOfCalls(source, "fetchImageError(", keys);
+  // `t(` 是 Task 3 起各模块对 renderPromptMessage(messages, key, vars, promptRoot) 的本地别名（文案表随 messages / promptRoot 透传）
+  keysOfCalls(source, "say(", keys);
+  keysOfCalls(source, "t(", keys);
+  // Task 5：sandbox-shared 的 remoteCode → sbx_err_* 映射表以对象字面量值出现（`code: "sbx_err_x",`），按行识别
+  for (const match of source.matchAll(/^\s+[a-z0-9_]+: "(sbx_[a-z0-9_]+)",$/gm)) keys.add(match[1]!);
+  // Task 5：动态 key——sandbox-shared 的 `${op}_unavailable` / `${op}_failed`（op ∈ 五件套）与 remind 的 `error.key`
+  for (const match of source.matchAll(/`\$\{op\}_([a-z]+)`/g)) {
+    for (const op of ["read", "write", "edit", "bash", "grep"]) keys.add(`${op}_${match[1]}`);
+  }
+  for (const match of source.matchAll(/\bkey: "([a-z][a-z0-9_]+)",/g)) keys.add(match[1]!);
+  return [...keys];
+}
+
+/** 扫描 `name(` 调用的整个实参段（括号配对、跳过字符串里的括号），收集其中所有文案 key 字面量（含三元分支）。 */
+function keysOfCalls(source: string, call: string, keys: Set<string>): Set<string> {
+  for (let index = 0; (index = source.indexOf(call, index)) !== -1; index += call.length) {
+    if (call === "t(" && /[A-Za-z0-9_$]/.test(source[index - 1] ?? "")) continue;
     let depth = 0;
     let quote: string | undefined;
     let argument = "";
-    for (let cursor = index + 3; cursor < source.length; cursor++) {
+    for (let cursor = index + call.length; cursor < source.length; cursor++) {
       const char = source[cursor]!;
       if (quote !== undefined) {
         if (char === "\\") cursor++;
@@ -1244,7 +1426,7 @@ function referencedMessageKeys(source: string): string[] {
     }
     for (const match of argument.matchAll(/"([a-z][a-z0-9_]+)"/g)) keys.add(match[1]!);
   }
-  return [...keys];
+  return keys;
 }
 
 test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占位符，≤900 字", () => {

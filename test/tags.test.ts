@@ -83,6 +83,7 @@ const heads = (text: string): string[] =>
 test("tags 总表不截断后端角色，且单条详情置顶展示同 LoRA/同角色变体（如遐蝶二套）", async () => {
   const prompts = loadPrompts(PROMPT_ROOT);
   const manifest = loadToolManifests(join(REPO_ROOT, "src", "tools"), { memeTags: prompts.memeTags }).get("tags")!;
+  mergeToolMessages(new Map([["tags", manifest]]), prompts.messages);
   const reg = createTagsTool(manifest, { prompts } as never);
   const run = async (keyword?: string): Promise<string> => {
     const res = await reg.execute({ keyword } as never, {} as never, {} as never);

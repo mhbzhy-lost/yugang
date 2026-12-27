@@ -15,6 +15,7 @@ import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { sniffImageMagic } from "../media/image-ops.ts";
 import { createProxyFetch, validProxy } from "../media/proxy-fetch.ts";
 import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { renderPromptMessage } from "../prompt/index.ts";
 
 export const PUBLIC_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
 export const PUBLIC_IMAGE_TIMEOUT_MS = 20_000;
@@ -47,6 +48,11 @@ export class ImageFetchError extends Error {
     this.name = "ImageFetchError";
     this.code = code;
   }
+}
+
+/** 模型可见的抓图失败原因：文案唯一来自 prompt/messages/subagents.md（fetch_image_err_*）。 */
+function fetchImageError(code: ImageFetchErrorCode, key: string, vars: Record<string, string> = {}): ImageFetchError {
+  return new ImageFetchError(code, renderPromptMessage(undefined, key, vars));
 }
 
 export type DnsLookupAll = (hostname: string) => Promise<readonly { readonly address: string }[]>;
@@ -117,10 +123,10 @@ async function assertSafeHopUrl(
 ): Promise<{ url: string; hostname: string; protocol: "http:" | "https:" }> {
   const checked = validateBrowserUrl(rawUrl);
   if (!checked.ok) {
-    throw new ImageFetchError("url_blocked", `目标链接被安全守卫拦截：${checked.reason}`);
+    throw fetchImageError("url_blocked", "fetch_image_err_url_blocked", { reason: checked.reason });
   }
   if (isEhDomainUrl(checked.url)) {
-    throw new ImageFetchError("eh_blocked", "EH 域名图片请走 eh_browse，禁止用 fetch_image 下载");
+    throw fetchImageError("eh_blocked", "fetch_image_err_eh_blocked");
   }
   const parsed = new URL(checked.url);
   if (opts.checkDns) {
@@ -128,14 +134,14 @@ async function assertSafeHopUrl(
     try {
       records = await opts.dnsLookup(checked.hostname);
     } catch {
-      throw new ImageFetchError("ssrf_ip_blocked", `DNS 解析失败，已拒绝访问：${checked.hostname}`);
+      throw fetchImageError("ssrf_ip_blocked", "fetch_image_err_dns_failed", { host: checked.hostname });
     }
     if (!Array.isArray(records) || records.length === 0) {
-      throw new ImageFetchError("ssrf_ip_blocked", `DNS 无可用地址：${checked.hostname}`);
+      throw fetchImageError("ssrf_ip_blocked", "fetch_image_err_dns_empty", { host: checked.hostname });
     }
     for (const rec of records) {
       if (isBlockedIp(rec.address)) {
-        throw new ImageFetchError("ssrf_ip_blocked", `目标域名解析到私网或保留地址，已阻断`);
+        throw fetchImageError("ssrf_ip_blocked", "fetch_image_err_dns_private");
       }
     }
   }
@@ -198,15 +204,15 @@ export async function fetchPublicImage(options: FetchPublicImageOptions): Promis
         const location = nextRes.headers.get("location")?.trim();
         await Promise.resolve(nextRes.body?.cancel?.()).catch(() => undefined);
         if (!location) {
-          throw new ImageFetchError("http_error", `重定向缺少 Location（HTTP ${nextRes.status}）`);
+          throw fetchImageError("http_error", "fetch_image_err_redirect_no_location", { status: String(nextRes.status) });
         }
         if (hop === PUBLIC_IMAGE_MAX_REDIRECTS) {
-          throw new ImageFetchError("too_many_redirects", `重定向次数超过上限（${PUBLIC_IMAGE_MAX_REDIRECTS}）`);
+          throw fetchImageError("too_many_redirects", "fetch_image_err_too_many_redirects", { max: String(PUBLIC_IMAGE_MAX_REDIRECTS) });
         }
         try {
           currentUrl = new URL(location, currentUrl).toString();
         } catch {
-          throw new ImageFetchError("url_blocked", "重定向目标 URL 非法");
+          throw fetchImageError("url_blocked", "fetch_image_err_redirect_url_invalid");
         }
         continue;
       }
@@ -216,16 +222,16 @@ export async function fetchPublicImage(options: FetchPublicImageOptions): Promis
     }
 
     if (!res) {
-      throw new ImageFetchError("too_many_redirects", "重定向未收敛");
+      throw fetchImageError("too_many_redirects", "fetch_image_err_redirect_not_converged");
     }
     if (!res.ok) {
       await Promise.resolve(res.body?.cancel?.()).catch(() => undefined);
-      throw new ImageFetchError("http_error", `下载失败（HTTP ${res.status}）`);
+      throw fetchImageError("http_error", "fetch_image_err_http_error", { status: String(res.status) });
     }
     const contentType = res.headers.get("content-type");
     if (!isAllowedContentType(contentType)) {
       await Promise.resolve(res.body?.cancel?.()).catch(() => undefined);
-      throw new ImageFetchError("not_image", `目标不是图片内容（${contentType?.split(";")[0]?.trim() ?? "unknown"}）`);
+      throw fetchImageError("not_image", "fetch_image_err_not_image", { type: contentType?.split(";")[0]?.trim() ?? "unknown" });
     }
 
     let bytes: Buffer;
@@ -233,7 +239,7 @@ export async function fetchPublicImage(options: FetchPublicImageOptions): Promis
       bytes = await readBytesCapped(res, maxBytes, { signal: ctrl.signal, label: "fetch_image" });
     } catch (error) {
       if (error instanceof ResponseTooLargeError) {
-        throw new ImageFetchError("too_large", `图片体积超过上限（>${(maxBytes / 1048576).toFixed(1)} MiB）`);
+        throw fetchImageError("too_large", "fetch_image_err_too_large", { mib: (maxBytes / 1048576).toFixed(1) });
       }
       throw error;
     }
@@ -241,7 +247,7 @@ export async function fetchPublicImage(options: FetchPublicImageOptions): Promis
     const sniff = sniffImageMagic(bytes.subarray(0, 16));
     const mime = sniff && !sniff.convert ? ALLOWED_SNIFF_MIME[sniff.ext] : undefined;
     if (!sniff || !mime) {
-      throw new ImageFetchError("invalid_image_bytes", "下载内容未通过图片魔数校验（仅支持 PNG / JPEG / GIF / WebP）");
+      throw fetchImageError("invalid_image_bytes", "fetch_image_err_invalid_image_bytes");
     }
 
     const destRoot = resolve(options.destDir);
@@ -251,7 +257,7 @@ export async function fetchPublicImage(options: FetchPublicImageOptions): Promis
     const name = `web-${Date.now()}-${suffix}${hint ? `-${hint}` : ""}.${sniff.ext}`;
     const absPath = resolve(destRoot, name);
     if (!absPath.startsWith(destRoot + sep)) {
-      throw new ImageFetchError("dest_invalid", "落盘路径越界");
+      throw fetchImageError("dest_invalid", "fetch_image_err_dest_invalid");
     }
     writeFileSync(absPath, bytes, { flag: "wx" });
     return {

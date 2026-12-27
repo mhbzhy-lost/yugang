@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative } from "node:path";
 import { DRAW_CARDS_ROOT } from "../../paths.ts";
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 import {
   CHARACTERS,
   DEFAULT_CARD_LORA_WEIGHT,
@@ -132,27 +133,27 @@ function readVerifiedAsset(id: string, absPath: string, ext: "png" | "jpg"): Dis
   try {
     const st = lstatSync(absPath);
     if (!st.isFile() || st.size <= 0 || st.size > MAX_STATIC_CARD_BYTES) {
-      throw new CardAssetError(`静态图片资产不可用或大小越界：${id}`);
+      throw new CardAssetError(renderPromptMessage(undefined, "card_asset_unavailable", { id }));
     }
     realFile = realpathSync(absPath);
   } catch (err) {
     if (err instanceof CardAssetError) throw err;
-    throw new CardAssetError(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_read_failed", { id }));
   }
   if (!isInsideRealDir(expectedDir, realFile) || realFile !== absPath) {
-    throw new CardAssetError(`静态图片资产路径校验失败（疑似符号链接逃逸）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_path_invalid", { id }));
   }
   let bytes: Buffer;
   try {
     bytes = readFileSync(realFile);
   } catch {
-    throw new CardAssetError(`静态图片资产读取失败（文件不存在或权限异常）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_read_failed2", { id }));
   }
   if (bytes.length === 0 || bytes.length > MAX_STATIC_CARD_BYTES) {
-    throw new CardAssetError(`静态图片资产字节大小越界：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_size_invalid", { id }));
   }
   if (!hasValidImageMagic(bytes, ext)) {
-    throw new CardAssetError(`静态图片资产格式校验失败（非合法 ${ext.toUpperCase()} 文件）：${id}`);
+    throw new CardAssetError(renderPromptMessage(undefined, "card_asset_format_invalid", { ext: ext.toUpperCase(), id }));
   }
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { id, absPath: realFile, ext, sha256, bytes };
@@ -209,16 +210,18 @@ export function loadAvailableCharacterCards(
 }
 
 /** 渲染给云端画师（agents/draw）的静态角色卡目录文本；未就绪时明确提示未配置。 */
-export function formatCardCatalogForDrawer(catalog: AvailableCardCatalog): string {
+export function formatCardCatalogForDrawer(
+  catalog: AvailableCardCatalog,
+  options: { readonly messages?: Readonly<Record<string, string>>; readonly promptRoot?: string } = {},
+): string {
+  const { messages, promptRoot } = options;
   if (!catalog.ready || catalog.cards.length === 0) {
-    return "当前未配置角色卡";
+    return requireMessage(messages, "draw_card_catalog_empty", promptRoot);
   }
-  const lines = [
-    "以下角色已备妥官方角色卡与风格锚点；用户点名这些角色且本次不是 `ref` 改图时，优先在 `characters` 参数传入对应 key（最多 3 个）：",
-  ];
+  const lines = [requireMessage(messages, "draw_card_catalog_intro", promptRoot)];
   for (const { entry } of catalog.cards) {
     const summary = entry.cardSummary?.trim() || entry.inject;
-    lines.push(`- \`${entry.key}\`（${entry.name}）：${summary}`);
+    lines.push(renderPromptMessage(messages, "draw_card_catalog_entry", { key: entry.key, name: entry.name, summary }, promptRoot));
   }
   return lines.join("\n");
 }
@@ -227,26 +230,27 @@ export function formatCardCatalogForDrawer(catalog: AvailableCardCatalog): strin
 export function resolveCardBundle(
   keys: readonly string[],
   catalog: AvailableCardCatalog,
+  messages?: Readonly<Record<string, string>>,
 ): ResolvedCardBundle {
   if (!catalog.ready || catalog.styleAnchors.length !== REQUIRED_STYLE_ANCHORS.length) {
-    throw new Error("角色卡或风格锚点资产未就绪");
+    throw new Error(requireMessage(messages, "draw_card_bundle_unready"));
   }
   if (!Array.isArray(keys) || keys.length === 0) {
-    throw new Error("characters 至少需要 1 个角色 key（1–3 个）");
+    throw new Error(requireMessage(messages, "draw_card_bundle_min"));
   }
   if (keys.length > MAX_CARD_CHARACTERS) {
-    throw new Error(`characters 最多 3 个角色（当前传入 ${keys.length} 个）`);
+    throw new Error(renderPromptMessage(messages, "draw_card_bundle_max", { count: String(keys.length) }));
   }
 
   const seen = new Set<string>();
   const resolvedEntries: AvailableCardEntry[] = [];
   for (const rawKey of keys) {
     const key = typeof rawKey === "string" ? rawKey.trim() : "";
-    if (!key) throw new Error("characters 包含空角色 key");
-    if (seen.has(key)) throw new Error(`characters 包含重复角色 key：${key}`);
+    if (!key) throw new Error(requireMessage(messages, "draw_card_bundle_empty_key"));
+    if (seen.has(key)) throw new Error(renderPromptMessage(messages, "draw_card_bundle_duplicate_key", { key }));
     seen.add(key);
     const hit = catalog.byKey.get(key);
-    if (!hit) throw new Error(`未知或未就绪的角色卡 key：${key}`);
+    if (!hit) throw new Error(renderPromptMessage(messages, "draw_card_bundle_unknown_key", { key }));
     resolvedEntries.push(hit);
   }
 
@@ -270,7 +274,7 @@ export function resolveCardBundle(
       effectiveWeight < MIN_CARD_LORA_WEIGHT ||
       effectiveWeight > MAX_CARD_LORA_WEIGHT
     ) {
-      throw new Error(`角色卡 ${entry.key} 的 LoRA 权重非法：${effectiveWeight}`);
+      throw new Error(renderPromptMessage(undefined, "card_lora_weight_invalid", { key: entry.key, weight: String(effectiveWeight) }));
     }
 
     const lora = resolveEntryLora(entry, ANIMA_WAN_TARGET);

@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { PromptSet } from "../prompt/index.ts";
+import { requireMessage, loadPromptText, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
 import { runBrowserSubagent, type BrowserSubagentResult } from "../browser/agent.ts";
 import type { BrowserClient } from "../browser/client.ts";
 import { createBrowserSandboxSink } from "../browser/sandbox-sink.ts";
@@ -173,7 +173,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
   });
 
   const search: SubagentTool = {
-    ...(specOf.get("search") ?? { name: "search", description: "联网搜索", parameters: { type: "object" } }),
+    ...(specOf.get("search") ?? { name: "search", description: requireMessage(undefined, "coding_tool_search_desc"), parameters: { type: "object" } }),
     execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
       tracker.searchCalls += 1;
       try {
@@ -195,7 +195,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
   };
 
   const browser: SubagentTool = {
-    ...(specOf.get("browser") ?? { name: "browser", description: "隔离浏览器", parameters: { type: "object" } }),
+    ...(specOf.get("browser") ?? { name: "browser", description: requireMessage(undefined, "coding_tool_browser_desc"), parameters: { type: "object" } }),
     execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
       const client = options.browserEnabled ? options.browserClient : undefined;
       const chain = options.browserChain ?? [];
@@ -268,7 +268,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
         for (const url of result.verifiedFinalUrls) recordVerifiedUrl(tracker, sanitizeUrl(url));
         const empty = result.aborted && result.steps.length === 0;
         return {
-          text: renderBrowserObservation(result, closeWarning, secrets),
+          text: renderBrowserObservation(result, closeWarning, secrets, options.prompts.messages),
           ...(empty ? { isError: true } : {}),
         };
       } finally {
@@ -283,7 +283,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
   if (options.textOnly) {
     const viewable = new Set((options.viewableMediaRefs ?? []).map(normalizeMediaRef));
     const look: SubagentTool = {
-      ...(specOf.get("look") ?? { name: "look", description: "看一张图", parameters: { type: "object" } }),
+      ...(specOf.get("look") ?? { name: "look", description: requireMessage(undefined, "coding_tool_look_desc"), parameters: { type: "object" } }),
       execute: async (args, ctx: SubagentToolContext): Promise<SubagentToolResult> => {
         tracker.lookCalls += 1;
         if (tracker.lookCalls > CODING_LOOK_MAX_CALLS) return { text: "look_used", isError: true };
@@ -330,7 +330,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
         if (!shrunk.ok) return { text: shrunk.reason === "too_big" ? "media_big" : "look_type", isError: true };
         if (shrunk.buffer.byteLength > CODING_LOOK_MAX_BYTES) return { text: "media_big", isError: true };
         if (!options.visionModel) return { text: "look_novision", isError: true };
-        const basePrompt = options.prompts.messages["look_describe"] ?? "描述这张图";
+        const basePrompt = options.prompts.messages["look_describe"] ?? loadPromptText("frames/vision-describe.md");
         const described = await describeImage(
           {
             models: options.models as never,
@@ -342,7 +342,7 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
           shrunk.buffer.toString("base64"),
           shrunk.mimeType,
           ctx.signal,
-          question ? `${basePrompt}\n重点确认：${question}` : undefined,
+          question ? `${basePrompt}\n${renderPromptMessage(undefined, "coding_look_question", { question })}` : undefined,
         );
         if (!described.ok) return { text: isDescribeFiltered(described) ? "look_filtered" : "look_failed", isError: true };
         // 视觉模型的描述是外部文本：基础清洗 + 2000 码点截断，绝不登记其中的 URL
@@ -358,15 +358,27 @@ export function buildCodingTools(options: CodingToolsOptions): SubagentTool[] {
 }
 
 /** 回给 coding 模型的浏览器观测：摘要 + 已核验停留网址 + 沙盒抓包文件（供 read / grep 翻看）。 */
-function renderBrowserObservation(result: BrowserSubagentResult, closeWarning: string | undefined, secrets: readonly string[]): string {
-  const lines = [`[浏览器结果] steps=${result.steps.length}${result.aborted ? "（已中止 / 未完全结束）" : ""}`];
-  if (result.error) lines.push(`状态说明：${result.error}`);
-  if (result.summary) lines.push(`摘要：\n${result.summary}`);
-  if (result.verifiedFinalUrls.length > 0) lines.push(`已核验停留网址：\n${result.verifiedFinalUrls.map((url) => `- ${url}`).join("\n")}`);
-  if (result.indexFile) lines.push(`沙盒索引：${result.indexFile}`);
-  if (result.sandboxFiles.length > 0) lines.push(`沙盒抓包文件（共 ${result.sandboxFiles.length} 个）：${result.sandboxFiles.join(", ")}`);
-  if (result.indexFile || result.sandboxFiles.length > 0) lines.push("提示：用 grep / read 读取上述沙盒文件核对完整正文、表格或长列表。");
+function renderBrowserObservation(
+  result: BrowserSubagentResult,
+  closeWarning: string | undefined,
+  secrets: readonly string[],
+  messages: Readonly<Record<string, string>>,
+): string {
+  const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars);
+  const lines = [
+    t("coding_browser_result_header", { steps: String(result.steps.length), aborted: result.aborted ? t("coding_browser_aborted") : "" }),
+  ];
+  if (result.error) lines.push(t("coding_browser_status", { error: result.error }));
+  if (result.summary) lines.push(t("coding_browser_summary"), result.summary);
+  if (result.verifiedFinalUrls.length > 0) {
+    lines.push(t("coding_browser_verified_header"), ...result.verifiedFinalUrls.map((url) => `- ${url}`));
+  }
+  if (result.indexFile) lines.push(t("coding_browser_index", { file: result.indexFile }));
+  if (result.sandboxFiles.length > 0) {
+    lines.push(t("coding_browser_sandbox_files", { count: String(result.sandboxFiles.length), files: result.sandboxFiles.join(", ") }));
+  }
+  if (result.indexFile || result.sandboxFiles.length > 0) lines.push(t("coding_browser_hint"));
   const warnings = [...result.warnings, ...(closeWarning ? [closeWarning] : [])];
-  if (warnings.length > 0) lines.push(`告警：${warnings.join("；")}`);
+  if (warnings.length > 0) lines.push(t("coding_browser_warnings", { warnings: warnings.join("；") }));
   return cleanObservation(lines.join("\n"), secrets);
 }

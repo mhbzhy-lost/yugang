@@ -1,3 +1,4 @@
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 /**
  * meme_import 的跨工具共享状态：本轮 / 本任务的导入清单。
  *
@@ -107,11 +108,11 @@ export function clearMemeImportJob(jobId: string): void {
 }
 
 const SKIP_REASON: Record<Exclude<MemeSourceCode, "type">, string> = {
-  missing: "读不到",
-  outside: "越界",
-  link: "符号链接",
-  big: "太大",
-  magic: "文件头不是图片",
+  missing: requireMessage(undefined, "meme_import_skip_missing"),
+  outside: requireMessage(undefined, "meme_import_skip_outside"),
+  link: requireMessage(undefined, "meme_import_skip_link"),
+  big: requireMessage(undefined, "meme_import_skip_big"),
+  magic: requireMessage(undefined, "meme_import_skip_magic"),
 };
 
 export type MemeInboxScanStatus = "ok" | "nodir" | "denied" | "linkdir";
@@ -157,13 +158,13 @@ export function scanMemeInbox(dir: string, maxBytes: number): MemeInboxScan {
       continue;
     }
     if (!entry.isFile()) {
-      skipped.push(`${name}（不是文件）`);
+      skipped.push(renderPromptMessage(undefined, "meme_import_not_file", { name }));
       continue;
     }
     const check = checkMemeSource(dir, name, maxBytes);
     if (!check.ok) {
       // 扩展名不对在 checkMemeSource 里报 type，这里给一句人话
-      skipped.push(`${name}（${check.code === "type" ? "不是图片" : SKIP_REASON[check.code]}）`);
+      skipped.push(renderPromptMessage(undefined, "meme_import_skip_line", { name, reason: check.code === "type" ? requireMessage(undefined, "meme_import_not_image") : SKIP_REASON[check.code] }));
       continue;
     }
     valid.push(name);

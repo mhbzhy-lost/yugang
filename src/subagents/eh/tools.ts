@@ -49,11 +49,13 @@ import { clearSeenLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { preprocessForSauceNao, searchSauceNao, type SauceNaoSearchResult } from "../../external/saucenao.ts";
 import { cleanUpstreamText } from "../../media/draw-remote/redact.ts";
 import type { AgentToolSpec } from "../../prompt/index.ts";
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 import { execEhBrowseKernel, type EhBrowseKernelInput } from "../../tools/eh_browse/tool.ts";
 import { normalizeImportSource } from "../../tools/sandbox-shared.ts";
 import { execSearchKernel } from "../../tools/search/tool.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult } from "../types.ts";
+import { withSubagentMessages } from "../../tools/subagent-messages.ts";
 
 /** 内核级测试注入口（与调研子代理 `ResearchKernelOptions` 同风格）：`search` 的 fetch / 重定向 fetch / 代理；线上缺省由内核按配置走直连或 `deps.xSearchProxy`。 */
 export interface EhKernelOptions {
@@ -148,23 +150,23 @@ export function extractEhPackFiles(textOutput: string, mediaRoot: string): strin
  */
 export function formatSauceNaoResult(result: SauceNaoSearchResult): string {
   const quota: string[] = [];
-  if (result.shortRemaining !== undefined) quota.push(`短窗 ${result.shortRemaining} 次`);
-  if (result.longRemaining !== undefined) quota.push(`今日 ${result.longRemaining} 次`);
-  const quotaText = quota.length > 0 ? `；剩余额度：${quota.join(" / ")}` : "";
+if (result.shortRemaining !== undefined) quota.push(renderPromptMessage(undefined, "eh_quota_short", { count: String(result.shortRemaining) }));
+if (result.longRemaining !== undefined) quota.push(renderPromptMessage(undefined, "eh_quota_long", { count: String(result.longRemaining) }));
+  const quotaText = quota.length > 0 ? renderPromptMessage(undefined, "eh_quota_text", { quota: quota.join(" / ") }) : "";
   const { candidates } = result;
-  if (candidates.length === 0) return `SauceNAO 没有找到任何候选${quotaText}`;
-  const lines = [`SauceNAO 反查到 ${candidates.length} 条候选（按相似度降序${quotaText}）：`];
+  if (candidates.length === 0) return renderPromptMessage(undefined, "eh_saucenao_empty", { quotaText });
+ const lines = [renderPromptMessage(undefined, "eh_saucenao_header", { count: String(candidates.length), quotaText })];
   candidates.forEach((c, i) => {
-    lines.push(`${i + 1}. 相似度 ${c.similarity.toFixed(2)}%${c.indexName ? `｜${c.indexName}` : ""}`);
+    lines.push(renderPromptMessage(undefined, "eh_saucenao_candidate", { index: String(i + 1), similarity: c.similarity.toFixed(2), name: c.indexName ? `｜${c.indexName}` : "" }));
     const row = (label: string, value: string | undefined): void => {
       if (value) lines.push(`   ${label}：${value}`);
     };
-    row("日文名", c.jpName);
-    row("英文名", c.engName);
-    row("标题", c.title);
-    row("来源作品", c.source);
-    row("作者 / 社团", c.creator);
-    row("页码 / 话数", c.part);
+    row(requireMessage(undefined, "eh_field_jp"), c.jpName);
+    row(requireMessage(undefined, "eh_field_eng"), c.engName);
+    row(requireMessage(undefined, "eh_field_title"), c.title);
+    row(requireMessage(undefined, "eh_field_source"), c.source);
+    row(requireMessage(undefined, "eh_field_creator"), c.creator);
+    row(requireMessage(undefined, "eh_field_part"), c.part);
   });
   return lines.join("\n");
 }
@@ -179,17 +181,19 @@ interface MutableTracker {
 }
 
 export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: SubagentTool[]; tracker: EhEvidenceTracker } {
+  // 防御纵深：直接调用方（单测 / 独立入口）传入中心视图 deps 时补齐内部包文案，内核不得因缺 key 崩溃
+  const deps = withSubagentMessages(input.deps);
   const tracker: MutableTracker = { mediaPaths: [], filePaths: [], filePasswords: {}, calls: 0, okCalls: 0 };
-  const mediaRoot = input.deps.mediaRoot;
-  const chatKey = input.deps.chatKeyOf?.(input.conversationId) ?? input.deps.sessionScopeOf?.(input.conversationId)?.chatKey;
-  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(input.deps.sandboxRoot, mediaRoot), chatKey) : undefined;
+  const mediaRoot = deps.mediaRoot;
+  const chatKey = deps.chatKeyOf?.(input.conversationId) ?? deps.sessionScopeOf?.(input.conversationId)?.chatKey;
+  const chatRoot = chatKey ? chatSandboxRoot(effectiveSandboxRoot(deps.sandboxRoot, mediaRoot), chatKey) : undefined;
   const artifactRoot = chatRoot ?? mediaRoot;
   const jobId = input.jobId;
-  const messages = input.deps.prompts.messages;
+  const messages = deps.prompts.messages;
   // search 的代理回退读 deps.xSearchProxy（与主鱼 search 工具、调研子代理同口径）；内核级桩只给测试用
-  const searchProxyUrl = input.kernelOptions?.searchProxyUrl ?? input.deps.xSearchProxy;
+  const searchProxyUrl = input.kernelOptions?.searchProxyUrl ?? deps.xSearchProxy;
   // saucenao：凭据只在内存里从 deps 取（绝不进观测文本）；预处理 / fetch / 代理三项内核级桩只给测试用
-  const sauceNaoKey = typeof input.deps.sauceNaoKey === "string" && input.deps.sauceNaoKey.trim().length > 0 ? input.deps.sauceNaoKey.trim() : undefined;
+  const sauceNaoKey = typeof deps.sauceNaoKey === "string" && deps.sauceNaoKey.trim().length > 0 ? deps.sauceNaoKey.trim() : undefined;
   const sauceNaoPreprocess = input.kernelOptions?.sauceNaoPreprocess ?? preprocessForSauceNao;
   const sauceNaoFetch = input.kernelOptions?.sauceNaoFetch;
   const sauceNaoProxyUrl = input.kernelOptions?.sauceNaoProxyUrl;
@@ -220,7 +224,7 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
             const output = await execSearchKernel({
               args: args as never,
               scope: { conversationId: input.conversationId, scopeKey: jobId, round: jobId },
-              deps: input.deps,
+              deps: deps,
               ...(input.kernelOptions?.searchFetch !== undefined ? { fetch: input.kernelOptions.searchFetch } : {}),
               ...(input.kernelOptions?.searchRedirectFetch !== undefined ? { redirectFetch: input.kernelOptions.searchRedirectFetch } : {}),
               ...(searchProxyUrl !== undefined ? { proxyUrl: searchProxyUrl } : {}),
@@ -274,7 +278,7 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
           const result = await execEhBrowseKernel({
             args: args as unknown as EhBrowseKernelInput["args"],
             scope: { conversationId: input.conversationId, scopeKey: jobId, round: jobId },
-            deps: input.deps,
+            deps: deps,
             signal: toolCtx.signal,
             ...(input.kernelOptions?.packDelayMs !== undefined ? { packDelayMs: input.kernelOptions.packDelayMs } : {}),
             ...(input.kernelOptions?.packMaxBytes !== undefined ? { packMaxBytes: input.kernelOptions.packMaxBytes } : {}),

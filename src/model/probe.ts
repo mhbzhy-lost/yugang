@@ -6,6 +6,7 @@ import { loadProviderConfig, type FishModelConfig } from "./config.ts";
 import { assertModelExists, createFishModels, providerProxyHosts } from "./models.ts";
 import { redactSecrets } from "./quota.ts";
 import { createProxyFetch } from "../media/proxy-fetch.ts";
+import { loadPromptText } from "../prompt/index.ts";
 
 export interface ModelProbeResult {
   provider: string;
@@ -39,7 +40,7 @@ export async function probeModelConfig(config: FishModelConfig, options: ModelPr
   try {
     return await withProbeProxy(config, async () => {
       const message = await models.streamSimple(model, {
-        messages: [{ role: "user", content: "只回复两个字：在的" }],
+        messages: [{ role: "user", content: loadPromptText("frames/model-probe.md") }],
       }, { signal }).result();
       const text = message.content
         .filter((block): block is { type: "text"; text: string } => block.type === "text")

@@ -1,6 +1,6 @@
 /** 新闻成品与任务输入渲染：宿主和权威模板机械测试共用的无副作用入口。 */
 import type { NewsTopicConfig } from "../news-config.ts";
-import { renderTemplate } from "../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../prompt/index.ts";
 import type { MessageTable } from "../qq/model-input.ts";
 import type { NewsItem, NewsTopicFeed } from "./news-client.ts";
 import { newsSourceLabelOf } from "./news-client.ts";
@@ -43,7 +43,7 @@ export function prioritySourcesByTopicOf(
 
 /** 重点来源导览片段（内联清单与沙盒任务共用）：如 `AI 优先看 GitHub 的条目（已置顶）`。 */
 export function newsPriorityHintOf(topic: string, sources: readonly string[]): string {
-  return `${topic} 优先看 ${sources.map(newsSourceLabelOf).join(" / ")} 的条目（已置顶）`;
+  return renderPromptMessage(undefined, "news_priority_hint", { topic, sources: sources.map(newsSourceLabelOf).join(" / ") });
 }
 
 export interface NewsBroadcastRender {
@@ -122,12 +122,14 @@ export interface NewsCandidateOptions {
 const NEWS_DATE_OFFSET_MS = 8 * 3600 * 1000;
 
 /** 内联清单 / 沙盒任务顶部的播报日期行前缀。 */
-export const NEWS_DAY_HEADER_PREFIX = "播报日期：";
+export const NEWS_DAY_HEADER_PREFIX = requireMessage(undefined, "news_day_header_prefix");
+/** 候选行与索引里日期缺失的占位（文案表 news_date_unknown）。 */
+export const UNKNOWN_DATE_LABEL = requireMessage(undefined, "news_date_unknown");
 
 /** 候选行日期标签：源给了真实日期 → `YYYY-MM-DD`（按 +08:00 读，与 news-client 解析裸日期同口径，不受宿主时区影响）；否则「日期未知」。 */
 export function newsDateLabelOf(item: NewsItem): string {
   const ms = Date.parse(item.publishedAt);
-  if (item.dateKnown === false || !Number.isFinite(ms)) return "日期未知";
+  if (item.dateKnown === false || !Number.isFinite(ms)) return UNKNOWN_DATE_LABEL;
   const d = new Date(ms + NEWS_DATE_OFFSET_MS);
   const pad = (n: number): string => String(n).padStart(2, "0");
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
@@ -198,6 +200,11 @@ export type NewsDigestValidation =
   | { ok: true; digest: NewsDigest }
   | { ok: false; reason: string };
 
+/** 校验错因里的「板块「X」第 N 条」公共变量。 */
+function itemVars(topic: string, idx: number): { topic: string; index: string } {
+  return { topic, index: String(idx + 1) };
+}
+
 /** 工具与确定性测试共用的严格结构校验；不采信模型提供的 URL。 */
 export function validateNewsDigest(
   raw: unknown,
@@ -205,10 +212,11 @@ export function validateNewsDigest(
   candidates: NewsCandidateInput,
   perTopicOutput: number,
   topicLimits?: ReadonlyMap<string, number>,
+  promptRoot?: string,
 ): NewsDigestValidation {
   const root = objectOf(raw);
   if (!root || !exactKeys(root, ["sections", "closing"]) || !Array.isArray(root["sections"])) {
-    return { ok: false, reason: "顶层须为仅含 sections 与 closing 的对象" };
+    return { ok: false, reason: requireMessage(undefined, "news_validate_top_level", promptRoot) };
   }
   const byTopic = new Map<string, NewsDigestSection>();
   const usedRefs = new Set<string>();
@@ -218,42 +226,42 @@ export function validateNewsDigest(
   for (const value of root["sections"]) {
     const section = objectOf(value);
     if (!section || !exactKeys(section, ["topic", "items"]) || !Array.isArray(section["items"])) {
-      return { ok: false, reason: "sections 每项须为仅含 topic 与 items 的对象" };
+      return { ok: false, reason: requireMessage(undefined, "news_validate_section_shape", promptRoot) };
     }
     const topic = typeof section["topic"] === "string" ? section["topic"] : "";
     if (!candidates.refsByTopic.has(topic) || byTopic.has(topic)) {
-      return { ok: false, reason: `未知或重复板块「${topic}」` };
+      return { ok: false, reason: renderPromptMessage(undefined, "news_validate_unknown_topic", { topic }, promptRoot) };
     }
     // 各板块独立上限（news.topics[].maxOutput）优先，未登记的板块回落全局 perTopicOutput
     const limit = topicOutputLimitOf(topic, perTopicOutput, topicLimits);
     if (section["items"].length > limit) {
-      return { ok: false, reason: `板块「${topic}」条数超过上限 ${limit}` };
+      return { ok: false, reason: renderPromptMessage(undefined, "news_validate_topic_over_limit", { topic, limit: String(limit) }, promptRoot) };
     }
     const items: NewsDigestItem[] = [];
     for (let idx = 0; idx < section["items"].length; idx++) {
       const item = objectOf(section["items"][idx]);
       if (!item || !exactKeys(item, ["summary", "sourceRef"])) {
-        return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条须为仅含 summary 与 sourceRef 的对象` };
+        return { ok: false, reason: renderPromptMessage(undefined, "news_validate_item_shape", itemVars(topic, idx), promptRoot) };
       }
       const sourceRef = typeof item["sourceRef"] === "string" ? item["sourceRef"].trim() : "";
       const summary = cleanText(item["summary"], NEWS_ITEM_SUMMARY_MAX_CHARS);
       if (!summary) {
-        return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条 summary 须为 1–${NEWS_ITEM_SUMMARY_MAX_CHARS} 字且不含链接` };
+        return { ok: false, reason: renderPromptMessage(undefined, "news_validate_item_summary", { ...itemVars(topic, idx), max: String(NEWS_ITEM_SUMMARY_MAX_CHARS) }, promptRoot) };
       }
       // 允许把候选清单里任意条目归入任意板块；只禁全篇重复引用（同 sourceRef 与同篇两种口径）。
       const news = candidates.index.get(sourceRef);
       if (!news) {
-        return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条引用了不存在的 sourceRef "${sourceRef}"` };
+        return { ok: false, reason: renderPromptMessage(undefined, "news_validate_item_ref_missing", { ...itemVars(topic, idx), ref: sourceRef }, promptRoot) };
       }
       if (usedRefs.has(sourceRef)) {
-        return { ok: false, reason: `板块「${topic}」第 ${idx + 1} 条重复引用了 sourceRef "${sourceRef}"` };
+        return { ok: false, reason: renderPromptMessage(undefined, "news_validate_item_ref_duplicated", { ...itemVars(topic, idx), ref: sourceRef }, promptRoot) };
       }
       const articleKey = articleKeyOf(news);
       const firstRef = usedArticles.get(articleKey);
       if (firstRef !== undefined) {
         return {
           ok: false,
-          reason: `板块「${topic}」第 ${idx + 1} 条 sourceRef "${sourceRef}" 与已引用的 sourceRef "${firstRef}" 是同一篇新闻，不得重复播报`,
+          reason: renderPromptMessage(undefined, "news_validate_item_same_article", { ...itemVars(topic, idx), ref: sourceRef, first_ref: firstRef }, promptRoot),
         };
       }
       usedRefs.add(sourceRef);
@@ -265,18 +273,18 @@ export function validateNewsDigest(
   const sections: NewsDigestSection[] = [];
   for (const feed of feeds) {
     const section = byTopic.get(feed.topic);
-    if (!section) return { ok: false, reason: `缺少板块「${feed.topic}」` };
+    if (!section) return { ok: false, reason: renderPromptMessage(undefined, "news_validate_missing_topic", { topic: feed.topic }, promptRoot) };
     byTopic.delete(feed.topic);
     if (section.items.length > 0) sections.push(section);
   }
-  if (byTopic.size > 0) return { ok: false, reason: `存在未知板块「${[...byTopic.keys()].join("」「")}」` };
-  if (sections.length === 0) return { ok: false, reason: "至少需要保留 1 条新闻" };
+  if (byTopic.size > 0) return { ok: false, reason: renderPromptMessage(undefined, "news_validate_unknown_topics", { topics: [...byTopic.keys()].join("」「") }, promptRoot) };
+  if (sections.length === 0) return { ok: false, reason: requireMessage(undefined, "news_validate_empty_sections", promptRoot) };
   // closing 与 schema（无 minLength）及 renderNewsBroadcast（空串不渲染收尾行）对齐：
   // 只拒非字符串、超 30 字或含链接；空串 / 纯空白合法，清洗后为空串即不渲染收尾行。
-  if (typeof root["closing"] !== "string") return { ok: false, reason: "closing 须为不超过 30 字且不含链接的字符串" };
+  if (typeof root["closing"] !== "string") return { ok: false, reason: requireMessage(undefined, "news_validate_closing_type", promptRoot) };
   const closing = sanitizeExternalText(root["closing"], { maxLen: 30 });
   if ([...root["closing"]].length > 30 || /(?:https?:\/\/|www\.)/i.test(closing)) {
-    return { ok: false, reason: "closing 超过 30 字或包含链接" };
+    return { ok: false, reason: requireMessage(undefined, "news_validate_closing_invalid", promptRoot) };
   }
   return { ok: true, digest: { sections, closing } };
 }

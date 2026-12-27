@@ -82,6 +82,7 @@ import {
 } from "../src/external/news-runs.ts";
 import { createNewsPublisher } from "../src/external/news-runtime.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { allToolMessages } from "./support/tool-messages.ts";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
 import { NEWS_DEFAULTS, NEWS_TOPIC_OUTPUT_MAX } from "../src/news-config.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
@@ -747,7 +748,7 @@ test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silen
   }
   const index = readFileSync(join(REPO_ROOT, "src", "index.ts"), "utf8");
   assert.doesNotMatch(index, /app\.use\(news/);
-  const messages = readFileSync(join(REPO_ROOT, "prompt", "messages.md"), "utf8");
+  const messages = readFileSync(join(REPO_ROOT, "prompt", "messages", "human-commands.md"), "utf8");
   assert.doesNotMatch(messages, /news_preparing_reply|say_silent/);
   for (const key of ["news_header", "news_topic", "news_item", "news_closing"]) assert.match(messages, new RegExp(`^${key}: `, "m"), key);
   const example = readFileSync(join(REPO_ROOT, "fish.config.example"), "utf8");
@@ -843,7 +844,7 @@ test("沙盒自主模式端到端：feeds 落沙盒 news/（不含 URL、含来�
       toolCall("s1", "search", { query: "虚构芯片 量产 时间" }, usageOf(12, 3)),
       toolCall("c1", NEWS_AGENT_TOOL_NAME, VALID_DIGEST, usageOf(13, 4)),
     ]);
-    const result = await runNewsSubagent({ ...agentOptions(models), feeds: SANDBOX_FEEDS, localDay: DAY, sandboxClient: sandbox, searchKey: "sk-test-search" });
+    const result = await runNewsSubagent({ ...agentOptions(models), feeds: SANDBOX_FEEDS, localDay: DAY, sandboxClient: sandbox, searchKey: "sk-test-search", toolMessages: allToolMessages() });
     assert.equal(result.ok, true, result.ok ? "" : result.reason);
     if (!result.ok) return;
     assert.deepEqual(result.digest, VALID_DIGEST);

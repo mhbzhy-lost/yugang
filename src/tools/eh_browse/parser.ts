@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
 /**
  * E-Hentai / ExHentai 确定性 HTML 解析与图片魔数校验（零外部 DOM 依赖，纯函数）。
  *
@@ -245,36 +247,45 @@ export function parseEhReaderUrl(rawUrl: string): EhReaderRef | null {
   };
 }
 
-function detectBlockedPage(html: string): string | undefined {
+/** 未注入 messages 时（直接调用解析器的测试）回落到本工具包自带的 messages.json；线上一律由 tool.ts 注入。 */
+let ownMessages: Record<string, string> | undefined;
+function msgsOf(messages?: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  if (messages) return messages;
+  ownMessages ??= JSON.parse(readFileSync(new URL("./messages.json", import.meta.url), "utf8")) as Record<string, string>;
+  return ownMessages;
+}
+
+function detectBlockedPage(html: string, messages?: Readonly<Record<string, string>>): string | undefined {
+  messages = msgsOf(messages);
   const trimmed = html.trim();
-  if (!trimmed) return "页面为空（可能是 ExHentai 未登录或被限流）";
+  if (!trimmed) return requireMessage(messages, "eh_browse_blocked_empty");
   if (/(?:Your|This) IP address has been temporarily banned/i.test(trimmed)) {
     const expiry = /The ban expires in ([^.<]+)/i.exec(trimmed)?.[1]?.trim();
-    return expiry ? `出口 IP 被站点临时封禁（剩余 ${expiry}）` : "出口 IP 被站点临时封禁";
+    return expiry ? renderPromptMessage(messages, "eh_browse_blocked_ip_banned_expiry", { expiry }) : requireMessage(messages, "eh_browse_blocked_ip_banned");
   }
   if (/You are opening pages too fast/i.test(trimmed)) {
-    return "请求过于频繁（触发站点限速），请稍后再试";
+    return requireMessage(messages, "eh_browse_blocked_too_fast");
   }
   if (/Non-existing toplist/i.test(trimmed)) {
-    return "榜单参数无效或该榜单暂不可用";
+    return requireMessage(messages, "eh_browse_blocked_toplist");
   }
   if (/You have exceeded your image viewing limits/i.test(trimmed)) {
-    return "账号或出口 IP 已达看图配额上限";
+    return requireMessage(messages, "eh_browse_blocked_quota");
   }
   if (/This gallery has been removed or is unavailable/i.test(trimmed)) {
-    return "该画廊已下架或不可访问";
+    return requireMessage(messages, "eh_browse_blocked_removed");
   }
   if (/Key missing, or incorrect key provided/i.test(trimmed)) {
-    return "画廊链接 token 无效或已失效";
+    return requireMessage(messages, "eh_browse_blocked_token");
   }
   if (/^GIF8[79]a/.test(trimmed)) {
-    return "返回了 Sad Panda 占位图（可能无里站权限或登录态失效）";
+    return requireMessage(messages, "eh_browse_blocked_sad_panda");
   }
   return undefined;
 }
 
-export function parseEhSearchHtml(html: string, limit = 10): EhSearchResult {
-  const blocked = detectBlockedPage(html);
+export function parseEhSearchHtml(html: string, limit = 10, messages?: Readonly<Record<string, string>>): EhSearchResult {
+  const blocked = detectBlockedPage(html, messages);
   if (blocked) return { blocked, items: [] };
 
   const maxItems = Math.max(1, Math.min(20, Math.floor(limit)));
@@ -384,8 +395,8 @@ export function parseEhSearchHtml(html: string, limit = 10): EhSearchResult {
   };
 }
 
-export function parseEhGalleryHtml(html: string, galleryUrl: string): EhGalleryResult {
-  const blocked = detectBlockedPage(html);
+export function parseEhGalleryHtml(html: string, galleryUrl: string, messages?: Readonly<Record<string, string>>): EhGalleryResult {
+  const blocked = detectBlockedPage(html, messages);
   if (blocked) {
     return { blocked, url: galleryUrl, title: "", category: "", pages: null, tags: {}, pageLinks: [] };
   }
@@ -470,8 +481,8 @@ export function parseEhGalleryHtml(html: string, galleryUrl: string): EhGalleryR
   };
 }
 
-export function parseEhReaderHtml(html: string): EhReaderResult {
-  const blocked = detectBlockedPage(html);
+export function parseEhReaderHtml(html: string, messages?: Readonly<Record<string, string>>): EhReaderResult {
+  const blocked = detectBlockedPage(html, messages);
   if (blocked) return { blocked, is509: false };
 
   const imgMatch =

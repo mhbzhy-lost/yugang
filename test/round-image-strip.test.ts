@@ -560,7 +560,7 @@ test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-r
       replaceText: (text, entryId) =>
         entryId === currentEntryId
           ? rewriteInlineHintToLookFallback(text, messages)
-          : stripInlineImageHintOnly(text),
+          : stripInlineImageHintOnly(text, messages),
     });
     assert.deepEqual(outcome, { status: "ok", stripped: 3 }, "历史 user + look tool-result + 当轮 user 共 3 条带图条目应全部剥离");
 
@@ -703,7 +703,7 @@ test("stripInlineImageHintOnly / rewriteInlineHintToLookFallback 双块隔离：
     "</system-reminder>",
   ].join("\n");
 
-  const stripped = stripInlineImageHintOnly(dual);
+  const stripped = stripInlineImageHintOnly(dual, realMessages);
   assert.ok(!stripped.includes("勿用 look"), "应删除 kind=round 内的 图片： 行");
   assert.ok(stripped.includes("身份锚点："), "保留 kind=round 其它护栏");
   assert.ok(stripped.includes('<system-reminder kind="style" id="abcd">'), "不得误伤 kind=style");
@@ -718,8 +718,11 @@ test("stripInlineImageHintOnly / rewriteInlineHintToLookFallback 双块隔离：
     "图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。",
     "</system-reminder>",
   ].join("\n");
-  const strippedEmpty = stripInlineImageHintOnly(roundOnlyImg);
+  const strippedEmpty = stripInlineImageHintOnly(roundOnlyImg, realMessages);
   assert.ok(!strippedEmpty.includes("<system-reminder"), "round 块被删空时应移除空标签");
+
+  // messages 必传：空表 fail-fast，不再静默回落内置中文提示
+  assert.throws(() => stripInlineImageHintOnly(dual, {}), /缺少文案 key/);
 
   const rewritten = rewriteInlineHintToLookFallback(dual, realMessages);
   assert.ok(!rewritten.includes("勿用 look"), "降级后不得残留勿用 look");
