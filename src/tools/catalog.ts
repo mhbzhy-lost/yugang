@@ -46,11 +46,15 @@ export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
 export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([]);
 
 /**
- * 已登记进 loader 但暂不进任何聊天会话工具面的工具（2026-12-27 Brain → Speaker 改造 Task 4 过渡）：
- * submit_situation_brief 本阶段只做注册、宿主回调接线与单测，sessionToolChangeFor 对私聊与旧群聊一律静态剔除；
- * 待 Task 6 群聊工具面原子切换时移出此集并入群聊面。
+ * 群聊主鱼（零人格 Brain）唯一可见的纯认知工具面（2026-12-27 Brain → Speaker 改造 Task 6）：
+ * 群聊发言权全部交给零工具 Speaker，主鱼不再持有 say_* / react；worker / 未知键同样 fail-closed 只留这 4 个。
  */
-export const STAGED_TOOL_NAMES: ReadonlySet<string> = new Set(["submit_situation_brief"]);
+export const GROUP_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "look",
+  "video",
+  "dispatch",
+  "submit_situation_brief",
+]);
 
 /**
  * 好友白名单私聊允许保留的工具集合（8 个）：基础聊天（5）+ 理解（2）+ 统一派单（1，仅 `/chat-draw` 开启时走本地快通道），
@@ -69,10 +73,10 @@ export const FRIEND_PRIVATE_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /**
  * 会话级工具面（三态静态隔离）：
- *  - 主人私聊（isMasterPrivate !== false）：剔除群聊专属注册对象，保留 13 个（含 config）；
+ *  - 主人私聊（isMasterPrivate !== false）：剔除群聊专属注册对象与 submit_situation_brief，其余保留（含 config）；
  *  - 好友白名单私聊（isMasterPrivate === false）：仅保留 FRIEND_PRIVATE_ALLOWED_TOOL_NAMES（9 个），其余全部剔除；
- *  - 群聊、worker 或任何非私聊 / 未知 chatKey：一律 fail-closed 返回 `{ remove: privateOnlyRegs }`，
- *    绝不把运维配置工具泄露给未知会话。
+ *  - 群聊、worker 或任何非私聊 / 未知 chatKey：一律 fail-closed 只保留 GROUP_ALLOWED_TOOL_NAMES，
+ *    绝不把运维配置工具或出口工具泄露给群聊与未知会话。
  */
 export function sessionToolChangeFor(
   registered: ReadonlyMap<string, ToolRegistration>,
@@ -91,7 +95,7 @@ export function sessionToolChangeFor(
     }
     const groupOnlyRegs: ToolRegistration[] = [];
     for (const tool of registered.values()) {
-      if (GROUP_ONLY_TOOL_NAMES.has(tool.name) || STAGED_TOOL_NAMES.has(tool.name)) groupOnlyRegs.push(tool);
+      if (GROUP_ONLY_TOOL_NAMES.has(tool.name) || tool.name === "submit_situation_brief") groupOnlyRegs.push(tool);
     }
     if (groupOnlyRegs.length === 0) return null;
     groupOnlyRegs.sort((a, b) => a.name.localeCompare(b.name));
@@ -99,7 +103,7 @@ export function sessionToolChangeFor(
   }
   const privateOnlyRegs: ToolRegistration[] = [];
   for (const tool of registered.values()) {
-    if (PRIVATE_ONLY_TOOL_NAMES.has(tool.name) || STAGED_TOOL_NAMES.has(tool.name)) privateOnlyRegs.push(tool);
+    if (!GROUP_ALLOWED_TOOL_NAMES.has(tool.name)) privateOnlyRegs.push(tool);
   }
   privateOnlyRegs.sort((a, b) => a.name.localeCompare(b.name));
   return { remove: privateOnlyRegs };

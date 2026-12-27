@@ -24,7 +24,7 @@ import {
   hasEmotionalEnergy,
   hasSoftParticle,
 } from "../src/prompt/engage-profile.ts";
-import { hitSignatureTokens } from "../src/egress/style-hint.ts";
+import { hitSignatureTokens } from "../src/prompt/engage-profile.ts";
 import {
   detectFishEightLegged,
   detectForcedMetaphor,

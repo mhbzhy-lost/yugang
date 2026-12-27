@@ -19,6 +19,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
+import { buildFallbackBrief, createSocialStateTracker } from "@yugang/context";
+import { isGroupChatKey } from "../src/channel/address.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { QqOneBotClient } from "../src/adapters/qq/index.ts";
 import type { IncomingMessage } from "../src/qq/types.ts";
@@ -86,6 +88,7 @@ process.env.MASTER_WECHAT = "wx_master";
 process.env.ONEBOT_WS_URL = "ws://127.0.0.1:9";
 
 const { openFish } = await import("../src/harness.ts");
+const { runGroupSpeaker } = await import("../src/app/group-speaker.ts");
 const { isAuthorizedChatSource } = await import("../src/app/runtime.ts");
 const { buildAdapterRegistry } = await import("../src/app/adapters.ts");
 const { IlinkClient } = await import("../src/adapters/wechat/ilink-client.ts");
@@ -368,6 +371,8 @@ function scriptRouter(scripts: Map<string, RoundScript>): FauxResponseFactory {
 
 interface Stack {
   fish: Fish;
+  /** 群聊 Speaker 实际入队发言（跨场景累计）。 */
+  speakerOutcomes: string[];
   qq: ReturnType<typeof mockOnebot>;
   wechat: ReturnType<typeof wechatServer>;
   transport: ReturnType<typeof createIlinkTransport>;
@@ -492,7 +497,36 @@ async function boot(scripts: Map<string, RoundScript>): Promise<Stack> {
     triggers.set(String(submission.id), { messageId, mentionsBot: message.mentionsBot, quoteIds: new Set(messageId === undefined ? [] : [messageId]) });
     const result = await submission.wait(ctx);
     assert.equal(result.status, "done", `轮次未正常结束：${message.chatKey} ${JSON.stringify(result)}`);
+    // ④ 群聊：Brain 只交棒，发声层 Speaker 单轨出站（runGroupSpeaker → fish.enqueue → 适配器）
+    if (isGroupChatKey(message.chatKey)) await speak(conv, message, content);
     await fish.drain();
+  };
+
+  const socialState = createSocialStateTracker();
+  const speakerOutcomes: string[] = [];
+  const speaker = { provider: faux.provider.id, modelId: faux.models[0]!.id };
+  const speak = async (conv: Awaited<ReturnType<typeof conversation>>, message: ChannelMessage, beat: string): Promise<void> => {
+    const msgId = message.messageId === undefined ? "1" : String(message.messageId);
+    const recentMessages = [{ msgId, speakerId: String(message.userId), speakerName: message.nickname, text: message.text, at: Date.now() }];
+    socialState.observe(recentMessages[0]!);
+    const outcome = await runGroupSpeaker({
+      prompts,
+      chatKey: message.chatKey,
+      conversationId: conv.id,
+      packet: { beat, brief: buildFallbackBrief(recentMessages, message.text), snapshot: socialState.snapshot(), recentMessages },
+      candidates: [speaker],
+      quoteIds: [msgId],
+      anchorMsgId: msgId,
+      mustReply: message.mentionsBot,
+      seenLinks: new Set<string>(),
+      enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
+      onSayCall: (text) => {
+        socialState.observe({ msgId: `self-${speakerOutcomes.length}`, speakerId: "bot", speakerName: "鱼", text, at: Date.now(), isSelf: true });
+      },
+      models,
+    });
+    assert.equal(outcome.error, undefined, `Speaker 异常：${outcome.error}`);
+    speakerOutcomes.push(...outcome.spokenTexts);
   };
 
   registry.onMessage((message) => {
@@ -510,6 +544,7 @@ async function boot(scripts: Map<string, RoundScript>): Promise<Stack> {
     transport,
     transportLogs,
     gateLogs,
+    speakerOutcomes,
     dropped,
     recent,
     registry,
@@ -523,6 +558,11 @@ async function boot(scripts: Map<string, RoundScript>): Promise<Stack> {
 }
 
 const sayWords = (text: string) => fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: [text] }] })], { stopReason: "toolUse" });
+/** 群聊主鱼（Brain）：唯一产出是交棒 Speaker 的情境简报。 */
+const brainHandoff = () =>
+  fauxAssistantMessage([fauxToolCall("submit_situation_brief", { action: "handoff", reason: "群友在问机器人" })], { stopReason: "toolUse" });
+/** 群聊发声层（Speaker）：单轮纯文本。 */
+const speakerSay = (text: string) => fauxAssistantMessage(text);
 const react = (emoji: string, quoteMsgId?: string) =>
   fauxAssistantMessage([fauxToolCall("react", quoteMsgId === undefined ? { emoji } : { emoji, quoteMsgId })], { stopReason: "toolUse" });
 
@@ -532,7 +572,7 @@ test("1. 双平台并发：QQ 群 @ 轮与微信主人私聊同时到达，各�
   const QQ_MARKER = "@鱼 早上好";
   const WX_MARKER = "在吗，帮我看看天气";
   const scripts = new Map<string, RoundScript>([
-    [QQ_MARKER, { steps: [sayWords("早上好呀")] }],
+    [QQ_MARKER, { steps: [brainHandoff(), speakerSay("早上好呀")] }],
     [WX_MARKER, { steps: [sayWords("在的，主人")] }],
   ]);
   const stack = await boot(scripts);
@@ -654,7 +694,7 @@ test("3. 单平台故障隔离：微信 -14 冷却后 notSent 被 drain 丢弃�
   const QQ_MARKER = "@鱼 讲个笑话";
   const WX_MARKER = "这条会发不出去";
   const scripts = new Map<string, RoundScript>([
-    [QQ_MARKER, { steps: [sayWords("笑话来了")] }],
+    [QQ_MARKER, { steps: [brainHandoff(), speakerSay("笑话来了")] }],
     [WX_MARKER, { steps: [sayWords("微信这条发不出去")] }],
   ]);
   const stack = await boot(scripts);
@@ -697,11 +737,11 @@ test("3. 单平台故障隔离：微信 -14 冷却后 notSent 被 drain 丢弃�
   }
 });
 
-test("4. 能力降级：微信会话内模型调 react 以 platform_unsupported_react 工具错误返回（无未捕获异常）后改 say_words 正常回复、微信宿主 react 零触达；QQ 群会话内 react 把「比心」解析为标准 id 贴到 quoteMsgId 指定的消息", async () => {
+test("4. 能力降级：微信会话内模型调 react 以 platform_unsupported_react 工具错误返回（无未捕获异常）后改 say_words 正常回复、微信宿主 react 零触达；QQ 群零工具发声层只由 Speaker 发言、群内 react 不再在工具面", async () => {
   const QQ_MARKER = "@鱼 看到没";
   const WX_MARKER = "看到没";
   const scripts = new Map<string, RoundScript>([
-    [QQ_MARKER, { steps: [react("比心", "6001"), sayWords("看到了")] }],
+    [QQ_MARKER, { steps: [brainHandoff(), speakerSay("看到了")] }],
     [WX_MARKER, { steps: [react("比心"), sayWords("看到了")] }],
   ]);
   const stack = await boot(scripts);
@@ -723,18 +763,19 @@ test("4. 能力降级：微信会话内模型调 react 以 platform_unsupported_
       assert.ok(results.some((text) => text.includes("这个平台不支持贴表情回应")), `微信：react 必须以 platform_unsupported_react 工具错误返回（实际 ${JSON.stringify(results)}）`);
       assert.equal((await stack.fish.harness.snapshot(OutboxDoc, conv.id, ctx))?.queue.length, 0, "微信：outbox 冲空");
     }
-    // QQ：react 把「比心」解析为标准 id 319，经 quoteMsgId 6001 贴到触发消息，回执带真实表情名
+    // QQ：Brain 交棒 → Speaker 纯文本出站；群聊工具面无 react，宿主 react 零触达
     {
       const conv = await stack.conversation(QQ_GROUP);
       const view = await conv.context(ctx);
       const results = view.entries.filter((entry) => entry.kind === "pi.tool-result").map((entry) => JSON.stringify(entry.model ?? ""));
-      assert.ok(results.some((text) => text.includes("已贴上 [比心]（#319）")), `QQ：react 成功回执必须带真实表情名（实际 ${JSON.stringify(results)}）`);
+      assert.ok(results.some((text) => text.includes("submit_situation_brief")), `QQ：Brain 必须经 submit_situation_brief 交棒（实际 ${JSON.stringify(results)}）`);
+      assert.ok(stack.speakerOutcomes.includes("看到了"), "QQ：Speaker 纯文本经 fish.enqueue 出站");
       assert.equal((await stack.fish.harness.snapshot(OutboxDoc, conv.id, ctx))?.queue.length, 0, "QQ：outbox 冲空");
     }
     assert.equal(stack.wechat.sentMessages().length, 1);
     assert.deepEqual(stack.wechat.sentMessages()[0]!.item_list, [{ type: 1, text_item: { text: "看到了" } }]);
     assert.deepEqual(stack.qq.calls["sendGroup"], [[42, ["看到了"]]]);
-    assert.deepEqual(stack.qq.calls["react"], [[6001, "319"]], "QQ 适配器收到解析后的标准 id 319 与 quoteMsgId 6001");
+    assert.deepEqual(stack.qq.calls["react"], undefined, "QQ 群工具面已无 react：宿主 react 零触达");
     assert.deepEqual(uncaught, [], "不得出现未捕获异常（如适配器缺 react 时的 TypeError）");
   } finally {
     process.off("uncaughtException", onUncaught);

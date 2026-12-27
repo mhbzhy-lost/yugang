@@ -101,7 +101,6 @@ export const EXEMPT_NON_MODEL_FILES: readonly ExemptNonModelFile[] = [
   { glob: "src/tools/manifest.ts", reason: "工具包四件套启动期校验，报错只给运维日志" },
   { glob: "src/egress/policy.ts", reason: "出站文本切段规则与日志，不进模型" },
   { glob: "src/egress/rhetoric.ts", reason: "出口修辞检测正则与日志标签，不进模型" },
-  { glob: "src/egress/style-hint.ts", reason: "离线风格回放统计，文案只进 CLI" },
   { glob: "src/commands/admin.ts", reason: "主人管理指令，回执直发人类不进模型" },
   { glob: "src/commands/help.ts", reason: "/help 回执直发人类" },
   { glob: "src/commands/watch.ts", reason: "关注列表指令回执直发人类" },

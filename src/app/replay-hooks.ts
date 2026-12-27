@@ -38,7 +38,7 @@ export interface ReplayToolHooks {
 
 let replayNowOverrideMs: number | null = null;
 
-/** 回放逻辑时钟：未覆盖时退回真实 Date.now()；仅用于 roundNow / engage / style-hint。 */
+/** 回放逻辑时钟：未覆盖时退回真实 Date.now()；仅用于 roundNow / engage。 */
 export function replayNow(): number {
   return replayNowOverrideMs ?? Date.now();
 }

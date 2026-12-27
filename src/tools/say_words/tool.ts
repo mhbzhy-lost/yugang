@@ -4,7 +4,7 @@
  * 按话题分组的 replies 数组（1–3 项），每项包含 messages（1–3 条短气泡）、可选 quoteMsgId 与 mentions；
  * 运行时仍兼容旧扁平 messages / text / quote 参数。
  * 群聊 replies.length >= 2 时强校验每项显式携带互不相同的合法 quoteMsgId，全部校验通过后才扣开口额度并单次原子入队。
- * 账本按 reply 项写独立的 replyGroup，便于 style-hint 区分「同话题拆条（burst）」与「跨话题各发 1 条」。
+ * 账本按 reply 项写独立的 replyGroup，便于出账本统计区分「同话题拆条（burst）」与「跨话题各发 1 条」。
  */
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { isReplayModeAllowed, replayNow } from "../../app/replay-hooks.ts";

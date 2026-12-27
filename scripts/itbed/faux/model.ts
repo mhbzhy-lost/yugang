@@ -89,7 +89,7 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   const called = calledToolNames(messages);
   // 工具结果会再次触发模型请求；根据此前 assistant tool call 判断是否已经完成，
   // 不要只看结果文本（真实工具回执未必包含工具名），否则 faux 会无限重复调工具。
-  if (called.has("say_words") || called.has("look")) {
+  if (called.has("say_words") || called.has("look") || called.has("submit_situation_brief")) {
     return { text: "IT bed 已收到。" };
   }
   if (userText.includes("看图")) {
@@ -102,6 +102,13 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
     return -1;
   })();
   if (messages.slice(lastUserIdx + 1).some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
+  if (names.has("submit_situation_brief")) {
+    const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
+    return {
+      tool: "submit_situation_brief",
+      args: { action: "handoff", reason: "itbed 测试交棒", scene: `群友发言：${summary}`, threads: [], references: [], focusMsgIds: [] },
+    };
+  }
   if (names.has("say_words")) {
     const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
     return { tool: "say_words", args: { replies: [{ messages: [`IT bed 已收到：${summary}`] }] } };

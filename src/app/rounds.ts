@@ -18,34 +18,20 @@ import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
-import { createGroupPresenceTracker, formatGroupPresenceStatus } from "../channel/group-presence.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
-import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
+import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../egress/seen-links.ts";
+import { groupBrainBridge, toContextMessage, writeSpeakerReplyFeedback, type GroupHandoffOutcome } from "./group-brain-bridge.ts";
+import { brainContextMessages } from "./context-templates.ts";
+import type { ContextMessage } from "@yugang/context";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
-import {
-  buildExpressionHintLines,
-  computeEffectiveStreakLimit,
-  detectRhythmHints,
-  detectStyleHint,
-  isMultiTopicShard,
-  latestBeatKeyOf,
-  renderMemeDryHint,
-  renderPrivateMasterVoiceHint,
-  renderRhythmHints,
-  renderStreakBrakeHint,
-  renderStyleHint,
-  shouldHintMasterVoice,
-  wrapSystemReminder,
-  type StyleRhythmCooldownRecord,
-  type StyleRhythmHintCode,
-} from "../egress/style-hint.ts";
-import { styleTuningOf } from "../fish-config.ts";
-import { personaSignatureTokensOf, personaStyleProfileOf, personaTinyTokensOf, renderTemplate } from "../prompt/index.ts";
+import { renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
+import { wrapSystemReminder } from "@yugang/context";
+import { renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
   MEMORY_INBOUND_KIND,
@@ -56,7 +42,7 @@ import {
 } from "../memory/index.ts";
 import { engageSettingsOf } from "../fish-config.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
-import { isLeakedAmbientPlainText, shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
+import { shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
 import {
   canContinueOnEntry,
   retrySubmissionMode,
@@ -122,62 +108,23 @@ import {
   watchedByChat,
 } from "./state.ts";
 
-/**
- * 收集当轮表达式轻推与语音提醒行（群聊返回待包入 `<system-reminder kind="style">` 的干净文本行；
- * 私聊则按概率返回 `[privateHint]`，未知 / 非法 chatKey fail-closed 原样返回）。
- */
-function appendExpressionHints(
+/** 私聊主人在场且有语音能力时按概率追加语音提醒行（群聊零提醒，未知 / 非法 chatKey fail-closed 原样返回）。 */
+function appendPrivateVoiceHint(
   chatKey: string,
   convId: string,
-  hasWatchedSpeaker: boolean,
   hasMasterSpeaker: boolean,
   existingLines: readonly string[],
-  now: number,
-  messages: Readonly<Record<string, string | undefined>>,
+  messages: Readonly<Record<string, string>>,
 ): string[] {
-  const isGroup = isGroupChatKey(chatKey);
-  const isPrivate = isPrivateChatKey(chatKey);
-  const hasVoiceCapability = (isGroup || isPrivate)
-    && registry.forChatKey(chatKey)?.capabilities.voice !== false
+  if (!isPrivateChatKey(chatKey) || !hasMasterSpeaker) return [...existingLines];
+  const hasVoiceCapability = registry.forChatKey(chatKey)?.capabilities.voice !== false
     && Boolean(voiceConfigFor(mappingKeys.get(convId) ?? chatKey)?.url);
-  if (!isGroup) {
-    // 私聊：仅主人在场 + 有语音能力时按概率追加语音提醒；未知 / 非法 chatKey fail-closed 原样返回
-    if (!isPrivate || !shouldHintMasterVoice({ hasVoiceCapability, hasMasterSpeaker })) return [...existingLines];
-    const privateHint = renderPrivateMasterVoiceHint(messages);
-    return privateHint ? [...existingLines, privateHint] : [...existingLines];
-  }
-  const ledger = ledgerOf(convId);
-  const memeCooldownMs = fishConfig().config.memeCooldownMinutes * 60_000;
-  const memeDryLine = renderMemeDryHint(messages);
-  const lines = buildExpressionHintLines({
-    isGroup,
-    hasVoiceCapability,
-    hasWatchedSpeaker,
-    hasMasterSpeaker,
-    recent: ledger.recent,
-    memeState: {
-      lastMemeAt: ledger.lastMemeAt,
-      lastMediaMemeAt: ledger.recentMemes?.at(-1)?.at,
-      lastReactAt: ledger.lastReact?.at,
-      lastHintAt: ledger.lastMemeDryHintAt,
-      memeCooldownMs,
-    },
-    now,
-    messages,
-  });
-  const acc = [...existingLines];
-  for (const line of lines) {
-    const clean = line.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0).join(" ");
-    if (!clean) continue;
-    acc.push(clean);
-    if (memeDryLine !== undefined && line === memeDryLine) {
-      recordMemeDryHint(convId, now);
-    }
-  }
-  return acc;
+  if (!shouldHintMasterVoice({ hasVoiceCapability, hasMasterSpeaker })) return [...existingLines];
+  const privateHint = renderPrivateMasterVoiceHint(messages);
+  return privateHint ? [...existingLines, privateHint] : [...existingLines];
 }
 
-/** @ 轮遇在途 ambient（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
+/* 自由拍（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
 
 export interface SubmitRoundInput {
@@ -241,9 +188,10 @@ export interface SubmitRoundInput {
   mustAnswer?: boolean;
   /** 本轮统一参考墙钟（毫秒）：确保 [当前时间] 与单条消息 [发送于…] 使用同一时刻快照。 */
   roundNow?: number;
-  /** 动态风格/表达干预行与连插刹车标志。 */
-  hostStyleTailLines?: readonly string[]; streakBraked?: boolean;
-  /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs [潜水]，决定是否重置主动周期时钟）。 */
+  /** 群聊交棒用：当拍注入窗口原文（Speaker 的 beat）与客观消息列表（Speaker 的 recentMessages）。 */
+  beatText?: string;
+  beatMessages?: readonly ContextMessage[];
+  /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs 沉默，决定是否重置主动周期时钟）。 */
   onOutcome?: (spoke: boolean) => void;
 }
 
@@ -499,18 +447,19 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     noteActivity,
   } = deps;
 
-  /**
-   * 事前风格尾注的人格招牌词白名单：直接从当前生效人格的 engage.md frontmatter 读取 `signature_tokens`。
-   * 私聊 / 拿不到人格 / 任何异常一律空数组。
-   */
-  function signatureAllowlistOf(chatKey: string, conv: Conversation): readonly string[] {
-    try {
-      if (!isGroupChatKey(chatKey)) return [];
-      const fish = getFish();
-      return personaSignatureTokensOf(fish.prompts, personaOf(mappingKeys.get(String(conv.id)) ?? chatKey));
-    } catch {
-      return [];
-    }
+  /** 群聊客观称呼行（`brain_identity_line`，私聊 / 未知键返回 undefined）。 */
+  function brainIdentityOf(chatKey: string): string | undefined {
+    if (!isGroupChatKey(chatKey)) return undefined;
+    const { brainIdentityLine } = brainContextMessages(getFish().prompts.messages);
+    return renderTemplate(brainIdentityLine, { persona: personaOf(chatKey) });
+  }
+  /** 当拍消息 → 客观 ContextMessage（主人 / 特别关注标记按该群会话归属判定）。 */
+  function beatContextMessagesOf(lines: readonly RecentChatMessage[], chatKey: string, now: number): ContextMessage[] {
+    const platform = platformOfChatKey(chatKey);
+    return lines.map((line) => toContextMessage(line, line.at ?? now, {
+      ...(platform !== undefined && isMasterUser(masters, platform, line.userId) ? { isMaster: true } : {}),
+      ...(watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) ? { isWatched: true } : {}),
+    }));
   }
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
@@ -536,11 +485,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const skippedBacklog = new Map<string, EngageShardItem[]>();
   // 撤回同步清理：群 / 好友撤回（写完墓碑后由宿主经 RoundEngine.scrubRecalledMessage 触发）剔除流水与跳拍队列里的该消息
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
-  // 群聊旁听存在感（连续潜水 / 连续接话拍数）：单跳自判窗口头消费，切人格时重置
-  const presenceTracker = createGroupPresenceTracker();
-  // 风格闭环跨拍冷却表（按 baseChatKey 隔离，resetGroupPresence 时同步清理）
-  const rhythmTickSeqByChat = new Map<string, number>();
-  const lastRhythmHintByChat = new Map<string, Map<StyleRhythmHintCode, StyleRhythmCooldownRecord>>();
+  // 群聊 Brain → Speaker 交棒桥（客观场感 / 简报槽 / 交棒编排；会话键隔离在桥内）
+  const groupBrain = groupBrainBridge;
   let outcomeSeq = 0;
   const lastOutcomeByChat = new Map<string, ReplayRoundOutcome>();
 
@@ -601,6 +547,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }
       sayCalled.set(roundId, count + 1);
     },
+    onSituationBrief: (roundId, brief) => groupBrain.onSituationBrief(roundId, brief),
     roundConvOf: (roundId) => roundConv.get(roundId),
     gifRefsOf: (roundId) => roundGifRefs.get(roundId),
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
@@ -624,7 +571,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const { chatKey, conv, trigger } = input;
     const roundKind: RoundKind = trigger.kind ?? "answer";
     // 非自主浏览且非自由旁听拍（@ 轮 / 私聊 / 异步回注轮等）起跑即活跃：顺手重置 engage 静默自主计时；
-    // 自由旁听拍（ambient）交由 submitShardRound 按实际是否开口返回 void / "skipped" 决定，[潜水] 不重置周期时钟；
+    // 自由拍（ambient）交由 submitShardRound 按实际是否开口返回 void / "skipped" 决定，未开口不重置周期时钟；
     // 自主浏览轮自身（browseWindow 已设）不调，不误清自己的门。
     if (trigger.browseWindow === undefined && roundKind !== "ambient") noteActivity?.(chatKey);
     const convKey = String(conv.id);
@@ -657,11 +604,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     let firstSpeakAt: number | undefined;
     let firstSpeakSeq: number | undefined;
     let totalSayCount = 0;
+    let groupOutcome: GroupHandoffOutcome | undefined;
     /**
      * 轮结束状态（审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
      */
     let roundStatus: "done" | "aborted" | "error" = "error";
-    const reactBefore = ledgerOf(convKey).lastReact;
     // 回放观测用：本轮起点的上下文条数（仅离线回放模式读取，生产零开销；读不到保持 undefined，绝不兜底为 0 把整段历史当成本轮增量）
     const beforeCtxCount = isReplayModeAllowed()
       ? await conv.context(ctx).then((v) => v.entries.length).catch(() => undefined)
@@ -673,7 +620,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         seq: outcomeSeq,
         status,
         spokeCount: spokenTexts.length,
-        silentTag: false,
         assistantCalls: 0,
         ...(error !== undefined ? { error } : {}),
       });
@@ -693,7 +639,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
-        isFreeGroupBeat,
         isSubagentResult,
         persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
         roundNow: input.roundNow,
@@ -706,7 +651,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         hasGifAutoCollect: input.hasGifAutoCollect === true && !isSubagentResult,
         inflightHint: inflightHint?.(chatKey) ?? "",
         chatDrawEnabled: chatDrawReadyOf?.(chatKey) === true,
-        hostStyleTailLines: input.hostStyleTailLines, streakBraked: input.streakBraked,
       });
       let activeImageBlocks = [...(input.imageBlocks ?? [])];
       let activeSubmitContent = submitContentOf(content, activeImageBlocks);
@@ -757,11 +701,32 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         if (input.quotedText !== undefined) roundQuotedText.set(subId, input.quotedText);
         if (input.inlineRefs !== undefined && input.inlineRefs.length > 0) roundInlineRefs.set(subId, new Set(input.inlineRefs));
         sayCalled.set(subId, 0);
+        groupBrain.clearBrief(subId);
 
         try {
           const result = await submission.wait(ctx);
           const sayCount = sayCalled.get(subId) ?? 0;
           const workingTools = new Set(workingSent.get(subId) ?? []);
+          // ── 群聊交棒（S7）：仍在轮级 try 内、clearSeenLinks / 释放 inFlight 之前；简报由 submit_situation_brief 写入 ──
+          if (isGroup && roundKind !== "worker" && result.status === "done") {
+            groupOutcome = await groupBrain.handoff({
+              chatKey,
+              convId: convKey,
+              beat: input.beatText ?? (typeof payloadContent === "string" ? payloadContent : ""),
+              brief: groupBrain.takeBrief(subId),
+              mustAnswer: input.mustAnswer ?? trigger.mentionsBot,
+              recentMessages: input.beatMessages ?? [],
+              quoteIds: [...(input.quoteIds ?? [])],
+              ...(trigger.messageId !== undefined ? { anchorMsgId: String(trigger.messageId) } : {}),
+              seenLinks: seenLinksOf(subId),
+              enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
+              onSayCall: (text) => {
+                spokenTexts.push(text);
+                totalSayCount += 1;
+                if (firstSpeakAt === undefined) firstSpeakAt = Date.now();
+              },
+            });
+          }
           return { result, sayCount, workingTools };
         } finally {
           // say_* 的 execute 都在本轮 settle 之前返回，摘要此刻已齐；随轮级登记一起清账
@@ -1041,34 +1006,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             cand.releaseProbe();
           }
         }
-        const reactedBeforeNudge = ledgerOf(convKey).lastReact !== reactBefore;
-        let leakedPlainText = false;
-        if (
-          roundKind === "ambient"
-          && settled !== undefined
-          && settled.status === "done"
-          && totalSayCount === 0
-          && !reactedBeforeNudge
-        ) {
-          const view = await conv.context(ctx).catch(() => undefined);
-          if (view) {
-            outer: for (let i = view.entries.length - 1; i >= 0; i--) {
-              const contribs = view.contributions[i] ?? [];
-              for (let j = contribs.length - 1; j >= 0; j--) {
-                const msg = contribs[j] as { role?: unknown; content?: unknown } | undefined;
-                if (msg?.role === "user") break outer;
-                if (msg?.role !== "assistant") continue;
-                const blocks = Array.isArray(msg.content) ? msg.content : [];
-                const text = blocks
-                  .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
-                  .join("")
-                  .trim();
-                leakedPlainText = isLeakedAmbientPlainText(text);
-                break outer;
-              }
-            }
-          }
-        }
         if (settled !== undefined && shouldNudgeZeroEgress({
           roundKind,
           status: settled.status,
@@ -1076,8 +1013,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           workingTools: lastWorkingTools,
           alreadyNudged: false,
           mustAnswer: input.mustAnswer ?? (isGroupChatKey(chatKey) ? trigger.mentionsBot : true),
-          leakedPlainText,
-          reacted: reactedBeforeNudge,
+          chatKey,
         })) {
           const nudgeText = roundKind === "ambient"
             ? fish.prompts.messages["zero_egress_nudge_ambient"]
@@ -1131,16 +1067,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       await drainLoop();
 
       const spoken = spokenTexts.length > 0;
-      let reactedInRound = false;
       if (isGroup && roundKind !== "worker") {
-        reactedInRound = ledgerOf(convKey).lastReact !== reactBefore;
-        const spoke = spoken || reactedInRound;
-        input.onOutcome?.(spoke);
-        if (roundKind === "ambient" || roundKind === "answer" || spoke) {
-          presenceTracker.recordOutcome(chatKey, spoken ? "spoke" : reactedInRound ? "reacted" : "skipped");
+        input.onOutcome?.(spoken);
+        if (groupOutcome?.status === "spoke") {
+          await writeSpeakerReplyFeedback(conv, ctx, groupOutcome.spokenTexts, brainContextMessages(fish.prompts.messages).brainSelfFeedbackPrefix);
         }
       }
-      const spokeAny = spoken || reactedInRound;
 
       const spent = await fish.harness.snapshot(UsageDoc, conv.id, ctx);
       const delta = usage.append(chatKey, sumUsage(spent), Date.now(), String(conv.id));
@@ -1150,7 +1082,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       const afterCtxView = beforeCtxCount === undefined ? undefined : await conv.context(ctx).catch(() => undefined);
       let assistantCalls = 0;
-      let silentTag = false;
       if (afterCtxView && beforeCtxCount !== undefined) {
         for (let i = beforeCtxCount; i < afterCtxView.entries.length; i++) {
           const contribs = afterCtxView.contributions[i] ?? [];
@@ -1163,16 +1094,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
               .join("")
               .trim();
-            if (!spokeAny && text === "[潜水]") silentTag = true;
           }
         }
       }
       outcomeSeq += 1;
       lastOutcomeByChat.set(chatKey, {
         seq: outcomeSeq,
-        status: settled.status,
+        status: groupOutcome?.status === "brain_ignore" ? "brain_ignore" : settled.status,
         spokeCount: spokenTexts.length,
-        silentTag,
         assistantCalls,
       });
 
@@ -1298,14 +1227,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         sameSentByRef: plan.sameSentByRef,
         watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
         now: roundNow,
-        ...(isGroupChatKey(anchor.chatKey)
-          ? {
-              groupWindow: {
-                persona: personaOf(mappingKeys.get(String(conv.id)) ?? anchor.chatKey),
-                status: formatGroupPresenceStatus(presenceTracker.snapshot(anchor.chatKey), { mentionsBot: burst.mustAnswer }, fish.prompts.messages),
-              },
-            }
-          : {}),
+        brainIdentity: brainIdentityOf(anchor.chatKey),
       });
       let recentForward: ForwardAttachment | undefined;
       if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
@@ -1369,82 +1291,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }, fish.prompts.messages);
       const now = roundNow;
       const convId = String(conv.id);
-      const actualPlatform = platformOfChatKey(anchor.chatKey);
-      const hasWatchedSpeaker = burst.messages.some((m) =>
-        !(actualPlatform !== undefined && isMasterUser(masters, actualPlatform, m.userId))
-        && watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(m.userId)) === true,
-      );
-      const hasMasterSpeaker = burst.messages.some((m) => actualPlatform !== undefined && isMasterUser(masters, actualPlatform, m.userId));
-      const allowSignatureTokens = isGroupChatKey(anchor.chatKey) ? signatureAllowlistOf(anchor.chatKey, conv) : [];
-      const recentLedger = ledgerOf(convId).recent;
-      const styleHint = isGroupChatKey(anchor.chatKey)
-        ? detectStyleHint(recentLedger, now, { allowSignatureTokens })
-        : null;
-      const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
-      const answerPersona = personaOf(mappingKeys.get(String(conv.id)) ?? anchor.chatKey);
-      const styleProfile = isGroupChatKey(anchor.chatKey)
-        ? personaStyleProfileOf(fish.prompts, answerPersona)
-        : undefined;
-      const tinyTokens = isGroupChatKey(anchor.chatKey)
-        ? personaTinyTokensOf(fish.prompts, answerPersona)
-        : [];
-      const answerIsGroup = isGroupChatKey(anchor.chatKey);
-      const answerBaseKey = baseChatKey(anchor.chatKey);
-      const answerActiveMain = answerIsGroup ? effectiveMainForChat(anchor.chatKey) : undefined;
-      const answerStyleTuning = answerActiveMain
-        ? styleTuningOf(fishConfig().config.style, answerActiveMain.providerId, answerActiveMain.modelId)
-        : undefined;
-      const answerStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, answerStyleTuning?.streakOffset);
-      const hostStyleLines: string[] = [];
-      if (styleLine) hostStyleLines.push(styleLine);
-      let streakBraked = false;
-      let streakLine: string | undefined;
-      if (answerIsGroup) {
-        const tickSeq = (rhythmTickSeqByChat.get(answerBaseKey) ?? 0) + 1;
-        rhythmTickSeqByChat.set(answerBaseKey, tickSeq);
-        if (isGroupChatKey(anchor.chatKey) && !burst.mustAnswer) {
-          streakLine = renderStreakBrakeHint(presenceTracker.snapshot(anchor.chatKey).consecutiveSpeaks, fish.prompts.messages, answerStreakLimit);
-        }
-        if (streakLine !== undefined) {
-          hostStyleLines.push(streakLine);
-        } else {
-          let lastHints = lastRhythmHintByChat.get(answerBaseKey);
-          if (!lastHints) {
-            lastHints = new Map();
-            lastRhythmHintByChat.set(answerBaseKey, lastHints);
-          }
-          const rhythmHints = detectRhythmHints(recentLedger, now, {
-            allowSignatureTokens,
-            tinyTokens,
-            burstBrake: answerStyleTuning?.burstBrake,
-            skipLengthHints: burst.mustAnswer,
-            cooldown: { tickSeq, cooldownTicks: answerStyleTuning?.rhythmCooldownTicks ?? 2, lastHints },
-            ...(styleProfile ? {
-              targets: {
-                tinyRatio: styleProfile.tinyRatio,
-                shortRatio: styleProfile.shortRatio,
-                multiMsgRatio: styleProfile.multiMsgRatio,
-                ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
-                ...(styleProfile.energyRatio !== undefined ? { energyRatio: styleProfile.energyRatio } : {}),
-              },
-            } : {}),
-          });
-          const beatKey = latestBeatKeyOf(recentLedger, now);
-          for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
-          hostStyleLines.push(...renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens }));
-        }
-      }
-      streakBraked = streakLine !== undefined;
-      // 命中连说软刹的那一拍只保留刹车尾注：不同段并发「优先 [潜水]」与「优先配表情/语音」，也不空耗 recordMemeDryHint
-      const hostStyleTailLines = streakBraked ? hostStyleLines : appendExpressionHints(
-        anchor.chatKey,
-        convId,
-        hasWatchedSpeaker,
-        hasMasterSpeaker,
-        hostStyleLines,
-        now,
-        fish.prompts.messages,
-      );
       const content = baseContent;
 
       const quotedText = quotedTextOfRound(burst.messages, fish.prompts.messages);
@@ -1452,7 +1298,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey: anchor.chatKey,
         conv,
         content,
-        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}), ...(streakBraked ? { streakBraked: true } : {}),
+        beatText: baseContent,
+        beatMessages: beatContextMessagesOf(burst.messages, anchor.chatKey, roundNow),
         trigger: { messageId: anchor.messageId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
         mustAnswer: burst.mustAnswer,
         reply: burst.quoteFromReply,
@@ -1610,10 +1457,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
         {
           referenceNow: roundNow,
-          groupWindow: {
-            persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
-            status: formatGroupPresenceStatus(presenceTracker.snapshot(chatKey), undefined, fish.prompts.messages),
-          },
+          brainIdentity: brainIdentityOf(chatKey),
         },
       );
       const quoted = renderOpenQuotedText(
@@ -1640,83 +1484,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       for (const hint of enrichHints) sections.push(hint);
       if (memoryHint !== undefined) sections.push(memoryHint);
       if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
-      // 策略附注与事前动态风格尾注：经 hostStyleTailLines 统一包进绝对末尾的 `<system-reminder kind="style">`，
-      // 0 额外 LLM 往返，compact / 剖面摘要整块剥离、prompt-guard 防伪。
       const now = roundNow;
       const convId = String(conv.id);
-      const hasWatchedSpeaker = fresh.some((item) =>
-        !(shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId))
-        && watchedByChat.get(baseChatKey(chatKey))?.has(String(item.userId)) === true,
-      );
-      const hasMasterSpeaker = fresh.some((item) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, item.userId));
-      const allowSignatureTokens = isGroupChatKey(chatKey) ? signatureAllowlistOf(chatKey, conv) : [];
-      const recentLedger = ledgerOf(convId).recent;
-      const styleHint = isGroupChatKey(chatKey)
-        ? detectStyleHint(recentLedger, now, { allowSignatureTokens })
-        : null;
-      const styleLine = styleHint ? renderStyleHint(styleHint, fish.prompts.messages) : undefined;
-      const shardPersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
-      const styleProfile = isGroupChatKey(chatKey)
-        ? personaStyleProfileOf(fish.prompts, shardPersona)
-        : undefined;
-      const tinyTokens = isGroupChatKey(chatKey)
-        ? personaTinyTokensOf(fish.prompts, shardPersona)
-        : [];
-      const shardIsGroup = isGroupChatKey(chatKey);
-      const shardBaseKey = baseChatKey(chatKey);
-      const shardActiveMain = shardIsGroup ? effectiveMainForChat(chatKey) : undefined;
-      const shardStyleTuning = shardActiveMain
-        ? styleTuningOf(fishConfig().config.style, shardActiveMain.providerId, shardActiveMain.modelId)
-        : undefined;
-      const shardStreakLimit = computeEffectiveStreakLimit(styleProfile?.streakLimit, shardStyleTuning?.streakOffset);
-      const hostStyleLines: string[] = [];
-      if (styleLine) hostStyleLines.push(styleLine);
-      let streakBraked = false;
-      if (shardIsGroup) {
-        const tickSeq = (rhythmTickSeqByChat.get(shardBaseKey) ?? 0) + 1;
-        rhythmTickSeqByChat.set(shardBaseKey, tickSeq);
-        const streakLine = renderStreakBrakeHint(presenceTracker.snapshot(chatKey).consecutiveSpeaks, fish.prompts.messages, shardStreakLimit);
-        streakBraked = streakLine !== undefined;
-        if (streakBraked) {
-          hostStyleLines.push(streakLine!);
-        } else {
-          let lastHints = lastRhythmHintByChat.get(shardBaseKey);
-          if (!lastHints) {
-            lastHints = new Map();
-            lastRhythmHintByChat.set(shardBaseKey, lastHints);
-          }
-          const rhythmHints = detectRhythmHints(recentLedger, now, {
-            allowSignatureTokens,
-            tinyTokens,
-            burstBrake: shardStyleTuning?.burstBrake,
-            cooldown: { tickSeq, cooldownTicks: shardStyleTuning?.rhythmCooldownTicks ?? 2, lastHints },
-            ...(styleProfile ? {
-              targets: {
-                tinyRatio: styleProfile.tinyRatio,
-                shortRatio: styleProfile.shortRatio,
-                multiMsgRatio: styleProfile.multiMsgRatio,
-                ...(styleProfile.signatureRatio !== undefined ? { signatureRatio: styleProfile.signatureRatio } : {}),
-                ...(styleProfile.energyRatio !== undefined ? { energyRatio: styleProfile.energyRatio } : {}),
-              },
-            } : {}),
-          });
-          const beatKey = latestBeatKeyOf(recentLedger, now);
-          for (const h of rhythmHints) lastHints.set(h.code, { tickSeq, ...(beatKey !== undefined ? { lastBeatKey: beatKey } : {}) });
-          hostStyleLines.push(...renderRhythmHints(rhythmHints, fish.prompts.messages, { tinyTokens }));
-        }
-        if (!streakBraked && isMultiTopicShard(fresh) && fish.prompts.messages["engage_policy_multi_topic"]) {
-          hostStyleLines.push(fish.prompts.messages["engage_policy_multi_topic"]!);
-        }
-      }
-      const hostStyleTailLines = streakBraked ? hostStyleLines : appendExpressionHints(
-        chatKey,
-        convId,
-        hasWatchedSpeaker,
-        hasMasterSpeaker,
-        hostStyleLines,
-        now,
-        fish.prompts.messages,
-      );
       const content = sections.filter((s) => s.length > 0).join("\n\n");
       // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
       const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
@@ -1725,7 +1494,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         chatKey,
         conv,
         content,
-        ...(hostStyleTailLines.length > 0 ? { hostStyleTailLines } : {}), ...(streakBraked ? { streakBraked: true } : {}),
+        beatText: content,
+        beatMessages: beatContextMessagesOf(fresh, chatKey, roundNow),
         trigger: {
           mentionsBot: false,
           kind: "ambient",
@@ -1752,7 +1522,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
       // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
       advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
-      // 自由拍未开口（[潜水]）返回 "skipped"：保留主动周期时钟、不因零星消息饿死，同时受冷场闸防热聊插队
+      // 自由拍未开口返回 "skipped"：保留主动周期时钟、不因零星消息饿死，同时受冷场闸防热聊插队
       if (!spokeInShard) return "skipped";
     } finally {
       if (preRegistered) inFlight.release(conv.id, "ambient");
@@ -1771,10 +1541,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     roundView,
     scrubRecalledMessage: recallScrubber.scrub,
     resetGroupPresence: (chatKey) => {
-      presenceTracker.reset(chatKey);
-      const bk = baseChatKey(chatKey);
-      rhythmTickSeqByChat.delete(bk);
-      lastRhythmHintByChat.delete(bk);
+      groupBrain.reset(chatKey);
     },
     lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
   };

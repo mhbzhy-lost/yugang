@@ -15,7 +15,6 @@ export interface ReplayRoundOutcome {
   readonly seq: number;
   readonly status: string;
   readonly spokeCount: number;
-  readonly silentTag: boolean;
   readonly assistantCalls: number;
   /** 失败 / 熔断 / 异常轮的截断脱敏原因（成功轮缺省）。 */
   readonly error?: string;

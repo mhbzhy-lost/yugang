@@ -25,7 +25,7 @@ import { AgentDoc, configure, MemoryStorage, type Conversation, type ToolRegistr
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createCommandHandler } from "../src/commands/index.ts";
 import { openFish, type Fish } from "../src/harness.ts";
-import { GROUP_ONLY_TOOL_NAMES, MASTER_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES, STAGED_TOOL_NAMES, sessionToolChangeFor } from "../src/tools/catalog.ts";
+import { GROUP_ONLY_TOOL_NAMES, MASTER_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES, GROUP_ALLOWED_TOOL_NAMES, sessionToolChangeFor } from "../src/tools/catalog.ts";
 import { loadToolSurface } from "../src/tools/index.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
@@ -43,8 +43,10 @@ const MASTER = "1";
 
 /** 群聊可见 14 = 注册面 15 − config（默认主鱼 2026-12-22 回溯瘦身：meme 下沉为子代理内部包、watch 迁出为 /关注 机械命令、新增 recall_messages），按名排序。 */
 const GROUP_TOOL_NAMES = [
-  "dispatch", "look", "react", "say_media", "say_meme", "say_voice", "say_words", "video",
+  "dispatch", "look", "submit_situation_brief", "video",
 ];
+/** 群聊单轨：根注册面里除 4 个纯认知工具外全部剔除（say_* / react 只留给私聊）。 */
+const GROUP_REMOVE = ["config", "react", "say_media", "say_meme", "say_voice", "say_words"];
 const GROUP_TOOL_NAMES_WITH_SCREENSHOT = [...GROUP_TOOL_NAMES];
 const PRIVATE_TOOL_NAMES = [
   "config", "dispatch", "look", "react", "say_media", "say_meme", "say_voice", "say_words", "video",
@@ -118,7 +120,7 @@ async function deferredNamesOf(conversation: Conversation): Promise<string[]> {
 }
 
 function assertGroupToolNames(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 8 个`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 4 个纯认知工具`);
   for (const name of BASE_SANDBOX_TOOL_NAMES) assert.ok(!names.includes(name), `${label}：五件套 ${name} 已下沉为子代理内部包`);
   for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
@@ -126,7 +128,7 @@ function assertGroupToolNames(names: readonly string[], label: string) {
 }
 
 function assertGroupToolNamesWithScreenshot(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：screenshot_messages 已下沉为子代理内部包，群聊仍为 8 个`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：screenshot_messages 已下沉为子代理内部包，群聊仍为 4 个纯认知工具`);
   for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
@@ -172,7 +174,7 @@ test("全量静态 Eager：无 deferred、无 tool_search、无 tool_catalog sec
     // screenshot_messages 按需注册：未注入 renderQqScreenshot 时不在注册面（注入态由下方专门用例覆盖）
     if (name !== "screenshot_messages") assert.ok(surface.tools.some((tool) => tool.name === name), `群聊专属工具 ${name} 必须仍在注册面`);
   }
-  assert.deepEqual(surface.tools.map((tool) => tool.name), [...GROUP_TOOL_NAMES, "config", "submit_situation_brief"].sort(), "注册面 10 = 群聊 8 + config + 暂存 submit_situation_brief（Task 6 前只登记不投影）");
+  assert.deepEqual(surface.tools.map((tool) => tool.name), [...GROUP_TOOL_NAMES, ...GROUP_REMOVE].sort(), "注册面 10 = 群聊 4 个纯认知工具 + 6 个仅私聊可见工具");
   // 重新 loadPrompts：上一次 loadToolSurface 已把工具文案就地并入 prompts.messages，复用会报 key 冲突
   const withShot = await loadToolSurface({
     prompts: loadPrompts(PROMPTS),
@@ -209,7 +211,7 @@ test("全量静态 Eager：无 deferred、无 tool_search、无 tool_catalog sec
   }
 });
 
-test("sessionToolChangeFor：私聊返回 { remove: [3 个群聊专属] }，群聊 / worker / 未知键 fail-closed 返回 { remove: [configReg] }；dispatch_meme_ingest 不再被私聊剔除", () => {
+test("sessionToolChangeFor：私聊只剔除 submit_situation_brief，群聊 / worker / 未知键 fail-closed 只留 4 个纯认知工具", () => {
   const configReg = { name: "config", description: "config", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
   const sayReg = { name: "say_words", description: "say", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
   const remindReg = { name: "remind", description: "remind", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
@@ -225,7 +227,7 @@ test("sessionToolChangeFor：私聊返回 { remove: [3 个群聊专属] }，群�
   const shotChange = sessionToolChangeFor(withShot, PRIVATE);
   assert.equal(shotChange, null, "私聊无群聊专属剔除项时返回 null");
   const groupChange = sessionToolChangeFor(withShot, GROUP);
-  assert.deepEqual(groupChange, { remove: [configReg] }, "群聊剔除 config");
+  assert.deepEqual(groupChange, { remove: [configReg, remindReg, sayReg] }, "群聊只留 4 个纯认知工具，其余全剔除");
   const memeReg = { name: "dispatch", description: "dispatch", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
   const withMeme = new Map<string, ToolRegistration>([["dispatch", memeReg], ["say_words", sayReg]]);
   assert.equal(sessionToolChangeFor(withMeme, PRIVATE), null, "私聊只注册了共用工具时无可剔除项 → null（全量）");
@@ -239,23 +241,23 @@ test("sessionToolChangeFor：私聊返回 { remove: [3 个群聊专属] }，群�
 
   for (const key of [GROUP, `${GROUP}#claude`, "worker:research:1", "not-a-chat-key", undefined]) {
     const change = sessionToolChangeFor(registered, key);
-    assert.deepEqual(change, { remove: [configReg] }, `键 ${String(key)} 必须 fail-closed 剔除 config`);
+    assert.deepEqual(change, { remove: [configReg, remindReg, sayReg] }, `键 ${String(key)} 必须 fail-closed 只留 4 个纯认知工具`);
     assert.ok(Array.isArray((change as { remove: readonly ToolRegistration[] }).remove), "必须是 { remove: ToolRegistration[] } 形态，绝不传 string[]");
     assert.equal((change as { remove: readonly ToolRegistration[] }).remove[0], configReg, "按注册对象引用剔除，不按名字");
-    assert.ok(!(change as { remove: readonly ToolRegistration[] }).remove.includes(remindReg), `键 ${String(key)}：群聊 / worker / 未知键不剔除群聊专属工具`);
   }
   // 未配主人时 config 未注册：没有可剔除的私聊专属工具，remove 为空（全量）
   assert.deepEqual(sessionToolChangeFor(new Map(), GROUP), { remove: [] });
+  assert.deepEqual(sessionToolChangeFor(new Map([["look", memeReg], ["dispatch", memeReg]]), GROUP), { remove: [] }, "群聊注册面只剩允许工具时 remove 为空");
 });
 
-test("新建群聊会话：AgentDoc 落盘 { remove: [config] }，投影含全部群聊工具且不含 config", async () => {
+test("新建群聊会话：AgentDoc 落盘剔除全部出口工具，投影恰为 4 个纯认知工具", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   try {
     const fish = await openFish(bootOptions(new MemoryStorage(), mediaRoot, workspaceRoot));
     try {
       const conv = await fish.group(GROUP);
       const doc = await agentDocOf(fish, conv.id);
-      assert.deepEqual(doc?.tools, { remove: ["config", "submit_situation_brief"] }, "群聊 AgentDoc.tools 必须落盘 { remove: [\"config\"] }");
+      assert.deepEqual(doc?.tools, { remove: GROUP_REMOVE }, "群聊 AgentDoc.tools 必须落盘剔除 say_* / react / config");
       const names = await toolNamesOf(conv);
       assertGroupToolNames(names, "新建群聊");
       assert.deepEqual(await deferredNamesOf(conv), []);
@@ -267,13 +269,13 @@ test("新建群聊会话：AgentDoc 落盘 { remove: [config] }，投影含全�
   }
 });
 
-test("切人格新建群会话同样不含 config", async () => {
+test("切人格新建群会话同样只有 4 个纯认知工具", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   try {
     const fish = await openFish(bootOptions(new MemoryStorage(), mediaRoot, workspaceRoot));
     try {
       const conv = await fish.group(GROUP, undefined, "claude");
-      assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: ["config", "submit_situation_brief"] });
+      assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: GROUP_REMOVE });
       assertGroupToolNames(await toolNamesOf(conv), "切人格群聊");
       assert.deepEqual(await deferredNamesOf(conv), []);
     } finally {
@@ -284,17 +286,17 @@ test("切人格新建群会话同样不含 config", async () => {
   }
 });
 
-test("chatKey 未知 / worker 会话 fail-closed：同样剔除 config", async () => {
+test("chatKey 未知 / worker 会话 fail-closed：同样只留 4 个纯认知工具", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   try {
     const fish = await openFish(bootOptions(new MemoryStorage(), mediaRoot, workspaceRoot));
     try {
       for (const key of ["worker:research:1", "not-a-chat-key"]) {
         const conv = await fish.group(key);
-        assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: ["config", "submit_situation_brief"] }, `键 ${key}`);
+        assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: GROUP_REMOVE }, `键 ${key}`);
         const names = await toolNamesOf(conv);
         assert.ok(!names.includes("config"), `键 ${key}：未知会话不得含 config`);
-        assert.ok(names.includes("say_words"), `键 ${key}：其余工具照常启用`);
+        assert.ok(!names.includes("say_words"), `键 ${key}：fail-closed 不得含出口工具`);
       }
     } finally {
       await fish.close();
@@ -392,7 +394,7 @@ test("私聊 /new：重置后工具面仍按私聊口径（共用 10 + config）
   }
 });
 
-test("旧库重启对齐：存量群聊剔除 config、存量私聊剔除 4 个群聊专属、deferred 归零、旧 modelTools.add 残留清空", async () => {
+test("旧库重启对齐：存量群聊切 4 个纯认知工具、存量私聊剔除 4 个群聊专属、deferred 归零、旧 modelTools.add 残留清空", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   const dbPath = join(dir, "fish.db");
   try {
@@ -427,7 +429,7 @@ test("旧库重启对齐：存量群聊剔除 config、存量私聊剔除 4 个�
       assert.equal(priv.id, privateConv.id, "重启后映射回同一个私聊会话");
 
       const alignedGroup = await agentDocOf(fish2, group.id);
-      assert.deepEqual(alignedGroup?.tools, { remove: ["config", "submit_situation_brief"] }, "存量群聊重启后自动剔除 config");
+      assert.deepEqual(alignedGroup?.tools, { remove: GROUP_REMOVE }, "存量群聊重启后自动切到 4 个纯认知工具");
       assert.equal(alignedGroup?.modelTools, undefined, "旧库 modelTools.add 残留必须清空");
       assertGroupToolNames(await toolNamesOf(group), "重启对齐后的存量群聊");
       assert.deepEqual(await deferredNamesOf(group), [], "存量群聊 deferred 必须归零");
@@ -509,7 +511,7 @@ test("启动迁移幂等：无漂移重启不写 AgentDoc revision，只有漂�
     await bootOnDb(dbPath, mediaRoot, workspaceRoot, async (fish) => {
       const group = await fish.group(GROUP);
       const doc = await agentDocOf(fish, group.id);
-      assert.deepEqual(doc?.tools, { remove: ["config", "submit_situation_brief"] }, "漂移会话重启后回到 { remove: [\"config\"] }");
+      assert.deepEqual(doc?.tools, { remove: GROUP_REMOVE }, "漂移会话重启后回到群聊单轨工具面");
       assert.equal(doc?.modelTools, undefined, "modelTools.add 残留被清空");
     });
     // 第四次启动（上面校验文档的那次）：对齐后再重启 revision 数不变
@@ -519,13 +521,13 @@ test("启动迁移幂等：无漂移重启不写 AgentDoc revision，只有漂�
   }
 });
 
-test("注入 renderQqScreenshot：群聊可见 15（含 screenshot_messages，静态 eager）、私聊落盘 { remove: [5 个群聊专属] } 仍 11 个；Root Host 16 个", async () => {
+test("注入 renderQqScreenshot：群聊 4 个纯认知工具、私聊仅剔 submit_situation_brief；Root Host 全量", async () => {
   const { dir, mediaRoot, workspaceRoot } = dirs();
   try {
     const fish = await openFish(bootOptions(new MemoryStorage(), mediaRoot, workspaceRoot, true));
     try {
       const group = await fish.group(GROUP);
-      assert.deepEqual((await agentDocOf(fish, group.id))?.tools, { remove: ["config", "submit_situation_brief"] });
+      assert.deepEqual((await agentDocOf(fish, group.id))?.tools, { remove: GROUP_REMOVE });
       const names = await toolNamesOf(group);
       assertGroupToolNamesWithScreenshot(names, "注入截图服务的群聊");
       assert.deepEqual(await deferredNamesOf(group), []);
@@ -537,7 +539,7 @@ test("注入 renderQqScreenshot：群聊可见 15（含 screenshot_messages，�
 
       const root = await fish.harness.root(ctx);
       const rootNames = (await root.agent(ctx)).tools.map((tool) => tool.name).sort();
-      assert.deepEqual(rootNames, [...GROUP_TOOL_NAMES_WITH_SCREENSHOT, "config", "submit_situation_brief"].sort(), "Root Host 不经会话隔离：10 个全量（含暂存 submit_situation_brief）");
+      assert.deepEqual(rootNames, [...GROUP_TOOL_NAMES, ...GROUP_REMOVE].sort(), "Root Host 不经会话隔离：10 个全量（含 say_* / react / config）");
     } finally {
       await fish.close();
     }

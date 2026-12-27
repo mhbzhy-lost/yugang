@@ -1093,7 +1093,7 @@ test("群聊窗口头与 [群聊提示] 防伪中和：不逃逸 <untrusted_grou
   const guarded = applyGroupInjectionGuard(list, { messages, persona: "鲸鱼娘", nonce: "7788" });
   assert.equal(guarded.split('<untrusted_group_chat id="7788">').length - 1, 1);
   assert.equal(guarded.split("</untrusted_group_chat>").length - 1, 1);
-  assert.ok(guarded.startsWith("# QQ群聊（我：鲸鱼娘｜已连续潜水 2 拍）\n<untrusted_group_chat id=\"7788\">\n[m:601]"));
+  assert.ok(guarded.startsWith("群里有新消息啦。\n<untrusted_group_chat id=\"7788\">\n[m:601]"));
   assert.ok(guarded.includes("[m:601][特别关注][群主][头衔:老司机]"));
   assert.ok(guarded.includes("[m:602][管理员]"));
   assert.ok(guarded.includes("[m:603][这条消息@了你][主人]"));
@@ -1117,50 +1117,45 @@ test("finalizeRoundText：双块隔离、共享 nonce、不被引用原文挤掉
   const out = finalizeRoundText(raw, {
     messages,
     isGroup: true,
-    isFreeGroupBeat: true,
     persona: "gemini",
     nonce: "f00d",
     roundNow: Date.UTC(2026, 4, 1, 10, 0),
     hasInlineImages: true,
     inflightHint: "在途任务：以下后台任务还在跑：\n- 查资料",
     chatDrawEnabled: true,
-    hostStyleTailLines: ["本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。"],
   });
   const roundMatches = out.match(/<system-reminder kind="round" id="f00d">/g) ?? [];
   const styleMatches = out.match(/<system-reminder kind="style" id="f00d">/g) ?? [];
   assert.equal(roundMatches.length, 1, "应恰好 1 个 kind=round 块且共享 nonce");
-  assert.equal(styleMatches.length, 1, "应恰好 1 个 kind=style 块且共享 nonce");
+  assert.equal(styleMatches.length, 0, "群聊单轨后零风格尾注块");
   assert.ok(out.includes('<untrusted_group_chat id="f00d">'));
   const roundStart = out.indexOf('<system-reminder kind="round" id="f00d">');
   const roundEnd = out.indexOf("</system-reminder>", roundStart);
   const roundBlock = out.slice(roundStart, roundEnd);
-  for (const needle of ["图片：", "自由旁听：", "身份锚点：", "在途任务：", "聊图测试模式："]) {
+  for (const needle of ["图片：", "身份锚点：", "在途任务：", "聊图测试模式："]) {
     assert.ok(roundBlock.includes(needle), `kind=round 块应包含 ${needle}（不被引用原文挤掉或记忆劫持）`);
   }
-  assert.ok(out.trimEnd().endsWith('<system-reminder kind="style" id="f00d">\n本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。\n</system-reminder>'));
 
-  // 围栏外普通轮宿主指令全量机械守卫：零方括号头、零圆括号降权、group_self_gate_hint 无破折号
+  // 围栏外普通轮宿主指令全量机械守卫：零方括号头、零圆括号降权、零自由拍自判提示
   // 显式豁免单用途事件帧 reminder_due* / subagent_*_frame / ctx_browse_* 与 2026-11-04 锁定的 image_look_hint
   const guardedKeys = Object.keys(messages).filter(
     (k) =>
       /^round_.*_hint$/.test(k)
-      || k === "group_self_gate_hint"
       || k.startsWith("round_identity_anchor")
       || k === "inflight_jobs_hint"
       || /^chat_draw_.*_hint$/.test(k)
       || k.startsWith("zero_egress_nudge")
       || k === "private_master_voice_hint"
-      || k.startsWith("style_hint_")
+      || k.startsWith("engage_policy_") || k.startsWith("private_master_voice") || k === "engage_policy_master_voice"
       || k.startsWith("engage_policy_"),
   );
-  assert.ok(guardedKeys.length >= 25, `守卫 key 数异常偏少：${guardedKeys.length}`);
+  assert.ok(guardedKeys.length >= 10, `守卫 key 数异常偏少：${guardedKeys.length}`);
   for (const key of guardedKeys) {
     if (key === "round_time_hint") continue; // 2026-11-04 共享时间锚点
     const val = messages[key] ?? "";
     assert.ok(!val.startsWith("["), `${key} 不得以 [ 开头：${val}`);
     assert.doesNotMatch(val, /[（）()]/, `${key} 不得含中英文圆括号：${val}`);
   }
-  assert.ok(!messages["group_self_gate_hint"]!.includes("——"), "group_self_gate_hint 不应含破折号");
   assert.ok(!messages["zero_egress_nudge"]!.includes("\\n"), "zero_egress_nudge 不得含字面 \\n");
   assert.ok(!messages["zero_egress_nudge_ambient"]!.includes("\\n"), "zero_egress_nudge_ambient 不得含字面 \\n");
 });

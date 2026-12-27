@@ -33,8 +33,8 @@ function packet(beat = "有人聊到今晚的天气"): SpeakerInputPacket {
       recentSelfUtterances: [],
     },
     recentMessages: [
-      { msgId: "100", speakerName: "甲", text: "今晚好像要下雨", at: Date.now() },
-      { msgId: "101", speakerName: "乙", text: "@鱼 你觉得呢", at: Date.now() },
+      { msgId: "100", speakerId: "10001", speakerName: "甲", text: "今晚好像要下雨", at: Date.now() },
+      { msgId: "101", speakerId: "10002", speakerName: "乙", text: "@鱼 你觉得呢", at: Date.now() },
     ],
   };
 }
@@ -58,11 +58,11 @@ function harness(options: {
     packet: options.packet ?? packet(),
     candidates: [SPEAKER_A, SPEAKER_B],
     circuit: createModelCircuitBreaker(),
-    isUncensoredModelOf: (_chatKey, ref) => options.uncensored?.(ref) ?? false,
+    isUncensoredModelOf: (_chatKey, ref) => (ref ? options.uncensored?.(ref) ?? false : false),
     quoteIds: ["100", "101"],
     anchorMsgId: "101",
     mustReply: options.mustReply === true,
-    seenLinks: options.seenLinks ?? [],
+    seenLinks: new Set(options.seenLinks ?? []),
     nonce: "n1",
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
     enqueue: async (payload, enqueueOptions) => {
@@ -178,7 +178,7 @@ test("夹带未核实外链或 sk- 密钥 → 硬拒绝不入队；主鱼已登�
   assert.equal(secret.enqueued.length, 0);
   assert.equal(r2.silent, true);
 
-  const good = harness({ replies: ["刚看到的 https://seen.example.com/post/1"], seenLinks: ["https://seen.example.com/post/1"] });
+  const good = harness({ replies: ["刚看到的 https://seen.example.com/post/1"], seenLinks: new Set(["https://seen.example.com/post/1"]) });
   const r3 = await runGroupSpeaker(good.input);
   assert.equal(good.enqueued.length, 1);
   assert.equal(r3.silent, false);
@@ -221,6 +221,7 @@ test("自由拍全部气泡被安全拒发时不补跑；必答拍全部被拒�
 test("超 maxChars = 4200：优先裁最旧群聊原话，保留本拍与《情境简报》", async () => {
   const many = Array.from({ length: 80 }, (_, i) => ({
     msgId: String(1000 + i),
+    speakerId: String(2000 + i),
     speakerName: "群友",
     text: `第${i}条很长的群聊原话`.repeat(8),
     at: Date.now(),
@@ -241,13 +242,16 @@ test("超 maxChars = 4200：优先裁最旧群聊原话，保留本拍与《情�
 test("候选链：首选模型抛错时切兜底模型，usage 与 model 记兜底", async () => {
   const h = harness({ replies: ["兜底说的"] });
   let calls = 0;
-  h.input.completeText = async (request) => {
-    h.requests.push(request);
-    calls++;
-    if (calls === 1) throw new Error("upstream 503");
-    return { text: "兜底说的", usage: { provider: request.model.provider, model: request.model.modelId, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+  const input: RunGroupSpeakerInput = {
+    ...h.input,
+    completeText: async (request) => {
+      h.requests.push(request);
+      calls++;
+      if (calls === 1) throw new Error("upstream 503");
+      return { text: "兜底说的", usage: { provider: request.model.provider, model: request.model.modelId, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+    },
   };
-  const result = await runGroupSpeaker(h.input);
+  const result = await runGroupSpeaker(input);
   assert.equal(result.model, SPEAKER_B.modelId);
   assert.deepEqual([...result.spokenTexts], ["兜底说的"]);
 });

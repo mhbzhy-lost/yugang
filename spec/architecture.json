@@ -111,7 +111,6 @@
       "src/coding/runner.ts": 736,
       "src/commands/index.ts": 621,
       "src/compact.ts": 1382,
-      "src/egress/style-hint.ts": 1009,
       "src/external/bili-client.ts": 948,
       "src/external/news-client.ts": 928,
       "src/external/x-search.ts": 742,
@@ -198,6 +197,7 @@
     "test/model-input-templates.test.ts",
     "test/prompt-guard.test.ts",
     "test/egress-policy.test.ts",
+    "test/group-speaker.test.ts",
     "test/referee-kernel.test.ts"
   ]
 }

@@ -99,13 +99,6 @@
   },
   {
     "file": "src/app/rounds.ts",
-    "sha1": "cd35c459b5793d63ee548ca420038709a1caae98",
-    "category": "protocol",
-    "reason": "图片占位符 needle 与 [潜水] 标签（协议）；剥离日志理由只进日志",
-    "preview": "[潜水]"
-  },
-  {
-    "file": "src/app/rounds.ts",
     "sha1": "ee7310c68d0c6a76d600bd2273c02fcdadb18e24",
     "category": "protocol",
     "reason": "图片占位符 needle 与 [潜水] 标签（协议）；剥离日志理由只进日志",
@@ -194,13 +187,6 @@
     "category": "protocol",
     "reason": "消息列表 / 潜水协议定界符",
     "preview": "> 消息起始"
-  },
-  {
-    "file": "src/channel/model-input.ts",
-    "sha1": "cd35c459b5793d63ee548ca420038709a1caae98",
-    "category": "protocol",
-    "reason": "消息列表 / 潜水协议定界符",
-    "preview": "[潜水]"
   },
   {
     "file": "src/coding/host.ts",

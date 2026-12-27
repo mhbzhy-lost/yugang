@@ -96,9 +96,9 @@ export interface PersonaBook {
   lore?: string;
   /** 开口策略：同目录 engage.md，剥离 frontmatter 后的正文。 */
   engage?: string;
-  /** 人格招牌口吻词：同目录 engage.md 顶部 frontmatter 的 `signature_tokens`，仅喂给本地 style-hint。 */
+  /** 人格招牌口吻词：同目录 engage.md 顶部 frontmatter 的 `signature_tokens`，仅供离线风格统计 scripts/style-eval。 */
   signatureTokens?: readonly string[];
-  /** 人格极短拍口癖词：同目录 engage.md 顶部 frontmatter 的 `tiny_tokens`，仅喂给本地 style-hint。 */
+  /** 人格极短拍口癖词：同目录 engage.md 顶部 frontmatter 的 `tiny_tokens`，仅供离线风格统计 scripts/style-eval。 */
   tinyTokens?: readonly string[];
   /** 离线观测目标：同目录 engage.md 顶部 frontmatter，仅供 style-eval / style-replay 打分，绝不进 system prompt。 */
   styleProfile?: PersonaStyleProfile;

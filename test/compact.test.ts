@@ -28,6 +28,7 @@ import {
   renderMemoryTranscript,
   renderMemoryTranscriptFromView,
   renderTranscript,
+  SPEAKER_REPLY_ENTRY_KIND,
   STALE_CARRY_MAX_AGE_MS,
   STALE_CARRY_PAGE_MIN_ENTRIES,
   stripHostRecallTail,
@@ -37,7 +38,7 @@ import { assembleRoundContent } from "../src/qq/round-input.ts";
 import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
-import { MESSAGE_LIST_END, MESSAGE_LIST_START, DIVE_TAG } from "../src/channel/model-input.ts";
+import { MESSAGE_LIST_END, MESSAGE_LIST_START } from "../src/channel/model-input.ts";
 import { previousProfileLineRe } from "../src/compact.ts";
 import { localDay } from "../src/records/usage.ts";
 import { weeklyStats, weeklyStatsAsync } from "../src/records/stats.ts";
@@ -96,8 +97,8 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
   const legacyPath = join(mkdtempSync(join(tmpdir(), "yg-c-")), "fish.config.json");
   writeFileSync(legacyPath, JSON.stringify({ compact: { maxEntries: 200, maxChars: 50_000 } }));
   const legacy = loadFishConfig({ path: legacyPath });
-  assert.equal(compactTokenLimitOf(legacy.config.compact, "cliproxyapi-claude", "claude-sonnet-4-5"), 24_000);
-  assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 24_000);
+  assert.equal(compactTokenLimitOf(legacy.config.compact, "cliproxyapi-claude", "claude-sonnet-4-5"), 35_000);
+  assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 35_000);
   // faux usage 按请求文本估算：第一轮基线 = system prompt + 全部静态 eager 工具的 schema（root 会话无 scene/conduct；
   // 2026-12-16 工具面瘦身 21 → 15 个工具后实测约 2300 tokens；2026-12-21 统一沙盒基座回到 20 个工具并补了隔离工作区一段后
   // 实测约 3500 tokens，长消息后约 4300；2026-12-22 主鱼瘦身 20 → 16 个工具（五件套下沉）并删掉隔离工作区一段后
@@ -727,13 +728,24 @@ test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.m
   try {
     const convA = await open.group("qq:group:a");
     const convB = await open.group("qq:group:b");
-    // 两个会话各跑一轮真实请求，留下 usage（换页阈值只看最近一次真实请求的 tokens）
+    // 两个会话各跑一轮真实请求（2 步触发 cacheRead > 0 留下 usage），并写入结构化入站/出站供记忆抽取消费（群聊主鱼无 say_words）
     for (const [i, conv] of [convA, convB].entries()) {
       faux.setResponses([
-        fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: [`回复${i}`] }] })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxToolCall("look", { ref: "inbound/missing.png" })], { stopReason: "toolUse" }),
         fauxAssistantMessage("好了"),
       ]);
-      await (await conv.submit({ type: "input", content: `> 消息起始\n[m:${i}] 群友: 闲聊${i}\n> 消息结束` }, ctx)).wait(ctx);
+      await (
+        await conv.submit(
+          { type: "input", entry: { kind: "fish.inbound", data: { userId: String(100 + i), nickname: `甲${i}`, text: `闲聊${i}` } }, content: `> 消息起始\n[m:${i}] 甲${i}(${100 + i}): 闲聊${i}\n> 消息结束` },
+          ctx,
+        )
+      ).wait(ctx);
+      await (
+        await conv.submit(
+          { type: "write", entry: { kind: "fish.outbound", data: { items: [`回复${i}`], at: Date.now() } } },
+          ctx,
+        )
+      ).wait(ctx);
     }
 
     const seenLimits: string[] = [];
@@ -1104,7 +1116,7 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
     assert.equal(res.detail, "no_summary_text");
     assert.equal(llmCalls, 0, "纯 [潜水] 页不得调剖面或记忆抽取 LLM");
 
-    // mechanicalTail：真实消息 + `[潜水]`，跳过 `[潜水]` 行且严格遵守 <= 10 条与 <= 1500 字符双上限
+    // mechanicalTail：真实消息 + 空 lines 记录，严格遵守 <= 10 条与 <= 1500 字符双上限
     const counted = [
       ...Array.from({ length: 12 }, (_, i) => ({
         lines: [`群友: msg-${i}`],
@@ -1116,15 +1128,14 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
         lines: [],
         chars: 0,
         at: 2000 + i,
-        silentOnly: true,
-        tailMessages: [`[m:s${i}] 鱼(9): [潜水]`],
+        tailMessages: [],
       })),
     ];
     const tail = mechanicalTail(counted, 10, prompts.messages);
     const joined = tail.lines.join("\n");
-    assert.ok(joined.includes("msg-11") && joined.includes("msg-2"), "降级短尾应保留最新 10 条真实消息");
+    assert.ok(joined.includes("msg-11") && joined.includes("msg-5"), "降级短尾应保留最后 limit 条内的真实消息");
     assert.ok(!/msg-0\b/.test(joined) && !/msg-1\b/.test(joined), "超出 10 条的旧消息应被丢弃");
-    assert.ok(!joined.includes("[潜水]"), "降级短尾应跳过 [潜水] 行");
+    assert.ok(!joined.includes("[潜水]"), "降级短尾不应含 [潜水] 行");
     assert.ok(joined.length <= 1500, `降级短尾应 <= 1500 字符，实际 ${joined.length}`);
 
     // 含 toolCall 的 `[潜水]` 不得被误判为纯静音轮；同时验证含群友消息的 MEMORY_ENGAGE_KIND 进入摘要 transcript 与活跃成员统计
@@ -1315,7 +1326,7 @@ test("parseProfileOutput recap 校验：省略兼容无前情行，非字符串�
   }
 });
 
-test("mechanicalTail 双封顶：跳过 [潜水]、按消息粒度逆序保留最新且计入包裹头尾 <= 1500 字符", () => {
+test("mechanicalTail 双封顶：按消息粒度逆序保留最新且计入包裹头尾 <= 1500 字符", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const counted = [
     {
@@ -1326,17 +1337,9 @@ test("mechanicalTail 双封顶：跳过 [潜水]、按消息粒度逆序保留�
       tailMessages: Array.from({ length: 20 }, (_, i) => `[m:${i + 1}] 甲(1): m${String(i).padStart(2, "0")}-${"文".repeat(180)}`),
       tailAttachments: [`[引用原文] ${"引".repeat(600)}`],
     },
-    {
-      lines: [],
-      chars: 0,
-      at: 2000,
-      silentOnly: true,
-      tailMessages: ["[m:s1] 鱼(9): [潜水]"],
-    },
   ];
   const tail = mechanicalTail(counted, 10, messages);
   const joined = tail.lines.join("\n");
-  assert.ok(!joined.includes("[潜水]"), "降级短尾必须跳过 [潜水]");
   assert.ok(joined.length <= 1500, `降级短尾总长必须 <= 1500 字符，实际 ${joined.length}`);
   assert.ok(joined.includes("m19-"), "必须优先保留最新消息 m19");
   assert.ok(!joined.includes("m00-"), "最旧消息 m00 应被丢弃");
@@ -1389,40 +1392,23 @@ test("mechanicalTail 末条为 ModelMessage 且超 maxChars 截断时不抛 Type
   assert.equal(tail.start, tail.end, "起止时间应只覆盖存活条目，不虚报已淘汰旧条目");
 });
 
-test("renderCountedEntriesFromView：同轮已有 fish.outbound 或成功 react 后尾随 [潜水] 不入 tailMessages；say_* 拒发后改判 [潜水] 与纯潜水轮照常保留 silentOnly", () => {
-  const silentAssistant = (at: number) => ({
-    kind: "pi.assistant",
-    model: [{ role: "assistant", content: [{ type: "text", text: "[潜水]" }], timestamp: at }],
-  });
+test("renderCountedEntriesFromView：跳过 fish.speaker_reply 防与 fish.outbound 双计，完整保留入站与出站条目", () => {
   const view = {
     entries: [
-      // ① fish.inbound → say_words → fish.outbound → 尾随 [潜水]（跳过）
       { kind: "fish.inbound", data: { userId: "1", nickname: "甲" }, model: [{ role: "user", content: "[m:1] 甲(1): 你好", timestamp: 1000 }] },
-      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c1", name: "say_words", arguments: {} }], timestamp: 1001 }] },
       { kind: "fish.outbound", data: { items: ["嗨"], at: 1002 } },
-      silentAssistant(1003),
-      // ② fish.engage_tick → react → tool-result(ok) → 尾随 [潜水]（跳过）
+      { kind: SPEAKER_REPLY_ENTRY_KIND, model: [{ role: "assistant", content: [{ type: "text", text: "我方刚说过：嗨" }], timestamp: 1003 }] },
       { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:2] 乙(2): 晚饭吃啥", timestamp: 2000 }] },
-      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c2", name: "react", arguments: {} }], timestamp: 2001 }] },
-      { kind: "pi.tool-result", model: { role: "toolResult", toolCallId: "c2", toolName: "react", isError: false, content: [{ type: "text", text: "ok" }] } },
-      silentAssistant(2003),
-      // ③ fish.engage_tick → say_words → tool-result(isError:true，无 fish.outbound) → [潜水]（保留 silentOnly）
-      { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:3] 丙(3): 哈哈", timestamp: 3000 }] },
-      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c3", name: "say_words", arguments: {} }], timestamp: 3001 }] },
-      { kind: "pi.tool-result", model: { role: "toolResult", toolCallId: "c3", toolName: "say_words", isError: true, content: [{ type: "text", text: "too_many_segments" }] } },
-      silentAssistant(3003),
-      // ④ 独立 fish.worker_round 后接 fish.engage_tick → 纯 [潜水]（保留 silentOnly）
       { kind: "fish.worker_round", model: [{ role: "user", content: "[任务帧]", timestamp: 4000 }] },
-      { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:4] 丁(4): 走吧", timestamp: 4001 }] },
-      silentAssistant(4002),
     ],
   };
 
   const counted = renderCountedEntriesFromView(view as never, { nickname: "Elysia", userId: "9" });
-  const silentEntries = counted.filter((entry) => entry.silentOnly);
-  assert.equal(silentEntries.length, 2, `应仅保留 2 条合法 silentOnly，实际 ${silentEntries.length}`);
-  assert.equal(silentEntries[0]!.at, 3003);
-  assert.equal(silentEntries[1]!.at, 4002);
+  const joined = counted.flatMap((entry) => entry.lines).join("\n");
+  assert.ok(joined.includes("你好"), "应保留 fish.inbound");
+  assert.ok(joined.includes("嗨"), "应保留 fish.outbound");
+  assert.ok(!joined.includes("我方刚说过"), "应跳过 fish.speaker_reply 防双计");
+  assert.ok(joined.includes("晚饭吃啥"), "应保留 fish.engage_tick 群友消息");
 });
 
 test("stripHostRecallTail：围栏内 [引用原文]/[转发合集] 100% 保留（含半截 <system-reminder），仅剥离围栏标签与宿主 <system-reminder> 尾段", () => {
@@ -1542,7 +1528,6 @@ test("协议锚点对齐：消息起始/结束与 [潜水] 在 messages.md 与�
   const messages = loadPrompts(PROMPTS).messages;
   assert.equal(messages["message_list_start"], MESSAGE_LIST_START);
   assert.equal(messages["message_list_end"], MESSAGE_LIST_END);
-  assert.ok(messages["group_self_gate_hint"]!.includes(DIVE_TAG), "自由旁听提示必须指向同一个沉默标签");
-  assert.ok(messages["zero_egress_nudge_ambient"]!.includes(DIVE_TAG));
+  assert.ok(messages["zero_egress_nudge_ambient"]!.includes("潜水"));
   assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
 });

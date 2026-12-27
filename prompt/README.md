@@ -22,12 +22,12 @@ loopback `look`，只把围栏读到的图发给本机模型）；表情包管�
 | `conduct/group-uncensored.md` | 群聊开放尺度标准，system prompt 的 `conduct` section（命中 `uncensoredModels` 时注入，与标准版互斥） | 群聊会话 |
 | `personas/默认/group.md` / `private.md` | 默认人格的场合补丁（可选），与人格书补丁同规 | 群聊 / 私聊会话 |
 | `personas/<名>/lore.md` | 人格背景词条（可选，纯 Markdown），保留在各人格目录便于维护；加载时剥离 frontmatter 与遗留 `keys:` 行后直接紧跟 `persona.md` 并入 system prompt 的 `persona` section（不再按需召回） | 每次请求（群聊与私聊共享、吃前缀缓存） |
-| `personas/<名>/engage.md` | 人格群聊开口分寸（可选，纯 Markdown，9 个人格各一份）：该人格的开口门槛、沉默偏好与熟领域接茬偏置。正文拼入群聊 `persona` section 的 `## 开口分寸`（私聊绝不拼入）；frontmatter 仅保留离线观测目标与本地 `style-hint` 招牌词白名单 `signature_tokens` | 群聊会话（观测目标供 `style:eval` / `style:replay` 离线评测） |
+| `personas/<名>/engage.md` | 人格群聊开口分寸（可选，纯 Markdown，9 个人格各一份）：该人格的开口门槛、沉默偏好与熟领域接茬偏置。正文拼入群聊 Speaker `persona` section 的 `## 开口分寸`（私聊与群聊 Brain 主鱼均绝不拼入）；frontmatter 仅保留离线观测目标与招牌词白名单 `signature_tokens` | 群聊 Speaker（观测目标供 `style:eval` / `style:replay` 离线评测） |
 | `ops.md` | 运维书，管理工具 `config`（含 `restart` 动作）的使用约束，system section `ops` | 每次请求 |
 | `people.md` | 人物档（仅主人/关系等静态设定），随每条请求注入（system section `people`）；群友动态画像与群梗不在此文件维护——走长期记忆链路（fish.memory 的 people/lore，抽取只进待审） | 每次请求 |
 | `group-profile.md` | 群档案模板，建会话时渲染一次写进 transcript | 每个群第一次 |
 | `handoff.md` | 上下文压缩时让模型写备忘的提示词，`{{transcript}}` 处填入对话 | 换页时 |
-| `messages/*.jsonc` | 托管文案（带 `//` 注释与一层分组的严格 JSONC KV 表，按领域拆 6 个文件；`src/prompt/jsonc.ts` 启动时展平成 `key -> text`，重名 / 嵌套 / 非字符串一律拒启）：进模型 5 个——`round-input.jsonc`（轮输入控制指令 / 标签占位符）、`style-hints.jsonc`（风格尾注）、`egress-errors.jsonc`（出口策略码与回执、fs 共用拒绝）、`context-memory.jsonc`（记忆 / 换页 / 梗百科）、`subagents.jsonc`（全部子代理、Worker、浏览器与外部客户端的任务帧、工具回执与报错）；不进模型 1 个——`human-commands.jsonc`（`/` 指令直发人类的回执，指令解析与权限闸在 `src/commands/`）。工具专属回执不在本目录——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时与中心表合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
+| `messages/*.jsonc` | 托管文案（带 `//` 注释与一层分组的严格 JSONC KV 表，按领域拆 5 个文件；`src/prompt/jsonc.ts` 启动时展平成 `key -> text`，重名 / 嵌套 / 非字符串一律拒启）：进模型 4 个——`round-input.jsonc`（轮输入控制指令 / 语音提醒 / Brain-Speaker 协议与标签占位符）、`egress-errors.jsonc`（出口策略码与回执、fs 共用拒绝）、`context-memory.jsonc`（记忆 / 换页 / 梗百科）、`subagents.jsonc`（全部子代理、Worker、浏览器与外部客户端的任务帧、工具回执与报错）；不进模型 1 个——`human-commands.jsonc`（`/` 指令直发人类的回执，指令解析与权限闸在 `src/commands/`）。工具专属回执不在本目录——在各自工具包的 `messages.json`（严格 JSON 对象，key → 文案）里，loader 启动时与中心表合并成全局 messages 视图（两边 key 不许重复，撞车直接启动失败） | 被拒/成功时 |
 | `guides/*.md` | 长指南（`draw-composition.md`），按需整篇渲染，不进 system prompt | 用到时 |
 | `frames/*.md` | 多行 / 单轮提示模板（`vision-describe.md`、`model-probe.md` 等）：凡带换行语义的模板一律放这里，不进 `messages/*.jsonc` | 调用时 |
 | `meme-tags.md` | 表情包一级情绪词表（受控词表，动态解析进 `meme.mood` 的 enum） | 每次请求 |
@@ -117,9 +117,9 @@ system prompt 按稳定性严格递减排列，各管各的，谁也不许越界
   逐条链路通读，而不是只看单个文件
 - 没有 chatKey 的会话（root / worker 任务）没有场合，不注入 `scene` section，runtime 也不再带任何场合专属段落
 - `scenes/group.md` 的「自由活动群…」段是稳定锚：free 搭话群保留、其余群裁掉（决策 18；原在 runtime，2026-12-13 随拆分迁入）
-- 群聊场景与人格补丁写口吻篇幅、熟领域、被 `@` 应答风格、硬边界与攻防底线；自由活动群里没人 `@` 时主模型可单跳自判输出 `[潜水]` 保持沉默（宿主在自由拍可信尾段 `<system-reminder kind="round">` 块内追加自由旁听提醒，窗口头为 `# QQ群聊（我：{{persona}}｜{{status}}）`），`[这条消息@了你]` 必答、`[这条消息回复了你]` 只作事实标签（`test/prompts.test.ts` 守卫）
-- 围栏外普通轮宿主控制指令与动态风格尾注采用 `<system-reminder kind="round|style">` 两段式 XML 分频（详见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`）：纯参考数据（`[图片#N 压缩图]` / `[热梗参考]` / `[记忆参考]` / `[手头备选表情包]`）保留低权 `[...]`，控制指令由 `src/qq/round-input.ts` 的 `finalizeRoundText` 统一包壳，动态风格干预置绝对末尾；零主 system prompt 变动。
-- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 `persona` section（私聊与 `prompt:inspect` 私聊渲染绝不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio` / `energy_ratio` / `particle_ratio` / `speak_rate` / `streak_limit`）与本地 `style-hint` 招牌词白名单 `signature_tokens` / 极短拍口癖 `tiny_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫；双层正交风格闭环与阻尼设计见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`）
+- 群聊场景切为单轨 Brain → Speaker 架构：主鱼零人格（`runtime` → `people` → `agents/group-brain/system.md` → `group_profile` → `memory` → `watched`）仅持有 `look` / `video` / `dispatch` / `submit_situation_brief` 4 个认知工具，每拍经 `submit_situation_brief` 交棒或判 `ignore` 并立刻结束本轮；交棒后由零工具纯净 Speaker（`persona` + `lore` + `group` 补丁 + `engage` + `conduct` + `agents/group-speaker/system.md`）按 `@yugang/context` 渲染出的情境简报落字发声，`[这条消息@了你]` 必答（未交棒时由宿主 `buildFallbackBrief` 兜底）
+- 围栏外普通轮宿主控制指令由 `src/qq/round-input.ts` 的 `finalizeRoundText` 统一包壳为 `<system-reminder kind="round">`，纯参考数据（`[图片#N 压缩图]` / `[热梗参考]` / `[记忆参考]` / `[手头备选表情包]`）保留低权 `[...]`；群聊零风格尾注
+- 开口门槛、沉默偏好与熟领域接茬偏置写在 `personas/<名>/engage.md`：正文作为 `## 开口分寸` 拼入群聊 Speaker 的 `persona` section（私聊与群聊 Brain 主鱼均不出现），frontmatter 仅保留离线观测目标（`length_p50` / `long_ratio` / `short_ratio` / `tiny_ratio` / `multi_msg_ratio`（别名 `multi_ratio`）/ `rhetoric_ratio` / `metaphor_ratio` / `signature_ratio` / `energy_ratio` / `particle_ratio` / `speak_rate` / `streak_limit`）与招牌词白名单 `signature_tokens` / 极短拍口癖 `tiny_tokens`（已退役的 5 个 `move` 比例键宽容忽略，frontmatter 绝不进正文；`test/prompts.test.ts` 与 `test/prompt-inspect.test.ts` 守卫）
 - 改 `runtime.md` 篇幅后按实测重标 `test/compact.test.ts` 的 `COMPACT_THRESHOLD_TOKENS`
 
 ## pi-durable 自带注入的处理

@@ -421,8 +421,8 @@ export interface ContextOptions {
   sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>;
   /** 当前轮参考时刻（毫秒）：距此 >= 15 分钟的背景/历史消息自动打 `[发送于…]` 标签；缺省不打。 */
   now?: number;
-  /** 可选群聊窗口头（仅实时群聊入站传入）：渲染为 `# QQ群聊（我：persona｜status）`。 */
-  groupWindow?: { persona: string; status: string };
+  /** 群内机器人客观称呼（仅实时群聊入站传入）：渲染为消息列表头之后的一行身份锚（brain_identity_line）。 */
+  brainIdentity?: string;
 }
 
 /**
@@ -666,10 +666,10 @@ export function withContext(
   //（背景在前、整组在后的保守序，与改版前一致）。
   const ordered = orderByArrival(slots);
   const listOptions =
-    options.now !== undefined || options.groupWindow !== undefined
+    options.now !== undefined || options.brainIdentity !== undefined
       ? {
           ...(options.now !== undefined ? { referenceNow: options.now } : {}),
-          ...(options.groupWindow !== undefined ? { groupWindow: options.groupWindow } : {}),
+          ...(options.brainIdentity !== undefined ? { brainIdentity: options.brainIdentity } : {}),
         }
       : undefined;
   const parts = [

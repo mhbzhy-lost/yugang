@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
+import { groupBrainBridge, toContextMessage } from "./group-brain-bridge.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
@@ -354,6 +355,7 @@ const inbound = createInboundPipeline({
   recent: state.recent,
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
+  recordPeerMessage: (chatKey, line) => groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, line.at ?? Date.now(), {})),
   scrubRecentMessage: state.scrubRecentMessage,
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,

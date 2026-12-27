@@ -1,0 +1,174 @@
+/**
+ * 群聊 Brain → Speaker 交棒桥（Task 6）：
+ * - per-chat 客观场感（`createSocialStateTracker`，入站 observe / 沉默拍 markBeat / 我方发言回灌）；
+ * - 按轮 subId 暂存主鱼 `submit_situation_brief` 写入的 SituationBrief（每拍开始清空）；
+ * - 交棒判定与 Speaker 调用编排：ignore 且非必答 → 沉默拍（零 [潜水] 入史）；handoff 或必答 → Speaker（未交棒用回退简报兜底，绝不裸发主鱼正文）。
+ */
+import {
+  buildFallbackBrief,
+  createSocialStateTracker,
+  renderSelfUtteranceFeedback,
+  type ContextMessage,
+  type SituationBrief,
+  type SocialSnapshot,
+  type SocialStateTracker,
+} from "@yugang/context";
+import type { RecentChatMessage } from "../channel/debounce.ts";
+import { isGroupChatKey } from "../channel/address.ts";
+import { isUncensoredModel } from "../fish-config.ts";
+import { SPEAKER_REPLY_ENTRY_KIND } from "../compact.ts";
+import { runGroupSpeaker, type RunGroupSpeakerInput, type RunGroupSpeakerResult } from "./group-speaker.ts";
+import type { OutboundPayload } from "../tools/say-shared.ts";
+import { brainContextMessages } from "./context-templates.ts";
+import { fishConfig, getFish, modelCircuit, models, speakerCandidatesForChat, usage } from "./state.ts";
+
+const BRIEF_IGNORE = "ignore" as const;
+
+export interface GroupHandoffInput {
+  readonly chatKey: string;
+  readonly convId: string;
+  /** 当拍注入窗口原文（已渲染、未包宿主指令）。 */
+  readonly beat: string;
+  readonly brief: SituationBrief | undefined;
+  readonly mustAnswer: boolean;
+  readonly recentMessages: readonly ContextMessage[];
+  readonly quoteIds: readonly string[];
+  readonly anchorMsgId?: string;
+  readonly seenLinks: ReadonlySet<string>;
+  readonly enqueue: RunGroupSpeakerInput["enqueue"];
+  readonly onSayCall?: (text: string) => void;
+}
+
+export interface GroupHandoffOutcome {
+  /** brain_ignore（主鱼判不理且非必答，未唤 Speaker）/ spoke / silent / error。 */
+  readonly status: "brain_ignore" | "spoke" | "silent" | "error";
+  readonly spokenTexts: readonly string[];
+  readonly firstSpeakAt?: number;
+}
+
+export function toContextMessage(line: RecentChatMessage, at: number, flags: { isSelf?: boolean; isMaster?: boolean; isWatched?: boolean }): ContextMessage {
+  return {
+    msgId: String(line.messageId ?? line.arrivalSeq ?? ""),
+    speakerId: String(line.userId),
+    speakerName: line.nickname,
+    text: line.text,
+    at,
+    ...flags,
+  };
+}
+
+export interface GroupBrainBridge {
+  recordPeerMessage(chatKey: string, message: ContextMessage): void;
+  recordSilentBeat(chatKey: string): SocialSnapshot;
+  recordBotSpeak(chatKey: string, texts: readonly string[], at: number): void;
+  snapshot(chatKey: string): SocialSnapshot;
+  reset(chatKey: string): void;
+  /** 每拍开始清空该 subId 的简报槽。 */
+  clearBrief(subId: string): void;
+  onSituationBrief(subId: string, brief: SituationBrief): void;
+  /** 读取并清空该 subId 的简报槽（交棒时调用）。 */
+  takeBrief(subId: string): SituationBrief | undefined;
+  handoff(input: GroupHandoffInput): Promise<GroupHandoffOutcome>;
+}
+
+/**
+ * Speaker 真实发言后往主鱼会话写入 assistant 角色的被动条目（`fish.speaker_reply`）：
+ * 上下文以 assistant 收尾 → 无待答 continue；compact / 记忆抽取对该 kind 显式跳过（Speaker 已单独记账）。
+ */
+export async function writeSpeakerReplyFeedback(
+  conv: { submit(submission: unknown, ctx: unknown): Promise<unknown> },
+  ctx: unknown,
+  texts: readonly string[],
+  prefix: string,
+): Promise<void> {
+  const feedback = renderSelfUtteranceFeedback({ texts }, prefix);
+  if (feedback === undefined) return;
+  try {
+    await conv.submit({
+      type: "write",
+      entry: { kind: SPEAKER_REPLY_ENTRY_KIND, model: [{ role: "assistant", content: [{ type: "text", text: feedback }] }] },
+    }, ctx);
+  } catch (err) {
+    console.warn("[鱼缸] Speaker 自反馈写入失败", err instanceof Error ? err.message : err);
+  }
+}
+
+export function createGroupBrainBridge(): GroupBrainBridge {
+  const trackers = new Map<string, SocialStateTracker>();
+  const briefs = new Map<string, SituationBrief>();
+  let selfSeq = 0;
+  const trackerOf = (chatKey: string): SocialStateTracker => {
+    let tracker = trackers.get(chatKey);
+    if (!tracker) {
+      tracker = createSocialStateTracker();
+      trackers.set(chatKey, tracker);
+    }
+    return tracker;
+  };
+  const recordSilentBeat = (chatKey: string): SocialSnapshot => trackerOf(chatKey).markBeat();
+  const recordBotSpeak = (chatKey: string, texts: readonly string[], at: number): void => {
+    const tracker = trackerOf(chatKey);
+    for (const text of texts) {
+      selfSeq += 1;
+      tracker.observe({ msgId: `self-${selfSeq}`, speakerId: "self", speakerName: "", text, at, isSelf: true });
+    }
+  };
+  return {
+    recordPeerMessage: (chatKey, message) => trackerOf(chatKey).observe(message),
+    recordSilentBeat,
+    recordBotSpeak,
+    snapshot: (chatKey) => trackerOf(chatKey).snapshot(),
+    reset: (chatKey) => trackers.delete(chatKey),
+    clearBrief: (subId) => { briefs.delete(subId); },
+    onSituationBrief: (subId, brief) => { briefs.set(subId, brief); },
+    takeBrief: (subId) => {
+      const brief = briefs.get(subId);
+      briefs.delete(subId);
+      return brief;
+    },
+    handoff: async (input) => {
+      const { chatKey } = input;
+      if (!isGroupChatKey(chatKey)) return { status: "error", spokenTexts: [] };
+      if (input.brief?.action === BRIEF_IGNORE && !input.mustAnswer) {
+        recordSilentBeat(chatKey);
+        return { status: "brain_ignore", spokenTexts: [] };
+      }
+      const fish = getFish();
+      const templates = brainContextMessages(fish.prompts.messages);
+      const candidates = speakerCandidatesForChat(chatKey);
+      const uncensored = fishConfig().config.uncensoredModels;
+      const brief = input.brief ?? buildFallbackBrief(input.recentMessages, templates.brainFallbackScene);
+      const now = Date.now();
+      const result: RunGroupSpeakerResult = await runGroupSpeaker({
+        prompts: fish.prompts,
+        chatKey,
+        conversationId: input.convId,
+        packet: { beat: input.beat, brief, snapshot: trackerOf(chatKey).snapshot(), recentMessages: input.recentMessages },
+        candidates,
+        circuit: modelCircuit,
+        isUncensoredModelOf: (key, active) => key === chatKey && isUncensoredModel(uncensored, active?.provider, active?.modelId),
+        quoteIds: input.quoteIds,
+        ...(input.anchorMsgId !== undefined ? { anchorMsgId: input.anchorMsgId } : {}),
+        mustReply: input.mustAnswer,
+        seenLinks: input.seenLinks,
+        enqueue: input.enqueue,
+        onSayCall: input.onSayCall,
+        models,
+        now: () => now,
+      });
+      for (const entry of result.usage) {
+        usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, now, "speaker");
+      }
+      if (result.error !== undefined) console.warn(`[鱼缸] ${chatKey} Speaker 异常：${result.error}`);
+      if (result.spokenTexts.length === 0) {
+        recordSilentBeat(chatKey);
+        return { status: result.error !== undefined ? "error" : "silent", spokenTexts: [] };
+      }
+      recordBotSpeak(chatKey, result.spokenTexts, result.firstSpeakAt ?? now);
+      return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: result.firstSpeakAt };
+    },
+  };
+}
+
+/** 群聊进程级唯一桥实例（会话键隔离全部在 Map 内）。 */
+export const groupBrainBridge = createGroupBrainBridge();

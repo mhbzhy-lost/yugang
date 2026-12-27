@@ -94,6 +94,8 @@ export interface InboundPipelineDeps {
   recent: Map<string, RecentChatMessage[]>;
   recentCap: () => number;
   rememberBySender: (chatKey: string, userId: number | string, line: RecentChatMessage) => void;
+  /** 群消息入站 → Brain → Speaker 交棒桥的客观场感（per-chat social state）。 */
+  recordPeerMessage?: (chatKey: string, line: RecentChatMessage) => void;
   scrubRecentMessage: (chatKey: string, userId: number | string, messageId?: string | number, arrivalSeq?: number) => void;
   nameToQq: Map<string, Map<string, string>>;
   chatlog: { append: (entry: ChatlogEntry) => void };
@@ -353,6 +355,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     recent.set(msg.chatKey, bucket);
     mctx.bucket = bucket;
     if (isGroupChatKey(msg.chatKey)) rememberBySender(msg.chatKey, msg.userId, recentEntry);
+    if (isGroupChatKey(msg.chatKey)) deps.recordPeerMessage?.(msg.chatKey, recentEntry);
 
     if (msg.nickname) {
       const names = nameToQq.get(msg.chatKey) ?? new Map<string, string>();

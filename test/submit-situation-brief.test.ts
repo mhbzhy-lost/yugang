@@ -6,7 +6,7 @@
  *  - 校验失败 isError 且不设 terminate，模型原地纠错。
  *
  * 闭环走真实 openFish 装配：Task 4 阶段 submit_situation_brief 由 sessionToolChangeFor 从所有会话静态剔除
- *（STAGED_TOOL_NAMES，待 Task 6 原子切入群聊面），这里用 `tools: { remove: [] }` 建一个全量根会话把它挂回送模面。
+ *（现已随 GROUP_ALLOWED_TOOL_NAMES 投影到群聊面），这里用 `tools: { remove: [] }` 建一个全量根会话把它挂回送模面。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ import { openFish } from "../src/harness.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
-import { STAGED_TOOL_NAMES } from "../src/tools/catalog.ts";
+import { GROUP_ALLOWED_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { createSubmitSituationBriefTool } from "../src/tools/submit_situation_brief/tool.ts";
 import type { ToolPackageDeps, ToolManifest } from "../src/tools/types.ts";
 
@@ -109,7 +109,7 @@ test("四件套契约：schema 顶层唯一键 parameters、字段严格对齐 S
     assert.equal(center[key], undefined, `文案 key ${key} 不得与中心表重名`);
   }
   assert.equal(skipsSeenLinkHarvest(NAME), true, "简报文本不得洗白外链");
-  assert.ok(STAGED_TOOL_NAMES.has(NAME), "Task 6 原子切入前不对任何会话投影");
+  assert.ok(GROUP_ALLOWED_TOOL_NAMES.has(NAME), "Task 6 后只投影到群聊主鱼面");
 });
 
 test("合法 handoff：写入 onSituationBrief(subId, brief)、伪造 id 剥离、control.terminate", async () => {

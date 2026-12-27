@@ -61,13 +61,13 @@ test("群映射落盘：重开还是同一个会话", async () => {
   const db = join(mkdtempSync(join(tmpdir(), "yg-db-")), "fish.db");
 
   const first = await (await boot(db, [])).fish;
-  const conv = await first.group("qq:group:42");
+  const conv = await first.group("qq:private:42");
   const id = conv.id;
   await first.close();
 
   const second = await (await boot(db, [])).fish;
   try {
-    const again = await second.group("qq:group:42");
+    const again = await second.group("qq:private:42");
     assert.equal(again.id, id, "重开之后会话变了，记忆接不上");
   } finally {
     await second.close();
@@ -82,7 +82,7 @@ test("崩在发送前：重开后补发，且只补一次", async () => {
   const built = await boot(db, outbox);
   const { faux } = built;
   const first = await built.fish;
-  const conv = await first.group("qq:group:7");
+  const conv = await first.group("qq:private:7");
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["在的"] }] })], { stopReason: "toolUse" }),
     fauxAssistantMessage("好了"),
@@ -112,7 +112,7 @@ test("发送失败保留未决：不重试，也不跳过队首发后面的", as
   const { faux } = built;
   const open = await built.fish;
   try {
-    const conv = await open.group("qq:group:9");
+    const conv = await open.group("qq:private:9");
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["喂"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
@@ -331,7 +331,7 @@ test("tool-surface 同轮增量记录工具返回到 secrets 并拦截 say_words
   const { faux } = built;
   const fish = await built.fish;
   try {
-    const conv = await fish.group("qq:group:secret");
+    const conv = await fish.group("qq:private:secret");
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("dispatch", { action: "cancel", jobId: NOTE })], { stopReason: "toolUse" }),
       fauxAssistantMessage(

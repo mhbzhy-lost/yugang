@@ -155,7 +155,7 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
   );
 });
 
-test("人格开口分寸 engage.md 融入群聊 system prompt、私聊不注入：群聊 / 私聊 × 全部人格逐一核验", async () => {
+test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼人格书且不注入 engage：群聊 / 私聊 × 全部人格逐一核验", async () => {
   const prompts = loadPrompts(PROMPT_ROOT);
   const names = ["默认", ...Object.keys(prompts.personas)];
   assert.equal(names.length, 10);
@@ -168,12 +168,15 @@ test("人格开口分寸 engage.md 融入群聊 system prompt、私聊不注入�
     assert.equal(report.route.effectivePersona, persona, `${label}：人格没有真正切过去`);
     const system = report.collapsed.systemPrompt;
     const personaBody = persona === "默认" ? prompts.persona : (prompts.personas[persona]?.body ?? "");
-    assert.ok(personaBody.length > 0 && system.includes(personaBody.slice(0, 40)), `${label}：persona section 未拼入人格书`);
+    assert.ok(personaBody.length > 0, `${label}：人格书为空`);
     const engage = personaEngageOf(prompts, persona);
     assert.ok(engage.length > 0, `${label}：personaEngageOf 为空`);
     if (kind === "group") {
-      assert.ok(system.includes("## 开口分寸"), `${label}：群聊 system prompt 必须包含 ## 开口分寸`);
-      assert.ok(system.includes(engage), `${label}：群聊 system prompt 必须拼入该人格 engage.md 正文`);
+      assert.equal(system.includes(personaBody.slice(0, 40)), false, `${label}：群聊零人格主鱼不得拼入人格书`);
+      assert.equal(system.includes("## 开口分寸"), false, `${label}：群聊不得拼入 ## 开口分寸`);
+      assert.equal(system.includes(engage), false, `${label}：群聊不得拼入该人格 engage.md 正文`);
+      assert.ok(system.includes(prompts.groupBrain.slice(0, 40)), `${label}：群聊必须拼入 group_brain`);
+      assert.ok(report.collapsed.sections.some((s) => s.key === "group_brain"), `${label}：缺少 group_brain section`);
     } else {
       assert.equal(system.includes("## 开口分寸"), false, `${label}：私聊不得拼入 ## 开口分寸`);
       for (const line of engage.split("\n").map((l) => l.trim()).filter((l) => l.length >= 6)) {
@@ -191,7 +194,7 @@ test("root 路由审查视图与建会话同口径：套用 sessionToolChangeFor
   assert.ok(!names.includes("config"), `root 路由工具面不得含 config，实际：${names.join(",")}`);
   assert.deepEqual([...report.tools.privateOnlyTools], [], "审查报告不得再把 config 计为暴露的私聊专属工具");
   assert.ok(!report.diagnostics.some((d) => d.code === "group_chat_exposes_private_tools"), `root 路由零 P0 工具面泄漏：${JSON.stringify(report.diagnostics.filter((d) => d.severity === "P0"))}`);
-  assert.ok(names.includes("say_words") && names.includes("dispatch"), "其余 eager 工具照常在册");
+  assert.ok(names.includes("look") && names.includes("dispatch") && names.includes("submit_situation_brief"), "root / 群口径其余认知工具照常在册");
   // 群聊 / 私聊路由行为不变：私聊仍全量含 config
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   assert.ok(priv.tools.eager.map((t) => t.name).includes("config"), "私聊仍含 config");
@@ -227,7 +230,7 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   assert.equal(compacted.diagnostics.filter((d) => d.severity === "P1").length, 0);
 });
 
-test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduct/记忆隔离、memory 排在 watched 之前", async () => {
+test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变、私聊 ops / 记忆隔离、memory 排在 watched 之前", async () => {
   const [freeStd, legacyStd, freeUnc, priv, privNoMaster, withMemAndWatch] = await Promise.all([
     inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: false }),
     inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", uncensored: false }),
@@ -244,11 +247,13 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
 
   const sceneOf = (r: typeof freeStd) => r.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
   const conductOf = (r: typeof freeStd) => r.collapsed.sections.find((s) => s.key === "conduct")?.text ?? "";
-  assert.ok(sceneOf(freeStd).includes("自由活动群"), "free 群聊 scene 应包含自由活动群段");
-  assert.equal(sceneOf(legacyStd).includes("自由活动群"), false, "legacy 群聊 scene 应裁掉自由活动群段");
-  assert.ok(conductOf(freeStd).includes("群聊道德边界"), "standard 群聊应注入标准 conduct section");
-  assert.ok(conductOf(freeUnc).includes("开放模式"), "uncensored 群聊应注入开放 conduct section");
-  assert.ok(freeStd.collapsed.ratios.conduct.chars > 0, "ratios.conduct 应统计 conduct 字符数");
+  // 群聊单轨：free / legacy × standard / uncensored 一律零 scene / conduct，group_brain 同文
+  assert.equal(sceneOf(freeStd), "", "群聊零 scene");
+  assert.equal(sceneOf(legacyStd), "", "群聊零 scene（legacy）");
+  assert.equal(conductOf(freeStd), "", "群聊零 conduct（standard）");
+  assert.equal(conductOf(freeUnc), "", "群聊零 conduct（uncensored）");
+  assert.equal(freeStd.collapsed.sections.some((s) => s.key === "group_brain"), true, "群聊应有 group_brain section");
+  assert.equal(freeStd.collapsed.sections.find((s) => s.key === "group_brain")?.text, freeUnc.collapsed.sections.find((s) => s.key === "group_brain")?.text, "group_brain 不随 conduct / engage 模式变");
   assert.equal(priv.collapsed.sections.some((s) => s.key === "conduct"), false, "私聊不应注入 conduct section");
 
   assert.equal(priv.collapsed.leadingContent.chars, 0, "私聊不应有 GroupProfile");
@@ -271,11 +276,11 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   assert.ok(memSections.includes("group_profile"), "应包含 group_profile section");
   assert.ok(memSections.includes("memory"), "应包含 memory section");
   assert.ok(memSections.includes("watched"), "应包含 watched section");
-  assert.ok(memSections.includes("conduct"), "应包含 conduct section");
+  assert.ok(memSections.includes("group_brain"), "应包含 group_brain section");
   assert.deepEqual(
     memSections,
-    ["runtime", "people", "scene", "conduct", "persona", "group_profile", "memory", "watched"],
-    `群聊 section 顺序应按稳定性严格递减，实际：${memSections.join(" -> ")}`,
+    ["runtime", "people", "group_brain", "group_profile", "memory", "watched"],
+    `群聊 section 顺序应为 runtime → people → group_brain → group_profile → memory → watched（零 scene / conduct / persona），实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
@@ -284,8 +289,8 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   );
   assert.deepEqual(
     freeUnc.collapsed.sections.map((s) => s.key),
-    ["runtime", "people", "scene", "conduct", "persona", "group_profile"],
-    "无 watched/memory 时群聊 conduct 应紧跟 scene 之后、persona 之前",
+    ["runtime", "people", "group_brain", "group_profile"],
+    "无 watched/memory 时群聊只拼 runtime → people → group_brain → group_profile",
   );
   assert.deepEqual(
     priv.collapsed.sections.map((s) => s.key),
@@ -303,7 +308,7 @@ test("路由差异：free vs legacy、standard vs uncensored、私聊 ops/conduc
   );
 });
 
-test("lore.md 直接并入 system prompt persona section（群聊与私聊共享），剥离遗留 keys: 行且不注入 [人设参考]", async () => {
+test("lore.md 直接并入私聊 system prompt persona section，剥离遗留 keys: 行且不注入 [人设参考]；群聊零残留", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-inspect-lore-"));
   try {
     cpSync(PROMPT_ROOT, dir, { recursive: true });
@@ -317,12 +322,12 @@ test("lore.md 直接并入 system prompt persona section（群聊与私聊共享
       promptRoot: dir,
     });
     const groupPersona = groupReport.collapsed.sections.find((s) => s.key === "persona");
-    assert.ok(groupPersona, "群聊缺少 persona section");
-    assert.match(groupPersona.text, /春节免单活动背景备忘/, "lore.md 正文必须并入群聊 persona section");
-    assert.doesNotMatch(groupPersona.text, /^\s*keys\s*:/im, "遗留 keys: 行不得泄漏进 persona section");
-    assert.doesNotMatch(groupPersona.text, /^title:\s*test$/m, "frontmatter 不得泄漏进 persona section");
+    assert.equal(groupPersona, undefined, "群聊零 persona section");
+    assert.equal(groupReport.collapsed.systemPrompt.includes("春节免单活动背景备忘"), false, "lore.md 正文不得泄漏进群聊 system prompt");
     assert.equal(groupReport.userMessage.text.includes("[人设参考]"), false, "群聊 userMessage.text 不应再含 [人设参考]");
-    assert.ok(groupReport.userMessage.text.includes("# QQ群聊（我：qwen｜有人@了你）"), "群聊 burst 观测应含 groupWindow 窗口头");
+    assert.ok(groupReport.userMessage.text.includes("群里有新消息啦。"), "群聊 burst 观测应含群聊窗口头 message_group_header");
+    assert.ok(groupReport.userMessage.text.includes("当前群内机器人称呼：qwen"), "群聊 burst 观测应含极简客观称呼行 brain_identity_line");
+    assert.ok(!groupReport.userMessage.text.includes("｜有人@了你"), "群聊零 presence 窗口状态文案");
     assert.ok(!groupReport.userMessage.text.includes("自由旁听："), "群聊 @ burst 观测不应含自由旁听提醒");
     assert.equal(groupReport.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
 
@@ -338,14 +343,14 @@ test("lore.md 直接并入 system prompt persona section（群聊与私聊共享
     assert.equal(privReport.userMessage.text.includes("[人设参考]"), false, "私聊 userMessage.text 不应再含 [人设参考]");
 
     const shardInspect = await inspectInitialSessionPrompt({ persona: "qwen", round: "shard" });
-    assert.ok(shardInspect.userMessage.text.includes("# QQ群聊（我：qwen｜旁听中）"), "群聊 shard 观测应含 groupWindow 窗口头");
-    assert.ok(shardInspect.userMessage.text.includes("自由旁听：") && shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 观测应含自由旁听提醒与 [潜水]");
+    assert.ok(shardInspect.userMessage.text.includes("群里有新消息啦。"), "群聊 shard 观测应含群聊窗口头");
+    assert.ok(!shardInspect.userMessage.text.includes("自由旁听：") && !shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 单轨后零自由旁听自判提示");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("双向静态隔离：私聊保留 9 工具（含 config & dispatch），群聊 8 工具零 P0；好友私聊剔除 config 保留 dispatch", async () => {
+test("双向静态隔离：私聊保留 9 工具（含 config & dispatch），群聊 4 个纯认知工具零 P0；好友私聊剔除 config 保留 dispatch", async () => {
   const priv = await inspectInitialSessionPrompt({ kind: "private", includeRemind: false });
   const names = priv.tools.eager.map((t) => t.name);
   assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), []);
@@ -362,7 +367,10 @@ test("双向静态隔离：私聊保留 9 工具（含 config & dispatch），�
   assert.ok(!names.includes("dispatch_sandbox"), "dispatch_sandbox 已随统一沙盒基座删除，不得回到私聊工具面");
   const grp = await inspectInitialSessionPrompt({ kind: "group" });
   const groupNames = grp.tools.eager.map((t) => t.name);
-  assert.equal(groupNames.length, 8, `群聊工具面必须恰好 8 个（say_words/say_meme/say_media/say_voice/react/look/video/dispatch），实际：${groupNames.join(",")}`);
+  assert.deepEqual([...groupNames].sort(), ["dispatch", "look", "submit_situation_brief", "video"], `群聊工具面必须恰好 4 个纯认知工具（look/video/dispatch/submit_situation_brief），实际：${groupNames.join(",")}`);
+  for (const name of ["say_words", "say_meme", "say_media", "say_voice", "react"]) {
+    assert.ok(!groupNames.includes(name), `群聊零工具发声层：不得暴露 ${name}，实际：${groupNames.join(",")}`);
+  }
   assert.ok(groupNames.includes("dispatch"), `群聊工具面必须含统一派单入口 dispatch，实际：${groupNames.join(",")}`);
   for (const name of ["read", "write", "edit", "grep", "bash"]) {
     assert.ok(!groupNames.includes(name), `沙盒五件套 ${name} 已下沉，不得出现在群聊工具面，实际：${groupNames.join(",")}`);
@@ -734,8 +742,9 @@ test("DB 只读校准：检出 prompt 漂移（drift）并定位变更 section �
 
     const personaDiff = cal.diff?.sections.find((s) => s.key === "persona");
     const sceneDiff = cal.diff?.sections.find((s) => s.key === "scene");
-    assert.equal(personaDiff?.status, "match");
-    assert.equal(sceneDiff?.status, "match");
+    assert.equal(cal.diff?.sections.find((s) => s.key === "group_brain")?.status, "match", "群聊 group_brain section 应比对为 match");
+    assert.ok(personaDiff === undefined || personaDiff.status !== "changed");
+    assert.ok(sceneDiff === undefined || sceneDiff.status !== "changed");
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

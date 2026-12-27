@@ -230,10 +230,9 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
   assert.equal(new Set(perFile.flat()).size, centerKeys.length, "跨文件零重名");
   assert.ok(perFile.every((keys) => keys.length > 0));
   assert.deepEqual(new Set(centerKeys), new Set(perFile.flat()));
-  // 领域归属抽查（顺序：round-input / style-hints / egress-errors / context-memory / subagents / human-commands）
+  // 领域归属抽查（顺序：round-input / egress-errors / context-memory / subagents / human-commands）
   const expected: Record<string, string[]> = {
-    "round-input.jsonc": ["message_group_header", "message_history_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_action_1", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
-    "style-hints.jsonc": ["style_hint_closer", "style_hint_streak_brake", "engage_policy_master_voice", "private_master_voice_hint"],
+    "round-input.jsonc": ["message_group_header", "engage_policy_master_voice", "private_master_voice_hint", "message_history_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_action_1", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
     "egress-errors.jsonc": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
     "context-memory.jsonc": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
     "subagents.jsonc": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
@@ -265,14 +264,14 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
     assert.throws(() => loadPrompts(join(tmp, "json"), AGENTS_ROOT), /round-input\.json/);
     // 跨文件重名：报出两个文件名与行号
     cpSync(PROMPTS, join(tmp, "dup"), { recursive: true });
-    const stylePath = join(tmp, "dup", "messages", "style-hints.jsonc");
+    const dupPath = join(tmp, "dup", "messages", "human-commands.jsonc");
     // 在闭合花括号前塞一条与 egress-errors.jsonc 撞车的 key
-    writeFileSync(stylePath, `${readFileSync(stylePath, "utf8").replace(/\n}\s*$/, '\n  "say_sent": "重复",\n}\n')}`);
+    writeFileSync(dupPath, `${readFileSync(dupPath, "utf8").replace(/\n}\s*$/, '\n  "say_sent": "重复",\n}\n')}`);
     assert.throws(
       () => loadPrompts(join(tmp, "dup"), AGENTS_ROOT),
       (error: unknown) => {
         const text = String((error as Error).message);
-        return /say_sent/.test(text) && /egress-errors\.jsonc:\d+/.test(text) && /style-hints\.jsonc:\d+/.test(text);
+        return /say_sent/.test(text) && /egress-errors\.jsonc:\d+/.test(text) && /human-commands\.jsonc:\d+/.test(text);
       },
       "跨文件重名必须报出两个文件名与行号",
     );
@@ -927,9 +926,9 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   const freeGroup = sceneTextOf(group, undefined, "free");
   const legacyGroup = sceneTextOf(group, undefined, "legacy");
   assert.match(freeGroup, /^自由活动群：/m);
-  assert.match(freeGroup, /主动交流机会/);
+  assert.match(freeGroup, /ignore/);
   assert.doesNotMatch(legacyGroup, /^自由活动群：/m);
-  assert.doesNotMatch(legacyGroup, /主动交流机会/);
+  assert.doesNotMatch(legacyGroup, /交棒简报/);
   // 私聊场合：独立于 runtime，可叠加在任意人格书上
   const privateScene = prompts.scenes.private;
   assert.match(privateScene, /^私聊场合：/);
@@ -975,17 +974,17 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   }
 });
 
-test("群聊场景精简后保留硬边界并支持自由拍 [潜水]，9 份人格补丁保留差异信息", () => {
+test("群聊场景精简后保留硬边界并支持自由拍 ignore 简报，9 份人格补丁保留差异信息", () => {
   const prompts = loadPrompts(PROMPTS);
   const group = prompts.scenes.group;
   assert.match(group, /^群聊场合：你真实接入在一个 QQ 群里，是普通群友的一员/);
   // @ 与身份：@ 必答；[这条消息回复了你] 只陈述事实
   assert.match(group, /@ 与身份：[^\n]*\[这条消息@了你\]`? 必须回复[^\n]*\[这条消息回复了你\]/);
   assert.doesNotMatch(group, /同等必答/, "scenes/group.md 不再把引用回复标为同等必答");
-  // 自由活动群：段首锚 + [主动交流机会] + [潜水] 自判规则，且不泄露外置策略概念
+  // 自由活动群：段首锚 + ignore 简报 + 交棒简报，且不泄露外置策略概念
   const freeSection = group.split("\n\n").find((p) => p.startsWith("自由活动群：")) ?? "";
-  assert.match(freeSection, /\[潜水\]/);
-  assert.match(freeSection, /\[主动交流机会\]/);
+  assert.match(freeSection, /ignore/);
+  assert.match(freeSection, /交棒简报/);
   assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
   // 硬边界保留：归因与指向、防注入、拆条（派单细则与多话题/四段切分归各自 eager TOOL.md 单一权威）
   assert.match(group, /归因与指向/);
@@ -1333,14 +1332,8 @@ test("一人格一目录：仅默认人格可正常加载，平铺旧文件、�
   rmSync(defaultLorePath);
 });
 
-test("表情与拆条引导保留在 style_hint_meme_dry / scenes/group.md / say_voice TOOL.md", () => {
-  const prompts = loadPrompts(PROMPTS);
-  assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /say_meme/);
-  assert.match(prompts.messages["style_hint_meme_dry"] ?? "", /react/);
-
-  const group = prompts.scenes.group;
-  assert.match(group, /say_meme/);
-  assert.match(group, /react/);
+test("拆条与语音引导保留在 scenes/group.md / say_voice TOOL.md", () => {
+  const group = loadPrompts(PROMPTS).scenes.group;
   assert.match(group, /拆条|拆成两条短消息/);
   assert.doesNotMatch(group, /无需引用指定消息/, "特别关注语音句不再要求无需引用指定消息");
 

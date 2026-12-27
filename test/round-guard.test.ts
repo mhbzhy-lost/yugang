@@ -90,18 +90,21 @@ test("runtime.ts 接线契约：submitRound 必须登记在途、已开口不重
   assert.match(body, /totalSayCount\s*>\s*0[\s\S]*await drainLoop\(\)/, "已开口但收尾失败的轮次也必须 drainLoop 发出已入队回复");
 });
 
-test("rounds.ts 接线契约：接入 GroupPresenceTracker、groupWindow、自由拍 [潜水] 提示、react 记入 spoke 与 resetGroupPresence", () => {
+test("rounds.ts 接线契约：群聊单轨经 groupBrainBridge 交棒 Speaker、入站拼 brainIdentity、零 [潜水] 提示与 resetGroupPresence", () => {
   const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
-  assert.ok(src.includes("createGroupPresenceTracker("), "rounds.ts 必须实例化 createGroupPresenceTracker");
-  assert.ok(src.includes("groupWindow:"), "flushBurst / submitShardRound 必须传入 groupWindow");
-  assert.ok(src.includes("finalizeRoundText(") && src.includes("isFreeGroupBeat"), "自由拍必须经 finalizeRoundText 注入 group_self_gate_hint");
-  assert.ok(src.includes("formatGroupPresenceStatus("), "窗口状态文案应经 formatGroupPresenceStatus 生成");
-  assert.ok(src.includes("lastReact !== reactBefore"), "react 应计入 spoke = true");
-  assert.ok(src.includes("spokenTexts.length > 0") && src.includes('spoken ? "spoke" : reactedInRound ? "reacted" : "skipped"'), "存在感记账必须区分 spoke / reacted / skipped 且只认真实成功出站或 react（不得用入口计数 totalSayCount）");
+  assert.ok(src.includes("groupBrainBridge") && src.includes("groupBrain.reset("), "rounds.ts 必须接入 groupBrainBridge（群聊 socialState + briefSlot）");
+  assert.ok(src.includes("groupBrain.handoff("), "群聊轮必须在 runSubmission 内交棒 Speaker");
+  assert.ok(src.includes("finalizeRoundText("), "自由拍仍经 finalizeRoundText 打包围栏外指令");
+  assert.ok(!src.includes("[潜水]"), "群聊零 [潜水] 自判提示");
+  assert.ok(!src.includes("style" + "Tail"), "群聊零风格尾注");
+  assert.ok(src.includes("spokenTexts.length > 0"), "群聊存在感只认 Speaker 真实成功出站（不得用入口计数 totalSayCount）");
+  assert.ok(src.includes('result.status === "done"') && src.indexOf("groupBrain.handoff(") < src.indexOf("clearSeenLinks(subId)"), "handoff 必须在 clearSeenLinks / 释放 inFlight 之前（S7）");
+  const bridge = readFileSync(fileURLToPath(new URL("../src/app/group-brain-bridge.ts", import.meta.url)), "utf8");
+  assert.ok(bridge.includes('status: "brain_ignore"') && src.includes('groupOutcome?.status === "brain_ignore"'), "brief.action=ignore 且非必答必须记 brain_ignore 且不唤 Speaker");
   assert.ok(src.includes('roundKind !== "worker"'), "存在感记账应覆盖回注轮/主动轮实际开口");
-  assert.ok(src.includes("presenceTracker.recordOutcome("), "submitRound 结束时应更新 GroupPresenceTracker");
+  assert.ok(src.includes("groupBrain.onSituationBrief(") && src.includes("groupBrain.takeBrief("), "群聊轮必须经 briefSlot 接收并读取 submit_situation_brief");
   assert.ok(src.includes("resetGroupPresence"), "RoundEngine 应暴露 resetGroupPresence 供切人格重置");
 
   const runtime = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
-  assert.ok(runtime.includes("resetGroupPresence("), "runtime.ts 应在切人格时重置群聊旁听计数");
+  assert.ok(runtime.includes("resetGroupPresence("), "runtime.ts 应在切人格时重置群聊 socialState");
 });

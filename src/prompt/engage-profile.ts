@@ -8,7 +8,7 @@
  *    `metaphor_ratio` / `signature_ratio` / `signature_tokens` / `tiny_tokens`），不再含外置 planner move 五比例；
  *  - 宽容忽略历史遗留的 `react_ratio` / `ask_ratio` / `chime_ratio` / `riff_ratio` / `answer_ratio` 等未知键，
  *    仅在空文档、缺闭合 `---`、重复键、数值越界、`signature_tokens` / `tiny_tokens` 超上限或剥离后正文为空时抛错；
- *  - `signatureTokens` 与 `tinyTokens` 同步喂给零成本本地 `src/egress/style-hint.ts`（运行时不再做滑窗强制干预）；
+ *  - `signatureTokens` 与 `tinyTokens` 只供离线风格统计（`hitSignatureTokens`），运行时零滑窗强制干预；
  *    其余量化字段仅供离线观测 `scripts/style-eval.ts` 与 `scripts/itbed/chatlog-replay.ts` 红绿灯打分。
  *
  * 本模块零副作用、零文件 IO：只解析字符串，路径与读取由 src/prompt/index.ts 负责。
@@ -109,6 +109,16 @@ const KEY_VALUE_RE = /^([A-Za-z0-9_]+):\s*(.*)$/;
 const TOKEN_SPLIT_RE = /[,，]/;
 
 /** 招牌词匹配归一：全角波浪号归半角、英文不区分大小写（文本与 token 两侧同一规则）。 */
+/** 文本是否命中任一招牌词（`~` / `～` 归一、英文不区分大小写）；白名单为空恒 false。仅供离线风格统计。 */
+export function hitSignatureTokens(text: string, tokens: readonly string[]): boolean {
+  if (tokens.length === 0) return false;
+  const haystack = normalizeSignatureText(text);
+  return tokens.some((token) => {
+    const needle = normalizeSignatureText(token);
+    return needle.length > 0 && haystack.includes(needle);
+  });
+}
+
 export function normalizeSignatureText(text: string): string {
   return text.replace(/～/g, "~").toLowerCase();
 }

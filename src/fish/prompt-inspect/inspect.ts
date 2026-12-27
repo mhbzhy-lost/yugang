@@ -27,7 +27,6 @@ import {
 import { MemoryStorage, type Conversation } from "@earendil-works/pi-durable";
 import { isPrivateChatKey } from "../../channel/address.ts";
 import { withContext } from "../../channel/debounce.ts";
-import { formatGroupPresenceStatus } from "../../channel/group-presence.ts";
 import type { EngagementMode } from "../../fish-config.ts";
 import { openFish, DEFAULT_PERSONA, type ModelRef } from "../../harness.ts";
 import { privateMemoryKeyOf } from "../../memory/scope.ts";
@@ -49,7 +48,7 @@ import {
   WatchDoc,
 } from "../../store.ts";
 import { SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../../tools/loader.ts";
-import { GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES, STAGED_TOOL_NAMES } from "../../tools/catalog.ts";
+import { GROUP_ALLOWED_TOOL_NAMES, GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES } from "../../tools/catalog.ts";
 import { loadToolManifests } from "../../tools/manifest.ts";
 import { makeReminderTask } from "../../tools/remind/task.ts";
 import {
@@ -480,10 +479,7 @@ export async function inspectInitialSessionPrompt(
       ];
       const listText = renderOpenMessageList(items, messages, masterOf, watchedOf, {
         referenceNow: nowTs,
-        groupWindow: {
-          persona: effectivePersona,
-          status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
-        },
+        brainIdentity: effectivePersona,
       });
       const quotedText = renderOpenQuotedText(items, messages);
       baseUserText = [listText, quotedText].filter((s) => s.length > 0).join("\n\n");
@@ -518,10 +514,7 @@ export async function inspectInitialSessionPrompt(
         master: master ?? undefined,
         watched: watchedOf,
         now: nowTs,
-        groupWindow: {
-          persona: effectivePersona,
-          status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }, { mentionsBot: true }),
-        },
+        brainIdentity: effectivePersona,
       }).content;
     }
 
@@ -545,7 +538,6 @@ export async function inspectInitialSessionPrompt(
       {
         messages,
         isGroup: kind === "group",
-        isFreeGroupBeat: kind === "group" && round === "shard",
         persona: effectivePersona,
         nonce: "insp",
         roundNow: nowTs,
@@ -626,8 +618,11 @@ export async function inspectInitialSessionPrompt(
     const toolsRoot = fileURLToPath(new URL("../../tools/", import.meta.url));
     const manifestByName = loadToolManifests(toolsRoot, { memeTags: fish.prompts.memeTags });
 
-    // 已启用但没进送模工具面、也不是本路由预期静态剔除集（私聊剔群聊专属、其余剔 config）的工具 = deferred 残留：全静态 eager 下必须为空
-    const staticallyRemoved = new Set([...(kind === "private" ? GROUP_ONLY_TOOL_NAMES : PRIVATE_ONLY_TOOL_NAMES), ...STAGED_TOOL_NAMES]);
+    // 已启用但没进送模工具面、也不是本路由预期静态剔除集（私聊剔群聊专属与交棒工具、群聊只留认知 4 工具）的工具 = deferred 残留：全静态 eager 下必须为空
+    const staticallyRemoved =
+      kind === "private"
+        ? new Set([...GROUP_ONLY_TOOL_NAMES, "submit_situation_brief"])
+        : new Set(fish.toolNames.filter((name) => !GROUP_ALLOWED_TOOL_NAMES.has(name)));
     const deferred = fish.toolNames
       .filter((name) => !eagerSet.has(name) && !staticallyRemoved.has(name))
       .map((name) => {

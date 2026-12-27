@@ -526,7 +526,6 @@ export interface ReplayBeatRun {
   readonly voicedCount: number;
   /** 本拍成功完成的非文字表达（say_meme / say_voice / react）。 */
   readonly hasExpressiveMedia: boolean;
-  readonly silentTag: boolean;
   readonly status: string;
   readonly error?: string;
 }
@@ -642,11 +641,10 @@ export function renderReplayReport(input: {
   const { profile, runs } = input;
   const spokeRuns = runs.filter(isSpokeBeatRun).length;
   const silentRuns = runs.length - spokeRuns;
-  const silentTagRuns = runs.filter((r) => r.silentTag).length;
   out.push(`# 风格回放报告（真进程 · 线上对等）：${input.persona} @ ${input.chatKey}`);
   out.push("");
   out.push(`- 原话簿文件 ${input.files} 个，坏行 ${input.badLines} 行；提取 ${input.beats.length} 拍，回放 ${runs.length} 拍`);
-  out.push(`- 发言 ${spokeRuns} / ${runs.length}（${pct(spokeRuns, runs.length)}）｜潜水 ${silentRuns} / ${runs.length}（${pct(silentRuns, runs.length)}，显式 [潜水] ${silentTagRuns} 拍）`);
+  out.push(`- 发言 ${spokeRuns} / ${runs.length}（${pct(spokeRuns, runs.length)}）｜沉默 ${silentRuns} / ${runs.length}（${pct(silentRuns, runs.length)}）`);
   if (profile) {
     const parts: string[] = [];
     if (profile.lengthP50 !== undefined) parts.push(`P50 ${profile.lengthP50} 字`);
@@ -670,7 +668,7 @@ export function renderReplayReport(input: {
     if (run.spoken.length === 0 && run.reactedCount > 0) out.push(`- 主鱼：贴表情 ×${run.reactedCount}（${run.status}）`);
     else if (run.spoken.length === 0 && run.voicedCount > 0) out.push(`- 主鱼：语音 ×${run.voicedCount}（${run.status}）`);
     else if (run.spoken.length === 0 && run.spokeCount > 0) out.push(`- 主鱼：非文字消息 ×${run.spokeCount}（${run.status}）`);
-    else if (run.spoken.length === 0) out.push(`- 主鱼：${run.silentTag ? "[潜水]" : "沉默"}（${run.status}）`);
+    else if (run.spoken.length === 0) out.push(`- 主鱼：${"沉默"}（${run.status}）`);
     else for (const text of run.spoken) out.push(`- 主鱼（${[...text].length} 字）：${firstSentence(text, 120)}`);
   }
   out.push("");
@@ -1065,7 +1063,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       outOffset = outboundSize(ready.outbound);
       const toolOffset = outboundSize(ready.toolCalls);
 
-      let flushBody: { status?: string; outcome?: { seq: number; status: string; spokeCount: number; silentTag: boolean; assistantCalls: number; error?: string }; error?: string };
+      let flushBody: { status?: string; outcome?: { seq: number; status: string; spokeCount: number; assistantCalls: number; error?: string }; error?: string };
       try {
       const expectedIds: string[] = [];
       for (const msg of beat.messages) {
@@ -1093,7 +1091,6 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           reactedCount: 0,
           voicedCount: 0,
           hasExpressiveMedia: false,
-          silentTag: false,
           status: "error",
           error,
         });
@@ -1105,7 +1102,6 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       outOffset = delta.nextOffset;
       const parsedOut = extractSpokenFromOutbound(delta.entries);
       const outcome = flushBody.outcome;
-      const silentTag = outcome?.silentTag === true;
       const status = outcome?.status ?? flushBody.status ?? "unknown";
       const error = outcome?.error ?? flushBody.error;
       // 只统计本拍新增、且本拍成功完成（排除 error / 超时拍残留调用）的工具调用
@@ -1122,7 +1118,6 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         reactedCount: parsedOut.reactedCount,
         voicedCount: beatToolSummary.voicedCount,
         hasExpressiveMedia: beatToolSummary.hasExpressiveMedia,
-        silentTag,
         status,
         ...(error ? { error } : {}),
       });

@@ -229,7 +229,7 @@ test("installStartupMigrations：AgentDoc 与目标全字段一致时跳过 conf
     [101, alignedDraft({ thinkingLevel: "high" })],
     [102, (() => { const d = alignedDraft({ thinkingLevel: "high" }); delete d.tools; return d; })()],
   ]);
-  const fake = fakeHarness({ "qq:group:1": 101, "qq:private:2": 102 }, drafts);
+  const fake = fakeHarness({ "qq:private:1": 101, "qq:private:2": 102 }, drafts);
 
   const cache = await runMigration(fake, { model: MODEL, thinkingLevel: "high", master: "2" }, registered);
 

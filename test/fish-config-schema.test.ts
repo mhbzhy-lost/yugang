@@ -31,13 +31,11 @@ const {
   FISH_CONFIG_FIELDS,
   NEWS_DEFAULTS,
   SCREENSHOT_DEFAULTS,
-  STYLE_DEFAULTS,
   VIDEO_AUDIO_MAX_SECONDS_MAX,
   VIDEO_AUDIO_MAX_SECONDS_MIN,
   VIDEO_DEFAULTS,
   engageSettingsOf,
   loadFishConfig,
-  styleTuningOf,
 } = await import("../src/fish-config.ts");
 const { FISH_CONFIG_PATH } = await import("../src/paths.ts");
 
@@ -935,82 +933,4 @@ test("news 四处同步：fish.config.example 的 news.topics 与 NEWS_DEFAULTS 
   for (const key of ["maxOutput", "prioritySources", "github/dgtle", "AI 4", "科技数码 2"]) {
     assert.ok(newsRow.includes(key), `TOOL.md news 行必须说明 ${key}`);
   }
-});
-
-test("style / style.byModel：默认值、三层字段级合并、含 token/双斜杠模型键放行、原型污染与越界校验", () => {
-  // 缺省无 style 时返回 STYLE_DEFAULTS，零 problems
-  writeFileSync(CONFIG_PATH, JSON.stringify({}));
-  const emptyLoaded = loadFishConfig({ path: CONFIG_PATH });
-  assert.deepEqual(emptyLoaded.config.style, STYLE_DEFAULTS);
-  assert.deepEqual(emptyLoaded.problems, []);
-  assert.ok(FISH_CONFIG_FIELDS.some((f) => f.name === "style" && f.effect === "hot"));
-
-  // 三层字段级合并
-  const parsed = spec("style").check({
-    streakOffset: 0,
-    burstBrake: "normal",
-    rhythmCooldownTicks: 2,
-    byModel: {
-      "zai-coding-cn": { rhythmCooldownTicks: 3 },
-      "zai-coding-cn/glm-5.4": { streakOffset: 1, burstBrake: "strict" },
-      "qwen-token-plan-cn/qwen4-max": { burstBrake: "off" },
-      "openrouter/anthropic/claude-4": { streakOffset: -1 },
-    },
-  });
-  assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.problems ?? [], []);
-  const styleCfg = okValue(parsed) as typeof STYLE_DEFAULTS;
-  assert.deepEqual(styleTuningOf(styleCfg, "zai-coding-cn", "glm-5.4"), {
-    streakOffset: 1,
-    burstBrake: "strict",
-    rhythmCooldownTicks: 3,
-  });
-  assert.deepEqual(styleTuningOf(styleCfg, "qwen-token-plan-cn", "qwen4-max"), {
-    streakOffset: 0,
-    burstBrake: "off",
-    rhythmCooldownTicks: 2,
-  });
-  assert.deepEqual(styleTuningOf(styleCfg, "openrouter", "anthropic/claude-4"), {
-    streakOffset: -1,
-    burstBrake: "normal",
-    rhythmCooldownTicks: 2,
-  });
-
-  // 越界、原型污染与未知键
-  const badObj = JSON.parse(
-    '{"streakOffset":9,"burstBrake":"ultra","rhythmCooldownTicks":11,"bogus":1,"byModel":{"__proto__":{"burstBrake":"strict"},"bad/m":{"streakOffset":1.5,"burstBrake":"nope","rhythmCooldownTicks":-1,"extra":true},"ok/m":{"burstBrake":"off"}}}',
-    // 全非法对象已改为整块拒绝（见本用例末尾），这里保留 1 个合法 byModel 项以继续校验 problems 透出
-  );
-  const bad = spec("style").check(badObj);
-  assert.equal(bad.ok, true);
-  const badVal = okValue(bad) as typeof STYLE_DEFAULTS;
-  assert.equal(badVal.streakOffset, STYLE_DEFAULTS.streakOffset);
-  assert.equal(badVal.burstBrake, STYLE_DEFAULTS.burstBrake);
-  assert.equal(badVal.rhythmCooldownTicks, STYLE_DEFAULTS.rhythmCooldownTicks);
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.streakOffset")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.burstBrake")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.rhythmCooldownTicks")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.bogus")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.byModel.__proto__")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.byModel.bad/m.streakOffset")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.byModel.bad/m.burstBrake")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.byModel.bad/m.rhythmCooldownTicks")));
-  assert.ok((bad.problems ?? []).some((p) => p.includes("style.byModel.bad/m.extra")));
-  // F-8cfb8cae2137：全非法对象 / 含凭据键的对象不得 ok:true 静默回落默认值（会抹掉存量 style 与 byModel）
-  const allBad = rejectReason(spec("style").check({ bogus: 1, byModel: { "bad/m": { streakOffset: 1.5 } } }));
-  assert.match(allBad, /style\./);
-  assert.equal(rejectReason(spec("style").check({})), "style 没有任何有效的调优字段");
-  for (const credKey of ["apiKey", "token", "secret", "refreshToken", "accessToken"]) {
-    assert.match(
-      rejectReason(spec("style").check({ byModel: { "a/b": { [credKey]: "x" } } })),
-      /凭据|credential/i,
-      `style.byModel 内 ${credKey} 应按凭据键拒绝`,
-    );
-    assert.match(rejectReason(spec("style").check({ [credKey]: "x" })), /凭据|credential/i, `style.${credKey} 应按凭据键拒绝`);
-  }
-  // byModel 下的模型键名（如 qwen-token-plan-cn）不是凭据键，照常放行
-  const tokenNamedModel = okValue(spec("style").check({ byModel: { "qwen-token-plan-cn": { burstBrake: "strict" } } })) as typeof STYLE_DEFAULTS;
-  assert.deepEqual(tokenNamedModel.byModel["qwen-token-plan-cn"], { burstBrake: "strict" });
-  const onlyBadTop = okValue(spec("style").check({ bogus: 1, byModel: { "a/b": { burstBrake: "off" } } })) as typeof STYLE_DEFAULTS;
-  assert.deepEqual(onlyBadTop.byModel["a/b"], { burstBrake: "off" }, "顶层全非法但 byModel 有合法项时仍 ok");
 });

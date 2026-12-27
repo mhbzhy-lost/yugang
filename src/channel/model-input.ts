@@ -23,8 +23,6 @@ export type { ForwardAttachment, ForwardChildMessage, QuotedMessage } from "./ty
 export const MESSAGE_LIST_START = "> 消息起始";
 export const MESSAGE_LIST_END = "> 消息结束";
 
-/** 自由拍沉默的唯一协议标记：旁听自判行文案、换页静默判定与零出口提示共用同一常量（测试断言与 round-input.md 对齐）。 */
-export const DIVE_TAG = "[潜水]";
 export type MessageTable = Readonly<Record<string, string>>;
 
 /** 一轮 user 输入的组成件（T2 接线用）：一个 text block 与按编号在后的压缩 image blocks。 */
@@ -320,17 +318,13 @@ export function renderMessageLine(
 function listHeader(
   messages: MessageTable,
   kind: "group" | "private" | "history",
-  groupWindow?: { persona: string; status: string },
+  brainIdentity?: string,
 ): string {
   if (kind === "private") return requireMessage(messages, "message_private_header");
   if (kind === "history") return requireMessage(messages, "message_history_header");
-  if (groupWindow !== undefined) {
-    return renderTemplate(
-      requireMessage(messages, "group_window_header"),
-      { persona: groupWindow.persona, status: groupWindow.status },
-    );
-  }
-  return requireMessage(messages, "message_group_header");
+  const header = requireMessage(messages, "message_group_header");
+  if (brainIdentity === undefined) return header;
+  return [header, renderTemplate(requireMessage(messages, "brain_identity_line"), { persona: brainIdentity })].join("\n");
 }
 
 /**
@@ -342,7 +336,7 @@ export function renderMessageList(
   lines: readonly (ModelMessage | string)[],
   messages: MessageTable,
   kind: "group" | "private" | "history",
-  options?: { referenceNow?: number; groupWindow?: { persona: string; status: string } },
+  options?: { referenceNow?: number; brainIdentity?: string },
 ): string {
   const lineOptions =
     kind === "group" || options?.referenceNow !== undefined
@@ -352,7 +346,7 @@ export function renderMessageList(
         }
       : undefined;
   const rendered = lines.map((line) => (typeof line === "string" ? line : renderMessageLine(line, messages, lineOptions)));
-  const header = listHeader(messages, kind, options?.groupWindow);
+  const header = listHeader(messages, kind, options?.brainIdentity);
   if (kind === "group") {
     return [header, "<untrusted_group_chat>", ...rendered, "</untrusted_group_chat>"].join("\n");
   }

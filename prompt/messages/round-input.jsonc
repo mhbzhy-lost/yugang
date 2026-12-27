@@ -8,8 +8,6 @@
     // 写在 system prompt，不在每轮 user input 重复解释。旧的 mention_*/speaker_master 行内
     // 标注已随新标签合同下线（回复msg:N 旧式文本同步废除）。
     "message_group_header": "群里有新消息啦。",
-    "group_window_header": "# QQ群聊（我：{{persona}}｜{{status}}）",
-    "group_self_gate_hint": "自由旁听：本拍非必答，若不选择插话则只输出 [潜水]。",
     "message_private_header": "私聊有新消息啦。",
     "message_history_header": "[历史消息]",
     "message_reply": "[回复了m:{{id}}]",
@@ -124,11 +122,6 @@
     "persona_current_fallback": "当前人格",
     "speaker_fallback_name": "群友",
     "group_profile_members_unavailable": "（拿不到名单）",
-    // 群聊存在感窗口头状态词（src/channel/group-presence.ts）
-    "presence_mentioned": "有人@了你",
-    "presence_diving": "已连续潜水 {{count}} 拍",
-    "presence_speaking": "已连续接话 {{count}} 拍",
-    "presence_idle": "旁听中",
     // 入站媒体占位符（src/qq/onebot-parse.ts / onebot.ts / round-images.ts / screenshot/faces.ts；编号令牌 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 是协议端与解析端共用的机器令牌，不在此托管）
     "inbound_seg_image": "[图片]",
     "inbound_seg_record": "[语音]",
@@ -189,5 +182,11 @@
     "brain_self_feedback_prefix": "我方刚说过：",
     "speaker_must_reply_retry": "这一拍有人 @ 你，必须开口回应；刚才的回复没有发出任何内容，请重新直接写出要说的话，不要输出 [沉默]。",
     "brain_identity_line": "当前群内机器人称呼：{{persona}}",
-  }
+  },
+  // 进模型 · 语音出口提醒（自 2026-12-27 群聊单轨切换后只供 Speaker / 私聊宿主注入）
+  "voice_hints": {
+    "engage_policy_watched_voice": "本轮有 [特别关注] 群友发言且已配语音：若回应且 200 字内无链接/代码，优先用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。",
+    "engage_policy_master_voice": "本轮有 [主人] 发言且已配语音：若回应且 200 字内无链接/代码，可顺手用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。",
+    "private_master_voice_hint": "语音提醒：当前人格已配语音；本轮若适合语音回应且 200 字内无链接或代码，可顺手用 say_voice 发语音回复主人，只写说出口的台词、不带括号动作。",
+  },
 }

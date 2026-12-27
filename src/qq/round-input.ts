@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
 import { detectPromptInjection } from "../channel/prompt-guard.ts";
-import { wrapSystemReminder } from "../egress/style-hint.ts";
+import { wrapSystemReminder } from "@yugang/context";
 import { hasBiliVideoLink, hasOtherExternalHttpLink } from "../external/video-links.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import {
@@ -94,7 +94,7 @@ export function renderOpenMessageList(
   messages: MessageTable,
   masterOf: (userId: string | number) => boolean,
   watchedOf: (userId: string | number) => boolean,
-  options?: { referenceNow?: number; groupWindow?: { persona: string; status: string } },
+  options?: { referenceNow?: number; brainIdentity?: string },
 ): string {
   const models: ModelMessage[] = items.map((item) => ({
     ...(item.messageId !== undefined ? { messageId: item.messageId } : {}),
@@ -325,17 +325,6 @@ export function appendConditionalRoundHints(
   return appendToRoundReminderBlock(content, hints);
 }
 
-
-/**
- * 为自由拍（非 @ 且非主动交流机会）追加自由旁听自判行（独立辅助入口，幂等；生产三端统一走 finalizeRoundText）。
- */
-export function appendGroupSelfGateHint(content: string, messages: MessageTable): string {
-  if (!content) return content;
-  if (hasRoundLinePrefix(content, hintPrefixOf(messages, "group_self_gate_hint"))) return content;
-  const hint = requireMessage(messages, "group_self_gate_hint");
-  if (!hint) return content;
-  return appendToRoundReminderBlock(content, [hint]);
-}
 
 /** 判断一段尾块是否为 `<system-reminder kind="round"...>` 块（绝不匹配 `kind="style"`）。 */
 function parseRoundReminderPart(part: string): { id?: string; lines: string[] } | undefined {
@@ -664,8 +653,6 @@ export function applyGroupInjectionGuard(
 export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   /** 是否为群聊会话：群聊包裹 `<untrusted_group_chat id="...">` 并附加身份锚点；私聊包裹 `<untrusted_private_chat id="...">`。 */
   isGroup: boolean;
-  /** 是否为自由旁听拍（注入自由旁听自判行）；`streakBraked: true` 时跳过避免与连插刹车冲突。 */
-  isFreeGroupBeat?: boolean; streakBraked?: boolean;
   /** 当前群聊生效人格名（用于身份锚点）。 */
   persona: string;
   /** 可选固定 nonce（测试 / prompt-inspect 使用）；缺省随机 4 位 hex。 */
@@ -678,8 +665,6 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   chatDrawEnabled?: boolean;
   /** 是否为子代理回注轮。 */
   isSubagentResult?: boolean;
-  /** 动态风格与表达干预行（统一包进绝对末尾的独立 `<system-reminder kind="style"...>` 块）。 */
-  hostStyleTailLines?: readonly string[];
 }
 
 /** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
@@ -720,10 +705,6 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
       hasGifAutoCollect: options.hasGifAutoCollect,
     }, ""));
   }
-  if (options.isGroup && options.isFreeGroupBeat && !isSubagentResult && options.streakBraked !== true) {
-    const gateHint = requireMessage(options.messages, "group_self_gate_hint");
-    if (gateHint) roundLines.push(gateHint);
-  }
   if (anchorLine) roundLines.push(anchorLine);
   if (options.inflightHint && options.inflightHint.trim().length > 0) {
     roundLines.push(options.inflightHint.trim());
@@ -742,13 +723,6 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
       ...(nonce ? { id: nonce } : {}),
     });
     if (roundBlock) out = `${out}\n\n${roundBlock}`;
-  }
-  if (options.hostStyleTailLines && options.hostStyleTailLines.length > 0) {
-    const styleBlock = wrapSystemReminder(options.hostStyleTailLines, {
-      kind: "style",
-      ...(nonce ? { id: nonce } : {}),
-    });
-    if (styleBlock) out = `${out}\n\n${styleBlock}`;
   }
   return out;
 }

@@ -36,7 +36,6 @@ import {
 import { assertModelExists, createFishModels } from "../src/model/models.ts";
 import { WatchDoc } from "../src/store.ts";
 import { withContext } from "../src/channel/debounce.ts";
-import { formatGroupPresenceStatus } from "../src/channel/group-presence.ts";
 import {
   assembleRoundContent,
   finalizeRoundText,
@@ -44,7 +43,7 @@ import {
   submitContentOf,
 } from "../src/qq/round-input.ts";
 import { gifTagOf, imageCompressedTagOf, imageTagOf } from "../src/channel/model-input.ts";
-import { wrapSystemReminder } from "../src/egress/style-hint.ts";
+import { wrapSystemReminder } from "@yugang/context";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 
 const MASTER_QQ = "2928390812";
@@ -363,10 +362,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         () => false,
         {
           referenceNow: FIXED_NOW,
-          groupWindow: {
-            persona: "claude",
-            status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
-          },
+          brainIdentity: "claude",
         },
       );
       return {
@@ -657,10 +653,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         () => false,
         {
           referenceNow: FIXED_NOW,
-          groupWindow: {
-            persona: "claude",
-            status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
-          },
+          brainIdentity: "claude",
         },
       );
       return {
@@ -787,10 +780,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         () => false,
         {
           referenceNow: FIXED_NOW,
-          groupWindow: {
-            persona: "claude",
-            status: formatGroupPresenceStatus({ skippedBeats: 0, consecutiveSpeaks: 0 }),
-          },
+          brainIdentity: "claude",
         },
       );
       return {
@@ -1005,21 +995,15 @@ async function runAllScenarios(
         active.quoteIds = built.quoteIds ?? new Set();
         active.hasGifAutoCollect = built.hasGifAutoCollect;
 
-        const hostStyleTailLines =
-          spec.kind === "group" && spec.withVoice && (spec.watched?.length ?? 0) > 0 && fish.prompts.messages["engage_policy_watched_voice"]
-            ? [fish.prompts.messages["engage_policy_watched_voice"]!]
-            : undefined;
         const finalUserText = finalizeRoundText(built.content, {
           messages: fish.prompts.messages,
           isGroup: spec.kind === "group",
-          isFreeGroupBeat: spec.kind === "group" && !built.mentionsBot,
           persona: spec.persona,
           nonce: "e2e1",
           roundNow: FIXED_NOW,
           hasInlineImages: built.hasInlineImages ?? (built.imageBlocks?.length ?? 0) > 0,
           hasVideoAttachments: built.hasVideoAttachments ?? false,
           hasGifAutoCollect: built.hasGifAutoCollect ?? false,
-          hostStyleTailLines,
         });
 
         const payload = submitContentOf(finalUserText, built.imageBlocks ?? []);

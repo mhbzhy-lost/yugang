@@ -30,7 +30,9 @@ import {
   type FallbackErrorClassification,
   type ModelCircuitBreaker,
 } from "./model/fallback.ts";
-import { DIVE_TAG, MESSAGE_LIST_END, MESSAGE_LIST_START, renderMessageLine, renderMessageList, type MessageTable, type ModelMessage } from "./channel/model-input.ts";
+import { MESSAGE_LIST_END, MESSAGE_LIST_START, renderMessageLine, renderMessageList, type MessageTable, type ModelMessage } from "./channel/model-input.ts";
+/** 群聊 Speaker 自反馈被动条目 kind（assistant 角色；发言本身由 fish.outbound 入账）。 */
+export const SPEAKER_REPLY_ENTRY_KIND = "fish.speaker_reply";
 import { parseChatAddress } from "./channel/address.ts";
 import { neutralizeSpoofedHostTags } from "./channel/prompt-guard.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
@@ -237,8 +239,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
         const profileTask = profileBounded(options, conversation.id, options.modelOf?.(conversation.id) ?? options.model, transcript, previous);
         const extractTask = startMemoryExtract();
         const rawProfile = await profileTask;
-        const nonSilentCount = counted.filter((entry) => !entry.silentOnly).length;
-        const profile = pruneStaleCarryOver(rawProfile, transcript, previous, nonSilentCount, Date.now());
+        const profile = pruneStaleCarryOver(rawProfile, transcript, previous, counted.length, Date.now());
         const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
         if (extractTask && memoryKey && options.savePendingMemories) {
           try {
@@ -549,7 +550,7 @@ async function profileBounded(
 
 /**
  * 机械尾巴（专供降级路径 mechanicalHandoff 消费）：
- * 从被压缩页 transcript 跳过 `[潜水]`（silentOnly）条目后取最后 limit 条真实条目，
+ * 取被压缩页最后 limit 条真实条目，
  * 按 tailMessages 消息粒度逆序累加并计入 renderMessageList 固定包裹头尾与附件分隔符，
  * 严格遵守 <= limit 条且 <= maxChars 字符双上限。
  */
@@ -559,8 +560,7 @@ export function mechanicalTail(
   messages: Record<string, string>,
   maxChars = FALLBACK_TAIL_MAX_CHARS,
 ): { lines: string[]; entries: number; start: string; end: string } {
-  const realCounted = counted.filter((entry) => !entry.silentOnly);
-  const tail = realCounted.slice(-limit);
+  const tail = counted.slice(-limit);
 
   // 先把每个 entry 的 tailMessages 统一渲染为 string（避免对 ModelMessage 直接取 .length/.slice 抛错），
   // 并记录所属 entryIdx，便于后续只收集存活条目的附件与起止时间。
@@ -924,8 +924,6 @@ export interface CountedEntry {
   speaker?: { userId: string; nickname: string };
   /** 自由拍（fish.engage_tick）单条 entry 内聚合的多名群友发言者，供活跃成员机械统计。 */
   speakers?: readonly { userId: string; nickname: string }[];
-  /** 纯 `[潜水]` 助手记录：不进摘要 transcript、不计入 pruneStaleCarryOver 阈值、不进降级短尾。 */
-  silentOnly?: boolean;
 }
 
 const MESSAGE_LINE_SPEAKER_RE = /^(?:\[[^\]]+\])*\s*(.+?)\((\d+)\):/;
@@ -1076,6 +1074,7 @@ function entryTimestamp(entry: { kind: string; model?: unknown; data?: unknown }
 function latestRequestTokensFromView(view: ContextView): number | undefined {
   for (let i = view.entries.length - 1; i >= 0; i--) {
     const entry = view.entries[i]!;
+    if (entry.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
     if (entry.kind !== "pi.assistant") continue;
     const messages = Array.isArray(entry.model) ? entry.model : [entry.model];
     for (let j = messages.length - 1; j >= 0; j--) {
@@ -1108,6 +1107,8 @@ export function renderCountedEntriesFromView(
   const pendingReactCallIds = new Set<string>();
 
   for (const entry of view.entries) {
+      // fish.speaker_reply：Speaker 发言已由 fish.outbound（recordTranscript）单独入账，此处显式跳过防双计（S1）
+      if (entry.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
       if (isEmptyErrorAssistant(entry)) continue;
       if (entry.kind === "pi.reset") {
         spokeInCurrentTurn = false;
@@ -1221,25 +1222,8 @@ export function renderCountedEntriesFromView(
             }
           }
         }
-        // 纯 `[潜水]` 助手轮（无 toolCall 且正文仅为 `[潜水]`）：不进摘要 transcript（避免纯旁听页击穿 no_summary_text
-        // 与误淘 carry-over），仅标记 silentOnly 留在换页尾巴中维持连续潜水记忆；同轮已发言或成功贴表情则跳过。
-        if (!spokeInCurrentTurn && isPureSilentAssistant(entry)) {
-          counted.push({
-            lines: [],
-            chars: 0,
-            at: entryTimestamp(entry),
-            silentOnly: true,
-            tailMessages: [{
-              userId: self.userId,
-              nickname: self.nickname,
-              text: DIVE_TAG,
-              mentionsBot: false,
-              replyIds: [],
-              master: false,
-              watched: false,
-            }],
-          });
-        }
+        // Speaker 自反馈（fish.speaker_reply）是 assistant 角色的被动条目：我方发言已由 fish.outbound 单独入账，
+        // 这里不计数、不进尾巴，避免换页摘要双计（S1）。
       }
     }
 
@@ -1273,17 +1257,6 @@ function entryText(model: unknown): string {
 function isEmptyErrorAssistant(entry: { kind: string; model?: unknown }): boolean {
   if (entry.kind !== "pi.assistant" || !Array.isArray(entry.model) || entry.model.length === 0) return false;
   return entry.model.every((message) => (message as { stopReason?: unknown }).stopReason === "error") && !entryText(entry.model);
-}
-
-/** 判断 pi.assistant entry 是否为纯 `[潜水]` 静音轮（无 toolCall 块且去空白后文本恰好为 `[潜水]`）。 */
-function isPureSilentAssistant(entry: { kind: string; model?: unknown }): boolean {
-  if (entry.kind !== "pi.assistant" || !Array.isArray(entry.model) || entry.model.length === 0) return false;
-  for (const message of entry.model) {
-    const content = (message as { content?: unknown }).content;
-    if (!Array.isArray(content)) continue;
-    if (content.some((block) => (block as { type?: unknown } | undefined)?.type === "toolCall")) return false;
-  }
-  return entryText(entry.model).trim() === DIVE_TAG;
 }
 
 export interface MemoryTranscript {
@@ -1335,6 +1308,8 @@ export function renderMemoryTranscriptFromView(view: ContextView, messages: Mess
   const inboundTexts: string[] = [];
 
   for (const entry of view.entries) {
+      // 记忆抽取只读结构化原始 entry（fish.inbound / fish.outbound）；fish.speaker_reply 自反馈绝不进转录，防我方发言双计（S1）
+      if (entry.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
       if (entry.kind === MEMORY_INBOUND_KIND) {
         const data = entry.data as Partial<MemoryInbound> | undefined;
         const text = typeof data?.text === "string" ? normalizeMemoryLine(data.text) : "";

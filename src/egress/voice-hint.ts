@@ -1,7 +1,7 @@
 /**
  * 语音表达意愿提醒（极薄）：只保留 [特别关注] / [主人] 的 0.1 概率语音轻推判定，
  * 零风格补丁逻辑、零硬编码文案（文案按字面量 key 从 `messages` 读取，供死文案守卫识别）。
- * 风格尾注等其他宿主机制仍在 `style-hint.ts`，本模块不依赖它。
+ * 群聊已切 Brain → Speaker 单轨（Speaker 零工具不出语音），本模块只服务私聊主人语音提醒。
  */
 
 export type VoiceHintMessages = Readonly<Record<string, string>>;
@@ -45,6 +45,11 @@ function roll(probability: number | undefined, fallback: number, random: (() => 
 /** 按字面量 key 渲染特别关注语音提示。 */
 export function renderWatchedVoiceHint(messages: VoiceHintMessages): string | undefined {
   return messages["engage_policy_watched_voice"];
+}
+
+/** 按字面量 key 渲染私聊主人语音提醒。 */
+export function renderPrivateMasterVoiceHint(messages: VoiceHintMessages): string | undefined {
+  return messages["private_master_voice_hint"];
 }
 
 /** 按字面量 key 渲染群聊 [主人] 语音提示。 */

@@ -121,6 +121,8 @@ export interface BootRoundView {
   bypassOf: (roundId: string) => BypassPayload | undefined;
   /** 进入 say_* 的 execute 时计数；带 summary 的调用 = 已成功入队的出站摘要（只记摘要、不再计数）。 */
   onSayCall: (roundId: string, summary?: string) => void;
+  /** 群聊主鱼 `submit_situation_brief` 写入的交棒简报（按轮 subId 暂存，每拍清空）。 */
+  onSituationBrief?: (roundId: string, brief: import("@yugang/context").SituationBrief) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;
   /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）；没附过 GIF 的轮为 undefined。 */
   gifRefsOf: (roundId: string) => readonly string[] | undefined;
@@ -437,6 +439,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
       onSayCall: (roundId, summary) => roundView.onSayCall(String(roundId), summary),
+      onSituationBrief: (roundId, brief) => roundView.onSituationBrief?.(String(roundId), brief),
       onLongWork: (tool, submissionId) => {
         const round = submissionId === undefined || submissionId === null ? "" : String(submissionId);
         const conv = round === "" ? undefined : roundView.roundConvOf(round);

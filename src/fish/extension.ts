@@ -66,12 +66,18 @@ export function makeFishExtension(
       section("runtime", () => parts.prompts.runtime, { tag: false }),
       // 2. 手工维护的人物档：比对话记忆更牢，和 handoff 互补；全局稳定块，紧跟 runtime 共享前缀。
       section("people", () => parts.prompts.people, { tag: true }),
-      // 3. 纯场合规则：按会话 chatKey 的 kind 拼 scenes/group.md 或 scenes/private(-friend).md；
-      // 不含人格补丁与 engage.md，跨全群跨人格共享前缀缓存；群聊自由活动段按搭话模式裁剪；worker / 未登记会话不占位。
+      // 3. 群聊零人格主鱼协议（Brain）：仅群聊会话注入（2026-12-27 单轨切换），worker / 私聊不占位；
+      // 私聊仍走下面的 scene → persona 旧段序，100% 不变。
+      section("group_brain", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        if (sceneKindOf(chatKey) !== "group") return undefined;
+        return parts.prompts.groupBrain;
+      }, { tag: false }),
+      // 3b. 纯场合规则：私聊按会话 chatKey 的 kind 拼 scenes/private(-friend).md；群聊已单轨切入 group_brain，不占位。
       section("scene", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
-        if (kind === undefined) return undefined;
+        if (kind !== "private") return undefined;
         const isFriendPrivate =
           kind === "private" &&
           chatKey !== undefined &&
@@ -85,21 +91,8 @@ export function makeFishExtension(
       }, { tag: false }),
       // 4a. 群聊道德与尺度标准：仅群聊会话注入（与 ops 互斥，均紧跟 scene 之后），按启动期冻结的 uncensoredModels
       // 对当前会话实际运行模型（AgentDoc.model，fallback 切模 / 探针回切时自动同步；拿不到时回退静态主模型）判定。
-      section("conduct", async (input, context) => {
-        const chatKey = await resolveChatKey(input, context);
-        if (sceneKindOf(chatKey) !== "group") return undefined;
-        const agent = input.read
-          ? (await input.read.snapshot(AgentDoc, input.conversationId, context)) as { model?: ModelRef } | undefined
-          : undefined;
-        const activeModel =
-          agent?.model && typeof agent.model.provider === "string" && typeof agent.model.modelId === "string"
-            ? agent.model
-            : undefined;
-        return parts.isUncensoredModelOf?.(chatKey ?? "", activeModel)
-          ? parts.prompts.conduct.groupUncensored
-          : parts.prompts.conduct.groupStandard;
-      }, { tag: false }),
-      // 4b. 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为主人私聊会话时注入（与 conduct 互斥，好友私聊绝不注入）
+      // 4a. conduct 段已随群聊单轨切换移除（2026-12-27）：零人格主鱼不需要尺度标准，Speaker 的尺度由其自身提示词承担。
+      // 4b. 运维书：只给主人用的管理工具怎么用（模型切换 + 重启），仅配置了主人且为主人私聊会话时注入（好友私聊绝不注入）
       section("ops", async (input, context) => {
         if (!parts.hasMaster) return undefined;
         const chatKey = await resolveChatKey(input, context);
@@ -112,6 +105,7 @@ export function makeFishExtension(
       section("persona", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         const kind = sceneKindOf(chatKey);
+        if (kind === "group") return undefined;
         const isFriendPrivate =
           kind === "private" &&
           chatKey !== undefined &&
@@ -119,11 +113,8 @@ export function makeFishExtension(
           !parts.isMasterPrivateOf(chatKey);
         // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
         const personaPatch = kind !== undefined && !isFriendPrivate ? book.scenes?.[kind] : undefined;
-        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入（段头取自 messages 表，换行由代码拼接）
-        const engageSection = kind === "group" && book.engage
-          ? `${requireMessage(parts.prompts.messages, "persona_engage_heading")}\n${book.engage}`
-          : undefined;
-        return [book.body, book.lore, personaPatch, engageSection]
+        // 人格开口分寸（engage.md）自 2026-12-27 起不再融入任何 system prompt（群聊走零人格主鱼，私聊本就不注入）
+        return [book.body, book.lore, personaPatch]
           .filter((text): text is string => typeof text === "string" && text.length > 0)
           .join("\n\n");
       }, { tag: false }),
