@@ -11,22 +11,18 @@
  *      非白名单非主人静默 null；
  *   ②d /avscan → 主人任意会话、非主人仅 GROUPS 白名单群放行（同步剔除 recent，压图后直调 avscan.cc 截图搜番，
  *      经 outbox 回纯文字 + 链接）；私聊 / 非白名单群非主人静默 null；
- *   ②e /coding → 主人任意会话、非主人仅 QQ 平台 GROUPS 白名单群放行：命中即同步剔除 recent 并原子抢占 chatKey 单飞锁
- *      （抢不到：取回执会话后回 coding_in_flight，不碰在途会话），再取回执会话直通 Coding 运行器（闸前直通，不进主鱼上下文）；
- *      微信群同 ID / 私聊非主人静默 null；
  *   ③ 非主人其余一律静默 null（不剔除 recent）；
  *   ④ 先取回执落点会话（切换人格前定落点）；
  *   ⑤ 主人 /draw-direct；⑥ 主人 /meta；
  *   ⑦ 主人 /记忆、管理命令与未知 `/xxx`。
  * 全部回执经 fish.enqueue 入 outbox（唯一出口），幂等键前缀：cmd-draw（-work / -stage）/
- * cmd-draw-direct（-work / -stage）/ cmd-screenshot（-note）/ cmd-coding（-lead / -card / -text）/ cmd-meta / cmd / opener。
+ * cmd-draw-direct（-work / -stage）/ cmd-screenshot（-note）/ cmd-meta / cmd / opener。
  * 宿主 runtime 只做懒取值依赖装配。
  */
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import type { Fish } from "../harness.ts";
-import type { RecentChatMessage } from "../qq/debounce.ts";
 import type { splitBypass } from "../qq/bypass.ts";
 import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation } from "../memory/index.ts";
@@ -46,7 +42,6 @@ import {
   type LocalDrawCommandResult,
 } from "./draw.ts";
 import { extractMetaReplyItems, isMetaCommand } from "./meta.ts";
-import type { MemoryCommandDeps } from "./memory.ts";
 import { runAdminCommand, runFriendPrivateCommand, isFriendPrivateSelfCommand, type AdminCommandDeps } from "./admin.ts";
 import {
   HELP_DEFAULT_COOLDOWN_SECONDS,
@@ -96,7 +91,7 @@ import type { WorkerHostDeps } from "../worker/types.ts";
 
 export type CommandBypass = ReturnType<typeof splitBypass> | null | undefined;
 
-export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps, WatchCommandDeps {
+export interface CommandHandlerDeps extends AdminCommandDeps, WatchCommandDeps {
   /** DATA_HOME：缺省 Danbooru 词表路径（<homeDir>/danbooru.csv）。 */
   homeDir: string;
   /** 主人账号：身份闸唯一来源（执行期每次比较）。旧形态为 MASTER_QQ 单字符串（视作 QQ 主人）；
@@ -187,8 +182,6 @@ export interface CommandHandlerDeps extends MemoryCommandDeps, AdminCommandDeps,
   workerHost?: WorkerHostDeps;
   /** 可选：`/do` 单飞锁。 */
   workerInFlight?: Set<string>;
-  /** 测试注入：占位兼容旧字段。 */
-  runCodingCommand?: unknown;
   download?: DownloadHostDeps; downloadInFlight?: Set<string>; runDownloadCommand?: typeof defaultRunDownloadCommand;
 }
 
@@ -609,4 +602,4 @@ export function createCommandHandler(deps: CommandHandlerDeps): CommandHandler {
 }
 
 export { isMetaCommand };
-export type { AvscanCommandDeps, MemoryCommandDeps, AdminCommandDeps };
+export type { AvscanCommandDeps, AdminCommandDeps };

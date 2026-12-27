@@ -16,7 +16,6 @@ import { parseChatAddress } from "../channel/address.ts";
 import { MODELS_CONFIG_PATH } from "../paths.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { SubagentModelRef } from "../subagents/types.ts";
 import {
   FALLBACK_ROLES,
   isSupportedProviderApi,

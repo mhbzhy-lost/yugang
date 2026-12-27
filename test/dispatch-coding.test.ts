@@ -3,14 +3,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
-import { runDispatchAction } from "../src/tools/dispatch/tool.ts";
-import { resolvePersonaQuery, formatNumberedPersonaList } from "../src/commands/persona-match.ts";
-import { resolveWorkerPolicy } from "../src/worker/policy.ts";
-import { resolveUnifiedWorkerCandidates } from "../src/app/worker-wiring.ts";
-import { SUBAGENT_ROLE_FALLBACK_CHAIN } from "../src/model/config.ts";
-import { isEhDomainUrl } from "../src/subagents/eh/dispatch-tool.ts";
-import type { AsyncJobInfo } from "../src/tools/types.ts";
+import {skipsSeenLinkHarvest} from "../src/fish/tool-surface.ts";
+import {runDispatchAction} from "../src/tools/dispatch/tool.ts";
+import {resolvePersonaQuery, formatNumberedPersonaList} from "../src/commands/persona-match.ts";
+import {resolveWorkerPolicy} from "../src/worker/policy.ts";
+import {resolveUnifiedWorkerCandidates} from "../src/app/worker-wiring.ts";
+import {SUBAGENT_ROLE_FALLBACK_CHAIN} from "../src/model/config.ts";
+import type {AsyncJobInfo} from "../src/tools/types.ts";
 
 test("skipsSeenLinkHarvest 逐工具显式断言（防外链洗白）", () => {
   assert.equal(skipsSeenLinkHarvest("dispatch"), true);
@@ -38,20 +37,6 @@ test("skipsSeenLinkHarvest 逐工具显式断言（防外链洗白）", () => {
   assert.equal(skipsSeenLinkHarvest("say_media"), false);
   assert.equal(skipsSeenLinkHarvest("say_voice"), false);
   assert.equal(skipsSeenLinkHarvest("config"), false);
-});
-
-test("isEhDomainUrl 域名围栏逐条断言", () => {
-  assert.equal(isEhDomainUrl("https://e-hentai.org/g/1/2/"), true);
-  assert.equal(isEhDomainUrl("https://exhentai.org/g/1/2/"), true);
-  assert.equal(isEhDomainUrl("https://sub.e-hentai.org/s/abc/1-1"), true);
-  assert.equal(isEhDomainUrl("https://sub.exhentai.org/"), true);
-  assert.equal(isEhDomainUrl("https://E-HENTAI.ORG/g/1/2/"), true);
-  assert.equal(isEhDomainUrl("https://example.com/"), false);
-  assert.equal(isEhDomainUrl("https://github.com/org/repo"), false);
-  assert.equal(isEhDomainUrl("https://bilibili.com/video/BV1xx"), false);
-  assert.equal(isEhDomainUrl("https://not-e-hentai.org/"), false);
-  assert.equal(isEhDomainUrl(""), false);
-  assert.equal(isEhDomainUrl("not-a-url"), false);
 });
 
 test("runDispatchAction run/list/cancel 跨会话严格隔离与快照冻结", async () => {

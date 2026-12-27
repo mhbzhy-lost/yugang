@@ -521,7 +521,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   /** 轮级首次成功入队序号（与 tracker.recordInbound 同源）：解决同毫秒抢答排序错位。 */
   const roundFirstSpeakSeq = new Map<string, number>();
   const roundConv = new Map<string, Conversation>();
-  const roundGifRefs = new Map<string, readonly string[]>();
   const roundMediaRefs = new Map<string, readonly string[]>();
   // 本轮被引用消息原话（派单宿主上下文信封的「本轮引用消息」来源）：随轮登记、轮 finally 清理
   const roundQuotedText = new Map<string, string>();
@@ -557,7 +556,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     },
     onSituationBrief: (roundId, brief) => groupBrain.onSituationBrief(roundId, brief),
     roundConvOf: (roundId) => roundConv.get(roundId),
-    gifRefsOf: (roundId) => roundGifRefs.get(roundId),
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
     quotedTextOf: (roundId) => roundQuotedText.get(roundId),
     roundInlineRefsOf: (roundId) => roundInlineRefs.get(roundId),
@@ -722,7 +720,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
-        if (input.gifRefs !== undefined && input.gifRefs.length > 0) roundGifRefs.set(subId, input.gifRefs);
         if (input.mediaRefs !== undefined && input.mediaRefs.length > 0) roundMediaRefs.set(subId, input.mediaRefs);
         if (input.quotedText !== undefined) roundQuotedText.set(subId, input.quotedText);
         if (input.inlineRefs !== undefined && input.inlineRefs.length > 0) roundInlineRefs.set(subId, new Set(input.inlineRefs));
@@ -799,7 +796,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           clearSeenLinks(subId);
           groupBrain.clearBrief(subId);
           bypassOf.delete(subId);
-          roundGifRefs.delete(subId);
           roundMediaRefs.delete(subId);
           roundQuotedText.delete(subId);
           roundRecalledMsgIds.delete(subId);

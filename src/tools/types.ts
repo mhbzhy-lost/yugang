@@ -18,11 +18,8 @@ import type { SlangLookupResult, SlangQueryInput } from "../slang/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
-import type { DispatchDrawExtraDeps } from "../subagents/draw/dispatch-tool.ts";
-import type { DispatchResearchExtraDeps } from "../subagents/research/dispatch-tool.ts";
-import type { DispatchEhExtraDeps } from "../subagents/eh/dispatch-tool.ts";
-import type { DispatchMemeIngestExtraDeps } from "../subagents/meme-ingest/dispatch-tool.ts";
-import type { DispatchCodingExtraDeps } from "../subagents/coding/dispatch-tool.ts";
+import type { AsyncJobCoordinator } from "../app/async-jobs.ts";
+import type { DrawDeliverOutbound } from "../subagents/draw/tools.ts";
 import type { SubagentModelRef } from "../subagents/types.ts";
 
 /** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
@@ -373,30 +370,18 @@ export interface ToolPackageDeps {
   asyncJobs?: AsyncJobControl;
 
   /* ─────────────────────────────────────────────────────────────────────────────
-   * 异步派单入口（dispatch_*）的宿主依赖（Wave 4 Task 12 接线）。
-   * 类型直接借用各派单内核的 *ExtraDeps（import type，运行时零依赖），这里不写第二份定义：
-   *  - asyncJobCoordinator 是 4 个 dispatch_* 的注册前提（与 job_control 的 asyncJobs 同源，生产传同一个协调器）；
+   * 异步派单入口（统一 dispatch）的宿主依赖：
+   *  - asyncJobCoordinator 是 dispatch 的注册前提（与 job_control 的 asyncJobs 同源，生产传同一个协调器）；
    *  - 其余全部可选，缺项由派单内核在执行期机械拒绝（不猜、不静默降级）。
    * ───────────────────────────────────────────────────────────────────────────── */
-  /** 异步任务协调器：受理 / 占槽 / 停机闸；没注入则 4 个 dispatch_* 都不注册。 */
-  asyncJobCoordinator?: DispatchDrawExtraDeps["asyncJobCoordinator"];
-  /** dispatch_draw 成功直发出口（deliverDrawRemote 同款）。 */
-  deliverOutbound?: DispatchDrawExtraDeps["deliverOutbound"];
+  /** 异步任务协调器：受理 / 占槽 / 停机闸；没注入则 dispatch 不注册。 */
+  asyncJobCoordinator?: Pick<AsyncJobCoordinator, "enqueue">;
+  /** dispatch 聊图极速模式成功直发出口（deliverDrawRemote 同款）。 */
+  deliverOutbound?: DrawDeliverOutbound;
+  /** conversationId → 该会话生效的画师（drawer）角色有序候选链（已去重；宿主经 subagentChainOf 现解析）。 */
+  drawerChainOf?: (conversationId: string) => readonly SubagentModelRef[];
   /** chatKey → 当前最新活跃会话的数值 ConversationId（画师直发时现解析：生图期间 /切换人格 后成品落当前会话而非旧冷会话）。 */
   activeConversationIdOf?: (chatKey: string) => Promise<ConversationId | undefined>;
-  /** conversationId → 该会话生效的各子代理角色有序候选链（已去重；宿主经 subagentChainOf 现解析）。 */
-  drawerChainOf?: DispatchDrawExtraDeps["drawerChainOf"];
-  researchChainOf?: DispatchResearchExtraDeps["researchChainOf"];
-  ehChainOf?: DispatchEhExtraDeps["ehChainOf"];
-  /** 调研子代理的任务期内核选项（代理 / 本群视频去重表读写口等）。 */
-  researchKernelOptions?: DispatchResearchExtraDeps["researchKernelOptions"];
-  /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）。 */
-  gifRefsOf?: DispatchMemeIngestExtraDeps["gifRefsOf"];
-  /**
-   * 表情入库子代理（Meme Manager）的候选链解析器：宿主经 `subagentChainOf(conv, "worker")` 按会话现解析
-   * （FishModelConfig → SubagentModelRef 保序去重）；缺省由子代理执行期机械拒绝，绝不以 main 作隐式回退。
-   */
-  memeChainOf?: (conversationId: string) => readonly SubagentModelRef[];
   /**
    * roundId → 本轮真实附过且已过 `resolveInlineImageRef` 围栏的 `inbound/*` 图与 GIF 引用
    * （`planInlineImages().verifiedRefs`，与 inline 开关 / 编号限额 / 解码成败无关；随轮登记、轮 finally 清理）：
@@ -432,29 +417,16 @@ export interface ToolPackageDeps {
   groupNameOf?: (chatKey: string) => string | undefined;
   /** 测试注入：替换 `screenshot_messages` 与机械 `/截图` 共享的群级冷却表（缺省模块级共享实例，src/screenshot/cooldown.ts）。 */
   screenshotCooldown?: import("../screenshot/cooldown.ts").ScreenshotCooldown;
-  /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
-  onDrawJobSettled?: DispatchDrawExtraDeps["onDrawJobSettled"];
-  onResearchJobSettled?: DispatchResearchExtraDeps["onResearchJobSettled"];
-  onEhJobSettled?: DispatchEhExtraDeps["onEhJobSettled"];
-  onMemeIngestJobSettled?: DispatchMemeIngestExtraDeps["onMemeIngestJobSettled"];
-  onCodingJobSettled?: DispatchCodingExtraDeps["onCodingJobSettled"];
   /** 统一全能一次性 Worker 宿主依赖（主鱼 dispatch 与人类 /do 共享）。 */
   workerHost?: WorkerHostDeps;
   /** EH 白名单群集合（fail-closed 判定策略用）。 */
   ehGroups?: ReadonlySet<string>;
-  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
-  codingHost?: DispatchCodingExtraDeps["codingHost"];
-  /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）；缺省机械拒绝。 */
-  deliverCodingOutbound?: DispatchCodingExtraDeps["deliverCodingOutbound"];
-  /** dispatch_coding 看门狗宽限（毫秒）：abort 后协程仍未收口即失效 epoch 并释放共享锁；缺省 ASYNC_JOB_FORCE_RELEASE_GRACE_MS。 */
-  codingLockGraceMs?: DispatchCodingExtraDeps["codingLockGraceMs"];
   /** agents/ 根目录（派单内核装配子代理 bundle 用）；缺省 AGENTS_ROOT（src/paths.ts）。 */
   agentsRoot?: string;
-  /** 聊图极速模式按会话开关与依赖（透传至 dispatch_draw）。 */
-  chatDrawEnabledOf?: DispatchDrawExtraDeps["chatDrawEnabledOf"];
-  personaOfChat?: DispatchDrawExtraDeps["personaOfChat"];
-  localDrawLlmUrl?: DispatchDrawExtraDeps["localDrawLlmUrl"];
-  chatDrawTimeoutMs?: DispatchDrawExtraDeps["chatDrawTimeoutMs"];
+  /** 聊图极速模式按会话开关（透传至统一 dispatch 的 /chat-draw 快通道）。 */
+  chatDrawEnabledOf?: (chatKey: string) => boolean;
+  /** 本地 LLM 接口（LOCAL_DRAW_LLM_URL）：聊图极速模式用它把用户的话改写成画图提示词，缺省不进极速分支。 */
+  localDrawLlmUrl?: string;
 }
 
 /** 工具包工厂：manifest + 依赖 → 注册对象；依赖不齐时返回 undefined，由 loader 跳过。 */

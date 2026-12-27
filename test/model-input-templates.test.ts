@@ -6,7 +6,7 @@
  *
  * actual 一律从**生产导出的真实拼装入口**取得，不在测试里重写任何渲染/拼装逻辑：
  *  - answer / 私聊 / 三类合集 / 背景合集：`planRoundImages`(src/qq/round-images.ts) →
- *    `withContext`(src/qq/debounce.ts) → `rewriteRoundForwardImages` → `assembleRoundContent`
+ *    `withContext`(src/channel/debounce.ts) → `rewriteRoundForwardImages` → `assembleRoundContent`
  *    → `submitContentOf`（src/qq/round-input.ts），
  *    即宿主 flushBurst + submitRound 的同一串调用（answer 轮规范段已于 2026-11-21 移除）；
  *  - open injection / shard / 零新增：真 `createEngageNext` 状态机（假时钟推进）触发
@@ -45,7 +45,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
-import { withContext, type BurstMessage, type RecentChatMessage } from "../src/qq/debounce.ts";
+import { withContext, type BurstMessage, type RecentChatMessage } from "../src/channel/debounce.ts";
 import { planRoundImages, rewriteRoundForwardImages } from "../src/qq/round-images.ts";
 import {
   assembleRoundContent,
@@ -58,7 +58,7 @@ import {
 import { buildNewsCandidateInput } from "../src/external/news-broadcast.ts";
 import { buildNewsAgentTask } from "../src/external/news-agent.ts";
 import { MEMORY_RECALL_PREFIX } from "../src/memory/render.ts";
-import { createEngageNext, type EngageShardItem } from "../src/qq/engage-next.ts";
+import { createEngageNext, type EngageShardItem } from "../src/channel/engage-next.ts";
 import type { ShrinkResult } from "../src/media/shrink-image.ts";
 import { openFish } from "../src/harness.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";

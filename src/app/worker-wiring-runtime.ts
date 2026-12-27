@@ -14,7 +14,7 @@ import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import { loadAgentBundle, renderPromptMessage, requireMessage } from "../prompt/index.ts";
 import { researchBrowserClientOf } from "../subagents/research/tools.ts";
 import { runDrawSubagent } from "../subagents/draw/index.ts";
-import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import type { SubagentOutcome, SubagentToolResult } from "../subagents/types.ts";
 import { RemindersDoc, makeReminderTask, type ReminderInput, type ReminderItem } from "../tools/remind/task.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";

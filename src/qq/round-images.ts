@@ -4,7 +4,7 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import type { IncomingMessage } from "./onebot.ts";
-import type { BurstMessage } from "./debounce.ts";
+import type { BurstMessage } from "../channel/debounce.ts";
 import { extractGifFramesAsync, GIF_FRAME_LONG_SIDE, type GifFramePlan } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import {

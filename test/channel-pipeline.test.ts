@@ -25,9 +25,6 @@ import * as channelEngageNext from "../src/channel/engage-next.ts";
 import * as channelGate from "../src/channel/gate.ts";
 import * as channelModelInput from "../src/channel/model-input.ts";
 import * as qqCurfew from "../src/qq/curfew.ts";
-import * as qqEngageMode from "../src/qq/engage-mode.ts";
-import * as qqEngageNext from "../src/qq/engage-next.ts";
-import * as qqGate from "../src/qq/gate.ts";
 import * as qqModelInput from "../src/qq/model-input.ts";
 
 const CHANNEL_DIR = fileURLToPath(new URL("../src/channel/", import.meta.url));
@@ -78,19 +75,6 @@ test("gate 微信预留群聊：白名单内 @ 必答，白名单外拒掉", asy
   assert.deepEqual(crossPlatform, { enter: false, reason: "group_not_allowed" }, "QQ 群号不能借用为微信群白名单");
   const invalid = await gate.decide({ msg: { chatKey: "worker:news", mentionsBot: true } });
   assert.deepEqual(invalid, { enter: false, reason: "group_not_allowed" }, "非法键 fail closed");
-});
-
-test("gate 旧形态（master 字符串 + groups）保持 QQ 行为逐字不变", async () => {
-  const gate = createGate({ master: "1000", groups: ["42"] });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "qq:private:1000", mentionsBot: false } }), { enter: true, reason: "private" });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "qq:private:2000", mentionsBot: false } }), { enter: false, reason: "stranger_private" });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "qq:group:42", groupId: 42, mentionsBot: true } }), { enter: true, reason: "mentioned" });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "qq:group:99", groupId: 99, mentionsBot: true } }), { enter: false, reason: "group_not_allowed" });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "qq:group:42", groupId: 42, mentionsBot: false, repliedForward: true } }), { enter: false, reason: "next_pending" });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "qq:group:42", groupId: 42, mentionsBot: false } }), { enter: true, reason: "free_pass" });
-  // 旧形态只认 QQ：QQ 群号不能放行同号的微信群，QQ 主人号也不是微信主人
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "wechat:group:42", mentionsBot: true } }), { enter: false, reason: "group_not_allowed" });
-  assert.deepEqual(await gate.decide({ msg: { chatKey: "wechat:private:1000", mentionsBot: false } }), { enter: false, reason: "stranger_private" });
 });
 
 test("debounce：字符串 userId 与微信群键正确聚合 15 秒静默窗口", () => {
@@ -220,12 +204,8 @@ test("model-input：平台无关渲染接受字符串与数字 userId", () => {
   assert.equal(isCurfewAt(new Date(2026, 11, 8, 10, 0).getTime()), false);
 });
 
-test("src/qq/ 的对应模块是 src/channel/ 的薄 re-export（同一实现）", () => {
-  assert.equal(qqGate.createGate, channelGate.createGate);
+test("src/qq/curfew 与 model-input 是 src/channel/ 的薄 re-export（同一实现）", () => {
   assert.equal(qqCurfew.isCurfewAt, channelCurfew.isCurfewAt);
-  assert.equal(qqEngageMode.engageModeOf, channelEngageMode.engageModeOf);
-  assert.equal(qqEngageNext.createEngageNext, channelEngageNext.createEngageNext);
-  assert.equal(qqEngageNext.engageGroupsIncludes, channelEngageNext.engageGroupsIncludes);
   assert.equal(qqModelInput.renderMessageList, channelModelInput.renderMessageList);
 });
 

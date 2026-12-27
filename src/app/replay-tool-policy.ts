@@ -109,14 +109,9 @@ export function mockToolResult(name: string, args: unknown, seq: number): string
   const mock = t("replay_mock_arg_default");
   switch (name) {
     case "dispatch":
-    case "dispatch_research":
       return t("replay_mock_research", { arg: argText(args, "query", "question", "topic") || mock, job });
     case "dispatch_draw":
       return t("replay_mock_draw", { arg: argText(args, "prompt") || mock, job });
-    case "dispatch_meme_ingest":
-      return t("replay_mock_meme_ingest", { job });
-    case "dispatch_coding":
-      return t("replay_mock_coding", { job });
     case "job_control":
       return [t("replay_mock_job_control_header"), t("replay_mock_job_control_line", { job }), t("replay_mock_job_control_tail")].join("\n");
     case "search":

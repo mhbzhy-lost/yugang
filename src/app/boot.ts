@@ -27,8 +27,6 @@ import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
-import type { CodingHostDeps } from "../coding/host.ts";
-import { createCodingOutboundDeliver } from "./coding-outbound.ts";
 import { renderMemoryTranscriptFromStreamEvents } from "../compact-group.ts";
 import { groupStreamHost } from "./group-stream-host.ts";
 import { replayNow } from "./replay-hooks.ts";
@@ -127,8 +125,6 @@ export interface BootRoundView {
   /** 群聊主鱼 `submit_situation_brief` 写入的交棒简报（按轮 subId 暂存，每拍清空）。 */
   onSituationBrief?: (roundId: string, brief: import("@yugang/context").SituationBrief) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;
-  /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径的「本轮」机械凭据）；没附过 GIF 的轮为 undefined。 */
-  gifRefsOf: (roundId: string) => readonly string[] | undefined;
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（dispatch_meme_ingest 群友路径「本轮」机械凭据）；没附过图的轮为 undefined。 */
   mediaRefsOf?: (roundId: string) => readonly string[] | undefined;
   /** roundId → 本轮被引用消息原话（派单上下文信封来源，随轮登记、轮 finally 清理）。 */
@@ -161,8 +157,6 @@ export interface BootRuntimeDeps {
   workerHost?: WorkerHostDeps;
   /** EH 白名单群集合。 */
   ehGroups?: ReadonlySet<string>;
-  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（保留可选类型桩）。 */
-  codingHost?: CodingHostDeps;
 }
 
 export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
@@ -233,8 +227,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       if (!drawRemoteAbort.signal.aborted) await drainLoop();
     };
 
-    // dispatch_coding 专家直发：独立出口，绝不传 recordTranscript（coding 回答不进主鱼 transcript 与长期记忆）
-    const deliverCodingOutbound = createCodingOutboundDeliver(getFish, drainLoop);
     // 离线回放按工具粒度 mock/real 钩子：仅在 YUGANG_REPLAY=1 且非容器时激活；FishOptions.now 仍保持真实 Date.now()
     const replayHooks = createReplayToolHooksFromEnv({ chatKeyFor });
     const dummyScreenshotStub: NonNullable<FishOptions["renderQqScreenshot"]> = () => {
@@ -327,10 +319,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       subagentChainOf: (conversationId, role) => resolveSubagentModelChain(modelsForChat(chatKeyFor(conversationId)), role),
       // 异步任务控制面：job_control 按会话 chatKey 隔离查/取消在途任务
       asyncJobs,
-      // ── 异步派单入口（dispatch_*）宿主接线（Wave 4 Task 12）：协调器同一个实例；成功直发出口与 draw_remote 共用；
-      // 表情入库派单需要本轮 GIF / 媒体凭据与最近原话（Clean 多轮子代理，不抓会话快照）；任务收尾只打日志 ──
+      // ── 异步派单入口（统一 dispatch）宿主接线：协调器同一个实例；成功直发出口与 draw_remote 共用 ──
       asyncJobCoordinator: asyncJobs,
-      gifRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.gifRefsOf(String(roundId))),
       roundMediaRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.mediaRefsOf?.(String(roundId))),
       roundQuotedTextOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.quotedTextOf?.(String(roundId))),
       // Meme Manager 只读最近原话：按 baseChatKey 取 recent 桶、nickname 格式化、逐行 sanitizeExternalText({ maxLen: 300 })
@@ -346,19 +336,10 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         roundId === undefined || roundId === null ? undefined : roundView.recalledMessageIdsOf?.(String(roundId)),
       // 消息截图锚点白名单：本群近期流水（含群友引用过的消息）直接读内存流水，无需轮级中转
       recentMessageIdsOf,
-      onDrawJobSettled: (event) => console.log(`[鱼缸] 画师后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}${event.detail ? `（${event.detail}）` : ""}`),
       chatDrawEnabledOf: (chatKey) => isChatDrawEnabled(fishConfig().config.chatDraw, chatKey),
-      personaOfChat: (chatKey, convId) => personaOf(mappingKeys.get(convId) ?? chatKey),
       ...(process.env.LOCAL_DRAW_LLM_URL?.trim() ? { localDrawLlmUrl: process.env.LOCAL_DRAW_LLM_URL.trim() } : {}),
-      onResearchJobSettled: (event) => console.log(`[鱼缸] 调研后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
-      onEhJobSettled: (event) => console.log(`[鱼缸] EH后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
-      onMemeIngestJobSettled: (event) => console.log(`[鱼缸] 表情入库后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
-      // dispatch_coding：与 /coding 共享宿主依赖、专家直发出站与收尾日志；宿主没传 codingHost 时派单执行期机械拒绝
-      deliverCodingOutbound,
       ...(deps.workerHost ? { workerHost: deps.workerHost } : {}),
       ...(deps.ehGroups ? { ehGroups: deps.ehGroups } : {}),
-      ...(deps.codingHost ? { codingHost: deps.codingHost } : {}),
-      onCodingJobSettled: (event) => console.log(`[鱼缸] coding后台任务 ${event.jobId}（${event.conversationId}）${event.status}${event.failure ? `：${event.failure}` : ""}`),
       modelCircuit,
       ...(process.env.BROWSER_SERVER_URL?.trim() ? { browserServerUrl: process.env.BROWSER_SERVER_URL.trim() } : {}),
       ...(process.env.BROWSER_SERVER_TOKEN?.trim() ? { browserServerToken: process.env.BROWSER_SERVER_TOKEN.trim() } : {}),

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_INCOMPLETE_SETTLE_MS, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/qq/engage-next.ts";
+import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_INCOMPLETE_SETTLE_MS, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/channel/engage-next.ts";
 import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -386,7 +386,7 @@ test("flag 推进：answer 与 ambient 轮只推到本轮实际覆盖序号，�
 });
 
 test("水位边界回归：@ 轮推理期间新到的非 @ 消息不被误标已读，下一拍自由拍完整保留", async () => {
-  const { withContext } = await import("../src/qq/debounce.ts");
+  const { withContext } = await import("../src/channel/debounce.ts");
   // 模拟群里先有 seq 1..9，随后 seq=10 触发 @ 轮（answerContextSize=2 只取 8,9 作背景），
   // 推理期间群友又发了 seq=11, 12（进入下一拍 shard）
   const bucketBefore = Array.from({ length: 10 }, (_, i) => ({
@@ -454,7 +454,7 @@ test("纯输出任务轮（browse/remind/news）不推进 flag（源码形态断
 });
 
 test("@ 轮背景两态：answerContextSize 缺省全量、设了截最近 N（backgroundFor 纯函数）", async () => {
-  const { backgroundFor } = await import("../src/qq/debounce.ts");
+  const { backgroundFor } = await import("../src/channel/debounce.ts");
   const bucket = Array.from({ length: 30 }, (_, index) => ({
     arrivalSeq: index + 1,
     userId: 100 + index,

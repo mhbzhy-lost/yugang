@@ -13,9 +13,9 @@
  * 平台无关（src/channel/）：userId 接受 string | number（QQ 数字号 / 微信 ilink 用户串），
  * 渲染时一律 String() 化；合集 / 引用的数据形状唯一来源是 ./types.ts。
  */
-import { renderPromptMessage, requireMessage, renderTemplate } from "../prompt/index.ts";
+import { requireMessage, renderTemplate } from "../prompt/index.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
-import { detectPromptInjection, neutralizeSpoofedHostTags } from "./prompt-guard.ts";
+import { neutralizeSpoofedHostTags } from "./prompt-guard.ts";
 import type { ForwardAttachment, QuotedMessage } from "./types.ts";
 
 export type { ForwardAttachment, ForwardChildMessage, QuotedMessage } from "./types.ts";

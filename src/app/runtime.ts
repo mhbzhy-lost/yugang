@@ -28,11 +28,11 @@ import { ChatsDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { UsageDoc } from "@earendil-works/pi-durable";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
 import { resolveSauceNaoKey } from "../external/saucenao.ts";
-import { createInboundPipeline, createMessageCtx, gifIngestRetired, type MessageCtx } from "../inbound/pipeline.ts";
+import { createInboundPipeline, createMessageCtx, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
 import { createNewsModule } from "../external/news-runtime.ts";
 import { resolveSubagentModelChain } from "../model/config.ts";
-import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
+import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
@@ -56,7 +56,7 @@ export {
   recentBySender,
   senderHistoryKey,
 } from "./state.ts";
-export { createMessageCtx, gifIngestRetired, tryOpenSlangStore, type MessageCtx };
+export { createMessageCtx, tryOpenSlangStore, type MessageCtx };
 
 export const runtimeRegistry = createRuntimeRegistry();
 

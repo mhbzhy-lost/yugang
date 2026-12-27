@@ -29,7 +29,7 @@ import { validateBrowserUrl } from "../browser/ssrf.ts";
 import { describeImage, isDescribeFiltered } from "../media/describe.ts";
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
-import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { isLookDisabled, LOOK_INLINE_RAW_FALLBACK_MAX_BYTES, readLookImage } from "../tools/look/tool.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";

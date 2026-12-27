@@ -29,25 +29,13 @@ export interface GateMessage {
   forwardIds?: readonly string[];
 }
 
-/** 旧形态（兼容 GROUPS / MASTER_QQ）：master 视作 QQ 主人，groups 视作 QQ 群名单（其它平台没有可放行的群）。 */
+/** 主人与群名单都按平台给（兼容 GROUPS / MASTER_QQ 由装配层归一）。 */
 export interface GateOptions {
-  /** 主人 QQ；私聊只认他。 */
-  master: string;
-  /** 只在白名单群里说话；空数组 = 所有群。 */
-  groups: readonly string[];
-  /** 可选：非主人私聊白名单动态判定（热配置现读，绝不提权为主人）。 */
-  isWhitelistedPrivate?: (platform: PlatformId, userId: string) => boolean;
-}
-
-/** 多平台形态：主人与群名单都按平台给。 */
-export interface MultiplatformGateOptions {
   masters: MasterMap;
   groupsByPlatform: GroupsByPlatform;
   /** 可选：非主人私聊白名单动态判定（热配置现读，绝不提权为主人）。 */
   isWhitelistedPrivate?: (platform: PlatformId, userId: string) => boolean;
 }
-
-export type AnyGateOptions = GateOptions | MultiplatformGateOptions;
 
 export interface GateInput {
   msg: GateMessage;
@@ -61,13 +49,9 @@ export interface Gate {
   decide(input: GateInput): Promise<GateDecision>;
 }
 
-function isLegacyOptions(options: AnyGateOptions): options is GateOptions {
-  return !("masters" in options);
-}
-
-export function createGate(options: AnyGateOptions): Gate {
-  const masters: MasterMap = normalizeMasters(isLegacyOptions(options) ? options.master : options.masters);
-  const groupsByPlatform: GroupsByPlatform = isLegacyOptions(options) ? { qq: options.groups } : options.groupsByPlatform;
+export function createGate(options: GateOptions): Gate {
+  const masters: MasterMap = normalizeMasters(options.masters);
+  const groupsByPlatform: GroupsByPlatform = options.groupsByPlatform;
   const isWhitelistedPrivate = options.isWhitelistedPrivate;
 
   return {

@@ -1,5 +1,5 @@
 {
-  // 不进模型 · 人类机械回执：`/` 闸前指令、/记忆 审批、/download、/draw、/截图、/coding、/eh、/avscan、/help、/人格、/压缩、/new、
+  // 不进模型 · 人类机械回执：`/` 闸前指令、/记忆 审批、/download、/draw、/截图、/meta、/eh、/avscan、/help、/人格、/压缩、/new、
   // /chat-draw 开关回执；working_* / draw_stage_* 稍等提示；新闻播报成品模板；compact_fallback_log 宿主日志。
   // 左边是代码里的 key，右边是文本；一行一条，`{{var}}` 经 renderTemplate 严格替换（缺变量抛错）。跨文件重名 key 启动即报错。
   "busy_reply": "正在忙，稍等一下再叫我",
@@ -113,19 +113,7 @@
     "cmd_screenshot_failed": "截图失败（{{code}}），稍后再试。",
     "cmd_screenshot_truncated": "内容过长，截图底部已被截断。",
   },
-  "coding_command": {
-    "coding_disabled": "/coding 直通助手已关闭，暂不可用。",
-    "coding_usage_hint": "用法：/coding <问题或代码>（或 /coding new 重置会话）。也可以引用消息或附带图片（如报错截图）再发 /coding 让它分析。",
-    "coding_in_flight": "这个会话的 /coding 还在跑，等它回完再发。",
-    "coding_cooldown": "/coding 太频繁了，{{seconds}} 秒后再试。",
-    "coding_reset_done": "已重置本会话的 /coding 上下文，下一条从全新会话开始。",
-    "coding_failed": "/coding 没跑成：{{reason}}",
-    "coding_empty": "这次 /coding 没有拿到可发送的回答，换个问法再试。",
-    "coding_reason_timeout": "超时了，没跑完",
-    "coding_reason_max_steps": "步数超限，问题太复杂",
-    "coding_reason_aborted": "被中止了",
-    "coding_reason_model_missing": "没有可用的模型",
-    "coding_reason_unknown": "出了点问题",
+  "meta_command": {
     "cmd_meta_usage": "请引用一张 PNG 图片发 /meta，或发 PNG 图时附带 /meta，即可直接提取正向 prompt（不经过主模型）。",
   },
   "eh_command": {

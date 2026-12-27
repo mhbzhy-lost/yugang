@@ -26,9 +26,6 @@ import { MEMORY_VECTORS_PATH } from "../paths.ts";
 import { ChatsDoc, MEMORY_SNAPSHOT_SCHEMA, MemoryDoc, MemoryPrivateDoc, MemorySnapshotDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 
-/** ChatsDoc 映射键（chatKey 或 chatKey#人格）→ 原始 chatKey（剥 #人格 后缀）；唯一实现在 memory/scope.ts。 */
-export { baseChatKeyOf };
-
 /**
  * 启动期预热：从 ChatsDoc.chats 回填 conversationId → memoryKey / chatKey 映射。早报恢复
  * （bindExisting）与定时提醒（fish.reminder）直接 harness.conversation() 打开旧会话、不经

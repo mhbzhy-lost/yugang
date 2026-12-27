@@ -189,27 +189,6 @@
     "preview": "> 消息起始"
   },
   {
-    "file": "src/coding/host.ts",
-    "sha1": "515676bfc63f91a7c4da1de74620f30fe843a02a",
-    "category": "data",
-    "reason": "QQ 表情名（托腮 / 闪电，数据值）",
-    "preview": "托腮"
-  },
-  {
-    "file": "src/coding/host.ts",
-    "sha1": "796ce9f91b44e21f64f9c7f7ec1b6597bd6e4e25",
-    "category": "data",
-    "reason": "QQ 表情名（托腮 / 闪电，数据值）",
-    "preview": "闪电"
-  },
-  {
-    "file": "src/coding/runner.ts",
-    "sha1": "f2934b5c83d2b2e20fc3c102c9c0cdb55386c640",
-    "category": "protocol",
-    "reason": "未核验外链占位符（协议）",
-    "preview": "[链接已移除]"
-  },
-  {
     "file": "src/commands/group-mention.ts",
     "sha1": "f4e38bf9e08c5d45d30e43afef9f7050c8f7ab67",
     "category": "protocol",
@@ -222,13 +201,6 @@
     "category": "human",
     "reason": "/do 忙回执经 outbox 直发人类",
     "preview": "当前会话已有后台任务在运行，请稍后再试。"
-  },
-  {
-    "file": "src/commands/memory.ts",
-    "sha1": "4f270f1396c717d60cc1f4c0a1b0c6f277fa2a40",
-    "category": "data",
-    "reason": "记忆 track 值「公共 / 私有」（存储键）",
-    "preview": "公共"
   },
   {
     "file": "src/compact.ts",
@@ -2406,13 +2378,6 @@
     "category": "human",
     "reason": "EH 工具声明启动期校验（运维日志）",
     "preview": "agents/eh/tools.json 登记了未知工具："
-  },
-  {
-    "file": "src/subagents/research/dispatch-tool.ts",
-    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
-    "category": "data",
-    "reason": "默认人格目录名",
-    "preview": "默认"
   },
   {
     "file": "src/subagents/research/tools.ts",

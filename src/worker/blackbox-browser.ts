@@ -2,7 +2,7 @@
  * browser_browse 黑盒封装：强制注入 blockedUrl: isEhDomainUrl，
  * 拦截 startUrl 与浏览途中任何 EH 域跳转，并对返回 verifiedUrls 二次过滤 !isEhDomainUrl。
  */
-import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import type { AgentToolSpec } from "../prompt/index.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { workerToolSpec } from "./specs.ts";

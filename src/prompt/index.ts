@@ -16,10 +16,10 @@
  * 工具说明与参数 Schema 不在这里：它们唯一来自 src/tools/<name>/TOOL.md，
  * 由 src/tools/loader.ts 的 manifest loader 读取（PromptSet 只保留共享文案与人格）。
  */
-import { readFileSync, existsSync, readdirSync, statSync, type Stats } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, statSync, type Stats } from "node:fs";
+import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
+import { AGENTS_ROOT } from "../paths.ts";
 import type { ChatKind } from "../channel/address.ts";
 import { parseEngageDoc, type PersonaStyleProfile } from "./engage-profile.ts";
 import { parsePersonaExamples, type PersonaVoiceMatrix } from "./examples.ts";
@@ -49,8 +49,7 @@ export {
 
 import {
   PROMPT_FRAME_FILES, PROMPT_GUIDE_FILES, PROMPT_MESSAGE_FILES,
-  loadAssetDir, loadDefaultMessages, loadMessageDir, loadPromptText, readLabeled,
-  renderPromptMessage, renderTemplate, requireMessage,
+  loadAssetDir, loadMessageDir, readLabeled,
 } from "./messages.ts";
 
 export {
@@ -59,7 +58,7 @@ export {
   renderPromptMessage, renderTemplate, requireMessage,
 } from "./messages.ts";
 
-/** 独立子 Agent 的全部文件（相对 agentsRoot）：10 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理、`/coding` 直通助手、群聊大脑与零工具发声），审查与加载都只认这份清单。 */
+/** 独立子 Agent 的全部文件（相对 agentsRoot）：9 个子目录（本地画图 Agent、浏览器、新闻、4 个异步子代理、群聊大脑与零工具发声），审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
   "local-draw/system.md",
@@ -81,7 +80,7 @@ const AGENT_FILES = [
   "eh/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
-  "coding/system.md", "coding/tools.json", "download/system.md", "download/tools.json", "worker/system.md", "worker/tools.json", "group-brain/system.md", "group-speaker/system.md",
+  "download/system.md", "download/tools.json", "worker/system.md", "worker/tools.json", "group-brain/system.md", "group-speaker/system.md",
 ];
 
 /** 人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */

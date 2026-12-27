@@ -9,7 +9,7 @@
  *   绝不从沙盒 / eh_browse / download 采集外链；
  * - 共享回合级 recalledMessageIds 供 recall_messages → screenshot_messages 串联。
  */
-import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ToolManifest } from "../tools/types.ts";

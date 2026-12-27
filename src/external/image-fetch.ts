@@ -14,7 +14,7 @@ import { isBlockedIp, validateBrowserUrl } from "../browser/ssrf.ts";
 import { readBytesCapped, ResponseTooLargeError } from "../lib/http.ts";
 import { sniffImageMagic } from "../media/image-ops.ts";
 import { createProxyFetch, validProxy } from "../media/proxy-fetch.ts";
-import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import { renderPromptMessage } from "../prompt/index.ts";
 
 export const PUBLIC_IMAGE_MAX_BYTES = 15 * 1024 * 1024;

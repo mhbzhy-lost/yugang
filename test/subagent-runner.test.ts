@@ -4,31 +4,26 @@
  *  - Clean 多步循环：2 轮工具 → 1 轮总结；usage 逐轮落账；verifiedUrls / mediaPaths 仅收工具显式返回（不收总结正文里的未核验 URL）；
  *    summary 经 sanitizeSubagentSummary；工具抛错落为 isError 的 toolResult 而不打断循环
  *  - Clean 边界：超 maxSteps → failed 且不执行超额工具；外部 signal.abort() → aborted；503 经 runWithModelFallback 与共享 modelCircuit 切候选 2 成功并熔断候选 1
- *  - Context-Fork：captureForkSnapshot 只读 conv.context / conv.agent（零 submit/commit/fork），剥除末尾未完成的 assistant tool-use 消息；
- *    runForkSubagent 传给 streamSimple 的 context 不含 systemPrompt / tools，前缀与主鱼上一轮请求逐字节一致并透传 thinkingLevel 对应 reasoning；
- *    越权工具调用机械返回 { isError: true, text: "fork_tool_blocked" } 且零副作用，下一轮输出结构化 JSON 收敛
  *  - 通用终结早退：工具返回 `stop: true`（且非 isError）时先回填 toolResult 再立即收口，不再发下一轮 LLM；
  *    `terminalSummary` 经 sanitizeSubagentSummary 清洗（缺省空串且不触发 empty_summary）；每步 `ttftMs` 经 getStreamTiming 透传
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { createModelCircuitBreaker } from "../src/model/fallback.ts";
-import { getStreamTiming, wrapStreamWithIdleTimeout } from "../src/model/models.ts";
-import { sanitizeSubagentSummary } from "../src/external/sanitize.ts";
-import { captureForkSnapshot, trimIncompleteToolUseTail, type ConversationSnapshotSource } from "../src/subagents/fork-context.ts";
-import { downgradeStrippedImageTags, runCleanSubagent, runForkSubagent } from "../src/subagents/runner.ts";
-import type { SubagentTool } from "../src/subagents/types.ts";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { REPO_ROOT } from "../src/paths.ts";
-import { type SandboxClient } from "../src/sandbox/client.ts";
-import { loadToolManifests } from "../src/tools/manifest.ts";
-import { collectReferencedSandboxArtifacts } from "../src/subagents/sandbox-base.ts";
 
-const CTX = BACKGROUND_CONTEXT;
+import type {Api, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model, ToolResultMessage, UserMessage} from "@earendil-works/pi-ai";
+import {createModelCircuitBreaker} from "../src/model/fallback.ts";
+import {getStreamTiming, wrapStreamWithIdleTimeout} from "../src/model/models.ts";
+import {sanitizeSubagentSummary} from "../src/external/sanitize.ts";
+import {downgradeStrippedImageTags, runCleanSubagent, runForkSubagent} from "../src/subagents/runner.ts";
+import type {SubagentTool} from "../src/subagents/types.ts";
+import {lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {REPO_ROOT} from "../src/paths.ts";
+import {type SandboxClient} from "../src/sandbox/client.ts";
+import {loadToolManifests} from "../src/tools/manifest.ts";
+import {collectReferencedSandboxArtifacts} from "../src/subagents/sandbox-base.ts";
+
 const MAIN_REF = { provider: "gw", modelId: "MainModel" };
 const FALLBACK_REF = { provider: "gw2", modelId: "BackupModel" };
 
@@ -540,91 +535,12 @@ test("Clean：主候选 api 非受支持协议或 input 不是数组时视为纯
 
 // ───────────────────────── Context-Fork ─────────────────────────
 
-function makeConv(messages: Message[], agent: { model?: { provider: string; modelId: string }; thinkingLevel: string }) {
-  const calls: string[] = [];
-  const forbidden = (name: string) => () => {
-    calls.push(name);
-    throw new Error(`${name} must not be called by captureForkSnapshot`);
-  };
-  const conv = {
-    id: "c1",
-    async context(ctx: unknown) {
-      calls.push("context");
-      assert.equal(ctx, CTX);
-      return { head: undefined, entries: [], contributions: [], messages };
-    },
-    async agent(ctx: unknown) {
-      calls.push("agent");
-      assert.equal(ctx, CTX);
-      return { ...agent, extensions: [], tools: [], callable: [], deferred: [], sections: [] };
-    },
-    submit: forbidden("submit"),
-    admit: forbidden("admit"),
-    abort: forbidden("abort"),
-    waitForIdle: forbidden("waitForIdle"),
-    configure: forbidden("configure"),
-    reset: forbidden("reset"),
-    compact: forbidden("compact"),
-    commit: forbidden("commit"),
-    entries: forbidden("entries"),
-    fork: forbidden("fork"),
-  } as unknown as ConversationSnapshotSource;
-  return { conv, calls };
-}
-
 const SYSTEM_MSG: Message = {
   role: "system",
   content: "你是鱼",
   toolsAdded: [{ name: "say_words", description: "x", parameters: { type: "object" } }],
   timestamp: 0,
 } as Message;
-
-test("trimIncompleteToolUseTail：剥除末尾未完成的 assistant tool-use，完成的工具轮整体保留", () => {
-  const a1 = toolCalls([{ id: "t1", name: "dispatch", arguments: {} }]);
-  // 结果未到（末尾就是 assistant tool-use）
-  const r1 = trimIncompleteToolUseTail([SYSTEM_MSG, user("hi"), a1]);
-  assert.deepEqual(r1.trimmed, [SYSTEM_MSG, user("hi")]);
-  assert.equal(r1.removed, 1);
-  // 两个调用只到了一个结果 → 从该 assistant 起整段剥除
-  const a2 = toolCalls([
-    { id: "t1", name: "a", arguments: {} },
-    { id: "t2", name: "b", arguments: {} },
-  ]);
-  const r2 = trimIncompleteToolUseTail([SYSTEM_MSG, user("hi"), a2, toolResult("t1", "a", "done")]);
-  assert.deepEqual(r2.trimmed, [SYSTEM_MSG, user("hi")]);
-  assert.equal(r2.removed, 2);
-  // 完整的工具轮（所有结果都到齐）→ 原样保留
-  const complete = [SYSTEM_MSG, user("hi"), a2, toolResult("t1", "a", "done"), toolResult("t2", "b", "done")];
-  const r3 = trimIncompleteToolUseTail(complete);
-  assert.deepEqual(r3.trimmed, complete);
-  assert.equal(r3.removed, 0);
-  // 末尾不是工具轮 → 原样保留；不改动输入数组
-  const plain = [SYSTEM_MSG, user("hi")];
-  const r4 = trimIncompleteToolUseTail(plain);
-  assert.deepEqual(r4.trimmed, plain);
-  assert.notEqual(r4.trimmed, plain);
-  assert.deepEqual(plain, [SYSTEM_MSG, user("hi")]);
-});
-
-test("captureForkSnapshot：只读 context / agent，剥除未完成尾部并保留 activeModel / thinkingLevel", async () => {
-  const original: Message[] = [SYSTEM_MSG, user("@鱼 帮我存表情包"), toolCalls([{ id: "d1", name: "dispatch_meme_ingest", arguments: {} }])];
-  const copy = JSON.parse(JSON.stringify(original)) as Message[];
-  const { conv, calls } = makeConv(original, { model: MAIN_REF, thinkingLevel: "medium" });
-  const snapshot = await captureForkSnapshot(conv, CTX);
-
-  assert.deepEqual(calls, ["context", "agent"]);
-  assert.deepEqual(snapshot.activeModel, MAIN_REF);
-  assert.equal(snapshot.thinkingLevel, "medium");
-  assert.equal(snapshot.trimmedMessages.length, 2);
-  assert.deepEqual(snapshot.trimmedMessages[0], SYSTEM_MSG);
-  assert.equal(snapshot.removedTailCount, 1);
-  assert.deepEqual(original, copy, "输入 view.messages 不被改动");
-});
-
-test("captureForkSnapshot：会话未解析出主模型 → 抛 model_missing", async () => {
-  const { conv } = makeConv([SYSTEM_MSG], { thinkingLevel: "low" });
-  await assert.rejects(() => captureForkSnapshot(conv, CTX), /model_missing/);
-});
 
 test("runForkSubagent：context 不含 systemPrompt / tools，前缀逐字节一致，透传 reasoning，越权工具机械拦截", async () => {
   const trimmed: Message[] = [SYSTEM_MSG, user("@鱼 帮我存表情包")];

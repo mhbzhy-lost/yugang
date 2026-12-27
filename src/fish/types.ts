@@ -176,11 +176,9 @@ export interface FishOptions {
   wrapToolExecute?: (toolName: string, execute: ToolRegistration["execute"]) => ToolRegistration["execute"];
   /** 按会话取 TTS 配置（人格相关）；返回 undefined 表示这个会话没有语音能力。 */
   ttsOf?: (conversationId: string) => TtsConfig | undefined;
-  /** 聊图极速模式按会话开关与依赖（透传至 dispatch_draw）。 */
+  /** 聊图极速模式按会话开关与本地 LLM 接口（透传至统一 dispatch）。 */
   chatDrawEnabledOf?: ToolPackageDeps["chatDrawEnabledOf"];
-  personaOfChat?: ToolPackageDeps["personaOfChat"];
   localDrawLlmUrl?: ToolPackageDeps["localDrawLlmUrl"];
-  chatDrawTimeoutMs?: ToolPackageDeps["chatDrawTimeoutMs"];
   /** 搭话模式现取（热）：runtime 的「自由活动群」小节仅 free（GROUPS 群）注入；缺省 = legacy（裁掉）。 */
   engagementOf?: (chatKey: string) => EngagementMode;
   /** 热梗百科总开关（fish.config.json 的 slang.enabled，热加载）；缺省视为开启。 */
@@ -217,20 +215,15 @@ export interface FishOptions {
   asyncJobs?: ToolPackageDeps["asyncJobs"];
 
   /* ─────────────────────────────────────────────────────────────────────────────
-   * 异步派单入口（dispatch_*）的宿主依赖（Wave 4 Task 12）：类型同 ToolPackageDeps，installToolSurface 原样透传；
-   * 协调器缺了 4 个 dispatch_* 都不注册，其余缺项在执行期机械拒绝。各角色候选链不单独透传，
-   * 由 subagentChainOf（下方）在装配期按角色派生。
+   * 异步派单入口（统一 dispatch）的宿主依赖：类型同 ToolPackageDeps，installToolSurface 原样透传；
+   * 协调器缺了 dispatch 不注册，其余缺项在执行期机械拒绝。
    * ───────────────────────────────────────────────────────────────────────────── */
   /** 异步任务协调器：与 job_control 的 asyncJobs 同源，生产传同一个 AsyncJobCoordinator。 */
   asyncJobCoordinator?: ToolPackageDeps["asyncJobCoordinator"];
-  /** dispatch_draw 成功直发出口（deliverDrawRemote 同款，生产传同一实现）。 */
+  /** dispatch 聊图极速模式成功直发出口（deliverDrawRemote 同款，生产传同一实现）。 */
   deliverOutbound?: ToolPackageDeps["deliverOutbound"];
   /** chatKey → 当前最新活跃会话数值 id（画师直发时现解析，/切换人格 后成品落新会话）；生产传 sessions.conversationFor(chatKey).id。 */
   activeConversationIdOf?: ToolPackageDeps["activeConversationIdOf"];
-  /** roundId → 本轮真实附过的 inbound GIF 引用（dispatch_meme_ingest 非主人路径凭据）。 */
-  gifRefsOf?: ToolPackageDeps["gifRefsOf"];
-  /** 表情入库子代理（Meme Manager）的候选链解析器（宿主经 subagentChainOf 现解析 worker 角色）。 */
-  memeChainOf?: ToolPackageDeps["memeChainOf"];
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（planInlineImages.verifiedRefs，随轮登记、轮 finally 清理）。 */
   roundMediaRefsOf?: ToolPackageDeps["roundMediaRefsOf"];
   /** roundId → 本轮被引用消息原话（派单宿主上下文信封来源，随轮登记、轮 finally 清理）。 */
@@ -251,23 +244,10 @@ export interface FishOptions {
   screenshotConfig?: ToolPackageDeps["screenshotConfig"];
   /** 会话 → 顶栏群名（可选，截图顶栏）。 */
   groupNameOf?: ToolPackageDeps["groupNameOf"];
-  /** 各异步子代理任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
-  onDrawJobSettled?: ToolPackageDeps["onDrawJobSettled"];
-  onResearchJobSettled?: ToolPackageDeps["onResearchJobSettled"];
-  onEhJobSettled?: ToolPackageDeps["onEhJobSettled"];
-  onMemeIngestJobSettled?: ToolPackageDeps["onMemeIngestJobSettled"];
-  /** dispatch_coding 任务收尾观察回调（日志 / 审计），异常不影响收尾。 */
-  onCodingJobSettled?: ToolPackageDeps["onCodingJobSettled"];
   /** 统一全能一次性 Worker 宿主依赖（主鱼 dispatch 与人类 /do 共享）。 */
   workerHost?: ToolPackageDeps["workerHost"];
   /** EH 白名单群集合（fail-closed 判定策略用）。 */
   ehGroups?: ToolPackageDeps["ehGroups"];
-  /** 与闸前直通 `/coding` 共享的 coding 宿主依赖（同一 CodingSessionStore 与单飞锁表）：dispatch_coding 的执行前提，缺省机械拒绝。 */
-  codingHost?: ToolPackageDeps["codingHost"];
-  /** dispatch_coding 专家直发出站（宿主经 createCodingOutboundDeliver 构造，绝不写主鱼 transcript）。 */
-  deliverCodingOutbound?: ToolPackageDeps["deliverCodingOutbound"];
-  /** dispatch_coding 看门狗宽限（毫秒；测试注入，生产缺省 ASYNC_JOB_FORCE_RELEASE_GRACE_MS）。 */
-  codingLockGraceMs?: ToolPackageDeps["codingLockGraceMs"];
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（极简出站摘要，单条截断 120 字），宿主只记摘要不再计数。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;

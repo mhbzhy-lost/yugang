@@ -24,7 +24,7 @@ import {
   SHARD_GIF_MAX_FRAMES,
   SHARD_INLINE_IMAGE_MAX,
 } from "../src/qq/round-images.ts";
-import { withContext, type BurstMessage } from "../src/qq/debounce.ts";
+import { withContext, type BurstMessage } from "../src/channel/debounce.ts";
 import { applyGroupInjectionGuard } from "../src/qq/round-input.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 import type { QuotedMessage } from "../src/qq/model-input.ts";

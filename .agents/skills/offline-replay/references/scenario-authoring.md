@@ -94,7 +94,7 @@
 | 被测能力 | 易犯的假绿写法 | 推荐的防假绿断言组合 |
 | --- | --- | --- |
 | `/chat-draw` 真实出图 | 只查 `tool: dispatch_draw ok: true`（后台 10s 超时跳过也会 PASS） | `tool` 查 `dispatch_draw` (`mode: "real", ok: true`) **+** `outbound` 查 `"type":"image"` |
-| 私聊忙时攒批合并 | 只查 `outbound: send_private_msg`（旧版丢消息仅回第 1 条也会 PASS）；或只连发 2 条（第 1 条立刻开跑、忙时仅攒 1 条，`entries.length === 1` 不会打合并日志） | 连续快发 **≥3 条**（首条立刻开跑，忙时至少攒 2 条），配合 `log` 查 `"私聊合并"` **+** `none` 禁现 `"正在忙，稍等一下再叫我"`（`prompt/messages.md` `busy_reply` 字面） |
+| 私聊忙时攒批合并 | 只查 `outbound: send_private_msg`（旧版丢消息仅回第 1 条也会 PASS）；或只连发 2 条（第 1 条立刻开跑、忙时仅攒 1 条，`entries.length === 1` 不会打合并日志） | 连续快发 **≥3 条**（首条立刻开跑，忙时至少攒 2 条），配合 `log` 查 `"私聊合并"` **+** `none` 禁现 `"正在忙，稍等一下再叫我"`（`prompt/messages/human-commands.jsonc` `busy_reply` 字面） |
 | 表情包预判 + 同图指纹 | 只查 `say_meme` 被调过 | `tool` 查 `say_meme` + `outbound` 查 `"type":"image"` + `log` 按精确 `count` 查 `"meme-suggest 命中"` / `"meme-suggest 跳过"` / `"同图命中"` |
 
 ## 6. 本地校验新场景

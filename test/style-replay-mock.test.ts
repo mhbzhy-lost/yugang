@@ -127,8 +127,6 @@ test("per-tool policy: mock returns pi-durable { output } without side effects; 
   assert.match(mockToolResult("screenshot_messages", { anchor_message_id: "m1", count: 5 }, 3), /截图已生成（5 条消息）/);
   assert.match(mockToolResult("recall_messages", { query: "昨天" }, 4), /<untrusted_chat_history>/);
   assert.match(mockToolResult("dispatch_draw", { prompt: "猫" }, 5), /已受理/);
-  assert.match(mockToolResult("dispatch_meme_ingest", { task: "收" }, 6), /已受理/);
-  assert.match(mockToolResult("dispatch_coding", { task: "算" }, 7), /已受理/);
   assert.match(await callTool(parts, "video", { url: "https://www.bilibili.com/video/BV1xx" }), /模拟视频/);
   assert.match(await callTool(parts, "look", { ref: "inbound/a.png" }), /离线回放 mock/);
   assert.match(mockToolResult("some_new_tool", {}, 9), /some_new_tool 已执行（离线回放 mock/);

@@ -108,19 +108,18 @@
       "src/asr.ts": 973,
       "src/browser/agent.ts": 782,
       "src/channel/debounce.ts": 698,
-      "src/coding/runner.ts": 736,
-      "src/commands/index.ts": 621,
+      "src/commands/index.ts": 606,
       "src/compact.ts": 1382,
       "src/external/bili-client.ts": 948,
       "src/external/news-client.ts": 928,
       "src/external/x-search.ts": 742,
-      "src/fish-config.ts": 1742,
+      "src/fish-config.ts": 1612,
       "src/fish/prompt-inspect/db.ts": 677,
       "src/fish/prompt-inspect/inspect.ts": 719,
-      "src/inbound/pipeline.ts": 799,
+      "src/inbound/pipeline.ts": 794,
       "src/memory/reconcile.ts": 786,
-      "src/model/config.ts": 938,
-      "src/prompt/index.ts": 683,
+      "src/model/config.ts": 937,
+      "src/prompt/index.ts": 682,
       "src/qq/onebot-parse.ts": 812,
       "src/qq/onebot.ts": 1722,
       "src/qq/round-input.ts": 845,
@@ -160,7 +159,7 @@
       "packages/*/src/**/*.ts",
       "packages/*/test/**/*.ts"
     ],
-    "full_strict_error_baseline": 1523
+    "full_strict_error_baseline": 1503
   },
   "compose": {
     "file": "compose.yaml",

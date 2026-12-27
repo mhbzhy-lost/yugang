@@ -20,7 +20,7 @@ import { isWatchCommandText, parseWatchCommand, runWatchCommand } from "../src/c
 import { WatchDoc, type WatchedPerson } from "../src/store.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { Fish } from "../src/harness.ts";
-import type { RecentChatMessage } from "../src/qq/debounce.ts";
+import type { RecentChatMessage } from "../src/channel/debounce.ts";
 import type { LocalDrawSessionStore } from "../src/tools/draw/local-llm.ts";
 import type { MemoryApprovalPreparation } from "../src/memory/index.ts";
 

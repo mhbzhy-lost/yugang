@@ -58,7 +58,7 @@ import type { Fish } from "../harness.ts";
 import type { EhHttpFetch } from "../tools/eh_browse/eh-http.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import { IMAGE_PLACEHOLDER_RE, stripQuotedAuthorAt } from "./avscan.ts";
-import { EH_DISPATCH_TASK_MAX, canonicalEhUrl } from "../subagents/eh/dispatch-tool.ts";
+import { EH_DISPATCH_TASK_MAX, canonicalEhUrl } from "../subagents/eh/url.ts";
 import {
   EH_MEDIA_FOOTER,
   runEhSubagent,

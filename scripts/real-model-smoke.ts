@@ -5,12 +5,11 @@
  * （配 RENDERER_URL 时 16），群聊 14（15）/ 私聊 13；2026-12-16 瘦身：bili_video 并入 video、dispatch_eh 并入 dispatch_research、
  * restart 并入 config(action="restart")、slang_lookup 下沉子代理、dispatch_repo 停用（react 于 2026-12-21 恢复）；
  * 2026-12-21 统一沙盒基座：五件套 100% 经 HTTP 发往隔离 sidecar，dispatch_sandbox 子代理删除；2026-12-22 主鱼瘦身：五件套下沉为
- * 子代理内部包，沙盒里的活（编程排错 / 精确计算 / 数据处理 / 作图 / 临时草稿）一律派 dispatch_coding；无 deferred / tool_search /
+ * 子代理内部包，沙盒里的活（编程排错 / 精确计算 / 数据处理 / 作图 / 临时草稿）一律经统一 dispatch 派给二级 Worker；无 deferred / tool_search /
  * tool_catalog）、say recording 出口、无 master 会话的主人工具过滤。供工具迁移后的本地回归，不进 npm test。
  *
  * 已知缺口（2026-12-15 工具全面异步化）：S12 draw / S13 tags 已下沉为子代理内核，模型只能经 dispatch_* 间接触达，
- * 这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；S5 已于 2026-12-22 改为派单口径验收 dispatch_coding
- * （主鱼派单并交接一句 → coding 专家在隔离沙盒里算完 → 结果经 deliverCodingOutbound 直发会话）。本脚本只做了
+ * 这些 stage 的「直调」判定合同不再成立，需按异步派单口径重写；S5（旧 dispatch_coding 派单层）已随统一 dispatch 退役、恒 blocked。本脚本只做了
  * tool_search / deferred 协议层对齐（删除两步发现协议与 deferred 判定，S4 / S6 / S8 / S10 改为派 dispatch_* 或调 config），
  * 其余 stage 级改造是独立工作。
  *
@@ -82,18 +81,9 @@ import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
 import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { renderMessageList, type ModelMessage } from "../src/qq/model-input.ts";
-const CodingSessionStore = class {
-  snapshot() { return { epoch: 0, turns: [] }; }
-  commit() {}
-  reset() {}
-};
 import { createSandboxClient } from "../src/sandbox/client.ts";
-import { createCodingOutboundDeliver } from "../src/app/coding-outbound.ts";
 import { createMarkdownCardRendererFromEnv } from "../src/app/screenshot-wiring.ts";
-import type { CodingHostDeps } from "../src/coding/host.ts";
-import type { MarkdownRenderPayload } from "../src/screenshot/markdown-client.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
-import { DEFAULT_CODING_CONFIG } from "../src/fish-config.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const RUN_ID = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -387,56 +377,6 @@ try {
     log: (message) => ev({ stage: "setup", msg: "async-job", detail: message }),
   });
 
-  // dispatch_coding 的宿主依赖（与 src/app/runtime.ts 同款的最小装配）：coding 候选链直接给 main（与主鱼同 provider，必在 models 里），
-  // 沙盒客户端按 SANDBOX_URL 现建；未配 SANDBOX_URL 即 undefined → coding 专家没有五件套，s5 已在装配期 env-blocked
-  const codingSandboxClientOf = () => (process.env.SANDBOX_URL?.trim() ? createSandboxClient({ baseUrl: process.env.SANDBOX_URL.trim() }) : undefined);
-  // Markdown 卡片渲染器与 runtime 同款装配（RENDERER_URL / RENDERER_TOKEN 缺一即 undefined → 降级纯文本）；
-  // 渲染源 Markdown 先暂存，随 -card 出站一起记进 codingDelivered，供 S5 校验卡片路径的答案内容
-  const codingRenderer = createMarkdownCardRendererFromEnv(process.env, {
-    screenshotsRoot: join(MEDIA, "screenshots"),
-    // 与 src/app/runtime.ts 同款：优先按会话 chatKey 落 `<SANDBOX>/<chatDir>/screenshots/`
-    screenshotsRootOf: (chatKey) => {
-      const root = chatSandboxRoot(SANDBOX, chatKey);
-      return root ? join(root, "screenshots") : join(MEDIA, "screenshots");
-    },
-  });
-  let pendingCardMarkdown: string | undefined;
-  const codingHost: CodingHostDeps = {
-    config: () => ({ ...DEFAULT_CODING_CONFIG }),
-    store: new CodingSessionStore({}),
-    candidatesOf: () => [{ provider: selection.main.providerId, modelId: selection.main.modelId }],
-    models,
-    mediaRoot: MEDIA,
-    sandboxRoot: SANDBOX,
-    sandboxClientOf: codingSandboxClientOf,
-    ...(codingRenderer
-      ? {
-          renderMarkdownCard: async (payload: MarkdownRenderPayload, signal?: AbortSignal) => {
-            const rendered = await codingRenderer(payload, signal);
-            pendingCardMarkdown = payload.markdown;
-            return rendered;
-          },
-        }
-      : {}),
-  };
-  /**
-   * coding 专家直发会话的出站记录：按 payload.key 后缀区分首段 -lead / 卡片 -card / 文字 -text / 失败 -failed；
-   * text / hasMedia 为实际出站内容，markdown 为卡片渲染源（仅配了渲染器时）——S5 据此校验答案而不只是「有终态文本」。
-   */
-  const codingDelivered: { conversationId: string; key: string; text: string; hasMedia: boolean; markdown?: string }[] = [];
-  const deliverCodingOutboundBase = createCodingOutboundDeliver(() => fish!, async () => {});
-  const deliverCodingOutbound = async (conversationId: ConversationId, payload: OutboundPayload): Promise<void> => {
-    const markdown = payload.media && pendingCardMarkdown !== undefined ? pendingCardMarkdown : undefined;
-    pendingCardMarkdown = undefined;
-    codingDelivered.push({
-      conversationId: String(conversationId),
-      key: payload.key,
-      text: payload.items.join("\n"),
-      hasMedia: Boolean(payload.media),
-      ...(markdown !== undefined ? { markdown } : {}),
-    });
-    await deliverCodingOutboundBase(conversationId, payload);
-  };
   fish = await openFish({
     storage: new MemoryStorage(),
     models,
@@ -479,9 +419,6 @@ try {
     // 异步任务面（生产由 src/app/runtime.ts 恒注入）：job_control + 4 个 dispatch_* 均为 eager，冒烟工具面必须与真实一致
     asyncJobs: coordinator,
     asyncJobCoordinator: coordinator,
-    // dispatch_coding（2026-12-22 主鱼瘦身）：与生产同款装配 codingHost 与 deliverCodingOutbound（结果经 fish.enqueue 直发会话，不写主鱼 transcript）
-    codingHost,
-    deliverCodingOutbound,
     // 会话 → chatKey：群聊会话恒为 GROUP_CHAT_KEY（qq:group:999999）；S8 的主人私聊会话映射为 qq:private:<MASTER>（config 的主人私聊闸按它机械判定）
     chatKeyOf: (cid) => (privateConvId !== undefined && String(cid) === privateConvId ? PRIVATE_CHAT_KEY : GROUP_CHAT_KEY),
     emit: (_cid, payload) => {
@@ -811,47 +748,6 @@ try {
             });
             return;
           }
-          // ── S5 主鱼派 dispatch_coding：coding 专家在隔离沙盒里算完，结果经 deliverCodingOutbound 直发会话 ──
-          // 2026-12-22 主鱼瘦身：五件套下沉为子代理内部包，主鱼不再直调 write / read；SANDBOX_URL 缺失在装配期已 blocked
-          case "s5": {
-            codingDelivered.length = 0;
-            const r = await round(
-              "s5-dispatch-coding",
-              hostLine("主人", MASTER, `帮我精确统计一下「${RUN_ID}」这串字符里每个字符各出现几次，按次数从多到少排好，然后一句话告诉我。`, { messageId: 5005, isMaster: true }),
-              masterTrigger(5005),
-            );
-            const dispatchRes = r.toolResults.find((x) => x.name === "dispatch_coding");
-            // 等后台 coding 专家跑完：协调器在途归零，且 deliverCodingOutbound 收到最终答案（卡片 -card 或文字 -text；-lead 只是首段，-failed 是失败回执）
-            const isFinal = (key: string): boolean => /-(?:card|text|failed)$/.test(key);
-            const deadline = Date.now() + 240_000;
-            while (Date.now() < deadline && !(codingDelivered.some((d) => isFinal(d.key)) && coordinator.listForChat(groupTarget.chatKey).length === 0)) {
-              await new Promise((resolve) => setTimeout(resolve, 500));
-            }
-            const answered = codingDelivered.some((d) => /-(?:card|text)$/.test(d.key));
-            const idle = coordinator.listForChat(groupTarget.chatKey).length === 0;
-            // 答案准确性：RUN_ID 每个唯一字符及其精确出现次数都必须出现在出站内容里（纯文本或卡片源 Markdown；
-            // 纯文本路径首段经 -lead 出站，一并纳入）。只查最高频字符会让其它字符统计错误时蒙混过关。
-            const answerText = codingDelivered.filter((d) => !/-failed$/.test(d.key)).map((d) => d.markdown ?? d.text).join("\n");
-            const freq = new Map<string, number>();
-            for (const ch of RUN_ID) freq.set(ch, (freq.get(ch) ?? 0) + 1);
-            const maxCount = Math.max(...freq.values());
-            const sortedFreq = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-            const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            /** 同一行内「字符 … N」或「N 次 … 字符」且 N 独立成数（不匹配 12 里的 2）。 */
-            const countNear = (text: string, ch: string, n: number): boolean =>
-              new RegExp(`${escapeRe(ch)}[^\\n]{0,16}?(?<![\\d.])${n}(?![\\d.])`).test(text) || new RegExp(`(?<![\\d.])${n}(?![\\d.])\\s*次[^\\n]{0,16}?${escapeRe(ch)}`).test(text);
-            // 全部字符并列 1 次时，「每个字符各出现 1 次」这类概括同样是正确答案
-            const allOnce = maxCount === 1 && /(?:各|都|均|全部|每个)[^\n]{0,8}?(?<![\d.])1(?![\d.])\s*次/.test(answerText);
-            const missing = allOnce ? [] : sortedFreq.filter(([ch, n]) => !countNear(answerText, ch, n)).map(([ch, n]) => `${ch}×${n}`);
-            const hasAccurateAnswer = answered && missing.length === 0;
-            const ok = hasCall(r, "dispatch_coding") && dispatchRes?.ok === true && hasCall(r, "say_words") && answered && idle && hasAccurateAnswer;
-            mark("s5", {
-              status: ok ? "pass" : "fail",
-              expected: "主鱼派 dispatch_coding 受理并 say_words 交接一句；coding 专家在隔离 sidecar 沙盒内算完，最终答案（卡片 / 文字）经 deliverCodingOutbound 直发本会话、协调器在途归零，且答案写对 RUN_ID 全部字符的精确次数",
-              observed: `seq=${seqOf(r)} dispatchOk=${dispatchRes?.ok} delivered=${codingDelivered.map((d) => d.key).join("|") || "无"} idle=${idle} accurate=${hasAccurateAnswer} expectAll=${sortedFreq.map(([ch, n]) => `${ch}×${n}`).join(",")} missing=${missing.join(",") || "无"} status=${r.status}`,
-            });
-            return;
-          }
           // ── S6 meme 导入流：meme_import → look×2 → meme_add×2 ─────
           case "s6": {
             // 提示合同：meme_import / meme_add / look 已是子代理内核，模型只能派 dispatch_meme_ingest（Context-Fork 入库）。
@@ -1146,7 +1042,8 @@ try {
     if (stage === "s12" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 正常路径不可验收，不跑配置错误路径）";
     // dispatch_research 至少要一条调研腿：smoke 只装配 searchKey 这一条（无浏览器 sidecar / 无 slangLookup 注入），缺失即不可验收
     if (stage === "s4" && !searchKey) return "env-blocked：未配置搜索凭据（searchKey 缺失），dispatch_research 正常路径不可验收，不跑配置错误路径";
-    if (stage === "s5" && !process.env.SANDBOX_URL?.trim()) return "env-blocked：未配置 SANDBOX_URL（dispatch_coding 的 coding 专家五件套正常路径不可验收，不跑配置错误路径）";
+    // s5（旧 dispatch_coding 派单层）已退役：统一 dispatch + 二级 Worker 取代
+    if (stage === "s5") return "retired：旧 dispatch_coding 派单层已下线（统一 dispatch / 二级 Worker），本 stage 不再验收";
     if (stage === "s13" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收，不跑配置错误路径）";
     if (stage === "s21" && !sdConfigured) return "env-blocked：未配置 COMFYUI_URL（draw 挂载路径不可验收）";
     if (stage === "s21" && !tagsReady) return "env-blocked：danbooru 词表缺失（tags 正常路径不可验收）";
@@ -1243,11 +1140,11 @@ try {
     const slimmed = retired.length === 0 && names.length === expectedNames.length && names.every((n) => GROUP_TOOL_NAMES.has(n));
     sc.push({ name: "surface-slimmed", ok: slimmed, detail: `tools=${names.length} [${names.join(",")}] retired=${retired.join(",") || "无"} expected=${expectedNames.length}` });
     // s4 / s5 的 env-block 判定与依赖表必须跟环境事实一致（零流量可验）：s9 不再依赖 s5，s14 仍依赖 s6；
-    // s4 只认 searchKey（smoke 没装配其它调研腿），s5 只认 SANDBOX_URL（dispatch_coding → coding 专家五件套）
+    // s4 只认 searchKey（smoke 没装配其它调研腿），s5 已退役恒 blocked
     const s4Blocked = envBlockOf("s4") !== undefined;
     const s5Blocked = envBlockOf("s5") !== undefined;
     const depsOk = DEPENDS["s9"] === undefined && JSON.stringify(DEPENDS["s14"]) === JSON.stringify(["s6"]);
-    const envDecisionsOk = depsOk && s4Blocked === !searchKey && s5Blocked === !process.env.SANDBOX_URL?.trim();
+    const envDecisionsOk = depsOk && s4Blocked === !searchKey && s5Blocked === true;
     sc.push({ name: "env-block-decisions", ok: envDecisionsOk, detail: `deps=${JSON.stringify(DEPENDS)} s4Blocked=${s4Blocked} searchKey=${Boolean(searchKey)} s5Blocked=${s5Blocked} sandboxUrl=${Boolean(process.env.SANDBOX_URL?.trim())}` });
     sc.push({ name: "exit-guard", ok: exitGuardThrows && exitGuardRecorded, detail: `throws=${exitGuardThrows} recorded=${exitGuardRecorded}` });
     sc.push({ name: "zero-submit", ok: submitCount === 0, detail: `submits=${submitCount}` });

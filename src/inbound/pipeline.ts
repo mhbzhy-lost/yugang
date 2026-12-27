@@ -21,7 +21,6 @@ import { createPrivateBacklog, type PrivateBacklogEntry } from "./private-backlo
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
 import { createCommandHandler, type CommandBypass, type CommandHandler } from "../commands/index.ts";
 import type { WatchCommandDeps } from "../commands/watch.ts";
-import type { CodingHostDeps } from "../commands/coding.ts";
 import type { DownloadHostDeps } from "../commands/download.ts";
 import { prepareCommandMessage } from "../commands/group-mention.ts";
 import type { RenderQqScreenshot } from "../screenshot/index.ts";
@@ -165,7 +164,7 @@ export interface InboundPipelineDeps {
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
-  codingGroups?: ReadonlySet<string>; coding?: CodingHostDeps; download?: DownloadHostDeps;
+  codingGroups?: ReadonlySet<string>; download?: DownloadHostDeps;
 }
 
 export interface InboundPipeline {
@@ -183,10 +182,6 @@ export interface InboundPipeline {
   clearPrivateBacklog: (chatKey?: string) => void;
   listenMessages(app: { dispatch(ctx: MessageCtx): Promise<void> }): () => void;
 }
-
-/** ② 动图自动收已退役（2026-11-06 裁定）：GIF 随 ambient 轮进上下文，保留空位说明以维持编号可读性。 */
-export const gifIngestRetired = true;
-void gifIngestRetired;
 
 export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipeline {
   const {
@@ -247,7 +242,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     geminiSearch,
     xSearchProxy,
     sauceNaoKey,
-    codingGroups, coding, download,
+    codingGroups, download,
   } = deps;
 
   const isWhitelistedPrivate = (platform: string, userId: string): boolean => {
@@ -487,7 +482,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       ...(geminiSearch ? { geminiSearch } : {}),
       ...(xSearchProxy !== undefined ? { xSearchProxy } : {}),
       ...(sauceNaoKey !== undefined ? { sauceNaoKey } : {}),
-      ...(codingGroups ? { codingGroups } : {}), ...(coding ? { coding } : {}), ...(download ? { download } : {}),
+      ...(codingGroups ? { codingGroups } : {}), ...(download ? { download } : {}),
       // 好友白名单私聊自控命令（/help /new /人格）与群聊 `/help` 白名单
       isFriendPrivate: (chatKey) => {
         const addr = parseChatAddress(chatKey);

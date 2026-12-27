@@ -10,7 +10,7 @@
  * - 全部输出与错误经 sanitizeSubagentSummary + redactSecrets(extraSecrets) 脱敏。
  */
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
-import { isEhDomainUrl } from "../subagents/eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { redactSecrets } from "../lib/redact.ts";
 import { renderPromptMessage, loadPromptText, renderTemplate } from "../prompt/index.ts";

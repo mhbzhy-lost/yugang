@@ -5,10 +5,11 @@
  * 这是装配链第一步：后面的 extensions / harness 都要消费 `tools` 与 `surface.manifests`。
  */
 import { LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import type { SubagentModelRef } from "../subagents/types.ts";
+import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import { requireMessage } from "../prompt/index.ts";
 import { recordTurnSecret } from "../egress/absorb.ts";
 import { REJECTION_CODES } from "../egress/policy.ts";
-import { researchRefsOfChain as subagentRefsOfChain } from "../subagents/research/dispatch-tool.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../tools/sandbox-shared.ts";
 import { loadToolSurface, type ToolSurface } from "../tools/loader.ts";
 import { withSeenLinkHarvest, withToolTimeout } from "../tools/timeout.ts";
@@ -17,8 +18,6 @@ import type { RecentChatMessage } from "../channel/debounce.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { FishBase } from "./base.ts";
-import type { SubagentModelRole } from "../model/config.ts";
-import type { SubagentModelRef } from "../subagents/types.ts";
 
 /**
  * 跳过通用 withSeenLinkHarvest 的工具（安全红线，防外链洗白）：
@@ -187,23 +186,16 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.sessionScopeOf ? { sessionScopeOf: options.sessionScopeOf } : {}),
     // 异步任务控制面（job_control）：宿主注入协调器窄接口，不传则 job_control 不进工具面
     ...(options.asyncJobs ? { asyncJobs: options.asyncJobs } : {}),
-    // ── 异步派单入口（dispatch_*，Wave 4 Task 12）：协调器是 4 个 dispatch_* 入口的注册前提；各角色候选链由 subagentChainOf
-    // 按会话现解析（FishModelConfig → SubagentModelRef 保序去重），生产与 job_control 共用同一个 AsyncJobCoordinator ──
+    // ── 异步派单入口（统一 dispatch）：协调器是 dispatch 入口的注册前提，生产与 job_control 共用同一个 AsyncJobCoordinator ──
     ...(options.asyncJobCoordinator ? { asyncJobCoordinator: options.asyncJobCoordinator } : {}),
-    // dispatch_draw 成功直发出口：显式 deliverOutbound 优先，缺省回落 deliverDrawRemote（生产传同一实现）
+    // dispatch 聊图极速模式成功直发出口：显式 deliverOutbound 优先，缺省回落 deliverDrawRemote（生产传同一实现）
     ...(options.deliverOutbound || options.deliverDrawRemote ? { deliverOutbound: options.deliverOutbound ?? options.deliverDrawRemote } : {}),
+    // 画师角色链按会话现解析（生产 generate_image 内核用）
+    ...(options.subagentChainOf
+      ? { drawerChainOf: (conversationId: string) => subagentRefsOfChain(options.subagentChainOf!(conversationId, "drawer")) }
+      : {}),
     // 画师直发会话现解析：生图期间 /切换人格 后成品落当前活跃会话
     ...(options.activeConversationIdOf ? { activeConversationIdOf: options.activeConversationIdOf } : {}),
-    ...(options.subagentChainOf
-      ? {
-          drawerChainOf: chainRefsOf(options.subagentChainOf, "drawer"),
-          researchChainOf: chainRefsOf(options.subagentChainOf, "research"),
-          ehChainOf: chainRefsOf(options.subagentChainOf, "eh"),
-          // Meme Manager（表情入库）走通用 worker 角色链：与 main 完全解耦，绝不以 main 作隐式回退
-          memeChainOf: chainRefsOf(options.subagentChainOf, "worker"),
-        }
-      : {}),
-    ...(options.gifRefsOf ? { gifRefsOf: options.gifRefsOf } : {}),
     // 2026-12-17 表情包管理改造 Wave 0：围栏后的本轮媒体凭据与最近原话只读视图（Meme Manager）
     ...(options.roundMediaRefsOf ? { roundMediaRefsOf: options.roundMediaRefsOf } : {}),
     ...(options.roundQuotedTextOf ? { roundQuotedTextOf: options.roundQuotedTextOf } : {}),
@@ -218,21 +210,10 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.renderQqScreenshot ? { renderQqScreenshot: options.renderQqScreenshot } : {}),
     ...(options.screenshotConfig ? { screenshotConfig: options.screenshotConfig } : {}),
     ...(options.groupNameOf ? { groupNameOf: options.groupNameOf } : {}),
-    ...(options.onDrawJobSettled ? { onDrawJobSettled: options.onDrawJobSettled } : {}),
     ...(options.chatDrawEnabledOf ? { chatDrawEnabledOf: options.chatDrawEnabledOf } : {}),
-    ...(options.personaOfChat ? { personaOfChat: options.personaOfChat } : {}),
     ...(options.localDrawLlmUrl === undefined ? {} : { localDrawLlmUrl: options.localDrawLlmUrl }),
-    ...(options.chatDrawTimeoutMs === undefined ? {} : { chatDrawTimeoutMs: options.chatDrawTimeoutMs }),
-    ...(options.onResearchJobSettled ? { onResearchJobSettled: options.onResearchJobSettled } : {}),
-    ...(options.onEhJobSettled ? { onEhJobSettled: options.onEhJobSettled } : {}),
-    ...(options.onMemeIngestJobSettled ? { onMemeIngestJobSettled: options.onMemeIngestJobSettled } : {}),
-    // dispatch_coding（2026-12-22 主鱼瘦身）：与 /coding 共享宿主依赖、专家直发出站与看门狗宽限；缺省不注入即执行期机械拒绝
-    ...(options.onCodingJobSettled ? { onCodingJobSettled: options.onCodingJobSettled } : {}),
     ...(options.workerHost ? { workerHost: options.workerHost } : {}),
     ...(options.ehGroups ? { ehGroups: options.ehGroups } : {}),
-    ...(options.codingHost ? { codingHost: options.codingHost } : {}),
-    ...(options.deliverCodingOutbound ? { deliverCodingOutbound: options.deliverCodingOutbound } : {}),
-    ...(options.codingLockGraceMs !== undefined ? { codingLockGraceMs: options.codingLockGraceMs } : {}),
     // 宿主侧贴表情实现：react 工具（2026-12-21 恢复）与 src/app/emit.ts 的宿主协议层共用，未注入时 createReactTool 返回 undefined
     react: options.react,
   };
@@ -344,14 +325,3 @@ function withTurnSecretHarvest<T extends ToolRegistration>(tool: T): T {
   };
 }
 
-/**
- * FishOptions.subagentChainOf → 某个角色（drawer / research / eh / sandbox / worker）的派单候选链解析器：
- * 每次派单现读该会话当前生效的 FishModelConfig 链，压成运行器要的 { provider, modelId }（保序去重，
- * research/dispatch-tool.ts 导出的通用适配器）。切人格 / 热改模型后下一次派单即生效，不在装配期冻结。
- */
-function chainRefsOf(
-  chainOf: NonNullable<FishBase["options"]["subagentChainOf"]>,
-  role: SubagentModelRole,
-): (conversationId: string) => readonly SubagentModelRef[] {
-  return (conversationId) => subagentRefsOfChain(chainOf(conversationId, role));
-}

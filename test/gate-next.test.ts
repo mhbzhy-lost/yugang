@@ -10,7 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createGate, type GateOptions } from "../src/qq/gate.ts";
+import { createGate, type GateOptions } from "../src/channel/gate.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 
 const MASTER = "1000";
@@ -32,8 +32,8 @@ function msg(over: Partial<IncomingMessage> = {}): IncomingMessage {
 
 function build(over: Partial<GateOptions> = {}) {
   return createGate({
-    master: MASTER,
-    groups: [],
+    masters: { qq: MASTER },
+    groupsByPlatform: { qq: [] },
     ...over,
   });
 }
@@ -95,7 +95,7 @@ test("私聊不受影响（主人进、陌生人拒）", async () => {
 });
 
 test("群白名单优先级不变", async () => {
-  const gate = build({ groups: ["42"] });
+  const gate = build({ groupsByPlatform: { qq: ["42"] } });
   const other = await gate.decide({ msg: msg({ groupId: 99, chatKey: "qq:group:99" }) });
   assert.equal(other.enter, false);
   assert.equal(other.reason, "group_not_allowed");

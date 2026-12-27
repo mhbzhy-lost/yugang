@@ -176,8 +176,17 @@ function entrySummary(x) {
 // 机械消息发送完成序：sent.json 没有时间，只有插入序；用已知文案与 chatlog out 序列还原实际发送时间。
 const messagesText = new Map();
 try {
-  const md = fs.readFileSync(process.env.HOME + "/yugang/prompt/messages.md", "utf8");
-  for (const m of md.matchAll(/^([a-z][a-z0-9_]*):\s*(.+)$/gm)) messagesText.set(m[1], m[2].trim());
+  // 文案真源已迁到 prompt/messages/*.jsonc（带注释的一层分组 KV）；去注释后递归收集字符串叶子。
+  for (const file of fs.readdirSync(process.env.HOME + "/yugang/prompt/messages").filter((f) => f.endsWith(".jsonc")).sort()) {
+    const md = fs.readFileSync(process.env.HOME + "/yugang/prompt/messages/" + file, "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const collect = (obj, prefix) => {
+      for (const [k, v] of Object.entries(obj)) {
+        if (typeof v === "string") messagesText.set(prefix ? prefix + "." + k : k, v.trim());
+        else if (v && typeof v === "object") collect(v, prefix ? prefix + "." + k : k);
+      }
+    };
+    try { collect(JSON.parse(md), ""); } catch {}
+  }
 } catch {}
 const sentObject = JSON.parse(fs.readFileSync(process.env.HOME + "/yugang/var/sent.json", "utf8"));
 const sentEntries = Object.entries(sentObject).slice(-1000);
@@ -203,7 +212,7 @@ for (const [slot, key] of sentEntries) {
     anchor = submissionAnchor.get(working[2]) ?? Number.MAX_SAFE_INTEGER;
   } else if (stage) {
     chat = chatOf(submissionConv.get(stage[1]));
-    // sent key 用连字符（multi-first），messages.md 的 key 是下划线（multi_first），查表前换一下。
+    // sent key 用连字符（multi-first），文案 key 是下划线（multi_first），查表前换一下。
     expected = norm(messagesText.get(`draw_stage_${stage[2].replace(/-/g, "_")}`) ?? "");
     anchor = submissionAnchor.get(stage[1]) ?? Number.MAX_SAFE_INTEGER;
   }

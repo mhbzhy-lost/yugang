@@ -1,37 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import test from "node:test";
-import type { Context } from "@earendil-works/chord/context";
-import type { Conversation } from "@earendil-works/pi-durable";
-import { PROMPT_ROOT } from "../src/paths.ts";
-import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
-import { SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG } from "../src/external/sanitize.ts";
-import { EH_DISPATCH_TASK_MAX } from "../src/subagents/eh/dispatch-tool.ts";
-import { EH_MEDIA_FOOTER, type EhSubagentInput, type EhSubagentResult } from "../src/subagents/eh/index.ts";
-import type { SubagentUsageEntry } from "../src/subagents/types.ts";
-import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
-import {
-  DEFAULT_IMAGE_TASK,
-  DIRECT_FILE_MAX,
-  EH_QUOTED_CONTEXT_MAX,
-  buildEhQuotedContext,
-  ehCommandAllowed,
-  extractOwnEhImages,
-  extractQuotedEhUrls,
-  filterDirectEhLinks,
-  isEhCommandText,
-  parseEhCommand,
-  runEhCommand,
-  stripInternalPaths,
-  stripSandboxPrefix,
-} from "../src/commands/eh.ts";
-import type { ChannelMessage } from "../src/channel/types.ts";
-import type { Fish } from "../src/harness.ts";
-import type { SandboxClient } from "../src/sandbox/client.ts";
-import type { GeminiSearchConfig } from "../src/external/x-search.ts";
+import type {Context} from "@earendil-works/chord/context";
+import type {Conversation} from "@earendil-works/pi-durable";
+import {PROMPT_ROOT} from "../src/paths.ts";
+import {chatSandboxRoot, effectiveSandboxRoot} from "../src/channel/chat-sandbox.ts";
+import {loadPrompts} from "../src/prompt/index.ts";
+import {SUBAGENT_RESULT_CLOSE_TAG, SUBAGENT_RESULT_OPEN_TAG} from "../src/external/sanitize.ts";
+import {EH_DISPATCH_TASK_MAX} from "../src/subagents/eh/url.ts";
+import {EH_MEDIA_FOOTER, type EhSubagentInput, type EhSubagentResult} from "../src/subagents/eh/index.ts";
+import type {SubagentUsageEntry} from "../src/subagents/types.ts";
+import {createCommandHandler, type CommandHandlerDeps} from "../src/commands/index.ts";
+import {DEFAULT_IMAGE_TASK, DIRECT_FILE_MAX, EH_QUOTED_CONTEXT_MAX, buildEhQuotedContext, ehCommandAllowed, extractOwnEhImages, extractQuotedEhUrls, filterDirectEhLinks, isEhCommandText, parseEhCommand, runEhCommand, stripInternalPaths, stripSandboxPrefix} from "../src/commands/eh.ts";
+import type {ChannelMessage} from "../src/channel/types.ts";
+import type {Fish} from "../src/harness.ts";
+import type {SandboxClient} from "../src/sandbox/client.ts";
+import type {GeminiSearchConfig} from "../src/external/x-search.ts";
 
 const prompts = loadPrompts(PROMPT_ROOT);
 const messages = prompts.messages;

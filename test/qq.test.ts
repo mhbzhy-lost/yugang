@@ -16,7 +16,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { GroupProfileDoc, OutboxDoc } from "../src/store.ts";
-import { withContext } from "../src/qq/debounce.ts";
+import { withContext } from "../src/channel/debounce.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 
 const ctx = BACKGROUND_CONTEXT;

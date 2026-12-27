@@ -40,7 +40,7 @@ import type { FishBase } from "../src/fish/base.ts";
 import { createRecentMessagesOf, installToolSurface, skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
 import type { FishModelConfig } from "../src/model/config.ts";
 import { planInlineImages, planRoundImages } from "../src/qq/round-images.ts";
-import type { RecentChatMessage } from "../src/qq/debounce.ts";
+import type { RecentChatMessage } from "../src/channel/debounce.ts";
 import type { RoundTrigger } from "../src/tools/types.ts";
 import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
 import { loadDefaultMessages } from "../src/prompt/index.ts";
@@ -160,36 +160,15 @@ test("installToolSurface：显式 FishOptions.deliverOutbound 与统一 dispatch
   assert.equal(legacyOnly.deps.deliverOutbound, deliverDrawRemote, "仅给 deliverDrawRemote 的旧接线照常透传");
 });
 
-test("installToolSurface 透传 Wave 0 宿主接线：memeChainOf（worker 角色链）/ roundMediaRefsOf / recentMessagesOf 原样进 ToolPackageDeps", async () => {
+test("installToolSurface 透传 Wave 0 宿主接线：roundMediaRefsOf / recentMessagesOf 原样进 ToolPackageDeps", async () => {
   // 修复前：tool-surface 只装配 drawer / research / eh / repo 角色链，宿主注入的 roundMediaRefsOf / recentMessagesOf 被丢弃
   const recentMessagesOf: NonNullable<FishOptions["recentMessagesOf"]> = () => [];
   const roundMediaRefsOf: NonNullable<FishOptions["roundMediaRefsOf"]> = () => undefined;
-  const roles: string[] = [];
-  const chain = [
-    { providerId: "p", modelId: "m1" },
-    { providerId: "p", modelId: "m1" },
-    { providerId: "p", modelId: "m2" },
-  ] as unknown as readonly FishModelConfig[];
-  const subagentChainOf: NonNullable<FishOptions["subagentChainOf"]> = (conversationId, role) => {
-    roles.push(`${conversationId}:${role}`);
-    return chain;
-  };
-  const { deps } = await surface(undefined, { subagentChainOf, roundMediaRefsOf, recentMessagesOf });
+  const { deps } = await surface(undefined, { roundMediaRefsOf, recentMessagesOf });
   assert.equal(deps.recentMessagesOf, recentMessagesOf, "recentMessagesOf 必须原样透传（Meme Manager 只读最近原话）");
   assert.equal(deps.roundMediaRefsOf, roundMediaRefsOf, "roundMediaRefsOf 必须原样透传（围栏后的本轮媒体凭据）");
-  assert.ok(deps.memeChainOf, "给了 subagentChainOf 就必须装配 memeChainOf");
-  assert.deepEqual(
-    deps.memeChainOf("conv-1"),
-    [
-      { provider: "p", modelId: "m1" },
-      { provider: "p", modelId: "m2" },
-    ],
-    "memeChainOf 按 worker 角色现解析该会话的候选链（FishModelConfig → SubagentModelRef 保序去重）",
-  );
-  assert.deepEqual(roles, ["conv-1:worker"], "memeChainOf 只向 subagentChainOf 要 worker 角色，绝不借 main 作隐式回退");
-  // 不给 subagentChainOf / 宿主回调时不凭空装配：缺省由子代理执行期机械拒绝，不猜
+  // 子代理角色链改由统一 dispatch / Worker 自行解析，tool-surface 不再装配 memeChainOf；不给宿主回调时不凭空装配
   const bare = await surface(undefined, { roundMediaRefsOf });
-  assert.equal(bare.deps.memeChainOf, undefined);
   assert.equal(bare.deps.recentMessagesOf, undefined);
   assert.equal(bare.deps.roundMediaRefsOf, roundMediaRefsOf);
 });

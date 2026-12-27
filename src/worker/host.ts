@@ -9,7 +9,7 @@ import { renderPromptMessage } from "../prompt/index.ts";
 import { localDay } from "../records/usage.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { extractLinks } from "../egress/seen-links.ts";
-import { filterUnverifiedUrls } from "../coding/runner.ts";
+import { filterUnverifiedUrls } from "./url-filter.ts";
 import { resolveWorkerPolicy } from "./policy.ts";
 import type { ExecuteWorkerTurnInput, ExecuteWorkerTurnResult, WorkerHostDeps } from "./types.ts";
 

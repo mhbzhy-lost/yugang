@@ -47,7 +47,7 @@ import { execSearchKernel } from "../../tools/search/tool.ts";
 import { execXSearchKernel } from "../../tools/x_search/tool.ts";
 import type { ToolManifest, ToolPackageDeps } from "../../tools/types.ts";
 import { renderPromptMessage, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
-import { isEhDomainUrl } from "../eh/dispatch-tool.ts";
+import { isEhDomainUrl } from "../eh/url.ts";
 import type { SubagentTool, SubagentToolContext, SubagentToolResult, SubagentUsageEntry } from "../types.ts";
 import { withSubagentMessages } from "../../tools/subagent-messages.ts";
 

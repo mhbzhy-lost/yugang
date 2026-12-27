@@ -916,13 +916,10 @@ async function runAllScenarios(
             degradedReason: "e2e-stub：无搜索凭据时的本地占位（不打外网）",
           }),
         }),
-    // 子代理候选链：dispatch_research 同步受理期要解析 research 角色（缺了就 research_dispatch_no_model 拒单）
+    // 子代理候选链：统一 dispatch 受理期按角色解析（缺了即派单执行期机械拒绝）
     subagentChainOf: (_conversationId, role) => (role === "research" ? [modelConfig] : []),
     asyncJobs: coordinator,
     asyncJobCoordinator: coordinator,
-    onResearchJobSettled: (event) => {
-      researchSettled.push({ status: event.status, jobId: event.jobId });
-    },
     ttsOf: () =>
       active.spec?.withVoice
         ? {

@@ -75,8 +75,6 @@ const AGENT_FILES = [
   "eh/tools.json",
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
-  "coding/system.md",
-  "coding/tools.json",
   "group-brain/system.md",
   "group-speaker/system.md",
   "download/system.md",
@@ -86,13 +84,8 @@ const AGENT_FILES = [
 ];
 /** agents/ 下的全部子 Agent 目录（含新增统一全能 Worker `worker`）。 */
 const AGENT_DIRS = [
-  "browser", "coding", "download", "draw", "eh", "group-brain", "group-speaker", "local-draw", "meme-ingest", "news", "research", "worker",
+  "browser", "download", "draw", "eh", "group-brain", "group-speaker", "local-draw", "meme-ingest", "news", "research", "worker",
 ];
-
-/** `/coding` 直通命令的全部机械回执键（prompt/messages.md 唯一来源，src/ 不得硬编码）。 */
-const CODING_MESSAGE_KEYS = [
-  "coding_disabled", "coding_usage_hint", "coding_in_flight", "coding_cooldown", "coding_reset_done", "coding_failed", "coding_empty",
-] as const;
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
 const MIGRATED_PROMPT_FILES = [
@@ -236,7 +229,7 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
     "egress-errors.jsonc": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
     "context-memory.jsonc": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
     "subagents.jsonc": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
-    "human-commands.jsonc": ["cmd_compacted", "cmd_memory_ok", "coding_failed", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing", "compact_fallback_log", "cmd_chat_draw_on"],
+    "human-commands.jsonc": ["cmd_compacted", "cmd_memory_ok", "cmd_meta_usage", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing", "compact_fallback_log", "cmd_chat_draw_on"],
   };
   for (const [file, keys] of Object.entries(expected)) {
     const got = perFile[PROMPT_MESSAGE_FILES.indexOf(file)]!;
@@ -398,40 +391,6 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   }
 });
 
-test("agents/coding 极简提示词包：loadAgentBundle 装配 search / browser / look 三个非基座工具，system.md 模板变量齐全且不含主鱼 say_* 与旧 sandbox_* 工具名；messages.md 含全部 7 个 coding_* 回执", () => {
-  const bundle = loadAgentBundle(AGENTS_ROOT, "coding");
-  assert.deepEqual(bundle.tools.map((tool) => tool.name), ["search", "browser", "look"], "五件套由 createBaseSandboxTools 单一真源注入，tools.json 只声明 3 个非基座工具");
-  for (const tool of bundle.tools) {
-    assert.equal((tool.parameters as { type?: string }).type, "object", `${tool.name} 的 parameters 必须是 JSON Schema 对象`);
-    assert.ok(tool.description.length > 0);
-  }
-  assert.ok(!bundle.tools.some((tool) => BASE_SANDBOX_TOOL_NAMES.includes(tool.name as never)), "tools.json 不得重复抄写五件套");
-
-  const system = readFileSync(join(AGENTS_ROOT, "coding", "system.md"), "utf8");
-  const vars = [...new Set([...system.matchAll(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi)].map((match) => match[1]))].sort();
-  assert.deepEqual(vars, ["currentDate", "modelLabel", "visionNote"], "模板变量恰好三个");
-  assert.doesNotMatch(system, /\bsay_[a-z]+\b/, "不得出现主鱼出口工具名");
-  assert.doesNotMatch(system, /\b(?:dispatch_[a-z_]+|sandbox_[a-z]+|tool_search|tool_catalog)\b/, "不得出现旧沙盒 / 派单工具名");
-  assert.ok(system.trim().split("\n").length <= 40, `极简 system prompt（实际 ${system.trim().split("\n").length} 行）`);
-  assert.match(system, /!\[[^\]]*\]\(plot\.png\)/, "沙盒产图用相对路径写进 Markdown");
-  assert.match(system, /`search`/);
-  assert.match(system, /`browser`/);
-  // look 是纯文本模型动态补挂的第 8 工具：说明只在「## 视觉说明」节的 vision:look 块里，视觉模型送模时不会看到
-  const visionSection = system.slice(system.indexOf("## 视觉说明"));
-  assert.match(visionSection, /<!-- vision:native -->[\s\S]*<!-- \/vision:native -->/);
-  assert.match(visionSection, /<!-- vision:look -->[\s\S]*`look`[\s\S]*<!-- \/vision:look -->/);
-  assert.doesNotMatch(system.slice(0, system.indexOf("## 视觉说明")), /`look`/, "固定正文不含 look 说明");
-  assert.doesNotMatch(renderTemplate(system, { modelLabel: "M", currentDate: "2026-12-21", visionNote: "" }), /\{\{/, "全变量替换后不得残留占位符");
-
-  const prompts = loadPrompts(PROMPTS);
-  for (const key of CODING_MESSAGE_KEYS) {
-    assert.ok(prompts.messages[key], `messages.md 缺 ${key}`);
-  }
-  assert.match(prompts.messages["coding_cooldown"]!, /\{\{seconds\}\}/);
-  assert.match(prompts.messages["coding_failed"]!, /\{\{reason\}\}/);
-  assert.doesNotMatch(prompts.messages["coding_usage_hint"]!, /stop/, "不设 /coding stop，只支持 new / reset");
-  assert.match(prompts.messages["coding_usage_hint"]!, /new/);
-});
 
 test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是已登记底模，oneObsessionAnima_v30 要求纯 Danbooru tag 且禁自行加色彩光照", () => {
   const prompts = loadPrompts(PROMPTS);

@@ -54,7 +54,7 @@ const {
   mergeBurstPayload,
   senderHistoryFor,
   withContext,
-} = await import("../src/qq/debounce.ts");
+} = await import("../src/channel/debounce.ts");
 const { formatMessageSentTime, MESSAGE_SENT_AT_THRESHOLD_MS, renderMessageLine } = await import("../src/channel/model-input.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const rounds = await import("../src/app/rounds.ts");

@@ -9,8 +9,8 @@
 | 概念 / 能力 | 唯一事实源路径 | 关键约束 |
 | --- | --- | --- |
 | system prompt 四层拼接 | `src/prompt/index.ts` | `runtime` → `persona`（`persona.md` + 并入的 `lore.md`）→ `scene`（`scenes/<group\|private>.md` + 场合补丁，群聊额外拼入 `engage.md` 正文，私聊绝不拼）→ `conduct`（仅群聊） |
-| 4 轴 frontmatter 解析 | `src/prompt/engage-profile.ts` | 解析 14 键（宽容忽略历史 5-move 键）；`signature_tokens` / `tiny_tokens` 喂给 `style-hint.ts`，其余仅供离线评测，绝不进 LLM |
-| 本地风格检测与动态尾注 | `src/egress/style-hint.ts`、`prompt/messages.md` | 零 LLM 调用；尾注统一由 `src/qq/round-input.ts` 的 `finalizeRoundText` 包进绝对末尾 `<system-reminder kind="style">` |
+| 4 轴 frontmatter 解析 | `src/prompt/engage-profile.ts` | 解析 14 键（宽容忽略历史 5-move 键）；仅供离线评测，绝不进 LLM |
+| 风格闭环与围栏外尾注 | `src/qq/round-input.ts`（`finalizeRoundText`）、文案在 `prompt/messages/*.jsonc` | 零 LLM 调用；围栏外控制指令统一包进 `<system-reminder kind="round" ...>`（见 `docs/decisions/2026-12-26-style-control-and-tail-reminder-design.md`） |
 | 模型三参数阻尼热配置 | `src/fish-config.ts`（`style` / `style.byModel`） | `streakOffset`（`-3..5`）/ `burstBrake`（`off\|normal\|strict`）/ `rhythmCooldownTicks`（`0..10`）；按 `provider` 或 `provider/model` 覆盖，热加载无需重启 |
 | 八股与比喻检测 | `src/egress/rhetoric.ts` | `detectFishEightLegged` 与 `detectForcedMetaphor` 唯一事实源 |
 | 统一离线回放 | `scripts/itbed/replay.ts`、`scripts/itbed/chatlog-replay.ts` | 隔离沙盒内跑真实 `src/index.ts`，零真实 QQ 流量、零仓库 `var/` 污染；真模型且显式 `--real-tools ...,video` 时自动放行真实 B 站 API（`BILI_BASE_URL=""`） |
@@ -22,7 +22,7 @@
 2. 一人格一目录 `prompt/personas/<名>/`，`persona.md` 必选，`lore.md` / `group.md` / `private.md` / `engage.md` 可选；孤儿目录、平铺旧文件、未知文件、空正文均拒启；主力命名人格的 `persona.md` 须遵守 [test/prompts.test.ts](../../../test/prompts.test.ts) 的正文码点上限（如 `claude`/`gemini` ≤ 1900 字、`grok` ≤ 1750 字、`qwen` ≤ 1700 字，厚重家史与外形放 `lore.md`）。
 3. `engage.md` 必须通过 [test/prompts.test.ts](../../../test/prompts.test.ts) 守卫：不含已退役裁判术语、沉默条件限定为纯无字表情包刷屏、且**显式豁免有实质信息量的无配文截图**。
 4. 修改 `prompt/personas/<名>/group.md` 时注意 [test/prompts.test.ts](../../../test/prompts.test.ts) 中既有锚点断言（如 `claude/group.md` 的 `/压住话痨本能/`）。
-5. 修改任何围栏外控制指令或 `style_hint_*` 文案时，确保零圆括号 `()`、零方括号指令头，并通过 `test/prompt-guard.test.ts` 与 `test/style-hint.test.ts`。
+5. 修改任何围栏外控制指令文案时，确保零圆括号 `()`、零方括号指令头，并通过 `test/prompt-guard.test.ts`。
 
 ---
 
@@ -116,7 +116,7 @@ npm run style:eval -- --days 7 --group 659976571 --persona claude
 npm run prompts
 npm run prompt:inspect -- --matrix --all-personas
 npm run typecheck
-npx tsx --test test/prompts.test.ts test/engage-profile.test.ts test/prompt-inspect.test.ts test/style-hint.test.ts test/prompt-guard.test.ts
+npx tsx --test test/prompts.test.ts test/engage-profile.test.ts test/prompt-inspect.test.ts test/prompt-guard.test.ts
 npm test
 ```
 
