@@ -1369,11 +1369,12 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           : [],
     );
     const toolCalls = readToolCallLog(ready.toolCalls);
-    // 分子分母同源：按成功拍去重计数，保证 0 <= mediaRate <= 1；滑窗回放以「我方消息占比/倍率」衡量吵不吵，不再透传失真的按拍开口率
+    // 分子分母同源：按成功拍去重计数，保证 0 <= mediaRate <= 1；同时透传 totalBeats + spokeBeats 将开口率纳入红绿灯观测表
     const expressiveMediaCount = runs.filter((r) => r.status === "done" && r.hasExpressiveMedia).length;
     const spokeBeats = runs.filter(isSpokeBeatRun).length;
     const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, {
       roundSpokeCounts,
+      totalBeats: runs.length,
       spokeBeats,
       expressiveMediaCount,
     });
