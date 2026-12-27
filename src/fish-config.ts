@@ -171,10 +171,12 @@ export interface CompactConfig {
   maxTokens: number;
   /** provider 或 provider/model → token 阈值；精确模型键优先于 provider 键。 */
   byModel: Record<string, number>;
+  /** 群聊按事件流工具真实读取条数直接起新页的阈值（零 LLM 摘要）；10..2000，缺省 200。 */
+  groupReadMessages: number;
 }
 
 /** 当前主模型实际使用的换页阈值：精确 provider/model 覆盖优先，其次 provider，最后默认。 */
-export function compactTokenLimitOf(config: CompactConfig, provider: string, modelId: string): number {
+export function compactTokenLimitOf(config: Pick<CompactConfig, "maxTokens" | "byModel">, provider: string, modelId: string): number {
   return config.byModel[`${provider}/${modelId}`] ?? config.byModel[provider] ?? config.maxTokens;
 }
 
@@ -541,6 +543,12 @@ const checkCompactTokens = checkBySchema(num({ minimum: 1_000, maximum: 1_000_00
 });
 
 export const DEFAULT_COMPACT_MAX_TOKENS = 35_000;
+/** 群聊一页经 read_stream / grep_stream 读满多少条就直接起新页（零 compact LLM 总结，记忆抽提异步解耦）。 */
+export const DEFAULT_COMPACT_GROUP_READ_MESSAGES = 200;
+const checkCompactGroupRead = checkBySchema(num({ minimum: 10, maximum: 2_000 }), "compact.groupReadMessages 必须在 10–2000", {
+  preprocess: coerceNumericInput,
+  normalize: Math.floor,
+});
 
 function checkCompact(raw: unknown): FieldCheck {
   if (!isPlainObject(raw)) return { ok: false, reason: "compact 必须是对象" };
@@ -551,6 +559,10 @@ function checkCompact(raw: unknown): FieldCheck {
   }
   const maxTokens = c["maxTokens"] === undefined ? { ok: true, value: DEFAULT_COMPACT_MAX_TOKENS } as FieldCheck<number> : checkCompactTokens(c["maxTokens"]);
   if (!maxTokens.ok) return { ok: false, reason: "compact.maxTokens 必须在 1000–1000000" };
+  const groupReadMessages = c["groupReadMessages"] === undefined
+    ? { ok: true, value: DEFAULT_COMPACT_GROUP_READ_MESSAGES } as FieldCheck<number>
+    : checkCompactGroupRead(c["groupReadMessages"]);
+  if (!groupReadMessages.ok) return { ok: false, reason: "compact.groupReadMessages 必须在 10–2000" };
   const byModel: Record<string, number> = {};
   const rawOverrides = c["byModel"];
   if (rawOverrides !== undefined && !isPlainObject(rawOverrides)) {
@@ -565,12 +577,13 @@ function checkCompact(raw: unknown): FieldCheck {
     byModel[key] = limit.value;
   }
   for (const key of Object.keys(c)) {
-    if (!["maxTokens", "byModel", "maxEntries", "maxChars"].includes(key)) problems.push(`compact.${key} 不是受控字段，已忽略`);
+    if (!["maxTokens", "byModel", "groupReadMessages", "maxEntries", "maxChars"].includes(key)) problems.push(`compact.${key} 不是受控字段，已忽略`);
   }
   return {
     ok: true,
     value: {
       maxTokens: maxTokens.value,
+      groupReadMessages: groupReadMessages.value,
       ...(rawOverrides !== undefined ? { byModel } : {}),
     },
     ...(problems.length > 0 ? { problems } : {}),
@@ -1501,7 +1514,7 @@ const DEFAULTS: FishConfig = {
   news: NEWS_DEFAULTS,
   sendPacingSeconds: 6,
   thinking: false,
-  compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
+  compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, groupReadMessages: DEFAULT_COMPACT_GROUP_READ_MESSAGES, byModel: {} },
   memeCooldownMinutes: 8,
   voices: {},
   voiceHotFix: {},

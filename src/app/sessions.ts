@@ -13,6 +13,7 @@ import {
   type MasterMap,
 } from "../channel/address.ts";
 import { ChatsDoc } from "../store.ts";
+import { groupStreamHost } from "./group-stream-host.ts";
 
 export interface SessionResolverDeps {
   getFish: () => Fish;
@@ -103,6 +104,8 @@ export function createSessionResolver(deps: SessionResolverDeps): SessionResolve
       const profile = isGroupChatKey(chatKey) ? await profileFor(chatKey) : undefined;
       const conv = await fish.group(chatKey, profile, persona);
       conversations.set(mapKey, conv);
+      // 群聊新建会话（切人格 / 会话重置后重开）即新页：归零本页事件流读取计数，事件流与 lastReadSeq 不动
+      if (isGroupChatKey(chatKey)) groupStreamHost.resetPageReadCount(chatKey);
       // 路由永远用原始 chatKey（剥离 #人格 后缀），否则 emit 解析不出数字 id
       chatKeys.set(String(conv.id), chatKey);
       mappingKeys.set(String(conv.id), mapKey);

@@ -416,6 +416,58 @@ test("7. readForRound 越界 fromSeq 返回 out_of_range 且不扣预算；beat 
   assert.deepEqual(slice.quoteIds, ["p1", "p2", "p3", "p4"]);
 });
 
+test("7b. readCountInPage 按 read/grep 真实读取条数累计；越界/超预算不累加；resetPageReadCount 只归零不丢流与 lastReadSeq", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1008";
+  assert.equal(host.readCountInPage(chatKey), 0, "未见过的群计数为 0 且不建状态");
+  for (const [i, text] of ["一", "二", "三", "四", "五", "六"].entries()) {
+    host.appendInbound(chatKey, { id: `q${i + 1}`, userId: `u${i + 1}`, nickname: `M${i + 1}`, text, at: 1_760_000_000_000 + i * 1000 });
+  }
+  const plan = await host.planTimedWindow(chatKey, { x: 10, y: 20 });
+  assert.ok(plan);
+  const budget = host.createRoundBudget();
+  host.bindRoundWindow("sub-cnt", chatKey, plan.window, budget);
+
+  assert.deepEqual(host.readForRound("sub-cnt", { fromSeq: 0 }), { ok: false, code: "out_of_range", minSeq: 1, maxSeq: 6 });
+  assert.equal(host.readCountInPage(chatKey), 0, "out_of_range 不计");
+  assert.deepEqual(host.readForRound("sub-cnt", { fromSeq: 99 }), { ok: false, code: "out_of_range", minSeq: 1, maxSeq: 6 });
+  assert.equal(host.readCountInPage(chatKey), 0, "越界不扣预算也不计数");
+
+  const first = host.readForRound("sub-cnt", { limit: 2 });
+  assert.equal(first.ok, true);
+  assert.equal(host.readCountInPage(chatKey), 2);
+  const second = host.readForRound("sub-cnt", {});
+  assert.equal(second.ok, true);
+  assert.equal(host.readCountInPage(chatKey), 2 + 6, "read 默认读满窗口 6 条");
+  const grep = host.grepForRound("sub-cnt", { query: "三" });
+  assert.equal(grep.ok, true);
+  assert.equal(host.readCountInPage(chatKey), 8 + 1, "grep 命中 1 条累加");
+  assert.deepEqual(host.readForRound("sub-cnt", {}), { ok: false, code: "budget_exceeded" });
+  assert.equal(host.readCountInPage(chatKey), 9, "budget_exceeded 不计");
+  assert.deepEqual(host.readForRound("sub-none", {}), { ok: false, code: "unavailable" });
+  assert.equal(host.readCountInPage(chatKey), 9, "unavailable 不计");
+
+  host.resetPageReadCount(chatKey);
+  assert.equal(host.readCountInPage(chatKey), 0, "归零本页读取计数");
+  host.resetPageReadCount("qq:group:never");
+  assert.equal(host.readCountInPage("qq:group:never"), 0);
+  // 事件流不动
+  const again = await host.planTimedWindow(chatKey, { x: 10, y: 20 });
+  assert.ok(again);
+  assert.deepEqual([again.window.minSeq, again.window.maxSeq], [1, 6], "事件流未被清空");
+  assert.equal(host.digestOf(chatKey, 1, 6).split("\n").length, 6);
+  // lastReadSeq 不动：读满 6 条后归零计数，再无新事件时定时窗不再幻影未读
+  host.readCountInPage(chatKey);
+  const budget2 = host.createRoundBudget();
+  host.bindRoundWindow("sub-cnt2", chatKey, again.window, budget2);
+  assert.equal(host.readForRound("sub-cnt2", {}).ok, true);
+  host.markReadUpTo(chatKey, 6);
+  host.resetPageReadCount(chatKey);
+  assert.equal(await host.planTimedWindow(chatKey, { x: 10, y: 20 }), undefined, "lastReadSeq 未被清空");
+  host.clearRound("sub-cnt");
+  host.clearRound("sub-cnt2");
+});
+
 test("8. appendPipelineGroupInbound 始终以 opts.at 覆盖 line.at", async () => {
   const host = createGroupStreamHost();
   const chatKey = "qq:group:1008";

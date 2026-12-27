@@ -972,7 +972,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
                   lastPlacedEntryId = undefined;
-                  console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                  console.log(cleared.directReset ? `[鱼缸] ${chatKey} 直接起新页 已读 ${cleared.readCount ?? "-"}条/${cleared.tokens ?? "-"}tok ·强制` : `[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
               }
               await submitOnce();
@@ -1007,7 +1007,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
                   lastPlacedEntryId = undefined;
-                  console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                  console.log(cleared.directReset ? `[鱼缸] ${chatKey} 直接起新页 已读 ${cleared.readCount ?? "-"}条/${cleared.tokens ?? "-"}tok ·强制` : `[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
                 if (!isSingleModelChain || attempt < MAX_MODEL_ATTEMPTS) continue;
               }
@@ -1099,9 +1099,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         }
         const compacted = await compactWithGuard(conv, false, chatKey);
         if (compacted.compacted) {
-          console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
+          logCompacted(chatKey, compacted);
         } else {
           console.log(`[鱼缸] ${chatKey} 失败轮换页未执行：${compacted.reason ?? "skipped"} entries=${compacted.entries ?? "-"} chars=${compacted.chars ?? "-"} tokens=${compacted.tokens ?? "-"}`);
+          if (isGroup && roundKind !== "worker") await stripGroupLookImagesAtRoundEnd(conv, chatKey);
         }
         recordOutcome(finalStatus, redactReplayText(why));
         return finalStatus;
@@ -1153,7 +1154,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       const compacted = await compactWithGuard(conv, false, chatKey);
       if (compacted.compacted) {
-        console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
+        logCompacted(chatKey, compacted);
+      } else if (isGroup && roundKind !== "worker") {
+        // 未刚起新页：剥离当拍 look 落盘的 base64 原图块，避免残留原图块滚雪球（reset 已清空的不剥）
+        await stripGroupLookImagesAtRoundEnd(conv, chatKey);
       }
       return settled.status;
     } catch (err) {
@@ -1166,6 +1170,27 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }
   }
+
+  /** 群聊拍末剥离当拍落盘的 look 原图块（保留文字标签与 brief.scene 视觉描述）；失败仅告警，不中断轮收尾。 */
+  async function stripGroupLookImagesAtRoundEnd(conv: Conversation, chatKey: string): Promise<void> {
+    try {
+      const outcome = await stripAllActiveImagesWithStatus(conv, ctx, {
+        replaceText: (text) => stripInlineImageHintOnly(text, getFish().prompts.messages),
+      });
+      if (outcome.status === "unanswered") console.warn(`[鱼缸] ${chatKey} 拍末剥离旧看图块未确认（unanswered），下一拍幂等重试`);
+    } catch (error) {
+      console.warn(`[鱼缸] ${chatKey} 拍末剥离旧看图块失败`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  /** 换页日志：区分群聊零摘要直接起新页（已读条数）与摘要换页（条数/字数）。 */
+  const logCompacted = (chatKey: string, compacted: CompactResult): void => {
+    if (compacted.directReset) {
+      console.log(`[鱼缸] ${chatKey} 直接起新页 已读 ${compacted.readCount ?? "-"}条/${compacted.tokens ?? "-"}tok`);
+      return;
+    }
+    console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
+  };
 
   async function compactWithGuard(conv: Conversation, force = false, chatKey = ""): Promise<CompactResult> {
     const fish = getFish();

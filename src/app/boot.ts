@@ -515,7 +515,17 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
           const chatKey = conversationId === undefined ? undefined : chatKeyFor(conversationId);
           const main = modelsForChat(chatKey).main;
           const active = effectiveMainForChat(chatKey) ?? main;
-          return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, active.providerId, active.modelId) };
+         return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, active.providerId, active.modelId) };
+       },
+        // 群聊按事件流读取条数直接起新页（零摘要）；私聊返回 undefined，保持 token 阈值 + 摘要换页不变
+        groupPagePolicy: (conversationId) => {
+          const chatKey = conversationId === undefined ? undefined : chatKeyFor(conversationId);
+          if (!chatKey || !isGroupChatKey(chatKey)) return undefined;
+          return {
+            readCount: groupStreamHost.readCountInPage(chatKey),
+            maxReadMessages: fishConfig().config.compact.groupReadMessages,
+            onReset: () => groupStreamHost.resetPageReadCount(chatKey),
+          };
         },
         modelOf: (conversationId) => {
           const chatKey = chatKeyFor(conversationId);

@@ -39,6 +39,7 @@ import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
 import { MEMORY_ENGAGE_KIND, MEMORY_INBOUND_KIND, stripInvisible, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 import { splitBypass } from "./qq/bypass.ts";
+import { directGroupReset } from "./compact-group.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -73,6 +74,13 @@ export class MemoryExtractError extends Error {
   }
 }
 
+/** 群聊按读取条数直接起新页的策略；由宿主按会话现取，返回 undefined 表示走私聊 token 阈值 + 摘要换页。 */
+export interface GroupPagePolicy {
+  readonly readCount: number;
+  readonly maxReadMessages: number;
+  readonly onReset?: () => void;
+}
+
 export interface CompactorOptions {
   models: Models;
   /** 用来生成剖面卡片的模型；比主模型便宜一档即可。 */
@@ -80,6 +88,8 @@ export interface CompactorOptions {
   prompts: PromptSet;
   /** 单次请求上下文达到多少 tokens 就换页；只在完整轮次结束后判断。 */
   maxTokens: number;
+  /** 群聊按事件流读取条数直接起新页（零摘要）；返回 undefined 的会话照旧按 maxTokens 摘要换页。 */
+  groupPagePolicy?: (conversationId: ConversationId) => GroupPagePolicy | undefined;
   /** 现取的 token 阈值（热更新 / 按会话用）；给了就盖过静态值，换页检查时带入该会话 id。 */
   limits?: (conversationId?: ConversationId) => { maxTokens: number };
   /** 按会话现取剖面生成模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
@@ -126,6 +136,8 @@ export interface CompactorOptions {
 export interface CompactResult {
   compacted: boolean;
   reason?: "below_threshold" | "empty" | "failed";
+  directReset?: boolean;
+  readCount?: number;
   entries?: number;
   chars?: number;
   /** 换页前最后一次普通模型请求的实际上下文 tokens（input + cacheRead）。 */
@@ -165,6 +177,11 @@ export function createCompactor(options: CompactorOptions): Compactor {
 
       const limits = options.limits ? options.limits(conversation.id) : { maxTokens: options.maxTokens };
       const tokens = latestRequestTokensFromView(view);
+      const reportExtractErr = (error: unknown): void => {
+        try { options.onError?.(new MemoryExtractError(error)); } catch { /* 记录失败不能阻止 reset */ }
+      };
+      const groupPage = options.groupPagePolicy?.(conversation.id);
+      if (groupPage !== undefined) return directGroupReset({ conversation, view, ctx, options, groupPage, maxTokens: limits.maxTokens, tokens, force, notifyAfterReset, reportExtractErr });
       // 只在完整轮次结束后按真实 usage 判断；即使这一轮越过阈值，也先保留并处理完整消息。
       // 未超阈值直接短路返回，不再遍历渲染全量上下文。
       if (!force && (tokens === undefined || tokens < limits.maxTokens)) {
@@ -199,9 +216,6 @@ export function createCompactor(options: CompactorOptions): Compactor {
       if (!memoryKey && options.extract !== undefined) {
         console.log("[鱼缸] 无记忆 key，跳过记忆抽取");
       }
-      const reportExtractErr = (error: unknown): void => {
-        try { options.onError?.(new MemoryExtractError(error)); } catch { /* 记录失败不能阻止 reset */ }
-      };
       // 剖面卡片与记忆抽取均只读压缩前的只读 view 快照、零数据依赖，并发发起以砍半锁群耗时；
       // 落库（savePendingMemories）仍在剖面成功后执行，剖面失败走机械降级时立即 abort 抽取且零副作用。
       const startMemoryExtract = (): Promise<ExtractSaved | undefined> | undefined => {

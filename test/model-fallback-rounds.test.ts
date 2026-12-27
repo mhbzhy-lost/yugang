@@ -508,7 +508,8 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
   });
   assert.equal(status999, "unanswered");
   assert.equal(calls999, 3, "无兜底群应保持 MAX_MODEL_ATTEMPTS = 3");
-  assert.equal(compactPromptSeen, true, "无兜底群第 3 次尝试应跑强制换页");
+  // 群聊强制换页现走零摘要直接起新页（compact.groupReadMessages 策略）：不再调用换页摘要模型
+  assert.equal(compactPromptSeen, false, "无兜底群第 3 次尝试的强制换页是零 LLM 直接起新页");
   // 生产模式（YUGANG_CONTAINER=1 → isReplayModeAllowed=false）submitRound 自身绝不为回放观测读 conv.context
   assert.equal(contextReadsDuring999, 0, "生产模式每轮不得为回放观测调用 conv.context");
   // F-d28a4c1a56de：失败 / 熔断轮同样登记 outcome 且带脱敏原因，不再被回放记成「沉默」
@@ -765,10 +766,17 @@ type SubmitSeen = { type: string; entry: unknown };
 /** 识别换页摘要请求：与上方 Review Focus #5 用例同判据（首条提示含 threads / 交接 / 对话记录）。 */
 function isCompactPrompt(messages: Array<{ content?: unknown }>): boolean {
   const first = typeof messages[0]?.content === "string" ? messages[0].content : "";
+  // 群聊直接起新页后异步解耦的记忆抽提提示词（含「试金石」）不是换页摘要，不计入 compact 事件
+  if (first.includes("试金石")) return false;
   return first.includes("threads") || first.includes("交接") || first.includes("对话记录");
 }
 
 const COMPACT_SUMMARY = '{"threads":[],"promises":[],"mood":"平和"}';
+/** 群聊直接起新页后异步解耦的记忆抽提请求（与主模型同模型，会打到同一个 streamSimple mock）：单独识别并不计入 calls。 */
+function isMemoryExtractPrompt(messages: Array<{ content?: unknown }>): boolean {
+  const first = typeof messages[0]?.content === "string" ? messages[0].content : "";
+  return first.includes("试金石");
+}
 
 /** 换页内部会连发剖面 / 记忆抽取多次请求：把连续的 compact 标记折叠成一个（换页是不可分割的单元）。 */
 function collapseCompactions(events: string[]): string[] {
@@ -825,9 +833,10 @@ test("候选循环合并回归 #1：单候选末次尝试前的预置强制换�
   };
 
   // A) 普通权重错误（upstream / normal）：第 3 次（末次）尝试之前恰好预置换页一次，随后仍打满 3 次
+  // 群聊强制换页现为零摘要直接起新页（compact.groupReadMessages 策略）：不再调用换页摘要模型
   assert.deepEqual(
     await run("model_error", "60"),
-    ["p-cloud/m-cloud", "p-cloud/m-cloud", "compact", "p-cloud/m-cloud"],
+    ["p-cloud/m-cloud", "p-cloud/m-cloud", "p-cloud/m-cloud"],
   );
   // B) 硬不可用（unavailable / immediate）：不预置换页，3 次尝试全部打向同一候选
   assert.deepEqual(
@@ -851,6 +860,9 @@ test("候选循环合并回归 #2：context_overflow 强制换页后的重投—
     const calls: string[] = [];
     state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
       const key = `${model.provider}/${model.id}`;
+      if (isMemoryExtractPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
+        return makeStream(assistantMsg(model, [{ type: "text", text: '{"candidates":[],"skipped":0}' }], "stop"));
+      }
       if (isCompactPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
         calls.push("compact");
         return makeStream(assistantMsg(model, [{ type: "text", text: COMPACT_SUMMARY }], "stop"));
@@ -878,7 +890,7 @@ test("候选循环合并回归 #2：context_overflow 强制换页后的重投—
   // A) 单候选（无兜底群 999）：第 2 次尝试的 input 不重记 entry（recordEntry 仅 attempt === 1 为 true）
   const single = await run("qq:group:999", "62");
   assert.equal(single.status, "done");
-  assert.deepEqual(single.calls, ["p-cloud/m-cloud", "compact", "p-cloud/m-cloud", "p-cloud/m-cloud"]);
+  assert.deepEqual(single.calls, ["p-cloud/m-cloud", "p-cloud/m-cloud", "p-cloud/m-cloud"], "群聊强制换页零摘要，不调换页模型");
   assert.equal(single.inputs.length, 2, "换页前后各一次 input 提交");
   assert.notEqual(single.inputs[0]!.entry, null, "首次尝试记 entry");
   assert.equal(single.inputs[1]!.entry, null, "单候选第 2 次尝试即便 lastPlacedEntryId 已被换页清掉也不重记 entry");
@@ -886,7 +898,7 @@ test("候选循环合并回归 #2：context_overflow 强制换页后的重投—
   // B) 多候选（222：m-cloud → fb1 → text）：context_overflow 不切候选；换页后的重投没有落盘 entry 就重记 entry
   const multi = await run("qq:group:222", "63");
   assert.equal(multi.status, "done");
-  assert.deepEqual(multi.calls, ["p-cloud/m-cloud", "compact", "p-cloud/m-cloud", "p-cloud/m-cloud"], "context_overflow 不得切下一候选");
+  assert.deepEqual(multi.calls, ["p-cloud/m-cloud", "p-cloud/m-cloud", "p-cloud/m-cloud"], "context_overflow 不得切下一候选（群聊强制换页零摘要）");
   assert.equal(multi.inputs.length, 2);
   assert.notEqual(multi.inputs[0]!.entry, null);
   assert.notEqual(multi.inputs[1]!.entry, null, "多候选 lastPlacedEntryId === undefined 时重投必须重记 entry");
@@ -1181,12 +1193,12 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
   assert.equal(calls.filter((c) => c === "p-text/m-text").length, 0, "并发在途时轮 1 不得切到 M2");
   assert.equal(setModelCalls.includes("p-text/m-text"), false, "并发在途时不得把会话模型改写为 M2");
   assert.equal(calls.filter((c) => c === "p-cloud/m-cloud").length, 2, "轮 1 仅一次 + 轮 2 仅一次：immediate 不重试，Brain 交棒即 terminate");
-  // 多模态主模型 M1 跑完后不再轮末扣图：图片随当前页常驻，直到换页清理或纯文本兜底接管
+  // 群聊拍末统一剥离 look 原图块（保留文字标签）：多模态 M1 跑完后活跃页不再残留 base64 图片
   const afterR1 = await conv.context(ctx);
   assert.equal(
     afterR1.contributions.some((contrib) => hasImageInMessages(contrib)),
-    true,
-    "停止轮末扣图后，多模态 M1 的带图 entry 应常驻当前活跃页",
+    false,
+    "群聊拍末剥离后，多模态 M1 的带图 entry 不再残留原图块",
   );
 });
 
