@@ -78,10 +78,10 @@ test("默认人格：群聊零 scene / conduct / persona，拼 group_brain；私
   try {
     const root = await fish.harness.root(ctx);
     const keys = (await root.agent(ctx)).sections.map((s) => s.key);
-    // 层次顺序：按稳定性严格递减 runtime → people → group_brain → scene → ops → persona → group_profile → memory → watched
+    // 层次顺序：按稳定性严格递减 runtime → people → group_brain → scene → ops → persona → group_profile → watched → memory（memory 置末升序追加吃缓存）
     assert.deepEqual(
       keys,
-      ["runtime", "people", "group_brain", "scene", "ops", "persona", "group_profile", "memory", "watched"],
+      ["runtime", "people", "group_brain", "scene", "ops", "persona", "group_profile", "watched", "memory"],
       `section 顺序不符：${keys.join(" -> ")}`,
     );
     assert.ok(!keys.includes("tool_catalog"), "不得再有 tool_catalog section");
@@ -219,7 +219,7 @@ test("section(scene) 冷启动回退：群聊三种键形式一律零 scene，�
   assert.equal(await sceneSection.render({ conversationId: 999, read } as never, ctx), undefined);
 });
 
-test("makeFishExtension：conduct section 已整体移除，群聊键 scene 亦返回 undefined；sections 以 watched 收尾", async () => {
+test("makeFishExtension：conduct section 已整体移除，群聊键 scene 亦返回 undefined；sections 以 memory 收尾", async () => {
   const prompts = loadPrompts(PROMPTS);
   const chatMap: Record<string, string> = {
     "1": "qq:group:100",
@@ -243,7 +243,7 @@ test("makeFishExtension：conduct section 已整体移除，群聊键 scene 亦�
   assert.ok(sceneSection, "缺少 scene section");
   assert.equal(sectionKeys.includes("conduct"), false, "conduct section 已随群聊单轨切换整体移除");
   assert.equal(sectionKeys.includes("scene"), true, "scene section 保留给私聊");
-  assert.equal(sectionKeys[sectionKeys.length - 1], "watched", "watched 应位于 extension sections 末尾");
+  assert.equal(sectionKeys[sectionKeys.length - 1], "memory", "memory 应位于 extension sections 末尾以最大化前缀缓存");
   assert.equal(sectionKeys.indexOf("group_brain"), sectionKeys.indexOf("people") + 1, "group_brain 应紧跟在 people 之后");
 
   // 群聊零人格主鱼：无论模型是否开放模式都不再有 conduct；worker / 未登记会话 scene 也不占位
