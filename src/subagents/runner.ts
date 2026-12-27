@@ -1,3 +1,4 @@
+import { renderTemplate, requireMessage } from "../prompt/index.ts";
 /**
  * 统一 Subagent 运行器（Spec §3.2）：进程内、无写库的多步工具循环，基于 `deps.models.streamSimple` 抽象。
  *
@@ -130,9 +131,20 @@ export function activeModelSupportsImage(model: unknown): boolean {
  * `\n\n[本拍附图]\n…` 段整体剥除——否则纯文本候选会看到指向不存在缩略图的编号标签与段落头。非裁判任务帧不含这些形态，零影响。
  */
 export function downgradeStrippedImageTags(text: string): string {
-  return text
-    .replace(/\n\n\[本拍附图\]\n[\s\S]*$/, "")
-    .replace(/\[图片#\d+ (inbound\/[^\s\]]+?)(?:\s*·GIF\d+f)?\]/g, "[图片 $1]");
+  // 纯文本降级只在切换候选模型时发生：按需读中心文案表（裁判段头 + 引用图占位模板）
+  const section = requireMessage(undefined, "engage_attach_section");
+  const plainImage = requireMessage(undefined, "quoted_image");
+  const refGroup = plainImage.split("{{ref}}");
+  const tailRe = new RegExp(`\\n\\n${escapeRe(section)}\\n[\\s\\S]*$`);
+  const refPattern = refGroup.length === 2
+    ? `${escapeRe(refGroup[0]!.trimEnd())}#\\d+ (inbound\\/[^\\s\\]]+?)(?:\\s*·GIF\\d+f)?${escapeRe(refGroup[1]!)}`
+    : "(inbound\\/[^\\s\\]]+?)(?:\\s*·GIF\\d+f)?\\]";
+  const tagRe = new RegExp(refPattern, "g");
+  return text.replace(tailRe, "").replace(tagRe, (_whole, ref) => renderTemplate(plainImage, { ref }));
+}
+
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function truncateChars(text: string, maxChars: number): string {

@@ -5,7 +5,7 @@
  * `harness.ts` 的 installExtensions 调这里的 makeFishExtension。
  */
 import { AgentDoc, defineExtension, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import type { PersonaBook, PromptSet } from "../prompt/index.ts";
+import { renderPromptMessage, requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
 import type { EngagementMode } from "../fish-config.ts";
 import type { ModelRef } from "./types.ts";
 import { sceneKindOf, sceneTextOf } from "./scene-text.ts";
@@ -119,8 +119,10 @@ export function makeFishExtension(
           !parts.isMasterPrivateOf(chatKey);
         // 好友私聊跳过含「主人」称谓的私聊人格补丁（如 personas/爱莉希雅/private.md），避免与 private-friend.md 矛盾
         const personaPatch = kind !== undefined && !isFriendPrivate ? book.scenes?.[kind] : undefined;
-        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入
-        const engageSection = kind === "group" && book.engage ? `## 开口分寸\n${book.engage}` : undefined;
+        // 人格开口分寸（engage.md）仅融入群聊 system prompt，私聊不注入（messages 表单行，段头与正文间的换行写作字面 \n）
+        const engageSection = kind === "group" && book.engage
+          ? renderPromptMessage(parts.prompts.messages, "persona_engage_section", { engage: book.engage }).replaceAll("\\n", "\n")
+          : undefined;
         return [book.body, book.lore, personaPatch, engageSection]
           .filter((text): text is string => typeof text === "string" && text.length > 0)
           .join("\n\n");
@@ -155,7 +157,7 @@ export function makeFishExtension(
         const snapshot = await input.read.snapshot(WatchDoc, input.conversationId, context);
         const people = snapshot?.people ?? [];
         if (people.length === 0) return undefined;
-        const header = parts.prompts.messages["watch_section_header"] ?? "";
+        const header = requireMessage(parts.prompts.messages, "watch_section_header");
         const lines = people.map((p) => `${p.name ? `${p.name}(${p.userId})` : p.userId}：${p.note}`);
         return [header, ...lines].filter((line) => line.length > 0).join("\n");
       }, { tag: true }),

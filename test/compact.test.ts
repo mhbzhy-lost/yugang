@@ -36,7 +36,9 @@ import { MEMORY_RECALL_PREFIX, renderDynamicMemoryHint } from "../src/memory/ren
 import { assembleRoundContent } from "../src/qq/round-input.ts";
 import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
-import { loadPrompts } from "../src/prompt/index.ts";
+import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
+import { MESSAGE_LIST_END, MESSAGE_LIST_START, DIVE_TAG } from "../src/channel/model-input.ts";
+import { previousProfileLineRe } from "../src/compact.ts";
 import { localDay } from "../src/records/usage.ts";
 import { weeklyStats, weeklyStatsAsync } from "../src/records/stats.ts";
 
@@ -1495,4 +1497,52 @@ test("stripHostRecallTail：无 </untrusted_group_chat> 旧格式下附件中的
   const strippedIndented = stripHostRecallTail(indented);
   assert.doesNotMatch(strippedIndented, /system-reminder|身份锚点/);
   assert.match(strippedIndented, /尾随群友补充/);
+});
+
+test("旧剖面回读：正则由 context-memory.md 的 compact_profile_line 模板 + 四个状态词动态构造，自定义状态词下渲染↔回读闭环", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const render = (table: Record<string, string>, quote: string, status: string, anchor?: number): string =>
+    renderTemplate(table["compact_profile_line"]!, { quote, anchor: anchor !== undefined ? `[m:${anchor}] ` : "", status });
+
+  // 默认文案：四种状态词与带/不带锚点的行都能回读并分到正确的桶
+  const def = previousProfileLineRe(messages);
+  const line = (quote: string, status: string, anchor?: number) => {
+    const m = def.re.exec(render(messages, quote, status, anchor));
+    return m ? { quote: m[1], anchor: m[2], status: m[3] } : undefined;
+  };
+  assert.deepEqual(line("上树掏鸟窝", def.threadDone, 7), { quote: "上树掏鸟窝", anchor: "7", status: def.threadDone });
+  assert.deepEqual(line("刚在刷手机", def.promiseOpen), { quote: "刚在刷手机", anchor: undefined, status: def.promiseOpen });
+  assert.deepEqual(
+    [def.threadOpen, def.threadDone, def.promiseOpen, def.promiseDone],
+    [messages["compact_thread_open"], messages["compact_thread_done"], messages["compact_promise_open"], messages["compact_promise_done"]],
+  );
+  assert.equal(def.re.exec("- 「x」（进行中） 噪声"), null, "行尾多余内容不匹配");
+
+  // 自定义状态词（含正则元字符）与自定义行骨架：渲染与回读同源，照常闭环
+  const custom: Record<string, string> = {
+    ...messages,
+    compact_profile_line: "《{{quote}}》[{{anchor}}]<{{status}}>",
+    compact_thread_open: "未完*待续",
+    compact_thread_done: "已(收)尾",
+    compact_promise_open: "欠着",
+    compact_promise_done: "给了",
+  };
+  const cus = previousProfileLineRe(custom);
+  const read = (quote: string, status: string, anchor?: number) => cus.re.exec(render(custom, quote, status, anchor));
+  assert.deepEqual([...read("a.b", cus.threadOpen, 3)!.slice(1)], ["a.b", "3", cus.threadOpen]);
+  assert.deepEqual([...read("c+d", cus.promiseDone)!.slice(1)], ["c+d", undefined, cus.promiseDone]);
+  assert.equal(read("x", "进行中"), null, "旧默认状态词在自定义表下不再被当作状态词");
+  assert.equal(cus.re.exec("《a.b》[](欠着)"), null, "骨架不一致不得回读");
+
+  // 缺文案 fail-fast（TIME_HEADER_FALLBACK 之外的剖面链不允许静默降级）
+  assert.throws(() => previousProfileLineRe({}), /缺少文案 key/);
+});
+
+test("协议锚点对齐：消息起始/结束与 [潜水] 在 messages.md 与代码常量之间单一事实源", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  assert.equal(messages["message_list_start"], MESSAGE_LIST_START);
+  assert.equal(messages["message_list_end"], MESSAGE_LIST_END);
+  assert.ok(messages["group_self_gate_hint"]!.includes(DIVE_TAG), "自由旁听提示必须指向同一个沉默标签");
+  assert.ok(messages["zero_egress_nudge_ambient"]!.includes(DIVE_TAG));
+  assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
 });

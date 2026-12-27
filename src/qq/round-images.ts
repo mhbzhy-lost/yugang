@@ -1,4 +1,5 @@
 /** 一轮消息的图片输入规划：真实生产拼装入口，供宿主与权威模板机械测试共用。 */
+import { requireMessage } from "../prompt/index.ts";
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
@@ -78,7 +79,7 @@ function rewriteForwardImages(
           ? gifTagOf(n, ref, frames, messages, same)
           : imageTagOf(n, ref, messages, same);
       }
-      return ref.length > 0 ? plainImageTagOf(ref, messages, same) : "[图片 未展开]";
+      return ref.length > 0 ? plainImageTagOf(ref, messages, same) : requireMessage(messages, "inbound_image_unexpanded");
     });
     if (text === child.text) return child;
     changed = true;

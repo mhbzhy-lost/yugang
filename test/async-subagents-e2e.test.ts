@@ -22,6 +22,11 @@ import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
 import { resolveUnifiedWorkerCandidates } from "../src/app/worker-wiring.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import type { SubagentOutcome } from "../src/subagents/types.ts";
+import { readFileSync } from "node:fs";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
+
+// remind 内核吃的是 remind 工具包自己的 tool-messages（非主鱼中心视图）。
+const REMIND_MESSAGES = JSON.parse(readFileSync(new URL("../src/tools/remind/messages.json", import.meta.url), "utf8")) as Record<string, string>;
 
 const MESSAGES = {
   subagent_result_frame: "RES:{{brief}}|{{summary}}",
@@ -369,7 +374,7 @@ test("④ 无 LiveDoc 内核串联 recall -> screenshot -> remind 与 dispatch /
       conversationId: 1,
       now: Date.UTC(2026, 11, 26, 12, 0, 0),
       reminderTask: task,
-      messages: {},
+      messages: REMIND_MESSAGES,
       snapshotReminders: async () => items as never,
       commitAdd: async ({ item }) => {
         items.push(item as unknown as Record<string, unknown>);

@@ -8,12 +8,12 @@
  *
  * 引用原文与合集附件是消息列表后的附加段，不参与时间线排序；顺序由装配方保证
  * （先引用原文、再合集附件，最近合集补展开最后）。文案唯一来源是 prompt/messages.md
- * 的模板 key；这里的 ?? 兜底只服务于拿不到文案表的调用（值与 messages.md 一致）。
+ * 的模板 key；缺 key 一律 requireMessage 抛错，src 内不留第二份中文兜底。
  *
  * 平台无关（src/channel/）：userId 接受 string | number（QQ 数字号 / 微信 ilink 用户串），
  * 渲染时一律 String() 化；合集 / 引用的数据形状唯一来源是 ./types.ts。
  */
-import { renderTemplate } from "../prompt/index.ts";
+import { renderPromptMessage, requireMessage, renderTemplate } from "../prompt/index.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { detectPromptInjection, neutralizeSpoofedHostTags } from "./prompt-guard.ts";
 import type { ForwardAttachment, QuotedMessage } from "./types.ts";
@@ -23,6 +23,8 @@ export type { ForwardAttachment, ForwardChildMessage, QuotedMessage } from "./ty
 export const MESSAGE_LIST_START = "> 消息起始";
 export const MESSAGE_LIST_END = "> 消息结束";
 
+/** 自由拍沉默的唯一协议标记：旁听自判行文案、换页静默判定与零出口提示共用同一常量（测试断言与 round-input.md 对齐）。 */
+export const DIVE_TAG = "[潜水]";
 export type MessageTable = Readonly<Record<string, string>>;
 
 /** 一轮 user 输入的组成件（T2 接线用）：一个 text block 与按编号在后的压缩 image blocks。 */
@@ -161,16 +163,16 @@ function sanitizeSameAsSentCaption(raw: string | undefined): string {
 
 /** 非 inline（纯文本 / `/关看图`）模式的图片标签：未命中同图保持 `[图片 ref]`；命中附加同图注记。 */
 export function plainImageTagOf(ref: string, messages: MessageTable, sameAsSent?: SameAsSentMeta): string {
-  if (!sameAsSent) return renderTemplate(messages["quoted_image"] ?? "[图片 {{ref}}]", { ref });
+  if (!sameAsSent) return renderTemplate(requireMessage(messages, "quoted_image"), { ref });
   const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
   if (caption) {
     return renderTemplate(
-      messages["image_plain_same_as_sent_tag"] ?? "[图片 {{ref}} ·与你刚才发的同图：「{{caption}}」]",
+      requireMessage(messages, "image_plain_same_as_sent_tag"),
       { ref, caption },
     );
   }
   return renderTemplate(
-    messages["image_plain_same_as_sent_tag_plain"] ?? "[图片 {{ref}} ·与你刚才发的同图]",
+    requireMessage(messages, "image_plain_same_as_sent_tag_plain"),
     { ref },
   );
 }
@@ -183,28 +185,28 @@ export function imageTagOf(
   messages: MessageTable,
   sameAsSent?: SameAsSentMeta,
 ): string {
-  if (!sameAsSent) return renderTemplate(messages["image_tag"] ?? "[图片#{{n}} {{ref}}]", { n: String(n), ref });
+  if (!sameAsSent) return renderTemplate(requireMessage(messages, "image_tag"), { n: String(n), ref });
   const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
   if (caption) {
     return renderTemplate(
-      messages["image_same_as_sent_tag"] ?? "[图片#{{n}} {{ref}} ·与你刚才发的同图：「{{caption}}」]",
+      requireMessage(messages, "image_same_as_sent_tag"),
       { n: String(n), ref, caption },
     );
   }
   return renderTemplate(
-    messages["image_same_as_sent_tag_plain"] ?? "[图片#{{n}} {{ref}} ·与你刚才发的同图]",
+    requireMessage(messages, "image_same_as_sent_tag_plain"),
     { n: String(n), ref },
   );
 }
 
 /** inline 模式的压缩图标签（[图片#N 压缩图]），按编号跟在 image block 之后。 */
 export function imageCompressedTagOf(n: number, messages: MessageTable): string {
-  return renderTemplate(messages["image_compressed_tag"] ?? "[图片#{{n}} 压缩图]", { n: String(n) });
+  return renderTemplate(requireMessage(messages, "image_compressed_tag"), { n: String(n) });
 }
 
 /** inline 模式的 GIF 帧压缩图标签：声明帧序与同一性（模型据此把连续 block 归为一张动图）。 */
 export function gifCompressedTagOf(n: number, frames: number, messages: MessageTable): string {
-  return renderTemplate(messages["image_gif_compressed_tag"] ?? "[图片#{{n}} ·GIF{{frames}}f]", {
+  return renderTemplate(requireMessage(messages, "image_gif_compressed_tag"), {
     n: String(n),
     frames: String(frames),
   });
@@ -219,7 +221,7 @@ export function gifTagOf(
   sameAsSent?: SameAsSentMeta,
 ): string {
   if (!sameAsSent) {
-    return renderTemplate(messages["image_gif_tag"] ?? "[图片#{{n}} {{ref}} ·GIF{{frames}}f]", {
+    return renderTemplate(requireMessage(messages, "image_gif_tag"), {
       n: String(n),
       ref,
       frames: String(frames),
@@ -228,12 +230,12 @@ export function gifTagOf(
   const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
   if (caption) {
     return renderTemplate(
-      messages["image_gif_same_as_sent_tag"] ?? "[图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图：「{{caption}}」]",
+      requireMessage(messages, "image_gif_same_as_sent_tag"),
       { n: String(n), ref, frames: String(frames), caption },
     );
   }
   return renderTemplate(
-    messages["image_gif_same_as_sent_tag_plain"] ?? "[图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图]",
+    requireMessage(messages, "image_gif_same_as_sent_tag_plain"),
     { n: String(n), ref, frames: String(frames) },
   );
 }
@@ -270,10 +272,10 @@ export function renderMessageLine(
   if (anchor) tags.push(anchor);
   for (const replyId of message.replyIds) {
     if (!replyId) continue;
-    tags.push(renderTemplate(messages["message_reply"] ?? "[回复了m:{{id}}]", { id: replyId }));
+    tags.push(renderTemplate(requireMessage(messages, "message_reply"), { id: replyId }));
   }
-  if (message.forward) tags.push(messages["message_forward"] ?? "[转发合集]");
-  if (message.mentionsBot) tags.push(messages["message_mention_bot"] ?? "[这条消息@了你]");
+  if (message.forward) tags.push(requireMessage(messages, "message_forward"));
+  if (message.mentionsBot) tags.push(requireMessage(messages, "message_mention_bot"));
   else {
     // 指向性标签（2026-11-05）：@ 优先于引用；@鱼/@全体 不算「不是你」（名单由解析层滤过）。
     // 目的：A 回 B 时鱼不要把别人的对话当成在叫自己。
@@ -297,19 +299,19 @@ export function renderMessageLine(
     if (who.length > 0 && targetTpl !== undefined) tags.push(renderTemplate(targetTpl, { who }));
   }
   // [主人] 与 [特别关注] 互斥，master 优先
-  if (message.master) tags.push(messages["message_master"] ?? "[主人]");
-  else if (message.watched) tags.push(messages["message_watched"] ?? "[特别关注]");
+  if (message.master) tags.push(requireMessage(messages, "message_master"));
+  else if (message.watched) tags.push(requireMessage(messages, "message_watched"));
   // 群内身份与专属头衔：与 [主人] / [特别关注] 正交并列；[群主] / [管理员] 互斥，member 无标签；头衔清洗后非空才打
-  if (message.senderRole === "owner") tags.push(messages["message_group_owner"] ?? "[群主]");
-  else if (message.senderRole === "admin") tags.push(messages["message_group_admin"] ?? "[管理员]");
+  if (message.senderRole === "owner") tags.push(requireMessage(messages, "message_group_owner"));
+  else if (message.senderRole === "admin") tags.push(requireMessage(messages, "message_group_admin"));
   const safeTitle = message.senderTitle !== undefined ? groupTitleText(message.senderTitle) : "";
-  if (safeTitle) tags.push(renderTemplate(messages["message_group_title"] ?? "[头衔:{{title}}]", { title: safeTitle }));
+  if (safeTitle) tags.push(renderTemplate(requireMessage(messages, "message_group_title"), { title: safeTitle }));
   const sentTime = formatMessageSentTime(message.at, options?.referenceNow);
-  if (sentTime) tags.push(renderTemplate(messages["message_sent_at"] ?? "[发送于{{time}}]", { time: sentTime }));
+  if (sentTime) tags.push(renderTemplate(requireMessage(messages, "message_sent_at"), { time: sentTime }));
 
   const normalized = lineText(message.text);
   const body = (guardUntrusted ? neutralizeSpoofedHostTags(normalized) : normalized)
-    || (message.forward ? messages["forward_parent_placeholder"] ?? "[转发合集]" : "");
+    || (message.forward ? requireMessage(messages, "forward_parent_placeholder") : "");
   const prefix = tags.join("");
   const speaker = person(message.nickname, message.userId);
   return `${prefix}${prefix.length > 0 ? " " : ""}${speaker}: ${body}`.trimEnd();
@@ -320,15 +322,15 @@ function listHeader(
   kind: "group" | "private" | "history",
   groupWindow?: { persona: string; status: string },
 ): string {
-  if (kind === "private") return messages["message_private_header"] ?? "私聊有新消息啦。";
-  if (kind === "history") return messages["message_history_header"] ?? "[历史消息]";
+  if (kind === "private") return requireMessage(messages, "message_private_header");
+  if (kind === "history") return requireMessage(messages, "message_history_header");
   if (groupWindow !== undefined) {
     return renderTemplate(
-      messages["group_window_header"] ?? "# QQ群聊（我：{{persona}}｜{{status}}）",
+      requireMessage(messages, "group_window_header"),
       { persona: groupWindow.persona, status: groupWindow.status },
     );
   }
-  return messages["message_group_header"] ?? "群里有新消息啦。";
+  return requireMessage(messages, "message_group_header");
 }
 
 /**
@@ -384,8 +386,8 @@ export function renderQuotedOriginal(
   if (quoted.forward) {
     const tpl =
       quoted.fromSelf === true
-        ? (messages["quoted_original_forward_self"] ?? "[引用原文][m:{{id}}] 你自己（{{who}}）: [转发合集]")
-        : (messages["quoted_original_forward"] ?? "[引用原文][m:{{id}}] {{who}}: [转发合集]");
+        ? (requireMessage(messages, "quoted_original_forward_self"))
+        : (requireMessage(messages, "quoted_original_forward"));
     return renderTemplate(tpl, { id, who });
   }
   // 防御：旧库 / 外部夹具可能缺 images（videos 同样可选），缺失时按无图渲染而不是抛错
@@ -403,12 +405,12 @@ export function renderQuotedOriginal(
     .join(" ");
   const text = [neutralizeSpoofedHostTags(lineText(quoted.text)), images, videos].filter((part) => part.length > 0).join(" ");
   if (!who && !text) {
-    return renderTemplate(messages["quoted_read_failed"] ?? "[引用原文][m:{{id}}]（读取失败）", { id });
+    return renderTemplate(requireMessage(messages, "quoted_read_failed"), { id });
   }
   const tpl =
     quoted.fromSelf === true
-      ? (messages["quoted_original_self"] ?? "[引用原文][m:{{id}}] 你自己（{{who}}）：「{{text}}」")
-      : (messages["quoted_original"] ?? "[引用原文][m:{{id}}] {{who}}：「{{text}}」");
+      ? (requireMessage(messages, "quoted_original_self"))
+      : (requireMessage(messages, "quoted_original"));
   return renderTemplate(tpl, { id, who, text });
 }
 
@@ -421,22 +423,22 @@ export function renderQuotedOriginal(
 export function renderForwardAttachment(forward: ForwardAttachment, messages: MessageTable): string {
   const source = forward.sourceMessageId === undefined || String(forward.sourceMessageId).length === 0
     ? ""
-    : renderTemplate(messages["forward_source"] ?? "[来自m:{{id}}]", { id: nameText(String(forward.sourceMessageId)) });
+    : renderTemplate(requireMessage(messages, "forward_source"), { id: nameText(String(forward.sourceMessageId)) });
   if (forward.children.length === 0) {
-    return messages["forward_read_failed"] ?? "[转发合集读取失败]";
+    return requireMessage(messages, "forward_read_failed");
   }
-  const header = renderTemplate(messages["forward_header"] ?? "[转发合集 {{count}} 条]{{source}}]", {
+  const header = renderTemplate(requireMessage(messages, "forward_header"), {
     count: String(forward.total),
     source,
   });
   const lines = forward.children.map((child) => {
-    const prefix = `${renderTemplate(messages["forward_child_prefix"] ?? "[合集#{{position}}]", { position: String(child.position) })}${idTag(child.messageId)}`;
+    const prefix = `${renderTemplate(requireMessage(messages, "forward_child_prefix"), { position: String(child.position) })}${idTag(child.messageId)}`;
     const who = person(child.nickname || "?", child.userId ?? "");
     return `${prefix} ${who}: ${neutralizeSpoofedHostTags(lineText(child.text))}`.trimEnd();
   });
   const parts = [header, ...lines];
   if (forward.truncated) {
-    parts.push(renderTemplate(messages["forward_truncated"] ?? "…共 {{count}} 条", { count: String(forward.total) }));
+    parts.push(renderTemplate(requireMessage(messages, "forward_truncated"), { count: String(forward.total) }));
   }
   return parts.join("\n");
 }

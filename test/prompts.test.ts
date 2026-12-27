@@ -212,9 +212,11 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
 });
 
-test("messages/ 领域目录：6 个文件全量加载、272+205 条 key 零丢失零重名，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
+test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名零空值，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
   const centerKeys = Object.keys(loadPrompts(PROMPTS).messages);
-  assert.equal(centerKeys.length, 477, "中心文案 key 总数必须与拆分前一致");
+  assert.ok(centerKeys.length > 400, "中心文案 key 应全部登记在 messages/ 下");
+  assert.equal(new Set(centerKeys).size, centerKeys.length, "合并视图零重复 key");
+  assert.ok(Object.values(loadPrompts(PROMPTS).messages).every((text) => typeof text === "string" && text.trim().length > 0), "零空值");
   assert.equal(existsSync(join(PROMPTS, "messages.md")), false, "根级旧 prompt/messages.md 必须删除");
   assert.deepEqual(readdirSync(join(PROMPTS, "messages")).sort(), [...PROMPT_MESSAGE_FILES].sort(), "messages/ 只允许 6 个登记文件");
   const perFile = PROMPT_MESSAGE_FILES.map((file) => Object.keys(parseMessageTable(readFileSync(join(PROMPTS, "messages", file), "utf8"), file)));
@@ -298,7 +300,7 @@ test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，l
 
 test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读且不污染缓存；requireMessage 缺 key（含 {}）fail-fast", () => {
   assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。");
-  assert.equal(Object.keys(loadDefaultMessages()).length, 477);
+  assert.deepEqual(Object.keys(loadDefaultMessages()), Object.keys(loadPrompts(PROMPTS).messages), "默认缓存与 promptRoot 解析出的 key 集合一致");
   const tmp = mkdtempSync(join(tmpdir(), "yg-default-"));
   try {
     mkdirSync(join(tmp, "messages"), { recursive: true });
@@ -1373,6 +1375,10 @@ function referencedMessageKeys(source: string): string[] {
   for (const match of source.matchAll(/messages\["([a-z0-9_]+)"\]/g)) keys.add(match[1]!);
   for (const match of source.matchAll(/(?:requireMessage|renderPromptMessage)\(\s*[^,()]+,\s*"([a-z][a-z0-9_]+)"/g)) keys.add(match[1]!);
   for (const match of source.matchAll(/loadDefaultMessages\([^)]*\)\["([a-z][a-z0-9_]+)"\]/g)) keys.add(match[1]!);
+  // Task 4：首参为函数调用（如 requireMessage(loadDefaultMessages(), "key")）时上面的窄正则不命中；叶子模块的 inboundSeg("key") 是同义包装
+  keysOfCalls(source, "requireMessage(", keys);
+  keysOfCalls(source, "renderPromptMessage(", keys);
+  keysOfCalls(source, "inboundSeg(", keys);
   // `t(` 是 Task 3 起各模块对 renderPromptMessage(messages, key, vars, promptRoot) 的本地别名（文案表随 messages / promptRoot 透传）
   keysOfCalls(source, "say(", keys);
   keysOfCalls(source, "t(", keys);

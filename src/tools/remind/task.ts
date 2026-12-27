@@ -12,7 +12,7 @@
  * 一直留在清单里，算好下一次到点继续睡。
  */
 import { defineDoc, defineTask, type Task } from "@earendil-works/pi-durable";
-import { renderTemplate } from "../../prompt/index.ts";
+import { renderPromptMessage, renderTemplate, requireMessage } from "../../prompt/index.ts";
 import { MEMORY_ENGAGE_KIND } from "../../compact.ts";
 import type { JsonObject } from "@earendil-works/chord";
 
@@ -239,9 +239,6 @@ export function nextDueAt(at: number, repeat: "daily" | "weekly", now: number): 
   return next;
 }
 
-/** 到点注入轮的 mention 提示模板缺省值（正式文案在 prompt/messages.md 的 reminder_due_mention）。 */
-const DEFAULT_MENTION_HINT = '（请用 mentions: ["{{userId}}"] @ 对方）';
-
 /**
  * 渲染定时任务到点注入轮的文案：有 target 附带 @ 软约束，跨人格接手时走 reminder_due_cross*。
  * @ 指令只在能明确拿到合法 QQ 号时输出（定向提醒只认 targetUserId，绝不回退到发起人；拿不到就不要求 @）。
@@ -251,7 +248,7 @@ export function renderReminderDue(
   input: Pick<ReminderInput, "note" | "by" | "byUserId" | "target" | "targetUserId" | "persona">,
   options?: { activePersona?: string; originPersona?: string },
 ): string {
-  const by = input.by.length > 0 ? input.by : "大家";
+  const by = input.by.length > 0 ? input.by : requireMessage(messages, "reminder_by_everyone");
   const targetText = (input.target ?? "").trim();
   // 定向提醒：只认被提醒对象的号；普通提醒：只认发起人的号。两边都不互相回退。
   const targeted = targetText.length > 0 || (input.targetUserId ?? "").trim().length > 0;
@@ -260,7 +257,7 @@ export function renderReminderDue(
     : input.byUserId ?? extractReminderUserId(by);
   const mentionUserId = candidate !== undefined ? normalizeReminderUserId(candidate) : undefined;
   const mentionHint = mentionUserId
-    ? renderTemplate(messages["reminder_due_mention"] ?? DEFAULT_MENTION_HINT, { userId: mentionUserId })
+    ? renderPromptMessage(messages, "reminder_due_mention", { userId: mentionUserId })
     : "";
   const withId = (text: string) =>
     mentionUserId && !text.includes(mentionUserId) ? `${text}(${mentionUserId})` : text;
@@ -272,21 +269,10 @@ export function renderReminderDue(
   const vars = { note: input.note, by: byDisplay, target, persona: originPersona, mentionHint };
   const raw = crossPersona
     ? target.length > 0
-      ? renderTemplate(
-          messages["reminder_due_cross_targeted"] ??
-            "[定时任务到点] 发起人：{{by}}\n记录人格：{{persona}}\n提醒对象：{{target}}{{mentionHint}}\n事项：{{note}}",
-          vars,
-        )
-      : renderTemplate(
-          messages["reminder_due_cross"] ??
-            "[定时任务到点] 发起人：{{by}}{{mentionHint}}\n记录人格：{{persona}}\n事项：{{note}}",
-          vars,
-        )
+      ? renderPromptMessage(messages, "reminder_due_cross_targeted", vars)
+      : renderPromptMessage(messages, "reminder_due_cross", vars)
     : target.length > 0
-      ? renderTemplate(
-          messages["reminder_due_targeted"] ?? "[定时任务到点] 发起人：{{by}}\n提醒对象：{{target}}{{mentionHint}}\n事项：{{note}}",
-          vars,
-        )
+      ? renderPromptMessage(messages, "reminder_due_targeted", vars)
       : renderTemplate(messages["reminder_due"] ?? "[定时任务到点] 发起人：{{by}}{{mentionHint}}\n事项：{{note}}", vars);
   return raw.replaceAll("\\n", "\n");
 }

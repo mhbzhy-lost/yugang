@@ -12,6 +12,10 @@ import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../src/worker/kernels.ts";
 import { execLocalDrawKernel, isDrawScopeUncertain } from "../src/tools/draw/tool.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
+import { readFileSync } from "node:fs";
+
+// remind 内核吃的是 remind 工具包自己的 tool-messages（非主鱼中心视图）。
+const REMIND_MESSAGES = JSON.parse(readFileSync(new URL("../src/tools/remind/messages.json", import.meta.url), "utf8")) as Record<string, string>;
 
 function makeTempMedia(): string {
   const dir = mkdtempSync(join(tmpdir(), "yg-worker-tools-"));
@@ -334,7 +338,7 @@ test("decoupled kernels execute recall_messages -> screenshot_messages and remin
         renderedAnchor = req.anchorMessageId;
         return { absPath: "/tmp/s1.png", mediaRef: "screenshot/s1.png", messageCount: 3, truncated: false };
       },
-      messages: {},
+      messages: REMIND_MESSAGES,
     },
   );
   assert.equal(shotRes.isError, undefined);
@@ -350,7 +354,7 @@ test("decoupled kernels execute recall_messages -> screenshot_messages and remin
       conversationId: 1,
       now: Date.UTC(2026, 11, 26, 10, 0, 0),
       reminderTask,
-      messages: {},
+      messages: REMIND_MESSAGES,
       snapshotReminders: async () => docItems as never,
       commitAdd: async ({ item, payload }) => {
         docItems.push(item as unknown as Record<string, unknown>);
@@ -375,7 +379,7 @@ test("execRemindKernel add：senderId 自动作 byUserId、target_user_id 透传
     persona: "grok",
     senderId: "10001",
     reminderTask: {},
-    messages: {},
+    messages: REMIND_MESSAGES,
     membersOf: async () => members,
     snapshotReminders: async () => [],
     commitAdd: async ({ item, payload }: never) => {

@@ -1,3 +1,5 @@
+import { loadDefaultMessages, renderPromptMessage, requireMessage } from "../prompt/index.ts";
+import type { MessageTable } from "./model-input.ts";
 /**
  * 群聊旁听存在感状态跟踪器（平台无关、纯内存、按群隔离）。
  *
@@ -49,9 +51,10 @@ export function createGroupPresenceTracker(): GroupPresenceTracker {
 export function formatGroupPresenceStatus(
   snapshot: GroupPresenceSnapshot,
   options?: { readonly mentionsBot?: boolean },
+  messages: MessageTable = loadDefaultMessages(),
 ): string {
-  if (options?.mentionsBot === true) return "有人@了你";
-  if (snapshot.skippedBeats > 0) return `已连续潜水 ${snapshot.skippedBeats} 拍`;
-  if (snapshot.consecutiveSpeaks > 0) return `已连续接话 ${snapshot.consecutiveSpeaks} 拍`;
-  return "旁听中";
+  if (options?.mentionsBot === true) return requireMessage(messages, "presence_mentioned");
+  if (snapshot.skippedBeats > 0) return renderPromptMessage(messages, "presence_diving", { count: String(snapshot.skippedBeats) });
+  if (snapshot.consecutiveSpeaks > 0) return renderPromptMessage(messages, "presence_speaking", { count: String(snapshot.consecutiveSpeaks) });
+  return requireMessage(messages, "presence_idle");
 }

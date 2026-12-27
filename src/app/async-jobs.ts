@@ -30,7 +30,7 @@ import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
-import { renderTemplate } from "../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../prompt/index.ts";
 import { stripSandboxPrefix } from "../subagents/eh/outbound-files.ts";
 
 /** 在途简述上限（码点）；与 prompt/messages.md 的 inflight_jobs_line 配套。 */
@@ -489,7 +489,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
     const messages = deps.messages();
     const hint = messages["inflight_jobs_hint"];
     if (!hint) throw new Error("prompt/messages.md 缺少文案：inflight_jobs_hint");
-    const line = messages["inflight_jobs_line"] ?? "- {{brief}}";
+    const line = requireMessage(messages, "inflight_jobs_line");
     const items = briefs
       .slice(0, INFLIGHT_HINT_MAX_LINES)
       .map((brief) => renderTemplate(line, { brief }))

@@ -624,12 +624,13 @@ test("appendConditionalRoundHints：非内联 look 看图 / B 站链接 / 视频
     "新增布尔缺省时不得回退扫描正文",
   );
 
-  // 5. messages 缺失时走 DEFAULT_* 兜底文案
-  assert.ok(appendConditionalRoundHints(plain, { messages: {}, hasInlineImages: true }).includes("图片："));
-  assert.ok(appendConditionalRoundHints(plain, { messages: {}, hasOtherExternalLinks: true }).includes("外链："));
+  // 5. messages 缺 key 时 fail-fast（不再有 DEFAULT_* 双份兜底）
+  assert.throws(() => appendConditionalRoundHints(plain, { messages: {}, hasInlineImages: true }), /缺少文案 key/);
+  assert.throws(() => appendConditionalRoundHints(plain, { messages: {}, hasOtherExternalLinks: true }), /缺少文案 key/);
+  assert.throws(() => appendConditionalRoundHints(plain, { messages: {}, hasGifAutoCollect: true }), /缺少文案 key/);
 });
 
-test("媒体条件提示文案逐字一致：外链与内联图报告式提示，DEFAULT_* 兜底与 messages.md 逐字一致", () => {
+test("媒体条件提示文案：外链与内联图报告式提示，缺 key 时抛「缺少文案 key」而非内置兜底", () => {
   const external = messages["round_external_link_hint"]!;
   assert.ok(external.startsWith("外链："));
   assert.ok(external.includes("video 不支持"));
@@ -644,14 +645,10 @@ test("媒体条件提示文案逐字一致：外链与内联图报告式提示�
   assert.ok(!/[（(]/.test(inlineHint));
   assert.ok(!/^\[|\[\s/.test(inlineHint));
 
-  // 逐字一致：messages 缺失时的 DEFAULT_* 兜底必须与 messages.md 完全相同（改一处必须同步另一处）
+  // 没有第二份兜底：空表直接抛错
   const plain = "群里有新消息啦。\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束";
-  const tailOf = (content: string): string => {
-    const m = content.slice(plain.length).trim().match(/^<system-reminder\b[^>]*>\n([\s\S]*?)\n<\/system-reminder>$/);
-    return m ? m[1]! : content.slice(plain.length).trim();
-  };
-  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasInlineImages: true })), messages["round_inline_image_hint"]);
-  assert.equal(tailOf(appendConditionalRoundHints(plain, { messages: {}, hasOtherExternalLinks: true })), messages["round_external_link_hint"]);
+  assert.throws(() => appendConditionalRoundHints(plain, { messages: { message_list_start: "> 消息起始", message_list_end: "> 消息结束" }, hasInlineImages: true }), /缺少文案 key：round_inline_image_hint/);
+  assert.throws(() => appendConditionalRoundHints(plain, { messages: { message_list_start: "> 消息起始", message_list_end: "> 消息结束" }, hasOtherExternalLinks: true }), /缺少文案 key：round_external_link_hint/);
 });
 
 test("hasCommentaryText / detectRoundVideoContext 边界：大写 HTTPS://B23.TV 分享壳不算评论；quoted.videos 引用视频 + 评论算同语境并计入 hasQqVideos", () => {

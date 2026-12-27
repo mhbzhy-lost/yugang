@@ -11,7 +11,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { configure, type Conversation, type ConversationId, type Extension, type Harness } from "@earendil-works/pi-durable";
 import { ChatsDoc, GroupProfileDoc } from "../store.ts";
-import { renderTemplate } from "../prompt/index.ts";
+import { renderTemplate, requireMessage } from "../prompt/index.ts";
 import { memoryKeyOf } from "../memory/scope.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { isMasterPrivateChat, isPrivateChatKey, normalizeMasters } from "../channel/address.ts";
@@ -88,7 +88,7 @@ export function installGroup(
               master: profile.master,
               // 首次群档案 system prompt 只放群号/人数/QQ 号：群名、群主、昵称都是外部可变输入，
               // 实时消息里已有 昵称(QQ) 背景行；master 是本地配置，可信
-              members: profile.members.map((m) => m.userId).join("\n") || "（拿不到名单）",
+              members: profile.members.map((m) => m.userId).join("\n") || requireMessage(prompts.messages, "group_profile_members_unavailable"),
             })
           : undefined;
         const created = await harness.createConversation(

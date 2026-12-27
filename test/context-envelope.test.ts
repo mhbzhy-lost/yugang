@@ -109,15 +109,17 @@ test("renderContextEnvelopeBlock：空信封返回空串；否则渲染「上下
 test("quotedTextOfRound：本轮被引用消息按被引 id 去重、`<昵称>: <正文>` 逐行、最多 3 条、空引用返回 undefined", async () => {
   const { quotedTextOfRound } = await import("../src/qq/round-input.ts");
   const q = (id: string, nickname: string, text: string) => ({ id, nickname, userId: `u-${id}`, text, images: [] });
-  assert.equal(quotedTextOfRound([{ quoted: undefined }, { quoted: q("1", "", "   ") }]), undefined);
-  assert.equal(quotedTextOfRound([]), undefined);
+  const { loadDefaultMessages } = await import("../src/prompt/index.ts");
+  const messages = loadDefaultMessages();
+  assert.equal(quotedTextOfRound([{ quoted: undefined }, { quoted: q("1", "", "   ") }], messages), undefined);
+  assert.equal(quotedTextOfRound([], messages), undefined);
   const text = quotedTextOfRound([
     { quoted: q("1", "甲", " 帮我找这个 ") },
     { quoted: q("1", "甲", "重复") },
     { quoted: { ...q("2", "", "无昵称"), userId: "10002" } },
     { quoted: q("3", "丙", "第三条") },
     { quoted: q("4", "丁", "第四条") },
-  ])!;
+  ], messages)!;
   assert.equal(text, "甲: 帮我找这个\n10002: 无昵称\n丙: 第三条");
 });
 

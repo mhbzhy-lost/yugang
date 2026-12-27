@@ -18,6 +18,7 @@ import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { createRecentMessagesOf } from "../fish/tool-surface.ts";
+import { loadDefaultMessages } from "../prompt/index.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
@@ -322,7 +323,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       roundMediaRefsOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.mediaRefsOf?.(String(roundId))),
       roundQuotedTextOf: (roundId) => (roundId === undefined || roundId === null ? undefined : roundView.quotedTextOf?.(String(roundId))),
       // Meme Manager 只读最近原话：按 baseChatKey 取 recent 桶、nickname 格式化、逐行 sanitizeExternalText({ maxLen: 300 })
-      recentMessagesOf: createRecentMessagesOf(recent),
+      recentMessagesOf: createRecentMessagesOf(recent, loadDefaultMessages(config.promptRoot)),
       // 历史消息回溯（2026-12-22）：原话簿与撤回墓碑根目录常驻注入；命中的历史消息 id 按轮登记，供 screenshot_messages 锚点白名单放行
       chatlogRoot: CHATLOG_DIR,
       recallTombstonesRoot: RECALL_TOMBSTONES_DIR,

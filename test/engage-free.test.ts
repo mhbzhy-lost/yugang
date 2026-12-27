@@ -16,6 +16,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeClock, localAt } from "../scripts/lib/fake-clock.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const GROUP = "qq:group:42";
@@ -422,7 +423,7 @@ test("水位边界回归：@ 轮推理期间新到的非 @ 消息不被误标已
   }];
   const roundContext = withContext(anchor, bucketBefore, burstMessages, {
     master: "200",
-    messages: {},
+    messages: loadDefaultMessages(),
     backgroundLimit: 2,
     seenSeq: 0,
   });

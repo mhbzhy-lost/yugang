@@ -41,6 +41,7 @@ import { planInlineImages, planRoundImages } from "../src/qq/round-images.ts";
 import type { RecentChatMessage } from "../src/qq/debounce.ts";
 import type { RoundTrigger } from "../src/tools/types.ts";
 import { makeReminderTask, RemindersDoc } from "../src/tools/remind/task.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
@@ -199,7 +200,7 @@ test("recentMessagesOf（宿主 createRecentMessagesOf）：按 baseChatKey 取�
     { userId: "10003", nickname: "老王", text: long, at: 3 },
     { userId: "", nickname: "", text: "丁\n戊", at: 4 },
   ];
-  const recentMessagesOf = createRecentMessagesOf(new Map([["qq:group:1", bucket]]));
+  const recentMessagesOf = createRecentMessagesOf(new Map([["qq:group:1", bucket]]), loadDefaultMessages());
   assert.deepEqual(recentMessagesOf("qq:group:1#默认"), [
     "10001: 甲",
     "小红: 乙 丙",
@@ -213,7 +214,7 @@ test("recentMessagesOf（宿主 createRecentMessagesOf）：按 baseChatKey 取�
   assert.deepEqual(recentMessagesOf("qq:private:10001"), [], "没有原话的会话返回空数组，不抛错");
   // 缺省 limit = 15：31 条只取末尾 15 条
   const many = Array.from({ length: 31 }, (_, i) => ({ userId: String(i), nickname: `n${i}`, text: `t${i}`, at: i }));
-  const defaults = createRecentMessagesOf(new Map([["qq:group:9", many]]));
+  const defaults = createRecentMessagesOf(new Map([["qq:group:9", many]]), loadDefaultMessages());
   assert.deepEqual(defaults("qq:group:9").slice(0, 1), ["n16: t16"], "缺省 15 条从第 17 条（0 基 16）开始");
   assert.equal(defaults("qq:group:9").length, 15);
 });

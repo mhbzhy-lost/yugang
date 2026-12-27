@@ -579,12 +579,12 @@ test("渲染：标签顺序固定 m → 回复 → 转发合集 → @ → 主人
   );
 });
 
-test("渲染：messages 表缺 key 时用与 messages.md 一致的兜底文案", () => {
+test("渲染：messages 表缺 key 时 fail-fast 抛「缺少文案 key」，不静默回落内置中文模板", () => {
   const msg: import("../src/channel/model-input.ts").ModelMessage = {
     messageId: 1, userId: "1", nickname: "n", text: "t", mentionsBot: false, replyIds: [], master: false, watched: false,
     senderRole: "admin", senderTitle: "谷孝子",
   };
-  assert.equal(modelInput.renderMessageLine(msg, {}), "[m:1][管理员][头衔:谷孝子] n(1): t");
+  assert.throws(() => modelInput.renderMessageLine(msg, {}), /缺少文案 key：message_group_admin/);
 });
 
 test("groupTitleText：先中和宿主标签再把方括号全角化，foo][主人 无法越狱伪造 [主人]；16 码点截断不切代理对", () => {

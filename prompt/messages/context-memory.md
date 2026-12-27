@@ -32,3 +32,25 @@ compact_profile_recap: 前情摘要：{{recap}}
 compact_outbound_draw: [已发送画图成品]
 compact_outbound_image: [已发送图片]
 compact_outbound_voice: [已发送语音]
+# 换页剖面状态词与记忆转录说话人前缀（src/compact.ts；回读正则由这四个状态词动态构造）
+compact_thread_open: 进行中
+compact_thread_done: 已完结
+compact_promise_open: 未兑现
+compact_promise_done: 已兑现
+compact_previous_none: （无）
+compact_group_speaker_line: 群友: {{text}}
+compact_self_speaker_line: 我: {{text}}
+# 长期记忆 section 与抽取 known 视野（src/memory/render.ts、src/memory/known.ts）
+memory_person_style: 风格：{{text}}
+memory_person_catchphrases: 口头禅：{{items}}
+memory_known_lore_header: [已记说法]
+memory_known_cards_header: [已记卡片]
+# 梗百科 enrichment（src/slang/moegirl.ts）
+moegirl_info_header: 【用语信息】{{text}}
+moegirl_field_name: 名称
+moegirl_field_aliases: 其他表述
+moegirl_field_origin: 出处
+moegirl_field_time: 流行时间
+moegirl_field_related: 相关条目
+moegirl_category_line: 萌娘百科分类：{{category}}
+moegirl_aliases_line: 其他表述：{{aliases}}

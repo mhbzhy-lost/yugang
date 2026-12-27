@@ -46,6 +46,7 @@ import {
   truncateCodePoints,
   unwrapData,
   withAccessToken,
+  inboundSeg,
 } from "./onebot-parse.ts";
 
 /**
@@ -694,7 +695,7 @@ export class OneBot {
           const recordSeg = quotedMessage.find((s: OneBotSegment) => s?.type === "record");
           if (recordSeg) {
             const transcript = allowVoice ? await this.#transcribeRecordSegment(recordSeg) : null;
-            quotedVoiceToken = transcript ? `[语音] ${truncateCodePoints(transcript, VOICE_QUOTED_TRANSCRIPT_MAX)}` : "[语音]";
+            quotedVoiceToken = transcript ? inboundSeg("inbound_voice_transcript", { text: truncateCodePoints(transcript, VOICE_QUOTED_TRANSCRIPT_MAX) }) : inboundSeg("inbound_seg_record");
           }
         }
         if (!parsed.quoted?.forward) {
@@ -744,7 +745,7 @@ export class OneBot {
       }
       parsed.text = parsed.text.replace(/\[语音#(\d+)\]/g, (match, index: string) => {
         const transcript = transcripts[Number(index)];
-        return transcript ? `[语音] ${transcript}` : "[语音]";
+        return transcript ? inboundSeg("inbound_voice_transcript", { text: transcript }) : inboundSeg("inbound_seg_record");
       });
       const spoken = transcripts.filter((text): text is string => Boolean(text));
       if (spoken.length > 0) parsed.voiceTranscript = spoken.join(" ");
@@ -757,12 +758,11 @@ export class OneBot {
       const skipImages = !allowMedia || (isLookDisabled() && !parsed.mentionsBot);
       for (const [index, segment] of parsed.imageSegments.entries()) {
         if (skipImages) {
-          parsed.text = parsed.text.replace(`[图片#${index}]`, "[图]");
+          parsed.text = parsed.text.replace(`[图片#${index}]`, () => inboundSeg("inbound_image_quoted_collapsed"));
           continue;
         }
         const saved = await this.downloadImage(segment, msgInboundRoot);
-        const shown = saved ? `[图片 ${saved.ref}]` : "[图片 读不到]";
-        parsed.text = parsed.text.replace(`[图片#${index}]`, shown);
+        const shown = saved ? inboundSeg("inbound_image_ref", { ref: saved.ref }) : inboundSeg("inbound_image_unreadable"); parsed.text = parsed.text.replace(`[图片#${index}]`, () => shown);
         const slot = parsed.images[index];
         if (saved && slot) slot.ref = saved.ref;
       }
@@ -1510,7 +1510,7 @@ export class OneBot {
             images.push("");
             subImages++;
           } else {
-            body += " [图片 未展开] ";
+            body += ` ${inboundSeg("inbound_image_unexpanded")} `;
           }
         } else if (seg.type === "record") {
           // 语音：最多转写前 2 条（与子图对称）；超出或关闭时写 [语音]，不再退化为 [不支持的消息]
@@ -1519,15 +1519,15 @@ export class OneBot {
             subRecords++;
             transcript = await this.#transcribeRecordSegment(seg);
           }
-          body += transcript ? ` [语音] ${transcript} ` : " [语音] ";
+          body += ` ${inboundSeg("inbound_seg_record")}${transcript ? ` ${transcript}` : ""} `;
         } else if (seg.type === "forward") {
           // 嵌套转发不递归；同步阶段拿不到子消息数，占位不写 N。
-          body += " [嵌套转发] ";
+          body += ` ${inboundSeg("inbound_nested_forward")} `;
         } else if (seg.type === "json") {
           // 分享卡片（图文/链接，com.tencent.tuwen 等）：粗提 title，提不到给通用占位
           const raw = String(seg.data?.["data"] ?? "");
           const title = raw.match(/"title"\s*:\s*"([^"]{1,60})"/)?.[1] ?? "";
-          body += title ? ` [分享卡片：${title}] ` : " [分享卡片] ";
+          body += ` ${title ? inboundSeg("inbound_share_card_titled", { title }) : inboundSeg("inbound_share_card")} `;
         } else if (seg.type === "face") {
           // QQ 小表情按表情真源表还原（[斜眼笑] / [doge]），让鱼看懂子消息里的表情
           body += ` ${formatQqFace(seg.data?.["id"])} `;
@@ -1535,7 +1535,7 @@ export class OneBot {
           // 商城 / 动画表情：不再落进 [不支持的消息]
           body += ` ${formatQqMface(seg.data?.["summary"])} `;
         } else if (seg.type !== "reply" && seg.type !== "at") {
-          body += " [不支持的消息] ";
+          body += ` ${inboundSeg("inbound_unsupported")} `;
         }
       }
       const child: ForwardChildMessage = {

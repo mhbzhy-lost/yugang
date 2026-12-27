@@ -16,6 +16,7 @@ import { createEngageNext, engageGroupsIncludes, type EngageShardItem } from "..
 import { engageModeOf } from "../src/channel/engage-mode.ts";
 import { createGate } from "../src/channel/gate.ts";
 import { renderMessageList } from "../src/channel/model-input.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 import { isCurfewAt } from "../src/channel/curfew.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import * as channelCurfew from "../src/channel/curfew.ts";
@@ -204,7 +205,7 @@ test("engage-next：字符串 userId 的微信 shard 照常收集并在拍到期
 });
 
 test("model-input：平台无关渲染接受字符串与数字 userId", () => {
-  const messages = { message_master: "[主人]" } as Record<string, string>;
+  const messages = { ...loadDefaultMessages(), message_master: "[主人]" };
   const text = renderMessageList(
     [
       { userId: "wxid_abc", nickname: "A", text: "hi", mentionsBot: false, replyIds: [], master: false, watched: false },

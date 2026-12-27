@@ -266,3 +266,12 @@ replay_mock_remind_note_default: mock 提醒
 replay_mock_look: 【表情包/梗图】（离线回放 mock）一张模拟图片：画面主体为卡通形象，图上无文字；此描述为占位，未真正读图。
 replay_mock_config: 配置已更新（离线回放 mock，未写盘）。
 replay_mock_default: {{name}} 已执行（离线回放 mock：无真实副作用）。
+
+# 裁判任务帧附图段头（src/subagents/runner.ts 降级时整段剥除）
+engage_attach_section: [本拍附图]
+# remind 列表渲染（src/worker/kernels.ts）
+reminder_by_everyone: 大家
+remind_repeat_daily: 每天
+remind_repeat_weekly: 每周
+remind_list_left: （还有 {{minutes}} 分钟）
+remind_list_target: {{note}}（提醒对象：{{target}}）

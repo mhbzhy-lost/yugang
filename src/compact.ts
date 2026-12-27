@@ -22,7 +22,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
-import { renderTemplate, type PromptSet } from "./prompt/index.ts";
+import { loadDefaultMessages, renderPromptMessage, renderTemplate, requireMessage, type PromptSet } from "./prompt/index.ts";
 import {
   buildCandidateChain,
   classifyFallbackError,
@@ -30,7 +30,7 @@ import {
   type FallbackErrorClassification,
   type ModelCircuitBreaker,
 } from "./model/fallback.ts";
-import { renderMessageLine, renderMessageList, type ModelMessage } from "./channel/model-input.ts";
+import { DIVE_TAG, MESSAGE_LIST_END, MESSAGE_LIST_START, renderMessageLine, renderMessageList, type MessageTable, type ModelMessage } from "./channel/model-input.ts";
 import { parseChatAddress } from "./channel/address.ts";
 import { neutralizeSpoofedHostTags } from "./channel/prompt-guard.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
@@ -233,7 +233,7 @@ export function createCompactor(options: CompactorOptions): Compactor {
       };
 
       try {
-        const previous = extractPreviousProfileFromView(view);
+        const previous = extractPreviousProfileFromView(view, options.prompts.messages);
         const profileTask = profileBounded(options, conversation.id, options.modelOf?.(conversation.id) ?? options.model, transcript, previous);
         const extractTask = startMemoryExtract();
         const rawProfile = await profileTask;
@@ -324,9 +324,13 @@ const PROFILE_ITEM_CAP = 5;
 /**（终审 #8：机械降级路径不内嵌中文文案），必须无条件可渲染，不许因文案缺失卡死换页。 */
 const TIME_HEADER_FALLBACK = "{{count}} · {{start}} ~ {{end}}";
 
-/** 条目状态词（卡片渲染与旧剖面回读共用同一套词，改词要同步 extractPreviousProfile 的解析）。 */
-const THREAD_STATUS = { open: "进行中", done: "已完结" } as const;
-const PROMISE_STATUS = { open: "未兑现", done: "已兑现" } as const;
+/** 条目状态词：唯一来源是 prompt/messages/context-memory.md（卡片渲染与旧剖面回读共用，回读正则由同一组词动态构造）。 */
+function threadStatusOf(status: "open" | "done", messages: MessageTable): string {
+  return requireMessage(messages, status === "open" ? "compact_thread_open" : "compact_thread_done");
+}
+function promiseStatusOf(status: "open" | "done", messages: MessageTable): string {
+  return requireMessage(messages, status === "open" ? "compact_promise_open" : "compact_promise_done");
+}
 
 /** 消费 prompt/messages.md 的文案 key：缺 key 直接报错（被 maybeCompact 捕获后走机械降级）。 */
 function messageOf(text: string | undefined, key: string): string {
@@ -407,10 +411,10 @@ const PROFILE_ATTEMPTS = 3;
 /** 上一页剖面拼进提示词的形态：还开着的条目逐条一行（quote 一字不改），没有则“（无）”。 */
 function renderPreviousProfile(previous: PreviousProfile, messages: Record<string, string>): string {
   const lines = [
-    ...previous.profile.threads.map((item) => profileLine(item, THREAD_STATUS[item.status], messages)),
-    ...previous.profile.promises.map((item) => profileLine(item, PROMISE_STATUS[item.status], messages)),
+    ...previous.profile.threads.map((item) => profileLine(item, threadStatusOf(item.status, messages), messages)),
+    ...previous.profile.promises.map((item) => profileLine(item, promiseStatusOf(item.status, messages), messages)),
   ];
-  return lines.length > 0 ? lines.join("\n") : "（无）";
+  return lines.length > 0 ? lines.join("\n") : requireMessage(messages, "compact_previous_none");
 }
 
 /** 卡片条目行的渲染（模板 key 在 prompt/messages.md；旧剖面回读与卡片共用同一格式）。 */
@@ -459,7 +463,7 @@ async function buildProfile(
 
   const prompt = renderTemplate(loadHandoff(options), {
     transcript,
-    previous: previous ? renderPreviousProfile(previous, options.prompts.messages) : "（无）",
+    previous: previous ? renderPreviousProfile(previous, options.prompts.messages) : requireMessage(options.prompts.messages, "compact_previous_none"),
   });
   let message;
   try {
@@ -705,11 +709,11 @@ function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messag
     if (members.length > 0) lines.push(renderTemplate(messageOf(messages["compact_profile_members"], "compact_profile_members"), { members: members.join("、") }));
     if (threads.length > 0) {
       lines.push(messageOf(messages["compact_profile_threads_header"], "compact_profile_threads_header"));
-      lines.push(...threads.map((item) => profileLine(item, THREAD_STATUS[item.status], messages)));
+      lines.push(...threads.map((item) => profileLine(item, threadStatusOf(item.status, messages), messages)));
     }
     if (promises.length > 0) {
       lines.push(messageOf(messages["compact_profile_promises_header"], "compact_profile_promises_header"));
-      lines.push(...promises.map((item) => profileLine(item, PROMISE_STATUS[item.status], messages)));
+      lines.push(...promises.map((item) => profileLine(item, promiseStatusOf(item.status, messages), messages)));
     }
     lines.push(renderTemplate(messageOf(messages["compact_profile_mood"], "compact_profile_mood"), { mood: profile.mood }));
     if (recap) {
@@ -783,7 +787,22 @@ function activeMembers(counted: CountedEntry[]): string[] {
  */
 type ContextView = Awaited<ReturnType<Conversation["context"]>>;
 
-function extractPreviousProfileFromView(view: ContextView): PreviousProfile | undefined {
+/** 旧剖面回读正则：由 context-memory.md 的四个状态词动态转义构造（渲染与回读共用同一组词）。 */
+export function previousProfileLineRe(messages: MessageTable): { re: RegExp; threadOpen: string; threadDone: string; promiseOpen: string; promiseDone: string } {
+  const threadOpen = requireMessage(messages, "compact_thread_open");
+  const threadDone = requireMessage(messages, "compact_thread_done");
+  const promiseOpen = requireMessage(messages, "compact_promise_open");
+  const promiseDone = requireMessage(messages, "compact_promise_done");
+  const alt = [threadOpen, threadDone, promiseOpen, promiseDone].map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const [quoteHead, quoteRest] = requireMessage(messages, "compact_profile_line").split("{{quote}}");
+  const [anchorHead, anchorRest] = quoteRest!.split("{{anchor}}");
+  const [statusHead, statusTail] = anchorRest!.split("{{status}}");
+  const source = `${escapeRe(quoteHead!)}(.+)${escapeRe(anchorHead!)}(?:\\[m:(\\d+)\\] )?${escapeRe(statusHead!)}(${alt})${escapeRe(statusTail ?? "")}$`;
+  return { re: new RegExp(`^${source}`), threadOpen, threadDone, promiseOpen, promiseDone };
+}
+
+function extractPreviousProfileFromView(view: ContextView, messages: MessageTable): PreviousProfile | undefined {
   try {
     let text = "";
     let at: number | undefined;
@@ -792,14 +811,15 @@ function extractPreviousProfileFromView(view: ContextView): PreviousProfile | un
       text = entryText(head.model);
       at = entryTimestamp(head);
     }
+    const { re: lineRe, threadDone, promiseOpen, promiseDone } = previousProfileLineRe(messages);
     const threads: ProfileItem[] = [];
     const promises: ProfileItem[] = [];
     for (const raw of text.split(/\r?\n/)) {
-      const match = /^- 「(.+)」(?:\[m:(\d+)\] )?（(进行中|已完结|未兑现|已兑现)）$/.exec(raw.trim());
+      const match = lineRe.exec(raw.trim());
       if (!match) continue;
-      const done = match[3] === "已完结" || match[3] === "已兑现";
+      const done = match[3] === threadDone || match[3] === promiseDone;
       const item: ProfileItem = { quote: match[1], ...(match[2] !== undefined ? { anchor: match[2] } : {}), status: done ? "done" : "open" };
-      (match[3] === "未兑现" || match[3] === "已兑现" ? promises : threads).push(item);
+      (match[3] === promiseOpen || match[3] === promiseDone ? promises : threads).push(item);
     }
     const open: PageProfile = {
       threads: threads.filter((item) => item.status === "open"),
@@ -815,7 +835,7 @@ function extractPreviousProfileFromView(view: ContextView): PreviousProfile | un
 
 async function extractPreviousProfile(conversation: Conversation): Promise<PreviousProfile | undefined> {
   try {
-    return extractPreviousProfileFromView(await conversation.context(ctx));
+    return extractPreviousProfileFromView(await conversation.context(ctx), loadDefaultMessages());
   } catch {
     return undefined;
   }
@@ -939,8 +959,8 @@ function findUntrustedChatFence(lines: readonly string[]): { open: number; close
 /** 从模型见过的 user text 提取历史消息与附件（支持 `<untrusted_*_chat>` 围栏与旧 `> 消息起始`/`> 消息结束`）。 */
 export function historyInputProjection(text: string): { messages: string[]; attachments: string[] } {
   const lines = text.split("\n");
-  const start = lines.indexOf("> 消息起始");
-  const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
+  const start = lines.indexOf(MESSAGE_LIST_START);
+  const end = start >= 0 ? lines.indexOf(MESSAGE_LIST_END, start + 1) : -1;
   const pickAtt = (raw: string): string[] =>
     raw.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.startsWith("[引用原文]") || p.startsWith("[转发合集"));
   if (start >= 0 && end > start) {
@@ -978,8 +998,8 @@ const HOST_TAIL_STRIP_PREFIXES = [
 /** 剥离 user content 尾部的宿主召回与防注入脚手架；围栏或旧边界内部原话与附件一字不动。 */
 export function stripHostRecallTail(text: string): string {
   const lines = text.split("\n");
-  const start = lines.indexOf("> 消息起始");
-  const end = start >= 0 ? lines.indexOf("> 消息结束", start + 1) : -1;
+  const start = lines.indexOf(MESSAGE_LIST_START);
+  const end = start >= 0 ? lines.indexOf(MESSAGE_LIST_END, start + 1) : -1;
   const dropHostSegments = (tail: string): string =>
     tail
       .replace(SYSTEM_REMINDER_BLOCK_RE, "")
@@ -1079,9 +1099,11 @@ export async function latestRequestTokens(conversation: Conversation): Promise<n
 export function renderCountedEntriesFromView(
   view: ContextView,
   self: { nickname: string; userId: string } = { nickname: "Elysia", userId: "" },
-  messages: Record<string, string> = {},
+  messages: MessageTable = loadDefaultMessages(),
 ): CountedEntry[] {
   const counted: CountedEntry[] = [];
+  const groupLine = (text: string): string => renderPromptMessage(messages, "compact_group_speaker_line", { text });
+  const selfLine = (text: string): string => renderPromptMessage(messages, "compact_self_speaker_line", { text });
   let spokeInCurrentTurn = false;
   const pendingReactCallIds = new Set<string>();
 
@@ -1103,7 +1125,7 @@ export function renderCountedEntriesFromView(
           typeof data?.userId === "string" && data.userId.trim() && typeof data?.nickname === "string"
             ? { userId: data.userId.trim(), nickname: data.nickname.trim() }
             : undefined;
-        const lines = text ? [`群友: ${text}`] : [];
+        const lines = text ? [groupLine(text)] : [];
         counted.push({
           lines,
           chars: lines.join("\n").length,
@@ -1121,7 +1143,7 @@ export function renderCountedEntriesFromView(
         const text = stripHostRecallTail(rawText);
         const projection = historyInputProjection(rawText);
         const lines = projection.messages.length > 0
-          ? [...projection.messages.map((line) => `群友: ${line}`), ...projection.attachments]
+          ? [...projection.messages.map((line) => groupLine(line)), ...projection.attachments]
           : [];
         const speakers = extractSpeakersFromMessageLines(projection.messages);
         counted.push({
@@ -1153,14 +1175,14 @@ export function renderCountedEntriesFromView(
         const voice = typeof data?.voice === "string" ? data.voice.trim() : "";
         const isDraw = media.length > 0 && ((typeof data?.key === "string" && data.key.includes(":drawimg:")) || media.startsWith("gen/"));
         const mediaTag = media.length > 0
-          ? (isDraw ? (messages["compact_outbound_draw"] ?? "[已发送画图成品]") : (messages["compact_outbound_image"] ?? "[已发送图片]"))
+          ? (isDraw ? requireMessage(messages, "compact_outbound_draw") : requireMessage(messages, "compact_outbound_image"))
           : voice.length > 0
-            ? (messages["compact_outbound_voice"] ?? "[已发送语音]")
+            ? requireMessage(messages, "compact_outbound_voice")
             : undefined;
         const texts = rawItems.length > 0
           ? (mediaTag ? [...rawItems.slice(0, -1), `${rawItems[rawItems.length - 1]} ${mediaTag}`] : rawItems)
           : (mediaTag ? [mediaTag] : []);
-        const lines = texts.map((text) => `我: ${text}`);
+        const lines = texts.map((text) => selfLine(text));
         const tailMessages: ModelMessage[] = texts.map((text, index) => ({
           ...(index === 0 && data?.messageId !== undefined ? { messageId: data.messageId } : {}),
           userId: self.userId,
@@ -1210,7 +1232,7 @@ export function renderCountedEntriesFromView(
             tailMessages: [{
               userId: self.userId,
               nickname: self.nickname,
-              text: "[潜水]",
+              text: DIVE_TAG,
               mentionsBot: false,
               replyIds: [],
               master: false,
@@ -1225,7 +1247,7 @@ export function renderCountedEntriesFromView(
 }
 
 async function renderCountedEntries(conversation: Conversation, self: { nickname: string; userId: string } = { nickname: "Elysia", userId: "" }): Promise<CountedEntry[]> {
-  return renderCountedEntriesFromView(await conversation.context(ctx), self);
+  return renderCountedEntriesFromView(await conversation.context(ctx), self, loadDefaultMessages());
 }
 
 function entryText(model: unknown): string {
@@ -1261,7 +1283,7 @@ function isPureSilentAssistant(entry: { kind: string; model?: unknown }): boolea
     if (!Array.isArray(content)) continue;
     if (content.some((block) => (block as { type?: unknown } | undefined)?.type === "toolCall")) return false;
   }
-  return entryText(entry.model).trim() === "[潜水]";
+  return entryText(entry.model).trim() === DIVE_TAG;
 }
 
 export interface MemoryTranscript {
@@ -1306,7 +1328,8 @@ export function memoryTextOf(text: string): string {
  * 读取侧保底（F-1ab1f4f36736）：旧库残留的 fish.inbound / fish.outbound entry 可能带多行文本或多行昵称，
  * 渲染前一律过 normalizeMemoryLine 折叠单行并中和宿主标签，不让换行伪造出「我: …」自述行或冒充他人。
  */
-export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscript {
+export function renderMemoryTranscriptFromView(view: ContextView, messages: MessageTable = loadDefaultMessages()): MemoryTranscript {
+  const selfLine = (text: string): string => renderPromptMessage(messages, "compact_self_speaker_line", { text });
   const lines: string[] = [];
   const subjects = new Map<string, string>();
   const inboundTexts: string[] = [];
@@ -1334,7 +1357,7 @@ export function renderMemoryTranscriptFromView(view: ContextView): MemoryTranscr
         const stamp = typeof data?.at === "number" ? dayStamp(data.at) : "";
         for (const raw of data?.items ?? []) {
           const text = normalizeMemoryLine(raw);
-          if (text) lines.push(`${stamp ? `[${stamp}] ` : ""}我: ${text}`);
+          if (text) lines.push(`${stamp ? `[${stamp}] ` : ""}${selfLine(text)}`);
         }
       }
     }

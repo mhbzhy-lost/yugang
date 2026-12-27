@@ -104,3 +104,34 @@ zero_egress_nudge_ambient: 你刚才只输出了普通正文，没有调用出�
 # /chat-draw 聊图测试模式轮次尾注（进模型，src/app/rounds.ts 消费；开关回执 cmd_chat_draw_* 在 human-commands.md）
 chat_draw_group_hint: 聊图测试模式：已开启。
 chat_draw_private_hint: 聊图测试模式：已开启。
+# 消息列表边界与轮级兜底（src/channel/model-input.ts、src/qq/round-input.ts；`> 消息起始` / `> 消息结束` 与代码协议锚点常量 MESSAGE_LIST_START/END 由测试断言一致）
+message_list_start: > 消息起始
+message_list_end: > 消息结束
+persona_current_fallback: 当前人格
+speaker_fallback_name: 群友
+group_profile_members_unavailable: （拿不到名单）
+persona_engage_section: ## 开口分寸\n{{engage}}
+# 群聊存在感窗口头状态词（src/channel/group-presence.ts）
+presence_mentioned: 有人@了你
+presence_diving: 已连续潜水 {{count}} 拍
+presence_speaking: 已连续接话 {{count}} 拍
+presence_idle: 旁听中
+# 入站媒体占位符（src/qq/onebot-parse.ts / onebot.ts / round-images.ts / screenshot/faces.ts；编号令牌 [图片#N] / [视频#N] / [语音#N] / [卡片#N] 是协议端与解析端共用的机器令牌，不在此托管）
+inbound_seg_image: [图片]
+inbound_seg_record: [语音]
+inbound_seg_video: [视频]
+inbound_seg_file: [文件]
+inbound_seg_card: [卡片]
+inbound_mention_at_only: （被 @ 了一下，没说话）
+inbound_image_unreadable: [图片 读不到]
+inbound_image_quoted_collapsed: [图]
+inbound_image_ref: [图片 {{ref}}]
+inbound_image_unexpanded: [图片 未展开]
+inbound_voice_transcript: [语音] {{text}}
+inbound_nested_forward: [嵌套转发]
+inbound_share_card: [分享卡片]
+inbound_share_card_titled: [分享卡片：{{title}}]
+inbound_unsupported: [不支持的消息]
+qq_face_fallback: [表情#{{key}}]
+qq_mface_generic: [动画表情]
+qq_mface_named: [动画表情：{{name}}]
