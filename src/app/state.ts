@@ -32,7 +32,7 @@ import {
   SUBAGENT_DIALOGUE_ROLE_IDS,
   loadFishModels,
   modelSupportsImage,
-  resolveGroupModels,
+  resolveGroupModels, resolveThinking,
   thinkingOffWarning,
   type FishModelConfig,
   type ResolvedGroupModels,
@@ -290,7 +290,7 @@ export const models = createFishModels(modelSelection.main);
 
 // 思考开关的机械体检：thinking=false 但该模型根本关不掉时明确告警。
 // 不告警的后果是「以为关了其实按服务端最高档跑」，回复慢而且查不出来。
-if (!fishConfig().config.thinking) {
+if (resolveThinking(fishConfig().config.thinking, modelSelection.main) === "off") {
   const warn = thinkingOffWarning(modelSelection.main);
   if (warn) console.warn(`[鱼缸] ⚠ 思考关不掉：${warn}`);
 }
@@ -374,8 +374,8 @@ for (const [groupKey, entry] of Object.entries(modelSelection.byGroup ?? {})) {
       ensureFallbackRegistered(cfg, `分群兜底(${groupKey}.${role})`);
     }
   }
-  // 只覆盖 main 的群也要过思考开关体检：thinking=false 但该群模型关不掉时明确告警
-  if (!fishConfig().config.thinking && entry.main) {
+  // 只覆盖 main 的群也要过思考开关体检：解析结果为 off 但该群模型关不掉时明确告警
+  if (entry.main && resolveThinking(fishConfig().config.thinking, entry.main) === "off") {
     const warn = thinkingOffWarning(entry.main);
     if (warn) console.warn(`[鱼缸] ⚠ byGroup[${groupKey}] 思考关不掉：${warn}`);
   }

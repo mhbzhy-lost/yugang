@@ -26,6 +26,7 @@ import {
   modelsGroupOverrideKey,
   readCredentialFile,
   resolveGroupModels,
+  resolveThinking,
   thinkingOffWarning,
   type SupportedProviderApi,
   type FishModelConfig,
@@ -388,6 +389,30 @@ test("thinkingOffWarning：非 openai-completions reasoning 模型显式 off=nul
     credentialsPath: "",
   });
   assert.equal(ok, undefined);
+});
+
+test("resolveThinking：角色引用显式 thinkingLevel 优先于全局开关，缺省仍按全局开关回落", () => {
+  const base: FishModelConfig = {
+    providerId: "qwen-token-plan-cn",
+    modelId: "qwen3.8-flash",
+    baseUrl: "https://example.invalid/v1",
+    api: "openai-completions",
+    models: [
+      {
+        id: "qwen3.8-flash",
+        reasoning: true,
+        thinkingLevelMap: { off: null, low: "low", medium: "medium", high: "high" },
+      },
+    ],
+    key: FAKE_KEY,
+    keySource: "",
+    configSource: "",
+    credentialsPath: "",
+  };
+  assert.equal(resolveThinking(false, base), "off");
+  assert.equal(resolveThinking(true, base), "low");
+  assert.equal(resolveThinking(false, { ...base, thinkingLevel: "high" }), "high");
+  assert.equal(resolveThinking(true, { ...base, thinkingLevel: "off" }), "off");
 });
 
 test("probeModelConfig：不覆写全局 scopedProxies、通过局部代理发请求且 safeError 抹除 api key 与引号密钥", async (t) => {

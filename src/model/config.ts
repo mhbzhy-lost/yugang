@@ -198,13 +198,9 @@ export function modelSupportsImage(config: FishModelConfig): boolean {
   return modelEntry(config)?.input?.includes("image") ?? false;
 }
 
-/**
- * 思考两态 → 具体档位。provider 差异全部交给模型自带的 thinkingLevelMap。
- *
- *   false → "off"（发什么字段由 SDK 按 thinkingFormat / 协议决定）
- *   true  → 该模型 thinkingLevelMap 里**最低的非 null 档**；没配映射时回落 low
- */
+/** 思考档位解析：显式声明了 role.thinking（config.thinkingLevel）时优先采用；否则 false→"off"，true→thinkingLevelMap 最低非 null 档（缺省 low）。 */
 export function resolveThinking(thinking: boolean, config: FishModelConfig): ResolvedThinking {
+  if (config.thinkingLevel !== undefined) return config.thinkingLevel;
   if (!thinking) return "off";
   const map = modelEntry(config)?.thinkingLevelMap;
   if (map) {

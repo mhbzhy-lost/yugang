@@ -157,8 +157,10 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
    * 不碰凭据；没有配置任何分群覆盖时不占行。
    */
   function byGroupLines(): string[] {
-    const role = (label: string, value: { providerId: string; modelId: string } | null | undefined): string[] =>
-      value === undefined ? [] : [value === null ? `${label}=off` : `${label}=${value.providerId}/${value.modelId}`];
+    const role = (label: string, value: { providerId: string; modelId: string; thinkingLevel?: string } | null | undefined): string[] =>
+      value === undefined
+        ? []
+        : [value === null ? `${label}=off` : `${label}=${value.providerId}/${value.modelId}${value.thinkingLevel ? `(thinking=${value.thinkingLevel})` : ""}`];
     const channel = (label: string, value: { provider: string; modelId: string } | null | undefined): string[] =>
       value === undefined ? [] : [value === null ? `${label}=off` : `${label}=${value.provider}/${value.modelId}`];
     return Object.entries(modelSelection.byGroup ?? {}).map(([groupKey, entry]: [string, GroupModelsOverride]) => {
