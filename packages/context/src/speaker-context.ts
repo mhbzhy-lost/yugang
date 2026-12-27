@@ -1,4 +1,4 @@
-import type { ContextMessage, ContextTemplates, ParsedSpeakerOutput, SituationBrief, SocialSnapshot, SpeakerInputPacket } from "./types.ts";
+import type { ContextMessage, ContextTemplates, ParsedSpeakerOutput, SituationBrief, SocialSnapshot, SpeakerInputPacket, SpeakerOutputItem } from "./types.ts";
 import { fill, neutralizeControlTags } from "./text.ts";
 
 /** Conservative char budget for an 8k-token pure-text speaker model. */
@@ -100,11 +100,27 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export const DEFAULT_MAX_REACTS = 2;
+
+function buildColonPrefixPattern(prefix: string): string {
+  return prefix.endsWith(":") || prefix.endsWith("\uFF1A")
+    ? `${escapeRegExp(prefix.slice(0, -1))}[:\uFF1A]\\s*`
+    : escapeRegExp(prefix);
+}
+
+function normalizeReactTargetId(raw: string): string {
+  const trimmed = raw.trim();
+  const unwrapped = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1).trim() : trimmed;
+  return /^m[:\uFF1A]/i.test(unwrapped) ? unwrapped.slice(2).trim() : unwrapped;
+}
+
 /**
  * Zero-tool speaker output: `[silentToken]` or empty text means silence; otherwise blank lines and
  * newlines split bubbles (capped at `maxBubbles`). A line-leading reply tag is kept only for ids in
  * `allowedMsgIds`; any other id is stripped from the bubble and never surfaced as a quote.
  * `quoteIds[i]` is the reply target of `bubbles[i]` (`undefined` when none); the two arrays stay the same length.
+ * When `voicePrefix` / `memePrefix` / `reactPrefix` are supplied, multimodal line-leading tags are parsed
+ * into `items` (`text`/`voice`/`meme` share `maxBubbles`; `react` has its own `maxReacts` quota).
  */
 export function parseSpeakerOutput(
   rawText: string,
@@ -113,29 +129,60 @@ export function parseSpeakerOutput(
     readonly silentToken: string;
     readonly replyPrefix: string;
     readonly maxBubbles?: number;
+    readonly voicePrefix?: string;
+    readonly memePrefix?: string;
+    readonly reactPrefix?: string;
+    readonly maxReacts?: number;
     /** Additional whole-output silence tokens (legacy persona wording); any hit means silence. */
     readonly extraSilentTokens?: readonly string[];
   },
 ): ParsedSpeakerOutput {
+  const hasMultimodal = options.voicePrefix !== undefined || options.memePrefix !== undefined || options.reactPrefix !== undefined;
   const text = rawText.trim();
   if (text.length === 0 || text.includes(options.silentToken) || (options.extraSilentTokens ?? []).some((token) => text.includes(token))) {
-    return { action: "silent", bubbles: [], quoteIds: [] };
+    return hasMultimodal
+      ? { action: "silent", bubbles: [], quoteIds: [], items: [] }
+      : { action: "silent", bubbles: [], quoteIds: [] };
   }
   const maxBubbles = Math.max(1, options.maxBubbles ?? DEFAULT_MAX_BUBBLES);
-  const rawPrefix = options.replyPrefix;
-  const prefixPattern = rawPrefix.endsWith(":") || rawPrefix.endsWith("\uFF1A")
-    ? `${escapeRegExp(rawPrefix.slice(0, -1))}[:\uFF1A]\\s*`
-    : escapeRegExp(rawPrefix);
+  const maxReacts = Math.max(0, options.maxReacts ?? DEFAULT_MAX_REACTS);
+  const prefixPattern = buildColonPrefixPattern(options.replyPrefix);
   const leadingTagRe = new RegExp(`^\\s*(?:${prefixPattern}|\\[m[:\uFF1A]\\s*)([^\\]\\s]+)\\]\\s*`);
   const trailingTagRe = new RegExp(`\\s*(?:${prefixPattern}|\\[m[:\uFF1A]\\s*)([^\\]\\s]+)\\]\\s*$`);
+  const reactRe = options.reactPrefix
+    ? new RegExp(`^\\s*${buildColonPrefixPattern(options.reactPrefix)}([^\\]]+)\\]\\s*`)
+    : undefined;
+  const memeRe = options.memePrefix
+    ? new RegExp(`^\\s*${buildColonPrefixPattern(options.memePrefix)}([^\\]]+)\\]\\s*`)
+    : undefined;
+  const voiceRe = options.voicePrefix
+    ? new RegExp(`^\\s*${escapeRegExp(options.voicePrefix)}(?:[:\uFF1A]\\s*|\\s*)`)
+    : undefined;
+
   const bubbles: string[] = [];
   const quoteIds: (string | undefined)[] = [];
+  const items: SpeakerOutputItem[] = [];
+  const usedQuoteIds = new Set<string>();
+  let bubbleCount = 0;
+  let reactCount = 0;
+
+  const pushText = (body: string, quoteId: string | undefined): void => {
+    if (body.length === 0 || bubbleCount >= maxBubbles) return;
+    bubbles.push(body);
+    quoteIds.push(quoteId);
+    items.push(quoteId !== undefined ? { kind: "text", text: body, quoteId } : { kind: "text", text: body });
+    bubbleCount += 1;
+  };
+
   for (const raw of text.split(/\n+/)) {
     let body = raw.trim();
     if (body.length === 0) continue;
     let quoteId: string | undefined;
     const takeQuote = (id: string): void => {
-      if (quoteId === undefined && allowedMsgIds.has(id) && !quoteIds.includes(id)) quoteId = id;
+      if (quoteId === undefined && allowedMsgIds.has(id) && !usedQuoteIds.has(id)) {
+        quoteId = id;
+        usedQuoteIds.add(id);
+      }
     };
     for (let m = body.match(leadingTagRe); m; m = body.match(leadingTagRe)) {
       takeQuote(m[1]);
@@ -146,10 +193,61 @@ export function parseSpeakerOutput(
       body = body.slice(0, body.length - m[0].length).trim();
     }
     if (body.length === 0) continue;
-    bubbles.push(body);
-    quoteIds.push(quoteId);
-    if (bubbles.length >= maxBubbles) break;
+
+    if (reactRe) {
+      const m = body.match(reactRe);
+      if (m) {
+        const inner = m[1].trim();
+        const rest = body.slice(m[0].length).trim();
+        const sepIdx = inner.search(/[:\uFF1A]/);
+        const targetId = sepIdx >= 0 ? normalizeReactTargetId(inner.slice(0, sepIdx)) : undefined;
+        const emoji = (sepIdx >= 0 ? inner.slice(sepIdx + 1) : inner).trim();
+        if (emoji.length > 0 && reactCount < maxReacts) {
+          items.push(targetId && targetId.length > 0
+            ? { kind: "react", emoji, targetId }
+            : { kind: "react", emoji });
+          reactCount += 1;
+        }
+        if (rest.length > 0) pushText(rest, quoteId);
+        continue;
+      }
+    }
+
+    if (memeRe) {
+      const m = body.match(memeRe);
+      if (m) {
+        const token = m[1].trim();
+        const rest = body.slice(m[0].length).trim();
+        if (token.length > 0 && bubbleCount < maxBubbles) {
+          items.push(quoteId !== undefined ? { kind: "meme", token, quoteId } : { kind: "meme", token });
+          bubbleCount += 1;
+        }
+        if (rest.length > 0) pushText(rest, undefined);
+        continue;
+      }
+    }
+
+    if (voiceRe) {
+      const m = body.match(voiceRe);
+      if (m) {
+        const spoken = body.slice(m[0].length).trim();
+        if (spoken.length > 0 && bubbleCount < maxBubbles) {
+          items.push(quoteId !== undefined ? { kind: "voice", text: spoken, quoteId } : { kind: "voice", text: spoken });
+          bubbleCount += 1;
+        }
+        continue;
+      }
+    }
+
+    pushText(body, quoteId);
   }
-  if (bubbles.length === 0) return { action: "silent", bubbles: [], quoteIds: [] };
-  return { action: "speak", bubbles, quoteIds };
+
+  if (items.length === 0) {
+    return hasMultimodal
+      ? { action: "silent", bubbles: [], quoteIds: [], items: [] }
+      : { action: "silent", bubbles: [], quoteIds: [] };
+  }
+  return hasMultimodal
+    ? { action: "speak", bubbles, quoteIds, items }
+    : { action: "speak", bubbles, quoteIds };
 }

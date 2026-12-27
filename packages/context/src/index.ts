@@ -7,6 +7,7 @@ export type {
   SituationBrief,
   SocialSnapshot,
   SpeakerInputPacket,
+  SpeakerOutputItem,
 } from "./types.ts";
 export type { SituationBriefValidation } from "./types.ts";
 export type { SocialStateTracker, SocialStateTrackerOptions } from "./social-state.ts";

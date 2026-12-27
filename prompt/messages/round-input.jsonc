@@ -179,6 +179,13 @@
     // 兼容旧人格文案的防御性兜底：Speaker 输出该遗留令牌同样判沉默（不入群、不补跑）
     "speaker_legacy_silent_token": "[潜水]",
     "speaker_reply_prefix": "[引用:",
+    "speaker_voice_prefix": "[语音]",
+    "speaker_meme_prefix": "[表情包:",
+    "speaker_react_prefix": "[贴表情:",
+    "speaker_cap_voice": "语音可用：要发语音气泡时，在该行行首写 [语音] 加台词（200字内、无链接/代码、只写说出口的台词，不要括号动作）；与文字气泡一样可单独发或分条混排。",
+    "speaker_cap_meme": "表情包可用：要发表情包时，单独一行写 [表情包:编号]（编号只能从 <recall> 或下方备选表里选，严禁自编编号或路径）。",
+    "speaker_cap_react": "贴表情可用：要给某条消息贴 QQ 表情时，单独一行写 [贴表情:消息id:表情名]（id 用 [m:…] 里的数字，可单独贴表情也可配文字一起发）。",
+    "speaker_watched_memes_header": "本群特别关注专属表情包备选：",
     "brain_fallback_scene": "本拍没有可用的客观分析，只有眼前这些原话。",
     "brain_self_feedback_prefix": "我方刚说过：",
     "speaker_must_reply_retry": "这一拍有人 @ 你，必须开口回应；刚才的回复没有发出任何内容，请重新直接写出要说的话，不要输出 [沉默]。",

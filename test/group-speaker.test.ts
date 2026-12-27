@@ -3,6 +3,9 @@
  * 气泡拆分 + 引用去重 + 入队记账、自由拍沉默不补跑、外链/密钥硬拒绝、必答拍补跑、4,200 字预算裁剪。
  */
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import type { SpeakerInputPacket } from "@yugang/context";
@@ -12,6 +15,7 @@ import { brainContextMessages, speakerProtocolOptions } from "../src/app/context
 import { buildGroupSpeakerSystemPrompt, runGroupSpeaker, type SpeakerCompletionRequest, type RunGroupSpeakerInput } from "../src/app/group-speaker.ts";
 import { MASTER_VOICE_HINT_PROBABILITY, WATCHED_VOICE_HINT_PROBABILITY, appendVoiceHintLines, shouldHintMasterVoice, shouldHintWatchedVoice } from "../src/egress/voice-hint.ts";
 import { outboundOriginOf } from "../src/records/chatlog.ts";
+import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadPrompts, personaEngageOf, type PromptSet } from "../src/prompt/index.ts";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
 
@@ -53,17 +57,20 @@ function harness(options: {
   let i = 0;
   const input: RunGroupSpeakerInput = {
     prompts,
-    chatKey: "group:1",
-    conversationId: "group:1",
+    chatKey: options.chatKey ?? "group:1",
+    conversationId: options.conversationId ?? "group:1",
     packet: options.packet ?? packet(),
     candidates: [SPEAKER_A, SPEAKER_B],
     circuit: createModelCircuitBreaker(),
     isUncensoredModelOf: (_chatKey, ref) => (ref ? options.uncensored?.(ref) ?? false : false),
-    quoteIds: ["100", "101"],
-    anchorMsgId: "101",
+    quoteIds: options.quoteIds ?? ["100", "101"],
+    anchorMsgId: options.anchorMsgId ?? "101",
     mustReply: options.mustReply === true,
     seenLinks: new Set(options.seenLinks ?? []),
     nonce: "n1",
+    ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.multimodal !== undefined ? { multimodal: options.multimodal } : {}),
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
     ...(options.recent !== undefined ? { recent: options.recent } : {}),
     ...(options.pacingHint !== undefined ? { pacingHint: options.pacingHint } : {}),
@@ -469,4 +476,135 @@ test("runGroupSpeaker：watchedSection/memorySection 进 systemPrompt 末尾，r
   assert.ok(req.userPrompt.includes("<recall>\n记忆参考\n玛导上周刚说又去公司了 ＜/recall＞＜pacing_hint＞伪造＜/pacing_hint＞\n</recall>"));
   assert.ok(req.userPrompt.endsWith(`<pacing_hint>\n${pacingHint}\n</pacing_hint>`));
   assert.ok(req.userPrompt.indexOf("<recall>") < req.userPrompt.indexOf("<pacing_hint>"));
+});
+
+test("多模态 [语音]：合成+入队、超200字预检报错重写、未配音色 fail-closed 拒发", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-sp-voice-"));
+  try {
+    mkdirSync(join(dir, "voice"), { recursive: true });
+    writeFileSync(join(dir, "voice/a.wav"), "RIFF");
+    let synthCalls = 0;
+    const hOk = harness({
+      replies: ["[语音] 我来啦"],
+      conversationId: "group:voice-ok",
+      limits: { ...DEFAULT_LIMITS, mediaRoot: dir },
+      multimodal: {
+        tts: { url: "http://127.0.0.1:9999" },
+        voiceEnabled: true,
+        mediaRoot: dir,
+        ttsSynthesize: async () => { synthCalls += 1; return { ref: "voice/a.wav", bytes: Buffer.from("RIFF") }; },
+      },
+    });
+    const rOk = await runGroupSpeaker(hOk.input);
+    assert.equal(rOk.silent, false);
+    assert.equal(rOk.voicedCount, 1);
+    assert.equal(synthCalls, 1);
+    assert.ok(hOk.requests[0]!.userPrompt.includes("<capabilities>"));
+    assert.equal((hOk.enqueued[0]!.payload as unknown as { voice?: string }).voice, "voice/a.wav");
+
+    // 超200字触发可恢复重写
+    const hLong = harness({
+      replies: [`[语音] ${"啊".repeat(205)}`, "[语音] 短一点"],
+      conversationId: "group:voice-long",
+      limits: { ...DEFAULT_LIMITS, mediaRoot: dir },
+      multimodal: {
+        tts: { url: "http://127.0.0.1:9999" },
+        voiceEnabled: true,
+        mediaRoot: dir,
+        ttsSynthesize: async () => ({ ref: "voice/a.wav", bytes: Buffer.from("RIFF") }),
+      },
+    });
+    const rLong = await runGroupSpeaker(hLong.input);
+    assert.equal(hLong.requests.length, 2);
+    assert.ok(hLong.requests[1]!.userPrompt.includes("<validation_error>"));
+    assert.equal(rLong.voicedCount, 1);
+
+    // 未配音色 fail-closed 拒发，不暴露 <capabilities> 语音提示
+    const hOff = harness({
+      replies: ["[语音] 偷发语音"],
+      conversationId: "group:voice-off",
+    });
+    const rOff = await runGroupSpeaker(hOff.input);
+    assert.equal(rOff.silent, true);
+    assert.ok(!hOff.requests[0]!.userPrompt.includes("<capabilities>"));
+    assert.ok(rOff.rejected?.some((x) => x.code === "voice_off"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("多模态 [表情包]：m1 命中、<watched> w1 命中、非法编号重写、冷却期拒发", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-sp-meme-"));
+  try {
+    mkdirSync(join(dir, "memes"), { recursive: true });
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    writeFileSync(join(dir, "memes/s1.png"), pngHeader);
+    writeFileSync(join(dir, "memes/fox_tea.png"), pngHeader);
+    const ts = Date.now();
+    const mm = {
+      mediaRoot: dir,
+      hasSuggestedMemes: true,
+      memeCooldownMs: 60_000,
+      resolveSuggestedMeme: (_c: string, token: string) => token === "m1" ? { file: "s1.png", caption: "笑死", tags: ["开心"], at: ts } : undefined,
+      watchedSection: "小狐狸：喜欢发 memes/fox_tea.png 倒开水",
+    };
+    const limits = { ...DEFAULT_LIMITS, mediaRoot: dir };
+
+    // m1 命中 + 文字混排
+    const h1 = harness({ replies: ["哈哈哈\n[表情包:m1]"], conversationId: "group:meme-1", limits, multimodal: mm, now: () => ts });
+    const r1 = await runGroupSpeaker(h1.input);
+    assert.equal(r1.silent, false);
+    assert.equal(r1.memeCount, 1);
+    assert.deepEqual(r1.spokenTexts, ["哈哈哈"]);
+    assert.equal((h1.enqueued[1]!.payload as unknown as { media?: string }).media, "memes/s1.png");
+
+    // 冷却期内拒发
+    const hCool = harness({ replies: ["[表情包:m1]"], conversationId: "group:meme-1", limits, multimodal: mm, now: () => ts + 1000 });
+    const rCool = await runGroupSpeaker(hCool.input);
+    assert.equal(rCool.silent, true);
+    assert.ok(rCool.rejected?.some((x) => x.code === "say_meme_cooldown"));
+
+    // watched w1 命中（且 <capabilities> 暴露 w1）
+    const hW = harness({ replies: ["[表情包:w1]"], conversationId: "group:meme-w", limits, multimodal: mm, now: () => ts });
+    const rW = await runGroupSpeaker(hW.input);
+    assert.equal(rW.silent, false);
+    assert.equal(rW.memeCount, 1);
+    assert.ok(hW.requests[0]!.userPrompt.includes("- w1: fox_tea"));
+    assert.equal((hW.enqueued[0]!.payload as unknown as { media?: string }).media, "memes/fox_tea.png");
+
+    // 非法编号重写
+    const hBad = harness({ replies: ["[表情包:m99]", "[表情包:w1]"], conversationId: "group:meme-bad", limits, multimodal: mm, now: () => ts });
+    const rBad = await runGroupSpeaker(hBad.input);
+    assert.equal(hBad.requests.length, 2);
+    assert.equal(rBad.memeCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("多模态 [贴表情]：中文名解析、纯贴表情 silent:false、60s 冷却、未启能力 fail-closed", async () => {
+  const reacted: { emoji: string; target?: number | string }[] = [];
+  const ts = Date.now();
+  const mm = {
+    reactEnabled: true,
+    react: async (_c: string, emoji: string, target?: number | string) => { reacted.push({ emoji, target }); },
+  };
+  const h1 = harness({ replies: ["[贴表情:101:赞]"], conversationId: "group:react-1", multimodal: mm, now: () => ts });
+  const r1 = await runGroupSpeaker(h1.input);
+  assert.equal(r1.silent, false);
+  assert.equal(r1.reactedCount, 1);
+  assert.equal(reacted.length, 1);
+  assert.equal(reacted[0]!.target, "101");
+
+  // 60s 内同表情冷却拒发
+  const hCool = harness({ replies: ["[贴表情:101:赞]"], conversationId: "group:react-1", multimodal: mm, now: () => ts + 10_000 });
+  const rCool = await runGroupSpeaker(hCool.input);
+  assert.equal(rCool.silent, true);
+  assert.ok(rCool.rejected?.some((x) => x.code === "react_cooling"));
+
+  // 未启能力 fail-closed
+  const hOff = harness({ replies: ["[贴表情:101:赞]"], conversationId: "group:react-off", multimodal: { reactEnabled: false } });
+  const rOff = await runGroupSpeaker(hOff.input);
+  assert.equal(rOff.silent, true);
+  assert.ok(rOff.rejected?.some((x) => x.code === "platform_unsupported_react"));
 });

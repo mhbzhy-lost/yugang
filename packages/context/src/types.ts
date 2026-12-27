@@ -97,11 +97,19 @@ export interface SpeakerInputPacket {
   readonly selfFeedback?: readonly string[];
 }
 
+export type SpeakerOutputItem =
+  | { readonly kind: "text"; readonly text: string; readonly quoteId?: string }
+  | { readonly kind: "voice"; readonly text: string; readonly quoteId?: string }
+  | { readonly kind: "meme"; readonly token: string; readonly quoteId?: string }
+  | { readonly kind: "react"; readonly emoji: string; readonly targetId?: string };
+
 export interface ParsedSpeakerOutput {
   readonly action: "silent" | "speak";
   readonly bubbles: readonly string[];
   /** Reply target per bubble (same length as `bubbles`); `undefined` when the bubble carries no valid reply tag. */
   readonly quoteIds: readonly (string | undefined)[];
+  /** Full ordered multimodal action list when multimodal prefixes are enabled. */
+  readonly items?: readonly SpeakerOutputItem[];
 }
 
 export type SituationBriefValidation =

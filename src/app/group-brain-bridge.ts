@@ -20,6 +20,8 @@ import { isUncensoredModel } from "../fish-config.ts";
 import { ledgerOf } from "../egress/ledger.ts";
 import { SPEAKER_REPLY_ENTRY_KIND } from "../compact.ts";
 import { runGroupSpeaker, type RunGroupSpeakerInput, type RunGroupSpeakerResult } from "./group-speaker.ts";
+import type { SpeakerMultimodalDeps } from "./speaker-multimodal.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import type { Models } from "@earendil-works/pi-ai";
 import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
@@ -130,6 +132,42 @@ export interface GroupBrainBridgeDeps {
   readonly socialNow?: () => number;
   /** 可选覆盖 Speaker 上下文（`<watched>` / `<memory>`）读取器；缺省读 `getFish()` 快照。 */
   readonly readSpeakerContext?: (convId: string) => Promise<{ watchedSection?: string; memorySection?: string }>;
+  /** 可选注入多模态依赖工厂；缺省从 `getFish().toolDeps` 自动组装（未 boot 时 fail-open 返回 undefined）。 */
+  readonly multimodalOf?: (convId: string, chatKey: string) => SpeakerMultimodalDeps | undefined;
+}
+
+function defaultMultimodalOf(
+  convId: string,
+  chatKey: string,
+  watchedSection: string | undefined,
+  recallHints: readonly string[] | undefined,
+): SpeakerMultimodalDeps | undefined {
+  try {
+    const toolDeps = getFish().toolDeps;
+    if (!toolDeps) return undefined;
+    const caps = toolDeps.capabilitiesOf?.(convId);
+    const tts = toolDeps.ttsOf?.(convId);
+    const mediaRoot = toolDeps.limits?.mediaRoot;
+    const sandboxRoot = toolDeps.sandboxRoot && mediaRoot
+      ? chatSandboxRoot(effectiveSandboxRoot(toolDeps.sandboxRoot, mediaRoot), chatKey)
+      : undefined;
+    const mm: SpeakerMultimodalDeps = {
+      ...(tts !== undefined ? { tts } : {}),
+      ...(toolDeps.ttsSynthesize !== undefined ? { ttsSynthesize: toolDeps.ttsSynthesize } : {}),
+      voiceEnabled: caps?.voice !== false && Boolean(tts?.url),
+      ...(mediaRoot !== undefined ? { mediaRoot } : {}),
+      ...(sandboxRoot !== undefined ? { sandboxRoot } : {}),
+      ...(toolDeps.react !== undefined ? { react: toolDeps.react } : {}),
+      reactEnabled: caps?.react !== false && Boolean(toolDeps.react),
+      ...(toolDeps.resolveSuggestedMeme !== undefined ? { resolveSuggestedMeme: toolDeps.resolveSuggestedMeme } : {}),
+      hasSuggestedMemes: Boolean(recallHints?.some((h) => /\[m\d+\]/i.test(h))),
+      ...(toolDeps.memeCooldownMs !== undefined ? { memeCooldownMs: toolDeps.memeCooldownMs } : {}),
+      ...(watchedSection !== undefined ? { watchedSection } : {}),
+    };
+    return mm;
+  } catch {
+    return undefined;
+  }
 }
 
 async function defaultReadSpeakerContext(convId: string): Promise<{ watchedSection?: string; memorySection?: string }> {
@@ -224,6 +262,12 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
         }
       }
       const pacingHint = nudgeKind !== undefined ? speakerPacingHints(prompts.messages)[nudgeKind] : undefined;
+      const baseMultimodal = deps.multimodalOf
+        ? deps.multimodalOf(input.convId, chatKey)
+        : defaultMultimodalOf(input.convId, chatKey, watchedSection, input.recallHints);
+      const multimodal: SpeakerMultimodalDeps | undefined = baseMultimodal
+        ? { ...baseMultimodal, ...(baseMultimodal.watchedSection === undefined && watchedSection !== undefined ? { watchedSection } : {}) }
+        : undefined;
       const result: RunGroupSpeakerResult = await runGroupSpeaker({
         prompts,
         chatKey,
@@ -233,6 +277,7 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
         ...(watchedSection !== undefined ? { watchedSection } : {}),
         ...(memorySection !== undefined ? { memorySection } : {}),
         ...(input.recallHints && input.recallHints.length > 0 ? { recallHints: input.recallHints } : {}),
+        ...(multimodal !== undefined ? { multimodal } : {}),
         packet: {
           beat: input.beat,
           brief,
@@ -259,13 +304,15 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
         else usage.record(chatKey, { input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, total: entry.input + entry.output, cost: 0 }, wallNow, "speaker");
       }
       if (result.error !== undefined) console.warn(`[鱼缸] ${chatKey} Speaker 异常：${result.error}`);
-      if (result.spokenTexts.length === 0) {
+      if (result.silent) {
         recordSilentBeat(chatKey);
         return { status: result.error !== undefined ? "error" : "silent", spokenTexts: [] };
       }
       const eventAt = eventClock();
-      recordBotSpeak(chatKey, result.spokenTexts, eventAt);
-      pacer.record(chatKey, result.spokenTexts, nudgeKind !== undefined);
+      if (result.spokenTexts.length > 0) {
+        recordBotSpeak(chatKey, result.spokenTexts, eventAt);
+        pacer.record(chatKey, result.spokenTexts, nudgeKind !== undefined);
+      }
       return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: eventAt };
     },
   };

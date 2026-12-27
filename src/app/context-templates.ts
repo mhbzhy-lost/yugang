@@ -38,11 +38,21 @@ export function buildContextTemplates(messages: MessageTable | undefined): Conte
   };
 }
 
-/** Speaker 输出解析协议常量（沉默令牌、引用前缀；旧人格遗留沉默令牌仅作防御性兜底）。 */
-export function speakerProtocolOptions(messages: MessageTable | undefined): { silentToken: string; replyPrefix: string; extraSilentTokens: string[] } {
+/** Speaker 输出解析协议常量（沉默令牌、引用前缀、多模态标签前缀；旧人格遗留沉默令牌仅作防御性兜底）。 */
+export function speakerProtocolOptions(messages: MessageTable | undefined): {
+  silentToken: string;
+  replyPrefix: string;
+  voicePrefix: string;
+  memePrefix: string;
+  reactPrefix: string;
+  extraSilentTokens: string[];
+} {
   return {
     silentToken: requireMessage(messages, "speaker_silent_token"),
     replyPrefix: requireMessage(messages, "speaker_reply_prefix"),
+    voicePrefix: requireMessage(messages, "speaker_voice_prefix"),
+    memePrefix: requireMessage(messages, "speaker_meme_prefix"),
+    reactPrefix: requireMessage(messages, "speaker_react_prefix"),
     extraSilentTokens: [requireMessage(messages, "speaker_legacy_silent_token")],
   };
 }

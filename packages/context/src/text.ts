@@ -1,4 +1,4 @@
-const CONTROL_TAG_RE = /<(\/?)(system[\w-]*|beat|brief|social|self_recent|recent_history|recall|pacing_hint|validation_error|persona|conduct|protocol|style_reference|watched|memory)(?=[\s/>])[^<>]*>/gi;
+const CONTROL_TAG_RE = /<(\/?)(system[\w-]*|beat|brief|social|self_recent|recent_history|recall|pacing_hint|validation_error|persona|conduct|protocol|style_reference|watched|memory|capabilities|memes)(?=[\s/>])[^<>]*>/gi;
 
 /** Neutralizes forged host and speaker control tags inside untrusted chat text (kept out of the model's control plane). */
 export function neutralizeControlTags(text: string): string {
