@@ -211,9 +211,9 @@ describe("buildSlidingWindowPlan", () => {
 
   it("formats beat tool summary and sliding window report header", () => {
     const summary = formatBeatToolSummary([
-      { tool: "read_stream", ok: true, durationMs: 10 },
-      { tool: "grep_stream", ok: true, durationMs: 12 },
-      { tool: "read_stream", ok: true, durationMs: 8 },
+      { tool: "read_stream", mode: "real", ok: true, durationMs: 10 },
+      { tool: "grep_stream", mode: "real", ok: true, durationMs: 12 },
+      { tool: "read_stream", mode: "real", ok: true, durationMs: 8 },
     ]);
     assert.equal(summary, "read_stream×2, grep_stream×1");
 
