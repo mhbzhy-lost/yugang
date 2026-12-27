@@ -69,7 +69,7 @@ test("超长字段被截断、伪控制标签被中和、集合被限量", () =>
   if (result.ok) {
     const { brief: b } = result;
     assert.ok(b.reason.length <= 200);
-    assert.ok(b.scene.length <= 60);
+    assert.ok(b.scene.length <= 400);
     assert.ok(!b.reason.includes("<system-reminder"));
     assert.ok(b.reason.includes("＜system-reminder＞"));
     assert.ok(b.threads.length <= 6);

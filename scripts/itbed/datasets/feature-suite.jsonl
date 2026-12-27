@@ -38,21 +38,21 @@
 {"at":1798288315000,"eventAt":1798288315000,"chat":"qq:group:659976571","userId":"2000002","from":"阿夜","nickname":"阿夜","role":"admin","title":"熬夜冠军","kind":"in","text":"+1","msgId":"fs-b09-2"}
 {"at":1798288320000,"eventAt":1798288320000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"草","msgId":"fs-b09-3"}
 {"at":1798288500000,"eventAt":1798288500000,"chat":"qq:group:659976571","from":"system","kind":"free_browse","topic":"idle","text":""}
-{"at":1798288680000,"eventAt":1798288680000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/help","msgId":"fs-b11-1"}
-{"at":1798288685000,"eventAt":1798288685000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/draw 一只赛博蓝猫","msgId":"fs-b11-2"}
-{"at":1798288690000,"eventAt":1798288690000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/截图 3","msgId":"fs-b11-3"}
-{"at":1798288695000,"eventAt":1798288695000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/eh 东方同人","msgId":"fs-b11-4"}
-{"at":1798288700000,"eventAt":1798288700000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/avscan","msgId":"fs-b11-5"}
-{"at":1798288705000,"eventAt":1798288705000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/do 帮我算一下 2^16 + 3^10","msgId":"fs-b11-6"}
-{"at":1798288710000,"eventAt":1798288710000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/chat-draw","msgId":"fs-b11-7"}
-{"at":1798288715000,"eventAt":1798288715000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/压缩","msgId":"fs-b11-8"}
-{"at":1798288720000,"eventAt":1798288720000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/记忆","msgId":"fs-b11-9"}
-{"at":1798288725000,"eventAt":1798288725000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/关注 列表","msgId":"fs-b11-10"}
-{"at":1798288900000,"eventAt":1798288900000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/关注 列表","msgId":"fs-b12-1"}
-{"at":1798288905000,"eventAt":1798288905000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/记忆","msgId":"fs-b12-2"}
-{"at":1798288910000,"eventAt":1798288910000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/chat-draw 关","msgId":"fs-b12-3"}
-{"at":1798288915000,"eventAt":1798288915000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/download","msgId":"fs-b12-4"}
-{"at":1798288920000,"eventAt":1798288920000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/压缩","msgId":"fs-b12-5"}
-{"at":1798288925000,"eventAt":1798288925000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/人格 gemini","msgId":"fs-b12-6"}
+{"at":1798288680000,"eventAt":1798288680000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/help","msgId":"fs-b11-1","mentionsBot":true}
+{"at":1798288685000,"eventAt":1798288685000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/draw 一只赛博蓝猫","msgId":"fs-b11-2","mentionsBot":true}
+{"at":1798288690000,"eventAt":1798288690000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/截图 3","msgId":"fs-b11-3","mentionsBot":true}
+{"at":1798288695000,"eventAt":1798288695000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/eh 东方同人","msgId":"fs-b11-4","mentionsBot":true}
+{"at":1798288700000,"eventAt":1798288700000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/avscan","msgId":"fs-b11-5","mentionsBot":true}
+{"at":1798288705000,"eventAt":1798288705000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/do 帮我算一下 2^16 + 3^10","msgId":"fs-b11-6","mentionsBot":true}
+{"at":1798288710000,"eventAt":1798288710000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/chat-draw","msgId":"fs-b11-7","mentionsBot":true}
+{"at":1798288715000,"eventAt":1798288715000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/压缩","msgId":"fs-b11-8","mentionsBot":true}
+{"at":1798288720000,"eventAt":1798288720000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/记忆","msgId":"fs-b11-9","mentionsBot":true}
+{"at":1798288725000,"eventAt":1798288725000,"chat":"qq:group:659976571","userId":"2000003","from":"小林","nickname":"小林","role":"member","kind":"in","text":"/关注 列表","msgId":"fs-b11-10","mentionsBot":true}
+{"at":1798288900000,"eventAt":1798288900000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/关注 列表","msgId":"fs-b12-1","mentionsBot":true}
+{"at":1798288905000,"eventAt":1798288905000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/记忆","msgId":"fs-b12-2","mentionsBot":true}
+{"at":1798288910000,"eventAt":1798288910000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/chat-draw 关","msgId":"fs-b12-3","mentionsBot":true}
+{"at":1798288915000,"eventAt":1798288915000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/download","msgId":"fs-b12-4","mentionsBot":true}
+{"at":1798288920000,"eventAt":1798288920000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/压缩","msgId":"fs-b12-5","mentionsBot":true}
+{"at":1798288925000,"eventAt":1798288925000,"chat":"qq:group:659976571","userId":"1000002","from":"主人","nickname":"主人","role":"member","kind":"in","text":"/人格 鲸鱼娘","msgId":"fs-b12-6","mentionsBot":true}
 {"at":1798289100000,"eventAt":1798289100000,"chat":"qq:group:659976571","userId":"2000001","from":"星野","nickname":"星野","role":"owner","kind":"in","text":"换新页之后日志还连得上吗","msgId":"fs-b13-1"}
 {"at":1798289110000,"eventAt":1798289110000,"chat":"qq:group:659976571","userId":"2000002","from":"阿夜","nickname":"阿夜","role":"admin","title":"熬夜冠军","kind":"in","text":"发两句试试看上下文衔接","msgId":"fs-b13-2"}

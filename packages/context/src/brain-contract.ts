@@ -2,7 +2,7 @@ import type { ContextMessage, ImplicitReference, SituationBrief, SituationBriefV
 import { clipText, neutralizeControlTags } from "./text.ts";
 
 const MAX_REASON_CHARS = 200;
-const MAX_SCENE_CHARS = 60;
+const MAX_SCENE_CHARS = 400;
 const MAX_TOPIC_CHARS = 40;
 const MAX_NOTE_CHARS = 120;
 const MAX_THREADS = 6;

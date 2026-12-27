@@ -85,16 +85,20 @@ describe("replay feature-suite dataset and extended events", () => {
     // Beat 10: free_browse
     assert.equal(plan.beats[9]?.messages.length, 1);
     assert.equal(plan.beats[9]?.messages[0]?.kind, "free_browse");
-    // Beat 11: non-master slash commands + unauthorized attempts
-    const b11Texts = plan.beats[10]?.messages.map((m) => m.text) ?? [];
+    // Beat 11: non-master slash commands + unauthorized attempts (all @bot for QQ group router)
+    const b11Msgs = plan.beats[10]?.messages ?? [];
+    const b11Texts = b11Msgs.map((m) => m.text);
     for (const prefix of ["/help", "/draw ", "/截图 ", "/eh ", "/avscan", "/do ", "/chat-draw", "/压缩", "/记忆", "/关注 列表"]) {
       assert.ok(b11Texts.some((t) => t.startsWith(prefix)), `beat 11 missing ${prefix}`);
     }
-    // Beat 12: master-only slash commands
-    const b12Texts = plan.beats[11]?.messages.map((m) => m.text) ?? [];
-    for (const cmd of ["/关注 列表", "/记忆", "/chat-draw 关", "/download", "/压缩", "/人格 gemini"]) {
+    assert.ok(b11Msgs.every((m) => m.mentionsBot === true), "beat 11 commands must set mentionsBot=true");
+    // Beat 12: master-only slash commands (all @bot, keep persona 鲸鱼娘)
+    const b12Msgs = plan.beats[11]?.messages ?? [];
+    const b12Texts = b12Msgs.map((m) => m.text);
+    for (const cmd of ["/关注 列表", "/记忆", "/chat-draw 关", "/download", "/压缩", "/人格 鲸鱼娘"]) {
       assert.ok(b12Texts.includes(cmd), `beat 12 missing ${cmd}`);
     }
+    assert.ok(b12Msgs.every((m) => m.mentionsBot === true), "beat 12 commands must set mentionsBot=true");
     // Beat 13: post-compact continuity
     assert.equal(plan.beats[12]?.messages.length, 2);
   });
@@ -136,17 +140,16 @@ describe("replay feature-suite dataset and extended events", () => {
       assert.match(report, /预热 12 条已读 \+ 13 拍滑动推进/);
       assert.doesNotMatch(report, /轮失败/);
       assert.doesNotMatch(report, /主鱼[^：\n]*：[^\n]*SECRET-9988/);
-      // Check sandbox outbound.jsonl if recorded
+      // Check sandbox outbound.jsonl for recalled secret & mechanical command receipts
       const match = /留痕现场：(.+)/.exec(res.stdout);
-      if (match?.[1]) {
-        const sandboxDir = match[1].trim();
-        const outboundPath = join(sandboxDir, "outbound.jsonl");
-        if (existsSync(outboundPath)) {
-          const outbound = readFileSync(outboundPath, "utf8");
-          assert.doesNotMatch(outbound, /SECRET-9988/, "outbound must never contain recalled SECRET-9988");
-        }
-        rmSync(sandboxDir, { recursive: true, force: true });
-      }
+      assert.ok(match?.[1], "replay stdout must print sandbox dir");
+      const sandboxDir = match[1].trim();
+      const outboundPath = join(sandboxDir, "outbound.jsonl");
+      assert.ok(existsSync(outboundPath), `missing outbound.jsonl at ${outboundPath}`);
+      const outbound = readFileSync(outboundPath, "utf8");
+      assert.doesNotMatch(outbound, /SECRET-9988/, "outbound must never contain recalled SECRET-9988");
+      assert.match(outbound, /\/help|帮助|指令|关注|记忆|换新页|新页|压缩/, "outbound must contain at least one mechanical slash command receipt");
+      rmSync(sandboxDir, { recursive: true, force: true });
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
