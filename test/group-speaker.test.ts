@@ -1,0 +1,287 @@
+/**
+ * 零工具纯净 Speaker 宿主执行器（Task 5）：请求零 tools、按 Speaker 模型切 conduct、
+ * 气泡拆分 + 引用去重 + 入队记账、自由拍沉默不补跑、外链/密钥硬拒绝、必答拍补跑、4,200 字预算裁剪。
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { SpeakerInputPacket } from "@yugang/context";
+import { createModelCircuitBreaker } from "../src/model/fallback.ts";
+import { DEFAULT_SPEAKER_MAX_CHARS } from "@yugang/context";
+import { brainContextMessages, speakerProtocolOptions } from "../src/app/context-templates.ts";
+import { buildGroupSpeakerSystemPrompt, runGroupSpeaker, type SpeakerCompletionRequest, type RunGroupSpeakerInput } from "../src/app/group-speaker.ts";
+import { MASTER_VOICE_HINT_PROBABILITY, WATCHED_VOICE_HINT_PROBABILITY, appendVoiceHintLines, shouldHintMasterVoice, shouldHintWatchedVoice } from "../src/egress/voice-hint.ts";
+import { outboundOriginOf } from "../src/records/chatlog.ts";
+import { loadPrompts, personaEngageOf, type PromptSet } from "../src/prompt/index.ts";
+import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
+
+const prompts: PromptSet = loadPrompts(PROMPT_ROOT, AGENTS_ROOT);
+const SPEAKER_A = { provider: "bailian", modelId: "qwen-flash-character" };
+const SPEAKER_B = { provider: "local", modelId: "uncensored-x" };
+
+function packet(beat = "有人聊到今晚的天气"): SpeakerInputPacket {
+  return {
+    beat,
+    brief: { action: "handoff", reason: "话题指向我", scene: "闲聊", threads: [], references: [], focusMsgIds: ["101"] },
+    snapshot: {
+      windowMs: 60_000,
+      messageCount: 2,
+      activeSpeakers: 2,
+      selfShare: 0,
+      consecutiveQuietBeats: 0,
+      oneOnOne: { active: false, alternations: 0, speakers: [] },
+      recentSelfUtterances: [],
+    },
+    recentMessages: [
+      { msgId: "100", speakerName: "甲", text: "今晚好像要下雨", at: Date.now() },
+      { msgId: "101", speakerName: "乙", text: "@鱼 你觉得呢", at: Date.now() },
+    ],
+  };
+}
+
+function harness(options: {
+  replies: string[];
+  mustReply?: boolean;
+  seenLinks?: readonly string[];
+  uncensored?: (ref: { provider: string; modelId: string }) => boolean;
+  packet?: SpeakerInputPacket;
+  maxChars?: number;
+} & Partial<RunGroupSpeakerInput> = { replies: [] }) {
+  const requests: SpeakerCompletionRequest[] = [];
+  const enqueued: { payload: { items: string[]; key: string; quote: boolean; quoteId?: string | number }; recordTranscript: boolean }[] = [];
+  const said: string[] = [];
+  let i = 0;
+  const input: RunGroupSpeakerInput = {
+    prompts,
+    chatKey: "group:1",
+    conversationId: "group:1",
+    packet: options.packet ?? packet(),
+    candidates: [SPEAKER_A, SPEAKER_B],
+    circuit: createModelCircuitBreaker(),
+    isUncensoredModelOf: (_chatKey, ref) => options.uncensored?.(ref) ?? false,
+    quoteIds: ["100", "101"],
+    anchorMsgId: "101",
+    mustReply: options.mustReply === true,
+    seenLinks: options.seenLinks ?? [],
+    nonce: "n1",
+    ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
+    enqueue: async (payload, enqueueOptions) => {
+      enqueued.push({ payload, recordTranscript: enqueueOptions?.recordTranscript === true });
+    },
+    onSayCall: (text) => said.push(text),
+    completeText: async (request) => {
+      requests.push(request);
+      return { text: options.replies[i++] ?? "", usage: { provider: request.model.provider, model: request.model.modelId, input: 10, output: 3, cacheRead: 0, cacheWrite: 0 } };
+    },
+  };
+  return { input, requests, enqueued, said };
+}
+
+test("System Prompt 纯净：persona + lore + group + engage + conduct + groupSpeaker，零 runtime / dispatch / 工具 schema", () => {
+  const system = buildGroupSpeakerSystemPrompt({ prompts });
+  assert.ok(system.includes(prompts.persona));
+  if (prompts.personaLore) assert.ok(system.includes(prompts.personaLore));
+  assert.ok(system.includes(prompts.personaScenes.group ?? ""));
+  assert.ok(system.includes(personaEngageOf(prompts)));
+  assert.ok(system.includes(prompts.conduct.groupStandard));
+  assert.ok(!system.includes(prompts.conduct.groupUncensored));
+  assert.ok(system.includes(prompts.groupSpeaker));
+  assert.ok(!system.includes(prompts.runtime));
+  assert.ok(!system.includes(prompts.groupBrain));
+  assert.ok(!/\bdispatch\b/.test(system));
+  assert.ok(!/style_hint_/.test(system));
+  // 稳定度从高到低：persona 在 lore 前、engage 在 conduct 前、conduct 在发声协议前
+  assert.ok(system.indexOf(prompts.persona) < system.indexOf(prompts.conduct.groupStandard));
+  assert.ok(system.indexOf(prompts.conduct.groupStandard) < system.indexOf(prompts.groupSpeaker));
+});
+
+test("按选中 Speaker 模型切换 conduct：standard 默认，命中 uncensoredModels 用 groupUncensored（S6）", async () => {
+  const std = harness({ replies: ["[沉默]"] });
+  const r1 = await runGroupSpeaker(std.input);
+  assert.equal(r1.silent, true);
+  assert.ok(std.requests[0]!.systemPrompt.includes(prompts.conduct.groupStandard));
+
+  const unc = harness({
+    replies: ["[沉默]"],
+    uncensored: (ref) => ref.modelId === SPEAKER_A.modelId,
+  });
+  await runGroupSpeaker(unc.input);
+  assert.ok(unc.requests[0]!.systemPrompt.includes(prompts.conduct.groupUncensored));
+  assert.ok(!unc.requests[0]!.systemPrompt.includes(prompts.conduct.groupStandard));
+});
+
+test("请求零 tools 字段：纯文本单轮补全，兼容无 Function Calling 模型", async () => {
+  const h = harness({ replies: ["第一句\n\n第二句"] });
+  await runGroupSpeaker(h.input);
+  assert.equal(h.requests.length, 1);
+  const req = h.requests[0]!;
+  assert.equal(Object.hasOwn(req, "tools"), false);
+  assert.equal(req.model.modelId, SPEAKER_A.modelId);
+  assert.equal(typeof req.systemPrompt, "string");
+  assert.ok(req.userPrompt.includes("今晚好像要下雨"));
+});
+
+test("空行拆 2 气泡 + 行首 [引用:id] 合法解析：同目标引用去重、入队、onSayCall、spokenTexts、firstSpeakAt", async () => {
+  const protocol = speakerProtocolOptions(prompts.messages);
+  const h = harness({ replies: [`${protocol.replyPrefix}100]回甲一句\n\n${protocol.replyPrefix}100]回乙一句\n\n${protocol.replyPrefix}999]第三句`] });
+  const before = Date.now();
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(result.silent, false);
+  assert.equal(result.error, undefined);
+  assert.deepEqual([...result.spokenTexts], ["回甲一句", "回乙一句", "第三句"]);
+  assert.deepEqual(h.said, ["回甲一句", "回乙一句", "第三句"]);
+  assert.equal(h.enqueued.length, 3);
+  assert.equal(h.enqueued[0]!.payload.quote, true);
+  assert.equal(String(h.enqueued[0]!.payload.quoteId), "100");
+  // 同轮同目标引用去重：第二条不再引用 100
+  assert.equal(h.enqueued[1]!.payload.quote, false);
+  assert.equal(h.enqueued[1]!.payload.quoteId, undefined);
+  // 未在当轮 quoteIds 内的引用被剥离，绝不以引用出站
+  assert.equal(h.enqueued[2]!.payload.quote, false);
+  assert.ok(h.enqueued.every((e) => e.recordTranscript === true));
+  assert.ok(h.enqueued.every((e) => outboundOriginOf(e.payload.key) === "say"));
+  assert.ok(h.enqueued.every((e) => e.payload.items.length === 1));
+  assert.ok(result.firstSpeakAt !== undefined && result.firstSpeakAt >= before);
+  assert.equal(result.model, SPEAKER_A.modelId);
+  assert.equal(result.usage.length, 1);
+  assert.equal(result.usage[0]!.model, SPEAKER_A.modelId);
+});
+
+test("@ 必答拍首条无引用标签时按 anchorMsgId 兜底引用", async () => {
+  const h = harness({ replies: ["在的，我觉得会下"], mustReply: true });
+  await runGroupSpeaker(h.input);
+  assert.equal(h.enqueued.length, 1);
+  assert.equal(h.enqueued[0]!.payload.quote, true);
+  assert.equal(String(h.enqueued[0]!.payload.quoteId), "101");
+});
+
+test("自由拍输出 [沉默]：零入队、silent: true、绝不补跑", async () => {
+  const protocol = speakerProtocolOptions(prompts.messages);
+  const h = harness({ replies: [`${protocol.silentToken}`, "不该被调用"] });
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(result.silent, true);
+  assert.deepEqual([...result.spokenTexts], []);
+  assert.equal(h.enqueued.length, 0);
+  assert.equal(h.requests.length, 1);
+  assert.equal(result.firstSpeakAt, undefined);
+  assert.equal(result.usage.length, 1);
+});
+
+test("夹带未核实外链或 sk- 密钥 → 硬拒绝不入队；主鱼已登记的合法 URL 正常放行（S7）", async () => {
+  const bad = harness({ replies: ["看看这个 https://evil.example.com/a?x=1"] });
+  const r1 = await runGroupSpeaker(bad.input);
+  assert.equal(bad.enqueued.length, 0);
+  assert.equal(r1.silent, true);
+
+  const secret = harness({ replies: ["我的密钥是 sk-abcdefghijklmnopqrstuvwxyz0123456789"] });
+  const r2 = await runGroupSpeaker(secret.input);
+  assert.equal(secret.enqueued.length, 0);
+  assert.equal(r2.silent, true);
+
+  const good = harness({ replies: ["刚看到的 https://seen.example.com/post/1"], seenLinks: ["https://seen.example.com/post/1"] });
+  const r3 = await runGroupSpeaker(good.input);
+  assert.equal(good.enqueued.length, 1);
+  assert.equal(r3.silent, false);
+  assert.ok(r3.spokenTexts[0]!.includes("https://seen.example.com/post/1"));
+});
+
+test("@ 必答拍首轮 [沉默] → 带 speaker_must_reply_retry 原地补跑 1 次成功入队；再沉默即止", async () => {
+  const protocol = speakerProtocolOptions(prompts.messages);
+  const h = harness({ replies: [`${protocol.silentToken}`, "补跑这句"], mustReply: true });
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(h.requests.length, 2);
+  assert.ok(h.requests[1]!.userPrompt.includes(brainContextMessages(prompts.messages).speakerMustReplyRetry));
+  assert.ok(h.requests[1]!.userPrompt.includes("今晚好像要下雨"));
+  assert.equal(h.enqueued.length, 1);
+  assert.equal(result.silent, false);
+  assert.deepEqual([...result.spokenTexts], ["补跑这句"]);
+  assert.equal(result.usage.length, 2);
+
+  const twice = harness({ replies: [`${protocol.silentToken}`, `${protocol.silentToken}`], mustReply: true });
+  const r2 = await runGroupSpeaker(twice.input);
+  assert.equal(twice.requests.length, 2);
+  assert.equal(twice.enqueued.length, 0);
+  assert.equal(r2.silent, true);
+});
+
+test("自由拍全部气泡被安全拒发时不补跑；必答拍全部被拒发也补跑 1 次", async () => {
+  const protocol = speakerProtocolOptions(prompts.messages);
+  const free = harness({ replies: ["https://evil.example.com/x", `${protocol.silentToken}`] });
+  const r1 = await runGroupSpeaker(free.input);
+  assert.equal(free.requests.length, 1);
+  assert.equal(r1.silent, true);
+
+  const forced = harness({ replies: ["https://evil.example.com/x", "合规的一句"], mustReply: true });
+  const r2 = await runGroupSpeaker(forced.input);
+  assert.equal(forced.requests.length, 2);
+  assert.equal(r2.silent, false);
+  assert.deepEqual([...r2.spokenTexts], ["合规的一句"]);
+});
+
+test("超 maxChars = 4200：优先裁最旧群聊原话，保留本拍与《情境简报》", async () => {
+  const many = Array.from({ length: 80 }, (_, i) => ({
+    msgId: String(1000 + i),
+    speakerName: "群友",
+    text: `第${i}条很长的群聊原话`.repeat(8),
+    at: Date.now(),
+  }));
+  const h = harness({ replies: ["[沉默]"], packet: { ...packet("本拍原话：有人问你吃了吗"), recentMessages: many } });
+  await runGroupSpeaker(h.input);
+  const prompt = h.requests[0]!.userPrompt;
+  assert.ok(prompt.length <= DEFAULT_SPEAKER_MAX_CHARS);
+  assert.ok(prompt.includes("本拍原话：有人问你吃了吗"));
+  assert.ok(!prompt.includes("第0条"));
+  assert.ok(prompt.includes("第79条"));
+  const small = harness({ replies: ["[沉默]"], packet: { ...packet("本拍原话"), recentMessages: many }, maxChars: 600 });
+  await runGroupSpeaker(small.input);
+  assert.ok(small.requests[0]!.userPrompt.length <= 600);
+  assert.ok(small.requests[0]!.userPrompt.includes("本拍原话"));
+});
+
+test("候选链：首选模型抛错时切兜底模型，usage 与 model 记兜底", async () => {
+  const h = harness({ replies: ["兜底说的"] });
+  let calls = 0;
+  h.input.completeText = async (request) => {
+    h.requests.push(request);
+    calls++;
+    if (calls === 1) throw new Error("upstream 503");
+    return { text: "兜底说的", usage: { provider: request.model.provider, model: request.model.modelId, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+  };
+  const result = await runGroupSpeaker(h.input);
+  assert.equal(result.model, SPEAKER_B.modelId);
+  assert.deepEqual([...result.spokenTexts], ["兜底说的"]);
+});
+
+test("voice-hint：特别关注 / 主人 0.1 概率语音提醒，文案只从 messages 读取", () => {
+  assert.equal(WATCHED_VOICE_HINT_PROBABILITY, 0.1);
+  assert.equal(MASTER_VOICE_HINT_PROBABILITY, 0.1);
+  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: true, random: () => 0.05 }), true);
+  assert.equal(shouldHintWatchedVoice({ isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: true, random: () => 0.1 }), false);
+  assert.equal(shouldHintWatchedVoice({ isGroup: false, hasVoiceCapability: true, hasWatchedSpeaker: true, random: () => 0 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: true, random: () => 0.05 }), true);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: false, hasMasterSpeaker: true, random: () => 0 }), false);
+  assert.equal(shouldHintMasterVoice({ hasVoiceCapability: true, hasMasterSpeaker: false, random: () => 0 }), false);
+
+  const messages = prompts.messages;
+  const lines: string[] = [];
+  const out = appendVoiceHintLines({
+    lines,
+    isGroup: true,
+    hasVoiceCapability: true,
+    hasWatchedSpeaker: true,
+    hasMasterSpeaker: true,
+    random: () => 0,
+    messages,
+  });
+  assert.equal(out, lines);
+  assert.deepEqual(lines, [messages["engage_policy_watched_voice"]]);
+  lines.length = 0;
+  appendVoiceHintLines({ lines, isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: false, hasMasterSpeaker: true, random: () => 0, messages });
+  assert.deepEqual(lines, [messages["engage_policy_master_voice"]]);
+  lines.length = 0;
+  appendVoiceHintLines({ lines, isGroup: true, hasVoiceCapability: true, hasWatchedSpeaker: false, hasMasterSpeaker: true, random: () => 0.5, messages });
+  assert.deepEqual(lines, []);
+  lines.length = 0;
+  appendVoiceHintLines({ lines, isGroup: false, hasVoiceCapability: true, hasWatchedSpeaker: true, random: () => 0, messages });
+  assert.deepEqual(lines, []);
+});
