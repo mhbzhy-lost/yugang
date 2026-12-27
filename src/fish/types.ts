@@ -273,6 +273,10 @@ export interface FishOptions {
   onSayCall?: (roundId: unknown, summary?: string) => void;
   /** submit_situation_brief 校验通过后的宿主回调：写入本轮交棒槽（handoff / ignore 都触发，校验失败不触发）。 */
   onSituationBrief?: NonNullable<ToolPackageDeps["onSituationBrief"]>;
+  /** 群聊只读流翻阅/检索回调与本轮合法消息 id 查询（供 read_stream / grep_stream / submit_situation_brief）。 */
+  readGroupStream?: ToolPackageDeps["readGroupStream"];
+  grepGroupStream?: ToolPackageDeps["grepGroupStream"];
+  streamMsgIdsOf?: ToolPackageDeps["streamMsgIdsOf"];
   /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；config 的 restart 会 await 返回的 Promise。 */
   onLongWork?: (tool: string, submissionId: unknown) => void | Promise<void>;
   /** draw 阶段进度机械提示（不过模型）：sketch=初采样完成、refine=二阶精修、detail=细节收尾；宿主经 outbox 立即发出。 */

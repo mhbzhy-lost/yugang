@@ -156,10 +156,9 @@ const ORDER_STAGES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10
 const ORDER = [...ORDER_STAGES, "restart-success"] as const;
 /** s9 只验 dispatch_meme_ingest（fromInbox）的非主人身份拒绝路径（工具面 / 模型是否调），不依赖 s5 的沙盒收敛；s14 的表情包库依赖 s6 先入库。 */
 const DEPENDS: Record<string, string[]> = { s14: ["s6"] };
-/** 2026-12-22 主鱼回溯瘦身后群聊可见的 14 个主鱼工具（12 共用 + 2 群聊专属；meme 已下沉为子代理内部包、watch 迁出为 /关注 机械命令、新增 recall_messages；screenshot_messages 未配 RENDERER_URL 不注册）；本 smoke 不注 reminderTask，remind 不注册，实际投影 13 个。 */
+/** 群聊可见的 6 个主鱼纯认知工具。 */
 const GROUP_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "say_words", "say_media", "say_meme", "say_voice", "look", "video", "remind", "react", "recall_messages",
-  "dispatch_draw", "dispatch_research", "dispatch_meme_ingest", "dispatch_coding", "job_control",
+  "read_stream", "grep_stream", "look", "video", "dispatch", "submit_situation_brief",
 ]);
 /** 私聊建会话时静态剔除的群聊专属工具（与 src/tools/catalog.ts 同源）。 */
 const GROUP_ONLY_NAMES: readonly string[] = [...GROUP_ONLY_TOOL_NAMES];

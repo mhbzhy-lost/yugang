@@ -53,12 +53,14 @@ import { createDrawRemoteTool } from "./draw_remote/tool.ts";
 import { createDispatchTool } from "./dispatch/tool.ts";
 import { createEhBrowseTool } from "./eh_browse/tool.ts";
 import { createGrepTool } from "./grep/tool.ts";
+import { createGrepStreamTool } from "./grep_stream/tool.ts";
 import { createLookTool } from "./look/tool.ts";
 import { createMemeTool } from "./meme/tool.ts";
 import { createMemeAddTool } from "./meme_add/tool.ts";
 import { createMemeImportTool } from "./meme_import/tool.ts";
 import { createReactTool } from "./react/tool.ts";
 import { createReadTool } from "./read/tool.ts";
+import { createReadStreamTool } from "./read_stream/tool.ts";
 import { createRecallMessagesTool } from "./recall_messages/tool.ts";
 import { createRemindTool } from "./remind/tool.ts";
 import { createScreenshotMessagesTool } from "./screenshot_messages/tool.ts";
@@ -88,6 +90,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   eh_browse: createEhBrowseTool,
   edit: createEditTool,
   grep: createGrepTool,
+  grep_stream: createGrepStreamTool,
   look: createLookTool,
   meme: createMemeTool,
   meme_add: createMemeAddTool,
@@ -95,6 +98,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   qwen_draw: createQwenDrawTool,
   react: createReactTool,
   read: createReadTool,
+  read_stream: createReadStreamTool,
   recall_messages: createRecallMessagesTool,
   remind: createRemindTool,
   screenshot_messages: createScreenshotMessagesTool,

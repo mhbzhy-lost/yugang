@@ -37,7 +37,7 @@ export interface SituationBriefRound {
  */
 export async function resolveBriefRound(
   api: Pick<ToolExecutionApi, "snapshot" | "conversationId">,
-  deps: Pick<ToolPackageDeps, "triggerOf">,
+  deps: Pick<ToolPackageDeps, "triggerOf" | "streamMsgIdsOf">,
   context: Context,
 ): Promise<{ round: SituationBriefRound; allowedMsgIds: Set<string> }> {
   const live = (await api.snapshot(LiveDoc, api.conversationId, context)) as
@@ -47,6 +47,7 @@ export async function resolveBriefRound(
   const allowedMsgIds = new Set<string>();
   for (const roundId of inputs) {
     for (const id of deps.triggerOf?.(roundId)?.quoteIds ?? []) allowedMsgIds.add(String(id));
+    for (const id of deps.streamMsgIdsOf?.(String(roundId)) ?? []) allowedMsgIds.add(String(id));
   }
   return { round: { subId: inputs[0], roundIds: inputs }, allowedMsgIds };
 }

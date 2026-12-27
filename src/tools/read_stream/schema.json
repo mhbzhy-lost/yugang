@@ -1,0 +1,18 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "fromSeq": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "起始 seq 序号（省略时默认从本轮 anchorSeq 开始，会被夹在 [minSeq..maxSeq] 内）"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "最多返回的事件条数（默认 20，最大 30；传 1 可看单条完整原文）"
+      }
+    }
+  }
+}

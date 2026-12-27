@@ -268,7 +268,7 @@ test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shel
     // （root 是 host 默认面：配了主人就有 config；群聊会话经 sessionToolChangeFor 剔除 config，私聊会话剔除 3 个群聊专属工具；
     // dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放）
     assert.deepEqual(names, [
-      "config", "dispatch", "look", "react", "say_media", "say_meme", "say_voice", "say_words", "submit_situation_brief", "video",
+      "config", "dispatch", "grep_stream", "look", "react", "read_stream", "say_media", "say_meme", "say_voice", "say_words", "submit_situation_brief", "video",
     ]);
     // 隔离工作区五件套已下沉为子代理内部包（2026-12-22 主鱼瘦身）：主鱼任何工具面都不得再直连 read / write / edit / grep / bash，
     // 沙盒里的活一律经 dispatch_coding 派给 coding 专家；五件套工厂只拿 sandboxClient（HTTP）执行，宿主没有任何 shell / 仓库读写入口
@@ -294,7 +294,7 @@ test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shel
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：22 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 32 包", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：22 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 34 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
     "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "meme", "meme_add", "meme_import", "qwen_draw",
     "read", "recall_messages", "remind", "screenshot_messages", "search", "slang_lookup", "tags", "wan_gif", "write", "x_search",
@@ -306,7 +306,7 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：22 个内部包四件套完整性照旧�
   }
   const parts = await surface();
   const names = parts.surface.tools.map((t) => t.name);
-  assert.equal(names.length, 10, "8 群聊共用 + config + 暂存 submit_situation_brief = 10，全部静态 eager");
+  assert.equal(names.length, 12, "6 群聊纯认知 + 6 私聊/共用 = 12，全部静态 eager");
   assert.deepEqual(parts.surface.manifests.map((m) => m.name), [...names].sort());
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
     assert.ok(!names.includes(name), `${name} 不得出现在 loader 产出里`);
@@ -314,8 +314,8 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：22 个内部包四件套完整性照旧�
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length, "内部 22 + 主鱼 10 = 32 包");
-  assert.equal(manifests.size, 32, "全仓精确 32 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length, "内部 22 + 主鱼 12 = 34 包");
+  assert.equal(manifests.size, 34, "全仓精确 34 包");
   assert.equal(existsSync(join(TOOL_ROOT, "tree")), false, "旧宿主 tree 已整目录删除");
   for (const name of DELETED_TOOL_PACKAGES) {
     assert.equal(manifests.has(name), false, `${name} 已删除，manifest 扫描不得再出现`);
@@ -323,7 +323,7 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：22 个内部包四件套完整性照旧�
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 已下沉为 Worker 内部包（Root Host 仍 10 个），全静态 eager；manifests 32 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 已下沉为 Worker 内部包（Root Host 仍 12 个），全静态 eager；manifests 34 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -332,14 +332,14 @@ test("注入 renderQqScreenshot：screenshot_messages 已下沉为 Worker 内部
     const agent = await (await open.harness.root(ctx)).agent(ctx);
     const names = agent.tools.map((t) => t.name);
     assert.ok(!names.includes("screenshot_messages"), "screenshot_messages 已下沉为 Worker 内部包，不再直接挂在主鱼工具面");
-    assert.equal(names.length, 10, "Root Host 仍为 10 工具（8 群聊 + config + 暂存 submit_situation_brief）");
+    assert.equal(names.length, 12, "Root Host 仍为 12 工具（6 群聊纯认知 + 6 私聊/共用）");
     assert.deepEqual(agent.deferred, []);
   } finally {
     await open.close();
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 32, "内部 22 + 主鱼 10 = 32 包");
+  assert.equal(manifests.size, 34, "内部 22 + 主鱼 12 = 34 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
@@ -1309,9 +1309,9 @@ function toolPackageDirs(): string[] {
     .sort();
 }
 
-test("Task 5：全部 32 个工具包目录均具备合法非空 messages.json（纯字符串值的对象）", () => {
+test("Task 5：全部 34 个工具包目录均具备合法非空 messages.json（纯字符串值的对象）", () => {
   const dirs = toolPackageDirs();
-  assert.equal(dirs.length, 32);
+  assert.equal(dirs.length, 34);
   for (const name of dirs) {
     const file = join(TOOL_ROOT, name, "messages.json");
     assert.ok(existsSync(file), `src/tools/${name}/messages.json 缺失`);

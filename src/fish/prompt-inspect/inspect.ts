@@ -621,7 +621,7 @@ export async function inspectInitialSessionPrompt(
     // 已启用但没进送模工具面、也不是本路由预期静态剔除集（私聊剔群聊专属与交棒工具、群聊只留认知 4 工具）的工具 = deferred 残留：全静态 eager 下必须为空
     const staticallyRemoved =
       kind === "private"
-        ? new Set([...GROUP_ONLY_TOOL_NAMES, "submit_situation_brief"])
+        ? new Set([...GROUP_ONLY_TOOL_NAMES, "read_stream", "grep_stream", "submit_situation_brief"])
         : new Set(fish.toolNames.filter((name) => !GROUP_ALLOWED_TOOL_NAMES.has(name)));
     const deferred = fish.toolNames
       .filter((name) => !eagerSet.has(name) && !staticallyRemoved.has(name))

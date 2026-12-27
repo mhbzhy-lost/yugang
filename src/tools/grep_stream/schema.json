@@ -1,0 +1,19 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "minLength": 1,
+        "description": "检索关键词或简单正则（非法或超长正则自动降级为字面子串匹配）"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "最多返回的匹配事件条数（默认 20，最大 30）"
+      }
+    },
+    "required": ["query"]
+  }
+}

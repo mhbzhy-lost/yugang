@@ -263,6 +263,18 @@ export interface ToolPackageDeps {
    * handoff 与 ignore 都会触发；校验失败绝不调用。
    */
   onSituationBrief?: (submissionId: unknown, brief: import("@yugang/context").SituationBrief) => void;
+  /** 群聊只读流翻阅回调（按轮绑定，每轮共享预算与检索窗口）。 */
+  readGroupStream?: (
+    roundId: string,
+    args: { fromSeq?: number; limit?: number },
+  ) => { ok: true; text: string } | { ok: false; code: "unavailable" | "budget_exceeded" };
+  /** 群聊只读流检索回调（按轮绑定，每轮共享预算与检索窗口）。 */
+  grepGroupStream?: (
+    roundId: string,
+    args: { query: string; limit?: number },
+  ) => { ok: true; text: string } | { ok: false; code: "unavailable" | "budget_exceeded" };
+  /** 本轮流工具返回过的群友真实消息 id 集合（供 submit_situation_brief 并入合法引用白名单）。 */
+  streamMsgIdsOf?: (roundId: string) => ReadonlySet<string> | undefined;
   /**
    * 重耗时工具（video/draw/draw_remote/meme_import/meme_add/restart）execute 入口的宿主回调：
    * 传本轮轮标识（LiveDoc 的 run.inputs[0]，拿不到就不调），宿主按「submissionId × 工具名」

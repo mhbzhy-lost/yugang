@@ -43,7 +43,7 @@ const MASTER = "1";
 
 /** 群聊可见 14 = 注册面 15 − config（默认主鱼 2026-12-22 回溯瘦身：meme 下沉为子代理内部包、watch 迁出为 /关注 机械命令、新增 recall_messages），按名排序。 */
 const GROUP_TOOL_NAMES = [
-  "dispatch", "look", "submit_situation_brief", "video",
+  "dispatch", "grep_stream", "look", "read_stream", "submit_situation_brief", "video",
 ];
 /** 群聊单轨：根注册面里除 4 个纯认知工具外全部剔除（say_* / react 只留给私聊）。 */
 const GROUP_REMOVE = ["config", "react", "say_media", "say_meme", "say_voice", "say_words"];
@@ -57,7 +57,7 @@ const DELETED_TOOL_NAMES = [
   "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write",
   "dispatch_coding", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "job_control",
 ];
-const PRIVATE_REMOVE_DEFAULT: string[] = [];
+const PRIVATE_REMOVE_GROUP_ONLY = ["grep_stream", "read_stream", "submit_situation_brief"];
 
 /** 协调器桩：只满足 4 个 dispatch_* 的注册前提，本测试不派单。 */
 const COORDINATOR_STUB: NonNullable<FishOptions["asyncJobCoordinator"]> = {
@@ -120,7 +120,7 @@ async function deferredNamesOf(conversation: Conversation): Promise<string[]> {
 }
 
 function assertGroupToolNames(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 4 个纯认知工具`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES, `${label}：群聊工具面必须恰好是 6 个纯认知工具`);
   for (const name of BASE_SANDBOX_TOOL_NAMES) assert.ok(!names.includes(name), `${label}：五件套 ${name} 已下沉为子代理内部包`);
   for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
@@ -128,7 +128,7 @@ function assertGroupToolNames(names: readonly string[], label: string) {
 }
 
 function assertGroupToolNamesWithScreenshot(names: readonly string[], label: string) {
-  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：screenshot_messages 已下沉为子代理内部包，群聊仍为 4 个纯认知工具`);
+  assert.deepEqual([...names].sort(), GROUP_TOOL_NAMES_WITH_SCREENSHOT, `${label}：screenshot_messages 已下沉为子代理内部包，群聊仍为 6 个纯认知工具`);
   for (const name of ["config", "slang_lookup", "tool_search", ...DELETED_TOOL_NAMES]) {
     assert.ok(!names.includes(name), `${label}：群聊工具面不得含 ${name}`);
   }
@@ -174,7 +174,7 @@ test("全量静态 Eager：无 deferred、无 tool_search、无 tool_catalog sec
     // screenshot_messages 按需注册：未注入 renderQqScreenshot 时不在注册面（注入态由下方专门用例覆盖）
     if (name !== "screenshot_messages") assert.ok(surface.tools.some((tool) => tool.name === name), `群聊专属工具 ${name} 必须仍在注册面`);
   }
-  assert.deepEqual(surface.tools.map((tool) => tool.name), [...GROUP_TOOL_NAMES, ...GROUP_REMOVE].sort(), "注册面 10 = 群聊 4 个纯认知工具 + 6 个仅私聊可见工具");
+  assert.deepEqual(surface.tools.map((tool) => tool.name), [...GROUP_TOOL_NAMES, ...GROUP_REMOVE].sort(), "注册面 12 = 群聊 6 个纯认知工具 + 6 个仅私聊可见工具");
   // 重新 loadPrompts：上一次 loadToolSurface 已把工具文案就地并入 prompts.messages，复用会报 key 冲突
   const withShot = await loadToolSurface({
     prompts: loadPrompts(PROMPTS),
@@ -313,14 +313,14 @@ test("主人私聊会话：AgentDoc 落盘 { remove: [4 个群聊专属] }，投
     try {
       const conv = await fish.group(PRIVATE);
       const doc = await agentDocOf(fish, conv.id);
-      assert.deepEqual(doc?.tools, { remove: ["submit_situation_brief"] }, "私聊仅剔除暂存的 submit_situation_brief");
+      assert.deepEqual(doc?.tools, { remove: PRIVATE_REMOVE_GROUP_ONLY }, "私聊仅剔除群聊专属只读流与 submit_situation_brief");
       const names = await toolNamesOf(conv);
       assertPrivateToolNames(names, "主人私聊");
       assert.deepEqual(await deferredNamesOf(conv), []);
 
       // 带人格后缀的私聊会话同样只留 9 个
       const personaConv = await fish.group(PRIVATE, undefined, "claude");
-      assert.deepEqual((await agentDocOf(fish, personaConv.id))?.tools, { remove: ["submit_situation_brief"] });
+      assert.deepEqual((await agentDocOf(fish, personaConv.id))?.tools, { remove: PRIVATE_REMOVE_GROUP_ONLY });
       assertPrivateToolNames(await toolNamesOf(personaConv), "私聊人格会话");
     } finally {
       await fish.close();
@@ -383,7 +383,7 @@ test("私聊 /new：重置后工具面仍按私聊口径（共用 10 + config）
       const reply = await handler(msg);
       assert.equal(reply, fish.prompts.messages["cmd_new_ok"], "/new 应回执成功文案");
 
-      assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: ["submit_situation_brief"] }, "/new 后私聊 AgentDoc.tools 回到私聊口径（仅剔暂存）");
+      assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: PRIVATE_REMOVE_GROUP_ONLY }, "/new 后私聊 AgentDoc.tools 回到私聊口径（剔除群聊专属工具）");
       assertPrivateToolNames(await toolNamesOf(conv), "/new 后私聊");
       assert.deepEqual(await deferredNamesOf(conv), []);
     } finally {
@@ -435,7 +435,7 @@ test("旧库重启对齐：存量群聊切 4 个纯认知工具、存量私聊�
       assert.deepEqual(await deferredNamesOf(group), [], "存量群聊 deferred 必须归零");
 
       const alignedPrivate = await agentDocOf(fish2, priv.id);
-      assert.deepEqual(alignedPrivate?.tools, { remove: ["submit_situation_brief"] }, "存量私聊重启后回到私聊口径（仅剔暂存）");
+      assert.deepEqual(alignedPrivate?.tools, { remove: PRIVATE_REMOVE_GROUP_ONLY }, "存量私聊重启后回到私聊口径（剔除群聊专属工具）");
       assert.equal(alignedPrivate?.modelTools, undefined);
       const privateNames = await toolNamesOf(priv);
       assertPrivateToolNames(privateNames, "重启对齐后的存量私聊");
@@ -533,13 +533,13 @@ test("注入 renderQqScreenshot：群聊 4 个纯认知工具、私聊仅剔 sub
       assert.deepEqual(await deferredNamesOf(group), []);
 
       const priv = await fish.group(PRIVATE);
-      assert.deepEqual((await agentDocOf(fish, priv.id))?.tools, { remove: ["submit_situation_brief"] }, "私聊仅剔暂存");
+      assert.deepEqual((await agentDocOf(fish, priv.id))?.tools, { remove: PRIVATE_REMOVE_GROUP_ONLY }, "私聊剔除群聊专属工具");
       assertPrivateToolNames(await toolNamesOf(priv), "注入截图服务的主人私聊");
       assert.deepEqual(await deferredNamesOf(priv), []);
 
       const root = await fish.harness.root(ctx);
       const rootNames = (await root.agent(ctx)).tools.map((tool) => tool.name).sort();
-      assert.deepEqual(rootNames, [...GROUP_TOOL_NAMES, ...GROUP_REMOVE].sort(), "Root Host 不经会话隔离：10 个全量（含 say_* / react / config）");
+      assert.deepEqual(rootNames, [...GROUP_TOOL_NAMES, ...GROUP_REMOVE].sort(), "Root Host 不经会话隔离：12 个全量（含 say_* / react / config）");
     } finally {
       await fish.close();
     }

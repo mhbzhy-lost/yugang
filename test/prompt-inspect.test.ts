@@ -368,7 +368,7 @@ test("双向静态隔离：私聊保留 9 工具（含 config & dispatch），�
   assert.ok(!names.includes("dispatch_sandbox"), "dispatch_sandbox 已随统一沙盒基座删除，不得回到私聊工具面");
   const grp = await inspectInitialSessionPrompt({ kind: "group" });
   const groupNames = grp.tools.eager.map((t) => t.name);
-  assert.deepEqual([...groupNames].sort(), ["dispatch", "look", "submit_situation_brief", "video"], `群聊工具面必须恰好 4 个纯认知工具（look/video/dispatch/submit_situation_brief），实际：${groupNames.join(",")}`);
+  assert.deepEqual([...groupNames].sort(), ["dispatch", "grep_stream", "look", "read_stream", "submit_situation_brief", "video"], `群聊工具面必须恰好 6 个纯认知工具（read_stream/grep_stream/look/video/dispatch/submit_situation_brief），实际：${groupNames.join(",")}`);
   for (const name of ["say_words", "say_meme", "say_media", "say_voice", "react"]) {
     assert.ok(!groupNames.includes(name), `群聊零工具发声层：不得暴露 ${name}，实际：${groupNames.join(",")}`);
   }

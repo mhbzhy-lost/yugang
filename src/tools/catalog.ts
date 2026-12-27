@@ -50,6 +50,8 @@ export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([]);
  * 群聊发言权全部交给零工具 Speaker，主鱼不再持有 say_* / react；worker / 未知键同样 fail-closed 只留这 4 个。
  */
 export const GROUP_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "read_stream",
+  "grep_stream",
   "look",
   "video",
   "dispatch",
@@ -95,7 +97,14 @@ export function sessionToolChangeFor(
     }
     const groupOnlyRegs: ToolRegistration[] = [];
     for (const tool of registered.values()) {
-      if (GROUP_ONLY_TOOL_NAMES.has(tool.name) || tool.name === "submit_situation_brief") groupOnlyRegs.push(tool);
+      if (
+        GROUP_ONLY_TOOL_NAMES.has(tool.name) ||
+        tool.name === "read_stream" ||
+        tool.name === "grep_stream" ||
+        tool.name === "submit_situation_brief"
+      ) {
+        groupOnlyRegs.push(tool);
+      }
     }
     if (groupOnlyRegs.length === 0) return null;
     groupOnlyRegs.sort((a, b) => a.name.localeCompare(b.name));
