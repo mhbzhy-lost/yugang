@@ -49,7 +49,7 @@ import {
   WatchDoc,
 } from "../../store.ts";
 import { SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../../tools/loader.ts";
-import { GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES } from "../../tools/catalog.ts";
+import { GROUP_ONLY_TOOL_NAMES, PRIVATE_ONLY_TOOL_NAMES, STAGED_TOOL_NAMES } from "../../tools/catalog.ts";
 import { loadToolManifests } from "../../tools/manifest.ts";
 import { makeReminderTask } from "../../tools/remind/task.ts";
 import {
@@ -627,7 +627,7 @@ export async function inspectInitialSessionPrompt(
     const manifestByName = loadToolManifests(toolsRoot, { memeTags: fish.prompts.memeTags });
 
     // 已启用但没进送模工具面、也不是本路由预期静态剔除集（私聊剔群聊专属、其余剔 config）的工具 = deferred 残留：全静态 eager 下必须为空
-    const staticallyRemoved = kind === "private" ? GROUP_ONLY_TOOL_NAMES : PRIVATE_ONLY_TOOL_NAMES;
+    const staticallyRemoved = new Set([...(kind === "private" ? GROUP_ONLY_TOOL_NAMES : PRIVATE_ONLY_TOOL_NAMES), ...STAGED_TOOL_NAMES]);
     const deferred = fish.toolNames
       .filter((name) => !eagerSet.has(name) && !staticallyRemoved.has(name))
       .map((name) => {

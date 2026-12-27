@@ -46,6 +46,13 @@ export const PRIVATE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["config"]);
 export const GROUP_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([]);
 
 /**
+ * 已登记进 loader 但暂不进任何聊天会话工具面的工具（2026-12-27 Brain → Speaker 改造 Task 4 过渡）：
+ * submit_situation_brief 本阶段只做注册、宿主回调接线与单测，sessionToolChangeFor 对私聊与旧群聊一律静态剔除；
+ * 待 Task 6 群聊工具面原子切换时移出此集并入群聊面。
+ */
+export const STAGED_TOOL_NAMES: ReadonlySet<string> = new Set(["submit_situation_brief"]);
+
+/**
  * 好友白名单私聊允许保留的工具集合（8 个）：基础聊天（5）+ 理解（2）+ 统一派单（1，仅 `/chat-draw` 开启时走本地快通道），
  * 静态剔除 config（零加载）。
  */
@@ -84,7 +91,7 @@ export function sessionToolChangeFor(
     }
     const groupOnlyRegs: ToolRegistration[] = [];
     for (const tool of registered.values()) {
-      if (GROUP_ONLY_TOOL_NAMES.has(tool.name)) groupOnlyRegs.push(tool);
+      if (GROUP_ONLY_TOOL_NAMES.has(tool.name) || STAGED_TOOL_NAMES.has(tool.name)) groupOnlyRegs.push(tool);
     }
     if (groupOnlyRegs.length === 0) return null;
     groupOnlyRegs.sort((a, b) => a.name.localeCompare(b.name));
@@ -92,7 +99,7 @@ export function sessionToolChangeFor(
   }
   const privateOnlyRegs: ToolRegistration[] = [];
   for (const tool of registered.values()) {
-    if (PRIVATE_ONLY_TOOL_NAMES.has(tool.name)) privateOnlyRegs.push(tool);
+    if (PRIVATE_ONLY_TOOL_NAMES.has(tool.name) || STAGED_TOOL_NAMES.has(tool.name)) privateOnlyRegs.push(tool);
   }
   privateOnlyRegs.sort((a, b) => a.name.localeCompare(b.name));
   return { remove: privateOnlyRegs };

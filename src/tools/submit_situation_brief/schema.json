@@ -1,0 +1,52 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["handoff", "ignore"],
+        "description": "handoff = 交给 Speaker 自行判断说不说（所有 @ 机器人的必答拍、回复了机器人的拍、异步回注及任何有接话价值的拍）；ignore = 纯无关噪音（点名其他机器人、无意义刷屏、与机器人完全无关）"
+      },
+      "reason": {
+        "type": "string",
+        "description": "一两句客观说明为什么交棒或忽略"
+      },
+      "scene": {
+        "type": "string",
+        "description": "现场客观描述；本拍有相关图片或视频时含 1 句纯客观视觉事实（Speaker 看不到图）"
+      },
+      "threads": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "topic": { "type": "string", "description": "话题名" },
+            "msgIds": { "type": "array", "items": { "type": "string" }, "description": "该话题下的消息编号（[m:id] 里的数字）" }
+          },
+          "required": ["topic", "msgIds"]
+        },
+        "description": "本拍内按话题归组的消息编号"
+      },
+      "references": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "enum": ["pronoun", "ellipsis", "reply"], "description": "指代类型：代词 / 省略 / 回复" },
+            "msgId": { "type": "string", "description": "出现指代的那条消息编号（[m:id] 里的数字）" },
+            "targetMsgIds": { "type": "array", "items": { "type": "string" }, "description": "指代指向的消息编号" },
+            "note": { "type": "string", "description": "一句话客观说明指代关系" }
+          },
+          "required": ["kind", "msgId", "targetMsgIds"]
+        },
+        "description": "隐式指代解析结果"
+      },
+      "focusMsgIds": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "最值得 Speaker 正视的消息编号（通常含 @ 机器人的那条）"
+      }
+    },
+    "required": ["action", "reason"]
+  }
+}

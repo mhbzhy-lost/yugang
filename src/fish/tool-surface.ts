@@ -55,6 +55,7 @@ export function skipsSeenLinkHarvest(name: string): boolean {
     name === "react" ||
     name === "screenshot_messages" ||
     name === "recall_messages"
+    || name === "submit_situation_brief"
   );
 }
 
@@ -145,6 +146,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     // 末条自言禁言（决策 24）：宿主事实回调，say_* 的 ambient/injection 轮素材分享校验消费
     ...(options.ttsOf ? { ttsOf: options.ttsOf } : {}),
     ...(options.onSayCall ? { onSayCall: options.onSayCall } : {}),
+    ...(options.onSituationBrief ? { onSituationBrief: options.onSituationBrief } : {}),
     ...(options.onStyleGateRejected ? { onStyleGateRejected: options.onStyleGateRejected } : {}),
     ...(options.onLongWork ? { onLongWork: options.onLongWork } : {}),
     ...(options.onDrawStage ? { onDrawStage: options.onDrawStage } : {}),

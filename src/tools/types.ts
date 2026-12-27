@@ -259,6 +259,11 @@ export interface ToolPackageDeps {
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（经 noteSayEnqueued），被拒 / 取消 / 入队失败绝不带摘要。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;
   /**
+   * submit_situation_brief 校验通过后的宿主回调：把《情境简报》写入本轮交棒槽（submissionId = LiveDoc 的 run.inputs[0]）。
+   * handoff 与 ignore 都会触发；校验失败绝不调用。
+   */
+  onSituationBrief?: (submissionId: unknown, brief: import("@yugang/context").SituationBrief) => void;
+  /**
    * 重耗时工具（video/draw/draw_remote/meme_import/meme_add/restart）execute 入口的宿主回调：
    * 传本轮轮标识（LiveDoc 的 run.inputs[0]，拿不到就不调），宿主按「submissionId × 工具名」
    * 去重后经 outbox 发「正在执行」机械提示（文案 prompt/messages.md 的 working_*）。

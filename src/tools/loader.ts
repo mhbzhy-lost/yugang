@@ -66,6 +66,7 @@ import { createSayMediaTool } from "./say_media/tool.ts";
 import { createSayMemeTool } from "./say_meme/tool.ts";
 import { createSayVoiceTool } from "./say_voice/tool.ts";
 import { createSayWordsTool } from "./say_words/tool.ts";
+import { createSubmitSituationBriefTool } from "./submit_situation_brief/tool.ts";
 import { createSearchTool } from "./search/tool.ts";
 import { createSlangLookupTool } from "./slang_lookup/tool.ts";
 import { createTagsTool } from "./tags/tool.ts";
@@ -101,6 +102,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   say_meme: createSayMemeTool,
   say_voice: createSayVoiceTool,
   say_words: createSayWordsTool,
+  submit_situation_brief: createSubmitSituationBriefTool,
   search: createSearchTool,
   slang_lookup: createSlangLookupTool,
   tags: createTagsTool,
