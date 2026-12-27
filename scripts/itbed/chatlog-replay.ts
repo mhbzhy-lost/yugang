@@ -1259,13 +1259,23 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         }
 
         if (expectedIds.length > 0) {
-          const flushRes = await fetch(`${ready.controlUrl}/flush-beat`, {
-            method: "POST",
-            headers: ctrlHeaders,
-            body: JSON.stringify({ chatKey, expectMessageIds: expectedIds, waitMs: 10_000 }),
-            signal: AbortSignal.timeout(args.beatTimeoutMs),
-          });
-          flushBody = (await flushRes.json()) as typeof flushBody;
+          // 同一拍里若混排了非 @ 消息与 @ 必答消息，@ 轮在途会让 /flush-beat 返回 409 busy，须重试直到冲刷完成
+          const flushDeadline = Date.now() + args.beatTimeoutMs;
+          while (true) {
+            const remaining = Math.max(1_000, flushDeadline - Date.now());
+            const flushRes = await fetch(`${ready.controlUrl}/flush-beat`, {
+              method: "POST",
+              headers: ctrlHeaders,
+              body: JSON.stringify({ chatKey, expectMessageIds: expectedIds, waitMs: Math.min(10_000, remaining) }),
+              signal: AbortSignal.timeout(remaining),
+            });
+            flushBody = (await flushRes.json()) as typeof flushBody;
+            if (flushRes.status === 409 && Date.now() < flushDeadline) {
+              await sleep(100);
+              continue;
+            }
+            break;
+          }
         } else {
           // 闸前未授权 / 命令会被路由器静默放行进 pendingShardIds，须补一次空 expect 的 flush 避免 /idle 永久为 false
           if (beat.messages.some((m) => m.kind !== "free_browse" && m.kind !== "recall" && isPreGateCommandText(m.text))) {
