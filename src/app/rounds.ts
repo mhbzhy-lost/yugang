@@ -55,6 +55,7 @@ import {
   IMAGE_REF_PATTERN,
   planInlineImages,
   planRoundImages,
+  resolveInlineImageRef,
   rewriteRoundForwardImages,
   SHARD_GIF_MAX_FRAMES,
   SHARD_INLINE_IMAGE_MAX,
@@ -1223,9 +1224,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       if (isGroupChatKey(anchor.chatKey)) {
         const mentionMsgId = burst.messages.find((m) => m.mentionsBot)?.messageId ?? anchor.messageId;
+        const matchSameSent = createGroupSameSentMatcher(anchor.chatKey, conv.id);
         const streamPlan = mustAnswer
-          ? await groupStreamHost.planMentionWindow(anchor.chatKey, mentionMsgId, { z: 10 })
-          : await groupStreamHost.planTimedWindow(anchor.chatKey, { x: 10, y: 20 });
+          ? await groupStreamHost.planMentionWindow(anchor.chatKey, mentionMsgId, { z: 10, matchSameSent })
+          : await groupStreamHost.planTimedWindow(anchor.chatKey, { x: 10, y: 20, matchSameSent });
         if (!streamPlan) return;
         const triggerText = mustAnswer
           ? renderTemplate(fish.prompts.messages["brain_trigger_mention"] ?? "", {
@@ -1463,6 +1465,19 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     );
   }
 
+  const createGroupSameSentMatcher = (chatKey: string, convId: string | number) => async (ref: string): Promise<string | undefined> => {
+    try {
+      if (!hasRecentSentImages(convId)) return undefined;
+      const realPath = resolveInlineImageRef(ref, config.mediaRoot, chatSandboxRoot(config.sandboxRoot, chatKey));
+      if (!realPath) return undefined;
+      const hit = matchRecentSentImage(String(convId), await computeImageFingerprintCached(realPath));
+      if (!hit) return undefined;
+      return hit.caption?.trim() || "same";
+    } catch {
+      return undefined;
+    }
+  };
+
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void> {
     const fish = getFish();
     if (items.length === 0) return "skipped";
@@ -1487,7 +1502,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const fresh = filterRecalledShardItems(incoming);
       if (fresh.length === 0) return "skipped";
       if (isGroupChatKey(chatKey)) {
-        const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20 });
+        const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20, matchSameSent: createGroupSameSentMatcher(chatKey, conv.id) });
         if (!streamPlan) return "skipped";
         const triggerText = renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
           minSeq: String(streamPlan.window.minSeq),

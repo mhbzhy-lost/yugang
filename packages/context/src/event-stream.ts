@@ -8,6 +8,8 @@ export const DEFAULT_STREAM_LIMIT = 20;
 export const MAX_STREAM_LIMIT = 30;
 export const MAX_EVENT_TEXT_CHARS = 500;
 export const MAX_GREP_QUERY_CHARS = 120;
+const MAX_REGEX_CANDIDATE_CHARS = 2000;
+const MAX_OPTIONAL_QUANTIFIERS = 6;
 
 export interface StreamMediaItem {
   readonly type: string;
@@ -97,6 +99,7 @@ export interface GroupEventStream {
   findSeqByMsgId(id: string): number | undefined;
   patchMediaSameAsSent(seq: number, ref: string, sameAsSent: string): boolean;
   markRecalled(targetId: string, at: number): StreamEvent | undefined;
+  removeByMsgId(id: string): boolean;
   firstEnteredSeqAfter(lastReadSeq: number): number | undefined;
   read(window: StreamWindow, opts?: { fromSeq?: number; limit?: number }): StreamReadResult;
   grep(window: StreamWindow, opts: { query: string; limit?: number }): StreamGrepResult;
@@ -151,11 +154,63 @@ function matchesEvent(ev: StreamEvent, matcher: (value: string) => boolean): boo
   return false;
 }
 
+export function hasRiskyRegex(pattern: string): boolean {
+  const stack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
+  let inClass = false;
+  let optionalCount = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next && next >= "1" && next <= "9") return true;
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      stack.push({ hasQuantifier: false, hasAlternation: false });
+      if (pattern[i + 1] === "?") i++;
+      continue;
+    }
+    if (ch === "|") {
+      if (stack.length > 0) stack[stack.length - 1]!.hasAlternation = true;
+      continue;
+    }
+    if (ch === ")") {
+      const frame = stack.pop();
+      if (!frame) continue;
+      const next = pattern[i + 1];
+      if (next === "*" || next === "+" || next === "{") {
+        if (frame.hasQuantifier || frame.hasAlternation) return true;
+        if (stack.length > 0) stack[stack.length - 1]!.hasQuantifier = true;
+      } else if (frame.hasQuantifier && stack.length > 0) {
+        stack[stack.length - 1]!.hasQuantifier = true;
+      }
+      continue;
+    }
+    if (ch === "?") {
+      optionalCount += 1;
+      if (optionalCount > MAX_OPTIONAL_QUANTIFIERS) return true;
+    }
+    if ((ch === "*" || ch === "+" || ch === "{") && stack.length > 0) {
+      stack[stack.length - 1]!.hasQuantifier = true;
+    }
+  }
+  return false;
+}
+
 function buildMatcher(query: string): { match: (value: string) => boolean; usedLiteralFallback: boolean } {
   const needle = query.trim();
   if (!needle) return { match: () => false, usedLiteralFallback: false };
   const lowered = needle.toLowerCase();
-  if (needle.length > MAX_GREP_QUERY_CHARS) {
+  if (needle.length > MAX_GREP_QUERY_CHARS || hasRiskyRegex(needle)) {
     return {
       match: (value: string) => value.toLowerCase().includes(lowered),
       usedLiteralFallback: true,
@@ -164,7 +219,8 @@ function buildMatcher(query: string): { match: (value: string) => boolean; usedL
   try {
     const regex = new RegExp(needle, "i");
     return {
-      match: (value: string) => regex.test(value),
+      match: (value: string) =>
+        regex.test(value.length > MAX_REGEX_CANDIDATE_CHARS ? value.slice(0, MAX_REGEX_CANDIDATE_CHARS) : value),
       usedLiteralFallback: false,
     };
   } catch {
@@ -184,8 +240,8 @@ export function createGroupEventStream(options?: { maxEvents?: number }): GroupE
   function findIndexBySeq(seq: number): number {
     if (events.length === 0) return -1;
     const offset = seq - events[0].seq;
-    if (offset < 0 || offset >= events.length) return -1;
-    return events[offset]?.seq === seq ? offset : -1;
+    if (offset >= 0 && offset < events.length && events[offset]?.seq === seq) return offset;
+    return events.findIndex((ev) => ev.seq === seq);
   }
 
   function evictIfFull(): void {
@@ -234,7 +290,7 @@ export function createGroupEventStream(options?: { maxEvents?: number }): GroupE
     const lo = Math.max(oldest, fromSeq);
     const hi = Math.min(latest, toSeq);
     if (hi < lo) return [];
-    return events.slice(lo - oldest, hi - oldest + 1);
+    return events.filter((ev) => ev.seq >= lo && ev.seq <= hi);
   }
 
   return {
@@ -284,10 +340,34 @@ export function createGroupEventStream(options?: { maxEvents?: number }): GroupE
           events[idx] = redacted;
         }
       }
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (ev.reply?.id !== targetId) continue;
+        if (ev.reply.preview === undefined && ev.reply.images === undefined) continue;
+        events[i] = {
+          ...ev,
+          reply: {
+            id: ev.reply.id,
+            ...(ev.reply.seq !== undefined ? { seq: ev.reply.seq } : {}),
+            ...(ev.reply.author !== undefined ? { author: ev.reply.author } : {}),
+            ...(ev.reply.isSelf ? { isSelf: true } : {}),
+          },
+        };
+      }
       const recallEv: StreamEvent = { seq: nextSeq++, kind: "recall", targetId, at };
       events.push(recallEv);
       evictIfFull();
       return recallEv;
+    },
+
+    removeByMsgId(id: string): boolean {
+      const seq = idToSeq.get(id);
+      if (seq === undefined) return false;
+      idToSeq.delete(id);
+      const idx = findIndexBySeq(seq);
+      if (idx < 0) return false;
+      events.splice(idx, 1);
+      return true;
     },
 
     firstEnteredSeqAfter(lastReadSeq: number): number | undefined {

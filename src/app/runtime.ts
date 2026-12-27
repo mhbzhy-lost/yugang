@@ -365,7 +365,7 @@ const inbound = createInboundPipeline({
       ...(line.messageId !== undefined ? { id: line.messageId } : {}),
       userId: line.userId,
       nickname: line.nickname,
-      text: msg?.text ?? line.text,
+      text: line.text,
       at: line.at ?? replayNow(),
       ...(line.senderRole ? { senderRole: line.senderRole } : {}),
       ...(line.senderTitle ? { senderTitle: line.senderTitle } : {}),
@@ -380,7 +380,10 @@ const inbound = createInboundPipeline({
       ...(line.mediaOnly ? { mediaOnly: line.mediaOnly } : {}),
     });
   },
-  scrubRecentMessage: state.scrubRecentMessage,
+  scrubRecentMessage: (chatKey, userId, messageId, arrivalSeq) => {
+    state.scrubRecentMessage(chatKey, userId, messageId, arrivalSeq);
+    if (messageId !== undefined) groupStreamHost.removeByMsgId(chatKey, messageId);
+  },
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,
   fishConfig: state.fishConfig,

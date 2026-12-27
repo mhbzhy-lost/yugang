@@ -3,6 +3,7 @@ import {
   computeTimedWindow,
   createGroupEventStream,
   formatStreamJsonl,
+  neutralizeControlTags,
   type ContextMessage,
   type GroupEventStream,
   type StreamEvent,
@@ -12,6 +13,7 @@ import {
   type StreamWindow,
 } from "@yugang/context";
 import { groupTitleText, nameText } from "../channel/model-input.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 
 export const DEFAULT_MAX_STREAM_QUERIES_PER_ROUND = 3;
 
@@ -67,6 +69,7 @@ export interface GroupStreamHost {
   appendInbound(chatKey: string, input: GroupInboundStreamInput): StreamEvent;
   appendSelf(chatKey: string, input: { id?: string; text: string; replyToId?: string; at: number }): StreamEvent;
   appendRecall(chatKey: string, targetId: string, at: number): void;
+  removeByMsgId(chatKey: string, messageId: string | number): boolean;
   appendJobDone(chatKey: string, input: { jobId: string; summary: string; at: number }): StreamEvent;
   planTimedWindow(chatKey: string, opts?: PlanWindowOptions & { readonly x?: number; readonly y?: number }): Promise<PlannedStreamWindow | undefined>;
   planMentionWindow(chatKey: string, mentionMsgId: string | number | undefined, opts?: PlanWindowOptions & { readonly z?: number }): Promise<PlannedStreamWindow | undefined>;
@@ -217,6 +220,10 @@ export function createGroupStreamHost(): GroupStreamHost {
     appendRecall: (chatKey, targetId, at) => {
       chatOf(chatKey).stream.markRecalled(targetId, at);
     },
+    removeByMsgId: (chatKey, messageId) => {
+      const state = chats.get(chatKey);
+      return state ? state.stream.removeByMsgId(String(messageId)) : false;
+    },
     appendJobDone: (chatKey, input) =>
       chatOf(chatKey).stream.append({ kind: "job_done", at: input.at, jobId: input.jobId, summary: input.summary }),
     async planTimedWindow(chatKey, opts) {
@@ -271,11 +278,13 @@ export function createGroupStreamHost(): GroupStreamHost {
     digestOf(chatKey, fromSeq, toSeq) {
       const state = chats.get(chatKey);
       if (!state) return "";
+      const cleanDigestField = (raw: string): string =>
+        normalizeLine(neutralizeSpoofedHostTags(neutralizeControlTags(raw)));
       const lines: string[] = [];
       for (const ev of state.stream.slice(fromSeq, toSeq)) {
         if (ev.kind !== "msg" || ev.recalled) continue;
-        const body = normalizeLine(ev.text ?? "").slice(0, DIGEST_LINE_MAX_CHARS);
-        if (body) lines.push(`${ev.from?.name || ev.from?.id || "?"}: ${body}`);
+        const body = cleanDigestField(ev.text ?? "").slice(0, DIGEST_LINE_MAX_CHARS);
+        if (body) lines.push(`${cleanDigestField(ev.from?.name || ev.from?.id || "?")}: ${body}`);
       }
       return lines.join("\n");
     },

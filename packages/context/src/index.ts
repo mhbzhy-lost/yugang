@@ -41,4 +41,5 @@ export {
   computeTimedWindow,
   createGroupEventStream,
   formatStreamJsonl,
+  hasRiskyRegex,
 } from "./event-stream.ts";

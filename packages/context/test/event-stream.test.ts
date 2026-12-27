@@ -178,6 +178,81 @@ test("grep: 扫全窗、匹配多字段、非法正则与超长模式安全降�
   assert.equal(tooLong.totalMatches, 0);
 });
 
+test("grep ReDoS 防护: 高危正则降级字面匹配且毫秒级返回", () => {
+  const stream = createGroupEventStream();
+  stream.append({ kind: "msg", at: 1, id: "1", text: `${"a".repeat(40)}!`, entered: true });
+  stream.append({ kind: "msg", at: 2, id: "2", text: "literal (a+)+b hit", entered: true });
+  const win = { kind: "timed" as const, anchorSeq: 2, minSeq: 1, maxSeq: 2 };
+
+  const start = Date.now();
+  const res = stream.grep(win, { query: "(a+)+b" });
+  const elapsed = Date.now() - start;
+
+  assert.equal(res.usedLiteralFallback, true);
+  assert.ok(elapsed < 50, `expected < 50ms, got ${elapsed}ms`);
+  assert.deepEqual(res.events.map((e) => e.seq), [2]);
+});
+
+test("撤回抹除级联清理引用事件的 reply.preview 与 reply.images", () => {
+  const stream = createGroupEventStream();
+  stream.append({
+    kind: "msg",
+    at: 100,
+    id: "m-a",
+    from: { id: "u1", name: "Alice" },
+    text: "top-secret",
+    entered: true,
+  });
+  const replyEv = stream.append({
+    kind: "msg",
+    at: 110,
+    id: "m-b",
+    from: { id: "u2", name: "Bob" },
+    text: "replying to you",
+    reply: {
+      id: "m-a",
+      author: "Alice",
+      isSelf: true,
+      preview: "top-secret",
+      images: ["inbound/secret.jpg"],
+    },
+    entered: true,
+  });
+  stream.markRecalled("m-a", 120);
+
+  const win = { kind: "timed" as const, anchorSeq: 1, minSeq: 1, maxSeq: 3 };
+  assert.equal(stream.grep(win, { query: "top-secret" }).totalMatches, 0);
+
+  const readB = stream.read(win, { fromSeq: replyEv.seq, limit: 1 });
+  assert.equal(readB.events.length, 1);
+  assert.equal(readB.events[0].reply?.id, "m-a");
+  assert.equal(readB.events[0].reply?.seq, 1);
+  assert.equal(readB.events[0].reply?.author, "Alice");
+  assert.equal(readB.events[0].reply?.isSelf, true);
+  assert.equal(readB.events[0].reply?.preview, undefined);
+  assert.equal(readB.events[0].reply?.images, undefined);
+  assert.ok(!JSON.stringify(readB.events[0]).includes("top-secret"));
+});
+
+test("removeByMsgId 静默移除消息不追加 recall 且保持其余事件读写正常", () => {
+  const stream = createGroupEventStream();
+  const e1 = stream.append({ kind: "msg", at: 1, id: "k1", text: "first", entered: true });
+  const e2 = stream.append({ kind: "msg", at: 2, id: "k2", text: "/do secret cmd", entered: true });
+  const e3 = stream.append({ kind: "msg", at: 3, id: "k3", text: "third", entered: true });
+
+  assert.equal(stream.removeByMsgId("missing"), false);
+  assert.equal(stream.removeByMsgId("k2"), true);
+  assert.equal(stream.findSeqByMsgId("k2"), undefined);
+  assert.equal(stream.bounds().size, 2);
+
+  const win = { kind: "timed" as const, anchorSeq: e1.seq, minSeq: e1.seq, maxSeq: e3.seq };
+  const res = stream.read(win);
+  assert.deepEqual(res.events.map((e) => e.seq), [e1.seq, e3.seq]);
+  assert.equal(res.events.some((e) => e.kind === "recall"), false);
+  assert.equal(stream.grep(win, { query: "secret cmd" }).totalMatches, 0);
+  assert.equal(stream.findSeqByMsgId("k3"), e3.seq);
+});
+
 test("formatStreamJsonl: 首行 meta、省略空/false 字段、控制标签中和", () => {
   const stream = createGroupEventStream();
   stream.append({
