@@ -12,7 +12,7 @@ export const MAX_GREP_QUERY_CHARS = 120;
 export interface StreamMediaItem {
   readonly type: string;
   readonly ref: string;
-  readonly frames?: readonly string[];
+  readonly frames?: number | readonly string[];
   readonly name?: string;
   readonly sameAsSent?: string;
 }
@@ -20,7 +20,10 @@ export interface StreamMediaItem {
 export interface StreamReplyRef {
   readonly id: string;
   readonly seq?: number;
+  readonly author?: string;
+  readonly isSelf?: boolean;
   readonly preview?: string;
+  readonly images?: readonly string[];
 }
 
 export interface StreamForwardMeta {
@@ -51,7 +54,7 @@ export interface StreamEvent {
   readonly mentionTargets?: readonly string[];
   readonly media?: readonly StreamMediaItem[];
   readonly forward?: StreamForwardMeta;
-  readonly mediaOnly?: boolean;
+  readonly mediaOnly?: "gif" | "image";
   readonly recalled?: boolean;
   readonly entered?: boolean;
   readonly targetId?: string;
@@ -206,7 +209,10 @@ export function createGroupEventStream(options?: { maxEvents?: number }): GroupE
           reply: {
             id: ev.reply.id,
             ...(resolvedSeq !== undefined ? { seq: resolvedSeq } : {}),
+            ...(ev.reply.author !== undefined ? { author: ev.reply.author } : {}),
+            ...(ev.reply.isSelf ? { isSelf: true } : {}),
             ...(!omitPreview && ev.reply.preview !== undefined ? { preview: ev.reply.preview } : {}),
+            ...(ev.reply.images && ev.reply.images.length > 0 ? { images: ev.reply.images } : {}),
           },
         };
       }
@@ -364,9 +370,11 @@ function compactActor(actor: StreamActor): Record<string, unknown> {
 function compactMedia(items: readonly StreamMediaItem[]): Record<string, unknown>[] {
   return items.map((item) => {
     const out: Record<string, unknown> = { type: item.type, ref: item.ref };
-    if (item.frames && item.frames.length > 0) out.frames = item.frames;
+    if (typeof item.frames === "number" ? item.frames > 0 : item.frames && item.frames.length > 0) {
+      out.frames = item.frames;
+    }
     if (item.name) out.name = neutralizeControlTags(item.name);
-    if (item.sameAsSent) out.sameAsSent = item.sameAsSent;
+    if (item.sameAsSent) out.sameAsSent = neutralizeControlTags(item.sameAsSent);
     return out;
   });
 }
@@ -384,11 +392,16 @@ function compactEvent(ev: StreamEvent, formatAt: (at: number) => string): Record
   if (ev.reply) {
     const reply: Record<string, unknown> = { id: ev.reply.id };
     if (ev.reply.seq !== undefined) reply.seq = ev.reply.seq;
+    if (ev.reply.author) reply.author = neutralizeControlTags(ev.reply.author);
+    if (ev.reply.isSelf) reply.isSelf = true;
     if (ev.reply.preview !== undefined) reply.preview = neutralizeControlTags(ev.reply.preview);
+    if (ev.reply.images && ev.reply.images.length > 0) reply.images = ev.reply.images;
     out.reply = reply;
   }
   if (ev.mentionsBot) out.mentionsBot = true;
-  if (ev.mentionTargets && ev.mentionTargets.length > 0) out.mentionTargets = ev.mentionTargets;
+  if (ev.mentionTargets && ev.mentionTargets.length > 0) {
+    out.mentionTargets = ev.mentionTargets.map((target) => neutralizeControlTags(target));
+  }
   if (ev.media && ev.media.length > 0) out.media = compactMedia(ev.media);
   if (ev.forward) {
     const forward: Record<string, unknown> = {};
@@ -397,7 +410,7 @@ function compactEvent(ev: StreamEvent, formatAt: (at: number) => string): Record
     if (ev.forward.summary !== undefined) forward.summary = neutralizeControlTags(ev.forward.summary);
     if (Object.keys(forward).length > 0) out.forward = forward;
   }
-  if (ev.mediaOnly) out.mediaOnly = true;
+  if (ev.mediaOnly) out.mediaOnly = ev.mediaOnly;
   if (ev.recalled) out.recalled = true;
   if (ev.targetId !== undefined) out.targetId = ev.targetId;
   if (ev.jobId !== undefined) out.jobId = ev.jobId;

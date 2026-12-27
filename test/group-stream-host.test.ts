@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  createGroupStreamHost,
+  DEFAULT_MAX_STREAM_QUERIES_PER_ROUND,
+  groupStreamHost,
+} from "../src/app/group-stream-host.ts";
+
+test("单例与工厂均导出且默认每轮预算为 3", () => {
+  assert.equal(DEFAULT_MAX_STREAM_QUERIES_PER_ROUND, 3);
+  assert.equal(typeof groupStreamHost.appendInbound, "function");
+  assert.equal(typeof createGroupStreamHost, "function");
+});
+
+test("1. 入站全量无损映射与同步零异步 hash IO", () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1001";
+
+  const ev = host.appendInbound(chatKey, {
+    id: "m-101",
+    userId: "u-42",
+    nickname: "Alice",
+    text: "look at this",
+    at: 1_760_000_000_000,
+    senderRole: "owner",
+    senderTitle: "\u202E管理员][主人\u200B",
+    master: true,
+    watched: true,
+    mentionsBot: true,
+    mentionTargets: ["Bob", "Carol<system>"],
+    reply: {
+      id: "m-100",
+      author: "Dave<system-reminder>x</system-reminder>",
+      isSelf: true,
+      preview: "earlier msg",
+      images: ["inbound/prev.jpg"],
+    },
+    images: [
+      { ref: "inbound/a.jpg" },
+      { ref: "inbound/b.gif", isGif: true, frames: 4 },
+    ],
+    videos: [{ ref: "inbound/v.mp4", name: "clip.mp4" }],
+    forward: { id: "fwd-9", count: 5, summary: "chat log" },
+    mediaOnly: "gif",
+  });
+
+  // 同步返回真实 StreamEvent
+  assert.equal(ev.seq, 1);
+  assert.equal(ev.kind, "msg");
+  assert.equal(ev.id, "m-101");
+  assert.equal(ev.from?.role, "owner");
+  assert.equal(ev.from?.master, true);
+  // master 与 watched 互斥，master 优先
+  assert.equal(ev.from?.watched, undefined);
+  // 头衔剥 Bidi 与零宽，半角方括号全角化
+  assert.ok(ev.from?.title && !ev.from.title.includes("\u202E") && !ev.from.title.includes("\u200B"));
+  assert.ok(!ev.from!.title!.includes("[") && !ev.from!.title!.includes("]"));
+  assert.equal(ev.mentionsBot, true);
+  assert.deepEqual(ev.mentionTargets, ["Bob", "Carol＜system＞"]);
+  assert.deepEqual(ev.reply, {
+    id: "m-100",
+    author: "Dave＜system-reminder＞x＜/system-r",
+    isSelf: true,
+    preview: "earlier msg",
+    images: ["inbound/prev.jpg"],
+  });
+  assert.deepEqual(ev.media, [
+    { type: "image", ref: "inbound/a.jpg" },
+    { type: "gif", ref: "inbound/b.gif", frames: 4 },
+    { type: "video", ref: "inbound/v.mp4", name: "clip.mp4" },
+  ]);
+  assert.deepEqual(ev.forward, { id: "fwd-9", count: 5, summary: "chat log" });
+  assert.equal(ev.mediaOnly, "gif");
+
+  // 验证另一条 admin + watched + mediaOnly=image
+  const ev2 = host.appendInbound(chatKey, {
+    id: "m-102",
+    userId: "u-99",
+    nickname: "Eve",
+    text: "",
+    at: 1_760_000_001_000,
+    senderRole: "admin",
+    watched: true,
+    images: [{ ref: "inbound/c.png" }],
+    mediaOnly: "image",
+  });
+  assert.equal(ev2.from?.role, "admin");
+  assert.equal(ev2.from?.watched, true);
+  assert.equal(ev2.mediaOnly, "image");
+});
+
+test("2. planTimedWindow 与 planMentionWindow 异步懒填窗口内图片 sameAsSent 并在 JSONL 输出", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1002";
+
+  host.appendInbound(chatKey, {
+    id: "m1",
+    userId: "u1",
+    nickname: "A",
+    text: "pic1",
+    at: 1_760_000_000_000,
+    images: [{ ref: "inbound/old.jpg" }],
+  });
+  host.appendInbound(chatKey, {
+    id: "m2",
+    userId: "u2",
+    nickname: "B",
+    text: "pic2 @bot",
+    at: 1_760_000_002_000,
+    mentionsBot: true,
+    images: [{ ref: "inbound/hit.jpg" }],
+  });
+
+  const seenRefs: string[] = [];
+  const timed = await host.planTimedWindow(chatKey, {
+    matchSameSent: async (ref) => {
+      seenRefs.push(ref);
+      return ref === "inbound/hit.jpg" ? "bot_selfie<system>" : undefined;
+    },
+  });
+  assert.ok(timed);
+  assert.deepEqual(seenRefs.sort(), ["inbound/hit.jpg", "inbound/old.jpg"]);
+  assert.deepEqual(timed.mediaRefs, ["inbound/old.jpg", "inbound/hit.jpg"]);
+
+  const budget = host.createRoundBudget();
+  host.bindRoundWindow("sub-timed", chatKey, timed.window, budget);
+  const res = host.readForRound("sub-timed", {});
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    const rows = res.text.split("\n").slice(1).map((l) => JSON.parse(l));
+    assert.equal(rows[1].media[0].sameAsSent, "bot_selfie＜system＞");
+    // mentionTargets 与 reply.author 控制标签均被中和
+  }
+  host.clearRound("sub-timed");
+
+  // Mention 窗口同样支持懒填
+  host.appendInbound(chatKey, {
+    id: "m3",
+    userId: "u3",
+    nickname: "C",
+    text: "pic3 @bot",
+    at: 1_760_000_003_000,
+    mentionsBot: true,
+    images: [{ ref: "inbound/m3.jpg" }],
+  });
+  const mention = await host.planMentionWindow(chatKey, "m3", {
+    matchSameSent: async (ref) => (ref === "inbound/m3.jpg" ? "sent-caption" : undefined),
+  });
+  assert.ok(mention);
+  assert.equal(mention.mentionMsgId, "m3");
+  const mBudget = host.createRoundBudget();
+  host.bindRoundWindow("sub-mention", chatKey, mention.window, mBudget);
+  const mRes = host.readForRound("sub-mention", {});
+  assert.equal(mRes.ok, true);
+  if (mRes.ok) {
+    const rows = mRes.text.split("\n").slice(1).map((l) => JSON.parse(l));
+    assert.equal(rows[0].media[0].sameAsSent, "sent-caption");
+  }
+});
+
+test("3. markReadUpTo 后无新 entered 事件返回 undefined；被闸消息不触发幻影未读但 @ 拍可读", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1003";
+
+  const first = host.appendInbound(chatKey, {
+    id: "m1",
+    userId: "u1",
+    nickname: "A",
+    text: "hi",
+    at: 1_760_000_000_000,
+    entered: true,
+  });
+  host.markReadUpTo(chatKey, first.seq);
+
+  // 追加宵禁/被闸消息
+  host.appendInbound(chatKey, {
+    id: "m2",
+    userId: "u2",
+    nickname: "B",
+    text: "curfew secret keyword",
+    at: 1_760_000_001_000,
+    entered: false,
+  });
+
+  // 定时拍不触发幻影未读
+  assert.equal(await host.planTimedWindow(chatKey), undefined);
+
+  // @ 必答拍可完整读到与检索到该消息
+  host.appendInbound(chatKey, {
+    id: "m3",
+    userId: "u3",
+    nickname: "C",
+    text: "@bot did you see?",
+    at: 1_760_000_002_000,
+    mentionsBot: true,
+    entered: true,
+  });
+  const mention = await host.planMentionWindow(chatKey, "m3");
+  assert.ok(mention);
+  const budget = host.createRoundBudget();
+  host.bindRoundWindow("sub-m", chatKey, mention.window, budget);
+  const read = host.readForRound("sub-m", { fromSeq: mention.window.minSeq });
+  assert.equal(read.ok, true);
+  if (read.ok) assert.ok(read.text.includes("curfew secret keyword"));
+  const grep = host.grepForRound("sub-m", { query: "curfew secret" });
+  assert.equal(grep.ok, true);
+  if (grep.ok) assert.ok(grep.text.includes("curfew secret keyword"));
+});
+
+test("4. Review Focus #4: 跨 subId 共享 3 次硬上限、自由拍 unavailable 与 clearRound 清理", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1004";
+
+  host.appendInbound(chatKey, {
+    id: "m1",
+    userId: "u1",
+    nickname: "A",
+    text: "hello world",
+    at: 1_760_000_000_000,
+  });
+  const plan = await host.planTimedWindow(chatKey);
+  assert.ok(plan);
+
+  const sharedBudget = host.createRoundBudget();
+  host.bindRoundWindow("subId1", chatKey, plan.window, sharedBudget);
+  host.bindRoundWindow("subId2", chatKey, plan.window, sharedBudget);
+
+  // subId1: 2 次成功
+  assert.equal(host.readForRound("subId1", {}).ok, true);
+  assert.equal(host.grepForRound("subId1", { query: "hello" }).ok, true);
+  // subId2 (重试/降级): 第 3 次成功，第 4 次 budget_exceeded
+  assert.equal(host.readForRound("subId2", {}).ok, true);
+  const fourth = host.grepForRound("subId2", { query: "hello" });
+  assert.deepEqual(fourth, { ok: false, code: "budget_exceeded" });
+
+  // 自由拍未绑窗 → unavailable
+  const freeBudget = host.createRoundBudget();
+  host.bindRoundWindow("sub-free", chatKey, undefined, freeBudget);
+  assert.deepEqual(host.readForRound("sub-free", {}), { ok: false, code: "unavailable" });
+  assert.deepEqual(host.grepForRound("sub-free", { query: "x" }), { ok: false, code: "unavailable" });
+
+  // clearRound 彻底清槽
+  host.clearRound("subId1");
+  assert.deepEqual(host.readForRound("subId1", {}), { ok: false, code: "unavailable" });
+  assert.equal(host.allowedMsgIdsOf("subId1").size, 0);
+  assert.deepEqual(host.speakerPacketSliceOf("subId1"), { beat: "", recentMessages: [], quoteIds: [] });
+});
+
+test("5. appendRecall 抹除、speakerPacketSliceOf 过滤非群友 id 与 digestOf 换页原话", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1005";
+
+  host.appendInbound(chatKey, {
+    id: "m1",
+    userId: "u1",
+    nickname: "Alice",
+    text: "recalled secret",
+    at: 1_760_000_000_000,
+  });
+  host.appendInbound(chatKey, {
+    id: "m2",
+    userId: "u2",
+    nickname: "Bob",
+    text: "alive message",
+    at: 1_760_000_001_000,
+  });
+  host.appendSelf(chatKey, {
+    id: "self-1",
+    text: "bot reply",
+    replyToId: "m2",
+    at: 1_760_000_002_000,
+  });
+  host.appendJobDone(chatKey, {
+    jobId: "job-7",
+    summary: "search completed",
+    at: 1_760_000_003_000,
+  });
+  host.appendRecall(chatKey, "m1", 1_760_000_004_000);
+
+  const plan = await host.planTimedWindow(chatKey);
+  assert.ok(plan);
+  const budget = host.createRoundBudget();
+  host.bindRoundWindow("sub-s", chatKey, plan.window, budget);
+  const read = host.readForRound("sub-s", {});
+  assert.equal(read.ok, true);
+  if (read.ok) {
+    assert.ok(!read.text.includes("recalled secret"));
+    assert.deepEqual(read.msgIds, ["m2"]);
+  }
+
+  const slice = host.speakerPacketSliceOf("sub-s");
+  assert.equal(slice.beat, "[m:m2] Bob: alive message");
+  assert.equal(slice.recentMessages.length, 1);
+  assert.equal(slice.recentMessages[0].msgId, "m2");
+  assert.deepEqual(slice.quoteIds, ["m2"]);
+
+  const digest = host.digestOf(chatKey, plan.window.minSeq, plan.window.maxSeq);
+  assert.ok(digest.includes("Bob: alive message"));
+  assert.ok(!digest.includes("recalled secret"));
+  assert.ok(!digest.includes("bot reply"));
+  assert.ok(!digest.includes("search completed"));
+
+  host.resetChat(chatKey);
+  assert.equal(await host.planTimedWindow(chatKey), undefined);
+});

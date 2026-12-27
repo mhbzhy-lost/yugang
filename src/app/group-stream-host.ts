@@ -1,0 +1,295 @@
+import {
+  computeMentionWindow,
+  computeTimedWindow,
+  createGroupEventStream,
+  formatStreamJsonl,
+  type ContextMessage,
+  type GroupEventStream,
+  type StreamEvent,
+  type StreamForwardMeta,
+  type StreamMediaItem,
+  type StreamReplyRef,
+  type StreamWindow,
+} from "@yugang/context";
+import { groupTitleText, nameText } from "../channel/model-input.ts";
+
+export const DEFAULT_MAX_STREAM_QUERIES_PER_ROUND = 3;
+
+export interface RoundStreamBudget {
+  used: number;
+  readonly max: number;
+}
+
+export interface PlannedStreamWindow {
+  readonly window: StreamWindow;
+  readonly unreadCount: number;
+  readonly mediaRefs: string[];
+  readonly videoRefs: string[];
+  readonly gifRefs: string[];
+  readonly mentionMsgId?: string;
+}
+
+export interface GroupInboundStreamInput {
+  readonly id?: string | number;
+  readonly userId: string | number;
+  readonly nickname: string;
+  readonly text: string;
+  readonly at: number;
+  readonly senderRole?: "owner" | "admin" | "member";
+  readonly senderTitle?: string;
+  readonly master?: boolean;
+  readonly watched?: boolean;
+  readonly mentionsBot?: boolean;
+  readonly mentionTargets?: readonly string[];
+  readonly reply?: { readonly id: string | number; readonly author?: string; readonly isSelf?: boolean; readonly preview?: string; readonly images?: readonly string[] };
+  readonly images?: readonly { readonly ref: string; readonly isGif?: boolean; readonly frames?: number | readonly string[] }[];
+  readonly videos?: readonly { readonly ref: string; readonly name?: string }[];
+  readonly forward?: { readonly id?: string; readonly total?: number; readonly count?: number; readonly summary?: string; readonly children?: readonly { readonly nickname?: string; readonly text?: string }[] };
+  readonly mediaOnly?: "gif" | "image";
+  readonly entered?: boolean;
+}
+
+export type StreamQueryResult =
+  | { readonly ok: true; readonly text: string; readonly msgIds: string[] }
+  | { readonly ok: false; readonly code: "unavailable" | "budget_exceeded" };
+
+export interface SpeakerPacketSlice {
+  readonly beat: string;
+  readonly recentMessages: ContextMessage[];
+  readonly quoteIds: string[];
+}
+
+export interface PlanWindowOptions {
+  readonly matchSameSent?: (ref: string) => Promise<string | undefined>;
+}
+
+export interface GroupStreamHost {
+  appendInbound(chatKey: string, input: GroupInboundStreamInput): StreamEvent;
+  appendSelf(chatKey: string, input: { id?: string; text: string; replyToId?: string; at: number }): StreamEvent;
+  appendRecall(chatKey: string, targetId: string, at: number): void;
+  appendJobDone(chatKey: string, input: { jobId: string; summary: string; at: number }): StreamEvent;
+  planTimedWindow(chatKey: string, opts?: PlanWindowOptions & { readonly x?: number; readonly y?: number }): Promise<PlannedStreamWindow | undefined>;
+  planMentionWindow(chatKey: string, mentionMsgId: string | number | undefined, opts?: PlanWindowOptions & { readonly z?: number }): Promise<PlannedStreamWindow | undefined>;
+  createRoundBudget(max?: number): RoundStreamBudget;
+  bindRoundWindow(subId: string, chatKey: string, window: StreamWindow | undefined, budget: RoundStreamBudget): void;
+  readForRound(subId: string, args: { fromSeq?: number; limit?: number }): StreamQueryResult;
+  grepForRound(subId: string, args: { query: string; limit?: number }): StreamQueryResult;
+  allowedMsgIdsOf(subId: string): ReadonlySet<string>;
+  speakerPacketSliceOf(subId: string): SpeakerPacketSlice;
+  digestOf(chatKey: string, fromSeq: number, toSeq: number): string;
+  markReadUpTo(chatKey: string, seq: number): void;
+  clearRound(subId: string): void;
+  resetChat(chatKey: string): void;
+}
+
+interface ChatStreamState { readonly stream: GroupEventStream; lastReadSeq: number }
+interface RoundStreamSlot { readonly chatKey: string; readonly window: StreamWindow | undefined; readonly budget: RoundStreamBudget; readonly allowedMsgIds: Set<string> }
+
+const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
+const DIGEST_LINE_MAX_CHARS = 120;
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+const normalizeLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+function formatStreamAt(at: number): string {
+  if (!Number.isFinite(at) || at <= 0) return "";
+  const d = new Date(at);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function buildMedia(input: GroupInboundStreamInput): StreamMediaItem[] | undefined {
+  const items: StreamMediaItem[] = [];
+  for (const img of input.images ?? []) {
+    if (img.ref) items.push({ type: img.isGif ? "gif" : "image", ref: img.ref, ...(img.frames !== undefined ? { frames: img.frames } : {}) });
+  }
+  for (const vid of input.videos ?? []) {
+    if (!vid.ref) continue;
+    const safeName = vid.name ? nameText(vid.name) : "";
+    items.push({ type: "video", ref: vid.ref, ...(safeName ? { name: safeName } : {}) });
+  }
+  return items.length > 0 ? items : undefined;
+}
+
+function buildForward(fwd: GroupInboundStreamInput["forward"]): StreamForwardMeta | undefined {
+  if (!fwd) return undefined;
+  const count = fwd.count ?? fwd.total;
+  let summary = fwd.summary ? normalizeLine(fwd.summary) : "";
+  if (!summary && fwd.children?.length) {
+    summary = fwd.children.slice(0, 3).map((c) => `${c.nickname ? nameText(c.nickname) : "?"}: ${normalizeLine(c.text ?? "")}`).join(" | ").slice(0, 200);
+  }
+  const out: StreamForwardMeta = { ...(fwd.id ? { id: fwd.id } : {}), ...(count !== undefined ? { count } : {}), ...(summary ? { summary } : {}) };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function buildReply(reply: GroupInboundStreamInput["reply"]): StreamReplyRef | undefined {
+  if (!reply) return undefined;
+  const id = nameText(String(reply.id));
+  if (!id) return undefined;
+  const author = reply.author ? nameText(reply.author) : "";
+  const preview = reply.preview !== undefined ? normalizeLine(reply.preview) : "";
+  const images = reply.images?.filter((ref) => ref.length > 0);
+  return { id, ...(author ? { author } : {}), ...(reply.isSelf ? { isSelf: true } : {}), ...(preview ? { preview } : {}), ...(images?.length ? { images: [...images] } : {}) };
+}
+
+function collectPeerMsgIds(events: readonly StreamEvent[]): string[] {
+  const ids: string[] = [];
+  for (const ev of events) if (ev.kind === "msg" && !ev.recalled && ev.id) ids.push(ev.id);
+  return ids;
+}
+
+async function enrichAndSummarizeWindow(
+  stream: GroupEventStream,
+  window: StreamWindow,
+  matchSameSent?: (ref: string) => Promise<string | undefined>,
+  mentionMsgId?: string,
+): Promise<PlannedStreamWindow> {
+  const mediaRefs: string[] = [];
+  const videoRefs: string[] = [];
+  const gifRefs: string[] = [];
+  let unreadCount = 0;
+  for (const ev of stream.slice(window.minSeq, window.maxSeq)) {
+    if (ev.kind === "msg" && !ev.recalled && ev.entered !== false && ev.seq >= window.anchorSeq) unreadCount += 1;
+    for (const item of ev.media ?? []) {
+      if (item.type === "video") videoRefs.push(item.ref);
+      else {
+        if (item.type === "gif") gifRefs.push(item.ref);
+        mediaRefs.push(item.ref);
+      }
+      if (matchSameSent && item.type !== "video" && !item.sameAsSent) {
+        const hit = await matchSameSent(item.ref);
+        if (hit) stream.patchMediaSameAsSent(ev.seq, item.ref, hit);
+      }
+    }
+  }
+  return { window, unreadCount, mediaRefs, videoRefs, gifRefs, ...(mentionMsgId !== undefined ? { mentionMsgId } : {}) };
+}
+
+export function createGroupStreamHost(): GroupStreamHost {
+  const chats = new Map<string, ChatStreamState>();
+  const rounds = new Map<string, RoundStreamSlot>();
+  const chatOf = (chatKey: string): ChatStreamState => {
+    let state = chats.get(chatKey);
+    if (!state) chats.set(chatKey, (state = { stream: createGroupEventStream(), lastReadSeq: 0 }));
+    return state;
+  };
+  const runQuery = (subId: string, exec: (stream: GroupEventStream, window: StreamWindow) => { text: string; msgIds: string[] }): StreamQueryResult => {
+    const slot = rounds.get(subId);
+    if (!slot || !slot.window) return { ok: false, code: "unavailable" };
+    if (slot.budget.used >= slot.budget.max) return { ok: false, code: "budget_exceeded" };
+    slot.budget.used += 1;
+    const { text, msgIds } = exec(chatOf(slot.chatKey).stream, slot.window);
+    for (const id of msgIds) slot.allowedMsgIds.add(id);
+    return { ok: true, text, msgIds };
+  };
+
+  return {
+    appendInbound(chatKey, input) {
+      const id = input.id !== undefined ? nameText(String(input.id)) : "";
+      const role = input.senderRole === "owner" || input.senderRole === "admin" ? input.senderRole : undefined;
+      const title = input.senderTitle !== undefined ? groupTitleText(input.senderTitle) : "";
+      const mentionTargets = input.mentionTargets?.map((t) => nameText(t)).filter((t) => t.length > 0);
+      const reply = buildReply(input.reply);
+      const media = buildMedia(input);
+      const forward = buildForward(input.forward);
+      return chatOf(chatKey).stream.append({
+        kind: "msg",
+        at: input.at,
+        ...(id ? { id } : {}),
+        from: {
+          id: nameText(String(input.userId)),
+          name: nameText(input.nickname),
+          ...(role ? { role } : {}),
+          ...(title ? { title } : {}),
+          ...(input.master ? { master: true } : {}),
+          ...(input.watched && !input.master ? { watched: true } : {}),
+        },
+        text: input.text,
+        ...(input.mentionsBot ? { mentionsBot: true } : {}),
+        ...(mentionTargets?.length ? { mentionTargets } : {}),
+        ...(reply ? { reply } : {}),
+        ...(media ? { media } : {}),
+        ...(forward ? { forward } : {}),
+        ...(input.mediaOnly ? { mediaOnly: input.mediaOnly } : {}),
+        entered: input.entered !== false,
+      });
+    },
+    appendSelf: (chatKey, input) =>
+      chatOf(chatKey).stream.append({ kind: "self", at: input.at, ...(input.id ? { id: input.id } : {}), text: input.text, ...(input.replyToId ? { reply: { id: input.replyToId } } : {}) }),
+    appendRecall: (chatKey, targetId, at) => {
+      chatOf(chatKey).stream.markRecalled(targetId, at);
+    },
+    appendJobDone: (chatKey, input) =>
+      chatOf(chatKey).stream.append({ kind: "job_done", at: input.at, jobId: input.jobId, summary: input.summary }),
+    async planTimedWindow(chatKey, opts) {
+      const state = chats.get(chatKey);
+      if (!state) return undefined;
+      const unreadSeq = state.stream.firstEnteredSeqAfter(state.lastReadSeq);
+      if (unreadSeq === undefined) return undefined;
+      const bounds = state.stream.bounds();
+      const window = computeTimedWindow({ oldestSeq: bounds.oldestSeq, latestSeq: bounds.latestSeq, unreadSeq, x: opts?.x, y: opts?.y });
+      return window ? enrichAndSummarizeWindow(state.stream, window, opts?.matchSameSent) : undefined;
+    },
+    async planMentionWindow(chatKey, mentionMsgId, opts) {
+      const state = chats.get(chatKey);
+      if (!state) return undefined;
+      const bounds = state.stream.bounds();
+      if (bounds.latestSeq <= 0) return undefined;
+      const mentionKey = mentionMsgId !== undefined ? String(mentionMsgId) : undefined;
+      const foundSeq = mentionKey ? state.stream.findSeqByMsgId(mentionKey) : undefined;
+      const window = computeMentionWindow({ oldestSeq: bounds.oldestSeq, latestSeq: bounds.latestSeq, mentionSeq: foundSeq ?? bounds.latestSeq, z: opts?.z });
+      return window ? enrichAndSummarizeWindow(state.stream, window, opts?.matchSameSent, mentionKey) : undefined;
+    },
+    createRoundBudget: (max = DEFAULT_MAX_STREAM_QUERIES_PER_ROUND) => ({ used: 0, max: Math.max(0, Math.floor(max)) }),
+    bindRoundWindow: (subId, chatKey, window, budget) => {
+      rounds.set(subId, { chatKey, window, budget, allowedMsgIds: new Set<string>() });
+    },
+    readForRound: (subId, args) => runQuery(subId, (s, w) => {
+      const result = s.read(w, args);
+      return { text: formatStreamJsonl(result, formatStreamAt), msgIds: collectPeerMsgIds(result.events) };
+    }),
+    grepForRound: (subId, args) => runQuery(subId, (s, w) => {
+      const result = s.grep(w, args);
+      return { text: formatStreamJsonl(result, formatStreamAt), msgIds: collectPeerMsgIds(result.events) };
+    }),
+    allowedMsgIdsOf: (subId) => rounds.get(subId)?.allowedMsgIds ?? EMPTY_ID_SET,
+    speakerPacketSliceOf(subId) {
+      const slot = rounds.get(subId);
+      if (!slot || !slot.window) return { beat: "", recentMessages: [], quoteIds: [] };
+      const stream = chatOf(slot.chatKey).stream;
+      const beatLines: string[] = [];
+      const recentMessages: ContextMessage[] = [];
+      for (const ev of stream.slice(slot.window.anchorSeq, slot.window.maxSeq)) {
+        if (ev.kind !== "msg" || ev.recalled) continue;
+        const name = ev.from?.name || ev.from?.id || "?";
+        const body = normalizeLine(ev.text ?? "");
+        beatLines.push(ev.id ? `[m:${ev.id}] ${name}: ${body}` : `${name}: ${body}`);
+        recentMessages.push({ msgId: ev.id ?? String(ev.seq), speakerId: ev.from?.id ?? "", speakerName: name, text: body, at: ev.at, ...(ev.from?.master ? { isMaster: true } : {}), ...(ev.from?.watched ? { isWatched: true } : {}) });
+      }
+      const quoteSet = new Set<string>(collectPeerMsgIds(stream.slice(slot.window.minSeq, slot.window.maxSeq)));
+      for (const id of slot.allowedMsgIds) quoteSet.add(id);
+      return { beat: beatLines.join("\n"), recentMessages, quoteIds: [...quoteSet] };
+    },
+    digestOf(chatKey, fromSeq, toSeq) {
+      const state = chats.get(chatKey);
+      if (!state) return "";
+      const lines: string[] = [];
+      for (const ev of state.stream.slice(fromSeq, toSeq)) {
+        if (ev.kind !== "msg" || ev.recalled) continue;
+        const body = normalizeLine(ev.text ?? "").slice(0, DIGEST_LINE_MAX_CHARS);
+        if (body) lines.push(`${ev.from?.name || ev.from?.id || "?"}: ${body}`);
+      }
+      return lines.join("\n");
+    },
+    markReadUpTo: (chatKey, seq) => {
+      const state = chatOf(chatKey);
+      if (seq > state.lastReadSeq) state.lastReadSeq = seq;
+    },
+    clearRound: (subId) => {
+      rounds.delete(subId);
+    },
+    resetChat: (chatKey) => {
+      chats.delete(chatKey);
+    },
+  };
+}
+
+export const groupStreamHost = createGroupStreamHost();
