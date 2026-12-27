@@ -539,10 +539,26 @@ export function longestCommonSubstring(a: string, b: string, stopAt?: number): n
   return best;
 }
 
+const DUPLICATE_CONTAIN_MIN_CHARS = 8;
+const DUPLICATE_OVERLAP_MIN_CHARS = 10;
+
 function sameText(a: string, b: string): boolean {
-  return normalize(a) === normalize(b);
+  const na = normalize(a);
+  const nb = normalize(b);
+  if (na.length === 0 || nb.length === 0) return false;
+  if (na === nb) return true;
+  // 子串 / 长连续重合检测先剥离 URL，避免两条不同话里附带同一条合法链接被误判复读
+  const pa = normalize(maskUrls(a));
+  const pb = normalize(maskUrls(b));
+  const shorter = pa.length <= pb.length ? pa : pb;
+  const longer = pa.length <= pb.length ? pb : pa;
+  if (shorter.length >= DUPLICATE_CONTAIN_MIN_CHARS && longer.includes(shorter)) return true;
+  if (shorter.length >= DUPLICATE_OVERLAP_MIN_CHARS && longestCommonSubstring(pa, pb, DUPLICATE_OVERLAP_MIN_CHARS) >= DUPLICATE_OVERLAP_MIN_CHARS) {
+    return true;
+  }
+  return false;
 }
 
 function normalize(text: string): string {
-  return text.replace(/[\s，。！？、,.!?~～…]/g, "").toLowerCase();
+  return text.replace(/[\s，。！？、,.!?~～…♪♡]/g, "").toLowerCase();
 }

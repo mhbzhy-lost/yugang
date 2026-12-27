@@ -673,3 +673,20 @@ test("结构化 trace：汇总 text/voice/meme/react 动作、retryCount、pacin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("子串半句自抄拦截：复读近期发言的后半句命中 duplicate 并触发原地重写", async () => {
+  const ts = Date.now();
+  const h = harness({
+    replies: [
+      "那到时候……你可得乖乖站好接住才行呀♪",
+      "烤太焦的话，我就先替你吃掉咯",
+    ],
+    recent: [{ text: "不过要亲手递给你哦？那到时候……你可得乖乖站好接住才行呀♪", at: ts - 60_000 }],
+    conversationId: "group:dedup-substr",
+    now: () => ts,
+  });
+  const r = await runGroupSpeaker(h.input);
+  assert.equal(h.requests.length, 2, "半句自抄应触发预检 duplicate 原地重写");
+  assert.ok(r.rejected?.some((x) => x.code === "duplicate"));
+  assert.deepEqual([...r.spokenTexts], ["烤太焦的话，我就先替你吃掉咯"]);
+});

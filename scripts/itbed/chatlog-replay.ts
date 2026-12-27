@@ -1100,6 +1100,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       targetAssetsDir: assetsDir,
     });
     for (const [k, v] of copied.entries()) stagedMedia.set(k, v);
+    const uniqueRefs = new Set(refs);
+    console.log(`[replay-chatlog] 媒体暂存：${stagedMedia.size}/${uniqueRefs.size}`);
   }
 
   const portBase = await findFreePortBase();

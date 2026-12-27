@@ -169,7 +169,10 @@ export function stageReferencedMediaAssets(opts: {
     if (!ref || seen.has(ref)) continue;
     seen.add(ref);
     if (ref.includes("..") || ref.startsWith(".")) continue;
-    const src = resolve(root, ref);
+    let src = resolve(root, ref);
+    if ((!src.startsWith(root + "/") || !existsSync(src)) && basename(root) === "inbound" && ref.startsWith("inbound/")) {
+      src = resolve(root, ref.slice("inbound/".length));
+    }
     if (!src.startsWith(root + "/")) continue;
     if (!existsSync(src)) continue;
     let st;
