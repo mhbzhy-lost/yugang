@@ -15,7 +15,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { buildFallbackBrief, type ContextMessage, type SituationBrief } from "@yugang/context";
 import { brainContextMessages } from "../src/app/context-templates.ts";
-import { createGroupBrainBridge, writeSpeakerReplyFeedback } from "../src/app/group-brain-bridge.ts";
+import { SPEAKER_TRACE_ENTRY_KIND, createGroupBrainBridge, writeSpeakerReplyFeedback, writeSpeakerTrace } from "../src/app/group-brain-bridge.ts";
 import { createGroupStreamHost } from "../src/app/group-stream-host.ts";
 import { runGroupSpeaker, type SpeakerCompletionRequest } from "../src/app/group-speaker.ts";
 import { SPEAKER_REPLY_ENTRY_KIND, renderCountedEntriesFromView } from "../src/compact.ts";
@@ -482,4 +482,51 @@ test("群聊集成 5：bridge.handoff 自动经 readSpeakerContext 直连 <watch
   assert.ok(requests[0]!.systemPrompt.includes("<memory>\n- B站有声书 523 小时\n</memory>"));
   assert.ok(!requests[0]!.systemPrompt.includes(recallHint));
   assert.ok(requests[0]!.userPrompt.includes(recallHint));
+  assert.ok(out.trace, "bridge.handoff 必须透传 trace");
+  assert.equal(out.trace?.actions[0]?.kind, "text");
+  assert.equal(out.trace?.actions[0]?.ok, true);
+});
+
+test("群聊集成 6：writeSpeakerTrace 写入 fish.speaker_trace（model: []）且不进入 conv.context LLM 对话流", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-gbi-trace-m-"));
+  const workspaceRoot = mkdtempSync(join(tmpdir(), "yg-gbi-trace-w-"));
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0]!.id },
+    promptRoot: PROMPT_ROOT,
+    mediaRoot,
+    workspaceRoot,
+    emit: () => {},
+    react: () => {},
+  });
+  try {
+    const conv = await open.group("qq:group:777006");
+    const trace = {
+      at: 9000,
+      chatKey: "qq:group:777006",
+      persona: "默认",
+      model: "qwen-flash-character",
+      silent: false,
+      retryCount: 1,
+      pacingHint: "简短一点",
+      actions: [{ kind: "meme" as const, ok: true, memeToken: "m1", memeRef: "memes/a.png", memeCaption: "笑" }],
+    };
+    await writeSpeakerTrace(conv, ctx, trace);
+    const view = await conv.context(ctx);
+    const idx = view.entries.findIndex((e) => e.kind === SPEAKER_TRACE_ENTRY_KIND);
+    assert.ok(idx >= 0, "应写入 fish.speaker_trace 条目");
+    const entry = view.entries[idx] as { kind: string; model?: unknown[]; data?: typeof trace };
+    assert.equal(entry.kind, "fish.speaker_trace");
+    assert.deepEqual(entry.model, [], "model 必须严格为空数组");
+    assert.deepEqual(entry.data, trace, "data 应包含完整 trace");
+    assert.deepEqual(view.contributions[idx] ?? [], [], "不得向 Brain LLM 对话流贡献消息");
+  } finally {
+    await open.close();
+    rmSync(mediaRoot, { recursive: true, force: true });
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  }
 });

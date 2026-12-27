@@ -172,18 +172,49 @@ function runReport(days: number, asJson: boolean): void {
       const calls: { ts: number; name: string; id: string; args: Record<string, unknown> }[] = [];
       const results = new Map<string, { isError: boolean; text: string }>();
       const stmt = db.prepare(
-        "SELECT record FROM entries WHERE json_extract(record,'$.kind') IN ('pi.assistant','pi.tool-result','pi.user','fish.outbound')",
+        "SELECT record FROM entries WHERE json_extract(record,'$.kind') IN ('pi.assistant','pi.tool-result','pi.user','fish.outbound','fish.speaker_trace')",
       );
       for (const row of stmt.iterate() as Iterable<{ record: string }>) {
         const r = JSON.parse(row.record) as {
           kind: string;
           model?: { timestamp?: number; content?: { type?: string; name?: string; id?: string; arguments?: Record<string, unknown>; text?: string }[]; toolCallId?: string; isError?: boolean }[];
-          data?: { at?: number; media?: string; key?: string };
+          data?: {
+            at?: number;
+            media?: string;
+            key?: string;
+            actions?: { kind?: string; ok?: boolean; memeToken?: string; memeCaption?: string }[];
+            rejected?: { code?: string }[];
+          };
         };
         if (r.kind === "pi.user") {
           const ts = r.model?.[0]?.timestamp;
           if (!ts || ts < startDayMs) continue;
           dayOf(localDay(ts)).rounds++;
+        } else if (r.kind === "fish.speaker_trace") {
+          const ts = r.data?.at;
+          if (!ts || ts < startDayMs) continue;
+          const d = dayOf(localDay(ts));
+          for (const a of r.data?.actions ?? []) {
+            if (a.kind === "text" && a.ok) d.sayWordsOk++;
+            else if (a.kind === "react" && a.ok) d.reactOk++;
+            else if (a.kind === "meme") {
+              d.sayMemeTotal++;
+              if (a.ok) {
+                d.sayMemeOk++;
+                const kw = a.memeToken || a.memeCaption || "";
+                if (kw) topKeywords.set(kw, (topKeywords.get(kw) ?? 0) + 1);
+              }
+            }
+          }
+          for (const rej of r.data?.rejected ?? []) {
+            if (rej.code === "say_meme_nomatch") {
+              d.sayMemeTotal++;
+              d.sayMemeNomatch++;
+            } else if (rej.code === "say_meme_cooldown") {
+              d.sayMemeTotal++;
+              d.sayMemeCooldown++;
+            }
+          }
         } else if (r.kind === "pi.assistant") {
           const m = r.model?.[0];
           const ts = m?.timestamp;

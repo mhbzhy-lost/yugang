@@ -30,12 +30,14 @@ import { DEFAULT_LIMITS, type EgressLimits } from "../egress/policy.ts";
 import type { LedgerEntry } from "../egress/ledger.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
 import { brainContextMessages, buildContextTemplates, speakerProtocolOptions } from "./context-templates.ts";
+import { redactReplayText } from "./replay-hooks.ts";
 import { personaEngageOf, renderTemplate, requireMessage, type PersonaBook, type PromptSet } from "../prompt/index.ts";
 import {
   buildSpeakerCapabilitiesBlock,
   executeSpeakerItems,
   extractWatchedMemeCandidates,
   validateSpeakerItems,
+  type SpeakerExecutedAction,
   type SpeakerItemRejection,
   type SpeakerMultimodalDeps,
 } from "./speaker-multimodal.ts";
@@ -202,6 +204,19 @@ export interface RunGroupSpeakerInput {
 
 export type SpeakerBubbleRejection = SpeakerItemRejection;
 
+export interface SpeakerTraceRecord {
+  readonly at: number;
+  readonly chatKey: string;
+  readonly persona?: string;
+  readonly model?: string;
+  readonly silent: boolean;
+  readonly retryCount: number;
+  readonly pacingHint?: string;
+  readonly actions: readonly SpeakerExecutedAction[];
+  readonly rejected?: readonly SpeakerBubbleRejection[];
+  readonly error?: string;
+}
+
 export interface RunGroupSpeakerResult {
   readonly spokenTexts: readonly string[];
   readonly firstSpeakAt?: number;
@@ -213,6 +228,7 @@ export interface RunGroupSpeakerResult {
   readonly reactedCount?: number;
   readonly rejected?: readonly SpeakerBubbleRejection[];
   readonly error?: string;
+  readonly trace: SpeakerTraceRecord;
 }
 
 interface AttemptOutcome {
@@ -327,6 +343,7 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
   const execute = (validItems: ReturnType<typeof validate>["validItems"]) => executeSpeakerItems({
     items: validItems,
     conversationId: input.conversationId,
+    chatKey: input.chatKey,
     mustReply: input.mustReply,
     ...(input.anchorMsgId !== undefined ? { anchorMsgId: input.anchorMsgId } : {}),
     nonce,
@@ -342,6 +359,8 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
   const usage: SubagentUsageEntry[] = [];
   const allRejections: SpeakerBubbleRejection[] = [];
   let spokenTexts: string[] = [];
+  let actions: SpeakerExecutedAction[] = [];
+  let retryCount = 0;
   let voicedCount = 0;
   let memeCount = 0;
   let reactedCount = 0;
@@ -360,6 +379,7 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     }
     const ctxMessages = brainContextMessages(input.prompts.messages);
     if (firstValidated.hasRecoverable && !input.signal?.aborted) {
+      retryCount += 1;
       const retryPrompt = wrapXml("validation_error", renderTemplate(ctxMessages.speakerRejectionRetry, {
         draft: first.rawText,
         errors: firstValidated.rejections.map((r) => `- ${r.reason}`).join("\n"),
@@ -374,6 +394,7 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
       }
       const flushed = await execute(secondValidated.validItems);
       spokenTexts = flushed.spokenTexts;
+      actions = flushed.executedActions;
       voicedCount = flushed.voicedCount;
       memeCount = flushed.memeCount;
       reactedCount = flushed.reactedCount;
@@ -381,11 +402,13 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     } else if (firstValidated.validItems.length > 0) {
       const flushed = await execute(firstValidated.validItems);
       spokenTexts = flushed.spokenTexts;
+      actions = flushed.executedActions;
       voicedCount = flushed.voicedCount;
       memeCount = flushed.memeCount;
       reactedCount = flushed.reactedCount;
       error = flushed.error;
     } else if (input.mustReply && !input.signal?.aborted) {
+      retryCount += 1;
       const retry = wrapXml("validation_error", ctxMessages.speakerMustReplyRetry)!;
       const second = await completeOnce(input, `${userPrompt}\n\n${retry}`);
       usage.push(...second.usage);
@@ -397,6 +420,7 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
       }
       const flushed = await execute(secondValidated.validItems);
       spokenTexts = flushed.spokenTexts;
+      actions = flushed.executedActions;
       voicedCount = flushed.voicedCount;
       memeCount = flushed.memeCount;
       reactedCount = flushed.reactedCount;
@@ -407,16 +431,37 @@ export async function runGroupSpeaker(input: RunGroupSpeakerInput): Promise<RunG
     error = err instanceof Error ? err.message : String(err);
   }
 
+  const silent = spokenTexts.length === 0 && memeCount === 0 && reactedCount === 0;
+  const safeError = error !== undefined ? redactReplayText(error) : undefined;
+  const safeRejected: SpeakerBubbleRejection[] = allRejections.map((r) => ({
+    ...r,
+    reason: redactReplayText(r.reason),
+    preview: r.code === "secret" ? "[redacted]" : redactReplayText(r.preview, 80),
+  }));
+  const trace: SpeakerTraceRecord = {
+    at: now(),
+    chatKey: input.chatKey,
+    ...(input.personaName !== undefined ? { persona: input.personaName } : {}),
+    ...(model !== undefined ? { model } : {}),
+    silent,
+    retryCount,
+    ...(input.pacingHint !== undefined ? { pacingHint: input.pacingHint } : {}),
+    actions,
+    ...(safeRejected.length > 0 ? { rejected: safeRejected } : {}),
+    ...(safeError !== undefined ? { error: safeError } : {}),
+  };
+
   return {
     spokenTexts,
     ...(firstSpeakAt !== undefined ? { firstSpeakAt } : {}),
     usage,
     ...(model !== undefined ? { model } : {}),
-    silent: spokenTexts.length === 0 && memeCount === 0 && reactedCount === 0,
+    silent,
     ...(voicedCount > 0 ? { voicedCount } : {}),
     ...(memeCount > 0 ? { memeCount } : {}),
     ...(reactedCount > 0 ? { reactedCount } : {}),
-    ...(allRejections.length > 0 ? { rejected: allRejections } : {}),
+    ...(safeRejected.length > 0 ? { rejected: safeRejected } : {}),
     ...(error !== undefined ? { error } : {}),
+    trace,
   };
 }

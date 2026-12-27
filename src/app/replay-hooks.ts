@@ -37,6 +37,8 @@ export interface ReplayToolHooks {
 }
 
 let replayNowOverrideMs: number | null = null;
+let activeReplayLogPath: string | undefined;
+let activeReplayLogDirEnsured = false;
 
 /** 回放逻辑时钟：未覆盖时退回真实 Date.now()；仅用于 roundNow / engage。 */
 export function replayNow(): number {
@@ -112,6 +114,8 @@ export function createReplayToolHooks(opts: {
 }): ReplayToolHooks {
   let seq = 0;
   let logDirEnsured = false;
+  activeReplayLogPath = opts.logPath;
+  activeReplayLogDirEnsured = false;
 
   const appendRecord = (rec: ReplayToolCallRecord): void => {
     if (!opts.logPath) return;
@@ -190,6 +194,36 @@ export function createReplayToolHooks(opts: {
     wrapToolExecute,
     needsDummyScreenshotStub: resolveToolMode(opts.policy, "screenshot_messages") === "mock",
   };
+}
+
+/** 向激活的回放 tool-calls.jsonl 追加一条 Speaker 非文字表达虚拟事件（生产环境零开销 no-op）。 */
+export function recordReplaySpeakerEvent(input: {
+  readonly conversationId: string;
+  readonly chatKey: string;
+  readonly tool: "speaker_voice" | "speaker_meme" | "speaker_react";
+  readonly ok: boolean;
+  readonly argsSummary: string;
+  readonly resultSummary: string;
+  readonly error?: string;
+}): void {
+  if (!isReplayModeAllowed() || !activeReplayLogPath) return;
+  if (!activeReplayLogDirEnsured) {
+    mkdirSync(dirname(activeReplayLogPath), { recursive: true });
+    activeReplayLogDirEnsured = true;
+  }
+  const rec: ReplayToolCallRecord = {
+    at: new Date().toISOString(),
+    conversationId: input.conversationId,
+    chatKey: input.chatKey,
+    tool: input.tool,
+    mode: "real",
+    durationMs: 0,
+    ok: input.ok,
+    argsSummary: redactReplayText(input.argsSummary),
+    resultSummary: redactReplayText(input.resultSummary),
+    ...(input.error !== undefined ? { error: redactReplayText(input.error) } : {}),
+  };
+  appendFileSync(activeReplayLogPath, `${JSON.stringify(rec)}\n`, "utf8");
 }
 
 /** 从环境变量创建回放钩子；未设 YUGANG_REPLAY=1 返回 undefined，容器内启用直接抛错。 */

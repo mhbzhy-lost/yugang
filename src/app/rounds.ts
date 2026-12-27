@@ -25,7 +25,7 @@ import { MEMORY_ENGAGE_KIND, SPEAKER_REPLY_ENTRY_KIND, type CompactResult } from
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../egress/seen-links.ts";
-import { groupBrainBridge, toContextMessage, writeSpeakerReplyFeedback, type GroupHandoffOutcome } from "./group-brain-bridge.ts";
+import { groupBrainBridge, toContextMessage, writeSpeakerReplyFeedback, writeSpeakerTrace, type GroupHandoffOutcome } from "./group-brain-bridge.ts";
 import { groupStreamHost } from "./group-stream-host.ts";
 import { brainContextMessages, renderSocialLine } from "./context-templates.ts";
 import type { ContextMessage, StreamWindow } from "@yugang/context";
@@ -1116,6 +1116,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const spoken = spokenTexts.length > 0;
       if (isGroup && roundKind !== "worker") {
         input.onOutcome?.(spoken);
+        if (groupOutcome?.trace) await writeSpeakerTrace(conv, ctx, groupOutcome.trace);
         if (groupOutcome?.status === "spoke") {
           groupStreamHost.appendSelf(chatKey, { text: groupOutcome.spokenTexts.join("\n"), at: input.roundNow ?? replayNow() });
           await writeSpeakerReplyFeedback(conv, ctx, groupOutcome.spokenTexts, brainContextMessages(fish.prompts.messages).brainSelfFeedbackPrefix);

@@ -622,7 +622,7 @@ export interface ReplayBeatRun {
   readonly error?: string;
 }
 
-const EXPRESSIVE_TOOL_NAMES = new Set(["say_meme", "say_voice", "react"]);
+const EXPRESSIVE_TOOL_NAMES = new Set(["say_meme", "say_voice", "react", "speaker_meme", "speaker_voice", "speaker_react"]);
 
 /** 汇总单拍工具调用次数为紧凑摘要（如 read_stream×1, grep_stream×1）。 */
 export function formatBeatToolSummary(calls: readonly ReplayToolCall[]): string {
@@ -638,7 +638,7 @@ export function formatBeatToolSummary(calls: readonly ReplayToolCall[]): string 
 export function summarizeBeatToolCalls(calls: readonly ReplayToolCall[]): { voicedCount: number; hasExpressiveMedia: boolean } {
   const okCalls = calls.filter((c) => c.ok);
   return {
-    voicedCount: okCalls.filter((c) => c.tool === "say_voice").length,
+    voicedCount: okCalls.filter((c) => c.tool === "say_voice" || c.tool === "speaker_voice").length,
     hasExpressiveMedia: okCalls.some((c) => EXPRESSIVE_TOOL_NAMES.has(c.tool)),
   };
 }

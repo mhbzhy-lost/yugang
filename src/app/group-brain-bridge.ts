@@ -19,7 +19,7 @@ import { isGroupChatKey } from "../channel/address.ts";
 import { isUncensoredModel } from "../fish-config.ts";
 import { ledgerOf } from "../egress/ledger.ts";
 import { SPEAKER_REPLY_ENTRY_KIND } from "../compact.ts";
-import { runGroupSpeaker, type RunGroupSpeakerInput, type RunGroupSpeakerResult } from "./group-speaker.ts";
+import { runGroupSpeaker, type RunGroupSpeakerInput, type RunGroupSpeakerResult, type SpeakerTraceRecord } from "./group-speaker.ts";
 import type { SpeakerMultimodalDeps } from "./speaker-multimodal.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import type { OutboundPayload } from "../tools/say-shared.ts";
@@ -37,6 +37,8 @@ import { MEMORY_SNAPSHOT_SCHEMA, MemorySnapshotDoc, WatchDoc, type MemorySnapsho
 import { ctx, fishConfig, getFish, modelCircuit, models, speakerCandidatesForChat, usage } from "./state.ts";
 
 const BRIEF_IGNORE = "ignore" as const;
+
+export const SPEAKER_TRACE_ENTRY_KIND = "fish.speaker_trace";
 
 export interface GroupHandoffInput {
   readonly chatKey: string;
@@ -70,6 +72,7 @@ export interface GroupHandoffOutcome {
   readonly status: "brain_ignore" | "spoke" | "silent" | "error";
   readonly spokenTexts: readonly string[];
   readonly firstSpeakAt?: number;
+  readonly trace?: SpeakerTraceRecord;
 }
 
 export function toContextMessage(line: RecentChatMessage, at: number, flags: { isSelf?: boolean; isMaster?: boolean; isWatched?: boolean }): ContextMessage {
@@ -116,6 +119,22 @@ export async function writeSpeakerReplyFeedback(
     }, ctx);
   } catch (err) {
     console.warn("[鱼缸] Speaker 自反馈写入失败", err instanceof Error ? err.message : err);
+  }
+}
+
+/** 写入零工具 Speaker 结构化轨迹（`model: []` 绝不进 Brain LLM 上下文）。 */
+export async function writeSpeakerTrace(
+  conv: { submit(submission: unknown, ctx: unknown): Promise<unknown> },
+  ctx: unknown,
+  trace: SpeakerTraceRecord,
+): Promise<void> {
+  try {
+    await conv.submit({
+      type: "write",
+      entry: { kind: SPEAKER_TRACE_ENTRY_KIND, model: [], data: trace },
+    }, ctx);
+  } catch (err) {
+    console.warn("[鱼缸] Speaker 轨迹写入失败", err instanceof Error ? err.message : err);
   }
 }
 
@@ -306,14 +325,14 @@ export function createGroupBrainBridge(deps: GroupBrainBridgeDeps = {}): GroupBr
       if (result.error !== undefined) console.warn(`[鱼缸] ${chatKey} Speaker 异常：${result.error}`);
       if (result.silent) {
         recordSilentBeat(chatKey);
-        return { status: result.error !== undefined ? "error" : "silent", spokenTexts: [] };
+        return { status: result.error !== undefined ? "error" : "silent", spokenTexts: [], trace: result.trace };
       }
       const eventAt = eventClock();
       if (result.spokenTexts.length > 0) {
         recordBotSpeak(chatKey, result.spokenTexts, eventAt);
         pacer.record(chatKey, result.spokenTexts, nudgeKind !== undefined);
       }
-      return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: eventAt };
+      return { status: "spoke", spokenTexts: result.spokenTexts, firstSpeakAt: eventAt, trace: result.trace };
     },
   };
 }

@@ -608,3 +608,68 @@ test("多模态 [贴表情]：中文名解析、纯贴表情 silent:false、60s 
   assert.equal(rOff.silent, true);
   assert.ok(rOff.rejected?.some((x) => x.code === "platform_unsupported_react"));
 });
+
+test("结构化 trace：汇总 text/voice/meme/react 动作、retryCount、pacingHint 与 secret 拒发脱敏", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-spk-trace-"));
+  try {
+    mkdirSync(join(dir, "memes"), { recursive: true });
+    mkdirSync(join(dir, "voice"), { recursive: true });
+    writeFileSync(join(dir, "memes", "tea.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    writeFileSync(join(dir, "voice", "t1.wav"), Buffer.from("RIFFxxxxWAVE"));
+    const ts = Date.now();
+    const limits = { ...DEFAULT_LIMITS, mediaRoot: dir };
+    const mm = {
+      tts: { url: "http://127.0.0.1:9" },
+      voiceEnabled: true,
+      ttsSynthesize: async () => ({ ref: "voice/t1.wav", bytes: Buffer.from("RIFFxxxxWAVE") }),
+      reactEnabled: true,
+      react: async () => {},
+      mediaRoot: dir,
+      hasSuggestedMemes: true,
+      resolveSuggestedMeme: (_c: string, token: string) =>
+        token === "m1" ? { file: "tea.png", caption: "喝茶", tags: [], at: ts } : undefined,
+    };
+    const h = harness({
+      replies: [
+        "[表情包:m99]",
+        ["收到啦", "[语音] 好呀[laugh]", "[表情包:m1]", "[贴表情:101:赞]"].join("\n"),
+      ],
+      conversationId: "group:trace-1",
+      pacingHint: "简短一点",
+      limits,
+      multimodal: mm,
+      now: () => ts,
+    });
+    const r = await runGroupSpeaker(h.input);
+    assert.equal(r.silent, false);
+    assert.equal(r.trace.chatKey, "group:1");
+    assert.equal(r.trace.model, SPEAKER_A.modelId);
+    assert.equal(r.trace.silent, false);
+    assert.equal(r.trace.retryCount, 1);
+    assert.equal(r.trace.pacingHint, "简短一点");
+    assert.ok(r.trace.rejected?.some((x) => x.code === "say_meme_nomatch"));
+    assert.equal(r.trace.actions.length, 4);
+    assert.deepEqual(r.trace.actions[0], { kind: "text", ok: true, text: "收到啦" });
+    assert.deepEqual(r.trace.actions[1], { kind: "voice", ok: true, text: "好呀", voiceRef: "voice/t1.wav" });
+    assert.deepEqual(r.trace.actions[2], { kind: "meme", ok: true, memeToken: "m1", memeRef: "memes/tea.png", memeCaption: "喝茶" });
+    assert.equal(r.trace.actions[3]?.kind, "react");
+    assert.equal(r.trace.actions[3]?.ok, true);
+    assert.equal(r.trace.actions[3]?.targetId, "101");
+
+    // secret 拒发：preview 必须保持 [redacted]
+    const hSec = harness({
+      replies: ["我的密钥是 sk-1234567890abcdef1234567890abcdef"],
+      conversationId: "group:trace-sec",
+      limits,
+      now: () => ts,
+    });
+    const rSec = await runGroupSpeaker(hSec.input);
+    assert.equal(rSec.silent, true);
+    const secRej = rSec.trace.rejected?.find((x) => x.code === "secret");
+    assert.ok(secRej);
+    assert.equal(secRej.preview, "[redacted]");
+    assert.ok(!JSON.stringify(rSec.trace).includes("sk-1234567890abcdef"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -13,6 +13,7 @@ import { resolveQqEmojiInput } from "../screenshot/faces.ts";
 import { stripVoiceTags, synthesizeToMedia, type TtsConfig } from "../tts.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import { inMemeInbox, type OutboundPayload } from "../tools/say-shared.ts";
+import { recordReplaySpeakerEvent, redactReplayText } from "./replay-hooks.ts";
 
 const VOICE_MAX_CHARS = 200;
 const VOICE_MAX_RAW_CHARS = 260;
@@ -53,10 +54,25 @@ export interface SpeakerMultimodalDeps {
   readonly watchedSection?: string;
 }
 
+export interface SpeakerExecutedAction {
+  readonly kind: "text" | "voice" | "meme" | "react";
+  readonly ok: boolean;
+  readonly text?: string;
+  readonly quoteId?: string;
+  readonly voiceRef?: string;
+  readonly memeToken?: string;
+  readonly memeRef?: string;
+  readonly memeCaption?: string;
+  readonly reactEmojiId?: string;
+  readonly reactEmojiLabel?: string;
+  readonly targetId?: string;
+  readonly error?: string;
+}
+
 export type ValidatedSpeakerItem =
   | { readonly kind: "text"; readonly text: string; readonly quoteId?: string }
   | { readonly kind: "voice"; readonly text: string; readonly plainSpoken: string; readonly quoteId?: string }
-  | { readonly kind: "meme"; readonly ref: string; readonly file: string; readonly caption: string; readonly quoteId?: string }
+  | { readonly kind: "meme"; readonly token: string; readonly ref: string; readonly file: string; readonly caption: string; readonly quoteId?: string }
   | { readonly kind: "react"; readonly emojiId: string; readonly label: string; readonly targetId: string };
 
 export const RECOVERABLE_SPEAKER_CODES: ReadonlySet<SpeakerMultimodalRejectionCode> = new Set([
@@ -210,7 +226,7 @@ export function validateSpeakerItems(input: ValidateSpeakerItemsInput): {
       if (inMemeInbox(mediaRoot, ref)) { reject(index, "say_media_inbox", ref); continue; }
       const rej = validateOutbound({ messages: [], media: ref }, { limits: { ...input.limits, mediaRoot }, now: ts, recent, secrets: input.secrets });
       if (rej) { reject(index, rej.code, ref, rej.vars ?? {}); continue; }
-      validItems.push(item.quoteId !== undefined ? { kind: "meme", ref, file, caption, quoteId: item.quoteId } : { kind: "meme", ref, file, caption });
+      validItems.push(item.quoteId !== undefined ? { kind: "meme", token, ref, file, caption, quoteId: item.quoteId } : { kind: "meme", token, ref, file, caption });
       continue;
     }
     if (!reactEnabled) { reject(index, "platform_unsupported_react", item.emoji); continue; }
@@ -239,6 +255,7 @@ export function validateSpeakerItems(input: ValidateSpeakerItemsInput): {
 export interface ExecuteSpeakerItemsInput {
   readonly items: readonly ValidatedSpeakerItem[];
   readonly conversationId: string;
+  readonly chatKey?: string;
   readonly mustReply: boolean;
   readonly anchorMsgId?: string;
   readonly nonce: string;
@@ -256,6 +273,7 @@ export interface ExecuteSpeakerItemsResult {
   readonly voicedCount: number;
   readonly memeCount: number;
   readonly reactedCount: number;
+  readonly executedActions: SpeakerExecutedAction[];
   readonly error?: string;
 }
 
@@ -267,14 +285,16 @@ function decideQuote(target: string | undefined, used: Set<string>): { quote: bo
 
 export async function executeSpeakerItems(input: ExecuteSpeakerItemsInput): Promise<ExecuteSpeakerItemsResult> {
   const spokenTexts: string[] = [];
+  const executedActions: SpeakerExecutedAction[] = [];
   const usedQuoteTargets = new Set<string>();
   const ledger = ledgerOf(input.conversationId);
+  const chatKey = input.chatKey ?? input.conversationId;
   let voicedCount = 0;
   let memeCount = 0;
   let reactedCount = 0;
   let bubbleSeq = 0;
   let firstBubble = true;
-  const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  const errMsg = (err: unknown): string => redactReplayText(err instanceof Error ? err.message : String(err));
 
   for (const item of input.items) {
     const at = input.now();
@@ -283,8 +303,13 @@ export async function executeSpeakerItems(input: ExecuteSpeakerItemsInput): Prom
         await input.multimodal!.react!(input.conversationId, item.emojiId, item.targetId);
         recordReact(input.conversationId, item.emojiId, at);
         reactedCount += 1;
+        executedActions.push({ kind: "react", ok: true, reactEmojiId: item.emojiId, reactEmojiLabel: item.label, targetId: item.targetId });
+        recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_react", ok: true, argsSummary: `${item.targetId}:${item.emojiId}`, resultSummary: item.label });
       } catch (err) {
-        return { spokenTexts, voicedCount, memeCount, reactedCount, error: errMsg(err) };
+        const error = errMsg(err);
+        executedActions.push({ kind: "react", ok: false, reactEmojiId: item.emojiId, reactEmojiLabel: item.label, targetId: item.targetId, error });
+        recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_react", ok: false, argsSummary: `${item.targetId}:${item.emojiId}`, resultSummary: "", error });
+        return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions, error };
       }
       continue;
     }
@@ -293,34 +318,47 @@ export async function executeSpeakerItems(input: ExecuteSpeakerItemsInput): Prom
     const quote = input.mustReply && isFirst
       ? decideQuote(item.quoteId ?? input.anchorMsgId, usedQuoteTargets)
       : decideQuote(item.quoteId, usedQuoteTargets);
+    const quoteField = quote.quoteId !== undefined ? { quoteId: quote.quoteId } : {};
     const basePayload = {
       quote: quote.quote,
-      ...(quote.quoteId !== undefined ? { quoteId: quote.quoteId } : {}),
+      ...quoteField,
       ...(input.mustReply && isFirst ? { quoteForce: true } : {}),
       at,
       key: `${input.conversationId}:speaker:${input.nonce}:${bubbleSeq}`,
     };
     if (item.kind === "text") {
+      const safeText = redactReplayText(item.text, 160);
       try {
         await input.enqueue({ items: [item.text], ...basePayload }, { recordTranscript: true });
       } catch (err) {
-        return { spokenTexts, voicedCount, memeCount, reactedCount, error: errMsg(err) };
+        const error = errMsg(err);
+        executedActions.push({ kind: "text", ok: false, text: safeText, ...quoteField, error });
+        return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions, error };
       }
       recordSent(input.conversationId, [item.text], at);
       spokenTexts.push(item.text);
+      executedActions.push({ kind: "text", ok: true, text: safeText, ...quoteField });
       bubbleSeq += 1;
       input.onSayCall?.(item.text);
       continue;
     }
     if (item.kind === "voice") {
+      const safeSpoken = redactReplayText(item.plainSpoken, 160);
       const tts = input.multimodal?.tts;
-      if (!tts?.url) return { spokenTexts, voicedCount, memeCount, reactedCount, error: "voice_off" };
+      if (!tts?.url) {
+        executedActions.push({ kind: "voice", ok: false, text: safeSpoken, ...quoteField, error: "voice_off" });
+        recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_voice", ok: false, argsSummary: safeSpoken, resultSummary: "", error: "voice_off" });
+        return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions, error: "voice_off" };
+      }
       const writeRoot = input.multimodal?.sandboxRoot ?? input.multimodal?.mediaRoot ?? input.limits.mediaRoot;
       let voiceRef: string;
       try {
         voiceRef = (await (input.multimodal?.ttsSynthesize ?? synthesizeToMedia)(tts, item.text, writeRoot, input.signal)).ref;
       } catch (err) {
-        return { spokenTexts, voicedCount, memeCount, reactedCount, error: errMsg(err) };
+        const error = errMsg(err);
+        executedActions.push({ kind: "voice", ok: false, text: safeSpoken, ...quoteField, error });
+        recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_voice", ok: false, argsSummary: safeSpoken, resultSummary: "", error });
+        return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions, error };
       }
       try {
         const rej = validateOutbound({ messages: [], voice: voiceRef }, { limits: { ...input.limits, mediaRoot: writeRoot }, now: at, recent: ledger.recent, secrets: input.secrets });
@@ -328,26 +366,37 @@ export async function executeSpeakerItems(input: ExecuteSpeakerItemsInput): Prom
         await input.enqueue({ items: [], voice: voiceRef, ...basePayload }, { recordTranscript: true });
       } catch (err) {
         if (isSafePathUnder(writeRoot, voiceRef)) rmSync(resolve(writeRoot, voiceRef), { force: true });
-        return { spokenTexts, voicedCount, memeCount, reactedCount, error: errMsg(err) };
+        const error = errMsg(err);
+        executedActions.push({ kind: "voice", ok: false, text: safeSpoken, voiceRef, ...quoteField, error });
+        recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_voice", ok: false, argsSummary: safeSpoken, resultSummary: voiceRef, error });
+        return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions, error };
       }
       recordSent(input.conversationId, [item.plainSpoken], at);
       spokenTexts.push(item.plainSpoken);
+      executedActions.push({ kind: "voice", ok: true, text: safeSpoken, voiceRef, ...quoteField });
+      recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_voice", ok: true, argsSummary: safeSpoken, resultSummary: voiceRef });
       voicedCount += 1;
       bubbleSeq += 1;
       input.onSayCall?.(item.plainSpoken);
       continue;
     }
+    const safeCaption = redactReplayText(item.caption, 160);
     try {
       await input.enqueue({ items: [], media: item.ref, ...basePayload }, { recordTranscript: true });
     } catch (err) {
-      return { spokenTexts, voicedCount, memeCount, reactedCount, error: errMsg(err) };
+      const error = errMsg(err);
+      executedActions.push({ kind: "meme", ok: false, memeToken: item.token, memeRef: item.ref, memeCaption: safeCaption, ...quoteField, error });
+      recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_meme", ok: false, argsSummary: item.token, resultSummary: item.ref, error });
+      return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions, error };
     }
     ledger.lastMemeAt = at;
     recordMemeSent(input.conversationId, item.file, at);
     recordSent(input.conversationId, [item.caption || item.ref], at);
+    executedActions.push({ kind: "meme", ok: true, memeToken: item.token, memeRef: item.ref, memeCaption: safeCaption, ...quoteField });
+    recordReplaySpeakerEvent({ conversationId: input.conversationId, chatKey, tool: "speaker_meme", ok: true, argsSummary: item.token, resultSummary: item.ref });
     memeCount += 1;
     bubbleSeq += 1;
     input.onSayCall?.(item.caption || item.ref);
   }
-  return { spokenTexts, voicedCount, memeCount, reactedCount };
+  return { spokenTexts, voicedCount, memeCount, reactedCount, executedActions };
 }
