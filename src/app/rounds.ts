@@ -19,7 +19,6 @@ import { orderByArrival } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
-import { createTimedGate } from "../channel/timed-gate.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, SPEAKER_REPLY_ENTRY_KIND, type CompactResult } from "../compact.ts";
@@ -28,7 +27,7 @@ import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../egress/seen-links.ts";
 import { groupBrainBridge, toContextMessage, writeSpeakerReplyFeedback, type GroupHandoffOutcome } from "./group-brain-bridge.ts";
 import { groupStreamHost } from "./group-stream-host.ts";
-import { brainContextMessages } from "./context-templates.ts";
+import { brainContextMessages, renderSocialLine } from "./context-templates.ts";
 import type { ContextMessage, StreamWindow } from "@yugang/context";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
 import { renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
@@ -215,8 +214,6 @@ export interface RoundEngineDeps {
   chatDrawReadyOf?: (chatKey: string) => boolean;
   /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
   noteActivity?: (chatKey: string) => void;
-  /** 定时拍概率门随机数源（缺省 Math.random，仅单测注入用）。 */
-  timedRandom?: () => number;
 }
 
 export interface RoundEngine {
@@ -496,7 +493,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
   // 群聊 Brain → Speaker 交棒桥（客观场感 / 简报槽 / 交棒编排；会话键隔离在桥内）
   const groupBrain = groupBrainBridge;
-  const timedGate = createTimedGate();
   let outcomeSeq = 0;
   const lastOutcomeByChat = new Map<string, ReplayRoundOutcome>();
 
@@ -1116,7 +1112,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       const spoken = spokenTexts.length > 0;
       if (isGroup && roundKind !== "worker") {
-        timedGate.noteOutcome(chatKey, { spoke: spoken, now: input.roundNow ?? replayNow() });
         input.onOutcome?.(spoken);
         if (groupOutcome?.status === "spoke") {
           groupStreamHost.appendSelf(chatKey, { text: groupOutcome.spokenTexts.join("\n"), at: input.roundNow ?? replayNow() });
@@ -1272,6 +1267,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               maxSeq: String(streamPlan.window.maxSeq),
               anchorSeq: String(streamPlan.window.anchorSeq),
               unreadCount: String(streamPlan.unreadCount),
+              social: renderSocialLine(groupBrain.snapshot(anchor.chatKey), fish.prompts.messages),
               extra: "",
             });
         const roundNow = replayNow();
@@ -1532,23 +1528,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const fresh = filterRecalledShardItems(incoming);
       if (fresh.length === 0) return "skipped";
       if (isGroupChatKey(chatKey)) {
-        const timedChance = engageSettingsOf(fishConfig().config, chatKey).timedChance;
-        const gateDecision = timedGate.decide(chatKey, {
-          now: replayNow(),
-          hasReplyToSelf: fresh.some((m) => m.quoted?.fromSelf === true),
-          timedChance,
-          random: deps.timedRandom ?? Math.random,
-        });
-        if (!gateDecision.allow) {
-          const skipPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20 });
-          if (skipPlan) {
-            groupStreamHost.markReadUpTo(chatKey, skipPlan.window.maxSeq);
-            console.log(`[鱼缸] ${chatKey} 定时拍概率门未中（p=${timedChance}），已推进锚点至 seq=${skipPlan.window.maxSeq}`);
-          }
-          advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
-          groupBrain.recordSilentBeat(chatKey);
-          return "skipped";
-        }
         const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20, matchSameSent: createGroupSameSentMatcher(chatKey, conv.id) });
         if (!streamPlan) return "skipped";
         const triggerText = renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
@@ -1556,6 +1535,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           maxSeq: String(streamPlan.window.maxSeq),
           anchorSeq: String(streamPlan.window.anchorSeq),
           unreadCount: String(streamPlan.unreadCount),
+          social: renderSocialLine(groupBrain.snapshot(chatKey), fish.prompts.messages),
           extra: "",
         });
         const roundNow = replayNow();
@@ -1744,7 +1724,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     },
     resetGroupPresence: (chatKey) => {
       groupBrain.reset(chatKey);
-      timedGate.reset(chatKey);
     },
     lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
   };

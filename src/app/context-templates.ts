@@ -3,8 +3,9 @@
  * 全部模型可见文本托管在 prompt/messages/round-input.jsonc 的 `brain_speaker_context` 分组，
  * 这里只做 key → 字段 的显式映射，供 Speaker 渲染（@yugang/context）与宿主（回退简报、必答重试等）复用。
  */
-import type { ContextTemplates } from "@yugang/context";
+import type { ContextTemplates, SocialSnapshot } from "@yugang/context";
 import { requireMessage } from "../prompt/messages.ts";
+import { renderTemplate } from "../prompt/index.ts";
 
 type MessageTable = Readonly<Record<string, string>>;
 
@@ -44,6 +45,21 @@ export function speakerProtocolOptions(messages: MessageTable | undefined): { si
     replyPrefix: requireMessage(messages, "speaker_reply_prefix"),
     extraSilentTokens: [requireMessage(messages, "speaker_legacy_silent_token")],
   };
+}
+
+/** 渲染群聊场感单行摘要（复用 brain_social_line / brain_one_on_one_* 模板并去掉尾换行）。 */
+export function renderSocialLine(snapshot: SocialSnapshot, messages: MessageTable | undefined): string {
+  const oneOnOne = snapshot.oneOnOne.active
+    ? renderTemplate(requireMessage(messages, "brain_one_on_one_active"), { alternations: String(snapshot.oneOnOne.alternations) })
+    : requireMessage(messages, "brain_one_on_one_idle");
+  return renderTemplate(requireMessage(messages, "brain_social_line"), {
+    windowMin: String(Math.round(snapshot.windowMs / 60_000)),
+    messageCount: String(snapshot.messageCount),
+    activeSpeakers: String(snapshot.activeSpeakers),
+    selfShare: snapshot.selfShare.toFixed(2),
+    quietBeats: String(snapshot.consecutiveQuietBeats),
+    oneOnOne,
+  }).trim();
 }
 
 /** 宿主侧（回退简报、自反馈、必答重试、身份行）使用的零散文案。 */

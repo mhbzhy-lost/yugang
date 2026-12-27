@@ -49,26 +49,3 @@ test("groupReadMessages 是受控字段：不再报未知键", () => {
   const { problems } = loadWith({ compact: { groupReadMessages: 120 } });
   assert.deepEqual(problems, []);
 });
-
-test("engage.timedChance 缺省 0.2、区间 0..1、非法回退且支持 byGroup 覆盖", () => {
-  assert.equal(ENGAGE_DEFAULTS.timedChance, 0.2);
-  assert.equal(loadWith({}).config.engage.timedChance, 0.2);
-  assert.equal(loadWith({ engage: { timedChance: 0 } }).config.engage.timedChance, 0);
-  assert.equal(loadWith({ engage: { timedChance: 1 } }).config.engage.timedChance, 1);
-  assert.equal(loadWith({ engage: { timedChance: 0.35 } }).config.engage.timedChance, 0.35);
-
-  const badHigh = loadWith({ engage: { timedChance: 1.5 } });
-  assert.equal(badHigh.config.engage.timedChance, 0.2);
-  assert.ok(badHigh.problems.some((p) => p.includes("timedChance")));
-
-  const badLow = loadWith({ engage: { timedChance: -0.1 } });
-  assert.equal(badLow.config.engage.timedChance, 0.2);
-  assert.ok(badLow.problems.some((p) => p.includes("timedChance")));
-
-  const withGroup = loadWith({
-    engage: { timedChance: 0.2, byGroup: { "659976571": { timedChance: 1 } } },
-  });
-  assert.deepEqual(withGroup.problems, []);
-  assert.equal(engageSettingsOf(withGroup.config, "qq:group:659976571").timedChance, 1);
-  assert.equal(engageSettingsOf(withGroup.config, "qq:group:999999999").timedChance, 0.2);
-});
