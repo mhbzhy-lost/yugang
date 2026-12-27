@@ -199,7 +199,7 @@ test("回放口径：纯 mock say_voice 拍计入发言拍、失败/超时拍不
     files: 1,
     badLines: 0,
   });
-  assert.match(report, /发言 1 \/ 3（33%）/);
+  assert.match(report, /逐拍发言：1 \/ 3 拍（33%）/);
   assert.match(report, /主鱼：语音 ×1/);
   const media = evaluateStyleGroup([], undefined, "qq:group:1", "默认", {
     roundSpokeCounts: [],
