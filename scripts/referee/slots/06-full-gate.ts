@@ -1,10 +1,10 @@
 /**
  * L3 slot 06: full gate running all unit tests + itbed self-test.
  */
-import { spawnSync } from "node:child_process";
 import type { SlotContext, SlotResult, SlotRunner, Violation } from "../kernel/contracts.ts";
 import { writeRawLog } from "../kernel/distiller.ts";
 import { parseNodeTestTap } from "./05-test-fast.ts";
+import { runProc } from "./proc.ts";
 
 export const slotFullGate: SlotRunner = {
   manifest: {
@@ -13,26 +13,24 @@ export const slotFullGate: SlotRunner = {
     budgetMs: 35000,
     cacheable: false,
   },
-  run(ctx: SlotContext): SlotResult {
+  async run(ctx: SlotContext): Promise<SlotResult> {
     const started = performance.now();
     const childEnv: NodeJS.ProcessEnv = { ...ctx.env, YUGANG_REFEREE_INNER_TEST: "1" };
     delete childEnv.NODE_TEST_CONTEXT;
-    const testProc = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.ts"], {
+    const testProc = await runProc(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.ts"], {
       cwd: ctx.repoRoot,
-      encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       env: childEnv,
     });
     const tap = parseNodeTestTap({
-      stdout: testProc.stdout ?? "",
-      stderr: testProc.stderr ?? "",
+      stdout: testProc.stdout,
+      stderr: testProc.stderr,
       exitCode: testProc.status,
       signal: testProc.signal,
     });
 
-    const itbedProc = spawnSync(process.execPath, ["scripts/itbed/driver.ts", "--self-test"], {
+    const itbedProc = await runProc(process.execPath, ["scripts/itbed/driver.ts", "--self-test"], {
       cwd: ctx.repoRoot,
-      encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
       env: ctx.env,
     });
@@ -93,7 +91,7 @@ export const slotFullGate: SlotRunner = {
       : writeRawLog(
           ctx.logDir,
           "06-full-gate",
-          `=== NODE TEST ===\n${testProc.stdout ?? ""}\n${testProc.stderr ?? ""}\n=== ITBED SELF-TEST ===\n${itbedProc.stdout ?? ""}\n${itbedProc.stderr ?? ""}`,
+          `=== NODE TEST ===\n${testProc.stdout}\n${testProc.stderr}\n=== ITBED SELF-TEST ===\n${itbedProc.stdout}\n${itbedProc.stderr}`,
         );
 
     return {

@@ -2,11 +2,12 @@
  * L3 slot 05: incremental fast test runner with 1-2 hop reverse dependency mapping.
  * Also exports shared TAP parser for both fast and gate slots.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
 import type { SlotContext, SlotResult, SlotRunner, TargetFailure } from "../kernel/contracts.ts";
 import { writeRawLog } from "../kernel/distiller.ts";
+import { parsePorcelainPaths, runGit } from "../kernel/guard.ts";
+import { runProc } from "./proc.ts";
 
 export interface TapSummary {
   passed: number;
@@ -104,6 +105,8 @@ export function selectFastTests(opts: {
   changedFiles: readonly string[];
   allTestFiles: readonly string[];
   coreContracts: readonly string[];
+  /** Above this many changed files the 2-hop expansion is skipped (default 12); full regression stays with verify:gate. */
+  maxHop2ChangedFiles?: number;
 }): string[] {
   const selected = new Set<string>();
   const available = new Set(opts.allTestFiles);
@@ -149,7 +152,7 @@ export function selectFastTests(opts: {
         selected.add(testFile);
         continue;
       }
-      for (const h1 of hop1) {
+      for (const h1 of changedSet.size <= (opts.maxHop2ChangedFiles ?? 12) ? hop1 : []) {
         if (!h1.endsWith(".ts")) continue;
         const hop2 = getImports(h1);
         if (hop2.some((d) => changedSet.has(d))) {
@@ -167,6 +170,25 @@ export function selectFastTests(opts: {
   return result;
 }
 
+/** Uncommitted worktree paths (staged + unstaged + untracked), ignoring referee scratch output. */
+export function listWorkspaceDirtyPaths(repoRoot: string): string[] {
+  const status = runGit(repoRoot, ["-c", "core.quotePath=false", "status", "--porcelain", "-uall"]);
+  return status === null ? [] : parsePorcelainPaths(status).filter((p) => !p.startsWith(".harness/")).sort();
+}
+
+/**
+ * Default (no --branch): uncommitted worktree changes win over the whole-branch set, so late-stage
+ * big branches do not degrade 05 into a near-full run. Clean worktree or explicit --branch => ctx.changedFiles.
+ */
+export function resolveFastTestChangedFiles(opts: {
+  explicitBranch: boolean;
+  dirtyPaths: readonly string[];
+  branchChangedFiles: readonly string[];
+}): readonly string[] {
+  if (opts.explicitBranch) return opts.branchChangedFiles;
+  return opts.dirtyPaths.length > 0 ? opts.dirtyPaths : opts.branchChangedFiles;
+}
+
 export const slotTestFast: SlotRunner = {
   manifest: {
     id: "05-test-fast",
@@ -174,7 +196,7 @@ export const slotTestFast: SlotRunner = {
     budgetMs: 8000,
     cacheable: false,
   },
-  run(ctx: SlotContext): SlotResult {
+  async run(ctx: SlotContext): Promise<SlotResult> {
     const started = performance.now();
     const testDir = join(ctx.repoRoot, "test");
     const allTests = existsSync(testDir)
@@ -185,7 +207,11 @@ export const slotTestFast: SlotRunner = {
       : [];
     let targets = selectFastTests({
       repoRoot: ctx.repoRoot,
-      changedFiles: ctx.changedFiles,
+      changedFiles: resolveFastTestChangedFiles({
+        explicitBranch: process.argv.includes("--branch"),
+        dirtyPaths: listWorkspaceDirtyPaths(ctx.repoRoot),
+        branchChangedFiles: ctx.changedFiles,
+      }),
       allTestFiles: allTests,
       coreContracts: ctx.spec.fast_test_core_contracts,
     });
@@ -217,22 +243,21 @@ export const slotTestFast: SlotRunner = {
     const childEnv: NodeJS.ProcessEnv = { ...ctx.env, YUGANG_REFEREE_INNER_TEST: "1" };
     // Node's test runner sets NODE_TEST_CONTEXT for child processes; strip it so nested TAP stays on stdout.
     delete childEnv.NODE_TEST_CONTEXT;
-    const proc = spawnSync(process.execPath, ["--test", "--test-reporter=tap", ...targets], {
+    const proc = await runProc(process.execPath, ["--test", "--test-reporter=tap", ...targets], {
       cwd: ctx.repoRoot,
-      encoding: "utf8",
       maxBuffer: 32 * 1024 * 1024,
       env: childEnv,
     });
     const tap = parseNodeTestTap({
-      stdout: proc.stdout ?? "",
-      stderr: proc.stderr ?? "",
+      stdout: proc.stdout,
+      stderr: proc.stderr,
       exitCode: proc.status,
       signal: proc.signal,
     });
     const ok = tap.failures.length === 0 && tap.todo === 0 && tap.cancelled === 0 && proc.status === 0;
     const rawLogPath = ok
       ? undefined
-      : writeRawLog(ctx.logDir, "05-test-fast", `${proc.stdout ?? ""}\n${proc.stderr ?? ""}`);
+      : writeRawLog(ctx.logDir, "05-test-fast", `${proc.stdout}\n${proc.stderr}`);
     const violations = [];
     if (tap.todo > 0) {
       violations.push({

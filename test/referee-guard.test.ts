@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ArchitectureSpec } from "../scripts/referee/kernel/contracts.ts";
@@ -14,6 +14,7 @@ import {
   computeKernelHashes,
   matchGlob,
   resolveBaseRef,
+  runAntiCheatGuards,
   scanHardSkips,
 } from "../scripts/referee/kernel/guard.ts";
 
@@ -309,6 +310,79 @@ test("删除/未暂存 rm/git mv 移出测试文件均报 test-file-deleted", ()
     const deleted = violations.filter((v) => v.rule === "test-file-deleted").map((v) => v.file).sort();
     assert.deepEqual(deleted, ["test/a.test.ts", "test/b.test.ts", "test/sample.test.ts"]);
     assert.ok(readFileSync(join(f.dir, "scripts/sample.ts"), "utf8").length > 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("未改动的测试文件零额外 git show：仅对相对 baseRef 实际变化的测试做断言对比", () => {
+  const f = initFixtureRepo();
+  const traceLog = join(f.dir, "..", `yg-ref-guard-trace-${process.pid}.log`);
+  const prevTrace = process.env.GIT_TRACE;
+  try {
+    git(f.dir, ["checkout", "-b", "feat/many-tests"]);
+    for (let i = 0; i < 40; i += 1) {
+      writeFileRel(f.dir, `test/gen${i}.test.ts`, 'import assert from "node:assert/strict";\nassert.ok(true);\n');
+    }
+    git(f.dir, ["add", "."]);
+    git(f.dir, ["commit", "-m", "feat: many tests"]);
+    writeFileRel(f.dir, "test/b.test.ts", 'import assert from "node:assert/strict";\n// assert.ok(true);\n');
+
+    process.env.GIT_TRACE = traceLog;
+    const violations = checkAssertionDelta({ repoRoot: f.dir, spec: f.spec, env: {} });
+    const trace = existsSync(traceLog) ? readFileSync(traceLog, "utf8") : "";
+    const shows = trace.split("\n").filter((l) => /git show\b/.test(l));
+
+    assert.deepEqual(violations.map((v) => v.rule), ["assertion-delta-drop"]);
+    assert.equal(violations[0]!.file, "test/b.test.ts");
+    // ≤ 1 × trustedControl show(spec/architecture.json; memoized per sha) + exactly 1 × changed test; untouched tests never shown
+    const testShows = shows.filter((l) => /git show [0-9a-f]+:test\//.test(l));
+    assert.equal(testShows.length, 1, `expected exactly 1 test-file git show, got:\n${shows.join("\n")}`);
+    assert.ok(testShows[0]!.includes("test/b.test.ts"));
+    assert.ok(shows.length <= 2, `unexpected extra git show:\n${shows.join("\n")}`);
+  } finally {
+    if (prevTrace === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = prevTrace;
+    rmSync(traceLog, { force: true });
+    f.cleanup();
+  }
+});
+
+test("main HEAD 未提交态：已暂存/未暂存的降断言与暂存删除同样被拦截", () => {
+  const f = initFixtureRepo();
+  try {
+    const resolved = resolveBaseRef(f.dir, undefined, {});
+    assert.equal(resolved.onMainHead, true);
+    writeFileRel(f.dir, "test/a.test.ts", 'import assert from "node:assert/strict";\nassert.equal(1, 1);\n');
+    git(f.dir, ["add", "test/a.test.ts"]); // staged drop
+    writeFileRel(f.dir, "test/b.test.ts", 'import assert from "node:assert/strict";\n// assert.ok(true);\n');
+    git(f.dir, ["rm", "-f", "test/sample.test.ts"]); // staged deletion
+
+    const violations = checkAssertionDelta({ repoRoot: f.dir, spec: f.spec, env: {} });
+    const drops = violations.filter((v) => v.rule === "assertion-delta-drop").map((v) => v.file).sort();
+    const deleted = violations.filter((v) => v.rule === "test-file-deleted").map((v) => v.file).sort();
+    assert.deepEqual(drops, ["test/a.test.ts", "test/b.test.ts"]);
+    assert.deepEqual(deleted, ["test/sample.test.ts"]);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("runAntiCheatGuards 尊重显式 opts.baseRef：默认 merge-base 拦截已提交删除，显式传 HEAD 则以其为基线", () => {
+  const f = initFixtureRepo();
+  try {
+    git(f.dir, ["checkout", "-b", "feat/rm-committed"]);
+    git(f.dir, ["rm", "-q", "test/sample.test.ts"]);
+    git(f.dir, ["commit", "-q", "-m", "feat: drop sample test"]);
+    const head = git(f.dir, ["rev-parse", "HEAD"]);
+
+    const byDefault = runAntiCheatGuards({ repoRoot: f.dir, spec: f.spec, env: {} });
+    assert.deepEqual(byDefault.violations.map((v) => v.rule), ["test-file-deleted"]);
+    assert.equal(byDefault.violations[0]!.file, "test/sample.test.ts");
+
+    const explicit = runAntiCheatGuards({ repoRoot: f.dir, spec: f.spec, baseRef: head, env: {} });
+    assert.deepEqual(explicit.violations, []);
+    assert.equal(explicit.overrideActive, false);
   } finally {
     f.cleanup();
   }

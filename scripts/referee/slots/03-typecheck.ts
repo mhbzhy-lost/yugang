@@ -1,42 +1,36 @@
 /**
  * L3 slot 03: TypeScript strict check (fast) + full-repo error ratchet (gate).
  */
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SlotContext, SlotResult, SlotRunner, Violation } from "../kernel/contracts.ts";
 import { writeRawLog } from "../kernel/distiller.ts";
+import { runProc } from "./proc.ts";
 
 function findTscBin(repoRoot: string): string {
   const local = join(repoRoot, "node_modules", ".bin", "tsc");
   return existsSync(local) ? local : "tsc";
 }
 
-function runTsc(repoRoot: string, projectPath: string): {
+async function runTsc(repoRoot: string, projectPath: string): Promise<{
   ok: boolean;
   output: string;
   errorCount: number;
   configOrCrashError: boolean;
-} {
+}> {
   const tsc = findTscBin(repoRoot);
-  try {
-    const out = execFileSync(tsc, ["--noEmit", "-p", projectPath], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { ok: true, output: out, errorCount: 0, configOrCrashError: false };
-  } catch (err) {
-    const e = err as { status?: number | null; stdout?: string; stderr?: string; message?: string; code?: string };
-    const output = `${e.stdout ?? ""}\n${e.stderr ?? ""}`.trim() || e.message || "tsc failed";
+  const e = await runProc(tsc, ["--noEmit", "-p", projectPath], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 });
+  if (e.status === 0) {
+    return { ok: true, output: e.stdout, errorCount: 0, configOrCrashError: false };
+  }
+  {
+    const output = `${e.stdout}\n${e.stderr}`.trim() || e.error?.message || "tsc failed";
     const errorCount = (output.match(/error TS\d+:/g) ?? []).length;
     const hasConfigError = /error TS(?:50\d\d|18003):/.test(output);
-    const crashed = e.status === null || e.code === "ENOENT" || errorCount === 0 || hasConfigError;
+    const crashed = e.status === null || e.error?.code === "ENOENT" || errorCount === 0 || hasConfigError;
     return { ok: false, output, errorCount, configOrCrashError: crashed };
   }
 }
-
 export const slotTypecheckFast: SlotRunner = {
   manifest: {
     id: "03-typecheck-fast",
@@ -44,10 +38,10 @@ export const slotTypecheckFast: SlotRunner = {
     budgetMs: 3000,
     cacheable: true,
   },
-  run(ctx: SlotContext): SlotResult {
+  async run(ctx: SlotContext): Promise<SlotResult> {
     const started = performance.now();
     const project = join(ctx.repoRoot, ctx.spec.typecheck.strict_tsconfig);
-    const res = runTsc(ctx.repoRoot, project);
+    const res = await runTsc(ctx.repoRoot, project);
     if (res.ok) {
       return {
         slotId: "03-typecheck-fast",
@@ -97,7 +91,7 @@ export const slotTypecheckRatchet: SlotRunner = {
     budgetMs: 8000,
     cacheable: false,
   },
-  run(ctx: SlotContext): SlotResult {
+  async run(ctx: SlotContext): Promise<SlotResult> {
     const started = performance.now();
     const harnessDir = join(ctx.repoRoot, ".harness");
     mkdirSync(harnessDir, { recursive: true });
@@ -118,7 +112,7 @@ export const slotTypecheckRatchet: SlotRunner = {
     };
     writeFileSync(ratchetPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     try {
-      const res = runTsc(ctx.repoRoot, ratchetPath);
+      const res = await runTsc(ctx.repoRoot, ratchetPath);
       if (res.configOrCrashError) {
         const rawLogPath = writeRawLog(ctx.logDir, "03-typecheck-ratchet", res.output);
         return {

@@ -128,16 +128,23 @@ test("scheduler 按 lanes 过滤并在 gate 强制禁用缓存", async () => {
 test("fast 有界并发：4 个 80ms 槽位总耗时显著低于串行和", async () => {
   const f = initTempRepo();
   try {
+    const intervals: Array<{ start: number; end: number }> = [];
     const slots: SlotRunner[] = Array.from({ length: 4 }, (_, i) => ({
       manifest: { id: `c-${i}`, lanes: ["fast"] as const, budgetMs: 1000, cacheable: false },
       run: async () => {
+        const start = Date.now();
         await new Promise((r) => setTimeout(r, 80));
+        intervals.push({ start, end: Date.now() });
         return { slotId: `c-${i}`, ok: true, durationMs: 80, targetsPassed: 1, targetsTotal: 1, skippedCount: 0, violations: [], failures: [] };
       },
     }));
     const res = await runSlots({ repoRoot: f.dir, lane: "fast", slots, spec: f.spec, concurrency: 4, noCache: true });
     assert.equal(res.slots.length, 4);
-    assert.ok(res.durationMs < 240, `expected parallel < 240ms, got ${res.durationMs}ms`);
+    // Load-independent proof: with concurrency 4 all four 80ms slots share a common overlap window.
+    assert.equal(intervals.length, 4);
+    const latestStart = Math.max(...intervals.map((i) => i.start));
+    const earliestEnd = Math.min(...intervals.map((i) => i.end));
+    assert.ok(latestStart < earliestEnd, `slots did not run concurrently: ${JSON.stringify(intervals)}`);
   } finally {
     f.cleanup();
   }

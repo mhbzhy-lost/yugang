@@ -91,7 +91,7 @@ export function resolveBaseRef(
   return { baseRef: head, onMainHead: true };
 }
 
-function parsePorcelainPaths(output: string | null): string[] {
+export function parsePorcelainPaths(output: string | null): string[] {
   if (!output) return [];
   const files = new Set<string>();
   for (const rawLine of output.split("\n")) {
@@ -144,8 +144,13 @@ function readJsonAtRef<T>(repoRoot: string, ref: string | null, relPath: string)
   try { return JSON.parse(raw) as T; } catch { return null; }
 }
 
+const TRUSTED_SPEC_MEMO = new Map<string, Partial<ArchitectureSpec> | null>();
+
 function trustedControl(repoRoot: string, baseRef: string | null) {
-  const baseSpec = readJsonAtRef<Partial<ArchitectureSpec>>(repoRoot, baseRef, "spec/architecture.json");
+  // Commit content is immutable: memoize the trusted spec per full sha (never per mutable ref name).
+  const sha = baseRef && /^[0-9a-f]{40}$/.test(baseRef) ? baseRef : null;
+  const baseSpec = (sha ? TRUSTED_SPEC_MEMO.get(sha) : undefined) ?? readJsonAtRef<Partial<ArchitectureSpec>>(repoRoot, baseRef, "spec/architecture.json");
+  if (sha) TRUSTED_SPEC_MEMO.set(sha, baseSpec);
   return {
     kernelDir: baseSpec?.kernel?.dir ?? DEFAULT_CONTROL.kernelDir,
     lockFile: baseSpec?.kernel?.lock_file ?? DEFAULT_CONTROL.lockFile,
@@ -301,22 +306,21 @@ export function checkAssertionDelta(opts: {
   }
   if (!resolved.baseRef) return [];
   const ctrl = trustedControl(opts.repoRoot, resolved.baseRef);
-  const treeOut = runGit(opts.repoRoot, ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", resolved.baseRef, "--", "test"]);
-  const baseTests = (treeOut ?? "")
-    .split("\n")
-    .map((s) => normalizeRelPath(s.trim()))
-    .filter((rel) => rel && ctrl.testGlobs.some((g) => matchGlob(rel, g)))
-    .sort();
   const assertRe = new RegExp(ctrl.assertionRegex, "g");
   const violations: Violation[] = [];
-  for (const rel of baseTests) {
+  // Only tests differing from baseRef can lose assertions (untouched files equal baseRef by definition):
+  // committed diff (excluding additions) ∪ tracked worktree status; untracked files have no baseline. git failure => scan all (fail-closed).
+  const diffOut = runGit(opts.repoRoot, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "--diff-filter=a", resolved.baseRef, "--", "test"]);
+  const statusOut = runGit(opts.repoRoot, ["-c", "core.quotePath=false", "status", "--porcelain", "-uall"]);
+  const touched = diffOut === null || statusOut === null ? listFilesByGlobs(opts.repoRoot, ctrl.testGlobs) : [...diffOut.split("\n").map((s) => normalizeRelPath(s.trim())), ...parsePorcelainPaths(statusOut.split("\n").filter((l) => !l.startsWith("?? ")).join("\n"))];
+  for (const rel of Array.from(new Set(touched)).filter((r) => r && ctrl.testGlobs.some((g) => matchGlob(r, g))).sort()) {
+    const baseSrc = runGit(opts.repoRoot, ["show", `${resolved.baseRef}:${rel}`]);
+    if (baseSrc === null) continue; // not in baseRef (new test) => nothing to protect
     const full = join(opts.repoRoot, rel);
     if (!existsSync(full) || !statSync(full).isFile()) {
       violations.push(mkV("test-file-deleted", rel, 1, "existing test file was deleted or moved out of test/", "restore the test file instead of deleting or moving it"));
       continue;
     }
-    const baseSrc = runGit(opts.repoRoot, ["show", `${resolved.baseRef}:${rel}`]);
-    if (baseSrc === null) continue;
     const baseCount = (stripJsCommentsAndStrings(baseSrc).match(assertRe) ?? []).length;
     const curCount = (stripJsCommentsAndStrings(readFileSync(full, "utf8")).match(assertRe) ?? []).length;
     if (curCount < baseCount) {
@@ -329,10 +333,14 @@ export function checkAssertionDelta(opts: {
 export function runAntiCheatGuards(opts: {
   repoRoot: string; spec: ArchitectureSpec; baseRef?: string; env?: NodeJS.ProcessEnv;
 }): { violations: Violation[]; overrideActive: boolean } {
-  const k = checkKernelLock(opts);
-  const p = checkProtectedZone(opts);
+  // Resolve the merge-base once for all four checks instead of 4× forks; an explicit opts.baseRef is honored as-is.
+  const resolved = opts.baseRef ? { baseRef: opts.baseRef, missingInCi: false } : resolveBaseRef(opts.repoRoot, undefined, opts.env);
+  const baseRef = resolved.baseRef && !resolved.missingInCi ? resolved.baseRef : undefined;
+  const scoped = { ...opts, baseRef };
+  const k = checkKernelLock(scoped);
+  const p = checkProtectedZone(scoped);
   return {
-    violations: [...k.violations, ...p.violations, ...scanHardSkips(opts), ...checkAssertionDelta(opts)],
+    violations: [...k.violations, ...p.violations, ...scanHardSkips(scoped), ...checkAssertionDelta(scoped)],
     overrideActive: k.overrideActive || p.overrideActive,
   };
 }
