@@ -17,6 +17,7 @@ import { renderDownloadTask } from "../src/subagents/download/index.ts";
 import { buildDrawHistoryBlock } from "../src/tools/draw/cloud-args.ts";
 import { buildNewsSandboxTask, type NewsSandboxLayout } from "../src/external/news-sandbox.ts";
 import { renderTemplate } from "../src/prompt/index.ts";
+import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const PROMPTS = join(ROOT, "prompt");
@@ -26,11 +27,12 @@ function customPromptRoot(patch: { messages?: Record<string, string>; frames?: R
   const tmp = mkdtempSync(join(tmpdir(), "yg-subagent-frames-"));
   cpSync(PROMPTS, tmp, { recursive: true });
   if (patch.messages) {
-    const path = join(tmp, "messages", "subagents.md");
+    const path = join(tmp, "messages", "subagents.jsonc");
     let text = readFileSync(path, "utf8");
     for (const [key, value] of Object.entries(patch.messages)) {
-      const replaced = text.replace(new RegExp(`^${key}: .*$`, "m"), `${key}: ${value}`);
-      assert.notEqual(replaced, text, `subagents.md 应存在 key ${key}`);
+      // 改写成合法 JSONC 行（尾逗号合法），值经 JSON.stringify 转义
+      const replaced = text.replace(new RegExp(`^\\s*"${key}": .*$`, "m"), () => `  "${key}": ${JSON.stringify(value)},`);
+      assert.notEqual(replaced, text, `subagents.jsonc 应存在 key ${key}`);
       text = replaced;
     }
     writeFileSync(path, text);
@@ -125,13 +127,11 @@ test("Task 3 范围文件不再硬编码模型可见文案（逐文件字面量�
   }
 });
 
-test("subagents.md 新增条目严格单行，且 frames 模板变量齐全", () => {
-  const text = readFileSync(join(PROMPTS, "messages", "subagents.md"), "utf8");
-  for (const line of text.split("\n")) {
-    const match = /^([a-z0-9_]+):\s*(.*)$/.exec(line);
-    if (!match) continue;
-    if (!/^(envelope|draw_(task|backend|card|role|history)|news_|research_|eh_|meme_ingest_|download_|dl_|browser_|coding_|replay_mock_)/.test(match[1]!)) continue;
-    assert.ok(!match[2]!.includes("\\n"), `${match[1]} 含 \\n 转义换行（Task 3 条目须由代码 lines.join 拼行）`);
+test("subagents.jsonc 新增条目严格单行，且 frames 模板变量齐全", () => {
+  const entries = parseJsoncMessageTable(readFileSync(join(PROMPTS, "messages", "subagents.jsonc"), "utf8"), "subagents.jsonc").entries;
+  for (const { key, text } of entries) {
+    if (!/^(envelope|draw_(task|backend|card|role|history)|news_|research_|eh_|meme_ingest_|download_|dl_|browser_|coding_|replay_mock_)/.test(key)) continue;
+    assert.ok(!text.includes("\n"), `${key} 含换行（Task 3 条目须由代码 lines.join 拼行）`);
   }
   assert.match(readFileSync(join(PROMPTS, "frames", "news-sandbox-task.md"), "utf8"), /\{\{(day_header|total|index_file|topics|priority_block|submit)\}\}/);
   assert.equal(renderTemplate("{{submit}}", { submit: "x" }), "x");

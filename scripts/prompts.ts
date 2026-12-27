@@ -8,7 +8,7 @@
  * 另有 agents/draw-model-guides.md 底模专属使用指南，注入两个画图 Agent 的底模目录），以及每个工具包的
  * src/tools/<name>/（TOOL.md 摘要与使用指南 + schema.json + messages.json 工具专属文案，
  * 唯一模型侧来源）。本脚本三处都列，并按 loader 的真实注册结果列出全静态 eager 工具面；工具文案
- * 按归属分别列出（中心 prompt/messages/*.md 领域目录与各工具的 messages.json，后者已由 loader 合并
+ * 按归属分别列出（中心 prompt/messages/*.jsonc 领域目录与各工具的 messages.json，后者已由 loader 合并
  * 进全局 messages 视图）。
  * 只读仓库文件，不读 .env、不读凭据。
  */
@@ -85,7 +85,7 @@ for (const manifest of surface.manifests) {
   console.log(`    参数：${params}`);
   console.log(
     messageKeys.length === 0
-      ? "    文案：（无 messages.json，文案走中心 prompt/messages/*.md）"
+      ? "    文案：（无 messages.json，文案走中心 prompt/messages/*.jsonc）"
       : `    文案（messages.json）：${messageKeys.join(", ")}`,
   );
 }
@@ -99,13 +99,13 @@ for (const paragraph of prompts.runtime.split("\n\n")) console.log(`  ${paragrap
 
 const totalMessages = Object.keys(prompts.messages).length;
 console.log(
-  `\n== 工具文案：中心 ${centerMessageCount} 条（prompt/messages/*.md）+ 工具块 ${totalMessages - centerMessageCount} 条 = 合并视图 ${totalMessages} 条\n`,
+  `\n== 工具文案：中心 ${centerMessageCount} 条（prompt/messages/*.jsonc）+ 工具块 ${totalMessages - centerMessageCount} 条 = 合并视图 ${totalMessages} 条\n`,
 );
-console.log("  中心（宿主/共享层，prompt/messages/*.md，按领域文件顺序）前 6 条：");
+console.log("  中心（宿主/共享层，prompt/messages/*.jsonc，按领域文件顺序）前 6 条：");
 for (const [code, text] of Object.entries(prompts.messages).slice(0, 6)) {
   console.log(`    ${code.padEnd(16)} ${text}`);
 }
-console.log("  …（其余见 prompt/messages/<领域>.md）");
+console.log("  …（其余见 prompt/messages/<领域>.jsonc）");
 console.log("  工具专属（各自 messages.json，loader 合并时撞车会报错）：");
 for (const manifest of surface.manifests) {
   const keys = Object.keys(manifest.messages);

@@ -2,7 +2,7 @@
  * 所有 prompt 都在磁盘上的文件里，代码里一个字都不内嵌。
  *
  * 文案分两个目录（工具包在 src/tools/ 下，不在这里）：
- *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown，不混 .json；
+ *  - prompt/：主鱼的人格书、共享文案与压缩/抽取提示词，纯 Markdown（中心文案表仅 messages/*.jsonc）；
  *  - agents/<name>/：独立子 Agent 的 system.md / retry.md / tool.json / tools.json（本地 local-draw 画图 Agent、
  *    浏览器 browser、新闻 news 与 4 个异步子代理 draw / research / eh / meme-ingest 及 coding），由 loadPrompts(root, agentsRoot?) 从 agentsRoot 单独读取；
  *    异步子代理（news / draw / research / eh / sandbox / meme-ingest）统一经通用 loadAgentBundle(agentsRoot, name)

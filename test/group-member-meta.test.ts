@@ -84,6 +84,7 @@ const pipelineModule = await import("../src/inbound/pipeline.ts");
 const chatlogModule = await import("../src/records/chatlog.ts");
 const state = await import("../src/app/state.ts");
 const rounds = await import("../src/app/rounds.ts");
+import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { localDay } = await import("../src/records/usage.ts");
 
@@ -917,20 +918,22 @@ test("pipeline：debounce 路径（@ 轮进 15 秒窗口）的 burst 也带上�
 
 // ───────────────────────── prompt 文案与装配守卫 ─────────────────────────
 
-test("prompt/messages/round-input.md 新增三个模板 key，scenes/group.md 补记身份标签语义", () => {
+test("prompt/messages/round-input.jsonc 新增三个模板 key，scenes/group.md 补记身份标签语义", () => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   assert.equal(prompts.messages["message_group_owner"], "[群主]");
   assert.equal(prompts.messages["message_group_admin"], "[管理员]");
   assert.equal(prompts.messages["message_group_title"], "[头衔:{{title}}]");
   // 三个 key 紧跟 message_watched 之后
-  const raw = readFileSync(join(ROOT, "prompt", "messages", "round-input.md"), "utf8");
-  const watchedAt = raw.indexOf("message_watched: [特别关注]");
-  const ownerAt = raw.indexOf("message_group_owner: [群主]");
-  const adminAt = raw.indexOf("message_group_admin: [管理员]");
-  const titleAt = raw.indexOf("message_group_title: [头衔:{{title}}]");
-  assert.ok(watchedAt > 0 && ownerAt > watchedAt && adminAt > ownerAt && titleAt > adminAt, "三个 key 紧跟 message_watched 之后且顺序固定");
-  const between = raw.slice(watchedAt + "message_watched: [特别关注]".length, ownerAt).split("\n").filter((l) => l.length > 0);
-  assert.ok(between.every((l) => l.startsWith("#")), "message_watched 与 message_group_owner 之间只允许注释行");
+  const raw = readFileSync(join(ROOT, "prompt", "messages", "round-input.jsonc"), "utf8");
+  const entries = parseJsoncMessageTable(raw, "round-input.jsonc").entries;
+  const at = (key: string) => entries.findIndex((entry) => entry.key === key);
+  const watchedAt = at("message_watched");
+  assert.ok(watchedAt > 0, "message_watched 应在 round-input.jsonc");
+  assert.deepEqual(
+    entries.slice(watchedAt + 1, watchedAt + 4).map((entry) => entry.key),
+    ["message_group_owner", "message_group_admin", "message_group_title"],
+    "三个 key 紧跟 message_watched 之后且顺序固定",
+  );
 
   const group = prompts.scenes.group ?? "";
   assert.ok(

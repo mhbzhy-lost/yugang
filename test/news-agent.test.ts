@@ -84,6 +84,7 @@ import { createNewsPublisher } from "../src/external/news-runtime.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { allToolMessages } from "./support/tool-messages.ts";
 import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
+import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 import { NEWS_DEFAULTS, NEWS_TOPIC_OUTPUT_MAX } from "../src/news-config.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { OutboxDoc } from "../src/store.ts";
@@ -748,9 +749,9 @@ test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silen
   }
   const index = readFileSync(join(REPO_ROOT, "src", "index.ts"), "utf8");
   assert.doesNotMatch(index, /app\.use\(news/);
-  const messages = readFileSync(join(REPO_ROOT, "prompt", "messages", "human-commands.md"), "utf8");
-  assert.doesNotMatch(messages, /news_preparing_reply|say_silent/);
-  for (const key of ["news_header", "news_topic", "news_item", "news_closing"]) assert.match(messages, new RegExp(`^${key}: `, "m"), key);
+  const messages = parseJsoncMessageTable(readFileSync(join(REPO_ROOT, "prompt", "messages", "human-commands.jsonc"), "utf8"), "human-commands.jsonc").table;
+  for (const banned of ["news_preparing_reply", "say_silent"]) assert.ok(!Object.hasOwn(messages, banned), `human-commands.jsonc 不得含 ${banned}`);
+  for (const key of ["news_header", "news_topic", "news_item", "news_closing"]) assert.ok(Object.hasOwn(messages, key), key);
   const example = readFileSync(join(REPO_ROOT, "fish.config.example"), "utf8");
   assert.doesNotMatch(example, /preparationMinutes/);
   const toolDoc = readFileSync(join(REPO_ROOT, "src", "tools", "config", "TOOL.md"), "utf8");

@@ -324,7 +324,7 @@ const PROFILE_ITEM_CAP = 5;
 /**（终审 #8：机械降级路径不内嵌中文文案），必须无条件可渲染，不许因文案缺失卡死换页。 */
 const TIME_HEADER_FALLBACK = "{{count}} · {{start}} ~ {{end}}";
 
-/** 条目状态词：唯一来源是 prompt/messages/context-memory.md（卡片渲染与旧剖面回读共用，回读正则由同一组词动态构造）。 */
+/** 条目状态词：唯一来源是 prompt/messages/context-memory.jsonc（卡片渲染与旧剖面回读共用，回读正则由同一组词动态构造）。 */
 function threadStatusOf(status: "open" | "done", messages: MessageTable): string {
   return requireMessage(messages, status === "open" ? "compact_thread_open" : "compact_thread_done");
 }

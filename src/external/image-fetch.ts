@@ -50,7 +50,7 @@ export class ImageFetchError extends Error {
   }
 }
 
-/** 模型可见的抓图失败原因：文案唯一来自 prompt/messages/subagents.md（fetch_image_err_*）。 */
+/** 模型可见的抓图失败原因：文案唯一来自 prompt/messages/subagents.jsonc（fetch_image_err_*）。 */
 function fetchImageError(code: ImageFetchErrorCode, key: string, vars: Record<string, string> = {}): ImageFetchError {
   return new ImageFetchError(code, renderPromptMessage(undefined, key, vars));
 }

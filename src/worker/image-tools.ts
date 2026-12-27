@@ -113,7 +113,7 @@ function parseRegionArg(raw: unknown, messages: Readonly<Record<string, string>>
   return region;
 }
 
-/** 图片搜索结果文案（prefixes / 标签）唯一来自 prompt/messages/subagents.md；缩进与拼接留在代码。 */
+/** 图片搜索结果文案（prefixes / 标签）唯一来自 prompt/messages/subagents.jsonc；缩进与拼接留在代码。 */
 function formatImageSearchResults(items: readonly DeepSeekImageSearchItem[], messages: Readonly<Record<string, string>> | undefined): string {
   if (items.length === 0) return requireMessage(messages, "worker_image_search_empty");
   return items

@@ -105,7 +105,7 @@ function sanitizeSourceText(raw: string, maxChars: number): { text: string; trun
 }
 
 export async function expandDownloadInput(opts: ExpandDownloadInputOptions): Promise<ExpandedDownloadInput> {
-  // 引用 / 合集展开的行标签走文案表（prompt/messages/subagents.md）；缩进等排版留在代码
+  // 引用 / 合集展开的行标签走文案表（prompt/messages/subagents.jsonc）；缩进等排版留在代码
   const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars, opts.promptRoot);
   const maxDepth = opts.maxDepth ?? DEFAULT_MAX_DEPTH;
   const maxNodes = opts.maxNodes ?? DEFAULT_MAX_NODES;

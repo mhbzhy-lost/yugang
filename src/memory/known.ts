@@ -10,7 +10,7 @@ import { MEMORY_CAPS, type MemoryState } from "./model.ts";
 import { byAgeHits } from "./patch.ts";
 import { monthAnchor } from "./render.ts";
 
-/** 已知记忆分节头：唯一来源 prompt/messages/context-memory.md（抽取器按同一头截断，见 memory/extract.ts）。 */
+/** 已知记忆分节头：唯一来源 prompt/messages/context-memory.jsonc（抽取器按同一头截断，见 memory/extract.ts）。 */
 export function knownLoreHeader(): string {
   return requireMessage(undefined, "memory_known_lore_header");
 }

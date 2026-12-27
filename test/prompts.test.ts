@@ -14,6 +14,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
+import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 import {
   PROMPT_FRAME_FILES,
   PROMPT_GUIDE_FILES,
@@ -198,9 +199,9 @@ test("模板缺变量直接报错，不留半渲染的 prompt", () => {
   assert.equal(renderTemplate("{{what}}", { what: "x" }), "x");
 });
 
-test("messages.md 格式错误会报出行号，重复 key 直接报错", () => {
-  assert.throws(() => parseMessageTable("ok: fine\n这不是 key value", "m.md"), /m\.md:2/);
-  assert.throws(() => parseMessageTable("dup: 一\ndup: 二", "m.md"), /m\.md:2.*重复/);
+test("messages/*.jsonc 格式错误会报出行号，重复 key 直接报错", () => {
+  assert.throws(() => parseMessageTable('{ "ok": "fine",\n这不是 key value', "m.jsonc"), /m\.jsonc:2/);
+  assert.throws(() => parseMessageTable('{ "dup": "一", "dup": "二" }', "m.jsonc"), /m\.jsonc:1.*重复/);
 });
 
 test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
@@ -212,26 +213,26 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
 });
 
-test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名零空值，根级残留 / 未知文件 / .json / 跨文件重名一律拒启", () => {
+test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名零空值，根级残留 / 未知文件 / .md / .json / 跨文件重名一律拒启", () => {
   const centerKeys = Object.keys(loadPrompts(PROMPTS).messages);
   assert.ok(centerKeys.length > 400, "中心文案 key 应全部登记在 messages/ 下");
   assert.equal(new Set(centerKeys).size, centerKeys.length, "合并视图零重复 key");
   assert.ok(Object.values(loadPrompts(PROMPTS).messages).every((text) => typeof text === "string" && text.trim().length > 0), "零空值");
   assert.equal(existsSync(join(PROMPTS, "messages.md")), false, "根级旧 prompt/messages.md 必须删除");
   assert.deepEqual(readdirSync(join(PROMPTS, "messages")).sort(), [...PROMPT_MESSAGE_FILES].sort(), "messages/ 只允许 6 个登记文件");
-  const perFile = PROMPT_MESSAGE_FILES.map((file) => Object.keys(parseMessageTable(readFileSync(join(PROMPTS, "messages", file), "utf8"), file)));
+  const perFile = PROMPT_MESSAGE_FILES.map((file) => parseJsoncMessageTable(readFileSync(join(PROMPTS, "messages", file), "utf8"), file).entries.map((entry) => entry.key));
   assert.equal(perFile.flat().length, centerKeys.length, "6 文件 key 总和 = 合并视图条数");
   assert.equal(new Set(perFile.flat()).size, centerKeys.length, "跨文件零重名");
   assert.ok(perFile.every((keys) => keys.length > 0));
   assert.deepEqual(new Set(centerKeys), new Set(perFile.flat()));
   // 领域归属抽查（顺序：round-input / style-hints / egress-errors / context-memory / subagents / human-commands）
   const expected: Record<string, string[]> = {
-    "round-input.md": ["message_group_header", "message_history_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_action_1", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
-    "style-hints.md": ["style_hint_closer", "style_hint_streak_brake", "engage_policy_master_voice", "private_master_voice_hint"],
-    "egress-errors.md": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
-    "context-memory.md": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
-    "subagents.md": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
-    "human-commands.md": ["cmd_compacted", "cmd_memory_ok", "coding_failed", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing", "compact_fallback_log", "cmd_chat_draw_on"],
+    "round-input.jsonc": ["message_group_header", "message_history_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_action_1", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
+    "style-hints.jsonc": ["style_hint_closer", "style_hint_streak_brake", "engage_policy_master_voice", "private_master_voice_hint"],
+    "egress-errors.jsonc": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
+    "context-memory.jsonc": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
+    "subagents.jsonc": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
+    "human-commands.jsonc": ["cmd_compacted", "cmd_memory_ok", "coding_failed", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing", "compact_fallback_log", "cmd_chat_draw_on"],
   };
   for (const [file, keys] of Object.entries(expected)) {
     const got = perFile[PROMPT_MESSAGE_FILES.indexOf(file)]!;
@@ -247,21 +248,26 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
     assert.throws(() => loadPrompts(join(tmp, "legacy"), AGENTS_ROOT), /messages\.md/);
     // 未知文件拒启
     cpSync(PROMPTS, join(tmp, "unknown"), { recursive: true });
-    writeFileSync(join(tmp, "unknown", "messages", "extra.md"), "extra: 1\n");
-    assert.throws(() => loadPrompts(join(tmp, "unknown"), AGENTS_ROOT), /extra\.md/);
+    writeFileSync(join(tmp, "unknown", "messages", "extra.jsonc"), '{ "extra": "1" }');
+    assert.throws(() => loadPrompts(join(tmp, "unknown"), AGENTS_ROOT), /extra\.jsonc/);
+    // 旧 .md 残留拒启
+    cpSync(PROMPTS, join(tmp, "md"), { recursive: true });
+    writeFileSync(join(tmp, "md", "messages", "round-input.md"), "old: 1\n");
+    assert.throws(() => loadPrompts(join(tmp, "md"), AGENTS_ROOT), /round-input\.md.*只认 \.jsonc/);
     // .json 拒启
     cpSync(PROMPTS, join(tmp, "json"), { recursive: true });
     writeFileSync(join(tmp, "json", "messages", "round-input.json"), "{}");
     assert.throws(() => loadPrompts(join(tmp, "json"), AGENTS_ROOT), /round-input\.json/);
     // 跨文件重名：报出两个文件名与行号
     cpSync(PROMPTS, join(tmp, "dup"), { recursive: true });
-    const stylePath = join(tmp, "dup", "messages", "style-hints.md");
-    writeFileSync(stylePath, `${readFileSync(stylePath, "utf8")}\nsay_sent: 重复\n`);
+    const stylePath = join(tmp, "dup", "messages", "style-hints.jsonc");
+    // 在闭合花括号前塞一条与 egress-errors.jsonc 撞车的 key
+    writeFileSync(stylePath, `${readFileSync(stylePath, "utf8").replace(/\n}\s*$/, '\n  "say_sent": "重复",\n}\n')}`);
     assert.throws(
       () => loadPrompts(join(tmp, "dup"), AGENTS_ROOT),
       (error: unknown) => {
         const text = String((error as Error).message);
-        return /say_sent/.test(text) && /egress-errors\.md:\d+/.test(text) && /style-hints\.md:\d+/.test(text);
+        return /say_sent/.test(text) && /egress-errors\.jsonc:\d+/.test(text) && /style-hints\.jsonc:\d+/.test(text);
       },
       "跨文件重名必须报出两个文件名与行号",
     );
@@ -305,7 +311,7 @@ test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读�
   try {
     mkdirSync(join(tmp, "messages"), { recursive: true });
     for (const file of PROMPT_MESSAGE_FILES) cpSync(join(PROMPTS, "messages", file), join(tmp, "messages", file));
-    const roundPath = join(tmp, "messages", "round-input.md");
+    const roundPath = join(tmp, "messages", "round-input.jsonc");
     writeFileSync(roundPath, readFileSync(roundPath, "utf8").replace("群里有新消息啦。", "自定义新消息。"));
     assert.equal(loadDefaultMessages(tmp)["message_group_header"], "自定义新消息。");
     assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。", "自定义根不得污染默认缓存");
@@ -324,7 +330,7 @@ test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读�
   assert.throws(() => renderPromptMessage({}, "too_long", {}), /缺少文案 key/);
 });
 
-test("auditPrompts 列全 messages/*.md、guides/*.md 与 frames/*.md", () => {
+test("auditPrompts 列全 messages/*.jsonc、guides/*.md 与 frames/*.md", () => {
   const files = auditPrompts(PROMPTS).map((f) => f.file);
   for (const file of PROMPT_MESSAGE_FILES) assert.ok(files.includes(`messages/${file}`), `auditPrompts 缺少 messages/${file}`);
   for (const file of PROMPT_GUIDE_FILES) assert.ok(files.includes(`guides/${file}`), `auditPrompts 缺少 guides/${file}`);
@@ -346,17 +352,17 @@ test("referencedMessageKeys 识别 requireMessage / renderPromptMessage / loadDe
   assert.deepEqual(referencedMessageKeys(source), ["k4", "k1", "k2", "k3", "k9", "k5", "k6", "k7"]);
 });
 
-test("prompt/ 下（含子目录）零 .json：独立画图 Agent 的 Schema 只住 agents/，prompt/ 回归纯 Markdown", () => {
+test("prompt/ 下（含子目录）除 messages/*.jsonc 外零 .json / .jsonc：独立画图 Agent 的 Schema 只住 agents/，prompt/ 其余目录回归纯 Markdown", () => {
   const jsonFiles: string[] = [];
   const walk = (dir: string, rel: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(join(dir, entry.name), relPath);
-      else if (entry.name.endsWith(".json")) jsonFiles.push(relPath);
+      else if (/\.jsonc?$/.test(entry.name)) jsonFiles.push(relPath);
     }
   };
   walk(PROMPTS, "");
-  assert.deepEqual(jsonFiles, [], `prompt/ 不得混入 .json 文件：${jsonFiles.join(", ")}`);
+  assert.deepEqual(jsonFiles, [...PROMPT_MESSAGE_FILES].map((f) => `messages/${f}`).sort(), `prompt/ 除 messages/*.jsonc 外不得混入 .json / .jsonc：${jsonFiles.join(", ")}`);
 });
 
 test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非空，auditPrompts 不再包含旧文件", () => {

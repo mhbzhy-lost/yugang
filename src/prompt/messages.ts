@@ -1,6 +1,6 @@
 /**
  * prompt/ 资产加载底座（自 index.ts 拆出，保住 index.ts 的 LOC 棘轮）：
- *  - prompt/messages/ 领域文件清单与合并加载（根级旧文件、未知文件、跨文件重名 key 一律拒启）；
+ *  - prompt/messages/ 领域文件清单与合并加载（根级旧文件、目录内 .md / .json、未知文件、跨文件重名 key 一律拒启）；
  *  - guides/ 与 frames/ 资产清单与单文件读取（缓存按 path.resolve(promptRoot) 隔离）；
  *  - 中心文案表与严格取词 requireMessage / renderPromptMessage（缺 key、缺变量直接抛错，无中文兜底）。
  * 文案本身只在磁盘上，代码里一个字都不内嵌。
@@ -8,6 +8,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { PROMPT_ROOT } from "../paths.ts";
+import { parseJsoncMessageTable } from "./jsonc.ts";
 
 /** 缺失/空文件直接报错，并在文案里点明是 prompt/ 还是 agent 文件，排查时不用猜目录。 */
 export function readLabeled(path: string, label: "prompt" | "agent"): string {
@@ -26,10 +27,10 @@ export function renderTemplate(template: string, vars: Record<string, string>): 
 }
 
 /** prompt/messages/ 下允许的 6 个领域文件（5 个进模型 + 1 个不进模型）；加载、审查与测试都只认这份清单。 */
-export const PROMPT_MESSAGE_FILES = ["round-input.md", "style-hints.md", "egress-errors.md", "context-memory.md", "subagents.md", "human-commands.md"] as const;
+export const PROMPT_MESSAGE_FILES = ["round-input.jsonc", "style-hints.jsonc", "egress-errors.jsonc", "context-memory.jsonc", "subagents.jsonc", "human-commands.jsonc"] as const;
 /** prompt/guides/ 下的长指南。 */
 export const PROMPT_GUIDE_FILES = ["draw-composition.md"] as const;
-/** prompt/frames/ 下的多行 / 单轮提示模板（含换行语义的模板一律放这里，不进 messages/*.md）。 */
+/** prompt/frames/ 下的多行 / 单轮提示模板（含换行语义的模板一律放这里，不进 messages/*.jsonc）。 */
 export const PROMPT_FRAME_FILES = [
   "vision-describe.md",
   "model-probe.md",
@@ -46,7 +47,8 @@ const LEGACY_MESSAGES_FILE = "messages.md";
 
 /**
  * 合并 prompt/messages/ 下全部领域文件为一张文案表。只允许 PROMPT_MESSAGE_FILES 内的文件：根级残留旧
- * prompt/messages.md、目录下出现未知文件 / .json、跨文件重名 key（报出两个文件名与行号）一律拒启。
+ * prompt/messages.md、目录下出现 .md / .json / 未知文件、跨文件重名 key（报出两个文件名与行号）一律拒启。
+ * 每个文件经 parseJsoncMessageTable 严格解析（分组展平、文件内词法级重名直接抛错）。
  */
 export function loadMessageDir(dir: string): Record<string, string> {
   if (existsSync(join(dir, "..", LEGACY_MESSAGES_FILE))) {
@@ -55,6 +57,9 @@ export function loadMessageDir(dir: string): Record<string, string> {
   const allowed = new Set<string>(PROMPT_MESSAGE_FILES);
   if (!existsSync(dir)) throw new Error(`缺少 prompt 文件夹：${dir}`);
   for (const name of readdirSync(dir)) {
+    if (/\.(md|json)$/.test(name)) {
+      throw new Error(`prompt/messages/ 下出现 ${name}：中心文案表只认 .jsonc（旧 .md 与 .json 一律拒启）`);
+    }
     if (!allowed.has(name)) throw new Error(`prompt/messages/ 下有未登记的文件：${join(dir, name)}（只允许 ${[...allowed].join(" / ")}）`);
   }
   const table: Record<string, string> = {};
@@ -62,7 +67,7 @@ export function loadMessageDir(dir: string): Record<string, string> {
   for (const file of PROMPT_MESSAGE_FILES) {
     const path = join(dir, file);
     const label = relative(join(dir, ".."), path);
-    for (const entry of messageTableEntries(readLabeled(path, "prompt"), path)) {
+    for (const entry of parseJsoncMessageTable(readLabeled(path, "prompt"), path).entries) {
       const at = `${label}:${entry.line}`;
       if (Object.hasOwn(table, entry.key)) {
         throw new Error(`${origin[entry.key]!} 与 ${at} 重复的文案 key：${entry.key}（同一 key 只能住在一个领域文件里）`);
@@ -72,17 +77,6 @@ export function loadMessageDir(dir: string): Record<string, string> {
     }
   }
   return table;
-}
-
-/** 逐行解析 `key: text`（含行号，供跨文件重名报错定位）；格式错误与文件内重名同样报错。 */
-function messageTableEntries(text: string, path: string): { key: string; text: string; line: number }[] {
-  return text.split(/\r?\n/).flatMap((raw, index) => {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) return [];
-    const match = /^([a-z0-9_]+):\s*(.+)$/.exec(line);
-    if (!match) throw new Error(`${path}:${index + 1} 不是 "key: text" 形式：${line}`);
-    return [{ key: match[1]!, text: match[2]!.trim(), line: index + 1 }];
-  });
 }
 
 export function loadAssetDir(root: string, kind: "guides" | "frames", files: readonly string[]): Record<string, string> {
@@ -138,16 +132,7 @@ export function renderPromptMessage(
   return renderTemplate(requireMessage(messages, key, promptRoot), vars);
 }
 
-/** `key: text` 一行一条，`#` 开头是注释。 */
-export function parseMessageTable(text: string, path = "messages/<领域>.md"): Record<string, string> {
-  const table: Record<string, string> = {};
-  for (const [index, raw] of text.split(/\r?\n/).entries()) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const match = /^([a-z0-9_]+):\s*(.+)$/.exec(line);
-    if (!match) throw new Error(`${path}:${index + 1} 不是 "key: text" 形式：${line}`);
-    if (Object.hasOwn(table, match[1])) throw new Error(`${path}:${index + 1} 重复的文案 key：${match[1]}`);
-    table[match[1]] = match[2].trim();
-  }
-  return table;
+/** 严格 JSONC 文案表（`//` 注释、1 层分组展平、尾逗号；格式错误与文件内重名报行号），只返回展平后的 key → 文案。 */
+export function parseMessageTable(text: string, path = "messages/<领域>.jsonc"): Record<string, string> {
+  return parseJsoncMessageTable(text, path).table;
 }

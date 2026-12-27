@@ -97,7 +97,7 @@ export function createHarnessRemindStore(args: {
   return store;
 }
 
-/** browser_browse 观测帧文案（标签 / 空值 / 提示）唯一来自 prompt/messages/subagents.md。 */
+/** browser_browse 观测帧文案（标签 / 空值 / 提示）唯一来自 prompt/messages/subagents.jsonc。 */
 function renderBrowserObservation(
   messages: Readonly<Record<string, string>> | undefined,
   result: BrowserSubagentResult,

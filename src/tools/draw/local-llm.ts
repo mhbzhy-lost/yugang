@@ -151,7 +151,7 @@ export function buildAnimaCatalogVars(
   queryText?: string,
   modelGuides?: Readonly<Record<string, string>>,
   defaultBackendId?: string,
-  /** 文案表（中心视图）；缺省回落默认 prompt/messages/subagents.md。 */
+  /** 文案表（中心视图）；缺省回落默认 prompt/messages/subagents.jsonc。 */
   messages?: Readonly<Record<string, string>>,
 ): {
   models: string;

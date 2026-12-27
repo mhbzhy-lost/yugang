@@ -150,7 +150,7 @@ export function renderDrawTask(input: {
   readonly promptRoot?: string;
 }): string {
   const prompt = neutralizeSpoofedHostTags(input.prompt).replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").trim();
-  // 任务帧标签：deps 可达时走 deps.prompts.messages（中心视图），否则回落默认文案表（均登记在 prompt/messages/subagents.md）
+  // 任务帧标签：deps 可达时走 deps.prompts.messages（中心视图），否则回落默认文案表（均登记在 prompt/messages/subagents.jsonc）
   const { promptRoot } = input;
   const messages = input.deps?.prompts.messages;
   const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(messages, key, vars, promptRoot);

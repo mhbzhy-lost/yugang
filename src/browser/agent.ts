@@ -16,7 +16,7 @@ import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import { requireMessage, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
 
-/** 无 messages 注入：任务帧 / 观测提示 / 保底摘要统一读 prompt/messages/subagents.md（t 为 renderPromptMessage 别名）。 */
+/** 无 messages 注入：任务帧 / 观测提示 / 保底摘要统一读 prompt/messages/subagents.jsonc（t 为 renderPromptMessage 别名）。 */
 const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars);
 import type { BrowserActionResult, BrowserClient, BrowserContentKind } from "./client.ts";
 import {

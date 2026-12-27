@@ -96,7 +96,7 @@ function argText(args: unknown, ...keys: string[]): string {
 /** 被拦截工具的假成功结果文本（贴近线上回执格式；绝不外发）。 */
 export function mockToolResult(name: string, args: unknown, seq: number): string {
   const job = `mock-job-${seq}`;
-  // 回执文案全部走 prompt/messages/subagents.md（replay_mock_*）；多行回执由代码 lines.join("\n") 拼装
+  // 回执文案全部走 prompt/messages/subagents.jsonc（replay_mock_*）；多行回执由代码 lines.join("\n") 拼装
   const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars);
   const mock = t("replay_mock_arg_default");
   switch (name) {
