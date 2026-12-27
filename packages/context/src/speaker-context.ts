@@ -50,6 +50,7 @@ function renderSocial(snapshot: SocialSnapshot, t: ContextTemplates): string {
 }
 
 function renderHistory(messages: readonly ContextMessage[], t: ContextTemplates): string {
+  if (messages.length === 0) return "";
   return t.historyHeader + messages
     .map((m) => fill(t.messageLine, { msgId: m.msgId, name: m.speakerName, text: neutralizeControlTags(m.text), time: formatTime(m.at) }))
     .join("");

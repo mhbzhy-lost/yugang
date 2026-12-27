@@ -199,3 +199,46 @@ test("Review Focus #5: 主人私聊与好友私聊均静态剔除 read_stream、
   const friendChange = sessionToolChangeFor(registered, PRIVATE_FRIEND, { isMasterPrivate: false }) as { remove: ToolRegistration[] };
   assert.deepEqual(friendChange.remove.map((t) => t.name), ["config", "grep_stream", "read_stream", "submit_situation_brief"]);
 });
+
+test("read_stream 越界 fromSeq 返回 isError 并提示 minSeq..maxSeq，且不扣减 3 次查询预算", async () => {
+  const host = createGroupStreamHost();
+  host.appendInbound(GROUP, { id: "701", userId: "1001", nickname: "甲", text: "越界测试", at: 1_700_000_000_000, entered: true });
+  host.appendInbound(GROUP, { id: "702", userId: "1002", nickname: "乙", text: "范围内", at: 1_700_000_010_000, entered: true });
+  const read = (args: { fromSeq?: number; limit?: number }) => fauxAssistantMessage([fauxToolCall("read_stream", args)], { stopReason: "toolUse" });
+  const { dir, fish } = await openStreamFish(
+    [
+      read({ fromSeq: 99999 }),
+      read({ fromSeq: 1 }),
+      read({}),
+      fauxAssistantMessage([fauxToolCall("grep_stream", { query: "范围" })], { stopReason: "toolUse" }),
+      read({ fromSeq: 1 }),
+      fauxAssistantMessage([fauxToolCall("submit_situation_brief", { action: "ignore", reason: "done" })], { stopReason: "toolUse" }),
+    ],
+    host,
+    () => {},
+  );
+  try {
+    const plan = await host.planTimedWindow(GROUP);
+    assert.ok(plan);
+    const conv = await fish.group(GROUP);
+    const sub = await conv.submit({ type: "input", content: "定时拍触发" }, ctx);
+    host.bindRoundWindow(String(sub.id), GROUP, plan.window, host.createRoundBudget());
+    await sub.wait(ctx);
+
+    const results = (await conv.context(ctx)).entries
+      .filter((e) => e.kind === "pi.tool-result")
+      .flatMap((e) => (Array.isArray(e.model) ? e.model : [e.model]))
+      .map((m) => m as { isError?: boolean });
+    // 一次越界后仍可正常读满 3 次，第 4 次才 budget_exceeded（宿主级多种越界见 group-stream-host 测试 7）
+    assert.equal(results.length, 6);
+    assert.equal(results[0]!.isError, true);
+    assert.deepEqual(results.slice(1, 4).map((r) => r.isError ?? false), [false, false, false]);
+    assert.equal(results[4]!.isError, true);
+    const texts = JSON.stringify((await conv.context(ctx)).entries.filter((e) => e.kind === "pi.tool-result"));
+    assert.match(texts, /seq=1\.\.2，不计入查询次数/);
+    assert.match(texts, /合计查询次数已达上限/);
+  } finally {
+    await fish.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,4 +1,5 @@
 {
   "read_stream_unavailable": "当前轮没有可用的群聊事件流窗口，无法调用 read_stream。",
-  "read_stream_budget_exceeded": "本轮 read_stream 与 grep_stream 合计查询次数已达上限（3 次），请直接基于已获取信息调用 submit_situation_brief。"
+  "read_stream_budget_exceeded": "本轮 read_stream 与 grep_stream 合计查询次数已达上限（3 次），请直接基于已获取信息调用 submit_situation_brief。",
+  "read_stream_out_of_range": "请求的 fromSeq 超出本拍可检索范围 seq={{minSeq}}..{{maxSeq}}，不计入查询次数，请在允许范围内重试。"
 }

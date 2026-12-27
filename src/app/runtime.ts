@@ -355,7 +355,7 @@ const inbound = createInboundPipeline({
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
   recordPeerMessage: (chatKey, line, msg) => {
-    const at = line.at ?? replayNow();
+    const at = replayNow();
     groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, at, {}));
     const plat = platformOfChatKey(chatKey);
     appendPipelineGroupInbound(groupStreamHost, chatKey, line, msg, { at, master: plat !== undefined && isMasterUserOn(state.masters, plat, line.userId), watched: state.watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) === true });

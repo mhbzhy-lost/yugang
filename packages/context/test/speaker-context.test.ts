@@ -66,6 +66,13 @@ test("超预算时优先裁最早群聊记录，保留本拍与情境简报", ()
   assert.match(out, /\[12\] /);
 });
 
+test("无前情参考时不渲染空的群聊记录标题", () => {
+  const out = renderSpeakerUserPrompt(packet({ recentMessages: [] }), TEMPLATES, { nonce: "n" });
+  assert.ok(!out.includes(TEMPLATES.historyHeader.trim()));
+  assert.match(out, /\[@鱼\] 在吗/);
+  assert.match(out, /《情境简报》/);
+});
+
 test("本拍与简报自身超预算时仍硬裁到 maxChars", () => {
   const out = renderSpeakerUserPrompt(packet({ beat: "拍".repeat(500), brief: brief({ reason: "理".repeat(400) }) }), TEMPLATES, { nonce: "n", maxChars: 300 });
   assert.equal(out.length, 300);

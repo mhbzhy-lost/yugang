@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { appendPipelineGroupInbound } from "../src/app/group-stream-host.ts";
 import {
   createGroupStreamHost,
   DEFAULT_MAX_STREAM_QUERIES_PER_ROUND,
@@ -290,8 +291,8 @@ test("5. appendRecall 抹除、speakerPacketSliceOf 过滤非群友 id 与 diges
 
   const slice = host.speakerPacketSliceOf("sub-s");
   assert.equal(slice.beat, "[m:m2] Bob: alive message");
-  assert.equal(slice.recentMessages.length, 1);
-  assert.equal(slice.recentMessages[0].msgId, "m2");
+  // 锚点前无前情时 recentMessages 为空（当前拍原话只在 beat，不重复注入）
+  assert.equal(slice.recentMessages.length, 0);
   assert.deepEqual(slice.quoteIds, ["m2"]);
 
   const digest = host.digestOf(chatKey, plan.window.minSeq, plan.window.maxSeq);
@@ -378,4 +379,53 @@ test("6. 撤回级联清理 reply.preview/images、digestOf 宿主标签中和�
   assert.ok(!digest.includes("\n<system-reminder>"));
   assert.ok(digest.includes("Eve［主人］:"));
   assert.ok(!digest.includes("secret-payload"));
+});
+
+test("7. readForRound 越界 fromSeq 返回 out_of_range 且不扣预算；beat 与 recentMessages 严格互斥", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1007";
+  for (const [i, text] of ["前一", "前二", "前三", "本拍"].entries()) {
+    host.appendInbound(chatKey, { id: `p${i + 1}`, userId: `u${i + 1}`, nickname: `N${i + 1}`, text, at: 1_760_000_000_000 + i * 1000 });
+  }
+  const plan = await host.planTimedWindow(chatKey, { x: 2, y: 10 });
+  assert.ok(plan);
+  const { window } = plan;
+  assert.deepEqual([window.minSeq, window.maxSeq], [1, 4]);
+  assert.ok(window.anchorSeq >= 3 && window.anchorSeq <= 4);
+
+  const budget = host.createRoundBudget();
+  host.bindRoundWindow("sub-oor", chatKey, window, budget);
+  const expected = { ok: false, code: "out_of_range", minSeq: 1, maxSeq: 4 };
+  assert.deepEqual(host.readForRound("sub-oor", { fromSeq: 0 }), expected);
+  assert.deepEqual(host.readForRound("sub-oor", { fromSeq: 5 }), expected);
+  assert.deepEqual(host.readForRound("sub-oor", { fromSeq: Number.NaN }), expected);
+  assert.deepEqual(host.readForRound("sub-oor", { fromSeq: Number.POSITIVE_INFINITY }), expected);
+  assert.deepEqual(budget, { used: 0, max: 3 });
+  // 越界四次后仍可正常读满 3 次，第 4 次才 budget_exceeded
+  assert.equal(host.readForRound("sub-oor", { fromSeq: window.minSeq }).ok, true);
+  assert.equal(host.readForRound("sub-oor", { fromSeq: 4.9 }).ok, true);
+  assert.equal(host.grepForRound("sub-oor", { query: "本拍" }).ok, true);
+  assert.deepEqual(host.readForRound("sub-oor", {}), { ok: false, code: "budget_exceeded" });
+
+  const slice = host.speakerPacketSliceOf("sub-oor");
+  const all = ["p1", "p2", "p3", "p4"];
+  const beatIds = all.slice(window.anchorSeq - 1);
+  assert.equal(slice.beat, beatIds.map((id, i) => `[m:${id}] N${window.anchorSeq + i}: ${["前一", "前二", "前三", "本拍"][window.anchorSeq - 1 + i]}`).join("\n"));
+  assert.deepEqual(slice.recentMessages.map((m) => m.msgId), all.slice(0, window.anchorSeq - 1));
+  assert.ok(slice.recentMessages.length > 0);
+  assert.deepEqual(slice.quoteIds, ["p1", "p2", "p3", "p4"]);
+});
+
+test("8. appendPipelineGroupInbound 始终以 opts.at 覆盖 line.at", async () => {
+  const host = createGroupStreamHost();
+  const chatKey = "qq:group:1008";
+  for (const i of [1, 2]) {
+    appendPipelineGroupInbound(host, chatKey, { messageId: `q${i}`, userId: `u${i}`, nickname: `Q${i}`, text: `消息${i}`, at: 111_111 }, undefined, { at: 222_222 * i });
+  }
+  const plan = await host.planTimedWindow(chatKey, { x: 1, y: 10 });
+  assert.ok(plan);
+  host.bindRoundWindow("sub-at", chatKey, plan.window, host.createRoundBudget());
+  const [first] = host.speakerPacketSliceOf("sub-at").recentMessages;
+  assert.equal(first?.msgId, "q1");
+  assert.equal(first?.at, 222_222);
 });

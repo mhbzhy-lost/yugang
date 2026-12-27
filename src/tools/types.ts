@@ -267,7 +267,7 @@ export interface ToolPackageDeps {
   readGroupStream?: (
     roundId: string,
     args: { fromSeq?: number; limit?: number },
-  ) => { ok: true; text: string } | { ok: false; code: "unavailable" | "budget_exceeded" };
+  ) => { ok: true; text: string } | { ok: false; code: "unavailable" | "budget_exceeded" } | { ok: false; code: "out_of_range"; minSeq: number; maxSeq: number };
   /** 群聊只读流检索回调（按轮绑定，每轮共享预算与检索窗口）。 */
   grepGroupStream?: (
     roundId: string,

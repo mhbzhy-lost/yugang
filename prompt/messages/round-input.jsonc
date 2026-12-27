@@ -165,8 +165,8 @@
     "brain_social_line": "近 {{windowMin}} 分钟 {{messageCount}} 条，{{activeSpeakers}} 人在说话，我方占 {{selfShare}}，已安静 {{quietBeats}} 拍；一对一：{{oneOnOne}}\n",
     "brain_one_on_one_active": "正在和某个人一来一回（已交替 {{alternations}} 次）",
     "brain_one_on_one_idle": "无",
-    // 我方本轮已说 / 已做的事
-    "brain_self_header": "【我方本轮已做】\n",
+    // 我方在刚才几拍里说过的话
+    "brain_self_header": "【我方刚才说过】\n",
     "brain_self_line": "- {{text}}\n",
     // 近窗群聊历史
     "brain_history_header": "【近窗群聊】\n",

@@ -53,6 +53,10 @@ export interface GroupInboundStreamInput {
 
 export type StreamQueryResult =
   | { readonly ok: true; readonly text: string; readonly msgIds: string[] }
+  | { readonly ok: false; readonly code: "unavailable" | "budget_exceeded" }
+  | { readonly ok: false; readonly code: "out_of_range"; readonly minSeq: number; readonly maxSeq: number };
+export type GrepStreamQueryResult =
+  | { readonly ok: true; readonly text: string; readonly msgIds: string[] }
   | { readonly ok: false; readonly code: "unavailable" | "budget_exceeded" };
 
 export interface SpeakerPacketSlice {
@@ -76,7 +80,7 @@ export interface GroupStreamHost {
   createRoundBudget(max?: number): RoundStreamBudget;
   bindRoundWindow(subId: string, chatKey: string, window: StreamWindow | undefined, budget: RoundStreamBudget): void;
   readForRound(subId: string, args: { fromSeq?: number; limit?: number }): StreamQueryResult;
-  grepForRound(subId: string, args: { query: string; limit?: number }): StreamQueryResult;
+  grepForRound(subId: string, args: { query: string; limit?: number }): GrepStreamQueryResult;
   allowedMsgIdsOf(subId: string): ReadonlySet<string>;
   speakerPacketSliceOf(subId: string): SpeakerPacketSlice;
   digestOf(chatKey: string, fromSeq: number, toSeq: number): string;
@@ -174,16 +178,13 @@ export function createGroupStreamHost(): GroupStreamHost {
     if (!state) chats.set(chatKey, (state = { stream: createGroupEventStream(), lastReadSeq: 0 }));
     return state;
   };
-  const runQuery = (subId: string, exec: (stream: GroupEventStream, window: StreamWindow) => { text: string; msgIds: string[] }): StreamQueryResult => {
+  const acquire = (subId: string): RoundStreamSlot | { readonly ok: false; readonly code: "unavailable" | "budget_exceeded" } => {
     const slot = rounds.get(subId);
     if (!slot || !slot.window) return { ok: false, code: "unavailable" };
     if (slot.budget.used >= slot.budget.max) return { ok: false, code: "budget_exceeded" };
     slot.budget.used += 1;
-    const { text, msgIds } = exec(chatOf(slot.chatKey).stream, slot.window);
-    for (const id of msgIds) slot.allowedMsgIds.add(id);
-    return { ok: true, text, msgIds };
+    return slot;
   };
-
   return {
     appendInbound(chatKey, input) {
       const id = input.id !== undefined ? nameText(String(input.id)) : "";
@@ -249,14 +250,30 @@ export function createGroupStreamHost(): GroupStreamHost {
     bindRoundWindow: (subId, chatKey, window, budget) => {
       rounds.set(subId, { chatKey, window, budget, allowedMsgIds: new Set<string>() });
     },
-    readForRound: (subId, args) => runQuery(subId, (s, w) => {
-      const result = s.read(w, args);
-      return { text: formatStreamJsonl(result, formatStreamAt), msgIds: collectPeerMsgIds(result.events) };
-    }),
-    grepForRound: (subId, args) => runQuery(subId, (s, w) => {
-      const result = s.grep(w, args);
-      return { text: formatStreamJsonl(result, formatStreamAt), msgIds: collectPeerMsgIds(result.events) };
-    }),
+    readForRound: (subId, args) => {
+      const slot = rounds.get(subId);
+      if (!slot || !slot.window) return { ok: false, code: "unavailable" };
+      if (slot.budget.used >= slot.budget.max) return { ok: false, code: "budget_exceeded" };
+      const from = args.fromSeq === undefined ? undefined : Math.floor(args.fromSeq);
+      if (from !== undefined && (!Number.isFinite(from) || from < slot.window.minSeq || from > slot.window.maxSeq)) {
+        return { ok: false, code: "out_of_range", minSeq: slot.window.minSeq, maxSeq: slot.window.maxSeq };
+      }
+      // 越界检查在 acquire 之前，保证不消耗查询预算。
+      const acquired = acquire(subId);
+      if ("ok" in acquired) return acquired;
+      const result = chatOf(acquired.chatKey).stream.read(acquired.window!, args);
+      const msgIds = collectPeerMsgIds(result.events);
+      for (const id of msgIds) acquired.allowedMsgIds.add(id);
+      return { ok: true, text: formatStreamJsonl(result, formatStreamAt), msgIds };
+    },
+    grepForRound: (subId, args): GrepStreamQueryResult => {
+      const slot = acquire(subId);
+      if ("ok" in slot) return slot;
+      const result = chatOf(slot.chatKey).stream.grep(slot.window!, args);
+      const msgIds = collectPeerMsgIds(result.events);
+      for (const id of msgIds) slot.allowedMsgIds.add(id);
+      return { ok: true, text: formatStreamJsonl(result, formatStreamAt), msgIds };
+    },
     allowedMsgIdsOf: (subId) => rounds.get(subId)?.allowedMsgIds ?? EMPTY_ID_SET,
     speakerPacketSliceOf(subId) {
       const slot = rounds.get(subId);
@@ -264,12 +281,22 @@ export function createGroupStreamHost(): GroupStreamHost {
       const stream = chatOf(slot.chatKey).stream;
       const beatLines: string[] = [];
       const recentMessages: ContextMessage[] = [];
+      const toContextMessage = (ev: StreamEvent): ContextMessage => {
+        const name = ev.from?.name || ev.from?.id || "?";
+        return { msgId: ev.id ?? String(ev.seq), speakerId: ev.from?.id ?? "", speakerName: name, text: normalizeLine(ev.text ?? ""), at: ev.at, ...(ev.from?.master ? { isMaster: true } : {}), ...(ev.from?.watched ? { isWatched: true } : {}) };
+      };
       for (const ev of stream.slice(slot.window.anchorSeq, slot.window.maxSeq)) {
         if (ev.kind !== "msg" || ev.recalled) continue;
         const name = ev.from?.name || ev.from?.id || "?";
         const body = normalizeLine(ev.text ?? "");
         beatLines.push(ev.id ? `[m:${ev.id}] ${name}: ${body}` : `${name}: ${body}`);
-        recentMessages.push({ msgId: ev.id ?? String(ev.seq), speakerId: ev.from?.id ?? "", speakerName: name, text: body, at: ev.at, ...(ev.from?.master ? { isMaster: true } : {}), ...(ev.from?.watched ? { isWatched: true } : {}) });
+      }
+      // 近窗只放锚点前的前情参考，当前拍原话（anchorSeq..maxSeq）只出现在 beat，避免重复注入。
+      if (slot.window.minSeq < slot.window.anchorSeq) {
+        for (const ev of stream.slice(slot.window.minSeq, slot.window.anchorSeq - 1)) {
+          if (ev.kind !== "msg" || ev.recalled) continue;
+          recentMessages.push(toContextMessage(ev));
+        }
       }
       const quoteSet = new Set<string>(collectPeerMsgIds(stream.slice(slot.window.minSeq, slot.window.maxSeq)));
       for (const id of slot.allowedMsgIds) quoteSet.add(id);
@@ -332,7 +359,7 @@ export function appendPipelineGroupInbound(
     userId: line.userId,
     nickname: line.nickname,
     text: line.text,
-    at: line.at ?? opts.at,
+    at: opts.at,
     ...(line.senderRole ? { senderRole: line.senderRole } : {}),
     ...(line.senderTitle ? { senderTitle: line.senderTitle } : {}),
     ...(opts.master ? { master: true } : {}),
