@@ -180,3 +180,23 @@ export function pickCatchphraseSuppressHint(input: {
   const hints = suppressed ? [renderTemplate(input.messages["round_catchphrase_suppress_hint"], { tokens: catchphrases.map((t) => `「${t}」`).join("、") })] : [];
   return { suppressed, eligible: true, hints, streak, historyCount: n, maxStreak: input.maxStreak };
 }
+
+/**
+ * Router 侧发言层近况信号（热配 routerReplyHint=true 的自由拍改道用）：把机械节奏 / 口癖决策翻译成给 Router 的
+ * 温和近况行，由 Router 融进 hint 转递发言层，宿主不再向 Speaker 直注固定机械提示。空串一律过滤。
+ */
+export function formatRouterStyleSignals(input: {
+  readonly pacing: FreeSpeakPacingDecision;
+  readonly catchphrase: CatchphraseSuppressDecision;
+  readonly catchphrases: readonly string[];
+  readonly messages: Readonly<Record<string, string>>;
+}): string[] {
+  const { pacing, catchphrase, catchphrases, messages } = input;
+  const lines: string[] = [];
+  if (pacing.kind === "short_opener") lines.push(messages["router_style_signal_short_opener"] ?? "");
+  if (pacing.kind === "concise_reply") lines.push(messages["router_style_signal_concise_reply"] ?? "");
+  if (catchphrase.suppressed) {
+    lines.push(renderTemplate(messages["router_style_signal_catchphrase"], { tokens: catchphrases.map((t) => `「${t}」`).join("、") }));
+  }
+  return lines.filter((line) => line.trim().length > 0);
+}

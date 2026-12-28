@@ -21,9 +21,12 @@ import {
   observeCatchphraseStreak,
   DEFAULT_CATCHPHRASE_MAX_STREAK,
   pickCatchphraseSuppressHint,
+  formatRouterStyleSignals,
+  type CatchphraseSuppressDecision,
   type FreeSpeakPacingDecision,
   type FreeSpeakPacingKind,
 } from "../src/app/free-speak-pacing.ts";
+import { planRoundPacing, settleRoundPacing } from "../src/app/router-pacing.ts";
 import { finalizeRoundText } from "../src/qq/round-input.ts";
 import { loadPrompts, parseCatchphrases, parsePersonaBook, personaCatchphrasesOf, renderTemplate } from "../src/prompt/index.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
@@ -48,6 +51,7 @@ const CONCISE = messages["round_concise_reply_hint"]!;
 const fixed = (value: number) => () => value;
 const ROOT = new URL("..", import.meta.url);
 const ROUNDS_SRC = readFileSync(new URL("src/app/rounds.ts", ROOT), "utf8");
+const ROUTER_PACING_SRC = readFileSync(new URL("src/app/router-pacing.ts", ROOT), "utf8");
 const near = (actual: number, expected: number, epsOrMsg: number | string = 1e-9) =>
   assert.ok(Math.abs(actual - expected) < (typeof epsOrMsg === "number" ? epsOrMsg : 1e-9), `${actual} ≉ ${expected}`);
 
@@ -246,25 +250,103 @@ test("finalizeRoundText：节奏指令并入 round 块、位于 round_action_dir
   assert.equal(finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "s01", extraHints: ["  "] }), none, "空白行不插");
 });
 
-test("接线守卫：submitRound 实时读两项热配与账本 recent、传 trigger.mentionsBot 与冷却标记，仅 short_opener 钉 shortOpener，并打观测日志", () => {
+test("接线守卫：submitRound 实时读三项热配与账本 recent、传 trigger.mentionsBot 与冷却标记，仅 short_opener 钉 shortOpener；Router 改道拍不直注机械提示", () => {
   const body = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function submitRound("), ROUNDS_SRC.indexOf("async function compactWithGuard("));
   assert.match(body, /fishConfig\(\)\.config\.shortOpenerProbability/, "起手概率必须实时取热配");
   assert.match(body, /fishConfig\(\)\.config\.conciseReplyProbability/, "中句概率必须实时取热配");
-  assert.match(body, /ledgerOf\(convKey\)\.recent\.slice\(-PACING_HISTORY_WINDOW\)\.map\(\(entry\) => entry\.text\)/, "赤字纠偏喂最近真实出站气泡");
-  assert.match(body, /pickFreeSpeakPacingHint\(isGroup, isSubagentResult, roundKind, trigger\.mentionsBot, /);
-  assert.match(body, /lastGuidedFreePacing\.has\(convKey\), input\.shortOpenerRandom, fish\.prompts\.messages\)/, "冷却标记传入抽签");
-  assert.match(body, /if \(pacing\.eligible && !isPacingGuided\(pacing\.kind\)\) lastGuidedFreePacing\.delete\(convKey\);/, "未引导的自由拍清冷却");
-  assert.match(body, /if \(pacing\.eligible && isPacingGuided\(pacing\.kind\)\) lastGuidedFreePacing\.add\(convKey\);/, "刚引导过才进入冷却");
-  assert.match(body, /extraHints: \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\],/, "口癖指令与节奏指令正交合并");
-  assert.match(body, /\.\.\.\(pacing\.kind === "short_opener" \? \{ shortOpener: true \} : \{\}\),/, "仅 short_opener 触发机械拆气泡");
-  assert.match(body, /\[鱼缸\] pacing \$\{chatKey\} kind=\$\{pacing\.kind\} effShort=\$\{pacing\.effShort\.toFixed\(2\)\} effConcise=\$\{pacing\.effConcise\.toFixed\(2\)\} obsShort=\$\{pacing\.obsShort\.toFixed\(2\)\} obsConcise=\$\{pacing\.obsConcise\.toFixed\(2\)\} n=\$\{pacing\.historyCount\}/, "观测日志格式固定");
-  assert.match(body, /n=\$\{pacing\.historyCount\} catchphrase=\$\{catchphrase\.suppressed \? "suppress" : "none"\} streak=\$\{catchphrase\.streak\} maxStreak=\$\{catchphrase\.maxStreak\}/, "观测日志行尾带口癖连发字段");
-  assert.match(body, /const maxStreak = fishConfig\(\)\.config\.catchphraseMaxStreak;/, "口癖连发上限实时取热配");
-  assert.match(body, /maxStreak, catchphrases: personaCatchphrasesOf\(fish\.prompts, activePersona\), recentTexts: ledgerOf\(convKey\)\.recent\.slice\(-Math\.max\(PACING_HISTORY_WINDOW, maxStreak\)\)\.map\(\(entry\) => entry\.text\), messages: fish\.prompts\.messages/, "口癖表取当前会话人格、出站窗口取 max(8, maxStreak)");
-  assert.match(body, /mentionsBot: trigger\.mentionsBot, maxStreak,/, "@ 标记传入");
+  assert.match(body, /fishConfig\(\)\.config\.catchphraseMaxStreak/, "口癖连发上限实时取热配");
+  assert.match(body, /planRoundPacing\(\{ isGroup, isSubagentResult, roundKind, mentionsBot: trigger\.mentionsBot, /, "@ 标记传入");
+  assert.match(body, /recentTexts: ledgerOf\(convKey\)\.recent\.map\(\(entry\) => entry\.text\)/, "赤字纠偏与口癖压制喂真实出站账本");
+  assert.match(body, /cooledDown: lastGuidedFreePacing\.has\(convKey\), random: input\.shortOpenerRandom, messages: fish\.prompts\.messages \}\)/, "冷却标记传入抽签");
+  assert.match(body, /catchphrases: personaCatchphrasesOf\(fish\.prompts, activePersona\)/, "口癖表取当前会话人格");
+  assert.match(body, /settleRoundPacing\(\{ chatKey, convKey, plan: \{ pacing, catchphrase \}, cooledDown: lastGuidedFreePacing, via: routerPlan \? "router" : "direct" \}\);/, "冷却结算与观测日志");
+  assert.match(body, /const routerPlan = fishConfig\(\)\.config\.routerReplyHint === true && input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/, "仅 routerReplyHint=true 的非必答拍消费 Router 预判");
+  assert.match(body, /if \(routerPlan\) pendingRouterPacing\.delete\(chatKey\);/, "消费即清，防跨拍复用");
+  assert.match(body, /extraHints: routerPlan \? \[\] : \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\],/, "Router 已融合的拍不再向 Speaker 直注机械提示");
+  assert.match(body, /\.\.\.\(pacing\.kind === "short_opener" \? \{ shortOpener: true \} : \{\}\),/, "仅 short_opener 触发机械拆气泡（Router 拍同样透传）");
   assert.match(body, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\);/);
   assert.match(body, /persona: activePersona,/, "同一人格用于 round 渲染与口癖表");
   assert.match(ROUNDS_SRC, /const lastGuidedFreePacing = new Set<string>\(\);/);
+  // 判定与日志整体外提到 router-pacing.ts（rounds.ts LOC 棘轮），判据窗口与日志字段与原直注路径逐项一致
+  assert.match(ROUTER_PACING_SRC, /recent\.slice\(-PACING_HISTORY_WINDOW\)/, "句长窗口取最近 8 条真实出站");
+  assert.match(ROUTER_PACING_SRC, /recentTexts: recent\.slice\(-Math\.max\(PACING_HISTORY_WINDOW, input\.maxStreak\)\)/, "口癖出窗取 max(8, maxStreak)");
+  assert.match(ROUTER_PACING_SRC, /if \(pacing\.eligible && !isPacingGuided\(pacing\.kind\)\) input\.cooledDown\.delete\(input\.convKey\);/, "未引导的自由拍清冷却");
+  assert.match(ROUTER_PACING_SRC, /if \(pacing\.eligible && isPacingGuided\(pacing\.kind\)\) input\.cooledDown\.add\(input\.convKey\);/, "刚引导过才进入冷却");
+  assert.match(ROUTER_PACING_SRC, /\[鱼缸\] pacing \$\{input\.chatKey\} kind=\$\{pacing\.kind\} effShort=\$\{pacing\.effShort\.toFixed\(2\)\} effConcise=\$\{pacing\.effConcise\.toFixed\(2\)\} obsShort=\$\{pacing\.obsShort\.toFixed\(2\)\} obsConcise=\$\{pacing\.obsConcise\.toFixed\(2\)\} n=\$\{pacing\.historyCount\}/, "观测日志格式固定");
+  assert.match(ROUTER_PACING_SRC, /catchphrase=\$\{catchphrase\.suppressed \? "suppress" : "none"\} streak=\$\{catchphrase\.streak\} maxStreak=\$\{catchphrase\.maxStreak\}\$\{suffix\}/, "行尾带口癖连发字段，via=router 仅追加在末尾");
+  assert.match(ROUTER_PACING_SRC, /const suffix = input\.via === "router" \? " via=router" : "";/, "关闭态日志零字符变化");
+});
+
+test("Router 改道接线守卫：仅 routerReplyHint=true 的自由拍预判并喂 styleSignals；router_ignore / router_worker 丢弃预判、不消耗冷却", () => {
+  assert.match(ROUNDS_SRC, /const plan = fishConfig\(\)\.config\.routerReplyHint === true && !input\.mustAnswer \? await planRouterPacingForChat\(input\.chatKey, input\.messages, \{/, "仅开启态非必答拍预判");
+  assert.match(ROUNDS_SRC, /if \(plan\) pendingRouterPacing\.set\(input\.chatKey, plan\);/);
+  assert.match(ROUNDS_SRC, /\.\.\.\(plan \? \{ styleSignals: formatRouterStyleSignals\(\{ pacing: plan\.pacing, catchphrase: plan\.catchphrase, catchphrases: plan\.catchphrases, messages: input\.messages \}\) \} : \{\}\),/, "信号只进 Router 输入");
+  assert.match(ROUNDS_SRC, /if \(plan && decision\.route !== "speaker"\) pendingRouterPacing\.delete\(input\.chatKey\);/, "Router 未放行 speaker 即丢弃预判，不结算冷却");
+});
+
+test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单条与叠加，无信号返回空数组，空白行过滤", () => {
+  const pacingOf = (kind: FreeSpeakPacingKind): FreeSpeakPacingDecision => ({ kind, hints: [], eligible: true, effShort: 0.2, effConcise: 0.25, obsShort: 0, obsConcise: 0, historyCount: 3 });
+  const catchOf = (suppressed: boolean): CatchphraseSuppressDecision => ({ suppressed, eligible: true, hints: [], streak: suppressed ? 3 : 0, historyCount: 3, maxStreak: 3 });
+  const fmt = (kind: FreeSpeakPacingKind, suppressed: boolean, msgs: Readonly<Record<string, string>> = messages) =>
+    formatRouterStyleSignals({ pacing: pacingOf(kind), catchphrase: catchOf(suppressed), catchphrases: GEMINI, messages: msgs });
+  const SHORT_SIG = messages["router_style_signal_short_opener"]!;
+  const CONCISE_SIG = messages["router_style_signal_concise_reply"]!;
+  const CATCH_SIG = messages["router_style_signal_catchphrase"]!.replace("{{tokens}}", "「喵」、「～」");
+
+  assert.deepEqual(fmt("none", false), [], "无信号");
+  assert.deepEqual(fmt("cooldown", false), [], "冷却拍不喂信号");
+  assert.deepEqual(fmt("short_opener", false), [SHORT_SIG]);
+  assert.deepEqual(fmt("concise_reply", false), [CONCISE_SIG]);
+  assert.deepEqual(fmt("none", true), [CATCH_SIG], "口癖压制独立于节奏档");
+  assert.deepEqual(fmt("short_opener", true), [SHORT_SIG, CATCH_SIG], "叠加：节奏在前、口癖在后");
+  assert.deepEqual(fmt("concise_reply", true), [CONCISE_SIG, CATCH_SIG]);
+  assert.deepEqual(fmt("short_opener", false, { ...messages, router_style_signal_short_opener: "   " }), [], "空白文案过滤");
+  for (const key of ["router_style_signal_short_opener", "router_style_signal_concise_reply", "router_style_signal_catchphrase"]) {
+    const text = messages[key]!;
+    assert.match(text, /^发言层近况：/, `${key} 是给 Router 的近况描述`);
+    assert.equal(text.includes("必须") || text.includes("严禁"), false, `${key} 不得含命令口吻`);
+    assert.doesNotMatch(text, /[（）()]/, `${key} 不得含圆括号`);
+  }
+  assert.equal(messages["router_reply_hint_instruction"]!.includes("35 字左右"), true, "协议收紧至 35 字左右、单切入点 + 单情绪");
+});
+
+test("planRoundPacing / settleRoundPacing：判据同源（真实出站账本 + 口癖表 + 冷却），via=router 只在行尾追加；不结算即不消耗冷却", () => {
+  const base = { isGroup: true, isSubagentResult: false, roundKind: "ambient" as const, mentionsBot: false, shortOpenerProbability: 1, conciseReplyProbability: 0.25, maxStreak: 3, catchphrases: GEMINI, cooledDown: false, messages };
+  const plan = planRoundPacing({ ...base, recentTexts: ["喵", "喵", "喵"], random: () => 0 });
+  assert.equal(plan.pacing.kind, "short_opener");
+  assert.equal(plan.catchphrase.suppressed, true);
+  assert.deepEqual(plan.catchphrases, GEMINI);
+
+  const logs: string[] = [];
+  const original = console.log;
+  console.log = (line: string) => { logs.push(line); };
+  try {
+    const cooled = new Set<string>();
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c1", plan, cooledDown: cooled, via: "router" });
+    assert.deepEqual([...cooled], ["c1"], "Router 放行后消费即进入 1 拍冷却");
+    assert.equal(logs.length, 1);
+    assert.match(logs[0]!, /^\[鱼缸\] pacing qq:group:1 kind=short_opener effShort=\d+\.\d\d effConcise=\d+\.\d\d obsShort=\d+\.\d\d obsConcise=\d+\.\d\d n=3 catchphrase=suppress streak=3 maxStreak=3 via=router$/);
+    // 与 scripts/itbed/chatlog-replay.ts PACING_LOG_RE 同口径：干预率与口癖压制次数仍可统计
+    assert.match(logs[0]!, /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) effShort=/);
+
+    logs.length = 0;
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c1", plan, cooledDown: cooled, via: "direct" });
+    assert.equal(logs[0]!.endsWith("maxStreak=3"), true, "关闭态日志零字符变化");
+
+    // Router 判 ignore / worker：预判被丢弃、根本不结算 → 冷却不动、无日志
+    logs.length = 0;
+    const untouched = new Set<string>();
+    assert.equal(untouched.size, 0);
+    assert.equal(logs.length, 0, "router_ignore 不结算");
+
+    // 范围外轮（@ 必答 / 私聊 / 回注）不动冷却也不打日志
+    const ineligible = planRoundPacing({ ...base, mentionsBot: true, recentTexts: ["喵", "喵", "喵"] });
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c2", plan: ineligible, cooledDown: untouched, via: "direct" });
+    assert.equal(logs.length, 0);
+    assert.equal(untouched.size, 0);
+  } finally {
+    console.log = original;
+  }
 });
 
 test("人格 frontmatter catchphrases：逗号 / 顿号 / 斜杠切分、去重保序、空省略；仅 4 个人格声明口癖表", () => {

@@ -100,6 +100,48 @@ test("renderRouterUserPrompt：replyHintEnabled 省略 / false 时字节级零�
   assert.ok(!off.includes(instruction), "关闭态不得含建议协议");
   assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true }), `${off}\n\n${instruction}`, "开启态仅在末尾追加一行协议");
   assert.doesNotMatch(instruction, /[（）()]/, "Router 协议文案不得含圆括号");
+  // 发言层近况信号：仅 replyHintEnabled=true 且有信号时按行追加在协议之后；关闭态 / 空信号零字符变化
+  const signals = ["发言层近况：信号甲", "   ", "发言层近况：信号乙"];
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true, styleSignals: signals }), `${off}\n\n${instruction}\n发言层近况：信号甲\n发言层近况：信号乙`, "信号按行追加且空白行过滤");
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true, styleSignals: [] }), `${off}\n\n${instruction}`, "空信号与无信号完全一致");
+  assert.equal(renderRouterUserPrompt({ ...base, styleSignals: signals }), off, "关闭态带信号也必须字节级零变化");
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: false, styleSignals: signals }), off);
+});
+
+test("runGroupRouter：styleSignals 只在 replyHintEnabled=true 时透传进输入，关闭态零注入", async () => {
+  const base = {
+    chatKey: "qq:group:1",
+    beatMessages: [{ msgId: "1", speakerName: "A", text: "在吗", at: 1000, hasMedia: false }] as RouterMessageLine[],
+    recentContext: [] as RouterMessageLine[],
+    snapshot: emptySnapshot(),
+    mustAnswer: false,
+    messages: makeMessages(),
+    systemPrompt: "router",
+    candidates: [{ provider: "p", modelId: "m" }],
+  };
+  const instruction = makeMessages()["router_reply_hint_instruction"]!;
+  const seen: string[] = [];
+  const on = await runGroupRouter({
+    ...base,
+    replyHintEnabled: true,
+    styleSignals: ["发言层近况：最近回复偏长。"],
+    complete: async (req) => {
+      seen.push(req.userPrompt);
+      return { text: '{"route":"speaker","reason":"接梗","hint":"短一点"}' };
+    },
+  });
+  assert.equal(on.route, "speaker");
+  assert.ok(seen[0]!.includes(`${instruction}\n发言层近况：最近回复偏长。`), "信号行紧跟建议协议");
+  const offSeen: string[] = [];
+  await runGroupRouter({
+    ...base,
+    styleSignals: ["发言层近况：最近回复偏长。"],
+    complete: async (req) => {
+      offSeen.push(req.userPrompt);
+      return { text: '{"route":"ignore","reason":"idle"}' };
+    },
+  });
+  assert.ok(!offSeen[0]!.includes("发言层近况") && !offSeen[0]!.includes("回复参考建议"), "关闭态零注入");
 });
 
 test("parseRouterJson：speaker hint 解析、中和控制标签、120 码点截断，缺省 / 空 / 非字符串一律 fail-open 省略", () => {
