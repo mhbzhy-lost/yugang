@@ -113,3 +113,17 @@ test("engageSettingsOf 不受语音概率与换页字段影响", () => {
   const { config } = loadWith({ voiceHintProbability: 1 });
   assert.deepEqual(engageSettingsOf(config, "qq:group:42"), ENGAGE_DEFAULTS);
 });
+
+test("repeatEcho：缺省 true，true/false 原样生效，非布尔拦截并回落缺省", () => {
+  assert.equal(loadWith({}).config.repeatEcho, true);
+  for (const ok of [true, false]) {
+    const { config, problems } = loadWith({ repeatEcho: ok });
+    assert.equal(config.repeatEcho, ok);
+    assert.deepEqual(problems.filter((p) => p.includes("repeatEcho")), []);
+  }
+  for (const bad of ["true", 1, null, {}, []]) {
+    const { config, problems } = loadWith({ repeatEcho: bad });
+    assert.equal(config.repeatEcho, true, JSON.stringify(bad));
+    assert.ok(problems.some((p) => p.includes("repeatEcho")), `${JSON.stringify(bad)}: ${problems.join(";")}`);
+  }
+});

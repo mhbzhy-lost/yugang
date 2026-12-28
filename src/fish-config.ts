@@ -476,7 +476,7 @@ export interface FishConfig {
   /** 周报发到哪个群；空 = 不发。 */
   weeklyGroupId?: string;
   /** 允许私聊的非主人 QQ 号白名单（热生效，缺省 []）；仅放行基础聊天与有限自控命令，绝不提权为主人。 */
-  privateWhitelist: string[];
+  privateWhitelist: string[]; repeatEcho?: boolean;
 }
 
 export interface ConfigLoadResult {
@@ -1455,7 +1455,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "voices", effect: "hot", check: checkVoices },
   { name: "voiceHotFix", effect: "hot", check: (raw) => checkHotFix(raw, "voiceHotFix") },
   { name: "weeklyGroupId", effect: "hot", check: checkBySchema(GROUP_ID_SCHEMA, "weeklyGroupId 必须是群号（纯数字）", { preprocess: trimStringInput }) },
-  { name: "privateWhitelist", effect: "hot", check: checkPrivateWhitelist },
+  { name: "privateWhitelist", effect: "hot", check: checkPrivateWhitelist }, { name: "repeatEcho", effect: "hot", check: boolCheck("repeatEcho 必须是 true/false") },
 ];
 
 function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
@@ -1529,7 +1529,7 @@ const DEFAULTS: FishConfig = {
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
-  privateWhitelist: [],
+  privateWhitelist: [], repeatEcho: true,
 };
 
 /** 读一次（不缓存），供热加载与启动各取所需。 */

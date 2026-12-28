@@ -53,6 +53,7 @@ import { createGate, type GateDecision, type GroupsByPlatform } from "../channel
 import { mentionTargetsOf } from "../channel/model-input.ts";
 import type { AdapterRegistry } from "../channel/registry.ts";
 import { orderByArrival, type ChannelMessage } from "../channel/types.ts";
+import { createRepeatEchoHost, type RepeatEchoHost, type RepeatEchoTracker } from "../channel/repeat-echo.ts";
 import type { ChatlogEntry } from "../records/chatlog.ts";
 
 /**
@@ -164,11 +165,11 @@ export interface InboundPipelineDeps {
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
-  codingGroups?: ReadonlySet<string>; download?: DownloadHostDeps;
+  codingGroups?: ReadonlySet<string>; download?: DownloadHostDeps; repeatEcho?: RepeatEchoTracker; repeatEchoDelayMs?: number;
 }
 
 export interface InboundPipeline {
-  readonly debouncer: ReturnType<typeof createDebouncer>;
+  readonly debouncer: ReturnType<typeof createDebouncer>; readonly repeatEcho: RepeatEchoHost;
   setFlushSink(sink: (burst: PendingBurst) => Promise<void>): void;
   normalizeInbound: Middleware<MessageCtx>;
   commandsStage: Middleware<MessageCtx>;
@@ -244,6 +245,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     sauceNaoKey,
     codingGroups, download,
   } = deps;
+
+  const repeatEcho = createRepeatEchoHost({ enabled: () => fishConfig().config.repeatEcho !== false, ...(deps.repeatEcho ? { tracker: deps.repeatEcho } : {}), ...(deps.repeatEchoDelayMs !== undefined ? { delayMs: deps.repeatEchoDelayMs } : {}), send: (msg, text) => { void (async () => { try { const conv = await conversationFor(msg.chatKey); await getFish().enqueue(conv.id, { items: [text], quote: false, at: Date.now(), key: `repeat-echo:${msg.chatKey}:${msg.messageId ?? Date.now()}` }); void drainLoop(); } catch (error) { console.warn("[fish] repeat-echo enqueue failed", error instanceof Error ? error.message : error); } })(); } });
 
   const isWhitelistedPrivate = (platform: string, userId: string): boolean => {
     if (platform !== "qq") return false;
@@ -494,7 +497,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
   }
 
   const commandsStage: Middleware<MessageCtx> = async (mctx, next) => {
-    if ((await handleCommand(mctx.msg, mctx.bypass)) !== null) return;
+    if ((await handleCommand(mctx.msg, mctx.bypass)) !== null) return void repeatEcho.interrupt(mctx.msg.chatKey); // 命令被拦：打断相邻 streak
     await next();
   };
 
@@ -508,7 +511,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     mctx.decision = decision;
 
     if (!decision.enter) {
-      if (isGroupChatKey(msg.chatKey) && debouncer.pending(msg.chatKey, msg.userId)) {
+      if (isGroupChatKey(msg.chatKey) && (repeatEcho.interrupt(msg.chatKey), debouncer.pending(msg.chatKey, msg.userId))) {
         debouncer.push({
           msg,
           text: mctx.burstText,
@@ -523,12 +526,9 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
   /** ⑤ 群消息去向：open 态 free_pass 进 shard 收集器；其余进按发送者的 15 秒窗口。 */
   const groupWindowStage: Middleware<MessageCtx> = async (mctx, next) => {
     const msg = mctx.msg;
-    if (!isGroupChatKey(msg.chatKey)) {
-      await next();
-      return;
-    }
-    const decision = mctx.decision!;
-    if (decision.reason === "free_pass" && !debouncer.pending(msg.chatKey, msg.userId)) {
+    if (!isGroupChatKey(msg.chatKey)) return next();
+    const freePass = mctx.decision!.reason === "free_pass" && !debouncer.pending(msg.chatKey, msg.userId); repeatEcho.onGroupMessage(msg, !freePass || Boolean(mctx.bypass)); // 机械复读（+1）：仅纯文本 free_pass 群消息进状态机，其余打断相邻 streak；不影响照常收集 shard
+    if (freePass) {
       const collected = collectShard(msg.chatKey, {
         userId: msg.userId,
         nickname: msg.nickname,
@@ -772,7 +772,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
   }
 
   return {
-    debouncer,
+    debouncer, repeatEcho,
     setFlushSink,
     normalizeInbound,
     commandsStage,
