@@ -718,6 +718,8 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
       : options.messages["chat_draw_private_hint"];
     if (chatDrawHint) roundLines.push(chatDrawHint);
   }
+  const actionDirective = options.messages["round_action_directive"];
+  if (actionDirective) roundLines.push(actionDirective);
 
   let out = body.trimEnd();
   if (roundLines.length > 0) {

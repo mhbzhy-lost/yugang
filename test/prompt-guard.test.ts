@@ -1132,7 +1132,7 @@ test("finalizeRoundText：双块隔离、共享 nonce、不被引用原文挤掉
   const roundStart = out.indexOf('<system-reminder kind="round" id="f00d">');
   const roundEnd = out.indexOf("</system-reminder>", roundStart);
   const roundBlock = out.slice(roundStart, roundEnd);
-  for (const needle of ["图片：", "身份锚点：", "在途任务：", "聊图测试模式："]) {
+  for (const needle of ["图片：", "身份锚点：", "在途任务：", "聊图测试模式：", "根据你当前的身份做出合适的动作。"]) {
     assert.ok(roundBlock.includes(needle), `kind=round 块应包含 ${needle}（不被引用原文挤掉或记忆劫持）`);
   }
 
