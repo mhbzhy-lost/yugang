@@ -12,7 +12,14 @@
  *                                                    # 公共先经 AI 脱敏（prompt/memory-publicize.md）
  *   npm run memory -- --reject <父id|全部>           # 拒绝一批剩余项或全部待审（写库）
  *   npm run memory -- --delete <id>                   # 真删除一条已入库记忆（f-* / l-* / c-*，写库）
- *   # 以上三个写操作在有活鱼时会被拒绝，必须加 --force 且写完重启鱼（见下）
+ *   npm run memory -- --profiles [--persona <名>] [--chat <chatKey>] [--json]   # 只读：人物画像盘点
+ *   npm run memory -- --memories [--persona <名>] [--chat <chatKey>] [--json]   # 只读：记忆条目盘点
+ *   npm run memory -- --warm-vectors [--persona <名>]  # 只读 DB：离线补齐私有+公有库向量缓存
+ *   npm run memory -- --delete-person <subject> --persona <名> (--chat <chatKey> | --public)   # 删整份画像（写库）
+ *   npm run memory -- --clear-profile <subject> <style|catchphrases|names> [值] --persona <名> (--chat <chatKey> | --public)
+ *   npm run memory -- --promote <id>                   # 私有条目 → 公有（AI 脱敏 + 原子搬迁，写库）
+ *   npm run memory -- --promote-person <subject> --persona <名> --chat <chatKey>   # 私有画像 → 公有（写库）
+ *   # 以上写操作在有活鱼时会被拒绝，必须加 --force 且写完重启鱼（见下）
  *
  * 记忆双层 + 审批闸：公共层 fish.memory（key=人格名，跨会话共享）、私有层
  * fish.memory.private（key=人格名@chatKey，仅来源会话）、待审库 fish.memory.pending
@@ -53,7 +60,9 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { isPrivateChatKey } from "../src/channel/address.ts";
 import { DEFAULT_PERSONA_KEY, memoryKeyOf, privateMemoryKeyOf } from "../src/memory/scope.ts";
 import { buildMemoryReport, formatMemoryReport, MEMORY_REPORT_DEFAULT_DAYS, MEMORY_REPORT_MAX_DAYS } from "../src/memory/report.ts";
-import { approvePending, rejectPending, deleteMemoryEntryById, effectivePendingPatch, findPendingSelection, fingerprintPatch, hasMemoryEntry, isPatchEmpty, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, publicizePatch, type MemoryApprovalPreparation, type MemoryState, type PendingMemoryState } from "../src/memory/index.ts";
+import { applyPatch, approvePending, rejectPending, clearPersonProfileField, deleteMemoryEntryById, deletePersonProfile, effectivePendingPatch, extractPrivatePromotionPatch, findPendingSelection, fingerprintPatch, hasMemoryEntry, isPatchEmpty, MemoryApprovalAbort, pendingItemHasReplacement, pendingItems, publicizePatch, removePromotedSource, summarizePatch, summarizePendingItem, formatAgeShort, signalsSuffix, type MemoryApprovalPreparation, type MemoryPerson, type MemoryState, type PendingMemoryState, type PersonProfileField, type PrivatePromotion, type PromoteSelector } from "../src/memory/index.ts";
+import { readOrWarmMemoryVectors } from "../src/memory/vectors.ts";
+import { createEmbeddingClient } from "../src/slang/embed.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 
 
@@ -157,100 +166,82 @@ const baseChatKeyOf = (mappingKey: string): string => {
 };
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const json = args.includes("--json");
-  const valueOf = (flag: string): string | undefined => {
-    const index = args.indexOf(flag);
-    return index >= 0 ? args[index + 1] : undefined;
-  };
-  const rawPersona = valueOf("--persona");
-  const rawChat = valueOf("--chat");
-  const pending = args.includes("--pending");
-  const reportMode = args.includes("--report");
-  const rawDays = valueOf("--days");
-  const rawApproveId = valueOf("--approve");
-  const rawRejectId = valueOf("--reject");
-  const rawDeleteId = valueOf("--delete");
-  if (
-    (args.includes("--approve") && rawApproveId === undefined) ||
-    (args.includes("--reject") && rawRejectId === undefined) ||
-    (args.includes("--delete") && rawDeleteId === undefined) ||
-    (args.includes("--days") && rawDays === undefined)
-  ) {
-    console.error("--approve 需要 <id> [公共|私有]；--reject 需要 <id|全部>；--delete 需要 <id>（f-*/l-*/c-*）；--days 需要 <1-30>");
-    process.exit(1);
-  }
-  if (rawDays !== undefined && !reportMode) {
-    console.error("--days 仅能配合 --report 使用");
-    process.exit(1);
-  }
-  let reportDays = MEMORY_REPORT_DEFAULT_DAYS;
-  if (rawDays !== undefined) {
-    const parsed = Number(rawDays);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MEMORY_REPORT_MAX_DAYS) {
-      console.error(`--days 必须为 1–${MEMORY_REPORT_MAX_DAYS} 的整数，收到：${rawDays}`);
-      process.exit(1);
-    }
-    reportDays = parsed;
-  }
-  // 同意的轨道：显式「公共」才公共，缺省私有（与 /记忆 同意 一致）
-  const approveTrack: "公共" | "私有" = (() => {
-    const index = args.indexOf("--approve");
-    const track = index >= 0 ? args[index + 2] : undefined;
-    return track === "公共" ? "公共" : "私有";
-  })();
-
-  const writeMode = rawApproveId !== undefined || rawRejectId !== undefined || rawDeleteId !== undefined;
-  if (reportMode && (writeMode || rawPersona !== undefined || rawChat !== undefined || pending)) {
-    console.error("--report 是独立的只读报表模式，不与 --approve / --reject / --delete / --persona / --chat / --pending 组合");
-    process.exit(1);
-  }
-  if (writeMode && (rawPersona !== undefined || rawChat !== undefined || pending)) {
-    console.error("--approve / --reject / --delete 是独立的写操作，不与 --persona / --chat / --pending 组合");
-    process.exit(1);
-  }
-  if (!writeMode && !reportMode && rawPersona === undefined && rawChat === undefined && !pending) {
-    if (json) {
-      console.error("--json 需要配合 --persona <名> / --chat <chatKey> / --pending / --report");
-      process.exit(1);
-    }
-  } else if (rawPersona !== undefined && rawChat !== undefined) {
-    console.error("--persona 与 --chat 二选一");
-    process.exit(1);
-  }
+  const parsed = parseMemoryCliArgsOrExit(process.argv.slice(2));
+  const { mode, json } = parsed;
   if (!existsSync(DB_PATH)) {
     console.error(`找不到 ${DB_PATH}（数据目录可用 YUGANG_HOME 覆盖；压缩发生过才会有记忆）`);
     process.exit(1);
   }
 
-  if (reportMode) {
+  if (mode === "report") {
     const prompts = loadPrompts(PROMPT_ROOT);
     const report = await buildMemoryReport({
       fishDbPath: DB_PATH,
       vectorsPath: MEMORY_VECTORS_PATH,
       messages: prompts.messages,
-      days: reportDays,
+      days: parsed.days ?? MEMORY_REPORT_DEFAULT_DAYS,
     });
     console.log(json ? JSON.stringify(report, null, 2) : formatMemoryReport(report));
     process.exit(0);
   }
 
-  if (writeMode) {
+  // 只读：向量缓存预热（只写向量缓存文件，不写 fish.db，不撞活鱼）
+  if (mode === "warm-vectors") {
+    await runWarmVectors(parsed);
+    return;
+  }
+  if (mode === "profiles") {
+    runProfilesView(parsed);
+    return;
+  }
+  if (mode === "memories") {
+    runMemoriesView(parsed);
+    return;
+  }
+
+  if (isWriteMode(mode)) {
     try {
-      assertNoLiveFishForMemoryWrite({ force: args.includes("--force") });
+      assertNoLiveFishForMemoryWrite({ force: parsed.force });
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
       process.exit(2);
     }
   }
 
-  if (rawDeleteId !== undefined) {
-    await runDelete(rawDeleteId);
-  } else if (writeMode) {
-    await runApproval({ rawApproveId, rawRejectId, approveTrack });
-  } else {
-    // ---------------------------------------------------------------- 只读查看
-    const db = readDb();
+  if (mode === "delete") {
+    await runDelete(parsed.id as string);
+    return;
+  }
+  if (mode === "delete-person") {
+    await runDeletePerson(parsed);
+    return;
+  }
+  if (mode === "clear-profile") {
+    await runClearProfile(parsed);
+    return;
+  }
+  if (mode === "promote" || mode === "promote-person") {
+    await runPromote(parsed);
+    return;
+  }
+  if (mode === "approve" || mode === "reject") {
+    await runApproval({
+      rawApproveId: mode === "approve" ? (parsed.id as string) : undefined,
+      rawRejectId: mode === "reject" ? (parsed.id as string) : undefined,
+      approveTrack: parsed.track ?? "私有",
+    });
+    return;
+  }
+
+  const rawPersona = parsed.persona;
+  const rawChat = parsed.chat;
+  const pending = mode === "pending";
+  if (mode === "view" && json && rawPersona === undefined && rawChat === undefined) {
+    console.error("--json 需要配合 --persona <名> / --chat <chatKey> / --pending / --report");
+    process.exit(1);
+  }
+  // ---------------------------------------------------------------- 只读查看
+  const db = readDb();
     try {
       // 会话映射：chats 的键是映射键（chatKey 或 chatKey#人格，同群多人格会有多个），
       // personas 的键是原始 chatKey → 当前人格名。记忆 key 与两者都无关，这里只用于
@@ -420,7 +411,6 @@ async function main(): Promise<void> {
       // 只读连接无论正常结束还是中途抛错都必须关闭（空库 / 旧库形态同样走这里）
       db.close();
     }
-  }
 }
 
 // ---------------------------------------------------------------- 写通道（--approve / --reject）
@@ -462,22 +452,10 @@ async function runApproval(params: {
   let preparation: MemoryApprovalPreparation | undefined;
   if (rawApproveId !== undefined && approveTrack === "公共" && pendingSelection) {
     const prompts = loadPrompts(PROMPT_ROOT);
-    let mainConfig: ReturnType<typeof loadFishModels>["main"] | undefined;
-    let modelInstance: Models | undefined; // lazy：patch 没有可改写文本时不读模型配置
     const original = pendingSelection.patch;
     const result = await publicizePatch(original, {
       template: prompts.memoryPublicize,
-      complete: async (prompt) => {
-        mainConfig ??= loadFishModels().main;
-        modelInstance ??= createFishModels(mainConfig);
-        const model = modelInstance.getModel(mainConfig.providerId, mainConfig.modelId);
-        if (!model) throw new Error(`model_not_found:${mainConfig.providerId}/${mainConfig.modelId}`);
-        const message = await modelInstance.streamSimple(model, { messages: [{ role: "user", content: prompt }] }).result();
-        return message.content
-          .filter((block): block is { type: "text"; text: string } => block.type === "text")
-          .map((block) => block.text)
-          .join("\n");
-      },
+      complete: createPublicizeCompleter(),
     });
     if (result.status === "failed") {
       console.error(`[鱼缸] 记忆公共化脱敏 ${rawApproveId} failed：${result.reason}（fail closed，未写库；可重试或改批私有）`);
@@ -609,6 +587,548 @@ async function runDelete(id: string): Promise<void> {
   } finally {
     await session.close(context);
   }
+}
+
+// ---------------------------------------------------------------- 参数解析（纯函数，单测直接覆盖）
+
+/** CLI 模式：只读视图（view / profiles / memories / pending / report / warm-vectors）与写库模式。 */
+export type MemoryCliMode =
+  | "view"
+  | "profiles"
+  | "memories"
+  | "pending"
+  | "report"
+  | "warm-vectors"
+  | "delete"
+  | "delete-person"
+  | "clear-profile"
+  | "promote"
+  | "promote-person"
+  | "approve"
+  | "reject";
+
+export interface MemoryCliArgs {
+  mode: MemoryCliMode;
+  json: boolean;
+  force: boolean;
+  /** 作用域：true = 公共层（--public），false = 私有层（--chat）。 */
+  public: boolean;
+  persona?: string;
+  chat?: string;
+  days?: number;
+  subject?: string;
+  id?: string;
+  field?: PersonProfileField;
+  value?: string;
+  track?: "公共" | "私有";
+}
+
+const MODE_FLAGS: Readonly<Record<string, MemoryCliMode>> = {
+  "--profiles": "profiles",
+  "--memories": "memories",
+  "--pending": "pending",
+  "--report": "report",
+  "--warm-vectors": "warm-vectors",
+  "--delete": "delete",
+  "--delete-person": "delete-person",
+  "--clear-profile": "clear-profile",
+  "--promote": "promote",
+  "--promote-person": "promote-person",
+  "--approve": "approve",
+  "--reject": "reject",
+};
+
+const WRITE_MODES: readonly MemoryCliMode[] = [
+  "delete",
+  "delete-person",
+  "clear-profile",
+  "promote",
+  "promote-person",
+  "approve",
+  "reject",
+];
+
+const PROFILE_FIELDS: readonly PersonProfileField[] = ["names", "style", "catchphrases"];
+
+/** 是否写库模式（写库必须先过活鱼护栏）。 */
+function isWriteMode(mode: MemoryCliMode): boolean {
+  return WRITE_MODES.includes(mode);
+}
+
+/**
+ * 记忆 CLI 的参数矩阵（纯函数、零 I/O）：模式互斥、作用域必填、只读模式禁 --force，
+ * 任何非法组合直接抛错（fail-closed），由 main 转成退出码 1。
+ */
+export function parseMemoryCliArgs(argv: readonly string[]): MemoryCliArgs {
+  const args = [...argv];
+  let json = false;
+  let force = false;
+  let publicFlag = false;
+  let persona: string | undefined;
+  let chat: string | undefined;
+  let days: number | undefined;
+  let subject: string | undefined;
+  let id: string | undefined;
+  let field: PersonProfileField | undefined;
+  let value: string | undefined;
+  let track: "公共" | "私有" | undefined;
+  const modes: { flag: string; mode: MemoryCliMode }[] = [];
+
+  const takeValue = (flag: string, index: number): string => {
+    const token = args[index];
+    if (token === undefined || token.startsWith("--")) throw new Error(`${flag} 需要取值`);
+    return token;
+  };
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--json") {
+      json = true;
+      continue;
+    }
+    if (arg === "--force") {
+      force = true;
+      continue;
+    }
+    if (arg === "--public") {
+      publicFlag = true;
+      continue;
+    }
+    if (arg === "--persona") {
+      persona = takeValue(arg, ++i);
+      continue;
+    }
+    if (arg === "--chat") {
+      chat = takeValue(arg, ++i);
+      continue;
+    }
+    if (arg === "--days") {
+      const raw = takeValue(arg, ++i);
+      const parsedDays = Number(raw);
+      if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > MEMORY_REPORT_MAX_DAYS) {
+        throw new Error(`--days 必须为 1–${MEMORY_REPORT_MAX_DAYS} 的整数，收到：${raw}`);
+      }
+      days = parsedDays;
+      continue;
+    }
+    const mode = MODE_FLAGS[arg];
+    if (mode === undefined) throw new Error(`未知参数：${arg}`);
+    modes.push({ flag: arg, mode });
+    if (mode === "delete" || mode === "promote" || mode === "approve" || mode === "reject") {
+      id = takeValue(arg, ++i);
+      if (mode === "approve") {
+        const next = args[i + 1];
+        if (next === "公共" || next === "私有") {
+          track = next;
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (mode === "delete-person" || mode === "promote-person") {
+      subject = takeValue(arg, ++i);
+      continue;
+    }
+    if (mode === "clear-profile") {
+      subject = takeValue(arg, ++i);
+      const rawField = takeValue(arg, ++i);
+      if (!PROFILE_FIELDS.includes(rawField as PersonProfileField)) {
+        throw new Error(`--clear-profile 的字段必须是 style | catchphrases | names 之一，收到：${rawField}`);
+      }
+      field = rawField as PersonProfileField;
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        value = next;
+        i += 1;
+      }
+      continue;
+    }
+  }
+
+  if (modes.length > 1) {
+    throw new Error(`一次只能指定一个模式，收到：${modes.map((entry) => entry.flag).join("、")}`);
+  }
+  const mode: MemoryCliMode = modes[0]?.mode ?? "view";
+  const flagOf = modes[0]?.flag ?? "";
+  const write = isWriteMode(mode);
+
+  if (days !== undefined && mode !== "report") throw new Error("--days 仅能配合 --report 使用");
+  if (!write && force) throw new Error("--force 仅用于写库模式（当前是只读模式）");
+  if (mode === "report" && (persona !== undefined || chat !== undefined || publicFlag)) {
+    throw new Error("--report 是独立的只读报表模式，不与 --persona / --chat / --public 组合");
+  }
+  if (mode === "pending" && (persona !== undefined || chat !== undefined || publicFlag)) {
+    throw new Error("--pending 不与 --persona / --chat / --public 组合");
+  }
+  if (mode === "view" && persona !== undefined && chat !== undefined) {
+    throw new Error("--persona 与 --chat 二选一");
+  }
+
+  const scoped = mode === "delete-person" || mode === "clear-profile";
+  if (scoped) {
+    if (persona === undefined) throw new Error(`${flagOf} 必须显式指定 --persona <名>`);
+    if (chat !== undefined && publicFlag) {
+      throw new Error(`${flagOf} 的作用域二选一：--chat <chatKey> 与 --public 不能同时给`);
+    }
+    if (chat === undefined && !publicFlag) {
+      throw new Error(`${flagOf} 必须指定作用域：--chat <chatKey>（私有层）或 --public（公共层）`);
+    }
+  } else if (mode === "promote-person") {
+    if (persona === undefined) throw new Error("--promote-person 必须显式指定 --persona <名>");
+    if (chat === undefined || publicFlag) {
+      throw new Error("--promote-person 只能从私有层晋升，必须指定 --chat <chatKey>（不支持 --public）");
+    }
+  } else if (write) {
+    if (persona !== undefined || chat !== undefined || publicFlag) {
+      throw new Error(`${flagOf} 是独立的写操作，不与 --persona / --chat / --public 组合`);
+    }
+  } else if (publicFlag) {
+    throw new Error("--public 仅用于 --delete-person / --clear-profile");
+  }
+
+  return {
+    mode,
+    json,
+    force,
+    public: scoped && publicFlag,
+    ...(persona !== undefined ? { persona } : {}),
+    ...(chat !== undefined ? { chat } : {}),
+    ...(days !== undefined ? { days } : {}),
+    ...(subject !== undefined ? { subject } : {}),
+    ...(id !== undefined ? { id } : {}),
+    ...(field !== undefined ? { field } : {}),
+    ...(value !== undefined ? { value } : {}),
+    ...(track !== undefined ? { track } : {}),
+  };
+}
+
+/** main 入口用：解析失败直接退出码 1（不打印堆栈）。 */
+function parseMemoryCliArgsOrExit(argv: readonly string[]): MemoryCliArgs {
+  try {
+    return parseMemoryCliArgs(argv);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+}
+
+// ---------------------------------------------------------------- 巡检 / 画像删除 / 晋升 / 向量预热
+
+/** 公共化脱敏的单轮模型调用（懒加载模型配置；与压缩抽取同源用主模型）。 */
+function createPublicizeCompleter(): (prompt: string) => Promise<string> {
+  let mainConfig: ReturnType<typeof loadFishModels>["main"] | undefined;
+  let modelInstance: Models | undefined;
+  return async (prompt: string): Promise<string> => {
+    mainConfig ??= loadFishModels().main;
+    modelInstance ??= createFishModels(mainConfig);
+    const model = modelInstance.getModel(mainConfig.providerId, mainConfig.modelId);
+    if (!model) throw new Error(`model_not_found:${mainConfig.providerId}/${mainConfig.modelId}`);
+    const message = await modelInstance.streamSimple(model, { messages: [{ role: "user", content: prompt }] }).result();
+    return message.content
+      .filter((block): block is { type: "text"; text: string } => block.type === "text")
+      .map((block) => block.text)
+      .join("\n");
+  };
+}
+
+/** 把 applyPatch 的新 state 写回 doc draft（people / lore / cards，丢弃废弃 feedback）。 */
+function writeMemoryDraft(draft: MemoryState, next: MemoryState): void {
+  draft.people = next.people;
+  draft.lore = next.lore;
+  draft.cards = next.cards;
+  delete (draft as { feedback?: unknown }).feedback;
+}
+
+function peopleOf(state: MemoryState): MemoryPerson[] {
+  return Object.values(state.people ?? {});
+}
+
+interface MemoryDocEntry {
+  layer: "public" | "private";
+  key: string;
+  persona: string;
+  chatKey?: string;
+  state: MemoryState;
+}
+
+/** 只读连接读出公共层与私有层记忆 doc：公共层只按人格过滤，私有层按人格 + chatKey 过滤。 */
+function collectMemoryDocs(db: DatabaseSync, filter: { persona?: string; chat?: string }): MemoryDocEntry[] {
+  const docs: MemoryDocEntry[] = [];
+  for (const doc of sessionDocs(db, "fish.memory", 1) as { key: string; value: MemoryState }[]) {
+    if (filter.persona !== undefined && doc.key !== filter.persona) continue;
+    docs.push({ layer: "public", key: doc.key, persona: doc.key, state: doc.value });
+  }
+  for (const doc of sessionDocs(db, "fish.memory.private", 1) as { key: string; value: MemoryState }[]) {
+    const mark = doc.key.lastIndexOf("@");
+    const persona = mark > 0 ? doc.key.slice(0, mark) : doc.key;
+    const chatKey = mark > 0 ? doc.key.slice(mark + 1) : undefined;
+    if (filter.persona !== undefined && persona !== filter.persona) continue;
+    if (filter.chat !== undefined && chatKey !== filter.chat) continue;
+    docs.push({ layer: "private", key: doc.key, persona, ...(chatKey !== undefined ? { chatKey } : {}), state: doc.value });
+  }
+  return docs;
+}
+
+/** 只读：人物画像盘点（--profiles）。 */
+function runProfilesView(parsed: MemoryCliArgs): void {
+  const db = readDb();
+  try {
+    const docs = collectMemoryDocs(db, { persona: parsed.persona, chat: parsed.chat });
+    if (parsed.json) {
+      console.log(
+        JSON.stringify(
+          docs.map((doc) => ({
+            layer: doc.layer,
+            key: doc.key,
+            persona: doc.persona,
+            ...(doc.chatKey !== undefined ? { chatKey: doc.chatKey } : {}),
+            people: peopleOf(doc.state),
+          })),
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (docs.length === 0) {
+      console.log("没有匹配的记忆 doc");
+      return;
+    }
+    for (const doc of docs) {
+      console.log(`[${doc.layer}] ${doc.key}（人物 ${peopleOf(doc.state).length}）`);
+      for (const person of peopleOf(doc.state)) {
+        const names = (person.names ?? []).length;
+        const catchphrases = (person.catchphrases ?? []).length;
+        const style = person.style === undefined ? "无" : "有";
+        console.log(`  ${person.subject} names=${names} style=${style} catchphrases=${catchphrases} facts=${person.facts.length}`);
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** 只读：记忆条目盘点（--memories）。 */
+function runMemoriesView(parsed: MemoryCliArgs): void {
+  const db = readDb();
+  try {
+    const docs = collectMemoryDocs(db, { persona: parsed.persona, chat: parsed.chat });
+    if (parsed.json) {
+      console.log(
+        JSON.stringify(
+          docs.map((doc) => ({
+            layer: doc.layer,
+            key: doc.key,
+            persona: doc.persona,
+            ...(doc.chatKey !== undefined ? { chatKey: doc.chatKey } : {}),
+            facts: peopleOf(doc.state).flatMap((person) => person.facts),
+            lore: doc.state.lore ?? [],
+            cards: doc.state.cards ?? [],
+          })),
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (docs.length === 0) {
+      console.log("没有匹配的记忆 doc");
+      return;
+    }
+    for (const doc of docs) {
+      const facts = peopleOf(doc.state).flatMap((person) => person.facts);
+      console.log(`[${doc.layer}] ${doc.key}（facts ${facts.length} / lore ${(doc.state.lore ?? []).length} / cards ${(doc.state.cards ?? []).length}）`);
+      for (const fact of facts) console.log(`  ${fact.id} ${fact.subject}`);
+      for (const lore of doc.state.lore ?? []) console.log(`  ${lore.id} lore`);
+      for (const card of doc.state.cards ?? []) console.log(`  ${card.id} card`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** 只读 DB + 写向量缓存：离线补齐私有与公有库向量（--warm-vectors）。 */
+async function runWarmVectors(parsed: MemoryCliArgs): Promise<void> {
+  const selection = (() => {
+    try {
+      return loadFishModels();
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  })();
+  const embedding = selection.embedding;
+  if (!embedding?.apiKey.trim()) {
+    console.error("未配置 models.embedding，无法预热记忆向量");
+    process.exit(1);
+  }
+  const embedder = createEmbeddingClient(embedding);
+  const db = readDb();
+  let docs: MemoryDocEntry[] = [];
+  try {
+    docs = collectMemoryDocs(db, { persona: parsed.persona });
+  } finally {
+    db.close();
+  }
+  let warmed = 0;
+  for (const doc of docs) {
+    try {
+      await readOrWarmMemoryVectors({ cachePath: MEMORY_VECTORS_PATH, state: doc.state, embedder, awaitWarm: true, timeoutMs: 120_000 });
+      warmed += 1;
+    } catch (err) {
+      console.error(`[鱼缸] 记忆向量预热 ${doc.key} failed：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  console.log(`[鱼缸] 记忆向量预热 ${warmed}/${docs.length} 个 doc（缓存 ${MEMORY_VECTORS_PATH}）`);
+}
+
+/** 晋升提交后立即预热公有库向量（fail-open：预热失败不影响已提交的搬迁）。 */
+async function warmPublicVectors(state: MemoryState | undefined): Promise<void> {
+  if (state === undefined) return;
+  if ((state.lore ?? []).length === 0 && (state.cards ?? []).length === 0) return;
+  try {
+    const embedding = loadFishModels().embedding;
+    if (!embedding?.apiKey.trim()) return;
+    const embedder = createEmbeddingClient(embedding);
+    await readOrWarmMemoryVectors({ cachePath: MEMORY_VECTORS_PATH, state, embedder, awaitWarm: true, timeoutMs: 120_000 });
+  } catch {
+    // fail-open：向量预热失败只影响召回新鲜度，不回滚已提交的晋升
+  }
+}
+
+/** 写库：删除整份人物画像（--delete-person，作用域必填）。日志只带 subject 与 doc key。 */
+async function runDeletePerson(parsed: MemoryCliArgs): Promise<void> {
+  const subject = parsed.subject as string;
+  const key = parsed.public ? memoryKeyOf(parsed.persona as string) : privateMemoryKeyOf(parsed.persona as string, parsed.chat as string);
+  const token = parsed.public ? MemoryDoc : MemoryPrivateDoc;
+  const storage = await openNodeSqliteStorage(DB_PATH);
+  const session: Session = createSession(storage);
+  try {
+    const removed = await session.commit(async (tx) => {
+      const doc = await tx.doc(token, key, key);
+      return deletePersonProfile(doc, subject);
+    }, BACKGROUND_CONTEXT);
+    if (!removed) {
+      console.error(`没有这个人物画像：${subject} ${key}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`[鱼缸] 记忆画像删除 ${subject} ${key}`);
+  } finally {
+    await session.close(BACKGROUND_CONTEXT);
+  }
+}
+
+/** 写库：清理人物画像的单个字段（--clear-profile，作用域必填）。日志只带 subject / 字段 / doc key。 */
+async function runClearProfile(parsed: MemoryCliArgs): Promise<void> {
+  const subject = parsed.subject as string;
+  const field = parsed.field as PersonProfileField;
+  const key = parsed.public ? memoryKeyOf(parsed.persona as string) : privateMemoryKeyOf(parsed.persona as string, parsed.chat as string);
+  const token = parsed.public ? MemoryDoc : MemoryPrivateDoc;
+  const storage = await openNodeSqliteStorage(DB_PATH);
+  const session: Session = createSession(storage);
+  try {
+    const changed = await session.commit(async (tx) => {
+      const doc = await tx.doc(token, key, key);
+      return clearPersonProfileField(doc, subject, field, parsed.value);
+    }, BACKGROUND_CONTEXT);
+    if (!changed) {
+      console.error(`没有可清理的画像字段：${subject} ${field} ${key}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`[鱼缸] 记忆画像字段清理 ${subject} ${field} ${key}`);
+  } finally {
+    await session.close(BACKGROUND_CONTEXT);
+  }
+}
+
+/** 晋升事务内的中止信号：私有源在脱敏期间已变化时整体回滚（零半搬迁）。 */
+class PromoteAbort extends Error {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/**
+ * 私有 → 公有的原子晋升（--promote <id> / --promote-person <subject>）：
+ *   1. 只读定位私有 doc 并抽出 patch（保留原始 at）；
+ *   2. fail-closed AI 脱敏（publicizePatch，失败绝不写库）；
+ *   3. 同一事务内写公有 doc（applyPatch）并从私有源移除（removePromotedSource）——避免 AI 改写后
+ *      在 mergeMemoryStates 里双份渲染；
+ *   4. 提交后立即预热公有库向量（fail-open）。日志只带 label / doc key，不打印正文。
+ */
+async function runPromote(parsed: MemoryCliArgs): Promise<void> {
+  const selector: PromoteSelector = parsed.mode === "promote-person"
+    ? { kind: "person", subject: parsed.subject as string }
+    : { kind: "entry", id: parsed.id as string };
+  const wantedKey = parsed.mode === "promote-person"
+    ? privateMemoryKeyOf(parsed.persona as string, parsed.chat as string)
+    : undefined;
+
+  const db = readDb();
+  let found: { key: string; promotion: PrivatePromotion } | undefined;
+  try {
+    for (const doc of sessionDocs(db, "fish.memory.private", 1) as { key: string; value: MemoryState }[]) {
+      if (wantedKey !== undefined && doc.key !== wantedKey) continue;
+      const candidate = extractPrivatePromotionPatch(doc.value, selector);
+      if (candidate === undefined) continue;
+      found = { key: doc.key, promotion: candidate };
+      break;
+    }
+  } finally {
+    db.close();
+  }
+  const privKey = found?.key;
+  const promotion = found?.promotion;
+  if (privKey === undefined || promotion === undefined) {
+    const label = parsed.mode === "promote-person" ? `person:${parsed.subject}` : String(parsed.id);
+    console.error(`没有可晋升的私有记忆：${label}`);
+    process.exitCode = 1;
+    return;
+  }
+  const persona = privKey.slice(0, Math.max(privKey.lastIndexOf("@"), 0));
+
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const result = await publicizePatch(promotion.patch, {
+    template: prompts.memoryPublicize,
+    complete: createPublicizeCompleter(),
+  });
+  if (result.status === "failed") {
+    console.error(`[鱼缸] 记忆晋升脱敏 ${promotion.label} failed：${result.reason}（fail closed，未写库）`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let nextPublic: MemoryState | undefined;
+  const storage = await openNodeSqliteStorage(DB_PATH);
+  const session: Session = createSession(storage);
+  try {
+    await session.commit(async (tx) => {
+      const privDoc = await tx.doc(MemoryPrivateDoc, privKey, privKey);
+      if (extractPrivatePromotionPatch(privDoc, selector) === undefined) throw new PromoteAbort("source_missing");
+      const pubDoc = await tx.doc(MemoryDoc, persona, persona);
+      const next = applyPatch(pubDoc, result.patch, Date.now());
+      writeMemoryDraft(pubDoc, next);
+      if (!removePromotedSource(privDoc, selector)) throw new PromoteAbort("source_missing");
+      nextPublic = next;
+    }, BACKGROUND_CONTEXT);
+  } catch (error) {
+    if (error instanceof PromoteAbort) {
+      console.error(`私有源在脱敏期间已变化，未写库：${promotion.label}`);
+      process.exitCode = 1;
+      return;
+    }
+    throw error;
+  } finally {
+    await session.close(BACKGROUND_CONTEXT);
+  }
+
+  await warmPublicVectors(nextPublic);
+  console.log(`[鱼缸] 记忆晋升 ${promotion.label} → 公共 ${persona}（源 ${privKey} 已移除）`);
 }
 
 const isMain = (() => {

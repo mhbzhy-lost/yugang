@@ -378,16 +378,22 @@ test("父公共化等待期间子项私有批准会 conflict，不复活也不�
   }
 });
 
-test("纯资料与纯失效公共化不调用模型，无准备不能绕过公共化", async () => {
+test("纯画像公共化必须调模型（fail closed）、纯失效不调模型，无准备不能绕过公共化", async () => {
   let calls = 0;
-  for (const patch of [
+  // 纯画像（只有 names）同样可能带来源群昵称：必须过 AI 脱敏，模型不可用即 fail closed。
+  const profile = await publicizePatch(
     { people: [{ subject: "qq:1", names: ["甲"] }] },
+    { template: "{{patch}}", complete: async () => { calls++; throw new Error("模型不可用"); } },
+  );
+  assert.equal(profile.status, "failed");
+  assert.equal(calls, 1);
+  // 纯失效（expire）没有可改写文本：不调模型。
+  const expireOnly = await publicizePatch(
     { expire: [{ subject: "qq:1", id: "f-old", quote: "本人说变了" }] },
-  ]) {
-    const result = await publicizePatch(patch, { template: "{{patch}}", complete: async () => { calls++; throw new Error("不应调用"); } });
-    assert.equal(result.status, "ok");
-  }
-  assert.equal(calls, 0);
+    { template: "{{patch}}", complete: async () => { calls++; throw new Error("不应调用"); } },
+  );
+  assert.equal(expireOnly.status, "ok");
+  assert.equal(calls, 1);
   const fish = await boot(join(mkdtempSync(join(tmpdir(), "yg-mp-db-")), "fish.db"));
   try {
     await seed(fish, entryOf("p-public", { lore: [{ keys: ["梗"], text: "原文", kind: "word" }] }));
@@ -426,20 +432,25 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   // 操作 mkdtempSync 临时库，与宿主机活鱼物理隔离，显式传 --force 避开宿主进程护栏
   const approved = await exec(process.execPath, [memoryScript, "--approve", "p-residual#02", "--force"], { cwd: ROOT, env });
   assert.match(approved.stdout, /剩余 2 项/);
-  // 纯资料公共子项不调用模型，覆盖 CLI prepare + fingerprint + 最终事务。
-  const publicApproved = await exec(process.execPath, [memoryScript, "--approve", "p-cli-profile#02", "公共", "--force"], { cwd: ROOT, env });
-  assert.match(publicApproved.stdout, /剩余 1 项/);
+  // 纯画像公共子项现在必须过 AI 脱敏：本机无模型 → fail closed，待审保持不变（零写入）。
+  await assert.rejects(
+    exec(process.execPath, [memoryScript, "--approve", "p-cli-profile#02", "公共", "--force"], { cwd: ROOT, env }),
+    (err: unknown) => {
+      const stderr = (err as { stderr?: string }).stderr ?? "";
+      assert.match(stderr, /fail closed/);
+      return true;
+    },
+  );
 
   const verifySession = createSession(await openNodeSqliteStorage(join(home, "fish.db")));
   try {
     const pending = await verifySession.snapshot(MemoryPendingDoc, residual, ctx);
     assert.deepEqual(pending?.entries[0]?.items?.map((item) => item.id), ["p-residual#01", "p-residual#03"]);
-    assert.deepEqual(pending?.entries[1]?.items?.map((item) => item.id), ["p-cli-profile#01"]);
+    assert.deepEqual(pending?.entries[1]?.items?.map((item) => item.id), ["p-cli-profile#01", "p-cli-profile#02"]);
     const priv = await verifySession.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(residual, origin), ctx);
     assert.deepEqual(factTexts(priv), ["只批乙"]);
     const pub = await verifySession.snapshot(MemoryDoc, residual, ctx);
-    assert.deepEqual(Object.keys(pub?.people ?? {}), ["qq:2"]);
-    assert.deepEqual(pub?.people["qq:2"]?.names, ["乙"]);
+    assert.deepEqual(Object.keys(pub?.people ?? {}), [], "公共层零写入");
   } finally {
     await verifySession.close(ctx);
   }

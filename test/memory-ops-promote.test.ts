@@ -5,8 +5,21 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createSession } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
+import { parseMemoryCliArgs } from "../scripts/memory.ts";
+import { privateMemoryKeyOf } from "../src/memory/scope.ts";
+import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 import {
+  aggregatePendingItems,
   applyPatch,
   clearPersonProfileField,
   deletePersonProfile,
@@ -14,6 +27,7 @@ import {
   mergeMemoryStates,
   publicizePatch,
   removePromotedSource,
+  splitPendingPatch,
   type MemoryPatch,
   type MemoryState,
 } from "../src/memory/index.ts";
@@ -254,4 +268,187 @@ test("原子晋升：画像晋升后私有画像整体移除，合并渲染零�
   assert.equal(facts.length, 1);
   assert.equal(facts[0]?.at, FACT_AT);
   assert.deepEqual(merged.people["qq:1"]?.names, ["小甲"]);
+});
+
+// ---------------------------------------------------------------- Task 4：CLI 参数矩阵
+
+const exec = promisify(execFile);
+const ctx = BACKGROUND_CONTEXT;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const MEMORY_SCRIPT = join(ROOT, "scripts", "memory.ts");
+
+test("parseMemoryCliArgs：只读视图与写库模式合法组合（Review Focus #4）", () => {
+  const profiles = parseMemoryCliArgs(["--profiles", "--persona", "gemini", "--chat", "qq:group:1"]);
+  assert.equal(profiles.mode, "profiles");
+  assert.equal(profiles.persona, "gemini");
+  assert.equal(profiles.chat, "qq:group:1");
+
+  const memories = parseMemoryCliArgs(["--memories", "--json"]);
+  assert.equal(memories.mode, "memories");
+  assert.equal(memories.json, true);
+
+  assert.equal(parseMemoryCliArgs(["--pending"]).mode, "pending");
+
+  const report = parseMemoryCliArgs(["--report", "--days", "3"]);
+  assert.equal(report.mode, "report");
+  assert.equal(report.days, 3);
+
+  assert.equal(parseMemoryCliArgs(["--warm-vectors"]).mode, "warm-vectors");
+
+  const delPriv = parseMemoryCliArgs(["--delete-person", "qq:1", "--persona", "gemini", "--chat", "qq:group:1"]);
+  assert.equal(delPriv.mode, "delete-person");
+  assert.equal(delPriv.subject, "qq:1");
+  assert.equal(delPriv.chat, "qq:group:1");
+  assert.equal(delPriv.public, false);
+
+  const delPub = parseMemoryCliArgs(["--delete-person", "qq:1", "--persona", "gemini", "--public"]);
+  assert.equal(delPub.mode, "delete-person");
+  assert.equal(delPub.public, true);
+
+  const clear = parseMemoryCliArgs(["--clear-profile", "qq:1", "style", "--persona", "gemini", "--chat", "qq:group:1"]);
+  assert.equal(clear.mode, "clear-profile");
+  assert.equal(clear.field, "style");
+  assert.equal(clear.value, undefined);
+
+  const clearValue = parseMemoryCliArgs([
+    "--clear-profile",
+    "qq:1",
+    "catchphrases",
+    "确实",
+    "--persona",
+    "gemini",
+    "--public",
+  ]);
+  assert.equal(clearValue.field, "catchphrases");
+  assert.equal(clearValue.value, "确实");
+
+  const promote = parseMemoryCliArgs(["--promote", "f-1"]);
+  assert.equal(promote.mode, "promote");
+  assert.equal(promote.id, "f-1");
+
+  const promotePerson = parseMemoryCliArgs(["--promote-person", "qq:1", "--persona", "gemini", "--chat", "qq:group:1"]);
+  assert.equal(promotePerson.mode, "promote-person");
+  assert.equal(promotePerson.subject, "qq:1");
+
+  assert.equal(parseMemoryCliArgs(["--delete", "l-1"]).mode, "delete");
+  const approve = parseMemoryCliArgs(["--approve", "p-1", "公共"]);
+  assert.equal(approve.mode, "approve");
+  assert.equal(approve.track, "公共");
+  assert.equal(parseMemoryCliArgs(["--reject", "全部"]).mode, "reject");
+});
+
+test("parseMemoryCliArgs：非法组合 fail-closed 抛错（Review Focus #4）", () => {
+  assert.throws(() => parseMemoryCliArgs(["--delete-person", "qq:1", "--chat", "qq:group:1"]), /--persona/);
+  assert.throws(() => parseMemoryCliArgs(["--delete-person", "qq:1", "--persona", "gemini"]), /--chat/);
+  assert.throws(
+    () => parseMemoryCliArgs(["--delete-person", "qq:1", "--persona", "gemini", "--chat", "qq:group:1", "--public"]),
+    /--public/,
+  );
+  assert.throws(
+    () => parseMemoryCliArgs(["--clear-profile", "qq:1", "nickname", "--persona", "gemini", "--public"]),
+    /style/,
+  );
+  assert.throws(() => parseMemoryCliArgs(["--promote-person", "qq:1", "--persona", "gemini"]), /--chat/);
+  assert.throws(() => parseMemoryCliArgs(["--promote-person", "qq:1", "--persona", "gemini", "--public"]), /--chat/);
+  assert.throws(() => parseMemoryCliArgs(["--delete", "f-1", "--profiles"]), /--profiles/);
+  assert.throws(() => parseMemoryCliArgs(["--promote", "f-1", "--memories"]), /--memories/);
+  assert.throws(() => parseMemoryCliArgs(["--delete", "f-1", "--report"]), /--report/);
+  assert.throws(() => parseMemoryCliArgs(["--profiles", "--memories"]), /一次只能/);
+  assert.throws(() => parseMemoryCliArgs(["--days", "3"]), /--report/);
+  assert.throws(() => parseMemoryCliArgs(["--profiles", "--force"]), /--force/);
+  assert.throws(() => parseMemoryCliArgs(["--delete"]), /--delete/);
+  assert.throws(() => parseMemoryCliArgs(["--nope"]), /--nope/);
+});
+
+// ---------------------------------------------------------------- Task 4：临时 fish.db 端到端
+
+test("CLI 端到端：只读巡检 + 精准删除画像/字段 + 待审清理（Review Focus #5）", async () => {
+  const home = mkdtempSync(join(tmpdir(), "yg-memops-"));
+  const dbPath = join(home, "fish.db");
+  const persona = "gemini";
+  const chatA = "qq:group:1";
+  const chatB = "qq:group:2";
+  const privA = privateMemoryKeyOf(persona, chatA);
+  const privB = privateMemoryKeyOf(persona, chatB);
+  const personA = {
+    subject: "qq:1",
+    names: ["群昵称甲"],
+    style: "爱发语音",
+    catchphrases: ["确实"],
+    updatedAt: FACT_AT,
+    facts: [{ id: "f-1", subject: "qq:1", text: "在测试群说过自己养猫", at: FACT_AT, source: "stated" as const, hits: 0 }],
+  };
+  const personB = {
+    subject: "qq:1",
+    names: ["另一个群的甲"],
+    catchphrases: [],
+    updatedAt: FACT_AT,
+    facts: [],
+  };
+  const pubPerson = {
+    subject: "qq:2",
+    names: ["乙"],
+    style: "话多",
+    catchphrases: ["确实"],
+    updatedAt: FACT_AT,
+    facts: [],
+  };
+
+  const seed = createSession(await openNodeSqliteStorage(dbPath));
+  await seed.commit(async (tx) => {
+    const pub = await tx.doc(MemoryDoc, persona, persona);
+    pub.people = { "qq:2": { ...pubPerson } };
+    const a = await tx.doc(MemoryPrivateDoc, privA, privA);
+    a.people = { "qq:1": { ...personA, facts: [...personA.facts] } };
+    a.lore = [{ id: "l-1", keys: ["猫"], text: "群里的猫叫咪咪", kind: "word", at: LORE_AT, hits: 0 }];
+    const b = await tx.doc(MemoryPrivateDoc, privB, privB);
+    b.people = { "qq:1": { ...personB } };
+    const pending = await tx.doc(MemoryPendingDoc, persona, persona);
+    const patch: MemoryPatch = { people: [{ subject: "qq:1", facts: [{ text: "待审事实", source: "stated" }] }] };
+    const items = splitPendingPatch("p-1", patch);
+    pending.entries.push({ id: "p-1", patch: aggregatePendingItems(items), items, originChatKey: chatA, at: 1 });
+  }, ctx);
+  await seed.close(ctx);
+
+  const env = { ...process.env, YUGANG_HOME: home };
+
+  const profiles = await exec(process.execPath, [MEMORY_SCRIPT, "--profiles", "--persona", persona, "--chat", chatA, "--json"], { cwd: ROOT, env });
+  const profileDocs = JSON.parse(profiles.stdout) as { layer: string; key: string; people: { subject: string }[] }[];
+  assert.deepEqual(profileDocs.map((doc) => doc.key).sort(), [persona, privA].sort());
+  assert.ok(profileDocs.some((doc) => doc.people.some((person) => person.subject === "qq:1")));
+
+  const memories = await exec(process.execPath, [MEMORY_SCRIPT, "--memories", "--persona", persona, "--json"], { cwd: ROOT, env });
+  const memoryDocs = JSON.parse(memories.stdout) as { key: string; lore: { id: string }[] }[];
+  assert.deepEqual(memoryDocs.map((doc) => doc.key).sort(), [persona, privA, privB].sort());
+  assert.ok(memoryDocs.some((doc) => doc.lore.some((item) => item.id === "l-1")));
+
+  const pending = await exec(process.execPath, [MEMORY_SCRIPT, "--pending", "--json"], { cwd: ROOT, env });
+  assert.match(pending.stdout, /p-1/);
+
+  // 写库：临时库与宿主活鱼物理隔离，显式 --force 跳过宿主进程护栏
+  const deleted = await exec(process.execPath, [MEMORY_SCRIPT, "--delete-person", "qq:1", "--persona", persona, "--chat", chatA, "--force"], { cwd: ROOT, env });
+  assert.match(deleted.stdout, /qq:1/);
+  assert.match(deleted.stdout, new RegExp(privA));
+
+  const cleared = await exec(process.execPath, [MEMORY_SCRIPT, "--clear-profile", "qq:2", "style", "--persona", persona, "--public", "--force"], { cwd: ROOT, env });
+  assert.match(cleared.stdout, /qq:2/);
+
+  const rejected = await exec(process.execPath, [MEMORY_SCRIPT, "--reject", "全部", "--force"], { cwd: ROOT, env });
+  assert.match(rejected.stdout, /已拒绝/);
+
+  const verify = createSession(await openNodeSqliteStorage(dbPath));
+  try {
+    const a = await verify.snapshot(MemoryPrivateDoc, privA, ctx);
+    assert.equal(a?.people["qq:1"], undefined, "目标私有 doc 的画像已删除");
+    assert.equal(a?.lore.length, 1, "同 doc 的 lore 不得误伤");
+    const b = await verify.snapshot(MemoryPrivateDoc, privB, ctx);
+    assert.ok(b?.people["qq:1"], "其他私有 doc 零误伤");
+    const pub = await verify.snapshot(MemoryDoc, persona, ctx);
+    assert.equal(pub?.people["qq:2"]?.style, undefined, "公有层 style 已清");
+    assert.deepEqual(pub?.people["qq:2"]?.names, ["乙"], "公有层其他字段零误伤");
+    const pend = await verify.snapshot(MemoryPendingDoc, persona, ctx);
+    assert.equal(pend?.entries.length, 0, "待审已清空");
+  } finally {
+    await verify.close(ctx);
+  }
 });
