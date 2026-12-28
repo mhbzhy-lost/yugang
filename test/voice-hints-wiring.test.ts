@@ -93,7 +93,8 @@ test("接线守卫：submitRound 实时读热配 voiceHintProbability，群聊�
   assert.match(submitBody, /if \(isGroup\) \{\s*appendVoiceHintLines\(\{/);
   assert.match(submitBody, /isPrivateChatKey\(chatKey\) && shouldHintMasterVoice\(\{/);
   assert.match(submitBody, /renderPrivateMasterVoiceHint\(fish\.prompts\.messages\)/);
-  assert.match(submitBody, /voiceHints,\s*persona: personaOf\(/, "voiceHints 必须传给 finalizeRoundText");
+  assert.match(submitBody, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\)/, "activePersona 必须按当前会话解析");
+  assert.match(submitBody, /voiceHints,\s*persona: (?:personaOf\(|activePersona)/, "voiceHints 必须传给 finalizeRoundText");
   const privateCall = PIPELINE_SRC.slice(PIPELINE_SRC.indexOf("const roundPromise = submitRound("), PIPELINE_SRC.indexOf("const roundPromise = submitRound(") + 1200);
   assert.match(privateCall, /hasMasterSpeaker: entries\.some\(\(entry\) => isMasterUserOn\(masters, platformOfChatKey\(chatKey\), entry\.msg\.userId\)\),/, "私聊入站必须按本批发言人传 hasMasterSpeaker");
   assert.match(privateCall, /hasLookImages: true \} : \{\}\)/, "私聊入站 look 提示走 hasLookImages");
