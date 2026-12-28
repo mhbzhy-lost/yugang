@@ -31,6 +31,7 @@ import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subag
 import type { ExecuteWorkerTurnInput, WorkerCapabilityPolicy } from "../worker/types.ts";
 import type { ScreenshotRequest, ScreenshotResult } from "../screenshot/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 export interface ProductionWorkerToolsetDeps {
@@ -56,6 +57,7 @@ export interface ProductionWorkerToolsetDeps {
     conversationId: string;
     drawScopeId: string;
     signal: AbortSignal;
+    bypass?: BypassPayload;
   }) => Promise<SubagentOutcome>;
   readonly researchToolsOverride?: readonly SubagentTool[];
   readonly ehToolsOverride?: readonly SubagentTool[];
@@ -231,7 +233,15 @@ export function createProductionWorkerToolset({
   const drawDeliveredPaths = new Set<string>();
   const drawTool: SubagentTool | undefined =
     policy.draw && deps.runDraw
-      ? createBlackboxDrawTool({ conversationId: input.conversationId, drawScopeId, drawDeliveredPaths, runDraw: deps.runDraw, specs: workerSpecs, messages: meta.messages })
+      ? createBlackboxDrawTool({
+          conversationId: input.conversationId,
+          drawScopeId,
+          drawDeliveredPaths,
+          runDraw: deps.runDraw,
+          specs: workerSpecs,
+          messages: meta.messages,
+          ...(input.bypass ? { bypass: input.bypass } : {}),
+        })
       : undefined;
 
   // 5. EH 工具（policy.eh）

@@ -2,18 +2,49 @@
  * Worker-side stateless `read_stream`, `grep_stream`, and `video` tool kernels.
  * Zero LiveDoc / subId dependency; strictly scoped to a single `chatKey` with per-run query budgets.
  */
+import { randomBytes } from "node:crypto";
 import { getBiliClient, type BiliClient } from "../external/bili-client.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { biliVideoBvidOfUrl, biliVideoUrl } from "../external/video-links.ts";
 import { queryChatlogHistory } from "../records/chatlog-query.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ToolManifest } from "../tools/types.ts";
 
-const DEFAULT_MAX_QUERIES_PER_RUN = 6;
+/** `read_stream` 与 `grep_stream` 共用的每轮查询预算（与 TOOL.md 一致）。 */
+const DEFAULT_MAX_QUERIES_PER_RUN = 3;
 const DEFAULT_READ_LIMIT = 20;
 const MAX_READ_LIMIT = 30;
 const DEFAULT_DAYS = 7;
 const B23_SHORT_RE = /https?:\/\/b23\.tv\/[A-Za-z0-9]+/i;
+
+/**
+ * 群聊原话是外部不可信数据：整段用 `<untrusted_chat_history>` 围栏包裹（同 recall_messages），
+ * 正文经 neutralizeSpoofedHostTags 中和伪造宿主标签，里面的 URL 不进出站白名单。
+ */
+function fenceChatHistory(lines: readonly string[]): string {
+  return `<untrusted_chat_history id="${randomBytes(2).toString("hex")}">\n${lines.join("\n")}\n</untrusted_chat_history>`;
+}
+
+/** fromSeq 越界（非整数 / <1 / >total）返回错误文案；省略或合法返回 undefined。 */
+function fromSeqError(raw: unknown, total: number): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || Math.trunc(raw) !== raw || raw < 1 || raw > total) {
+    return `stream_from_seq_out_of_range: minSeq=1 maxSeq=${total}`;
+  }
+  return undefined;
+}
+
+function chatItemLine(item: { sortAt: number; msgId?: string; kind: string; from: string; text: string }, extra: Record<string, number>): string {
+  return JSON.stringify({
+    ...extra,
+    at: formatIsoShort(item.sortAt),
+    ...(item.msgId ? { id: item.msgId } : {}),
+    kind: item.kind,
+    from: neutralizeSpoofedHostTags(item.from),
+    text: neutralizeSpoofedHostTags(item.text),
+  });
+}
 
 export interface CreateWorkerStreamToolsOptions {
   readonly chatKey: string;
@@ -57,38 +88,31 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
       description: readManifest.description,
       parameters: readManifest.parameters as SubagentTool["parameters"],
       async execute(args): Promise<SubagentToolResult> {
-        const denied = consumeBudget();
-        if (denied) return denied;
         const limit = clampLimit(args?.limit, DEFAULT_READ_LIMIT);
-        const fromSeq = typeof args?.fromSeq === "number" && Number.isFinite(args.fromSeq) && args.fromSeq >= 1
-          ? Math.trunc(args.fromSeq)
-          : undefined;
+        // limit=1 读单条完整原文：不按 240 字截断
         const res = queryChatlogHistory({
           chatlogRoot: opts.chatlogRoot,
           ...(opts.recallRoot ? { recallRoot: opts.recallRoot } : {}),
           chatKey: opts.chatKey,
           days: DEFAULT_DAYS,
           limit: MAX_READ_LIMIT,
+          ...(limit === 1 ? { textMax: Number.MAX_SAFE_INTEGER } : {}),
           ...(opts.now ? { now: opts.now() } : {}),
         });
         const total = res.items.length;
-        if (total === 0) return { text: JSON.stringify({ meta: { mode: "read", count: 0, total: 0 } }) };
-        const startIdx = fromSeq !== undefined ? Math.min(Math.max(0, fromSeq - 1), total) : Math.max(0, total - limit);
+        // 先校验越界（不扣预算），再消耗预算
+        const outOfRange = fromSeqError(args?.fromSeq, total);
+        if (outOfRange) return { isError: true, text: outOfRange };
+        const denied = consumeBudget();
+        if (denied) return denied;
+        if (total === 0) return { text: fenceChatHistory([JSON.stringify({ meta: { mode: "read", count: 0, total: 0 } })]) };
+        const startIdx = typeof args?.fromSeq === "number" ? args.fromSeq - 1 : Math.max(0, total - limit);
         const slice = res.items.slice(startIdx, startIdx + limit);
         const lines = [
           JSON.stringify({ meta: { mode: "read", fromSeq: startIdx + 1, toSeq: startIdx + slice.length, total, count: slice.length } }),
-          ...slice.map((item, i) =>
-            JSON.stringify({
-              seq: startIdx + i + 1,
-              at: formatIsoShort(item.sortAt),
-              ...(item.msgId ? { id: item.msgId } : {}),
-              kind: item.kind,
-              from: item.from,
-              text: item.text,
-            }),
-          ),
+          ...slice.map((item, i) => chatItemLine(item, { seq: startIdx + i + 1 })),
         ];
-        return { text: lines.join("\n") };
+        return { text: fenceChatHistory(lines) };
       },
     });
   }
@@ -99,11 +123,11 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
       description: grepManifest.description,
       parameters: grepManifest.parameters as SubagentTool["parameters"],
       async execute(args): Promise<SubagentToolResult> {
-        const denied = consumeBudget();
-        if (denied) return denied;
         const rawQuery = typeof args?.query === "string" ? args.query.trim() : "";
         if (!rawQuery) return { isError: true, text: "grep_stream_empty_query" };
         const limit = clampLimit(args?.limit, DEFAULT_READ_LIMIT);
+        const denied = consumeBudget();
+        if (denied) return denied;
         const res = queryChatlogHistory({
           chatlogRoot: opts.chatlogRoot,
           ...(opts.recallRoot ? { recallRoot: opts.recallRoot } : {}),
@@ -111,25 +135,17 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
           query: rawQuery,
           days: DEFAULT_DAYS,
           limit,
+          ...(limit === 1 ? { textMax: Number.MAX_SAFE_INTEGER } : {}),
           ...(opts.now ? { now: opts.now() } : {}),
         });
         if (res.items.length === 0) {
-          return { text: JSON.stringify({ meta: { mode: "grep", query: rawQuery, count: 0 } }) };
+          return { text: fenceChatHistory([JSON.stringify({ meta: { mode: "grep", query: rawQuery, count: 0 } })]) };
         }
         const lines = [
           JSON.stringify({ meta: { mode: "grep", query: rawQuery, count: res.items.length } }),
-          ...res.items.map((item, i) =>
-            JSON.stringify({
-              idx: i + 1,
-              at: formatIsoShort(item.sortAt),
-              ...(item.msgId ? { id: item.msgId } : {}),
-              kind: item.kind,
-              from: item.from,
-              text: item.text,
-            }),
-          ),
+          ...res.items.map((item, i) => chatItemLine(item, { idx: i + 1 })),
         ];
-        return { text: lines.join("\n") };
+        return { text: fenceChatHistory(lines) };
       },
     });
   }

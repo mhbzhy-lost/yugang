@@ -98,7 +98,7 @@ export function replayUsage(): string {
   --model <spec>           faux | real | <provider>/<model>（缺省 real）
   --tool-default <mode>    real | mock（缺省 mock）
   --mock-tools <csv>       显式 mock 的工具列表
-  --real-tools <csv>       显式 real 的工具列表（缺省 say_words,say_media,say_meme,react,read_stream,grep_stream,submit_situation_brief；带 --media-root 时含 look）
+  --real-tools <csv>       显式 real 的工具列表（缺省 ${REPLAY_DEFAULT_REAL_TOOLS.join(",")}；带 --media-root 时含 look）
   --usd-rate <R>           美元→人民币汇率（缺省 ${REPLAY_DEFAULT_USD_RATE}）
   --prices <path>          单价覆盖 JSON
   --beat-timeout-ms <N>    单拍注入 + 冲刷超时毫秒（缺省 ${REPLAY_DEFAULT_BEAT_TIMEOUT_MS}；超时的拍记为 error 并继续出报告）

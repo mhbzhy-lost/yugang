@@ -7,10 +7,12 @@
  */
 import type { ChannelMessage } from "../channel/types.ts";
 import { orderByArrival } from "../channel/types.ts";
+import { mergeBypassPayloads } from "../channel/debounce.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import type { SocialSnapshot } from "@yugang/context";
 import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
-import { releaseWorkerLock, tryAcquireWorkerLock } from "../worker/host.ts";
+import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
 import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
@@ -19,6 +21,8 @@ export interface GroupDirectWorkerRequest {
   readonly task: string;
   readonly messages: readonly ChannelMessage[];
   readonly lockAcquired: true;
+  /** 本拍消息提取的 `pos:` / `neg:` 直通载荷（画图 Worker 内核消费；无则省略）。 */
+  readonly bypass?: BypassPayload;
 }
 
 export interface GroupDirectWorkerResult {
@@ -187,11 +191,13 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
 
       if (decision.route === "worker") {
         const locks = locksOf();
-        if (!tryAcquireWorkerLock(chatKey, locks)) {
+        const lockToken = acquireWorkerLock(chatKey, locks);
+        if (!lockToken) {
           log(`${chatKey} Router->Worker 撞单飞锁，fail-open 回落 Speaker`);
           return runSpeakerWithDrain(chatKey, messages, mustAnswer, "worker_lock_busy_fallback");
         }
         pendingIgnored.delete(chatKey);
+        const bypass = mergeBypassPayloads(messages.map((m) => ((m as { payload?: BypassPayload }).payload)));
         const workerDone = (async () => {
           try {
             const res = await deps.dispatchWorker({
@@ -199,6 +205,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
               task: decision.task,
               messages,
               lockAcquired: true,
+              ...(bypass ? { bypass } : {}),
             });
             await deps.onWorkerResult?.(chatKey, res, messages);
           } catch (err) {
@@ -210,7 +217,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
               messages,
             );
           } finally {
-            releaseWorkerLock(chatKey, locks);
+            releaseWorkerLock(chatKey, locks, lockToken);
           }
         })();
         return { route: "worker", reason: decision.reason, task: decision.task, workerDone };
@@ -222,10 +229,12 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     async handleFreeBrowse(input) {
       const workerProb = input.workerProbability ?? 0.35;
       const locks = locksOf();
-      if (rng() < workerProb && tryAcquireWorkerLock(input.chatKey, locks)) {
-        const task = renderPromptMessage(deps.messages(), "router_browse_worker_task", { topic: input.topic });
+      // 先抢锁再进 async 体：模板渲染等任何抛错都落在 try/finally 内，锁必定按归属 token 释放
+      const lockToken = rng() < workerProb ? acquireWorkerLock(input.chatKey, locks) : undefined;
+      if (lockToken) {
         const workerDone = (async () => {
           try {
+            const task = renderPromptMessage(deps.messages(), "router_browse_worker_task", { topic: input.topic });
             const res = await deps.dispatchWorker({
               chatKey: input.chatKey,
               task,
@@ -237,7 +246,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
             const msg = err instanceof Error ? err.message : String(err);
             log(`${input.chatKey} 自由拍 Worker 异常: ${msg}`);
           } finally {
-            releaseWorkerLock(input.chatKey, locks);
+            releaseWorkerLock(input.chatKey, locks, lockToken);
           }
         })();
         return { route: "worker", workerDone };

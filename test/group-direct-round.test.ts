@@ -16,7 +16,8 @@ import {
   GROUP_ONLY_TOOL_NAMES,
 } from "../src/tools/catalog.ts";
 import { shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
-import { tryAcquireWorkerLock } from "../src/worker/host.ts";
+import { acquireWorkerLock, releaseWorkerLock, tryAcquireWorkerLock } from "../src/worker/host.ts";
+import type { BypassPayload } from "../src/qq/bypass.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = join(REPO, "prompt");
@@ -207,8 +208,75 @@ test("group-direct-round: Router -> Worker acquires lock, injects result, and bu
   });
   assert.equal(busyRes.route, "speaker");
   assert.equal(busyRes.reason, "worker_lock_busy_fallback");
+  assert.equal(locks.has("qq:group:100"), true, "fail-open 回落后他人持有的 Worker 锁必须原样保留");
   assert.equal(speakerBatches.length, 1);
   assert.equal(workerTasks.length, 1);
+});
+
+test("group-direct-round: 锁归属 token 保护——旧持有者迟到释放不误删后继轮次刚抢到的同群锁；bypass 载荷透传给 Worker", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_040_000 });
+  const locks = new Set<string>();
+  const seenBypass: Array<BypassPayload | undefined> = [];
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "worker", task: "画一张图", reason: "draw" }),
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async (req) => {
+      seenBypass.push(req.bypass);
+      return { status: "ok", summary: "画好了", verifiedUrls: [], mediaPaths: [] };
+    },
+    inFlightLocks: locks,
+  });
+  const beat = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("20", "帮我画一张图 pos: 1girl, solo neg: blurry", { payload: { pos: "1girl, solo", neg: "blurry" } } as never)],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(beat.route, "worker");
+  await beat.workerDone;
+  assert.deepEqual(seenBypass, [{ pos: "1girl, solo", neg: "blurry" }]);
+  assert.equal(locks.size, 0);
+
+  // 归属 token：第一个 token 释放后，同群锁被后继轮次重抢；旧 token 再释放必须是 no-op
+  const stale = acquireWorkerLock("qq:group:100", locks);
+  assert.ok(stale);
+  releaseWorkerLock("qq:group:100", locks, stale);
+  const fresh = acquireWorkerLock("qq:group:100", locks);
+  assert.ok(fresh);
+  releaseWorkerLock("qq:group:100", locks, stale);
+  assert.equal(locks.has("qq:group:100"), true, "旧持有者迟到释放不得误删后继轮次的锁");
+  releaseWorkerLock("qq:group:100", locks, fresh);
+  assert.equal(locks.has("qq:group:100"), false);
+});
+
+test("group-direct-round: handleFreeBrowse 模板渲染抛错后锁必定释放", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_050_000 });
+  const locks = new Set<string>();
+  const brokenMessages = { ...loadPrompts(PROMPTS).messages } as Record<string, string>;
+  delete brokenMessages["router_browse_worker_task"];
+  let dispatched = 0;
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => brokenMessages as never,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "ignore", reason: "idle" }),
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async () => {
+      dispatched += 1;
+      return { status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] };
+    },
+    inFlightLocks: locks,
+    rng: () => 0,
+    log: () => {},
+  });
+  const res = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w1", topic: "game" } as never);
+  assert.equal(res.route, "worker");
+  await res.workerDone;
+  assert.equal(dispatched, 0);
+  assert.equal(locks.has("qq:group:100"), false, "渲染抛错也必须释放该群锁");
 });
 
 test("zero-egress-nudge: group ambient [潜水] never nudges, group @ mustAnswer nudges once", () => {

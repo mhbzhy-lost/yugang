@@ -189,6 +189,9 @@ test("runDoCommand 缺 host / lockAcquired 零自锁 / busy / 失败收口 / 零
   assert.equal(sawTask, "task-500");
   assert.equal(sawDelivery, "direct");
   assert.equal(sawLockHeld, true);
+  // 单一所有权：lockAcquired: true 时宿主不释放，由调用方（如 /do 入口 finally）唯一释放一次
+  assert.equal(locks.has("qq:group:500"), true, "宿主不得释放调用方持有的锁");
+  releaseWorkerLock("qq:group:500", locks);
   assert.equal(locks.has("qq:group:500"), false);
   assert.equal(outbox.length, 1);
   assert.equal(outbox[0]!.recordTranscript, undefined);

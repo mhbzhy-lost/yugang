@@ -242,7 +242,9 @@ export function withScopedTemperature(
     if (!shouldInjectTemperature(opts, model.api)) return opts;
     const temp = temperatureOf(model, opts);
     if (typeof temp !== "number" || !Number.isFinite(temp)) return opts;
-    return { ...(opts ?? {}), temperature: temp } as T;
+    // anthropic-messages 的 temperature 合法区间 [0, 1]，越界直接 HTTP 400：夹紧而非拒绝
+    const temperature = model.api === "anthropic-messages" ? Math.min(1, Math.max(0, temp)) : temp;
+    return { ...(opts ?? {}), temperature } as T;
   };
   return Object.create(models, {
     stream: {

@@ -8,6 +8,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { EngageNext } from "../channel/engage-next.ts";
+import type { RecentChatMessage } from "../channel/debounce.ts";
+import { orderByArrival } from "../channel/types.ts";
 import type { UsageSnapshot } from "../records/usage.ts";
 import { isReplayModeAllowed, setReplayNowOverride } from "./replay-hooks.ts";
 
@@ -18,6 +20,52 @@ export interface ReplayRoundOutcome {
   readonly assistantCalls: number;
   /** 失败 / 熔断 / 异常轮的截断脱敏原因（成功轮缺省）。 */
   readonly error?: string;
+}
+
+/** `/warm-read` 单条预热前情（与旧 group-stream-host 入站帧同字段）。 */
+export interface ReplayWarmMessage {
+  readonly id?: string | number;
+  readonly userId: string | number;
+  readonly nickname: string;
+  readonly text: string;
+  readonly at: number;
+  readonly senderRole?: "owner" | "admin" | "member";
+  readonly senderTitle?: string;
+  readonly reply?: { readonly id: string | number; readonly author?: string; readonly isSelf?: boolean; readonly preview?: string };
+}
+
+export interface ReplayWarmRecentDeps {
+  readonly recent: Map<string, RecentChatMessage[]>;
+  readonly recentCap: () => number;
+  readonly rememberBySender: (chatKey: string, userId: number | string, line: RecentChatMessage) => void;
+  /** 群聊场感观测（与真实入站 recordPeerMessage 同口径；可省略）。 */
+  readonly onLine?: (chatKey: string, line: RecentChatMessage) => void;
+}
+
+/**
+ * 把预热前情写入 `recent`（以及 sender 历史 / 场感观测），返回写入条数。
+ * 与真实入站 pipeline 共用同一份背景上下文桶，Router/Speaker 才能看到这些前情。
+ */
+export function appendWarmReadToRecent(deps: ReplayWarmRecentDeps, chatKey: string, messages: readonly ReplayWarmMessage[]): number {
+  const fresh: RecentChatMessage[] = messages.map((m) => ({
+    userId: m.userId,
+    nickname: m.nickname,
+    text: m.text,
+    at: m.at,
+    ...(m.id !== undefined ? { messageId: m.id } : {}),
+    ...(m.senderRole ? { senderRole: m.senderRole } : {}),
+    ...(m.senderTitle ? { senderTitle: m.senderTitle } : {}),
+    ...(m.reply ? { quotedAuthor: m.reply.author ?? "", ...(m.reply.isSelf ? { quotedAuthorIsSelf: true } : {}) } : {}),
+  }));
+  const bucket = orderByArrival([...(deps.recent.get(chatKey) ?? []), ...fresh]);
+  const cap = deps.recentCap();
+  if (bucket.length > cap) bucket.splice(0, bucket.length - cap);
+  deps.recent.set(chatKey, bucket);
+  for (const line of fresh) {
+    deps.rememberBySender(chatKey, line.userId, line);
+    deps.onLine?.(chatKey, line);
+  }
+  return fresh.length;
 }
 
 export interface ReplayControlDeps {
@@ -32,6 +80,8 @@ export interface ReplayControlDeps {
   usageSnapshotOf: (convId: ConversationId) => Promise<UsageSnapshot>;
   lastRoundOutcomeOf: (chatKey: string) => ReplayRoundOutcome | undefined;
   drainLoop: () => Promise<void>;
+  /** `/warm-read` 前情落点：写入当前群聊背景上下文（`recent`）。未注入时只回 count，前情不落盘。 */
+  appendWarmRead?: (chatKey: string, messages: readonly ReplayWarmMessage[]) => number;
 }
 
 export interface ReplayControlServer {
@@ -221,14 +271,39 @@ export async function startReplayControlServer(opts: {
         }
         const markRead = body.markRead !== false;
         let count = 0;
+        const warm: ReplayWarmMessage[] = [];
         for (const raw of body.messages) {
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
             sendJson(res, 400, { error: "invalid_message_item" });
             return;
           }
+          const item = raw as Record<string, unknown>;
+          const replyRaw = item.reply && typeof item.reply === "object" && !Array.isArray(item.reply)
+            ? (item.reply as Record<string, unknown>)
+            : undefined;
+          warm.push({
+            ...(typeof item.id === "string" || typeof item.id === "number" ? { id: item.id } : {}),
+            userId: typeof item.userId === "string" || typeof item.userId === "number" ? item.userId : "",
+            nickname: typeof item.nickname === "string" ? item.nickname : "",
+            text: typeof item.text === "string" ? item.text : "",
+            at: typeof item.at === "number" && Number.isFinite(item.at) ? item.at : 0,
+            ...(item.senderRole === "owner" || item.senderRole === "admin" || item.senderRole === "member" ? { senderRole: item.senderRole } : {}),
+            ...(typeof item.senderTitle === "string" ? { senderTitle: item.senderTitle } : {}),
+            ...(replyRaw && (typeof replyRaw.id === "string" || typeof replyRaw.id === "number")
+              ? {
+                  reply: {
+                    id: replyRaw.id,
+                    ...(typeof replyRaw.author === "string" ? { author: replyRaw.author } : {}),
+                    ...(typeof replyRaw.isSelf === "boolean" ? { isSelf: replyRaw.isSelf } : {}),
+                    ...(typeof replyRaw.preview === "string" ? { preview: replyRaw.preview } : {}),
+                  },
+                }
+              : {}),
+          });
           count += 1;
         }
-        sendJson(res, 200, { ok: true, count, lastSeq: count, markedRead: markRead });
+        const lastSeq = deps.appendWarmRead ? deps.appendWarmRead(chatKey, warm) : count;
+        sendJson(res, 200, { ok: true, count, lastSeq, markedRead: markRead });
         return;
       }
 

@@ -4,6 +4,7 @@
  */
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ChatKind } from "../channel/address.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { SubagentTool, SubagentUsageEntry } from "../subagents/types.ts";
 import type { ToolManifest } from "../tools/types.ts";
@@ -116,6 +117,8 @@ export interface ExecuteWorkerTurnInput {
   readonly screenshotAvailable?: boolean;
   readonly currentDate?: string;
   readonly lockAcquired?: boolean;
+  /** 本拍群聊消息里提取的 `pos:` / `neg:` 直通载荷（仅画图内核消费，不进任何模型可见文本）。 */
+  readonly bypass?: BypassPayload;
   readonly abortTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly onFirstParagraph?: (text: string) => Promise<void> | void;

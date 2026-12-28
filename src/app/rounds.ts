@@ -1498,6 +1498,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           drawEnabled: host.drawEnabledOf?.(),
           screenshotAvailable: host.screenshotAvailable,
           lockAcquired: true,
+          ...(req.bypass ? { bypass: req.bypass } : {}),
           ...(handle ? { signal: handle.signal } : {}),
         },
         host,

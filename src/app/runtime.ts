@@ -6,6 +6,7 @@
 import { join } from "node:path";
 import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
+import type { RecentChatMessage } from "../channel/debounce.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
@@ -21,7 +22,7 @@ import { baseChatKey, formatChatKey, isGroupChatKey, isMasterUserOn, platformOfC
 import { engageSettingsOf, isChatDrawEnabled, toggleChatDrawInConfig } from "../fish-config.ts";
 import { createEngageNext, FREE_BROWSE_QUIET_MS } from "../channel/engage-next.ts";
 import { isReplayManualBeatsEnabled, replayNow, setReplayNowOverride } from "./replay-hooks.ts";
-import { startReplayControlServerFromEnv, type ReplayControlServer } from "./replay-control.ts";
+import { appendWarmReadToRecent, startReplayControlServerFromEnv, type ReplayControlServer } from "./replay-control.ts";
 import { sumUsage } from "../records/usage.ts";
 import { ChatsDoc, OutboxDoc, WatchDoc } from "../store.ts";
 import { UsageDoc } from "@earendil-works/pi-durable";
@@ -335,6 +336,8 @@ const engageNext = createEngageNext({
   manualBeats: isReplayManualBeatsEnabled(),
 });
 
+const peerMessageRecorder = (chatKey: string, line: RecentChatMessage): void => { const at = replayNow(); groupSocialTracker.recordPeerMessage(chatKey, { msgId: line.messageId !== undefined ? String(line.messageId) : String(line.arrivalSeq ?? at), speakerId: String(line.userId), speakerName: line.nickname, text: line.text, at, isSelf: false }); };
+
 const inbound = createInboundPipeline({
   getFish: state.getFish,
   ctx: state.ctx,
@@ -352,7 +355,7 @@ const inbound = createInboundPipeline({
   recent: state.recent,
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
-  recordPeerMessage: (chatKey, line) => { const at = replayNow(); groupSocialTracker.recordPeerMessage(chatKey, { msgId: line.messageId !== undefined ? String(line.messageId) : String(line.arrivalSeq ?? at), speakerId: String(line.userId), speakerName: line.nickname, text: line.text, at, isSelf: false }); },
+  recordPeerMessage: peerMessageRecorder,
   scrubRecentMessage: (chatKey, userId, messageId, arrivalSeq) => { state.scrubRecentMessage(chatKey, userId, messageId, arrivalSeq); },
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,
@@ -513,6 +516,7 @@ export async function startEngage(): Promise<void> {
       drainLoop: async () => {
         await state.drainLoop();
       },
+      appendWarmRead: (chatKey, messages) => appendWarmReadToRecent({ recent: state.recent, recentCap: state.recentCap, rememberBySender: state.rememberBySender, onLine: peerMessageRecorder }, chatKey, messages),
     });
   }
 }

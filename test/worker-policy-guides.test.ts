@@ -125,6 +125,26 @@ test("createReadGuideTool reads 3 domain SOPs (reusing agents/{meme-ingest,eh,do
   assert.equal(deniedEh.text, "guide_not_allowed");
   assert.equal(loadedGuides.has("eh"), false);
 
+  // 群聊 streamRead / videoWatch 开启：read_stream / grep_stream / video 的 TOOL.md 指南可读
+  for (const topic of ["read_stream", "grep_stream", "video"]) {
+    const res = await memberGuide.execute({ topic }, { signal: new AbortController().signal, step: 1 });
+    assert.equal(res.isError, undefined, `${topic} 指南应可读`);
+    assert.ok((res.text as string).length > 0);
+    assert.equal(loadedGuides.has(topic), true);
+  }
+  // 主人私聊 streamRead 关闭：read_stream / grep_stream 严格 fail-closed
+  const privateGuide = createReadGuideTool({
+    policy: resolveWorkerPolicy({ kind: "private", isMaster: true })!,
+    agentsRoot: AGENTS_ROOT,
+    promptRoot: PROMPT_ROOT,
+    manifests,
+  });
+  for (const topic of ["read_stream", "grep_stream"]) {
+    const res = await privateGuide.execute({ topic }, { signal: new AbortController().signal, step: 1 });
+    assert.equal(res.isError, true, `${topic} 在 streamRead=false 时必须拒绝`);
+    assert.equal(res.text, "guide_not_allowed");
+  }
+
   const memeRes = await memberGuide.execute({ topic: "meme" }, { signal: new AbortController().signal, step: 1 });
   assert.equal(memeRes.isError, undefined);
   assert.ok(loadedGuides.has("meme"));

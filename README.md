@@ -181,7 +181,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 换页是自己实现的：
 
 ```
-攒到阈值（最近一次真实模型请求的 input + cacheRead 达 compact.maxTokens，缺省 35000）
+攒到阈值（最近一次真实模型请求的 input + cacheRead 达 compact.maxTokens，缺省 25000）
   → 等这一轮完整结束
   → conversation.reset(机械原话切片)   # 被压缩页最后 ≤10 条真实条目且 ≤1500 字（群友原话 + 鱼发出去的话），
                                        # 顶部一行机械时间说明；换一页，旧对话与图片一并退出活跃上下文
@@ -415,7 +415,7 @@ export ONEBOT_TOKEN=...            # 没有就不填
 npm start
 ```
 
-数据落在仓库 `var/`（SQLite + 幂等表），人格书按「一人格一目录」放在 `prompt/personas/<名>/`（默认人格在 `prompt/personas/默认/`），群聊 / 私聊的场合规则在 `prompt/scenes/`（按会话拼在人格之后），
+数据落在仓库 `var/`（SQLite + 幂等表），人格书按「一人格一文件」放在 `prompt/personas/<名>.md`（默认人格在 `prompt/personas/默认.md`；各人格独立的输出格式与示例写在同一份档案内，不再有 `prompt/scenes/` 分层），
 发图必须放在 `MEDIA_ROOT` 里；本地表情包待收目录是 `MEDIA_ROOT/meme-inbox/`。
 
 ## 已验证

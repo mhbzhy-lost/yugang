@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolvePersonaQuery } from "../src/commands/persona-match.ts";
 import { doCommandAllowed, parseDoCommand, runDoCommand, sharedWorkerInFlight } from "../src/commands/worker.ts";
 import { handleAdminCommand, handleFriendPrivateCommand } from "../src/commands/admin.ts";
-import { tryAcquireWorkerLock } from "../src/worker/host.ts";
+import { releaseWorkerLock, tryAcquireWorkerLock } from "../src/worker/host.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { PromptSet } from "../src/prompt/index.ts";
 import { loadDefaultMessages } from "../src/prompt/index.ts";
@@ -110,6 +110,9 @@ test("runDoCommand passes lockAcquired: true (no self-deadlock) and never sets r
   );
   assert.equal(status, "ok");
   assert.equal(sawLockAcquired, true);
+  // lockAcquired: true → 锁的唯一所有权归调用方，宿主（finally / 看门狗）绝不释放
+  assert.equal(inFlight.has("qq:group:10001"), true, "宿主不得释放调用方持有的锁");
+  releaseWorkerLock("qq:group:10001", inFlight);
   assert.equal(inFlight.has("qq:group:10001"), false);
   for (const item of outbox) {
     assert.equal(item.recordTranscript, undefined);

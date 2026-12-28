@@ -3,8 +3,9 @@ import { describe, it } from "node:test";
 import { createEngageNext } from "../src/channel/engage-next.ts";
 import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import { replayNow, setReplayNowOverride } from "../src/app/replay-hooks.ts";
-import { startReplayControlServer, startReplayControlServerFromEnv, type ReplayControlDeps } from "../src/app/replay-control.ts";
+import { appendWarmReadToRecent, startReplayControlServer, startReplayControlServerFromEnv, type ReplayControlDeps } from "../src/app/replay-control.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import type { RecentChatMessage } from "../src/channel/debounce.ts";
 
 function makeBaseDeps(overrides?: Partial<ReplayControlDeps>): ReplayControlDeps {
   return {
@@ -285,6 +286,8 @@ describe("replay-control loopback server", () => {
     let seq = 0;
     let browseStatus: "ok" | "busy" | "disabled" = "ok";
     const browseCalls: { chatKey: string; topic?: string }[] = [];
+    const recent = new Map<string, RecentChatMessage[]>();
+    const remembered: string[] = [];
 
     const deps = makeBaseDeps({
       engageNext: {
@@ -294,9 +297,15 @@ describe("replay-control loopback server", () => {
         triggerBrowseNow: async (chatKey, topic) => {
           browseCalls.push({ chatKey, ...(topic !== undefined ? { topic } : {}) });
           if (browseStatus === "ok") seq += 1;
-          return browseStatus;
-        },
+        return browseStatus;
       },
+      },
+      appendWarmRead: (chatKey, messages) =>
+        appendWarmReadToRecent(
+          { recent, recentCap: () => 100, rememberBySender: (ck, userId) => remembered.push(`${ck}:${userId}`) },
+          chatKey,
+          messages,
+        ),
       lastRoundOutcomeOf: (ck) =>
         ck === testChatKey && seq > 0
           ? { seq, status: "done", spokeCount: 1, assistantCalls: 1 }
@@ -332,6 +341,13 @@ describe("replay-control loopback server", () => {
       });
       assert.equal(warmRes.status, 200);
       assert.deepEqual(await warmRes.json(), { ok: true, count: 30, lastSeq: 30, markedRead: true });
+      // 预热前情必须真正落到当前群的背景上下文（recent）与发言人历史，Router/Speaker 才看得到
+      const bucket = recent.get(testChatKey) ?? [];
+      assert.equal(bucket.length, 30);
+      assert.equal(bucket[0]?.text, "warm 1");
+      assert.equal(bucket[29]?.text, "warm 30");
+      assert.equal(bucket[0]?.messageId, "w-1");
+      assert.equal(remembered.length, 30);
 
       // POST /free-browse ok
       const browseRes = await fetch(`${base}/free-browse`, {

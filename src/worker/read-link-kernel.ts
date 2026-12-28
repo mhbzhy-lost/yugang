@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatKind } from "../channel/address.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
-import { executeWorkerTurn, releaseWorkerLock, tryAcquireWorkerLock } from "./host.ts";
+import { acquireWorkerLock, executeWorkerTurn, releaseWorkerLock } from "./host.ts";
 import type { WorkerHostDeps } from "./types.ts";
 
 export type ValidateReadLinkUrlResult =
@@ -93,7 +93,8 @@ export function executeReadLinkAsync(
   const checked = validateReadLinkUrl(input.url);
   if (!checked.ok) return { status: "invalid", code: checked.code };
 
-  if (!tryAcquireWorkerLock(input.chatKey, deps.hostDeps.inFlightLocks)) {
+  const lockToken = acquireWorkerLock(input.chatKey, deps.hostDeps.inFlightLocks);
+  if (!lockToken) {
     return { status: "busy", code: "worker_busy" };
   }
 
@@ -138,17 +139,23 @@ export function executeReadLinkAsync(
         ...(res.error ? { error: res.error } : {}),
       });
     } catch (err) {
-      releaseWorkerLock(input.chatKey, deps.hostDeps.inFlightLocks);
-      await deps.onCompleted({
-        jobId,
-        chatKey: input.chatKey,
-        conversationId: input.conversationId,
-        url: checked.url,
-        status: "failed",
-        summary: "",
-        verifiedUrls: [],
-        error: err instanceof Error ? err.message : String(err),
-      });
+      try {
+        await deps.onCompleted({
+          jobId,
+          chatKey: input.chatKey,
+          conversationId: input.conversationId,
+          url: checked.url,
+          status: "failed",
+          summary: "",
+          verifiedUrls: [],
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } catch {
+        // 回调自身抛错不得影响释锁
+      }
+    } finally {
+      // 唯一释放点：无论成功、失败还是 onCompleted 抛错都只释放自己持有的锁
+      releaseWorkerLock(input.chatKey, deps.hostDeps.inFlightLocks, lockToken);
     }
   })();
 

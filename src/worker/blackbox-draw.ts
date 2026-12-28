@@ -6,6 +6,7 @@
  */
 import { isDrawScopeUncertain } from "../tools/draw/tool.ts";
 import type { AgentToolSpec } from "../prompt/index.ts";
+import type { BypassPayload } from "../qq/bypass.ts";
 import { requireMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { workerToolSpec } from "./specs.ts";
@@ -17,12 +18,16 @@ export interface BlackboxDrawRunArgs {
   readonly conversationId: string;
   readonly drawScopeId: string;
   readonly signal: AbortSignal;
+  /** 本拍 `pos:` / `neg:` 直通载荷（画师子代理历史快照注入，不进校验输入）。 */
+  readonly bypass?: BypassPayload;
 }
 
 export interface BlackboxDrawOptions {
   readonly conversationId: string;
   readonly drawScopeId: string;
   readonly drawDeliveredPaths: Set<string>;
+  /** 本拍 `pos:` / `neg:` 直通载荷（随每次 runDraw 透传）。 */
+  readonly bypass?: BypassPayload;
   /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
   readonly specs?: readonly AgentToolSpec[];
   /** 文案表；缺省读中心 prompt/messages。 */
@@ -54,6 +59,7 @@ export function createBlackboxDrawTool(opts: BlackboxDrawOptions): SubagentTool 
         conversationId: opts.conversationId,
         drawScopeId: opts.drawScopeId,
         signal: ctx.signal,
+        ...(opts.bypass ? { bypass: opts.bypass } : {}),
       });
 
       if (outcome.status !== "ok") {

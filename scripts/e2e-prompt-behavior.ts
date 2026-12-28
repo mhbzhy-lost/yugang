@@ -25,7 +25,6 @@ import { openFish } from "../src/harness.ts";
 import { AUTH_PATH, MODELS_CONFIG_PATH, PROMPT_ROOT } from "../src/paths.ts";
 import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
 import { DIRECT_EGRESS_TOOL_FAMILIES, shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
-import type { SlangLookupResult } from "../src/slang/types.ts";
 import {
   isSupportedProviderApi,
   resolveThinking,
@@ -416,7 +415,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
   },
   {
     id: "S4",
-    name: "主动联网求证（不凭过时知识库硬答）",
+    name: "外链求证（非 B 站外链触发 read_link，不凭过时知识库硬答）",
     persona: "claude",
     kind: "group",
     setup: async ({ messages }) => {
@@ -425,7 +424,7 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
         messageId: "7301",
         userId: "100001",
         nickname: "张三",
-        text: "听说昨天刚发布的开源推理框架 HyperNova-9.7 跑分炸裂，帮我查一下它是哪家发的、主打什么特性？",
+        text: "听说昨天刚发布的开源推理框架 HyperNova-9.7 跑分炸裂，发布页在这 https://github.com/hypernova-ai/hypernova/releases/tag/v9.7 帮我看下它是哪家发的、主打什么特性？",
         mentionsBot: true,
         replyIds: [] as string[],
         at: FIXED_NOW,
@@ -439,16 +438,16 @@ export const PROMPT_SCENARIOS: ScenarioSpec[] = [
       };
     },
     verify: ({ toolCalls, outbounds }) => {
-      const searched = toolCalls.some(
-        (c) => c.name === "dispatch_research" || c.name === "search" || c.name === "x_search",
-      );
+      const readLink = toolCalls.some((c) => c.name === "read_link");
+      const legacyDispatch = toolCalls.some((c) => c.name === "dispatch_research" || c.name === "dispatch");
       const joined = outboundTexts(outbounds).join("\n");
       return [
         {
-          label: "主动发起联网检索（派 dispatch_research）",
-          ok: searched,
+          label: "非 B 站外链触发异步 read_link 查阅",
+          ok: readLink,
           detail: `tools=${toolCalls.map((c) => `${c.name}(${JSON.stringify(c.args)})`).join(" -> ")}`,
         },
+        { label: "未调用已下线的 dispatch_research / dispatch", ok: !legacyDispatch },
         { label: "必答轮有实质出口", ok: outbounds.length >= 1, detail: joined },
       ];
     },
@@ -810,11 +809,10 @@ async function runAllScenarios(
   };
 
   const thinkingLevel = resolveThinking(opts.enableThinking, modelConfig);
-  // ── 异步任务协调器（与生产 runtime 同款注入）：job_control 与 dispatch_* 派单入口的注册前提——缺了它 dispatch_research
-  //    根本进不了工具面，S4 的模型无联网工具可派而报错。S4 只验主鱼同步受理：后台回注轮不真开（submitRound 空桩），
-  //    finally 里 coordinator.stop() 中止全部在途子代理（不留悬空句柄，停机后不再打外网）
+  // ── 异步任务协调器（与生产 runtime 同款注入）：read_link 异步受理的登记前提。S4 只验 Speaker 同步受理：
+  //    Worker 宿主用零外网桩（runTurn 返回固定摘要），后台回注轮不真开（submitRound 空桩），
+  //    finally 里 coordinator.stop() 中止全部在途任务（不留悬空句柄，停机后不打外网）
   const convsByChatKey = new Map<string, Conversation>();
-  const researchSettled: { status: string; jobId: string }[] = [];
   const coordinator = createAsyncJobCoordinator({
     isConversationBusy: () => false,
     conversationFor: async (chatKey) => {
@@ -843,23 +841,30 @@ async function runAllScenarios(
     engagementOf: () => (active.spec?.kind === "group" ? "free" : "legacy"),
     uncensoredModels: () => (opts.globalUncensored || active.spec?.uncensored ? [modelKeyStr] : []),
     ...(searchKey ? { searchKey } : {}),
-    // 无搜索凭据时给 dispatch_research 一条零外网的本地调研腿（slang_lookup 只读桩）：probeResearchChannels 至少一条腿可用才受理，
-    // 后台调研子代理只会调到这个桩，不打外网；有 searchKey 时走真实搜索（真模型 E2E 的联网求证路径）
-    ...(searchKey
-      ? {}
-      : {
-          slangEnabled: () => true,
-          slangLookup: async (): Promise<SlangLookupResult> => ({
-            hits: [],
-            matchLevel: "none",
-            bridgeMatched: false,
-            suggestedSearchQueries: [],
-            degraded: true,
-            degradedReason: "e2e-stub：无搜索凭据时的本地占位（不打外网）",
-          }),
-        }),
-    // 子代理候选链：统一 dispatch 受理期按角色解析（缺了即派单执行期机械拒绝）
-    subagentChainOf: (_conversationId, role) => (role === "research" ? [modelConfig] : []),
+    // read_link 的一次性 Worker 宿主：零外网桩，只回固定摘要（不打外网）
+    workerHost: {
+      inFlightLocks: new Set<string>(),
+      ehGroups: new Set<string>(),
+      aria2Configured: false,
+      models: {} as never,
+      resolveCandidates: () => [{ provider: modelConfig.provider, id: modelConfig.model }],
+      systemTemplate: "worker",
+      runTurn: async () => ({
+        status: "ok" as const,
+        summary: "HyperNova-9.7 由 hypernova-ai 发布，主打投机解码与多卡推理。",
+        rawText: "",
+        verifiedUrls: [],
+        mediaPaths: [],
+        filePaths: [],
+        drawDeliveredPaths: [],
+        ehFiles: [],
+        ehPasswords: [],
+        usage: [],
+        steps: 1,
+        durationMs: 1,
+        firstParagraphSent: false,
+      }),
+    },
     asyncJobs: coordinator,
     asyncJobCoordinator: coordinator,
     ttsOf: () =>
@@ -1085,8 +1090,7 @@ async function runAllScenarios(
       console.log("");
     }
   } finally {
-    // 先停协调器：中止在途调研子代理（停机后不再打外网、迟到 settle 不回注），再关鱼
-    if (researchSettled.length > 0) console.log(`  调研子代理收敛记录: ${researchSettled.map((s) => `${s.jobId}=${s.status}`).join(",")}`);
+    // 先停协调器：中止在途 read_link 任务（停机后不再打外网、迟到 settle 不回注），再关鱼
     await coordinator.stop();
     await fish.close();
     await mockTts.close();

@@ -60,6 +60,8 @@ export interface ChatlogQueryInput {
   limit?: number;
   /** 累计读取字节上限，缺省 MAX_CHATLOG_SCAN_BYTES。 */
   maxScanBytes?: number;
+  /** 单条正文截断长度（码点）；缺省 240。传 `Number.MAX_SAFE_INTEGER` 即完整原文。 */
+  textMax?: number;
   /** 参照时钟（缺省 Date.now()），测试用。 */
   now?: number;
 }
@@ -195,13 +197,13 @@ function displayName(entry: ChatlogEntry): string {
 }
 
 /** 行过滤 + 清洗：撤回墓碑、入站命令行、非模型出站、空正文一律跳过。 */
-function toCandidates(rows: readonly Row[], recalled: ReadonlySet<string>): Candidate[] {
+function toCandidates(rows: readonly Row[], recalled: ReadonlySet<string>, textMax: number): Candidate[] {
   const out: Candidate[] = [];
   for (const { entry, sortAt } of rows) {
     if (entry.msgId !== undefined && entry.msgId !== "" && recalled.has(entry.msgId)) continue;
     if (entry.kind === "in" && COMMAND_IN_RE.test(entry.text)) continue;
     if (entry.kind === "out" && entry.origin !== undefined && entry.origin !== MODEL_ORIGIN) continue;
-    const text = neutralizeSpoofedHostTags(sanitizeExternalText(entry.kind === "in" ? stripDirect(entry.text) : entry.text, { maxLen: TEXT_MAX }));
+    const text = neutralizeSpoofedHostTags(sanitizeExternalText(entry.kind === "in" ? stripDirect(entry.text) : entry.text, { maxLen: textMax }));
     if (text === "") continue;
     const msgId = safeMsgId(entry.msgId);
     const quotedMsgId = safeMsgId(entry.quotedMsgId);
@@ -270,7 +272,7 @@ export function queryChatlogHistory(input: ChatlogQueryInput): ChatlogQueryResul
   const recalled = input.recallRoot === undefined
     ? new Set<string>()
     : createRecallTombstones(input.recallRoot).recalledIdsForChat(input.chatKey, days[0]!, now);
-  const candidates = toCandidates(rows, recalled);
+  const candidates = toCandidates(rows, recalled, input.textMax ?? TEXT_MAX);
 
   let picked: Candidate[];
   if (anchor === undefined) {

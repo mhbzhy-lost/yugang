@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateReadLinkUrl, executeReadLinkAsync } from "../src/worker/read-link-kernel.ts";
+import { acquireWorkerLock, releaseWorkerLock } from "../src/worker/host.ts";
 import type { WorkerHostDeps } from "../src/worker/types.ts";
 
 test("validateReadLinkUrl：仅允许合法公网 http(s) URL，拒绝非 http(s) 与内网地址", () => {
@@ -115,4 +116,55 @@ test("executeReadLinkAsync：复用共享 inFlightLocks 单飞锁、异步执行
   assert.equal(completed.length, 1);
   assert.equal(completed[0]?.status, "ok");
   assert.match(completed[0]?.summary ?? "", /TypeScript 性能优化/);
+});
+
+test("executeReadLinkAsync：onCompleted 抛错只释放自己的锁一次，不误删后继轮次刚获取的同群锁", async () => {
+  const inFlightLocks = new Set<string>();
+  const hostDeps = {
+    inFlightLocks,
+    ehGroups: new Set<string>(),
+    aria2Configured: false,
+    models: {} as never,
+    resolveCandidates: () => [{ provider: "p", id: "m" }],
+    systemTemplate: "worker",
+    runTurn: async () => ({
+      status: "ok" as const,
+      summary: "ok",
+      rawText: "ok",
+      verifiedUrls: [],
+      mediaPaths: [],
+      filePaths: [],
+      drawDeliveredPaths: [],
+      ehFiles: [],
+      ehPasswords: [],
+      usage: [],
+      steps: 1,
+      durationMs: 1,
+      firstParagraphSent: false,
+    }),
+    enqueueOutbox: async () => {},
+  } as unknown as WorkerHostDeps;
+
+  const first = executeReadLinkAsync(
+    {
+      hostDeps,
+      // 回调执行时锁仍由本任务持有；回调抛错不得导致锁泄漏或重复释放
+      onCompleted: () => {
+        if (!inFlightLocks.has("qq:group:174408629")) throw new Error("lock should still be held by owner during onCompleted");
+        throw new Error("callback exploded");
+      },
+    },
+    { url: "https://example.com/a", chatKey: "qq:group:174408629", conversationId: "5915", chatDir: "qq_group_174408629", kind: "group", groupId: "174408629", isMaster: false },
+  );
+  assert.equal(first.status, "accepted");
+  await first.done;
+  assert.equal(inFlightLocks.has("qq:group:174408629"), false, "onCompleted 抛错后锁仍须释放");
+
+  // 后继轮次持锁期间，任何迟到的不匹配 token 释放都必须是 no-op
+  const successor = acquireWorkerLock("qq:group:174408629", inFlightLocks);
+  assert.ok(successor);
+  releaseWorkerLock("qq:group:174408629", inFlightLocks, Symbol("stale"));
+  assert.equal(inFlightLocks.has("qq:group:174408629"), true);
+  releaseWorkerLock("qq:group:174408629", inFlightLocks, successor);
+  assert.equal(inFlightLocks.size, 0);
 });

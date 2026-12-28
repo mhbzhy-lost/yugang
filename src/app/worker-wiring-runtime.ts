@@ -188,7 +188,7 @@ export function createWorkerDrawRunner(
   const deliver = deps.deliverOutbound;
   const models = deps.models;
   if (!deliver || !models) return undefined;
-  return async ({ prompt, ref, ratio, conversationId, drawScopeId, signal }) => {
+  return async ({ prompt, ref, ratio, conversationId, drawScopeId, signal, bypass }) => {
     const bundle = loadAgentBundle(agentsRoot, "draw");
     const candidates = deps.drawerChainOf?.(conversationId) ?? [];
     if (candidates.length === 0) throw new Error("draw_dispatch_no_model");
@@ -203,7 +203,7 @@ export function createWorkerDrawRunner(
       mode: "auto",
       refs: ref ? [ref] : [],
       ...(ratio ? { aspectRatio: ratio } : {}),
-      snapshot: { bypass: undefined, trigger: undefined },
+      snapshot: { bypass, trigger: undefined },
       signal,
       deps: withSubagentMessages(deps),
       deliverOutbound: deliver,

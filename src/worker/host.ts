@@ -1,8 +1,10 @@
 import { renderPromptMessage } from "../prompt/index.ts";
 /**
  * 统一全能 Worker 执行宿主（主鱼 dispatch 与人类 /do 共享）：
- * - 单飞锁支持 lockAcquired 令牌（调用方入口同步抢锁后透传 true，绝不自锁）；
- * - abort 看门狗超时强制释锁，防挂死永久锁死；
+ * - 单飞锁支持 lockAcquired 令牌（调用方入口同步抢锁后透传 true，绝不自锁；此时锁的唯一所有权归外层调用方，
+ *   本函数的 finally 与看门狗都绝不释放它，看门狗只 abort() 驱动外层走自己的 finally）；
+ * - 锁归属 token：每次成功抢锁登记一个 symbol，带 token 的释放只在自己仍持有该锁时生效，绝不误删后继轮次的锁；
+ * - abort 看门狗超时 abort() 驱动收口（自锁场景同时释锁），防挂死永久锁死；
  * - direct 模式直发首段 / Markdown 卡片 / 纯文本 / EH 加密 zip（绝不传 recordTranscript: true）；
  * - inject 模式返回 <untrusted_subagent_result> + verifiedUrls + mediaPaths + drawDeliveredPaths。
  */
@@ -15,14 +17,37 @@ import type { ExecuteWorkerTurnInput, ExecuteWorkerTurnResult, WorkerHostDeps } 
 
 const DEFAULT_ABORT_TIMEOUT_MS = 10 * 60_000;
 
-export function tryAcquireWorkerLock(chatKey: string, inFlight: Set<string>): boolean {
-  if (inFlight.has(chatKey)) return false;
+/** 每个锁集合内 chatKey → 归属 token（WeakMap 不改变 `Set<string>` 类型签名，锁集合销毁即回收）。 */
+const lockOwners = new WeakMap<Set<string>, Map<string, symbol>>();
+
+/** 抢锁成功返回归属 token，撞锁返回 undefined。 */
+export function acquireWorkerLock(chatKey: string, inFlight: Set<string>): symbol | undefined {
+  if (inFlight.has(chatKey)) return undefined;
+  const token = Symbol(chatKey);
   inFlight.add(chatKey);
-  return true;
+  let owners = lockOwners.get(inFlight);
+  if (!owners) {
+    owners = new Map();
+    lockOwners.set(inFlight, owners);
+  }
+  owners.set(chatKey, token);
+  return token;
 }
 
-export function releaseWorkerLock(chatKey: string, inFlight: Set<string>): void {
+export function tryAcquireWorkerLock(chatKey: string, inFlight: Set<string>): boolean {
+  return acquireWorkerLock(chatKey, inFlight) !== undefined;
+}
+
+/**
+ * 释放锁。传 `owner` 时做归属校验：只有当前持有者 token 一致才释放（已被后继轮次重抢时静默 no-op）。
+ */
+export function releaseWorkerLock(chatKey: string, inFlight: Set<string>, owner?: symbol): void {
+  if (owner !== undefined) {
+    const owners = lockOwners.get(inFlight);
+    if (!owners || owners.get(chatKey) !== owner) return;
+  }
   inFlight.delete(chatKey);
+  lockOwners.get(inFlight)?.delete(chatKey);
 }
 
 function emptyResult(
@@ -69,14 +94,13 @@ export async function executeWorkerTurn(
     return emptyResult("denied", startedAt, "worker_denied");
   }
 
-  let ownsLock = false;
-  if (input.lockAcquired === true) {
-    ownsLock = true;
-  } else {
-    if (!tryAcquireWorkerLock(input.chatKey, deps.inFlightLocks)) {
+  // lockAcquired: true 时锁归外层调用方，本函数（含 finally 与看门狗）绝不释放
+  let ownToken: symbol | undefined;
+  if (input.lockAcquired !== true) {
+    ownToken = acquireWorkerLock(input.chatKey, deps.inFlightLocks);
+    if (!ownToken) {
       return emptyResult("busy", startedAt, "worker_busy");
     }
-    ownsLock = true;
   }
 
   const controller = new AbortController();
@@ -88,7 +112,7 @@ export async function executeWorkerTurn(
   const timeoutMs = input.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
   const watchdog = setTimeout(() => {
     controller.abort("timeout");
-    releaseWorkerLock(input.chatKey, deps.inFlightLocks);
+    if (ownToken) releaseWorkerLock(input.chatKey, deps.inFlightLocks, ownToken);
   }, timeoutMs);
   watchdog.unref?.();
 
@@ -212,6 +236,6 @@ export async function executeWorkerTurn(
   } finally {
     clearTimeout(watchdog);
     if (input.signal) input.signal.removeEventListener("abort", onExternalAbort);
-    if (ownsLock) releaseWorkerLock(input.chatKey, deps.inFlightLocks);
+    if (ownToken) releaseWorkerLock(input.chatKey, deps.inFlightLocks, ownToken);
   }
 }

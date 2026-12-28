@@ -1022,8 +1022,8 @@ test("createCompactor：纯 [潜水] 助手页零 LLM 换页且尾巴不含 [潜
     const res = await compactor.maybeCompact(conv, true);
     assert.equal(res.compacted, true);
     assert.equal(res.fallback, undefined, "机械原话切片是唯一正常路径");
-    assert.equal(llmCalls, 0, "纯 [潜水] 页不得调任何 LLM（换页零 LLM，无群友原话也不抽取记忆）");
     await compactor.drainPendingExtracts();
+    assert.equal(llmCalls, 0, "纯 [潜水] 页不得调任何 LLM（换页零 LLM，无群友原话也不抽取记忆）");
     const view0 = await conv.context(ctx);
     const head0Text = JSON.stringify(view0.entries.find((e) => e.kind === "pi.reset")?.model ?? "");
     assert.doesNotMatch(head0Text, /\[潜水\]/, "纯 [潜水] 页的新页起点不应含 [潜水] 原文");

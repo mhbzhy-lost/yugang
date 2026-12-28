@@ -203,7 +203,7 @@ test("executeWorkerTurn honors lockAcquired token (no self-deadlock), releases l
     }),
   };
 
-  // 1) 调用方已抢锁并传 lockAcquired: true -> 不自锁且结束后释放
+  // 1) 调用方已抢锁并传 lockAcquired: true -> 不自锁；锁归调用方，宿主结束后不释放（杜绝多重释放误删他人锁）
   assert.equal(tryAcquireWorkerLock("qq:group:1", inFlight), true);
   assert.equal(tryAcquireWorkerLock("qq:group:1", inFlight), false);
   const directRes = await executeWorkerTurn(
@@ -223,6 +223,8 @@ test("executeWorkerTurn honors lockAcquired token (no self-deadlock), releases l
     baseDeps,
   );
   assert.equal(directRes.status, "ok");
+  assert.equal(inFlight.has("qq:group:1"), true, "lockAcquired: true 时宿主不得释放调用方的锁");
+  releaseWorkerLock("qq:group:1", inFlight);
   assert.equal(inFlight.has("qq:group:1"), false);
   assert.equal(ehDelivered, true);
   assert.ok(outbox.length > 0);

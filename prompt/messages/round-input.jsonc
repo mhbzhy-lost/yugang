@@ -92,7 +92,7 @@
     "ctx_browse_action_4": "4. 保持沉默：若无自然切入点，不调用工具，直接输出 [潜水]。",
   },
   "draw_placeholder": {
-    "bypass_placeholder": "（一条画图指令：画面细节已由发送者单独指定，你必须直接调用 dispatch 派发画图任务。）",
+    "bypass_placeholder": "（一条画图指令：画面细节已由发送者通过精确参数单独指定。）",
   },
   "round_time_hint": {
     "round_time_hint": "[当前时间 {{time}}]",

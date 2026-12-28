@@ -1451,3 +1451,26 @@ test("withScopedTemperature + shouldInjectTemperature：作用域隔离；openai
   assert.equal(captured[2]?.opts?.temperature, undefined);
   assert.equal(captured[3]?.opts?.temperature, undefined);
 });
+
+test("withScopedTemperature：anthropic-messages 的 temperature 夹紧到 [0, 1] 防 HTTP 400，其他协议原样注入", () => {
+  const captured: Array<{ api: string; opts: { temperature?: number } | undefined }> = [];
+  const fakeModels = {
+    stream: () => ({}) as AssistantMessageEventStream,
+    streamSimple: (model: { api: string }, _c: unknown, opts?: { temperature?: number }) => {
+      captured.push({ api: model.api, opts });
+      return {} as AssistantMessageEventStream;
+    },
+  } as unknown as ReturnType<typeof createFishModels>;
+  const scoped = withScopedTemperature(fakeModels, () => 1.7);
+  const claude = { provider: "gw", id: "claude-sonnet", api: "anthropic-messages" } as Model<Api>;
+  const qwen = { provider: "gw", id: "qwen3.8-flash", api: "openai-completions" } as Model<Api>;
+  const negative = withScopedTemperature(fakeModels, () => -0.4);
+
+  scoped.streamSimple(claude, { messages: [] }, { sessionId: "s" });
+  scoped.streamSimple(qwen, { messages: [] }, { sessionId: "s" });
+  negative.streamSimple(claude, { messages: [] }, { sessionId: "s" });
+
+  assert.equal(captured[0]?.opts?.temperature, 1, "anthropic-messages 上限 1");
+  assert.equal(captured[1]?.opts?.temperature, 1.7, "openai-completions 不夹紧");
+  assert.equal(captured[2]?.opts?.temperature, 0, "anthropic-messages 下限 0");
+});

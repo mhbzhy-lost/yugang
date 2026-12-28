@@ -34,6 +34,8 @@ function isDomainSopAllowed(topic: string, policy: WorkerCapabilityPolicy): bool
 }
 
 function isToolGuideAllowed(topic: string, policy: WorkerCapabilityPolicy): boolean {
+  if (topic === "read_stream" || topic === "grep_stream") return policy.streamRead === true;
+  if (topic === "video") return policy.videoWatch === true;
   if (topic === "remind") return policy.remind;
   if (topic === "screenshot_messages") return policy.screenshot;
   if (topic === "recall_messages") return policy.recall;
