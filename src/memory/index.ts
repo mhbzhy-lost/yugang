@@ -7,7 +7,9 @@
  *   - pending 待审类型、装配、摘要、同意/拒绝
  *   - publicize 公共批准的 AI 脱敏
  *   - query   hasMemoryEntry / deleteMemoryEntryById（f-* / l-* / c-*）、fact 专用的旧接口
- *             hasFact / deleteFactById、parseMemoryCommand
+ *             hasFact / deleteFactById、parseMemoryCommand，以及人物画像清理
+ *             （deletePersonProfile / clearPersonProfileField / personProfileIsEmpty）
+ *   - promote 私有记忆 → 公有记忆的晋升内核（extractPrivatePromotionPatch / removePromotedSource）
  *   - merge   公共层 + 私有层合并
  *   - render  system section 渲染
  *
@@ -19,6 +21,7 @@ export * from "./patch.ts";
 export * from "./pending.ts";
 export * from "./publicize.ts";
 export * from "./query.ts";
+export * from "./promote.ts";
 export * from "./merge.ts";
 export * from "./cooldown.ts";
 export * from "./render.ts";

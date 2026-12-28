@@ -83,6 +83,68 @@ export function parseMemoryCommand(text: string): MemoryCommand | undefined {
   return { kind: "usage" };
 }
 
+/** 人物画像是否已空（无名字、无有效或失效 fact、无 style、无口癖）；空画像不应继续占用 people 上限。 */
+export function personProfileIsEmpty(state: MemoryState, subject: string): boolean {
+  const person = state.people[subject];
+  if (!person) return true;
+  return (
+    person.names.length === 0 &&
+    person.facts.length === 0 &&
+    person.catchphrases.length === 0 &&
+    (person.style === undefined || person.style.length === 0)
+  );
+}
+
+/**
+ * 真删除一个人物的完整画像（names / style / catchphrases / facts 一并移除）。命中返回 true，
+ * 未命中返回 false 且不改任何字段。删除通道只有 scripts/memory.ts 的 --delete-person；
+ * 调用方负责打日志（只带 subject 与所在 doc，不打印内容）。
+ */
+export function deletePersonProfile(state: MemoryState, subject: string): boolean {
+  if (state.people[subject] === undefined) return false;
+  delete state.people[subject];
+  return true;
+}
+
+/** 可单独清理的人物资料字段。 */
+export type PersonProfileField = "names" | "style" | "catchphrases";
+
+/**
+ * 精准清理某个人物画像的一个资料字段：style 只能整体清；names / catchphrases 可按值删一条
+ * （value 给定）或全清（value 省略）。命中返回 true，未命中返回 false 且不改任何字段。
+ * 清理后若画像整体变空则连人一起删（personProfileIsEmpty），避免空画像占上限。
+ */
+export function clearPersonProfileField(
+  state: MemoryState,
+  subject: string,
+  field: PersonProfileField,
+  value?: string,
+): boolean {
+  const person = state.people[subject];
+  if (!person) return false;
+  let hit = false;
+  if (field === "style") {
+    if (person.style === undefined) return false;
+    if (value !== undefined && person.style !== value) return false;
+    delete person.style;
+    hit = true;
+  } else {
+    const list = person[field];
+    if (value === undefined) {
+      if (list.length === 0) return false;
+      list.length = 0;
+      hit = true;
+    } else {
+      const index = list.indexOf(value);
+      if (index < 0) return false;
+      list.splice(index, 1);
+      hit = true;
+    }
+  }
+  if (hit && personProfileIsEmpty(state, subject)) delete state.people[subject];
+  return hit;
+}
+
 /**
  * 渲染用两层合并（只读，不改任何 doc）：公共 doc + 本会话私有 doc 合成一个 MemoryState。
  * 同主体事实/说法/卡片按归一化身份去重，重复时保留 hits/importance 更高（平手取更新）的

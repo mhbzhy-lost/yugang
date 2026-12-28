@@ -93,17 +93,43 @@ export interface LoreUpdateOp {
 export interface MemoryPatchPerson {
   subject: string;
   names?: string[];
-  facts?: { text: string; source: FactSource; by?: string; supersedes?: string }[];
+  facts?: MemoryPatchFact[];
   style?: string;
   catchphrases?: string[];
 }
 
+/** patch 里的一条人物事实；at 可选——迁移/晋升时携带原始入库时间戳，applyPatch 优先沿用。 */
+export interface MemoryPatchFact {
+  text: string;
+  source: FactSource;
+  by?: string;
+  supersedes?: string;
+  at?: number;
+}
+
+/** patch 里的一条说法；at 语义同 MemoryPatchFact.at。 */
+export interface MemoryPatchLore {
+  keys: string[];
+  text: string;
+  kind: "word" | "meme" | "rule";
+  at?: number;
+}
+
+/** patch 里的一张卡片；at 语义同 MemoryPatchFact.at。 */
+export interface MemoryPatchCard {
+  text: string;
+  importance: number;
+  keys: string[];
+  subjects: string[];
+  at?: number;
+}
+
 export interface MemoryPatch {
   people?: MemoryPatchPerson[];
-  lore?: { keys: string[]; text: string; kind: "word" | "meme" | "rule" }[];
+  lore?: MemoryPatchLore[];
   /** 按已有 lore.id 精准更新（合并 keys、覆盖 text、hits+1）；由去重/矛盾裁判产出。 */
   loreUpdates?: LoreUpdateOp[];
-  cards?: { text: string; importance: number; keys: string[]; subjects: string[] }[];
+  cards?: MemoryPatchCard[];
   supersede?: { subject: string; ids: string[] }[];
   /** 时效性淘汰（EXPIRE）：命中同 subject 的有效 fact 就置 invalidAt，不新增事实、不写 supersededBy。 */
   expire?: { subject: string; id: string; quote: string }[];

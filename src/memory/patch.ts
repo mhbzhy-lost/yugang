@@ -16,6 +16,15 @@ import {
   type MemoryState,
 } from "./model.ts";
 
+/**
+ * patch 条目自带的原始入库时间戳（仅迁移/晋升这类宿主侧可信 patch 会带）：合法值沿用，
+ * 非法或未来值一律回退当前时刻。抽取侧 readFact/readLore/readCard 结构化重建 patch，
+ * 模型输出里不可能出现 at，因此这条通道不会成为模型伪造时间戳的入口。
+ */
+function patchAt(value: number | undefined, now: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, now) : now;
+}
+
 export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, fromChat?: string): MemoryState {
   // 深拷贝：不原地改写 doc 或调用方状态
   const people: Record<string, MemoryPerson> = {};
@@ -94,7 +103,7 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
         id,
         subject: person.subject,
         text,
-        at: now,
+        at: patchAt(raw.at, now),
         source: raw.source,
         ...(raw.by !== undefined ? { by: raw.by } : {}),
         ...(fromChat !== undefined && fromChat.length > 0 ? { fromChat } : {}),
@@ -155,7 +164,7 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
     }
     const text = cleanText(incoming.text).slice(0, MEMORY_CAPS.loreTextChars);
     if (!text) continue;
-    lore.push({ id: newId("l"), keys, text, kind: incoming.kind, at: now, hits: 0 });
+    lore.push({ id: newId("l"), keys, text, kind: incoming.kind, at: patchAt(incoming.at, now), hits: 0 });
   }
 
   for (const incoming of patch.cards ?? []) {
@@ -170,7 +179,7 @@ export function applyPatch(state: MemoryState, patch: MemoryPatch, now: number, 
     }
     cards.push({
       id: newId("c"),
-      at: now,
+      at: patchAt(incoming.at, now),
       text,
       importance: incoming.importance,
       keys: [...new Set(incoming.keys)].slice(0, MEMORY_CAPS.cardKeys),

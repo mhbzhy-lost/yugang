@@ -155,7 +155,7 @@ function cleanProfileOnly(patch: MemoryPatch): MemoryPatch {
  *     以原 patch 为准重建，模型改不动；
  *   - 每条改写文本重过 sanitizePatch 同款机械过滤（限长/控制字符/<> 标记/注入与隐私模式），
  *     任一条不合格整体失败；
- *   - 没有可改写文本（空 patch / 只有 supersede / 纯资料）时不调模型，只做资料字段机械清洗。
+ *   - 没有可改写文本（空 patch / 只有 supersede / 只有空资料字段）时不调模型，只做资料字段机械清洗。
  */
 export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, signal?: AbortSignal): Promise<PublicizeOutcome> {
   const inPeople = patch.people ?? [];
@@ -178,8 +178,18 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
     lore: combinedLore,
     cards: inCards.map((card) => ({ text: card.text })),
   };
+  // 资料字段（names / style / catchphrases）同样可能带着来源群的群昵称 / 群号 / 专属口癖，
+  // 必须与 facts 同等地过 AI 脱敏——纯画像 patch 不得走 cleanProfileOnly 机械旁路。
   const hasTexts =
-    input.people.some((person) => person.facts.length > 0) || input.lore.length > 0 || input.cards.length > 0;
+    input.people.some(
+      (person) =>
+        person.facts.length > 0 ||
+        (person.names?.length ?? 0) > 0 ||
+        (person.catchphrases?.length ?? 0) > 0 ||
+        (person.style !== undefined && person.style.length > 0),
+    ) ||
+    input.lore.length > 0 ||
+    input.cards.length > 0;
   if (!hasTexts) return { status: "ok", patch: cleanProfileOnly(patch) };
 
   let output: string;
