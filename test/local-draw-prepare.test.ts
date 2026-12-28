@@ -267,11 +267,11 @@ test("clothes / shoes 开关永远正交；无独立鞋段静默跳过；类型�
   }
 });
 
-test("V8 默认无头部锚点、末尾追加二次元锚点与质量词", () => {
+test("V8 默认头部带二次元锚点与质量词", () => {
   const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
-  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
+  const V8_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
   const t = String(buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo", model: "DeltaMix 3.8B V8" }, opts)).graph["7"]?.inputs.text);
-  assert.equal(t, `1girl, solo${V8_TAIL}`, `无头部锚点、末尾追加默认二次元与质量词：${t}`);
+  assert.equal(t, `${V8_HEAD}1girl, solo`, `头部带默认二次元锚点与质量词、正文原样收尾：${t}`);
 });
 
 test("description 槽校验：非字符串拒绝（draw_description_type）、null / 空白视为未传、trim 后回填、超长复用 draw_prompt；纯 tag 底模拒收 description", () => {
@@ -303,22 +303,21 @@ test("description 槽校验：非字符串拒绝（draw_description_type）、nu
 
 test("双槽机械拼接：非 Q35 自然语言底模把 description 以 `. ` 并入 prompt（V8 节点 7 / 25 与 Wan 双轨 V8 精修段）；无 description 时 prompt 100% 原样；RS 双人不被破坏", () => {
   const opts = { messages: MESSAGES, animaOnly: true, allowRef: false };
-  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
-  // V8 尾部锚点由 joinPromptSegments 衔接：正文以句号收尾时用空格（不产生 `.,`），否则用 `, `
-  const V8_TAIL_AFTER_PERIOD = ` ${V8_TAIL.slice(2)}`;
+  const V8_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
+  // V8 头部锚点由 joinPromptSegments 衔接：正文以 `. ` 并入 description 后直接收尾，不再拼尾部锚点
   // DeltaMix 3.8B V8（anima3.8b）：tag 区末尾标点清掉、description 误写的前缀去重后以 `. ` 衔接
   const v8 = resolveDrawRequest({ prompt: "1girl, solo, beach.,", description: "Description: On a sunlit beach.", model: "DeltaMix 3.8B V8" }, opts);
   assert.equal(v8.positive, "1girl, solo, beach.,", "resolved.positive 仍是模型原话，拼接只发生在 buildDrawGraph");
   assert.equal(v8.description, "Description: On a sunlit beach.");
   const v8Graph = buildDrawGraph(v8).graph;
-  assert.equal(v8Graph["7"]!.inputs.text, `1girl, solo, beach. On a sunlit beach.${V8_TAIL_AFTER_PERIOD}`);
+  assert.equal(v8Graph["7"]!.inputs.text, `${V8_HEAD}1girl, solo, beach. On a sunlit beach.`);
   assert.equal(v8Graph["25"]!.inputs.text, v8Graph["7"]!.inputs.text);
   // 无 description：prompt 原样（句号 / 逗号一个不动）
   const plain = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach. On a sunlit beach.", model: "DeltaMix 3.8B V8" }, opts)).graph;
-  assert.equal(plain["7"]!.inputs.text, `1girl, solo, beach. On a sunlit beach.${V8_TAIL_AFTER_PERIOD}`);
-  // description 不以句号收尾时与 V8 尾部锚点照常用 `, ` 衔接
+  assert.equal(plain["7"]!.inputs.text, `${V8_HEAD}1girl, solo, beach. On a sunlit beach.`);
+  // description 不以句号收尾时与 prompt 照常用 `. ` 衔接，尾部无锚点
   const undotted = buildDrawGraph(resolveDrawRequest({ prompt: "1girl, solo, beach", description: "Waves roll in", model: "DeltaMix 3.8B V8" }, opts)).graph;
-  assert.equal(undotted["7"]!.inputs.text, `1girl, solo, beach. Waves roll in${V8_TAIL}`);
+  assert.equal(undotted["7"]!.inputs.text, `${V8_HEAD}1girl, solo, beach. Waves roll in`);
   // 其余自然语言底模同样 `. `（2.9B / krea2 / 2B e25 等），只有 Q35 走 `, Description: `
   for (const model of ["Anima DeltaMix 2.9B V8", "Krea 2 Anime-tuned", "Anima-Aesthetic v30e25", "Glossline_Anima_3.8B"]) {
     assert.equal(assembleDrawPrompt(resolveDrawModel(model)!.backendId, "1girl, solo, beach", "Waves roll in."), "1girl, solo, beach. Waves roll in.", model);
@@ -330,7 +329,7 @@ test("双槽机械拼接：非 Q35 自然语言底模把 description 以 `. ` �
       { ...opts, animaOnly: false },
     ),
   ).graph;
-  assert.ok(String(wan["25"]!.inputs.text).startsWith("1girl, solo, beach. Waves roll in."), String(wan["25"]!.inputs.text));
+  assert.ok(String(wan["25"]!.inputs.text).startsWith(`${V8_HEAD}1girl, solo, beach. Waves roll in.`), String(wan["25"]!.inputs.text));
   assert.equal(wan["7"]!.inputs.text, wan["25"]!.inputs.text);
   assert.equal(
     wan["50"]!.inputs.prompt,

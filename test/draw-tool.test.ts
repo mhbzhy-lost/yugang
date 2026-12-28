@@ -1529,7 +1529,7 @@ test("主鱼 draw 双槽端到端：description 随 11 键参数进入内核—�
   assert.match(wan.output[0]!.text, /^gen\/.*\.png/);
   const gw = capturedGraphs[0]!;
   const v8 = String(gw["25"]?.inputs.text);
-  assert.ok(v8.startsWith("1girl, EdenHi3, Edn_1,"), `角色触发词仍在 V8 正向词最前：${v8}`);
+  assert.ok(v8.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, 1girl, EdenHi3, Edn_1,"), `角色触发词仍在 V8 正向词正文最前（头部为默认锚点）：${v8}`);
   const descIdx = v8.indexOf(". Waves roll in as the girl turns back over her shoulder with a gentle smile.");
   assert.ok(descIdx > 0, `description 应以 \`. \` 并入 V8 精修 prompt：${v8}`);
   assert.ok(v8.indexOf("EdenHi3") < descIdx, "角色 inject 必须在 description 之前");

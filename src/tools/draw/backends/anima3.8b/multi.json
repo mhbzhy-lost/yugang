@@ -39,7 +39,7 @@
         "305",
         0
       ],
-      "prompt": "{{PROMPT}}, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+      "prompt": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, {{PROMPT}}",
       "negative_prompt": "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, signature, artist name, bad hands, fused hands, pubic hair, shiny skin, old, early",
       "width": 1600,
       "height": 1200,
@@ -119,7 +119,7 @@
   "25": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+      "text": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, {{PROMPT}}",
       "clip": [
         "2",
         0

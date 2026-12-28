@@ -603,15 +603,16 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!text25.includes("deepseek"));
   assert.ok(!text25.includes("cetacean tail"));
   assert.ok(
-    text25.endsWith("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"),
-    `V8 multi Stage 2 默认尾部锚点仍拼在 pos 直通词之后的最后：${text25}`,
+    text25.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, "),
+    `V8 multi Stage 2 默认头部锚点与质量词置于最前：${text25}`,
   );
+  assert.ok(text25.endsWith("bp_common"), `pos 直通词仍在正文尾部收尾：${text25}`);
   assert.ok(text25.includes("bp_common"));
   assert.ok(!text25.includes("bp_part"), "Stage 2 不再有人物级头部注入");
   assert.ok(String(gLeft["26"]?.inputs.text).endsWith(", bn_common"), `Stage 2 负向词尾带 neg 直通词：${gLeft["26"]?.inputs.text}`);
   assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));
   assert.ok(text25.includes("official art"));
-  assert.ok(text25.includes("bp_common, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"), `styleSuffix 置于 pos 直通词之后的最后：${text25}`);
+  assert.ok(text25.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, "), `头部预设词置于最前：${text25}`);
 
   assert.equal(gLeft["27"]?.inputs.seed, 202);
   assert.equal(gLeft["27"]?.inputs.steps, 14);

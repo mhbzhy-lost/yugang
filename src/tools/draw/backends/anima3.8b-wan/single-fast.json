@@ -23,7 +23,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "{{PROMPT}}, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7",
+      "text": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, {{PROMPT}}",
       "clip": [
         "2",
         0
@@ -135,7 +135,7 @@
         "2",
         0
       ],
-      "text": "{{PROMPT}}, anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"
+      "text": "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, {{PROMPT}}"
     }
   },
   "72": {

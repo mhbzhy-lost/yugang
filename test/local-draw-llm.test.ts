@@ -787,7 +787,7 @@ test("planLocalDraw 双槽：oneObsessionAnima_v30 传 description 首轮被硬�
   });
   assert.equal(v8Calls, 1);
   assert.ok(
-    String(buildDrawGraph(rV8.resolved).graph["7"]!.inputs.text).startsWith("1girl, solo, beach. Waves roll in"),
+    String(buildDrawGraph(rV8.resolved).graph["7"]!.inputs.text).startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, 1girl, solo, beach. Waves roll in"),
   );
   assert.equal(JSON.parse(rV8.argsJson).description, "Waves roll in", "argsJson 原样保留模型的双槽参数，供历史轮次沿用");
 });

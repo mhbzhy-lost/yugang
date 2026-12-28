@@ -335,10 +335,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["213"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(singleWithLora.graph["11"]?.inputs.steps, 40);
   assert.equal(singleWithLora.graph["11"]?.inputs.cfg, 4.5);
-  const V8_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
+  const V8_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith("1girl, solo, standing outdoors, claude_girl, orange hair, "), `V8 无头部锚点：${singlePos}`);
-  assert.ok(singlePos.endsWith(`, bp1${V8_TAIL}`), `V8 场景 pos 直通词保留在正文尾部、二次元锚点之前：${singlePos}`);
+  assert.ok(singlePos.startsWith(`${V8_HEAD}1girl, solo, standing outdoors, claude_girl, orange hair, `), `V8 头部为默认二次元锚点与质量词、正文紧随其后：${singlePos}`);
+  assert.ok(singlePos.endsWith(", bp1"), `V8 场景 pos 直通词保留在正文尾部：${singlePos}`);
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
   // neg 直通词追加在底模负向词之后（两个负向节点同步）
   const singleNeg = String(singleWithLora.graph["8"]?.inputs.text);
@@ -387,10 +387,10 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     pos: "bp_fast",
     neg: "bn_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith("smiling, claude_girl, orange hair"), `fast 无人物级头部注入：${fastWithLora.graph["4"]?.inputs.text}`);
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith("smiling, claude_girl, orange hair"));
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).endsWith(V8_TAIL));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).endsWith(V8_TAIL));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith(`${V8_HEAD}smiling, claude_girl, orange hair`), `fast 无人物级头部注入：${fastWithLora.graph["4"]?.inputs.text}`);
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith(`${V8_HEAD}smiling, claude_girl, orange hair`));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).endsWith(", bp_fast"));
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).endsWith(", bp_fast"));
   assert.ok(String(fastWithLora.graph["5"]?.inputs.text).endsWith(", bn_fast"), `fast neg 直通词追加在负向词尾：${fastWithLora.graph["5"]?.inputs.text}`);
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
@@ -567,8 +567,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.ok(!multiPos11.includes("claude_girl"));
   assert.ok(!multiPos11.includes("aigirls"));
   assert.ok(multiPos11.includes("2girls, talking in cafe, wide shot, full body, standing apart"));
-  assert.ok(multiPos25.startsWith("2girls, talking in cafe, wide shot, full body, standing apart. "), `multi 无人物级头部注入：${multiPos25}`);
-  assert.ok(multiPos25.endsWith(V8_TAIL));
+  assert.ok(multiPos25.startsWith(`${V8_HEAD}2girls, talking in cafe, wide shot, full body, standing apart. `), `multi 无人物级头部注入：${multiPos25}`);
+  assert.ok(multiPos25.endsWith(". bp_common"), `multi 场景 pos 直通词保留在正文尾部：${multiPos25}`);
   assert.ok(multiPos25.includes("bp_common"), `multi 场景 pos 直通词保留在正向词内：${multiPos25}`);
   assert.ok(multiPos25.includes("claude_girl, orange hair"));
   assert.ok(multiPos25.includes("aigirls, blue hair"));
@@ -819,9 +819,11 @@ test("normalizeAnimaPrompt 与 promptProfile：普通下划线转空格、保护
     role: { inject: "1girl, solo, castorice_(honkai:_star_rail), lavender hair", lora: { file: "castorice_anima_v2.safetensors", weight: 0.9 } },
   });
   const nlPos = String(gSingleTwoNl.graph["7"]?.inputs.text);
+  const V8_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
   assert.ok(nlPos.includes("2girls, castorice \\(honkai: star rail\\), lavender hair, standing in a sunlit cafe."));
   assert.ok(!nlPos.includes("., "));
-  assert.ok(nlPos.endsWith("They are smiling. anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7"), `默认末尾追加 V8 二次元锚点与质量词：${nlPos}`);
+  assert.ok(nlPos.startsWith(V8_HEAD), `默认头部带 V8 二次元锚点与质量词：${nlPos}`);
+  assert.ok(nlPos.endsWith("They are smiling."), `正文在尾部原样收尾、不再追加尾部锚点：${nlPos}`);
   assert.ok(!String(gSingleTwoNl.graph["212"]?.inputs.text).includes("lavender hair"));
 
   // single 模式支持风格化 LoRA（仅 style，以及 style + role 串联）
@@ -1695,7 +1697,7 @@ test("qwen_draw：9:19.5（手机竖屏壁纸）1024 / 2048 档尺寸 32 倍数�
 
 const NO_QUALITY = /masterpiece|best quality|absurdres|score_\d|chiaroscuro|ultra detailed|sharp focus|intricate details/i;
 
-test("V8 single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 头部质量词、末尾统一追加二次元锚点与质量词", async () => {
+test("V8 single / fast / ref / multi（Stage 1 与 Stage 2）默认头部统一前置二次元锚点与质量词、正文不含质量词", async () => {
   const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
   const common = { width: 912, height: 1216, hd: false, seed: 7 } as const;
   const refInputName = `yugang-ref-${"c".repeat(36)}.png`;
@@ -1712,22 +1714,21 @@ test("V8 single / fast / ref / multi（Stage 1 与 Stage 2）默认 0 头部质�
     { name: "ref", mode: "ref", extra: { fast: false, refInputName, refStrength: 0.45 }, nodes: ["4", "71"] },
     { name: "multi", mode: "multi", extra: { ...multiExtra, fast: false, pos: "bp_scene" }, nodes: ["25"] },
   ];
-  const DEFAULT_TAIL = ", anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
+  const DEFAULT_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
   for (const c of cases) {
     const prompt = c.mode === "multi" ? "2girls, talking in cafe" : "1girl, solo, standing outdoors";
     const dflt = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra } as never);
     for (const n of c.nodes) {
       const t = String(dflt.graph[n]?.inputs.text);
       assert.ok(t, `${c.name} 节点 ${n} 应有正向词`);
-      assert.ok(!t.startsWith("(official art"), `${c.name} 节点 ${n} 不再前置头部二次元锚点：${t}`);
-      assert.ok(t.endsWith(DEFAULT_TAIL), `${c.name} 节点 ${n} 默认以尾部二次元锚点与质量词收尾：${t}`);
-      assert.ok(!NO_QUALITY.test(t.slice(0, -DEFAULT_TAIL.length)), `${c.name} 节点 ${n} 头部正文不含质量词：${t}`);
-      const noSuffix = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, promptProfile: { styleSuffix: "" } } as never);
-      assert.ok(!String(noSuffix.graph[n]?.inputs.text).endsWith(DEFAULT_TAIL), `${c.name} 节点 ${n} promptProfile.styleSuffix 显式传 \"\" 可关闭尾部锚点`);
+      assert.ok(t.startsWith(DEFAULT_HEAD), `${c.name} 节点 ${n} 默认以头部二次元锚点与质量词开头：${t}`);
+      assert.ok(!NO_QUALITY.test(t.slice(DEFAULT_HEAD.length)), `${c.name} 节点 ${n} 正文不含质量词：${t}`);
+      const noPrefix = anima38bBackend.buildGraph({ ...common, mode: c.mode, prompt, ...c.extra, promptProfile: { qualityPrefix: "" } } as never);
+      assert.ok(!String(noPrefix.graph[n]?.inputs.text).startsWith(DEFAULT_HEAD), `${c.name} 节点 ${n} promptProfile.qualityPrefix 显式传 \"\" 可关闭头部预设词`);
     }
     if (c.mode === "multi") {
       const s1 = String(dflt.graph["11"]?.inputs.prompt);
-      assert.ok(s1.endsWith(DEFAULT_TAIL), `multi Stage 1 默认以尾部锚点与质量词收尾：${s1}`);
+      assert.ok(s1.startsWith(DEFAULT_HEAD), `multi Stage 1 默认以头部锚点与质量词开头：${s1}`);
     }
   }
 
