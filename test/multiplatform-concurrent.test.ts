@@ -24,6 +24,34 @@ import type { QqOneBotClient } from "../src/adapters/qq/index.ts";
 import type { IncomingMessage } from "../src/qq/types.ts";
 import type { IlinkSleep } from "../src/adapters/wechat/ilink-transport.ts";
 import type { Fish } from "../src/harness.ts";
+import type { EmbeddingClient } from "../src/slang/embed.ts";
+
+/**
+ * 动态召回已切纯向量模式（规则硬匹配淘汰）：需要召回命中的用例必须注入 embedder 与向量缓存路径。
+ * 按关键词分桶（同桶余弦 1），未命中按字符散列到尾部维度并归一，避免无关文本互相误召回。
+ */
+function topicEmbedder(topics: readonly string[]): EmbeddingClient {
+  const dims = topics.length + 16;
+  return {
+    modelId: `topic-stub-${topics.join("-")}`,
+    dimensions: dims,
+    async embedTexts(texts) {
+      return texts.map((t) => {
+        const vec = new Float32Array(dims);
+        const idx = topics.findIndex((topic) => t.includes(topic));
+        if (idx >= 0) {
+          vec[idx] = 1;
+          return vec;
+        }
+        for (const ch of t) vec[topics.length + (ch.codePointAt(0)! % 16)] += 1;
+        const norm = Math.hypot(...vec);
+        if (norm > 0) for (let i = 0; i < dims; i++) vec[i]! /= norm;
+        return vec;
+      });
+    },
+    async probe() { return { ok: true, dimensions: dims, latencyMs: 1 }; },
+  };
+}
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = join(ROOT, "prompt");
@@ -381,7 +409,10 @@ interface Stack {
   close(): Promise<void>;
 }
 
-async function boot(scripts: Map<string, RoundScript>): Promise<Stack> {
+async function boot(
+  scripts: Map<string, RoundScript>,
+  options?: { memoryEmbedder?: EmbeddingClient; memoryVectorsPath?: string },
+): Promise<Stack> {
   const prompts = loadPrompts(PROMPTS);
   const faux = fauxProvider();
   const models = createModels();
@@ -427,6 +458,8 @@ async function boot(scripts: Map<string, RoundScript>): Promise<Stack> {
     promptRoot: PROMPTS,
     mediaRoot,
     workspaceRoot: mkdtempSync(join(WORK, "ws-")),
+    ...(options?.memoryEmbedder ? { memoryEmbedder: options.memoryEmbedder } : {}),
+    ...(options?.memoryVectorsPath ? { memoryVectorsPath: options.memoryVectorsPath } : {}),
     masters,
     capabilitiesOf: (conversationId) => {
       const chatKey = chatKeys.get(String(conversationId));
@@ -579,7 +612,10 @@ test("2. 会话与私有记忆按平台隔离、公共记忆跨平台共享；�
   const scripts = new Map<string, RoundScript>([
     [R1, { steps: [sayWords("记住了")] }],
   ]);
-  const stack = await boot(scripts);
+  const stack = await boot(scripts, {
+    memoryEmbedder: topicEmbedder(["难绷"]),
+    memoryVectorsPath: join(mkdtempSync(join(WORK, "vectors-")), "memory-vectors.json"),
+  });
   try {
     const qqConv = await stack.conversation(QQ_GROUP);
     const wxConv = await stack.conversation(WX_PRIVATE);
@@ -639,9 +675,9 @@ test("2. 会话与私有记忆按平台隔离、公共记忆跨平台共享；�
 
     // 私聊会话（含微信私聊）已四层隔离不参与长期记忆：recallMemoryHint 必须严格返回 undefined；
     // QQ 群会话可召回公共层说法，且看不到微信私有事实
-    const wxHint = await stack.fish.recallMemoryHint(wxConv.id, { speakers: [{ subject: "wechat:wx_master", name: "主人" }], text: "Rust 难绷" });
+    const wxHint = await stack.fish.recallMemoryHint(wxConv.id, { speakers: [{ subject: "wechat:wx_master", name: "主人" }], text: "Rust 难绷" }, { awaitWarm: true });
     assert.equal(wxHint, undefined, "私聊会话不得注入长期记忆");
-    const qqHint = await stack.fish.recallMemoryHint(qqConv.id, { speakers: [{ subject: "qq:2000", name: "张三" }], text: "Rust 难绷" });
+    const qqHint = await stack.fish.recallMemoryHint(qqConv.id, { speakers: [{ subject: "qq:2000", name: "张三" }], text: "Rust 难绷" }, { awaitWarm: true });
     assert.ok(qqHint?.startsWith(MEMORY_RECALL_PREFIX), qqHint);
     assert.doesNotMatch(qqHint ?? "", /在学 Rust/, "微信私聊的私有事实不得泄到 QQ 群会话");
     assert.match(qqHint ?? "", /难绷/, "公共层跨平台共享");

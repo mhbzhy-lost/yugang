@@ -72,6 +72,23 @@ case "$CMD" in
     fi
     ;;
   memes)             remote "$IN_FISH node scripts/memes.ts status </dev/null 2>&1" ;;
+  memory)
+    MEM_ARGS=""
+    for arg in "$@"; do
+      case "$arg" in
+        --delete|--delete-person|--clear-profile|--promote|--promote-person|--approve|--reject|--force)
+          echo "拒绝执行：记忆写库操作（$arg）严禁对活鱼执行（--force 也不行）。标准停鱼流程：" >&2
+          echo "  $DC stop fish" >&2
+          echo "  cp var/fish.db var/fish.db.bak-\$(date +%Y%m%d-%H%M%S)" >&2
+          echo "  $DC run --rm --no-deps -T fish node scripts/memory.ts $arg ... </dev/null" >&2
+          echo "  $DC up -d fish" >&2
+          exit 1
+          ;;
+      esac
+      MEM_ARGS="$MEM_ARGS $(printf '%q' "$arg")"
+    done
+    remote "$IN_FISH node scripts/memory.ts$MEM_ARGS </dev/null 2>&1"
+    ;;
   browser)           remote "$IN_FISH node scripts/ops.ts browser $* </dev/null 2>&1" ;;
   help|--help|-h)
     cat <<'EOF'
@@ -87,6 +104,9 @@ case "$CMD" in
   deploy [--no-compact]  标准部署：fetch → 停鱼 → reset → 离线全量压缩换页 → 重建拉起鱼（--no-compact 紧急跳过压缩）
   compact [参数]         在一次性容器内运行离线全量压缩（scripts/compact-all.ts；仅在停鱼后或加 --dry-run 使用）
   memes     表情包库状态
+  memory [参数]   记忆只读巡检（--profiles/--memories/--pending/--report/--warm-vectors/--persona/--chat/--json）；
+                  写库参数（--delete/--delete-person/--clear-profile/--promote/--promote-person/--approve/--reject/--force）
+                  一律拦截并打印停鱼写库模板，绝不对活鱼放行
   browser [参数]   隔离浏览器审计查询（--days/--chat/--persona/--run/--limit）
   其它任意命令原样透传，如：fish.sh docker compose ps
 EOF

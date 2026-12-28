@@ -378,16 +378,22 @@ test("父公共化等待期间子项私有批准会 conflict，不复活也不�
   }
 });
 
-test("纯资料与纯失效公共化不调用模型，无准备不能绕过公共化", async () => {
+test("纯画像公共化必须调模型（fail closed）、纯失效不调模型，无准备不能绕过公共化", async () => {
   let calls = 0;
-  for (const patch of [
+  // 纯画像（只有 names）同样可能带来源群昵称：必须过 AI 脱敏，模型不可用即 fail closed。
+  const profile = await publicizePatch(
     { people: [{ subject: "qq:1", names: ["甲"] }] },
+    { template: "{{patch}}", complete: async () => { calls++; throw new Error("模型不可用"); } },
+  );
+  assert.equal(profile.status, "failed");
+  assert.equal(calls, 1);
+  // 纯失效（expire）没有可改写文本：不调模型。
+  const expireOnly = await publicizePatch(
     { expire: [{ subject: "qq:1", id: "f-old", quote: "本人说变了" }] },
-  ]) {
-    const result = await publicizePatch(patch, { template: "{{patch}}", complete: async () => { calls++; throw new Error("不应调用"); } });
-    assert.equal(result.status, "ok");
-  }
-  assert.equal(calls, 0);
+    { template: "{{patch}}", complete: async () => { calls++; throw new Error("不应调用"); } },
+  );
+  assert.equal(expireOnly.status, "ok");
+  assert.equal(calls, 1);
   const fish = await boot(join(mkdtempSync(join(tmpdir(), "yg-mp-db-")), "fish.db"));
   try {
     await seed(fish, entryOf("p-public", { lore: [{ keys: ["梗"], text: "原文", kind: "word" }] }));
@@ -416,7 +422,15 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   }, ctx);
   await session.close(ctx);
 
-  const env = { ...process.env, YUGANG_HOME: home };
+  const env = {
+    ...process.env,
+    YUGANG_HOME: home,
+    // 公共化脱敏必须真调模型：仓库根指向无 config/ 的空目录，让模型加载确定性失败（fail closed），
+    // 免得测试随宿主机是否装了 config/models.json 而误发真实网络请求；prompt / agents 仍指向真实仓库。
+    YUGANG_ROOT: mkdtempSync(join(tmpdir(), "yg-mp-root-")),
+    PROMPT_ROOT: join(ROOT, "prompt"),
+    AGENTS_ROOT: join(ROOT, "agents"),
+  };
   const memoryScript = join(ROOT, "scripts", "memory.ts");
   const listed = await exec(process.execPath, [memoryScript, "--pending"], { cwd: ROOT, env });
   assert.match(listed.stdout, /p-residual#01/);
@@ -426,20 +440,25 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   // 操作 mkdtempSync 临时库，与宿主机活鱼物理隔离，显式传 --force 避开宿主进程护栏
   const approved = await exec(process.execPath, [memoryScript, "--approve", "p-residual#02", "--force"], { cwd: ROOT, env });
   assert.match(approved.stdout, /剩余 2 项/);
-  // 纯资料公共子项不调用模型，覆盖 CLI prepare + fingerprint + 最终事务。
-  const publicApproved = await exec(process.execPath, [memoryScript, "--approve", "p-cli-profile#02", "公共", "--force"], { cwd: ROOT, env });
-  assert.match(publicApproved.stdout, /剩余 1 项/);
+  // 纯画像公共子项现在必须过 AI 脱敏：模型不可用 → fail closed，待审保持不变（零写入）。
+  await assert.rejects(
+    exec(process.execPath, [memoryScript, "--approve", "p-cli-profile#02", "公共", "--force"], { cwd: ROOT, env }),
+    (err: unknown) => {
+      const stderr = (err as { stderr?: string }).stderr ?? "";
+      assert.match(stderr, /fail closed/);
+      return true;
+    },
+  );
 
   const verifySession = createSession(await openNodeSqliteStorage(join(home, "fish.db")));
   try {
     const pending = await verifySession.snapshot(MemoryPendingDoc, residual, ctx);
     assert.deepEqual(pending?.entries[0]?.items?.map((item) => item.id), ["p-residual#01", "p-residual#03"]);
-    assert.deepEqual(pending?.entries[1]?.items?.map((item) => item.id), ["p-cli-profile#01"]);
+    assert.deepEqual(pending?.entries[1]?.items?.map((item) => item.id), ["p-cli-profile#01", "p-cli-profile#02"]);
     const priv = await verifySession.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(residual, origin), ctx);
     assert.deepEqual(factTexts(priv), ["只批乙"]);
     const pub = await verifySession.snapshot(MemoryDoc, residual, ctx);
-    assert.deepEqual(Object.keys(pub?.people ?? {}), ["qq:2"]);
-    assert.deepEqual(pub?.people["qq:2"]?.names, ["乙"]);
+    assert.deepEqual(Object.keys(pub?.people ?? {}), [], "公共层零写入");
   } finally {
     await verifySession.close(ctx);
   }
@@ -548,7 +567,7 @@ test("publicSafeText 拦截零宽字符绕过且 publicizePatch 透传超时 sig
   assert.equal(seenSignal.aborted, false);
 });
 
-test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases，省略时回退原值并机械清洗（决策 12 修订）", async () => {
+test("公共化脱敏覆盖资料字段：AI 必须显式回传资料字段，省略一律 shape_mismatch（fail closed）", async () => {
   // ① 模型返回改写后的资料字段 → 采纳；提示词输入携带可选资料字段
   let promptSeen = "";
   const rewritten = await publicizePatch(
@@ -586,7 +605,22 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
     facts: [{ text: "公共甲", source: "stated" }],
   });
 
-  // ② 既有 publicOutput() 省略资料字段 → 回退原值，但必须过机械隐私清洗与空项过滤
+  // ② 模型省略资料字段 → 整体 shape_mismatch（fail closed，绝不静默回退私有原文）
+  const omitted = await publicizePatch(
+    {
+      people: [{
+        subject: "qq:1",
+        names: ["小明"],
+        style: "说话带 Bearer sk-abcdefgh12345678",
+        catchphrases: ["嗯"],
+        facts: [{ text: "事实甲", source: "stated" }],
+      }],
+    },
+    { template: "{{patch}}", complete: async () => publicOutput("qq:1", ["公共甲"]) },
+  );
+  assert.deepEqual(omitted, { status: "failed", reason: "shape_mismatch" }, "省略资料字段必须 fail closed");
+
+  // ②b 模型显式原样回传资料字段 → 采纳并必须过机械隐私清洗与空项过滤
   const fallback = await publicizePatch(
     {
       people: [{
@@ -597,7 +631,23 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
         facts: [{ text: "事实甲", source: "stated" }],
       }],
     },
-    { template: "{{patch}}", complete: async () => publicOutput("qq:1", ["公共甲"]) },
+    {
+      template: "{{patch}}",
+      complete: async () =>
+        JSON.stringify({
+          people: [
+            {
+              subject: "qq:1",
+              names: ["小明", "123456789", "ghp_abcdefghijklmnopqrstuvwxyz012345", "sk-abcdefgh 小明"],
+              style: "说话带 Bearer sk-abcdefgh12345678",
+              catchphrases: ["嗯", "密码是123456", "api_key=abc", "联系 me@example.com"],
+              facts: ["公共甲"],
+            },
+          ],
+          lore: [],
+          cards: [],
+        }),
+    },
   );
   assert.equal(fallback.status, "ok");
   if (fallback.status !== "ok") return;
@@ -606,7 +656,7 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
     names: ["小明"],
     style: "说话带 Bearer ***",
     catchphrases: ["嗯"],
-    facts: [{ text: "事实甲", source: "stated", text: "公共甲" }],
+    facts: [{ text: "公共甲", source: "stated" }],
   });
 
   // ③ 资料字段清洗后全部为空 → 空项剔除；style 命中隐私模式整项剔除
@@ -620,11 +670,27 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
         facts: [{ text: "事实甲", source: "stated" }],
       }],
     },
-    { template: "{{patch}}", complete: async () => publicOutput("qq:1", ["公共甲"]) },
+    {
+      template: "{{patch}}",
+      complete: async () =>
+        JSON.stringify({
+          people: [
+            {
+              subject: "qq:1",
+              names: ["123456789"],
+              style: "来自 123456789 群",
+              catchphrases: ["密码是123456"],
+              facts: ["公共甲"],
+            },
+          ],
+          lore: [],
+          cards: [],
+        }),
+    },
   );
   assert.equal(emptied.status, "ok");
   if (emptied.status !== "ok") return;
-  assert.deepEqual(emptied.patch.people?.[0], { subject: "qq:1", facts: [{ text: "事实甲", source: "stated", text: "公共甲" }] });
+  assert.deepEqual(emptied.patch.people?.[0], { subject: "qq:1", facts: [{ text: "公共甲", source: "stated" }] });
 
   // ④ 模型返回的资料字段类型不对 / 给输入没有的字段 → 整体 shape_mismatch（fail closed）
   for (const bad of [{ names: "小甲" }, { names: [42] }, { style: ["简短"] }, { catchphrases: "嗯" }]) {

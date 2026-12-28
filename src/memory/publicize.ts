@@ -82,8 +82,10 @@ function isStringList(value: unknown): value is string[] {
 }
 
 /**
- * 模型输出里的可选资料字段：省略表示不改写、回退原值；给了就必须类型正确，且输入里本来就有这个
- * 字段（模型不得凭空添加结构）。任一不合格返回 undefined（整体 shape_mismatch）。
+ * 模型输出里的资料字段（fail-closed，F-6bc89d6e64d9）：输入里存在的资料字段必须由模型**显式**回传——
+ * 可以给改写值，也可以给空数组 / 空串表示模型决定清空该字段；但**省略（=== undefined）一律整体
+ * shape_mismatch**，绝不静默回退私有原值（否则脱敏形同虚设，私人群昵称 / 群号会原样进公共层）。
+ * 模型同样不得为输入没有的字段凭空添加结构、也不得给错类型。任一不合格返回 undefined。
  */
 function readProfileFields(record: Record<string, unknown>, source: MemoryPatchPerson): ProfileFields | undefined {
   const names = record["names"];
@@ -92,6 +94,13 @@ function readProfileFields(record: Record<string, unknown>, source: MemoryPatchP
   if (names !== undefined && (source.names === undefined || !isStringList(names))) return undefined;
   if (style !== undefined && (source.style === undefined || typeof style !== "string")) return undefined;
   if (catchphrases !== undefined && (source.catchphrases === undefined || !isStringList(catchphrases))) return undefined;
+  // 输入已有的非空资料字段必须显式回传：省略即失败（fail closed）
+  const requiresNames = (source.names?.length ?? 0) > 0;
+  const requiresStyle = typeof source.style === "string" && source.style.length > 0;
+  const requiresCatchphrases = (source.catchphrases?.length ?? 0) > 0;
+  if ((requiresNames && names === undefined) || (requiresStyle && style === undefined) || (requiresCatchphrases && catchphrases === undefined)) {
+    return undefined;
+  }
   return {
     ...(names !== undefined ? { names } : {}),
     ...(style !== undefined ? { style } : {}),
@@ -146,7 +155,8 @@ function cleanProfileOnly(patch: MemoryPatch): MemoryPatch {
  * 原样直通——它们可能带着来源群的私人群昵称、群号或敏感口癖进入跨群共享的公共层，违背公共层脱敏
  * 红线；而 reconcile.ts 不以 names 作唯一主键（人物身份以 subject 为准），改写它们不影响去重与自动
  * 更新。处理口径：
- *   - 作为可选改写字段随 facts 一并送进模型；模型返回就校验类型（数组 / 字符串），省略则回退原值，
+ *   - 作为必填改写字段随 facts 一并送进模型；模型必须显式回传输入里已有的资料字段（可给改写值，
+ *     也可给空数组 / 空串表示清空），省略一律整体 shape_mismatch（fail closed，绝不静默回退私有原值），
  *     模型不得为输入没有的字段凭空添加结构；
  *   - 无论来自模型还是原 patch，最终输出统一过机械隐私清洗（复用 src/lib/redact.ts 的秘密掩码 +
  *     sanitizeMemoryText 公共过滤）与空项过滤；纯资料 patch 不调模型也照过。
@@ -155,7 +165,7 @@ function cleanProfileOnly(patch: MemoryPatch): MemoryPatch {
  *     以原 patch 为准重建，模型改不动；
  *   - 每条改写文本重过 sanitizePatch 同款机械过滤（限长/控制字符/<> 标记/注入与隐私模式），
  *     任一条不合格整体失败；
- *   - 没有可改写文本（空 patch / 只有 supersede / 纯资料）时不调模型，只做资料字段机械清洗。
+ *   - 没有可改写文本（空 patch / 只有 supersede / 只有空资料字段）时不调模型，只做资料字段机械清洗。
  */
 export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, signal?: AbortSignal): Promise<PublicizeOutcome> {
   const inPeople = patch.people ?? [];
@@ -178,8 +188,18 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
     lore: combinedLore,
     cards: inCards.map((card) => ({ text: card.text })),
   };
+  // 资料字段（names / style / catchphrases）同样可能带着来源群的群昵称 / 群号 / 专属口癖，
+  // 必须与 facts 同等地过 AI 脱敏——纯画像 patch 不得走 cleanProfileOnly 机械旁路。
   const hasTexts =
-    input.people.some((person) => person.facts.length > 0) || input.lore.length > 0 || input.cards.length > 0;
+    input.people.some(
+      (person) =>
+        person.facts.length > 0 ||
+        (person.names?.length ?? 0) > 0 ||
+        (person.catchphrases?.length ?? 0) > 0 ||
+        (person.style !== undefined && person.style.length > 0),
+    ) ||
+    input.lore.length > 0 ||
+    input.cards.length > 0;
   if (!hasTexts) return { status: "ok", patch: cleanProfileOnly(patch) };
 
   let output: string;
@@ -227,7 +247,7 @@ export async function publicizePatch(patch: MemoryPatch, deps: PublicizeDeps, si
       row.push(value);
     }
     factTexts.push(row);
-    // 资料字段可选：省略回退原值；给了就须类型正确且输入本来有（不得凭空添加）
+    // 资料字段必须显式回传（可给空数组 / 空串表示清空）；省略一律整体 shape_mismatch
     const profile = readProfileFields(record, inPeople[i]);
     if (profile === undefined) return { status: "failed", reason: "shape_mismatch" };
     profileFields.push(profile);
