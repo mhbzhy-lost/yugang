@@ -39,8 +39,11 @@ import {
   createFishModels,
   getStreamTiming,
   providerProxyHosts,
+  shouldInjectTemperature,
+  withScopedTemperature,
   wrapStreamWithIdleTimeout,
 } from "../src/model/models.ts";
+import { resolveRouterModelChain } from "../src/model/role-helpers.ts";
 import { probeModelConfig } from "../src/model/probe.ts";
 import { DATA_HOME, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 
@@ -1423,4 +1426,63 @@ test("存量 models.planner 残留（全局 / fallbacks / byGroup）仍宽容忽
   assert.equal(selection.speaker, selection.main);
   assert.deepEqual(resolveSpeakerModelChain(resolveGroupModels(selection, "qq:group:123456")).map((cfg) => cfg.modelId), ["Slow", "Fast"]);
   assert.equal(Object.hasOwn(selection.fallbacks, "planner"), false, "planner 兜底链不进解析结果");
+});
+
+test("models.router 与 resolveRouterModelChain：支持全局/分群配置、未配置时回退 main", () => {
+  const { modelsPath, credentialsPath } = scratch();
+  const file = JSON.parse(readFileSync(modelsPath, "utf8"));
+  file.models.fallbacks = { main: [{ provider: "gw", model: "Slow" }] };
+  writeFileSync(modelsPath, JSON.stringify(file));
+
+  const fallbackSel = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(fallbackSel.router, fallbackSel.main, "未配 router 时与 main 同一对象");
+  assert.deepEqual(
+    resolveRouterModelChain(resolveGroupModels(fallbackSel)).map((c) => c.modelId),
+    ["Fast", "Slow"],
+  );
+
+  file.models.router = { provider: "gw", model: "Slow" };
+  file.models.byGroup = { "174408629": { router: { provider: "gw", model: "Fast" } } };
+  writeFileSync(modelsPath, JSON.stringify(file));
+  const configured = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(configured.router.modelId, "Slow");
+  assert.deepEqual(resolveRouterModelChain(resolveGroupModels(configured)).map((c) => c.modelId), ["Slow", "Fast"]);
+  assert.deepEqual(resolveRouterModelChain(resolveGroupModels(configured, "qq:group:174408629")).map((c) => c.modelId), ["Fast", "Slow"]);
+});
+
+test("withScopedTemperature + shouldInjectTemperature：作用域隔离且开启 reasoning 时强制跳过 temperature", () => {
+  assert.equal(shouldInjectTemperature(undefined), true);
+  assert.equal(shouldInjectTemperature({ reasoning: "off" }), true);
+  assert.equal(shouldInjectTemperature({ reasoning: "high" }), false, "开启 reasoning 时必须跳过 temperature 防 400");
+  assert.equal(shouldInjectTemperature({ reasoning: "low" }), false);
+  assert.equal(shouldInjectTemperature({ temperature: 0.3 }), false, "调用方已显式指定 temperature 时不覆盖");
+
+  const captured: Array<{ kind: "stream" | "streamSimple"; opts: Record<string, unknown> | undefined }> = [];
+  const fakeModels = {
+    stream: (_m: unknown, _c: unknown, opts?: Record<string, unknown>) => {
+      captured.push({ kind: "stream", opts });
+      return {} as AssistantMessageEventStream;
+    },
+    streamSimple: (_m: unknown, _c: unknown, opts?: Record<string, unknown>) => {
+      captured.push({ kind: "streamSimple", opts });
+      return {} as AssistantMessageEventStream;
+    },
+  } as unknown as ReturnType<typeof createFishModels>;
+
+  const scoped = withScopedTemperature(fakeModels, (_model, opts) => (opts?.sessionId === "group-1" ? 0.85 : undefined));
+  const model = { provider: "gw", id: "Fast", api: "openai-completions" } as Model<Api>;
+
+  // 1) 命中目标群且未开 thinking → 注入 0.85
+  scoped.streamSimple(model, { messages: [] }, { sessionId: "group-1" });
+  // 2) 命中目标群但开启 reasoning → 跳过注入
+  scoped.streamSimple(model, { messages: [] }, { sessionId: "group-1", reasoning: "high" });
+  // 3) 同一底层 fakeModels 被 Worker/其他群直接调用 → 绝不被污染
+  fakeModels.streamSimple(model, { messages: [] }, { sessionId: "worker-1" });
+  // 4) scoped 调用未配置温度的会话 → 不注入
+  scoped.streamSimple(model, { messages: [] }, { sessionId: "group-2" });
+
+  assert.equal(captured[0]?.opts?.temperature, 0.85);
+  assert.equal(captured[1]?.opts?.temperature, undefined);
+  assert.equal(captured[2]?.opts?.temperature, undefined);
+  assert.equal(captured[3]?.opts?.temperature, undefined);
 });

@@ -298,3 +298,38 @@ test("ModelsFile 类型显式接受 models.asr: null（与 Exclude<ModelRole, pl
   });
   assert.equal(loadFishModels({ modelsPath, credentialsPath }).asr, undefined, "asr: null 等同省略");
 });
+
+test("RoleRef.temperature 校验（0..2 有限数）与 shared() 按 temperature 独立缓存及 router 角色解析", () => {
+  assert.deepEqual(validateRoleRefShape({ provider: "gw", model: "Fast", temperature: 0 }, "models.main").temperature, 0);
+  assert.deepEqual(validateRoleRefShape({ provider: "gw", model: "Fast", temperature: 0.85 }, "models.main").temperature, 0.85);
+  assert.deepEqual(validateRoleRefShape({ provider: "gw", model: "Fast", temperature: 2 }, "models.main").temperature, 2);
+  assert.equal(validateRoleRefShape({ provider: "gw", model: "Fast", temperature: null }, "models.main").temperature, null);
+
+  for (const bad of [-0.1, 2.1, Number.NaN, Number.POSITIVE_INFINITY, "0.8", true, {}]) {
+    assert.throws(
+      () => validateRoleRefShape({ provider: "gw", model: "Fast", temperature: bad }, "models.main"),
+      /models\.main\.temperature 必须是 0\.\.2 的有限数值/,
+    );
+  }
+
+  const { modelsPath, credentialsPath } = scratch({
+    models: {
+      main: { provider: "gw", model: "Fast", temperature: 0.85 },
+      router: { provider: "gw", model: "Fast" },
+      byGroup: {
+        "174408629": {
+          main: { provider: "gw", model: "Fast", temperature: 1.1 },
+          router: { provider: "gw", model: "Fast", temperature: 0 },
+        },
+      },
+    },
+    providers: { gw: GW },
+  });
+  const sel = loadFishModels({ modelsPath, credentialsPath });
+  assert.equal(sel.main.temperature, 0.85);
+  assert.equal(sel.router.temperature, undefined);
+  assert.notEqual(sel.main, sel.router, "同 provider/model 但 temperature 不同不得共享同一对象");
+  assert.equal(sel.byGroup?.["174408629"]?.main?.temperature, 1.1);
+  assert.notEqual(sel.byGroup?.["174408629"]?.main, sel.main, "分群覆盖不同 temperature 不得共享同一对象");
+  assert.equal(sel.byGroup?.["174408629"]?.router?.temperature, 0);
+});

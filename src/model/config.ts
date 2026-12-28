@@ -37,6 +37,7 @@ import {
 // 结构形状词汇（标准协议表、provider / 角色引用类型、兜底角色表）已下沉到 config-schema.ts；这里原位再导出，既有导入路径不变。
 export { FALLBACK_ROLES, isSupportedProviderApi, SUPPORTED_PROVIDER_APIS } from "./config-schema.ts";
 export type { FallbackModelRole, ProviderConfig, ProviderModelConfig, ProviderSseTimeoutConfig, RoleRef, SupportedProviderApi } from "./config-schema.ts";
+export { resolveRouterModelChain, resolveSubagentModelChain, routerCandidatesOf, SUBAGENT_ROLE_FALLBACK_CHAIN } from "./role-helpers.ts";
 
 export const DEFAULT_BASE_URLS: Readonly<Record<SupportedProviderApi, string>> = Object.freeze({
   "openai-completions": "https://api.openai.com/v1",
@@ -63,34 +64,14 @@ export type ModelRole =
   | "asr";
 
 /** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。coding 为 `/coding` 直通助手专用。 */
-export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo" | "coding" | "speaker";
+export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo" | "coding" | "speaker" | "router";
 
-export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker"]);
+export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker", "router"]);
 
 /** 子代理运行器可请求的模型角色：既有 drawer + 7 个细粒度角色；main / browser 只作回落跳板不单独派发。 */
 export type SubagentModelRole = "worker" | "news" | "drawer" | "research" | "eh" | "sandbox" | "repo" | "coding";
 
 export const SUBAGENT_MODEL_ROLES: readonly SubagentModelRole[] = Object.freeze(["worker", "news", "drawer", "research", "eh", "sandbox", "repo", "coding"]);
-
-/**
- * Spec §3.1 缺省回落链（不含角色自身；自身模型在前，未配置时跳过直接下探，main 恒为终点）：
- *   news / coding → 目标群 main；research → browser → worker → main；eh / sandbox / repo / worker / drawer → worker/main。
- */
-/** 缺省回落跳板角色：main / browser / worker 等对话角色。 */
-type FallbackHopRole = FallbackModelRole;
-
-const fallbackHops = (...hops: FallbackHopRole[]): readonly FallbackHopRole[] => Object.freeze(hops);
-
-export const SUBAGENT_ROLE_FALLBACK_CHAIN: Readonly<Record<SubagentModelRole, readonly FallbackHopRole[]>> = Object.freeze({
-  worker: fallbackHops("main"),
-  news: fallbackHops("main"),
-  drawer: fallbackHops("main"),
-  research: fallbackHops("browser", "worker", "main"),
-  eh: fallbackHops("worker", "main"),
-  sandbox: fallbackHops("worker", "main"),
-  repo: fallbackHops("worker", "main"),
-  coding: fallbackHops("main"),
-});
 
 export type FallbacksFile = Partial<Record<FallbackModelRole, RoleRef[]>>;
 
@@ -137,6 +118,7 @@ export interface GroupModelsOverrideFile {
   wan_image?: RoleRef | null;
   worker?: RoleRef;
   speaker?: RoleRef;
+  router?: RoleRef;
   news?: RoleRef;
   research?: RoleRef;
   eh?: RoleRef;
@@ -180,6 +162,8 @@ export interface FishModelConfig {
   /** provider 级分阶段 SSE 无响应超时（毫秒）；省略走全局默认 25s / 5s。 */
   sseTimeout?: { firstEventTimeoutMs?: number; chunkIdleTimeoutMs?: number };
   thinkingLevel?: ResolvedThinking; // 角色引用显式声明的思考强度；缺省 = 不指定
+  /** 角色引用显式声明的采样温度（0..2）；缺省 = 不指定。 */
+  temperature?: number;
 }
 
 /** 与 fish-config 的 ThinkingLevel 结构一致（就地声明避开循环 import）。 */
@@ -274,6 +258,7 @@ export interface FishModelsSelection {
   sandbox: FishModelConfig;
   repo: FishModelConfig;
   speaker: FishModelConfig;
+  router: FishModelConfig;
   /** `/coding` 直通助手（models.coding，可选）：省略时与 main 完全相同。 */
   coding: FishModelConfig;
   /** 角色级有序兜底链（已按顺序去重并剔除与各自当前主角色相同的项）。 */
@@ -310,6 +295,7 @@ export interface GroupModelsOverride {
   repo?: FishModelConfig;
   coding?: FishModelConfig;
   speaker?: FishModelConfig;
+  router?: FishModelConfig;
   /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该会话对应角色的兜底。 */
   fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>>;
   image?: { provider: string; modelId: string; proxy?: string };
@@ -333,6 +319,7 @@ export interface ResolvedGroupModels {
   repo: FishModelConfig;
   coding: FishModelConfig;
   speaker: FishModelConfig;
+  router: FishModelConfig;
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
   image?: FishModelsSelection["image"];
   wanImage?: FishModelsSelection["wanImage"];
@@ -410,10 +397,11 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const mainRef = roleRef(roles, "main");
   const credentialsPath = options.credentialsPath ?? defaultAuthPath(configSource);
 
-  // 同一 {provider, model, thinking} 只建一份 FishModelConfig：全局角色之间、全局与 byGroup 之间都共用同一对象。
+  // 同一 {provider, model, thinking, temperature} 只建一份 FishModelConfig：全局角色之间、全局与 byGroup 之间都共用同一对象。
   const builtByRef = new Map<string, FishModelConfig>();
   const shared = (where: string, ref: RoleRef): FishModelConfig => {
-    const cacheKey = `${ref.provider}\0${ref.model}\0${ref.thinking ?? ""}`;
+    const tempKey = typeof ref.temperature === "number" ? String(ref.temperature) : "";
+    const cacheKey = `${ref.provider}\0${ref.model}\0${ref.thinking ?? ""}\0${tempKey}`;
     const hit = builtByRef.get(cacheKey);
     if (hit) return hit;
     const built = buildConfig(file.providers, configSource, credentialsPath, where, ref);
@@ -819,36 +807,10 @@ export function resolveGroupModels(
   };
 }
 
-/**
- * 子代理某个角色在该会话生效的有序候选链（Spec §3.1 缺省回落 + 显式 fallbacks，保序去重）：
- *   chain = [角色自身, ...fallbacks.<角色>, 下一跳模型, ...fallbacks.<下一跳>, ..., main, ...fallbacks.main]
- * - 未配置的角色与 main 是同一对象：整跳跳过（不把自己的模型顶到链首），直接沿缺省链下探，所以「只配 worker」时 eh 以 worker 起步；
- * - main 恒为终点自己收尾（含该会话 fallbacks.main）；与既有 drawerFallbacksOf / browserFallbacksOf 互不影响，这是子代理运行器专用的链。
- */
-export function resolveSubagentModelChain(resolved: ResolvedGroupModels, role: SubagentModelRole): readonly FishModelConfig[] {
-  const out: FishModelConfig[] = [];
-  const seen = new Set<string>();
-  const push = (cfg: FishModelConfig): void => {
-    const key = `${cfg.providerId}\0${cfg.modelId}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(cfg);
-  };
-  for (const hop of [role, ...SUBAGENT_ROLE_FALLBACK_CHAIN[role]] as const) {
-    // resolved.fallbacks.<hop> 是剔除自身后的显式兜底项，所以该跳自身模型要自己前置
-    const own = resolved[hop];
-    // 旧形状的 resolved（缺该角色键）整跳跳过，不得把 undefined 顶进链
-    if (own === undefined) continue;
-    // 未配置的中间跳（与 main 同一对象）整跳跳过；main 作为终点永远收尾
-    if (hop !== "main" && own === resolved.main) continue;
-    push(own);
-    for (const cfg of resolved.fallbacks?.[hop] ?? []) push(cfg);
-  }
-  return out;
-}
-
 function sameRef(a: RoleRef, b: RoleRef): boolean {
-  return a.provider === b.provider && a.model === b.model && (a.thinking ?? undefined) === (b.thinking ?? undefined);
+  const at = typeof a.temperature === "number" ? a.temperature : undefined;
+  const bt = typeof b.temperature === "number" ? b.temperature : undefined;
+  return a.provider === b.provider && a.model === b.model && (a.thinking ?? undefined) === (b.thinking ?? undefined) && at === bt;
 }
 
 function buildConfig(
@@ -886,6 +848,7 @@ function buildConfig(
     ...(provider.proxy ? { proxy: provider.proxy } : {}),
     ...(sseTimeout ? { sseTimeout } : {}),
     ...(typeof ref.thinking === "string" ? { thinkingLevel: ref.thinking } : {}),
+    ...(typeof ref.temperature === "number" ? { temperature: ref.temperature } : {}),
   };
 }
 

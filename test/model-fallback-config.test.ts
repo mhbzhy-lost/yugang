@@ -68,7 +68,7 @@ function createFixture(t: { after: (fn: () => void) => void }, modelsSection: Re
 }
 
 test("FALLBACK_ROLES 与全局 models.fallbacks：多级有序解析、对象复用及主角色/重复项去重", (t) => {
-  assert.deepEqual(modelConfig.FALLBACK_ROLES, ["main", "vision", "drawer", "browser", "worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker"]);
+  assert.deepEqual(modelConfig.FALLBACK_ROLES, ["main", "vision", "drawer", "browser", "worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker", "router"]);
 
   const { modelsPath, credentialsPath } = createFixture(t, {
     main: { provider: "p1", model: "m-main" },

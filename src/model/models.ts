@@ -213,6 +213,49 @@ export function createFishModels(config: FishModelConfig, options: BuildFishMode
   return models;
 }
 
+/** 协议安全守卫：仅当调用方未显式传 temperature 且未开启 thinking/reasoning 时允许注入温度（防全协议 400）。 */
+export function shouldInjectTemperature(
+  opts?: { readonly temperature?: number; readonly reasoning?: unknown },
+): boolean {
+  if (opts?.temperature !== undefined) return false;
+  const reasoning = opts?.reasoning;
+  if (reasoning !== undefined && reasoning !== "off" && reasoning !== "none" && reasoning !== false) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 会话级温度作用域包装：返回一个薄 Models 视图，仅在 `shouldInjectTemperature(opts)` 通过且
+ * `temperatureOf(model, opts)` 返回有限数值时注入 `temperature`；绝不修改底层 `models` 或全局 provider 闭包。
+ */
+export function withScopedTemperature(
+  models: Models,
+  temperatureOf: (model: { readonly provider: string; readonly id: string }, opts?: { readonly sessionId?: string }) => number | undefined,
+): Models {
+  const patchOpts = <T extends { temperature?: number; reasoning?: unknown; sessionId?: string } | undefined>(
+    model: Model<Api>,
+    opts: T,
+  ): T => {
+    if (!shouldInjectTemperature(opts)) return opts;
+    const temp = temperatureOf(model, opts);
+    if (typeof temp !== "number" || !Number.isFinite(temp)) return opts;
+    return { ...(opts ?? {}), temperature: temp } as T;
+  };
+  return Object.create(models, {
+    stream: {
+      value: (model: Model<Api>, context: Parameters<Models["stream"]>[1], opts?: Parameters<Models["stream"]>[2]) =>
+        models.stream(model, context, patchOpts(model, opts)),
+      enumerable: true,
+    },
+    streamSimple: {
+      value: (model: Model<Api>, context: Parameters<Models["streamSimple"]>[1], opts?: Parameters<Models["streamSimple"]>[2]) =>
+        models.streamSimple(model, context, patchOpts(model, opts)),
+      enumerable: true,
+    },
+  }) as Models;
+}
+
 function adapterFor(api: SupportedProviderApi) {
   switch (api) {
     case "openai-completions": return openAICompletionsApi();

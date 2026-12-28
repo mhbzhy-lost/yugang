@@ -83,6 +83,8 @@ export interface RoleRef {
   model: string;
   /** 可选思考强度（与 pi-ai ModelThinkingLevel 同一档位表）；缺省或 null 等同省略。 */
   thinking?: RoleThinkingLevel;
+  /** 可选采样温度（0..2 有限数值）；缺省或 null 等同省略。 */
+  temperature?: number | null;
 }
 
 /** 角色级思考强度白名单（与 @earendil-works/pi-ai MODEL_THINKING_LEVELS 同序）。 */
@@ -107,7 +109,8 @@ export type FallbackModelRole =
   | "sandbox"
   | "repo"
   | "coding"
-  | "speaker";
+  | "speaker"
+  | "router";
 
 export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "main",
@@ -122,6 +125,7 @@ export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "repo",
   "coding",
   "speaker",
+  "router",
 ]);
 
 /** 根形状校验只保证 providers 是表、models 若存在是对象；provider 条目惰性校验。 */
@@ -248,6 +252,12 @@ export function validateRoleRefShape(raw: unknown, label: string, note?: string)
     throw new Error(
       `${label}.thinking 必须是 ${ROLE_THINKING_LEVELS.join(" / ")} 之一（收到 ${JSON.stringify(thinking)}）`,
     );
+  }
+  const temperature = (raw as { temperature?: unknown }).temperature;
+  if (temperature !== undefined && temperature !== null) {
+    if (typeof temperature !== "number" || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+      throw new Error(`${label}.temperature 必须是 0..2 的有限数值（收到 ${String(temperature)}）`);
+    }
   }
   return raw;
 }
