@@ -17,6 +17,80 @@ import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts
 export const ROUTER_MAX_TOKENS = 512;
 export const ROUTER_TIMEOUT_MS = 15_000;
 export const ROUTER_RECENT_CONTEXT_MAX = 8;
+/** Actionable (new-message) domain cap shared by Router and Speaker: both sides see exactly the same <= X messages. */
+export const ROUTER_ACTIONABLE_MAX = 10;
+
+/** Minimal identity shape needed to dedupe / order a message domain (ChannelMessage and RecentChatMessage both satisfy it). */
+export interface GroupBeatDomainItem {
+  readonly messageId?: string | number | null;
+  readonly arrivalSeq?: number;
+}
+
+export interface GroupBeatDomains<T> {
+  readonly actionable: readonly T[];
+  readonly reference: readonly T[];
+}
+
+/** Dedupe by messageId / arrivalSeq (either hit drops the later copy) and restore arrival order for seq-bearing slots. */
+function dedupeByArrival<T extends GroupBeatDomainItem>(list: readonly T[]): T[] {
+  const seenIds = new Set<string>();
+  const seenSeqs = new Set<number>();
+  const out: T[] = [];
+  for (const item of list) {
+    const id = item.messageId !== undefined && item.messageId !== null ? String(item.messageId) : undefined;
+    const seq = item.arrivalSeq;
+    if (id !== undefined && seenIds.has(id)) continue;
+    if (seq !== undefined && seenSeqs.has(seq)) continue;
+    if (id !== undefined) seenIds.add(id);
+    if (seq !== undefined) seenSeqs.add(seq);
+    out.push(item);
+  }
+  const slots = out.map((item, index) => ({ item, index })).filter((slot) => slot.item.arrivalSeq !== undefined);
+  if (slots.length < 2) return out;
+  const ordered = slots
+    .slice()
+    .sort((a, b) => (a.item.arrivalSeq ?? 0) - (b.item.arrivalSeq ?? 0) || a.index - b.index)
+    .map((slot) => slot.item);
+  for (const [position, slot] of slots.entries()) out[slot.index] = ordered[position]!;
+  return out;
+}
+
+/**
+ * Single source of truth for the two group-beat domains (Router and Speaker are sliced from the same call):
+ *  - `actionable`: at most `actionableMax` newest deduped incoming messages, never mixed with older ignored beats;
+ *  - `reference`: at most `referenceMax` newest deduped history messages that are strictly earlier than the whole
+ *    incoming batch and share zero identity with it (no overlap with `actionable` by construction).
+ */
+export function sliceGroupBeatDomains<T extends GroupBeatDomainItem>(
+  incoming: readonly T[],
+  recentHistory: readonly T[],
+  actionableMax: number = ROUTER_ACTIONABLE_MAX,
+  referenceMax: number = ROUTER_RECENT_CONTEXT_MAX,
+): GroupBeatDomains<T> {
+  const capA = Math.max(1, Math.floor(actionableMax));
+  const capR = Math.max(0, Math.floor(referenceMax));
+  const incomingDeduped = dedupeByArrival(incoming);
+  const actionable = incomingDeduped.length > capA ? incomingDeduped.slice(incomingDeduped.length - capA) : incomingDeduped;
+  const incomingIds = new Set<string>();
+  const incomingSeqs = new Set<number>();
+  let minIncomingSeq: number | undefined;
+  // Exclusion must cover the WHOLE incoming batch (not just its deduped survivors), so no same-batch copy can leak into reference.
+  for (const item of incoming) {
+    if (item.messageId !== undefined && item.messageId !== null) incomingIds.add(String(item.messageId));
+    if (item.arrivalSeq !== undefined) {
+      incomingSeqs.add(item.arrivalSeq);
+      if (minIncomingSeq === undefined || item.arrivalSeq < minIncomingSeq) minIncomingSeq = item.arrivalSeq;
+    }
+  }
+  const candidates = dedupeByArrival(recentHistory).filter((item) => {
+    if (item.messageId !== undefined && item.messageId !== null && incomingIds.has(String(item.messageId))) return false;
+    if (item.arrivalSeq !== undefined && incomingSeqs.has(item.arrivalSeq)) return false;
+    if (item.arrivalSeq !== undefined && minIncomingSeq !== undefined && item.arrivalSeq >= minIncomingSeq) return false;
+    return true;
+  });
+  const reference = candidates.length > capR ? candidates.slice(candidates.length - capR) : candidates;
+  return { actionable, reference };
+}
 
 const MEDIA_PLACEHOLDER_RE = /\[(?:图片|动图|动画表情|表情)(?:#\d+)?(?:\s+[^\]]*)?\]/g;
 

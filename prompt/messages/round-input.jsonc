@@ -10,6 +10,7 @@
     "message_group_header": "以下为群聊新消息：",
     "message_private_header": "以下为私聊新消息：",
     "message_history_header": "[历史消息]",
+    "message_reference_header": "[参考消息]",
     "message_reply": "[回复了m:{{id}}]",
     "message_forward": "[转发合集]",
     "message_mention_bot": "[这条消息@了你]",

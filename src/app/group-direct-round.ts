@@ -1,7 +1,7 @@
 /**
  * 群聊单轨直接协调器（Thin Router → 7-Tool Multimodal Speaker / One-Shot Worker）：
  * - 统一无开关单轨，所有群聊拍先经一次性薄 Router 判 `ignore` / `speaker` / `worker`；
- * - 显式有界 `pendingIgnored` 缓冲接住连续 `ignore` 拍（上限 `freeBatchMax`），下一次 `speaker` 或 `@` 拍合并送出并清空；
+ * - 显式有界 `pendingIgnored` 缓冲接住连续 `ignore` 拍（上限 `min(freeBatchMax, ROUTER_RECENT_CONTEXT_MAX)`），仅用于无水位兼容与计数，绝不再平铺进下一拍的可用新消息域；
  * - Router 判 `worker` 时共用 `WorkerHostDeps.inFlightLocks` 单飞锁；撞锁一律 fail-open 放行 `speaker`，绝不向群发 busy 刷屏；
  * - 自由拍按概率分流纯闲聊 `speaker` 或后台 `worker` 寻素材回注。
  */
@@ -14,6 +14,7 @@ import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
 import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
+import { ROUTER_RECENT_CONTEXT_MAX, sliceGroupBeatDomains } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
 export interface GroupDirectWorkerRequest {
@@ -56,7 +57,12 @@ export interface GroupDirectCoordinatorDeps {
   readonly runSpeaker: (
     chatKey: string,
     batch: readonly ChannelMessage[],
-    meta: { readonly mustAnswer: boolean; readonly reason: string; readonly replyHint?: string },
+    meta: {
+      readonly mustAnswer: boolean;
+      readonly reason: string;
+      readonly replyHint?: string;
+      readonly referenceMessages: readonly ChannelMessage[];
+    },
   ) => Promise<GroupDirectSpeakerResult>;
   readonly dispatchWorker: (req: GroupDirectWorkerRequest) => Promise<GroupDirectWorkerResult>;
   readonly onWorkerResult?: (
@@ -80,6 +86,8 @@ export interface GroupBeatInput {
   readonly messages: readonly ChannelMessage[];
   readonly recentContext: readonly ChannelMessage[];
   readonly mustAnswer: boolean;
+  /** Speaker session read watermark; when present, already-read prefix entries are dropped from the reference domain. */
+  readonly speakerSeenSeq?: number;
 }
 
 export type GroupBeatOutcome =
@@ -138,6 +146,12 @@ function dedupeAndCap(
   return ordered.length > limit ? ordered.slice(ordered.length - limit) : ordered;
 }
 
+function overlapsDomain(item: ChannelMessage, domain: readonly ChannelMessage[]): boolean {
+  return domain.some((m) =>
+    (m.messageId !== undefined && item.messageId !== undefined && String(m.messageId) === String(item.messageId))
+    || (m.arrivalSeq !== undefined && item.arrivalSeq !== undefined && m.arrivalSeq === item.arrivalSeq));
+}
+
 export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
   const pendingIgnored = new Map<string, ChannelMessage[]>();
   const clock = deps.now ?? Date.now;
@@ -147,18 +161,30 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
 
   const runSpeakerWithDrain = async (
     chatKey: string,
-    incoming: readonly ChannelMessage[],
+    actionable: readonly ChannelMessage[],
+    reference: readonly ChannelMessage[],
     mustAnswer: boolean,
     reason: string,
+    speakerSeenSeq: number | undefined,
     replyHint?: string,
   ): Promise<GroupBeatOutcome> => {
-    const cap = Math.max(1, deps.freeBatchMax(chatKey));
     const buffered = pendingIgnored.get(chatKey) ?? [];
-    const batch = dedupeAndCap(buffered, incoming, cap);
     pendingIgnored.delete(chatKey);
+    // Option A: same-window dedupe by the Speaker read watermark; without a watermark fall back to buffered + reference.
+    const referenceMax = Math.max(1, ROUTER_RECENT_CONTEXT_MAX);
+    const speakerReference = speakerSeenSeq !== undefined
+      ? reference.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq)
+      : dedupeAndCap(buffered, reference, Number.MAX_SAFE_INTEGER)
+        .filter((m) => !overlapsDomain(m, actionable))
+        .slice(-referenceMax);
 
     if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);
-    const res = await deps.runSpeaker(chatKey, batch, { mustAnswer, reason, ...(replyHint ? { replyHint } : {}) });
+    const res = await deps.runSpeaker(chatKey, actionable, {
+      mustAnswer,
+      reason,
+      referenceMessages: speakerReference,
+      ...(replyHint ? { replyHint } : {}),
+    });
     if (res.spoke && res.spokenTexts.length > 0) {
       deps.socialTracker.recordBotSpeak(chatKey, res.spokenTexts, clock());
     } else {
@@ -169,11 +195,12 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
 
   return {
     async handleGroupBeat(input) {
-      const { chatKey, messages, recentContext, mustAnswer } = input;
+      const { chatKey, messages, recentContext, mustAnswer, speakerSeenSeq } = input;
       if (messages.length === 0) return { route: "ignore", reason: "empty" };
       const now = clock();
-      const beatLines = messages.map((m) => toRouterMessageLine(m, now));
-      const recentLines = recentContext.map((m) => toRouterMessageLine(m, now));
+      const { actionable, reference } = sliceGroupBeatDomains(messages, recentContext);
+      const beatLines = actionable.map((m) => toRouterMessageLine(m, now));
+      const recentLines = reference.map((m) => toRouterMessageLine(m, now));
       const inflight = deps.inflightSummary?.(chatKey);
 
       const decision = await deps.runRouter({
@@ -188,8 +215,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       if (decision.usage) deps.onRouterUsage?.(chatKey, decision.usage);
 
       if (decision.route === "ignore" && !mustAnswer) {
-        const cap = Math.max(1, deps.freeBatchMax(chatKey));
-        const nextBuf = dedupeAndCap(pendingIgnored.get(chatKey) ?? [], messages, cap);
+        const cap = Math.max(1, Math.min(deps.freeBatchMax(chatKey), ROUTER_RECENT_CONTEXT_MAX));
+        const nextBuf = dedupeAndCap(pendingIgnored.get(chatKey) ?? [], actionable, cap);
         pendingIgnored.set(chatKey, nextBuf);
         deps.socialTracker.recordSilentBeat(chatKey);
         return { route: "ignore", reason: decision.reason };
@@ -200,27 +227,27 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         const lockToken = acquireWorkerLock(chatKey, locks);
         if (!lockToken) {
           log(`${chatKey} Router->Worker 撞单飞锁，fail-open 回落 Speaker`);
-          return runSpeakerWithDrain(chatKey, messages, mustAnswer, "worker_lock_busy_fallback");
+          return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "worker_lock_busy_fallback", speakerSeenSeq);
         }
         pendingIgnored.delete(chatKey);
-        const bypass = mergeBypassPayloads(messages.map((m) => ((m as { payload?: BypassPayload }).payload)));
+        const bypass = mergeBypassPayloads(actionable.map((m) => ((m as { payload?: BypassPayload }).payload)));
         const workerDone = (async () => {
           try {
             const res = await deps.dispatchWorker({
               chatKey,
               task: decision.task,
-              messages,
+              messages: actionable,
               lockAcquired: true,
               ...(bypass ? { bypass } : {}),
             });
-            await deps.onWorkerResult?.(chatKey, res, messages);
+            await deps.onWorkerResult?.(chatKey, res, actionable);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log(`${chatKey} Router->Worker 执行异常: ${msg}`);
             await deps.onWorkerResult?.(
               chatKey,
               { status: "failed", summary: "", verifiedUrls: [], mediaPaths: [], error: msg },
-              messages,
+              actionable,
             );
           } finally {
             releaseWorkerLock(chatKey, locks, lockToken);
@@ -230,7 +257,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       }
 
       const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
-      return runSpeakerWithDrain(chatKey, messages, mustAnswer, decision.reason, replyHint);
+      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint);
     },
 
     async handleFreeBrowse(input) {

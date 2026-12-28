@@ -8,6 +8,9 @@ import {
   renderRouterUserPrompt,
   runGroupRouter,
   ROUTER_MAX_TOKENS,
+  ROUTER_ACTIONABLE_MAX,
+  ROUTER_RECENT_CONTEXT_MAX,
+  sliceGroupBeatDomains,
   type RouterCompleter,
   type RouterMessageLine,
 } from "../src/app/group-router.ts";
@@ -395,4 +398,47 @@ test("router_invalid_json 诊断只带长度 / 是否为空，不泄露输出内
   const line = warn.find((w) => w.includes("router_invalid_json"))!;
   assert.match(line, /router_invalid_json\(empty=false,len=20\)/);
   assert.doesNotMatch(line, /SECRET-ROUTER-OUTPUT/, "诊断不得泄露模型输出");
+});
+
+test("sliceGroupBeatDomains：本拍 > X 只取最新 X 条；参考域与本拍零重叠且上限 Y 条", () => {
+  const item = (id: number) => ({ messageId: String(id), arrivalSeq: id });
+  const incoming = Array.from({ length: 13 }, (_, i) => item(i + 1));
+  const recentHistory = [item(-3), item(-2), item(-1), ...incoming];
+  const { actionable, reference } = sliceGroupBeatDomains(incoming, recentHistory);
+  assert.deepEqual(actionable.map((m) => m.arrivalSeq), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "可用域只保留最新 X=10 条");
+  assert.equal(actionable.length, ROUTER_ACTIONABLE_MAX);
+  assert.equal(ROUTER_ACTIONABLE_MAX, 10);
+  assert.equal(ROUTER_RECENT_CONTEXT_MAX, 8);
+  assert.deepEqual(reference.map((m) => m.arrivalSeq), [-3, -2, -1], "参考域剔除全部本拍消息后取最新 Y 条");
+  assert.ok(reference.length <= ROUTER_RECENT_CONTEXT_MAX);
+  const actionableKeys = new Set(actionable.map((m) => `${String(m.messageId)}/${String(m.arrivalSeq)}`));
+  for (const ref of reference) {
+    assert.equal(actionableKeys.has(`${String(ref.messageId)}/${String(ref.arrivalSeq)}`), false, "两域必须零重叠");
+  }
+});
+
+test("sliceGroupBeatDomains：去重（messageId / arrivalSeq 任一命中即丢）与前置不足 Y 条时不拿本拍凑数", () => {
+  const incoming = [
+    { messageId: "a", arrivalSeq: 10 },
+    { messageId: "a", arrivalSeq: 11 },
+    { messageId: "b", arrivalSeq: 10 },
+    { messageId: "c", arrivalSeq: 12 },
+  ];
+  const recentHistory = [
+    { messageId: "x", arrivalSeq: 1 },
+    { messageId: "x", arrivalSeq: 2 },
+    { messageId: "a", arrivalSeq: 9 },
+    { messageId: "b", arrivalSeq: 8 },
+    { messageId: "y", arrivalSeq: 3 },
+  ];
+  const { actionable, reference } = sliceGroupBeatDomains(incoming, recentHistory);
+  assert.deepEqual(actionable.map((m) => m.arrivalSeq), [10, 12], "重复 messageId / arrivalSeq 只保留先到的一条");
+  assert.deepEqual(reference.map((m) => m.arrivalSeq), [1, 3], "与本拍同 id 的历史条目一律剔除，前置不足不拿本拍凑数");
+});
+
+test("sliceGroupBeatDomains：显式上限可覆盖，referenceMax=0 时参考域为空", () => {
+  const incoming = [{ messageId: "1", arrivalSeq: 1 }];
+  const recentHistory = [{ messageId: "0", arrivalSeq: 0 }];
+  assert.deepEqual(sliceGroupBeatDomains(incoming, recentHistory, 1, 0).reference, []);
+  assert.deepEqual(sliceGroupBeatDomains(incoming, recentHistory, 1, 1).reference.map((m) => m.arrivalSeq), [0]);
 });

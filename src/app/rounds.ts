@@ -26,7 +26,8 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { createGroupDirectCoordinator } from "./group-direct-round.ts";
-import { runGroupRouter } from "./group-router.ts";
+import { runGroupRouter, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX } from "./group-router.ts";
+import { renderReferenceBlock, type ReferenceMessageItem } from "./group-reference.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
 import { executeWorkerTurn } from "../worker/host.ts";
 import { deliverWorkerProducedMedia } from "../worker/media-delivery.ts";
@@ -1162,6 +1163,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     burst: PendingBurst,
     batchMessages: readonly ChannelMessage[],
     replyHint?: string,
+    referenceMessages: readonly ReferenceMessageItem[] = [],
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
     const messages = batchMessages.length > 0 ? batchMessages : burst.messages;
@@ -1269,7 +1271,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         texts: messages.flatMap((m) => [m.text, m.quoted?.text]),
       }),
     ]);
-    const content = assembleRoundContent(roundContext.content, {
+    const content = assembleRoundContent([renderReferenceBlock(referenceMessages, fish.prompts.messages, (userId) => isMasterUser(masters, platformOfChatKey(burstKey) ?? "qq", userId), (userId) => watchedByChat.get(baseChatKey(burstKey))?.has(String(userId)) === true, { referenceNow: roundNow, recalledMessageIds: recallScrubber.recalledMessageIds(), excludedArrivalSeqs: new Set(roundContext.seen.flatMap((line) => (line.arrivalSeq !== undefined ? [line.arrivalSeq] : []))) }), roundContext.content].filter((s) => s.length > 0).join("\n\n"), {
       ...(recentForward ? { recentForward } : {}),
       tags: plan.tags,
         ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
@@ -1319,6 +1321,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     chatKey: string,
     fresh: readonly EngageShardItem[],
     replyHint?: string,
+    referenceMessages: readonly ReferenceMessageItem[] = [],
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
     const inline = inlineVisionOn(chatKey);
@@ -1396,7 +1399,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       imagePlan.sameSentByRef,
     );
     const shardQuotedText = quotedTextOfRound(fresh, fish.prompts.messages);
-    const sections = [list];
+    const sections = [renderReferenceBlock(referenceMessages, fish.prompts.messages, (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId), (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true, { referenceNow: roundNow, recalledMessageIds: recallScrubber.recalledMessageIds() }), list];
     if (quoted.length > 0) sections.push(quoted);
     if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
     const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
@@ -1477,19 +1480,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     runSpeaker: async (chatKey, batch, meta) => {
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {
-        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, meta.replyHint);
+        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, meta.replyHint, meta.referenceMessages);
       }
       const conv = pendingShardConv.get(chatKey) ?? (await conversationFor(chatKey));
       if (meta.mustAnswer && batch.length > 0) {
         const anchor = [...batch].reverse().find((m) => m.mentionsBot) ?? batch[batch.length - 1]!;
-        return runDirectBurstSpeaker(
-          conv,
-          { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false },
-          batch,
-          meta.replyHint,
-        );
+        return runDirectBurstSpeaker(conv, { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, meta.replyHint, meta.referenceMessages);
       }
-      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], meta.replyHint);
+      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], meta.replyHint, meta.referenceMessages);
     },
     dispatchWorker: async (req) => {
       const host = workerHostOf?.();
@@ -1649,8 +1647,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           const outcome = await groupDirect.handleGroupBeat({
             chatKey: anchor.chatKey,
             messages: burst.messages,
-            recentContext: (recent.get(anchor.chatKey) ?? []).slice(-8),
+            recentContext: (recent.get(anchor.chatKey) ?? []).slice(-(ROUTER_ACTIONABLE_MAX + ROUTER_RECENT_CONTEXT_MAX)),
             mustAnswer,
+            speakerSeenSeq: seenSeqOf(conv.id),
           });
           if (outcome.route === "ignore") {
             outcomeSeq += 1;
@@ -1659,7 +1658,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             outcomeSeq += 1;
             lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
           }
-          advanceSeenSeq(conv.id, maxArrivalSeq(burst.messages));
           return;
         } finally {
           pendingBurstMeta.delete(anchor.chatKey);
@@ -1732,10 +1730,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           const outcome = await groupDirect.handleGroupBeat({
             chatKey,
             messages: fresh as ChannelMessage[],
-            recentContext: (recent.get(chatKey) ?? []).slice(-8),
+            recentContext: (recent.get(chatKey) ?? []).slice(-(ROUTER_ACTIONABLE_MAX + ROUTER_RECENT_CONTEXT_MAX)),
             mustAnswer: false,
+            speakerSeenSeq: seenSeq,
           });
-          advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
           if (outcome.route === "ignore") {
             outcomeSeq += 1;
             lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_ignore", spokeCount: 0, assistantCalls: 0 });
