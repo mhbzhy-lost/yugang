@@ -1,7 +1,7 @@
 # AGENTS.md
 
 本仓库维护契约与导航地图（严格 ≤12 KB，保证首屏零截断）。
-改代码必跑 `npm test` + `npm run typecheck`；改 prompt 或工具说明必跑 `npm run prompts`。
+中间开发迭代跑 `npm run typecheck` + 受影响单测（或 `npm run verify:fast`），合并与上线前跑全量 `npm test`；改 prompt 或工具说明必跑 `npm run prompts`。
 Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路径唯一派生自 `src/paths.ts`（`REPO_ROOT` / `DATA_HOME` / `PROMPT_ROOT` / `AGENTS_ROOT`），严禁各自拼相对路径；覆盖 `YUGANG_ROOT` 的脚本与测试须同步补齐 `agents` 软链或 `AGENTS_ROOT` 注入。
 
 ## 文档与细则去向地图
@@ -71,7 +71,7 @@ Git 优先使用 `git1`，不可用时回退 `git`。所有运行时与配置路
 ## 7. 常用命令
 
 ```bash
-npm test                                    # 全量单测（改代码必跑）
+npm test                                    # 全量单测（合并与上线前必跑；中间开发跑针对性单测或 verify:fast）
 npm run typecheck                           # TypeScript 类型检查
 npm run prompts                             # 校验全部 prompt 与工具四件套（改文案必跑）
 npm run prompt:inspect -- --matrix --all-personas  # 同源初始会话路由矩阵与 P0/P1 诊断
