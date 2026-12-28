@@ -71,6 +71,8 @@
   "memeCooldownMinutes": 8,
   "_voiceHintProbability": "注释：语音轻推概率（0–1 的小数，缺省 0.2）——群聊 [特别关注] / [主人] 与私聊 [主人] 发言的轮次，按此概率在本轮 round 块附一条 say_voice 语音提醒；0 = 关闭，1 = 每轮必推。平台不支持语音或该人格未配音色时始终不推。热生效，非法值告警保留缺省",
   "voiceHintProbability": 0.2,
+  "_shortOpenerProbability": "注释：极短词起手概率（0–1 的小数，缺省 0.3）——群聊日常聊天轮按此概率在本轮 round 块附一条起手提示：本轮若开口，第一条气泡先发 5 字以内极短词，后续气泡不限；私聊与子代理回注轮不注入。0 = 关闭，1 = 每轮必推。热生效，非法值告警保留缺省",
+  "shortOpenerProbability": 0.3,
   "voices": {
     "爱莉希雅": {
       "engine": "qwen-tts",

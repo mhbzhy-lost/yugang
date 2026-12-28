@@ -416,6 +416,8 @@ export interface FishConfig {
    * say_voice 提醒的掷骰概率。0–1 的小数，缺省 0.2；0 = 关闭，1 = 每轮必推。热生效。
    */
   voiceHintProbability: number;
+  /** 极短词起手概率（0–1，缺省 0.3；0 关、1 必推，热生效）：群聊日常聊天轮按此概率在本轮 round 块附「第一条气泡 5 字以内极短词、后续不限」提示；私聊 / 回注轮不注入。 */
+  shortOpenerProbability: number;
   /**
    * GIF 自动收图豁免（2026-11-10 改配置）：true = 群里来的 inbound/ 动图允许鱼自己在
    * ambient 轮判断入库（行内双边收录标记引导）；false（缺省）= 动图同静态图，
@@ -1428,6 +1430,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "toolTimeoutSeconds", effect: "restart", check: rangedCheck("toolTimeoutSeconds", 5, 600) },
   { name: "memeCooldownMinutes", effect: "hot", check: rangedCheck("memeCooldownMinutes", 0, 240) },
   { name: "voiceHintProbability", effect: "hot", check: rangedCheck("voiceHintProbability", 0, 1) },
+  { name: "shortOpenerProbability", effect: "hot", check: rangedCheck("shortOpenerProbability", 0, 1) },
   { name: "gifAutoCollect", effect: "hot", check: boolCheck("gifAutoCollect 必须是 true/false") },
   { name: "drawEnabled", effect: "hot", check: boolCheck("drawEnabled 必须是 true/false") },
   {
@@ -1506,6 +1509,7 @@ const DEFAULTS: FishConfig = {
   compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
   memeCooldownMinutes: 8,
   voiceHintProbability: 0.2,
+  shortOpenerProbability: 0.3,
   voices: {},
   voiceHotFix: {},
   toolTimeoutSeconds: 30,

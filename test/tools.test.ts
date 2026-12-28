@@ -596,7 +596,7 @@ test("say_* 每轮硬上限 SAY_ROUND_LIMIT（6）次静默熔断：四工具任
   }
 });
 
-test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被拒不占开口额度、改短重试成功；被 @ / 私聊 / 无 trigger 不限", async (t) => {
+test("say_words 群聊自由接话（没被 @）单条最多 6 段：超出被拒不占开口额度、改短重试成功；被 @ / 私聊 / 无 trigger 不限", async (t) => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-free-speak-"));
   t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
   const prompts = loadPrompts(PROMPTS);
@@ -629,25 +629,25 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   const run = (tool: ReturnType<typeof say>, text: string, callId: string) =>
     tool.execute({ text } as never, { ...api, callId } as never, {} as never);
   // 被拒文案 = 中心 too_many_segments 模板渲染后的原文（带切成的段数与上限），前置「（第 N 条）」定位
-  const tooManyText = (count: number, limit = 4) =>
+  const tooManyText = (count: number, limit = 6) =>
     renderTemplate(prompts.messages["too_many_segments"] ?? "", { count: String(count), limit: String(limit) });
-  const rejectedTooMany = (count: number, limit = 4) =>
+  const rejectedTooMany = (count: number, limit = 6) =>
     (error: unknown) => error instanceof Error && error.message.includes(tooManyText(count, limit));
   const sayOnce = (error: unknown) => error instanceof Error && error.message === prompts.messages["say_once"];
   const sent = () => outbox.map((o) => o.items[0]);
-  const FIVE = "一。二。三。四。五";
+  const SEVEN = "一。二。三。四。五。六。七";
 
-  // ① 群 ambient 轮（没被 @）：5 段被拒，文案带切成的段数与上限
+  // ① 群 ambient 轮（没被 @）：7 段被拒，文案带切成的段数与上限
   const ambient = say({ mentionsBot: false, kind: "ambient" }, "qq:group:123");
-  assert.ok(tooManyText(5).includes("最多 4 段") && tooManyText(5).includes("切成了 5 段"), "文案模板必须带 {{limit}} / {{count}} 变量");
-  await assert.rejects(() => run(ambient, FIVE, "a1"), (error: unknown) =>
-    error instanceof Error && error.message === `（第 1 条）${tooManyText(5)}`);
+  assert.ok(tooManyText(7).includes("最多 6 段") && tooManyText(7).includes("切成了 7 段"), "文案模板必须带 {{limit}} / {{count}} 变量");
+  await assert.rejects(() => run(ambient, SEVEN, "a1"), (error: unknown) =>
+    error instanceof Error && error.message === `（第 1 条）${tooManyText(7)}`);
   // ② 群 injection 轮（主动交流机会，没被 @）：同样受限
   const injection = say({ mentionsBot: false, kind: "injection" }, "qq:group:123");
-  await assert.rejects(() => run(injection, FIVE, "a2"), rejectedTooMany(5));
+  await assert.rejects(() => run(injection, SEVEN, "a2"), rejectedTooMany(7));
   assert.equal(outbox.length, 0, "被拒的尝试不入队");
   // ③ 被拒不占额度：同一轮内连拒两次后，仍能连续成功开口满 SAY_ROUND_LIMIT 次，第 SAY_ROUND_LIMIT+1 次才撞 say_once
-  await assert.rejects(() => run(ambient, FIVE, "a3"), rejectedTooMany(5));
+  await assert.rejects(() => run(ambient, SEVEN, "a3"), rejectedTooMany(7));
   const okSamples = [
     "一。二。三。四",
     "甲。乙。丙。丁",
@@ -660,12 +660,12 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   for (let i = 0; i < SAY_ROUND_LIMIT; i++) {
     await run(ambient, okSamples[i]!, `ok-${i}`);
   }
-  assert.deepEqual(sent(), okSamples, "改短到 4 段重试成功，恰好 4 段放行");
+  assert.deepEqual(sent(), okSamples, "改短到 4 段重试成功（≤6 段放行）");
   await assert.rejects(() => run(ambient, "天。地。玄。黄", "once"), sayOnce, "第 SAY_ROUND_LIMIT+1 次成功开口才撞熔断，证明前两次被拒没计数");
-  // ④ 换行 / 空格同样是分隔符：4 行放行，5 截被拒（文本避开已发内容的去标点归一化形式，不触发 duplicate）
+  // ④ 换行 / 空格同样是分隔符：6 行放行，7 截被拒（文本避开已发内容的去标点归一化形式，不触发 duplicate）
   round = "r2";
-  await run(ambient, "东\n南\n西\n北", "b1");
-  await assert.rejects(() => run(ambient, "东 南 西 北 中", "b2"), rejectedTooMany(5));
+  await run(ambient, "东\n南\n西\n北\n中\n发", "b1");
+  await assert.rejects(() => run(ambient, "东 南 西 北 中 发 白", "b2"), rejectedTooMany(7));
   // ⑤ 1 句评语 + B 站 URL 放行：链接整体 1 段，且过链接白名单
   round = "r3";
   const url = "https://www.bilibili.com/video/BV1xx411c7mD";
@@ -676,7 +676,7 @@ test("say_words 群聊自由接话（没被 @）单条最多 4 段：超出被�
   // ⑥ 被 @ 的群聊轮：不限
   round = "r4";
   const mentioned = say({ mentionsBot: true, kind: "answer" }, "qq:group:123");
-  await run(mentioned, FIVE, "d1");
+  await run(mentioned, SEVEN, "d1");
   await run(mentioned, "一。二。三。四。五。六。七。八", "d2");
   // ⑦ 私聊（没被 @）：不限
   round = "r5";
@@ -1143,6 +1143,18 @@ test("remind target 人物指向记录、到点文案软约束与无 trigger 时
     react: () => {},
   };
   await assertMentions(deps, { conversationId: "1", callId: "c1" } as never, undefined, ["123456"]);
+  // 子代理回注轮（kind=subagent_result）：Worker 回注帧带发起人 QQ 号，say_words mentions 该群成员必须放行（身份闸已退役）
+  await assertMentions(
+    deps,
+    { conversationId: "1", callId: "c3" } as never,
+    { mentionsBot: false, kind: "subagent_result" } as never,
+    ["123456"],
+  );
+  await assert.rejects(
+    () => assertMentions(deps, { conversationId: "1", callId: "c4" } as never, { mentionsBot: false, kind: "subagent_result" } as never, ["999999"]),
+    /不在这个群里/,
+    "回注轮 @ 非群成员同样拦截",
+  );
   await assert.rejects(
     () => assertMentions(deps, { conversationId: "1", callId: "c2" } as never, undefined, ["999999"]),
     /不在这个群里/,

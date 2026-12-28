@@ -31,7 +31,7 @@ import { groupSocialTracker } from "./group-social-tracker.ts";
 import { executeWorkerTurn } from "../worker/host.ts";
 import { deliverWorkerProducedMedia } from "../worker/media-delivery.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
-import type { AsyncJobCoordinator, AsyncJobHandle } from "./async-jobs.ts";
+import { requesterLabelOf, type AsyncJobCoordinator, type AsyncJobHandle } from "./async-jobs.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage } from "../egress/ledger.ts";
@@ -152,6 +152,8 @@ export interface SubmitRoundInput {
   hasMasterSpeaker?: boolean;
   /** 语音轻推掷骰（仅供测试注入；缺省 Math.random）。 */
   voiceHintRandom?: () => number;
+  /** 极短词起手掷骰（仅供测试注入；缺省 Math.random；仅群聊日常聊天轮消费）。 */
+  shortOpenerRandom?: () => number;
   /** 本轮含 B 站视频链接（b23.tv 短链 / BV 链接；宿主从结构化消息判定，缺省不提示）。 */
   hasBiliVideoLinks?: boolean;
   /** B 站链接旁有群友评论/吐槽（同语境；宿主从结构化消息判定，缺省不提示）。 */
@@ -437,6 +439,25 @@ function roundStatusOf(record: SettledSubmissionRecord | undefined): "done" | "a
   return submissionAborted(record) ? "aborted" : "error";
 }
 
+/**
+ * 极短词起手：仅群聊日常聊天轮（非子代理回注 / 非 worker 轮）按热配 shortOpenerProbability 掷骰
+ * （缺省 0.3，0 关、1 必中），命中时把 round_short_opener_hint 并入 round 块；私聊与回注轮绝不注入。
+ */
+export function shortOpenerHints(
+  isGroup: boolean,
+  isSubagentResult: boolean,
+  roundKind: RoundKind,
+  probability: number,
+  random: (() => number) | undefined,
+  messages: Readonly<Record<string, string>>,
+): string[] {
+  if (!isGroup || isSubagentResult || roundKind === "worker") return [];
+  if (probability <= 0) return [];
+  if (probability < 1 && (random ?? Math.random)() >= probability) return [];
+  const line = messages["round_short_opener_hint"];
+  return line ? [line] : [];
+}
+
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const {
     conversationFor,
@@ -648,6 +669,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         messages: fish.prompts.messages,
         isGroup,
         isSubagentResult,
+        // 极短词起手：仅群聊日常聊天轮按热配 shortOpenerProbability（缺省 0.3）掷骰，私聊 / 回注轮绝不注入
+        extraHints: shortOpenerHints(isGroup, isSubagentResult, roundKind, fishConfig().config.shortOpenerProbability, input.shortOpenerRandom, fish.prompts.messages),
         voiceHints,
         persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
         roundNow: input.roundNow,
@@ -1467,6 +1490,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const isMaster = origin !== undefined && isMasterUserOn(masters, addr?.platform ?? "qq", origin.userId);
       const chatDir = chatSandboxDirOf(req.chatKey) ?? req.chatKey.replace(/[^a-zA-Z0-9_-]/g, "_");
       const coordinator = asyncJobsOf?.();
+      // 发起人事实标签：主人由宿主判定后带 [主人] 前缀，普通群友标注 昵称(QQ号)，自主探索无 origin
+      const { requester, requesterUserId } = requesterLabelOf(origin, isMaster, getFish().prompts.messages);
       let handle: AsyncJobHandle | undefined;
       if (coordinator) {
         try {
@@ -1475,6 +1500,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             kind: "worker",
             brief: req.task.slice(0, 60),
             ...(origin?.messageId !== undefined ? { originMsgId: origin.messageId } : {}),
+            requester,
+            ...(requesterUserId !== undefined ? { requesterUserId } : {}),
           });
           routerWorkerHandles.set(req.chatKey, handle);
         } catch {

@@ -700,6 +700,8 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   skipChatFence?: boolean;
   /** 本轮语音轻推行（宿主按概率掷出的 voice_hints 文案）：并入 round 块，排在 round_action_directive 之前；空或不传不插行。 */
   voiceHints?: readonly string[];
+  /** 宿主额外轮提示行（如按 shortOpenerProbability 掷出的 round_short_opener_hint）：并入 round 块、语音提醒之前，同样排在 round_action_directive 之前；空行与重复行跳过。 */
+  extraHints?: readonly string[];
 }
 
 /** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
@@ -739,7 +741,7 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
       hasVideoCommentary: options.hasVideoCommentary,
       hasOtherExternalLinks: options.isGroup && options.hasOtherExternalLinks === true,
     }, ""));
-    for (const hint of options.voiceHints ?? []) {
+    for (const hint of [...(options.extraHints ?? []), ...(options.voiceHints ?? [])]) {
       const line = hint.trim();
       if (line.length > 0 && !roundLines.includes(line)) roundLines.push(line);
     }

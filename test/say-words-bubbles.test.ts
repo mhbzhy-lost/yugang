@@ -225,7 +225,7 @@ test("createSayWordsTool：replies 多话题原子入队、独立引用门禁、
       badSeg.run({
         replies: [
           { messages: ["短句"], quoteMsgId: "500" },
-          { messages: ["一，二，三，四，五"], quoteMsgId: "501" },
+          { messages: ["一，二，三，四，五，六，七"], quoteMsgId: "501" },
         ],
       }),
     (e: unknown) => e instanceof Error && e.message.includes("（第 2 条）"),

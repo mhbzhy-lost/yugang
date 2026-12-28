@@ -82,7 +82,7 @@ export type RejectionCode = (typeof REJECTION_CODES)[number];
  * 群聊没被 @ 的自由接话轮，单次 say_words 最多说几段；被 @ / 私聊 / 没有 trigger 的轮不限。
  * 「一段」= 被标点、换行或空格（含聊天常用的 ~ / ～）隔开的一截，连续与首尾分隔符不产生空段。
  */
-export const FREE_SPEAK_MAX_SEGMENTS = 4;
+export const FREE_SPEAK_MAX_SEGMENTS = 6;
 
 /** 切段规则：空白、任何 Unicode 标点，外加 ~ / ～（二者是 Sm 符号，不在 \p{P} 里）。 */
 const SEGMENT_SEPARATOR = /[\s\p{P}~～]+/u;
@@ -118,7 +118,8 @@ const PAIRED_WRAPS: readonly RegExp[] = [
 const PAIR_STRIP_ROUNDS = 8;
 
 /** 数字内标点、千分位逗号、紧跟数字的百分号、字母数字间的连字符与撇号、中英字母间单个排版空格、
- * 字母与数字之间的单个空格（型号词如「V4.1 Flash」「GPT 5」）、非时刻数字与汉字间的单个空格（「5 小时额度」「2026 年」）：不切段。 */
+ * 字母与数字之间的单个空格（型号词如「V4.1 Flash」「GPT 5」）、英文字母间的单个空格（「Jump Festa」「API Key」等英文词组，
+ * 避免一句正常吐槽被切成 >上限 段反复拒发）、非时刻数字与汉字间的单个空格（「5 小时额度」「2026 年」）：不切段。 */
 const INLINE_KEEP: readonly RegExp[] = [
   // 须排在数字内标点规则之前：冒号尚未被掩码，才能识别「12:30 见」这类时刻并照常切
   // （`GPT-5 别` 同理：连字符也属词内标点，一并排除）
@@ -128,6 +129,7 @@ const INLINE_KEEP: readonly RegExp[] = [
   /(?<=\d)[%％]/g,
   /(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])/g,
   /(?<=[A-Za-z])'(?=[A-Za-z])/g,
+  /(?<=[A-Za-z]) (?=[A-Za-z])/g,
   /(?<=[\p{Script=Han}]) (?=[A-Za-z])/gu,
   /(?<=[A-Za-z]) (?=[\p{Script=Han}])/gu,
   /(?<=[A-Za-z]) (?=\d)/gu,
@@ -183,7 +185,7 @@ export function splitSpeakSegments(text: string): string[] {
     if (next === masked) break;
     masked = next;
   }
-  // 3. 数字内标点 / 千分位 / 百分号 / 词内连字符与撇号：不切
+  // 3. 数字内标点 / 千分位 / 百分号 / 词内连字符、撇号与英文词间单空格：不切
   for (const re of INLINE_KEEP) masked = masked.replace(re, (match) => protector.mask(match));
   // 4. 切段：首尾与连续分隔符不产生空段
   return masked

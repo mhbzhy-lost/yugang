@@ -108,6 +108,8 @@ export interface CleanSubagentSandboxOptions {
 export interface SubagentModelRef {
   readonly provider: string;
   readonly modelId: string;
+  /** 角色引用显式声明的思考档位（如 `"low"` / `"off"`，与 fish-config ResolvedThinking 同域）；缺省 = 由调用方/模型缺省决定。 */
+  readonly thinking?: ModelThinkingLevel;
 }
 
 /**

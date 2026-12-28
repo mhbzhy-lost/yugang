@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AssistantMessage, Models } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ModelThinkingLevel, Models } from "@earendil-works/pi-ai";
 import { neutralizeControlTags, type SocialSnapshot } from "@yugang/context";
 import { AGENTS_ROOT } from "../paths.ts";
 import { renderTemplate, requireMessage } from "../prompt/index.ts";
@@ -13,7 +13,8 @@ import { runWithModelFallback, type ModelCircuitBreaker } from "../model/fallbac
 import { getStreamTiming, shouldInjectTemperature } from "../model/models.ts";
 import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
 
-export const ROUTER_MAX_TOKENS = 160;
+/** 低思考档 reasoning_content + 单行 JSON 的余量；160 会被深度思考耗尽导致 content 为空。 */
+export const ROUTER_MAX_TOKENS = 512;
 export const ROUTER_TIMEOUT_MS = 15_000;
 export const ROUTER_RECENT_CONTEXT_MAX = 8;
 
@@ -209,11 +210,13 @@ export function createRouterCompleter(models: Models): RouterCompleter {
   return async (request) => {
     const model = models.getModel(request.model.provider, request.model.modelId);
     if (!model) throw new Error(`router model unavailable: ${request.model.provider}/${request.model.modelId}`);
-    const baseOpts: { maxTokens: number; signal?: AbortSignal; temperature?: number } = {
+    const thinking = request.model.thinking;
+    const baseOpts: { maxTokens: number; signal?: AbortSignal; temperature?: number; reasoning?: ModelThinkingLevel } = {
       maxTokens: request.maxTokens,
       ...(request.signal ? { signal: request.signal } : {}),
+      ...(thinking !== undefined && thinking !== "off" ? { reasoning: thinking } : {}),
     };
-    if (shouldInjectTemperature(baseOpts)) baseOpts.temperature = 0;
+    if (shouldInjectTemperature(baseOpts, model.api)) baseOpts.temperature = 0;
     const message = await models.streamSimple(
       model,
       {
@@ -275,7 +278,10 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
           signal: controller.signal,
         });
         const parsed = parseRouterJson(completion.text);
-        if (!parsed) throw new Error("router_invalid_json");
+        if (!parsed) {
+          const text = completion.text ?? "";
+          throw new Error(`router_invalid_json(empty=${text.trim().length === 0},len=${text.length})`);
+        }
         return { decision: parsed, ...(completion.usage ? { usage: completion.usage } : {}) };
       },
     );

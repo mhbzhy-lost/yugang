@@ -367,7 +367,7 @@ test("splitSpeakSegments：数字内标点、千分位、百分号、词内连�
   assert.deepEqual(splitSpeakSegments("1,0000"), ["1", "0000"], "千分位只认恰好三位");
   assert.deepEqual(splitSpeakSegments("1.一 2.二"), ["1", "一", "2", "二"], "数字后跟中文的「1.」是枚举序号，照常切");
   assert.deepEqual(splitSpeakSegments("12:30 见，GPT-5 别迟到"), ["12:30", "见", "GPT-5", "别迟到"]);
-  assert.deepEqual(splitSpeakSegments("V4.1 Flash 5 小时额度够用，AI Pro 稳"), ["V4.1 Flash 5 小时额度够用", "AI", "Pro 稳"], "字母↔数字、数字→汉字单空格受保护，纯英文词间空格仍切段");
+  assert.deepEqual(splitSpeakSegments("V4.1 Flash 5 小时额度够用，AI Pro 稳"), ["V4.1 Flash 5 小时额度够用", "AI Pro 稳"], "字母↔数字、数字→汉字与英文词间单空格均受保护");
   assert.deepEqual(splitSpeakSegments("用了 3 小时"), ["用了", "3 小时"], "汉字→数字空格不属本规则保护范围，照常切");
 });
 
@@ -391,35 +391,39 @@ test("splitSpeakSegments：成对引号 / 书名号 / 括号剥除开闭符号�
 test("splitSpeakSegments：未配对的括号 / 引号仍按标点切段，字母间撇号不算配对引号", () => {
   assert.deepEqual(splitSpeakSegments("他说的「没问题我不太信"), ["他说的", "没问题我不太信"]);
   assert.deepEqual(splitSpeakSegments("这个（好像挺好的"), ["这个", "好像挺好的"]);
-  assert.deepEqual(splitSpeakSegments("it's 'fine'"), ["it's", "fine"]);
-  assert.deepEqual(splitSpeakSegments("don't say 'ok'"), ["don't", "say", "ok"]);
+  assert.deepEqual(splitSpeakSegments("it's 'fine'"), ["it's fine"], "英文词间单空格不切段");
+  assert.deepEqual(splitSpeakSegments("don't say 'ok'"), ["don't say ok"], "英文词间单空格不切段（引号剥除后仍是一段）");
   assert.deepEqual(splitSpeakSegments("这个)挺好的"), ["这个", "挺好的"]);
 });
 
 test("validateOutbound：maxSegments 钉段数上限（缺省不限），too_many_segments 带 count / limit", () => {
-  assert.equal(FREE_SPEAK_MAX_SEGMENTS, 4);
+  assert.equal(FREE_SPEAK_MAX_SEGMENTS, 6);
   assert.ok(REJECTION_CODES.includes("too_many_segments"), "too_many_segments 必须是注册过的出口错误码");
   const four = "一。二。三。四";
-  const five = "一。二。三。四。五";
+  const six = "一。二。三。四。五。六";
+  const seven = "一。二。三。四。五。六。七";
   // 缺省：不限段数（被 @ / 私聊 / 无 trigger 的轮就是这条路径）
-  assert.equal(validateOutbound({ messages: [five] }, ctx()), null);
+  assert.equal(validateOutbound({ messages: [seven] }, ctx()), null);
   assert.equal(validateOutbound({ messages: ["一。二。三。四。五。六。七。八"] }, ctx()), null);
-  assert.equal(validateOutbound({ messages: [five] }, ctx({ maxSegments: undefined })), null, "显式 undefined 等同不限");
-  // 上限 4：≤4 段放行，5 段拒且带 count / limit
-  assert.equal(validateOutbound({ messages: [four] }, ctx({ maxSegments: 4 })), null);
-  assert.deepEqual(validateOutbound({ messages: [five] }, ctx({ maxSegments: 4 })), {
+  assert.equal(validateOutbound({ messages: [seven] }, ctx({ maxSegments: undefined })), null, "显式 undefined 等同不限");
+  // 上限 6：≤6 段放行，7 段拒且带 count / limit；英文词组（Jump Festa / API Key）不额外切段
+  assert.equal(FREE_SPEAK_MAX_SEGMENTS, 6, "自由拍上限放宽到 6");
+  assert.deepEqual(splitSpeakSegments("Jump Festa 的 API Key 泄了"), ["Jump Festa 的 API Key 泄了"], "英文词组单空格不切段");
+  assert.equal(validateOutbound({ messages: [four] }, ctx({ maxSegments: 6 })), null);
+  assert.equal(validateOutbound({ messages: [six] }, ctx({ maxSegments: 6 })), null);
+  assert.deepEqual(validateOutbound({ messages: [seven] }, ctx({ maxSegments: 6 })), {
     code: "too_many_segments",
-    vars: { count: "5", limit: "4" },
+    vars: { count: "7", limit: "6" },
     index: 0,
   });
   // 上限按传入值算，不写死
   assert.equal(validateOutbound({ messages: ["一。二"] }, ctx({ maxSegments: 2 })), null);
   assert.equal(validateOutbound({ messages: ["一。二。三"] }, ctx({ maxSegments: 2 }))?.code, "too_many_segments");
   // 非有限值视为不限
-  assert.equal(validateOutbound({ messages: [five] }, ctx({ maxSegments: Number.NaN })), null);
-  assert.equal(validateOutbound({ messages: [five] }, ctx({ maxSegments: Number.POSITIVE_INFINITY })), null);
+  assert.equal(validateOutbound({ messages: [seven] }, ctx({ maxSegments: Number.NaN })), null);
+  assert.equal(validateOutbound({ messages: [seven] }, ctx({ maxSegments: Number.POSITIVE_INFINITY })), null);
   // 多条消息：index 定位到出问题的那条
-  assert.equal(validateOutbound({ messages: ["好的", five] }, ctx({ maxSegments: 4 }))?.index, 1);
+  assert.equal(validateOutbound({ messages: ["好的", seven] }, ctx({ maxSegments: 4 }))?.index, 1);
   // 纯标点 / 纯表情不算多段
   assert.equal(validateOutbound({ messages: ["？？？？"] }, ctx({ maxSegments: 4 })), null);
   // 保护规则在段数判定里同样生效：链接、数字内符号、词内连字符各算 1 段
@@ -430,7 +434,7 @@ test("validateOutbound：maxSegments 钉段数上限（缺省不限），too_man
   assert.equal(validateOutbound({ messages: ["我看过《三体》，挺好看的"] }, ctx({ maxSegments: 2 })), null);
   assert.equal(validateOutbound({ messages: ["我看过《三体》，挺好看的，真的"] }, ctx({ maxSegments: 2 }))?.code, "too_many_segments");
   // 段数在 too_long 之后判：字数超限仍先报 too_long
-  assert.equal(validateOutbound({ messages: [five] }, ctx({ limits: { ...DEFAULT_LIMITS, mediaRoot: "/tmp/yugang-media", maxChars: 3 }, maxSegments: 2 }))?.code, "too_long");
+  assert.equal(validateOutbound({ messages: [seven] }, ctx({ limits: { ...DEFAULT_LIMITS, mediaRoot: "/tmp/yugang-media", maxChars: 3 }, maxSegments: 2 }))?.code, "too_long");
 });
 
 test("splitSpeakSegments：中英字母间单个排版空格不切段，URL 与中文间空格、中文间空格及数字边界照常切", () => {

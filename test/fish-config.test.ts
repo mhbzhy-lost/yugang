@@ -17,13 +17,14 @@ function loadWith(raw: unknown) {
   }
 }
 
-test("缺省 compact.maxTokens = 25000，voiceHintProbability = 0.2", () => {
+test("缺省 compact.maxTokens = 25000，voiceHintProbability = 0.2，shortOpenerProbability = 0.3", () => {
   assert.equal(DEFAULT_COMPACT_MAX_TOKENS, 25_000);
   const { config, source, problems } = loadWith({});
   assert.equal(source, "file");
   assert.deepEqual(problems, []);
   assert.equal(config.compact.maxTokens, 25_000);
   assert.equal(config.voiceHintProbability, 0.2);
+  assert.equal(config.shortOpenerProbability, 0.3);
   assert.ok(!("groupReadMessages" in config.compact), "groupReadMessages 已从受控字段移除");
 });
 
@@ -62,6 +63,20 @@ test("voiceHintProbability：<0 / >1 / 非数字拦截并回落缺省 0.2", () =
   }
   // 数字串兼容（与其它数值字段一致）
   assert.equal(loadWith({ voiceHintProbability: "0.5" }).config.voiceHintProbability, 0.5);
+});
+
+test("shortOpenerProbability：0–1 原样生效（0 关闭、1 必推），<0 / >1 / 非数字拦截并回落缺省 0.3", () => {
+  for (const ok of [0, 0.5, 1]) {
+    const { config, problems } = loadWith({ shortOpenerProbability: ok });
+    assert.equal(config.shortOpenerProbability, ok);
+    assert.deepEqual(problems.filter((p) => p.includes("shortOpenerProbability")), []);
+  }
+  for (const bad of [-0.1, 1.5, "abc", true]) {
+    const { config, problems } = loadWith({ shortOpenerProbability: bad });
+    assert.equal(config.shortOpenerProbability, 0.3, String(bad));
+    assert.ok(problems.some((p) => p.includes("shortOpenerProbability")), `${JSON.stringify(bad)}: ${problems.join(";")}`);
+  }
+  assert.equal(loadWith({ shortOpenerProbability: "0.7" }).config.shortOpenerProbability, 0.7, "数字串兼容");
 });
 
 test("engageSettingsOf 不受语音概率与换页字段影响", () => {

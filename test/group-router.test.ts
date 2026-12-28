@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
 import {
+  createRouterCompleter,
   isPureImageBeat,
   parseRouterJson,
   runGroupRouter,
+  ROUTER_MAX_TOKENS,
   type RouterCompleter,
   type RouterMessageLine,
 } from "../src/app/group-router.ts";
@@ -108,7 +110,7 @@ test("runGroupRouter：带文字干活意图+图片走 Router 并可路由 worke
   const seenPrompts: string[] = [];
   const completeWorker: RouterCompleter = async (req) => {
     seenPrompts.push(req.userPrompt);
-    assert.ok(req.maxTokens <= 160);
+    assert.ok(req.maxTokens >= 512 && req.maxTokens === ROUTER_MAX_TOKENS, `Router maxTokens 应为 ${ROUTER_MAX_TOKENS}，避免低思考 reasoning_content 耗尽截断 JSON`);
     return { text: '{"route":"worker","task":"查图 inbound/a.jpg 的番剧出处","reason":"搜番需求"}' };
   };
   const d1 = await runGroupRouter({
@@ -175,4 +177,65 @@ test("runGroupRouter：Review Focus #3 模型抛错/超时/非法 JSON 一律 fa
   });
   assert.equal(rEmptyTask.route, "speaker");
   assert.equal(rEmptyTask.reason, "router_fallback");
+});
+
+test("createRouterCompleter：透传候选 thinking 为 reasoning、maxTokens >= 512；openai-completions 放行 temperature 0，anthropic/openai-responses 思考态不注入", async () => {
+  assert.ok(ROUTER_MAX_TOKENS >= 512);
+  const seen: Array<{ api: string; opts: Record<string, unknown> }> = [];
+  const fakeModels = (api: string) =>
+    ({
+      getModel: () => ({ id: "m", provider: "p", api, name: "m" }),
+      streamSimple: (_model: unknown, _ctx: unknown, opts: Record<string, unknown>) => ({
+        result: async () => {
+          seen.push({ api, opts });
+          return { role: "assistant", content: [{ type: "text", text: '{"route":"ignore","reason":"互聊"}' }], stopReason: "stop" };
+        },
+      }),
+    }) as never;
+  const req = { systemPrompt: "s", userPrompt: "u", maxTokens: ROUTER_MAX_TOKENS } as const;
+
+  // deepseek-v4.1-flash-1214（openai-completions）+ thinking "low"：reasoning 透传、temperature 0 放行
+  const ds = await createRouterCompleter(fakeModels("openai-completions"))({ ...req, model: { provider: "p", modelId: "m", thinking: "low" } });
+  assert.equal(ds.text, '{"route":"ignore","reason":"互聊"}');
+  assert.equal(seen.at(-1)!.opts.reasoning, "low", "必须把候选 thinking 透传为 reasoning，防止默认全量深度思考耗尽 token");
+  assert.ok((seen.at(-1)!.opts.maxTokens as number) >= 512);
+  assert.equal(seen.at(-1)!.opts.temperature, 0, "openai-completions 思考态放行 temperature 0");
+
+  // thinking "off" / 缺省：不传 reasoning
+  await createRouterCompleter(fakeModels("openai-completions"))({ ...req, model: { provider: "p", modelId: "m", thinking: "off" } });
+  assert.equal("reasoning" in seen.at(-1)!.opts, false, "off 不传 reasoning");
+  await createRouterCompleter(fakeModels("openai-completions"))({ ...req, model: { provider: "p", modelId: "m" } });
+  assert.equal("reasoning" in seen.at(-1)!.opts, false, "缺省不传 reasoning");
+
+  // anthropic-messages / openai-responses 思考态：不注入 temperature（防 400）
+  for (const api of ["anthropic-messages", "openai-responses"]) {
+    await createRouterCompleter(fakeModels(api))({ ...req, model: { provider: "p", modelId: "m", thinking: "low" } });
+    assert.equal(seen.at(-1)!.opts.reasoning, "low");
+    assert.equal("temperature" in seen.at(-1)!.opts, false, `${api} 思考态不得传 temperature`);
+  }
+});
+
+test("router_invalid_json 诊断只带长度 / 是否为空，不泄露输出内容", async () => {
+  const warn: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warn.push(args.map(String).join(" ")); };
+  try {
+    const d = await runGroupRouter({
+      chatKey: "qq:group:1",
+      beatMessages: [{ msgId: "1", speakerName: "A", text: "查一下", at: 1000, hasMedia: false }],
+      recentContext: [],
+      snapshot: emptySnapshot(),
+      mustAnswer: false,
+      messages: makeMessages(),
+      systemPrompt: "router",
+      candidates: [{ provider: "p", modelId: "m" }],
+      complete: async () => ({ text: "SECRET-ROUTER-OUTPUT" }),
+    });
+    assert.equal(d.reason, "router_fallback");
+  } finally {
+    console.warn = origWarn;
+  }
+  const line = warn.find((w) => w.includes("router_invalid_json"))!;
+  assert.match(line, /router_invalid_json\(empty=false,len=20\)/);
+  assert.doesNotMatch(line, /SECRET-ROUTER-OUTPUT/, "诊断不得泄露模型输出");
 });

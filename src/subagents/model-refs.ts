@@ -13,7 +13,11 @@ export function subagentRefsOfChain(chain: readonly FishModelConfig[]): Subagent
     const key = `${cfg.providerId}\0${cfg.modelId}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ provider: cfg.providerId, modelId: cfg.modelId });
+    out.push({
+      provider: cfg.providerId,
+      modelId: cfg.modelId,
+      ...(cfg.thinkingLevel !== undefined ? { thinking: cfg.thinkingLevel } : {}),
+    });
   }
   return out;
 }

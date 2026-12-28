@@ -50,5 +50,9 @@ export function resolveRouterModelChain(resolved: ResolvedGroupModels): readonly
 }
 
 export function routerCandidatesOf(resolved: ResolvedGroupModels): readonly SubagentModelRef[] {
-  return resolveRouterModelChain(resolved).map(({ providerId, modelId }) => ({ provider: providerId, modelId }));
+  return resolveRouterModelChain(resolved).map(({ providerId, modelId, thinkingLevel }) => ({
+    provider: providerId,
+    modelId,
+    ...(thinkingLevel !== undefined ? { thinking: thinkingLevel } : {}),
+  }));
 }

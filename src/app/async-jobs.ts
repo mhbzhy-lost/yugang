@@ -26,15 +26,15 @@ import type { AsyncJobControl, AsyncJobInfo } from "../tools/types.ts";
 import type { SubmitRoundInput } from "./rounds.ts";
 import { MEMORY_SUBAGENT_RESULT_KIND } from "../compact.ts";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
-import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import { renderTemplate, requireMessage } from "../prompt/index.ts";
 import { stripSandboxPrefix } from "../subagents/eh/outbound-files.ts";
+import { ASYNC_JOB_BRIEF_MAX, REQUESTER_LABEL_MAX, renderSubagentResultFrame, sanitizeJobBrief } from "./subagent-result-frame.ts";
+export { ASYNC_JOB_BRIEF_MAX, renderSubagentResultFrame, sanitizeJobBrief, requesterLabelOf } from "./subagent-result-frame.ts";
 
 /** 在途简述上限（码点）；与 prompt/messages.md 的 inflight_jobs_line 配套。 */
-export const ASYNC_JOB_BRIEF_MAX = 60;
 /** 缺省并发：单群同 kind 1 个在途、单群总在途 3 个。 */
 export const ASYNC_JOB_MAX_PER_KIND = 1;
 export const ASYNC_JOB_MAX_PER_CHAT = 3;
@@ -58,6 +58,10 @@ export interface AsyncJobEnqueueInput {
   brief: string;
   /** 原请求消息 id：回注轮 trigger.messageId 并进 quoteIds，供主鱼自然引用原请求。 */
   originMsgId?: number | string;
+  /** 发起人事实标签（已清洗）：`[主人] 昵称(QQ号)` / `昵称(QQ号)`；无发起人（自主探索）为「自主探索」。 */
+  requester?: string;
+  /** 发起人纯数字账号号（QQ 号）：有则回注帧附 @ 提示，供主鱼 mentions 直接 @ 对方。 */
+  requesterUserId?: string;
   /** 硬超时；缺省 ASYNC_JOB_DEFAULT_TIMEOUT_MS。 */
   timeoutMs?: number;
 }
@@ -142,6 +146,8 @@ interface Job {
   startedAt: number;
   status: AsyncJobInfo["status"];
   controller: AbortController;
+  requester: string | undefined;
+  requesterUserId: string | undefined;
   /** abort 后的宽限看门狗；settle / 释放时清掉。 */
   watchdog: ReturnType<typeof setTimeout> | undefined;
   released: boolean;
@@ -165,6 +171,8 @@ interface PendingDelivery {
   /** 全能 Worker 自主画图已直发路径（相对 mediaRoot）。 */
   drawDeliveredPaths: readonly string[];
   enqueuedAt: number;
+  requester: string | undefined;
+  requesterUserId: string | undefined;
 }
 
 const DRAW_DELIVERED_IMAGE_MAX = 2;
@@ -245,65 +253,6 @@ export async function loadDeliveredDrawImageBlocks(
   return blocks;
 }
 
-function renderResultFilesHint(template: string | undefined, missing: string, filePaths: readonly string[], messages: Readonly<Record<string, string>>): string {
-  if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
-  return renderTemplate(template, { files: [...new Set(filePaths)].map((ref) => `- ${ref}`).join("\n") }).replaceAll("\\n", "\n");
-}
-
-/**
- * 回注帧：prompt/messages.md 的 subagent_result_frame / subagent_result_failed_frame / subagent_draw_delivered_frame，缺文案直接抛错。
- * 成功帧（非自主画图）尾部附双态文件附注：宿主已直发的 `deliveredFilePaths` 用 subagent_result_files_delivered_hint（展示文件名），
- * 仍未发出的 `filePaths`（剔除已直发的）用 subagent_result_files_hint；失败帧 / 自主画图帧不附。
- */
-export function renderSubagentResultFrame(
-  input: {
-    status: SubagentOutcome["status"];
-    brief: string;
-    summary: string;
-    kind?: string;
-    filePaths?: readonly string[];
-    deliveredFilePaths?: readonly string[];
-    drawDeliveredPaths?: readonly string[];
-  },
-  messages: Readonly<Record<string, string>>,
-): string {
-  const isDrawDelivered = input.kind === "draw" || (input.drawDeliveredPaths?.length ?? 0) > 0;
-  const template =
-    input.status !== "ok"
-      ? messages["subagent_result_failed_frame"]
-      : isDrawDelivered
-        ? messages["subagent_draw_delivered_frame"]
-        : messages["subagent_result_frame"];
-  const missing =
-    input.status !== "ok"
-      ? "subagent_result_failed_frame"
-      : isDrawDelivered
-        ? "subagent_draw_delivered_frame"
-        : "subagent_result_frame";
-  if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
-  const frame = renderTemplate(template, { brief: input.brief, summary: input.summary }).replaceAll("\\n", "\n");
-  if (input.status !== "ok") return frame;
-  let out = frame;
-  const delivered = [...new Set(input.deliveredFilePaths ?? [])];
-  if (delivered.length > 0) {
-    out += renderResultFilesHint(
-      messages["subagent_result_files_delivered_hint"],
-      "subagent_result_files_delivered_hint",
-      delivered.map((ref) => stripSandboxPrefix(ref)),
-      messages,
-    );
-  }
-  const deliveredSet = new Set(delivered);
-  const undelivered = [...new Set(input.filePaths ?? [])].filter((ref) => !deliveredSet.has(ref));
-  if (undelivered.length > 0) out += renderResultFilesHint(messages["subagent_result_files_hint"], "subagent_result_files_hint", undelivered, messages);
-  return out;
-}
-
-/** 简述清洗：外部文本清洗截断（60 码点）+ 中和伪造的宿主方括号 / XML 标签。 */
-export function sanitizeJobBrief(raw: string): string {
-  return neutralizeSpoofedHostTags(sanitizeExternalText(raw, { maxLen: ASYNC_JOB_BRIEF_MAX }));
-}
-
 export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJobCoordinator {
   const maxPerKind = deps.maxPerKind ?? ASYNC_JOB_MAX_PER_KIND;
   const maxPerChat = deps.maxPerChat ?? ASYNC_JOB_MAX_PER_CHAT;
@@ -372,6 +321,8 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       kind: input.kind,
       brief: sanitizeJobBrief(input.brief),
       originMsgId: input.originMsgId,
+      requester: input.requester !== undefined ? sanitizeExternalText(input.requester, { maxLen: REQUESTER_LABEL_MAX }) || undefined : undefined,
+      requesterUserId: input.requesterUserId !== undefined && /^\d+$/.test(input.requesterUserId) ? input.requesterUserId : undefined,
       startedAt: now(),
       status: "running",
       controller,
@@ -437,6 +388,8 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
                 deliveredFilePaths: [...new Set(outcome.deliveredFilePaths ?? [])],
                 drawDeliveredPaths: [...new Set(outcome.drawDeliveredPaths ?? [])],
                 enqueuedAt: now(),
+                requester: job.requester,
+                requesterUserId: job.requesterUserId,
               });
               pending.set(job.chatKey, queue);
             }
@@ -528,9 +481,11 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
         await deps.submitRound({
           chatKey,
           conv,
-          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths, deliveredFilePaths: item.deliveredFilePaths, drawDeliveredPaths: item.drawDeliveredPaths },
-          deps.messages(),
-        ),
+          content: renderSubagentResultFrame({ status: item.status, brief: item.brief, summary: item.summary, kind: item.kind, filePaths: item.filePaths, deliveredFilePaths: item.deliveredFilePaths, drawDeliveredPaths: item.drawDeliveredPaths,
+            // 发起人事实（主鱼据此称呼并按需 @ 对方，不再顺嘴喊主人）
+            requester: item.requester,
+            requesterUserId: item.requesterUserId },
+          deps.messages()),
           trigger: {
             ...(item.originMsgId !== undefined ? { messageId: item.originMsgId } : {}),
             mentionsBot: false,
