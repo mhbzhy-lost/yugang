@@ -221,7 +221,7 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
     "egress-errors.jsonc": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
     "context-memory.jsonc": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
     "subagents.jsonc": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
-    "human-commands.jsonc": ["cmd_compacted", "cmd_memory_ok", "cmd_meta_usage", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing", "compact_fallback_log", "cmd_chat_draw_on"],
+    "human-commands.jsonc": ["cmd_compacted", "cmd_memory_ok", "cmd_meta_usage", "help_scene_group", "watch_added", "working_draw", "draw_stage_sketch", "restart_done", "busy_reply", "news_header", "news_closing" , "cmd_chat_draw_on"],
   };
   for (const [file, keys] of Object.entries(expected)) {
     const got = perFile[PROMPT_MESSAGE_FILES.indexOf(file)]!;

@@ -177,9 +177,8 @@ test("auto_apply_end_to_end_private_auto_and_public_fail_closed: 端到端仅纯
       )
     ).wait(ctx);
 
-    // 换页响应顺序：1) 剖面摘要；2) 记忆抽取；3) 公共层脱敏（故意返回非 JSON 触发 fail closed）
+    // 换页零 LLM，仅异步记忆抽取链消费响应：1) 记忆抽取；2) 公共层脱敏（故意返回非 JSON 触发 fail closed）
     faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"记下了","status":"open"}],"mood":"闲聊"}'),
       fauxAssistantMessage(
         JSON.stringify({
           candidates: [
@@ -196,6 +195,7 @@ test("auto_apply_end_to_end_private_auto_and_public_fail_closed: 端到端仅纯
 
     const res = await open.compact(conv, true);
     assert.equal(res.compacted, true);
+    await open.drainCompactionExtracts();
 
     // 1. 私有库自动完成 SUPERSEDE 与 EXPIRE
     const privAfter = await open.harness.snapshot(MemoryPrivateDoc, privKey, ctx);
@@ -273,9 +273,8 @@ test("auto_apply_toctou_deleted_target_falls_back_to_pending: 事务外窗口目
       )
     ).wait(ctx);
 
-    // 脱敏阶段（事务外）并发删除公共库中的 f-pubdel111111
+    // 脱敏阶段（事务外）并发删除公共库中的 f-pubdel111111（换页零 LLM，不消费剖面摘要响应）
     faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"记下了","status":"open"}],"mood":"闲聊"}'),
       fauxAssistantMessage(
         JSON.stringify({
           candidates: [{ action: "SUPERSEDE", type: "fact", factId: "f-pubdel111111", text: "搬去上海了", source: "stated", confidence: "high" }],
@@ -294,6 +293,7 @@ test("auto_apply_toctou_deleted_target_falls_back_to_pending: 事务外窗口目
 
     const res = await open.compact(conv, true);
     assert.equal(res.compacted, true);
+    await open.drainCompactionExtracts();
 
     // 公共库不应复活「搬去上海了」，而是退回待审队列
     const pubAfter = await open.harness.snapshot(MemoryDoc, "默认", ctx);
@@ -367,10 +367,9 @@ test("auto_apply_toctou_deleted_lore_fallback_keeps_kind: lore 更新目标被�
       )
     ).wait(ctx);
 
-    // 换页响应顺序：1) 剖面摘要；2) 记忆抽取（lore 候选与既有 lore key 重叠）；3) 撞车裁判判 UPDATE；
-    // 4) 公共层脱敏（期间并发删除目标 lore，制造 TOCTOU 窗口）
+    // 换页零 LLM，仅异步记忆抽取链消费响应：1) 记忆抽取（lore 候选与既有 lore key 重叠）；2) 撞车裁判判 UPDATE；
+    // 3) 公共层脱敏（期间并发删除目标 lore，制造 TOCTOU 窗口）
     faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"记下了","status":"open"}],"mood":"闲聊"}'),
       fauxAssistantMessage(
         JSON.stringify({
           candidates: [{ action: "ADD", type: "lore", keys: ["崩铁", "星铁"], text: "星穹铁道的俗称", kind: "word", confidence: "high" }],
@@ -389,6 +388,7 @@ test("auto_apply_toctou_deleted_lore_fallback_keeps_kind: lore 更新目标被�
 
     const res = await open.compact(conv, true);
     assert.equal(res.compacted, true);
+    await open.drainCompactionExtracts();
 
     const pubAfter = await open.harness.snapshot(MemoryDoc, "默认", ctx);
     assert.equal(pubAfter?.lore.length ?? 0, 0, "目标已删，更新不得复活进公共库");

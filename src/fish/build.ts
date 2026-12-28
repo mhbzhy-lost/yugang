@@ -35,6 +35,9 @@ export function buildFish(state: FishParts): Fish {
     openers: state.openers,
     toolNames: state.tools.map((tool) => tool.name),
     compact: state.compact,
+    drainCompactionExtracts: async () => {
+      await state.compactor?.drainPendingExtracts();
+    },
     pendingMemories: state.pendingMemories,
     approveMemory: state.approveMemory,
     rejectMemory: state.rejectMemory,

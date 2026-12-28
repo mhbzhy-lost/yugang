@@ -914,7 +914,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
                   lastPlacedEntryId = undefined;
-                  console.log(cleared.directReset ? `[鱼缸] ${chatKey} 直接起新页 已读 ${cleared.readCount ?? "-"}条/${cleared.tokens ?? "-"}tok ·强制` : `[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                  console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
               }
               await submitOnce();
@@ -949,7 +949,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
                 const cleared = await compactWithGuard(conv, true, chatKey);
                 if (cleared.compacted) {
                   lastPlacedEntryId = undefined;
-                  console.log(cleared.directReset ? `[鱼缸] ${chatKey} 直接起新页 已读 ${cleared.readCount ?? "-"}条/${cleared.tokens ?? "-"}tok ·强制` : `[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
+                  console.log(`[鱼缸] ${chatKey} 换页 ${cleared.entries}条/${cleared.chars}字/${cleared.tokens ?? "-"}tok ·强制`);
                 }
                 if (!isSingleModelChain || attempt < MAX_MODEL_ATTEMPTS) continue;
               }
@@ -1121,11 +1121,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       return await compactQueue.enqueue(conv.id, force, async () => {
         const result = await fish.compact(conv, force);
-        if (result.fallback) {
-          const tpl = fish.prompts.messages["compact_fallback_log"] ?? "";
-          const reason = result.detail ?? "";
-          console.error(`[鱼缸] ${tpl ? renderTemplate(tpl, { chatKey, reason }) : `换页摘要失败 ${reason}`}`);
-        }
         return result;
       });
     } finally {

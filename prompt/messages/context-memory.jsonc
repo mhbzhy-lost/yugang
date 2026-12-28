@@ -1,5 +1,5 @@
 {
-  // 进模型 · 上下文与记忆：换页剖面卡片、长期记忆 section 与召回尾段、特别关注头、热梗参考、手头备选表情包。
+  // 进模型 · 上下文与记忆：换页机械原话切片的时间头与说话人行、长期记忆 section 与召回尾段、特别关注头、热梗参考、手头备选表情包。
   // 左边是代码里的 key，右边是文本；一行一条，`{{var}}` 经 renderTemplate 严格替换（缺变量抛错）。跨文件重名 key 启动即报错。
   "watch_section_header": "下面是主人指名要你特别关注的人（主人钦点，长期有效）：",
   "memory_section": {
@@ -22,25 +22,13 @@
     "slang_unavailable": "热梗百科暂时不可用（本地库未就绪）",
   },
   "compact": {
-    // compact_time_header 是纯机械时间戳行（{{count}} 条数、{{start}}/{{end}} 起止时间）；
-    // compact_profile_* 渲染剖面卡片正文（{{anchor}} 为空 = 该条无锚点；状态词进行中/已完结/未兑现/已兑现
-    // 由代码注入，也是下一页回读旧剖面的解析依据，改词要同步 src/compact.ts）
+    // 换页零 LLM：compact_time_header 是机械原话切片顶部的纯机械时间戳行（{{count}} 条数、{{start}}/{{end}} 起止时间），
+    // compact_outbound_* 是鱼出站条目的附件标记，compact_*_speaker_line 是摊平行的说话人前缀（均为 src/compact.ts 消费）
     "compact_time_header": "（前情 {{count}} 条 · {{start}} ~ {{end}}）",
-    "compact_profile_members": "活跃成员：{{members}}",
-    "compact_profile_threads_header": "进行中的话头/梗：",
-    "compact_profile_promises_header": "你的未完话头与承诺：",
-    "compact_profile_line": "- 「{{quote}}」{{anchor}}（{{status}}）",
-    "compact_profile_mood": "氛围：{{mood}}",
-    "compact_profile_recap": "前情摘要：{{recap}}",
     "compact_outbound_draw": "[已发送画图成品]",
     "compact_outbound_image": "[已发送图片]",
     "compact_outbound_voice": "[已发送语音]",
-    // 换页剖面状态词与记忆转录说话人前缀（src/compact.ts；回读正则由这四个状态词动态构造）
-    "compact_thread_open": "进行中",
-    "compact_thread_done": "已完结",
-    "compact_promise_open": "未兑现",
-    "compact_promise_done": "已兑现",
-    "compact_previous_none": "（无）",
+    // 记忆转录 / 换页摊平行的说话人前缀（src/compact.ts）
     "compact_group_speaker_line": "群友: {{text}}",
     "compact_self_speaker_line": "我: {{text}}",
   },

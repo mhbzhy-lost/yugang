@@ -67,7 +67,6 @@ export interface CompactItemResult {
   pendingEntries: number;
   entries?: number;
   chars?: number;
-  fallback?: boolean;
   error?: string;
 }
 
@@ -392,7 +391,7 @@ export async function compactAllConversations(options: CompactAllOptions = {}): 
         const res = await fish.compact(conv, true);
         if (res.compacted) {
           log(
-            `  已换页 ${key}（${res.entries ?? pendingEntries}条/${res.chars ?? 0}字${res.fallback ? "，机械降级" : ""}）`,
+            `  已换页 ${key}（${res.entries ?? pendingEntries}条/${res.chars ?? 0}字）`,
           );
           results.push({
             key,
@@ -402,7 +401,7 @@ export async function compactAllConversations(options: CompactAllOptions = {}): 
             pendingEntries,
             entries: res.entries,
             chars: res.chars,
-            fallback: res.fallback,
+            error: undefined,
           });
         } else if (res.reason === "empty") {
           log(`  跳过 ${key}（skipped(empty)）`);

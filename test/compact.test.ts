@@ -1,8 +1,7 @@
 /**
- * 上下文压缩：换页 + 备忘。
- *  - 只有「群友说的话 + 鱼发出去的话」进摘要，thinking / tool 调用 / tool 结果不进
- *  - 到阈值才压，压完 conversation.reset(handoff)
- *  - 摘要提示词来自 prompt/handoff.md
+ * 上下文换页：零 LLM 机械原话切片 + 后台异步记忆抽取。
+ *  - 只有「群友说的话 + 鱼发出去的话」进换页尾巴与记忆抽取，thinking / tool 调用 / tool 结果不进
+ *  - 到阈值才换页，换页直接 mechanicalHandoff → conversation.reset(原话切片)，0 次模型调用
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -16,20 +15,20 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { AssistantEntry, MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import {
-  buildProfileHandoff,
   createCompactor,
+  HANDOFF_TAIL_ENTRIES,
+  HANDOFF_TAIL_MAX_CHARS,
   historyInputProjection,
   latestRequestTokens,
+  mechanicalHandoff,
   mechanicalTail,
   MEMORY_ENGAGE_KIND,
+  MemoryExtractError,
   memoryTextOf,
-  pruneStaleCarryOver,
   renderCountedEntriesFromView,
   renderMemoryTranscript,
   renderMemoryTranscriptFromView,
   renderTranscript,
-  STALE_CARRY_MAX_AGE_MS,
-  STALE_CARRY_PAGE_MIN_ENTRIES,
   stripHostRecallTail,
 } from "../src/compact.ts";
 import { MEMORY_RECALL_PREFIX, renderDynamicMemoryHint } from "../src/memory/render.ts";
@@ -38,7 +37,6 @@ import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { MESSAGE_LIST_END, MESSAGE_LIST_START } from "../src/channel/model-input.ts";
-import { previousProfileLineRe } from "../src/compact.ts";
 import { localDay } from "../src/records/usage.ts";
 import { weeklyStats, weeklyStatsAsync } from "../src/records/stats.ts";
 
@@ -129,19 +127,23 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:100] 群友: ${longMessage}\n> 消息结束` }, ctx)).wait(ctx);
 
-    // 第三次：模型给出剖面卡片的字段（严格 JSON：逐字引用经 substring 校验）
-    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"刚在刷手机","status":"open"}],"mood":"闲聊","recap":"群友打招呼询问是否在场，机器人回复刚在刷手机。"}')]);
+    // 第三次：换页零 LLM，不预设摘要响应；机械切片直接进 pi.reset
+    faux.setResponses([]);
+    const callsBefore = faux.state.callCount;
     const done = await open.compact(root);
     assert.equal(done.compacted, true, "到 token 阈值应该压");
+    assert.equal(done.fallback, undefined, "机械原话切片就是唯一正常路径");
+    assert.equal(faux.state.callCount, callsBefore, "换页不得调用任何摘要模型");
     assert.ok((done.tokens ?? 0) >= COMPACT_THRESHOLD_TOKENS);
 
     const view = await root.context(ctx);
     const reset = view.entries.find((e) => e.kind === "pi.reset");
     assert.ok(reset, "没有写入 pi.reset");
     const resetJson = JSON.stringify(reset.model ?? "");
-    assert.match(resetJson, /「刚在刷手机」（未兑现）/, "handoff 没进 reset");
-    assert.match(resetJson, /前情摘要：群友打招呼询问是否在场，机器人回复刚在刷手机。/, "纯摘要前情没进 reset");
-    assert.ok(!resetJson.includes("[历史消息]"), "正常换页不得拼入 [历史消息] 原文尾巴");
+    assert.match(resetJson, /Elysia.*刚在刷手机/, "鱼自己的出站原话没进 reset");
+    assert.doesNotMatch(resetJson, /在吗/, "超长消息放不进切片时，更旧的消息也不得越过它拼进来");
+    assert.ok(!resetJson.includes(longMessage), "超长消息只能进截断后的切片，不得整段搬运");
+    assert.match(resetJson, /\[历史消息\]/, "新页起点应为 [历史消息] 原话切片");
     assert.ok(!resetJson.includes(longMessage), "正常换页不得搬运 3000 字原文长消息");
 
     // 换页之后，上下文从备忘开始，旧对话不再在活跃 transcript 里
@@ -298,7 +300,7 @@ test("latestRequestTokens 跳过线上全零 usage 错误条目，换页正常�
   }
 });
 
-test("maybeCompact 单次读取 conversation.context：未达阈值直接短路，换页复用同一 view 且透传 180s signal", async () => {
+test("maybeCompact 单次读取 conversation.context：未达阈值直接短路，换页零模型调用且复用同一 view，记忆抽取后台异步", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -338,35 +340,29 @@ test("maybeCompact 单次读取 conversation.context：未达阈值直接短路�
     assert.equal(below.reason, "below_threshold");
     assert.equal(contextCalls, 1, "未达阈值时 maybeCompact 只应调 1 次 conversation.context");
 
-    // 2. 触发换页：检查 streamSimple 收到 AbortSignal 且未覆写 timeoutMs、未截断正常长 transcript，且仍只读 1 次 context
-    const streamCalls: { options: unknown; promptText: string }[] = [];
+    // 2. 触发换页：零模型调用（不截断正常长 transcript，仍只读 1 次 context）
+    const streamCalls: unknown[] = [];
     const origStreamSimple = models.streamSimple.bind(models);
     models.streamSimple = ((model, context, options) => {
-      const first = context.messages[0];
-      const promptText = typeof first?.content === "string" ? first.content : JSON.stringify(first?.content ?? "");
-      streamCalls.push({ options, promptText });
+      streamCalls.push({ model, context, options });
       return origStreamSimple(model, context, options);
     }) as typeof models.streamSimple;
 
     contextCalls = 0;
     maxTokens = 1;
-    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"先聊着","status":"open"}],"mood":"闲聊"}')]);
+    faux.setResponses([]);
     const compacted = await open.compact(root);
     assert.equal(compacted.compacted, true);
     assert.equal(contextCalls, 1, "触发换页时也只应读 1 次 conversation.context");
-    assert.equal(streamCalls.length, 1);
-    const callOpts = streamCalls[0]!.options as { signal?: AbortSignal; timeoutMs?: number } | undefined;
-    assert.ok(callOpts?.signal instanceof AbortSignal, "buildProfile 应传入 AbortSignal");
-    assert.equal(callOpts.signal.aborted, false);
-    assert.equal(callOpts?.timeoutMs, undefined, "buildProfile 不应覆写 timeoutMs");
-    assert.ok(streamCalls[0]!.promptText.includes("正常长对话".repeat(400)), "不应误截断正常页 transcript");
+    assert.equal(streamCalls.length, 0, "换页不得调用任何模型");
+    const resetView = await root.context(ctx);
+    const resetEntry = resetView.entries.find((entry) => entry.kind === "pi.reset");
+    assert.match(JSON.stringify(resetEntry?.model ?? ""), /先聊着/, "机械原话切片没进 pi.reset");
 
-    // 3. 开启记忆抽取时也复用同一 view（仅 1 次 conversation.context）
+    // 3. 开启记忆抽取时也复用同一 view（仅 1 次 conversation.context），且抽取在换页返回后后台异步执行
     const prompts = loadPrompts(PROMPTS);
     let savedPending = 0;
     const directCompactor = createCompactor({
-      models,
-      model: { provider: faux.provider.id, modelId: faux.models[0].id },
       prompts,
       maxTokens: 1,
       extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
@@ -381,14 +377,13 @@ test("maybeCompact 单次读取 conversation.context：未达阈值直接短路�
     ]);
     await (await root.submit({ type: "input", content: "> 消息起始\n[m:2] 群友: 再聊一句\n> 消息结束" }, ctx)).wait(ctx);
     contextCalls = 0;
-    faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"记住了","status":"open"}],"mood":"轻松"}'),
-      fauxAssistantMessage('{"candidates":[],"skipped":0}'),
-    ]);
+    faux.setResponses([fauxAssistantMessage('{"candidates":[],"skipped":0}')]);
     const extracted = await directCompactor.maybeCompact(root);
     assert.equal(extracted.compacted, true);
     assert.equal(contextCalls, 1, "开启记忆抽取的完整换页路径也只应调 1 次 conversation.context");
-    assert.equal(savedPending, 1);
+    assert.equal(savedPending, 0, "maybeCompact 返回时后台抽取尚未落库（不阻塞换页返回）");
+    await directCompactor.drainPendingExtracts();
+    assert.equal(savedPending, 1, "drainPendingExtracts 后后台抽取应完成落库");
   } finally {
     await open.close();
   }
@@ -437,7 +432,7 @@ test("weeklyStatsAsync 流式统计与 weeklyStats 结果一致", async () => {
 });
 
 
-test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进剖面摘要、不进换页尾巴", async () => {
+test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进换页尾巴", async () => {
   const { faux, fish } = boot({ maxTokens: 1 });
   const open = await fish;
   try {
@@ -467,36 +462,31 @@ test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进剖面摘�
     assert.match(extraction.transcript, /今晚吃什么/);
     assert.doesNotMatch(extraction.transcript, /记忆参考|喜欢吃辣/);
 
-    // ② 剖面摘要模型看到的 transcript
-    let summaryInput = "";
-    // 用 factory 捕获喂给剖面模型的上下文
-    faux.setResponses([(context) => {
-      summaryInput = JSON.stringify(context);
-      return fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}');
-    }]);
+    // ② 换页零模型调用，新页起点为机械原话切片
+    faux.setResponses([]);
+    const callsBefore = faux.state.callCount;
     const done = await open.compact(root, true);
     assert.equal(done.compacted, true, JSON.stringify(done));
-    assert.equal(done.fallback, undefined, "剖面成功不应走降级");
-    assert.match(summaryInput, /今晚吃什么/);
-    assert.doesNotMatch(summaryInput, /记忆参考|喜欢吃辣/, "剖面摘要输入混入了 [记忆参考]");
+    assert.equal(faux.state.callCount, callsBefore, "换页不得调用任何模型");
 
-    // ③ 正常换页为纯摘要（无 [历史消息] 原文尾巴，不含 [记忆参考]）；引用/合集附件改由机械降级尾巴保留
+    // ③ 新页起点是 [历史消息] 原话切片（保留引用/合集附件），不含 [记忆参考]
     const view = await root.context(ctx);
     const reset = view.entries.find((entry) => entry.kind === "pi.reset");
     assert.ok(reset, "没有写入 pi.reset");
     const resetText = JSON.stringify(reset.model ?? "");
-    assert.doesNotMatch(resetText, /\[历史消息\]/, "正常换页不得再附带原文尾巴");
-    assert.doesNotMatch(resetText, /记忆参考|喜欢吃辣/, "换页摘要混入了 [记忆参考]");
+    assert.match(resetText, /\[历史消息\]/, "新页起点应为 [历史消息] 原话切片");
+    assert.match(resetText, /今晚吃什么/);
+    assert.doesNotMatch(resetText, /记忆参考|喜欢吃辣/, "换页尾巴混入了 [记忆参考]");
     const proj = historyInputProjection(content);
-    const fallbackTail = mechanicalTail(
+    const tail = mechanicalTail(
       [{ lines: ["群友: 今晚吃什么"], chars: 10, at: Date.now(), tailMessages: proj.messages, tailAttachments: proj.attachments }],
-      10,
+      HANDOFF_TAIL_ENTRIES,
       messages,
     );
-    const fallbackText = fallbackTail.lines.join("\n");
-    assert.match(fallbackText, /\[引用原文\]/, "机械降级尾巴保留引用原文");
-    assert.match(fallbackText, /\[转发合集/, "机械降级尾巴保留转发合集");
-    assert.doesNotMatch(fallbackText, /记忆参考|喜欢吃辣/, "机械降级尾巴不得混入 [记忆参考]");
+    const tailText = tail.lines.join("\n");
+    assert.match(tailText, /\[引用原文\]/, "换页尾巴保留引用原文");
+    assert.match(tailText, /\[转发合集/, "换页尾巴保留转发合集");
+    assert.doesNotMatch(tailText, /记忆参考|喜欢吃辣/, "换页尾巴不得混入 [记忆参考]");
   } finally {
     await open.close();
   }
@@ -676,8 +666,6 @@ test("compact_empty_extract_never_retries_review: 连续空提取不触发复查
     }) as typeof models.streamSimple;
 
     const compactor = createCompactor({
-      models,
-      model: { provider: faux.provider.id, modelId: faux.models[0].id },
       prompts,
       maxTokens: 1,
       extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
@@ -694,23 +682,21 @@ test("compact_empty_extract_never_retries_review: 连续空提取不触发复查
         fauxAssistantMessage("好了"),
       ]);
       await (await root.submit({ type: "input", content: `> 消息起始\n[m:${i}] 群友: 闲聊${i}\n> 消息结束` }, ctx)).wait(ctx);
-      faux.setResponses([
-        fauxAssistantMessage(`{"threads":[],"promises":[{"quote":"回复${i}","status":"open"}],"mood":"闲聊"}`),
-        fauxAssistantMessage('{"candidates":[],"skipped":0}'),
-        fauxAssistantMessage('{"candidates":[],"skipped":0}'),
-      ]);
+      faux.setResponses([fauxAssistantMessage('{"candidates":[],"skipped":0}')]);
       const res = await compactor.maybeCompact(root, true);
       assert.equal(res.compacted, true);
+      await compactor.drainPendingExtracts();
     }
 
     assert.equal(errors.length, 0, `不应产生抽取错误: ${errors.map(String).join("; ")}`);
     assert.equal(extractCalls, 6, "连续 6 页空提取应恰好只调 6 次抽取，不应触发复查重跑");
+    assert.equal(streak, 6);
   } finally {
     await open.close();
   }
 });
 
-test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.modelOf 收到 conversation.id，不同会话在不同阈值触发并各用各的模型", async () => {
+test("createCompactor 按会话取阈值与抽取模型：limits / extract.modelOf 收到 conversation.id，不同会话在不同阈值触发并各用各的抽取模型", async () => {
   const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -748,16 +734,11 @@ test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.m
     }
 
     const seenLimits: string[] = [];
-    const seenModelOf: string[] = [];
     const seenExtractModelOf: string[] = [];
-    const handoffModels: string[] = [];
     const extractModels: string[] = [];
     const origStreamSimple = models.streamSimple.bind(models);
     models.streamSimple = ((model, context, options) => {
-      const first = context.messages[0];
-      const text = typeof first?.content === "string" ? first.content : "";
-      if (text.includes("不可信对话记录")) extractModels.push(model.id);
-      else handoffModels.push(model.id);
+      extractModels.push(model.id);
       return origStreamSimple(model, context, options);
     }) as typeof models.streamSimple;
 
@@ -765,18 +746,12 @@ test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.m
     const modelFor = (conversationId: number) =>
       conversationId === convA.id ? { provider: faux.provider.id, modelId: "faux-2" } : undefined;
     const compactor = createCompactor({
-      models,
-      model: { provider: faux.provider.id, modelId: "faux-1" },
       prompts,
       // 静态兜底设成永不触发：A 只能靠 limits(conversationId) 才换页
       maxTokens: 1_000_000,
       limits: (conversationId) => {
         seenLimits.push(String(conversationId));
         return { maxTokens: conversationId === convA.id ? 1 : 1_000_000 };
-      },
-      modelOf: (conversationId) => {
-        seenModelOf.push(String(conversationId));
-        return modelFor(conversationId);
       },
       extract: {
         models,
@@ -791,32 +766,26 @@ test("createCompactor 按会话取阈值与模型：limits / modelOf / extract.m
       savePendingMemories: async () => {},
     });
 
-    // A：阈值 1 → 触发换页 + 抽取，两者都用 A 的模型
-    faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"回复0","status":"open"}],"mood":"闲聊"}'),
-      fauxAssistantMessage('{"candidates":[],"skipped":0}'),
-    ]);
+    // A：阈值 1 → 触发换页（零 LLM）+ 后台抽取用 A 的模型
+    faux.setResponses([fauxAssistantMessage('{"candidates":[],"skipped":0}')]);
     const a = await compactor.maybeCompact(convA);
     assert.equal(a.compacted, true);
+    await compactor.drainPendingExtracts();
 
-    // B：阈值 1_000_000 → 不触发，也不该去取换页模型
+    // B：阈值 1_000_000 → 不触发，也不该去取抽取模型
     const b = await compactor.maybeCompact(convB);
     assert.equal(b.compacted, false);
     assert.equal(b.reason, "below_threshold");
 
-    // 强制换页 B（modelOf 返回 undefined）→ 剖面与记忆抽取均回落全局静态模型 faux-1
-    faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[{"quote":"回复0","status":"open"}],"mood":"闲聊"}'),
-      fauxAssistantMessage('{"candidates":[],"skipped":0}'),
-    ]);
+    // 强制换页 B（modelOf 返回 undefined）→ 记忆抽取回落全局静态模型 faux-1
+    faux.setResponses([fauxAssistantMessage('{"candidates":[],"skipped":0}')]);
     const bForced = await compactor.maybeCompact(convB, true);
     assert.equal(bForced.compacted, true);
+    await compactor.drainPendingExtracts();
 
     assert.deepEqual(seenLimits, [String(convA.id), String(convB.id), String(convB.id)], "阈值按会话现取");
-    assert.deepEqual(seenModelOf, [String(convA.id), String(convB.id)], "只有真正换页的会话才取剖面模型");
     assert.deepEqual(seenExtractModelOf, [String(convA.id), String(convB.id)], "抽取模型按会话现取");
-    assert.deepEqual(handoffModels, ["faux-2", "faux-1"], "A 用分群模型 faux-2，未覆盖的 B 回落全局 faux-1");
-    assert.ok(extractModels.includes("faux-2") && extractModels.includes("faux-1"), `A 用 faux-2、未覆盖 B 回落 faux-1：${extractModels.join(",")}`);
+    assert.deepEqual(extractModels, ["faux-2", "faux-1"], "换页零模型调用；A 抽取用 faux-2，未覆盖的 B 回落全局 faux-1");
   } finally {
     await open.close();
   }
@@ -858,7 +827,7 @@ test("记忆抽取转录保底单行：旧库残留的多行 fish.inbound / fish
   ]);
 });
 
-test("纯媒体出站记录进入换页摘要与尾巴：画图成品、普通图片、语音均对摘要模型可见", async () => {
+test("纯媒体出站记录进入换页尾巴：画图成品、普通图片、语音均随原话切片进新页", async () => {
   const { faux, fish } = boot({ maxTokens: 1 });
   const open = await fish;
   try {
@@ -905,81 +874,23 @@ test("纯媒体出站记录进入换页摘要与尾巴：画图成品、普通�
     assert.match(rendered.transcript, /我: \[已发送语音\]/);
     assert.match(rendered.transcript, /我: 端上桌啦 \[已发送画图成品\]/);
 
-    let summaryInput = "";
-    faux.setResponses([(context) => {
-      summaryInput = JSON.stringify(context);
-      return fauxAssistantMessage('{"threads":[],"promises":[{"quote":"这就安排她上树掏鸟窝","status":"done"}],"mood":"出图成功"}');
-    }]);
+    faux.setResponses([]);
+    const callsBefore = faux.state.callCount;
     const done = await open.compact(root, true);
     assert.equal(done.compacted, true);
-    assert.match(summaryInput, /\[已发送画图成品\]/, "剖面摘要输入必须看到画图交付");
-    assert.match(summaryInput, /\[已发送图片\]/, "剖面摘要输入必须看到纯图发送");
-    assert.match(summaryInput, /\[已发送语音\]/, "剖面摘要输入必须看到语音发送");
+    assert.equal(faux.state.callCount, callsBefore, "换页不得调用任何模型");
 
     const view = await root.context(ctx);
     const reset = view.entries.find((e) => e.kind === "pi.reset");
     const resetText = JSON.stringify(reset?.model ?? "");
-    assert.match(resetText, /「这就安排她上树掏鸟窝」（已兑现）/);
-    assert.doesNotMatch(resetText, /\[历史消息\]/, "正常换页不得再附带原文尾巴");
-    // 机械降级尾巴仍保留画图成品回执
-    const fallbackTail = mechanicalTail(
-      [{ lines: ["我: [已发送画图成品]"], chars: 10, at: Date.now(), tailMessages: ["Elysia(1): [已发送画图成品]"] }],
-      10,
-      loadPrompts(PROMPTS).messages,
-    );
-    assert.match(fallbackTail.lines.join("\n"), /\[已发送画图成品\]/, "换页机械降级尾巴应保留画图成品回执");
+    assert.match(resetText, /Elysia: 这就安排她上树掏鸟窝/);
+    assert.match(resetText, /\[已发送画图成品\]/, "换页尾巴必须保留画图交付");
+    assert.match(resetText, /\[已发送图片\]/, "换页尾巴必须保留纯图发送");
+    assert.match(resetText, /\[已发送语音\]/, "换页尾巴必须保留语音发送");
+    assert.match(resetText, /端上桌啦 \[已发送画图成品\]/);
   } finally {
     await open.close();
   }
-});
-
-test("pruneStaleCarryOver：淘汰跨页未再提及的僵尸 open 承诺与话头，保留 done 与短临时换页续带", () => {
-  const now = 1_800_000_000_000;
-  const previous = {
-    text: "你的未完话头与承诺：\n- 「上树掏鸟窝」（未兑现）",
-    at: now - 30 * 60_000, // 30 分钟前
-  };
-  const rawProfile = {
-    threads: [
-      { quote: "旧梗没再提", status: "open" as const },
-      { quote: "本页在聊的新梗", status: "open" as const },
-      { quote: "本页完结的旧梗", status: "done" as const },
-    ],
-    promises: [
-      { quote: "上树掏鸟窝", status: "open" as const },
-      { quote: "待会儿查下日志", status: "open" as const },
-      { quote: "画好发群里", status: "done" as const },
-    ],
-    mood: "日常闲聊",
-  };
-  const transcript = "群友: 本页在聊的新梗\n我: 待会儿查下日志";
-
-  // 1. 正常整页（≥ 15 条）：本页 transcript 零命中的 open 条目一律淘汰，done 与本页命中条目保留
-  const prunedNormal = pruneStaleCarryOver(rawProfile, transcript, previous, STALE_CARRY_PAGE_MIN_ENTRIES, now);
-  assert.deepEqual(prunedNormal.threads, [
-    { quote: "本页在聊的新梗", status: "open" },
-    { quote: "本页完结的旧梗", status: "done" },
-  ]);
-  assert.deepEqual(prunedNormal.promises, [
-    { quote: "待会儿查下日志", status: "open" },
-    { quote: "画好发群里", status: "done" },
-  ]);
-
-  // 2. 短临时换页（< 15 条 且 < 6h）：允许续带一次
-  const keptShort = pruneStaleCarryOver(rawProfile, transcript, previous, 3, now);
-  assert.deepEqual(keptShort, rawProfile);
-
-  // 3. 即使 < 15 条，只要距上一页 ≥ 6 小时或无时间戳，仍机械淘汰零命中 open 条目
-  const oldPrev = { text: previous.text, at: now - STALE_CARRY_MAX_AGE_MS };
-  const prunedOld = pruneStaleCarryOver(rawProfile, transcript, oldPrev, 3, now);
-  assert.deepEqual(prunedOld.promises.map((p) => p.quote), ["待会儿查下日志", "画好发群里"]);
-
-  const noTsPrev = { text: previous.text };
-  const prunedNoTs = pruneStaleCarryOver(rawProfile, transcript, noTsPrev, 3, now);
-  assert.deepEqual(prunedNoTs.promises.map((p) => p.quote), ["待会儿查下日志", "画好发群里"]);
-
-  // 4. 首换页（无 previous）：原样放行
-  assert.deepEqual(pruneStaleCarryOver(rawProfile, transcript, undefined, 20, now), rawProfile);
 });
 
 test("群聊窗口头与 [群聊提示] 剥离，且保留 [潜水] 助手记录进换页摘要与尾巴", () => {
@@ -1040,20 +951,20 @@ test("createCompactor：换页时保留 [潜水] 助手记录（其余普通 pi.
       )
     ).wait(ctx);
     const compactor = createCompactor({
-      models,
-      model: { provider: faux.provider.id, modelId: faux.models[0].id },
       prompts,
       maxTokens: 1,
       selfOf: () => ({ nickname: "鲸鱼娘", userId: "999" }),
     });
-    const fakeProfile = JSON.stringify({ threads: [], promises: [], mood: "冷场" });
-    faux.setResponses([fauxAssistantMessage(fakeProfile)]);
+    faux.setResponses([]);
+    const callsBefore = faux.state.callCount;
     const res = await compactor.maybeCompact(conv, true);
     assert.equal(res.compacted, true);
+    assert.equal(faux.state.callCount, callsBefore, "换页零 LLM");
     const view = await conv.context(ctx);
     const head = view.entries.find((e) => e.kind === "pi.reset");
     const headText = JSON.stringify(head?.model ?? "");
-    assert.ok(!headText.includes("[历史消息]"), "正常换页头为纯摘要，不含原文尾巴");
+    assert.match(headText, /\[历史消息\]/, "新页起点应为原话切片");
+    assert.match(headText, /小明\(10001\): 随便聊聊/, "群友原话应进换页尾巴");
     assert.ok(!headText.includes("[潜水]"), `正常换页摘要头不应含 [潜水] 原文，实际: ${headText}`);
     assert.ok(!headText.includes("# QQ群聊（"), "换页头不应含窗口头");
   } finally {
@@ -1063,7 +974,7 @@ test("createCompactor：换页时保留 [潜水] 助手记录（其余普通 pi.
   }
 });
 
-test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（零 LLM 调用），含 toolCall 不当纯静音，且不挤占尾巴预算", async () => {
+test("createCompactor：纯 [潜水] 助手页零 LLM 换页且尾巴不含 [潜水]；mechanicalTail 双封顶；含群友消息的自由拍原话进尾巴", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -1101,19 +1012,21 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
       return origStream(...args);
     }) as typeof models.streamSimple;
     const compactor = createCompactor({
-      models,
-      model: { provider: faux.provider.id, modelId: faux.models[0].id },
       prompts,
       maxTokens: 1,
       extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
       memoryKeyOf: () => "默认",
       savePendingMemories: async () => {},
     });
+    faux.setResponses([]);
     const res = await compactor.maybeCompact(conv, true);
     assert.equal(res.compacted, true);
-    assert.equal(res.fallback, true);
-    assert.equal(res.detail, "no_summary_text");
-    assert.equal(llmCalls, 0, "纯 [潜水] 页不得调剖面或记忆抽取 LLM");
+    assert.equal(res.fallback, undefined, "机械原话切片是唯一正常路径");
+    assert.equal(llmCalls, 0, "纯 [潜水] 页不得调任何 LLM（换页零 LLM，无群友原话也不抽取记忆）");
+    await compactor.drainPendingExtracts();
+    const view0 = await conv.context(ctx);
+    const head0Text = JSON.stringify(view0.entries.find((e) => e.kind === "pi.reset")?.model ?? "");
+    assert.doesNotMatch(head0Text, /\[潜水\]/, "纯 [潜水] 页的新页起点不应含 [潜水] 原文");
 
     // mechanicalTail：真实消息 + 空 lines 记录，严格遵守 <= 10 条与 <= 1500 字符双上限
     const counted = [
@@ -1137,12 +1050,11 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
     assert.ok(!joined.includes("[潜水]"), "降级短尾不应含 [潜水] 行");
     assert.ok(joined.length <= 1500, `降级短尾应 <= 1500 字符，实际 ${joined.length}`);
 
-    // 含 toolCall 的 `[潜水]` 不得被误判为纯静音轮；同时验证含群友消息的 MEMORY_ENGAGE_KIND 进入摘要 transcript 与活跃成员统计
+    // 含 toolCall 的 `[潜水]` 轮 + 群友消息：零 LLM 换页，群友原话进尾巴，[潜水] 不进尾巴
     const conv2 = await open.group("qq:group:997");
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("react", { emoji: "赞" }), { type: "text", text: "[潜水]" }], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
-      fauxAssistantMessage('{"threads":[{"quote":"聊聊新显卡","anchor":"2","status":"open"}],"promises":[],"mood":"轻松","recap":"甲和乙讨论了新显卡与显存。"}'),
     ]);
     await (
       await conv2.submit(
@@ -1154,174 +1066,21 @@ test("createCompactor：纯 [潜水] 助手页触发 no_summary_text 短路（�
         ctx,
       )
     ).wait(ctx);
+    const calls2 = faux.state.callCount;
     const res2 = await compactor.maybeCompact(conv2, true);
     assert.equal(res2.compacted, true);
-    assert.equal(res2.fallback, undefined, "含群友消息的自由拍应走正常纯摘要路径而非 no_summary_text 降级");
+    assert.equal(faux.state.callCount, calls2, "换页不得调用任何模型");
+    await compactor.drainPendingExtracts();
     const view2 = await conv2.context(ctx);
     const head2 = view2.entries.find((e) => e.kind === "pi.reset");
     const head2Text = JSON.stringify(head2?.model ?? "");
-    assert.ok(!head2Text.includes("[潜水]"), "含 toolCall 的 assistant 不应走纯 [潜水] 尾巴保留");
-    assert.ok(head2Text.includes("聊聊新显卡") && head2Text.includes("[m:2]"), "自由拍群友消息应进入摘要 transcript 并通过逐字与锚点校验");
-    assert.ok(head2Text.includes("甲(1001)") && head2Text.includes("乙(1002)"), "自由拍群友发言者应计入活跃成员");
+    assert.doesNotMatch(head2Text, /\[潜水\]/, "含 toolCall 的 assistant 不应走纯 [潜水] 尾巴保留");
+    assert.ok(head2Text.includes("聊聊新显卡") && head2Text.includes("[m:2]"), "自由拍群友消息应逐字进入换页尾巴");
+    assert.ok(head2Text.includes("48G显存真香"), "自由拍其余群友发言也应进尾巴");
   } finally {
     await open.close();
     rmSync(mediaRoot, { recursive: true, force: true });
     rmSync(workspaceRoot, { recursive: true, force: true });
-  }
-});
-
-test("纯摘要 buildProfileHandoff：超 800 字裁剪收敛（含 recap.length<=120 边界）、无 [历史消息] 尾留", () => {
-  const messages = loadPrompts(PROMPTS).messages;
-  const counted = Array.from({ length: 6 }, (_, i) => ({
-    lines: [`群友: 话题${i}`],
-    chars: 10,
-    at: 1_700_000_000_000 + i * 60_000,
-    speaker: { userId: String(1000 + i), nickname: `群友${i}` },
-  }));
-  const longItems = (prefix: string) =>
-    Array.from({ length: 5 }, (_, i) => ({
-      quote: `${prefix}${i}非常非常长的逐字引文内容填充超过三十字测试裁剪边界长度${i}`,
-      anchor: String(100 + i),
-      status: "open" as const,
-    }));
-  const full = buildProfileHandoff(
-    {
-      threads: longItems("话头"),
-      promises: longItems("承诺"),
-      mood: "热闹讨论中，节奏很快",
-      recap: "第三人称前情摘要。".repeat(45),
-    },
-    counted,
-    messages,
-  );
-  assert.ok(full.length <= 800, `超长剖面必须收敛至 <= 800 字，实际 ${full.length}`);
-  assert.ok(!full.includes("[历史消息]"), "正常换页不得含 [历史消息]");
-  assert.ok(full.includes("承诺0"), "超长裁剪应优先保留 open 承诺");
-
-  // 边界：recap.length === 120 时也不得死循环且 <= 800
-  const boundary = buildProfileHandoff(
-    {
-      threads: longItems("话头"),
-      promises: longItems("承诺"),
-      mood: "热烈",
-      recap: "甲".repeat(120),
-    },
-    counted,
-    messages,
-  );
-  assert.ok(boundary.length <= 800, `recap=120 边界必须收敛至 <= 800 字，实际 ${boundary.length}`);
-});
-
-test("跨页回读与逐字校验：recap 经 pruneStaleCarryOver 保留，但上一页 recap 自由改写词不能绕过逐字校验", async () => {
-  const { faux, fish } = boot({ maxTokens: 1 });
-  const open = await fish;
-  try {
-    const root = await open.harness.root(ctx, {
-      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
-    });
-    faux.setResponses([fauxAssistantMessage("收到")]);
-    await (
-      await root.submit(
-        {
-          type: "input",
-          content: "> 消息起始\n[m:1] 小明(10001): 周末去看展吧\n> 消息结束",
-          entry: { kind: "fish.inbound", data: { chatKey: "qq:group:55", userId: "10001", nickname: "小明", text: "周末去看展吧" } },
-        },
-        ctx,
-      )
-    ).wait(ctx);
-
-    faux.setResponses([
-      fauxAssistantMessage(
-        JSON.stringify({
-          threads: [{ quote: "周末去看展吧", anchor: "1", status: "open" }],
-          promises: [],
-          mood: "轻快",
-          recap: "上一页独家自由改写词绝不存在于原文",
-        }),
-      ),
-    ]);
-    const c1 = await open.compact(root, true);
-    assert.equal(c1.compacted, true);
-
-    // pruneStaleCarryOver 必须保留 recap
-    const pruned = pruneStaleCarryOver(
-      { threads: [], promises: [], mood: "轻快", recap: "保留这段前情" },
-      "无关对话",
-      { profile: { threads: [], promises: [], mood: "" }, text: "old", at: Date.now() - 10 * 3_600_000 },
-      20,
-      Date.now(),
-    );
-    assert.equal(pruned.recap, "保留这段前情");
-
-    // 第二页试图把第一页 recap 中的自由改写词当 quote 塞进 threads → 必须被逐字校验丢弃
-    faux.setResponses([fauxAssistantMessage("继续")]);
-    await (
-      await root.submit(
-        {
-          type: "input",
-          content: "> 消息起始\n[m:2] 小明(10001): 今天天气不错\n> 消息结束",
-          entry: { kind: "fish.inbound", data: { chatKey: "qq:group:55", userId: "10001", nickname: "小明", text: "今天天气不错" } },
-        },
-        ctx,
-      )
-    ).wait(ctx);
-    faux.setResponses([
-      fauxAssistantMessage(
-        JSON.stringify({
-          threads: [
-            { quote: "周末去看展吧", anchor: "1", status: "open" },
-            { quote: "上一页独家自由改写词绝不存在于原文", status: "open" },
-          ],
-          promises: [],
-          mood: "平稳",
-          recap: "第二页前情摘要。",
-        }),
-      ),
-    ]);
-    const c2 = await open.compact(root, true);
-    assert.equal(c2.compacted, true);
-    const view2 = await root.context(ctx);
-    const reset2 = view2.entries.find((e) => e.kind === "pi.reset");
-    const text2 = JSON.stringify(reset2?.model ?? "");
-    assert.ok(text2.includes("「周末去看展吧」"), "合法跨页 open 话头应保留");
-    assert.ok(!text2.includes("「上一页独家自由改写词绝不存在于原文」"), "上一页 recap 自由改写词绝不能绕过逐字校验");
-  } finally {
-    await open.close();
-  }
-});
-
-test("parseProfileOutput recap 校验：省略兼容无前情行，非字符串类型触发 profile_bad_shape 重试直至降级", async () => {
-  const { faux, fish } = boot({ maxTokens: 1 });
-  const open = await fish;
-  try {
-    const root = await open.harness.root(ctx, {
-      agent: { model: { provider: faux.provider.id, modelId: faux.models[0].id } },
-    });
-    faux.setResponses([fauxAssistantMessage("收到")]);
-    await (
-      await root.submit(
-        {
-          type: "input",
-          content: "> 消息起始\n[m:1] 小明(10001): 你好\n> 消息结束",
-          entry: { kind: "fish.inbound", data: { chatKey: "qq:group:56", userId: "10001", nickname: "小明", text: "你好" } },
-        },
-        ctx,
-      )
-    ).wait(ctx);
-
-    // 非字符串 recap：连续 3 次 → profile_bad_shape → 降级机械换页
-    faux.setResponses([
-      fauxAssistantMessage('{"threads":[],"promises":[],"mood":"好","recap":["bad"]}'),
-      fauxAssistantMessage('{"threads":[],"promises":[],"mood":"好","recap":123}'),
-      fauxAssistantMessage('{"threads":[],"promises":[],"mood":"好","recap":{}}'),
-    ]);
-    const c1 = await open.compact(root, true);
-    assert.equal(c1.compacted, true);
-    assert.equal(c1.fallback, true, "非法类型 recap 必须触发重试直至机械降级");
-    assert.match(c1.detail ?? "", /profile_bad_shape/);
-  } finally {
-    await open.close();
   }
 });
 
@@ -1516,45 +1275,6 @@ test("stripHostRecallTail：无 </untrusted_group_chat> 旧格式下附件中的
   assert.match(strippedIndented, /尾随群友补充/);
 });
 
-test("旧剖面回读：正则由 context-memory.md 的 compact_profile_line 模板 + 四个状态词动态构造，自定义状态词下渲染↔回读闭环", () => {
-  const messages = loadPrompts(PROMPTS).messages;
-  const render = (table: Record<string, string>, quote: string, status: string, anchor?: number): string =>
-    renderTemplate(table["compact_profile_line"]!, { quote, anchor: anchor !== undefined ? `[m:${anchor}] ` : "", status });
-
-  // 默认文案：四种状态词与带/不带锚点的行都能回读并分到正确的桶
-  const def = previousProfileLineRe(messages);
-  const line = (quote: string, status: string, anchor?: number) => {
-    const m = def.re.exec(render(messages, quote, status, anchor));
-    return m ? { quote: m[1], anchor: m[2], status: m[3] } : undefined;
-  };
-  assert.deepEqual(line("上树掏鸟窝", def.threadDone, 7), { quote: "上树掏鸟窝", anchor: "7", status: def.threadDone });
-  assert.deepEqual(line("刚在刷手机", def.promiseOpen), { quote: "刚在刷手机", anchor: undefined, status: def.promiseOpen });
-  assert.deepEqual(
-    [def.threadOpen, def.threadDone, def.promiseOpen, def.promiseDone],
-    [messages["compact_thread_open"], messages["compact_thread_done"], messages["compact_promise_open"], messages["compact_promise_done"]],
-  );
-  assert.equal(def.re.exec("- 「x」（进行中） 噪声"), null, "行尾多余内容不匹配");
-
-  // 自定义状态词（含正则元字符）与自定义行骨架：渲染与回读同源，照常闭环
-  const custom: Record<string, string> = {
-    ...messages,
-    compact_profile_line: "《{{quote}}》[{{anchor}}]<{{status}}>",
-    compact_thread_open: "未完*待续",
-    compact_thread_done: "已(收)尾",
-    compact_promise_open: "欠着",
-    compact_promise_done: "给了",
-  };
-  const cus = previousProfileLineRe(custom);
-  const read = (quote: string, status: string, anchor?: number) => cus.re.exec(render(custom, quote, status, anchor));
-  assert.deepEqual([...read("a.b", cus.threadOpen, 3)!.slice(1)], ["a.b", "3", cus.threadOpen]);
-  assert.deepEqual([...read("c+d", cus.promiseDone)!.slice(1)], ["c+d", undefined, cus.promiseDone]);
-  assert.equal(read("x", "进行中"), null, "旧默认状态词在自定义表下不再被当作状态词");
-  assert.equal(cus.re.exec("《a.b》[](欠着)"), null, "骨架不一致不得回读");
-
-  // 缺文案 fail-fast（TIME_HEADER_FALLBACK 之外的剖面链不允许静默降级）
-  assert.throws(() => previousProfileLineRe({}), /缺少文案 key/);
-});
-
 test("协议锚点对齐：消息起始/结束与 [潜水] 沉默令牌在 round-input.jsonc、agents/speaker/system.md 与代码常量之间单一事实源", () => {
   const messages = loadPrompts(PROMPTS).messages;
   assert.equal(messages["message_list_start"], MESSAGE_LIST_START);
@@ -1562,4 +1282,136 @@ test("协议锚点对齐：消息起始/结束与 [潜水] 沉默令牌在 round
   const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
   assert.ok(runtimeMd.includes("[潜水]"), "agents/speaker/system.md 必须明确说明 [潜水] 沉默协议");
   assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
+});
+
+test("mechanicalHandoff：新页起点 = 时间头 + 最后 ≤10 条 / ≤1500 字原话（群友与鱼自己），不含宿主尾段与 <system-reminder>", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const counted = renderCountedEntriesFromView({
+    entries: [
+      ...Array.from({ length: 14 }, (_, i) => ({
+        kind: "pi.user",
+        timestamp: new Date(2026, 10, 4, 10, i).getTime(),
+        model: [{ role: "user", content: `> 消息起始\n[m:${i + 1}] 群友甲(10001): 旧话${i}\n> 消息结束\n\n[记忆参考]\n- 群友甲：旧资料` }],
+      })),
+      { kind: "fish.outbound", data: { items: ["这是我说的"], at: new Date(2026, 10, 4, 11, 0).getTime() } },
+    ],
+  } as unknown as Parameters<typeof renderCountedEntriesFromView>[0], { nickname: "Elysia", userId: "3768557204" }, messages);
+  const handoff = mechanicalHandoff(counted, messages);
+  const lines = handoff.split("\n");
+  assert.match(lines[0]!, /^（前情 \d+ 条 · 2026-11-04 \d\d:\d\d ~ 2026-11-04 \d\d:\d\d）$/, `时间头: ${lines[0]}`);
+  assert.match(lines[1]!, /^\[历史消息\]$/);
+  assert.match(handoff, /Elysia\(3768557204\): 这是我说的/, "鱼自己的出站原话必须进切片");
+  assert.match(handoff, /群友甲\(10001\): 旧话13/, "最新的群友原话必须进切片");
+  assert.match(handoff, /（前情 10 条/, "只保留最后 10 条真实条目");
+  assert.doesNotMatch(handoff, /旧话[0-4]\b/, "超出 10 条的旧消息应被丢弃");
+  assert.doesNotMatch(handoff, /记忆参考|旧资料/, "宿主 [记忆参考] 尾段不得进切片");
+  assert.doesNotMatch(handoff, /消息起始|消息结束/, "消息边界标签不得进切片");
+  assert.equal(mechanicalHandoff([], messages).split("\n").length, 1, "空页只有时间头");
+  assert.ok(handoff.length <= 1500 + lines[0]!.length + 1, `切片主体 ≤ 1500 字，实际 ${handoff.length}`);
+
+  // 超长单条：截断到 1500 字符预算内（含包裹头尾）
+  const long = renderCountedEntriesFromView({
+    entries: [{
+      kind: "pi.user",
+      timestamp: 1,
+      model: [{ role: "user", content: `> 消息起始\n[m:1] 群友甲(10001): ${"长".repeat(3000)}\n> 消息结束\n\n<system-reminder kind=\"round\">宿主提醒</system-reminder>` }],
+    }],
+  } as unknown as Parameters<typeof renderCountedEntriesFromView>[0], { nickname: "Elysia", userId: "1" }, messages);
+  const longHandoff = mechanicalHandoff(long, messages);
+  assert.ok(longHandoff.length <= HANDOFF_TAIL_MAX_CHARS + lines[0]!.length + 1, `超长页仍封顶 1500，实际 ${longHandoff.length}`);
+  assert.doesNotMatch(longHandoff, /system-reminder|宿主提醒/, "<system-reminder> 宿主块必须剥离");
+  assert.match(longHandoff, /\[历史消息\]/);
+});
+
+test("长期记忆抽取：换页返回后后台异步执行、drainPendingExtracts 可等待落库，抽取失败走 MemoryExtractError 且不破坏换页", async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const open = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-m-")),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-w-")),
+    emit: () => {},
+    react: () => {},
+  });
+  const prompts = loadPrompts(PROMPTS);
+  const errors: unknown[] = [];
+  const saved: string[] = [];
+  let release: (() => void) | undefined;
+  let blockKnownMemory = true;
+  const compactor = createCompactor({
+    prompts,
+    maxTokens: 1,
+    onError: (error) => errors.push(error),
+    memoryKeyOf: () => "elysia",
+    extract: { models, model: { provider: faux.provider.id, modelId: faux.models[0].id }, prompts },
+    savePendingMemories: async (_key, outcome) => {
+      saved.push(outcome.status);
+    },
+    knownMemory: async () => {
+      // 首次抽取卡住直到显式放行：证明 maybeCompact 不会等它
+      if (blockKnownMemory) {
+        blockKnownMemory = false;
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return { text: "", subjects: [] };
+    },
+  });
+  try {
+    const conv = await open.group("qq:group:异步抽取");
+    faux.setResponses([fauxAssistantMessage("收到")]);
+    await (
+      await conv.submit(
+        { type: "input", entry: { kind: "fish.inbound", data: { userId: "10001", nickname: "小明", text: "今晚吃火锅" } }, content: "> 消息起始\n[m:1] 小明(10001): 今晚吃火锅\n> 消息结束" },
+        ctx,
+      )
+    ).wait(ctx);
+    faux.setResponses([fauxAssistantMessage('{"candidates":[],"skipped":0}')]);
+
+    // ① 抽取卡在 knownMemory 时，换页已经完成并返回
+    const done = await compactor.maybeCompact(conv, true);
+    assert.equal(done.compacted, true);
+    assert.equal(saved.length, 0, "抽取未放行前不应落库");
+    assert.ok(release, "后台抽取应已启动并卡在 knownMemory");
+    let drained = false;
+    const draining = compactor.drainPendingExtracts().then(() => { drained = true; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(drained, false, "在途抽取未完成时 drainPendingExtracts 必须等待");
+    release!();
+    await draining;
+    assert.equal(saved.length, 1, `放行后 drain 等到抽取落库 errors=${errors.map(String).join(";")}`);
+    assert.equal(errors.length, 0);
+    await compactor.drainPendingExtracts(); // 无在途任务时立即返回
+
+    // ② 抽取模型输出坏 JSON：失败只经 MemoryExtractError 上报，换页结果不变，不产生 unhandledRejection
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown): void => { unhandled.push(error); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // 换页后新页只有 pi.reset，先再跑一轮真实对话才有可换页条目
+      faux.setResponses([fauxAssistantMessage("收到")]);
+      await (
+        await conv.submit(
+          { type: "input", entry: { kind: "fish.inbound", data: { userId: "10001", nickname: "小明", text: "明天去爬山" } }, content: "> 消息起始\n[m:2] 小明(10001): 明天去爬山\n> 消息结束" },
+          ctx,
+        )
+      ).wait(ctx);
+      faux.setResponses([fauxAssistantMessage("这不是 JSON")]);
+      const failed = await compactor.maybeCompact(conv, true);
+      assert.equal(failed.compacted, true, "抽取失败不得破坏已完成的换页");
+      await compactor.drainPendingExtracts();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(saved.length, 1, "抽取失败不落库");
+      assert.equal(errors.length, 1, `应上报 1 次抽取失败: ${errors.map(String).join("; ")}`);
+      assert.ok(errors[0] instanceof MemoryExtractError, "失败必须是 MemoryExtractError");
+      assert.equal(unhandled.length, 0, "后台抽取失败不得产生 unhandledRejection");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  } finally {
+    await open.close();
+  }
 });

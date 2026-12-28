@@ -66,7 +66,7 @@
     "maxTokens": 25000,
     "byModel": {}
   },
-  "_compact": "注释：群聊与私聊统一按最近一次真实模型请求的 input+cacheRead tokens 在完整轮次结束后触发换页，不截断消息。maxTokens 为默认阈值（默认 25000）；byModel 可按 provider 或 provider/model 覆盖，精确模型键优先。旧 groupReadMessages/maxEntries/maxChars 已停用",
+  "_compact": "注释：群聊与私聊统一按最近一次真实模型请求的 input+cacheRead tokens 在完整轮次结束后触发换页，不截断消息。换页零 LLM：直接保留最后 ≤10 条 / ≤1500 字原话切片作新页起点，不做摘要压缩；长期记忆在换页后后台异步抽取。maxTokens 为默认阈值（默认 25000）；byModel 可按 provider 或 provider/model 覆盖，精确模型键优先。旧 groupReadMessages/maxEntries/maxChars 已停用",
   "weeklyGroupId": "",
   "memeCooldownMinutes": 8,
   "_voiceHintProbability": "注释：语音轻推概率（0–1 的小数，缺省 0.2）——群聊 [特别关注] / [主人] 与私聊 [主人] 发言的轮次，按此概率在本轮 round 块附一条 say_voice 语音提醒；0 = 关闭，1 = 每轮必推。平台不支持语音或该人格未配音色时始终不推。热生效，非法值告警保留缺省",

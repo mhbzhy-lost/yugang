@@ -13,7 +13,7 @@
  *    onPhase(open, backlog) / onShard(items)，回调里调 `renderOpenMessageList` /
  *    `renderBrowseOpportunity`（与 index.ts L1277/L1298/L1335 同一入口）；
  *  - GIF：随 ambient 标准消息列表；新闻：独立 Agent 的 user 任务 `buildNewsAgentTask`
- *   （候选清单，system 在 agents/news/）；换页：`buildProfileHandoff`（src/compact.ts）。
+ *   （候选清单，system 在 agents/news/）；换页：`mechanicalHandoff`（src/compact.ts，零 LLM 原话切片）。
  * 测试只提供固定内存输入（消息/合集/卡片/entry）与文案表，不做任何文本拼装。
  *
  * 比较口径（decisions §10）：多段模板按矩阵顺序以一个空行连接后 `assert.equal` 精确比较
@@ -318,10 +318,7 @@ interface HistoryHarnessOptions {
 }
 
 /** 真 harness 的换页入口：真实 submit 产出 fish.inbound/fish.outbound，再由真 compact 读 pi.reset。 */
-async function compactHistoryScene(
-  submit: HistoryHarnessOptions["submit"],
-  compactResponses?: readonly string[],
-): Promise<Triggered> {
+async function compactHistoryScene(submit: HistoryHarnessOptions["submit"]): Promise<Triggered> {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -347,11 +344,12 @@ async function compactHistoryScene(
       current = at;
     };
     await submit(root, setNow, faux);
-    const defaultProfile = '{"threads":[{"quote":"并列第一这招最省事","anchor":"2123920686","status":"open"}],"promises":[{"quote":"我待会儿去看看","status":"open"}],"mood":"轻松闲聊","recap":"阿蓝提议并列第一最省事，群员答应待会儿去看看，有人提醒看完记得说说。"}';
-    const replies = (compactResponses ?? [defaultProfile]).map((r) => fauxAssistantMessage(r));
-    faux.setResponses(replies);
+    // 换页零 LLM：不预设摘要响应，任何模型调用都会耗尽 faux 响应而失败
+    faux.setResponses([]);
+    const callsBefore = faux.state.callCount;
     const compacted = await fish.compact(root);
     assert.equal(compacted.compacted, true, "真实 compact 未触发");
+    assert.equal(faux.state.callCount, callsBefore, "换页不得调用任何模型");
     const view = await root.context(ctx);
     const reset = view.entries.find((entry) => entry.kind === "pi.reset");
       assert.ok(reset, "真实 compact 没有写入 pi.reset");
@@ -633,7 +631,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
     return { ...round, via: "backgroundTextOf(短标记) → withContext(背景行)" };
   },
 
-  // 换页：剖面卡片 + 标准消息列表尾巴（decisions §7.2 history-reset）
+  // 换页：机械时间头 + 标准消息列表尾巴（decisions §7.2 history-reset）
   history_reset: () => compactHistoryScene(async (root, setNow, faux) => {
     const first = renderOpenMessageList(
       [{ messageId: 2123920686, userId: 1066598141, nickname: "阿蓝", text: "并列第一这招最省事" }],
@@ -665,7 +663,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
     }, ctx)).wait(ctx);
   }),
 
-  // 换页：当页模型实际见过合集时，尾巴在完整历史列表后保留该附件（decisions §7.2）
+  // 换页：当页模型实际见过合集时，尾巴在完整历史列表后保留该附件（decisions §7.2 history-forward）
   history_forward: () => compactHistoryScene(async (root, setNow, faux) => {
     const forward: ForwardAttachment = { id: "fwd-hist", sourceMessageId: 2123920700, total: 2, children: FORWARD_CHILDREN, truncated: false };
     const anchor = incoming({
@@ -699,7 +697,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
       content: "再补充一句",
       entry: { kind: "fish.inbound", data: { chatKey: GROUP, userId: "1066598141", nickname: "阿蓝", text: "再补充一句" } },
     }, ctx)).wait(ctx);
-  }, ["not-json", "not-json", "not-json"]),
+  }),
 };
 
 // ── 权威矩阵与 helper 严格性 ─────────────────────────────────────────────

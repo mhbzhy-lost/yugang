@@ -316,50 +316,29 @@ GIF 消息进入标准消息列表，任务放在列表后：
 
 ### 7.1 压缩调用
 
-压缩时将 `prompt/handoff.md` 替换变量后作为单条 user message：
-
-```text
-handoff.md 原文
-{{transcript}} → 本页对话记录
-{{previous}}   → 上一页剖面或“（无）”
-```
-
-压缩输出为 `threads / promises / mood / recap` JSON，正常换页只输出纯摘要卡片（≤800 字，不再附带原文尾巴）；LLM 全败时的机械降级路径保留双封顶短尾（≤10 条真实条目且 ≤1500 字符，跳过 `[潜水]`）。
+换页零 LLM：不调用任何摘要模型。新页起点是被压缩页最后 ≤10 条真实条目且 ≤1500 字符的机械原话切片（群友原话 + 鱼发出去的话，跳过 `[潜水]`），顶部一行机械时间说明（起止时间与条数取自 entry 时间戳）。长期记忆抽取在换页落盘后后台异步执行，不阻塞新页对话。
 
 ### 7.2 换页历史头
 
-换页不是新建 conversation，而是同一会话 `conversation.reset()` 后形成 `pi.reset` user 历史头。正常换页为纯摘要剖面卡片（不含 `[历史消息]` 原文尾巴）。以下具体值同时作为权威机械测试模板：
+换页不是新建 conversation，而是同一会话 `conversation.reset()` 后形成 `pi.reset` user 历史头（机械时间头 + 双封顶原话尾巴）。以下具体值同时作为权威机械测试模板：
 
-<!-- input-template:history-profile -->
+<!-- input-template:history-reset -->
 ```text
 （前情 3 条 · 2026-11-04 10:00 ~ 2026-11-04 10:05）
-活跃成员：阿蓝(1066598141)、[有人@我](2627618651)
-进行中的话头/梗：
-- 「并列第一这招最省事」[m:2123920686] （进行中）
-你的未完话头与承诺：
-- 「我待会儿去看看」（未兑现）
-氛围：轻松闲聊
-前情摘要：阿蓝提议并列第一最省事，群员答应待会儿去看看，有人提醒看完记得说说。
-```
-
-以下 `history-tail` 仅用于机械降级短尾的格式参考；当 LLM 全败触发 `mechanicalHandoff` 且被压缩页包含合集时，降级历史头保留该附件：
-
-<!-- input-template:history-tail -->
-```text
 [历史消息]
 [m:2123920686] 阿蓝(1066598141): 并列第一这招最省事
 Elysia(3768557204): 我待会儿去看看
 [m:2123920695] [有人@我](2627618651): 看完记得说说
 ```
 
-这个群员自己的行没有 `[m:id]`，这是机械事实而不是格式特权：它的话来自 `fish.outbound` entry，entry 里
+鱼自己的行没有 `[m:id]`，这是机械事实而不是格式特权：它的话来自 `fish.outbound` entry，entry 里
 没有真实消息 id（实际 id 只在发送成功后由 drain 记进 `fish.sentmap`）；历史尾是 entry 的逐字投影，
 缺真实 id 就省略锚点，不编造、也不为了好看回头补一条不存在的时间线（与合集子消息“不伪造 ID/QQ”
 同一条规则）。群友行照常带锦点。
 
-当 LLM 全败走机械降级且当页模型实际见过合集时，降级历史头为单块（机械时间头 + 双封顶短尾 + 合集附件）：
+当被压缩页包含合集时，历史头为单块（机械时间头 + 双封顶尾巴 + 合集附件）：
 
-<!-- input-template:history-forward-fallback -->
+<!-- input-template:history-forward -->
 ```text
 （前情 1 条 · 2026-11-04 10:00 ~ 2026-11-04 10:00）
 [历史消息]
@@ -384,7 +363,7 @@ Elysia(3768557204): 我待会儿去看看
 - 不把 system、历史和工具定义拼成所谓“历史完整请求”；
 - 不为了 inline 图片拆散标准消息列表；
 - 不给主模型或 fallback 模型提供未压缩原图；
-- 不修改现有压缩 prompt 和压缩输出合同。
+- 换页不调用任何模型。
 
 ## 9. 实施状态
 
@@ -417,8 +396,8 @@ Elysia(3768557204): 我待会儿去看看
   {"scene":"forward_reply","templates":["forward-reply"]},
   {"scene":"forward_recent","templates":["forward-recent"]},
   {"scene":"forward_background","templates":["forward-background"]},
-  {"scene":"history_reset","templates":["history-profile"]},
-  {"scene":"history_forward","templates":["history-forward-fallback"]}
+  {"scene":"history_reset","templates":["history-reset"]},
+  {"scene":"history_forward","templates":["history-forward"]}
 ]
 ```
 
@@ -430,4 +409,4 @@ Elysia(3768557204): 我待会儿去看看
 - 测试触发器覆盖矩阵全部 scene，且不得复制生产组装函数来生成 actual。无法从真实入口取得 content 时记为失败或阻塞，不修改生产代码增加测试后门。
 - 测试只读解析标记后的一个 fenced code block；缺标记、重复标记、非法 JSON、矩阵缺场景或残留 `<...>` 占位符均直接失败。仅移除围栏及围栏前一个换行，不改动模板正文。
 - 测试实现与生产实现分属独立任务和独立 subagent。测试任务不得修改本决策文档或生产代码；actual 与权威模板不一致时交回对应生产任务修复，不得改写模板迁就实现。
-- §7.1 的压缩 handoff 调用不在本矩阵内，继续由 `prompt/handoff.md` 零改动检查与既有压缩测试保证。
+- §7 的换页不调用模型，历史头由 `history_reset` / `history_forward` 场景与既有换页测试保证。

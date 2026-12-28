@@ -484,16 +484,15 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
     return origContext999(...a);
   }) as typeof conv999.context;
   let calls999 = 0;
-  let compactPromptSeen = false;
+  const resetEvents999: string[] = [];
+  spyReset(t, conv999, resetEvents999);
   const origStream = state.models.streamSimple;
   t.after(() => {
     state.models.streamSimple = origStream;
   });
   state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: Array<{ content?: unknown }> }) => {
-    const firstText = typeof ctxArg.messages[0]?.content === "string" ? ctxArg.messages[0].content : "";
-    if (firstText.includes("threads") || firstText.includes("交接") || firstText.includes("对话记录")) {
-      compactPromptSeen = true;
-      return makeStream(assistantMsg(model, [{ type: "text", text: '{"threads":[],"promises":[],"mood":"平和"}' }], "stop"));
+    if (isMemoryExtractPrompt(ctxArg.messages)) {
+      return makeStream(assistantMsg(model, [{ type: "text", text: '{"candidates":[],"skipped":0}' }], "stop"));
     }
     calls999 += 1;
     return makeStream(assistantMsg(model, [], "error", "model_error"));
@@ -508,8 +507,8 @@ test("Review Focus #5 & Critical #2：无兜底保持 3 次重试+末次强制�
   });
   assert.equal(status999, "unanswered");
   assert.equal(calls999, 3, "无兜底群应保持 MAX_MODEL_ATTEMPTS = 3");
-  // 群聊持久化多模态 Speaker 统一走 compact.ts 换页摘要
-  assert.equal(compactPromptSeen, true, "无兜底群第 3 次尝试前触发统一强制换页");
+  // 换页改为机械原话切片零 LLM：验证第 3 次尝试前真实调用了 conv.reset 强制换页
+  assert.equal(resetEvents999.includes("compact"), true, "无兜底群第 3 次尝试前触发统一强制换页");
   // 生产模式（YUGANG_CONTAINER=1 → isReplayModeAllowed=false）submitRound 自身绝不为回放观测读 conv.context
   assert.equal(contextReadsDuring999, 0, "生产模式每轮不得为回放观测调用 conv.context");
   // F-d28a4c1a56de：失败 / 熔断轮同样登记 outcome 且带脱敏原因，不再被回放记成「沉默」
@@ -763,22 +762,25 @@ test("F-763db3d87a10 & F-5cab52925ca1：submitRound 提前成功/setConversation
 type RoundConv = Awaited<ReturnType<typeof runtime.conversationFor>>;
 type SubmitSeen = { type: string; entry: unknown };
 
-/** 识别换页摘要请求：与上方 Review Focus #5 用例同判据（首条提示含 threads / 交接 / 对话记录）。 */
-function isCompactPrompt(messages: Array<{ content?: unknown }>): boolean {
-  const first = typeof messages[0]?.content === "string" ? messages[0].content : "";
-  // 群聊直接起新页后异步解耦的记忆抽提提示词（含「试金石」）不是换页摘要，不计入 compact 事件
-  if (first.includes("试金石")) return false;
-  return first.includes("threads") || first.includes("交接") || first.includes("对话记录");
-}
-
-const COMPACT_SUMMARY = '{"threads":[],"promises":[],"mood":"平和"}';
-/** 群聊直接起新页后异步解耦的记忆抽提请求（与主模型同模型，会打到同一个 streamSimple mock）：单独识别并不计入 calls。 */
+/** 换页后台异步记忆抽提请求（与主模型同模型，会打到同一个 streamSimple mock）：单独识别并不计入 calls。 */
 function isMemoryExtractPrompt(messages: Array<{ content?: unknown }>): boolean {
   const first = typeof messages[0]?.content === "string" ? messages[0].content : "";
   return first.includes("试金石");
 }
 
-/** 换页内部会连发剖面 / 记忆抽取多次请求：把连续的 compact 标记折叠成一个（换页是不可分割的单元）。 */
+/** 换页改为机械原话切片零 LLM：直接监听 conv.reset 记录真实换页发生时机。 */
+function spyReset(t: TestContext, conv: RoundConv, events: string[]): void {
+  const origReset = conv.reset.bind(conv);
+  conv.reset = (async (...args: Parameters<typeof conv.reset>) => {
+    events.push("compact");
+    return origReset(...args);
+  }) as typeof conv.reset;
+  t.after(() => {
+    conv.reset = origReset;
+  });
+}
+
+/** 折叠连续的 compact 标记（单次换页视为不可分割单元）。 */
 function collapseCompactions(events: string[]): string[] {
   const out: string[] = [];
   for (const event of events) {
@@ -812,10 +814,10 @@ test("候选循环合并回归 #1：单候选末次尝试前的预置强制换�
   const run = async (detail: string, messageId: string, modelAttempts?: number): Promise<string[]> => {
     state.modelCircuit.reset();
     const events: string[] = [];
+    spyReset(t, conv, events);
     state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
-      if (isCompactPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
-        events.push("compact");
-        return makeStream(assistantMsg(model, [{ type: "text", text: COMPACT_SUMMARY }], "stop"));
+      if (isMemoryExtractPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
+        return makeStream(assistantMsg(model, [{ type: "text", text: '{"candidates":[],"skipped":0}' }], "stop"));
       }
       events.push(`${model.provider}/${model.id}`);
       return makeStream(assistantMsg(model, [], "error", detail));
@@ -857,14 +859,11 @@ test("候选循环合并回归 #2：context_overflow 强制换页后的重投—
     const conv = await runtime.conversationFor(chatKey);
     const seen = spySubmits(t, conv);
     const calls: string[] = [];
+    spyReset(t, conv, calls);
     state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
       const key = `${model.provider}/${model.id}`;
       if (isMemoryExtractPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
         return makeStream(assistantMsg(model, [{ type: "text", text: '{"candidates":[],"skipped":0}' }], "stop"));
-      }
-      if (isCompactPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
-        calls.push("compact");
-        return makeStream(assistantMsg(model, [{ type: "text", text: COMPACT_SUMMARY }], "stop"));
       }
       calls.push(key);
       if (isSpeakerCall(ctxArg)) return speakerSay(model, "换页后收到");
@@ -1077,10 +1076,10 @@ test("双模型链 (b)：M1 open、空闲轮仅剩 [M2] 时，M2 遇 immediate �
   const run = async (detail: string, messageId: string): Promise<{ status: string; events: string[] }> => {
     state.modelCircuit.reset();
     const events: string[] = [];
+    spyReset(t, conv, events);
     state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
-      if (isCompactPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
-        events.push("compact");
-        return makeStream(assistantMsg(model, [{ type: "text", text: COMPACT_SUMMARY }], "stop"));
+      if (isMemoryExtractPrompt(ctxArg.messages as Array<{ content?: unknown }>)) {
+        return makeStream(assistantMsg(model, [{ type: "text", text: '{"candidates":[],"skipped":0}' }], "stop"));
       }
       events.push(`${model.provider}/${model.id}`);
       return makeStream(assistantMsg(model, [], "error", detail));

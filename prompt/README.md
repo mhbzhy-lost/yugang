@@ -29,7 +29,6 @@
 | `ops.md` | 主人私聊运维工具 `config` 使用约束 |
 | `people.md` | 静态人物档（主人与基础关系） |
 | `group-profile.md` | 群档案模板 |
-| `handoff.md` | 上下文换页剖面卡片提示词（群聊与私聊统一按热配置 `compact.maxTokens` 换页，默认 25000） |
 | `memory-*.md` / `slang-*.md` | 记忆抽取/去重/脱敏与热梗百科提炼提示词 |
 | `messages/*.jsonc` | 5 份带注释 JSONC 托管文案表（`round-input` / `egress-errors` / `context-memory` / `subagents` / `human-commands`） |
 | `guides/*.md` / `frames/*.md` | 长指南与多行单轮模板 |

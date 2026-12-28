@@ -344,6 +344,8 @@ export interface Fish {
   toolNames: string[];
   /** 压缩一次上下文；没到阈值就什么都不做。 */
   compact(conversation: Conversation, force?: boolean): Promise<CompactResult>;
+  /** 等待换页后触发的后台记忆抽取全部收尾（单测与离线脚本用）。 */
+  drainCompactionExtracts(): Promise<void>;
   /** 待审记忆一览（全局单视图）：按人格分组，组内最旧在前；不含没注册人格的残留 doc。 */
   pendingMemories(): Promise<{ persona: string; entries: PendingMemoryEntry[] }[]>;
   /** 同意父条目或一个子项：公共必须携带内存公共化准备；私有并入来源会话。 */

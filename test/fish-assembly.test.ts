@@ -243,8 +243,8 @@ test("compact 正常剖面换页后刷新记忆快照并出现新人物画像", 
   }
 });
 
-test("compact 无文本降级换页与剖面失败降级换页后同样刷新快照", async () => {
-  // 分支一：页里只有 engage_tick（无文本）→ no_summary_text 降级
+test("compact 无文本页与有真实条目页都零 LLM 换页并刷新快照", async () => {
+  // 分支一：页里只有 engage_tick（无文本）→ 零 LLM 换页成只有时间头的新页，同样刷新快照
   {
     const { fish } = await boot({ compact: { maxTokens: 1 } });
     const open = await fish;
@@ -257,14 +257,13 @@ test("compact 无文本降级换页与剖面失败降级换页后同样刷新快
       }, ctx);
       const done = await open.compact(conv, true);
       assert.equal(done.compacted, true, JSON.stringify(done));
-      assert.equal(done.fallback, true);
-      assert.equal(done.detail, "no_summary_text");
+      assert.equal(done.fallback, undefined);
       assert.ok(((await snapshotOf(open, conv.id))?.refreshedAt ?? 0) > 1);
     } finally {
       await open.close();
     }
   }
-  // 分支二：剖面有界重试全败 → 机械降级
+  // 分支二：换页零 LLM，不预设任何模型响应
   {
     const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
     const open = await fish;
@@ -275,10 +274,12 @@ test("compact 无文本降级换页与剖面失败降级换页后同样刷新快
         snap.refreshedAt = 1;
       }, ctx);
       await chatRound(open, faux, conv, "随便聊聊");
-      faux.setResponses([fauxAssistantMessage("不是 JSON"), fauxAssistantMessage("还是不行"), fauxAssistantMessage("{}")]);
+      faux.setResponses([]);
+      const beforeCalls = faux.state.callCount;
       const done = await open.compact(conv, true);
       assert.equal(done.compacted, true, JSON.stringify(done));
-      assert.equal(done.fallback, true);
+      assert.equal(done.fallback, undefined, "机械原话切片是唯一正常路径");
+      assert.equal(faux.state.callCount, beforeCalls, "换页不得调用任何模型");
       assert.ok(((await snapshotOf(open, conv.id))?.refreshedAt ?? 0) > 1);
     } finally {
       await open.close();
@@ -751,20 +752,20 @@ test("旧库残留私聊 MemorySnapshotDoc 重启预热后 section(memory) 与 r
   }
 });
 
-test("私聊会话触发 compact 换页：handoff 正常成功，但不抽取记忆且不写 pending/private/snapshot", async () => {
+test("私聊会话触发 compact 换页：零 LLM 机械换页，不抽取记忆且不写 pending/private/snapshot", async () => {
   const PRIVATE = "qq:private:2928390812";
   const { faux, fish } = await boot({ compact: { maxTokens: 1 } });
   const open = await fish;
   try {
     const conv = await open.group(PRIVATE);
     await chatRound(open, faux, conv, "我平时特别喜欢喝冰美式");
-    // 只提供 1 次响应给 handoff；如果误触发记忆抽取，第二次调用会耗尽响应或写入 pending
+    // 换页零 LLM；如果误触发记忆抽取，会调用模型或写入 pending
     const beforeCalls = faux.state.callCount;
-    faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[{"quote":"在的","status":"open"}],"mood":"私聊"}')]);
+    faux.setResponses([]);
     const done = await open.compact(conv, true);
     assert.equal(done.compacted, true, JSON.stringify(done));
-    assert.equal(done.fallback, undefined, "私聊 handoff 应正常完成");
-    assert.equal(faux.state.callCount - beforeCalls, 1, "私聊换页只能调用 1 次 handoff，不得触发记忆抽取");
+    assert.equal(done.fallback, undefined, "私聊换页应正常完成");
+    assert.equal(faux.state.callCount - beforeCalls, 0, "私聊换页不得调用任何模型，也不得触发记忆抽取");
 
     const pending = await open.harness.snapshot(MemoryPendingDoc, PERSONA, ctx);
     assert.equal(pending?.entries.length ?? 0, 0, "私聊换页不得写入 MemoryPendingDoc");

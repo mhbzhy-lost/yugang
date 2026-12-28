@@ -1,35 +1,23 @@
 /**
- * 上下文压缩：纯摘要换页（结构化剖面卡片 + 3–5 句纯第三人称事实前情）。
+ * 上下文换页：零 LLM 摘要的机械原话切片 + 长期记忆后台异步抽取。
  *
  * pi-durable 自带的 compaction 会在中途注入一段库自带的提示词，我们关掉了（不可审查）。
- * 这里自己实现：攒到阈值后，让模型读一遍最近的对话，产出一张严格字段化的剖面卡片与
- * 3–5 句纯第三人称事实前情（recap），然后 conversation.reset(handoff)——正常换页仅保留
- * 纯摘要（总上限 800 字，不抄机器人原话、不带原文尾巴）。LLM 全败时的机械降级路径保留
- * 双封顶短尾（≤10 条真实条目且 ≤1500 字符，跳过 [潜水] 行）。
+ * 这里自己实现：攒到阈值（或强制）后，直接把被压缩页最后 ≤10 条真实条目（≤1500 字符，
+ * 群友原话 + 鱼发出去的话，跳过 [潜水] 行）机械切进新页起点，顶部一行机械时间说明，
+ * 然后 conversation.reset(handoff)。任何模型都不参与换页，换页必须总能完成。
  *
- * 三道机械防线：逐字引用校验（话头 / 承诺的 quote 与 [m:id] 锚点必须逐字命中本页
- * transcript 或上一页剖面结构化条目，否则丢条目；上一页自由文本 recap 不入校验语料）；
- * 事务性（卡片校验通过才 reset，失败保留原页）；有界重试（3 次）耗尽后走机械降级换页
- * ——机械时间头 + 双封顶短尾原文，任何模型都不再参与，不许在失败页上死循环。
+ * 长期记忆抽取与换页解耦：reset 前从只读 view 快照同步备好转录，reset 成功后在后台
+ * 异步执行 knownMemory → extractMemories → savePendingMemories，不阻塞 maybeCompact 返回与
+ * 新页对话；失败只经 onError(MemoryExtractError) 上报，绝不产生 unhandledRejection。
+ * drainPendingExtracts 供单测与关停流程等待在途抽取收尾。
  *
- * 跨页抗漂移：上一页剖面从 pi.reset head 提取，字段级合并（还开着的话头 / 未兑现
- * 承诺 verbatim 带入、完结的标掉），不重新叙事、不 summary-of-summary；提取失败按
- * 无旧剖面处理（首换页语义）。
- *
- * 剖面提示词在 prompt/handoff.md，卡片与机械时间头的渲染模板在 prompt/messages.md，
- * 降级告警文案同在 prompt/messages.md，和其它 prompt 一起受审查。
+ * 时间头与转录的渲染模板在 prompt/messages/context-memory.jsonc，和其它 prompt 一起受审计。
  */
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { loadDefaultMessages, renderPromptMessage, renderTemplate, requireMessage, type PromptSet } from "./prompt/index.ts";
-import {
-  buildCandidateChain,
-  classifyFallbackError,
-  runWithModelFallback,
-  type FallbackErrorClassification,
-  type ModelCircuitBreaker,
-} from "./model/fallback.ts";
+import type { ModelCircuitBreaker } from "./model/fallback.ts";
 import { MESSAGE_LIST_END, MESSAGE_LIST_START, renderMessageLine, renderMessageList, type MessageTable, type ModelMessage } from "./channel/model-input.ts";
 /** 历史遗留被动条目 kind（仅防旧库残留双计，不再新写）。 */
 const LEGACY_SPEAKER_REPLY_KIND = "fish.speaker_reply";
@@ -41,17 +29,18 @@ import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 import { splitBypass } from "./qq/bypass.ts";
 
 const ctx = BACKGROUND_CONTEXT;
+type ContextView = Awaited<ReturnType<Conversation["context"]>>;
 
 /**
  * 开窗积压注入轮（injection）与 open 窗 shard 轮（ambient，engagement=next）的 entry kind：
- * 背景板 / 分片摘要不是群友原话——不写 fish.inbound、不进摘要与记忆抽取，
- * 但计入换页阈值（entries）：它们真实占用模型上下文。行是否进 T12 的机械尾巴由 T12 裁定。
+ * 背景板 / 分片摘要不是群友原话——不写 fish.inbound、不进记忆抽取，
+ * 但计入换页阈值（entries）：它们真实占用模型上下文。行是否进机械尾巴由 renderCountedEntries 裁定。
  */
 export { MEMORY_ENGAGE_KIND };
 
 /**
  * worker 轮（弹药逛轮，外部计划 Task E4）的 entry kind：触发语是宿主任务文案，不是群友
- * 原话——不写 fish.inbound、不进摘要与记忆抽取，但计入换页阈值（entries 与 chars：
+ * 原话——不写 fish.inbound、不进记忆抽取，但计入换页阈值（entries 与 chars：
  * worker 会话也要能被顶到换页，否则上下文无限涨），原文行进换页尾巴（同 engage_tick 口径）。
  */
 export const MEMORY_WORKER_KIND = "fish.worker_round";
@@ -59,7 +48,7 @@ export const MEMORY_WORKER_KIND = "fish.worker_round";
 /**
  * 异步子代理结果回注轮（src/app/async-jobs.ts，trigger.kind=subagent_result）的 entry kind：触发语是宿主拼的
  * `[子代理回执]` 帧（任务简述 + <untrusted_subagent_result> 脱敏摘要），不是群友原话——不写 fish.inbound、
- * 不进摘要与记忆抽取（renderMemoryTranscriptFromView 只认 pi.user / fish.inbound / fish.outbound），但计入换页阈值。
+ * 不进记忆抽取（renderMemoryTranscriptFromView 只认 pi.user / fish.inbound / fish.outbound），但计入换页阈值。
  */
 export const MEMORY_SUBAGENT_RESULT_KIND = "fish.subagent_result";
 
@@ -74,27 +63,18 @@ export class MemoryExtractError extends Error {
 }
 
 export interface CompactorOptions {
-  models: Models;
-  /** 用来生成剖面卡片的模型；比主模型便宜一档即可。 */
-  model: { provider: string; modelId: string };
   prompts: PromptSet;
   /** 单次请求上下文达到多少 tokens 就换页；只在完整轮次结束后判断。 */
   maxTokens: number;
   /** 现取的 token 阈值（热更新 / 按会话用）；给了就盖过静态值，换页检查时带入该会话 id。 */
   limits?: (conversationId?: ConversationId) => { maxTokens: number };
-  /** 按会话现取剖面生成模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
-  modelOf?: (conversationId: ConversationId) => { provider: string; modelId: string } | undefined;
-  /** 按会话现取剖面兜底模型链（models.fallbacks.main）。 */
-  fallbacksOf?: (conversationId: ConversationId) => readonly { provider: string; modelId: string }[];
-  /** 共享模型熔断器（可选）。 */
-  circuit?: ModelCircuitBreaker;
   /** conversation → 当前人格的鱼昵称与真实 self QQ；拿不到 QQ 时留空，不伪造。 */
   selfOf?: (conversationId: ConversationId) => { nickname: string; userId: string };
   onError?: (error: unknown) => void;
-  /** 换页 reset 成功后的宿主回调（刷新会话级头部记忆快照）；三条 reset 分支全覆盖，
+  /** 换页 reset 成功后的宿主回调（刷新会话级头部记忆快照）；
    *  回调自身与 onError 抛错都被吞掉，不影响已完成的换页、不触发二次 reset。 */
   onAfterReset?: (conversationId: ConversationId) => Promise<void>;
-  /** 记忆抽取用的模型与提示词；不给就不拍取。 */
+  /** 记忆抽取用的模型与提示词；不给就不抽取。 */
   extract?: {
     models: Models;
     model: { provider: string; modelId: string };
@@ -126,20 +106,16 @@ export interface CompactorOptions {
 export interface CompactResult {
   compacted: boolean;
   reason?: "below_threshold" | "empty" | "failed";
-  directReset?: boolean;
-  readCount?: number;
   entries?: number;
   chars?: number;
   /** 换页前最后一次普通模型请求的实际上下文 tokens（input + cacheRead）。 */
   tokens?: number;
-  /** 机械降级换页：摘要有界重试全败后的兜底（新页 = 尾部原文 + 机械时间头），换页已完成。 */
-  fallback?: boolean;
-  /** 剖面生成失败原因摘要（已脱敏，不含对话内容）；仅 fallback 时携带，供宿主告警日志使用。 */
-  detail?: string;
 }
 
 export interface Compactor {
   maybeCompact(conversation: Conversation, force?: boolean): Promise<CompactResult>;
+  /** 等待全部在途的后台记忆抽取收尾（成功或已上报失败）；无在途任务时立即返回。 */
+  drainPendingExtracts(): Promise<void>;
 }
 
 /**
@@ -160,6 +136,51 @@ async function notifyAfterReset(options: CompactorOptions, conversationId: Conve
 }
 
 export function createCompactor(options: CompactorOptions): Compactor {
+  const pendingExtracts = new Set<Promise<void>>();
+
+  const reportExtractErr = (error: unknown): void => {
+    try { options.onError?.(new MemoryExtractError(error)); } catch { /* 记录失败不能阻止换页 */ }
+  };
+
+  /**
+   * 后台记忆抽取：输入只读压缩前的只读 view 快照（调用方已同步备好 mt），
+   * 在途 Promise 记入 pendingExtracts 供 drainPendingExtracts 等待；任何失败都收敛到 reportExtractErr。
+   */
+  const startMemoryExtract = (
+    conversation: Conversation,
+    memoryKey: string,
+    mt: ReturnType<typeof renderMemoryTranscriptFromView>,
+  ): void => {
+    const extractCfg = options.extract;
+    const save = options.savePendingMemories;
+    if (!extractCfg || !save) return;
+    const task = (async (): Promise<void> => {
+      const known = options.knownMemory
+        ? await options.knownMemory(memoryKey, conversation.id, mt.subjects.map((e) => e.subject))
+        : { text: "", subjects: [] };
+      const extractFallbacks = extractCfg.fallbacksOf?.(conversation.id) ?? [];
+      const outcome = await extractMemories(
+        {
+          ...extractCfg,
+          model: extractCfg.modelOf?.(conversation.id) ?? extractCfg.model,
+          ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
+          ...(extractCfg.circuit ? { circuit: extractCfg.circuit } : {}),
+        },
+        { transcript: mt.transcript, known: known.text, subjects: [...known.subjects, ...mt.subjects], inboundTexts: mt.inboundTexts },
+      );
+      if (outcome.status === "parse_failed") throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
+      await save(memoryKey, outcome, conversation.id);
+      console.log(
+        outcome.status === "ok"
+          ? `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`
+          : "[鱼缸] 记忆无新候选",
+      );
+    })()
+      .catch((error: unknown) => reportExtractErr(error))
+      .finally(() => pendingExtracts.delete(task));
+    pendingExtracts.add(task);
+  };
+
   return {
     async maybeCompact(conversation, force = false) {
       const view = await conversation.context(ctx);
@@ -167,9 +188,6 @@ export function createCompactor(options: CompactorOptions): Compactor {
 
       const limits = options.limits ? options.limits(conversation.id) : { maxTokens: options.maxTokens };
       const tokens = latestRequestTokensFromView(view);
-      const reportExtractErr = (error: unknown): void => {
-        try { options.onError?.(new MemoryExtractError(error)); } catch { /* 记录失败不能阻止 reset */ }
-      };
       // 只在完整轮次结束后按真实 usage 判断；即使这一轮越过阈值，也先保留并处理完整消息。
       // 未超阈值直接短路返回，不再遍历渲染全量上下文。
       if (!force && (tokens === undefined || tokens < limits.maxTokens)) {
@@ -178,380 +196,54 @@ export function createCompactor(options: CompactorOptions): Compactor {
 
       const self = options.selfOf?.(conversation.id) ?? { nickname: "Elysia", userId: "" };
       const counted = renderCountedEntriesFromView(view, self, options.prompts.messages);
-      const transcript = counted.flatMap((e) => e.lines).join("\n");
       if (counted.length === 0) return { compacted: false, reason: "empty" };
 
+      // chars 仅用于审计日志；触发阈值只看真实请求的 tokens，不再按条数或字符数换页。
       const entries = counted.length;
-      // chars 仅用于审计日志；触发阈值只看下面真实请求的 tokens，不再按条数或字符数换页。
       const chars = counted.reduce((sum, entry) => sum + entry.chars, 0);
       const measured = { entries, chars, ...(tokens !== undefined ? { tokens } : {}) };
 
-      // 页里只有 engage_tick 这类无文本 entry（背景板轮把条数/字符阈值顶到）时没有可摘要的内容：
-      // 直接机械降级换页（时间头照旧），不做三次注定失败的摘要尝试
-      if (transcript.trim().length === 0) {
-        try {
-          await conversation.reset(mechanicalHandoff(counted, options.prompts.messages), ctx);
-          await notifyAfterReset(options, conversation.id);
-          return { compacted: true, ...measured, fallback: true, detail: "no_summary_text" };
-        } catch (error) {
-          options.onError?.(error);
-          return { compacted: false, reason: "failed", ...measured };
-        }
-      }
-
-      const extractAbort = new AbortController();
+      // 记忆抽取的输入在 reset 前从只读 view 快照同步备好：reset 不会破坏抽取所需数据。
       const memoryKey = options.memoryKeyOf?.(conversation.id);
-      if (!memoryKey && options.extract !== undefined) {
-        console.log("[鱼缸] 无记忆 key，跳过记忆抽取");
-      }
-      // 剖面卡片与记忆抽取均只读压缩前的只读 view 快照、零数据依赖，并发发起以砍半锁群耗时；
-      // 落库（savePendingMemories）仍在剖面成功后执行，剖面失败走机械降级时立即 abort 抽取且零副作用。
-      const startMemoryExtract = (): Promise<ExtractSaved | undefined> | undefined => {
-        if (!memoryKey || !options.extract || !options.savePendingMemories) return undefined;
-        const mt = renderMemoryTranscriptFromView(view);
-        if (mt.transcript.trim().length === 0) return undefined;
-        const extractCfg = options.extract;
-        return (async (): Promise<ExtractSaved | undefined> => {
-          const known = options.knownMemory
-            ? await options.knownMemory(memoryKey, conversation.id, mt.subjects.map((e) => e.subject))
-            : { text: "", subjects: [] };
-          if (extractAbort.signal.aborted) return undefined;
-          const extractFallbacks = extractCfg.fallbacksOf?.(conversation.id) ?? [];
-          const outcome = await extractMemories(
-            {
-              ...extractCfg,
-              model: extractCfg.modelOf?.(conversation.id) ?? extractCfg.model,
-              ...(extractFallbacks.length > 0 ? { fallbacks: extractFallbacks } : {}),
-              ...(extractCfg.circuit ? { circuit: extractCfg.circuit } : {}),
-              signal: extractAbort.signal,
-            },
-            { transcript: mt.transcript, known: known.text, subjects: [...known.subjects, ...mt.subjects], inboundTexts: mt.inboundTexts },
-          );
-          if (extractAbort.signal.aborted) return undefined;
-          if (outcome.status === "parse_failed") throw new Error(`memory_extract_${outcome.status}:${outcome.reason}`);
-          return outcome;
-        })().catch((error) => {
-          if (!extractAbort.signal.aborted) reportExtractErr(error);
-          return undefined;
-        });
-      };
+      const mt = memoryKey && options.extract && options.savePendingMemories
+        ? renderMemoryTranscriptFromView(view)
+        : undefined;
 
       try {
-        const previous = extractPreviousProfileFromView(view, options.prompts.messages);
-        const profileTask = profileBounded(options, conversation.id, options.modelOf?.(conversation.id) ?? options.model, transcript, previous);
-        const extractTask = startMemoryExtract();
-        const rawProfile = await profileTask;
-        const profile = pruneStaleCarryOver(rawProfile, transcript, previous, counted.length, Date.now());
-        const handoff = buildProfileHandoff(profile, counted, options.prompts.messages);
-        if (extractTask && memoryKey && options.savePendingMemories) {
-          try {
-            const outcome = await extractTask;
-            if (outcome) {
-              await options.savePendingMemories(memoryKey, outcome, conversation.id);
-              console.log(
-                outcome.status === "ok"
-                  ? `[鱼缸] 抽取 人${outcome.patch.people?.length ?? 0} 说法${outcome.patch.lore?.length ?? 0} 卡${outcome.patch.cards?.length ?? 0} 淘汰${outcome.patch.expire?.length ?? 0} skip${outcome.skipped}`
-                  : "[鱼缸] 记忆无新候选",
-              );
-            }
-          } catch (error) {
-            reportExtractErr(error);
-          }
-        }
-
+        const handoff = mechanicalHandoff(counted, options.prompts.messages);
         await conversation.reset(handoff, ctx);
         await notifyAfterReset(options, conversation.id);
-        return { compacted: true, ...measured };
       } catch (error) {
-        extractAbort.abort();
-        // 剖面生成有界重试全败（含逐字校验/JSON 形状不过）：机械降级换页——换页必须总能
-        // 完成，不许在失败页上死循环。新页 = 机械时间头 + 被压缩页尾部最近 50 条 entry 的
-        // 原文（顺序与格式照旧），照常 reset；reset 失败则保持原行为：报错、保留原页。
-        try {
-          await conversation.reset(mechanicalHandoff(counted, options.prompts.messages), ctx);
-          await notifyAfterReset(options, conversation.id);
-        } catch {
-          options.onError?.(error);
-          return { compacted: false, reason: "failed", ...measured };
-        }
-        return { compacted: true, ...measured, fallback: true, detail: errorDigest(error) };
+        options.onError?.(error);
+        return { compacted: false, reason: "failed", ...measured };
       }
+
+      // 换页已落盘：记忆抽取放到后台异步执行，不阻塞返回与新页对话。
+      if (memoryKey && mt && mt.transcript.trim().length > 0) startMemoryExtract(conversation, memoryKey, mt);
+
+      return { compacted: true, ...measured };
+    },
+
+    async drainPendingExtracts() {
+      // 等待期间新入队的任务也要等到；任务自带 catch，不会 reject
+      while (pendingExtracts.size > 0) await Promise.allSettled([...pendingExtracts]);
     },
   };
 }
 
-/** 剖面卡片的一个逐字引用字段：quote 必须逐字命中本页 transcript 或上一页剖面原文。 */
-export interface ProfileItem {
-  /** 逐字抄来的原文短语（禁转述）；机械校验 substring 命中才保留。 */
-  quote: string;
-  /** 话头所在消息的锚点（[m:<id>] 括号里的数字）；鱼自己的话没有锚点时缺省。 */
-  anchor?: string;
-  /** open = 还开着 / 未兑现；done = 本页内已完结 / 已兑现（不再跨页带入）。 */
-  status: "open" | "done";
-}
-
-/** 换页剖面：时间范围与活跃成员纯机械生成，话头 / 承诺逐字引用，氛围一行，可选纯第三人称事实前情。 */
-export interface PageProfile {
-  threads: ProfileItem[];
-  promises: ProfileItem[];
-  mood: string;
-  recap?: string;
-}
-
-/** 上一页剖面（字段级合并的输入）：profile 只保留还开着的条目；text 是旧页换页文本， */
-/** 作为带入条目逐字校验的 corpus（旧剖面里的 quote 在自己那页已经过同一道校验）； */
-/** at 是落页时间（pi.reset head 时间戳），T13 开窗弹药行的时间锚点消费它。 */
-interface PreviousProfile {
-  profile: PageProfile;
-  text: string;
-  at?: number;
-}
-
-/** 机械降级尾巴的条目上限与总字符上限：双封顶，不经过模型。 */
-const FALLBACK_TAIL_ENTRIES = 10;
-const FALLBACK_TAIL_MAX_CHARS = 1500;
-
-/** 剖面卡片（含时间头与前情摘要）的字数上限：机械裁决，超出时按序裁剪而不是放宽。 */
-const PROFILE_CARD_CHARS = 800;
-
-/** 前情摘要（recap）的单字段上限。 */
-const PROFILE_RECAP_CHARS = 450;
-
-/** 剖面单条逐字引用的上限：短语级的“话头/梗”，不是整句搬运。 */
-const PROFILE_QUOTE_CHARS = 40;
-
-/** 逐字条目每类（话头 / 承诺）的上限。 */
-const PROFILE_ITEM_CAP = 5;
-
-/** 机械时间头的兑底模板（prompt/messages.md 缺 key 时用）：纯数字/时间戳拼接、不含中文 */
-/**（终审 #8：机械降级路径不内嵌中文文案），必须无条件可渲染，不许因文案缺失卡死换页。 */
+/** 机械原话切片双封顶：最后 ≤10 条真实条目且 ≤1500 字符（计入 [历史消息] 包裹头尾与附件分隔符）。 */
+export const HANDOFF_TAIL_ENTRIES = 10;
+export const HANDOFF_TAIL_MAX_CHARS = 1500;
 const TIME_HEADER_FALLBACK = "{{count}} · {{start}} ~ {{end}}";
 
-/** 条目状态词：唯一来源是 prompt/messages/context-memory.jsonc（卡片渲染与旧剖面回读共用，回读正则由同一组词动态构造）。 */
-function threadStatusOf(status: "open" | "done", messages: MessageTable): string {
-  return requireMessage(messages, status === "open" ? "compact_thread_open" : "compact_thread_done");
-}
-function promiseStatusOf(status: "open" | "done", messages: MessageTable): string {
-  return requireMessage(messages, status === "open" ? "compact_promise_open" : "compact_promise_done");
-}
-
-/** 消费 prompt/messages.md 的文案 key：缺 key 直接报错（被 maybeCompact 捕获后走机械降级）。 */
-function messageOf(text: string | undefined, key: string): string {
-  if (typeof text !== "string" || !text) throw new Error(`缺少文案 key：${key}`);
-  return text;
-}
-
-/** 单条逐字条目的机械校验：quote 逐字命中 corpus、锚点存在才保留，否则整条丢掉（F15：丢字段）。 */
-function profileItem(raw: unknown, corpus: string): ProfileItem | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const item = raw as { quote?: unknown; anchor?: unknown; status?: unknown };
-  if (typeof item.quote !== "string") return undefined;
-  const quote = item.quote.trim().slice(0, PROFILE_QUOTE_CHARS);
-  if (!quote || !corpus.includes(quote)) return undefined;
-  const status = item.status === "done" ? "done" : "open";
-  let anchor: string | undefined;
-  if (typeof item.anchor === "string" && item.anchor.trim()) {
-    const digits = /\d+/.exec(item.anchor)?.[0];
-    if (digits === undefined || !corpus.includes(`[m:${digits}]`)) return undefined;
-    anchor = digits;
-  }
-  return { quote, ...(anchor !== undefined ? { anchor } : {}), status };
-}
-
-/** 列表级的机械过滤：逐条校验 + 去重 + 截到上限（转述/伪锚点在这里无声丢掉）。 */
-function profileItems(raw: unknown, corpus: string): ProfileItem[] {
-  if (!Array.isArray(raw)) throw new Error("profile_bad_shape");
-  const out: ProfileItem[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    const item = profileItem(entry, corpus);
-    if (item === undefined || seen.has(item.quote)) continue;
-    seen.add(item.quote);
-    out.push(item);
-    if (out.length >= PROFILE_ITEM_CAP) break;
-  }
-  return out;
+function formatStamp(ts: number): string {
+  const at = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
 /**
- * 模型输出的剖面 JSON 的严格解析与校验：只认 {threads, promises, mood, recap?} 形状；
- * JSON / 形状坏了直接抛异常（算一次失败，有界重试后走机械降级）；条目级逐字校验
- * 不过则丢条目（F15「丢字段或整次失败」两道都机械，不重新叙事、不事后补救）。
- * recap 省略时允许兼容产出无前情行卡片；给出非字符串时抛 profile_bad_shape。
- * corpus = 本页 transcript + 上一页剖面结构化条目（不含上一页自由文本 recap）。
- */
-function parseProfileOutput(text: string, corpus: string): PageProfile {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("profile_no_json");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    throw new Error("profile_bad_json");
-  }
-  if (typeof parsed !== "object" || parsed === null) throw new Error("profile_bad_shape");
-  const shape = parsed as { threads?: unknown; promises?: unknown; mood?: unknown; recap?: unknown };
-  const mood = typeof shape.mood === "string" ? shape.mood.replace(/\s+/g, " ").trim().slice(0, 60) : "";
-  if (!mood) throw new Error("profile_bad_shape");
-  let recap: string | undefined;
-  if (shape.recap !== undefined) {
-    if (typeof shape.recap !== "string") throw new Error("profile_bad_shape");
-    const normalized = shape.recap.replace(/\s+/g, " ").trim().slice(0, PROFILE_RECAP_CHARS);
-    if (normalized) recap = normalized;
-  }
-  return {
-    threads: profileItems(shape.threads, corpus),
-    promises: profileItems(shape.promises, corpus),
-    mood,
-    ...(recap !== undefined ? { recap } : {}),
-  };
-}
-
-/** 剖面生成尝试次数上限：首次 + 2 次重试。重试必须有界，耗尽后走机械降级而不是卡死换页。 */
-const PROFILE_ATTEMPTS = 3;
-
-/** 上一页剖面拼进提示词的形态：还开着的条目逐条一行（quote 一字不改），没有则“（无）”。 */
-function renderPreviousProfile(previous: PreviousProfile, messages: Record<string, string>): string {
-  const lines = [
-    ...previous.profile.threads.map((item) => profileLine(item, threadStatusOf(item.status, messages), messages)),
-    ...previous.profile.promises.map((item) => profileLine(item, promiseStatusOf(item.status, messages), messages)),
-  ];
-  return lines.length > 0 ? lines.join("\n") : requireMessage(messages, "compact_previous_none");
-}
-
-/** 卡片条目行的渲染（模板 key 在 prompt/messages.md；旧剖面回读与卡片共用同一格式）。 */
-function profileLine(item: ProfileItem, status: string, messages: Record<string, string>): string {
-  return renderTemplate(messageOf(messages["compact_profile_line"], "compact_profile_line"), {
-    quote: item.quote,
-    anchor: item.anchor !== undefined ? `[m:${item.anchor}] ` : "",
-    status,
-  });
-}
-
-class ProfileUpstreamError extends Error {
-  readonly classification: FallbackErrorClassification;
-  constructor(message: string, classification: FallbackErrorClassification) {
-    super(message);
-    this.name = "ProfileUpstreamError";
-    this.classification = classification;
-  }
-}
-
-class ProfileParseError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ProfileParseError";
-  }
-}
-
-/**
- * 让模型产出剖面卡片字段：提示词是 prompt/handoff.md（唯一源），输出只认严格 JSON；
- * 网关拦截 / 断流不抛异常只回来一条空 content 的 error 消息，必须主动翻成异常，
- * 否则空剖面会被当成失败而页永远压不动（12dab09 的教训）。
- */
-async function buildProfile(
-  options: CompactorOptions,
-  model: { provider: string; modelId: string },
-  transcript: string,
-  previous: PreviousProfile | undefined,
-): Promise<PageProfile> {
-  const profileModel = options.models.getModel(model.provider, model.modelId);
-  if (!profileModel) {
-    throw new ProfileUpstreamError(
-      `找不到剖面生成用的模型：${model.provider}/${model.modelId}`,
-      { failover: true, tripWeight: "immediate", kind: "unavailable" },
-    );
-  }
-
-  const prompt = renderTemplate(loadHandoff(options), {
-    transcript,
-    previous: previous ? renderPreviousProfile(previous, options.prompts.messages) : requireMessage(options.prompts.messages, "compact_previous_none"),
-  });
-  let message;
-  try {
-    const stream = options.models.streamSimple(
-      profileModel,
-      { messages: [{ role: "user", content: prompt }] },
-      { signal: AbortSignal.timeout(180_000), cacheRetention: "none" },
-    );
-    message = await stream.result();
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    const status = typeof (err as { status?: unknown } | null)?.status === "number" ? (err as { status: number }).status : undefined;
-    throw new ProfileUpstreamError(detail, classifyFallbackError(detail, status));
-  }
-  if (message.stopReason === "error" || message.stopReason === "aborted") {
-    const detail = message.errorMessage ?? `profile_${message.stopReason}`;
-    throw new ProfileUpstreamError(
-      detail,
-      classifyFallbackError(detail, undefined, { aborted: message.stopReason === "aborted" }),
-    );
-  }
-  const text = message.content
-    .filter((block): block is { type: "text"; text: string } => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
-  const corpus = previous ? `${transcript}\n${renderPreviousProfile(previous, options.prompts.messages)}` : transcript;
-  try {
-    return parseProfileOutput(text, corpus);
-  } catch (err) {
-    if (err instanceof Error && (err.message === "profile_no_json" || err.message === "profile_bad_json" || err.message === "profile_bad_shape")) {
-      throw new ProfileParseError(err.message);
-    }
-    throw err;
-  }
-}
-
-/** 有界重试的剖面生成：上游错误直接切换兜底，解析/逐字校验重试留在健康模型上。 */
-async function profileBounded(
-  options: CompactorOptions,
-  conversationId: ConversationId,
-  model: { provider: string; modelId: string },
-  transcript: string,
-  previous: PreviousProfile | undefined,
-): Promise<PageProfile> {
-  const fallbacks = options.fallbacksOf?.(conversationId) ?? [];
-  const candidates = buildCandidateChain(model, fallbacks);
-  const { value } = await runWithModelFallback(
-    {
-      role: "main",
-      candidates,
-      circuit: options.circuit,
-      label: "compact",
-      classifyError: (err) => {
-        if (err instanceof ProfileParseError) {
-          return { failover: false, tripWeight: "none", kind: "non_retryable" };
-        }
-        if (err instanceof ProfileUpstreamError) {
-          return err.classification;
-        }
-        const detail = err instanceof Error ? err.message : String(err);
-        return classifyFallbackError(detail);
-      },
-    },
-    async (ref) => {
-      let lastError: unknown = new Error("empty_profile");
-      for (let attempt = 0; attempt < PROFILE_ATTEMPTS; attempt++) {
-        try {
-          const profile = await buildProfile(options, ref, transcript, previous);
-          if (profile.mood.trim()) return profile;
-          lastError = new ProfileParseError("empty_profile");
-        } catch (error) {
-          if (error instanceof ProfileUpstreamError && (candidates.length > 1 || error.classification.tripWeight === "immediate")) {
-            throw error;
-          }
-          lastError = error;
-        }
-      }
-      throw lastError;
-    },
-  );
-  return value;
-}
-
-/**
- * 机械尾巴（专供降级路径 mechanicalHandoff 消费）：
+ * 机械原话切片（专供 mechanicalHandoff 消费）：
  * 取被压缩页最后 limit 条真实条目，
  * 按 tailMessages 消息粒度逆序累加并计入 renderMessageList 固定包裹头尾与附件分隔符，
  * 严格遵守 <= limit 条且 <= maxChars 字符双上限。
@@ -560,7 +252,7 @@ export function mechanicalTail(
   counted: CountedEntry[],
   limit: number,
   messages: Record<string, string>,
-  maxChars = FALLBACK_TAIL_MAX_CHARS,
+  maxChars = HANDOFF_TAIL_MAX_CHARS,
 ): { lines: string[]; entries: number; start: string; end: string } {
   const tail = counted.slice(-limit);
 
@@ -641,248 +333,17 @@ export function mechanicalTail(
 }
 
 /**
- * 机械降级的新页起点：不生成摘要，直接消费 mechanicalTail（双封顶短尾：≤10 条真实条目且 ≤1500 字符）
- * 搬进新页，头部加一行机械时间说明（起止时间与条数取自 entry 时间戳）。任何模型都不再参与。
+ * 换页的唯一新页起点：不生成摘要，直接消费 mechanicalTail（双封顶原话切片：≤10 条真实条目且 ≤1500 字符）
+ * 搬进新页，头部加一行机械时间说明（起止时间与条数取自 entry 时间戳）。任何模型都不参与。
  */
-function mechanicalHandoff(counted: CountedEntry[], messages: Record<string, string>): string {
-  const tail = mechanicalTail(counted, FALLBACK_TAIL_ENTRIES, messages);
+export function mechanicalHandoff(counted: CountedEntry[], messages: Record<string, string>): string {
+  const tail = mechanicalTail(counted, HANDOFF_TAIL_ENTRIES, messages);
   const header = renderTemplate(messages["compact_time_header"] ?? TIME_HEADER_FALLBACK, {
     count: String(tail.entries),
     start: tail.start,
     end: tail.end,
   });
   return [header, ...tail.lines].join("\n");
-}
-
-/**
- * 正常路径的新页起点：纯 Summary 剖面卡片（≤800 字，含可选 3–5 句纯第三人称事实前情），
- * 不再拼接 [历史消息] 原文尾巴。时间范围与活跃成员由代码纯机械生成。
- */
-export function buildProfileHandoff(profile: PageProfile, counted: CountedEntry[], messages: Record<string, string>): string {
-  return renderProfileCard(profile, counted, messages).join("\n");
-}
-
-/**
- * 机械防僵尸续命护栏：只在本页 transcript 中零命中的上一页遗留 `open` 条目，仅允许在「短小临时换页」（如部署
- * compact-all 仅数条新消息且距上一页落页 < 6 小时）续带一次；一旦经过一整页正常对话（≥ 15 条）或超过 6 小时仍无人再提，
- * 即使摘要模型原样抄回也机械淘汰，彻底杜绝旧承诺跨十几页永生不灭。`status === "done"`（本页刚完结）照常保留。
- */
-export const STALE_CARRY_PAGE_MIN_ENTRIES = 15;
-export const STALE_CARRY_MAX_AGE_MS = 6 * 3_600_000;
-
-export function pruneStaleCarryOver(
-  profile: PageProfile,
-  transcript: string,
-  previous: PreviousProfile | undefined,
-  countedCount: number,
-  now: number,
-): PageProfile {
-  if (!previous) return profile;
-  const allowCarry =
-    countedCount < STALE_CARRY_PAGE_MIN_ENTRIES
-    && previous.at !== undefined
-    && now - previous.at >= 0
-    && now - previous.at < STALE_CARRY_MAX_AGE_MS;
-  if (allowCarry) return profile;
-  const keep = (item: ProfileItem): boolean => item.status === "done" || transcript.includes(item.quote);
-  return {
-    threads: profile.threads.filter(keep),
-    promises: profile.promises.filter(keep),
-    mood: profile.mood,
-    ...(profile.recap ? { recap: profile.recap } : {}),
-  };
-}
-
-/** 剖面卡片的机械渲染：时间头（整页口径）+ 成员 + 话头 + 承诺 + 氛围 + 可选前情摘要，总长 ≤ PROFILE_CARD_CHARS。 */
-function renderProfileCard(profile: PageProfile, counted: CountedEntry[], messages: Record<string, string>): string[] {
-  const stamps = counted.map((e) => e.at).filter((at): at is number => typeof at === "number");
-  const header = renderTemplate(messages["compact_time_header"] ?? TIME_HEADER_FALLBACK, {
-    count: String(counted.length),
-    start: stamps.length ? formatStamp(Math.min(...stamps)) : "?",
-    end: stamps.length ? formatStamp(Math.max(...stamps)) : "?",
-  });
-  const members = activeMembers(counted);
-
-  let threads = profile.threads;
-  let promises = profile.promises;
-  let recap = profile.recap ?? "";
-  const assemble = (): string[] => {
-    const lines = [header];
-    if (members.length > 0) lines.push(renderTemplate(messageOf(messages["compact_profile_members"], "compact_profile_members"), { members: members.join("、") }));
-    if (threads.length > 0) {
-      lines.push(messageOf(messages["compact_profile_threads_header"], "compact_profile_threads_header"));
-      lines.push(...threads.map((item) => profileLine(item, threadStatusOf(item.status, messages), messages)));
-    }
-    if (promises.length > 0) {
-      lines.push(messageOf(messages["compact_profile_promises_header"], "compact_profile_promises_header"));
-      lines.push(...promises.map((item) => profileLine(item, promiseStatusOf(item.status, messages), messages)));
-    }
-    lines.push(renderTemplate(messageOf(messages["compact_profile_mood"], "compact_profile_mood"), { mood: profile.mood }));
-    if (recap) {
-      lines.push(renderTemplate(messageOf(messages["compact_profile_recap"], "compact_profile_recap"), { recap }));
-    }
-    return lines;
-  };
-
-  let lines = assemble();
-  // 800 字上限是机械裁决：超了按确定性顺序裁剪（每步严格缩短，绝不死循环）：
-  // 1. done threads → 2. done promises → 3. recap(>120字逐步收短) → 4. open threads → 5. open promises → 6. 置空 recap。
-  while (lines.join("\n").length > PROFILE_CARD_CHARS) {
-    const overflow = lines.join("\n").length - PROFILE_CARD_CHARS;
-    if (threads.some((item) => item.status === "done")) {
-      const at = threads.findIndex((item) => item.status === "done");
-      threads = threads.filter((_, i) => i !== at);
-    } else if (promises.some((item) => item.status === "done")) {
-      const at = promises.findIndex((item) => item.status === "done");
-      promises = promises.filter((_, i) => i !== at);
-    } else if (recap && recap.length > 120) {
-      recap = recap.slice(0, Math.max(120, recap.length - Math.max(40, overflow))).trim();
-    } else if (threads.length > 0) {
-      threads = threads.slice(0, -1);
-    } else if (promises.length > 0) {
-      promises = promises.slice(0, -1);
-    } else if (recap) {
-      recap = "";
-    } else {
-      break;
-    }
-    lines = assemble();
-  }
-  const overflow = lines.join("\n").length - PROFILE_CARD_CHARS;
-  if (overflow > 0) {
-    const body = lines.slice(0, -1);
-    const last = lines[lines.length - 1]!;
-    const room = PROFILE_CARD_CHARS - body.join("\n").length - 1;
-    lines = room > 0 ? [...body, last.slice(0, room)] : body;
-  }
-  return lines;
-}
-
-/** 活跃成员 top≤5（纯机械统计）：按 fish.inbound 结构化数据里的 QQ 号计数，昵称取最新一条。 */
-function activeMembers(counted: CountedEntry[]): string[] {
-  const stats = new Map<string, { nickname: string; n: number }>();
-  const bump = (speaker: { userId: string; nickname: string }): void => {
-    const hit = stats.get(speaker.userId) ?? { nickname: speaker.nickname, n: 0 };
-    hit.nickname = speaker.nickname.slice(0, 12);
-    hit.n += 1;
-    stats.set(speaker.userId, hit);
-  };
-  for (const entry of counted) {
-    if (entry.speaker !== undefined) bump(entry.speaker);
-    if (entry.speakers !== undefined) {
-      for (const s of entry.speakers) bump(s);
-    }
-  }
-  return [...stats.entries()]
-    .sort((a, b) => b[1].n - a[1].n)
-    .slice(0, 5)
-    .map(([userId, hit]) => `${hit.nickname}(${userId})`);
-}
-
-/**
- * 从 pi.reset head 提取上一页剖面（字段级合并的输入）：reset 后 active context 的首个 entry
- * 就是携带换页文本的 pi.reset（head: self，model 里是那条 user message）；卡片条目行
- * 按状态词（进行中/已完结/未兑现/已兑现）机械回读，只留还开着的条目。旧页是叙事摘要 /
- * 机械降级页 / 解析不出条目时返回 undefined——按首换页处理，不报错不阻塞。
- * text（整份旧换页文本）作为带入条目逐字校验的 corpus 一并返回；at 是落页时间
- * （pi.reset head 的 entry 时间戳），T13 开窗弹药行的「N 天前」锚点消费它，拿不到为 undefined。
- */
-type ContextView = Awaited<ReturnType<Conversation["context"]>>;
-
-/** 旧剖面回读正则：由 context-memory.md 的四个状态词动态转义构造（渲染与回读共用同一组词）。 */
-export function previousProfileLineRe(messages: MessageTable): { re: RegExp; threadOpen: string; threadDone: string; promiseOpen: string; promiseDone: string } {
-  const threadOpen = requireMessage(messages, "compact_thread_open");
-  const threadDone = requireMessage(messages, "compact_thread_done");
-  const promiseOpen = requireMessage(messages, "compact_promise_open");
-  const promiseDone = requireMessage(messages, "compact_promise_done");
-  const alt = [threadOpen, threadDone, promiseOpen, promiseDone].map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const [quoteHead, quoteRest] = requireMessage(messages, "compact_profile_line").split("{{quote}}");
-  const [anchorHead, anchorRest] = quoteRest!.split("{{anchor}}");
-  const [statusHead, statusTail] = anchorRest!.split("{{status}}");
-  const source = `${escapeRe(quoteHead!)}(.+)${escapeRe(anchorHead!)}(?:\\[m:(\\d+)\\] )?${escapeRe(statusHead!)}(${alt})${escapeRe(statusTail ?? "")}$`;
-  return { re: new RegExp(`^${source}`), threadOpen, threadDone, promiseOpen, promiseDone };
-}
-
-function extractPreviousProfileFromView(view: ContextView, messages: MessageTable): PreviousProfile | undefined {
-  try {
-    let text = "";
-    let at: number | undefined;
-    const head = view.entries.find((entry) => entry.kind === "pi.reset");
-    if (head) {
-      text = entryText(head.model);
-      at = entryTimestamp(head);
-    }
-    const { re: lineRe, threadDone, promiseOpen, promiseDone } = previousProfileLineRe(messages);
-    const threads: ProfileItem[] = [];
-    const promises: ProfileItem[] = [];
-    for (const raw of text.split(/\r?\n/)) {
-      const match = lineRe.exec(raw.trim());
-      if (!match) continue;
-      const done = match[3] === threadDone || match[3] === promiseDone;
-      const item: ProfileItem = { quote: match[1], ...(match[2] !== undefined ? { anchor: match[2] } : {}), status: done ? "done" : "open" };
-      (match[3] === promiseOpen || match[3] === promiseDone ? promises : threads).push(item);
-    }
-    const open: PageProfile = {
-      threads: threads.filter((item) => item.status === "open"),
-      promises: promises.filter((item) => item.status === "open"),
-      mood: "",
-    };
-    if (open.threads.length + open.promises.length === 0) return undefined;
-    return { profile: open, text, ...(at !== undefined ? { at } : {}) };
-  } catch {
-    return undefined;
-  }
-}
-
-async function extractPreviousProfile(conversation: Conversation): Promise<PreviousProfile | undefined> {
-  try {
-    return extractPreviousProfileFromView(await conversation.context(ctx), loadDefaultMessages());
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * 开窗弹药栏（T13）的剖面来源：当前页 pi.reset head 里上一页剖面还开着的未兑现承诺
- * 与话头（T12 字段，quote 逐字、锚点原样）。开窗时刻会话空闲（injection 轮已过 busy
- * 检查），active context 只读快照随时可取——提取失败 / 无旧剖面 / 无开条目一律返回空数组，
- * 不报错不阻塞开窗注入（弹药栏是可选增强，宁缺勿错）。
- */
-export interface ProfileAmmo {
-  items: ProfileItem[];
-  /** 剖面落页时间（pi.reset head 时间戳）：弹药行「N 天前」的机械锚点；拿不到为 undefined。 */
-  at?: number;
-}
-
-/** 剖面弹药（T13 开窗拼装的来源①）：承诺（鱼的欠账）在前、话头（还在聊的）在后。 */
-export async function profileAmmoOf(conversation: Conversation): Promise<ProfileAmmo> {
-  const previous = await extractPreviousProfile(conversation);
-  if (!previous) return { items: [] };
-  return {
-    items: [...previous.profile.promises, ...previous.profile.threads],
-    ...(previous.at !== undefined ? { at: previous.at } : {}),
-  };
-}
-
-/** 时间戳 → 本地「YYYY-MM-DD HH:mm」；降级头与用量一样按本地时区展示。 */
-function formatStamp(ts: number): string {
-  const at = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
-}
-
-/** 错误摘要：类名 + 去控制字符、截断后的 message（同 MemoryExtractError 的脱敏口径），不含对话内容。 */
-function errorDigest(error: unknown): string {
-  const name = error instanceof Error ? error.constructor.name : typeof error;
-  const detail = error instanceof Error ? String(error.message).replace(/[\r\n\u0000-\u001F]/g, " ").slice(0, 120) : "";
-  return detail ? `${name}: ${detail}` : name;
-}
-
-function loadHandoff(options: CompactorOptions): string {
-  const template = options.prompts.handoff;
-  if (!template) throw new Error("prompt/handoff.md 没有加载进来");
-  return template;
 }
 
 export interface RenderedTranscript {
@@ -893,11 +354,11 @@ export interface RenderedTranscript {
 
 /**
  * 只把「谁说了什么」摊平：群消息 + 鱼真正发出去的话。
- * thinking、tool 调用、tool 结果、系统提示一律不进去——它们不进摘要，也就不进下一轮的上下文。
+ * thinking、tool 调用、tool 结果、系统提示一律不进去——它们不进换页切片与记忆抽取，也就不进下一轮的上下文。
  * 群消息的 entry 有两种 kind：存量 pi.user，以及带结构化原始数据的 fish.inbound
- * （记忆入口）；两者部读 entry.model（宿主拼装的 user message），handoff 行为不变。
+ * （记忆入口）；两者都读 entry.model（宿主拼装的 user message）。
  * fish.gif_ingest（收图任务）与 fish.engage_tick（开窗积压 / shard 轮）不是群友原话，
- * 不进摘要（engage_tick 仍计入换页阈值的条数与字符数、原文行进换页尾巴，见 renderCountedEntries）；
+ * 不进转录（engage_tick 仍计入换页阈值的条数与字符数、原文行进换页尾巴，见 renderCountedEntries）；
  * fish.eval（主人评价事件）同被排除（决策 11b，只进抽取白名单）。
  */
 export async function renderTranscript(conversation: Conversation): Promise<RenderedTranscript> {
@@ -908,9 +369,9 @@ export async function renderTranscript(conversation: Conversation): Promise<Rend
 
 /**
  * 一条入册 entry 摊平后的行与它的时间戳（时间头 / 尾巴用；没有可靠时间戳时为 undefined）。
- * lines 进摘要输入（剖面生成的 transcript）；chars 是计入换页阈值的字符数——engage_tick
- * 的 tailLines 不进摘要但保留 chars 供审计；换页触发只看真实请求 tokens；
- * speaker（fish.inbound 的结构化数据）供剖面卡片的活跃成员纯机械统计。
+ * lines 进换页尾巴的摊平行；chars 是计入换页阈值的字符数——engage_tick
+ * 的 tailLines 不进记忆转录但保留 chars 供审计；换页触发只看真实请求 tokens；
+ * speaker（fish.inbound 的结构化数据）供已知记忆查询的在场主体。
  */
 export interface CountedEntry {
   lines: string[];
@@ -1058,19 +519,19 @@ function entryTimestamp(entry: { kind: string; model?: unknown; data?: unknown }
 
 /**
  * 只把「谁说了什么」摊平：群消息 + 鱼真正发出去的话，按 entry 逐条返回。
- * thinking、tool 调用、tool 结果、系统提示一律不进去——它们不进摘要，也就不进下一轮的上下文。
+ * thinking、tool 调用、tool 结果、系统提示一律不进去——它们不进换页切片与记忆抽取，也就不进下一轮的上下文。
  * 群消息的 entry 有两种 kind：存量 pi.user，以及带结构化原始数据的 fish.inbound
- * （记忆入口）；两者部读 entry.model（宿主拼装的 user message），handoff 行为不变。
- * fish.gif_ingest（收图任务）不是群友原话，不进摘要；fish.engage_tick（开窗积压 /
- * shard 轮）计入换页阈值（entries 与 chars：tailLines 字符数也算，终审 #2），不进摘要输入
- * （决策 4：背景板不进摘要），但
+ * （记忆入口）；两者都读 entry.model（宿主拼装的 user message）。
+ * fish.gif_ingest（收图任务）不是群友原话，不进记忆抽取；fish.engage_tick（开窗积压 /
+ * shard 轮）计入换页阈值（entries 与 chars：tailLines 字符数也算，终审 #2），不进记忆抽取输入
+ * （决策 4：背景板不进抽取），但
  * 原文行进换页尾巴（T12 裁定：背景板也是模型见过的内容，tailLines）；
  * fish.worker_round（worker 会话的逛轮触发语，E4）同 engage_tick 口径：计数入阈值、
- * 行进尾巴、不进摘要输入；
+ * 行进尾巴、不进记忆抽取输入；
  * fish.eval（主人评价事件，T6）是书记性 entry（无 model 字段、不占模型上下文），
- * 既不计数也不进 handoff（决策 11b：排除摘要，只进抽取白名单）。
+ * 既不计数也不进换页尾巴（决策 11b：只进抽取白名单）。
  * stopReason:error 的空 assistant entry（生产观察：失败轮会留一条 content 空的错误
- * entry 在活跃链，重放成噪音）在这里显式跳过，不进摘要也不进尾巴。
+ * entry 在活跃链，重放成噪音）在这里显式跳过，不进记忆抽取也不进尾巴。
  */
 /** 最近一次有效普通模型请求的实际上下文：input + cacheRead；跳过 error / aborted 与零 usage 条目。 */
 function latestRequestTokensFromView(view: ContextView): number | undefined {
@@ -1168,7 +629,7 @@ export function renderCountedEntriesFromView(
       } else if (entry.kind === MEMORY_WORKER_KIND || entry.kind === MEMORY_SUBAGENT_RESULT_KIND) {
         spokeInCurrentTurn = false;
         pendingReactCallIds.clear();
-        // worker_round / subagent_result：宿主任务帧不是群友原话，计入阈值与降级短尾，不进摘要输入
+        // worker_round / subagent_result：宿主任务帧不是群友原话，计入阈值与换页尾巴，不进记忆抽取输入
         const text = entryText(entry.model);
         const projection = historyInputProjection(text);
         counted.push({
@@ -1234,7 +695,7 @@ export function renderCountedEntriesFromView(
           }
         }
         // Speaker 自反馈（fish.speaker_reply）是 assistant 角色的被动条目：我方发言已由 fish.outbound 单独入账，
-        // 这里不计数、不进尾巴，避免换页摘要双计（S1）。
+        // 这里不计数、不进尾巴，避免换页尾巴双计（S1）。
       }
     }
 
@@ -1247,7 +708,7 @@ async function renderCountedEntries(conversation: Conversation, self: { nickname
 
 function entryText(model: unknown): string {
   // 只取 text block：主会话 inline 附图（docs/plans/2026-11-01-inline-vision.md）的 image block
-  // 在这里被有意丢弃——摘要永远只吃文本，图片随换页退出活跃上下文
+  // 在这里被有意丢弃——记忆抽取永远只吃文本，图片随换页退出活跃上下文
   if (!Array.isArray(model)) return "";
   return model
     .map((message) => {
@@ -1304,7 +765,7 @@ export function memoryTextOf(text: string): string {
  * 文案的 renderTranscript。改动这个白名单前必读 src/memory/model.ts 的安全边界注释：
  * 混入任何宿主文案都会让「记忆 → 抽取 → 记忆」的自我污染闭环复活。
  * fish.eval（主人评价事件，T6）是唯一的有意新增：从结构化 data 渲染一行评价事实，
- * 决策 11b——评价进抽取白名单、排除摘要。抽取器看到评价行后产出的任何候选照旧
+ * 决策 11b——评价进抽取白名单、排除换页尾巴。抽取器看到评价行后产出的任何候选照旧
  * 只进待审（savePendingMemories）；kind="feedback" 的 fact 仅由审批链机器装配（T7），
  * 不经抽取器。
  * 主体 id 按 data.chatKey 所在平台派生：wechat 固定 `wechat:<userId>`（不落 name: 兜底），

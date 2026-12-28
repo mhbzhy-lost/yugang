@@ -411,24 +411,14 @@ test("compact + extractMemories + fish/compactor(reconcile) + publicizePendingFo
   assert.deepEqual(extractCalls, ["p-main/m-primary", "p-fb1/m-fb1"]);
   assert.equal(circuit.snapshot(PRIMARY).state, "open");
 
-  // 2) compact 剖面生成：主模型 ECONNREFUSED 立即切兜底完成换页（不重试死模型 3 次、不退化机械换页）
+  // 2) compact 换页：零 LLM，不再消费主模型 / 兜底 / 熔断器（即使配置了也会被忽略）
   circuit.reset();
   const compactCalls: string[] = [];
   const compactModels = {
     getModel: (provider: string, modelId: string) => ({ id: modelId, provider, api: "openai-completions" }),
     streamSimple: (model: { provider: string; id: string }) => {
       compactCalls.push(`${model.provider}/${model.id}`);
-      return {
-        result: async () => {
-          if (model.provider === PRIMARY.provider) {
-            throw new Error("connect ECONNREFUSED 127.0.0.1:8080");
-          }
-          return {
-            content: [{ type: "text", text: '{"threads":[],"promises":[{"quote":"今晚一起打游戏","status":"open"}],"mood":"开心"}' }],
-            stopReason: "stop",
-          };
-        },
-      };
+      throw new Error("换页不得调用任何模型");
     },
   } as unknown as Models;
 
@@ -460,9 +450,9 @@ test("compact + extractMemories + fish/compactor(reconcile) + publicizePendingFo
   } as never);
   const compactRes = await compactor.maybeCompact(fakeConversation, true);
   assert.equal(compactRes.compacted, true);
-  assert.equal(compactRes.fallback, undefined, "切兜底生成剖面成功，不应走机械降级");
+  assert.equal(compactRes.fallback, undefined, "机械原话切片是唯一正常路径");
   assert.match(resetContent, /今晚一起打游戏/);
-  assert.deepEqual(compactCalls, ["p-main/m-primary", "p-fb1/m-fb1"], "死掉的主模型只打 1 次即切兜底");
+  assert.deepEqual(compactCalls, [], "换页零 LLM：主模型与兜底都不得被调用");
 
   // 3) fish/compactor.ts 冲突裁判 (completeWith) + publicizePendingForApproval：Critical #1 stopReason=error 携带 errorMessage 触发熔断并切兜底
   circuit.reset();
@@ -607,19 +597,25 @@ test("compact + extractMemories + fish/compactor(reconcile) + publicizePendingFo
       };
       await tx.doc(MemoryDoc, "默认", "默认");
     }, ctx);
-    await fish.harness.commit(async (tx) => {
-      const { UserEntry } = await import("@earendil-works/pi-durable");
-      await tx.appendEntry(UserEntry, gConv.id, {
-        kind: "fish.inbound",
-        at: 1_700_000_000_000,
-        model: [{ role: "user", content: [{ type: "text", text: "> 消息起始\n[m:1] 小明(1001): 我其实养了两只猫\n> 消息结束" }], timestamp: 1_700_000_000_000 }],
-        data: { chatKey: "qq:group:1", userId: "1001", nickname: "小明", text: "我其实养了两只猫", messageId: "1" },
-      });
-    }, ctx);
+    await (
+      await gConv.submit(
+        {
+          type: "input",
+          entry: {
+            kind: "fish.inbound",
+            data: { chatKey: "qq:group:1", userId: "1001", nickname: "小明", text: "我其实养了两只猫", messageId: "1" },
+          },
+          content: "> 消息起始\n[m:1] 小明(1001): 我其实养了两只猫\n> 消息结束",
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    circuit.reset();
     reconcileCalls.length = 0;
     const gRes = await fish.compact(gConv, true);
     assert.equal(gRes.compacted, true);
-    assert.ok(reconcileCalls.includes("p-fb1/m-fb1"), `reconcile/compact 应切到兜底模型: ${reconcileCalls.join(",")}`);
+    await fish.drainCompactionExtracts(); // 记忆抽取在换页后后台异步执行
+    assert.ok(reconcileCalls.includes("p-fb1/m-fb1"), `reconcile/extract 应切到兜底模型: ${reconcileCalls.join(",")}`);
   } finally {
     await fish.close();
   }

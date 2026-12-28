@@ -186,22 +186,17 @@ export function installCompactor(
   const completeWithExtractModel = completeWith(extractModelRef, options.compact.publicizeFallbacks ?? []);
 
   const compactor = createCompactor({
-    models,
-    model: options.compact.model ?? options.model,
     prompts,
     selfOf: options.selfOf,
     maxTokens: options.compact.maxTokens ?? DEFAULT_COMPACT_MAX_TOKENS,
     ...(options.compact.limits ? { limits: options.compact.limits } : {}),
-    ...(modelOfChat ? { modelOf: modelOfChat } : {}),
-    ...(fallbacksOfChat ? { fallbacksOf: fallbacksOfChat } : {}),
-    ...(circuit ? { circuit } : {}),
     onError: (error) => {
       if (error instanceof MemoryExtractError) console.error("[鱼缸] 记忆抽取失败", error.message);
-      else console.error("[鱼缸] 压缩失败", error instanceof Error ? error.message : error);
+      else console.error("[鱼缸] 换页失败", error instanceof Error ? error.message : error);
     },
-    // 换页成功后刷新会话级头部记忆快照（三条 reset 分支全覆盖；compact.ts 负责双层容错）
+    // 换页成功后刷新会话级头部记忆快照（compact.ts 负责双层容错）
     onAfterReset: (conversationId) => state.refreshMemorySnapshot(conversationId),
-    // 记忆抽取与 handoff 各自的模型；缺省都落在 handoff 模型上（比主模型便宜一档即可）
+    // 记忆抽取模型（换页本身零 LLM，不再需要摘要模型）
     extract: {
       models,
       model: extractModelRef,

@@ -1,6 +1,6 @@
 {
   // 不进模型 · 人类机械回执：`/` 闸前指令、/记忆 审批、/download、/draw、/截图、/meta、/eh、/avscan、/help、/人格、/压缩、/new、
-  // /chat-draw 开关回执；working_* / draw_stage_* 稍等提示；新闻播报成品模板；compact_fallback_log 宿主日志。
+  // /chat-draw 开关回执；working_* / draw_stage_* 稍等提示；新闻播报成品模板。
   // 左边是代码里的 key，右边是文本；一行一条，`{{var}}` 经 renderTemplate 严格替换（缺变量抛错）。跨文件重名 key 启动即报错。
   "busy_reply": "正在忙，稍等一下再叫我",
   "watch": {
@@ -91,8 +91,7 @@
     "cmd_memory_deleted": "已删除记忆 {{id}}（{{doc}}）",
     "cmd_memory_delete_missing": "没有这条记忆：{{id}}",
   },
-  "compact_fallback": {
-    "compact_fallback_log": "换页摘要失败，降级机械换页 {{chatKey}} {{reason}}",
+  "draw_command": {
     "cmd_draw_usage": "用法：/draw <自然语言描述>（本地无审查 Anima 直出，支持多轮增量精调）；发 /draw reset（或 /draw 重置 / /draw 新图）可清空本会话上下文。",
     "cmd_draw_reset": "已清空本会话的 /draw 画图上下文，下一条将从全新画面开始。",
     "cmd_draw_disabled": "本地画图总开关已关闭，暂不可用。",

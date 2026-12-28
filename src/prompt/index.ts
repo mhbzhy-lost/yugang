@@ -68,9 +68,7 @@ export interface PromptSet {
   persona: string;
   /** 群聊尺度规则（两份互斥）：仅群聊会话注入 conduct section，按 uncensoredModels 判定。 */
   conduct: { groupStandard: string; groupUncensored: string };
-  /** 上下文压缩用的剖面卡片提示词，含 {{transcript}} / {{previous}}。 */
-  handoff: string;
-  /** 记忆抽取提示词（压缩链路用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
+  /** 记忆抽取提示词（换页后台异步抽取用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
   memoryExtract: string;
   /** 记忆去重与矛盾更新裁判提示词（压缩链路用），含 {{pairs}}。 */
   memoryReconcile: string;
@@ -126,7 +124,6 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
       groupStandard: read(join(root, "conduct", "group-standard.md")),
       groupUncensored: read(join(root, "conduct", "group-uncensored.md")),
     },
-    handoff: read(join(root, "handoff.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
     memoryReconcile: read(join(root, "memory-reconcile.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
@@ -346,7 +343,6 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "conduct/group-standard.md",
     "conduct/group-uncensored.md",
     "ops.md",
-    "handoff.md",
     "memory-extract.md",
     "memory-reconcile.md",
     "memory-publicize.md",

@@ -32,9 +32,11 @@ export function installEnqueue(state: FishBase & { harness: Harness }): Pick<Fis
   };
 }
 
-export function installClose(state: { harness: Harness; ctx: FishBase["ctx"] }): Pick<Fish, "close"> {
+export function installClose(state: { harness: Harness; ctx: FishBase["ctx"]; compactor: Compactor | undefined }): Pick<Fish, "close"> {
   return {
     async close() {
+      // 换页后台的记忆抽取先收尾（成功或已上报失败），再关 harness，避免离线换页丢记忆
+      await state.compactor?.drainPendingExtracts();
       await state.harness.close(state.ctx);
     },
   };

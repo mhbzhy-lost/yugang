@@ -381,8 +381,8 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
   for (const key of Object.keys(roles)) {
-    // 向后兼容存量线上配置：全局 models.planner 残留宽容忽略
-    if (key === "planner") continue;
+    // 向后兼容存量线上配置：全局 models.planner（退役策略裁判）与 models.compact（换页已零 LLM）残留宽容忽略
+    if (key === "planner" || key === "compact") continue;
     if (key !== "byGroup" && key !== "fallbacks" && !MODEL_ROLES.includes(key as ModelRole)) {
       throw new Error(`models 里不认识的角色：${key}`);
     }
@@ -673,8 +673,8 @@ function loadByGroup(
       throw new Error(`${where} 不能为空对象（至少覆盖一个角色）`);
     }
     for (const role of entryRoles) {
-      // 向后兼容存量线上配置：分群 byGroup[g].planner 残留宽容忽略
-      if (role === "planner") continue;
+      // 向后兼容存量线上配置：分群 byGroup[g].planner / byGroup[g].compact 残留宽容忽略
+      if (role === "planner" || role === "compact") continue;
       if (role === "embedding") {
         throw new Error(
           `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群 / 私聊覆盖，请只写在 models.embedding`,
