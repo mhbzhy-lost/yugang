@@ -5,6 +5,8 @@ import {
   REPLAY_DEFAULT_WARMUP,
   REPLAY_DEFAULT_WINDOW,
   buildSlidingWindowPlan,
+  formatBeatDoneLine,
+  formatBeatStartLine,
   formatBeatToolSummary,
   parseReplayArgs,
   renderReplayReport,
@@ -277,4 +279,47 @@ it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pa
   );
   assert.equal(summarizePacingLog(undefined), undefined);
   assert.equal(summarizePacingLog("[鱼缸] 私聊合并 3 条\n"), undefined, "无观测行时省略");
+});
+
+it("流式进度日志：格式化每拍开始与完成行（发言截断/沉默/失败）", () => {
+  const at = new Date(2026, 11, 28, 12, 14, 10).getTime();
+  assert.equal(
+    formatBeatStartLine(2, 16, at, 3),
+    "[replay-chatlog] ▶ 拍 2/16 12:14:10（新增 3 条）",
+  );
+  assert.equal(
+    formatBeatDoneLine({
+      beatIndex: 2,
+      totalBeats: 16,
+      at,
+      statusLabel: "完成",
+      elapsedMs: 8420,
+      spoken: ["一二三四五六七八九十一二三四五六七八九十一二三四五六", "第二条"],
+      toolSummary: "say_words×2",
+    }),
+    "[replay-chatlog] ✓ 拍 2/16 12:14:10 · 完成 · 8.4s · say_words×2 · 发 2 条(26字/3字)「一二三四五六七八九十一二三四五六七八九十一二三四…」",
+  );
+  assert.equal(
+    formatBeatDoneLine({
+      beatIndex: 3,
+      totalBeats: 16,
+      at,
+      statusLabel: "完成",
+      elapsedMs: 2100,
+      spoken: [],
+    }),
+    "[replay-chatlog] ✓ 拍 3/16 12:14:10 · 完成 · 2.1s · 沉默",
+  );
+  assert.equal(
+    formatBeatDoneLine({
+      beatIndex: 4,
+      totalBeats: 16,
+      at,
+      statusLabel: "失败",
+      elapsedMs: 180000,
+      spoken: [],
+      error: "注入/冲刷失败：等待空闲超时",
+    }),
+    "[replay-chatlog] ✖ 拍 4/16 12:14:10 · 失败 · 180.0s · 注入/冲刷失败：等待空闲超时",
+  );
 });

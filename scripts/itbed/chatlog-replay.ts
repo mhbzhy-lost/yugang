@@ -731,6 +731,42 @@ export interface PacingInterventionStats {
 const PACING_LOG_RE = /^\[鱼缸\] pacing \S+ kind=(\S+) effShort=/;
 const PACING_SPLIT_LOG_RE = /^\[鱼缸\] pacing-split /;
 
+/** 单拍实时流式进度行（写 stderr，不污染 stdout 最终报告）。 */
+export function formatBeatStartLine(beatIndex: number, totalBeats: number, at: number, msgCount: number): string {
+  return `[replay-chatlog] ▶ 拍 ${beatIndex}/${totalBeats} ${fmtTime(at).slice(11)}（新增 ${msgCount} 条）`;
+}
+
+export function formatBeatDoneLine(input: {
+  readonly beatIndex: number;
+  readonly totalBeats: number;
+  readonly at: number;
+  readonly statusLabel: string;
+  readonly elapsedMs: number;
+  readonly spoken: readonly string[];
+  readonly toolSummary?: string;
+  readonly error?: string;
+}): string {
+  const icon = input.statusLabel === "失败" ? "✖" : "✓";
+  const secs = (Math.max(0, input.elapsedMs) / 1000).toFixed(1);
+  const parts = [
+    `${icon} 拍 ${input.beatIndex}/${input.totalBeats} ${fmtTime(input.at).slice(11)}`,
+    input.statusLabel,
+    `${secs}s`,
+  ];
+  if (input.toolSummary) parts.push(input.toolSummary);
+  if (input.spoken.length > 0) {
+    const lens = input.spoken.map((s) => `${[...s].length}字`).join("/");
+    const preview = input.spoken[0]!.replace(/\s+/g, " ");
+    const shortPreview = [...preview].length > 24 ? `${[...preview].slice(0, 24).join("")}…` : preview;
+    parts.push(`发 ${input.spoken.length} 条(${lens})「${shortPreview}」`);
+  } else if (input.error) {
+    parts.push(input.error);
+  } else {
+    parts.push("沉默");
+  }
+  return `[replay-chatlog] ${parts.join(" · ")}`;
+}
+
 /** 从 sandbox logs/fish.log 统计节奏引导干预：pacing 判定行按 kind 计数，pacing-split 行计机械拆气泡次数；无日志返回 undefined。 */
 export function summarizePacingLog(fishLog: string | undefined): PacingInterventionStats | undefined {
   if (!fishLog) return undefined;
@@ -1225,13 +1261,18 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     };
 
     // Switch persona via real inbound message, wait idle, and advance outbound offset so switch receipt/opener never leaks into Beat 1.
+    const streamLog = (line: string): void => {
+      process.stderr.write(`${line}\n`);
+    };
     if (args.persona !== "默认") {
+      streamLog(`[replay-chatlog] · 切换人格：${args.persona}`);
       await injectMsg({ kind: "group", groupId, userId: 1000002, text: `/人格 ${args.persona}`, at: ["bot"] });
     }
     await awaitIdle(60_000);
     let outOffset = outboundSize(ready.outbound);
 
     if (warmupMessages.length > 0) {
+      streamLog(`[replay-chatlog] · 静默预热 ${warmupMessages.length} 条历史消息`);
       const lastWarm = warmupMessages[warmupMessages.length - 1]!;
       await postClock(lastWarm.eventAt ?? lastWarm.at);
       const warmPayload = warmupMessages.map((msg) => ({
@@ -1265,7 +1306,9 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     const runs: ReplayBeatRun[] = [];
     const evalSamples: StyleEvalSample[] = [];
     for (const beat of beats) {
+      const beatStartedAt = Date.now();
       const wallAt = beat.messages[beat.messages.length - 1]?.eventAt ?? beat.at;
+      streamLog(formatBeatStartLine(beat.index, beats.length, wallAt, beat.messages.length));
       await postClock(wallAt);
       outOffset = outboundSize(ready.outbound);
       const toolOffset = outboundSize(ready.toolCalls);
@@ -1340,10 +1383,19 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           await awaitIdle(args.beatTimeoutMs);
           if (!flushBody.status) flushBody = { status: "done" };
         }
+        await awaitIdle(args.beatTimeoutMs);
       } catch (err) {
         // 单拍超时 / 失败不中止整场：记为 error 拍，继续跑完并照常落盘报告
         const error = `注入/冲刷失败：${err instanceof Error ? err.message : String(err)}`;
-        console.error(`[replay-chatlog] 拍 ${beat.index} ${error}`);
+        streamLog(formatBeatDoneLine({
+          beatIndex: beat.index,
+          totalBeats: beats.length,
+          at: wallAt,
+          statusLabel: "失败",
+          elapsedMs: Date.now() - beatStartedAt,
+          spoken: [],
+          error,
+        }));
         runs.push({
           beat,
           statusLabel: "失败",
@@ -1358,7 +1410,6 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         });
         continue;
       }
-      await awaitIdle(args.beatTimeoutMs);
 
       const delta = readNewOutboundLines(ready.outbound, outOffset);
       outOffset = delta.nextOffset;
@@ -1372,9 +1423,10 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         ? { voicedCount: 0, hasExpressiveMedia: false }
         : summarizeBeatToolCalls(beatCalls);
       const toolSummary = formatBeatToolSummary(beatCalls);
+      const statusLabel = status === "done" ? "完成" : (status === "error" ? "失败" : status);
       runs.push({
         beat,
-        statusLabel: status === "done" ? "完成" : (status === "error" ? "失败" : status),
+        statusLabel,
         styleHint: undefined,
         spoken: parsedOut.spoken,
         spokeCount: parsedOut.spokeCount,
@@ -1386,6 +1438,16 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         status,
         ...(error ? { error } : {}),
       });
+      streamLog(formatBeatDoneLine({
+        beatIndex: beat.index,
+        totalBeats: beats.length,
+        at: wallAt,
+        statusLabel,
+        elapsedMs: Date.now() - beatStartedAt,
+        spoken: parsedOut.spoken,
+        ...(toolSummary ? { toolSummary } : {}),
+        ...(error ? { error } : {}),
+      }));
       const peerTexts = beat.messages.map((m) => m.text);
       for (const text of validStyleTexts(parsedOut.spoken)) {
         evalSamples.push({
