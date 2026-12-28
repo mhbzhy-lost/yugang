@@ -69,8 +69,8 @@ const decide = (o: Roll): FreeSpeakPacingDecision => pickFreeSpeakPacingHint(
 const kindsOf = (o: Roll): FreeSpeakPacingKind => decide(o).kind;
 
 test("文案：两条节奏指令均为严厉第二人称命令式、纯正向、零方括号零圆括号，且是两条不同文案", () => {
-  assert.equal(SHORT, "起手指令：本轮你若开口，第一条气泡必须先发一句5字以内的极短词，后续气泡条数与长度不限。");
-  assert.equal(CONCISE, "篇幅指令：本轮你若开口，必须用十来个字左右的短句直接接话，点到为止。");
+  assert.equal(SHORT, "起手指令：本轮你若开口，第一条气泡必须先发一个语义完整的极短口语反应，参考角色档案「极短」一档的简短尺度自然说完整，后续气泡条数与长度不限。");
+  assert.equal(CONCISE, "篇幅指令：本轮你若开口，必须用十来个字左右的短句直接接话，参考角色档案「短句」一档的精炼尺度，点到为止。");
   for (const line of [SHORT, CONCISE]) {
     assert.ok(line.includes("本轮你若开口") && line.includes("必须"), "严厉第二人称命令式");
     assert.doesNotMatch(line, /不要|禁止|不得|严禁|不能|勿/);

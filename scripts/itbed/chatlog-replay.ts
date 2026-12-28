@@ -728,8 +728,8 @@ export interface PacingInterventionStats {
   readonly splits: number;
 }
 
-const PACING_LOG_RE = /^\[鱼缸\] pacing \S+ kind=(\S+) effShort=/;
-const PACING_SPLIT_LOG_RE = /^\[鱼缸\] pacing-split /;
+const PACING_LOG_RE = /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) effShort=/;
+const PACING_SPLIT_LOG_RE = /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing-split /;
 
 /** 单拍实时流式进度行（写 stderr，不污染 stdout 最终报告）。 */
 export function formatBeatStartLine(beatIndex: number, totalBeats: number, at: number, msgCount: number): string {

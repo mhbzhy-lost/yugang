@@ -262,15 +262,15 @@ describe("buildSlidingWindowPlan", () => {
   });
 });
 
-it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pacing-split 观测行，无日志时省略", () => {
+it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pacing-split 观测行（兼容时间戳前缀），无日志时省略", () => {
   const log = [
-    "[鱼缸] 换页 12条/300字",
-    "[鱼缸] pacing qq:group:1 kind=short_opener effShort=0.30 effConcise=0.38 obsShort=0.00 obsConcise=0.00 n=8",
-    "[鱼缸] pacing-split qq:group:1 opener=3 rest=7",
-    "[鱼缸] pacing qq:group:1 kind=cooldown effShort=0.24 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8",
+    "[20:21:15] [鱼缸] 换页 12条/300字",
+    "[20:21:16] [鱼缸] pacing qq:group:1 kind=short_opener effShort=0.30 effConcise=0.38 obsShort=0.00 obsConcise=0.00 n=8",
+    "[20:21:16] [鱼缸] pacing-split qq:group:1 opener=3 rest=7",
+    "[20:21:25] [鱼缸] pacing qq:group:1 kind=cooldown effShort=0.24 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8",
     "[鱼缸] pacing qq:group:1 kind=concise_reply effShort=0.20 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8",
-    "[鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8",
-    "[鱼缸] pacing-split qq:group:1 opener=2 rest=9",
+    "[20:21:40] [鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8",
+    "[20:21:40] [鱼缸] pacing-split qq:group:1 opener=2 rest=9",
   ].join("\n");
   assert.deepEqual(summarizePacingLog(log), { freeBeats: 4, shortOpener: 1, conciseReply: 1, cooldown: 1, splits: 2 });
   assert.equal(
