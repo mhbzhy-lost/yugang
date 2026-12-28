@@ -5,10 +5,11 @@
  * - action="list" | "cancel"：严格按本会话 chatKey 隔离查询 / 取消。
  * - tool-surface 的 skipsSeenLinkHarvest 必须包含 "dispatch"，防 list 回显未核验 URL 洗白进 seen-links。
  */
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { defineTool, LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderPromptMessage, requireMessage } from "../../prompt/index.ts";
-import { isGroupChatKey, isMasterUserOn, parseChatAddress, type ChatKind } from "../../channel/address.ts";
+import { isGroupChatKey, isMasterPrivateChat, isMasterUserOn, parseChatAddress, type ChatKind } from "../../channel/address.ts";
 import { chatSandboxDirOf } from "../../channel/chat-sandbox.ts";
 import { resolveWorkerPolicy } from "../../worker/policy.ts";
 import { executeWorkerTurn } from "../../worker/host.ts";
@@ -146,7 +147,8 @@ export function createDispatchTool(
       const trigger = round !== undefined ? deps.triggerOf?.(round) : undefined;
       const masterRef = deps.masters ?? deps.master;
       const isMaster = trigger?.userId !== undefined && isMasterUserOn(masterRef, addr?.platform ?? "qq", trigger.userId);
-      const isFriendPrivate = !isGroup && !isMaster;
+      const isMasterPrivate = isMasterPrivateChat(masterRef, chatKey);
+      const isFriendPrivate = !isGroup && !isMaster && !isMasterPrivate;
       const roundMediaRefs = round !== undefined ? deps.roundMediaRefsOf?.(round) : undefined;
       const chatDrawEnabled = deps.chatDrawEnabledOf?.(chatKey) === true;
       const chatDir = chatSandboxDirOf(chatKey) ?? chatKey.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -155,21 +157,28 @@ export function createDispatchTool(
         | undefined;
       const videoPoolSnapshot = Array.isArray(rawPool?.entries) ? [...rawPool.entries] : undefined;
       const deliverOutbound = deps.deliverOutbound;
+      const localDrawLlmUrl = deps.localDrawLlmUrl;
+      const persona = deps.sessionScopeOf?.(convId)?.persona;
+      const activeConversationIdOf = deps.activeConversationIdOf;
       const runFastChatDraw =
-        chatDrawEnabled && deps.comfyUrl && deps.localDrawLlmUrl && deliverOutbound
+        chatDrawEnabled && deps.comfyUrl && localDrawLlmUrl && deliverOutbound
           ? async (task: string) => {
               const fast = await runChatDrawFastPath({
+                conversationId: convId,
+                deliverConversationId: api.conversationId,
+                ...(activeConversationIdOf ? { resolveDeliverConversationId: () => activeConversationIdOf(chatKey) } : {}),
+                chatKey,
+                jobId: `chat-draw-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
                 prompt: task,
-                comfyUrl: deps.comfyUrl!,
-                localDrawLlmUrl: deps.localDrawLlmUrl!,
-                mediaRoot: deps.mediaRoot,
-                signal: context.abortSignal,
-                deliver: async (mediaRef) => {
-                  await deliverOutbound(convId, { items: [], media: mediaRef, at: Date.now(), key: `chat-draw:${Date.now().toString(36)}` });
-                },
-              } as never);
+                ...(persona ? { persona } : {}),
+                signal: context.abortSignal ?? new AbortController().signal,
+                deps,
+                localDrawLlmUrl,
+                deliverOutbound,
+                ...(deps.drawExec ? { execGraphImpl: deps.drawExec } : {}),
+              });
               return {
-                text: fast.status === "ok"
+                text: fast.status === "delivered"
                   ? requireMessage(deps.prompts.messages, "dispatch_fast_done")
                   : renderPromptMessage(deps.prompts.messages, "dispatch_fast_failed", { reason: fast.reason ?? fast.status }),
               };

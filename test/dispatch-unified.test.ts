@@ -1,10 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
 import { parseToolManifest } from "../src/tools/manifest.ts";
-import { readFileSync } from "node:fs";
 import { createDispatchTool, runDispatchAction } from "../src/tools/dispatch/tool.ts";
+import { PROMPT_ROOT } from "../src/paths.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { withSubagentMessagesTable } from "../src/tools/subagent-messages.ts";
 
 test("skipsSeenLinkHarvest excludes 'dispatch' so action=list never launders untrusted job.brief URLs into seen-links", () => {
   assert.equal(skipsSeenLinkHarvest("dispatch"), true);
@@ -198,4 +203,126 @@ test("dispatch rejects friend-private when chatDraw is disabled, snapshots conte
     asyncJobCoordinator: { enqueue: () => { throw new Error("stub"); } } as never,
   });
   assert.ok(reg);
+});
+
+function loadDispatchManifest() {
+  const dir = join(process.cwd(), "src/tools/dispatch");
+  return parseToolManifest(
+    {
+      md: readFileSync(join(dir, "TOOL.md"), "utf8"),
+      schema: readFileSync(join(dir, "schema.json"), "utf8"),
+      messages: readFileSync(join(dir, "messages.json"), "utf8"),
+    },
+    join(dir, "TOOL.md"),
+    join(dir, "schema.json"),
+    join(dir, "messages.json"),
+  );
+}
+
+test("master private chat in subagent_result turn (no trigger) stays non-friend-private even when /chat-draw is on", async () => {
+  const manifest = loadDispatchManifest();
+  const basePrompts = loadPrompts(PROMPT_ROOT);
+  const prompts = { ...basePrompts, messages: { ...withSubagentMessagesTable(basePrompts.messages), ...manifest.messages } };
+  const enqueued: Array<{ chatKey: string; brief: string }> = [];
+  const settled: Array<{ status: string }> = [];
+  let fastPathTouched = false;
+
+  const reg = createDispatchTool(manifest, {
+    prompts,
+    mediaRoot: "/tmp",
+    master: "2928390812",
+    chatKeyOf: () => "qq:private:2928390812",
+    chatDrawEnabledOf: () => true,
+    comfyUrl: "http://127.0.0.1:18190",
+    localDrawLlmUrl: "http://127.0.0.1:18195/v1",
+    deliverOutbound: async () => {
+      fastPathTouched = true;
+    },
+    triggerOf: () => undefined,
+    asyncJobCoordinator: {
+      enqueue: (input: { chatKey: string; brief: string }) => {
+        enqueued.push({ chatKey: input.chatKey, brief: input.brief });
+        const ac = new AbortController();
+        return {
+          jobId: "job-master-retry",
+          signal: ac.signal,
+          settle: (outcome: { status: string }) => {
+            settled.push({ status: outcome.status });
+            return Promise.resolve();
+          },
+        };
+      },
+    } as never,
+    workerHost: {
+      aria2Configured: false,
+      inFlightLocks: new Set(),
+      tryAcquireLock: () => false, // 立即返回 busy，不触发真实模型调用
+      releaseLock: () => {},
+    } as never,
+  });
+  assert.ok(reg);
+
+  const ac = new AbortController();
+  const result = await reg.execute(
+    { action: "run", task: "查一下鸣潮 LoRA 列表" },
+    {
+      conversationId: 211347 as ConversationId,
+      snapshot: async () => ({ run: { inputs: ["round-subagent-result"] } }),
+    } as never,
+    { abortSignal: ac.signal } as never,
+  );
+  const text = (result.output ?? []).map((b) => (b.type === "text" ? b.text : "")).join("");
+  assert.ok(text.includes("job-master-retry"), `expected worker enqueue, got: ${text}`);
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0]?.chatKey, "qq:private:2928390812");
+  assert.equal(fastPathTouched, false);
+  // 等待异步 worker promise settle，防止测试结束后句柄泄露
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(settled.length, 1);
+});
+
+test("friend private chat with /chat-draw passes full ChatDrawFastPathInput deps without crashing on drawEnabled", async () => {
+  const manifest = loadDispatchManifest();
+  const basePrompts = loadPrompts(PROMPT_ROOT);
+  const prompts = { ...basePrompts, messages: { ...withSubagentMessagesTable(basePrompts.messages), ...manifest.messages } };
+  const tmpMedia = mkdtempSync(join(tmpdir(), "yugang-dispatch-fast-"));
+  try {
+    let drawEnabledCalls = 0;
+    const reg = createDispatchTool(manifest, {
+      prompts,
+      mediaRoot: tmpMedia,
+      master: "2928390812",
+      chatKeyOf: () => "qq:private:20002",
+      chatDrawEnabledOf: () => true,
+      drawEnabled: () => {
+        drawEnabledCalls += 1;
+        return false;
+      },
+      comfyUrl: "http://127.0.0.1:18190",
+      localDrawLlmUrl: "http://127.0.0.1:18195/v1",
+      deliverOutbound: async () => {},
+      triggerOf: () => ({ mentionsBot: false, userId: "20002" }),
+      asyncJobCoordinator: {
+        enqueue: () => {
+          throw new Error("friend-private chat-draw should never enqueue cloud worker");
+        },
+      } as never,
+    });
+    assert.ok(reg);
+
+    const ac = new AbortController();
+    const result = await reg.execute(
+      { action: "run", task: "画一只蓝色小猫" },
+      {
+        conversationId: 30001 as ConversationId,
+        snapshot: async () => ({ run: { inputs: ["round-friend-1"] } }),
+      } as never,
+      { abortSignal: ac.signal } as never,
+    );
+    const text = (result.output ?? []).map((b) => (b.type === "text" ? b.text : "")).join("");
+    assert.equal(drawEnabledCalls, 1);
+    assert.ok(text.includes("unavailable"), `expected unavailable fast-path reason, got: ${text}`);
+  } finally {
+    rmSync(tmpMedia, { recursive: true, force: true });
+  }
 });
