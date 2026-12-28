@@ -164,6 +164,8 @@ export interface RenderPromptTemplateOptions {
   readonly stripScoreTags?: boolean;
   readonly prefixOverride?: string;
   readonly suffixOverride?: string;
+  /** 紧随模板前缀之后、正文之前的直通词（如用户 `pos`）。 */
+  readonly afterPrefix?: ReadonlyArray<string | undefined>;
   readonly beforeSuffix?: ReadonlyArray<string | undefined>;
   readonly afterSuffix?: ReadonlyArray<string | undefined>;
 }
@@ -184,6 +186,7 @@ export function renderPromptTemplate(
   const suffix = opts?.stripScoreTags === true ? stripScoreTokens(rawSuffix) : rawSuffix;
   return joinPromptSegments([
     prefix,
+    ...(opts?.afterPrefix ?? []),
     ...bodySegments,
     ...(opts?.beforeSuffix ?? []),
     suffix,

@@ -714,7 +714,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
     stripScoreTags,
     prefixOverride: input.promptProfile?.qualityPrefix,
     suffixOverride: input.promptProfile?.styleSuffix,
-    beforeSuffix: [input.pos],
+    afterPrefix: [input.pos],
   };
   const stage1Prompt = renderPromptTemplate(String(g["11"].inputs.prompt), [stage1Scene], tplOpts);
   const dualBody = buildDualBasePrompt(

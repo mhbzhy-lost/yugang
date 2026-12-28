@@ -403,7 +403,7 @@ function buildCardGraph(request: DrawBuildRequest): DrawBuiltGraph {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
     suffixOverride: request.promptProfile?.styleSuffix,
-    beforeSuffix: [request.pos],
+    afterPrefix: [request.pos],
   };
   g["25"].inputs.text = renderPromptTemplate(
     String(g["25"].inputs.text),
@@ -551,7 +551,7 @@ export const anima38bWanBackend: DrawBackend = {
       stripScoreTags,
       prefixOverride: request.promptProfile?.qualityPrefix,
       suffixOverride: request.promptProfile?.styleSuffix,
-      beforeSuffix: [request.pos],
+      afterPrefix: [request.pos],
     };
 
     // 角色 inject：保留下划线与全角触发词（严禁经过会抹 `_` 的 normalizeAnimaPrompt），按 [,.;!?] 切分去重后并入 V8 正向词

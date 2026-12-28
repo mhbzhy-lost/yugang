@@ -103,6 +103,14 @@ test("renderPromptTemplate：保角色下划线、无 {{PROMPT}} 残留、支持
     "1girl, solo, sunlight, anime, official art, score_7",
   );
   assert.equal(
+    renderPromptTemplate("masterpiece, {{PROMPT}}", ["1girl, solo"], { afterPrefix: ["sunlight"] }),
+    "masterpiece, sunlight, 1girl, solo",
+  );
+  assert.equal(
+    renderPromptTemplate("masterpiece, {{PROMPT}}, detailed", ["1girl, solo"], { afterPrefix: ["sunlight"], beforeSuffix: ["sunset"] }),
+    "masterpiece, sunlight, 1girl, solo, sunset, detailed",
+  );
+  assert.equal(
     renderPromptTemplate("masterpiece, {{PROMPT}}, detailed, film grain", ["1girl, solo"], {
       afterSuffix: ["sunset"],
     }),

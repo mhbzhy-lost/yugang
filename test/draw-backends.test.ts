@@ -230,6 +230,24 @@ test("anima3.8b chat 模式：单阶段 864x1152 / 30 步 / 10s deadline / 零 S
   assert.deepEqual(built.graph["5"]?.inputs.clip, ["93", 1]);
 });
 
+test("V8 chat 模式 pos 直通词位于预设正向词之后、agent 正文之前", async () => {
+  const { anima38bBackend } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
+  const chatPos = anima38bBackend.buildGraph({
+    mode: "chat",
+    fast: true,
+    prompt: "1girl, smile",
+    width: 1200,
+    height: 1600,
+    hd: false,
+    pos: "bp_chat",
+  } as never);
+  const text4 = String(chatPos.graph["4"]?.inputs.text);
+  assert.ok(
+    text4.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, bp_chat, 1girl, smile"),
+    `chat 拼接顺序：预设正向词 → 用户 pos → agent 正文：${text4}`,
+  );
+});
+
 test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级矩阵", async () => {
   const { anima38bBackend, ANIMA38B_RATIO_SIZES } = await import("../src/tools/draw/backends/anima3.8b/index.ts");
 
@@ -337,8 +355,7 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   assert.equal(singleWithLora.graph["11"]?.inputs.cfg, 4.5);
   const V8_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
   const singlePos = String(singleWithLora.graph["7"]?.inputs.text);
-  assert.ok(singlePos.startsWith(`${V8_HEAD}1girl, solo, standing outdoors, claude_girl, orange hair, `), `V8 头部为默认二次元锚点与质量词、正文紧随其后：${singlePos}`);
-  assert.ok(singlePos.endsWith(", bp1"), `V8 场景 pos 直通词保留在正文尾部：${singlePos}`);
+  assert.equal(singlePos, `${V8_HEAD}bp1, 1girl, solo, standing outdoors, claude_girl, orange hair`, `V8 拼接顺序：预设正向词 → 用户 pos → agent 正文：${singlePos}`);
   assert.equal(String(singleWithLora.graph["25"]?.inputs.text), singlePos);
   // neg 直通词追加在底模负向词之后（两个负向节点同步）
   const singleNeg = String(singleWithLora.graph["8"]?.inputs.text);
@@ -387,10 +404,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
     pos: "bp_fast",
     neg: "bn_fast",
   });
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith(`${V8_HEAD}smiling, claude_girl, orange hair`), `fast 无人物级头部注入：${fastWithLora.graph["4"]?.inputs.text}`);
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith(`${V8_HEAD}smiling, claude_girl, orange hair`));
-  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).endsWith(", bp_fast"));
-  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).endsWith(", bp_fast"));
+  assert.ok(String(fastWithLora.graph["4"]?.inputs.text).startsWith(`${V8_HEAD}bp_fast, smiling, claude_girl, orange hair`), `fast 拼接顺序：预设正向词 → 用户 pos → agent 正文，无人物级头部注入：${fastWithLora.graph["4"]?.inputs.text}`);
+  assert.ok(String(fastWithLora.graph["71"]?.inputs.text).startsWith(`${V8_HEAD}bp_fast, smiling, claude_girl, orange hair`));
   assert.ok(String(fastWithLora.graph["5"]?.inputs.text).endsWith(", bn_fast"), `fast neg 直通词追加在负向词尾：${fastWithLora.graph["5"]?.inputs.text}`);
   assert.equal(fastWithLora.workingVariant, "draw_fast");
   assert.deepEqual(fastWithLora.stageNodes, ["43", "91"]);
@@ -566,10 +581,8 @@ test("anima3.8b 后端四模式、ref+fast 叠加、stageNodes 与跨族降级�
   const multiPos25 = String(multiWithLora.graph["25"]?.inputs.text);
   assert.ok(!multiPos11.includes("claude_girl"));
   assert.ok(!multiPos11.includes("aigirls"));
-  assert.ok(multiPos11.includes("2girls, talking in cafe, wide shot, full body, standing apart"));
-  assert.ok(multiPos25.startsWith(`${V8_HEAD}2girls, talking in cafe, wide shot, full body, standing apart. `), `multi 无人物级头部注入：${multiPos25}`);
-  assert.ok(multiPos25.endsWith(". bp_common"), `multi 场景 pos 直通词保留在正文尾部：${multiPos25}`);
-  assert.ok(multiPos25.includes("bp_common"), `multi 场景 pos 直通词保留在正向词内：${multiPos25}`);
+  assert.ok(multiPos11.startsWith(`${V8_HEAD}bp_common, 2girls, talking in cafe, wide shot, full body, standing apart`), `multi Stage 1 拼接顺序：预设正向词 → 用户 pos → 公共场景词：${multiPos11}`);
+  assert.ok(multiPos25.startsWith(`${V8_HEAD}bp_common, 2girls, talking in cafe, wide shot, full body, standing apart. `), `multi Stage 2 拼接顺序：预设正向词 → 用户 pos → agent 正文，无人物级头部注入：${multiPos25}`);
   assert.ok(multiPos25.includes("claude_girl, orange hair"));
   assert.ok(multiPos25.includes("aigirls, blue hair"));
   assert.equal(String(multiWithLora.graph["11"]?.inputs.negative_prompt), String(multiWithLora.graph["26"]?.inputs.text));

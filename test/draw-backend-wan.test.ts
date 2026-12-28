@@ -179,6 +179,45 @@ test("anima3.8b-wan single / single-hd / fast 图结构、双轨槽位、采样�
   assert.equal(fast.graph["213"], undefined);
 });
 
+test("anima3.8b-wan single 与 card 的 pos 直通词位于预设正向词之后、agent 正文之前", () => {
+  const WAN_HEAD = "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, ";
+  const singlePos = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    prompt: "1girl, twilight rooftop, warm rim light",
+    layoutPrompt: "A girl stands near the railing at dusk looking right.",
+    width: 1248,
+    height: 1664,
+    hd: false,
+    seed: 777,
+    pos: "bp_wan",
+  });
+  const singleText = String(singlePos.graph["7"]?.inputs.text);
+  assert.ok(
+    singleText.startsWith(`${WAN_HEAD}bp_wan, 1girl, twilight rooftop, warm rim light`),
+    `wan single 拼接顺序：预设正向词 → 用户 pos → agent 正文：${singleText}`,
+  );
+  assert.equal(String(singlePos.graph["25"]?.inputs.text), singleText);
+
+  const cardPos = anima38bWanBackend.buildGraph({
+    mode: "single",
+    fast: false,
+    hd: false,
+    prompt: "1girl, garden tea party",
+    layoutPrompt: "Image 1 character having tea in a sunlit garden.",
+    width: 1248,
+    height: 1664,
+    seed: 555,
+    pos: "bp_wan",
+    cardRefNames: [`yugang-card-claude-${"a".repeat(12)}.jpg`],
+  });
+  const cardText = String(cardPos.graph["25"]?.inputs.text);
+  assert.ok(
+    cardText.startsWith(`${WAN_HEAD}bp_wan, 1girl, garden tea party`),
+    `wan card 拼接顺序：预设正向词 → 用户 pos → agent 正文：${cardText}`,
+  );
+});
+
 test("anima3.8b-wan S5 禁止自动补 1girl, solo 与 S9 未传 seed 随机化", () => {
   const twoGirls = anima38bWanBackend.buildGraph({
     mode: "single",

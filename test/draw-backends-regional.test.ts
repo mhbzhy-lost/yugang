@@ -558,6 +558,10 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   // Stage 1 RSMultiCharacterSampler 仅公共场景词 + 精确参数
   assert.equal(gLeft["11"]?.class_type, "RSMultiCharacterSampler");
   const stage1Prompt = String(gLeft["11"]?.inputs.prompt);
+  assert.ok(
+    stage1Prompt.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, bp_common, 2girls, talking in cafe"),
+    `Stage 1 拼接顺序：预设正向词 → 用户 pos → 公共场景词：${stage1Prompt}`,
+  );
   assert.ok(stage1Prompt.includes("2girls, talking in cafe"));
   assert.ok(stage1Prompt.includes("bp_common"), "Stage 1 公共场景词带 pos 直通词");
   assert.ok(!stage1Prompt.includes("bn_common"), "neg 直通词绝不混进 Stage 1 正向词");
@@ -604,10 +608,9 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!text25.includes("cetacean tail"));
   assert.ok(
     text25.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, "),
-    `V8 multi Stage 2 默认头部锚点与质量词置于最前：${text25}`,
+    `V8 multi Stage 2 拼接顺序：预设正向词 → 用户 pos → agent 正文：${text25}`,
   );
-  assert.ok(text25.endsWith("bp_common"), `pos 直通词仍在正文尾部收尾：${text25}`);
-  assert.ok(text25.includes("bp_common"));
+  assert.ok(text25.startsWith("anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7, bp_common, 2girls, talking in cafe"));
   assert.ok(!text25.includes("bp_part"), "Stage 2 不再有人物级头部注入");
   assert.ok(String(gLeft["26"]?.inputs.text).endsWith(", bn_common"), `Stage 2 负向词尾带 neg 直通词：${gLeft["26"]?.inputs.text}`);
   assert.ok(text25.includes("2girls, talking in cafe. On the left, claude_girl, orange hair, smiling. On the right, aigirls, blue hair, waving."));

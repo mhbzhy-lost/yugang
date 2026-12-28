@@ -293,7 +293,7 @@ function buildChatGraph(args: DirectBuildInput): Graph {
     stripScoreTags,
     prefixOverride: args.promptProfile?.qualityPrefix,
     suffixOverride: args.promptProfile?.styleSuffix,
-    beforeSuffix: [args.pos],
+    afterPrefix: [args.pos],
   });
   graph["5"].inputs.text = renderNegativeTemplate(String(graph["5"].inputs.text), {
     overrideBase: args.promptProfile?.negativeBaseline,
@@ -361,7 +361,7 @@ function buildDirectGraph(args: DirectBuildInput): Graph {
     stripScoreTags,
     prefixOverride: args.promptProfile?.qualityPrefix,
     suffixOverride: args.promptProfile?.styleSuffix,
-    beforeSuffix: [args.pos],
+    afterPrefix: [args.pos],
   };
   graph["4"].inputs.text = renderPromptTemplate(String(graph["4"].inputs.text), [directBody], tplOpts);
   graph["71"].inputs.text = renderPromptTemplate(String(graph["71"].inputs.text), [directBody], tplOpts);
@@ -461,7 +461,7 @@ function buildSingleGraph(request: DrawBuildRequest, modelFile: string): Graph {
     stripScoreTags,
     prefixOverride: request.promptProfile?.qualityPrefix,
     suffixOverride: request.promptProfile?.styleSuffix,
-    beforeSuffix: [request.pos],
+    afterPrefix: [request.pos],
   };
   const positive = renderPromptTemplate(String(g["7"].inputs.text), body, tplOpts);
   const neg = renderNegativeTemplate(String(g["8"].inputs.text), {
