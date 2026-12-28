@@ -204,6 +204,13 @@
     "brain_trigger_free": "自由拍：群里已经安静了一阵（参考方向：{{topic}}），可选动作：{{actions}}{{extra}}",
     "brain_free_actions": "1) 构思自然话题直接 submit_situation_brief(handoff) 交给发声层；2) 用 dispatch 查点近期热梗/资讯再决定；3) 没必要强聊则直接 submit_situation_brief(ignore)",
   },
+  // 群聊无状态薄 Router 输入模板（src/app/group-router.ts 消费）：仅传近窗纯文本、本拍纯文本、社交场统计与在途任务。
+  "group_router_input": {
+    "router_context_header": "近窗群聊（只读背景）：",
+    "router_beat_header": "本拍新增消息：",
+    "router_social_line": "社交场：近 {{windowMin}} 分钟 {{messageCount}} 条，{{activeSpeakers}} 人发言，我方占比 {{selfShare}}，连续安静 {{quietBeats}} 拍，一对一={{oneOnOne}}，mustAnswer={{mustAnswer}}",
+    "router_inflight_line": "当前在途后台任务：{{summary}}",
+  },
   // 进模型 · 语音出口提醒（自 2026-12-27 群聊单轨切换后只供 Speaker / 私聊宿主注入）
   "voice_hints": {
     "engage_policy_watched_voice": "本轮有 [特别关注] 群友发言且已配语音：若回应且 200 字内无链接/代码，优先用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。",

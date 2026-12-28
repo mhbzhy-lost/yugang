@@ -1,0 +1,294 @@
+/**
+ * Stateless one-shot group Router:
+ * zero tools, zero images, strict single-line JSON decision (`ignore` | `speaker` | `worker`),
+ * deterministic bypass for pure image beats, fail-open fallback to `speaker`.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AssistantMessage, Models } from "@earendil-works/pi-ai";
+import { neutralizeControlTags, type SocialSnapshot } from "@yugang/context";
+import { AGENTS_ROOT } from "../paths.ts";
+import { renderTemplate, requireMessage } from "../prompt/index.ts";
+import { runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
+import { getStreamTiming, shouldInjectTemperature } from "../model/models.ts";
+import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
+
+export const ROUTER_MAX_TOKENS = 160;
+export const ROUTER_TIMEOUT_MS = 15_000;
+export const ROUTER_RECENT_CONTEXT_MAX = 8;
+
+const MEDIA_PLACEHOLDER_RE = /\[(?:图片|动图|动画表情|表情)(?:#\d+)?(?:\s+[^\]]*)?\]/g;
+
+export interface RouterMessageLine {
+  readonly msgId: string;
+  readonly speakerName: string;
+  readonly text: string;
+  readonly at: number;
+  readonly hasMedia?: boolean;
+  readonly mentionsBot?: boolean;
+}
+
+export interface RouterCompletionRequest {
+  readonly model: SubagentModelRef;
+  readonly systemPrompt: string;
+  readonly userPrompt: string;
+  readonly maxTokens: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface RouterCompletion {
+  readonly text: string;
+  readonly usage?: SubagentUsageEntry;
+}
+
+export type RouterCompleter = (request: RouterCompletionRequest) => Promise<RouterCompletion>;
+
+export type GroupRouterDecision =
+  | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "speaker"; readonly reason: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
+
+export interface RunGroupRouterInput {
+  readonly chatKey: string;
+  readonly beatMessages: readonly RouterMessageLine[];
+  readonly recentContext: readonly RouterMessageLine[];
+  readonly snapshot: SocialSnapshot;
+  readonly mustAnswer: boolean;
+  readonly inflightSummary?: string;
+  readonly messages: Readonly<Record<string, string>>;
+  readonly systemPrompt?: string;
+  readonly agentsRoot?: string;
+  readonly candidates: readonly SubagentModelRef[];
+  readonly circuit?: ModelCircuitBreaker;
+  readonly models?: Models;
+  readonly complete?: RouterCompleter;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+let cachedRouterPrompt: string | undefined;
+
+export function loadGroupRouterPrompt(agentsRoot?: string): string {
+  const root = agentsRoot ?? AGENTS_ROOT;
+  if (root === AGENTS_ROOT && cachedRouterPrompt !== undefined) return cachedRouterPrompt;
+  const text = readFileSync(join(root, "group-router", "system.md"), "utf8").trim();
+  if (root === AGENTS_ROOT) cachedRouterPrompt = text;
+  return text;
+}
+
+function stripMediaPlaceholders(text: string): string {
+  return text.replace(MEDIA_PLACEHOLDER_RE, "").trim();
+}
+
+/** Pure image/GIF beat with zero substantive text: bypass stateless text Router directly to Speaker. */
+export function isPureImageBeat(beatMessages: readonly RouterMessageLine[]): boolean {
+  if (beatMessages.length === 0) return false;
+  let sawMedia = false;
+  for (const msg of beatMessages) {
+    const hasImgToken = MEDIA_PLACEHOLDER_RE.test(msg.text);
+    MEDIA_PLACEHOLDER_RE.lastIndex = 0;
+    if (msg.hasMedia === true || hasImgToken) sawMedia = true;
+    const residual = stripMediaPlaceholders(msg.text);
+    if (residual.length > 0) return false;
+  }
+  return sawMedia;
+}
+
+function formatTime(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function formatLine(m: RouterMessageLine): string {
+  const safeName = neutralizeControlTags(m.speakerName).replace(/\s+/g, " ").trim() || "peer";
+  const safeText = neutralizeControlTags(m.text).replace(/\s+/g, " ").trim();
+  return `[m:${m.msgId}] ${safeName} (${formatTime(m.at)}): ${safeText}`;
+}
+
+export function renderRouterUserPrompt(input: {
+  readonly beatMessages: readonly RouterMessageLine[];
+  readonly recentContext: readonly RouterMessageLine[];
+  readonly snapshot: SocialSnapshot;
+  readonly mustAnswer: boolean;
+  readonly inflightSummary?: string;
+  readonly messages: Readonly<Record<string, string>>;
+}): string {
+  const { messages, snapshot } = input;
+  const blocks: string[] = [];
+
+  const recent = input.recentContext.slice(-ROUTER_RECENT_CONTEXT_MAX);
+  if (recent.length > 0) {
+    const header = requireMessage(messages, "router_context_header");
+    blocks.push(`${header}\n${recent.map(formatLine).join("\n")}`);
+  }
+
+  const beatHeader = requireMessage(messages, "router_beat_header");
+  blocks.push(`${beatHeader}\n${input.beatMessages.map(formatLine).join("\n")}`);
+
+  const oneOnOne = snapshot.oneOnOne.active ? `active(${snapshot.oneOnOne.alternations})` : "idle";
+  const socialLine = renderTemplate(requireMessage(messages, "router_social_line"), {
+    windowMin: String(Math.round(snapshot.windowMs / 60_000)),
+    messageCount: String(snapshot.messageCount),
+    activeSpeakers: String(snapshot.activeSpeakers),
+    selfShare: snapshot.selfShare.toFixed(2),
+    quietBeats: String(snapshot.consecutiveQuietBeats),
+    oneOnOne,
+    mustAnswer: String(input.mustAnswer),
+  });
+  blocks.push(socialLine);
+
+  const inflight = input.inflightSummary?.trim();
+  if (inflight) {
+    blocks.push(
+      renderTemplate(requireMessage(messages, "router_inflight_line"), {
+        summary: neutralizeControlTags(inflight),
+      }),
+    );
+  }
+  return blocks.join("\n\n");
+}
+
+function extractJsonObject(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  const candidate = fenced ? fenced[1]!.trim() : trimmed;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start < 0 || end <= start) return undefined;
+  return candidate.slice(start, end + 1);
+}
+
+export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
+  const jsonText = extractJsonObject(raw);
+  if (!jsonText) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const obj = parsed as Record<string, unknown>;
+  const route = obj.route;
+  const reason = typeof obj.reason === "string" && obj.reason.trim().length > 0 ? obj.reason.trim() : "ok";
+  if (route === "ignore" || route === "speaker") {
+    return { route, reason };
+  }
+  if (route === "worker") {
+    const task = typeof obj.task === "string" ? obj.task.trim() : "";
+    if (!task) return undefined;
+    return { route: "worker", task, reason };
+  }
+  return undefined;
+}
+
+function textOf(message: AssistantMessage): string {
+  return message.content
+    .filter((block): block is { type: "text"; text: string } => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+    .trim();
+}
+
+function usageEntryOf(ref: SubagentModelRef, message: AssistantMessage): SubagentUsageEntry {
+  const usage = (typeof message.usage === "object" && message.usage !== null ? message.usage : {}) as Record<string, unknown>;
+  const num = (key: string): number => (typeof usage[key] === "number" && Number.isFinite(usage[key]) ? (usage[key] as number) : 0);
+  const ttftMs = getStreamTiming(message)?.ttftMs;
+  return {
+    provider: ref.provider,
+    model: ref.modelId,
+    input: num("input"),
+    output: num("output"),
+    cacheRead: num("cacheRead"),
+    cacheWrite: num("cacheWrite"),
+    ...(typeof ttftMs === "number" && Number.isFinite(ttftMs) ? { ttftMs } : {}),
+  };
+}
+
+export function createRouterCompleter(models: Models): RouterCompleter {
+  return async (request) => {
+    const model = models.getModel(request.model.provider, request.model.modelId);
+    if (!model) throw new Error(`router model unavailable: ${request.model.provider}/${request.model.modelId}`);
+    const baseOpts: { maxTokens: number; signal?: AbortSignal; temperature?: number } = {
+      maxTokens: request.maxTokens,
+      ...(request.signal ? { signal: request.signal } : {}),
+    };
+    if (shouldInjectTemperature(baseOpts)) baseOpts.temperature = 0;
+    const message = await models.streamSimple(
+      model,
+      {
+        systemPrompt: request.systemPrompt,
+        messages: [{ role: "user", content: request.userPrompt, timestamp: Date.now() }],
+      },
+      baseOpts,
+    ).result();
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      throw new Error(message.errorMessage ?? message.stopReason);
+    }
+    return { text: textOf(message), usage: usageEntryOf(request.model, message) };
+  };
+}
+
+export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupRouterDecision> {
+  if (!input.mustAnswer && isPureImageBeat(input.beatMessages)) {
+    return { route: "speaker", reason: "image_bypass" };
+  }
+  const complete = input.complete ?? (input.models ? createRouterCompleter(input.models) : undefined);
+  if (!complete || input.candidates.length === 0) {
+    return { route: "speaker", reason: "router_fallback" };
+  }
+
+  const systemPrompt = input.systemPrompt ?? loadGroupRouterPrompt(input.agentsRoot);
+  const userPrompt = renderRouterUserPrompt({
+    beatMessages: input.beatMessages,
+    recentContext: input.recentContext,
+    snapshot: input.snapshot,
+    mustAnswer: input.mustAnswer,
+    ...(input.inflightSummary !== undefined ? { inflightSummary: input.inflightSummary } : {}),
+    messages: input.messages,
+  });
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort("router_timeout"), input.timeoutMs ?? ROUTER_TIMEOUT_MS);
+  timeout.unref?.();
+  const onAbort = () => controller.abort(input.signal?.reason ?? "aborted");
+  if (input.signal) {
+    if (input.signal.aborted) onAbort();
+    else input.signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  try {
+    const res = await runWithModelFallback<{ decision: GroupRouterDecision; usage?: SubagentUsageEntry }, SubagentModelRef>(
+      {
+        role: "router",
+        candidates: input.candidates,
+        circuit: input.circuit,
+        signal: controller.signal,
+        label: "router",
+      },
+      async (ref) => {
+        const completion = await complete({
+          model: ref,
+          systemPrompt,
+          userPrompt,
+          maxTokens: ROUTER_MAX_TOKENS,
+          signal: controller.signal,
+        });
+        const parsed = parseRouterJson(completion.text);
+        if (!parsed) throw new Error("router_invalid_json");
+        return { decision: parsed, ...(completion.usage ? { usage: completion.usage } : {}) };
+      },
+    );
+    const { decision, usage } = res.value;
+    if (input.mustAnswer && decision.route === "ignore") {
+      return { route: "speaker", reason: "must_answer_override", ...(usage ? { usage } : {}) };
+    }
+    return { ...decision, ...(usage ? { usage } : {}) };
+  } catch (err) {
+    console.warn(`[router] ${input.chatKey} fail-open -> speaker: ${err instanceof Error ? err.message : String(err)}`);
+    return { route: "speaker", reason: "router_fallback" };
+  } finally {
+    clearTimeout(timeout);
+    if (input.signal) input.signal.removeEventListener("abort", onAbort);
+  }
+}

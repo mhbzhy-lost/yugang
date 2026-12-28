@@ -76,6 +76,7 @@ const AGENT_FILES = [
   "meme-ingest/system.md",
   "meme-ingest/tools.json",
   "group-brain/system.md",
+  "group-router/system.md",
   "group-speaker/system.md",
   "download/system.md",
   "download/tools.json",
@@ -84,7 +85,7 @@ const AGENT_FILES = [
 ];
 /** agents/ 下的全部子 Agent 目录（含新增统一全能 Worker `worker`）。 */
 const AGENT_DIRS = [
-  "browser", "download", "draw", "eh", "group-brain", "group-speaker", "local-draw", "meme-ingest", "news", "research", "worker",
+  "browser", "download", "draw", "eh", "group-brain", "group-router", "group-speaker", "local-draw", "meme-ingest", "news", "research", "worker",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
