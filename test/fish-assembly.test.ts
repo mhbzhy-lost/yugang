@@ -67,6 +67,25 @@ async function seed(fish: Fish, entry: PendingMemoryEntry): Promise<void> {
   }, ctx);
 }
 
+/**
+ * 动态召回已切纯向量模式（规则硬匹配淘汰）：需要召回命中的用例必须注入 embedder 与向量缓存路径。
+ * 按关键词分桶（同桶余弦 1、异桶 0），未命中落独立桶，避免无关文本互相误召回。
+ */
+function topicEmbedder(topics: readonly string[]): EmbeddingClient {
+  return {
+    modelId: `topic-stub-${topics.join("-")}`,
+    dimensions: 3,
+    async embedTexts(texts) {
+      return texts.map((t) => (topics.some((topic) => t.includes(topic)) ? new Float32Array([1, 0, 0]) : new Float32Array([0, 1, 0])));
+    },
+    async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
+  };
+}
+
+function tempVectorsPath(tag: string): string {
+  return join(mkdtempSync(join(tmpdir(), `yg-fa-vec-${tag}-`)), "memory-vectors.json");
+}
+
 /** 经扩展的 memory section 渲染（read.snapshot 代理到 fish.harness.snapshot）。 */
 async function renderMemorySection(fish: Fish, conversationId: Fish["harness"] extends never ? never : Awaited<ReturnType<Fish["group"]>>["id"]): Promise<string | undefined> {
   const section = fish.settings.extensions[0]!.sections.find((s) => s.key === "memory");
@@ -417,11 +436,12 @@ test("重启后未经 group() 的已登记会话仍能渲染快照与召回（�
   } finally {
     await open.close();
   }
-  // 第二次 openFish：不调用 group()，直接用原 conversationId 访问
-  const { fish: second } = await boot({ dbPath });
+  // 第二次 openFish：不调用 group()，直接用原 conversationId 访问（纯向量召回需注入 embedder 与缓存路径）
+  resetMemoryVectorCacheForTest();
+  const { fish: second } = await boot({ dbPath, memoryEmbedder: topicEmbedder(["火锅"]), memoryVectorsPath: tempVectorsPath("reopen") });
   const reopened = await second;
   try {
-    const hint = await reopened.recallMemoryHint(convId, { speakers: [], text: "火锅" });
+    const hint = await reopened.recallMemoryHint(convId, { speakers: [], text: "火锅" }, { awaitWarm: true });
     assert.match(hint ?? "", /火锅要配油碟/, "未经 group() 的会话召回失效");
     // worker:* 与未登记 root 会话仍严格 undefined
     assert.equal(await renderMemorySection(reopened, workerId), undefined, "worker 会话不得注入");
@@ -462,7 +482,8 @@ test("section(memory) 在映射尚未预热时回退查 ChatsDoc，worker 与未
 });
 
 test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层与本会话私有层且不泄露", async () => {
-  const { fish } = await boot();
+  resetMemoryVectorCacheForTest();
+  const { fish } = await boot({ memoryEmbedder: topicEmbedder(["火锅"]), memoryVectorsPath: tempVectorsPath("merge") });
   const open = await fish;
   try {
     await seed(open, { id: "p-priv", patch: { lore: [{ keys: ["火锅"], text: "本群私有火锅说法", kind: "word" }] }, originChatKey: GROUP, at: 2 });
@@ -475,7 +496,7 @@ test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层�
     assert.equal(await open.recallMemoryHint(worker.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" }), undefined, "worker 会话不召回");
 
     const conv = await open.group(GROUP);
-    const hint = await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" });
+    const hint = await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" }, { awaitWarm: true });
     assert.ok(hint?.startsWith(MEMORY_RECALL_PREFIX), hint);
     assert.match(hint ?? "", /本群私有火锅说法/);
     assert.doesNotMatch(hint ?? "", /别群的私有说法/);
@@ -484,19 +505,19 @@ test("worker:* 会话 fail-closed；群会话 recallMemoryHint 合并公共层�
       const pub = await tx.doc(MemoryDoc, PERSONA, PERSONA);
       pub.lore.push({ id: "l-pub", keys: ["火锅"], text: "公共层说法", kind: "word", at: 5, hits: 1 });
     }, ctx);
-    const merged = await open.recallMemoryHint(conv.id, { speakers: [], text: "火锅" });
+    const merged = await open.recallMemoryHint(conv.id, { speakers: [], text: "火锅" }, { awaitWarm: true });
     assert.match(merged ?? "", /公共层说法/);
     assert.doesNotMatch(merged ?? "", /别群的私有说法/);
     // 只读：调用前后 doc 字段不变
     const privBefore = await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, GROUP), ctx);
-    await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" });
+    await open.recallMemoryHint(conv.id, { speakers: [{ subject: "10001", name: "小明" }], text: "火锅" }, { awaitWarm: true });
     assert.deepEqual(await open.harness.snapshot(MemoryPrivateDoc, privateMemoryKeyOf(PERSONA, GROUP), ctx), privBefore);
   } finally {
     await open.close();
   }
 });
 
-test("装配层透传 memoryEmbedder：支持语义召回、故障 fail-open 且不刷新头部冻结快照", async () => {
+test("装配层透传 memoryEmbedder：纯向量语义召回、故障静默 undefined 且不刷新头部冻结快照", async () => {
   resetMemoryVectorCacheForTest();
   const cachePath = join(mkdtempSync(join(tmpdir(), "yg-fa-vec-")), "memory-vectors.json");
   let failEmbed = false;
@@ -529,10 +550,10 @@ test("装配层透传 memoryEmbedder：支持语义召回、故障 fail-open 且
     assert.ok(semHint?.startsWith(MEMORY_RECALL_PREFIX), semHint);
     assert.match(semHint ?? "", /岚月挖煤梗/);
 
-    // embedder 故障时 fail-open 仍返回字面命中（绕过冷却以独立验证 embedder 降级）
+    // embedder 故障时纯向量召回静默返回 undefined（不再退回规则硬匹配；绕过冷却以独立验证降级）
     failEmbed = true;
     const fallbackHint = await open.recallMemoryHint(conv.id, { speakers: [], text: "聊聊钻井" }, { awaitWarm: true, bypassCooldown: true });
-    assert.match(fallbackHint ?? "", /岚月挖煤梗/);
+    assert.equal(fallbackHint, undefined, "embedder 故障时不得退回规则硬匹配");
 
     // 头部冻结快照未被改动
     assert.deepEqual(await open.harness.snapshot(MemorySnapshotDoc, conv.id, ctx), snapBefore);
@@ -542,7 +563,8 @@ test("装配层透传 memoryEmbedder：支持语义召回、故障 fail-open 且
 });
 
 test("同页 recallMemoryHint 冷却去重，compact 换页后清零且跨会话互不干扰", async () => {
-  const { faux, fish } = await boot({ compact: { maxTokens: 100_000 } });
+  resetMemoryVectorCacheForTest();
+  const { faux, fish } = await boot({ compact: { maxTokens: 100_000 }, memoryEmbedder: topicEmbedder(["火锅"]), memoryVectorsPath: tempVectorsPath("cooldown") });
   const open = await fish;
   try {
     const convA = await open.group(GROUP);
@@ -553,13 +575,13 @@ test("同页 recallMemoryHint 冷却去重，compact 换页后清零且跨会话
     }, ctx);
 
     // 会话 A 第 1 次召回命中，第 2 次在同页内冷却跳过
-    const a1 = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" });
+    const a1 = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" }, { awaitWarm: true });
     assert.match(a1 ?? "", /公共火锅说法/);
-    const a2 = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" });
+    const a2 = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" }, { awaitWarm: true });
     assert.equal(a2, undefined, "同会话相邻轮次相同条目应被冷却去重");
 
     // 会话 B 独立冷却，不受会话 A 影响
-    const b1 = await open.recallMemoryHint(convB.id, { speakers: [], text: "吃火锅" });
+    const b1 = await open.recallMemoryHint(convB.id, { speakers: [], text: "吃火锅" }, { awaitWarm: true });
     assert.match(b1 ?? "", /公共火锅说法/);
 
     // 会话 A 走真实 compact 换页（onAfterReset -> refreshMemorySnapshot -> 重置冷却）
@@ -567,7 +589,7 @@ test("同页 recallMemoryHint 冷却去重，compact 换页后清零且跨会话
     faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}')]);
     assert.equal((await open.compact(convA, true)).compacted, true);
 
-    const aAfterCompact = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" });
+    const aAfterCompact = await open.recallMemoryHint(convA.id, { speakers: [], text: "吃火锅" }, { awaitWarm: true });
     assert.match(aAfterCompact ?? "", /公共火锅说法/, "compact 换页后冷却应清零");
   } finally {
     await open.close();

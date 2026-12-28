@@ -1,10 +1,15 @@
+/**
+ * 动态召回纯向量模式（规则硬匹配已淘汰）。
+ *
+ * 覆盖：语义相似度入选与阈值、词面/人物规则硬匹配彻底失效、上限与综合打分、
+ * 无 embedder / 缺 cachePath / query 过短 / embed 故障 / 向量未就绪一律静默 undefined。
+ */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { recallDynamicMemoryHint } from "../src/memory/recall.ts";
-import { renderDynamicSelection } from "../src/memory/render.ts";
 import {
   buildRecallQueryText,
   buildSemanticRecallQuery,
@@ -21,6 +26,7 @@ const MESSAGES: Record<string, string> = {
   memory_cards_header: "【你还记得】",
 };
 
+/** 关键词 → 单位向量（按插入顺序取首个命中）；未命中落到 fallback 桶。 */
 function makeVectorEmbedder(map: Record<string, number[]>, fail = false): EmbeddingClient {
   return {
     modelId: "stub-v1",
@@ -36,6 +42,10 @@ function makeVectorEmbedder(map: Record<string, number[]>, fail = false): Embedd
     },
     async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
   };
+}
+
+function tempCachePath(tag: string): string {
+  return join(mkdtempSync(join(tmpdir(), `mem-recall-${tag}-`)), "memory-vectors.json");
 }
 
 test("buildShardRecallScope 与 buildRecallQueryText：剥图标记、保留尾部 800 码点、speakers 倒序去重封顶 5 人", () => {
@@ -56,11 +66,10 @@ test("buildShardRecallScope 与 buildRecallQueryText：剥图标记、保留尾�
   assert.equal(scope.speakers.some((s) => s.subject === "qq:1"), false);
 });
 
-test("混合召回：词面 lore 优先于语义补位，低于阈值不召回，embed 失败 fail-open，ambient 预算收紧到 350 字", async () => {
+test("纯向量召回：语义相似条目入选，低于阈值不召回，ambient 预算收紧到 350 字", async () => {
   resetMemoryVectorCacheForTest();
-  const dir = mkdtempSync(join(tmpdir(), "mem-recall-"));
+  const cachePath = tempCachePath("sem");
   try {
-    const cachePath = join(dir, "memory-vectors.json");
     const state: MemoryState = {
       ...emptyMemory(),
       people: {
@@ -97,11 +106,10 @@ test("混合召回：词面 lore 优先于语义补位，低于阈值不召回�
     );
     assert.ok(hint);
     assert.equal(hint.includes("在场人物事实"), false, "人物画像已迁入头部，轮内不重复渲染");
-    assert.equal(hint.includes("字面命中说法"), true);
-    assert.equal(hint.includes("石油勘探打井梗"), true);
+    assert.equal(hint.includes("石油勘探打井梗"), true, "语义相似条目应召回");
     assert.equal(hint.includes("测试AI生图数鸡蛋翻车"), true);
-    assert.equal(hint.includes("低相似度噪声"), false);
-    assert.ok(hint.indexOf("字面命中说法") < hint.indexOf("石油勘探打井梗"));
+    assert.equal(hint.includes("低相似度噪声"), false, "低于阈值不得召回");
+    assert.equal(hint.includes("字面命中说法"), false, "词面命中但语义无关不得召回（规则硬匹配已淘汰）");
     assert.ok(hint.split("\n").slice(1).join("\n").length <= 600);
 
     // ambient 模式预算 ≤ 350 字
@@ -112,44 +120,157 @@ test("混合召回：词面 lore 优先于语义补位，低于阈值不召回�
       { embedder, cachePath, mode: "ambient", awaitWarm: true },
     );
     assert.ok(ambientHint);
-    assert.equal(ambientHint.includes("字面命中说法"), true);
+    assert.equal(ambientHint.includes("石油勘探打井梗"), true);
     assert.ok(ambientHint.split("\n").slice(1).join("\n").length <= 350);
-
-    // embed 抛错时 fail-open 仍返回词面命中
-    const brokenHint = await recallDynamicMemoryHint(
-      state,
-      { speakers: [{ subject: "qq:999", name: "在场路人" }], text: "聊聊月饼" },
-      MESSAGES,
-      { embedder: makeVectorEmbedder({}, true), cachePath, awaitWarm: true },
-    );
-    assert.equal(brokenHint?.includes("字面命中说法"), true);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(join(cachePath, ".."), { recursive: true, force: true });
   }
 });
 
-test("规则匹配支持大小写与全半角 NFKC 归一化（lore/cards）", async () => {
-  const state: MemoryState = {
-    ...emptyMemory(),
-    lore: [
-      { id: "l-comfy", keys: ["ComfyUI"], text: "本地生图后端", kind: "word", at: 100, hits: 1 },
-    ],
-    cards: [
-      { id: "c-lora", at: Date.UTC(2026, 10, 10), text: "调参 LoRA 权重翻车", importance: 4, keys: ["LoRA"], subjects: [] },
-    ],
-  };
+test("无 embedder / 缺 cachePath / query 过短 / embed 故障 / 向量未就绪：一律静默 undefined", async () => {
+  resetMemoryVectorCacheForTest();
+  const cachePath = tempCachePath("degrade");
+  try {
+    const state: MemoryState = {
+      ...emptyMemory(),
+      lore: [{ id: "l-1", keys: ["火锅"], text: "火锅要配油碟", kind: "word", at: 100, hits: 1 }],
+    };
+    const scope = { speakers: [{ subject: "qq:1", name: "小明" }], text: "今晚吃火锅" };
 
-  const hint = await recallDynamicMemoryHint(
-    state,
-    {
-      speakers: [{ subject: "qq:999", name: "alice" }],
-      text: "聊聊 comfyui 和全角ＬｏＲＡ模型",
-    },
-    MESSAGES,
-  );
-  assert.ok(hint);
-  assert.equal(hint.includes("本地生图后端"), true, "lore 应对小写 comfyui 命中");
-  assert.equal(hint.includes("调参 LoRA 权重翻车"), true, "card 应对全角 ＬｏＲＡ 命中");
+    // 1. 无 embedder
+    assert.equal(await recallDynamicMemoryHint(state, scope, MESSAGES, { cachePath }), undefined);
+    // 2. 无 cachePath
+    assert.equal(await recallDynamicMemoryHint(state, scope, MESSAGES, { embedder: makeVectorEmbedder({}) }), undefined);
+    // 3. 无 scope
+    assert.equal(await recallDynamicMemoryHint(state, undefined, MESSAGES, { embedder: makeVectorEmbedder({}), cachePath }), undefined);
+
+    // 4. query 过短（< 2 码点）：不得发起任何 embedding 请求
+    let embedCalls = 0;
+    const spy: EmbeddingClient = {
+      modelId: "spy-short",
+      dimensions: 3,
+      async embedTexts(texts) {
+        embedCalls += 1;
+        return texts.map(() => new Float32Array([1, 0, 0]));
+      },
+      async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
+    };
+    assert.equal(
+      await recallDynamicMemoryHint(state, { speakers: [], text: "啊" }, MESSAGES, { embedder: spy, cachePath, awaitWarm: true }),
+      undefined,
+    );
+    assert.equal(embedCalls, 0, "过短 query 不应发起 embedding 请求");
+
+    // 5. 向量尚未算好（awaitWarm=false 且缓存为空）：静默 undefined，不阻塞当轮
+    assert.equal(
+      await recallDynamicMemoryHint(state, scope, MESSAGES, { embedder: spy, cachePath, awaitWarm: false }),
+      undefined,
+    );
+
+    // 6. embedder 故障：静默 undefined（不再退回规则硬匹配）
+    assert.equal(
+      await recallDynamicMemoryHint(state, scope, MESSAGES, { embedder: makeVectorEmbedder({}, true), cachePath, awaitWarm: true }),
+      undefined,
+    );
+  } finally {
+    rmSync(join(cachePath, ".."), { recursive: true, force: true });
+  }
+});
+
+test("keys 词面命中与在场人物规则硬匹配已彻底淘汰", async () => {
+  resetMemoryVectorCacheForTest();
+  const cachePath = tempCachePath("norule");
+  try {
+    const state: MemoryState = {
+      ...emptyMemory(),
+      people: {
+        "qq:1": {
+          subject: "qq:1",
+          names: ["小明"],
+          facts: [{ id: "f-1", subject: "qq:1", text: "在场人物事实", at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
+          catchphrases: [],
+          updatedAt: 100,
+        },
+      },
+      lore: [{ id: "l-keys", keys: ["火锅"], text: "火锅要配油碟", kind: "word", at: 100, hits: 1 }],
+      cards: [
+        { id: "c-subject", at: Date.UTC(2026, 10, 1), text: "与在场人物相关的卡片", importance: 5, keys: [], subjects: ["qq:1"] },
+      ],
+    };
+
+    let embedCalls = 0;
+    const embedder: EmbeddingClient = {
+      modelId: "spy-norule",
+      dimensions: 3,
+      async embedTexts(texts) {
+        embedCalls += 1;
+        return texts.map((t) => (t.includes("今晚") ? new Float32Array([1, 0, 0]) : new Float32Array([0, 1, 0])));
+      },
+      async probe() { return { ok: true, dimensions: 3, latencyMs: 1 }; },
+    };
+
+    const hint = await recallDynamicMemoryHint(
+      state,
+      { speakers: [{ subject: "qq:1", name: "小明" }], text: "今晚吃火锅" },
+      MESSAGES,
+      { embedder, cachePath, awaitWarm: true },
+    );
+    assert.equal(hint, undefined, "keys 命中与在场人物都不得再触发召回");
+    assert.ok(embedCalls > 0, "必须真实走完向量路径，而不是提前短路");
+  } finally {
+    rmSync(join(cachePath, ".."), { recursive: true, force: true });
+  }
+});
+
+test("lore 上限 5、cards 上限 2，cards 按 0.7*sim + 0.3*impNorm 综合排序", async () => {
+  resetMemoryVectorCacheForTest();
+  const cachePath = tempCachePath("caps");
+  try {
+    const lore = Array.from({ length: 7 }, (_, i) => ({
+      id: `l-${i + 1}`,
+      keys: ["主题"],
+      text: `说法${i + 1}`,
+      kind: "word" as const,
+      at: 700 - i * 10,
+      hits: 1,
+    }));
+    const state: MemoryState = {
+      ...emptyMemory(),
+      lore,
+      cards: [
+        { id: "c-a", at: Date.UTC(2026, 10, 1), text: "甲卡", importance: 5, keys: ["弱相关"], subjects: [] },
+        { id: "c-b", at: Date.UTC(2026, 10, 2), text: "乙卡", importance: 1, keys: ["强相关"], subjects: [] },
+        { id: "c-c", at: Date.UTC(2026, 10, 3), text: "丙卡", importance: 5, keys: ["不相关"], subjects: [] },
+      ],
+    };
+
+    const embedder = makeVectorEmbedder({
+      "主题": [1, 0, 0],
+      "强相关": [0.9, 0.4359, 0],
+      "弱相关": [0.6, 0.8, 0],
+      "不相关": [0.5, 0.866, 0],
+    });
+
+    const hint = await recallDynamicMemoryHint(
+      state,
+      { speakers: [], text: "主题提问" },
+      MESSAGES,
+      { embedder, cachePath, awaitWarm: true },
+    );
+    assert.ok(hint);
+    // lore：全部 sim=1，按 at 降序取前 5
+    assert.equal(hint.includes("说法1"), true);
+    assert.equal(hint.includes("说法5"), true);
+    assert.equal(hint.includes("说法6"), false);
+    assert.equal(hint.includes("说法7"), false);
+    // cards：c-a(0.7*0.6+0.3*1=0.72) 与 c-b(0.7*0.9+0.3*0.2=0.69) 入选，c-c 低于阈值
+    assert.equal(hint.includes("甲卡"), true);
+    assert.equal(hint.includes("乙卡"), true);
+    assert.equal(hint.includes("丙卡"), false);
+    assert.ok(hint.indexOf("甲卡") < hint.indexOf("乙卡"), "综合分高的卡片排前");
+  } finally {
+    rmSync(join(cachePath, ".."), { recursive: true, force: true });
+  }
 });
 
 test("buildSemanticRecallQuery 过滤水话、锚点优先、短锚点才补上下文且单段长引用不淹没锚点", () => {
@@ -176,11 +297,10 @@ test("buildSemanticRecallQuery 过滤水话、锚点优先、短锚点才补上�
   assert.ok([...withLongQuote].length <= MEMORY_SEMANTIC_QUERY_MAX_CHARS);
 });
 
-test("全水话 burst 返回空 semanticText 时跳过 embedding 请求但保留规则召回（Review Focus #3）", async () => {
+test("全水话 burst 返回空 semanticText 时跳过 embedding 请求且不召回（Review Focus #3）", async () => {
   resetMemoryVectorCacheForTest();
-  const dir = mkdtempSync(join(tmpdir(), "mem-recall-lowsig-"));
+  const cachePath = tempCachePath("lowsig");
   try {
-    const cachePath = join(dir, "memory-vectors.json");
     let embedCalls = 0;
     const spyEmbedder: EmbeddingClient = {
       modelId: "spy-v1",
@@ -193,15 +313,6 @@ test("全水话 burst 返回空 semanticText 时跳过 embedding 请求但保留
     };
     const state: MemoryState = {
       ...emptyMemory(),
-      people: {
-        "qq:1": {
-          subject: "qq:1",
-          names: ["小明"],
-          facts: [{ id: "f-1", subject: "qq:1", text: "爱发表情包", at: Date.UTC(2026, 10, 1), source: "stated", hits: 1 }],
-          catchphrases: [],
-          updatedAt: 100,
-        },
-      },
       lore: [
         { id: "l-cao", keys: ["草"], text: "群里常用感叹词", kind: "word", at: 100, hits: 1 },
         { id: "l-other", keys: ["石油"], text: "另一条说法", kind: "meme", at: 100, hits: 1 },
@@ -218,18 +329,16 @@ test("全水话 burst 返回空 semanticText 时跳过 embedding 请求但保留
       { embedder: spyEmbedder, cachePath, awaitWarm: true },
     );
     assert.equal(embedCalls, 0, "全水话不应发起任何 embedding 请求");
-    assert.ok(hint);
-    assert.equal(hint.includes("群里常用感叹词"), true);
+    assert.equal(hint, undefined, "无有效语义查询时不得退回规则硬匹配");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(join(cachePath, ".."), { recursive: true, force: true });
   }
 });
 
-test("recallDynamicMemoryHint 规则扫 scope.text、语义向量优先用 scope.semanticText", async () => {
+test("语义向量查询优先用 scope.semanticText，scope.text 仅作兜底", async () => {
   resetMemoryVectorCacheForTest();
-  const dir = mkdtempSync(join(tmpdir(), "mem-recall-semtext-"));
+  const cachePath = tempCachePath("semtext");
   try {
-    const cachePath = join(dir, "memory-vectors.json");
     const recordedQueries: string[] = [];
     const spyEmbedder: EmbeddingClient = {
       modelId: "spy-v2",
@@ -246,7 +355,7 @@ test("recallDynamicMemoryHint 规则扫 scope.text、语义向量优先用 scope
       ...emptyMemory(),
       lore: [
         { id: "l-bg", keys: ["月饼"], text: "背景词面命中", kind: "word", at: 100, hits: 1 },
-        { id: "l-sem", keys: ["钻井"], text: "石油勘探语义补位", kind: "meme", at: 200, hits: 1 },
+        { id: "l-sem", keys: ["钻井"], text: "石油勘探语义命中", kind: "meme", at: 200, hits: 1 },
       ],
     };
 
@@ -261,12 +370,12 @@ test("recallDynamicMemoryHint 规则扫 scope.text、语义向量优先用 scope
       { embedder: spyEmbedder, cachePath, awaitWarm: true },
     );
     assert.ok(hint);
-    assert.equal(hint.includes("背景词面命中"), true, "规则仍扫描完整 scope.text");
-    assert.equal(hint.includes("石油勘探语义补位"), true, "语义补位应基于精炼 semanticText");
+    assert.equal(hint.includes("石油勘探语义命中"), true, "语义召回应基于精炼 semanticText");
+    assert.equal(hint.includes("背景词面命中"), false, "词面命中不再触发召回");
     assert.equal(recordedQueries.includes("最近石油价格走势如何"), true);
     assert.equal(recordedQueries.some((q) => q.includes("水话一堆")), false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(join(cachePath, ".."), { recursive: true, force: true });
   }
 });
 
@@ -279,6 +388,6 @@ test("buildShardRecallScope 自动生成精炼 semanticText 过滤水话并保�
     ],
     (t) => t,
   );
-  assert.equal(scope.text.includes("哈哈哈哈哈"), true, "规则 text 保持原样");
+  assert.equal(scope.text.includes("哈哈哈哈哈"), true, "scope.text 保持原样");
   assert.equal(scope.semanticText, "今晚要不要一起联机打黑神话");
 });

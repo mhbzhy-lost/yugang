@@ -4,7 +4,9 @@
  * - 全程仅经 `openFishDbReadOnly`（`readOnly: true`）打开库，绝不写入或触发 WAL；
  * - 切日统一走本地时区 `localDay()`，与 `src/slang/report.ts` 保持同一口径；
  * - 离线回放基于 `fish.inbound` 持久化的锚点用户与原话做单锚点纯规则对比（`approximate: true`），
- *   不复现线上多 speaker 背景桶与语义向量补位，用于低成本量化冷却去重与预算收益。
+ *   不复现线上多 speaker 背景桶与语义向量；线上动态召回已切纯向量模式（需 embedder 与向量缓存），
+ *   离线零网络请求无法复现，故此处显式保留 legacy 规则近似（selectRuleDynamicMemory），
+ *   仅用于低成本量化冷却去重与预算收益。
  */
 import { existsSync, readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
@@ -15,14 +17,14 @@ import type { ChatsState } from "../store.ts";
 import { DEFAULT_MEMORY_COOLDOWN_TURNS, MemoryRecallCooldown } from "./cooldown.ts";
 import { mergeMemoryStates } from "./merge.ts";
 import {
+  MEMORY_CAPS,
   MEMORY_ENGAGE_KIND,
   MEMORY_INBOUND_KIND,
   type MemoryInbound,
   type MemoryState,
 } from "./model.ts";
-import { recallDynamicMemoryHint } from "./recall.ts";
-import { MEMORY_RECALL_PREFIX } from "./render.ts";
-import { baseChatKeyOf, buildSemanticRecallQuery, memoryKeyOf, privateMemoryKeyOf } from "./scope.ts";
+import { MEMORY_RECALL_PREFIX, renderDynamicSelectionWithKeys, selectRuleDynamicMemory } from "./render.ts";
+import { baseChatKeyOf, buildSemanticRecallQuery, memoryKeyOf, privateMemoryKeyOf, type RoundScope } from "./scope.ts";
 import { buildCardEmbedText, buildLoreEmbedText, memoryContentKey } from "./vectors.ts";
 
 export const MEMORY_REPORT_DEFAULT_DAYS = 3;
@@ -247,6 +249,28 @@ function readVectorsFile(vectorsPath: string | undefined): {
   }
 }
 
+/**
+ * 离线回放专用的 legacy 规则近似召回（零网络请求）。
+ *
+ * 线上 `recallDynamicMemoryHint` 已切纯向量模式（无 embedder / 向量未就绪即静默 undefined），
+ * 离线报表无 embedder 可用，故显式走 `selectRuleDynamicMemory` 规则近似，
+ * 仅用于量化同页冷却去重与 ambient 预算收益，绝不代表线上召回口径。
+ */
+function replayRuleMemoryHint(
+  state: MemoryState,
+  scope: RoundScope,
+  messages: Record<string, string>,
+  cooldown?: MemoryRecallCooldown,
+): string | undefined {
+  const currentTurn = cooldown ? cooldown.nextTurn() : 0;
+  const isCooling = cooldown ? (key: string) => cooldown.isCooling(key, currentTurn) : undefined;
+  const selection = selectRuleDynamicMemory(state, scope, isCooling ? { isCooling } : undefined);
+  const rendered = renderDynamicSelectionWithKeys(selection, messages, MEMORY_CAPS.dynamicRenderChars);
+  if (!rendered) return undefined;
+  if (cooldown) cooldown.markEmitted(rendered.emittedKeys, currentTurn);
+  return rendered.text;
+}
+
 export async function buildMemoryReport(options: MemoryReportOptions): Promise<MemoryReport> {
   const days = clampDays(options.days);
   const nowMs = options.now ?? Date.now();
@@ -415,7 +439,7 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
     };
 
     replayRounds += 1;
-    const rawHint = await recallDynamicMemoryHint(merged, scope, options.messages);
+    const rawHint = replayRuleMemoryHint(merged, scope, options.messages);
     const rawBodyLen = rawHint ? rawHint.split("\n").slice(1).join("\n").length : 0;
     if (rawHint) {
       withoutRounds += 1;
@@ -428,7 +452,7 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
       cd = new MemoryRecallCooldown(cooldownTurns);
       cooldownByConv.set(entry.conversationId, cd);
     }
-    const cooledHint = await recallDynamicMemoryHint(merged, scope, options.messages, { cooldown: cd });
+    const cooledHint = replayRuleMemoryHint(merged, scope, options.messages, cd);
     const cooledBodyLen = cooledHint ? cooledHint.split("\n").slice(1).join("\n").length : 0;
     if (cooledHint) {
       withRounds += 1;
