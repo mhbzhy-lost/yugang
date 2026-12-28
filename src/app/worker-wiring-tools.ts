@@ -24,6 +24,7 @@ import {
   createWorkerLookTool,
 } from "../worker/image-tools.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../worker/kernels.ts";
+import { createWorkerStreamTools, createWorkerVideoTool } from "../worker/stream-video-tools.ts";
 import { buildWorkerToolset, requireToolManifest, type WorkerToolset } from "../worker/tools.ts";
 import { loadWorkerToolSpecs } from "../worker/specs.ts";
 import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
@@ -273,6 +274,19 @@ export function createProductionWorkerToolset({
         specs: workerSpecs,
       }),
     );
+  }
+  if (policy.streamRead && deps.chatlogRoot) {
+    extraTools.push(
+      ...createWorkerStreamTools({
+        chatKey: input.chatKey,
+        chatlogRoot: deps.chatlogRoot,
+        manifests: manifestByName,
+      }),
+    );
+  }
+  const videoManifest = manifestByName.get("video");
+  if (policy.videoWatch && !policy.chatDrawFastOnly && videoManifest) {
+    extraTools.push(createWorkerVideoTool({ manifest: videoManifest }));
   }
   if (policy.recall) {
     extraTools.push({

@@ -21,6 +21,8 @@ export function resolveWorkerPolicy(input: WorkerPolicyInput): WorkerCapabilityP
       remind: false,
       screenshot: false,
       recall: false,
+      streamRead: false,
+      videoWatch: false,
     };
   }
 
@@ -46,5 +48,7 @@ export function resolveWorkerPolicy(input: WorkerPolicyInput): WorkerCapabilityP
     remind: isGroup && input.remindAvailable !== false,
     screenshot: isGroup && input.screenshotAvailable !== false,
     recall: input.recallAvailable !== false,
+    streamRead: isGroup,
+    videoWatch: true,
   };
 }

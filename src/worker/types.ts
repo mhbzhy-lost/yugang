@@ -29,6 +29,8 @@ export interface WorkerCapabilityPolicy {
   readonly remind: boolean;
   readonly screenshot: boolean;
   readonly recall: boolean;
+  readonly streamRead?: boolean;
+  readonly videoWatch?: boolean;
 }
 
 export interface WorkerPolicyInput {
