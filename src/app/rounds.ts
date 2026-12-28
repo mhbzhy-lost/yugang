@@ -183,6 +183,7 @@ export interface SubmitRoundInput {
   quotedText?: string;
   /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
   routerReplyHint?: string;
+  routerDirective?: string; // Router 强制硬要求（热配 routerReplyHint=true 且本拍确有机械信号、Router 给出非空 directive 时独立成行并入 round 块）
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -661,6 +662,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // routerReplyHint=true 的自由拍：节奏 / 口癖已由 Router 融进 hint 转递，这里消费预判结果、不再向 Speaker 直注机械提示
       const routerPlan = fishConfig().config.routerReplyHint === true && input.mustAnswer !== true ? pendingRouterPacing.get(chatKey) : undefined;
       if (routerPlan) pendingRouterPacing.delete(chatKey);
+      const routerMechanical = routerPlan !== undefined && (pacing.hints.length > 0 || catchphrase.hints.length > 0);
       const { pacing, catchphrase } = routerPlan ?? planRoundPacing({ isGroup, isSubagentResult, roundKind, mentionsBot: trigger.mentionsBot, shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak, catchphrases: personaCatchphrasesOf(fish.prompts, activePersona), recentTexts: ledgerOf(convKey).recent.map((entry) => entry.text), cooledDown: lastGuidedFreePacing.has(convKey), random: input.shortOpenerRandom, messages: fish.prompts.messages });
       // 1 拍防连推冷却与观测日志：只有真正引导过的自由拍才进入冷却（Router 改道拍同样结算，行尾带 via=router）
       settleRoundPacing({ chatKey, convKey, plan: { pacing, catchphrase }, cooledDown: lastGuidedFreePacing, via: routerPlan ? "router" : "direct" });
@@ -669,8 +671,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         isGroup,
         isSubagentResult,
         // 群聊自由拍节奏：仅未被 @ 的日常聊天轮按热配 shortOpenerProbability / conciseReplyProbability 同拍单次抽签，私聊 / @ 必答 / 回注轮绝不注入
-        extraHints: routerPlan ? [] : [...pacing.hints, ...catchphrase.hints],
+        extraHints: routerPlan ? (routerMechanical && !input.routerDirective ? [...pacing.hints, ...catchphrase.hints] : []) : [...pacing.hints, ...catchphrase.hints],
         ...(input.routerReplyHint ? { routerReplyHint: input.routerReplyHint } : {}),
+        ...(routerMechanical && input.routerDirective ? { routerDirective: input.routerDirective } : {}),
         voiceHints,
         persona: activePersona,
         roundNow: input.roundNow,
@@ -1162,7 +1165,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     conv: Conversation,
     burst: PendingBurst,
     batchMessages: readonly ChannelMessage[],
-    replyHint?: string,
+    routerMeta: { readonly hint?: string; readonly directive?: string } = {},
     referenceMessages: readonly ReferenceMessageItem[] = [],
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
@@ -1293,7 +1296,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
       ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
       ...(quotedText !== undefined ? { quotedText } : {}),
-      ...(replyHint ? { routerReplyHint: replyHint } : {}),
+      ...(routerMeta.hint || routerMeta.directive ? { ...(routerMeta.hint ? { routerReplyHint: routerMeta.hint } : {}), ...(routerMeta.directive ? { routerDirective: routerMeta.directive } : {}) } : {}),
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
       ...(plan.lookHint ? { hasLookImages: true } : {}),
@@ -1320,7 +1323,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     conv: Conversation,
     chatKey: string,
     fresh: readonly EngageShardItem[],
-    replyHint?: string,
+    routerMeta: { readonly hint?: string; readonly directive?: string } = {},
     referenceMessages: readonly ReferenceMessageItem[] = [],
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
@@ -1438,7 +1441,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
       ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
       ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
-      ...(replyHint ? { routerReplyHint: replyHint } : {}),
+      ...(routerMeta.hint || routerMeta.directive ? { ...(routerMeta.hint ? { routerReplyHint: routerMeta.hint } : {}), ...(routerMeta.directive ? { routerDirective: routerMeta.directive } : {}) } : {}),
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
@@ -1480,14 +1483,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     runSpeaker: async (chatKey, batch, meta) => {
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {
-        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, meta.replyHint, meta.referenceMessages);
+        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
       }
       const conv = pendingShardConv.get(chatKey) ?? (await conversationFor(chatKey));
       if (meta.mustAnswer && batch.length > 0) {
         const anchor = [...batch].reverse().find((m) => m.mentionsBot) ?? batch[batch.length - 1]!;
-        return runDirectBurstSpeaker(conv, { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, meta.replyHint, meta.referenceMessages);
+        return runDirectBurstSpeaker(conv, { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
       }
-      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], meta.replyHint, meta.referenceMessages);
+      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
     },
     dispatchWorker: async (req) => {
       const host = workerHostOf?.();

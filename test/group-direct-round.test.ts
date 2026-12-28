@@ -52,12 +52,12 @@ test("group-direct-round: toRouterMessageLine 把引用消息挂为 quoted（昵
   assert.equal("quoted" in toRouterMessageLine(msg("5", "普通"), 0), false, "无引用省略");
 });
 
-test("group-direct-round: decision.hint 经 runSpeaker meta 透传并打印一行日志；无 hint / worker 一律不透传", async () => {
+test("group-direct-round: decision.hint / decision.directive 各自经 runSpeaker meta 透传并各打印一行日志；缺省 / worker 一律不透传", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
-  const metas: Array<{ mustAnswer: boolean; reason: string; replyHint?: string; referenceMessages: readonly ChannelMessage[] }> = [];
+  const metas: Array<{ mustAnswer: boolean; reason: string; replyHint?: string; replyDirective?: string; referenceMessages: readonly ChannelMessage[] }> = [];
   const logs: string[] = [];
   const decisions: GroupRouterDecision[] = [
-    { route: "speaker", reason: "接梗", hint: "顺着吐槽接一句" },
+    { route: "speaker", reason: "接梗", hint: "顺着吐槽接一句", directive: "必须先用两三字极短反应起手" },
     { route: "speaker", reason: "默认" },
     { route: "worker", task: "查版本", reason: "检索" },
   ];
@@ -81,19 +81,39 @@ test("group-direct-round: decision.hint 经 runSpeaker meta 透传并打印一�
 
   const hinted = await beat("1");
   assert.equal(hinted.route, "speaker");
-  assert.deepEqual(metas[0], { mustAnswer: false, reason: "接梗", referenceMessages: [], replyHint: "顺着吐槽接一句" }, "hint 必须透传到 runSpeaker meta");
+  assert.deepEqual(metas[0], { mustAnswer: false, reason: "接梗", referenceMessages: [], replyHint: "顺着吐槽接一句", replyDirective: "必须先用两三字极短反应起手" }, "hint 与 directive 必须各自透传到 runSpeaker meta");
   assert.ok(logs.includes("qq:group:100 Router hint: 顺着吐槽接一句"), `应打印一行 Router hint 日志：${JSON.stringify(logs)}`);
+  assert.ok(logs.includes("qq:group:100 Router directive: 必须先用两三字极短反应起手"), `应打印一行 Router directive 日志：${JSON.stringify(logs)}`);
 
   const logsBefore = logs.length;
   const plain = await beat("2");
   assert.equal(plain.route, "speaker");
-  assert.deepEqual(metas[1], { mustAnswer: false, reason: "默认", referenceMessages: [] }, "无 hint 时 meta 不得多出 replyHint 键");
-  assert.equal(logs.length, logsBefore, "无 hint 不得打印 Router hint 日志");
+  assert.deepEqual(metas[1], { mustAnswer: false, reason: "默认", referenceMessages: [] }, "无 hint / directive 时 meta 不得多出对应键");
+  assert.equal(logs.length, logsBefore, "无 hint / directive 不得打印 Router 日志");
 
   const worker = await beat("3");
   assert.equal(worker.route, "worker");
   assert.equal(metas.length, 2, "worker 路由不得走 Speaker、不透传 hint");
-  assert.equal(logs.length, logsBefore, "worker 路由不得打印 Router hint 日志");
+  assert.equal(logs.length, logsBefore, "worker 路由不得打印 Router 日志");
+});
+
+test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行（柔和建议 + 强硬硬要求），模板零圆括号；空 / 缺省零注入", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 在吗\n> 消息结束";
+  const base = { messages, isGroup: true, persona: "爱莉希雅", nonce: "d01" } as const;
+  const none = finalizeRoundText(list, { ...base });
+  assert.equal(finalizeRoundText(list, { ...base, routerDirective: "   " }), none, "空白 directive 零变化");
+  assert.equal(finalizeRoundText(list, { ...base, routerDirective: undefined }), none, "undefined 零变化");
+
+  const out = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句", routerDirective: "必须先用两三字极短反应起手" });
+  const hintLine = "回复参考建议，仅供参考、可按人设自由取舍：顺着吐槽接一句";
+  const directiveLine = "本轮表达硬要求，必须遵守：必须先用两三字极短反应起手";
+  assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与强硬硬要求两行：\n${out}`);
+  assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、硬要求行在后");
+  assert.equal(out.split("\n").filter((line) => line !== hintLine && line !== directiveLine).join("\n"), none, "除两行外不得有其它差异");
+  assert.doesNotMatch(messages["round_router_directive"]!, /[（）()]/, "围栏外硬要求行模板不得含圆括号");
+  const directiveOnly = finalizeRoundText(list, { ...base, routerDirective: "必须用短句" });
+  assert.ok(directiveOnly.includes("本轮表达硬要求，必须遵守：必须用短句") && !directiveOnly.includes("回复参考建议"), "仅 directive 时只出硬要求行");
 });
 
 test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {

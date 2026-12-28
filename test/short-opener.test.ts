@@ -262,7 +262,9 @@ test("接线守卫：submitRound 实时读三项热配与账本 recent、传 tri
   assert.match(body, /settleRoundPacing\(\{ chatKey, convKey, plan: \{ pacing, catchphrase \}, cooledDown: lastGuidedFreePacing, via: routerPlan \? "router" : "direct" \}\);/, "冷却结算与观测日志");
   assert.match(body, /const routerPlan = fishConfig\(\)\.config\.routerReplyHint === true && input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/, "仅 routerReplyHint=true 的非必答拍消费 Router 预判");
   assert.match(body, /if \(routerPlan\) pendingRouterPacing\.delete\(chatKey\);/, "消费即清，防跨拍复用");
-  assert.match(body, /extraHints: routerPlan \? \[\] : \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\],/, "Router 已融合的拍不再向 Speaker 直注机械提示");
+  assert.match(body, /const routerMechanical = routerPlan !== undefined && \(pacing\.hints\.length > 0 \|\| catchphrase\.hints\.length > 0\);/, "机械信号命中判定");
+  assert.match(body, /extraHints: routerPlan \? \(routerMechanical && !input\.routerDirective \? \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\] : \[\]\) : \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\],/, "Router 已给硬 directive 时绝不重复直注机械提示；漏吐时回退机械兜底");
+  assert.match(body, /\.\.\.\(routerMechanical && input\.routerDirective \? \{ routerDirective: input\.routerDirective \} : \{\}\),/, "硬要求只在机械信号命中时透传，无依据的 directive 一律丢弃");
   assert.match(body, /\.\.\.\(pacing\.kind === "short_opener" \? \{ shortOpener: true \} : \{\}\),/, "仅 short_opener 触发机械拆气泡（Router 拍同样透传）");
   assert.match(body, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\);/);
   assert.match(body, /persona: activePersona,/, "同一人格用于 round 渲染与口癖表");
@@ -291,7 +293,7 @@ test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单�
     formatRouterStyleSignals({ pacing: pacingOf(kind), catchphrase: catchOf(suppressed), catchphrases: GEMINI, messages: msgs });
   const SHORT_SIG = messages["router_style_signal_short_opener"]!;
   const CONCISE_SIG = messages["router_style_signal_concise_reply"]!;
-  const CATCH_SIG = messages["router_style_signal_catchphrase"]!.replace("{{tokens}}", "「喵」、「～」");
+  const CATCH_SIG = messages["router_style_signal_catchphrase"]!.replaceAll("{{tokens}}", "「喵」、「～」");
 
   assert.deepEqual(fmt("none", false), [], "无信号");
   assert.deepEqual(fmt("cooldown", false), [], "冷却拍不喂信号");
@@ -303,11 +305,15 @@ test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单�
   assert.deepEqual(fmt("short_opener", false, { ...messages, router_style_signal_short_opener: "   " }), [], "空白文案过滤");
   for (const key of ["router_style_signal_short_opener", "router_style_signal_concise_reply", "router_style_signal_catchphrase"]) {
     const text = messages[key]!;
-    assert.match(text, /^发言层近况：/, `${key} 是给 Router 的近况描述`);
-    assert.equal(text.includes("必须") || text.includes("严禁"), false, `${key} 不得含命令口吻`);
+    assert.match(text, /^\[发言层近况\]/, `${key} 是给 Router 的极短近况事实行`);
+    assert.equal(text.includes("directive"), true, `${key} 必须指向硬要求字段 directive`);
     assert.doesNotMatch(text, /[（）()]/, `${key} 不得含圆括号`);
   }
-  assert.equal(messages["router_reply_hint_instruction"]!.includes("35 字左右"), true, "协议收紧至 35 字左右、单切入点 + 单情绪");
+  assert.equal(messages["router_reply_hint_instruction"], "[输出建议] 本拍开启 hint。", "userPrompt 只留极短动态触发开关");
+  assert.equal(messages["router_directive_instruction"], undefined, "长协议已沉淀进静态 group-router/system.md");
+  for (const token of ["[输出建议]", "[发言层近况]", "directive"]) {
+    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应承载 ${token} 协议`);
+  }
 });
 
 test("planRoundPacing / settleRoundPacing：判据同源（真实出站账本 + 口癖表 + 冷却），via=router 只在行尾追加；不结算即不消耗冷却", () => {

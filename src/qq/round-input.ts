@@ -704,6 +704,8 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   extraHints?: readonly string[];
   /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
   routerReplyHint?: string;
+  /** Router 强制硬要求（热配 routerReplyHint=true 且本拍 Router 给出非空 directive 时独立成行并入 round 块；关闭态零字符注入）。 */
+  routerDirective?: string;
 }
 
 /** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
@@ -754,6 +756,8 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
   }
   const routerHint = options.routerReplyHint?.trim();
   if (routerHint) roundLines.push(renderPromptMessage(options.messages, "round_router_reply_hint", { hint: routerHint }));
+  const routerDirective = options.routerDirective?.trim();
+  if (routerDirective) roundLines.push(renderPromptMessage(options.messages, "round_router_directive", { directive: routerDirective }));
   if (options.chatDrawEnabled === true && !isSubagentResult) {
     const chatDrawHint = options.isGroup
       ? options.messages["chat_draw_group_hint"]

@@ -61,6 +61,7 @@ export interface GroupDirectCoordinatorDeps {
       readonly mustAnswer: boolean;
       readonly reason: string;
       readonly replyHint?: string;
+      readonly replyDirective?: string;
       readonly referenceMessages: readonly ChannelMessage[];
     },
   ) => Promise<GroupDirectSpeakerResult>;
@@ -167,6 +168,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     reason: string,
     speakerSeenSeq: number | undefined,
     replyHint?: string,
+    replyDirective?: string,
   ): Promise<GroupBeatOutcome> => {
     const buffered = pendingIgnored.get(chatKey) ?? [];
     pendingIgnored.delete(chatKey);
@@ -179,11 +181,13 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         .slice(-referenceMax);
 
     if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);
+    if (replyDirective) log(`${chatKey} Router directive: ${replyDirective}`);
     const res = await deps.runSpeaker(chatKey, actionable, {
       mustAnswer,
       reason,
       referenceMessages: speakerReference,
       ...(replyHint ? { replyHint } : {}),
+      ...(replyDirective ? { replyDirective } : {}),
     });
     if (res.spoke && res.spokenTexts.length > 0) {
       deps.socialTracker.recordBotSpeak(chatKey, res.spokenTexts, clock());
@@ -257,7 +261,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       }
 
       const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
-      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint);
+      const replyDirective = decision.route === "speaker" && decision.directive ? decision.directive : undefined;
+      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective);
     },
 
     async handleFreeBrowse(input) {

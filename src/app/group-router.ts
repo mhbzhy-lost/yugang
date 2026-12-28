@@ -121,7 +121,7 @@ export type RouterCompleter = (request: RouterCompletionRequest) => Promise<Rout
 
 export type GroupRouterDecision =
   | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
-  | { readonly route: "speaker"; readonly reason: string; readonly hint?: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "speaker"; readonly reason: string; readonly hint?: string; readonly directive?: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
 
 export interface RunGroupRouterInput {
@@ -272,9 +272,14 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
     return { route, reason };
   }
   if (route === "speaker") {
-    // hint 为可选温和建议：非字符串 / 空串 / 清洗后为空一律静默省略，绝不因缺 hint 判整条 JSON 非法。
-    const raw = typeof obj.hint === "string" ? Array.from(foldSafe(obj.hint)).slice(0, ROUTER_HINT_MAX).join("").trim() : "";
-    return raw.length > 0 ? { route, reason, hint: raw } : { route, reason };
+    // hint（柔和建议）/ directive（强制硬要求）均为可选：非字符串 / 空串 / 清洗后为空一律静默省略，绝不因缺字段判整条 JSON 非法。
+    const pick = (value: unknown): string | undefined => {
+      const text = typeof value === "string" ? Array.from(foldSafe(value)).slice(0, ROUTER_HINT_MAX).join("").trim() : "";
+      return text.length > 0 ? text : undefined;
+    };
+    const hint = pick(obj.hint);
+    const directive = pick(obj.directive);
+    return { route, reason, ...(hint ? { hint } : {}), ...(directive ? { directive } : {}) };
   }
   if (route === "worker") {
     const task = typeof obj.task === "string" ? obj.task.trim() : "";

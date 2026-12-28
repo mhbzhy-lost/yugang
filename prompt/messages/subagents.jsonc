@@ -4,12 +4,12 @@
   "reminder": {
     // 群聊薄 Router 可选回复参考建议协议（src/app/group-router.ts 消费，仅热配 routerReplyHint=true 时追加到 Router 输入末尾）：
     // 关闭态零字符注入；开启后仅作温和建议，不含命令或强制语气；单切入点 + 单情绪方向，纯图拍绝不瞎猜图意或硬扯旧话题。
-    "router_reply_hint_instruction": "本轮启用回复参考建议：当 route 为 speaker 时，JSON 额外携带非空字符串字段 hint，控制在 35 字左右、只给 1 个切入点与 1 个情绪方向，用温和商量口吻写给发言层参考，严禁命令或强制语气；若本拍仅含未见画面的图片，绝不猜测图里内容也不硬扯旧话题，只给节奏、互动姿态或情绪建议；route 为 ignore 或 worker 时省略 hint。",
+    "router_reply_hint_instruction": "[输出建议] 本拍开启 hint。",
     // 发言层近况信号（src/app/free-speak-pacing.ts formatRouterStyleSignals 消费，仅热配 routerReplyHint=true 的自由拍
     // 追加到 Router 输入末尾的回复参考建议协议之后）：判据仍来自 Speaker 真实出站账本，由 Router 融进 hint 转递发言层。
-    "router_style_signal_short_opener": "发言层近况：最近回复偏长、缺少极短反应。若放行 speaker，请在 hint 里温和提议这轮先用两三个字的极短口语反应起手，或干脆一句极短反应收口。",
-    "router_style_signal_concise_reply": "发言层近况：最近回复篇幅偏长。若放行 speaker，请在 hint 里温和提议这轮用十来个字的短话点到为止，不必展开。",
-    "router_style_signal_catchphrase": "发言层近况：最近连续多句带了{{tokens}}等口癖。若放行 speaker，请在 hint 里顺口提醒这轮换成干净自然的普通口语，不用这些尾音。",
+    "router_style_signal_short_opener": "[发言层近况] 近期偏长缺极短反应：directive 须要求首条气泡先发两三字极短口语反应。",
+    "router_style_signal_concise_reply": "[发言层近况] 近期篇幅偏长：directive 须要求一句十来字短句点到为止、禁止展开。",
+    "router_style_signal_catchphrase": "[发言层近况] 近期连续带{{tokens}}口癖：directive 须严禁本轮使用{{tokens}}尾音、改用干净普通口语。",
     // {{note}}=要做的事、{{by}}=谁让设的（task 侧兜底「大家」）。单行模板（messages.md 一行一条），
     // 分行由 \n 转义在渲染后展开；到点必答。
     "reminder_due": "[定时任务到点]\\n发起人：{{by}}{{mentionHint}}\\n事项：{{note}}",
