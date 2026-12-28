@@ -67,6 +67,7 @@ import {
   type RawMessageSummary,
 } from "./types.ts";
 import { defaultGroupProfileFixture, estimateApproxTokens } from "./fixtures.ts";
+import { createInspectEmbedder } from "./embed-fixture.ts";
 
 export function pct(part: number, total: number): number {
   if (total <= 0) return 0;
@@ -347,6 +348,7 @@ export async function inspectInitialSessionPrompt(
         throw new Error("prompt 审查不派单");
       } },
       now: () => nowTs,
+      ...(options.withMemoryRecall ? { memoryEmbedder: createInspectEmbedder(), memoryVectorsPath: join(tempRoot, "memory-vectors.json") } : {}),
     });
     fishRef = fish;
 
@@ -530,7 +532,7 @@ export async function inspectInitialSessionPrompt(
           ],
           text: baseUserText,
         },
-        { bypassCooldown: true },
+        { bypassCooldown: true, awaitWarm: true },
       );
     }
 

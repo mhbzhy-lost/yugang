@@ -1,6 +1,6 @@
 ---
 name: yugang-ops
-description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) — checking status or logs, tuning per-group engagement/free-browse configs, replaying a day's group chat (原话簿 / digest), deploying to the macmini container stack, querying model 额度 / 配额 / 余额 / quota, or troubleshooting 掉线、不说话、话少、答非所问、语音没声音、视频看不了、新闻没发、表情包导不进、记忆没记上 / 记歪 / 跨群可见 / 含敏感信息. 触发词：鱼缸、鱼、QQ 机器人、掉线、不说话、群策略、自由拍、自由行动、调配置、群里聊了什么、原话簿、用量、额度、quota、部署、deploy、协议端、NapCat、容器、重启 QQ、/记忆。
+description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) — checking status or logs, tuning per-group engagement/free-browse configs, replaying a day's group chat (原话簿 / digest), deploying to the macmini container stack, querying model 额度 / 配额 / 余额 / quota, or troubleshooting 掉线、不说话、话少、答非所问、语音没声音、视频看不了、新闻没发、表情包导不进、记忆没记上 / 记歪 / 跨群可见 / 含敏感信息. 触发词：鱼缸、鱼、QQ 机器人、掉线、不说话、群策略、自由拍、自由行动、调配置、群里聊了什么、原话簿、用量、额度、quota、部署、deploy、协议端、NapCat、容器、重启 QQ、记忆运维、memory-ops。
 ---
 
 # 鱼缸运维
@@ -36,6 +36,7 @@ description: Use when operating or diagnosing 鱼缸 (the QQ group bot fish) —
 | `scripts/fish.sh quota [provider] [--json]` | DeepSeek / ZAI 剩余额度与余额（容器内执行） |
 | `scripts/fish.sh log [N]` | 鱼日志尾部 N 行（`docker compose logs --tail N fish`） |
 | `scripts/fish.sh memes` | 表情包库状态 |
+| `scripts/fish.sh memory [参数]` | 记忆**只读**巡检（`--profiles` / `--memories` / `--pending` / `--report` / `--warm-vectors` / `--persona` / `--chat` / `--json`）；写库参数一律拦截并打印停鱼模板，写库流程见 `yugang-memory-ops` skill |
 | `scripts/fish.sh browser [参数]` | 隔离浏览器审计查询（`--days` / `--chat` / `--persona` / `--run` / `--limit`，容器内执行） |
 | `scripts/fish.sh deploy [--no-compact]` | **标准部署**：`git fetch` → 停鱼 `docker compose stop fish` → `reset --hard` → 离线全量压缩换页（`scripts/compact-all.ts`，失败停在安全停机态）→ `docker compose up -d --force-recreate fish`；紧急跳过压缩传 `--no-compact` |
 | `scripts/fish.sh compact [参数]` | 在一次性容器内跑离线全量压缩（`scripts/compact-all.ts`，仅在停鱼后或加 `--dry-run` 使用） |
@@ -109,7 +110,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 | 模型报错、`ping` 失败、额度 / 余额 | `fish.sh ping`、`fish.sh quota`、`npm run creds show` | `references/troubleshooting.md` §3 |
 | 语音没声音 | `voices` 配置、`[鱼缸] 语音合成失败` | `references/troubleshooting.md` §4 |
 | 视频看不了 / 合并转发不展开 / 新闻没发 / 表情包导不进 | 工具错误码 + 对应日志行 | `references/troubleshooting.md` §5 |
-| 鱼记不住 / 记歪了 / 别的群知道私聊的事 / 要删敏感记忆 | `npm run memory -- --pending`、私聊 `/记忆` | `references/memory.md` |
+| 鱼记不住 / 记歪了 / 别的群知道私聊的事 / 要删敏感记忆 / 要晋升公有记忆 | `fish.sh memory --profiles` / `--memories` / `--pending` / `--report` | `references/memory.md`；写库与晋升流程见 `yugang-memory-ops` skill |
 | 表情包召回率 / 发图率 / 打标质量 | — | `yugang-meme-eval` skill |
 | 梗百科召回 / 预匹配误报 / `slang_lookup` 漏召 | — | `yugang-slang-eval` skill |
 | 人格背景词条（`lore.md` / `[人设参考]`）召回率 / 误触 / 向量覆盖 | — | `yugang-lore-eval` skill |
@@ -117,7 +118,7 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 
 ## Common Mistakes
 
-- **双进程写同一个 `var/fish.db`**：容器鱼在跑时，宿主机 `npm run up` / `deploy` / `start` 会被护栏拒绝——别绕。`npm run memory -- --approve/--reject/--delete` 检测到活鱼同样拒绝；加 `--force` 写完**必须** `fish.sh deploy`。审批首选主人私聊 `/记忆`。
+- **双进程写同一个 `var/fish.db`**：容器鱼在跑时，宿主机 `npm run up` / `deploy` / `start` 会被护栏拒绝——别绕。`scripts/memory.ts` 的写模式（`--delete` / `--delete-person` / `--clear-profile` / `--promote` / `--promote-person` / `--approve` / `--reject`）检测到活鱼同样拒绝（退出码 2）；**不要对活鱼加 `--force`**，按 `yugang-memory-ops` 的停鱼四步走。
 - **`ubuntu-5090d` 给 Magnitude 换模型必须同步改 8895 shim**：鱼缸经 `18195 → 8895` 走 `~/magnitude_openai_shim.py`，该脚本会把所有请求强行覆写为硬编码的 `DEFAULT_MODEL`；只跑 `magnitude models load` 不改 `DEFAULT_MODEL` 并 `sudo systemctl restart magnitude-openai-shim.service`，来一条鱼缸请求就会立刻把新模型 `Replacement` 顶回旧模型（完整步骤见 `home-ai-service` skill）。
 - **只重启 QQ 时不要顺手重启鱼**：`src/qq/onebot.ts` 自带指数退避重连（1s→30s）与 90s `get_status` 心跳探测，native QQ 起来后鱼自动重连；`scripts/qq-restart.sh` 默认也只动 QQ。
 - **不要删 `var/sent.json`**（幂等表，删了崩溃恢复会重复发）、不要手改 `var/fish.db`（transcript 与 pi-durable 状态一体）。

@@ -422,7 +422,15 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   }, ctx);
   await session.close(ctx);
 
-  const env = { ...process.env, YUGANG_HOME: home };
+  const env = {
+    ...process.env,
+    YUGANG_HOME: home,
+    // 公共化脱敏必须真调模型：仓库根指向无 config/ 的空目录，让模型加载确定性失败（fail closed），
+    // 免得测试随宿主机是否装了 config/models.json 而误发真实网络请求；prompt / agents 仍指向真实仓库。
+    YUGANG_ROOT: mkdtempSync(join(tmpdir(), "yg-mp-root-")),
+    PROMPT_ROOT: join(ROOT, "prompt"),
+    AGENTS_ROOT: join(ROOT, "agents"),
+  };
   const memoryScript = join(ROOT, "scripts", "memory.ts");
   const listed = await exec(process.execPath, [memoryScript, "--pending"], { cwd: ROOT, env });
   assert.match(listed.stdout, /p-residual#01/);
@@ -432,7 +440,7 @@ test("CLI 列出子项并批准残留人格的单个候选", async () => {
   // 操作 mkdtempSync 临时库，与宿主机活鱼物理隔离，显式传 --force 避开宿主进程护栏
   const approved = await exec(process.execPath, [memoryScript, "--approve", "p-residual#02", "--force"], { cwd: ROOT, env });
   assert.match(approved.stdout, /剩余 2 项/);
-  // 纯画像公共子项现在必须过 AI 脱敏：本机无模型 → fail closed，待审保持不变（零写入）。
+  // 纯画像公共子项现在必须过 AI 脱敏：模型不可用 → fail closed，待审保持不变（零写入）。
   await assert.rejects(
     exec(process.execPath, [memoryScript, "--approve", "p-cli-profile#02", "公共", "--force"], { cwd: ROOT, env }),
     (err: unknown) => {
