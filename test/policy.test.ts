@@ -5,9 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_LIMITS,
+  FREE_SPEAK_MAX_CHARS,
   FREE_SPEAK_MAX_SEGMENTS,
   REJECTION_CODES,
+  countFreeSpeakChars,
   countSpeakSegments,
+  findFreeSpeakTooLongBubbles,
   findProvenanceLeak,
   longestCommonSubstring,
   splitSpeakSegments,
@@ -456,4 +459,37 @@ test("splitSpeakSegments：中英字母间单个排版空格不切段，URL 与�
     splitSpeakSegments("这视频绝了 https://www.bilibili.com/video/BV1xx411c7mD 快去看"),
     ["这视频绝了", "https://www.bilibili.com/video/BV1xx411c7mD", "快去看"],
   );
+});
+
+test("自由拍字数上限：FREE_SPEAK_MAX_CHARS=40、链接豁免、按码点计数、逐条列出全部超限气泡", () => {
+  assert.equal(FREE_SPEAK_MAX_CHARS, 40);
+  // 链接整体豁免：抹掉 URL 后再 trim
+  assert.equal(countFreeSpeakChars("这视频绝了 https://www.bilibili.com/video/BV1xx411c7mD 快去看"), 10);
+  assert.equal(countFreeSpeakChars("  字  "), 1, "首尾空白不计入");
+  // Unicode 码点计数：代理对的 emoji / 扩展汉字各算 1
+  assert.equal(countFreeSpeakChars("😀😀😀"), 3);
+  assert.equal(countFreeSpeakChars("𠮷𠮷"), 2);
+  assert.equal(countFreeSpeakChars("字".repeat(40)), 40);
+  assert.equal(countFreeSpeakChars("字".repeat(41)), 41);
+
+  // 40 字边界放行、41 字超限；单条超限
+  assert.deepEqual(findFreeSpeakTooLongBubbles(["字".repeat(40)]), []);
+  assert.deepEqual(findFreeSpeakTooLongBubbles(["字".repeat(41)]), [
+    { index: 0, preview: `${"字".repeat(10)}…`, length: 41 },
+  ]);
+  // 多条同时超限：全部收集，index 为 0-based 全局下标
+  assert.deepEqual(
+    findFreeSpeakTooLongBubbles(["短", "字".repeat(41), "也短", "字".repeat(45)]),
+    [
+      { index: 1, preview: `${"字".repeat(10)}…`, length: 41 },
+      { index: 3, preview: `${"字".repeat(10)}…`, length: 45 },
+    ],
+  );
+  // preview：压平空白后取前 10 码点加省略号；不足 10 码点原样（用 maxChars 覆盖出一个短超限项）
+  assert.equal(findFreeSpeakTooLongBubbles(["短\n句 ".repeat(11)])[0]?.preview, "短 句 短 句 短 …");
+  assert.equal(findFreeSpeakTooLongBubbles(["一二三四五六七八九十".repeat(5)])[0]?.preview, "一二三四五六七八九十…");
+  assert.deepEqual(findFreeSpeakTooLongBubbles(["短句"], 1), [{ index: 0, preview: "短句", length: 2 }]);
+  // 上限可覆盖；带长链接但正文不超限放行
+  assert.deepEqual(findFreeSpeakTooLongBubbles(["字".repeat(41)], 50), []);
+  assert.deepEqual(findFreeSpeakTooLongBubbles(["这视频绝了 https://www.bilibili.com/video/BV1xx411c7mD 快去看"]), []);
 });

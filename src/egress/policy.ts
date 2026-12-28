@@ -199,6 +199,31 @@ export function countSpeakSegments(text: string): number {
   return splitSpeakSegments(text).length;
 }
 
+/** 群聊没被 @ 的自由接话轮，单条气泡最多几个字（链接不计入）；被 @ / 私聊 / 回注 / 无 trigger 的轮不限。 */
+export const FREE_SPEAK_MAX_CHARS = 40;
+
+/** 自由拍字数统计：先抹掉整条 http(s) 链接（机械字段，不占字数），再按 Unicode 码点计。 */
+export function countFreeSpeakChars(text: string): number {
+  return [...text.replace(URL_ATOM, "").trim()].length;
+}
+
+/** 一条超限气泡的定位信息：index 为 0-based 全局下标，preview 为压平空白后的前 10 码点，length 为计链接豁免后的字数。 */
+export interface FreeSpeakTooLongItem { readonly index: number; readonly preview: string; readonly length: number; }
+const FREE_SPEAK_PREVIEW_MAX = 10;
+
+/** 收集本次调用里全部超过 maxChars 的气泡（逐条列出，不做短路），供调用方一次性回报给模型。 */
+export function findFreeSpeakTooLongBubbles(bubbles: readonly string[], maxChars = FREE_SPEAK_MAX_CHARS): FreeSpeakTooLongItem[] {
+  const out: FreeSpeakTooLongItem[] = [];
+  for (const [index, bubble] of bubbles.entries()) {
+    const length = countFreeSpeakChars(bubble);
+    if (length <= maxChars) continue;
+    const points = [...bubble.replace(/\s+/g, " ").trim()];
+    const preview = points.length > FREE_SPEAK_PREVIEW_MAX ? `${points.slice(0, FREE_SPEAK_PREVIEW_MAX).join("")}…` : points.join("");
+    out.push({ index, preview, length });
+  }
+  return out;
+}
+
 /** null 表示放行。 */
 export function validateOutbound(intent: EgressIntent, ctx: EgressContext): Rejection | null {
   const messages = (intent.messages ?? []).map((m) => (m ?? "").trim());

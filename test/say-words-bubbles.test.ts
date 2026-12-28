@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { ledgerOf } from "../src/egress/ledger.ts";
+import { clearSeenLinks, recordSeenLinks } from "../src/egress/seen-links.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
@@ -16,6 +17,7 @@ import {
   type SayWordsArgs,
 } from "../src/tools/say_words/tool.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
+import { SAY_ROUND_LIMIT } from "../src/tools/say-shared.ts";
 
 test("schema.json required=[replies] 且 replies/messages 均为 minItems=1 / maxItems=3", () => {
   const manifests = loadToolManifests(join(REPO_ROOT, "src/tools"), { memeTags: [] });
@@ -277,4 +279,112 @@ test("createSayWordsTool：replies 多话题原子入队、独立引用门禁、
     (e: unknown) => e instanceof Error && e.message.includes(prompts.messages["say_mention_bad"]!),
   );
   assert.equal(emptyMention.queued.length, 0);
+});
+
+test("say_words：群聊自由拍单条气泡上限 40 字——超限逐条报错、不入队、不扣开口额度；@ / 私聊 / 回注不限", async (t) => {
+  const prompts = loadPrompts(PROMPT_ROOT);
+  const manifests = loadToolManifests(join(REPO_ROOT, "src/tools"), { memeTags: [] });
+  mergeToolMessages(manifests, prompts.messages);
+  const manifest = manifests.get("say_words")!;
+  const mediaRoot = join(REPO_ROOT, "var", "sandbox", "test-media");
+  const LONG = "字".repeat(41);
+  const OK40 = "字".repeat(40);
+
+  const makeHarness = (
+    convId: string,
+    opts: { chatKey: string; trigger?: { mentionsBot: boolean; kind: string } },
+  ) => {
+    const queued: OutboundPayload[] = [];
+    const tool = createSayWordsTool(manifest, {
+      prompts,
+      limits: { ...DEFAULT_LIMITS, mediaRoot },
+      mediaRoot,
+      now: () => 1_766_000_000_000,
+      chatKeyOf: () => opts.chatKey,
+      triggerOf: () =>
+        opts.trigger === undefined
+          ? undefined
+          : ({ messageId: "500", userId: "123456", quoteIds: new Set(["500"]), ...opts.trigger } as never),
+    })!;
+    let callSeq = 0;
+    const api = {
+      conversationId: convId,
+      get callId() {
+        callSeq += 1;
+        return `c${callSeq}`;
+      },
+      snapshot: async () => ({ run: { inputs: ["r1"] } }),
+      commit: async (fn: (tx: unknown) => Promise<void>) => {
+        await fn({ doc: async () => ({ queue: queued }), appendEntry: async () => {} });
+      },
+    };
+    return {
+      queued,
+      run: (args: SayWordsArgs) => tool.execute(args, api as never, BACKGROUND_CONTEXT),
+    };
+  };
+
+  // ① 群聊自由拍：41 字被拒，报错逐条定位；不入队；改短到 40 字重发成功
+  const free = makeHarness("conv-free-40", { chatKey: "qq:group:123", trigger: { mentionsBot: false, kind: "ambient" } });
+  await assert.rejects(
+    () => free.run({ replies: [{ messages: [LONG] }] }),
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes("第1条「") &&
+      e.message.includes("40 字") &&
+      e.message.includes("未发出"),
+  );
+  assert.equal(free.queued.length, 0, "被拒的尝试不入队");
+
+  // ② 一次调用 2 条同时超限：一次报错列出全部超限项
+  const twoOver = makeHarness("conv-free-40-two", { chatKey: "qq:group:123", trigger: { mentionsBot: false, kind: "ambient" } });
+  await assert.rejects(
+    () => twoOver.run({ replies: [{ messages: [LONG, OK40, "字".repeat(45)] }] }),
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes("第1条「") &&
+      e.message.includes("第3条「") &&
+      e.message.includes("、"),
+  );
+  assert.equal(twoOver.queued.length, 0);
+
+  // ③ 改短到 40 字重发成功，且被拒不扣开口额度：两次被拒后仍能连续成功开口满 SAY_ROUND_LIMIT 次，第 N+1 次才撞 say_once
+  await assert.rejects(() => free.run({ replies: [{ messages: [LONG] }] }), Error);
+  await free.run({ replies: [{ messages: [OK40] }] });
+  assert.deepEqual(free.queued.map((p) => p.items[0]), [OK40], "改短到 40 字重发成功");
+  const okSamples = ["甲".repeat(40), "乙".repeat(40), "丙".repeat(40), "丁".repeat(40), "戊".repeat(40)];
+  for (let i = 0; i < okSamples.length; i++) {
+    await free.run({ replies: [{ messages: [okSamples[i]!] }] });
+  }
+  assert.deepEqual(free.queued.map((p) => p.items[0]), [OK40, ...okSamples]);
+  assert.equal(free.queued.length, SAY_ROUND_LIMIT);
+  await assert.rejects(
+    () => free.run({ replies: [{ messages: ["庚".repeat(40)] }] }),
+    (e: unknown) => e instanceof Error && e.message === prompts.messages["say_once"],
+    "第 SAY_ROUND_LIMIT+1 次成功开口才撞熔断，证明被拒没计数",
+  );
+
+  // ④ 带长 URL 但正文 ≤40 字：链接不计入，放行
+  const url = "https://example.com/watch/abcdefghijklmnopqrstuvwxyz0123456789";
+  recordSeenLinks("r1", [url]);
+  t.after(() => clearSeenLinks("r1"));
+  const withUrl = makeHarness("conv-free-40-url", { chatKey: "qq:group:123", trigger: { mentionsBot: false, kind: "ambient" } });
+  await withUrl.run({ replies: [{ messages: [`这视频绝了 ${url} 快去看`] }] });
+  assert.deepEqual(withUrl.queued.map((p) => p.items[0]), [`这视频绝了 ${url} 快去看`]);
+
+  // ⑤ @ 必答拍 / 私聊 / 子代理回注拍：不受 40 字限制
+  const at = makeHarness("conv-at-40", { chatKey: "qq:group:123", trigger: { mentionsBot: true, kind: "answer" } });
+  await at.run({ replies: [{ messages: [LONG] }] });
+  assert.deepEqual(at.queued.map((p) => p.items[0]), [LONG]);
+
+  const priv = makeHarness("conv-priv-40", { chatKey: "qq:private:999", trigger: { mentionsBot: false, kind: "answer" } });
+  await priv.run({ replies: [{ messages: [LONG] }] });
+  assert.deepEqual(priv.queued.map((p) => p.items[0]), [LONG]);
+
+  const subagent = makeHarness("conv-subagent-40", {
+    chatKey: "qq:group:123",
+    trigger: { mentionsBot: false, kind: "subagent_result" },
+  });
+  await subagent.run({ replies: [{ messages: [LONG] }] });
+  assert.deepEqual(subagent.queued.map((p) => p.items[0]), [LONG]);
 });

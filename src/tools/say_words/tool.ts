@@ -9,7 +9,7 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { isReplayModeAllowed, replayNow } from "../../app/replay-hooks.ts";
 import { isGroupChatKey } from "../../channel/address.ts";
-import { FREE_SPEAK_MAX_SEGMENTS, validateOutbound } from "../../egress/policy.ts";
+import { FREE_SPEAK_MAX_CHARS, FREE_SPEAK_MAX_SEGMENTS, findFreeSpeakTooLongBubbles, validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
 import { extractLinks, seenLinksOf } from "../../egress/seen-links.ts";
 import { ExternalAmmoDoc, ammoVideoUrlOf, applyAmmoClaim } from "../../external/ammo-store.ts";
@@ -236,6 +236,28 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
 
       const ts = now();
       const ledger = ledgerOf(api.conversationId);
+      // 群聊没被 @ 自由接话：单条气泡最多 FREE_SPEAK_MAX_CHARS 字（链接不计），超限逐条列出一次性回报；
+      // 这一步在 validateOutbound 循环与 chargeSayRound 之前，被拒的尝试不入队、不占开口额度。
+      if (isFreeSpeakRound(trigger, chatKey)) {
+        const tooLong = findFreeSpeakTooLongBubbles(allBubbles, FREE_SPEAK_MAX_CHARS);
+        if (tooLong.length > 0) {
+          const items = tooLong
+            .map((item) =>
+              renderTemplate(deps.prompts.messages["free_speak_too_long_item"] ?? "{{index}}:{{length}}", {
+                index: String(item.index + 1),
+                preview: item.preview,
+                length: String(item.length),
+              }),
+            )
+            .join("、");
+          throw new Error(
+            renderTemplate(deps.prompts.messages["free_speak_too_long"] ?? "free_speak_too_long", {
+              limit: String(FREE_SPEAK_MAX_CHARS),
+              items,
+            }),
+          );
+        }
+      }
       // 群聊没被 @ 自由接话：每条气泡最多 FREE_SPEAK_MAX_SEGMENTS 段，超出以 tool 错误回模型压短重写；
       // 这一步在 chargeSayRound 之前，被拒的尝试不占开口额度。被 @ / 私聊 / 无 trigger 的轮不钉上限。
       // 同时逐条推进临时 seenRecent，确保同次调用跨项复读也被 duplicate 拦截且报错序号指向全局下标。

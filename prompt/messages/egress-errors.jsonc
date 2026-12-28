@@ -7,6 +7,8 @@
     "empty": "空消息，没什么可说的",
     "too_long": "太长了（{{length}} 字，上限 {{limit}}），压成一句群里的话",
     "too_many_segments": "没被 @ 自由接话时单条最多 {{limit}} 段（按标点、换行、空格切成了 {{count}} 段），精简到 {{limit}} 段以内再发即可",
+    "free_speak_too_long": "发送失败（未发出）：自由拍单气泡上限 {{limit}} 字。超限项：{{items}}。请精简超限项至 {{limit}} 字以内后重发。",
+    "free_speak_too_long_item": "第{{index}}条「{{preview}}」({{length}}字)",
     "markdown": "不要用 {{what}}",
     "secret": "{{what}}",
     "duplicate": "刚说过一样的话，换个说法或者别说",
