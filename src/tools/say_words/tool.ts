@@ -91,10 +91,14 @@ export function resolveSayWordsBubbles(args: Pick<SayWordsArgs, "messages" | "te
 }
 
 const SHORT_OPENER_MAX = 5;
+const SINGLE_CHAR_OPENER_MAX = 2;
 const URL_PREFIX_RE = /^https?:\/\//i;
 /** 分隔标点单元：省略号 / 破折号 / 连续终止标点；其余单字符标点（含全角）按 Unicode 标点 / 符号类判定。 */
 const PUNCT_UNIT_RE = /^(?:……|\.\.\.|…+|—+|[！？?!]+)/u;
 const SINGLE_PUNCT_RE = /^[\p{P}\p{S}]$/u;
+/** 单字起手常驻拆分的严格分隔符：仅认逗号/感叹/疑问/波浪/省略/破折，排除句号列举（一。二。三）、顿号枚举（猫、狗）与冒号（我：）。 */
+const SINGLE_CHAR_SEP_RE = /^(?:[,，?？!！~～]+|……|\.\.\.|…+|—+)$/u;
+const SINGLE_LETTER_RE = /^[\p{L}]$/u;
 /** 夹在字母数字间的 . : - 不算分隔符（3.14 / 12:30 / GPT-5）。 */
 const INFIX_PUNCT_RE = /^[.:：\-‐‑–]$/u;
 const ALNUM_RE = /^[\p{L}\p{N}]$/u;
@@ -104,11 +108,12 @@ const STRIP_PUNCT_RE = /^[，,。.]$/u;
 const codepoints = (text: string) => [...text].length;
 
 /**
- * 极短词起手机械拆气泡：把单条气泡按首个分隔标点拆成「1–4 字极短 opener + 其余」两条；
+ * 极短词起手机械拆气泡：把单条气泡按首个分隔标点拆成「1..(maxHead-1) 字极短 opener + 其余」两条；
  * 逗号 / 句号直接去除，其他标点（？ ！ ～ …… —— 等）保留在 opener 末尾。
- * 整条不足 5 码点、首段为空或 >= 5 字、无后段、开头是 URL、首段含未闭合左引号 / 左括号时不拆。
+ * `maxHead <= 2`（单字必拆模式）额外要求首段为单个字母/汉字且标点为句间/感叹分隔符（排除 `1.`、`猫、狗`、`我：`）。
+ * 整条不足 5 码点、首段为空或 >= maxHead 字、无后段、开头是 URL、首段含未闭合左引号 / 左括号时不拆。
  */
-export function splitShortOpenerBubble(text: string): [string, string] | undefined {
+export function splitShortOpenerBubble(text: string, maxHead = SHORT_OPENER_MAX): [string, string] | undefined {
   if (URL_PREFIX_RE.test(text.trim())) return undefined;
   if (codepoints(text.trim()) < SHORT_OPENER_MAX) return undefined;
   const chars = [...text];
@@ -127,8 +132,9 @@ export function splitShortOpenerBubble(text: string): [string, string] | undefin
   const head = chars.slice(0, punctStart).join("").trim();
   const punct = chars.slice(punctStart, punctEnd).join("");
   const rest = chars.slice(punctEnd).join("").trim();
-  if (!head || !rest || codepoints(head) >= SHORT_OPENER_MAX) return undefined;
+  if (!head || !rest || codepoints(head) >= maxHead) return undefined;
   if (UNCLOSED_PAIR_RE.test(head)) return undefined;
+  if (maxHead <= SINGLE_CHAR_OPENER_MAX && (!SINGLE_LETTER_RE.test(head) || !SINGLE_CHAR_SEP_RE.test(punct))) return undefined;
   return [STRIP_PUNCT_RE.test(punct) ? head : head + punct, rest];
 }
 
@@ -195,15 +201,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       }
       const replies = resolveSayWordsReplies(args, isGroup);
       if (replies.length === 0) throw new Error(deps.prompts.messages["empty"] ?? "empty");
-      // 极短词起手兜底：仅本轮注入了 hint 时，对首条气泡做机械首段拆分（mentions / quote 仍只挂第一条）
-      if (trigger?.shortOpener === true && replies[0]!.bubbles.length > 0) {
-        const first = replies[0]!;
-        const split = splitShortOpenerBubble(first.bubbles[0]!);
-        if (split) {
-          first.bubbles = [split[0], split[1], ...first.bubbles.slice(1)];
-          console.log(`[鱼缸] pacing-split ${chatKey ?? convKey} opener=${[...split[0]].length} rest=${[...split[1]].length}`);
-        }
-      }
       const allBubbles = replies.flatMap((reply) => reply.bubbles);
       const fullText = allBubbles.join("\n");
 
@@ -251,6 +248,20 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         );
         if (rejection) throwSayRejection(deps.prompts.messages, { ...rejection, index });
         seenRecent.push({ text: bubble, at: ts });
+      }
+      // 极短词起手兜底（校验通过后再拆，防绕过 6 段上限且拒发不打假日志）：命中 shortOpener hint 时 1–4 字皆拆；其余群聊自由拍单字起手（如 诶？/草，）必拆
+      const openerSplitMax = trigger?.shortOpener === true
+        ? SHORT_OPENER_MAX
+        : isFreeSpeakRound(trigger, chatKey)
+          ? SINGLE_CHAR_OPENER_MAX
+          : 0;
+      if (openerSplitMax > 0 && replies[0]!.bubbles.length > 0) {
+        const first = replies[0]!;
+        const split = splitShortOpenerBubble(first.bubbles[0]!, openerSplitMax);
+        if (split) {
+          first.bubbles = [split[0], split[1], ...first.bubbles.slice(1)];
+          console.log(`[鱼缸] pacing-split ${chatKey ?? convKey} opener=${[...split[0]].length} rest=${[...split[1]].length}`);
+        }
       }
 
       const ammoId = String(args.ammoId ?? "").trim();

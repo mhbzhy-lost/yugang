@@ -8,6 +8,7 @@ import {
   formatBeatDoneLine,
   formatBeatStartLine,
   formatBeatToolSummary,
+  isChatStyleBeatRun,
   parseReplayArgs,
   renderReplayReport,
   renderPacingInterventionLine,
@@ -272,13 +273,46 @@ it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pa
     "[20:21:40] [鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8",
     "[20:21:40] [鱼缸] pacing-split qq:group:1 opener=2 rest=9",
   ].join("\n");
-  assert.deepEqual(summarizePacingLog(log), { freeBeats: 4, shortOpener: 1, conciseReply: 1, cooldown: 1, splits: 2 });
+  assert.deepEqual(summarizePacingLog(log), { freeBeats: 4, shortOpener: 1, conciseReply: 1, cooldown: 1, splits: 2, catchphraseSuppress: 0 });
   assert.equal(
     renderPacingInterventionLine(summarizePacingLog(log)!),
     "- 节奏引导干预率：2 / 4 自由拍（50%，极短词起手 1 次 / 中句引导 1 次 / 冷却跳过 1 次 / 机械拆气泡 2 次）",
   );
   assert.equal(summarizePacingLog(undefined), undefined);
   assert.equal(summarizePacingLog("[鱼缸] 私聊合并 3 条\n"), undefined, "无观测行时省略");
+});
+
+it("回放报告口癖压制：pacing 行 catchphrase=suppress 计数并渲染，profile 仅含 signatureTokens 时观测目标显示口癖上限", () => {
+  const log = [
+    "[鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=suppress obsCatch=0.88 cap=0.60",
+    "[20:21:40] [鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=none obsCatch=0.50 cap=0.60",
+    "[鱼缸] pacing qq:group:1 kind=cooldown effShort=0.24 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8 catchphrase=suppress obsCatch=0.75 cap=0.60",
+  ].join("\n");
+  const stats = summarizePacingLog(log)!;
+  assert.equal(stats.catchphraseSuppress, 2);
+  assert.equal(
+    renderPacingInterventionLine(stats),
+    "- 节奏引导干预率：0 / 3 自由拍（0%，极短词起手 0 次 / 中句引导 0 次 / 冷却跳过 1 次 / 机械拆气泡 0 次 / 口癖压制 2 次）",
+  );
+  assert.equal(
+    renderPacingInterventionLine({ freeBeats: 3, shortOpener: 1, conciseReply: 0, cooldown: 0, splits: 0, catchphraseSuppress: 0 }),
+    "- 节奏引导干预率：1 / 3 自由拍（33%，极短词起手 1 次 / 中句引导 0 次 / 冷却跳过 0 次 / 机械拆气泡 0 次）",
+    "无口癖压制时保持原文案",
+  );
+  const report = renderReplayReport({
+    persona: "gemini",
+    chatKey: "qq:group:1",
+    profile: { signatureTokens: ["喵", "～"], signatureRatio: 0.6 },
+    beats: [],
+    runs: [],
+    group: evaluateStyleGroup([], { signatureTokens: ["喵", "～"], signatureRatio: 0.6 }, "qq:group:1", "gemini"),
+    files: 0,
+    badLines: 0,
+    fishLog: log,
+  });
+  assert.match(report, /- 观测目标：口癖上限 ≤ 60%（喵、～）\n/);
+  assert.doesNotMatch(report, /观测目标：\s*\n|观测目标：\n/, "不打印空观测目标行");
+  assert.match(report, /口癖压制 2 次/);
 });
 
 it("流式进度日志：格式化每拍开始与完成行（发言截断/沉默/失败）", () => {
@@ -322,4 +356,7 @@ it("流式进度日志：格式化每拍开始与完成行（发言截断/沉默
     }),
     "[replay-chatlog] ✖ 拍 4/16 12:14:10 · 失败 · 180.0s · 注入/冲刷失败：等待空闲超时",
   );
+  assert.equal(isChatStyleBeatRun({ status: "router_worker" }), false, "后台调研拍不计入闲聊风格统计");
+  assert.equal(isChatStyleBeatRun({ status: "done" }), true);
+  assert.equal(isChatStyleBeatRun({ status: "router_ignore" }), true);
 });

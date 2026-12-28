@@ -10,7 +10,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadPrompts } from "../../src/prompt/index.ts";
+import { loadPrompts, personaCatchphrasesOf } from "../../src/prompt/index.ts";
 import { MODELS_CONFIG_PATH, PROMPT_ROOT } from "../../src/paths.ts";
 import { IMAGE_REF_PATTERN } from "../../src/qq/round-images.ts";
 import { REPLAY_DEFAULT_REAL_TOOLS, parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
@@ -726,6 +726,8 @@ export interface PacingInterventionStats {
   readonly conciseReply: number;
   readonly cooldown: number;
   readonly splits: number;
+  /** 口癖负向压制拍数（pacing 行内 catchphrase=suppress）。 */
+  readonly catchphraseSuppress: number;
 }
 
 const PACING_LOG_RE = /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) effShort=/;
@@ -767,14 +769,20 @@ export function formatBeatDoneLine(input: {
   return `[replay-chatlog] ${parts.join(" · ")}`;
 }
 
+/** 闲聊风格统计口径：排除 router_worker 后台调研汇报拍，避免百字播报拉偏 P50 / >28字占比 / IQR 参差度 / 多条率。 */
+export function isChatStyleBeatRun(run: Pick<ReplayBeatRun, "status">): boolean {
+  return run.status !== "router_worker";
+}
+
 /** 从 sandbox logs/fish.log 统计节奏引导干预：pacing 判定行按 kind 计数，pacing-split 行计机械拆气泡次数；无日志返回 undefined。 */
 export function summarizePacingLog(fishLog: string | undefined): PacingInterventionStats | undefined {
   if (!fishLog) return undefined;
-  const stats: { freeBeats: number; shortOpener: number; conciseReply: number; cooldown: number; splits: number } = { freeBeats: 0, shortOpener: 0, conciseReply: 0, cooldown: 0, splits: 0 };
+  const stats: { freeBeats: number; shortOpener: number; conciseReply: number; cooldown: number; splits: number; catchphraseSuppress: number } = { freeBeats: 0, shortOpener: 0, conciseReply: 0, cooldown: 0, splits: 0, catchphraseSuppress: 0 };
   for (const raw of fishLog.split(/\r?\n/)) {
     const kind = PACING_LOG_RE.exec(raw)?.[1];
     if (kind !== undefined) {
       stats.freeBeats += 1;
+      if (/\bcatchphrase=suppress\b/.test(raw)) stats.catchphraseSuppress += 1;
       if (kind === "short_opener") stats.shortOpener += 1;
       else if (kind === "concise_reply") stats.conciseReply += 1;
       else if (kind === "cooldown") stats.cooldown += 1;
@@ -787,7 +795,8 @@ export function summarizePacingLog(fishLog: string | undefined): PacingIntervent
 
 export function renderPacingInterventionLine(stats: PacingInterventionStats): string {
   const guided = stats.shortOpener + stats.conciseReply;
-  return `- 节奏引导干预率：${guided} / ${stats.freeBeats} 自由拍（${pct(guided, stats.freeBeats)}，极短词起手 ${stats.shortOpener} 次 / 中句引导 ${stats.conciseReply} 次 / 冷却跳过 ${stats.cooldown} 次 / 机械拆气泡 ${stats.splits} 次）`;
+  const catchphrase = (stats.catchphraseSuppress ?? 0) > 0 ? ` / 口癖压制 ${stats.catchphraseSuppress} 次` : "";
+  return `- 节奏引导干预率：${guided} / ${stats.freeBeats} 自由拍（${pct(guided, stats.freeBeats)}，极短词起手 ${stats.shortOpener} 次 / 中句引导 ${stats.conciseReply} 次 / 冷却跳过 ${stats.cooldown} 次 / 机械拆气泡 ${stats.splits} 次${catchphrase}）`;
 }
 
 export interface ReplayWindowMeta {
@@ -839,8 +848,12 @@ export function renderReplayReport(input: {
     const parts: string[] = [];
     if (profile.lengthP50 !== undefined) parts.push(`P50 ${profile.lengthP50} 字`);
     if (profile.longRatio !== undefined) parts.push(`>28 字 ${(profile.longRatio * 100).toFixed(0)}%`);
-    if (profile.signatureRatio !== undefined) parts.push(`招牌词 ${(profile.signatureRatio * 100).toFixed(0)}%`);
-    if (profile.signatureTokens.length > 0) parts.push(`（${profile.signatureTokens.join("、")}）`);
+    if (profile.signatureTokens.length > 0 && profile.lengthP50 === undefined && profile.longRatio === undefined) {
+      parts.push(`口癖上限 ≤ ${profile.signatureRatio !== undefined ? `${(profile.signatureRatio * 100).toFixed(0)}%` : "—"}（${profile.signatureTokens.join("、")}）`);
+    } else {
+      if (profile.signatureRatio !== undefined) parts.push(`招牌词 ${(profile.signatureRatio * 100).toFixed(0)}%`);
+      if (profile.signatureTokens.length > 0) parts.push(`（${profile.signatureTokens.join("、")}）`);
+    }
     out.push(`- 观测目标：${parts.join(" / ")}`);
   } else {
     out.push("- 观测目标：该人格 engage.md 未写观测指标");
@@ -1138,8 +1151,11 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     startIndex: plan.startIndex,
   };
 
-  void loadPrompts(PROMPT_ROOT);
-  const profile = undefined as PersonaStyleProfile | undefined;
+  const catchphrases = personaCatchphrasesOf(loadPrompts(PROMPT_ROOT), args.persona);
+  const profile: PersonaStyleProfile | undefined =
+    catchphrases.length > 0
+      ? { signatureTokens: catchphrases, signatureRatio: typeof args.configPatch?.catchphraseMaxRatio === "number" ? args.configPatch.catchphraseMaxRatio : 0.6 }
+      : undefined;
 
   if (args.dryRun) {
     console.log(`[replay-chatlog] dry-run 滑窗模式：连续 ${windowMeta.totalWindowMessages} 条（预热 ${windowMeta.warmupCount} 条已读 + ${beats.length} 拍滑动推进，步长 ${windowMeta.stepSeconds}s，起始下标 ${windowMeta.startIndex}）`);
@@ -1448,20 +1464,23 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         ...(toolSummary ? { toolSummary } : {}),
         ...(error ? { error } : {}),
       }));
-      const peerTexts = beat.messages.map((m) => m.text);
-      for (const text of validStyleTexts(parsedOut.spoken)) {
-        evalSamples.push({
-          at: wallAt,
-          chars: [...text].length,
-          singleParagraph: !/[\r\n]/.test(text),
-          zeroPunct: !/[，。！？、；：,.!?;:…～~「」『』“”‘’（）()《》〈〉【】—\-]/u.test(text),
-          ...(peerTexts.length > 0 ? { peerTexts } : {}),
-          text,
-        });
+      if (isChatStyleBeatRun({ status })) {
+        const peerTexts = beat.messages.map((m) => m.text);
+        for (const text of validStyleTexts(parsedOut.spoken)) {
+          evalSamples.push({
+            at: wallAt,
+            chars: [...text].length,
+            singleParagraph: !/[\r\n]/.test(text),
+            zeroPunct: !/[，。！？、；：,.!?;:…～~「」『』“”‘’（）()《》〈〉【】—\-]/u.test(text),
+            ...(peerTexts.length > 0 ? { peerTexts } : {}),
+            text,
+          });
+        }
       }
     }
 
-    const roundSpokeCounts = runs.flatMap((r) =>
+    const chatRuns = runs.filter(isChatStyleBeatRun);
+    const roundSpokeCounts = chatRuns.flatMap((r) =>
       r.topicBurstCounts && r.topicBurstCounts.length > 0
         ? r.topicBurstCounts
         : r.spokeCount > 0
@@ -1469,12 +1488,12 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
           : [],
     );
     const toolCalls = readToolCallLog(ready.toolCalls);
-    // 分子分母同源：按成功拍去重计数，保证 0 <= mediaRate <= 1；同时透传 totalBeats + spokeBeats 将开口率纳入红绿灯观测表
-    const expressiveMediaCount = runs.filter((r) => r.status === "done" && r.hasExpressiveMedia).length;
-    const spokeBeats = runs.filter(isSpokeBeatRun).length;
+    // 分子分母同源：按成功闲聊拍（排除 router_worker）去重计数，保证 0 <= mediaRate <= 1；同时透传 totalBeats + spokeBeats 将开口率纳入红绿灯观测表
+    const expressiveMediaCount = chatRuns.filter((r) => r.status === "done" && r.hasExpressiveMedia).length;
+    const spokeBeats = chatRuns.filter(isSpokeBeatRun).length;
     const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, {
       roundSpokeCounts,
-      totalBeats: runs.length,
+      totalBeats: chatRuns.length,
       spokeBeats,
       expressiveMediaCount,
     });

@@ -7,6 +7,7 @@
  * 再由宿主按会话做 1 拍防连推冷却，避免把模型来回拉长拉短。
  */
 import type { RoundKind } from "../tools/types.ts";
+import { renderTemplate } from "../prompt/index.ts";
 
 export type FreeSpeakPacingKind = "none" | "short_opener" | "concise_reply" | "cooldown";
 
@@ -126,4 +127,59 @@ export function pickFreeSpeakPacingHint(
 /** 节奏引导是否算「刚推过」：只有真正注入了提示的拍才进入 1 拍冷却。 */
 export function isPacingGuided(kind: FreeSpeakPacingKind): boolean {
   return kind === "short_opener" || kind === "concise_reply";
+}
+
+/** 口癖冷启动：最近出站不足 2 条不出手，让角色先立住语气。 */
+export const CATCHPHRASE_MIN_HISTORY = 2;
+const CATCHPHRASE_EPS = 1e-9;
+const normCatchphrase = (s: string) => s.replace(/～/g, "~").toLowerCase();
+
+/** 与 scripts/style-eval.ts hitSignatureTokens 同口径：全角波浪归一为半角、小写后做子串匹配。 */
+export function hasCatchphraseToken(text: string, tokens: readonly string[]): boolean {
+  if (tokens.length === 0) return false;
+  const haystack = normCatchphrase(text);
+  return tokens.some((t) => { const n = normCatchphrase(t); return n.length > 0 && haystack.includes(n); });
+}
+
+/** 最近 W 条非空出站文本中带口癖的条数与占比。 */
+export function observeCatchphraseHistory(recentTexts: readonly string[], tokens: readonly string[]): { n: number; hits: number; ratio: number } {
+  const texts = recentTexts.slice(-PACING_HISTORY_WINDOW).map((text) => text.trim()).filter((text) => text.length > 0);
+  const hits = texts.filter((text) => hasCatchphraseToken(text, tokens)).length;
+  return { n: texts.length, hits, ratio: texts.length === 0 ? 0 : hits / texts.length };
+}
+
+export interface CatchphraseSuppressDecision {
+  readonly suppressed: boolean;
+  readonly eligible: boolean;
+  readonly hints: readonly string[];
+  readonly obsRatio: number;
+  readonly hits: number;
+  readonly historyCount: number;
+  readonly maxRatio: number;
+}
+
+/**
+ * 口癖负向控制：仅群聊未被 @ 的日常自由拍、且当前人格声明了口癖表时判定；确定性超标红线（零随机数）：
+ * maxRatio >= 1 关闭；maxRatio <= 0 每自由拍必压制；否则 n >= CATCHPHRASE_MIN_HISTORY 且 ratio > maxRatio 才压制。
+ */
+export function pickCatchphraseSuppressHint(input: {
+  isGroup: boolean;
+  isSubagentResult: boolean;
+  roundKind: RoundKind;
+  mentionsBot: boolean;
+  maxRatio: number;
+  catchphrases: readonly string[];
+  recentTexts: readonly string[];
+  messages: Readonly<Record<string, string>>;
+}): CatchphraseSuppressDecision {
+  const { catchphrases } = input;
+  if (!input.isGroup || input.isSubagentResult || input.roundKind === "worker" || input.mentionsBot || catchphrases.length === 0) {
+    return { suppressed: false, eligible: false, hints: [], obsRatio: 0, hits: 0, historyCount: 0, maxRatio: input.maxRatio };
+  }
+  const { n, hits, ratio } = observeCatchphraseHistory(input.recentTexts, catchphrases);
+  let suppressed = false;
+  if (input.maxRatio <= 0) suppressed = true;
+  else if (input.maxRatio < 1) suppressed = n >= CATCHPHRASE_MIN_HISTORY && ratio > input.maxRatio + CATCHPHRASE_EPS;
+  const hints = suppressed ? [renderTemplate(input.messages["round_catchphrase_suppress_hint"], { tokens: catchphrases.map((t) => `「${t}」`).join("、") })] : [];
+  return { suppressed, eligible: true, hints, obsRatio: ratio, hits, historyCount: n, maxRatio: input.maxRatio };
 }

@@ -52,16 +52,20 @@ const AGENT_FILES = [
   "download/tools.json",
 ];
 
-/** 单文件人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener）。 */
+/** 单文件人格书：frontmatter 属性 + 正文。frontmatter 只认单行 `key: value`（目前用 opener / catchphrases）。 */
 export interface PersonaBook {
   /** 剥离 frontmatter 后的正文，供 persona section 注入；frontmatter 绝不进模型。 */
   body: string;
   /** frontmatter 的 opener：宿主切换到该人格后机械补发的开场白，不进模型。 */
   opener?: string;
+  /** frontmatter 声明的黏性口癖 / 尾音装饰词：绝不进模型，仅供宿主口癖负向监测与离线评测消费。 */
+  catchphrases?: readonly string[];
 }
 
 export interface PromptSet {
   root: string;
+  /** 默认人格整本书（正文已放 persona）；仅供按名查默认人格的 frontmatter 属性（如 catchphrases），可选以保持兼容。 */
+  defaultPersonaBook?: PersonaBook;
   /** 极简运行时协议（场域、输入信任边界、沉默边界与安全红线）；常驻 section，tag false。 */
   runtime: string;
   /** 默认人格档案（prompt/personas/默认.md 正文）。 */
@@ -118,6 +122,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
   const { defaultBook, personas } = loadAllPersonas(join(root, "personas"));
   return {
     root,
+    defaultPersonaBook: defaultBook,
     runtime: readAgent(join(agentsRoot, "speaker", "system.md")),
     persona: defaultBook.body,
     conduct: {
@@ -289,7 +294,24 @@ export function parsePersonaBook(text: string): PersonaBook {
     const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(raw.trim());
     if (kv) meta[kv[1]] = kv[2].trim();
   }
-  return { body: match[2].trim(), ...(meta.opener ? { opener: meta.opener } : {}) };
+  const catchphrases = parseCatchphrases(meta.catchphrases);
+  return { body: match[2].trim(), ...(meta.opener ? { opener: meta.opener } : {}), ...(catchphrases.length > 0 ? { catchphrases } : {}) };
+}
+
+/** frontmatter `catchphrases:` 单行：按逗号 / 顿号 / 斜杠切分、trim、去空、去重保序。 */
+export function parseCatchphrases(raw: string | undefined): readonly string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const token of raw.split(/[,，、/]+/).map((t) => t.trim())) {
+    if (token && !out.includes(token)) out.push(token);
+  }
+  return out;
+}
+
+/** 按人格名取 frontmatter 声明的口癖表（`默认` 取默认人格）；未声明返回空数组。 */
+export function personaCatchphrasesOf(prompts: PromptSet, personaName: string): readonly string[] {
+  const book = personaName === DEFAULT_PERSONA_NAME ? prompts.defaultPersonaBook : prompts.personas[personaName];
+  return book?.catchphrases ?? [];
 }
 
 function read(path: string): string {
