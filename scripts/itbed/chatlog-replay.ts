@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadPrompts, personaCatchphrasesOf } from "../../src/prompt/index.ts";
+import { DEFAULT_CATCHPHRASE_MAX_STREAK } from "../../src/app/free-speak-pacing.ts";
 import { MODELS_CONFIG_PATH, PROMPT_ROOT } from "../../src/paths.ts";
 import { IMAGE_REF_PATTERN } from "../../src/qq/round-images.ts";
 import { REPLAY_DEFAULT_REAL_TOOLS, parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
@@ -849,7 +850,9 @@ export function renderReplayReport(input: {
     if (profile.lengthP50 !== undefined) parts.push(`P50 ${profile.lengthP50} 字`);
     if (profile.longRatio !== undefined) parts.push(`>28 字 ${(profile.longRatio * 100).toFixed(0)}%`);
     if (profile.signatureTokens.length > 0 && profile.lengthP50 === undefined && profile.longRatio === undefined) {
-      parts.push(`口癖上限 ≤ ${profile.signatureRatio !== undefined ? `${(profile.signatureRatio * 100).toFixed(0)}%` : "—"}（${profile.signatureTokens.join("、")}）`);
+      parts.push(profile.streakLimit !== undefined && profile.signatureRatio === undefined
+        ? `口癖连发上限 ${profile.streakLimit === 0 ? "关闭" : `${profile.streakLimit} 条`}（${profile.signatureTokens.join("、")}）`
+        : `口癖上限 ≤ ${profile.signatureRatio !== undefined ? `${(profile.signatureRatio * 100).toFixed(0)}%` : "—"}（${profile.signatureTokens.join("、")}）`);
     } else {
       if (profile.signatureRatio !== undefined) parts.push(`招牌词 ${(profile.signatureRatio * 100).toFixed(0)}%`);
       if (profile.signatureTokens.length > 0) parts.push(`（${profile.signatureTokens.join("、")}）`);
@@ -1154,7 +1157,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   const catchphrases = personaCatchphrasesOf(loadPrompts(PROMPT_ROOT), args.persona);
   const profile: PersonaStyleProfile | undefined =
     catchphrases.length > 0
-      ? { signatureTokens: catchphrases, signatureRatio: typeof args.configPatch?.catchphraseMaxRatio === "number" ? args.configPatch.catchphraseMaxRatio : 0.6 }
+      ? { signatureTokens: catchphrases, streakLimit: typeof args.configPatch?.catchphraseMaxStreak === "number" ? args.configPatch.catchphraseMaxStreak : DEFAULT_CATCHPHRASE_MAX_STREAK }
       : undefined;
 
   if (args.dryRun) {

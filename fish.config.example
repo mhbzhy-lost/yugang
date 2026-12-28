@@ -75,8 +75,8 @@
   "shortOpenerProbability": 0.2,
   "_conciseReplyProbability": "注释：十来个字中句正向引导概率（0–1 的小数，缺省 0.25）——与 shortOpenerProbability 同拍单次抽签互斥：群聊未被 @ 的自由拍先按 shortOpenerProbability 抽极短词起手，未中再按本概率抽「十来个字短句直接接话」的正向引导（缺省即 20% / 25% / 55% 自由发挥）；@ 必答轮、私聊与子代理回注轮不抽签。纯引导无字数硬限制。0 = 关闭。热生效，非法值告警保留缺省",
   "conciseReplyProbability": 0.25,
-  "_catchphraseMaxRatio": "注释：口癖占比目标上限（0–1 的小数，缺省 0.6）——仅人格书 frontmatter 声明了 catchphrases 的会话生效：群聊未被 @ 的自由拍按最近 8 条真实出站统计带口癖 / 装饰尾音的条数占比，超过本值即在本轮 round 块附一条负向口癖禁令（冷启动不足 2 条不干预、不超标零干预，与句长抽签正交）。1 = 关闭负向压制，0 = 每自由拍必压制。热生效，非法值告警保留缺省",
-  "catchphraseMaxRatio": 0.6,
+  "_catchphraseMaxStreak": "注释：口癖连发上限（0–10 的整数，缺省 3）——仅人格书 frontmatter 声明了 catchphrases 的会话生效：群聊未被 @ 的自由拍按最近真实出站尾部连续带口癖 / 装饰尾音的条数判定，达到本值即在本轮 round 块附一条负向口癖禁令（任一拍不带口癖计数立刻归 0，与句长抽签正交）。0 = 关闭负向压制。热生效，非法值告警保留缺省",
+  "catchphraseMaxStreak": 3,
   "voices": {
     "爱莉希雅": {
       "engine": "qwen-tts",

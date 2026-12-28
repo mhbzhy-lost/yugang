@@ -27,6 +27,7 @@ export interface RouterMessageLine {
   readonly at: number;
   readonly hasMedia?: boolean;
   readonly mentionsBot?: boolean;
+  readonly quoted?: { readonly id: string; readonly author: string; readonly text: string };
 }
 
 export interface RouterCompletionRequest {
@@ -100,10 +101,19 @@ function formatTime(at: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function formatLine(m: RouterMessageLine): string {
-  const safeName = neutralizeControlTags(m.speakerName).replace(/\s+/g, " ").trim() || "peer";
-  const safeText = neutralizeControlTags(m.text).replace(/\s+/g, " ").trim();
-  return `[m:${m.msgId}] ${safeName} (${formatTime(m.at)}): ${safeText}`;
+const QUOTED_TEXT_MAX = 160;
+const foldSafe = (s: string) => neutralizeControlTags(s).replace(/\s+/g, " ").trim();
+
+function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, string>>): string {
+  const safeName = foldSafe(m.speakerName) || "peer";
+  const safeText = foldSafe(m.text);
+  let quotedPrefix = "";
+  if (m.quoted && m.quoted.text.trim()) {
+    const chars = Array.from(foldSafe(m.quoted.text));
+    const text = chars.length > QUOTED_TEXT_MAX ? `${chars.slice(0, QUOTED_TEXT_MAX).join("")}…` : chars.join("");
+    quotedPrefix = renderTemplate(requireMessage(messages, "router_quoted_prefix"), { id: neutralizeControlTags(m.quoted.id).trim(), author: foldSafe(m.quoted.author), text });
+  }
+  return `[m:${m.msgId}] ${safeName} (${formatTime(m.at)}): ${quotedPrefix}${safeText}`;
 }
 
 export function renderRouterUserPrompt(input: {
@@ -120,11 +130,11 @@ export function renderRouterUserPrompt(input: {
   const recent = input.recentContext.slice(-ROUTER_RECENT_CONTEXT_MAX);
   if (recent.length > 0) {
     const header = requireMessage(messages, "router_context_header");
-    blocks.push(`${header}\n${recent.map(formatLine).join("\n")}`);
+    blocks.push(`${header}\n${recent.map((m) => formatLine(m, messages)).join("\n")}`);
   }
 
   const beatHeader = requireMessage(messages, "router_beat_header");
-  blocks.push(`${beatHeader}\n${input.beatMessages.map(formatLine).join("\n")}`);
+  blocks.push(`${beatHeader}\n${input.beatMessages.map((m) => formatLine(m, messages)).join("\n")}`);
 
   const oneOnOne = snapshot.oneOnOne.active ? `active(${snapshot.oneOnOne.alternations})` : "idle";
   const socialLine = renderTemplate(requireMessage(messages, "router_social_line"), {

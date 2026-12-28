@@ -282,11 +282,11 @@ it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pa
   assert.equal(summarizePacingLog("[鱼缸] 私聊合并 3 条\n"), undefined, "无观测行时省略");
 });
 
-it("回放报告口癖压制：pacing 行 catchphrase=suppress 计数并渲染，profile 仅含 signatureTokens 时观测目标显示口癖上限", () => {
+it("回放报告口癖压制：pacing 行 catchphrase=suppress 计数并渲染，profile 仅含 signatureTokens + streakLimit 时观测目标显示连发上限", () => {
   const log = [
-    "[鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=suppress obsCatch=0.88 cap=0.60",
-    "[20:21:40] [鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=none obsCatch=0.50 cap=0.60",
-    "[鱼缸] pacing qq:group:1 kind=cooldown effShort=0.24 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8 catchphrase=suppress obsCatch=0.75 cap=0.60",
+    "[鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=suppress streak=3 maxStreak=3",
+    "[20:21:40] [鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=none streak=1 maxStreak=3",
+    "[鱼缸] pacing qq:group:1 kind=cooldown effShort=0.24 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8 catchphrase=suppress streak=5 maxStreak=3",
   ].join("\n");
   const stats = summarizePacingLog(log)!;
   assert.equal(stats.catchphraseSuppress, 2);
@@ -302,15 +302,21 @@ it("回放报告口癖压制：pacing 行 catchphrase=suppress 计数并渲染�
   const report = renderReplayReport({
     persona: "gemini",
     chatKey: "qq:group:1",
-    profile: { signatureTokens: ["喵", "～"], signatureRatio: 0.6 },
+    profile: { signatureTokens: ["喵", "～"], streakLimit: 3 },
     beats: [],
     runs: [],
-    group: evaluateStyleGroup([], { signatureTokens: ["喵", "～"], signatureRatio: 0.6 }, "qq:group:1", "gemini"),
+    group: evaluateStyleGroup([], { signatureTokens: ["喵", "～"], streakLimit: 3 }, "qq:group:1", "gemini"),
     files: 0,
     badLines: 0,
     fishLog: log,
   });
-  assert.match(report, /- 观测目标：口癖上限 ≤ 60%（喵、～）\n/);
+  assert.match(report, /- 观测目标：口癖连发上限 3 条（喵、～）\n/);
+  const off = renderReplayReport({
+    persona: "gemini", chatKey: "qq:group:1", profile: { signatureTokens: ["喵"], streakLimit: 0 },
+    beats: [], runs: [], group: evaluateStyleGroup([], { signatureTokens: ["喵"], streakLimit: 0 }, "qq:group:1", "gemini"),
+    files: 0, badLines: 0, fishLog: log,
+  });
+  assert.match(off, /- 观测目标：口癖连发上限 关闭（喵）\n/);
   assert.doesNotMatch(report, /观测目标：\s*\n|观测目标：\n/, "不打印空观测目标行");
   assert.match(report, /口癖压制 2 次/);
 });

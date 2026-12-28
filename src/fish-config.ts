@@ -418,7 +418,7 @@ export interface FishConfig {
   voiceHintProbability: number;
   /** 极短词起手概率（0–1，缺省 0.3；0 关、1 必推，热生效）：群聊日常聊天轮按此概率在本轮 round 块附「第一条气泡 5 字以内极短词、后续不限」提示；私聊 / 回注轮不注入。 */
   shortOpenerProbability: number;
-  conciseReplyProbability: number; catchphraseMaxRatio: number; // 中句引导概率（0–1，缺省 0.25；0 关、热生效，与 shortOpenerProbability 同拍互斥、纯正向零硬校验）；口癖占比目标上限（0–1，缺省 0.6；热生效，自由拍最近 8 条出站口癖占比超过即注入负向禁令，1 关、0 必压制）。
+  conciseReplyProbability: number; catchphraseMaxStreak: number; // 中句引导概率（0–1，缺省 0.25；0 关、热生效，与 shortOpenerProbability 同拍互斥、纯正向零硬校验）；口癖连发上限（整数 0–10，缺省 3；热生效，自由拍尾部连续 N 条出站带口癖即注入负向禁令，0 关）。
   /**
    * GIF 自动收图豁免（2026-11-10 改配置）：true = 群里来的 inbound/ 动图允许鱼自己在
    * ambient 轮判断入库（行内双边收录标记引导）；false（缺省）= 动图同静态图，
@@ -1432,7 +1432,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "memeCooldownMinutes", effect: "hot", check: rangedCheck("memeCooldownMinutes", 0, 240) },
   { name: "voiceHintProbability", effect: "hot", check: rangedCheck("voiceHintProbability", 0, 1) },
   { name: "shortOpenerProbability", effect: "hot", check: rangedCheck("shortOpenerProbability", 0, 1) },
-  { name: "conciseReplyProbability", effect: "hot", check: rangedCheck("conciseReplyProbability", 0, 1) }, { name: "catchphraseMaxRatio", effect: "hot", check: rangedCheck("catchphraseMaxRatio", 0, 1) },
+  { name: "conciseReplyProbability", effect: "hot", check: rangedCheck("conciseReplyProbability", 0, 1) }, { name: "catchphraseMaxStreak", effect: "hot", check: integerCheck("catchphraseMaxStreak", 0, 10) },
   { name: "gifAutoCollect", effect: "hot", check: boolCheck("gifAutoCollect 必须是 true/false") },
   { name: "drawEnabled", effect: "hot", check: boolCheck("drawEnabled 必须是 true/false") },
   {
@@ -1511,7 +1511,7 @@ const DEFAULTS: FishConfig = {
   compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
   memeCooldownMinutes: 8,
   voiceHintProbability: 0.2,
-  shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, catchphraseMaxRatio: 0.6,
+  shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, catchphraseMaxStreak: 3,
   voices: {},
   voiceHotFix: {},
   toolTimeoutSeconds: 30,

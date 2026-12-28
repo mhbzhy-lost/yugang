@@ -101,6 +101,9 @@ export interface GroupDirectCoordinator {
 }
 
 export function toRouterMessageLine(msg: ChannelMessage, fallbackAt: number): RouterMessageLine {
+  const quotedText = msg.quoted
+    ? msg.quoted.text.trim() || (msg.quoted.images.length > 0 ? msg.quoted.images.join(" ") : "")
+    : "";
   return {
     msgId: msg.messageId !== undefined ? String(msg.messageId) : String(msg.arrivalSeq ?? fallbackAt),
     speakerName: msg.nickname || String(msg.userId),
@@ -108,6 +111,7 @@ export function toRouterMessageLine(msg: ChannelMessage, fallbackAt: number): Ro
     at: msg.eventTime ?? fallbackAt,
     ...(msg.mediaOnly ? { hasMedia: true } : {}),
     ...(msg.mentionsBot ? { mentionsBot: true } : {}),
+    ...(quotedText ? { quoted: { id: msg.quoted!.id, author: msg.quoted!.nickname || msg.quoted!.userId, text: quotedText } } : {}),
   };
 }
 

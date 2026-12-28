@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGroupDirectCoordinator } from "../src/app/group-direct-round.ts";
+import { toRouterMessageLine } from "../src/app/group-direct-round.ts";
 import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
 import type { GroupRouterDecision } from "../src/app/group-router.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
@@ -40,6 +41,14 @@ function msg(id: string, text: string, opts: Partial<ChannelMessage> = {}): Chan
     ...opts,
   };
 }
+
+test("group-direct-round: toRouterMessageLine 把引用消息挂为 quoted（昵称回落 userId、纯图引用拼图片、空文本 / 无引用省略）", () => {
+  const quoted = { id: "7", nickname: "", userId: "30001", text: "  原话  ", images: [] as string[] };
+  assert.deepEqual(toRouterMessageLine(msg("2", "回复", { quoted }), 0).quoted, { id: "7", author: "30001", text: "原话" });
+  assert.deepEqual(toRouterMessageLine(msg("3", "回复", { quoted: { ...quoted, nickname: "小Q", text: " ", images: ["inbound/a.jpg", "inbound/b.jpg"] } }), 0).quoted, { id: "7", author: "小Q", text: "inbound/a.jpg inbound/b.jpg" });
+  assert.equal("quoted" in toRouterMessageLine(msg("4", "回复", { quoted: { ...quoted, text: "", images: [] } }), 0), false, "空文本且无图省略");
+  assert.equal("quoted" in toRouterMessageLine(msg("5", "普通"), 0), false, "无引用省略");
+});
 
 test("group-direct-round: pure image beat bypasses Router model and feeds Speaker directly", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_010_000 });

@@ -17,9 +17,9 @@ import {
   effectivePacingProbabilities,
   observePacingHistory,
   pickFreeSpeakPacingHint,
-  CATCHPHRASE_MIN_HISTORY,
   hasCatchphraseToken,
-  observeCatchphraseHistory,
+  observeCatchphraseStreak,
+  DEFAULT_CATCHPHRASE_MAX_STREAK,
   pickCatchphraseSuppressHint,
   type FreeSpeakPacingDecision,
   type FreeSpeakPacingKind,
@@ -41,7 +41,7 @@ type CatchInput = Parameters<typeof pickCatchphraseSuppressHint>[0];
 const hit = (extra: Partial<CatchInput> = {}) =>
   pickCatchphraseSuppressHint({
     isGroup: true, isSubagentResult: false, roundKind: "answer", mentionsBot: false,
-    maxRatio: 0.6, catchphrases: GEMINI, recentTexts: [], messages, ...extra,
+    maxStreak: 3, catchphrases: GEMINI, recentTexts: [], messages, ...extra,
   });
 const SHORT = messages["round_short_opener_hint"]!;
 const CONCISE = messages["round_concise_reply_hint"]!;
@@ -258,9 +258,10 @@ test("接线守卫：submitRound 实时读两项热配与账本 recent、传 tri
   assert.match(body, /extraHints: \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\],/, "口癖指令与节奏指令正交合并");
   assert.match(body, /\.\.\.\(pacing\.kind === "short_opener" \? \{ shortOpener: true \} : \{\}\),/, "仅 short_opener 触发机械拆气泡");
   assert.match(body, /\[鱼缸\] pacing \$\{chatKey\} kind=\$\{pacing\.kind\} effShort=\$\{pacing\.effShort\.toFixed\(2\)\} effConcise=\$\{pacing\.effConcise\.toFixed\(2\)\} obsShort=\$\{pacing\.obsShort\.toFixed\(2\)\} obsConcise=\$\{pacing\.obsConcise\.toFixed\(2\)\} n=\$\{pacing\.historyCount\}/, "观测日志格式固定");
-  assert.match(body, /n=\$\{pacing\.historyCount\} catchphrase=\$\{catchphrase\.suppressed \? "suppress" : "none"\} obsCatch=\$\{catchphrase\.obsRatio\.toFixed\(2\)\} cap=\$\{catchphrase\.maxRatio\.toFixed\(2\)\}/, "观测日志行尾带口癖字段");
-  assert.match(body, /maxRatio: fishConfig\(\)\.config\.catchphraseMaxRatio, catchphrases: personaCatchphrasesOf\(fish\.prompts, activePersona\), recentTexts, messages: fish\.prompts\.messages/, "口癖上限实时取热配、口癖表取当前会话人格、复用同一份最近出站");
-  assert.match(body, /mentionsBot: trigger\.mentionsBot, maxRatio: fishConfig/, "@ 标记传入");
+  assert.match(body, /n=\$\{pacing\.historyCount\} catchphrase=\$\{catchphrase\.suppressed \? "suppress" : "none"\} streak=\$\{catchphrase\.streak\} maxStreak=\$\{catchphrase\.maxStreak\}/, "观测日志行尾带口癖连发字段");
+  assert.match(body, /const maxStreak = fishConfig\(\)\.config\.catchphraseMaxStreak;/, "口癖连发上限实时取热配");
+  assert.match(body, /maxStreak, catchphrases: personaCatchphrasesOf\(fish\.prompts, activePersona\), recentTexts: ledgerOf\(convKey\)\.recent\.slice\(-Math\.max\(PACING_HISTORY_WINDOW, maxStreak\)\)\.map\(\(entry\) => entry\.text\), messages: fish\.prompts\.messages/, "口癖表取当前会话人格、出站窗口取 max(8, maxStreak)");
+  assert.match(body, /mentionsBot: trigger\.mentionsBot, maxStreak,/, "@ 标记传入");
   assert.match(body, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\);/);
   assert.match(body, /persona: activePersona,/, "同一人格用于 round 渲染与口癖表");
   assert.match(ROUNDS_SRC, /const lastGuidedFreePacing = new Set<string>\(\);/);
@@ -283,42 +284,42 @@ test("人格 frontmatter catchphrases：逗号 / 顿号 / 斜杠切分、去重�
   assert.equal(/[()\[\]（）【】]/.test(CATCH), false, "文案不含圆括号 / 方括号");
 });
 
-test("hasCatchphraseToken / observeCatchphraseHistory：全角波浪与半角归一、大小写不敏感、只取最近 8 条非空出站", () => {
+test("hasCatchphraseToken / observeCatchphraseStreak：全角波浪与半角归一、大小写不敏感、只数尾部连续命中（忽略空白气泡）", () => {
   assert.equal(hasCatchphraseToken("好耶～", GEMINI), true);
   assert.equal(hasCatchphraseToken("好耶~", GEMINI), true, "半角波浪同算");
   assert.equal(hasCatchphraseToken("好的。", GEMINI), false);
   assert.equal(hasCatchphraseToken("好的", []), false);
   assert.equal(hasCatchphraseToken("LOL", ["lol"]), true);
-  assert.deepEqual(observeCatchphraseHistory([], GEMINI), { n: 0, hits: 0, ratio: 0 });
-  assert.deepEqual(observeCatchphraseHistory(["", "  ", "喵", "好~", "好的"], GEMINI), { n: 3, hits: 2, ratio: 2 / 3 });
-  const nine = [...Array.from({ length: 7 }, () => "喵~"), "好的", "喵"];
-  assert.deepEqual(observeCatchphraseHistory(nine, GEMINI), { n: 8, hits: 7, ratio: 7 / 8 }, "最旧一条出窗不计");
+  assert.equal(DEFAULT_CATCHPHRASE_MAX_STREAK, 3);
+  assert.deepEqual(observeCatchphraseStreak([], GEMINI), { n: 0, streak: 0 });
+  assert.deepEqual(observeCatchphraseStreak(["", "  ", "喵", "好~", "好的"], GEMINI), { n: 3, streak: 0 }, "末条未命中即 0，不再往前数");
+  assert.deepEqual(observeCatchphraseStreak(["", "好的", "喵", "好~", "", "  "], GEMINI), { n: 3, streak: 2 }, "空白气泡跳过");
+  assert.deepEqual(observeCatchphraseStreak([...Array.from({ length: 9 }, () => "喵~")], GEMINI), { n: 9, streak: 9 }, "不设 8 条出窗上限");
+  assert.deepEqual(observeCatchphraseStreak(["好", "好~"], []), { n: 2, streak: 0 });
 });
 
-test("pickCatchphraseSuppressHint：冷启动不足 2 条不触发、超标触发并替换 {{tokens}}、未超标 / 关闭 / 范围外 / 无口癖表不触发", () => {
-  const ineligible = { suppressed: false, eligible: false, hints: [], obsRatio: 0, hits: 0, historyCount: 0, maxRatio: 0.6 };
-  const over = hit({ recentTexts: ["喵~", "好耶～"] });
+test("pickCatchphraseSuppressHint：连续 3 条触发并替换 {{tokens}}，连续 2 条 / 中断 / 关闭 / 范围外 / 无口癖表不触发", () => {
+  const ineligible = { suppressed: false, eligible: false, hints: [], streak: 0, historyCount: 0, maxStreak: 3 };
+  const over = hit({ recentTexts: ["好的", "喵~", "好耶～", "喵"] });
   const hint = CATCH.replace("{{tokens}}", "「喵」、「～」");
-  assert.equal(CATCHPHRASE_MIN_HISTORY, 2);
-  assert.deepEqual(hit(), { suppressed: false, eligible: true, hints: [], obsRatio: 0, hits: 0, historyCount: 0, maxRatio: 0.6 }, "无历史不触发");
-  assert.deepEqual(hit({ recentTexts: ["喵~"] }), { suppressed: false, eligible: true, hints: [], obsRatio: 1, hits: 1, historyCount: 1, maxRatio: 0.6 }, "1 条历史即使 100% 也不出手");
+  assert.match(CATCH, /^口癖指令：本轮你若开口，严禁使用\{\{tokens\}\}等口癖或装饰尾音，必须用干净自然的普通口语和常规标点收尾。$/, "严厉禁止文案不变");
+  assert.deepEqual(hit(), { ...ineligible, eligible: true }, "无历史不触发");
+  assert.deepEqual(hit({ recentTexts: ["喵~", "好耶～"] }), { suppressed: false, eligible: true, hints: [], streak: 2, historyCount: 2, maxStreak: 3 }, "连续 2 条不触发");
   assert.equal(over.suppressed, true);
   assert.deepEqual(over.hints, [hint]);
-  assert.deepEqual(over, { suppressed: true, eligible: true, hints: [hint], obsRatio: 1, hits: 2, historyCount: 2, maxRatio: 0.6 });
-  assert.equal(hit({ recentTexts: ["喵~", "好的", "好耶～", "好的"] }).suppressed, false, "2/4 = 0.5 <= 0.6 不触发");
-  assert.equal(hit({ recentTexts: ["喵", "好的", "好耶~", "哼~"] }).suppressed, true, "3/4 = 0.75 > 0.6 触发");
-  assert.equal(hit({ recentTexts: ["喵", "好"], maxRatio: 0.5 }).suppressed, false, "恰好等于上限不触发");
-  assert.equal(hit({ recentTexts: ["喵", "好"], maxRatio: 0.5 + 1e-12 }).suppressed, false, "浮点容差 1e-9");
-  assert.equal(hit({ recentTexts: ["喵", "喵"], maxRatio: 1 }).suppressed, false, "1 = 关闭");
-  assert.equal(hit({ recentTexts: ["喵", "喵"], maxRatio: 1.5 }).suppressed, false);
-  assert.equal(hit({ maxRatio: 0 }).suppressed, true, "0 = 每自由拍必压制（含冷启动）");
+  assert.deepEqual(over, { suppressed: true, eligible: true, hints: [hint], streak: 3, historyCount: 4, maxStreak: 3 });
+  assert.equal(hit({ recentTexts: ["喵~", "好耶～", "喵", "好的", "喵~", "好耶～"] }).suppressed, false, "中间断一次归 0，尾部仅 2 条不触发");
+  assert.equal(hit({ recentTexts: ["好的", "喵", "好耶~", "哼~"], maxStreak: 4 }).suppressed, false, "连续 3 条但上限 4 不触发");
+  assert.equal(hit({ recentTexts: ["喵", "好耶~", "哼~"], maxStreak: 2 }).suppressed, true, "上限 2 时连续 3 条触发");
+  assert.deepEqual(hit({ recentTexts: ["喵", "喵", "喵"], maxStreak: 0 }), { suppressed: false, eligible: true, hints: [], streak: 3, historyCount: 3, maxStreak: 0 }, "0 = 关闭");
   assert.equal(hit({ recentTexts: ["好"], mentionsBot: true }).suppressed, false, "@ 轮不触发");
   assert.equal(hit({ recentTexts: ["好"], isGroup: false }).eligible, false, "私聊不触发");
   assert.deepEqual(hit({ recentTexts: ["好"], isSubagentResult: true }), ineligible, "回注轮不触发");
   assert.deepEqual(hit({ recentTexts: ["好"], roundKind: "worker" }), ineligible, "worker 轮不触发");
   assert.deepEqual(hit({ recentTexts: ["好"], catchphrases: [] }), ineligible, "无口癖表人格零触发");
-  assert.deepEqual(hit({ maxRatio: 0, catchphrases: [] }), { ...ineligible, maxRatio: 0 }, "无口癖表即使 maxRatio=0 也不触发");
+  assert.deepEqual(hit({ maxStreak: 0, catchphrases: [] }), { ...ineligible, maxStreak: 0 }, "无口癖表即使 maxStreak=0 也不触发");
   for (const kind of ["ambient", "injection"] as const) assert.equal(hit({ recentTexts: ["喵"], roundKind: kind }).eligible, true, `${kind} 属于自由拍`);
+  assert.equal(`streak=${over.streak} maxStreak=${over.maxStreak}`, "streak=3 maxStreak=3", "submitRound 接线日志行尾字段");
   const inRound = finalizeRoundText("以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束", { messages, isGroup: true, persona: "gemini", nonce: "s02", extraHints: [SHORT, ...over.hints] });
   const open = inRound.indexOf('<system-reminder kind="round"');
   assert.ok(open > 0 && inRound.indexOf(SHORT) > open && inRound.indexOf(hint) > inRound.indexOf(SHORT) && inRound.indexOf(hint) < inRound.indexOf("</system-reminder>", open), "节奏指令在前、口癖指令紧随其后，均在 round 块内");

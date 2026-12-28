@@ -653,13 +653,14 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const recentTexts = ledgerOf(convKey).recent.slice(-PACING_HISTORY_WINDOW).map((entry) => entry.text);
       const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
       const pacing = pickFreeSpeakPacingHint(isGroup, isSubagentResult, roundKind, trigger.mentionsBot, fishConfig().config.shortOpenerProbability, fishConfig().config.conciseReplyProbability, recentTexts, lastGuidedFreePacing.has(convKey), input.shortOpenerRandom, fish.prompts.messages);
-      // 口癖负向控制：与句长抽签正交独立、互不占用冷却；仅声明了口癖表的人格在自由拍最近 8 条出口癖占比超过 catchphraseMaxRatio 时注入负向禁令
-      const catchphrase = pickCatchphraseSuppressHint({ isGroup, isSubagentResult, roundKind, mentionsBot: trigger.mentionsBot, maxRatio: fishConfig().config.catchphraseMaxRatio, catchphrases: personaCatchphrasesOf(fish.prompts, activePersona), recentTexts, messages: fish.prompts.messages });
+      // 口癖负向控制：与句长抽签正交独立、互不占用冷却；仅声明了口癖表的人格在自由拍尾部连续 catchphraseMaxStreak 条出站带口癖时注入负向禁令
+      const maxStreak = fishConfig().config.catchphraseMaxStreak;
+      const catchphrase = pickCatchphraseSuppressHint({ isGroup, isSubagentResult, roundKind, mentionsBot: trigger.mentionsBot, maxStreak, catchphrases: personaCatchphrasesOf(fish.prompts, activePersona), recentTexts: ledgerOf(convKey).recent.slice(-Math.max(PACING_HISTORY_WINDOW, maxStreak)).map((entry) => entry.text), messages: fish.prompts.messages });
       // 1 拍防连推冷却：只有真正注入了节奏引导的自由拍才进入冷却，下一自由拍跳过抽签后清零；@ 轮 / 私聊等范围外轮不动冷却
       if (pacing.eligible && !isPacingGuided(pacing.kind)) lastGuidedFreePacing.delete(convKey);
       if (pacing.eligible && isPacingGuided(pacing.kind)) lastGuidedFreePacing.add(convKey);
       if (pacing.eligible) {
-        console.log(`[鱼缸] pacing ${chatKey} kind=${pacing.kind} effShort=${pacing.effShort.toFixed(2)} effConcise=${pacing.effConcise.toFixed(2)} obsShort=${pacing.obsShort.toFixed(2)} obsConcise=${pacing.obsConcise.toFixed(2)} n=${pacing.historyCount} catchphrase=${catchphrase.suppressed ? "suppress" : "none"} obsCatch=${catchphrase.obsRatio.toFixed(2)} cap=${catchphrase.maxRatio.toFixed(2)}`);
+        console.log(`[鱼缸] pacing ${chatKey} kind=${pacing.kind} effShort=${pacing.effShort.toFixed(2)} effConcise=${pacing.effConcise.toFixed(2)} obsShort=${pacing.obsShort.toFixed(2)} obsConcise=${pacing.obsConcise.toFixed(2)} n=${pacing.historyCount} catchphrase=${catchphrase.suppressed ? "suppress" : "none"} streak=${catchphrase.streak} maxStreak=${catchphrase.maxStreak}`);
       }
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,

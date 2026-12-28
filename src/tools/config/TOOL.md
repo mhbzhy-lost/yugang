@@ -45,7 +45,7 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | voiceHintProbability | 数值 | 热加载 | 0–1，语音轻推概率（缺省 0.2）：群聊 [特别关注] / [主人] 与私聊 [主人] 发言的轮次按此概率在本轮 round 块附一条 say_voice 提醒；0 = 关闭，1 = 每轮必推；平台不支持语音或人格未配音色时始终不推 |
 | shortOpenerProbability | 数值 | 热加载 | 0–1，极短词起手概率（缺省 0.2）：群聊未被 @ 的自由拍按此概率在本轮 round 块附一条起手指令，要求本轮若开口第一条气泡必须先发 5 字以内极短词、后续气泡不限；@ 必答轮、私聊与子代理回注轮不抽签；与 conciseReplyProbability 同拍单次抽签互斥，并按最近 8 条真实出站句长温和纠偏、上一拍刚引导过则本拍冷却跳过；0 = 关闭，1 = 每轮必推 |
 | conciseReplyProbability | 数值 | 热加载 | 0–1，十来个字中句正向引导概率（缺省 0.25）：与 shortOpenerProbability 同拍单次抽签互斥，群聊未被 @ 的自由拍未中起手时按本概率在本轮 round 块附一条「十来个字左右短句直接接话」的正向指令，无字数硬限制；@ 必答轮、私聊与子代理回注轮不抽签；0 = 关闭，1 = 每轮必推 |
-| catchphraseMaxRatio | 数值 | 热加载 | 0–1，口癖占比目标上限（缺省 0.6）：仅人格 frontmatter 声明了 catchphrases 的会话生效，群聊未被 @ 的自由拍按最近 8 条真实出站统计带口癖的条数占比，超过本值即在本轮 round 块附一条负向口癖禁令（冷启动不足 2 条不干预、不超标零干预，与句长抽签正交）；1 = 关闭负向压制，0 = 每自由拍必压制 |
+| catchphraseMaxStreak | 整数 | 热加载 | 0–10，口癖连发上限（缺省 3）：仅人格 frontmatter 声明了 catchphrases 的会话生效，群聊未被 @ 的自由拍按最近真实出站尾部连续带口癖 / 装饰尾音的条数判定，达到本值即在本轮 round 块附一条负向口癖禁令（任一拍不带口癖计数立刻归 0，与句长抽签正交）；0 = 关闭负向压制 |
 | gifAutoCollect | 布尔 | 热加载 | 群内 GIF 自动打收图提醒主动顺手收图的开关：缺省 false = 不主动提醒，直发动图同静态图；true 时 ambient 轮给直发动图附双边收录标记、meme_add 允许鱼自己判断收不收。只是提示开关，不是派单闸——谁能派 dispatch_meme_ingest 由主人身份与本轮凭据决定 |
 | drawEnabled | 布尔 | 热加载 | 本地画图总开关（资源闸）：缺省 true；false 时 draw 入口即拒、真正提交前再复核一次，热生效不重启，用来临时让出 GPU。COMFYUI_URL 仍只作连接地址 |
 | drawBackend | 字符串 | 热加载 | 仅用于 `/draw` 与 `/draw-direct` 的本地单轨底模后端，支持 anima3.8b / anima2.9b / miaomiao-2.9b / nova-2.9b / hooch-2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 / krea2 / glossline-3.8b / nova-reorange-2.9b / anima3.8b-q35（13 个本地单轨底模），缺省 anima3.8b；改完下一次调用即生效，不用重启。同进程热切多套 ComfyUI 管线时可能出现显存驻留/it/s 漂移（ComfyUI dynamic VRAM 特性） |
