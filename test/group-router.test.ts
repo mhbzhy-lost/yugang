@@ -111,26 +111,31 @@ test("runGroupRouter：带 quoted 的消息在近窗与本拍均渲染引用前�
   assert.equal((seen[0]!.match(/\[引用m:/g) ?? []).length, 2);
 });
 
-test("runGroupRouter：Review Focus #1 纯发图无配文拍零模型调用直接短路放行 speaker", async () => {
-  let called = 0;
-  const complete: RouterCompleter = async () => {
-    called += 1;
-    return { text: '{"route":"ignore","reason":"should_not_run"}' };
-  };
-  const decision = await runGroupRouter({
+test("runGroupRouter：纯发图无配文自由拍不再短路，正常调用 Router 由其判定 ignore / speaker", async () => {
+  const seen: string[] = [];
+  const base = {
     chatKey: "qq:group:659976571",
-    beatMessages: [{ msgId: "9", speakerName: "Quirol", text: "[图片 inbound/cos.jpg]", at: 1000, hasMedia: true }],
-    recentContext: [],
+    beatMessages: [{ msgId: "9", speakerName: "Quirol", text: "[图片 inbound/cos.jpg]", at: 1000, hasMedia: true }] as RouterMessageLine[],
+    recentContext: [] as RouterMessageLine[],
     snapshot: emptySnapshot(),
     mustAnswer: false,
     messages: makeMessages(),
     systemPrompt: "router",
     candidates: [{ provider: "p", modelId: "m" }],
-    complete,
+  };
+  const ignored = await runGroupRouter({
+    ...base,
+    complete: async (req) => {
+      seen.push(req.userPrompt);
+      return { text: '{"route":"ignore","reason":"随手转图"}' };
+    },
   });
-  assert.equal(decision.route, "speaker");
-  assert.equal(decision.reason, "image_bypass");
-  assert.equal(called, 0, "纯发图拍绝不可调用无视觉 Router 模型");
+  assert.equal(seen.length, 1, "纯发图自由拍必须经 Router 模型判定，不再零调用短路");
+  assert.ok(seen[0]!.includes("[图片 inbound/cos.jpg]"), "Router 输入应含本拍图片占位");
+  assert.doesNotMatch(seen[0]!, /image_bypass/);
+  assert.equal(ignored.route, "ignore");
+  const spoken = await runGroupRouter({ ...base, complete: async () => ({ text: '{"route":"speaker","reason":"接着聊"}' }) });
+  assert.equal(spoken.route, "speaker");
 });
 
 test("runGroupRouter：带文字干活意图+图片走 Router 并可路由 worker；@ 必答拍永不 ignore", async () => {

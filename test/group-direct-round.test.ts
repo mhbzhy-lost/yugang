@@ -50,22 +50,19 @@ test("group-direct-round: toRouterMessageLine 把引用消息挂为 quoted（昵
   assert.equal("quoted" in toRouterMessageLine(msg("5", "普通"), 0), false, "无引用省略");
 });
 
-test("group-direct-round: pure image beat bypasses Router model and feeds Speaker directly", async () => {
+test("group-direct-round: pure image beat is judged by Router (no bypass) — Router ignore buffers it, Router speaker feeds Speaker", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_010_000 });
-  let routerModelCalls = 0;
+  let routerCalls = 0;
+  let routerRoute: "ignore" | "speaker" = "ignore";
   const speakerBatches: ChannelMessage[][] = [];
 
   const coord = createGroupDirectCoordinator({
     socialTracker: tracker,
     messages: () => loadPrompts(PROMPTS).messages,
     freeBatchMax: () => 5,
-    runRouter: async (input) => {
-      // Simulate real runGroupRouter behavior via injected wrapper: pure image beat skips LLM
-      if (!input.mustAnswer && input.beatMessages.every((m) => m.text.trim() === "[图片 inbound/a.jpg]")) {
-        return { route: "speaker", reason: "image_bypass" };
-      }
-      routerModelCalls += 1;
-      return { route: "ignore", reason: "idle" };
+    runRouter: async () => {
+      routerCalls += 1;
+      return { route: routerRoute, reason: routerRoute === "ignore" ? "随手转图" : "接着聊" };
     },
     runSpeaker: async (_chatKey, batch) => {
       speakerBatches.push([...batch]);
@@ -75,17 +72,26 @@ test("group-direct-round: pure image beat bypasses Router model and feeds Speake
     inFlightLocks: new Set<string>(),
   });
 
-  const outcome = await coord.handleGroupBeat({
+  const ignored = await coord.handleGroupBeat({
     chatKey: "qq:group:100",
     messages: [msg("1", "[图片 inbound/a.jpg]", { mediaOnly: "image" })],
     recentContext: [],
     mustAnswer: false,
   });
+  assert.equal(routerCalls, 1, "纯发图拍必须经 Router 判定");
+  assert.equal(ignored.route, "ignore");
+  assert.equal(speakerBatches.length, 0);
 
-  assert.equal(outcome.route, "speaker");
-  assert.equal(routerModelCalls, 0);
+  routerRoute = "speaker";
+  const spoken = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("2", "[图片 inbound/b.jpg]", { mediaOnly: "image" })],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(routerCalls, 2);
+  assert.equal(spoken.route, "speaker");
   assert.equal(speakerBatches.length, 1);
-  assert.equal(speakerBatches[0]!.length, 1);
 });
 
 test("group-direct-round: buffers ignored beats bounded by freeBatchMax and drains into next Speaker or @ beat", async () => {

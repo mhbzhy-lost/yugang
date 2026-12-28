@@ -1,7 +1,7 @@
 /**
  * Stateless one-shot group Router:
  * zero tools, zero images, strict single-line JSON decision (`ignore` | `speaker` | `worker`),
- * deterministic bypass for pure image beats, fail-open fallback to `speaker`.
+ * no deterministic bypass (pure image beats are judged by the Router like any other beat), fail-open fallback to `speaker`.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -243,9 +243,6 @@ export function createRouterCompleter(models: Models): RouterCompleter {
 }
 
 export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupRouterDecision> {
-  if (!input.mustAnswer && isPureImageBeat(input.beatMessages)) {
-    return { route: "speaker", reason: "image_bypass" };
-  }
   const complete = input.complete ?? (input.models ? createRouterCompleter(input.models) : undefined);
   if (!complete || input.candidates.length === 0) {
     return { route: "speaker", reason: "router_fallback" };
