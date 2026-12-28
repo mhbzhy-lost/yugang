@@ -1068,6 +1068,28 @@ test("集成·flushBurst 预登记在途轮：回注不得因 preRegistered 引�
   assert.ok(submitLog.slice(before).some((entry) => contentText(entry.content).includes("预登记轮期间的结论")), "回注帧带结论");
 });
 
+test("回归·flushBurst 真实 BurstMessage 不含 chatKey 时不得在 runDirectBurstSpeaker 崩溃", async () => {
+  const CHAT = "qq:group:222";
+  const conv = await runtime.conversationFor(CHAT);
+  trackSubmits(conv);
+  const before = submitLog.length;
+  const anchor = {
+    chatKey: CHAT, platform: "qq", kind: "group", groupId: "222", userId: "1001", nickname: "群友",
+    text: "第二条补充消息", mentionsBot: false, messageId: "903", arrivalSeq: 12, images: [], imageSegments: [], replyIds: [],
+  } as never;
+  // 真实 createDebouncer.push() 产出的 BurstMessage 不带 chatKey 字段
+  const burstMessages = [
+    { userId: "1001", nickname: "群友", text: "@鱼 回来吧", at: 1000, mentionsBot: true, replyIds: [], messageId: "902", arrivalSeq: 11 },
+    { userId: "1001", nickname: "群友", text: "第二条补充消息", at: 1001, mentionsBot: false, replyIds: [], messageId: "903", arrivalSeq: 12 },
+  ];
+  await runtime.flushBurst({
+    chatKey: CHAT, userId: "1001", messages: burstMessages, lastReceivedAt: 1001, mustAnswer: true, quoteFromReply: false, anchor, binding: conv,
+  } as never);
+  assert.ok(submitLog.length > before, "含无 chatKey BurstMessage 的 @ 轮必须正常提交 Speaker，不得抛 lastIndexOf 异常");
+  const last = submitLog[submitLog.length - 1]!;
+  assert.ok(contentText(last.content).includes("回来吧"), "提交内容包含 @ 消息正文");
+});
+
 test("集成·停机：stopAsyncJobs 中止在途、零回注；停机后迟到 settle 不回注", async () => {
   const conv = await runtime.conversationFor("qq:group:111");
   trackSubmits(conv);

@@ -1170,7 +1170,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
     const messages = batchMessages.length > 0 ? batchMessages : burst.messages;
-    const anchor = [...messages].reverse().find((m) => m.mentionsBot) ?? burst.anchor;
+    const anchor = burst.anchor.chatKey ? burst.anchor : { ...burst.anchor, chatKey: burst.chatKey };
     const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
     const recentBucket = (recent.get(anchor.chatKey) ?? []).slice();
     const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId))?.slice();
@@ -1487,8 +1487,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }
       const conv = pendingShardConv.get(chatKey) ?? (await conversationFor(chatKey));
       if (meta.mustAnswer && batch.length > 0) {
-        const anchor = [...batch].reverse().find((m) => m.mentionsBot) ?? batch[batch.length - 1]!;
-        return runDirectBurstSpeaker(conv, { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
+        const picked = [...batch].reverse().find((m) => m.mentionsBot) ?? batch[batch.length - 1]!, anchor = picked.chatKey ? picked : { ...picked, chatKey };
+        return runDirectBurstSpeaker(conv, { chatKey, userId: anchor.userId, lastReceivedAt: Date.now(), anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
       }
       return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
     },
