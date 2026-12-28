@@ -129,7 +129,11 @@ for (const paragraph of prompts.conduct.groupUncensored.split("\n\n")) console.l
 
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
-console.log("  system prompt: 全部 section 来自本项目扩展（runtime / people / conduct / ops / persona / group_profile / watched / memory）");
+console.log("  system prompt: 全部 section 来自本项目扩展（runtime / people / conduct / anti_cliche / ops / persona / group_profile / watched / memory）");
+
+console.log("\n== 表达禁忌（prompt/anti-cliche.md，人格无关；仅群聊会话注入 anti_cliche section）\n");
+console.log(`  -- anti-cliche.md（${prompts.antiCliche.length} 字）\n`);
+for (const paragraph of prompts.antiCliche.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 
 console.log("\n== 同源初始会话 Prompt 路由矩阵与诊断门禁（openFish + pi-durable 实测）\n");
 const matrix = await inspectPromptMatrix({ promptRoot: root, agentsRoot: AGENTS_ROOT });

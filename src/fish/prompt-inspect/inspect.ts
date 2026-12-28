@@ -680,6 +680,7 @@ export async function inspectInitialSessionPrompt(
           persona: ratioOf(sectionChars("persona")),
           scene: ratioOf(sectionChars("scene")),
           conduct: ratioOf(sectionChars("conduct")),
+          antiCliche: ratioOf(sectionChars("anti_cliche")),
           ops: ratioOf(sectionChars("ops")),
           people: ratioOf(sectionChars("people")),
           watched: ratioOf(sectionChars("watched")),

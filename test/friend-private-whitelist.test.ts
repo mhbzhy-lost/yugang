@@ -119,7 +119,7 @@ describe("sessionToolChangeFor 三态静态隔离", () => {
 });
 
 describe("好友私聊模板与 ops 隔离", () => {
-  it("好友私聊切爱莉希雅/grok 零 scene 叠层且绝不注入 ops / conduct", async () => {
+  it("好友私聊切爱莉希雅/grok 零 scene 叠层且绝不注入 ops / conduct / anti_cliche", async () => {
     for (const persona of ["爱莉希雅", "grok"] as const) {
       const report = await inspectInitialSessionPrompt({
         kind: "private",
@@ -129,6 +129,7 @@ describe("好友私聊模板与 ops 隔离", () => {
       });
       assert.equal(report.collapsed.sections.some((s) => s.key === "scene"), false, "已彻底移除 scene 层");
       assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, "私聊不应注入 conduct");
+      assert.equal(report.collapsed.sections.some((s) => s.key === "anti_cliche"), false, "私聊不应注入 anti_cliche");
       assert.equal(report.collapsed.sections.some((s) => s.key === "ops"), false, `${persona} 好友私聊不应注入 ops`);
       assert.equal(report.collapsed.sections.some((s) => s.key === "persona"), true, `${persona} 好友私聊应注入单文件 persona`);
     }

@@ -196,6 +196,7 @@ test("messages/*.jsonc 格式错误会报出行号，重复 key 直接报错", (
 
 test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   const files = auditPrompts(PROMPTS).map((f) => f.file);
+  assert.ok(files.includes("anti-cliche.md"), "auditPrompts 缺少 anti-cliche.md");
   assert.ok(files.includes("meme-tags.md"), "auditPrompts 缺少 meme-tags.md");
   assert.ok(files.includes("meme-retag.md"), "auditPrompts 缺少 meme-retag.md");
   assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
@@ -866,6 +867,12 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
 
   const conductStandard = prompts.conduct.groupStandard;
   const conductUncensored = prompts.conduct.groupUncensored;
+  const antiCliche = prompts.antiCliche;
+  assert.ok(antiCliche.trim().length > 0, "anti-cliche.md 不得为空");
+  assert.ok(antiCliche.length <= 900, `anti-cliche.md 应保持精简（≤900 字），实际 ${antiCliche.length} 字`);
+  assert.doesNotMatch(antiCliche, /人格书/, "anti-cliche.md 不得转指「人格书」");
+  assert.doesNotMatch(antiCliche, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "anti-cliche.md 不得硬编码具体人格名");
+  assert.doesNotMatch(antiCliche, /优先于|叠加生效|按当前场合规则|下方场合规则/, "anti-cliche.md 不得含层间优先级 / 转指其他层的表述");
   assert.ok(conductStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
   assert.ok(conductUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
   for (const [label, text] of [
@@ -879,6 +886,7 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   for (const [label, text] of [
     ["runtime", prompts.runtime],
     ["persona", prompts.persona],
+    ["anti-cliche", antiCliche],
     ["conduct/group-standard", prompts.conduct.groupStandard],
     ["conduct/group-uncensored", prompts.conduct.groupUncensored],
     ...Object.entries(prompts.personas).map(([name, book]): [string, string] => [`personas/${name}.md`, book.body]),

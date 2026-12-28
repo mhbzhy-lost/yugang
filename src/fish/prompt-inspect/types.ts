@@ -105,6 +105,7 @@ export interface PromptInspectReport {
       persona: RatioEntry;
       scene: RatioEntry;
       conduct: RatioEntry;
+      antiCliche: RatioEntry;
       ops: RatioEntry;
       people: RatioEntry;
       watched: RatioEntry;

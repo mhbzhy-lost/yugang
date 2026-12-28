@@ -15,7 +15,7 @@
 
 ## 分层拼接（稳定度递减）
 
-- **群聊 Speaker**：`runtime`（`agents/speaker/system.md`）→ `people` → `conduct`（`group-standard` / `group-uncensored`）→ `persona`（单文件 `personas/<名>.md`）→ `group_profile` → `watched` → `memory`
+- **群聊 Speaker**：`runtime`（`agents/speaker/system.md`）→ `people` → `conduct`（`group-standard` / `group-uncensored`）→ `anti_cliche`（`anti-cliche.md`）→ `persona`（单文件 `personas/<名>.md`）→ `group_profile` → `watched` → `memory`
 - **主人私聊**：`runtime` → `people` → `ops` → `persona` → `watched`
 - **好友私聊**：`runtime` → `people` → `persona` → `watched`
 
@@ -25,6 +25,7 @@
 | --- | --- |
 | `agents/speaker/system.md` | Speaker / 主鱼极简运行时协议（场域与出口、输入标签与信任边界、沉默 `[潜水]` 边界、安全红线） |
 | `conduct/group-standard.md` / `group-uncensored.md` | 群聊尺度规则（两份互斥，按冷启 `uncensoredModels` 判定） |
+| `anti-cliche.md` | 表达禁忌（去模板腔与 AI 味），仅群聊注入 `anti_cliche` section |
 | `personas/<名>.md` | 10 份单文件报告式人格档案（含 `默认.md`） |
 | `ops.md` | 主人私聊运维工具 `config` 使用约束 |
 | `people.md` | 静态人物档（主人与基础关系） |

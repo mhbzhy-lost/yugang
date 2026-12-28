@@ -72,6 +72,8 @@ export interface PromptSet {
   persona: string;
   /** 群聊尺度规则（两份互斥）：仅群聊会话注入 conduct section，按 uncensoredModels 判定。 */
   conduct: { groupStandard: string; groupUncensored: string };
+  /** 表达禁忌（去模板腔与 AI 味）：仅群聊会话注入 anti_cliche section。 */
+  antiCliche: string;
   /** 记忆抽取提示词（换页后台异步抽取用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
   memoryExtract: string;
   /** 记忆去重与矛盾更新裁判提示词（压缩链路用），含 {{pairs}}。 */
@@ -129,6 +131,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
       groupStandard: read(join(root, "conduct", "group-standard.md")),
       groupUncensored: read(join(root, "conduct", "group-uncensored.md")),
     },
+    antiCliche: read(join(root, "anti-cliche.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
     memoryReconcile: read(join(root, "memory-reconcile.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
@@ -362,6 +365,7 @@ export function parseDrawModelGuides(text: string, path = "draw-model-guides.md"
 /** 审查用：列出 prompt/ 下所有文件、大小与 sha256。 */
 export function auditPrompts(root: string): { file: string; bytes: number; sha256: string }[] {
   const files = [
+    "anti-cliche.md",
     "conduct/group-standard.md",
     "conduct/group-uncensored.md",
     "ops.md",

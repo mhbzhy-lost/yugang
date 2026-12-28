@@ -174,8 +174,10 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
     assert.equal(report.collapsed.sections.some((s) => s.key === "group_brain"), false, `${label}：不得出现 group_brain section`);
     if (kind === "group") {
       assert.ok(report.collapsed.sections.some((s) => s.key === "conduct"), `${label}：群聊应包含 conduct section`);
+      assert.ok(report.collapsed.sections.some((s) => s.key === "anti_cliche"), `${label}：群聊应包含 anti_cliche section`);
     } else {
       assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, `${label}：私聊不得包含 conduct section`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "anti_cliche"), false, `${label}：私聊不得包含 anti_cliche section`);
     }
     assert.equal(report.collapsed.sections.some((s) => /engage/i.test(s.key)), false, `${label}：不得出现独立 engage section`);
   }
@@ -245,6 +247,7 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.ok(conductOf(freeUnc).includes("开放模式"), "群聊开放模式应注入 group-uncensored");
   assert.equal(freeStd.collapsed.sections.some((s) => s.key === "group_brain"), false, "群聊已移除 group_brain section");
   assert.equal(priv.collapsed.sections.some((s) => s.key === "conduct"), false, "私聊不应注入 conduct section");
+  assert.equal(priv.collapsed.sections.some((s) => s.key === "anti_cliche"), false, "私聊不应注入 anti_cliche section");
 
   assert.equal(priv.collapsed.leadingContent.chars, 0, "私聊不应有 GroupProfile");
   assert.equal(priv.rawMessages[0]?.entryKind, "pi.system", "私聊 leadWithSystem 重排后首条应标注为 pi.system");
@@ -268,8 +271,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.ok(memSections.includes("watched"), "应包含 watched section");
   assert.deepEqual(
     memSections,
-    ["runtime", "people", "conduct", "persona", "group_profile", "watched", "memory"],
-    `群聊 section 顺序应为 runtime → people → conduct → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
+    ["runtime", "people", "conduct", "anti_cliche", "persona", "group_profile", "watched", "memory"],
+    `群聊 section 顺序应为 runtime → people → conduct → anti_cliche → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
@@ -278,8 +281,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   );
   assert.deepEqual(
     freeUnc.collapsed.sections.map((s) => s.key),
-    ["runtime", "people", "conduct", "persona", "group_profile"],
-    "无 watched/memory 时群聊拼 runtime → people → conduct → persona → group_profile",
+    ["runtime", "people", "conduct", "anti_cliche", "persona", "group_profile"],
+    "无 watched/memory 时群聊拼 runtime → people → conduct → anti_cliche → persona → group_profile",
   );
   assert.deepEqual(
     priv.collapsed.sections.map((s) => s.key),

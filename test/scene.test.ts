@@ -1,6 +1,6 @@
 /**
  * 极简段序与单文件无 scene 人格书装配测试：
- * - 群聊：runtime → people → conduct → persona → group_profile → watched → memory（零 scene / group_brain / ops）
+ * - 群聊：runtime → people → conduct → anti_cliche → persona → group_profile → watched → memory（零 scene / group_brain / ops）
  * - 主人私聊：runtime → people → ops → persona → watched（零 conduct / group_profile / memory）
  * - 好友私聊：runtime → people → persona → watched（零 ops / conduct / group_profile / memory）
  */
@@ -48,7 +48,7 @@ async function renderSection(fish: Fish, chatKey: string | undefined, key: strin
   return await section.render({ conversationId: conversation.id } as never, ctx);
 }
 
-test("极简 section 顺序：群聊注入 runtime/people/conduct/persona/group_profile/watched/memory，无 scene/group_brain", async () => {
+test("极简 section 顺序：群聊注入 runtime/people/conduct/anti_cliche/persona/group_profile/watched/memory，无 scene/group_brain", async () => {
   const prompts = loadPrompts(PROMPTS);
   const fish = await boot();
   try {
@@ -56,7 +56,7 @@ test("极简 section 顺序：群聊注入 runtime/people/conduct/persona/group_
     const keys = (await root.agent(ctx)).sections.map((s) => s.key);
     assert.deepEqual(
       keys,
-      ["runtime", "people", "conduct", "ops", "persona", "group_profile", "watched", "memory"],
+      ["runtime", "people", "conduct", "anti_cliche", "ops", "persona", "group_profile", "watched", "memory"],
       `section 顺序不符：${keys.join(" -> ")}`,
     );
     assert.equal(keys.includes("scene"), false);
@@ -66,17 +66,20 @@ test("极简 section 顺序：群聊注入 runtime/people/conduct/persona/group_
     const groupChat = "qq:group:4242";
     assert.equal(await renderSection(fish, groupChat, "runtime"), prompts.runtime);
     assert.equal(await renderSection(fish, groupChat, "conduct"), prompts.conduct.groupStandard);
+    assert.equal(await renderSection(fish, groupChat, "anti_cliche"), prompts.antiCliche);
     assert.equal(await renderSection(fish, groupChat, "ops"), undefined);
     assert.equal(await renderSection(fish, groupChat, "persona"), prompts.persona);
 
     const masterPrivate = "qq:private:10001";
     assert.equal(await renderSection(fish, masterPrivate, "runtime"), prompts.runtime);
     assert.equal(await renderSection(fish, masterPrivate, "conduct"), undefined);
+    assert.equal(await renderSection(fish, masterPrivate, "anti_cliche"), undefined);
     assert.equal(await renderSection(fish, masterPrivate, "ops"), prompts.ops);
     assert.equal(await renderSection(fish, masterPrivate, "persona"), prompts.persona);
 
     const friendPrivate = "qq:private:20002";
     assert.equal(await renderSection(fish, friendPrivate, "conduct"), undefined);
+    assert.equal(await renderSection(fish, friendPrivate, "anti_cliche"), undefined);
     assert.equal(await renderSection(fish, friendPrivate, "ops"), undefined);
     assert.equal(await renderSection(fish, friendPrivate, "persona"), prompts.persona);
   } finally {
