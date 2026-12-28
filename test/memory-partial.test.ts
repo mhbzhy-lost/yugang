@@ -567,7 +567,7 @@ test("publicSafeText 拦截零宽字符绕过且 publicizePatch 透传超时 sig
   assert.equal(seenSignal.aborted, false);
 });
 
-test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases，省略时回退原值并机械清洗（决策 12 修订）", async () => {
+test("公共化脱敏覆盖资料字段：AI 必须显式回传资料字段，省略一律 shape_mismatch（fail closed）", async () => {
   // ① 模型返回改写后的资料字段 → 采纳；提示词输入携带可选资料字段
   let promptSeen = "";
   const rewritten = await publicizePatch(
@@ -605,7 +605,22 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
     facts: [{ text: "公共甲", source: "stated" }],
   });
 
-  // ② 既有 publicOutput() 省略资料字段 → 回退原值，但必须过机械隐私清洗与空项过滤
+  // ② 模型省略资料字段 → 整体 shape_mismatch（fail closed，绝不静默回退私有原文）
+  const omitted = await publicizePatch(
+    {
+      people: [{
+        subject: "qq:1",
+        names: ["小明"],
+        style: "说话带 Bearer sk-abcdefgh12345678",
+        catchphrases: ["嗯"],
+        facts: [{ text: "事实甲", source: "stated" }],
+      }],
+    },
+    { template: "{{patch}}", complete: async () => publicOutput("qq:1", ["公共甲"]) },
+  );
+  assert.deepEqual(omitted, { status: "failed", reason: "shape_mismatch" }, "省略资料字段必须 fail closed");
+
+  // ②b 模型显式原样回传资料字段 → 采纳并必须过机械隐私清洗与空项过滤
   const fallback = await publicizePatch(
     {
       people: [{
@@ -616,7 +631,23 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
         facts: [{ text: "事实甲", source: "stated" }],
       }],
     },
-    { template: "{{patch}}", complete: async () => publicOutput("qq:1", ["公共甲"]) },
+    {
+      template: "{{patch}}",
+      complete: async () =>
+        JSON.stringify({
+          people: [
+            {
+              subject: "qq:1",
+              names: ["小明", "123456789", "ghp_abcdefghijklmnopqrstuvwxyz012345", "sk-abcdefgh 小明"],
+              style: "说话带 Bearer sk-abcdefgh12345678",
+              catchphrases: ["嗯", "密码是123456", "api_key=abc", "联系 me@example.com"],
+              facts: ["公共甲"],
+            },
+          ],
+          lore: [],
+          cards: [],
+        }),
+    },
   );
   assert.equal(fallback.status, "ok");
   if (fallback.status !== "ok") return;
@@ -625,7 +656,7 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
     names: ["小明"],
     style: "说话带 Bearer ***",
     catchphrases: ["嗯"],
-    facts: [{ text: "事实甲", source: "stated", text: "公共甲" }],
+    facts: [{ text: "公共甲", source: "stated" }],
   });
 
   // ③ 资料字段清洗后全部为空 → 空项剔除；style 命中隐私模式整项剔除
@@ -639,11 +670,27 @@ test("公共化脱敏覆盖资料字段：AI 可改写 names/style/catchphrases�
         facts: [{ text: "事实甲", source: "stated" }],
       }],
     },
-    { template: "{{patch}}", complete: async () => publicOutput("qq:1", ["公共甲"]) },
+    {
+      template: "{{patch}}",
+      complete: async () =>
+        JSON.stringify({
+          people: [
+            {
+              subject: "qq:1",
+              names: ["123456789"],
+              style: "来自 123456789 群",
+              catchphrases: ["密码是123456"],
+              facts: ["公共甲"],
+            },
+          ],
+          lore: [],
+          cards: [],
+        }),
+    },
   );
   assert.equal(emptied.status, "ok");
   if (emptied.status !== "ok") return;
-  assert.deepEqual(emptied.patch.people?.[0], { subject: "qq:1", facts: [{ text: "事实甲", source: "stated", text: "公共甲" }] });
+  assert.deepEqual(emptied.patch.people?.[0], { subject: "qq:1", facts: [{ text: "公共甲", source: "stated" }] });
 
   // ④ 模型返回的资料字段类型不对 / 给输入没有的字段 → 整体 shape_mismatch（fail closed）
   for (const bad of [{ names: "小甲" }, { names: [42] }, { style: ["简短"] }, { catchphrases: "嗯" }]) {

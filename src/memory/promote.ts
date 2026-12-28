@@ -61,9 +61,14 @@ export function extractPrivatePromotionPatch(
   if (selector.kind === "person") {
     const person = privateState.people[selector.subject];
     if (!person || personProfileIsEmpty(privateState, selector.subject)) return undefined;
-    const facts = person.facts
-      .filter((fact) => fact.invalidAt === undefined)
-      .map((fact) => ({
+    const activeFacts = person.facts.filter((fact) => fact.invalidAt === undefined);
+    // 全失效 facts 且无任何资料字段：不晋升为空壳公有画像（F-602c4e1add8e），私有历史原样保留
+    const hasProfile =
+      person.names.length > 0 ||
+      (person.style !== undefined && person.style.length > 0) ||
+      person.catchphrases.length > 0;
+    if (activeFacts.length === 0 && !hasProfile) return undefined;
+    const facts = activeFacts.map((fact) => ({
         text: fact.text,
         source: fact.source,
         ...(fact.by !== undefined ? { by: fact.by } : {}),

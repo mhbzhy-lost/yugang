@@ -15,8 +15,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
-import { parseMemoryCliArgs } from "../scripts/memory.ts";
+import { assertPromotionSourceUnchanged, createPublicizeCompleter, parseMemoryCliArgs, selectWarmVectorDocs } from "../scripts/memory.ts";
 import { privateMemoryKeyOf } from "../src/memory/scope.ts";
+import { openFishDbReadOnly } from "../src/records/fish-db-readonly.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../src/store.ts";
 import {
   aggregatePendingItems,
@@ -24,6 +25,7 @@ import {
   clearPersonProfileField,
   deletePersonProfile,
   extractPrivatePromotionPatch,
+  fingerprintPatch,
   mergeMemoryStates,
   publicizePatch,
   removePromotedSource,
@@ -450,5 +452,184 @@ test("CLI 端到端：只读巡检 + 精准删除画像/字段 + 待审清理（
     assert.equal(pend?.entries.length, 0, "待审已清空");
   } finally {
     await verify.close(ctx);
+  }
+});
+
+// ---------------------------------------------------------------- 阶段③审查回归
+
+/** 事务 doc / 快照的窄封装：pi-durable 的 JSON 宽类型在 strict 下噪声大，这里统一收敛成 MemoryState。 */
+interface NarrowTx {
+  doc: (token: unknown, key: string, init: string) => Promise<unknown>;
+}
+interface NarrowSession {
+  snapshot: (token: unknown, key: string, context: unknown) => Promise<unknown>;
+}
+async function docStateOf(tx: unknown, token: unknown, key: string): Promise<MemoryState> {
+  return (await (tx as NarrowTx).doc(token, key, key)) as MemoryState;
+}
+async function snapshotStateOf(session: unknown, token: unknown, key: string): Promise<MemoryState | undefined> {
+  return (await (session as NarrowSession).snapshot(token, key, ctx)) as MemoryState | undefined;
+}
+
+test("extractPrivatePromotionPatch：全部 fact 已失效且无资料字段的人物不晋升为空壳公有画像", () => {
+  const priv = stateOf({
+    people: {
+      "qq:7": {
+        subject: "qq:7",
+        names: [],
+        style: undefined,
+        catchphrases: [],
+        updatedAt: FACT_AT,
+        facts: [
+          { id: "f-7", subject: "qq:7", text: "已失效的旧事实", at: FACT_AT, source: "stated", hits: 0, invalidAt: FACT_AT },
+        ],
+      },
+    },
+  });
+  assert.equal(extractPrivatePromotionPatch(priv, { kind: "person", subject: "qq:7" }), undefined);
+  assert.ok(priv.people["qq:7"], "私有历史不得被删除");
+});
+
+test("createPublicizeCompleter：把总超时 signal 透传给 streamSimple 第三参数", async () => {
+  const seen: unknown[] = [];
+  const completer = createPublicizeCompleter({
+    load: () => ({ providerId: "p", modelId: "m" }) as never,
+    create: () =>
+      ({
+        getModel: () => ({ id: "m", provider: "p" }),
+        streamSimple: (_model: unknown, _context: unknown, opts?: { signal?: AbortSignal }) => {
+          seen.push(opts);
+          return { result: async () => ({ content: [{ type: "text", text: "ok" }] }) };
+        },
+      }) as never,
+  });
+  const controller = new AbortController();
+  assert.equal(await completer("prompt", controller.signal), "ok");
+  assert.equal((seen[0] as { signal?: AbortSignal }).signal, controller.signal, "signal 必须透传");
+  assert.equal(await completer("prompt"), "ok");
+  assert.equal(seen[1], undefined, "无信号时不传第三参数");
+});
+
+test("晋升 TOCTOU：脱敏期间私有源变化 → 事务内指纹校验失败整笔回滚（公有零写入、私有新内容完整保留）", async () => {
+  const home = mkdtempSync(join(tmpdir(), "yg-memops-toctou-"));
+  const dbPath = join(home, "fish.db");
+  const persona = "gemini";
+  const chat = "qq:group:1";
+  const privKey = privateMemoryKeyOf(persona, chat);
+  const selector = { kind: "person" as const, subject: "qq:1" };
+
+  const before = privateFixture();
+  const promotion = extractPrivatePromotionPatch(before, selector);
+  assert.ok(promotion);
+  const expectedFingerprint = fingerprintPatch(promotion.patch);
+
+  const seed = createSession(await openNodeSqliteStorage(dbPath));
+  await seed.commit(async (tx) => {
+    const priv = await docStateOf(tx, MemoryPrivateDoc, privKey);
+    priv.people = JSON.parse(JSON.stringify(before.people)) as MemoryState["people"];
+    const pub = await docStateOf(tx, MemoryDoc, persona);
+    pub.people = {};
+  }, ctx);
+  await seed.close(ctx);
+
+  const publicized = await publicizePatch(promotion.patch, {
+    template: "{{patch}}",
+    complete: async () =>
+      JSON.stringify({
+        people: [
+          {
+            subject: "qq:1",
+            names: ["小甲"],
+            style: "爱发语音",
+            catchphrases: ["确实"],
+            facts: ["有个群友说过自己养猫"],
+          },
+        ],
+        lore: [],
+        cards: [],
+      }),
+  });
+  assert.equal(publicized.status, "ok");
+  if (publicized.status !== "ok") return;
+
+  // 脱敏期间另一进程改了同一人物：names / style 改写 + 新增一条 fact
+  const writer = createSession(await openNodeSqliteStorage(dbPath));
+  await writer.commit(async (tx) => {
+    const priv = await docStateOf(tx, MemoryPrivateDoc, privKey);
+    const person = priv.people["qq:1"];
+    assert.ok(person);
+    person.names = ["脱敏期间新昵称"];
+    person.style = "脱敏期间新风格";
+    person.facts.push({
+      id: "f-3",
+      subject: "qq:1",
+      text: "脱敏期间新增的事实",
+      at: FACT_AT + 1,
+      source: "stated",
+      hits: 0,
+    });
+  }, ctx);
+  await writer.close(ctx);
+
+  const session = createSession(await openNodeSqliteStorage(dbPath));
+  try {
+    await assert.rejects(
+      session.commit(async (tx) => {
+        const privDoc = await docStateOf(tx, MemoryPrivateDoc, privKey);
+        assertPromotionSourceUnchanged(privDoc, selector, expectedFingerprint);
+        const pubDoc = await docStateOf(tx, MemoryDoc, persona);
+        const next = applyPatch(pubDoc, publicized.patch, 1_800_000_000_000);
+        pubDoc.people = next.people;
+        pubDoc.lore = next.lore;
+        pubDoc.cards = next.cards;
+        removePromotedSource(privDoc, selector);
+      }, ctx),
+      /source_changed/,
+    );
+  } finally {
+    await session.close(ctx);
+  }
+
+  const verify = createSession(await openNodeSqliteStorage(dbPath));
+  try {
+    const pubAfter = await snapshotStateOf(verify, MemoryDoc, persona);
+    assert.deepEqual(pubAfter?.people ?? {}, {}, "公有层零写入（不得写过期脱敏文本）");
+    const privAfter = await snapshotStateOf(verify, MemoryPrivateDoc, privKey);
+    assert.deepEqual(privAfter?.people["qq:1"]?.names, ["脱敏期间新昵称"], "脱敏期间的私有更新完整保留");
+    assert.equal(privAfter?.people["qq:1"]?.style, "脱敏期间新风格");
+    assert.equal(privAfter?.people["qq:1"]?.facts.length, 3, "脱敏期间新增的 fact 不得被删");
+  } finally {
+    await verify.close(ctx);
+  }
+});
+
+test("--warm-vectors 尊重 --chat 作用域：只预热该群的私有库", async () => {
+  const home = mkdtempSync(join(tmpdir(), "yg-memops-warm-"));
+  const dbPath = join(home, "fish.db");
+  const persona = "gemini";
+  const chatA = "qq:group:1";
+  const chatB = "qq:group:2";
+  const privA = privateMemoryKeyOf(persona, chatA);
+  const privB = privateMemoryKeyOf(persona, chatB);
+
+  const seed = createSession(await openNodeSqliteStorage(dbPath));
+  await seed.commit(async (tx) => {
+    const pub = await docStateOf(tx, MemoryDoc, persona);
+    pub.people = {};
+    const a = await docStateOf(tx, MemoryPrivateDoc, privA);
+    a.people = {};
+    const b = await docStateOf(tx, MemoryPrivateDoc, privB);
+    b.people = {};
+  }, ctx);
+  await seed.close(ctx);
+
+  const db = openFishDbReadOnly(dbPath);
+  try {
+    const scoped = selectWarmVectorDocs(db, parseMemoryCliArgs(["--warm-vectors", "--persona", persona, "--chat", chatA]));
+    assert.deepEqual(scoped.map((doc) => doc.key).sort(), [persona, privA].sort(), "带 --chat 不得预热其他群私有库");
+    const all = selectWarmVectorDocs(db, parseMemoryCliArgs(["--warm-vectors", "--persona", persona]));
+    assert.deepEqual(all.map((doc) => doc.key).sort(), [persona, privA, privB].sort(), "不带 --chat 时保持全量");
+  } finally {
+    db.close();
   }
 });

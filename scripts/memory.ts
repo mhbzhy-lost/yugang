@@ -815,15 +815,30 @@ function parseMemoryCliArgsOrExit(argv: readonly string[]): MemoryCliArgs {
 // ---------------------------------------------------------------- 巡检 / 画像删除 / 晋升 / 向量预热
 
 /** 公共化脱敏的单轮模型调用（懒加载模型配置；与压缩抽取同源用主模型）。 */
-function createPublicizeCompleter(): (prompt: string) => Promise<string> {
+export interface PublicizeCompleterDeps {
+  /** 仅供单测注入：读取主模型配置（缺省走 loadFishModels）。 */
+  load?: () => ReturnType<typeof loadFishModels>["main"];
+  /** 仅供单测注入：装配 Models 实例（缺省走 createFishModels）。 */
+  create?: (config: ReturnType<typeof loadFishModels>["main"]) => Models;
+}
+
+/**
+ * 公共化脱敏的单轮模型调用：必须把 publicizePatch 传下来的总超时信号（180 秒）透传给
+ * streamSimple，否则模型调用可能无限挂起（F-b32e06b4f007）。
+ */
+export function createPublicizeCompleter(
+  deps: PublicizeCompleterDeps = {},
+): (prompt: string, signal?: AbortSignal) => Promise<string> {
   let mainConfig: ReturnType<typeof loadFishModels>["main"] | undefined;
   let modelInstance: Models | undefined;
-  return async (prompt: string): Promise<string> => {
-    mainConfig ??= loadFishModels().main;
-    modelInstance ??= createFishModels(mainConfig);
+  return async (prompt: string, signal?: AbortSignal): Promise<string> => {
+    mainConfig ??= (deps.load ?? (() => loadFishModels().main))();
+    modelInstance ??= (deps.create ?? createFishModels)(mainConfig);
     const model = modelInstance.getModel(mainConfig.providerId, mainConfig.modelId);
     if (!model) throw new Error(`model_not_found:${mainConfig.providerId}/${mainConfig.modelId}`);
-    const message = await modelInstance.streamSimple(model, { messages: [{ role: "user", content: prompt }] }).result();
+    const message = await modelInstance
+      .streamSimple(model, { messages: [{ role: "user", content: prompt }] }, signal ? { signal } : undefined)
+      .result();
     return message.content
       .filter((block): block is { type: "text"; text: string } => block.type === "text")
       .map((block) => block.text)
@@ -947,6 +962,23 @@ function runMemoriesView(parsed: MemoryCliArgs): void {
   }
 }
 
+/** 写事务内校验：私有源自脱敏前抽取后不得变化（源缺失或指纹不一致即整体回滚）。 */
+export function assertPromotionSourceUnchanged(
+  privDoc: MemoryState,
+  selector: PromoteSelector,
+  expectedFingerprint: string,
+): void {
+  const current = extractPrivatePromotionPatch(privDoc, selector);
+  if (current === undefined || fingerprintPatch(current.patch) !== expectedFingerprint) {
+    throw new PromoteAbort("source_changed");
+  }
+}
+
+/** 读只读 DB 选出待预热的记忆 doc：--warm-vectors 必须尊重 --chat 作用域（F-29dddfa36e20）。 */
+export function selectWarmVectorDocs(db: DatabaseSync, parsed: MemoryCliArgs): MemoryDocEntry[] {
+  return collectMemoryDocs(db, { persona: parsed.persona, ...(parsed.chat !== undefined ? { chat: parsed.chat } : {}) });
+}
+
 /** 只读 DB + 写向量缓存：离线补齐私有与公有库向量（--warm-vectors）。 */
 async function runWarmVectors(parsed: MemoryCliArgs): Promise<void> {
   const selection = (() => {
@@ -966,7 +998,7 @@ async function runWarmVectors(parsed: MemoryCliArgs): Promise<void> {
   const db = readDb();
   let docs: MemoryDocEntry[] = [];
   try {
-    docs = collectMemoryDocs(db, { persona: parsed.persona });
+    docs = selectWarmVectorDocs(db, parsed);
   } finally {
     db.close();
   }
@@ -1093,6 +1125,8 @@ async function runPromote(parsed: MemoryCliArgs): Promise<void> {
   const persona = privKey.slice(0, Math.max(privKey.lastIndexOf("@"), 0));
 
   const prompts = loadPrompts(PROMPT_ROOT);
+  // 脱敏前先固定源指纹：事务内重抽不一致就整笔回滚（TOCTOU，F-55475b108ca1 / F-613c19d37d72）
+  const expectedFingerprint = fingerprintPatch(promotion.patch);
   const result = await publicizePatch(promotion.patch, {
     template: prompts.memoryPublicize,
     complete: createPublicizeCompleter(),
@@ -1109,7 +1143,7 @@ async function runPromote(parsed: MemoryCliArgs): Promise<void> {
   try {
     await session.commit(async (tx) => {
       const privDoc = await tx.doc(MemoryPrivateDoc, privKey, privKey);
-      if (extractPrivatePromotionPatch(privDoc, selector) === undefined) throw new PromoteAbort("source_missing");
+      assertPromotionSourceUnchanged(privDoc, selector, expectedFingerprint);
       const pubDoc = await tx.doc(MemoryDoc, persona, persona);
       const next = applyPatch(pubDoc, result.patch, Date.now());
       writeMemoryDraft(pubDoc, next);
