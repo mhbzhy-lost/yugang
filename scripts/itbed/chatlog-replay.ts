@@ -770,9 +770,14 @@ export function formatBeatDoneLine(input: {
   return `[replay-chatlog] ${parts.join(" · ")}`;
 }
 
-/** 闲聊风格统计口径：排除 router_worker 后台调研汇报拍，避免百字播报拉偏 P50 / >28字占比 / IQR 参差度 / 多条率。 */
+/** 闲聊风格统计口径（开口率分母）：排除 router_worker 后台调研汇报拍，保留 router_ignore 作为自由拍沉默分母。 */
 export function isChatStyleBeatRun(run: Pick<ReplayBeatRun, "status">): boolean {
   return run.status !== "router_worker";
+}
+
+/** 闲聊风格样本与发言口径（分子）：仅主鱼真实完成拍（status === "done"）；排除 router_worker / router_ignore / error 拍，避免超时延迟落入后续拍的 Worker 回注污染 P50 / >28字 / 多条率 / 开口率。 */
+export function isChatStyleSpokenBeatRun(run: Pick<ReplayBeatRun, "status">): boolean {
+  return run.status === "done";
 }
 
 /** 从 sandbox logs/fish.log 统计节奏引导干预：pacing 判定行按 kind 计数，pacing-split 行计机械拆气泡次数；无日志返回 undefined。 */
@@ -1467,7 +1472,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         ...(toolSummary ? { toolSummary } : {}),
         ...(error ? { error } : {}),
       }));
-      if (isChatStyleBeatRun({ status })) {
+      if (isChatStyleSpokenBeatRun({ status })) {
         const peerTexts = beat.messages.map((m) => m.text);
         for (const text of validStyleTexts(parsedOut.spoken)) {
           evalSamples.push({
@@ -1483,7 +1488,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     }
 
     const chatRuns = runs.filter(isChatStyleBeatRun);
-    const roundSpokeCounts = chatRuns.flatMap((r) =>
+    const spokenChatRuns = chatRuns.filter(isChatStyleSpokenBeatRun);
+    const roundSpokeCounts = spokenChatRuns.flatMap((r) =>
       r.topicBurstCounts && r.topicBurstCounts.length > 0
         ? r.topicBurstCounts
         : r.spokeCount > 0
@@ -1492,8 +1498,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     );
     const toolCalls = readToolCallLog(ready.toolCalls);
     // 分子分母同源：按成功闲聊拍（排除 router_worker）去重计数，保证 0 <= mediaRate <= 1；同时透传 totalBeats + spokeBeats 将开口率纳入红绿灯观测表
-    const expressiveMediaCount = chatRuns.filter((r) => r.status === "done" && r.hasExpressiveMedia).length;
-    const spokeBeats = chatRuns.filter(isSpokeBeatRun).length;
+    const expressiveMediaCount = spokenChatRuns.filter((r) => r.hasExpressiveMedia).length;
+    const spokeBeats = spokenChatRuns.filter(isSpokeBeatRun).length;
     const evalGroup = evaluateStyleGroup(evalSamples, profile ?? undefined, chatKey, args.persona, {
       roundSpokeCounts,
       totalBeats: chatRuns.length,
