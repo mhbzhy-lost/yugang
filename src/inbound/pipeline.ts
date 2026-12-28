@@ -658,7 +658,6 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         dmBase,
         {
           tags: plan.tags,
-          lookHint: plan.lookHint,
           ...(memoryHint ? { memoryHint } : {}),
         },
         fish.prompts.messages,
@@ -670,6 +669,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         kind: "answer",
       },
       reply,
+      hasMasterSpeaker: entries.some((entry) => isMasterUserOn(masters, platformOfChatKey(chatKey), entry.msg.userId)), ...(plan.lookHint ? { hasLookImages: true } : {}),
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
       inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
       ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),

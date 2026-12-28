@@ -23,7 +23,7 @@
     "subagent_result_frame": "[子代理回执] 任务「{{brief}}」已完成：\\n{{summary}}",
     "subagent_result_failed_frame": "[子代理回执] 任务「{{brief}}」失败：{{summary}}",
     "subagent_draw_delivered_frame": "[子代理回执] 自主画图「{{brief}}」已直接发送（缩略图附末尾）：{{summary}}",
-    "subagent_result_files_hint": "\\n产出文件（已落盘，勿用 say_media 或 look 发送/读取）：\\n{{files}}",
+    "subagent_result_files_hint": "\\n产出文件（已落盘，不得使用 look 读取或重复发送）：\\n{{files}}",
     "subagent_result_files_delivered_hint": "\\n产出文件（宿主已直接发送，勿重复发送）：\\n{{files}}",
   },
   "worker_receipts": {

@@ -1028,11 +1028,11 @@ test("say_voice 模型可见文案：TOOL.md 只列官方 22 个精选标签，s
     "angry", "sad", "crying", "sarcastic", "scornful", "bored", "tired", "reluctantly", "panicked",
   ].sort());
   for (const tag of listed) assert.ok(QWEN_TTS_ALL_TAGS.has(tag), `TOOL.md 不得出现表外标签 [${tag}]`);
-  assert.match(toolMd, /写成口语|口语写法/);
-  assert.match(toolMd, /\[特别关注\]/);
+  assert.match(toolMd, /口语短句/);
+  // 常驻「回应 [特别关注]/[主人] 优先语音」已删除，改由 voice_hints 按 voiceHintProbability 动态轻推
+  assert.doesNotMatch(toolMd, /\[特别关注\]|\[主人\]|优先考虑语音/);
   assert.match(toolMd, /say_voice/);
-  assert.match(toolMd, /支持语音/);
-  assert.match(toolMd, /已配音色/);
+  assert.doesNotMatch(toolMd, /支持语音|已配音色/);
   assert.doesNotMatch(toolMd, /开口额度|最多开口|3 次|留出额度/);
   const schema = JSON.parse(readFileSync(join(TOOL_ROOT, "say_voice/schema.json"), "utf8")) as {
     parameters: { properties: Record<string, { description?: string }>; required: string[] };
@@ -1040,7 +1040,7 @@ test("say_voice 模型可见文案：TOOL.md 只列官方 22 个精选标签，s
   assert.deepEqual(Object.keys(schema.parameters.properties), ["text", "quote"], "不得新增参数");
   assert.deepEqual(schema.parameters.required, ["text"]);
   assert.match(schema.parameters.properties["text"]?.description ?? "", /口语/);
-  assert.match(schema.parameters.properties["text"]?.description ?? "", /标签/);
+  assert.doesNotMatch(schema.parameters.properties["text"]?.description ?? "", /标签|200/, "拟声标签与 200 字规则只在 TOOL.md 写一次（去双写）");
 });
 
 test("fish.config voiceHotFix：合法加载 / {} 清空 / 只留非空子表；未知键·非对象·空值·非字符串·原型键·超 200 条硬拒；登记为 hot", () => {

@@ -227,7 +227,7 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
     const got = perFile[PROMPT_MESSAGE_FILES.indexOf(file)]!;
     for (const key of keys) assert.ok(got.includes(key), `${key} 应在 ${file}`);
   }
-  assert.equal(loadPrompts(PROMPTS).messages["message_group_header"], "群里有新消息啦。");
+  assert.equal(loadPrompts(PROMPTS).messages["message_group_header"], "以下为群聊新消息：");
 
   const tmp = mkdtempSync(join(tmpdir(), "yg-msgdir-"));
   try {
@@ -294,16 +294,16 @@ test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，l
 });
 
 test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读且不污染缓存；requireMessage 缺 key（含 {}）fail-fast", () => {
-  assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。");
+  assert.equal(loadDefaultMessages()["message_group_header"], "以下为群聊新消息：");
   assert.deepEqual(Object.keys(loadDefaultMessages()), Object.keys(loadPrompts(PROMPTS).messages), "默认缓存与 promptRoot 解析出的 key 集合一致");
   const tmp = mkdtempSync(join(tmpdir(), "yg-default-"));
   try {
     mkdirSync(join(tmp, "messages"), { recursive: true });
     for (const file of PROMPT_MESSAGE_FILES) cpSync(join(PROMPTS, "messages", file), join(tmp, "messages", file));
     const roundPath = join(tmp, "messages", "round-input.jsonc");
-    writeFileSync(roundPath, readFileSync(roundPath, "utf8").replace("群里有新消息啦。", "自定义新消息。"));
+    writeFileSync(roundPath, readFileSync(roundPath, "utf8").replace("以下为群聊新消息：", "自定义新消息。"));
     assert.equal(loadDefaultMessages(tmp)["message_group_header"], "自定义新消息。");
-    assert.equal(loadDefaultMessages()["message_group_header"], "群里有新消息啦。", "自定义根不得污染默认缓存");
+    assert.equal(loadDefaultMessages()["message_group_header"], "以下为群聊新消息：", "自定义根不得污染默认缓存");
     assert.equal(requireMessage(undefined, "message_group_header", tmp), "自定义新消息。");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -312,7 +312,7 @@ test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读�
   assert.throws(() => requireMessage({}, "message_group_header"), /缺少文案 key：message_group_header/);
   assert.throws(() => requireMessage({ foo: "bar" }, "missing"), /缺少文案 key/);
   assert.throws(() => requireMessage({ foo: " " }, "foo"), /缺少文案 key/);
-  assert.equal(requireMessage(undefined, "message_group_header"), "群里有新消息啦。");
+  assert.equal(requireMessage(undefined, "message_group_header"), "以下为群聊新消息：");
   assert.equal(renderPromptMessage(undefined, "too_long", { length: "3", limit: "2" }), "太长了（3 字，上限 2），压成一句群里的话");
   assert.equal(renderPromptMessage({ k: "{{a}}-{{b}}" }, "k", { a: "x", b: "y" }), "x-y");
   assert.throws(() => renderPromptMessage(undefined, "too_long", { length: "3" }), /缺少变量：limit/);
@@ -1007,10 +1007,11 @@ test("拆条与语音引导归位各自 TOOL.md（与 agents/speaker/system.md �
   assert.match(sayWordsToolMd, /quoteMsgId/);
 
   const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");
-  assert.match(sayVoiceToolMd, /\[特别关注\]/);
+  // 常驻「回应 [特别关注]/[主人] 优先语音」规则已删除，改由 voice_hints 按概率（voiceHintProbability）动态轻推，避免双写打架
+  assert.doesNotMatch(sayVoiceToolMd, /\[特别关注\]|\[主人\]|优先考虑语音/);
+  assert.match(sayVoiceToolMd, /明确要求语音时必须使用/);
   assert.match(sayVoiceToolMd, /say_voice/);
-  assert.match(sayVoiceToolMd, /支持语音/);
-  assert.match(sayVoiceToolMd, /已配音色/);
+  assert.doesNotMatch(sayVoiceToolMd, /支持语音|已配音色/, "语音能力与音色前提由宿主掷骰（voice_hints）把关，不在 TOOL.md 常驻");
 
   const prompts = loadPrompts(PROMPTS);
   for (const [name, body] of [["默认", prompts.persona], ...Object.entries(prompts.personas).map(([k, v]) => [k, v.body] as const)]) {

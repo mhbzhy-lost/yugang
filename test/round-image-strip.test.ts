@@ -579,8 +579,8 @@ test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-r
     assert.ok(r2Contrib);
     const r2Text = JSON.stringify(r2Contrib);
     assert.ok(!r2Text.includes("勿用 look"), "当轮 user 应移除过时内联提示（勿用 look）");
-    assert.ok(r2Text.includes("[本轮要求]"), "当轮 user 应注入 [本轮要求] look 提示");
-    assert.ok(!r2Text.includes("图片："), "当轮 user 降级后不再注入冗余的图片：行");
+    assert.ok(r2Text.includes(messages["image_look_hint"]!), "当轮 user 应注入 image_look_hint（位于 round 块内）");
+    assert.equal(r2Text.split("图片：").length - 1, 1, "当轮 user 降级后只剩 image_look_hint 这一条 图片： 行");
 
     const toolContrib = after.contributions.find((contrib) =>
       contrib.some((m) => (m as { role?: string; toolCallId?: string }).role === "toolResult" && (m as { toolCallId?: string }).toolCallId === "call_look_1"),
@@ -733,9 +733,11 @@ test("stripInlineImageHintOnly / rewriteInlineHintToLookFallback 双块隔离：
   const lookHint = realMessages["image_look_hint"]!;
   assert.ok(rewritten.includes(lookHint), "应插入 image_look_hint");
   assert.ok(
-    rewritten.indexOf(lookHint) < rewritten.indexOf('<system-reminder kind="round"'),
-    "image_look_hint 应置于 kind=round 之前",
+    rewritten.indexOf(lookHint) > rewritten.indexOf('<system-reminder kind="round" id="abcd">')
+      && rewritten.indexOf(lookHint) < rewritten.indexOf("身份锚点："),
+    "image_look_hint 应原位落在 kind=round 块内",
   );
+  assert.equal(rewriteInlineHintToLookFallback(rewritten, realMessages), rewritten, "rewrite 幂等");
   assert.ok(
     rewritten.trimEnd().endsWith("</system-reminder>")
       && rewritten.lastIndexOf('<system-reminder kind="style" id="abcd">') > rewritten.lastIndexOf('<system-reminder kind="round"'),

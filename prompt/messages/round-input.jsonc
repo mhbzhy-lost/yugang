@@ -7,8 +7,8 @@
     // 固定 m → 回复 → 转发合集 → @ → 主人/特别关注；标签只陈述事实，语义与应对规则统一
     // 写在 system prompt，不在每轮 user input 重复解释。旧的 mention_*/speaker_master 行内
     // 标注已随新标签合同下线（回复msg:N 旧式文本同步废除）。
-    "message_group_header": "群里有新消息啦。",
-    "message_private_header": "私聊有新消息啦。",
+    "message_group_header": "以下为群聊新消息：",
+    "message_private_header": "以下为私聊新消息：",
     "message_history_header": "[历史消息]",
     "message_reply": "[回复了m:{{id}}]",
     "message_forward": "[转发合集]",
@@ -57,7 +57,7 @@
     // 图片输入（decisions §5.4 fallback-image）：[图片#N inbound/…] 编号标签始终带路径——
     // 模型可直接把路径填给 dispatch_draw 等吃图片引用的工具；读图本身走 inline 压缩图，
     // 不需要 look。inline 开启时不加 look 提示（look 直接附图块，不必再提示）；inline 关闭（fallback 模式）
-    // 时，消息列表与附加段之后追加 image_look_hint 引导模型用 look 读。
+    // 时由 finalizeRoundText 把 image_look_hint 收进 <system-reminder kind="round"> 引导模型用 look 读。
     // 引用原文里的图走同一套：inline 时渲染 [图片#N inbound/…]（answer 轮与开窗批共用），
     // 否则保留 [图片 inbound/…] 供 look。
     "image_tag": "[图片#{{n}} {{ref}}]",
@@ -67,20 +67,15 @@
     "image_plain_same_as_sent_tag_plain": "[图片 {{ref}} ·与你刚才发的同图]",
     "image_compressed_tag": "[图片#{{n}} 压缩图]",
     "quoted_image": "[图片 {{ref}}]",
-    "image_look_hint": "[本轮要求] 使用 look 工具读取消息中的图片。",
+    "image_look_hint": "图片：本轮消息含未内联图片，需看图时调用 look 工具读取。",
   },
   "gif_input": {
     // 行内标签带帧数后缀；末尾标签声明帧序与同一性（社区实践：Qwen fps 语义 / MiniCPM image_id）。
-    // image_gif_collect_hint 是 ambient 轮里直发 GIF 的双边收录标记（两边都说，不鼓励一直收图；
-    // 静默收图轮已退役，ambient 轮就是收录现场）。只在 fish.config.json 的 gifAutoCollect
-    // 开着时由宿主附上：它是「群内 GIF 自动打 [收图提示] 主动顺手收图」的开关（2026-12-17 表情包管理改造），
-    // 缺省 false = 不主动提醒；它不是派单闸——群友收本轮图、主人扫待收目录与能不能派 dispatch_meme_ingest 无关。
-    // 收录走异步派单 dispatch_meme_ingest（Clean 多轮表情包管理子代理，2026-12-17 Wave 1），不再直调 meme_add。
+    // 群聊 Speaker 无 dispatch 工具，旧的 image_gif_collect_hint 收图标记已删除；gifAutoCollect 开关只管 meme_add 豁免。
     "image_gif_tag": "[图片#{{n}} {{ref}} ·动图{{frames}}帧]",
     "image_gif_same_as_sent_tag": "[图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图：「{{caption}}」]",
     "image_gif_same_as_sent_tag_plain": "[图片#{{n}} {{ref}} ·动图{{frames}}帧 ·与你刚才发的同图]",
     "image_gif_compressed_tag": "[图片#{{n}} 压缩图 ·动图{{frames}}帧按时间顺序，同一张GIF]",
-    "image_gif_collect_hint": "值得收就派dispatch收它（task写清inbound路径），不值得就不收",
   },
   "engage_browse": {
     // 自由活动群静默计时到点打开的 engage.freeBrowsePerHour 自主门——门开时提交「主动交流机会」轮）；
@@ -89,15 +84,15 @@
     // 经 renderTemplate 严格替换（缺变量抛错）；browseWindow/browseTopic 同时钉在轮触发上。有消息的拍
     // 走标准消息列表（message_group_header），旧的 ctx_engage_* 系 key 已随开窗机制删除。
     "ctx_browse_active_header": "[主动交流机会]",
-    "ctx_browse_active_line": "当前群聊安静，可结合方向「{{topic}}」或群内近期话题主动活跃气氛；无自然话题时仅输出 [潜水]。",
+    "ctx_browse_active_line": "当前群聊安静，结合方向「{{topic}}」或近期话题主动活跃气氛；若无自然切入点，仅输出 [潜水]。",
     "ctx_browse_actions_header": "[可选方式]",
-    "ctx_browse_action_1": "1. 直接发话：顺着本次方向或近期群聊话题，用 say_words 抛出短句随感或开个轻话头。",
-    "ctx_browse_action_2": "2. 抛图互动：用 say_meme 发一张契合当下氛围的表情包带动气氛。",
-    "ctx_browse_action_3": "3. 语音搭话：已配音色且适合口语短句时，用 say_voice 随意打个招呼或抛一句感想。",
-    "ctx_browse_action_4": "4. 保持安静：若当下没有自然切入点，不调用工具，直接输出 [潜水]。",
+    "ctx_browse_action_1": "1. 文字发言：顺着本次方向或近期话题，调用 say_words 发送短句随感或开启轻话头。",
+    "ctx_browse_action_2": "2. 表情互动：调用 say_meme 发送一张契合当前氛围的表情包。",
+    "ctx_browse_action_3": "3. 语音搭话：已配置音色且适合口语短句时，调用 say_voice 打招呼或发表简短感想。",
+    "ctx_browse_action_4": "4. 保持沉默：若无自然切入点，不调用工具，直接输出 [潜水]。",
   },
   "draw_placeholder": {
-    "bypass_placeholder": "（一条画图指令：图片的细节发送者已单独指定，直接用 dispatch 派一张就好）",
+    "bypass_placeholder": "（一条画图指令：画面细节已由发送者单独指定，你必须直接调用 dispatch 派发画图任务。）",
   },
   "round_time_hint": {
     "round_time_hint": "[当前时间 {{time}}]",
@@ -107,8 +102,8 @@
     "round_action_directive": "根据你当前的身份做出合适的动作。",
   },
   "round_reminders": {
-    "round_inline_image_hint": "图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。",
-    "round_external_link_hint": "外链：非 B 站外部网页链接，video 不支持；需查阅正文时调用 read_link，未查前勿脑补。",
+    "round_inline_image_hint": "图片：压缩图已附末尾，直接查看，不得再调用 look。",
+    "round_external_link_hint": "外链：如需查阅非 B 站外部网页正文，调用 read_link；查阅前不得编造内容。",
     "round_forward_attachment_hint": "合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。",
     // 必答轮（@ / 私聊）零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
     // 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
@@ -153,10 +148,10 @@
     "router_worker_media_note": "（后台已直接发送 {{count}} 张产物图片到群聊）",
     "router_worker_result_failed": "后台任务执行未完成：{{error}}",
   },
-  // 进模型 · 语音出口提醒（自 2026-12-27 群聊单轨切换后只供 Speaker / 私聊宿主注入）
+  // 进模型 · 语音出口提醒（群聊 Speaker / 私聊宿主按 voiceHintProbability 掷骰后注入 round 块）
   "voice_hints": {
-    "engage_policy_watched_voice": "本轮有 [特别关注] 群友发言且已配语音：若回应且 200 字内无链接/代码，优先用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。",
-    "engage_policy_master_voice": "本轮有 [主人] 发言且已配语音：若回应且 200 字内无链接/代码，可顺手用 say_voice 发语音搭话，台词里直接叫对方称呼、不用文字引用。",
-    "private_master_voice_hint": "语音提醒：当前人格已配语音；本轮若适合语音回应且 200 字内无链接或代码，可顺手用 say_voice 发语音回复主人，只写说出口的台词、不带括号动作。",
+    "engage_policy_watched_voice": "语音提醒：本轮有 [特别关注] 群友发言且已配置语音；若要回应且 200 字内不含链接或代码，优先调用 say_voice 发语音搭话，在台词中直接称呼对方，不使用文字引用。",
+    "engage_policy_master_voice": "语音提醒：本轮有 [主人] 发言且已配置语音；若要回应且 200 字内不含链接或代码，可调用 say_voice 发语音搭话，在台词中直接称呼对方，不使用文字引用。",
+    "private_master_voice_hint": "语音提醒：当前身份已配置语音；本轮若适合语音回应且 200 字内不含链接或代码，可调用 say_voice 发语音回复主人，仅输出口语台词，不带括号动作。",
   },
 }

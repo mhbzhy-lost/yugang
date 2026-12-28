@@ -164,14 +164,14 @@ test("formatSlangPreMatchHint：无命中返回空串；有命中首行用传入
   store.close();
 });
 
-test("assembleRoundContent 把 [热梗参考] 放在 tags 之后、lookHint 之前；未命中不留空行", () => {
-  const messages = { image_look_hint: "[本轮要求] 使用 look 工具读取消息中的图片。", forward_header: "[转发合集 {{count}} 条]" };
+test("assembleRoundContent 把 [热梗参考] 放在 tags 之后（不再外置 lookHint）；未命中不留空行", () => {
+  const messages = { forward_header: "[转发合集 {{count}} 条]" };
   const hint = `${HEADER}\n- 哈基米：猫咪代称`;
-  const withHint = assembleRoundContent("列表", { tags: ["[图片#1 a]"], slangHint: hint, lookHint: true }, messages);
-  assert.equal(withHint, `列表\n\n[图片#1 a]\n\n${hint}\n\n${messages.image_look_hint}`);
+  const withHint = assembleRoundContent("列表", { tags: ["[图片#1 a]"], slangHint: hint }, messages);
+  assert.equal(withHint, `列表\n\n[图片#1 a]\n\n${hint}`);
   for (const empty of [undefined, ""]) {
-    const content = assembleRoundContent("列表", { tags: ["[图片#1 a]"], slangHint: empty, lookHint: true }, messages);
-    assert.equal(content, `列表\n\n[图片#1 a]\n\n${messages.image_look_hint}`);
+    const content = assembleRoundContent("列表", { tags: ["[图片#1 a]"], slangHint: empty }, messages);
+    assert.equal(content, `列表\n\n[图片#1 a]`);
     assert.ok(!content.includes("热梗参考"));
   }
   assert.equal(

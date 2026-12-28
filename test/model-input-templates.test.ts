@@ -186,9 +186,8 @@ async function answerRound(options: AnswerRoundOptions): Promise<{ text: string;
   const assembled = assembleRoundContent(round.content, {
     ...(recentForward ? { recentForward } : {}),
     tags: plan.tags,
-    lookHint: plan.lookHint,
   }, messages);
-  // 规范段由共享装配器拼：顺序与宿主一致。语音提示的机械门已于 2026-11-14 移除，不再拼语音段。
+  // 规范段由共享装配器拼：顺序与宿主一致。look 提示与语音提示统一由 finalizeRoundText 收进 round 块，不在此链路。
   return { text: assembled, submit: submitContentOf(assembled, plan.blocks), blocks: plan.blocks };
 }
 
@@ -499,7 +498,7 @@ const TRIGGERS: Record<string, () => Triggered | Promise<Triggered>> = {
       burst: [burstLine(1, 1064654139, 2627618651, "[有人@我]", `[图片 ${JPG_REF}]`)],
       inline: false,
     });
-    return { ...round, via: "planRoundImages(fallback) → withContext → assembleRoundContent(lookHint)" };
+    return { ...round, via: "planRoundImages(fallback) → withContext → assembleRoundContent（look 提示走 finalizeRoundText）" };
   },
 
   free_shard: () => triggerFreeShard(),
@@ -755,7 +754,7 @@ test("helper 严格性：缺标记 / 重复标记 / 非法 JSON / 缺场景 / �
     "缺标记没有失败",
   );
   assert.throws(
-    () => loadAuthoritativeTemplate("group-reply", tempDoc((raw) => raw.replace("群里有新消息啦。", "<开场白>"))),
+    () => loadAuthoritativeTemplate("group-reply", tempDoc((raw) => raw.replace("以下为群聊新消息：", "<开场白>"))),
     /残留占位符/,
     "占位符残留没有失败",
   );
@@ -821,22 +820,22 @@ for (const scene of loadAuthoritativeScenes() as readonly AuthoritativeScene[]) 
   });
 }
 
-test("assembleRoundContent 段序：base → recentForward → tags → slangHint → memoryHint → lookHint", () => {
+test("assembleRoundContent 段序：base → recentForward → tags → slangHint → memoryHint（不再外置 lookHint）", () => {
   const hint = `${MEMORY_RECALL_PREFIX} 下面是召回：\n关于在场的人\n- 小明：喜欢吃辣`;
   const forward: ForwardAttachment = { id: "f1", children: [{ text: "合集子条" }] } as ForwardAttachment;
   const full = assembleRoundContent(
     "列表",
-    { recentForward: forward, tags: ["[图片#1 a]"], slangHint: "[热梗参考] xx", memoryHint: hint, lookHint: true },
+    { recentForward: forward, tags: ["[图片#1 a]"], slangHint: "[热梗参考] xx", memoryHint: hint },
     messages,
   );
-  const order = ["列表", "[转发合集", "[图片#1 a]", "[热梗参考]", MEMORY_RECALL_PREFIX, messages["image_look_hint"]].map((token) => full.indexOf(token));
+  const order = ["列表", "[转发合集", "[图片#1 a]", "[热梗参考]", MEMORY_RECALL_PREFIX].map((token) => full.indexOf(token));
   assert.ok(order.every((index) => index >= 0), `缺少段落：${JSON.stringify(order)}\n${full}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, `段序错误：\n${full}`);
 
   // memoryHint 为 undefined 或空串时不产生多余空行
   for (const empty of [undefined, ""]) {
-    const content = assembleRoundContent("列表", { slangHint: "[热梗参考] xx", memoryHint: empty, lookHint: true }, messages);
-    assert.equal(content.split("\n\n").length, 3, JSON.stringify(content));
+    const content = assembleRoundContent("列表", { slangHint: "[热梗参考] xx", memoryHint: empty }, messages);
+    assert.equal(content.split("\n\n").length, 2, JSON.stringify(content));
     assert.doesNotMatch(content, /\n{3,}/);
   }
 });

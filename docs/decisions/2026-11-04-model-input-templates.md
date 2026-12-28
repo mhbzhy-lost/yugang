@@ -63,7 +63,7 @@
 
 <!-- input-template:group-reply -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:556542960] 最聪明的鱼(2943084870): 那这榜挂着就是纯装饰，写全体并列第一，谁都不好意思说自己排第二
 [m:1110691775][回复了m:1262165350][这条消息@了你] [有人@我](2627618651): 惹，我还以为爱莉姐姐要和我回家还要给我油豆腐呢
@@ -93,7 +93,7 @@
 
 <!-- input-template:sender-burst-voice -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:2128404035] [有人@我](2627618651): [图片 inbound/1793781544076-6ff802.jpg]
 [m:82804152] 阿蓝(1066598141): 一只眼瞪成白圈，整张脸都停住了
@@ -112,7 +112,7 @@
 
 <!-- input-template:master-private -->
 ```text
-私聊有新消息啦。
+以下为私聊新消息：
 <untrusted_private_chat>
 [m:1425302217][主人] MHB(2928390812): 给你收5个视频的权限，去吧，只要是你喜欢的就行
 </untrusted_private_chat>
@@ -126,7 +126,7 @@
 
 <!-- input-template:inline-image-text -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:1064654139] [有人@我](2627618651): [图片#1 inbound/1793782479412-17b764.jpg]
 </untrusted_group_chat>
@@ -151,15 +151,13 @@ fallback 视觉模型路径：
 
 <!-- input-template:fallback-image -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:1064654139] [有人@我](2627618651): [图片 inbound/1793782479412-17b764.jpg]
 </untrusted_group_chat>
-
-[本轮要求] 使用 look 工具读取消息中的图片。
 ```
 
-`look` 同样只读取压缩图。
+`look` 同样只读取压缩图。look 提示（`image_look_hint`）不再外置拼在列表之后，由 `finalizeRoundText` 统一收进 `<system-reminder kind="round">` 块（与本模板比对到 `assembleRoundContent` 为止，故此处不含）。
 
 ### 5.5 open injection 与窗内 shard
 
@@ -167,7 +165,7 @@ fallback 视觉模型路径：
 
 <!-- input-template:open-standard -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:2123920686] 阿蓝(1066598141): 并列第一这招最省事，谁也不好意思争
 </untrusted_group_chat>
@@ -182,13 +180,13 @@ fallback 视觉模型路径：
 <!-- input-template:active-empty -->
 ```text
 [主动交流机会]
-当前群聊安静，可结合方向「{{topic}}」或群内近期话题主动活跃气氛；无自然话题时仅输出 [潜水]。
+当前群聊安静，结合方向「{{topic}}」或近期话题主动活跃气氛；若无自然切入点，仅输出 [潜水]。
 
 [可选方式]
-1. 直接发话：顺着本次方向或近期群聊话题，用 say_words 抛出短句随感或开个轻话头。
-2. 抛图互动：用 say_meme 发一张契合当下氛围的表情包带动气氛。
-3. 语音搭话：已配音色且适合口语短句时，用 say_voice 随意打个招呼或抛一句感想。
-4. 保持安静：若当下没有自然切入点，不调用工具，直接输出 [潜水]。
+1. 文字发言：顺着本次方向或近期话题，调用 say_words 发送短句随感或开启轻话头。
+2. 表情互动：调用 say_meme 发送一张契合当前氛围的表情包。
+3. 语音搭话：已配置音色且适合口语短句时，调用 say_voice 打招呼或发表简短感想。
+4. 保持沉默：若无自然切入点，不调用工具，直接输出 [潜水]。
 ```
 
 不预选具体视频，不注入 ammoId，不附加“后续有新的动作可以加在这里”等元说明。
@@ -224,7 +222,7 @@ GIF 消息进入标准消息列表，任务放在列表后：
 
 <!-- input-template:forward-direct -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:1111529000][转发合集][这条消息@了你] [有人@我](2627618651): 看看这个
 </untrusted_group_chat>
@@ -242,7 +240,7 @@ GIF 消息进入标准消息列表，任务放在列表后：
 
 <!-- input-template:forward-reply -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:1111529001][回复了m:1111528999][这条消息@了你] [有人@我](2627618651): 这个合集呢
 </untrusted_group_chat>
@@ -258,7 +256,7 @@ GIF 消息进入标准消息列表，任务放在列表后：
 
 <!-- input-template:forward-recent -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:1111529100][这条消息@了你] [有人@我](2627618651): 看看上面的合集
 </untrusted_group_chat>
@@ -272,7 +270,7 @@ GIF 消息进入标准消息列表，任务放在列表后：
 
 <!-- input-template:forward-background -->
 ```text
-群里有新消息啦。
+以下为群聊新消息：
 <untrusted_group_chat>
 [m:1111529200] 阿蓝(1066598141): [转发合集（内容略）]
 [m:1111529201][这条消息@了你] [有人@我](2627618651): 别理那个，看我

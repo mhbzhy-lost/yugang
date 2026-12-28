@@ -1,16 +1,17 @@
 /**
- * 语音表达意愿提醒（极薄）：只保留 [特别关注] / [主人] 的 0.1 概率语音轻推判定，
+ * 语音表达意愿提醒（极薄）：只保留 [特别关注] / [主人] 的概率语音轻推判定（缺省 0.2，热配 voiceHintProbability），
  * 零风格补丁逻辑、零硬编码文案（文案按字面量 key 从 `messages` 读取，供死文案守卫识别）。
- * 群聊已切 Brain → Speaker 单轨（Speaker 零工具不出语音），本模块只服务私聊主人语音提醒。
+ * 群聊 Speaker 已恢复 say_voice 工具，本模块同时服务群聊 [特别关注] / [主人] 与私聊 [主人] 的语音轻推，
+ * 由 src/app/rounds.ts submitRound 统一掷骰并经 finalizeRoundText 收进 <system-reminder kind="round">。
  */
 
 export type VoiceHintMessages = Readonly<Record<string, string>>;
 
-/** [特别关注] 语音提醒的触发概率（10%）。 */
-export const WATCHED_VOICE_HINT_PROBABILITY = 0.1;
+/** [特别关注] 语音提醒的缺省触发概率（20%；fish.config.json voiceHintProbability 覆盖）。 */
+export const WATCHED_VOICE_HINT_PROBABILITY = 0.2;
 
-/** [主人] 语音提醒的触发概率（10%）：只作轻推，避免主人每轮都被推语音。 */
-export const MASTER_VOICE_HINT_PROBABILITY = 0.1;
+/** [主人] 语音提醒的缺省触发概率（20%；fish.config.json voiceHintProbability 覆盖）：只作轻推，避免主人每轮都被推语音。 */
+export const MASTER_VOICE_HINT_PROBABILITY = 0.2;
 
 /** 仅群聊 + 有语音能力 + 本轮含 [特别关注] 发言者时按概率触发（`random` 仅供测试注入）。 */
 export function shouldHintWatchedVoice(input: {

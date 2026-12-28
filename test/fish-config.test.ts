@@ -1,15 +1,10 @@
-/** compact.groupReadMessages：默认 100（热生效）、合法区间 10..2000、非法回退。 */
+/** fish.config.json：compact 只按 tokens 换页（旧 groupReadMessages 停用）、voiceHintProbability 语音轻推概率受控字段。 */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  DEFAULT_COMPACT_GROUP_READ_MESSAGES,
-  ENGAGE_DEFAULTS,
-  engageSettingsOf,
-  loadFishConfig,
-} from "../src/fish-config.ts";
+import { DEFAULT_COMPACT_MAX_TOKENS, ENGAGE_DEFAULTS, engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 
 function loadWith(raw: unknown) {
   const dir = mkdtempSync(join(tmpdir(), "yg-fish-config-compact-"));
@@ -22,30 +17,54 @@ function loadWith(raw: unknown) {
   }
 }
 
-test("缺省 compact.groupReadMessages = 100", () => {
-  assert.equal(DEFAULT_COMPACT_GROUP_READ_MESSAGES, 100);
-  const { config, source } = loadWith({});
+test("缺省 compact.maxTokens = 25000，voiceHintProbability = 0.2", () => {
+  assert.equal(DEFAULT_COMPACT_MAX_TOKENS, 25_000);
+  const { config, source, problems } = loadWith({});
   assert.equal(source, "file");
-  assert.equal(config.compact.groupReadMessages, 100);
+  assert.deepEqual(problems, []);
   assert.equal(config.compact.maxTokens, 25_000);
+  assert.equal(config.voiceHintProbability, 0.2);
+  assert.ok(!("groupReadMessages" in config.compact), "groupReadMessages 已从受控字段移除");
 });
 
-test("合法区间 10..2000 原样生效（含浮点向下取整）", () => {
-  assert.equal(loadWith({ compact: { groupReadMessages: 10 } }).config.compact.groupReadMessages, 10);
-  assert.equal(loadWith({ compact: { groupReadMessages: 2000 } }).config.compact.groupReadMessages, 2000);
-  assert.equal(loadWith({ compact: { groupReadMessages: 150.9 } }).config.compact.groupReadMessages, 150);
-  assert.equal(loadWith({ compact: { groupReadMessages: "300" } }).config.compact.groupReadMessages, 300);
+test("compact.maxTokens / byModel 原样生效", () => {
+  assert.equal(loadWith({ compact: { maxTokens: 40_000 } }).config.compact.maxTokens, 40_000);
+  assert.deepEqual(loadWith({ compact: { byModel: { "zai-coding-cn/glm-5.3-flash": 30_000 } } }).config.compact.byModel, { "zai-coding-cn/glm-5.3-flash": 30_000 });
+  const bad = loadWith({ compact: { maxTokens: 999 } });
+  assert.equal(bad.config.compact.maxTokens, 25_000);
+  assert.ok(bad.problems.some((p) => p.includes("maxTokens")));
 });
 
-test("越界或非整数回落默认 100 并报告问题", () => {
-  for (const bad of [9, 2001, -1]) {
-    const { config, problems } = loadWith({ compact: { groupReadMessages: bad } });
-    assert.equal(config.compact.groupReadMessages, 100, String(bad));
-    assert.ok(problems.some((p) => p.includes("groupReadMessages")), `${bad}: ${problems.join(";")}`);
+test("旧 groupReadMessages 与 maxEntries / maxChars 同待遇：兼容忽略、给停用提示、不报未知字段", () => {
+  const { config, problems } = loadWith({ compact: { groupReadMessages: 120, maxEntries: 200, maxChars: 50_000 } });
+  assert.equal(config.compact.maxTokens, 25_000);
+  assert.ok(problems.some((p) => p.includes("compact.groupReadMessages 已停用")), problems.join(";"));
+  assert.ok(problems.some((p) => p.includes("compact.maxEntries 已停用")));
+  assert.ok(!problems.some((p) => p.includes("不是受控字段")), `旧停用键不得按未知字段报：${problems.join(";")}`);
+  // 旧值无论合法与否都不再校验（已不是受控字段）
+  const weird = loadWith({ compact: { groupReadMessages: "abc" } });
+  assert.ok(weird.problems.every((p) => p.includes("已停用")), weird.problems.join(";"));
+});
+
+test("voiceHintProbability：0–1 的小数原样生效（含 0 关闭、1 必触发）", () => {
+  for (const ok of [0, 0.35, 1]) {
+    const { config, problems } = loadWith({ voiceHintProbability: ok });
+    assert.equal(config.voiceHintProbability, ok);
+    assert.deepEqual(problems, []);
   }
 });
 
-test("groupReadMessages 是受控字段：不再报未知键", () => {
-  const { problems } = loadWith({ compact: { groupReadMessages: 120 } });
-  assert.deepEqual(problems, []);
+test("voiceHintProbability：<0 / >1 / 非数字拦截并回落缺省 0.2", () => {
+  for (const bad of [-0.1, 1.5, 2, "abc", "", true, null, {}, []]) {
+    const { config, problems } = loadWith({ voiceHintProbability: bad });
+    assert.equal(config.voiceHintProbability, 0.2, String(bad));
+    assert.ok(problems.some((p) => p.includes("voiceHintProbability")), `${JSON.stringify(bad)}: ${problems.join(";")}`);
+  }
+  // 数字串兼容（与其它数值字段一致）
+  assert.equal(loadWith({ voiceHintProbability: "0.5" }).config.voiceHintProbability, 0.5);
+});
+
+test("engageSettingsOf 不受语音概率与换页字段影响", () => {
+  const { config } = loadWith({ voiceHintProbability: 1 });
+  assert.deepEqual(engageSettingsOf(config, "qq:group:42"), ENGAGE_DEFAULTS);
 });

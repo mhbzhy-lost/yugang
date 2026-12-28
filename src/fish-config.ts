@@ -169,8 +169,6 @@ export interface CompactConfig {
   maxTokens: number;
   /** provider 或 provider/model → token 阈值；精确模型键优先于 provider 键。 */
   byModel: Record<string, number>;
-  /** 群聊按事件流工具真实读取条数直接起新页的阈值（零 LLM 摘要）；10..2000，缺省 200。 */
-  groupReadMessages: number;
 }
 
 /** 当前主模型实际使用的换页阈值：精确 provider/model 覆盖优先，其次 provider，最后默认。 */
@@ -414,6 +412,11 @@ export interface FishConfig {
   /** 表情包跨轮冷却（分钟）：同一群两次配图之间的最短间隔。 */
   memeCooldownMinutes: number;
   /**
+   * 语音轻推概率（voice_hints）：群聊 [特别关注] / [主人] 与私聊 [主人] 发言时，本轮在 round 块附一条
+   * say_voice 提醒的掷骰概率。0–1 的小数，缺省 0.2；0 = 关闭，1 = 每轮必推。热生效。
+   */
+  voiceHintProbability: number;
+  /**
    * GIF 自动收图豁免（2026-11-10 改配置）：true = 群里来的 inbound/ 动图允许鱼自己在
    * ambient 轮判断入库（行内双边收录标记引导）；false（缺省）= 动图同静态图，
    * 只有主人点头的轮才能收 meme_add。
@@ -541,26 +544,16 @@ const checkCompactTokens = checkBySchema(num({ minimum: 1_000, maximum: 1_000_00
 });
 
 export const DEFAULT_COMPACT_MAX_TOKENS = 25_000;
-/** 群聊一页经 read_stream / grep_stream 读满多少条就直接起新页（零 compact LLM 总结，记忆抽提异步解耦）。 */
-export const DEFAULT_COMPACT_GROUP_READ_MESSAGES = 100;
-const checkCompactGroupRead = checkBySchema(num({ minimum: 10, maximum: 2_000 }), "compact.groupReadMessages 必须在 10–2000", {
-  preprocess: coerceNumericInput,
-  normalize: Math.floor,
-});
 
 function checkCompact(raw: unknown): FieldCheck {
   if (!isPlainObject(raw)) return { ok: false, reason: "compact 必须是对象" };
   const c = raw;
   const problems: string[] = [];
-  for (const legacy of ["maxEntries", "maxChars"]) {
+  for (const legacy of ["groupReadMessages", "maxEntries", "maxChars"]) {
     if (c[legacy] !== undefined) problems.push(`compact.${legacy} 已停用，换页只按 tokens`);
   }
   const maxTokens = c["maxTokens"] === undefined ? { ok: true, value: DEFAULT_COMPACT_MAX_TOKENS } as FieldCheck<number> : checkCompactTokens(c["maxTokens"]);
   if (!maxTokens.ok) return { ok: false, reason: "compact.maxTokens 必须在 1000–1000000" };
-  const groupReadMessages = c["groupReadMessages"] === undefined
-    ? { ok: true, value: DEFAULT_COMPACT_GROUP_READ_MESSAGES } as FieldCheck<number>
-    : checkCompactGroupRead(c["groupReadMessages"]);
-  if (!groupReadMessages.ok) return { ok: false, reason: "compact.groupReadMessages 必须在 10–2000" };
   const byModel: Record<string, number> = {};
   const rawOverrides = c["byModel"];
   if (rawOverrides !== undefined && !isPlainObject(rawOverrides)) {
@@ -581,7 +574,6 @@ function checkCompact(raw: unknown): FieldCheck {
     ok: true,
     value: {
       maxTokens: maxTokens.value,
-      groupReadMessages: groupReadMessages.value,
       ...(rawOverrides !== undefined ? { byModel } : {}),
     },
     ...(problems.length > 0 ? { problems } : {}),
@@ -1435,6 +1427,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "compact", effect: "hot", check: checkCompact },
   { name: "toolTimeoutSeconds", effect: "restart", check: rangedCheck("toolTimeoutSeconds", 5, 600) },
   { name: "memeCooldownMinutes", effect: "hot", check: rangedCheck("memeCooldownMinutes", 0, 240) },
+  { name: "voiceHintProbability", effect: "hot", check: rangedCheck("voiceHintProbability", 0, 1) },
   { name: "gifAutoCollect", effect: "hot", check: boolCheck("gifAutoCollect 必须是 true/false") },
   { name: "drawEnabled", effect: "hot", check: boolCheck("drawEnabled 必须是 true/false") },
   {
@@ -1510,8 +1503,9 @@ const DEFAULTS: FishConfig = {
   news: NEWS_DEFAULTS,
   sendPacingSeconds: 6,
   thinking: false,
-  compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, groupReadMessages: DEFAULT_COMPACT_GROUP_READ_MESSAGES, byModel: {} },
+  compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
   memeCooldownMinutes: 8,
+  voiceHintProbability: 0.2,
   voices: {},
   voiceHotFix: {},
   toolTimeoutSeconds: 30,

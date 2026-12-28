@@ -133,7 +133,7 @@ export function renderBrowseOpportunity(messages: MessageTable, topic: string): 
   ].join("\n");
 }
 
-/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → [记忆参考] → look 提示。 */
+/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → [记忆参考]（look 提示统一走 finalizeRoundText 的 round 块）。 */
 export function assembleRoundContent(
   base: string,
   options: {
@@ -143,7 +143,6 @@ export function assembleRoundContent(
     slangHint?: string;
     /** 宿主轮内动态记忆召回尾段（fish.recallMemoryHint，已含 [记忆参考] 首行）；空或不传不插段。 */
     memoryHint?: string;
-    lookHint?: boolean;
   },
   messages: MessageTable,
 ): string {
@@ -152,7 +151,6 @@ export function assembleRoundContent(
   if ((options.tags?.length ?? 0) > 0) sections.push((options.tags ?? []).join("\n"));
   if (options.slangHint && options.slangHint.length > 0) sections.push(options.slangHint);
   if (options.memoryHint && options.memoryHint.length > 0) sections.push(options.memoryHint);
-  if (options.lookHint) sections.push(requireMessage(messages, "image_look_hint"));
   return sections.filter((section) => section.length > 0).join("\n\n");
 }
 
@@ -192,6 +190,23 @@ function hasRoundLinePrefix(text: string, prefix: string): boolean {
   return existingRoundReminderLines(text).some((line) => line.startsWith(prefix));
 }
 
+/** 仅按 `<system-reminder kind="round">` 块内整行精确判断某条提示是否已存在。 */
+function hasRoundLineExact(text: string, line: string): boolean {
+  return existingRoundReminderLines(text).some((item) => item === line);
+}
+
+/** round 块内是否已有内联图片提示：`图片：` 前缀行但排除同为 `图片：` 开头的 image_look_hint。 */
+function hasRoundInlineImageLine(text: string, messages: MessageTable): boolean {
+  const prefix = hintPrefixOf(messages, "round_inline_image_hint");
+  const lookHint = requireMessage(messages, "image_look_hint");
+  return existingRoundReminderLines(text).some((line) => line.startsWith(prefix) && line !== lookHint);
+}
+
+/** round 块内是否为内联图片提示行（`图片：` 前缀，排除 image_look_hint）。 */
+function isInlineImageHintLine(line: string, messages: MessageTable): boolean {
+  return line.startsWith(hintPrefixOf(messages, "round_inline_image_hint")) && line !== requireMessage(messages, "image_look_hint");
+}
+
 /** 往既有文本追加（或合并进唯一 `<system-reminder kind="round"...>` 块，仅匹配文本末尾的真实宿主块，防 `[记忆参考]` 劫持）。 */
 function appendToRoundReminderBlock(content: string, newLines: readonly string[], id?: string): string {
   const clean = newLines
@@ -224,8 +239,6 @@ export interface ConditionalRoundHintOptions {
   hasInlineImages?: boolean;
   /** 宿主显式布尔值优先（来自已授权 videoRefs）；显式传 false 时绝不回退扫描不可信正文。 */
   hasVideoAttachments?: boolean;
-  /** 宿主在 gifAutoCollect=true 且真实注入了直发 GIF 标记时传 true，在非信任区外给出可信授权提示。 */
-  hasGifAutoCollect?: boolean;
   /** 本轮有需经 look 才能看的非内联图（宿主事实，缺省 false，绝不扫描正文）。 */
   hasLookImages?: boolean;
   /** 本轮含 B 站视频链接（b23.tv 短链 / BV 链接；宿主事实，缺省 false，绝不扫描正文）。 */
@@ -293,9 +306,14 @@ function collectConditionalRoundHintLines(
     options.hasInlineImages !== undefined
       ? options.hasInlineImages
       : /\[图片#\d+\s+inbound\//.test(content);
-  if (hasInlineImage && !hasRoundLinePrefix(checkExistingIn, hintPrefixOf(options.messages, "round_inline_image_hint"))) {
+  if (hasInlineImage && !hasRoundInlineImageLine(checkExistingIn, options.messages)) {
     const hint = requireMessage(options.messages, "round_inline_image_hint");
     if (hint) hints.push(hint);
+  }
+  // 内联图与非内联图可同时存在：两条各判各的，同为 图片： 前缀靠整行精确区分
+  if (options.hasLookImages === true) {
+    const hint = requireMessage(options.messages, "image_look_hint");
+    if (hint && !hasRoundLineExact(checkExistingIn, hint)) hints.push(hint);
   }
 
   if (options.hasOtherExternalLinks === true && !hasRoundLinePrefix(checkExistingIn, hintPrefixOf(options.messages, "round_external_link_hint"))) {
@@ -338,13 +356,13 @@ function parseRoundReminderPart(part: string): { id?: string; lines: string[] } 
 
 /**
  * 多模态主模型轮内降级纯文本兜底时，同步改写文本中的宿主图片提示：
- * 只操作 `<system-reminder kind="round"...>` 内的 `图片：…` 行与历史旧 `[图片提示]` 段落，
- * 绝不碰 `<system-reminder kind="style"...>` 动态块；`image_look_hint` 插在任何 `<system-reminder`
- * 块之前（兼容私聊仅有 `kind="style"` 块时也守住 Block 2 绝对末尾位置）。
+ * 只操作 `<system-reminder kind="round"...>` 内的内联 `图片：…` 行与历史旧 `[图片提示]` 段落（原位换成 `image_look_hint`，
+ * 无 round 块则新建一个），绝不碰 `<system-reminder kind="style"...>` 动态块；新建的 round 块插在任何
+ * `<system-reminder` 块之前（兼容私聊仅有 `kind="style"` 块时也守住 Block 2 绝对末尾位置）。幂等。
  */
 export function rewriteInlineHintToLookFallback(content: string, messages: MessageTable): string {
   const lookHint = requireMessage(messages, "image_look_hint");
-  const imagePrefix = hintPrefixOf(messages, "round_inline_image_hint");
+  const nonce = content.match(/<untrusted_(?:group|private)_chat id="([^"]*)">/)?.[1];
   const lines = content.split("\n");
   const bounds = findChatBounds(lines, messages);
 
@@ -354,22 +372,36 @@ export function rewriteInlineHintToLookFallback(content: string, messages: Messa
       .map((part) => part.trim())
       .filter((part) => part.length > 0 && !part.startsWith(LEGACY_INLINE_IMAGE_HINT_OPEN));
 
-    // 1. 移除 round 块内的旧 图片：… 行，保留其它护栏行
+    // 1. 首个 round 块：内联图片行原位换成 image_look_hint（已有则不重复）；其余 round 块只剥内联图片行
+    let placed = false;
     for (let i = 0; i < parts.length; i++) {
       const parsed = parseRoundReminderPart(parts[i]!);
       if (!parsed) continue;
-      const kept = parsed.lines.filter((line) => !line.startsWith(imagePrefix));
-      parts[i] = kept.length > 0 ? wrapSystemReminder(kept, { kind: "round", ...(parsed.id ? { id: parsed.id } : {}) }) : "";
+      if (!placed) placed = parsed.lines.includes(lookHint);
+      const kept: string[] = [];
+      for (const line of parsed.lines) {
+        if (!isInlineImageHintLine(line, messages)) kept.push(line);
+        else if (!placed) {
+          kept.push(lookHint);
+          placed = true;
+        }
+      }
+      if (!placed) {
+        kept.push(lookHint);
+        placed = true;
+      }
+      parts[i] = wrapSystemReminder(kept, { kind: "round", ...(parsed.id ? { id: parsed.id } : {}) });
     }
     const cleaned = parts.filter((part) => part.length > 0);
 
-    // 2. 插入 image_look_hint 到任何 <system-reminder 或旧 [身份锚点 之前（守住 Block 2 绝对末尾）
-    if (!cleaned.some((part) => part.includes(lookHint))) {
+    // 2. 原本无 round 块：新建 round 块放 image_look_hint，插在任何 <system-reminder 或旧 [身份锚点 之前（守住 Block 2 绝对末尾）
+    if (!placed) {
+      const block = wrapSystemReminder([lookHint], { kind: "round", ...(nonce ? { id: nonce } : {}) });
       const insertBeforeIdx = cleaned.findIndex(
         (part) => ANY_SYSTEM_REMINDER_OPEN_RE.test(part) || part.startsWith(LEGACY_IDENTITY_ANCHOR_OPEN),
       );
-      if (insertBeforeIdx >= 0) cleaned.splice(insertBeforeIdx, 0, lookHint);
-      else cleaned.push(lookHint);
+      if (insertBeforeIdx >= 0) cleaned.splice(insertBeforeIdx, 0, block);
+      else cleaned.push(block);
     }
 
     return cleaned.join("\n\n");
@@ -385,13 +417,12 @@ export function rewriteInlineHintToLookFallback(content: string, messages: Messa
 
 /**
  * 全页剥图清理历史已结算轮次的 user 消息时，仅移除 `<system-reminder kind="round"...>` 内的
- * `图片：…` 行（若删空则移除整块）与旧格式 `[图片提示]` 段落，绝不触碰 `kind="style"` 块，
+ * 内联 `图片：…` 行（同前缀的 `image_look_hint` 不删；若删空则移除整块）与旧格式 `[图片提示]` 段落，绝不触碰 `kind="style"` 块，
  * 也绝不注入 `[本轮要求]`。
  */
 export function stripInlineImageHintOnly(content: string, messages: MessageTable): string {
   const lines = content.split("\n");
   const bounds = findChatBounds(lines, messages);
-  const imagePrefix = hintPrefixOf(messages, "round_inline_image_hint");
   const stripTail = (tail: string): string =>
     tail
       .split(/\n\s*\n/)
@@ -400,7 +431,7 @@ export function stripInlineImageHintOnly(content: string, messages: MessageTable
         if (!trimmed || trimmed.startsWith(LEGACY_INLINE_IMAGE_HINT_OPEN)) return "";
         const parsed = parseRoundReminderPart(trimmed);
         if (!parsed) return part;
-        const kept = parsed.lines.filter((line) => !line.startsWith(imagePrefix));
+        const kept = parsed.lines.filter((line) => !isInlineImageHintLine(line, messages));
         return kept.length > 0
           ? wrapSystemReminder(kept, { kind: "round", ...(parsed.id ? { id: parsed.id } : {}) })
           : "";
@@ -667,6 +698,8 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   isSubagentResult?: boolean;
   /** 群聊三触发极短唤醒句：跳过 `<untrusted_group_chat>` 围栏与身份锚点。 */
   skipChatFence?: boolean;
+  /** 本轮语音轻推行（宿主按概率掷出的 voice_hints 文案）：并入 round 块，排在 round_action_directive 之前；空或不传不插行。 */
+  voiceHints?: readonly string[];
 }
 
 /** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
@@ -705,8 +738,11 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
       hasBiliVideoLinks: options.hasBiliVideoLinks,
       hasVideoCommentary: options.hasVideoCommentary,
       hasOtherExternalLinks: options.isGroup && options.hasOtherExternalLinks === true,
-      hasGifAutoCollect: options.hasGifAutoCollect,
     }, ""));
+    for (const hint of options.voiceHints ?? []) {
+      const line = hint.trim();
+      if (line.length > 0 && !roundLines.includes(line)) roundLines.push(line);
+    }
   }
   if (anchorLine) roundLines.push(anchorLine);
   if (options.inflightHint && options.inflightHint.trim().length > 0) {

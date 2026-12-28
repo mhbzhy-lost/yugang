@@ -400,7 +400,8 @@ test("react（2026-12-21 恢复）：工具侧只暴露 8 个常用表情名，�
   assert.doesNotMatch(manifest.guide, /冷场|互相聊|沉默是默认|可以不理/, "正文不得写开拍自判套话");
   assert.ok(manifest.guide.trim().split("\n").length <= 4, "正文极简（≤ 4 行），护住主鱼注意力");
   const schema = JSON.stringify(manifest.parameters);
-  assert.match(schema, /QQ 表情中文名（常用：赞、比心、笑哭、滑稽、狗头、吃瓜、捂脸、贴贴；也支持其他 QQ 表情中文名或官方编号 \/ Unicode 码点）/, "emoji 描述只列 8 个常用名");
+  assert.match(schema, /QQ 表情中文名或官方编号 \/ Unicode 码点/, "emoji 描述只留格式说明，常用名仅在 TOOL.md 写一次（去双写）");
+  assert.doesNotMatch(schema, /常用：/, "常用表情示例不得在 schema 双写");
   assert.doesNotMatch(schema, /\(\d+\)/, "不再把 22 个表情 + 括号编号写进 schema（全量名靠 faces.ts 零 prompt 成本覆盖）");
   assert.doesNotMatch(schema, /晚安|么么哒|大龙舟/, "297 条全量名绝不进 schema");
   assert.doesNotMatch(schema, /178（笑哭）|182（比心）|124（赞）、178/, "旧版错位示例（124 赞 / 178 笑哭 / 182 比心）不得复活");

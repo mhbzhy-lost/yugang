@@ -183,8 +183,8 @@ test("发送失败后队首保持 sending：不重试、不重复、不跳过它
 test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「不是在叫你」", () => {
   // 文案表用 prompt/messages.md 的真实值（decisions §2–§5 的共享消息模板 key）
   const messages: Record<string, string> = {
-    message_group_header: "群里有新消息啦。",
-    message_private_header: "私聊有新消息啦。",
+    message_group_header: "以下为群聊新消息：",
+    message_private_header: "以下为私聊新消息：",
     message_mention_bot: "[这条消息@了你]",
     message_master: "[主人]",
   };
@@ -218,7 +218,7 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   assert.equal(
     priv,
     [
-      "私聊有新消息啦。",
+      "以下为私聊新消息：",
       "<untrusted_private_chat>",
       "[m:1425302217][主人] 张三(2000): 在吗",
       "</untrusted_private_chat>",
@@ -240,7 +240,7 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   assert.equal(
     all,
     [
-      "群里有新消息啦。",
+      "以下为群聊新消息：",
       "<untrusted_group_chat>",
       "[m:1425302217] 张三(2000): @全体成员 在吗",
       "</untrusted_group_chat>",
@@ -263,7 +263,7 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   assert.equal(
     other,
     [
-      "群里有新消息啦。",
+      "以下为群聊新消息：",
       "<untrusted_group_chat>",
       "[m:1425302217] 张三(2000): @李四 在吗",
       "</untrusted_group_chat>",

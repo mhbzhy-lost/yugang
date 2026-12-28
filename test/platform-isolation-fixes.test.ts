@@ -256,7 +256,7 @@ test("接线守卫：privateChatStage / runPreparedPrivateBatch 接入与群聊�
   assert.match(stage, /gifFrames: plan\.gifFrames/);
   assert.match(stage, /sameSentByRef: plan\.sameSentByRef/);
   assert.match(stage, /tags: plan\.tags/);
-  assert.match(stage, /lookHint: plan\.lookHint/);
+  assert.match(stage, /hasMasterSpeaker: entries\.some\([^\n]*isMasterUserOn\(masters, platformOfChatKey\(chatKey\), entry\.msg\.userId\)\), \.\.\.\(plan\.lookHint \? \{ hasLookImages: true \} : \{\}\),/, "look 提示经 hasLookImages 走 finalizeRoundText，并按本批发言人传 hasMasterSpeaker");
   assert.match(stage, /imageBlocks: plan\.blocks/);
 });
 

@@ -111,9 +111,11 @@ import {
   registry,
   senderHistoryKey,
   usage,
+  voiceConfigFor,
   waitAmbientClear,
   watchedByChat,
 } from "./state.ts";
+import { appendVoiceHintLines, renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
 
 /* 自由拍（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
@@ -144,6 +146,12 @@ export interface SubmitRoundInput {
   hasGifAutoCollect?: boolean;
   /** 本轮有需经 look 才能看的非内联图（宿主事实，与 image_look_hint 同源；缺省不提示，绝不扫描正文）。 */
   hasLookImages?: boolean;
+  /** 本轮批消息里含 [特别关注] 发言者（与 withContext 打标签同口径：主人不算特别关注）。 */
+  hasWatchedSpeaker?: boolean;
+  /** 本轮批消息里含 [主人] 发言者（私聊即主人本人）。 */
+  hasMasterSpeaker?: boolean;
+  /** 语音轻推掷骰（仅供测试注入；缺省 Math.random）。 */
+  voiceHintRandom?: () => number;
   /** 本轮含 B 站视频链接（b23.tv 短链 / BV 链接；宿主从结构化消息判定，缺省不提示）。 */
   hasBiliVideoLinks?: boolean;
   /** B 站链接旁有群友评论/吐槽（同语境；宿主从结构化消息判定，缺省不提示）。 */
@@ -605,13 +613,42 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       await absorbSecrets(conv);
 
-      // 回注轮（subagent_result）帧里自带结论，媒体/链接/收图提示一律关闭；外链提示仅群聊轮输出
       const isSubagentResult = roundKind === "subagent_result";
       const isGroup = isGroupChatKey(chatKey);
+      // 回注轮（subagent_result）帧里自带结论，媒体/链接/语音提示一律关闭；外链提示仅群聊轮输出
+      // 语音轻推（voice_hints）：群聊 [特别关注]/[主人]、私聊 [主人]，概率取热配 voiceHintProbability（缺省 0.2，0 关、1 必中）；
+      // 平台不支持语音或该人格未配音色即 fail-closed。
+      const voiceProbability = fishConfig().config.voiceHintProbability;
+      const voiceHints: string[] = [];
+      if (!isSubagentResult) {
+        const hasVoiceCapability = registry.forChatKey(chatKey)?.capabilities.voice !== false
+          && Boolean(voiceConfigFor(mappingKeys.get(String(conv.id)) ?? chatKey)?.url);
+        if (isGroup) {
+          appendVoiceHintLines({
+            lines: voiceHints,
+            isGroup,
+            hasVoiceCapability,
+            hasWatchedSpeaker: input.hasWatchedSpeaker === true,
+            hasMasterSpeaker: input.hasMasterSpeaker === true,
+            probability: voiceProbability,
+            random: input.voiceHintRandom,
+            messages: fish.prompts.messages,
+          });
+        } else if (isPrivateChatKey(chatKey) && shouldHintMasterVoice({
+          hasVoiceCapability,
+          hasMasterSpeaker: input.hasMasterSpeaker === true,
+          probability: voiceProbability,
+          random: input.voiceHintRandom,
+        })) {
+          const line = renderPrivateMasterVoiceHint(fish.prompts.messages);
+          if (line) voiceHints.push(line);
+        }
+      }
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
         isSubagentResult,
+        voiceHints,
         persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
         roundNow: input.roundNow,
         hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && !isSubagentResult,
@@ -620,7 +657,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         hasBiliVideoLinks: input.hasBiliVideoLinks === true && !isSubagentResult,
         hasVideoCommentary: input.hasVideoCommentary === true && !isSubagentResult,
         hasOtherExternalLinks: isGroup && input.hasOtherExternalLinks === true && !isSubagentResult,
-        hasGifAutoCollect: input.hasGifAutoCollect === true && !isSubagentResult,
         inflightHint: inflightHint?.(chatKey) ?? "",
         chatDrawEnabled: chatDrawReadyOf?.(chatKey) === true,
       });
@@ -1126,6 +1162,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
       return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
     };
+    const burstKey = (anchor as { chatKey: string }).chatKey;
     const plan = await planRoundImages(
       anchor,
       messages,
@@ -1155,8 +1192,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
       sameSentByRef: plan.sameSentByRef,
-      watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
+      watched: (userId) => watchedByChat.get(baseChatKey(burstKey))?.has(String(userId)) === true,
       now: roundNow,
+      // 群内客观身份锚（你当前的身份为：…）：仅群聊注入
+      ...(isGroupChatKey(burstKey) ? { brainIdentity: personaOf(mappingKeys.get(String(conv.id)) ?? burstKey) } : {}),
     });
     let recentForward: ForwardAttachment | undefined;
     if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
@@ -1214,10 +1253,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const content = assembleRoundContent(roundContext.content, {
       ...(recentForward ? { recentForward } : {}),
       tags: plan.tags,
-      ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
-      ...(memoryHint ? { memoryHint } : {}),
-      lookHint: plan.lookHint,
-    }, fish.prompts.messages);
+        ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
+        ...(memoryHint ? { memoryHint } : {}),
+      }, fish.prompts.messages);
 
     const quotedText = quotedTextOfRound(messages, fish.prompts.messages);
     let spoke = false;
@@ -1237,6 +1275,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
       ...(plan.lookHint ? { hasLookImages: true } : {}),
+      hasWatchedSpeaker: messages.some((m) =>
+        !isMasterUser(masters, platformOfChatKey(burstKey) ?? "qq", m.userId)
+        && watchedByChat.get(baseChatKey(burstKey))?.has(String(m.userId)) === true),
+      hasMasterSpeaker: messages.some((m) => isMasterUser(masters, platformOfChatKey(burstKey) ?? "qq", m.userId)),
       inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
       ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
       ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
@@ -1290,8 +1332,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }) || (item.quoted?.images ?? []).some((ref) => ref !== "" && !imagePlan.numbers.has(ref)),
     );
     const videoCtx = detectRoundVideoContext(fresh);
-    const collectHint = fishConfig().config.gifAutoCollect ? (fish.prompts.messages["image_gif_collect_hint"] ?? "") : "";
-    let hasGifAutoCollect = false;
+    const shardPersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
     const rewriteRefs = new Set<string>([...imagePlan.numbers.keys(), ...imagePlan.sameSentByRef.keys()]);
     const renderFresh = rewriteRefs.size > 0
       ? fresh.map((item) => {
@@ -1306,10 +1347,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             const frames = imagePlan.gifFrames.get(ref);
             if (frames !== undefined) {
               tag = gifTagOf(n, ref, frames, fish.prompts.messages, same);
-              if (collectHint.length > 0) {
-                tag = `${tag}${collectHint}`;
-                hasGifAutoCollect = true;
-              }
             } else {
               tag = imageTagOf(n, ref, fish.prompts.messages, same);
             }
@@ -1328,7 +1365,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       fish.prompts.messages,
       (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
       (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
-      { referenceNow: roundNow },
+      { referenceNow: roundNow, brainIdentity: shardPersona },
     );
     const quoted = renderOpenQuotedText(
       fresh,
@@ -1353,7 +1390,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     ]);
     for (const hint of enrichHints) sections.push(hint);
     if (memoryHint !== undefined) sections.push(memoryHint);
-    if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
     const content = sections.filter((s) => s.length > 0).join("\n\n");
     const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
     let spoke = false;
@@ -1367,8 +1403,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       entryKind: MEMORY_ENGAGE_KIND,
       quoteIds: quoteIdsOf(fresh),
       videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
-      ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
       ...(hasLookImages ? { hasLookImages: true } : {}),
+      hasWatchedSpeaker: fresh.some((item) =>
+        !isMasterUser(masters, shardPlatform ?? "qq", item.userId)
+        && watchedByChat.get(baseChatKey(chatKey))?.has(String(item.userId)) === true),
+      hasMasterSpeaker: fresh.some((item) => isMasterUser(masters, shardPlatform ?? "qq", item.userId)),
       ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
       ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
       ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
