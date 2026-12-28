@@ -71,11 +71,14 @@
 - `SUPERSEDE`：仅限带 `f-` id 的人物事实（`type: "fact"`）；与「已知事实」矛盾、**并且有新的状态可写**时用——把被取代那条的 id 抄进 factId（只能抄已知事实里出现过的 id），subject 按那条 id 所属的人物写；系统会机械核对，id 对不上就整条丢弃。text 写取代它的新事实。若已记说法（`[已记说法]`）含义有变化或补充，仍用 `ADD` `lore` 输出（由后续合并处理）
 - `EXPIRE`：仅限带 `f-` id 的人物事实（`type: "fact"`）；与「已知事实」矛盾、**但没有新状态可写**时用——只填 `factId`、逐字 `quote` 与 `confidence: "high"`，
   不需要 text 和 source。系统会核对 quote 是否真的出现在本页群友的发言里，对不上整条丢弃
-- `SKIP`：过不了试金石的、拿不准的——不要输出候选，把条数报进 skipped
+- `SKIP`：过不了试金石的、拿不准的、对话里没有明确依据的——不要输出候选，把条数报进 skipped
 
 ## confidence 与 signal
 
-- confidence 三档：high（对话里有明确依据）/ medium（依据不够硬但值得主人过目）/ low（多半靠猜）。**low 不要报**，直接计入 skipped
+- 候选默认直入本会话的人格私有库（记忆按来源会话自动隔离，不再有「留给主人过目」这一档）：
+  只有对话里有明确依据（本人明说 / 群友明确更正 / 当场可观察）才报，confidence 写 `high`
+- confidence 三档里只报 `high`；`medium`（依据不够硬）与 `low`（多半靠猜）**一律不报**，
+  没有明确对话依据就整条 SKIP，把条数计入 skipped
 - 每条候选标 signal 数组，只允许两类：
   - `"people"`：这条的主体在「已知事实」的人物名单里（已有档案的人）；card 看任一 subject 命中
   - `"conflict"`：这条是 SUPERSEDE 或 EXPIRE（与现有事实冲突 / 已过时）

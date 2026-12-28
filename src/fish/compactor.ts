@@ -2,9 +2,13 @@
  * installCompactor：上下文压缩 + 记忆抽取/去重/自动更新的接线（2026-11-05 从 harness.ts 拆出）。
  *
  * 压缩器本身在 src/compact.ts；这里负责把模型、prompt、harness、公共/私有记忆
- * doc 的读写口接上：纯新 ADD 入待审，同群待审撞车原地替换，已入库记忆的
- * SUPERSEDE / EXPIRE / loreUpdates 经校验（公共层事务外过 AI 脱敏，失败 fail closed）
- * 与事务内 TOCTOU 重验后自动生效。没有 options.compact 时返回 undefined（不压）。
+ * doc 的读写口接上（2026-12-28 起）：
+ *   - 人格私有库（MemoryPrivateDoc）：autoPrivate 与全部纯新 ADD / 回退项默认直入，
+ *     经事务内 TOCTOU 重验后原子落库，落库即算向量（fail-open）；
+ *   - 公有层（MemoryDoc）：绝不自动改写文本，只推进 lastExtractAt；含新文本的公共更新
+ *     一律转入 MemoryPendingDoc 待人工批准；
+ *   - 无私有层（无来源会话键）时 fail closed：全部退回待审。
+ * 没有 options.compact 时返回 undefined（不压）。
  */
 import type { Harness } from "@earendil-works/pi-durable";
 import { createCompactor, MemoryExtractError, type Compactor } from "../compact.ts";
@@ -17,7 +21,6 @@ import {
   isPatchEmpty,
   mergeMemoryStates,
   newPendingId,
-  publicizePatch,
   reconcileExtractedPatch,
   renderKnownMemoryForExtract,
   replacePendingItem,
@@ -29,7 +32,9 @@ import {
   type MemoryState,
 } from "../memory/index.ts";
 import { privateMemoryKeyOf } from "../memory/scope.ts";
+import { readOrWarmMemoryVectors } from "../memory/vectors.ts";
 import { isPrivateChatKey } from "../channel/address.ts";
+import { MEMORY_VECTORS_PATH } from "../paths.ts";
 import { MemoryDoc, MemoryPendingDoc, MemoryPrivateDoc } from "../store.ts";
 import type { FishBase } from "./base.ts";
 import type { MemorySnapshotParts } from "./memory-snapshot.ts";
@@ -42,20 +47,64 @@ function writeMemoryDraft(draft: MemoryState, next: MemoryState): void {
   delete (draft as { feedback?: unknown }).feedback;
 }
 
-/** 合并多个纯 ADD patch（TOCTOU 退回项并回 pendingAdd 时使用）。 */
-function mergePendingPatches(patches: readonly MemoryPatch[]): MemoryPatch {
+/** 拼接多个 patch 的全部通道（含 supersede / loreUpdates / expire），纯函数：落库分流与单测共用。 */
+function concatMemoryPatches(patches: readonly MemoryPatch[]): MemoryPatch {
   const people: NonNullable<MemoryPatch["people"]> = [];
   const lore: NonNullable<MemoryPatch["lore"]> = [];
+  const loreUpdates: NonNullable<MemoryPatch["loreUpdates"]> = [];
   const cards: NonNullable<MemoryPatch["cards"]> = [];
+  const supersede: NonNullable<MemoryPatch["supersede"]> = [];
+  const expire: NonNullable<MemoryPatch["expire"]> = [];
   for (const p of patches) {
     if (p.people?.length) people.push(...p.people);
     if (p.lore?.length) lore.push(...p.lore);
+    if (p.loreUpdates?.length) loreUpdates.push(...p.loreUpdates);
     if (p.cards?.length) cards.push(...p.cards);
+    if (p.supersede?.length) supersede.push(...p.supersede);
+    if (p.expire?.length) expire.push(...p.expire);
   }
   return {
     ...(people.length > 0 ? { people } : {}),
     ...(lore.length > 0 ? { lore } : {}),
+    ...(loreUpdates.length > 0 ? { loreUpdates } : {}),
     ...(cards.length > 0 ? { cards } : {}),
+    ...(supersede.length > 0 ? { supersede } : {}),
+    ...(expire.length > 0 ? { expire } : {}),
+  };
+}
+
+/** 换页抽取的落库分流结果：私有直入 patch 与转待审 patch（互不重叠）。 */
+export interface MemoryWriteTargets {
+  /** 原子写入人格私有库的 patch；无私有层时恒为空对象。 */
+  privatePatch: MemoryPatch;
+  /** 转入待审库的 patch（公有层更新 / 无私有层时的全部内容）。 */
+  pendingPatch: MemoryPatch;
+}
+
+/**
+ * 落库分流纯函数（2026-12-28）：
+ *   - 有私有层：autoPrivate（事务内重验后）+ pendingAdd + TOCTOU 回退项 + 待审替换失败项
+ *     全部直入私有库；autoPublic 整体转待审（公有层绝不自动改写文本）。
+ *   - 无私有层：fail closed，全部转待审，私有 patch 为空。
+ */
+export function splitMemoryWriteTargets(input: {
+  autoPrivate: MemoryPatch;
+  autoPublic: MemoryPatch;
+  pendingAdd: MemoryPatch;
+  fallbackAdds?: readonly MemoryPatch[];
+  pendingFallback?: readonly MemoryPatch[];
+  hasPrivate: boolean;
+}): MemoryWriteTargets {
+  const extras = [...(input.fallbackAdds ?? []), ...(input.pendingFallback ?? [])];
+  if (input.hasPrivate) {
+    return {
+      privatePatch: concatMemoryPatches([input.autoPrivate, input.pendingAdd, ...extras]),
+      pendingPatch: concatMemoryPatches([input.autoPublic]),
+    };
+  }
+  return {
+    privatePatch: {},
+    pendingPatch: concatMemoryPatches([input.autoPrivate, input.autoPublic, input.pendingAdd, ...extras]),
   };
 }
 
@@ -182,9 +231,6 @@ export function installCompactor(
       );
       return value;
     };
-  // 公共层脱敏（publicizePatch）是跨群共享记忆的出口，恒用全局记忆模型，不随群分化
-  const completeWithExtractModel = completeWith(extractModelRef, options.compact.publicizeFallbacks ?? []);
-
   const compactor = createCompactor({
     prompts,
     selfOf: options.selfOf,
@@ -221,7 +267,7 @@ export function installCompactor(
       const merged = mergeMemoryStates(pubSnap, privSnap);
       return renderKnownMemoryForExtract(merged, activeSubjects);
     },
-    // 抽取落库：纯新 ADD 入待审，重复丢弃，同群待审撞车原地替换，已入库 SUPERSEDE/EXPIRE/loreUpdates 自动生效
+    // 抽取落库：私有层默认直入、公有层一律转待审（见文件头）
     savePendingMemories: async (memoryKey, outcome, conversationId) => {
       const originChatKey = (state.chatKeyByConversation.get(String(conversationId)) ?? "").trim();
       if (isPrivateChatKey(originChatKey)) return;
@@ -258,96 +304,104 @@ export function installCompactor(
         },
       );
 
-      // 2. 事务外公共层文本更新强过 AI 脱敏（fail closed：失败白名单仅保留 expire）
-      let safeAutoPublic: MemoryPatch = plan.autoPublic;
-      const publicHasNewText =
-        (plan.autoPublic.people?.length ?? 0) > 0 ||
-        (plan.autoPublic.lore?.length ?? 0) > 0 ||
-        (plan.autoPublic.loreUpdates?.length ?? 0) > 0 ||
-        (plan.autoPublic.cards?.length ?? 0) > 0;
-      if (publicHasNewText) {
-        const publicized = await publicizePatch(plan.autoPublic, {
-          template: prompts.memoryPublicize,
-          complete: completeWithExtractModel,
-        });
-        if (publicized.status === "ok") {
-          safeAutoPublic = publicized.patch;
-        } else {
-          console.error(`[鱼缸] 公共记忆自动更新脱敏失败（${publicized.reason}），已跳过（fail closed）`);
-          safeAutoPublic = plan.autoPublic.expire?.length ? { expire: plan.autoPublic.expire } : {};
-        }
-      }
-
-      // 3. 单事务原子落库 + TOCTOU 重验
+      // 2. 单事务原子落库 + TOCTOU 重验
       let addedItems = 0;
       let replacedItems = 0;
       await harness.commit(async (tx) => {
         const extractedAt = now();
         const fallbackAdds: MemoryPatch[] = [];
+        const pendingFallback: MemoryPatch[] = [];
 
-        // 3a. 私有层自动更新/淘汰
-        if (privKey !== undefined && !isPatchEmpty(plan.autoPrivate)) {
-          const privDoc = await tx.doc(MemoryPrivateDoc, privKey, privKey);
+        // 2a. 待审原地替换（先算：替换失败的候选随后并入私有直入 patch）
+        const pendingDoc = await tx.doc(MemoryPendingDoc, memoryKey, memoryKey);
+        for (const repl of plan.pendingReplacements) {
+          if (replacePendingItem(pendingDoc, repl)) {
+            replacedItems += 1;
+          } else {
+            pendingFallback.push(repl.patch);
+          }
+        }
+
+        // 2b. 私有层 TOCTOU 重验
+        const privDoc = privKey !== undefined ? await tx.doc(MemoryPrivateDoc, privKey, privKey) : undefined;
+        let validAutoPrivate: MemoryPatch = {};
+        if (privDoc !== undefined && !isPatchEmpty(plan.autoPrivate)) {
           const checked = filterValidAutoPatch(privDoc, plan.autoPrivate, [privSnap, pubSnap]);
           fallbackAdds.push(...checked.fallbackAdds);
-          if (!isPatchEmpty(checked.valid)) {
-            writeMemoryDraft(privDoc, applyPatch(privDoc, checked.valid, extractedAt, originChatKey));
-          }
+          validAutoPrivate = checked.valid;
         }
 
-        // 3b. 公共层自动更新/淘汰 + 推进 lastExtractAt
-        const pubDoc = await tx.doc(MemoryDoc, memoryKey, memoryKey);
-        if (!isPatchEmpty(safeAutoPublic)) {
-          const checked = filterValidAutoPatch(pubDoc, safeAutoPublic, [pubSnap, privSnap]);
-          fallbackAdds.push(...checked.fallbackAdds);
-          if (!isPatchEmpty(checked.valid)) {
-            writeMemoryDraft(pubDoc, applyPatch(pubDoc, checked.valid, extractedAt, originChatKey));
-          }
+        // 2c. 分流：有私有层则私有直入、公有全转待审；无私有层 fail closed 全转待审
+        const targets = splitMemoryWriteTargets({
+          autoPrivate: validAutoPrivate,
+          autoPublic: plan.autoPublic,
+          pendingAdd: plan.pendingAdd,
+          fallbackAdds,
+          pendingFallback,
+          hasPrivate: privDoc !== undefined,
+        });
+
+        // 2d. 私有层原子直入
+        if (privDoc !== undefined && !isPatchEmpty(targets.privatePatch)) {
+          writeMemoryDraft(privDoc, applyPatch(privDoc, targets.privatePatch, extractedAt, originChatKey));
         }
+
+        // 2e. 公共层：绝不自动改写文本，只推进 lastExtractAt
+        const pubDoc = await tx.doc(MemoryDoc, memoryKey, memoryKey);
         pubDoc.lastExtractAt = extractedAt;
 
-        // 3c. 待审库：先原地替换（失败退回 pendingAdd），再将纯新 pendingAdd 入队
-        const pendingFallback: MemoryPatch[] = [];
-        if (plan.pendingReplacements.length > 0 || !isPatchEmpty(plan.pendingAdd) || fallbackAdds.length > 0) {
-          const pendingDoc = await tx.doc(MemoryPendingDoc, memoryKey, memoryKey);
-          for (const repl of plan.pendingReplacements) {
-            if (replacePendingItem(pendingDoc, repl)) {
-              replacedItems += 1;
-            } else {
-              pendingFallback.push(repl.patch);
-            }
-          }
-
-          const finalAdd = mergePendingPatches([plan.pendingAdd, ...fallbackAdds, ...pendingFallback]);
-          if (!isPatchEmpty(finalAdd)) {
-            const knownPeople = new Set<string>([
-              ...Object.keys(pubDoc.people),
-              ...Object.keys(privSnap.people),
-            ]);
-            const signals = recomputePendingSignals(finalAdd, knownPeople);
-            const id = newPendingId();
-            const items = splitPendingPatch(id, finalAdd);
-            if (items.length > 0) {
-              addedItems = items.length;
-              pendingDoc.entries.push({
-                id,
-                patch: aggregatePendingItems(items),
-                items,
-                originChatKey,
-                at: extractedAt,
-                ...(signals.people > 0 ? { signals } : {}),
-              });
-              while (pendingDoc.entries.length > MEMORY_PENDING_CAP) {
-                const evicted = pendingDoc.entries.shift();
-                if (evicted !== undefined) console.log(`[鱼缸] 记忆待审淘汰 ${evicted.id} ${memoryKey}`);
-              }
+        // 2f. 待审入队（公有层更新 / 无私有层时的全部内容）
+        if (!isPatchEmpty(targets.pendingPatch)) {
+          const knownPeople = new Set<string>([
+            ...Object.keys(pubDoc.people),
+            ...Object.keys(privSnap.people),
+          ]);
+          const signals = recomputePendingSignals(targets.pendingPatch, knownPeople);
+          const id = newPendingId();
+          const items = splitPendingPatch(id, targets.pendingPatch);
+          if (items.length > 0) {
+            addedItems = items.length;
+            pendingDoc.entries.push({
+              id,
+              patch: aggregatePendingItems(items),
+              items,
+              originChatKey,
+              at: extractedAt,
+              ...(signals.people > 0 ? { signals } : {}),
+            });
+            while (pendingDoc.entries.length > MEMORY_PENDING_CAP) {
+              const evicted = pendingDoc.entries.shift();
+              if (evicted !== undefined) console.log(`[鱼缸] 记忆待审淘汰 ${evicted.id} ${memoryKey}`);
             }
           }
         }
       }, ctx);
 
+      // 3. 入库即算向量：私有库有 lore / cards 且宿主给了 embedder 时立即同步补算
+      //    （fail-open：失败只告警，绝不抛错、绝不回滚已提交的 DB 事务）
+      const embedder = options.memoryEmbedder;
+      if (privKey !== undefined && embedder !== undefined) {
+        try {
+          // durable 的 doc token 在 strict 下是 JsonObject 宽类型，这里收口成具体状态类型
+          const snapHarness = harness as unknown as {
+            snapshot(token: unknown, key: unknown, context: unknown): Promise<unknown>;
+          };
+          const savedPriv = (await snapHarness.snapshot(MemoryPrivateDoc, privKey, ctx)) as MemoryState | undefined;
+          if (savedPriv !== undefined && (savedPriv.lore.length > 0 || savedPriv.cards.length > 0)) {
+            await readOrWarmMemoryVectors({
+              cachePath: options.memoryVectorsPath ?? MEMORY_VECTORS_PATH,
+              state: savedPriv,
+              embedder,
+              awaitWarm: true,
+            });
+          }
+        } catch (error) {
+          console.warn("[鱼缸] 记忆向量预热失败（fail-open，不影响落库）", error instanceof Error ? error.message : error);
+        }
+      }
+
       console.log(
-        `[鱼缸] 记忆落库 新增待审${addedItems} 去重${plan.stats.deduped} 自动更新${plan.stats.autoUpdated} 自动淘汰${plan.stats.autoExpired} 原地更新${replacedItems}`,
+        `[鱼缸] 记忆落库 私有直入${privKey !== undefined ? "是" : "否"} 新增待审${addedItems} 去重${plan.stats.deduped} 自动更新${plan.stats.autoUpdated} 自动淘汰${plan.stats.autoExpired} 原地更新${replacedItems}`,
       );
     },
   });
