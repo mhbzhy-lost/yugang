@@ -65,7 +65,7 @@ export function makeFishExtension(
     tools: parts.tools,
     sections: [
       // 1. 极简运行时协议：全局最稳定，跨全群跨人格共享前缀缓存。
-      section("runtime", () => parts.prompts.runtime, { tag: false }),
+      section("runtime", () => parts.prompts.runtime, { tag: true }),
       // 2. 手工维护的人物档：全局稳定块，紧跟 runtime 共享前缀。
       section("people", () => parts.prompts.people, { tag: true }),
       // 3. 群聊尺度规则：仅群聊会话注入（与 ops 互斥），按当前会话模型是否命中 uncensoredModels 切换。
@@ -81,7 +81,7 @@ export function makeFishExtension(
         }
         const uncensored = parts.isUncensoredModelOf?.(chatKey, activeModel) === true;
         return uncensored ? parts.prompts.conduct.groupUncensored : parts.prompts.conduct.groupStandard;
-      }, { tag: false }),
+      }, { tag: true }),
       // 4. 运维书：仅配置了主人且为主人私聊会话时注入（群聊与好友私聊绝不注入）。
       section("ops", async (input, context) => {
         if (!parts.hasMaster) return undefined;
@@ -91,7 +91,7 @@ export function makeFishExtension(
         return parts.prompts.ops;
       }, { tag: true }),
       // 5. 单文件人格档案：群聊与私聊统一注入，零 scene / lore / engage 叠层。
-      section("persona", () => book.body, { tag: false }),
+      section("persona", () => book.body, { tag: true }),
       // 6. 群档案：仅非 worker:* 且非私聊的群会话注入。
       section("group_profile", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
