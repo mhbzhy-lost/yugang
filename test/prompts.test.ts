@@ -938,7 +938,7 @@ test("10 份单文件报告式人格档案完好：opener、固定档案分节�
   assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
   assert.equal(prompts.personas["默认"], undefined);
 
-  const requiredSections = ["## 基本设定", "## 性格特征", "## 表达与语气特征", "## 互动与攻防策略", "## 关系图谱", "## 行为边界"];
+  const requiredSections = ["## 基本设定", "## 性格特征", "## 表达与输出特征", "## 互动与攻防策略", "## 关系图谱", "## 行为边界"];
   for (const sec of requiredSections) {
     assert.ok(prompts.persona.includes(sec), `personas/默认.md 缺少分节 ${sec}`);
   }
@@ -1014,7 +1014,7 @@ test("拆条与语音引导归位各自 TOOL.md（与 agents/speaker/system.md �
 
   const prompts = loadPrompts(PROMPTS);
   for (const [name, body] of [["默认", prompts.persona], ...Object.entries(prompts.personas).map(([k, v]) => [k, v.body] as const)]) {
-    assert.match(body, /## 输出格式/, `人格 ${name} 必须定义专属输出格式`);
+    assert.match(body, /## 表达与输出特征/, `人格 ${name} 必须合并为「表达与输出特征」`);
     assert.match(body, /## 代表性(台词|发言)示例/, `人格 ${name} 必须附不同长度的代表性示例`);
   }
 });
