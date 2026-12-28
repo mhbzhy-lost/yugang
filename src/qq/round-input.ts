@@ -702,6 +702,8 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   voiceHints?: readonly string[];
   /** 宿主额外轮提示行（如按 shortOpenerProbability 掷出的 round_short_opener_hint）：并入 round 块、语音提醒之前，同样排在 round_action_directive 之前；空行与重复行跳过。 */
   extraHints?: readonly string[];
+  /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
+  routerReplyHint?: string;
 }
 
 /** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
@@ -750,6 +752,8 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
   if (options.inflightHint && options.inflightHint.trim().length > 0) {
     roundLines.push(options.inflightHint.trim());
   }
+  const routerHint = options.routerReplyHint?.trim();
+  if (routerHint) roundLines.push(renderPromptMessage(options.messages, "round_router_reply_hint", { hint: routerHint }));
   if (options.chatDrawEnabled === true && !isSubagentResult) {
     const chatDrawHint = options.isGroup
       ? options.messages["chat_draw_group_hint"]

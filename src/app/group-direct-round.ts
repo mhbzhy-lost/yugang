@@ -56,7 +56,7 @@ export interface GroupDirectCoordinatorDeps {
   readonly runSpeaker: (
     chatKey: string,
     batch: readonly ChannelMessage[],
-    meta: { readonly mustAnswer: boolean; readonly reason: string },
+    meta: { readonly mustAnswer: boolean; readonly reason: string; readonly replyHint?: string },
   ) => Promise<GroupDirectSpeakerResult>;
   readonly dispatchWorker: (req: GroupDirectWorkerRequest) => Promise<GroupDirectWorkerResult>;
   readonly onWorkerResult?: (
@@ -150,13 +150,15 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     incoming: readonly ChannelMessage[],
     mustAnswer: boolean,
     reason: string,
+    replyHint?: string,
   ): Promise<GroupBeatOutcome> => {
     const cap = Math.max(1, deps.freeBatchMax(chatKey));
     const buffered = pendingIgnored.get(chatKey) ?? [];
     const batch = dedupeAndCap(buffered, incoming, cap);
     pendingIgnored.delete(chatKey);
 
-    const res = await deps.runSpeaker(chatKey, batch, { mustAnswer, reason });
+    if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);
+    const res = await deps.runSpeaker(chatKey, batch, { mustAnswer, reason, ...(replyHint ? { replyHint } : {}) });
     if (res.spoke && res.spokenTexts.length > 0) {
       deps.socialTracker.recordBotSpeak(chatKey, res.spokenTexts, clock());
     } else {
@@ -227,7 +229,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         return { route: "worker", reason: decision.reason, task: decision.task, workerDone };
       }
 
-      return runSpeakerWithDrain(chatKey, messages, mustAnswer, decision.reason);
+      const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
+      return runSpeakerWithDrain(chatKey, messages, mustAnswer, decision.reason, replyHint);
     },
 
     async handleFreeBrowse(input) {

@@ -47,7 +47,7 @@ export type RouterCompleter = (request: RouterCompletionRequest) => Promise<Rout
 
 export type GroupRouterDecision =
   | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
-  | { readonly route: "speaker"; readonly reason: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "speaker"; readonly reason: string; readonly hint?: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
 
 export interface RunGroupRouterInput {
@@ -56,6 +56,8 @@ export interface RunGroupRouterInput {
   readonly recentContext: readonly RouterMessageLine[];
   readonly snapshot: SocialSnapshot;
   readonly mustAnswer: boolean;
+  /** 热配 routerReplyHint=true 时在 Router 输入末尾追加回复参考建议协议；省略 / false 时零字符注入。 */
+  readonly replyHintEnabled?: boolean;
   readonly inflightSummary?: string;
   readonly messages: Readonly<Record<string, string>>;
   readonly systemPrompt?: string;
@@ -102,6 +104,8 @@ function formatTime(at: number): string {
 }
 
 const QUOTED_TEXT_MAX = 160;
+/** Router 回复参考建议的码点硬上限（防模型偶尔写长失控）。 */
+const ROUTER_HINT_MAX = 120;
 const foldSafe = (s: string) => neutralizeControlTags(s).replace(/\s+/g, " ").trim();
 
 function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, string>>): string {
@@ -121,6 +125,7 @@ export function renderRouterUserPrompt(input: {
   readonly recentContext: readonly RouterMessageLine[];
   readonly snapshot: SocialSnapshot;
   readonly mustAnswer: boolean;
+  readonly replyHintEnabled?: boolean;
   readonly inflightSummary?: string;
   readonly messages: Readonly<Record<string, string>>;
 }): string {
@@ -156,6 +161,7 @@ export function renderRouterUserPrompt(input: {
       }),
     );
   }
+  if (input.replyHintEnabled === true) blocks.push(requireMessage(messages, "router_reply_hint_instruction"));
   return blocks.join("\n\n");
 }
 
@@ -182,8 +188,13 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
   const obj = parsed as Record<string, unknown>;
   const route = obj.route;
   const reason = typeof obj.reason === "string" && obj.reason.trim().length > 0 ? obj.reason.trim() : "ok";
-  if (route === "ignore" || route === "speaker") {
+  if (route === "ignore") {
     return { route, reason };
+  }
+  if (route === "speaker") {
+    // hint 为可选温和建议：非字符串 / 空串 / 清洗后为空一律静默省略，绝不因缺 hint 判整条 JSON 非法。
+    const raw = typeof obj.hint === "string" ? Array.from(foldSafe(obj.hint)).slice(0, ROUTER_HINT_MAX).join("").trim() : "";
+    return raw.length > 0 ? { route, reason, hint: raw } : { route, reason };
   }
   if (route === "worker") {
     const task = typeof obj.task === "string" ? obj.task.trim() : "";
@@ -254,6 +265,7 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     recentContext: input.recentContext,
     snapshot: input.snapshot,
     mustAnswer: input.mustAnswer,
+    ...(input.replyHintEnabled === true ? { replyHintEnabled: true } : {}),
     ...(input.inflightSummary !== undefined ? { inflightSummary: input.inflightSummary } : {}),
     messages: input.messages,
   });

@@ -10,7 +10,7 @@ import type { GroupRouterDecision } from "../src/app/group-router.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import { DEFAULT_COMPACT_MAX_TOKENS } from "../src/fish-config.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { renderBrowseOpportunity } from "../src/qq/round-input.ts";
+import { finalizeRoundText, renderBrowseOpportunity } from "../src/qq/round-input.ts";
 import {
   FRIEND_PRIVATE_ALLOWED_TOOL_NAMES,
   GROUP_ALLOWED_TOOL_NAMES,
@@ -48,6 +48,76 @@ test("group-direct-round: toRouterMessageLine 把引用消息挂为 quoted（昵
   assert.deepEqual(toRouterMessageLine(msg("3", "回复", { quoted: { ...quoted, nickname: "小Q", text: " ", images: ["inbound/a.jpg", "inbound/b.jpg"] } }), 0).quoted, { id: "7", author: "小Q", text: "inbound/a.jpg inbound/b.jpg" });
   assert.equal("quoted" in toRouterMessageLine(msg("4", "回复", { quoted: { ...quoted, text: "", images: [] } }), 0), false, "空文本且无图省略");
   assert.equal("quoted" in toRouterMessageLine(msg("5", "普通"), 0), false, "无引用省略");
+});
+
+test("group-direct-round: decision.hint 经 runSpeaker meta 透传并打印一行日志；无 hint / worker 一律不透传", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const metas: Array<{ mustAnswer: boolean; reason: string; replyHint?: string }> = [];
+  const logs: string[] = [];
+  const decisions: GroupRouterDecision[] = [
+    { route: "speaker", reason: "接梗", hint: "顺着吐槽接一句" },
+    { route: "speaker", reason: "默认" },
+    { route: "worker", task: "查版本", reason: "检索" },
+  ];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => decisions.shift() ?? { route: "speaker", reason: "fallback" },
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      metas.push({ ...meta });
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+    log: (line) => logs.push(line),
+  });
+
+  const beat = async (id: string) =>
+    coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg(id, "吐槽")], recentContext: [], mustAnswer: false });
+
+  const hinted = await beat("1");
+  assert.equal(hinted.route, "speaker");
+  assert.deepEqual(metas[0], { mustAnswer: false, reason: "接梗", replyHint: "顺着吐槽接一句" }, "hint 必须透传到 runSpeaker meta");
+  assert.ok(logs.includes("qq:group:100 Router hint: 顺着吐槽接一句"), `应打印一行 Router hint 日志：${JSON.stringify(logs)}`);
+
+  const logsBefore = logs.length;
+  const plain = await beat("2");
+  assert.equal(plain.route, "speaker");
+  assert.deepEqual(metas[1], { mustAnswer: false, reason: "默认" }, "无 hint 时 meta 不得多出 replyHint 键");
+  assert.equal(logs.length, logsBefore, "无 hint 不得打印 Router hint 日志");
+
+  const worker = await beat("3");
+  assert.equal(worker.route, "worker");
+  assert.equal(metas.length, 2, "worker 路由不得走 Speaker、不透传 hint");
+  assert.equal(logs.length, logsBefore, "worker 路由不得打印 Router hint 日志");
+});
+
+test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {
+  const messages = loadPrompts(PROMPTS).messages;
+  const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 在吗\n> 消息结束";
+  const base = { messages, isGroup: true, persona: "爱莉希雅", nonce: "h01" } as const;
+  const none = finalizeRoundText(list, { ...base });
+  assert.equal(finalizeRoundText(list, { ...base, routerReplyHint: "   " }), none, "空白 hint 零变化");
+  assert.equal(finalizeRoundText(list, { ...base, routerReplyHint: undefined }), none, "undefined 零变化");
+  assert.ok(!none.includes("回复参考建议"), "无 hint 不得出现建议行");
+
+  const withHint = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句" });
+  const roundStart = withHint.indexOf('<system-reminder kind="round"');
+  assert.ok(roundStart >= 0, "应生成 round 块");
+  const roundBlock = withHint.slice(roundStart);
+  assert.ok(
+    roundBlock.includes("回复参考建议，仅供参考、可按人设自由取舍：顺着吐槽接一句"),
+    `round 块应含建议行：${roundBlock}`,
+  );
+  assert.match(messages["round_router_reply_hint"]!, /仅供参考/, "建议行必须显式声明仅供参考，避免被当成硬指令");
+  assert.doesNotMatch(messages["round_router_reply_hint"]!, /[（）()]/, "围栏外建议行模板不得含圆括号");
+  assert.equal(
+    withHint.split("\n").filter((line) => !line.startsWith("回复参考建议，")).join("\n"),
+    none,
+    "除建议行外不得有任何其它差异",
+  );
 });
 
 test("group-direct-round: pure image beat is judged by Router (no bypass) — Router ignore buffers it, Router speaker feeds Speaker", async () => {

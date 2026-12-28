@@ -176,6 +176,8 @@ export interface SubmitRoundInput {
   mediaRefs?: readonly string[];
   /** 本轮被引用消息原话（`quotedTextOfRound`，answer 轮取触发消息的引用、shard 轮取各条引用去重）：登记为 roundQuotedTextOf、轮 finally 清理。 */
   quotedText?: string;
+  /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
+  routerReplyHint?: string;
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -668,6 +670,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         isSubagentResult,
         // 群聊自由拍节奏：仅未被 @ 的日常聊天轮按热配 shortOpenerProbability / conciseReplyProbability 同拍单次抽签，私聊 / @ 必答 / 回注轮绝不注入
         extraHints: [...pacing.hints, ...catchphrase.hints],
+        ...(input.routerReplyHint ? { routerReplyHint: input.routerReplyHint } : {}),
         voiceHints,
         persona: activePersona,
         roundNow: input.roundNow,
@@ -1159,6 +1162,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     conv: Conversation,
     burst: PendingBurst,
     batchMessages: readonly ChannelMessage[],
+    replyHint?: string,
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
     const messages = batchMessages.length > 0 ? batchMessages : burst.messages;
@@ -1288,6 +1292,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
       ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
       ...(quotedText !== undefined ? { quotedText } : {}),
+      ...(replyHint ? { routerReplyHint: replyHint } : {}),
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
       ...(plan.lookHint ? { hasLookImages: true } : {}),
@@ -1314,6 +1319,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     conv: Conversation,
     chatKey: string,
     fresh: readonly EngageShardItem[],
+    replyHint?: string,
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
     const inline = inlineVisionOn(chatKey);
@@ -1430,6 +1436,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
       ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
       ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
+      ...(replyHint ? { routerReplyHint: replyHint } : {}),
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
@@ -1455,6 +1462,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     runRouter: (input) =>
       runGroupRouter({
         ...input,
+        ...(fishConfig().config.routerReplyHint === true ? { replyHintEnabled: true } : {}),
         systemPrompt: getFish().prompts.groupRouter,
         candidates: subagentRefsOfChain(resolveRouterModelChain(modelsForChat(input.chatKey))),
         circuit: modelCircuit,
@@ -1464,7 +1472,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     runSpeaker: async (chatKey, batch, meta) => {
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {
-        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch);
+        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, meta.replyHint);
       }
       const conv = pendingShardConv.get(chatKey) ?? (await conversationFor(chatKey));
       if (meta.mustAnswer && batch.length > 0) {
@@ -1473,9 +1481,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           conv,
           { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false },
           batch,
+          meta.replyHint,
         );
       }
-      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[]);
+      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], meta.replyHint);
     },
     dispatchWorker: async (req) => {
       const host = workerHostOf?.();

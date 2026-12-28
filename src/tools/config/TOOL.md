@@ -66,5 +66,6 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | privateWhitelist | 数组 | 热加载 | 允许私聊的非主人 QQ 号白名单（纯数字字符串数组，缺省 `[]`，去重保留顺序，改完下一条消息即热生效，数组字段需整块设置）；好友私聊走独立会话与好友模板、仅开放 9 个基础/理解与聊图工具与 `/help` / `/new` / `/人格` / `/chat-draw`，绝不提权为主人 |
 | thinking | 布尔 | 需重启 | 思考开关：false = 关思考，true = 该模型最低可用档。各 provider 的字段差异由 config/models.json 的 thinkingLevelMap 映射；关不掉时启动日志会告警 |
 | repeatEcho | 布尔 | 热加载 | 群聊机械复读（+1）彩蛋总开关：缺省 `true`；两位不同群友严格相邻发同一条短纯文本（≤40 字、无图/语音/@/链接/命令）时延迟 5 秒机械复读一次，改完下一条消息即热生效（关掉后等待中的延迟发送一并取消） |
+| routerReplyHint | 布尔 | 热加载 | Router 放行 speaker 时是否附带温和回复参考建议：缺省 `false`（关闭态对 Router prompt 与 Speaker 轮输入零字符影响）；`true` 时 Router 输入追加建议协议、`route=speaker` 的 JSON 可带非空 `hint`（清洗后按码点截断 120），Speaker 轮尾 `<system-reminder kind="round">` 多一行回复参考建议，仅作温和建议，改完下一条消息即热生效 |
 | toolTimeoutSeconds | 数值 | 需重启 | 5–600，单次工具调用超时（秒） |
 | uncensoredModels | 数组 | 需重启 | 群聊启用开放尺度标准（`conduct/group-uncensored.md`）的主模型列表，缺省 `[]`（未命中走默认 `conduct/group-standard.md`）；每项支持 `provider/modelId`、`provider/*` 或 `provider`，空数组合法，去重保留顺序，启动时冻结生效，改完需重启（数组字段需整块设置） |
