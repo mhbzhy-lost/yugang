@@ -24,7 +24,7 @@
     // 发起人身份（有 requester 才渲染；插在回执帧第一行之后）：昵称(QQ号) 已清洗，主人带 [主人] 标签；无发起人时为「自主探索」。
     // requesterUserId 为纯数字时在行尾追加 @ 提示（与 reminder_due_mention 同款），回注轮 say_words 可直接 mentions 对方。
     "subagent_result_requester_line": "发起人：{{requester}}",
-    "subagent_result_requester_mention": "（回执时请用 mentions: [\"{{userId}}\"] @ 对方）",
+    "subagent_result_requester_mention": "（回执时请用 mentions: [\"{{userId}}\"] @ 对方，正文开头无需再手写 @昵称）",
     // 派单侧（requesterLabelOf）拼发起人标签：主人由宿主判定后加 [主人] 前缀（普通群友 tag 为空），昵称已清洗。
     "subagent_requester_master_tag": "[主人] ",
     "subagent_requester_format": "{{tag}}{{nickname}}({{userId}})",

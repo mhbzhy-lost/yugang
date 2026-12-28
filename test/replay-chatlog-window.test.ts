@@ -8,6 +8,8 @@ import {
   formatBeatToolSummary,
   parseReplayArgs,
   renderReplayReport,
+  renderPacingInterventionLine,
+  summarizePacingLog,
   replayUsage,
   runChatlogReplayCli,
   type ReplayBeatRun,
@@ -256,4 +258,23 @@ describe("buildSlidingWindowPlan", () => {
     assert.match(report, /新增 2 条，read_stream×1, grep_stream×1/);
     assert.doesNotMatch(report, /自由拍开口率/);
   });
+});
+
+it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pacing-split 观测行，无日志时省略", () => {
+  const log = [
+    "[鱼缸] 换页 12条/300字",
+    "[鱼缸] pacing qq:group:1 kind=short_opener effShort=0.30 effConcise=0.38 obsShort=0.00 obsConcise=0.00 n=8",
+    "[鱼缸] pacing-split qq:group:1 opener=3 rest=7",
+    "[鱼缸] pacing qq:group:1 kind=cooldown effShort=0.24 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8",
+    "[鱼缸] pacing qq:group:1 kind=concise_reply effShort=0.20 effConcise=0.31 obsShort=0.25 obsConcise=0.25 n=8",
+    "[鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8",
+    "[鱼缸] pacing-split qq:group:1 opener=2 rest=9",
+  ].join("\n");
+  assert.deepEqual(summarizePacingLog(log), { freeBeats: 4, shortOpener: 1, conciseReply: 1, cooldown: 1, splits: 2 });
+  assert.equal(
+    renderPacingInterventionLine(summarizePacingLog(log)!),
+    "- 节奏引导干预率：2 / 4 自由拍（50%，极短词起手 1 次 / 中句引导 1 次 / 冷却跳过 1 次 / 机械拆气泡 2 次）",
+  );
+  assert.equal(summarizePacingLog(undefined), undefined);
+  assert.equal(summarizePacingLog("[鱼缸] 私聊合并 3 条\n"), undefined, "无观测行时省略");
 });

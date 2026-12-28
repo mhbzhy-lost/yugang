@@ -458,7 +458,7 @@ test("回注发起人：requesterLabelOf 产出 [主人] 昵称(QQ号) / 昵称(
   const frame = renderSubagentResultFrame({ status: "ok", brief: "任务 A", summary, ...member }, msgs);
   const lines = frame.split("\n");
   assert.match(lines[0]!, /^\[子代理回执\] 任务「任务 A」已完成：$/);
-  assert.equal(lines[1], `发起人：风见玖世(123456789)（回执时请用 mentions: ["123456789"] @ 对方）`);
+  assert.equal(lines[1], `发起人：风见玖世(123456789)（回执时请用 mentions: ["123456789"] @ 对方，正文开头无需再手写 @昵称）`);
   assert.equal(lines.slice(2).join("\n"), summary);
   const failed = renderSubagentResultFrame({ status: "failed", brief: "任务 B", summary: "出错了", requester: "自主探索" }, msgs);
   assert.ok(failed.endsWith("\n发起人：自主探索"), failed);
@@ -474,7 +474,7 @@ test("回注发起人：requesterLabelOf 产出 [主人] 昵称(QQ号) / 昵称(
   await job.settle(outcome("ok", "结论"), "inject");
   assert.equal(h.submitted.length, 1);
   const content = h.submitted[0]!.content as string;
-  assert.ok(content.includes("发起人：风见玖世(123456789)（回执时请用 mentions: [\"123456789\"] @ 对方）"), content);
+  assert.ok(content.includes("发起人：风见玖世(123456789)（回执时请用 mentions: [\"123456789\"] @ 对方，正文开头无需再手写 @昵称）"), content);
   assert.equal(h.submitted[0]!.trigger.kind, "subagent_result");
   assert.equal(h.submitted[0]!.trigger.userId, undefined, "回注轮 trigger.userId 仍必空");
 });

@@ -90,6 +90,48 @@ export function resolveSayWordsBubbles(args: Pick<SayWordsArgs, "messages" | "te
   return splitGroupBubbleLines(single, isGroup);
 }
 
+const SHORT_OPENER_MAX = 5;
+const URL_PREFIX_RE = /^https?:\/\//i;
+/** 分隔标点单元：省略号 / 破折号 / 连续终止标点；其余单字符标点（含全角）按 Unicode 标点 / 符号类判定。 */
+const PUNCT_UNIT_RE = /^(?:……|\.\.\.|…+|—+|[！？?!]+)/u;
+const SINGLE_PUNCT_RE = /^[\p{P}\p{S}]$/u;
+/** 夹在字母数字间的 . : - 不算分隔符（3.14 / 12:30 / GPT-5）。 */
+const INFIX_PUNCT_RE = /^[.:：\-‐‑–]$/u;
+const ALNUM_RE = /^[\p{L}\p{N}]$/u;
+/** 未闭合的左引号 / 左括号：拆开会让成对符号散在两条气泡里。 */
+const UNCLOSED_PAIR_RE = /[「『（(《“‘【\[]/u;
+const STRIP_PUNCT_RE = /^[，,。.]$/u;
+const codepoints = (text: string) => [...text].length;
+
+/**
+ * 极短词起手机械拆气泡：把单条气泡按首个分隔标点拆成「1–4 字极短 opener + 其余」两条；
+ * 逗号 / 句号直接去除，其他标点（？ ！ ～ …… —— 等）保留在 opener 末尾。
+ * 整条不足 5 码点、首段为空或 >= 5 字、无后段、开头是 URL、首段含未闭合左引号 / 左括号时不拆。
+ */
+export function splitShortOpenerBubble(text: string): [string, string] | undefined {
+  if (URL_PREFIX_RE.test(text.trim())) return undefined;
+  if (codepoints(text.trim()) < SHORT_OPENER_MAX) return undefined;
+  const chars = [...text];
+  let punctStart = -1;
+  let punctEnd = -1;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (INFIX_PUNCT_RE.test(ch) && ALNUM_RE.test(chars[i - 1] ?? "") && ALNUM_RE.test(chars[i + 1] ?? "")) continue;
+    const unit = PUNCT_UNIT_RE.exec(chars.slice(i).join(""))?.[0] ?? (SINGLE_PUNCT_RE.test(ch) ? ch : undefined);
+    if (unit === undefined || unit === "") continue;
+    punctStart = i;
+    punctEnd = i + unit.length;
+    break;
+  }
+  if (punctStart < 0) return undefined;
+  const head = chars.slice(0, punctStart).join("").trim();
+  const punct = chars.slice(punctStart, punctEnd).join("");
+  const rest = chars.slice(punctEnd).join("").trim();
+  if (!head || !rest || codepoints(head) >= SHORT_OPENER_MAX) return undefined;
+  if (UNCLOSED_PAIR_RE.test(head)) return undefined;
+  return [STRIP_PUNCT_RE.test(punct) ? head : head + punct, rest];
+}
+
 /**
  * 解析 say_words 按话题分组的 replies：优先取 `args.replies`（过滤空气泡项，群聊封顶 3 项、每项封顶 3 条）；
  * 否则兼容旧扁平 `{ messages / text, quoteMsgId, quote, mentions }` 包装成 1 项。
@@ -153,6 +195,15 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       }
       const replies = resolveSayWordsReplies(args, isGroup);
       if (replies.length === 0) throw new Error(deps.prompts.messages["empty"] ?? "empty");
+      // 极短词起手兜底：仅本轮注入了 hint 时，对首条气泡做机械首段拆分（mentions / quote 仍只挂第一条）
+      if (trigger?.shortOpener === true && replies[0]!.bubbles.length > 0) {
+        const first = replies[0]!;
+        const split = splitShortOpenerBubble(first.bubbles[0]!);
+        if (split) {
+          first.bubbles = [split[0], split[1], ...first.bubbles.slice(1)];
+          console.log(`[鱼缸] pacing-split ${chatKey ?? convKey} opener=${[...split[0]].length} rest=${[...split[1]].length}`);
+        }
+      }
       const allBubbles = replies.flatMap((reply) => reply.bubbles);
       const fullText = allBubbles.join("\n");
 

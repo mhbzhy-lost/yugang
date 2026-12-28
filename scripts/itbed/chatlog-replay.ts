@@ -720,6 +720,40 @@ function pct(part: number, total: number): string {
   return total === 0 ? "0%" : `${((part / total) * 100).toFixed(0)}%`;
 }
 
+export interface PacingInterventionStats {
+  readonly freeBeats: number;
+  readonly shortOpener: number;
+  readonly conciseReply: number;
+  readonly cooldown: number;
+  readonly splits: number;
+}
+
+const PACING_LOG_RE = /^\[鱼缸\] pacing \S+ kind=(\S+) effShort=/;
+const PACING_SPLIT_LOG_RE = /^\[鱼缸\] pacing-split /;
+
+/** 从 sandbox logs/fish.log 统计节奏引导干预：pacing 判定行按 kind 计数，pacing-split 行计机械拆气泡次数；无日志返回 undefined。 */
+export function summarizePacingLog(fishLog: string | undefined): PacingInterventionStats | undefined {
+  if (!fishLog) return undefined;
+  const stats: { freeBeats: number; shortOpener: number; conciseReply: number; cooldown: number; splits: number } = { freeBeats: 0, shortOpener: 0, conciseReply: 0, cooldown: 0, splits: 0 };
+  for (const raw of fishLog.split(/\r?\n/)) {
+    const kind = PACING_LOG_RE.exec(raw)?.[1];
+    if (kind !== undefined) {
+      stats.freeBeats += 1;
+      if (kind === "short_opener") stats.shortOpener += 1;
+      else if (kind === "concise_reply") stats.conciseReply += 1;
+      else if (kind === "cooldown") stats.cooldown += 1;
+    } else if (PACING_SPLIT_LOG_RE.test(raw)) {
+      stats.splits += 1;
+    }
+  }
+  return stats.freeBeats === 0 && stats.splits === 0 ? undefined : stats;
+}
+
+export function renderPacingInterventionLine(stats: PacingInterventionStats): string {
+  const guided = stats.shortOpener + stats.conciseReply;
+  return `- 节奏引导干预率：${guided} / ${stats.freeBeats} 自由拍（${pct(guided, stats.freeBeats)}，极短词起手 ${stats.shortOpener} 次 / 中句引导 ${stats.conciseReply} 次 / 冷却跳过 ${stats.cooldown} 次 / 机械拆气泡 ${stats.splits} 次）`;
+}
+
 export interface ReplayWindowMeta {
   readonly totalWindowMessages: number;
   readonly warmupCount: number;
@@ -742,6 +776,8 @@ export function renderReplayReport(input: {
     readonly toolCalls: readonly ReplayToolCall[];
     readonly policyLabel?: string;
   };
+  /** sandbox logs/fish.log 原文（含 [鱼缸] pacing / pacing-split 观测行）；缺省或无观测行时省略干预率。 */
+  readonly fishLog?: string;
 }): string {
   const out: string[] = [];
   const { profile, runs } = input;
@@ -773,6 +809,8 @@ export function renderReplayReport(input: {
   } else {
     out.push("- 观测目标：该人格 engage.md 未写观测指标");
   }
+  const pacing = summarizePacingLog(input.fishLog);
+  if (pacing) out.push(renderPacingInterventionLine(pacing));
   out.push("");
   out.push("## 逐拍");
   out.push("");
@@ -1379,6 +1417,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       expressiveMediaCount,
     });
     const sbUsage = readSandboxUsageTotals(join(ready.sandbox, "var")).total;
+    const fishLogPath = ready.sandbox ? join(ready.sandbox, "logs", "fish.log") : undefined;
     const modelsRaw = existsSync(MODELS_CONFIG_PATH) ? readFileSync(MODELS_CONFIG_PATH, "utf8") : "{}";
     const customPrices = args.prices ? readPricesOverride(resolve(args.prices)) : undefined;
     const modelsPrices = pricesFromModelsConfig(JSON.parse(modelsRaw));
@@ -1410,6 +1449,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         toolCalls,
         policyLabel: `default=${args.toolDefault} mock=[${args.mockTools.join(",")}] real=[${args.realTools.join(",")}]`,
       },
+      fishLog: fishLogPath !== undefined && existsSync(fishLogPath) ? readFileSync(fishLogPath, "utf8") : undefined,
     });
     if (args.out) {
       mkdirSync(resolve(args.out, ".."), { recursive: true });

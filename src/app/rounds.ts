@@ -116,9 +116,13 @@ import {
   watchedByChat,
 } from "./state.ts";
 import { appendVoiceHintLines, renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
+import { isPacingGuided, PACING_HISTORY_WINDOW, pickFreeSpeakPacingHint } from "./free-speak-pacing.ts";
 
 /* 自由拍（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
+
+/** 1 拍防连推冷却：上一自由拍刚注入过节奏引导的会话（convKey），下一自由拍跳过抽签（任一档热配 >= 1 的必中轮不受冷却）。 */
+const lastGuidedFreePacing = new Set<string>();
 
 export interface SubmitRoundInput {
   chatKey: string;
@@ -439,25 +443,6 @@ function roundStatusOf(record: SettledSubmissionRecord | undefined): "done" | "a
   return submissionAborted(record) ? "aborted" : "error";
 }
 
-/**
- * 极短词起手：仅群聊日常聊天轮（非子代理回注 / 非 worker 轮）按热配 shortOpenerProbability 掷骰
- * （缺省 0.3，0 关、1 必中），命中时把 round_short_opener_hint 并入 round 块；私聊与回注轮绝不注入。
- */
-export function shortOpenerHints(
-  isGroup: boolean,
-  isSubagentResult: boolean,
-  roundKind: RoundKind,
-  probability: number,
-  random: (() => number) | undefined,
-  messages: Readonly<Record<string, string>>,
-): string[] {
-  if (!isGroup || isSubagentResult || roundKind === "worker") return [];
-  if (probability <= 0) return [];
-  if (probability < 1 && (random ?? Math.random)() >= probability) return [];
-  const line = messages["round_short_opener_hint"];
-  return line ? [line] : [];
-}
-
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const {
     conversationFor,
@@ -665,12 +650,19 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           if (line) voiceHints.push(line);
         }
       }
+      const pacing = pickFreeSpeakPacingHint(isGroup, isSubagentResult, roundKind, trigger.mentionsBot, fishConfig().config.shortOpenerProbability, fishConfig().config.conciseReplyProbability, ledgerOf(convKey).recent.slice(-PACING_HISTORY_WINDOW).map((entry) => entry.text), lastGuidedFreePacing.has(convKey), input.shortOpenerRandom, fish.prompts.messages);
+      // 1 拍防连推冷却：只有真正注入了节奏引导的自由拍才进入冷却，下一自由拍跳过抽签后清零；@ 轮 / 私聊等范围外轮不动冷却
+      if (pacing.eligible && !isPacingGuided(pacing.kind)) lastGuidedFreePacing.delete(convKey);
+      if (pacing.eligible && isPacingGuided(pacing.kind)) lastGuidedFreePacing.add(convKey);
+      if (pacing.eligible) {
+        console.log(`[鱼缸] pacing ${chatKey} kind=${pacing.kind} effShort=${pacing.effShort.toFixed(2)} effConcise=${pacing.effConcise.toFixed(2)} obsShort=${pacing.obsShort.toFixed(2)} obsConcise=${pacing.obsConcise.toFixed(2)} n=${pacing.historyCount}`);
+      }
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
         isSubagentResult,
-        // 极短词起手：仅群聊日常聊天轮按热配 shortOpenerProbability（缺省 0.3）掷骰，私聊 / 回注轮绝不注入
-        extraHints: shortOpenerHints(isGroup, isSubagentResult, roundKind, fishConfig().config.shortOpenerProbability, input.shortOpenerRandom, fish.prompts.messages),
+        // 群聊自由拍节奏：仅未被 @ 的日常聊天轮按热配 shortOpenerProbability / conciseReplyProbability 同拍单次抽签，私聊 / @ 必答 / 回注轮绝不注入
+        extraHints: pacing.hints,
         voiceHints,
         persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
         roundNow: input.roundNow,
@@ -723,6 +715,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
+          ...(pacing.kind === "short_opener" ? { shortOpener: true } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);

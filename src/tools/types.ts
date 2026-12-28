@@ -72,6 +72,8 @@ export interface RoundTrigger {
   userId?: string | number;
   /** 缺省 = answer（legacy 轮全部 answer）。 */
   kind?: RoundKind;
+  /** 本轮已向模型注入极短词起手 hint（shortOpener 掷骰命中）：say_words 据此对首条气泡做机械首段拆分。 */
+  shortOpener?: boolean;
   /** 本轮注入窗口的消息 id 集合（[m:…] 锚点里的数字）；T4 消费。 */
   quoteIds?: ReadonlySet<string>;
   /**
