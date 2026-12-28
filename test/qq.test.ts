@@ -76,8 +76,8 @@ test("群档案写进 GroupProfileDoc 与 group_profile section，不再抢占�
     const text = doc?.text ?? "";
     assert.ok(text.length > 0, "GroupProfileDoc 应写入群档案");
     // 身份只用群号与人数锚定，不写群名/群主昵称等外部文本
-    assert.match(text, /群号 42/);
-    assert.match(text, /3 人/);
+    assert.match(text, /群号：42/);
+    assert.match(text, /成员数：3/);
     // 群档案 system prompt 只放成员 QQ 号，昵称不再进入
     assert.match(text, /2000/);
     assert.match(text, /2001/);
