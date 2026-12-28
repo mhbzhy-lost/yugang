@@ -662,8 +662,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // routerReplyHint=true 的自由拍：节奏 / 口癖已由 Router 融进 hint 转递，这里消费预判结果、不再向 Speaker 直注机械提示
       const routerPlan = fishConfig().config.routerReplyHint === true && input.mustAnswer !== true ? pendingRouterPacing.get(chatKey) : undefined;
       if (routerPlan) pendingRouterPacing.delete(chatKey);
-      const routerMechanical = routerPlan !== undefined && (pacing.hints.length > 0 || catchphrase.hints.length > 0);
       const { pacing, catchphrase } = routerPlan ?? planRoundPacing({ isGroup, isSubagentResult, roundKind, mentionsBot: trigger.mentionsBot, shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak, catchphrases: personaCatchphrasesOf(fish.prompts, activePersona), recentTexts: ledgerOf(convKey).recent.map((entry) => entry.text), cooledDown: lastGuidedFreePacing.has(convKey), random: input.shortOpenerRandom, messages: fish.prompts.messages });
+      const routerMechanical = routerPlan !== undefined && (pacing.hints.length > 0 || catchphrase.hints.length > 0);
       // 1 拍防连推冷却与观测日志：只有真正引导过的自由拍才进入冷却（Router 改道拍同样结算，行尾带 via=router）
       settleRoundPacing({ chatKey, convKey, plan: { pacing, catchphrase }, cooledDown: lastGuidedFreePacing, via: routerPlan ? "router" : "direct" });
       let content = finalizeRoundText(input.content, {
