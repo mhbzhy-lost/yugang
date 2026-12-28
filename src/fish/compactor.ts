@@ -192,7 +192,6 @@ export function installCompactor(
     selfOf: options.selfOf,
     maxTokens: options.compact.maxTokens ?? DEFAULT_COMPACT_MAX_TOKENS,
     ...(options.compact.limits ? { limits: options.compact.limits } : {}),
-    ...(options.compact.groupPagePolicy ? { groupPagePolicy: options.compact.groupPagePolicy } : {}),
     ...(modelOfChat ? { modelOf: modelOfChat } : {}),
     ...(fallbacksOfChat ? { fallbacksOf: fallbacksOfChat } : {}),
     ...(circuit ? { circuit } : {}),

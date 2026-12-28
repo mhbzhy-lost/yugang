@@ -75,7 +75,7 @@ export async function deliverWorkerProducedMedia(
       continue;
     }
     const key = `worker-media:${input.chatKey}:${ts}:${delivered.length}`;
-    await input.enqueue({ media: rel, key, at: ts });
+    await input.enqueue({ items: [], media: rel, quote: false, key, at: ts });
     delivered.push(rel);
   }
 

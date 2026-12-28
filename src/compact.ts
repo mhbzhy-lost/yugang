@@ -31,15 +31,14 @@ import {
   type ModelCircuitBreaker,
 } from "./model/fallback.ts";
 import { MESSAGE_LIST_END, MESSAGE_LIST_START, renderMessageLine, renderMessageList, type MessageTable, type ModelMessage } from "./channel/model-input.ts";
-/** 群聊 Speaker 自反馈被动条目 kind（assistant 角色；发言本身由 fish.outbound 入账）。 */
-export const SPEAKER_REPLY_ENTRY_KIND = "fish.speaker_reply";
+/** 历史遗留被动条目 kind（仅防旧库残留双计，不再新写）。 */
+const LEGACY_SPEAKER_REPLY_KIND = "fish.speaker_reply";
 import { parseChatAddress } from "./channel/address.ts";
 import { neutralizeSpoofedHostTags } from "./channel/prompt-guard.ts";
 import { extractMemories, type ExtractSaved } from "./memory/extract.ts";
 import { MEMORY_ENGAGE_KIND, MEMORY_INBOUND_KIND, stripInvisible, type MemoryInbound } from "./memory/index.ts";
 import { MEMORY_RECALL_PREFIX } from "./memory/render.ts";
 import { splitBypass } from "./qq/bypass.ts";
-import { directGroupReset } from "./compact-group.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -74,14 +73,6 @@ export class MemoryExtractError extends Error {
   }
 }
 
-/** 群聊按读取条数直接起新页的策略；由宿主按会话现取，返回 undefined 表示走私聊 token 阈值 + 摘要换页。 */
-export interface GroupPagePolicy {
-  readonly readCount: number;
-  readonly maxReadMessages: number;
-  readonly onReset?: () => void;
-  readonly takeMemoryTranscript?: () => { readonly transcript: MemoryTranscript; readonly commit: () => void };
-}
-
 export interface CompactorOptions {
   models: Models;
   /** 用来生成剖面卡片的模型；比主模型便宜一档即可。 */
@@ -89,8 +80,6 @@ export interface CompactorOptions {
   prompts: PromptSet;
   /** 单次请求上下文达到多少 tokens 就换页；只在完整轮次结束后判断。 */
   maxTokens: number;
-  /** 群聊按事件流读取条数直接起新页（零摘要）；返回 undefined 的会话照旧按 maxTokens 摘要换页。 */
-  groupPagePolicy?: (conversationId: ConversationId) => GroupPagePolicy | undefined;
   /** 现取的 token 阈值（热更新 / 按会话用）；给了就盖过静态值，换页检查时带入该会话 id。 */
   limits?: (conversationId?: ConversationId) => { maxTokens: number };
   /** 按会话现取剖面生成模型（models.byGroup）；缺省或返回 undefined 时回落静态 model。 */
@@ -181,8 +170,6 @@ export function createCompactor(options: CompactorOptions): Compactor {
       const reportExtractErr = (error: unknown): void => {
         try { options.onError?.(new MemoryExtractError(error)); } catch { /* 记录失败不能阻止 reset */ }
       };
-      const groupPage = options.groupPagePolicy?.(conversation.id);
-      if (groupPage !== undefined) return directGroupReset({ conversation, view, ctx, options, groupPage, maxTokens: limits.maxTokens, tokens, force, notifyAfterReset, reportExtractErr });
       // 只在完整轮次结束后按真实 usage 判断；即使这一轮越过阈值，也先保留并处理完整消息。
       // 未超阈值直接短路返回，不再遍历渲染全量上下文。
       if (!force && (tokens === undefined || tokens < limits.maxTokens)) {
@@ -1089,7 +1076,7 @@ function entryTimestamp(entry: { kind: string; model?: unknown; data?: unknown }
 function latestRequestTokensFromView(view: ContextView): number | undefined {
   for (let i = view.entries.length - 1; i >= 0; i--) {
     const entry = view.entries[i]!;
-    if (entry.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
+    if (entry.kind === LEGACY_SPEAKER_REPLY_KIND) continue;
     if (entry.kind !== "pi.assistant") continue;
     const messages = Array.isArray(entry.model) ? entry.model : [entry.model];
     for (let j = messages.length - 1; j >= 0; j--) {
@@ -1123,7 +1110,7 @@ export function renderCountedEntriesFromView(
 
   for (const entry of view.entries) {
       // fish.speaker_reply：Speaker 发言已由 fish.outbound（recordTranscript）单独入账，此处显式跳过防双计（S1）
-      if (entry.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
+      if (entry.kind === LEGACY_SPEAKER_REPLY_KIND) continue;
       if (isEmptyErrorAssistant(entry)) continue;
       if (entry.kind === "pi.reset") {
         spokeInCurrentTurn = false;
@@ -1333,7 +1320,7 @@ export function renderMemoryTranscriptFromView(view: ContextView, messages: Mess
 
   for (const entry of view.entries) {
       // 记忆抽取只读结构化原始 entry（fish.inbound / fish.outbound）；fish.speaker_reply 自反馈绝不进转录，防我方发言双计（S1）
-      if (entry.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
+      if (entry.kind === LEGACY_SPEAKER_REPLY_KIND) continue;
       if (entry.kind === MEMORY_INBOUND_KIND) {
         const data = entry.data as Partial<MemoryInbound> | undefined;
         const text = typeof data?.text === "string" ? normalizeMemoryLine(data.text) : "";

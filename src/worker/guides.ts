@@ -78,7 +78,7 @@ export function createReadGuideTool(opts: ReadGuideToolOptions): SubagentTool {
         }
         const rel =
           rawTopic === "meme"
-            ? "meme-ingest/system.md"
+            ? "worker/meme-guide.md"
             : rawTopic === "eh"
               ? "eh/system.md"
               : "download/system.md";

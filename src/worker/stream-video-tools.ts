@@ -139,7 +139,7 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
 
 export interface CreateWorkerVideoToolOptions {
   readonly manifest: ToolManifest;
-  readonly biliClient?: Pick<BiliClient, "view" | "topReplies" | "danmaku">;
+  readonly biliClient?: Pick<BiliClient, "view" | "hotReplies" | "danmakuXml">;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -190,14 +190,14 @@ export function createWorkerVideoTool(opts: CreateWorkerVideoToolOptions): Subag
       try {
         const info = await client.view(bvid, ctx.signal);
         const canonical = biliVideoUrl(info.bvid || bvid);
-        const title = sanitizeExternalText(info.title ?? "", 120);
-        const owner = sanitizeExternalText(info.owner?.name ?? "", 40);
-        const desc = sanitizeExternalText(info.desc ?? "", 240);
+        const title = sanitizeExternalText(info.title ?? "", { maxLen: 120 });
+        const owner = sanitizeExternalText(info.owner?.name ?? "", { maxLen: 40 });
+        const desc = sanitizeExternalText(info.desc ?? "", { maxLen: 240 });
         const lines: string[] = [
           `url: ${canonical}`,
           `title: ${title}`,
           `author: ${owner}`,
-          `duration: ${formatSeconds(info.duration ?? 0)}`,
+          `duration: ${formatSeconds(info.durationSeconds ?? 0)}`,
         ];
         if (info.stat) {
           lines.push(`stats: views=${info.stat.view ?? 0}, likes=${info.stat.like ?? 0}, danmaku=${info.stat.danmaku ?? 0}, replies=${info.stat.reply ?? 0}`);
@@ -205,11 +205,11 @@ export function createWorkerVideoTool(opts: CreateWorkerVideoToolOptions): Subag
         if (desc) lines.push(`desc: ${desc}`);
 
         if (args?.withComments !== false && info.aid) {
-          const replies = await client.topReplies(info.aid, 5, ctx.signal).catch(() => []);
+          const replies = await client.hotReplies(info.aid, 1, ctx.signal).catch(() => []);
           if (replies.length > 0) {
             lines.push(
               "top_replies:",
-              ...replies.slice(0, 5).map((r) => `- ${sanitizeExternalText(r.text, 80)}`),
+              ...replies.slice(0, 5).map((r) => `- ${sanitizeExternalText(r.message, { maxLen: 80 })}`),
             );
           }
         }

@@ -117,7 +117,7 @@ test("真实 openFish 中心视图：子代理视图补齐内部包文案且绝�
     assert.equal(subagentMessagesFor(fish.prompts), view, "同 root 同中心表复用缓存");
     assert.equal(withSubagentMessagesTable(view), view, "已补齐的表零拷贝");
     assert.equal(INTERNAL_KEYS.some((key) => key in center), false, "subagentMessagesFor 不得回写中心视图");
-    assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.size, 22);
+    assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.size, 24);
   } finally {
     await fish.close();
     rmSync(dir, { recursive: true, force: true });

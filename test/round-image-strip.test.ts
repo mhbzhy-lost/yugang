@@ -636,13 +636,14 @@ test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切
   const engineStart = src.indexOf("export function createRoundEngine(");
   const submitStart = src.indexOf("async function submitRound(", engineStart);
   const compactStart = src.indexOf("async function compactWithGuard(", submitStart);
-  const burstStart = src.indexOf("async function flushBurst(", compactStart);
-  const shardStart = src.indexOf("async function submitShardRound(", burstStart);
+  const burstStart = src.indexOf("async function runDirectBurstSpeaker(", compactStart);
+  const shardStart = src.indexOf("async function runDirectShardSpeaker(", burstStart);
   assert.ok(engineStart !== -1 && submitStart > engineStart && compactStart > submitStart && burstStart > compactStart && shardStart > burstStart);
   const engineHead = src.slice(engineStart, submitStart);
   const submitBody = src.slice(submitStart, compactStart);
   const burstBody = src.slice(burstStart, shardStart);
-  const shardBody = src.slice(shardStart, src.indexOf("\nasync function ", shardStart + 1));
+  const shardBody = src.slice(shardStart, src.indexOf("const fallbackWorkerLocks", shardStart));
+  const fullShardFn = src.slice(src.indexOf("async function submitShardRound(", shardStart));
 
   // settled 必须可空，防止纯文本首选入场剥图失败直接 break candidateLoop 时抛 TypeError
   assert.match(submitBody, /let settled: SettledSubmissionRecord \| undefined;/, "settled 必须初始化为可空类型");
@@ -678,13 +679,13 @@ test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切
   assert.ok(!shardBody.slice(shardBody.indexOf("await submitRound(")).includes("recent.get("), "submitShardRound 在 await submitRound 之后不得读 recent");
   assert.doesNotMatch(burstBody, /maxArrivalSeq: maxArrivalSeq\(/, "answer 轮不再传 maxArrivalSeq");
   assert.doesNotMatch(shardBody, /maxArrivalSeq: maxArrivalSeq\(/, "ambient 轮不再传 maxArrivalSeq");
-  assert.match(burstBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(\[\.\.\.burst\.messages, \.\.\.roundContext\.seen\]\)\)/, "answer 轮仍按 burst + 注入背景的最大 arrivalSeq 推进水位");
+  assert.match(burstBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(\[\.\.\.messages, \.\.\.roundContext\.seen\]\)\)/, "answer 轮仍按 messages + 注入背景的最大 arrivalSeq 推进水位");
   assert.match(shardBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(fresh\)\)/, "ambient 轮仍按本拍 fresh 的最大 arrivalSeq 推进水位");
 
   // ── 跳拍待补齐队列与水位联动（保留撤回清理与水位推进）──
   assert.match(engineHead, /const skippedBacklog = new Map<string, EngageShardItem\[\]>\(\)/, "按会话隔离的内存待补齐队列");
   assert.match(engineHead, /function advanceSeenSeq\([^)]*\)[^{]*\{[\s\S]*?skippedBacklog/, "advanceSeenSeq 必须同步淘汰待补齐队列里已被水位覆盖的条目");
-  assert.match(shardBody, /filterRecalledShardItems\(/, "自由拍必须经过撤回消息过滤");
+  assert.match(fullShardFn, /filterRecalledShardItems\(/, "自由拍必须经过撤回消息过滤");
 });
 
 test("stripInlineImageHintOnly / rewriteInlineHintToLookFallback 双块隔离：仅动 kind=round，绝不碰 kind=style", () => {

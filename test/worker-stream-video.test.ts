@@ -65,7 +65,7 @@ test("createWorkerStreamTools：按 chatKey 严格隔离 chatlog、无 LiveDoc �
   const grepTool = tools.find((x) => x.name === "grep_stream");
   assert.ok(readTool && grepTool);
 
-  const ctx = { signal: new AbortController().signal };
+  const ctx = { signal: new AbortController().signal, step: 1 };
   const r1 = await readTool.execute({ limit: 10 }, ctx);
   assert.equal(r1.isError, undefined);
   assert.match(r1.text, /显卡涨价/);
@@ -94,19 +94,19 @@ test("createWorkerVideoTool：无 LiveDoc/subId 依赖，解析 B 站视频并�
       cid: 2,
       title: "测试视频标题",
       desc: "测试简介 https://unverified.example.com/ad",
-      duration: 120,
+      durationSeconds: 120,
+      pubdate: 1_700_000_000,
       owner: { mid: 42, name: "测试UP主" },
       stat: { view: 1000, danmaku: 50, reply: 10, favorite: 20, coin: 30, share: 5, like: 88 },
     }),
-    topReplies: async () => [],
-    danmaku: async () => [],
-    upStats: async () => undefined,
+    hotReplies: async () => [],
+    danmakuXml: async () => "",
   };
   const tool = createWorkerVideoTool({
     manifest,
-    biliClient: fakeBili as never,
+    biliClient: fakeBili,
   });
-  const res = await tool.execute({ url: "https://www.bilibili.com/video/BV1xx411c7mD" }, { signal: new AbortController().signal });
+  const res = await tool.execute({ url: "https://www.bilibili.com/video/BV1xx411c7mD" }, { signal: new AbortController().signal, step: 1 });
   assert.equal(res.isError, undefined);
   assert.match(res.text, /测试视频标题/);
   assert.deepEqual(res.verifiedUrls, ["https://www.bilibili.com/video/BV1xx411c7mD"]);
@@ -137,7 +137,7 @@ test("deliverWorkerProducedMedia：放行沙盒产出图并跳过已交付 draw 
     ],
     drawDeliveredPaths: new Set(["gen/draw.png"]),
     enqueue: async (payload) => {
-      sent.push(payload as Record<string, unknown>);
+      sent.push(payload as unknown as Record<string, unknown>);
     },
     now: () => 1_700_000_000_000,
   });

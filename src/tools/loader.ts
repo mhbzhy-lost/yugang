@@ -60,6 +60,7 @@ import { createMemeAddTool } from "./meme_add/tool.ts";
 import { createMemeImportTool } from "./meme_import/tool.ts";
 import { createReactTool } from "./react/tool.ts";
 import { createReadTool } from "./read/tool.ts";
+import { createReadLinkTool } from "./read_link/tool.ts";
 import { createReadStreamTool } from "./read_stream/tool.ts";
 import { createRecallMessagesTool } from "./recall_messages/tool.ts";
 import { createRemindTool } from "./remind/tool.ts";
@@ -68,7 +69,6 @@ import { createSayMediaTool } from "./say_media/tool.ts";
 import { createSayMemeTool } from "./say_meme/tool.ts";
 import { createSayVoiceTool } from "./say_voice/tool.ts";
 import { createSayWordsTool } from "./say_words/tool.ts";
-import { createSubmitSituationBriefTool } from "./submit_situation_brief/tool.ts";
 import { createSearchTool } from "./search/tool.ts";
 import { createSlangLookupTool } from "./slang_lookup/tool.ts";
 import { createTagsTool } from "./tags/tool.ts";
@@ -98,6 +98,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   qwen_draw: createQwenDrawTool,
   react: createReactTool,
   read: createReadTool,
+  read_link: createReadLinkTool,
   read_stream: createReadStreamTool,
   recall_messages: createRecallMessagesTool,
   remind: createRemindTool,
@@ -106,7 +107,6 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   say_meme: createSayMemeTool,
   say_voice: createSayVoiceTool,
   say_words: createSayWordsTool,
-  submit_situation_brief: createSubmitSituationBriefTool,
   search: createSearchTool,
   slang_lookup: createSlangLookupTool,
   tags: createTagsTool,

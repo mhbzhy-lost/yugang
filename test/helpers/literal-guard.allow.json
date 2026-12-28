@@ -938,13 +938,6 @@
     "preview": "私有"
   },
   {
-    "file": "src/fish/scene-text.ts",
-    "sha1": "42d73b8c3eccc14f7165a1d8e20901a8bd1650db",
-    "category": "data",
-    "reason": "群配置 section 键名（配置数据）",
-    "preview": "自由活动群"
-  },
-  {
     "file": "src/fish/types.ts",
     "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
     "category": "data",

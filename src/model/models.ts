@@ -213,20 +213,22 @@ export function createFishModels(config: FishModelConfig, options: BuildFishMode
   return models;
 }
 
-/** 协议安全守卫：仅当调用方未显式传 temperature 且未开启 thinking/reasoning 时允许注入温度（防全协议 400）。 */
+/** 协议安全守卫：调用方未显式传 temperature 时允许注入；anthropic-messages 与 openai-responses 开启 thinking/reasoning 时拒绝 temperature（防 400），openai-completions（如 qwen3.8-flash 低思考高温度）与 google-generative-ai 放行。 */
 export function shouldInjectTemperature(
   opts?: { readonly temperature?: number; readonly reasoning?: unknown },
+  api?: string,
 ): boolean {
   if (opts?.temperature !== undefined) return false;
   const reasoning = opts?.reasoning;
-  if (reasoning !== undefined && reasoning !== "off" && reasoning !== "none" && reasoning !== false) {
+  const thinkingOn = reasoning !== undefined && reasoning !== "off" && reasoning !== "none" && reasoning !== false;
+  if (thinkingOn && (api === "anthropic-messages" || api === "openai-responses")) {
     return false;
   }
   return true;
 }
 
 /**
- * 会话级温度作用域包装：返回一个薄 Models 视图，仅在 `shouldInjectTemperature(opts)` 通过且
+ * 会话级温度作用域包装：返回一个薄 Models 视图，仅在 `shouldInjectTemperature(opts, model.api)` 通过且
  * `temperatureOf(model, opts)` 返回有限数值时注入 `temperature`；绝不修改底层 `models` 或全局 provider 闭包。
  */
 export function withScopedTemperature(
@@ -237,7 +239,7 @@ export function withScopedTemperature(
     model: Model<Api>,
     opts: T,
   ): T => {
-    if (!shouldInjectTemperature(opts)) return opts;
+    if (!shouldInjectTemperature(opts, model.api)) return opts;
     const temp = temperatureOf(model, opts);
     if (typeof temp !== "number" || !Number.isFinite(temp)) return opts;
     return { ...(opts ?? {}), temperature: temp } as T;

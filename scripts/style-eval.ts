@@ -16,15 +16,38 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DATA_HOME, PROMPT_ROOT } from "../src/paths.ts";
-import { loadPrompts, personaStyleProfileOf, type PersonaStyleProfile } from "../src/prompt/index.ts";
-import {
-  LONG_MSG_THRESHOLD_CHARS,
-  SHORT_MSG_THRESHOLD_CHARS,
-  TINY_MSG_THRESHOLD_CHARS,
-  hasEmotionalEnergy,
-  hasSoftParticle,
-} from "../src/prompt/engage-profile.ts";
-import { hitSignatureTokens } from "../src/prompt/engage-profile.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+export const LONG_MSG_THRESHOLD_CHARS = 28;
+export const SHORT_MSG_THRESHOLD_CHARS = 10;
+export const TINY_MSG_THRESHOLD_CHARS = 5;
+const EMOTIONAL_ENERGY_RE =
+  /[！!]|[?？]{2,}|[?？][!！]|[!！][?？]|哈哈|噗|嘻嘻|嘿嘿|哼哼|笑死|乐死|QAQ|TvT|T_T|QwQ|OwO|UwU|orz|OTZ|:\)|:D|\b[xX][dD]\b|\^_\^|\^\^|>_<|≧▽≦|ヽ\([^)\n]*\)ﾉ|\p{Extended_Pictographic}/u;
+const NON_PARTICLE_WORDS_RE = /拿捏|捏造|捏脸|捏碎|咯血|咯吱|呐喊|唢呐|啰嗦|吆喝/g;
+const SOFT_PARTICLE_RE = /[呀啦咯捏嗷呐嘛哦哟诶欸♪]|(?<!\d)[～~]|[～~](?!\d)/;
+export function hasEmotionalEnergy(text: string): boolean { return EMOTIONAL_ENERGY_RE.test(text); }
+export function hasSoftParticle(text: string): boolean { return SOFT_PARTICLE_RE.test(text.replace(NON_PARTICLE_WORDS_RE, "")); }
+export function hitSignatureTokens(text: string, tokens: readonly string[]): boolean {
+  if (tokens.length === 0) return false;
+  const norm = (s: string) => s.replace(/～/g, "~").toLowerCase();
+  const haystack = norm(text);
+  return tokens.some((t) => { const n = norm(t); return n.length > 0 && haystack.includes(n); });
+}
+export interface PersonaStyleProfile {
+  readonly lengthP50?: number;
+  readonly longRatio?: number;
+  readonly shortRatio?: number;
+  readonly tinyRatio?: number;
+  readonly multiMsgRatio?: number;
+  readonly rhetoricRatio?: number;
+  readonly metaphorRatio?: number;
+  readonly signatureRatio?: number;
+  readonly energyRatio?: number;
+  readonly particleRatio?: number;
+  readonly speakRate?: number;
+  readonly streakLimit?: number;
+  readonly signatureTokens: readonly string[];
+  readonly tinyTokens?: readonly string[];
+}
 import {
   detectFishEightLegged,
   detectForcedMetaphor,
@@ -518,9 +541,10 @@ export function evaluateStyleLogs(
   if (badLines > 0) warnings.push(`原话簿坏行 / 坏文件跳过 ${badLines} 处`);
 
   const groups: StyleEvalGroup[] = [];
+  void prompts;
   for (const chatKey of [...byChat.keys()].sort()) {
     const persona = options.persona ?? "默认";
-    const profile = personaStyleProfileOf(prompts, persona);
+    const profile: PersonaStyleProfile | undefined = undefined;
     const samples = buildStyleSamples(byChat.get(chatKey) ?? []);
     groups.push(evaluateStyleGroup(samples, profile, chatKey, persona));
   }

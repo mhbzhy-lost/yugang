@@ -11,28 +11,32 @@ import {
   type EntryId,
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
-import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
+import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isMasterUserOn, isPrivateChatKey, parseChatAddress, platformOfChatKey } from "../channel/address.ts";
 import { isReplayModeAllowed, redactReplayText, replayNow } from "./replay-hooks.ts";
 import type { ReplayRoundOutcome } from "./replay-control.ts";
-import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
-import { orderByArrival } from "../channel/types.ts";
+import { chatSandboxDirOf, chatSandboxRoot } from "../channel/chat-sandbox.ts";
+import { orderByArrival, type ChannelMessage } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
-import { MEMORY_ENGAGE_KIND, SPEAKER_REPLY_ENTRY_KIND, type CompactResult } from "../compact.ts";
+import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
-import { clearSeenLinks, recordSeenLinks, seenLinksOf } from "../egress/seen-links.ts";
-import { groupBrainBridge, toContextMessage, writeSpeakerReplyFeedback, writeSpeakerTrace, type GroupHandoffOutcome } from "./group-brain-bridge.ts";
-import { groupStreamHost } from "./group-stream-host.ts";
-import { brainContextMessages, renderSocialLine } from "./context-templates.ts";
-import type { ContextMessage, StreamWindow } from "@yugang/context";
-import { hasRecentSentImages, ledgerOf, matchRecentSentImage, recordMemeDryHint } from "../egress/ledger.ts";
-import { renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
+import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
+import { createGroupDirectCoordinator } from "./group-direct-round.ts";
+import { runGroupRouter } from "./group-router.ts";
+import { groupSocialTracker } from "./group-social-tracker.ts";
+import { executeWorkerTurn } from "../worker/host.ts";
+import { deliverWorkerProducedMedia } from "../worker/media-delivery.ts";
+import type { WorkerHostDeps } from "../worker/types.ts";
+import type { AsyncJobCoordinator, AsyncJobHandle } from "./async-jobs.ts";
+import { subagentRefsOfChain } from "../subagents/model-refs.ts";
+import type { SubagentUsageEntry } from "../subagents/types.ts";
+import { hasRecentSentImages, ledgerOf, matchRecentSentImage } from "../egress/ledger.ts";
 import { wrapSystemReminder } from "@yugang/context";
-import { renderTemplate } from "../prompt/index.ts";
+import { renderPromptMessage, renderTemplate } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
   MEMORY_INBOUND_KIND,
@@ -73,7 +77,7 @@ import {
   submitContentOf,
 } from "../qq/round-input.ts";
 import { personaOf } from "../qq/voice-route.ts";
-import { modelSupportsImage, resolveThinking } from "../model/config.ts";
+import { modelSupportsImage, resolveRouterModelChain, resolveThinking } from "../model/config.ts";
 import { classifyFallbackError, modelKey, type FallbackErrorClassification, type RecordFailureOptions } from "../model/fallback.ts";
 import type { RoundEnrichInput } from "./module.ts";
 import type { BootRoundView } from "./boot.ts";
@@ -95,6 +99,8 @@ import {
   masters,
   memoryTextOf,
   modelCircuit,
+  models,
+  modelsForChat,
   nameToQq,
   onebot,
   popActiveMainForChat,
@@ -105,26 +111,9 @@ import {
   registry,
   senderHistoryKey,
   usage,
-  voiceConfigFor,
   waitAmbientClear,
   watchedByChat,
 } from "./state.ts";
-
-/** 私聊主人在场且有语音能力时按概率追加语音提醒行（群聊零提醒，未知 / 非法 chatKey fail-closed 原样返回）。 */
-function appendPrivateVoiceHint(
-  chatKey: string,
-  convId: string,
-  hasMasterSpeaker: boolean,
-  existingLines: readonly string[],
-  messages: Readonly<Record<string, string>>,
-): string[] {
-  if (!isPrivateChatKey(chatKey) || !hasMasterSpeaker) return [...existingLines];
-  const hasVoiceCapability = registry.forChatKey(chatKey)?.capabilities.voice !== false
-    && Boolean(voiceConfigFor(mappingKeys.get(convId) ?? chatKey)?.url);
-  if (!shouldHintMasterVoice({ hasVoiceCapability, hasMasterSpeaker })) return [...existingLines];
-  const privateHint = renderPrivateMasterVoiceHint(messages);
-  return privateHint ? [...existingLines, privateHint] : [...existingLines];
-}
 
 /* 自由拍（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
@@ -190,17 +179,8 @@ export interface SubmitRoundInput {
   mustAnswer?: boolean;
   /** 本轮统一参考墙钟（毫秒）：确保 [当前时间] 与单条消息 [发送于…] 使用同一时刻快照。 */
   roundNow?: number;
-  /** 群聊交棒用：当拍注入窗口原文（Speaker 的 beat）与客观消息列表（Speaker 的 recentMessages）。 */
-  beatText?: string;
-  beatMessages?: readonly ContextMessage[];
-  /** 群聊三触发事件流检索窗口（定时拍/必答拍/异步回注绑定，自由拍为 undefined）。 */
-  streamWindow?: StreamWindow;
-  /** 群聊三触发极短唤醒句：跳过 `<untrusted_group_chat>` 围栏包装。 */
-  skipChatFence?: boolean;
-  /** 群聊当拍动态召回（`[记忆参考]` / `[热梗参考]`），双端直连透传给 Speaker 当轮 userPrompt。 */
-  recallHints?: readonly string[];
-  /** 本轮完成后的发言结果回调（供 submitShardRound 区分开口 vs 沉默，决定是否重置主动周期时钟）。 */
-  onOutcome?: (spoke: boolean) => void;
+  /** 本轮完成后的发言结果回调（供调用方区分开口 vs 沉默并回写社交场）。 */
+  onOutcome?: (spoke: boolean, spokenTexts?: readonly string[]) => void;
 }
 
 export interface RoundEngineDeps {
@@ -216,6 +196,12 @@ export interface RoundEngineDeps {
   chatDrawReadyOf?: (chatKey: string) => boolean;
   /** 群聊活跃顺手重置 engage 静默自主计时（@ 轮起跑与一切非自主浏览轮提交时调用；自主浏览轮自身不调，不误清自己的门）。 */
   noteActivity?: (chatKey: string) => void;
+  /** 统一一次性 Worker 宿主依赖（Router 直派共享 inFlightLocks 单飞锁）。 */
+  workerHostOf?: () => WorkerHostDeps;
+  /** 异步任务协调器（Router 直派 Worker 结果经 job_done 空闲回注 Speaker）。 */
+  asyncJobsOf?: () => AsyncJobCoordinator;
+  /** 记录薄 Router 用量。 */
+  recordRouterUsage?: (chatKey: string, entry: SubagentUsageEntry) => void;
 }
 
 export interface RoundEngine {
@@ -444,7 +430,7 @@ function roundStatusOf(record: SettledSubmissionRecord | undefined): "done" | "a
 }
 
 export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
-  const { 
+  const {
     conversationFor,
     sendBusyReplies,
     collectShard,
@@ -453,22 +439,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     inflightHint,
     chatDrawReadyOf,
     noteActivity,
+    workerHostOf,
+    asyncJobsOf,
+    recordRouterUsage,
   } = deps;
-
-  /** 群聊客观称呼行（`brain_identity_line`，私聊 / 未知键返回 undefined）。 */
-  function brainIdentityOf(chatKey: string): string | undefined {
-    if (!isGroupChatKey(chatKey)) return undefined;
-    const { brainIdentityLine } = brainContextMessages(getFish().prompts.messages);
-    return renderTemplate(brainIdentityLine, { persona: personaOf(chatKey) });
-  }
-  /** 当拍消息 → 客观 ContextMessage（主人 / 特别关注标记按该群会话归属判定）。 */
-  function beatContextMessagesOf(lines: readonly RecentChatMessage[], chatKey: string, now: number): ContextMessage[] {
-    const platform = platformOfChatKey(chatKey);
-    return lines.map((line) => toContextMessage(line, line.at ?? now, {
-      ...(platform !== undefined && isMasterUser(masters, platform, line.userId) ? { isMaster: true } : {}),
-      ...(watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) ? { isWatched: true } : {}),
-    }));
-  }
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
   const lastSeenByModel = new Map<string, number>();
@@ -493,8 +467,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const skippedBacklog = new Map<string, EngageShardItem[]>();
   // 撤回同步清理：群 / 好友撤回（写完墓碑后由宿主经 RoundEngine.scrubRecalledMessage 触发）剔除流水与跳拍队列里的该消息
   const recallScrubber = createRecallScrubber({ recent, recentBySender, backlog: skippedBacklog });
-  // 群聊 Brain → Speaker 交棒桥（客观场感 / 简报槽 / 交棒编排；会话键隔离在桥内）
-  const groupBrain = groupBrainBridge;
   let outcomeSeq = 0;
   const lastOutcomeByChat = new Map<string, ReplayRoundOutcome>();
 
@@ -554,7 +526,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }
       sayCalled.set(roundId, count + 1);
     },
-    onSituationBrief: (roundId, brief) => groupBrain.onSituationBrief(roundId, brief),
     roundConvOf: (roundId) => roundConv.get(roundId),
     mediaRefsOf: (roundId) => roundMediaRefs.get(roundId),
     quotedTextOf: (roundId) => roundQuotedText.get(roundId),
@@ -610,7 +581,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     let firstSpeakAt: number | undefined;
     let firstSpeakSeq: number | undefined;
     let totalSayCount = 0;
-    let groupOutcome: GroupHandoffOutcome | undefined;
     /**
      * 轮结束状态（审计用）：结算前任何异常都按 error；结算后由 roundStatusOf 按 settled 覆盖。
      */
@@ -638,25 +608,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 回注轮（subagent_result）帧里自带结论，媒体/链接/收图提示一律关闭；外链提示仅群聊轮输出
       const isSubagentResult = roundKind === "subagent_result";
       const isGroup = isGroupChatKey(chatKey);
-      let effectiveStreamWindow = input.streamWindow;
-      if (isGroup && isSubagentResult) {
-        groupStreamHost.appendJobDone(chatKey, {
-          jobId: String(trigger.messageId ?? "job"),
-          summary: input.content.replace(/\s+/g, " ").trim().slice(0, 200),
-          at: input.roundNow ?? replayNow(),
-        });
-        const originId = trigger.messageId ?? [...(input.quoteIds ?? [])][0];
-        if (originId !== undefined) {
-          const jobPlan = await groupStreamHost.planMentionWindow(chatKey, originId, { z: 10 });
-          if (jobPlan) effectiveStreamWindow = jobPlan.window;
-        }
-      }
-      const roundStreamBudget = groupStreamHost.createRoundBudget();
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
         isSubagentResult,
-        skipChatFence: input.skipChatFence === true,
         persona: personaOf(mappingKeys.get(String(conv.id)) ?? chatKey),
         roundNow: input.roundNow,
         hasInlineImages: (input.imageBlocks?.length ?? 0) > 0 && !isSubagentResult,
@@ -675,18 +630,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const entryKind = input.entryKind ?? MEMORY_INBOUND_KIND;
       let settled: SettledSubmissionRecord | undefined;
       const MAX_MODEL_ATTEMPTS = input.modelAttempts ?? 3;
-      const roundSubIds: string[] = [];
       const runSubmission = async (
         mode: "input" | "continue",
         payloadContent: typeof activeSubmitContent,
         recordEntry: boolean,
       ): Promise<{ result: SettledSubmissionRecord; sayCount: number; workingTools: ReadonlySet<string> }> => {
-        const streamDigest = isGroup && effectiveStreamWindow
-          ? groupStreamHost.digestOf(chatKey, effectiveStreamWindow.minSeq, effectiveStreamWindow.maxSeq)
-          : "";
-        const entryData = streamDigest
-          ? { ...(input.memory?.inbound ?? {}), streamDigest } as MemoryInbound
-          : input.memory?.inbound;
+        const entryData = input.memory?.inbound;
         const submission = mode === "continue"
           ? await conv.submit({ type: "continue" }, ctx)
           : await conv.submit(
@@ -700,8 +649,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
               ctx,
             );
         const subId = String(submission.id);
-        roundSubIds.push(subId);
-        groupStreamHost.bindRoundWindow(subId, chatKey, effectiveStreamWindow, roundStreamBudget);
         // 异步回注轮的显式 verifiedUrls：拿到 subId 立即登记，随本轮 finally 清账（其它轮不传即零开销）
         if (input.pendingSeenUrls !== undefined && input.pendingSeenUrls.length > 0) recordSeenLinks(subId, input.pendingSeenUrls);
         if (isGroupChatKey(chatKey)) {
@@ -724,50 +671,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         if (input.quotedText !== undefined) roundQuotedText.set(subId, input.quotedText);
         if (input.inlineRefs !== undefined && input.inlineRefs.length > 0) roundInlineRefs.set(subId, new Set(input.inlineRefs));
         sayCalled.set(subId, 0);
-        groupBrain.clearBrief(subId);
 
         try {
           const result = await submission.wait(ctx);
-          let sayCount = sayCalled.get(subId) ?? 0;
+          const sayCount = sayCalled.get(subId) ?? 0;
           const workingTools = new Set(workingSent.get(subId) ?? []);
-          // ── 群聊交棒（S7）：仍在轮级 try 内、clearSeenLinks / 释放 inFlight 之前；简报由 submit_situation_brief 写入 ──
-          if (isGroup && roundKind !== "worker" && result.status === "done") {
-            const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
-            const brief = groupBrain.takeBrief(subId);
-            const slice = effectiveStreamWindow ? groupStreamHost.speakerPacketSliceOf(subId) : undefined;
-            const isFreeBrowse = trigger.browseWindow !== undefined && !effectiveStreamWindow;
-            const handoffBeat = isSubagentResult
-              ? (input.beatText ?? content)
-              : isFreeBrowse
-                ? (brief?.scene ?? "")
-                : (slice?.beat || input.beatText || brief?.scene || "");
-            const handoffMessages = isFreeBrowse
-              ? []
-              : (slice && slice.recentMessages.length > 0 ? slice.recentMessages : (input.beatMessages ?? []));
-            const handoffQuoteIds = isFreeBrowse
-              ? []
-              : [...new Set([...(input.quoteIds ?? []), ...(slice?.quoteIds ?? [])])];
-            groupOutcome = await groupBrain.handoff({
-              chatKey,
-              convId: convKey,
-              personaName: activePersona,
-              beat: handoffBeat,
-              brief,
-              mustAnswer: input.mustAnswer ?? trigger.mentionsBot,
-              recentMessages: handoffMessages,
-              quoteIds: handoffQuoteIds,
-              ...(trigger.messageId !== undefined ? { anchorMsgId: String(trigger.messageId) } : {}),
-              seenLinks: seenLinksOf(subId),
-              ...(input.recallHints && input.recallHints.length > 0 ? { recallHints: input.recallHints } : {}),
-              enqueue: (payload, options) => fish.enqueue(conv.id, payload, options),
-              eventNow: () => input.roundNow ?? replayNow(),
-              onSayCall: (text) => {
-                spokenTexts.push(text);
-                sayCount += 1;
-                if (firstSpeakAt === undefined) firstSpeakAt = input.roundNow ?? replayNow();
-              },
-            });
-          }
           return { result, sayCount, workingTools };
         } finally {
           // say_* 的 execute 都在本轮 settle 之前返回，摘要此刻已齐；随轮级登记一起清账
@@ -794,7 +702,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           onebot.videos?.clear(subId);
           clearViewedVideos(subId);
           clearSeenLinks(subId);
-          groupBrain.clearBrief(subId);
           bypassOf.delete(subId);
           roundMediaRefs.delete(subId);
           roundQuotedText.delete(subId);
@@ -1081,7 +988,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           roundActiveToken = undefined;
         }
         releaseTrackedInFlight();
-        for (const id of roundSubIds) groupStreamHost.clearRound(id);
       }
       if (settled === undefined || settled.status !== "done") {
         const finalStatus = settled?.status ?? "error";
@@ -1101,7 +1007,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           logCompacted(chatKey, compacted);
         } else {
           console.log(`[鱼缸] ${chatKey} 失败轮换页未执行：${compacted.reason ?? "skipped"} entries=${compacted.entries ?? "-"} chars=${compacted.chars ?? "-"} tokens=${compacted.tokens ?? "-"}`);
-          if (isGroup && roundKind !== "worker") await stripGroupLookImagesAtRoundEnd(conv, chatKey);
+          if (isGroup && roundKind !== "worker") await stripGroupImagesAtRoundEnd(conv, chatKey);
         }
         recordOutcome(finalStatus, redactReplayText(why));
         return finalStatus;
@@ -1110,14 +1016,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       await drainLoop();
 
       const spoken = spokenTexts.length > 0;
-      if (isGroup && roundKind !== "worker") {
-        input.onOutcome?.(spoken);
-        if (groupOutcome?.trace) await writeSpeakerTrace(conv, ctx, groupOutcome.trace);
-        if (groupOutcome?.status === "spoke") {
-          groupStreamHost.appendSelf(chatKey, { text: groupOutcome.spokenTexts.join("\n"), at: input.roundNow ?? replayNow() });
-          await writeSpeakerReplyFeedback(conv, ctx, groupOutcome.spokenTexts, brainContextMessages(fish.prompts.messages).brainSelfFeedbackPrefix);
-        }
-      }
+      input.onOutcome?.(spoken, spokenTexts);
 
       const spent = await fish.harness.snapshot(UsageDoc, conv.id, ctx);
       const delta = usage.append(chatKey, sumUsage(spent), Date.now(), String(conv.id));
@@ -1129,25 +1028,18 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       let assistantCalls = 0;
       if (afterCtxView && beforeCtxCount !== undefined) {
         for (let i = beforeCtxCount; i < afterCtxView.entries.length; i++) {
-          // fish.speaker_reply 是 Speaker 发言的被动回写，不是主鱼模型调用
-          if (afterCtxView.entries[i]?.kind === SPEAKER_REPLY_ENTRY_KIND) continue;
           const contribs = afterCtxView.contributions[i] ?? [];
           for (const rawMsg of contribs) {
             const msg = rawMsg as { role?: unknown; content?: unknown } | undefined;
             if (msg?.role !== "assistant") continue;
             assistantCalls += 1;
-            const blocks = Array.isArray(msg.content) ? msg.content : [];
-            const text = blocks
-              .map((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" ? String((b as { text?: unknown }).text ?? "") : ""))
-              .join("")
-              .trim();
           }
         }
       }
       outcomeSeq += 1;
       lastOutcomeByChat.set(chatKey, {
         seq: outcomeSeq,
-        status: groupOutcome?.status === "brain_ignore" ? "brain_ignore" : settled.status,
+        status: settled.status,
         spokeCount: spokenTexts.length,
         assistantCalls,
       });
@@ -1156,8 +1048,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       if (compacted.compacted) {
         logCompacted(chatKey, compacted);
       } else if (isGroup && roundKind !== "worker") {
-        // 未刚起新页：剥离当拍 look 落盘的 base64 原图块，避免残留原图块滚雪球（reset 已清空的不剥）
-        await stripGroupLookImagesAtRoundEnd(conv, chatKey);
+        // 未刚起新页：剥离当拍落盘的 base64 图片块（保留文字标签），避免多模态历史图片雪球撑爆 25k 上下文
+        await stripGroupImagesAtRoundEnd(conv, chatKey);
       }
       return settled.status;
     } catch (err) {
@@ -1171,24 +1063,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
   }
 
-  /** 群聊拍末剥离当拍落盘的 look 原图块（保留文字标签与 brief.scene 视觉描述）；失败仅告警，不中断轮收尾。 */
-  async function stripGroupLookImagesAtRoundEnd(conv: Conversation, chatKey: string): Promise<void> {
+  /** 群聊拍末剥离当拍落盘的 base64 图片块（保留文字标签）；失败仅告警，不中断轮收尾。 */
+  async function stripGroupImagesAtRoundEnd(conv: Conversation, chatKey: string): Promise<void> {
     try {
       const outcome = await stripAllActiveImagesWithStatus(conv, ctx, {
         replaceText: (text) => stripInlineImageHintOnly(text, getFish().prompts.messages),
       });
-      if (outcome.status === "unanswered") console.warn(`[鱼缸] ${chatKey} 拍末剥离旧看图块未确认（unanswered），下一拍幂等重试`);
+      if (outcome.status === "unanswered") console.warn(`[鱼缸] ${chatKey} 拍末剥离旧图块未确认（unanswered），下一拍幂等重试`);
     } catch (error) {
-      console.warn(`[鱼缸] ${chatKey} 拍末剥离旧看图块失败`, error instanceof Error ? error.message : error);
+      console.warn(`[鱼缸] ${chatKey} 拍末剥离旧图块失败`, error instanceof Error ? error.message : error);
     }
   }
 
-  /** 换页日志：区分群聊零摘要直接起新页（已读条数）与摘要换页（条数/字数）。 */
+  /** 换页日志。 */
   const logCompacted = (chatKey: string, compacted: CompactResult): void => {
-    if (compacted.directReset) {
-      console.log(`[鱼缸] ${chatKey} 直接起新页 已读 ${compacted.readCount ?? "-"}条/${compacted.tokens ?? "-"}tok`);
-      return;
-    }
     console.log(`[鱼缸] ${chatKey} 换页 ${compacted.entries}条/${compacted.chars}字/${compacted.tokens ?? "-"}tok`);
   };
 
@@ -1211,48 +1099,444 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
   }
 
-  async function recallGroupDynamicHints(
-    fish: ReturnType<typeof getFish>,
-    convId: Conversation["id"],
-    chatKey: string,
-    messages: readonly { readonly userId: number | string; readonly nickname: string; readonly text: string; readonly quoted?: { readonly text?: string } }[],
-    anchor: { readonly userId: number | string; readonly nickname: string; readonly text: string; readonly quoted?: { readonly text?: string } } | undefined,
-    mode: "burst" | "ambient",
-  ): Promise<string[]> {
-    const platform = platformOfChatKey(chatKey) ?? "qq";
-    const speakers: { subject: string; name: string }[] = [];
-    for (const m of messages) {
-      const subject = formatSubjectId(platform, m.userId);
-      if (!speakers.some((s) => s.subject === subject)) speakers.push({ subject, name: m.nickname });
-    }
-    const rawOf = (m: { readonly text: string }) => rawMemoryText.get(m as RecentChatMessage) ?? memoryTextOf(m.text);
-    const recallText = buildRecallQueryText(
-      messages.flatMap((m) => [rawOf(m), m.quoted?.text]),
+  const pendingBurstMeta = new Map<string, { readonly conv: Conversation; readonly burst: PendingBurst }>();
+  const pendingShardConv = new Map<string, Conversation>();
+  const routerWorkerHandles = new Map<string, AsyncJobHandle>();
+
+  async function runDirectBurstSpeaker(
+    conv: Conversation,
+    burst: PendingBurst,
+    batchMessages: readonly ChannelMessage[],
+  ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
+    const fish = getFish();
+    const messages = batchMessages.length > 0 ? batchMessages : burst.messages;
+    const anchor = [...messages].reverse().find((m) => m.mentionsBot) ?? burst.anchor;
+    const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
+    const recentBucket = (recent.get(anchor.chatKey) ?? []).slice();
+    const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId))?.slice();
+    const seenSeq = seenSeqOf(conv.id);
+    const background = selectBackgroundMessages(anchor, recentBucket, messages, {
+      backgroundLimit: engageSettings.answerContextSize,
+      senderHistoryLimit: engageSettings.answerSenderHistorySize,
+      senderHistory,
+      seenSeq,
+    });
+    const matchSameSent = async (realPath: string) => {
+      if (!hasRecentSentImages(conv.id)) return undefined;
+      const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
+      return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
+    };
+    const plan = await planRoundImages(
+      anchor,
+      messages,
+      config.mediaRoot,
+      inlineVisionOn(anchor.chatKey),
+      fish.prompts.messages,
+      undefined,
+      undefined,
+      background,
+      chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
+      matchSameSent,
     );
+    if (plan.sameSentByRef.size > 0) {
+      console.log(`[鱼缸] 同图命中 ${anchor.chatKey}（${plan.sameSentByRef.size} 张）`);
+    }
+    const videoCtx = detectRoundVideoContext(
+      orderByArrival([...background.map(({ quoted: _quoted, ...rest }) => rest), ...messages]),
+    );
+    const roundNow = replayNow();
+    const roundContext = withContext(anchor, recentBucket, plan.messages, {
+      master: masters,
+      messages: fish.prompts.messages,
+      backgroundLimit: engageSettings.answerContextSize,
+      senderHistoryLimit: engageSettings.answerSenderHistorySize,
+      senderHistory,
+      seenSeq,
+      imageNumbers: plan.numbers,
+      gifFrames: plan.gifFrames,
+      sameSentByRef: plan.sameSentByRef,
+      watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
+      now: roundNow,
+    });
+    let recentForward: ForwardAttachment | undefined;
+    if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
+      && messages.some((m) => m.mentionsBot && /合集|转发/.test(m.text))) {
+      const pending = onebot.recentForward(anchor.chatKey, 10 * 60_000);
+      if (pending) {
+        const expanded = await onebot.expandForwardAttachmentById(pending, anchor);
+        if (expanded) {
+          recentForward = rewriteRoundForwardImages(
+            expanded,
+            plan.numbers,
+            plan.gifFrames,
+            fish.prompts.messages,
+            plan.sameSentByRef,
+          );
+          console.log(`[鱼缸] ${anchor.chatKey} 补展开最近合集`);
+        }
+      }
+    }
+
+    const payload = mergeBurstPayload(messages);
+    const bucket = recent.get(anchor.chatKey) ?? [];
+    const memoryInbound: MemoryInbound = {
+      chatKey: anchor.chatKey,
+      userId: String(anchor.userId),
+      nickname: anchor.nickname,
+      text: rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text),
+    };
+    const anchorPlatform = platformOfChatKey(anchor.chatKey) ?? "qq";
+    const speakers = [{ subject: formatSubjectId(anchorPlatform, anchor.userId), name: anchor.nickname }];
+    for (const name of bucket.slice(-4).map((m) => m.nickname)) {
+      const qq = nameToQq.get(anchor.chatKey)?.get(name);
+      if (qq && !speakers.some((s) => s.subject === formatSubjectId(anchorPlatform, qq))) {
+        speakers.push({ subject: formatSubjectId(anchorPlatform, qq), name });
+      }
+    }
+    const recallText = buildRecallQueryText(
+      messages.flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
+    ) || memoryInbound.text;
     const semanticText = buildSemanticRecallQuery(
-      anchor ? [rawOf(anchor), anchor.quoted?.text] : [],
-      messages.filter((m) => m !== anchor).flatMap((m) => [rawOf(m), m.quoted?.text]),
+      [rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text), anchor.quoted?.text],
+      messages
+        .filter((m) => m !== anchor)
+        .flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
     );
     const [memoryHint, enrichHints] = await Promise.all([
-      fish.recallMemoryHint(
-        convId,
-        { speakers, text: recallText, ...(semanticText ? { semanticText } : {}) },
-        mode === "ambient" ? { mode: "ambient" } : undefined,
-      ),
+      fish.recallMemoryHint(conv.id, { speakers, text: recallText, semanticText }),
       enrichRound({
-        kind: mode === "ambient" ? "shard" : "burst",
-        chatKey,
-        conversationId: String(convId),
+        kind: "burst",
+        chatKey: anchor.chatKey,
+        conversationId: String(conv.id),
         texts: messages.flatMap((m) => [m.text, m.quoted?.text]),
       }),
     ]);
-    return [...(memoryHint ? [memoryHint] : []), ...enrichHints].filter((h) => h.trim().length > 0);
+    const content = assembleRoundContent(roundContext.content, {
+      ...(recentForward ? { recentForward } : {}),
+      tags: plan.tags,
+      ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
+      ...(memoryHint ? { memoryHint } : {}),
+      lookHint: plan.lookHint,
+    }, fish.prompts.messages);
+
+    const quotedText = quotedTextOfRound(messages, fish.prompts.messages);
+    let spoke = false;
+    let spokenTexts: readonly string[] = [];
+    await submitRound({
+      chatKey: anchor.chatKey,
+      conv,
+      content,
+      trigger: { messageId: anchor.messageId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
+      mustAnswer: burst.mustAnswer,
+      reply: burst.quoteFromReply,
+      quoteIds: quoteIdsOf(roundContext.seen),
+      videoRefs: roundContext.seen.flatMap((line) => line.videoRefs ?? []),
+      ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
+      ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
+      ...(quotedText !== undefined ? { quotedText } : {}),
+      ...(payload !== undefined ? { bypass: payload } : {}),
+      ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
+      ...(plan.lookHint ? { hasLookImages: true } : {}),
+      inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
+      ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
+      ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
+      ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
+      memory: { inbound: memoryInbound, speakers },
+      roundNow,
+      onOutcome: (s, texts) => {
+        spoke = s;
+        spokenTexts = texts ?? [];
+      },
+    });
+    advanceSeenSeq(conv.id, maxArrivalSeq([...messages, ...roundContext.seen]));
+    return { spoke, spokenTexts };
   }
 
-  async function flushBurst(burst: PendingBurst): Promise<void> {
+  async function runDirectShardSpeaker(
+    conv: Conversation,
+    chatKey: string,
+    fresh: readonly EngageShardItem[],
+  ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
+    const inline = inlineVisionOn(chatKey);
+    const refs: string[] = [];
+    const seenRefs = new Set<string>();
+    const pushRef = (ref: string): void => {
+      if (ref && !seenRefs.has(ref)) {
+        seenRefs.add(ref);
+        refs.push(ref);
+      }
+    };
+    for (const item of fresh) {
+      for (const match of item.text.matchAll(IMAGE_REF_PATTERN)) pushRef(match[1] ?? "");
+      for (const ref of item.quoted?.images ?? []) pushRef(ref);
+    }
+    const shardChatRoot = chatSandboxRoot(config.sandboxRoot, chatKey);
+    const matchShardSameSent = async (realPath: string) => {
+      if (!hasRecentSentImages(conv.id)) return undefined;
+      const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
+      return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
+    };
+    const imagePlan = await planInlineImages(refs, config.mediaRoot, inline, fish.prompts.messages, undefined, undefined, {
+      maxImages: SHARD_INLINE_IMAGE_MAX,
+      maxGifFrames: SHARD_GIF_MAX_FRAMES,
+      ...(shardChatRoot ? { chatRoot: shardChatRoot } : {}),
+      matchSameSent: matchShardSameSent,
+    });
+    const hasLookImages = !inline && fresh.some((item) =>
+      [...item.text.matchAll(IMAGE_REF_PATTERN)].some((match) => {
+        const ref = match[1] ?? "";
+        return ref !== "" && !ref.toLowerCase().endsWith(".gif") && !imagePlan.numbers.has(ref);
+      }) || (item.quoted?.images ?? []).some((ref) => ref !== "" && !imagePlan.numbers.has(ref)),
+    );
+    const videoCtx = detectRoundVideoContext(fresh);
+    const collectHint = fishConfig().config.gifAutoCollect ? (fish.prompts.messages["image_gif_collect_hint"] ?? "") : "";
+    let hasGifAutoCollect = false;
+    const rewriteRefs = new Set<string>([...imagePlan.numbers.keys(), ...imagePlan.sameSentByRef.keys()]);
+    const renderFresh = rewriteRefs.size > 0
+      ? fresh.map((item) => {
+        let text = item.text;
+        for (const ref of rewriteRefs) {
+          const needle = `[图片 ${ref}]`;
+          if (!text.includes(needle)) continue;
+          const n = imagePlan.numbers.get(ref);
+          const same = imagePlan.sameSentByRef.get(ref);
+          let tag: string;
+          if (n !== undefined) {
+            const frames = imagePlan.gifFrames.get(ref);
+            if (frames !== undefined) {
+              tag = gifTagOf(n, ref, frames, fish.prompts.messages, same);
+              if (collectHint.length > 0) {
+                tag = `${tag}${collectHint}`;
+                hasGifAutoCollect = true;
+              }
+            } else {
+              tag = imageTagOf(n, ref, fish.prompts.messages, same);
+            }
+          } else {
+            tag = plainImageTagOf(ref, fish.prompts.messages, same);
+          }
+          text = text.split(needle).join(tag);
+        }
+        return { ...item, text };
+      })
+      : fresh;
+    const roundNow = replayNow();
+    const shardPlatform = platformOfChatKey(chatKey);
+    const list = renderOpenMessageList(
+      renderFresh,
+      fish.prompts.messages,
+      (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
+      (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
+      { referenceNow: roundNow },
+    );
+    const quoted = renderOpenQuotedText(
+      fresh,
+      fish.prompts.messages,
+      imagePlan.numbers,
+      imagePlan.gifFrames,
+      imagePlan.sameSentByRef,
+    );
+    const shardQuotedText = quotedTextOfRound(fresh, fish.prompts.messages);
+    const sections = [list];
+    if (quoted.length > 0) sections.push(quoted);
+    if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
+    const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
+    const [enrichHints, memoryHint] = await Promise.all([
+      enrichRound({
+        kind: "shard",
+        chatKey,
+        conversationId: String(conv.id),
+        texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
+      }),
+      fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" }),
+    ]);
+    for (const hint of enrichHints) sections.push(hint);
+    if (memoryHint !== undefined) sections.push(memoryHint);
+    if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
+    const content = sections.filter((s) => s.length > 0).join("\n\n");
+    const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
+    let spoke = false;
+    let spokenTexts: readonly string[] = [];
+    await submitRound({
+      chatKey,
+      conv,
+      content,
+      trigger: { mentionsBot: false, kind: "ambient" },
+      reply: false,
+      entryKind: MEMORY_ENGAGE_KIND,
+      quoteIds: quoteIdsOf(fresh),
+      videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
+      ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
+      ...(hasLookImages ? { hasLookImages: true } : {}),
+      ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
+      ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
+      ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
+      ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
+      ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
+      ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
+      ...(payload !== undefined ? { bypass: payload } : {}),
+      ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
+      inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
+      peerTexts: fresh.map((m) => m.text),
+      roundNow,
+      onOutcome: (s, texts) => {
+        spoke = s;
+        spokenTexts = texts ?? [];
+      },
+    });
+    advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
+    return { spoke, spokenTexts };
+  }
+
+  const fallbackWorkerLocks = new Set<string>();
+  const groupDirect = createGroupDirectCoordinator({
+    socialTracker: groupSocialTracker,
+    messages: () => getFish().prompts.messages,
+    freeBatchMax: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).freeBatchMax,
+    inflightSummary: (chatKey) => inflightHint?.(chatKey) ?? "",
+    inFlightLocks: () => workerHostOf?.().inFlightLocks ?? fallbackWorkerLocks,
+    now: replayNow,
+    runRouter: (input) =>
+      runGroupRouter({
+        ...input,
+        systemPrompt: getFish().prompts.groupRouter,
+        candidates: subagentRefsOfChain(resolveRouterModelChain(modelsForChat(input.chatKey))),
+        circuit: modelCircuit,
+        models,
+      }),
+    onRouterUsage: (chatKey, entry) => recordRouterUsage?.(chatKey, entry),
+    runSpeaker: async (chatKey, batch, meta) => {
+      const burstCtx = pendingBurstMeta.get(chatKey);
+      if (burstCtx) {
+        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch);
+      }
+      const conv = pendingShardConv.get(chatKey) ?? (await conversationFor(chatKey));
+      if (meta.mustAnswer && batch.length > 0) {
+        const anchor = [...batch].reverse().find((m) => m.mentionsBot) ?? batch[batch.length - 1]!;
+        return runDirectBurstSpeaker(
+          conv,
+          { anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false },
+          batch,
+        );
+      }
+      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[]);
+    },
+    dispatchWorker: async (req) => {
+      const host = workerHostOf?.();
+      if (!host) {
+        return { status: "failed", summary: "", verifiedUrls: [], mediaPaths: [], error: "worker_host_unavailable" };
+      }
+      const conv = await conversationFor(req.chatKey);
+      const addr = parseChatAddress(req.chatKey);
+      const origin = req.messages[req.messages.length - 1];
+      const isMaster = origin !== undefined && isMasterUserOn(masters, addr?.platform ?? "qq", origin.userId);
+      const chatDir = chatSandboxDirOf(req.chatKey) ?? req.chatKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const coordinator = asyncJobsOf?.();
+      let handle: AsyncJobHandle | undefined;
+      if (coordinator) {
+        try {
+          handle = coordinator.enqueue({
+            chatKey: req.chatKey,
+            kind: "worker",
+            brief: req.task.slice(0, 60),
+            ...(origin?.messageId !== undefined ? { originMsgId: origin.messageId } : {}),
+          });
+          routerWorkerHandles.set(req.chatKey, handle);
+        } catch {
+          // 槽位占用时直接走无 handle 降级执行，不阻塞结果返回
+        }
+      }
+      const outcome = await executeWorkerTurn(
+        {
+          conversationId: String(conv.id),
+          chatKey: req.chatKey,
+          chatDir,
+          kind: "group",
+          ...(addr ? { groupId: addr.id } : {}),
+          ...(origin ? { senderId: String(origin.userId) } : {}),
+          isMaster,
+          deliveryMode: "inject",
+          task: req.task,
+          jobId: handle?.jobId ?? `router-worker-${Date.now().toString(36)}`,
+          drawScopeId: `draw-${handle?.jobId ?? Date.now().toString(36)}`,
+          gifAutoCollect: host.gifAutoCollectOf?.(req.chatKey),
+          drawEnabled: host.drawEnabledOf?.(),
+          screenshotAvailable: host.screenshotAvailable,
+          lockAcquired: true,
+          ...(handle ? { signal: handle.signal } : {}),
+        },
+        host,
+      );
+      const deliveredMedia = outcome.mediaPaths.length > 0
+        ? await deliverWorkerProducedMedia({
+            chatKey: req.chatKey,
+            sandboxDir: chatSandboxRoot(config.sandboxRoot, req.chatKey) ?? config.mediaRoot,
+            mediaRoot: config.mediaRoot,
+            mediaPaths: outcome.mediaPaths,
+            drawDeliveredPaths: new Set(outcome.drawDeliveredPaths),
+            secrets: host.extraSecrets,
+            enqueue: async (payload) => {
+              await getFish().enqueue(conv.id, payload, { recordTranscript: true });
+              await drainLoop();
+            },
+          })
+        : { delivered: [], skipped: [] };
+      const fishMsgs = getFish().prompts.messages;
+      const mediaNote = deliveredMedia.delivered.length > 0
+        ? `\n${renderPromptMessage(fishMsgs, "router_worker_media_note", { count: String(deliveredMedia.delivered.length) })}`
+        : "";
+      const summary = `${outcome.summary || ""}${mediaNote}`.trim();
+      return {
+        status: outcome.status === "ok" ? "ok" : outcome.status === "aborted" ? "aborted" : "failed",
+        summary,
+        verifiedUrls: outcome.verifiedUrls,
+        mediaPaths: [],
+        ...(outcome.error ? { error: outcome.error } : {}),
+      };
+    },
+    onWorkerResult: async (chatKey, result) => {
+      const handle = routerWorkerHandles.get(chatKey);
+      routerWorkerHandles.delete(chatKey);
+      const fishMsgs = getFish().prompts.messages;
+      const status = result.status === "ok" ? "ok" : result.status === "aborted" ? "aborted" : "failed";
+      const summary =
+        result.summary
+        || (status === "failed"
+          ? renderPromptMessage(fishMsgs, "router_worker_result_failed", { error: result.error ?? "failed" })
+          : "");
+      if (handle) {
+        await handle.settle({
+          status,
+          summary,
+          verifiedUrls: [...result.verifiedUrls],
+          mediaPaths: [],
+          usage: [],
+          ...(result.error ? { error: result.error } : {}),
+          steps: 1,
+          durationMs: 0,
+        });
+      }
+    },
+    runFreeBrowseSpeaker: async (chatKey, gate) => {
+      const fish = getFish();
+      const conv = await conversationFor(chatKey);
+      if (conversationBusy(conv.id)) return;
+      const content = renderBrowseOpportunity(fish.prompts.messages, gate.topic);
+      console.log(`[鱼缸] ${chatKey} 主动轮提交（browse 门开 -> Speaker）`);
+      await submitRound({
+        chatKey,
+        conv,
+        content,
+        trigger: { mentionsBot: false, kind: "injection", browseWindow: gate.windowId, browseTopic: gate.topic },
+        reply: false,
+        entryKind: MEMORY_ENGAGE_KIND,
+      });
+    },
+  });
+
+  async function flushBurst(burst: PendingBurst): Promise<void> {
     const anchor = burst.anchor;
-    // @ 组到达即群聊活跃：顺手重置 engage 静默自主计时（经 deps 回调通知，无环依赖）
     noteActivity?.(anchor.chatKey);
     const mustAnswer = burst.mustAnswer;
     const conv = (burst.binding as Conversation | undefined) ?? (await conversationFor(anchor.chatKey));
@@ -1286,209 +1570,30 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     }
     try {
       if (isGroupChatKey(anchor.chatKey)) {
-        const mentionMsgId = burst.messages.find((m) => m.mentionsBot)?.messageId ?? anchor.messageId;
-        const matchSameSent = createGroupSameSentMatcher(anchor.chatKey, conv.id);
-        const streamPlan = mustAnswer
-          ? await groupStreamHost.planMentionWindow(anchor.chatKey, mentionMsgId, { z: 10, matchSameSent })
-          : await groupStreamHost.planTimedWindow(anchor.chatKey, { x: 10, y: 20, matchSameSent });
-        if (!streamPlan) return;
-        const recallHints = await recallGroupDynamicHints(fish, conv.id, anchor.chatKey, burst.messages, anchor, "burst");
-        const extra = recallHints.length > 0 ? `\n\n${recallHints.join("\n\n")}` : "";
-        const triggerText = mustAnswer
-          ? renderTemplate(fish.prompts.messages["brain_trigger_mention"] ?? "", {
-              mentionMsgId: mentionMsgId !== undefined ? String(mentionMsgId) : "",
-              anchorSeq: String(streamPlan.window.anchorSeq),
-              minSeq: String(streamPlan.window.minSeq),
-              maxSeq: String(streamPlan.window.maxSeq),
-              extra,
-            })
-          : renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
-              minSeq: String(streamPlan.window.minSeq),
-              maxSeq: String(streamPlan.window.maxSeq),
-              anchorSeq: String(streamPlan.window.anchorSeq),
-              unreadCount: String(streamPlan.unreadCount),
-              social: renderSocialLine(groupBrain.snapshot(anchor.chatKey), fish.prompts.messages),
-              extra,
-            });
-        const roundNow = replayNow();
-        const memoryInbound: MemoryInbound = {
-          chatKey: anchor.chatKey,
-          userId: String(anchor.userId),
-          nickname: anchor.nickname,
-          text: rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text),
-        };
-        const payload = mergeBurstPayload(burst.messages);
-        const settledStatus = await submitRound({
-          chatKey: anchor.chatKey,
-          conv,
-          content: triggerText,
-          skipChatFence: true,
-          ...(recallHints.length > 0 ? { recallHints } : {}),
-          streamWindow: streamPlan.window,
-          trigger: { messageId: mentionMsgId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
-          mustAnswer: burst.mustAnswer,
-          reply: burst.quoteFromReply,
-          videoRefs: streamPlan.videoRefs,
-          ...(streamPlan.gifRefs.length > 0 ? { gifRefs: streamPlan.gifRefs } : {}),
-          ...(streamPlan.mediaRefs.length > 0 ? { mediaRefs: streamPlan.mediaRefs } : {}),
-          ...(payload !== undefined ? { bypass: payload } : {}),
-          memory: { inbound: memoryInbound, speakers: [{ subject: formatSubjectId(platformOfChatKey(anchor.chatKey) ?? "qq", anchor.userId), name: anchor.nickname }] },
-          roundNow,
-        });
-        if (settledStatus === "done") groupStreamHost.markReadUpTo(anchor.chatKey, streamPlan.window.maxSeq);
-        advanceSeenSeq(conv.id, maxArrivalSeq(burst.messages));
-        return;
-      }
-      const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
-      const recentBucket = (recent.get(anchor.chatKey) ?? []).slice();
-      const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId))?.slice();
-      const seenSeq = seenSeqOf(conv.id);
-      const background = selectBackgroundMessages(anchor, recentBucket, burst.messages, {
-        backgroundLimit: engageSettings.answerContextSize,
-        senderHistoryLimit: engageSettings.answerSenderHistorySize,
-        senderHistory,
-        seenSeq,
-      });
-      const matchSameSent = async (realPath: string) => {
-        if (!hasRecentSentImages(conv.id)) return undefined;
-        const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
-        return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
-      };
-      const plan = await planRoundImages(
-        anchor,
-        burst.messages,
-        config.mediaRoot,
-        // inline 与否按该群生效的 main / vision 比对（models.byGroup）
-        inlineVisionOn(anchor.chatKey),
-        fish.prompts.messages,
-        undefined,
-        undefined,
-        background,
-        chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
-        matchSameSent,
-      );
-      if (plan.sameSentByRef.size > 0) {
-        console.log(`[鱼缸] 同图命中 ${anchor.chatKey}（${plan.sameSentByRef.size} 张）`);
-      }
-      // 视频 / 链接语境从结构化消息按到达顺序判定（背景未读 + 本组），绝不拿 roundContext.seen（渲染正文）去猜：
-      // 同人先发 B 站视频、紧接着评论一句，两条紧邻才算「在聊这个视频」
-      // 背景行不渲染被引正文（withContext 只给「回复了谁」标签，见 debounce.ts）：判语境前剥掉背景行的 quoted，
-      // 否则会声称「本轮含 B 站视频链接」而模型根本看不到那个链接（F-e66afccda5b0）
-      const videoCtx = detectRoundVideoContext(
-        orderByArrival([...background.map(({ quoted: _quoted, ...rest }) => rest), ...burst.messages]),
-      );
-      const roundNow = replayNow();
-      const roundContext = withContext(anchor, recentBucket, plan.messages, {
-        master: masters,
-        messages: fish.prompts.messages,
-        backgroundLimit: engageSettings.answerContextSize,
-        senderHistoryLimit: engageSettings.answerSenderHistorySize,
-        senderHistory,
-        seenSeq,
-        imageNumbers: plan.numbers,
-        gifFrames: plan.gifFrames,
-        sameSentByRef: plan.sameSentByRef,
-        watched: (userId) => watchedByChat.get(baseChatKey(anchor.chatKey))?.has(String(userId)) === true,
-        now: roundNow,
-        brainIdentity: brainIdentityOf(anchor.chatKey),
-      });
-      let recentForward: ForwardAttachment | undefined;
-      if (registry.forChatKey(anchor.chatKey)?.capabilities.forward
-        && burst.messages.some((m) => m.mentionsBot && /合集|转发/.test(m.text))) {
-        const pending = onebot.recentForward(anchor.chatKey, 10 * 60_000);
-        if (pending) {
-          const expanded = await onebot.expandForwardAttachmentById(pending, anchor);
-          if (expanded) {
-            recentForward = rewriteRoundForwardImages(
-              expanded,
-              plan.numbers,
-              plan.gifFrames,
-              fish.prompts.messages,
-              plan.sameSentByRef,
-            );
-            console.log(`[鱼缸] ${anchor.chatKey} 补展开最近合集`);
+        pendingBurstMeta.set(anchor.chatKey, { conv, burst });
+        try {
+          const outcome = await groupDirect.handleGroupBeat({
+            chatKey: anchor.chatKey,
+            messages: burst.messages,
+            recentContext: (recent.get(anchor.chatKey) ?? []).slice(-8),
+            mustAnswer,
+          });
+          if (outcome.route === "ignore") {
+            outcomeSeq += 1;
+            lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_ignore", spokeCount: 0, assistantCalls: 0 });
+          } else if (outcome.route === "worker") {
+            outcomeSeq += 1;
+            lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
           }
+          advanceSeenSeq(conv.id, maxArrivalSeq(burst.messages));
+          return;
+        } finally {
+          pendingBurstMeta.delete(anchor.chatKey);
         }
       }
-
-      const payload = mergeBurstPayload(burst.messages);
-      const bucket = recent.get(anchor.chatKey) ?? [];
-      const memoryInbound: MemoryInbound = {
-        chatKey: anchor.chatKey,
-        userId: String(anchor.userId),
-        nickname: anchor.nickname,
-        text: rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text),
-      };
-      const anchorPlatform = platformOfChatKey(anchor.chatKey) ?? "qq";
-      const speakers = [{ subject: formatSubjectId(anchorPlatform, anchor.userId), name: anchor.nickname }];
-      for (const name of bucket.slice(-4).map((m) => m.nickname)) {
-        const qq = nameToQq.get(anchor.chatKey)?.get(name);
-        if (qq && !speakers.some((s) => s.subject === formatSubjectId(anchorPlatform, qq))) {
-          speakers.push({ subject: formatSubjectId(anchorPlatform, qq), name });
-        }
-      }
-      const recallText = buildRecallQueryText(
-        burst.messages.flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
-      ) || memoryInbound.text;
-      const semanticText = buildSemanticRecallQuery(
-        [rawMemoryText.get(anchor) ?? memoryTextOf(anchor.text), anchor.quoted?.text],
-        burst.messages
-          .filter((m) => m !== anchor)
-          .flatMap((m) => [rawMemoryText.get(m) ?? memoryTextOf(m.text), m.quoted?.text]),
-      );
-      const [memoryHint, enrichHints] = await Promise.all([
-        fish.recallMemoryHint(conv.id, { speakers, text: recallText, semanticText }),
-        enrichRound({
-          kind: "burst",
-          chatKey: anchor.chatKey,
-          conversationId: String(conv.id),
-          texts: burst.messages.flatMap((m) => [m.text, m.quoted?.text]),
-        }),
-      ]);
-      const baseContent = assembleRoundContent(roundContext.content, {
-        ...(recentForward ? { recentForward } : {}),
-        tags: plan.tags,
-        ...(enrichHints.length > 0 ? { slangHint: enrichHints.join("\n\n") } : {}),
-        ...(memoryHint ? { memoryHint } : {}),
-        lookHint: plan.lookHint,
-      }, fish.prompts.messages);
-      const now = roundNow;
-      const convId = String(conv.id);
-      const content = baseContent;
-
-      const quotedText = quotedTextOfRound(burst.messages, fish.prompts.messages);
-      await submitRound({
-        chatKey: anchor.chatKey,
-        conv,
-        content,
-        beatText: baseContent,
-        beatMessages: beatContextMessagesOf(burst.messages, anchor.chatKey, roundNow),
-        trigger: { messageId: anchor.messageId, mentionsBot: burst.mustAnswer, userId: anchor.userId, kind: "answer" },
-        mustAnswer: burst.mustAnswer,
-        reply: burst.quoteFromReply,
-        quoteIds: quoteIdsOf(roundContext.seen),
-        videoRefs: roundContext.seen.flatMap((line) => line.videoRefs ?? []),
-        ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
-        ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
-        ...(quotedText !== undefined ? { quotedText } : {}),
-        ...(payload !== undefined ? { bypass: payload } : {}),
-        ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
-        ...(plan.lookHint ? { hasLookImages: true } : {}),
-        inlineRefs: plan.blocks.length > 0 ? [...plan.numbers.keys()] : [],
-        ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
-        ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
-        ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
-        memory: { inbound: memoryInbound, speakers },
-        roundNow,
-      });
-      // 只按本轮实际覆盖的最大 arrivalSeq（burst 本体 + 注入背景）推进水位：
-      // 更早被 answerContextSize 截断的旧消息序号更小，已自动落在水位之下；
-      // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
-      advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]));
+      await runDirectBurstSpeaker(conv, burst, burst.messages);
     } finally {
       if (preRegistered) inFlight.release(conv.id, "answer");
-      // 空闲通知必须放在预登记释放之后：submitRound 内层 finally 跑到这里时 preRegistered 仍占 inFlight
-      // （引用计数为 1）而跳过了 notifyIdle，外层释放后若不再补一次，异步回注会一直滞留到下一条群消息
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(anchor.chatKey);
     }
   }
@@ -1500,29 +1605,22 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       console.log(`[鱼缸] ${chatKey} 主动轮放弃（忙）`);
       return;
     }
-    const content = isGroupChatKey(chatKey)
-      ? renderTemplate(fish.prompts.messages["brain_trigger_free"] ?? "", {
-          topic: gate.topic,
-          actions: fish.prompts.messages["brain_free_actions"] ?? "",
-          extra: "",
-        })
-      : renderBrowseOpportunity(fish.prompts.messages, gate.topic);
+    if (isGroupChatKey(chatKey)) {
+      await groupDirect.handleFreeBrowse({ chatKey, windowId: gate.windowId, topic: gate.topic });
+      return;
+    }
+    const content = renderBrowseOpportunity(fish.prompts.messages, gate.topic);
     console.log(`[鱼缸] ${chatKey} 主动轮提交（browse 门开）`);
     await submitRound({
       chatKey,
       conv,
       content,
-      skipChatFence: isGroupChatKey(chatKey),
-      streamWindow: undefined,
       trigger: { mentionsBot: false, kind: "injection", browseWindow: gate.windowId, browseTopic: gate.topic },
       reply: false,
       entryKind: MEMORY_ENGAGE_KIND,
     });
   }
 
-  /**
-   * 自由拍撤回过滤（外置 planner 已移除，本拍直通主鱼自判）：保留 recallScrubber 二次过滤，确保被撤回消息不进模型。
-   */
   function filterRecalledShardItems(
     incoming: readonly EngageShardItem[],
   ): readonly EngageShardItem[] {
@@ -1532,21 +1630,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     );
   }
 
-  const createGroupSameSentMatcher = (chatKey: string, convId: string | number) => async (ref: string): Promise<string | undefined> => {
-    try {
-      if (!hasRecentSentImages(convId)) return undefined;
-      const realPath = resolveInlineImageRef(ref, config.mediaRoot, chatSandboxRoot(config.sandboxRoot, chatKey));
-      if (!realPath) return undefined;
-      const hit = matchRecentSentImage(String(convId), await computeImageFingerprintCached(realPath));
-      if (!hit) return undefined;
-      return hit.caption?.trim() || "same";
-    } catch {
-      return undefined;
-    }
-  };
-
   async function submitShardRound(chatKey: string, items: readonly EngageShardItem[]): Promise<"skipped" | void> {
-    const fish = getFish();
     if (items.length === 0) return "skipped";
     const conv = await conversationFor(chatKey);
     const convKey = String(conv.id);
@@ -1569,187 +1653,35 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const fresh = filterRecalledShardItems(incoming);
       if (fresh.length === 0) return "skipped";
       if (isGroupChatKey(chatKey)) {
-        const streamPlan = await groupStreamHost.planTimedWindow(chatKey, { x: 10, y: 20, matchSameSent: createGroupSameSentMatcher(chatKey, conv.id) });
-        if (!streamPlan) return "skipped";
-        const recallHints = await recallGroupDynamicHints(fish, conv.id, chatKey, fresh, undefined, "ambient");
-        const extra = recallHints.length > 0 ? `\n\n${recallHints.join("\n\n")}` : "";
-        const triggerText = renderTemplate(fish.prompts.messages["brain_trigger_timed"] ?? "", {
-          minSeq: String(streamPlan.window.minSeq),
-          maxSeq: String(streamPlan.window.maxSeq),
-          anchorSeq: String(streamPlan.window.anchorSeq),
-          unreadCount: String(streamPlan.unreadCount),
-          social: renderSocialLine(groupBrain.snapshot(chatKey), fish.prompts.messages),
-          extra,
-        });
-        const roundNow = replayNow();
-        const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
-        let spokeInShard = false;
-        const settledStatus = await submitRound({
-          chatKey,
-          conv,
-          content: triggerText,
-          skipChatFence: true,
-          ...(recallHints.length > 0 ? { recallHints } : {}),
-          streamWindow: streamPlan.window,
-          trigger: { mentionsBot: false, kind: "ambient" },
-          reply: false,
-          entryKind: MEMORY_ENGAGE_KIND,
-          videoRefs: streamPlan.videoRefs,
-          ...(streamPlan.gifRefs.length > 0 ? { gifRefs: streamPlan.gifRefs } : {}),
-          ...(streamPlan.mediaRefs.length > 0 ? { mediaRefs: streamPlan.mediaRefs } : {}),
-          ...(payload !== undefined ? { bypass: payload } : {}),
-          peerTexts: fresh.map((m) => m.text),
-          roundNow,
-          onOutcome: (spoke) => { spokeInShard = spoke; },
-        });
-        if (settledStatus === "done") groupStreamHost.markReadUpTo(chatKey, streamPlan.window.maxSeq);
-        advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
-        if (!spokeInShard) return "skipped";
-        return;
-      }
-      const inline = inlineVisionOn(chatKey);
-      const refs: string[] = [];
-      const seenRefs = new Set<string>();
-      const pushRef = (ref: string): void => {
-        if (ref && !seenRefs.has(ref)) {
-          seenRefs.add(ref);
-          refs.push(ref);
-        }
-      };
-      for (const item of fresh) {
-        for (const match of item.text.matchAll(IMAGE_REF_PATTERN)) pushRef(match[1] ?? "");
-        for (const ref of item.quoted?.images ?? []) pushRef(ref);
-      }
-      const shardChatRoot = chatSandboxRoot(config.sandboxRoot, chatKey);
-      const matchShardSameSent = async (realPath: string) => {
-        if (!hasRecentSentImages(conv.id)) return undefined;
-        const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
-        return hit ? { ...(hit.caption ? { caption: hit.caption } : {}) } : undefined;
-      };
-      const imagePlan = await planInlineImages(refs, config.mediaRoot, inline, fish.prompts.messages, undefined, undefined, {
-        maxImages: SHARD_INLINE_IMAGE_MAX,
-        maxGifFrames: SHARD_GIF_MAX_FRAMES,
-        ...(shardChatRoot ? { chatRoot: shardChatRoot } : {}),
-        matchSameSent: matchShardSameSent,
-      });
-      // look 兜底判定与 planRoundImages 同口径：非内联模式下，直发非 GIF 图或被引图没有编号（看不了）才需要 look；
-      // 直发 GIF 有静默收图轮负责，不出 look 提示（与 answer 轮一致）；inline 模式下 look 直接附图块，同样不需要 look 提示
-      const hasLookImages = !inline && fresh.some((item) =>
-        [...item.text.matchAll(IMAGE_REF_PATTERN)].some((match) => {
-          const ref = match[1] ?? "";
-          return ref !== "" && !ref.toLowerCase().endsWith(".gif") && !imagePlan.numbers.has(ref);
-        }) || (item.quoted?.images ?? []).some((ref) => ref !== "" && !imagePlan.numbers.has(ref)),
-      );
-      // 视频 / 链接语境从本拍结构化消息判定（不解析渲染后的正文，群友手打标签 / 裸域名无法伪触发）
-      const videoCtx = detectRoundVideoContext(fresh);
-      const collectHint = fishConfig().config.gifAutoCollect ? (fish.prompts.messages["image_gif_collect_hint"] ?? "") : "";
-      let hasGifAutoCollect = false;
-      const rewriteRefs = new Set<string>([...imagePlan.numbers.keys(), ...imagePlan.sameSentByRef.keys()]);
-      const renderFresh = rewriteRefs.size > 0
-        ? fresh.map((item) => {
-          let text = item.text;
-          for (const ref of rewriteRefs) {
-            const needle = `[图片 ${ref}]`;
-            if (!text.includes(needle)) continue;
-            const n = imagePlan.numbers.get(ref);
-            const same = imagePlan.sameSentByRef.get(ref);
-            let tag: string;
-            if (n !== undefined) {
-              const frames = imagePlan.gifFrames.get(ref);
-              if (frames !== undefined) {
-                tag = gifTagOf(n, ref, frames, fish.prompts.messages, same);
-                if (collectHint.length > 0) {
-                  tag = `${tag}${collectHint}`;
-                  hasGifAutoCollect = true;
-                }
-              } else {
-                tag = imageTagOf(n, ref, fish.prompts.messages, same);
-              }
-            } else {
-              tag = plainImageTagOf(ref, fish.prompts.messages, same);
-            }
-            text = text.split(needle).join(tag);
+        pendingShardConv.set(chatKey, conv);
+        try {
+          const outcome = await groupDirect.handleGroupBeat({
+            chatKey,
+            messages: fresh as ChannelMessage[],
+            recentContext: (recent.get(chatKey) ?? []).slice(-8),
+            mustAnswer: false,
+          });
+          advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
+          if (outcome.route === "ignore") {
+            outcomeSeq += 1;
+            lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_ignore", spokeCount: 0, assistantCalls: 0 });
+            return "skipped";
           }
-          return { ...item, text };
-        })
-        : fresh;
-      const roundNow = replayNow();
-      const shardPlatform = platformOfChatKey(chatKey);
-      const list = renderOpenMessageList(renderFresh, fish.prompts.messages,
-        (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
-        (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
-        {
-          referenceNow: roundNow,
-          brainIdentity: brainIdentityOf(chatKey),
-        },
-      );
-      const quoted = renderOpenQuotedText(
-        fresh,
-        fish.prompts.messages,
-        imagePlan.numbers,
-        imagePlan.gifFrames,
-        imagePlan.sameSentByRef,
-      );
-      const shardQuotedText = quotedTextOfRound(fresh, fish.prompts.messages);
-      const sections = [list];
-      if (quoted.length > 0) sections.push(quoted);
-      if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
-      const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
-      const [enrichHints, memoryHint] = await Promise.all([
-        enrichRound({
-          kind: "shard",
-          chatKey,
-          conversationId: String(conv.id),
-          texts: fresh.flatMap((item) => [item.text, item.quoted?.text]),
-        }),
-        fish.recallMemoryHint(conv.id, shardScope, { mode: "ambient" }),
-      ]);
-      for (const hint of enrichHints) sections.push(hint);
-      if (memoryHint !== undefined) sections.push(memoryHint);
-      if (hasLookImages) sections.push(fish.prompts.messages["image_look_hint"] ?? "");
-      const now = roundNow;
-      const convId = String(conv.id);
-      const content = sections.filter((s) => s.length > 0).join("\n\n");
-      // 整拍多条分片各自带的 pos: / neg: 段同类逗号合并（只取最后一条会丢掉前面分片的直通词）
-      const payload = mergeBypassPayloads(fresh.map((item) => (item as EngageShardItem).payload));
-      let spokeInShard = false;
-      await submitRound({
-        chatKey,
-        conv,
-        content,
-        beatText: content,
-        beatMessages: beatContextMessagesOf(fresh, chatKey, roundNow),
-        trigger: {
-          mentionsBot: false,
-          kind: "ambient",
-        },
-        reply: false,
-        entryKind: MEMORY_ENGAGE_KIND,
-        quoteIds: quoteIdsOf(fresh),
-        videoRefs: fresh.flatMap((line) => line.videoRefs ?? []),
-        ...(hasGifAutoCollect ? { hasGifAutoCollect: true } : {}),
-        ...(hasLookImages ? { hasLookImages: true } : {}),
-        ...(videoCtx.hasBiliLinks ? { hasBiliVideoLinks: true } : {}),
-        ...(videoCtx.hasSameSenderCommentary ? { hasVideoCommentary: true } : {}),
-        ...(videoCtx.hasOtherExternalLinks ? { hasOtherExternalLinks: true } : {}),
-        ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
-        ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
-        ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
-        ...(payload !== undefined ? { bypass: payload } : {}),
-        ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
-        inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
-        peerTexts: fresh.map((m) => m.text),
-        roundNow,
-        onOutcome: (spoke) => { spokeInShard = spoke; },
-      });
-      // 只按本拍实际提交的 fresh 末条推进水位（更早因 freeBatchMax 丢弃的旧消息序号更小，已自动落在水位之下）；
-      // 严禁在 await submitRound 之后再去读最新 recent，否则推理期间新到达的群消息会被误标已读、下一拍静默吞掉。
-      advanceSeenSeq(conv.id, maxArrivalSeq(fresh));
-      // 自由拍未开口返回 "skipped"：保留主动周期时钟、不因零星消息饿死，同时受冷场闸防热聊插队
-      if (!spokeInShard) return "skipped";
+          if (outcome.route === "worker") {
+            outcomeSeq += 1;
+            lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
+            return;
+          }
+          if (!outcome.spoke) return "skipped";
+          return;
+        } finally {
+          pendingShardConv.delete(chatKey);
+        }
+      }
+      const res = await runDirectShardSpeaker(conv, chatKey, fresh);
+      if (!res.spoke) return "skipped";
     } finally {
       if (preRegistered) inFlight.release(conv.id, "ambient");
-      // 与 flushBurst 同理：预登记释后才能判定真正空闲，此处必须补 notifyIdle
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }
   }
@@ -1764,10 +1696,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     roundView,
     scrubRecalledMessage: (chatKey, messageId) => {
       recallScrubber.scrub(chatKey, messageId);
-      if (isGroupChatKey(chatKey)) groupStreamHost.appendRecall(chatKey, String(messageId), replayNow());
+      groupDirect.scrubRecalledMessage(chatKey, messageId);
     },
     resetGroupPresence: (chatKey) => {
-      groupBrain.reset(chatKey);
+      groupDirect.reset(chatKey);
     },
     lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
   };

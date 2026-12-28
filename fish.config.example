@@ -63,11 +63,11 @@
   },
   "thinking": false,
   "compact": {
-    "maxTokens": 35000,
+    "maxTokens": 25000,
     "groupReadMessages": 100,
     "byModel": {}
   },
-  "_compact": "注释：私聊换页只按最近一次真实模型请求的 input+cacheRead tokens，在完整轮次结束后触发，不截断消息。maxTokens 为默认阈值；byModel 可按 provider 或 provider/model 覆盖，精确模型键优先。群聊不按 tokens 摘要，而是 read_stream/grep_stream 累计读满 groupReadMessages（10–2000，缺省 100，热生效）条事件就直接起新页（零 LLM 摘要，记忆抽提异步进行）。旧 maxEntries/maxChars 已停用",
+  "_compact": "注释：群聊与私聊统一按最近一次真实模型请求的 input+cacheRead tokens 在完整轮次结束后触发换页，不截断消息。maxTokens 为默认阈值（默认 25000）；byModel 可按 provider 或 provider/model 覆盖，精确模型键优先。旧 groupReadMessages/maxEntries/maxChars 已停用",
   "weeklyGroupId": "",
   "memeCooldownMinutes": 8,
   "voices": {

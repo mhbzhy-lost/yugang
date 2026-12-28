@@ -1,48 +1,53 @@
 {
   "models": {
     "main": {
-      "provider": "zai-coding-cn",
-      "model": "glm-5.3-flash",
-      "temperature": 0.85
+      "provider": "qwen-token-plan-cn",
+      "model": "qwen3.8-flash",
+      "thinking": "low",
+      "temperature": 1.0
     },
     "router": {
+      "provider": "qwen-token-plan-cn",
+      "model": "deepseek-v4.1-flash-1214",
+      "thinking": "low"
+    },
+    "worker": {
       "provider": "zai-coding-cn",
-      "model": "glm-5.3-flash"
+      "model": "glm-5.4",
+      "thinking": "low"
     },
     "vision": {
-      "provider": "zai-coding-cn",
-      "model": "glm-5.3-flash"
+      "provider": "qwen-token-plan-cn",
+      "model": "qwen3.8-flash"
     },
     "vision_fallback": {
       "provider": "cliproxyapi-codex",
       "model": "gpt-5.4"
     },
     "browser": {
-      "provider": "zai-coding-cn",
-      "model": "glm-5.3-flash"
+      "provider": "qwen-token-plan-cn",
+      "model": "deepseek-v4.1-flash-1214"
     },
     "coding": {
       "provider": "zai-coding-cn",
-      "model": "glm-5.3-flash"
-    },
-    "speaker": {
-      "provider": "zai-coding-cn",
-      "model": "glm-5.3-flash"
+      "model": "glm-5.4",
+      "thinking": "low"
     },
     "fallbacks": {
       "main": [
         {
-          "provider": "deepseek",
-          "model": "deepseek-flash"
+          "provider": "qwen-token-plan-cn",
+          "model": "qwen4-max"
         }
       ]
     },
     "byGroup": {
       "private": {
         "main": {
-          "provider": "zai-coding-cn",
-          "model": "glm-5.3-flash",
-          "temperature": 0.85
+          "provider": "qwen-token-plan-cn",
+          "model": "qwen3.8-flash",
+          "thinking": "low",
+          "temperature": 1.0
         }
       }
     },
@@ -143,6 +148,40 @@
             "thinkingFormat": "zai",
             "supportsStrictMode": true,
             "zaiToolStream": true
+          }
+        },
+        {
+          "id": "glm-5.4",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "thinkingLevelMap": {
+            "low": "low",
+            "high": "high",
+            "max": "max",
+            "off": null,
+            "minimal": null,
+            "medium": null,
+            "xhigh": null
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "thinkingFormat": "zai",
+            "supportsStrictMode": true,
+            "zaiToolStream": true
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
           }
         }
       ]
@@ -345,6 +384,68 @@
             "high": "high",
             "xhigh": "xhigh",
             "max": "max"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (token plan)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "maxTokensField": "max_tokens"
+          },
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "max": "max"
+          }
+        },
+        {
+          "id": "qwen3.8-flash",
+          "name": "Qwen3.8 Flash",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "compat": {
+            "supportsStrictMode": true,
+            "thinkingFormat": "qwen",
+            "supportsStore": false,
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens"
+          },
+          "thinkingLevelMap": {
+            "off": null,
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": null
           }
         }
       ]

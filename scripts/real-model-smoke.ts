@@ -146,9 +146,9 @@ const ORDER_STAGES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10
 const ORDER = [...ORDER_STAGES, "restart-success"] as const;
 /** s9 只验 dispatch_meme_ingest（fromInbox）的非主人身份拒绝路径（工具面 / 模型是否调），不依赖 s5 的沙盒收敛；s14 的表情包库依赖 s6 先入库。 */
 const DEPENDS: Record<string, string[]> = { s14: ["s6"] };
-/** 群聊可见的 6 个主鱼纯认知工具。 */
+/** 群聊可见的 7 个纯社交与感官工具。 */
 const GROUP_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "read_stream", "grep_stream", "look", "video", "dispatch", "submit_situation_brief",
+  "say_words", "say_meme", "say_voice", "react", "look", "video", "read_link",
 ]);
 /** 私聊建会话时静态剔除的群聊专属工具（与 src/tools/catalog.ts 同源）。 */
 const GROUP_ONLY_NAMES: readonly string[] = [...GROUP_ONLY_TOOL_NAMES];
@@ -313,7 +313,6 @@ try {
     main: `${selection.main.providerId}/${selection.main.modelId}`,
     vision: `${selection.vision.providerId}/${selection.vision.modelId}`,
     drawRemote: `${s10DrawRemote.provider}/${s10DrawRemote.models[s10DrawRemote.provider]}（channelReady=${s10ChannelReady}）`,
-    transport: selection.transport ?? "auto",
     credentialsIsolated: selection.main.credentialsPath === AUTH_COPY,
   });
 
@@ -395,6 +394,7 @@ try {
     drawRemote: () => s10DrawRemote,
     drawRemoteRun: runDrawRemote,
     deliverDrawRemote: async (cid, payloads) => {
+      if (!fish) return;
       for (const payload of payloads) {
         await fish.enqueue(cid, payload, { recordTranscript: true });
       }
@@ -411,10 +411,6 @@ try {
     tagsCsv: tagsCsvPath,
     toolTimeoutOverrides: { video: 90, draw: 600 },
     triggerOf: (roundId) => currentTrigger,
-    mentionPolicyOf: (_cid, uid) => {
-      if (uid === undefined) return "not_privileged";
-      return String(uid) === MASTER ? "allow" : "not_privileged";
-    },
     groupMembersOf: async () => MEMBERS,
     // 异步任务面（生产由 src/app/runtime.ts 恒注入）：job_control + 4 个 dispatch_* 均为 eager，冒烟工具面必须与真实一致
     asyncJobs: coordinator,
@@ -432,7 +428,6 @@ try {
   ev({ stage: "setup", msg: "fish opened", toolNames: fish.toolNames, personas: fish.personas, compaction: fish.settings.compaction, tmpRoot: ROOT });
 
   const conv = await fish.group(GROUP_CHAT_KEY, {
-    name: "本地验收群",
     groupId: "999999",
     count: MEMBERS.length + 1,
     owner: "100000",
@@ -620,7 +615,7 @@ try {
     const reg = agent0.tools.find((t) => t.name === "recall_messages");
     if (!reg) throw new Error("找不到 recall_messages 注册对象，机械阻断失败");
     const base = groupSurface();
-    const baseRemove = Array.isArray(base?.remove) ? [...base.remove] : [];
+    const baseRemove = base && !Array.isArray(base) && "remove" in base && Array.isArray(base.remove) ? [...base.remove] : [];
     const names = new Set<string>(baseRemove.map((r) => (typeof r === "string" ? r : String(r?.name))));
     return names.has("recall_messages") ? { remove: baseRemove } : { remove: [...baseRemove, reg] };
   };
@@ -634,7 +629,8 @@ try {
     await conv.configure({ tools: guardSurface }, ctx);
     const agent1 = await conv.agent(ctx);
     const state = guardStateOf(agent1);
-    ev({ stage, msg: "recall-guard-on", removedFromSurface: state.targetRemoved, privateOnlyLeaked: state.configLeaked, removed: guardSurface.remove.map((r) => (typeof r === "string" ? r : String(r?.name))) });
+    const guardRemoved = !Array.isArray(guardSurface) && "remove" in guardSurface ? guardSurface.remove : [];
+    ev({ stage, msg: "recall-guard-on", removedFromSurface: state.targetRemoved, privateOnlyLeaked: state.configLeaked, removed: guardRemoved.map((r: unknown) => (typeof r === "string" ? r : String((r as { name?: string })?.name))) });
     if (!state.targetRemoved) throw new Error(`${stage}: configure 未移除 recall_messages，机械阻断失败`);
     if (state.configLeaked) throw new Error(`${stage}: 阻断态工具面泄漏私聊专属 config（remove 列表覆盖了群聊既有剔除），机械阻断失败`);
     try {
@@ -980,7 +976,7 @@ try {
             // meme_add / meme_import / slang_lookup 已是子代理内核，restart 并入 config，dispatch_repo 已删除，不进主鱼任何工具面
             // （react 与沙盒五件套 read / write / edit / grep / bash 是共用直通工具，无主人部署同样可见）
             const MASTER_TOOLS = ["config"];
-            const conv2 = await fish2.group("qq:group:999998", { name: "无主人验收群", groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
+            const conv2 = await fish2.group("qq:group:999998", { groupId: "999998", count: MEMBERS.length, owner: "100000", master: "", members: MEMBERS });
             const agent2 = await conv2.agent(ctx);
             const visible = agent2.tools.map((t) => t.name);
             const leaked = MASTER_TOOLS.filter((n) => visible.includes(n) || fish2.toolNames.includes(n));
@@ -1115,7 +1111,8 @@ try {
     const agent2 = await conv.agent(ctx);
     const restored = agent2.tools.some((t) => t.name === "recall_messages");
     const configLeak = agent2.tools.some((t) => t.name === "config");
-    sc.push({ name: "recall-guard-configure", ok: Boolean(reg) && removed && restored && !configLeak && !configLeakDuringGuard, detail: `targetVisible=${Boolean(reg)} removed=${removed} restored=${restored} configLeakedToGroup=${configLeak || configLeakDuringGuard} removedList=${guardSurface.remove.map((r) => (typeof r === "string" ? r : String(r?.name))).join(",")}` });
+    const guardRemovedNames = !Array.isArray(guardSurface) && "remove" in guardSurface ? guardSurface.remove.map((r: unknown) => (typeof r === "string" ? r : String((r as { name?: string })?.name))).join(",") : "";
+    sc.push({ name: "recall-guard-configure", ok: Boolean(reg) && removed && restored && !configLeak && !configLeakDuringGuard, detail: `targetVisible=${Boolean(reg)} removed=${removed} restored=${restored} configLeakedToGroup=${configLeak || configLeakDuringGuard} removedList=${guardRemovedNames}` });
     // 阶段间工具面复位机制自检：全静态 eager 下 deferred 必须恒空，复位后 recall_messages 仍在会话工具面且 config 不在群聊面。
     await conv.configure({ tools: groupSurface(), modelTools: null }, ctx);
     const agentCleared = await conv.agent(ctx);

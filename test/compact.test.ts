@@ -28,15 +28,12 @@ import {
   renderMemoryTranscript,
   renderMemoryTranscriptFromView,
   renderTranscript,
-  SPEAKER_REPLY_ENTRY_KIND,
   STALE_CARRY_MAX_AGE_MS,
   STALE_CARRY_PAGE_MIN_ENTRIES,
   stripHostRecallTail,
 } from "../src/compact.ts";
 import { MEMORY_RECALL_PREFIX, renderDynamicMemoryHint } from "../src/memory/render.ts";
 import { assembleRoundContent } from "../src/qq/round-input.ts";
-import { parseSpeakerOutput } from "@yugang/context";
-import { speakerProtocolOptions } from "../src/app/context-templates.ts";
 import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
@@ -99,8 +96,8 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
   const legacyPath = join(mkdtempSync(join(tmpdir(), "yg-c-")), "fish.config.json");
   writeFileSync(legacyPath, JSON.stringify({ compact: { maxEntries: 200, maxChars: 50_000 } }));
   const legacy = loadFishConfig({ path: legacyPath });
-  assert.equal(compactTokenLimitOf(legacy.config.compact, "cliproxyapi-claude", "claude-sonnet-4-5"), 35_000);
-  assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 35_000);
+  assert.equal(compactTokenLimitOf(legacy.config.compact, "cliproxyapi-claude", "claude-sonnet-4-5"), 25_000);
+  assert.equal(compactTokenLimitOf(legacy.config.compact, "zai-coding-cn", "glm-5.3-flash"), 25_000);
   // faux usage 按请求文本估算：第一轮基线 = system prompt + 全部静态 eager 工具的 schema（root 会话无 scene/conduct；
   // 2026-12-16 工具面瘦身 21 → 15 个工具后实测约 2300 tokens；2026-12-21 统一沙盒基座回到 20 个工具并补了隔离工作区一段后
   // 实测约 3500 tokens，长消息后约 4300；2026-12-22 主鱼瘦身 20 → 16 个工具（五件套下沉）并删掉隔离工作区一段后
@@ -1399,7 +1396,7 @@ test("renderCountedEntriesFromView：跳过 fish.speaker_reply 防与 fish.outbo
     entries: [
       { kind: "fish.inbound", data: { userId: "1", nickname: "甲" }, model: [{ role: "user", content: "[m:1] 甲(1): 你好", timestamp: 1000 }] },
       { kind: "fish.outbound", data: { items: ["嗨"], at: 1002 } },
-      { kind: SPEAKER_REPLY_ENTRY_KIND, model: [{ role: "assistant", content: [{ type: "text", text: "我方刚说过：嗨" }], timestamp: 1003 }] },
+      { kind: "fish.speaker_reply", model: [{ role: "assistant", content: [{ type: "text", text: "我方刚说过：嗨" }], timestamp: 1003 }] },
       { kind: "fish.engage_tick", model: [{ role: "user", content: "[m:2] 乙(2): 晚饭吃啥", timestamp: 2000 }] },
       { kind: "fish.worker_round", model: [{ role: "user", content: "[任务帧]", timestamp: 4000 }] },
     ],
@@ -1558,15 +1555,11 @@ test("旧剖面回读：正则由 context-memory.md 的 compact_profile_line 模
   assert.throws(() => previousProfileLineRe({}), /缺少文案 key/);
 });
 
-test("协议锚点对齐：消息起始/结束与 Speaker 沉默令牌在 round-input.jsonc、group-speaker 协议与代码常量之间单一事实源", () => {
+test("协议锚点对齐：消息起始/结束与 [潜水] 沉默令牌在 round-input.jsonc、agents/speaker/system.md 与代码常量之间单一事实源", () => {
   const messages = loadPrompts(PROMPTS).messages;
   assert.equal(messages["message_list_start"], MESSAGE_LIST_START);
   assert.equal(messages["message_list_end"], MESSAGE_LIST_END);
-  const silentToken = messages["speaker_silent_token"]!;
-  assert.ok(silentToken.startsWith("[") && silentToken.endsWith("]"), "speaker_silent_token 须为方括号令牌");
-  const groupSpeaker = readFileSync(join(PROMPTS, "..", "agents", "group-speaker", "system.md"), "utf8");
-  assert.ok(groupSpeaker.includes(silentToken), "agents/group-speaker/system.md 的沉默令牌须与 speaker_silent_token 一致");
-  assert.ok(parseSpeakerOutput(silentToken, new Set(), speakerProtocolOptions(messages)).action === "silent");
-  assert.ok(parseSpeakerOutput(messages["speaker_legacy_silent_token"]!, new Set(), speakerProtocolOptions(messages)).action === "silent");
+  const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
+  assert.ok(runtimeMd.includes("[潜水]"), "agents/speaker/system.md 必须明确说明 [潜水] 沉默协议");
   assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
 });

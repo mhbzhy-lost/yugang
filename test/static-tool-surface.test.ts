@@ -41,23 +41,23 @@ const GROUP = "qq:group:10001";
 const PRIVATE = "qq:private:1";
 const MASTER = "1";
 
-/** 群聊可见 14 = 注册面 15 − config（默认主鱼 2026-12-22 回溯瘦身：meme 下沉为子代理内部包、watch 迁出为 /关注 机械命令、新增 recall_messages），按名排序。 */
+/** 群聊 Speaker 严格 7 工具（4 出口 + 3 感官），按名排序。 */
 const GROUP_TOOL_NAMES = [
-  "dispatch", "grep_stream", "look", "read_stream", "submit_situation_brief", "video",
+  "look", "react", "read_link", "say_meme", "say_voice", "say_words", "video",
 ];
-/** 群聊单轨：根注册面里除 4 个纯认知工具外全部剔除（say_* / react 只留给私聊）。 */
-const GROUP_REMOVE = ["config", "react", "say_media", "say_meme", "say_voice", "say_words"];
+/** 群聊单轨：根注册面里除 7 个 Speaker 工具外全部剔除（config / dispatch / say_media 只留给私聊）。 */
+const GROUP_REMOVE = ["config", "dispatch", "say_media"];
 const GROUP_TOOL_NAMES_WITH_SCREENSHOT = [...GROUP_TOOL_NAMES];
 const PRIVATE_TOOL_NAMES = [
   "config", "dispatch", "look", "react", "say_media", "say_meme", "say_voice", "say_words", "video",
 ];
-const GROUP_ONLY_TOOL_NAME_LIST: string[] = [];
+const GROUP_ONLY_TOOL_NAME_LIST: string[] = ["read_link"];
 const DELETED_TOOL_NAMES = [
   "ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "dispatch_sandbox", "now", "restart", "tree",
   "sandbox_edit", "sandbox_exec", "sandbox_export", "sandbox_grep", "sandbox_import", "sandbox_read", "sandbox_write",
-  "dispatch_coding", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "job_control",
+  "dispatch_coding", "dispatch_draw", "dispatch_meme_ingest", "dispatch_research", "job_control", "submit_situation_brief",
 ];
-const PRIVATE_REMOVE_GROUP_ONLY = ["grep_stream", "read_stream", "submit_situation_brief"];
+const PRIVATE_REMOVE_GROUP_ONLY = ["read_link"];
 
 /** 协调器桩：只满足 4 个 dispatch_* 的注册前提，本测试不派单。 */
 const COORDINATOR_STUB: NonNullable<FishOptions["asyncJobCoordinator"]> = {
@@ -221,13 +221,14 @@ test("sessionToolChangeFor：私聊只剔除 submit_situation_brief，群聊 / w
   assert.deepEqual(PRIVATE_ONLY_TOOL_NAMES, new Set(["config"]));
   assert.deepEqual(MASTER_ONLY_TOOL_NAMES, new Set(["config"]));
   assert.deepEqual([...GROUP_ONLY_TOOL_NAMES].sort(), GROUP_ONLY_TOOL_NAME_LIST);
-  assert.equal(GROUP_ONLY_TOOL_NAMES.size, 0, "GROUP_ONLY_TOOL_NAMES 保留空导出");
-  assert.equal(GROUP_ONLY_TOOL_NAMES.has("dispatch_meme_ingest"), false, "dispatch_meme_ingest 已删除");
-  const withShot = new Map<string, ToolRegistration>([...registered]);
+  assert.equal(GROUP_ONLY_TOOL_NAMES.size, 1, "GROUP_ONLY_TOOL_NAMES 仅含 read_link");
+  assert.equal(GROUP_ONLY_TOOL_NAMES.has("read_link"), true);
+  const readLinkReg = { name: "read_link", description: "read_link", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
+  const withShot = new Map<string, ToolRegistration>([...registered, ["read_link", readLinkReg]]);
   const shotChange = sessionToolChangeFor(withShot, PRIVATE);
-  assert.equal(shotChange, null, "私聊无群聊专属剔除项时返回 null");
+  assert.deepEqual(shotChange, { remove: [readLinkReg] }, "私聊剔除群聊专属 read_link");
   const groupChange = sessionToolChangeFor(withShot, GROUP);
-  assert.deepEqual(groupChange, { remove: [configReg, remindReg, sayReg] }, "群聊只留 4 个纯认知工具，其余全剔除");
+  assert.deepEqual(groupChange, { remove: [configReg, remindReg] }, "群聊只留 7 个 Speaker 工具，其余全剔除");
   const memeReg = { name: "dispatch", description: "dispatch", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
   const withMeme = new Map<string, ToolRegistration>([["dispatch", memeReg], ["say_words", sayReg]]);
   assert.equal(sessionToolChangeFor(withMeme, PRIVATE), null, "私聊只注册了共用工具时无可剔除项 → null（全量）");
@@ -236,18 +237,17 @@ test("sessionToolChangeFor：私聊只剔除 submit_situation_brief，群聊 / w
     assert.equal(change, null, `私聊键 ${key} 返回 null（保留全部共用+config）`);
     assert.equal(change === null, true);
   }
-  // 私聊里没有可剔除的群聊专属工具（如 remind 未注册且协调器缺失）：remove 为空 → null（全量）
   assert.equal(sessionToolChangeFor(new Map([["config", configReg], ["say_words", sayReg]]), PRIVATE), null);
 
   for (const key of [GROUP, `${GROUP}#claude`, "worker:research:1", "not-a-chat-key", undefined]) {
     const change = sessionToolChangeFor(registered, key);
-    assert.deepEqual(change, { remove: [configReg, remindReg, sayReg] }, `键 ${String(key)} 必须 fail-closed 只留 4 个纯认知工具`);
+    assert.deepEqual(change, { remove: [configReg, remindReg] }, `键 ${String(key)} 必须 fail-closed 只留 7 个 Speaker 工具`);
     assert.ok(Array.isArray((change as { remove: readonly ToolRegistration[] }).remove), "必须是 { remove: ToolRegistration[] } 形态，绝不传 string[]");
     assert.equal((change as { remove: readonly ToolRegistration[] }).remove[0], configReg, "按注册对象引用剔除，不按名字");
   }
-  // 未配主人时 config 未注册：没有可剔除的私聊专属工具，remove 为空（全量）
   assert.deepEqual(sessionToolChangeFor(new Map(), GROUP), { remove: [] });
-  assert.deepEqual(sessionToolChangeFor(new Map([["look", memeReg], ["dispatch", memeReg]]), GROUP), { remove: [] }, "群聊注册面只剩允许工具时 remove 为空");
+  const lookReg = { name: "look", description: "look", parameters: { type: "object", properties: {} } } as unknown as ToolRegistration;
+  assert.deepEqual(sessionToolChangeFor(new Map([["look", lookReg], ["say_words", sayReg]]), GROUP), { remove: [] }, "群聊注册面只剩允许工具时 remove 为空");
 });
 
 test("新建群聊会话：AgentDoc 落盘剔除全部出口工具，投影恰为 4 个纯认知工具", async () => {
@@ -296,7 +296,8 @@ test("chatKey 未知 / worker 会话 fail-closed：同样只留 4 个纯认知�
         assert.deepEqual((await agentDocOf(fish, conv.id))?.tools, { remove: GROUP_REMOVE }, `键 ${key}`);
         const names = await toolNamesOf(conv);
         assert.ok(!names.includes("config"), `键 ${key}：未知会话不得含 config`);
-        assert.ok(!names.includes("say_words"), `键 ${key}：fail-closed 不得含出口工具`);
+        assert.ok(!names.includes("dispatch"), `键 ${key}：fail-closed 不得含 dispatch`);
+        assert.ok(!names.includes("say_media"), `键 ${key}：fail-closed 不得含 say_media`);
       }
     } finally {
       await fish.close();

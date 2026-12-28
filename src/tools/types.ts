@@ -256,23 +256,6 @@ export interface ToolPackageDeps {
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（经 noteSayEnqueued），被拒 / 取消 / 入队失败绝不带摘要。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;
   /**
-   * submit_situation_brief 校验通过后的宿主回调：把《情境简报》写入本轮交棒槽（submissionId = LiveDoc 的 run.inputs[0]）。
-   * handoff 与 ignore 都会触发；校验失败绝不调用。
-   */
-  onSituationBrief?: (submissionId: unknown, brief: import("@yugang/context").SituationBrief) => void;
-  /** 群聊只读流翻阅回调（按轮绑定，每轮共享预算与检索窗口）。 */
-  readGroupStream?: (
-    roundId: string,
-    args: { fromSeq?: number; limit?: number },
-  ) => { ok: true; text: string } | { ok: false; code: "unavailable" | "budget_exceeded" } | { ok: false; code: "out_of_range"; minSeq: number; maxSeq: number };
-  /** 群聊只读流检索回调（按轮绑定，每轮共享预算与检索窗口）。 */
-  grepGroupStream?: (
-    roundId: string,
-    args: { query: string; limit?: number },
-  ) => { ok: true; text: string } | { ok: false; code: "unavailable" | "budget_exceeded" };
-  /** 本轮流工具返回过的群友真实消息 id 集合（供 submit_situation_brief 并入合法引用白名单）。 */
-  streamMsgIdsOf?: (roundId: string) => ReadonlySet<string> | undefined;
-  /**
    * 重耗时工具（video/draw/draw_remote/meme_import/meme_add/restart）execute 入口的宿主回调：
    * 传本轮轮标识（LiveDoc 的 run.inputs[0]，拿不到就不调），宿主按「submissionId × 工具名」
    * 去重后经 outbox 发「正在执行」机械提示（文案 prompt/messages.md 的 working_*）。

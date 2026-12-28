@@ -86,17 +86,16 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   if (allUserText.includes("零出口")) return { text: "我先想想。" };
 
   const names = toolNames(body);
+  // 无工具薄 Router 请求（含「本拍新增消息：」）：确定性返回放行 Speaker 的单行 JSON
+  if (names.size === 0 && userText.includes("本拍新增消息：")) {
+    return { text: JSON.stringify({ route: "speaker", reason: "itbed_faux" }) };
+  }
   const called = calledToolNames(messages);
-  // 工具结果会再次触发模型请求；根据此前 assistant tool call 判断是否已经完成，
-  // 不要只看结果文本（真实工具回执未必包含工具名），否则 faux 会无限重复调工具。
-  if (called.has("say_words") || called.has("look") || called.has("submit_situation_brief")) {
+  if (called.has("say_words") || called.has("look")) {
     return { text: "IT bed 已收到。" };
   }
   if (userText.includes("看图")) {
     if (names.has("look")) return { tool: "look", args: { ref: "inbound/itbed.png" } };
-  }
-  if (names.has("read_stream") && !called.has("read_stream") && (userText.includes("定时拍") || userText.includes("必答拍"))) {
-    return { tool: "read_stream", args: {} };
   }
   const lastUserIdx = (() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -104,17 +103,6 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
     }
     return -1;
   })();
-  const toolText = messages.slice(lastUserIdx + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content)).join(" ");
-  if (names.has("submit_situation_brief")) {
-    if (names.has("look") && (userText.includes("看图") || toolText.includes("看图"))) {
-      return { tool: "look", args: { ref: "inbound/itbed.png" } };
-    }
-    const summary = (toolText || userText).replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";
-    return {
-      tool: "submit_situation_brief",
-      args: { action: "handoff", reason: "itbed 测试交棒", scene: `群友发言：${summary}`, threads: [], references: [], focusMsgIds: [] },
-    };
-  }
   if (messages.slice(lastUserIdx + 1).some((message) => message.role === "tool")) return { text: "IT bed 已收到。" };
   if (names.has("say_words")) {
     const summary = userText.replace(/\s+/g, " ").replace(/[>#*`]/g, "").trim().slice(-80) || "测试消息";

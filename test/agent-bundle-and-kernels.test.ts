@@ -19,7 +19,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORK = mkdtempSync(join(tmpdir(), "yg-agent-bundle-"));
 after(() => rmSync(WORK, { recursive: true, force: true }));
 
-const { loadAgentBundle, loadAgentForkTemplate, loadPrompts } = await import("../src/prompt/index.ts");
+const { loadAgentBundle, loadAgentForkTemplate, loadAgentToolSpecs, loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { roundScopeKey, ScopeStateTable } = await import("../src/tools/kernel-scope.ts");
@@ -168,15 +168,15 @@ test("loadAgentForkTemplate：读 agents/<name>/fork.md；缺失或为空抛错�
   assert.throws(() => loadAgentForkTemplate(join(ROOT, "agents"), "meme-ingest"), /缺少 agent 文件/);
 });
 
-test("agents/ 清单：meme-ingest 为 Clean 多轮 bundle（无 fork.md），旧二级规划器目录与内核已退役，local-draw/look-tool.json 必加载", () => {
+test("agents/ 清单：meme-ingest 工具 Schema 收编至 agents/worker/meme-ingest-tools.json，旧二级规划器目录与内核已退役，local-draw/look-tool.json 必加载", () => {
   const agentsRoot = join(ROOT, "agents");
-  const meme = loadAgentBundle(agentsRoot, "meme-ingest");
-  assert.ok(meme.systemPrompt.length > 0);
+  const memeTools = loadAgentToolSpecs(agentsRoot, "worker/meme-ingest-tools.json");
   assert.deepEqual(
-    meme.tools.map((tool) => tool.name),
+    memeTools.map((tool) => tool.name),
     ["look", "meme_search", "meme_list", "meme_inbox_scan", "meme_add", "meme_update", "meme_remove", "slang_lookup", "search"],
   );
-  assert.equal(existsSync(join(agentsRoot, "meme-ingest", "fork.md")), false, "meme-ingest 不再是 Context-Fork 入库");
+  assert.equal(existsSync(join(agentsRoot, "meme-ingest")), false, "废弃独立 agents/meme-ingest 目录应已删除");
+  assert.equal(existsSync(join(agentsRoot, "research")), false, "废弃独立 agents/research 目录应已删除");
   // 旧二级规划器退役：目录、实现与单测一并删除（路径分段拼接，避免把退役名当作字面量留在仓库里）
   assert.equal(existsSync(join(agentsRoot, "drawer")), false, "旧规划器提示词目录应已删除");
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", ["cloud", "drawer.ts"].join("-"))), false, "旧规划器内核应已删除");

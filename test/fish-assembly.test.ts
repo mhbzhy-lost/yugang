@@ -670,7 +670,7 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
     });
     assert.equal(hint, undefined, "私聊 recallMemoryHint 必须返回 undefined");
 
-    // 验证 extension 的 section("memory") 与 section("scene")
+    // 验证 extension 的 section("memory") 与 section("conduct")（私聊均不注入）
     const ext = makeFishExtension("fish", open.prompts.personas[PERSONA] ?? { body: open.prompts.persona }, {
       tools: [],
       prompts: open.prompts,
@@ -679,7 +679,7 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
       engagementOf: () => "free",
     });
     const memSec = ext.sections.find((s) => s.key === "memory")!;
-    const sceneSec = ext.sections.find((s) => s.key === "scene")!;
+    const conductSec = ext.sections.find((s) => s.key === "conduct")!;
     const read = {
       snapshot: (doc: unknown, keyOrCtx?: unknown, maybeCtx?: unknown) =>
         maybeCtx === undefined
@@ -687,8 +687,10 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
           : open.harness.snapshot(doc as never, keyOrCtx as never, maybeCtx as never),
     };
     assert.equal(await memSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
-    const sceneText = await sceneSec.render({ conversationId: conv.id, read } as never, ctx);
-    assert.ok(typeof sceneText === "string" && sceneText.length > 0, "私聊仍应正常注入 scenes/private.md");
+    assert.equal(await conductSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
+    const personaSec = ext.sections.find((s) => s.key === "persona")!;
+    const personaText = await personaSec.render({ conversationId: conv.id, read } as never, ctx);
+    assert.ok(typeof personaText === "string" && personaText.length > 0, "私聊仍应正常注入单文件人格档案");
   } finally {
     await open.close();
   }

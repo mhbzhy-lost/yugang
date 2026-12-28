@@ -355,25 +355,22 @@ test("回归：原午休 / 晚饭 / 凌晨宵禁前段不再禁言，正常提�
 test("flag 推进：answer 与 ambient 轮只推到本轮实际覆盖序号，严禁在 await submitRound 后现读 recent 吞掉推理期间新消息", () => {
   const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
 
-  const flushStart = runtime.indexOf("async function flushBurst(");
-  const browseStart = runtime.indexOf("async function submitBrowseOpportunity(");
-  const shardStart = runtime.indexOf("async function submitShardRound(");
-  assert.ok(flushStart > 0 && browseStart > flushStart && shardStart > browseStart, "未找到 flushBurst / submitBrowseOpportunity / submitShardRound");
-  const flushBody = runtime.slice(flushStart, browseStart);
-  const shardBody = runtime.slice(shardStart);
+  const burstStart = runtime.indexOf("async function runDirectBurstSpeaker(");
+  const shardStart = runtime.indexOf("async function runDirectShardSpeaker(");
+  assert.ok(burstStart > 0 && shardStart > burstStart, "未找到 runDirectBurstSpeaker / runDirectShardSpeaker");
+  const flushBody = runtime.slice(burstStart, shardStart);
+  const shardBody = runtime.slice(shardStart, runtime.indexOf("const fallbackWorkerLocks", shardStart));
 
-  // flushBurst（answer 轮）：群聊与私聊分支在各自 await submitRound 之后均不得再读 recent
   const flushLastSubmit = flushBody.slice(flushBody.lastIndexOf("await submitRound("));
   assert.ok(
-    flushLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...burst.messages, ...roundContext.seen]))"),
-    "answer 轮必须按本轮实际覆盖的 burst + roundContext.seen 推进水位",
+    flushLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...messages, ...roundContext.seen]))"),
+    "answer 轮必须按本轮实际覆盖的 messages + roundContext.seen 推进水位",
   );
   assert.ok(
     !flushLastSubmit.includes("recent.get("),
     "answer 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
   );
 
-  // submitShardRound（ambient 轮）：只按本拍实际提交的 fresh 推进水位；submitRound 之后不得再读 recent
   const shardLastSubmit = shardBody.slice(shardBody.lastIndexOf("await submitRound("));
   assert.ok(
     shardLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq(fresh))"),
@@ -912,7 +909,7 @@ test("runtime 与 rounds 接线：透传 freeBrowsePerHour 并在非自主浏览
     "submitRound 必须对非自主浏览轮调用 noteActivity",
   );
   assert.ok(runtime.includes("quietMs: FREE_BROWSE_QUIET_MS"), "runtime 必须传入短冷场闸 FREE_BROWSE_QUIET_MS");
-  assert.ok(rounds.includes('if (!spokeInShard) return "skipped"'), "submitShardRound 潜水拍必须返回 skipped 不重置周期");
+  assert.ok(rounds.includes('if (!outcome.spoke) return "skipped"'), "submitShardRound 潜水拍必须返回 skipped 不重置周期");
 });
 
 test("周期时钟 + 短冷场闸（quietMs）：零星潜水不饿死周期，热聊不插队，冷场满 quietMs 顺势开门", () => {

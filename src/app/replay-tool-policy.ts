@@ -15,9 +15,6 @@ export const REPLAY_DEFAULT_REAL_TOOLS: readonly string[] = [
   "say_media",
   "say_meme",
   "react",
-  "read_stream",
-  "grep_stream",
-  "submit_situation_brief",
 ];
 
 function normalizeToolList(raw: unknown, field: "mock" | "real"): string[] {

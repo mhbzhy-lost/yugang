@@ -1,0 +1,9 @@
+{
+  "read_link_accepted": "已受理链接查阅任务（jobId={{jobId}}）：{{url}}。后台读取完成后会回注纯文本摘要，结果回来前勿编造内容。",
+  "read_link_busy": "当前会话已有后台任务运行中，暂无法并发查阅该链接，请稍后再试。",
+  "read_link_invalid_url": "链接格式无效，仅支持单个不含空白的 http/https URL。",
+  "read_link_unsupported_protocol": "仅支持 http:// 或 https:// 协议的公开网页链接。",
+  "read_link_private_host": "禁止访问本地或内网地址。",
+  "read_link_unavailable": "后台链接查阅服务未就绪。",
+  "read_link_task_prompt": "只读查阅并总结以下外部网页的客观正文内容（仅输出精炼纯文本描述，不下载媒体、不执行写操作、不直发群消息）：{{url}}"
+}

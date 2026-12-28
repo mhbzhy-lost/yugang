@@ -58,7 +58,7 @@ describe("replay chatlog real-process E2E (faux model)", () => {
       assert.match(report, /03:05:00/);
       assert.match(report, /05:05:00/);
       assert.match(report, /工具调用统计/);
-      assert.match(report, /submit_situation_brief：/);
+      assert.match(report, /say_words：/);
       assert.doesNotMatch(report, /切换人格|已切换到/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

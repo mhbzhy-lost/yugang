@@ -9,7 +9,6 @@ import type { AddressInfo } from "node:net";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { EngageNext } from "../channel/engage-next.ts";
 import type { UsageSnapshot } from "../records/usage.ts";
-import { groupStreamHost, type GroupInboundStreamInput } from "./group-stream-host.ts";
 import { isReplayModeAllowed, setReplayNowOverride } from "./replay-hooks.ts";
 
 export interface ReplayRoundOutcome {
@@ -221,48 +220,15 @@ export async function startReplayControlServer(opts: {
           return;
         }
         const markRead = body.markRead !== false;
-        let lastSeq = 0;
         let count = 0;
         for (const raw of body.messages) {
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
             sendJson(res, 400, { error: "invalid_message_item" });
             return;
           }
-          const item = raw as Record<string, unknown>;
-          const userId = typeof item.userId === "string" || typeof item.userId === "number" ? item.userId : "";
-          const nickname = typeof item.nickname === "string" ? item.nickname : "";
-          const text = typeof item.text === "string" ? item.text : "";
-          const at = typeof item.at === "number" && Number.isFinite(item.at) ? item.at : 0;
-          const replyRaw = item.reply && typeof item.reply === "object" && !Array.isArray(item.reply)
-            ? (item.reply as Record<string, unknown>)
-            : undefined;
-          const input: GroupInboundStreamInput = {
-            ...(typeof item.id === "string" || typeof item.id === "number" ? { id: item.id } : {}),
-            userId,
-            nickname,
-            text,
-            at,
-            ...(item.senderRole === "owner" || item.senderRole === "admin" || item.senderRole === "member" ? { senderRole: item.senderRole } : {}),
-            ...(typeof item.senderTitle === "string" ? { senderTitle: item.senderTitle } : {}),
-            ...(typeof item.mentionsBot === "boolean" ? { mentionsBot: item.mentionsBot } : {}),
-            ...(Array.isArray(item.mentionTargets) ? { mentionTargets: item.mentionTargets.map((t) => String(t)) } : {}),
-            ...(replyRaw && (typeof replyRaw.id === "string" || typeof replyRaw.id === "number")
-              ? {
-                  reply: {
-                    id: replyRaw.id,
-                    ...(typeof replyRaw.author === "string" ? { author: replyRaw.author } : {}),
-                    ...(typeof replyRaw.isSelf === "boolean" ? { isSelf: replyRaw.isSelf } : {}),
-                    ...(typeof replyRaw.preview === "string" ? { preview: replyRaw.preview } : {}),
-                  },
-                }
-              : {}),
-            entered: true,
-          };
-          lastSeq = groupStreamHost.appendInbound(chatKey, input).seq;
           count += 1;
         }
-        if (markRead && lastSeq > 0) groupStreamHost.markReadUpTo(chatKey, lastSeq);
-        sendJson(res, 200, { ok: true, count, lastSeq, markedRead: markRead });
+        sendJson(res, 200, { ok: true, count, lastSeq: count, markedRead: markRead });
         return;
       }
 

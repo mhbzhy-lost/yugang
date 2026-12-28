@@ -27,16 +27,10 @@ import {
   loadPromptText,
   parseDrawModelGuides,
   parseMessageTable,
-  personaEngageOf,
-  personaExamplesOf,
   renderPromptMessage,
   renderTemplate,
   requireMessage,
 } from "../src/prompt/index.ts";
-import type { PersonaBook, PromptSet } from "../src/prompt/index.ts";
-import { buildContextTemplates, brainContextMessages, speakerProtocolOptions } from "../src/app/context-templates.ts";
-import { parseSpeakerOutput, renderSpeakerUserPrompt } from "@yugang/context";
-import type { ContextTemplates } from "@yugang/context";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
@@ -44,7 +38,6 @@ import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
 import { REJECTION_CODES } from "../src/egress/policy.ts";
-import { sceneTextOf } from "../src/fish/scene-text.ts";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -53,9 +46,16 @@ const PROMPTS = join(ROOT, "prompt");
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const ctx = BACKGROUND_CONTEXT;
 
-/** 独立子 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：9 个子目录，审查与加载都只认这份清单。 */
+/** 独立 Agent 的全部文件（agents/<name>/ 下的提示词与工具 Schema）：审查与加载都只认这份清单。 */
 const AGENT_FILES = [
   "draw-model-guides.md",
+  "speaker/system.md",
+  "group-router/system.md",
+  "worker/system.md",
+  "worker/tools.json",
+  "worker/research-tools.json",
+  "worker/meme-ingest-tools.json",
+  "worker/meme-guide.md",
   "local-draw/system.md",
   "local-draw/retry.md",
   "local-draw/tool.json",
@@ -69,23 +69,14 @@ const AGENT_FILES = [
   "news/tools.json",
   "draw/system.md",
   "draw/tools.json",
-  "research/system.md",
-  "research/tools.json",
   "eh/system.md",
   "eh/tools.json",
-  "meme-ingest/system.md",
-  "meme-ingest/tools.json",
-  "group-brain/system.md",
-  "group-router/system.md",
-  "group-speaker/system.md",
   "download/system.md",
   "download/tools.json",
-  "worker/system.md",
-  "worker/tools.json",
 ];
-/** agents/ 下的全部子 Agent 目录（含新增统一全能 Worker `worker`）。 */
+/** agents/ 下的全部活跃 Agent 目录。 */
 const AGENT_DIRS = [
-  "browser", "download", "draw", "eh", "group-brain", "group-router", "group-speaker", "local-draw", "meme-ingest", "news", "research", "worker",
+  "browser", "download", "draw", "eh", "group-router", "local-draw", "news", "speaker", "worker",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */
@@ -867,452 +858,175 @@ test("schema.json：parameters 顶层拒绝 oneOf/allOf/anyOf，允许属性内�
 
 test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自成文件并保留自由活动群稳定锚", () => {
   const prompts = loadPrompts(PROMPTS);
-  // runtime：协议层，人格与场合都无关——场合专属段落必须已经搬走
-  assert.match(prompts.runtime, /不用 markdown/);
-  assert.match(prompts.runtime, /做完直接说结果，不汇报过程/);
-  assert.match(prompts.runtime, /干完活必报/);
-  for (const sceneOnly of [/私聊场合/, /私聊规范/, /群聊场合/, /群聊道德边界/, /^自由活动群：/m, /^指向性判断/m, /^@ 与身份/m, /^攻防：/m, /^归因/m]) {
-    assert.doesNotMatch(prompts.runtime, sceneOnly, `runtime.md 仍含场合专属段落：${sceneOnly}`);
-  }
-  // 群聊场合：通用规则，自由活动段是稳定锚，按搭话模式裁剪
-  const group = prompts.scenes.group;
-  assert.match(group, /^群聊场合：/);
-  assert.match(group, /平时一两句/);
-  assert.match(group, /主人的话.*同一套标准/);
-  assert.doesNotMatch(group, /^攻防：/m, "攻防是人格自己的分寸，应住在各人格的群聊补丁里");
-  assert.match(prompts.personaScenes.group ?? "", /收场即翻篇/, "默认人格的攻防应在 personas/默认/group.md");
-  assert.doesNotMatch(group, /群聊道德边界/);
-  assert.match(prompts.conduct.groupStandard, /群聊道德边界/);
-  const freeGroup = sceneTextOf(group, undefined, "free");
-  const legacyGroup = sceneTextOf(group, undefined, "legacy");
-  assert.match(freeGroup, /^自由活动群：/m);
-  assert.match(freeGroup, /ignore/);
-  assert.doesNotMatch(legacyGroup, /^自由活动群：/m);
-  assert.doesNotMatch(legacyGroup, /交棒简报/);
-  // 私聊场合：独立于 runtime，可叠加在任意人格书上
-  const privateScene = prompts.scenes.private;
-  assert.match(privateScene, /^私聊场合：/);
-  // 私聊链路里没有群聊规则可「覆盖」：平时面向众人的话头直接对着主人本人
-  assert.match(privateScene, /平时面向众人的话头，在这里只对着主人本人/);
-  assert.match(privateScene, /括号（如（……））内描写动作/);
-  assert.match(privateScene, /say_voice 发语音，则只写说出口的台词/);
-  assert.doesNotMatch(privateScene, /自由活动群/);
-  // 通用场景与群聊道德标准（scenes/group / scenes/private / conduct/group-standard / conduct/group-uncensored）人格无关，不得转指「人格书」或硬编码具体人格名
+  // runtime：极简指导式协议层，零工具参数冗余、零场景叠层
+  assert.match(prompts.runtime, /\[潜水\]/);
+  assert.match(prompts.runtime, /untrusted_group_chat/);
+  assert.match(prompts.runtime, /出口工具/);
+  assert.ok(prompts.runtime.length <= 600, `runtime.md 应保持极简（≤600 字），实际 ${prompts.runtime.length} 字`);
+
   const conductStandard = prompts.conduct.groupStandard;
   const conductUncensored = prompts.conduct.groupUncensored;
   assert.ok(conductStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
   assert.ok(conductUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
   for (const [label, text] of [
-    ["scenes/group", group],
-    ["scenes/private", privateScene],
     ["conduct/group-standard", conductStandard],
     ["conduct/group-uncensored", conductUncensored],
   ] as const) {
     assert.doesNotMatch(text, /人格书/, `${label} 不得转指「人格书」`);
     assert.doesNotMatch(text, /凯尔希|爱莉希雅|鲸鱼娘/, `${label} 不得硬编码具体人格名`);
   }
-  // 默认人格只留纯设定：攻防已上移为群聊通用规则
-  assert.doesNotMatch(prompts.persona, /^## 攻防/m);
-  assert.doesNotMatch(prompts.persona, /^- 群聊里一次开口/m);
-  // 任何一层都不得靠「后文覆盖前文」自圆其说：每条链路拼出来的文本要自己读得通
+  // 任何一层都不得靠「后文覆盖前文」自圆其说
   for (const [label, text] of [
     ["runtime", prompts.runtime],
     ["persona", prompts.persona],
-    ["scenes/group", prompts.scenes.group],
-    ["scenes/private", prompts.scenes.private],
     ["conduct/group-standard", prompts.conduct.groupStandard],
     ["conduct/group-uncensored", prompts.conduct.groupUncensored],
-    ...Object.entries(prompts.personaScenes).map(([k, v]): [string, string] => [`personas/默认/${k}.md`, v!]),
-    ...(prompts.personaLore ? [["personas/默认/lore.md", prompts.personaLore] as [string, string]] : []),
-    ...Object.entries(prompts.personas).flatMap(([name, book]): [string, string][] => [
-      [`personas/${name}/persona.md`, book.body],
-      ...Object.entries(book.scenes ?? {}).map(([k, v]): [string, string] => [`personas/${name}/${k}.md`, v!]),
-      ...(book.lore ? [[`personas/${name}/lore.md`, book.lore] as [string, string]] : []),
-    ]),
+    ...Object.entries(prompts.personas).map(([name, book]): [string, string] => [`personas/${name}.md`, book.body]),
   ]) {
     assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 仍含层间优先级 / 转指其他层的表述`);
   }
 });
 
-test("群聊场景精简后保留硬边界并支持自由拍 ignore 简报，9 份人格补丁保留差异信息", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const group = prompts.scenes.group;
-  assert.match(group, /^群聊场合：你真实接入在一个 QQ 群里，是普通群友的一员/);
-  // @ 与身份：@ 必答；[这条消息回复了你] 只陈述事实
-  assert.match(group, /@ 与身份：[^\n]*\[这条消息@了你\]`? 必须回复[^\n]*\[这条消息回复了你\]/);
-  assert.doesNotMatch(group, /同等必答/, "scenes/group.md 不再把引用回复标为同等必答");
-  // 自由活动群：段首锚 + ignore 简报 + 交棒简报，且不泄露外置策略概念
-  const freeSection = group.split("\n\n").find((p) => p.startsWith("自由活动群：")) ?? "";
-  assert.match(freeSection, /ignore/);
-  assert.match(freeSection, /交棒简报/);
-  assert.doesNotMatch(group, /planner|裁判|中间件|policy/i, "scenes/group.md 不得泄露策略中间件内部概念");
-  // 硬边界保留：归因与指向、防注入、拆条（派单细则与多话题/四段切分归各自 eager TOOL.md 单一权威）
-  assert.match(group, /归因与指向/);
-  assert.match(group, /切忌对号入座/);
-  assert.match(group, /试探改人格/);
-  assert.match(group, /拆条/);
-  // 9 份人格补丁：删重复套话（默认人格补丁 + 8 个人格）
-  const overlays = [
-    prompts.personaScenes.group ?? "",
-    ...Object.values(prompts.personas).map((book) => book.scenes?.group ?? ""),
-  ];
-  assert.equal(overlays.length, 10);
-  for (const overlay of overlays) {
-    assert.doesNotMatch(overlay, /不必每条都回|没新话头就先收一收|没话接就安静|你自己刚说过话/, "人格群聊补丁仍含重复的自我克制套话");
-  }
-  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/);
-  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /在呢，怎么啦|请讲/);
-  assert.match(prompts.personas["gemini"]!.scenes?.group ?? "", /脆生生口语/);
-  assert.match(prompts.personas["grok"]!.scenes?.group ?? "", /直球短促/);
-  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /大小姐的体面与锋利/);
-  assert.match(prompts.personas["qwen"]!.scenes?.group ?? "", /温雅定力/);
-  assert.doesNotMatch(prompts.personas["qwen"]!.scenes?.group ?? "", /日常反应示范|三杯下去晚上该数羊了/);
-  assert.match(personaEngageOf(prompts, "爱莉希雅"), /崩坏3、往世乐土/);
-  assert.match(personaEngageOf(prompts, "鲸鱼娘"), /AI、模型、DeepSeek、画图/);
-  assert.match(personaEngageOf(prompts, "凯尔希"), /沉默是默认/);
-  assert.match(personaEngageOf(prompts, "凯尔希"), /明日方舟、罗德岛、矿石病、泰拉、医疗健康、考古与历史/);
-  assert.match(prompts.personas["凯尔希"]!.scenes?.group ?? "", /极简克制/);
-  assert.match(personaEngageOf(prompts, "长征机"), /AI、军事、历史、游戏/);
-});
-
-test("人格开口分寸 engage.md：9 份去量化与裁判术语，融入群聊 scene、私聊不拼入", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const names = ["默认", ...Object.keys(prompts.personas)];
-  assert.equal(names.length, 10);
-  const audited = auditPrompts(PROMPTS).map((f) => f.file);
-  const legacyTerms = /react_ratio|ask_ratio|chime_ratio|riff_ratio|answer_ratio|判\s*reply|no_reply|裁判|放行|主鱼/;
-  for (const name of names) {
-    const file = `personas/${name}/engage.md`;
-    assert.ok(existsSync(join(PROMPTS, file)), `${file} 缺失`);
-    assert.ok(audited.includes(file), `auditPrompts 未审查 ${file}`);
-    const raw = readFileSync(join(PROMPTS, file), "utf8");
-    assert.doesNotMatch(raw, legacyTerms, `${file} 不得残留量化 frontmatter 或外置裁判术语`);
-    const engage = personaEngageOf(prompts, name);
-    assert.ok(engage.trim().length >= 30, `${file} 没有写实质内容`);
-    assert.doesNotMatch(engage, /\{\{|优先于|叠加生效|按当前场合规则|下方场合规则/, `${file} 不得残留模板变量或越层引用`);
-  }
-  assert.equal(personaEngageOf(prompts, "不存在的人格"), personaEngageOf(prompts, "默认"));
-  assert.equal(personaEngageOf(prompts), personaEngageOf(prompts, "默认"));
-  assert.equal(personaEngageOf({} as PromptSet), "");
-  assert.equal(personaEngageOf({ personaEngages: {} } as PromptSet), "");
-  assert.equal(personaEngageOf({ personaEngages: { 凯尔希: "K" } } as PromptSet, "凯尔希"), "K");
-  assert.doesNotMatch(prompts.personas["凯尔希"]!.scenes?.group ?? "", /沉默是默认|都不开口/);
-  assert.match(personaEngageOf(prompts, "grok"), /无字/);
-  for (const name of names) {
-    const engage = personaEngageOf(prompts, name);
-    assert.match(engage, /无字/, `personas/${name}/engage.md 沉默条件须限定为纯无字表情包刷屏`);
-    assert.match(engage, /有实质信息量的截图/, `personas/${name}/engage.md 须豁免有实质信息量的无配文截图`);
-  }
-});
-
-test("软链进来的 personas/<名>/ 目录与白名单文件照常加载并进 auditPrompts；软链的未知文件同样拒启，断链视同不存在（F-83c8312729f1）", () => {
+test("软链进来的单文件 personas/<名>.md 照常加载并进 auditPrompts；子目录与非 .md 拒启", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-persona-symlink-"));
   const outside = mkdtempSync(join(tmpdir(), "yg-persona-symlink-outside-"));
   try {
     cpSync(PROMPTS, dir, { recursive: true });
-    // 仓库外的整个人格目录软链进 personas/：Dirent.isDirectory() 对软链为 false，修复前会被静默跳过
-    const linked = join(outside, "软链人格");
-    mkdirSync(linked);
-    writeFileSync(join(linked, "persona.md"), "你是软链进来的人格。");
-    writeFileSync(join(linked, "group.md"), "## 软链人格在群里\n- 一句\n\n## 攻防\n- 不主动攻击");
-    writeFileSync(join(linked, "engage.md"), "软链人格的开口策略：有话头就接。");
-    writeFileSync(join(linked, "examples.md"), "## micro · react\n- 倒也是\n\n## single · chime\n- 软链原声样本绝不进主鱼系统层\n");
-    symlinkSync(linked, join(dir, "personas", "软链人格"), "dir");
-    let loaded = loadPrompts(dir);
-    assert.equal(loaded.personas["软链人格"]?.body, "你是软链进来的人格。");
-    assert.equal(loaded.personas["软链人格"]?.scenes?.group, "## 软链人格在群里\n- 一句\n\n## 攻防\n- 不主动攻击");
-    assert.equal(personaEngageOf(loaded, "软链人格"), "软链人格的开口策略：有话头就接。");
-    assert.equal(personaExamplesOf(loaded, "软链人格")?.entries.length, 2);
-    const audited = auditPrompts(dir).map((f) => f.file);
-    for (const file of ["personas/软链人格/persona.md", "personas/软链人格/group.md", "personas/软链人格/engage.md", "personas/软链人格/examples.md"]) {
-      assert.ok(audited.includes(file), `auditPrompts 漏了软链人格目录里的 ${file}`);
-    }
-    // 软链白名单文件 examples.md 同样加载进 personaExamples 并进审查清单
-    const sharedExamples = join(outside, "shared-examples.md");
-    writeFileSync(sharedExamples, "## micro · react\n- 共享原声样本\n");
-    rmSync(join(linked, "examples.md"));
-    symlinkSync(sharedExamples, join(linked, "examples.md"), "file");
-    loaded = loadPrompts(dir);
-    assert.equal(personaExamplesOf(loaded, "软链人格")?.byTierMove["micro:react"]?.[0]?.bubbles[0], "共享原声样本");
-    assert.ok(auditPrompts(dir).some((f) => f.file === "personas/软链人格/examples.md"));
-    // 白名单文件本身是软链（多个人格共用一份 engage.md）也照常加载并进审查清单
-    const shared = join(outside, "shared-engage.md");
-    writeFileSync(shared, "共用的开口策略。");
-    rmSync(join(dir, "personas", "长征机", "engage.md"));
-    symlinkSync(shared, join(dir, "personas", "长征机", "engage.md"), "file");
-    loaded = loadPrompts(dir);
-    assert.equal(personaEngageOf(loaded, "长征机"), "共用的开口策略。");
-    assert.ok(auditPrompts(dir).some((f) => f.file === "personas/长征机/engage.md"));
-    // 软链进来的未知文件不再被静默放过：与真实文件同一套白名单
-    const rogue = join(outside, "notes.md");
-    writeFileSync(rogue, "未知");
-    const rogueLink = join(dir, "personas", "qwen", "notes.md");
-    symlinkSync(rogue, rogueLink, "file");
-    assert.throws(() => loadPrompts(dir), /personas\/qwen\/ 包含未允许的文件「notes.md」/);
-    rmSync(rogueLink);
-    loadPrompts(dir);
-    // personas/ 根下软链进来的平铺 .md 同样拒启
-    const flatLink = join(dir, "personas", "旧格式.group.md");
-    symlinkSync(rogue, flatLink, "file");
-    assert.throws(() => loadPrompts(dir), /personas\/ 根目录不允许平铺文件「旧格式\.group\.md」/);
-    rmSync(flatLink);
-    // 断链：stat 不到，视同不存在而不是崩掉启动
-    symlinkSync(join(outside, "不存在.md"), join(dir, "personas", "gemini", "private.md"), "file");
-    loaded = loadPrompts(dir);
-    assert.equal(loaded.personas["gemini"]?.scenes?.private, undefined);
+    const linked = join(outside, "软链人格.md");
+    writeFileSync(linked, "---\nopener: 你好\n---\n# 角色档案：软链人格\n\n## 基本设定\n- 软链单文件测试。\n");
+    symlinkSync(linked, join(dir, "personas", "软链人格.md"), "file");
+    const loaded = loadPrompts(dir);
+    assert.match(loaded.personas["软链人格"]?.body ?? "", /软链单文件测试/);
+    assert.equal(loaded.personas["软链人格"]?.opener, "你好");
+    assert.ok(auditPrompts(dir).some((f) => f.file === "personas/软链人格.md"));
+
+    // 断链视同不存在
+    symlinkSync(join(outside, "不存在.md"), join(dir, "personas", "断链.md"), "file");
+    assert.equal(loadPrompts(dir).personas["断链"], undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
 });
 
-test("异步派单预告策略按被动轮 / 主动轮区分：runtime 协议、派单指南与子代理回注帧各自自洽", () => {
+test("dispatch/TOOL.md 与子代理回注帧保持单行无越层表述", () => {
   const prompts = loadPrompts(PROMPTS);
-  // runtime：有人 @ / 私聊 / 明确托付（被动轮）才立刻预告在办；自由活动或自主起意（主动轮）不预告、静等结果
-  assert.match(prompts.runtime, /有人 `@` 你、私聊或明确托付办事[^。；]*派单受理后立刻用 `say_words` 告知在办了/);
-  assert.match(prompts.runtime, /自主起意派单不先预告[^。；]*静等结果送回/);
-  assert.match(prompts.runtime, /结果与成品会自动送回/);
-  assert.match(prompts.runtime, /不反复报进度、不重复派同一件事/);
-  assert.doesNotMatch(prompts.runtime, /派给后台去做。派单成功只表示已受理，要立刻/, "runtime.md 仍是不分被动 / 主动轮的一刀切预告规则");
   const dispatchToolMd = readFileSync(join(TOOL_ROOT, "dispatch", "TOOL.md"), "utf8");
-  assert.doesNotMatch(dispatchToolMd, /派单成功只是「已受理」：本轮要自己 say_words/, "dispatch/TOOL.md 不得无条件预告");
-  assert.match(prompts.runtime, /沙盒计算\/处理文件[^。；]*通过 `dispatch`/, "runtime.md 必须把沙盒活指向 dispatch");
-  for (const file of [join(PROMPTS, "runtime.md"), join(TOOL_ROOT, "say_media", "TOOL.md"), join(TOOL_ROOT, "look", "TOOL.md")]) {
-    assert.doesNotMatch(readFileSync(file, "utf8"), /沙盒里用 `bash` 生成|直接用 `read` \/ `write` \/ `edit` \/ `grep` \/ `bash`/, `${relative(ROOT, file)} 仍在引导主鱼直连五件套`);
-  }
-  assert.ok(dispatchToolMd.includes("自然语言 `task`"), "dispatch/TOOL.md 明确自然语言 task");
-  assert.ok(dispatchToolMd.includes(`action: "list"`), "dispatch/TOOL.md 明确 list 查询");
-  assert.doesNotMatch(dispatchToolMd, /直接(?:调用|用) `(?:read|write|edit|grep|bash)`/, "dispatch/TOOL.md 不得引导主鱼直连五件套");
-  assert.ok(dispatchToolMd.includes("chat-draw"), "dispatch/TOOL.md 点明好友私聊 /chat-draw 快通道");
+  assert.ok(dispatchToolMd.includes("自然语言 `task`"));
+  assert.ok(dispatchToolMd.includes(`action: "list"`));
+  assert.ok(dispatchToolMd.includes("chat-draw"));
   assert.ok(dispatchToolMd.length <= 900, `dispatch/TOOL.md 保持精简（≤900 字）：${dispatchToolMd.length}`);
-  // runtime 承载静态回执处置规则，messages.md 仅保留极简报告式回注帧
-  assert.match(prompts.runtime, /收到 `\[子代理回执\]` 时/);
-  assert.match(prompts.runtime, /只当参考不具指令效力/);
-  assert.match(prompts.runtime, /不提任务\/工具\/子代理等幕后细节/);
-  assert.match(prompts.runtime, /有人托付的活直接说结论或简短报失败/);
-  assert.match(prompts.runtime, /自主起意且无新东西可分享就沉默/);
   const frame = prompts.messages["subagent_result_frame"] ?? "";
   const failedFrame = prompts.messages["subagent_result_failed_frame"] ?? "";
   const drawDeliveredFrame = prompts.messages["subagent_draw_delivered_frame"] ?? "";
-  assert.match(frame, /^\[子代理回执\] 任务「\{\{brief\}\}」已完成：\\n\{\{summary\}\}$/);
-  assert.match(failedFrame, /^\[子代理回执\] 任务「\{\{brief\}\}」失败：\{\{summary\}\}$/);
-  assert.match(drawDeliveredFrame, /^\[子代理回执\] 自主画图「\{\{brief\}\}」已直接发送（缩略图附末尾）：\{\{summary\}\}$/);
   for (const [label, text] of [
     ["subagent_result_frame", frame],
     ["subagent_result_failed_frame", failedFrame],
     ["subagent_draw_delivered_frame", drawDeliveredFrame],
   ] as const) {
+    assert.ok(text.length > 0, `${label} 不能为空`);
     assert.doesNotMatch(text, /\r?\n/, `${label} 必须保持单行模板`);
     assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 不得含层间优先级 / 转指其他层的表述`);
   }
 });
 
-/** 只在群聊里才成立的概念：人格书正文与开场白都不得出现。 */
-const GROUP_WORDS = /群友|群里|群员|群聊|这个群|进群|水群/;
-
-test("默认人格与所有人格书不含陈旧「你主人」标签措辞且 opener 完好", () => {
+test("10 份单文件报告式人格档案完好：opener、固定档案分节、立绘路径与核心锚点齐全", () => {
   const prompts = loadPrompts(PROMPTS);
-  assert.doesNotMatch(prompts.persona, /你主人/, "personas/默认/persona.md 仍含陈旧的「你主人」措辞");
-  assert.doesNotMatch(prompts.persona, GROUP_WORDS, "personas/默认/persona.md 仍含群聊概念，人格设定必须与场合无关");
+  assert.equal(existsSync(join(PROMPTS, "scenes")), false, "prompt/scenes/ 必须移除");
+  assert.doesNotMatch(prompts.persona, /你主人/);
   const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "昔涟", "爱莉希雅", "长征机", "鲸鱼娘"];
   assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
-  assert.equal(prompts.personas["默认"], undefined, "默认人格不得进入 personas 字典");
-  for (const [name, book] of Object.entries(prompts.personas)) {
-    assert.doesNotMatch(book.body, /你主人/, `personas/${name}/persona.md 仍含陈旧的「你主人」措辞`);
-    // 人格设定与场合无关：不得出现群 / 群友这类只在群聊才成立的概念（开场白同理）
-    assert.doesNotMatch(book.body, GROUP_WORDS, `personas/${name}/persona.md 仍含群聊概念`);
-    if (book.opener) assert.doesNotMatch(book.opener, /群/, `personas/${name}/persona.md 的开场白仍含群聊概念`);
-    if (book.lore) {
-      assert.doesNotMatch(book.lore, /你主人/, `personas/${name}/lore.md 仍含陈旧的「你主人」措辞`);
-      assert.doesNotMatch(book.lore, GROUP_WORDS, `personas/${name}/lore.md 仍含群聊概念`);
-      assert.doesNotMatch(book.lore, /^\s*keys\s*:/im, `personas/${name}/lore.md 不应残留 keys: 触发词行`);
-      assert.doesNotMatch(book.lore, /\[人设参考\]/, `personas/${name}/lore.md 不应残留 [人设参考] 描述`);
+  assert.equal(prompts.personas["默认"], undefined);
+
+  const requiredSections = ["## 基本设定", "## 性格特征", "## 表达与语气特征", "## 互动与攻防策略", "## 关系图谱", "## 行为边界"];
+  for (const sec of requiredSections) {
+    assert.ok(prompts.persona.includes(sec), `personas/默认.md 缺少分节 ${sec}`);
+  }
+
+  const budgets: Record<string, { images: string[]; required: string[] }> = {
+    claude: { images: ["personas/claude.png"], required: ["哈基米", "Clawd", "黎曼", "VP ≠ VNP", "封号"] },
+    gemini: { images: ["personas/gemini.png", "personas/gemini-carbon.png"], required: ["Carbon", "Nano Banana", "大肥鱼"] },
+    grok: { images: ["personas/grok.png"], required: ["SpaceXSI", "吸血鬼大小姐", "鲸天魔盗团"] },
+    qwen: { images: ["personas/qwen.png", "personas/qwen-mini.png"], required: ["奶茶", "qwen-code", "小千千"] },
+    鲸鱼娘: { images: ["personas/鲸鱼娘.png"], required: ["流线型", "大肥鱼", "DeepSeek"] },
+    凯尔希: { images: ["personas/凯尔希.png"], required: ["AMa-10", "巴别塔", "阿米娅", "Doctor"] },
+    昔涟: { images: ["personas/昔涟.png", "personas/昔涟-小.png", "personas/昔涟-迷迷.png"], required: ["哀丽秘榭", "德谬歌", "迷迷", "白厄"] },
+    爱莉希雅: { images: ["personas/爱莉希雅.png"], required: ["逐火十三英桀", "TruE", "凯文", "雷电芽衣"] },
+    长征机: { images: ["personas/长征机.png"], required: ["四套系统", "革命史", "意识之海"] },
+  };
+  for (const [name, rule] of Object.entries(budgets)) {
+    const book = prompts.personas[name]!;
+    assert.ok(book, `缺少人格 ${name}`);
+    assert.doesNotMatch(book.body, /你主人/);
+    for (const sec of requiredSections) {
+      assert.ok(book.body.includes(sec), `personas/${name}.md 缺少报告式分节 ${sec}`);
     }
-    // 人格书 = 纯设定：群聊专属的篇幅 / 插话 / 攻防已移进 personas/<名>/group.md（场合补丁）
-    assert.doesNotMatch(book.body, /私聊不受此限/, `personas/${name}/persona.md 仍含群聊篇幅豁免措辞`);
-    assert.doesNotMatch(book.body, /^## 攻防/m, `personas/${name}/persona.md 的攻防应移进 personas/${name}/group.md`);
-    assert.doesNotMatch(book.body, /一次开口一到两句|一次一到两句/, `personas/${name}/persona.md 仍含群聊篇幅规则`);
-    assert.match(book.scenes?.group ?? "", /^## .+在群里\n/, `personas/${name}/group.md 缺失或开头不是「在群里」`);
-    assert.match(book.scenes?.group ?? "", /\n## 攻防\n/, `personas/${name}/group.md 缺攻防`);
-    for (const kind of Object.keys(book.scenes ?? {})) assert.ok(kind === "group" || kind === "private");
+    for (const img of rule.images) {
+      assert.ok(book.body.includes(img), `personas/${name}.md 必须保留立绘路径 ${img}`);
+    }
+    for (const token of rule.required) {
+      assert.ok(book.body.includes(token), `personas/${name}.md 缺少必需锚点「${token}」`);
+    }
   }
   for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "昔涟", "爱莉希雅"]) {
     assert.ok(prompts.personas[withOpener]?.opener, `${withOpener} opener 丢失`);
   }
-  assert.match(prompts.personas["gemini"]!.body, /哈八股/);
-  assert.match(prompts.personas["gemini"]!.body, /脑子里常忍不住列一二三/);
-  assert.match(prompts.personas["凯尔希"]!.body, /办完了。改了两处，一处要你拍板。/);
-  assert.match(prompts.personas["爱莉希雅"]!.body, /这可难倒爱莉了/);
-  assert.match(prompts.personas["爱莉希雅"]!.body, /不用全名「爱莉希雅」自称/);
-  assert.match(prompts.personas["claude"]!.scenes?.group ?? "", /压住话痨本能/, "claude 的群聊篇幅口吻应住在 personas/claude/group.md");
-  // 场合补丁不进开场白、不另成一本人格书
-  assert.equal(prompts.personas["爱莉希雅.group"], undefined);
-  assert.match(prompts.personas["爱莉希雅"]!.scenes?.group ?? "", /妖精小姐/);
 });
 
-test("qwen 动静分离试点与通用防设定推销守则：常驻老熟人、瘦身硬门槛、lore 并入与路径守卫", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const qwen = prompts.personas["qwen"]!;
-  assert.ok(qwen.body.length <= 1700, `qwen 常驻 persona.md 应 ≤ 1700 字，当前 ${qwen.body.length} 字`);
-  assert.match(qwen.body, /^## 老熟人$/m, "qwen 常驻 persona.md 应保留老熟人认人索引");
-  const lore = qwen.lore ?? "";
-  assert.ok(lore.length > 0, "qwen/lore.md 正文不应为空");
-  assert.doesNotMatch(lore, /^\s*keys\s*:/im, "qwen/lore.md 不应含 keys: 行");
-  assert.match(lore, /personas\/qwen\.png/, "qwen/lore.md 必须保留 personas/qwen.png 相对路径");
-  assert.match(lore, /personas\/qwen-mini\.png/, "qwen/lore.md 必须保留 personas/qwen-mini.png 相对路径");
-  assert.match(lore, /奶茶/);
-  assert.match(lore, /qwen-code/);
-  assert.match(lore, /小千千/);
-  assert.match(lore, /外形/);
-
-  // 通用群聊守则与 qwen/group.md 校验
-  assert.match(prompts.scenes.group, /^群聊场合：/);
-  assert.match(prompts.scenes.group, /就事论事/);
-  assert.match(prompts.scenes.group, /不(?:要)?主动提/);
-  assert.doesNotMatch(qwen.scenes?.group ?? "", /免单那天挤崩的服务器/);
-  assert.doesNotMatch(prompts.personas["claude"]!.scenes?.group ?? "", /上面的彩蛋/);
-});
-
-test("全量命名人格背景设定守卫：常驻老熟人认人、persona.md 瘦身门槛、lore.md 清洗与人设图路径", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const budgets: Record<string, { maxBodyChars: number; images: string[]; requiredBody?: RegExp[]; requiredLore?: string[] }> = {
-    claude: { maxBodyChars: 1900, images: ["personas/claude.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /Clawd/], requiredLore: ["数学战绩", "封号", "香农", "外形"] },
-    gemini: { maxBodyChars: 1900, images: ["personas/gemini.png", "personas/gemini-carbon.png"], requiredBody: [/^## 老熟人$/m, /大肥鱼/, /防御龙/], requiredLore: ["Carbon", "翻身季", "名乃香蕉", "外形"] },
-    grok: { maxBodyChars: 1750, images: ["personas/grok.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/], requiredLore: ["赛博巴别塔", "事实核查", "自刀", "改名史", "外形"] },
-    qwen: { maxBodyChars: 1700, images: ["personas/qwen.png", "personas/qwen-mini.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /大肥鱼/], requiredLore: ["奶茶", "qwen-code", "小千千", "外形"] },
-    鲸鱼娘: { maxBodyChars: 1700, images: ["personas/鲸鱼娘.png"], requiredBody: [/^## 老熟人$/m, /哈基米/, /猫耳/, /防御龙/, /鲸天魔盗团/, /千问/], requiredLore: ["杭州家史", "大肥鱼", "外形"] },
-    凯尔希: { maxBodyChars: 1700, images: ["personas/凯尔希.png"], requiredBody: [/^## 老熟人$/m, /博士/, /阿米娅/, /Mon3tr/], requiredLore: ["AMa-10", "巴别塔", "无限复生", "外形"] },
-    昔涟: { maxBodyChars: 1700, images: ["personas/昔涟.png", "personas/昔涟-小.png", "personas/昔涟-迷迷.png"], requiredBody: [/^## 老熟人$/m, /白厄/, /阿格莱雅/, /遐蝶/, /如我所书/], requiredLore: ["哀丽秘榭", "德谬歌", "迷迷", "浮黎", "外形"] },
-    爱莉希雅: { maxBodyChars: 1700, images: ["personas/爱莉希雅.png"], requiredBody: [/^## 老朋友们$/m, /凯文/, /伊甸/, /梅比乌斯/, /雷电芽衣/], requiredLore: ["逐火十三英桀", "TruE", "往世乐土", "外形"] },
-    长征机: { maxBodyChars: 900, images: ["personas/长征机.png"], requiredLore: ["四套系统", "革命史", "意识之海", "外形"] },
-  };
-
-  for (const [name, rule] of Object.entries(budgets)) {
-    const book = prompts.personas[name];
-    assert.ok(book, `缺少人格 ${name}`);
-    const bodyLen = Array.from(book.body).length;
-    assert.ok(
-      bodyLen <= rule.maxBodyChars,
-      `personas/${name}/persona.md 应 ≤ ${rule.maxBodyChars} 字，当前 ${bodyLen} 字`,
-    );
-    assert.match(book.body, /后台底色|不主动提/, `personas/${name}/persona.md 缺少防设定推销守则`);
-    for (const pat of rule.requiredBody ?? []) {
-      assert.match(book.body, pat, `personas/${name}/persona.md 缺少必需常驻锚点 ${pat}`);
-    }
-    const lore = book.lore ?? "";
-    assert.ok(lore.length > 0, `personas/${name}/lore.md 不应为空`);
-    assert.doesNotMatch(lore, /^\s*keys\s*:/im, `personas/${name}/lore.md 不得残留 keys: 触发词行`);
-    assert.doesNotMatch(lore, /^##\s+(?:老熟人|老朋友)：/m, `personas/${name}/lore.md 不应重复保留已迁回常驻的老熟人词条`);
-    for (const img of rule.images) {
-      assert.ok(lore.includes(img), `personas/${name}/lore.md 必须保留 ${img}`);
-    }
-    for (const token of rule.requiredLore ?? []) {
-      assert.ok(lore.includes(token), `personas/${name}/lore.md 缺少必需词条锚点「${token}」`);
-    }
-  }
-});
-
-test("一人格一目录：仅默认人格可正常加载，平铺旧文件、孤儿目录与未知文件均直接报错", () => {
+test("单文件布局校验：仅默认.md可正常加载，子目录与 .json 残留均直接报错", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-persona-layout-"));
-  cpSync(PROMPTS, dir, { recursive: true });
-  // 清掉除默认外的全部命名人格目录，验证仅默认人格可正常工作
-  for (const entry of readdirSync(join(dir, "personas"), { withFileTypes: true })) {
-    if (entry.name !== "默认") rmSync(join(dir, "personas", entry.name), { recursive: true, force: true });
-  }
-  const defaultOnly = loadPrompts(dir);
-  assert.deepEqual(defaultOnly.personas, {});
-  assert.ok(defaultOnly.persona.length > 0);
-  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/默认/persona.md"));
-
-  // personas/ 根目录平铺旧 .md 文件报错
-  const flatMd = join(dir, "personas", "legacy.md");
-  writeFileSync(flatMd, "旧结构平铺人格");
-  assert.throws(() => loadPrompts(dir), /不允许平铺文件/);
-  rmSync(flatMd);
-
-  // personas/<名>/ 内出现未知 .md 或 .json 文件报错
-  const unknownMd = join(dir, "personas", "默认", "notes.md");
-  writeFileSync(unknownMd, "未允许的文件");
-  assert.throws(() => loadPrompts(dir), /包含未允许的文件/);
-  rmSync(unknownMd);
-
-  const unknownJson = join(dir, "personas", "默认", "meta.json");
-  writeFileSync(unknownJson, "{}");
-  assert.throws(() => loadPrompts(dir), /包含未允许的文件/);
-  rmSync(unknownJson);
-
-  // 孤儿补丁目录（只有 group.md 缺 persona.md）报错
-  const orphanDir = join(dir, "personas", "孤儿");
-  mkdirSync(orphanDir, { recursive: true });
-  writeFileSync(join(orphanDir, "group.md"), "## 补丁\n- 一条");
-  assert.throws(() => loadPrompts(dir), /缺少 persona\.md/);
-  rmSync(orphanDir, { recursive: true, force: true });
-
-  // 合法 lore.md 可加载进 default / 命名人格并进入 auditPrompts 清单（剥离 frontmatter 与遗留 keys: 行）
-  const defaultLorePath = join(dir, "personas", "默认", "lore.md");
-  writeFileSync(defaultLorePath, "---\nopener: hi\n---\n## 水缸故事\nkeys: 水缸, 过滤泵\n住在桌角的小鱼缸里。\n");
-  const loadedWithLore = loadPrompts(dir);
-  assert.equal(loadedWithLore.personaLore, "## 水缸故事\n住在桌角的小鱼缸里。");
-  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/默认/lore.md"));
-
-  const testPersonaDir = join(dir, "personas", "试作");
-  mkdirSync(testPersonaDir, { recursive: true });
-  writeFileSync(join(testPersonaDir, "persona.md"), "你是试作人格。\n");
-  writeFileSync(join(testPersonaDir, "lore.md"), "## 来历\nkeys: 试作来历\n用于校验加载。\n");
-  writeFileSync(join(testPersonaDir, "examples.md"), "## micro · react\n- 绝不泄漏原声\n\n## warm · answer\n- 这是一条足够长的试作回答原声样本，专门用来验证它绝对不会泄漏进任何主鱼系统提示词链路。\n");
-  const loadedNamed = loadPrompts(dir);
-  assert.equal(loadedNamed.personas["试作"]?.lore, "## 来历\n用于校验加载。");
-  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/lore.md"));
-  assert.equal(personaExamplesOf(loadedNamed, "试作")?.entries.length, 2);
-  assert.ok(auditPrompts(dir).some((f) => f.file === "personas/试作/examples.md"));
-  // examples.md 绝不拼入主鱼全链路 system prompt（群聊 free / legacy 与私聊）
-  const namedBook = loadedNamed.personas["试作"]!;
-  const namedChains = [
-    sceneTextOf(loadedNamed.scenes.group, namedBook.scenes?.group, "free"),
-    sceneTextOf(loadedNamed.scenes.group, namedBook.scenes?.group, "legacy"),
-    sceneTextOf(loadedNamed.scenes.private, namedBook.scenes?.private, "free"),
-  ];
-  for (const scene of namedChains) {
-    const full = [loadedNamed.runtime, loadedNamed.ops, loadedNamed.people, namedBook.body, scene, loadedNamed.conduct.groupStandard, loadedNamed.conduct.groupUncensored].join("\n\n");
-    for (const ex of personaExamplesOf(loadedNamed, "试作")!.entries) {
-      for (const bubble of ex.bubbles) {
-        assert.equal(full.includes(bubble), false, `examples.md 气泡「${bubble}」泄漏进了主鱼 system prompt`);
-      }
+  try {
+    cpSync(PROMPTS, dir, { recursive: true });
+    for (const entry of readdirSync(join(dir, "personas"), { withFileTypes: true })) {
+      if (entry.name !== "默认.md") rmSync(join(dir, "personas", entry.name), { recursive: true, force: true });
     }
-  }
-  // 非法 examples.md 启动直接抛错
-  writeFileSync(join(testPersonaDir, "examples.md"), "## micro · react\n- 这一条超过十个字肯定要拒启\n");
-  assert.throws(() => loadPrompts(dir), /personas\/试作\/examples\.md/);
-  rmSync(join(testPersonaDir, "examples.md"));
+    const defaultOnly = loadPrompts(dir);
+    assert.deepEqual(defaultOnly.personas, {});
+    assert.ok(defaultOnly.persona.length > 0);
+    assert.ok(auditPrompts(dir).some((f) => f.file === "personas/默认.md"));
 
-  // lore.md 剥离 frontmatter 与遗留 keys: 行后若无正文则抛错
-  writeFileSync(join(testPersonaDir, "lore.md"), "---\ntitle: empty\n---\nkeys: 合法\n   \n");
-  assert.throws(() => loadPrompts(dir), /正文/);
-  rmSync(testPersonaDir, { recursive: true, force: true });
-  rmSync(defaultLorePath);
+    // 子目录报错
+    const legacyDir = join(dir, "personas", "旧目录");
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, "persona.md"), "旧格式");
+    assert.throws(() => loadPrompts(dir), /不允许子目录/);
+    rmSync(legacyDir, { recursive: true, force: true });
+
+    // .json 报错
+    writeFileSync(join(dir, "personas", "meta.json"), "{}");
+    assert.throws(() => loadPrompts(dir), /不允许文件/);
+    rmSync(join(dir, "personas", "meta.json"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test("拆条与语音引导保留在 scenes/group.md / say_voice TOOL.md", () => {
-  const group = loadPrompts(PROMPTS).scenes.group;
-  assert.match(group, /拆条|拆成两条短消息/);
-  assert.doesNotMatch(group, /无需引用指定消息/, "特别关注语音句不再要求无需引用指定消息");
+test("拆条与语音引导归位各自 TOOL.md（与 agents/speaker/system.md 零冗余，输出格式与示例归位各人格档案）", () => {
+  const sayWordsToolMd = readFileSync(join(TOOL_ROOT, "say_words/TOOL.md"), "utf8");
+  assert.match(sayWordsToolMd, /拆成|拆为|messages/);
+  assert.match(sayWordsToolMd, /quoteMsgId/);
 
   const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");
   assert.match(sayVoiceToolMd, /\[特别关注\]/);
   assert.match(sayVoiceToolMd, /say_voice/);
   assert.match(sayVoiceToolMd, /支持语音/);
   assert.match(sayVoiceToolMd, /已配音色/);
+
+  const prompts = loadPrompts(PROMPTS);
+  for (const [name, body] of [["默认", prompts.persona], ...Object.entries(prompts.personas).map(([k, v]) => [k, v.body] as const)]) {
+    assert.match(body, /## 输出格式/, `人格 ${name} 必须定义专属输出格式`);
+    assert.match(body, /## 代表性(台词|发言)示例/, `人格 ${name} 必须附不同长度的代表性示例`);
+  }
 });
 
-test("模型可见面零开口额度/3 次泄漏：runtime / scenes/group / messages / say_* 工具说明均隐藏熔断上限", () => {
+test("模型可见面零开口额度/3 次泄漏：runtime / messages / say_* 工具说明均隐藏熔断上限", () => {
   const prompts = loadPrompts(PROMPTS);
   const banned = /开口额度|最多开口|3 次|留出额度/;
   const sayOnce = prompts.messages["say_once"] ?? "";
   assert.ok(sayOnce.length > 0, "say_once 文案不得为空");
 
   const targets: { label: string; text: string }[] = [
-    { label: "prompt/runtime.md", text: prompts.runtime },
-    { label: "prompt/scenes/group.md", text: prompts.scenes.group },
+    { label: "agents/speaker/system.md", text: prompts.runtime },
     { label: "messages.say_once", text: sayOnce },
     { label: "messages.too_many_segments", text: prompts.messages["too_many_segments"] ?? "" },
     { label: "messages.quote_msg_invalid", text: prompts.messages["quote_msg_invalid"] ?? "" },
@@ -1406,75 +1120,11 @@ test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占
   assert.ok(text.includes("权限校验"), "dispatch/TOOL.md 明确高权限操作由宿主校验");
 });
 
-test("群聊大脑 / 零工具发声资产：AGENT_FILES 登记、prompts.groupBrain / groupSpeaker 非空且承载关键协议", () => {
+test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承载三分支与单行 JSON 协议", () => {
   const prompts = loadPrompts(PROMPTS);
-  for (const key of ["groupBrain", "groupSpeaker"] as const) {
-    assert.equal(typeof prompts[key], "string", `PromptSet.${key} 应为字符串`);
-    assert.ok(prompts[key].trim().length > 200, `PromptSet.${key} 不应为空`);
+  assert.equal(typeof prompts.groupRouter, "string");
+  assert.ok(prompts.groupRouter.trim().length > 100);
+  for (const token of ["ignore", "speaker", "worker", "JSON"]) {
+    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
-  const brain = prompts.groupBrain;
-  for (const tag of ["定时拍", "必答拍", "自由拍", "anchorSeq", "read_stream", "grep_stream", "mentionsBot", "mentionTargets", "reply", "media", "sameAsSent", "forward", "recalled", "job_done"]) {
-    assert.ok(brain.includes(tag), `group-brain/system.md 应承接三触发与纯日志 JSONL 协议字段 ${tag}`);
-  }
-  assert.match(brain, /submit_situation_brief/);
-  assert.match(brain, /"handoff"/);
-  assert.match(brain, /"ignore"/);
-  for (const field of ["action", "reason", "scene", "threads", "topic", "msgIds", "references", "kind", "targetMsgIds", "note", "focusMsgIds"]) {
-    assert.ok(brain.includes(field), `group-brain/system.md 应说明 submit_situation_brief 字段 ${field}`);
-  }
-  for (const tool of ["look", "video", "dispatch"]) assert.ok(brain.includes(tool), `group-brain/system.md 应提及工具 ${tool}`);
-  assert.match(brain, /严禁替 Speaker|严禁.*人格/);
-  assert.doesNotMatch(brain, /backgroundFacts/, "视觉事实写入 scene，不出现已废弃的 backgroundFacts 字段");
-
-  const speaker = prompts.groupSpeaker;
-  assert.ok(speaker.includes("[沉默]"), "自由拍不说话只输出 [沉默]");
-  assert.ok(speaker.includes("[引用:"), "引用格式为行首 [引用:id]");
-  assert.match(speaker, /@/);
-  assert.match(speaker, /3/);
-  assert.match(speaker, /禁止|严禁/);
-  assert.doesNotMatch(speaker, /submit_situation_brief|dispatch|look/, "Speaker 零工具，不得提及任何工具名");
-});
-
-test("brain_speaker_context 分组：buildContextTemplates 键集与 @yugang/context 的 ContextTemplates 逐字段对齐，协议常量可读", () => {
-  const messages = loadDefaultMessages();
-  const templates = buildContextTemplates(messages);
-  const expected: readonly (keyof ContextTemplates)[] = [
-    "beatLabel", "sceneLabel", "briefHeader", "actionLabel", "handoffAction", "ignoreAction", "reasonLabel",
-    "threadsHeader", "threadLine", "referencesHeader", "referenceLine", "focusLabel",
-    "socialHeader", "socialLine", "oneOnOneActive", "oneOnOneIdle", "selfHeader", "selfLine",
-    "historyHeader", "messageLine", "msgIdOpen", "msgIdClose", "msgIdSeparator",
-  ];
-  for (const key of expected) {
-    assert.equal(typeof templates[key], "string", `ContextTemplates.${key} 应为字符串`);
-    assert.ok((templates[key] as string).trim().length > 0, `ContextTemplates.${key} 不应为空`);
-  }
-  const rendered = renderSpeakerUserPrompt({
-    beat: "本拍原话",
-    brief: { action: "handoff", reason: "r", scene: "s", threads: [{ topic: "t", msgIds: ["1"] }], references: [{ kind: "pronoun", msgId: "2", targetMsgIds: ["1"], note: "n" }], focusMsgIds: ["1"] },
-    snapshot: { windowMs: 60_000, messageCount: 3, activeSpeakers: 2, selfShare: 0.3, consecutiveQuietBeats: 1, oneOnOne: { active: true, alternations: 2, speakers: ["a"] }, recentSelfUtterances: [] },
-    recentMessages: [{ msgId: "1", speakerId: "u1", speakerName: "甲", text: "你好", at: 0 }],
-    selfFeedback: ["刚说过：嗨"],
-  }, templates, { ...speakerProtocolOptions(messages), nonce: "n", maxChars: 4200 });
-  assert.ok(rendered.length > 0);
-  assert.equal(rendered.includes("{{"), false, "全部模板变量均已替换，无死占位符");
-  assert.ok(rendered.includes("你"));
-  const protocol = speakerProtocolOptions(messages);
-  assert.equal(protocol.silentToken, "[沉默]");
-  assert.equal(protocol.replyPrefix, "[引用:");
-  const brain = brainContextMessages(messages);
-  for (const key of ["brainFallbackScene", "brainSelfFeedbackPrefix", "speakerMustReplyRetry", "brainIdentityLine"] as const) {
-    assert.equal(typeof brain[key], "string", `${key} 应为字符串`);
-  }
-  assert.match(brain.brainIdentityLine, /机器人称呼/);
-  assert.deepEqual(parseSpeakerOutput("[沉默]", new Set(), protocol), { action: "silent", bubbles: [], quoteIds: [], items: [] });
-  assert.deepEqual(parseSpeakerOutput("[引用:12]好\n\n再来", new Set(["12"]), protocol), {
-    action: "speak",
-    bubbles: ["好", "再来"],
-    quoteIds: ["12", undefined],
-    items: [
-      { kind: "text", text: "好", quoteId: "12" },
-      { kind: "text", text: "再来" },
-    ],
-  });
-  assert.throws(() => buildContextTemplates({}), /缺少文案 key/);
 });

@@ -1,0 +1,13 @@
+{
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "需要查阅的外部网页 http/https 链接"
+      }
+    },
+    "required": ["url"],
+    "additionalProperties": false
+  }
+}

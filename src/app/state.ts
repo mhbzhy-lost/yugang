@@ -36,7 +36,6 @@ import {
   type ResolvedGroupModels,
 } from "../model/config.ts";
 import { createModelCircuitBreaker, type ModelCircuitBreaker } from "../model/fallback.ts";
-import { speakerCandidatesOf } from "../model/speaker-chain.ts";
 import { cleanupStaleVideoTemps } from "../tools/video/tool.ts";
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { scrubRecentMessageFromMaps } from "../commands/draw.ts";
@@ -355,6 +354,7 @@ const ensureFallbackRegistered = (cfg: FishModelConfig | null | undefined, label
 for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
   ensureFallbackRegistered(modelSelection[role], `子代理角色(${role})`);
 }
+ensureFallbackRegistered(modelSelection.router, "router");
 for (const role of FALLBACK_ROLES) {
   const list = modelSelection.fallbacks[role];
   for (const cfg of list) {
@@ -365,7 +365,7 @@ for (const role of FALLBACK_ROLES) {
   }
 }
 for (const [groupKey, entry] of Object.entries(modelSelection.byGroup ?? {})) {
-  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser, ...SUBAGENT_DIALOGUE_ROLE_IDS.map((role) => entry[role])]) {
+  for (const cfg of [entry.main, entry.vision, entry.visionFallback, entry.drawer, entry.browser, entry.router, ...SUBAGENT_DIALOGUE_ROLE_IDS.map((role) => entry[role])]) {
     ensureFallbackRegistered(cfg, `分群模型(${groupKey})`);
   }
   for (const role of FALLBACK_ROLES) {
@@ -438,7 +438,6 @@ export function effectiveMainForChat(chatKey?: string): FishModelConfig {
 export function modelsForChat(chatKey?: string): ResolvedGroupModels {
   return resolveGroupModels(modelSelection, chatKey);
 }
-export const speakerCandidatesForChat = (chatKey: string): ReturnType<typeof speakerCandidatesOf> => speakerCandidatesOf(modelsForChat(chatKey));
 
 /** 搭话判定的唯一入口（next-only，2026-11 起）：该会话是否为 GROUPS 白名单群。
  *  gate / 状态机 / runtime 裁剪 / in-flight 登记全部走这里，不许各自判断；

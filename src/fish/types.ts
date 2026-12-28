@@ -24,7 +24,7 @@ import type { OutboundPayload } from "../tools/say-shared.ts";
 import type { RoundTrigger, ToolPackageDeps } from "../tools/types.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import type { runDrawRemote } from "../media/draw-remote/index.ts";
-import type { CompactResult, GroupPagePolicy } from "../compact.ts";
+import type { CompactResult } from "../compact.ts";
 import type { MemoryApprovalPreparation, MemoryCommand, PendingMemoryEntry } from "../memory/index.ts";
 import type { RoundScope } from "../memory/scope.ts";
 import type { TtsConfig } from "../tts.ts";
@@ -251,12 +251,6 @@ export interface FishOptions {
   /** 本轮 say_* 的 execute 被进入时回调；宿主按 submission 计数，识别零出口轮。
    *  带 summary 的调用只在 say_* 校验通过并成功 enqueueOutbound 之后发出（极简出站摘要，单条截断 120 字），宿主只记摘要不再计数。 */
   onSayCall?: (roundId: unknown, summary?: string) => void;
-  /** submit_situation_brief 校验通过后的宿主回调：写入本轮交棒槽（handoff / ignore 都触发，校验失败不触发）。 */
-  onSituationBrief?: NonNullable<ToolPackageDeps["onSituationBrief"]>;
-  /** 群聊只读流翻阅/检索回调与本轮合法消息 id 查询（供 read_stream / grep_stream / submit_situation_brief）。 */
-  readGroupStream?: ToolPackageDeps["readGroupStream"];
-  grepGroupStream?: ToolPackageDeps["grepGroupStream"];
-  streamMsgIdsOf?: ToolPackageDeps["streamMsgIdsOf"];
   /** 重耗时工具 execute 入口的宿主回调：本轮第一次调用时发「正在执行」机械提示；config 的 restart 会 await 返回的 Promise。 */
   onLongWork?: (tool: string, submissionId: unknown) => void | Promise<void>;
   /** draw 阶段进度机械提示（不过模型）：sketch=初采样完成、refine=二阶精修、detail=细节收尾；宿主经 outbox 立即发出。 */
@@ -278,8 +272,6 @@ export interface FishOptions {
     /** 记忆抽取用的模型；缺省与 handoff 同一个。 */
     memoryModel?: ModelRef;
     maxTokens?: number;
-    /** 群聊按事件流读取条数直接起新页（零摘要）；返回 undefined 的会话照旧按 maxTokens 摘要换页。 */
-    groupPagePolicy?: (conversationId: ConversationId) => GroupPagePolicy | undefined;
     /** 现取的 token 阈值（热更新 / 按会话用）：换页检查时带入该会话 id，改配置后下一轮压缩就按新值判断。 */
     limits?: (conversationId?: ConversationId) => { maxTokens: number };
     /** 按会话现取换页（剖面生成）与记忆抽取用的模型（models.byGroup）；未覆盖返回 undefined 以回落 model / memoryModel。 */

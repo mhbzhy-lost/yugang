@@ -204,12 +204,11 @@ test("自由拍限额：planInlineImages 支持独立收紧单拍图片数与 GI
   assert.deepEqual(captured, [GIF_MAX_FRAMES, SHARD_GIF_MAX_FRAMES]);
 });
 
-test("自由拍接线契约：submitShardRound 传入 SHARD_INLINE_IMAGE_MAX 与 SHARD_GIF_MAX_FRAMES", () => {
+test("自由拍接线契约：runDirectShardSpeaker 传入 SHARD_INLINE_IMAGE_MAX 与 SHARD_GIF_MAX_FRAMES", () => {
   const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
-  const start = runtimeSrc.indexOf("async function submitShardRound(");
-  assert.notEqual(start, -1, "未找到 submitShardRound");
-  // 窗口覆盖函数头到 planInlineImages 调用：含群聊纯日志拉取早退分支与非群聊兜底，留足余量
-  const snippet = runtimeSrc.slice(start, start + 4500);
+  const start = runtimeSrc.indexOf("async function runDirectShardSpeaker(");
+  assert.notEqual(start, -1, "未找到 runDirectShardSpeaker");
+  const snippet = runtimeSrc.slice(start, start + 3000);
   assert.match(snippet, /planInlineImages\([\s\S]*SHARD_INLINE_IMAGE_MAX[\s\S]*SHARD_GIF_MAX_FRAMES/);
 });
 

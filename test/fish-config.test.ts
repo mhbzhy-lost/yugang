@@ -27,7 +27,7 @@ test("缺省 compact.groupReadMessages = 100", () => {
   const { config, source } = loadWith({});
   assert.equal(source, "file");
   assert.equal(config.compact.groupReadMessages, 100);
-  assert.equal(config.compact.maxTokens, 35_000);
+  assert.equal(config.compact.maxTokens, 25_000);
 });
 
 test("合法区间 10..2000 原样生效（含浮点向下取整）", () => {

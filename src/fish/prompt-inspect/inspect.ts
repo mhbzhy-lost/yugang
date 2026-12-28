@@ -417,13 +417,14 @@ export async function inspectInitialSessionPrompt(
     if (options.memorySnapshot !== undefined) {
       await fish.harness.commit(async (tx) => {
         const doc = await tx.doc(MemorySnapshotDoc, conv.id);
-        if (options.memorySnapshot === null) {
+        const snap = options.memorySnapshot;
+        if (snap === null || snap === undefined) {
           doc.text = "";
           doc.refreshedAt = Math.max(1, nowTs);
           doc.schema = MEMORY_SNAPSHOT_SCHEMA;
         } else {
-          doc.schema = options.memorySnapshot.schema;
-          doc.text = options.memorySnapshot.text;
+          doc.schema = snap.schema;
+          doc.text = snap.text;
           doc.refreshedAt = Math.max(1, nowTs);
         }
       }, ctx);
@@ -452,7 +453,7 @@ export async function inspectInitialSessionPrompt(
       };
       baseUserText = withContext(anchor, [], [], {
         messages,
-        master: master ?? undefined,
+        ...(master !== null && master !== undefined ? { master } : {}),
       }).content;
     } else if (round === "shard") {
       const items: OpenMessage[] = [
@@ -511,7 +512,7 @@ export async function inspectInitialSessionPrompt(
       ];
       baseUserText = withContext(anchor, [], burstMessages, {
         messages,
-        master: master ?? undefined,
+        ...(master !== null && master !== undefined ? { master } : {}),
         watched: watchedOf,
         now: nowTs,
         brainIdentity: effectivePersona,
@@ -562,7 +563,7 @@ export async function inspectInitialSessionPrompt(
       const contentStr = textFromContent((msg as { content?: unknown }).content);
       const sys = msg.role === "system" ? (msg as SystemMessage) : undefined;
       const sectionKeys = sys?.sections ? Object.keys(sys.sections) : [];
-      const toolsAddedNames = sys?.toolsAdded ? sys.toolsAdded.map((t) => t.name) : [];
+      const toolsAddedNames = sys?.toolsAdded ? sys.toolsAdded.map((t: { name: string }) => t.name) : [];
       const entryKind = entryKinds[index];
       return {
         index,
@@ -618,10 +619,10 @@ export async function inspectInitialSessionPrompt(
     const toolsRoot = fileURLToPath(new URL("../../tools/", import.meta.url));
     const manifestByName = loadToolManifests(toolsRoot, { memeTags: fish.prompts.memeTags });
 
-    // 已启用但没进送模工具面、也不是本路由预期静态剔除集（私聊剔群聊专属与交棒工具、群聊只留认知 4 工具）的工具 = deferred 残留：全静态 eager 下必须为空
+    // 已启用但没进送模工具面、也不是本路由预期静态剔除集的工具 = deferred 残留：全静态 eager 下必须为空
     const staticallyRemoved =
       kind === "private"
-        ? new Set([...GROUP_ONLY_TOOL_NAMES, "read_stream", "grep_stream", "submit_situation_brief"])
+        ? new Set([...GROUP_ONLY_TOOL_NAMES])
         : new Set(fish.toolNames.filter((name) => !GROUP_ALLOWED_TOOL_NAMES.has(name)));
     const deferred = fish.toolNames
       .filter((name) => !eagerSet.has(name) && !staticallyRemoved.has(name))

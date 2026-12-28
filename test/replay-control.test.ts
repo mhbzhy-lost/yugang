@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createEngageNext } from "../src/channel/engage-next.ts";
 import { createAsyncJobCoordinator } from "../src/app/async-jobs.ts";
-import { groupStreamHost } from "../src/app/group-stream-host.ts";
 import { replayNow, setReplayNowOverride } from "../src/app/replay-hooks.ts";
 import { startReplayControlServer, startReplayControlServerFromEnv, type ReplayControlDeps } from "../src/app/replay-control.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -281,9 +280,8 @@ describe("replay-control loopback server", () => {
     }
   });
 
-  it("supports POST /warm-read (y=20 context pool) and POST /free-browse", async () => {
+  it("supports POST /warm-read and POST /free-browse", async () => {
     const testChatKey = "qq:group:999001";
-    groupStreamHost.resetChat(testChatKey);
     let seq = 0;
     let browseStatus: "ok" | "busy" | "disabled" = "ok";
     const browseCalls: { chatKey: string; topic?: string }[] = [];
@@ -335,27 +333,6 @@ describe("replay-control loopback server", () => {
       assert.equal(warmRes.status, 200);
       assert.deepEqual(await warmRes.json(), { ok: true, count: 30, lastSeq: 30, markedRead: true });
 
-      // Immediately after warm-read, planTimedWindow must see 0 unread
-      assert.equal(await groupStreamHost.planTimedWindow(testChatKey), undefined);
-
-      // After 3 new inbound messages, anchorSeq=31, minSeq=11 (y=20 context), maxSeq=33
-      for (let i = 0; i < 3; i++) {
-        groupStreamHost.appendInbound(testChatKey, {
-          id: `n-${i + 1}`,
-          userId: "2000",
-          nickname: "NewUser",
-          text: `new ${i + 1}`,
-          at: baseAt + 40_000 + i * 1000,
-          entered: true,
-        });
-      }
-      const planned = await groupStreamHost.planTimedWindow(testChatKey);
-      assert.ok(planned);
-      assert.equal(planned.window.anchorSeq, 31);
-      assert.equal(planned.window.minSeq, 11);
-      assert.equal(planned.window.maxSeq, 33);
-      assert.equal(planned.unreadCount, 3);
-
       // POST /free-browse ok
       const browseRes = await fetch(`${base}/free-browse`, {
         method: "POST",
@@ -387,7 +364,6 @@ describe("replay-control loopback server", () => {
       assert.equal(disabledRes.status, 200);
       assert.deepEqual(await disabledRes.json(), { status: "disabled" });
     } finally {
-      groupStreamHost.resetChat(testChatKey);
       await srv.close();
     }
   });

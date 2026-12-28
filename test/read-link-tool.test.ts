@@ -49,7 +49,7 @@ test("executeReadLinkAsync：复用共享 inFlightLocks 单飞锁、异步执行
     models: {} as never,
     resolveCandidates: () => [{ provider: "p", id: "m" }],
     systemTemplate: "worker",
-    runTurn: async (runInput) => {
+    runTurn: async (runInput: { deliveryMode: string; policy: { draw: boolean } }) => {
       receivedDeliveryMode = runInput.deliveryMode;
       receivedDrawEnabled = runInput.policy.draw;
       await workerGate;

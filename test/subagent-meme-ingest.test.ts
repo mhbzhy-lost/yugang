@@ -17,7 +17,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {type Conversation} from "@earendil-works/pi-durable";
 import type {AssistantMessage, Message} from "@earendil-works/pi-ai";
-import {loadAgentBundle, loadPrompts, renderTemplate} from "../src/prompt/index.ts";
+import {loadAgentToolSpecs, loadPrompts, renderTemplate} from "../src/prompt/index.ts";
 
 import {createAsyncJobCoordinator} from "../src/app/async-jobs.ts";
 import type {SubmitRoundInput} from "../src/app/rounds.ts";
@@ -40,7 +40,7 @@ after(() => {
 });
 
 const prompts = loadPrompts(join(ROOT, "prompt"));
-const BUNDLE = loadAgentBundle(AGENTS, "meme-ingest");
+const BUNDLE = { tools: loadAgentToolSpecs(AGENTS, "worker/meme-ingest-tools.json") };
 const PNG = readFileSync(fileURLToPath(new URL("./fixtures/dot.png", import.meta.url)));
 /** 回执文案直接读真实的 src/tools/dispatch_meme_ingest/messages.json（与 TOOL.md 同一份，不在测试里复制）。 */
 const RECEIPTS: Readonly<Record<string, string>> = JSON.parse(readFileSync(join(ROOT, "src", "tools", "meme", "messages.json"), "utf8"));
@@ -235,15 +235,12 @@ const ctx = { signal: new AbortController().signal, step: 1 };
 // 1. 装配包 / Schema / 任务帧
 // =====================================================================================
 
-test("agents/meme-ingest 装配包：system.md 非空；tools.json 精确 9 个工具且顺序固定；派单 Schema 仍是 { task, refs?, fromInbox? }", () => {
-  assert.ok(BUNDLE.systemPrompt.trim().length > 200, "系统提示词要有实质内容");
+test("agents/worker/meme-ingest-tools.json：精确 9 个工具且顺序固定", () => {
   assert.deepEqual(BUNDLE.tools.map((t) => t.name), [...MEME_MANAGER_TOOL_NAMES]);
   for (const spec of BUNDLE.tools) {
     assert.ok(spec.description.trim().length > 0, `${spec.name} 要有描述`);
     assert.equal((spec.parameters as { type?: string }).type, "object", `${spec.name}.parameters.type 必须是 object`);
   }
-  // 系统提示词只讲做法，不带任何任务数据；任务数据一律在 user 帧
-  assert.ok(!BUNDLE.systemPrompt.includes("{{"), "system.md 不留未替换的模板变量");
 });
 
 test("非主人：隐藏且硬拒 meme_remove / meme_inbox_scan；look 按前缀围栏（inbound 限本次 refs、meme-inbox 仅主人、memes 限库内条目）", async () => {

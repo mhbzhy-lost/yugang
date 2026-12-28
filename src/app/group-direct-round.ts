@@ -1,0 +1,267 @@
+/**
+ * 群聊单轨直接协调器（Thin Router → 7-Tool Multimodal Speaker / One-Shot Worker）：
+ * - 统一无开关单轨，所有群聊拍先经一次性薄 Router 判 `ignore` / `speaker` / `worker`；
+ * - 显式有界 `pendingIgnored` 缓冲接住连续 `ignore` 拍（上限 `freeBatchMax`），下一次 `speaker` 或 `@` 拍合并送出并清空；
+ * - Router 判 `worker` 时共用 `WorkerHostDeps.inFlightLocks` 单飞锁；撞锁一律 fail-open 放行 `speaker`，绝不向群发 busy 刷屏；
+ * - 自由拍按概率分流纯闲聊 `speaker` 或后台 `worker` 寻素材回注。
+ */
+import type { ChannelMessage } from "../channel/types.ts";
+import { orderByArrival } from "../channel/types.ts";
+import type { SocialSnapshot } from "@yugang/context";
+import { renderPromptMessage } from "../prompt/index.ts";
+import type { SubagentUsageEntry } from "../subagents/types.ts";
+import { releaseWorkerLock, tryAcquireWorkerLock } from "../worker/host.ts";
+import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
+import type { GroupSocialTracker } from "./group-social-tracker.ts";
+
+export interface GroupDirectWorkerRequest {
+  readonly chatKey: string;
+  readonly task: string;
+  readonly messages: readonly ChannelMessage[];
+  readonly lockAcquired: true;
+}
+
+export interface GroupDirectWorkerResult {
+  readonly status: "ok" | "failed" | "aborted" | "busy";
+  readonly summary: string;
+  readonly verifiedUrls: readonly string[];
+  readonly mediaPaths: readonly string[];
+  readonly drawDeliveredPaths?: ReadonlySet<string>;
+  readonly error?: string;
+}
+
+export interface GroupDirectSpeakerResult {
+  readonly spoke: boolean;
+  readonly spokenTexts: readonly string[];
+}
+
+export interface GroupDirectCoordinatorDeps {
+  readonly socialTracker: GroupSocialTracker;
+  readonly messages: () => Readonly<Record<string, string>>;
+  readonly freeBatchMax: (chatKey: string) => number;
+  readonly inflightSummary?: (chatKey: string) => string;
+  readonly runRouter: (input: {
+    readonly chatKey: string;
+    readonly beatMessages: readonly RouterMessageLine[];
+    readonly recentContext: readonly RouterMessageLine[];
+    readonly snapshot: SocialSnapshot;
+    readonly mustAnswer: boolean;
+    readonly inflightSummary?: string;
+    readonly messages: Readonly<Record<string, string>>;
+  }) => Promise<GroupRouterDecision>;
+  readonly runSpeaker: (
+    chatKey: string,
+    batch: readonly ChannelMessage[],
+    meta: { readonly mustAnswer: boolean; readonly reason: string },
+  ) => Promise<GroupDirectSpeakerResult>;
+  readonly dispatchWorker: (req: GroupDirectWorkerRequest) => Promise<GroupDirectWorkerResult>;
+  readonly onWorkerResult?: (
+    chatKey: string,
+    result: GroupDirectWorkerResult,
+    originMessages: readonly ChannelMessage[],
+  ) => Promise<void> | void;
+  readonly runFreeBrowseSpeaker?: (
+    chatKey: string,
+    gate: { readonly windowId: string; readonly topic: string },
+  ) => Promise<void>;
+  readonly onRouterUsage?: (chatKey: string, usage: SubagentUsageEntry) => void;
+  readonly inFlightLocks: Set<string> | (() => Set<string>);
+  readonly now?: () => number;
+  readonly rng?: () => number;
+  readonly log?: (message: string) => void;
+}
+
+export interface GroupBeatInput {
+  readonly chatKey: string;
+  readonly messages: readonly ChannelMessage[];
+  readonly recentContext: readonly ChannelMessage[];
+  readonly mustAnswer: boolean;
+}
+
+export type GroupBeatOutcome =
+  | { readonly route: "ignore"; readonly reason: string }
+  | { readonly route: "speaker"; readonly reason: string; readonly spoke: boolean; readonly spokenTexts: readonly string[] }
+  | { readonly route: "worker"; readonly reason: string; readonly task: string; readonly workerDone: Promise<void> };
+
+export interface GroupDirectCoordinator {
+  handleGroupBeat(input: GroupBeatInput): Promise<GroupBeatOutcome>;
+  handleFreeBrowse(input: {
+    readonly chatKey: string;
+    readonly windowId: string;
+    readonly topic: string;
+    readonly workerProbability?: number;
+  }): Promise<{ readonly route: "speaker" | "worker"; readonly workerDone?: Promise<void> }>;
+  scrubRecalledMessage(chatKey: string, messageId: string | number): void;
+  pendingIgnoredCount(chatKey: string): number;
+  reset(chatKey: string): void;
+}
+
+export function toRouterMessageLine(msg: ChannelMessage, fallbackAt: number): RouterMessageLine {
+  return {
+    msgId: msg.messageId !== undefined ? String(msg.messageId) : String(msg.arrivalSeq ?? fallbackAt),
+    speakerName: msg.nickname || String(msg.userId),
+    text: msg.text,
+    at: msg.eventTime ?? fallbackAt,
+    ...(msg.mediaOnly ? { hasMedia: true } : {}),
+    ...(msg.mentionsBot ? { mentionsBot: true } : {}),
+  };
+}
+
+function dedupeAndCap(
+  buffered: readonly ChannelMessage[],
+  incoming: readonly ChannelMessage[],
+  cap: number,
+): ChannelMessage[] {
+  const limit = Math.max(1, Math.floor(cap));
+  const seenMsgIds = new Set<string>();
+  const seenSeqs = new Set<number>();
+  const combined: ChannelMessage[] = [];
+  const push = (item: ChannelMessage): void => {
+    const id = item.messageId !== undefined ? String(item.messageId) : undefined;
+    if (id !== undefined && seenMsgIds.has(id)) return;
+    if (item.arrivalSeq !== undefined && seenSeqs.has(item.arrivalSeq)) return;
+    if (id !== undefined) seenMsgIds.add(id);
+    if (item.arrivalSeq !== undefined) seenSeqs.add(item.arrivalSeq);
+    combined.push(item);
+  };
+  for (const m of buffered) push(m);
+  for (const m of incoming) push(m);
+  const ordered = orderByArrival(combined);
+  return ordered.length > limit ? ordered.slice(ordered.length - limit) : ordered;
+}
+
+export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
+  const pendingIgnored = new Map<string, ChannelMessage[]>();
+  const clock = deps.now ?? Date.now;
+  const rng = deps.rng ?? Math.random;
+  const log = deps.log ?? ((msg: string) => console.log(`[鱼缸] ${msg}`));
+  const locksOf = (): Set<string> => (typeof deps.inFlightLocks === "function" ? deps.inFlightLocks() : deps.inFlightLocks);
+
+  const runSpeakerWithDrain = async (
+    chatKey: string,
+    incoming: readonly ChannelMessage[],
+    mustAnswer: boolean,
+    reason: string,
+  ): Promise<GroupBeatOutcome> => {
+    const cap = Math.max(1, deps.freeBatchMax(chatKey));
+    const buffered = pendingIgnored.get(chatKey) ?? [];
+    const batch = dedupeAndCap(buffered, incoming, cap);
+    pendingIgnored.delete(chatKey);
+
+    const res = await deps.runSpeaker(chatKey, batch, { mustAnswer, reason });
+    if (res.spoke && res.spokenTexts.length > 0) {
+      deps.socialTracker.recordBotSpeak(chatKey, res.spokenTexts, clock());
+    } else {
+      deps.socialTracker.recordSilentBeat(chatKey);
+    }
+    return { route: "speaker", reason, spoke: res.spoke, spokenTexts: res.spokenTexts };
+  };
+
+  return {
+    async handleGroupBeat(input) {
+      const { chatKey, messages, recentContext, mustAnswer } = input;
+      if (messages.length === 0) return { route: "ignore", reason: "empty" };
+      const now = clock();
+      const beatLines = messages.map((m) => toRouterMessageLine(m, now));
+      const recentLines = recentContext.map((m) => toRouterMessageLine(m, now));
+      const inflight = deps.inflightSummary?.(chatKey);
+
+      const decision = await deps.runRouter({
+        chatKey,
+        beatMessages: beatLines,
+        recentContext: recentLines,
+        snapshot: deps.socialTracker.snapshot(chatKey),
+        mustAnswer,
+        ...(inflight ? { inflightSummary: inflight } : {}),
+        messages: deps.messages(),
+      });
+      if (decision.usage) deps.onRouterUsage?.(chatKey, decision.usage);
+
+      if (decision.route === "ignore" && !mustAnswer) {
+        const cap = Math.max(1, deps.freeBatchMax(chatKey));
+        const nextBuf = dedupeAndCap(pendingIgnored.get(chatKey) ?? [], messages, cap);
+        pendingIgnored.set(chatKey, nextBuf);
+        deps.socialTracker.recordSilentBeat(chatKey);
+        return { route: "ignore", reason: decision.reason };
+      }
+
+      if (decision.route === "worker") {
+        const locks = locksOf();
+        if (!tryAcquireWorkerLock(chatKey, locks)) {
+          log(`${chatKey} Router->Worker 撞单飞锁，fail-open 回落 Speaker`);
+          return runSpeakerWithDrain(chatKey, messages, mustAnswer, "worker_lock_busy_fallback");
+        }
+        pendingIgnored.delete(chatKey);
+        const workerDone = (async () => {
+          try {
+            const res = await deps.dispatchWorker({
+              chatKey,
+              task: decision.task,
+              messages,
+              lockAcquired: true,
+            });
+            await deps.onWorkerResult?.(chatKey, res, messages);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log(`${chatKey} Router->Worker 执行异常: ${msg}`);
+            await deps.onWorkerResult?.(
+              chatKey,
+              { status: "failed", summary: "", verifiedUrls: [], mediaPaths: [], error: msg },
+              messages,
+            );
+          } finally {
+            releaseWorkerLock(chatKey, locks);
+          }
+        })();
+        return { route: "worker", reason: decision.reason, task: decision.task, workerDone };
+      }
+
+      return runSpeakerWithDrain(chatKey, messages, mustAnswer, decision.reason);
+    },
+
+    async handleFreeBrowse(input) {
+      const workerProb = input.workerProbability ?? 0.35;
+      const locks = locksOf();
+      if (rng() < workerProb && tryAcquireWorkerLock(input.chatKey, locks)) {
+        const task = renderPromptMessage(deps.messages(), "router_browse_worker_task", { topic: input.topic });
+        const workerDone = (async () => {
+          try {
+            const res = await deps.dispatchWorker({
+              chatKey: input.chatKey,
+              task,
+              messages: [],
+              lockAcquired: true,
+            });
+            await deps.onWorkerResult?.(input.chatKey, res, []);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log(`${input.chatKey} 自由拍 Worker 异常: ${msg}`);
+          } finally {
+            releaseWorkerLock(input.chatKey, locks);
+          }
+        })();
+        return { route: "worker", workerDone };
+      }
+      await deps.runFreeBrowseSpeaker?.(input.chatKey, { windowId: input.windowId, topic: input.topic });
+      return { route: "speaker" };
+    },
+
+    scrubRecalledMessage(chatKey, messageId) {
+      const buf = pendingIgnored.get(chatKey);
+      if (!buf || buf.length === 0) return;
+      const target = String(messageId);
+      const kept = buf.filter((m) => !(m.messageId !== undefined && String(m.messageId) === target));
+      if (kept.length === 0) pendingIgnored.delete(chatKey);
+      else if (kept.length !== buf.length) pendingIgnored.set(chatKey, kept);
+    },
+
+    pendingIgnoredCount(chatKey) {
+      return pendingIgnored.get(chatKey)?.length ?? 0;
+    },
+
+    reset(chatKey) {
+      pendingIgnored.delete(chatKey);
+      deps.socialTracker.reset(chatKey);
+    },
+  };
+}

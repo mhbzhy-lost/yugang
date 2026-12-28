@@ -10,14 +10,14 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadPrompts, personaStyleProfileOf, type PersonaStyleProfile } from "../../src/prompt/index.ts";
+import { loadPrompts } from "../../src/prompt/index.ts";
 import { MODELS_CONFIG_PATH, PROMPT_ROOT } from "../../src/paths.ts";
 import { IMAGE_REF_PATTERN } from "../../src/qq/round-images.ts";
 import { REPLAY_DEFAULT_REAL_TOOLS, parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
-import type { OutboundPayload } from "../../src/fish/types.ts";
+import type { OutboundPayload } from "../../src/tools/say-shared.ts";
 import type { UsageSnapshot } from "../../src/records/usage.ts";
 import { pricesFromModelsConfig, readPricesOverride } from "../cost.ts";
-import { evaluateStyleGroup, renderStyleEvalReport, type StyleEvalGroup, type StyleEvalSample } from "../style-eval.ts";
+import { evaluateStyleGroup, renderStyleEvalReport, type PersonaStyleProfile, type StyleEvalGroup, type StyleEvalSample } from "../style-eval.ts";
 import {
   REPLAY_DEFAULT_USD_RATE,
   buildReplayUsageSummary,
@@ -1040,7 +1040,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   const { lines, files, badLines } = loadChatlogLines(inputPath);
   const groupIdStr = args.group !== REPLAY_DEFAULT_GROUP
     ? args.group
-    : (inferReplayGroupId(inputPath, files, lines) ?? args.group);
+    : (inferReplayGroupId(inputPath, Array.isArray(files) ? files : [], lines) ?? args.group);
   const groupId = Number(groupIdStr) || Number(REPLAY_DEFAULT_GROUP);
   const chatKey = chatKeyOfGroup(groupIdStr);
   const excludeFrom = excludeRegexOf(args.excludeFrom);
@@ -1064,8 +1064,8 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     startIndex: plan.startIndex,
   };
 
-  const prompts = loadPrompts(PROMPT_ROOT);
-  const profile = personaStyleProfileOf(prompts, args.persona);
+  void loadPrompts(PROMPT_ROOT);
+  const profile = undefined as PersonaStyleProfile | undefined;
 
   if (args.dryRun) {
     console.log(`[replay-chatlog] dry-run 滑窗模式：连续 ${windowMeta.totalWindowMessages} 条（预热 ${windowMeta.warmupCount} 条已读 + ${beats.length} 拍滑动推进，步长 ${windowMeta.stepSeconds}s，起始下标 ${windowMeta.startIndex}）`);
@@ -1329,7 +1329,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       const status = outcome?.status ?? flushBody.status ?? "unknown";
       const error = outcome?.error ?? flushBody.error;
       // 只统计本拍新增、且本拍成功完成（排除 error / 超时拍残留调用）的工具调用
-      const beatCalls = status !== "done" ? [] : parseToolCallLog(readNewJsonlText(ready.toolCalls, toolOffset).text);
+      const beatCalls = status !== "done" ? [] : parseToolCallLog(readNewJsonlText(ready.toolCalls ?? "", toolOffset).text);
       const beatToolSummary = status !== "done"
         ? { voicedCount: 0, hasExpressiveMedia: false }
         : summarizeBeatToolCalls(beatCalls);

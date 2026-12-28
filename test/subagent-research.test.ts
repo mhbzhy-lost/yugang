@@ -21,7 +21,7 @@ import {fileURLToPath} from "node:url";
 import {type Conversation} from "@earendil-works/pi-durable";
 import type {AssistantMessage, Message, ToolResultMessage} from "@earendil-works/pi-ai";
 
-import {loadAgentBundle, loadPrompts} from "../src/prompt/index.ts";
+import {loadAgentToolSpecs, loadPrompts} from "../src/prompt/index.ts";
 import {loadToolManifests} from "../src/tools/manifest.ts";
 import {mergeToolMessages} from "../src/tools/loader.ts";
 import {createAsyncJobCoordinator} from "../src/app/async-jobs.ts";
@@ -414,11 +414,11 @@ async function execTool(
   jobId: string,
   withKernel = false,
 ): Promise<SubagentToolResult> {
-  const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
   const kernelOptions = (fixture.deps as { researchKernelOptions?: ResearchKernelOptions }).researchKernelOptions;
   const { tools } = createResearchSubagentTools({
     deps: fixture.deps,
-    specs: bundle.tools,
+    specs,
     conversationId: fixture.conversationId,
     jobId,
     visibleTools: RESEARCH_SUBAGENT_TOOL_NAMES,
@@ -441,25 +441,21 @@ function text(result: unknown): string {
 // 0. agents/research 装配包、通道探测与派单 Schema
 // =====================================================================================
 
-test("agents/research：loadAgentBundle 精确装配 5 个领域工具（search / x_search / bili_search / browser / slang_lookup），零 sandbox_* 与五件套重名声明（Review Focus #5）；派单 Schema 精确等于 Spec §2.2", () => {
-  const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
-  assert.ok(bundle.systemPrompt.length > 0);
+test("agents/worker/research-tools.json：精确装配 5 个领域工具（search / x_search / bili_search / browser / slang_lookup），零 sandbox_* 与五件套重名声明", () => {
+  const tools = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
   assert.deepEqual(
-    bundle.tools.map((tool) => tool.name).sort(),
+    tools.map((tool) => tool.name).sort(),
     ["bili_search", "browser", "search", "slang_lookup", "x_search"],
     "调研收拢 3 条检索 + 浏览器 + 可选热梗百科；标准五件套由 runCleanSubagent 基座挂载，不在 tools.json",
   );
-  assert.deepEqual([...RESEARCH_SUBAGENT_TOOL_NAMES].sort(), bundle.tools.map((tool) => tool.name).sort());
+  assert.deepEqual([...RESEARCH_SUBAGENT_TOOL_NAMES].sort(), tools.map((tool) => tool.name).sort());
   for (const name of ["read", "write", "edit", "grep", "bash", "sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_export"]) {
-    assert.equal(bundle.tools.some((tool) => tool.name === name), false, `agents/research/tools.json 不得声明 ${name}`);
+    assert.equal(tools.some((tool) => tool.name === name), false, `agents/worker/research-tools.json 不得声明 ${name}`);
   }
-  for (const tool of bundle.tools) {
+  for (const tool of tools) {
     assert.equal(tool.parameters.type, "object", `${tool.name} 的 parameters 必须是对象 Schema`);
     assert.ok(tool.description.length > 0);
   }
-  assert.match(bundle.systemPrompt, /`grep` \/ `read`/);
-  assert.match(bundle.systemPrompt, /`write` \/ `edit` \/ `bash`/);
-  assert.doesNotMatch(bundle.systemPrompt, /sandbox_(read|grep)/);
 });
 
 test("probeResearchChannels：按配置现探通道；可见工具 = 已配置通道，未配置的重机器不出现在工具面", () => {
@@ -734,9 +730,9 @@ test("search / x_search 内核：未注入内核级代理桩时回退读 deps.xS
   // 1. 代理回退：deps.xSearchProxy 给一个非法代理 → 两条分支都必须在请求前拒绝，而不是静默走默认 7897 / 直连
   const badProxy = makeFixture({ deps: { xSearchProxy: "socks5://127.0.0.1:7897" } });
   const noProxyStubs = { ...badProxy.kernel, xSearchProxyFetch: undefined, xSearchProxyUrl: undefined, searchFetch: undefined, searchRedirectFetch: undefined, searchProxyUrl: undefined } as ResearchKernelOptions;
-  const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
   const make = (kernelOptions: ResearchKernelOptions, deps: ToolPackageDeps) =>
-    createResearchSubagentTools({ deps: deps as never, specs: bundle.tools, conversationId: "conv-research-1", jobId: `job-proxy-${Math.random()}`, visibleTools: RESEARCH_SUBAGENT_TOOL_NAMES, kernelOptions });
+    createResearchSubagentTools({ deps: deps as never, specs, conversationId: "conv-research-1", jobId: `job-proxy-${Math.random()}`, visibleTools: RESEARCH_SUBAGENT_TOOL_NAMES, kernelOptions });
   const direct = make(noProxyStubs, badProxy.deps as unknown as ToolPackageDeps);
   const xSearch = direct.tools.find((t) => t.name === "x_search")!;
   const rejected = await xSearch.execute({ query: "https://x.com/elonmusk/status/1700000000000000001" }, { signal: new AbortController().signal, step: 1 });
@@ -763,7 +759,7 @@ test("search / x_search 内核：未注入内核级代理桩时回退读 deps.xS
 
 test("嵌套 browser：abort / 超时分支也归集已消耗 usage，且用量按实际命中模型（含兜底）记录 provider/model", async () => {
   const FALLBACK = { provider: "mock-browser", modelId: "browser-fb" };
-  const bundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
   // 1. 兜底模型接管：主模型 stopReason=error → 兜底出总结；用量必须记兜底的 provider/model，而不是主模型
   const fx = makeFixture({
     loopBrowser: true,
@@ -774,7 +770,7 @@ test("嵌套 browser：abort / 超时分支也归集已消耗 usage，且用量�
       asst(FALLBACK.provider, FALLBACK.modelId, [{ type: "text", text: "兜底总结" }], "stop", usage(100, 20)),
     ] },
   });
-  const okTools = createResearchSubagentTools({ deps: fx.deps as never, specs: bundle.tools, conversationId: fx.conversationId, jobId: "job-fb-ok", visibleTools: ["browser"] });
+  const okTools = createResearchSubagentTools({ deps: fx.deps as never, specs, conversationId: fx.conversationId, jobId: "job-fb-ok", visibleTools: ["browser"] });
   const browserOk = okTools.tools.find((t) => t.name === "browser")!;
   const okOut = await browserOk.execute({ task: "一" }, { signal: new AbortController().signal, step: 1 });
   assert.equal(okOut.isError, undefined, `兜底接管后应正常返回：${okOut.text}`);
@@ -793,7 +789,7 @@ test("嵌套 browser：abort / 超时分支也归集已消耗 usage，且用量�
       setTimeout(() => resolve(asst(BROWSER_REF.provider, BROWSER_REF.modelId, [{ type: "text" }], "stop", usage(1, 1))), 3_000);
     })] },
   });
-  const abortTools = createResearchSubagentTools({ deps: abortFx.deps as never, specs: bundle.tools, conversationId: abortFx.conversationId, jobId: "job-fb-abort", visibleTools: ["browser"] });
+  const abortTools = createResearchSubagentTools({ deps: abortFx.deps as never, specs, conversationId: abortFx.conversationId, jobId: "job-fb-abort", visibleTools: ["browser"] });
   const browserAbort = abortTools.tools.find((t) => t.name === "browser")!;
   const ctrl = new AbortController();
   const pending = browserAbort.execute({ task: "二" }, { signal: ctrl.signal, step: 1 });

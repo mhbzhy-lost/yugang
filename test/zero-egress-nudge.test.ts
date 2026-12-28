@@ -114,8 +114,8 @@ test("runtime.ts：draw_remote 改为异步投递（取消 working_draw_remote �
   assert.ok(!/\bgptImage\b/.test(boot), "boot 不应再构造 gptImage 通道");
 });
 
-test("shouldNudgeZeroEgress 群聊短路：自由拍 / @ 拍 / injection 一律不补跑，私聊零出口补跑 100% 保留", () => {
-  for (const roundKind of ["ambient", "answer", "injection"] as const) {
+test("shouldNudgeZeroEgress 群聊与私聊：定时/自由拍与非必答绝不补跑，群聊 @ 必答拍与私聊补跑 1 次", () => {
+  for (const roundKind of ["ambient", "injection"] as const) {
     for (const mustAnswer of [true, false]) {
       assert.equal(
         shouldNudgeZeroEgress({ roundKind, status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer }),
@@ -124,6 +124,21 @@ test("shouldNudgeZeroEgress 群聊短路：自由拍 / @ 拍 / injection 一律�
       );
     }
   }
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer: false }),
+    false,
+    "群聊非必答 answer 轮不得补跑",
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer: true }),
+    true,
+    "群聊 @ 必答拍零出口补跑 1 次",
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: true, chatKey: "qq:group:123", mustAnswer: true }),
+    false,
+    "群聊 @ 必答拍已补跑过不再补跑",
+  );
   // 私聊（主人 / 好友）与未带 chatKey 的历史口径完全一致
   assert.equal(
     shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:private:1" }),

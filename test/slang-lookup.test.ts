@@ -598,28 +598,15 @@ test("端到端集成：slang_lookup 未命中 → search 成功 → 自动落�
   }
 });
 
-test("TOOL.md 与 prompt/runtime.md 文案契约检查", () => {
+test("TOOL.md 与 agents/speaker/system.md 文案契约检查", () => {
   const toolMd = readFileSync(join(TOOL_ROOT, "slang_lookup", "TOOL.md"), "utf8");
   assert.match(toolMd, /entities/);
   assert.match(toolMd, /clues/);
   assert.match(toolMd, /search/);
   assert.match(toolMd, /谐音梗/);
 
-  const runtimeMd = readFileSync(join(PROMPTS, "runtime.md"), "utf8");
-  const groupMd = readFileSync(join(PROMPTS, "scenes", "group.md"), "utf8");
-  // 2026-12-16 瘦身：主鱼不再直调 slang_lookup，梗百科只经 dispatch_research 内部调用，runtime 不得再指引直调
+  const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
   assert.doesNotMatch(runtimeMd, /slang_lookup/);
-  // 2026-12-16 审查修复 F-c0b07eb4313f：runtime.md 是人格与场合无关的协议层，不得无条件点名群聊专属工具
-  // （私聊静态剔除 dispatch_research / dispatch_sandbox，点名会让私聊链路指引调用不存在的工具）；
-  // 具体派单指引下沉到 scenes/group.md，群聊 / 私聊两条链路各自自洽。dispatch_meme_ingest 自 2026-12-17 Wave 0 起对私聊开放，
-  // runtime.md 暂不点名它（私聊场景指引由 Group A 按需落到 scenes/private.md）
-  assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "runtime.md 不得点名旧子代理专属工具");
-  assert.match(runtimeMd, /带年份派 `dispatch` 现查/, "runtime 用统一 dispatch 协议表述覆盖「现查/直说不知道」");
-  assert.match(runtimeMd, /表情包管理[^。]*`dispatch`/, "表情包管理派单入口归 runtime + dispatch/TOOL.md 统一维护");
-  assert.doesNotMatch(groupMd, /dispatch_sandbox/, "群聊场合层不得再指引已删除的 dispatch_sandbox");
-  const privateMd = readFileSync(join(PROMPTS, "scenes", "private.md"), "utf8");
-  // 2026-12-17 Wave 0：GROUP_ONLY_TOOL_NAMES 只剩 3 个（remind / dispatch_research / screenshot_messages；watch 已于 2026-12-22 迁出为 /关注 机械命令），私聊场合层仍不得指引它们；
-  // dispatch_meme_ingest 已开放给主人私聊，这里不再禁止它出现（是否写进 private.md 由 Group A 决定）
-  assert.doesNotMatch(privateMd, /dispatch_research|dispatch_sandbox|\bremind\b|\bwatch\b/, "私聊场合层不得指引剩余 3 个群聊专属工具（watch 作为已迁出名字一并守卫）");
-  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES], [], "GROUP_ONLY_TOOL_NAMES 保留空导出");
+  assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "agents/speaker/system.md 不得点名旧子代理专属工具");
+  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES], ["read_link"], "GROUP_ONLY_TOOL_NAMES 仅含 read_link");
 });

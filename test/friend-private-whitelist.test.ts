@@ -119,14 +119,7 @@ describe("sessionToolChangeFor 三态静态隔离", () => {
 });
 
 describe("好友私聊模板与 ops 隔离", () => {
-  it("prompt/scenes/private-friend.md 正常加载且不含主人私聊运维措辞", () => {
-    const prompts = loadPrompts(PROMPT_ROOT);
-    assert.ok(prompts.privateFriendScene && prompts.privateFriendScene.length > 0);
-    assert.equal(prompts.privateFriendScene.includes("只有你和主人两个人"), false);
-    assert.equal(prompts.privateFriendScene.includes("dispatch_meme_ingest"), false);
-    assert.equal(prompts.privateFriendScene.includes("fromInbox"), false);
-  });
-  it("好友私聊切爱莉希雅/grok 跳过含主人的私聊补丁，且绝不注入 ops", async () => {
+  it("好友私聊切爱莉希雅/grok 零 scene 叠层且绝不注入 ops / conduct", async () => {
     for (const persona of ["爱莉希雅", "grok"] as const) {
       const report = await inspectInitialSessionPrompt({
         kind: "private",
@@ -134,24 +127,21 @@ describe("好友私聊模板与 ops 隔离", () => {
         master: "10001",
         persona,
       });
-      const sceneText = report.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
-      assert.equal(sceneText.includes("只有你和主人两个人"), false, `${persona} 好友私聊不应出现主人私聊开头`);
-      assert.equal(sceneText.includes("和主人独处时"), false, `${persona} 好友私聊不应拼入主人专属补丁`);
-      assert.equal(sceneText.includes("主人说啥先怼半句"), false, `${persona} 好友私聊不应拼入 grok 主人补丁`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "scene"), false, "已彻底移除 scene 层");
+      assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, "私聊不应注入 conduct");
       assert.equal(report.collapsed.sections.some((s) => s.key === "ops"), false, `${persona} 好友私聊不应注入 ops`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "persona"), true, `${persona} 好友私聊应注入单文件 persona`);
     }
   });
 
-  it("无主人部署下（fail-closed）：私聊会话仍严格按好友 8 工具 + private-friend.md 隔离", async () => {
+  it("无主人部署下（fail-closed）：私聊会话仍严格按好友 8 工具隔离且零 ops", async () => {
     const report = await inspectInitialSessionPrompt({
       kind: "private",
       chatKey: "qq:private:994273476",
       master: "",
       persona: "gemini",
     });
-    const sceneText = report.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
-    assert.equal(sceneText.includes("只有你和主人两个人"), false);
-    assert.equal(sceneText.includes("熟人朋友"), true);
+    assert.equal(report.collapsed.sections.some((s) => s.key === "scene"), false);
     assert.equal(report.collapsed.sections.some((s) => s.key === "ops"), false);
     const toolNames = new Set(report.tools.eager.map((t) => t.name));
     assert.deepEqual(toolNames, FRIEND_PRIVATE_ALLOWED_TOOL_NAMES);

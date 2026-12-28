@@ -83,7 +83,7 @@ import {
 import { createNewsPublisher } from "../src/external/news-runtime.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { allToolMessages } from "./support/tool-messages.ts";
-import { loadAgentBundle, loadPrompts } from "../src/prompt/index.ts";
+import { loadAgentBundle, loadAgentToolSpecs, loadPrompts } from "../src/prompt/index.ts";
 import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 import { NEWS_DEFAULTS, NEWS_TOPIC_OUTPUT_MAX } from "../src/news-config.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
@@ -281,7 +281,7 @@ test("agents/news bundle：system.md 渲染 {{persona}}/{{max}} 无残留占位�
     };
     assert.deepEqual(
       shape(loaded.tools.find((tool) => tool.name === name)!),
-      shape(loadAgentBundle(AGENTS_ROOT, "research").tools.find((tool) => tool.name === name)!),
+      shape(loadAgentToolSpecs(AGENTS_ROOT, "worker/research-tools.json").find((tool) => tool.name === name)!),
       `${name} 的参数 Schema 与调研子代理同形`,
     );
   }

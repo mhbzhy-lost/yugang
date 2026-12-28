@@ -7,8 +7,7 @@ import { join } from "node:path";
 import { AGENTS_ROOT, FISH_CONFIG_PATH, MEDIA_ROOT, SCREENSHOTS_MEDIA_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH, SNAPSHOTS_DIR } from "../paths.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
-import { groupBrainBridge, toContextMessage } from "./group-brain-bridge.ts";
-import { appendPipelineGroupInbound, groupStreamHost } from "./group-stream-host.ts";
+import { groupSocialTracker } from "./group-social-tracker.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
@@ -215,8 +214,7 @@ const roundEngine = createRoundEngine({
     && Boolean(process.env.COMFYUI_URL?.trim())
     && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
     && !asyncJobsModule.listForChat(chatKey).some((job) => (job.kind === "draw" || job.kind === "worker") && job.status === "running"),
-  // 惰性箭头：engageNext 在下方才建，但回调只在轮次提交时才调用，无环无 TDZ
-  noteActivity: (chatKey) => engageNext.noteActivity(chatKey),
+  noteActivity: (chatKey) => engageNext.noteActivity(chatKey), workerHostOf: () => workerHost, asyncJobsOf: () => asyncJobsModule, recordRouterUsage: (chatKey, entry) => recordSubagentUsage(chatKey, entry, "router"),
 });
 // 群 / 好友撤回 → 轮引擎与私聊待合并队列同步剔除该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
 state.setRecallScrubHook((chatKey, messageId) => {
@@ -354,13 +352,8 @@ const inbound = createInboundPipeline({
   recent: state.recent,
   recentCap: state.recentCap,
   rememberBySender: state.rememberBySender,
-  recordPeerMessage: (chatKey, line, msg) => {
-    const at = replayNow();
-    groupBrainBridge.recordPeerMessage(chatKey, toContextMessage(line, at, {}));
-    const plat = platformOfChatKey(chatKey);
-    appendPipelineGroupInbound(groupStreamHost, chatKey, line, msg, { at, master: plat !== undefined && isMasterUserOn(state.masters, plat, line.userId), watched: state.watchedByChat.get(baseChatKey(chatKey))?.has(String(line.userId)) === true });
-  },
-  scrubRecentMessage: (chatKey, userId, messageId, arrivalSeq) => { state.scrubRecentMessage(chatKey, userId, messageId, arrivalSeq); if (messageId !== undefined) groupStreamHost.removeByMsgId(chatKey, messageId); },
+  recordPeerMessage: (chatKey, line) => { const at = replayNow(); groupSocialTracker.recordPeerMessage(chatKey, { msgId: line.messageId !== undefined ? String(line.messageId) : String(line.arrivalSeq ?? at), speakerId: String(line.userId), speakerName: line.nickname, text: line.text, at, isSelf: false }); },
+  scrubRecentMessage: (chatKey, userId, messageId, arrivalSeq) => { state.scrubRecentMessage(chatKey, userId, messageId, arrivalSeq); },
   nameToQq: state.nameToQq,
   chatlog: state.chatlog,
   fishConfig: state.fishConfig,

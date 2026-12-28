@@ -1,0 +1,310 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createGroupDirectCoordinator } from "../src/app/group-direct-round.ts";
+import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
+import type { GroupRouterDecision } from "../src/app/group-router.ts";
+import type { ChannelMessage } from "../src/channel/types.ts";
+import { DEFAULT_COMPACT_MAX_TOKENS } from "../src/fish-config.ts";
+import { loadPrompts } from "../src/prompt/index.ts";
+import { renderBrowseOpportunity } from "../src/qq/round-input.ts";
+import {
+  FRIEND_PRIVATE_ALLOWED_TOOL_NAMES,
+  GROUP_ALLOWED_TOOL_NAMES,
+  GROUP_ONLY_TOOL_NAMES,
+} from "../src/tools/catalog.ts";
+import { shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
+import { tryAcquireWorkerLock } from "../src/worker/host.ts";
+
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+const PROMPTS = join(REPO, "prompt");
+
+function msg(id: string, text: string, opts: Partial<ChannelMessage> = {}): ChannelMessage {
+  return {
+    chatKey: "qq:group:100",
+    platform: "qq",
+    kind: "group",
+    messageId: id,
+    userId: "20001",
+    nickname: "阿明",
+    text,
+    mentionsBot: false,
+    images: [],
+    imageSegments: [],
+    replyIds: [],
+    eventTime: 1_700_000_000_000 + Number(id) * 1000,
+    arrivalSeq: Number(id),
+    ...opts,
+  };
+}
+
+test("group-direct-round: pure image beat bypasses Router model and feeds Speaker directly", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_010_000 });
+  let routerModelCalls = 0;
+  const speakerBatches: ChannelMessage[][] = [];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async (input) => {
+      // Simulate real runGroupRouter behavior via injected wrapper: pure image beat skips LLM
+      if (!input.mustAnswer && input.beatMessages.every((m) => m.text.trim() === "[图片 inbound/a.jpg]")) {
+        return { route: "speaker", reason: "image_bypass" };
+      }
+      routerModelCalls += 1;
+      return { route: "ignore", reason: "idle" };
+    },
+    runSpeaker: async (_chatKey, batch) => {
+      speakerBatches.push([...batch]);
+      return { spoke: true, spokenTexts: ["笑死"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  const outcome = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "[图片 inbound/a.jpg]", { mediaOnly: "image" })],
+    recentContext: [],
+    mustAnswer: false,
+  });
+
+  assert.equal(outcome.route, "speaker");
+  assert.equal(routerModelCalls, 0);
+  assert.equal(speakerBatches.length, 1);
+  assert.equal(speakerBatches[0]!.length, 1);
+});
+
+test("group-direct-round: buffers ignored beats bounded by freeBatchMax and drains into next Speaker or @ beat", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_020_000 });
+  const decisions: GroupRouterDecision[] = [
+    { route: "ignore", reason: "chatter1" },
+    { route: "ignore", reason: "chatter2" },
+    { route: "speaker", reason: "good_hook" },
+  ];
+  const speakerBatches: ChannelMessage[][] = [];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 3,
+    runRouter: async () => decisions.shift() ?? { route: "speaker", reason: "default" },
+    runSpeaker: async (_chatKey, batch) => {
+      speakerBatches.push([...batch]);
+      return { spoke: true, spokenTexts: ["来了"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  const r1 = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "第一句"), msg("2", "第二句")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(r1.route, "ignore");
+  assert.equal(speakerBatches.length, 0);
+
+  const r2 = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("3", "第三句")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(r2.route, "ignore");
+  assert.equal(speakerBatches.length, 0);
+
+  // Beat 3 routed to speaker: buffer [1,2,3] + [4] => capped to latest 3 ([2,3,4])
+  const r3 = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("4", "第四句")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(r3.route, "speaker");
+  assert.equal(speakerBatches.length, 1);
+  assert.deepEqual(
+    speakerBatches[0]!.map((m) => String(m.messageId)),
+    ["2", "3", "4"],
+  );
+  assert.equal(coord.pendingIgnoredCount("qq:group:100"), 0);
+
+  // Buffer one ignored beat, then @ mention drains it
+  decisions.push({ route: "ignore", reason: "chatter" }, { route: "speaker", reason: "mention" });
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("5", "铺垫")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(coord.pendingIgnoredCount("qq:group:100"), 1);
+
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("6", "@鱼 你怎么看", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(speakerBatches.length, 2);
+  assert.deepEqual(
+    speakerBatches[1]!.map((m) => String(m.messageId)),
+    ["5", "6"],
+  );
+  assert.equal(coord.pendingIgnoredCount("qq:group:100"), 0);
+});
+
+test("group-direct-round: Router -> Worker acquires lock, injects result, and busy lock fails open to Speaker without busy spam", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const locks = new Set<string>();
+  const workerTasks: string[] = [];
+  const injected: string[] = [];
+  const speakerBatches: ChannelMessage[][] = [];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "worker", task: "搜一下最新价格", reason: "search" }),
+    runSpeaker: async (_chatKey, batch) => {
+      speakerBatches.push([...batch]);
+      return { spoke: true, spokenTexts: ["等会儿查"] };
+    },
+    dispatchWorker: async (req) => {
+      workerTasks.push(req.task);
+      return { status: "ok", summary: "价格 99 元", verifiedUrls: ["https://example.com"], mediaPaths: [] };
+    },
+    onWorkerResult: async (_chatKey, result) => {
+      injected.push(result.summary);
+    },
+    inFlightLocks: locks,
+  });
+
+  // Free lock -> Worker runs, Speaker not called directly
+  const okRes = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("10", "帮我查一下最新价格", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(okRes.route, "worker");
+  await okRes.workerDone;
+  assert.deepEqual(workerTasks, ["搜一下最新价格"]);
+  assert.deepEqual(injected, ["价格 99 元"]);
+  assert.equal(speakerBatches.length, 0);
+  assert.equal(locks.has("qq:group:100"), false);
+
+  // Busy lock -> fails open to Speaker, zero busy spam, Worker not started again
+  assert.equal(tryAcquireWorkerLock("qq:group:100", locks), true);
+  const busyRes = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("11", "再查一个", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(busyRes.route, "speaker");
+  assert.equal(busyRes.reason, "worker_lock_busy_fallback");
+  assert.equal(speakerBatches.length, 1);
+  assert.equal(workerTasks.length, 1);
+});
+
+test("zero-egress-nudge: group ambient [潜水] never nudges, group @ mustAnswer nudges once", () => {
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "ambient",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      chatKey: "qq:group:100",
+      mustAnswer: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "answer",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      chatKey: "qq:group:100",
+      mustAnswer: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "answer",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: true,
+      chatKey: "qq:group:100",
+      mustAnswer: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "answer",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      chatKey: "qq:group:100",
+      mustAnswer: false,
+    }),
+    false,
+  );
+});
+
+test("browse template for Speaker has zero dispatch / read_stream / submit_situation_brief contradictions", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const browse = renderBrowseOpportunity(prompts.messages, "二次元");
+  assert.equal(browse.includes("dispatch"), false, "Speaker browse prompt must not mention dispatch");
+  assert.equal(browse.includes("read_stream"), false, "Speaker browse prompt must not mention read_stream");
+  assert.equal(browse.includes("submit_situation_brief"), false, "Speaker browse prompt must not mention submit_situation_brief");
+});
+
+test("tool surface, read_link schema, single-file personas, and 25k compact default", () => {
+  // 1. Strict 7-tool group surface
+  assert.deepEqual(
+    [...GROUP_ALLOWED_TOOL_NAMES].sort(),
+    ["look", "react", "read_link", "say_meme", "say_voice", "say_words", "video"],
+  );
+  assert.equal(GROUP_ONLY_TOOL_NAMES.has("read_link"), true);
+  assert.deepEqual(
+    [...FRIEND_PRIVATE_ALLOWED_TOOL_NAMES].sort(),
+    ["dispatch", "look", "react", "say_media", "say_meme", "say_voice", "say_words", "video"],
+  );
+
+  // 2. read_link strict single-parameter schema
+  const schemaPath = join(REPO, "src/tools/read_link/schema.json");
+  assert.equal(existsSync(schemaPath), true, "src/tools/read_link/schema.json must exist");
+  const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+    parameters?: {
+      properties?: Record<string, unknown>;
+      required?: string[];
+      additionalProperties?: boolean;
+    };
+  };
+  assert.deepEqual(Object.keys(schema.parameters?.properties ?? {}), ["url"]);
+  assert.deepEqual(schema.parameters?.required, ["url"]);
+  assert.equal(schema.parameters?.additionalProperties, false);
+
+  // 3. Single-file personas & zero scenes/
+  assert.equal(existsSync(join(PROMPTS, "scenes")), false, "prompt/scenes/ must be removed");
+  const prompts = loadPrompts(PROMPTS);
+  for (const name of ["爱莉希雅", "gemini", "grok", "鲸鱼娘", "凯尔希", "claude", "qwen", "长征机", "昔涟"]) {
+    assert.ok(prompts.personas[name]?.body, `missing single-file persona: ${name}`);
+    assert.equal(existsSync(join(PROMPTS, "personas", `${name}.md`)), true);
+  }
+  assert.equal(existsSync(join(PROMPTS, "personas", "默认.md")), true);
+
+  // 4. 25k default compaction config
+  assert.equal(DEFAULT_COMPACT_MAX_TOKENS, 25_000);
+  const exampleCfg = JSON.parse(readFileSync(join(REPO, "fish.config.example"), "utf8")) as {
+    compact?: { maxTokens?: number };
+  };
+  assert.equal(exampleCfg.compact?.maxTokens, 25_000);
+});

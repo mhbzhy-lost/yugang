@@ -15,7 +15,7 @@ function listSourceFiles(dir: string): string[] {
 
 test("包内源码全部相对导入、零 src/ 反向依赖、零第三方与 Node 内建依赖", () => {
   const files = listSourceFiles(SRC_DIR);
-  assert.ok(files.length >= 6);
+  assert.ok(files.length >= 4);
   for (const file of files) {
     const code = readFileSync(file, "utf8");
     for (const m of code.matchAll(/(?:from|import)\s*["']([^"']+)["']/g)) {
@@ -48,9 +48,8 @@ test("包内源码零硬编码 CJK 文案", () => {
 
 test("index 导出计划约定的全部接口", () => {
   const names = [
-    "createSocialStateTracker", "validateSituationBrief", "buildFallbackBrief", "renderSelfUtteranceFeedback",
-    "renderSpeakerUserPrompt", "parseSpeakerOutput", "wrapSystemReminder", "appendHostTailLine",
-    "SYSTEM_REMINDER_OPEN", "SYSTEM_REMINDER_CLOSE",
+    "createSocialStateTracker", "wrapSystemReminder", "appendHostTailLine",
+    "SYSTEM_REMINDER_OPEN", "SYSTEM_REMINDER_CLOSE", "neutralizeControlTags",
   ];
   const exported = context as unknown as Record<string, unknown>;
   for (const name of names) {

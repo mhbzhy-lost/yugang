@@ -5,7 +5,7 @@
  */
 import { join } from "node:path";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
-import { loadAgentBundle, loadPrompts, requireMessage } from "../prompt/index.ts";
+import { loadAgentBundle, loadAgentToolSpecs, loadPrompts, requireMessage } from "../prompt/index.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
 import { createBaseSandboxTools } from "../subagents/sandbox-base.ts";
@@ -102,10 +102,10 @@ function defaultPromptMeta(promptRoot: string, toolsRoot: string): { memeTags: s
 /** 真实检索内核（search / bili_search / x_search / slang_lookup）：复用调研子代理的 createResearchSubagentTools，按 policy 裁剪可见面。 */
 function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: ExecuteWorkerTurnInput): SubagentTool[] {
   const names = new Set(["search", "bili_search", "x_search", "slang_lookup"]);
-  const bundle = loadAgentBundle(agentsRoot, "research");
+  const specs = loadAgentToolSpecs(agentsRoot, "worker/research-tools.json");
   const { tools } = createResearchSubagentTools({
     deps,
-    specs: bundle.tools,
+    specs,
     conversationId: input.conversationId,
     chatKey: input.chatKey,
     jobId: input.jobId,
@@ -137,14 +137,14 @@ function realMemeTools(
   messages: Record<string, string>,
   memeTags: readonly string[],
 ): SubagentTool[] {
-  const bundle = loadAgentBundle(agentsRoot, "meme-ingest");
+  const specs = loadAgentToolSpecs(agentsRoot, "worker/meme-ingest-tools.json");
   const allowed = new Set<string>();
   if (policy.memeRead) allowed.add("meme_search").add("meme_list");
   if (policy.memeAdd || policy.memeMasterManage) allowed.add("meme_add").add("meme_update");
   if (policy.memeMasterManage) allowed.add("meme_remove").add("meme_inbox_scan");
   const { tools } = createMemeManagerTools({
     deps,
-    specs: bundle.tools,
+    specs,
     conversationId: input.conversationId,
     jobId: input.jobId,
     refs: [],

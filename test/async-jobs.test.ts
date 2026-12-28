@@ -709,10 +709,22 @@ const submitLog: Array<{ convId: string; id: string; entry?: { kind: string }; c
 let nextGate: Promise<void> | undefined;
 
 state.models.streamSimple = ((model: { provider: string; id: string }, streamCtx: unknown, _opts?: { reasoning?: unknown }) => {
+  const ctxObj = streamCtx as { messages?: unknown[]; systemPrompt?: string };
+  if (typeof ctxObj.systemPrompt === "string" && ctxObj.systemPrompt.includes("群聊前置路由总闸")) {
+    // 群聊薄 Router 为无工具一次性调用：不消费 Speaker 的 nextGate，直接路由到 speaker
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      const msg = assistantMsg(model, [{ type: "text", text: '{"route":"speaker","reason":"mentioned"}' }], "stop");
+      stream.push({ type: "start", partial: msg });
+      stream.push({ type: "done", reason: msg.stopReason, message: msg });
+      stream.end(msg);
+    });
+    return stream;
+  }
   const latest = submitLog[submitLog.length - 1];
   const subId = latest?.id;
   const convId = latest?.convId ?? "";
-  const messages = (streamCtx as { messages?: unknown[] }).messages ?? [];
+  const messages = ctxObj.messages ?? [];
   modelCalls.push({
     subId,
     text: lastUserText(messages),

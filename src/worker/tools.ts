@@ -14,7 +14,7 @@ import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import type { ToolManifest } from "../tools/types.ts";
 import type { AgentToolSpec } from "../prompt/index.ts";
-import { loadAgentBundle, renderPromptMessage } from "../prompt/index.ts";
+import { loadAgentBundle, loadAgentToolSpecs, renderPromptMessage } from "../prompt/index.ts";
 import { createReadGuideTool } from "./guides.ts";
 import { loadWorkerToolSpecs, workerToolSpec } from "./specs.ts";
 import type { WorkerCapabilityPolicy } from "./types.ts";
@@ -25,12 +25,17 @@ const MEME_WRITE_GATED_TOOLS = new Set(["meme_add", "meme_update", "meme_remove"
 const DOWNLOAD_GATED_TOOLS = new Set(["magnet_download", "http_download"]);
 const EH_GATED_TOOLS = new Set(["eh_browse"]);
 /** 有独立领域 tools.json 的子代理包：其工具 Schema 在 Worker 内保持完整，不被 agents/worker/tools.json 的桩覆盖。 */
-const DOMAIN_TOOL_AGENT_BUNDLES = ["eh", "download", "meme-ingest"] as const;
+const DOMAIN_TOOL_AGENT_BUNDLES = ["eh", "download"] as const;
+const WORKER_DOMAIN_TOOL_FILES = ["worker/meme-ingest-tools.json"] as const;
 
 export function loadDomainToolSpecs(agentsRoot: string | undefined): ReadonlyMap<string, AgentToolSpec> {
+  const root = agentsRoot ?? AGENTS_ROOT;
   const map = new Map<string, AgentToolSpec>();
   for (const name of DOMAIN_TOOL_AGENT_BUNDLES) {
-    for (const spec of loadAgentBundle(agentsRoot ?? AGENTS_ROOT, name).tools) map.set(spec.name, spec);
+    for (const spec of loadAgentBundle(root, name).tools) map.set(spec.name, spec);
+  }
+  for (const rel of WORKER_DOMAIN_TOOL_FILES) {
+    for (const spec of loadAgentToolSpecs(root, rel)) map.set(spec.name, spec);
   }
   return map;
 }

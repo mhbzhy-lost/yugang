@@ -26,7 +26,7 @@ import {fileURLToPath} from "node:url";
 import {chatSandboxRoot, effectiveSandboxRoot} from "../src/channel/chat-sandbox.ts";
 import {type Conversation} from "@earendil-works/pi-durable";
 import type {AssistantMessage, Message, ToolResultMessage} from "@earendil-works/pi-ai";
-import {loadAgentBundle, loadPrompts} from "../src/prompt/index.ts";
+import {loadAgentBundle, loadAgentToolSpecs, loadPrompts} from "../src/prompt/index.ts";
 import {loadToolManifests} from "../src/tools/manifest.ts";
 import {mergeToolMessages} from "../src/tools/loader.ts";
 import {createAsyncJobCoordinator} from "../src/app/async-jobs.ts";
@@ -362,12 +362,12 @@ test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / s
   const kernelSearch = JSON.parse(readFileSync(join(ROOT, "src", "tools", "search", "schema.json"), "utf8")).parameters as ParamsShape;
   // 与主鱼内核 schema 同形（去掉 description 后逐字相同；EH 版按子代理声明惯例显式收口 additionalProperties: false），描述文案贴合反查 EH tag 场景
   assert.deepEqual(shapeOf(search!.parameters as ParamsShape), { ...shapeOf(kernelSearch), additionalProperties: false }, "EH 子代理 search 的参数面与 src/tools/search/schema.json 同形");
-  const researchBundle = loadAgentBundle(join(ROOT, "agents"), "research");
+  const researchTools = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
   const { additionalProperties: kernelAp, ...kernelRest } = shapeOf(kernelSearch);
-  const { additionalProperties: researchAp, ...researchRest } = shapeOf(researchBundle.tools.find((tool) => tool.name === "search")!.parameters as ParamsShape);
+  const { additionalProperties: researchAp, ...researchRest } = shapeOf(researchTools.find((tool) => tool.name === "search")!.parameters as ParamsShape);
   const { additionalProperties: ehAp, ...ehRest } = shapeOf(search!.parameters as ParamsShape);
   assert.deepEqual(ehRest, kernelRest, "与 src/tools/search/schema.json 同形（字段集 / 类型 / enum / required 逐字相同）");
-  assert.deepEqual(ehRest, researchRest, "与 agents/research/tools.json 的 search 参数面同形");
+  assert.deepEqual(ehRest, researchRest, "与 agents/worker/research-tools.json 的 search 参数面同形");
   assert.equal(kernelAp, undefined, "前置：主鱼内核 schema 不显式收口 additionalProperties");
   assert.equal(researchAp, undefined, "前置：调研子代理声明同样不显式收口");
   assert.equal(ehAp, false, "EH 子代理声明按子代理惯例显式 additionalProperties: false");

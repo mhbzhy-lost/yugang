@@ -634,8 +634,8 @@ test("媒体条件提示文案：外链与内联图报告式提示，缺 key 时
   const external = messages["round_external_link_hint"]!;
   assert.ok(external.startsWith("外链："));
   assert.ok(external.includes("video 不支持"));
-  assert.ok(external.includes("dispatch"));
-  assert.ok(external.includes("未看勿脑补"));
+  assert.ok(external.includes("read_link"));
+  assert.ok(external.includes("未查前勿脑补"));
   assert.ok(!external.includes("绝不用 sandbox/browser"), "不得与用户意图相反地禁止 sandbox/browser");
   assert.ok(!external.includes("绝不用 look / video"));
   assert.ok(!external.includes("别主动打开"), "外链是「按需」而非「别主动」");
@@ -1157,7 +1157,6 @@ test("finalizeRoundText：双块隔离、共享 nonce、不被引用原文挤掉
     assert.doesNotMatch(val, /[（）()]/, `${key} 不得含中英文圆括号：${val}`);
   }
   assert.ok(!messages["zero_egress_nudge"]!.includes("\\n"), "zero_egress_nudge 不得含字面 \\n");
-  assert.ok(!messages["speaker_legacy_silent_token"]!.includes("\\n"), "speaker_legacy_silent_token 不得含字面 \\n");
 });
 
 test("neutralizeSpoofedHostTags + detectPromptInjection：覆盖 <system-reminder> 及变体", () => {

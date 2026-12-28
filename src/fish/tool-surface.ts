@@ -56,7 +56,7 @@ export function skipsSeenLinkHarvest(name: string): boolean {
     name === "recall_messages" ||
     name === "read_stream" ||
     name === "grep_stream" ||
-    name === "submit_situation_brief"
+    name === "read_link"
   );
 }
 
@@ -147,11 +147,6 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     // 末条自言禁言（决策 24）：宿主事实回调，say_* 的 ambient/injection 轮素材分享校验消费
     ...(options.ttsOf ? { ttsOf: options.ttsOf } : {}),
     ...(options.onSayCall ? { onSayCall: options.onSayCall } : {}),
-    ...(options.onSituationBrief ? { onSituationBrief: options.onSituationBrief } : {}),
-    ...(options.readGroupStream ? { readGroupStream: options.readGroupStream } : {}),
-    ...(options.grepGroupStream ? { grepGroupStream: options.grepGroupStream } : {}),
-    ...(options.streamMsgIdsOf ? { streamMsgIdsOf: options.streamMsgIdsOf } : {}),
-    ...(options.onStyleGateRejected ? { onStyleGateRejected: options.onStyleGateRejected } : {}),
     ...(options.onLongWork ? { onLongWork: options.onLongWork } : {}),
     ...(options.onDrawStage ? { onDrawStage: options.onDrawStage } : {}),
     ...(options.onOutboundEnqueued ? { onOutboundEnqueued: options.onOutboundEnqueued } : {}),

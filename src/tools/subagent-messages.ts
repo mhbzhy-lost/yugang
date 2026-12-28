@@ -15,6 +15,7 @@ export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "meme", "meme_import", "meme_add",
   "read", "write", "edit", "grep", "bash",
   "remind", "screenshot_messages", "recall_messages",
+  "read_stream", "grep_stream",
 ]);
 
 /** 内部包 messages.json 的静态拷贝（按源码包根定位，与 prompts.root 无关；只读，绝不外泄给主鱼）。 */

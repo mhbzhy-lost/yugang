@@ -14,11 +14,12 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { CHATLOG_DIR, MEMORY_VECTORS_PATH, RECALL_TOMBSTONES_DIR } from "../paths.ts";
 import { modelsGroupOverrideKey, resolveSubagentModelChain, resolveThinking, type FishModelConfig, type FishModelsSelection } from "../model/config.ts";
+import { withScopedTemperature } from "../model/models.ts";
 import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { createRecentMessagesOf } from "../fish/tool-surface.ts";
-import { loadDefaultMessages, renderPromptMessage } from "../prompt/index.ts";
+import { loadDefaultMessages } from "../prompt/index.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
@@ -27,9 +28,6 @@ import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
-import { renderMemoryTranscriptFromStreamEvents } from "../compact-group.ts";
-import { groupStreamHost } from "./group-stream-host.ts";
-import { replayNow } from "./replay-hooks.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { ChatsDoc, WatchDoc } from "../store.ts";
 import { resolveGeminiSearchConfig } from "../external/x-search.ts";
@@ -122,8 +120,6 @@ export interface BootRoundView {
   bypassOf: (roundId: string) => BypassPayload | undefined;
   /** 进入 say_* 的 execute 时计数；带 summary 的调用 = 已成功入队的出站摘要（只记摘要、不再计数）。 */
   onSayCall: (roundId: string, summary?: string) => void;
-  /** 群聊主鱼 `submit_situation_brief` 写入的交棒简报（按轮 subId 暂存，每拍清空）。 */
-  onSituationBrief?: (roundId: string, brief: import("@yugang/context").SituationBrief) => void;
   roundConvOf: (roundId: string) => Conversation | undefined;
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（dispatch_meme_ingest 群友路径「本轮」机械凭据）；没附过图的轮为 undefined。 */
   mediaRefsOf?: (roundId: string) => readonly string[] | undefined;
@@ -214,15 +210,9 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
     const deliverDrawnOutbound: NonNullable<FishOptions["deliverOutbound"]> = async (conversationId, payloads) => {
       if (drawRemoteAbort.signal.aborted) return;
       const fish = getFish();
-      const targetChatKey = chatKeyFor(conversationId);
       for (const payload of payloads) {
         if (drawRemoteAbort.signal.aborted) return;
         await fish.enqueue(conversationId, payload, { recordTranscript: true });
-        if (targetChatKey && isGroupChatKey(targetChatKey)) {
-          const mediaTag = payload.media ? renderPromptMessage(fish.prompts.messages, "inbound_image_ref", { ref: payload.media }) : "";
-          const text = [...payload.items, ...(mediaTag ? [mediaTag] : [])].join(" ").trim();
-          if (text) groupStreamHost.appendSelf(targetChatKey, { text, at: replayNow() });
-        }
       }
       if (!drawRemoteAbort.signal.aborted) await drainLoop();
     };
@@ -233,9 +223,19 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       throw new Error("离线回放：renderQqScreenshot 不应被真实执行（screenshot_messages 应被 mock 拦截）");
     };
 
+    const scopedSpeakerModels = withScopedTemperature(models, (model, opts) => {
+      const sid = opts?.sessionId;
+      if (!sid) return undefined;
+      const chatKey = chatKeyFor(sid);
+      if (!chatKey) return undefined;
+      const active = effectiveMainForChat(chatKey);
+      if (active.providerId !== model.provider || active.modelId !== model.id) return undefined;
+      return active.temperature;
+    });
+
     const baseOptions: FishOptions = {
       storage: await openNodeSqliteStorage(join(HOME, "fish.db")),
-      models,
+      models: scopedSpeakerModels,
       model: mainModel,
       thinkingLevel: resolveThinking(fishConfig().config.thinking, modelSelection.main),
       // 会话级主模型与思考档位（models.byGroup）：按会话的 chatKey 现解析；未覆盖的会话回落上面的全局 model / thinkingLevel
@@ -429,10 +429,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       },
       engagementOf: (chatKey: string) => engageModeOf(chatKey, groupsByPlatform),
       onSayCall: (roundId, summary) => roundView.onSayCall(String(roundId), summary),
-      onSituationBrief: (roundId, brief) => roundView.onSituationBrief?.(String(roundId), brief),
-      readGroupStream: (roundId, args) => groupStreamHost.readForRound(roundId, args),
-      grepGroupStream: (roundId, args) => groupStreamHost.grepForRound(roundId, args),
-      streamMsgIdsOf: (roundId) => groupStreamHost.allowedMsgIdsOf(roundId),
       onLongWork: (tool, submissionId) => {
         const round = submissionId === undefined || submissionId === null ? "" : String(submissionId);
         const conv = round === "" ? undefined : roundView.roundConvOf(round);
@@ -492,29 +488,12 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       compact: {
         model: mainModel,
         maxTokens: compactTokenLimitOf(fishConfig().config.compact, modelSelection.main.providerId, modelSelection.main.modelId),
-        // 阈值与换页 / 记忆抽取模型按会话现解析（models.byGroup）：按当前实际生效模型计算阈值
+        // 群聊与私聊统一按热配置 compact.maxTokens / byModel 换页
         limits: (conversationId) => {
           const chatKey = conversationId === undefined ? undefined : chatKeyFor(conversationId);
           const main = modelsForChat(chatKey).main;
           const active = effectiveMainForChat(chatKey) ?? main;
-         return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, active.providerId, active.modelId) };
-       },
-        // 群聊按事件流读取条数直接起新页（零摘要）；私聊返回 undefined，保持 token 阈值 + 摘要换页不变
-        groupPagePolicy: (conversationId) => {
-          const chatKey = conversationId === undefined ? undefined : chatKeyFor(conversationId);
-          if (!chatKey || !isGroupChatKey(chatKey)) return undefined;
-          return {
-            readCount: groupStreamHost.readCountInPage(chatKey),
-            maxReadMessages: fishConfig().config.compact.groupReadMessages,
-            onReset: () => groupStreamHost.resetPageReadCount(chatKey),
-            takeMemoryTranscript: () => {
-              const snap = groupStreamHost.snapshotEventsForMemory(chatKey);
-              return {
-                transcript: renderMemoryTranscriptFromStreamEvents(chatKey, snap.events, getFish().prompts.messages),
-                commit: () => groupStreamHost.markExtractedUpTo(chatKey, snap.upToSeq),
-              };
-            },
-          };
+          return { maxTokens: compactTokenLimitOf(fishConfig().config.compact, active.providerId, active.modelId) };
         },
         modelOf: (conversationId) => {
           const chatKey = chatKeyFor(conversationId);

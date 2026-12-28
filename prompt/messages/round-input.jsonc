@@ -89,12 +89,12 @@
     // 经 renderTemplate 严格替换（缺变量抛错）；browseWindow/browseTopic 同时钉在轮触发上。有消息的拍
     // 走标准消息列表（message_group_header），旧的 ctx_engage_* 系 key 已随开窗机制删除。
     "ctx_browse_active_header": "[主动交流机会]",
-    "ctx_browse_active_line": "当前没有新消息，轮到你主动活跃一下气氛。本次方向：{{topic}}（自主派单时不必先在群里预告，等结果回来再决定要不要发）。",
-    "ctx_browse_actions_header": "[可选动作]",
-    "ctx_browse_action_1": "1. 直接开口：顺着本次方向或群里最近的话题抛个随感、开个话头，用 say_words / say_meme / say_voice 聊两句。",
-    "ctx_browse_action_2": "2. 逛 B 站分享：派 dispatch 去 B 站找个视频，拿到链接后用 video 看过，觉得有意思再用 say_words 带看法分享到群里。",
-    "ctx_browse_action_3": "3. 冲浪搬新鲜事：派 dispatch 搜一下最近的热点动态、新游/新番情报、圈内热梗或 X 上的有趣帖子，有看头的话用 say_words 丢进群里聊。",
-    "ctx_browse_action_4": "4. 翻旧账捞话头：派 dispatch 翻翻群里早前的聊天记录，捡起没聊完的坑、立过的 flag 或老梗，顺手用 say_words / say_meme 接茬。",
+    "ctx_browse_active_line": "当前群聊安静，可结合方向「{{topic}}」或群内近期话题主动活跃气氛；无自然话题时仅输出 [潜水]。",
+    "ctx_browse_actions_header": "[可选方式]",
+    "ctx_browse_action_1": "1. 直接发话：顺着本次方向或近期群聊话题，用 say_words 抛出短句随感或开个轻话头。",
+    "ctx_browse_action_2": "2. 抛图互动：用 say_meme 发一张契合当下氛围的表情包带动气氛。",
+    "ctx_browse_action_3": "3. 语音搭话：已配音色且适合口语短句时，用 say_voice 随意打个招呼或抛一句感想。",
+    "ctx_browse_action_4": "4. 保持安静：若当下没有自然切入点，不调用工具，直接输出 [潜水]。",
   },
   "draw_placeholder": {
     "bypass_placeholder": "（一条画图指令：图片的细节发送者已单独指定，直接用 dispatch 派一张就好）",
@@ -107,7 +107,7 @@
   },
   "round_reminders": {
     "round_inline_image_hint": "图片：压缩图已附末尾，直接看勿用 look，改图传 inbound 路径。",
-    "round_external_link_hint": "外链：非 B 站外链，video 不支持；看正文派 dispatch，未看勿脑补。",
+    "round_external_link_hint": "外链：非 B 站外部网页链接，video 不支持；需查阅正文时调用 read_link，未查前勿脑补。",
     "round_forward_attachment_hint": "合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。",
     // 必答轮（@ / 私聊）零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
     // 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
@@ -140,69 +140,7 @@
     "qq_face_fallback": "[表情#{{key}}]",
     "qq_mface_generic": "[动画表情]",
     "qq_mface_named": "[动画表情：{{name}}]",
-    "persona_engage_heading": "## 开口分寸",
-  },
-
-  // 群聊大脑 / 零工具 Speaker（agents/group-brain、agents/group-speaker；渲染在 @yugang/context 的 renderSpeakerUserPrompt，
-  // 接线在 src/app/context-templates.ts）。brain_* 是 Speaker user prompt 的全部模板，键集与 ContextTemplates 逐字段对齐；
-  // speaker_* / brain_fallback_* 是宿主侧协议常量与回退文案。{{var}} 经 renderTemplate 严格替换（缺变量抛错）。
-  "brain_speaker_context": {
-    // 当前拍（原始群聊原话）的标题与简报各字段的标签
-    "brain_beat_label": "眼前这一拍群聊原话：\n",
-    "brain_brief_header": "情境简报：\n",
-    "brain_scene_label": "现场：",
-    "brain_action_label": "判定：",
-    "brain_handoff_action": "值得你看一眼，说不说由你定",
-    "brain_ignore_action": "与本拍无关",
-    "brain_reason_label": "缘由：",
-    "brain_threads_header": "话题：\n",
-    "brain_thread_line": "- {{topic}}（消息 {{msgIds}}）\n",
-    "brain_references_header": "指代：\n",
-    "brain_reference_line": "- [{{kind}}] 消息 {{msgId}} → 指向 {{targets}}：{{note}}\n",
-    "brain_focus_label": "重点消息：",
-    // 社交场（@yugang/context 的 SocialSnapshot）：窗口、条数、活跃人数、我方占比、安静拍数、一对一状态
-    "brain_social_header": "社交场：\n",
-    "brain_social_line": "近 {{windowMin}} 分钟 {{messageCount}} 条，{{activeSpeakers}} 人在说话，我方占 {{selfShare}}，已安静 {{quietBeats}} 拍；一对一：{{oneOnOne}}\n",
-    "brain_one_on_one_active": "正在和某个人一来一回（已交替 {{alternations}} 次）",
-    "brain_one_on_one_idle": "无",
-    // 我方在刚才几拍里说过的话
-    "brain_self_header": "我方刚才说过：\n",
-    "brain_self_line": "- {{text}}\n",
-    // 近窗群聊历史
-    "brain_history_header": "近窗群聊：\n",
-    "brain_message_line": "[m:{{msgId}}] {{name}}（{{time}}）：{{text}}\n",
-    "brain_msg_id_open": "[m:",
-    "brain_msg_id_close": "]",
-    "brain_msg_id_separator": "] [m:",
-    // 零工具 Speaker 的输出协议常量与宿主侧回退文案
-    "speaker_silent_token": "[沉默]",
-    // 兼容旧人格文案的防御性兜底：Speaker 输出该遗留令牌同样判沉默（不入群、不补跑）
-    "speaker_legacy_silent_token": "[潜水]",
-    "speaker_reply_prefix": "[引用:",
-    "speaker_voice_prefix": "[语音]",
-    "speaker_meme_prefix": "[表情包:",
-    "speaker_react_prefix": "[贴表情:",
-    "speaker_cap_voice": "语音可用：要发语音气泡时，在该行行首写 [语音] 加台词（200字内、无链接/代码、只写说出口的台词，不要括号动作）；与文字气泡一样可单独发或分条混排。",
-    "speaker_cap_meme": "表情包可用：要发表情包时，单独一行写 [表情包:编号]（编号只能从 <recall> 或下方备选表里选，严禁自编编号或路径）。",
-    "speaker_cap_react": "贴表情可用：要给某条消息贴 QQ 表情时，单独一行写 [贴表情:消息id:表情名]（id 用 [m:…] 里的数字，可单独贴表情也可配文字一起发）。",
-    "speaker_watched_memes_header": "本群特别关注专属表情包备选：",
-    "brain_fallback_scene": "本拍没有可用的客观分析，只有眼前这些原话。",
-    "brain_self_feedback_prefix": "我方刚说过：",
-    "speaker_must_reply_retry": "这一拍有人 @ 你，必须开口回应；刚才的回复没有发出任何内容，请重新直接写出要说的话，不要输出 [沉默]。",
-    "speaker_rejection_retry": "你刚才拟的回复未通过发送校验，本次未发出。\n草稿：\n{{draft}}\n报错原因：\n{{errors}}\n请按报错原因修正后直接重新输出要发到群里的话（仍须符合群聊口语与格式要求，不要解释）。",
-    "speaker_pace_shorten": "本拍简短收住，十来字以内一句带过即可。",
-    "speaker_pace_single": "本拍只发 1 条气泡即可，不要拆成多条。",
-    "speaker_pace_tiny": "本拍只给一个 2–5 字的极短反应即可，别展开。",
-    "speaker_pace_short": "本拍顺嘴回一句 6–10 字短句即可。",
-    "speaker_pace_multi": "本拍可以拆成 2 条短气泡说，中间用空行隔开。",
     "brain_identity_line": "当前群内机器人称呼：{{persona}}",
-  },
-  // 群聊三触发极短输入（src/app/rounds.ts 消费）：零正文的极短唤醒句，配合 read_stream / grep_stream 按需拉取纯日志 JSONL。
-  "brain_triggers": {
-    "brain_trigger_timed": "定时拍：看看群里的新消息（可检索范围 seq={{minSeq}}..{{maxSeq}}，锚点 seq={{anchorSeq}}，未读 {{unreadCount}} 条）\n场感：{{social}}{{extra}}",
-    "brain_trigger_mention": "必答拍：有人@你了，看看什么事（@消息 id={{mentionMsgId}} seq={{anchorSeq}}，可检索范围 seq={{minSeq}}..{{maxSeq}}）{{extra}}",
-    "brain_trigger_free": "自由拍：群里已经安静了一阵（参考方向：{{topic}}），可选动作：{{actions}}{{extra}}",
-    "brain_free_actions": "1) 构思自然话题直接 submit_situation_brief(handoff) 交给发声层；2) 用 dispatch 查点近期热梗/资讯再决定；3) 没必要强聊则直接 submit_situation_brief(ignore)",
   },
   // 群聊无状态薄 Router 输入模板（src/app/group-router.ts 消费）：仅传近窗纯文本、本拍纯文本、社交场统计与在途任务。
   "group_router_input": {
@@ -210,6 +148,9 @@
     "router_beat_header": "本拍新增消息：",
     "router_social_line": "社交场：近 {{windowMin}} 分钟 {{messageCount}} 条，{{activeSpeakers}} 人发言，我方占比 {{selfShare}}，连续安静 {{quietBeats}} 拍，一对一={{oneOnOne}}，mustAnswer={{mustAnswer}}",
     "router_inflight_line": "当前在途后台任务：{{summary}}",
+    "router_browse_worker_task": "群聊主动活跃（方向：{{topic}}）：去搜寻近期有趣的热点动态、B站视频或圈内新鲜事，挑一条最值得分享的内容给出精炼事实摘要与真实链接。",
+    "router_worker_media_note": "（后台已直接发送 {{count}} 张产物图片到群聊）",
+    "router_worker_result_failed": "后台任务执行未完成：{{error}}",
   },
   // 进模型 · 语音出口提醒（自 2026-12-27 群聊单轨切换后只供 Speaker / 私聊宿主注入）
   "voice_hints": {

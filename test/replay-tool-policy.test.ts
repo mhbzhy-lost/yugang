@@ -36,7 +36,7 @@ describe("replay-tool-policy", () => {
     assert.equal(resolveToolMode(policy, "dispatch_research"), "mock");
     assert.equal(resolveToolMode(policy, "say_words"), "real");
     assert.equal(resolveToolMode(policy, "react"), "real");
-    assert.deepEqual(REPLAY_DEFAULT_REAL_TOOLS, ["say_words", "say_media", "say_meme", "react", "read_stream", "grep_stream", "submit_situation_brief"]);
+    assert.deepEqual(REPLAY_DEFAULT_REAL_TOOLS, ["say_words", "say_media", "say_meme", "react"]);
   });
 
   it("rejects conflicting tool in both mock and real", () => {
