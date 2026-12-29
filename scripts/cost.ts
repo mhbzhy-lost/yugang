@@ -172,6 +172,7 @@ function price(input: number, cacheRead: number, output: number, currency: "CNY"
 
 /** 内置默认单价（每百万 tokens），键为裸模型名或 `*` 通配前缀。 */
 export const DEFAULT_PRICES: Readonly<Record<string, PriceEntry>> = {
+  "gemini-helium": price(1.5, 0.075, 7.5, USD),
   "gemini-4-hydrogen": price(1.5, 0.075, 7.5, USD),
   "glm-5.4": price(8, 2, 28, CNY),
   "glm-5.3": price(8, 2, 28, CNY),
@@ -194,6 +195,9 @@ export type ResolvedPrice = { price: PriceEntry; source: PriceSource } | { price
 /** 辅助模块 → 默认计价模型。 */
 export const AUX_PRICED_MODEL: Readonly<Record<string, string>> = {
   planner: "deepseek-v4.1-flash",
+  router: "deepseek-v4.1-flash",
+  worker: "deepseek-v4.1-flash",
+  "meme-suggest": "deepseek-v4.1-flash",
   embedding: "text-embedding-v4",
   slang: "deepseek-v4.1-flash",
   eh: "local",
@@ -823,10 +827,17 @@ export function readUsageJsonl(usageRoot: string, fromMs: number, toMs: number, 
   return out;
 }
 
-/** 主鱼行：非 `system:*` 桶且 conv 非 `subagent:*` / `coding*`。 */
+/** 主鱼行：非 `system:*` 桶且 conv 非 `system:*` / `subagent:*` / `coding*` / `router` / `worker`。 */
 export function isMainUsageRow(rec: UsageRecord): boolean {
   const conv = rec.conv ?? "";
-  return !rec.chat.startsWith("system:") && !conv.startsWith("subagent:") && !conv.startsWith("coding");
+  return (
+    !rec.chat.startsWith("system:") &&
+    !conv.startsWith("system:") &&
+    !conv.startsWith("subagent:") &&
+    !conv.startsWith("coding") &&
+    conv !== "router" &&
+    conv !== "worker"
+  );
 }
 
 export interface AuxClass {
@@ -838,6 +849,9 @@ export interface AuxClass {
 export function classifyAux(rec: UsageRecord): AuxClass {
   const conv = rec.conv ?? "";
   if (conv === "system:planner") return { module: "planner", pricedModel: AUX_PRICED_MODEL.planner! };
+  if (conv === "router") return { module: "router", pricedModel: AUX_PRICED_MODEL.router! };
+  if (conv === "worker") return { module: "worker", pricedModel: AUX_PRICED_MODEL.worker! };
+  if (conv === "system:meme-suggest") return { module: "meme-suggest", pricedModel: AUX_PRICED_MODEL["meme-suggest"]! };
   if (rec.chat.includes("-embed") || conv.includes("-embed")) return { module: "embedding", pricedModel: AUX_PRICED_MODEL.embedding! };
   if (rec.chat === "system:slang") return { module: "slang", pricedModel: AUX_PRICED_MODEL.slang! };
   if (conv.startsWith("subagent:eh")) return { module: "subagent:eh", pricedModel: "local" };
