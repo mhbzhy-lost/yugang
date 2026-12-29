@@ -1553,6 +1553,7 @@ export function buildGraphWithProfile(resolved: ResolvedDrawRequest, promptProfi
     ...(resolved.framing !== undefined ? { framing: resolved.framing } : {}),
     ...(resolved.spacing !== undefined ? { spacing: resolved.spacing } : {}),
     ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
+    ...(resolved.nsfw !== undefined ? { nsfw: resolved.nsfw } : {}),
     promptProfile,
   };
   if (usesDescriptionSeparator(resolved.backend.id)) {

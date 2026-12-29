@@ -36,6 +36,7 @@ import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/dr
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
+import { pickCloudDrawArgs } from "../src/tools/draw/cloud-args.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
@@ -959,4 +960,29 @@ test("双模式槽位：NSFW 下 pos 直通词与 role.inject 参与冲突避让
   const p2 = String(noDesc["7"]!.inputs.prompt);
   assert.ok(!p2.includes("explicit"), p2);
   assert.ok(p2.endsWith(", sunlight, flat colors, masterpiece, absurdres"), p2);
+});
+
+test("nsfw 开关端到端：resolveDrawRequest 保留布尔值并透传给后端、非布尔值抛 draw_nsfw、云端 pickCloudDrawArgs 把 null 归一为省略", () => {
+  const opts = { messages: {}, animaOnly: true, allowRef: false } as const;
+  const resolved = resolveDrawRequest({ prompt: "1girl, solo", nsfw: true, model: "DeltaMix 3.8B Q35 V6" }, opts);
+  assert.equal(resolved.nsfw, true);
+  const g = buildDrawGraph(resolved).graph;
+  assert.equal(String(g["7"]!.inputs.prompt), "1girl, solo, flat colors, masterpiece, absurdres");
+  assert.equal(String(g["8"]!.inputs.prompt), [...Q35_NSFW_NEGATIVE_TOKENS].join(", "));
+
+  const off = resolveDrawRequest({ prompt: "1girl, solo", nsfw: false, model: "DeltaMix 3.8B Q35 V6" }, opts);
+  assert.equal(off.nsfw, false);
+  assert.equal(String(buildDrawGraph(off).graph["7"]!.inputs.prompt), pos("1girl, solo"), "nsfw:false 逐字保持 SFW");
+
+  const omitted = resolveDrawRequest({ prompt: "1girl, solo", model: "DeltaMix 3.8B Q35 V6" }, opts);
+  assert.ok(!Object.hasOwn(omitted, "nsfw"), "未传 nsfw 时不得凭空出现该键");
+
+  assert.throws(
+    () => resolveDrawRequest({ prompt: "1girl, solo", nsfw: "yes" as unknown as boolean, model: "DeltaMix 3.8B Q35 V6" }, opts),
+    /draw_nsfw/,
+  );
+
+  assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: null }, {}).nsfw, undefined);
+  assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: true }, {}).nsfw, true);
+  assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: false }, {}).nsfw, false);
 });

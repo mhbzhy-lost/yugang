@@ -39,6 +39,7 @@ export interface DrawToolArgs {
   ref?: string;
   hd?: boolean;
   fast?: boolean;
+  nsfw?: boolean;
   characters?: string[];
   character?: string;
   clothes?: boolean;

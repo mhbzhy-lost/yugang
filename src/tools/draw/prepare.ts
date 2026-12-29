@@ -41,6 +41,8 @@ export interface DrawArgs {
   framing?: DrawMultiFraming;
   spacing?: "together" | "apart";
   placement?: DrawMultiPlacement;
+  /** 可选：R18 裸露 / 露点 / 性行为画面传 true，启用底模专属 NSFW 去油配置；日常 SFW 省略。 */
+  nsfw?: boolean;
 }
 
 /** 双人管线单侧输入：可选角色 key + 可选 clothes / shoes + 必填外貌描述。 */
@@ -84,6 +86,7 @@ export interface ResolvedDrawRequest {
   readonly framing?: DrawMultiFraming;
   readonly spacing?: "together" | "apart";
   readonly placement?: DrawMultiPlacement;
+  readonly nsfw?: boolean;
 }
 
 /** buildDrawGraph 的运行时注入项：ref 图名、角色卡参考图/轻 LoRA/tag 与入站 `pos:` / `neg:` 直通词（与 BypassPayload 同形）。 */
@@ -303,6 +306,7 @@ export function roleLoraTargetOf(backend: Pick<DrawBackend, "id" | "loraFamily" 
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
 export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): ResolvedDrawRequest {
   const { messages } = opts;
+  if (args.nsfw !== undefined && typeof args.nsfw !== "boolean") throw new Error(messages["draw_nsfw"] ?? "draw_nsfw");
   const { positive, layoutPrompt, description } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
 
   let backendId: string;
@@ -419,6 +423,7 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     ...(args.framing !== undefined ? { framing: args.framing } : {}),
     ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
     ...(args.placement !== undefined ? { placement: args.placement } : {}),
+    ...(args.nsfw !== undefined ? { nsfw: args.nsfw } : {}),
   };
 }
 
@@ -460,5 +465,6 @@ export function buildDrawGraph(resolved: ResolvedDrawRequest, runtime: BuildDraw
     ...(resolved.placement !== undefined ? { placement: resolved.placement } : {}),
     ...(runtime.pos !== undefined ? { pos: runtime.pos } : {}),
     ...(runtime.neg !== undefined ? { neg: runtime.neg } : {}),
+    ...(resolved.nsfw !== undefined ? { nsfw: resolved.nsfw } : {}),
   });
 }

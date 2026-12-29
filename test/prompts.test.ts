@@ -526,7 +526,8 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
   // 11 键 + reset：拍平后画师自己写双轨参数；prompt 必填，默认双轨底模下 layout_prompt 由内核校验必填；description 为可选自然语言区
-  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "nsfw", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.equal(schema.parameters.properties.nsfw?.type, "boolean");
   assert.deepEqual(schema.parameters.required, ["prompt"]);
   assert.equal(schema.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);

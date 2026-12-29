@@ -59,5 +59,6 @@
   "draw_card_unavailable": "角色卡或风格锚点资产未就绪，请去掉 characters 纯描述画，或联系主人补齐资产",
   "draw_card_prefer_characters": "角色 {{key}} 已有落盘角色卡，不能走无卡 LoRA 兜底（d=0.75 精修会丢失角色卡还原度）：请改为 characters: [\"{{key}}\"]（最多 3 个），并去掉 character / clothes / shoes；只有用户消息【可用角色 LoRA 兜底】列表里的无卡角色才传 character",
   "draw_dispatch_timeout": "画师生图超时",
-  "draw_dispatch_no_output": "画师没有产出任何图片"
+  "draw_dispatch_no_output": "画师没有产出任何图片",
+  "draw_nsfw": "nsfw 开关必须是 true 或 false（仅裸露 / 露点 / 性行为等 R18 画面传 true，日常与泳装轻度擦边省略）"
 }

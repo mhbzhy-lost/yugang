@@ -842,10 +842,10 @@ test("取消围栏、outbox 机械直发与 fallback、Schema/文案/文档/runt
   const uncertain = await hAbort.expectReject({ prompt: "1girl" }, "conv-abort", "r1");
   assert.equal(uncertain, hAbort.prompts.messages["draw_uncertain"]);
 
-  // 4. draw manifest 收敛为 12 键（11 键画图参数含可选 description + reset；无 model / style）；messages.json 清理
+  // 4. draw manifest 收敛为 13 键（11 键画图参数含可选 description + 可选 nsfw + reset；无 model / style）；messages.json 清理
   const drawManifest = hOk.manifests.get("draw")!;
   const props = (drawManifest.parameters as { properties: Record<string, unknown> }).properties;
-  assert.deepEqual(Object.keys(props).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.deepEqual(Object.keys(props).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "nsfw", "prompt", "ratio", "ref", "reset", "shoes"]);
   assert.deepEqual((drawManifest.parameters as { required?: string[] }).required, ["prompt"]);
   assert.equal((drawManifest.parameters as { additionalProperties?: unknown }).additionalProperties, false);
   assert.equal(existsSync(join(ROOT, "src", "tools", "draw", "interaction-presets.json")), false);
