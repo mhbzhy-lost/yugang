@@ -97,10 +97,18 @@ test("当轮结算立刻剥离图片：本轮模型可见、下一轮零图片�
     });
 
     const seenImagesPerCall: number[] = [];
+    // 同跳并行一个必然失败的 look（越界路径）：工具错误不 terminate，本轮照常继续到第二跳，
+    // 因此仍能验证「当轮工具多步推理期间模型应能看到本轮图片」
     faux.setResponses([
       (reqCtx) => {
         seenImagesPerCall.push(countImageBlocks(reqCtx.messages));
-        return fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["看到了"] }] })], { stopReason: "toolUse" });
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("say_words", { replies: [{ messages: ["看到了"] }] }),
+            fauxToolCall("look", { ref: "/etc/passwd" }),
+          ],
+          { stopReason: "toolUse" },
+        );
       },
       (reqCtx) => {
         seenImagesPerCall.push(countImageBlocks(reqCtx.messages));

@@ -154,7 +154,8 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       const text = renderTemplate(requireMessage(deps.prompts.messages, "say_meme_sent"), {
         caption: matched.entry.caption,
       });
-      return { output: [{ type: "text", text }] };
+      // 消尾跳：出口成功即收束本轮；失败一律 throw（不 terminate）。
+      return { output: [{ type: "text", text }], control: { terminate: true } };
     },
   });
 }

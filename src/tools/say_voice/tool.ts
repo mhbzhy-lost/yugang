@@ -109,7 +109,11 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
       // 真正入队成功（入队失败会在上面删音频并抛出）：出站摘要交给宿主
       // 摘要只记剥离标签后的纯台词：标签是给 TTS 的控制符，不进上下文 / 长期记忆
       noteSayEnqueued(deps, round, plainSpoken);
-      return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+      // 消尾跳：出口成功即收束本轮；失败一律 throw（不 terminate）。
+      return {
+        output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }],
+        control: { terminate: true },
+      };
     },
   });
 }

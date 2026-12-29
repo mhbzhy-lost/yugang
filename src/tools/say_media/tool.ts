@@ -138,7 +138,11 @@ export function createSayMediaTool(manifest: ToolManifest, deps: ToolPackageDeps
       } catch {
         // 指纹记录 fail-open，绝不阻断发送回执
       }
-      return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+      // 消尾跳：出口成功即收束本轮；失败一律 throw（不 terminate）。
+      return {
+        output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }],
+        control: { terminate: true },
+      };
     },
   });
 }

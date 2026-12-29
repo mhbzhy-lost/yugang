@@ -243,8 +243,11 @@ function isSpeakerCall(ctxArg: unknown): boolean {
   return (ctx.messages?.length ?? 0) === 1 && ctx.tools === undefined;
 }
 
-/** Speaker 群聊发言：调 say_words 工具。 */
-function brainHandoff(model: { provider: string; id: string; api?: string }, text = "收到") {
+/**
+ * Speaker 群聊发言：调 say_words 工具。
+ * keepGoing：同跳并行一个必然失败的 look（越界路径，工具错误不 terminate），用于需要「本轮仍有收尾跳」的用例。
+ */
+function brainHandoff(model: { provider: string; id: string; api?: string }, text = "收到", keepGoing = false) {
   return makeStream(
     assistantMsg(
       model,
@@ -255,6 +258,9 @@ function brainHandoff(model: { provider: string; id: string; api?: string }, tex
           name: "say_words",
           arguments: { replies: [{ messages: [text] }] },
         },
+        ...(keepGoing
+          ? [{ type: "toolCall" as const, id: "tc-say-keep", name: "look", arguments: { ref: "/etc/passwd" } }]
+          : []),
       ],
       "toolUse",
     ),
@@ -451,7 +457,11 @@ test("Review Focus #3：私聊已开口轮（sayCount > 0）收尾 model_error �
     called.push(key);
     const hadToolResult = hasToolResultThisTurn(ctxArg.messages);
     if (!hadToolResult) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { replies: [{ messages: ["我已经说话了"] }] } }], "toolUse"));
+      // 同跳并行一个必然失败的 look（越界路径，工具错误不 terminate），保留收尾跳以观察尾流 model_error
+      return makeStream(assistantMsg(model, [
+        { type: "toolCall", id: "tc1", name: "say_words", arguments: { replies: [{ messages: ["我已经说话了"] }] } },
+        { type: "toolCall", id: "tc1-keep", name: "look", arguments: { ref: "/etc/passwd" } },
+      ], "toolUse"));
     }
     // 尾流报 model_error
     return makeStream(assistantMsg(model, [], "error", "SSE 流中断/无响应超时（5s）"));
@@ -872,7 +882,7 @@ test("候选循环合并回归 #2：context_overflow 强制换页后的重投—
       if (!hadToolResult && calls.filter((c) => c === key).length === 1) {
         return makeStream(assistantMsg(model, [], "error", "context_length_exceeded"));
       }
-      if (!hadToolResult) return brainHandoff(model);
+      if (!hadToolResult) return brainHandoff(model, "换页后收到", true);
       return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
     }) as unknown as typeof state.models.streamSimple;
     const status = await runtime.submitRound({
@@ -1020,7 +1030,10 @@ test("双模型链 (a)：M1 open、M2 closed、忙态轮沿用 M1 失败时故�
         ? assistantMsg(model, [], "error", "SSE 首包无响应超时（25s）")
         : hadToolResult
           ? assistantMsg(model, [{ type: "text", text: "ok" }], "stop")
-          : assistantMsg(model, [{ type: "toolCall", id: "tc-2a", name: "say_words", arguments: { replies: [{ messages: ["r1"] }] } }], "toolUse");
+          : assistantMsg(model, [
+              { type: "toolCall", id: "tc-2a", name: "say_words", arguments: { replies: [{ messages: ["r1"] }] } },
+              { type: "toolCall", id: "tc-2a-keep", name: "look", arguments: { ref: "/etc/passwd" } },
+            ], "toolUse");
       if (msg.stopReason === "error") {
         stream.push({ type: "error", reason: "error", error: msg });
         stream.end(msg);
@@ -1150,7 +1163,10 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
         ? assistantMsg(model, [], "error", "SSE 首包无响应超时（25s）")
         : hadToolResult
           ? assistantMsg(model, [{ type: "text", text: "ok" }], "stop")
-          : assistantMsg(model, [{ type: "toolCall", id: "tc-2c", name: "say_words", arguments: { replies: [{ messages: ["r"] }] } }], "toolUse");
+          : assistantMsg(model, [
+              { type: "toolCall", id: "tc-2c", name: "say_words", arguments: { replies: [{ messages: ["r"] }] } },
+              { type: "toolCall", id: "tc-2c-keep", name: "look", arguments: { ref: "/etc/passwd" } },
+            ], "toolUse");
       if (msg.stopReason === "error") {
         stream.push({ type: "error", reason: "error", error: msg });
         stream.end(msg);

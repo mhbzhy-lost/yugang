@@ -560,13 +560,16 @@ test("say_* 每轮硬上限 SAY_ROUND_LIMIT（6）次静默熔断：四工具任
     assert.equal(SAY_ROUND_LIMIT, 6);
     // 同一轮四个出口工具混合调用满 SAY_ROUND_LIMIT 次均落进 outbox，第 7 次以 say_once 拒绝，不 emit
     const texts = ["头一句", "", "第三句", "第四句", "第五句", "第六句"];
+    // 每跳并行一个必然失败的 look（越界路径）：工具错误不 terminate，轮次照常继续到下一跳，
+    // 使一轮内仍能跑满 SAY_ROUND_LIMIT + 1 次 say_*；第 7 次 say_words 被熔断（抛错）同样不 terminate
+    const keepGoing = fauxToolCall("look", { ref: "/etc/passwd" });
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["头一句"] }] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_media", { media: "gen/a.png" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第三句"] }] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第四句"] }] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第五句"] }] })], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第六句"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["头一句"] }] }), keepGoing], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_media", { media: "gen/a.png" }), keepGoing], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第三句"] }] }), keepGoing], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第四句"] }] }), keepGoing], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第五句"] }] }), keepGoing], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第六句"] }] }), keepGoing], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["第七句"] }] })], { stopReason: "toolUse" }),
       fauxAssistantMessage("说完了"),
     ]);

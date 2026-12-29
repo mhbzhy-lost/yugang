@@ -87,8 +87,10 @@ export function createReactTool(manifest: ToolManifest, deps: ToolPackageDeps): 
 
       await react(api.conversationId, resolved.id, targetId);
       recordReact(api.conversationId, resolved.id, ts);
+      // 消尾跳：贴表情即完成本轮表态，成功即收束；失败一律 throw（不 terminate）。
       return {
         output: [{ type: "text", text: renderTemplate(deps.prompts.messages["react_ok"] ?? "", { label: resolved.label, id: resolved.id }) }],
+        control: { terminate: true },
       };
     },
   });

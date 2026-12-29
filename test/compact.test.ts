@@ -43,6 +43,14 @@ import { weeklyStats, weeklyStatsAsync } from "../src/records/stats.ts";
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 
+/**
+ * 出口工具成功即收束（control.terminate）：需要「本轮还有第二跳」的用例必须同跳并行一个
+ * 必然失败的 look（越界路径，工具错误不 terminate、不触网），才能保留原有的两跳模型调用形状。
+ */
+function nonTerminatingHop() {
+  return fauxToolCall("look", { ref: "/etc/passwd" });
+}
+
 function boot(compact: { maxTokens: number }) {
   const faux = fauxProvider();
   const models = createModels();
@@ -110,7 +118,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
 
     // 第一轮：faux usage 还没到阈值
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["在的"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["在的"] }] }), nonTerminatingHop()], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await root.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
@@ -122,7 +130,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
     // 第二轮：长消息把实际请求推过阈值；完整进入本轮后才换页
     const longMessage = "完整长消息".repeat(2500);
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["刚在刷手机"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["刚在刷手机"] }] }), nonTerminatingHop()], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:100] 群友: ${longMessage}\n> 消息结束` }, ctx)).wait(ctx);
@@ -266,7 +274,7 @@ test("latestRequestTokensFromView 跳过线上全零 usage 错误条目，换页
     });
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["收到"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["收到"] }] }), nonTerminatingHop()], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:10] 群友: ${"高图量消息".repeat(150)}\n> 消息结束` }, ctx)).wait(ctx);
@@ -322,7 +330,7 @@ test("maybeCompact 单次读取 conversation.context：未达阈值直接短路�
     });
 
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["先聊着"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["先聊着"] }] }), nonTerminatingHop()], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:1] 群友: ${"正常长对话".repeat(400)}\n> 消息结束` }, ctx)).wait(ctx);
@@ -372,7 +380,7 @@ test("maybeCompact 单次读取 conversation.context：未达阈值直接短路�
       },
     });
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["记住了"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["记住了"] }] }), nonTerminatingHop()], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
     await (await root.submit({ type: "input", content: "> 消息起始\n[m:2] 群友: 再聊一句\n> 消息结束" }, ctx)).wait(ctx);

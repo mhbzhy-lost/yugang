@@ -407,7 +407,12 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
           recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`, beatId);
         }
       }
-      return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };
+      // 消尾跳：纯出口工具成功即收束本轮（pi-durable 在本跳全部结果都 terminate 时不再发第二次模型请求）；
+      // 失败路径一律 throw（isError: true，不带 terminate），模型可原地纠错重试。
+      return {
+        output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }],
+        control: { terminate: true },
+      };
     },
   });
 }

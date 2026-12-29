@@ -138,18 +138,26 @@ test("react 已恢复：主鱼工具面挂载 react，模型传中文名经 face
     assert.ok(agent.tools.some((t) => t.name === "react"), "react 工具包已恢复（2026-12-21），必须回到主鱼工具面（静态 eager）");
     assert.ok(!agent.deferred.some((t) => t.name === "react"), "也不得在 deferred 中");
 
+    // 成功贴表情即收束（control.terminate）：单独一轮
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("react", { emoji: "滑稽" })], { stopReason: "toolUse" })]);
+    await (await root.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
+    assert.deepEqual(reactCalls, [{ emoji: "178", messageId: 7 }], "宿主收到解析后的标准 id 178（斜眼笑）与触发消息 id");
+    const view = await root.context(ctx);
+    const results = view.entries.filter((e) => e.kind === "pi.tool-result").map((e) => JSON.stringify((e as { model?: unknown }).model));
+    assert.equal(results.length, 1, JSON.stringify(results));
+    assert.ok(results[0]!.includes("已贴上 [斜眼笑]（#178）"), `成功回执带真实表情名：${results[0]}`);
+
+    // 失败（工具错误）不 terminate：同一轮照常继续到下一跳
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("react", { emoji: "滑稽" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxToolCall("react", { emoji: "😀" })], { stopReason: "toolUse" }),
       fauxAssistantMessage("完事"),
     ]);
-    await (await root.submit({ type: "input", content: "在吗" }, ctx)).wait(ctx);
-    assert.deepEqual(reactCalls, [{ emoji: "178", messageId: 7 }], "宿主收到解析后的标准 id 178（斜眼笑）与触发消息 id；被拒的那次绝不触达");
-    const view = await root.context(ctx);
-    const results = view.entries.filter((e) => e.kind === "pi.tool-result").map((e) => JSON.stringify((e as { model?: unknown }).model));
-    assert.equal(results.length, 2, JSON.stringify(results));
-    assert.ok(results[0]!.includes("已贴上 [斜眼笑]（#178）"), `成功回执带真实表情名：${results[0]}`);
-    assert.ok(results[1]!.includes("不认识的表情「😀」"), `别名表外的 emoji 以工具错误返回：${results[1]}`);
+    await (await root.submit({ type: "input", content: "再贴一个" }, ctx)).wait(ctx);
+    const after = await root.context(ctx);
+    const afterResults = after.entries.filter((e) => e.kind === "pi.tool-result").map((e) => JSON.stringify((e as { model?: unknown }).model));
+    assert.equal(afterResults.length, 2, JSON.stringify(afterResults));
+    assert.ok(afterResults[1]!.includes("不认识的表情「😀」"), `别名表外的 emoji 以工具错误返回：${afterResults[1]}`);
+    assert.deepEqual(reactCalls, [{ emoji: "178", messageId: 7 }], "被拒的那次绝不触达宿主 react 回调");
   } finally {
     await open.close();
   }

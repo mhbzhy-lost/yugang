@@ -558,6 +558,18 @@ async function boot(
 const sayWords = (text: string) => fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: [text] }] })], { stopReason: "toolUse" });
 const react = (emoji: string, quoteMsgId?: string) =>
   fauxAssistantMessage([fauxToolCall("react", quoteMsgId === undefined ? { emoji } : { emoji, quoteMsgId })], { stopReason: "toolUse" });
+/**
+ * react 成功即收束（control.terminate）：需要「贴完表情后同轮再 say_words」的用例，
+ * 必须同跳并行一个必然失败的 look（越界路径，工具错误不 terminate、不触网）才能继续到下一跳。
+ */
+const reactKeepGoing = (emoji: string, quoteMsgId?: string) =>
+  fauxAssistantMessage(
+    [
+      fauxToolCall("react", quoteMsgId === undefined ? { emoji } : { emoji, quoteMsgId }),
+      fauxToolCall("look", { ref: "/etc/passwd" }),
+    ],
+    { stopReason: "toolUse" },
+  );
 
 // ───────────────────────── 场景 ─────────────────────────
 
@@ -737,7 +749,7 @@ test("4. 能力降级：微信会话内模型调 react 以 platform_unsupported_
   const QQ_MARKER = "@鱼 看到没";
   const WX_MARKER = "看到没";
   const scripts = new Map<string, RoundScript>([
-    [QQ_MARKER, { steps: [react("比心", "6001"), sayWords("看到了")] }],
+    [QQ_MARKER, { steps: [reactKeepGoing("比心", "6001"), sayWords("看到了")] }],
     [WX_MARKER, { steps: [react("比心"), sayWords("看到了")] }],
   ]);
   const stack = await boot(scripts);
