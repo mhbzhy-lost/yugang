@@ -880,3 +880,232 @@ test("group-direct-round: handleGroupBeat 注入 5 分钟内 lastSelfLine，超 
   await coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg("3", "重置后")], recentContext: [], mustAnswer: false });
   assert.equal(seenLastSelf[2], undefined, "reset 后不得注入 lastSelfLine");
 });
+
+test("group-direct-round: route draw 无 @ 拍硬闸回落 speaker 且不调 dispatchDraw", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  let drawCalls = 0;
+  const metas: Array<{ mustAnswer: boolean; reason: string }> = [];
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "draw", task: "画一只猫", reason: "draw" }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      metas.push({ mustAnswer: meta.mustAnswer, reason: meta.reason });
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    dispatchDraw: async () => {
+      drawCalls += 1;
+      return { status: "ok", delivered: [] };
+    },
+    inFlightLocks: new Set<string>(),
+  });
+
+  const res = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "画一只猫")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(res.route, "speaker");
+  assert.equal(res.reason, "draw_requires_mention");
+  assert.equal(drawCalls, 0);
+  assert.deepEqual(metas, [{ mustAnswer: false, reason: "draw_requires_mention" }]);
+});
+
+test("group-direct-round: route draw 必答拍直派并合并 bypass / referenceMessages、释放画图锁、触发 onDrawResult", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const drawLocks = new Set<string>();
+  const seenReqs: unknown[] = [];
+  const seenResults: Array<{ status: string; delivered: readonly string[] }> = [];
+  const refMsg = msg("1", "先发一张图", { images: [{ ref: "inbound/prev.jpg" }] });
+  const bypass: BypassPayload = { pos: "1girl, cat ears", neg: "bad hands" };
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "draw", task: "把刚才那张改成夜景", reason: "改图" }),
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    dispatchDraw: async (req) => {
+      assert.equal(drawLocks.size, 1, "执行期间应持有画图独立单飞锁");
+      seenReqs.push(req);
+      return { status: "ok", delivered: ["out.png"] };
+    },
+    onDrawResult: async (_chatKey, res) => {
+      seenResults.push({ status: res.status, delivered: res.delivered });
+    },
+    inFlightLocks: new Set<string>(),
+    drawInFlightLocks: drawLocks,
+  });
+
+  const beatMsg = msg("2", "改一下", { mentionsBot: true, payload: bypass } as Partial<ChannelMessage>);
+  const out = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [beatMsg],
+    recentContext: [refMsg],
+    mustAnswer: true,
+  });
+  assert.equal(out.route, "draw");
+  if (out.route !== "draw") return;
+  assert.equal(out.task, "把刚才那张改成夜景");
+  await out.drawDone;
+  assert.equal(drawLocks.size, 0, "drawDone 完成后必须释放画图锁");
+  assert.equal(seenReqs.length, 1);
+  const req = seenReqs[0] as { chatKey: string; task: string; lockAcquired: true; bypass?: BypassPayload; referenceMessages?: readonly ChannelMessage[] };
+  assert.equal(req.chatKey, "qq:group:100");
+  assert.equal(req.task, "把刚才那张改成夜景");
+  assert.equal(req.lockAcquired, true);
+  assert.deepEqual(req.bypass, bypass);
+  assert.deepEqual(req.referenceMessages?.map((m) => m.messageId), ["1"]);
+  assert.deepEqual(seenResults, [{ status: "ok", delivered: ["out.png"] }]);
+});
+
+test("group-direct-round: 画图锁与 Worker 锁解耦，且撞画图锁 fail-open 回落 speaker", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const workerLocks = new Set<string>();
+  const drawLocks = new Set<string>();
+  const workerToken = acquireWorkerLock("qq:group:100", workerLocks);
+  assert.ok(workerToken);
+
+  let releaseDraw!: () => void;
+  const drawStarted = new Promise<void>((resolve) => {
+    releaseDraw = resolve;
+  });
+  let finishDraw!: () => void;
+  const drawGate = new Promise<void>((resolve) => {
+    finishDraw = resolve;
+  });
+  const speakerReasons: string[] = [];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "draw", task: "画一只猫", reason: "画图" }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      speakerReasons.push(meta.reason);
+      return { spoke: true, spokenTexts: ["在画啦"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    dispatchDraw: async () => {
+      releaseDraw();
+      await drawGate;
+      return { status: "ok", delivered: ["a.png"] };
+    },
+    inFlightLocks: workerLocks,
+    drawInFlightLocks: drawLocks,
+  });
+
+  const first = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "画一只猫", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(first.route, "draw", "Worker 持锁时 draw 仍须并发进入画师");
+  await drawStarted;
+
+  const second = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("2", "再画一只狗", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(second.route, "speaker", "画图锁占用时第二次 draw 必须 fail-open 回落 speaker");
+  assert.equal(second.reason, "draw_lock_busy_fallback");
+  assert.deepEqual(speakerReasons, ["draw_lock_busy_fallback"]);
+
+  finishDraw();
+  if (first.route === "draw") await first.drawDone;
+  releaseWorkerLock("qq:group:100", workerLocks, workerToken!);
+  assert.equal(drawLocks.size, 0);
+});
+
+test("group-direct-round: drawEnabled=false 或缺 dispatchDraw 时立即 fail-open 且不占画图锁", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const drawLocks = new Set<string>();
+  let drawCalls = 0;
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "draw", task: "画一只猫", reason: "画图" }),
+    runSpeaker: async () => ({ spoke: true, spokenTexts: ["没开画图"] }),
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    dispatchDraw: async () => {
+      drawCalls += 1;
+      return { status: "ok", delivered: [] };
+    },
+    drawEnabled: () => false,
+    inFlightLocks: new Set<string>(),
+    drawInFlightLocks: drawLocks,
+  });
+
+  const out = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "画一只猫", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(out.route, "speaker");
+  assert.equal(out.reason, "draw_disabled_fallback");
+  assert.equal(drawCalls, 0);
+  assert.equal(drawLocks.size, 0);
+
+  const coordNoDispatch = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "draw", task: "画一只猫", reason: "画图" }),
+    runSpeaker: async () => ({ spoke: true, spokenTexts: ["未配置"] }),
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+    drawInFlightLocks: drawLocks,
+  });
+  const out2 = await coordNoDispatch.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("2", "画一只猫", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(out2.route, "speaker");
+  assert.equal(out2.reason, "draw_disabled_fallback");
+  assert.equal(drawLocks.size, 0);
+});
+
+test("group-direct-round: dispatchDraw 抛错时回调 onDrawResult(failed) 并释放画图锁", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const drawLocks = new Set<string>();
+  const results: Array<{ status: string; error?: string }> = [];
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "draw", task: "画一只猫", reason: "画图" }),
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    dispatchDraw: async () => {
+      throw new Error("boom_draw");
+    },
+    onDrawResult: async (_chatKey, res) => {
+      results.push({ status: res.status, error: res.error });
+    },
+    inFlightLocks: new Set<string>(),
+    drawInFlightLocks: drawLocks,
+  });
+
+  const out = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "画一只猫", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(out.route, "draw");
+  if (out.route !== "draw") return;
+  await out.drawDone;
+  assert.equal(drawLocks.size, 0);
+  assert.deepEqual(results, [{ status: "failed", error: "boom_draw" }]);
+});

@@ -13,7 +13,7 @@ import type { BypassPayload } from "../qq/bypass.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import type { SocialSnapshot } from "@yugang/context";
 import { renderPromptMessage } from "../prompt/index.ts";
-import type { SubagentUsageEntry } from "../subagents/types.ts";
+import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
 import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
 import { ROUTER_RECENT_CONTEXT_MAX, sliceGroupBeatDomains } from "./group-router.ts";
@@ -34,6 +34,23 @@ export interface GroupDirectWorkerResult {
   readonly verifiedUrls: readonly string[];
   readonly mediaPaths: readonly string[];
   readonly drawDeliveredPaths?: ReadonlySet<string>;
+  readonly error?: string;
+}
+
+export interface GroupDirectDrawRequest {
+  readonly chatKey: string;
+  readonly task: string;
+  readonly messages: readonly ChannelMessage[];
+  /** 同拍可信前序消息切片（仅用于提取群友先发图、后 @ 改图的合法参考图，绝不用于洗白 task 文本）。 */
+  readonly referenceMessages?: readonly ChannelMessage[];
+  readonly lockAcquired: true;
+  readonly bypass?: BypassPayload;
+}
+
+export interface GroupDirectDrawResult {
+  readonly status: "ok" | "failed" | "aborted" | "busy";
+  readonly delivered: readonly string[];
+  readonly outcome?: SubagentOutcome;
   readonly error?: string;
 }
 
@@ -74,6 +91,14 @@ export interface GroupDirectCoordinatorDeps {
     result: GroupDirectWorkerResult,
     originMessages: readonly ChannelMessage[],
   ) => Promise<void> | void;
+  readonly dispatchDraw?: (req: GroupDirectDrawRequest) => Promise<GroupDirectDrawResult>;
+  readonly onDrawResult?: (
+    chatKey: string,
+    result: GroupDirectDrawResult,
+    originMessages: readonly ChannelMessage[],
+  ) => Promise<void> | void;
+  readonly drawInFlightLocks?: Set<string> | (() => Set<string>);
+  readonly drawEnabled?: () => boolean;
   readonly runFreeBrowseSpeaker?: (
     chatKey: string,
     gate: { readonly windowId: string; readonly topic: string; readonly mode: "text" | "voice" },
@@ -97,7 +122,8 @@ export interface GroupBeatInput {
 export type GroupBeatOutcome =
   | { readonly route: "ignore"; readonly reason: string }
   | { readonly route: "speaker"; readonly reason: string; readonly spoke: boolean; readonly spokenTexts: readonly string[] }
-  | { readonly route: "worker"; readonly reason: string; readonly task: string; readonly workerDone: Promise<void> };
+  | { readonly route: "worker"; readonly reason: string; readonly task: string; readonly workerDone: Promise<void> }
+  | { readonly route: "draw"; readonly reason: string; readonly task: string; readonly drawDone: Promise<void> };
 
 export interface GroupDirectCoordinator {
   handleGroupBeat(input: GroupBeatInput): Promise<GroupBeatOutcome>;
@@ -216,10 +242,15 @@ function beatHasImages(messages: readonly ChannelMessage[]): boolean {
 
 export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
   const pendingIgnored = new Map<string, ChannelMessage[]>();
+  const defaultDrawLocks = new Set<string>();
   const clock = deps.now ?? Date.now;
   const rng = deps.rng ?? Math.random;
   const log = deps.log ?? ((msg: string) => console.log(`[鱼缸] ${msg}`));
   const locksOf = (): Set<string> => (typeof deps.inFlightLocks === "function" ? deps.inFlightLocks() : deps.inFlightLocks);
+  const drawLocksOf = (): Set<string> => {
+    if (!deps.drawInFlightLocks) return defaultDrawLocks;
+    return typeof deps.drawInFlightLocks === "function" ? deps.drawInFlightLocks() : deps.drawInFlightLocks;
+  };
 
   const runSpeakerWithDrain = async (
     chatKey: string,
@@ -292,6 +323,49 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
 
       if (decision.route === "worker" && !mustAnswer) {
         return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "worker_requires_mention", speakerSeenSeq);
+      }
+
+      if (decision.route === "draw" && !mustAnswer) {
+        return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "draw_requires_mention", speakerSeenSeq);
+      }
+
+      if (decision.route === "draw") {
+        if (!deps.dispatchDraw || deps.drawEnabled?.() === false) {
+          return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "draw_disabled_fallback", speakerSeenSeq);
+        }
+        const drawLocks = drawLocksOf();
+        const lockToken = acquireWorkerLock(chatKey, drawLocks);
+        if (!lockToken) {
+          log(`${chatKey} Router->Draw 撞单飞锁，fail-open 回落 Speaker`);
+          return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "draw_lock_busy_fallback", speakerSeenSeq);
+        }
+        pendingIgnored.delete(chatKey);
+        const bypass = mergeBypassPayloads(actionable.map((m) => ((m as { payload?: BypassPayload }).payload)));
+        const dispatchDraw = deps.dispatchDraw;
+        const drawDone = (async () => {
+          try {
+            const res = await dispatchDraw({
+              chatKey,
+              task: decision.task,
+              messages: actionable,
+              referenceMessages: reference,
+              lockAcquired: true,
+              ...(bypass ? { bypass } : {}),
+            });
+            await deps.onDrawResult?.(chatKey, res, actionable);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log(`${chatKey} Router->Draw 执行异常: ${msg}`);
+            await deps.onDrawResult?.(
+              chatKey,
+              { status: "failed", delivered: [], error: msg },
+              actionable,
+            );
+          } finally {
+            releaseWorkerLock(chatKey, drawLocks, lockToken);
+          }
+        })();
+        return { route: "draw", reason: decision.reason, task: decision.task, drawDone };
       }
 
       if (decision.route === "worker") {
