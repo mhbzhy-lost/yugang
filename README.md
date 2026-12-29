@@ -20,18 +20,15 @@
   say_voice   语音（按人格音色合成，单条 ≤200 字）
 ```
 
-主鱼工具面全静态 eager，2026-12-22 主鱼瘦身后共 15 个注册工具（配 `RENDERER_URL` 时含 `screenshot_messages` 为 16 个；群聊 14 / 15、私聊 13）= 10 直通 + 4 派单 + 1 控制
-（群聊专属为 `remind` / `dispatch_research` / `screenshot_messages` 3 个，后者仅在配了 `RENDERER_URL` 时注册；`dispatch_meme_ingest` 对主人私聊开放）：
-  直通  say_* ×4 / look / video（`mode: "card"` 并入原 bili_video 核实）/ remind / react（贴表情，表情名经 `src/screenshot/faces.ts` 真源解析）/ config（含 `action: "restart"`）/ recall_messages（历史消息回溯）
-  派单  dispatch_draw / dispatch_research（`mode: "eh"` 并入原 dispatch_eh；内部先查梗百科再联网）/ dispatch_meme_ingest / dispatch_coding（2026-12-22 主鱼瘦身：五件套 read / write / edit / grep / bash 下沉为子代理内部包，编程排错 / 精确计算 / 数据处理 / 统计图表 / 裁图 / 临时草稿这类沙盒活一律派 coding 专家，五件套仍 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar）
-  控制  job_control
-群聊与私聊双向静态隔离：`config` 仅私聊可见；`remind` / `dispatch_research` / `screenshot_messages` 仅群聊可见。
-原 `search` / `x_search` / `bili_search` / `browser` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
-`meme_add` / `meme_import` 与 2026-12-22 下沉的沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 共 18 个已下沉为子代理内部包（只经 `dispatch_*` 间接触达）；
-`bili_video` / `dispatch_eh` / `restart` 已并入上位工具，`dispatch_repo` / `ammo_*` / `now` 与 `repo` 子代理内核、bundle 已于 2026-12-21 整目录删除；
-`dispatch_sandbox` 子代理、7 个 `sandbox_*` 包与宿主磁盘包 `tree` 及旧 `read` / `write` / `grep` 同日随统一沙盒基座退役（三个需沙盒的 Clean 子代理 `research` / `eh` / `news`（draw 与 meme-ingest 不挂五件套）
-改经 `src/subagents/sandbox-base.ts` 共用五件套，作用域 `job:<agent>:<id>`，跑完提取产物并销毁）；`react` 贴表情工具于同日恢复（表情表按腾讯 NTQQ 实机 `face_config.json`
-全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 35 包 = 主鱼 16 + 按需 1 + 子代理内部 18）。
+主鱼工具面全静态 eager：群聊 Speaker 严格 7 个纯社交与感官工具，主人私聊 9 工具、好友私聊 8 工具：
+  群聊 Speaker  say_words / say_meme / say_voice / react（贴表情，表情名经 `src/screenshot/faces.ts` 真源解析）/ look / video（`mode: "card"` 核实）/ read_link（无 `dispatch` 与 `say_media`）
+  主人私聊      上述 7 个 + `say_media` + `config`（含 `action: "restart"`，仅主人私聊可见）
+  好友私聊      上述 7 个 + `say_media`（无 `config`）
+后台重活与群聊链接抓取一律由薄 Router（`src/app/group-router.ts`，严格一次性 0 工具不看图）、Speaker `read_link` 或人类 `/do` 派给全能一次性二级 Worker（`src/worker/`）；编程排错 / 精确计算 / 数据处理 / 统计图表 / 裁图 / 临时草稿这类沙盒活一律经 `/do` 派单，五件套仍 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar。
+`read_stream` / `grep_stream` / `remind` / `screenshot_messages` / `recall_messages` / `search` / `x_search` / `bili_search` / `slang_lookup` / `eh_browse` / `draw` / `qwen_draw` / `draw_remote` / `wan_gif` / `tags` /
+`meme_add` / `meme_import` 与沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 等 23 个包下沉为子代理内部包（`SUBAGENT_INTERNAL_TOOL_PACKAGES`，只经 Worker 间接触达）；
+需沙盒的 Clean 子代理共用 `src/subagents/sandbox-base.ts` 五件套，作用域 `job:<agent>:<id>`，跑完提取产物并销毁；`react` 贴表情的表情表按腾讯 NTQQ 实机 `face_config.json`
+全量 297 条校对，QQ 入站的 face / mface 也据此还原成 `[斜眼笑]` / `[动画表情：xxx]` 让鱼看懂表情；loader 全仓共 33 包 = 主鱼候选 10 + 子代理内部 23。
 完整清单就是 `src/tools/loader.ts` 里那份 factory 名单与 `SUBAGENT_INTERNAL_TOOL_PACKAGES`。
 
 ## 为什么出口是一个 tool
@@ -61,8 +58,8 @@
   没有 shell，没有脚本解释器，没有 MCP server。
 - **每个工具是一个狭窄的函数**：确定的入参、确定的路径、确定的副作用。想让它危险，
   得有人显式写一行危险的代码，而不是模型自己拼一条命令。
-- **沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar（2026-12-22 起只供 `/coding`、`dispatch_coding` 与 Clean 子代理使用，主鱼工具面不再直供）**：主鱼进程内没有任何仓库 / 磁盘读写工具，
-  每个聊天会话（含 `/coding`、`dispatch_coding`、`research`、`eh`、`browser` 截图及入站/生成媒体）共用同一持久目录 `./var/sandbox/<chatDir>/`（定时新闻等系统任务使用独立 `_system_*` 目录并在结束时清理），sidecar 内经 Linux Landlock LSM 内核隔离防跨会话读取；公共目录仅保留 `var/media/{memes,meme-inbox,personas}`（永久），临时媒体统一按 7 天过期清理；`say_media` / `look` / `say_voice` / `emit` 按当前会话沙盒根优先解析（旧全局临时目录 7 天过渡期只读回退，绝不回退 `browser/`）；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
+- **沙盒五件套 `read` / `write` / `edit` / `grep` / `bash` 100% 经 HTTP 发往无网 `yugang-sandbox` sidecar（只供 `/do` 派单的全能一次性 Worker 与 Clean 子代理使用，主鱼工具面不直供）**：主鱼进程内没有任何仓库 / 磁盘读写工具，
+  每个聊天会话（含 `/do` Worker、`research`、`eh`、`browser` 截图及入站/生成媒体）共用同一持久目录 `./var/sandbox/<chatDir>/`（定时新闻等系统任务使用独立 `_system_*` 目录并在结束时清理），sidecar 内经 Linux Landlock LSM 内核隔离防跨会话读取；公共目录仅保留 `var/media/{memes,meme-inbox,personas}`（永久），临时媒体统一按 7 天过期清理；`say_media` / `look` / `say_voice` / `emit` 按当前会话沙盒根优先解析（旧全局临时目录 7 天过渡期只读回退，绝不回退 `browser/`）；改行为参数与模型配置用 `config` 管理工具，需重启类改动用 `config` 的 `restart` 动作生效。
 - **工具说明全在 `src/tools/<name>/TOOL.md` + `schema.json`**：加一个工具 = 一个四件套目录 + loader 名单一行，没有第三种位置。
 
 **唯一能读媒体图片的是 `look`**，它只能读 `MEDIA_ROOT` 里的图片，**普通一轮最多 2 张**。
@@ -90,18 +87,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 主人专属工具在没配 `MASTER_QQ` 时 factory 返回 `undefined`，不进任何工具面；
 私聊专属工具（目前只有 `config`）由 `catalog.ts` 的 `sessionToolChangeFor` 按会话落盘 `AgentChange.tools`：群聊 / `chatKey` 未知为 `{ remove: [...] }`，私聊为 `null`（全量）。
 每个工具的说明与参数 Schema 唯一来自它的四件套：`TOOL.md` frontmatter 摘要 + 正文指南、`schema.json`、可选 `messages.json`；
-唯一允许的动态 Schema 改写是 `meme` 的 `"x-yugang-enum-from": "memeTags"`。
-
-## `/coding`：闸前直通的编程助手
-
-`/coding <问题>` 不走主鱼人格、不进主鱼上下文与长期记忆：路由器在非主人静默闸之前拦截（主人任意会话可用；非主人仅 `.env GROUPS` 白名单 QQ 群可用、受 `coding.cooldownSeconds` 冷却），
-同步剔除命令原文后交给独立运行器（`src/coding/`，system prompt 与工具 Schema 在 `agents/coding/`；主鱼的 `dispatch_coding` 派单经 `src/coding/host.ts` 复用同一运行器、同群会话历史与单飞锁，结果以卡片 / 文字直发本会话、页脚提示可 `/coding` 追问，本轮附图凭据 fail-closed、取消后看门狗 `invalidateEpoch` 防死锁、用量由协调器统一记账且绝不写主鱼 transcript）：固定 7 工具 = 沙盒五件套 + `search` + `browser`
-（纯文本模型自动补挂 `look` 识图；视觉模型直接看图），推理固定 `reasoning: "low"`，单回合 ≤ 12 步 / 180 秒。
-流式输出时首个完整段落（1~3 句结论）会先以纯文本发出；完整回答若含代码块 / 表格 / 标题 / 列表 / 沙盒产图或超过 320 字，
-经 `yugang-renderer` 的 `POST /render/markdown` 渲成 680px 卡片图发出（未配 `RENDERER_URL` 时降级为保留换行的纯文本）。
-回答里 `![说明](plot.png)` 引用的沙盒产图会从当前会话沙盒读取、核验真实图片魔数后内嵌进卡片（最多 8 张）。
-同一会话多轮连续（闲置 30 分钟自动开新帖），`/coding new`（或 `/coding reset`）手动重置；出站纯文本里的链接只放行 `search` / `browser` 核验过的或你原消息自带的 URL。
-执行期间会依次给命令消息贴 托腮 → 闪电 → 茶 → OK（失败晕）表情作状态灯。
+无动态 Schema 改写（`x-yugang-*` 扩展字段一律拒启）。
 
 ## 什么时候开口
 
@@ -136,7 +122,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   按自由关键词经 DeepSeek Search 检索 B 站视频候选（默认近 60 天、不足自动放宽，零 B 站配额），
   用 `video` 实际观看（每轮最多 `video.browseMaxViewsPerRound`，缺省 5），再通过
   `say_words` 把推荐语和宿主 canonical 链接发到群里。`fish.video_pool` 按 chatKey（群/私聊）绑定去重，跨会话同 BV 不互斥；写入与
-  outbox 入队同事务。旧弹药库、后台逛轮和 `ammo_*` 工具只保留兼容源码，不进入 active 工具面或调度。
+  outbox 入队同事务。
   B 站元数据/观看请求全走 `bili-client` 频控内核（白名单端点、串行 + 同端点 ≥2s、`video.dailyBudget`
   缺省 60/天 + 风控当日熔断），`video` 的观看与 `mode: "card"` 核实共用；`bili_search` 不消耗该预算。
 - **新闻播报（独立 Agent）**：每天 `news.at`（缺省 10:30）宿主定时取料，交给独立 Clean Subagent
@@ -216,8 +202,7 @@ src/
   index.ts          只做注册：app.use / onFlush / onStart / onStop 与启动调用
   harness.ts        只做装配：.install(...) 链式调用，能力放 src/fish/
   app/              runtime.ts 懒取值依赖装配 + 中间件链（闸 / 窗口 / 私聊）+ 启动横幅
-  commands/         机械 / 指令路由器 createCommandHandler（draw / screenshot / eh / avscan / coding / memory / meta / admin）
-  coding/           /coding 闸前直通运行器：runner.ts（7 工具推理循环 / 流式首段早发 / 产图内嵌）tools.ts session-store.ts messages.ts
+  commands/         机械 / 指令路由器 createCommandHandler（draw / screenshot / eh / avscan / download / watch / worker / memory / meta / admin）
   fish/             openFish()：storage + models + registry(persona + tools) + 每群一个 conversation
                     drain.ts（outbox 两阶段发送与自愈）compactor.ts（换页 + 记忆对账）memory-snapshot.ts
   compact.ts        换页：机械原话切片 → conversation.reset()；记忆抽取后台异步
@@ -247,7 +232,7 @@ src/
                     （say_* 是唯一出口，也住这里；draw 内含 engine.ts 与 backends/<id>/ 插件后端）
   fish-config.ts   fish.config.json 受控字段白名单、校验与热加载
   paths.ts          全部运行时 / 配置路径的唯一派生点（REPO_ROOT / DATA_HOME / PROMPT_ROOT / AGENTS_ROOT）
-agents/            独立子 Agent（draw 云端画师 / local-draw 本地画图 / browser / engage-planner / coding 直通助手 / 各 dispatch_* 子代理）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
+agents/            独立子 Agent（draw 云端画师 / local-draw 本地画图 / eh / group-router 薄路由 / speaker 群聊主会话 / worker 全能一次性 Worker）的提示词 md 与工具 Schema json，经 AGENTS_ROOT 加载；draw-model-guides.md 为底模专属使用指南（`## <底模 key>` 一节一个底模，注入两个画图 Agent 的底模目录）
 prompt/            模型能看到的一切文字（见 prompt/README.md）
 scripts/           ops / ping / quota / creds / memory / memes / doctor 等 CLI，与 qq-restart.sh
 test/               node --test，全量单测不依赖网络和真实 key
@@ -299,7 +284,7 @@ config/auth.example.json   模板，说明格式                                
 | `vision` | `look` / `video` 的识图模型 | 与 `main` 完全相同 |
 | `vision_fallback` | 识图兜底：主视觉失败或被内容审核拒时用它再试一轮 | 无兜底（不隐式兜底） |
 | `drawer` | 云端画师子代理（`dispatch_draw` 派单的 `agents/draw/`，单层 Clean 多轮：前置 `tags` / `look` / `search` 后自己写 `layout_prompt` + `prompt` 双轨 10 键参数，含 `ref` 改图、角色卡 `characters` 与无卡角色 LoRA 兜底 `character` / `clothes` / `shoes`；旧二级云端规划器已退役），出图仍走本地 ComfyUI，`/draw` 机械命令不用它（走本地模型 `agents/local-draw/`）。写法同上：`"drawer": { "provider": "...", "model": "..." }`，改完需重启 | 与 `main` 完全相同 |
-| `coding` | `/coding` 闸前直通编程助手（`agents/coding/`，不经主鱼人格）：可选对话角色，支持 `models.fallbacks.coding` 与 `byGroup[g].coding`；视觉模型直收附图，纯文本模型自动补挂 `look` | 回落该会话 `main` + `fallbacks.main` |
+| `coding` | 给 `/do` 派单的全能一次性 Worker 做编程问答（不经主鱼人格）：可选对话角色，支持 `models.fallbacks.coding` 与 `byGroup[g].coding` | 回落该会话 `main` + `fallbacks.main` |
 | `image` | 远程生图角色，**兼容保留**：自 2026-11-25 起运行时不再消费（画图模型改由 `fish.config.json` 的 `drawRemote` 选，见下） | 无影响 |
 
 远程生图（`draw_remote`）不在这里选模型：通道（gpt / wan / qwen / gemini）、各通道模型与总开关在 `fish.config.json` 的
@@ -349,7 +334,7 @@ npm run token             # 生成 OneBot token，同步到 .env 和 NapCat 配�
 
 其余行为参数不在 `.env` 里，在 `fish.config.json`（模板 `fish.config.example`，mtime 热加载；受控字段白名单在 `src/fish-config.ts`，字段语义在 `src/tools/config/TOOL.md`）：
 `engage` / `thinking` / `compact` / `memeCooldownMinutes` / `drawEnabled` / `drawBackend` / `drawRemote` / `slang` /
-`toolTimeoutSeconds` / `voices` / `video` / `news` / `coding`（`/coding` 直通助手：`enabled` 总开关、`cooldownSeconds` 非主人冷却 0–600 缺省 30、`idleResetMinutes` 闲置自动开新帖 5–240 缺省 30、`defaultTheme` 卡片主题缺省 dark）。**旧的 `AMBIENT_CHANCE` / `COOLDOWN_MS` / `DAILY_QUOTA` / `QUIET_HOURS` / `KEYWORDS`
+`toolTimeoutSeconds` / `voices` / `video` / `news`。**旧的 `AMBIENT_CHANCE` / `COOLDOWN_MS` / `DAILY_QUOTA` / `QUIET_HOURS` / `KEYWORDS`
 已经下线，写进 `.env` 也不会生效**（旧 `AMBIENT_MIN_INTERVAL_SECONDS` / `WATCH_AMBIENT_CHANCE` 也已删除；搭话频率改 `fish.config.json` 的 `engage.freeSeconds`）。**建议第一次先设 `GROUPS` 只放一个测试群。**
 
 外部两管线的行为参数（与 `src/tools/config/TOOL.md` 字段表同源；逐字段校验，非法值告警保留缺省，热生效）：
@@ -357,7 +342,7 @@ npm run token             # 生成 OneBot token，同步到 .env 和 NapCat 配�
 | 字段 | 缺省 | 说明 |
 |---|---|---|
 | `video.browseMaxViewsPerRound` | `5` | 每个 browse 轮最多实际观看视频数 |
-| `video.dailyBudget` | `60` | B 站每日请求总预算（次），跨重启持久计数；缺省时回退旧 `ammo.dailyBudget` |
+| `video.dailyBudget` | `60` | B 站每日请求总预算（次），跨重启持久计数 |
 | `news.at` | `"10:30"` | 每天开始取料并交独立新闻 Agent 改写的时点（HH:MM） |
 | `news.targetGroup` | `""` | 播报目标群号（纯数字；空串 = 不启用；必须 ∈ `.env GROUPS`，域校验在运行时） |
 | `news.topics` | 缺省五板块 | topic 表，每条只认 `name` / `sources` / `prioritySources` / `keywords` / `exclude` / `maxOutput`；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot/acfun/ngabbs/miyoushe/genshin/starrail/honkai/github/dgtle（共 27 源，后 19 个经 `dailyhot` 侧车）；`prioritySources` 可选高权重直通源（本 topic sources 的子集，条目不经关键词命中直接进候选池最前排、占比最多 floor(perTopicInput/2)）；`maxOutput` 可选板块级输出上限（1–10，缺省回落 `perTopicOutput`）；显式给 topics 就整体覆盖缺省五板块（固定顺序与配额 AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2：AI 以 GitHub 热门项目为高权重直通源并轻度排除财报 / IPO / 股价 / 融资 / 估值，科技数码并入数字尾巴，趣闻二次元自带娱乐圈 exclude 词表） |

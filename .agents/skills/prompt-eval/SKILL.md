@@ -92,7 +92,7 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 ### 2. 构造与缓存诊断（同源脚本实测）
 - **P0**：<按 diagnostic code 列出；无则写「无」>
 - **P1**：<按 diagnostic code 列出；无则写「无」>
-- **守卫验证**：`npm run prompts`（通过/失败）、`prompts/scene/prompt-inspect` 单测（X/Y 通过）
+- **守卫验证**：`npm run prompts`（通过/失败）、`test/prompt-inspect.test.ts` 与 `test/prompts.test.ts` 单测（X/Y 通过）
 
 ### 3. 跨层指令冲突与信噪比审查
 - **语义冲突**：<标明具体路由链路与冲突双方 `file:line`；无则写「未发现」>

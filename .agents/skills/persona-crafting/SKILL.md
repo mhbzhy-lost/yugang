@@ -1,29 +1,28 @@
 ---
 name: persona-crafting
-description: Use when creating a new conversational persona from scratch, refactoring a flat or AI-sounding persona, separating persona, lore, scene, and engagement layers, or calibrating group-chat speaking style, length, diving rate, and model damping with mixed multimedia offline replay. 触发词：创建人格、写人设、调人格、人格调优、去AI味、去模板腔、人格书、engage量化、四轴参数、模型阻尼、离线回放调参。
+description: Use when creating a new conversational persona from scratch, refactoring a flat or AI-sounding persona, writing a single-file report-style persona, or calibrating group-chat speaking style, length, diving rate, and model damping with mixed multimedia offline replay. 触发词：创建人格、写人设、调人格、人格调优、去AI味、去模板腔、人格书、engage量化、四轴参数、模型阻尼、离线回放调参。
 ---
 
 # 人格创建与行为调优指南（Persona Crafting）
 
-将对话人格构建为**「纯 Markdown 五文件分层 + 人格 4 轴目标 × 模型 3 参数正交阻尼 + 真实图文视频混合离线回放闭环」**：先用正向配方定义“她是谁、怎么说话、何时开口与潜水”，再用真实混合群聊语料与满上下文水位离线校准，避免凭感觉堆禁令、为单个模型改坏人设，或把所有人格磨成同一种路人腔。
+将对话人格构建为**「纯 Markdown 单文件报告式人格 + 真实图文视频混合离线回放闭环」**：先用正向配方定义“她是谁、怎么说话、何时开口与潜水”，再用真实混合群聊语料与满上下文水位离线校准，避免凭感觉堆禁令、为单个模型改坏人设，或把所有人格磨成同一种路人腔。
 
 > **架构分离原则**：人格文件定义「角色是谁与风格目标（`Target(persona)`）」；不同底座模型的长句、拆条或刷屏倾向由宿主阻尼层（`Bias(model)`）吸收。绝不维护 $O(P \times M)$ 的「人格 × 模型」提示词矩阵，也不为了压某个模型去扭曲人格参数。
 
 ---
 
-## 核心资产结构（5 文件分层）
+## 核心资产结构（单文件报告式）
 
-一人格一独立目录（`prompt/personas/<人格名>/`），全部为纯 Markdown（**禁止**目录内放 `.json`）：
+一人格**一个 Markdown 文件**（`prompt/personas/<人格名>.md`），`prompt/personas/` 下**不允许子目录、不允许 `.json`**（loader `src/prompt/index.ts` 硬拒子目录与非 `.md`）：
 
-| 文件 | 必填 | 放什么 | 运行时去向 | 边界红线 |
+| 组成 | 必填 | 放什么 | 运行时去向 | 边界红线 |
 | --- | :---: | --- | --- | --- |
-| `persona.md` | 必选 | 纯人格：顶部可选 `opener:` frontmatter、身份、正向说话质感、性格底色与底线、老熟人短锚、边界 | 主模型 system prompt（`persona` 层） | 绝不写群聊字数、攻防或是否潜水规则 |
-| `lore.md` | 可选 | 较长背景故事、来历、战绩、外形与玩梗细节 | 剥离 frontmatter / 遗留 `keys:` 后，**直接紧跟 `persona.md` 并入 `persona` 层** | 仅作后台底色，声明“没人提不主动背设定”；**不再做按需向量召回** |
-| `group.md` | 可选 | 群聊场合补丁：群聊口吻与篇幅习惯、被 `@` 应答、`## 攻防` | 群聊 system prompt（`scene` 层） | 不写与 `persona.md` 互相转指或「优先于」的跨层表述 |
-| `private.md` | 可选 | 私聊场合补丁：一对一距离感、情感互动与篇幅差异 | 私聊 system prompt（`scene` 层） | 不带 `opener` frontmatter |
-| `engage.md` | 推荐 | **正文**：开口分寸、熟领域、必接信号、沉默潜水边界；**头部 frontmatter**：4 轴 11 项离线观测目标 + `streak_limit` / `signature_tokens` / `tiny_tokens` | **正文**并入群聊 `scene` 层（**私聊绝不拼入**）；**frontmatter 绝不进任何 LLM**，仅喂本地 `style-hint` 与离线评测 | 沉默边界必须豁免有实质信息量的无配文截图（报错/面板/聊天记录）；**不再写已退役的 5-move 比例或裁判 `angle`** |
+| frontmatter | 可选 | 仅单行 `key: value`，现行只用 `opener`（开场白）与 `catchphrases`（口癖） | **绝不进任何 LLM**，仅宿主侧读取 | 不写多行 YAML 块、不写已退役的 `keys:` / 4 轴量化键 |
+| 正文 | 必选 | 身份、正向说话质感、性格底色与底线、老熟人短锚、背景故事与玩梗细节、各人格独立输出格式与多长度示例、开口分寸与沉默潜水边界 | 主模型 system prompt（`persona` 层，群聊与私聊共用，**零 `scene` 层**） | 不写跨层优先级表述、不写已退役的 5-move 比例或裁判 `angle` |
 
-> **已退役机制（禁止新建或沿用）**：外置旁听裁判（`models.planner` / `engage-planner`）、5 种 `move` 比例（`react/ask/chime/riff/answer`）、`examples.md` 原声矩阵、`1-Strike Fail-Open` 出口软门禁包络、`lore.md` 的 `keys:` 按需向量召回均已退役。群聊统一为**单跳窗口 + 主模型自判 `[潜水]`**。
+> **已退役机制（禁止新建或沿用）**：人格多文件分层（`persona.md` / `lore.md` / `group.md` / `private.md` / `engage.md`）、`lore.md` 的 `keys:` 按需向量召回、外置旁听裁判（`models.planner` / `engage-planner`）、5 种 `move` 比例（`react/ask/chime/riff/answer`）、`examples.md` 原声矩阵、`1-Strike Fail-Open` 出口软门禁包络均已退役。群聊统一为**单跳窗口 + 主模型自判 `[潜水]`**。
+
+> **现行口径提示**：下文「4 轴量化目标」与「模型阻尼层 `style` / `style.byModel`（`streakOffset` / `burstBrake` / `rhythmCooldownTicks`）」为历史口径，这些键在现行代码中已不存在；现行风格阻尼走 `fish.config.json` 热配置（`shortOpenerProbability` / `conciseReplyProbability` / `catchphraseMaxStreak`）与 `src/app/router-pacing.ts`，相关章节待单独修订。
 
 ---
 
@@ -57,7 +56,7 @@ description: Use when creating a new conversational persona from scratch, refact
 
 ---
 
-## 阶段二：编写 5 文件与提示词反训练坑规范
+## 阶段二：编写人格文件与提示词反训练坑规范
 
 1. **配方优先，少堆禁令**：塑造语感时用正向配方 + 2–3 个微句锚定（如「倒也是」「怎么了，没事吧」）；仅在模型明知规则却反复越界（如念图、视频开场报备）时使用明确禁令。
 2. **禁止跨层表述**：每层自洽，不写「优先于」「叠加生效」「见某文件」。
@@ -103,14 +102,14 @@ description: Use when creating a new conversational persona from scratch, refact
 | 极短词 0%、句子像等长豆腐块 | `group.md` 写了窄带字数锚点（如「十几二十字」），或 `tiny_tokens` 留空/不自然 | 去掉 `group.md` 窄带字数描述；在 `engage.md` 配齐 5 个贴合角色语感的 1–5 字 `tiny_tokens` |
 | 句句都在硬抖机灵、像评委打分或爱打比方 | `persona.md` / `group.md` 自身含比喻示范句造成 Few-Shot 自污染，或 `rhetoric_ratio` / `metaphor_ratio` 偏宽 | 清除 `persona.md` / `group.md` 中的比喻和评委点评例句；在 `engage.md` 压紧 `rhetoric_ratio` / `metaphor_ratio` |
 | 遇到图片/视频爱说「看完啦」「看了眼」「弹幕都在说」或 OCR 念图 | 提示词漏写不复述纪律，或 `video` 回放被 faux 拦导致模型反复报链接打不开 | 确认 `group.md` / 媒体提示含不复述纪律；回放时传 `--media-root` + `--real-tools ...,look,video` 实测真图真视频 |
-| 特定玩梗/人设彩蛋在普通聊天里频繁误触发 | `lore.md` 或 `persona.md` 没写清收窄触发条件 | 在 `lore.md` 明确写死触发前提与频率上限（如“普通闲聊不演、同一话题只演一次”） |
+| 特定玩梗/人设彩蛋在普通聊天里频繁误触发 | 人格文件没写清收窄触发条件 | 在人格文件里明确写死触发前提与频率上限（如“普通闲聊不演、同一话题只演一次”） |
 | 高水位（25k–35k）风格突然退化，换页后恢复 | 长上下文尾注钝化 | 跑 60–80 拍 35k 回放定位；确认动态尾注位于绝对末尾 `<system-reminder kind="style">` 且无圆括号稀释 |
 
 ---
 
 ## 阶段四：上线前验收清单
 
-- [ ] **职责零越界**：`persona.md` 无场合/攻防/潜水自判；`engage.md` 正文无旧裁判术语且私聊不拼入；目录内零 `.json`、无已退役 `examples.md`。
+- [ ] **职责零越界**：人格单文件内无场合/攻防/潜水自判、无旧裁判术语；`prompt/personas/` 下零子目录、零 `.json`、无已退役 `examples.md` / `lore.md`。
 - [ ] **混合语料实测**：最新一次改完文件后已重跑真实 **文字 + 图片 + 视频** 混合回放（必要时含 35k 长上下文），并完整披露全部红黄绿灯 + 潜水率 + 10 句盲读。
 - [ ] **仓内门禁全绿**：`npm run prompts`、`npm run prompt:inspect -- --matrix --all-personas`、`npm run typecheck`、相关单测全部通过。
 - [ ] **停鱼换页上线**：改完 `prompt/` 后必须走「停鱼 → 离线全量换页 `scripts/compact-all.ts` → 拉起鱼」，防止线上旧会话沿用旧上下文惯性。

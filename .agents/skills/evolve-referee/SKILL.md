@@ -13,7 +13,7 @@ description: 安全演进鱼缸确定性裁判底盘（spec/architecture.json、
   ```bash
   YUGANG_ALLOW_KERNEL_EDIT=1 npm run verify:harness -- --relock
   ```
-- **Tier-B 受保护区（`spec/**`、`rules/**`、`rules-tests/**`、`sgconfig.yml`、`scripts/referee/**`、`AGENTS.md`、`.agents/hooks.json`、`.claude/**` 与契约测试）**：本地演进须显式设 `YUGANG_ALLOW_PROTECTED_EDIT=1`。
+- **Tier-B 受保护区（`spec/**`、`rules/**`、`rules-tests/**`、`sgconfig.yml`、`scripts/referee/**`、`AGENTS.md`、`.agents/hooks.json` 与契约测试）**：本地演进须显式设 `YUGANG_ALLOW_PROTECTED_EDIT=1`。
 - **CI 环境红线**：CI（`CI=true` / `GITHUB_ACTIONS=true` 等）强制忽略所有本地 `YUGANG_ALLOW_*` 环境变量，仅接受受信 base-branch workflow 注入的 `YUGANG_CI_PROTECTED_APPROVED=1`。
 
 ## 2. 新增 `ast-grep` 规则

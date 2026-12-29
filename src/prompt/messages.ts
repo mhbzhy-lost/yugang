@@ -26,7 +26,7 @@ export function renderTemplate(template: string, vars: Record<string, string>): 
   });
 }
 
-/** prompt/messages/ 下允许的 6 个领域文件（5 个进模型 + 1 个不进模型）；加载、审查与测试都只认这份清单。 */
+/** prompt/messages/ 下允许的 5 个领域文件；加载、审查与测试都只认这份清单。 */
 export const PROMPT_MESSAGE_FILES = ["round-input.jsonc", "egress-errors.jsonc", "context-memory.jsonc", "subagents.jsonc", "human-commands.jsonc"] as const;
 /** prompt/guides/ 下的长指南。 */
 export const PROMPT_GUIDE_FILES = ["draw-composition.md"] as const;
