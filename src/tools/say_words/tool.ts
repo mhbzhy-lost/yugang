@@ -69,19 +69,30 @@ export function splitGroupBubbleLines(text: string, isGroup: boolean): string[] 
 }
 
 /**
+ * 去除单条气泡末尾的单个中文句号（防 AI 书面感）：
+ * 仅剥离末尾单个 `。`（不剥 `。。`/`。。。`、句中句号、`……`/`？`/`！`/`～`/英文 `.`，且单独一个 `。` 不清空）。
+ */
+export function stripTrailingPeriod(text: string): string {
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith("。") || trimmed.endsWith("。。")) return text;
+  const stripped = trimmed.slice(0, -1).trimEnd();
+  return stripped.length > 0 ? stripped : text;
+}
+
+/**
  * 解析 say_words 输入气泡：优先取 `messages` 数组（群聊最多保留前 3 条）；
- * 兼容旧 `text`（数组同规，单字符串保留群聊换行自动拆气泡兜底）。
+ * 兼容旧 `text`（数组同规，单字符串保留群聊换行自动拆气泡兜底）；出站统一去末尾单个中文句号。
  */
 export function resolveSayWordsBubbles(args: Pick<SayWordsArgs, "messages" | "text">, isGroup: boolean): string[] {
   const fromArray = (raw: readonly unknown[]): string[] => {
     const cleaned = raw.map((item) => normalizeTextInput(item)).filter((item) => item.length > 0);
-    return isGroup ? cleaned.slice(0, GROUP_BUBBLE_MAX_LINES) : cleaned;
+    return (isGroup ? cleaned.slice(0, GROUP_BUBBLE_MAX_LINES) : cleaned).map(stripTrailingPeriod);
   };
   if (Array.isArray(args.messages)) return fromArray(args.messages);
   if (Array.isArray(args.text)) return fromArray(args.text);
   const single = normalizeTextInput(args.text);
   if (!single) return [];
-  return splitGroupBubbleLines(single, isGroup);
+  return splitGroupBubbleLines(single, isGroup).map(stripTrailingPeriod);
 }
 
 const SHORT_OPENER_MAX = 5;

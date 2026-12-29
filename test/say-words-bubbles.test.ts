@@ -14,6 +14,7 @@ import {
   resolveSayWordsBubbles,
   resolveSayWordsReplies,
   splitGroupBubbleLines,
+  stripTrailingPeriod,
   type SayWordsArgs,
 } from "../src/tools/say_words/tool.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
@@ -387,4 +388,23 @@ test("say_words：群聊自由拍单条气泡上限 40 字——超限逐条报�
   });
   await subagent.run({ replies: [{ messages: [LONG] }] });
   assert.deepEqual(subagent.queued.map((p) => p.items[0]), [LONG]);
+});
+
+test("stripTrailingPeriod 与 resolveSayWordsBubbles：硬去除气泡末尾单个中文句号并保留合法标点", () => {
+  assert.equal(stripTrailingPeriod("好呀。"), "好呀");
+  assert.equal(stripTrailingPeriod("改完了。你试试看。"), "改完了。你试试看");
+  assert.equal(stripTrailingPeriod("等等喵。  "), "等等喵");
+  // 保留省略/无语式连续句号、单独一个句号、问号感叹号波浪号、省略号与英文句点
+  assert.equal(stripTrailingPeriod("。。。"), "。。。");
+  assert.equal(stripTrailingPeriod("行吧。。"), "行吧。。");
+  assert.equal(stripTrailingPeriod("。"), "。");
+  assert.equal(stripTrailingPeriod("诶？"), "诶？");
+  assert.equal(stripTrailingPeriod("冲啊！"), "冲啊！");
+  assert.equal(stripTrailingPeriod("好耶～"), "好耶～");
+  assert.equal(stripTrailingPeriod("算了……"), "算了……");
+  assert.equal(stripTrailingPeriod("node.js."), "node.js.");
+
+  assert.deepEqual(resolveSayWordsBubbles({ messages: ["好呀。", "行吧。。", "。"] }, true), ["好呀", "行吧。。", "。"]);
+  assert.deepEqual(resolveSayWordsBubbles({ text: "第一行。\n第二行。" }, true), ["第一行", "第二行"]);
+  assert.deepEqual(resolveSayWordsBubbles({ messages: ["私聊也去掉。"] }, false), ["私聊也去掉"]);
 });
