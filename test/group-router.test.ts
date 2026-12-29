@@ -128,6 +128,26 @@ test("静态 system.md 与真实输入逐字对齐（吃满前缀缓存），use
     assert.doesNotMatch(messages[key]!, /[（）()]/, `${key} 不得含圆括号`);
     assert.doesNotMatch(messages[key]!, /严禁|禁止|近期/, `${key} 不得带强制性禁用词或冗长原因解释`);
   }
+  // 新版 5 vs 5 价值分类与新输入令牌对齐
+  for (const token of ["[纯动图]", "[这条消息回复了你]", "[此消息的接收对象是", "我方上一句"]) {
+    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含新事实令牌 ${token}`);
+  }
+  for (const token of [
+    "纯动图无配文",
+    "显性或隐性定向他人",
+    "极短情绪尾音",
+    "闭环续聊",
+    "纯刷屏复读跟风",
+    "显性指向我方",
+    "承接我方上一句",
+    "开放式新话头",
+    "带信息量的媒体分享",
+    "话题切换",
+    "混合拍",
+  ]) {
+    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 5 vs 5 分类条目：${token}`);
+  }
+  assert.match(hintClause, /混合拍含非指向我方的句子时，可注明勿误接该句/, "hint 条款应补充混合拍指向消歧");
 });
 
 test("parseRouterJson：speaker directive 与 hint 独立并存、中和控制标签、120 码点截断，缺省 / 空 / 非字符串 fail-open，ignore / worker 一律忽略", () => {
