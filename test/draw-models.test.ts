@@ -215,6 +215,8 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
     assert.match(lines[q35Idx + 1]!, /^ {2}- 必须用「核心短 tag, Description: 英文自然语言完整句子」混写/);
     assert.match(lines[q35Idx + 2]!, /^ {2}- 复杂构图与多人场景/);
     assert.match(lines[q35Idx + 3]!, /^ {2}- 避免 `\(tag:1\.3\)`/);
+    // 第 4 条：NSFW 双模式（纯空间白描 + 严禁光影 / 肤质文学描写）
+    assert.match(lines[q35Idx + 4]!, /^ {2}- \*\*R18 \/ NSFW 裸露与性行为双模式\*\*.*nsfw: true.*35–60 词/);
     const v8Idx = lines.findIndex((l) => l.startsWith("- DeltaMix 3.8B V8（"));
     assert.ok(v8Idx >= 0, "目录应包含 DeltaMix 3.8B V8");
     assert.match(lines[v8Idx + 1]!, /^ {2}- \*\*核心要素全部进 `prompt`/);
