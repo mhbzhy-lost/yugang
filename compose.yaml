@@ -81,6 +81,13 @@ services:
       NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,aria2,qbittorrent,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
       # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
       # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
+      # Vertex AI（google-vertex）：GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION / GOOGLE_APPLICATION_CREDENTIALS
+      # 全部由 env_file: .env 继承，**故意不在这里覆盖**——写成 ${VAR:-} 会用空串盖掉 .env 的有效值。
+      # 仓库整目录已挂到 /app（WORKDIR /app），故 .env 里的相对路径 config/gcp-adc.json 容器内同样可用
+      # （src/model/models.ts 还会按 REPO_ROOT 归位成绝对路径）。
+      # 真要让容器用与 .env 不同的凭据文件时，在下面加一行**非空字面量**覆盖，例如：
+      #   GOOGLE_APPLICATION_CREDENTIALS: /app/config/gcp-adc-container.json
+      # 绝不要为它加宿主机绝对路径 bind mount（无 gcloud 的机器会 up 失败或建出空目录）。
       # fish.config.json 用仓库根默认路径（仓库整目录挂载，原子写可用），
       # 与宿主形态共用同一份配置，不需要 YUGANG_FISH_CONFIG 覆盖。
       TZ: Asia/Shanghai

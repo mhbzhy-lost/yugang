@@ -1,8 +1,9 @@
 /**
  * 把 model-config 里的 provider 条目变成一个 pi-ai Models。
  *
- * 仅接入 @earendil-works/pi-ai 原生四大标准协议（openai-completions / openai-responses /
- * anthropic-messages / google-generative-ai），静态 API key 经闭包注入，不写 process.env。
+ * 仅接入 @earendil-works/pi-ai 原生标准协议（openai-completions / openai-responses /
+ * anthropic-messages / google-generative-ai / google-vertex），静态 API key 经闭包注入，不写 process.env。
+ * google-vertex 无 key 时改走 Google ADC（应用默认凭据），见 buildProvider。
  */
 import {
   createAssistantMessageEventStream,
@@ -16,7 +17,10 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+import { googleVertexApi } from "@earendil-works/pi-ai/api/google-vertex.lazy";
+import { isAbsolute, resolve } from "node:path";
 import { createProxyFetch, registerScopedProxy } from "../media/proxy-fetch.ts";
+import { REPO_ROOT } from "../paths.ts";
 import {
   DEFAULT_BASE_URLS,
   isSupportedProviderApi,
@@ -260,12 +264,19 @@ export function withScopedTemperature(
   }) as Models;
 }
 
+/**
+ * pi-ai 的 google-vertex 适配器在 apiKey 等于这个哨兵时改走 ADC（resolveApiKey 返回 undefined），
+ * 与其 dist/api/google-vertex.js 里的 GCP_VERTEX_CREDENTIALS_MARKER 保持一致。
+ */
+const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
+
 function adapterFor(api: SupportedProviderApi) {
   switch (api) {
     case "openai-completions": return openAICompletionsApi();
     case "openai-responses": return openAIResponsesApi();
     case "anthropic-messages": return anthropicMessagesApi();
     case "google-generative-ai": return googleGenerativeAIApi();
+    case "google-vertex": return googleVertexApi();
   }
 }
 
@@ -282,7 +293,8 @@ function buildProvider(config: FishModelConfig, options: BuildFishModelsOptions 
       `不支持的 provider api：${String(config.api)}（支持 ${SUPPORTED_PROVIDER_APIS.join(" / ")}；旧 OAuth 通道请改走 CLIProxyAPI）`,
     );
   }
-  if (!config.key) {
+  // google-vertex 无 key 是合法形态：改走 Google ADC
+  if (!config.key && config.api !== "google-vertex") {
     throw new Error(`没有拿到 ${config.providerId} 的 key：${config.keySource}`);
   }
 
@@ -309,7 +321,10 @@ function buildProvider(config: FishModelConfig, options: BuildFishModelsOptions 
       apiKey: {
         name: `${config.providerId} key`,
         // 只在这里出现，不进 env、不进日志、不进 prompt
-        resolve: async () => ({ auth: { apiKey: config.key }, source: config.keySource }),
+        resolve: async () =>
+          config.key
+            ? { auth: { apiKey: config.key }, source: config.keySource }
+            : { auth: { apiKey: GCP_VERTEX_CREDENTIALS_MARKER }, source: "gcp-adc" },
       },
     },
     models: config.models.map((model) => ({
@@ -324,17 +339,34 @@ function buildProvider(config: FishModelConfig, options: BuildFishModelsOptions 
   // @earendil-works/pi-ai 的 google-generative-ai 适配器明确拒绝非 globalThis.fetch 的自定义 options.fetch
   // （会直接抛 Custom fetch is not supported），因此这里绝不向其注入 localProxyFetch；
   // 正常运行期走 registerScopedProxy 包装后的 globalThis.fetch。
+  // google-vertex（@google/genai 3.6.1 buildHttpOptions）接受 options.fetch，故照常注入局部 fetch（探活路径同样生效）。
   const injectLocalFetch = Boolean(localProxyFetch) && config.api !== "google-generative-ai";
 
-  const applyDefaults = <T extends { fetch?: typeof fetch; signal?: AbortSignal } | undefined>(
+  const applyDefaults = <
+    T extends
+      | {
+          fetch?: typeof fetch;
+          signal?: AbortSignal;
+          env?: Record<string, string>;
+          reasoning?: unknown;
+          onPayload?: (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
+        }
+      | undefined,
+  >(
+    model: Model<Api>,
     opts: T,
     signal: AbortSignal,
-  ): T =>
-    ({
+  ): T => {
+    const env = vertexEnv(config, opts?.env);
+    const onPayload = wrapGoogleThinkingLevelPayload(model, opts?.reasoning, opts?.onPayload);
+    return {
       ...(opts ?? {}),
       ...(injectLocalFetch && opts?.fetch === undefined ? { fetch: localProxyFetch } : {}),
+      ...(env ? { env } : {}),
+      ...(onPayload ? { onPayload } : {}),
       signal,
-    }) as T;
+    } as T;
+  };
 
   const resolvedSseTimeout: SseIdleTimeoutOptions = {
     ...(config.sseTimeout ?? {}),
@@ -346,23 +378,100 @@ function buildProvider(config: FishModelConfig, options: BuildFishModelsOptions 
     stream: (model, context, opts) =>
       wrapStreamWithIdleTimeout(
         model,
-        (signal) => provider.stream(model, context, applyDefaults(opts, signal)),
+        (signal) => provider.stream(model, context, applyDefaults(model, opts, signal)),
         opts?.signal,
         resolvedSseTimeout,
       ),
     streamSimple: (model, context, opts) =>
       wrapStreamWithIdleTimeout(
         model,
-        (signal) => provider.streamSimple(model, context, applyDefaults(opts, signal)),
+        (signal) => provider.streamSimple(model, context, applyDefaults(model, opts, signal)),
         opts?.signal,
         resolvedSseTimeout,
       ),
   };
 }
 
+const GOOGLE_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh"] as const;
+
+/**
+ * 兼容 pi-ai 1.7.0 未认 compat.thinkingConfig === "level" 的新模型（如 gemini-helium）：
+ * 当模型显式声明 compat.thinkingConfig: "level" 而 pi-ai 仍发了 thinkingBudget 时，
+ * 在 onPayload 阶段原地改写为 thinkingLevel，避免 Google 返回 400；待未来升 pi-ai 后自动退化为空操作。
+ */
+function wrapGoogleThinkingLevelPayload(
+  model: Model<Api>,
+  requestedReasoning: unknown,
+  upstream?: (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>,
+): ((payload: unknown, model: Model<Api>) => unknown | Promise<unknown>) | undefined {
+  if (model.api !== "google-vertex" && model.api !== "google-generative-ai") return upstream;
+  const compat = (model as { compat?: Record<string, unknown> }).compat;
+  if (compat?.thinkingConfig !== "level") return upstream;
+  return async (payload: unknown, currentModel: Model<Api>) => {
+    const record = payload as { config?: { thinkingConfig?: Record<string, unknown> } } | null | undefined;
+    const tc = record?.config?.thinkingConfig;
+    if (tc && typeof tc === "object" && "thinkingBudget" in tc) {
+      const nextTc: Record<string, unknown> = { ...tc };
+      delete nextTc.thinkingBudget;
+      nextTc.thinkingLevel = resolveGoogleCompatThinkingLevel(currentModel, requestedReasoning);
+      payload = { ...record, config: { ...record?.config, thinkingConfig: nextTc } };
+    }
+    return upstream ? upstream(payload, currentModel) : payload;
+  };
+}
+
+function resolveGoogleCompatThinkingLevel(model: Model<Api>, requested: unknown): string {
+  const map = (model as { thinkingLevelMap?: Record<string, unknown> }).thinkingLevelMap;
+  const pick = (level: string): string | undefined => {
+    const mapped = map ? map[level] : level;
+    if (typeof mapped !== "string") return undefined;
+    const normalized = mapped.trim().toLowerCase();
+    return (GOOGLE_THINKING_LEVELS as readonly string[]).includes(normalized) ? normalized.toUpperCase() : undefined;
+  };
+  if (typeof requested === "string" && requested !== "off") {
+    const direct = pick(requested === "max" ? "xhigh" : requested);
+    if (direct) return direct;
+  }
+  if (map) {
+    for (const candidate of GOOGLE_THINKING_LEVELS) {
+      const found = pick(candidate);
+      if (found) return found;
+    }
+  }
+  return "LOW";
+}
+
+/**
+ * google-vertex 的作用域 env：pi-ai 的 streamSimple 经 buildBaseOptions 只转发 options.env，
+ * 不转发 options.project / options.location（已核实 dist/api/google-vertex.js），
+ * 所以 provider 级 project / location 必须落成 env 才能到达 @google/genai。
+ * 凭据文件相对路径一律按 REPO_ROOT 归位，宿主与容器（仓库根挂 /app）任何 cwd 下都能找到。
+ * 调用方显式 env 优先；仅在确实需要覆盖时才返回对象。
+ */
+function vertexEnv(config: FishModelConfig, callEnv?: Record<string, string>): Record<string, string> | undefined {
+  if (config.api !== "google-vertex") return undefined;
+  const env: Record<string, string> = {};
+  const project = config.project?.trim();
+  const location = config.location?.trim();
+  if (project) env.GOOGLE_CLOUD_PROJECT = project;
+  if (location) env.GOOGLE_CLOUD_LOCATION = location;
+  const rawCreds = callEnv?.GOOGLE_APPLICATION_CREDENTIALS?.trim() || process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  if (rawCreds) env.GOOGLE_APPLICATION_CREDENTIALS = rawCreds;
+  const merged = { ...env, ...(callEnv ?? {}) };
+  const creds = merged.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  if (creds && !isAbsolute(creds)) merged.GOOGLE_APPLICATION_CREDENTIALS = resolve(REPO_ROOT, creds);
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 /** 一个 provider 需要过代理的主机：从有效 baseUrl（含各协议官方缺省串）解析 hostname。 */
 export function providerProxyHosts(config: FishModelConfig): string[] {
   const effective = resolveBaseUrl(config);
+  // google-vertex 缺省 baseUrl 为空（或带 {location} 占位）：主机由 location 决定，SDK 自动拼 aiplatform 域名
+  if (config.api === "google-vertex" && (!effective || effective.includes("{location}"))) {
+    const loc = config.location?.trim() || process.env.GOOGLE_CLOUD_LOCATION?.trim();
+    if (!loc) return [];
+    return [loc === "global" ? "aiplatform.googleapis.com" : `${loc}-aiplatform.googleapis.com`];
+  }
   if (!effective) return [];
   try {
     return [new URL(effective).hostname.toLowerCase()];

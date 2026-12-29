@@ -32,13 +32,15 @@ export type SupportedProviderApi =
   | "openai-completions"
   | "openai-responses"
   | "anthropic-messages"
-  | "google-generative-ai";
+  | "google-generative-ai"
+  | "google-vertex";
 
 export const SUPPORTED_PROVIDER_APIS: readonly SupportedProviderApi[] = Object.freeze([
   "openai-completions",
   "openai-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "google-vertex",
 ]);
 
 export function isSupportedProviderApi(value: unknown): value is SupportedProviderApi {
@@ -66,10 +68,14 @@ export interface ProviderSseTimeoutConfig {
 }
 
 export interface ProviderConfig {
-  /** 标准协议：openai-completions（默认）/ openai-responses / anthropic-messages / google-generative-ai。 */
+  /** 标准协议：openai-completions（默认）/ openai-responses / anthropic-messages / google-generative-ai / google-vertex。 */
   api?: string;
   baseUrl?: string;
   compat?: Record<string, unknown>;
+  /** google-vertex 专属：GCP 项目 ID；省略或 null 时回落 GOOGLE_CLOUD_PROJECT / GCLOUD_PROJECT 环境变量。 */
+  project?: string | null;
+  /** google-vertex 专属：Vertex 区域（如 global / us-central1）；省略或 null 时回落 GOOGLE_CLOUD_LOCATION 环境变量。 */
+  location?: string | null;
   /** provider 级代理：配了它就这一个 provider 的全部请求走代理，其它 provider 仍直连。 */
   proxy?: string;
   /** provider 级分阶段 SSE 无响应超时覆盖（适合本地长 prefill 模型）；省略走全局默认 25s / 5s。 */
@@ -173,6 +179,8 @@ const ProviderConfigFields = {
   baseUrl: opt(nullable(str())),
   compat: opt(nullable(map(unknown()))),
   proxy: opt(nullable(str())),
+  project: opt(nullable(NonBlankString)),
+  location: opt(nullable(NonBlankString)),
 };
 
 const ProviderConfigSchema = obj({ ...ProviderConfigFields, models: arr(ProviderModelConfigSchema) }, { open: true });

@@ -92,7 +92,8 @@ function requestHost(input: unknown): string | undefined {
 }
 
 async function withProbeProxy<T>(config: FishModelConfig, run: () => Promise<T>): Promise<T> {
-  // 非 google 协议已由 buildProvider 注入局部 fetch，这里只兜 google 适配器
+  // 非 google 协议已由 buildProvider 注入局部 fetch，这里只兜 google 适配器；
+  // google-vertex 接受自定义 options.fetch（@google/genai buildHttpOptions），故走局部注入，不需全局接管
   if (config.api !== "google-generative-ai" || !config.proxy) return run();
   const hosts = providerProxyHosts(config);
   const proxyFetch = hosts.length > 0 ? createProxyFetch(config.proxy) : undefined;

@@ -12,6 +12,8 @@ config/auth.json
 config/auth.json.*
 config/.auth.*.tmp
 config/models.json
+# Google ADC 服务账号凭据（config/gcp-adc.json 等）绝不入库
+config/gcp-*.json
 config/sandbox/config.json
 .env
 .pi/

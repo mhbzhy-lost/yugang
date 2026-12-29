@@ -44,6 +44,8 @@ export const DEFAULT_BASE_URLS: Readonly<Record<SupportedProviderApi, string>> =
   "openai-responses": "https://api.openai.com/v1",
   "anthropic-messages": "https://api.anthropic.com",
   "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
+  // 空串：让 @google/genai 按 location 自动拼 https://aiplatform.googleapis.com 或 https://<location>-aiplatform.googleapis.com；显式 baseUrl 仍优先生效。
+  "google-vertex": "",
 });
 
 /**
@@ -157,6 +159,10 @@ export interface FishModelConfig {
   credentialsPath: string;
   /** provider 级代理；空 = 直连。只影响这个 provider 的域名。 */
   proxy?: string;
+  /** google-vertex：GCP 项目 ID；省略时由 pi-ai 回落 GOOGLE_CLOUD_PROJECT / GCLOUD_PROJECT。 */
+  project?: string;
+  /** google-vertex：Vertex 区域；省略时由 pi-ai 回落 GOOGLE_CLOUD_LOCATION。 */
+  location?: string;
   /** provider 级分阶段 SSE 无响应超时（毫秒）；省略走全局默认 25s / 5s。 */
   sseTimeout?: { firstEventTimeoutMs?: number; chunkIdleTimeoutMs?: number };
   thinkingLevel?: ResolvedThinking; // 角色引用显式声明的思考强度；缺省 = 不指定
@@ -844,6 +850,8 @@ function buildConfig(
     configSource,
     credentialsPath,
     ...(provider.proxy ? { proxy: provider.proxy } : {}),
+    ...(provider.project ? { project: provider.project.trim() } : {}),
+    ...(provider.location ? { location: provider.location.trim() } : {}),
     ...(sseTimeout ? { sseTimeout } : {}),
     ...(typeof ref.thinking === "string" ? { thinkingLevel: ref.thinking } : {}),
     ...(typeof ref.temperature === "number" ? { temperature: ref.temperature } : {}),
@@ -884,11 +892,12 @@ function withCompat(
 
 /** 打印用：不含任何 key 内容。 */
 export function describeModel(config: FishModelConfig): Record<string, string | number> {
+  const vertex = config.api === "google-vertex";
   return {
     provider: config.providerId,
     model: config.modelId,
-    baseUrl: config.baseUrl || DEFAULT_BASE_URLS[config.api],
-    key: config.key ? `已加载 / ${config.key.length} 字符` : "缺失",
+    baseUrl: config.baseUrl || (vertex ? `vertex(${config.location || "env"})` : DEFAULT_BASE_URLS[config.api]),
+    key: config.key ? `已加载 / ${config.key.length} 字符` : vertex ? "ADC" : "缺失",
     api: config.api,
     keySource: config.keySource,
     models: config.models.map((m) => m.id).join(", "),
