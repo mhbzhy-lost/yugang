@@ -477,8 +477,8 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
   const props = schema.parameters?.properties ?? {};
   // 角色部件为 clothes / shoes 两个干净标量（outfit / variant 已下线）
-  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "ratio", "shoes", "style"]);
-  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"]] as const) {
+  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "nsfw", "ratio", "shoes", "style"]);
+  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"], ["nsfw", "boolean"]] as const) {
     assert.equal(props[key]?.type, type, `/draw-direct Schema 的 ${key} 必须是 ${type}`);
     assert.equal(Object.hasOwn(props[key]!, "anyOf"), false);
   }
@@ -525,7 +525,8 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
   // 11 键 + reset：拍平后画师自己写双轨参数；prompt 必填，默认双轨底模下 layout_prompt 由内核校验必填；description 为可选自然语言区
-  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "nsfw", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.equal(schema.parameters.properties.nsfw?.type, "boolean");
   assert.deepEqual(schema.parameters.required, ["prompt"]);
   assert.equal(schema.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);

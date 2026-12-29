@@ -215,6 +215,8 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
     assert.match(lines[q35Idx + 1]!, /^ {2}- 必须用「核心短 tag, Description: 英文自然语言完整句子」混写/);
     assert.match(lines[q35Idx + 2]!, /^ {2}- 复杂构图与多人场景/);
     assert.match(lines[q35Idx + 3]!, /^ {2}- 避免 `\(tag:1\.3\)`/);
+    // 第 4 条：NSFW 双模式（纯空间白描 + 严禁光影 / 肤质文学描写）
+    assert.match(lines[q35Idx + 4]!, /^ {2}- \*\*R18 \/ NSFW 裸露与性行为双模式\*\*.*nsfw: true.*35–60 词/);
     const v8Idx = lines.findIndex((l) => l.startsWith("- DeltaMix 3.8B V8（"));
     assert.ok(v8Idx >= 0, "目录应包含 DeltaMix 3.8B V8");
     assert.match(lines[v8Idx + 1]!, /^ {2}- \*\*核心要素全部进 `prompt`/);
@@ -322,19 +324,21 @@ test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () 
   }
 });
 
-test("主模型 draw/schema.json 收敛为 12 参数（双轨 + 可选 description 自然语言区 + 角色卡 + 无卡角色 LoRA 兜底 + reset，无 model / style）；agents/draw/tools.json 的 draw 与之一致", () => {
+test("主模型 draw/schema.json 收敛为 13 参数（双轨 + 可选 description 自然语言区 + 可选 nsfw 开关 + 角色卡 + 无卡角色 LoRA 兜底 + reset，无 model / style）；agents/draw/tools.json 的 draw 与之一致", () => {
   const toolSchema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
     parameters?: { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
   };
-  const expected = ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"];
+  const expected = ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "nsfw", "prompt", "ratio", "ref", "reset", "shoes"];
   assert.deepEqual(Object.keys(toolSchema.parameters?.properties ?? {}).sort(), expected);
   // layout_prompt 只在默认 Wan 双轨底模下必填（非 Wan drawMainBackend 允许单轨），由内核按底模强校验，Schema 只钉 prompt
   assert.deepEqual(toolSchema.parameters?.required, ["prompt"]);
   assert.equal(toolSchema.parameters?.additionalProperties, false);
   // description 紧跟 prompt：可选的英文自然语言画面描述区（双槽第二槽），不进 required
   assert.deepEqual(Object.keys(toolSchema.parameters?.properties ?? {}), [
-    "layout_prompt", "prompt", "description", "ratio", "ref", "hd", "fast", "characters", "character", "clothes", "shoes", "reset",
+    "layout_prompt", "prompt", "description", "ratio", "ref", "hd", "fast", "nsfw", "characters", "character", "clothes", "shoes", "reset",
   ]);
+  // nsfw：可选布尔开关，紧跟 fast，不进 required
+  assert.equal((toolSchema.parameters?.properties?.nsfw as { type?: string }).type, "boolean");
   assert.equal((toolSchema.parameters?.properties?.description as { type?: string }).type, "string");
   assert.match(String((toolSchema.parameters?.properties?.description as { description?: string }).description), /Q35 V6 自动加 ", Description: "/);
   // 绝不暴露 model / style：底模由热配置 drawMainBackend 决定，画师不得覆盖
@@ -353,6 +357,12 @@ test("主模型 draw/schema.json 收敛为 12 参数（双轨 + 可选 descripti
   assert.deepEqual(drawTool.parameters?.required, ["prompt"]);
   assert.equal(drawTool.parameters?.additionalProperties, false);
   assert.deepEqual(drawTool.parameters, toolSchema.parameters, "agents/draw/tools.json 的 draw.parameters 必须与 src/tools/draw/schema.json 逐字一致");
+  // 本地 /draw 的 agents/local-draw/tool.json 同样暴露可选布尔 nsfw（不进 required）
+  const localDrawSchema = JSON.parse(readFileSync(join(ROOT, "agents", "local-draw", "tool.json"), "utf8")) as {
+    parameters?: { properties?: Record<string, { type?: string }>; required?: string[] };
+  };
+  assert.equal(localDrawSchema.parameters?.properties?.nsfw?.type, "boolean");
+  assert.ok(!(localDrawSchema.parameters?.required ?? []).includes("nsfw"));
   const look = drawTools.tools.find((t) => t.name === "look");
   assert.deepEqual(Object.keys(look?.parameters?.properties ?? {}).sort(), ["question", "ref"]);
   assert.deepEqual(look?.parameters?.required, ["ref"]);
