@@ -850,7 +850,7 @@ export function classifyAux(rec: UsageRecord): AuxClass {
   const conv = rec.conv ?? "";
   if (conv === "system:planner") return { module: "planner", pricedModel: AUX_PRICED_MODEL.planner! };
   if (conv === "router") return { module: "router", pricedModel: AUX_PRICED_MODEL.router! };
-  if (conv === "worker") return { module: "worker", pricedModel: AUX_PRICED_MODEL.worker! };
+  if (conv === "worker" || conv.startsWith("subagent:worker")) return { module: "worker", pricedModel: AUX_PRICED_MODEL.worker! };
   if (conv === "system:meme-suggest") return { module: "meme-suggest", pricedModel: AUX_PRICED_MODEL["meme-suggest"]! };
   if (rec.chat.includes("-embed") || conv.includes("-embed")) return { module: "embedding", pricedModel: AUX_PRICED_MODEL.embedding! };
   if (rec.chat === "system:slang") return { module: "slang", pricedModel: AUX_PRICED_MODEL.slang! };

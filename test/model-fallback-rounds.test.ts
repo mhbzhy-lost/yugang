@@ -923,7 +923,17 @@ test("候选循环合并回归 #3：多候选（私聊）已开口轮收尾 mode
   state.models.streamSimple = ((model: { provider: string; id: string }, ctxArg: { messages: unknown[] }) => {
     calls.push(`${model.provider}/${model.id}`);
     if (!hasToolResultThisTurn(ctxArg.messages)) {
-      return makeStream(assistantMsg(model, [{ type: "toolCall", id: "tc1", name: "say_words", arguments: { replies: [{ messages: ["我已经说话了"] }] } }], "toolUse"));
+      // 并行挂一个必然失败的 look，确保首跳不因 say_words.terminate 提前结束，从而稳定进入收尾 model_error 路径
+      return makeStream(
+        assistantMsg(
+          model,
+          [
+            { type: "toolCall", id: "tc1", name: "say_words", arguments: { replies: [{ messages: ["我已经说话了"] }] } },
+            { type: "toolCall", id: "tc2", name: "look", arguments: { ref: "/etc/passwd" } },
+          ],
+          "toolUse",
+        ),
+      );
     }
     // 尾流报普通权重错误（upstream / normal，failover=true）：若没有「已开口」早退，这里会切下一候选
     return makeStream(assistantMsg(model, [], "error", "model_error"));
@@ -962,7 +972,7 @@ test("候选循环合并回归 #4：多候选末级候选遇 normal 权重错误
         return makeStream(assistantMsg(model, [{ type: "text", text: "ok" }], "stop"));
       }
       if (lastCandidateRecovers && key === "p-text/m-text" && calls.filter((c) => c === key).length === 2) {
-        return brainHandoff(model);
+        return brainHandoff(model, "收到", true);
       }
       return makeStream(assistantMsg(model, [], "error", detail));
     }) as unknown as typeof state.models.streamSimple;

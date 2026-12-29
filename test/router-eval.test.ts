@@ -337,6 +337,32 @@ test("mockDecisionOf：覆盖新增 ignore 启发式与反例放行", () => {
       assert.equal(mockDecisionOf(s).route, "speaker", `${s.id} (${cat}) mock 应判 speaker`);
     }
   }
+  // 回复我方保护优先于 pure-gif 与高 selfShare 闲聊 ignore 分支
+  assert.equal(
+    mockDecisionOf({
+      id: "reply-gif",
+      split: "calibration",
+      category: "speaker_reply_short",
+      mustAnswer: false,
+      recentContext: [],
+      beatMessages: [{ msgId: "1", speakerName: "A", text: "[图片]", mediaKind: "gif", repliesToBot: true }],
+      expectedRoute: "speaker",
+    }).route,
+    "speaker",
+  );
+  assert.equal(
+    mockDecisionOf({
+      id: "reply-high-share",
+      split: "calibration",
+      category: "speaker_reply_short",
+      mustAnswer: false,
+      recentContext: [],
+      beatMessages: [{ msgId: "2", speakerName: "A", text: "乐", repliesToBot: true }],
+      snapshot: { selfShare: 0.4, consecutiveQuietBeats: 0 },
+      expectedRoute: "speaker",
+    }).route,
+    "speaker",
+  );
 });
 
 test("数据集解析：坏行 / 重复 id / 非法正则一律报错", () => {

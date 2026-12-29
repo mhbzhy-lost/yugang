@@ -468,6 +468,7 @@ test("usage.jsonl 读取按本地日目录覆盖 ±1 天再按 at 精确过滤�
   assert.equal(isMainUsageRow({ ...all[0]!, chat: "qq:group:111", conv: "140279" }), true);
   assert.deepEqual(classifyAux({ ...all[0]!, chat: "qq:group:111", conv: "router" }), { module: "router", pricedModel: AUX_PRICED_MODEL.router });
   assert.deepEqual(classifyAux({ ...all[0]!, chat: "qq:group:111", conv: "worker" }), { module: "worker", pricedModel: AUX_PRICED_MODEL.worker });
+  assert.deepEqual(classifyAux({ ...all[0]!, chat: "qq:group:111", conv: "subagent:worker:job-1:0" }), { module: "worker", pricedModel: AUX_PRICED_MODEL.worker });
   assert.deepEqual(classifyAux({ ...all[0]!, chat: "qq:group:111", conv: "system:meme-suggest" }), { module: "meme-suggest", pricedModel: AUX_PRICED_MODEL["meme-suggest"] });
   assert.equal(resolvePrice("google-vertex/gemini-helium").source, "builtin");
   assert.equal(classifyAux({ ...all[0]!, chat: "qq:group:111", conv: "subagent:meme_ingest#1" }).module, "subagent:meme_ingest");

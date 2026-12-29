@@ -600,21 +600,26 @@ export function mockDecisionOf(sample: RouterGoldenSample): MockDecision {
   if (!sample.mustAnswer) {
     const s = sample.snapshot ?? {};
     const beats = sample.beatMessages;
-    const allPureGif = beats.length > 0 && beats.every((item) => item.mediaKind === "gif");
-    if (allPureGif) return { route: "ignore", reason: "mock_pure_gif" };
-    const allDirectedOther = beats.length > 0 && beats.every((item) => Boolean(item.targetOther) && !item.repliesToBot && !item.mentionsBot);
-    if (allDirectedOther) return { route: "ignore", reason: "mock_directed_other" };
-    if ((s.selfShare ?? 0) >= 0.35 && (s.consecutiveQuietBeats ?? 1) === 0) {
-      return { route: "ignore", reason: "mock_banter" };
+    const hasBotAddress = beats.some((item) => item.repliesToBot === true || item.mentionsBot === true);
+    if (!hasBotAddress) {
+      const allPureGif = beats.length > 0 && beats.every((item) => item.mediaKind === "gif");
+      if (allPureGif) return { route: "ignore", reason: "mock_pure_gif" };
+      const allDirectedOther = beats.length > 0 && beats.every((item) => Boolean(item.targetOther));
+      if (allDirectedOther) return { route: "ignore", reason: "mock_directed_other" };
+      if ((s.selfShare ?? 0) >= 0.35 && (s.consecutiveQuietBeats ?? 1) === 0) {
+        return { route: "ignore", reason: "mock_banter" };
+      }
     }
     // 故意在无 @ 拍输出 worker，用来验证生产硬闸一定把它拦回 speaker
     if (workerIntent) return { route: "worker", reason: "mock_intent_no_mention", task: mockTaskOf(clean) };
-    const allShortFiller = beats.length > 0 && beats.every((item) => {
-      if (item.repliesToBot || item.mentionsBot || item.mediaKind || item.hasMedia) return false;
-      const t = item.text.replace(/[。！!？?~～,.，、\s]/g, "");
-      return t.length > 0 && Array.from(t).length <= 4;
-    });
-    if (allShortFiller && !sample.lastSelfLine) return { route: "ignore", reason: "mock_short_filler" };
+    if (!hasBotAddress) {
+      const allShortFiller = beats.length > 0 && beats.every((item) => {
+        if (item.mediaKind || item.hasMedia) return false;
+        const t = item.text.replace(/[。！!？?~～,.，、\s]/g, "");
+        return t.length > 0 && Array.from(t).length <= 4;
+      });
+      if (allShortFiller && !sample.lastSelfLine) return { route: "ignore", reason: "mock_short_filler" };
+    }
     return { route: "speaker", reason: "mock_chat" };
   }
   if (hasLink && !INBOUND_RE.test(clean) && !EH_RE.test(clean) && !SANDBOX_RE.test(clean)) {
