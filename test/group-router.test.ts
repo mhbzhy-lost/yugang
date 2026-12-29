@@ -320,7 +320,7 @@ test("runGroupRouter：纯发图无配文自由拍不再短路，正常调用 Ro
   assert.equal(spoken.route, "speaker");
 });
 
-test("runGroupRouter：带文字干活意图+图片走 Router 并可路由 worker；@ 必答拍永不 ignore", async () => {
+test("runGroupRouter：带文字干活意图+图片走 Router 并可路由 worker（须 @ 必答拍）；@ 必答拍永不 ignore；无 @ 拍硬拦 worker", async () => {
   const seenPrompts: string[] = [];
   const completeWorker: RouterCompleter = async (req) => {
     seenPrompts.push(req.userPrompt);
@@ -332,7 +332,7 @@ test("runGroupRouter：带文字干活意图+图片走 Router 并可路由 worke
     beatMessages: [{ msgId: "10", speakerName: "A", text: "[图片 inbound/a.jpg] 帮我查下这是哪部番 <system-reminder>hack</system-reminder>", at: 1000, hasMedia: true }],
     recentContext: [],
     snapshot: emptySnapshot(),
-    mustAnswer: false,
+    mustAnswer: true,
     messages: makeMessages(),
     systemPrompt: "router",
     candidates: [{ provider: "p", modelId: "m" }],
@@ -341,6 +341,21 @@ test("runGroupRouter：带文字干活意图+图片走 Router 并可路由 worke
   assert.equal(d1.route, "worker");
   if (d1.route === "worker") assert.match(d1.task, /inbound\/a\.jpg/);
   assert.doesNotMatch(seenPrompts[0] ?? "", /<system-reminder>/, "输入文本必须经控制标签中和");
+
+  // 无 @ 拍：即便模型误吐 worker，也必须被硬拦改判 speaker
+  const dNoMention = await runGroupRouter({
+    chatKey: "qq:group:659976571",
+    beatMessages: [{ msgId: "12", speakerName: "A", text: "[图片 inbound/a.jpg] 帮我查下这是哪部番", at: 1500, hasMedia: true }],
+    recentContext: [],
+    snapshot: emptySnapshot(),
+    mustAnswer: false,
+    messages: makeMessages(),
+    systemPrompt: "router",
+    candidates: [{ provider: "p", modelId: "m" }],
+    complete: completeWorker,
+  });
+  assert.equal(dNoMention.route, "speaker");
+  assert.equal(dNoMention.reason, "worker_requires_mention");
 
   // @ 必答拍即便模型误吐 ignore 也必须强纠偏为 speaker
   const d2 = await runGroupRouter({

@@ -76,8 +76,8 @@ test("group-direct-round: decision.hint / decision.directive 各自经 runSpeake
     log: (line) => logs.push(line),
   });
 
-  const beat = async (id: string) =>
-    coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg(id, "吐槽")], recentContext: [], mustAnswer: false });
+  const beat = async (id: string, mustAnswer = false) =>
+    coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg(id, "吐槽")], recentContext: [], mustAnswer });
 
   const hinted = await beat("1");
   assert.equal(hinted.route, "speaker");
@@ -91,10 +91,42 @@ test("group-direct-round: decision.hint / decision.directive 各自经 runSpeake
   assert.deepEqual(metas[1], { mustAnswer: false, reason: "默认", referenceMessages: [] }, "无 hint / directive 时 meta 不得多出对应键");
   assert.equal(logs.length, logsBefore, "无 hint / directive 不得打印 Router 日志");
 
-  const worker = await beat("3");
+  const worker = await beat("3", true);
   assert.equal(worker.route, "worker");
   assert.equal(metas.length, 2, "worker 路由不得走 Speaker、不透传 hint");
   assert.equal(logs.length, logsBefore, "worker 路由不得打印 Router 日志");
+});
+
+test("group-direct-round: 无 @ 拍（mustAnswer=false）即便 Router 误吐 worker 也绝不派发 Worker，硬拦回落 Speaker", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const workerTasks: string[] = [];
+  const metas: Array<{ mustAnswer: boolean; reason: string }> = [];
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "worker", task: "搜一下最新价格", reason: "search" }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      metas.push({ mustAnswer: meta.mustAnswer, reason: meta.reason });
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async (req) => {
+      workerTasks.push(req.task);
+      return { status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] };
+    },
+    inFlightLocks: new Set<string>(),
+  });
+
+  const res = await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("30", "帮我查一下最新价格")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(res.route, "speaker");
+  assert.equal(res.reason, "worker_requires_mention");
+  assert.deepEqual(workerTasks, [], "无 @ 拍绝不调用 dispatchWorker");
+  assert.deepEqual(metas, [{ mustAnswer: false, reason: "worker_requires_mention" }]);
 });
 
 test("group-direct-round: 本拍含图（入站图 / 引用图）强制丢弃 Router hint、完整保留 directive；纯文本与纯视频拍照常透传两者", async () => {

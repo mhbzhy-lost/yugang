@@ -375,6 +375,9 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     if (input.mustAnswer && decision.route === "ignore") {
       return { route: "speaker", reason: "must_answer_override", ...(usage ? { usage } : {}) };
     }
+    if (!input.mustAnswer && decision.route === "worker") {
+      return { route: "speaker", reason: "worker_requires_mention", ...(usage ? { usage } : {}) };
+    }
     return { ...decision, ...(usage ? { usage } : {}) };
   } catch (err) {
     console.warn(`[router] ${input.chatKey} fail-open -> speaker: ${err instanceof Error ? err.message : String(err)}`);

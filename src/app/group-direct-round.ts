@@ -244,6 +244,10 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         return { route: "ignore", reason: decision.reason };
       }
 
+      if (decision.route === "worker" && !mustAnswer) {
+        return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "worker_requires_mention", speakerSeenSeq);
+      }
+
       if (decision.route === "worker") {
         const locks = locksOf();
         const lockToken = acquireWorkerLock(chatKey, locks);
