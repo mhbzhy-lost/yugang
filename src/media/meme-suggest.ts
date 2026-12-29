@@ -6,6 +6,7 @@
  * 以「短编号 + 完整 caption」（单换行无空行）注入入站尾段，供 say_meme 零盲抽编号直发。
  */
 import type { Models } from "@earendil-works/pi-ai/models";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isGroupChatKey } from "../channel/address.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
@@ -24,6 +25,11 @@ export interface SuggestedMeme {
   entry: MemeEntry;
 }
 
+/** 预判候选引用：兼容 FallbackModelRef，并可选带思考档位（router 链可能配置 low 思考）。 */
+export interface MemeSuggestModelRef extends FallbackModelRef {
+  readonly thinking?: ModelThinkingLevel;
+}
+
 export interface MemeSuggestCacheOptions {
   ttlMs?: number;
   maxBuckets?: number;
@@ -34,6 +40,12 @@ const DEFAULT_MAX_BUCKETS = 200;
 const DEFAULT_TIMEOUT_MS = 2500;
 const DEFAULT_MAX_QUERIES = 3;
 const DEFAULT_MAX_CANDIDATES = 3;
+/**
+ * 输出预算：与 ROUTER_MAX_TOKENS 同理，给「低思考模型的 reasoning_content + 短输出」留余量。
+ * 线上 deepseek-v4.1-flash-1214（thinking: low）在 maxTokens: 60 下 60 token 全被 thinking 吃满，
+ * stop=length 且正文为空；提到 384 后稳定 stop=stop 并输出完整检索词。
+ */
+const MEME_SUGGEST_MAX_TOKENS = 384;
 const PLACEHOLDER_RE = /\[(?:图片|视频|语音|转发合集|合集#\d+)[^\]]*\]/g;
 const SUGGEST_TOKEN_RE = /^\[?\s*m(\d+)\s*\]?$/i;
 
@@ -205,7 +217,7 @@ export interface MemeSuggestDeps {
   mediaRoot: string;
   prompts: PromptSet;
   cache: MemeSuggestCache;
-  candidatesOf: (chatKey: string) => readonly FallbackModelRef[];
+  candidatesOf: (chatKey: string) => readonly MemeSuggestModelRef[];
   memeCooldownMs: () => number;
   models?: Models;
   circuit?: ModelCircuitBreaker;
@@ -216,7 +228,7 @@ export interface MemeSuggestDeps {
   log?: (message: string) => void;
   /** 可选注入，便于单测替换快模型调用。 */
   invokeModel?: (opts: {
-    model: FallbackModelRef;
+    model: MemeSuggestModelRef;
     prompt: string;
     signal?: AbortSignal;
   }) => Promise<string>;
@@ -291,7 +303,7 @@ export function createMemeSuggestEnricher(
     try {
       const result = await runWithModelFallback(
         {
-          role: "worker",
+          role: "router",
           candidates,
           ...(deps.circuit ? { circuit: deps.circuit } : {}),
           signal: timeoutController.signal,
@@ -321,7 +333,12 @@ export function createMemeSuggestEnricher(
           const stream = deps.models.streamSimple(
             model,
             { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-            { maxTokens: 60, signal: timeoutController.signal },
+            {
+              maxTokens: MEME_SUGGEST_MAX_TOKENS,
+              signal: timeoutController.signal,
+              // 与薄 Router 同口径：候选自带的思考档位（低思考快模型）显式透传，缺省 / off 则不传
+              ...(ref.thinking !== undefined && ref.thinking !== "off" ? { reasoning: ref.thinking } : {}),
+            },
           );
           let text = "";
           for await (const event of stream) {

@@ -32,7 +32,7 @@ import { resolveSauceNaoKey } from "../external/saucenao.ts";
 import { createInboundPipeline, createMessageCtx, type MessageCtx } from "../inbound/pipeline.ts";
 import { getBiliClient } from "../external/bili-client.ts";
 import { createNewsModule } from "../external/news-runtime.ts";
-import { resolveSubagentModelChain } from "../model/config.ts";
+import { resolveRouterModelChain, resolveSubagentModelChain } from "../model/config.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { createMemoryPublicizer } from "../memory/approval.ts";
@@ -165,7 +165,7 @@ runtimeRegistry.register({
       mediaRoot: state.config.mediaRoot,
       prompts: state.getFish().prompts,
       cache: memeSuggestCache,
-      candidatesOf: (chatKey) => subagentRefsOfChain(resolveSubagentModelChain(state.modelsForChat(chatKey), "worker")),
+      candidatesOf: (chatKey) => subagentRefsOfChain(resolveRouterModelChain(state.modelsForChat(chatKey))),
       memeCooldownMs: () => Math.round(state.fishConfig().config.memeCooldownMinutes * 60_000),
       models: state.models,
       circuit: state.modelCircuit,
