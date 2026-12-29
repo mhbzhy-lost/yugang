@@ -74,7 +74,7 @@ export interface GroupDirectCoordinatorDeps {
   ) => Promise<void> | void;
   readonly runFreeBrowseSpeaker?: (
     chatKey: string,
-    gate: { readonly windowId: string; readonly topic: string },
+    gate: { readonly windowId: string; readonly topic: string; readonly mode: "text" | "voice" },
   ) => Promise<void>;
   readonly onRouterUsage?: (chatKey: string, usage: SubagentUsageEntry) => void;
   readonly inFlightLocks: Set<string> | (() => Set<string>);
@@ -104,7 +104,8 @@ export interface GroupDirectCoordinator {
     readonly windowId: string;
     readonly topic: string;
     readonly workerProbability?: number;
-  }): Promise<{ readonly route: "speaker" | "worker"; readonly workerDone?: Promise<void> }>;
+    readonly voiceProbability?: number;
+  }): Promise<{ readonly route: "speaker" | "worker"; readonly mode?: "text" | "voice"; readonly workerDone?: Promise<void> }>;
   scrubRecalledMessage(chatKey: string, messageId: string | number): void;
   pendingIgnoredCount(chatKey: string): number;
   reset(chatKey: string): void;
@@ -288,10 +289,12 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     },
 
     async handleFreeBrowse(input) {
-      const workerProb = input.workerProbability ?? 0.35;
+      const workerProb = input.workerProbability ?? 0.6;
+      const voiceProb = input.voiceProbability ?? 0.2;
+      const roll = rng();
       const locks = locksOf();
       // 先抢锁再进 async 体：模板渲染等任何抛错都落在 try/finally 内，锁必定按归属 token 释放
-      const lockToken = rng() < workerProb ? acquireWorkerLock(input.chatKey, locks) : undefined;
+      const lockToken = roll < workerProb ? acquireWorkerLock(input.chatKey, locks) : undefined;
       if (lockToken) {
         const workerDone = (async () => {
           try {
@@ -312,8 +315,9 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         })();
         return { route: "worker", workerDone };
       }
-      await deps.runFreeBrowseSpeaker?.(input.chatKey, { windowId: input.windowId, topic: input.topic });
-      return { route: "speaker" };
+      const mode: "text" | "voice" = roll >= workerProb && roll < workerProb + voiceProb ? "voice" : "text";
+      await deps.runFreeBrowseSpeaker?.(input.chatKey, { windowId: input.windowId, topic: input.topic, mode });
+      return { route: "speaker", mode };
     },
 
     scrubRecalledMessage(chatKey, messageId) {

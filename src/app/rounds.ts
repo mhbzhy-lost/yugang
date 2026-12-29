@@ -1363,8 +1363,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const fish = getFish();
       const conv = await conversationFor(chatKey);
       if (conversationBusy(conv.id)) return;
-      const content = renderBrowseOpportunity(fish.prompts.messages, gate.topic);
-      console.log(`[鱼缸] ${chatKey} 主动轮提交（browse 门开 -> Speaker）`);
+      const mode = gate.mode === "voice" && Boolean(voiceConfigFor(mappingKeys.get(String(conv.id)) ?? chatKey)?.url) ? "voice" : "text";
+      const content = renderBrowseOpportunity(fish.prompts.messages, gate.topic, mode);
+      console.log(`[鱼缸] ${chatKey} 主动轮提交（browse 门开 -> Speaker/${mode}）`);
       await submitRound({
         chatKey,
         conv,

@@ -117,16 +117,21 @@ export function renderOpenMessageList(
 
 /**
  * 主动交流机会模板（2026-12-24）：`{{topic}}` 为宿主掷门选定的参考方向（VIDEO_TOPICS 之一），经 renderTemplate
- * 严格替换（缺变量抛错）；2 条可选动作各占一个单行 key，逐字拼装，不在 src/ 里硬编码任何文案。
+ * 严格替换（缺变量抛错）；指定 `mode` 时仅保留对应单条出口（text=文字发言 / voice=语音搭话），缺省列出全部 2 条。
  */
-export function renderBrowseOpportunity(messages: MessageTable, topic: string): string {
+export function renderBrowseOpportunity(messages: MessageTable, topic: string, mode?: "text" | "voice"): string {
+  const actions =
+    mode === "text"
+      ? [requireMessage(messages, "ctx_browse_action_1")]
+      : mode === "voice"
+        ? [requireMessage(messages, "ctx_browse_action_2")]
+        : [requireMessage(messages, "ctx_browse_action_1"), requireMessage(messages, "ctx_browse_action_2")];
   return [
     requireMessage(messages, "ctx_browse_active_header"),
     renderPromptMessage(messages, "ctx_browse_active_line", { topic }),
     "",
     requireMessage(messages, "ctx_browse_actions_header"),
-    requireMessage(messages, "ctx_browse_action_1"),
-    requireMessage(messages, "ctx_browse_action_2"),
+    ...actions,
   ].join("\n");
 }
 

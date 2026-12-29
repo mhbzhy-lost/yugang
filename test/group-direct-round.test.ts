@@ -675,6 +675,58 @@ test("browse template for Speaker has zero dispatch / read_stream / submit_situa
   assert.equal(browse.includes("submit_situation_brief"), false, "Speaker browse prompt must not mention submit_situation_brief");
   assert.equal(browse.includes("say_meme"), false, "Speaker browse prompt must not offer meme-only option");
   assert.equal(browse.includes("[潜水]"), false, "Speaker browse prompt must not offer silent option");
+  const textOnly = renderBrowseOpportunity(prompts.messages, "二次元", "text");
+  assert.equal(textOnly.includes("say_words"), true);
+  assert.equal(textOnly.includes("say_voice"), false);
+  const voiceOnly = renderBrowseOpportunity(prompts.messages, "二次元", "voice");
+  assert.equal(voiceOnly.includes("say_voice"), true);
+  assert.equal(voiceOnly.includes("say_words"), false);
+});
+
+test("group-direct-round: handleFreeBrowse 默认按 0.6 Worker / 0.2 voice / 0.2 text 分桶，撞锁回落 text", async () => {
+  const rolls = [0.0, 0.59, 0.6, 0.79, 0.8, 0.99];
+  const speakerModes: Array<"text" | "voice"> = [];
+  let workerCalls = 0;
+  const locks = new Set<string>();
+  const coord = createGroupDirectCoordinator({
+    socialTracker: createGroupSocialTracker({ now: () => 1_700_000_060_000 }),
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "speaker", reason: "ok" }),
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async () => {
+      workerCalls += 1;
+      return { status: "ok", summary: "热点摘要", verifiedUrls: [], mediaPaths: [] };
+    },
+    runFreeBrowseSpeaker: async (_chatKey, gate) => {
+      speakerModes.push(gate.mode);
+    },
+    inFlightLocks: locks,
+    rng: () => rolls.shift() ?? 0.9,
+  });
+
+  const r1 = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w1", topic: "动画" });
+  assert.equal(r1.route, "worker");
+  await r1.workerDone;
+  const r2 = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w2", topic: "动画" });
+  assert.equal(r2.route, "worker");
+  await r2.workerDone;
+  const r3 = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w3", topic: "动画" });
+  assert.deepEqual(r3, { route: "speaker", mode: "voice" });
+  const r4 = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w4", topic: "动画" });
+  assert.deepEqual(r4, { route: "speaker", mode: "voice" });
+  const r5 = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w5", topic: "动画" });
+  assert.deepEqual(r5, { route: "speaker", mode: "text" });
+  const r6 = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w6", topic: "动画" });
+  assert.deepEqual(r6, { route: "speaker", mode: "text" });
+  assert.equal(workerCalls, 2);
+  assert.deepEqual(speakerModes, ["voice", "voice", "text", "text"]);
+
+  // 撞 Worker 单飞锁时回落 Speaker text
+  locks.add("qq:group:100");
+  rolls.push(0.1);
+  const busyRes = await coord.handleFreeBrowse({ chatKey: "qq:group:100", windowId: "w7", topic: "动画" });
+  assert.deepEqual(busyRes, { route: "speaker", mode: "text" });
 });
 
 test("tool surface, read_link schema, single-file personas, and 25k compact default", () => {
