@@ -378,10 +378,12 @@ it("流式进度日志：格式化每拍开始与完成行（发言截断/沉默
     "[replay-chatlog] ✖ 拍 4/16 12:14:10 · 失败 · 180.0s · 注入/冲刷失败：等待空闲超时",
   );
   assert.equal(isChatStyleBeatRun({ status: "router_worker" }), false, "后台调研拍不计入闲聊风格统计");
+  assert.equal(isChatStyleBeatRun({ status: "router_draw" }), false, "后台直派画图拍不计入闲聊风格统计");
   assert.equal(isChatStyleBeatRun({ status: "done" }), true);
   assert.equal(isChatStyleBeatRun({ status: "router_ignore" }), true);
   assert.equal(isChatStyleSpokenBeatRun({ status: "done" }), true, "仅主鱼完成拍计入闲聊发言样本");
   assert.equal(isChatStyleSpokenBeatRun({ status: "router_ignore" }), false, "延迟 Worker 回注落在 router_ignore 拍时不计入闲聊风格样本");
   assert.equal(isChatStyleSpokenBeatRun({ status: "router_worker" }), false);
+  assert.equal(isChatStyleSpokenBeatRun({ status: "router_draw" }), false);
   assert.equal(isChatStyleSpokenBeatRun({ status: "error" }), false);
 });

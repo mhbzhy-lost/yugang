@@ -770,9 +770,9 @@ export function formatBeatDoneLine(input: {
   return `[replay-chatlog] ${parts.join(" · ")}`;
 }
 
-/** 闲聊风格统计口径（开口率分母）：排除 router_worker 后台调研汇报拍，保留 router_ignore 作为自由拍沉默分母。 */
+/** 闲聊风格统计口径（开口率分母）：排除 router_worker / router_draw 后台任务拍，保留 router_ignore 作为自由拍沉默分母。 */
 export function isChatStyleBeatRun(run: Pick<ReplayBeatRun, "status">): boolean {
-  return run.status !== "router_worker";
+  return run.status !== "router_worker" && run.status !== "router_draw";
 }
 
 /** 闲聊风格样本与发言口径（分子）：仅主鱼真实完成拍（status === "done"）；排除 router_worker / router_ignore / error 拍，避免超时延迟落入后续拍的 Worker 回注污染 P50 / >28字 / 多条率 / 开口率。 */

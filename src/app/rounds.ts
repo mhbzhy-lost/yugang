@@ -32,6 +32,8 @@ import { groupSocialTracker } from "./group-social-tracker.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import { createRouterWorkerHandlers } from "./router-worker-dispatch.ts";
+import { createRouterDrawHandlers } from "./router-draw-dispatch.ts";
+import { AGENTS_ROOT } from "../paths.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage } from "../egress/ledger.ts";
@@ -219,6 +221,10 @@ export interface RoundEngineDeps {
   asyncJobsOf?: () => AsyncJobCoordinator;
   /** 记录薄 Router 用量。 */
   recordRouterUsage?: (chatKey: string, entry: SubagentUsageEntry) => void;
+  /** 热配置画图总开关（Router 直派 draw 门禁）。 */
+  drawEnabledOf?: () => boolean;
+  /** 独立子 Agent 根目录（测试可注入；缺省 AGENTS_ROOT）。 */
+  agentsRoot?: string;
 }
 
 export interface RoundEngine {
@@ -317,6 +323,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     workerHostOf,
     asyncJobsOf,
     recordRouterUsage,
+    drawEnabledOf,
+    agentsRoot,
   } = deps;
 
   // ── 已读标记（决策 20）─────────────────────────────────────────────
@@ -1284,6 +1292,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   }
 
   const fallbackWorkerLocks = new Set<string>();
+  const drawInFlightLocks = new Set<string>();
   const routerWorkerHandlers = createRouterWorkerHandlers({
     workerHostOf,
     asyncJobsOf,
@@ -1298,12 +1307,25 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       await drainLoop();
     },
   });
+  const routerDrawHandlers = createRouterDrawHandlers({
+    toolDepsOf: () => getFish().toolDeps,
+    asyncJobsOf,
+    conversationFor,
+    messagesOf: () => getFish().prompts.messages,
+    masters,
+    agentsRoot: agentsRoot ?? AGENTS_ROOT,
+    enqueueOutbox: async (item) => {
+      await workerHostOf?.().enqueueOutbox?.(item as never);
+    },
+  });
   const groupDirect = createGroupDirectCoordinator({
     socialTracker: groupSocialTracker,
     messages: () => getFish().prompts.messages,
     freeBatchMax: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).freeBatchMax,
     inflightSummary: (chatKey) => inflightHint?.(chatKey) ?? "",
     inFlightLocks: () => workerHostOf?.().inFlightLocks ?? fallbackWorkerLocks,
+    drawInFlightLocks,
+    drawEnabled: () => drawEnabledOf?.() !== false,
     now: replayNow,
     runRouter: async (input) => {
       const plan = !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
@@ -1334,6 +1356,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
     },
     ...routerWorkerHandlers,
+    ...routerDrawHandlers,
     runFreeBrowseSpeaker: async (chatKey, gate) => {
       const fish = getFish();
       const conv = await conversationFor(chatKey);
@@ -1402,6 +1425,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           } else if (outcome.route === "worker") {
             outcomeSeq += 1;
             lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
+          } else if (outcome.route === "draw") {
+            outcomeSeq += 1;
+            lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_draw", spokeCount: 0, assistantCalls: 0 });
           }
           return;
         } finally {
@@ -1487,6 +1513,11 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           if (outcome.route === "worker") {
             outcomeSeq += 1;
             lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
+            return;
+          }
+          if (outcome.route === "draw") {
+            outcomeSeq += 1;
+            lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_draw", spokeCount: 0, assistantCalls: 0 });
             return;
           }
           if (!outcome.spoke) return "skipped";

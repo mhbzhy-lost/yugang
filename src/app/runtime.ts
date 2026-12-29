@@ -216,7 +216,7 @@ const roundEngine = createRoundEngine({
     && Boolean(process.env.COMFYUI_URL?.trim())
     && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
     && !asyncJobsModule.listForChat(chatKey).some((job) => (job.kind === "draw" || job.kind === "worker") && job.status === "running"),
-  noteActivity: (chatKey) => engageNext.noteActivity(chatKey), workerHostOf: () => workerHost, asyncJobsOf: () => asyncJobsModule, recordRouterUsage: (chatKey, entry) => recordSubagentUsage(chatKey, entry, "router"),
+  noteActivity: (chatKey) => engageNext.noteActivity(chatKey), workerHostOf: () => workerHost, asyncJobsOf: () => asyncJobsModule, recordRouterUsage: (chatKey, entry) => recordSubagentUsage(chatKey, entry, "router"), drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
 });
 // 群 / 好友撤回 → 轮引擎与私聊待合并队列同步剔除该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
 state.setRecallScrubHook((chatKey, messageId) => {
