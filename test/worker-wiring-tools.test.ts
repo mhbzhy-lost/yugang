@@ -70,7 +70,12 @@ test("createProductionWorkerToolset mounts full real toolset for master group wh
     deps: {
       mediaRoot: "/tmp/m",
       sandboxClient: { exec: async () => ({ ok: true }) } as never,
-      toolPackage: stubToolPackage(),
+      toolPackage: stubToolPackage({
+        searchKey: "ds-key",
+        geminiSearch: { apiKey: "g-key", baseUrl: "https://example.invalid/v1beta", model: "gemini" },
+        slangEnabled: () => true,
+        slangLookup: async () => ({ hits: [], matchLevel: "none", bridgeMatched: false, degraded: false, suggestedSearchQueries: [] }) as never,
+      }),
       browserBrowse: async ({ blockedUrl }) => ({ text: blockedUrl("https://e-hentai.org/") ? "blocked" : "browse-ok" }),
       runDraw: async () => ({ status: "ok", summary: "drawn", verifiedUrls: [], mediaPaths: ["gen/a.png"], usage: [], steps: 1, durationMs: 1 }),
       chatlogRoot: "/tmp/chatlog-none",
@@ -349,6 +354,7 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
         mediaRoot: "/tmp/m",
         toolPackage: stubToolPackage({
           searchKey: "test-key",
+          geminiSearch: { apiKey: "g-key", baseUrl: "https://example.invalid/v1beta", model: "gemini" },
           slangEnabled: () => true,
           slangLookup: async () => {
             slangCalls += 1;
@@ -463,4 +469,54 @@ test("pickWorkerCandidateModel / resolveUnifiedWorkerCandidates：透传 thinkin
   const chain = resolveUnifiedWorkerCandidates({ coding: fromFishConfig, main });
   assert.deepEqual(chain, [{ provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "high" }], "同 provider:id 去重后保留首个（coding）的 thinkingLevel");
   assert.deepEqual(resolveUnifiedWorkerCandidates({ main }), [main], "只有 main 时不凭空产生 thinkingLevel");
+});
+
+test("Task5: realResearchTools 按 probeResearchChannels 裁剪未就绪通道（无 geminiSearch 时不挂载 x_search）", () => {
+  const policy = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "10001",
+    isMaster: false,
+    ehGroups: new Set(),
+    aria2Configured: false,
+    drawEnabled: false,
+  })!;
+  const withoutGemini = createProductionWorkerToolset({
+    input: makeInput({ jobId: "job-no-gemini" }),
+    policy,
+    currentDate: "2026-12-29",
+    drawScopeId: "draw-no-gemini",
+    signal: new AbortController().signal,
+    deps: {
+      mediaRoot: "/tmp/m",
+      toolPackage: stubToolPackage({
+        searchKey: "ds-key",
+        slangEnabled: () => true,
+        slangLookup: async () => ({ hits: [], matchLevel: "none", bridgeMatched: false, degraded: false, suggestedSearchQueries: [] }) as never,
+      }),
+    },
+  });
+  const namesNoGemini = new Set(withoutGemini.tools.map((t) => t.name));
+  assert.equal(namesNoGemini.has("search"), true);
+  assert.equal(namesNoGemini.has("bili_search"), true);
+  assert.equal(namesNoGemini.has("slang_lookup"), true);
+  assert.equal(namesNoGemini.has("x_search"), false, "未配置 geminiSearch 时不得假暴露 x_search");
+
+  const withGemini = createProductionWorkerToolset({
+    input: makeInput({ jobId: "job-with-gemini" }),
+    policy,
+    currentDate: "2026-12-29",
+    drawScopeId: "draw-with-gemini",
+    signal: new AbortController().signal,
+    deps: {
+      mediaRoot: "/tmp/m",
+      toolPackage: stubToolPackage({
+        searchKey: "ds-key",
+        geminiSearch: { apiKey: "g-key", baseUrl: "https://example.invalid/v1beta", model: "gemini" },
+        slangEnabled: () => true,
+        slangLookup: async () => ({ hits: [], matchLevel: "none", bridgeMatched: false, degraded: false, suggestedSearchQueries: [] }) as never,
+      }),
+    },
+  });
+  const namesWithGemini = new Set(withGemini.tools.map((t) => t.name));
+  assert.equal(namesWithGemini.has("x_search"), true);
 });

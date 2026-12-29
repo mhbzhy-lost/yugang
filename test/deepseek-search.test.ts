@@ -489,3 +489,26 @@ test("createSearchTool 通用 onSearchSuccess 回调：成功传入结构化结�
   assert.match(out.output[0]!.text, /https:\/\/cb\.example\/2/);
   assert.equal(events.length, 2);
 });
+
+test("Task5: search(scope='global') 在未配 geminiSearch 但有 searchKey 时透明回落 DeepSeek 并附提示；双缺时仍抛 search_global_noconfig", async () => {
+  const { manifests, api, deps, prompts } = setupSearch();
+  const { fn } = mockFetch([
+    jsonResponse({
+      results: [{ url: "https://lens.example/docs", title: "Google Lens Docs", summary: "API info", snippet: "" }],
+    }),
+  ]);
+  const tool = createSearchTool(manifests.get("search")!, deps, { fetch: fn });
+  const res = (await tool.execute({ query: "Google Lens API", scope: "global" } as never, api, ctx)) as {
+    output: { type: string; text: string }[];
+    verifiedUrls?: string[];
+  };
+  assert.ok(res.output[0]!.text.includes(prompts.messages["search_global_fallback_cn"]!));
+  assert.match(res.output[0]!.text, /https:\/\/lens\.example\/docs/);
+
+  const noKeys = setupSearch({ noKey: true });
+  const noKeysTool = createSearchTool(noKeys.manifests.get("search")!, noKeys.deps, { fetch: fn });
+  await assert.rejects(
+    () => noKeysTool.execute({ query: "Google Lens API", scope: "global" } as never, noKeys.api, ctx),
+    (err: unknown) => err instanceof Error && err.message === noKeys.prompts.messages["search_global_noconfig"],
+  );
+});

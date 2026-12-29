@@ -19,17 +19,17 @@
     },
     {
       "name": "browser_browse",
-      "description": "隔离浏览器深挖公网非 EH 网页，返回摘要与核验链接。",
+      "description": "隔离浏览器打开已知公网非 EH 网页深挖正文或执行页面交互，返回摘要与核验链接。不要用它替代 `search` 做通用关键词搜索。",
       "parameters": {
         "type": "object",
         "properties": {
           "task": {
             "type": "string",
-            "description": "本次网页检索或交互任务的目标与需要提取的信息"
+            "description": "本次打开网页或页面交互需要提取的信息"
           },
           "startUrl": {
             "type": "string",
-            "description": "可选：起始公网 http:// 或 https:// 网址"
+            "description": "可选：起始公网 http:// 或 https:// 网址（建议优先从 `search` 结果拿到目标 URL 后传入）"
           }
         },
         "required": [

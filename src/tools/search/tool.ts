@@ -76,7 +76,8 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   if (searchScope === "cn" && !deps.searchKey) {
     throw new Error(requireMessage(deps.prompts.messages, "search_nokey"));
   }
-  if (searchScope === "global" && !deps.geminiSearch) {
+  const fallbackGlobalToCn = searchScope === "global" && !deps.geminiSearch;
+  if (fallbackGlobalToCn && !deps.searchKey) {
     throw new Error(requireMessage(deps.prompts.messages, "search_global_noconfig"));
   }
 
@@ -113,7 +114,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   };
 
   try {
-    if (searchScope === "global") {
+    if (searchScope === "global" && !fallbackGlobalToCn) {
       const searched = await geminiGoogleSearch({
         config: deps.geminiSearch!,
         query,
@@ -163,7 +164,11 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     }));
     if (list.length === 0) {
       settle(false);
-      return { output: [{ type: "text", text: requireMessage(deps.prompts.messages, "search_no_result") }], verifiedUrls: [] };
+      const emptyText = requireMessage(deps.prompts.messages, "search_no_result");
+      const text = fallbackGlobalToCn
+        ? `${requireMessage(deps.prompts.messages, "search_global_fallback_cn")}\n${emptyText}`
+        : emptyText;
+      return { output: [{ type: "text", text }], verifiedUrls: [] };
     }
     settle(true);
     try {
@@ -176,9 +181,12 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     } catch {
       // 通用观察回调异常不得影响搜索主返回
     }
-    const text = list
+    const body = list
       .map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.brief}`)
       .join("\n\n");
+    const text = fallbackGlobalToCn
+      ? `${requireMessage(deps.prompts.messages, "search_global_fallback_cn")}\n\n${body}`
+      : body;
     return { output: [{ type: "text", text }], verifiedUrls: [...new Set(list.map((r) => r.url))] };
   } catch (error) {
     settle(false);

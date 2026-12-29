@@ -116,7 +116,7 @@ function defaultPromptMeta(promptRoot: string, toolsRoot: string): { memeTags: s
   return meta;
 }
 
-/** 真实检索内核（search / bili_search / x_search / slang_lookup）：复用调研子代理的 createResearchSubagentTools，按 policy 裁剪可见面。 */
+/** 真实检索内核（search / bili_search / x_search / slang_lookup）：复用调研子代理的 createResearchSubagentTools，按通道探测自动裁剪未就绪腿。 */
 function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: ExecuteWorkerTurnInput): SubagentTool[] {
   const names = new Set(["search", "bili_search", "x_search", "slang_lookup"]);
   const specs = loadAgentToolSpecs(agentsRoot, "worker/research-tools.json");
@@ -125,7 +125,6 @@ function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: Exe
     specs,
     conversationId: input.conversationId,
     jobId: input.jobId,
-    visibleTools: [...names] as never,
     unlimitedQuotas: true,
   });
   return tools.filter((tool) => names.has(tool.name));

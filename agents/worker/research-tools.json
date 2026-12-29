@@ -13,7 +13,7 @@
           "scope": {
             "type": "string",
             "enum": ["cn", "global"],
-            "description": "搜索范围：cn（国内/内网搜索，走 DeepSeek，适合中文热点、国内新闻、知乎/微博/B站）；global（外网搜索，走 Google，适合海外新闻、英文/日文资料、GitHub、Reddit、官方文档）"
+            "description": "搜索范围：cn（走 DeepSeek，适合中英文资料与国内热点）；global（优先走 Google 外网通道，未配置时自动回落 DeepSeek）"
           }
         },
         "required": ["query"]
