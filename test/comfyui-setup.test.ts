@@ -221,7 +221,7 @@ test("manifest.json 锁定精确 40 位 SHA、cu130 无损启动参数与必需�
   }
 });
 
-test("manifest.json 全覆盖 14 个 draw 后端（含 69 份显式 JSON）与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
+test("manifest.json 全覆盖全部 draw 后端（含全部显式 JSON）与 qwen_draw 真实生成的全部节点、模型与枚举", () => {
   const m = loadManifest();
   const graphs = collectRuntimeGraphs();
 

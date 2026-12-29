@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { execGraph } from "../src/tools/draw/engine.ts";
 import { KREA2_RATIO_SIZES, krea2Backend, validateKrea2Template } from "../src/tools/draw/backends/krea2/index.ts";
+import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
 
 /** krea2 Hybrid Stage 1（Raw）所用模型文件（工作流 JSON 唯一事实源）。 */
 const KREA2_RAW_MODEL_FILE = "krea2_anime_tuned_raw_fp8_scaled.safetensors";
@@ -25,6 +26,7 @@ test("krea2 模板契约校验与 16 倍数比例尺寸约束", () => {
 });
 
 test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {
+  assertDrawBackendRegistered({ id: "krea2", configurable: true });
   assert.equal(krea2Backend.id, "krea2");
   assert.equal(krea2Backend.loraFamily, "krea");
   assert.equal(krea2Backend.defaultModelFile, "krea2_anime_tuned_turbo_fp8_scaled.safetensors");

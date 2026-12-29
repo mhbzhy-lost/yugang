@@ -21,6 +21,7 @@ import {
 import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
+import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import type { DrawBuildRequest } from "../src/tools/draw/backends/types.ts";
 
@@ -86,15 +87,12 @@ function maskUnetAndSeed(g: Graph): Graph {
   return out;
 }
 
-test("登记：glossline-3.8b 与 nova-reorange-2.9b 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS，14 后端与 14 模型严格 1:1", () => {
-  assert.equal(DRAW_BACKEND_IDS.length, 14);
-  assert.equal(DRAW_BACKENDS.size, 14);
-  assert.equal(DRAW_MODEL_KEYS.length, 14);
-  assert.equal(DRAW_MODELS.size, 14);
-  assert.equal(CONFIGURABLE_DRAW_BACKEND_IDS.length, 13);
-  for (const id of ["glossline-3.8b", "nova-reorange-2.9b"]) {
-    assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes(id), `${id} 必须在 DRAW_BACKEND_IDS`);
-    assert.ok((CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes(id), `${id} 必须在 CONFIGURABLE_DRAW_BACKEND_IDS`);
+test("登记：glossline-3.8b 与 nova-reorange-2.9b 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS，后端与模型严格 1:1", () => {
+  assert.equal(DRAW_BACKENDS.size, DRAW_BACKEND_IDS.length, "registry 注册数必须与 DRAW_BACKEND_IDS 一一对应");
+  assert.equal(DRAW_MODEL_KEYS.length, DRAW_BACKEND_IDS.length, "模型 key 数必须与后端 1:1");
+  assert.equal(DRAW_MODELS.size, DRAW_BACKEND_IDS.length, "模型注册数必须与后端 1:1");
+  for (const id of ["glossline-3.8b", "nova-reorange-2.9b"] as const) {
+    assertDrawBackendRegistered({ id, configurable: true });
     assert.ok(DRAW_BACKENDS.has(id), `${id} 必须注册`);
   }
   assert.equal(DRAW_BACKENDS.get("glossline-3.8b"), glossline38bBackend);

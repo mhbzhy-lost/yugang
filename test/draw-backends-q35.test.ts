@@ -23,8 +23,9 @@ import {
   validateAnimaQ35Templates,
 } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
-import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
+import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
+import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
 import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
 
@@ -102,12 +103,9 @@ function findBrokenLinks(g: Graph): string[] {
   return broken;
 }
 
-test("登记：anima3.8b-q35 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS（14 后端 / 13 可配 / 14 模型），画幅表与 V8 完全一致", () => {
-  assert.equal(DRAW_BACKEND_IDS.length, 14);
-  assert.equal(CONFIGURABLE_DRAW_BACKEND_IDS.length, 13);
-  assert.equal(DRAW_MODEL_KEYS.length, 14);
-  assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-q35"));
-  assert.ok((CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-q35"));
+test("登记：anima3.8b-q35 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS，画幅表与 V8 完全一致", () => {
+  assert.equal(DRAW_MODEL_KEYS.length, DRAW_BACKEND_IDS.length, "模型 key 数必须与后端 1:1");
+  assertDrawBackendRegistered({ id: "anima3.8b-q35", configurable: true });
   assert.equal(DRAW_BACKENDS.get("anima3.8b-q35"), anima38bQ35Backend);
   assert.equal(anima38bQ35Backend.id, "anima3.8b-q35");
   assert.equal(anima38bQ35Backend.loraFamily, "anima");

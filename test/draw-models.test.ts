@@ -240,12 +240,16 @@ test("底模专属指南：传入 drawModelGuides 时 Anima 目录把指南缩�
   assert.deepEqual(renderDrawModelGuideLines("x"), []);
 });
 
-test("架构守卫：14 个模型与 14 个后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
+test("架构守卫：模型与后端严格 1:1，任意两个模型不得共用同一 backendId", async () => {
   const { DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
   const { DRAW_BACKENDS } = await import("../src/tools/draw/backends/registry.ts");
-  assert.equal(DRAW_MODELS.size, 14, "内置底模数必须为 14");
-  assert.equal(DRAW_BACKEND_IDS.length, 14, "后端 ID 数必须为 14");
-  assert.equal(DRAW_BACKENDS.size, 14, "后端注册数必须为 14");
+  assert.equal(DRAW_MODELS.size, DRAW_BACKEND_IDS.length, "内置底模数必须与后端 ID 数 1:1");
+  assert.equal(DRAW_BACKENDS.size, DRAW_BACKEND_IDS.length, "后端注册数必须与后端 ID 数 1:1");
+  const modelBackendIds = new Set([...DRAW_MODELS.values()].map((spec) => spec.backendId));
+  for (const backendId of modelBackendIds) {
+    assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes(backendId), `模型 backendId ${backendId} 不在 DRAW_BACKEND_IDS 中`);
+  }
+  assert.equal(modelBackendIds.size, DRAW_BACKEND_IDS.length, "每个后端都必须至少对应 1 个模型");
   const byBackend = new Map<string, string[]>();
   for (const spec of DRAW_MODELS.values()) {
     const owners = byBackend.get(spec.backendId) ?? [];

@@ -9,8 +9,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "../src/tools/draw/engine.ts";
 import type { DrawBackend } from "../src/tools/draw/backends/types.ts";
-import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
+import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS, type DrawBackendId } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
+import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
 import { DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import {
   ANIMA38B_V30E25_RATIO_SIZES,
@@ -102,12 +103,13 @@ function samplerNodes(g: Graph): Array<readonly [string, string, Record<string, 
     .map(([id, n]) => [id, n.class_type, n.inputs as Record<string, unknown>]);
 }
 
-test("v30e25 双后端登记：14 个后端 / 14 个模型 key 严格 1:1，默认后端保持 anima3.8b 不变", () => {
+test("v30e25 双后端登记：后端与模型 key 严格 1:1，默认后端保持 anima3.8b 不变", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.equal(DRAW_BACKEND_IDS.length, 14);
-  assert.equal(DRAW_BACKENDS.size, 14);
-  assert.equal(DRAW_MODEL_KEYS.length, 14);
+  assert.equal(new Set(DRAW_BACKEND_IDS).size, DRAW_BACKEND_IDS.length, "DRAW_BACKEND_IDS 不得有重复项");
+  assert.equal(DRAW_BACKENDS.size, DRAW_BACKEND_IDS.length, "registry 注册数必须与 DRAW_BACKEND_IDS 一一对应");
+  assert.equal(DRAW_MODEL_KEYS.length, DRAW_BACKEND_IDS.length, "模型 key 数必须与后端 1:1");
   for (const spec of SPECS) {
+    assertDrawBackendRegistered({ id: spec.id as DrawBackendId, configurable: true });
     assert.equal(DRAW_BACKENDS.get(spec.id), spec.backend, `${spec.id} 未登记到 registry`);
     assert.deepEqual(resolveDrawModel(spec.modelKey), {
       key: spec.modelKey,

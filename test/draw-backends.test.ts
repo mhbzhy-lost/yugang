@@ -81,15 +81,27 @@ function sendJson(res: ServerResponse, data: unknown, status = 200): void {
 
 test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () => {
   const ids = await import("../src/tools/draw/backends/ids.ts");
+  const registry = await import("../src/tools/draw/backends/registry.ts");
   assert.equal(ids.DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.deepEqual(ids.DRAW_BACKEND_IDS, [
-    "anima3.8b", "anima2.9b", "miaomiao-2.9b", "nova-2.9b", "hooch-2.9b", "anima2b", "anima2b-v30",
-    "anima3.8b-v30e25", "anima2b-v30e25", "krea2", "glossline-3.8b", "nova-reorange-2.9b", "anima3.8b-q35", "anima3.8b-wan",
-  ]);
-  assert.deepEqual(ids.CONFIGURABLE_DRAW_BACKEND_IDS, [
-    "anima3.8b", "anima2.9b", "miaomiao-2.9b", "nova-2.9b", "hooch-2.9b", "anima2b", "anima2b-v30",
-    "anima3.8b-v30e25", "anima2b-v30e25", "krea2", "glossline-3.8b", "nova-reorange-2.9b", "anima3.8b-q35",
-  ]);
+  // 结构不变量替代逐项手抄数组镜像：新增后端无需同步任何固定清单
+  assert.equal(new Set(ids.DRAW_BACKEND_IDS).size, ids.DRAW_BACKEND_IDS.length, "DRAW_BACKEND_IDS 不得有重复项");
+  assert.equal(
+    new Set(ids.CONFIGURABLE_DRAW_BACKEND_IDS).size,
+    ids.CONFIGURABLE_DRAW_BACKEND_IDS.length,
+    "CONFIGURABLE_DRAW_BACKEND_IDS 不得有重复项",
+  );
+  assert.ok(
+    (ids.CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes(ids.DEFAULT_DRAW_BACKEND),
+    "DEFAULT_DRAW_BACKEND 必须属于 CONFIGURABLE_DRAW_BACKEND_IDS",
+  );
+  for (const id of ids.CONFIGURABLE_DRAW_BACKEND_IDS) {
+    assert.ok((ids.DRAW_BACKEND_IDS as readonly string[]).includes(id), `可配置后端 ${id} 必须属于 DRAW_BACKEND_IDS`);
+  }
+  assert.deepEqual(
+    new Set([...registry.DRAW_BACKENDS.values()].map((b) => b.id)),
+    new Set(ids.DRAW_BACKEND_IDS),
+    "DRAW_BACKENDS 注册 id 集合必须与 DRAW_BACKEND_IDS 完全一致",
+  );
 
   const idsSource = readFileSync(join(ROOT, "src/tools/draw/backends/ids.ts"), "utf8");
   assert.ok(!/from\s+["']node:/.test(idsSource), "ids.ts 不应引入 node:* 模块");

@@ -8,10 +8,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { anima38bWanBackend, ANIMA38B_WAN_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b-wan/index.ts";
-import { DRAW_BACKEND_IDS, CONFIGURABLE_DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import { buildAnimaCatalogVars } from "../src/tools/draw/local-llm.ts";
 import { buildDrawGraph, resolveDrawRequest } from "../src/tools/draw/prepare.ts";
+import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
 
 const VALID_REF = "yugang-ref-12345678-1234-1234-1234-1234567890ab.png";
 
@@ -91,8 +91,7 @@ test("anima3.8b-wan 元信息、能力声明、尺寸守卫（C1/S1）与隔离�
   }
 
   // Review Focus 1 & 5
-  assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-wan"));
-  assert.equal((CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-wan"), false);
+  assertDrawBackendRegistered({ id: "anima3.8b-wan", configurable: false });
   assert.equal(resolveDrawModel("Wan + DeltaMix 3.8B V8")?.backendId, "anima3.8b-wan");
   assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.backendId, "anima3.8b");
   assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8");
