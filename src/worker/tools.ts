@@ -90,6 +90,8 @@ export interface BuildWorkerToolsetInput {
   };
   readonly extraTools?: readonly SubagentTool[];
   readonly drawDeliveredPaths?: Set<string>;
+  /** 与 send_message 共享的已核验 URL 集合（缺省自建）。 */
+  readonly verifiedUrls?: Set<string>;
 }
 
 function collectVerifiedUrls(sourceName: string, urls: readonly string[] | undefined, sink: Set<string>): void {
@@ -219,7 +221,7 @@ export function requireToolManifest(manifestByName: ReadonlyMap<string, ToolMani
 
 export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolset {
   const loadedGuides = new Set<string>();
-  const verifiedUrls = new Set<string>();
+  const verifiedUrls = input.verifiedUrls ?? new Set<string>();
   const mediaPaths = new Set<string>();
   const filePaths = new Set<string>();
   const drawDeliveredPaths = input.drawDeliveredPaths ?? new Set<string>();

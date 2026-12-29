@@ -95,7 +95,9 @@ test("rounds.ts 接线契约：群聊单轨经 createGroupDirectCoordinator / ru
   assert.ok(src.includes("createGroupDirectCoordinator") && src.includes("groupDirect.reset("), "rounds.ts 必须接入 createGroupDirectCoordinator");
   assert.ok(src.includes("runGroupRouter("), "群聊必须经无状态薄 Router 调度");
   assert.ok(src.includes("groupSocialTracker"), "群聊必须复用独立 groupSocialTracker");
-  assert.ok(src.includes("deliverWorkerProducedMedia("), "Router 直派 Worker 必须走 deliverWorkerProducedMedia");
+  assert.ok(src.includes("createRouterWorkerHandlers"), "Router 直派 Worker 必须经抽离的 router-worker-dispatch 收口");
+  const routerDispatch = readFileSync(fileURLToPath(new URL("../src/app/router-worker-dispatch.ts", import.meta.url)), "utf8");
+  assert.ok(routerDispatch.includes("deliverWorkerProducedMedia("), "Router 直派 Worker 必须走 deliverWorkerProducedMedia");
   assert.ok(src.includes("finalizeRoundText("), "轮输入必须经 finalizeRoundText 打包围栏外指令");
   assert.ok(!src.includes("groupBrainBridge"), "旧 groupBrainBridge 必须移除");
   assert.ok(!src.includes("style" + "Tail"), "群聊零风格尾注");

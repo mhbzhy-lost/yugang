@@ -27,6 +27,10 @@ import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../wor
 import { createWorkerStreamTools, createWorkerVideoTool } from "../worker/stream-video-tools.ts";
 import { buildWorkerToolset, requireToolManifest, type WorkerToolset } from "../worker/tools.ts";
 import { loadWorkerToolSpecs } from "../worker/specs.ts";
+import { createWorkerSendFileTool, type WorkerArtifactDelivery } from "../worker/send-file.ts";
+import { createWorkerSendMessageTool, type WorkerDirectMessageDelivery } from "../worker/send-message.ts";
+import { extractLinks } from "../egress/seen-links.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ExecuteWorkerTurnInput, WorkerCapabilityPolicy } from "../worker/types.ts";
 import type { ScreenshotRequest, ScreenshotResult } from "../screenshot/index.ts";
@@ -36,6 +40,17 @@ import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 export interface ProductionWorkerToolsetDeps {
   readonly mediaRoot: string;
+  /** 群聊沙盒根；缺失时 send_file 严格 fail-closed 不挂载。 */
+  readonly sandboxRoot?: string;
+  /** send_file 宿主直出回调（direct 模式绝不传 recordTranscript）。 */
+  readonly deliverArtifact?: (item: WorkerArtifactDelivery) => Promise<void> | void;
+  /** send_message 宿主直出回调（direct 模式绝不传 recordTranscript）。 */
+  readonly sendMessage?: (item: WorkerDirectMessageDelivery) => Promise<void> | void;
+  /** 与宿主共享的已直发媒体集合（闭合去重）。 */
+  readonly deliveredMediaPaths?: Set<string>;
+  /** 与宿主共享的已直发文件集合（闭合去重）。 */
+  readonly deliveredFilePaths?: Set<string>;
+  readonly extraSecrets?: readonly string[];
   readonly agentsRoot?: string;
   readonly promptRoot?: string;
   readonly toolsRoot?: string;
@@ -343,6 +358,47 @@ export function createProductionWorkerToolset({
     });
   }
 
+  // 9. 直出工具：send_file（沙盒根解析失败严格 fail-closed）/ send_message（仅 direct）
+  const verifiedUrls = new Set<string>(extractLinks(input.task));
+  const sendFileSandboxDir = chatSandboxRoot(
+    effectiveSandboxRoot(deps.sandboxRoot ?? pkg?.sandboxRoot, effectiveMediaRoot),
+    input.chatKey,
+  );
+  if (
+    policy.sendFile &&
+    deps.deliverArtifact &&
+    sendFileSandboxDir &&
+    deps.deliveredMediaPaths &&
+    deps.deliveredFilePaths
+  ) {
+    extraTools.push(
+      createWorkerSendFileTool({
+        jobId: input.jobId,
+        sandboxDir: sendFileSandboxDir,
+        specs: workerSpecs,
+        messages: meta.messages,
+        deliver: deps.deliverArtifact,
+        deliveredMediaPaths: deps.deliveredMediaPaths,
+        deliveredFilePaths: deps.deliveredFilePaths,
+        drawDeliveredPaths,
+      }),
+    );
+  }
+  if (policy.sendMessage && deps.sendMessage) {
+    extraTools.push(
+      createWorkerSendMessageTool({
+        jobId: input.jobId,
+        isGroup: input.kind === "group",
+        ...(input.senderId !== undefined ? { senderId: input.senderId } : {}),
+        specs: workerSpecs,
+        messages: meta.messages,
+        verifiedUrls,
+        ...(deps.extraSecrets ? { extraSecrets: deps.extraSecrets } : {}),
+        deliver: deps.sendMessage,
+      }),
+    );
+  }
+
   return buildWorkerToolset({
     policy,
     conversationId: input.conversationId,
@@ -366,5 +422,6 @@ export function createProductionWorkerToolset({
     memeTools,
     extraTools,
     drawDeliveredPaths,
+    verifiedUrls,
   });
 }

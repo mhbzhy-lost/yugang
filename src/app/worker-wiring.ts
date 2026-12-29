@@ -55,6 +55,7 @@ export interface WorkerWiringInput {
   readonly ehGroups: ReadonlySet<string>;
   readonly aria2Configured: boolean;
   readonly mediaRoot?: string;
+  readonly sandboxRoot?: string;
   readonly gifAutoCollectOf?: (chatKey: string) => boolean;
   readonly drawEnabledOf?: () => boolean;
   readonly screenshotAvailable?: boolean;
@@ -78,6 +79,10 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
     currentDate,
     drawScopeId,
     signal,
+    deliverArtifact,
+    sendMessage,
+    deliveredMediaPaths,
+    deliveredFilePaths,
   }) => {
     const built = createProductionWorkerToolset({
       input,
@@ -88,6 +93,12 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
       deps: {
         mediaRoot: wiring.mediaRoot ?? "",
         sandboxUrl: process.env.SANDBOX_URL,
+        ...(wiring.sandboxRoot ? { sandboxRoot: wiring.sandboxRoot } : {}),
+        ...(wiring.extraSecrets ? { extraSecrets: wiring.extraSecrets } : {}),
+        deliverArtifact,
+        sendMessage,
+        deliveredMediaPaths,
+        deliveredFilePaths,
         ...(typeof wiring.toolsetDeps === "function" ? wiring.toolsetDeps(input) : (wiring.toolsetDeps ?? {})),
       },
     });
@@ -121,6 +132,8 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
     inFlightLocks: new Set<string>(),
     ehGroups: wiring.ehGroups,
     aria2Configured: wiring.aria2Configured,
+    ...(wiring.mediaRoot ? { mediaRoot: wiring.mediaRoot } : {}),
+    ...(wiring.sandboxRoot ? { sandboxRoot: wiring.sandboxRoot } : {}),
     ...(wiring.gifAutoCollectOf ? { gifAutoCollectOf: wiring.gifAutoCollectOf } : {}),
     ...(wiring.drawEnabledOf ? { drawEnabledOf: wiring.drawEnabledOf } : {}),
     ...(wiring.screenshotAvailable !== undefined ? { screenshotAvailable: wiring.screenshotAvailable } : {}),

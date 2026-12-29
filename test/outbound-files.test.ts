@@ -1,8 +1,8 @@
 /**
  * 共享 EH 出站文件围栏（src/subagents/eh/outbound-files.ts，/eh 与 dispatch_research(mode="eh") 共用）契约：
  *  - `stripSandboxPrefix` 剥掉 `sandbox/<ms>-<hex>-` / `eh/<ms>-<hex>-` 前缀后只留 basename（绝不保留斜杠）；
- *  - `filterOutboundFiles` 走 `resolveOutboundTarget` 双根解析 + `validateFile` 文件围栏：越界 / `meme-inbox/` / `browser/` /
- *    非白名单后缀 / 超限一律剔除，去重保序，最多 `DIRECT_FILE_MAX` 个；
+ *  - `filterOutboundFiles` 走 `resolveOutboundTarget` 双根解析 + `validateFile` 通用文件围栏：越界 / `meme-inbox/` / `browser/` /
+ *    0 字节 / 不存在 / 超限一律剔除（任意后缀放行），去重保序，最多 `DIRECT_FILE_MAX` 个；
  *  - `buildOutboundFilePayloads` 构造 `{ items: [], file, fileName, quote: false, at, key }`。
  */
 import test from "node:test";
@@ -27,7 +27,7 @@ test("stripSandboxPrefix：剥掉 sandbox/<ms>-<hex>- 与 eh/<ms>-<hex>- 前缀�
   assert.equal(stripSandboxPrefix("sandbox\\1700000000000-abcdef-win.zip"), "1700000000000-abcdef-win.zip", "反斜杠路径不剥前缀，但也不保留任何分隔符");
 });
 
-test("filterOutboundFiles：只留围栏内白名单后缀的普通文件，去重保序，封顶 DIRECT_FILE_MAX", () => {
+test("filterOutboundFiles：只留围栏内的普通非空文件（任意后缀），去重保序，封顶 DIRECT_FILE_MAX", () => {
   const root = mkdtempSync(join(tmpdir(), "yg-outbound-files-"));
   try {
     // 成品落在当前会话沙盒目录 <sandboxRoot>/<chatDir>/ 下；`outside/` 留在会话目录之外
@@ -46,6 +46,8 @@ test("filterOutboundFiles：只留围栏内白名单后缀的普通文件，去�
     writeFileSync(join(chatRoot, "meme-inbox", "x.zip"), "nope");
     writeFileSync(join(root, "outside", "secret.zip"), "nope");
     writeFileSync(join(chatRoot, "sandbox", "1700000000000-abcdef-tool.exe"), "exe");
+    writeFileSync(join(chatRoot, "sandbox", "1700000000000-abcdef-clip.mp4"), "mp4");
+    writeFileSync(join(chatRoot, "sandbox", "1700000000000-abcdef-empty.zip"), Buffer.alloc(0));
     writeFileSync(join(chatRoot, "sandbox", "1700000000000-abcdef-big.zip"), Buffer.alloc(8));
 
     const base = { mediaRoot: root, sandboxRoot: root, chatKey: CHAT } as const;
@@ -66,7 +68,7 @@ test("filterOutboundFiles：只留围栏内白名单后缀的普通文件，去�
           "meme-inbox/../outside/secret.zip",
           "meme-inbox/x.zip",
           "browser/step-01.zip",
-          "sandbox/1700000000000-abcdef-tool.exe",
+          "sandbox/1700000000000-abcdef-empty.zip",
           "sandbox/1700000000000-abcdef-missing.zip",
           "/etc/passwd",
           "sandbox/1700000000000-abcdef-a.zip",
@@ -74,7 +76,15 @@ test("filterOutboundFiles：只留围栏内白名单后缀的普通文件，去�
         base,
       ),
       ["sandbox/1700000000000-abcdef-a.zip"],
-      "去重；越界 / 禁区 / 非白名单后缀 / 不存在一律剔除",
+      "去重；越界 / 禁区 / 0 字节 / 不存在一律剔除",
+    );
+    assert.deepEqual(
+      filterOutboundFiles(
+        ["sandbox/1700000000000-abcdef-tool.exe", "sandbox/1700000000000-abcdef-clip.mp4"],
+        base,
+      ),
+      ["sandbox/1700000000000-abcdef-tool.exe", "sandbox/1700000000000-abcdef-clip.mp4"],
+      "任意后缀的普通非空文件一律放行",
     );
     assert.deepEqual(
       filterOutboundFiles(["sandbox/1700000000000-abcdef-a.zip", "sandbox/1700000000000-abcdef-b.cbz", "eh/1700000000000-deadbeef-pack.zip"], { ...base, maxFiles: 3 }),

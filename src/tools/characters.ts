@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs"; import { requireMessage } from "../prompt/index.ts";
 
-export type EntryGroup = "aigirls" | "honkai3rd" | "bluearchive" | "arknights" | "zzz" | "genshin" | "azurpromilia" | "style";
+export type EntryGroup = "aigirls" | "honkai3rd" | "starrail" | "bluearchive" | "arknights" | "zzz" | "genshin" | "azurpromilia" | "wutheringwaves" | "style";
 
 export interface CharacterSection {
   readonly title: string;
@@ -73,7 +73,7 @@ export const DEFAULT_CARD_LORA_WEIGHT = 0.45;
 export const MIN_CARD_LORA_WEIGHT = 0.4;
 export const MAX_CARD_LORA_WEIGHT = 0.6;
 
-const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "bluearchive", "arknights", "zzz", "genshin", "azurpromilia", "style"];
+const GROUPS: readonly EntryGroup[] = ["aigirls", "honkai3rd", "starrail", "bluearchive", "arknights", "zzz", "genshin", "azurpromilia", "wutheringwaves", "style"];
 const KEY_RE = /^[a-z][a-z0-9_]*$/;
 const LORA_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const LORA_FILE_RE = /^[\w .@()-]+\.safetensors$/;
@@ -81,14 +81,8 @@ const CARD_FILE_RE = /^[a-z0-9][a-z0-9_-]*\.(?:png|jpg|jpeg)$/;
 const WEIGHT_MIN = 0.4;
 const WEIGHT_MAX = 1.1;
 const FILES = [
-  "./tags/ai-girls.json",
-  "./tags/honkai3rd.json",
-  "./tags/blue-archive.json",
-  "./tags/arknights.json",
-  "./tags/zzz.json",
-  "./tags/genshin.json",
-  "./tags/azur-promilia.json",
-  "./tags/styles.json",
+  "./tags/ai-girls.json", "./tags/honkai3rd.json", "./tags/star-rail.json", "./tags/blue-archive.json", "./tags/arknights.json",
+  "./tags/zzz.json", "./tags/genshin.json", "./tags/azur-promilia.json", "./tags/wuthering-waves.json", "./tags/styles.json",
 ] as const;
 
 /** 归一化：全角转半角、小写、下划线/连字符/空白统一成单个空格。 */

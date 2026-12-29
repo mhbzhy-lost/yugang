@@ -8,6 +8,8 @@ import type { BypassPayload } from "../qq/bypass.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import type { SubagentTool, SubagentUsageEntry } from "../subagents/types.ts";
 import type { ToolManifest } from "../tools/types.ts";
+import type { WorkerArtifactDelivery } from "./send-file.ts";
+import type { WorkerDirectMessageDelivery } from "./send-message.ts";
 
 export type WorkerOutboxItem = Record<string, unknown>;
 export type WorkerTriggerSnapshot = Record<string, unknown>;
@@ -21,6 +23,10 @@ export interface WorkerCapabilityPolicy {
   readonly download: boolean;
   readonly draw: boolean;
   readonly chatDrawFastOnly: boolean;
+  /** 是否允许用 `send_file` 把沙盒产物直发会话（沙盒根解析失败时由装配层 fail-closed 摘除）。 */
+  readonly sendFile: boolean;
+  /** 是否允许用 `send_message` 直发短通知（仅 direct 直出模式）。 */
+  readonly sendMessage: boolean;
   readonly eh: boolean;
   readonly memeRead: boolean;
   readonly memeAdd: boolean;
@@ -39,6 +45,8 @@ export interface WorkerPolicyInput {
   readonly isMaster: boolean;
   readonly isFriendPrivate?: boolean;
   readonly chatDrawEnabled?: boolean;
+  readonly sendFileAvailable?: boolean;
+  readonly sendMessageAvailable?: boolean;
   readonly ehGroups?: ReadonlySet<string>;
   readonly gifAutoCollect?: boolean;
   readonly roundMediaRefs?: readonly string[];
@@ -112,6 +120,8 @@ export interface ExecuteWorkerTurnInput {
   readonly gifAutoCollect?: boolean;
   readonly drawEnabled?: boolean;
   readonly screenshotAvailable?: boolean;
+  /** 纯只读内核（如 read_link）显式传 false 摘除 send_file。 */
+  readonly sendFileAvailable?: boolean;
   readonly currentDate?: string;
   readonly lockAcquired?: boolean;
   /** 本拍群聊消息里提取的 `pos:` / `neg:` 直通载荷（仅画图内核消费，不进任何模型可见文本）。 */
@@ -129,6 +139,7 @@ export interface ExecuteWorkerTurnResult {
   readonly mediaPaths: readonly string[];
   readonly filePaths: readonly string[];
   readonly deliveredFilePaths: readonly string[];
+  readonly deliveredMediaPaths: readonly string[];
   readonly drawDeliveredPaths: readonly string[];
   readonly ehFiles: readonly string[];
   readonly ehPasswords: readonly Record<string, string>[];
@@ -143,6 +154,8 @@ export interface WorkerHostDeps {
   readonly inFlightLocks: Set<string>;
   readonly ehGroups: ReadonlySet<string>;
   readonly aria2Configured: boolean;
+  readonly sandboxRoot?: string;
+  readonly mediaRoot?: string;
   readonly gifAutoCollectOf?: (chatKey: string) => boolean;
   readonly drawEnabledOf?: () => boolean;
   readonly screenshotAvailable?: boolean;
@@ -156,6 +169,14 @@ export interface WorkerHostDeps {
     drawScopeId: string;
     signal: AbortSignal;
     loadedGuides: Set<string>;
+    /** 本轮已按媒体直发的相对路径（send_file 写入，宿主据此闭合去重）。 */
+    deliveredMediaPaths: Set<string>;
+    /** 本轮已按文件直发的相对路径（send_file 写入，宿主据此闭合去重）。 */
+    deliveredFilePaths: Set<string>;
+    /** send_file 的宿主出站回调（direct 绝不传 recordTranscript）。 */
+    deliverArtifact: (item: WorkerArtifactDelivery) => Promise<void>;
+    /** send_message 的宿主出站回调（direct 绝不传 recordTranscript）。 */
+    sendMessage: (item: WorkerDirectMessageDelivery) => Promise<void>;
   }) => Promise<{
     tools: SubagentTool[];
     verifiedUrls: Set<string>;

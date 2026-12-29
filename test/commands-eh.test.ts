@@ -645,11 +645,11 @@ test("/eh 辅助联网搜索凭据透传：searchKey / geminiSearch / xSearchPro
 });
 
 test("/eh 端到端文件出站：导出 .zip 时 outbox 入队 file（干净 fileName、不重复刷 eh/* 裸图）、正文不泄内部路径；非法导出件被过滤回退到发图；只有文件不发空文本且最多 2 个", async () => {
-  const mkFile = (root: string, name: string) => {
+  const mkFile = (root: string, name: string, body: Buffer = Buffer.from(`PK\x03\x04 ${name}`)) => {
     const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, root), GROUP)!;
     mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
     const rel = `sandbox/1734170000000-a1b2c3-${name}`;
-    writeFileSync(join(chatRoot, rel), Buffer.from(`PK\x03\x04 ${name}`));
+    writeFileSync(join(chatRoot, rel), body);
     return rel;
   };
   const WORK_KEYS = [`cmd-eh-work:${GROUP}:100`];
@@ -701,10 +701,10 @@ test("/eh 端到端文件出站：导出 .zip 时 outbox 入队 file（干净 fi
     media.cleanup();
   }
 
-  // 3) 导出件不合法（.exe 不在白名单 / 越界路径 / 文件不存在）→ 全部被出口围栏过滤，回退到发 eh/ 图
+  // 3) 导出件不合法（0 字节空文件 / 越界路径 / 文件不存在）→ 全部被出口围栏过滤，回退到发 eh/ 图（任意后缀本身不再受限）
   const bad = makeCommandRig({ ehGroups: ["659"] });
   try {
-    const exe = mkFile(bad.mediaRoot, "tool.exe");
+    const exe = mkFile(bad.mediaRoot, "tool.exe", Buffer.alloc(0));
     bad.setRunSubagent(async () => ({
       filePaths: [exe, "../outside.zip", "sandbox/1734170000000-a1b2c3-missing.zip"],
       outcome: {

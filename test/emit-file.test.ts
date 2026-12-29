@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { createEmit } from "../src/app/emit.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { createQqAdapter, QQ_CAPABILITIES, type QqOneBotClient } from "../src/adapters/qq/index.ts";
@@ -107,13 +107,13 @@ test("emit file：适配器没有 file 能力 / 未实现 sendFile（微信）�
   }
 });
 
-test("emit file：防御纵深——越界 / 非白名单类型 / 不存在 / 禁区文件在 emit 层被 validateFile 拦下（notSent），sendFile 零调用", async () => {
+test("emit file：防御纵深——越界 / 0 字节空文件 / 不存在 / 禁区文件在 emit 层被 validateFile 拦下（notSent），sendFile 零调用", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-file-"));
   try {
     const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:9")!;
     mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
     mkdirSync(join(mediaRoot, "browser"), { recursive: true });
-    writeFileSync(join(chatRoot, "sandbox", "1734170000000-a1b2c3-tool.exe"), Buffer.from("MZ"));
+    writeFileSync(join(chatRoot, "sandbox", "1734170000000-a1b2c3-tool.exe"), Buffer.alloc(0));
     writeFileSync(join(mediaRoot, "browser", "shot.zip"), Buffer.from("PK\x03\x04"));
     const outside = mkdtempSync(join(tmpdir(), "yg-emit-file-out-"));
     try {
@@ -122,7 +122,7 @@ test("emit file：防御纵深——越界 / 非白名单类型 / 不存在 / �
         ["../x.zip", /outside/],
         [join(outside, "x.zip"), /outside/],
         ["browser/shot.zip", /missing|outside/],
-        ["sandbox/1734170000000-a1b2c3-tool.exe", /media_type/],
+        ["sandbox/1734170000000-a1b2c3-tool.exe", /missing/],
         ["sandbox/1734170000000-a1b2c3-missing.zip", /missing/],
       ];
       for (const [file, code] of cases) {
@@ -138,6 +138,31 @@ test("emit file：防御纵深——越界 / 非白名单类型 / 不存在 / �
       }
     } finally {
       rmSync(outside, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("emit file：通用文件围栏——.gif / .mp4 / .py / 无后缀文件一律放行并真实委托 adapter.sendFile", async () => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-emit-file-generic-"));
+  try {
+    const chatRoot = chatSandboxRoot(effectiveSandboxRoot(undefined, mediaRoot), "qq:group:9")!;
+    mkdirSync(join(chatRoot, "sandbox"), { recursive: true });
+    const rels = ["gen/pelican.gif", "clip.mp4", "work/script.py", "README"] as const;
+    for (const rel of rels) {
+      mkdirSync(join(chatRoot, dirname(rel)), { recursive: true });
+      writeFileSync(join(chatRoot, rel), Buffer.from("x"));
+    }
+    for (const [i, rel] of rels.entries()) {
+      const mock = mockOnebot();
+      const rig = makeRig(createQqAdapter(mock.client), mediaRoot);
+      await rig.emit("1" as never, { items: [], file: rel, quote: false, at: 1, key: `generic:${i}` } as never);
+      assert.deepEqual(
+        mock.fileCalls,
+        [{ kind: "group", id: 9, filePath: realpathSync(join(chatRoot, rel)), name: undefined }],
+        `${rel} 应真实触达协议层 sendFile`,
+      );
     }
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });

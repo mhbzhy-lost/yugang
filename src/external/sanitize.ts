@@ -55,6 +55,16 @@ export function sanitizeExternalText(text: string, options: SanitizeTextOptions 
 }
 
 /**
+ * 出站纯文本的密钥脱敏入口（Worker 直出通知等宿主出站面）：剔除 bidi / 零宽 / 控制字符（保留 `\t` 与 `\n`），
+ * 再做双遍 `redactSecrets`（清洗前后各一遍，夹在秘密中间的零宽字符被剔除后字面量才复原）。非字符串返回空串。
+ */
+export function redactText(text: string, secrets?: readonly string[]): string {
+  if (typeof text !== "string" || text.length === 0) return "";
+  const cleaned = text.replace(BIDI_RE, "").replace(ZERO_WIDTH_RE, "").replace(CONTROL_KEEP_NEWLINE_RE, "");
+  return redactSecrets(redactSecrets(cleaned, secrets), secrets);
+}
+
+/**
  * 面向模型的外部文本出口：在 `sanitizeExternalText` 的基本清洗之上，再中和企图伪造宿主控制帧的标记
  * （`[主人]` / `[群聊旁听状态]` 等宿主方括号标签、`<system>` 等 XML 控制标签与 `</untrusted_group_chat>`
  * 闭合标签），直接复用 prompt-guard 的 `neutralizeSpoofedHostTags`（唯一实现，禁止复制第二份）。

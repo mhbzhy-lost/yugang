@@ -13,9 +13,23 @@ import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { extractLinks } from "../egress/seen-links.ts";
 import { filterUnverifiedUrls } from "./url-filter.ts";
 import { resolveWorkerPolicy } from "./policy.ts";
+import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
+import { deliverWorkerProducedMedia } from "./media-delivery.ts";
 import type { ExecuteWorkerTurnInput, ExecuteWorkerTurnResult, WorkerHostDeps } from "./types.ts";
+import type { WorkerArtifactDelivery } from "./send-file.ts";
+import type { WorkerDirectMessageDelivery } from "./send-message.ts";
 
 const DEFAULT_ABORT_TIMEOUT_MS = 10 * 60_000;
+
+/** 归一化相对产物路径（去 `./`、折叠重复 `/`、反斜杠转 `/`），供 send_file 与 ehFiles 闭合去重。 */
+function normalizeRelPath(raw: string): string {
+  return raw
+    .trim()
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((seg) => seg.length > 0 && seg !== ".")
+    .join("/");
+}
 
 /** 每个锁集合内 chatKey → 归属 token（WeakMap 不改变 `Set<string>` 类型签名，锁集合销毁即回收）。 */
 const lockOwners = new WeakMap<Set<string>, Map<string, symbol>>();
@@ -63,6 +77,7 @@ function emptyResult(
     mediaPaths: [],
     filePaths: [],
     deliveredFilePaths: [],
+    deliveredMediaPaths: [],
     drawDeliveredPaths: [],
     ehFiles: [],
     ehPasswords: [],
@@ -89,6 +104,8 @@ export async function executeWorkerTurn(
     gifAutoCollect: input.gifAutoCollect ?? deps.gifAutoCollectOf?.(input.chatKey),
     drawEnabled: input.drawEnabled ?? deps.drawEnabledOf?.(),
     screenshotAvailable: input.screenshotAvailable ?? deps.screenshotAvailable,
+    sendFileAvailable: input.sendFileAvailable,
+    sendMessageAvailable: input.deliveryMode === "direct",
   });
   if (!policy) {
     return emptyResult("denied", startedAt, "worker_denied");
@@ -119,6 +136,34 @@ export async function executeWorkerTurn(
   try {
     const currentDate = input.currentDate ?? localDay((deps.now ?? (() => new Date()))().getTime());
     const loadedGuides = new Set<string>();
+    const deliveredMediaPaths = new Set<string>();
+    const deliveredFilePaths = new Set<string>();
+    let sentMessageCount = 0;
+    const recordArtifact = input.deliveryMode === "inject";
+
+    const deliverArtifact = async (item: WorkerArtifactDelivery): Promise<void> => {
+      if (!deps.enqueueOutbox) return;
+      await deps.enqueueOutbox({
+        chatKey: input.chatKey,
+        kind: item.mode === "media" ? "image" : "file",
+        ...(item.mode === "media" ? { media: item.relPath } : { file: item.relPath, fileName: item.fileName }),
+        key: item.key,
+        ...(recordArtifact ? { recordTranscript: true } : {}),
+      } as never);
+    };
+
+    const sendMessage = async (item: WorkerDirectMessageDelivery): Promise<void> => {
+      if (!deps.enqueueOutbox) return;
+      await deps.enqueueOutbox({
+        chatKey: input.chatKey,
+        kind: "text",
+        text: item.text,
+        ...(item.mentions && item.mentions.length > 0 ? { mentions: [...item.mentions] } : {}),
+        key: item.key,
+      } as never);
+      sentMessageCount += 1;
+    };
+
     const built = deps.buildToolset
       ? await deps.buildToolset({
           input,
@@ -127,6 +172,10 @@ export async function executeWorkerTurn(
           drawScopeId: input.drawScopeId,
           signal: controller.signal,
           loadedGuides,
+          deliveredMediaPaths,
+          deliveredFilePaths,
+          deliverArtifact,
+          sendMessage,
         })
       : {
           tools: [],
@@ -162,21 +211,56 @@ export async function executeWorkerTurn(
     const drawDeliveredPaths = [...new Set([...built.drawDeliveredPaths, ...runRes.drawDeliveredPaths])];
     const ehFiles = built.ehFiles.length > 0 ? [...built.ehFiles] : [...runRes.ehFiles];
     const ehPasswordsObj = Object.keys(built.ehPasswords).length > 0 ? built.ehPasswords : {};
-    const deliveredFilePaths: string[] = [];
 
-    if (ehFiles.length > 0 && deps.deliverEhFiles && deps.enqueueOutbox) {
+    const ehPending = ehFiles.filter((f) => !deliveredFilePaths.has(normalizeRelPath(f)));
+    if (ehPending.length > 0 && deps.deliverEhFiles && deps.enqueueOutbox) {
       const sent = await deps.deliverEhFiles({
         chatKey: input.chatKey,
-        files: ehFiles,
+        files: ehPending,
         passwords: ehPasswordsObj,
         enqueue: async (item) => {
           await deps.enqueueOutbox?.(item);
         },
       });
-      deliveredFilePaths.push(...sent);
+      for (const rel of sent) deliveredFilePaths.add(normalizeRelPath(rel));
     }
 
     if (input.deliveryMode === "direct" && deps.enqueueOutbox) {
+      const mentions =
+        input.kind === "group" && typeof input.senderId === "string" && /^\d+$/.test(input.senderId)
+          ? [input.senderId]
+          : undefined;
+      const mentionPatch = mentions ? { mentions } : {};
+
+      // 沙盒根解析失败时严格 fail-closed：绝不回退全局 mediaRoot。
+      const sandboxDir = chatSandboxRoot(
+        effectiveSandboxRoot(deps.sandboxRoot, deps.mediaRoot ?? ""),
+        input.chatKey,
+      );
+      if (sandboxDir && mediaPaths.length > 0) {
+        const autoMedia = await deliverWorkerProducedMedia({
+          chatKey: input.chatKey,
+          sandboxDir,
+          mediaRoot: deps.mediaRoot ?? "",
+          mediaPaths,
+          drawDeliveredPaths: new Set<string>([
+            ...drawDeliveredPaths,
+            ...deliveredMediaPaths,
+            ...deliveredFilePaths,
+          ]),
+          ...(deps.extraSecrets ? { secrets: deps.extraSecrets } : {}),
+          enqueue: async (payload) => {
+            await deps.enqueueOutbox?.({
+              chatKey: input.chatKey,
+              kind: "image",
+              media: payload.media,
+              key: payload.key,
+            } as never);
+          },
+        });
+        for (const rel of autoMedia.delivered) deliveredMediaPaths.add(normalizeRelPath(rel));
+      }
+
       if (runRes.status === "ok" && runRes.rawText.trim()) {
         const allowedUrls = new Set<string>([
           ...verifiedUrls,
@@ -191,19 +275,36 @@ export async function executeWorkerTurn(
             chatKey: input.chatKey,
             kind: "image",
             mediaRef: cardRef,
+            ...mentionPatch,
           } as never);
         } else {
           await deps.enqueueOutbox({
             chatKey: input.chatKey,
             kind: "text",
             text: safeText,
+            ...mentionPatch,
           } as never);
         }
-      } else if (runRes.status !== "ok" && runRes.error) {
+      } else if (runRes.status !== "ok") {
         await deps.enqueueOutbox({
           chatKey: input.chatKey,
           kind: "text",
-          text: renderPromptMessage(undefined, "worker_task_failed", { error: runRes.error }),
+          text: renderPromptMessage(undefined, "worker_task_failed", {
+            error: runRes.error || runRes.status,
+          }),
+          ...mentionPatch,
+        } as never);
+      } else if (
+        deliveredMediaPaths.size === 0 &&
+        deliveredFilePaths.size === 0 &&
+        drawDeliveredPaths.length === 0 &&
+        sentMessageCount === 0
+      ) {
+        await deps.enqueueOutbox({
+          chatKey: input.chatKey,
+          kind: "text",
+          text: renderPromptMessage(undefined, "worker_task_empty", {}),
+          ...mentionPatch,
         } as never);
       }
     }
@@ -223,7 +324,8 @@ export async function executeWorkerTurn(
       verifiedUrls,
       mediaPaths,
       filePaths,
-      deliveredFilePaths,
+      deliveredFilePaths: [...deliveredFilePaths],
+      deliveredMediaPaths: [...deliveredMediaPaths],
       drawDeliveredPaths,
       ehFiles,
       ehPasswords: Object.keys(ehPasswordsObj).length > 0 ? [ehPasswordsObj] : [],
