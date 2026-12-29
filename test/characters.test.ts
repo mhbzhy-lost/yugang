@@ -243,23 +243,27 @@ test("全量词表严格遵循「1 皮肤 = 1 条目」，且人物特征、服�
   const ak = listCharacters("arknights");
   const zzz = listCharacters("zzz");
   const h3 = listCharacters("honkai3rd");
+  const sr = listCharacters("starrail");
   const ai = listCharacters("aigirls");
   const genshin = listCharacters("genshin");
   const azur = listCharacters("azurpromilia");
+  const ww = listCharacters("wutheringwaves");
   assert.equal(ai.length, 9);
-  assert.equal(h3.length, 48);
+  assert.equal(h3.length, 24);
+  assert.equal(sr.length, 24);
   assert.equal(ba.length, 36);
   assert.equal(ak.length, 32);
   assert.equal(zzz.length, 46);
   assert.equal(genshin.length, 19);
   assert.equal(azur.length, 8);
+  assert.equal(ww.length, 11);
 
   const zzzStyle = styleBook("zzz_style");
   assert.equal(zzzStyle?.file, "zzz_style_anima.safetensors");
   assert.equal(zzzStyle?.weight, 0.8);
 
   const footwearRe = /\b(shoes?|boots?|heels?|sneakers?|sandals?|slippers?|footwear)\b/i;
-  for (const entry of [...ai, ...h3, ...ba, ...ak, ...zzz, ...genshin, ...azur]) {
+  for (const entry of [...ai, ...h3, ...sr, ...ba, ...ak, ...zzz, ...genshin, ...azur, ...ww]) {
     const outfits = outfitSections(entry);
     const shoes = entry.sections.filter(isFootwearSection);
     assert.equal(outfits.length, 1, `${entry.key} 应恰有 1 套服装段`);
@@ -491,6 +495,251 @@ test("原神 / 蓝色星原关键条目按文件头核验值落盘：触发词�
   }
 });
 
+test("鸣潮新词表：字段严格对齐词表契约，莉莉人物 / 衣服 / 鞋三槽分离且人物段与 inject 逐字一致", () => {
+  const allowedKeys = new Set(["key", "group", "name", "lora", "inject", "weight", "base", "source", "match", "sections"]);
+  const allowedSectionKeys = new Set(["title", "tags", "alias"]);
+  const rows = JSON.parse(readFileSync(join(REPO_ROOT, "src", "tools", "tags", "wuthering-waves.json"), "utf8")) as Record<string, unknown>[];
+  assert.equal(rows.length, 11, "wuthering-waves.json 应恰有 11 条");
+  for (const row of rows) {
+    assert.equal(row["group"], "wutheringwaves");
+    assert.deepEqual(
+      Object.keys(row).filter((k) => !allowedKeys.has(k)),
+      [],
+      `wuthering-waves.json/${String(row["key"])} 不得混入非词表字段`,
+    );
+    for (const section of row["sections"] as Record<string, unknown>[]) {
+      assert.deepEqual(Object.keys(section).filter((k) => !allowedSectionKeys.has(k)), [], `${String(row["key"])} 段字段非法`);
+    }
+  }
+
+  const ww = listCharacters("wutheringwaves");
+  assert.equal(ww.length, 11);
+  const lily = ww[0]!;
+  assert.equal(lily.key, "lily");
+  assert.equal(lily.group, "wutheringwaves");
+  assert.equal(lily.name, "莉莉（鸣潮 · 默认）");
+  assert.equal(lily.lora, "lili-v3.safetensors");
+  assert.equal(lily.weight, 0.85);
+  assert.equal(lily.base, "Anima");
+  assert.equal(lily.source, "https://civitai.com/models/3047876?modelVersionId=3466733");
+  assert.deepEqual(lily.match, ["lily", "lili", "莉莉", "鸣潮莉莉", "lily (wuthering waves)"]);
+
+  const look =
+    "lili, long hair, single braid, light purple hair, pink gradient hair, pink eyes, cross-shaped pupils, white pupils, braid hanging over the front, white lily, hair flower, tacet mark";
+  const clothes =
+    "black veil, black dress, white lace, frilled dress, detached collar, arm warmers, white thighhighs, lace-trimmed thighhighs";
+  assert.equal(lily.inject, look);
+  assert.equal(lily.sections[0]?.title, "触发词 / 人物特征");
+  assert.equal(lily.sections[0]?.tags, lily.inject, "lily.inject 必须与人物特征段逐字一致");
+  assert.deepEqual(defaultClothesSection(lily)?.alias, ["default", "默认", "原皮"]);
+  assert.equal(defaultClothesSection(lily)?.tags, clothes);
+  assert.equal(findShoeSection(lily)?.title, "鞋 / 默认服装");
+  assert.equal(findShoeSection(lily)?.tags, "white boots");
+  assert.equal(outfitSections(lily).length, 1, "lily 应恰有 1 套服装段");
+  for (const section of lily.sections) {
+    assert.doesNotMatch(section.tags, /\b(1girl|1boy|solo)\b/i, `lily/${section.title} 不得含 1girl / 1boy / solo`);
+  }
+
+  // 默认只注人物特征；clothes / shoes 各自正交
+  const target = { backendId: "anima3.8b", loraFamily: "anima" } as const;
+  const bare = resolveCharacter("lily", target)!;
+  assert.ok(bare.lora, "lily 应能挂上 LoRA");
+  assert.equal(bare.lora.file, "lili-v3.safetensors");
+  assert.equal(bare.lora.weight, 0.85);
+  assert.equal(bare.inject, look);
+  assert.equal(resolveCharacter("lily", target, { clothes: true })!.inject, `${look}, ${clothes}`);
+  assert.equal(resolveCharacter("lily", target, { shoes: true })!.inject, `${look}, white boots`);
+  assert.equal(resolveCharacter("lily", target, { clothes: true, shoes: true })!.inject, `${look}, ${clothes}, white boots`);
+
+  for (const alias of ["lily", "lili", "莉莉", "鸣潮莉莉", "lily (wuthering waves)"]) {
+    assert.deepEqual(findCharacters(alias).map((e) => e.key), ["lily"], `查「${alias}」应唯一命中 lily`);
+  }
+});
+
+test("鸣潮追加条目：8 名角色共 10 条，字段 / 三槽分离 / 括号约定与唯一命中全部合规", () => {
+  const ww = listCharacters("wutheringwaves");
+  assert.deepEqual(
+    ww.map((e) => e.key),
+    [
+      "lily",
+      "suoming",
+      "hsin",
+      "hsin_illumining",
+      "female_rover",
+      "yinlin",
+      "cartethyia",
+      "fleurdelys",
+      "iuno",
+      "augusta",
+      "phoebe",
+    ],
+  );
+
+  const expected: Record<string, { name: string; lora: string; weight: number; source: string; match: string[]; look: string; clothes: string; shoes?: string }> = {
+    suoming: {
+      name: "锁暝（鸣潮 · 默认）",
+      lora: "suoming_anima_v2.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/2891158?modelVersionId=3352541",
+      match: ["suoming", "suomingwuwa", "锁暝", "鎖暝", "suoming (wuthering waves)"],
+      look: "suomingwuwa, red hair, twin buns, long hair, twintails, grey-tipped hair, red eyes, red chest tattoo",
+      clothes: "black dress, strapless dress, detached sleeves, black jacket, jacket on shoulders, choker, hair bell",
+    },
+    hsin: {
+      name: "心月狐（鸣潮 · 默认）",
+      lora: "hsin_anima_v5.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/2864523?modelVersionId=3507437",
+      match: ["hsin", "hsinwuwa", "心月狐", "hsin (wuthering waves)"],
+      look: "hsinwuwa, fox ears, white hair, black hair tips, long hair, red-rimmed amber eyes, forehead mark, chest markings, arm markings, fang",
+      clothes: "bare shoulders, off shoulder, black dress, red sleeves, detached sleeves, wide sleeves, fur trim, chest jewel, red bow, forehead jewel, hair ornament, earrings, necklace, jewelry, bracelet, red nails, tassel, high-slit dress",
+      shoes: "sandals",
+    },
+    hsin_illumining: {
+      name: "心月狐·辉耀形态（鸣潮 · 二形态）",
+      lora: "hsin_anima_v5.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/2864523?modelVersionId=3507437",
+      match: ["hsin illumining", "hsinmoon", "心月狐辉耀", "心月狐二形态", "心月狐月蚀"],
+      look: "hsinmoon, fox ears, white hair, blonde hair tips, long hair, yellow eyes, forehead mark, chest markings, arm markings, fang",
+      clothes: "bare shoulders, off shoulder, white dress, gold dress, detached sleeves, wide sleeves, white sleeves, chest jewel, black bow, forehead jewel, hair ornament, earrings, jewelry, single glove, gold nails, tassel, high-slit dress",
+      shoes: "sandals",
+    },
+    female_rover: {
+      name: "女漂泊者（鸣潮 · 默认）",
+      lora: "wuwa_femalerover_animaBaseV1-DEFAULT.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/2723187?modelVersionId=3060516",
+      match: ["female rover", "rover female", "女漂泊者", "漂泊者女", "鸣潮女漂泊者", "female rover (wuthering waves)"],
+      look: "long hair, colored inner hair, black hair, white hair, hair ribbon, yellow ribbon, hairclip, yellow eyes, large breasts",
+      clothes: "triangle earrings, black dress, sideboob, neck ribbon, black ribbon, black sash, black belt, belt pouch, elbow pads, black gloves, partially fingerless gloves, pelvic curtain, thigh strap, black thighhighs, bare shoulders, cleavage",
+    },
+    yinlin: {
+      name: "吟霖（鸣潮 · 默认）",
+      lora: "character_yinlin.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/2944423?modelVersionId=3333907",
+      match: ["yinlin", "吟霖", "yinlin (wuthering waves)"],
+      look: "yinlin, long hair, very long hair, ponytail, high ponytail, red hair, purple eyes, bangs, mole, mole under eye, pointy ears",
+      clothes: "hair ornament, hairband, jewelry, earrings, underboob, bare shoulders, tattoo, dress, black dress, clothing cutout, covered navel, gloves, black gloves, elbow gloves",
+    },
+    cartethyia: {
+      name: "卡提希娅（鸣潮 · 默认）",
+      lora: "cartethyia_anima_v1.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/3023415?modelVersionId=3433310",
+      match: ["cartethyia", "卡提希娅", "卡提西亚", "cartethyia (wuthering waves)"],
+      look: "cartethyia (wuthering waves), long hair, blonde hair, blue eyes, pointy ears, tacet mark",
+      clothes: "crown of thorns, circlet, multiple earrings, necklace, black collar, white tabard, white dress, black dress, sleeveless dress, breast curtains, fleur-de-lis, bracelet",
+    },
+    fleurdelys: {
+      name: "芙露德莉斯（鸣潮 · 卡提希娅二形态）",
+      lora: "cartethyia_anima_v1.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/3023415?modelVersionId=3433310",
+      match: ["fleurdelys", "芙露德莉斯", "卡提希娅大形态", "fleurdelys (wuthering waves)"],
+      look: "fleurdelys (wuthering waves), long hair, blonde hair, blue inner hair, blue eyes, pointy ears, single golden horn, blue thorn halo",
+      clothes: "crown of thorns, floating earrings, necklace, black collar, white tabard, black dress, sleeveless dress, breast curtains, center opening, black gloves, gauntlets",
+    },
+    iuno: {
+      name: "尤诺（鸣潮 · 默认）",
+      lora: "iuno_anima_v1.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/2999749?modelVersionId=3402574",
+      match: ["iuno", "尤诺", "iuno (wuthering waves)"],
+      look: "iuno (wuthering waves), very long hair, dark blue hair, pale blue hair tips, twintails, ahoge, blue-violet eyes",
+      clothes: "laurel crown, hair ornament, hair belt, jewelry, bare shoulders, gold bra, greco-roman clothes, white dress, armlet, gold bracer, black skirt, thighlet, leg wrap",
+    },
+    augusta: {
+      name: "奥古斯塔（鸣潮 · 默认）",
+      lora: "Augusta_wuthering_Anima.safetensors",
+      weight: 0.85,
+      source: "https://civitai.com/models/2996360?modelVersionId=3398356",
+      match: ["augusta", "奥古斯塔", "奧古斯塔", "augusta (wuthering waves)"],
+      look: "Angusta_Anima, red hair, orange hair, long hair, wavy hair, bangs, hair between eyes, red eyes",
+      clothes: "crown, white dress, dress, red cape, cape, armor, vambraces, bracer, jewelry, earrings, necklace, choker, bare legs",
+      shoes: "high heels, sandals",
+    },
+    phoebe: {
+      name: "菲比（鸣潮 · 默认）",
+      lora: "_phoebe_wuwa-elesico-anima.safetensors",
+      weight: 0.9,
+      source: "https://civitai.com/models/1124219?modelVersionId=3320696",
+      match: ["phoebe", "wwpheeb", "菲比", "phoebe (wuthering waves)"],
+      look: "wwpheeb, very long hair, blonde hair, blunt bangs, blue eyes, multicolored eyes, hair ribbon, x hair ornament, one side up, small breasts",
+      clothes: "defpibww, white hairband, black ribbon, white headwear, sun hat, crown of thorns, black collar, puritan collar, white jacket, double-breasted, capelet, long sleeves, black gloves, half-gloves, layered sleeves, pinstripe sleeves, buttons, blue brooch, blue ribbon, pinstripe pattern, blue sash, shoulder sash, fringe-trimmed sash, gold trim, medallion, waist chain, jewelry, white skirt with black details, high-waist skirt, white pantyhose, thighband pantyhose, tacet mark, leg tattoo",
+      shoes: "white footwear",
+    },
+  };
+
+  const footwearRe = /\b(shoes?|boots?|heels?|sneakers?|sandals?|slippers?|footwear)\b/i;
+  for (const [key, want] of Object.entries(expected)) {
+    const entry = ww.find((e) => e.key === key)!;
+    assert.ok(entry, `缺少鸣潮条目 ${key}`);
+    assert.equal(entry.group, "wutheringwaves");
+    assert.equal(entry.base, "Anima");
+    assert.equal(entry.name, want.name);
+    assert.equal(entry.lora, want.lora);
+    assert.equal(entry.weight, want.weight);
+    assert.equal(entry.source, want.source);
+    assert.deepEqual(entry.match, want.match);
+    assert.equal(entry.inject, want.look, `${key}.inject`);
+    assert.equal(entry.sections[0]?.title, "触发词 / 人物特征");
+    assert.equal(entry.sections[0]?.tags, entry.inject, `${key}.inject 必须与人物特征段逐字一致`);
+    assert.deepEqual(defaultClothesSection(entry)?.alias, ["default", "默认", "原皮"]);
+    assert.equal(defaultClothesSection(entry)?.tags, want.clothes);
+    assert.equal(outfitSections(entry).length, 1, `${key} 应恰有 1 套服装段`);
+    if (want.shoes === undefined) {
+      assert.equal(findShoeSection(entry), undefined, `${key} 不应有鞋段`);
+    } else {
+      assert.equal(findShoeSection(entry)?.title, "鞋 / 默认服装");
+      assert.equal(findShoeSection(entry)?.tags, want.shoes);
+    }
+    assert.doesNotMatch(entry.inject, footwearRe, `${key}.inject 不得混入鞋类词`);
+    assert.doesNotMatch(defaultClothesSection(entry)!.tags, footwearRe, `${key} 服装段不得混入鞋类词`);
+    for (const section of entry.sections) {
+      assert.doesNotMatch(section.tags, /\b(1girl|1boy|solo)\b/i, `${key}/${section.title} 不得含 1girl / 1boy / solo`);
+    }
+  }
+
+  // 同 LoRA 多形态联带：搜基础名返回全部皮肤，搜具体形态只返该条
+  assert.deepEqual(findCharacters("hsin").map((e) => e.key), ["hsin", "hsin_illumining"]);
+  assert.deepEqual(findCharacters("心月狐").map((e) => e.key), ["hsin", "hsin_illumining"]);
+  assert.deepEqual(findCharacters("hsin illumining").map((e) => e.key), ["hsin_illumining"]);
+  assert.deepEqual(findCharacters("cartethyia").map((e) => e.key), ["cartethyia", "fleurdelys"]);
+  assert.deepEqual(findCharacters("fleurdelys").map((e) => e.key), ["fleurdelys"]);
+
+  // 单条唯一命中
+  for (const [alias, key] of [
+    ["suoming", "suoming"], ["锁暝", "suoming"], ["suomingwuwa", "suoming"],
+    ["yinlin", "yinlin"], ["吟霖", "yinlin"],
+    ["female rover", "female_rover"], ["女漂泊者", "female_rover"],
+    ["iuno", "iuno"], ["尤诺", "iuno"],
+    ["augusta", "augusta"], ["奥古斯塔", "augusta"],
+    ["phoebe", "phoebe"], ["菲比", "phoebe"],
+  ] as const) {
+    assert.deepEqual(findCharacters(alias).map((e) => e.key), [key], `查「${alias}」应唯一命中 ${key}`);
+  }
+
+  // 默认只注人物特征；clothes / shoes 各自正交
+  const target = { backendId: "anima3.8b", loraFamily: "anima" } as const;
+  for (const [key, want] of Object.entries(expected)) {
+    const bare = resolveCharacter(key, target)!;
+    assert.ok(bare.lora, `${key} 应能挂上 LoRA`);
+    assert.equal(bare.lora.file, want.lora);
+    assert.equal(bare.lora.weight, want.weight);
+    assert.equal(bare.inject, want.look);
+    assert.equal(resolveCharacter(key, target, { clothes: true })!.inject, `${want.look}, ${want.clothes}`);
+    if (want.shoes !== undefined) {
+      assert.equal(resolveCharacter(key, target, { shoes: true })!.inject, `${want.look}, ${want.shoes}`);
+      assert.equal(
+        resolveCharacter(key, target, { clothes: true, shoes: true })!.inject,
+        `${want.look}, ${want.clothes}, ${want.shoes}`,
+      );
+    }
+  }
+});
+
 test("原神 / 蓝色星原多皮肤联带与重名防线：同 LoRA 皮肤搜基础名返回全部、搜具体皮肤只返该条；泛词不自动召回", () => {
   // 多皮肤（同组同 LoRA）：vodyanitsa / starborn / misha
   assert.deepEqual(findCharacters("vodyanitsa").map((e) => e.key), ["vodyanitsa", "vodyanitsa_water_imp"]);
@@ -628,9 +877,9 @@ test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规
     "pearl", "rappa", "robin_summeretto", "sparxie",
     "sparxie_candy", "the_herta", "yaoguang", "fugue",
   ];
-  const h3List = listCharacters("honkai3rd");
+  const srList = listCharacters("starrail");
   for (const key of hsrCardKeys) {
-    const entry = h3List.find((e) => e.key === key);
+    const entry = srList.find((e) => e.key === key);
     assert.ok(entry, `缺少崩铁条目 ${key}`);
     assert.equal(entry.card, `${key}.jpg`, `${key} 缺少合法 card`);
     assert.ok(entry.cardSummary && entry.cardSummary.trim().length > 0, `${key} 缺少 cardSummary`);

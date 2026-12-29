@@ -1,0 +1,366 @@
+[
+  {
+    "key": "lily",
+    "group": "wutheringwaves",
+    "name": "莉莉（鸣潮 · 默认）",
+    "lora": "lili-v3.safetensors",
+    "inject": "lili, long hair, single braid, light purple hair, pink gradient hair, pink eyes, cross-shaped pupils, white pupils, braid hanging over the front, white lily, hair flower, tacet mark",
+    "weight": 0.85,
+    "base": "Anima",
+    "source": "https://civitai.com/models/3047876?modelVersionId=3466733",
+    "match": [
+      "lily",
+      "lili",
+      "莉莉",
+      "鸣潮莉莉",
+      "lily (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "lili, long hair, single braid, light purple hair, pink gradient hair, pink eyes, cross-shaped pupils, white pupils, braid hanging over the front, white lily, hair flower, tacet mark"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "black veil, black dress, white lace, frilled dress, detached collar, arm warmers, white thighhighs, lace-trimmed thighhighs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "white boots"
+      }
+    ]
+  },
+  {
+    "key": "suoming",
+    "group": "wutheringwaves",
+    "name": "锁暝（鸣潮 · 默认）",
+    "lora": "suoming_anima_v2.safetensors",
+    "inject": "suomingwuwa, red hair, twin buns, long hair, twintails, grey-tipped hair, red eyes, red chest tattoo",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2891158?modelVersionId=3352541",
+    "match": [
+      "suoming",
+      "suomingwuwa",
+      "锁暝",
+      "鎖暝",
+      "suoming (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "suomingwuwa, red hair, twin buns, long hair, twintails, grey-tipped hair, red eyes, red chest tattoo"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "black dress, strapless dress, detached sleeves, black jacket, jacket on shoulders, choker, hair bell"
+      }
+    ]
+  },
+  {
+    "key": "hsin",
+    "group": "wutheringwaves",
+    "name": "心月狐（鸣潮 · 默认）",
+    "lora": "hsin_anima_v5.safetensors",
+    "inject": "hsinwuwa, fox ears, white hair, black hair tips, long hair, red-rimmed amber eyes, forehead mark, chest markings, arm markings, fang",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2864523?modelVersionId=3507437",
+    "match": [
+      "hsin",
+      "hsinwuwa",
+      "心月狐",
+      "hsin (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "hsinwuwa, fox ears, white hair, black hair tips, long hair, red-rimmed amber eyes, forehead mark, chest markings, arm markings, fang"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "bare shoulders, off shoulder, black dress, red sleeves, detached sleeves, wide sleeves, fur trim, chest jewel, red bow, forehead jewel, hair ornament, earrings, necklace, jewelry, bracelet, red nails, tassel, high-slit dress"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "sandals"
+      }
+    ]
+  },
+  {
+    "key": "hsin_illumining",
+    "group": "wutheringwaves",
+    "name": "心月狐·辉耀形态（鸣潮 · 二形态）",
+    "lora": "hsin_anima_v5.safetensors",
+    "inject": "hsinmoon, fox ears, white hair, blonde hair tips, long hair, yellow eyes, forehead mark, chest markings, arm markings, fang",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2864523?modelVersionId=3507437",
+    "match": [
+      "hsin illumining",
+      "hsinmoon",
+      "心月狐辉耀",
+      "心月狐二形态",
+      "心月狐月蚀"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "hsinmoon, fox ears, white hair, blonde hair tips, long hair, yellow eyes, forehead mark, chest markings, arm markings, fang"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "bare shoulders, off shoulder, white dress, gold dress, detached sleeves, wide sleeves, white sleeves, chest jewel, black bow, forehead jewel, hair ornament, earrings, jewelry, single glove, gold nails, tassel, high-slit dress"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "sandals"
+      }
+    ]
+  },
+  {
+    "key": "female_rover",
+    "group": "wutheringwaves",
+    "name": "女漂泊者（鸣潮 · 默认）",
+    "lora": "wuwa_femalerover_animaBaseV1-DEFAULT.safetensors",
+    "inject": "long hair, colored inner hair, black hair, white hair, hair ribbon, yellow ribbon, hairclip, yellow eyes, large breasts",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2723187?modelVersionId=3060516",
+    "match": [
+      "female rover",
+      "rover female",
+      "女漂泊者",
+      "漂泊者女",
+      "鸣潮女漂泊者",
+      "female rover (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "long hair, colored inner hair, black hair, white hair, hair ribbon, yellow ribbon, hairclip, yellow eyes, large breasts"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "triangle earrings, black dress, sideboob, neck ribbon, black ribbon, black sash, black belt, belt pouch, elbow pads, black gloves, partially fingerless gloves, pelvic curtain, thigh strap, black thighhighs, bare shoulders, cleavage"
+      }
+    ]
+  },
+  {
+    "key": "yinlin",
+    "group": "wutheringwaves",
+    "name": "吟霖（鸣潮 · 默认）",
+    "lora": "character_yinlin.safetensors",
+    "inject": "yinlin, long hair, very long hair, ponytail, high ponytail, red hair, purple eyes, bangs, mole, mole under eye, pointy ears",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2944423?modelVersionId=3333907",
+    "match": [
+      "yinlin",
+      "吟霖",
+      "yinlin (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "yinlin, long hair, very long hair, ponytail, high ponytail, red hair, purple eyes, bangs, mole, mole under eye, pointy ears"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "hair ornament, hairband, jewelry, earrings, underboob, bare shoulders, tattoo, dress, black dress, clothing cutout, covered navel, gloves, black gloves, elbow gloves"
+      }
+    ]
+  },
+  {
+    "key": "cartethyia",
+    "group": "wutheringwaves",
+    "name": "卡提希娅（鸣潮 · 默认）",
+    "lora": "cartethyia_anima_v1.safetensors",
+    "inject": "cartethyia (wuthering waves), long hair, blonde hair, blue eyes, pointy ears, tacet mark",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/3023415?modelVersionId=3433310",
+    "match": [
+      "cartethyia",
+      "卡提希娅",
+      "卡提西亚",
+      "cartethyia (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "cartethyia (wuthering waves), long hair, blonde hair, blue eyes, pointy ears, tacet mark"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "crown of thorns, circlet, multiple earrings, necklace, black collar, white tabard, white dress, black dress, sleeveless dress, breast curtains, fleur-de-lis, bracelet"
+      }
+    ]
+  },
+  {
+    "key": "fleurdelys",
+    "group": "wutheringwaves",
+    "name": "芙露德莉斯（鸣潮 · 卡提希娅二形态）",
+    "lora": "cartethyia_anima_v1.safetensors",
+    "inject": "fleurdelys (wuthering waves), long hair, blonde hair, blue inner hair, blue eyes, pointy ears, single golden horn, blue thorn halo",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/3023415?modelVersionId=3433310",
+    "match": [
+      "fleurdelys",
+      "芙露德莉斯",
+      "卡提希娅大形态",
+      "fleurdelys (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "fleurdelys (wuthering waves), long hair, blonde hair, blue inner hair, blue eyes, pointy ears, single golden horn, blue thorn halo"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "crown of thorns, floating earrings, necklace, black collar, white tabard, black dress, sleeveless dress, breast curtains, center opening, black gloves, gauntlets"
+      }
+    ]
+  },
+  {
+    "key": "iuno",
+    "group": "wutheringwaves",
+    "name": "尤诺（鸣潮 · 默认）",
+    "lora": "iuno_anima_v1.safetensors",
+    "inject": "iuno (wuthering waves), very long hair, dark blue hair, pale blue hair tips, twintails, ahoge, blue-violet eyes",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2999749?modelVersionId=3402574",
+    "match": [
+      "iuno",
+      "尤诺",
+      "iuno (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "iuno (wuthering waves), very long hair, dark blue hair, pale blue hair tips, twintails, ahoge, blue-violet eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "laurel crown, hair ornament, hair belt, jewelry, bare shoulders, gold bra, greco-roman clothes, white dress, armlet, gold bracer, black skirt, thighlet, leg wrap"
+      }
+    ]
+  },
+  {
+    "key": "augusta",
+    "group": "wutheringwaves",
+    "name": "奥古斯塔（鸣潮 · 默认）",
+    "lora": "Augusta_wuthering_Anima.safetensors",
+    "inject": "Angusta_Anima, red hair, orange hair, long hair, wavy hair, bangs, hair between eyes, red eyes",
+    "weight": 0.85,
+    "base": "Anima",
+    "source": "https://civitai.com/models/2996360?modelVersionId=3398356",
+    "match": [
+      "augusta",
+      "奥古斯塔",
+      "奧古斯塔",
+      "augusta (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "Angusta_Anima, red hair, orange hair, long hair, wavy hair, bangs, hair between eyes, red eyes"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "crown, white dress, dress, red cape, cape, armor, vambraces, bracer, jewelry, earrings, necklace, choker, bare legs"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "high heels, sandals"
+      }
+    ]
+  },
+  {
+    "key": "phoebe",
+    "group": "wutheringwaves",
+    "name": "菲比（鸣潮 · 默认）",
+    "lora": "_phoebe_wuwa-elesico-anima.safetensors",
+    "inject": "wwpheeb, very long hair, blonde hair, blunt bangs, blue eyes, multicolored eyes, hair ribbon, x hair ornament, one side up, small breasts",
+    "weight": 0.9,
+    "base": "Anima",
+    "source": "https://civitai.com/models/1124219?modelVersionId=3320696",
+    "match": [
+      "phoebe",
+      "wwpheeb",
+      "菲比",
+      "phoebe (wuthering waves)"
+    ],
+    "sections": [
+      {
+        "title": "触发词 / 人物特征",
+        "tags": "wwpheeb, very long hair, blonde hair, blunt bangs, blue eyes, multicolored eyes, hair ribbon, x hair ornament, one side up, small breasts"
+      },
+      {
+        "title": "默认服装",
+        "alias": [
+          "default",
+          "默认",
+          "原皮"
+        ],
+        "tags": "defpibww, white hairband, black ribbon, white headwear, sun hat, crown of thorns, black collar, puritan collar, white jacket, double-breasted, capelet, long sleeves, black gloves, half-gloves, layered sleeves, pinstripe sleeves, buttons, blue brooch, blue ribbon, pinstripe pattern, blue sash, shoulder sash, fringe-trimmed sash, gold trim, medallion, waist chain, jewelry, white skirt with black details, high-waist skirt, white pantyhose, thighband pantyhose, tacet mark, leg tattoo"
+      },
+      {
+        "title": "鞋 / 默认服装",
+        "tags": "white footwear"
+      }
+    ]
+  }
+]
