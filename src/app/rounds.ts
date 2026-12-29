@@ -11,10 +11,10 @@ import {
   type EntryId,
   type SettledSubmissionRecord,
 } from "@earendil-works/pi-durable";
-import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isMasterUserOn, isPrivateChatKey, parseChatAddress, platformOfChatKey } from "../channel/address.ts";
+import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateChatKey, platformOfChatKey } from "../channel/address.ts";
 import { isReplayModeAllowed, redactReplayText, replayNow } from "./replay-hooks.ts";
 import type { ReplayRoundOutcome } from "./replay-control.ts";
-import { chatSandboxDirOf, chatSandboxRoot } from "../channel/chat-sandbox.ts";
+import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { orderByArrival, type ChannelMessage } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
@@ -29,10 +29,9 @@ import { createGroupDirectCoordinator } from "./group-direct-round.ts";
 import { runGroupRouter, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX } from "./group-router.ts";
 import { renderReferenceBlock, type ReferenceMessageItem } from "./group-reference.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
-import { executeWorkerTurn } from "../worker/host.ts";
-import { deliverWorkerProducedMedia } from "../worker/media-delivery.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
-import { requesterLabelOf, type AsyncJobCoordinator, type AsyncJobHandle } from "./async-jobs.ts";
+import type { AsyncJobCoordinator } from "./async-jobs.ts";
+import { createRouterWorkerHandlers } from "./router-worker-dispatch.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage } from "../egress/ledger.ts";
@@ -1159,7 +1158,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
   const pendingBurstMeta = new Map<string, { readonly conv: Conversation; readonly burst: PendingBurst }>();
   const pendingShardConv = new Map<string, Conversation>();
-  const routerWorkerHandles = new Map<string, AsyncJobHandle>();
 
   async function runDirectBurstSpeaker(
     conv: Conversation,
@@ -1457,6 +1455,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   }
 
   const fallbackWorkerLocks = new Set<string>();
+  const routerWorkerHandlers = createRouterWorkerHandlers({
+    workerHostOf,
+    asyncJobsOf,
+    conversationFor,
+    messagesOf: () => getFish().prompts.messages,
+    masters,
+    sandboxRoot: config.sandboxRoot,
+    mediaRoot: config.mediaRoot,
+    enqueueTranscript: async (chatKey, payload) => {
+      const conv = await conversationFor(chatKey);
+      await getFish().enqueue(conv.id, payload, { recordTranscript: true });
+      await drainLoop();
+    },
+  });
   const groupDirect = createGroupDirectCoordinator({
     socialTracker: groupSocialTracker,
     messages: () => getFish().prompts.messages,
@@ -1492,107 +1504,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       }
       return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
     },
-    dispatchWorker: async (req) => {
-      const host = workerHostOf?.();
-      if (!host) {
-        return { status: "failed", summary: "", verifiedUrls: [], mediaPaths: [], error: "worker_host_unavailable" };
-      }
-      const conv = await conversationFor(req.chatKey);
-      const addr = parseChatAddress(req.chatKey);
-      const origin = req.messages[req.messages.length - 1];
-      const isMaster = origin !== undefined && isMasterUserOn(masters, addr?.platform ?? "qq", origin.userId);
-      const chatDir = chatSandboxDirOf(req.chatKey) ?? req.chatKey.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const coordinator = asyncJobsOf?.();
-      // 发起人事实标签：主人由宿主判定后带 [主人] 前缀，普通群友标注 昵称(QQ号)，自主探索无 origin
-      const { requester, requesterUserId } = requesterLabelOf(origin, isMaster, getFish().prompts.messages);
-      let handle: AsyncJobHandle | undefined;
-      if (coordinator) {
-        try {
-          handle = coordinator.enqueue({
-            chatKey: req.chatKey,
-            kind: "worker",
-            brief: req.task.slice(0, 60),
-            ...(origin?.messageId !== undefined ? { originMsgId: origin.messageId } : {}),
-            requester,
-            ...(requesterUserId !== undefined ? { requesterUserId } : {}),
-          });
-          routerWorkerHandles.set(req.chatKey, handle);
-        } catch {
-          // 槽位占用时直接走无 handle 降级执行，不阻塞结果返回
-        }
-      }
-      const outcome = await executeWorkerTurn(
-        {
-          conversationId: String(conv.id),
-          chatKey: req.chatKey,
-          chatDir,
-          kind: "group",
-          ...(addr ? { groupId: addr.id } : {}),
-          ...(origin ? { senderId: String(origin.userId) } : {}),
-          isMaster,
-          deliveryMode: "inject",
-          task: req.task,
-          jobId: handle?.jobId ?? `router-worker-${Date.now().toString(36)}`,
-          drawScopeId: `draw-${handle?.jobId ?? Date.now().toString(36)}`,
-          gifAutoCollect: host.gifAutoCollectOf?.(req.chatKey),
-          drawEnabled: host.drawEnabledOf?.(),
-          screenshotAvailable: host.screenshotAvailable,
-          lockAcquired: true,
-          ...(req.bypass ? { bypass: req.bypass } : {}),
-          ...(handle ? { signal: handle.signal } : {}),
-        },
-        host,
-      );
-      const deliveredMedia = outcome.mediaPaths.length > 0
-        ? await deliverWorkerProducedMedia({
-            chatKey: req.chatKey,
-            sandboxDir: chatSandboxRoot(config.sandboxRoot, req.chatKey) ?? config.mediaRoot,
-            mediaRoot: config.mediaRoot,
-            mediaPaths: outcome.mediaPaths,
-            drawDeliveredPaths: new Set(outcome.drawDeliveredPaths),
-            secrets: host.extraSecrets,
-            enqueue: async (payload) => {
-              await getFish().enqueue(conv.id, payload, { recordTranscript: true });
-              await drainLoop();
-            },
-          })
-        : { delivered: [], skipped: [] };
-      const fishMsgs = getFish().prompts.messages;
-      const mediaNote = deliveredMedia.delivered.length > 0
-        ? `\n${renderPromptMessage(fishMsgs, "router_worker_media_note", { count: String(deliveredMedia.delivered.length) })}`
-        : "";
-      const summary = `${outcome.summary || ""}${mediaNote}`.trim();
-      return {
-        status: outcome.status === "ok" ? "ok" : outcome.status === "aborted" ? "aborted" : "failed",
-        summary,
-        verifiedUrls: outcome.verifiedUrls,
-        mediaPaths: [],
-        ...(outcome.error ? { error: outcome.error } : {}),
-      };
-    },
-    onWorkerResult: async (chatKey, result) => {
-      const handle = routerWorkerHandles.get(chatKey);
-      routerWorkerHandles.delete(chatKey);
-      const fishMsgs = getFish().prompts.messages;
-      const status = result.status === "ok" ? "ok" : result.status === "aborted" ? "aborted" : "failed";
-      const summary =
-        result.summary
-        || (status === "failed"
-          ? renderPromptMessage(fishMsgs, "router_worker_result_failed", { error: result.error ?? "failed" })
-          : "");
-      if (handle) {
-        await handle.settle({
-          status,
-          summary,
-          verifiedUrls: [...result.verifiedUrls],
-          mediaPaths: [],
-          usage: [],
-          ...(result.error ? { error: result.error } : {}),
-          steps: 1,
-          durationMs: 0,
-        });
-      }
-    },
+    ...routerWorkerHandlers,
     runFreeBrowseSpeaker: async (chatKey, gate) => {
       const fish = getFish();
       const conv = await conversationFor(chatKey);

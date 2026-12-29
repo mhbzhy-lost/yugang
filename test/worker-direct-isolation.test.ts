@@ -22,6 +22,10 @@ import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
 import { createWorkerHostDeps } from "../src/app/worker-wiring.ts";
 import type { SubagentTool } from "../src/subagents/types.ts";
 import type { WorkerHostDeps, WorkerOutboxItem, WorkerRunResult } from "../src/worker/types.ts";
+import type { ExecuteWorkerTurnResult } from "../src/worker/types.ts";
+import { createRouterWorkerHandlers } from "../src/app/router-worker-dispatch.ts";
+import type { AsyncJobCoordinator } from "../src/app/async-jobs.ts";
+import type { ChannelMessage } from "../src/channel/types.ts";
 
 const CHAT_KEY = "qq:group:9001";
 const SENDER_ID = "2928390812";
@@ -408,4 +412,188 @@ test("chatSandboxRoot 解析失败严格 fail-closed：不挂载 send_file、不
   assert.ok(!toolNames.includes("send_file"), "沙盒根解析失败不得挂载 send_file");
   const images = outbox.filter((i) => i.kind === "image");
   assert.equal(images.length, 0, "绝不得回退全局 mediaRoot 发送媒体");
+});
+
+// ───────────────────────── 群聊 Router → Worker 与 Speaker 彻底隔离 ─────────────────────────
+
+function routerMessage(overrides: Record<string, unknown> = {}): ChannelMessage {
+  return {
+    chatKey: CHAT_KEY,
+    userId: SENDER_ID,
+    nickname: "阿柴",
+    text: "做个鹈鹕蹬自行车的动图",
+    images: [{ ref: "img-a.png" }, { ref: "img-b.png" }, { ref: "img-a.png" }],
+    eventTime: 1,
+    ...overrides,
+  } as unknown as ChannelMessage;
+}
+
+interface RouterHarness {
+  readonly deps: Parameters<typeof createRouterWorkerHandlers>[0];
+  readonly calls: Record<string, unknown>[];
+  readonly settleCalls: { outcome: Record<string, unknown>; delivery?: string }[];
+  readonly outbox: WorkerOutboxItem[];
+}
+
+function makeRouterHarness(
+  opts: {
+    result?: Partial<ExecuteWorkerTurnResult>;
+    throwOnExecute?: boolean;
+    hostUnavailable?: boolean;
+  } = {},
+): RouterHarness {
+  const messages = loadPrompts(PROMPT_ROOT).messages;
+  const calls: Record<string, unknown>[] = [];
+  const settleCalls: { outcome: Record<string, unknown>; delivery?: string }[] = [];
+  const outbox: WorkerOutboxItem[] = [];
+  const host = {
+    inFlightLocks: new Set<string>(),
+    ehGroups: new Set<string>(),
+    aria2Configured: false,
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    resolveCandidates: () => [{ provider: "p1", id: "m1" }],
+    systemTemplate: "date={{currentDate}}",
+    runTurn: async () => okRun(),
+    enqueueOutbox: async (item: WorkerOutboxItem) => {
+      outbox.push(item);
+    },
+  } as unknown as WorkerHostDeps;
+  const coordinator = {
+    enqueue: () => ({
+      jobId: "j-router",
+      signal: new AbortController().signal,
+      settle: async (outcome: Record<string, unknown>, delivery?: string) => {
+        settleCalls.push({ outcome, ...(delivery !== undefined ? { delivery } : {}) });
+      },
+    }),
+  } as unknown as AsyncJobCoordinator;
+  const deps = {
+    workerHostOf: () => (opts.hostUnavailable ? undefined : host),
+    asyncJobsOf: () => coordinator,
+    conversationFor: async () => ({ id: "conv-router" }),
+    messagesOf: () => messages,
+    masters: { qq: "1" },
+    sandboxRoot: mkdtempSync(join(tmpdir(), "router-worker-")),
+    mediaRoot: mkdtempSync(join(tmpdir(), "router-media-")),
+    enqueueTranscript: async () => {},
+    executeWorkerTurn: async (input: unknown) => {
+      calls.push(input as Record<string, unknown>);
+      if (opts.throwOnExecute) throw new Error("boom-outer");
+      return {
+        status: "ok",
+        summary: "",
+        rawText: "## 完成",
+        verifiedUrls: [],
+        mediaPaths: [],
+        filePaths: [],
+        deliveredFilePaths: [],
+        deliveredMediaPaths: [],
+        drawDeliveredPaths: [],
+        ehFiles: [],
+        ehPasswords: [],
+        usage: [],
+        steps: 1,
+        durationMs: 1,
+        ...opts.result,
+      } as ExecuteWorkerTurnResult;
+    },
+  };
+  return { deps, calls, settleCalls, outbox };
+}
+
+test("Router 派活走 direct：deliveryMode / senderId / roundMediaRefs 正确，settle 以 none 释槽零回注", async () => {
+  const h = makeRouterHarness();
+  const handlers = createRouterWorkerHandlers(h.deps);
+  const msgs = [routerMessage()];
+  const res = await handlers.dispatchWorker({
+    chatKey: CHAT_KEY,
+    task: "做一只鹈鹕蹬自行车的动图",
+    messages: msgs,
+    lockAcquired: true,
+  });
+  assert.equal(res.status, "ok");
+  assert.equal(res.summary, "", "direct 模式不产出回注摘要");
+  assert.equal(h.calls.length, 1);
+  const input = h.calls[0]!;
+  assert.equal(input.deliveryMode, "direct");
+  assert.equal(input.kind, "group");
+  assert.equal(input.senderId, SENDER_ID);
+  assert.equal(input.lockAcquired, true);
+  assert.deepEqual(input.roundMediaRefs, ["img-a.png", "img-b.png"], "ChannelImage[] 必须映射 .ref 并去重");
+
+  await handlers.onWorkerResult(CHAT_KEY, res, msgs);
+  assert.equal(h.settleCalls.length, 1);
+  assert.equal(h.settleCalls[0]!.delivery, "none", "Router 派活必须 settle(..., \"none\") 零 Speaker 回注");
+  assert.deepEqual(h.settleCalls[0]!.outcome.usage, []);
+  assert.deepEqual(h.settleCalls[0]!.outcome.mediaPaths, []);
+  assert.equal(h.settleCalls[0]!.outcome.summary, "");
+  assert.equal(h.outbox.length, 0, "宿主 direct 管线已出站时不得补发第二条回执");
+});
+
+test("Router 派活外层异常：onWorkerResult 补发 worker_task_failed（机械 @ 派活人、零 recordTranscript）并 settle none", async () => {
+  const h = makeRouterHarness({ throwOnExecute: true });
+  const handlers = createRouterWorkerHandlers(h.deps);
+  const msgs = [routerMessage()];
+  await assert.rejects(() =>
+    handlers.dispatchWorker({ chatKey: CHAT_KEY, task: "t", messages: msgs, lockAcquired: true }),
+  );
+  await handlers.onWorkerResult(
+    CHAT_KEY,
+    { status: "failed", summary: "", verifiedUrls: [], mediaPaths: [], error: "boom-outer" },
+    msgs,
+  );
+  assert.equal(h.outbox.length, 1, "外层异常必须补发失败回执防静默");
+  const item = h.outbox[0]!;
+  assert.equal(item.kind, "text");
+  assert.ok(String(item.text).includes("boom-outer"));
+  assert.deepEqual(item.mentions, [SENDER_ID], "失败回执必须机械 @ 派活人");
+  assert.notEqual((item as { recordTranscript?: boolean }).recordTranscript, true);
+  assert.equal(h.settleCalls.length, 1);
+  assert.equal(h.settleCalls[0]!.delivery, "none");
+});
+
+test("Router 派活宿主未出站（denied / busy / host 不可用）时补发失败回执防静默", async () => {
+  for (const result of [
+    { status: "denied" as const, error: "worker_denied" },
+    { status: "busy" as const, error: "worker_busy" },
+  ]) {
+    const h = makeRouterHarness({ result });
+    const handlers = createRouterWorkerHandlers(h.deps);
+    const msgs = [routerMessage()];
+    const res = await handlers.dispatchWorker({ chatKey: CHAT_KEY, task: "t", messages: msgs, lockAcquired: true });
+    await handlers.onWorkerResult(CHAT_KEY, res, msgs);
+    assert.equal(h.outbox.length, 1, `${result.status} 必须补发失败回执`);
+    assert.ok(String(h.outbox[0]!.text).includes(result.error));
+    assert.deepEqual(h.outbox[0]!.mentions, [SENDER_ID]);
+    assert.equal(h.settleCalls[0]!.delivery, "none");
+  }
+
+  const noHost = makeRouterHarness({ hostUnavailable: true });
+  const handlers = createRouterWorkerHandlers(noHost.deps);
+  const msgs = [routerMessage()];
+  const res = await handlers.dispatchWorker({ chatKey: CHAT_KEY, task: "t", messages: msgs, lockAcquired: true });
+  assert.equal(res.status, "failed");
+  assert.equal(noHost.calls.length, 0);
+  await handlers.onWorkerResult(CHAT_KEY, res, msgs);
+  assert.equal(noHost.outbox.length, 0, "host 不可用时无出站通道，跳过补发");
+  assert.equal(noHost.settleCalls.length, 0, "host 不可用时未占槽，无需释槽");
+});
+
+test("安静暖场自由拍（messages 为空）保持 inject 并缺省回注 Speaker", async () => {
+  const h = makeRouterHarness();
+  const handlers = createRouterWorkerHandlers(h.deps);
+  const res = await handlers.dispatchWorker({
+    chatKey: CHAT_KEY,
+    task: "找点乐子",
+    messages: [],
+    lockAcquired: true,
+  });
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0]!.deliveryMode, "inject");
+  assert.equal(h.calls[0]!.senderId, undefined);
+  assert.deepEqual(h.calls[0]!.roundMediaRefs, []);
+
+  await handlers.onWorkerResult(CHAT_KEY, res, []);
+  assert.equal(h.settleCalls.length, 1);
+  assert.equal(h.settleCalls[0]!.delivery, undefined, "自由拍必须缺省回注 Speaker");
 });
