@@ -771,3 +771,112 @@ test("tool surface, read_link schema, single-file personas, and 25k compact defa
   };
   assert.equal(exampleCfg.compact?.maxTokens, 25_000);
 });
+
+test("group-direct-round: toRouterMessageLine 兼容归一化对象与原始消息，严格对齐三态指向性与 mediaOnly", () => {
+  // 1) mediaOnly 口径：gif / image 映射为 mediaKind；普通消息与带字动图（undefined）无 mediaKind
+  assert.equal(toRouterMessageLine(msg("10", "[动画表情]", { mediaOnly: "gif" }), 0).mediaKind, "gif");
+  assert.equal(toRouterMessageLine(msg("11", "[图片]", { mediaOnly: "image" }), 0).mediaKind, "image");
+  assert.equal(toRouterMessageLine(msg("12", "配文动图"), 0).mediaKind, undefined);
+
+  // 2) 归一化对象（无 mentions，仅带 mentionTargets / quotedAuthor / quotedAuthorIsSelf / mediaOnly）
+  const normalized = (extra: Record<string, unknown>) => ({
+    messageId: "20",
+    userId: "20001",
+    nickname: "阿明",
+    text: "测试",
+    at: 1_700_000_000_000,
+    ...extra,
+  });
+  // 纯 @ 他人
+  const atOther = toRouterMessageLine(normalized({ mentionTargets: ["老周"] }) as unknown as ChannelMessage, 0);
+  assert.equal(atOther.targetOther, "老周");
+  assert.equal(atOther.repliesToBot, undefined);
+
+  // @全体 / @鱼（mentionTargets: []）+ 引用他人：不得标 targetOther，也不得回退引用
+  const atAllWithQuote = toRouterMessageLine(
+    normalized({ mentionTargets: [], quotedAuthor: "小满", quotedAuthorIsSelf: false }) as unknown as ChannelMessage,
+    0,
+  );
+  assert.equal(atAllWithQuote.targetOther, undefined);
+  assert.equal(atAllWithQuote.repliesToBot, undefined);
+
+  // @他人 同时 引用我方：@ 优先于引用（targetOther: 老周，无 repliesToBot）
+  const atOtherQuoteSelf = toRouterMessageLine(
+    normalized({
+      mentionTargets: ["老周"],
+      quoted: { id: "1", userId: "999", nickname: "鱼", text: "上句", images: [], fromSelf: true },
+    }) as unknown as ChannelMessage,
+    0,
+  );
+  assert.equal(atOtherQuoteSelf.targetOther, "老周");
+  assert.equal(atOtherQuoteSelf.repliesToBot, undefined);
+
+  // 无 @ + 他人引用 quoted.fromSelf === undefined（生产默认形态）→ targetOther: quoted.nickname
+  const quoteUndefined = toRouterMessageLine(
+    msg("21", "接话", {
+      quoted: { id: "2", userId: "30002", nickname: "小Q", text: "原话", images: [] },
+    }),
+    0,
+  );
+  assert.equal(quoteUndefined.targetOther, "小Q");
+  assert.equal(quoteUndefined.repliesToBot, undefined);
+
+  // 无 @ + 仅带 quotedAuthor（recentContext 形态）→ targetOther: "小满"
+  const quoteAuthorOnly = toRouterMessageLine(
+    normalized({ quotedAuthor: "小满" }) as unknown as ChannelMessage,
+    0,
+  );
+  assert.equal(quoteAuthorOnly.targetOther, "小满");
+  assert.equal(quoteAuthorOnly.repliesToBot, undefined);
+
+  // 无 @ + quoted.fromSelf: true 或 quotedAuthorIsSelf: true → repliesToBot: true 且无 targetOther
+  const quoteSelfObj = toRouterMessageLine(
+    msg("22", "乐", {
+      quoted: { id: "3", userId: "999", nickname: "鱼", text: "我说的", images: [], fromSelf: true },
+    }),
+    0,
+  );
+  assert.equal(quoteSelfObj.repliesToBot, true);
+  assert.equal(quoteSelfObj.targetOther, undefined);
+
+  const quoteSelfFlag = toRouterMessageLine(
+    normalized({ quotedAuthor: "鱼", quotedAuthorIsSelf: true }) as unknown as ChannelMessage,
+    0,
+  );
+  assert.equal(quoteSelfFlag.repliesToBot, true);
+  assert.equal(quoteSelfFlag.targetOther, undefined);
+});
+
+test("group-direct-round: handleGroupBeat 注入 5 分钟内 lastSelfLine，超 5 分钟或 reset 后不注入", async () => {
+  let now = 1_700_000_000_000;
+  const tracker = createGroupSocialTracker({ now: () => now });
+  const seenLastSelf: Array<{ text: string; at: number } | undefined> = [];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    now: () => now,
+    runRouter: async (input) => {
+      seenLastSelf.push((input as { lastSelfLine?: { text: string; at: number } }).lastSelfLine);
+      return { route: "ignore", reason: "test" };
+    },
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  tracker.recordBotSpeak("qq:group:100", ["其实这游戏早该改了"], now);
+  now += 60_000;
+  await coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg("1", "那你觉得呢")], recentContext: [], mustAnswer: false });
+  assert.deepEqual(seenLastSelf[0], { text: "其实这游戏早该改了", at: 1_700_000_000_000 });
+
+  now += 5 * 60_000;
+  await coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg("2", "过了很久")], recentContext: [], mustAnswer: false });
+  assert.equal(seenLastSelf[1], undefined, "超过 5 分钟不得注入 lastSelfLine");
+
+  tracker.recordBotSpeak("qq:group:100", ["新的上一句"], now);
+  tracker.reset("qq:group:100");
+  await coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg("3", "重置后")], recentContext: [], mustAnswer: false });
+  assert.equal(seenLastSelf[2], undefined, "reset 后不得注入 lastSelfLine");
+});

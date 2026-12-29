@@ -55,7 +55,7 @@ export interface DebounceMessage {
   mentions?: readonly { name: string; kind: "bot" | "other" | "all" }[];
   /** 发送者在群里的身份 / 专属头衔（入站管线补齐后透传；渲染 `[群主]` / `[管理员]` / `[头衔:…]`）。 */
   senderRole?: "owner" | "admin" | "member";
-  senderTitle?: string;
+  senderTitle?: string; mediaOnly?: "gif" | "image";
 }
 
 /** 最近流水里的一条（背景栏与 burst 共用同一套字段）。 */
@@ -211,7 +211,7 @@ export function createDebouncer<M extends DebounceMessage = ChannelMessage>(opti
         ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
         mentionTargets: mentionTargetsOf(msg.mentions),
         ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}),
-        ...(msg.senderTitle !== undefined ? { senderTitle: msg.senderTitle } : {}),
+        ...(msg.senderTitle !== undefined ? { senderTitle: msg.senderTitle } : {}), ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
         ...((quoted ?? msg.quoted) !== undefined ? { quoted: quoted ?? msg.quoted } : {}),
         ...((forward ?? msg.forward) !== undefined ? { forward: forward ?? msg.forward } : {}),

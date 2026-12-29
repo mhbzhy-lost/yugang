@@ -541,7 +541,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
         ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
-        ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}),
+        ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}), ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),
         ...(msg.senderTitle !== undefined ? { senderTitle: msg.senderTitle } : {}),
       });
       if (!collected) {

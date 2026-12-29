@@ -98,7 +98,10 @@ export interface RouterMessageLine {
   readonly text: string;
   readonly at: number;
   readonly hasMedia?: boolean;
+  readonly mediaKind?: "gif" | "image";
   readonly mentionsBot?: boolean;
+  readonly repliesToBot?: boolean;
+  readonly targetOther?: string;
   readonly quoted?: { readonly id: string; readonly author: string; readonly text: string };
 }
 
@@ -128,6 +131,7 @@ export interface RunGroupRouterInput {
   readonly recentContext: readonly RouterMessageLine[];
   readonly snapshot: SocialSnapshot;
   readonly mustAnswer: boolean;
+  readonly lastSelfLine?: { readonly text: string; readonly at: number };
   /** 热配 routerReplyHint=true 时在 Router 输入末尾追加回复参考建议协议；省略 / false 时零字符注入。 */
   readonly replyHintEnabled?: boolean;
   /** 发言层近况信号行（非空时无论 replyHintEnabled 真假都按行追加在尾块；省略 / 全空白时零字符注入）。 */
@@ -160,6 +164,7 @@ function formatTime(at: number): string {
 }
 
 const QUOTED_TEXT_MAX = 160;
+const SELF_LAST_TEXT_MAX = 80;
 /** Router 回复参考建议的码点硬上限（防模型偶尔写长失控）。 */
 const ROUTER_HINT_MAX = 120;
 const foldSafe = (s: string) => neutralizeControlTags(s).replace(/\s+/g, " ").trim();
@@ -167,13 +172,21 @@ const foldSafe = (s: string) => neutralizeControlTags(s).replace(/\s+/g, " ").tr
 function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, string>>): string {
   const safeName = foldSafe(m.speakerName) || "peer";
   const safeText = foldSafe(m.text);
+  const tags: string[] = [];
+  if (m.mentionsBot) tags.push(requireMessage(messages, "message_mention_bot"));
+  if (m.repliesToBot) tags.push(requireMessage(messages, "message_replied_to_bot"));
+  if (m.targetOther) {
+    const who = foldSafe(m.targetOther);
+    if (who) tags.push(renderTemplate(requireMessage(messages, "message_target_other"), { who }));
+  }
+  if (m.mediaKind === "gif") tags.push(requireMessage(messages, "router_tag_pure_gif"));
   let quotedPrefix = "";
   if (m.quoted && m.quoted.text.trim()) {
     const chars = Array.from(foldSafe(m.quoted.text));
     const text = chars.length > QUOTED_TEXT_MAX ? `${chars.slice(0, QUOTED_TEXT_MAX).join("")}…` : chars.join("");
     quotedPrefix = renderTemplate(requireMessage(messages, "router_quoted_prefix"), { id: neutralizeControlTags(m.quoted.id).trim(), author: foldSafe(m.quoted.author), text });
   }
-  return `[m:${m.msgId}] ${safeName} (${formatTime(m.at)}): ${quotedPrefix}${safeText}`;
+  return `[m:${m.msgId}]${tags.join("")} ${safeName} (${formatTime(m.at)}): ${quotedPrefix}${safeText}`;
 }
 
 export function renderRouterUserPrompt(input: {
@@ -181,6 +194,7 @@ export function renderRouterUserPrompt(input: {
   readonly recentContext: readonly RouterMessageLine[];
   readonly snapshot: SocialSnapshot;
   readonly mustAnswer: boolean;
+  readonly lastSelfLine?: { readonly text: string; readonly at: number };
   readonly replyHintEnabled?: boolean;
   readonly styleSignals?: readonly string[];
   readonly inflightSummary?: string;
@@ -193,6 +207,15 @@ export function renderRouterUserPrompt(input: {
   if (recent.length > 0) {
     const header = requireMessage(messages, "router_context_header");
     blocks.push(`${header}\n${recent.map((m) => formatLine(m, messages)).join("\n")}`);
+  }
+
+  if (input.lastSelfLine) {
+    const safeSelf = foldSafe(input.lastSelfLine.text);
+    if (safeSelf) {
+      const chars = Array.from(safeSelf);
+      const text = chars.length > SELF_LAST_TEXT_MAX ? `${chars.slice(0, SELF_LAST_TEXT_MAX).join("")}…` : safeSelf;
+      blocks.push(renderTemplate(requireMessage(messages, "router_self_last_line"), { time: formatTime(input.lastSelfLine.at), text }));
+    }
   }
 
   const beatHeader = requireMessage(messages, "router_beat_header");
@@ -331,6 +354,7 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     recentContext: input.recentContext,
     snapshot: input.snapshot,
     mustAnswer: input.mustAnswer,
+    ...(input.lastSelfLine ? { lastSelfLine: input.lastSelfLine } : {}),
     ...(input.replyHintEnabled === true ? { replyHintEnabled: true } : {}),
     ...(input.styleSignals !== undefined ? { styleSignals: input.styleSignals } : {}),
     ...(input.inflightSummary !== undefined ? { inflightSummary: input.inflightSummary } : {}),

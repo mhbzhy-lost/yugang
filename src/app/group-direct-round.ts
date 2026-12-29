@@ -7,6 +7,7 @@
  */
 import type { ChannelMessage } from "../channel/types.ts";
 import { orderByArrival } from "../channel/types.ts";
+import { mentionTargetsOf, nameText } from "../channel/model-input.ts";
 import { mergeBypassPayloads } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
@@ -52,6 +53,7 @@ export interface GroupDirectCoordinatorDeps {
     readonly recentContext: readonly RouterMessageLine[];
     readonly snapshot: SocialSnapshot;
     readonly mustAnswer: boolean;
+    readonly lastSelfLine?: { readonly text: string; readonly at: number };
     readonly inflightSummary?: string;
     readonly messages: Readonly<Record<string, string>>;
   }) => Promise<GroupRouterDecision>;
@@ -111,17 +113,57 @@ export interface GroupDirectCoordinator {
   reset(chatKey: string): void;
 }
 
-export function toRouterMessageLine(msg: ChannelMessage, fallbackAt: number): RouterMessageLine {
+export interface RouterInputMessage {
+  readonly messageId?: number | string;
+  readonly arrivalSeq?: number;
+  readonly userId: string | number;
+  readonly nickname: string;
+  readonly text: string;
+  readonly eventTime?: number;
+  readonly at?: number;
+  readonly mediaOnly?: "gif" | "image";
+  readonly mentionsBot?: boolean;
+  readonly mentions?: readonly { name: string; kind: "bot" | "other" | "all" }[];
+  readonly mentionTargets?: readonly string[];
+  readonly quoted?: ChannelMessage["quoted"];
+  readonly quotedAuthor?: string;
+  readonly quotedAuthorIsSelf?: boolean;
+}
+
+const LAST_SELF_WINDOW_MS = 5 * 60_000;
+
+export function toRouterMessageLine(msg: RouterInputMessage, fallbackAt: number): RouterMessageLine {
   const quotedText = msg.quoted
     ? msg.quoted.text.trim() || (msg.quoted.images.length > 0 ? msg.quoted.images.join(" ") : "")
     : "";
+  const mediaKind = msg.mediaOnly === "gif" ? "gif" : msg.mediaOnly === "image" ? "image" : undefined;
+  let repliesToBot = false;
+  let targetOther: string | undefined;
+  if (msg.mentionsBot !== true) {
+    // Strictly mirror src/channel/model-input.ts:269-290: @ takes precedence over quote; @bot/@all yield [].
+    const atTargets = msg.mentionTargets !== undefined ? msg.mentionTargets : mentionTargetsOf(msg.mentions);
+    const quoteIsSelf = msg.quoted?.fromSelf === true || msg.quotedAuthorIsSelf === true;
+    repliesToBot = atTargets === undefined && quoteIsSelf;
+    const quoteWhoRaw =
+      msg.quoted !== undefined
+        ? (msg.quoted.fromSelf === true ? "" : (msg.quoted.nickname || msg.quoted.userId))
+        : (msg.quotedAuthorIsSelf !== true ? (msg.quotedAuthor ?? "") : "");
+    const who =
+      atTargets !== undefined
+        ? atTargets.slice(0, 3).map(nameText).filter((name) => name.length > 0).join("、")
+        : nameText(quoteWhoRaw);
+    if (who.length > 0) targetOther = who;
+  }
   return {
     msgId: msg.messageId !== undefined ? String(msg.messageId) : String(msg.arrivalSeq ?? fallbackAt),
     speakerName: msg.nickname || String(msg.userId),
     text: msg.text,
-    at: msg.eventTime ?? fallbackAt,
+    at: msg.eventTime ?? msg.at ?? fallbackAt,
     ...(msg.mediaOnly ? { hasMedia: true } : {}),
+    ...(mediaKind ? { mediaKind } : {}),
     ...(msg.mentionsBot ? { mentionsBot: true } : {}),
+    ...(repliesToBot ? { repliesToBot: true } : {}),
+    ...(targetOther ? { targetOther } : {}),
     ...(quotedText ? { quoted: { id: msg.quoted!.id, author: msg.quoted!.nickname || msg.quoted!.userId, text: quotedText } } : {}),
   };
 }
@@ -225,6 +267,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       const beatLines = actionable.map((m) => toRouterMessageLine(m, now));
       const recentLines = reference.map((m) => toRouterMessageLine(m, now));
       const inflight = deps.inflightSummary?.(chatKey);
+      const lastBot = deps.socialTracker.lastBotUtterance?.(chatKey);
+      const lastSelfLine = lastBot && now - lastBot.at <= LAST_SELF_WINDOW_MS ? lastBot : undefined;
 
       const decision = await deps.runRouter({
         chatKey,
@@ -232,6 +276,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         recentContext: recentLines,
         snapshot: deps.socialTracker.snapshot(chatKey),
         mustAnswer,
+        ...(lastSelfLine ? { lastSelfLine } : {}),
         ...(inflight ? { inflightSummary: inflight } : {}),
         messages: deps.messages(),
       });
