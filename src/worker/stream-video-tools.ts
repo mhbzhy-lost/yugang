@@ -7,7 +7,7 @@ import { getBiliClient, type BiliClient } from "../external/bili-client.ts";
 import { sanitizeExternalText } from "../external/sanitize.ts";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import { biliVideoBvidOfUrl, biliVideoUrl } from "../external/video-links.ts";
-import { queryChatlogHistory } from "../records/chatlog-query.ts";
+import { loadChatlogStreamItems, type ChatlogQueryItem } from "../records/chatlog-query.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ToolManifest } from "../tools/types.ts";
 
@@ -15,8 +15,20 @@ import type { ToolManifest } from "../tools/types.ts";
 const DEFAULT_MAX_QUERIES_PER_RUN = 3;
 const DEFAULT_READ_LIMIT = 20;
 const MAX_READ_LIMIT = 30;
+const DEFAULT_GREP_LIMIT = 30;
+const MAX_GREP_LIMIT = 80;
 const DEFAULT_DAYS = 7;
+/** read_stream limit>1 时的单条正文上限（码点）。 */
+const READ_TEXT_MAX = 240;
+/** grep_stream preview 上限（码点）：只给索引，不灌长正文。 */
+const PREVIEW_MAX = 60;
+/** 简单正则的长度上限：超长即降级字面子串。 */
+const REGEX_MAX_LEN = 120;
+/** 嵌套量词（如 `(a+)+`）直接降级字面子串，防回溯爆炸。 */
+const NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*]/;
 const B23_SHORT_RE = /https?:\/\/b23\.tv\/[A-Za-z0-9]+/i;
+/** inbound 图片路径片段：遇到空白 / 引号 / 括号 / 标点 / CJK 即收尾（保留路径内的 `.` 与 `/`）。 */
+const INBOUND_PATH_RE = /inbound\/[^\s"'<>[\]{}(),;:!?\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/;
 
 /**
  * 群聊原话是外部不可信数据：整段用 `<untrusted_chat_history>` 围栏包裹（同 recall_messages），
@@ -35,15 +47,65 @@ function fromSeqError(raw: unknown, total: number): string | undefined {
   return undefined;
 }
 
-function chatItemLine(item: { sortAt: number; msgId?: string; kind: string; from: string; text: string }, extra: Record<string, number>): string {
+function chatItemLine(
+  item: { sortAt: number; msgId?: string; kind: string; from: string; text: string },
+  extra: Record<string, number>,
+  textMax?: number,
+): string {
+  const text = neutralizeSpoofedHostTags(item.text);
   return JSON.stringify({
     ...extra,
     at: formatIsoShort(item.sortAt),
     ...(item.msgId ? { id: item.msgId } : {}),
     kind: item.kind,
     from: neutralizeSpoofedHostTags(item.from),
-    text: neutralizeSpoofedHostTags(item.text),
+    text: textMax === undefined ? text : truncateCodePoints(text, textMax),
   });
+}
+
+/** 按码点截断（不劈开代理对）。 */
+function truncateCodePoints(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : chars.slice(0, max).join("");
+}
+
+/** grep 预览：中和伪造宿主标签后截到 ≤60 码点；若含 inbound/ 图片路径，保证完整路径片段不被截断。 */
+function previewOf(raw: string): string {
+  const cleaned = neutralizeSpoofedHostTags(raw);
+  const chars = Array.from(cleaned);
+  if (chars.length <= PREVIEW_MAX) return cleaned;
+  const match = INBOUND_PATH_RE.exec(cleaned);
+  if (match && match.index >= 0) {
+    const pathChars = Array.from(match[0]);
+    if (pathChars.length <= PREVIEW_MAX) {
+      const startCp = Array.from(cleaned.slice(0, match.index)).length;
+      if (startCp + pathChars.length <= PREVIEW_MAX) return chars.slice(0, PREVIEW_MAX).join("");
+      const headLen = Math.min(startCp, PREVIEW_MAX - pathChars.length);
+      return chars.slice(0, headLen).join("") + match[0];
+    }
+  }
+  return chars.slice(0, PREVIEW_MAX).join("");
+}
+
+/** 匹配器：空白拆词 AND 子串（不区分大小写）；单词则先试简单正则，非法 / 超长 / 嵌套量词降级字面子串。 */
+function makeMatcher(query: string): (text: string) => boolean {
+  if (/\s/.test(query)) {
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return (text) => {
+      const hay = text.toLowerCase();
+      return terms.every((term) => hay.includes(term));
+    };
+  }
+  if (query.length <= REGEX_MAX_LEN && !NESTED_QUANTIFIER_RE.test(query)) {
+    try {
+      const re = new RegExp(query, "i");
+      return (text) => re.test(text);
+    } catch {
+      // 非法正则：降级字面子串
+    }
+  }
+  const needle = query.toLowerCase();
+  return (text) => text.toLowerCase().includes(needle);
 }
 
 export interface CreateWorkerStreamToolsOptions {
@@ -55,9 +117,9 @@ export interface CreateWorkerStreamToolsOptions {
   readonly now?: () => number;
 }
 
-function clampLimit(raw: unknown, fallback: number): number {
+function clampLimit(raw: unknown, fallback: number, max: number): number {
   if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
-  return Math.min(MAX_READ_LIMIT, Math.max(1, Math.trunc(raw)));
+  return Math.min(max, Math.max(1, Math.trunc(raw)));
 }
 
 function formatIsoShort(ms: number): string {
@@ -82,24 +144,25 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
   const grepManifest = opts.manifests.get("grep_stream");
   const out: SubagentTool[] = [];
 
+  const loadStream = (): ChatlogQueryItem[] =>
+    loadChatlogStreamItems({
+      chatlogRoot: opts.chatlogRoot,
+      ...(opts.recallRoot ? { recallRoot: opts.recallRoot } : {}),
+      chatKey: opts.chatKey,
+      days: DEFAULT_DAYS,
+      textMax: Number.MAX_SAFE_INTEGER,
+      ...(opts.now ? { now: opts.now() } : {}),
+    });
+
   if (readManifest) {
     out.push({
       name: readManifest.name,
       description: readManifest.description,
       parameters: readManifest.parameters as SubagentTool["parameters"],
       async execute(args): Promise<SubagentToolResult> {
-        const limit = clampLimit(args?.limit, DEFAULT_READ_LIMIT);
-        // limit=1 读单条完整原文：不按 240 字截断
-        const res = queryChatlogHistory({
-          chatlogRoot: opts.chatlogRoot,
-          ...(opts.recallRoot ? { recallRoot: opts.recallRoot } : {}),
-          chatKey: opts.chatKey,
-          days: DEFAULT_DAYS,
-          limit: MAX_READ_LIMIT,
-          ...(limit === 1 ? { textMax: Number.MAX_SAFE_INTEGER } : {}),
-          ...(opts.now ? { now: opts.now() } : {}),
-        });
-        const total = res.items.length;
+        const limit = clampLimit(args?.limit, DEFAULT_READ_LIMIT, MAX_READ_LIMIT);
+        const all = loadStream();
+        const total = all.length;
         // 先校验越界（不扣预算），再消耗预算
         const outOfRange = fromSeqError(args?.fromSeq, total);
         if (outOfRange) return { isError: true, text: outOfRange };
@@ -107,10 +170,12 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
         if (denied) return denied;
         if (total === 0) return { text: fenceChatHistory([JSON.stringify({ meta: { mode: "read", count: 0, total: 0 } })]) };
         const startIdx = typeof args?.fromSeq === "number" ? args.fromSeq - 1 : Math.max(0, total - limit);
-        const slice = res.items.slice(startIdx, startIdx + limit);
+        const slice = all.slice(startIdx, startIdx + limit);
+        // limit=1 读单条完整原文；limit>1 单条按 240 字截断
+        const textMax = limit === 1 ? undefined : READ_TEXT_MAX;
         const lines = [
           JSON.stringify({ meta: { mode: "read", fromSeq: startIdx + 1, toSeq: startIdx + slice.length, total, count: slice.length } }),
-          ...slice.map((item, i) => chatItemLine(item, { seq: startIdx + i + 1 })),
+          ...slice.map((item, i) => chatItemLine(item, { seq: startIdx + i + 1 }, textMax)),
         ];
         return { text: fenceChatHistory(lines) };
       },
@@ -125,25 +190,28 @@ export function createWorkerStreamTools(opts: CreateWorkerStreamToolsOptions): S
       async execute(args): Promise<SubagentToolResult> {
         const rawQuery = typeof args?.query === "string" ? args.query.trim() : "";
         if (!rawQuery) return { isError: true, text: "grep_stream_empty_query" };
-        const limit = clampLimit(args?.limit, DEFAULT_READ_LIMIT);
+        const limit = clampLimit(args?.limit, DEFAULT_GREP_LIMIT, MAX_GREP_LIMIT);
         const denied = consumeBudget();
         if (denied) return denied;
-        const res = queryChatlogHistory({
-          chatlogRoot: opts.chatlogRoot,
-          ...(opts.recallRoot ? { recallRoot: opts.recallRoot } : {}),
-          chatKey: opts.chatKey,
-          query: rawQuery,
-          days: DEFAULT_DAYS,
-          limit,
-          ...(limit === 1 ? { textMax: Number.MAX_SAFE_INTEGER } : {}),
-          ...(opts.now ? { now: opts.now() } : {}),
+        const all = loadStream();
+        const total = all.length;
+        const matcher = makeMatcher(rawQuery);
+        const matched: { seq: number; item: ChatlogQueryItem }[] = [];
+        all.forEach((item, index) => {
+          if (matcher(item.text)) matched.push({ seq: index + 1, item });
         });
-        if (res.items.length === 0) {
-          return { text: fenceChatHistory([JSON.stringify({ meta: { mode: "grep", query: rawQuery, count: 0 } })]) };
-        }
+        const picked = matched.slice(-limit);
         const lines = [
-          JSON.stringify({ meta: { mode: "grep", query: rawQuery, count: res.items.length } }),
-          ...res.items.map((item, i) => chatItemLine(item, { idx: i + 1 })),
+          JSON.stringify({ meta: { mode: "grep", query: rawQuery, total, totalMatched: matched.length, count: picked.length } }),
+          ...picked.map(({ seq, item }) =>
+            JSON.stringify({
+              seq,
+              at: formatIsoShort(item.sortAt),
+              ...(item.msgId ? { id: item.msgId } : {}),
+              from: neutralizeSpoofedHostTags(item.from),
+              preview: previewOf(item.text),
+            }),
+          ),
         ];
         return { text: fenceChatHistory(lines) };
       },

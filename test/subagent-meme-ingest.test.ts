@@ -475,3 +475,41 @@ test("/关看图：lookDisabled 时 look 显式报 dispatch_meme_ingest_look_dis
 // 4. Clean 多轮闭环（Review Focus #2：崩坏狗窝）
 // =====================================================================================
 
+
+test("meme_add 收图闸：主人可直接收历史合法单层 inbound/<file>（拒绝越界 / 缺失）；非主人仅能收本轮 allowedMediaRefs", async () => {
+  const fx = makeFixture();
+  writeImage(fx.mediaRoot, "inbound/history.png", 5);
+  writeImage(fx.mediaRoot, "inbound/this-round.png", 6);
+
+  // 主人：历史图不在 refs 里也能直接收
+  const master = managerTools(fx, { isMaster: true, refs: [] });
+  const masterAdd = master.tools.find((t) => t.name === "meme_add")!;
+  const ok = await exec(masterAdd, { ref: "inbound/history.png", caption: "历史图", tags: ["开心"] });
+  assert.equal(ok.isError, undefined, `主人应可直接收历史 inbound 图：${ok.text}`);
+  assert.match(ok.text, /^已入库：/);
+  assert.equal(loadMemeIndex(fx.mediaRoot).length, 1);
+
+  // 主人：越界 / 多层 / 其它目录一律拒绝
+  for (const bad of ["inbound/../gen/x.png", "../inbound/history.png", "inbound/sub/1.png", "inbound/", "inbound/..", "gen/x.png"]) {
+    const res = await exec(masterAdd, { ref: bad, caption: "越界", tags: ["开心"] });
+    assert.equal(res.isError, true, `必须拒绝 ${bad}`);
+    assert.doesNotMatch(res.text, /^已入库：/, `必须拒绝 ${bad}`);
+  }
+  assert.equal(loadMemeIndex(fx.mediaRoot).length, 1, "被拒的越界 ref 不碰库");
+
+  // 主人：合法单层路径但文件不存在 → missing
+  const missing = await exec(masterAdd, { ref: "inbound/nope.png", caption: "缺图", tags: ["开心"] });
+  assert.equal(missing.isError, true);
+  assert.equal(missing.text, renderTemplate(RECEIPTS["dispatch_meme_ingest_add_failed"]!, { ref: "inbound/nope.png", reason: "missing" }));
+
+  // 非主人：本轮附图可收，历史图一律拒绝
+  const guest = managerTools(fx, { isMaster: false, refs: ["inbound/this-round.png"] });
+  const guestAdd = guest.tools.find((t) => t.name === "meme_add")!;
+  const denied = await exec(guestAdd, { ref: "inbound/history.png", caption: "偷收", tags: ["开心"] });
+  assert.equal(denied.isError, true, "非主人不得收本轮附图之外的历史图");
+  assert.equal(denied.text, renderTemplate(RECEIPTS["dispatch_meme_ingest_add_ref"]!, { ref: "inbound/history.png" }));
+  const allowed = await exec(guestAdd, { ref: "inbound/this-round.png", caption: "本轮图", tags: ["开心"] });
+  assert.equal(allowed.isError, undefined);
+  assert.match(allowed.text, /^已入库：/);
+  assert.equal(loadMemeIndex(fx.mediaRoot).length, 2);
+});

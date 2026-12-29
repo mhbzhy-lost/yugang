@@ -10,8 +10,8 @@
       "limit": {
         "type": "integer",
         "minimum": 1,
-        "maximum": 30,
-        "description": "最多返回的匹配事件条数（默认 20，最大 30）"
+        "maximum": 80,
+        "description": "最多返回的匹配事件条数（默认 30，最大 80）；只返回紧凑 seq 索引行（preview ≤60 字），不灌长正文"
       }
     },
     "required": ["query"]

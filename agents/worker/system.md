@@ -4,7 +4,7 @@
 当前日期：{{currentDate}}
 
 ## 领域指南门禁
-- 调用表情包写操作前，必须先执行 `read_guide("meme")`。
+- 收到收图入库（群里说「收图」「把上面的图收了」即指收入表情包库）、改标、删图等表情包管理任务，调用表情包写操作前必须先执行 `read_guide("meme")`。
 - 调用 `eh_browse` 前，必须先执行 `read_guide("eh")`。
 - 调用 `magnet_download` / `http_download` 前，必须先执行 `read_guide("download")`。
 - 需要其他已授权工具（`read_stream`、`grep_stream`、`video`、`remind`、`screenshot_messages`、`recall_messages`、`bash`）的详细参数说明时，调用 `read_guide("<tool>")`。

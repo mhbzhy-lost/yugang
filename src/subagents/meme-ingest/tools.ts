@@ -208,6 +208,20 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
   };
   const lookFailed = (ref: string, reason: string): SubagentToolResult => err(say("dispatch_meme_ingest_look_failed", { ref, reason: clean(reason, 80) }));
 
+  /**
+   * meme_add 的 ref 闸：本轮附图清单恒可收；主人额外可直接收合法单层 `inbound/<file>` 历史图
+   * （与 fenceLookRef 同款校验：恰两段、文件名非 `.` / `..`、无路径穿越）；
+   * 非主人严守 allowed 清单。真正落盘仍经 sourceFor 限定当前会话沙盒 / 媒体根。
+   */
+  const memeAddRefAllowed = (ref: string): boolean => {
+    if (allowed.has(ref)) return true;
+    if (!input.isMaster) return false;
+    const parts = ref.split("/");
+    if (parts.length !== 2 || parts[0] !== "inbound") return false;
+    const file = parts[1]!;
+    return file !== "" && file !== "." && file !== "..";
+  };
+
   const executors: Record<MemeManagerToolName, SubagentToolExecutor> = {
     look: guard(async (args, ctx) => {
       const ref = fenceLookRef(str(args.ref));
@@ -314,7 +328,7 @@ export function createMemeManagerTools(input: MemeManagerToolsInput): MemeManage
     meme_add: guard(async (args) => {
       const rawRef = str(args.ref);
       const ref = normalizeMemeIngestRef(rawRef);
-      if (!ref || !allowed.has(ref)) return err(say("dispatch_meme_ingest_add_ref", { ref: clean(ref || rawRef, 120) }));
+      if (!ref || !memeAddRefAllowed(ref)) return err(say("dispatch_meme_ingest_add_ref", { ref: clean(ref || rawRef, 120) }));
       const caption = cleanCaption(args.caption);
       if (caption === undefined) return err(say("dispatch_meme_ingest_add_caption"));
       const tags = cleanTags(strList(args.tags));

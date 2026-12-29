@@ -165,7 +165,7 @@ function realMemeTools(
     specs,
     conversationId: input.conversationId,
     jobId: input.jobId,
-    refs: [],
+    refs: [...policy.allowedMediaRefs],
     fromInbox: policy.memeMasterManage,
     isMaster: policy.memeMasterManage,
     messages,

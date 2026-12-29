@@ -253,6 +253,47 @@ function wrap(body: string): string {
   return `<untrusted_chat_history id="${randomBytes(2).toString("hex")}">\n${body}\n</untrusted_chat_history>`;
 }
 
+export interface LoadChatlogStreamItemsInput {
+  /** 原话簿根（CHATLOG_DIR）。 */
+  chatlogRoot: string;
+  /** 撤回墓碑根（RECALL_TOMBSTONES_DIR）；缺省不做撤回过滤。 */
+  recallRoot?: string;
+  /** 目标会话键；只返回 entry.chat 与之完全相同的行。 */
+  chatKey: string;
+  /** 回溯天数（本地日，含今天），缺省 7，夹到 1..30。 */
+  days?: number;
+  /** 累计读取字节上限，缺省 MAX_CHATLOG_SCAN_BYTES（2 MB）。 */
+  maxScanBytes?: number;
+  /** 单条正文截断长度（码点）；缺省 240。传 `Number.MAX_SAFE_INTEGER` 即完整原文。 */
+  textMax?: number;
+  /** 参照时钟（缺省 Date.now()），测试用。 */
+  now?: number;
+}
+
+/**
+ * 只读导出：本群最近 days 天的完整事件流（时间升序、已剔除撤回 / 命令 / 非 say / 空正文、已清洗）。
+ * 与 `queryChatlogHistory` 共用同一套读盘与过滤实现，但**不做任何条数截断**——
+ * 调用方（read_stream / grep_stream）自行按真实流序号 seq 切片或匹配。
+ * 任何读失败都退化为空数组，绝不抛错。
+ */
+export function loadChatlogStreamItems(input: LoadChatlogStreamItemsInput): ChatlogQueryItem[] {
+  const now = input.now ?? Date.now();
+  const days = windowDays(now, clamp(input.days, DEFAULT_DAYS, 1, MAX_DAYS));
+  const maxScanBytes = Math.max(1, clamp(input.maxScanBytes, MAX_CHATLOG_SCAN_BYTES, 1, Number.MAX_SAFE_INTEGER));
+
+  let rows: Row[];
+  try {
+    rows = readRows(input.chatlogRoot, input.chatKey, days, maxScanBytes);
+  } catch (error) {
+    console.error("[鱼缸] 原话簿检索失败", error instanceof Error ? error.message : error);
+    rows = [];
+  }
+  const recalled = input.recallRoot === undefined
+    ? new Set<string>()
+    : createRecallTombstones(input.recallRoot).recalledIdsForChat(input.chatKey, days[0]!, now);
+  return toCandidates(rows, recalled, input.textMax ?? TEXT_MAX).map((candidate) => candidate.item);
+}
+
 export function queryChatlogHistory(input: ChatlogQueryInput): ChatlogQueryResult {
   const now = input.now ?? Date.now();
   const days = windowDays(now, clamp(input.days, DEFAULT_DAYS, 1, MAX_DAYS));
