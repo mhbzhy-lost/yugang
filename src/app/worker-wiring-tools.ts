@@ -17,7 +17,6 @@ import type { ToolPackageDeps } from "../tools/types.ts";
 import type { WorkerRemindStore } from "./worker-wiring-runtime.ts";
 import type { Aria2Client } from "../external/aria2.ts";
 import { createBlackboxBrowserTool } from "../worker/blackbox-browser.ts";
-import { createBlackboxDrawTool } from "../worker/blackbox-draw.ts";
 import {
   createWorkerFetchImageTool,
   createWorkerImageSearchTool,
@@ -31,11 +30,10 @@ import { createWorkerSendFileTool, type WorkerArtifactDelivery } from "../worker
 import { createWorkerSendMessageTool, type WorkerDirectMessageDelivery } from "../worker/send-message.ts";
 import { extractLinks } from "../egress/seen-links.ts";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
-import type { SubagentOutcome, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import type { ExecuteWorkerTurnInput, WorkerCapabilityPolicy } from "../worker/types.ts";
 import type { ScreenshotRequest, ScreenshotResult } from "../screenshot/index.ts";
 import type { ToolManifest } from "../tools/types.ts";
-import type { BypassPayload } from "../qq/bypass.ts";
 import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 export interface ProductionWorkerToolsetDeps {
@@ -66,16 +64,6 @@ export interface ProductionWorkerToolsetDeps {
     signal: AbortSignal;
     onActivity?: () => void;
   }) => Promise<SubagentToolResult>;
-  readonly runDraw?: (args: {
-    prompt: string;
-    ref?: string;
-    ratio?: string;
-    conversationId: string;
-    drawScopeId: string;
-    signal: AbortSignal;
-    onActivity?: () => void;
-    bypass?: BypassPayload;
-  }) => Promise<SubagentOutcome>;
   readonly researchToolsOverride?: readonly SubagentTool[];
   readonly ehToolsOverride?: readonly SubagentTool[];
   readonly memeToolsOverride?: readonly SubagentTool[];
@@ -245,20 +233,7 @@ export function createProductionWorkerToolset({
   const browserTool: SubagentTool | undefined =
     policy.web && deps.browserBrowse ? createBlackboxBrowserTool({ runBrowse: deps.browserBrowse, specs: workerSpecs }) : undefined;
 
-  // 4. 黑盒 generate_image（固定 drawScopeId + isDrawScopeUncertain 禁重）
   const drawDeliveredPaths = new Set<string>();
-  const drawTool: SubagentTool | undefined =
-    policy.draw && deps.runDraw
-      ? createBlackboxDrawTool({
-          conversationId: input.conversationId,
-          drawScopeId,
-          drawDeliveredPaths,
-          runDraw: deps.runDraw,
-          specs: workerSpecs,
-          messages: meta.messages,
-          ...(input.bypass ? { bypass: input.bypass } : {}),
-        })
-      : undefined;
 
   // 5. EH 工具（policy.eh）
   const ehTools: SubagentTool[] = policy.eh
@@ -418,7 +393,6 @@ export function createProductionWorkerToolset({
     sandboxTools,
     researchTools,
     ...(browserTool ? { browserTool } : {}),
-    ...(drawTool ? { drawTool } : {}),
     ehTools,
     downloadTools,
     memeTools,

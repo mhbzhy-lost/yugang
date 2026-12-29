@@ -44,7 +44,6 @@
     "subagent_result_files_delivered_hint": "\\n产出文件（宿主已直接发送，勿重复发送）：\\n{{files}}",
   },
   "worker_receipts": {
-    "worker_draw_delivered": "已生成图片并准备交付。",
     "worker_image_search_empty": "没搜到匹配的图片结果。",
     "worker_image_search_untitled": "（无标题）",
     "worker_image_search_site": "[{{site}}]",

@@ -8,9 +8,8 @@ import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { buildWorkerToolset } from "../src/worker/tools.ts";
 import { runWorkerTurn } from "../src/worker/runner.ts";
 import { executeWorkerTurn } from "../src/worker/host.ts";
-import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 
-test("combo E2E: group dispatch chains search -> bash -> generate_image with clean verifiedUrls and untrusted envelope", async () => {
+test("combo E2E: group dispatch chains search -> bash with clean verifiedUrls and untrusted envelope", async () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-combo-e2e-"));
   mkdirSync(join(mediaRoot, "gen"), { recursive: true });
   try {
@@ -22,20 +21,6 @@ test("combo E2E: group dispatch chains search -> bash -> generate_image with cle
       aria2Configured: true,
     })!;
     const drawDeliveredPaths = new Set<string>();
-    const drawTool = createBlackboxDrawTool({
-      conversationId: "conv-combo-1",
-      drawScopeId: "draw-combo-1",
-      drawDeliveredPaths,
-      runDraw: async () => ({
-        status: "ok",
-        summary: "已出图",
-        verifiedUrls: [],
-        mediaPaths: ["gen/chart-remix.png"],
-        usage: [],
-        steps: 1,
-        durationMs: 12,
-      }),
-    });
 
     const toolset = buildWorkerToolset({
       policy,
@@ -73,14 +58,13 @@ test("combo E2E: group dispatch chains search -> bash -> generate_image with cle
           }),
         },
       ],
-      drawTool,
     });
 
     let step = 0;
     const res = await runWorkerTurn({
       conversationId: "conv-combo-1",
       jobId: "job-combo-1",
-      task: "查数据、算统计并配图",
+      task: "查数据并算统计",
       policy,
       deliveryMode: "inject",
       currentDate: "2026-12-26",
@@ -97,11 +81,8 @@ test("combo E2E: group dispatch chains search -> bash -> generate_image with cle
         } else if (step === 2) {
           yield { type: "tool_call", id: "t2", name: "bash", args: { cmd: "python3 calc.py" } };
           yield { type: "done", text: "" };
-        } else if (step === 3) {
-          yield { type: "tool_call", id: "t3", name: "generate_image", args: { prompt: "bar chart anime" } };
-          yield { type: "done", text: "" };
         } else {
-          yield { type: "done", text: "数据已查完并配好图。" };
+          yield { type: "done", text: "数据已查完。" };
         }
       },
     });
@@ -109,7 +90,7 @@ test("combo E2E: group dispatch chains search -> bash -> generate_image with cle
     assert.equal(res.status, "ok");
     assert.ok(res.summary.includes("<untrusted_subagent_result>"));
     assert.deepEqual([...toolset.verifiedUrls], ["https://stats.example.com/2026"]);
-    assert.deepEqual([...toolset.drawDeliveredPaths], ["gen/chart-remix.png"]);
+    assert.equal(toolset.tools.some((t) => t.name === "generate_image"), false);
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }

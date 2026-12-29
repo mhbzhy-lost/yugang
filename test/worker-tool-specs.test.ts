@@ -15,7 +15,6 @@ import { loadToolManifests } from "../src/tools/manifest.ts";
 import { lookupGuide } from "../src/tools/tags/guides.ts";
 import { createReadGuideTool } from "../src/worker/guides.ts";
 import { createBlackboxBrowserTool } from "../src/worker/blackbox-browser.ts";
-import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 import {
   createWorkerFetchImageTool,
   createWorkerImageSearchTool,
@@ -38,13 +37,13 @@ function expectSameAsSpec(tool: { name: string; description: string; parameters:
   assert.deepEqual(tool.parameters, spec.parameters, `${name} parameters 必须逐字来自 agents/worker/tools.json`);
 }
 
-test("agents/worker/tools.json：含 Worker 专属 look / image_search / fetch_image，不含已有工具包的 meme_add 与悬空的 meme_update", () => {
+test("agents/worker/tools.json：含 Worker 专属 look / image_search / fetch_image，不含已有工具包的 meme_add、generate_image 与悬空的 meme_update", () => {
   const names = workerSpecs.map((t) => t.name);
-  for (const required of ["look", "read_guide", "browser_browse", "generate_image", "saucenao", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "magnet_download", "http_download", "image_search", "fetch_image"]) {
+  for (const required of ["look", "read_guide", "browser_browse", "saucenao", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "magnet_download", "http_download", "image_search", "fetch_image"]) {
     assert.ok(names.includes(required), `缺 ${required}`);
   }
-  for (const forbidden of ["mode", "meme_add", "meme_update", "eh_browse"]) {
-    assert.ok(!names.includes(forbidden), `${forbidden} 不应在 agents/worker/tools.json 里重复声明`);
+  for (const forbidden of ["mode", "meme_add", "meme_update", "eh_browse", "generate_image"]) {
+    assert.ok(!names.includes(forbidden), `${forbidden} 不应在 agents/worker/tools.json 里声明`);
   }
   // read_guide 以代码现行文案为准
   assert.match(specOf("read_guide").description, /调用领域工具前先读取对应指南/);
@@ -55,10 +54,6 @@ test("Worker 专属工具工厂：description / parameters 逐字来自 agents/w
   try {
     expectSameAsSpec(createReadGuideTool({ policy: resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })! }), "read_guide");
     expectSameAsSpec(createBlackboxBrowserTool({ runBrowse: async () => ({ text: "ok" }) }), "browser_browse");
-    expectSameAsSpec(
-      createBlackboxDrawTool({ conversationId: "c", drawScopeId: "s", drawDeliveredPaths: new Set(), runDraw: async () => ({}) as never }),
-      "generate_image",
-    );
     expectSameAsSpec(createWorkerImageSearchTool({ apiKey: "k", mediaRoot }), "image_search");
     expectSameAsSpec(createWorkerFetchImageTool({ mediaRoot }), "fetch_image");
   } finally {
@@ -90,7 +85,7 @@ test("buildWorkerToolset：所有工具 description / parameters 逐字来自领
       gifAutoCollect: true,
       roundMediaRefs: [],
     })!;
-    assert.ok(policy.recall && policy.screenshot && policy.remind && policy.web && policy.draw);
+    assert.ok(policy.recall && policy.screenshot && policy.remind && policy.web && !policy.draw);
     const toolset = buildWorkerToolset({
       policy,
       conversationId: "conv",
@@ -106,7 +101,6 @@ test("buildWorkerToolset：所有工具 description / parameters 逐字来自领
       memeTags: ["开心"],
       messages: {},
       browserTool: createBlackboxBrowserTool({ runBrowse: async () => ({ text: "ok" }) }),
-      drawTool: createBlackboxDrawTool({ conversationId: "conv", drawScopeId: "scope", drawDeliveredPaths: new Set(), runDraw: async () => ({}) as never }),
       ehTools: [{ name: "saucenao", description: "手写描述", parameters: handmade, execute: async () => ({ text: "" }) }],
       downloadTools: [
         { name: "magnet_download", description: "手写描述", parameters: handmade, execute: async () => ({ text: "" }) },
@@ -132,9 +126,10 @@ test("buildWorkerToolset：所有工具 description / parameters 逐字来自领
     });
 
     const names = toolset.tools.map((t) => t.name);
-    for (const expected of ["read_guide", "browser_browse", "generate_image", "saucenao", "magnet_download", "http_download", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "look", "recall_messages", "screenshot_messages", "remind"]) {
+    for (const expected of ["read_guide", "browser_browse", "saucenao", "magnet_download", "http_download", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "look", "recall_messages", "screenshot_messages", "remind"]) {
       assert.ok(names.includes(expected), `工具面缺 ${expected}`);
     }
+    assert.equal(names.includes("generate_image"), false, "Worker 工具面不再包含 generate_image");
     assert.ok(names.includes("meme_add"), "主人策略应带 meme_add（桩，Schema 取 ToolManifest）");
     const domainSpecs = loadDomainToolSpecs(AGENTS_ROOT);
     for (const name of ["saucenao", "magnet_download", "http_download", "meme_search"]) {
@@ -177,16 +172,8 @@ test("Worker 图片工具：注入的 messages 贯穿渲染，且不再被空表
 });
 
 test("Worker 回报帧与超轮收尾 prompt 读 prompt/ 资产（不硬编码）", async () => {
-  const draw = createBlackboxDrawTool({
-    conversationId: "conv-frame",
-    drawScopeId: "scope-frame",
-    drawDeliveredPaths: new Set(),
-    runDraw: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [], usage: [], steps: 1, durationMs: 1 }) as never,
-  });
-  const delivered = await draw.execute({ prompt: "cat" }, { signal: new AbortController().signal, step: 1 });
   const { loadDefaultMessages } = await import("../src/prompt/index.ts");
-  assert.equal(delivered.text, loadDefaultMessages()["worker_draw_delivered"]);
-  assert.ok(delivered.text && delivered.text.length > 0);
+  assert.equal(loadDefaultMessages()["worker_draw_delivered"], undefined, "worker_draw_delivered 已随 generate_image 摘除");
 
   const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
   const seenToolCounts: number[] = [];
@@ -261,13 +248,6 @@ test("ReviewFix(F-bbd5af432f3e & F-6b6cd7b6584d): buildWorkerToolset 透传 stal
     mediaRoot: "/tmp/m",
     memeTags: [],
     messages: {},
-    drawTool: {
-      name: "generate_image",
-      description: "draw",
-      parameters: { type: "object", properties: {} },
-      stallIdleMs: Infinity,
-      execute: async () => ({ text: "ok" }),
-    },
     ehTools: [
       {
         name: "eh_browse",
@@ -287,7 +267,6 @@ test("ReviewFix(F-bbd5af432f3e & F-6b6cd7b6584d): buildWorkerToolset 透传 stal
     ],
   });
   const byName = new Map(toolset.tools.map((t) => [t.name, t]));
-  assert.equal(byName.get("generate_image")?.stallIdleMs, Infinity, "wrapTool 必须透传 generate_image 的 stallIdleMs:Infinity");
   assert.equal(byName.get("eh_browse")?.stallIdleMs, Infinity, "wrapTool 必须透传 eh_browse 的 stallIdleMs:Infinity");
   const search = byName.get("search")!;
   assert.doesNotMatch(search.description, /最多成功 3 次|EH 标签/, "Worker search 描述不得被 agents/eh/tools.json 覆盖");

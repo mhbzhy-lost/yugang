@@ -15,7 +15,6 @@ import { buildWorkerToolset } from "../src/worker/tools.ts";
 import { runWorkerTurn } from "../src/worker/runner.ts";
 import { executeWorkerTurn, tryAcquireWorkerLock, releaseWorkerLock } from "../src/worker/host.ts";
 import { createBlackboxBrowserTool } from "../src/worker/blackbox-browser.ts";
-import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 import { execRecallKernel, execScreenshotKernel, execRemindKernel } from "../src/worker/kernels.ts";
 import { runDispatchAction } from "../src/tools/dispatch/tool.ts";
 import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
@@ -224,20 +223,6 @@ test("③ 全链路权限、防洗白、黑盒 EH 封锁、密钥脱敏与单飞
     assert.equal(blockedEh.isError, true);
     assert.equal(blockedEh.text, "browser_eh_blocked");
 
-    const drawDelivered = new Set<string>();
-    const drawTool = createBlackboxDrawTool({
-      conversationId: "conv-e2e-d",
-      drawScopeId: "scope-e2e-d",
-      drawDeliveredPaths: drawDelivered,
-      runDraw: async () => okOutcome("drawn", { mediaPaths: ["gen/d.png"] }),
-    });
-    const drawRes = await drawTool.execute(
-      { prompt: "cat" },
-      { signal: new AbortController().signal, step: 1 },
-    );
-    assert.equal(drawRes.isError, undefined);
-    assert.equal(drawDelivered.has("gen/d.png"), true);
-
     const toolset = buildWorkerToolset({
       policy: memberPolicy,
       conversationId: "conv-e2e",
@@ -252,7 +237,6 @@ test("③ 全链路权限、防洗白、黑盒 EH 封锁、密钥脱敏与单飞
       memeTags: ["开心"],
       messages: allToolMessages(),
       browserTool,
-      drawTool,
       researchTools: [
         {
           name: "search",
@@ -277,7 +261,7 @@ test("③ 全链路权限、防洗白、黑盒 EH 封锁、密钥脱敏与单飞
     assert.equal(names.has("read_guide"), true);
     assert.equal(names.has("search"), true);
     assert.equal(names.has("browser_browse"), true);
-    assert.equal(names.has("generate_image"), true);
+    assert.equal(names.has("generate_image"), false);
     assert.equal(names.has("bash"), true);
     assert.equal(names.has("magnet_download"), false);
     assert.equal(names.has("http_download"), false);

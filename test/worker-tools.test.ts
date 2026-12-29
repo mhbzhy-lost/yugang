@@ -8,7 +8,6 @@ import { loadToolManifests } from "../src/tools/manifest.ts";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { buildWorkerToolset } from "../src/worker/tools.ts";
 import { createBlackboxBrowserTool } from "../src/worker/blackbox-browser.ts";
-import { createBlackboxDrawTool } from "../src/worker/blackbox-draw.ts";
 import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../src/worker/kernels.ts";
 import { execLocalDrawKernel, isDrawScopeUncertain } from "../src/tools/draw/tool.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
@@ -131,7 +130,7 @@ test("buildWorkerToolset strips unauthorized tools and enforces meme_add allowed
   }
 });
 
-test("blackbox generate_image pins single drawScopeId per turn and hard-blocks retry when isDrawScopeUncertain is true", async () => {
+test("execLocalDrawKernel marks scope uncertain after submit failure (prevents duplicate POST)", async () => {
   const mediaRoot = makeTempMedia();
   const convId = "conv-draw-uncertain-" + Date.now();
   const scopeId = "scope-draw-1";
@@ -161,34 +160,6 @@ test("blackbox generate_image pins single drawScopeId per turn and hard-blocks r
     );
     assert.equal(postCount, 1);
     assert.equal(isDrawScopeUncertain(convId, scopeId), true);
-
-    let subagentCalls = 0;
-    const drawTool = createBlackboxDrawTool({
-      conversationId: convId,
-      drawScopeId: scopeId,
-      drawDeliveredPaths: new Set<string>(),
-      runDraw: async () => {
-        subagentCalls += 1;
-        return {
-          status: "ok",
-          summary: "done",
-          verifiedUrls: [],
-          mediaPaths: ["gen/test.png"],
-          usage: [],
-          steps: 1,
-          durationMs: 10,
-        };
-      },
-    });
-
-    const retry = await drawTool.execute(
-      { prompt: "a cute cat" },
-      { signal: new AbortController().signal, step: 2 },
-    );
-    assert.equal(retry.isError, true);
-    assert.equal(retry.text, "draw_uncertain_no_retry");
-    assert.equal(subagentCalls, 0);
-    assert.equal(postCount, 1);
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }

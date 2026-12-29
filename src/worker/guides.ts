@@ -40,7 +40,6 @@ function isToolGuideAllowed(topic: string, policy: WorkerCapabilityPolicy): bool
   if (topic === "screenshot_messages") return policy.screenshot;
   if (topic === "recall_messages") return policy.recall;
   if (SANDBOX_TOOL_NAMES.has(topic)) return policy.sandbox;
-  if (topic === "draw" || topic === "draw_remote" || topic === "generate_image") return policy.draw;
   if (topic === "look") return true;
   return false;
 }

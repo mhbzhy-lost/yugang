@@ -103,7 +103,6 @@ test("createProductionWorkerToolset mounts full real toolset for master group wh
     "read", "write", "edit", "grep", "bash",
     "search", "bili_search", "x_search", "slang_lookup",
     "browser_browse",
-    "generate_image",
     "eh_browse",
     "magnet_download", "http_download",
     "meme_search", "meme_list", "meme_add", "meme_update", "meme_remove", "meme_inbox_scan",
@@ -144,7 +143,7 @@ test("createProductionWorkerToolset fails closed when non-master or optional ser
   assert.equal(names.has("read_guide"), true);
   assert.equal(names.has("bash"), false, "no sandbox URL/client -> no sandbox tools");
   assert.equal(names.has("browser_browse"), false, "no browser URL -> no browser_browse");
-  assert.equal(names.has("generate_image"), false, "drawEnabled=false -> no generate_image");
+  assert.equal(names.has("generate_image"), false, "production Worker toolset never mounts generate_image");
   assert.equal(names.has("eh_browse"), false, "non-EH group non-master -> no eh_browse");
   assert.equal(names.has("magnet_download"), false, "non-master -> no magnet_download");
   assert.equal(names.has("http_download"), false, "non-master -> no http_download");

@@ -73,7 +73,6 @@ export interface BuildWorkerToolsetInput {
   readonly sandboxTools?: readonly SubagentTool[];
   readonly researchTools?: readonly SubagentTool[];
   readonly browserTool?: SubagentTool;
-  readonly drawTool?: SubagentTool;
   readonly ehTools?: readonly SubagentTool[];
   readonly downloadTools?: readonly SubagentTool[];
   readonly memeTools?: readonly SubagentTool[];
@@ -264,9 +263,6 @@ export function buildWorkerToolset(input: BuildWorkerToolsetInput): WorkerToolse
   if (input.policy.web) {
     for (const t of input.researchTools ?? []) add(t);
     if (input.browserTool) add(input.browserTool);
-  }
-  if (input.policy.draw && input.drawTool) {
-    add(input.drawTool);
   }
   if (input.policy.eh) {
     for (const t of input.ehTools ?? []) add(t);

@@ -1,7 +1,7 @@
 /**
  * 统一全能 Worker 的生产内核接线（≤350 LOC）：把主鱼 ToolPackageDeps（fish.toolDeps）与进程级配置
  * 映射成 `createProductionWorkerToolset` 的注入依赖。全部是真实内核调用（零第二份实现）：
- * browser → runBrowserSubagent（blockedUrl: isEhDomainUrl）；draw → runDrawSubagent；remind → fish.harness 快照 / 事务；
+ * browser → runBrowserSubagent（blockedUrl: isEhDomainUrl）；remind → fish.harness 快照 / 事务；
  * download → resolveAria2Config；recall → CHATLOG_DIR；screenshot → createQqScreenshotServiceFromEnv 同源实例。
  */
 import { randomUUID } from "node:crypto";
@@ -11,11 +11,10 @@ import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.t
 import { sanitizeUrl } from "../external/sanitize.ts";
 import { resolveDownloadBackends } from "../external/qbittorrent.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
-import { loadAgentBundle, renderPromptMessage, requireMessage } from "../prompt/index.ts";
+import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
 import { researchBrowserClientOf } from "../subagents/research/tools.ts";
-import { runDrawSubagent } from "../subagents/draw/index.ts";
 import { isEhDomainUrl } from "../subagents/eh/url.ts";
-import type { SubagentOutcome, SubagentToolResult } from "../subagents/types.ts";
+import type { SubagentToolResult } from "../subagents/types.ts";
 import { RemindersDoc, makeReminderTask, type ReminderInput, type ReminderItem } from "../tools/remind/task.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import { tryAcquireBrowserLock } from "../tools/browser-shared.ts";
@@ -24,7 +23,6 @@ import { CHATLOG_DIR } from "../paths.ts";
 import { resolveEffectiveDownloadDir } from "../fish-config-download.ts";
 import type { ProductionWorkerToolsetDeps } from "./worker-wiring-tools.ts";
 import type { ExecuteWorkerTurnInput } from "../worker/types.ts";
-import { withSubagentMessages } from "../tools/subagent-messages.ts";
 
 const BROWSER_MAX_STEPS_CAP = 30;
 const BROWSER_MAX_STEPS_DEFAULT = 12;
@@ -180,47 +178,6 @@ export function createWorkerBrowserBrowse(deps: ToolPackageDeps, conversationId:
   };
 }
 
-/** 生产 generate_image 内核：复用画师子代理（runDrawSubagent）+ 主鱼同一条直发出口（deliverOutbound）。 */
-export function createWorkerDrawRunner(
-  deps: ToolPackageDeps,
-  agentsRoot: string,
-  conversationIdOf: () => Promise<ConversationId>,
-): ProductionWorkerToolsetDeps["runDraw"] {
-  const deliver = deps.deliverOutbound;
-  const models = deps.models;
-  if (!deliver || !models) return undefined;
-  return async ({ prompt, ref, ratio, conversationId, drawScopeId, signal, onActivity, bypass }) => {
-    const bundle = loadAgentBundle(agentsRoot, "draw");
-    const candidates = deps.drawerChainOf?.(conversationId) ?? [];
-    if (candidates.length === 0) throw new Error("draw_dispatch_no_model");
-    const result = await runDrawSubagent({
-      conversationId,
-      resolveDeliverConversationId: async () => {
-        const id = await conversationIdOf();
-        return (id === undefined || Number(id) === 0 ? (conversationId as never) : id) as ConversationId;
-      },
-      jobId: drawScopeId,
-      prompt,
-      mode: "auto",
-      refs: ref ? [ref] : [],
-      ...(ratio ? { aspectRatio: ratio } : {}),
-      snapshot: { bypass, trigger: undefined },
-      signal,
-      ...(onActivity ? { onActivity } : {}),
-      deps: withSubagentMessages(deps),
-      deliverOutbound: deliver,
-      systemPrompt: bundle.systemPrompt,
-      specs: bundle.tools,
-      models: models as never,
-      ...(deps.modelCircuit ? { circuit: deps.modelCircuit as ModelCircuitBreaker } : {}),
-      candidates,
-      drawModelGuides: deps.prompts.drawModelGuides,
-    });
-    const outcome: SubagentOutcome = result.outcome;
-    return outcome;
-  };
-}
-
 /** 生产下载内核：qBittorrent（BT 磁力）+ aria2（HTTP 直链）双后端复合客户端（.env 同源解析）+ 热配置下载目录。 */
 export function createWorkerDownloadDeps(env: NodeJS.ProcessEnv, configDownloadDir?: string): Pick<ProductionWorkerToolsetDeps, "aria2" | "aria2Secret" | "downloadDir" | "aria2Configured"> {
   const resolved = resolveDownloadBackends(env);
@@ -260,7 +217,6 @@ export function createRuntimeToolsetDeps(args: {
       master: deps.master,
       ...(remind ? { remindStore: remind } : {}),
       ...(deps.browserEnabled?.() === false ? {} : { browserBrowse: createWorkerBrowserBrowse(deps, input.conversationId) }),
-      ...(deps.drawEnabled?.() === false ? {} : { runDraw: createWorkerDrawRunner(deps, args.agentsRoot, () => args.conversationIdOf(input.chatKey)) }),
       ...createWorkerDownloadDeps(env),
     };
   };

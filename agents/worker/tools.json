@@ -39,31 +39,6 @@
       }
     },
     {
-      "name": "generate_image",
-      "description": "执行一次画图或改图任务（内部走专职画图子代理，单回合只允许一次提交）。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "description": "画面需求描述（中文或英文）"
-          },
-          "ref": {
-            "type": "string",
-            "description": "可选：参考图相对路径（inbound/... 或 gen/...）"
-          },
-          "ratio": {
-            "type": "string",
-            "description": "可选：宽高比，如 3:4、16:9、1:1"
-          }
-        },
-        "required": [
-          "prompt"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "saucenao",
       "description": "以图反查出处（SauceNAO），返回候选作品名、作者与相似度线索。",
       "parameters": {

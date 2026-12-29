@@ -185,7 +185,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.asyncJobCoordinator ? { asyncJobCoordinator: options.asyncJobCoordinator } : {}),
     // dispatch 聊图极速模式成功直发出口：显式 deliverOutbound 优先，缺省回落 deliverDrawRemote（生产传同一实现）
     ...(options.deliverOutbound || options.deliverDrawRemote ? { deliverOutbound: options.deliverOutbound ?? options.deliverDrawRemote } : {}),
-    // 画师角色链按会话现解析（生产 generate_image 内核用）
+    // 画师角色链按会话现解析（群聊 Router 直派画师与 /chat-draw 消费）
     ...(options.subagentChainOf
       ? { drawerChainOf: (conversationId: string) => subagentRefsOfChain(options.subagentChainOf!(conversationId, "drawer")) }
       : {}),

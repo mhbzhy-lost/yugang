@@ -40,7 +40,7 @@ export function resolveWorkerPolicy(input: WorkerPolicyInput): WorkerCapabilityP
     sandbox: true,
     web: true,
     download: input.isMaster === true && input.aria2Configured === true,
-    draw: input.drawEnabled !== false,
+    draw: false,
     chatDrawFastOnly: false,
     sendFile: input.sendFileAvailable !== false,
     sendMessage: input.sendMessageAvailable === true,
