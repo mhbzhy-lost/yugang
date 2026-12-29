@@ -544,8 +544,8 @@ test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 
 
 // ───────────────── 撤回同步清理（审查 F-c2306b40cad5）─────────────────
 
-test("撤回同步清理：跳拍暂存 + recent 里的消息被撤回后，下一放行拍合并出的列表不再含该消息（流水 / 发送者历史 / 队列同步剔除）", async () => {
-    const recent = new Map<string, RecentChatMessage[]>();
+test("撤回同步清理：跳拍暂存 + recent 里的消息被撤回后，轮引擎内存三处（流水 / 发送者历史 / 队列）同步剔除", async () => {
+  const recent = new Map<string, RecentChatMessage[]>();
   const recentBySender = new Map<string, RecentChatMessage[]>();
   const backlog = new Map<string, EngageShardItem[]>();
   const scrubber = rounds.createRecallScrubber({ recent, recentBySender, backlog });
@@ -554,7 +554,7 @@ test("撤回同步清理：跳拍暂存 + recent 里的消息被撤回后，下�
   const line = (seq: number, text: string): RecentChatMessage => ({ arrivalSeq: seq, messageId: `m${seq}`, userId: seq, nickname: `群友${seq}`, text, at: at + seq });
 
   // 第 1 拍 skip：消息 1 进跳拍队列，同时也在 recent / recentBySender 里
-  backlog.set("conv", rounds.stashSkippedShardItems([], [item(1, "甲：这句会被撤回"), item(2, "乙：这句留着")], 0, 10));
+  backlog.set("conv", [item(1, "甲：这句会被撤回"), item(2, "乙：这句留着")]);
   recent.set(CHAT, [line(1, "甲：这句会被撤回"), line(2, "乙：这句留着")]);
   recentBySender.set(`${CHAT}\0${1}`, [line(1, "甲：这句会被撤回")]);
   recentBySender.set(`${CHAT}\0${2}`, [line(2, "乙：这句留着")]);
@@ -565,20 +565,8 @@ test("撤回同步清理：跳拍暂存 + recent 里的消息被撤回后，下�
   assert.equal(recentBySender.get(`${CHAT}\0${1}`), undefined, "发送者历史同步剔除");
   assert.deepEqual(recentBySender.get("qq:group:99\0" + 1)?.map((m) => m.messageId), ["m1"], "别的会话同 id 不受影响");
   assert.deepEqual(backlog.get("conv")?.map((m) => m.messageId), ["m2"], "跳拍待补齐队列同步剔除");
-
-  // 第 2 拍 allow：队列 + 本拍 incoming + recent 降级副本合并，撤回消息不得回流
-  const recalled = scrubber.recalledMessageIds();
-  const merged = rounds.mergeSkippedShardItems(backlog.get("conv") ?? [], [item(1, "甲：这句会被撤回"), item(3, "丙：本拍")], 0, 10, { recalledMessageIds: recalled });
-  const fresh = rounds.mergeSkippedRecentItems(
-    // 降级副本只补 fresh 之前的未读（arrivalSeq < fresh 最小序号 2）：撤回消息的副本与另一条未读副本同序并存
-    [{ ...line(1, "甲：这句会被撤回"), arrivalSeq: 1 }, recent.get(CHAT)![0]!, { ...line(4, "丁：未读副本"), arrivalSeq: 1 }],
-    merged,
-    0,
-    10,
-    { recalledMessageIds: recalled },
-  );
-  assert.deepEqual(fresh.map((m) => m.messageId), ["m4", "m2", "m3"], "撤回消息在队列、incoming 与 recent 副本三路都被兜底过滤");
-  assert.ok(!JSON.stringify(fresh).includes("会被撤回"));
+  assert.ok(!JSON.stringify([recent.get(CHAT), backlog.get("conv")]).includes("会被撤回"), "撤回消息不得回流");
+  assert.deepEqual([...scrubber.recalledMessageIds()], ["m1"], "撤回 id 进兜底名单");
 });
 
 test("撤回名单带上限：超过 keep 时淘汰最旧 id", async () => {
@@ -594,17 +582,7 @@ test("撤回名单带上限：超过 keep 时淘汰最旧 id", async () => {
 
 // ───────────────── look toolCallId 兜底集合逐个删除（审查 F-537818059e99）─────────────────
 
-test("removePendingIds：只删本次已处理的 toolCallId，并发轮交错登记的新 id 不丢；清空后才删会话键", async () => {
-    const map = new Map<string, Set<string>>();
-  map.set("conv", new Set(["c1"]));
-  // 并发轮在剥离进行中又登记了 c2
-  map.get("conv")!.add("c2");
-  rounds.removePendingIds(map, "conv", ["c1"]);
-  assert.deepEqual([...map.get("conv") ?? []], ["c2"], "未剥离的 c2 必须保留");
-  rounds.removePendingIds(map, "conv", ["c2"]);
-  assert.equal(map.has("conv"), false, "集合清空后删除会话键");
-  rounds.removePendingIds(map, "missing", ["x"]);
-  // 撤回墓碑清理接线守卫
+test("撤回墓碑清理接线守卫：群 / 好友撤回写完墓碑后同步调 scrubRecalledMessage，runtime 同时接轮引擎与私聊待合并队列", () => {
   const stateSrc = readFileSync(fileURLToPath(new URL("../src/app/state.ts", import.meta.url)), "utf8");
   assert.match(stateSrc, /group_recall[\s\S]*recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "group", event\.groupId\), event\.messageId\)/, "群撤回写完墓碑后同步清理");
   assert.match(stateSrc, /onFriendRecall:[\s\S]*?recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "private", event\.userId\), event\.messageId\)/, "好友撤回写完墓碑后同步清理");

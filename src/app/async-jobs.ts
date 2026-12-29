@@ -30,9 +30,8 @@ import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanit
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import { renderTemplate, requireMessage } from "../prompt/index.ts";
-import { stripSandboxPrefix } from "../subagents/eh/outbound-files.ts";
-import { ASYNC_JOB_BRIEF_MAX, REQUESTER_LABEL_MAX, renderSubagentResultFrame, sanitizeJobBrief } from "./subagent-result-frame.ts";
-export { ASYNC_JOB_BRIEF_MAX, renderSubagentResultFrame, sanitizeJobBrief, requesterLabelOf } from "./subagent-result-frame.ts";
+import { REQUESTER_LABEL_MAX, renderSubagentResultFrame, sanitizeJobBrief } from "./subagent-result-frame.ts";
+export { renderSubagentResultFrame, sanitizeJobBrief, requesterLabelOf } from "./subagent-result-frame.ts";
 
 /** 在途简述上限（码点）；与 prompt/messages.md 的 inflight_jobs_line 配套。 */
 /** 缺省并发：单群同 kind 1 个在途、单群总在途 3 个。 */

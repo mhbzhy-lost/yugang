@@ -112,29 +112,6 @@ function renderBlockEntriesFromSelection(
   return blocks;
 }
 
-function renderDynamicBlocks(state: MemoryState, scope: RoundScope, messages: Record<string, string>): string[][] {
-  return renderBlockEntriesFromSelection(selectRuleDynamicMemory(state, scope), messages).map((block) =>
-    block.map((entry) => entry.text),
-  );
-}
-
-/** 小标题集合：裁剪后末尾若只剩孤立小标题则一并去掉，避免空 section。 */
-function dynamicHeaders(messages: Record<string, string>): Set<string> {
-  return new Set(
-    ["memory_lore_header", "memory_cards_header"]
-      .map((key) => sectionSafe(messages[key] ?? ""))
-      .filter((line) => line.length > 0),
-  );
-}
-
-/** 超预算按完整行从后往前裁（不截断行、不切碎标记），再清掉末尾孤立小标题。 */
-function trimLinesFromTail(lines: string[], budget: number, headers: Set<string>): string[] {
-  const kept = [...lines];
-  while (kept.length > 0 && kept.join("\n").length > budget) kept.pop();
-  while (kept.length > 0 && headers.has(kept[kept.length - 1]!)) kept.pop();
-  return kept;
-}
-
 /** 超预算按完整条目从后往前裁（不截断行、不切碎标记），再清掉末尾孤立小标题。 */
 function trimEntriesFromTail(entries: RenderedEntry[], budget: number): RenderedEntry[] {
   const kept = [...entries];
@@ -275,40 +252,6 @@ export function renderDynamicSelectionWithKeys(
   };
 }
 
-/** 共享动态尾段渲染入口：按预算从后往前裁行并拼装 [记忆参考] 标题。 */
-export function renderDynamicSelection(
-  selection: DynamicMemorySelection,
-  messages: Record<string, string>,
-  budgetChars: number = MEMORY_CAPS.dynamicRenderChars,
-): string | undefined {
-  return renderDynamicSelectionWithKeys(selection, messages, budgetChars)?.text;
-}
-
-/** 轮内动态召回（[记忆参考]）：只渲染命中 scope 的 lore/cards。
- *  正文总预算 MEMORY_CAPS.dynamicRenderChars（按完整行从后往前裁），
- *  裁完后再拼 memory_recall_header。无 scope 或无命中返回 undefined。 */
-export function renderDynamicMemoryHint(
-  state: MemoryState,
-  scope: RoundScope | undefined,
-  messages: Record<string, string>,
-): string | undefined {
-  if (!scope) return undefined;
-  return renderDynamicSelection(selectRuleDynamicMemory(state, scope), messages, MEMORY_CAPS.dynamicRenderChars);
-}
-
-/** 兼容入口：轮内动态块，总长受 MEMORY_CAPS.renderChars。 */
-export function renderMemory(state: MemoryState, scope: RoundScope | undefined, messages: Record<string, string>): string | undefined {
-  if (!scope) return undefined;
-  const headers = dynamicHeaders(messages);
-  const lines = trimLinesFromTail(
-    renderDynamicBlocks(state, scope, messages).flat(),
-    MEMORY_CAPS.renderChars,
-    headers,
-  );
-  if (lines.length === 0) return undefined;
-  return lines.join("\n");
-}
-
 /** 渲染排序的时效因子：零命中沉底（与淘汰方向相反），其余更新在前。 */
 function recencyRank(item: { hits: number }): number {
   return item.hits === 0 ? 0 : 1;
@@ -325,21 +268,6 @@ export function monthAnchor(at: number): string {
 function hitNormalized(normalizedText: string, key: string): boolean {
   const needle = normalizeMatchText(key).trim();
   return needle.length > 0 && normalizedText.includes(needle);
-}
-
-/**
- * section 整体（兼容入口）：body 为空或没有 scope 时不注入（undefined）。
- * 生产装配已改走 renderStableMemorySection（快照）+ renderDynamicMemoryHint（尾段）。
- */
-export function renderMemorySection(
-  state: MemoryState,
-  scope: RoundScope | undefined,
-  messages: Record<string, string>,
-): string | undefined {
-  const body = renderMemory(state, scope, messages);
-  if (!body) return undefined;
-  const header = messages["memory_section_header"] ?? "";
-  return [header, body].filter((line) => line.length > 0).join("\n");
 }
 
 /**

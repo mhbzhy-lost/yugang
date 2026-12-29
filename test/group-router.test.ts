@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
 import {
   createRouterCompleter,
-  isPureImageBeat,
   parseRouterJson,
   renderRouterUserPrompt,
   runGroupRouter,
@@ -50,29 +49,6 @@ test("createGroupSocialTracker：按 chatKey 严格隔离统计并跟踪静音�
 
   tracker.reset("qq:group:1");
   assert.equal(tracker.snapshot("qq:group:1").messageCount, 0);
-});
-
-test("isPureImageBeat：纯发图/动图无配文返回 true，带任意有效文字返回 false", () => {
-  const pureImg: RouterMessageLine[] = [
-    { msgId: "1", speakerName: "Quirol", text: "[图片 inbound/a.jpg]", at: 1000, hasMedia: true },
-  ];
-  assert.equal(isPureImageBeat(pureImg), true);
-
-  const multiPureImg: RouterMessageLine[] = [
-    { msgId: "1", speakerName: "Quirol", text: "[图片#1 inbound/a.jpg ·动图4帧]", at: 1000, hasMedia: true },
-    { msgId: "2", speakerName: "Quirol", text: "[图片]", at: 2000, hasMedia: true },
-  ];
-  assert.equal(isPureImageBeat(multiPureImg), true);
-
-  const withText: RouterMessageLine[] = [
-    { msgId: "1", speakerName: "Quirol", text: "[图片 inbound/a.jpg] 帮我查下这图出处", at: 1000, hasMedia: true },
-  ];
-  assert.equal(isPureImageBeat(withText), false);
-
-  const plainText: RouterMessageLine[] = [
-    { msgId: "1", speakerName: "Quirol", text: "哈哈", at: 1000, hasMedia: false },
-  ];
-  assert.equal(isPureImageBeat(plainText), false);
 });
 
 test("parseRouterJson：正确解析 ignore / speaker / worker，拦截缺 task 或非法结构", () => {

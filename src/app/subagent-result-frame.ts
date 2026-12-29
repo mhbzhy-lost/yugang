@@ -14,7 +14,7 @@ import { stripSandboxPrefix } from "../subagents/eh/outbound-files.ts";
 /** 在途任务简述上限（码点）。 */
 export const ASYNC_JOB_BRIEF_MAX = 60;
 
-function renderResultFilesHint(template: string | undefined, missing: string, filePaths: readonly string[], messages: Readonly<Record<string, string>>): string {
+function renderResultFilesHint(template: string | undefined, missing: string, filePaths: readonly string[]): string {
   if (!template) throw new Error(`prompt/messages.md 缺少文案：${missing}`);
   return renderTemplate(template, { files: [...new Set(filePaths)].map((ref) => `- ${ref}`).join("\n") }).replaceAll("\\n", "\n");
 }
@@ -72,12 +72,11 @@ export function renderSubagentResultFrame(
       messages["subagent_result_files_delivered_hint"],
       "subagent_result_files_delivered_hint",
       delivered.map((ref) => stripSandboxPrefix(ref)),
-      messages,
     );
   }
   const deliveredSet = new Set(delivered);
   const undelivered = [...new Set(input.filePaths ?? [])].filter((ref) => !deliveredSet.has(ref));
-  if (undelivered.length > 0) out += renderResultFilesHint(messages["subagent_result_files_hint"], "subagent_result_files_hint", undelivered, messages);
+  if (undelivered.length > 0) out += renderResultFilesHint(messages["subagent_result_files_hint"], "subagent_result_files_hint", undelivered);
   return out;
 }
 

@@ -6,11 +6,11 @@
  *  - 协议解析：消息帧 `sender.title` → `senderTitle`（trim + 32 码点）；`normalizeRawMessage` 保留 `sender.title`。
  *  - 渲染：`[主人]` / `[特别关注]`（互斥）与 `[群主]` / `[管理员]`（互斥）与 `[头衔:…]` 三组正交并列；`[m:id]` 永远首位；
  *    头衔经 `groupTitleText` 全角化方括号（`foo][主人` 不可越狱伪造 `[主人]`）+ 16 码点截断。
- *  - 全链路透传：debounce push / withContext（background + burst）/ renderOpenMessageList / mergeSkippedRecentItems /
+ *  - 全链路透传：debounce push / withContext（background + burst）/ renderOpenMessageList /
  *    planner peerLine / inbound pipeline（recentEntry / chatlog / collectShard）。
  *  - 防伪：群友手打的 `[群主]` / `[管理员]` / `[头衔:…]` 一律中和为全角。
  *
- * 文件顶部只静态导入 node 内置模块：`mergeSkippedRecentItems` 住在 `src/app/rounds.ts`，其依赖图含 `src/app/state.ts`
+ * 文件顶部只静态导入 node 内置模块：`src/app/rounds.ts` 的依赖图含 `src/app/state.ts`
  * （模块级读 models.json / auth.json / env），所以先搭隔离环境再动态 import。
  */
 import test, { after } from "node:test";
@@ -708,20 +708,6 @@ test("renderOpenMessageList：OpenMessage 的 senderRole / senderTitle 透传进
     "[m:3][头衔:咸鱼] 丙(20004): c",
     "[m:4][主人] 丁(20005): d",
   ]);
-});
-
-test("mergeSkippedRecentItems：跳拍补齐的 EngageShardItem 带上 senderRole / senderTitle，无则不带键", () => {
-  const recent: RecentChatMessage[] = [
-    recentLine(1, { senderRole: "admin", senderTitle: "谷孝子" }),
-    recentLine(2),
-  ];
-  const merged = rounds.mergeSkippedRecentItems(recent, [], 0, 10);
-  assert.equal(merged.length, 2);
-  assert.equal(merged[0]?.senderRole, "admin");
-  assert.equal(merged[0]?.senderTitle, "谷孝子");
-  assert.equal(merged[1]?.senderRole, undefined);
-  assert.ok(!("senderRole" in (merged[1] ?? {})), "无身份的行不出现 senderRole 键");
-  assert.ok(!("senderTitle" in (merged[1] ?? {})), "无头衔的行不出现 senderTitle 键");
 });
 
 // ───────────────────────── inbound pipeline：normalizeInbound 补齐 + recentEntry / chatlog / collectShard 透传 ─────────────────────────

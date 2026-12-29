@@ -15,7 +15,7 @@ import { createEhSubagentTools } from "../subagents/eh/tools.ts";
 import { createMemeManagerTools } from "../subagents/meme-ingest/tools.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import type { WorkerRemindStore } from "./worker-wiring-runtime.ts";
-import { createAria2Client, type Aria2Client } from "../external/aria2.ts";
+import type { Aria2Client } from "../external/aria2.ts";
 import { createBlackboxBrowserTool } from "../worker/blackbox-browser.ts";
 import { createBlackboxDrawTool } from "../worker/blackbox-draw.ts";
 import {

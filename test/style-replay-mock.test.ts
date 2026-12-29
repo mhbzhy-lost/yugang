@@ -16,7 +16,7 @@ import { installToolSurface, type ToolSurfaceParts } from "../src/fish/tool-surf
 import type { FishBase } from "../src/fish/base.ts";
 import type { FishOptions } from "../src/fish/types.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
-import { createReplayToolHooks, recordReplaySpeakerEvent } from "../src/app/replay-hooks.ts";
+import { createReplayToolHooks, redactReplayText } from "../src/app/replay-hooks.ts";
 import { mockToolResult, parseReplayToolPolicy, REPLAY_DEFAULT_REAL_TOOLS } from "../src/app/replay-tool-policy.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { evaluateStyleGroup } from "../scripts/style-eval.ts";
@@ -209,7 +209,7 @@ test("回放口径：纯 mock say_voice 拍计入发言拍、失败/超时拍不
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("回放口径：summarizeBeatToolCalls 识别 speaker_voice / speaker_meme / speaker_react，且生产模式 recordReplaySpeakerEvent 为 no-op", () => {
+test("回放口径：summarizeBeatToolCalls 识别 speaker_voice / speaker_meme / speaker_react；回放轨迹文本脱敏（token / Bearer / sk- 一律掩码）", () => {
   const spkCalls = [
     { tool: "speaker_voice", mode: "real" as const, ok: true, conversationId: "c1" },
     { tool: "speaker_meme", mode: "real" as const, ok: true, conversationId: "c1" },
@@ -220,31 +220,12 @@ test("回放口径：summarizeBeatToolCalls 识别 speaker_voice / speaker_meme 
   assert.deepEqual(summarizeBeatToolCalls(spkCalls.slice(1, 3)), { voicedCount: 0, hasExpressiveMedia: true });
   assert.deepEqual(summarizeBeatToolCalls(spkCalls.slice(3)), { voicedCount: 0, hasExpressiveMedia: false });
 
-  const dir = mkdtempSync(join(tmpdir(), "yg-replay-spk-noop-"));
-  const logPath = join(dir, "tool-calls.jsonl");
-  const prevReplay = process.env.YUGANG_REPLAY;
-  const prevContainer = process.env.YUGANG_CONTAINER;
-  try {
-    createReplayToolHooks({ policy: { default: "real", mock: [], real: [] }, logPath });
-    delete process.env.YUGANG_REPLAY;
-    delete process.env.YUGANG_CONTAINER;
-    recordReplaySpeakerEvent({ conversationId: "c1", chatKey: "qq:group:1", tool: "speaker_voice", ok: true, argsSummary: "hi", resultSummary: "voice/a.wav" });
-    assert.deepEqual(readToolCallLog(logPath), [], "生产环境不得落盘虚拟事件");
-
-    process.env.YUGANG_REPLAY = "1";
-    recordReplaySpeakerEvent({ conversationId: "c1", chatKey: "qq:group:1", tool: "speaker_meme", ok: true, argsSummary: "token=secret123", resultSummary: "memes/a.png" });
-    const rows = readToolCallLog(logPath);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0]!.tool, "speaker_meme");
-    assert.equal(rows[0]!.mode, "real");
-    assert.ok(!JSON.stringify(rows[0]).includes("secret123"), "敏感参数必须脱敏");
-  } finally {
-    if (prevReplay === undefined) delete process.env.YUGANG_REPLAY;
-    else process.env.YUGANG_REPLAY = prevReplay;
-    if (prevContainer === undefined) delete process.env.YUGANG_CONTAINER;
-    else process.env.YUGANG_CONTAINER = prevContainer;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // 轨迹写入前的唯一脱敏闸：凭据键值 / Bearer / sk- 一律掩码（2026-12-29 随 recordReplaySpeakerEvent 删除迁到 redactReplayText 直测）
+  const redacted = redactReplayText('{"token":"secret123","note":"hi"} Bearer abc.def.ghi key=sk-abcdefghijklmnop1234');
+  assert.ok(!redacted.includes("secret123"), "JSON 凭据字段必须脱敏");
+  assert.ok(!redacted.includes("abc.def.ghi"), "Bearer 凭据必须脱敏");
+  assert.ok(!/sk-abcdefghijklmnop1234/.test(redacted), "sk- 密钥必须脱敏");
+  assert.match(redacted, /<redacted>/);
 });
 
 test("CLI: --tool-default / --mock-tools / --real-tools / --model / --usd-rate / --prices", () => {

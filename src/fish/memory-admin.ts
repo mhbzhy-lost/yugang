@@ -22,7 +22,6 @@ import {
   signalsSuffix,
   summarizePatch,
   summarizePendingItem,
-  MEMORY_PENDING_CAP,
   type MemoryApprovalPreparation,
   type MemoryCommand,
   type PendingMemoryEntry,

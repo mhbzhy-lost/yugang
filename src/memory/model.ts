@@ -223,7 +223,6 @@ export interface MemoryInbound {
 
 export const MEMORY_INBOUND_KIND = "fish.inbound";
 export const MEMORY_ENGAGE_KIND = "fish.engage_tick";
-export const MEMORY_GIF_KIND = "fish.gif_ingest";
 
 export function emptyMemory(): MemoryState {
   return { version: 1, people: {}, lore: [], cards: [] };

@@ -125,10 +125,6 @@ export function setFish(instance: Fish): void {
   fishInstance = instance;
 }
 
-export function hasFish(): boolean {
-  return fishInstance !== undefined;
-}
-
 export function getFish(): Fish {
   if (!fishInstance) {
     throw new Error("Fish runtime 尚未初始化，请先调用 bootRuntime()");
@@ -633,10 +629,6 @@ export function groupNameOf(chatKey: string): string | undefined {
     })
     .catch(() => {});
   return undefined;
-}
-
-export function platformConnected(platform: PlatformId): boolean {
-  return registry.get(platform)?.isConnected() ?? false;
 }
 
 /** 任一已注册平台在线即算可服务（替代旧的单平台 onebotReady）。 */

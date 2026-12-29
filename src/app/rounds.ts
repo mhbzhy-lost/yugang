@@ -37,7 +37,7 @@ import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { hasRecentSentImages, ledgerOf, matchRecentSentImage } from "../egress/ledger.ts";
 import { wrapSystemReminder } from "@yugang/context";
-import { personaCatchphrasesOf, renderPromptMessage, renderTemplate } from "../prompt/index.ts";
+import { personaCatchphrasesOf, renderPromptMessage } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
   MEMORY_INBOUND_KIND,
@@ -60,7 +60,6 @@ import {
   IMAGE_REF_PATTERN,
   planInlineImages,
   planRoundImages,
-  resolveInlineImageRef,
   rewriteRoundForwardImages,
   SHARD_GIF_MAX_FRAMES,
   SHARD_INLINE_IMAGE_MAX,
@@ -243,146 +242,15 @@ export interface RoundEngine {
   lastRoundOutcomeOf(chatKey: string): ReplayRoundOutcome | undefined;
 }
 
-/**
- * 策略层跳拍后的未读补齐：从本拍冻结的 recent 快照里捞回「已读水位之后、本拍 fresh 之前」的未读消息
- *（此前被策略 skip 的拍留下的），按时间序拼在 fresh 之前，整体受 freeBatchMax 封顶（保最新、绝不挤掉 fresh）。
- * 合集父消息（hasForward）不补（裁判旁白不收合集）；没有 arrivalSeq 的旧流水无法证明未读，不补；
- * 与 fresh 同 arrivalSeq / 同 messageId 的条目视为已在本拍，不重复。
- */
-/** 自由拍跳拍未读消息的最大保鲜时长（30 分钟）：超过此陈旧度的 skip 消息不再并入新拍接茬，防止跨夜把半夜旧话当清晨新话接。 */
-export const SKIPPED_SHARD_MAX_AGE_MS = 30 * 60_000;
-
-function latestMessageAtOf(items: readonly { readonly at?: number }[]): number | undefined {
-  let max: number | undefined;
-  for (const item of items) {
-    if (typeof item.at === "number" && Number.isFinite(item.at) && (max === undefined || item.at > max)) {
-      max = item.at;
-    }
-  }
-  return max;
-}
-
-function isStaleSkippedMessage(at: number | undefined, refNow: number | undefined, maxAgeMs: number): boolean {
-  return refNow !== undefined && typeof at === "number" && Number.isFinite(at) && refNow - at > maxAgeMs;
-}
-
-export function mergeSkippedRecentItems(
-  recent: readonly RecentChatMessage[],
-  fresh: readonly EngageShardItem[],
-  seenSeq: number,
-  maxItems: number,
-  options?: { readonly now?: number; readonly maxAgeMs?: number; readonly recalledMessageIds?: ReadonlySet<string> },
-): EngageShardItem[] {
-  const refNow = options?.now ?? latestMessageAtOf(fresh);
-  const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
-  const recalled = options?.recalledMessageIds;
-  let minFreshSeq: number | undefined;
-  for (const item of fresh) {
-    if (item.arrivalSeq !== undefined && (minFreshSeq === undefined || item.arrivalSeq < minFreshSeq)) minFreshSeq = item.arrivalSeq;
-  }
-  const freshSeqs = new Set(fresh.flatMap((item) => (item.arrivalSeq !== undefined ? [item.arrivalSeq] : [])));
-  const freshMsgIds = new Set(fresh.flatMap((item) => (item.messageId !== undefined ? [String(item.messageId)] : [])));
-  const skipped: EngageShardItem[] = [];
-  for (const line of recent) {
-    const seq = line.arrivalSeq;
-    if (seq === undefined || seq <= seenSeq) continue;
-    if (minFreshSeq !== undefined && seq >= minFreshSeq) continue;
-    if (line.hasForward === true) continue;
-    if (freshSeqs.has(seq)) continue;
-    if (line.messageId !== undefined && freshMsgIds.has(String(line.messageId))) continue;
-    if (line.messageId !== undefined && recalled?.has(String(line.messageId))) continue;
-    if (isStaleSkippedMessage(line.at, refNow, maxAgeMs)) continue;
-    skipped.push({
-      arrivalSeq: seq,
-      ...(line.messageId !== undefined ? { messageId: line.messageId } : {}),
-      userId: line.userId,
-      nickname: line.nickname,
-      text: line.text,
-      at: line.at,
-      ...(line.mediaOnly !== undefined ? { mediaOnly: line.mediaOnly } : {}),
-      ...(line.quoted !== undefined ? { quoted: line.quoted } : {}),
-      ...(line.videoRefs !== undefined ? { videoRefs: line.videoRefs } : {}),
-      ...(line.mentionTargets !== undefined ? { mentionTargets: line.mentionTargets } : {}),
-      ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
-      ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
-    });
-  }
-  const merged = [...skipped, ...fresh];
-  return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
-}
-
-/**
- * 跳拍待补齐队列（审查 F-4ffb63b2c032 / F-0eda16c1329e）：策略 skip 的拍把完整 EngageShardItem（含 payload / replyIds）留在
- * 按会话隔离的内存队列里，下一次 allow 拍（含热改 policy 切回 guide / off 后的第一拍）与本拍 incoming 合并后交给主鱼。
- *  - 入队 `stashSkippedShardItems`：剔除 `arrivalSeq <= seenSeq`（已读水位覆盖），按 arrivalSeq / messageId 去重，按时间序，整体受 freeBatchMax 封顶保最新；
- *  - 合并 `mergeSkippedShardItems`：队列项剔除 `<= seenSeq` 与本拍重复后按时间序拼在 incoming 之前，整体同样受 freeBatchMax 封顶（保最新，队列绝不挤掉 incoming）；
- *  - 清理只在 `advanceSeenSeq` 时按 `<= seq` 淘汰：submitRound 抛错不丢队列，@ / 引用必答轮推进水位时自动淘汰已覆盖条目。
- */
-export function stashSkippedShardItems(
-  queue: readonly EngageShardItem[],
-  items: readonly EngageShardItem[],
-  seenSeq: number,
-  maxItems: number,
-  options?: { readonly now?: number; readonly maxAgeMs?: number },
-): EngageShardItem[] {
-  const refNow = options?.now ?? latestMessageAtOf(items);
-  const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
-  const knownSeqs = new Set<number>();
-  const knownIds = new Set<string>();
-  const merged: EngageShardItem[] = [];
-  const push = (item: EngageShardItem): void => {
-    if (item.arrivalSeq !== undefined) knownSeqs.add(item.arrivalSeq);
-    if (item.messageId !== undefined) knownIds.add(String(item.messageId));
-    merged.push(item);
-  };
-  for (const item of queue) {
-    if (item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq) continue;
-    if (isStaleSkippedMessage(item.at, refNow, maxAgeMs)) continue;
-    push(item);
-  }
-  for (const item of items) {
-    if (item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq) continue;
-    if (item.arrivalSeq !== undefined && knownSeqs.has(item.arrivalSeq)) continue;
-    if (item.messageId !== undefined && knownIds.has(String(item.messageId))) continue;
-    push(item);
-  }
-  merged.sort((a, b) => (a.arrivalSeq ?? 0) - (b.arrivalSeq ?? 0) || a.at - b.at);
-  return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
-}
-
-export function mergeSkippedShardItems(
-  queue: readonly EngageShardItem[],
-  incoming: readonly EngageShardItem[],
-  seenSeq: number,
-  maxItems: number,
-  options?: { readonly now?: number; readonly maxAgeMs?: number; readonly recalledMessageIds?: ReadonlySet<string> },
-): EngageShardItem[] {
-  const refNow = options?.now ?? latestMessageAtOf(incoming);
-  const maxAgeMs = options?.maxAgeMs ?? SKIPPED_SHARD_MAX_AGE_MS;
-  const recalled = options?.recalledMessageIds;
-  const incomingSeqs = new Set(incoming.flatMap((item) => (item.arrivalSeq !== undefined ? [item.arrivalSeq] : [])));
-  const incomingIds = new Set(incoming.flatMap((item) => (item.messageId !== undefined ? [String(item.messageId)] : [])));
-  const backlog = queue.filter((item) =>
-    !(item.arrivalSeq !== undefined && item.arrivalSeq <= seenSeq)
-    && !isStaleSkippedMessage(item.at, refNow, maxAgeMs)
-    && !(item.arrivalSeq !== undefined && incomingSeqs.has(item.arrivalSeq))
-    && !(item.messageId !== undefined && incomingIds.has(String(item.messageId)))
-    && !(item.messageId !== undefined && recalled?.has(String(item.messageId))));
-  const fresh = incoming.filter((item) => (item.arrivalSeq === undefined || item.arrivalSeq > seenSeq)
-    && !(item.messageId !== undefined && recalled?.has(String(item.messageId))));
-  const merged = [...backlog, ...fresh];
-  return merged.length > maxItems ? merged.slice(merged.length - maxItems) : merged;
-}
-
 /** 近期撤回 id 兜底名单上限（按到达序淘汰最旧；名单只用于合并时二次过滤，主清理靠同步剔除）。 */
 export const RECALLED_MSG_IDS_KEEP = 1024;
 
 /**
  * 撤回同步清理（审查 F-c2306b40cad5）：群 / 好友撤回事件落墓碑后同步调用，把该消息从轮引擎内存里剔除——
- *  - `recent`：该会话流水里 `String(messageId)` 相等的行（mergeSkippedRecentItems 的降级副本来源）；
+ *  - `recent`：该会话流水里 `String(messageId)` 相等的行；
  *  - `recentBySender`：该会话下所有发送者历史里的同一行（key 前缀 `<chatKey>\0`）；
  *  - 跳拍待补齐队列：任何会话下该 messageId 的条目（消息 id 全局唯一，撤回时拿不到 convKey，按 id 全表剔除）；
- *  - 另登记进带上限的近期撤回名单，供 `mergeSkippedRecentItems` / `mergeSkippedShardItems` 作兜底过滤。
+ *  - 另登记进带上限的近期撤回名单，供自由拍合并路径作兜底过滤。
  */
 export function createRecallScrubber(deps: {
   readonly recent: Map<string, RecentChatMessage[]>;
@@ -425,17 +293,6 @@ export function createRecallScrubber(deps: {
     },
   };
 }
-/**
- * 从按会话隔离的 id 集合里逐个删除已处理的 id，集合清空时再删会话键（审查 F-537818059e99：不得整键清空，
- * 否则会误删并发轮刚登记的新 id；与 clearPendingStrip 同口径）。
- */
-export function removePendingIds<T>(map: Map<string, Set<T>>, convKey: string, ids: Iterable<T>): void {
-  const pending = map.get(convKey);
-  if (pending === undefined) return;
-  for (const id of ids) pending.delete(id);
-  if (pending.size === 0) map.delete(convKey);
-}
-
 /**
  * pi-durable 以 `status: "unanswered", reason: "aborted"` 结算被中止的提交；`status` 本身只有 done / unanswered，永远不是 "aborted"。
  * 这里只作 `classifyFallbackError` 的 `opts.aborted` 布尔来源，`settled.status` 字符串绝不当作 HTTP 数字码传入（该函数自带 extractHttpStatus）。

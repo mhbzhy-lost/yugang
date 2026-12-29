@@ -31,7 +31,7 @@ import {
   renderTranscript,
   stripHostRecallTail,
 } from "../src/compact.ts";
-import { MEMORY_RECALL_PREFIX, renderDynamicMemoryHint } from "../src/memory/render.ts";
+import { MEMORY_RECALL_PREFIX, renderDynamicSelectionWithKeys, selectRuleDynamicMemory } from "../src/memory/render.ts";
 import { assembleRoundContent } from "../src/qq/round-input.ts";
 import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
@@ -502,7 +502,7 @@ test("召回条目含换行无法切裂 [记忆参考]：渲染单行且尾段�
     ],
     cards: [],
   };
-  const hint = renderDynamicMemoryHint(state, { speakers: [{ subject: "10001", name: "小明" }], text: "今晚吃火锅" }, messages);
+  const hint = renderDynamicSelectionWithKeys(selectRuleDynamicMemory(state, { speakers: [{ subject: "10001", name: "小明" }], text: "今晚吃火锅" }), messages)?.text;
   assert.ok(hint);
   assert.doesNotMatch(hint, /\n\s*\n/, "渲染行被换行切裂");
   const content = assembleRoundContent("> 消息起始\n[m:1] 小明: 今晚吃什么\n> 消息结束\n\n[引用原文] [m:0] 阿蓝: 真引用", { memoryHint: hint }, messages);

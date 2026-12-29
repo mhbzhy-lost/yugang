@@ -92,8 +92,6 @@ export function sliceGroupBeatDomains<T extends GroupBeatDomainItem>(
   return { actionable, reference };
 }
 
-const MEDIA_PLACEHOLDER_RE = /\[(?:图片|动图|动画表情|表情)(?:#\d+)?(?:\s+[^\]]*)?\]/g;
-
 export interface RouterMessageLine {
   readonly msgId: string;
   readonly speakerName: string;
@@ -154,24 +152,6 @@ export function loadGroupRouterPrompt(agentsRoot?: string): string {
   const text = readFileSync(join(root, "group-router", "system.md"), "utf8").trim();
   if (root === AGENTS_ROOT) cachedRouterPrompt = text;
   return text;
-}
-
-function stripMediaPlaceholders(text: string): string {
-  return text.replace(MEDIA_PLACEHOLDER_RE, "").trim();
-}
-
-/** Pure image/GIF beat with zero substantive text: bypass stateless text Router directly to Speaker. */
-export function isPureImageBeat(beatMessages: readonly RouterMessageLine[]): boolean {
-  if (beatMessages.length === 0) return false;
-  let sawMedia = false;
-  for (const msg of beatMessages) {
-    const hasImgToken = MEDIA_PLACEHOLDER_RE.test(msg.text);
-    MEDIA_PLACEHOLDER_RE.lastIndex = 0;
-    if (msg.hasMedia === true || hasImgToken) sawMedia = true;
-    const residual = stripMediaPlaceholders(msg.text);
-    if (residual.length > 0) return false;
-  }
-  return sawMedia;
 }
 
 function formatTime(at: number): string {

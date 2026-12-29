@@ -349,69 +349,6 @@ async function warmMissingEntries(
   });
 }
 
-function buildTextMapFromCache(
-  entries: readonly TextVectorEntry[],
-  cache: VectorCacheFile,
-  touched: Map<string, number>,
-  dimensions: number,
-): { vectors: Map<string, readonly number[]>; missing: TextVectorEntry[] } {
-  const vectors = new Map<string, readonly number[]>();
-  const missing: TextVectorEntry[] = [];
-  const seenMissing = new Set<string>();
-  const now = Date.now();
-
-  for (const entry of entries) {
-    const vec = cache.items[entry.key];
-    if (vec && vec.length === dimensions) {
-      touched.set(entry.key, now);
-      vectors.set(entry.id, vec);
-    } else if (!seenMissing.has(entry.key)) {
-      seenMissing.add(entry.key);
-      missing.push(entry);
-    }
-  }
-  return { vectors, missing };
-}
-
-/**
- * 通用文本向量读取与懒预热：
- * - 默认热路径（awaitWarm=false）：立即返回已有缓存映射，缺失条目后台 fire-and-forget 预热；
- * - awaitWarm=true（测试或显式预热）：在 timeoutMs 预算内等待补算后返回最新映射。
- */
-export async function readOrWarmTextVectors(options: {
-  cachePath: string;
-  entries: readonly TextVectorEntry[];
-  embedder: EmbeddingClient;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  awaitWarm?: boolean;
-}): Promise<ReadonlyMap<string, readonly number[]>> {
-  if (options.signal?.aborted) throw toAbortError(options.signal.reason);
-  const cacheKey = resolve(options.cachePath);
-  const cache = loadVectorCache(cacheKey, options.embedder.modelId, options.embedder.dimensions);
-  const touched = getTouchedMap(cacheKey);
-  const initial = buildTextMapFromCache(options.entries, cache, touched, options.embedder.dimensions);
-
-  if (initial.missing.length === 0) {
-    return initial.vectors;
-  }
-
-  if (options.awaitWarm) {
-    const budget = options.timeoutMs ?? MEMORY_RECALL_EMBED_TIMEOUT_MS;
-    await warmMissingEntries(cacheKey, initial.missing, options.embedder, {
-      signal: options.signal,
-      deadline: Date.now() + budget,
-    });
-    const refreshed = loadVectorCache(cacheKey, options.embedder.modelId, options.embedder.dimensions);
-    return buildTextMapFromCache(options.entries, refreshed, touched, options.embedder.dimensions).vectors;
-  }
-
-  void warmMissingEntries(cacheKey, initial.missing, options.embedder, {
-    deadline: Date.now() + BG_WARM_TIMEOUT_MS,
-  }).catch(() => undefined);
-  return initial.vectors;
-}
-
 /**
  * 读取当前 state 已缓存的向量；若有缺失条目：
  * - 默认热路径（awaitWarm=false）：立即返回已有缓存快照，缺失条目后台 fire-and-forget 预热；
