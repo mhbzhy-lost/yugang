@@ -9,7 +9,7 @@
  * - 跑满 `maxSteps` 未结束时严格返回 `status: "failed", error: "max_steps"`；
  * - 全部输出与错误经 sanitizeSubagentSummary + redactSecrets(extraSecrets) 脱敏。
  */
-import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { redactSecrets } from "../lib/redact.ts";

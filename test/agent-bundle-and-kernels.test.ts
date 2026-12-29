@@ -322,7 +322,7 @@ test("execSandboxOpKernel：五件套共享内核，scopeDir 直传 sidecar，�
   await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: " " } }), (err: unknown) => err instanceof Error && err.message === messages["read_path"]);
   await assert.rejects(() => execSandboxOpKernel("read", { ...base, args: { path: "a", startLine: 0 } }), (err: unknown) => err instanceof Error && err.message === messages["read_range"]);
   await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "" } }), (err: unknown) => err instanceof Error && err.message === messages["bash_command"]);
-  await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "ls", timeoutSeconds: 21 } }), (err: unknown) => err instanceof Error && err.message === messages["bash_timeout"]);
+  await assert.rejects(() => execSandboxOpKernel("bash", { ...base, args: { command: "ls", timeoutSeconds: 181 } }), (err: unknown) => err instanceof Error && err.message === messages["bash_timeout"]);
   await assert.rejects(() => execSandboxOpKernel("read", { ...base, client: undefined }), (err: unknown) => err instanceof Error && err.message === messages["read_unavailable"]);
   assert.equal(seen.length, 2, "校验失败与不可用都不得触达 sidecar");
 });

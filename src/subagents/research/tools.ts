@@ -130,6 +130,8 @@ export interface ResearchSubagentToolsInput {
   readonly kernelOptions?: ResearchKernelOptions;
   /** 为 true 时解除 search / x_search / bili_search / slang_lookup 的单工具次数上限（统一交由外层 maxSteps 控制）。 */
   readonly unlimitedQuotas?: boolean;
+  /** 为 true 且仅配 searchKey 未配 geminiSearch 时，search(scope="global") 透明回落 DeepSeek 并附提示。 */
+  readonly fallbackGlobalToCn?: boolean;
 }
 
 /** 任务期观察账：派单层与宿主日志消费。 */
@@ -227,6 +229,7 @@ export function createResearchSubagentTools(input: ResearchSubagentToolsInput): 
         scope,
         deps: jobDeps,
         ...(input.unlimitedQuotas === true ? { maxCalls: Infinity } : {}),
+        ...(input.fallbackGlobalToCn === true ? { fallbackGlobalToCn: true } : {}),
         ...(kernel.searchFetch !== undefined ? { fetch: kernel.searchFetch } : {}),
         ...(kernel.searchRedirectFetch !== undefined ? { redirectFetch: kernel.searchRedirectFetch } : {}),
         // 代理回退读 deps.xSearchProxy（与主鱼 search 工具同口径）：内核级桩只给测试用，生产不得因缺桩而静默直连

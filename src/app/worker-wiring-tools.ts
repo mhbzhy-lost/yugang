@@ -126,6 +126,7 @@ function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: Exe
     conversationId: input.conversationId,
     jobId: input.jobId,
     unlimitedQuotas: true,
+    fallbackGlobalToCn: true,
   });
   return tools.filter((tool) => names.has(tool.name));
 }

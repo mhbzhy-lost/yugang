@@ -128,7 +128,15 @@ test("Worker 生产工具集（toolPackage 只带中心视图）：search / slan
   const { dir, mediaRoot, workspaceRoot } = dirs();
   const fish = await openFish(bootFishOptions(new MemoryStorage(), mediaRoot, workspaceRoot) as never);
   try {
-    const pkg = { prompts: fish.prompts, mediaRoot, master: "10001", sandboxClient: { exec: async () => ({ ok: true }) } } as unknown as ToolPackageDeps;
+    const pkg = {
+      prompts: fish.prompts,
+      mediaRoot,
+      master: "10001",
+      searchKey: "dummy-key",
+      slangEnabled: () => true,
+      slangLookup: async () => ({ hits: [], matchLevel: "none", bridgeMatched: false, degraded: false, suggestedSearchQueries: [] }),
+      sandboxClient: { exec: async () => ({ ok: true }) },
+    } as unknown as ToolPackageDeps;
     const policy = resolveWorkerPolicy({ kind: "group", groupId: "10001", isMaster: true, ehGroups: new Set(["10001"]), aria2Configured: false, drawEnabled: false, remindAvailable: false, screenshotAvailable: false, recallAvailable: false })!;
     const toolset = createProductionWorkerToolset({
       input: { conversationId: "conv-view-1", chatKey: "qq:group:10001", chatDir: "qq_group_10001", kind: "group", groupId: "10001", senderId: "1", isMaster: true, deliveryMode: "inject", task: "子代理文案视图", jobId: "job-view-1", drawScopeId: "draw-view-1" },
@@ -141,10 +149,10 @@ test("Worker 生产工具集（toolPackage 只带中心视图）：search / slan
     const table = new Map(toolset.tools.map((t) => [t.name, t]));
     for (const name of ["search", "slang_lookup", "eh_browse"]) assert.ok(table.get(name), `Worker 工具集缺 ${name}`);
 
-    const noKey = await table.get("search")!.execute({ query: "核实一下" }, ctxOf());
-    assert.equal(noKey.isError, true, "未配搜索凭据应 isError");
-    assert.doesNotMatch(noKey.text, MISSING_KEY_RE);
-    assert.ok(noKey.text.length > 0);
+    const badQuery = await table.get("search")!.execute({ query: "" }, ctxOf());
+    assert.equal(badQuery.isError, true, "非法空查询应 isError");
+    assert.doesNotMatch(badQuery.text, MISSING_KEY_RE);
+    assert.ok(badQuery.text.length > 0);
 
     const slang = await table.get("slang_lookup")!.execute({ keyword: "" }, ctxOf()).catch((e: unknown) => ({ isError: true, text: String(e) }));
     assert.doesNotMatch(String(slang.text), MISSING_KEY_RE);

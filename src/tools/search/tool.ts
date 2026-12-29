@@ -54,6 +54,8 @@ export interface SearchKernelInput {
   signal?: AbortSignal;
   /** 本 scope 的搜索次数上限；缺省 SEARCH_MAX_PER_ROUND（主鱼与调研子代理共用），新闻编辑每期单独放宽。 */
   maxCalls?: number;
+  /** 为 true 且未配 geminiSearch 但有 searchKey 时，scope="global" 透明回落 DeepSeek 搜索并附提示；缺省 false（保持 fail-closed）。 */
+  fallbackGlobalToCn?: boolean;
 }
 
 /**
@@ -61,7 +63,7 @@ export interface SearchKernelInput {
  * 额外显式返回 `verifiedUrls`（与渲染给模型的链接逐条一致、保序去重）：`/coding` 直通运行器只从工具显式返回值收集
  * 可出站链接，绝不从文本正则提取；主鱼出口工具仍走通用 `withSeenLinkHarvest`，该字段对其无影响。
  */
-export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal, maxCalls }: SearchKernelInput): Promise<KernelTextOutput & { readonly verifiedUrls: readonly string[] }> {
+export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch, proxyUrl, signal, maxCalls, fallbackGlobalToCn }: SearchKernelInput): Promise<KernelTextOutput & { readonly verifiedUrls: readonly string[] }> {
   const count = 4;
   const timeoutMs = 20_000;
   const conversationId = scope.conversationId as ConversationId;
@@ -76,8 +78,8 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   if (searchScope === "cn" && !deps.searchKey) {
     throw new Error(requireMessage(deps.prompts.messages, "search_nokey"));
   }
-  const fallbackGlobalToCn = searchScope === "global" && !deps.geminiSearch;
-  if (fallbackGlobalToCn && !deps.searchKey) {
+  const useGlobalFallbackCn = searchScope === "global" && !deps.geminiSearch && fallbackGlobalToCn === true && Boolean(deps.searchKey);
+  if (searchScope === "global" && !deps.geminiSearch && !useGlobalFallbackCn) {
     throw new Error(requireMessage(deps.prompts.messages, "search_global_noconfig"));
   }
 
@@ -114,7 +116,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
   };
 
   try {
-    if (searchScope === "global" && !fallbackGlobalToCn) {
+    if (searchScope === "global" && !useGlobalFallbackCn) {
       const searched = await geminiGoogleSearch({
         config: deps.geminiSearch!,
         query,
@@ -165,7 +167,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     if (list.length === 0) {
       settle(false);
       const emptyText = requireMessage(deps.prompts.messages, "search_no_result");
-      const text = fallbackGlobalToCn
+      const text = useGlobalFallbackCn
         ? `${requireMessage(deps.prompts.messages, "search_global_fallback_cn")}\n${emptyText}`
         : emptyText;
       return { output: [{ type: "text", text }], verifiedUrls: [] };
@@ -184,7 +186,7 @@ export async function execSearchKernel({ args, scope, deps, fetch, redirectFetch
     const body = list
       .map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.brief}`)
       .join("\n\n");
-    const text = fallbackGlobalToCn
+    const text = useGlobalFallbackCn
       ? `${requireMessage(deps.prompts.messages, "search_global_fallback_cn")}\n\n${body}`
       : body;
     return { output: [{ type: "text", text }], verifiedUrls: [...new Set(list.map((r) => r.url))] };
