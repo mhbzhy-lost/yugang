@@ -1,11 +1,11 @@
 /**
  * 统一 Subagent 运行器的共享契约（Spec §3.2）。
  *
- * Clean 模式（`runCleanSubagent`）与 Context-Fork 模式（`runForkSubagent`）都产出同一份 `SubagentOutcome`，
+ * Clean 模式（`runCleanSubagent`）产出 `SubagentOutcome`，
  * 供 `src/app/async-jobs.ts` 按 `status` 决定直发 / 回注 / 静默释放槽位，并把 `usage` 落进 `var/usage/<day>/`。
  * 本文件零运行时依赖，只放类型。
  */
-import type { Message, Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { SandboxClient } from "../sandbox/client.ts";
 
 export type SubagentStatus = "ok" | "failed" | "aborted";
@@ -45,7 +45,7 @@ export interface SubagentToolResult {
    */
   readonly stop?: boolean;
   /**
-   * 终结时的收口摘要：Clean 与 Fork 模式都经 `sanitizeSubagentSummary` 清洗后作为 `outcome.summary`
+   * 终结时的收口摘要：经 `sanitizeSubagentSummary` 清洗后作为 `outcome.summary`
    *（带 `<untrusted_subagent_result>` 边界，调用方按不可信文本处理，不得当结构化 JSON 解析）；缺省为空串。
    */
   readonly terminalSummary?: string;
@@ -63,8 +63,7 @@ export interface SubagentTool extends SubagentToolSpec {
 
 /**
  * 子代理运行结果。
- * - `summary`：Clean 模式为经 `sanitizeSubagentSummary` 清洗并包裹 `<untrusted_subagent_result>` 的最终文本；
- *   Fork 模式为模型的**原始文本**（调用方需先按自身 Schema 校验 / 解析 JSON，再决定如何渲染，不得直接回注）；
+ * - `summary`：经 `sanitizeSubagentSummary` 清洗并包裹 `<untrusted_subagent_result>` 的最终文本；
  * - `verifiedUrls` / `mediaPaths`：仅收工具显式返回的条目（去重、http(s) 守卫）；
  * - `usage`：逐次 LLM 调用落账；`steps`：实际执行过工具的轮数；`durationMs`：总耗时。
  * - `ttftMs`：首个带时序观测的模型步的首包时延（见 `SubagentUsageEntry.ttftMs`）；没有任何观测时省略。
@@ -110,19 +109,6 @@ export interface SubagentModelRef {
   readonly modelId: string;
   /** 角色引用显式声明的思考档位（如 `"low"` / `"off"`，与 fish-config ResolvedThinking 同域）；缺省 = 由调用方/模型缺省决定。 */
   readonly thinking?: ModelThinkingLevel;
-}
-
-/**
- * Context-Fork 的只读会话快照（`captureForkSnapshot` 产出）。
- * `trimmedMessages` 已剥除末尾未完成的 assistant tool-use 消息，其头部自带含工具声明的 `SystemMessage`；
- * Fork 请求必须严格以 `[...trimmedMessages, taskUserMessage]` 直传 `streamSimple`，不得再传 `systemPrompt` / `tools`。
- */
-export interface ForkContextSnapshot {
-  readonly activeModel: SubagentModelRef;
-  readonly thinkingLevel: ModelThinkingLevel;
-  readonly trimmedMessages: readonly Message[];
-  /** 剥除的末尾消息数（完整工具轮保留时为 0）。 */
-  readonly removedTailCount: number;
 }
 
 /** 运行器统一的窄模型面：只依赖 `getModel` 与 `streamSimple`（带凭据与 provider 级代理），测试注入时整体 `as never`。 */

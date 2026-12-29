@@ -365,7 +365,6 @@
     "subagent_empty_summary": "empty_summary: 子代理未产出任何文本",
     "subagent_max_steps": "max_steps_exceeded: 已达最大工具轮数 {{maxSteps}}",
     "subagent_unknown_tool": "unknown_tool: 该工具不存在",
-    "subagent_max_turns": "max_turns_exceeded: 已达最大 Fork 轮数 {{maxTurns}}",
     "worker_task_failed": "任务执行失败：{{error}}",
     "worker_max_steps": "max_steps: 已达最大工具轮数 {{maxSteps}}",
     "worker_read_guide_first": "请先调用 read_guide(\"{{guide}}\") 阅读该领域 SOP 后再调用 {{tool}}。",

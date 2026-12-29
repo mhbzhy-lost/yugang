@@ -191,10 +191,6 @@ export function loadAgentToolSpecs(agentsRoot: string, relPath: string): readonl
   return parseAgentTools(readAgent(path), path);
 }
 
-export function loadAgentForkTemplate(agentsRoot: string, name: string): string {
-  return readAgent(join(agentsRoot, name, "fork.md"));
-}
-
 function parseAgentTools(text: string, path: string): AgentToolSpec[] {
   const parsed = parseAgentJson(text, path);
   const list = Array.isArray(parsed)

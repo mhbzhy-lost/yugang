@@ -1,7 +1,6 @@
 /**
- * Wave 1 Task 4：通用 `loadAgentBundle` / `loadAgentForkTemplate` 与底层工具纯内核导出。
+ * Wave 1 Task 4：通用 `loadAgentBundle` 与底层工具纯内核导出。
  *  - loadAgentBundle：`agents/<name>/system.md` + `tools.json`（数组或 {tools:[…]}）/ `tool.json`（单工具），严格校验；
- *  - loadAgentForkTemplate：`agents/<name>/fork.md`（通用工具：仓库内已无生产 fork.md，用临时 fixture 守卫 runForkSubagent 契约）；
  *  - 内核纯函数：传入显式 scopeKey（不读 LiveDoc、不需要 api.snapshot）时行为与原工具一致，
  *    且 `draw_uncertain` 禁重 POST 机械锁按 scopeKey 独立隔离（主鱼 roundScopeKey(round)、子代理 jobId）。
  *  - ScopeStateTable 双层隔离（owner → scopeKey → state）：同会话交错 scopeKey 互不重置守卫 / 额度，
@@ -19,7 +18,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORK = mkdtempSync(join(tmpdir(), "yg-agent-bundle-"));
 after(() => rmSync(WORK, { recursive: true, force: true }));
 
-const { loadAgentBundle, loadAgentForkTemplate, loadAgentToolSpecs, loadPrompts } = await import("../src/prompt/index.ts");
+const { loadAgentBundle, loadAgentToolSpecs, loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { roundScopeKey, ScopeStateTable } = await import("../src/tools/kernel-scope.ts");
@@ -78,7 +77,7 @@ const CLICK_TOOL = {
 };
 
 // =====================================================================================
-// loadAgentBundle / loadAgentForkTemplate
+// loadAgentBundle
 // =====================================================================================
 
 test("loadAgentBundle：读 agents/<name>/system.md + tools.json（数组），返回 systemPrompt 与 Tool[]", () => {
@@ -156,16 +155,6 @@ test("loadAgentBundle：缺文件 / 空文件 / 非法 JSON / Schema 形状不�
 
   writeAgent("badshape4", { "system.md": "x", "tools.json": JSON.stringify([{ name: "t", description: "d", parameters: { type: "string" } }]) });
   assert.throws(() => loadAgentBundle(AGENTS_ROOT(), "badshape4"), /parameters/);
-});
-
-test("loadAgentForkTemplate：读 agents/<name>/fork.md；缺失或为空抛错（通用工具：仓库内已无生产 fork.md，用临时 fixture 守卫 runForkSubagent 契约）", () => {
-  writeAgent("fork-fixture", { "fork.md": "请把以下表情包打标：{{batch}}\n" });
-  assert.equal(loadAgentForkTemplate(AGENTS_ROOT(), "fork-fixture"), "请把以下表情包打标：{{batch}}");
-  assert.throws(() => loadAgentForkTemplate(AGENTS_ROOT(), "nope"), /缺少 agent 文件/);
-  writeAgent("empty-fork", { "fork.md": "" });
-  assert.throws(() => loadAgentForkTemplate(AGENTS_ROOT(), "empty-fork"), /agent 文件是空的/);
-  // 真实 agents/：meme-ingest 已是 Clean 多轮 bundle，不再有 fork.md
-  assert.throws(() => loadAgentForkTemplate(join(ROOT, "agents"), "meme-ingest"), /缺少 agent 文件/);
 });
 
 test("agents/ 清单：meme-ingest 工具 Schema 收编至 agents/worker/meme-ingest-tools.json，旧二级规划器目录与内核已退役，local-draw/look-tool.json 必加载", () => {
