@@ -23,6 +23,15 @@ import {
   validateAnimaQ35Templates,
 } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
+import {
+  Q35_NSFW_NEGATIVE_TOKENS,
+  Q35_NSFW_STYLE_SUFFIX,
+  buildQ35NsfwNegative,
+  isQ35NsfwRequest,
+  resolveQ35NsfwProfile,
+  resolveQ35NsfwSlots,
+  stripExplicitRatingTag,
+} from "../src/tools/draw/backends/anima3.8b-q35/nsfw.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
@@ -790,4 +799,118 @@ test("engine 模型与 LoRA 清单预检：兼容 AnimaQ35V3ClipLoader.input.opt
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
+});
+
+test("Q35 NSFW 判定：显式 nsfw 开关优先，核心 tag 回落识别（下划线 / 加权形态归一），nude 负向前瞻防误触", () => {
+  assert.equal(isQ35NsfwRequest({ nsfw: true, prompt: "1girl, solo, smile" }), true);
+  assert.equal(isQ35NsfwRequest({ nsfw: false, prompt: "completely nude, sex" }), false, "nsfw:false 强制保持 SFW");
+  assert.equal(
+    isQ35NsfwRequest({ prompt: "sensitive, 1girl, solo, white bikini, swimsuit, beach, cleavage, blush, hug, kiss, lingerie" }),
+    false,
+    "泳装 / 轻度擦边必须留在 SFW",
+  );
+  assert.equal(
+    isQ35NsfwRequest({ prompt: "1girl, nude lipstick, nude heels, unisex jacket, sussex street" }),
+    false,
+    "nude 修饰词与 unisex / sussex 不得误触",
+  );
+  for (const prompt of ["1girl, completely_nude, 1boy, doggy_style", "spread_pussy", "upright_straddle", "(sex:1.1)", "(sex)"]) {
+    assert.equal(isQ35NsfwRequest({ prompt }), true, prompt);
+  }
+  assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", description: "missionary sex" }), true);
+  assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", roleInject: "naked" }), true, "role.inject 参与回落判定");
+  assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", roleInject: "large_breasts, mature_female" }), false);
+});
+
+test("Q35 NSFW：正负向槽里的游离 explicit 评级 tag 只在 NSFW 模式被剥掉，其余 token（含 (sex) / claude_girl / inexplicit）原样保留", () => {
+  assert.equal(stripExplicitRatingTag("explicit, 1girl, completely nude, (sex)"), "1girl, completely nude, (sex)");
+  assert.equal(stripExplicitRatingTag("1girl, explicit, 1boy, (explicit:1.2), bed"), "1girl, 1boy, bed");
+  assert.equal(stripExplicitRatingTag("1girl, (sex), claude_girl, inexplicit"), "1girl, (sex), claude_girl, inexplicit");
+});
+
+test("Q35 NSFW 去油负向：17 词基线 + 正向（含下划线形态）冲突避让，只摘掉冲突词", () => {
+  assert.equal(Q35_NSFW_STYLE_SUFFIX, "flat colors, masterpiece, absurdres");
+  assert.deepEqual(
+    [...Q35_NSFW_NEGATIVE_TOKENS],
+    [
+      "worst quality", "low quality", "score_1", "score_2", "score_3", "blurry", "jpeg artifacts", "sketch", "pubic hair",
+      "old", "early", "mature female", "adult female", "dark theme", "large breasts", "shiny skin", "comic",
+    ],
+  );
+  const full = Q35_NSFW_NEGATIVE_TOKENS.join(", ");
+  assert.equal(
+    buildQ35NsfwNegative("1girl, solo, completely nude"),
+    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sketch, pubic hair, old, early, mature female, adult female, dark theme, large breasts, shiny skin, comic",
+  );
+  assert.equal(full, buildQ35NsfwNegative("1girl, solo, completely nude"));
+
+  const a = buildQ35NsfwNegative("1girl, huge_breasts, completely_nude, dark_theme");
+  assert.ok(!a.includes("large breasts"), a);
+  assert.ok(!a.includes("dark theme"), a);
+  for (const kept of ["shiny skin", "mature female", "old", "early", "comic", "sketch"]) assert.ok(a.includes(kept), `${kept} 应保留：${a}`);
+
+  const b = buildQ35NsfwNegative("1girl, mature_female, completely nude, comic");
+  assert.ok(!b.includes("mature female"), b);
+  assert.ok(!b.includes("adult female"), b);
+  assert.ok(!b.includes("comic"), b);
+  for (const kept of ["large breasts", "dark theme", "shiny skin"]) assert.ok(b.includes(kept), `${kept} 应保留：${b}`);
+
+  const c = buildQ35NsfwNegative("1girl, sketch, monochrome, nude");
+  assert.ok(!c.includes("sketch"), c);
+  for (const kept of ["comic", "shiny skin"]) assert.ok(c.includes(kept), `${kept} 应保留：${c}`);
+});
+
+test("Q35 NSFW 槽位：SFW 原样返回；NSFW 剥 explicit、无 description 时 pos 并入正文（尾压恒在最后）、role.inject 参与冲突避让、调用方 promptProfile 覆盖默认", () => {
+  const sfw = resolveQ35NsfwSlots({ prompt: "1girl, solo", description: "Golden sunlight.", body: ["1girl, solo"], pos: "sunset" });
+  assert.equal(sfw.active, false);
+  assert.deepEqual(sfw.body, ["1girl, solo"]);
+  assert.equal(sfw.pos, "sunset");
+  assert.deepEqual(sfw.afterSuffix, []);
+  assert.equal(sfw.promptProfile, undefined);
+  const sfwNoDesc = resolveQ35NsfwSlots({ prompt: "1girl, solo", description: "", body: ["1girl, solo"], pos: "sunset" });
+  assert.deepEqual(sfwNoDesc.afterSuffix, ["sunset"], "SFW 无 description 时 pos 仍走 afterSuffix");
+
+  const nsfw = resolveQ35NsfwSlots({
+    nsfw: true,
+    prompt: "explicit, 1girl, completely nude",
+    description: "",
+    body: ["explicit, 1girl, completely nude"],
+    pos: "explicit, sunlight",
+  });
+  assert.equal(nsfw.active, true);
+  assert.deepEqual(nsfw.body, ["1girl, completely nude", "sunlight"], "pos 并入正文 → 落在 styleSuffix 之前");
+  assert.equal(nsfw.pos, undefined);
+  assert.deepEqual(nsfw.afterSuffix, []);
+  assert.equal(nsfw.promptProfile?.qualityPrefix, "");
+  assert.equal(nsfw.promptProfile?.styleSuffix, Q35_NSFW_STYLE_SUFFIX);
+
+  const withDesc = resolveQ35NsfwSlots({
+    nsfw: true,
+    prompt: "explicit, 1girl, completely nude",
+    description: "On a bed.",
+    body: ["explicit, 1girl, completely nude"],
+    pos: "explicit, sunlight",
+  });
+  assert.deepEqual(withDesc.body, ["1girl, completely nude"]);
+  assert.equal(withDesc.pos, "sunlight", "有 description 时 pos 留在 tag 区（Description: 之前）");
+  assert.deepEqual(withDesc.afterSuffix, []);
+
+  const guarded = resolveQ35NsfwSlots({
+    nsfw: true,
+    prompt: "1girl, completely nude",
+    description: "",
+    body: ["1girl, completely nude"],
+    roleInject: "large_breasts",
+  });
+  assert.ok(!String(guarded.promptProfile?.negativeBaseline).includes("large breasts"), "role.inject 的 large breasts 不得被负向对抗");
+
+  const overridden = resolveQ35NsfwProfile({
+    nsfw: true,
+    prompt: "1girl, completely nude",
+    promptProfile: { qualityPrefix: "custom_pre", negativeBaseline: "custom_neg" },
+  });
+  assert.equal(overridden.active, true);
+  assert.equal(overridden.promptProfile?.qualityPrefix, "custom_pre");
+  assert.equal(overridden.promptProfile?.negativeBaseline, "custom_neg");
+  assert.equal(overridden.promptProfile?.styleSuffix, Q35_NSFW_STYLE_SUFFIX, "未定义的字段仍走 Q35 NSFW 默认");
 });
