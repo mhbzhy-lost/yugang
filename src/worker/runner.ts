@@ -22,11 +22,13 @@ import {
   runWithActivityWatchdog,
   withStreamIdleWatchdog,
 } from "../subagents/liveness.ts";
-import type { SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
+import type { SubagentInlineImage, SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
 import type { WorkerRunInput, WorkerRunResult } from "./types.ts";
 
 const DEFAULT_MAX_STEPS = 40;
 const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "image_search", "browser_browse"]);
+/** 单次 Worker 运行内允许滞留在上下文里的 inline 图块总数上限（滑动裁剪最早的带图 toolResult）。 */
+export const WORKER_MAX_INLINE_IMAGES = 10;
 
 interface StreamEventLike {
   readonly type?: string;
@@ -66,15 +68,57 @@ function toolCallsFromAssistantMessage(msg: AssistantMessage): ToolCall[] {
   return msg.content.filter((b): b is ToolCall => b.type === "toolCall");
 }
 
-function makeToolResultMessage(callId: string, toolName: string, text: string, isError: boolean): ToolResultMessage {
+function makeToolResultMessage(
+  callId: string,
+  toolName: string,
+  text: string,
+  isError: boolean,
+  images?: readonly SubagentInlineImage[],
+): ToolResultMessage {
   return {
     role: "toolResult",
     toolCallId: callId,
     toolName,
-    content: [{ type: "text", text }],
+    content: [
+      { type: "text", text },
+      ...(images ?? []).map((img) => ({ type: "image", data: img.data, mimeType: img.mimeType })),
+    ],
     isError,
     timestamp: Date.now(),
   } as ToolResultMessage;
+}
+
+/** 统计 messages 里所有 toolResult 的 image 块总数。 */
+function countInlineImageBlocks(messages: readonly Message[]): number {
+  let total = 0;
+  for (const msg of messages) {
+    if (msg.role !== "toolResult") continue;
+    const content = (msg as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if ((block as { type?: unknown })?.type === "image") total += 1;
+    }
+  }
+  return total;
+}
+
+/**
+ * 滑动图片裁剪：总图块数超 WORKER_MAX_INLINE_IMAGES 时，从最早的带图 toolResult 起原地剥掉它的 image 块
+ * （保留全部 text 块），直至总数回到上限内。不超上限时绝不改动历史消息，保前缀缓存。
+ */
+function trimInlineImageBlocks(messages: Message[]): void {
+  let total = countInlineImageBlocks(messages);
+  if (total <= WORKER_MAX_INLINE_IMAGES) return;
+  for (const msg of messages) {
+    if (total <= WORKER_MAX_INLINE_IMAGES) break;
+    if (msg.role !== "toolResult") continue;
+    const content = (msg as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    const images = content.filter((block) => (block as { type?: unknown })?.type === "image");
+    if (images.length === 0) continue;
+    (msg as { content: unknown }).content = content.filter((block) => (block as { type?: unknown })?.type !== "image");
+    total -= images.length;
+  }
 }
 
 function usageFromMessage(
@@ -152,6 +196,9 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
     if (input.signal.aborted) return mkResult("aborted", "", "aborted");
 
     const model = input.models.getModel(candidate.provider, candidate.id);
+    const modelSupportsImage =
+      Array.isArray((model as { input?: unknown })?.input) &&
+      ((model as { input: readonly unknown[] }).input.includes("image"));
     const messages: Message[] = [
       { role: "user", content: input.task, timestamp: Date.now() } as Message,
     ];
@@ -342,7 +389,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             try {
               const idleMs = tool.stallIdleMs ?? input.toolStallIdleMs ?? DEFAULT_TOOL_STALL_IDLE_MS;
               res = await runWithActivityWatchdog(
-                ({ signal, heartbeat }) => Promise.resolve(tool.execute(tc.args, { signal, step, heartbeat })),
+                ({ signal, heartbeat }) => Promise.resolve(tool.execute(tc.args, { signal, step, heartbeat, supportsImage: modelSupportsImage })),
                 { outerSignal: input.signal, idleMs },
               );
             } catch (err) {
@@ -373,8 +420,9 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             for (const p of res.mediaPaths ?? []) mediaPaths.add(p);
           }
           messages.push(
-            makeToolResultMessage(tc.id, tc.name, redactText(res.text, input.extraSecrets), res.isError === true),
+            makeToolResultMessage(tc.id, tc.name, redactText(res.text, input.extraSecrets), res.isError === true, res.images),
           );
+          if (res.images && res.images.length > 0) trimInlineImageBlocks(messages);
           if (res.stop && !res.isError) {
             finalText = res.terminalSummary ?? res.text;
             stoppedByTool = true;

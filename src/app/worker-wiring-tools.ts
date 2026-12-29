@@ -289,7 +289,7 @@ export function createProductionWorkerToolset({
   // 8. 脱耦内核工具（recall_messages / screenshot_messages / remind），共享回合级 recalledMessageIds
   const recalledMessageIds = new Set<string>();
   const extraTools: SubagentTool[] = [];
-  if (!policy.chatDrawFastOnly && pkg?.models && (pkg.visionModelOf?.(input.conversationId) ?? pkg.visionModel)) {
+  if (!policy.chatDrawFastOnly && pkg) {
     extraTools.push(
       createWorkerLookTool({
         deps: pkg,

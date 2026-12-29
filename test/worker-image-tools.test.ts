@@ -15,10 +15,12 @@ import {
   createWorkerLookTool,
 } from "../src/worker/image-tools.ts";
 import { chatSandboxRoot } from "../src/channel/chat-sandbox.ts";
+import { shrinkForModelAsync } from "../src/media/shrink-image.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
+import sharp from "sharp";
 
 /** 最小合法 1x1 PNG 字节（含合法 PNG 头 + IHDR + IDAT + IEND）。 */
 const TINY_PNG = Buffer.from(
@@ -387,6 +389,77 @@ test("Worker image_search / fetch_image / look 端到端组合与权限隔离", 
 
     const lookedInbox = await lookTool.execute({ ref: "meme-inbox/secret.png" }, ctx);
     assert.equal(lookedInbox.isError, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+const TINY_GIF = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+
+test("createWorkerLookTool: supportsImage=true 走原生直看（零 describe），缩图严格传 { file, signal }；缺省 / false 回退外置转述", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-wlook-direct-"));
+  const mediaRoot = join(dir, "media");
+  const sandboxRoot = join(dir, "sandbox");
+  const chatKey = "qq:group:10001";
+  const chatRoot = chatSandboxRoot(sandboxRoot, chatKey)!;
+  mkdirSync(join(chatRoot, "inbound"), { recursive: true });
+  const bigPath = join(chatRoot, "inbound", "big.png");
+  writeFileSync(bigPath, await sharp({ create: { width: 1920, height: 1080, channels: 3, background: { r: 10, g: 20, b: 30 } } }).png().toBuffer());
+  writeFileSync(join(chatRoot, "inbound", "anim.gif"), TINY_GIF);
+
+  try {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    let describeCalls = 0;
+    const lookTool = createWorkerLookTool({
+      deps: {
+        prompts,
+        mediaRoot,
+        sandboxRoot,
+        models: {} as never,
+        visionModel: { provider: "p", modelId: "m" },
+      } as unknown as ToolPackageDeps,
+      conversationId: "conv-direct",
+      chatKey,
+      isMaster: false,
+      lookDisabled: () => false,
+      describe: async () => {
+        describeCalls += 1;
+        return { ok: true, text: "外置视觉转述文本" };
+      },
+    });
+    const signal = new AbortController().signal;
+
+    // 1) 静态图 + supportsImage=true：零 describe、直回 images，且缩图真按 { file, signal } 调（与直接调用逐字节一致）
+    const directStatic = await lookTool.execute({ ref: "inbound/big.png" }, { signal, step: 1, supportsImage: true });
+    assert.equal(directStatic.isError, undefined, directStatic.text);
+    assert.equal(describeCalls, 0, "原生直看绝不调用 describeFn");
+    assert.equal(directStatic.images?.length, 1);
+    assert.match(directStatic.text, /inbound\/big\.png/);
+    const expected = await shrinkForModelAsync({ file: bigPath });
+    assert.equal(expected.ok, true);
+    if (expected.ok) {
+      assert.equal(directStatic.images![0]!.mimeType, expected.mimeType, "必须走压缩结果而非原图回退（传参 Bug 会退化成原图）");
+      assert.equal(directStatic.images![0]!.data, expected.buffer.toString("base64"));
+    }
+
+    // 2) GIF + supportsImage=true：抽帧成功走多帧 look_direct_gif，抽帧失败回退单张原图 look_direct，两种都零 describe
+    const directGif = await lookTool.execute({ ref: "inbound/anim.gif" }, { signal, step: 1, supportsImage: true });
+    assert.equal(directGif.isError, undefined, directGif.text);
+    assert.equal(describeCalls, 0, "原生直看绝不调用 describeFn");
+    assert.ok((directGif.images?.length ?? 0) >= 1);
+    assert.ok((directGif.images?.length ?? 0) <= 4);
+    assert.match(directGif.text, /inbound\/anim\.gif/);
+
+    // 3) 缺省 / false：回退外置 describeFn 转述，零 inline 图
+    const fallback = await lookTool.execute({ ref: "inbound/big.png" }, { signal, step: 1 });
+    assert.equal(fallback.isError, undefined, fallback.text);
+    assert.equal(describeCalls, 1);
+    assert.equal(fallback.images, undefined);
+    assert.match(fallback.text, /外置视觉转述文本/);
+
+    const fallbackFalse = await lookTool.execute({ ref: "inbound/big.png" }, { signal, step: 1, supportsImage: false });
+    assert.equal(fallbackFalse.isError, undefined, fallbackFalse.text);
+    assert.equal(describeCalls, 2);
+    assert.equal(fallbackFalse.images, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

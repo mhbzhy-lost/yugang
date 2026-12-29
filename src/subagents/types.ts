@@ -35,6 +35,14 @@ export interface SubagentToolContext {
   readonly step: number;
   /** 嵌套子代理或长耗时工具的进度心跳：每次调用重置外层单步无进展看门狗。 */
   readonly heartbeat?: () => void;
+  /** 当前候选模型是否原生支持看图（`model.input` 含 `"image"`）：true 时工具可直回 inline 图块，零外置视觉转述。 */
+  readonly supportsImage?: boolean;
+}
+
+/** 工具直回的 inline 图块（原生多模态 Worker 亲眼看图，零外置视觉转述）。 */
+export interface SubagentInlineImage {
+  readonly data: string;
+  readonly mimeType: string;
 }
 
 export interface SubagentToolResult {
@@ -55,6 +63,8 @@ export interface SubagentToolResult {
   readonly verifiedUrls?: readonly string[];
   /** 工具产出的媒体引用：相对 mediaRoot 的路径（如 `sandbox/<安全名>`、`eh/<文件>`），供 `say_media` / `look` 直接使用；绝不吐绝对路径。 */
   readonly mediaPaths?: readonly string[];
+  /** 工具直回的 inline 图块：运行器在 toolResult 的 text 块之后追加 `{ type: "image" }` 块（仅模型原生支持看图时产出）。 */
+  readonly images?: readonly SubagentInlineImage[];
 }
 
 export type SubagentToolExecutor = (args: Record<string, unknown>, ctx: SubagentToolContext) => Promise<SubagentToolResult> | SubagentToolResult;

@@ -1064,3 +1064,113 @@ test("ReviewFix(F-c9ddd8afcd3b & F-d8de57a7c1a4): 末步恰逢外部 abort 必�
   assert.equal(resTruncWrap.status, "failed");
   assert.equal(resTruncWrap.rawText, "");
 });
+test("runWorkerTurn: model.input 含 image 时透传 supportsImage=true、把 res.images 写进 toolResult content，并在超上限时滑动剥离最早的图块（保留全部文本）", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "10001", isMaster: true })!;
+  const seenSupports: (boolean | undefined)[] = [];
+  let lastMessages: Array<{ role?: string; content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }> }> = [];
+  let step = 0;
+
+  const res = await runWorkerTurn({
+    conversationId: "conv-img",
+    jobId: "job-img",
+    task: "看图",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    systemPrompt: "你是后台 Worker。",
+    tools: [
+      {
+        name: "look",
+        description: "look",
+        parameters: { type: "object", properties: {} },
+        execute: async (_args: Record<string, unknown>, ctx: { supportsImage?: boolean }) => {
+          seenSupports.push(ctx.supportsImage);
+          const n = seenSupports.length;
+          return { text: `seen-${n}`, images: [{ data: `IMG${n}`, mimeType: "image/jpeg" }] };
+        },
+      },
+    ] as never,
+    models: {
+      getModel: (provider: string, id: string) => ({ provider, id, input: ["text", "image"] }),
+    } as never,
+    candidateModels: [{ provider: "p1", id: "m-img" }],
+    streamFn: async function* (_model: unknown, context: unknown) {
+      step += 1;
+      lastMessages = JSON.parse(JSON.stringify((context as { messages: unknown[] }).messages)) as typeof lastMessages;
+      if (step === 1) {
+        for (let i = 1; i <= 12; i += 1) yield { type: "tool_call", id: `tc-${i}`, name: "look", args: {} };
+        yield { type: "done", text: "", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+      } else {
+        yield { type: "done", text: "完成", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+      }
+    },
+  });
+
+  assert.equal(res.status, "ok", res.error ?? "");
+  assert.equal(seenSupports.length, 12);
+  assert.ok(seenSupports.every((s) => s === true), "model.input 含 image 必须透传 supportsImage=true");
+
+  const toolResults = lastMessages.filter((m) => m.role === "toolResult");
+  assert.equal(toolResults.length, 12);
+  const imageBlocks = toolResults.flatMap((m) => (m.content ?? []).filter((b) => b.type === "image"));
+  assert.equal(imageBlocks.length, 10, "滑动裁剪后只保留最近 10 张图");
+  assert.deepEqual(
+    imageBlocks.map((b) => b.data),
+    ["IMG3", "IMG4", "IMG5", "IMG6", "IMG7", "IMG8", "IMG9", "IMG10", "IMG11", "IMG12"],
+  );
+  assert.deepEqual(imageBlocks.map((b) => b.mimeType), Array.from({ length: 10 }, () => "image/jpeg"));
+  // 全部文本块保留；被剥离的早期 toolResult 只剩文本
+  const texts = toolResults.map((m) => (m.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join(""));
+  assert.deepEqual(texts, Array.from({ length: 12 }, (_, i) => `seen-${i + 1}`));
+  assert.equal((toolResults[0]!.content ?? []).filter((b) => b.type === "image").length, 0);
+  assert.equal((toolResults[1]!.content ?? []).filter((b) => b.type === "image").length, 0);
+  // text 块在 image 块之前
+  for (const m of toolResults.filter((x) => (x.content ?? []).some((b) => b.type === "image"))) {
+    assert.equal(m.content![0]!.type, "text");
+  }
+});
+
+test("runWorkerTurn: model.input 仅 text 时透传 supportsImage=false", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "10001", isMaster: true })!;
+  const seenSupports: (boolean | undefined)[] = [];
+  let step = 0;
+
+  const res = await runWorkerTurn({
+    conversationId: "conv-noimg",
+    jobId: "job-noimg",
+    task: "看图",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    systemPrompt: "你是后台 Worker。",
+    tools: [
+      {
+        name: "look",
+        description: "look",
+        parameters: { type: "object", properties: {} },
+        execute: async (_args: Record<string, unknown>, ctx: { supportsImage?: boolean }) => {
+          seenSupports.push(ctx.supportsImage);
+          return { text: "ok" };
+        },
+      },
+    ] as never,
+    models: {
+      getModel: (provider: string, id: string) => ({ provider, id, input: ["text"] }),
+    } as never,
+    candidateModels: [{ provider: "p1", id: "m-text" }],
+    streamFn: async function* () {
+      step += 1;
+      if (step === 1) {
+        yield { type: "tool_call", id: "tc-1", name: "look", args: {} };
+        yield { type: "done", text: "", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+      } else {
+        yield { type: "done", text: "完成", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+      }
+    },
+  });
+
+  assert.equal(res.status, "ok", res.error ?? "");
+  assert.deepEqual(seenSupports, [false]);
+});

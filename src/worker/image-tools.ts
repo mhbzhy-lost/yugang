@@ -30,7 +30,7 @@ import { describeImage, isDescribeFiltered } from "../media/describe.ts";
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { isEhDomainUrl } from "../subagents/eh/url.ts";
-import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
+import type { SubagentInlineImage, SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 import { isLookDisabled, LOOK_INLINE_RAW_FALLBACK_MAX_BYTES, readLookImage } from "../tools/look/tool.ts";
 import type { ToolPackageDeps } from "../tools/types.ts";
 import { loadDefaultMessages, renderPromptMessage, requireMessage } from "../prompt/index.ts";
@@ -385,19 +385,33 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
 
       let b64: string;
       let sendMime: string;
+      const direct = ctx.supportsImage === true;
       if (mime === "image/gif") {
-        const plan = await extractGifFramesAsync(real, 4, ctx.signal).catch(() => null);
+        const plan = await extractGifFramesAsync(real, 4, { shrink: shrinkForModelAsync, signal: ctx.signal }).catch(() => null);
         if (plan && plan.frames.length > 0) {
+          if (direct) {
+            const frames = plan.frames.slice(0, 4).map((data): SubagentInlineImage => ({ data, mimeType: "image/jpeg" }));
+            return {
+              text: renderPromptMessage(messages, "look_direct_gif", { ref, count: String(frames.length) }),
+              images: frames,
+            };
+          }
           b64 = plan.frames[0]!;
           sendMime = "image/jpeg";
         } else if (bytes.byteLength <= LOOK_INLINE_RAW_FALLBACK_MAX_BYTES) {
+          if (direct) {
+            return {
+              text: renderPromptMessage(messages, "look_direct", { ref }),
+              images: [{ data: bytes.toString("base64"), mimeType: mime }],
+            };
+          }
           b64 = bytes.toString("base64");
           sendMime = mime;
         } else {
           return { isError: true, text: renderPromptMessage(messages, "worker_image_gif_too_large", { ref }) };
         }
       } else {
-        const shrunk = await shrinkForModelAsync(real, ctx.signal);
+        const shrunk = await shrinkForModelAsync({ file: real, signal: ctx.signal });
         if (shrunk.ok) {
           b64 = shrunk.buffer.toString("base64");
           sendMime = shrunk.mimeType;
@@ -406,6 +420,12 @@ export function createWorkerLookTool(opts: WorkerLookToolOptions): SubagentTool 
           sendMime = mime;
         } else {
           return { isError: true, text: renderPromptMessage(messages, "worker_image_preprocess_failed", { reason: shrunk.reason, ref }) };
+        }
+        if (direct) {
+          return {
+            text: renderPromptMessage(messages, "look_direct", { ref }),
+            images: [{ data: b64, mimeType: sendMime }],
+          };
         }
       }
 
