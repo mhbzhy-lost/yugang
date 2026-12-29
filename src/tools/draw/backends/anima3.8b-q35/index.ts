@@ -43,6 +43,7 @@ import {
   stripRoleSubjectTags,
 } from "../anima-primitives.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../types.ts";
+import { resolveQ35NsfwSlots } from "./nsfw.ts";
 
 export interface AnimaQ35Templates {
   readonly singleFast: Graph;
@@ -476,22 +477,22 @@ function descriptionTextOf(request: DrawBuildRequest): string {
  * 双槽：`request.description` 非空时 `Description: <description>` 是正文最后一段（`, ` 衔接，tag 区含 role.inject 在它之前），pos 直通词先并入 tag 区。
  */
 function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
-  const stripScoreTags = request.promptProfile?.stripScoreTags;
   const description = descriptionTextOf(request);
+  const slots = resolveQ35NsfwSlots({ nsfw: request.nsfw, prompt: request.prompt, description, body, pos: request.pos, roleInject: request.role?.inject, promptProfile: request.promptProfile });
   g[POSITIVE_NODE_ID].inputs.prompt = renderPromptTemplate(
     String(g[POSITIVE_NODE_ID].inputs.prompt),
-    description ? appendDescriptionSegment([...body, request.pos], description) : body,
+    description ? appendDescriptionSegment([...slots.body, slots.pos], description) : slots.body,
     {
-      stripScoreTags,
-      prefixOverride: request.promptProfile?.qualityPrefix,
-      suffixOverride: request.promptProfile?.styleSuffix,
-      afterSuffix: description ? [] : [request.pos],
+      stripScoreTags: slots.promptProfile?.stripScoreTags,
+      prefixOverride: slots.promptProfile?.qualityPrefix,
+      suffixOverride: slots.promptProfile?.styleSuffix,
+      afterSuffix: slots.afterSuffix,
     },
   );
   g[NEGATIVE_NODE_ID].inputs.prompt = renderNegativeTemplate(String(g[NEGATIVE_NODE_ID].inputs.prompt), {
-    overrideBase: request.promptProfile?.negativeBaseline,
+    overrideBase: slots.promptProfile?.negativeBaseline,
     neg: request.neg,
-    stripScoreTags,
+    stripScoreTags: slots.promptProfile?.stripScoreTags,
   });
 }
 

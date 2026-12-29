@@ -914,3 +914,49 @@ test("Q35 NSFW 槽位：SFW 原样返回；NSFW 剥 explicit、无 description �
   assert.equal(overridden.promptProfile?.negativeBaseline, "custom_neg");
   assert.equal(overridden.promptProfile?.styleSuffix, Q35_NSFW_STYLE_SUFFIX, "未定义的字段仍走 Q35 NSFW 默认");
 });
+
+test("双模式切换：NSFW 激活时（显式 nsfw:true 或核心 tag 回落）Q35 剥 explicit、丢默认画质前缀、挂平涂尾压并换去油负向；nsfw:false 强制 SFW 零漂移", () => {
+  const base = { mode: "single" as const, fast: false, hd: false, width: 1200, height: 1600 };
+  const sfw = anima38bQ35Backend.buildGraph({ ...base, prompt: "1girl, smile" }).graph;
+  assert.equal(sfw["7"]!.inputs.prompt, pos("1girl, smile"), "默认 SFW 逐字不变");
+  assert.equal(sfw["8"]!.inputs.prompt, neg(), "SFW 负向沿用该档 JSON 基线");
+
+  const auto = anima38bQ35Backend.buildGraph({ ...base, prompt: "explicit, 1girl, completely nude, bed" }).graph;
+  assert.equal(auto["7"]!.inputs.prompt, "1girl, completely nude, bed, flat colors, masterpiece, absurdres");
+  assert.equal(auto["8"]!.inputs.prompt, [...Q35_NSFW_NEGATIVE_TOKENS].join(", "));
+
+  const forced = anima38bQ35Backend.buildGraph({ ...base, nsfw: true, prompt: "1girl, smile" }).graph;
+  assert.equal(forced["7"]!.inputs.prompt, "1girl, smile, flat colors, masterpiece, absurdres");
+  assert.equal(forced["8"]!.inputs.prompt, [...Q35_NSFW_NEGATIVE_TOKENS].join(", "));
+
+  const off = anima38bQ35Backend.buildGraph({ ...base, nsfw: false, prompt: "explicit, 1girl, completely nude, bed" }).graph;
+  assert.equal(off["7"]!.inputs.prompt, pos("explicit, 1girl, completely nude, bed"), "nsfw:false 强制保持 SFW");
+  assert.equal(off["8"]!.inputs.prompt, neg());
+});
+
+test("双模式槽位：NSFW 下 pos 直通词与 role.inject 参与冲突避让、Description: 恒在 styleSuffix 之前、neg 直通词追加在去油负向之后", () => {
+  const base = { mode: "single" as const, fast: false, hd: false, width: 1200, height: 1600 };
+  const withDesc = anima38bQ35Backend.buildGraph({
+    ...base,
+    nsfw: true,
+    prompt: "explicit, 1girl, completely nude",
+    description: "On a bed.",
+    pos: "explicit, sunlight",
+    neg: "extra_bad",
+    role: { inject: "large_breasts, claude_girl" },
+  }).graph;
+  const p = String(withDesc["7"]!.inputs.prompt);
+  assert.ok(!p.includes("explicit"), p);
+  assert.ok(p.endsWith("Description: On a bed. flat colors, masterpiece, absurdres"), p);
+  assert.ok(p.indexOf("sunlight") < p.indexOf("Description:"), p);
+  assert.ok(p.indexOf("large_breasts") < p.indexOf("Description:"), p);
+  const n = String(withDesc["8"]!.inputs.prompt);
+  assert.ok(!n.includes("large breasts"), n);
+  assert.ok(n.startsWith("worst quality, low quality"), n);
+  assert.ok(n.endsWith(", extra_bad"), n);
+
+  const noDesc = anima38bQ35Backend.buildGraph({ ...base, nsfw: true, prompt: "1girl, completely nude", pos: "explicit, sunlight" }).graph;
+  const p2 = String(noDesc["7"]!.inputs.prompt);
+  assert.ok(!p2.includes("explicit"), p2);
+  assert.ok(p2.endsWith(", sunlight, flat colors, masterpiece, absurdres"), p2);
+});

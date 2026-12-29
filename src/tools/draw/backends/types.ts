@@ -77,6 +77,8 @@ export interface DrawBuildRequest {
   /** 入站 `neg:` 直通词：追加在底模负向词之后。 */
   readonly neg?: string;
   readonly promptProfile?: DrawPromptProfile;
+  /** 可选：显式 NSFW 开关（true 强制开 / false 强制关）；缺省由后端按核心 tag 回落判定。 */
+  readonly nsfw?: boolean;
   /** 角色卡模式：按序传入已上传 ComfyUI input 的参考图名（最多 6 张：角色卡 1–3 + 风格锚点 3）。 */
   readonly cardRefNames?: readonly string[];
   /** 角色卡模式：轻抛光 LoRA 列表（默认 0.45，0.4–0.6，最多 3 枚）。 */
