@@ -61,7 +61,7 @@ const NEW_CATEGORIES = [
   "speaker_mixed_beat",
 ] as const;
 
-const ROUTES: readonly RouterRoute[] = ["ignore", "speaker", "worker"];
+const ROUTES: readonly RouterRoute[] = ["ignore", "speaker", "worker", "draw"];
 
 function makeResult(overrides: Partial<RouterEvalCaseResult> & Pick<RouterEvalCaseResult, "id" | "expected" | "actual">): RouterEvalCaseResult {
   return {
@@ -98,8 +98,11 @@ test("router-golden.jsonl：88 条、schema 完整、分片 44/44 平衡、id �
       assert.ok(item.msgId.length > 0 && item.speakerName.length > 0, `${sample.id} 消息字段缺失`);
       assert.equal(typeof item.text, "string", `${sample.id} text 必须字符串`);
     }
-    if (sample.expectedRoute === "worker") {
-      assert.equal(sample.mustAnswer, true, `${sample.id} worker 期望必须落在 @ 必答拍`);
+    if (sample.expectedRoute === "worker" || sample.expectedRoute === "draw") {
+      assert.equal(sample.mustAnswer, true, `${sample.id} ${sample.expectedRoute} 期望必须落在 @ 必答拍`);
+    }
+    if (sample.category === "worker_draw") {
+      assert.equal(sample.expectedRoute, "draw", `${sample.id} worker_draw 必须期望 draw 路由`);
     }
   }
 });
@@ -119,10 +122,11 @@ test("router-golden.jsonl：两个分片各自独立覆盖全部关键 category�
         `${split} 的 ${category} 必须正好 2 条`,
       );
     }
-    // 无 @ 高危反例必须期望非 worker
+    // 无 @ 高危反例必须期望非 worker / draw
     for (const sample of inSplit.filter((item) => item.category === "negative_no_mention")) {
       assert.equal(sample.mustAnswer, false, `${sample.id} 必须是无 @ 拍`);
       assert.notEqual(sample.expectedRoute, "worker", `${sample.id} 无 @ 拍绝不能期望 worker`);
+      assert.notEqual(sample.expectedRoute, "draw", `${sample.id} 无 @ 拍绝不能期望 draw`);
     }
     // 口语收图必须断言表情库语义
     for (const sample of inSplit.filter((item) => item.category === "worker_meme_oral")) {

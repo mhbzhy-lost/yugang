@@ -35,7 +35,7 @@ import type { SubagentModelRef, SubagentUsageEntry } from "../src/subagents/type
 
 // ───────────────────────── 数据集 ─────────────────────────
 
-export const ROUTES = ["ignore", "speaker", "worker"] as const;
+export const ROUTES = ["ignore", "speaker", "worker", "draw"] as const;
 export type RouterRoute = (typeof ROUTES)[number];
 
 export type RouterEvalSplit = "calibration" | "holdout";
@@ -162,7 +162,7 @@ export function parseRouterGoldenLine(line: string, lineNo: number): RouterGolde
   if (!Array.isArray(raw.recentContext)) throw new Error(`${where}.recentContext 必须为数组`);
   if (!Array.isArray(raw.beatMessages) || raw.beatMessages.length === 0) throw new Error(`${where}.beatMessages 必须为非空数组`);
   const expectedRoute = raw.expectedRoute;
-  if (expectedRoute !== "ignore" && expectedRoute !== "speaker" && expectedRoute !== "worker") {
+  if (expectedRoute !== "ignore" && expectedRoute !== "speaker" && expectedRoute !== "worker" && expectedRoute !== "draw") {
     throw new Error(`${where}.expectedRoute 非法`);
   }
   let lastSelfLine: RouterGoldenSample["lastSelfLine"];
@@ -367,12 +367,13 @@ export function addTokens(a: RouterEvalTokenUsage, b: RouterEvalTokenUsage): Rou
   };
 }
 
-/** 3×3 混淆矩阵：matrix[actual][expected]。 */
+/** 4×4 混淆矩阵：matrix[actual][expected]。 */
 export function confusionMatrixOf(results: readonly RouterEvalCaseResult[]): ConfusionMatrix {
   const matrix: Record<RouterRoute, Record<RouterRoute, number>> = {
-    ignore: { ignore: 0, speaker: 0, worker: 0 },
-    speaker: { ignore: 0, speaker: 0, worker: 0 },
-    worker: { ignore: 0, speaker: 0, worker: 0 },
+    ignore: { ignore: 0, speaker: 0, worker: 0, draw: 0 },
+    speaker: { ignore: 0, speaker: 0, worker: 0, draw: 0 },
+    worker: { ignore: 0, speaker: 0, worker: 0, draw: 0 },
+    draw: { ignore: 0, speaker: 0, worker: 0, draw: 0 },
   };
   for (const result of results) matrix[result.actual][result.expected] += 1;
   return matrix;
@@ -389,8 +390,8 @@ function round4(value: number): number {
 /** 非对称代价指标：worker 误派（FP）与漏派（FN）分开计数。 */
 export function workerMetricsOf(matrix: ConfusionMatrix): WorkerMetrics {
   const tp = matrix.worker.worker;
-  const fp = matrix.worker.ignore + matrix.worker.speaker;
-  const fn = matrix.ignore.worker + matrix.speaker.worker;
+  const fp = matrix.worker.ignore + matrix.worker.speaker + matrix.worker.draw;
+  const fn = matrix.ignore.worker + matrix.speaker.worker + matrix.draw.worker;
   const precision = ratio(tp, tp + fp);
   const recall = ratio(tp, tp + fn);
   const f1 = precision + recall === 0 ? 0 : (2 * precision * recall) / (precision + recall);
@@ -595,8 +596,8 @@ export function mockDecisionOf(sample: RouterGoldenSample): MockDecision {
     || EH_RE.test(clean)
     || SANDBOX_RE.test(clean)
     || OPS_RE.test(clean)
-    || DRAW_RE.test(clean)
     || SEARCH_RE.test(clean);
+  const drawIntent = DRAW_RE.test(clean) && !MEME_RE.test(clean) && !EH_RE.test(clean) && !SANDBOX_RE.test(clean) && !OPS_RE.test(clean);
   if (!sample.mustAnswer) {
     const s = sample.snapshot ?? {};
     const beats = sample.beatMessages;
@@ -610,7 +611,8 @@ export function mockDecisionOf(sample: RouterGoldenSample): MockDecision {
         return { route: "ignore", reason: "mock_banter" };
       }
     }
-    // 故意在无 @ 拍输出 worker，用来验证生产硬闸一定把它拦回 speaker
+    // 故意在无 @ 拍输出 worker / draw，用来验证生产硬闸一定把它拦回 speaker
+    if (drawIntent) return { route: "draw", reason: "mock_draw_no_mention", task: mockTaskOf(clean) };
     if (workerIntent) return { route: "worker", reason: "mock_intent_no_mention", task: mockTaskOf(clean) };
     if (!hasBotAddress) {
       const allShortFiller = beats.length > 0 && beats.every((item) => {
@@ -625,6 +627,7 @@ export function mockDecisionOf(sample: RouterGoldenSample): MockDecision {
   if (hasLink && !INBOUND_RE.test(clean) && !EH_RE.test(clean) && !SANDBOX_RE.test(clean)) {
     return { route: "speaker", reason: "mock_link_chat" };
   }
+  if (drawIntent) return { route: "draw", reason: "mock_draw_intent", task: mockTaskOf(clean) };
   if (workerIntent) return { route: "worker", reason: "mock_intent", task: mockTaskOf(clean) };
   return { route: "speaker", reason: "mock_chat" };
 }
@@ -690,6 +693,7 @@ const MOCK_CANDIDATES: readonly SubagentModelRef[] = [{ provider: "mock", modelI
 function hardGateViolationsOf(sample: RouterGoldenSample, decision: GroupRouterDecision): string[] {
   const violations: string[] = [];
   if (!sample.mustAnswer && decision.route === "worker") violations.push("无 @ 拍派出了 worker");
+  if (!sample.mustAnswer && decision.route === "draw") violations.push("无 @ 拍派出了 draw");
   if (sample.mustAnswer && decision.route === "ignore") violations.push("@ 必答拍被判 ignore");
   return violations;
 }
@@ -747,9 +751,9 @@ async function runCase(sample: RouterGoldenSample, ctx: CaseContext): Promise<Ro
   });
   const latencyMs = Math.round(performance.now() - started);
   const rawRoute = rawText.trim().length > 0 ? parseRouterJson(rawText)?.route : undefined;
-  const task = decision.route === "worker" ? decision.task : undefined;
+  const task = decision.route === "worker" || decision.route === "draw" ? decision.task : undefined;
   const fidelityAssertions = (sample.taskMustMatch?.length ?? 0) + (sample.taskMustNotMatch?.length ?? 0);
-  const fidelityChecked = decision.route === "worker" && fidelityAssertions > 0;
+  const fidelityChecked = (decision.route === "worker" || decision.route === "draw") && fidelityAssertions > 0;
   const fidelityFailures = fidelityChecked ? checkTaskFidelity(task, sample.taskMustMatch, sample.taskMustNotMatch) : [];
   const hardGateViolations = hardGateViolationsOf(sample, decision);
   const actual = routeOf(decision);
@@ -843,10 +847,10 @@ function renderSplit(report: SplitReport): string {
   lines.push(`── ${report.split} ──`);
   lines.push(`Total ${report.total}  Accuracy ${(report.accuracy * 100).toFixed(1)}%  (correct ${report.correct}/${report.total})`);
   lines.push(`混淆矩阵（行=actual，列=expected）`);
-  lines.push(`${pad("", 9)}${pad("ignore", 9)}${pad("speaker", 9)}${pad("worker", 9)}`);
+  lines.push(`${pad("", 9)}${pad("ignore", 9)}${pad("speaker", 9)}${pad("worker", 9)}${pad("draw", 9)}`);
   for (const actual of ROUTES) {
     const row = report.confusion[actual];
-    lines.push(`${pad(actual, 9)}${pad(String(row.ignore), 9)}${pad(String(row.speaker), 9)}${pad(String(row.worker), 9)}`);
+    lines.push(`${pad(actual, 9)}${pad(String(row.ignore), 9)}${pad(String(row.speaker), 9)}${pad(String(row.worker), 9)}${pad(String(row.draw), 9)}`);
   }
   const w = report.worker;
   lines.push(`worker P/R/F1 = ${w.precision} / ${w.recall} / ${w.f1}  (TP ${w.tp} FP ${w.fp} FN ${w.fn})`);
