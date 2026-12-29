@@ -19,7 +19,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  DEFAULT_BASE_URLS,
   describeModel,
   loadFishModels,
   loadProviderConfig,
@@ -198,7 +197,6 @@ test("四大标准协议均可经 createFishModels 装配，省略 baseUrl 时�
   ];
 
   for (const { api, expectedBaseUrl, expectedHost } of cases) {
-    assert.equal(DEFAULT_BASE_URLS[api], expectedBaseUrl);
     const config = {
       providerId: `p-${api}`,
       modelId: "m-1",

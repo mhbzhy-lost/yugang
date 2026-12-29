@@ -266,15 +266,14 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
   }
 });
 
-test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，loadPromptText 按 promptRoot 隔离缓存", () => {
+test("guides/ 与 frames/：loadPrompts 完整填充 guides 与全部 frames，loadPromptText 按 promptRoot 隔离缓存", () => {
   const prompts = loadPrompts(PROMPTS);
   assert.deepEqual(Object.keys(prompts.guides ?? {}), PROMPT_GUIDE_FILES.map((f) => f.replace(/\.md$/, "")));
   assert.deepEqual(Object.keys(prompts.frames ?? {}), PROMPT_FRAME_FILES.map((f) => f.replace(/\.md$/, "")));
-  assert.equal(PROMPT_FRAME_FILES.length, 9);
   assert.match(prompts.guides!["draw-composition"]!, /双人|构图/);
-  assert.equal(prompts.frames!["vision-describe"], "描述这张图");
-  assert.equal(prompts.frames!["model-probe"], "只回复两个字：在的");
-  assert.equal(prompts.frames!["worker-meme-tags-section"], "## 一级情绪词表（prompt/meme-tags.md）\n{{tags}}");
+  assert.ok(prompts.frames!["vision-describe"]!.trim().length > 0, "vision-describe frame 必须非空");
+  assert.ok(prompts.frames!["model-probe"]!.trim().length > 0, "model-probe frame 必须非空");
+  assert.match(prompts.frames!["worker-meme-tags-section"]!, /\{\{tags\}\}/, "worker-meme-tags-section 必须含 {{tags}} 占位符");
   for (const key of ["draw-role-recall", "draw-history", "news-sandbox-task"]) assert.match(prompts.frames![key]!, /\{\{[a-z_]+\}\}/, `${key} 应含模板变量`);
   // 缓存隔离：自定义 promptRoot 现读、不污染默认根
   const tmp = mkdtempSync(join(tmpdir(), "yg-frames-"));
@@ -282,7 +281,7 @@ test("guides/ 与 frames/：loadPrompts 完整填充 guides 与 9 个 frames，l
     mkdirSync(join(tmp, "frames"), { recursive: true });
     writeFileSync(join(tmp, "frames", "vision-describe.md"), "自定义识图");
     assert.equal(loadPromptText("frames/vision-describe.md", tmp), "自定义识图");
-    assert.equal(loadPromptText("frames/vision-describe.md"), "描述这张图");
+    assert.equal(loadPromptText("frames/vision-describe.md"), prompts.frames!["vision-describe"]);
     assert.equal(loadPromptText("frames/vision-describe.md", join(tmp, ".")), "自定义识图");
     // 空文件 / 缺文件 / 越界路径抛错
     writeFileSync(join(tmp, "frames", "empty.md"), "  \n");

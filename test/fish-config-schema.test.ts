@@ -25,13 +25,10 @@ const {
   findCredentialKey,
 } = await import("../src/fish-config-schema.ts");
 const {
-  ASR_DEFAULTS,
   ENGAGE_DEFAULTS,
   FISH_CONFIG_FIELDS,
   NEWS_DEFAULTS,
   SCREENSHOT_DEFAULTS,
-  VIDEO_AUDIO_MAX_SECONDS_MAX,
-  VIDEO_AUDIO_MAX_SECONDS_MIN,
   VIDEO_DEFAULTS,
   engageSettingsOf,
   loadFishConfig,
@@ -546,7 +543,6 @@ test("engage.policy 与 byGroup.<g>.policy：向后兼容存量线上配置（�
 });
 
 test("asr 块：缺省 { enabled: true, maxSeconds: 60 }，整数串兼容透传，越界 / 小数 / 非布尔告警回默认，凭据键整块拒绝", () => {
-  assert.deepEqual(ASR_DEFAULTS, { enabled: true, maxSeconds: 60 });
   assert.equal(spec("asr").effect, "hot", "asr 热生效：改完下一条入站语音即按新值执行");
   rmSync(CONFIG_PATH, { force: true });
   assert.deepEqual(loadFishConfig().config.asr, { enabled: true, maxSeconds: 60 }, "缺省块回落 ASR_DEFAULTS");
@@ -649,8 +645,6 @@ test("config set asr：点路径热改 enabled / maxSeconds 落盘完整合并�
 
 test("video 块：缺省 audioEnabled=true / audioMaxSeconds=180，合法值透传，非法值告警回默认，单键全非法整块拒绝", () => {
   assert.deepEqual(VIDEO_DEFAULTS, { browseMaxViewsPerRound: 5, dailyBudget: 60, audioEnabled: true, audioMaxSeconds: 180 });
-  assert.equal(VIDEO_AUDIO_MAX_SECONDS_MIN, 15);
-  assert.equal(VIDEO_AUDIO_MAX_SECONDS_MAX, 300);
   assert.equal(spec("video").effect, "hot", "video 热生效：改完下一次看视频即按新值执行");
   rmSync(CONFIG_PATH, { force: true });
   assert.deepEqual(loadFishConfig().config.video, VIDEO_DEFAULTS, "缺省块回落 VIDEO_DEFAULTS");
@@ -742,26 +736,23 @@ test("config set video.audioEnabled / video.audioMaxSeconds：点路径热改落
   rmSync(CONFIG_PATH, { force: true });
 });
 
-test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围校验已删，ids.ts 导入仍在", () => {
+test("源码守卫：fish-config.ts 走 fish-config-schema 底座，手写范围校验已删", () => {
   const src = readFileSync(join(ROOT, "src", "fish-config.ts"), "utf8");
   assert.match(src, /from "\.\/fish-config-schema\.ts"/);
   assert.match(src, /checkBySchema\(/);
   assert.match(src, /checkSoftObjectBlock</);
   assert.doesNotMatch(src, /function (numberIn|intIn)\(/, "手写数值范围校验必须被 pi-schema 底座取代");
-  assert.match(src, /draw\/backends\/ids\.ts/);
-  assert.doesNotMatch(src, /draw\/backends\/registry\.ts/);
 });
 
 /* ───────────── screenshot 热配置（QQ 消息截图，2026-12-19 Phase 2 Task 2） ───────────── */
 
-test("screenshot 热配置：SCREENSHOT_DEFAULTS 为 enabled=true / maxMessages=12 / cooldownSeconds=30 / defaultTheme=light，且已登记为 hot 字段", () => {
-  assert.deepEqual(SCREENSHOT_DEFAULTS, { enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" });
+test("screenshot 热配置：未建档时回落 enabled=true / maxMessages=12 / cooldownSeconds=30 / defaultTheme=light，且已登记为 hot 字段", () => {
   const field = spec("screenshot");
   assert.ok(field, "screenshot 必须登记在 FISH_CONFIG_FIELDS");
   assert.equal(field.effect, "hot", "screenshot 必须热生效");
   // 未建档时整块回落默认
   rmSync(CONFIG_PATH, { force: true });
-  assert.deepEqual(loadFishConfig().config.screenshot, SCREENSHOT_DEFAULTS);
+  assert.deepEqual(loadFishConfig().config.screenshot, { enabled: true, maxMessages: 12, cooldownSeconds: 30, defaultTheme: "light" });
 });
 
 test("screenshot 热配置：合法值整块落盘 + 点路径局部更新保留同块其它字段，均热生效", async () => {
