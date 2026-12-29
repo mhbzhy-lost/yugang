@@ -33,6 +33,8 @@ export interface SubagentToolContext {
   readonly signal: AbortSignal;
   /** 当前是第几轮工具执行（从 1 起）。 */
   readonly step: number;
+  /** 嵌套子代理或长耗时工具的进度心跳：每次调用重置外层单步无进展看门狗。 */
+  readonly heartbeat?: () => void;
 }
 
 export interface SubagentToolResult {
@@ -59,6 +61,8 @@ export type SubagentToolExecutor = (args: Record<string, unknown>, ctx: Subagent
 
 export interface SubagentTool extends SubagentToolSpec {
   readonly execute: SubagentToolExecutor;
+  /** 可选覆盖本工具的单步无心跳卡死上限（ms）；Infinity 表示豁免（工具内部已有独立超时与防重契约）。 */
+  readonly stallIdleMs?: number;
 }
 
 /**
