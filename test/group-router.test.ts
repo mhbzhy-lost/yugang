@@ -96,6 +96,20 @@ test("静态 system.md 承载 hint / directive 协议（吃满前缀缓存），
   for (const token of ["[输出建议]", "[发言层近况]", "hint", "directive", "35"]) {
     assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
+  // hint 槽只做客观逻辑分析：严禁主观情绪 / 语气 / 态度描述，且含图拍必须省略 hint
+  const hintClause = prompts.groupRouter.split("\n").find((line) => line.includes("`hint`：") && line.includes("[输出建议]")) ?? "";
+  assert.ok(hintClause.length > 0, "应能定位到 hint 条款");
+  assert.match(hintClause, /客观/, "hint 条款必须限定为客观切入点 / 话题关联");
+  assert.match(hintClause, /严禁写入任何主观情绪、语气或态度/, "hint 条款必须显式禁止主观情绪 / 语气 / 态度");
+  assert.match(hintClause, /含图片（含引用图片），必须省略 `hint`/, "含图拍必须省略 hint");
+  assert.doesNotMatch(hintClause, /情绪方向|情绪建议|猜图意|问对方指哪张图/, "hint 条款不得残留旧的情绪方向 / 路由层自身限制措辞");
+  assert.match(hintClause, /绝不催促发言层必须接话/, "hint 条款不得催促发言层必须接话");
+  const directiveClause = prompts.groupRouter.split("\n").find((line) => line.includes("`directive`：") && line.includes("[发言层近况]")) ?? "";
+  assert.match(directiveClause, /本拍含图片时 `directive` 照常输出/, "directive 条款必须独立且含图拍照常输出");
+  assert.match(directiveClause, /必须保留「若开口…」前提/, "directive 条款必须保留「若开口」前提");
+  assert.match(directiveClause, /只约束开口说话时的表达形式/, "directive 条款只约束开口时的表达形式");
+  assert.match(directiveClause, /绝不强制发言层必须开口/, "directive 条款不得强制发言层开口");
+  assert.match(directiveClause, /不得阻止 `\[潜水\]`、`react`、`say_meme`/, "directive 条款不得阻止非文字出口");
   const messages = makeMessages();
   assert.equal(messages["router_reply_hint_instruction"], "[输出建议] 本拍开启 hint。", "动态触发开关必须极短");
   assert.equal(messages["router_directive_instruction"], undefined, "不再有长篇 directive 协议文案");
@@ -103,6 +117,7 @@ test("静态 system.md 承载 hint / directive 协议（吃满前缀缓存），
   for (const key of ["router_style_signal_short_opener", "router_style_signal_concise_reply", "router_style_signal_catchphrase"]) {
     assert.match(messages[key]!, /^\[发言层近况\]/, `${key} 是极短动态近况事实行`);
     assert.doesNotMatch(messages[key]!, /[（）()]/, `${key} 不得含圆括号`);
+    assert.match(messages[key]!, /若开口说话/, `${key} 须带「若开口说话」前提，不得把发言层逼成必开口`);
   }
 });
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -543,6 +543,62 @@ describe("concurrent runEnrichRound and say_meme candidate ID fast-path", () => 
             BACKGROUND_CONTEXT,
           ),
       );
+    } finally {
+      rmSync(mediaRoot, { recursive: true, force: true });
+    }
+  });
+});
+describe("meme-suggest 走轻量 router 模型链（不占重活 worker 链，2500ms 预算内）", () => {
+  it("runtime 接线用 resolveRouterModelChain，预判 role 为 router，预算给足低思考模型", () => {
+    const runtime = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
+    const enricher = readFileSync(new URL("../src/media/meme-suggest.ts", import.meta.url), "utf8");
+    const start = runtime.indexOf('name: "meme-suggest"');
+    assert.ok(start > 0, "runtime.ts 应保留 meme-suggest 模块注册");
+    const block = runtime.slice(start, runtime.indexOf("memeCooldownMs", start));
+    assert.match(block, /resolveRouterModelChain\(state\.modelsForChat\(chatKey\)\)/, "候选链必须走 router 链");
+    assert.equal(block.includes('resolveSubagentModelChain(state.modelsForChat(chatKey), "worker")'), false, "不得再走重活 worker 链");
+    assert.match(enricher, /role: "router"/, "runWithModelFallback 的 role 应与 router 链一致");
+    const budget = /MEME_SUGGEST_MAX_TOKENS = (\d+)/.exec(enricher)?.[1];
+    assert.ok(Number(budget) >= 256, `maxTokens 必须 ≥256（低思考模型 reasoning_content 会先吃预算），实际 ${budget}`);
+    assert.match(enricher, /reasoning: ref\.thinking/, "候选自带思考档位时必须透传 reasoning");
+    assert.match(enricher, /ref\.thinking !== "off"/, "off / 缺省思考档位不得传 reasoning");
+  });
+
+  it("stub models：thinking=low 时透传 reasoning 且 maxTokens≥256；缺省 / off 时不传 reasoning", async () => {
+    const prompts = loadPrompts(PROMPT_ROOT);
+    const mediaRoot = createTempMemeRoot(SAMPLE_ENTRIES);
+    const seen: Array<{ maxTokens?: number; reasoning?: string }> = [];
+    const models = {
+      getModel: () => ({}),
+      streamSimple: (_model: unknown, _input: unknown, opts: { maxTokens?: number; reasoning?: string }) => {
+        seen.push({ ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}), ...(opts.reasoning !== undefined ? { reasoning: opts.reasoning } : {}) });
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "text_delta", delta: "无语" };
+            yield { type: "done", message: { usage: undefined } };
+          },
+        };
+      },
+    } as unknown as NonNullable<Parameters<typeof createMemeSuggestEnricher>[0]["models"]>;
+    try {
+      const run = async (thinking: "low" | "off" | undefined) => {
+        seen.length = 0;
+        const enrich = createMemeSuggestEnricher({
+          mediaRoot,
+          prompts,
+          cache: new MemeSuggestCache(),
+          models,
+          candidatesOf: () => [{ provider: "fake", modelId: "fast", ...(thinking ? { thinking } : {}) }],
+          memeCooldownMs: () => 0,
+        });
+        await enrich({ kind: "shard", chatKey: "qq:group:7", conversationId: `conv-${thinking ?? "none"}`, texts: ["好离谱"] });
+        return seen[0]!;
+      };
+      const low = await run("low");
+      assert.equal(low.reasoning, "low", "thinking=low 必须透传 reasoning");
+      assert.ok((low.maxTokens ?? 0) >= 256, `maxTokens 必须给足 reasoning 余量，实际 ${low.maxTokens}`);
+      assert.equal((await run("off")).reasoning, undefined, "thinking=off 不得传 reasoning");
+      assert.equal((await run(undefined)).reasoning, undefined, "缺省思考档位不得传 reasoning");
     } finally {
       rmSync(mediaRoot, { recursive: true, force: true });
     }

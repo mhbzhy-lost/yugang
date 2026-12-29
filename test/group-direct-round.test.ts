@@ -97,6 +97,110 @@ test("group-direct-round: decision.hint / decision.directive 各自经 runSpeake
   assert.equal(logs.length, logsBefore, "worker 路由不得打印 Router 日志");
 });
 
+test("group-direct-round: 本拍含图（入站图 / 引用图）强制丢弃 Router hint、完整保留 directive；纯文本与纯视频拍照常透传两者", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const metas: Array<{ replyHint?: string; replyDirective?: string }> = [];
+  const logs: string[] = [];
+  const hint = "接住这个话题往下聊";
+  const directive = "必须先用两三字极短反应起手";
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "speaker", reason: "接梗", hint, directive }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      metas.push({ ...meta });
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+    log: (line) => logs.push(line),
+  });
+
+  const beat = async (message: ChannelMessage) =>
+    coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [message], recentContext: [], mustAnswer: false });
+
+  // 1) 入站含图：只透传 directive
+  await beat(msg("1", "看这个", { images: [{ ref: "inbound/a.jpg" }] }));
+  assert.equal(metas[0]!.replyHint, undefined, "含图拍不得透传 hint");
+  assert.equal(metas[0]!.replyDirective, directive, "含图拍必须完整保留 directive");
+  assert.equal(logs.some((line) => line.includes("Router hint:")), false, "含图拍不得打印 Router hint 日志");
+  assert.ok(logs.some((line) => line.includes(`Router directive: ${directive}`)), "含图拍仍须打印 directive 日志");
+
+  // 2) 引用含图：同样只透传 directive
+  const quoted = { id: "9", nickname: "小Q", userId: "30001", text: "", images: ["inbound/b.jpg"] };
+  await beat(msg("2", "这啥", { quoted }));
+  assert.equal(metas[1]!.replyHint, undefined, "引用含图拍不得透传 hint");
+  assert.equal(metas[1]!.replyDirective, directive, "引用含图拍必须完整保留 directive");
+
+  // 3) 纯文本拍：hint + directive 照常透传
+  await beat(msg("3", "吐槽"));
+  assert.equal(metas[2]!.replyHint, hint, "纯文本拍照常透传 hint");
+  assert.equal(metas[2]!.replyDirective, directive, "纯文本拍照常透传 directive");
+  assert.ok(logs.some((line) => line.includes(`Router hint: ${hint}`)), "纯文本拍须打印 hint 日志");
+
+  // 4) 纯视频拍：不得被误判为含图
+  await beat(msg("4", "[视频]", { videos: [{ ref: "inbound/v.mp4" } as never] }));
+  assert.equal(metas[3]!.replyHint, hint, "纯视频拍不得被当成含图，hint 照常透传");
+});
+
+test("group-direct-round: 自由拍 shard 形态（无 images 字段）含图也必须丢 hint —— 正文图片占位符 / mediaOnly / 引用图；纯视频不误判", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_040_000 });
+  const metas: Array<{ replyHint?: string; replyDirective?: string }> = [];
+  const hint = "接住这个话题往下聊";
+  const directive = "必须先用两三字极短反应起手";
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "speaker", reason: "接梗", hint, directive }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      metas.push({ ...meta });
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+    log: () => {},
+  });
+
+  // EngageShardItem 形态：没有 images 字段，图文混排靠正文占位符
+  const shardItem = (extra: Record<string, unknown>): ChannelMessage =>
+    ({
+      userId: "10001",
+      nickname: "张三",
+      text: "看这个",
+      at: 1_700_000_040_000,
+      eventTime: 1_700_000_040_000,
+      ...extra,
+    }) as unknown as ChannelMessage;
+
+  const beat = async (message: ChannelMessage) =>
+    coord.handleGroupBeat({ chatKey: "qq:group:200", messages: [message], recentContext: [], mustAnswer: false });
+
+  // 1) 图文混排：正文含 [图片 inbound/…] 占位符
+  await beat(shardItem({ text: "看这个 [图片 inbound/a.png]" }));
+  assert.equal(metas[0]!.replyHint, undefined, "正文含图片占位符不得透传 hint");
+  assert.equal(metas[0]!.replyDirective, directive, "directive 照常保留");
+
+  // 2) 纯图：mediaOnly 形态
+  await beat(shardItem({ text: "", mediaOnly: "image" }));
+  assert.equal(metas[1]!.replyHint, undefined, "mediaOnly=image 不得透传 hint");
+  assert.equal(metas[1]!.replyDirective, directive, "directive 照常保留");
+
+  await beat(shardItem({ text: "", mediaOnly: "gif" }));
+  assert.equal(metas[2]!.replyHint, undefined, "mediaOnly=gif 不得透传 hint");
+
+  // 3) 引用含图
+  await beat(shardItem({ quoted: { id: "9", nickname: "小Q", userId: "30001", text: "", images: ["inbound/b.jpg"] } }));
+  assert.equal(metas[3]!.replyHint, undefined, "引用含图不得透传 hint");
+
+  // 4) 纯文本 / 纯视频：hint 照常透传（视频不得被误判为图）
+  await beat(shardItem({ text: "纯文本吐槽" }));
+  assert.equal(metas[4]!.replyHint, hint, "纯文本拍必须透传 hint");
+  await beat(shardItem({ text: "[视频 inbound/v.mp4]", videoRefs: ["inbound/v.mp4"] }));
+  assert.equal(metas[5]!.replyHint, hint, "纯视频拍不得被误判为含图");
+});
+
 test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行（柔和建议 + 强硬硬要求），模板零圆括号；空 / 缺省零注入", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 在吗\n> 消息结束";
@@ -107,13 +211,16 @@ test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行
 
   const out = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句", routerDirective: "必须先用两三字极短反应起手" });
   const hintLine = "回复参考建议，仅供参考、可按人设自由取舍：顺着吐槽接一句";
-  const directiveLine = "本轮表达硬要求，必须遵守：必须先用两三字极短反应起手";
+  const directiveLine = "本轮若开口说话须严格遵守，不强制开口：必须先用两三字极短反应起手";
   assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与强硬硬要求两行：\n${out}`);
   assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、硬要求行在后");
   assert.equal(out.split("\n").filter((line) => line !== hintLine && line !== directiveLine).join("\n"), none, "除两行外不得有其它差异");
   assert.doesNotMatch(messages["round_router_directive"]!, /[（）()]/, "围栏外硬要求行模板不得含圆括号");
+  // 硬要求行不得把发言层从「只 react / 潜水」反逼成开口：必须自带「若开口」前提与不强制开口声明
+  assert.match(messages["round_router_directive"]!, /若开口/, "硬要求行必须带「若开口」前提");
+  assert.match(messages["round_router_directive"]!, /不强制开口/, "硬要求行必须显式声明不强制开口");
   const directiveOnly = finalizeRoundText(list, { ...base, routerDirective: "必须用短句" });
-  assert.ok(directiveOnly.includes("本轮表达硬要求，必须遵守：必须用短句") && !directiveOnly.includes("回复参考建议"), "仅 directive 时只出硬要求行");
+  assert.ok(directiveOnly.includes("本轮若开口说话须严格遵守，不强制开口：必须用短句") && !directiveOnly.includes("回复参考建议"), "仅 directive 时只出硬要求行");
 });
 
 test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {

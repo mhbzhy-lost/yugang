@@ -3,13 +3,13 @@
   // 左边是代码里的 key，右边是文本；一行一条，`{{var}}` 经 renderTemplate 严格替换（缺变量抛错）。跨文件重名 key 启动即报错。
   "reminder": {
     // 群聊薄 Router 可选回复参考建议协议（src/app/group-router.ts 消费，仅热配 routerReplyHint=true 时追加到 Router 输入末尾）：
-    // 关闭态零字符注入；开启后仅作温和建议，不含命令或强制语气；单切入点 + 单情绪方向，纯图拍绝不瞎猜图意或硬扯旧话题。
+    // 关闭态零字符注入；开启后仅作温和建议，不含命令或强制语气；只给客观切入点 / 话题关联，严禁主观情绪语气态度；含图拍由协调器硬闸丢弃 hint。
     "router_reply_hint_instruction": "[输出建议] 本拍开启 hint。",
     // 发言层近况信号（src/app/free-speak-pacing.ts formatRouterStyleSignals 消费，仅热配 routerReplyHint=true 的自由拍
     // 追加到 Router 输入末尾的回复参考建议协议之后）：判据仍来自 Speaker 真实出站账本，由 Router 融进 hint 转递发言层。
-    "router_style_signal_short_opener": "[发言层近况] 近期偏长缺极短反应：directive 须要求首条气泡先发两三字极短口语反应。",
-    "router_style_signal_concise_reply": "[发言层近况] 近期篇幅偏长：directive 须要求一句十来字短句点到为止、禁止展开。",
-    "router_style_signal_catchphrase": "[发言层近况] 近期连续带{{tokens}}口癖：directive 须严禁本轮使用{{tokens}}尾音、改用干净普通口语。",
+    "router_style_signal_short_opener": "[发言层近况] 近期偏长缺极短反应：directive 须要求若开口说话，首条气泡先发两三字极短口语反应。",
+    "router_style_signal_concise_reply": "[发言层近况] 近期篇幅偏长：directive 须要求若开口说话，一句十来字短句点到为止、禁止展开。",
+    "router_style_signal_catchphrase": "[发言层近况] 近期连续带{{tokens}}口癖：directive 须要求若开口说话，严禁使用{{tokens}}尾音、改用干净普通口语。",
     // {{note}}=要做的事、{{by}}=谁让设的（task 侧兜底「大家」）。单行模板（messages.md 一行一条），
     // 分行由 \n 转义在渲染后展开；到点必答。
     "reminder_due": "[定时任务到点]\\n发起人：{{by}}{{mentionHint}}\\n事项：{{note}}",

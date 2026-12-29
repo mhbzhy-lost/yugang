@@ -868,7 +868,12 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   const conductUncensored = prompts.conduct.groupUncensored;
   const antiCliche = prompts.antiCliche;
   assert.ok(antiCliche.trim().length > 0, "anti-cliche.md 不得为空");
-  assert.ok(antiCliche.length <= 900, `anti-cliche.md 应保持精简（≤900 字），实际 ${antiCliche.length} 字`);
+  assert.ok(antiCliche.length <= 1200, `anti-cliche.md 应保持精简（≤1200 字），实际 ${antiCliche.length} 字`);
+  // 群聊看图与表情包应对规程（仅群聊注入层，不进 runtime 以免污染私聊前缀缓存）
+  assert.match(antiCliche, /表情包与群聊来图应对/, "anti-cliche.md 应承载群聊来图 / 表情包应对规程");
+  assert.match(antiCliche, /say_meme/, "规程应点名 say_meme 斗图出口");
+  assert.match(antiCliche, /\[潜水\]/, "规程应点名 [潜水] 沉默出口");
+  assert.match(antiCliche, /举俩不赖牌牌/, "规程应保留夸评反例");
   assert.doesNotMatch(antiCliche, /人格书/, "anti-cliche.md 不得转指「人格书」");
   assert.doesNotMatch(antiCliche, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "anti-cliche.md 不得硬编码具体人格名");
   assert.doesNotMatch(antiCliche, /优先于|叠加生效|按当前场合规则|下方场合规则/, "anti-cliche.md 不得含层间优先级 / 转指其他层的表述");

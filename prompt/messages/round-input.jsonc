@@ -122,7 +122,7 @@
     "round_router_reply_hint": "回复参考建议，仅供参考、可按人设自由取舍：{{hint}}",
     // Router 强制硬要求（src/qq/round-input.ts 消费，仅热配 routerReplyHint=true 且本拍 Router 给出非空 directive 时独立成行并入 round 块；
     // 与柔和建议行严格分开、零圆括号；关闭态 / 缺省零字符注入）
-    "round_router_directive": "本轮表达硬要求，必须遵守：{{directive}}",
+    "round_router_directive": "本轮若开口说话须严格遵守，不强制开口：{{directive}}",
     // 必答轮（@ / 私聊）零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
     // 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
     "zero_egress_nudge": "你刚才只输出了普通正文，没有调用出口工具，对方什么都没收到。这一轮必须回复，请立刻调用 say_words 或其它 say_* 出口工具把要说的话发出去。",
