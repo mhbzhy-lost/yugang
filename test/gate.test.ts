@@ -1,7 +1,9 @@
 /**
- * 门：next-only 判定（2026-11 起 legacy 搭话判定已下线，限流/随机门/回复合集不再参与）。
+ * 门：next-only 判定单一权威套件（2026-11 起 legacy 搭话判定已下线，限流/随机门/回复合集不再参与）。
  *  - 私聊只认主人，陌生人一律不进
- *  - 群里任何人 @（含裸 @）硬通行，零模型调用
+ *  - 群里任何人 @（含裸 @、@ 且回复合集）硬通行，零模型调用；@ 优先于一切窗口与合集判定
+ *  - 引用合集 / 自带合集无 @ 一律拒（不展开、不进模型）；普通回复（replyIds）不改变闸语义
+ *  - 特别关注判定已随 legacy 删除：非 @ 群消息一律走自由拍收集器
  *  - 其余非 @ 群消息按开窗两态：open → free_pass，closed / 未跟踪 → next_pending
  */
 import test from "node:test";
@@ -94,4 +96,24 @@ test("必答闸严格回归只有 @：非 @（含引用）走 free_pass；合集
   );
   // 默认非 @ 照常 free_pass
   assert.deepEqual(await gate.decide({ msg: msg() }), { enter: true, reason: "free_pass" });
+});
+
+test("@ 优先于回复合集：@ + repliedForward 必须 mentioned；普通 replyIds 回复仍走 free_pass", async () => {
+  const gate = build();
+  // @ 且引用合集：@ 优先，展开语义不变
+  const replyWithAt = await gate.decide({ msg: msg({ mentionsBot: true, repliedForward: true }) });
+  assert.equal(replyWithAt.enter, true, "@ 优先于回复合集，展开语义不变");
+  assert.equal(replyWithAt.reason, "mentioned");
+
+  // 普通回复（不是合集）不改变闸语义：非 @ 走自由拍收集器
+  const plain = await gate.decide({ msg: msg({ replyIds: ["123"] }) });
+  assert.equal(plain.enter, true);
+  assert.equal(plain.reason, "free_pass");
+});
+
+test("特别关注者的非 @ 消息同样走自由拍（关注判定已不在闸内）", async () => {
+  const gate = build();
+  const passed = await gate.decide({ msg: msg({ userId: 3001 }) });
+  assert.equal(passed.enter, true);
+  assert.equal(passed.reason, "free_pass");
 });
