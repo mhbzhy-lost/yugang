@@ -64,6 +64,7 @@ export interface ProductionWorkerToolsetDeps {
     startUrl?: string;
     blockedUrl: (url: string) => boolean;
     signal: AbortSignal;
+    onActivity?: () => void;
   }) => Promise<SubagentToolResult>;
   readonly runDraw?: (args: {
     prompt: string;
@@ -72,6 +73,7 @@ export interface ProductionWorkerToolsetDeps {
     conversationId: string;
     drawScopeId: string;
     signal: AbortSignal;
+    onActivity?: () => void;
     bypass?: BypassPayload;
   }) => Promise<SubagentOutcome>;
   readonly researchToolsOverride?: readonly SubagentTool[];

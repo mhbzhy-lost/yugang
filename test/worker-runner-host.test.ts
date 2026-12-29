@@ -981,3 +981,76 @@ test("Task2: 默认步数墙放宽至 40（25 步不提前撞墙），且 execut
   assert.equal(aborted.status, "aborted");
   assert.equal(inFlight.has("qq:group:to1"), false);
 });
+
+test("ReviewFix(F-c9ddd8afcd3b & F-d8de57a7c1a4): 末步恰逢外部 abort 必须返回 aborted；收尾流中途报错不得把半截 wrapText 判 ok", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+
+  // 1) F-c9ddd8afcd3b: maxSteps=1，工具执行期间外部 signal 被取消 → 不得落入 worker_max_steps
+  const ext = new AbortController();
+  const resAbort = await runWorkerTurn({
+    conversationId: "conv-last-abort",
+    jobId: "job-last-abort",
+    task: "末步取消",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    maxSteps: 1,
+    signal: ext.signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => {
+          ext.abort("user_cancel");
+          return { text: "pong" };
+        },
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      const call = { type: "toolCall" as const, id: "c1", name: "ping", arguments: {} };
+      yield { type: "toolcall_end", toolCall: call };
+      yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+    },
+  });
+  assert.equal(resAbort.status, "aborted");
+
+  // 2) F-d8de57a7c1a4: 收尾流吐了半句 text_delta 后报错/静音 → 绝不能返回 status:"ok" 交付截断半句
+  const resTruncWrap = await runWorkerTurn({
+    conversationId: "conv-trunc-wrap",
+    jobId: "job-trunc-wrap",
+    task: "收尾中断",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    maxSteps: 1,
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "pong" }),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* (_m: unknown, ctx: unknown) {
+      const tools = (ctx as { tools?: unknown[] }).tools ?? [];
+      if (tools.length > 0) {
+        const call = { type: "toolCall" as const, id: "c1", name: "ping", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+      } else {
+        yield { type: "text_delta", delta: "截断的半句话" };
+        yield { type: "error", error: { message: "upstream_reset" } };
+      }
+    },
+  });
+  assert.equal(resTruncWrap.status, "failed");
+  assert.equal(resTruncWrap.rawText, "");
+});

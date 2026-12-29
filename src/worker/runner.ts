@@ -386,7 +386,8 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
       }
 
       if (!completedCleanly) {
-        if (anyToolExecuted && !input.signal.aborted) {
+        if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+        if (anyToolExecuted) {
           messages.push({
             role: "user",
             content: loadPromptText("frames/worker-max-turns.md"),
@@ -428,6 +429,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             }
           } catch {
             if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+            wrapText = "";
           }
           if (input.signal.aborted) return mkResult("aborted", "", "aborted");
           if (wrapText.trim().length > 0) {

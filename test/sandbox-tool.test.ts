@@ -340,6 +340,12 @@ test("bash 不暴露 files：exec 请求只含 scopeDir / command / timeoutMs；
   const ok180 = await callKernel(bash, { command: "ls", timeoutSeconds: 180 }, api);
   assert.equal(ok180.isError, false, ok180.text);
   assert.deepEqual(execReqs.at(-1), { scopeDir: "qq_group_1001", command: "ls", timeoutMs: 180_000 });
+  const { createBaseSandboxTools } = await import("../src/subagents/sandbox-base.ts");
+  const baseBash = createBaseSandboxTools({ client: stub, scopeDir: "qq_group_1001" }).tools.find((t) => t.name === "bash")!;
+  assert.ok(
+    typeof baseBash.stallIdleMs === "number" && baseBash.stallIdleMs > 185_000,
+    `bash 工具 stallIdleMs 必须留出余量大于 185s，实际=${baseBash.stallIdleMs}`,
+  );
 });
 
 test("未配置 sandboxUrl 与 sandboxClient 时五件套均报 unavailable（fail closed，零 sidecar 触达）", async (t) => {

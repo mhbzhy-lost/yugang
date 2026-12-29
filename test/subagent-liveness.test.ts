@@ -214,3 +214,82 @@ test("isSseIdleTimeoutMessage: 精准识别 models.ts 的 SSE 静音超时错误
   assert.equal(isSseIdleTimeoutMessage("429 rate limit exceeded"), false);
   assert.equal(isSseIdleTimeoutMessage(undefined), false);
 });
+
+test("ReviewFix(F-5db570183d96): 同步响应 child.abort 的流与工具仍必须严格抛出 StreamIdleError / ToolStallError", async () => {
+  const syncAbortStream = withStreamIdleWatchdog<string>(
+    (signal) => ({
+      [Symbol.asyncIterator]() {
+        return {
+          next: () =>
+            new Promise<IteratorResult<string>>((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+            }),
+        };
+      },
+    }),
+    { ttftIdleMs: 30, chunkIdleMs: 25 },
+  );
+  await assert.rejects(
+    async () => {
+      for await (const _ of syncAbortStream) {
+        // unreachable
+      }
+    },
+    (err: unknown) => err instanceof StreamIdleError && err.phase === "ttft",
+  );
+
+  await assert.rejects(
+    () =>
+      runWithActivityWatchdog(
+        ({ signal }) =>
+          new Promise<string>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+          }),
+        { idleMs: 30 },
+      ),
+    (err: unknown) => err instanceof ToolStallError && err.idleMs === 30,
+  );
+});
+
+test("ReviewFix(F-efb0be51996a): { type: 'start' } 流头不计为首包，保持 ttftIdleMs 且不虚假触发 onActivity", async () => {
+  let activities = 0;
+  const stream = withStreamIdleWatchdog<{ type: string; delta?: string }>(
+    () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "start" };
+        // 等待 55ms：大于 chunkIdleMs(35ms) 但小于 ttftIdleMs(90ms)，不能被误杀
+        await sleep(55);
+        yield { type: "text_delta", delta: "ok" };
+      },
+    }),
+    { ttftIdleMs: 90, chunkIdleMs: 35, onActivity: () => { activities += 1; } },
+  );
+  const events: string[] = [];
+  for await (const ev of stream) events.push(ev.type);
+  assert.deepEqual(events, ["start", "text_delta"]);
+  assert.equal(activities, 1, "只有真实内容事件才触发 onActivity，start 流头不触发");
+});
+
+test("ReviewFix(F-c95de13a49f2): createStream 同步抛错时不泄漏 outerSignal 的 abort 监听器", async () => {
+  let added = 0;
+  let removed = 0;
+  const fakeOuter = {
+    aborted: false,
+    reason: undefined,
+    addEventListener: () => { added += 1; },
+    removeEventListener: () => { removed += 1; },
+  } as unknown as AbortSignal;
+  const stream = withStreamIdleWatchdog<string>(
+    () => {
+      throw new Error("sync_create_boom");
+    },
+    { outerSignal: fakeOuter, ttftIdleMs: 50 },
+  );
+  await assert.rejects(async () => {
+    for await (const _ of stream) {
+      // unreachable
+    }
+  }, /sync_create_boom/);
+  assert.equal(added, 1);
+  assert.equal(removed, 1, "同步抛错必须走 finally 清理 outerSignal 监听器");
+});

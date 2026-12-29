@@ -103,6 +103,8 @@ export function createBaseSandboxTools(options: BaseSandboxToolsOptions): { tool
       name,
       description: spec.description,
       parameters: spec.parameters,
+      // bash 单条命令上限 180s + 客户端 5s 缓冲，给足 210s 余量防与 180s 看门狗零余量竞态
+      ...(name === "bash" ? { stallIdleMs: 210_000 } : {}),
       execute: (args, ctx) => run(name, args, ctx),
     };
   });

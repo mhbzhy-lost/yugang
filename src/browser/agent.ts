@@ -15,6 +15,7 @@ import type { AssistantMessage, ImageContent, Models, TextContent, Tool, ToolRes
 import { shrinkForModelAsync } from "../media/shrink-image.ts";
 import { buildCandidateChain, modelKey, runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import { requireMessage, renderPromptMessage, type PromptSet } from "../prompt/index.ts";
+import { awaitEventStreamResult } from "../subagents/liveness.ts";
 
 /** 无 messages 注入：任务帧 / 观测提示 / 保底摘要统一读 prompt/messages/subagents.jsonc（t 为 renderPromptMessage 别名）。 */
 const t = (key: string, vars: Record<string, string> = {}): string => renderPromptMessage(undefined, key, vars);
@@ -468,17 +469,10 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
           }
           const projected = projectHistoryForModel(messages);
           const outboundMessages = modelSupportsImage(activeModel) ? projected : stripImagesForTextModel(projected);
-          const msg = await opts.models
-            .streamSimple(
-              activeModel,
-              {
-                systemPrompt: opts.prompts.browserAgent,
-                messages: outboundMessages as never,
-                tools,
-              },
-              { signal: runSignal },
-            )
-            .result();
+          const msg = await awaitEventStreamResult(
+            (stepSignal) => opts.models.streamSimple(activeModel, { systemPrompt: opts.prompts.browserAgent, messages: outboundMessages as never, tools }, { signal: stepSignal }),
+            { outerSignal: runSignal, onActivity: opts.onActivity },
+          );
           if (runSignal.aborted || msg.stopReason === "aborted") {
             // 中止 / 超时前先把这次已消耗的用量记上：调用方在 abort 分支也要归集，不能因取消漏账
             totalUsage = accumulateUsage(totalUsage, msg.usage);

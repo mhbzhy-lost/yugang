@@ -26,7 +26,7 @@ const DOWNLOAD_GATED_TOOLS = new Set(["magnet_download", "http_download"]);
 const EH_GATED_TOOLS = new Set(["eh_browse"]);
 /** 有独立领域 tools.json 的子代理包：其工具 Schema 在 Worker 内保持完整，不被 agents/worker/tools.json 的桩覆盖。 */
 const DOMAIN_TOOL_AGENT_BUNDLES = ["eh", "download"] as const;
-const WORKER_DOMAIN_TOOL_FILES = ["worker/meme-ingest-tools.json"] as const;
+const WORKER_DOMAIN_TOOL_FILES = ["worker/meme-ingest-tools.json", "worker/research-tools.json"] as const;
 
 export function loadDomainToolSpecs(agentsRoot: string | undefined): ReadonlyMap<string, AgentToolSpec> {
   const root = agentsRoot ?? AGENTS_ROOT;
@@ -142,6 +142,7 @@ function wrapTool(
     name: tool.name,
     description: schema.description,
     parameters: schema.parameters as SubagentTool["parameters"],
+    ...(tool.stallIdleMs !== undefined ? { stallIdleMs: tool.stallIdleMs } : {}),
     async execute(args, ctx): Promise<SubagentToolResult> {
       if (requiredGuide && !opts.loadedGuides.has(requiredGuide)) {
         return {

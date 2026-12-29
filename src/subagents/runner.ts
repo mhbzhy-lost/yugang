@@ -24,7 +24,7 @@ import { redactSecrets } from "../lib/redact.ts";
 import { getStreamTiming } from "../model/models.ts";
 import { collectReferencedSandboxArtifacts, prepareBaseSandbox } from "./sandbox-base.ts";
 import { stripImagesFromMessages } from "../round-image-strip.ts";
-import { DEFAULT_TOOL_STALL_IDLE_MS, ToolStallError, runWithActivityWatchdog } from "./liveness.ts";
+import { DEFAULT_TOOL_STALL_IDLE_MS, ToolStallError, awaitEventStreamResult, runWithActivityWatchdog } from "./liveness.ts";
 import type {
   CleanSubagentSandboxOptions,
   SubagentModelRef,
@@ -348,13 +348,15 @@ async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutc
           const outboundMessages: Message[] = activeModelSupportsImage(activeModel)
             ? [...messages]
             : stripImagesFromMessages(messages, { replaceText: downgradeStrippedImageTags }).messages;
-          const msg = await options.models
-            .streamSimple(
-              activeModel as never,
-              { systemPrompt: options.systemPrompt, messages: outboundMessages, tools: declarations } as never,
-              { signal: runSignal, reasoning, ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}) } as never,
-            )
-            .result();
+          const msg = await awaitEventStreamResult(
+            (stepSignal) =>
+              options.models.streamSimple(
+                activeModel as never,
+                { systemPrompt: options.systemPrompt, messages: outboundMessages, tools: declarations } as never,
+                { signal: stepSignal, reasoning, ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}) } as never,
+              ),
+            { outerSignal: runSignal, onActivity: options.onActivity },
+          );
           if (msg.stopReason === "error") {
             // pi-ai 的 .result() 在 SSE 超时 / 上游 429 / 5xx 时会以 stopReason="error" 正常 resolve；
             // 先记该次尝试的用量，再抛出让 runWithModelFallback 记熔断并切换后续兜底候选，而非误判为成功。

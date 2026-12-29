@@ -96,10 +96,11 @@ export function withStreamIdleWatchdog<T>(
         throw outerAbortErr;
       }
 
-      const iterator = createStream(child.signal)[Symbol.asyncIterator]();
+      let iterator: AsyncIterator<T> | undefined;
       let seenFirst = false;
 
       try {
+        iterator = createStream(child.signal)[Symbol.asyncIterator]();
         while (true) {
           if (opts.outerSignal?.aborted) {
             throw outerAbortErr ?? makeAbortError(opts.outerSignal.reason);
@@ -122,8 +123,9 @@ export function withStreamIdleWatchdog<T>(
                   return;
                 }
                 const idleErr = new StreamIdleError(phase, limitMs);
-                if (!child.signal.aborted) child.abort(idleErr);
+                // 先 reject 再 abort child，确保 Promise.race 优先以 StreamIdleError 结算而非同步 abort 监听器抛出的 AbortError
                 reject(idleErr);
+                if (!child.signal.aborted) child.abort(idleErr);
               }, limitMs);
               timer.unref?.();
             }
@@ -138,16 +140,24 @@ export function withStreamIdleWatchdog<T>(
           }
 
           if (stepResult.done) break;
-          seenFirst = true;
-          opts.onActivity?.();
-          yield stepResult.value;
+          const val = stepResult.value;
+          const isHeaderOnly =
+            typeof val === "object" &&
+            val !== null &&
+            (val as { readonly type?: unknown }).type === "start";
+          if (!isHeaderOnly) {
+            seenFirst = true;
+            opts.onActivity?.();
+          }
+          yield val;
         }
       } finally {
         wakeAborted = undefined;
         unlink();
+        if (!child.signal.aborted) child.abort();
         // 不 await iterator.return()：若 async generator 正挂在永不 resolve 的 await 上，await return() 会永远排队卡死
         try {
-          void Promise.resolve(iterator.return?.()).catch(() => {});
+          void Promise.resolve(iterator?.return?.()).catch(() => {});
         } catch {
           // 忽略同步抛错
         }
@@ -196,8 +206,9 @@ export async function runWithActivityWatchdog<T>(
         return;
       }
       const stallErr = new ToolStallError(idleMs);
-      if (!child.signal.aborted) child.abort(stallErr);
+      // 先 rejectRace 再 abort child，确保同步监听 abort 的工具不会抢赢 Promise.race 吞掉 ToolStallError
       rejectRace?.(stallErr);
+      if (!child.signal.aborted) child.abort(stallErr);
     }, idleMs);
     timer.unref?.();
   };
@@ -240,5 +251,43 @@ export async function runWithActivityWatchdog<T>(
     rejectRace = undefined;
     clearTimer();
     unlink();
+  }
+}
+
+export interface EventStreamLike<TResult> {
+  result(): Promise<TResult>;
+  [Symbol.asyncIterator]?: () => AsyncIterator<unknown>;
+}
+
+/**
+ * 消费 pi-ai `AssistantMessageEventStream`（同时兼容仅实现 `.result()` 的单测桩）：
+ * 若流可异步迭代，经 `withStreamIdleWatchdog` 驱动每个非 `start` 事件实时触发 `onActivity` 并在挂死流上主动脱离，
+ * 迭代结束后再取 `stream.result()`（完整保留 `StreamTiming` WeakMap）。
+ */
+export async function awaitEventStreamResult<TResult>(
+  openStream: (signal: AbortSignal) => EventStreamLike<TResult>,
+  opts: StreamIdleWatchdogOptions = {},
+): Promise<TResult> {
+  const child = new AbortController();
+  const unlink = linkOuterSignal(opts.outerSignal, child);
+  try {
+    const stream = openStream(child.signal);
+    if (typeof stream[Symbol.asyncIterator] === "function") {
+      for await (const _ of withStreamIdleWatchdog(() => stream as AsyncIterable<unknown>, {
+        outerSignal: child.signal,
+        ttftIdleMs: opts.ttftIdleMs,
+        chunkIdleMs: opts.chunkIdleMs,
+        onActivity: opts.onActivity,
+      })) {
+        // 事件已在 withStreamIdleWatchdog 内触发 onActivity
+      }
+      return await stream.result();
+    }
+    const res = await stream.result();
+    opts.onActivity?.();
+    return res;
+  } finally {
+    unlink();
+    if (!child.signal.aborted) child.abort();
   }
 }

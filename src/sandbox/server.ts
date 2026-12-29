@@ -398,6 +398,8 @@ export function createSandboxServer(options: CreateSandboxServerOptions): {
       sendJson(res, 500, { error: "internal_error" });
     }
   });
+  // 确保 Node HTTP 默认 300s requestTimeout 不会截断最长 300s 的合法沙盒执行
+  server.requestTimeout = Math.max(300_000, policy.limits.maxTimeoutMs + 30_000);
 
   const close = (): Promise<void> =>
     new Promise<void>((resolveClose) => {

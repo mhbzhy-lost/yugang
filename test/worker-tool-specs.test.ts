@@ -240,3 +240,57 @@ test("lookupGuide(keyword, promptRoot) 读自定义根下的 guides/draw-composi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("ReviewFix(F-bbd5af432f3e & F-6b6cd7b6584d): buildWorkerToolset 透传 stallIdleMs，且 Worker 的 search Schema 来自 worker/research-tools.json 而非 eh/tools.json", () => {
+  const policy = resolveWorkerPolicy({
+    kind: "group",
+    groupId: "1",
+    isMaster: true,
+    ehGroups: new Set(["1"]),
+    aria2Configured: false,
+    drawEnabled: true,
+  })!;
+  const toolset = buildWorkerToolset({
+    policy,
+    conversationId: "conv-fix",
+    chatKey: "qq:group:1",
+    jobId: "job-fix",
+    drawScopeId: "draw-fix",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    mediaRoot: "/tmp/m",
+    memeTags: [],
+    messages: {},
+    drawTool: {
+      name: "generate_image",
+      description: "draw",
+      parameters: { type: "object", properties: {} },
+      stallIdleMs: Infinity,
+      execute: async () => ({ text: "ok" }),
+    },
+    ehTools: [
+      {
+        name: "eh_browse",
+        description: "eh",
+        parameters: { type: "object", properties: {} },
+        stallIdleMs: Infinity,
+        execute: async () => ({ text: "ok" }),
+      },
+    ],
+    researchTools: [
+      {
+        name: "search",
+        description: "stub",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "ok" }),
+      },
+    ],
+  });
+  const byName = new Map(toolset.tools.map((t) => [t.name, t]));
+  assert.equal(byName.get("generate_image")?.stallIdleMs, Infinity, "wrapTool 必须透传 generate_image 的 stallIdleMs:Infinity");
+  assert.equal(byName.get("eh_browse")?.stallIdleMs, Infinity, "wrapTool 必须透传 eh_browse 的 stallIdleMs:Infinity");
+  const search = byName.get("search")!;
+  assert.doesNotMatch(search.description, /最多成功 3 次|EH 标签/, "Worker search 描述不得被 agents/eh/tools.json 覆盖");
+  const scopeDesc = ((search.parameters.properties as Record<string, { description?: string }>)?.scope?.description) ?? "";
+  assert.match(scopeDesc, /自动回落 DeepSeek/, "Worker search scope 必须来自 agents/worker/research-tools.json");
+});
