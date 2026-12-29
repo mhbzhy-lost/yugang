@@ -36,6 +36,7 @@
     "slang": "node --env-file-if-exists=.env scripts/slang.ts",
     "style:eval": "node scripts/style-eval.ts",
     "style:replay": "node scripts/itbed/replay.ts chatlog",
+    "router:eval": "node --env-file-if-exists=.env scripts/router-eval.ts",
     "replay": "node scripts/itbed/replay.ts",
     "replay:features": "node scripts/itbed/replay.ts chatlog --input scripts/itbed/datasets/feature-suite.jsonl --persona 鲸鱼娘 --warmup 12 --step-seconds 90 --media-root scripts/itbed/datasets/media",
     "tts": "node --env-file-if-exists=.env scripts/tts.ts",
