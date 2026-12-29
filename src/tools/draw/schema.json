@@ -4,11 +4,11 @@
     "properties": {
       "layout_prompt": {
         "type": "string",
-        "description": "必填（≤2000 字）：给 Wan 2.7 的构图打底描述（推荐清晰自然英文，允许中文）。重点写清空间布局、人物数量与站位、姿势互动、前后遮挡、视角景别、各人物发色与服装大色块；禁止文字、字幕或水印描述。改图（ref）时写清基于参考图要改什么、保留什么"
+        "description": "仅当前底模为 Wan 双轨管线（anima3.8b-wan）时必填（≤2000 字），用于构图打底：空间布局、人物数量与站位、姿势互动、前后遮挡、视角景别、各人物发色与服装大色块；禁止文字、字幕或水印描述。非 Wan 单轨底模勿传（传入会被忽略）"
       },
       "prompt": {
         "type": "string",
-        "description": "必填（≤2000 字）：给 DeltaMix 3.8B V8 的纯英文核心视觉 tag（无中文、无负向词、无多余画质词），只写人数、角色、景别与关键动作 / 场景词；光影 / 质感 / 氛围的自然语言描述拆到 description（不传 description 时仍可按 [核心视觉 tag]. [英文自然语言光影/质感/氛围描述] 单字段写）。必须与 layout_prompt 的人物发色、衣色和左右/前后空间位置保持一致；不要写与 V8 冲突的平涂词（如 flat colors）"
+        "description": "必填（≤2000 字）：纯英文核心视觉 tag（无中文、无负向词、无多余画质词；画师名前加 @），只写人数、角色、景别与关键动作 / 场景词；自然语言画面描述拆到 description，按系统提示中的当前底模说明组织"
       },
       "description": {
         "type": "string",
@@ -42,11 +42,11 @@
         },
         "minItems": 1,
         "maxItems": 3,
-        "description": "可选：使用系统提示角色卡库中列出的角色卡 key（1–3 个），让 Wan 2.7 直接参考原设三视图生成角色；未列出角色不要乱填；与 ref 改图严格互斥（传 ref 时禁止传 characters）"
+        "description": "可选：仅当前底模支持角色卡且系统提示列出角色卡库时可用（1–3 个 key）；不支持角色卡的底模或传 ref 改图时勿传"
       },
       "character": {
         "type": "string",
-        "description": "可选：无卡角色 LoRA 兜底，仅用于用户消息【可用角色 LoRA 兜底】列表里的角色 key，且画面只有这一个人时才传（多人画面不要传）；与 characters 互斥，已出现在系统提示角色卡库的角色禁止用 character（改传 characters）。传入后系统自动把该角色的本地 LoRA 与外貌 tag 并入 V8 精修段，prompt 里仍要写清人物外貌"
+        "description": "可选：无卡角色 LoRA 兜底，仅用于用户消息【可用角色 LoRA 兜底】列表里的角色 key，且画面只有这一个人时才传（多人画面不要传）；与 characters 互斥，已出现在系统提示角色卡库的角色禁止用 character（改传 characters）。传入后系统自动把该角色的本地 LoRA 与外貌 tag 并入当前底模管线，prompt 里仍要写清人物外貌"
       },
       "clothes": {
         "type": "boolean",

@@ -12,12 +12,12 @@
  *    由 AsyncJobCoordinator 在会话空闲时回注主鱼开新轮；
  *  - 停机 / cancel 中止：`failure` 为空且 status 保持 aborted → 不回注。
  *
- * 任务帧（user 消息）装模式 / 参考图 / 比例 / 要求四个字段，再按需拼入三段宿主附注：无卡角色 LoRA 按需召回块、
- * 本会话 `drawSessions` 历史上下文块、非默认底模的 `draw-model-guides.md` 写法提示。要求文本来自主鱼的工具参数（经群聊转述），
- * 进画师前中和伪造宿主标签并剔除 bidi / 零宽字符，绝不拼进 system prompt；角色卡库 `{{characterCards}}` 在装配时
- * 渲染进静态 systemPrompt（磁盘目录，任务期不变，保护前缀缓存）。
+ * 任务帧（user 消息）装模式 / 参考图 / 比例 / 要求四个字段，再按需拼入两段宿主附注：无卡角色 LoRA 按需召回块、
+ * 本会话 `drawSessions` 历史上下文块。要求文本来自主鱼的工具参数（经群聊转述），
+ * 进画师前中和伪造宿主标签并剔除 bidi / 零宽字符，绝不拼进 system prompt；底模写法段 `{{drawBackendSection}}` 与角色卡库
+ * `{{characterCards}}` 在装配时渲染进静态 systemPrompt（磁盘目录 / 帧模板，任务期不变，保护前缀缓存）。
  */
-import { loadPromptText, renderPromptMessage, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
+import { loadPromptText, renderPromptMessage, renderTemplate, requireMessage, type AgentToolSpec } from "../../prompt/index.ts";
 import type { ModelCircuitBreaker } from "../../model/fallback.ts";
 import { BIDI_RE, ZERO_WIDTH_RE } from "../../lib/redact.ts";
 import { neutralizeSpoofedHostTags } from "../../channel/prompt-guard.ts";
@@ -119,11 +119,19 @@ export interface DrawSubagentResult {
   readonly failure?: string;
 }
 
-/** 画师可见的静态 systemPrompt：把 `{{characterCards}}` 渲染成磁盘角色卡目录（底模支持角色卡时），其余原样。 */
+/**
+ * 画师可见的静态 systemPrompt：按当前活跃底模（热配置 `drawMainBackend`）把 `{{drawBackendSection}}` 渲染成
+ * `prompt/frames/draw-backend-{wan,single}.md` 之一，并把 `{{characterCards}}` 渲染成磁盘角色卡目录。
+ * 非 Wan 单轨底模顺带把 `agents/draw-model-guides.md` 的该底模指南并入帧模板（无指南回落 `draw_backend_guide_missing`）。
+ * 调用方传入不含占位符的自定义 systemPrompt 时保持平滑兼容（不加载帧、不抛错）。
+ */
 export function renderDrawSystemPrompt(input: {
   readonly systemPrompt: string;
   readonly deps: ToolPackageDeps;
   readonly hasExplicitRef?: boolean;
+  /** 底模专属写法指南（`agents/draw-model-guides.md`，按底模 key）；缺省回落 `deps.prompts.drawModelGuides`。 */
+  readonly drawModelGuides?: Readonly<Record<string, string>>;
+  readonly promptRoot?: string;
 }): string {
   const backendId = activeMainDrawBackendId(input.deps);
   const backend = getDrawBackend(backendId, input.deps.drawBackends);
@@ -132,12 +140,31 @@ export function renderDrawSystemPrompt(input: {
   const characterCards = catalog
     ? formatCardCatalogForDrawer(catalog, { messages: input.deps.prompts.messages })
     : requireMessage(input.deps.prompts.messages, "draw_card_catalog_empty");
-  return input.systemPrompt.replace(/\{\{characterCards\}\}/g, characterCards);
+  let prompt = input.systemPrompt;
+  if (prompt.includes("{{drawBackendSection}}")) {
+    let section: string;
+    if (backendId === MAIN_DRAW_BACKEND_ID) {
+      section = loadPromptText("frames/draw-backend-wan.md", input.promptRoot);
+    } else {
+      const guideKey = drawModelKeyOfBackend(backendId);
+      const guides = input.drawModelGuides ?? input.deps.prompts.drawModelGuides;
+      const guideLines = renderDrawModelGuideLines(guideKey ?? backendId, guides);
+      const backendGuide =
+        guideLines.length > 0 ? guideLines.join("\n") : `  ${requireMessage(input.deps.prompts.messages, "draw_backend_guide_missing", input.promptRoot)}`;
+      section = renderTemplate(loadPromptText("frames/draw-backend-single.md", input.promptRoot), {
+        backend: guideKey ? `${guideKey}（${backendId}）` : backendId,
+        backendGuide,
+      });
+    }
+    prompt = prompt.replace(/\{\{drawBackendSection\}\}/g, () => section);
+  }
+  return prompt.replace(/\{\{characterCards\}\}/g, () => characterCards);
 }
 
 /**
  * 任务帧：模式 / 参考图 / 比例 / 要求；gif 不吃比例，没给参考图 / 比例就不出对应行。
- * 宿主附注（按需）：改图模式说明 → 无卡角色 LoRA 按需召回 → 历史上下文（含可引用的 gen/… 出图路径）→ 非默认底模写法提示。
+ * 宿主附注（按需）：改图模式说明 → 无卡角色 LoRA 按需召回 → 历史上下文（含可引用的 gen/… 出图路径）。
+ * 底模写法与底模专属指南一律进静态 systemPrompt（`renderDrawSystemPrompt`），任务帧不再重复附带。
  */
 export function renderDrawTask(input: {
   readonly prompt: string;
@@ -146,6 +173,7 @@ export function renderDrawTask(input: {
   readonly aspectRatio?: string;
   readonly conversationId?: string;
   readonly deps?: ToolPackageDeps;
+  /** @deprecated 底模指南已随 `renderDrawSystemPrompt` 进静态 systemPrompt，任务帧不再消费；仅为调用方类型兼容保留。 */
   readonly drawModelGuides?: Readonly<Record<string, string>>;
   readonly contextEnvelope?: DispatchContextEnvelope;
   readonly promptRoot?: string;
@@ -177,13 +205,6 @@ export function renderDrawTask(input: {
   if (roleRecall) lines.push("", roleRecall);
   const history = buildDrawHistoryBlock(session.turns, { messages, promptRoot });
   if (history) lines.push("", history);
-  if (backendId !== MAIN_DRAW_BACKEND_ID) {
-    const guideKey = drawModelKeyOfBackend(backendId);
-    const guideLines = renderDrawModelGuideLines(guideKey ?? backendId, input.drawModelGuides);
-    lines.push("", t("draw_backend_hint", { backend: backendId }));
-    if (guideLines.length > 0) lines.push(...guideLines);
-    else lines.push(`  ${t("draw_backend_guide_missing")}`);
-  }
   return lines.join("\n");
 }
 
@@ -225,7 +246,12 @@ export async function runDrawSubagent(input: DrawSubagentInput): Promise<DrawSub
   const outcome = await runCleanSubagent({
     agentName: DRAW_SUBAGENT_KIND,
     role: "drawer",
-    systemPrompt: renderDrawSystemPrompt({ systemPrompt: input.systemPrompt, deps: input.deps, hasExplicitRef: normalizedRefs.length > 0 }),
+    systemPrompt: renderDrawSystemPrompt({
+      systemPrompt: input.systemPrompt,
+      deps: input.deps,
+      hasExplicitRef: normalizedRefs.length > 0,
+      ...(input.drawModelGuides !== undefined ? { drawModelGuides: input.drawModelGuides } : {}),
+    }),
     tools,
     task: renderDrawTask({
       prompt: input.prompt,

@@ -498,7 +498,7 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
-test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键直传（含可选 description、角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）+ 前置 tags / look / search；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
+test("云端画师 agents/draw 经 loadAgentBundle 装配：13 键直传（含可选 description、角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）+ 前置 tags / look / search；底模写法段与角色卡库按当前底模由 prompt/frames/draw-backend-*.md 动态装配；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
   const prompts = loadPrompts(PROMPTS);
   // 旧二级规划器退役：PromptSet 不再有 drawer 具名字段，旧规划器提示词目录已删除；meme-ingest 不再有 Context-Fork 模板
   for (const key of ["drawer", "drawerRetry", "drawerToolSchema"]) assert.equal(Object.hasOwn(prompts, key), false, `PromptSet.${key} 应已随旧规划器退役移除`);
@@ -506,11 +506,32 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键
   assert.equal(existsSync(join(AGENTS_ROOT, "meme-ingest", "fork.md")), false, "meme-ingest 已改 Clean 多轮 bundle");
   const bundle = loadAgentBundle(AGENTS_ROOT, "draw");
   assert.doesNotMatch(bundle.systemPrompt, /\{\{(?:models|characters|styles)\}\}/);
-  assert.match(bundle.systemPrompt, /\{\{characterCards\}\}/);
-  assert.match(bundle.systemPrompt, /layout_prompt/);
-  assert.match(bundle.systemPrompt, /Wan 2\.7/);
-  assert.match(bundle.systemPrompt, /DeltaMix 3\.8B V8/);
+  // 方案 A：system.md 只留底模写法段占位符，不再写死 Wan 双轨 / V8 / 角色卡图位；两套写法与正例在 prompt/frames/
+  assert.match(bundle.systemPrompt, /\{\{drawBackendSection\}\}/);
+  assert.doesNotMatch(bundle.systemPrompt, /\{\{characterCards\}\}/);
+  assert.doesNotMatch(bundle.systemPrompt, /Wan 2\.7/);
+  assert.doesNotMatch(bundle.systemPrompt, /DeltaMix 3\.8B V8/);
+  assert.doesNotMatch(bundle.systemPrompt, /Image 1 character/);
   assert.match(bundle.systemPrompt, /无卡角色 LoRA 兜底/);
+  assert.match(bundle.systemPrompt, /`solo` 铁律/, "公共写作原则必须带 solo 铁律");
+  assert.match(bundle.systemPrompt, /画师名前加 `@`/, "公共写作原则必须带 @画师名");
+  const wanFrame = prompts.frames!["draw-backend-wan"]!;
+  const singleFrame = prompts.frames!["draw-backend-single"]!;
+  assert.match(wanFrame, /\{\{characterCards\}\}/);
+  assert.match(wanFrame, /Wan 2\.7/);
+  assert.match(wanFrame, /DeltaMix 3\.8B V8/);
+  assert.match(wanFrame, /layout_prompt/);
+  assert.match(wanFrame, /Image 1 character/);
+  assert.match(wanFrame, /\*\*`description`（可选，英文自然语言画面描述）\*\*/);
+  assert.match(wanFrame, /`prompt` 里不要手写 `Description:` 前缀或用句号接句子/);
+  assert.match(wanFrame, /"description":"Soft warm afternoon light filters through the pink blossoms/);
+  assert.match(singleFrame, /\{\{backend\}\}/);
+  assert.match(singleFrame, /\{\{backendGuide\}\}/);
+  assert.match(singleFrame, /不要传 `layout_prompt`/);
+  assert.match(singleFrame, /不要传 `characters`/);
+  assert.match(singleFrame, /正例参考（单轨）/);
+  assert.doesNotMatch(singleFrame, /Wan 2\.7/);
+  assert.doesNotMatch(singleFrame, /Image 1 character/);
   assert.deepEqual(bundle.tools.map((tool) => tool.name), ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
   assert.doesNotMatch(bundle.systemPrompt, /\b(?:bash|grep)\b/, "画师不再挂载沙盒五件套");
 
@@ -542,11 +563,8 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：Wan+V8 双轨 11 键
   assert.equal(schema.parameters.properties.prompt?.type, "string");
   assert.equal(schema.parameters.properties.description?.type, "string");
   assert.match(String(schema.parameters.properties.description?.description), /纯 Danbooru tag 底模（如 oneObsessionAnima_v30）不要传/);
-  // 云端画师提示词：双轨写法拆出 description 槽（prompt 只写核心 tag，不手写 Description: 前缀），正例改为双字段
-  assert.match(bundle.systemPrompt, /\*\*`description`（可选，英文自然语言画面描述）\*\*/);
-  assert.match(bundle.systemPrompt, /`prompt` 里不要手写 `Description:` 前缀或用句号接句子/);
+  // 云端画师提示词：双轨写法拆出 description 槽（prompt 只写核心 tag，不手写 Description: 前缀），正例改为双字段（已迁到 draw-backend-wan 帧）
   assert.match(bundle.systemPrompt, /纯 tag 底模传了 `description`/);
-  assert.match(bundle.systemPrompt, /"description":"Soft warm afternoon light filters through the pink blossoms/);
   assert.deepEqual(schema.parameters.properties.ratio?.enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
   assert.equal(schema.parameters.properties.hd?.type, "boolean");
   assert.equal(schema.parameters.properties.fast?.type, "boolean");

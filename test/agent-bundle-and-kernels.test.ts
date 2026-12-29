@@ -119,7 +119,7 @@ test("loadAgentBundle：tool.json 单工具与 {tools:[…]} 包装都接受；�
   assert.deepEqual(localDraw.tools[0]!.parameters, localDrawSchema.parameters);
   // 拍平后的单层云端画师：agents/draw/{system.md,tools.json} 只经通用包装配（PromptSet 不再有 drawer 具名字段）
   const painter = loadAgentBundle(join(ROOT, "agents"), "draw");
-  assert.match(painter.systemPrompt, /layout_prompt/);
+  assert.match(painter.systemPrompt, /\{\{drawBackendSection\}\}/);
   assert.deepEqual(painter.tools.map((tool) => tool.name), ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"]);
   // tool.json 显式写了坏 name 仍拒
   writeAgent("badname", { "system.md": "x", "tool.json": JSON.stringify({ name: "", description: "d", parameters: { type: "object" } }) });

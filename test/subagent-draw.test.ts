@@ -353,7 +353,7 @@ async function attachLocalBackend(fixture: Fixture): Promise<void> {
 test("agents/draw：loadAgentBundle 装配 7 个内部工具（tags / look / search / draw / qwen_draw / draw_remote / wan_gif），派单 Schema 精确等于 Spec §2.2", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
   assert.ok(bundle.systemPrompt.length > 0);
-  assert.match(bundle.systemPrompt, /\{\{characterCards\}\}/, "角色卡库占位符由 runDrawSubagent 渲染进静态 systemPrompt");
+  assert.match(bundle.systemPrompt, /\{\{drawBackendSection\}\}/, "底模写法段占位符由 renderDrawSystemPrompt 按当前底模渲染进静态 systemPrompt");
   assert.deepEqual(
     bundle.tools.map((tool) => tool.name),
     ["tags", "look", "search", "draw", "qwen_draw", "draw_remote", "wan_gif"],
@@ -917,7 +917,7 @@ test("draw_card_prefer_characters 自纠端到端：已落盘角色卡的角色�
   assert.equal(result.delivered.length, 1);
 });
 
-test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块、drawSessions 历史块（含可引用 genRef）与非默认底模写法提示；不进 systemPrompt", async () => {
+test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块与 drawSessions 历史块（含可引用 genRef）；底模写法与指南已进静态 systemPrompt，任务帧不再重复附带", async () => {
   const fixture = makeFixture();
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
   (fixture.deps as { drawBackends: unknown }).drawBackends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
@@ -929,14 +929,15 @@ test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块、dr
   const recalled = renderDrawTask({ prompt: "画一张伊甸站在花园里", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps });
   assert.match(recalled, /\n\n【可用角色 LoRA 兜底（无角色卡，仅单人可用）】\n/);
   assert.match(recalled, /- eden \| /);
-  // 非默认底模：底模写法提示 + draw-model-guides.md 该底模的指南行
+  // 非默认底模：底模写法与 draw-model-guides.md 指南已进静态 systemPrompt，任务帧不再重复附带
   (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima2b-v30";
   const guided = renderDrawTask({
     prompt: "一只猫", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps,
     drawModelGuides: { oneObsessionAnima_v30: "- 只写纯 Danbooru tag。\n- 禁止光照词。" },
   });
-  assert.match(guided, /【底模写法提示】当前接的不是默认的 Wan 双轨底模（anima2b-v30）/);
-  assert.match(guided, /\n  - 只写纯 Danbooru tag。\n  - 禁止光照词。$/);
+  assert.equal(guided, "画图任务\n模式：auto\n要求：\n一只猫");
+  assert.doesNotMatch(guided, /底模写法提示/);
+  assert.doesNotMatch(guided, /只写纯 Danbooru tag/);
   (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima3.8b-wan";
   // 历史块：seed 一轮出图后带 genRef
   const { execLocalDrawKernel } = await import("../src/tools/draw/tool.ts");
@@ -959,6 +960,45 @@ test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块、dr
   assert.match(withRef, /（上层已提供参考图，本次为改图模式/);
   // 不给 conversationId / deps（纯渲染）：不拼任何附注
   assert.equal(renderDrawTask({ prompt: "一只猫", mode: "auto", refs: [] }), "画图任务\n模式：auto\n要求：\n一只猫");
+});
+
+test("renderDrawSystemPrompt 按当前底模动态装配写法段：Wan 双轨（角色卡库 + 双轨正例）/ Q35 单轨（指南 + 单轨正例 + 禁 layout_prompt）/ 无指南底模回退；不含占位符的自定义 systemPrompt 平滑兼容", async () => {
+  const fixture = makeFixture();
+  const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
+  (fixture.deps as { drawBackends: unknown }).drawBackends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+
+  // 默认底模 anima3.8b-wan：双轨写法 + 角色卡库 + 双轨正例
+  const wan = renderDrawSystemPrompt({ systemPrompt: bundle.systemPrompt, deps: fixture.deps });
+  assert.doesNotMatch(wan, /\{\{drawBackendSection\}\}|\{\{characterCards\}\}/);
+  assert.match(wan, /双轨写法（Wan 2\.7 \+ DeltaMix 3\.8B V8）/);
+  assert.match(wan, /## 角色卡库/);
+  assert.match(wan, /正例参考（双轨）/);
+  assert.match(wan, /`solo` 铁律/);
+  assert.match(wan, /画师名前加 `@`/);
+
+  // 非 Wan 单轨底模：指南并入帧模板、明确禁 layout_prompt / characters，且不带 Wan 双轨与角色卡图位
+  (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima3.8b-q35";
+  const q35 = renderDrawSystemPrompt({
+    systemPrompt: bundle.systemPrompt,
+    deps: fixture.deps,
+    drawModelGuides: { "DeltaMix 3.8B Q35 V6": "- 只写纯 Danbooru tag。" },
+  });
+  assert.match(q35, /当前底模：DeltaMix 3\.8B Q35 V6（anima3\.8b-q35）/);
+  assert.match(q35, /\n  - 只写纯 Danbooru tag。/);
+  assert.match(q35, /不要传 `layout_prompt`/);
+  assert.match(q35, /不要传 `characters`/);
+  assert.match(q35, /正例参考（单轨）/);
+  assert.doesNotMatch(q35, /Wan 2\.7/);
+  assert.doesNotMatch(q35, /Image 1 character/);
+
+  // 无指南底模：回退 draw_backend_guide_missing
+  (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima2b-v30";
+  const noGuide = renderDrawSystemPrompt({ systemPrompt: bundle.systemPrompt, deps: fixture.deps, drawModelGuides: {} });
+  assert.ok(noGuide.includes(MESSAGES["draw_backend_guide_missing"]!), "无指南底模必须回退 draw_backend_guide_missing");
+
+  // 兼容：不含占位符的自定义 systemPrompt 原样返回，不加载帧、不抛错
+  assert.equal(renderDrawSystemPrompt({ systemPrompt: "sys", deps: fixture.deps }), "sys");
 });
 
 const BASE_SANDBOX_TOOL_NAMES_FOR_GUARD: readonly string[] = ["read", "write", "edit", "grep", "bash"];

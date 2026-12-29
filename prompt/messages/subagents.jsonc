@@ -81,7 +81,6 @@
     "draw_task_refs": "参考图：{{refs}}",
     "draw_task_ratio": "比例：{{ratio}}",
     "draw_task_request": "要求：",
-    "draw_backend_hint": "【底模写法提示】当前接的不是默认的 Wan 双轨底模（{{backend}}）：layout_prompt 可以不传，prompt 按下面该底模的硬性要求写。",
     "draw_backend_guide_missing": "（该底模没有额外指南：按系统提示的默认写法，核心 tag + 英文自然语言画面描述）",
     "draw_card_catalog_empty": "当前未配置角色卡",
     "draw_card_catalog_intro": "以下角色已备妥官方角色卡与风格锚点；用户点名这些角色且本次不是 `ref` 改图时，优先在 `characters` 参数传入对应 key（最多 3 个）：",

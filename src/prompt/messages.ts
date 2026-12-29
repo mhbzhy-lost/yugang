@@ -38,6 +38,8 @@ export const PROMPT_FRAME_FILES = [
   "worker-meme-tags-section.md",
   "draw-edit-guidance.md",
   "draw-role-recall.md",
+  "draw-backend-wan.md",
+  "draw-backend-single.md",
   "draw-history.md",
   "news-sandbox-task.md",
   "news-sandbox-index.md",
