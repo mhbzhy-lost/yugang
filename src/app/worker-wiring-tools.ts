@@ -109,7 +109,6 @@ function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: Exe
     deps,
     specs,
     conversationId: input.conversationId,
-    chatKey: input.chatKey,
     jobId: input.jobId,
     visibleTools: [...names] as never,
     unlimitedQuotas: true,

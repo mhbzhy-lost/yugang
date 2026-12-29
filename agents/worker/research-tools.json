@@ -71,24 +71,6 @@
       }
     },
     {
-      "name": "browser",
-      "description": "隔离浏览器深挖（第二条腿）：打开公网网页、点击、翻页，把页面正文 / 列表抓成本任务沙盒里的文件再用 grep / read 翻看。适合搜索结果说不清、要看官方页面原文、表格、长文或需要多步跳转的任务；每次先用一句话说清目标与要提取的信息",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "task": {
-            "type": "string",
-            "description": "用清晰自然语言描述本次网页检索或交互任务的目标与需要提取的信息（1–2000 字）"
-          },
-          "startUrl": {
-            "type": "string",
-            "description": "可选：起始公网 http:// 或 https:// 网址（优先填 search 结果里出现的链接）"
-          }
-        },
-        "required": ["task"]
-      }
-    },
-    {
       "name": "slang_lookup",
       "description": "热梗 / 黑话百科速查：任务里出现看不懂的梗、缩写、黑话或人物外号时先查这里，再决定要不要联网",
       "parameters": {

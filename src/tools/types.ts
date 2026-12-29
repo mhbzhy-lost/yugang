@@ -22,12 +22,6 @@ import type { AsyncJobCoordinator } from "../app/async-jobs.ts";
 import type { DrawDeliverOutbound } from "../subagents/draw/tools.ts";
 import type { SubagentModelRef } from "../subagents/types.ts";
 
-/** TOOL.md Schema 里受控的动态枚举扩展键；x-yugang-* 是保留命名空间，其它键一律拒绝。 */
-export const ENUM_FROM_KEY = "x-yugang-enum-from";
-
-/** 目前唯一受控的动态词表键：prompt/meme-tags.md 的一级情绪词。 */
-export type EnumFromContextKey = "memeTags";
-
 /**
  * 轮类型（搭话 next，决策 7 + 外部计划 E4）：answer = 既有必答 / 私聊 / legacy 轮
  * （语义不变）；ambient = open 窗的 shard 轮（free_pass 消息每拍合并提交，非必答）；
@@ -104,7 +98,7 @@ export interface RoundTrigger {
   browseTopic?: string;
 }
 
-/** loadToolManifests 的动态上下文；词表为空时对应属性退化为普通字符串（与现行为一致）。 */
+/** loadToolManifests 的历史上下文参数：动态词表改写已随 meme 工具包一并移除，保留只为调用方签名兼容。 */
 export interface ManifestLoadContext {
   readonly memeTags: readonly string[];
 }

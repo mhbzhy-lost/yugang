@@ -42,9 +42,11 @@ after(() => {
 const prompts = loadPrompts(join(ROOT, "prompt"));
 const BUNDLE = { tools: loadAgentToolSpecs(AGENTS, "worker/meme-ingest-tools.json") };
 const PNG = readFileSync(fileURLToPath(new URL("./fixtures/dot.png", import.meta.url)));
-/** 回执文案直接读真实的 src/tools/dispatch_meme_ingest/messages.json（与 TOOL.md 同一份，不在测试里复制）。 */
-const RECEIPTS: Readonly<Record<string, string>> = JSON.parse(readFileSync(join(ROOT, "src", "tools", "meme", "messages.json"), "utf8"));
-const MESSAGES: Readonly<Record<string, string>> = { ...toolMessages("meme", "search") };
+/** 回执文案直接读中心文案表 prompt/messages/subagents.jsonc（2026-12-29 随闲置 meme 工具包删除迁入），不在测试里复制。 */
+const RECEIPTS: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(prompts.messages).filter(([key]) => key.startsWith("dispatch_meme_ingest_")),
+);
+const MESSAGES: Readonly<Record<string, string>> = { ...toolMessages("search"), ...RECEIPTS };
 const MOODS = prompts.memeTags;
 
 const MASTER = 10001;

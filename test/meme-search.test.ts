@@ -11,7 +11,6 @@ import { pickMemeMatch, searchMemesByMood } from "../src/media/meme-search.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
-import { createMemeTool } from "../src/tools/meme/tool.ts";
 import { createSayMemeTool } from "../src/tools/say_meme/tool.ts";
 import { createSayMediaTool } from "../src/tools/say_media/tool.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
@@ -278,42 +277,6 @@ test("say_meme/TOOL.md 包含 prompt/meme-tags.md 全部 13 个一级情绪词",
   for (const mood of prompts.memeTags) {
     assert.ok(guide.includes(mood), `say_meme/TOOL.md 缺少一级情绪词：${mood}`);
   }
-});
-
-test("meme 工具: 二级滤空返回 mood_fallback 且标记 USED，真正空档返回 meme_no_mood 且不占 USED", async () => {
-  const root = makeTempMemeLib([
-    { file: "cute1.png", caption: "猫猫歪头卖萌", tags: ["卖萌", "猫"], at: 1 },
-  ]);
-  writeFileSync(join(root, "memes", "cute1.png"), TINY_PNG);
-  const { manifests, deps } = makeToolEnv(root);
-  const tool = createMemeTool(manifests.get("meme")!, deps);
-  const conv = `conv-meme-tool-${Date.now()}`;
-
-  // 一级池彻底为空：返回 meme_no_mood，且不占本轮 USED
-  const emptyRes = await (tool as unknown as { execute: Function }).execute(
-    { mood: "嘲讽" },
-    makeFakeApi(conv, "r1").api,
-    {},
-  );
-  const emptyText = emptyRes.output[0].text as string;
-  assert.match(emptyText, /这一档还没有图/);
-
-  // 同一轮 r1 再搜「卖萌 + 不存在的词」：应返回 mood_fallback（含 memes/cute1.png），不误报「这一档还没有图」
-  const fbRes = await (tool as unknown as { execute: Function }).execute(
-    { mood: "卖萌", tags: ["爱莉"] },
-    makeFakeApi(conv, "r1").api,
-    {},
-  );
-  const fbText = fbRes.output[0].text as string;
-  assert.match(fbText, /档里没找到带「爱莉」的图/);
-  assert.match(fbText, /memes\/cute1\.png/);
-  assert.doesNotMatch(fbText, /这一档还没有图/);
-
-  // 同一轮 r1 第三次调用应被 USED 拦截
-  await assert.rejects(
-    () => (tool as unknown as { execute: Function }).execute({ mood: "卖萌" }, makeFakeApi(conv, "r1").api, {}),
-    /这一轮挑过了/,
-  );
 });
 
 test("say_meme & say_media: 发图回执附 caption、语义兜底、近期降权与 say_media 闭环记账", async () => {

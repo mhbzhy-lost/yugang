@@ -2331,13 +2331,6 @@
     "preview": "agents/eh/tools.json 登记了未知工具："
   },
   {
-    "file": "src/subagents/research/tools.ts",
-    "sha1": "c8d09cf955f59ce8c6e5eed43d7752fbf1ff5001",
-    "category": "data",
-    "reason": "默认人格目录名",
-    "preview": "默认"
-  },
-  {
     "file": "src/subagents/sandbox-base.ts",
     "sha1": "ca44f4359701cdb112947f0b718d18cf1e63e20e",
     "category": "human",
@@ -2385,13 +2378,6 @@
     "category": "data",
     "reason": "人格目录名 → 出图角色映射",
     "preview": "默认"
-  },
-  {
-    "file": "src/tools/meme/tool.ts",
-    "sha1": "c1c14a428e94e1c8fda8fde0440620737f74f094",
-    "category": "data",
-    "reason": "meme 档位名「按标签」（与向量库标签对账的数据值）",
-    "preview": "按标签"
   },
   {
     "file": "src/tools/recall_messages/tool.ts",

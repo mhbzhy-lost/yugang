@@ -273,9 +273,9 @@ test("工具面为窄接口：主鱼不再直连沙盒五件套（宿主零 shel
   }
 });
 
-test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 34 包", async () => {
+test("SUBAGENT_INTERNAL_TOOL_PACKAGES：23 个内部包四件套完整性照旧校验，但 loader 不调 factory、不进 tools / manifests；全仓共 33 包", async () => {
   assert.deepEqual([...SUBAGENT_INTERNAL_TOOL_PACKAGES].sort(), [
-    "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "grep_stream", "meme", "meme_add", "meme_import", "qwen_draw",
+    "bash", "bili_search", "browser", "draw", "draw_remote", "edit", "eh_browse", "grep", "grep_stream", "meme_add", "meme_import", "qwen_draw",
     "read", "read_stream", "recall_messages", "remind", "screenshot_messages", "search", "slang_lookup", "tags", "wan_gif", "write", "x_search",
   ]);
   for (const name of SUBAGENT_INTERNAL_TOOL_PACKAGES) {
@@ -293,8 +293,8 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个内部包四件套完整性照旧�
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length, "内部 24 + 主鱼 10 = 34 包");
-  assert.equal(manifests.size, 34, "全仓精确 34 包");
+  assert.equal(manifests.size, [...SUBAGENT_INTERNAL_TOOL_PACKAGES].length + names.length, "内部 23 + 主鱼 10 = 33 包");
+  assert.equal(manifests.size, 33, "全仓精确 33 包");
   assert.equal(existsSync(join(TOOL_ROOT, "tree")), false, "旧宿主 tree 已整目录删除");
   for (const name of DELETED_TOOL_PACKAGES) {
     assert.equal(manifests.has(name), false, `${name} 已删除，manifest 扫描不得再出现`);
@@ -302,7 +302,7 @@ test("SUBAGENT_INTERNAL_TOOL_PACKAGES：24 个内部包四件套完整性照旧�
   mergeToolMessages(manifests, prompts.messages);
 });
 
-test("注入 renderQqScreenshot：screenshot_messages 已下沉为 Worker 内部包（Root Host 仍 10 个），全静态 eager；manifests 34 包且文案零撞车", async () => {
+test("注入 renderQqScreenshot：screenshot_messages 已下沉为 Worker 内部包（Root Host 仍 10 个），全静态 eager；manifests 33 包且文案零撞车", async () => {
   const { fish } = boot({
     renderQqScreenshot: async () => ({ absPath: "/tmp/x.png", mediaRef: "screenshots/1700000000000-deadbeef.png", messageCount: 1, truncated: false }),
   });
@@ -318,7 +318,7 @@ test("注入 renderQqScreenshot：screenshot_messages 已下沉为 Worker 内部
   }
   const prompts = loadPrompts(PROMPTS);
   const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  assert.equal(manifests.size, 34, "内部 24 + 主鱼 10 = 34 包");
+  assert.equal(manifests.size, 33, "内部 23 + 主鱼 10 = 33 包");
   mergeToolMessages(manifests, prompts.messages);
   for (const key of Object.keys(manifests.get("screenshot_messages")!.messages)) {
     assert.ok(/^[a-z][a-z0-9_]*$/.test(key), `screenshot_messages 文案 key 非法：${key}`);
@@ -1301,9 +1301,9 @@ function toolPackageDirs(): string[] {
     .sort();
 }
 
-test("Task 5：全部 34 个工具包目录均具备合法非空 messages.json（纯字符串值的对象）", () => {
+test("Task 5：全部 33 个工具包目录均具备合法非空 messages.json（纯字符串值的对象）", () => {
   const dirs = toolPackageDirs();
-  assert.equal(dirs.length, 34);
+  assert.equal(dirs.length, 33);
   for (const name of dirs) {
     const file = join(TOOL_ROOT, name, "messages.json");
     assert.ok(existsSync(file), `src/tools/${name}/messages.json 缺失`);

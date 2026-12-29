@@ -13,13 +13,12 @@
  * 校验全部在解析期机械判定：未知/重复 frontmatter 字段、空字段、非法 JSON、缺
  * parameters、保留的 x-yugang-* 扩展、远程 $ref、空指南一律报错；TOOL.md 正文里
  * 不允许再出现旧的块围栏（---tool-schema 等，结构块已拆到同目录 JSON，出现即报错）。
- * 唯一受控的动态扩展是 x-yugang-enum-from: "memeTags"：解析期只验合同，loadToolManifests
- * 按调用方传入的词表替换成 enum，除此之外没有任何运行时改写模型所见 Schema 的通道。
+ * x-yugang-* 是保留命名空间（解析期一律拒绝）：2026-12-29 起不再有任何运行时改写模型所见 Schema 的通道。
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { unsafe, type Schema } from "@earendil-works/pi-schema";
-import { ENUM_FROM_KEY, type ManifestLoadContext, type ToolManifest, type ToolParametersSchema } from "./types.ts";
+import type { ManifestLoadContext, ToolManifest, ToolParametersSchema } from "./types.ts";
 
 /** 工具名约束：现有下划线命名，如 draw_remote、meme_add、dispatch_research。 */
 export const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -148,7 +147,7 @@ function parseToolMessages(text: string, path: string): Record<string, string> {
  * 扫描 root 下的 <name>/ 三件套：目录缺 TOOL.md / schema.json、manifest name 与目录名
  * 不一致、重复 manifest name 一律失败。返回以工具名为键的 manifest 表。
  */
-export function loadToolManifests(root: string, context: ManifestLoadContext): Map<string, ToolManifest> {
+export function loadToolManifests(root: string, _context?: ManifestLoadContext): Map<string, ToolManifest> {
   if (!existsSync(root)) fail(root, undefined, "工具目录不存在");
   const manifests = new Map<string, ToolManifest>();
   const entries = readdirSync(root, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -170,7 +169,6 @@ export function loadToolManifests(root: string, context: ManifestLoadContext): M
     if (manifest.name !== entry.name) {
       fail(file, undefined, `manifest name 与目录名不一致：${manifest.name} != ${entry.name}`);
     }
-    applyDynamicEnums(manifest.parameters, context);
     if (manifests.has(manifest.name)) fail(file, undefined, `重复的工具 manifest：${manifest.name}`);
     manifests.set(manifest.name, manifest);
   }
@@ -186,21 +184,6 @@ export function toolFullDescription(manifest: ToolManifest): string {
 /** 把 manifest 的对象 Schema 标注成 args 静态类型；运行时是同一个对象，不再有第二份参数定义。 */
 export function manifestParameters<T>(manifest: ToolManifest): Schema<T> {
   return unsafe<T>(manifest.parameters as unknown as Schema);
-}
-
-/** 唯一受控的动态扩展：x-yugang-enum-from: "memeTags" → 当前词表的 enum；空词表退化为普通字符串。 */
-function applyDynamicEnums(node: unknown, context: ManifestLoadContext): void {
-  if (Array.isArray(node)) {
-    for (const item of node) applyDynamicEnums(item, context);
-    return;
-  }
-  if (!isPlainObject(node)) return;
-  if (ENUM_FROM_KEY in node) {
-    if (context.memeTags.length > 0) node["enum"] = [...context.memeTags];
-    else node["type"] = "string";
-    delete node[ENUM_FROM_KEY];
-  }
-  for (const value of Object.values(node)) applyDynamicEnums(value, context);
 }
 
 /** Schema 结构合同：顶层只认 parameters；parameters 是对象参数 Schema。 */
@@ -233,9 +216,6 @@ function checkSchemaNode(node: unknown, path: string, baseLine: number): void {
   for (const [key, value] of Object.entries(node)) {
     if (key === "$ref") {
       if (typeof value === "string" && !value.startsWith("#")) fail(path, baseLine, "不允许远程 $ref");
-    } else if (key === ENUM_FROM_KEY) {
-      if (value !== "memeTags") fail(path, baseLine, "不支持的动态词表");
-      if ("enum" in node) fail(path, baseLine, "enum 与 x-yugang-enum-from 不能同时出现");
     } else if (key.startsWith("x-yugang-")) {
       fail(path, baseLine, `保留的扩展字段：${key}`);
     } else if (key === "required") {

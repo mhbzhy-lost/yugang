@@ -22,8 +22,8 @@
  * src/tools/config/restart.ts、EH 派单 → dispatch_research 的 mode: "eh"），不再保留 DISABLED_TOOL_PACKAGES 名单；
  * react 贴表情工具包已于 2026-12-21 恢复（表情输入经 src/screenshot/faces.ts 的 resolveQqEmojiInput 单一真源解析）。
  *
- * 子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化 Spec §2.4）：19 个已下沉为
- * 异步子代理内核的旧主鱼工具包（draw / search / browser / slang_lookup / meme_import / meme …）与隔离工作区五件套
+ * 子代理内部包（SUBAGENT_INTERNAL_TOOL_PACKAGES，2026-12-15 工具全面异步化 Spec §2.4）：已下沉为
+ * 异步子代理内核的旧主鱼工具包（draw / search / browser / slang_lookup / meme_import …）与隔离工作区五件套
  * （read / write / edit / grep / bash，2026-12-22 主鱼瘦身：沙盒里的活一律经 dispatch_* 派单，主鱼进程不再直连）：
  * 完整性校验照旧、不进主鱼 tools / manifests / 中心 messages、factory 不调用；它们的目录、
  * 内核与单测仍是 /draw 命令、画图工作流 JSON 与各子代理 bundle 的事实源，且 tool-messages 经下面单独构造的
@@ -55,7 +55,6 @@ import { createEhBrowseTool } from "./eh_browse/tool.ts";
 import { createGrepTool } from "./grep/tool.ts";
 import { createGrepStreamTool } from "./grep_stream/tool.ts";
 import { createLookTool } from "./look/tool.ts";
-import { createMemeTool } from "./meme/tool.ts";
 import { createMemeAddTool } from "./meme_add/tool.ts";
 import { createMemeImportTool } from "./meme_import/tool.ts";
 import { createReactTool } from "./react/tool.ts";
@@ -77,7 +76,7 @@ import { createWriteTool } from "./write/tool.ts";
 import { createWanGifTool } from "./wan_gif/tool.ts";
 import { createXSearchTool } from "./x_search/tool.ts";
 
-/** 全部工具包的 Node factory（主鱼 15 + 按需 1 + 子代理内部 19 = 35）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。
+/** 全部工具包的 Node factory（主鱼 10 + 子代理内部 23 = 33）；与 src/tools/<name>/TOOL.md 一一对应，两边都不允许孤儿。
  *  screenshot_messages 按宿主是否注入 renderQqScreenshot 取舍（未注入时 factory 返回 undefined，不进工具面）。 */
 const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   bash: createBashTool,
@@ -92,7 +91,6 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
   grep: createGrepTool,
   grep_stream: createGrepStreamTool,
   look: createLookTool,
-  meme: createMemeTool,
   meme_add: createMemeAddTool,
   meme_import: createMemeImportTool,
   qwen_draw: createQwenDrawTool,
@@ -118,7 +116,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
 
 
 /**
- * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，19 个）：已下沉为异步子代理内核的旧主鱼工具包。
+ * 子代理内部包（2026-12-15 工具全面异步化 Spec §2.4，23 个）：已下沉为异步子代理内核的旧主鱼工具包。
  * 完整性校验照旧（孤儿 manifest / 孤儿 factory / 缺 tool.ts / messages.json 非法都仍报错），但不进主鱼
  * tools / manifests / 中心 messages 合并视图、factory 不调用；目录、内核与单测原样保留，不得删目录规避校验
  *（没有任何「测试专用开关」能把它们挂回主鱼工具面：内核集成单测直接实例化 factory 并显式套 installToolSurface
@@ -127,7 +125,7 @@ const FACTORIES: Readonly<Record<string, ToolPackageFactory>> = {
  *  - 画师：draw / qwen_draw / draw_remote / wan_gif / tags（54 份工作流 JSON 与角色词表仍是 /draw 与内核单测的事实源）
  *  - 调研：search / x_search / bili_search / browser / slang_lookup（梗百科只由 dispatch_research 内部调用，每轮 [梗参考] 预匹配注入不受影响）
  *  - EH：eh_browse
- *  - 表情入库：meme_import / meme_add / meme（2026-12-22 下沉：检索内核 src/tools/meme/shared.ts 仍是 say_meme 与表情入库子代理的共用事实源）
+ *  - 表情入库：meme_import / meme_add（2026-12-29：闲置的 meme 整包已删，检索内核统一在 src/media/meme-search.ts）
  *  - 沙盒五件套：read / write / edit / grep / bash（2026-12-22 主鱼瘦身下沉；精确计算 / 数据处理 / 作图 / 临时草稿一律经 dispatch_coding
  *    派给 coding 专家，主鱼进程不再直连沙盒）
  *
@@ -178,14 +176,13 @@ export interface ToolSurface {
 
 /**
  * 扫描 src/tools 包根、校验一一对应、逐个调 factory 注册。
- * 动态词表（meme 的 mood enum）在 loadToolManifests 里按 deps.prompts.memeTags 解析；
  * 各工具的 tool-messages 在注册前合并进 deps.prompts.messages（主鱼中心视图，
  * 消费侧零改动）。子代理内部包的 tool-messages 另起一份「子代理视图」只喂给 dispatch_* 派单内核。
  */
 export async function loadToolSurface(deps: ToolPackageDeps): Promise<ToolSurface> {
   // manifest 与工具实现同住源码包根，按模块自身路径定位（不依赖 cwd 或 promptRoot）
   const root = fileURLToPath(new URL("./", import.meta.url));
-  const manifests = loadToolManifests(root, { memeTags: deps.prompts.memeTags });
+  const manifests = loadToolManifests(root);
   // 中心视图：active 工具包（不含子代理内部包）的专属文案就地并入 deps.prompts.messages，工具执行代码、
   // 宿主 section 与 scripts 都只认这一个 map。撞车（工具 ↔ 工具、工具 ↔ 中心）在 mergeToolMessages 里直接抛错，
   // 绝不静默覆盖。子代理内部包的 tool-messages 不并入这里（内部包文案不是主鱼模型可见面）。

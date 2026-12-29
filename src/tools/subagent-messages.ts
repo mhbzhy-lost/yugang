@@ -12,7 +12,7 @@ export const SUBAGENT_INTERNAL_TOOL_PACKAGES: ReadonlySet<string> = new Set([
   "draw", "qwen_draw", "draw_remote", "wan_gif", "tags",
   "search", "x_search", "bili_search", "browser", "slang_lookup",
   "eh_browse",
-  "meme", "meme_import", "meme_add",
+  "meme_import", "meme_add",
   "read", "write", "edit", "grep", "bash",
   "remind", "screenshot_messages", "recall_messages",
   "read_stream", "grep_stream",
