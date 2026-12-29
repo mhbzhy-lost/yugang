@@ -1149,6 +1149,7 @@ test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占
   assert.match(text, /action: "cancel"/, "dispatch/TOOL.md 点明在途取消入口");
   assert.ok(text.includes("自然语言"), "dispatch/TOOL.md 明确自然语言 task");
   assert.ok(text.includes("/chat-draw"), "dispatch/TOOL.md 明确好友私聊 /chat-draw 快通道");
+  assert.equal(text.includes("画图改图与动图"), false, "普通 Worker 已移除画图能力，dispatch/TOOL.md 不得再引导常规画图");
   assert.ok(text.includes("权限校验"), "dispatch/TOOL.md 明确高权限操作由宿主校验");
 });
 
