@@ -104,46 +104,14 @@ export const ENGAGE_DEFAULTS: EngageConfig = {
 };
 
 /**
- * B 站弹药管线（外部计划 E1–E5）的行为参数：逛轮时点、硬截止、随机门、TTL、预算与空库补货目标。
- * 逐字段校验，非法告警保留缺省，热生效。
- * 【2026-11-04 模型输入计划 T3】弹药管线已停用：这些字段保留为兼容配置（config 工具仍受理），
- * 不再驱动 worker 逛轮/分享；仅 dailyBudget 在 video.dailyBudget 缺省时作回退。
- */
-export interface AmmoConfig {
-  /** 每天逛 B 站的时点表（HH:MM，去重保序；24:00 = 当天末尾）。 */
-  slots: string[];
-  /** 单次逛轮的硬截止（分钟）：watchdog 到点收束，未提交候选丢弃。 */
-  browseMinutes: number;
-  /** 弹药入库后的存活时长（小时），过期惰性清理。 */
-  ttlHours: number;
-  /** bili-client 每日请求总预算（次），跨重启持久计数。 */
-  dailyBudget: number;
-  /** 单次逛轮最多入库的弹药条数。 */
-  maxPicksPerRun: number;
-  /** 空库自动补货目标（0–20）：库内可分享条目为 0 时自动起一轮逛轮，maxPicks 定格为该值；0 = 关闭。 */
-  refillTarget: number;
-}
-
-export const AMMO_DEFAULTS: AmmoConfig = {
-  // 缺省空表（2026-11-04 计划 T1）：不按时刻起轮，逛轮由空库事件驱动补货（maybeRefillAmmo）触发
-  slots: [],
-  browseMinutes: 10,
-  ttlHours: 48,
-  dailyBudget: 60,
-  maxPicksPerRun: 3,
-  refillTarget: 5,
-};
-
-/**
  * 视频浏览管线的行为参数：单轮观看上限、B 站每日预算与音轨转写开关。逐字段校验，非法告警保留缺省，
  * 热生效。自主行动频率在 engage.freeBrowsePerHour（2026-11-06 开窗两态退役，
- * 旧开窗门概率已删）；取代已停用的 ammo 管线：旧 ammo.dailyBudget 仅在
- * video.dailyBudget 缺省时作回退（见 loadFishConfig）。
+ * 旧开窗门概率已删）。
  */
 export interface VideoConfig {
   /** 单个 browse 轮内实际观看视频的次数上限（缺省 5；T4 的 video 工具消费）。 */
   browseMaxViewsPerRound: number;
-  /** bili-client 每日请求总预算（次，缺省 60），跨重启持久计数；取代 ammo.dailyBudget。 */
+  /** bili-client 每日请求总预算（次，缺省 60），跨重启持久计数。 */
   dailyBudget: number;
   /** 看视频（B 站 / QQ 群视频）时是否启用音轨语音转写（缺省 true）：false 时跳过音轨下载 / 提取 / 转写，热生效。 */
   audioEnabled: boolean;
@@ -340,38 +308,6 @@ export const SCREENSHOT_DEFAULTS: ScreenshotConfig = Object.freeze<ScreenshotCon
 });
 
 /**
- * `/coding` 直通助手热配置（2026-12-21）：`/coding` 机械命令（回答直通、不进主鱼上下文与长期记忆）。
- * enabled 是总开关；cooldownSeconds 为非主人两次 `/coding` 之间的最短间隔（主人豁免）；
- * idleResetMinutes 为会话闲置多久后自动开新帖（换新沙盒 scopeKey）；defaultTheme 为 Markdown 卡片缺省主题。
- * 权限不在这里：主人任意会话可用，非主人仅 .env GROUPS 白名单 QQ 群可用。
- * 单次会话硬超时与内嵌图上限是代码常量（CODING_TIMEOUT_MS / MARKDOWN_MAX_IMAGES）。
- * 模型在 config/models.json 的 models.coding，凭据不在这里，块内出现凭据样键名整块拒绝。
- */
-export interface CodingConfig {
-  /** 总开关：false 时 `/coding` 一律回未开启提示，热生效。 */
-  enabled: boolean;
-  /** 非主人两次 `/coding` 最短间隔秒数（整数 0–600，缺省 30；0 = 不限，主人豁免）。 */
-  cooldownSeconds: number;
-  /** 会话闲置多少分钟后自动开新帖并销毁旧沙盒（整数 5–240，缺省 30）。 */
-  idleResetMinutes: number;
-  /** Markdown 卡片缺省主题：light / dark（缺省 dark）。 */
-  defaultTheme: "light" | "dark";
-}
-
-export const CODING_COOLDOWN_MIN = 0;
-export const CODING_COOLDOWN_MAX = 600;
-export const CODING_IDLE_RESET_MIN = 5;
-export const CODING_IDLE_RESET_MAX = 240;
-export const CODING_THEMES = ["light", "dark"] as const;
-
-export const DEFAULT_CODING_CONFIG: CodingConfig = Object.freeze<CodingConfig>({
-  enabled: true,
-  cooldownSeconds: 30,
-  idleResetMinutes: 30,
-  defaultTheme: "dark",
-});
-
-/**
  * 聊图极速模式热配置（2026-12-24）：按 baseChatKey 开启 10 秒本地单阶段出图伴随模式。
  * 凭据不在这里，块内出现凭据样键名整块拒绝。
  */
@@ -390,8 +326,6 @@ export const CHAT_DRAW_DEFAULTS: ChatDrawConfig = Object.freeze<ChatDrawConfig>(
 export interface FishConfig {
   /** next 搭话开窗参数：closed/open 节拍、积压与背景上限、nudge 阈值。 */
   engage: EngageConfig;
-  /** B 站弹药管线参数（已停用，兼容保留）：仅 dailyBudget 在 video.dailyBudget 缺省时作回退。 */
-  ammo: AmmoConfig;
   /** 视频浏览管线参数：open 空窗主动门概率、单轮观看上限与 B 站每日预算。 */
   video: VideoConfig;
   /** 新闻备料管线参数：开始时点、准备窗口、目标群、topic 供料与输入/输出上限。 */
@@ -457,8 +391,6 @@ export interface FishConfig {
   asr: AsrConfig;
   /** QQ 消息截图热配置：总开关、单张条数上限、同群冷却与缺省主题；渲染端点与令牌只读 .env。 */
   screenshot: ScreenshotConfig;
-  /** `/coding` 直通助手热配置：总开关、非主人冷却、闲置自动开新帖与卡片缺省主题；模型在 models.coding，凭据不在这里。 */
-  coding: CodingConfig;
   /** 聊图极速模式热配置：按 baseChatKey 开关，缺省 []（全关）。 */
   chatDraw: ChatDrawConfig;
   /** 下载子代理热配置：可配置下载目录（dir）。 */
@@ -993,40 +925,6 @@ function checkEngageBlock(raw: unknown): FieldCheck<EngageConfig> {
   };
 }
 
-/** ammo.slots 的逐项校验：非数组回默认；空表合法（纯事件驱动补货），坏时点剔除并告警，合法时点去重照用。 */
-function checkAmmoSlots(raw: unknown, prefix: string, problems: string[]): { valid: boolean; value?: string[] } {
-  if (!Array.isArray(raw)) {
-    problems.push(`${prefix} 必须是 HH:MM 数组，已回默认`);
-    return { valid: false };
-  }
-  const times: string[] = [];
-  const check = checkTimeOfDay(prefix);
-  for (const item of raw) {
-    const r = check(item);
-    if (r.ok) times.push(r.value);
-    else problems.push(`${r.reason}，该时点已忽略`);
-  }
-  return { valid: true, value: [...new Set(times)] };
-}
-
-/**
- * ammo 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
- * 逐字段校验，非法字段回默认并记入 problems（沿用 engage 的「非法回默认、合法照用」语义）；
- * slots 走自定义钩子；全部字段非法才整块拒绝。
- */
-const checkAmmoBlock: (raw: unknown) => FieldCheck<AmmoConfig> = checkSoftObjectBlock<AmmoConfig, AmmoConfig>("ammo", {
-  slots: { schema: arr(TIME_OF_DAY_SCHEMA), reason: "ammo.slots 必须是 HH:MM 数组，已回默认" },
-  browseMinutes: rangedField("ammo.browseMinutes", 1, 60, "，已回默认"),
-  ttlHours: rangedField("ammo.ttlHours", 1, 168, "，已回默认"),
-  dailyBudget: rangedField("ammo.dailyBudget", 10, 500, "，已回默认"),
-  maxPicksPerRun: rangedField("ammo.maxPicksPerRun", 1, 10, "，已回默认"),
-  refillTarget: rangedField("ammo.refillTarget", 0, 20, "，已回默认"),
-}, {
-  finalize: (partial) => ({ ...AMMO_DEFAULTS, ...partial }),
-  requireAtLeastOne: { emptyReason: "ammo 至少要有一个合法参数", withProblemsPrefix: "ammo 至少要有一个合法参数" },
-  customFields: { slots: checkAmmoSlots },
-});
-
 /**
  * video 块的校验（config 工具 set 与 parseFile 共用这一份，区间以此处为准）：
  * 逐字段校验，非法字段回默认并记入 problems；全部字段非法才整块拒绝。
@@ -1213,43 +1111,6 @@ export const checkScreenshotBlock: (raw: unknown) => FieldCheck<ScreenshotConfig
   scanCredentials: true,
 });
 
-function mergeCoding(override: Partial<CodingConfig>): CodingConfig {
-  return Object.freeze<CodingConfig>({
-    enabled: override.enabled ?? DEFAULT_CODING_CONFIG.enabled,
-    cooldownSeconds: override.cooldownSeconds ?? DEFAULT_CODING_CONFIG.cooldownSeconds,
-    idleResetMinutes: override.idleResetMinutes ?? DEFAULT_CODING_CONFIG.idleResetMinutes,
-    defaultTheme: override.defaultTheme ?? DEFAULT_CODING_CONFIG.defaultTheme,
-  });
-}
-
-/**
- * coding 块（`/coding` 直通助手热配置）：enabled 布尔 strict，cooldownSeconds 整数 0–600，idleResetMinutes 整数 5–240
- * （均为安全闸，小数视为非法回默认而非悄悄取整），defaultTheme 枚举 light / dark；未知键告警忽略，全部非法才整块拒绝。
- * 模型与凭据不在这里（models.coding 读 config/models.json，key 读 config/auth.json），块内任何一层出现凭据样键名整块拒绝。
- * 导出只为能单独测试；运行时消费方（config 工具 / parseFile）一律经 FISH_CONFIG_FIELDS 取用。
- */
-export const checkCodingBlock: (raw: unknown) => FieldCheck<CodingConfig> = checkSoftObjectBlock<CodingConfig, CodingConfig>("coding", {
-  enabled: { schema: bool(), reason: "coding.enabled 必须是 true/false" },
-  cooldownSeconds: {
-    schema: int({ minimum: CODING_COOLDOWN_MIN, maximum: CODING_COOLDOWN_MAX }),
-    reason: `coding.cooldownSeconds 必须是 ${CODING_COOLDOWN_MIN}–${CODING_COOLDOWN_MAX} 的整数，已回默认`,
-    preprocess: coerceNumericInput,
-  },
-  idleResetMinutes: {
-    schema: int({ minimum: CODING_IDLE_RESET_MIN, maximum: CODING_IDLE_RESET_MAX }),
-    reason: `coding.idleResetMinutes 必须是 ${CODING_IDLE_RESET_MIN}–${CODING_IDLE_RESET_MAX} 的整数，已回默认`,
-    preprocess: coerceNumericInput,
-  },
-  defaultTheme: { schema: oneOf(CODING_THEMES), reason: "coding.defaultTheme 仅支持 light / dark，已回默认" },
-}, {
-  finalize: mergeCoding,
-  requireAtLeastOne: {
-    emptyReason: "coding 至少要有一个合法字段（enabled / cooldownSeconds / idleResetMinutes / defaultTheme）",
-    withProblemsPrefix: "coding 至少要有一个合法字段",
-  },
-  scanCredentials: true,
-});
-
 function mergeChatDraw(override: Partial<ChatDrawConfig> | undefined): ChatDrawConfig {
   if (override === undefined) return CHAT_DRAW_DEFAULTS;
   const enabledChats = override.enabledChats ?? CHAT_DRAW_DEFAULTS.enabledChats;
@@ -1340,15 +1201,6 @@ export const checkChatDrawBlock: (raw: unknown) => FieldCheck<ChatDrawConfig> = 
   },
 });
 
-export function isChatDrawGroupAllowed(
-  config: ChatDrawConfig | undefined,
-  groupId: string | number | undefined,
-): boolean {
-  if (!config || groupId === undefined || groupId === null) return false;
-  const normalized = String(groupId).trim();
-  return normalized.length > 0 && config.allowedGroups.includes(normalized);
-}
-
 export function isChatDrawEnabled(config: ChatDrawConfig | undefined, chatKey: string | undefined): boolean {
   if (!config || !chatKey) return false;
   const trimmed = chatKey.trim();
@@ -1421,7 +1273,6 @@ export function toggleChatDrawInConfig(
  */
 export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "engage", effect: "hot", check: checkEngageBlock },
-  { name: "ammo", effect: "hot", check: checkAmmoBlock },
   // video：browseMaxViewsPerRound / dailyBudget / audioEnabled / audioMaxSeconds 四键，热生效
   { name: "video", effect: "hot", check: checkVideoBlock },
   { name: "news", effect: "hot", check: checkNewsBlock },
@@ -1446,7 +1297,6 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "slang", effect: "hot", check: checkSlangBlock },
   { name: "asr", effect: "hot", check: checkAsrBlock },
   { name: "screenshot", effect: "hot", check: checkScreenshotBlock },
-  { name: "coding", effect: "hot", check: checkCodingBlock },
   { name: "chatDraw", effect: "hot", check: checkChatDrawBlock },
   { name: "download", effect: "hot", check: checkDownloadConfigBlock },
   { name: "browserEnabled", effect: "hot", check: boolCheck("browserEnabled 必须是 true/false") },
@@ -1503,7 +1353,6 @@ function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
 
 const DEFAULTS: FishConfig = {
   engage: ENGAGE_DEFAULTS,
-  ammo: AMMO_DEFAULTS,
   video: VIDEO_DEFAULTS,
   news: NEWS_DEFAULTS,
   sendPacingSeconds: 6,
@@ -1524,7 +1373,6 @@ const DEFAULTS: FishConfig = {
   slang: SLANG_DEFAULTS,
   asr: ASR_DEFAULTS,
   screenshot: SCREENSHOT_DEFAULTS,
-  coding: DEFAULT_CODING_CONFIG,
   chatDraw: CHAT_DRAW_DEFAULTS, download: DEFAULT_DOWNLOAD_CONFIG,
   browserEnabled: false,
   browserMaxSteps: 12,
@@ -1554,22 +1402,14 @@ export function loadFishConfig(options: { path?: string } = {}): ConfigLoadResul
     ...fromFile,
     compact: { ...DEFAULTS.compact, ...(fromFile.compact ?? {}) },
     engage: { ...DEFAULTS.engage, ...(fromFile.engage ?? {}) },
-    ammo: { ...DEFAULTS.ammo, ...(fromFile.ammo ?? {}) },
     video: { ...DEFAULTS.video, ...(fromFile.video ?? {}) },
     news: { ...DEFAULTS.news, ...(fromFile.news ?? {}) },
     // drawRemote：块内没写的子字段与没写的通道回落默认（models 浅合并）；整块缺席时就是共享默认对象
     drawRemote: mergeDrawRemote(fromFile.drawRemote),
     slang: fromFile.slang ?? SLANG_DEFAULTS,
     screenshot: fromFile.screenshot ?? SCREENSHOT_DEFAULTS,
-    coding: fromFile.coding ?? DEFAULT_CODING_CONFIG,
     chatDraw: fromFile.chatDraw ?? CHAT_DRAW_DEFAULTS, download: fromFile.download ?? DEFAULT_DOWNLOAD_CONFIG,
   };
-
-  // 旧 ammo.dailyBudget 回退（2026-11-04 模型输入计划 T3）：文件里没给新的 video.dailyBudget
-  // 而旧 ammo 块带了值时沿用旧值，避免线上存量配置一夜失效；新值在场时旧字段不再参与
-  if (fromFile.video?.dailyBudget === undefined && fromFile.ammo?.dailyBudget !== undefined) {
-    config.video = { ...config.video, dailyBudget: fromFile.ammo.dailyBudget };
-  }
 
   const source: ConfigLoadResult["source"] = hasFile ? "file" : "default";
   return { config, source, problems };

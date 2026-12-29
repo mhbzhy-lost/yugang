@@ -10,11 +10,10 @@
  * run.inputs[0]，与压缩/引用绑定同源）；任何组合超过上限以 say_once 拒，无豁免（配图、语音都计数）。
  * 计数点在全部校验通过后、入队前——被拒的尝试不计数。
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { LiveDoc, defineEntry } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../prompt/index.ts";
-import { isCurfewAt } from "../qq/curfew.ts";
 import { isGroupChatKey } from "../channel/address.ts";
 import { OutboxDoc } from "../store.ts";
 import type { Rejection } from "../egress/policy.ts";
@@ -234,25 +233,6 @@ export const SAY_ROUND_LIMIT = 6;
 // lastQuotedTarget：本轮最近一次挂引用框的目标（消息 id 字符串），仅抑制紧邻同目标重复引用框；
 // 同轮跨话题 A → B → A 切回原目标时仍保留引用框，避免气泡裸发串线。
 const saidIn = new Map<string, { round: unknown; count: number; lastQuotedTarget?: string }>();
-// 风格软门禁 1-Strike 记账：按 (conversationId, round) 自动翻篇，同轮最多拦截 1 次（并发同步原子）。
-const styleStrikesIn = new Map<string, { round: unknown; struck: boolean }>();
-
-/** 本轮是否已真正通过校验并计过至少 1 次开口（供 burst 拆条软门禁识别首条气泡）。 */
-export function hasSpokenInRound(conversationId: string, round: unknown): boolean {
-  if (round === undefined) return false;
-  const said = saidIn.get(conversationId);
-  return said?.round === round && said.count > 0;
-}
-
-/** 消费本轮 1-Strike 软门禁机会：首次返回 true 并标记 struck；同轮再次调用或无 round 返回 false。 */
-export function tryConsumeStyleStrike(conversationId: string, round: unknown): boolean {
-  if (round === undefined) return false;
-  const entry = styleStrikesIn.get(conversationId);
-  if (entry?.round === round && entry.struck) return false;
-  styleStrikesIn.set(conversationId, { round, struck: true });
-  return true;
-}
-
 /**
  * 每轮开口计数：校验通过、真要开口前才调用——被拒绝的尝试不消耗机会，
  * 模型在同一轮里改口重说的设计得以保留。判定与记录同步，并发第二个也拦得住。
@@ -354,41 +334,6 @@ export function recordRoundQuoteSent(conversationId: string, round: unknown, tar
   if (said?.round === round) said.lastQuotedTarget = targetKey;
 }
 
-// ── 外部弹药分享（外部计划 E5，决策 9）：门适配 / 宵禁 / URL 宿主渲染 ──────────
-
-/**
- * 宿主门适配器：engage-next 的开窗相位（windowId + 随机门）与出口层在这里接线。
- * 宿主（src/index.ts）起好状态机后调 wireAmmoShareHost 注册；出口层经 ammoShareGateOf
- * 读取（bili-client 单例同款先例）。未注册 = 门恒关（fail closed，claim 一律拒）。
- */
-export interface AmmoShareGate {
-  windowId: string;
-  open: boolean;
-}
-
-export interface AmmoShareHost {
-  /** chatKey → 当前 open 窗的分享门；closed / 未跟踪 = undefined。 */
-  gateOf: (chatKey: string) => AmmoShareGate | undefined;
-}
-
-let ammoShareHost: AmmoShareHost | undefined;
-
-/** 宿主启动时注册门适配器（可替换：内联验证 / 热切换）。 */
-export function wireAmmoShareHost(host: AmmoShareHost): void {
-  ammoShareHost = host;
-}
-
-/** 出口层读宿主门：未注册 / 非开窗 = undefined（门没开）。 */
-export function ammoShareGateOf(chatKey: string): AmmoShareGate | undefined {
-  return ammoShareHost?.gateOf(chatKey);
-}
-
-/** claim 时刻的宵禁（与 engage footer 二态同阈）：本地 02:00–09:00 门恒关，同窗白天门开着也不发。
- *  实现已收到 `src/qq/curfew.ts` 的 `isCurfewAt`（browse 门同源），这里保留旧名给已停用的弹药链。 */
-export function ammoCurfewAt(nowMs: number): boolean {
-  return isCurfewAt(nowMs);
-}
-
 /**
  * 模型文本链接剥离：canonical 链接一律由宿主从 doc 渲染（P0-5），模型文本只作推荐语——
  * 模型自己写的 http(s) 链接全部剥掉（防与宿主前缀重复、防绕过渲染源）。剥完连续空白
@@ -396,39 +341,6 @@ export function ammoCurfewAt(nowMs: number): boolean {
  */
 export function stripOutboundLinks(text: string): string {
   return text.replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-/** 宿主前缀 canonical 链接：链接 + 一个空格 + 推荐语（推荐语剥空 = 只发链接）。 */
-export function prefixAmmoLink(url: string, text: string): string {
-  return text.length > 0 ? url + " " + text : url;
-}
-
-/**
- * 待发弹药记账（外部计划 E5，决策 9）：claim 成功后按 payload key 登记在内存，宿主
- * emit 实发成功后 takeAmmoShare 取走并 markShared（applyAmmoShared）。
- * 不走 payload 字段：harness.drain 逐字段重建 payload，未声明字段会被丢弃；key 是
- * 必透传字段，用它当登记键语义等价且不动 harness。
- * 崩溃窗口：登记丢失 → 条目滞留 claimed，TTL 惰性清理兜底（与 claim 后进程死的
- * 取舍一致，宁少分享不重发）。
- */
-const pendingAmmoShares = new Map<string, { id: string; windowId: string }>();
-
-/** claim 成功、入队前登记（key 重复覆盖，emit 重放不会重复消费）。 */
-export function registerAmmoShare(key: string, ammo: { id: string; windowId: string }): void {
-  // 防泄漏：未发送场景（过期丢弃）的残留登记超过 100 条时丢最老的（实际在途远小于此）
-  while (pendingAmmoShares.size >= 100) {
-    const oldest = pendingAmmoShares.keys().next().value;
-    if (oldest === undefined) break;
-    pendingAmmoShares.delete(oldest);
-  }
-  pendingAmmoShares.set(key, ammo);
-}
-
-/** 宿主 emit 实发成功后取走记账（取走即删：幂等重放不重复置位）；无登记返回 undefined。 */
-export function takeAmmoShare(key: string): { id: string; windowId: string } | undefined {
-  const ammo = pendingAmmoShares.get(key);
-  pendingAmmoShares.delete(key);
-  return ammo;
 }
 
 /**
@@ -504,33 +416,3 @@ export function inMemeInbox(mediaRoot: string, ref: string): boolean {
   return inMediaSubdir(mediaRoot, ref, "meme-inbox");
 }
 
-/** 从库里挑一张最贴关键词的（命中权重与 meme 工具一致），并列时随机，避免每次同图。 */
-export function pickMeme(mediaRoot: string, keyword: string): string | undefined {
-  const indexUrl = join(mediaRoot, "memes", "index.json");
-  if (!existsSync(indexUrl)) return undefined;
-  let entries: { file: string; caption: string; tags: string[] }[];
-  try {
-    entries = JSON.parse(readFileSync(indexUrl, "utf8")) as { file: string; caption: string; tags: string[] }[];
-  } catch {
-    return undefined;
-  }
-  const terms = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const scored = entries
-    .map((e) => {
-      let score = 0;
-      for (const kw of terms) {
-        const tagHit = e.tags.some((tag) => {
-          const t = tag.toLowerCase();
-          return t.includes(kw) || kw.includes(t);
-        });
-        if (tagHit) score += 2;
-        else if (e.caption.toLowerCase().includes(kw)) score += 1;
-      }
-      return { e, score };
-    })
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score);
-  if (scored.length === 0) return undefined;
-  const top = scored.filter((x) => x.score === scored[0]!.score);
-  return top[Math.floor(Math.random() * top.length)]!.e.file;
-}

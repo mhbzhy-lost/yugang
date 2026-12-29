@@ -1,10 +1,8 @@
 /**
- * Task 2：`models.coding` 可选角色 + `fish.config.json` 的 `coding` 热配置块。
+ * `models.coding` 可选角色（`fish.config.json` 的 `coding` 热配置块已随瘦身移除）。
  *
  *  - models.coding 与其它子代理对话角色同口径：可选、缺省回退 main、支持 models.fallbacks.coding 与 byGroup[g].coding 覆盖，
- *    候选链经 resolveSubagentModelChain(resolved, "coding") 解析（coding → … → main）；
- *  - fish.config.json 的 coding 块（enabled / cooldownSeconds / idleResetMinutes / defaultTheme）四处同步：fish-config.ts / TOOL.md / fish.config.example / 消费链路；
- *    权限不在这里（codingGroups 直接取 .env GROUPS），单次硬超时与内嵌图上限是代码常量。
+ *    候选链经 resolveSubagentModelChain(resolved, "coding") 解析（coding → … → main）。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -27,16 +25,12 @@ test.after(() => rmSync(WORK, { recursive: true, force: true }));
 
 const modelConfig = await import("../src/model/config.ts");
 const schema = await import("../src/model/config-schema.ts");
-const fishConfig = await import("../src/fish-config.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
 const { createConfigTool } = await import("../src/tools/config/tool.ts");
 
 const { loadFishModels, resolveGroupModels, resolveSubagentModelChain } = modelConfig;
-const { FISH_CONFIG_FIELDS, loadFishConfig } = fishConfig;
-type CodingDefaults = { enabled: boolean; cooldownSeconds: number; idleResetMinutes: number; defaultTheme: string };
-const DEFAULT_CODING_CONFIG = (fishConfig as { DEFAULT_CODING_CONFIG?: CodingDefaults }).DEFAULT_CODING_CONFIG;
 
 /* ───────────── 固定夹具 ───────────── */
 
@@ -108,22 +102,6 @@ function makeConfigTool(modelsPath: string, credentialsPath: string) {
   return exec;
 }
 
-function spec(name: string) {
-  return FISH_CONFIG_FIELDS.find((field) => field.name === name);
-}
-
-async function runSet(exec: ReturnType<typeof makeConfigTool>, field: string, value: unknown): Promise<string> {
-  return exec({ action: "set", field, value });
-}
-
-async function setRejection(exec: ReturnType<typeof makeConfigTool>, field: string, value: unknown): Promise<string | undefined> {
-  try {
-    await exec({ action: "set", field, value });
-    return undefined;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-}
 
 /* ───────────── models.coding 角色 ───────────── */
 
@@ -144,7 +122,7 @@ test("models.coding：角色登记——FALLBACK_ROLES / SUBAGENT_DIALOGUE_ROLE_
   const messages = JSON.parse(readFileSync(join(ROOT, "src", "tools", "config", "messages.json"), "utf8")) as Record<string, string>;
   assert.match(messages["models_bad_role"] ?? "", / coding /, "models_bad_role 文案应列出 coding");
   const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  assert.match(toolMd, /`coding` 给群聊 `\/coding` 直通助手/, "TOOL.md 子代理角色说明应含 coding");
+  assert.match(toolMd, /`coding` 给 `\/do` 派单的全能一次性 Worker 编程问答/, "TOOL.md 子代理角色说明应含 coding");
   assert.match(toolMd, /`repo` \/ `coding`）的 provider 与 model 必须来自/, "models_switch 对话角色清单应含 coding");
 });
 
@@ -261,122 +239,6 @@ test("config 工具：models_switch / models_fallbacks_set 接受 role=coding �
 
   const list1 = await exec({ action: "models_list" });
   assert.match(list1, /coding[\s\S]*p2\/flash-b/);
-});
-
-/* ───────────── fish.config.json 的 coding 块 ───────────── */
-
-test("coding 热配置：DEFAULT_CODING_CONFIG 为 enabled=true / cooldownSeconds=30 / idleResetMinutes=30 / defaultTheme=dark，且已登记为 hot 字段；未建档时整块回落默认", () => {
-  assert.deepEqual({ ...DEFAULT_CODING_CONFIG }, { enabled: true, cooldownSeconds: 30, idleResetMinutes: 30, defaultTheme: "dark" });
-  assert.ok(Object.isFrozen(DEFAULT_CODING_CONFIG), "默认表应冻结");
-  const field = spec("coding");
-  assert.ok(field, "coding 必须登记在 FISH_CONFIG_FIELDS");
-  assert.equal(field.effect, "hot", "coding 必须热生效");
-  rmSync(CONFIG_PATH, { force: true });
-  assert.deepEqual(loadFishConfig().config.coding, DEFAULT_CODING_CONFIG);
-});
-
-test("coding 热配置：合法值整块落盘 + 点路径局部更新保留同块其它字段，均热生效；数字串兼容", async () => {
-  rmSync(CONFIG_PATH, { force: true });
-  const exec = makeConfigTool(join(WORK, "models.json"), join(WORK, "auth.json"));
-  writeFileSync(join(WORK, "models.json"), JSON.stringify({ providers: {} }));
-  writeFileSync(join(WORK, "auth.json"), "{}");
-  const out = await runSet(exec, "coding", '{"enabled":true,"cooldownSeconds":10,"idleResetMinutes":45,"defaultTheme":"light"}');
-  assert.match(out, /已把 coding 改成/);
-  assert.match(out, /热加载/);
-  assert.doesNotMatch(out, /需重启/);
-  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")), {
-    coding: { enabled: true, cooldownSeconds: 10, idleResetMinutes: 45, defaultTheme: "light" },
-  });
-  assert.deepEqual(loadFishConfig().config.coding, { enabled: true, cooldownSeconds: 10, idleResetMinutes: 45, defaultTheme: "light" });
-
-  // 点路径：只改目标键，其余保留
-  const partial = await runSet(exec, "coding.cooldownSeconds", "60");
-  assert.match(partial, /热加载/);
-  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).coding, { enabled: true, cooldownSeconds: 60, idleResetMinutes: 45, defaultTheme: "light" });
-  assert.match(await runSet(exec, "coding.enabled", false), /热加载/);
-  assert.match(await runSet(exec, "coding.idleResetMinutes", 240), /热加载/);
-  assert.match(await runSet(exec, "coding.defaultTheme", "dark"), /热加载/);
-  assert.deepEqual(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).coding, { enabled: false, cooldownSeconds: 60, idleResetMinutes: 240, defaultTheme: "dark" });
-  assert.deepEqual(loadFishConfig().config.coding, { enabled: false, cooldownSeconds: 60, idleResetMinutes: 240, defaultTheme: "dark" });
-
-  // 区间端点合法：cooldownSeconds 0..600、idleResetMinutes 5..240
-  rmSync(CONFIG_PATH, { force: true });
-  assert.match(await runSet(exec, "coding.cooldownSeconds", 0), /热加载/, "0 = 不限，合法");
-  assert.match(await runSet(exec, "coding.cooldownSeconds", 600), /热加载/);
-  assert.match(await runSet(exec, "coding.idleResetMinutes", 5), /热加载/);
-  assert.match(await runSet(exec, "coding.idleResetMinutes", 240), /热加载/);
-  assert.deepEqual(loadFishConfig().config.coding, { enabled: true, cooldownSeconds: 600, idleResetMinutes: 240, defaultTheme: "dark" });
-  rmSync(CONFIG_PATH, { force: true });
-});
-
-test("coding 热配置：非法值（601 / -1 / 3.5 / 4 / 241 / blue / yes）点路径精准命中拒盘不落盘", async () => {
-  rmSync(CONFIG_PATH, { force: true });
-  const exec = makeConfigTool(join(WORK, "models.json"), join(WORK, "auth.json"));
-  writeFileSync(join(WORK, "models.json"), JSON.stringify({ providers: {} }));
-  writeFileSync(join(WORK, "auth.json"), "{}");
-  assert.match(await runSet(exec, "coding.enabled", true), /热加载/);
-  const before = readFileSync(CONFIG_PATH, "utf8");
-  assert.equal(await setRejection(exec, "coding.cooldownSeconds", 601), "coding.cooldownSeconds 的值不合法：coding.cooldownSeconds 必须是 0–600 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.cooldownSeconds", -1), "coding.cooldownSeconds 的值不合法：coding.cooldownSeconds 必须是 0–600 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.cooldownSeconds", 3.5), "coding.cooldownSeconds 的值不合法：coding.cooldownSeconds 必须是 0–600 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.idleResetMinutes", 4), "coding.idleResetMinutes 的值不合法：coding.idleResetMinutes 必须是 5–240 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.idleResetMinutes", 241), "coding.idleResetMinutes 的值不合法：coding.idleResetMinutes 必须是 5–240 的整数，已回默认");
-  assert.equal(await setRejection(exec, "coding.defaultTheme", "blue"), "coding.defaultTheme 的值不合法：coding.defaultTheme 仅支持 light / dark，已回默认");
-  assert.equal(await setRejection(exec, "coding.enabled", "yes"), "coding.enabled 的值不合法：coding.enabled 必须是 true/false");
-  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "非法值被拒后文件不得改动");
-  rmSync(CONFIG_PATH, { force: true });
-});
-
-test("coding 热配置：文件内非法子值告警并回默认（合法子值照用），凭据键整块拒绝，全部非法整块回默认，非对象告警，已退役的 groups 键告警忽略", () => {
-  rmSync(CONFIG_PATH, { force: true });
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { cooldownSeconds: 10, idleResetMinutes: 5, defaultTheme: "neon" } }));
-  const partial = loadFishConfig();
-  assert.deepEqual(partial.config.coding, { enabled: true, cooldownSeconds: 10, idleResetMinutes: 5, defaultTheme: "dark" });
-  assert.ok(partial.problems.some((p) => p.includes("coding.defaultTheme 仅支持 light / dark，已回默认")), partial.problems.join("；"));
-  assert.ok(!partial.problems.some((p) => p.includes("cooldownSeconds") || p.includes("idleResetMinutes")), "合法子值不该有告警");
-
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { cooldownSeconds: 700, idleResetMinutes: 1 } }));
-  const allBad = loadFishConfig();
-  assert.deepEqual(allBad.config.coding, DEFAULT_CODING_CONFIG);
-  assert.ok(allBad.problems.some((p) => p.includes("coding 至少要有一个合法字段")), allBad.problems.join("；"));
-
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { enabled: true, apiKey: "sk-xxx" } }));
-  const cred = loadFishConfig();
-  assert.deepEqual(cred.config.coding, DEFAULT_CODING_CONFIG, "含凭据键时整块回默认");
-  assert.ok(cred.problems.some((p) => p.includes("coding") && /凭据|apiKey|credential/i.test(p)), cred.problems.join("；"));
-
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: "yes" }));
-  const notObj = loadFishConfig();
-  assert.deepEqual(notObj.config.coding, DEFAULT_CODING_CONFIG);
-  assert.ok(notObj.problems.some((p) => p.includes("coding")), "非对象必须有告警");
-
-  // 权限不走配置：旧版 coding.groups 键只是未知键，告警忽略、不当权限闸
-  writeFileSync(CONFIG_PATH, JSON.stringify({ coding: { enabled: false, groups: ["123"] } }));
-  const legacy = loadFishConfig();
-  assert.deepEqual(legacy.config.coding, { enabled: false, cooldownSeconds: 30, idleResetMinutes: 30, defaultTheme: "dark" }, "未知键忽略，合法子值照用");
-  assert.ok(legacy.problems.some((p) => p.includes("groups")), "未知键必须有告警");
-  assert.equal(legacy.config.coding && typeof (legacy.config.coding as Record<string, unknown>)["groups"], "undefined", "不得把 groups 合并进配置");
-  rmSync(CONFIG_PATH, { force: true });
-});
-
-test("coding 热配置四处同步：fish.config.example 与 config TOOL.md 白名单表均已登记", () => {
-  const example = readFileSync(join(ROOT, "fish.config.example"), "utf8");
-  assert.match(example, /"coding":\s*\{/);
-  assert.match(example, /"enabled":\s*true/);
-  assert.match(example, /"cooldownSeconds":\s*30/);
-  assert.match(example, /"idleResetMinutes":\s*30/);
-  assert.match(example, /"defaultTheme":\s*"dark"/);
-  assert.match(example, /"_coding":\s*"/, "必须有 _coding 注释键");
-  const codingBlock = example.slice(example.indexOf('"coding": {'), example.indexOf('"_coding"'));
-  assert.doesNotMatch(codingBlock, /"groups"|timeoutSeconds|maxImages/, "coding 块不得再有 groups / timeoutSeconds / maxImages");
-
-  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  assert.match(toolMd, /^\| coding \| 对象 \| 热加载 \|/m, "TOOL.md 白名单表必须有 coding 行");
-  for (const key of ["enabled", "cooldownSeconds", "idleResetMinutes", "defaultTheme"]) {
-    assert.ok(toolMd.includes(key), `TOOL.md coding 行必须说明 ${key}`);
-  }
-  const toolRow = toolMd.split("\n").find((line) => line.startsWith("| coding |")) ?? "";
-  assert.doesNotMatch(toolRow, /groups|timeoutSeconds|maxImages/, "TOOL.md coding 行不得再有 groups / timeoutSeconds / maxImages");
 });
 
 /* ───────────── models.<role>.thinking：角色级思考强度 ───────────── */

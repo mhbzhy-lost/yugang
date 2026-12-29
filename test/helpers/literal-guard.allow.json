@@ -315,48 +315,6 @@
     "preview": "[聊图测试模式]"
   },
   {
-    "file": "src/external/ammo-store.ts",
-    "sha1": "2305ee3ca36ff7f57a29cc0e27f2ea6e8a1a01c0",
-    "category": "data",
-    "reason": "语料库主题词表（数据）",
-    "preview": "游戏"
-  },
-  {
-    "file": "src/external/ammo-store.ts",
-    "sha1": "45950317489531f6ca97d62f95c0337f430b35b4",
-    "category": "data",
-    "reason": "语料库主题词表（数据）",
-    "preview": "二次元"
-  },
-  {
-    "file": "src/external/ammo-store.ts",
-    "sha1": "88f7e951625dc9e7bdb8594e2e609e7b0b1b6761",
-    "category": "data",
-    "reason": "语料库主题词表（数据）",
-    "preview": "数码"
-  },
-  {
-    "file": "src/external/ammo-store.ts",
-    "sha1": "b28ddc80303d9147f334516704c388e9c1e32558",
-    "category": "data",
-    "reason": "语料库主题词表（数据）",
-    "preview": "军事"
-  },
-  {
-    "file": "src/external/ammo-store.ts",
-    "sha1": "d1aa62c00a87f527452c4caca3d8d7bc2cb056ed",
-    "category": "data",
-    "reason": "语料库主题词表（数据）",
-    "preview": "之前"
-  },
-  {
-    "file": "src/external/ammo-store.ts",
-    "sha1": "d85226b10ae9aa070a541d21670ead6ef4803033",
-    "category": "data",
-    "reason": "语料库主题词表（数据）",
-    "preview": "天前"
-  },
-  {
     "file": "src/external/aria2.ts",
     "sha1": "abfc5200aae9d60cd2172bc6de54b67743b12e70",
     "category": "human",

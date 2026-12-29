@@ -8,9 +8,7 @@
  * 单一实现，两个消费面都读这里：
  * - `src/channel/engage-next.ts` 的自由拍与空拍自主门：禁言内不提交 ambient 拍、不掷自主门，
  *   `bili_search` / `video` / `say_words` 的浏览机会随之全部失效（fail closed，
- *   不靠模型自觉）；
- * - 旧弹药链（`src/tools/say-shared.ts` 的 `ammoCurfewAt` 别名，现仅 disabled 的
- *   `ammo_list` 与已停用的 ammoId 分支引用）。
+ *   不靠模型自觉）。
  *
  * 改时段只改这里，不要去改调用点。平台无关：所有平台的会话共用同一张本机时段表。
  */

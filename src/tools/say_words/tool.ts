@@ -12,7 +12,6 @@ import { isGroupChatKey } from "../../channel/address.ts";
 import { FREE_SPEAK_MAX_CHARS, FREE_SPEAK_MAX_SEGMENTS, findFreeSpeakTooLongBubbles, validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recordSent } from "../../egress/ledger.ts";
 import { extractLinks, seenLinksOf } from "../../egress/seen-links.ts";
-import { ExternalAmmoDoc, ammoVideoUrlOf, applyAmmoClaim } from "../../external/ammo-store.ts";
 import { bvidOfUrl } from "../../external/video-links.ts";
 import { viewedVideoOf } from "../../external/video-browse.ts";
 import { VideoPoolDoc, applyVideoPoolAdd, videoPoolKeyOf, viewedVideoTitleOf } from "../../external/video-pool.ts";
@@ -20,7 +19,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { OutboxDoc } from "../../store.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
 import type { ToolManifest, ToolPackageDeps } from "../types.ts";
-import { ammoCurfewAt, ammoShareGateOf, assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, peekSayRound, prefixAmmoLink, recordRoundQuoteSent, registerAmmoShare, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
+import { assertMentions, chargeSayRound, enqueueOutbound, isFreeSpeakRound, isQuoteForced, noteSayEnqueued, normalizeTextInput, OutboundEntry, recordRoundQuoteSent, releaseRoundQuoteClaim, resolveDedupedRoundQuote, resolveQuoteArg, resolveSayContext, stripOutboundLinks, throwIfSayCancelled, throwSayRejection, type OutboundPayload } from "../say-shared.ts";
 
 export interface SayWordsReplyInput {
   messages?: string[];
@@ -47,11 +46,6 @@ export interface SayWordsArgs {
   quoteMsgId?: string;
   /** 旧参数：schema 不再暴露；模型仍输出 quote:true 时按「引用本轮锚点」容忍，不报错。 */
   quote?: boolean;
-  /**
-   * 旧外部弹药编号（外部计划 E5，已停用）：Schema 不再暴露，内核源码兼容保留——
-   * 分享门接线已摘除，这条链恒 fail closed（ammo_gate_closed）。
-   */
-  ammoId?: string;
   mentions?: string[];
 }
 
@@ -286,22 +280,6 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         }
       }
 
-      const ammoId = String(args.ammoId ?? "").trim();
-      let outboundText = fullText;
-      const firstReply = replies[0]!;
-      const firstQuoteArg = quoteArgs[0]!;
-      const payloadBase = {
-        ...(firstReply.mentions.length === 0 ? {} : { mentions: firstReply.mentions }),
-        at: ts,
-        key: `${api.conversationId}:${api.callId}`,
-      };
-      // 旧弹药链恒 fail closed，沿用未去重的引用字段；常规路径的引用字段在开口计数后经同轮去重生成
-      const ammoQuoteFields = {
-        quote: firstQuoteArg.quote,
-        ...(firstQuoteArg.quoteId !== undefined ? { quoteId: firstQuoteArg.quoteId } : {}),
-        ...(trigger ? { quoteForce: isQuoteForced(trigger) } : {}),
-      };
-
       // 链接白名单（2026-11-05）：文本里出现的每个 http(s) 链接都必须是**本轮工具结果
       // 里真的出现过**的那一条。
       const links = extractLinks(fullText);
@@ -329,141 +307,93 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (!sharedBvids.includes(bvid)) sharedBvids.push(bvid);
       }
 
-      // 旧外部弹药分享（E5，已停用兼容保留）：Schema 不再暴露 ammoId，分享门接线已摘除，
-      // 这条链恒 fail closed（ammo_gate_closed）；全链在出口校验之后、开口计数之前——任何失败路径都不占额度。
-      if (ammoId.length > 0) {
-        peekSayRound(String(api.conversationId), round, deps.prompts.messages["say_once"] ?? "already said this round");
-        const gate = chatKey === undefined ? undefined : ammoShareGateOf(chatKey);
-        if (gate === undefined || !gate.open) {
-          throw new Error(deps.prompts.messages["ammo_gate_closed"] ?? "ammo_gate_closed");
-        }
-        if (ammoCurfewAt(ts)) throw new Error(deps.prompts.messages["ammo_curfew"] ?? "ammo_curfew");
-        let claimed: { id: string; bvid: string } | undefined;
-        throwIfSayCancelled(context);
-        const outcome = await api.commit(async (tx) => {
-          throwIfSayCancelled(context);
-          const doc = await tx.doc(ExternalAmmoDoc);
-          const result = applyAmmoClaim(doc, ammoId, gate.windowId, ts);
-          if (result.status !== "ok") return result;
-          claimed = { id: result.item.id, bvid: result.item.bvid };
-          const finalText = prefixAmmoLink(ammoVideoUrlOf(result.item), stripOutboundLinks(fullText));
-          const payload: OutboundPayload = { items: [finalText], ...payloadBase, ...ammoQuoteFields };
-          await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
-          const box = await tx.doc(OutboxDoc, api.conversationId);
-          box.queue.push({ ...payload, status: "queued", attempts: 0 });
-          return result;
-        }, context);
-        throwIfSayCancelled(context);
-        if (outcome.status === "missing") {
-          throw new Error(renderTemplate(deps.prompts.messages["ammo_missing"] ?? "", { id: ammoId }));
-        }
-        if (outcome.status === "not_available") {
-          throw new Error(deps.prompts.messages["ammo_not_available"] ?? "ammo_not_available");
-        }
-        if (outcome.status === "window_used") {
-          throw new Error(deps.prompts.messages["ammo_window_used"] ?? "ammo_window_used");
-        }
-        outboundText = prefixAmmoLink(ammoVideoUrlOf(claimed!), stripOutboundLinks(fullText));
-        registerAmmoShare(payloadBase.key, { id: claimed!.id, windowId: gate.windowId });
-        console.log(`[鱼缸] 弹药分享 claim ${claimed!.bvid} 窗 ${gate.windowId}`);
-      }
-
       // 每轮硬上限（四个 say_* 共享）：校验通过才计数，被拒的尝试不消耗额度
       chargeSayRound(convKey, round, deps.prompts.messages["say_once"] ?? "already said this round");
 
       const claimedTargets: { target: string; prevTarget?: string }[] = [];
-      if (ammoId.length === 0) {
-        const isSinglePayload = replies.length === 1 && replies[0]!.bubbles.length === 1;
-        const payloads: OutboundPayload[] = [];
-        for (let rIdx = 0; rIdx < replies.length; rIdx++) {
-          const reply = replies[rIdx]!;
-          const quoteArg = quoteArgs[rIdx]!;
-          // 同轮紧邻同目标引用去重：这里只读判定+原子认领，首引名额等真正入队成功后再记（recordRoundQuoteSent）
-          const { claimedTarget, prevTarget, ...quoteFields } = resolveDedupedRoundQuote(
-            convKey,
-            round,
-            quoteArg,
-            isQuoteForced(trigger),
-            trigger !== undefined,
-          );
-          if (claimedTarget !== undefined) {
-            claimedTargets.push(prevTarget !== undefined ? { target: claimedTarget, prevTarget } : { target: claimedTarget });
-          }
-          for (let bIdx = 0; bIdx < reply.bubbles.length; bIdx++) {
-            const bubble = reply.bubbles[bIdx]!;
-            const key = isSinglePayload
-              ? `${api.conversationId}:${api.callId}`
-              : `${api.conversationId}:${api.callId}:${rIdx}:${bIdx}`;
-            if (bIdx === 0) {
-              payloads.push({
-                items: [bubble],
-                ...(reply.mentions.length === 0 ? {} : { mentions: reply.mentions }),
-                at: ts,
-                key,
-                ...quoteFields,
-              });
-            } else {
-              payloads.push({ items: [bubble], at: ts, key, quote: false });
-            }
-          }
+      const isSinglePayload = replies.length === 1 && replies[0]!.bubbles.length === 1;
+      const payloads: OutboundPayload[] = [];
+      for (let rIdx = 0; rIdx < replies.length; rIdx++) {
+        const reply = replies[rIdx]!;
+        const quoteArg = quoteArgs[rIdx]!;
+        // 同轮紧邻同目标引用去重：这里只读判定+原子认领，首引名额等真正入队成功后再记（recordRoundQuoteSent）
+        const { claimedTarget, prevTarget, ...quoteFields } = resolveDedupedRoundQuote(
+          convKey,
+          round,
+          quoteArg,
+          isQuoteForced(trigger),
+          trigger !== undefined,
+        );
+        if (claimedTarget !== undefined) {
+          claimedTargets.push(prevTarget !== undefined ? { target: claimedTarget, prevTarget } : { target: claimedTarget });
         }
-
-        try {
-          if (sharedBvids.length === 0 && payloads.length === 1) {
-            await enqueueOutbound(api, payloads[0]!, context);
+        for (let bIdx = 0; bIdx < reply.bubbles.length; bIdx++) {
+          const bubble = reply.bubbles[bIdx]!;
+          const key = isSinglePayload
+            ? `${api.conversationId}:${api.callId}`
+            : `${api.conversationId}:${api.callId}:${rIdx}:${bIdx}`;
+          if (bIdx === 0) {
+            payloads.push({
+              items: [bubble],
+              ...(reply.mentions.length === 0 ? {} : { mentions: reply.mentions }),
+              at: ts,
+              key,
+              ...quoteFields,
+            });
           } else {
-            // 多气泡 / 多话题 / 分享过视频：全部入队（及视频池记账）同一次事务提交，任一环失败整体回滚
-            throwIfSayCancelled(context);
-            await api.commit(async (tx) => {
-              throwIfSayCancelled(context);
-              if (sharedBvids.length > 0) {
-                const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(convKey), api.conversationId));
-                for (const bvid of sharedBvids) {
-                  applyVideoPoolAdd(
-                    pool,
-                    {
-                      bvid,
-                      title: viewedVideoTitleOf(round, bvid),
-                      note: stripOutboundLinks(fullText),
-                      topic: "自选",
-                    },
-                    ts,
-                  );
-                }
-              }
-              const box = await tx.doc(OutboxDoc, api.conversationId);
-              for (const payload of payloads) {
-                await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
-                box.queue.push({ ...payload, status: "queued", attempts: 0 });
-              }
-            }, context);
-            throwIfSayCancelled(context);
+            payloads.push({ items: [bubble], at: ts, key, quote: false });
           }
-        } catch (error) {
-          for (let i = claimedTargets.length - 1; i >= 0; i--) {
-            const claim = claimedTargets[i]!;
-            releaseRoundQuoteClaim(convKey, round, claim.target, claim.prevTarget);
-          }
-          throw error;
         }
+      }
+
+      try {
+        if (sharedBvids.length === 0 && payloads.length === 1) {
+          await enqueueOutbound(api, payloads[0]!, context);
+        } else {
+          // 多气泡 / 多话题 / 分享过视频：全部入队（及视频池记账）同一次事务提交，任一环失败整体回滚
+          throwIfSayCancelled(context);
+          await api.commit(async (tx) => {
+            throwIfSayCancelled(context);
+            if (sharedBvids.length > 0) {
+              const pool = await tx.doc(VideoPoolDoc, videoPoolKeyOf(deps.chatKeyOf?.(convKey), api.conversationId));
+              for (const bvid of sharedBvids) {
+                applyVideoPoolAdd(
+                  pool,
+                  {
+                    bvid,
+                    title: viewedVideoTitleOf(round, bvid),
+                    note: stripOutboundLinks(fullText),
+                    topic: "自选",
+                  },
+                  ts,
+                );
+              }
+            }
+            const box = await tx.doc(OutboxDoc, api.conversationId);
+            for (const payload of payloads) {
+              await tx.appendEntry(OutboundEntry, api.conversationId, { data: payload });
+              box.queue.push({ ...payload, status: "queued", attempts: 0 });
+            }
+          }, context);
+          throwIfSayCancelled(context);
+        }
+      } catch (error) {
+        for (let i = claimedTargets.length - 1; i >= 0; i--) {
+          const claim = claimedTargets[i]!;
+          releaseRoundQuoteClaim(convKey, round, claim.target, claim.prevTarget);
+        }
+        throw error;
       }
 
       // 真正入队成功：按实际发出的每条气泡分别交给宿主摘要；按 reply 项带独立 replyGroup 与统一 beatId 写入账本。
       // 子代理异步回执（subagent_result / dispatch_research）与 worker 汇报不属于日常聊天，不写入风格账本。
-      const sentBubbles = ammoId.length === 0 ? allBubbles : [outboundText];
-      for (const bubble of sentBubbles) noteSayEnqueued(deps, round, bubble);
-      if (ammoId.length === 0) {
-        for (const claim of claimedTargets) recordRoundQuoteSent(convKey, round, claim.target);
-      }
+      for (const bubble of allBubbles) noteSayEnqueued(deps, round, bubble);
+      for (const claim of claimedTargets) recordRoundQuoteSent(convKey, round, claim.target);
       if (trigger?.kind !== "subagent_result" && trigger?.kind !== "worker") {
         const ledgerAt = isReplayModeAllowed() ? replayNow() : ts;
         const beatId = round !== undefined ? String(round) : api.callId;
-        if (ammoId.length === 0) {
-          for (let rIdx = 0; rIdx < replies.length; rIdx++) {
-            recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`, beatId);
-          }
-        } else {
-          recordSent(api.conversationId, [outboundText], ledgerAt, `${api.callId}:0`, beatId);
+        for (let rIdx = 0; rIdx < replies.length; rIdx++) {
+          recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`, beatId);
         }
       }
       return { output: [{ type: "text", text: deps.prompts.messages["say_sent"] ?? "ok" }] };

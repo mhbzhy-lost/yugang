@@ -1,6 +1,6 @@
 /**
  * fish.config.json 校验底座（pi-schema 声明式）：checkBySchema / checkSoftObjectBlock / coerceNumericInput /
- * findCredentialKey 的契约，以及 engage / ammo / news / video / drawRemote / slang / asr 七个软校验块迁到新底座后
+ * findCredentialKey 的契约，以及 engage / news / video / drawRemote / slang / asr 六个软校验块迁到新底座后
  * 既有文案、合并语义与 config 工具点路径拦截 100% 不变。
  *
  * 参照 test/slang-config.test.ts，在首次 import 业务模块前将 YUGANG_FISH_CONFIG 指到临时目录，绝不碰仓库根的 fish.config.json。
@@ -25,7 +25,6 @@ const {
   findCredentialKey,
 } = await import("../src/fish-config-schema.ts");
 const {
-  AMMO_DEFAULTS,
   ASR_DEFAULTS,
   ENGAGE_DEFAULTS,
   FISH_CONFIG_FIELDS,
@@ -291,18 +290,6 @@ test("六个软校验块迁到 checkSoftObjectBlock 后：合并语义、点路�
   assert.equal(parsedEngage.freeBrowsePerHour, 1.5);
   assert.equal(parsedEngage.freeSeconds, 61);
 
-  const ammo = spec("ammo").check({ slots: ["09:00", "bad", "09:00"], dailyBudget: 5 });
-  assert.deepEqual(ammo, {
-    ok: true,
-    value: { ...AMMO_DEFAULTS, slots: ["09:00"] },
-    problems: ["ammo.slots 必须是 HH:MM 时点，该时点已忽略", "ammo.dailyBudget 必须在 10–500，已回默认"],
-  });
-  assert.deepEqual(spec("ammo").check({ slots: [] }), { ok: true, value: { ...AMMO_DEFAULTS, slots: [] } }, "空表合法");
-  assert.equal(
-    rejectReason(spec("ammo").check({ slots: "09:00", ttlHours: 0 })),
-    "ammo 至少要有一个合法参数（ammo.slots 必须是 HH:MM 数组，已回默认；ammo.ttlHours 必须在 1–168，已回默认）",
-  );
-
   assert.deepEqual(spec("video").check({ dailyBudget: "80.7" }), { ok: true, value: { ...VIDEO_DEFAULTS, dailyBudget: 80 } });
   assert.equal(rejectReason(spec("video").check({ dailyBudget: 9 })), "video 至少要有一个合法参数（video.dailyBudget 必须在 10–500，已回默认）");
 
@@ -485,15 +472,15 @@ test("config set 联动：未建档对象块写非法子字段时点路径精准
   assert.match(await runSet(tool, "browserMaxSteps", "12"), /已把 browserMaxSteps 改成/);
 
   // 块内其余字段合法时走 targetProblem 路径：告警点路径命中写入目标即拒盘，不得静默回默认后照常落盘
-  assert.match(await runSet(tool, "ammo.ttlHours", 24), /已把 ammo 改成/);
+  assert.match(await runSet(tool, "news.perTopicInput", 20), /已把 news 改成/);
   const before = readFileSync(CONFIG_PATH, "utf8");
   assert.equal(
-    await setRejection(tool, "ammo.slots", JSON.stringify(["09:00", "bad"])),
-    "ammo.slots 的值不合法：ammo.slots 必须是 HH:MM 时点，该时点已忽略",
+    await setRejection(tool, "news.at", "25:00"),
+    "news.at 的值不合法：news.at 必须是 HH:MM 时点，已回默认",
   );
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before, "targetProblem 命中后文件不得改动");
   // 非法子键只被剔除，同块其余合法子字段照常落盘
-  assert.match(await runSet(tool, "ammo.slots", JSON.stringify(["09:00"])), /已把 ammo 改成/);
+  assert.match(await runSet(tool, "news.at", "09:00"), /已把 news 改成/);
   assert.match(await runSet(tool, "engage.byGroup.123.freeSeconds", 1200), /已把 engage 改成/);
   const beforeEngage = readFileSync(CONFIG_PATH, "utf8");
   assert.equal(
@@ -502,7 +489,7 @@ test("config set 联动：未建档对象块写非法子字段时点路径精准
   );
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), beforeEngage, "非法群号不得删改原有群配置");
   const saved = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Record<string, unknown>;
-  assert.deepEqual(saved.ammo, { ...AMMO_DEFAULTS, ttlHours: 24, slots: ["09:00"] });
+  assert.deepEqual(saved.news, { ...NEWS_DEFAULTS, perTopicInput: 20, at: "09:00" });
   assert.deepEqual(saved.engage, { ...ENGAGE_DEFAULTS, byGroup: { "123": { freeSeconds: 1200 } } });
 
   // engage 与 byGroup["123"] 已建档：合法小数经点路径落盘；越界与退役旧键经 targetProblem 精准拒盘且不改动原文件
@@ -933,4 +920,15 @@ test("news 四处同步：fish.config.example 的 news.topics 与 NEWS_DEFAULTS 
   for (const key of ["maxOutput", "prioritySources", "github/dgtle", "AI 4", "科技数码 2"]) {
     assert.ok(newsRow.includes(key), `TOOL.md news 行必须说明 ${key}`);
   }
+});
+
+test("存量含 ammo 键的 fish.config.json：ammo 已整块移除，不再回退覆盖 video.dailyBudget", () => {
+  const legacyPath = join(WORK, "legacy-ammo.json");
+  writeFileSync(legacyPath, JSON.stringify({ ammo: { dailyBudget: 300, slots: ["09:00"] } }));
+  const legacy = loadFishConfig({ path: legacyPath });
+  assert.equal(legacy.config.video.dailyBudget, VIDEO_DEFAULTS.dailyBudget, "旧 ammo.dailyBudget 不得再回退覆盖 video");
+  assert.equal("ammo" in legacy.config, false, "FishConfig 不再含 ammo 字段");
+
+  writeFileSync(legacyPath, JSON.stringify({ ammo: { dailyBudget: 300 }, video: { dailyBudget: 120 } }));
+  assert.equal(loadFishConfig({ path: legacyPath }).config.video.dailyBudget, 120, "显式 video.dailyBudget 照用");
 });

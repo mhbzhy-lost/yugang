@@ -6,7 +6,6 @@ import { join } from "node:path";
 import {
   CHAT_DRAW_DEFAULTS,
   isChatDrawEnabled,
-  isChatDrawGroupAllowed,
   loadFishConfig,
   setChatDrawEnabledInConfig,
   toggleChatDrawInConfig,
@@ -50,7 +49,7 @@ test("chatDraw 合法数组解析并去重保序", () => {
   });
 });
 
-test("chatDraw.allowedGroups 校验、去重并支持 isChatDrawGroupAllowed；切换开关时保留 allowedGroups", () => {
+test("chatDraw.allowedGroups 校验、去重；切换开关时保留 allowedGroups", () => {
   withTmpDir((dir) => {
     const file = join(dir, "fish.config.json");
     writeFileSync(
@@ -65,8 +64,6 @@ test("chatDraw.allowedGroups 校验、去重并支持 isChatDrawGroupAllowed；�
     );
     const res = loadFishConfig({ path: file });
     assert.deepEqual(res.config.chatDraw.allowedGroups, ["100200300", "400500600"]);
-    assert.equal(isChatDrawGroupAllowed(res.config.chatDraw, "100200300"), true);
-    assert.equal(isChatDrawGroupAllowed(res.config.chatDraw, "999999999"), false);
 
     // 翻转 enabledChats 不得丢弃 allowedGroups
     const toggled = toggleChatDrawInConfig(file, "qq:group:100200300");
