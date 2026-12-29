@@ -35,7 +35,8 @@ import {
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
-import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
+import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator, validateDrawArgs } from "../src/tools/draw/prepare.ts";
+import { DRAW_DIRECT_ALLOWED_KEYS, pickDrawDirectArgs } from "../src/tools/draw/local-llm.ts";
 import { pickCloudDrawArgs } from "../src/tools/draw/cloud-args.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -985,4 +986,53 @@ test("nsfw 开关端到端：resolveDrawRequest 保留布尔值并透传给后�
   assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: null }, {}).nsfw, undefined);
   assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: true }, {}).nsfw, true);
   assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: false }, {}).nsfw, false);
+});
+
+test("nsfw 形态闸：validateDrawArgs 负责校验（null 视同未传、非布尔抛 draw_nsfw），resolveDrawRequest 只在布尔时写入", () => {
+  const opts = { messages: {}, animaOnly: true, allowRef: false } as const;
+  assert.doesNotThrow(() => validateDrawArgs({ prompt: "1girl, solo", nsfw: null as unknown as boolean }, {}));
+  assert.throws(() => validateDrawArgs({ prompt: "1girl, solo", nsfw: "yes" as unknown as boolean }, {}), /draw_nsfw/);
+
+  const resolved = resolveDrawRequest({ prompt: "1girl, solo", nsfw: null as unknown as boolean, model: "DeltaMix 3.8B Q35 V6" }, opts);
+  assert.equal(resolved.nsfw, undefined, "null 视同未传");
+  assert.ok(!Object.hasOwn(resolved, "nsfw"), "null 不得写入 nsfw 键");
+  assert.throws(
+    () => resolveDrawRequest({ prompt: "1girl, solo", nsfw: "yes" as unknown as boolean, model: "DeltaMix 3.8B Q35 V6" }, opts),
+    /draw_nsfw/,
+  );
+});
+
+test("Q35 NSFW 回落识别：连字符归一 + nude / naked 非人体短语负向前瞻不误触；doggy-style / doggystyle / cowgirl position 正确触发", () => {
+  for (const description of [
+    "A girl wears a nude-colored dress.",
+    "She applies nude-toned makeup.",
+    "Close-up of nude lips.",
+    "Naked branches stretch over the road.",
+  ]) {
+    assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", description }), false, description);
+  }
+  for (const prompt of ["1girl, doggy-style", "1girl, doggystyle", "1girl, cowgirl position"]) {
+    assert.equal(isQ35NsfwRequest({ prompt }), true, prompt);
+  }
+});
+
+test("Q35 NSFW 去油负向：pubic hair / shiny skin 冲突词在正向命中时被摘掉", () => {
+  const neg = buildQ35NsfwNegative("1girl, pubic_hair, shiny_skin, sex");
+  assert.ok(!neg.includes("pubic hair"), neg);
+  assert.ok(!neg.includes("shiny skin"), neg);
+  for (const kept of ["worst quality", "large breasts", "comic"]) assert.ok(neg.includes(kept), `${kept} 应保留：${neg}`);
+});
+
+test("Q35 NSFW 剥 explicit：严格括号配对，半边括号段零破坏", () => {
+  const out = stripExplicitRatingTag("(explicit, completely nude:1.1), (sex, explicit), (explicit:1.2), explicit, 1girl");
+  assert.ok(out.includes("(explicit, completely nude:1.1)"), out);
+  assert.ok(out.includes("(sex, explicit)"), out);
+  assert.ok(!out.includes("(explicit:1.2)"), out);
+  assert.ok(!/(^|,\s*)explicit(,|$)/.test(out), out);
+  assert.ok(out.includes("1girl"), out);
+});
+
+test("/draw-direct 直通参数：白名单放行 nsfw 且保留 false", () => {
+  assert.equal(DRAW_DIRECT_ALLOWED_KEYS.has("nsfw"), true);
+  assert.equal(pickDrawDirectArgs({ model: "DeltaMix 3.8B Q35 V6", nsfw: false }).nsfw, false);
 });

@@ -49,6 +49,10 @@
       "hd": {
         "type": "boolean",
         "description": "高清放大：主人说「高清 / 大图 / 放大 / 壁纸级」时传 true；与 fast 互斥"
+      },
+      "nsfw": {
+        "type": "boolean",
+        "description": "可选：主人明确要求 R18 裸露/性行为时传 true，明确要求关闭 NSFW 去油模式时传 false；未提时省略"
       }
     },
     "additionalProperties": false

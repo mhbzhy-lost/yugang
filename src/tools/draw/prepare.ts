@@ -207,6 +207,9 @@ export function validateDrawArgs(
   if (args.fast !== undefined && typeof args.fast !== "boolean") {
     throw new Error(messages["draw_fast"] ?? "draw_fast");
   }
+  if (args.nsfw !== undefined && args.nsfw !== null && typeof args.nsfw !== "boolean") {
+    throw new Error(messages["draw_nsfw"] ?? "draw_nsfw");
+  }
   if (args.model !== undefined && typeof args.model !== "string") {
     throw new Error(messages["draw_model_type"] ?? "draw_model_type");
   }
@@ -306,7 +309,6 @@ export function roleLoraTargetOf(backend: Pick<DrawBackend, "id" | "loraFamily" 
 /** 完整解析并校验画图请求（模型/后端/能力/比例/角色/画风），不执行网络与锁操作。 */
 export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): ResolvedDrawRequest {
   const { messages } = opts;
-  if (args.nsfw !== undefined && typeof args.nsfw !== "boolean") throw new Error(messages["draw_nsfw"] ?? "draw_nsfw");
   const { positive, layoutPrompt, description } = validateDrawArgs(args, messages, { allowRef: opts.allowRef, maxPromptLength: opts.maxPromptLength });
 
   let backendId: string;
@@ -423,7 +425,7 @@ export function resolveDrawRequest(args: DrawArgs, opts: ResolveDrawOptions): Re
     ...(args.framing !== undefined ? { framing: args.framing } : {}),
     ...(args.spacing !== undefined ? { spacing: args.spacing } : {}),
     ...(args.placement !== undefined ? { placement: args.placement } : {}),
-    ...(args.nsfw !== undefined ? { nsfw: args.nsfw } : {}),
+    ...(typeof args.nsfw === "boolean" ? { nsfw: args.nsfw } : {}),
   };
 }
 

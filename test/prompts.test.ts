@@ -478,8 +478,8 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
   const props = schema.parameters?.properties ?? {};
   // 角色部件为 clothes / shoes 两个干净标量（outfit / variant 已下线）
-  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "ratio", "shoes", "style"]);
-  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"]] as const) {
+  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "nsfw", "ratio", "shoes", "style"]);
+  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"], ["nsfw", "boolean"]] as const) {
     assert.equal(props[key]?.type, type, `/draw-direct Schema 的 ${key} 必须是 ${type}`);
     assert.equal(Object.hasOwn(props[key]!, "anyOf"), false);
   }

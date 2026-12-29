@@ -4,7 +4,7 @@
  * Q35 走 `AnimaQ35V3Prompt` 链路：正向 = 0.6B 原生 CLIP 锚定 tag 区 + Qwen 3.5 4B 接管 `Description:` 自然语言区。
  * 默认（SFW）模式下模型自带一套「去油 / 平涂」偏好，会把裸露与性行为画面压成保守构图；
  * NSFW 模式下需要：
- *  - 剥掉正负向槽里游离的 `explicit` 评级 tag（Q35 的评级词会反向压制敏感画面）；
+ *  - 剥掉正向槽（含 `pos`）里游离的 `explicit` 评级 tag（Q35 的评级词会反向压制敏感画面；只剥正向，不篡改用户显式 `neg:`）；
  *  - 正向尾压固定挂 `flat colors, masterpiece, absurdres`（风格尾压恒在最后，落在 `Description:` 之后）；
  *  - 负向换成「去油」基线，并按正向文案的真实诉求逐词避让（模型已经要画的东西不进负向）。
  *
@@ -36,19 +36,21 @@ export const Q35_NSFW_NEGATIVE_TOKENS: readonly string[] = [
   "comic",
 ];
 
-/** 匹配前统一把下划线转空格：Danbooru tag 常写成 `completely_nude` / `doggy_style` / `large_breasts`。 */
+/** 匹配前统一把下划线与连字符转空格：Danbooru tag 常写成 `completely_nude` / `doggy_style`，英文复合词常写成 `nude-colored` / `doggy-style`。 */
 function normalizeForMatch(text: string): string {
-  return text.replace(/_/g, " ");
+  return text.replace(/[_-]+/g, " ");
 }
 
 /**
- * 核心 tag 回落识别：`nude` 带负向前瞻，避免误触 `nude lipstick` / `nude heels` / `nude makeup` 等修饰词。
+ * 核心 tag 回落识别：`nude` / `naked` 带负向前瞻，避免误触 `nude lipstick` / `nude-colored dress` / `naked branches` 等 SFW 修饰词与惯用语。
  */
 const NSFW_TRIGGER_RE =
-  /\b(?:nsfw|explicit|completely\s+nude|full\s+nude|fully\s+nude|naked|topless|bottomless|nipples?|pussy|penis|vagina|testicles?|crotch|pubic|sex|anal|oral|cum|cumshot|orgasm|erection|erect\s+penis|intercourse|fellatio|cunnilingus|paizuri|handjob|footjob|masturbat\w*|penetration|doggy\s+style|missionary|upright\s+straddle|spread\s+pussy|nsfw\s+outfit|nude(?!\s+(?:lipstick|heels?|makeup|nail|pink|beige|color|colour|tone)))\b/i;
+  /\b(?:nsfw|explicit|completely\s+nude|full\s+nude|fully\s+nude|naked(?!\s+(?:branches?|trees?|flame|eye|eyes|truth|wire|bulb|light|walls?))|topless|bottomless|nipples?|pussy|penis|vagina|testicles?|crotch|pubic|sex|anal|oral|cum|cumshot|orgasm|erection|erect\s+penis|intercourse|fellatio|cunnilingus|paizuri|handjob|footjob|masturbat\w*|penetration|doggy\s+style|doggystyle|cowgirl(?:\s+position)?|missionary|upright\s+straddle|spread\s+pussy|nsfw\s+outfit|nude(?!\s+(?:lipstick|lip|lips|nails?|makeup|polish|shoes?|heels?|stockings?|pantyhose|tights?|dress|blouse|shirt|sweater|coat|jacket|skirt|top|color|colour|colored|coloured|tone|toned|shade|palette|pink|beige|brown|tan)))\b/i;
 
 /** 负向词 → 正向文案里「模型已经要画这个」的冲突模式（命中即从负向基线摘掉该词）。 */
 const CONFLICT_GUARDS: ReadonlyArray<readonly [token: string, guard: RegExp]> = [
+  ["pubic hair", /\bpubic\s+hair\b/i],
+  ["shiny skin", /\b(?:shiny|oily|glossy|glistening)\s+skin\b/i],
   ["large breasts", /\b(?:large|huge|gigantic|hyper|big)\s+breasts\b/i],
   ["mature female", /\b(?:mature\s+female|mature\s+woman|milf)\b/i],
   ["adult female", /\b(?:adult\s+female|adult\s+woman|mature\s+female|milf)\b/i],
@@ -57,8 +59,18 @@ const CONFLICT_GUARDS: ReadonlyArray<readonly [token: string, guard: RegExp]> = 
   ["sketch", /\b(?:sketch|lineart|line\s+art|monochrome|pencil\s+drawing)\b/i],
 ];
 
-/** 游离评级 tag：整体为 `explicit` / `(explicit)` / `(explicit:1.2)`，不含 `inexplicit` 之类的前后缀变体。 */
-const EXPLICIT_RATING_TAG_RE = /^\(*explicit(?::[0-9.]+)?\)*$/i;
+/**
+ * 游离评级 tag 判定：整体为 `explicit` / `(explicit)` / `(explicit:1.2)`，不含 `inexplicit` 之类的前后缀变体。
+ * 括号必须严格配对——`(explicit, completely nude:1.1)` / `(sex, explicit)` 按逗号切出的半边括号段（`(explicit` / `explicit)`）一律不剥。
+ */
+function isExplicitRatingToken(part: string): boolean {
+  const trimmed = part.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("(") !== trimmed.endsWith(")")) return false;
+  let inner = trimmed;
+  while (inner.startsWith("(") && inner.endsWith(")")) inner = inner.slice(1, -1).trim();
+  return /^explicit(?::[0-9.]+)?$/i.test(inner);
+}
 
 export interface Q35NsfwDetectInput {
   readonly nsfw?: boolean;
@@ -80,7 +92,7 @@ export function stripExplicitRatingTag(text: string): string {
   return text
     .split(",")
     .map((part) => part.trim())
-    .filter((part) => part.length > 0 && !EXPLICIT_RATING_TAG_RE.test(part))
+    .filter((part) => part.length > 0 && !isExplicitRatingToken(part))
     .join(", ");
 }
 
