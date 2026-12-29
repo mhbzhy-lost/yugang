@@ -922,13 +922,18 @@ test("news 四处同步：fish.config.example 的 news.topics 与 NEWS_DEFAULTS 
   }
 });
 
-test("存量含 ammo 键的 fish.config.json：ammo 已整块移除，不再回退覆盖 video.dailyBudget", () => {
+test("存量含 ammo / coding 键的 fish.config.json：整块移除并给出显式退役告警，不再静默回退覆盖 video.dailyBudget", () => {
   const legacyPath = join(WORK, "legacy-ammo.json");
-  writeFileSync(legacyPath, JSON.stringify({ ammo: { dailyBudget: 300, slots: ["09:00"] } }));
+  writeFileSync(legacyPath, JSON.stringify({ ammo: { dailyBudget: 300, slots: ["09:00"] }, coding: { enabled: true } }));
   const legacy = loadFishConfig({ path: legacyPath });
   assert.equal(legacy.config.video.dailyBudget, VIDEO_DEFAULTS.dailyBudget, "旧 ammo.dailyBudget 不得再回退覆盖 video");
   assert.equal("ammo" in legacy.config, false, "FishConfig 不再含 ammo 字段");
+  assert.equal("coding" in legacy.config, false, "FishConfig 不再含 coding 热配置块");
+  assert.ok(legacy.problems.some((p) => p.includes("ammo") && p.includes("video.dailyBudget")), "存量 ammo 必须产出显式退役迁移告警");
+  assert.ok(legacy.problems.some((p) => p.includes("coding") && p.includes("models.coding")), "存量 coding 热配置块必须产出显式退役告警");
 
   writeFileSync(legacyPath, JSON.stringify({ ammo: { dailyBudget: 300 }, video: { dailyBudget: 120 } }));
-  assert.equal(loadFishConfig({ path: legacyPath }).config.video.dailyBudget, 120, "显式 video.dailyBudget 照用");
+  const explicit = loadFishConfig({ path: legacyPath });
+  assert.equal(explicit.config.video.dailyBudget, 120, "显式 video.dailyBudget 照用");
+  assert.ok(explicit.problems.some((p) => p.includes("ammo")), "即使配置了 video.dailyBudget 仍提醒清理旧 ammo 块");
 });

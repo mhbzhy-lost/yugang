@@ -117,7 +117,7 @@ test("models.coding：角色登记——FALLBACK_ROLES / SUBAGENT_DIALOGUE_ROLE_
     parameters: { properties: { role: { enum: string[]; description: string } } };
   };
   assert.ok(schemaJson.parameters.properties.role.enum.includes("coding"), "config schema role 枚举应含 coding");
-  assert.match(schemaJson.parameters.properties.role.description, /coding \/coding 直通助手/);
+  assert.match(schemaJson.parameters.properties.role.description, /coding \/do 一次性全能 Worker 编程问答/);
   const messages = JSON.parse(readFileSync(join(ROOT, "src", "tools", "config", "messages.json"), "utf8")) as Record<string, string>;
   assert.match(messages["models_bad_role"] ?? "", / coding /, "models_bad_role 文案应列出 coding");
   const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");

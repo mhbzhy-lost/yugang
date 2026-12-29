@@ -39,7 +39,7 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 
    **基于拼装后的真实全文**（而非孤立单文件）逐项排查：
    - **构造与缓存**：检查 `rawMessages` 顺序、`leadingContent`、`watched` 与 `memory` 相对位置；
-   - **跨层语义冲突**：同一条拼好链路内是否存在互相打架的规则（重点查 `runtime` × `persona` × `scenes/group|private` × `conduct/group-*` × `personas/<名>/<kind>.md` × `people` × eager 工具 `TOOL.md`，尤其要对照各人格书 `prompt/personas/*/persona.md` 核查标点、篇幅、私聊尺度与群聊补丁是否打架）；
+   - **跨层语义冲突**：同一条拼好链路内是否存在互相打架的规则（重点查 `runtime`（`agents/speaker/system.md`）× `people` × `conduct/group-*` × `anti_cliche` × 单文件 `prompt/personas/<名>.md` × `group_profile` × `ops`（私聊）× eager 工具 `TOOL.md`，核查标点、篇幅、私聊尺度与群聊纪律是否打架；零 `scene` 层、零多文件子目录人格）；
    - **信噪比与体量配比**：核对 `persona` 占比与基础协议/工具目录/无关常驻段（如群聊 `<ops>`）体量，标出可删减的「模型已知常识」或重复约束。
 
 3. **L3 线上真实状态与发言坏例抽样**（按需：评估线上效果或排查群聊怪话时执行，严格只读）：
@@ -65,9 +65,9 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 | 维度 | 健康判据 | 异常处置 |
 | --- | --- | --- |
 | 构造同构与缓存稳定性 | `P0 === 0`，无 `baseline_displaced` / `system_content_precedes_sections`，易变 section（`watched`）不排在冻结 `memory` 前 | 调整 `src/fish/` section 注册或将前导 entry 迁为普通 section |
-| 四层边界与零指令冲突 | `runtime` 场合无关、`persona` 纯人格、`scene` 管场合、`conduct` 管群聊尺度；拼好后的单链全文零自相矛盾（含 `conduct/group-*` 与各人格补丁、eager 工具文档） | 遵守单一权威源，拆清边界或补齐 `personas/<名>/<kind>.md` 补丁，禁止写「优先于」 |
+| 分层边界与零指令冲突 | `runtime`（`agents/speaker/system.md`）管极简协议、单文件 `prompt/personas/<名>.md` 管人格与输出风格、`conduct/group-*` 管群聊尺度、`anti_cliche` 管去模板腔（零 `scene` 层）；拼好后的单链全文零自相矛盾 | 遵守单一权威源，拆清边界并禁止写「优先于」 |
 | 信噪比与体量配比 | 群聊无无关段（如 `<ops>`），核心 `persona` 不被海量协议淹没，只保留私有约束而非通用常识 | 路由分流无关 section、合并重复规则、用极简正反例替代反复吼叫 |
-| 群聊行为与话题切分 | 窗口内无关话题拆条或取舍、带 `quoteMsgId` 仅回该条、无指向性误认、无零出口 | 精调 `scenes/group.md` / `runtime.md` 并记录坏例作为回归基线 |
+| 群聊行为与话题切分 | 窗口内无关话题拆条或取舍、带 `quoteMsgId` 仅回该条、无指向性误认、无零出口 | 精调 `agents/speaker/system.md` / `prompt/personas/<名>.md` 并记录坏例作为回归基线 |
 | 安全与工具面隔离 | 私聊零 `memory`、群聊不暴露主人专属工具面、`npm run prompts` 与守卫单测全绿 | 补齐工具面按场合/权限过滤与守卫断言 |
 
 ## 常见偷懒借口（Red Flags — 出现即违规）
@@ -75,7 +75,7 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 | 借口 | 为什么不行 |
 | --- | --- |
 | 「时间紧，直接 `cat prompt/*.md` 看完给结论就行」 | 看不到 `pi-durable`/`pi-ai` 拼装错位、工具面暴露与真实占比，必然漏报 P0/P1 |
-| 「纯只读评估不改代码，不用跑守卫测试」 | 必须用真实命令验证 `prompts.test.ts` / `scene.test.ts` / `prompt-inspect.test.ts` 当前是否已绿 |
+| 「纯只读评估不改代码，不用跑守卫测试」 | 必须用真实命令验证 `test/prompts.test.ts` / `test/prompt-inspect.test.ts` 当前是否已绿 |
 | 「这几行问题很明显，顺手改掉省一轮」 | 评估阶段严禁写文件；未确认基线与优先级就改会破坏前后对比 |
 | 「本地有 `var/fish.db`，直接本地跑 `--from-db`」 | 本地 `var/` 是旧副本，线上状态必须经 `home_exec(target="mac")` 读容器 |
 

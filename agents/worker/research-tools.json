@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "search",
-      "description": "网页搜索（第一条腿）。先用它拿到有哪些来源与链接，再决定要不要用 browser 深挖正文；关键词要准，不要重复搜同一个词",
+      "description": "网页搜索（第一条腿）。先用它拿到有哪些来源与链接，再决定要不要用 browser_browse 深挖正文；关键词要准，不要重复搜同一个词",
       "parameters": {
         "type": "object",
         "properties": {

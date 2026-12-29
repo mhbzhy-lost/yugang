@@ -20,26 +20,22 @@ description: Use when creating a new conversational persona from scratch, refact
 | frontmatter | 可选 | 仅单行 `key: value`，现行只用 `opener`（开场白）与 `catchphrases`（口癖） | **绝不进任何 LLM**，仅宿主侧读取 | 不写多行 YAML 块、不写已退役的 `keys:` / 4 轴量化键 |
 | 正文 | 必选 | 身份、正向说话质感、性格底色与底线、老熟人短锚、背景故事与玩梗细节、各人格独立输出格式与多长度示例、开口分寸与沉默潜水边界 | 主模型 system prompt（`persona` 层，群聊与私聊共用，**零 `scene` 层**） | 不写跨层优先级表述、不写已退役的 5-move 比例或裁判 `angle` |
 
-> **已退役机制（禁止新建或沿用）**：人格多文件分层（`persona.md` / `lore.md` / `group.md` / `private.md` / `engage.md`）、`lore.md` 的 `keys:` 按需向量召回、外置旁听裁判（`models.planner` / `engage-planner`）、5 种 `move` 比例（`react/ask/chime/riff/answer`）、`examples.md` 原声矩阵、`1-Strike Fail-Open` 出口软门禁包络均已退役。群聊统一为**单跳窗口 + 主模型自判 `[潜水]`**。
-
-> **现行口径提示**：下文「4 轴量化目标」与「模型阻尼层 `style` / `style.byModel`（`streakOffset` / `burstBrake` / `rhythmCooldownTicks`）」为历史口径，这些键在现行代码中已不存在；现行风格阻尼走 `fish.config.json` 热配置（`shortOpenerProbability` / `conciseReplyProbability` / `catchphraseMaxStreak`）与 `src/app/router-pacing.ts`，相关章节待单独修订。
+> **已退役机制（禁止新建或沿用）**：人格多文件分层（`persona.md` / `lore.md` / `group.md` / `private.md` / `engage.md`）、`lore.md` 的 `keys:` 按需向量召回、外置旁听裁判（`models.planner` / `engage-planner`）、`fish.config.json` 的 `style` / `style.byModel`（`streakOffset` / `burstBrake` / `rhythmCooldownTicks`）、5 种 `move` 比例（`react/ask/chime/riff/answer`）、`examples.md` 原声矩阵、`1-Strike Fail-Open` 出口软门禁包络均已退役。群聊统一为**薄 Router + 多模态 Speaker（单文件人格档案）**。
 
 ---
 
-## 正交双层控制模型：`Target(persona)` × `Bias(model)`
+## 正交双层控制模型：`人格档案(persona)` × `宿主节奏与阻尼(fish.config)`
 
 不要靠改人格书去硬扛底座模型的 RLHF 惯性，按两层分工治理：
 
-1. **人格目标层 `Target(persona)`（`engage.md` frontmatter）**：定义角色 4 轴风格目标——
-   - **篇幅与节奏轴**：`length_p50`、`long_ratio`（>28 字）、`short_ratio`（≤10 字）、`tiny_ratio`（≤5 字）、`multi_msg_ratio`（单轮拆发 ≥2 条）
-   - **语病上限轴（单向）**：`rhetoric_ratio`（评委腔/鱼八股）、`metaphor_ratio`（硬造比喻/设喻）
-   - **语气与辨识度轴**：`signature_ratio` + `signature_tokens`、`energy_ratio`（显性情绪张力）、`particle_ratio`（软语气词/尾音）、`tiny_tokens`（1–5 字极短拍口癖例词）
-   - **参与度轴**：`speak_rate`（自由拍开口率）、`streak_limit`（连续发言耐受拍数，1..10）
-2. **模型阻尼层 `Bias(model)`（宿主 `style` / `style.byModel`）**：仅用 3 个正交参数适配不同模型——
-   - `streakOffset`（`-3..5`，叠加到人格 `streak_limit`）
-   - `burstBrake`（`off | normal | strict`，拆条反向刹车强度）
-   - `rhythmCooldownTicks`（`0..10`，主动节奏尾注冷却拍数；**切勿设 0**，过密会稀释尾注权重）
-3. **零成本本地尾注通道**：运行时由本地规则检测连发、超长、招牌词集中、情绪/短句干涸与连说，在普通轮绝对末尾输出 `<system-reminder kind="style">`，不触碰 system prompt、保护前缀缓存（通常 ≥97%）。
+1. **单文件人格档案（`prompt/personas/<名>.md`）**：
+   - frontmatter 仅放单行 `opener`（开场白）与 `catchphrases`（口癖列表，供宿主侧口癖节流与观测）；
+   - 正文承载角色底色、说话质感、老熟人短锚、背景梗细节、多长度自然例句与开口/沉默分寸（**严禁新建子目录或 `engage.md`/`group.md`/`lore.md`**）。
+2. **宿主热配置节奏与阻尼层（`fish.config.json` + `src/app/router-pacing.ts`）**：
+   - `shortOpenerProbability` / `conciseReplyProbability`：控制短开场与简短回复抽样概率；
+   - `catchphraseMaxStreak`：限制招牌口癖连续复读拍数；
+   - `engage.freeSeconds` / `engage.freeBrowsePerHour` / `engage.byGroup`：按群调控节奏与发言频次。
+3. **零成本本地尾注通道**：运行时由宿主在普通轮围栏外注入 `<system-reminder kind="round">`，不触碰 system prompt、保护前缀缓存（通常 ≥97%）。
 
 ---
 
@@ -48,25 +44,25 @@ description: Use when creating a new conversational persona from scratch, refact
 1. **角色底色拆解（写正样本动作，不贴抽象标签）**
    - 把抽象词翻译成可执行的说话动作：例如不写「外冷内热」，而写「吐槽语气平静却一针见血；关心人时轻声问一句细节；偶尔下意识冒出半拍客气停顿后立刻松下来」。
 2. **差异化定位校验（避免人格撞车）**
-   - 对照现有角色，锚定 **篇幅 × 开口率 × 情绪张力 × 招牌记号** 四维位置（如：温柔治愈型 P50 22 / 开口 60% / 高语气词；直球损友型 P50 16 / 开口 60% / 粗口癖；书卷冷幽默型 P50 20 / 开口 40% / 低张力零口癖；冷面寡言型 P50 18 / 开口 25% / `streak_limit: 1`）。
+   - 对照现有角色，锚定 **篇幅 × 开口率 × 情绪张力 × 招牌记号** 四维位置（如：温柔治愈型偏柔和多语气词；直球损友型偏短句快接梗；书卷冷幽默型低张力零口癖；冷面寡言型高克制低开口率）。
 3. **准备真实混合语料（禁止纯文字极端语料或纯合成问答）**
    - **混合多媒体语料（必测，25–35 拍）**：包含真实群聊文字 + 真实入站图片（`--media-root`，含表情包、生活照与有信息量的报错/面板截图）+ 真实 B 站视频链接（放行 `video` 真调用），检验“不念图、不复述视频、该接才接、该潜就潜”。
-   - **满上下文长尾语料（关键调优必测，60–80 拍，35k 水位）**：覆盖至少 1–2 次上下文换页（`pi.reset`），暴露 25k–35k 高水位时的尾注钝化、长句反弹与招牌词堆积。
+   - **满上下文长尾语料（关键调优必测，60–80 拍，25k+ 水位）**：覆盖至少 1–2 次上下文换页（`pi.reset`），暴露高水位时的尾注钝化、长句反弹与招牌词堆积。
    - 语料须覆盖 5 类拍：熟领域话题、冲着角色来的点名/玩梗、开放提问/求助、日常闲聊与图/视频互动、以及理应 `[潜水]` 的噪声拍（纯无字刷图、1v1 私聊、无上下文单字碎语）。
 
 ---
 
-## 阶段二：编写人格文件与提示词反训练坑规范
+## 阶段二：编写人格单文件与提示词反训练坑规范
 
 1. **配方优先，少堆禁令**：塑造语感时用正向配方 + 2–3 个微句锚定（如「倒也是」「怎么了，没事吧」）；仅在模型明知规则却反复越界（如念图、视频开场报备）时使用明确禁令。
 2. **禁止跨层表述**：每层自洽，不写「优先于」「叠加生效」「见某文件」。
 3. **群聊多媒体纪律**：群聊场合与媒体提示须确保“除非对方明确要求识图或总结，直接顺情绪轻接、接梗或无视，不复述画面/字幕/弹幕、不照念图上文字、不用「看完啦」「看了眼」「弹幕都在说」开场报备”。
 4. **围栏外控制指令分频纪律**（改宿主提醒或尾注模板时必守）：
    - 围栏内聊天消息与纯参考数据（`[热梗参考]`/`[记忆参考]`/`[手头备选表情包]`）保留 `[...]`；
-   - 围栏外普通轮控制指令统一进 `<system-reminder kind="round">`，动态风格尾注置绝对末尾 `<system-reminder kind="style">`；
+   - 围栏外普通轮控制指令统一进 `<system-reminder kind="round">`；
    - 围栏外控制指令**零圆括号 `()`**（圆括号在训练语料中带降权先验，词项边界改用 `「…」`）。
-5. **`engage.md` 写作要点**：
-   - 正文给主模型直接当群聊「开口分寸」读，写法要自然贴合人设，**不要写「初来乍到 / 不抢戏」**（会导致日常群过度潜水）；
+5. **开口分寸与沉默边界（写在 `prompt/personas/<名>.md` 正文）**：
+   - 写法要自然贴合人设，**不要写「初来乍到 / 不抢戏」**（会导致日常群过度潜水）；
    - 沉默边界只限「纯无字表情包/无信息量贴图刷屏、群友 1v1 私聊、无上下文单字碎语」，**显式豁免有实质信息量的无配文截图**；
    - 未见实内容的视频或外链声明「先看过再接话，不凭标题脑补」。
 
@@ -76,18 +72,18 @@ description: Use when creating a new conversational persona from scratch, refact
 
 每轮调优严格走 5 步闭环：
 
-1. **先跑基线再改字**：动笔修改任何人格文件前，先用目标线上模型（如 `zai-coding-cn/glm-5.3-flash`）与对应 `style.byModel` 阻尼参数跑一轮真进程线上对等回放，拿到 `r0` 基线。
+1. **先跑基线再改字**：动笔修改任何 `prompt/personas/<名>.md` 前，先用目标线上模型与现行 `fish.config.json` 节奏参数跑一轮真进程线上对等回放（`npm run style:replay`），拿到 `r0` 基线。
 2. **双维诊断（区分潜水率与开口拍指标 + 逐句盲读）**：
    - **潜水与参与度**：核对 `发言拍 / 总拍数` 与 `[潜水]` 分布——注意 P50、`>28字`、`短句`、`极短词` 等口径**只统计实际开口的常规出站条数**，不含潜水拍，务必结合潜水率一起看（避免「9 拍潜水 1 拍长作文」被掩盖）；
-   - **完整红绿灯表**：检查 4 轴全部 11 项红黄绿灯 + `IQR` 参差度 + 缓存命中率 + 费用；
+   - **完整风格指标**：检查字数分布、`IQR` 参差度、口癖密度、语病/硬比喻占比、缓存命中率与费用；
    - **逐句盲读**：遮住名字读 10–15 条真实出句，核查是否一眼能认出该角色、有无评委腔/说教/串味口癖、图/视频拍是否自然接梗而非复述报备。
 3. **先分归因，再动单一杠杆**：
-   - 属于**全人格共性的模型毛病**（长句漂移、连发刷屏、连说停不下来）→ 先调 `style.byModel` 三参数，别乱改人格书；
-   - 属于**单人格特有偏离**（人设串味、过冷/过热、口癖失衡、特定梗误触发）→ 每轮只动 1–2 处对应人格文件。
-4. **改完必重跑，完整披露红黄绿灯**：
-   - 任何 `persona.md` / `group.md` / `engage.md` 改动后**必须重跑同语料回放验证**；
-   - 严禁看到红灯后直接放宽 `engage.md` 目标线而不重跑，严禁只摘绿灯报喜。
-5. **交叉验证与收口**：单日混合语料达标后，必要时加跑 60–80 拍 35k 满上下文或不同群氛围语料复核，确认后再提交并停鱼离线换页上线。
+   - 属于**全人格共性的模型毛病**（长句漂移、开场太满、口癖连复读）→ 先调 `fish.config.json` 的 `shortOpenerProbability` / `conciseReplyProbability` / `catchphraseMaxStreak` 与 `router-pacing`，别乱改人格书；
+   - 属于**单人格特有偏离**（人设串味、过冷/过热、口癖失衡、特定梗误触发）→ 每轮只动 `prompt/personas/<名>.md` 的 1–2 处。
+4. **改完必重跑，完整披露指标**：
+   - 任何 `prompt/personas/<名>.md` 改动后**必须重跑同语料回放验证**；
+   - 严禁只摘好指标报喜，须对比基线披露全部核心指标变化。
+5. **交叉验证与收口**：单日混合语料达标后，必要时加跑 60–80 拍满上下文或不同群氛围语料复核，确认后再提交并停鱼离线换页上线。
 
 ---
 
@@ -95,15 +91,15 @@ description: Use when creating a new conversational persona from scratch, refact
 
 | 回放观察到的症状 | 优先排查归因 | 正向处方 |
 | --- | --- | --- |
-| 某模型下所有人格都偏长/连发刷屏 | 底座模型先验，非单人格问题 | 在 `fish.config.json` `style.byModel` 调 `burstBrake: "strict"`、`streakOffset: -1`、`rhythmCooldownTicks: 2`（切勿 `cd=0`） |
-| 整个人格偏冷、日常群潜水 >70% | `engage.md` 写了「初来乍到/不抢戏」或 `speak_rate` / `streak_limit` 过低 | 在 `engage.md` 写明具体可自然搭腔的日常话题；必要时提高 `streak_limit` |
-| 主动发问后群友无 `@` 回话却秒 `[潜水]` | `engage.md` 或提醒把「没被 `@`」锚定过重 | 保持「有人接你话茬、冲你说话或有梗可接就开口」的正向首句，并用该 badcase 做回归 |
-| 角色串味（如书卷角色冒出豪爽口癖或路人腔） | `persona.md` 写了「像普通朋友」中和词，或缺少角色专属语境微句 | 删掉中和词，在 `## 怎么说话` 放入 2–3 个该角色独有的自然微句与 `tiny_tokens` |
-| 极短词 0%、句子像等长豆腐块 | `group.md` 写了窄带字数锚点（如「十几二十字」），或 `tiny_tokens` 留空/不自然 | 去掉 `group.md` 窄带字数描述；在 `engage.md` 配齐 5 个贴合角色语感的 1–5 字 `tiny_tokens` |
-| 句句都在硬抖机灵、像评委打分或爱打比方 | `persona.md` / `group.md` 自身含比喻示范句造成 Few-Shot 自污染，或 `rhetoric_ratio` / `metaphor_ratio` 偏宽 | 清除 `persona.md` / `group.md` 中的比喻和评委点评例句；在 `engage.md` 压紧 `rhetoric_ratio` / `metaphor_ratio` |
-| 遇到图片/视频爱说「看完啦」「看了眼」「弹幕都在说」或 OCR 念图 | 提示词漏写不复述纪律，或 `video` 回放被 faux 拦导致模型反复报链接打不开 | 确认 `group.md` / 媒体提示含不复述纪律；回放时传 `--media-root` + `--real-tools ...,look,video` 实测真图真视频 |
-| 特定玩梗/人设彩蛋在普通聊天里频繁误触发 | 人格文件没写清收窄触发条件 | 在人格文件里明确写死触发前提与频率上限（如“普通闲聊不演、同一话题只演一次”） |
-| 高水位（25k–35k）风格突然退化，换页后恢复 | 长上下文尾注钝化 | 跑 60–80 拍 35k 回放定位；确认动态尾注位于绝对末尾 `<system-reminder kind="style">` 且无圆括号稀释 |
+| 某模型下所有人格都偏长/满格输出 | 底座模型先验，非单人格问题 | 在 `fish.config.json` 调高 `conciseReplyProbability` / `shortOpenerProbability`，必要时配合 `src/app/router-pacing.ts` 节奏参数 |
+| 整个人格偏冷、日常群潜水 >70% | `prompt/personas/<名>.md` 写了「初来乍到/不抢戏」或开口条件过严 | 在单文件人格正文中写明具体可自然搭腔的日常话题与接梗倾向 |
+| 主动发问后群友无 `@` 回话却秒 `[潜水]` | 人格正文或提醒把「没被 `@`」锚定过重 | 保持「有人接你话茬、冲你说话或有梗可接就开口」的正向首句，并用该 badcase 做回归 |
+| 角色串味（如书卷角色冒出豪爽口癖或路人腔） | 人格正文写了「像普通朋友」中和词，或缺少角色专属语境微句 | 删掉中和词，在正文示例段放入 2–3 个该角色独有的自然微句，并在 frontmatter `catchphrases` 精简词表 |
+| 极短词 0%、句子像等长豆腐块 | 正文写了窄带字数锚点（如「十几二十字」）或缺少极短句示例 | 去掉窄带字数描述，在 `prompt/personas/<名>.md` 补齐 1–5 字极短回应到中短句的多长度自然示例 |
+| 句句都在硬抖机灵、像评委打分或爱打比方 | 人格正文自身含比喻/评委示范句造成 Few-Shot 自污染 | 清除人格正文中的比喻和评委点评例句，改用直接情绪回应示范 |
+| 遇到图片/视频爱说「看完啦」「看了眼」「弹幕都在说」或 OCR 念图 | 提示词漏写不复述纪律，或 `video` 回放被 faux 拦导致模型反复报链接打不开 | 确认人格与媒体提示含不复述纪律；回放时传 `--media-root` + `--real-tools ...,look,video` 实测真图真视频 |
+| 特定玩梗/人设彩蛋在普通聊天里频繁误触发 | 人格文件没写清收窄触发条件 | 在 `prompt/personas/<名>.md` 中明确写死触发前提与频率上限（如“普通闲聊不演、同一话题只演一次”） |
+| 高水位（25k+）风格突然退化，换页后恢复 | 长上下文尾注钝化 | 跑长上下文回放定位，并核对 `compact.maxTokens`（缺省 25000）与围栏外 `<system-reminder kind="round">` 注入位置 |
 
 ---
 
