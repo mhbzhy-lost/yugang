@@ -397,6 +397,20 @@ test("assertion_delta_globs 锚定 baseRef：核心契约测试仍拦截、普�
     assert.equal(violations.some((v) => v.file === "test/b.test.ts"), false);
     assert.equal(violations.some((v) => v.file === "test/sample.test.ts"), false);
 
+    // 受保护区授权豁免：本地允许 YUGANG_ALLOW_PROTECTED_EDIT=1，CI 强制忽略本地变量仅认 YUGANG_CI_PROTECTED_APPROVED=1
+    assert.deepEqual(
+      checkAssertionDelta({ repoRoot: f.dir, spec: tampered, env: { YUGANG_ALLOW_PROTECTED_EDIT: "1" } }),
+      [],
+    );
+    assert.deepEqual(
+      checkAssertionDelta({ repoRoot: f.dir, spec: tampered, env: { CI: "true", YUGANG_ALLOW_PROTECTED_EDIT: "1" } }).map((v) => v.rule),
+      ["assertion-delta-drop"],
+    );
+    assert.deepEqual(
+      checkAssertionDelta({ repoRoot: f.dir, spec: tampered, env: { CI: "true", YUGANG_CI_PROTECTED_APPROVED: "1" } }),
+      [],
+    );
+
     // 非棘轮作用域的普通测试仍受全仓 hard-skip 禁令约束
     writeFileRel(f.dir, "test/b.test.ts", 'import assert from "node:assert/strict";\ntest.skip("x", () => {});\n');
     const skips = scanHardSkips({ repoRoot: f.dir, spec: tampered });

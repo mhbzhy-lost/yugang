@@ -362,13 +362,13 @@ test("findCharacters / sameCharacterSkins：搜基础角色名返回全部皮肤
   assert.deepEqual(findCharacters("耀嘉音").map((e) => e.key), ["astra_yao", "astra_yao_chandelier"]);
   assert.deepEqual(findCharacters("astra_yao_chandelier").map((e) => e.key), ["astra_yao_chandelier"]);
   const elysiaHits = findCharacters("爱莉");
-  assert.ok(elysiaHits.length > 0);
+  assert.ok(elysiaHits.length >= 2 && elysiaHits.some((e) => e.key === "elysia") && elysiaHits.some((e) => e.key.startsWith("elysia_")), elysiaHits.map((e) => e.key).join(","));
   assert.ok(elysiaHits.every((e) => e.key === "elysia" || e.key.startsWith("elysia_")), elysiaHits.map((e) => e.key).join(","));
   const edenHits = findCharacters("伊甸");
-  assert.ok(edenHits.length > 0);
+  assert.ok(edenHits.length >= 2 && edenHits.some((e) => e.key === "eden") && edenHits.some((e) => e.key.startsWith("eden_")), edenHits.map((e) => e.key).join(","));
   assert.ok(edenHits.every((e) => e.key === "eden" || e.key.startsWith("eden_")), edenHits.map((e) => e.key).join(","));
   const yuukaHits = findCharacters("优香");
-  assert.ok(yuukaHits.length > 0);
+  assert.ok(yuukaHits.length >= 2 && yuukaHits.some((e) => e.key === "yuuka") && yuukaHits.some((e) => e.key.startsWith("yuuka_")), yuukaHits.map((e) => e.key).join(","));
   assert.ok(yuukaHits.every((e) => e.key === "yuuka" || e.key.startsWith("yuuka_")), yuukaHits.map((e) => e.key).join(","));
   // AI 娘同用合集 LoRA 时按前缀归组，不互相串联
   assert.deepEqual(sameCharacterSkins(listCharacters("aigirls").find((e) => e.key === "qwen")!).map((e) => e.key), ["qwen"]);

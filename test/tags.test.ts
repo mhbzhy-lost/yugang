@@ -257,13 +257,13 @@ test("tags danbooru：画师词条渲染带 @ 前缀，高频通用 tag 可查�
   }
 });
 
-test("词表去截断：爱莉 17 套 / 伊甸 7 套全部拆为独立皮肤条目，零 … 残留，长 inject / tags 不再被 300 字符上限拒收", () => {
+test("词表去截断：爱莉 / 伊甸基础 key 与独立子皮肤条目并存，零 … 残留，长 inject / tags 不再被 300 字符上限拒收", () => {
   const elysiaSkins = CHARACTERS.filter((e) => e.key === "elysia" || e.key.startsWith("elysia_"));
   const edenSkins = CHARACTERS.filter((e) => e.key === "eden" || e.key.startsWith("eden_"));
-  assert.ok(elysiaSkins.length > 0);
-  assert.ok(elysiaSkins.every((e) => e.key === "elysia" || e.key.startsWith("elysia_")));
-  assert.ok(edenSkins.length > 0);
-  assert.ok(edenSkins.every((e) => e.key === "eden" || e.key.startsWith("eden_")));
+  assert.ok(elysiaSkins.some((e) => e.key === "elysia"), "elysia 基础 key 必须存在");
+  assert.ok(elysiaSkins.some((e) => e.key.startsWith("elysia_")), "elysia 必须含独立子皮肤条目");
+  assert.ok(edenSkins.some((e) => e.key === "eden"), "eden 基础 key 必须存在");
+  assert.ok(edenSkins.some((e) => e.key.startsWith("eden_")), "eden 必须含独立子皮肤条目");
   // 全部词表文件零截断
   for (const entry of CHARACTERS) {
     for (const section of entry.sections) assert.doesNotMatch(section.tags, /…/, `${entry.key} / ${section.title} 仍有截断`);

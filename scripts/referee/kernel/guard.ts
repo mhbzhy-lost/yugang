@@ -307,6 +307,7 @@ export function checkAssertionDelta(opts: {
   }
   if (!resolved.baseRef) return [];
   const ctrl = trustedControl(opts.repoRoot, resolved.baseRef);
+  if (hasOverride(ctrl, env, ctrl.protectedOverrideEnv)) return [];
   const assertRe = new RegExp(ctrl.assertionRegex, "g");
   const violations: Violation[] = [];
   // Only tests differing from baseRef can lose assertions (untouched files equal baseRef by definition):

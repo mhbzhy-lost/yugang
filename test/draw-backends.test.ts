@@ -94,9 +94,11 @@ test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () 
     (ids.CONFIGURABLE_DRAW_BACKEND_IDS as readonly string[]).includes(ids.DEFAULT_DRAW_BACKEND),
     "DEFAULT_DRAW_BACKEND 必须属于 CONFIGURABLE_DRAW_BACKEND_IDS",
   );
-  for (const id of ids.CONFIGURABLE_DRAW_BACKEND_IDS) {
-    assert.ok((ids.DRAW_BACKEND_IDS as readonly string[]).includes(id), `可配置后端 ${id} 必须属于 DRAW_BACKEND_IDS`);
-  }
+  assert.deepEqual(
+    new Set(ids.CONFIGURABLE_DRAW_BACKEND_IDS),
+    new Set(ids.DRAW_BACKEND_IDS.filter((id) => id !== "anima3.8b-wan")),
+    "除专用视频底模 anima3.8b-wan 外，全部 DRAW_BACKEND_IDS 均须可配置",
+  );
   assert.deepEqual(
     new Set([...registry.DRAW_BACKENDS.values()].map((b) => b.id)),
     new Set(ids.DRAW_BACKEND_IDS),
