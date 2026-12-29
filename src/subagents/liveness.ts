@@ -145,10 +145,11 @@ export function withStreamIdleWatchdog<T>(
       } finally {
         wakeAborted = undefined;
         unlink();
+        // 不 await iterator.return()：若 async generator 正挂在永不 resolve 的 await 上，await return() 会永远排队卡死
         try {
-          await iterator.return?.();
+          void Promise.resolve(iterator.return?.()).catch(() => {});
         } catch {
-          // 忽略底层迭代器收尾异常
+          // 忽略同步抛错
         }
       }
     },

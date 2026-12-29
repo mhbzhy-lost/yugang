@@ -19,8 +19,6 @@ import type { ExecuteWorkerTurnInput, ExecuteWorkerTurnResult, WorkerHostDeps } 
 import type { WorkerArtifactDelivery } from "./send-file.ts";
 import type { WorkerDirectMessageDelivery } from "./send-message.ts";
 
-const DEFAULT_ABORT_TIMEOUT_MS = 10 * 60_000;
-
 /** 归一化相对产物路径（去 `./`、折叠重复 `/`、反斜杠转 `/`），供 send_file 与 ehFiles 闭合去重。 */
 function normalizeRelPath(raw: string): string {
   return raw
@@ -126,12 +124,15 @@ export async function executeWorkerTurn(
     if (input.signal.aborted) onExternalAbort();
     else input.signal.addEventListener("abort", onExternalAbort, { once: true });
   }
-  const timeoutMs = input.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
-  const watchdog = setTimeout(() => {
-    controller.abort("timeout");
-    if (ownToken) releaseWorkerLock(input.chatKey, deps.inFlightLocks, ownToken);
-  }, timeoutMs);
-  watchdog.unref?.();
+  const timeoutMs = input.abortTimeoutMs;
+  const watchdog =
+    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort("timeout");
+          if (ownToken) releaseWorkerLock(input.chatKey, deps.inFlightLocks, ownToken);
+        }, timeoutMs)
+      : undefined;
+  watchdog?.unref?.();
 
   try {
     const currentDate = input.currentDate ?? localDay((deps.now ?? (() => new Date()))().getTime());
@@ -336,7 +337,7 @@ export async function executeWorkerTurn(
       ...(runRes.ttftMs !== undefined ? { ttftMs: runRes.ttftMs } : {}),
     };
   } finally {
-    clearTimeout(watchdog);
+    if (watchdog !== undefined) clearTimeout(watchdog);
     if (input.signal) input.signal.removeEventListener("abort", onExternalAbort);
     if (ownToken) releaseWorkerLock(input.chatKey, deps.inFlightLocks, ownToken);
   }

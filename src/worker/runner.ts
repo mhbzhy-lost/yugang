@@ -14,10 +14,18 @@ import { isEhDomainUrl } from "../subagents/eh/url.ts";
 import { sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { redactSecrets } from "../lib/redact.ts";
 import { renderPromptMessage, loadPromptText, renderTemplate } from "../prompt/index.ts";
+import {
+  DEFAULT_TOOL_STALL_IDLE_MS,
+  StreamIdleError,
+  ToolStallError,
+  isSseIdleTimeoutMessage,
+  runWithActivityWatchdog,
+  withStreamIdleWatchdog,
+} from "../subagents/liveness.ts";
 import type { SubagentTool, SubagentToolResult, SubagentUsageEntry } from "../subagents/types.ts";
 import type { WorkerRunInput, WorkerRunResult } from "./types.ts";
 
-const DEFAULT_MAX_STEPS = 20;
+const DEFAULT_MAX_STEPS = 40;
 const VERIFIED_URL_SOURCES = new Set(["search", "bili_search", "x_search", "image_search", "browser_browse"]);
 
 interface StreamEventLike {
@@ -150,91 +158,143 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
     let finalText = "";
     let failedBeforeTools = false;
     let completedCleanly = false;
+    let stalledAfterTools = false;
 
-    try {
-      for (let step = 1; step <= maxSteps; step += 1) {
-        if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+    const openWatchedStream = (
+      streamTools: readonly { name: string; description: string; parameters: Record<string, unknown> }[],
+      reasoning: ModelThinkingLevel | undefined,
+    ): AsyncIterable<unknown> =>
+      withStreamIdleWatchdog(
+        (stepSignal) =>
+          input.streamFn
+            ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: streamTools, messages }, { signal: stepSignal, reasoning })
+            : (input.models.streamSimple as unknown as (
+                m: unknown,
+                ctx: unknown,
+                opts?: unknown,
+              ) => AsyncIterable<unknown>)(
+                model,
+                { systemPrompt: frozenSystemPrompt, tools: streamTools, messages },
+                { signal: stepSignal, reasoning },
+              ),
+        {
+          outerSignal: input.signal,
+          ttftIdleMs: input.streamTtftIdleMs,
+          chunkIdleMs: input.streamChunkIdleMs,
+        },
+      );
 
-        const stepStart = Date.now();
-        const reasoning = candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel;
-        const stream = input.streamFn
-          ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: frozenTools, messages }, { signal: input.signal, reasoning })
-          : (input.models.streamSimple as unknown as (
-              m: unknown,
-              ctx: unknown,
-              opts?: unknown,
-            ) => AsyncIterable<unknown>)(
-              model,
-              { systemPrompt: frozenSystemPrompt, tools: frozenTools, messages },
-              { signal: input.signal, reasoning },
-            );
+    const consumeStepStream = async (
+      step: number,
+      reasoning: ModelThinkingLevel | undefined,
+    ): Promise<{
+      toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+      assistantText: string;
+      doneMessage: AssistantMessage | undefined;
+    }> => {
+      const stepStart = Date.now();
+      const stream = openWatchedStream(frozenTools, reasoning);
+      const toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+      let assistantText = "";
+      let doneMessage: AssistantMessage | undefined;
+      let sawFirst = false;
 
-        const toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
-        let assistantText = "";
-        let doneMessage: AssistantMessage | undefined;
-        let sawFirst = false;
-
-        for await (const rawEv of stream) {
-          const ev = rawEv as StreamEventLike;
-          if (!sawFirst && (ev.type === "text_delta" || ev.type === "thinking_delta" || ev.type === "done" || ev.type === "tool_call" || ev.type === "toolcall_end")) {
-            sawFirst = true;
-            if (ttftMs === undefined) ttftMs = Date.now() - stepStart;
-          }
-          if (ev.type === "text_delta") {
-            if (typeof ev.delta === "string") assistantText += ev.delta;
-            else if (typeof ev.text === "string") assistantText += ev.text;
-          } else if (ev.type === "toolcall_end" && ev.toolCall) {
-            toolCalls.push({
-              id: ev.toolCall.id,
-              name: ev.toolCall.name,
-              args: (ev.toolCall.arguments ?? {}) as Record<string, unknown>,
-            });
-          } else if (ev.type === "tool_call" && ev.name) {
-            toolCalls.push({
-              id: ev.id ?? `tc-${step}-${toolCalls.length}`,
-              name: ev.name,
-              args: ev.args ?? {},
-            });
-          } else if (ev.type === "error") {
-            const errObj = ev.error as { errorMessage?: string; message?: string } | undefined;
-            throw new Error(errObj?.errorMessage ?? errObj?.message ?? String(ev.error ?? "upstream_error"));
-          } else if (ev.type === "done") {
-            if (ev.message) {
-              doneMessage = ev.message;
-              if (ev.message.stopReason === "error") {
-                const entry = usageFromMessage(candidate.provider, candidate.id, ev.message.usage as unknown as Record<string, unknown>, ttftMs);
-                if (entry) {
-                  usage.push(entry);
-                  input.onUsage?.(entry);
-                }
-                throw new Error(ev.message.errorMessage ?? "upstream_error");
-              }
-              const msgText = textFromAssistantMessage(ev.message);
-              if (msgText.length > 0) assistantText = msgText;
-              if (toolCalls.length === 0) {
-                for (const tc of toolCallsFromAssistantMessage(ev.message)) {
-                  toolCalls.push({
-                    id: tc.id,
-                    name: tc.name,
-                    args: (tc.arguments ?? {}) as Record<string, unknown>,
-                  });
-                }
-              }
+      for await (const rawEv of stream) {
+        const ev = rawEv as StreamEventLike;
+        if (!sawFirst && (ev.type === "text_delta" || ev.type === "thinking_delta" || ev.type === "done" || ev.type === "tool_call" || ev.type === "toolcall_end")) {
+          sawFirst = true;
+          if (ttftMs === undefined) ttftMs = Date.now() - stepStart;
+        }
+        if (ev.type === "text_delta") {
+          if (typeof ev.delta === "string") assistantText += ev.delta;
+          else if (typeof ev.text === "string") assistantText += ev.text;
+        } else if (ev.type === "toolcall_end" && ev.toolCall) {
+          toolCalls.push({
+            id: ev.toolCall.id,
+            name: ev.toolCall.name,
+            args: (ev.toolCall.arguments ?? {}) as Record<string, unknown>,
+          });
+        } else if (ev.type === "tool_call" && ev.name) {
+          toolCalls.push({
+            id: ev.id ?? `tc-${step}-${toolCalls.length}`,
+            name: ev.name,
+            args: ev.args ?? {},
+          });
+        } else if (ev.type === "error") {
+          const errObj = ev.error as { errorMessage?: string; message?: string } | undefined;
+          throw new Error(errObj?.errorMessage ?? errObj?.message ?? String(ev.error ?? "upstream_error"));
+        } else if (ev.type === "done") {
+          if (ev.message) {
+            doneMessage = ev.message;
+            if (ev.message.stopReason === "error") {
               const entry = usageFromMessage(candidate.provider, candidate.id, ev.message.usage as unknown as Record<string, unknown>, ttftMs);
               if (entry) {
                 usage.push(entry);
                 input.onUsage?.(entry);
               }
-            } else {
-              if (typeof ev.text === "string" && ev.text.length > 0) assistantText = ev.text;
-              const entry = usageFromMessage(candidate.provider, candidate.id, ev.usage as unknown as Record<string, unknown>, ttftMs);
-              if (entry) {
-                usage.push(entry);
-                input.onUsage?.(entry);
+              throw new Error(ev.message.errorMessage ?? "upstream_error");
+            }
+            const msgText = textFromAssistantMessage(ev.message);
+            if (msgText.length > 0) assistantText = msgText;
+            if (toolCalls.length === 0) {
+              for (const tc of toolCallsFromAssistantMessage(ev.message)) {
+                toolCalls.push({
+                  id: tc.id,
+                  name: tc.name,
+                  args: (tc.arguments ?? {}) as Record<string, unknown>,
+                });
               }
+            }
+            const entry = usageFromMessage(candidate.provider, candidate.id, ev.message.usage as unknown as Record<string, unknown>, ttftMs);
+            if (entry) {
+              usage.push(entry);
+              input.onUsage?.(entry);
+            }
+          } else {
+            if (typeof ev.text === "string" && ev.text.length > 0) assistantText = ev.text;
+            const entry = usageFromMessage(candidate.provider, candidate.id, ev.usage as unknown as Record<string, unknown>, ttftMs);
+            if (entry) {
+              usage.push(entry);
+              input.onUsage?.(entry);
             }
           }
         }
+      }
+      return { toolCalls, assistantText, doneMessage };
+    };
+
+    try {
+      for (let step = 1; step <= maxSteps; step += 1) {
+        if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+
+        const reasoning = candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel;
+        let stepOut:
+          | {
+              toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+              assistantText: string;
+              doneMessage: AssistantMessage | undefined;
+            }
+          | undefined;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            stepOut = await consumeStepStream(step, reasoning);
+            break;
+          } catch (streamErr) {
+            if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+            const isIdle =
+              streamErr instanceof StreamIdleError ||
+              (streamErr instanceof Error && isSseIdleTimeoutMessage(streamErr.message));
+            if (!isIdle) throw streamErr;
+            if (attempt === 0) continue;
+            if (anyToolExecuted) {
+              stalledAfterTools = true;
+              break;
+            }
+            throw streamErr;
+          }
+        }
+        if (stalledAfterTools || !stepOut) break;
+        const { toolCalls, assistantText, doneMessage } = stepOut;
 
         if (toolCalls.length === 0) {
           finalText = assistantText;
@@ -280,12 +340,27 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             res = { isError: true, text: `unknown_tool:${tc.name}` };
           } else {
             try {
-              res = await tool.execute(tc.args, { signal: input.signal, step });
+              const idleMs = tool.stallIdleMs ?? input.toolStallIdleMs ?? DEFAULT_TOOL_STALL_IDLE_MS;
+              res = await runWithActivityWatchdog(
+                ({ signal, heartbeat }) => Promise.resolve(tool.execute(tc.args, { signal, step, heartbeat })),
+                { outerSignal: input.signal, idleMs },
+              );
             } catch (err) {
-              res = {
-                isError: true,
-                text: redactText(err instanceof Error ? err.message : String(err), input.extraSecrets),
-              };
+              if (input.signal.aborted) return mkResult("aborted", "", "aborted");
+              if (err instanceof ToolStallError) {
+                res = {
+                  isError: true,
+                  text: renderPromptMessage(undefined, "worker_tool_stalled", {
+                    tool: tc.name,
+                    seconds: String(Math.max(1, Math.round(err.idleMs / 1000))),
+                  }),
+                };
+              } else {
+                res = {
+                  isError: true,
+                  text: redactText(err instanceof Error ? err.message : String(err), input.extraSecrets),
+                };
+              }
             }
           }
           if (!res.isError) {
@@ -320,17 +395,7 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
           let wrapText = "";
           try {
             const reasoning = candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel;
-            const wrapStream = input.streamFn
-              ? input.streamFn(model, { systemPrompt: frozenSystemPrompt, tools: [], messages }, { signal: input.signal, reasoning })
-              : (input.models.streamSimple as unknown as (
-                  m: unknown,
-                  ctx: unknown,
-                  opts?: unknown,
-                ) => AsyncIterable<unknown>)(
-                  model,
-                  { systemPrompt: frozenSystemPrompt, tools: [], messages },
-                  { signal: input.signal, reasoning },
-                );
+            const wrapStream = openWatchedStream([], reasoning);
             for await (const rawEv of wrapStream) {
               const ev = rawEv as StreamEventLike;
               if (ev.type === "text_delta") {
@@ -369,10 +434,17 @@ export async function runWorkerTurn(input: WorkerRunInput): Promise<WorkerRunRes
             return mkResult("ok", wrapText);
           }
         }
-        return mkResult("failed", "", renderPromptMessage(undefined, "worker_max_steps", { maxSteps: String(maxSteps) }));
+        return mkResult(
+          "failed",
+          "",
+          stalledAfterTools
+            ? renderPromptMessage(undefined, "worker_stream_stalled", {})
+            : renderPromptMessage(undefined, "worker_max_steps", { maxSteps: String(maxSteps) }),
+        );
       }
       return mkResult("ok", finalText);
     } catch (err) {
+      if (input.signal.aborted) return mkResult("aborted", "", "aborted");
       lastError = redactText(err instanceof Error ? err.message : String(err), input.extraSecrets);
       if (anyToolExecuted) {
         return mkResult("failed", "", lastError);

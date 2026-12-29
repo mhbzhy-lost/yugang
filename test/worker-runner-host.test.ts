@@ -568,7 +568,11 @@ test("runWorkerTurn：candidate.thinkingLevel 以 reasoning 透传给 streamFn �
       }
     },
   });
-  assert.deepEqual(streamFnOpts, [{ signal: base.signal, reasoning: "high" }, { signal: base.signal, reasoning: "high" }]);
+  assert.equal(streamFnOpts.length, 2);
+  for (const opts of streamFnOpts as Array<{ signal?: unknown; reasoning?: unknown }>) {
+    assert.ok(opts.signal instanceof AbortSignal);
+    assert.equal(opts.reasoning, "high");
+  }
 
   // (b) streamSimple 路径：maxSteps 收尾调用同样带 reasoning
   const simpleOpts: unknown[] = [];
@@ -589,7 +593,10 @@ test("runWorkerTurn：candidate.thinkingLevel 以 reasoning 透传给 streamFn �
     } as never,
   });
   assert.equal(wrapCalls.length + simpleOpts.length, 2, "主循环 + 收尾各一次");
-  for (const opts of [...wrapCalls, ...simpleOpts]) assert.deepEqual(opts, { signal: base.signal, reasoning: "high" });
+  for (const opts of [...wrapCalls, ...simpleOpts] as Array<{ signal?: unknown; reasoning?: unknown }>) {
+    assert.ok(opts.signal instanceof AbortSignal);
+    assert.equal(opts.reasoning, "high");
+  }
 });
 
 test("端到端：真实 createFishModels（zai 协议）收到 reasoning=high 时请求体为 thinking.enabled + reasoning_effort:high", async () => {
@@ -663,4 +670,314 @@ test("端到端：真实 createFishModels（zai 协议）收到 reasoning=high �
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("Task2: 单步工具卡死只杀单步并返错，Worker 保留前序 verifiedUrls 继续完成交付", async () => {
+  let turn = 0;
+  let stallToolResultText = "";
+  const outer = new AbortController();
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+  const res = await runWorkerTurn({
+    conversationId: "conv-stall",
+    jobId: "job-stall",
+    task: "先搜后查",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: outer.signal,
+    toolStallIdleMs: 40,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "search",
+        description: "search",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "found", verifiedUrls: ["https://example.com/a"] }),
+      },
+      {
+        name: "slow_hang",
+        description: "hangs",
+        parameters: { type: "object", properties: {} },
+        execute: () => new Promise(() => {}),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* (_m: unknown, ctx: unknown) {
+      const msgs = (ctx as { messages: Array<{ role: string; content?: Array<{ text?: string }> }> }).messages;
+      const last = msgs[msgs.length - 1];
+      if (last?.role === "toolResult" && turn === 2) {
+        stallToolResultText = last.content?.[0]?.text ?? "";
+      }
+      turn += 1;
+      if (turn === 1) {
+        const call = { type: "toolCall" as const, id: "c1", name: "search", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+      } else if (turn === 2) {
+        const call = { type: "toolCall" as const, id: "c2", name: "slow_hang", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+      } else {
+        yield { type: "text_delta", delta: "基于第1步结果收尾" };
+        yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "基于第1步结果收尾" }], stopReason: "stop" } };
+      }
+    },
+  });
+  assert.equal(outer.signal.aborted, false);
+  assert.equal(res.status, "ok");
+  assert.equal(res.rawText, "基于第1步结果收尾");
+  assert.deepEqual(res.verifiedUrls, ["https://example.com/a"]);
+  assert.match(stallToolResultText, /slow_hang.*无响应/);
+});
+
+test("Task2: 工具持续 heartbeat 续命不被误杀", async () => {
+  let turn = 0;
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+  const res = await runWorkerTurn({
+    conversationId: "conv-hb",
+    jobId: "job-hb",
+    task: "长工具心跳",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    toolStallIdleMs: 45,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "steady",
+        description: "steady",
+        parameters: { type: "object", properties: {} },
+        execute: async (_args, ctx) => {
+          for (let i = 0; i < 4; i += 1) {
+            await new Promise((r) => setTimeout(r, 20));
+            ctx.heartbeat?.();
+          }
+          return { text: "steady-ok" };
+        },
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      turn += 1;
+      if (turn === 1) {
+        const call = { type: "toolCall" as const, id: "c1", name: "steady", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+      } else {
+        yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "心跳续命成功" }], stopReason: "stop" } };
+      }
+    },
+  });
+  assert.equal(res.status, "ok");
+  assert.equal(res.rawText, "心跳续命成功");
+});
+
+test("Task2: SSE 流静音单步重试 1 次；工具后仍静音进零工具收尾总结；外部 abort 严守 aborted", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+
+  // 1) 首轮遇 SSE 首包无响应超时 → 单步重试 1 次即成功
+  let calls1 = 0;
+  const r1 = await runWorkerTurn({
+    conversationId: "conv-sse-retry",
+    jobId: "job-sse-retry",
+    task: "试探",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      calls1 += 1;
+      if (calls1 === 1) {
+        yield { type: "done", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "SSE 首包无响应超时（25s）" } };
+        return;
+      }
+      yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "重试成功" }], stopReason: "stop" } };
+    },
+  });
+  assert.equal(r1.status, "ok");
+  assert.equal(r1.rawText, "重试成功");
+  assert.equal(calls1, 2);
+
+  // 2) 工具已执行后第 2 步两次流均静音 → 进零工具收尾总结轮并回收成果
+  let calls2 = 0;
+  const r2 = await runWorkerTurn({
+    conversationId: "conv-sse-wrap",
+    jobId: "job-sse-wrap",
+    task: "工具后静音",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    streamTtftIdleMs: 35,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "pong" }),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* (_m: unknown, ctx: unknown) {
+      calls2 += 1;
+      const tools = (ctx as { tools?: unknown[] }).tools ?? [];
+      if (calls2 === 1) {
+        const call = { type: "toolCall" as const, id: "c1", name: "ping", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+        return;
+      }
+      if (tools.length > 0) {
+        // 第 2 步和它的单步重试均静音挂死
+        await new Promise(() => {});
+      }
+      // 零工具收尾总结轮成功返回
+      yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "已回收前序成果" }], stopReason: "stop" } };
+    },
+  });
+  assert.equal(r2.status, "ok");
+  assert.equal(r2.rawText, "已回收前序成果");
+  assert.equal(calls2, 4);
+
+  // 3) 已执行过工具后外部 input.signal abort → 必须返回 aborted，绝不误报 failed 且不重试/不收尾
+  const extCtrl = new AbortController();
+  let calls3 = 0;
+  const r3 = await runWorkerTurn({
+    conversationId: "conv-ext-abort",
+    jobId: "job-ext-abort",
+    task: "外部取消",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: extCtrl.signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "pong" }),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      calls3 += 1;
+      if (calls3 === 1) {
+        const call = { type: "toolCall" as const, id: "c1", name: "ping", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+        return;
+      }
+      extCtrl.abort("cancel");
+      throw new Error("aborted_mid_stream");
+    },
+  });
+  assert.equal(r3.status, "aborted");
+  assert.equal(calls3, 2);
+});
+
+test("Task2: 默认步数墙放宽至 40（25 步不提前撞墙），且 executeWorkerTurn 默认无总时长墙、显式 abortTimeoutMs 仍生效", async () => {
+  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
+  let step = 0;
+  const r25 = await runWorkerTurn({
+    conversationId: "conv-25",
+    jobId: "job-25",
+    task: "多步任务",
+    policy,
+    deliveryMode: "inject",
+    currentDate: "2026-12-29",
+    signal: new AbortController().signal,
+    systemPrompt: "date={{currentDate}}",
+    tools: [
+      {
+        name: "ping",
+        description: "ping",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ text: "pong" }),
+      },
+    ],
+    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+    candidateModels: [{ provider: "p1", id: "m1" }],
+    streamFn: async function* () {
+      step += 1;
+      if (step <= 25) {
+        const call = { type: "toolCall" as const, id: `c-${step}`, name: "ping", arguments: {} };
+        yield { type: "toolcall_end", toolCall: call };
+        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse" } };
+      } else {
+        yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "25步顺利完成" }], stopReason: "stop" } };
+      }
+    },
+  });
+  assert.equal(r25.status, "ok");
+  assert.equal(r25.steps, 25);
+  assert.equal(r25.rawText, "25步顺利完成");
+
+  // executeWorkerTurn 显式传 abortTimeoutMs: 40 仍按入参超时并释锁
+  const inFlight = new Set<string>();
+  const aborted = await executeWorkerTurn(
+    {
+      conversationId: "conv-explicit-to",
+      chatKey: "qq:group:to1",
+      chatDir: "qq_group_to1",
+      kind: "group",
+      groupId: "to1",
+      isMaster: false,
+      deliveryMode: "inject",
+      task: "显式超时测试",
+      jobId: "job-to1",
+      drawScopeId: "draw-to1",
+      abortTimeoutMs: 40,
+    },
+    {
+      inFlightLocks: inFlight,
+      ehGroups: new Set(),
+      aria2Configured: false,
+      models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
+      resolveCandidates: () => [{ provider: "p1", id: "m1" }],
+      systemTemplate: "date={{currentDate}}",
+      buildToolset: () => ({
+        tools: [],
+        verifiedUrls: new Set<string>(),
+        mediaPaths: new Set<string>(),
+        filePaths: new Set<string>(),
+        drawDeliveredPaths: new Set<string>(),
+        ehFiles: new Set<string>(),
+        ehPasswords: {},
+      }) as never,
+      runTurn: async (inp) => {
+        await new Promise<void>((resolve) => {
+          inp.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return {
+          status: "aborted",
+          summary: "",
+          rawText: "",
+          verifiedUrls: [],
+          mediaPaths: [],
+          filePaths: [],
+          drawDeliveredPaths: [],
+          ehFiles: [],
+          ehPasswords: [],
+          usage: [],
+          error: "aborted",
+          steps: 0,
+          durationMs: 40,
+          firstParagraphSent: false,
+        };
+      },
+    },
+  );
+  assert.equal(aborted.status, "aborted");
+  assert.equal(inFlight.has("qq:group:to1"), false);
 });

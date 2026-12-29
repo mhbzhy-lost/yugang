@@ -39,8 +39,8 @@ export const ASYNC_JOB_MAX_PER_KIND = 1;
 export const ASYNC_JOB_MAX_PER_CHAT = 3;
 /** 回注排队最长等待：超时丢弃并记日志，防无限积压。 */
 export const ASYNC_DELIVERY_TTL_MS = 10 * 60_000;
-/** 任务硬超时缺省值（独立 AbortController 叠加停机信号）。 */
-export const ASYNC_JOB_DEFAULT_TIMEOUT_MS = 600_000;
+/** 任务硬超时缺省值（0 = 默认不设任务总时长墙，仅显式传有限正数 timeoutMs / defaultTimeoutMs 时生效）。 */
+export const ASYNC_JOB_DEFAULT_TIMEOUT_MS = 0;
 /** stop() 等待在途任务收尾的上限：超时不再等（信号已发出，迟到的 settle 也不会回注）。 */
 const STOP_GRACE_MS = 3_000;
 /** 超时 / 取消 abort 后等待协程 settle 的宽限：超过即强制释放槽位（runner 无视信号挂死时槽位不会永久占用）。 */
@@ -338,12 +338,16 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
         doneResolvers.set(jobId, resolve);
       }),
     );
-    const timer = setTimeout(() => {
-      if (job.settled) return;
-      controller.abort("timeout");
-      armWatchdog(job, "timeout");
-    }, input.timeoutMs ?? defaultTimeoutMs);
-    timer.unref?.();
+    const effectiveTimeoutMs = input.timeoutMs ?? defaultTimeoutMs;
+    const timer =
+      effectiveTimeoutMs !== undefined && Number.isFinite(effectiveTimeoutMs) && effectiveTimeoutMs > 0
+        ? setTimeout(() => {
+            if (job.settled) return;
+            controller.abort("timeout");
+            armWatchdog(job, "timeout");
+          }, effectiveTimeoutMs)
+        : undefined;
+    timer?.unref?.();
 
     return {
       jobId,
@@ -351,7 +355,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
       settle: async (outcome, delivery) => {
         if (job.settled) return;
         job.settled = true;
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         if (job.watchdog !== undefined) {
           clearTimeout(job.watchdog);
           job.watchdog = undefined;

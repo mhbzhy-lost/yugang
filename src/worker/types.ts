@@ -71,6 +71,9 @@ export interface WorkerRunInput {
   readonly candidateModels: readonly { readonly provider: string; readonly id: string; readonly thinkingLevel?: ModelThinkingLevel }[];
   readonly extraSecrets?: readonly string[];
   readonly maxSteps?: number;
+  readonly streamTtftIdleMs?: number;
+  readonly streamChunkIdleMs?: number;
+  readonly toolStallIdleMs?: number;
   readonly onFirstParagraph?: (text: string) => Promise<void> | void;
   readonly onUsage?: (entry: SubagentUsageEntry) => void;
   readonly streamFn?: (

@@ -47,6 +47,24 @@ test("withStreamIdleWatchdog: 首包永不到达且忽略 AbortSignal 时在 ttf
   assert.equal(childSignal?.aborted, true);
 });
 
+test("withStreamIdleWatchdog: 挂在永不 resolve await 上的 async generator 也能立即脱离（不卡死在 iterator.return）", async () => {
+  const stream = withStreamIdleWatchdog<string>(
+    async function* () {
+      await new Promise<void>(() => {});
+      yield "never";
+    },
+    { ttftIdleMs: 35, chunkIdleMs: 25 },
+  );
+  await assert.rejects(
+    async () => {
+      for await (const _ of stream) {
+        // unreachable
+      }
+    },
+    (err: unknown) => err instanceof StreamIdleError && err.phase === "ttft",
+  );
+});
+
 test("withStreamIdleWatchdog: 首包到达后相邻事件静音超 chunkIdleMs 抛 chunk 阶段 StreamIdleError", async () => {
   const stream = withStreamIdleWatchdog<string>(
     () => ({

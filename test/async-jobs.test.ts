@@ -80,7 +80,7 @@ process.env.MASTER_QQ = "10001";
 const ctx = BACKGROUND_CONTEXT;
 const state = await import("../src/app/state.ts");
 const runtime = await import("../src/app/runtime.ts");
-const { createAsyncJobCoordinator, AsyncJobBusyError, loadDeliveredDrawImageBlocks, renderSubagentResultFrame, requesterLabelOf } = await import("../src/app/async-jobs.ts");
+const { ASYNC_JOB_DEFAULT_TIMEOUT_MS, createAsyncJobCoordinator, AsyncJobBusyError, loadDeliveredDrawImageBlocks, renderSubagentResultFrame, requesterLabelOf } = await import("../src/app/async-jobs.ts");
 const { MEMORY_SUBAGENT_RESULT_KIND, stripHostRecallTail, renderMemoryTranscriptFromView } = await import("../src/compact.ts");
 const { neutralizeSpoofedHostTags, detectPromptInjection } = await import("../src/channel/prompt-guard.ts");
 const { SUBAGENT_RESULT_OPEN_TAG } = await import("../src/external/sanitize.ts");
@@ -1101,4 +1101,17 @@ test("集成·停机：stopAsyncJobs 中止在途、零回注；停机后迟到 
   await job.settle(outcome("ok", "迟到结果", [], USAGE), "inject");
   await tick();
   assert.equal(submitLog.length, before, "停机后零回注");
+});
+
+test("Task2: ASYNC_JOB_DEFAULT_TIMEOUT_MS 默认为 0（无总时长墙），显式传 timeoutMs 仍触发超时", async () => {
+  assert.equal(ASYNC_JOB_DEFAULT_TIMEOUT_MS, 0);
+  const h = makeHarness();
+  const unbounded = h.coordinator.enqueue({ chatKey: "qq:group:no-wall", kind: "worker", brief: "无总时长墙" });
+  await tick(30);
+  assert.equal(unbounded.signal.aborted, false);
+  await unbounded.settle(outcome("ok", "ok"), "none");
+
+  const bounded = h.coordinator.enqueue({ chatKey: "qq:group:with-wall", kind: "worker", brief: "显式超时", timeoutMs: 25 });
+  await waitFor(() => bounded.signal.aborted, "显式 timeoutMs 必须中止");
+  await bounded.settle(outcome("aborted", ""), "none");
 });
