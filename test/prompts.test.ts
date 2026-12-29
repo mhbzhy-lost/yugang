@@ -1152,11 +1152,11 @@ test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占
   assert.ok(text.includes("权限校验"), "dispatch/TOOL.md 明确高权限操作由宿主校验");
 });
 
-test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承载三分支与单行 JSON 协议", () => {
+test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承载四分支与单行 JSON 协议", () => {
   const prompts = loadPrompts(PROMPTS);
   assert.equal(typeof prompts.groupRouter, "string");
   assert.ok(prompts.groupRouter.trim().length > 100);
-  for (const token of ["ignore", "speaker", "worker", "JSON"]) {
+  for (const token of ["ignore", "speaker", "worker", "draw", "JSON"]) {
     assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
 });

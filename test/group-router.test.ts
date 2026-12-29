@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
 import {
   createRouterCompleter,
+  loadGroupRouterPrompt,
   parseRouterJson,
   renderRouterUserPrompt,
   runGroupRouter,
@@ -579,4 +580,59 @@ test("renderRouterUserPrompt：精确渲染新事实标签（纯动图 / @你 / 
     messages,
   });
   assert.equal(withoutSelf.includes("我方上一句"), false);
+});
+
+test("route draw：parseRouterJson 解析与空 task 拦截", () => {
+  assert.deepEqual(
+    parseRouterJson('{"route":"draw","task":"画一只橘猫","reason":"画图"}'),
+    { route: "draw", task: "画一只橘猫", reason: "画图" },
+  );
+  assert.deepEqual(
+    parseRouterJson('{"route":"draw","task":"画一只橘猫","reason":"画图","hint":"x","directive":"y"}'),
+    { route: "draw", task: "画一只橘猫", reason: "画图" },
+  );
+  assert.equal(parseRouterJson('{"route":"draw","task":"   ","reason":"空"}'), undefined);
+  assert.equal(parseRouterJson('{"route":"draw","reason":"缺task"}'), undefined);
+});
+
+test("runGroupRouter：route draw 在 mustAnswer=true 放行，在 mustAnswer=false 硬闸回落 speaker", async () => {
+  const base = {
+    chatKey: "qq:group:draw-gate",
+    beatMessages: [{ msgId: "1", speakerName: "A", text: "画一只猫", at: 1000, hasMedia: false }] as RouterMessageLine[],
+    recentContext: [] as RouterMessageLine[],
+    snapshot: emptySnapshot(),
+    messages: makeMessages(),
+    systemPrompt: "router",
+    candidates: [{ provider: "p", modelId: "m" }],
+    complete: async () => ({
+      text: '{"route":"draw","task":"画一只橘猫","reason":"画图需求"}',
+      usage: { provider: "p", model: "m", input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+    }),
+  };
+
+  const allowed = await runGroupRouter({ ...base, mustAnswer: true });
+  assert.deepEqual(allowed, {
+    route: "draw",
+    task: "画一只橘猫",
+    reason: "画图需求",
+    usage: { provider: "p", model: "m", input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+  });
+
+  const blocked = await runGroupRouter({ ...base, mustAnswer: false });
+  assert.deepEqual(blocked, {
+    route: "speaker",
+    reason: "draw_requires_mention",
+    usage: { provider: "p", model: "m", input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+  });
+});
+
+test("loadGroupRouterPrompt：包含 route draw 且将画图/改图/动图从 worker 拆离", () => {
+  const prompt = loadGroupRouterPrompt();
+  assert.ok(prompt.includes('"route":"draw"'), '应声明 {"route":"draw",...} 输出格式');
+  assert.ok(prompt.includes("派 `draw`"), "应有独立的派 draw 规则段");
+  const workerSectionStart = prompt.indexOf("派 `worker`");
+  const ignoreSectionStart = prompt.indexOf("判 `ignore`");
+  assert.ok(workerSectionStart > 0 && ignoreSectionStart > workerSectionStart);
+  const workerSection = prompt.slice(workerSectionStart, ignoreSectionStart);
+  assert.equal(workerSection.includes("画图 / 改图与动图生成"), false, "worker 能力面不再包含画图 / 改图与动图生成");
 });

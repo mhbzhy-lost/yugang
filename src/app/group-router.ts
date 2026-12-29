@@ -123,7 +123,8 @@ export type RouterCompleter = (request: RouterCompletionRequest) => Promise<Rout
 export type GroupRouterDecision =
   | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "speaker"; readonly reason: string; readonly hint?: string; readonly directive?: string; readonly usage?: SubagentUsageEntry }
-  | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
+  | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "draw"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
 
 export interface RunGroupRouterInput {
   readonly chatKey: string;
@@ -285,10 +286,10 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
     const directive = pick(obj.directive);
     return { route, reason, ...(hint ? { hint } : {}), ...(directive ? { directive } : {}) };
   }
-  if (route === "worker") {
+  if (route === "worker" || route === "draw") {
     const task = typeof obj.task === "string" ? obj.task.trim() : "";
     if (!task) return undefined;
-    return { route: "worker", task, reason };
+    return { route, task, reason };
   }
   return undefined;
 }
@@ -401,6 +402,9 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     }
     if (!input.mustAnswer && decision.route === "worker") {
       return { route: "speaker", reason: "worker_requires_mention", ...(usage ? { usage } : {}) };
+    }
+    if (!input.mustAnswer && decision.route === "draw") {
+      return { route: "speaker", reason: "draw_requires_mention", ...(usage ? { usage } : {}) };
     }
     return { ...decision, ...(usage ? { usage } : {}) };
   } catch (err) {
