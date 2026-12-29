@@ -18,6 +18,7 @@ export interface UnifiedWorkerModelSlots {
   readonly coding?: WorkerCandidateModel;
   readonly research?: WorkerCandidateModel;
   readonly worker?: WorkerCandidateModel;
+  readonly fallbacks?: readonly (WorkerCandidateModel | undefined)[];
   readonly main?: WorkerCandidateModel;
 }
 
@@ -34,9 +35,17 @@ export function pickWorkerCandidateModel(ref: unknown): WorkerCandidateModel | u
   return provider && id ? { provider, id, ...(thinkingLevel ? { thinkingLevel } : {}) } : undefined;
 }
 
-/** 全能 Worker 候选链：coding → research → worker → main（去重保序）。 */
+/**
+ * 全能 Worker 候选链（去重保序）：
+ * - 显式配置了 `fallbacks`（`models.fallbacks.worker`）时，严格走 `worker → fallbacks`（绝不混入 `main`）；
+ * - 否则沿用兼容回退链 `coding → research → worker → main`。
+ */
 export function resolveUnifiedWorkerCandidates(slots: UnifiedWorkerModelSlots): WorkerCandidateModel[] {
-  const ordered = [slots.coding, slots.research, slots.worker, slots.main];
+  const explicitFallbacks = (slots.fallbacks ?? []).filter((item): item is WorkerCandidateModel => item !== undefined);
+  const ordered =
+    explicitFallbacks.length > 0
+      ? [slots.worker, ...explicitFallbacks]
+      : [slots.coding, slots.research, slots.worker, slots.main];
   const out: WorkerCandidateModel[] = [];
   const seen = new Set<string>();
   for (const item of ordered) {

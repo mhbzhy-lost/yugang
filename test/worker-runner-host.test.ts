@@ -33,6 +33,21 @@ test("resolveUnifiedWorkerCandidates walks coding -> research -> worker -> main 
     partial.map((c) => c.id),
     ["m-worker", "m-main"],
   );
+  // 显式配置 models.fallbacks.worker 时严格走 worker -> fallbacks，不混入 coding 或 main（如群聊 Gemini）
+  const explicit = resolveUnifiedWorkerCandidates({
+    coding: { provider: "p1", id: "m-coding", thinkingLevel: "high" },
+    research: { provider: "p2", id: "m-research" },
+    worker: { provider: "qwen-token-plan-cn", id: "deepseek-v4.1-flash-1214", thinkingLevel: "low" },
+    fallbacks: [
+      { provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "low" },
+      { provider: "qwen-token-plan-cn", id: "deepseek-v4.1-flash-1214", thinkingLevel: "high" },
+    ],
+    main: { provider: "google-vertex", id: "gemini-helium", thinkingLevel: "minimal" },
+  });
+  assert.deepEqual(explicit, [
+    { provider: "qwen-token-plan-cn", id: "deepseek-v4.1-flash-1214", thinkingLevel: "low" },
+    { provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "low" },
+  ]);
 });
 
 test("runWorkerTurn runs one-shot (no history), freezes currentDate, keeps systemPrompt & tools byte-identical across steps, forbids failover after tool execution, and redacts aria2Secret", async () => {

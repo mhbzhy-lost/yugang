@@ -270,6 +270,7 @@ const workerHost = createWorkerHostDeps({
       coding: pickWorkerCandidateModel(m.coding),
       research: pickWorkerCandidateModel(m.research),
       worker: pickWorkerCandidateModel(m.worker),
+      fallbacks: (m.fallbacks?.worker ?? []).map(pickWorkerCandidateModel),
       main: pickWorkerCandidateModel(m.main),
     });
   },
