@@ -120,6 +120,7 @@ export function executeReadLinkAsync(
           drawScopeId: jobId,
           drawEnabled: false,
           screenshotAvailable: false,
+          sendFileAvailable: false,
           lockAcquired: true,
           ...(input.signal ? { signal: input.signal } : {}),
         },

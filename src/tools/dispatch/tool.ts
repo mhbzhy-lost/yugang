@@ -249,7 +249,9 @@ export function createDispatchTool(
                 mediaPaths: outcome.mediaPaths,
                 filePaths: outcome.filePaths,
                 deliveredFilePaths: outcome.deliveredFilePaths,
-                drawDeliveredPaths: outcome.drawDeliveredPaths,
+                drawDeliveredPaths: [
+                  ...new Set([...outcome.drawDeliveredPaths, ...outcome.deliveredMediaPaths]),
+                ],
                 usage: outcome.usage,
                 ...(outcome.error ? { error: outcome.error } : {}),
                 steps: outcome.steps,
