@@ -94,6 +94,7 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
         mediaRoot: wiring.mediaRoot ?? "",
         sandboxUrl: process.env.SANDBOX_URL,
         ...(wiring.sandboxRoot ? { sandboxRoot: wiring.sandboxRoot } : {}),
+        ...(wiring.extraSecrets ? { extraSecrets: wiring.extraSecrets } : {}),
         deliverArtifact,
         sendMessage,
         deliveredMediaPaths,

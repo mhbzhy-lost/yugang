@@ -154,7 +154,6 @@ export async function executeWorkerTurn(
 
     const sendMessage = async (item: WorkerDirectMessageDelivery): Promise<void> => {
       if (!deps.enqueueOutbox) return;
-      sentMessageCount += 1;
       await deps.enqueueOutbox({
         chatKey: input.chatKey,
         kind: "text",
@@ -162,6 +161,7 @@ export async function executeWorkerTurn(
         ...(item.mentions && item.mentions.length > 0 ? { mentions: [...item.mentions] } : {}),
         key: item.key,
       } as never);
+      sentMessageCount += 1;
     };
 
     const built = deps.buildToolset
@@ -238,7 +238,7 @@ export async function executeWorkerTurn(
         input.chatKey,
       );
       if (sandboxDir && mediaPaths.length > 0) {
-        await deliverWorkerProducedMedia({
+        const autoMedia = await deliverWorkerProducedMedia({
           chatKey: input.chatKey,
           sandboxDir,
           mediaRoot: deps.mediaRoot ?? "",
@@ -258,6 +258,7 @@ export async function executeWorkerTurn(
             } as never);
           },
         });
+        for (const rel of autoMedia.delivered) deliveredMediaPaths.add(normalizeRelPath(rel));
       }
 
       if (runRes.status === "ok" && runRes.rawText.trim()) {
@@ -296,6 +297,7 @@ export async function executeWorkerTurn(
       } else if (
         deliveredMediaPaths.size === 0 &&
         deliveredFilePaths.size === 0 &&
+        drawDeliveredPaths.length === 0 &&
         sentMessageCount === 0
       ) {
         await deps.enqueueOutbox({

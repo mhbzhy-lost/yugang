@@ -82,13 +82,14 @@ function makeDirectHarness(opts: {
   runTurn: WorkerHostDeps["runTurn"];
   renderMarkdownCard?: WorkerHostDeps["renderMarkdownCard"];
   mediaPaths?: string[];
+  drawDeliveredPaths?: string[];
   ehFiles?: string[];
   senderId?: string;
   chatKey?: string;
 }): DirectHarness {
   const specs = loadWorkerToolSpecs();
   const messages = loadPrompts(PROMPT_ROOT).messages;
-  const drawDeliveredPaths = new Set<string>(["gen/drawn.png"]);
+  const drawDeliveredPaths = new Set<string>(opts.drawDeliveredPaths ?? []);
   const baseDeps = {
     inFlightLocks: new Set<string>(),
     ehGroups: new Set<string>(),
@@ -249,6 +250,7 @@ test("direct 管线：send_message / send_file / 媒体兜底 / 卡片按序直�
     outbox,
     ehDelivered,
     mediaPaths: ["gen/pelican.gif", "gen/drawn.png", "screenshots/shot.png"],
+    drawDeliveredPaths: ["gen/drawn.png"],
     ehFiles: ["work/script.py", "eh/book.zip"],
     senderId: SENDER_ID,
     renderMarkdownCard: async () => "screenshots/card.png",
@@ -293,7 +295,7 @@ test("direct 管线：send_message / send_file / 媒体兜底 / 卡片按序直�
   assert.deepEqual(ehDelivered, ["eh/book.zip"]);
   assert.ok(res.deliveredFilePaths.includes("work/script.py"));
   assert.ok(res.deliveredFilePaths.includes("eh/book.zip"));
-  assert.deepEqual([...res.deliveredMediaPaths], ["gen/pelican.gif"]);
+  assert.deepEqual([...res.deliveredMediaPaths], ["gen/pelican.gif", "screenshots/shot.png"]);
 });
 
 test("direct 管线：renderMarkdownCard 返回 undefined 或抛错时降级纯文本且带 mentions", async () => {
@@ -596,4 +598,132 @@ test("安静暖场自由拍（messages 为空）保持 inject 并缺省回注 Sp
   await handlers.onWorkerResult(CHAT_KEY, res, []);
   assert.equal(h.settleCalls.length, 1);
   assert.equal(h.settleCalls[0]!.delivery, undefined, "自由拍必须缺省回注 Speaker");
+});
+
+test("生产 wiring createWorkerHostDeps 透传 extraSecrets 到 send_message 防止凭据外发 (F-0fd148a8ab58)", async () => {
+  const { sandboxRoot } = makeSandbox();
+  const outbox: WorkerOutboxItem[] = [];
+  const secret = "qb-secret-token-9f8e7d6c5b4a";
+  const host = createWorkerHostDeps({
+    models: {} as never,
+    systemTemplate: "sys",
+    ehGroups: new Set(),
+    aria2Configured: false,
+    sandboxRoot,
+    mediaRoot: sandboxRoot,
+    extraSecrets: [secret],
+    resolveCandidates: () => [],
+    enqueueOutbox: (item) => {
+      outbox.push(item);
+    },
+  });
+  const built = await host.buildToolset!({
+    input: {
+      conversationId: "1",
+      chatKey: CHAT_KEY,
+      chatDir: "qq_group_9001",
+      kind: "group",
+      groupId: "9001",
+      senderId: SENDER_ID,
+      isMaster: true,
+      deliveryMode: "direct",
+      task: "检查下载任务",
+      jobId: "j-secret",
+      drawScopeId: "draw-j-secret",
+    },
+    policy: resolveWorkerPolicy({ kind: "group", groupId: "9001", isMaster: true, sendMessageAvailable: true })!,
+    currentDate: "2026-12-29",
+    drawScopeId: "draw-j-secret",
+    signal: new AbortController().signal,
+    loadedGuides: new Set(),
+    deliveredMediaPaths: new Set(),
+    deliveredFilePaths: new Set(),
+    sendMessage: (item) => {
+      outbox.push({ chatKey: CHAT_KEY, kind: "text", text: item.text, mentions: item.mentions, key: item.key });
+    },
+  });
+  const sendMsg = built.tools.find((t) => t.name === "send_message");
+  assert.ok(sendMsg, "direct 模式下应挂载 send_message");
+  const res = await sendMsg!.execute({ text: `正在查密码 ${secret} 的下载任务` }, { signal: new AbortController().signal, step: 1 });
+  assert.notEqual(res.isError, true);
+  assert.equal(outbox.length, 1);
+  assert.ok(!String(outbox[0]!.text).includes(secret), "send_message 必须按 extraSecrets 脱敏");
+});
+
+test("direct 模式 send_message 投递抛错且最终正文为空时仍补发 worker_task_empty 防静默 (F-7e7f6e815809)", async () => {
+  const { sandboxRoot, sandboxDir } = makeSandbox();
+  const outbox: WorkerOutboxItem[] = [];
+  let calls = 0;
+  const h = makeDirectHarness({
+    sandboxRoot,
+    sandboxDir,
+    outbox,
+    ehDelivered: [],
+    runTurn: async (runInput) => {
+      const sendMsg = runInput.tools.find((t) => t.name === "send_message")!;
+      const toolRes = await sendMsg.execute({ text: "马上开始" }, { signal: runInput.signal, step: 1 });
+      assert.equal(toolRes.isError, true, "enqueueOutbox 抛错时工具应报错");
+      return okRun({ rawText: "   " });
+    },
+  });
+  const deps: WorkerHostDeps = {
+    ...h.deps,
+    enqueueOutbox: (item) => {
+      calls += 1;
+      if (calls === 1) throw new Error("outbox_down");
+      outbox.push(item);
+    },
+  };
+  await executeWorkerTurn(
+    {
+      conversationId: "1",
+      chatKey: CHAT_KEY,
+      chatDir: "qq_group_9001",
+      kind: "group",
+      groupId: "9001",
+      senderId: SENDER_ID,
+      isMaster: true,
+      deliveryMode: "direct",
+      task: "任务",
+      jobId: "j-send-err",
+      drawScopeId: "draw-j-send-err",
+    },
+    deps,
+  );
+  assert.equal(outbox.length, 1, "首次 send_message 失败且正文为空时必须补发 worker_task_empty");
+  assert.equal(outbox[0]!.kind, "text");
+  assert.deepEqual(outbox[0]!.mentions, [SENDER_ID]);
+});
+
+test("direct 模式仅自动媒体兜底成功且正文为空时不追加 worker_task_empty 并计入 deliveredMediaPaths (F-54311be35c37)", async () => {
+  const { sandboxRoot, sandboxDir } = makeSandbox();
+  const outbox: WorkerOutboxItem[] = [];
+  const h = makeDirectHarness({
+    sandboxRoot,
+    sandboxDir,
+    outbox,
+    ehDelivered: [],
+    mediaPaths: ["screenshots/shot.png"],
+    runTurn: async () => okRun({ rawText: "", mediaPaths: ["screenshots/shot.png"] }),
+  });
+  const outcome = await executeWorkerTurn(
+    {
+      conversationId: "1",
+      chatKey: CHAT_KEY,
+      chatDir: "qq_group_9001",
+      kind: "group",
+      groupId: "9001",
+      senderId: SENDER_ID,
+      isMaster: true,
+      deliveryMode: "direct",
+      task: "截个图",
+      jobId: "j-auto-media",
+      drawScopeId: "draw-j-auto-media",
+    },
+    h.deps,
+  );
+  assert.equal(outbox.length, 1, "自动媒体已发成功，不得再追加 worker_task_empty");
+  assert.equal(outbox[0]!.kind, "image");
+  assert.equal(outbox[0]!.media, "screenshots/shot.png");
+  assert.ok(outcome.deliveredMediaPaths.includes("screenshots/shot.png"), "自动媒体应记入 deliveredMediaPaths");
 });
