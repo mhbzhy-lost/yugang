@@ -14,9 +14,9 @@ import { filterUnverifiedUrls } from "./url-filter.ts";
 import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 
 /** 单轮最多发送的通知条数。 */
-export const WORKER_SEND_MESSAGE_MAX = 3;
+export const WORKER_SEND_MESSAGE_MAX = 10;
 /** 单条通知的字数上限（按码点）。 */
-export const WORKER_SEND_MESSAGE_MAX_CHARS = 200;
+export const WORKER_SEND_MESSAGE_MAX_CHARS = 1000;
 
 export interface WorkerDirectMessageDelivery {
   readonly text: string;

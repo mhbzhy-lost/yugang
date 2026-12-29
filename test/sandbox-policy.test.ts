@@ -21,9 +21,22 @@ test("parseSandboxPolicy 接受 config/sandbox/config.example.json 合法模板"
   const policy = parseSandboxPolicy(raw, { checkExecutable: () => true });
   assert.equal(policy.tools["python3"], "/opt/sandbox-venv/bin/python3");
   assert.equal(policy.tools["ls"], "/bin/ls", "模板必须把 /bin/ls 纳入白名单（标准 bash 五件套的目录列举）");
-  assert.equal(policy.limits.defaultTimeoutMs, 10_000);
-  assert.equal(policy.limits.maxTimeoutMs, 20_000);
+  assert.equal(policy.limits.defaultTimeoutMs, 30_000);
+  assert.equal(policy.limits.maxTimeoutMs, 180_000);
   assert.equal(policy.limits.maxWorkspaceBytes, 268_435_456);
+  const maxAllowed = parseSandboxPolicy(
+    { ...(raw as Record<string, unknown>), limits: { ...(raw as { limits: Record<string, number> }).limits, maxTimeoutMs: 300_000 } },
+    { checkExecutable: () => true },
+  );
+  assert.equal(maxAllowed.limits.maxTimeoutMs, 300_000);
+  assert.throws(
+    () =>
+      parseSandboxPolicy(
+        { ...(raw as Record<string, unknown>), limits: { ...(raw as { limits: Record<string, number> }).limits, maxTimeoutMs: 300_001 } },
+        { checkExecutable: () => true },
+      ),
+    /maxTimeoutMs/,
+  );
   assert.equal(policy.limits.maxImportBytes, 16_777_216);
   assert.equal(policy.limits.maxWorkspaceFiles, 2048);
   assert.equal(policy.limits.maxSessions, 128);
@@ -193,7 +206,7 @@ test("validateExecRequest 校验 command/files 并钳制 timeoutMs", () => {
       scopeDir: validScope,
       command: "python3 calc.py",
       files: [{ name: "calc.py", content: "print(1)" }],
-      timeoutMs: 99_999,
+      timeoutMs: 999_999,
     },
     policy.limits,
   );

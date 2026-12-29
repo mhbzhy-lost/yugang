@@ -77,7 +77,7 @@ export function parseSandboxPolicy(
 
   if (!isPlainObject(raw["limits"])) throw new Error("沙盒配置缺少 limits 对象");
   const lim = raw["limits"];
-  const maxTimeoutMs = readIntInRange(lim, "maxTimeoutMs", 1000, 60_000);
+  const maxTimeoutMs = readIntInRange(lim, "maxTimeoutMs", 1000, 300_000);
   const defaultTimeoutMs = readIntInRange(lim, "defaultTimeoutMs", 1000, maxTimeoutMs);
   const maxWorkspaceBytes = readIntInRange(lim, "maxWorkspaceBytes", 65_536, 1_073_741_824);
   // maxImportBytes 可选：存量 config.json 未声明时取 min(maxWorkspaceBytes, 16 MiB)，显式值不得超过工作区总配额

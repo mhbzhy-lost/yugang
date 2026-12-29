@@ -61,7 +61,7 @@ function makeTool(
 
 test("send_file：默认常量与 agents/worker/tools.json Schema 逐字单源", () => {
   assert.equal(WORKER_MEDIA_THRESHOLD_BYTES, 6 * 1024 * 1024);
-  assert.equal(WORKER_SEND_FILE_MAX, 6);
+  assert.equal(WORKER_SEND_FILE_MAX, 20);
   const spec = workerSpecs.find((t) => t.name === "send_file");
   assert.ok(spec, "agents/worker/tools.json 缺 send_file");
   const dir = makeSandbox();
@@ -225,16 +225,16 @@ test("send_file 工具：媒体 / 文件分流交付、幂等去重、画图跳�
     assert.equal(drawn.isError, undefined);
     assert.equal(deliveries.length, 2, "画图已直发的路径不得重复发送");
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < WORKER_SEND_FILE_MAX - 2; i += 1) {
       writeFileSync(join(dir, "gen", `extra-${i}.bin`), Buffer.from(`blob-${i}`));
       const res = await tool.execute({ path: `gen/extra-${i}.bin` }, ctx);
       assert.equal(res.isError, undefined);
     }
-    assert.equal(deliveries.length, 6);
+    assert.equal(deliveries.length, WORKER_SEND_FILE_MAX);
     writeFileSync(join(dir, "gen", "overflow.bin"), Buffer.from("overflow"));
     const limited = await tool.execute({ path: "gen/overflow.bin" }, ctx);
     assert.equal(limited.isError, true);
-    assert.equal(deliveries.length, 6, "第 7 个文件必须被上限拦截");
+    assert.equal(deliveries.length, WORKER_SEND_FILE_MAX, "超过单轮上限的文件必须被拦截");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

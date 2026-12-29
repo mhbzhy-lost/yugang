@@ -20,7 +20,7 @@ import type { SubagentTool, SubagentToolResult } from "../subagents/types.ts";
 /** 严格小于该阈值的合法图片 / 动图按媒体发；等于或超过一律按文件发。 */
 export const WORKER_MEDIA_THRESHOLD_BYTES = 6 * 1024 * 1024;
 /** 单轮最多直接发送的文件数。 */
-export const WORKER_SEND_FILE_MAX = 6;
+export const WORKER_SEND_FILE_MAX = 20;
 /** 展示文件名上限（码点数）。 */
 const DISPLAY_NAME_MAX_CHARS = 120;
 

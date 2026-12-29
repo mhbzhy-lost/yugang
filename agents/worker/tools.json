@@ -302,13 +302,13 @@
     },
     {
       "name": "send_message",
-      "description": "向当前会话发送一句简短纯文本通知（如开工接手通知或进度同步，≤ 200 字）；宿主会自动按机械规则 `@` 派活人，正文无需手写 `@昵称`；最终完整 Markdown 结论请直接作为最后回复正文输出，不要塞进 `send_message`。",
+      "description": "向当前会话发送一句简短纯文本通知（如开工接手通知或进度同步，≤ 1000 字）；宿主会自动按机械规则 `@` 派活人，正文无需手写 `@昵称`；最终完整 Markdown 结论请直接作为最后回复正文输出，不要塞进 `send_message`。",
       "parameters": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string",
-            "description": "要发送的一句简短纯文本通知（≤ 200 字，不要放长篇最终结论）"
+            "description": "要发送的纯文本通知（≤ 1000 字，不要放长篇最终结论）"
           }
         },
         "required": [

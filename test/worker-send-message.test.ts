@@ -36,8 +36,8 @@ function makeTool(
 }
 
 test("send_message：默认常量与 agents/worker/tools.json Schema 逐字单源", () => {
-  assert.equal(WORKER_SEND_MESSAGE_MAX, 3);
-  assert.equal(WORKER_SEND_MESSAGE_MAX_CHARS, 200);
+  assert.equal(WORKER_SEND_MESSAGE_MAX, 10);
+  assert.equal(WORKER_SEND_MESSAGE_MAX_CHARS, 1000);
   const spec = workerSpecs.find((t) => t.name === "send_message");
   assert.ok(spec, "agents/worker/tools.json 缺 send_message");
   const { tool } = makeTool();
@@ -108,16 +108,16 @@ test("send_message：空文本 / 空白 / 超长被拒且零交付", async () =>
   assert.equal(tooLong.deliveries.length, 0);
 });
 
-test("send_message：连续 3 条成功，第 4 条被限流拦截", async () => {
+test("send_message：连续 10 条成功，第 11 条被限流拦截", async () => {
   const { tool, deliveries } = makeTool();
   for (let i = 0; i < WORKER_SEND_MESSAGE_MAX; i += 1) {
-    const res = await tool.execute({ text: `进度 ${i + 1}/3` }, ctx);
+    const res = await tool.execute({ text: `进度 ${i + 1}/${WORKER_SEND_MESSAGE_MAX}` }, ctx);
     assert.equal(res.isError, undefined);
   }
-  assert.equal(deliveries.length, 3);
-  const limited = await tool.execute({ text: "第 4 条" }, ctx);
+  assert.equal(deliveries.length, 10);
+  const limited = await tool.execute({ text: "第 11 条" }, ctx);
   assert.equal(limited.isError, true);
-  assert.equal(deliveries.length, 3);
+  assert.equal(deliveries.length, 10);
 });
 
 test("send_message：未核验外链被清除、已核验外链保留、密钥被脱敏", async () => {

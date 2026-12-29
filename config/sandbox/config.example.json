@@ -17,8 +17,8 @@
     "ls": "/bin/ls"
   },
   "limits": {
-    "defaultTimeoutMs": 10000,
-    "maxTimeoutMs": 20000,
+    "defaultTimeoutMs": 30000,
+    "maxTimeoutMs": 180000,
     "maxOutputBytes": 16384,
     "maxScriptBytes": 32768,
     "maxFiles": 8,

@@ -317,7 +317,7 @@ test("bash 不暴露 files：exec 请求只含 scopeDir / command / timeoutMs；
     [{ command: "   " }, "bash_command"],
     [{ command: "x".repeat(40_000) }, "bash_command"],
     [{ command: "ls", timeoutSeconds: 0 }, "bash_timeout"],
-    [{ command: "ls", timeoutSeconds: 21 }, "bash_timeout"],
+    [{ command: "ls", timeoutSeconds: 181 }, "bash_timeout"],
     [{ command: "ls", timeoutSeconds: 2.5 }, "bash_timeout"],
   ] as const) {
     const r = await callKernel(bash, args as never, api);
@@ -333,10 +333,13 @@ test("bash 不暴露 files：exec 请求只含 scopeDir / command / timeoutMs；
   const fail = await callKernel(bash, { command: "ls" }, api);
   // HTTP 5xx 无稳定 code：按状态映射 sbx_err_http，并附客户端 message
   assert.equal(fail.text, `${prompts.messages["bash_failed"]}（${renderTemplate(prompts.messages["sbx_err_http"], { status: "500" })}：boom）`);
-  // 缺省超时 10s；上限 20s 钳制由 sidecar 裁定
+  // 缺省超时 30s；支持最高 180s
   mode = "ok";
   await callKernel(bash, { command: "ls" }, api);
-  assert.deepEqual(execReqs.at(-1), { scopeDir: "qq_group_1001", command: "ls", timeoutMs: 10_000 });
+  assert.deepEqual(execReqs.at(-1), { scopeDir: "qq_group_1001", command: "ls", timeoutMs: 30_000 });
+  const ok180 = await callKernel(bash, { command: "ls", timeoutSeconds: 180 }, api);
+  assert.equal(ok180.isError, false, ok180.text);
+  assert.deepEqual(execReqs.at(-1), { scopeDir: "qq_group_1001", command: "ls", timeoutMs: 180_000 });
 });
 
 test("未配置 sandboxUrl 与 sandboxClient 时五件套均报 unavailable（fail closed，零 sidecar 触达）", async (t) => {

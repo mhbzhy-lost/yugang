@@ -74,8 +74,8 @@ export interface SandboxKernelInput<Op extends SandboxOp> {
 }
 
 const BASH_MAX_COMMAND_BYTES = 32_768;
-const BASH_DEFAULT_TIMEOUT_MS = 10_000;
-const BASH_MAX_TIMEOUT_SECONDS = 20;
+const BASH_DEFAULT_TIMEOUT_MS = 30_000;
+const BASH_MAX_TIMEOUT_SECONDS = 180;
 
 /** 按容器返回的稳定英文 code（或 HTTP 状态 / 客户端 kind）映射宿主侧可见的失败原因；原英文 message 作为中性附注。 */
 export function sandboxErrorReason(err: SandboxClientError, messages: Record<string, string>): string {
