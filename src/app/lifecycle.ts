@@ -171,7 +171,6 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
         ...role("drawer", entry.drawer),
         ...role("browser", entry.browser),
         ...SUBAGENT_DIALOGUE_ROLE_IDS.flatMap((subRole) => role(subRole, entry[subRole])),
-        ...channel("image", entry.image),
         ...channel("wan_image", entry.wanImage),
       ];
       return `[鱼缸] 分群模型 byGroup[${groupKey}] ${roles.join("，")}`;

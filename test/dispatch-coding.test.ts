@@ -290,34 +290,24 @@ test("resolvePersonaQuery 全路径逐项断言", () => {
 
 test("resolveUnifiedWorkerCandidates 与 SUBAGENT_ROLE_FALLBACK_CHAIN 逐项断言", () => {
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.worker, ["main"]);
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.coding, ["main"]);
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.drawer, ["main"]);
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.eh, ["worker", "main"]);
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.sandbox, ["worker", "main"]);
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.news, ["main"]);
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.research, ["browser", "worker", "main"]);
 
   const full = resolveUnifiedWorkerCandidates({
-    coding: { provider: "p1", id: "c1" },
-    research: { provider: "p2", id: "r1" },
     worker: { provider: "p3", id: "w1" },
     main: { provider: "p4", id: "m1" },
   });
-  assert.equal(full.length, 4);
-  assert.equal(full[0]!.id, "c1");
-  assert.equal(full[1]!.id, "r1");
-  assert.equal(full[2]!.id, "w1");
-  assert.equal(full[3]!.id, "m1");
+  assert.equal(full.length, 2);
+  assert.equal(full[0]!.id, "w1");
+  assert.equal(full[1]!.id, "m1");
 
   const dedup = resolveUnifiedWorkerCandidates({
-    coding: { provider: "p1", id: "same" },
-    research: { provider: "p1", id: "same" },
     worker: { provider: "p2", id: "w" },
     main: { provider: "p2", id: "w" },
   });
-  assert.equal(dedup.length, 2);
-  assert.equal(dedup[0]!.id, "same");
-  assert.equal(dedup[1]!.id, "w");
+  assert.equal(dedup.length, 1);
+  assert.equal(dedup[0]!.id, "w");
 
   const onlyMain = resolveUnifiedWorkerCandidates({ main: { provider: "p4", id: "m1" } });
   assert.equal(onlyMain.length, 1);

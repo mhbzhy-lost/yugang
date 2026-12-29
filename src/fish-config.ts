@@ -1341,7 +1341,7 @@ function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
     problems.push(`ammo 已下线且不再回退 video.dailyBudget（当前缺省 ${VIDEO_DEFAULTS.dailyBudget}），请迁移配额到 video.dailyBudget 并删除 ammo`);
   }
   if (src["coding"] !== undefined) {
-    problems.push("coding 热配置块已随 /coding 下线，可删除（模型角色仍使用 models.coding）");
+    problems.push("coding 热配置块已随 /coding 下线，可删除（模型角色 models.coding 也已一并退役）");
   }
 
   // 白名单循环：不在 FISH_CONFIG_FIELDS 里的顶层键一律不认；字段校验与告警文案只有这一份

@@ -182,16 +182,12 @@ test("③ 全链路权限、防洗白、黑盒 EH 封锁、密钥脱敏与单飞
     assert.equal(locks.has("qq:group:9"), false);
 
     const cands = resolveUnifiedWorkerCandidates({
-      coding: { provider: "p1", id: "m-coding" },
-      research: { provider: "p2", id: "m-research" },
       worker: { provider: "p3", id: "m-worker" },
       main: { provider: "p4", id: "m-main" },
     });
-    assert.equal(cands.length, 4);
-    assert.equal(cands[0]!.id, "m-coding");
-    assert.equal(cands[1]!.id, "m-research");
-    assert.equal(cands[2]!.id, "m-worker");
-    assert.equal(cands[3]!.id, "m-main");
+    assert.equal(cands.length, 2);
+    assert.equal(cands[0]!.id, "m-worker");
+    assert.equal(cands[1]!.id, "m-main");
 
     const memberPolicy = resolveWorkerPolicy({
       kind: "group",

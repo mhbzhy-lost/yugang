@@ -2,8 +2,8 @@
  * 模型配置与凭据都是本机文件（gitignore，不进 git），模板进仓库。
  *
  * 两件事分开：
- *   config/models.json           provider 地址、角色（main / vision / vision_fallback / image / wan_image / drawer / browser
- *                                + 子代理 worker / news / research / eh / sandbox / repo + 可选群聊策略裁判 planner + 全局独占 ASR asr）、模型清单、兼容值；
+ *   config/models.json           provider 地址、角色（main / vision / vision_fallback / wan_image / drawer / browser
+ *                                + 子代理 worker / news / eh / router + 全局独占 ASR asr；已退役角色见 DEPRECATED_MODEL_ROLES，存量残留宽容忽略）、模型清单、兼容值；
  *                                可选 models.fallbacks 角色级有序兜底链、models.byGroup 按会话覆盖角色（群键 = QQ 裸群号 / 其他平台 <platform>:<id>，私聊统一用 "private"；
  *                                未覆盖的角色 / 未列进的会话一律回落全局）；
  *                                模板是 config/models.example.json（进仓库），首次使用 cp 一份再改
@@ -17,6 +17,7 @@ import { MODELS_CONFIG_PATH } from "../paths.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
+  DEPRECATED_MODEL_ROLES,
   FALLBACK_ROLES,
   isSupportedProviderApi,
   validateAsrOptions,
@@ -35,7 +36,7 @@ import {
 } from "./config-schema.ts";
 
 // 结构形状词汇（标准协议表、provider / 角色引用类型、兜底角色表）已下沉到 config-schema.ts；这里原位再导出，既有导入路径不变。
-export { FALLBACK_ROLES, isSupportedProviderApi, SUPPORTED_PROVIDER_APIS } from "./config-schema.ts";
+export { DEPRECATED_MODEL_ROLES, FALLBACK_ROLES, isSupportedProviderApi, SUPPORTED_PROVIDER_APIS } from "./config-schema.ts";
 export type { FallbackModelRole, ProviderConfig, ProviderModelConfig, ProviderSseTimeoutConfig, RoleRef, SupportedProviderApi } from "./config-schema.ts";
 export { resolveRouterModelChain, resolveSubagentModelChain, routerCandidatesOf, SUBAGENT_ROLE_FALLBACK_CHAIN } from "./role-helpers.ts";
 
@@ -49,14 +50,13 @@ export const DEFAULT_BASE_URLS: Readonly<Record<SupportedProviderApi, string>> =
 });
 
 /**
- * 对话角色全集（文件形状 models.<role> 的合法键）：main / vision / image / wan_image / vision_fallback / embedding / drawer / browser
- * + 子代理细粒度角色 worker / news / research / eh / sandbox / repo（Spec §3.1，可选，缺省与 main 同一对象）
+ * 对话角色全集（文件形状 models.<role> 的合法键）：main / vision / wan_image / vision_fallback / embedding / drawer / browser
+ * + 子代理细粒度角色 worker / news / eh / router（可选，缺省与 main 同一对象）
  * + 全局独占的语音转写通道 asr（可选，不经对话模型通用循环）。
  */
 export type ModelRole =
   | "main"
   | "vision"
-  | "image"
   | "wan_image"
   | "vision_fallback"
   | "embedding"
@@ -65,13 +65,13 @@ export type ModelRole =
   | SubagentDialogueRole
   | "asr";
 
-/** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。coding 为 `/coding` 直通助手专用。 */
-export type SubagentDialogueRole = "worker" | "news" | "research" | "eh" | "sandbox" | "repo" | "coding" | "speaker" | "router";
+/** 子代理细粒度对话角色（models.json 可选键；全部缺省回退 main，支持 fallbacks.* 与 byGroup[g].* 覆盖）。 */
+export type SubagentDialogueRole = "worker" | "news" | "eh" | "router";
 
-export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker", "router"]);
+export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Object.freeze(["worker", "news", "eh", "router"]);
 
-/** 子代理运行器可请求的模型角色：既有 drawer + 7 个细粒度角色；main / browser 只作回落跳板不单独派发。 */
-export type SubagentModelRole = "worker" | "news" | "drawer" | "research" | "eh" | "sandbox" | "repo" | "coding";
+/** 子代理运行器可请求的模型角色：既有 drawer + 3 个细粒度角色；main / browser 只作回落跳板不单独派发。 */
+export type SubagentModelRole = "worker" | "news" | "drawer" | "eh";
 
 export type FallbacksFile = Partial<Record<FallbackModelRole, RoleRef[]>>;
 
@@ -105,7 +105,7 @@ export interface AsrModelConfig {
 }
 
 /** models.byGroup 里允许出现的角色（文件形状）：会话级角色都可按群 / 私聊覆盖；embedding / asr 全局独占，写进来直接拒启。 */
-export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "image" | "wan_image" | SubagentDialogueRole;
+export type GroupModelRole = "main" | "vision" | "vision_fallback" | "drawer" | "browser" | "wan_image" | SubagentDialogueRole;
 
 /** models.byGroup[会话键] 的文件形状：全部可选，只写要覆盖的角色；vision_fallback / wan_image / fallbacks.* 可写 null 显式禁用。 */
 export interface GroupModelsOverrideFile {
@@ -114,16 +114,11 @@ export interface GroupModelsOverrideFile {
   vision_fallback?: RoleRef | null;
   drawer?: RoleRef;
   browser?: RoleRef;
-  image?: RoleRef;
   wan_image?: RoleRef | null;
   worker?: RoleRef;
-  speaker?: RoleRef;
   router?: RoleRef;
   news?: RoleRef;
-  research?: RoleRef;
   eh?: RoleRef;
-  sandbox?: RoleRef;
-  repo?: RoleRef;
   fallbacks?: GroupFallbacksOverrideFile;
 }
 
@@ -254,24 +249,13 @@ export interface FishModelsSelection {
   drawer: FishModelConfig;
   /** 隔离浏览器子代理（models.browser）；省略时与 main 完全相同。 */
   browser: FishModelConfig;
-  /** 子代理细粒度角色（models.worker / news / research / eh / sandbox / repo，Spec §3.1）；省略时与 main 完全相同。 */
+  /** 子代理细粒度角色（models.worker / news / eh / router）；省略时与 main 完全相同。 */
   worker: FishModelConfig;
   news: FishModelConfig;
-  research: FishModelConfig;
   eh: FishModelConfig;
-  sandbox: FishModelConfig;
-  repo: FishModelConfig;
-  speaker: FishModelConfig;
   router: FishModelConfig;
-  /** `/coding` 直通助手（models.coding，可选）：省略时与 main 完全相同。 */
-  coding: FishModelConfig;
   /** 角色级有序兜底链（已按顺序去重并剔除与各自当前主角色相同的项）。 */
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
-  /**
-   * 远程生图角色（兼容保留，2026-11-25 起运行时不再消费）：画图模型与通道已收归 fish.config.json 的 drawRemote 热配置，
-   * draw_remote 按 drawRemote.provider 直接读 providers 里的端点与代理。保留解析只为旧 models.json 不拒启、ping 仍可展示。
-   */
-  image?: { provider: string; modelId: string; proxy?: string };
   /** 百炼 Token Plan Wan 通道（models.wan_image）：wan_gif（视频转 GIF）消费；省略 = wan_gif 不可用。 */
   wanImage?: { provider: string; modelId: string; apiKey: string; baseUrl: string; proxy?: string };
   /** 向量检索模型（models.embedding）：热梗百科（slang）可选消费；省略或无 key 时降级为词面/FTS5 检索。 */
@@ -290,19 +274,13 @@ export interface GroupModelsOverride {
   visionFallback?: FishModelConfig | null;
   drawer?: FishModelConfig;
   browser?: FishModelConfig;
-  /** 子代理细粒度角色（Spec §3.1）：undefined = 未覆盖（回落全局）。 */
+  /** 子代理细粒度角色：undefined = 未覆盖（回落全局）。 */
   worker?: FishModelConfig;
   news?: FishModelConfig;
-  research?: FishModelConfig;
   eh?: FishModelConfig;
-  sandbox?: FishModelConfig;
-  repo?: FishModelConfig;
-  coding?: FishModelConfig;
-  speaker?: FishModelConfig;
   router?: FishModelConfig;
   /** undefined = 未覆盖（回落全局）；null 或 [] = 显式禁用该会话对应角色的兜底。 */
   fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[] | null>>;
-  image?: { provider: string; modelId: string; proxy?: string };
   /** undefined = 未覆盖（回落全局）；null = 显式禁用该会话 wan_gif。 */
   wanImage?: FishModelsSelection["wanImage"] | null;
 }
@@ -317,15 +295,9 @@ export interface ResolvedGroupModels {
   /** 子代理细粒度角色（会话覆盖命中优先，否则全局；全局也未配置时与 main 同一对象）。 */
   worker: FishModelConfig;
   news: FishModelConfig;
-  research: FishModelConfig;
   eh: FishModelConfig;
-  sandbox: FishModelConfig;
-  repo: FishModelConfig;
-  coding: FishModelConfig;
-  speaker: FishModelConfig;
   router: FishModelConfig;
   fallbacks: Record<FallbackModelRole, readonly FishModelConfig[]>;
-  image?: FishModelsSelection["image"];
   wanImage?: FishModelsSelection["wanImage"];
 }
 
@@ -343,7 +315,7 @@ export interface ProviderLoadOptions extends LoadOptions {
 
 /** 模型角色表单一事实源（按序列出）：加载校验与额度报告的角色绑定都以此为准，新增角色不必再抄一份。 */
 export const MODEL_ROLES: readonly ModelRole[] = [
-  "main", "vision", "image", "wan_image", "vision_fallback", "embedding", "drawer", "browser",
+  "main", "vision", "wan_image", "vision_fallback", "embedding", "drawer", "browser",
   ...SUBAGENT_DIALOGUE_ROLE_IDS,
   "asr",
 ];
@@ -378,15 +350,15 @@ function roleRef(roles: ModelsRolesFile, role: Exclude<ModelRole, "asr">): RoleR
 /**
  * 读角色表（运行时唯一入口）。
  * 严格：旧 default 键、未知角色、缺失 provider、退役 auth/api 都直接报错；
- * 向后兼容：存量配置残留的 planner（全局 / fallbacks / byGroup / byGroup.fallbacks）宽容忽略不抛错。
+ * 向后兼容：存量配置残留的已退役角色（全局 / fallbacks / byGroup / byGroup.fallbacks）宽容忽略不抛错。
  */
 export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
   const { file, configSource } = readModelsFile(options.modelsPath ?? defaultModelsPath());
   const roles = file.models;
   if (!roles || typeof roles !== "object") throw new Error("config/models.json 缺少 models（至少要写 models.main）");
   for (const key of Object.keys(roles)) {
-    // 向后兼容存量线上配置：全局 models.planner（退役策略裁判）与 models.compact（换页已零 LLM）残留宽容忽略
-    if (key === "planner" || key === "compact") continue;
+    // 向后兼容存量线上配置：全局已退役模型角色与 models.compact（换页已零 LLM）残留宽容忽略
+    if (key === "compact" || (DEPRECATED_MODEL_ROLES as readonly string[]).includes(key)) continue;
     if (key !== "byGroup" && key !== "fallbacks" && !MODEL_ROLES.includes(key as ModelRole)) {
       throw new Error(`models 里不认识的角色：${key}`);
     }
@@ -447,7 +419,7 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
           ? drawer
           : shared("models.browser", browserRef);
 
-  // 子代理细粒度角色（worker / news / research / eh / sandbox / repo / coding）：可选，缺省回退 main；
+  // 子代理细粒度角色（worker / news / eh / router）：可选，缺省回退 main；
   // shared() 按 {provider, model, thinking} 复用同一对象，所以与 main / drawer / browser 同款的配置天然共享实例
   const subagentRoles = {} as Record<SubagentDialogueRole, FishModelConfig>;
   for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
@@ -456,9 +428,6 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
 
   let wanImage: FishModelsSelection["wanImage"];
   if (roles.wan_image) wanImage = buildWanImage(file.providers, credentialsPath, "models.wan_image", roleRef(roles, "wan_image"));
-
-  let image: FishModelsSelection["image"];
-  if (roles.image) image = buildImage(file.providers, "models.image", roleRef(roles, "image"));
 
   let embedding: FishModelsSelection["embedding"];
   if (roles.embedding) {
@@ -533,7 +502,6 @@ export function loadFishModels(options: LoadOptions = {}): FishModelsSelection {
     browser,
     ...subagentRoles,
     fallbacks,
-    ...(image ? { image } : {}),
     ...(wanImage ? { wanImage } : {}),
     ...(embedding ? { embedding } : {}),
     ...(asr ? { asr } : {}),
@@ -573,21 +541,9 @@ function buildWanImage(
   return { provider: ref.provider, modelId: ref.model, apiKey, baseUrl, ...(provider.proxy ? { proxy: provider.proxy } : {}) };
 }
 
-/** image 角色解析（全局与 byGroup 共用，兼容保留）：只校验 provider 存在并保留其代理。 */
-function buildImage(
-  providers: Record<string, ProviderConfig>,
-  where: string,
-  ref: RoleRef,
-): NonNullable<FishModelsSelection["image"]> {
-  const provider = providers[ref.provider];
-  if (!provider) throw new Error(`${where} 的 provider 不在 providers 里：${ref.provider}`);
-  validateProviderConfigShape(provider, ref.provider, { requireModels: false });
-  return { provider: ref.provider, modelId: ref.model, ...(provider.proxy ? { proxy: provider.proxy } : {}) };
-}
-
 const QQ_GROUP_KEY = /^\d+$/;
 export const GROUP_ROLES: readonly GroupModelRole[] = [
-  "main", "vision", "vision_fallback", "drawer", "browser", "image", "wan_image",
+  "main", "vision", "vision_fallback", "drawer", "browser", "wan_image",
   ...SUBAGENT_DIALOGUE_ROLE_IDS,
 ];
 
@@ -677,8 +633,8 @@ function loadByGroup(
       throw new Error(`${where} 不能为空对象（至少覆盖一个角色）`);
     }
     for (const role of entryRoles) {
-      // 向后兼容存量线上配置：分群 byGroup[g].planner / byGroup[g].compact 残留宽容忽略
-      if (role === "planner" || role === "compact") continue;
+      // 向后兼容存量线上配置：分群 byGroup[g] 的已退役模型角色与 compact 残留宽容忽略
+      if (role === "compact" || (DEPRECATED_MODEL_ROLES as readonly string[]).includes(role)) continue;
       if (role === "embedding") {
         throw new Error(
           `${where} 里的 embedding 是全局独占角色：向量索引（表情包 / 记忆 / 热梗百科）全进程共享同一份，不能按群 / 私聊覆盖，请只写在 models.embedding`,
@@ -717,7 +673,6 @@ function loadByGroup(
     if (entry.vision_fallback !== undefined && override.fallbacks?.vision !== undefined) {
       throw new Error(`${where}.vision_fallback 与 ${where}.fallbacks.vision 不能同时配置（请统一使用其中一种写法）`);
     }
-    if (entry.image !== undefined) override.image = buildImage(providers, `${where}.image`, refOf("image"));
     if (entry.wan_image !== undefined) {
       override.wanImage = entry.wan_image === null ? null : buildWanImage(providers, credentialsPath, `${where}.wan_image`, refOf("wan_image"));
     }
@@ -749,7 +704,7 @@ function optionalRole<T>(value: T | null | undefined, fallback: T | undefined): 
  * chatKey 可带 #人格 后缀（先剥离再查表）；不给 chatKey 恒为全局。
  */
 export function resolveGroupModels(
-  selection: Pick<FishModelsSelection, "main" | "vision" | "visionFallback" | "drawer" | "browser" | "image" | "wanImage" | "byGroup"> & {
+  selection: Pick<FishModelsSelection, "main" | "vision" | "visionFallback" | "drawer" | "browser" | "wanImage" | "byGroup"> & {
     fallbacks?: Partial<Record<FallbackModelRole, readonly FishModelConfig[]>>;
   } & Partial<Record<SubagentDialogueRole, FishModelConfig>>,
   chatKey?: string,
@@ -806,7 +761,6 @@ export function resolveGroupModels(
     browser,
     ...subagent,
     fallbacks,
-    image: optionalRole(override?.image, selection.image),
     wanImage: optionalRole(override?.wanImage, selection.wanImage),
   };
 }

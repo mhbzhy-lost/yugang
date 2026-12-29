@@ -282,11 +282,14 @@ test("models_clear：单角色/整群/全局清除、空对象自动裁剪、noo
   assert.equal("byGroup" in raw.models, false, "空 byGroup 应被自动删除");
   loadFishModels({ modelsPath, credentialsPath });
 
-  // 清除全局可选角色
-  for (const role of ["vision", "vision_fallback", "drawer", "browser", "wan_image", "image"]) {
+  // 清除全局可选角色（已退役的旧角色键宽容忽略，但不再接受写入 / 清除）
+  for (const role of ["vision", "vision_fallback", "drawer", "browser", "wan_image"]) {
     const out = await exec({ action: "models_clear", role });
     assert.match(out, /已清除全局/);
     loadFishModels({ modelsPath, credentialsPath });
+  }
+  for (const role of ["image", "coding", "research", "sandbox", "repo", "speaker"]) {
+    await assert.rejects(() => exec({ action: "models_clear", role }), /role 只能是/, `models_clear 应拒绝已退役角色 ${role}`);
   }
   const noopGlobal = await exec({ action: "models_clear", role: "wan_image" });
   assert.match(noopGlobal, /无需清除/);

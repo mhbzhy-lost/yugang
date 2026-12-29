@@ -267,8 +267,6 @@ const workerHost = createWorkerHostDeps({
   resolveCandidates: (chatKey) => {
     const m = state.modelsForChat(chatKey ?? "");
     return resolveUnifiedWorkerCandidates({
-      coding: pickWorkerCandidateModel(m.coding),
-      research: pickWorkerCandidateModel(m.research),
       worker: pickWorkerCandidateModel(m.worker),
       fallbacks: (m.fallbacks?.worker ?? []).map(pickWorkerCandidateModel),
       main: pickWorkerCandidateModel(m.main),

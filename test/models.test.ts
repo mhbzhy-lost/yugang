@@ -79,7 +79,7 @@ test("config/models.example.json 模板能按角色解析且包含三大 CLIProx
   const selection = loadFishModels({ modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
   assert.ok(selection.main.providerId && selection.main.modelId, "models.main 必须能解析");
   assert.ok(selection.vision.providerId && selection.vision.modelId, "models.vision 必须能解析");
-  assert.ok(selection.image, "models.image 必须能解析");
+  assert.equal(Object.hasOwn(selection, "image"), false, "已退役的 image 角色不再解析");
   const raw = JSON.parse(readFileSync(EXAMPLE_MODELS, "utf8")) as Record<string, unknown>;
   assert.equal("default" in raw, false, "models.json 不该再有 default：模型选择只走 models 角色表");
 
@@ -1069,7 +1069,7 @@ test("models.byGroup：解析全角色覆盖（含 vision_fallback / wan_image �
   assert.deepEqual([a.drawer?.providerId, a.drawer?.modelId], ["vlm", "Eye"]);
   assert.deepEqual([a.browser?.providerId, a.browser?.modelId], ["gw", "Slow"]);
   assert.equal(a.wanImage, null, "wan_image: null 要保留为显式禁用，不能当成省略");
-  assert.deepEqual(a.image, { provider: "vlm", modelId: "Eye" });
+  assert.equal(Object.hasOwn(a, "image"), false, "已退役的 image 角色宽容忽略，不进分群覆盖");
 
   const b = byGroup["654321"]!;
   assert.equal(b.vision, undefined, "没写的角色不建配置（运行时回落全局）");
@@ -1131,7 +1131,6 @@ test("models.byGroup：拒绝非对象 / 非法群键 / 非对象群条目 / 未
     { name: "未知 provider", byGroup: { "123": { main: { provider: "nope", model: "Slow" } } }, pattern: /models\.byGroup\["123"\]\.main 的 provider 不在 providers 里：nope/ },
     { name: "缺 model", byGroup: { "123": { vision: { provider: "gw" } } }, pattern: /models\.byGroup\["123"\]\.vision 必须同时写 provider 和 model/ },
     { name: "缺 provider", byGroup: { "123": { drawer: { model: "Slow" } } }, pattern: /models\.byGroup\["123"\]\.drawer 必须同时写 provider 和 model/ },
-    { name: "image 未知 provider", byGroup: { "123": { image: { provider: "nope", model: "Slow" } } }, pattern: /models\.byGroup\["123"\]\.image 的 provider 不在 providers 里：nope/ },
     { name: "wan_image 未知 provider", byGroup: { "123": { wan_image: { provider: "nope", model: "wan" } } }, pattern: /models\.byGroup\["123"\]\.wan_image 的 provider 不在 providers 里：nope/ },
   ];
 
@@ -1182,7 +1181,6 @@ test("resolveGroupModels：按群覆盖优先、未覆盖角色与未配置会�
   assert.equal(partial.drawer, selection.drawer);
   assert.equal(partial.browser, selection.browser);
   assert.equal(partial.wanImage, selection.wanImage);
-  assert.equal(partial.image, selection.image);
 
   // null 显式禁用：即使全局配了兜底 / wan_image 也不回落
   const off = resolveGroupModels(selection, "qq:group:222#爱莉希雅");
@@ -1209,7 +1207,6 @@ test("resolveGroupModels：按群覆盖优先、未覆盖角色与未配置会�
     assert.equal(resolved.drawer, selection.drawer, label);
     assert.equal(resolved.browser, selection.browser, label);
     assert.equal(resolved.wanImage, selection.wanImage, label);
-    assert.equal(resolved.image, selection.image, label);
   }
 
   // 选择表本身没有 byGroup 也能解析
@@ -1386,6 +1383,37 @@ test("存量 models.planner 残留（全局 / fallbacks / byGroup）仍宽容忽
   const selection = loadFishModels({ modelsPath, credentialsPath });
   assert.deepEqual(resolveRouterModelChain(resolveGroupModels(selection, "qq:group:123456")).map((cfg) => cfg.modelId), ["Slow", "Fast"]);
   assert.equal(Object.hasOwn(selection.fallbacks, "planner"), false, "planner 兜底链不进解析结果");
+});
+
+test("存量 models.json 里 6 个退役角色（coding / research / sandbox / repo / speaker / image）残留宽容忽略，不报错且不进解析结果", () => {
+  const retired = ["coding", "research", "sandbox", "repo", "speaker", "image"];
+  const ref = { provider: "gw", model: "Slow" };
+  const chain = [ref];
+  const { modelsPath, credentialsPath } = scratch();
+  const file = JSON.parse(readFileSync(modelsPath, "utf8"));
+  for (const role of retired) file.models[role] = ref;
+  file.models.fallbacks = { ...Object.fromEntries(retired.map((role) => [role, chain])), router: chain };
+  file.models.byGroup = {
+    "123456": {
+      ...Object.fromEntries(retired.map((role) => [role, ref])),
+      fallbacks: { ...Object.fromEntries(retired.map((role) => [role, chain])), router: chain },
+      router: ref,
+    },
+    "654321": { coding: ref },
+  };
+  writeFileSync(modelsPath, JSON.stringify(file));
+  const selection = loadFishModels({ modelsPath, credentialsPath });
+  for (const role of retired) {
+    assert.equal(Object.hasOwn(selection, role), false, `退役角色 ${role} 不进解析结果`);
+    assert.equal(Object.hasOwn(selection.fallbacks, role), false, `退役角色 ${role} 兜底链不进解析结果`);
+  }
+  assert.deepEqual(
+    resolveRouterModelChain(resolveGroupModels(selection, "qq:group:123456")).map((cfg) => cfg.modelId),
+    ["Slow", "Fast"],
+    "同条目里的现役角色照常解析",
+  );
+  assert.equal(Object.hasOwn(selection.byGroup?.["123456"] ?? {}, "router"), true, "分群现役角色照常落表");
+  assert.equal(selection.byGroup?.["654321"], undefined, "只含退役角色的分群条目不写入 byGroup");
 });
 
 test("models.router 与 resolveRouterModelChain：支持全局/分群配置、未配置时回退 main", () => {

@@ -28,11 +28,6 @@
       "provider": "qwen-token-plan-cn",
       "model": "deepseek-v4.1-flash-1214"
     },
-    "coding": {
-      "provider": "zai-coding-cn",
-      "model": "glm-5.4",
-      "thinking": "low"
-    },
     "fallbacks": {
       "main": [
         {
@@ -50,10 +45,6 @@
           "temperature": 1.0
         }
       }
-    },
-    "image": {
-      "provider": "cliproxyapi-codex",
-      "model": "gpt-image-2.6-flare"
     },
     "embedding": {
       "provider": "dashscope",

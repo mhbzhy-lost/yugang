@@ -35,16 +35,11 @@
           "browser",
           "worker",
           "news",
-          "research",
           "eh",
-          "sandbox",
-          "repo",
-          "coding",
           "router",
-          "wan_image",
-          "image"
+          "wan_image"
         ],
-        "description": "models_switch / models_disable 必填，models_clear / models_fallbacks_clear 可选，models_fallbacks_set 必填：main 主对话与群聊 Speaker / router 群聊前置无状态薄路由 / vision 看图看视频 / vision_fallback 视觉兜底（旧写法，不支持兜底链）/ drawer 本地 draw 工具的云端画图专职模型 / browser 隔离浏览器子代理模型 / worker 一次性全能后台 Worker / news 独立新闻 Agent / research 调研通道 / eh EH 专职 Agent / sandbox 沙盒通道 / repo 代码助理通道 / coding /do 一次性全能 Worker 编程问答（缺省回退 main）/ wan_image 百炼 Wan 图生视频通道（供 wan_gif，不支持兜底链）/ image 兼容保留的旧图片透传通道（不支持兜底链）。兜底链只支持 main / vision / drawer / browser / worker / news / research / eh / sandbox / repo / coding / router 这 12 个角色；同作用域的 vision_fallback 与 fallbacks.vision 互斥，不能同时配置"
+        "description": "models_switch / models_disable 必填，models_clear / models_fallbacks_clear 可选，models_fallbacks_set 必填：main 主对话与群聊 Speaker / router 群聊前置无状态薄路由 / vision 看图看视频 / vision_fallback 视觉兜底（旧写法，不支持兜底链）/ drawer 本地 draw 工具的云端画图专职模型 / browser 隔离浏览器子代理模型 / worker 一次性全能后台 Worker / news 独立新闻 Agent / eh EH 专职 Agent / wan_image 百炼 Wan 图生视频通道（供 wan_gif，不支持兜底链）。兜底链只支持 main / vision / drawer / browser / worker / news / eh / router 这 8 个角色；同作用域的 vision_fallback 与 fallbacks.vision 互斥，不能同时配置"
       },
       "group": {
         "type": "string",
@@ -56,7 +51,7 @@
       },
       "model": {
         "type": "string",
-        "description": "models_probe / models_switch 必填：该 provider 下的模型 id；wan_image 与 image 切换时可写任意模型名，probe 只探测对话模型"
+        "description": "models_probe / models_switch 必填：该 provider 下的模型 id；wan_image 切换时可写任意模型名，probe 只探测对话模型"
       },
       "fallbacks": {
         "type": "array",

@@ -345,7 +345,7 @@ const ensureFallbackRegistered = (cfg: FishModelConfig | null | undefined, label
   }
   assertModelExists(models, cfg.providerId, cfg.modelId);
 };
-// 子代理细粒度角色（worker / news / research / eh / sandbox / repo）：与 drawer / browser 同款待遇——
+// 子代理细粒度角色（worker / news / eh / router）：与 drawer / browser 同款待遇——
 // 未配置时与 main 同一对象（provider 已在池里，零动作）；配了独立 provider 则挂进池并核对模型
 for (const role of SUBAGENT_DIALOGUE_ROLE_IDS) {
   ensureFallbackRegistered(modelSelection[role], `子代理角色(${role})`);

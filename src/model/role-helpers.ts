@@ -10,11 +10,7 @@ export const SUBAGENT_ROLE_FALLBACK_CHAIN: Readonly<Record<SubagentModelRole, re
   worker: fallbackHops("main"),
   news: fallbackHops("main"),
   drawer: fallbackHops("main"),
-  research: fallbackHops("browser", "worker", "main"),
   eh: fallbackHops("worker", "main"),
-  sandbox: fallbackHops("worker", "main"),
-  repo: fallbackHops("worker", "main"),
-  coding: fallbackHops("main"),
 });
 
 export function resolveSubagentModelChain(resolved: ResolvedGroupModels, role: SubagentModelRole): readonly FishModelConfig[] {

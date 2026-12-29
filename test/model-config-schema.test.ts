@@ -214,7 +214,7 @@ test("全局角色引用与 loadProviderConfig：形状错误走 schema 模块�
   assert.throws(() => loadProviderConfig("empty", { modelsPath, credentialsPath }), /provider「empty」缺少 models 数组/);
 });
 
-test("wan_image / image / embedding 引用的 provider 同样过结构校验（requireModels: false）：非字符串 proxy / baseUrl 不再漏成运行时 TypeError", () => {
+test("wan_image / embedding 引用的 provider 同样过结构校验（requireModels: false）：非字符串 proxy / baseUrl 不再漏成运行时 TypeError", () => {
   const main = { provider: "gw", model: "Fast" };
   const wanRef = { provider: "wan", model: "wan25" };
   // 旧实现在这里直接拿 number 调 .replace / 当代理 URL 用，报的是未包装的 TypeError；现在必须落回既有结构错因
@@ -222,11 +222,6 @@ test("wan_image / image / embedding 引用的 provider 同样过结构校验（r
   assert.throws(() => loadFishModels(badProxy), /models\.json 的 provider「wan」结构不合法.*\bproxy\b/);
   const badBaseUrl = scratch({ models: { main, wan_image: wanRef }, providers: { gw: GW, wan: { baseUrl: 123 } } });
   assert.throws(() => loadFishModels(badBaseUrl), /provider「wan」结构不合法.*\bbaseUrl\b/);
-  const badImage = scratch({
-    models: { main, image: { provider: "img", model: "dall-e" } },
-    providers: { gw: GW, img: { baseUrl: "https://x/v1", proxy: ["http://proxy"] } },
-  });
-  assert.throws(() => loadFishModels(badImage), /provider「img」结构不合法.*\bproxy\b/);
   const badEmbedding = scratch({
     models: { main, embedding: { provider: "emb", model: "text-embedding-v3", dimensions: 1024 } },
     providers: { gw: GW, emb: { baseUrl: "https://x/v1", proxy: { host: "http://proxy" } } },
@@ -235,7 +230,7 @@ test("wan_image / image / embedding 引用的 provider 同样过结构校验（r
 
   // 合法 provider 照常：models 省略 / null / 空数组都不要求（requireModels: false），可选键类型正确即可
   const ok = scratch({
-    models: { main, wan_image: wanRef, image: { provider: "img", model: "dall-e" }, embedding: { provider: "emb", model: "text-embedding-v3", dimensions: 1024 } },
+    models: { main, wan_image: wanRef, embedding: { provider: "emb", model: "text-embedding-v3", dimensions: 1024 } },
     providers: {
       gw: GW,
       wan: { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1/" },
@@ -246,7 +241,6 @@ test("wan_image / image / embedding 引用的 provider 同样过结构校验（r
   writeFileSync(ok.credentialsPath, JSON.stringify({ gw: { key: FAKE_KEY }, wan: { key: FAKE_KEY }, emb: { key: FAKE_KEY } }), { mode: 0o600 });
   const selection = loadFishModels(ok);
   assert.equal(selection.wanImage?.baseUrl, "https://dashscope.aliyuncs.com", "合法 wan 通道照常解析，仍剥掉 /compatible-mode/v1 后缀");
-  assert.equal(selection.image?.provider, "img");
   assert.equal(selection.embedding?.dimensions, 1024);
 });
 

@@ -1,6 +1,6 @@
 /**
  * 统一全能 Worker 装配模块（从 src/app/runtime.ts 抽离，守住 runtime.ts LOC 棘轮）。
- * 模型候选链独立走 coding -> research -> worker -> main，绝不修改 SUBAGENT_ROLE_FALLBACK_CHAIN.worker。
+ * 模型候选链独立走 worker -> main，绝不修改 SUBAGENT_ROLE_FALLBACK_CHAIN.worker。
  */
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { buildOutboundFilePayloads } from "../subagents/eh/outbound-files.ts";
@@ -15,8 +15,6 @@ export interface WorkerCandidateModel {
 }
 
 export interface UnifiedWorkerModelSlots {
-  readonly coding?: WorkerCandidateModel;
-  readonly research?: WorkerCandidateModel;
   readonly worker?: WorkerCandidateModel;
   readonly fallbacks?: readonly (WorkerCandidateModel | undefined)[];
   readonly main?: WorkerCandidateModel;
@@ -38,14 +36,14 @@ export function pickWorkerCandidateModel(ref: unknown): WorkerCandidateModel | u
 /**
  * 全能 Worker 候选链（去重保序）：
  * - 显式配置了 `fallbacks`（`models.fallbacks.worker`）时，严格走 `worker → fallbacks`（绝不混入 `main`）；
- * - 否则沿用兼容回退链 `coding → research → worker → main`。
+ * - 否则走 `worker → main`。
  */
 export function resolveUnifiedWorkerCandidates(slots: UnifiedWorkerModelSlots): WorkerCandidateModel[] {
   const explicitFallbacks = (slots.fallbacks ?? []).filter((item): item is WorkerCandidateModel => item !== undefined);
   const ordered =
     explicitFallbacks.length > 0
       ? [slots.worker, ...explicitFallbacks]
-      : [slots.coding, slots.research, slots.worker, slots.main];
+      : [slots.worker, slots.main];
   const out: WorkerCandidateModel[] = [];
   const seen = new Set<string>();
   for (const item of ordered) {

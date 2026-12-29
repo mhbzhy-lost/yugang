@@ -1,10 +1,10 @@
 /**
- * 子代理细粒度模型角色与缺省回落链（Spec §3.1 / Plan Task 1）：
- *  - loadFishModels 接受 models.{worker,news,research,eh,sandbox,repo} 及 fallbacks.* 与 byGroup[g].*（含 null | [] 显式清空）
- *  - resolveSubagentModelChain：仅配 main 时全部回落 main；配 worker 时 eh/sandbox/repo/research 回落 worker 而 news 仍回落目标群 main；
- *    同配 browser 与 worker 时 research 优先 browser 再 worker；显式角色与 fallbacks 保序去重
- *  - byGroup["10001"] 覆盖生效；state.ts 为新角色挂载 provider（YUGANG_ROOT 隔离，环境必须在首次 import src/ 之前设好）
- *  - config 工具的 models_switch / models_clear 接受新角色，models_disable 一律拒绝
+ * 子代理细粒度模型角色与缺省回落链（收敛后的现役角色 worker / news / eh / router）：
+ *  - loadFishModels 接受 models.{worker,news,eh,router} 及 fallbacks.* 与 byGroup[g].*（含 null | [] 显式清空）
+ *  - resolveSubagentModelChain：仅配 main 时全部回落 main；配 worker 时 eh 回落 worker，news / drawer 仍回落目标群 main；
+ *    显式角色与 fallbacks 保序去重
+ *  - byGroup["10001"] 覆盖生效；state.ts 为现役角色挂载 provider（YUGANG_ROOT 隔离，环境必须在首次 import src/ 之前设好）
+ *  - config 工具的 models_switch / models_clear 接受现役角色，models_disable 一律拒绝，已退役角色一律拒写
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -62,19 +62,21 @@ const providers = {
 };
 const auth = Object.fromEntries(Object.keys(providers).map((id) => [id, { type: "api_key", key: KEY }]));
 
-/** state.ts 的隔离根：全局 research 走独立 provider，byGroup["10001"] 把 research 覆盖到 worker 同款模型；
- *  全局 planner 走独立 provider + fallbacks.planner 回落 worker，byGroup["10002"].planner=null 显式禁用该群裁判。 */
+/** state.ts 的隔离根：全局 news 走独立 provider，byGroup["10001"] 把 news 覆盖到 worker 同款模型；
+ *  存量已退役角色（research / planner / coding / speaker / image）残留键必须宽容忽略、不再挂载 provider。 */
 writeFileSync(
   join(RT_ROOT, "config", "models.json"),
   JSON.stringify({
     models: {
       main: { provider: "p-main", model: "m-main" },
       worker: { provider: "p-worker", model: "m-worker" },
+      news: { provider: "p-news", model: "m-news" },
       research: { provider: "p-research", model: "m-research" },
       planner: { provider: "p-planner", model: "m-planner" },
+      image: { provider: "p-research", model: "m-research" },
       fallbacks: { planner: [{ provider: "p-worker", model: "m-worker" }] },
       byGroup: {
-        "10001": { research: { provider: "p-worker", model: "m-worker" } },
+        "10001": { news: { provider: "p-worker", model: "m-worker" } },
         "10002": { planner: null },
       },
     },
@@ -102,8 +104,11 @@ process.env.WORKSPACE_ROOT = join(RT_HOME, "workspace");
 
 const modelConfig = await import("../src/model/config.ts");
 const {
+  DEPRECATED_MODEL_ROLES,
   FALLBACK_ROLES,
   GROUP_ROLES,
+  MODEL_ROLES,
+  SUBAGENT_DIALOGUE_ROLE_IDS,
   loadFishModels,
   resolveGroupModels,
   resolveSubagentModelChain,
@@ -121,7 +126,8 @@ for (const [k, v] of Object.entries(savedEnv)) {
 
 after(() => rmSync(WORK, { recursive: true, force: true }));
 
-const NEW_ROLES = ["worker", "news", "research", "eh", "sandbox", "repo"] as const;
+const NEW_ROLES = ["worker", "news", "eh", "router"] as const;
+const RETIRED_ROLES = ["coding", "research", "sandbox", "repo", "speaker", "image"] as const;
 const key = (cfg: { providerId: string; modelId: string }): string => `${cfg.providerId}/${cfg.modelId}`;
 const keys = (chain: readonly { providerId: string; modelId: string }[]): string[] => chain.map(key);
 /** SubagentModelRef 形状（provider + modelId）的候选链键：与 FishModelConfig 的 keys 区分。 */
@@ -140,30 +146,38 @@ function scratch(t: { after: (fn: () => void) => void }, models: Record<string, 
   return { modelsPath, credentialsPath };
 }
 
-test("角色表登记：FALLBACK_ROLES / GROUP_ROLES 覆盖 6 个新角色", () => {
+test("角色表登记：FALLBACK_ROLES / GROUP_ROLES 覆盖 4 个现役子代理角色，不含已退役角色", () => {
   for (const role of NEW_ROLES) {
     assert.ok((FALLBACK_ROLES as readonly string[]).includes(role), `FALLBACK_ROLES 应含 ${role}`);
     assert.ok((GROUP_ROLES as readonly string[]).includes(role), `GROUP_ROLES 应含 ${role}`);
+    assert.ok((MODEL_ROLES as readonly string[]).includes(role), `MODEL_ROLES 应含 ${role}`);
+  }
+  assert.deepEqual([...SUBAGENT_DIALOGUE_ROLE_IDS], ["worker", "news", "eh", "router"]);
+  for (const role of RETIRED_ROLES) {
+    assert.ok(!(FALLBACK_ROLES as readonly string[]).includes(role), `FALLBACK_ROLES 不应含 ${role}`);
+    assert.ok(!(GROUP_ROLES as readonly string[]).includes(role), `GROUP_ROLES 不应含 ${role}`);
+    assert.ok(!(MODEL_ROLES as readonly string[]).includes(role), `MODEL_ROLES 不应含 ${role}`);
+    assert.ok((DEPRECATED_MODEL_ROLES as readonly string[]).includes(role), `DEPRECATED_MODEL_ROLES 应含 ${role}`);
   }
 });
 
-test("loadFishModels 接受 models.{worker,news,research,eh,sandbox,repo}、fallbacks.* 与 byGroup[g].*（null | [] 显式清空）", (t) => {
+test("loadFishModels 接受 models.{worker,news,eh,router}、fallbacks.* 与 byGroup[g].*（null | [] 显式清空）", (t) => {
   const { modelsPath, credentialsPath } = scratch(t, {
     main: { provider: "p-main", model: "m-main" },
     worker: { provider: "p-worker", model: "m-worker" },
     news: { provider: "p-news", model: "m-news" },
-    research: { provider: "p-research", model: "m-research" },
     eh: { provider: "p-worker", model: "m-worker" },
+    router: { provider: "p-browser", model: "m-browser" },
     browser: { provider: "p-browser", model: "m-browser" },
     fallbacks: {
       main: [{ provider: "p-main", model: "m-fb-main" }],
       worker: [{ provider: "p-main", model: "m-fb-main" }],
-      research: [{ provider: "p-browser", model: "m-browser" }],
+      eh: [{ provider: "p-browser", model: "m-browser" }],
     },
     byGroup: {
       "10001": {
-        research: { provider: "p-worker", model: "m-worker" },
-        fallbacks: { worker: [], main: null, research: [{ provider: "p-news", model: "m-news" }] },
+        news: { provider: "p-worker", model: "m-worker" },
+        fallbacks: { worker: [], main: null, eh: [{ provider: "p-news", model: "m-news" }] },
       },
     },
   });
@@ -172,34 +186,31 @@ test("loadFishModels 接受 models.{worker,news,research,eh,sandbox,repo}、fall
   // 全局角色：显式配置的返回对应 provider / model；同 {provider, model} 复用同一对象；未配置的回落 main
   assert.equal(key(sel.worker!), "p-worker/m-worker");
   assert.equal(key(sel.news!), "p-news/m-news");
-  assert.equal(key(sel.research!), "p-research/m-research");
+  assert.equal(key(sel.router!), "p-browser/m-browser");
   assert.equal(sel.eh, sel.worker, "eh 与 worker 同 {provider, model} 应复用同一 FishModelConfig");
-  assert.equal(sel.sandbox, sel.main, "未配置的 sandbox 与 main 是同一对象");
-  assert.equal(sel.repo, sel.main, "未配置的 repo 与 main 是同一对象");
 
   // 全局兜底链（既有语义：剔除自身后的显式兜底项）：各角色独立保序去重
   assert.deepEqual(keys(sel.fallbacks.worker), ["p-main/m-fb-main"]);
-  assert.deepEqual(keys(sel.fallbacks.research), ["p-browser/m-browser"]);
+  assert.deepEqual(keys(sel.fallbacks.eh), ["p-browser/m-browser"]);
   assert.deepEqual(keys(sel.fallbacks.news), []);
-  assert.deepEqual(keys(sel.fallbacks.eh), []);
-  assert.deepEqual(keys(sel.fallbacks.sandbox), []);
+  assert.deepEqual(keys(sel.fallbacks.router), []);
 
   // byGroup：角色覆盖复用全局同款对象；fallbacks 显式 [] 与 null 都表示该会话清空
   const g = sel.byGroup!["10001"]!;
-  assert.equal(g.research, sel.worker);
+  assert.equal(g.news, sel.worker);
   assert.deepEqual(g.fallbacks!.worker, []);
   assert.equal(g.fallbacks!.main, null);
-  assert.deepEqual(keys(g.fallbacks!.research!), ["p-news/m-news"]);
+  assert.deepEqual(keys(g.fallbacks!.eh!), ["p-news/m-news"]);
 
   const hit = resolveGroupModels(sel, "qq:group:10001");
-  assert.equal(hit.research, sel.worker);
+  assert.equal(hit.news, sel.worker);
   assert.deepEqual(keys(hit.fallbacks.worker), [], "byGroup fallbacks.worker=[] 显式清空，不回落全局");
   assert.deepEqual(keys(hit.fallbacks.main), [], "byGroup fallbacks.main=null 显式清空");
-  assert.deepEqual(keys(hit.fallbacks.research), ["p-news/m-news"]);
-  assert.equal(hit.news, sel.news, "未覆盖的角色回落全局");
+  assert.deepEqual(keys(hit.fallbacks.eh), ["p-news/m-news"]);
+  assert.equal(hit.router, sel.router, "未覆盖的角色回落全局");
 
   const other = resolveGroupModels(sel, "qq:group:20002");
-  assert.equal(other.research, sel.research, "未列入 byGroup 的群回落全局 research");
+  assert.equal(other.news, sel.news, "未列入 byGroup 的群回落全局 news");
   assert.deepEqual(keys(other.fallbacks.worker), ["p-main/m-fb-main"]);
 });
 
@@ -220,12 +231,12 @@ test("resolveSubagentModelChain：仅配 main 时全部角色回落 main（含 m
   });
   const sel = loadFishModels({ modelsPath, credentialsPath });
   const resolved = resolveGroupModels(sel, "qq:group:10001");
-  for (const role of [...NEW_ROLES, "coding", "drawer"] as const) {
+  for (const role of ["worker", "news", "eh", "drawer"] as const) {
     assert.deepEqual(keys(resolveSubagentModelChain(resolved, role)), ["p-main/m-main", "p-worker/m-worker"], `${role} 应回落 main 链`);
   }
 });
 
-test("resolveSubagentModelChain：配 worker 时 eh/sandbox/repo/research 回落 worker，news 仍回落目标群 main", (t) => {
+test("resolveSubagentModelChain：配 worker 时 eh 回落 worker，news / drawer 仍回落目标群 main", (t) => {
   const { modelsPath, credentialsPath } = scratch(t, {
     main: { provider: "p-main", model: "m-main" },
     worker: { provider: "p-worker", model: "m-worker" },
@@ -235,9 +246,7 @@ test("resolveSubagentModelChain：配 worker 时 eh/sandbox/repo/research 回落
   const sel = loadFishModels({ modelsPath, credentialsPath });
 
   const globalResolved = resolveGroupModels(sel);
-  for (const role of ["eh", "sandbox", "repo", "research"] as const) {
-    assert.deepEqual(keys(resolveSubagentModelChain(globalResolved, role)), ["p-worker/m-worker", "p-news/m-news", "p-main/m-main"], `${role} 应先 worker 再 main`);
-  }
+  assert.deepEqual(keys(resolveSubagentModelChain(globalResolved, "eh")), ["p-worker/m-worker", "p-news/m-news", "p-main/m-main"], "eh 应先 worker 再 main");
   assert.deepEqual(keys(resolveSubagentModelChain(globalResolved, "worker")), ["p-worker/m-worker", "p-news/m-news", "p-main/m-main"]);
   assert.deepEqual(keys(resolveSubagentModelChain(globalResolved, "news")), ["p-main/m-main"], "news 只回落 main，不经 worker");
   assert.deepEqual(keys(resolveSubagentModelChain(globalResolved, "drawer")), ["p-main/m-main"]);
@@ -248,7 +257,7 @@ test("resolveSubagentModelChain：配 worker 时 eh/sandbox/repo/research 回落
   assert.deepEqual(keys(resolveSubagentModelChain(groupResolved, "eh")), ["p-worker/m-worker", "p-news/m-news", "p-research/m-research"]);
 });
 
-test("resolveSubagentModelChain：同配 browser 与 worker 时 research 优先 browser 再 worker；显式角色与 fallbacks 保序去重", (t) => {
+test("resolveSubagentModelChain：eh 不经 browser；显式角色与 fallbacks 保序去重", (t) => {
   const { modelsPath, credentialsPath } = scratch(t, {
     main: { provider: "p-main", model: "m-main" },
     worker: { provider: "p-worker", model: "m-worker" },
@@ -256,24 +265,23 @@ test("resolveSubagentModelChain：同配 browser 与 worker 时 research 优先 
   });
   const sel = loadFishModels({ modelsPath, credentialsPath });
   const resolved = resolveGroupModels(sel);
-  assert.deepEqual(keys(resolveSubagentModelChain(resolved, "research")), ["p-browser/m-browser", "p-worker/m-worker", "p-main/m-main"]);
   assert.deepEqual(keys(resolveSubagentModelChain(resolved, "eh")), ["p-worker/m-worker", "p-main/m-main"], "eh 不经 browser");
   assert.deepEqual(keys(resolveSubagentModelChain(resolved, "drawer")), ["p-main/m-main"]);
 
-  // 显式 research + fallbacks.research 含与 browser 同款模型 + 与 fallbacks.browser 重复项：保序去重，不丢不多
+  // 显式 eh + fallbacks.eh 含与 worker / fallbacks.worker 重复项：保序去重，不丢不多
   const explicit = scratch(t, {
     main: { provider: "p-main", model: "m-main" },
     worker: { provider: "p-worker", model: "m-worker" },
     browser: { provider: "p-browser", model: "m-browser" },
-    research: { provider: "p-news", model: "m-news" },
+    eh: { provider: "p-news", model: "m-news" },
     fallbacks: {
-      research: [{ provider: "p-browser", model: "m-browser" }, { provider: "p-main", model: "m-fb-main" }],
-      browser: [{ provider: "p-main", model: "m-fb-main" }],
+      eh: [{ provider: "p-browser", model: "m-browser" }, { provider: "p-main", model: "m-fb-main" }],
+      worker: [{ provider: "p-main", model: "m-fb-main" }],
     },
   });
   const sel2 = loadFishModels(explicit);
   const resolved2 = resolveGroupModels(sel2);
-  assert.deepEqual(keys(resolveSubagentModelChain(resolved2, "research")), [
+  assert.deepEqual(keys(resolveSubagentModelChain(resolved2, "eh")), [
     "p-news/m-news",
     "p-browser/m-browser",
     "p-main/m-fb-main",
@@ -282,23 +290,25 @@ test("resolveSubagentModelChain：同配 browser 与 worker 时 research 优先 
   ]);
 });
 
-test("state.ts：新角色 provider 挂载进共享 Models 池，byGroup 覆盖按会话生效", () => {
-  // 全局 research 用独立 provider：必须在池里，否则 streamSimple 取不到
-  assert.ok(state.models.getModel("p-research", "m-research"), "全局 research 的 provider 应已挂载");
+test("state.ts：现役角色 provider 挂载进共享 Models 池，byGroup 覆盖按会话生效，已退役角色不再挂载", () => {
+  // 全局 news 用独立 provider：必须在池里，否则 streamSimple 取不到
+  assert.ok(state.models.getModel("p-news", "m-news"), "全局 news 的 provider 应已挂载");
   assert.ok(state.models.getModel("p-worker", "m-worker"), "全局 worker 的 provider 应已挂载");
   assert.ok(state.models.getModel("p-main", "m-main"));
+  assert.equal(state.models.getModel("p-research", "m-research"), undefined, "已退役的 research 不应再挂载 provider");
+  assert.equal(state.models.getModel("p-planner", "m-planner"), undefined, "已退役的 planner 不应再挂载 provider");
 
   const g = state.modelsForChat("qq:group:10001");
-  assert.equal(g.research, state.modelSelection.worker, "byGroup[10001].research 覆盖为 worker 同款对象");
-  assert.deepEqual(keys(resolveSubagentModelChain(g, "research")), ["p-worker/m-worker", "p-main/m-main"]);
+  assert.equal(g.news, state.modelSelection.worker, "byGroup[10001].news 覆盖为 worker 同款对象");
+  assert.deepEqual(keys(resolveSubagentModelChain(g, "news")), ["p-worker/m-worker", "p-main/m-main"]);
 
   const other = state.modelsForChat("qq:group:20002");
-  assert.equal(other.research, state.modelSelection.research);
-  assert.deepEqual(keys(resolveSubagentModelChain(other, "research")), ["p-research/m-research", "p-worker/m-worker", "p-main/m-main"], "browser 未配置跳过，worker 已配置在链上");
-  assert.equal(other.news, state.modelSelection.main, "未配置的 news 与 main 同一对象");
+  assert.equal(other.news, state.modelSelection.news);
+  assert.deepEqual(keys(resolveSubagentModelChain(other, "news")), ["p-news/m-news", "p-main/m-main"], "news 只回落 main");
+  assert.equal(other.eh, state.modelSelection.main, "未配置的 eh 与 main 同一对象");
 });
 
-test("config 工具：models_switch / models_clear 接受新角色，models_disable 一律拒绝", async (t) => {
+test("config 工具：models_switch / models_clear 接受现役角色，models_disable 与已退役角色一律拒绝", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "yg-subagent-roles-tool-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const modelsPath = join(dir, "models.json");
@@ -329,22 +339,29 @@ test("config 工具：models_switch / models_clear 接受新角色，models_disa
     return res.output.filter((item) => item.type === "text").map((item) => item.text ?? "").join("\n");
   };
 
-  const sw = await exec({ action: "models_switch", role: "research", provider: "p-research", model: "m-research" });
-  assert.match(sw, /research/);
-  assert.match(sw, /p-research\/m-research/);
+  const sw = await exec({ action: "models_switch", role: "news", provider: "p-news", model: "m-news" });
+  assert.match(sw, /news/);
+  assert.match(sw, /p-news\/m-news/);
   const raw = JSON.parse(readFileSync(modelsPath, "utf8")) as { models: Record<string, unknown> };
-  assert.deepEqual(raw.models.research, { provider: "p-research", model: "m-research" });
+  assert.deepEqual(raw.models.news, { provider: "p-news", model: "m-news" });
   loadFishModels({ modelsPath, credentialsPath });
 
   const listOut = await exec({ action: "models_list" });
-  assert.match(listOut, /research=p-research\/m-research/);
+  assert.match(listOut, /news=p-news\/m-news/);
   assert.match(listOut, /worker=\(未配置\)/);
 
   for (const role of NEW_ROLES) {
     await assert.rejects(() => exec({ action: "models_disable", group: "174408629", role }), /仅支持为群或私聊显式禁用/, `models_disable 应拒绝 ${role}`);
   }
+  for (const role of RETIRED_ROLES) {
+    await assert.rejects(
+      () => exec({ action: "models_switch", role, provider: "p-news", model: "m-news" }),
+      /role 只能是/,
+      `models_switch 应拒绝已退役角色 ${role}`,
+    );
+  }
   const byGroupSwitch = await exec({ action: "models_switch", role: "worker", group: "174408629", provider: "p-worker", model: "m-worker" });
   assert.match(byGroupSwitch, /已切换群 174408629 的 worker/);
-  const cleared = await exec({ action: "models_clear", role: "research" });
+  const cleared = await exec({ action: "models_clear", role: "news" });
   assert.match(cleared, /已清除全局/);
 });

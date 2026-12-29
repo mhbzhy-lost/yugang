@@ -12,31 +12,26 @@ import type { AddressInfo } from "node:net";
 import { createFishModels } from "../src/model/models.ts";
 import type { FishModelConfig } from "../src/model/config.ts";
 
-test("resolveUnifiedWorkerCandidates walks coding -> research -> worker -> main without mutating SUBAGENT_ROLE_FALLBACK_CHAIN.worker", () => {
+test("resolveUnifiedWorkerCandidates walks worker -> main without mutating SUBAGENT_ROLE_FALLBACK_CHAIN.worker", () => {
   assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.worker, ["main"]);
   const candidates = resolveUnifiedWorkerCandidates({
-    coding: { provider: "p1", id: "m-coding" },
-    research: { provider: "p2", id: "m-research" },
     worker: { provider: "p3", id: "m-worker" },
     main: { provider: "p4", id: "m-main" },
   });
   assert.deepEqual(
     candidates.map((c) => c.id),
-    ["m-coding", "m-research", "m-worker", "m-main"],
+    ["m-worker", "m-main"],
   );
-  // 缺 coding/research 时平滑回落 worker -> main
+  // 缺 worker 时平滑回落 main
   const partial = resolveUnifiedWorkerCandidates({
-    worker: { provider: "p3", id: "m-worker" },
     main: { provider: "p4", id: "m-main" },
   });
   assert.deepEqual(
     partial.map((c) => c.id),
-    ["m-worker", "m-main"],
+    ["m-main"],
   );
-  // 显式配置 models.fallbacks.worker 时严格走 worker -> fallbacks，不混入 coding 或 main（如群聊 Gemini）
+  // 显式配置 models.fallbacks.worker 时严格走 worker -> fallbacks，不混入 main（如群聊 Gemini）
   const explicit = resolveUnifiedWorkerCandidates({
-    coding: { provider: "p1", id: "m-coding", thinkingLevel: "high" },
-    research: { provider: "p2", id: "m-research" },
     worker: { provider: "qwen-token-plan-cn", id: "deepseek-v4.1-flash-1214", thinkingLevel: "low" },
     fallbacks: [
       { provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "low" },

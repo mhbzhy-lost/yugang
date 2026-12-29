@@ -68,7 +68,7 @@ function createFixture(t: { after: (fn: () => void) => void }, modelsSection: Re
 }
 
 test("FALLBACK_ROLES 与全局 models.fallbacks：多级有序解析、对象复用及主角色/重复项去重", (t) => {
-  assert.deepEqual(modelConfig.FALLBACK_ROLES, ["main", "vision", "drawer", "browser", "worker", "news", "research", "eh", "sandbox", "repo", "coding", "speaker", "router"]);
+  assert.deepEqual(modelConfig.FALLBACK_ROLES, ["main", "vision", "drawer", "browser", "worker", "news", "eh", "router"]);
 
   const { modelsPath, credentialsPath } = createFixture(t, {
     main: { provider: "p1", model: "m-main" },
@@ -584,12 +584,12 @@ test("models_fallbacks_set / clear 非法输入拦截：不支持的角色、未
   });
   const before = readFileSync(modelsPath, "utf8");
 
-  // 不支持兜底链的角色：set 与 clear 都拒，并点名 11 个合法角色
-  for (const role of ["vision_fallback", "wan_image", "image", "embedding", "asr", "planner", "typo", "MAIN"]) {
-    await assertRejectsUnchanged(exec, modelsPath, { action: "models_fallbacks_set", role, fallbacks: [{ provider: "p2", model: "fb-1" }] }, /role 只能是 main \/ vision \/ drawer \/ browser \/ worker \/ news \/ research \/ eh \/ sandbox \/ repo \/ coding/, `set 应拒绝 ${role}`);
+  // 不支持兜底链的角色（含已退役角色）：set 与 clear 都拒，并点名 8 个合法角色
+  for (const role of ["vision_fallback", "wan_image", "image", "embedding", "asr", "planner", "coding", "research", "sandbox", "repo", "speaker", "typo", "MAIN"]) {
+    await assertRejectsUnchanged(exec, modelsPath, { action: "models_fallbacks_set", role, fallbacks: [{ provider: "p2", model: "fb-1" }] }, /role 只能是 main \/ vision \/ drawer \/ browser \/ worker \/ news \/ eh \/ router/, `set 应拒绝 ${role}`);
     await assertRejectsUnchanged(exec, modelsPath, { action: "models_fallbacks_clear", role }, /role 只能是/, `clear 应拒绝 ${role}`);
   }
-  // 11 个受支持角色全部放行（各写一次空链）
+  // 8 个受支持角色全部放行（各写一次空链）
   for (const role of modelConfig.FALLBACK_ROLES) {
     await exec({ action: "models_fallbacks_set", role, fallbacks: [] });
     assert.deepEqual(readRaw().models.fallbacks[role], []);

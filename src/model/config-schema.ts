@@ -99,9 +99,8 @@ export type RoleThinkingLevel = (typeof ROLE_THINKING_LEVELS)[number];
 
 /**
  * 角色级兜底链可配置的角色（models.fallbacks.* 与 byGroup[g].fallbacks.*）：
- * 对话角色 main / vision / drawer / browser + 子代理细粒度角色 worker / news / research / eh / sandbox / repo / coding（Spec §3.1）
- * + 群聊零工具发声角色 speaker（可选，缺省与 main 同一对象）；
- * + 群聊发言策略裁判 planner（独立可选角色，候选链绝不隐式回退 main）。
+ * 对话角色 main / vision / drawer / browser + 子代理细粒度角色 worker / news / eh / router。
+ * 已退役角色（planner / coding / research / sandbox / repo / speaker / image）见 DEPRECATED_MODEL_ROLES，存量残留宽容忽略。
  */
 export type FallbackModelRole =
   | "main"
@@ -110,12 +109,7 @@ export type FallbackModelRole =
   | "browser"
   | "worker"
   | "news"
-  | "research"
   | "eh"
-  | "sandbox"
-  | "repo"
-  | "coding"
-  | "speaker"
   | "router";
 
 export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
@@ -125,13 +119,23 @@ export const FALLBACK_ROLES: readonly FallbackModelRole[] = Object.freeze([
   "browser",
   "worker",
   "news",
-  "research",
   "eh",
+  "router",
+]);
+
+/**
+ * 已退役的模型角色：存量 config/models.json 里残留的 models.<role> / models.fallbacks.<role> /
+ * models.byGroup[g].<role> / models.byGroup[g].fallbacks.<role> 一律宽容忽略（跳过不抛错），
+ * 且不再允许经 config 工具写入（活跃角色表里已无这些键）。
+ */
+export const DEPRECATED_MODEL_ROLES: readonly string[] = Object.freeze([
+  "planner",
+  "coding",
+  "research",
   "sandbox",
   "repo",
-  "coding",
   "speaker",
-  "router",
+  "image",
 ]);
 
 /** 根形状校验只保证 providers 是表、models 若存在是对象；provider 条目惰性校验。 */
@@ -239,7 +243,7 @@ function describeErrors(errors: readonly ValidationError[]): string {
 export function validateModelsRootShape(raw: unknown, filePath: string): asserts raw is ModelsFileShape {
   if (!isPlainRecord(raw)) throw new Error(`models.json 不是对象（${filePath}）`);
   if ("default" in raw) {
-    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.image / models.drawer / models.browser，以及子代理角色 models.worker / news / research / eh / sandbox / repo / coding）");
+    throw new Error("config/models.json 的 default 已废弃：改成 models.main（可选 models.vision / models.vision_fallback / models.drawer / models.browser，以及子代理角色 models.worker / news / eh / router）");
   }
   const errors = ModelsRootValidator.errors(raw);
   const providers = errors.find((error) => error.path === "/providers");
@@ -353,8 +357,8 @@ export function validateFallbacksShape(
   if (rejectEmptyObject && roles.length === 0) throw new Error(`${label} 不能为空对象（至少配置一个角色或删除 fallbacks）`);
   const result: Partial<Record<FallbackModelRole, RoleRef[] | null>> = {};
   for (const role of roles) {
-    // 向后兼容存量线上配置：全局与分群 fallbacks.planner 残留宽容忽略不抛错
-    if (role === "planner") continue;
+    // 向后兼容存量线上配置：全局与分群 fallbacks 里的已退役角色残留宽容忽略不抛错
+    if ((DEPRECATED_MODEL_ROLES as readonly string[]).includes(role)) continue;
     if (!(FALLBACK_ROLES as readonly string[]).includes(role)) {
       throw new Error(`${label} 不支持角色「${role}」（仅支持 ${FALLBACK_ROLES.join(" / ")}）`);
     }

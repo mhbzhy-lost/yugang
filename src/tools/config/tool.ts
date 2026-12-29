@@ -4,11 +4,11 @@
  * 两份受控配置、一个入口：
  *   ① fish.config.json 受控字段（白名单制）：校验规格与 parseFile 同源（../../fish-config.ts 的
  *      FISH_CONFIG_FIELDS），逐字段标注热加载 / 需重启，非法或越界的值直接拒绝、不落盘；
- *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image + 子代理 worker / news / research / eh / sandbox / repo / coding）与 models.byGroup 按会话覆盖
+ *   ② config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image + 子代理 worker / news / eh / router）与 models.byGroup 按会话覆盖
  *      （群键 = QQ 裸群号 / <platform>:<id>；私聊统一用 "private"，所有平台的主人私聊共用）：
- *      写盘后由 action=restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image / image 为透传通道不校验模型名；
+ *      写盘后由 action=restart 生效，对话角色必须能在所选 provider 清单里查到，wan_image 为透传通道不校验模型名；
  *      角色级有序兜底链（全局 models.fallbacks[role] / 按会话 byGroup[g].fallbacks[role]）由 models_fallbacks_set 整条改写、
- *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 12 个角色，每项 {provider, model} 须在 providers 清单里，
+ *      models_fallbacks_clear 清除：只支持 FALLBACK_ROLES 的 8 个角色，每项 {provider, model} 须在 providers 清单里，
  *      [] = 清空全局链或在指定会话显式禁用（不回落全局）；同作用域 vision_fallback 与 fallbacks.vision 互斥（口径与 loadFishModels 一致：
  *      全局 vision_fallback: null 等同省略，按会话则只要键在就算冲突），清空后逐级裁掉空容器，绝不留下重启拒启的空对象；
  *   ③ 读现状：read / models_list 一次看清两份配置的当前生效值（含逐字段生效时机）；
@@ -32,7 +32,7 @@ import { renderTemplate } from "../../prompt/index.ts";
 import { loadFishConfig, FISH_CONFIG_FIELDS, type FieldCheck, type FishConfigFieldSpec } from "../../fish-config.ts";
 import { getBiliClient } from "../../external/bili-client.ts";
 import { assertGroupKey, GROUP_ROLES, PRIVATE_OVERRIDE_KEY, type FallbacksFile, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
-import { FALLBACK_ROLES, type FallbackModelRole, type RoleRef } from "../../model/config-schema.ts";
+import { DEPRECATED_MODEL_ROLES as DEPRECATED_ROLE_IDS, FALLBACK_ROLES, type FallbackModelRole, type RoleRef } from "../../model/config-schema.ts";
 import { probeFishModel } from "../../model/probe.ts";
 import { writeJsonAtomic } from "../../lib/fs.ts";
 import { manifestParameters, toolFullDescription } from "../manifest.ts";
@@ -56,7 +56,7 @@ interface ConfigArgs {
 }
 
 const ROLES: readonly GroupModelRole[] = GROUP_ROLES;
-const PASSTHROUGH_ROLES = new Set<GroupModelRole>(["image", "wan_image"]);
+const PASSTHROUGH_ROLES = new Set<GroupModelRole>(["wan_image"]);
 /** 可按会话显式禁用（写 null）的角色：vision_fallback / wan_image。 */
 const DISABLEABLE_GROUP_ROLES: readonly GroupModelRole[] = ["vision_fallback", "wan_image"];
 
@@ -115,7 +115,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     }
   }
 
-  const DEPRECATED_MODEL_ROLES = new Set(["planner"]);
+  const DEPRECATED_MODEL_ROLES = new Set<string>(DEPRECATED_ROLE_IDS);
 
   function formatFallbacksSummary(raw: unknown): string[] {
     if (!isPlainObject(raw)) return [p.messages["config_summary_fallbacks_invalid"] ?? ""];
@@ -158,7 +158,12 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       });
       if (roles.length === 0) {
         const rawKeys = Object.keys(rawEntry as Record<string, unknown>);
-        const hasOnlyDeprecated = rawKeys.length > 0 && rawKeys.every((k) => DEPRECATED_MODEL_ROLES.has(k));
+        const rawFallbacks = (rawEntry as Record<string, unknown>)["fallbacks"];
+        const fallbacksDeprecatedOnly = isPlainObject(rawFallbacks)
+          && Object.keys(rawFallbacks).length > 0
+          && Object.keys(rawFallbacks).every((inner) => DEPRECATED_MODEL_ROLES.has(inner));
+        const hasOnlyDeprecated = rawKeys.length > 0
+          && rawKeys.every((k) => DEPRECATED_MODEL_ROLES.has(k) || (k === "fallbacks" && fallbacksDeprecatedOnly));
         if (!hasOnlyDeprecated) lines.push(renderTemplate(p.messages["config_summary_bygroup_empty"] ?? "{{group}}", { group: groupKey }));
       } else {
         lines.push(`byGroup[${groupKey}]: ${roles.join(", ")}`);
@@ -183,11 +188,10 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     const asr = file.models?.asr;
     const asrText = asr === null ? "asr=off" : asr ? `asr=${asr.provider}/${asr.model}` : (p.messages["config_summary_asr_unset"] ?? "");
     const rawGlobalFallbacks = (file.models as { fallbacks?: unknown } | undefined)?.fallbacks;
-    const globalFallbackLines = rawGlobalFallbacks === undefined
+    const globalFallbackSummary = rawGlobalFallbacks === undefined ? [] : formatFallbacksSummary(rawGlobalFallbacks);
+    const globalFallbackLines = globalFallbackSummary.length === 0
       ? []
-      : isPlainObject(rawGlobalFallbacks) && Object.keys(rawGlobalFallbacks).length === 0
-        ? []
-        : [renderTemplate(p.messages["config_summary_global_fallbacks"] ?? "{{fallbacks}}", { fallbacks: formatFallbacksSummary(rawGlobalFallbacks).join(", ") })];
+      : [renderTemplate(p.messages["config_summary_global_fallbacks"] ?? "{{fallbacks}}", { fallbacks: globalFallbackSummary.join(", ") })];
     const available = Object.entries(file.providers ?? {}).map(
       ([name, provider]) => `- ${name}: ${(provider.models ?? []).map((m) => m.id).join(", ") || (p.messages["config_summary_no_models"] ?? "")}`,
     );
@@ -309,7 +313,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     throw new Error(renderTemplate(p.messages["models_bad_bygroup_shape"] ?? "{{target}}", { target }));
   }
 
-  /** 兜底链角色白名单：只认 FALLBACK_ROLES（vision_fallback / wan_image / image / embedding / asr 等不支持兜底链的角色一律拒绝）。 */
+  /** 兜底链角色白名单：只认 FALLBACK_ROLES（vision_fallback / wan_image / embedding / asr 等不支持兜底链的角色一律拒绝）。 */
   function assertFallbackRole(role: string): FallbackModelRole {
     if (!(FALLBACK_ROLES as readonly string[]).includes(role)) {
       throw new Error(renderTemplate(p.messages["models_fallbacks_bad_role"] ?? "{{roles}}", { roles: FALLBACK_ROLES.join(" / ") }));
@@ -515,7 +519,7 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
     return { output: [{ type: "text", text: renderTemplate(p.messages["models_fallbacks_clear_global_done"] ?? "{{role}}", { role }) }] };
   }
 
-  /** models 角色表写回：对话角色必须能在所选 provider 清单里查到，wan_image / image 是透传通道不校验；支持按群覆盖（byGroup）；tmp + rename 原子写。 */
+  /** models 角色表写回：对话角色必须能在所选 provider 清单里查到，wan_image 是透传通道不校验；支持按群覆盖（byGroup）；tmp + rename 原子写。 */
   function writeModelRole(role: GroupModelRole, provider: string, model: string, group?: string): void {
     if (group) assertGroupKey(group);
     const file = readModelsFile();

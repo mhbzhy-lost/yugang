@@ -299,14 +299,12 @@ test("pickWorkerCandidateModel: 兼容 FishModelConfig(providerId/modelId) 与 M
   const fromRef = pickWorkerCandidateModel({ provider: "zai-coding-cn", modelId: "glm-5.4" });
   assert.deepEqual(fromRef, { provider: "zai-coding-cn", id: "glm-5.4" });
   const chain = resolveUnifiedWorkerCandidates({
-    coding: fromFishConfig,
-    research: fromFishConfig,
     worker: fromRef,
     main: fromFishConfig,
   });
   assert.deepEqual(chain, [
-    { provider: "qwen-token-plan-cn", id: "qwen3.8-flash" },
     { provider: "zai-coding-cn", id: "glm-5.4" },
+    { provider: "qwen-token-plan-cn", id: "qwen3.8-flash" },
   ]);
 });
 
@@ -457,7 +455,7 @@ test("createRuntimeToolsetDeps: 仅配置 browserServerUrl（无 browserClient�
   assert.equal(names.has("look"), true);
 });
 
-test("pickWorkerCandidateModel / resolveUnifiedWorkerCandidates：透传 thinkingLevel，coding 与 main 同模型时保留 coding 的 high", () => {
+test("pickWorkerCandidateModel / resolveUnifiedWorkerCandidates：透传 thinkingLevel，worker 与 main 同模型时保留 worker 的 high", () => {
   const fromFishConfig = pickWorkerCandidateModel({ providerId: "zai-coding-cn", modelId: "glm-5.4", thinkingLevel: "high" });
   assert.deepEqual(fromFishConfig, { provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "high" });
   const fromRef = pickWorkerCandidateModel({ provider: "p", id: "m", thinkingLevel: "low" });
@@ -466,8 +464,8 @@ test("pickWorkerCandidateModel / resolveUnifiedWorkerCandidates：透传 thinkin
   assert.deepEqual(pickWorkerCandidateModel({ providerId: "p", modelId: "m" }), { provider: "p", id: "m" }, "无 thinking 不挂字段");
 
   const main = pickWorkerCandidateModel({ providerId: "zai-coding-cn", modelId: "glm-5.4" })!;
-  const chain = resolveUnifiedWorkerCandidates({ coding: fromFishConfig, main });
-  assert.deepEqual(chain, [{ provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "high" }], "同 provider:id 去重后保留首个（coding）的 thinkingLevel");
+  const chain = resolveUnifiedWorkerCandidates({ worker: fromFishConfig, main });
+  assert.deepEqual(chain, [{ provider: "zai-coding-cn", id: "glm-5.4", thinkingLevel: "high" }], "同 provider:id 去重后保留首个（worker）的 thinkingLevel");
   assert.deepEqual(resolveUnifiedWorkerCandidates({ main }), [main], "只有 main 时不凭空产生 thinkingLevel");
 });
 

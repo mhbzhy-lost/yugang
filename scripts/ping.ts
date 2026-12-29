@@ -3,7 +3,7 @@
  *
  *   npm run ping
  *
- * 模型选择只认 config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / image / embedding）
+ * 模型选择只认 config/models.json 的 models 角色表（main / vision / vision_fallback / drawer / browser / wan_image / embedding）
  * 与可选 models.byGroup，没有环境变量、没有启动参数。凭据只在进程内存里，输出里只有"已加载 / N 字符"和来源路径。
  */
 import { createFishModels, assertModelExists } from "../src/model/models.ts";
@@ -20,7 +20,6 @@ console.log("vision_fallback:", selection.visionFallback ? `${selection.visionFa
 console.log("drawer         :", `${selection.drawer.providerId}/${selection.drawer.modelId}`);
 console.log("browser        :", `${selection.browser.providerId}/${selection.browser.modelId}`);
 console.log("wan_image      :", selection.wanImage ? `${selection.wanImage.provider}/${selection.wanImage.modelId}` : "(未配置)");
-console.log("image          :", selection.image ? `${selection.image.provider}/${selection.image.modelId}` : "(未配置)");
 console.log("embedding      :", selection.embedding ? `${selection.embedding.provider}/${selection.embedding.modelId} (dims ${selection.embedding.dimensions})` : "(未配置)");
 
 function formatGroupOverride(override: GroupModelsOverride): string {
@@ -33,7 +32,6 @@ function formatGroupOverride(override: GroupModelsOverride): string {
   if (override.browser) parts.push(`browser=${override.browser.providerId}/${override.browser.modelId}`);
   if (override.wanImage === null) parts.push("wan_image=off");
   else if (override.wanImage) parts.push(`wan_image=${override.wanImage.provider}/${override.wanImage.modelId}`);
-  if (override.image) parts.push(`image=${override.image.provider}/${override.image.modelId}`);
   return parts.join(", ");
 }
 
