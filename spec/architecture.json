@@ -48,6 +48,17 @@
       "test/*.test.ts",
       "packages/*/test/*.test.ts"
     ],
+    "assertion_delta_globs": [
+      "test/index-registration.test.ts",
+      "test/harness-assembly.test.ts",
+      "test/tools.test.ts",
+      "test/model-input-templates.test.ts",
+      "test/egress-policy.test.ts",
+      "test/prompt-guard.test.ts",
+      "test/sanitize.test.ts",
+      "test/sanitize-external.test.ts",
+      "test/referee-*.test.ts"
+    ],
     "hard_skip_patterns": [
       "\\b(?:test|it|describe)\\.(?:skip|todo|only)\\s*\\(",
       "\\b(?:skip|todo|only)\\s*:\\s*(?:true|[\"'`])"

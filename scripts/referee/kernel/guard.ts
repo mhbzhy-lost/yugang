@@ -159,6 +159,7 @@ function trustedControl(repoRoot: string, baseRef: string | null) {
     ciApprovedEnv: baseSpec?.protected_zone?.ci_approved_env ?? DEFAULT_CONTROL.ciApprovedEnv,
     ciEnvVars: Array.from(new Set([...DEFAULT_CONTROL.ciEnvVars, ...(baseSpec?.protected_zone?.ci_env_vars ?? [])])),
     testGlobs: baseSpec?.anti_cheat?.test_globs ?? DEFAULT_CONTROL.testGlobs,
+    assertionDeltaGlobs: baseSpec?.anti_cheat?.assertion_delta_globs ?? baseSpec?.anti_cheat?.test_globs ?? DEFAULT_CONTROL.testGlobs,
     assertionRegex: baseSpec?.anti_cheat?.assertion_regex ?? DEFAULT_CONTROL.assertionRegex,
   };
 }
@@ -312,8 +313,8 @@ export function checkAssertionDelta(opts: {
   // committed diff (excluding additions) ∪ tracked worktree status; untracked files have no baseline. git failure => scan all (fail-closed).
   const diffOut = runGit(opts.repoRoot, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "--diff-filter=a", resolved.baseRef, "--", "test"]);
   const statusOut = runGit(opts.repoRoot, ["-c", "core.quotePath=false", "status", "--porcelain", "-uall"]);
-  const touched = diffOut === null || statusOut === null ? listFilesByGlobs(opts.repoRoot, ctrl.testGlobs) : [...diffOut.split("\n").map((s) => normalizeRelPath(s.trim())), ...parsePorcelainPaths(statusOut.split("\n").filter((l) => !l.startsWith("?? ")).join("\n"))];
-  for (const rel of Array.from(new Set(touched)).filter((r) => r && ctrl.testGlobs.some((g) => matchGlob(r, g))).sort()) {
+  const touched = diffOut === null || statusOut === null ? listFilesByGlobs(opts.repoRoot, ctrl.assertionDeltaGlobs) : [...diffOut.split("\n").map((s) => normalizeRelPath(s.trim())), ...parsePorcelainPaths(statusOut.split("\n").filter((l) => !l.startsWith("?? ")).join("\n"))];
+  for (const rel of Array.from(new Set(touched)).filter((r) => r && ctrl.assertionDeltaGlobs.some((g) => matchGlob(r, g))).sort()) {
     const baseSrc = runGit(opts.repoRoot, ["show", `${resolved.baseRef}:${rel}`]);
     if (baseSrc === null) continue; // not in baseRef (new test) => nothing to protect
     const full = join(opts.repoRoot, rel);

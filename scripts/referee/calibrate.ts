@@ -138,6 +138,7 @@ export async function runCanarySuite(spec: ArchitectureSpec): Promise<{
   try {
     const miniSpec: ArchitectureSpec = {
       ...spec,
+      anti_cheat: { ...spec.anti_cheat, assertion_delta_globs: ["test/canary.test.ts"] },
       docs: { ...spec.docs, agents_file: "AGENTS.md", required_headings: ["## 1."], tracked_path_prefixes: [], tracked_root_files: [] },
       loc_ratchet: { default_max_loc: 600, scan_dir: "src", overrides: {} },
       env_sync: { env_example: ".env.example", scan_dir: "src", allowed_undocumented: [] },

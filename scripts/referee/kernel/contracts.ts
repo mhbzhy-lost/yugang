@@ -96,6 +96,7 @@ export interface ProtectedZoneConfig {
 
 export interface AntiCheatConfig {
   test_globs: string[];
+  assertion_delta_globs?: string[];
   hard_skip_patterns: string[];
   assertion_regex: string;
 }

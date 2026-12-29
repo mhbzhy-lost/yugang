@@ -368,6 +368,44 @@ test("main HEAD 未提交态：已暂存/未暂存的降断言与暂存删除同
   }
 });
 
+test("assertion_delta_globs 锚定 baseRef：核心契约测试仍拦截、普通测试放行、工作区改空 spec 无法绕过", () => {
+  const f = initFixtureRepo();
+  try {
+    // base 提交声明只对 test/a.test.ts 做断言增减棘轮，其余测试仅受 hard-skip 约束
+    const anchored = makeBaseSpec();
+    anchored.anti_cheat.assertion_delta_globs = ["test/a.test.ts"];
+    writeFileRel(f.dir, "spec/architecture.json", `${JSON.stringify(anchored, null, 2)}\n`);
+    git(f.dir, ["add", "spec/architecture.json"]);
+    git(f.dir, ["commit", "-m", "chore: anchor assertion delta globs"]);
+    git(f.dir, ["checkout", "-b", "feat/scoped-delta"]);
+
+    // 核心测试降断言、普通测试降断言、普通测试整文件删除
+    writeFileRel(f.dir, "test/a.test.ts", 'import assert from "node:assert/strict";\nassert.equal(1, 1);\n');
+    writeFileRel(f.dir, "test/b.test.ts", 'import assert from "node:assert/strict";\n');
+    rmSync(join(f.dir, "test/sample.test.ts"));
+
+    // 企图把工作区 spec 的 assertion_delta_globs 改空绕过（trustedControl 必须忽略工作区 spec）
+    const tampered = makeBaseSpec();
+    tampered.anti_cheat.assertion_delta_globs = [];
+    writeFileRel(f.dir, "spec/architecture.json", `${JSON.stringify(tampered, null, 2)}\n`);
+
+    const violations = checkAssertionDelta({ repoRoot: f.dir, spec: tampered, env: {} });
+    assert.deepEqual(
+      violations.map((v) => `${v.rule}:${v.file}`),
+      ["assertion-delta-drop:test/a.test.ts"],
+    );
+    assert.equal(violations.some((v) => v.file === "test/b.test.ts"), false);
+    assert.equal(violations.some((v) => v.file === "test/sample.test.ts"), false);
+
+    // 非棘轮作用域的普通测试仍受全仓 hard-skip 禁令约束
+    writeFileRel(f.dir, "test/b.test.ts", 'import assert from "node:assert/strict";\ntest.skip("x", () => {});\n');
+    const skips = scanHardSkips({ repoRoot: f.dir, spec: tampered });
+    assert.ok(skips.some((v) => v.rule === "hard-skip" && v.file === "test/b.test.ts"));
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("runAntiCheatGuards 尊重显式 opts.baseRef：默认 merge-base 拦截已提交删除，显式传 HEAD 则以其为基线", () => {
   const f = initFixtureRepo();
   try {

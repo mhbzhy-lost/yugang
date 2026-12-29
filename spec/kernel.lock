@@ -1,7 +1,7 @@
 {
-  "scripts/referee/kernel/contracts.ts": "bebf07ca4f51dc5ff2dabc49dbb86bf13a300576b691a470ffaf168160710b42",
+  "scripts/referee/kernel/contracts.ts": "fd675febc961648f2b65ad4662afdc08d5c23e6a3abc9d056608d24ee699955d",
   "scripts/referee/kernel/distiller.ts": "24d91eece7484fc104500eba3d6c94922e477aea0779a1e34b8ad6daee2cc43c",
-  "scripts/referee/kernel/guard.ts": "63cc6352aa5a17ebd2aa01e7dfe2213135acc583484c5df077d5467c4cbaf688",
+  "scripts/referee/kernel/guard.ts": "30897bbd9e2de1ff34f3be1af01477a8b4cc97d461012d4389dd0884c9a1aaf6",
   "scripts/referee/kernel/lexer.ts": "dbbc39382cc52afed8075823a26f5ad459d702a8b6eb976194b793f82c5b812b",
   "scripts/referee/kernel/scheduler.ts": "0b6a91078a0811b937f093aea669aef90fcfd08a24e749543075a337efe03430",
   "scripts/referee/kernel/telemetry.ts": "47f389ee8cd25be133534299835bbe9f49e7b7cb7dab31f6805c28f8946547bf"
