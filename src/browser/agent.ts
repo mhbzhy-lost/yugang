@@ -29,7 +29,6 @@ import {
 import { validateBrowserUrl, validateRunId } from "./ssrf.ts";
 
 const DEFAULT_MAX_STEPS = 12;
-const DEFAULT_TIMEOUT_MS = 360_000;
 /** 当步观测送模上限（UTF-8 字节）；完整内容始终直落沙盒。 */
 const MAX_LLM_OBSERVATION_BYTES = 24_576;
 /** 历史工具结果里仍保留原图（ImageContent）的最近条数。 */
@@ -85,6 +84,7 @@ export interface BrowserSubagentOptions {
   readonly sandboxSink: BrowserSandboxSink;
   readonly extraSecrets?: readonly string[];
   readonly signal?: AbortSignal;
+  readonly onActivity?: () => void;
   readonly onStep?: (step: BrowserAuditStep, allSteps: readonly BrowserAuditStep[]) => Promise<void> | void;
   /**
    * 额外域名围栏（调用方按场景传入，如调研子代理传 isEhDomainUrl）：带 url 的动作（navigate）执行前与任意动作完成后的
@@ -416,10 +416,8 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
   const allowedTools = new Set(tools.map((t) => t.name));
   const extraSecrets = opts.extraSecrets ?? [];
   const maxSteps = Math.max(1, Math.min(30, Math.floor(opts.maxSteps ?? DEFAULT_MAX_STEPS)));
-  const timeoutMs = Math.max(1_000, Math.floor(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
-
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const runSignal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+  const timeoutSignal = opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? AbortSignal.timeout(Math.max(1_000, Math.floor(opts.timeoutMs))) : undefined;
+  const runSignal = timeoutSignal ? (opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal) : (opts.signal ?? new AbortController().signal);
 
   const messages: AgentMessage[] = [
     {
@@ -500,6 +498,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
         },
       );
       message = res.value;
+      opts.onActivity?.();
       totalUsage = accumulateUsage(totalUsage, message.usage);
       usedModel = { provider: res.model.provider, modelId: res.model.modelId };
       if (res.usedFallback) {
@@ -688,6 +687,7 @@ export async function runBrowserSubagent(opts: BrowserSubagentOptions): Promise<
       };
 
       steps.push(auditStep);
+      opts.onActivity?.();
       if (opts.onStep) {
         try {
           await opts.onStep(auditStep, [...steps]);

@@ -12,6 +12,7 @@ export interface BlackboxBrowserArgs {
   readonly startUrl?: string;
   readonly blockedUrl: (url: string) => boolean;
   readonly signal: AbortSignal;
+  readonly onActivity?: () => void;
 }
 
 export interface BlackboxBrowserOptions {
@@ -50,6 +51,7 @@ export function createBlackboxBrowserTool(opts: BlackboxBrowserOptions): Subagen
         ...(startUrl ? { startUrl } : {}),
         blockedUrl: isEhDomainUrl,
         signal: ctx.signal,
+        ...(ctx.heartbeat ? { onActivity: ctx.heartbeat } : {}),
       });
       const verifiedUrls = filterNonEhHttpUrls(res.verifiedUrls);
       return {

@@ -905,3 +905,64 @@ test("Clean：主识图候选 503 切纯文本兜底时，裁判任务帧的 [�
   assert.deepEqual(task.content, [{ type: "text", text: taskText }, IMAGE_BLOCK, IMAGE_BLOCK]);
   assert.equal(circuit.snapshot(MAIN_REF).state, "open");
 });
+
+test("Task3: CleanSubagent 支持 onActivity 心跳透传、单步工具卡死局部返错与 stallIdleMs:Infinity 豁免", async () => {
+  let activities = 0;
+  let stalledObs = "";
+  const { models, calls } = makeFakeModels([
+    toolCalls([{ id: "c1", name: "hb_tool", arguments: {} }]),
+    toolCalls([{ id: "c2", name: "hang_tool", arguments: {} }]),
+    toolCalls([{ id: "c3", name: "exempt_tool", arguments: {} }]),
+    textMsg("全部收口完成"),
+  ]);
+  const outcome = await runCleanSubagent({
+    agentName: "research",
+    systemPrompt: "p",
+    tools: [
+      {
+        name: "hb_tool",
+        description: "ticks heartbeat",
+        parameters: { type: "object", properties: {} },
+        async execute(_a, ctx) {
+          for (let i = 0; i < 3; i += 1) {
+            await new Promise((r) => setTimeout(r, 15));
+            ctx.heartbeat?.();
+          }
+          return { text: "hb-ok" };
+        },
+      },
+      {
+        name: "hang_tool",
+        description: "hangs",
+        parameters: { type: "object", properties: {} },
+        execute: () => new Promise(() => {}),
+      },
+      {
+        name: "exempt_tool",
+        description: "slow but exempt",
+        parameters: { type: "object", properties: {} },
+        stallIdleMs: Infinity,
+        async execute() {
+          await new Promise((r) => setTimeout(r, 60));
+          return { text: "exempt-ok" };
+        },
+      },
+    ],
+    task: "测试心跳与单步卡死",
+    candidates: [MAIN_REF],
+    models,
+    toolStallIdleMs: 35,
+    onActivity: () => {
+      activities += 1;
+    },
+  });
+  assert.equal(outcome.status, "ok");
+  assert.match(outcome.summary, /全部收口完成/);
+  assert.ok(activities >= 7, `应至少记录 4 次 LLM 返回 + 3 次工具心跳，实际=${activities}`);
+  // 第 3 轮模型收到的 toolResult 应含 hang_tool 的卡死提示
+  const thirdMsgs = calls[2]!.context.messages;
+  const lastTool = thirdMsgs[thirdMsgs.length - 1] as ToolResultMessage;
+  stalledObs = lastTool.content.map((b) => ("text" in b ? b.text : "")).join("\n");
+  assert.equal(lastTool.isError, true);
+  assert.match(stalledObs, /hang_tool.*无响应/);
+});

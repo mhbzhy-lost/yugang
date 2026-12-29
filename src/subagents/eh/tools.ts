@@ -215,6 +215,7 @@ export function createEhSubagentTools(input: EhSubagentToolsInput): { tools: Sub
       name: spec.name,
       description: spec.description,
       parameters: spec.parameters,
+      ...(name === "eh_browse" ? { stallIdleMs: Infinity } : {}),
       execute: async (args, toolCtx: SubagentToolContext): Promise<SubagentToolResult> => {
         tracker.calls += 1;
         if (name === "search") {

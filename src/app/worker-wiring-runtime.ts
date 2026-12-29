@@ -129,7 +129,7 @@ export function createWorkerBrowserBrowse(deps: ToolPackageDeps, conversationId:
   const models = deps.models;
   const modelRef = deps.browserModelOf?.(conversationId) ?? deps.browserModel;
   if (!client || !models || !modelRef || !models.getModel(modelRef.provider, modelRef.modelId)) return undefined;
-  return async ({ task, startUrl, signal }) => {
+  return async ({ task, startUrl, signal, onActivity }) => {
     const release = tryAcquireBrowserLock();
     if (!release) return { isError: true, text: "browser_busy" };
     const runId = randomUUID().toLowerCase();
@@ -158,6 +158,7 @@ export function createWorkerBrowserBrowse(deps: ToolPackageDeps, conversationId:
         client,
         sandboxSink: createBrowserSandboxSink({ runId, conversationId, ...(sandboxDir ? { sandboxDir } : {}) }),
         signal,
+        ...(onActivity ? { onActivity } : {}),
         blockedUrl: isEhDomainUrl,
       });
       if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error(result.error ?? "aborted");
@@ -188,7 +189,7 @@ export function createWorkerDrawRunner(
   const deliver = deps.deliverOutbound;
   const models = deps.models;
   if (!deliver || !models) return undefined;
-  return async ({ prompt, ref, ratio, conversationId, drawScopeId, signal, bypass }) => {
+  return async ({ prompt, ref, ratio, conversationId, drawScopeId, signal, onActivity, bypass }) => {
     const bundle = loadAgentBundle(agentsRoot, "draw");
     const candidates = deps.drawerChainOf?.(conversationId) ?? [];
     if (candidates.length === 0) throw new Error("draw_dispatch_no_model");
@@ -205,6 +206,7 @@ export function createWorkerDrawRunner(
       ...(ratio ? { aspectRatio: ratio } : {}),
       snapshot: { bypass, trigger: undefined },
       signal,
+      ...(onActivity ? { onActivity } : {}),
       deps: withSubagentMessages(deps),
       deliverOutbound: deliver,
       systemPrompt: bundle.systemPrompt,

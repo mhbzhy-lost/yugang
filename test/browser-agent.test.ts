@@ -973,3 +973,54 @@ test("runBrowserSubagent screenshot：落盘回显 png 路径、blockedUrl 不�
   assert.equal(existsSync(join(blockedDir, "browser/run-shot-blk/step-01.png")), false, "blockedUrl 命中不得落盘");
   assert.deepEqual(blkRes.sandboxFiles, []);
 });
+
+test("Task3: runBrowserSubagent 默认无总时长墙，并在每轮 LLM 返回与每步完成触发 onActivity 心跳", async () => {
+  const prompts = loadPrompts(PROMPTS_ROOT);
+  const { client: sandboxClient } = makeMemorySandboxClient();
+  const sink = createBrowserSandboxSink({
+    runId: "run-hb-1",
+    conversationId: "qq:group:hb",
+    sandboxClient,
+  });
+  const browserClient: BrowserClient = {
+    async action(req) {
+      return {
+        ok: true,
+        action: req.action,
+        finalUrl: "https://example.com/hb",
+        title: "HB",
+        contentKind: "snapshot",
+        content: "ok",
+      };
+    },
+    async abort() {
+      return { ok: true };
+    },
+    async close() {
+      return { ok: true };
+    },
+  };
+  const { models } = makeFakeModels([
+    assistantToolCalls([{ id: "c1", name: "navigate", arguments: { url: "https://example.com/hb" } }]),
+    assistantText("完成"),
+  ]);
+  let activities = 0;
+  const res = await runBrowserSubagent({
+    runId: "run-hb-1",
+    persona: "fish",
+    task: "心跳验证",
+    maxSteps: 4,
+    models,
+    modelRef: MODEL_REF,
+    prompts,
+    client: browserClient,
+    sandboxSink: sink,
+    onActivity: () => {
+      activities += 1;
+    },
+  });
+  assert.equal(res.aborted, false);
+  assert.equal(res.summary, "完成");
+  // 2 次 LLM .result() + 1 次步骤完成 = 至少 3 次心跳
+  assert.ok(activities >= 3, `应触发至少 3 次 onActivity，实际=${activities}`);
+});

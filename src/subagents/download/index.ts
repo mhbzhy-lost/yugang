@@ -36,6 +36,7 @@ export interface DownloadSubagentInput {
   readonly signal: AbortSignal;
   readonly maxSteps?: number;
   readonly timeoutMs?: number;
+  readonly onActivity?: () => void;
   /** 单测注入以隔离外网；生产缺省用 `verifyDirectDownloadUrl`。 */
   readonly verifyDirectUrl?: typeof verifyDirectDownloadUrl;
 }
@@ -119,7 +120,8 @@ export async function runDownloadSubagent(input: DownloadSubagentInput): Promise
     models: input.models,
     circuit: input.circuit,
     maxSteps: input.maxSteps ?? DOWNLOAD_SUBAGENT_MAX_STEPS,
-    timeoutMs: input.timeoutMs ?? DOWNLOAD_SUBAGENT_TIMEOUT_MS,
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.onActivity ? { onActivity: input.onActivity } : {}),
     signal: input.signal,
     ...(input.aria2Secret ? { extraSecrets: [input.aria2Secret] } : {}),
   });

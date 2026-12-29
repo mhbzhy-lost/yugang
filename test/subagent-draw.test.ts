@@ -1084,4 +1084,28 @@ test("createDrawSubagentTools: 旧图桥接仅在真调 draw 时惰性执行，�
   assert.equal(existsSync(join(chatRoot2, "inbound", "legacy-ref.png")), true, "调 draw 时应惰性桥接旧图到 chatRoot");
 });
 
+test("Task3: createBlackboxDrawTool 声明 stallIdleMs:Infinity 并透传 ctx.heartbeat 为 onActivity", async () => {
+  const { createBlackboxDrawTool } = await import("../src/worker/blackbox-draw.ts");
+  let seenActivity: (() => void) | undefined;
+  const tool = createBlackboxDrawTool({
+    conversationId: "conv-draw-hb",
+    drawScopeId: "draw-hb-1",
+    drawDeliveredPaths: new Set(),
+    runDraw: async (args) => {
+      seenActivity = args.onActivity;
+      args.onActivity?.();
+      return { status: "ok", summary: "ok", verifiedUrls: [], mediaPaths: ["gen/a.png"], usage: [], steps: 1, durationMs: 10 };
+    },
+  });
+  assert.equal(tool.stallIdleMs, Infinity);
+  let ticks = 0;
+  const res = await tool.execute(
+    { prompt: "1girl" },
+    { signal: new AbortController().signal, step: 1, heartbeat: () => { ticks += 1; } },
+  );
+  assert.notEqual(res.isError, true);
+  assert.equal(typeof seenActivity, "function");
+  assert.equal(ticks, 1);
+});
+
 // ───────────────────────── 派单宿主上下文信封（本轮引用 + 近期原话，同步抓取） ─────────────────────────

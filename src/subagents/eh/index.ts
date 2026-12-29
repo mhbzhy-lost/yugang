@@ -96,6 +96,7 @@ export interface EhSubagentInput {
   readonly candidates: readonly SubagentModelRef[];
   readonly timeoutMs?: number;
   readonly maxSteps?: number;
+  readonly onActivity?: () => void;
   /** 内核级测试桩（search 的 fetch / 代理）；线上不传。 */
   readonly kernelOptions?: EhKernelOptions;
 }
@@ -250,7 +251,8 @@ export async function runEhSubagent(input: EhSubagentInput): Promise<EhSubagentR
       models: input.models,
       ...(input.circuit ? { circuit: input.circuit } : {}),
       maxSteps: input.maxSteps ?? EH_SUBAGENT_MAX_STEPS,
-      timeoutMs: input.timeoutMs ?? EH_SUBAGENT_TIMEOUT_MS,
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(input.onActivity ? { onActivity: input.onActivity } : {}),
       signal: input.signal,
       // 同会话持久沙盒零拷贝共享：结算前只读收集总结中引用的合法图片与交付包（zip/cbz/tar/gz/tgz/pdf/csv）
       sandbox: {

@@ -1634,4 +1634,32 @@ test("runEhSubagent 当 input.chatKey 与 deps.chatKeyOf 同时存在时，优�
   assert.deepEqual(otherSeen, [], "同一 conversationId 不得落回旧 chatKeyOf");
 });
 
+test("Task3: eh_browse 声明 stallIdleMs:Infinity，runEhSubagent 支持 onActivity 透传", async () => {
+  const fixture = makeFixture({
+    replies: [
+      toolCalls([{ id: "c1", name: "eh_browse", arguments: { action: "gallery", url: GALLERY_URL } }], usage(10, 1)),
+      textMsg("完成", usage(10, 2)),
+    ],
+  });
+  const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
+  const { tools } = createEhSubagentTools({
+    deps: fixture.deps,
+    specs: bundle.tools,
+    conversationId: fixture.conversationId,
+    jobId: "job-eh-stall-exempt",
+  });
+  const ehTool = tools.find((t) => t.name === "eh_browse")!;
+  assert.equal(ehTool.stallIdleMs, Infinity);
+
+  let activities = 0;
+  const res = await runEhSubagent({
+    ...subagentInput(fixture, { jobId: "job-eh-hb", task: "心跳测试" }),
+    onActivity: () => {
+      activities += 1;
+    },
+  });
+  assert.equal(res.outcome.status, "ok");
+  assert.ok(activities >= 1);
+});
+
 // ───────────────────────── 派单宿主上下文信封（本轮引用 + 近期原话，同步抓取） ─────────────────────────

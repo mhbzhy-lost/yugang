@@ -18,6 +18,7 @@ export interface BlackboxDrawRunArgs {
   readonly conversationId: string;
   readonly drawScopeId: string;
   readonly signal: AbortSignal;
+  readonly onActivity?: () => void;
   /** 本拍 `pos:` / `neg:` 直通载荷（画师子代理历史快照注入，不进校验输入）。 */
   readonly bypass?: BypassPayload;
 }
@@ -42,6 +43,7 @@ export function createBlackboxDrawTool(opts: BlackboxDrawOptions): SubagentTool 
     name: spec.name,
     description: spec.description,
     parameters: spec.parameters as SubagentTool["parameters"],
+    stallIdleMs: Infinity,
     async execute(args, ctx): Promise<SubagentToolResult> {
       const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
       if (!prompt) return { isError: true, text: "draw_prompt_required" };
@@ -59,6 +61,7 @@ export function createBlackboxDrawTool(opts: BlackboxDrawOptions): SubagentTool 
         conversationId: opts.conversationId,
         drawScopeId: opts.drawScopeId,
         signal: ctx.signal,
+        ...(ctx.heartbeat ? { onActivity: ctx.heartbeat } : {}),
         ...(opts.bypass ? { bypass: opts.bypass } : {}),
       });
 

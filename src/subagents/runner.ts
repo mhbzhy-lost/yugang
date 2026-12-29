@@ -24,6 +24,7 @@ import { redactSecrets } from "../lib/redact.ts";
 import { getStreamTiming } from "../model/models.ts";
 import { collectReferencedSandboxArtifacts, prepareBaseSandbox } from "./sandbox-base.ts";
 import { stripImagesFromMessages } from "../round-image-strip.ts";
+import { DEFAULT_TOOL_STALL_IDLE_MS, ToolStallError, runWithActivityWatchdog } from "./liveness.ts";
 import type {
   CleanSubagentSandboxOptions,
   SubagentModelRef,
@@ -37,7 +38,6 @@ import type {
 } from "./types.ts";
 
 const DEFAULT_CLEAN_MAX_STEPS = 8;
-const DEFAULT_CLEAN_TIMEOUT_MS = 600_000;
 /** 单条工具观测回给子代理模型的上限（码点），防止整页网页 / 目录列表撑爆上下文。 */
 const MAX_TOOL_RESULT_CHARS = 16_000;
 const ERROR_TEXT_MAX = 300;
@@ -72,6 +72,8 @@ export interface CleanSubagentOptions {
   readonly circuit?: ModelCircuitBreaker;
   readonly maxSteps?: number;
   readonly timeoutMs?: number;
+  readonly toolStallIdleMs?: number;
+  readonly onActivity?: () => void;
   readonly signal?: AbortSignal;
   readonly reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   readonly maxTokens?: number;
@@ -172,9 +174,12 @@ function toolCallsOf(message: AssistantMessage): ToolCall[] {
   return message.content.filter((block): block is ToolCall => block.type === "toolCall");
 }
 
-function combineSignal(external: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
-  return external ? AbortSignal.any([external, timeout]) : timeout;
+function combineSignal(external: AbortSignal | undefined, timeoutMs: number | undefined): AbortSignal {
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+    return external ? AbortSignal.any([external, timeout]) : timeout;
+  }
+  return external ?? new AbortController().signal;
 }
 
 function abortOutcomeKind(runSignal: AbortSignal, external: AbortSignal | undefined): "aborted" | "timeout" {
@@ -202,11 +207,27 @@ async function executeTool(
   args: Record<string, unknown>,
   ctx: SubagentToolContext,
   secrets: readonly string[],
+  toolStallIdleMs: number | undefined,
+  onActivity: (() => void) | undefined,
 ): Promise<SubagentToolResult> {
   try {
-    const result = await tool.execute(args, ctx);
+    const idleMs = tool.stallIdleMs ?? toolStallIdleMs ?? DEFAULT_TOOL_STALL_IDLE_MS;
+    const result = await runWithActivityWatchdog(
+      ({ signal, heartbeat }) => Promise.resolve(tool.execute(args, { ...ctx, signal, heartbeat })),
+      { outerSignal: ctx.signal, idleMs, onActivity },
+    );
     return { ...result, text: truncateChars(typeof result.text === "string" ? result.text : "", MAX_TOOL_RESULT_CHARS) };
   } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    if (err instanceof ToolStallError) {
+      return {
+        text: renderPromptMessage(undefined, "worker_tool_stalled", {
+          tool: tool.name,
+          seconds: String(Math.max(1, Math.round(err.idleMs / 1000))),
+        }),
+        isError: true,
+      };
+    }
     return { text: safeErrorText(err, secrets), isError: true };
   }
 }
@@ -233,6 +254,8 @@ async function runToolTurn(
   verifiedUrls: string[],
   mediaPaths: string[],
   blockedText: string,
+  toolStallIdleMs: number | undefined,
+  onActivity: (() => void) | undefined,
 ): Promise<ToolTurnResult> {
   let executed = 0;
   const ctx: SubagentToolContext = { signal, step };
@@ -247,7 +270,7 @@ async function runToolTurn(
       continue;
     }
     executed += 1;
-    const result = await executeTool(tool, isRecord(call.arguments) ? call.arguments : {}, ctx, run.secrets);
+    const result = await executeTool(tool, isRecord(call.arguments) ? call.arguments : {}, ctx, run.secrets, toolStallIdleMs, onActivity);
     collectEvidence(result, verifiedUrls, mediaPaths);
     messages.push(toolResultMessage(call, call.name, result.text, result.isError === true));
     if (result.isError !== true && result.stop === true) {
@@ -287,7 +310,7 @@ function finish(
 async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutcome> {
   const run: RunContext = { startedAt: Date.now(), secrets: options.extraSecrets ?? [] };
   const maxSteps = Math.max(1, options.maxSteps ?? DEFAULT_CLEAN_MAX_STEPS);
-  const runSignal = combineSignal(options.signal, options.timeoutMs ?? DEFAULT_CLEAN_TIMEOUT_MS);
+  const runSignal = combineSignal(options.signal, options.timeoutMs);
   const toolTable = new Map(options.tools.map((tool) => [tool.name, tool] as const));
   const verifiedUrls: string[] = [];
   const mediaPaths: string[] = [];
@@ -348,6 +371,7 @@ async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutc
         if (idx >= 0) candidates = candidates.slice(idx);
       }
       usage.push(usageEntryOf(res.model, message));
+      options.onActivity?.();
     } catch (err) {
       if (runSignal.aborted) {
         return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
@@ -376,7 +400,15 @@ async function runCleanLoop(options: CleanSubagentOptions): Promise<SubagentOutc
     }
     steps += 1;
     messages.push(message);
-    const turn = await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, requireMessage(undefined, "subagent_unknown_tool"));
+    let turn: ToolTurnResult;
+    try {
+      turn = await runToolTurn(calls, toolTable, messages, steps, run, runSignal, verifiedUrls, mediaPaths, requireMessage(undefined, "subagent_unknown_tool"), options.toolStallIdleMs, options.onActivity);
+    } catch {
+      if (runSignal.aborted) {
+        return finish("aborted", "", verifiedUrls, mediaPaths, usage, steps, run, abortOutcomeKind(runSignal, options.signal));
+      }
+      return finish("failed", "", verifiedUrls, mediaPaths, usage, steps, run, "tool_turn_error");
+    }
     if (turn.stopped) {
       // 工具已自行交付：不再发总结轮 LLM；缺省 summary 为空串而非 empty_summary 失败
       return finish("ok", turn.terminalSummary ? sanitizeSubagentSummary(turn.terminalSummary, { secrets: run.secrets }) : "", verifiedUrls, mediaPaths, usage, steps, run);

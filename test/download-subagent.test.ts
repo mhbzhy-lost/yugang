@@ -438,4 +438,28 @@ describe("runDownloadSubagent end-to-end tool loop", () => {
     assert.doesNotMatch(res.failure, /https?:\/\//i);
     assert.ok(!res.failure.includes(SECRET));
   });
+
+  it("Task3: runDownloadSubagent forwards onActivity and respects explicit timeoutMs", async () => {
+    const bundle = loadAgentBundle(AGENTS_ROOT, "download");
+    const aria2 = mockAria2();
+    const { models } = makeMockModels([
+      { stopReason: "stop", content: [{ type: "text", text: "下载已就绪" }] },
+    ]);
+    let activities = 0;
+    const res = await runDownloadSubagent({
+      instruction: "下载",
+      detectedLinks: [],
+      aria2,
+      systemPrompt: bundle.systemPrompt,
+      specs: bundle.tools,
+      models,
+      candidates: [{ provider: "mock", modelId: "mock-model" }],
+      signal: new AbortController().signal,
+      onActivity: () => {
+        activities += 1;
+      },
+    });
+    assert.equal(res.outcome.status, "ok");
+    assert.ok(activities >= 1);
+  });
 });

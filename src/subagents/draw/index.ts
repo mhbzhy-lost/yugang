@@ -107,6 +107,7 @@ export interface DrawSubagentInput {
   readonly drawModelGuides?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
   readonly maxSteps?: number;
+  readonly onActivity?: () => void;
 }
 
 export interface DrawSubagentResult {
@@ -240,7 +241,9 @@ export async function runDrawSubagent(input: DrawSubagentInput): Promise<DrawSub
     models: input.models,
     ...(input.circuit ? { circuit: input.circuit } : {}),
     maxSteps: input.maxSteps ?? DRAW_SUBAGENT_MAX_STEPS,
-    timeoutMs: input.timeoutMs ?? DRAW_SUBAGENT_TIMEOUT_MS,
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.onActivity ? { onActivity: input.onActivity } : {}),
+    toolStallIdleMs: Infinity,
     signal: input.signal,
   });
   const failure = failureSummaryOf(outcome, tracker, input.deps.prompts.messages);
