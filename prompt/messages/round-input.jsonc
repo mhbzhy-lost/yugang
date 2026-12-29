@@ -101,7 +101,7 @@
     "round_action_directive": "根据你当前的身份做出合适的动作。",
   },
   "round_reminders": {
-    "round_inline_image_hint": "图片：压缩图已附末尾，直接查看，不得再调用 look。",
+    "round_inline_image_hint": "图片：带 # 编号的压缩图已附末尾，直接查看，不得再调用 look；未内联的 [图片 inbound/…] 如需查看可按需调用 look。",
     "round_external_link_hint": "外链：如需查阅非 B 站外部网页正文，调用 read_link；查阅前不得编造内容。",
     "round_forward_attachment_hint": "合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。",
     // Router 回复参考建议（src/qq/round-input.ts 消费，仅热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）

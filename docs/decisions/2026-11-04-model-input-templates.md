@@ -159,6 +159,8 @@ fallback 视觉模型路径：
 
 `look` 同样只读取压缩图。look 提示（`image_look_hint`）不再外置拼在列表之后，由 `finalizeRoundText` 统一收进 `<system-reminder kind="round">` 块（与本模板比对到 `assembleRoundContent` 为止，故此处不含）。
 
+双消息域图片隔离（群聊）：本拍新消息域（`runDirectBurstSpeaker` 的 `messages`）独占图片规划与自动内联，含新消息直发图、`quoted.images` 与合集子图；历史未读前情一律留在 `[参考消息]` 域（`renderReferenceBlock`），严格保留 `[图片 inbound/…]` 原路径——不编号、不自动内联、不进 `roundInlineRefs`，仅供模型按需 `look`。因此 `round_inline_image_hint` 只禁「重复 look 已内联的编号图」，不得误禁参考域未内联图。
+
 ### 5.5 open injection 与窗内 shard
 
 两者使用相同标准群消息模板，不在 user input 中通过不同文案区分 injection/shard，也不重复窗口规则：

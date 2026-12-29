@@ -1105,7 +1105,7 @@ test("双模型链 (b)：M1 open、空闲轮仅剩 [M2] 时，M2 遇 immediate �
   assert.deepEqual(b.events, ["p-text/m-text", "p-text/m-text"], "双模型链只剩 M2 时同模型最多重试 1 次且不得预置强制换页");
 });
 
-test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，轮 1 遇 failover 错误时不切模到 M2，其带图 entry 轮末统一立即剥离", async (t) => {
+test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，轮 1 遇 failover 错误时不切模到 M2，群聊有图拍结束后不再写 fish.image_strip", async (t) => {
   state.modelCircuit.reset();
   const conv = await runtime.conversationFor("qq:group:333");
   const fish = state.getFish();
@@ -1173,7 +1173,7 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
   });
   await r1StartedPromise;
   // 轮 1 空闲入场（wasBusyOnEntry=false）等待 M1 期间，并发轮 2 进入使 activeSubmitRounds = 2
-  // 并发轮 2 不带图：退役滞留滑窗后每轮轮末各自立即剥图
+  // 并发轮 2 不带图
   const r2 = runtime.submitRound({
     chatKey: "qq:group:333",
     conv,
@@ -1191,12 +1191,12 @@ test("双模型链 (c)：空闲入场轮 1 等待 M1 期间并发轮 2 进入，
   assert.equal(calls.filter((c) => c === "p-text/m-text").length, 0, "并发在途时轮 1 不得切到 M2");
   assert.equal(setModelCalls.includes("p-text/m-text"), false, "并发在途时不得把会话模型改写为 M2");
   assert.equal(calls.filter((c) => c === "p-cloud/m-cloud").length, 3, "轮 1 仅一次（immediate 不重试）+ 轮 2（say_words + 收尾）2 次");
-  // 群聊拍末统一剥离 look 原图块（保留文字标签）：多模态 M1 跑完后活跃页不再残留 base64 图片
+  // 群聊不再拍末剥图：有图拍结束后不得写入 fish.image_strip（图片留在上下文吃前缀缓存）
   const afterR1 = await conv.context(ctx);
   assert.equal(
-    afterR1.contributions.some((contrib) => hasImageInMessages(contrib)),
+    afterR1.entries.some((entry) => entry.kind === "fish.image_strip"),
     false,
-    "群聊拍末剥离后，多模态 M1 的带图 entry 不再残留原图块",
+    "群聊有图拍结束后不得写入 fish.image_strip",
   );
 });
 

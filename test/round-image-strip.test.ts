@@ -671,6 +671,23 @@ test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切
   const finallyBlock = submitBody.slice(finallyIdx, submitBody.indexOf("releaseTrackedInFlight();", finallyIdx) + 30);
   assert.doesNotMatch(finallyBlock, /stripAllActiveImages|stripRoundImages|stripImageEntries/, "finally 中不得再执行常规轮末剥图");
 
+  // 群聊拍末主动剥图（stripGroupImagesAtRoundEnd）已删除：图片留在上下文吃前缀缓存，
+  // 全文件只保留纯文本候选入场 / failover 降级前两处全页剥图
+  assert.doesNotMatch(src, /stripGroupImagesAtRoundEnd/, "rounds.ts 不得再保留群聊拍末剥图函数");
+  assert.doesNotMatch(src, /拍末剥离/, "rounds.ts 不得再有群聊拍末剥图分支");
+  assert.equal((src.match(/await stripAllActiveImages\(/g) ?? []).length, 2, "全文件仅保留纯文本候选入场与 failover 两处全页剥图");
+
+  // 双消息域图片隔离：历史未读只留 [参考消息] 域，新消息域 messages 独占图片规划 / withContext bucket
+  assert.doesNotMatch(src, /selectBackgroundMessages/, "rounds.ts 不得再把历史 background 注入新消息域");
+  assert.match(burstBody, /withContext\(anchor, \[\], plan\.messages, \{/, "burst 轮 withContext 不得再收历史 bucket");
+  assert.match(burstBody, /const videoCtx = detectRoundVideoContext\(messages\);/, "burst 轮视频语境只看本拍新消息");
+  assert.doesNotMatch(burstBody, /^\s*background,\s*$/m, "burst 轮图片规划不得再收历史 backgroundLines");
+  assert.match(
+    burstBody,
+    /planRoundImages\(\s*anchor,\s*messages,[\s\S]*?undefined,\s*undefined,\s*undefined,\s*chatSandboxRoot\(/,
+    "burst 轮 planRoundImages 的 backgroundLines 必须为 undefined（历史参考域绝不自动内联）",
+  );
+
   const privateBurstBody = burstBody.includes("const engageSettings = engageSettingsOf(")
     ? burstBody.slice(burstBody.indexOf("const engageSettings = engageSettingsOf("))
     : burstBody;

@@ -15,11 +15,11 @@ import { baseChatKey, formatSubjectId, isGroupChatKey, isMasterUser, isPrivateCh
 import { isReplayModeAllowed, redactReplayText, replayNow } from "./replay-hooks.ts";
 import type { ReplayRoundOutcome } from "./replay-control.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
-import { orderByArrival, type ChannelMessage } from "../channel/types.ts";
+import { type ChannelMessage } from "../channel/types.ts";
 import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
-import { mergeBurstPayload, mergeBypassPayloads, selectBackgroundMessages, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
+import { mergeBurstPayload, mergeBypassPayloads, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
@@ -108,7 +108,6 @@ import {
   recent,
   recentBySender,
   registry,
-  senderHistoryKey,
   usage,
   voiceConfigFor,
   waitAmbientClear,
@@ -923,7 +922,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           logCompacted(chatKey, compacted);
         } else {
           console.log(`[鱼缸] ${chatKey} 失败轮换页未执行：${compacted.reason ?? "skipped"} entries=${compacted.entries ?? "-"} chars=${compacted.chars ?? "-"} tokens=${compacted.tokens ?? "-"}`);
-          if (isGroup && roundKind !== "worker") await stripGroupImagesAtRoundEnd(conv, chatKey);
         }
         recordOutcome(finalStatus, redactReplayText(why));
         return finalStatus;
@@ -963,9 +961,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const compacted = await compactWithGuard(conv, false, chatKey);
       if (compacted.compacted) {
         logCompacted(chatKey, compacted);
-      } else if (isGroup && roundKind !== "worker") {
-        // 未刚起新页：剥离当拍落盘的 base64 图片块（保留文字标签），避免多模态历史图片雪球撑爆 25k 上下文
-        await stripGroupImagesAtRoundEnd(conv, chatKey);
       }
       return settled.status;
     } catch (err) {
@@ -976,18 +971,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       releaseActiveSubmit();
       // 空闲通知必须在在途计数递减之后：只有真正空闲（无在途提交、不换页、round-guard 清空）才唤醒异步回注队列
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
-    }
-  }
-
-  /** 群聊拍末剥离当拍落盘的 base64 图片块（保留文字标签）；失败仅告警，不中断轮收尾。 */
-  async function stripGroupImagesAtRoundEnd(conv: Conversation, chatKey: string): Promise<void> {
-    try {
-      const outcome = await stripAllActiveImagesWithStatus(conv, ctx, {
-        replaceText: (text) => stripInlineImageHintOnly(text, getFish().prompts.messages),
-      });
-      if (outcome.status === "unanswered") console.warn(`[鱼缸] ${chatKey} 拍末剥离旧图块未确认（unanswered），下一拍幂等重试`);
-    } catch (error) {
-      console.warn(`[鱼缸] ${chatKey} 拍末剥离旧图块失败`, error instanceof Error ? error.message : error);
     }
   }
 
@@ -1024,15 +1007,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     const messages = batchMessages.length > 0 ? batchMessages : burst.messages;
     const anchor = burst.anchor.chatKey ? burst.anchor : { ...burst.anchor, chatKey: burst.chatKey };
     const engageSettings = engageSettingsOf(fishConfig().config, anchor.chatKey);
-    const recentBucket = (recent.get(anchor.chatKey) ?? []).slice();
-    const senderHistory = recentBySender.get(senderHistoryKey(anchor.chatKey, anchor.userId))?.slice();
     const seenSeq = seenSeqOf(conv.id);
-    const background = selectBackgroundMessages(anchor, recentBucket, messages, {
-      backgroundLimit: engageSettings.answerContextSize,
-      senderHistoryLimit: engageSettings.answerSenderHistorySize,
-      senderHistory,
-      seenSeq,
-    });
+    // 双消息域图片隔离：历史未读前情一律留在 [参考消息] 域（renderReferenceBlock），
+    // 本拍新消息域 `messages` 独占图片规划与自动内联；历史行绝不进 backgroundLines / withContext bucket，
+    // 因此参考域图片只保留 `[图片 inbound/…]` 原路径（不编号、不内联、不进 roundInlineRefs），按需 look。
     const matchSameSent = async (realPath: string) => {
       if (!hasRecentSentImages(conv.id)) return undefined;
       const hit = matchRecentSentImage(String(conv.id), await computeImageFingerprintCached(realPath));
@@ -1047,23 +1025,20 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       fish.prompts.messages,
       undefined,
       undefined,
-      background,
+      undefined,
       chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
       matchSameSent,
     );
     if (plan.sameSentByRef.size > 0) {
       console.log(`[鱼缸] 同图命中 ${anchor.chatKey}（${plan.sameSentByRef.size} 张）`);
     }
-    const videoCtx = detectRoundVideoContext(
-      orderByArrival([...background.map(({ quoted: _quoted, ...rest }) => rest), ...messages]),
-    );
+    const videoCtx = detectRoundVideoContext(messages);
     const roundNow = replayNow();
-    const roundContext = withContext(anchor, recentBucket, plan.messages, {
+    const roundContext = withContext(anchor, [], plan.messages, {
       master: masters,
       messages: fish.prompts.messages,
       backgroundLimit: engageSettings.answerContextSize,
       senderHistoryLimit: engageSettings.answerSenderHistorySize,
-      senderHistory,
       seenSeq,
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
