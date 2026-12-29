@@ -114,7 +114,7 @@ test("resolveWorkerPolicy 细粒度布尔开关与 allowedMediaRefs 逐项断言
   assert.equal(gMaster.sandbox, true);
   assert.equal(gMaster.web, true);
   assert.equal(gMaster.download, true);
-  assert.equal(gMaster.draw, true);
+  assert.equal(gMaster.draw, false);
   assert.equal(gMaster.chatDrawFastOnly, false);
   assert.equal(gMaster.eh, true);
   assert.equal(gMaster.memeRead, true);

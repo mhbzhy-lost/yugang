@@ -320,7 +320,7 @@ test("resolveWorkerPolicy 群/私聊/主人/好友/EH/download/meme 逐字段全
   assert.equal(p0.sandbox, true);
   assert.equal(p0.web, true);
   assert.equal(p0.download, true);
-  assert.equal(p0.draw, true);
+  assert.equal(p0.draw, false);
   assert.equal(p0.chatDrawFastOnly, false);
   assert.equal(p0.eh, true);
   assert.equal(p0.memeRead, true);
@@ -334,7 +334,7 @@ test("resolveWorkerPolicy 群/私聊/主人/好友/EH/download/meme 逐字段全
   assert.equal(p1.sandbox, true);
   assert.equal(p1.web, true);
   assert.equal(p1.download, false);
-  assert.equal(p1.draw, true);
+  assert.equal(p1.draw, false);
   assert.equal(p1.chatDrawFastOnly, false);
   assert.equal(p1.eh, false);
   assert.equal(p1.memeRead, true);
@@ -409,11 +409,11 @@ test("resolveWorkerPolicy 群/私聊/主人/好友/EH/download/meme 逐字段全
   assert.equal(p4.allowedMediaRefs.size, 0);
   assert.equal(p6.allowedMediaRefs.size, 0);
   assert.equal(p7.allowedMediaRefs.size, 0);
-  assert.equal(p0.draw, true);
-  assert.equal(p1.draw, true);
-  assert.equal(p2.draw, true);
-  assert.equal(p3.draw, true);
-  assert.equal(p4.draw, true);
+  assert.equal(p0.draw, false);
+  assert.equal(p1.draw, false);
+  assert.equal(p2.draw, false);
+  assert.equal(p3.draw, false);
+  assert.equal(p4.draw, false);
   assert.equal(p6.draw, true);
   assert.equal(p0.chatDrawFastOnly, false);
   assert.equal(p1.chatDrawFastOnly, false);
