@@ -299,6 +299,44 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "send_message",
+      "description": "向当前会话发送一句简短纯文本通知（如开工接手通知或进度同步，≤ 200 字）；宿主会自动按机械规则 `@` 派活人，正文无需手写 `@昵称`；最终完整 Markdown 结论请直接作为最后回复正文输出，不要塞进 `send_message`。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "要发送的一句简短纯文本通知（≤ 200 字，不要放长篇最终结论）"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "send_file",
+      "description": "直接向当前会话发送当前会话沙盒内的产物文件；严格小于 6 MiB 的合法图片/动图（PNG/JPEG/GIF/WebP）自动按媒体发送，其他所有文件（≥ 6 MiB 大图/动图、视频、音频、文档、代码、压缩包、无后缀文件等）自动按文件发送。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "当前会话沙盒内的相对路径（如 gen/chart.png）"
+          },
+          "name": {
+            "type": "string",
+            "description": "可选：展示用文件名（禁止路径分隔符、.. 与控制字符，≤ 120 字）"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
     }
   ]
 }
