@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolvePersonaQuery } from "../src/commands/persona-match.ts";
 import { doCommandAllowed, parseDoCommand, runDoCommand, sharedWorkerInFlight } from "../src/commands/worker.ts";
-import { handleAdminCommand, handleFriendPrivateCommand } from "../src/commands/admin.ts";
+import { isFriendPrivateSelfCommand, runAdminCommand, runFriendPrivateCommand } from "../src/commands/admin.ts";
 import { releaseWorkerLock, tryAcquireWorkerLock } from "../src/worker/host.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { PromptSet } from "../src/prompt/index.ts";
@@ -120,28 +120,28 @@ test("runDoCommand passes lockAcquired: true (no self-deadlock) and never sets r
   assert.ok(sharedWorkerInFlight() instanceof Set);
 });
 
-test("handleAdminCommand upgrades /人格 (no-space & index) and drops /开看图 /关看图 /查询可用人格", () => {
-  const prompts = {
-    personas: {
-      昔涟: { body: "x", opener: "嗨" },
-      claude: { body: "c" },
+test("runAdminCommand / runFriendPrivateCommand：/人格 序号与无空格切换、旧命令不再命中；好友私聊只放行 /new 与 /人格", async () => {
+  const personas = ["默认", "claude", "昔涟"];
+  const store: Record<string, string> = {};
+  const fish = {
+    personas,
+    prompts: { messages: loadDefaultMessages() } as unknown as PromptSet,
+    openers: { 昔涟: "嗨" },
+    sessionToolChangeFor: () => ({}),
+    harness: {
+      commit: async (fn: (tx: { doc: () => Promise<{ personas?: Record<string, string> }> }) => Promise<void>) => {
+        await fn({ doc: async () => ({ personas: store }) });
+      },
     },
-    messages: loadDefaultMessages(),
-  } as unknown as PromptSet;
-  let currentPersona = "默认";
-  const adminDeps = {
-    prompts,
-    personaOf: () => currentPersona,
-    setPersona: (_ck: string, p: string) => {
-      currentPersona = p;
-    },
-    personasDir: "/tmp/nonexistent-personas",
-    isLookDisabled: () => false,
-    setLookDisabled: () => {},
-    compactNow: () => {},
-    resetChat: () => {},
   };
-  const msgOf = (text: string): ChannelMessage =>
+  const deps = {
+    getFish: () => fish,
+    ctx: {} as never,
+    mediaRoot: "/tmp/nonexistent-personas",
+    conversationBusy: () => false,
+  };
+  const conv = { id: 1, reset: async () => {} } as never;
+  const msgOf = (text: string, over: Partial<ChannelMessage> = {}): ChannelMessage =>
     ({
       platform: "qq",
       chatKey: "qq:group:10001",
@@ -152,31 +152,48 @@ test("handleAdminCommand upgrades /人格 (no-space & index) and drops /开看�
       text,
       mentionsBot: true,
       timestamp: Date.now(),
+      ...over,
     }) as ChannelMessage;
 
   // 无参数列出带序号清单
-  const listRes = handleAdminCommand(msgOf("/人格"), adminDeps as never);
-  assert.ok(listRes?.text.includes("1."));
-  assert.ok(listRes?.text.includes("2."));
+  const listRes = await runAdminCommand(deps as never, conv, msgOf("/人格"));
+  assert.ok(listRes.text.includes("1."));
+  assert.ok(listRes.text.includes("2."));
 
   // 无空格切换
-  const noSpaceRes = handleAdminCommand(msgOf("/人格昔涟"), adminDeps as never);
-  assert.ok(noSpaceRes?.text.includes("昔涟"));
-  assert.equal(currentPersona, "昔涟");
+  const noSpaceRes = await runAdminCommand(deps as never, conv, msgOf("/人格昔涟"));
+  assert.ok(noSpaceRes.text.includes("昔涟"));
+  assert.equal(store["qq:group:10001"], "昔涟");
 
-  // 序号切换（默认=1, claude=2, 昔涟=3 — 按字典序或默认置顶）
-  const idxRes = handleAdminCommand(msgOf("/人格 1"), adminDeps as never);
-  assert.ok(idxRes?.text.includes("默认"));
-  assert.equal(currentPersona, "默认");
+  // 序号切换（默认=1）
+  const idxRes = await runAdminCommand(deps as never, conv, msgOf("/人格 1"));
+  assert.ok(idxRes.text.includes("默认"));
+  assert.equal(store["qq:group:10001"], "默认");
 
-  // 好友私聊也支持 /人格 序号与无空格
-  const friendRes = handleFriendPrivateCommand(msgOf("/人格昔涟"), adminDeps as never);
+  // 好友私聊也支持 /人格 序号与无空格；非私聊 / 非自控命令一律 null（绝不触达 /压缩 等运维命令）
+  const friendRes = await runFriendPrivateCommand(deps as never, conv, msgOf("/人格昔涟", { chatKey: "qq:private:20002", kind: "private" }));
   assert.ok(friendRes?.text.includes("昔涟"));
+  assert.equal(store["qq:private:20002"], "昔涟");
+  assert.equal(
+    await runFriendPrivateCommand(deps as never, conv, msgOf("/压缩", { chatKey: "qq:private:20002", kind: "private" })),
+    null,
+    "好友私聊不触达 /压缩",
+  );
+  assert.equal(await runFriendPrivateCommand(deps as never, conv, msgOf("/人格昔涟")), null, "群聊不走好友私聊入口");
 
-  // 已移除的旧命令不再命中
-  assert.equal(handleAdminCommand(msgOf("/开看图"), adminDeps as never)?.text.includes("未知"), true);
-  assert.equal(handleAdminCommand(msgOf("/关看图"), adminDeps as never)?.text.includes("未知"), true);
-  assert.equal(handleAdminCommand(msgOf("/查询可用人格"), adminDeps as never)?.text.includes("未知"), true);
+  // 已移除的旧命令不再命中（落到 cmd_unknown 文案）
+  assert.equal((await runAdminCommand(deps as never, conv, msgOf("/开看图"))).text.includes("不认识的指令"), true);
+  assert.equal((await runAdminCommand(deps as never, conv, msgOf("/关看图"))).text.includes("不认识的指令"), true);
+  assert.equal((await runAdminCommand(deps as never, conv, msgOf("/查询可用人格"))).text.includes("不认识的指令"), true);
+
+  // 路由守卫：commands/index.ts ②g 只在「非主人 + 好友私聊白名单 + 自控命令」三重命中时放行 runFriendPrivateCommand
+  const indexSrc = readFileSync("src/commands/index.ts", "utf8");
+  assert.match(
+    indexSrc,
+    /if \(!isMaster && isPrivateChatKey\(msg\.chatKey\) && deps\.isFriendPrivate\?\.\(msg\.chatKey\) === true && isFriendPrivateSelfCommand\(msg\.text\)\) \{[\s\S]*?runFriendPrivateCommand\(deps, conv, msg\)/,
+  );
+  assert.equal(isFriendPrivateSelfCommand("/压缩"), false);
+  assert.equal(isFriendPrivateSelfCommand("/人格昔涟"), true);
 });
 
 test("loc-ratchet holds for src/commands/index.ts (<=618) and src/app/runtime.ts (<=549)", () => {

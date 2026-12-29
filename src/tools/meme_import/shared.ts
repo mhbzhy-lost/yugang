@@ -43,10 +43,6 @@ export function registerMemeImportRound(roundId: string, refs: readonly string[]
   });
 }
 
-export function memeImportManifestOf(roundId: string): MemeImportManifest | undefined {
-  return manifests.get(roundId);
-}
-
 export function memeImportRefs(roundId: string): readonly string[] {
   return manifests.get(roundId)?.refs ?? [];
 }
@@ -92,14 +88,6 @@ export function clearMemeImportRound(roundId: string): void {
 /** 派单入口为一次入库任务登记清单：宿主校验模型输出的 ref 必须落在这份清单里（jobId 白名单）。 */
 export function registerMemeImportJob(jobId: string, refs: readonly string[]): void {
   registerMemeImportRound(jobId, refs);
-}
-
-export function memeImportJobRefs(jobId: string): readonly string[] {
-  return memeImportRefs(jobId);
-}
-
-export function memeImportJobHas(jobId: string, ref: string): boolean {
-  return memeImportHas(jobId, ref);
 }
 
 /** 任务收尾（成功 / 失败 / 停机 / 取消）统一清理：清单绝不跨任务存活。 */

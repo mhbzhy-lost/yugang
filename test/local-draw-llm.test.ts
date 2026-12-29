@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { buildDrawGraph, resolveDrawRequest } from "../src/tools/draw/prepare.ts";
 import { renderPromptTemplate } from "../src/tools/draw/backends/anima-primitives.ts";
-import { Q35_POSITIVE_TEMPLATE } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import { listCharacters } from "../src/tools/characters.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
@@ -27,6 +26,13 @@ import {
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PROMPTS = { ...loadPrompts(join(ROOT, "prompt")), messages: toolMessages("look", "tags") };
+
+/** Q35 节点 7 正向模板唯一事实源 = single.json（期望值由 JSON 文本经渲染内核推导，不写死任何画质词）。 */
+const Q35_POSITIVE_TEMPLATE = String(
+  (JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35", "single.json"), "utf8")) as {
+    "7"?: { inputs?: { prompt?: unknown } };
+  })["7"]?.inputs?.prompt,
+);
 
 function okToolResponse(args: unknown, asObject = false): Response {
   return new Response(

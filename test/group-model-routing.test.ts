@@ -583,11 +583,6 @@ test("inlineVisionOn：只看该会话主模型原生识图，与 vision 角色�
   const body = /export const inlineVisionOn = \(chatKey\?: string\): boolean => \{([\s\S]*?)\n\};/.exec(stateSrc)?.[1] ?? "";
   assert.ok(body.length > 0, "应能定位 inlineVisionOn 函数体");
   assert.doesNotMatch(body, /\.vision\b/, "inlineVisionOn 不得再依赖 models.vision");
-  // 词法围栏随摘要缓存一起迁出：isInboundImageRef 的唯一归宿是 src/qq/round-images.ts，看图摘要缓存模块整链退役
-  assert.match(
-    readFileSync(join(ROOT, "src/qq/round-images.ts"), "utf8"),
-    /export function isInboundImageRef\(ref: string\): boolean/,
-    "isInboundImageRef 应迁入 src/qq/round-images.ts",
-  );
+  // 词法闸 isInboundImageRef 已随 2026-12-29 死代码瘦身退役；看图摘要缓存模块仍须整链不存在
   assert.ok(!existsSync(join(ROOT, "src/media/image-digest-cache.ts")), "看图摘要缓存模块应整链退役");
 });

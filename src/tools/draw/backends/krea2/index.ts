@@ -47,8 +47,6 @@ const SINGLE_HD_CONTRACT: ReadonlyArray<readonly [string, string]> = [
   ["97", "ImageScaleBy"],
 ];
 
-/** Hybrid 方案 Stage 1（Raw）所用模型文件；Stage 2 / fast / 高强度改图只用 Turbo。 */
-export const KREA2_RAW_MODEL_FILE = "krea2_anime_tuned_raw_fp8_scaled.safetensors";
 const HYBRID_SPLIT_STEP = 2;
 const TOTAL_STEPS = 8;
 

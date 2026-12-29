@@ -12,12 +12,6 @@ import type { BypassPayload } from "../channel/types.ts";
 
 export type { BypassPayload };
 
-/** 正向直通段：前置字符非 ASCII 字母数字（兼容中文句号等 CJK 标点紧邻、也挡住「xxpos:」误配），支持中英文冒号，段取到行尾（文本已单行归一）。 */
-export const POS_RE = /(?<![a-z0-9])pos[：:]\s*(.+)$/i;
-
-/** 负向直通段：追加到最终 negative prompt 尾部，支持任意顺序与 pos 组合。 */
-export const NEG_RE = /(?<![a-z0-9])neg[：:]\s*(.+)$/i;
-
 /** 直通段标记扫描器：大小写不敏感，只认 pos: / neg:（旧的三段 bypass 语法已彻底下线）。 */
 const ANY_BYPASS_TAG_RE = /(?<![a-z0-9])(pos|neg)[：:]\s*/gi;
 

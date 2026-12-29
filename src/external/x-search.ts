@@ -98,22 +98,6 @@ export function parseXStatusUrl(rawUrl: string): XStatusRef | undefined {
   return { handle, tweetId, canonicalUrl: `https://x.com/${handle}/status/${tweetId}` };
 }
 
-/** 任何合法的 X / Twitter 链接（不要求是推文路径）：搜索结果降级分支用。 */
-export function parseXLink(rawUrl: string): string | undefined {
-  const safe = sanitizeUrl(rawUrl);
-  if (safe === undefined) return undefined;
-  try {
-    const host = new URL(safe).hostname.toLowerCase();
-    if (!X_HOSTS.has(host)) return undefined;
-    const url = new URL(safe);
-    url.protocol = "https:";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return undefined;
-  }
-}
-
 /** 规范化 X 用户名：去空白与可选前导 @，必须 ^[A-Za-z0-9_]{1,15}$，否则 undefined。 */
 export function normalizeXAuthor(raw: string): string | undefined {
   const handle = String(raw ?? "").trim().replace(/^@/, "");

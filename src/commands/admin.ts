@@ -48,10 +48,6 @@ export interface AdminCommandResult {
 
 const PERSONA_CMD_RE = /^\/(?:切换人格|人格)(?:\s*([\s\S]*))?$/;
 
-function personaNamesOf(prompts: PromptSet): string[] {
-  return ["默认", ...Object.keys(prompts.personas ?? {}).sort((a, b) => a.localeCompare(b))];
-}
-
 /**
  * 好友白名单私聊允许的自控命令子集：仅 `/new`、`/人格` 与 `/人格 <序号/关键词>`（含无空格写法）。
  * 绝不处理 `/压缩` 等运维命令，也不输出 `cmd_unknown`。
@@ -61,54 +57,6 @@ export function isFriendPrivateSelfCommand(text: string): boolean {
   if (/^\/new$/i.test(trimmed)) return true;
   if (trimmed === "/人格" || /^\/(?:切换人格|人格)(?:\s+.+|\S+)$/.test(trimmed)) return true;
   return false;
-}
-
-/** 同步纯函数版（供单测直接核验 `/人格` 解析与已移除旧命令拦截）。 */
-export function handleAdminCommand(
-  msg: ChannelMessage,
-  deps: {
-    prompts: PromptSet;
-    personaOf: (chatKey: string) => string;
-    setPersona: (chatKey: string, persona: string) => void;
-    personasDir?: string;
-  },
-): AdminCommandResult | null {
-  const trimmed = msg.text.trim();
-  const personas = personaNamesOf(deps.prompts);
-  const m = PERSONA_CMD_RE.exec(trimmed);
-  if (m) {
-    const query = (m[1] ?? "").trim();
-    if (!query) {
-      return { text: `可用人格（回复 /人格 <序号或名称> 切换）：\n${formatNumberedPersonaList(personas)}` };
-    }
-    const matched = resolvePersonaQuery(query, personas);
-    if (matched.kind === "match") {
-      deps.setPersona(msg.chatKey, matched.persona);
-      const opener = deps.prompts.personas?.[matched.persona]?.opener;
-      return {
-        text: `已切换到人格：${matched.persona}`,
-        ...(opener ? { opener } : {}),
-      };
-    }
-    if (matched.kind === "ambiguous") {
-      return { text: `匹配到多个候选：${matched.candidates.join("、")}，请给更精确的名称或序号。` };
-    }
-    return { text: `未找到人格「${query}」，可用：\n${formatNumberedPersonaList(personas)}` };
-  }
-  return { text: `未知命令：${trimmed.split(/\s+/)[0]}` };
-}
-
-export function handleFriendPrivateCommand(
-  msg: ChannelMessage,
-  deps: {
-    prompts: PromptSet;
-    personaOf: (chatKey: string) => string;
-    setPersona: (chatKey: string, persona: string) => void;
-    personasDir?: string;
-  },
-): AdminCommandResult | null {
-  if (!isFriendPrivateSelfCommand(msg.text)) return null;
-  return handleAdminCommand(msg, deps);
 }
 
 async function runPersonaOrNewCommand(

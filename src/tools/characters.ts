@@ -273,11 +273,6 @@ function levenshtein(a: string, b: string): number {
   return prev[b.length];
 }
 
-function similarity(a: string, b: string): number {
-  const max = Math.max(a.length, b.length);
-  return max === 0 ? 0 : 1 - levenshtein(a, b) / max;
-}
-
 /** 分数 = max(token 覆盖率, 与 key/name/match 的编辑距离相似度)。 */
 function scored(raw: string): Array<{ entry: CharacterEntry; score: number }> {
   const normalized = normalizeKey(raw);
@@ -380,33 +375,6 @@ export function findShoeSection(entry: CharacterEntry): CharacterSection | undef
   return shoes.find((section) => normalizeSectionKey(section.title) === normalizeSectionKey(requireMessage(undefined, "char_shoes_default_title"))) ?? shoes[0];
 }
 
-/** 在给定段列表里命中一段：先精确比标题（去装饰符号）与 alias，再按 token 覆盖率匹配；歧义时不猜。 */
-function matchSection(sections: readonly CharacterSection[], raw: string): CharacterSection | undefined {
-  const normalized = normalizeSectionKey(raw);
-  if (normalized.length < 2) return undefined;
-  const byTitle = sections.find((section) => normalizeSectionKey(section.title) === normalized);
-  if (byTitle) return byTitle;
-  const byAlias = sections.find((section) => section.alias?.some((alias) => normalizeSectionKey(alias) === normalized));
-  if (byAlias) return byAlias;
-  const tokens = normalized.split(" ").filter((token) => token.length >= 3);
-  if (tokens.length === 0) return sections.find((section) => normalizeSectionKey(section.title).includes(normalized));
-  let best: CharacterSection | undefined;
-  let bestHits = 0;
-  let tie = false;
-  for (const section of sections) {
-    const hay = normalizeSectionKey([section.title, ...(section.alias ?? [])].join(" "));
-    const hits = tokens.filter((token) => hay.includes(token)).length;
-    if (hits > bestHits) { best = section; bestHits = hits; tie = false; }
-    else if (hits === bestHits && hits > 0) tie = true;
-  }
-  return bestHits > 0 && !tie ? best : undefined;
-}
-
-/** 命中条目内的某一段（含人物基础段与鞋段）。 */
-export function findSection(entry: CharacterEntry, raw: string): CharacterSection | undefined {
-  return matchSection(entry.sections, raw);
-}
-
 /** 底模名归一化（trim + lower-case），用于与后端 loraFamily 对齐。 */
 export function normalizeLoraFamily(base: string): string {
   return base.trim().toLowerCase();
@@ -453,11 +421,6 @@ export function sectionsInject(entry: CharacterEntry, sections: readonly Charact
   return parts.join(", ");
 }
 
-/** 指定单个服装段的机械注入串（`sectionsInject` 的单段特例，保持旧签名）。 */
-export function sectionInject(entry: CharacterEntry, section: CharacterSection): string {
-  return sectionsInject(entry, [section]);
-}
-
 /** draw 的角色部件选项：`clothes` / `shoes` 各自独立开关（永远默认 false = 只注人物特征）。 */
 export interface CharacterPartsOptions {
   readonly clothes?: boolean;
@@ -492,12 +455,6 @@ export function resolveCharacterParts(key: string, target: LoraTarget, opts: Cha
   return { ok: true, entry, resolved: lora === undefined ? { inject } : { inject, lora } };
 }
 
-/** draw 用：按目标后端/模型族解析角色注入词与可选 LoRA（可带 clothes / shoes）；未知角色或 style 组返回 undefined。 */
-export function resolveCharacter(key: string, target: LoraTarget, opts?: CharacterPartsOptions): ResolvedCharacter | undefined {
-  const lookup = resolveCharacterParts(key, target, opts);
-  return lookup.ok ? lookup.resolved : undefined;
-}
-
 /** draw 用：按目标后端/模型族解析风格可选 LoRA；未知或角色组返回 undefined。 */
 export function resolveStyle(key: string, target: LoraTarget): ResolvedStyle | undefined {
   const entry = byKey(key);
@@ -513,24 +470,9 @@ export function loraBook(key: string): { file: string; inject: string; weight: n
   return { file: entry.lora, inject: entry.inject, weight: entry.weight };
 }
 
-/** draw 用：风格 LoRA 的文件名与表内权重；角色组不可当风格挂。 */
-export function styleBook(key: string): { file: string; weight: number } | undefined {
-  const entry = byKey(key);
-  if (!entry || entry.group !== "style") return undefined;
-  return { file: entry.lora, weight: entry.weight };
-}
-
 /** tags 用：总表（可只列一组），顺序固定为 ai-girls → honkai3rd → styles。 */
 export function listCharacters(group?: EntryGroup): readonly CharacterEntry[] {
   return group === undefined ? CHARACTERS : CHARACTERS.filter((entry) => entry.group === group);
-}
-
-export function characterKeys(): readonly string[] {
-  return CHARACTERS.filter((entry) => entry.group !== "style").map((entry) => entry.key);
-}
-
-export function styleKeys(): readonly string[] {
-  return CHARACTERS.filter((entry) => entry.group === "style").map((entry) => entry.key);
 }
 
 const CJK_CHAR_RE = /[\u3400-\u9fff\u3040-\u30ff]/;

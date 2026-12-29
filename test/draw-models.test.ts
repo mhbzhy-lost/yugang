@@ -13,10 +13,16 @@ import {
   isTagOnlyDrawBackend,
   renderDrawModelGuideLines,
   resolveDrawModel,
-  resolveDrawModelByFile,
 } from "../src/tools/draw/models.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/** 按模型文件反查默认底模（等价于已退役的 resolveDrawModelByFile）：按注册顺序先到先得。 */
+const resolveDrawModelByFile = (file: string) => {
+  const trimmed = file.trim();
+  if (!trimmed) return undefined;
+  return [...DRAW_MODELS.values()].find((spec) => spec.file === trimmed);
+};
 
 test("内置 14 个底模全部可解析且精确映射到各自专属后端与模型文件", () => {
   assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");

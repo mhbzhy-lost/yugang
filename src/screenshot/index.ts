@@ -90,11 +90,6 @@ export function resetScreenshotInFlightForTest(): void {
   inFlightByGroup.clear();
 }
 
-/** 当前在途的群（只读快照；诊断 / 单测用）。 */
-export function screenshotInFlightGroups(): readonly string[] {
-  return [...inFlightByGroup];
-}
-
 export function createQqScreenshotService(deps: QqScreenshotServiceDeps): RenderQqScreenshot {
   const now = deps.now ?? Date.now;
   const maxMessagesDep = deps.maxMessages;

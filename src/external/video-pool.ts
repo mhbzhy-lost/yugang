@@ -103,11 +103,6 @@ export function videoPoolKeyOf(chatKey: string | undefined, conversationId: stri
   return chatKey !== undefined && chatKey.length > 0 ? chatKey : String(conversationId);
 }
 
-/** canonical B 站链接（宿主拼进 payload 的唯一来源，模型不写 URL；ammoVideoUrlOf 同款）。 */
-export function videoUrlOf(bvid: string): string {
-  return "https://www.bilibili.com/video/" + bvid;
-}
-
 /** 一次写池的全部输入（调用方已核验：BV 形、本轮实际看过、title/note 清洗）。 */
 export interface VideoPoolAddInput {
   bvid: string;

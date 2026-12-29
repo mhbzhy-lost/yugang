@@ -29,7 +29,6 @@ import {
   addMeme,
   backfillMissingMd5,
   findMemeByFile,
-  findMemeByMd5,
   loadMemeIndex,
   md5OfFile,
   removeMeme,
@@ -600,7 +599,7 @@ test("updateMeme：原子改 caption / 替换 tags（去重），保留 file / m
     assert.equal(saved.filter((e) => e.file === "aaaa.png").length, 1);
     assert.deepEqual(saved.find((e) => e.file === "bbbb.png"), { file: "bbbb.png", md5: "b".repeat(32), caption: "别的", tags: ["开心"], at: 2 });
     assert.equal(findMemeByFile(root, "aaaa.png")?.caption, "倒开水警告");
-    assert.equal(findMemeByMd5(root, md5)?.file, "aaaa.png");
+    assert.equal(loadMemeIndex(root).find((e) => e.md5 === md5)?.file, "aaaa.png");
 
     // 不存在的 file
     assert.deepEqual(await updateMeme({ mediaRoot: root, file: "nope.png", caption: "x" }), { status: "not_found", file: "nope.png" });
@@ -742,7 +741,7 @@ test("addMeme 遇到历史缺 md5 的条目：一次性补全、不因缺损文�
     assert.equal(again.status, "duplicate");
     if (again.status === "duplicate") assert.equal(again.entry.file, "legacy1.png");
     assert.equal(backfillMissingMd5(join(root, "memes"), loadMemeIndex(root)), false, "全部补齐后不再改动");
-    assert.equal(findMemeByMd5(root, res.entry.md5!)?.file, "legacy1.png");
+    assert.equal(loadMemeIndex(root).find((e) => e.md5 === res.entry.md5)?.file, "legacy1.png");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

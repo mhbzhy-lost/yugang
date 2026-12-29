@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import {
-  isDownloadCommandText,
   parseDownloadCommand,
   parseMechanicalDownloadOp,
   tryAcquireDownloadLock,
@@ -124,7 +123,7 @@ describe("parseDownloadCommand", () => {
       parseDownloadCommand("@鱼 /download 查队列", undefined, [{ qq: "99999", name: "鱼", kind: "bot" }], true),
       { instruction: "查队列" },
     );
-    assert.equal(isDownloadCommandText("@搬运工(20002) /download", "20002"), true);
+    assert.notEqual(parseDownloadCommand("@搬运工(20002) /download", "20002"), null, "带号 @ 形态 + 被引作者匹配仍算本命令");
   });
 
   it("rejects /downloader, mismatched @author, and plain text", () => {

@@ -19,18 +19,23 @@ import {
   listCharacters,
   loraBook,
   outfitSections,
-  resolveCharacter,
   resolveCharacterParts,
   resolveStyle,
   sameCharacterSkins,
-  sectionInject,
   sectionsInject,
-  styleBook,
   normalizeLoraFamily,
   parseCharacterEntry,
   recallCharactersForQuery,
   resolveEntryLora,
 } from "../src/tools/characters.ts";
+
+/** 旧签名兼容包装：真源为 resolveCharacterParts（ok=false 视为 undefined）。 */
+const resolveCharacter = (...args: Parameters<typeof resolveCharacterParts>) => {
+  const res = resolveCharacterParts(...args);
+  return res.ok ? res.resolved : undefined;
+};
+/** 风格条目的 LoRA 事实（file / weight）：真源为 resolveStyle（style 组专用，角色 key 返回 undefined）。 */
+const styleBook = (key: string) => resolveStyle(key, { backendId: "anima3.8b", loraFamily: "anima" })?.lora;
 
 function validRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -323,9 +328,9 @@ test("clothes / shoes 开关正交组合，每套独立皮肤自带人物、衣�
   const full = resolveCharacter("yuuka", target, { clothes: true, shoes: true })!;
   assert.equal(full.inject, `${yuuka.inject}, ${trim(sec(yuuka, "默认服装").tags)}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`);
   assert.ok(full.inject.endsWith("black ankle boots"), full.inject);
-  // sectionsInject 空列表回退 entry.inject；sectionInject 为其单段特例
+  // sectionsInject 空列表回退 entry.inject；单段即 sectionsInject(entry, [section])
   assert.equal(sectionsInject(yuuka, []), yuuka.inject);
-  assert.equal(sectionInject(yuuka, sec(yuuka, "鞋 / 默认服装")), `${yuuka.inject}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`);
+  assert.equal(sectionsInject(yuuka, [sec(yuuka, "鞋 / 默认服装")]), `${yuuka.inject}, ${trim(sec(yuuka, "鞋 / 默认服装").tags)}`);
 
   // 优香体操服独立皮肤：带独立发型与蓝色球鞋
   const yuukaGym = listCharacters("bluearchive").find((e) => e.key === "yuuka_gym")!;

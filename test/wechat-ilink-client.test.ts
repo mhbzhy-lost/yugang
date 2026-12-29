@@ -20,7 +20,6 @@ import {
   decryptAesEcb,
   encryptAesEcb,
   generateWechatUin,
-  signUploadFileKey,
 } from "../src/adapters/wechat/ilink-crypto.ts";
 import { CONTEXT_TOKEN_MAX, IlinkStateStore, type IlinkAuthRecord } from "../src/adapters/wechat/ilink-state.ts";
 import {
@@ -66,14 +65,10 @@ test("encryptAesEcb / decryptAesEcb 往返一致且与 node:crypto aes-128-ecb �
   assert.throws(() => encryptAesEcb(Buffer.from("x"), randomBytes(32)));
 });
 
-test("generateWechatUin 是 base64(十进制数字串)，signUploadFileKey 为确定性 md5 hex", () => {
+test("generateWechatUin 是 base64(十进制数字串)，且每次生成不同", () => {
   const uin = generateWechatUin();
   assert.match(Buffer.from(uin, "base64").toString("utf8"), /^\d{1,10}$/);
   assert.notEqual(generateWechatUin(), generateWechatUin());
-  const sig = signUploadFileKey("filekey-abc", 1_700_000_000_000);
-  assert.match(sig, /^[0-9a-f]{32}$/);
-  assert.equal(sig, signUploadFileKey("filekey-abc", 1_700_000_000_000));
-  assert.notEqual(sig, signUploadFileKey("filekey-abc", 1_700_000_000_001));
 });
 
 // ───────────────────────── 状态存储 ─────────────────────────

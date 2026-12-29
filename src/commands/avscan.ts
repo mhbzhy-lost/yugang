@@ -125,11 +125,6 @@ export type AvscanCooldown = ScreenshotCooldown;
 const defaultInFlight = new Set<string>();
 let sharedCooldown: AvscanCooldown = createScreenshotCooldown();
 
-/** `/avscan` 独立的进程级冷却表（与 `/截图` 的表互不影响）。 */
-export function sharedAvscanCooldown(): AvscanCooldown {
-  return sharedCooldown;
-}
-
 /** 单测隔离用：换一张干净的共享表（可注入时钟）。 */
 export function resetSharedAvscanCooldownForTest(now?: () => number): void {
   sharedCooldown = createScreenshotCooldown(now);

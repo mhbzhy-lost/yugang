@@ -1,7 +1,6 @@
 /** 可导入的轮级输入拼装入口：index.ts 与权威模板机械测试共用，无副作用。 */
 import { randomBytes } from "node:crypto";
 import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
-import { detectPromptInjection } from "../channel/prompt-guard.ts";
 import { wrapSystemReminder } from "@yugang/context";
 import { hasBiliVideoLink, hasOtherExternalHttpLink } from "../external/video-links.ts";
 import type { IncomingMessage } from "./onebot.ts";
@@ -662,23 +661,6 @@ function fenceUntrustedChat(
     wrapped.push(...tail.trusted);
   }
   return { text: wrapped.join("\n").trimEnd(), nonce };
-}
-
-export function applyGroupInjectionGuard(
-  content: string,
-  options: { messages: MessageTable; persona: string; nonce?: string },
-): string {
-  const fenced = fenceUntrustedChat(content, {
-    tag: "untrusted_group_chat",
-    messages: options.messages,
-    nonce: options.nonce,
-  });
-  if (!fenced) return content;
-
-  const personaLabel = personaLabelOf(options.persona, options.messages);
-  const anchor = renderPromptMessage(options.messages, "round_identity_anchor", { nonce: fenced.nonce, persona: personaLabel });
-
-  return appendToRoundReminderBlock(fenced.text, [anchor], fenced.nonce);
 }
 
 export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {

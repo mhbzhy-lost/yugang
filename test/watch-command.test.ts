@@ -16,7 +16,7 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
-import { isWatchCommandText, parseWatchCommand, runWatchCommand } from "../src/commands/watch.ts";
+import { parseWatchCommand, runWatchCommand } from "../src/commands/watch.ts";
 import { WatchDoc, type WatchedPerson } from "../src/store.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import type { Fish } from "../src/harness.ts";
@@ -147,10 +147,10 @@ test("解析：/关注列表 先于 /关注；/取消关注 支持引用 / @某�
   assert.equal(parseWatchCommand("关注一下我"), null);
   assert.equal(parseWatchCommand("@别人(10003) /关注 下次叫他", "10002"), null, "被引作者 @ 不匹配时不算本命令");
 
-  assert.equal(isWatchCommandText("@前辈(10002) /关注 下次叫前辈", "10002"), true);
-  assert.equal(isWatchCommandText("/关注列表"), true);
-  assert.equal(isWatchCommandText("@别人(10003) /关注 下次叫他", "10002"), false);
-  assert.equal(isWatchCommandText("帮我关注一下他"), false);
+  assert.notEqual(parseWatchCommand("@前辈(10002) /关注 下次叫前辈", "10002"), null);
+  assert.notEqual(parseWatchCommand("/关注列表"), null);
+  assert.equal(parseWatchCommand("@别人(10003) /关注 下次叫他", "10002"), null);
+  assert.equal(parseWatchCommand("帮我关注一下他"), null);
 });
 
 test("路由：手机 QQ 引用群友发 @被引作者 /关注 备注 → ①闸放行、先 scrub 再取会话、写入当前会话 WatchDoc、补 name、onWatchChanged", async () => {

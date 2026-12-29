@@ -4,7 +4,7 @@
  * 覆盖：
  *  - engagementOf 参数顺序（Critical）：engageModeOf(chatKey, groups)，runtime 接线不得颠倒；
  *  - fish.drain 的 drainableOf 谓词：掉线平台的 outbox 队列在补发时原地留着，不被 emit 的 notSent 丢掉；
- *  - 私聊入站图片与群聊同一规划（planPrivateRoundImages）：QQ / 微信私聊 inline 直读，fallback 给 look 提示；
+ *  - 私聊入站图片与群聊同一规划（planRoundImages，私聊单条即整轮）：QQ / 微信私聊 inline 直读，fallback 给 look 提示；
  *  - 私聊记忆主体按会话平台派生（formatSubjectId），不写死 qq:<号>；
  *  - QQ_ENABLED=false 时不把 MASTER_QQ / GROUPS 注入 masters / groupsByPlatform；
  *  - fs 围栏对齐 WECHAT_STATE_DIR 的绝对路径 + realpath 封禁（YUGANG_HOME 覆写、符号链接绕过）；
@@ -30,7 +30,7 @@ import type { WatchedPerson } from "../src/store.ts";
 import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import { engageModeOf } from "../src/channel/engage-mode.ts";
 import { formatSubjectId, platformOfChatKey } from "../src/channel/address.ts";
-import { planPrivateRoundImages } from "../src/qq/round-images.ts";
+import { planRoundImages } from "../src/qq/round-images.ts";
 import { withContext } from "../src/channel/debounce.ts";
 import { fenceReadablePath, isBlockedRepoPath, mastersOf } from "../src/tools/fs-shared.ts";
 import { runWatchCommand, type WatchCommandDeps } from "../src/commands/watch.ts";
@@ -170,6 +170,26 @@ test("接线守卫：runtime 给 openFish 注入 drainableOf=conversationDrainab
 
 const shrink = (_input: { file: string }): ShrinkResult => ({ ok: true, buffer: Buffer.from("compressed"), mimeType: "image/jpeg" });
 
+/**
+ * 私聊单条即整轮：与已退役的 planPrivateRoundImages 同语义，直接走存活的 planRoundImages 内核
+ * （burst 只含 anchor 自身；planRoundImages 未改动该行时按引用相等透传 anchor）。
+ */
+async function planPrivateRound(anchor: ChannelMessage, mediaRoot: string, inline: boolean) {
+  const line = { ...anchor, at: 0 } as never;
+  const plan = await planRoundImages(anchor, [line], mediaRoot, inline, prompts.messages, shrink);
+  const rewritten = plan.messages[0];
+  if (rewritten === undefined || (rewritten as unknown) === line) return { ...plan, anchor };
+  return {
+    ...plan,
+    anchor: {
+      ...anchor,
+      text: rewritten.text,
+      ...(rewritten.forward !== undefined ? { forward: rewritten.forward } : {}),
+      ...(rewritten.quoted !== undefined ? { quoted: rewritten.quoted } : {}),
+    },
+  };
+}
+
 function privateChat(platform: "qq" | "wechat", partial: Partial<ChannelMessage> = {}): ChannelMessage {
   const id = platform === "qq" ? "1001" : "wx_master";
   return {
@@ -200,7 +220,7 @@ test("私聊图片（inline）：QQ / 微信私聊的直发图都换成 [图片#
       replyIds: ["m1"],
       quoted: { id: "m1", nickname: "群友", userId: "9", text: "", images: ["inbound/q.jpg"] },
     });
-    const plan = await planPrivateRoundImages(msg, mediaRoot, true, prompts.messages, shrink);
+    const plan = await planPrivateRound(msg, mediaRoot, true);
     assert.equal(plan.lookHint, false, `${platform}：inline 模式不给 look 提示`);
     assert.equal(plan.blocks.length, 2, `${platform}：直发图 + 引用图各一个 block`);
     assert.equal(plan.numbers.get("inbound/a.jpg"), 1, `${platform}：直发图优先占 1 号`);
@@ -226,7 +246,7 @@ test("私聊图片（fallback）：保留 [图片 inbound/…] 并触发 look �
   writeFileSync(join(mediaRoot, "inbound/a.jpg"), "fixture");
   for (const platform of ["qq", "wechat"] as const) {
     const msg = privateChat(platform, { text: "[图片 inbound/a.jpg] 这是什么", images: [{ ref: "inbound/a.jpg" }] });
-    const plan = await planPrivateRoundImages(msg, mediaRoot, false, prompts.messages, shrink);
+    const plan = await planPrivateRound(msg, mediaRoot, false);
     assert.equal(plan.blocks.length, 0);
     assert.equal(plan.tags.length, 0);
     assert.equal(plan.lookHint, true, `${platform}：fallback 模式给 look 提示`);
@@ -238,7 +258,7 @@ test("私聊没图：规划是恒等（无 block、无标签、无提示），an
   const mediaRoot = tempDir("yg-private-img-none-");
   t.after(() => rm(mediaRoot));
   const msg = privateChat("wechat");
-  const plan = await planPrivateRoundImages(msg, mediaRoot, true, prompts.messages, shrink);
+  const plan = await planPrivateRound(msg, mediaRoot, true);
   assert.equal(plan.anchor, msg, "无图时 anchor 应是同一引用");
   assert.equal(plan.blocks.length, 0);
   assert.equal(plan.tags.length, 0);

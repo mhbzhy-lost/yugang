@@ -9,11 +9,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { anima38bWanBackend, ANIMA38B_WAN_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b-wan/index.ts";
 import { DRAW_BACKEND_IDS, CONFIGURABLE_DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { DRAW_MODEL_ALIASES, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
+import { DRAW_MODEL_ALIASES, DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import { buildAnimaCatalogVars } from "../src/tools/draw/local-llm.ts";
 import { buildDrawGraph, resolveDrawRequest } from "../src/tools/draw/prepare.ts";
 
 const VALID_REF = "yugang-ref-12345678-1234-1234-1234-1234567890ab.png";
+
+/** 按模型文件反查默认底模（等价于已退役的 resolveDrawModelByFile）：按注册顺序先到先得。 */
+const resolveDrawModelByFile = (file: string) => {
+  const trimmed = file.trim();
+  if (!trimmed) return undefined;
+  return [...DRAW_MODELS.values()].find((spec) => spec.file === trimmed);
+};
 
 test("anima3.8b-wan 元信息、能力声明、尺寸守卫（C1/S1）与隔离注册（Review Focus 1 & 5）", () => {
   assert.equal(anima38bWanBackend.id, "anima3.8b-wan");

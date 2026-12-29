@@ -36,7 +36,6 @@ import {
 } from "../src/screenshot/fetch-messages.ts";
 import {
   SCREENSHOT_FILE_RE,
-  SCREENSHOT_MAX_FILES,
   SCREENSHOT_RETENTION_MS,
   ScreenshotRenderError,
   cleanupScreenshots,

@@ -82,7 +82,7 @@ const ANNOTATION_RE = /\/\/\s*literal-guard:\s*(\S+)(?:[ \t]+([^\n]*))?/;
 const LOG_CALLEE_RE =
   /^(?:console\.\w+|[\w$]+\.logger\.\w+|[\w$]+\.(?:log|warn|info|debug|trace|error)|log[A-Z]\w*|log|warn|info|debug|trace)$/;
 
-export const ALLOW_FILE = new URL("./literal-guard.allow.json", import.meta.url);
+const ALLOW_FILE = new URL("./literal-guard.allow.json", import.meta.url);
 
 /**
  * 文件级纯非模型域：仅限审计确认不进任何 LLM 输入的文件。新增条目必须写明理由并经人工审查。
@@ -151,7 +151,7 @@ export function validateAllowEntries(entries: readonly AllowEntry[]): void {
   }
 }
 
-export function sha1Literal(text: string): string {
+function sha1Literal(text: string): string {
   return createHash("sha1").update(text.trim()).digest("hex");
 }
 
@@ -170,7 +170,7 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${pattern}$`);
 }
 
-export function isExemptNonModelFile(relPath: string): boolean {
+function isExemptNonModelFile(relPath: string): boolean {
   return EXEMPT_NON_MODEL_FILES.some((e) => globToRegExp(e.glob).test(relPath));
 }
 
@@ -285,7 +285,7 @@ function isSyntacticallyExcluded(node: ts.StringLiteralLike, sf: ts.SourceFile):
 }
 /** 模型边界层：这里的异常文案可能被 catch 后原样回给模型，不得享受异常消息豁免。 */
 const STRICT_BOUNDARY_PREFIXES = ["src/tools/", "src/worker/", "src/subagents/"];
-export const MODEL_BOUNDARY_PREFIXES = [...STRICT_BOUNDARY_PREFIXES, "src/external/", "src/media/", "src/browser/"];
+const MODEL_BOUNDARY_PREFIXES = [...STRICT_BOUNDARY_PREFIXES, "src/external/", "src/media/", "src/browser/"];
 /** 外围域里会被 catch 后把 message 原样回给模型 / 子代理的错误类：其文案按模型可见文本从严。 */
 const MODEL_FACING_ERROR_CLASSES = new Set(["ImageFetchError"]);
 function isModelFacingThrow(node: ts.ThrowStatement): boolean {

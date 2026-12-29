@@ -13,7 +13,6 @@ export type WorkerOutboxItem = Record<string, unknown>;
 export type WorkerTriggerSnapshot = Record<string, unknown>;
 export type WorkerVideoPoolEntry = Record<string, unknown>;
 
-export type WorkerGuideTopic = "meme" | "eh" | "download" | string;
 export type WorkerDeliveryMode = "direct" | "inject";
 
 export interface WorkerCapabilityPolicy {
@@ -49,8 +48,6 @@ export interface WorkerPolicyInput {
   readonly screenshotAvailable?: boolean;
   readonly recallAvailable?: boolean;
 }
-
-export interface WorkerRunUsage extends SubagentUsageEntry {}
 
 export interface WorkerRunInput {
   readonly conversationId: string;

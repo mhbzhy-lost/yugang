@@ -35,7 +35,6 @@ export function drawModelKeyOfBackend(backendId: string): string | undefined {
 
 /** 画师 `draw` 允许输出的顶层键（11 键）；`model` / `style` / RS 双人键一律剔除。 */
 export const CLOUD_DRAW_ARG_KEYS = ["layout_prompt", "prompt", "description", "ratio", "ref", "hd", "fast", "characters", "character", "clothes", "shoes"] as const;
-export type CloudDrawArgKey = (typeof CLOUD_DRAW_ARG_KEYS)[number];
 
 /** `ref` 入参归一化：trim、去首尾方括号；空值归一为 undefined。 */
 export function normalizeRefInput(raw: string | undefined): string | undefined {

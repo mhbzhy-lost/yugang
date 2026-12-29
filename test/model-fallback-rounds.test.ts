@@ -423,7 +423,7 @@ test("Review Focus #2 & #1：多模态主模型轮内降级纯文本兜底（剥
     assert.equal(c.inlineDuringRun, false, "切到纯文本兜底期间 inlineVisionOn 必须为 false 以解锁 look");
   }
 
-  // 2) conv 上的已落盘 entry 已被 stripRoundImages 剥离图片块
+  // 2) conv 上的已落盘 entry 已被 stripRoundImagesWithStatus 剥离图片块
   const view = await conv.context(ctx);
   for (const contrib of view.contributions) {
     assert.equal(hasImageInMessages(contrib), false, "落盘 entry 的 image block 必须已被剥离");

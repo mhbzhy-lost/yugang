@@ -13,7 +13,6 @@ import {
   renderPromptTemplate,
 } from "../src/tools/draw/backends/anima-primitives.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
-import { KREA2_RAW_MODEL_FILE } from "../src/tools/draw/backends/krea2/index.ts";
 import {
   RATIO_SIZES as ANIMA2B_V30_RATIO_SIZES,
   validateAnima2bV30AccelInvariants,
@@ -23,6 +22,9 @@ import type { DrawBackend, DrawBuildRequest } from "../src/tools/draw/backends/t
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BACKENDS_DIR = join(ROOT, "src", "tools", "draw", "backends");
+
+/** krea2 Hybrid Stage 1（Raw）所用模型文件（工作流 JSON 唯一事实源）。 */
+const KREA2_RAW_MODEL_FILE = "krea2_anime_tuned_raw_fp8_scaled.safetensors";
 
 const SINGLE_FILES = ["single-fast.json", "single.json", "single-hd.json"] as const;
 const MULTI_FILES = ["multi-fast.json", "multi.json", "multi-hd.json"] as const;

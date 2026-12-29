@@ -7,13 +7,6 @@
  * 加一项能力 = src/tools/<name>/ 放 TOOL.md + tool.ts，并在 loader 的 factory 名单里加一行；
  * 没有 shell、没有通用文件读取、没有 MCP —— 模型只能调注册表里列出的函数。
  */
-import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { loadToolSurface, type ToolSurface } from "./loader.ts";
-import type { ToolPackageDeps } from "./types.ts";
 
 export { loadToolSurface, type ToolSurface } from "./loader.ts";
-
-/** 便捷入口：只拿注册对象（等价于 loadToolSurface(deps).tools）。 */
-export async function createTools(deps: ToolPackageDeps): Promise<readonly ToolRegistration[]> {
-  return (await loadToolSurface(deps)).tools;
-}

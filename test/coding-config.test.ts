@@ -105,10 +105,9 @@ function makeConfigTool(modelsPath: string, credentialsPath: string) {
 
 /* ───────────── models.coding 角色 ───────────── */
 
-test("models.coding：角色登记——FALLBACK_ROLES / SUBAGENT_DIALOGUE_ROLE_IDS / SUBAGENT_MODEL_ROLES / GROUP_ROLES / MODEL_ROLES 均含 coding，缺省回落链 coding → main", () => {
+test("models.coding：角色登记——FALLBACK_ROLES / SUBAGENT_DIALOGUE_ROLE_IDS / GROUP_ROLES / MODEL_ROLES 均含 coding，缺省回落链 coding → main", () => {
   assert.ok(schema.FALLBACK_ROLES.includes("coding" as never), "FALLBACK_ROLES 应含 coding");
   assert.ok(modelConfig.SUBAGENT_DIALOGUE_ROLE_IDS.includes("coding"), "SUBAGENT_DIALOGUE_ROLE_IDS 应含 coding");
-  assert.ok(modelConfig.SUBAGENT_MODEL_ROLES.includes("coding"), "SUBAGENT_MODEL_ROLES 应含 coding");
   assert.ok(modelConfig.GROUP_ROLES.includes("coding" as never), "GROUP_ROLES（config 工具 ROLES 白名单）应含 coding");
   assert.ok(modelConfig.MODEL_ROLES.includes("coding"), "MODEL_ROLES 应含 coding");
   assert.deepEqual([...modelConfig.SUBAGENT_ROLE_FALLBACK_CHAIN.coding], ["main"], "coding 缺省回落终点为 main");

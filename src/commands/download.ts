@@ -169,15 +169,6 @@ export function parseDownloadCommand(
   return { instruction: (match[1] ?? "").trim() };
 }
 
-export function isDownloadCommandText(
-  text: string,
-  quotedUserId?: string,
-  mentions?: readonly ChannelMention[],
-  mentionsBot?: boolean,
-): boolean {
-  return parseDownloadCommand(text, quotedUserId, mentions, mentionsBot) !== null;
-}
-
 export function sharedDownloadInFlight(): Set<string> {
   return SHARED_DOWNLOAD_IN_FLIGHT;
 }

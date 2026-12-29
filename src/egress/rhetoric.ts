@@ -111,14 +111,8 @@ const STOCK_HYPERBOLE_METAPHOR_RE =
 /** 否定-肯定换喻里的设喻特征：量词喻体、套路喻体词或夸张死喻。 */
 const NEG_POS_VEHICLE_RE =
   new RegExp(`(?:[一这那][${ANALOGY_QUANTIFIER}])|(?:${STOCK_VEHICLE_RE.source.slice(3, -1)})|(?:${STOCK_HYPERBOLE_METAPHOR_RE.source.slice(3, -1)})|(?:成精)`, "u");
-const NORM_STRIP_RE = /[\s\p{P}~～]+/gu;
-
 function cjkOf(text: string): string {
   return text.match(/[\u4e00-\u9fff]+/g)?.join("") ?? "";
-}
-
-function normForParrot(text: string): string {
-  return text.replace(NORM_STRIP_RE, "").toLowerCase();
 }
 
 function hasCommonSubstring(a: string, b: string, minLen: number): boolean {
@@ -228,18 +222,3 @@ export function detectForcedMetaphor(
   return null;
 }
 
-export function isParrotingExample(
-  text: string,
-  forbidBubbles: readonly string[],
-): boolean {
-  if (forbidBubbles.length === 0) return false;
-  const normText = normForParrot(text);
-  const cjkText = cjkOf(text);
-  for (const bubble of forbidBubbles) {
-    const normBubble = normForParrot(bubble);
-    if (normBubble.length > 0 && normText === normBubble) return true;
-    const cjkBubble = cjkOf(bubble);
-    if (cjkBubble.length >= 6 && hasCommonSubstring(cjkText, cjkBubble, 6)) return true;
-  }
-  return false;
-}

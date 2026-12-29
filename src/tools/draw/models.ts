@@ -157,23 +157,9 @@ const DRAW_MODELS_BY_ALIAS: ReadonlyMap<string, DrawModelSpec> = new Map(
   SPECS.flatMap((spec) => (DRAW_MODEL_ALIASES[spec.key] ?? []).map((alias) => [alias.toLowerCase(), spec] as const)),
 );
 
-/** 按模型文件反查默认底模：先到先得（DeltaMix 3.8B V8.safetensors 始终映射回 anima3.8b）。 */
-const DRAW_MODELS_BY_FILE: ReadonlyMap<string, DrawModelSpec> = (() => {
-  const map = new Map<string, DrawModelSpec>();
-  for (const spec of SPECS) {
-    if (!map.has(spec.file)) map.set(spec.file, spec);
-  }
-  return map;
-})();
-
 export function resolveDrawModel(key: string): DrawModelSpec | undefined {
   const trimmed = key.trim();
   if (!trimmed) return undefined;
   return DRAW_MODELS.get(trimmed) ?? DRAW_MODELS_BY_ALIAS.get(trimmed.toLowerCase());
 }
 
-export function resolveDrawModelByFile(file: string): DrawModelSpec | undefined {
-  const trimmed = file.trim();
-  if (!trimmed) return undefined;
-  return DRAW_MODELS_BY_FILE.get(trimmed);
-}

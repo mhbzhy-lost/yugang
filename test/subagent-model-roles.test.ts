@@ -104,7 +104,6 @@ const modelConfig = await import("../src/model/config.ts");
 const {
   FALLBACK_ROLES,
   GROUP_ROLES,
-  SUBAGENT_MODEL_ROLES,
   loadFishModels,
   resolveGroupModels,
   resolveSubagentModelChain,
@@ -141,14 +140,11 @@ function scratch(t: { after: (fn: () => void) => void }, models: Record<string, 
   return { modelsPath, credentialsPath };
 }
 
-test("角色表登记：FALLBACK_ROLES / GROUP_ROLES / SUBAGENT_MODEL_ROLES 覆盖 6 个新角色", () => {
+test("角色表登记：FALLBACK_ROLES / GROUP_ROLES 覆盖 6 个新角色", () => {
   for (const role of NEW_ROLES) {
     assert.ok((FALLBACK_ROLES as readonly string[]).includes(role), `FALLBACK_ROLES 应含 ${role}`);
     assert.ok((GROUP_ROLES as readonly string[]).includes(role), `GROUP_ROLES 应含 ${role}`);
   }
-  assert.deepEqual([...SUBAGENT_MODEL_ROLES].filter((r) => (NEW_ROLES as readonly string[]).includes(r)).sort(), [...NEW_ROLES].sort());
-  assert.ok(SUBAGENT_MODEL_ROLES.includes("drawer"), "drawer 既是既有角色也是子代理角色");
-  assert.ok(!SUBAGENT_MODEL_ROLES.includes("main") && !SUBAGENT_MODEL_ROLES.includes("browser"), "main / browser 只作回落跳板");
 });
 
 test("loadFishModels 接受 models.{worker,news,research,eh,sandbox,repo}、fallbacks.* 与 byGroup[g].*（null | [] 显式清空）", (t) => {
@@ -224,7 +220,7 @@ test("resolveSubagentModelChain：仅配 main 时全部角色回落 main（含 m
   });
   const sel = loadFishModels({ modelsPath, credentialsPath });
   const resolved = resolveGroupModels(sel, "qq:group:10001");
-  for (const role of SUBAGENT_MODEL_ROLES) {
+  for (const role of [...NEW_ROLES, "coding", "drawer"] as const) {
     assert.deepEqual(keys(resolveSubagentModelChain(resolved, role)), ["p-main/m-main", "p-worker/m-worker"], `${role} 应回落 main 链`);
   }
 });

@@ -534,7 +534,7 @@ function entryTimestamp(entry: { kind: string; model?: unknown; data?: unknown }
  * entry 在活跃链，重放成噪音）在这里显式跳过，不进记忆抽取也不进尾巴。
  */
 /** 最近一次有效普通模型请求的实际上下文：input + cacheRead；跳过 error / aborted 与零 usage 条目。 */
-function latestRequestTokensFromView(view: ContextView): number | undefined {
+export function latestRequestTokensFromView(view: ContextView): number | undefined {
   for (let i = view.entries.length - 1; i >= 0; i--) {
     const entry = view.entries[i]!;
     if (entry.kind === LEGACY_SPEAKER_REPLY_KIND) continue;
@@ -554,10 +554,6 @@ function latestRequestTokensFromView(view: ContextView): number | undefined {
   return undefined;
 }
 
-export async function latestRequestTokens(conversation: Conversation): Promise<number | undefined> {
-  return latestRequestTokensFromView(await conversation.context(ctx));
-}
-
 export function renderCountedEntriesFromView(
   view: ContextView,
   self: { nickname: string; userId: string } = { nickname: "Elysia", userId: "" },
@@ -566,21 +562,14 @@ export function renderCountedEntriesFromView(
   const counted: CountedEntry[] = [];
   const groupLine = (text: string): string => renderPromptMessage(messages, "compact_group_speaker_line", { text });
   const selfLine = (text: string): string => renderPromptMessage(messages, "compact_self_speaker_line", { text });
-  let spokeInCurrentTurn = false;
-  const pendingReactCallIds = new Set<string>();
-
   for (const entry of view.entries) {
       // fish.speaker_reply：Speaker 发言已由 fish.outbound（recordTranscript）单独入账，此处显式跳过防双计（S1）
       if (entry.kind === LEGACY_SPEAKER_REPLY_KIND) continue;
       if (isEmptyErrorAssistant(entry)) continue;
       if (entry.kind === "pi.reset") {
-        spokeInCurrentTurn = false;
-        pendingReactCallIds.clear();
         continue;
       }
       if (entry.kind === "pi.user" || entry.kind === MEMORY_INBOUND_KIND) {
-        spokeInCurrentTurn = false;
-        pendingReactCallIds.clear();
         const rawText = entryText(entry.model);
         const text = stripHostRecallTail(rawText);
         const projection = historyInputProjection(rawText);
@@ -602,8 +591,6 @@ export function renderCountedEntriesFromView(
           ...(speaker ? { speaker } : digestSpeakers.length > 0 ? { speakers: digestSpeakers } : {}),
         });
       } else if (entry.kind === MEMORY_ENGAGE_KIND) {
-        spokeInCurrentTurn = false;
-        pendingReactCallIds.clear();
         // 自由拍（fish.engage_tick）：优先用 data.streamDigest 还原极短触发轮的群友发言与活跃成员；
         // 旧格式条目继续从正文提取消息行；空拍/纯自主浏览无消息行时 lines 仍为空。
         const rawText = entryText(entry.model);
@@ -627,8 +614,6 @@ export function renderCountedEntriesFromView(
           ...(speakers.length > 0 ? { speakers } : {}),
         });
       } else if (entry.kind === MEMORY_WORKER_KIND || entry.kind === MEMORY_SUBAGENT_RESULT_KIND) {
-        spokeInCurrentTurn = false;
-        pendingReactCallIds.clear();
         // worker_round / subagent_result：宿主任务帧不是群友原话，计入阈值与换页尾巴，不进记忆抽取输入
         const text = entryText(entry.model);
         const projection = historyInputProjection(text);
@@ -640,7 +625,6 @@ export function renderCountedEntriesFromView(
           tailAttachments: projection.attachments,
         });
       } else if (entry.kind === "fish.outbound") {
-        spokeInCurrentTurn = true;
         const data = entry.data as { items?: string[]; media?: string; voice?: string; key?: string; at?: unknown; messageId?: number | string } | undefined;
         const rawItems = (data?.items ?? []).filter((text): text is string => typeof text === "string" && text.trim().length > 0);
         const media = typeof data?.media === "string" ? data.media.trim() : "";
@@ -671,31 +655,6 @@ export function renderCountedEntriesFromView(
           at: typeof data?.at === "number" ? data.at : undefined,
           tailMessages,
         });
-      } else if (entry.kind === "pi.tool-result") {
-        const models = Array.isArray(entry.model) ? entry.model : [entry.model];
-        for (const raw of models) {
-          const msg = raw as { toolCallId?: unknown; toolName?: unknown; isError?: unknown } | undefined;
-          if (msg?.toolName === "read_stream" || msg?.toolName === "grep_stream") continue;
-          const callId = typeof msg?.toolCallId === "string" ? msg.toolCallId : undefined;
-          if (callId && pendingReactCallIds.delete(callId) && msg?.isError !== true) {
-            spokeInCurrentTurn = true;
-          }
-        }
-      } else if (entry.kind === "pi.assistant") {
-        if (Array.isArray(entry.model)) {
-          for (const message of entry.model) {
-            const content = (message as { content?: unknown }).content;
-            if (!Array.isArray(content)) continue;
-            for (const block of content) {
-              const tc = block as { type?: unknown; name?: unknown; id?: unknown } | undefined;
-              if (tc?.type === "toolCall" && tc.name === "react" && typeof tc.id === "string") {
-                pendingReactCallIds.add(tc.id);
-              }
-            }
-          }
-        }
-        // Speaker 自反馈（fish.speaker_reply）是 assistant 角色的被动条目：我方发言已由 fish.outbound 单独入账，
-        // 这里不计数、不进尾巴，避免换页尾巴双计（S1）。
       }
     }
 

@@ -9,7 +9,7 @@
  *
  * 本模块零外部依赖、零网络、零日志，纯函数；密钥材料绝不出现在返回的字符串里（除 hex 形态本身）。
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomInt } from "node:crypto";
 
 const AES_BLOCK = 16;
 const KEY_BYTES = 16;
@@ -67,7 +67,3 @@ export function generateWechatUin(): string {
   return Buffer.from(String(randomInt(0, 2 ** 32)), "utf8").toString("base64");
 }
 
-/** 上传 filekey 签名：md5(filekey + 时间戳毫秒) 的 hex。 */
-export function signUploadFileKey(fileKey: string, timestampMs: number): string {
-  return createHash("md5").update(`${fileKey}${timestampMs}`).digest("hex");
-}

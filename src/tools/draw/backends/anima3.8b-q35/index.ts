@@ -89,13 +89,6 @@ const FACE_DETAILER_NODE_ID = "213";
 const ROLE_LORA_NODE_ID = "310";
 const SAGE_ATTENTION_NODE_ID = "901";
 
-/**
- * single.json 的正向模板 / 负向基线，直接派生自该工作流 JSON（仅供外部与单测引用；fast / hd 各以其自身 JSON 为准）。
- * 本文件严禁出现任何具体画质词 / 负向词字面量：调词只改 JSON，零 TS 改动。
- */
-export const Q35_POSITIVE_TEMPLATE = String(SINGLE_TEMPLATE[POSITIVE_NODE_ID]?.inputs.prompt);
-export const Q35_NEGATIVE_BASELINE = String(SINGLE_TEMPLATE[NEGATIVE_NODE_ID]?.inputs.prompt);
-
 const FAST_WIDTH = 912;
 const FAST_HEIGHT = 1216;
 /** fast 基准画布 912×1216 = 1,108,992 px（≈1.11 MP）；其他画幅按此面积等比 16 对齐压缩。 */

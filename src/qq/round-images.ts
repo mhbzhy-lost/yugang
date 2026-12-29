@@ -5,7 +5,7 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import type { BurstMessage } from "../channel/debounce.ts";
-import { extractGifFramesAsync, GIF_FRAME_LONG_SIDE, type GifFramePlan } from "../media/gif-frames.ts";
+import { extractGifFramesAsync, type GifFramePlan } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import {
   gifCompressedTagOf,
@@ -19,7 +19,6 @@ import {
 } from "./model-input.ts";
 
 export type MatchSameSentFn = (realPath: string) => Promise<SameAsSentMeta | undefined>;
-import { hasInvisibleChars } from "../lib/redact.ts";
 
 // inline 直读（该会话主模型原生识图）时静态图应全部直读（主人裁定 2026-11-06：不再为省额度强制 look 转述），
 // 上限只为防一轮几十张图把上下文撑爆；GIF 同样参与编号（算 1 张），帧数另算
@@ -153,25 +152,6 @@ async function mapConcurrent<T, R>(
 /** 允许 inline 读图的顶层目录（相对 mediaRoot）：`inbound` = 入站落盘图；`meme-inbox` = 主人待收表情目录
  *  （dispatch_meme_ingest 的 fromInbox 路径复用本管线，AGENTS.md 规定它只扫 `<MEDIA_ROOT>/meme-inbox/` 的直系图片）。 */
 const INLINE_REF_ROOTS: ReadonlySet<string> = new Set(["inbound", "meme-inbox"]);
-
-const INBOUND_REF_PREFIX = "inbound/";
-
-/** 入站引用内禁止出现的字符：反斜杠、C0/C1 控制字符、任意空白、半角 / 全角冒号（无 /g，可对同一串反复 test）。 */
-const INBOUND_REF_FORBIDDEN_CHARS_RE = /[\\\u0000-\u001F\u007F-\u009F\s:：]/;
-
-/**
- * 是否为规范化的 `inbound/<path>` 相对引用（QQ 适配器落盘到 `<mediaRoot>/inbound/` 的群图）——群聊旁听裁判收集 / 渲染附图占位的
- * 唯一词法闸：`meme-inbox/*`（主人待收目录）/ `browser/*` / `gen/*` 等非入站目录，以及 `..` / `.` / 空段 / 反斜杠 / NUL /
- * 控制字符 / 空白 / 零宽 bidi / 半角与全角冒号一律拒（冒号是为杜绝 `inbound/x.jpg：假摘要` 这类把尾缀塞进 ref 的伪造形态）。
- * 只做词法判定（零 I/O）：realpath / 符号链接 / 普通文件围栏由调用方在读盘前另行经 `resolveInlineImageRef` 核验。
- */
-export function isInboundImageRef(ref: string): boolean {
-  if (typeof ref !== "string" || !ref.startsWith(INBOUND_REF_PREFIX)) return false;
-  if (INBOUND_REF_FORBIDDEN_CHARS_RE.test(ref) || hasInvisibleChars(ref)) return false;
-  const path = ref.slice(INBOUND_REF_PREFIX.length);
-  if (path.length === 0) return false;
-  return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
-}
 
 /** 图片引用围栏（F-8d87735b4e85）：群友正文手打的 `[图片 inbound/../gen/x.png]` 也会经 planRoundImages 进到这里，
  *  所以引用一律当不可信——① 必须是 `<root>/<path>` 且 root ∈ INLINE_REF_ROOTS；② 必须是 posix 规范形
@@ -401,49 +381,3 @@ export async function planRoundImages(
   return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, lookHint, messages: rewritten };
 }
 
-/** 私聊轮可做图片规划锚点的最小形状（QQ IncomingMessage 与平台无关 ChannelMessage 都满足）。 */
-export type PrivateRoundAnchor = Pick<
-  BurstMessage,
-  "text" | "userId" | "nickname" | "mentionsBot" | "replyIds" | "quoted" | "forward" | "messageId" | "arrivalSeq"
-> & { images: readonly IncomingMessage["images"][number][] };
-
-/**
- * 私聊轮（单条消息即整轮）的图片规划：与群聊 flushBurst 走同一条 planRoundImages 管线——inline 模式把
- * 直发图 / 引用图 / 被引合集子图统一换成 [图片#N] 编号 + 末尾压缩图标签与 image block，主模型直读；
- * fallback 模式保留 [图片 inbound/…] 并给 look 提示。返回重写后的 anchor（正文与引用里的图已换编号），
- * 供 withContext 的私聊分支渲染（引用原文按 imageNumbers 对齐）。平台无关：QQ / 微信私聊一视同仁。
- */
-export async function planPrivateRoundImages<M extends PrivateRoundAnchor>(
-  anchor: M,
-  mediaRoot: string,
-  inline: boolean,
-  messages: MessageTable,
-  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
-  chatRoot?: string,
-  matchSameSent?: MatchSameSentFn,
-): Promise<RoundImagePlan & { anchor: M }> {
-  // 单条消息即整轮：planRoundImages 只读 text / quoted / forward，at 只是 BurstMessage 的必填形态位
-  const line: BurstMessage = { ...anchor, at: 0 };
-  const plan = await planRoundImages(
-    anchor,
-    [line],
-    mediaRoot,
-    inline,
-    messages,
-    shrink,
-    undefined,
-    undefined,
-    chatRoot,
-    matchSameSent,
-  );
-  // planRoundImages 没改动时返回的是我们传入的 line：此时 anchor 原样透传（引用相等）
-  const rewrittenLine = plan.messages[0];
-  if (rewrittenLine === undefined || rewrittenLine === line) return { ...plan, anchor };
-  const rewritten: M = {
-    ...anchor,
-    text: rewrittenLine.text,
-    ...(rewrittenLine.forward !== undefined ? { forward: rewrittenLine.forward } : {}),
-    ...(rewrittenLine.quoted !== undefined ? { quoted: rewrittenLine.quoted } : {}),
-  };
-  return { ...plan, anchor: rewritten };
-}

@@ -113,7 +113,6 @@ export const ANIMA38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [number, 
 export const ANIMA38B_DEFAULT_STYLE_SUFFIX =
   "anime, official art, illustration, masterpiece, best quality, absurdres, highres, score_7";
 
-const UNET_NODE_ID = "1";
 const SAGE_ATTENTION_NODE_ID = "901";
 const FIRST_BLOCK_CACHE_NODE_ID = "902";
 const FAST_TARGET_PIXELS = 864 * 1152;

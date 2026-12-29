@@ -22,7 +22,6 @@ export const RENDER_PATH = "/render/qq-messages";
 export const RENDER_TIMEOUT_MS = 20_000;
 export const RENDER_RESPONSE_MAX_BYTES = 10 * 1024 * 1024;
 export const SCREENSHOT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-export const SCREENSHOT_MAX_FILES = 200;
 /** 产物相对 MEDIA_ROOT 的子目录（OutboundPayload.media / say_media ref 的前缀）。 */
 export const SCREENSHOT_MEDIA_REF_DIR = "screenshots";
 /** 截图成品命名：13 位毫秒时间戳 - 8 位十六进制随机 - .png（清理只认这个形态）。 */

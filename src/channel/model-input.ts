@@ -25,12 +25,6 @@ export const MESSAGE_LIST_END = "> 消息结束";
 
 export type MessageTable = Readonly<Record<string, string>>;
 
-/** 一轮 user 输入的组成件（T2 接线用）：一个 text block 与按编号在后的压缩 image blocks。 */
-export interface MessageBlockParts {
-  text: string;
-  images: readonly string[];
-}
-
 export interface ModelMessage {
   messageId?: number | string;
   userId: string | number;

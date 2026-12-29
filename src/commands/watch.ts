@@ -98,10 +98,6 @@ export function parseWatchCommand(text: string, quotedUserId?: string): ParsedWa
   return withTarget({ action: "add", note: numeric.note }, mention.token ?? numeric.token ?? quotedToken);
 }
 
-export function isWatchCommandText(text: string, quotedUserId?: string): boolean {
-  return parseWatchCommand(text, quotedUserId) !== null;
-}
-
 /**
  * 执行 `/关注` 命令并返回回执文案（校验不过也以文案返回，由路由统一入 outbox）。
  * 目标号优先取正文里的号码 token，其次路由按 `msg.atOthers[0]`（引用 / @ 某人时机器给出）。

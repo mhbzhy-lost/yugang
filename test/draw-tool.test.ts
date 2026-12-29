@@ -1485,7 +1485,12 @@ test("主鱼 draw 双槽端到端：description 随 11 键参数进入内核—�
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
-  const { anima38bQ35Backend, Q35_POSITIVE_TEMPLATE } = await import("../src/tools/draw/backends/anima3.8b-q35/index.ts");
+  const { anima38bQ35Backend } = await import("../src/tools/draw/backends/anima3.8b-q35/index.ts");
+  // 节点 7 正向模板唯一事实源 = single.json（期望值由 JSON 文本经渲染内核推导，不写死任何画质词）
+  const Q35_POSITIVE_TEMPLATE = String(
+    (JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35", "single.json"), "utf8")) as Graph)["7"]
+      ?.inputs.prompt,
+  );
   const { anima2bV30Backend } = await import("../src/tools/draw/backends/anima2b-v30/index.ts");
   const capturedGraphs: Graph[] = [];
   const conv = "conv-description-e2e";

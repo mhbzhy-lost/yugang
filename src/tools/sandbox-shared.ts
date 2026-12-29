@@ -5,7 +5,6 @@
  *  - fish 与 yugang-sandbox 共享绑定挂载 `./var/sandbox/<chatDir>/`，同会话所有临时静态数据与 Agent 零拷贝互读互写；
  *  - 彻底删除跨容器二进制搬运（autoStageMediaForSandbox / isBlockedImportPath* / resolveImportSource）与销毁/导出兼容壳。
  */
-import { isAbsolute } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { chatSandboxDirOf } from "../channel/chat-sandbox.ts";
 import { createSandboxClient, SandboxClientError, type SandboxClient } from "../sandbox/client.ts";
@@ -41,24 +40,6 @@ export function normalizeImportSource(raw: string): string {
   const wrapped = /^\[(.*)\]$/s.exec(source);
   if (wrapped) source = wrapped[1]!.trim();
   return source.replace(/^图片(?:#\d+)?\s+/, "").trim();
-}
-
-/** 沙盒相对路径的结构校验（导出 / 产物内嵌共用）：绝对路径、`..`、`.`、反斜杠、NUL、空段一律拒绝。 */
-export function validateExportPath(raw: string): string {
-  const path = typeof raw === "string" ? raw.trim() : "";
-  const segments = path.split("/").filter((segment) => segment.length > 0);
-  if (
-    path.length === 0 ||
-    isAbsolute(path) ||
-    path.includes("\0") ||
-    path.includes("\\") ||
-    path.endsWith("/") ||
-    segments.length === 0 ||
-    segments.some((segment) => segment === ".." || segment === ".")
-  ) {
-    throw new Error("sandbox_export_path");
-  }
-  return segments.join("/");
 }
 
 // =====================================================================================

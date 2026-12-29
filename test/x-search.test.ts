@@ -3,7 +3,7 @@
  *
  * 全部注入 mock fetch / mock 文件，不发真实外网请求、不需要真实 key：
  *  - resolveXSearchProxy：X_SEARCH_PROXY > HTTPS_PROXY > https_proxy > 容器/宿主默认，非法值跳过；
- *  - parseXStatusUrl / parseXLink / normalizeXAuthor / buildXSearchQuery：主机白名单、路径形态、规范化与拒绝边界；
+ *  - parseXStatusUrl / normalizeXAuthor / buildXSearchQuery：主机白名单、路径形态、规范化与拒绝边界；
  *  - fetchFxTweet：字段清洗（正文无内嵌 URL、媒体只报数量）、业务码/HTTP/非 JSON 错误分类、取消；
  *  - fetchSyndicationTimeline：__NEXT_DATA__ 解析、字段清洗、错误分类、强制代理不直连；
  *  - resolveGeminiSearchConfig：优先 cliproxyapi-gemini、回退 google-generative-ai、缺 key / 坏文件返回 undefined；
@@ -32,7 +32,6 @@ import {
   normalizeXAuthor,
   normalizeXSearchQuery,
   parseSyndicationTimeline,
-  parseXLink,
   parseXStatusUrl,
   resolveGeminiSearchConfig,
   resolveXSearchProxy,
@@ -217,12 +216,6 @@ test("parseXStatusUrl：主机白名单、三种路径形态、http→https 规�
   assert.equal(parseXStatusUrl("https://x.com/elonmusk/status/1/retweets"), undefined);
   assert.equal(parseXStatusUrl("javascript:alert(1)"), undefined);
   assert.equal(parseXStatusUrl("看这条推文 https://x.com/a/status/1"), undefined);
-});
-
-test("parseXLink：任何合法 x.com / twitter.com 链接规范化为 https", () => {
-  assert.equal(parseXLink("http://twitter.com/elonmusk#x"), "https://twitter.com/elonmusk");
-  assert.equal(parseXLink("https://x.com/search?q=a"), "https://x.com/search?q=a");
-  assert.equal(parseXLink("https://zhihu.com/x"), undefined);
 });
 
 test("normalizeXAuthor / normalizeXSearchQuery / buildXSearchQuery / utc8DateTimeOf", () => {

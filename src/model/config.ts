@@ -71,8 +71,6 @@ export const SUBAGENT_DIALOGUE_ROLE_IDS: readonly SubagentDialogueRole[] = Objec
 /** 子代理运行器可请求的模型角色：既有 drawer + 7 个细粒度角色；main / browser 只作回落跳板不单独派发。 */
 export type SubagentModelRole = "worker" | "news" | "drawer" | "research" | "eh" | "sandbox" | "repo" | "coding";
 
-export const SUBAGENT_MODEL_ROLES: readonly SubagentModelRole[] = Object.freeze(["worker", "news", "drawer", "research", "eh", "sandbox", "repo", "coding"]);
-
 export type FallbacksFile = Partial<Record<FallbackModelRole, RoleRef[]>>;
 
 export type GroupFallbacksOverrideFile = Partial<Record<FallbackModelRole, RoleRef[] | null>>;

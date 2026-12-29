@@ -38,7 +38,7 @@ export function authoritativeDecisionsPath(): string {
 }
 
 /** 读权威文档原文（不做任何归一化）。 */
-export function readAuthoritativeSource(path: string = authoritativeDecisionsPath()): string {
+function readAuthoritativeSource(path: string = authoritativeDecisionsPath()): string {
   return readFileSync(path, "utf8");
 }
 

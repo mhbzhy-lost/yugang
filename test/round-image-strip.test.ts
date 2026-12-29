@@ -18,7 +18,6 @@ import {
   shouldFallbackContinueToInput,
   stripAllActiveImagesWithStatus,
   stripImagesFromMessages,
-  stripRoundImages,
   stripRoundImagesWithStatus,
 } from "../src/round-image-strip.ts";
 import { rewriteInlineHintToLookFallback, stripInlineImageHintOnly } from "../src/qq/round-input.ts";
@@ -126,8 +125,8 @@ test("当轮结算立刻剥离图片：本轮模型可见、下一轮零图片�
     assert.ok(settled.entry !== undefined);
     assert.deepEqual(seenImagesPerCall, [2, 2], "当轮工具多步推理期间模型应能看到本轮图片");
 
-    const stripped = await stripRoundImages(conv, [settled.entry], ctx);
-    assert.equal(stripped, 1);
+    const stripOutcome = await stripRoundImagesWithStatus(conv, [settled.entry], ctx);
+    assert.deepEqual(stripOutcome, { status: "ok", stripped: 1 });
 
     const viewAfter = await conv.context(ctx);
     assert.equal(countImageBlocks(viewAfter.messages), 0, "剥离后活跃上下文不应残留 image block");
@@ -207,20 +206,20 @@ test("只改当轮不动更早历史 + 幂等性 + 跨页忽略", async () => {
     assert.ok(s1.entry !== undefined && s2.entry !== undefined);
 
     // 仅剥第 2 轮，第 1 轮历史图片必须原样保留
-    assert.equal(await stripRoundImages(conv, [s2.entry], ctx), 1);
+    assert.deepEqual(await stripRoundImagesWithStatus(conv, [s2.entry], ctx), { status: "ok", stripped: 1 });
     const view1 = await conv.context(ctx);
     assert.equal(countImageBlocks(view1.messages), 1, "第 1 轮图片不应被触碰");
     const stripCount1 = view1.entries.filter((e) => e.kind === IMAGE_STRIP_ENTRY_KIND).length;
     assert.equal(stripCount1, 1);
 
     // 幂等重调：不再写多余 entry
-    assert.equal(await stripRoundImages(conv, [s2.entry], ctx), 0);
+    assert.deepEqual(await stripRoundImagesWithStatus(conv, [s2.entry], ctx), { status: "noop", stripped: 0 });
     const view2 = await conv.context(ctx);
     assert.equal(view2.entries.filter((e) => e.kind === IMAGE_STRIP_ENTRY_KIND).length, 1);
 
     // 换页后对旧页 entry 调用：安静返回 0
     await conv.reset("handoff", ctx);
-    assert.equal(await stripRoundImages(conv, [s1.entry, s2.entry], ctx), 0);
+    assert.deepEqual(await stripRoundImagesWithStatus(conv, [s1.entry, s2.entry], ctx), { status: "noop", stripped: 0 });
     const view3 = await conv.context(ctx);
     assert.equal(view3.entries.filter((e) => e.kind === IMAGE_STRIP_ENTRY_KIND).length, 0);
   } finally {
@@ -261,9 +260,9 @@ test("并发忙态非阻塞入队，unanswered 写入返回 0", async () => {
 
     // 忙态下剥图必须立即返回 1（已入队），绝不阻塞等 B 完成
     const t0 = Date.now();
-    const n = await stripRoundImages(conv, [s1.entry], ctx);
+    const outcome = await stripRoundImagesWithStatus(conv, [s1.entry], ctx);
     const elapsed = Date.now() - t0;
-    assert.equal(n, 1);
+    assert.deepEqual(outcome, { status: "ok", stripped: 1 }, "忙态 write 入队即视为 ok");
     assert.ok(elapsed < 500, `忙态剥图不应阻塞等待在途轮（耗时 ${elapsed}ms）`);
 
     releaseB();
@@ -289,7 +288,7 @@ test("并发忙态非阻塞入队，unanswered 写入返回 0", async () => {
         status: async () => ({ status: "unanswered", reason: "stale" }),
       }),
     } as unknown as Conversation;
-    assert.equal(await stripRoundImages(fakeConv, [1 as EntryId], ctx), 0);
+    assert.deepEqual(await stripRoundImagesWithStatus(fakeConv, [1 as EntryId], ctx), { status: "unanswered", stripped: 0 });
   } finally {
     await open.close();
   }
@@ -336,7 +335,7 @@ test("轮内 model_error 重试走 type:continue 不重复落盘图片", async (
     const userEntries = view.entries.filter((e) => e.kind === MEMORY_ENGAGE_KIND || e.kind === "pi.user");
     assert.equal(userEntries.length, 1, "重试不应多写重复 pi.user entry");
 
-    assert.equal(await stripRoundImages(conv, [first.entry], ctx), 1);
+    assert.deepEqual(await stripRoundImagesWithStatus(conv, [first.entry], ctx), { status: "ok", stripped: 1 });
     assert.equal(countImageBlocks((await conv.context(ctx)).messages), 0);
   } finally {
     await open.close();
@@ -373,7 +372,7 @@ test("强制换页后第 3 次尝试落在新页的图片也必须被剥离", as
     assert.ok(attempt3.entry !== undefined);
 
     // 传入旧页 entry1 与新页 entry3：仅剥离新页 entry3
-    assert.equal(await stripRoundImages(conv, [attempt1.entry, attempt3.entry], ctx), 1);
+    assert.deepEqual(await stripRoundImagesWithStatus(conv, [attempt1.entry, attempt3.entry], ctx), { status: "ok", stripped: 1 });
     assert.equal(countImageBlocks((await conv.context(ctx)).messages), 0);
   } finally {
     await open.close();
@@ -442,17 +441,21 @@ function stripStatusConv(options: { writeStatus?: string; fail?: "context" | "su
   return { conv, writes, isStripped: () => stripped };
 }
 
-test("stripRoundImagesWithStatus：noop / ok / unanswered 三态；stripRoundImages 保持返回 number 兼容", async () => {
+test("stripRoundImagesWithStatus：noop / ok / unanswered 三态", async () => {
   // 无目标 → noop
   const empty = stripStatusConv({});
-  assert.deepEqual(await stripRoundImagesWithStatus(empty.conv, [], BACKGROUND_CONTEXT), { status: "noop", stripped: 0 });
+  const emptyOutcome = await stripRoundImagesWithStatus(empty.conv, [], BACKGROUND_CONTEXT);
+  assert.deepEqual(emptyOutcome, { status: "noop", stripped: 0 });
+  assert.equal(emptyOutcome.status, "noop", "无目标 entry 必须回报 noop");
   // 目标 entry 已无图 / 已换页离开活跃页 → noop（可安全确认移除）
   const plainOnly = stripStatusConv({});
   assert.deepEqual(await stripRoundImagesWithStatus(plainOnly.conv, [eid(2), eid(99)], BACKGROUND_CONTEXT), { status: "noop", stripped: 0 });
   assert.equal(plainOnly.writes.length, 0, "noop 绝不提交空 edits");
   // done → ok
   const ok = stripStatusConv({});
-  assert.deepEqual(await stripRoundImagesWithStatus(ok.conv, [eid(1)], BACKGROUND_CONTEXT), { status: "ok", stripped: 1 });
+  const okOutcome = await stripRoundImagesWithStatus(ok.conv, [eid(1)], BACKGROUND_CONTEXT);
+  assert.deepEqual(okOutcome, { status: "ok", stripped: 1 });
+  assert.equal(okOutcome.status, "ok", "done 结算必须回报 ok");
   assert.equal(ok.isStripped(), true);
   assert.deepEqual(await stripRoundImagesWithStatus(ok.conv, [eid(1)], BACKGROUND_CONTEXT), { status: "noop", stripped: 0 }, "幂等：已剥离再调为 noop");
   // queued（忙态入队）→ ok
@@ -460,19 +463,15 @@ test("stripRoundImagesWithStatus：noop / ok / unanswered 三态；stripRoundIma
   assert.deepEqual(await stripRoundImagesWithStatus(queued.conv, [eid(1)], BACKGROUND_CONTEXT), { status: "ok", stripped: 1 });
   // unanswered → 不可确认移除
   const unanswered = stripStatusConv({ writeStatus: "unanswered" });
-  assert.deepEqual(await stripRoundImagesWithStatus(unanswered.conv, [eid(1)], BACKGROUND_CONTEXT), { status: "unanswered", stripped: 0 });
+  const unansweredOutcome = await stripRoundImagesWithStatus(unanswered.conv, [eid(1)], BACKGROUND_CONTEXT);
+  assert.deepEqual(unansweredOutcome, { status: "unanswered", stripped: 0 });
+  assert.equal(unansweredOutcome.status, "unanswered", "unanswered 结算不得当作已剥离");
   assert.equal(unanswered.isStripped(), false, "unanswered 视为未剥离");
   // 三种抛错路径原样抛出（由调用方决定保留跟踪）
   for (const fail of ["context", "submit", "status"] as const) {
     const broken = stripStatusConv({ fail });
     await assert.rejects(stripRoundImagesWithStatus(broken.conv, [eid(1)], BACKGROUND_CONTEXT), /boom/, `${fail} 抛错必须上抛`);
   }
-  // 兼容：stripRoundImages 仍返回 number
-  const compat = stripStatusConv({});
-  assert.equal(await stripRoundImages(compat.conv, [eid(1)], BACKGROUND_CONTEXT), 1);
-  assert.equal(await stripRoundImages(compat.conv, [eid(1)], BACKGROUND_CONTEXT), 0, "幂等再剥返回 0");
-  const unansweredCompat = stripStatusConv({ writeStatus: "unanswered" });
-  assert.equal(await stripRoundImages(unansweredCompat.conv, [eid(1)], BACKGROUND_CONTEXT), 0, "unanswered 返回 0");
 });
 
 test("stripAllActiveImagesWithStatus：全页剥离历史 user 图、look tool-result 图与当轮图，仅对 user 改写提示且幂等", async () => {

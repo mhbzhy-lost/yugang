@@ -105,7 +105,6 @@ export const GLOSSLINE38B_RATIO_SIZES: Readonly<Record<DrawRatio, readonly [numb
   "9:19.5": [944, 2048],
 };
 
-const UNET_NODE_ID = "1";
 const SAGE_ATTENTION_NODE_ID = "901";
 const FIRST_BLOCK_CACHE_NODE_ID = "902";
 const FAST_TARGET_PIXELS = 864 * 1152;

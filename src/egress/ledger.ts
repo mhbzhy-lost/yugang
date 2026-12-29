@@ -35,8 +35,6 @@ export interface Ledger {
   recentMemes?: { file: string; at: number }[];
   /** 最近发过的出站图片指纹（按发送时间升序，尾部最新），供同图识别比对。 */
   recentSentImages?: SentImageRecord[];
-  /** 上一次实际注入 style_hint_meme_dry 尾注的时间：同一干燥窗口内防逐轮重复施压。 */
-  lastMemeDryHintAt?: number;
 }
 
 const ledgers = new Map<string, Ledger>();
@@ -114,11 +112,6 @@ export function recordSent(
 
 export function recordReact(conversationId: string, emoji: string, now: number): void {
   ledgerOf(conversationId).lastReact = { emoji, at: now };
-}
-
-/** 记录本群刚实际注入了一次 style_hint_meme_dry 尾注，避免同一干燥窗口内逐轮重复提示。 */
-export function recordMemeDryHint(conversationId: string, now: number): void {
-  ledgerOf(conversationId).lastMemeDryHintAt = now;
 }
 
 /** 记录本群刚发出的一张表情包文件名：同文件去重并移到尾部，超限时淘汰最旧项。 */

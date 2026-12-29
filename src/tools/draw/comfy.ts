@@ -35,22 +35,3 @@ export {
   type Node,
 };
 
-export async function runComfy(
-  url: string,
-  args: ComfyDraw,
-  onSubmitted: () => void,
-  onStage?: (s: DrawStage) => void,
-  signal?: AbortSignal,
-): Promise<Buffer> {
-  return runExclusive(async () => {
-    const name = args.ref ? await uploadRefImage(url, args.ref.png, "png", signal) : undefined;
-    return await execGraph(url, makeGraph(args, name), {
-      deadline: 240_000,
-      outputNode: "9",
-      outputType: "temp",
-      onSubmitted,
-      onStage,
-      signal,
-    });
-  });
-}

@@ -46,11 +46,6 @@ const MAX_GREP_FILE_BYTES = 512 * 1024;
 const GREP_BUDGET_MS = 2000;
 const READ_CHUNK_BYTES = 64 * 1024;
 
-/** 单文件二进制导入/导出上限：策略未声明 maxImportBytes（存量 config.json / 旧夹具）时回退 min(maxWorkspaceBytes, 16 MiB)。 */
-export function resolveMaxImportBytes(limits: SandboxLimits): number {
-  return limits.maxImportBytes ?? Math.min(limits.maxWorkspaceBytes, 16_777_216);
-}
-
 function errCodeOf(err: unknown): string | undefined {
   const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
   return typeof code === "string" ? code : undefined;
@@ -214,7 +209,6 @@ function assertOpenFileInsideRoot(fd: number, canonicalRoot: string, displayPath
 function atomicWriteFile(
   ws: SessionWorkspace,
   absPath: string,
-  relPath: string,
   data: Buffer,
   manager: WorkspaceManager,
 ): number {
@@ -358,7 +352,7 @@ export function sandboxWriteFile(
   }
   const { absPath, relPath } = resolveWorkspacePath(ws.dir, req.path, { allowMissing: true, allowDir: false });
   manager.assertWriteQuota(ws.dir, absPath, nextBytes);
-  const bytes = atomicWriteFile(ws, absPath, relPath, Buffer.from(req.content, "utf8"), manager);
+  const bytes = atomicWriteFile(ws, absPath, Buffer.from(req.content, "utf8"), manager);
   return { path: relPath, bytes };
 }
 
@@ -483,7 +477,7 @@ export function sandboxEditFile(
     throw new SandboxFsError("quota_exceeded", `编辑后单文件大小超过上限（${limits.maxScriptBytes} 字节）`);
   }
   manager.assertWriteQuota(ws.dir, absPath, nextBytes);
-  const bytes = atomicWriteFile(ws, absPath, relPath, Buffer.from(updated, "utf8"), manager);
+  const bytes = atomicWriteFile(ws, absPath, Buffer.from(updated, "utf8"), manager);
   return { path: relPath, replacements: count, bytes };
 }
 

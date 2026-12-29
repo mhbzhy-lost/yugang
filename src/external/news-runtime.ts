@@ -15,9 +15,8 @@ import type { FishModelConfig } from "../model/config.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
 import type { SandboxClient } from "../sandbox/client.ts";
 import { OutboxDoc } from "../store.ts";
-import type { SubagentModelRef, SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
+import type { SubagentModels, SubagentUsageEntry } from "../subagents/types.ts";
 import { NEWS_AGENT_NAME, runNewsSubagent } from "./news-agent.ts";
-import type { NewsTopicFeed } from "./news-client.ts";
 import { createNewsClient } from "./news-client.ts";
 import {
   buildNewsCandidateInput,
@@ -25,10 +24,9 @@ import {
   prioritySourcesByTopicOf,
   renderNewsBroadcast,
   topicLimitsOf,
-  type NewsCandidateInput,
 } from "./news-broadcast.ts";
 import { createNewsJob, NEWS_JOB_TIMEOUT_MS, type NewsJob } from "./news-job.ts";
-import { createNewsRunStore, newsOutboxKeyOf, newsRunKeyOf, type NewsBroadcast, type NewsRunRecord, type NewsRunStore } from "./news-runs.ts";
+import { createNewsRunStore, newsOutboxKeyOf, newsRunKeyOf, type NewsBroadcast, type NewsRunStore } from "./news-runs.ts";
 import { NEWS_SANDBOX_PER_TOPIC_INPUT } from "./news-sandbox.ts";
 import { createScheduler, nodeTimers, type Scheduler } from "./scheduler.ts";
 import type { GeminiSearchConfig } from "./x-search.ts";
@@ -140,11 +138,6 @@ export function createNewsModule(deps: NewsModuleDeps): NewsModule {
       newsClient = createNewsClient({ log: (message) => console.log(`[鱼缸] ${message}`) });
     }
     return newsClient;
-  }
-
-  function newsStore(): NewsRunStore {
-    if (!newsRunStore) throw new Error("news_store_not_ready");
-    return newsRunStore;
   }
 
   /** 目标群当前人格正文：默认人格走 prompts.persona，其余走人格书；缺书回落默认。 */

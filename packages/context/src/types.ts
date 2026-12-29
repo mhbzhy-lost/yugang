@@ -86,32 +86,3 @@ export interface ContextTemplates {
   readonly msgIdSeparator: string;
 }
 
-/** Everything the host hands to the speaker prompt renderer. */
-export interface SpeakerInputPacket {
-  /** The current beat, already rendered by the host. Always kept under budget. */
-  readonly beat: string;
-  readonly brief: SituationBrief;
-  readonly snapshot: SocialSnapshot;
-  readonly recentMessages: readonly ContextMessage[];
-  /** Optional items about what we already said/did this round; each rendered through `selfLine`. */
-  readonly selfFeedback?: readonly string[];
-}
-
-export type SpeakerOutputItem =
-  | { readonly kind: "text"; readonly text: string; readonly quoteId?: string }
-  | { readonly kind: "voice"; readonly text: string; readonly quoteId?: string }
-  | { readonly kind: "meme"; readonly token: string; readonly quoteId?: string }
-  | { readonly kind: "react"; readonly emoji: string; readonly targetId?: string };
-
-export interface ParsedSpeakerOutput {
-  readonly action: "silent" | "speak";
-  readonly bubbles: readonly string[];
-  /** Reply target per bubble (same length as `bubbles`); `undefined` when the bubble carries no valid reply tag. */
-  readonly quoteIds: readonly (string | undefined)[];
-  /** Full ordered multimodal action list when multimodal prefixes are enabled. */
-  readonly items?: readonly SpeakerOutputItem[];
-}
-
-export type SituationBriefValidation =
-  | { readonly ok: true; readonly brief: SituationBrief }
-  | { readonly ok: false; readonly error: string };

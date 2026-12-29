@@ -19,7 +19,7 @@ import {
   HANDOFF_TAIL_ENTRIES,
   HANDOFF_TAIL_MAX_CHARS,
   historyInputProjection,
-  latestRequestTokens,
+  latestRequestTokensFromView,
   mechanicalHandoff,
   mechanicalTail,
   MEMORY_ENGAGE_KIND,
@@ -186,7 +186,7 @@ const ZERO_USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-test("latestRequestTokens 跳过 error 与 aborted 条目，不被错误轮重算的 usage 污染", async () => {
+test("latestRequestTokensFromView 跳过 error 与 aborted 条目，不被错误轮重算的 usage 污染", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -213,7 +213,7 @@ test("latestRequestTokens 跳过 error 与 aborted 条目，不被错误轮重�
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:1] 群友: ${"正常消息".repeat(120)}\n> 消息结束` }, ctx)).wait(ctx);
 
-    const before = await latestRequestTokens(root);
+    const before = latestRequestTokensFromView(await root.context(ctx));
     assert.equal(typeof before, "number");
     assert.ok((before ?? 0) > 0, `期望首轮有效 token > 0，实际 ${String(before)}`);
 
@@ -223,7 +223,7 @@ test("latestRequestTokens 跳过 error 与 aborted 条目，不被错误轮重�
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:2] 群友: ${"触发错误".repeat(60)}\n> 消息结束` }, ctx)).wait(ctx);
 
-    assert.equal(await latestRequestTokens(root), before, "错误轮不应覆盖上一正常轮的 token 采样");
+    assert.equal(latestRequestTokensFromView(await root.context(ctx)), before, "错误轮不应覆盖上一正常轮的 token 采样");
     maxTokens = (before as number) + 1;
     const below = await open.compact(root);
     assert.equal(below.compacted, false, "阈值高于正常轮时不应受错误轮 usage 误触发换页");
@@ -238,13 +238,13 @@ test("latestRequestTokens 跳过 error 与 aborted 条目，不被错误轮重�
     await open.harness.commit(async (tx) => {
       await tx.appendEntry(AssistantEntry, root.id, { model: [aborted] });
     }, ctx);
-    assert.equal(await latestRequestTokens(root), before, "aborted 条目不应覆盖正常轮采样");
+    assert.equal(latestRequestTokensFromView(await root.context(ctx)), before, "aborted 条目不应覆盖正常轮采样");
   } finally {
     await open.close();
   }
 });
 
-test("latestRequestTokens 跳过线上全零 usage 错误条目，换页正常触发", async () => {
+test("latestRequestTokensFromView 跳过线上全零 usage 错误条目，换页正常触发", async () => {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -271,7 +271,7 @@ test("latestRequestTokens 跳过线上全零 usage 错误条目，换页正常�
     ]);
     await (await root.submit({ type: "input", content: `> 消息起始\n[m:10] 群友: ${"高图量消息".repeat(150)}\n> 消息结束` }, ctx)).wait(ctx);
 
-    const before = await latestRequestTokens(root);
+    const before = latestRequestTokensFromView(await root.context(ctx));
     assert.ok(typeof before === "number" && before > 0);
 
     // 模拟线上流中断写入的全零 usage 错误条目 + 异常零 usage 条目
@@ -288,7 +288,7 @@ test("latestRequestTokens 跳过线上全零 usage 错误条目，换页正常�
       await tx.appendEntry(AssistantEntry, root.id, { model: [zeroStop] });
     }, ctx);
 
-    assert.equal(await latestRequestTokens(root), before, "全零 usage 条目不应把采样归零");
+    assert.equal(latestRequestTokensFromView(await root.context(ctx)), before, "全零 usage 条目不应把采样归零");
 
     maxTokens = before;
     faux.setResponses([fauxAssistantMessage('{"threads":[],"promises":[],"mood":"闲聊"}')]);

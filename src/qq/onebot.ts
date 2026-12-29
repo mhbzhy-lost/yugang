@@ -13,9 +13,9 @@ import { InboundVideoStore, isVideoName, type VideoAttachment, type QqVideoSourc
 import { isLookDisabled } from "../tools/look/tool.ts";
 import { DEFAULT_LIMITS } from "../egress/policy.ts";
 import { sniffImageMagic, toJpegViaWorkerAsync, usesSips } from "../media/image-ops.ts";
-import { renderForwardAttachment, type ForwardAttachment, type ForwardChildMessage, type QuotedMessage } from "./model-input.ts";
+import type { ForwardAttachment, ForwardChildMessage } from "./model-input.ts";
 import { downloadQqMediaBytes } from "../media/video-download.ts";
-import { defaultLookup, fetchInbound, type DnsLookup, type InboundFetchOptions } from "./inbound-media.ts";
+import { defaultLookup, fetchInbound, type DnsLookup } from "./inbound-media.ts";
 import { formatQqFace, formatQqMface } from "../screenshot/faces.ts";
 import {
   ALBUM_MAX_PAGES,

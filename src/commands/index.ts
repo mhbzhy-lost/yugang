@@ -62,7 +62,6 @@ import {
   type EhCommandInput,
 } from "./eh.ts";
 import {
-  AVSCAN_DEFAULT_COOLDOWN_SECONDS,
   avscanCommandAllowed,
   isAvscanCommandText,
   parseAvscanCommand,

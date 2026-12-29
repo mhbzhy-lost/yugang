@@ -154,16 +154,6 @@ export async function stripRoundImagesWithStatus(
   return submitImageStripEdits(conv, edits, context);
 }
 
-/** 兼容包装：只关心替换了多少个 entry（unanswered 视为 0）；需要区分「未确认」的调用方一律用 `stripRoundImagesWithStatus`。 */
-export function stripRoundImages(
-  conv: Conversation,
-  entryIds: readonly EntryId[],
-  context: Context,
-  options?: StripImagesOptions,
-): Promise<number> {
-  return stripRoundImagesWithStatus(conv, entryIds, context, options).then((outcome) => outcome.stripped);
-}
-
 /** 轮内重试提交模式：当前活跃页已有本轮落盘输入时优先复用（continue），否则重新 input。 */
 export function retrySubmissionMode(hasPlacedEntryOnCurrentPage: boolean): "continue" | "input" {
   return hasPlacedEntryOnCurrentPage ? "continue" : "input";

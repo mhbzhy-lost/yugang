@@ -16,8 +16,6 @@ import {
 } from "../src/tools/draw/backends/anima-primitives.ts";
 import { ANIMA38B_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import {
-  Q35_NEGATIVE_BASELINE,
-  Q35_POSITIVE_TEMPLATE,
   RATIO_SIZES,
   anima38bQ35Backend,
   validateAnimaQ35RuntimeInvariants,
@@ -27,11 +25,18 @@ import {
 import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
-import { DRAW_MODEL_KEYS, resolveDrawModel, resolveDrawModelByFile } from "../src/tools/draw/models.ts";
+import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
+
+/** 按模型文件反查默认底模（等价于已退役的 resolveDrawModelByFile）：按注册顺序先到先得。 */
+const resolveDrawModelByFile = (file: string) => {
+  const trimmed = file.trim();
+  if (!trimmed) return undefined;
+  return [...DRAW_MODELS.values()].find((spec) => spec.file === trimmed);
+};
 const Q35_UNET = "DeltaMix 3.8 1.1 V6.safetensors";
 const REF = `yugang-ref-${"c".repeat(36)}.png`;
 const ROLE = { inject: "claude_girl, orange hair, 1girl", lora: { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.8 } } as const;
@@ -179,9 +184,6 @@ test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.
     }
     assert.ok(String(g["7"]!.inputs.prompt).includes(PROMPT_SLOT), `${label} 节点 7 正向必须含 ${PROMPT_SLOT} 槽位`);
     assert.ok(!String(g["8"]!.inputs.prompt).includes(PROMPT_SLOT), `${label} 节点 8 负向不得含 ${PROMPT_SLOT}`);
-    // 导出常量直接派生自 single.json（零 TS 字面量）；fast / hd 各以其自身 JSON 为准
-    assert.equal(Q35_POSITIVE_TEMPLATE, String(load("single.json")["7"]!.inputs.prompt));
-    assert.equal(Q35_NEGATIVE_BASELINE, String(load("single.json")["8"]!.inputs.prompt));
     // 采样：Stage 1 / Stage 2a 共用 7 / 8 条件；model 源 hd 直连 4，其余经 901 Sage
     const modelSrc = variant.hd ? ["4", 0] : ["901", 0];
     assert.deepEqual(g["11"]!.inputs, {

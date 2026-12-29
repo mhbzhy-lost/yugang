@@ -1171,7 +1171,6 @@ test("comfy.ts 兼容门面收敛为引擎 + 直出包装导出，ComfyBusy 与 
     "comfyUrl",
     "execGraph",
     "makeGraph",
-    "runComfy",
     "uploadRefImage",
     "runExclusive",
   ]) {
@@ -1201,9 +1200,8 @@ test("comfy.ts 兼容门面收敛为引擎 + 直出包装导出，ComfyBusy 与 
   assert.equal(gDirectHd["97"]?.class_type, "ImageScaleBy");
 });
 
-test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runComfy/runQwenDraw 共用", async () => {
+test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runQwenDraw 共用", async () => {
   const { runExclusive, ComfyBusy } = await import("../src/tools/draw/engine.ts");
-  const { runComfy } = await import("../src/tools/draw/comfy.ts");
   const { runQwenDraw } = await import("../src/tools/qwen_draw/comfy.ts");
 
   let release!: () => void;
@@ -1214,7 +1212,6 @@ test("统一单飞锁 runExclusive：并发拒、异常/abort 释放，与 runCo
   });
 
   await assert.rejects(() => runExclusive(async () => "dup"), (e: unknown) => e instanceof ComfyBusy);
-  await assert.rejects(() => runComfy("http://127.0.0.1:1/", { prompt: "1girl" }, () => {}), (e: unknown) => e instanceof ComfyBusy);
   await assert.rejects(
     () => runQwenDraw("http://127.0.0.1:1/", { prompt: "hello", ratio: "1:1", resolution: 1024, fast: false }, () => {}),
     (e: unknown) => e instanceof ComfyBusy,

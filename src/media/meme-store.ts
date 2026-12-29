@@ -145,11 +145,6 @@ export function md5OfFile(path: string): string {
   return createHash("md5").update(readFileSync(path)).digest("hex");
 }
 
-/** 库里有没有这份内容（GIF 自动收图在起模型轮之前先用它挡一次）。 */
-export function hasMemeMd5(mediaRoot: string, md5: string): boolean {
-  return loadMemeIndex(mediaRoot).some((e) => e.md5 === md5);
-}
-
 /**
  * 写入串行化：同一个索引文件的读改写排成一队，后来的写入一定能看到前一次的落盘结果。
  * 队列尾部吞掉失败（写失败只让调用方看到，不会把后面排队的人一起变成 rejected）。
@@ -269,10 +264,6 @@ export function backfillMissingMd5(memesDir: string, entries: MemeEntry[]): bool
 export function findMemeByFile(mediaRoot: string, file: string): MemeEntry | undefined {
   if (!isBareMemeFile(file)) return undefined;
   return loadMemeIndex(mediaRoot).find((e) => e.file === file);
-}
-
-export function findMemeByMd5(mediaRoot: string, md5: string): MemeEntry | undefined {
-  return loadMemeIndex(mediaRoot).find((e) => e.md5 === md5);
 }
 
 /**

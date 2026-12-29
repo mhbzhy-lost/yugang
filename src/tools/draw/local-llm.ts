@@ -4,12 +4,12 @@
  */
 import { resolve } from "node:path";
 import { renderPromptMessage, renderTemplate, requireMessage, type PromptSet } from "../../prompt/index.ts";
-import { CHARACTERS, entryMatchesQuery, listCharacters, normalizeKey, resolveCharacterParts } from "../characters.ts";
+import { entryMatchesQuery, listCharacters, normalizeKey } from "../characters.ts";
 import { load as loadDanbooruTags, lookupDanbooruTags } from "../tags/danbooru.ts";
 import { formatPngMetadata, readLookImage } from "../look/tool.ts";
 import { DEFAULT_DRAW_BACKEND } from "./backends/ids.ts";
 import { getDrawBackend } from "./backends/registry.ts";
-import type { DrawBackend, DrawBuiltGraph, DrawRatio, DrawRoleInput } from "./backends/types.ts";
+import type { DrawBackend, DrawBuiltGraph, DrawRatio } from "./backends/types.ts";
 import { DRAW_MODEL_ALIASES, DRAW_MODELS, isTagOnlyDrawBackend, renderDrawModelGuideLines } from "./models.ts";
 import { resolvePersonaDrawRole } from "./persona-role.ts";
 import { assembleDrawPrompt, resolveDrawRequest, tagOnlyDescriptionError, type DrawArgs, type ResolvedDrawRequest } from "./prepare.ts";

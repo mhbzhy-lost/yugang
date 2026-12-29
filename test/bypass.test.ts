@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NEG_RE, POS_RE, splitBypass, bypassAllowed } from "../src/qq/bypass.ts";
+import { splitBypass, bypassAllowed } from "../src/qq/bypass.ts";
 import { mergeBypassPayloads } from "../src/channel/debounce.ts";
 import { memoryTextOf } from "../src/app/state.ts";
 import { krea2Backend } from "../src/tools/draw/backends/krea2/index.ts";
@@ -49,16 +49,6 @@ test("splitBypass 不截断超过 200 字符的 pos 与 neg", () => {
 
   const res = splitBypass(`帮我画一张图 pos: ${longPos} neg: ${longNeg}`);
   assert.deepEqual(res, { clean: "帮我画一张图", pos: longPos, neg: longNeg });
-});
-
-test("POS_RE / NEG_RE 只匹配 pos: / neg: 标记", () => {
-  assert.equal(POS_RE.exec("画一张 pos: 1girl")?.[1], "1girl");
-  assert.equal(POS_RE.exec("画一张 POS：1girl")?.[1], "1girl");
-  assert.equal(NEG_RE.exec("画一张 neg: blurry")?.[1], "blurry");
-  assert.equal(NEG_RE.exec("画一张 NEG：blurry")?.[1], "blurry");
-  assert.equal(POS_RE.exec("画一张 bypass: 1girl"), null);
-  assert.equal(NEG_RE.exec("画一张 nbypass: blurry"), null);
-  assert.equal(POS_RE.exec("xxpos: 1girl"), null);
 });
 
 test("memoryTextOf 剥离全部 pos: / neg: 直通段与 [卡片#N] 占位，只留群友原话", () => {

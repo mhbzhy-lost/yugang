@@ -9,7 +9,13 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { CHARACTERS, findCharacter, listCharacters } from "../src/tools/characters.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import { createTagsTool, displayTag, load, normalizeKeyword } from "../src/tools/tags/tool.ts";
-import { outfitSections, parseCharacterEntry, resolveCharacter, resolveCharacterParts } from "../src/tools/characters.ts";
+import { outfitSections, parseCharacterEntry, resolveCharacterParts } from "../src/tools/characters.ts";
+
+/** 旧签名兼容包装：真源为 resolveCharacterParts（ok=false 视为 undefined）。 */
+const resolveCharacter = (...args: Parameters<typeof resolveCharacterParts>) => {
+  const res = resolveCharacterParts(...args);
+  return res.ok ? res.resolved : undefined;
+};
 
 function validRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
