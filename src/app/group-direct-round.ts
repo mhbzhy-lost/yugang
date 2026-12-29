@@ -9,6 +9,7 @@ import type { ChannelMessage } from "../channel/types.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { mergeBypassPayloads } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
+import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import type { SocialSnapshot } from "@yugang/context";
 import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
@@ -153,6 +154,23 @@ function overlapsDomain(item: ChannelMessage, domain: readonly ChannelMessage[])
     || (m.arrivalSeq !== undefined && item.arrivalSeq !== undefined && m.arrivalSeq === item.arrivalSeq));
 }
 
+/**
+ * 本拍可用新消息是否带图（入站图、引用图、纯媒体形态或正文图片占位符）；纯视频不算图。
+ *
+ * 自由拍 shard 路径（`src/app/rounds.ts`）把 `EngageShardItem[]` 强转成 `ChannelMessage[]` 传进来，
+ * 而 `EngageShardItem` 没有 `images` 字段：图只出现在 `mediaOnly` / `quoted.images` /
+ * 正文 `[图片 inbound/…]` 占位符里，三者都必须识别，否则含图拍会漏判而透传 Router hint。
+ */
+function beatHasImages(messages: readonly ChannelMessage[]): boolean {
+  return messages.some((m) => {
+    if ((m.images?.length ?? 0) > 0) return true;
+    if ((m.quoted?.images?.length ?? 0) > 0) return true;
+    if (m.mediaOnly === "image" || m.mediaOnly === "gif") return true;
+    // IMAGE_REF_PATTERN 自带 g 标志：不复用 .test()（会推进 lastIndex 造成跨消息漏判），改用 search（规范保存并复位 lastIndex）
+    return typeof m.text === "string" && m.text.search(IMAGE_REF_PATTERN) >= 0;
+  });
+}
+
 export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
   const pendingIgnored = new Map<string, ChannelMessage[]>();
   const clock = deps.now ?? Date.now;
@@ -260,7 +278,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         return { route: "worker", reason: decision.reason, task: decision.task, workerDone };
       }
 
-      const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
+      const replyHint = decision.route === "speaker" && decision.hint && !beatHasImages(actionable) ? decision.hint : undefined;
       const replyDirective = decision.route === "speaker" && decision.directive ? decision.directive : undefined;
       return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective);
     },
