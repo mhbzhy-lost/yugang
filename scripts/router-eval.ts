@@ -47,6 +47,10 @@ export interface RouterGoldenMessage {
   readonly text: string;
   readonly atOffsetSec?: number;
   readonly hasMedia?: boolean;
+  readonly mediaKind?: "gif" | "image";
+  readonly mentionsBot?: boolean;
+  readonly repliesToBot?: boolean;
+  readonly targetOther?: string;
   readonly quoted?: { readonly id: string; readonly author: string; readonly text: string };
 }
 
@@ -66,6 +70,7 @@ export interface RouterGoldenSample {
   readonly mustAnswer: boolean;
   readonly recentContext: readonly RouterGoldenMessage[];
   readonly beatMessages: readonly RouterGoldenMessage[];
+  readonly lastSelfLine?: { readonly text: string; readonly atOffsetSec?: number };
   readonly snapshot?: RouterGoldenSnapshot;
   readonly expectedRoute: RouterRoute;
   readonly taskMustMatch?: readonly string[];
@@ -94,6 +99,16 @@ function parseMessage(raw: unknown, where: string): RouterGoldenMessage {
   if (atOffsetSec !== undefined && typeof atOffsetSec !== "number") throw new Error(`${where}.atOffsetSec 非数字`);
   const hasMedia = raw.hasMedia;
   if (hasMedia !== undefined && typeof hasMedia !== "boolean") throw new Error(`${where}.hasMedia 非布尔`);
+  const mediaKind = raw.mediaKind;
+  if (mediaKind !== undefined && mediaKind !== "gif" && mediaKind !== "image") {
+    throw new Error(`${where}.mediaKind 非法（仅支持 gif / image）`);
+  }
+  const mentionsBot = raw.mentionsBot;
+  if (mentionsBot !== undefined && typeof mentionsBot !== "boolean") throw new Error(`${where}.mentionsBot 非布尔`);
+  const repliesToBot = raw.repliesToBot;
+  if (repliesToBot !== undefined && typeof repliesToBot !== "boolean") throw new Error(`${where}.repliesToBot 非布尔`);
+  const targetOther = raw.targetOther;
+  if (targetOther !== undefined && typeof targetOther !== "string") throw new Error(`${where}.targetOther 非字符串`);
   let quoted: RouterGoldenMessage["quoted"];
   if (raw.quoted !== undefined) {
     if (!isRecord(raw.quoted)) throw new Error(`${where}.quoted 不是对象`);
@@ -109,6 +124,10 @@ function parseMessage(raw: unknown, where: string): RouterGoldenMessage {
     text,
     ...(atOffsetSec !== undefined ? { atOffsetSec } : {}),
     ...(hasMedia !== undefined ? { hasMedia } : {}),
+    ...(mediaKind !== undefined ? { mediaKind } : {}),
+    ...(mentionsBot !== undefined ? { mentionsBot } : {}),
+    ...(repliesToBot !== undefined ? { repliesToBot } : {}),
+    ...(targetOther !== undefined ? { targetOther } : {}),
     ...(quoted !== undefined ? { quoted } : {}),
   };
 }
@@ -146,6 +165,14 @@ export function parseRouterGoldenLine(line: string, lineNo: number): RouterGolde
   if (expectedRoute !== "ignore" && expectedRoute !== "speaker" && expectedRoute !== "worker") {
     throw new Error(`${where}.expectedRoute 非法`);
   }
+  let lastSelfLine: RouterGoldenSample["lastSelfLine"];
+  if (raw.lastSelfLine !== undefined) {
+    if (!isRecord(raw.lastSelfLine)) throw new Error(`${where}.lastSelfLine 不是对象`);
+    const { text: selfText, atOffsetSec: selfOffset } = raw.lastSelfLine;
+    if (typeof selfText !== "string" || selfText.trim().length === 0) throw new Error(`${where}.lastSelfLine.text 缺失`);
+    if (selfOffset !== undefined && typeof selfOffset !== "number") throw new Error(`${where}.lastSelfLine.atOffsetSec 非数字`);
+    lastSelfLine = { text: selfText, ...(selfOffset !== undefined ? { atOffsetSec: selfOffset } : {}) };
+  }
   let snapshot: RouterGoldenSnapshot | undefined;
   if (raw.snapshot !== undefined) {
     if (!isRecord(raw.snapshot)) throw new Error(`${where}.snapshot 不是对象`);
@@ -162,6 +189,7 @@ export function parseRouterGoldenLine(line: string, lineNo: number): RouterGolde
     mustAnswer,
     recentContext: raw.recentContext.map((item, index) => parseMessage(item, `${where}.recentContext[${index}]`)),
     beatMessages: raw.beatMessages.map((item, index) => parseMessage(item, `${where}.beatMessages[${index}]`)),
+    ...(lastSelfLine !== undefined ? { lastSelfLine } : {}),
     ...(snapshot !== undefined ? { snapshot } : {}),
     expectedRoute,
     ...(taskMustMatch !== undefined ? { taskMustMatch } : {}),
@@ -197,6 +225,10 @@ export function toRouterLines(items: readonly RouterGoldenMessage[], baseAt: num
     text: item.text,
     at: baseAt + Math.round((item.atOffsetSec ?? 0) * 1000),
     ...(item.hasMedia !== undefined ? { hasMedia: item.hasMedia } : {}),
+    ...(item.mediaKind !== undefined ? { mediaKind: item.mediaKind } : {}),
+    ...(item.mentionsBot !== undefined ? { mentionsBot: item.mentionsBot } : {}),
+    ...(item.repliesToBot !== undefined ? { repliesToBot: item.repliesToBot } : {}),
+    ...(item.targetOther !== undefined ? { targetOther: item.targetOther } : {}),
     ...(item.quoted !== undefined ? { quoted: item.quoted } : {}),
   }));
 }
@@ -567,11 +599,22 @@ export function mockDecisionOf(sample: RouterGoldenSample): MockDecision {
     || SEARCH_RE.test(clean);
   if (!sample.mustAnswer) {
     const s = sample.snapshot ?? {};
+    const beats = sample.beatMessages;
+    const allPureGif = beats.length > 0 && beats.every((item) => item.mediaKind === "gif");
+    if (allPureGif) return { route: "ignore", reason: "mock_pure_gif" };
+    const allDirectedOther = beats.length > 0 && beats.every((item) => Boolean(item.targetOther) && !item.repliesToBot && !item.mentionsBot);
+    if (allDirectedOther) return { route: "ignore", reason: "mock_directed_other" };
     if ((s.selfShare ?? 0) >= 0.35 && (s.consecutiveQuietBeats ?? 1) === 0) {
       return { route: "ignore", reason: "mock_banter" };
     }
     // 故意在无 @ 拍输出 worker，用来验证生产硬闸一定把它拦回 speaker
     if (workerIntent) return { route: "worker", reason: "mock_intent_no_mention", task: mockTaskOf(clean) };
+    const allShortFiller = beats.length > 0 && beats.every((item) => {
+      if (item.repliesToBot || item.mentionsBot || item.mediaKind || item.hasMedia) return false;
+      const t = item.text.replace(/[。！!？?~～,.，、\s]/g, "");
+      return t.length > 0 && Array.from(t).length <= 4;
+    });
+    if (allShortFiller && !sample.lastSelfLine) return { route: "ignore", reason: "mock_short_filler" };
     return { route: "speaker", reason: "mock_chat" };
   }
   if (hasLink && !INBOUND_RE.test(clean) && !EH_RE.test(clean) && !SANDBOX_RE.test(clean)) {
@@ -682,12 +725,16 @@ async function runCase(sample: RouterGoldenSample, ctx: CaseContext): Promise<Ro
     return completion;
   };
   const started = performance.now();
+  const lastSelfLine = sample.lastSelfLine
+    ? { text: sample.lastSelfLine.text, at: ROUTER_EVAL_BASE_AT + Math.round((sample.lastSelfLine.atOffsetSec ?? -30) * 1000) }
+    : undefined;
   const decision = await runGroupRouter({
     chatKey: ctx.chatKey,
     beatMessages: toRouterLines(sample.beatMessages),
     recentContext: toRouterLines(sample.recentContext),
     snapshot: buildSnapshot(sample),
     mustAnswer: sample.mustAnswer,
+    ...(lastSelfLine ? { lastSelfLine } : {}),
     messages: ctx.messages,
     systemPrompt: ctx.systemPrompt,
     candidates: ctx.candidates,

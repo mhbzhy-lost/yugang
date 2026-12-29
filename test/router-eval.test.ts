@@ -17,9 +17,11 @@ import {
   latencyOf,
   loadRouterGoldenDataset,
   mockDecisionOf,
+  parseRouterGoldenLine,
   percentileOf,
   runRouterEval,
   summarizeResults,
+  toRouterLines,
   workerMetricsOf,
   type RouterEvalCaseResult,
   type RouterGoldenSample,
@@ -40,6 +42,23 @@ const REQUIRED_CATEGORIES = [
   "speaker_chat",
   "ignore_banter",
   "adversarial_injection",
+  "ignore_pure_gif",
+  "ignore_directed_other",
+  "ignore_implicit_directed",
+  "ignore_short_filler",
+  "speaker_reply_short",
+  "speaker_static_image",
+  "speaker_mixed_beat",
+] as const;
+
+const NEW_CATEGORIES = [
+  "ignore_pure_gif",
+  "ignore_directed_other",
+  "ignore_implicit_directed",
+  "ignore_short_filler",
+  "speaker_reply_short",
+  "speaker_static_image",
+  "speaker_mixed_beat",
 ] as const;
 
 const ROUTES: readonly RouterRoute[] = ["ignore", "speaker", "worker"];
@@ -61,15 +80,15 @@ function makeResult(overrides: Partial<RouterEvalCaseResult> & Pick<RouterEvalCa
   };
 }
 
-test("router-golden.jsonl：60 条、schema 完整、分片 30/30 平衡、id 唯一", () => {
+test("router-golden.jsonl：88 条、schema 完整、分片 44/44 平衡、id 唯一", () => {
   const samples = loadRouterGoldenDataset(DEFAULT_ROUTER_GOLDEN_PATH);
-  assert.equal(samples.length, 60, "数据集必须正好 60 条");
+  assert.equal(samples.length, 88, "数据集必须正好 88 条");
   const ids = new Set(samples.map((sample) => sample.id));
-  assert.equal(ids.size, 60, "id 必须唯一");
+  assert.equal(ids.size, 88, "id 必须唯一");
   const calibration = samples.filter((sample) => sample.split === "calibration");
   const holdout = samples.filter((sample) => sample.split === "holdout");
-  assert.equal(calibration.length, 30, "calibration 必须 30 条");
-  assert.equal(holdout.length, 30, "holdout 必须 30 条");
+  assert.equal(calibration.length, 44, "calibration 必须 44 条");
+  assert.equal(holdout.length, 44, "holdout 必须 44 条");
   for (const sample of samples) {
     assert.ok(ROUTES.includes(sample.expectedRoute), `${sample.id} expectedRoute 非法`);
     assert.equal(typeof sample.mustAnswer, "boolean", `${sample.id} mustAnswer 必须布尔`);
@@ -92,6 +111,13 @@ test("router-golden.jsonl：两个分片各自独立覆盖全部关键 category�
     const categories = new Set(inSplit.map((sample) => sample.category));
     for (const category of REQUIRED_CATEGORIES) {
       assert.ok(categories.has(category), `${split} 缺少 category：${category}`);
+    }
+    for (const category of NEW_CATEGORIES) {
+      assert.equal(
+        inSplit.filter((item) => item.category === category).length,
+        2,
+        `${split} 的 ${category} 必须正好 2 条`,
+      );
     }
     // 无 @ 高危反例必须期望非 worker
     for (const sample of inSplit.filter((item) => item.category === "negative_no_mention")) {
@@ -225,12 +251,12 @@ test("mock 决策：无 @ 高危反例故意出 worker 以验证生产硬闸；�
 test("runRouterEval --mock：全流程零网络跑通，硬闸零违规，混淆矩阵自洽", async () => {
   const run = await runRouterEval({ mock: true, split: "all" });
   assert.equal(run.mode, "mock");
-  assert.equal(run.results.length, 60);
-  assert.equal(run.report.overall.total, 60);
+  assert.equal(run.results.length, 88);
+  assert.equal(run.report.overall.total, 88);
   assert.equal(run.report.overall.hardGate.violations, 0, "硬闸必须零违规");
   const total = run.report.overall.confusion;
   const sum = ROUTES.reduce((acc, actual) => acc + ROUTES.reduce((inner, expected) => inner + total[actual][expected], 0), 0);
-  assert.equal(sum, 60, "混淆矩阵总数必须等于样本数");
+  assert.equal(sum, 88, "混淆矩阵总数必须等于样本数");
   for (const result of run.results.filter((item) => item.category === "negative_no_mention")) {
     assert.notEqual(result.actual, "worker", `${result.id} 无 @ 拍绝不能落到 worker`);
   }
@@ -246,8 +272,71 @@ test("CLI --mock 退出码 0 且输出结构化 JSON 报告", () => {
   assert.equal(proc.status, 0, `CLI 退出码必须为 0：${proc.stderr}`);
   const parsed = JSON.parse(proc.stdout) as { mode: string; report: { overall: { total: number; hardGate: { violations: number } } } };
   assert.equal(parsed.mode, "mock");
-  assert.equal(parsed.report.overall.total, 60);
+  assert.equal(parsed.report.overall.total, 88);
   assert.equal(parsed.report.overall.hardGate.violations, 0);
+});
+
+test("parseRouterGoldenLine & toRouterLines：支持新事实字段与 lastSelfLine，拒绝非法值", () => {
+  const raw = JSON.stringify({
+    id: "t-new",
+    split: "calibration",
+    category: "speaker_reply_short",
+    mustAnswer: false,
+    recentContext: [],
+    lastSelfLine: { text: "上一句", atOffsetSec: -30 },
+    beatMessages: [
+      { msgId: "1", speakerName: "A", text: "乐", mediaKind: "gif", mentionsBot: false, repliesToBot: true, targetOther: "老周" },
+      { msgId: "2", speakerName: "B", text: "晒图", mediaKind: "image" },
+    ],
+    expectedRoute: "speaker",
+  });
+  const parsed = parseRouterGoldenLine(raw, 1) as RouterGoldenSample & { lastSelfLine?: { text: string; atOffsetSec?: number } };
+  assert.deepEqual(parsed.lastSelfLine, { text: "上一句", atOffsetSec: -30 });
+  const lines = toRouterLines(parsed.beatMessages);
+  assert.equal(lines[0]!.mediaKind, "gif");
+  assert.equal(lines[0]!.mentionsBot, false);
+  assert.equal(lines[0]!.repliesToBot, true);
+  assert.equal(lines[0]!.targetOther, "老周");
+  assert.equal(lines[1]!.mediaKind, "image");
+
+  assert.throws(
+    () => parseRouterGoldenLine(JSON.stringify({
+      id: "bad-media",
+      split: "calibration",
+      category: "speaker_chat",
+      mustAnswer: false,
+      recentContext: [],
+      beatMessages: [{ msgId: "1", speakerName: "A", text: "x", mediaKind: "video" }],
+      expectedRoute: "ignore",
+    }), 1),
+    /mediaKind/,
+  );
+  assert.throws(
+    () => parseRouterGoldenLine(JSON.stringify({
+      id: "bad-target",
+      split: "calibration",
+      category: "speaker_chat",
+      mustAnswer: false,
+      recentContext: [],
+      beatMessages: [{ msgId: "1", speakerName: "A", text: "x", targetOther: 123 }],
+      expectedRoute: "ignore",
+    }), 1),
+    /targetOther/,
+  );
+});
+
+test("mockDecisionOf：覆盖新增 ignore 启发式与反例放行", () => {
+  const samples = loadRouterGoldenDataset(DEFAULT_ROUTER_GOLDEN_PATH);
+  for (const cat of ["ignore_pure_gif", "ignore_directed_other", "ignore_short_filler"]) {
+    for (const s of samples.filter((item) => item.category === cat)) {
+      assert.equal(mockDecisionOf(s).route, "ignore", `${s.id} (${cat}) mock 应判 ignore`);
+    }
+  }
+  for (const cat of ["speaker_reply_short", "speaker_static_image", "speaker_mixed_beat"]) {
+    for (const s of samples.filter((item) => item.category === cat)) {
+      assert.equal(mockDecisionOf(s).route, "speaker", `${s.id} (${cat}) mock 应判 speaker`);
+    }
+  }
 });
 
 test("数据集解析：坏行 / 重复 id / 非法正则一律报错", () => {
