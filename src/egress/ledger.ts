@@ -28,6 +28,8 @@ export interface SentImageRecord {
 export interface Ledger {
   recent: LedgerEntry[];
   secrets: string[];
+  /** 累计非空出站文本条数（单调递增，不受 recent 200 条截断影响）：干涸游标按它重新起算。 */
+  sentCount: number;
   lastReact?: { emoji: string; at: number };
   /** 上一次发表情包的时间：跨轮共用的冷却，防止每句话都配图。 */
   lastMemeAt?: number;
@@ -43,10 +45,16 @@ export function ledgerOf(conversationId: string | number): Ledger {
   const key = String(conversationId);
   let l = ledgers.get(key);
   if (!l) {
-    l = { recent: [], secrets: [] };
+    l = { recent: [], secrets: [], sentCount: 0 };
     ledgers.set(key, l);
   }
   return l;
+}
+
+/** 账本累计非空出站条数：兼容直接 push recent 的测试（取 sentCount 与 recent 非空条数的较大值）。 */
+export function ledgerSentCount(ledger: Ledger): number {
+  const nonEmpty = ledger.recent.reduce((n, entry) => (entry.text.trim().length > 0 ? n + 1 : n), 0);
+  return Math.max(ledger.sentCount || 0, nonEmpty);
 }
 
 export function recordSentImage(
@@ -100,6 +108,7 @@ export function recordSent(
 ): void {
   const l = ledgerOf(conversationId);
   for (const text of texts) {
+    if (text.trim().length > 0) l.sentCount += 1;
     l.recent.push({
       text,
       at: now,

@@ -750,7 +750,7 @@ let nextGate: Promise<void> | undefined;
 
 state.models.streamSimple = ((model: { provider: string; id: string }, streamCtx: unknown, _opts?: { reasoning?: unknown }) => {
   const ctxObj = streamCtx as { messages?: unknown[]; systemPrompt?: string };
-  if (typeof ctxObj.systemPrompt === "string" && ctxObj.systemPrompt.includes("群聊前置路由总闸")) {
+  if (typeof ctxObj.systemPrompt === "string" && ctxObj.systemPrompt.includes("群聊前置路由器")) {
     // 群聊薄 Router 为无工具一次性调用：不消费 Speaker 的 nextGate，直接路由到 speaker
     const stream = createAssistantMessageEventStream();
     queueMicrotask(() => {

@@ -34,7 +34,7 @@ import type { AsyncJobCoordinator } from "./async-jobs.ts";
 import { createRouterWorkerHandlers } from "./router-worker-dispatch.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
-import { hasRecentSentImages, ledgerOf, matchRecentSentImage } from "../egress/ledger.ts";
+import { hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage } from "../egress/ledger.ts";
 import { wrapSystemReminder } from "@yugang/context";
 import { personaCatchphrasesOf, renderPromptMessage } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -115,14 +115,14 @@ import {
   watchedByChat,
 } from "./state.ts";
 import { appendVoiceHintLines, renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
-import { formatRouterStyleSignals } from "./free-speak-pacing.ts";
-import { planRoundPacing, planRouterPacingForChat, settleRoundPacing, type RoundPacingPlan } from "./router-pacing.ts";
+import { formatRouterStyleSignals, type PacingHintCursors } from "./free-speak-pacing.ts";
+import { planRouterPacingForChat, settleRoundPacing, type RoundPacingPlan } from "./router-pacing.ts";
 
 /* 自由拍（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
 
-/** 1 拍防连推冷却：上一自由拍刚注入过节奏引导的会话（convKey），下一自由拍跳过抽签（任一档热配 >= 1 的必中轮不受冷却）。 */
-const lastGuidedFreePacing = new Set<string>();
+/** 干涸游标（convKey → 各维度上次触发 hint 时的出站计数）：触发后从当前出站计数重新起算，绝不连炸。 */
+const pacingHintCursors = new Map<string, PacingHintCursors>();
 
 /** routerReplyHint=true 自由拍：Router 侧预判的节奏 / 口癖计划（chatKey → 计划）；Speaker 真正开口时消费结算，Router 判 ignore / worker 即丢弃。 */
 const pendingRouterPacing = new Map<string, RoundPacingPlan>();
@@ -159,8 +159,6 @@ export interface SubmitRoundInput {
   hasMasterSpeaker?: boolean;
   /** 语音轻推掷骰（仅供测试注入；缺省 Math.random）。 */
   voiceHintRandom?: () => number;
-  /** 极短词起手掷骰（仅供测试注入；缺省 Math.random；仅群聊日常聊天轮消费）。 */
-  shortOpenerRandom?: () => number;
   /** 本轮含 B 站视频链接（b23.tv 短链 / BV 链接；宿主从结构化消息判定，缺省不提示）。 */
   hasBiliVideoLinks?: boolean;
   /** B 站链接旁有群友评论/吐槽（同语境；宿主从结构化消息判定，缺省不提示）。 */
@@ -515,19 +513,18 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         }
       }
       const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
-      // routerReplyHint=true 的自由拍：节奏 / 口癖已由 Router 融进 hint 转递，这里消费预判结果、不再向 Speaker 直注机械提示
-      const routerPlan = fishConfig().config.routerReplyHint === true && input.mustAnswer !== true ? pendingRouterPacing.get(chatKey) : undefined;
+      // 单一 Router 链路：节奏 / 口癖信号只经 Router styleSignals -> directive 下发，Speaker 轮绝不直注机械提示
+      const routerPlan = input.mustAnswer !== true ? pendingRouterPacing.get(chatKey) : undefined;
       if (routerPlan) pendingRouterPacing.delete(chatKey);
-      const { pacing, catchphrase } = routerPlan ?? planRoundPacing({ isGroup, isSubagentResult, roundKind, mentionsBot: trigger.mentionsBot, shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak, catchphrases: personaCatchphrasesOf(fish.prompts, activePersona), recentTexts: ledgerOf(convKey).recent.map((entry) => entry.text), cooledDown: lastGuidedFreePacing.has(convKey), random: input.shortOpenerRandom, messages: fish.prompts.messages });
-      const routerMechanical = routerPlan !== undefined && (pacing.hints.length > 0 || catchphrase.hints.length > 0);
-      // 1 拍防连推冷却与观测日志：只有真正引导过的自由拍才进入冷却（Router 改道拍同样结算，行尾带 via=router）
-      settleRoundPacing({ chatKey, convKey, plan: { pacing, catchphrase }, cooledDown: lastGuidedFreePacing, via: routerPlan ? "router" : "direct" });
+      const routerMechanical = routerPlan !== undefined && (routerPlan.pacing.kind !== "none" || routerPlan.catchphrase.suppressed);
+      if (routerPlan) {
+        // 干涸游标结算与观测日志：只有真正进入 Speaker 的自由拍才按实际触发维度推进游标
+        settleRoundPacing({ chatKey, convKey, plan: routerPlan, cursors: pacingHintCursors, totalEmitted: ledgerSentCount(ledgerOf(convKey)) });
+      }
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
         isSubagentResult,
-        // 群聊自由拍节奏：仅未被 @ 的日常聊天轮按热配 shortOpenerProbability / conciseReplyProbability 同拍单次抽签，私聊 / @ 必答 / 回注轮绝不注入
-        extraHints: routerPlan ? (routerMechanical && !input.routerDirective ? [...pacing.hints, ...catchphrase.hints] : []) : [...pacing.hints, ...catchphrase.hints],
         ...(input.routerReplyHint ? { routerReplyHint: input.routerReplyHint } : {}),
         ...(routerMechanical && input.routerDirective ? { routerDirective: input.routerDirective } : {}),
         voiceHints,
@@ -582,7 +579,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
-          ...(pacing.kind === "short_opener" ? { shortOpener: true } : {}),
+          ...(routerPlan?.pacing.kind === "short_opener" ? { shortOpener: true } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
@@ -1334,7 +1331,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     inFlightLocks: () => workerHostOf?.().inFlightLocks ?? fallbackWorkerLocks,
     now: replayNow,
     runRouter: async (input) => {
-      const plan = fishConfig().config.routerReplyHint === true && !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, input.messages, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak, cooledDown: (convKey) => lastGuidedFreePacing.has(convKey) }) : undefined;
+      const plan = !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
       if (plan) pendingRouterPacing.set(input.chatKey, plan);
       const decision = await runGroupRouter({
         ...input,

@@ -74,7 +74,7 @@
       },
       "downloadCover": {
         "type": "boolean",
-        "description": "仅 action=gallery 使用，true 时下载封面图到 eh/ 目录供 say_media 发送"
+        "description": "仅 action=gallery 使用，true 时下载封面图到 eh/ 目录供宿主发送"
       }
     },
     "required": [

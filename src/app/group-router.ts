@@ -130,7 +130,7 @@ export interface RunGroupRouterInput {
   readonly mustAnswer: boolean;
   /** 热配 routerReplyHint=true 时在 Router 输入末尾追加回复参考建议协议；省略 / false 时零字符注入。 */
   readonly replyHintEnabled?: boolean;
-  /** 发言层近况信号行（仅 replyHintEnabled=true 时按行追加在回复参考建议协议之后；省略 / 空数组时零字符注入）。 */
+  /** 发言层近况信号行（非空时无论 replyHintEnabled 真假都按行追加在尾块；省略 / 全空白时零字符注入）。 */
   readonly styleSignals?: readonly string[];
   readonly inflightSummary?: string;
   readonly messages: Readonly<Record<string, string>>;
@@ -218,10 +218,11 @@ export function renderRouterUserPrompt(input: {
       }),
     );
   }
-  if (input.replyHintEnabled === true) {
-    const signals = (input.styleSignals ?? []).filter((line) => line.trim().length > 0);
-    blocks.push([requireMessage(messages, "router_reply_hint_instruction"), ...signals].join("\n"));
-  }
+  const signals = (input.styleSignals ?? []).filter((line) => line.trim().length > 0);
+  const tail: string[] = [];
+  if (input.replyHintEnabled === true) tail.push(requireMessage(messages, "router_reply_hint_instruction"));
+  tail.push(...signals);
+  if (tail.length > 0) blocks.push(tail.join("\n"));
   return blocks.join("\n\n");
 }
 
@@ -331,7 +332,7 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     snapshot: input.snapshot,
     mustAnswer: input.mustAnswer,
     ...(input.replyHintEnabled === true ? { replyHintEnabled: true } : {}),
-    ...(input.replyHintEnabled === true && input.styleSignals !== undefined ? { styleSignals: input.styleSignals } : {}),
+    ...(input.styleSignals !== undefined ? { styleSignals: input.styleSignals } : {}),
     ...(input.inflightSummary !== undefined ? { inflightSummary: input.inflightSummary } : {}),
     messages: input.messages,
   });

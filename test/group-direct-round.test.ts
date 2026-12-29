@@ -201,7 +201,7 @@ test("group-direct-round: 自由拍 shard 形态（无 images 字段）含图也
   assert.equal(metas[5]!.replyHint, hint, "纯视频拍不得被误判为含图");
 });
 
-test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行（柔和建议 + 强硬硬要求），模板零圆括号；空 / 缺省零注入", () => {
+test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行（柔和建议 + 表达建议），模板零圆括号；空 / 缺省零注入", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 在吗\n> 消息结束";
   const base = { messages, isGroup: true, persona: "爱莉希雅", nonce: "d01" } as const;
@@ -211,16 +211,17 @@ test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行
 
   const out = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句", routerDirective: "必须先用两三字极短反应起手" });
   const hintLine = "回复参考建议，仅供参考、可按人设自由取舍：顺着吐槽接一句";
-  const directiveLine = "本轮若开口说话须严格遵守，不强制开口：必须先用两三字极短反应起手";
-  assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与强硬硬要求两行：\n${out}`);
-  assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、硬要求行在后");
+  const directiveLine = "表达建议，不强制开口：必须先用两三字极短反应起手";
+  assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与表达建议两行：\n${out}`);
+  assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、表达建议行在后");
   assert.equal(out.split("\n").filter((line) => line !== hintLine && line !== directiveLine).join("\n"), none, "除两行外不得有其它差异");
-  assert.doesNotMatch(messages["round_router_directive"]!, /[（）()]/, "围栏外硬要求行模板不得含圆括号");
-  // 硬要求行不得把发言层从「只 react / 潜水」反逼成开口：必须自带「若开口」前提与不强制开口声明
-  assert.match(messages["round_router_directive"]!, /若开口/, "硬要求行必须带「若开口」前提");
-  assert.match(messages["round_router_directive"]!, /不强制开口/, "硬要求行必须显式声明不强制开口");
+  assert.doesNotMatch(messages["round_router_directive"]!, /[（）()]/, "围栏外表达建议行模板不得含圆括号");
+  // 表达建议行不得把发言层从「只 react / 潜水」反逼成开口：必须是建议口吻且显式声明不强制开口
+  assert.equal(messages["round_router_directive"], "表达建议，不强制开口：{{directive}}", "外壳柔化为建议口吻");
+  assert.match(messages["round_router_directive"]!, /表达建议/, "必须为建议口吻");
+  assert.match(messages["round_router_directive"]!, /不强制开口/, "必须显式声明不强制开口");
   const directiveOnly = finalizeRoundText(list, { ...base, routerDirective: "必须用短句" });
-  assert.ok(directiveOnly.includes("本轮若开口说话须严格遵守，不强制开口：必须用短句") && !directiveOnly.includes("回复参考建议"), "仅 directive 时只出硬要求行");
+  assert.ok(directiveOnly.includes("表达建议，不强制开口：必须用短句") && !directiveOnly.includes("回复参考建议"), "仅 directive 时只出表达建议行");
 });
 
 test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {

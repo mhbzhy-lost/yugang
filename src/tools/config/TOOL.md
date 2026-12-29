@@ -42,9 +42,9 @@ fish.config.json 受控字段白名单（生效时机逐字段标注）：
 | compact | 对象 | 热加载 | 群聊与私聊统一按真实模型 tokens 换页：最近一次真实模型请求的 input+cacheRead tokens ≥ maxTokens（1000–1000000，缺省 25000）即在完整轮次结束后触发，不截断消息；换页直接保留最后 ≤10 条原话切片、不做 LLM 摘要压缩，长期记忆后台异步抽取；byModel（provider 或 provider/model → 阈值，精确模型键优先）可覆盖。旧 groupReadMessages / maxEntries / maxChars 已停用，写了只给停用提示、不报错 |
 | memeCooldownMinutes | 数值 | 热加载 | 0–240，表情包跨轮冷却（分钟） |
 | voiceHintProbability | 数值 | 热加载 | 0–1，语音轻推概率（缺省 0.2）：群聊 [特别关注] / [主人] 与私聊 [主人] 发言的轮次按此概率在本轮 round 块附一条 say_voice 提醒；0 = 关闭，1 = 每轮必推；平台不支持语音或人格未配音色时始终不推 |
-| shortOpenerProbability | 数值 | 热加载 | 0–1，极短词起手概率（缺省 0.2）：群聊未被 @ 的自由拍按此概率在本轮 round 块附一条起手指令，要求本轮若开口第一条气泡必须先发 5 字以内极短词、后续气泡不限；@ 必答轮、私聊与子代理回注轮不抽签；与 conciseReplyProbability 同拍单次抽签互斥，并按最近 8 条真实出站句长温和纠偏、上一拍刚引导过则本拍冷却跳过；0 = 关闭，1 = 每轮必推 |
-| conciseReplyProbability | 数值 | 热加载 | 0–1，十来个字中句正向引导概率（缺省 0.25）：与 shortOpenerProbability 同拍单次抽签互斥，群聊未被 @ 的自由拍未中起手时按本概率在本轮 round 块附一条「十来个字左右短句直接接话」的正向指令，无字数硬限制；@ 必答轮、私聊与子代理回注轮不抽签；0 = 关闭，1 = 每轮必推 |
-| catchphraseMaxStreak | 整数 | 热加载 | 0–10，口癖连发上限（缺省 3）：仅人格 frontmatter 声明了 catchphrases 的会话生效，群聊未被 @ 的自由拍按最近真实出站尾部连续带口癖 / 装饰尾音的条数判定，达到本值即在本轮 round 块附一条负向口癖禁令（任一拍不带口癖计数立刻归 0，与句长抽签正交）；0 = 关闭负向压制 |
+| shortOpenerProbability | 数值 | 热加载 | 0–1，极短词起手预期占比（缺省 0.2）：群聊未被 @ 的自由拍按确定性干涸计数（尾部连续非极短句出站条数达到阈值）判定，命中后由 Router 侧信号转 directive 建议下发（第一条气泡先发 5 字以内极短词、后续不限）；@ 必答轮、私聊与子代理回注轮不判定；与 conciseReplyProbability 同拍互斥且极短优先；触发一次后从当前出站计数重新起算（绝不连炸）；0 = 关闭，1 = 每拍必推 |
+| conciseReplyProbability | 数值 | 热加载 | 0–1，十来个字中句正向引导预期占比（缺省 0.25）：与 shortOpenerProbability 同拍互斥且极短优先，群聊未被 @ 的自由拍在极短句未达标时按尾部连续非短句（5 字以上且 18 字以下才算短句）出站条数的干涸计数判定，命中后由 Router 侧信号转 directive 建议下发「十来个字左右短句直接接话」的正向引导，无字数硬限制；@ 必答轮、私聊与子代理回注轮不判定；0 = 关闭，1 = 每拍必推 |
+| catchphraseMaxStreak | 整数 | 热加载 | 0–10，口癖连发上限（缺省 5）：仅人格 frontmatter 声明了 catchphrases 的会话生效，群聊未被 @ 的自由拍按最近真实出站尾部连续带口癖 / 装饰尾音的条数判定，达到本值即由 Router 侧信号转 directive 建议下发负向口癖约束（任一拍不带口癖计数立刻归 0，与长短句干涸计数正交）；压制一次后从当前出站计数重新起算，绝不连炸；0 = 关闭负向压制 |
 | gifAutoCollect | 布尔 | 热加载 | 群内 GIF 自动打收图提醒主动顺手收图的开关：缺省 false = 不主动提醒，直发动图同静态图；true 时 ambient 轮给直发动图附双边收录标记、meme_add 允许鱼自己判断收不收。只是提示开关，不是派单闸——谁能派 dispatch_meme_ingest 由主人身份与本轮凭据决定 |
 | drawEnabled | 布尔 | 热加载 | 本地画图总开关（资源闸）：缺省 true；false 时 draw 入口即拒、真正提交前再复核一次，热生效不重启，用来临时让出 GPU。COMFYUI_URL 仍只作连接地址 |
 | drawBackend | 字符串 | 热加载 | 仅用于 `/draw` 与 `/draw-direct` 的本地单轨底模后端，支持 anima3.8b / anima2.9b / miaomiao-2.9b / nova-2.9b / hooch-2.9b / anima2b / anima2b-v30 / anima3.8b-v30e25 / anima2b-v30e25 / krea2 / glossline-3.8b / nova-reorange-2.9b / anima3.8b-q35（13 个本地单轨底模），缺省 anima3.8b；改完下一次调用即生效，不用重启。同进程热切多套 ComfyUI 管线时可能出现显存驻留/it/s 漂移（ComfyUI dynamic VRAM 特性） |

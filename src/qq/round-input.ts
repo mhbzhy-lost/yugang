@@ -682,11 +682,9 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   skipChatFence?: boolean;
   /** 本轮语音轻推行（宿主按概率掷出的 voice_hints 文案）：并入 round 块，排在 round_action_directive 之前；空或不传不插行。 */
   voiceHints?: readonly string[];
-  /** 宿主额外轮提示行（如按 shortOpenerProbability 掷出的 round_short_opener_hint）：并入 round 块、语音提醒之前，同样排在 round_action_directive 之前；空行与重复行跳过。 */
-  extraHints?: readonly string[];
   /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
   routerReplyHint?: string;
-  /** Router 强制硬要求（热配 routerReplyHint=true 且本拍 Router 给出非空 directive 时独立成行并入 round 块；关闭态零字符注入）。 */
+  /** Router 强制硬要求（本拍确有机械信号且 Router 给出非空 directive 时独立成行并入 round 块；无信号 / 缺省零字符注入）。 */
   routerDirective?: string;
 }
 
@@ -727,7 +725,7 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
       hasVideoCommentary: options.hasVideoCommentary,
       hasOtherExternalLinks: options.isGroup && options.hasOtherExternalLinks === true,
     }, ""));
-    for (const hint of [...(options.extraHints ?? []), ...(options.voiceHints ?? [])]) {
+    for (const hint of options.voiceHints ?? []) {
       const line = hint.trim();
       if (line.length > 0 && !roundLines.includes(line)) roundLines.push(line);
     }

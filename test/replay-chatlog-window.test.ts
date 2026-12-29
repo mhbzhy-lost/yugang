@@ -283,6 +283,20 @@ it("回放报告节奏引导干预率：从 fish.log 解析 [鱼缸] pacing / pa
   assert.equal(summarizePacingLog("[鱼缸] 私聊合并 3 条\n"), undefined, "无观测行时省略");
 });
 
+it("回放报告节奏引导干预率：新日志格式（shortDrought= 干涸计数）与旧历史格式（effShort=）同口径兼容", () => {
+  const log = [
+    "[20:21:16] [鱼缸] pacing qq:group:1 kind=short_opener shortDrought=4 conciseDrought=4 shortThreshold=4 conciseThreshold=3 n=4 catchphrase=none streak=0 maxStreak=5",
+    "[20:21:25] [鱼缸] pacing qq:group:1 kind=concise_reply shortDrought=1 conciseDrought=3 shortThreshold=4 conciseThreshold=3 n=3 catchphrase=suppress streak=5 maxStreak=5 via=router",
+    "[20:21:30] [鱼缸] pacing qq:group:1 kind=none shortDrought=0 conciseDrought=1 shortThreshold=off conciseThreshold=off n=1 catchphrase=none streak=0 maxStreak=0",
+    "[20:21:40] [鱼缸] pacing qq:group:1 kind=short_opener effShort=0.30 effConcise=0.38 obsShort=0.00 obsConcise=0.00 n=8",
+  ].join("\n");
+  assert.deepEqual(summarizePacingLog(log), { freeBeats: 4, shortOpener: 2, conciseReply: 1, cooldown: 0, splits: 0, catchphraseSuppress: 1 });
+  assert.equal(
+    renderPacingInterventionLine(summarizePacingLog(log)!),
+    "- 节奏引导干预率：3 / 4 自由拍（75%，极短词起手 2 次 / 中句引导 1 次 / 冷却跳过 0 次 / 机械拆气泡 0 次 / 口癖压制 1 次）",
+  );
+});
+
 it("回放报告口癖压制：pacing 行 catchphrase=suppress 计数并渲染，profile 仅含 signatureTokens + streakLimit 时观测目标显示连发上限", () => {
   const log = [
     "[鱼缸] pacing qq:group:1 kind=none effShort=0.20 effConcise=0.25 obsShort=0.20 obsConcise=0.25 n=8 catchphrase=suppress streak=3 maxStreak=3",

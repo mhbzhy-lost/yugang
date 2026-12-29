@@ -350,9 +350,9 @@ export interface FishConfig {
    * say_voice 提醒的掷骰概率。0–1 的小数，缺省 0.2；0 = 关闭，1 = 每轮必推。热生效。
    */
   voiceHintProbability: number;
-  /** 极短词起手概率（0–1，缺省 0.3；0 关、1 必推，热生效）：群聊日常聊天轮按此概率在本轮 round 块附「第一条气泡 5 字以内极短词、后续不限」提示；私聊 / 回注轮不注入。 */
+  /** 极短词起手预期占比（0–1，缺省 0.2；0 关、1 每拍必推，热生效）：按确定性干涸计数（尾部连续非极短句条数达阈值）判定，命中后由 Router 侧信号转 directive 建议下发；私聊 / 回注轮不判定。 */
   shortOpenerProbability: number;
-  conciseReplyProbability: number; catchphraseMaxStreak: number; // 中句引导概率（0–1，缺省 0.25；0 关、热生效，与 shortOpenerProbability 同拍互斥、纯正向零硬校验）；口癖连发上限（整数 0–10，缺省 3；热生效，自由拍尾部连续 N 条出站带口癖即注入负向禁令，0 关）。
+  conciseReplyProbability: number; catchphraseMaxStreak: number; // 中句引导预期占比（0–1，缺省 0.25；0 关、热生效，与 shortOpenerProbability 同拍互斥且极短优先、纯正向零硬校验）；口癖连发上限（整数 0–10，缺省 5；热生效，自由拍尾部连续 N 条出站带口癖即由 Router 侧信号转 directive 建议下发，触发一次后从当前出站计数重新起算，0 关）。
   /**
    * GIF 自动收图豁免（2026-11-10 改配置）：true = 群里来的 inbound/ 动图允许鱼自己在
    * ambient 轮判断入库（行内双边收录标记引导）；false（缺省）= 动图同静态图，
@@ -1367,7 +1367,7 @@ const DEFAULTS: FishConfig = {
   compact: { maxTokens: DEFAULT_COMPACT_MAX_TOKENS, byModel: {} },
   memeCooldownMinutes: 8,
   voiceHintProbability: 0.2,
-  shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, catchphraseMaxStreak: 3,
+  shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, catchphraseMaxStreak: 5,
   voices: {},
   voiceHotFix: {},
   toolTimeoutSeconds: 30,

@@ -355,7 +355,7 @@ test("screenshot_messages 与 /截图 共用群级冷却：非主人触发轮在
   assert.equal(typeof createScreenshotCooldown, "function");
 });
 
-test("四件套：schema.json 无顶层 oneOf / allOf / anyOf，TOOL.md 描述提到群聊与 say_media 发图", () => {
+test("四件套：schema.json 无顶层 oneOf / allOf / anyOf，TOOL.md 描述提到群聊与宿主自动发群", () => {
   const prompts = loadPrompts(PROMPTS);
   const manifest = [...loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags }).values()].find((m) => m.name === "screenshot_messages")!;
   assert.ok(manifest);
@@ -364,6 +364,8 @@ test("四件套：schema.json 无顶层 oneOf / allOf / anyOf，TOOL.md 描述�
   assert.deepEqual(Object.keys(raw).filter((k) => ["oneOf", "allOf", "anyOf"].includes(k)), []);
   assert.deepEqual(Object.keys((raw["parameters"] as object)).filter((k) => ["oneOf", "allOf", "anyOf"].includes(k)), []);
   assert.match(manifest.guide, /群聊/);
-  assert.match(manifest.guide, /say_media/);
+  assert.match(manifest.guide, /宿主会自动把它发到群里/);
+  assert.doesNotMatch(manifest.guide, /say_media/, "Worker 工具面没有 say_media，指南不得残留幽灵工具");
+  assert.doesNotMatch(manifest.messages["screenshot_messages_done"] ?? "", /say_media/);
   assert.ok(Object.keys(manifest.messages).length >= 5);
 });

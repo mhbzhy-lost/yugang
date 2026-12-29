@@ -5,6 +5,6 @@
   "screenshot_messages_in_flight": "这个群的截图正在进行中，等它发完再试。",
   "screenshot_messages_cooldown": "这个群的截图刚发过，{{seconds}} 秒后才能再截；先用文字转述，别重复截图。",
   "screenshot_messages_failed": "截图失败（{{code}}），稍后再试或先用文字转述。",
-  "screenshot_messages_done": "截图已生成（{{count}} 条消息）：ref={{ref}}。请用 say_media 带上这个 ref 发出去。",
+  "screenshot_messages_done": "截图已生成（{{count}} 条消息）：ref={{ref}}。宿主会自动把这张截图发到群里，不用再发。",
   "screenshot_messages_truncated": "注意：内容过长，截图底部已被截断。"
 }

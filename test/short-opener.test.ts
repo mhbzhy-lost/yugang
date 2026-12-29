@@ -1,10 +1,11 @@
 /**
- * 群聊自由拍节奏抽签（shortOpenerProbability 缺省 0.2 / conciseReplyProbability 缺省 0.25，均热配）：
- *  - 仅群聊未被 @ 的日常聊天轮抽签；私聊 / @ 必答轮 / 子代理回注轮 / worker 轮绝不抽签；
- *  - 同拍单次抽签互斥：先切 shortOpenerProbability，再切 conciseReplyProbability，一轮至多一条节奏提示；
- *  - 概率先按最近 8 条真实出站句长做温和赤字纠偏（死区 0.05 / 增益 0.5 / 单档 0.45 / 总干预上限），
- *    再由宿主做 1 拍防连推冷却（上一自由拍刚引导过则本拍 cooldown）；
- *  - 命中行经 finalizeRoundText.extraHints 并入 <system-reminder kind="round">，位于 round_action_directive 之前；
+ * 群聊自由拍节奏（确定性干涸计数，零随机数；shortOpenerProbability 缺省 0.2 / conciseReplyProbability 缺省 0.25，均热配）：
+ *  - 仅群聊未被 @ 的日常聊天轮判定；私聊 / @ 必答轮 / 子代理回注轮 / worker 轮绝不判定；
+ *  - 统一阈值 droughtThresholdOf(expectedRate)：0.1→9 / 0.2→4 / 0.25→3 / 0.3→3 / 0.5→1 / 1→0，<=0 或非有限数关闭；
+ *  - 极短句达标 len <= 5、短句达标 5 < len < 18（两者严格分开），同拍互斥且极短优先；
+ *  - 触发一次后游标钉到当前出站计数（ledgerSentCount），有效干涸 = min(raw, totalEmitted - lastHintAt)，绝不连炸；
+ *  - 口癖压制 catchphraseMaxStreak（缺省 5）与长短句正交、独立推进游标；
+ *  - 命中信号只经 Router styleSignals -> directive 下发，Speaker 轮绝不直注机械提示（直注路径与回退兜底已彻底删除）；
  *  - short_opener 钉 trigger.shortOpener，say_words 据此对首条气泡做机械首段拆分（逗号 / 句号去除、其他标点保留）；
  *  - submitRound 接线以源码形态钉住（同 test/voice-hints-wiring.test.ts 先例）。
  */
@@ -14,8 +15,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
-  effectivePacingProbabilities,
-  observePacingHistory,
+  droughtThresholdOf,
+  effectiveDrought,
   pickFreeSpeakPacingHint,
   hasCatchphraseToken,
   observeCatchphraseStreak,
@@ -25,10 +26,12 @@ import {
   type CatchphraseSuppressDecision,
   type FreeSpeakPacingDecision,
   type FreeSpeakPacingKind,
+  type PacingHintCursors,
 } from "../src/app/free-speak-pacing.ts";
 import { planRoundPacing, settleRoundPacing } from "../src/app/router-pacing.ts";
+import { ledgerOf, ledgerSentCount, recordSent } from "../src/egress/ledger.ts";
 import { finalizeRoundText } from "../src/qq/round-input.ts";
-import { loadPrompts, parseCatchphrases, parsePersonaBook, personaCatchphrasesOf, renderTemplate } from "../src/prompt/index.ts";
+import { loadPrompts, parseCatchphrases, parsePersonaBook, personaCatchphrasesOf } from "../src/prompt/index.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
@@ -38,22 +41,11 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 
 const messages = loadPrompts(PROMPT_ROOT).messages;
 const prompts = loadPrompts(PROMPT_ROOT);
-const CATCH = messages["round_catchphrase_suppress_hint"]!;
 const GEMINI = ["喵", "～"];
-type CatchInput = Parameters<typeof pickCatchphraseSuppressHint>[0];
-const hit = (extra: Partial<CatchInput> = {}) =>
-  pickCatchphraseSuppressHint({
-    isGroup: true, isSubagentResult: false, roundKind: "answer", mentionsBot: false,
-    maxStreak: 3, catchphrases: GEMINI, recentTexts: [], messages, ...extra,
-  });
-const SHORT = messages["round_short_opener_hint"]!;
-const CONCISE = messages["round_concise_reply_hint"]!;
-const fixed = (value: number) => () => value;
 const ROOT = new URL("..", import.meta.url);
+const ROUND_INPUT_SRC = readFileSync(new URL("src/qq/round-input.ts", ROOT), "utf8");
 const ROUNDS_SRC = readFileSync(new URL("src/app/rounds.ts", ROOT), "utf8");
 const ROUTER_PACING_SRC = readFileSync(new URL("src/app/router-pacing.ts", ROOT), "utf8");
-const near = (actual: number, expected: number, epsOrMsg: number | string = 1e-9) =>
-  assert.ok(Math.abs(actual - expected) < (typeof epsOrMsg === "number" ? epsOrMsg : 1e-9), `${actual} ≉ ${expected}`);
 
 /** 一条 n 字的气泡。 */
 const bubble = (n: number) => "字".repeat(n);
@@ -67,228 +59,289 @@ type Roll = {
   shortOpenerProbability?: number;
   conciseReplyProbability?: number;
   recentTexts?: readonly string[];
-  cooledDown?: boolean;
-  random?: () => number;
+  totalEmitted?: number;
+  cursors?: PacingHintCursors;
 };
-const decide = (o: Roll): FreeSpeakPacingDecision => pickFreeSpeakPacingHint(
-  o.isGroup ?? true,
-  o.isSubagentResult ?? false,
-  o.roundKind ?? "answer",
-  o.mentionsBot ?? false,
-  o.shortOpenerProbability ?? 0.2,
-  o.conciseReplyProbability ?? 0.25,
-  o.recentTexts ?? [],
-  o.cooledDown ?? false,
-  o.random,
-  messages,
-);
-/** 无历史时概率恒等于基准，抽签边界可直接按基准读。 */
+const decide = (o: Roll): FreeSpeakPacingDecision => pickFreeSpeakPacingHint({
+  isGroup: o.isGroup ?? true,
+  isSubagentResult: o.isSubagentResult ?? false,
+  roundKind: o.roundKind ?? "answer",
+  mentionsBot: o.mentionsBot ?? false,
+  shortOpenerProbability: o.shortOpenerProbability ?? 0.2,
+  conciseReplyProbability: o.conciseReplyProbability ?? 0.25,
+  recentTexts: o.recentTexts ?? [],
+  totalEmitted: o.totalEmitted ?? (o.recentTexts ?? []).length,
+  cursors: o.cursors,
+});
 const kindsOf = (o: Roll): FreeSpeakPacingKind => decide(o).kind;
 
-test("文案：两条节奏指令均为严厉第二人称命令式、纯正向、零方括号零圆括号，且是两条不同文案", () => {
-  assert.equal(SHORT, "起手指令：本轮你若开口，第一条气泡必须先发一个语义完整的极短口语反应，参考角色档案「极短」一档的简短尺度自然说完整，后续气泡条数与长度不限。");
-  assert.equal(CONCISE, "篇幅指令：本轮你若开口，必须用十来个字左右的短句直接接话，参考角色档案「短句」一档的精炼尺度，点到为止。");
-  for (const line of [SHORT, CONCISE]) {
-    assert.ok(line.includes("本轮你若开口") && line.includes("必须"), "严厉第二人称命令式");
-    assert.doesNotMatch(line, /不要|禁止|不得|严禁|不能|勿/);
-    assert.doesNotMatch(line, /[（）()\[\]]/);
+type CatchInput = Parameters<typeof pickCatchphraseSuppressHint>[0];
+const hit = (extra: Partial<CatchInput> = {}) =>
+  pickCatchphraseSuppressHint({
+    isGroup: true, isSubagentResult: false, roundKind: "answer", mentionsBot: false,
+    maxStreak: DEFAULT_CATCHPHRASE_MAX_STREAK, catchphrases: GEMINI, recentTexts: [], totalEmitted: 0, ...extra,
+  });
+
+test("droughtThresholdOf：统一干涸阈值（0.1→9 / 0.2→4 / 0.25→3 / 0.3→3 / 0.5→1 / 1→0；<=0 或非有限数关闭）", () => {
+  assert.equal(droughtThresholdOf(0.1), 9);
+  assert.equal(droughtThresholdOf(0.2), 4);
+  assert.equal(droughtThresholdOf(0.25), 3);
+  assert.equal(droughtThresholdOf(0.3), 3);
+  assert.equal(droughtThresholdOf(1 - 0.7), 3, "口癖等价于干净句预期占比 0.3");
+  assert.equal(droughtThresholdOf(0.5), 1);
+  assert.equal(droughtThresholdOf(1), 0);
+  assert.equal(droughtThresholdOf(1.5), 0, ">= 1 一律每拍必中");
+  assert.equal(droughtThresholdOf(0), undefined, "0 = 关闭");
+  assert.equal(droughtThresholdOf(-0.2), undefined);
+  assert.equal(droughtThresholdOf(Number.NaN), undefined);
+  assert.equal(droughtThresholdOf(Number.POSITIVE_INFINITY), undefined);
+});
+
+test("effectiveDrought：从未触发取原始干涸；触发后被「新出站条数」封顶，游标超前不出现负数", () => {
+  assert.equal(effectiveDrought(9, 20, undefined), 9);
+  assert.equal(effectiveDrought(9, 20, 20), 0);
+  assert.equal(effectiveDrought(9, 23, 20), 3);
+  assert.equal(effectiveDrought(2, 23, 20), 2, "原始干涸更小则取原始");
+  assert.equal(effectiveDrought(5, 18, 20), 0, "潜水 / 游标超前不出现负数");
+});
+
+test("达标范围严格分开：极短句 len <= 5、短句 5 < len < 18（边界 5 / 6 / 17 / 18），发极短句不重置短句干涸", () => {
+  const shortOnly = { shortOpenerProbability: 0.2, conciseReplyProbability: 0 }; // 阈值 4
+  const conciseOnly = { shortOpenerProbability: 0, conciseReplyProbability: 0.25 }; // 阈值 3
+  // 极短句：尾部连续 4 条非极短才触发
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: [LONG(), LONG(), LONG()] }), "none");
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: [LONG(), LONG(), LONG(), LONG()] }), "short_opener");
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: [LONG(), LONG(), LONG(), LONG(), bubble(5)] }), "none", "尾部 5 字达标极短句，干涸归 0");
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: [LONG(), LONG(), LONG(), LONG(), bubble(6)] }), "short_opener", "6 字不算极短句");
+  // 短句：尾部连续 3 条非短句才触发；极短句（<= 5）不算短句达标
+  assert.equal(kindsOf({ ...conciseOnly, recentTexts: [LONG(), LONG(), bubble(5)] }), "concise_reply", "尾部 3 条都不算短句（极短句不达标）");
+  assert.equal(kindsOf({ ...conciseOnly, recentTexts: [LONG(), LONG(), bubble(6)] }), "none", "6 字算短句达标");
+  assert.equal(kindsOf({ ...conciseOnly, recentTexts: [LONG(), LONG(), bubble(17)] }), "none", "17 字算短句达标");
+  assert.equal(kindsOf({ ...conciseOnly, recentTexts: [LONG(), LONG(), bubble(18)] }), "concise_reply", "18 字不算短句");
+  assert.equal(kindsOf({ ...conciseOnly, recentTexts: [bubble(5), bubble(5), bubble(5)] }), "concise_reply", "连发极短句不重置短句干涸计数");
+  // 空白气泡不计数、也不吃干涸
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: ["", "  ", LONG(), LONG(), LONG(), LONG()] }), "short_opener", "空白气泡不计入达标也不计入干涸");
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: [LONG(), LONG(), LONG(), "", "  "] }), "none", "尾部空白气泡不算出站句");
+  // 按码点计数
+  assert.equal(kindsOf({ ...shortOnly, recentTexts: ["😀😀😀😀😀😀", LONG(), LONG(), LONG()] }), "short_opener", "按码点计，6 个 emoji 不算极短句");
+});
+
+test("预期占比 → 阈值：0.1→9 / 0.2→4 / 0.25→3；0 关闭、1 每拍必中；吃全量 recent 不截 8 条滑窗", () => {
+  const dry = (rate: number, n: number) => kindsOf({ shortOpenerProbability: rate, conciseReplyProbability: 0, recentTexts: Array.from({ length: n }, LONG) });
+  assert.equal(dry(0.1, 8), "none");
+  assert.equal(dry(0.1, 9), "short_opener");
+  assert.equal(dry(0.2, 3), "none");
+  assert.equal(dry(0.2, 4), "short_opener");
+  assert.equal(dry(0.25, 2), "none");
+  assert.equal(dry(0.25, 3), "short_opener");
+  assert.equal(dry(0, 50), "none", "0 = 关闭，永不触发");
+  assert.equal(dry(1, 0), "short_opener", "1 = 每拍必中（无历史也触发）");
+  assert.equal(dry(1, 1), "short_opener");
+  assert.equal(kindsOf({ shortOpenerProbability: 0, conciseReplyProbability: 0, recentTexts: [LONG()] }), "none", "两档皆 0 恒 none");
+  assert.equal(kindsOf({ shortOpenerProbability: 0, conciseReplyProbability: 1, recentTexts: [LONG()] }), "concise_reply", "短句档 1 = 每拍必中");
+  // 已彻底取消 cooldown 与随机抽签：无冷却档、无随机入参
+  assert.equal(kindsOf({ shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, recentTexts: [LONG(), LONG(), LONG(), LONG()] }), "short_opener", "触发只取决于干涸计数");
+});
+
+test("同拍互斥、极短优先：两档同时达标只生效 short_opener，且结算只推进极短游标", () => {
+  const base = { isGroup: true, isSubagentResult: false, roundKind: "answer" as const, mentionsBot: false, shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, maxStreak: 0, catchphrases: [] };
+  const plan = planRoundPacing({ ...base, recentTexts: [LONG(), LONG(), LONG(), LONG()], totalEmitted: 4 });
+  assert.equal(plan.pacing.kind, "short_opener");
+  assert.equal(plan.pacing.shortDrought, 4);
+  assert.equal(plan.pacing.conciseDrought, 4);
+  const cursors = new Map<string, PacingHintCursors>();
+  const original = console.log;
+  console.log = () => {};
+  try {
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c-mutex", plan, cursors, totalEmitted: 4 });
+  } finally {
+    console.log = original;
   }
-  assert.notEqual(CONCISE, SHORT);
+  assert.deepEqual(cursors.get("c-mutex"), { short: 4 }, "只推进极短游标，短句游标不动");
+
+  const conciseOnly = planRoundPacing({ ...base, shortOpenerProbability: 0, recentTexts: [LONG(), LONG(), LONG()], totalEmitted: 3 });
+  assert.equal(conciseOnly.pacing.kind, "concise_reply");
+  const none = planRoundPacing({ ...base, recentTexts: [LONG()], totalEmitted: 1 });
+  assert.equal(none.pacing.kind, "none");
 });
 
-test("同拍单次抽签：无历史按基准切互斥区间（0.3 / 0.4 → 0.29 起手、0.30 / 0.69 中句、0.70 自由），只消耗一次随机数", () => {
-  const p = { shortOpenerProbability: 0.3, conciseReplyProbability: 0.4 };
-  assert.deepEqual(decide({ ...p, random: fixed(0.29) }).hints, [SHORT]);
-  assert.equal(kindsOf({ ...p, random: fixed(0.29) }), "short_opener");
-  assert.deepEqual(decide({ ...p, random: fixed(0.3) }), { kind: "concise_reply", hints: [CONCISE], eligible: true, effShort: 0.3, effConcise: 0.4, obsShort: 0, obsConcise: 0, historyCount: 0 });
-  assert.equal(kindsOf({ ...p, random: fixed(0.69) }), "concise_reply");
-  assert.equal(kindsOf({ ...p, random: fixed(0.7) }), "none");
-  assert.equal(kindsOf({ ...p, random: fixed(0) }), "short_opener");
-  assert.equal(kindsOf({ ...p, random: fixed(0.999) }), "none");
-  let draws = 0;
-  decide({ ...p, random: () => { draws += 1; return 0.5; } });
-  assert.equal(draws, 1, "一轮只抽一次");
-  assert.ok(["short_opener", "concise_reply", "none"].includes(kindsOf({ ...p })), "缺省 Math.random 不抛错");
+test("触发后从当前出站计数重新起算：模型没听话继续发长句或潜水，都必须再发满阈值句才可能再 hint", () => {
+  const p = { shortOpenerProbability: 0.2, conciseReplyProbability: 0 }; // 阈值 4
+  const texts = Array.from({ length: 12 }, LONG);
+  assert.equal(kindsOf({ ...p, recentTexts: texts, totalEmitted: 12 }), "short_opener");
+  assert.equal(kindsOf({ ...p, recentTexts: [...texts, LONG()], totalEmitted: 13, cursors: { short: 12 } }), "none", "刚提示过又发长句也不连炸");
+  assert.equal(decide({ ...p, recentTexts: Array.from({ length: 15 }, LONG), totalEmitted: 15, cursors: { short: 12 } }).shortDrought, 3);
+  assert.equal(kindsOf({ ...p, recentTexts: Array.from({ length: 16 }, LONG), totalEmitted: 16, cursors: { short: 12 } }), "short_opener", "再发满 4 条才再触发");
+  assert.equal(kindsOf({ ...p, recentTexts: texts, totalEmitted: 12, cursors: { short: 12 } }), "none", "潜水不发新气泡不触发");
 });
 
-test("缺省低频克制档 0.2 / 0.25：无历史 → 20% 起手 / 25% 中句 / 55% 自由发挥", () => {
-  assert.equal(kindsOf({ random: fixed(0.19) }), "short_opener");
-  assert.equal(kindsOf({ random: fixed(0.2) }), "concise_reply");
-  assert.equal(kindsOf({ random: fixed(0.44) }), "concise_reply");
-  assert.equal(kindsOf({ random: fixed(0.45) }), "none");
-  assert.equal(kindsOf({ random: fixed(0.999) }), "none");
+test("账本 sentCount：recordSent 逐条累计非空文本，超过 recent 200 条截断上限后干涸游标仍精准", () => {
+  const conv = "c-ledger-sent-count";
+  const l = ledgerOf(conv);
+  recordSent(conv, ["  ", "", "好"], 1);
+  assert.equal(l.sentCount, 1, "空白气泡不计数");
+  assert.equal(ledgerSentCount(l), 1);
+  for (let i = 0; i < 260; i += 1) recordSent(conv, [LONG()], 2);
+  assert.equal(l.recent.length, 200, "recent 仍截断到 200 条");
+  assert.equal(l.sentCount, 261);
+  assert.equal(ledgerSentCount(l), 261, "sentCount 不受截断影响");
+
+  const direct = ledgerOf("c-ledger-direct");
+  direct.recent.push({ text: "好", at: 1 }, { text: " ", at: 1 });
+  assert.equal(ledgerSentCount(direct), 1, "兼容直接 push recent 的测试");
+
+  const p = { shortOpenerProbability: 0.2, conciseReplyProbability: 0 };
+  const recentOf = () => ledgerOf(conv).recent.map((entry) => entry.text);
+  assert.equal(kindsOf({ ...p, recentTexts: recentOf(), totalEmitted: ledgerSentCount(ledgerOf(conv)), cursors: { short: 261 } }), "none");
+  recordSent(conv, [LONG(), LONG(), LONG(), LONG()], 3);
+  assert.equal(kindsOf({ ...p, recentTexts: recentOf(), totalEmitted: ledgerSentCount(ledgerOf(conv)), cursors: { short: 261 } }), "short_opener", "截断后仍按 sentCount 精准重新起算");
 });
 
-test("概率边界：0 关闭、区间互斥可调；两项皆 0 恒 none；任一档 1 必中（且不受冷却阻塞）", () => {
-  assert.equal(kindsOf({ shortOpenerProbability: 0, conciseReplyProbability: 0, random: fixed(0) }), "none");
-  assert.equal(kindsOf({ shortOpenerProbability: 0, random: fixed(0.1) }), "concise_reply", "起手关闭时全部让给中句");
-  assert.equal(kindsOf({ conciseReplyProbability: 0, random: fixed(0.2) }), "none");
-  assert.equal(kindsOf({ shortOpenerProbability: 0.6, conciseReplyProbability: 0.3, random: fixed(0.55) }), "short_opener");
-  assert.equal(kindsOf({ shortOpenerProbability: 0.6, conciseReplyProbability: 0.3, random: fixed(0.6) }), "concise_reply");
-  assert.equal(kindsOf({ shortOpenerProbability: 0.6, conciseReplyProbability: 0.3, random: fixed(0.9) }), "none");
-  assert.equal(kindsOf({ shortOpenerProbability: 1, conciseReplyProbability: 1, random: fixed(0.999) }), "short_opener");
-  assert.equal(kindsOf({ conciseReplyProbability: 1, random: fixed(0.999) }), "concise_reply");
-  assert.equal(kindsOf({ shortOpenerProbability: 1, cooledDown: true, random: fixed(0.999) }), "short_opener", "必中档不受冷却阻塞");
-  assert.equal(kindsOf({ conciseReplyProbability: 1, cooledDown: true, random: fixed(0.999) }), "concise_reply");
-});
-
-test("范围限定：@ 必答轮 / 私聊 / 子代理回注轮 / worker 轮即使两项概率为 1 也绝不抽签", () => {
-  const all = { shortOpenerProbability: 1, conciseReplyProbability: 1 };
-  const out = { kind: "none", hints: [], eligible: false, effShort: 0, effConcise: 0, obsShort: 0, obsConcise: 0, historyCount: 0 };
-  assert.deepEqual(decide({ ...all, mentionsBot: true, random: fixed(0) }), out, "@ 轮不抽签");
-  assert.deepEqual(decide({ ...all, isGroup: false, random: fixed(0) }), out, "私聊不抽签");
-  assert.deepEqual(decide({ ...all, isSubagentResult: true, random: fixed(0) }), out, "回注轮不抽签");
-  assert.deepEqual(decide({ ...all, roundKind: "worker", random: fixed(0) }), out, "worker 轮不抽签");
+test("范围限定：@ 必答轮 / 私聊 / 子代理回注轮 / worker 轮即使两档预期占比为 1 也绝不判定", () => {
+  const all = { shortOpenerProbability: 1, conciseReplyProbability: 1, recentTexts: [LONG()] };
+  const out = { kind: "none", eligible: false, shortDrought: 0, conciseDrought: 0, shortThreshold: undefined, conciseThreshold: undefined, historyCount: 0 };
+  assert.deepEqual(decide({ ...all, mentionsBot: true }), out, "@ 轮不判定");
+  assert.deepEqual(decide({ ...all, isGroup: false }), out, "私聊不判定");
+  assert.deepEqual(decide({ ...all, isSubagentResult: true }), out, "回注轮不判定");
+  assert.deepEqual(decide({ ...all, roundKind: "worker" }), out, "worker 轮不判定");
   assert.equal(kindsOf({ ...all, roundKind: "injection" }), "short_opener", "群聊主动交流机会拍属于日常聊天自由拍");
   assert.equal(kindsOf({ ...all, roundKind: "ambient" }), "short_opener");
-  let touched = false;
-  decide({ ...all, mentionsBot: true, random: () => { touched = true; return 0; } });
-  assert.equal(touched, false, "不抽签的轮连随机数都不消耗");
 });
 
-test("observePacingHistory：只取最近 8 条、去首尾空白、空串不计；<= 5 字极短、6..18 字中短句", () => {
-  assert.deepEqual(observePacingHistory([]), { n: 0, obsShort: 0, obsConcise: 0 });
-  assert.deepEqual(observePacingHistory(["", "   "]), { n: 0, obsShort: 0, obsConcise: 0 });
-  assert.deepEqual(observePacingHistory([" 哈哈 ", "这就非常的离谱了啊", LONG()]), { n: 3, obsShort: 1 / 3, obsConcise: 1 / 3 });
-  assert.deepEqual(observePacingHistory(["😀", bubble(6), bubble(18), bubble(19)]), { n: 4, obsShort: 1 / 4, obsConcise: 2 / 4 }, "按码点计，6 与 18 都算中短句");
-  const nine = [...Array.from({ length: 8 }, () => bubble(1)), LONG()];
-  assert.deepEqual(observePacingHistory(nine), { n: 8, obsShort: 0.875, obsConcise: 0 }, "只取最近 8 条，窗口外最旧一条不计");
-  const eight = Array.from({ length: 9 }, () => bubble(1));
-  assert.deepEqual(observePacingHistory(eight), { n: 8, obsShort: 1, obsConcise: 0 });
+test("hasCatchphraseToken / observeCatchphraseStreak：全角波浪与半角归一、大小写不敏感、只数尾部连续命中（忽略空白气泡）", () => {
+  assert.equal(hasCatchphraseToken("好耶～", GEMINI), true);
+  assert.equal(hasCatchphraseToken("好耶~", GEMINI), true, "半角波浪同算");
+  assert.equal(hasCatchphraseToken("好的。", GEMINI), false);
+  assert.equal(hasCatchphraseToken("好的", []), false);
+  assert.equal(hasCatchphraseToken("LOL", ["lol"]), true);
+  assert.deepEqual(observeCatchphraseStreak([], GEMINI), { n: 0, streak: 0 });
+  assert.deepEqual(observeCatchphraseStreak(["", "  ", "喵", "好~", "好的"], GEMINI), { n: 3, streak: 0 }, "末条未命中即 0，不再往前数");
+  assert.deepEqual(observeCatchphraseStreak(["", "好的", "喵", "好~", "", "  "], GEMINI), { n: 3, streak: 2 }, "空白气泡跳过");
+  assert.deepEqual(observeCatchphraseStreak([...Array.from({ length: 9 }, () => "喵~")], GEMINI), { n: 9, streak: 9 }, "不设 8 条出窗上限");
+  assert.deepEqual(observeCatchphraseStreak(["好", "好~"], []), { n: 2, streak: 0 });
 });
 
-test("effectivePacingProbabilities：无历史回落基准；0 彻底关闭；1 必中且不被历史与上限稀释", () => {
-  const eff = effectivePacingProbabilities;
-  assert.deepEqual(eff(0.2, 0.25, []), { short: 0.2, concise: 0.25, obsShort: 0, obsConcise: 0 });
-  assert.deepEqual(eff(0.2, 0.25, ["", " "]), { short: 0.2, concise: 0.25, obsShort: 0, obsConcise: 0 }, "全空串等同无历史");
-  const longHistory = Array.from({ length: 8 }, LONG);
-  assert.deepEqual(eff(0, 0.25, longHistory), { short: 0, concise: 0.375, obsShort: 0, obsConcise: 0 }, "起手 0 恒 0，中句仍按赤字纠偏并封顶基准 × 1.5");
-  assert.equal(eff(0, 1, longHistory).concise, 1, "起手关闭 + 中句 1 → 必中");
-  assert.deepEqual(eff(1, 1, longHistory), { short: 1, concise: 1, obsShort: 0, obsConcise: 0 });
-  assert.equal(eff(1, 0.25, longHistory).short, 1);
-  assert.equal(eff(0.2, 0, longHistory).concise, 0, "中句 0 恒 0");
-  assert.deepEqual(eff(0, 0, longHistory), { short: 0, concise: 0, obsShort: 0, obsConcise: 0 });
+test("pickCatchphraseSuppressHint：缺省上限 5；尾部连续 5 条带口癖压制一次，4 条 / 中断 / 关闭 / 范围外 / 无口癖表不触发", () => {
+  assert.equal(DEFAULT_CATCHPHRASE_MAX_STREAK, 5);
+  assert.deepEqual(hit(), { suppressed: false, eligible: true, streak: 0, effStreak: 0, historyCount: 0, maxStreak: 5 }, "无历史不触发");
+  const four = hit({ recentTexts: ["喵~", "好耶～", "喵", "哼~"], totalEmitted: 4 });
+  assert.equal(four.suppressed, false, "连续 4 条不触发");
+  assert.equal(four.streak, 4);
+  const five = hit({ recentTexts: ["好的", "喵~", "好耶～", "喵", "哼~", "喵"], totalEmitted: 6 });
+  assert.equal(five.suppressed, true);
+  assert.equal(five.streak, 5);
+  assert.equal(hit({ recentTexts: ["喵~", "好耶～", "喵", "好的", "喵~", "好耶～", "喵"], totalEmitted: 7 }).suppressed, false, "中间断一次归 0，尾部仅 3 条不触发");
+  assert.equal(hit({ recentTexts: ["好的", "喵", "好耶~", "哼~"], maxStreak: 6, totalEmitted: 4 }).suppressed, false, "上限 6 时连续 3 条不触发");
+  assert.equal(hit({ recentTexts: ["喵", "好耶~", "哼~"], maxStreak: 2, totalEmitted: 3 }).suppressed, true, "上限 2 时连续 3 条触发");
+  assert.deepEqual(hit({ recentTexts: ["喵", "喵", "喵"], maxStreak: 0, totalEmitted: 3 }), { suppressed: false, eligible: true, streak: 3, effStreak: 3, historyCount: 3, maxStreak: 0 }, "0 = 关闭");
+  assert.equal(hit({ recentTexts: ["喵"], mentionsBot: true }).suppressed, false, "@ 轮不触发");
+  assert.equal(hit({ recentTexts: ["喵"], isGroup: false }).eligible, false, "私聊不触发");
+  assert.equal(hit({ recentTexts: ["喵"], isSubagentResult: true }).eligible, false, "回注轮不触发");
+  assert.equal(hit({ recentTexts: ["喵"], roundKind: "worker" }).eligible, false, "worker 轮不触发");
+  assert.equal(hit({ recentTexts: ["喵"], catchphrases: [] }).eligible, false, "无口癖表人格零触发");
+  for (const kind of ["ambient", "injection"] as const) assert.equal(hit({ recentTexts: ["喵"], roundKind: kind }).eligible, true, `${kind} 属于自由拍`);
 });
 
-test("死区 0.05：|基准 - 实测| <= 0.05 视为健康区间，保持基准不抖动", () => {
-  // 0.25 / 0.5 的历史：obsShort = 0.25（差 0.05，死区内）、obsConcise = 0.5（差 0.25，超出）
-  const texts = [bubble(2), LONG(), bubble(10), bubble(10)];
-  const r = effectivePacingProbabilities(0.2, 0.25, texts);
-  assert.equal(r.short, 0.2, "起手在死区内保持基准");
-  assert.equal(r.obsShort, 0.25);
-  // 分布已贴近目标（obs 0.25 / 0.25）→ 双双回落基准
-  const balanced = effectivePacingProbabilities(0.2, 0.25, [bubble(2), bubble(10), LONG(), LONG()]);
-  assert.deepEqual([balanced.short, balanced.concise], [0.2, 0.25]);
-  // 分布略偏（obs 0.125 / 0.25）仍在死区：0.2 - 0.125 = 0.075 > 0.05 会纠偏；0.125 的样本只用于说明边界由绝对差决定
-  const edge = effectivePacingProbabilities(0.2, 0.25, [bubble(3), bubble(10), bubble(10), LONG()]);
-  near(edge.obsShort, 0.25);
-  near(edge.obsConcise, 0.5);
-  assert.equal(edge.short, 0.2);
-  near(edge.concise, 0.25 + 0.5 * (0.25 - 0.5));
+test("口癖压制触发后从当前出站计数重新起算（绝不连炸），且与长短句干涸正交", () => {
+  const withStreak = (n: number) => Array.from({ length: n }, () => "喵~");
+  assert.equal(hit({ recentTexts: withStreak(9), totalEmitted: 9 }).suppressed, true);
+  assert.equal(hit({ recentTexts: withStreak(10), totalEmitted: 10, cursors: { catchphrase: 9 } }).suppressed, false, "压制一次后立刻归零");
+  assert.equal(hit({ recentTexts: withStreak(13), totalEmitted: 13, cursors: { catchphrase: 9 } }).suppressed, false, "再发 4 条仍不压制");
+  assert.equal(hit({ recentTexts: withStreak(14), totalEmitted: 14, cursors: { catchphrase: 9 } }).suppressed, true, "再发满 5 条才再压制");
+  assert.equal(hit({ recentTexts: withStreak(9), totalEmitted: 9, cursors: { catchphrase: 9 } }).suppressed, false, "潜水不触发");
+  // 正交：长短句游标不影响口癖判定
+  const plan = planRoundPacing({
+    isGroup: true, isSubagentResult: false, roundKind: "answer", mentionsBot: false,
+    shortOpenerProbability: 0.2, conciseReplyProbability: 0.25, maxStreak: 5, catchphrases: GEMINI,
+    recentTexts: withStreak(9), totalEmitted: 9, cursors: { short: 9, concise: 9 },
+  });
+  assert.equal(plan.pacing.kind, "none", "长短句游标封顶后不触发");
+  assert.equal(plan.catchphrase.suppressed, true, "口癖独立触发");
 });
 
-test("温和增益 0.5：最近全是长句 → 双档各补一半赤字并受总干预上限约束（0.2 / 0.25 → 约 12% / 15%）", () => {
-  const longHistory = Array.from({ length: 8 }, LONG);
-  const r = effectivePacingProbabilities(0.2, 0.25, longHistory);
-  assert.deepEqual([r.obsShort, r.obsConcise], [0, 0]);
-  near(r.short, 0.3 * 0.55 / 0.675);
-  near(r.concise, 0.375 * 0.55 / 0.675);
-  near(r.short + r.concise, 0.55, "总干预上限 max(0.55, min(0.9, 0.45)) = 0.55");
-  assert.ok(r.short > 0.2 && r.concise > 0.25, "长句惯性时双双温和拉高");
-  assert.ok(r.short <= 0.45 && r.concise <= 0.45, "单档不超过 0.45");
-});
+test("planRoundPacing / settleRoundPacing：判据同源（全量账本 + 出站计数 + 口癖表），单一 Router 路径无 via 后缀；范围外轮不结算不打日志", () => {
+  const base = { isGroup: true, isSubagentResult: false, roundKind: "ambient" as const, mentionsBot: false, shortOpenerProbability: 1, conciseReplyProbability: 0.25, maxStreak: 5, catchphrases: GEMINI };
+  const plan = planRoundPacing({ ...base, recentTexts: ["喵", "喵", "喵", "喵", "喵"], totalEmitted: 5 });
+  assert.equal(plan.pacing.kind, "short_opener");
+  assert.equal(plan.catchphrase.suppressed, true);
+  assert.deepEqual(plan.catchphrases, GEMINI);
 
-test("防短句惯性：最近极短词偏多（obsShort 0.6 / obsConcise 0.2）→ 起手压到 0；中句在死区内保持基准", () => {
-  const texts = [bubble(2), bubble(2), bubble(2), LONG(), bubble(10)];
-  const r = effectivePacingProbabilities(0.2, 0.25, texts);
-  near(r.obsShort, 0.6);
-  near(r.obsConcise, 0.2);
-  near(r.short, 0, "极短词说多了 → 起手概率压到 0");
-  assert.equal(r.concise, 0.25, "|0.25 - 0.2| = 0.05 在死区内，保持基准不抖动");
-  // 中句明显不足（obsConcise 0）时才温和拉高到 0.375（单档封顶 min(0.45, 0.25 × 1.5)）
-  const lacking = effectivePacingProbabilities(0.2, 0.25, [bubble(2), bubble(2), bubble(2), LONG(), LONG()]);
-  near(lacking.short, 0);
-  near(lacking.concise, 0.375);
-  assert.ok(lacking.concise <= 0.375, "单档封顶 min(0.45, 0.25 × 1.5)");
-  assert.ok(r.concise <= 0.375, "单档封顶 min(0.45, 0.25 × 1.5)");
-});
+  const logs: string[] = [];
+  const original = console.log;
+  console.log = (line: string) => { logs.push(line); };
+  try {
+    const cursors = new Map<string, PacingHintCursors>();
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c1", plan, cursors, totalEmitted: 5 });
+    assert.deepEqual(cursors.get("c1"), { short: 5, catchphrase: 5 }, "极短与口癖各自推进游标，同拍达标的短句不推进");
+    assert.equal(logs.length, 1);
+    assert.match(logs[0]!, /^\[鱼缸\] pacing qq:group:1 kind=short_opener shortDrought=0 conciseDrought=5 shortThreshold=0 conciseThreshold=3 n=5 catchphrase=suppress streak=5 maxStreak=5$/);
+    // 与 scripts/itbed/chatlog-replay.ts PACING_LOG_RE 同口径：干预率与口癖压制次数仍可统计
+    assert.match(logs[0]!, /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) (?:shortDrought|effShort)=/);
 
-test("单档上限 0.45 与总干预上限随基准和变化（基准和 0.7 → 上限 0.7）", () => {
-  const longHistory = Array.from({ length: 8 }, LONG);
-  const r = effectivePacingProbabilities(0.4, 0.3, longHistory);
-  near(r.short, 0.35, "0.4 + 0.5 × 0.4 = 0.6 封顶 0.45，再随总上限等比缩放");
-  near(r.concise, 0.35, "0.3 + 0.5 × 0.3 = 0.45，同样缩放");
-  near(r.short + r.concise, 0.7, "总干预上限 = max(0.55, min(0.9, 0.7))，等比缩放");
-});
+    logs.length = 0;
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c1", plan, cursors, totalEmitted: 9 });
+    assert.deepEqual(cursors.get("c1"), { short: 9, catchphrase: 9 });
+    assert.equal(logs[0]!.endsWith("maxStreak=5"), true, "日志行尾零 via 后缀");
 
-test("1 拍防连推冷却：上一自由拍刚引导过 → 本拍 cooldown 且不消耗随机数；必中档不受冷却", () => {
-  const p = { shortOpenerProbability: 0.3, conciseReplyProbability: 0.4 };
-  let touched = false;
-  const cooled = decide({ ...p, cooledDown: true, random: () => { touched = true; return 0; } });
-  assert.equal(cooled.kind, "cooldown");
-  assert.deepEqual(cooled.hints, []);
-  assert.equal(cooled.eligible, true);
-  assert.equal(touched, false, "冷却拍直接跳过抽签");
-  near(cooled.effShort, 0.3, "冷却拍仍上报有效概率供观测");
-  assert.equal(kindsOf({ ...p, cooledDown: false, random: fixed(0) }), "short_opener");
-});
+    // Router 判 ignore / worker：预判被丢弃、根本不结算 → 游标不动、无日志
+    logs.length = 0;
+    const untouched = new Map<string, PacingHintCursors>();
+    assert.equal(untouched.size, 0);
+    assert.equal(logs.length, 0, "router_ignore 不结算");
 
-test("finalizeRoundText：节奏指令并入 round 块、位于 round_action_directive 之前、只出现一次", () => {
-  const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束";
-  for (const hint of [SHORT, CONCISE]) {
-    const out = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "s01", extraHints: [hint] });
-    const roundOpen = out.indexOf('<system-reminder kind="round"');
-    const roundClose = out.indexOf("</system-reminder>", roundOpen);
-    const hintIdx = out.indexOf(hint);
-    assert.ok(roundOpen > 0 && hintIdx > roundOpen && hintIdx < roundClose, `节奏指令必须在 round 块内：\n${out}`);
-    assert.ok(hintIdx < out.indexOf(messages["round_action_directive"]!), "节奏指令排在 round_action_directive 之前");
-    assert.equal(out.split(hint).length, 2, "只出现一次");
+    // 范围外轮（@ 必答 / 私聊 / 回注）不动游标也不打日志
+    const ineligible = planRoundPacing({ ...base, mentionsBot: true, recentTexts: ["喵", "喵", "喵", "喵", "喵"], totalEmitted: 5 });
+    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c2", plan: ineligible, cursors: untouched, totalEmitted: 5 });
+    assert.equal(logs.length, 0);
+    assert.equal(untouched.size, 0);
+  } finally {
+    console.log = original;
   }
-
-  const none = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "s01" });
-  assert.equal(none.includes(SHORT) || none.includes(CONCISE), false, "未传 extraHints 不插行");
-  assert.equal(finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "s01", extraHints: ["  "] }), none, "空白行不插");
 });
 
-test("接线守卫：submitRound 实时读三项热配与账本 recent、传 trigger.mentionsBot 与冷却标记，仅 short_opener 钉 shortOpener；Router 改道拍不直注机械提示", () => {
+test("接线守卫：submitRound 只消费 Router 预判、绝不直注机械提示；仅 short_opener 钉 shortOpener", () => {
   const body = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function submitRound("), ROUNDS_SRC.indexOf("async function compactWithGuard("));
-  assert.match(body, /fishConfig\(\)\.config\.shortOpenerProbability/, "起手概率必须实时取热配");
-  assert.match(body, /fishConfig\(\)\.config\.conciseReplyProbability/, "中句概率必须实时取热配");
-  assert.match(body, /fishConfig\(\)\.config\.catchphraseMaxStreak/, "口癖连发上限实时取热配");
-  assert.match(body, /planRoundPacing\(\{ isGroup, isSubagentResult, roundKind, mentionsBot: trigger\.mentionsBot, /, "@ 标记传入");
-  assert.match(body, /recentTexts: ledgerOf\(convKey\)\.recent\.map\(\(entry\) => entry\.text\)/, "赤字纠偏与口癖压制喂真实出站账本");
-  assert.match(body, /cooledDown: lastGuidedFreePacing\.has\(convKey\), random: input\.shortOpenerRandom, messages: fish\.prompts\.messages \}\)/, "冷却标记传入抽签");
-  assert.match(body, /catchphrases: personaCatchphrasesOf\(fish\.prompts, activePersona\)/, "口癖表取当前会话人格");
-  assert.match(body, /settleRoundPacing\(\{ chatKey, convKey, plan: \{ pacing, catchphrase \}, cooledDown: lastGuidedFreePacing, via: routerPlan \? "router" : "direct" \}\);/, "冷却结算与观测日志");
-  assert.match(body, /const routerPlan = fishConfig\(\)\.config\.routerReplyHint === true && input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/, "仅 routerReplyHint=true 的非必答拍消费 Router 预判");
+  assert.match(ROUNDS_SRC, /fishConfig\(\)\.config\.shortOpenerProbability/, "起手预期占比必须实时取热配");
+  assert.match(ROUNDS_SRC, /fishConfig\(\)\.config\.conciseReplyProbability/, "中句预期占比必须实时取热配");
+  assert.match(ROUNDS_SRC, /fishConfig\(\)\.config\.catchphraseMaxStreak/, "口癖连发上限实时取热配");
+  assert.doesNotMatch(body, /planRoundPacing\(/, "直注路径已彻底删除，submitRound 不再自行预判");
+  assert.doesNotMatch(body, /extraHints/, "无直注口");
+  assert.match(body, /const routerPlan = input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/, "非必答拍消费 Router 预判（与 routerReplyHint 无关）");
   assert.match(body, /if \(routerPlan\) pendingRouterPacing\.delete\(chatKey\);/, "消费即清，防跨拍复用");
-  assert.match(body, /const routerMechanical = routerPlan !== undefined && \(pacing\.hints\.length > 0 \|\| catchphrase\.hints\.length > 0\);/, "机械信号命中判定");
-  assert.match(body, /extraHints: routerPlan \? \(routerMechanical && !input\.routerDirective \? \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\] : \[\]\) : \[\.\.\.pacing\.hints, \.\.\.catchphrase\.hints\],/, "Router 已给硬 directive 时绝不重复直注机械提示；漏吐时回退机械兜底");
-  assert.match(body, /\.\.\.\(routerMechanical && input\.routerDirective \? \{ routerDirective: input\.routerDirective \} : \{\}\),/, "硬要求只在机械信号命中时透传，无依据的 directive 一律丢弃");
-  assert.match(body, /\.\.\.\(pacing\.kind === "short_opener" \? \{ shortOpener: true \} : \{\}\),/, "仅 short_opener 触发机械拆气泡（Router 拍同样透传）");
+  assert.match(body, /const routerMechanical = routerPlan !== undefined && \(routerPlan\.pacing\.kind !== "none" \|\| routerPlan\.catchphrase\.suppressed\);/, "机械信号命中判定");
+  assert.match(body, /if \(routerPlan\) \{[\s\S]{0,200}?settleRoundPacing\(\{ chatKey, convKey, plan: routerPlan, cursors: pacingHintCursors, totalEmitted: ledgerSentCount\(ledgerOf\(convKey\)\) \}\);/, "仅 Router 预判拍结算游标与观测日志");
+  assert.match(body, /\.\.\.\(routerMechanical && input\.routerDirective \? \{ routerDirective: input\.routerDirective \} : \{\}\),/, "硬要求只在机械信号命中时透传；Router 漏吐 directive 绝不回退直注");
+  assert.match(body, /\.\.\.\(routerPlan\?\.pacing\.kind === "short_opener" \? \{ shortOpener: true \} : \{\}\),/, "仅 short_opener 触发机械拆气泡（Router 拍同样透传）");
   assert.match(body, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\);/);
-  assert.match(body, /persona: activePersona,/, "同一人格用于 round 渲染与口癖表");
-  assert.match(ROUNDS_SRC, /const lastGuidedFreePacing = new Set<string>\(\);/);
-  // 判定与日志整体外提到 router-pacing.ts（rounds.ts LOC 棘轮），判据窗口与日志字段与原直注路径逐项一致
-  assert.match(ROUTER_PACING_SRC, /recent\.slice\(-PACING_HISTORY_WINDOW\)/, "句长窗口取最近 8 条真实出站");
-  assert.match(ROUTER_PACING_SRC, /recentTexts: recent\.slice\(-Math\.max\(PACING_HISTORY_WINDOW, input\.maxStreak\)\)/, "口癖出窗取 max(8, maxStreak)");
-  assert.match(ROUTER_PACING_SRC, /if \(pacing\.eligible && !isPacingGuided\(pacing\.kind\)\) input\.cooledDown\.delete\(input\.convKey\);/, "未引导的自由拍清冷却");
-  assert.match(ROUTER_PACING_SRC, /if \(pacing\.eligible && isPacingGuided\(pacing\.kind\)\) input\.cooledDown\.add\(input\.convKey\);/, "刚引导过才进入冷却");
-  assert.match(ROUTER_PACING_SRC, /\[鱼缸\] pacing \$\{input\.chatKey\} kind=\$\{pacing\.kind\} effShort=\$\{pacing\.effShort\.toFixed\(2\)\} effConcise=\$\{pacing\.effConcise\.toFixed\(2\)\} obsShort=\$\{pacing\.obsShort\.toFixed\(2\)\} obsConcise=\$\{pacing\.obsConcise\.toFixed\(2\)\} n=\$\{pacing\.historyCount\}/, "观测日志格式固定");
-  assert.match(ROUTER_PACING_SRC, /catchphrase=\$\{catchphrase\.suppressed \? "suppress" : "none"\} streak=\$\{catchphrase\.streak\} maxStreak=\$\{catchphrase\.maxStreak\}\$\{suffix\}/, "行尾带口癖连发字段，via=router 仅追加在末尾");
-  assert.match(ROUTER_PACING_SRC, /const suffix = input\.via === "router" \? " via=router" : "";/, "关闭态日志零字符变化");
+  assert.match(body, /persona: activePersona,/, "同一人格用于 round 渲染");
+  assert.match(ROUNDS_SRC, /const pacingHintCursors = new Map<string, PacingHintCursors>\(\);/);
+  assert.match(ROUNDS_SRC, /import \{ hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage \} from "\.\.\/egress\/ledger\.ts";/);
+  assert.doesNotMatch(ROUNDS_SRC, /lastGuidedFreePacing/, "旧 1 拍冷却 Set 已彻底移除");
+  assert.doesNotMatch(ROUNDS_SRC, /shortOpenerRandom/, "随机抽签入参已彻底移除");
+  // 判定与日志整体外提到 router-pacing.ts（rounds.ts LOC 棘轮），判据与日志字段逐项一致
+  assert.match(ROUTER_PACING_SRC, /recentTexts: input\.recentTexts/, "吃全量 recent，不截 8 条滑窗");
+  assert.match(ROUTER_PACING_SRC, /totalEmitted: input\.totalEmitted/);
+  assert.match(ROUTER_PACING_SRC, /if \(!pacing\.eligible\) return;/, "范围外轮不结算、不打日志");
+  assert.match(ROUTER_PACING_SRC, /if \(pacing\.kind === "short_opener"\) cursors\.short = input\.totalEmitted;/, "极短游标按出站计数重新起算");
+  assert.match(ROUTER_PACING_SRC, /if \(pacing\.kind === "concise_reply"\) cursors\.concise = input\.totalEmitted;/, "短句游标独立推进");
+  assert.match(ROUTER_PACING_SRC, /if \(catchphrase\.suppressed\) cursors\.catchphrase = input\.totalEmitted;/, "口癖游标独立推进");
+  assert.match(ROUTER_PACING_SRC, /\[鱼缸\] pacing \$\{input\.chatKey\} kind=\$\{pacing\.kind\} shortDrought=\$\{pacing\.shortDrought\} conciseDrought=\$\{pacing\.conciseDrought\}/, "观测日志格式固定");
+  assert.match(ROUTER_PACING_SRC, /catchphrase=\$\{catchphrase\.suppressed \? "suppress" : "none"\} streak=\$\{catchphrase\.streak\} maxStreak=\$\{catchphrase\.maxStreak\}`\);/, "行尾带口癖连发字段，单一 Router 路径无 via 后缀");
+  assert.doesNotMatch(ROUTER_PACING_SRC, /input\.via|via=router/, "via 字段已彻底删除");
+  assert.doesNotMatch(ROUTER_PACING_SRC, /cooledDown|isPacingGuided|PACING_HISTORY_WINDOW/, "旧滑窗 / 冷却 / 抽签代码已彻底清理");
 });
 
-test("Router 改道接线守卫：仅 routerReplyHint=true 的自由拍预判并喂 styleSignals；router_ignore / router_worker 丢弃预判、不消耗冷却", () => {
-  assert.match(ROUNDS_SRC, /const plan = fishConfig\(\)\.config\.routerReplyHint === true && !input\.mustAnswer \? await planRouterPacingForChat\(input\.chatKey, input\.messages, \{/, "仅开启态非必答拍预判");
+test("Router 改道接线守卫：群聊非必答自由拍始终预判并喂 styleSignals（与 routerReplyHint 无关）；router_ignore / router_worker 丢弃预判、不结算游标", () => {
+  assert.match(ROUNDS_SRC, /const plan = !input\.mustAnswer \? await planRouterPacingForChat\(input\.chatKey, \{/, "非必答拍始终预判");
+  assert.match(ROUNDS_SRC, /totalEmittedOf: \(convKey\) => ledgerSentCount\(ledgerOf\(convKey\)\), cursorsOf: \(convKey\) => pacingHintCursors\.get\(convKey\),/, "Router 预判判据同源");
   assert.match(ROUNDS_SRC, /if \(plan\) pendingRouterPacing\.set\(input\.chatKey, plan\);/);
   assert.match(ROUNDS_SRC, /\.\.\.\(plan \? \{ styleSignals: formatRouterStyleSignals\(\{ pacing: plan\.pacing, catchphrase: plan\.catchphrase, catchphrases: plan\.catchphrases, messages: input\.messages \}\) \} : \{\}\),/, "信号只进 Router 输入");
-  assert.match(ROUNDS_SRC, /if \(plan && decision\.route !== "speaker"\) pendingRouterPacing\.delete\(input\.chatKey\);/, "Router 未放行 speaker 即丢弃预判，不结算冷却");
+  assert.match(ROUNDS_SRC, /if \(plan && decision\.route !== "speaker"\) pendingRouterPacing\.delete\(input\.chatKey\);/, "Router 未放行 speaker 即丢弃预判，不结算游标");
 });
 
 test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单条与叠加，无信号返回空数组，空白行过滤", () => {
-  const pacingOf = (kind: FreeSpeakPacingKind): FreeSpeakPacingDecision => ({ kind, hints: [], eligible: true, effShort: 0.2, effConcise: 0.25, obsShort: 0, obsConcise: 0, historyCount: 3 });
-  const catchOf = (suppressed: boolean): CatchphraseSuppressDecision => ({ suppressed, eligible: true, hints: [], streak: suppressed ? 3 : 0, historyCount: 3, maxStreak: 3 });
+  const pacingOf = (kind: FreeSpeakPacingKind): FreeSpeakPacingDecision => ({ kind, eligible: true, shortDrought: 4, conciseDrought: 3, shortThreshold: 4, conciseThreshold: 3, historyCount: 3 });
+  const catchOf = (suppressed: boolean): CatchphraseSuppressDecision => ({ suppressed, eligible: true, streak: suppressed ? 5 : 0, effStreak: suppressed ? 5 : 0, historyCount: 3, maxStreak: 5 });
   const fmt = (kind: FreeSpeakPacingKind, suppressed: boolean, msgs: Readonly<Record<string, string>> = messages) =>
     formatRouterStyleSignals({ pacing: pacingOf(kind), catchphrase: catchOf(suppressed), catchphrases: GEMINI, messages: msgs });
   const SHORT_SIG = messages["router_style_signal_short_opener"]!;
@@ -296,7 +349,6 @@ test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单�
   const CATCH_SIG = messages["router_style_signal_catchphrase"]!.replaceAll("{{tokens}}", "「喵」、「～」");
 
   assert.deepEqual(fmt("none", false), [], "无信号");
-  assert.deepEqual(fmt("cooldown", false), [], "冷却拍不喂信号");
   assert.deepEqual(fmt("short_opener", false), [SHORT_SIG]);
   assert.deepEqual(fmt("concise_reply", false), [CONCISE_SIG]);
   assert.deepEqual(fmt("none", true), [CATCH_SIG], "口癖压制独立于节奏档");
@@ -316,43 +368,17 @@ test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单�
   }
 });
 
-test("planRoundPacing / settleRoundPacing：判据同源（真实出站账本 + 口癖表 + 冷却），via=router 只在行尾追加；不结算即不消耗冷却", () => {
-  const base = { isGroup: true, isSubagentResult: false, roundKind: "ambient" as const, mentionsBot: false, shortOpenerProbability: 1, conciseReplyProbability: 0.25, maxStreak: 3, catchphrases: GEMINI, cooledDown: false, messages };
-  const plan = planRoundPacing({ ...base, recentTexts: ["喵", "喵", "喵"], random: () => 0 });
-  assert.equal(plan.pacing.kind, "short_opener");
-  assert.equal(plan.catchphrase.suppressed, true);
-  assert.deepEqual(plan.catchphrases, GEMINI);
-
-  const logs: string[] = [];
-  const original = console.log;
-  console.log = (line: string) => { logs.push(line); };
-  try {
-    const cooled = new Set<string>();
-    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c1", plan, cooledDown: cooled, via: "router" });
-    assert.deepEqual([...cooled], ["c1"], "Router 放行后消费即进入 1 拍冷却");
-    assert.equal(logs.length, 1);
-    assert.match(logs[0]!, /^\[鱼缸\] pacing qq:group:1 kind=short_opener effShort=\d+\.\d\d effConcise=\d+\.\d\d obsShort=\d+\.\d\d obsConcise=\d+\.\d\d n=3 catchphrase=suppress streak=3 maxStreak=3 via=router$/);
-    // 与 scripts/itbed/chatlog-replay.ts PACING_LOG_RE 同口径：干预率与口癖压制次数仍可统计
-    assert.match(logs[0]!, /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) effShort=/);
-
-    logs.length = 0;
-    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c1", plan, cooledDown: cooled, via: "direct" });
-    assert.equal(logs[0]!.endsWith("maxStreak=3"), true, "关闭态日志零字符变化");
-
-    // Router 判 ignore / worker：预判被丢弃、根本不结算 → 冷却不动、无日志
-    logs.length = 0;
-    const untouched = new Set<string>();
-    assert.equal(untouched.size, 0);
-    assert.equal(logs.length, 0, "router_ignore 不结算");
-
-    // 范围外轮（@ 必答 / 私聊 / 回注）不动冷却也不打日志
-    const ineligible = planRoundPacing({ ...base, mentionsBot: true, recentTexts: ["喵", "喵", "喵"] });
-    settleRoundPacing({ chatKey: "qq:group:1", convKey: "c2", plan: ineligible, cooledDown: untouched, via: "direct" });
-    assert.equal(logs.length, 0);
-    assert.equal(untouched.size, 0);
-  } finally {
-    console.log = original;
-  }
+test("单一 Router 链路：finalizeRoundText 已无 extraHints 直注口，routerDirective 独立成行并入 round 块", () => {
+  const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束";
+  const none = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "s01" });
+  const withDirective = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "s01", routerDirective: "若开口说话则用极短句起手" });
+  const roundOpen = withDirective.indexOf('<system-reminder kind="round"');
+  const roundClose = withDirective.indexOf("</system-reminder>", roundOpen);
+  const idx = withDirective.indexOf("若开口说话则用极短句起手");
+  assert.ok(roundOpen > 0 && idx > roundOpen && idx < roundClose, `directive 必须在 round 块内：\n${withDirective}`);
+  assert.equal(withDirective.split("若开口说话则用极短句起手").length, 2, "只出现一次");
+  for (const dead of ["起手指令", "篇幅指令", "口癖指令"]) assert.equal(none.includes(dead), false, `无直注口：不传即零机械提示行（${dead}）`);
+  assert.doesNotMatch(ROUND_INPUT_SRC, /extraHints/, "直注口已彻底删除");
 });
 
 test("人格 frontmatter catchphrases：逗号 / 顿号 / 斜杠切分、去重保序、空省略；仅 4 个人格声明口癖表", () => {
@@ -367,50 +393,9 @@ test("人格 frontmatter catchphrases：逗号 / 顿号 / 斜杠切分、去重�
   assert.deepEqual(personaCatchphrasesOf(prompts, "昔涟"), ["♪"]);
   assert.deepEqual(personaCatchphrasesOf(prompts, "鲸鱼娘"), ["本鱼", "哼"]);
   for (const none of ["凯尔希", "claude", "grok", "qwen", "长征机", "默认", "不存在"]) assert.deepEqual(personaCatchphrasesOf(prompts, none), [], none);
-  for (const t of GEMINI) assert.equal(CATCH.includes(t), false, "文案里不得硬编码具体口癖");
-  assert.equal(renderTemplate(CATCH, { tokens: "「喵」「～」" }), "口癖指令：本轮你若开口，严禁使用「喵」「～」等口癖或装饰尾音，必须用干净自然的普通口语和常规标点收尾。");
-  assert.equal(/[()\[\]（）【】]/.test(CATCH), false, "文案不含圆括号 / 方括号");
-});
-
-test("hasCatchphraseToken / observeCatchphraseStreak：全角波浪与半角归一、大小写不敏感、只数尾部连续命中（忽略空白气泡）", () => {
-  assert.equal(hasCatchphraseToken("好耶～", GEMINI), true);
-  assert.equal(hasCatchphraseToken("好耶~", GEMINI), true, "半角波浪同算");
-  assert.equal(hasCatchphraseToken("好的。", GEMINI), false);
-  assert.equal(hasCatchphraseToken("好的", []), false);
-  assert.equal(hasCatchphraseToken("LOL", ["lol"]), true);
-  assert.equal(DEFAULT_CATCHPHRASE_MAX_STREAK, 3);
-  assert.deepEqual(observeCatchphraseStreak([], GEMINI), { n: 0, streak: 0 });
-  assert.deepEqual(observeCatchphraseStreak(["", "  ", "喵", "好~", "好的"], GEMINI), { n: 3, streak: 0 }, "末条未命中即 0，不再往前数");
-  assert.deepEqual(observeCatchphraseStreak(["", "好的", "喵", "好~", "", "  "], GEMINI), { n: 3, streak: 2 }, "空白气泡跳过");
-  assert.deepEqual(observeCatchphraseStreak([...Array.from({ length: 9 }, () => "喵~")], GEMINI), { n: 9, streak: 9 }, "不设 8 条出窗上限");
-  assert.deepEqual(observeCatchphraseStreak(["好", "好~"], []), { n: 2, streak: 0 });
-});
-
-test("pickCatchphraseSuppressHint：连续 3 条触发并替换 {{tokens}}，连续 2 条 / 中断 / 关闭 / 范围外 / 无口癖表不触发", () => {
-  const ineligible = { suppressed: false, eligible: false, hints: [], streak: 0, historyCount: 0, maxStreak: 3 };
-  const over = hit({ recentTexts: ["好的", "喵~", "好耶～", "喵"] });
-  const hint = CATCH.replace("{{tokens}}", "「喵」、「～」");
-  assert.match(CATCH, /^口癖指令：本轮你若开口，严禁使用\{\{tokens\}\}等口癖或装饰尾音，必须用干净自然的普通口语和常规标点收尾。$/, "严厉禁止文案不变");
-  assert.deepEqual(hit(), { ...ineligible, eligible: true }, "无历史不触发");
-  assert.deepEqual(hit({ recentTexts: ["喵~", "好耶～"] }), { suppressed: false, eligible: true, hints: [], streak: 2, historyCount: 2, maxStreak: 3 }, "连续 2 条不触发");
-  assert.equal(over.suppressed, true);
-  assert.deepEqual(over.hints, [hint]);
-  assert.deepEqual(over, { suppressed: true, eligible: true, hints: [hint], streak: 3, historyCount: 4, maxStreak: 3 });
-  assert.equal(hit({ recentTexts: ["喵~", "好耶～", "喵", "好的", "喵~", "好耶～"] }).suppressed, false, "中间断一次归 0，尾部仅 2 条不触发");
-  assert.equal(hit({ recentTexts: ["好的", "喵", "好耶~", "哼~"], maxStreak: 4 }).suppressed, false, "连续 3 条但上限 4 不触发");
-  assert.equal(hit({ recentTexts: ["喵", "好耶~", "哼~"], maxStreak: 2 }).suppressed, true, "上限 2 时连续 3 条触发");
-  assert.deepEqual(hit({ recentTexts: ["喵", "喵", "喵"], maxStreak: 0 }), { suppressed: false, eligible: true, hints: [], streak: 3, historyCount: 3, maxStreak: 0 }, "0 = 关闭");
-  assert.equal(hit({ recentTexts: ["好"], mentionsBot: true }).suppressed, false, "@ 轮不触发");
-  assert.equal(hit({ recentTexts: ["好"], isGroup: false }).eligible, false, "私聊不触发");
-  assert.deepEqual(hit({ recentTexts: ["好"], isSubagentResult: true }), ineligible, "回注轮不触发");
-  assert.deepEqual(hit({ recentTexts: ["好"], roundKind: "worker" }), ineligible, "worker 轮不触发");
-  assert.deepEqual(hit({ recentTexts: ["好"], catchphrases: [] }), ineligible, "无口癖表人格零触发");
-  assert.deepEqual(hit({ maxStreak: 0, catchphrases: [] }), { ...ineligible, maxStreak: 0 }, "无口癖表即使 maxStreak=0 也不触发");
-  for (const kind of ["ambient", "injection"] as const) assert.equal(hit({ recentTexts: ["喵"], roundKind: kind }).eligible, true, `${kind} 属于自由拍`);
-  assert.equal(`streak=${over.streak} maxStreak=${over.maxStreak}`, "streak=3 maxStreak=3", "submitRound 接线日志行尾字段");
-  const inRound = finalizeRoundText("以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束", { messages, isGroup: true, persona: "gemini", nonce: "s02", extraHints: [SHORT, ...over.hints] });
-  const open = inRound.indexOf('<system-reminder kind="round"');
-  assert.ok(open > 0 && inRound.indexOf(SHORT) > open && inRound.indexOf(hint) > inRound.indexOf(SHORT) && inRound.indexOf(hint) < inRound.indexOf("</system-reminder>", open), "节奏指令在前、口癖指令紧随其后，均在 round 块内");
+  for (const key of ["round_short_opener_hint", "round_concise_reply_hint", "round_catchphrase_suppress_hint"]) {
+    assert.equal(messages[key], undefined, `直注文案键已彻底删除：${key}`);
+  }
 });
 
 test("splitShortOpenerBubble：逗号 / 句号去除，其他标点保留在极短 opener 末尾", () => {

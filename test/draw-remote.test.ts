@@ -766,7 +766,8 @@ test("文案与 TOOL.md 契约：异步受理文案含通道名/say_words/say_me
   assert.deepEqual(Object.keys(properties).sort(), ["aspect_ratio", "images", "prompt"]);
   assert.match(manifest.description, /GPT Image \/ Wan \/ Qwen \/ Gemini/);
   assert.match(manifest.guide, /异步|立刻返回|后台/);
-  assert.match(manifest.guide, /say_words/);
-  assert.match(manifest.guide, /say_media/);
+  assert.match(manifest.guide, /宿主会自动发到群里/);
+  assert.match(manifest.guide, /工具表里没有 `say_media`/);
+  assert.doesNotMatch(manifest.guide, /立刻用 `say_words`/, "Worker 工具面没有 say_words，指南不得残留幽灵工具");
   assert.match(manifest.guide, /drawRemote\.provider/);
 });

@@ -66,8 +66,8 @@ test("voiceHintProbability：<0 / >1 / 非数字拦截并回落缺省 0.2", () =
   assert.equal(loadWith({ voiceHintProbability: "0.5" }).config.voiceHintProbability, 0.5);
 });
 
-test("catchphraseMaxStreak：缺省 3，0–10 整数原样生效，<0 / >10 / 小数 / 非数字拦截并回落缺省", () => {
-  assert.equal(loadWith({}).config.catchphraseMaxStreak, 3);
+test("catchphraseMaxStreak：缺省 5，0–10 整数原样生效，<0 / >10 / 小数 / 非数字拦截并回落缺省", () => {
+  assert.equal(loadWith({}).config.catchphraseMaxStreak, 5);
   for (const ok of [0, 1, 5, 10]) {
     const { config, problems } = loadWith({ catchphraseMaxStreak: ok });
     assert.equal(config.catchphraseMaxStreak, ok);
@@ -75,7 +75,7 @@ test("catchphraseMaxStreak：缺省 3，0–10 整数原样生效，<0 / >10 / �
   }
   for (const bad of [-1, 11, 2.5, "abc", true]) {
     const { config, problems } = loadWith({ catchphraseMaxStreak: bad });
-    assert.equal(config.catchphraseMaxStreak, 3, String(bad));
+    assert.equal(config.catchphraseMaxStreak, 5, String(bad));
     assert.ok(problems.some((p) => p.includes("catchphraseMaxStreak")), `${JSON.stringify(bad)}: ${problems.join(";")}`);
   }
   assert.equal(loadWith({ catchphraseMaxStreak: "4" }).config.catchphraseMaxStreak, 4, "数字串兼容");

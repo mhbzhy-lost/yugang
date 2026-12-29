@@ -64,7 +64,7 @@ test("parseRouterJson：正确解析 ignore / speaker / worker，拦截缺 task 
   assert.equal(parseRouterJson("not json"), undefined);
 });
 
-test("renderRouterUserPrompt：replyHintEnabled 省略 / false 时字节级零变化，true 时仅在末尾追加建议协议", () => {
+test("renderRouterUserPrompt：styleSignals 与 replyHintEnabled 相互独立；两者均无时字节级零变化", () => {
   const messages = makeMessages();
   const base = {
     beatMessages: [{ msgId: "1", speakerName: "A", text: "在吗", at: 1_700_000_000_000 }] as RouterMessageLine[],
@@ -74,50 +74,59 @@ test("renderRouterUserPrompt：replyHintEnabled 省略 / false 时字节级零�
     messages,
   };
   const off = renderRouterUserPrompt(base);
-  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: false }), off, "false 与省略必须完全一致");
   const instruction = messages["router_reply_hint_instruction"]!;
-  assert.ok(!off.includes(instruction), "关闭态不得含建议协议");
-  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true }), `${off}\n\n${instruction}`, "开启态仅在末尾追加一行协议");
+  assert.ok(!off.includes(instruction), "无 hint 开关时不得含建议协议");
   assert.doesNotMatch(instruction, /[（）()]/, "Router 协议文案不得含圆括号");
-  // 发言层近况信号：仅 replyHintEnabled=true 且有信号时按行追加在协议之后；关闭态 / 空信号零字符变化
+  // 仅 hint 开关：只在末尾追加一行协议
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true }), `${off}\n\n${instruction}`, "开启态仅在末尾追加一行协议");
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: false }), off, "false 与省略必须完全一致");
+  // 发言层近况信号：与 replyHintEnabled 无关，非空（过滤空白行）即追加
   const signals = ["发言层近况：信号甲", "   ", "发言层近况：信号乙"];
-  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true, styleSignals: signals }), `${off}\n\n${instruction}\n发言层近况：信号甲\n发言层近况：信号乙`, "信号按行追加且空白行过滤");
+  const signalTail = "发言层近况：信号甲\n发言层近况：信号乙";
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true, styleSignals: signals }), `${off}\n\n${instruction}\n${signalTail}`, "两者同在时合并同一尾块且空白行过滤");
+  assert.equal(renderRouterUserPrompt({ ...base, styleSignals: signals }), `${off}\n\n${signalTail}`, "hint 省略时信号照常注入");
+  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: false, styleSignals: signals }), `${off}\n\n${signalTail}`, "hint=false 时信号照常注入");
   assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: true, styleSignals: [] }), `${off}\n\n${instruction}`, "空信号与无信号完全一致");
-  assert.equal(renderRouterUserPrompt({ ...base, styleSignals: signals }), off, "关闭态带信号也必须字节级零变化");
-  assert.equal(renderRouterUserPrompt({ ...base, replyHintEnabled: false, styleSignals: signals }), off);
+  assert.equal(renderRouterUserPrompt({ ...base, styleSignals: [] }), off, "两者均无时零字符变化");
+  assert.equal(renderRouterUserPrompt({ ...base, styleSignals: ["   ", ""] }), off, "全空白信号零字符变化");
   // 无 styleSignals 拍：userPrompt 只带超短触发开关，绝不带任何近况行 / 硬要求协议（杜绝 Router 凭空乱造硬命令）
   const noSignal = renderRouterUserPrompt({ ...base, replyHintEnabled: true });
   assert.equal(noSignal.includes("近况") || noSignal.includes("directive"), false, `无信号拍不得含近况或硬要求：\n${noSignal}`);
   assert.equal(messages["router_directive_instruction"], undefined, "硬要求长协议已沉淀进静态 system.md，不再随 userPrompt 重复灌");
 });
 
-test("静态 system.md 承载 hint / directive 协议（吃满前缀缓存），userPrompt 只留极短动态触发开关", () => {
+test("静态 system.md 与真实输入逐字对齐（吃满前缀缓存），userPrompt 只留极短动态触发开关", () => {
   const prompts = loadPrompts(PROMPT_ROOT);
-  for (const token of ["[输出建议]", "[发言层近况]", "hint", "directive", "35"]) {
+  for (const token of ["[输出建议]", "[发言层近况]", "hint", "directive", "35", "我方占比", "连续安静 0 拍", "mustAnswer=true", "[图片"]) {
     assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
-  // hint 槽只做客观逻辑分析：严禁主观情绪 / 语气 / 态度描述，且含图拍必须省略 hint
-  const hintClause = prompts.groupRouter.split("\n").find((line) => line.includes("`hint`：") && line.includes("[输出建议]")) ?? "";
+  for (const stale of ["selfShare", "quietBeats", "===", "情境简报", "[潜水]", "react", "say_meme"]) {
+    assert.equal(prompts.groupRouter.includes(stale), false, `group-router/system.md 不得残留输入外字段 / Speaker 内部概念：${stale}`);
+  }
+  const lines = prompts.groupRouter.split("\n");
+  // hint 槽只做客观逻辑分析、不写情绪态度，且含图拍必须省略 hint
+  const hintClause = lines.find((line) => line.includes("`hint`：") && line.includes("[输出建议]")) ?? "";
   assert.ok(hintClause.length > 0, "应能定位到 hint 条款");
-  assert.match(hintClause, /客观/, "hint 条款必须限定为客观切入点 / 话题关联");
-  assert.match(hintClause, /严禁写入任何主观情绪、语气或态度/, "hint 条款必须显式禁止主观情绪 / 语气 / 态度");
-  assert.match(hintClause, /含图片（含引用图片），必须省略 `hint`/, "含图拍必须省略 hint");
-  assert.doesNotMatch(hintClause, /情绪方向|情绪建议|猜图意|问对方指哪张图/, "hint 条款不得残留旧的情绪方向 / 路由层自身限制措辞");
-  assert.match(hintClause, /绝不催促发言层必须接话/, "hint 条款不得催促发言层必须接话");
-  const directiveClause = prompts.groupRouter.split("\n").find((line) => line.includes("`directive`：") && line.includes("[发言层近况]")) ?? "";
-  assert.match(directiveClause, /本拍含图片时 `directive` 照常输出/, "directive 条款必须独立且含图拍照常输出");
-  assert.match(directiveClause, /必须保留「若开口…」前提/, "directive 条款必须保留「若开口」前提");
-  assert.match(directiveClause, /只约束开口说话时的表达形式/, "directive 条款只约束开口时的表达形式");
-  assert.match(directiveClause, /绝不强制发言层必须开口/, "directive 条款不得强制发言层开口");
-  assert.match(directiveClause, /不得阻止 `\[潜水\]`、`react`、`say_meme`/, "directive 条款不得阻止非文字出口");
+  assert.match(hintClause, /客观切入点或话题关联/, "hint 条款必须限定为客观切入点 / 话题关联");
+  assert.match(hintClause, /不写情绪或态度/, "hint 条款必须禁止主观情绪 / 态度");
+  assert.match(hintClause, /本拍无 `\[图片`/, "含图拍必须省略 hint");
+  // directive 槽：温和表达建议、禁用强制词、保留「若开口」前提、不混进 hint
+  const directiveClause = lines.find((line) => line.includes("`directive`：") && line.includes("[发言层近况]")) ?? "";
+  assert.ok(directiveClause.length > 0, "应能定位到 directive 条款");
+  assert.match(directiveClause, /温和表达建议/, "directive 条款必须要求温和表达建议");
+  assert.match(directiveClause, /若开口/, "directive 条款必须保留「若开口」前提");
+  assert.match(directiveClause, /禁用「必须」「严禁」「禁止」等强制词/, "directive 条款必须禁用强制性词汇");
+  assert.match(directiveClause, /只谈表达形式/, "directive 条款只谈表达形式");
+  assert.match(directiveClause, /不混进 `hint`/, "directive 条款不得混进 hint");
+  assert.match(lines.find((line) => line.includes("## 可选字段")) ?? "", /不催促开口/, "可选字段必须声明不催促开口");
   const messages = makeMessages();
   assert.equal(messages["router_reply_hint_instruction"], "[输出建议] 本拍开启 hint。", "动态触发开关必须极短");
   assert.equal(messages["router_directive_instruction"], undefined, "不再有长篇 directive 协议文案");
   assert.doesNotMatch(messages["router_reply_hint_instruction"]!, /[（）()]/, "动态触发开关不得含圆括号");
   for (const key of ["router_style_signal_short_opener", "router_style_signal_concise_reply", "router_style_signal_catchphrase"]) {
-    assert.match(messages[key]!, /^\[发言层近况\]/, `${key} 是极短动态近况事实行`);
+    assert.match(messages[key]!, /^\[发言层近况\] directive 须要求若开口说话则/, `${key} 须直给「directive 须要求若开口说话则…」，不解释原因`);
     assert.doesNotMatch(messages[key]!, /[（）()]/, `${key} 不得含圆括号`);
-    assert.match(messages[key]!, /若开口说话/, `${key} 须带「若开口说话」前提，不得把发言层逼成必开口`);
+    assert.doesNotMatch(messages[key]!, /严禁|禁止|近期/, `${key} 不得带强制性禁用词或冗长原因解释`);
   }
 });
 
@@ -147,7 +156,7 @@ test("parseRouterJson：speaker directive 与 hint 独立并存、中和控制�
   });
 });
 
-test("runGroupRouter：styleSignals 只在 replyHintEnabled=true 时透传进输入，关闭态零注入", async () => {
+test("runGroupRouter：styleSignals 与 replyHintEnabled 独立；hint 省略 / false 时信号照常透传，两者均无时零注入", async () => {
   const base = {
     chatKey: "qq:group:1",
     beatMessages: [{ msgId: "1", speakerName: "A", text: "在吗", at: 1000, hasMedia: false }] as RouterMessageLine[],
@@ -180,7 +189,16 @@ test("runGroupRouter：styleSignals 只在 replyHintEnabled=true 时透传进输
       return { text: '{"route":"ignore","reason":"idle"}' };
     },
   });
-  assert.ok(!offSeen[0]!.includes("发言层近况") && !offSeen[0]!.includes("回复参考建议"), "关闭态零注入");
+  assert.ok(offSeen[0]!.includes("发言层近况：最近回复偏长。") && !offSeen[0]!.includes(instruction), "replyHintEnabled 省略时信号照常注入、不带建议协议");
+  const bareSeen: string[] = [];
+  await runGroupRouter({
+    ...base,
+    complete: async (req) => {
+      bareSeen.push(req.userPrompt);
+      return { text: '{"route":"ignore","reason":"idle"}' };
+    },
+  });
+  assert.ok(!bareSeen[0]!.includes("发言层近况") && !bareSeen[0]!.includes(instruction), "两者均无时零注入");
 });
 
 test("parseRouterJson：speaker hint 解析、中和控制标签、120 码点截断，缺省 / 空 / 非字符串一律 fail-open 省略", () => {

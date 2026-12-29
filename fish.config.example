@@ -68,12 +68,12 @@
   "memeCooldownMinutes": 8,
   "_voiceHintProbability": "注释：语音轻推概率（0–1 的小数，缺省 0.2）——群聊 [特别关注] / [主人] 与私聊 [主人] 发言的轮次，按此概率在本轮 round 块附一条 say_voice 语音提醒；0 = 关闭，1 = 每轮必推。平台不支持语音或该人格未配音色时始终不推。热生效，非法值告警保留缺省",
   "voiceHintProbability": 0.2,
-  "_shortOpenerProbability": "注释：极短词起手概率（0–1 的小数，缺省 0.2）——群聊未被 @ 的自由拍在本轮 round 块附一条起手指令：本轮若开口第一条气泡必须先发 5 字以内极短词、后续气泡不限；@ 必答轮、私聊与子代理回注轮不抽签。与 _conciseReplyProbability 同拍单次抽签互斥，并按最近 8 条真实出站句长做温和赤字纠偏、上一拍刚引导过则本拍冷却跳过。0 = 关闭，1 = 每轮必推。热生效，非法值告警保留缺省",
+  "_shortOpenerProbability": "注释：极短词起手预期占比（0–1 的小数，缺省 0.2）——群聊未被 @ 的自由拍按确定性干涸计数判定（尾部连续非极短句出站条数达到阈值），命中后由 Router 侧信号转 directive 建议下发（第一条气泡先发 5 字以内极短词、后续不限）；@ 必答轮、私聊与子代理回注轮不判定。与 _conciseReplyProbability 同拍互斥且极短优先；触发一次后从当前出站计数重新起算（绝不连炸）。0 = 关闭，1 = 每拍必推。热生效，非法值告警保留缺省",
   "shortOpenerProbability": 0.2,
-  "_conciseReplyProbability": "注释：十来个字中句正向引导概率（0–1 的小数，缺省 0.25）——与 shortOpenerProbability 同拍单次抽签互斥：群聊未被 @ 的自由拍先按 shortOpenerProbability 抽极短词起手，未中再按本概率抽「十来个字短句直接接话」的正向引导（缺省即 20% / 25% / 55% 自由发挥）；@ 必答轮、私聊与子代理回注轮不抽签。纯引导无字数硬限制。0 = 关闭。热生效，非法值告警保留缺省",
+  "_conciseReplyProbability": "注释：十来个字中句正向引导预期占比（0–1 的小数，缺省 0.25）——与 shortOpenerProbability 同拍互斥且极短优先：群聊未被 @ 的自由拍在极短句未达标时，按尾部连续非短句（5 字以上且 18 字以下才算短句）出站条数的干涸计数命中后由 Router 侧信号转 directive 建议下发「十来个字短句直接接话」的正向引导；@ 必答轮、私聊与子代理回注轮不判定。纯引导无字数硬限制。0 = 关闭。热生效，非法值告警保留缺省",
   "conciseReplyProbability": 0.25,
-  "_catchphraseMaxStreak": "注释：口癖连发上限（0–10 的整数，缺省 3）——仅人格书 frontmatter 声明了 catchphrases 的会话生效：群聊未被 @ 的自由拍按最近真实出站尾部连续带口癖 / 装饰尾音的条数判定，达到本值即在本轮 round 块附一条负向口癖禁令（任一拍不带口癖计数立刻归 0，与句长抽签正交）。0 = 关闭负向压制。热生效，非法值告警保留缺省",
-  "catchphraseMaxStreak": 3,
+  "_catchphraseMaxStreak": "注释：口癖连发上限（0–10 的整数，缺省 5）——仅人格书 frontmatter 声明了 catchphrases 的会话生效：群聊未被 @ 的自由拍按最近真实出站尾部连续带口癖 / 装饰尾音的条数判定，达到本值即由 Router 侧信号转 directive 建议下发负向口癖约束（任一拍不带口癖计数立刻归 0，与长短句干涸计数正交）；压制一次后从当前出站计数重新起算，绝不连炸。0 = 关闭负向压制。热生效，非法值告警保留缺省",
+  "catchphraseMaxStreak": 5,
   "voices": {
     "爱莉希雅": {
       "engine": "qwen-tts",
