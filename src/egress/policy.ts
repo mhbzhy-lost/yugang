@@ -328,25 +328,29 @@ export type FileFenceLimits = Pick<EgressLimits, "mediaRoot" | "maxMediaBytes">;
 
 /**
  * 媒体 / 语音 / 文件共用的文件围栏校验，按固定顺序判定：
- * lexical 围栏 → 符号链接复检 → 后缀白名单（`opts.exts`）→ `statSync`（必须是普通文件、不超 `maxMediaBytes`）
- * → `opts.checkMagic` 为真时再读文件头 16B 校验图片 magic；`stat` / `open` / `read` 任一失败一律归 `media_missing`。
+ * lexical 围栏 → 符号链接复检 → 后缀白名单（仅 `opts.exts` 存在时）→ `statSync`（必须是普通文件、不超 `maxMediaBytes`）
+ * → `opts.rejectEmpty` 为真时拒绝 0 字节空文件 → `opts.checkMagic` 为真时再读文件头 16B 校验图片 magic；
+ * `stat` / `open` / `read` 任一失败一律归 `media_missing`。
  */
 function validateFencedFile(
   rawPath: string,
   limits: FileFenceLimits,
-  opts: { exts: ReadonlySet<string>; checkMagic?: boolean },
+  opts: { exts?: ReadonlySet<string>; checkMagic?: boolean; rejectEmpty?: boolean },
 ): Rejection | null {
   const root = resolve(limits.mediaRoot);
   const full = resolve(root, rawPath);
   if (full !== root && !full.startsWith(root + sep)) return { code: "media_outside" };
   if (fencedMediaOrOutside(root, full)) return { code: "media_outside" };
 
-  const ext = extname(full).toLowerCase();
-  if (!opts.exts.has(ext)) return { code: "media_type", vars: { ext: ext || "(无)" } };
+  if (opts.exts) {
+    const ext = extname(full).toLowerCase();
+    if (!opts.exts.has(ext)) return { code: "media_type", vars: { ext: ext || "(无)" } };
+  }
 
   try {
     const st = statSync(full);
     if (!st.isFile()) return { code: "media_missing" };
+    if (opts.rejectEmpty && st.size === 0) return { code: "media_missing" };
     if (st.size > limits.maxMediaBytes) {
       return { code: "media_big", vars: { size: (st.size / 1048576).toFixed(1) } };
     }
@@ -381,8 +385,6 @@ export function validateVoice(rawPath: string, limits: EgressLimits): Rejection 
   return validateFencedFile(rawPath, limits, { exts: VOICE_EXT });
 }
 
-/** 可发文件的后缀白名单：压缩包 / 漫画包 / 归档 / 文档 / 数据（可执行、脚本、安装包与媒体一律不在此列）。 */
-export const FILE_EXT = new Set([".zip", ".cbz", ".tar", ".gz", ".tgz", ".txt", ".md", ".json", ".csv", ".pdf"]);
 /** 媒体根内只进不出的禁区（相对首段）：浏览器截屏与待收表情包目录，与沙盒透明同步 / 成品提取的硬封禁同口径。 */
 const FILE_FORBIDDEN_DIRS: ReadonlySet<string> = new Set(["browser", "meme-inbox"]);
 
@@ -458,15 +460,15 @@ export function resolveOutboundTarget(opts: {
 }
 
 /**
- * 通用文件（zip / cbz / pdf 等）能否发出去：媒体根 lexical 围栏 → `browser/` / `meme-inbox/` 禁区（词法 + realpath 双侧）
- * → 符号链接复检 → 后缀白名单（FILE_EXT）→ 普通文件且不超 `maxMediaBytes`；不校验图片 magic。
+ * 通用文件能否发出去：媒体根 lexical 围栏 → `browser/` / `meme-inbox/` 禁区（词法 + realpath 双侧）
+ * → 符号链接复检 → 普通非空文件且不超 `maxMediaBytes`；任意后缀与无后缀一律放行，不校验图片 magic。
  */
 export function validateFile(rawPath: string, limits: FileFenceLimits): Rejection | null {
   const root = resolve(limits.mediaRoot);
   const full = resolve(root, rawPath);
   if (full !== root && !full.startsWith(root + sep)) return { code: "media_outside" };
   if (landsInForbiddenMediaDir(root, full)) return { code: "media_outside" };
-  return validateFencedFile(rawPath, limits, { exts: FILE_EXT });
+  return validateFencedFile(rawPath, limits, { rejectEmpty: true });
 }
 
 /**

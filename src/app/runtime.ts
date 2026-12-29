@@ -278,8 +278,30 @@ const workerHost = createWorkerHostDeps({
     const conv = await sessions.conversationFor(chatKey);
     const items = Array.isArray(item.items) ? (item.items as string[]) : typeof item.text === "string" ? [item.text] : [];
     const media = typeof item.mediaRef === "string" ? item.mediaRef : typeof item.media === "string" ? item.media : undefined;
+    // 文件成品与展示名、主动 @、引用目标必须与 outbox 一起落盘：漏一个字段，重启补发或 drain 时就会把整条消息丢一半。
+    const file = typeof item.file === "string" && item.file.length > 0 ? item.file : undefined;
+    const fileName = typeof item.fileName === "string" && item.fileName.length > 0 ? item.fileName : undefined;
+    const mentions = Array.isArray(item.mentions)
+      ? (item.mentions as unknown[]).filter((m): m is string => typeof m === "string" && m.length > 0)
+      : [];
+    const quoteId = typeof item.quoteId === "string" || typeof item.quoteId === "number" ? item.quoteId : undefined;
     const key = typeof item.key === "string" ? item.key : `worker:${Date.now().toString(36)}`;
-    await state.getFish().enqueue(conv.id, { items, ...(media ? { media } : {}), at: Date.now(), key });
+    await state.getFish().enqueue(
+      conv.id,
+      {
+        items,
+        quote: item.quote === true,
+        ...(media ? { media } : {}),
+        ...(file ? { file } : {}),
+        ...(fileName ? { fileName } : {}),
+        ...(mentions.length > 0 ? { mentions } : {}),
+        ...(quoteId !== undefined ? { quoteId } : {}),
+        at: Date.now(),
+        key,
+      },
+      // 只有显式 true 才入账原话簿；direct 直出（/do 与 Router → Worker）绝不传。
+      item.recordTranscript === true ? { recordTranscript: true } : undefined,
+    );
     await state.drainLoop();
   },
   renderMarkdownCard: (() => {
