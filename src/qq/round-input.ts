@@ -117,7 +117,7 @@ export function renderOpenMessageList(
 
 /**
  * 主动交流机会模板（2026-12-24）：`{{topic}}` 为宿主掷门选定的参考方向（VIDEO_TOPICS 之一），经 renderTemplate
- * 严格替换（缺变量抛错）；4 条可选动作各占一个单行 key，逐字拼装，不在 src/ 里硬编码任何文案。
+ * 严格替换（缺变量抛错）；2 条可选动作各占一个单行 key，逐字拼装，不在 src/ 里硬编码任何文案。
  */
 export function renderBrowseOpportunity(messages: MessageTable, topic: string): string {
   return [
@@ -127,8 +127,6 @@ export function renderBrowseOpportunity(messages: MessageTable, topic: string): 
     requireMessage(messages, "ctx_browse_actions_header"),
     requireMessage(messages, "ctx_browse_action_1"),
     requireMessage(messages, "ctx_browse_action_2"),
-    requireMessage(messages, "ctx_browse_action_3"),
-    requireMessage(messages, "ctx_browse_action_4"),
   ].join("\n");
 }
 

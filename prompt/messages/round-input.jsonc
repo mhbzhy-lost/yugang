@@ -80,17 +80,15 @@
   },
   "engage_browse": {
     // 自由活动群静默计时到点打开的 engage.freeBrowsePerHour 自主门——门开时提交「主动交流机会」轮）；
-    // 模板逐字拼装（header + line + 空行 + actions header + 4 条动作各一行），不预选具体视频、
+    // 模板逐字拼装（header + line + 空行 + actions header + 2 条动作各一行），不预选具体视频、
     // 不附加元说明。`{{topic}}` 为掷门随机选定的参考方向（src/external/video-browse.ts 的 VIDEO_TOPICS），
     // 经 renderTemplate 严格替换（缺变量抛错）；browseWindow/browseTopic 同时钉在轮触发上。有消息的拍
     // 走标准消息列表（message_group_header），旧的 ctx_engage_* 系 key 已随开窗机制删除。
     "ctx_browse_active_header": "[主动交流机会]",
-    "ctx_browse_active_line": "当前群聊安静，结合方向「{{topic}}」或近期话题主动活跃气氛；若无自然切入点，仅输出 [潜水]。",
+    "ctx_browse_active_line": "当前群聊安静，请结合方向「{{topic}}」或近期话题主动活跃气氛。",
     "ctx_browse_actions_header": "[可选方式]",
     "ctx_browse_action_1": "1. 文字发言：顺着本次方向或近期话题，调用 say_words 发送短句随感或开启轻话头。",
-    "ctx_browse_action_2": "2. 表情互动：调用 say_meme 发送一张契合当前氛围的表情包。",
-    "ctx_browse_action_3": "3. 语音搭话：已配置音色且适合口语短句时，调用 say_voice 打招呼或发表简短感想。",
-    "ctx_browse_action_4": "4. 保持沉默：若无自然切入点，不调用工具，直接输出 [潜水]。",
+    "ctx_browse_action_2": "2. 语音搭话：已配置音色且适合口语短句时，调用 say_voice 打招呼或发表简短感想。",
   },
   "draw_placeholder": {
     "bypass_placeholder": "（一条画图指令：画面细节已由发送者通过精确参数单独指定。）",

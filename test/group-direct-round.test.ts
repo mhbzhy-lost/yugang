@@ -673,6 +673,8 @@ test("browse template for Speaker has zero dispatch / read_stream / submit_situa
   assert.equal(browse.includes("dispatch"), false, "Speaker browse prompt must not mention dispatch");
   assert.equal(browse.includes("read_stream"), false, "Speaker browse prompt must not mention read_stream");
   assert.equal(browse.includes("submit_situation_brief"), false, "Speaker browse prompt must not mention submit_situation_brief");
+  assert.equal(browse.includes("say_meme"), false, "Speaker browse prompt must not offer meme-only option");
+  assert.equal(browse.includes("[潜水]"), false, "Speaker browse prompt must not offer silent option");
 });
 
 test("tool surface, read_link schema, single-file personas, and 25k compact default", () => {
