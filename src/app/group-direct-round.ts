@@ -12,6 +12,7 @@ import { mergeBypassPayloads } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
 import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import type { SocialSnapshot } from "@yugang/context";
+import type { OcrClassification } from "../media/ocr.ts";
 import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
@@ -102,6 +103,7 @@ export interface GroupDirectCoordinatorDeps {
     gate: { readonly windowId: string; readonly topic: string; readonly mode: "text" | "voice" },
   ) => Promise<void>;
   readonly onRouterUsage?: (chatKey: string, usage: SubagentUsageEntry) => void;
+  readonly lookupOcr?: (chatKey: string, ref: string, waitMs: number) => Promise<OcrClassification | undefined>;
   readonly inFlightLocks: Set<string> | (() => Set<string>);
   readonly now?: () => number;
   readonly rng?: () => number;
@@ -232,10 +234,65 @@ function beatHasImages(messages: readonly ChannelMessage[]): boolean {
   return messages.some((m) => {
     if ((m.images?.length ?? 0) > 0) return true;
     if ((m.quoted?.images?.length ?? 0) > 0) return true;
-    if (m.mediaOnly === "image" || m.mediaOnly === "gif") return true;
+    if (Boolean(m.mediaOnly)) return true;
     // IMAGE_REF_PATTERN 自带 g 标志：不复用 .test()（会推进 lastIndex 造成跨消息漏判），改用 search（规范保存并复位 lastIndex）
     return typeof m.text === "string" && m.text.search(IMAGE_REF_PATTERN) >= 0;
   });
+}
+
+const ROUTER_OCR_MAX_REFS = 4;
+const ROUTER_OCR_WAIT_MS = 300;
+
+function structuredImageRefsOf(msg: ChannelMessage): string[] {
+  if (msg.mediaOnly === "gif" || msg.mediaOnly === "sticker") return [];
+  const refs: string[] = [];
+  const seen = new Set<string>();
+  const push = (ref: string | undefined) => {
+    if (!ref || /\.gif$/i.test(ref) || seen.has(ref)) return;
+    seen.add(ref);
+    refs.push(ref);
+  };
+  for (const img of msg.images ?? []) push(img.ref);
+  const shardRefs = (msg as ChannelMessage & { readonly imageRefs?: readonly string[] }).imageRefs;
+  for (const ref of shardRefs ?? []) push(ref);
+  for (const ref of msg.quoted?.images ?? []) push(ref);
+  return refs;
+}
+
+async function attachOcrExcerpts(
+  chatKey: string,
+  actionable: readonly ChannelMessage[],
+  lines: readonly RouterMessageLine[],
+  lookupOcr: GroupDirectCoordinatorDeps["lookupOcr"],
+): Promise<RouterMessageLine[]> {
+  if (!lookupOcr) return [...lines];
+  let budget = ROUTER_OCR_MAX_REFS;
+  const out: RouterMessageLine[] = [];
+  for (let i = 0; i < actionable.length; i++) {
+    const line = lines[i]!;
+    if (budget <= 0) {
+      out.push(line);
+      continue;
+    }
+    const refs = structuredImageRefsOf(actionable[i]!);
+    if (refs.length === 0) {
+      out.push(line);
+      continue;
+    }
+    const excerpts: string[] = [];
+    for (const ref of refs) {
+      if (budget <= 0) break;
+      budget--;
+      try {
+        const ocr = await lookupOcr(chatKey, ref, ROUTER_OCR_WAIT_MS);
+        if (ocr?.routerExcerpt) excerpts.push(ocr.routerExcerpt);
+      } catch {
+        /* fail-open */
+      }
+    }
+    out.push(excerpts.length > 0 ? { ...line, ocrExcerpts: excerpts } : line);
+  }
+  return out;
 }
 
 export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
@@ -293,7 +350,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       if (messages.length === 0) return { route: "ignore", reason: "empty" };
       const now = clock();
       const { actionable, reference } = sliceGroupBeatDomains(messages, recentContext);
-      const beatLines = actionable.map((m) => toRouterMessageLine(m, now));
+      const rawBeatLines = actionable.map((m) => toRouterMessageLine(m, now));
+      const beatLines = await attachOcrExcerpts(chatKey, actionable, rawBeatLines, deps.lookupOcr);
       const recentLines = reference.map((m) => toRouterMessageLine(m, now));
       const inflight = deps.inflightSummary?.(chatKey);
       const lastBot = deps.socialTracker.lastBotUtterance?.(chatKey);

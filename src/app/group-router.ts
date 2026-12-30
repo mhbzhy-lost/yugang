@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantMessage, ModelThinkingLevel, Models } from "@earendil-works/pi-ai";
 import { neutralizeControlTags, type SocialSnapshot } from "@yugang/context";
+import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
+import type { MediaOnlyKind } from "../channel/types.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import { renderTemplate, requireMessage } from "../prompt/index.ts";
 import { runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
@@ -98,7 +100,8 @@ export interface RouterMessageLine {
   readonly text: string;
   readonly at: number;
   readonly hasMedia?: boolean;
-  readonly mediaKind?: "gif" | "image";
+  readonly mediaKind?: MediaOnlyKind;
+  readonly ocrExcerpts?: readonly string[];
   readonly mentionsBot?: boolean;
   readonly repliesToBot?: boolean;
   readonly targetOther?: string;
@@ -181,13 +184,24 @@ function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, stri
     if (who) tags.push(renderTemplate(requireMessage(messages, "message_target_other"), { who }));
   }
   if (m.mediaKind === "gif") tags.push(requireMessage(messages, "router_tag_pure_gif"));
+  if (m.mediaKind === "sticker") tags.push(requireMessage(messages, "router_tag_pure_sticker"));
   let quotedPrefix = "";
   if (m.quoted && m.quoted.text.trim()) {
     const chars = Array.from(foldSafe(m.quoted.text));
     const text = chars.length > QUOTED_TEXT_MAX ? `${chars.slice(0, QUOTED_TEXT_MAX).join("")}…` : chars.join("");
     quotedPrefix = renderTemplate(requireMessage(messages, "router_quoted_prefix"), { id: neutralizeControlTags(m.quoted.id).trim(), author: foldSafe(m.quoted.author), text });
   }
-  return `[m:${m.msgId}]${tags.join("")} ${safeName} (${formatTime(m.at)}): ${quotedPrefix}${safeText}`;
+  const ocrSuffix = (m.ocrExcerpts ?? [])
+    .map((excerpt) => {
+      const cleaned = neutralizeSpoofedHostTags(foldSafe(excerpt));
+      if (!cleaned) return "";
+      const chars = Array.from(cleaned);
+      const clipped = chars.length > 180 ? chars.slice(0, 180).join("") : cleaned;
+      return renderTemplate(requireMessage(messages, "router_ocr_excerpt"), { text: clipped });
+    })
+    .filter(Boolean)
+    .join("");
+  return `[m:${m.msgId}]${tags.join("")} ${safeName} (${formatTime(m.at)}): ${quotedPrefix}${safeText}${ocrSuffix}`;
 }
 
 export function renderRouterUserPrompt(input: {
