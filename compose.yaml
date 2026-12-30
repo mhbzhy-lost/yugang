@@ -81,7 +81,7 @@ services:
       # 让 napcat/sixty/dailyhot/cliproxyapi/sandbox/browser/socat 转发走直连，不绕代理。
       HTTP_PROXY: http://host.docker.internal:7897
       HTTPS_PROXY: http://host.docker.internal:7897
-      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,aria2,qbittorrent,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv"
+      NO_PROXY: "localhost,127.0.0.1,::1,napcat,sixty,dailyhot,cliproxyapi,sandbox,browser,renderer,aria2,qbittorrent,host.docker.internal,.bilibili.com,.hdslb.com,.bilivideo.com,.bilivideo.cn,.bilivideo.net,.b23.tv,.qq.com,.qq.com.cn,.qpic.cn,.gtimg.com,.qlogo.cn"
       # COMFYUI_URL 故意不覆盖：保持 .env 里的 http://127.0.0.1:18190，
       # 由 entrypoint 的 socat 转发到宿主机隧道（安全不变量不放宽）。
       # Vertex AI（google-vertex）：GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION / GOOGLE_APPLICATION_CREDENTIALS
