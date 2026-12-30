@@ -249,8 +249,10 @@ export async function planInlineImages(
   const maxImages = limits?.maxImages ?? INLINE_IMAGE_MAX;
   const maxGifFrames = limits?.maxGifFrames ?? GIF_MAX_FRAMES;
   const extractGif = gifFramesOf ?? ((file: string, maxFrames: number) => extractGifFramesAsync(file, maxFrames, { shrink }));
-  // 围栏 + 视觉/OCR 独立名额：纯文本 OCR 图不挤占 maxImages base64 名额
+  // 围栏 + 视觉/OCR 独立名额：普通图优先占 maxImages base64 名额；超 OCR 块数或码点预算的纯文本图
+  // 暂存至 overflowPureText，若普通图未占满 maxImages 则用剩余视觉名额回退 base64，绝不静默丢失。
   const eligible: Array<{ ref: string; file: string }> = [];
+  const overflowPureText: Array<{ ref: string; file: string }> = [];
   let remainingOcrChars = INLINE_OCR_TOTAL_MAX_CHARS;
   const seenRefs = new Set<string>();
   for (const ref of refs) {
@@ -274,11 +276,17 @@ export async function planInlineImages(
           remainingOcrChars -= Math.min(chars.length, remainingOcrChars);
           ocrTexts.set(ref, { text, truncated });
           ocrAttachments.push(ocrImageBlockOf(ref, text, truncated, messages));
+        } else {
+          overflowPureText.push({ ref, file });
         }
         continue;
       }
     }
     if (eligible.length < maxImages) eligible.push({ ref, file });
+  }
+  for (const item of overflowPureText) {
+    if (eligible.length >= maxImages) break;
+    eligible.push(item);
   }
 
   type PlannedItem =

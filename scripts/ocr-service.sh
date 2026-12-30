@@ -32,14 +32,28 @@ cmd_build() {
   echo "[ocr-service] build ok"
 }
 
+is_ocr_pid() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  local cmd
+  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  [[ "$cmd" == *"yugang-ocr"* ]]
+}
+
 cmd_start() {
   load_env
   if [[ ! -x "$BIN_FILE" ]]; then
     cmd_build
   fi
-  if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    echo "[ocr-service] already running (pid $(cat "$PID_FILE"))"
-    return 0
+  if [[ -f "$PID_FILE" ]]; then
+    local existing_pid
+    existing_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if is_ocr_pid "$existing_pid"; then
+      echo "[ocr-service] already running (pid $existing_pid)"
+      return 0
+    fi
+    rm -f "$PID_FILE"
   fi
   mkdir -p "$VAR_DIR"
   local port="${OCR_PORT:-19345}"
@@ -47,7 +61,8 @@ cmd_start() {
   local pid=$!
   echo "$pid" >"$PID_FILE"
   sleep 0.5
-  if ! kill -0 "$pid" 2>/dev/null; then
+  if ! is_ocr_pid "$pid"; then
+    rm -f "$PID_FILE"
     echo "[ocr-service] failed to start; see $LOG_FILE" >&2
     exit 1
   fi
@@ -57,17 +72,22 @@ cmd_start() {
 cmd_stop() {
   if [[ -f "$PID_FILE" ]]; then
     local pid
-    pid="$(cat "$PID_FILE")"
-    if kill -0 "$pid" 2>/dev/null; then
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if is_ocr_pid "$pid"; then
       kill "$pid" 2>/dev/null || true
       for _ in {1..20}; do
-        kill -0 "$pid" 2>/dev/null || break
+        is_ocr_pid "$pid" || break
         sleep 0.1
       done
-      kill -9 "$pid" 2>/dev/null || true
+      if is_ocr_pid "$pid"; then
+        kill -9 "$pid" 2>/dev/null || true
+      fi
+      rm -f "$PID_FILE"
+      echo "[ocr-service] stopped"
+    else
+      rm -f "$PID_FILE"
+      echo "[ocr-service] stale pid ignored ($pid)"
     fi
-    rm -f "$PID_FILE"
-    echo "[ocr-service] stopped"
   else
     echo "[ocr-service] not running"
   fi
@@ -76,8 +96,15 @@ cmd_stop() {
 cmd_status() {
   load_env
   local port="${OCR_PORT:-19345}"
-  if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    echo "[ocr-service] running (pid $(cat "$PID_FILE"), 127.0.0.1:$port)"
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if is_ocr_pid "$pid"; then
+      echo "[ocr-service] running (pid $pid, 127.0.0.1:$port)"
+    else
+      rm -f "$PID_FILE"
+      echo "[ocr-service] stopped"
+    fi
   else
     echo "[ocr-service] stopped"
   fi
@@ -274,7 +301,31 @@ assert status_code(r413) == 413, f"expected 413, got {r413!r}"
 
 r408 = raw_request(b"POST /ocr HTTP/1.1\r\nHost: 127.0.0.1\r\n", delay_after_half=2.4)
 assert status_code(r408) == 408, f"expected 408, got {r408!r}"
-print("[smoke] 3/5 boundary 411/413/408 OK")
+
+# Slow drip header attack (1 byte every 0.25s > 2s total deadline) must still return 408
+s_drip = socket.create_connection(("127.0.0.1", port), timeout=6)
+try:
+    drip_payload = b"POST /ocr HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: 1234567890"
+    for b in drip_payload:
+        try:
+            s_drip.sendall(bytes([b]))
+        except OSError:
+            break
+        time.sleep(0.25)
+    drip_chunks = []
+    while True:
+        try:
+            d = s_drip.recv(4096)
+        except OSError:
+            break
+        if not d:
+            break
+        drip_chunks.append(d)
+    r408_drip = b"".join(drip_chunks).decode("utf-8", errors="replace")
+    assert status_code(r408_drip) == 408, f"expected 408 on slow drip, got {r408_drip!r}"
+finally:
+    s_drip.close()
+print("[smoke] 3/5 boundary 411/413/408+slow-drip OK")
 
 def call_ocr(path: str):
     with open(path, "rb") as f:

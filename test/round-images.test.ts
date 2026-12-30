@@ -165,3 +165,60 @@ test("planInlineImages：纯文本 OCR 图不占 maxImages 视觉名额，总码
   for (const entry of plan.ocrTexts.values()) totalOcrChars += [...entry.text].length;
   assert.ok(totalOcrChars <= INLINE_OCR_TOTAL_MAX_CHARS, `expected <= ${INLINE_OCR_TOTAL_MAX_CHARS}, got ${totalOcrChars}`);
 });
+
+test("planInlineImages：超 OCR 块数或码点预算的纯文本图在有视觉余量时回退 base64，不静默丢失", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-round-ocr-overflow-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  const refs = Array.from({ length: 5 }, (_, i) => `inbound/p-${i}.png`);
+  for (const ref of refs) writeFileSync(join(mediaRoot, ref), FAKE_PNG);
+  const messages = loadDefaultMessages();
+
+  // 1) 超 INLINE_OCR_MAX_BLOCKS (4) 时，第 5 张纯文本图回退 base64
+  const blockOverflow = await planInlineImages(
+    refs,
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    undefined,
+    {
+      maxImages: 4,
+      lookupOcr: async () => ({
+        pureText: true,
+        inlineText: "短".repeat(120),
+        truncated: false,
+        cleanedCharCount: 120,
+        lineCount: 6,
+        meanConfidence: 0.95,
+      }),
+    },
+  );
+  assert.equal(blockOverflow.ocrTexts.size, 4);
+  assert.equal(blockOverflow.blocks.length, 1, "第 5 张超块数预算的纯文本图应回退 base64");
+  assert.equal(blockOverflow.numbers.get("inbound/p-4.png"), 1);
+
+  // 2) 超 INLINE_OCR_TOTAL_MAX_CHARS (6000) 时，后续纯文本图同样回退 base64
+  const charOverflow = await planInlineImages(
+    refs.slice(0, 4),
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    undefined,
+    {
+      maxImages: 4,
+      lookupOcr: async () => ({
+        pureText: true,
+        inlineText: "长".repeat(2500),
+        truncated: false,
+        cleanedCharCount: 2500,
+        lineCount: 10,
+        meanConfidence: 0.95,
+      }),
+    },
+  );
+  assert.equal(charOverflow.ocrTexts.size, 3, "前 3 张占满 6000 码点 OCR 预算");
+  assert.equal(charOverflow.blocks.length, 1, "第 4 张预算耗尽后回退 base64 不应静默丢失");
+  assert.equal(charOverflow.numbers.get("inbound/p-3.png"), 1);
+});

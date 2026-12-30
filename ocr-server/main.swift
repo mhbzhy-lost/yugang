@@ -132,8 +132,27 @@ private func isTimeoutErrno(_ err: Int32) -> Bool {
     return err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT
 }
 
+private func monotonicNow() -> Double {
+    var ts = timespec()
+    clock_gettime(CLOCK_MONOTONIC, &ts)
+    return Double(ts.tv_sec) + Double(ts.tv_nsec) / 1_000_000_000.0
+}
+
+private func setSocketTimeoutRemaining(_ fd: Int32, option: Int32, remainingSec: Double) -> Bool {
+    if remainingSec <= 0.001 { return false }
+    let clamped = min(remainingSec, 60.0)
+    let secs = Int(clamped)
+    let usecs = max(1000, Int((clamped - Double(secs)) * 1_000_000.0))
+    var tv = timeval(tv_sec: secs, tv_usec: __darwin_suseconds_t(usecs))
+    withUnsafePointer(to: &tv) { ptr in
+        _ = setsockopt(fd, SOL_SOCKET, option, ptr, socklen_t(MemoryLayout<timeval>.size))
+    }
+    return true
+}
+
 private enum ReadRequestError: Error {
     case timeout
+    case unauthorized
     case badRequest
     case headerTooLarge
     case lengthRequired
@@ -149,7 +168,7 @@ private struct ParsedRequest {
 }
 
 private func readHTTPRequest(_ fd: Int32) -> Result<ParsedRequest, ReadRequestError> {
-    setSocketTimeout(fd, option: SO_RCVTIMEO, seconds: headerTimeoutSec)
+    let headerDeadline = monotonicNow() + Double(headerTimeoutSec)
 
     var buffer = Data()
     var headerEndIndex: Int?
@@ -157,6 +176,10 @@ private func readHTTPRequest(_ fd: Int32) -> Result<ParsedRequest, ReadRequestEr
     var chunk = [UInt8](repeating: 0, count: 4096)
 
     while headerEndIndex == nil {
+        let remaining = headerDeadline - monotonicNow()
+        guard setSocketTimeoutRemaining(fd, option: SO_RCVTIMEO, remainingSec: remaining) else {
+            return .failure(.timeout)
+        }
         let n = Darwin.read(fd, &chunk, chunk.count)
         if n < 0 {
             if errno == EINTR { continue }
@@ -206,6 +229,11 @@ private func readHTTPRequest(_ fd: Int32) -> Result<ParsedRequest, ReadRequestEr
         return .failure(.lengthRequired)
     }
 
+    // 读大请求体之前先做鉴权：未授权 POST /ocr 立即 401，防止慢速未授权大包占满连接池。
+    if path == "/ocr" && method == "POST" && !isAuthorized(headers) {
+        return .failure(.unauthorized)
+    }
+
     var contentLength = 0
     if method == "POST" {
         guard let clStr = headers["content-length"], let cl = Int(clStr), cl >= 0 else {
@@ -227,10 +255,14 @@ private func readHTTPRequest(_ fd: Int32) -> Result<ParsedRequest, ReadRequestEr
     }
 
     if body.count < contentLength {
-        setSocketTimeout(fd, option: SO_RCVTIMEO, seconds: bodyTimeoutSec)
+        let bodyDeadline = monotonicNow() + Double(bodyTimeoutSec)
         let remainingInitial = contentLength - body.count
         var bodyChunk = [UInt8](repeating: 0, count: min(65536, max(4096, remainingInitial)))
         while body.count < contentLength {
+            let remaining = bodyDeadline - monotonicNow()
+            guard setSocketTimeoutRemaining(fd, option: SO_RCVTIMEO, remainingSec: remaining) else {
+                return .failure(.timeout)
+            }
             let toRead = min(bodyChunk.count, contentLength - body.count)
             let n = Darwin.read(fd, &bodyChunk, toRead)
             if n < 0 {
@@ -440,6 +472,12 @@ private func dedupeLines(_ lines: [RecognizedLine]) -> [RecognizedLine] {
             let existCY = existing.y + existing.h * 0.5
             let minH = max(1e-6, min(existing.h, candidate.h))
             if abs(candCY - existCY) >= 1.2 * minH {
+                continue
+            }
+            // 仅对水平区间有显著重叠的同位置重复行去重（防同一行双列/表格并列相同文字被误删）。
+            let xOverlap = min(existing.x + existing.w, candidate.x + candidate.w) - max(existing.x, candidate.x)
+            let minW = max(1e-6, min(existing.w, candidate.w))
+            if xOverlap / minW < 0.5 {
                 continue
             }
             let existNorm = normalizeWhitespace(existing.text)
@@ -750,6 +788,9 @@ private func handleConnection(_ fd: Int32) {
             req = parsed
         case .failure(.timeout):
             sendJSONError(fd, status: 408, reason: "Request Timeout", code: "timeout")
+            return
+        case .failure(.unauthorized):
+            sendJSONError(fd, status: 401, reason: "Unauthorized", code: "unauthorized")
             return
         case .failure(.lengthRequired):
             sendJSONError(fd, status: 411, reason: "Length Required", code: "length_required")
