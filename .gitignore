@@ -36,3 +36,6 @@ __pycache__/
 
 # 裁判底盘本地日志、缓存与遥测
 .harness/
+
+# 宿主机 OCR 服务编译产物
+ocr-server/.build/
