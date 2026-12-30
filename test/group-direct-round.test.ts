@@ -914,7 +914,7 @@ test("group-direct-round: route draw 无 @ 拍硬闸回落 speaker 且不调 dis
   assert.deepEqual(metas, [{ mustAnswer: false, reason: "draw_requires_mention" }]);
 });
 
-test("group-direct-round: route draw 必答拍直派并合并 bypass / referenceMessages、释放画图锁、触发 onDrawResult", async () => {
+test("group-direct-round: route draw 必答拍直派并合并 bypass、不再透传 referenceMessages、释放画图锁、触发 onDrawResult", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
   const drawLocks = new Set<string>();
   const seenReqs: unknown[] = [];
@@ -959,7 +959,7 @@ test("group-direct-round: route draw 必答拍直派并合并 bypass / reference
   assert.equal(req.task, "把刚才那张改成夜景");
   assert.equal(req.lockAcquired, true);
   assert.deepEqual(req.bypass, bypass);
-  assert.deepEqual(req.referenceMessages?.map((m) => m.messageId), ["1"]);
+  assert.equal("referenceMessages" in req, false, "画师请求绝不再携带近窗 referenceMessages");
   assert.deepEqual(seenResults, [{ status: "ok", delivered: ["out.png"] }]);
 });
 

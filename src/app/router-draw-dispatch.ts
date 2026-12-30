@@ -51,17 +51,27 @@ export interface RouterDrawHandlers {
 }
 
 /**
- * 从可信入站消息（本拍 actionable 优先，其次前序 reference 按新到旧）去重提取参考图路径（上限 6 张）。
- * 显式兼容 `string | { ref: string }`、`quoted.images` 及正文 `[图片 inbound/...]` 占位符；
- * 绝不从 Router 生成的 `task` 文本反向洗白白名单。
+ * 定位「触发画图的那一条」消息：优先取最后一条 `mentionsBot === true` 的消息，否则回落最后一条。
+ * 防抖合并进来的无 @ 顺手消息（例如 @ 之后紧跟的表情包）绝不能被当成 origin。
+ */
+export function pickDrawOriginMessage(messages: readonly ChannelMessage[]): ChannelMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.mentionsBot === true) return msg;
+  }
+  return messages[messages.length - 1];
+}
+
+/**
+ * 只从单条 origin 消息去重提取参考图路径（上限 6 张）：origin.images（兼容 `string | { ref: string }`）、
+ * origin.quoted.images 与正文 `[图片 inbound/...]` 占位符。绝不扫描同拍其他消息，也绝不从 Router 生成的 `task` 文本反向洗白。
  */
 export function extractDrawRefs(
-  actionable: readonly ChannelMessage[],
-  reference: readonly ChannelMessage[] = [],
+  origin: ChannelMessage | undefined,
   maxRefs = MAX_DRAW_REFS,
 ): string[] {
   const limit = Math.max(0, Math.floor(maxRefs));
-  if (limit === 0) return [];
+  if (limit === 0 || origin === undefined) return [];
   const refs: string[] = [];
   const seen = new Set<string>();
   const push = (raw: unknown): void => {
@@ -71,22 +81,16 @@ export function extractDrawRefs(
     seen.add(ref);
     refs.push(ref);
   };
-  const collectMessage = (msg: ChannelMessage): void => {
-    for (const img of msg.images ?? []) {
-      push(typeof img === "string" ? img : img?.ref);
+  for (const img of origin.images ?? []) {
+    push(typeof img === "string" ? img : img?.ref);
+  }
+  for (const qImg of origin.quoted?.images ?? []) {
+    push(qImg);
+  }
+  if (typeof origin.text === "string" && origin.text.length > 0) {
+    for (const match of origin.text.matchAll(IMAGE_REF_PATTERN)) {
+      push(match[1]);
     }
-    for (const qImg of msg.quoted?.images ?? []) {
-      push(qImg);
-    }
-    if (typeof msg.text === "string" && msg.text.length > 0) {
-      for (const match of msg.text.matchAll(IMAGE_REF_PATTERN)) {
-        push(match[1]);
-      }
-    }
-  };
-  for (const msg of actionable) collectMessage(msg);
-  for (let i = reference.length - 1; i >= 0 && refs.length < limit; i -= 1) {
-    collectMessage(reference[i]!);
   }
   return refs;
 }
@@ -121,7 +125,7 @@ export function createRouterDrawHandlers(deps: RouterDrawDispatchDeps): RouterDr
       }
 
       const addr = parseChatAddress(req.chatKey);
-      const origin = req.messages[req.messages.length - 1];
+      const origin = pickDrawOriginMessage(req.messages);
       const isMaster = origin !== undefined && isMasterUserOn(deps.masters, addr?.platform ?? "qq", origin.userId);
       const { requester, requesterUserId } = requesterLabelOf(origin, isMaster, deps.messagesOf());
 
@@ -165,7 +169,7 @@ export function createRouterDrawHandlers(deps: RouterDrawDispatchDeps): RouterDr
 
       try {
         const bundle = loadAgentBundle(deps.agentsRoot, "draw");
-        const refs = extractDrawRefs(req.messages, req.referenceMessages);
+        const refs = extractDrawRefs(origin);
         const contextEnvelope = buildDrawContextEnvelope(origin);
         const result = await runDraw({
           conversationId,
@@ -234,7 +238,7 @@ export function createRouterDrawHandlers(deps: RouterDrawDispatchDeps): RouterDr
     async onDrawResult(chatKey, result, originMessages) {
       if (result.status !== "failed" && result.status !== "busy") return;
       if (!deps.enqueueOutbox) return;
-      const origin = originMessages[originMessages.length - 1];
+      const origin = pickDrawOriginMessage(originMessages);
       const senderId = origin !== undefined ? String(origin.userId) : "";
       try {
         await deps.enqueueOutbox({

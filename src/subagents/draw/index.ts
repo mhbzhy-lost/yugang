@@ -12,8 +12,8 @@
  *    由 AsyncJobCoordinator 在会话空闲时回注主鱼开新轮；
  *  - 停机 / cancel 中止：`failure` 为空且 status 保持 aborted → 不回注。
  *
- * 任务帧（user 消息）装模式 / 参考图 / 比例 / 要求四个字段，再按需拼入两段宿主附注：无卡角色 LoRA 按需召回块、
- * 本会话 `drawSessions` 历史上下文块。要求文本来自主鱼的工具参数（经群聊转述），
+ * 任务帧（user 消息）装模式 / 参考图 / 比例 / 要求四个字段，再按需拼入宿主附注：无卡角色 LoRA 按需召回块
+ * （画师一次性无历史：绝不拼 `drawSessions` 历史上下文块）。要求文本来自主鱼的工具参数（经群聊转述），
  * 进画师前中和伪造宿主标签并剔除 bidi / 零宽字符，绝不拼进 system prompt；底模写法段 `{{drawBackendSection}}` 与角色卡库
  * `{{characterCards}}` 在装配时渲染进静态 systemPrompt（磁盘目录 / 帧模板，任务期不变，保护前缀缓存）。
  */
@@ -28,13 +28,12 @@ import { formatCardCatalogForDrawer, loadAvailableCharacterCards } from "../../t
 import { getDrawBackend } from "../../tools/draw/backends/registry.ts";
 import {
   MAIN_DRAW_BACKEND_ID,
-  buildDrawHistoryBlock,
   buildRoleRecallBlock,
   drawModelKeyOfBackend,
   normalizeRefInput,
 } from "../../tools/draw/cloud-args.ts";
 import { renderDrawModelGuideLines } from "../../tools/draw/models.ts";
-import { activeMainDrawBackendId, snapshotDrawSession } from "../../tools/draw/tool.ts";
+import { activeMainDrawBackendId } from "../../tools/draw/tool.ts";
 import type { ToolPackageDeps } from "../../tools/types.ts";
 import { runCleanSubagent } from "../runner.ts";
 import type { SubagentModelRef, SubagentModels, SubagentOutcome } from "../types.ts";
@@ -163,7 +162,7 @@ export function renderDrawSystemPrompt(input: {
 
 /**
  * 任务帧：模式 / 参考图 / 比例 / 要求；gif 不吃比例，没给参考图 / 比例就不出对应行。
- * 宿主附注（按需）：改图模式说明 → 无卡角色 LoRA 按需召回 → 历史上下文（含可引用的 gen/… 出图路径）。
+ * 宿主附注（按需）：改图模式说明 → 无卡角色 LoRA 按需召回。群聊画师一次性无历史，绝不拼【历史上下文】。
  * 底模写法与底模专属指南一律进静态 systemPrompt（`renderDrawSystemPrompt`），任务帧不再重复附带。
  */
 export function renderDrawTask(input: {
@@ -197,14 +196,11 @@ export function renderDrawTask(input: {
   if (hasExplicitRef && input.mode !== "gif") {
     lines.push("", loadPromptText("frames/draw-edit-guidance.md", promptRoot));
   }
-  const session = snapshotDrawSession(conversationId);
   const backendId = activeMainDrawBackendId(deps);
   const backend = getDrawBackend(backendId, deps.drawBackends);
   const cardCatalog = backend?.capabilities.characterCards === true && !hasExplicitRef ? loadAvailableCharacterCards(deps.drawCardsRoot) : undefined;
-  const roleRecall = buildRoleRecallBlock(prompt, session.turns, backend, cardCatalog, hasExplicitRef, { messages, promptRoot });
+  const roleRecall = buildRoleRecallBlock(prompt, [], backend, cardCatalog, hasExplicitRef, { messages, promptRoot });
   if (roleRecall) lines.push("", roleRecall);
-  const history = buildDrawHistoryBlock(session.turns, { messages, promptRoot });
-  if (history) lines.push("", history);
   return lines.join("\n");
 }
 

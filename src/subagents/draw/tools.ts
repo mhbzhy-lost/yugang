@@ -49,8 +49,8 @@ import { MODELS_CONFIG_PATH } from "../../paths.ts";
 import type { BypassPayload } from "../../channel/types.ts";
 import { fenceReadablePath } from "../../tools/fs-shared.ts";
 import { isQuoteForced, type OutboundPayload } from "../../tools/say-shared.ts";
-import { normalizeRefInput, sessionGenRefsOf } from "../../tools/draw/cloud-args.ts";
-import { execLocalDrawKernel, snapshotDrawSession } from "../../tools/draw/tool.ts";
+import { normalizeRefInput } from "../../tools/draw/cloud-args.ts";
+import { execLocalDrawKernel } from "../../tools/draw/tool.ts";
 import { execQwenDrawKernel } from "../../tools/qwen_draw/tool.ts";
 import { execWanGifKernel } from "../../tools/wan_gif/tool.ts";
 import { createTagsTool } from "../../tools/tags/tool.ts";
@@ -607,9 +607,8 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
   };
   const argsOf = (args: Record<string, unknown>): Record<string, unknown> => (isRecord(args) ? args : {});
   const remoteAccepted = { value: false };
-  // look / search 的 ref 白名单与计数：任务期常量，派单 refs + 本会话历史出图（归一化后比对）
-  const lookAllowedRefs = new Set<string>();
-  for (const ref of [...(input.allowedRefs ?? []), ...sessionGenRefsOf(snapshotDrawSession(conversationId))]) {
+  const lookAllowedRefs = new Set<string>(); // 只含派单 refs：群聊画师一次性无历史，绝不放行历史出图
+  for (const ref of input.allowedRefs ?? []) {
     const normalized = normalizeRefInput(ref);
     if (normalized) lookAllowedRefs.add(normalized);
   }
@@ -701,6 +700,7 @@ export function createDrawSubagentTools(input: DrawSubagentToolInput): { tools: 
         deps: { ...jobDeps, mediaRoot: chatRoot ?? deps.mediaRoot },
         send,
         signal: ctx.signal,
+        stateless: true,
         ...(input.allowedRefs !== undefined ? { allowedExplicitRefs: input.allowedRefs } : {}),
         ...(input.userSummary !== undefined ? { userSummary: input.userSummary } : {}),
       }).then(kernelResult);

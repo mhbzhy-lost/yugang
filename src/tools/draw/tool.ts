@@ -103,13 +103,15 @@ export interface DrawKernelInput {
   allowedExplicitRefs?: readonly string[];
   /** 写入增量历史的用户要求摘要；缺省回落 layout_prompt / prompt 开头 200 字。 */
   userSummary?: string;
+  /** 一次性无历史模式（群聊画师子代理）：不读 drawSessions（sessionGenRefs 传空），出图成功后也不写 / 不改 drawSessions。缺省 false。 */
+  readonly stateless?: boolean;
 }
 
 /**
  * 本地画图纯内核：入口总闸、确定性参数校验（零 LLM）、draw_uncertain 禁重 POST 锁、ref 围栏、单飞锁内 ComfyUI 执行、
  * 出图与入队，全靠显式 scopeKey（主鱼 roundScopeKey(round)、子代理 jobId），不读 LiveDoc。
  */
-export async function execLocalDrawKernel({ args, scope, deps, send, signal, allowedExplicitRefs, userSummary }: DrawKernelInput): Promise<KernelTextOutput> {
+export async function execLocalDrawKernel({ args, scope, deps, send, signal, allowedExplicitRefs, userSummary, stateless = false }: DrawKernelInput): Promise<KernelTextOutput> {
   const root = resolve(deps.mediaRoot);
   const realRoot = (() => { try { return realpathSync(root); } catch { return root; } })();
   // 画图总开关（fish.config.json 的 drawEnabled，热加载，资源闸）：缺省视为开；每次现读，
@@ -142,15 +144,15 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal, all
   try {
     try {
       // 3. 确定性参数校验（零 LLM）：ref 白名单硬绑定、双轨必填、纯英文闸、角色卡互斥与自纠提示
-      const session = drawSessions.snapshot(scope.conversationId);
-      generation = session.generation;
+      const session = stateless ? undefined : drawSessions.snapshot(scope.conversationId);
+      generation = session?.generation ?? 0;
       prepared = prepareCloudDrawArgs({
         args: pickDrawToolArgs(args),
         messages: deps.prompts.messages,
         backendId,
         ...(deps.drawBackends ? { drawBackends: deps.drawBackends } : {}),
         ...(allowedExplicitRefs ? { allowedExplicitRefs } : {}),
-        sessionGenRefs: sessionGenRefsOf(session),
+        sessionGenRefs: session ? sessionGenRefsOf(session) : [],
         ...(args.ref === undefined ? { cardCatalog: loadCardCatalogForDraw(deps, backendId) } : {}),
       });
     } catch (error) {
@@ -227,11 +229,14 @@ export async function execLocalDrawKernel({ args, scope, deps, send, signal, all
       writeFileSync(join(dir, file), png, { flag: "wx" });
       state.used = true;
       // 增量历史：reset 在出图成功后才清旧写新（参数校验失败不动历史）；genRef 供下一轮改图引用
+      // stateless（群聊画师子代理）：一次性无历史，既不读也不写 drawSessions
       const genRef = `gen/${file}`;
-      if (args.reset === true) drawSessions.reset(scope.conversationId);
-      const snap = drawSessions.snapshot(scope.conversationId);
-      const user = userSummary ?? fallbackUserSummary(args);
-      drawSessions.append(scope.conversationId, { user, argsJson: prepared.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : generation);
+      if (!stateless) {
+        if (args.reset === true) drawSessions.reset(scope.conversationId);
+        const snap = drawSessions.snapshot(scope.conversationId);
+        const user = userSummary ?? fallbackUserSummary(args);
+        drawSessions.append(scope.conversationId, { user, argsJson: prepared.argsJson, at: Date.now(), genRef }, args.reset === true ? snap.generation : generation);
+      }
       // 机械发图（主人裁定 2026-11-13）：出图即经 outbox 直发，不再让模型调 say_media。
       const trigger = deps.triggerOf?.(round);
       const ts = Date.now();

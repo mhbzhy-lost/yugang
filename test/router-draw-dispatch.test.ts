@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRouterDrawHandlers, extractDrawRefs, buildDrawContextEnvelope } from "../src/app/router-draw-dispatch.ts";
+import { createRouterDrawHandlers, extractDrawRefs, buildDrawContextEnvelope, pickDrawOriginMessage } from "../src/app/router-draw-dispatch.ts";
 import { AsyncJobBusyError, AsyncJobsStoppedError, type AsyncJobCoordinator, type AsyncJobHandle } from "../src/app/async-jobs.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -79,29 +79,36 @@ function makeMockAsyncJobs(opts: {
   return { coordinator, settles, jobId };
 }
 
-test("router-draw-dispatch: extractDrawRefs 兼容 string/object/quoted/正文占位符与可信 referenceMessages，上限 6 且绝不解析 task", () => {
-  const actionable = [
-    msg("10", "改这张 [图片 inbound/inline1.jpg]", {
-      images: ["inbound/str.jpg" as never, { ref: "inbound/obj.jpg" }],
-      quoted: { id: "9", userId: "30001", nickname: "Q", text: "", images: ["inbound/quote.jpg"] },
-    }),
-  ];
-  const reference = [
-    msg("1", "旧图1", { images: [{ ref: "inbound/old1.jpg" }] }),
-    msg("2", "旧图2", { images: [{ ref: "inbound/old2.jpg" }] }),
-    msg("3", "重复", { images: [{ ref: "inbound/obj.jpg" }] }),
-    msg("4", "最新参考", { images: [{ ref: "inbound/recent.jpg" }] }),
-  ];
-  const refs = extractDrawRefs(actionable, reference);
-  assert.deepEqual(refs, [
+test("router-draw-dispatch: extractDrawRefs 只从单条 origin 提取 string/object/quoted/正文占位符，去重、上限 6 且绝不解析 task", () => {
+  const origin = msg("10", "改这张 [图片 inbound/inline1.jpg]", {
+    images: ["inbound/str.jpg" as never, { ref: "inbound/obj.jpg" }, { ref: "inbound/obj.jpg" }],
+    quoted: { id: "9", userId: "30001", nickname: "Q", text: "", images: ["inbound/quote.jpg"] },
+  });
+  assert.deepEqual(extractDrawRefs(origin), [
     "inbound/str.jpg",
     "inbound/obj.jpg",
     "inbound/quote.jpg",
     "inbound/inline1.jpg",
-    "inbound/recent.jpg",
-    "inbound/old2.jpg",
   ]);
-  assert.equal(refs.length, 6);
+  // 上限 6：第 7 张起丢弃
+  const many = msg("11", "", {
+    images: ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg"].map((ref) => ({ ref })),
+  });
+  assert.equal(extractDrawRefs(many).length, 6);
+  assert.deepEqual(extractDrawRefs(undefined), []);
+});
+
+test("router-draw-dispatch: pickDrawOriginMessage 优先最后一条 @ 鱼的消息，防抖合并进来的无 @ 表情包绝不成为 origin", () => {
+  const trigger = msg("10", "@鱼 画个猫", { mentionsBot: true });
+  const meme = msg("11", "", { mentionsBot: false, images: [{ ref: "inbound/meme.gif" }] });
+  assert.equal(pickDrawOriginMessage([trigger, meme])?.messageId, "10");
+  // 全部无 @ 时回落最后一条
+  const a = msg("1", "a", { mentionsBot: false });
+  const b = msg("2", "b", { mentionsBot: false });
+  assert.equal(pickDrawOriginMessage([a, b])?.messageId, "2");
+  assert.equal(pickDrawOriginMessage([]), undefined);
+  // 只取 origin：合并进来的表情包图片绝不进白名单
+  assert.deepEqual(extractDrawRefs(pickDrawOriginMessage([trigger, meme])), []);
 });
 
 test("router-draw-dispatch: buildDrawContextEnvelope 截断引用至 <=400 码点并中和控制标签", () => {
@@ -149,7 +156,6 @@ test("router-draw-dispatch: 静默开工、成功直发零回注、handle.settle
     chatKey: "qq:group:100",
     task: "画一只橘猫",
     messages: [msg("10", "画一只橘猫")],
-    referenceMessages: [msg("9", "参考图", { images: [{ ref: "inbound/prev.jpg" }] })],
     lockAcquired: true,
     bypass: { pos: "orange cat", neg: "lowres" },
   });
@@ -163,8 +169,36 @@ test("router-draw-dispatch: 静默开工、成功直发零回注、handle.settle
   assert.equal(asyncMock.settles[0]!.delivery, "none");
   assert.deepEqual(asyncMock.settles[0]!.outcome.usage, realOutcome.usage);
   assert.equal(capturedInput?.mode, "auto");
-  assert.deepEqual(capturedInput?.refs, ["inbound/prev.jpg"]);
+  assert.deepEqual(capturedInput?.refs, [], "无引用消息时参考图白名单为空（不再扫描近窗 referenceMessages）");
   assert.deepEqual(capturedInput?.snapshot.bypass, { pos: "orange cat", neg: "lowres" });
+});
+
+test("router-draw-dispatch: dispatchDraw 只拿触发消息（及其引用）当 origin，同拍无关表情包绝不进 refs", async () => {
+  const messages = loadPrompts(PROMPT_ROOT).messages;
+  const asyncMock = makeMockAsyncJobs();
+  let capturedInput: DrawSubagentInput | undefined;
+  const handlers = createRouterDrawHandlers({
+    toolDepsOf: () => makeToolDeps(),
+    asyncJobsOf: () => asyncMock.coordinator,
+    conversationFor: async () => ({ id: 42 }),
+    messagesOf: () => messages,
+    masters: { qq: ["99999"] },
+    agentsRoot: AGENTS_ROOT,
+    runDrawSubagent: async (input): Promise<DrawSubagentResult> => {
+      capturedInput = input;
+      return { outcome: { status: "ok", summary: "done", steps: 1, usage: [], elapsedMs: 1, verifiedUrls: [] }, delivered: ["gen/out.png"] };
+    },
+    log: () => {},
+  });
+  const trigger = msg("10", "@鱼 画个猫", {
+    mentionsBot: true,
+    quoted: { id: "9", userId: "30001", nickname: "Q", text: "参考这张", images: ["inbound/quote.jpg"] },
+  });
+  const meme = msg("11", "", { mentionsBot: false, images: [{ ref: "inbound/meme.gif" }] });
+  const res = await handlers.dispatchDraw({ chatKey: "qq:group:100", task: "画一只猫", messages: [trigger, meme], lockAcquired: true });
+  assert.equal(res.status, "ok");
+  assert.deepEqual(capturedInput?.refs, ["inbound/quote.jpg"]);
+  assert.deepEqual(capturedInput?.contextEnvelope, { quotedText: "参考这张" });
 });
 
 test("router-draw-dispatch: AsyncJob 撞槽 / 停机严禁绕过登记执行", async () => {

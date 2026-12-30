@@ -41,8 +41,6 @@ export interface GroupDirectDrawRequest {
   readonly chatKey: string;
   readonly task: string;
   readonly messages: readonly ChannelMessage[];
-  /** 同拍可信前序消息切片（仅用于提取群友先发图、后 @ 改图的合法参考图，绝不用于洗白 task 文本）。 */
-  readonly referenceMessages?: readonly ChannelMessage[];
   readonly lockAcquired: true;
   readonly bypass?: BypassPayload;
 }
@@ -348,7 +346,6 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
               chatKey,
               task: decision.task,
               messages: actionable,
-              referenceMessages: reference,
               lockAcquired: true,
               ...(bypass ? { bypass } : {}),
             });

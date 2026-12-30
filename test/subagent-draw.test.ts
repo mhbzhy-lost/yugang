@@ -661,7 +661,7 @@ test("通道探测与工具可见性：look 需视觉模型、search 需任一�
   assert.equal(probeDrawChannels(byGroup.deps, "conv-other").look, false, "该群显式无视觉模型时 look 不出现");
 });
 
-test("look 前置识图：ref 硬绑派单 refs ∪ 历史出图白名单，不在白名单不读盘不调视觉；在白名单经 readLookImage 围栏后视觉描述；绝不 stop、verifiedUrls 恒空", async () => {
+test("look 前置识图：ref 硬绑派单 refs（群聊画师一次性无历史，绝不放行历史出图），不在白名单不读盘不调视觉；在白名单经 readLookImage 围栏后视觉描述；绝不 stop、verifiedUrls 恒空", async () => {
   const fixture = makeFixture({ vision: true, visionReplies: [visionText("一个银发红瞳的少女站在樱花树下"), visionText("第二次看")] });
   writeFileSync(join(fixture.mediaRoot, "inbound", "ref.png"), PNG);
   // 不在白名单：isError draw_look_ref，不读盘（文件不存在也应是白名单错误而非 look_missing）、零视觉调用
@@ -731,7 +731,7 @@ test("look 视觉描述是外部不可信文本：过 sanitizeExternalText 清�
   assert.equal(fixture.visionCalls.length, 5, "1 成功 + 3 次空重试 + 1 次审核拒");
 });
 
-test("look 对 gen/ 出图：无论视觉是否成功都无条件附 PNG 元数据；视觉失败退化为「元数据 + 提示」而不是报错；历史 genRef 自动进白名单", async () => {
+test("look 对 gen/ 出图：无论视觉是否成功都无条件附 PNG 元数据；视觉失败退化为「元数据 + 提示」而不是报错；历史 genRef 不再隐式进白名单，必须由派单 refs 显式给出", async () => {
   // 纯文本本地模型的视觉端会回 400/422 —— 这里用空描述模拟"看不成"
   const fixture = makeFixture({ vision: true, visionReplies: [visionText("")] });
   mkdirSync(join(fixture.mediaRoot, "gen"), { recursive: true });
@@ -759,15 +759,20 @@ test("look 对 gen/ 出图：无论视觉是否成功都无条件附 PNG 元数�
   // 把落盘的出图覆盖成带 ComfyUI 元数据的 PNG（模拟真实出图带 prompt）
   writeFileSync(join(fixture.mediaRoot, historyGenRef), pngWithPrompt("1girl, solo, silver hair, red eyes"));
 
-  // 1. 历史 genRef 不在派单 refs 也能 look（sessionGenRefs 并入白名单）；视觉看不成 → 元数据 + 失败提示，不 isError
-  const { call } = toolTable(fixture, ["look"], []);
+  // 1. 历史 genRef 不在派单 refs 时一律拒（群聊画师一次性无历史，绝不隐式放行上一张）
+  const { call: deniedCall } = toolTable(fixture, ["look"], []);
+  const historyDenied = await deniedCall("look", { ref: historyGenRef });
+  assert.equal(historyDenied.isError, true, "历史出图不再隐式进白名单");
+  assert.match(historyDenied.text, /只能看任务给出的参考图/);
+  // 2. 派单 refs 里显式给出的 gen/ 图：视觉看不成 → 元数据 + 失败提示，不 isError
+  const { call } = toolTable(fixture, ["look"], [historyGenRef]);
   const seen = await call("look", { ref: historyGenRef });
   assert.equal(seen.isError, undefined, "gen/ 视觉失败不报错：元数据仍可用");
   assert.match(seen.text, /^【PNG 元数据】\n正向 Prompt：\n1girl, solo, silver hair, red eyes\n\n【视觉描述】.*看图服务暂时不稳/);
-  // 2. 派单 refs 里显式给出的 gen/ 图（带 ComfyUI 元数据）：同样附元数据
+  // 3. 再看一次同样附元数据
   const withMeta = await call("look", { ref: historyGenRef });
   assert.match(withMeta.text ?? "", /^【PNG 元数据】\n正向 Prompt：\n1girl, solo, silver hair, red eyes/);
-  // 3. 另一会话看不到这个 genRef
+  // 4. 另一会话看不到这个 genRef
   const other = createDrawSubagentTools({
     deps: fixture.deps,
     specs: loadAgentBundle(join(ROOT, "agents"), "draw").tools,
@@ -845,6 +850,7 @@ test("look → draw 链路：画师先看派单参考图再改图，draw 的 ref
     return PNG;
   });
   const bundle = loadAgentBundle(join(ROOT, "agents"), "draw");
+  resetDrawSessionForTest(fixture.conversationId);
   const result = await runDrawSubagent({
     conversationId: fixture.conversationId,
     jobId: "job-look-draw",
@@ -869,8 +875,9 @@ test("look → draw 链路：画师先看派单参考图再改图，draw 的 ref
   assert.match(observed[0]!.text, /黑发少女/);
   assert.match(String(fixture.calls[0]!.context.messages[0]!.content), /（上层已提供参考图，本次为改图模式/);
   assert.equal(fixture.execGraphs.length, 1);
-  // 任务帧带改图模式说明与要求原文（经 userSummary 写入历史）
-  assert.equal(snapshotDrawSession(fixture.conversationId).turns.at(-1)!.user, "把这张图的背景改成雨夜街道");
+  // 群聊画师一次性无历史：任务帧不带【历史上下文】，出图成功也不写 drawSessions
+  assert.doesNotMatch(String(fixture.calls[0]!.context.messages[0]!.content), /【历史上下文】/);
+  assert.deepEqual(snapshotDrawSession(fixture.conversationId).turns, []);
 });
 
 test("draw_card_prefer_characters 自纠端到端：已落盘角色卡的角色传 character 被拒（isError，不上传不执行），改传 characters 后出图交付早退", async () => {
@@ -917,7 +924,7 @@ test("draw_card_prefer_characters 自纠端到端：已落盘角色卡的角色�
   assert.equal(result.delivered.length, 1);
 });
 
-test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块与 drawSessions 历史块（含可引用 genRef）；底模写法与指南已进静态 systemPrompt，任务帧不再重复附带", async () => {
+test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块，绝不拼 drawSessions 历史块（一次性无历史）；底模写法与指南已进静态 systemPrompt，任务帧不再重复附带", async () => {
   const fixture = makeFixture();
   const { anima38bWanBackend } = await import("../src/tools/draw/backends/anima3.8b-wan/index.ts");
   (fixture.deps as { drawBackends: unknown }).drawBackends = new Map([["anima3.8b-wan", anima38bWanBackend]]);
@@ -939,7 +946,7 @@ test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块与 d
   assert.doesNotMatch(guided, /底模写法提示/);
   assert.doesNotMatch(guided, /只写纯 Danbooru tag/);
   (fixture.deps as { drawMainBackend?: unknown }).drawMainBackend = () => "anima3.8b-wan";
-  // 历史块：seed 一轮出图后带 genRef
+  // 一次性无历史：即便 drawSessions 里已有历史出图，任务帧也绝不拼【历史上下文】
   const { execLocalDrawKernel } = await import("../src/tools/draw/tool.ts");
   (fixture.deps as { drawExec?: unknown }).drawExec = async (_url: string, _graph: Graph, opts: ExecOpts) => {
     opts.onSubmitted();
@@ -954,7 +961,9 @@ test("renderDrawTask 宿主附注：按需拼入无卡角色 LoRA 召回块与 d
   });
   const withHistory = renderDrawTask({ prompt: "改成夜景", mode: "auto", refs: [], conversationId: fixture.conversationId, deps: fixture.deps });
   const genRef = snapshotDrawSession(fixture.conversationId).turns[0]!.genRef!;
-  assert.match(withHistory, new RegExp(`\\n\\n【历史上下文】以下是本会话此前的画图轮次[\\s\\S]*用户：画一只猫\\ndraw 参数：\\{"layout_prompt":"A cat on a windowsill\\.","prompt":"1girl, cat"\\}，出图路径 ${genRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+  assert.match(genRef, /^gen\/.+\.png$/);
+  assert.equal(withHistory, "画图任务\n模式：auto\n要求：\n改成夜景");
+  assert.doesNotMatch(withHistory, /【历史上下文】/);
   // 有派单参考图时：改图模式说明，且不拼召回块（excludeKeys 路径）
   const withRef = renderDrawTask({ prompt: "改这张", mode: "auto", refs: ["inbound/a.png"], conversationId: fixture.conversationId, deps: fixture.deps });
   assert.match(withRef, /（上层已提供参考图，本次为改图模式/);
