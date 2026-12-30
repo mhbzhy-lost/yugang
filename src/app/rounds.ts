@@ -1078,8 +1078,6 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             plan.sameSentByRef,
             plan.ocrTexts,
           );
-            plan.sameSentByRef,
-          );
           console.log(`[鱼缸] ${anchor.chatKey} 补展开最近合集`);
         }
       }

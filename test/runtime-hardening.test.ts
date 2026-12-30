@@ -386,7 +386,7 @@ test("源码回归守卫：零 spawnSync 图像模块、runtime 竞态与泄露�
 
   assert.match(
     roundsSrc,
-    /rewriteRoundForwardImages\(\s*[\w.]+,\s*[\w.]+,\s*plan\.gifFrames,\s*[\w.]+(?:\s*,\s*[\w.]+)?\s*,?\s*\)/,
+    /rewriteRoundForwardImages\(\s*[\w.]+,\s*[\w.]+,\s*plan\.gifFrames,\s*[\w.]+(?:\s*,\s*[\w.]+){0,2}\s*,?\s*\)/,
     "rounds.ts 调用 rewriteRoundForwardImages 必须传满前 4 个参数（含 plan.gifFrames），否则合集内 GIF 不标帧数",
   );
   assert.ok(roundsSrc.includes("async function compactWithGuard("), "必须保留 compactWithGuard 声明供切片测试");
