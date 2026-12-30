@@ -24,6 +24,7 @@ import { join, resolve, sep, extname, relative } from "node:path";
 import { LiveDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate, requireMessage } from "../../prompt/index.ts";
 
+import { tryLookOcrDirect } from "./ocr-shortcut.ts";
 import { sanitizeExternalText } from "../../external/sanitize.ts";
 import { describeImage, isDescribeFiltered } from "../../media/describe.ts";
 import { readBoundedFile, sniffImageMagic } from "../../media/image-ops.ts";
@@ -287,6 +288,7 @@ export function createLookTool(manifest: ToolManifest, deps: ToolPackageDeps): T
           if (importing && roundId !== undefined) memeImportMarkLooked(roundId, localRef);
           return { output: [{ type: "text", text: label }, ...images] };
         }
+        if (!importing && read.mime !== "image/gif") { const direct = await tryLookOcrDirect(deps, read.real, ref); if (direct) return direct; }
         // 复用统一静态图压缩管线（inline & look 共用：≤1280 原字节直通，>1280 按像素预算等比缩至 q88 JPEG）。
         // 压缩件只用于观看，不回写原文件。
         const shrunk = await shrinkForModelAsync({ file: read.real, signal: context.abortSignal });

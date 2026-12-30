@@ -28,8 +28,7 @@ import {
   hasDegradedAtCandidate,
   hasExplicitSelfAt,
   httpUrlOf,
-  isRecord,
-  isStickerImageSegment,
+  isRecord, isStickerImageSegment,
   normalizeRawMessage,
   normalizeSelfAliases,
   numOf,
@@ -58,8 +57,7 @@ export {
   withAccessToken,
   parseShareCard,
   parseCqSegments,
-  parseEvent,
-  isStickerImageSegment,
+  parseEvent, isStickerImageSegment,
   parseFriendRecallNotice,
   promoteDegradedSelfMentions,
   fillAtName,
@@ -156,9 +154,7 @@ export interface OneBotOptions {
   onReconnect?: () => void;
   /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）：解析结果逐个过公网 IP 校验，任一命中环回 / 私网 /
    *  链路本地或解析失败即拒下载。仅供零网单测注入公网地址。 */
-  lookup?: DnsLookup;
-  /** 入站图片落盘后通知钩子（主图 + quoted 图统一触发）：skipOcr 为 true 表示 .gif 或静态表情包，消费侧应 markSkip。 */
-  onImageSaved?: (realPath: string, meta: { readonly skipOcr: boolean }) => void;
+  lookup?: DnsLookup; onImageSaved?: (realPath: string, meta: { readonly skipOcr: boolean }) => void;
 }
 
 interface Pending {
@@ -246,8 +242,7 @@ export class OneBot {
 
   #shouldDownloadMedia?: (frame: OneBotEvent) => boolean;
   /** 入站图片直链的 DNS 解析器（缺省 dns.promises.lookup）；解析结果逐个过公网 IP 校验。 */
-  #lookup: DnsLookup;
-  #onImageSaved?: OneBotOptions["onImageSaved"];
+  #lookup: DnsLookup; #onImageSaved?: OneBotOptions["onImageSaved"];
   #replayAssetOrigin: string | undefined;
   #transcribeVoice?: OneBotOptions["transcribeVoice"];
   #voiceAsrEnabled?: () => boolean;
@@ -296,8 +291,7 @@ export class OneBot {
     this.#reconnect = options.reconnect ?? true;
     this.#heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 90_000;
     this.#onReconnect = options.onReconnect;
-    this.#lookup = options.lookup ?? defaultLookup;
-    this.#onImageSaved = options.onImageSaved;
+    this.#lookup = options.lookup ?? defaultLookup; this.#onImageSaved = options.onImageSaved;
     this.#replayAssetOrigin = options.replayAssetOrigin;
   }
 
@@ -714,10 +708,7 @@ export class OneBot {
               try {
                 const target = seg.type === "image" ? seg : await this.#resolveImageFileSegment(seg, parsed.groupId);
                 const saved = target ? await this.downloadImage(target, inboundTargetRoot) : null;
-                if (saved) {
-                  savedList.push(saved.ref);
-                  if (target) this.#notifyImageSaved(inboundTargetRoot, saved.ref, target);
-                }
+                if (saved) { savedList.push(saved.ref); if (target) try { this.#onImageSaved?.(resolve(inboundTargetRoot, saved.ref), { skipOcr: /\.gif$/i.test(saved.ref) || isStickerImageSegment(target) }); } catch {} }
               } catch {
                 /* 这一张取不到，不影响其余引用信息 */
               }
@@ -770,8 +761,7 @@ export class OneBot {
           parsed.text = parsed.text.replace(`[图片#${index}]`, () => inboundSeg("inbound_image_quoted_collapsed"));
           continue;
         }
-        const saved = await this.downloadImage(segment, msgInboundRoot);
-        if (saved) this.#notifyImageSaved(msgInboundRoot, saved.ref, segment);
+        const saved = await this.downloadImage(segment, msgInboundRoot); if (saved) try { this.#onImageSaved?.(resolve(msgInboundRoot, saved.ref), { skipOcr: /\.gif$/i.test(saved.ref) || isStickerImageSegment(segment) }); } catch {}
         const shown = saved ? inboundSeg("inbound_image_ref", { ref: saved.ref }) : inboundSeg("inbound_image_unreadable"); parsed.text = parsed.text.replace(`[图片#${index}]`, () => shown);
         const slot = parsed.images[index];
         if (saved && slot) slot.ref = saved.ref;
@@ -1618,18 +1608,6 @@ export class OneBot {
    *  入站机械边界：只认 http(s) 直链（协议侧的 file:// / 容器绝对路径一律不读，C11）；下载经全局并发信号量、
    *  DNS 公网守卫（环回 / 私网 / 链路本地 / 内网服务名 / 解析失败一律拒）、禁默认重定向、带 AbortSignal 超时、
    *  content-length 预检 + 流式累计字节上限；魔数认真实格式；任何异常/部分写入/转换失败都在 finally 里清掉半成品。 */
-  #notifyImageSaved(root: string, ref: string, segment: OneBotSegment): void {
-    if (!this.#onImageSaved) return;
-    try {
-      const fullPath = resolve(root, ref);
-      const isGif = /\.gif$/i.test(ref);
-      const skipOcr = isGif || isStickerImageSegment(segment);
-      this.#onImageSaved(fullPath, { skipOcr });
-    } catch {
-      /* 预热旁路失败绝不阻断入站链路 */
-    }
-  }
-
   async downloadImage(segment: OneBotSegment, mediaRoot: string): Promise<IncomingImage | null> {
     const data = segment.data ?? {};
     const url = String(data["url"] ?? "");

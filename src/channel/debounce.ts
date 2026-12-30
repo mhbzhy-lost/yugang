@@ -419,10 +419,7 @@ export interface ContextOptions {
   /** GIF 路径 → 帧数（与 imageNumbers 配套，引用原文里渲染「·动图N帧」）。 */
   gifFrames?: ReadonlyMap<string, number>;
   /** 命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（内联与非内联模式共用）。 */
-  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>;
-  /** 高置信纯文本图免 base64 内联后的 OCR 文本表与围栏内附件块。 */
-  ocrTexts?: ReadonlyMap<string, { readonly text: string; readonly truncated: boolean }>;
-  ocrAttachments?: readonly string[];
+  sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>; ocrTexts?: ReadonlyMap<string, { readonly text: string; readonly truncated: boolean }>; ocrAttachments?: readonly string[];
   /** 当前轮参考时刻（毫秒）：距此 >= 15 分钟的背景/历史消息自动打 `[发送于…]` 标签；缺省不打。 */
   now?: number;
   /** 群内机器人客观称呼（仅实时群聊入站传入）：渲染为消息列表头之后的一行身份锚（brain_identity_line）。 */
@@ -671,11 +668,7 @@ export function withContext(
   const ordered = orderByArrival(slots);
   const listOptions =
     options.now !== undefined || options.brainIdentity !== undefined || options.ocrAttachments?.length
-      ? {
-          ...(options.now !== undefined ? { referenceNow: options.now } : {}),
-          ...(options.brainIdentity !== undefined ? { brainIdentity: options.brainIdentity } : {}),
-          ...(options.ocrAttachments?.length ? { trailingAttachments: options.ocrAttachments } : {}),
-        }
+      ? { ...(options.now !== undefined ? { referenceNow: options.now } : {}), ...(options.brainIdentity !== undefined ? { brainIdentity: options.brainIdentity } : {}), ...(options.ocrAttachments?.length ? { trailingAttachments: options.ocrAttachments } : {}) }
       : undefined;
   const parts = [
     renderMessageList(

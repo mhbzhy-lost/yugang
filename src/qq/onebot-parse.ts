@@ -281,29 +281,16 @@ export async function completeAtNames(
   parsed.atOtherNames = names;
 }
 
-/** 判断 image 段是否为静态/动画表情包（基于协议元数据 sub_type / summary，绝不按 OCR 字数判）。 */
 export function isStickerImageSegment(seg: OneBotSegment): boolean {
-  const subType = seg.data?.["sub_type"];
-  if (subType === 1 || subType === "1") return true;
-  const summary = String(seg.data?.["summary"] ?? "").trim();
-  return /^\[(?:动画)?表情\]$/.test(summary);
+  const st = seg.data?.["sub_type"];
+  return st === 1 || st === "1" || /^\[(?:动画)?表情\]$/.test(String(seg.data?.["summary"] ?? "").trim());
 }
 
-/**
- * 纯媒体消息形态：正文剥掉图片占位后为空且带图——按内容标 gif / sticker / image（gif 优先，其次全为表情包按 sticker）。
- * 段里的 file / url / sub_type / summary 在解析时就能拿到，不等异步下载。
- */
+/** 纯媒体消息形态：正文剥掉图片占位后为空且带图（gif 优先，其次全为表情包按 sticker）。 */
 function mediaOnlyOf(text: string, imageSegments: readonly OneBotSegment[]): MediaOnlyKind | undefined {
-  if (imageSegments.length === 0) return undefined;
-  if (text.replace(/\[图片#\d+\]/g, "").trim().length > 0) return undefined;
-  const isGif = (seg: OneBotSegment): boolean => {
-    const file = String(seg.data?.["file"] ?? "");
-    const url = String(seg.data?.["url"] ?? "");
-    return /\.gif([?#]|$)/i.test(file) || /\.gif([?#]|$)/i.test(url);
-  };
-  if (imageSegments.some(isGif)) return "gif";
-  if (imageSegments.every(isStickerImageSegment)) return "sticker";
-  return "image";
+  if (imageSegments.length === 0 || text.replace(/\[图片#\d+\]/g, "").trim().length > 0) return undefined;
+  const isGif = (seg: OneBotSegment): boolean => /\.gif([?#]|$)/i.test(String(seg.data?.["file"] ?? "")) || /\.gif([?#]|$)/i.test(String(seg.data?.["url"] ?? ""));
+  return imageSegments.some(isGif) ? "gif" : imageSegments.every(isStickerImageSegment) ? "sticker" : "image";
 }
 
 /** 只认 http(s) 直链；其它（file:// / 相对路径 / 本地路径）一律空串。 */

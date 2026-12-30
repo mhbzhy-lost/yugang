@@ -16,7 +16,6 @@ import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts"
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { hasRecentSentImages, matchRecentSentImage } from "../egress/ledger.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
-import type { OcrClassification } from "../media/ocr.ts";
 import { planRoundImages } from "../qq/round-images.ts";
 import { createPrivateBacklog, type PrivateBacklogEntry } from "./private-backlog.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
@@ -166,9 +165,7 @@ export interface InboundPipelineDeps {
   xSearchProxy?: string;
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
-  codingGroups?: ReadonlySet<string>; download?: DownloadHostDeps; repeatEcho?: RepeatEchoTracker; repeatEchoDelayMs?: number;
-  /** 全局唯一 OCR 缓存查询回调（私聊 Speaker 内联分流）。 */
-  lookupOcr?: (realPath: string) => Promise<OcrClassification | undefined>;
+  codingGroups?: ReadonlySet<string>; download?: DownloadHostDeps; repeatEcho?: RepeatEchoTracker; repeatEchoDelayMs?: number; lookupOcr?: (realPath: string) => Promise<import("../media/ocr.ts").OcrClassification | undefined>;
 }
 
 export interface InboundPipeline {
@@ -541,8 +538,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         ...(msg.arrivalSeq !== undefined ? { arrivalSeq: msg.arrivalSeq } : {}),
         ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
         replyIds: msg.replyIds,
-        ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
-        ...(msg.images.some((img) => Boolean(img.ref)) ? { imageRefs: msg.images.map((img) => img.ref).filter((ref): ref is string => Boolean(ref)) } : {}),
+        ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}), ...(msg.images.some((img) => Boolean(img.ref)) ? { imageRefs: msg.images.map((img) => img.ref).filter((ref): ref is string => Boolean(ref)) } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
         ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
         ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}), ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),
@@ -638,8 +634,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       undefined,
       undefined,
       chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), chatKey),
-      matchSameSent,
-      deps.lookupOcr,
+      matchSameSent, deps.lookupOcr,
     );
     if (plan.sameSentByRef.size > 0) {
       console.log(`[鱼缸] 同图命中 ${chatKey}（${plan.sameSentByRef.size} 张）`);
@@ -649,9 +644,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       messages: fish.prompts.messages,
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
-      sameSentByRef: plan.sameSentByRef,
-      ocrTexts: plan.ocrTexts,
-      ocrAttachments: plan.ocrAttachments,
+      sameSentByRef: plan.sameSentByRef, ocrTexts: plan.ocrTexts, ocrAttachments: plan.ocrAttachments,
     }).content;
     const bypass = mergeBypassPayloads(entries.map((entry) => entry.bypass));
     const reply = entries.some((entry) => (entry.msg.replyIds?.length ?? 0) > 0);

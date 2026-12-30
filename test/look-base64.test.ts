@@ -23,6 +23,8 @@ import { absorbSecrets } from "../src/egress/absorb.ts";
 import { clearSecrets, ledgerOf } from "../src/egress/ledger.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
 import { stripRoundImagesWithStatus } from "../src/round-image-strip.ts";
+import { createOcrCache, type OcrClassification } from "../src/media/ocr.ts";
+import { planInlineImages } from "../src/qq/round-images.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { mergeToolMessages } from "../src/tools/loader.ts";
 import {
@@ -74,6 +76,7 @@ interface RigOptions {
   inline?: boolean;
   /** round-1 这一轮已经 inline 的图。 */
   inlineRefs?: string[];
+  lookupOcr?: (realPath: string) => Promise<OcrClassification | undefined>;
 }
 
 function rig(t: { after: (fn: () => void) => void }, options: RigOptions = {}) {
@@ -103,6 +106,7 @@ function rig(t: { after: (fn: () => void) => void }, options: RigOptions = {}) {
     noteRoundToolImage: (round: unknown, toolCallId: string) => {
       noted.push([round, toolCallId]);
     },
+    ...(options.lookupOcr ? { lookupOcr: options.lookupOcr } : {}),
     react: () => {},
   });
   const put = (ref: string, bytes = PNG): string => {
@@ -422,4 +426,111 @@ test("rounds.ts / boot.ts / 私聊链路接线契约：inlineRefs 透传、toolC
   // boot：两个新回调经 null 守卫包装注入工具面
   assert.match(boot, /roundInlineRefsOf: \(roundId\) =>/);
   assert.match(boot, /noteRoundToolImage: \(roundId, toolCallId\) =>/);
+});
+
+test("inline 群原图逃生阀：纯文本 OCR 图未在 roundInlineRefs 时调 look 直返原图 base64", async (t) => {
+  const { look, visionCalls, put } = rig(t, {
+    inline: true,
+    inlineRefs: ["inbound/normal.png"],
+    lookupOcr: async () => ({
+      pureText: true,
+      inlineText: "纯文字截图内容",
+      truncated: false,
+      cleanedCharCount: 100,
+      lineCount: 6,
+      meanConfidence: 0.95,
+    }),
+  });
+  put("inbound/pure-text.png");
+  const res = (await look.execute({ ref: "inbound/pure-text.png" } as never, apiFor("c-esc", "round-1"), ctx)) as ToolOutput;
+  assert.equal(res.output[1]?.type, "image", "inline 模式主动 look 必返原图 base64");
+  assert.equal(visionCalls.length, 0);
+});
+
+test("fallback 群：高置信纯文本图零费用直出 OCR 文本（跳过 describeImage），混排/异常/GIF 仍走 describeImage", async (t) => {
+  const { look, prompts, visionCalls, put } = rig(t, {
+    inline: false,
+    lookupOcr: async (real) => {
+      if (real.endsWith("err.png")) throw new Error("ocr boom");
+      if (real.endsWith("mixed.png")) {
+        return { pureText: false, inlineText: "图文混排", truncated: false, cleanedCharCount: 40, lineCount: 3, meanConfidence: 0.7 };
+      }
+      return {
+        pureText: true,
+        inlineText: "第一行文字\n第二行文字",
+        truncated: true,
+        cleanedCharCount: 120,
+        lineCount: 8,
+        meanConfidence: 0.93,
+      };
+    },
+  });
+  put("inbound/doc.png");
+  put("inbound/mixed.png");
+  put("inbound/err.png");
+  put("inbound/anim.gif", GIF);
+
+  const docRes = (await look.execute({ ref: "inbound/doc.png" } as never, apiFor("c-fb", "round-1"), ctx)) as ToolOutput;
+  assert.equal(visionCalls.length, 0, "纯文本图不得调用付费 vision 模型");
+  const expected = renderTemplate(prompts.messages["look_ocr_direct"]!, {
+    ref: "inbound/doc.png",
+    text: `第一行文字\n第二行文字${prompts.messages["look_ocr_truncated"]!}`,
+  });
+  assert.equal(docRes.output[0]?.text, expected);
+
+  await look.execute({ ref: "inbound/mixed.png" } as never, apiFor("c-fb", "round-1"), ctx);
+  await look.execute({ ref: "inbound/err.png" } as never, apiFor("c-fb", "round-1"), ctx);
+  await look.execute({ ref: "inbound/anim.gif" } as never, apiFor("c-fb", "round-1"), ctx);
+  assert.equal(visionCalls.length, 3, "混排/异常/GIF 必须回退 describeImage");
+});
+
+test("共享单例端到端（C3）：prewarm → planInlineImages → fallback look 全程仅发 1 次 HTTP", async (t) => {
+  let fetchCalls = 0;
+  const cache = createOcrCache({
+    url: "http://127.0.0.1:19345",
+    token: "tok",
+    fetchImpl: async () => {
+      fetchCalls++;
+      return new Response(
+        JSON.stringify({
+          text: Array.from({ length: 6 }, (_, i) => `第${i + 1}行这是一段足够长的高置信纯文字截图`).join("\n"),
+          lines: Array.from({ length: 6 }, (_, i) => `第${i + 1}行这是一段足够长的高置信纯文字截图`),
+          charCount: 120,
+          lineCount: 6,
+          width: 1080,
+          height: 1920,
+          textCoverage: 0.25,
+          meanConfidence: 0.94,
+          lowConfidenceRatio: 0.0,
+          faceCount: 0,
+          nonTextVisualRatio: 0.05,
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  const { look, prompts, mediaRoot, visionCalls, put } = rig(t, {
+    inline: false,
+    lookupOcr: (real) => cache.get(real, { waitMs: 300, onDemand: true }),
+  });
+  put("inbound/shared.png");
+  const full = join(mediaRoot, "inbound/shared.png");
+
+  cache.prewarm(full);
+  const plan = await planInlineImages(
+    ["inbound/shared.png"],
+    mediaRoot,
+    true,
+    prompts.messages,
+    () => ({ ok: true as const, buffer: PNG, mimeType: "image/png" as const, bytes: PNG.byteLength }),
+    undefined,
+    { lookupOcr: (real) => cache.get(real, { waitMs: 500, onDemand: false }) },
+  );
+  assert.equal(plan.blocks.length, 0);
+  assert.equal(plan.ocrAttachments.length, 1);
+
+  const lookRes = (await look.execute({ ref: "inbound/shared.png" } as never, apiFor("c-shared", "round-1"), ctx)) as ToolOutput;
+  assert.ok(lookRes.output[0]?.text?.includes("第1行"));
+  assert.equal(visionCalls.length, 0);
+  assert.equal(fetchCalls, 1, "共享缓存单例全程仅应发起 1 次 HTTP OCR 请求");
 });
