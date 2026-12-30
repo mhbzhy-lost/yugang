@@ -10,7 +10,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadPrompts, personaCatchphrasesOf } from "../../src/prompt/index.ts";
+import { loadPrompts, personaCatchphrasesOf, personaPacingOf } from "../../src/prompt/index.ts";
 import { DEFAULT_CATCHPHRASE_MAX_STREAK } from "../../src/app/free-speak-pacing.ts";
 import { MODELS_CONFIG_PATH, PROMPT_ROOT } from "../../src/paths.ts";
 import { IMAGE_REF_PATTERN } from "../../src/qq/round-images.ts";
@@ -1159,10 +1159,12 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     startIndex: plan.startIndex,
   };
 
-  const catchphrases = personaCatchphrasesOf(loadPrompts(PROMPT_ROOT), args.persona);
+  const replayPrompts = loadPrompts(PROMPT_ROOT);
+  const catchphrases = personaCatchphrasesOf(replayPrompts, args.persona);
+  const pacing = personaPacingOf(replayPrompts, args.persona);
   const profile: PersonaStyleProfile | undefined =
     catchphrases.length > 0
-      ? { signatureTokens: catchphrases, streakLimit: typeof args.configPatch?.catchphraseMaxStreak === "number" ? args.configPatch.catchphraseMaxStreak : DEFAULT_CATCHPHRASE_MAX_STREAK }
+      ? { signatureTokens: catchphrases, streakLimit: pacing.catchphraseMaxStreak ?? (typeof args.configPatch?.catchphraseMaxStreak === "number" ? args.configPatch.catchphraseMaxStreak : DEFAULT_CATCHPHRASE_MAX_STREAK) }
       : undefined;
 
   if (args.dryRun) {

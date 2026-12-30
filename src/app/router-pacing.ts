@@ -6,6 +6,7 @@
  * 宿主绝不向 Speaker 直注机械提示（直注路径与回退兜底已彻底删除）。
  */
 import type { RoundKind } from "../tools/types.ts";
+import type { PersonaPacingOverrides } from "../prompt/index.ts";
 import {
   pickCatchphraseSuppressHint,
   pickFreeSpeakPacingHint,
@@ -65,21 +66,25 @@ export async function planRouterPacingForChat(
     readonly recentTextsOf: (convKey: string) => readonly string[];
     readonly totalEmittedOf: (convKey: string) => number;
     readonly cursorsOf: (convKey: string) => PacingHintCursors | undefined;
+    /** 人格 frontmatter 的宿主侧节奏覆写（未声明项回落全局缺省）。 */
+    readonly pacingOf?: (persona: string) => PersonaPacingOverrides;
     readonly shortOpenerProbability: number;
     readonly conciseReplyProbability: number;
     readonly maxStreak: number;
   },
 ): Promise<RoundPacingPlan> {
   const convKey = String((await deps.conversationFor(chatKey)).id);
+  const persona = deps.personaOf(convKey);
+  const pacingOverride = deps.pacingOf?.(persona);
   return planRoundPacing({
     isGroup: true,
     isSubagentResult: false,
     roundKind: "answer",
     mentionsBot: false,
-    shortOpenerProbability: deps.shortOpenerProbability,
-    conciseReplyProbability: deps.conciseReplyProbability,
-    maxStreak: deps.maxStreak,
-    catchphrases: deps.catchphrasesOf(deps.personaOf(convKey)),
+    shortOpenerProbability: pacingOverride?.shortOpener ?? deps.shortOpenerProbability,
+    conciseReplyProbability: pacingOverride?.conciseReply ?? deps.conciseReplyProbability,
+    maxStreak: pacingOverride?.catchphraseMaxStreak ?? deps.maxStreak,
+    catchphrases: deps.catchphrasesOf(persona),
     recentTexts: deps.recentTextsOf(convKey),
     totalEmitted: deps.totalEmittedOf(convKey),
     cursors: deps.cursorsOf(convKey),

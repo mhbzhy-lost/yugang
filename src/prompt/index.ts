@@ -60,6 +60,19 @@ export interface PersonaBook {
   opener?: string;
   /** frontmatter 声明的黏性口癖 / 尾音装饰词：绝不进模型，仅供宿主口癖负向监测与离线评测消费。 */
   catchphrases?: readonly string[];
+  /** 纯宿主侧节奏覆写：极短起手预期占比（0..1）；未声明回落 fish.config.json，绝不进模型。 */
+  readonly shortOpener?: number;
+  /** 纯宿主侧节奏覆写：短句预期占比（0..1）；未声明回落 fish.config.json，绝不进模型。 */
+  readonly conciseReply?: number;
+  /** 纯宿主侧节奏覆写：口癖连发上限（0..10 整数）；未声明回落 fish.config.json，绝不进模型。 */
+  readonly catchphraseMaxStreak?: number;
+}
+
+/** 人格 frontmatter 声明的宿主侧节奏覆写（纯宿主侧消费，绝不进模型）。 */
+export interface PersonaPacingOverrides {
+  readonly shortOpener?: number;
+  readonly conciseReply?: number;
+  readonly catchphraseMaxStreak?: number;
 }
 
 export interface PromptSet {
@@ -294,7 +307,30 @@ export function parsePersonaBook(text: string): PersonaBook {
     if (kv) meta[kv[1]] = kv[2].trim();
   }
   const catchphrases = parseCatchphrases(meta.catchphrases);
-  return { body: match[2].trim(), ...(meta.opener ? { opener: meta.opener } : {}), ...(catchphrases.length > 0 ? { catchphrases } : {}) };
+  const shortOpener = parsePacingNumber(meta.shortOpener, "shortOpener", 1, false);
+  const conciseReply = parsePacingNumber(meta.conciseReply, "conciseReply", 1, false);
+  const catchphraseMaxStreak = parsePacingNumber(meta.catchphraseMaxStreak, "catchphraseMaxStreak", 10, true);
+  return {
+    body: match[2].trim(),
+    ...(meta.opener ? { opener: meta.opener } : {}),
+    ...(catchphrases.length > 0 ? { catchphrases } : {}),
+    ...(shortOpener !== undefined ? { shortOpener } : {}),
+    ...(conciseReply !== undefined ? { conciseReply } : {}),
+    ...(catchphraseMaxStreak !== undefined ? { catchphraseMaxStreak } : {}),
+  };
+}
+
+/**
+ * frontmatter 节奏数值键：缺省或空串省略字段；非法（拼写错 / 非数 / 越界）直接抛错，
+ * 绝不静默回落（纯宿主侧消费，绝不进模型）。
+ */
+function parsePacingNumber(raw: string | undefined, key: string, max: number, integer: boolean): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || (integer && !Number.isInteger(value)) || value < 0 || value > max) {
+    throw new Error(`人格书 frontmatter ${key} 非法：「${raw}」（要求${integer ? "整数" : "有限数"}且 0 <= v <= ${max}）`);
+  }
+  return value;
 }
 
 /** frontmatter `catchphrases:` 单行：按逗号 / 顿号 / 斜杠切分、trim、去空、去重保序。 */
@@ -311,6 +347,17 @@ export function parseCatchphrases(raw: string | undefined): readonly string[] {
 export function personaCatchphrasesOf(prompts: PromptSet, personaName: string): readonly string[] {
   const book = personaName === DEFAULT_PERSONA_NAME ? prompts.defaultPersonaBook : prompts.personas[personaName];
   return book?.catchphrases ?? [];
+}
+
+/** 按人格名取 frontmatter 声明的宿主侧节奏覆写（`默认` 取默认人格）；未声明返回空对象。 */
+export function personaPacingOf(prompts: PromptSet, personaName: string): PersonaPacingOverrides {
+  const book = personaName === DEFAULT_PERSONA_NAME ? prompts.defaultPersonaBook : prompts.personas[personaName];
+  if (!book) return {};
+  return {
+    ...(book.shortOpener !== undefined ? { shortOpener: book.shortOpener } : {}),
+    ...(book.conciseReply !== undefined ? { conciseReply: book.conciseReply } : {}),
+    ...(book.catchphraseMaxStreak !== undefined ? { catchphraseMaxStreak: book.catchphraseMaxStreak } : {}),
+  };
 }
 
 function read(path: string): string {

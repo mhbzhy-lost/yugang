@@ -38,7 +38,7 @@ import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
 import { hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage } from "../egress/ledger.ts";
 import { wrapSystemReminder } from "@yugang/context";
-import { personaCatchphrasesOf, renderPromptMessage } from "../prompt/index.ts";
+import { personaCatchphrasesOf, personaPacingOf, renderPromptMessage } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
 import {
   MEMORY_INBOUND_KIND,
@@ -1328,7 +1328,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     drawEnabled: () => drawEnabledOf?.() !== false,
     now: replayNow,
     runRouter: async (input) => {
-      const plan = !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
+      const plan = !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), pacingOf: (persona) => personaPacingOf(getFish().prompts, persona), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
       if (plan) pendingRouterPacing.set(input.chatKey, plan);
       const decision = await runGroupRouter({
         ...input,

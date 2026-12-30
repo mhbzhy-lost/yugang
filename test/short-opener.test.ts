@@ -28,10 +28,10 @@ import {
   type FreeSpeakPacingKind,
   type PacingHintCursors,
 } from "../src/app/free-speak-pacing.ts";
-import { planRoundPacing, settleRoundPacing } from "../src/app/router-pacing.ts";
+import { planRoundPacing, planRouterPacingForChat, settleRoundPacing } from "../src/app/router-pacing.ts";
 import { ledgerOf, ledgerSentCount, recordSent } from "../src/egress/ledger.ts";
 import { finalizeRoundText } from "../src/qq/round-input.ts";
-import { loadPrompts, parseCatchphrases, parsePersonaBook, personaCatchphrasesOf } from "../src/prompt/index.ts";
+import { loadPrompts, parseCatchphrases, parsePersonaBook, personaCatchphrasesOf, personaPacingOf } from "../src/prompt/index.ts";
 import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { DEFAULT_LIMITS } from "../src/egress/policy.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
@@ -396,6 +396,45 @@ test("人格 frontmatter catchphrases：逗号 / 顿号 / 斜杠切分、去重�
   for (const key of ["round_short_opener_hint", "round_concise_reply_hint", "round_catchphrase_suppress_hint"]) {
     assert.equal(messages[key], undefined, `直注文案键已彻底删除：${key}`);
   }
+});
+
+test("人格 frontmatter 节奏覆写：合法解析、缺省省略、非法 / 越界直接抛错（纯宿主侧，绝不进模型）", () => {
+  assert.deepEqual(parsePersonaBook("---\nshortOpener: 0.05\nconciseReply: 0.25\ncatchphraseMaxStreak: 7\n---\n# 正文"), { body: "# 正文", shortOpener: 0.05, conciseReply: 0.25, catchphraseMaxStreak: 7 });
+  assert.deepEqual(parsePersonaBook("---\nshortOpener:\ncatchphraseMaxStreak:\n---\n# 正文"), { body: "# 正文" }, "空串省略字段");
+  assert.deepEqual(parsePersonaBook("---\nopener: 你好\n---\n# 正文"), { body: "# 正文", opener: "你好" }, "未声明即省略（deepEqual 兼容）");
+  assert.deepEqual(parsePersonaBook("---\nshortOpener: 0\ncatchphraseMaxStreak: 0\n---\n# 正文"), { body: "# 正文", shortOpener: 0, catchphraseMaxStreak: 0 }, "0 合法（0 = 关闭）");
+  for (const bad of ["shortOpener: 1.5", "shortOpener: -0.1", "shortOpener: abc", "shortOpener: NaN", "shortOpener: Infinity", "conciseReply: 2", "conciseReply: -1", "conciseReply: nope", "catchphraseMaxStreak: 11", "catchphraseMaxStreak: -1", "catchphraseMaxStreak: 2.5", "catchphraseMaxStreak: 五"]) {
+    assert.throws(() => parsePersonaBook(`---\n${bad}\n---\n# 正文`), /frontmatter/, `非法值必须抛错：${bad}`);
+  }
+  assert.deepEqual(personaPacingOf(prompts, "爱莉希雅"), { shortOpener: 0.05, catchphraseMaxStreak: 7 });
+  for (const none of ["gemini", "昔涟", "鲸鱼娘", "凯尔希", "claude", "grok", "qwen", "长征机", "默认", "不存在"]) assert.deepEqual(personaPacingOf(prompts, none), {}, none);
+});
+
+test("planRouterPacingForChat：人格 frontmatter 节奏覆写优先于全局缺省值", async () => {
+  const texts = Array.from({ length: 8 }, LONG);
+  const deps = {
+    conversationFor: async () => ({ id: "c-pacing" }),
+    personaOf: () => "爱莉希雅",
+    catchphrasesOf: () => GEMINI,
+    recentTextsOf: () => texts,
+    totalEmittedOf: () => 8,
+    cursorsOf: () => undefined,
+    shortOpenerProbability: 0.2,
+    conciseReplyProbability: 0.25,
+    maxStreak: 5,
+  };
+  const base = await planRouterPacingForChat("qq:group:1", deps);
+  assert.equal(base.pacing.shortThreshold, 4, "无覆写时取全局缺省");
+  assert.equal(base.catchphrase.maxStreak, 5);
+
+  const overridden = await planRouterPacingForChat("qq:group:1", { ...deps, pacingOf: () => ({ shortOpener: 0.5, conciseReply: 0, catchphraseMaxStreak: 7 }) });
+  assert.equal(overridden.pacing.shortThreshold, 1, "frontmatter 覆写优先");
+  assert.equal(overridden.pacing.conciseThreshold, undefined, "0 = 关闭");
+  assert.equal(overridden.catchphrase.maxStreak, 7);
+
+  const empty = await planRouterPacingForChat("qq:group:1", { ...deps, pacingOf: () => ({}) });
+  assert.equal(empty.pacing.shortThreshold, 4, "未声明项回落全局缺省");
+  assert.equal(empty.catchphrase.maxStreak, 5);
 });
 
 test("splitShortOpenerBubble：逗号 / 句号去除，其他标点保留在极短 opener 末尾", () => {
