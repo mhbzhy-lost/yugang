@@ -828,32 +828,29 @@ test("Q35 NSFW：正负向槽里的游离 explicit 评级 tag 只在 NSFW 模式
   assert.equal(stripExplicitRatingTag("1girl, (sex), claude_girl, inexplicit"), "1girl, (sex), claude_girl, inexplicit");
 });
 
-test("Q35 NSFW 去油负向：17 词基线 + 正向（含下划线形态）冲突避让，只摘掉冲突词", () => {
+test("Q35 NSFW 去油负向：13 词基线（不含 mature/adult female、dark theme、large breasts）+ 正向（含下划线形态）冲突避让，只摘掉冲突词", () => {
   assert.equal(Q35_NSFW_STYLE_SUFFIX, "flat colors, masterpiece, absurdres");
   assert.deepEqual(
     [...Q35_NSFW_NEGATIVE_TOKENS],
     [
       "worst quality", "low quality", "score_1", "score_2", "score_3", "blurry", "jpeg artifacts", "sketch", "pubic hair",
-      "old", "early", "mature female", "adult female", "dark theme", "large breasts", "shiny skin", "comic",
+      "old", "early", "shiny skin", "comic",
     ],
   );
   const full = Q35_NSFW_NEGATIVE_TOKENS.join(", ");
   assert.equal(
     buildQ35NsfwNegative("1girl, solo, completely nude"),
-    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sketch, pubic hair, old, early, mature female, adult female, dark theme, large breasts, shiny skin, comic",
+    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sketch, pubic hair, old, early, shiny skin, comic",
   );
   assert.equal(full, buildQ35NsfwNegative("1girl, solo, completely nude"));
+  for (const removed of ["mature female", "adult female", "dark theme", "large breasts"]) {
+    assert.ok(!full.includes(removed), `${removed} 不应出现在负向基线：${full}`);
+  }
 
-  const a = buildQ35NsfwNegative("1girl, huge_breasts, completely_nude, dark_theme");
-  assert.ok(!a.includes("large breasts"), a);
-  assert.ok(!a.includes("dark theme"), a);
-  for (const kept of ["shiny skin", "mature female", "old", "early", "comic", "sketch"]) assert.ok(a.includes(kept), `${kept} 应保留：${a}`);
-
-  const b = buildQ35NsfwNegative("1girl, mature_female, completely nude, comic");
-  assert.ok(!b.includes("mature female"), b);
-  assert.ok(!b.includes("adult female"), b);
-  assert.ok(!b.includes("comic"), b);
-  for (const kept of ["large breasts", "dark theme", "shiny skin"]) assert.ok(b.includes(kept), `${kept} 应保留：${b}`);
+  const a = buildQ35NsfwNegative("1girl, shiny_skin, completely_nude, comic");
+  assert.ok(!a.includes("shiny skin"), a);
+  assert.ok(!a.includes("comic"), a);
+  for (const kept of ["pubic hair", "old", "early", "sketch"]) assert.ok(a.includes(kept), `${kept} 应保留：${a}`);
 
   const c = buildQ35NsfwNegative("1girl, sketch, monochrome, nude");
   assert.ok(!c.includes("sketch"), c);
@@ -900,9 +897,9 @@ test("Q35 NSFW 槽位：SFW 原样返回；NSFW 剥 explicit、无 description �
     prompt: "1girl, completely nude",
     description: "",
     body: ["1girl, completely nude"],
-    roleInject: "large_breasts",
+    roleInject: "shiny_skin",
   });
-  assert.ok(!String(guarded.promptProfile?.negativeBaseline).includes("large breasts"), "role.inject 的 large breasts 不得被负向对抗");
+  assert.ok(!String(guarded.promptProfile?.negativeBaseline).includes("shiny skin"), "role.inject 的 shiny skin 不得被负向对抗");
 
   const overridden = resolveQ35NsfwProfile({
     nsfw: true,
@@ -943,15 +940,15 @@ test("双模式槽位：NSFW 下 pos 直通词与 role.inject 参与冲突避让
     description: "On a bed.",
     pos: "explicit, sunlight",
     neg: "extra_bad",
-    role: { inject: "large_breasts, claude_girl" },
+    role: { inject: "shiny_skin, claude_girl" },
   }).graph;
   const p = String(withDesc["7"]!.inputs.prompt);
   assert.ok(!p.includes("explicit"), p);
   assert.ok(p.endsWith("Description: On a bed. flat colors, masterpiece, absurdres"), p);
   assert.ok(p.indexOf("sunlight") < p.indexOf("Description:"), p);
-  assert.ok(p.indexOf("large_breasts") < p.indexOf("Description:"), p);
+  assert.ok(p.indexOf("shiny_skin") < p.indexOf("Description:"), p);
   const n = String(withDesc["8"]!.inputs.prompt);
-  assert.ok(!n.includes("large breasts"), n);
+  assert.ok(!n.includes("shiny skin"), n);
   assert.ok(n.startsWith("worst quality, low quality"), n);
   assert.ok(n.endsWith(", extra_bad"), n);
 
@@ -1018,7 +1015,7 @@ test("Q35 NSFW 去油负向：pubic hair / shiny skin 冲突词在正向命中�
   const neg = buildQ35NsfwNegative("1girl, pubic_hair, shiny_skin, sex");
   assert.ok(!neg.includes("pubic hair"), neg);
   assert.ok(!neg.includes("shiny skin"), neg);
-  for (const kept of ["worst quality", "large breasts", "comic"]) assert.ok(neg.includes(kept), `${kept} 应保留：${neg}`);
+  for (const kept of ["worst quality", "old", "comic"]) assert.ok(neg.includes(kept), `${kept} 应保留：${neg}`);
 });
 
 test("Q35 NSFW 剥 explicit：严格括号配对，半边括号段零破坏", () => {

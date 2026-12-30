@@ -28,10 +28,6 @@ export const Q35_NSFW_NEGATIVE_TOKENS: readonly string[] = [
   "pubic hair",
   "old",
   "early",
-  "mature female",
-  "adult female",
-  "dark theme",
-  "large breasts",
   "shiny skin",
   "comic",
 ];
@@ -51,10 +47,6 @@ const NSFW_TRIGGER_RE =
 const CONFLICT_GUARDS: ReadonlyArray<readonly [token: string, guard: RegExp]> = [
   ["pubic hair", /\bpubic\s+hair\b/i],
   ["shiny skin", /\b(?:shiny|oily|glossy|glistening)\s+skin\b/i],
-  ["large breasts", /\b(?:large|huge|gigantic|hyper|big)\s+breasts\b/i],
-  ["mature female", /\b(?:mature\s+female|mature\s+woman|milf)\b/i],
-  ["adult female", /\b(?:adult\s+female|adult\s+woman|mature\s+female|milf)\b/i],
-  ["dark theme", /\b(?:dark\s+theme|dark\s+background|night|night\s+sky|moonlight|dim\s+lighting|candlelight|neon\s+lights?|darkness)\b/i],
   ["comic", /\b(?:comic|manga|4koma|greyscale|grayscale)\b/i],
   ["sketch", /\b(?:sketch|lineart|line\s+art|monochrome|pencil\s+drawing)\b/i],
 ];
