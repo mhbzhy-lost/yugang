@@ -1283,12 +1283,13 @@ test("stripHostRecallTail：无 </untrusted_group_chat> 旧格式下附件中的
   assert.match(strippedIndented, /尾随群友补充/);
 });
 
-test("协议锚点对齐：消息起始/结束与 [潜水] 沉默令牌在 round-input.jsonc、agents/speaker/system.md 与代码常量之间单一事实源", () => {
+test("协议锚点对齐：消息起始/结束与出口必答令牌在 round-input.jsonc、agents/speaker/system.md 与代码常量之间单一事实源", () => {
   const messages = loadPrompts(PROMPTS).messages;
   assert.equal(messages["message_list_start"], MESSAGE_LIST_START);
   assert.equal(messages["message_list_end"], MESSAGE_LIST_END);
   const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
-  assert.ok(runtimeMd.includes("[潜水]"), "agents/speaker/system.md 必须明确说明 [潜水] 沉默协议");
+  assert.ok(!runtimeMd.includes("[潜水]"), "agents/speaker/system.md 不得再提供 [潜水] 沉默协议");
+  assert.ok(runtimeMd.includes("不得沉默不回"), "agents/speaker/system.md 必须明确出口必答");
   assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
 });
 

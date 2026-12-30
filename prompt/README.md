@@ -24,7 +24,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `agents/speaker/system.md` | Speaker / 主鱼极简运行时协议（场域与出口、输入标签与信任边界、沉默 `[潜水]` 边界、安全红线） |
+| `agents/speaker/system.md` | Speaker / 主鱼极简运行时协议（场域与出口、输入标签与信任边界、出口必答边界、安全红线） |
 | `conduct/group-standard.md` / `group-uncensored.md` | 群聊尺度规则（两份互斥，按冷启 `uncensoredModels` 判定） |
 | `anti-cliche.md` | 表达禁忌（去模板腔与 AI 味），仅群聊注入 `anti_cliche` section |
 | `style-guard.md` | 弱模型静态拐杖（自由拍字数 / 切段 / 看完就接话），仅命中 `styleGuardModels` 的群注入 `style_guard` section |

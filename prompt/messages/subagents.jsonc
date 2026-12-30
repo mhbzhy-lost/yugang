@@ -4,9 +4,9 @@
   "reminder": {
     // 发言层近况信号（src/app/free-speak-pacing.ts formatRouterStyleSignals 消费，追加到 Router 输入末尾）：
     // 判据仍来自 Speaker 真实出站账本，由 Router 融进 directive 转递发言层。
-    "router_style_signal_short_opener": "[发言层近况] directive 须要求若开口说话则首条气泡先发两三字极短口语反应。",
-    "router_style_signal_concise_reply": "[发言层近况] directive 须要求若开口说话则一句十来字短句点到为止。",
-    "router_style_signal_catchphrase": "[发言层近况] directive 须要求若开口说话则不用{{tokens}}尾音、改用干净普通口语。",
+    "router_style_signal_short_opener": "[发言层近况] directive 须要求首条气泡先发两三字极短口语反应。",
+    "router_style_signal_concise_reply": "[发言层近况] directive 须要求一句十来字短句点到为止。",
+    "router_style_signal_catchphrase": "[发言层近况] directive 须要求不用{{tokens}}尾音、改用干净普通口语。",
     // {{note}}=要做的事、{{by}}=谁让设的（task 侧兜底「大家」）。单行模板（messages.md 一行一条），
     // 分行由 \n 转义在渲染后展开；到点必答。
     "reminder_due": "[定时任务到点]\\n发起人：{{by}}{{mentionHint}}\\n事项：{{note}}",

@@ -356,6 +356,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       if (decision.usage) deps.onRouterUsage?.(chatKey, decision.usage);
 
       if (decision.route === "ignore" && !mustAnswer) {
+        log(`${chatKey} Router ignore: ${decision.reason}`);
         const cap = Math.max(1, Math.min(deps.freeBatchMax(chatKey), ROUTER_RECENT_CONTEXT_MAX));
         const nextBuf = dedupeAndCap(pendingIgnored.get(chatKey) ?? [], actionable, cap);
         pendingIgnored.set(chatKey, nextBuf);

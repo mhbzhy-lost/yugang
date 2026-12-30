@@ -113,12 +113,12 @@
     "round_forward_attachment_hint": "合集：列表后的 [转发合集] 段是展开的历史合集附件，按 [合集#N] 顺序阅读，不是本轮新收到的独立消息。",
     // Router 消息拓扑与超视距前情（src/qq/round-input.ts 消费，本拍 Router 给出非空 hint 时并入 round 块；零圆括号）
     "round_router_reply_hint": "消息关联与前情参考：{{hint}}",
-    // Router 强制硬要求（src/qq/round-input.ts 消费，本拍确有机械信号且 Router 给出非空 directive 时独立成行并入 round 块；
+    // Router 表达建议（src/qq/round-input.ts 消费，本拍确有机械信号且 Router 给出非空 directive 时独立成行并入 round 块；
     // 与柔和建议行严格分开、零圆括号；无信号 / 缺省零字符注入）
-    "round_router_directive": "表达建议，不强制开口：{{directive}}",
-    // 必答轮（@ / 私聊）零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
-    // 模型仅输出裸文本、未调用任何 say_* 时追加给模型补跑 1 次，避免必答轮漏回（正文绝不兜底直发）。
-    "zero_egress_nudge": "你刚才只输出了普通正文，没有调用出口工具，对方什么都没收到。这一轮必须回复，请立刻调用 say_words 或其它 say_* 出口工具把要说的话发出去。",
+    "round_router_directive": "表达建议：{{directive}}",
+    // 零出口补跑提醒（src/app/rounds.ts 消费，纯文本由代码经 wrapSystemReminder 包壳）：
+    // 模型仅输出裸文本、未调用任何出口工具时追加给模型补跑 1 次，避免 Router 已放行的轮次漏回（正文绝不兜底直发）。
+    "zero_egress_nudge": "你刚才只输出了普通正文，没有调用出口工具，对方什么都没收到。这一轮必须回应，请立刻调用 say_words、say_meme、say_voice 或 react 出口工具。",
     // /chat-draw 聊图测试模式轮次尾注（进模型，src/app/rounds.ts 消费；开关回执 cmd_chat_draw_* 在 human-commands.md）
     "chat_draw_group_hint": "聊图测试模式：已开启。",
     "chat_draw_private_hint": "聊图测试模式：已开启。",

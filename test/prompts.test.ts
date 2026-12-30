@@ -879,7 +879,8 @@ test("schema.json：parameters 顶层拒绝 oneOf/allOf/anyOf，允许属性内�
 test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自成文件并保留自由活动群稳定锚", () => {
   const prompts = loadPrompts(PROMPTS);
   // runtime：极简指导式协议层，零工具参数冗余、零场景叠层
-  assert.match(prompts.runtime, /\[潜水\]/);
+  assert.doesNotMatch(prompts.runtime, /\[潜水\]/, "runtime 不得再提供 [潜水] 沉默出口");
+  assert.match(prompts.runtime, /不得沉默不回/, "runtime 必须要求出口必答");
   assert.match(prompts.runtime, /untrusted_group_chat/);
   assert.match(prompts.runtime, /出口工具/);
   assert.ok(prompts.runtime.length <= 600, `runtime.md 应保持极简（≤600 字），实际 ${prompts.runtime.length} 字`);
@@ -892,7 +893,7 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   // 群聊看图与表情包应对规程（仅群聊注入层，不进 runtime 以免污染私聊前缀缓存）
   assert.match(antiCliche, /表情包与群聊来图应对/, "anti-cliche.md 应承载群聊来图 / 表情包应对规程");
   assert.match(antiCliche, /say_meme/, "规程应点名 say_meme 斗图出口");
-  assert.match(antiCliche, /\[潜水\]/, "规程应点名 [潜水] 沉默出口");
+  assert.doesNotMatch(antiCliche, /\[潜水\]/, "规程不得再点名 [潜水] 沉默出口");
   assert.match(antiCliche, /举俩不赖牌牌/, "规程应保留夸评反例");
   assert.doesNotMatch(antiCliche, /人格书/, "anti-cliche.md 不得转指「人格书」");
   assert.doesNotMatch(antiCliche, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "anti-cliche.md 不得硬编码具体人格名");

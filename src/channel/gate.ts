@@ -83,7 +83,8 @@ export function createGate(options: GateOptions): Gate {
       if ((msg.forwardIds?.length ?? 0) > 0) return { enter: false, reason: "next_pending" };
 
       // 自由活动模式（2026-11-06 合并：所有 GROUPS 群）：非 @ 一律放行 free_pass
-      // （含引用回复鱼，非必答：走 ambient 轮语义与 engage.policy 评估，零出口合法），
+      // （含引用回复鱼，非必答：走 ambient 轮语义与 engage.policy 评估；Router 放行后发言层必答，
+      // 零出口由 zero_egress_nudge 补跑 1 次），
       // 进收集器每 engage.freeSeconds 一拍合并。
       // 宵禁在 freeBeat 层拦（不提交拍），不在 gate 拦——夜里消息照常进收集器与 recent，
       // @ 必答照常，白天 @ 时夜里的话作为背景可见。

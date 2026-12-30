@@ -114,22 +114,23 @@ test("静态 system.md 与真实输入逐字对齐（吃满前缀缓存）：hin
   assert.ok(prompts.groupRouter.includes("[m:id]"), "拓扑解缠须按 [m:id] 标清");
   assert.ok(prompts.groupRouter.includes("超视距前情摘要"), "hint 须覆盖超视距前情摘要");
   assert.ok(prompts.groupRouter.includes("发言层不看近窗历史参考消息"), "超视距前情须与 Speaker 零历史参考视野对齐");
-  // directive 槽：温和表达建议、禁用强制词、保留「若开口」前提、不混进 hint
+  // directive 槽：温和表达建议、禁用强制词、不混进 hint
   const directiveClause = prompts.groupRouterStyleGuard.split("\n").find((line) => line.includes("`directive`：") && line.includes("[发言层近况]")) ?? "";
   assert.ok(directiveClause.length > 0, "style-guard.md 应能定位到 directive 条款");
   assert.match(directiveClause, /温和表达建议/, "directive 条款必须要求温和表达建议");
-  assert.match(directiveClause, /若开口/, "directive 条款必须保留「若开口」前提");
+  assert.doesNotMatch(directiveClause, /若开口/, "directive 条款不得再保留「若开口」前提");
   assert.match(directiveClause, /禁用「必须」「严禁」「禁止」等强制词/, "directive 条款必须禁用强制性词汇");
   assert.match(directiveClause, /只谈表达形式/, "directive 条款只谈表达形式");
   assert.match(directiveClause, /不混进 `hint`/, "directive 条款不得混进 hint");
-  assert.match(prompts.groupRouterStyleGuard, /不催促开口/, "style-guard.md 必须声明不催促开口");
+  assert.doesNotMatch(prompts.groupRouterStyleGuard, /不催促开口/, "style-guard.md 不得再声明不催促开口");
   const messages = makeMessages();
   assert.equal(messages["router_reply_hint_instruction"], undefined, "routerReplyHint 开关与动态触发文案已下线");
   assert.equal(messages["router_directive_instruction"], undefined, "不再有长篇 directive 协议文案");
   assert.match(messages["round_router_reply_hint"]!, /消息关联与前情参考：\{\{hint\}\}/, "回注文案须贴合拓扑 / 前情语义");
   assert.doesNotMatch(messages["round_router_reply_hint"]!, /[（）()]/, "围栏外回注文案不得含圆括号");
   for (const key of ["router_style_signal_short_opener", "router_style_signal_concise_reply", "router_style_signal_catchphrase"]) {
-    assert.match(messages[key]!, /^\[发言层近况\] directive 须要求若开口说话则/, `${key} 须直给「directive 须要求若开口说话则…」，不解释原因`);
+    assert.match(messages[key]!, /^\[发言层近况\] directive 须要求/, `${key} 须直给「directive 须要求…」，不解释原因`);
+    assert.doesNotMatch(messages[key]!, /若开口/, `${key} 不得再带「若开口」前提`);
     assert.doesNotMatch(messages[key]!, /[（）()]/, `${key} 不得含圆括号`);
     assert.doesNotMatch(messages[key]!, /严禁|禁止|近期/, `${key} 不得带强制性禁用词或冗长原因解释`);
   }
@@ -139,10 +140,10 @@ test("静态 system.md 与真实输入逐字对齐（吃满前缀缓存）：hin
   }
   for (const token of [
     "纯动图无配文",
-    "显性或隐性定向他人",
     "极短情绪尾音",
-    "闭环续聊",
+    "严格双人闭环",
     "纯刷屏复读跟风",
+    "定向他人或带 `[此消息的接收对象是X，不是你]` 是帮发言层消除误会的语境信息，不是静默理由",
     "显性指向我方",
     "承接我方上一句",
     "开放式新话头",
@@ -150,7 +151,7 @@ test("静态 system.md 与真实输入逐字对齐（吃满前缀缓存）：hin
     "话题切换",
     "混合拍",
   ]) {
-    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 5 vs 5 分类条目：${token}`);
+    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含分类条目：${token}`);
   }
   assert.match(prompts.groupRouter, /按 `\[m:id\]` 标清哪几条是一件事/, "hint 应要求按 [m:id] 标清拓扑");
 });

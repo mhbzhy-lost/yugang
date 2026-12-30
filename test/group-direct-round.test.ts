@@ -242,17 +242,17 @@ test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行
 
   const out = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句", routerDirective: "必须先用两三字极短反应起手" });
   const hintLine = "消息关联与前情参考：顺着吐槽接一句";
-  const directiveLine = "表达建议，不强制开口：必须先用两三字极短反应起手";
+  const directiveLine = "表达建议：必须先用两三字极短反应起手";
   assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与表达建议两行：\n${out}`);
   assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、表达建议行在后");
   assert.equal(out.split("\n").filter((line) => line !== hintLine && line !== directiveLine).join("\n"), none, "除两行外不得有其它差异");
   assert.doesNotMatch(messages["round_router_directive"]!, /[（）()]/, "围栏外表达建议行模板不得含圆括号");
-  // 表达建议行不得把发言层从「只 react / 潜水」反逼成开口：必须是建议口吻且显式声明不强制开口
-  assert.equal(messages["round_router_directive"], "表达建议，不强制开口：{{directive}}", "外壳柔化为建议口吻");
+  // 表达建议行只给表达形式建议：Router 放行后发言层必答，外壳不再声明「不强制开口」
+  assert.equal(messages["round_router_directive"], "表达建议：{{directive}}", "外壳为建议口吻");
   assert.match(messages["round_router_directive"]!, /表达建议/, "必须为建议口吻");
-  assert.match(messages["round_router_directive"]!, /不强制开口/, "必须显式声明不强制开口");
+  assert.doesNotMatch(messages["round_router_directive"]!, /不强制开口|潜水/, "不得再声明允许沉默");
   const directiveOnly = finalizeRoundText(list, { ...base, routerDirective: "必须用短句" });
-  assert.ok(directiveOnly.includes("表达建议，不强制开口：必须用短句") && !directiveOnly.includes("消息关联与前情参考"), "仅 directive 时只出表达建议行");
+  assert.ok(directiveOnly.includes("表达建议：必须用短句") && !directiveOnly.includes("消息关联与前情参考"), "仅 directive 时只出表达建议行");
 });
 
 test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {
@@ -619,7 +619,7 @@ test("group-direct-round: handleFreeBrowse 模板渲染抛错后锁必定释放"
   assert.equal(locks.has("qq:group:100"), false, "渲染抛错也必须释放该群锁");
 });
 
-test("zero-egress-nudge: group ambient [潜水] never nudges, group @ mustAnswer nudges once", () => {
+test("zero-egress-nudge: Router 放行的 group ambient 自由拍与 answer 轮均补跑 1 次", () => {
   assert.equal(
     shouldNudgeZeroEgress({
       roundKind: "ambient",
@@ -629,7 +629,7 @@ test("zero-egress-nudge: group ambient [潜水] never nudges, group @ mustAnswer
       chatKey: "qq:group:100",
       mustAnswer: false,
     }),
-    false,
+    true,
   );
   assert.equal(
     shouldNudgeZeroEgress({
@@ -662,7 +662,7 @@ test("zero-egress-nudge: group ambient [潜水] never nudges, group @ mustAnswer
       chatKey: "qq:group:100",
       mustAnswer: false,
     }),
-    false,
+    true,
   );
 });
 
