@@ -34,6 +34,16 @@
           "provider": "qwen-token-plan-cn",
           "model": "qwen4-max"
         }
+      ],
+      "router": [
+        {
+          "provider": "zai-coding-cn",
+          "model": "glm-5.3-flash"
+        },
+        {
+          "provider": "deepseek",
+          "model": "deepseek-flash"
+        }
       ]
     },
     "byGroup": {
