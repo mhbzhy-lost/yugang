@@ -908,7 +908,7 @@ test("news 四处同步：fish.config.example 的 news.topics 与 NEWS_DEFAULTS 
   const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
   const newsRow = toolMd.split("\n").find((line) => line.startsWith("| news |"));
   assert.ok(newsRow, "TOOL.md 白名单表必须有 news 行");
-  for (const key of ["maxOutput", "prioritySources", "github/dgtle", "AI 4", "科技数码 2"]) {
+  for (const key of ["maxOutput", "prioritySources", "github/dgtle", "AI 6", "军事 4"]) {
     assert.ok(newsRow.includes(key), `TOOL.md news 行必须说明 ${key}`);
   }
 });

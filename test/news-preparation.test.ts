@@ -341,8 +341,8 @@ test("validateNewsDigest 支持按 topic 独立上限：topicLimits 优先，未
   assert.equal(topicOutputLimitOf("AI", 5), 5);
   assert.equal(topicOutputLimitOf("AI", 5, new Map([["AI", 0], ["军事", 2.5], ["时政", Number.NaN]])), 5);
 
-  // 缺省配置：五个板块的 maxOutput 与 AI 的重点来源进映射，未配置的板块不挂键
-  assert.deepEqual([...topicLimitsOf(NEWS_DEFAULTS.topics)], [["AI", 4], ["科技数码", 2], ["时政", 2], ["军事", 2], ["趣闻二次元", 2]]);
+  // 缺省配置：两个板块的 maxOutput 与 AI 的重点来源进映射，未配置的板块不挂键
+  assert.deepEqual([...topicLimitsOf(NEWS_DEFAULTS.topics)], [["AI", 6], ["军事", 4]]);
   assert.deepEqual([...prioritySourcesByTopicOf(NEWS_DEFAULTS.topics)], [["AI", ["github"]]]);
   assert.equal(topicLimitsOf([{ name: "甲", sources: [] }]).size, 0);
   assert.equal(prioritySourcesByTopicOf([{ name: "甲", sources: [], prioritySources: [] }]).size, 0, "空数组不挂键");

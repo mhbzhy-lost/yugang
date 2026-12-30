@@ -22,37 +22,16 @@
         "name": "AI",
         "sources": ["github", "36kr", "ithome", "sspai", "geekpark"],
         "prioritySources": ["github"],
-        "keywords": ["AI", "人工智能", "大模型", "机器学习", "AIGC"],
-        "exclude": ["财报", "IPO", "股价", "融资", "估值"],
-        "maxOutput": 4
-      },
-      {
-        "name": "科技数码",
-        "sources": ["dgtle", "ifanr", "ithome", "sspai", "geekpark", "36kr"],
-        "keywords": ["科技", "数码", "手机", "芯片", "发布会"],
+        "keywords": ["AI", "人工智能", "大模型", "机器学习", "AIGC", "开源", "Agent"],
         "exclude": [],
-        "maxOutput": 2
-      },
-      {
-        "name": "时政",
-        "sources": ["thepaper", "qq_news", "sina_news"],
-        "keywords": ["时政", "国内", "国际", "外交", "政策"],
-        "exclude": [],
-        "maxOutput": 2
+        "maxOutput": 6
       },
       {
         "name": "军事",
         "sources": ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"],
         "keywords": ["军事", "国防", "军演", "战机", "军舰"],
         "exclude": [],
-        "maxOutput": 2
-      },
-      {
-        "name": "趣闻二次元",
-        "sources": ["bilibili_hot", "acfun", "ngabbs", "yystv", "miyoushe", "genshin", "starrail", "honkai", "weibo_hot"],
-        "keywords": ["二次元", "动漫", "新番", "番剧", "漫画", "轻小说", "cos", "cosplay", "漫展", "手办", "二游", "原神", "星穹铁道", "崩坏", "明日方舟", "终末地", "绝区零", "鸣潮", "碧蓝档案", "蔚蓝档案", "热梗", "游戏", "趣闻"],
-        "exclude": ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"],
-        "maxOutput": 2
+        "maxOutput": 4
       }
     ],
     "perTopicInput": 20,
@@ -99,7 +78,7 @@
   "_engage": "注释：搭话参数（2026-11-06 合并：自由活动模式是唯一搭话机制，开窗两态已退役）。freeSeconds=自由拍长（秒，15–3600，缺省 60）——多久进群看一眼，一拍把这段时间全部发送者的非 @ 消息合成一轮，在途时累积不并发，大群可拉到 1200=20 分钟看一眼；freeBrowsePerHour=纯安静非禁言状态下每小时期望自主开口次数（0–12，允许小数，缺省 1，0=恒关）——按 ±30% 抖动间隔均匀触发，与 freeSeconds 拍长解耦，群聊活跃时顺手重置静默计时，禁言时段暂停不欠账；freeBatchMax=单拍收集上限（条，1–200，缺省 50，超出丢最旧并计数进日志）；answerContextSize=@ 轮背景条数（1–100，可选）——不设=从已读标记补到锚点的全部未读（recent 30 条天然上限），设了=最近 N 条再剔已读，已读标记不受它影响（每次注入群消息的唤醒轮结束按本轮实际覆盖的最大序号推进，不吞推理期间新到的消息）；answerSenderHistorySize=@ 轮额外补读 @ 发起者本人的最近 N 条历史（0–20，可选）——0 或不设 = 关闭，不受 answerContextSize 截断影响，但同受已读标记过滤（不输入早于 flag 的消息），与群背景去重后按真实到达顺序排列；byGroup=按群覆盖（群号→参数对象，只覆盖显式给出的键，未覆盖回落全局）——大群差异化调参入口，如示例里的 20 分钟拍+单拍 20 条。有正在攒的 @ 组时本拍让行。逐字段校验，非法值告警保留缺省，热生效",
   "_sendPacingSeconds": "注释：出站配速（秒）——发送队列同会话相邻两次实际发送至少隔这么多秒，防连珠炮；0 = 关闭。对全部消息生效（@ 轮/环境轮/机械回执一样配速），改完下一拍生效。合法 0–60，非法告警保留缺省",
   "_video": "注释：会话自主浏览与看视频参数。browseMaxViewsPerRound=每个 browse 轮最多实际观看视频数（缺省 5）、dailyBudget=B 站每日请求总预算（缺省 60，跨重启持久计数）；自主行动频率在 engage.freeBrowsePerHour（video.browseChance 已随开窗模式退役）。audioEnabled=看 B 站 / QQ 群视频时是否转写音轨（true 缺省；false 时零音轨下载 / 零 ffmpeg / 零 ASR 请求，还需 asr.enabled 与 models.asr 凭据同时就位）、audioMaxSeconds=单个视频最多转写开头多少秒音轨（15–300 的整数，缺省 180；超出部分不转写，返回里标明「仅前 M:SS，共 M:SS」）。逐字段校验，非法值告警保留缺省，未知键告警，热生效",
-  "_news": "注释：新闻播报参数。at=每天开始备料时点（HH:MM）、targetGroup=播报目标群号（纯数字，空串 = 不启用；必须是 .env GROUPS 白名单内的群号，域校验在运行时播报编排处执行，config 工具改值时会提示）、topics=topic 表（每条只认 name/sources/prioritySources/keywords/exclude/maxOutput；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot/acfun/ngabbs/miyoushe/genshin/starrail/honkai/github/dgtle（后 19 个走自建 DailyHotApi 聚合服务，根地址环境变量 DAILYHOT_BASE_URL，缺省 loopback 6688；people 人民网 RSS 已停更，仅为兼容老配置保留）；prioritySources=可选高权重直通源（必须是本 topic sources 的子集，这些源的条目不经关键词命中直接进候选池最前排，占比最多 floor(perTopicInput/2)、下限 1，普通源不足时回填）；maxOutput=可选板块级输出上限（1–10 的整数，缺省回落 perTopicOutput）；显式给 topics 就整体覆盖缺省五板块（固定顺序与配额 AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2；AI 以 GitHub 热门项目为高权重直通源并轻度排除财报/IPO/股价/融资/估值等纯商业财务噪音，科技数码并入数字尾巴，趣闻二次元并入 AcFun/NGA/米游社/原神/星穹铁道/崩坏3 六个二次元二游源并自带娱乐圈 exclude 词表，词表可热改））、perTopicInput=每 topic 送模型输入上限（条；配了 SANDBOX_URL 走沙盒自主翻阅模式时宿主内部放宽到 60 条供编辑在沙盒里翻）、perTopicOutput=每 topic 输出上限（条；板块给了 maxOutput 时以板块为准）。取料带 72 小时机械时效闸（源日期或链接归档日期超期的旧闻整条剔除）。逐字段校验，非法值告警保留缺省，未知键告警，热生效",
+  "_news": "注释：新闻播报参数。at=每天开始备料时点（HH:MM）、targetGroup=播报目标群号（纯数字，空串 = 不启用；必须是 .env GROUPS 白名单内的群号，域校验在运行时播报编排处执行，config 工具改值时会提示）、topics=topic 表（每条只认 name/sources/prioritySources/keywords/exclude/maxOutput；sources 枚举 60s/jiemian/huxiu/ithome/people/zhihu_daily/weibo_hot/baidu_hot/36kr/geekpark/ifanr/sspai/thepaper/qq_news/sina_news/toutiao/yystv/bilibili_hot/zhihu_hot/acfun/ngabbs/miyoushe/genshin/starrail/honkai/github/dgtle（后 19 个走自建 DailyHotApi 聚合服务，根地址环境变量 DAILYHOT_BASE_URL，缺省 loopback 6688；people 人民网 RSS 已停更，仅为兼容老配置保留）；prioritySources=可选高权重直通源（必须是本 topic sources 的子集，这些源的条目不经关键词命中直接进候选池最前排，占比最多 floor(perTopicInput/2)、下限 1，普通源不足时回填）；maxOutput=可选板块级输出上限（1–10 的整数，缺省回落 perTopicOutput）；显式给 topics 就整体覆盖缺省两板块（固定顺序与配额 AI 6 / 军事 4，共 10 条；AI 以 GitHub 热门项目为高权重直通源，exclude 留空——商业/融资类不在抓取层硬排除，改由编辑提示词按「至多 2 条商业、至少 4 条技术与社区」的配额把关；军事宁缺毋滥；老配置里的科技数码/时政/趣闻二次元仍兼容，词表可热改））、perTopicInput=每 topic 送模型输入上限（条；配了 SANDBOX_URL 走沙盒自主翻阅模式时宿主内部放宽到 60 条供编辑在沙盒里翻）、perTopicOutput=每 topic 输出上限（条；板块给了 maxOutput 时以板块为准）。取料带 72 小时机械时效闸（源日期或链接归档日期超期的旧闻整条剔除）。逐字段校验，非法值告警保留缺省，未知键告警，热生效",
   "_gifAutoCollect": "注释：群内 GIF 自动打 [收图提示] 主动顺手收图的开关——false（缺省）= 不主动提醒，动图同静态图，meme_add 只在主人点头的轮收 inbound 动图；true 时 ambient 轮给直发动图附双边收录标记、meme_add 允许鱼自己判断收不收。只是提示开关，不是派单闸：群友收本轮图、主人扫待收目录与能不能派 dispatch_meme_ingest 无关。布尔，非法告警保留缺省",
   "gifAutoCollect": false,
   "_drawEnabled": "注释：本地画图总开关（资源闸）——true（缺省）= draw 正常提交 ComfyUI；false = draw 入口即拒、真正 POST 前再复核一次，热生效不重启，用来临时让出 GPU（如离线实验期）。COMFYUI_URL 仍只作连接地址，不再兼作停用手段。布尔，非法告警保留缺省",

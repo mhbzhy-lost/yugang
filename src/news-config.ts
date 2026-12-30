@@ -71,7 +71,7 @@ export interface NewsConfig {
   at: string;
   /** 播报目标群号（纯数字）；空串 = 不启用。必须是 .env GROUPS 白名单内的群号——域校验在运行时消费处（E7），这里只做格式校验。 */
   targetGroup: string;
-  /** 播报 topic 表；显式给 topics 就整体覆盖缺省五 topic。 */
+  /** 播报 topic 表；显式给 topics 就整体覆盖缺省两 topic（AI / 军事）。 */
   topics: NewsTopicConfig[];
   /** 每 topic 送模型的输入上限（条）。 */
   perTopicInput: number;
@@ -80,11 +80,10 @@ export interface NewsConfig {
 }
 
 /**
- * 缺省五板块固定顺序与差异化配额：AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2（共 12 条）。
- * 缺省源以 DailyHotApi 社区聚合为主（界面 RSS 已停、人民网 RSS 停更已移出缺省、60s 退出缺省）；
- * AI 板块以 GitHub 热门项目为高权重直通源（英文仓库不命中中文关键词也能稳定入选），并轻度排除财报 / IPO /
- * 股价 / 融资 / 估值等纯商业财务噪音（不排「上市」这类技术/产品词）；科技数码并入数字尾巴；
- * 趣闻二次元并入 6 个二次元/二游源并保留微博热搜兼顾漫展/cos，带娱乐圈 exclude 词表，词表可热改。
+ * 缺省两板块固定顺序与差异化配额：AI 6 / 军事 4（共 10 条）。
+ * AI 板块以 GitHub 热门项目为高权重直通源（英文仓库不命中中文关键词也能稳定入选），exclude 留空——商业 / 融资类
+ * 不再在抓取层硬排除，改由编辑提示词按「至多 2 条商业、至少 4 条技术与社区」的配额严格把关；
+ * 军事板块宁缺毋滥。NEWS_SOURCES 的 27 源枚举保持不变，老配置（含科技数码 / 时政 / 趣闻二次元）继续兼容。
  */
 export const NEWS_DEFAULTS: NewsConfig = {
   at: "10:30",
@@ -94,30 +93,11 @@ export const NEWS_DEFAULTS: NewsConfig = {
       name: "AI",
       sources: ["github", "36kr", "ithome", "sspai", "geekpark"],
       prioritySources: ["github"],
-      keywords: ["AI", "人工智能", "大模型", "机器学习", "AIGC"],
-      exclude: ["财报", "IPO", "股价", "融资", "估值"],
-      maxOutput: 4,
-    },
-    {
-      name: "科技数码",
-      sources: ["dgtle", "ifanr", "ithome", "sspai", "geekpark", "36kr"],
-      keywords: ["科技", "数码", "手机", "芯片", "发布会"],
+      keywords: ["AI", "人工智能", "大模型", "机器学习", "AIGC", "开源", "Agent"],
       exclude: [],
-      maxOutput: 2,
+      maxOutput: 6,
     },
-    { name: "时政", sources: ["thepaper", "qq_news", "sina_news"], keywords: ["时政", "国内", "国际", "外交", "政策"], exclude: [], maxOutput: 2 },
-    { name: "军事", sources: ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"], keywords: ["军事", "国防", "军演", "战机", "军舰"], exclude: [], maxOutput: 2 },
-    {
-      name: "趣闻二次元",
-      sources: ["bilibili_hot", "acfun", "ngabbs", "yystv", "miyoushe", "genshin", "starrail", "honkai", "weibo_hot"],
-      keywords: [
-        "二次元", "动漫", "新番", "番剧", "漫画", "轻小说", "cos", "cosplay", "漫展", "手办",
-        "二游", "原神", "星穹铁道", "崩坏", "明日方舟", "终末地", "绝区零", "鸣潮", "碧蓝档案", "蔚蓝档案",
-        "热梗", "游戏", "趣闻",
-      ],
-      exclude: ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"],
-      maxOutput: 2,
-    },
+    { name: "军事", sources: ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"], keywords: ["军事", "国防", "军演", "战机", "军舰"], exclude: [], maxOutput: 4 },
   ],
   perTopicInput: 20,
   perTopicOutput: 5,

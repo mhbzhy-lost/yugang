@@ -167,7 +167,7 @@ test("dailyhotHealth：2xx 且 JSON 合法才算健康；单榜单失败退 /all
 });
 
 test("按需探活判定：引用 DAILYHOT_ROUTES 任一键需要 dailyhot，引用 60s / weibo_hot / baidu_hot 需要 sixty，RSS / 知乎日报两者都不需要", () => {
-  // 缺省 topics：DailyHotApi 为主 + 趣闻二次元仍带微博/百度热榜 → 两者都要探
+  // 缺省 topics：DailyHotApi 为主 + 军事仍带微博热搜 → 两者都要探
   assert.equal(needsDailyhotSource(NEWS_DEFAULTS.topics), true);
   assert.equal(needsSixtySource(NEWS_DEFAULTS.topics), true);
 

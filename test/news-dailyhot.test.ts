@@ -81,45 +81,39 @@ test("news-client：登记 19 个 DailyHotApi 源（含 6 个二次元/二游源
   }
   const defaultSources = new Set(NEWS_DEFAULTS.topics.flatMap((t) => [...t.sources]));
   assert.ok(!defaultSources.has("jiemian") && !defaultSources.has("60s") && !defaultSources.has("people"), "停更的人民网与已退役源不在缺省里");
-  for (const id of ["36kr", "geekpark", "thepaper", "qq_news", "sina_news", "yystv", "bilibili_hot"] as const) {
+  for (const id of ["36kr", "geekpark", "ithome", "sspai", "thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"] as const) {
     assert.ok(defaultSources.has(id), `默认 topics 缺 ${id}`);
   }
-  for (const id of ACG_SOURCE_IDS) assert.ok(defaultSources.has(id), `默认趣闻二次元缺二次元/二游源 ${id}`);
+  // 二次元/二游源与数字尾巴已移出缺省板块，但枚举与路由继续保留（兼容老配置）
+  for (const id of ACG_SOURCE_IDS) assert.ok(!defaultSources.has(id), `默认 topics 不应再含二次元/二游源 ${id}`);
   for (const id of NEWS_EVOLUTION_SOURCE_IDS) {
     assert.ok(NEWS_SOURCES.includes(id), `NEWS_SOURCES 缺 ${id}`);
     assert.ok(NEWS_SOURCE_LABELS[id], `缺 ${id} 显示名`);
-    assert.ok(defaultSources.has(id), `默认 topics 缺 ${id}`);
   }
+  assert.ok(defaultSources.has("github"), "默认 AI 板块保留 GitHub 直通源");
+  assert.ok(!defaultSources.has("dgtle"), "数字尾巴已随科技数码板块移出缺省");
   assert.equal(NEWS_SOURCE_IDS.length, 27, "NEWS_SOURCE_IDS 共 27 源");
   assert.equal(newsSourceLabelOf("github"), "GitHub");
   assert.equal(newsSourceLabelOf("dgtle"), "数字尾巴");
 
-  // 缺省五板块固定顺序与差异化配额：AI 4 / 科技数码 2 / 时政 2 / 军事 2 / 趣闻二次元 2（共 12 条）
+  // 缺省两板块固定顺序与差异化配额：AI 6 / 军事 4（共 10 条）
   assert.deepEqual(
     NEWS_DEFAULTS.topics.map((t) => [t.name, t.maxOutput]),
-    [["AI", 4], ["科技数码", 2], ["时政", 2], ["军事", 2], ["趣闻二次元", 2]],
+    [["AI", 6], ["军事", 4]],
   );
   const ai = NEWS_DEFAULTS.topics.find((t) => t.name === "AI")!;
   assert.equal(ai.sources[0], "github", "AI 板块 github 列首位");
   assert.deepEqual(ai.prioritySources, ["github"], "AI 板块以 github 为高权重直通源");
   assert.deepEqual(ai.sources, ["github", "36kr", "ithome", "sspai", "geekpark"]);
-  // AI 板块轻度排除纯财报 / IPO / 股价 / 融资 / 估值等商业财务噪音，但不得误伤「上市」这类技术/产品词
-  for (const word of ["财报", "IPO", "股价", "融资", "估值"]) assert.ok(ai.exclude.includes(word), `AI 板块 exclude 缺 ${word}`);
-  assert.ok(!ai.exclude.includes("上市"), "AI 板块 exclude 不得含「上市」");
-  const tech = NEWS_DEFAULTS.topics.find((t) => t.name === "科技数码")!;
-  assert.ok(tech.sources.includes("dgtle"), "科技数码板块并入数字尾巴");
-  assert.deepEqual(tech.sources, ["dgtle", "ifanr", "ithome", "sspai", "geekpark", "36kr"]);
-  assert.equal(tech.prioritySources, undefined, "科技数码无高权重直通源");
-  assert.deepEqual(NEWS_DEFAULTS.topics.find((t) => t.name === "时政")!.sources, ["thepaper", "qq_news", "sina_news"]);
-  assert.deepEqual(NEWS_DEFAULTS.topics.find((t) => t.name === "军事")!.sources, ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"]);
-  const acg = NEWS_DEFAULTS.topics.find((t) => t.name === "趣闻二次元")!;
-  assert.ok(acg.sources.includes("weibo_hot"), "保留微博热搜兼顾漫展 / cos（同时维持 sixty + dailyhot 双服务探测契约）");
-  for (const keyword of ["cos", "cosplay", "漫展", "手办", "二游", "原神", "星穹铁道", "崩坏", "明日方舟", "终末地", "绝区零", "鸣潮", "碧蓝档案", "蔚蓝档案"]) {
-    assert.ok(acg.keywords.includes(keyword), `趣闻二次元关键词缺 ${keyword}`);
-  }
-  assert.deepEqual(acg.exclude, ["明星", "综艺", "出轨", "官宣恋情", "红毯", "颁奖礼", "八卦", "热搜第一"]);
-  assert.equal(acg.keywords.length, 23, "趣闻二次元保留既有 23 个关键词");
-  assert.equal(acg.sources.length, 9, "趣闻二次元保留既有 9 源");
+  assert.deepEqual(ai.keywords, ["AI", "人工智能", "大模型", "机器学习", "AIGC", "开源", "Agent"], "AI 板块关键词含开源 / Agent");
+  // 抓取层不再硬排除商业 / 融资词，改由编辑提示词按配额把关
+  assert.deepEqual(ai.exclude, [], "AI 板块 exclude 留空");
+  const mil = NEWS_DEFAULTS.topics.find((t) => t.name === "军事")!;
+  assert.deepEqual(mil.sources, ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"]);
+  assert.deepEqual(mil.keywords, ["军事", "国防", "军演", "战机", "军舰"]);
+  assert.deepEqual(mil.exclude, []);
+  assert.equal(mil.prioritySources, undefined, "军事无高权重直通源");
+  assert.ok(mil.sources.includes("weibo_hot"), "军事保留微博热搜（同时维持 sixty + dailyhot 双服务探测契约）");
   assert.equal(newsSourceLabelOf("36kr"), "36氪");
   assert.equal(newsSourceLabelOf("thepaper"), "澎湃");
   assert.equal(newsSourceLabelOf("yystv"), "游研社");
