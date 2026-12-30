@@ -15,6 +15,7 @@ import {
   imageTagOf,
   ocrImageBlockOf,
   ocrImageTagOf,
+  ocrSupplementBlockOf,
   plainImageTagOf,
   type ForwardAttachment,
   type MessageTable,
@@ -28,6 +29,8 @@ export type OcrLookupFn = (realPath: string) => Promise<OcrClassification | unde
 
 export const INLINE_OCR_MAX_BLOCKS = 4;
 export const INLINE_OCR_TOTAL_MAX_CHARS = 6000;
+/** 混合图辅助 OCR 块的硬上限（纯文本块另算 INLINE_OCR_MAX_BLOCKS）。 */
+export const INLINE_OCR_SUPPLEMENT_MAX_BLOCKS = 4;
 
 // inline 直读（该会话主模型原生识图）时静态图应全部直读（主人裁定 2026-11-06：不再为省额度强制 look 转述），
 // 上限只为防一轮几十张图把上下文撑爆；GIF 同样参与编号（算 1 张），帧数另算
@@ -228,6 +231,7 @@ export async function planInlineImages(
   const sameSentByRef = new Map<string, SameAsSentMeta>();
   const ocrTexts = new Map<string, OcrInlineEntry>();
   const ocrAttachments: string[] = [];
+  const supplementByRef = new Map<string, { text: string; truncated: boolean }>();
   const chatRoot = limits?.chatRoot;
   const matchSameSent = limits?.matchSameSent;
   const lookupOcr = limits?.lookupOcr;
@@ -281,6 +285,9 @@ export async function planInlineImages(
         }
         continue;
       }
+      if (ocr && !ocr.pureText && typeof ocr.supplementText === "string" && ocr.supplementText.length > 0) {
+        supplementByRef.set(ref, { text: ocr.supplementText, truncated: ocr.supplementTruncated === true });
+      }
     }
     if (eligible.length < maxImages) eligible.push({ ref, file });
   }
@@ -308,6 +315,7 @@ export async function planInlineImages(
   // 逻辑编号计数器：每张图（含 GIF）只占 1 个号；不能用 blocks.length 推编号，
   // 否则 GIF 抽帧后后续静态图的编号会按帧数跳号
   let numbered = 0;
+  let supplementBlocks = 0;
   for (const item of processed) {
     if (!item) continue;
     const n = ++numbered;
@@ -319,6 +327,17 @@ export async function planInlineImages(
     } else {
       blocks.push({ type: "image", data: item.buffer.toString("base64"), mimeType: item.mimeType });
       tags.push(imageCompressedTagOf(n, messages));
+      // 只对已成功编号的静态图补辅助块：shrink 失败 / maxImages 溢出的图绝不留下悬空 #n
+      const supplement = supplementByRef.get(item.ref);
+      if (supplement && supplementBlocks < INLINE_OCR_SUPPLEMENT_MAX_BLOCKS && remainingOcrChars > 0) {
+        const chars = [...supplement.text];
+        const overBudget = chars.length > remainingOcrChars;
+        const text = overBudget ? chars.slice(0, remainingOcrChars).join("") : supplement.text;
+        const truncated = supplement.truncated || overBudget;
+        remainingOcrChars -= Math.min(chars.length, remainingOcrChars);
+        supplementBlocks += 1;
+        ocrAttachments.push(ocrSupplementBlockOf(n, text, truncated, messages));
+      }
     }
   }
   return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, ocrTexts, ocrAttachments };

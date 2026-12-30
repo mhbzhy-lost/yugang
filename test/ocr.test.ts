@@ -393,3 +393,117 @@ describe("createOcrCache", () => {
     assert.ok(res.inlineText.includes("［图内文字 inbound/fake.png"));
   });
 });
+describe("classifyOcrResult 混合图有界辅助 OCR（supplementText）", () => {
+  it("混合图（nonTextVisualRatio 0.38 / meanConfidence 0.57 / faceCount 1）仍产出 supplementText", () => {
+    const lines = [
+      "这是配图里的小字说明文字内容用于测试辅助OCR补充",
+      "第二行小字继续补充足够多的中文字符以满足二十码点阈值",
+      "第三行小字保持多行排版结构且保留原始换行符不压平",
+      "第四行小字模拟表情包配图里的角落文字说明内容",
+    ];
+    const res = classifyOcrResult(
+      baseRaw({
+        lines,
+        text: lines.join("\n"),
+        charCount: [...lines.join("")].length,
+        lineCount: lines.length,
+        textCoverage: 0.2,
+        nonTextVisualRatio: 0.38,
+        meanConfidence: 0.57,
+        faceCount: 1,
+      }),
+    );
+    assert.equal(res.pureText, false, "有人脸的配图不是纯文本图");
+    assert.ok(res.cleanedCharCount >= 20, `cleanedCharCount=${res.cleanedCharCount}`);
+    assert.equal(typeof res.supplementText, "string");
+    assert.ok((res.supplementText ?? "").length > 0);
+    assert.equal(res.supplementTruncated, false);
+  });
+
+  it("单行 601 码点仍标记 supplementTruncated（逐行 LINE_CLEAN_MAX 截断信号不丢）", () => {
+    const line = "字".repeat(601);
+    const res = classifyOcrResult(
+      baseRaw({
+        lines: [line],
+        text: line,
+        charCount: 601,
+        lineCount: 1,
+        textCoverage: 0.3,
+        nonTextVisualRatio: 0.4,
+        meanConfidence: 0.6,
+        faceCount: 1,
+      }),
+    );
+    assert.equal(res.pureText, false);
+    assert.equal(res.supplementTruncated, true, "单行超 600 码点必须保留截断标记");
+    assert.equal([...(res.supplementText ?? "")].length, 600);
+  });
+
+  it("多行合计超 600 码点时截断到 600 码点并标记 truncated", () => {
+    const lines = Array.from({ length: 10 }, (_, i) => `${String(i).padStart(2, "0")}${"字".repeat(78)}`);
+    const res = classifyOcrResult(
+      baseRaw({
+        lines,
+        text: lines.join("\n"),
+        charCount: [...lines.join("")].length,
+        lineCount: lines.length,
+        textCoverage: 0.3,
+        nonTextVisualRatio: 0.4,
+        meanConfidence: 0.6,
+        faceCount: 1,
+      }),
+    );
+    assert.equal(res.pureText, false);
+    assert.equal(res.supplementTruncated, true);
+    assert.equal([...(res.supplementText ?? "")].length, 600);
+  });
+
+  it("600 码点边界上的代理对不被劈成半个 surrogate", () => {
+    const lineA = "字".repeat(598);
+    const lineB = `😀${"字".repeat(50)}`;
+    const res = classifyOcrResult(
+      baseRaw({
+        lines: [lineA, lineB],
+        text: `${lineA}\n${lineB}`,
+        charCount: 650,
+        lineCount: 2,
+        textCoverage: 0.3,
+        nonTextVisualRatio: 0.4,
+        meanConfidence: 0.6,
+        faceCount: 1,
+      }),
+    );
+    const text = res.supplementText ?? "";
+    assert.equal(res.supplementTruncated, true);
+    assert.equal([...text].length, 600);
+    assert.ok(text.endsWith("😀"), `边界应完整保留代理对，实际尾部: ${JSON.stringify(text.slice(-4))}`);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text), "不得残留孤立高代理");
+    assert.ok(!/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text), "不得残留孤立低代理");
+  });
+
+  it("小水印 / 低置信 / 纯文本图都不产出 supplementText", () => {
+    const tiny = classifyOcrResult(
+      baseRaw({
+        lines: ["水印"],
+        text: "水印",
+        charCount: 2,
+        lineCount: 1,
+        textCoverage: 0.01,
+        nonTextVisualRatio: 0.5,
+        meanConfidence: 0.6,
+        faceCount: 1,
+      }),
+    );
+    assert.equal(tiny.supplementText, undefined, "12 码点以内的小水印不给辅助文字");
+
+    const lowConfidence = classifyOcrResult(
+      baseRaw({ nonTextVisualRatio: 0.4, meanConfidence: 0.2, faceCount: 1 }),
+    );
+    assert.equal(lowConfidence.pureText, false);
+    assert.equal(lowConfidence.supplementText, undefined, "低置信不给辅助文字");
+
+    const pure = classifyOcrResult(baseRaw());
+    assert.equal(pure.pureText, true);
+    assert.equal(pure.supplementText, undefined, "纯文本图走 ocrTexts，不重复给辅助文字");
+  });
+});

@@ -72,6 +72,8 @@
     "image_ocr_same_as_sent_tag_plain": "[图片 {{ref}} ·已OCR转写见文末，未附原图 ·与你刚才发的同图]",
     "image_ocr_block": "[图内文字 {{ref}}（纯文字OCR，如需看画面或排版可调 look）]\n{{text}}",
     "image_ocr_truncated": "\n…（已截断）",
+    // 混合图（有人脸 / 画面占比高）的有界辅助文字：只帮模型核对小字，画面一律以压缩图为准。
+    "image_ocr_supplement_block": "[图片#{{n}} 辅助OCR文字（供核对小字，画面以压缩图为准）]\n{{text}}",
     "quoted_image": "[图片 {{ref}}]",
     "image_look_hint": "图片：本轮消息含未内联图片，需看图时调用 look 工具读取。",
   },

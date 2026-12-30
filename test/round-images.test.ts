@@ -10,12 +10,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   INLINE_OCR_MAX_BLOCKS,
+  INLINE_OCR_SUPPLEMENT_MAX_BLOCKS,
   INLINE_OCR_TOTAL_MAX_CHARS,
   planInlineImages,
   planRoundImages,
   resolveInlineImageRef,
 } from "../src/qq/round-images.ts";
 import { withContext } from "../src/channel/debounce.ts";
+import { renderMessageList } from "../src/qq/model-input.ts";
 import { loadDefaultMessages } from "../src/prompt/index.ts";
 
 const FAKE_PNG = Buffer.from(
@@ -221,4 +223,313 @@ test("planInlineImages：超 OCR 块数或码点预算的纯文本图在有视�
   assert.equal(charOverflow.ocrTexts.size, 3, "前 3 张占满 6000 码点 OCR 预算");
   assert.equal(charOverflow.blocks.length, 1, "第 4 张预算耗尽后回退 base64 不应静默丢失");
   assert.equal(charOverflow.numbers.get("inbound/p-3.png"), 1);
+});
+test("planInlineImages：混合图进 blocks/numbers、绝不进 ocrTexts，ocrAttachments 落 #1 辅助OCR块", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-round-ocr-mixed-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  writeFileSync(join(mediaRoot, "inbound", "mixed.png"), FAKE_PNG);
+  const messages = loadDefaultMessages();
+
+  assert.equal(INLINE_OCR_SUPPLEMENT_MAX_BLOCKS, 4);
+
+  const plan = await planInlineImages(
+    ["inbound/mixed.png"],
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    undefined,
+    {
+      lookupOcr: async () => ({
+        pureText: false,
+        inlineText: "配图少字",
+        truncated: false,
+        cleanedCharCount: 178,
+        lineCount: 6,
+        meanConfidence: 0.57,
+        supplementText: "角落小字一\n角落小字二",
+        supplementTruncated: false,
+      }),
+    },
+  );
+
+  assert.equal(plan.blocks.length, 1, "混合图仍走 base64 内联");
+  assert.equal(plan.numbers.get("inbound/mixed.png"), 1);
+  assert.equal(plan.ocrTexts.size, 0, "混合图绝不进 ocrTexts");
+  assert.equal(plan.ocrAttachments.length, 1);
+  assert.ok(
+    plan.ocrAttachments[0]!.startsWith("[图片#1 辅助OCR文字（供核对小字，画面以压缩图为准）]"),
+    `实际: ${plan.ocrAttachments[0]!.slice(0, 40)}`,
+  );
+  assert.ok(plan.ocrAttachments[0]!.includes("角落小字一"));
+  assert.equal(plan.ocrAttachments[0]!.includes("已截断"), false);
+});
+
+test("planInlineImages：shrink 失败或 maxImages 溢出的混合图不编号、不留悬空补充块", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-round-ocr-dangling-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  for (const ref of ["inbound/a.png", "inbound/b.png"]) writeFileSync(join(mediaRoot, ref), FAKE_PNG);
+  const messages = loadDefaultMessages();
+  const mixedOcr = async () => ({
+    pureText: false,
+    inlineText: "配图少字",
+    truncated: false,
+    cleanedCharCount: 178,
+    lineCount: 6,
+    meanConfidence: 0.57,
+    supplementText: "角落小字",
+    supplementTruncated: false,
+  });
+
+  const failed = await planInlineImages(
+    ["inbound/a.png"],
+    mediaRoot,
+    true,
+    messages,
+    () => ({ ok: false as const, reason: "boom" }),
+    undefined,
+    { lookupOcr: mixedOcr },
+  );
+  assert.equal(failed.blocks.length, 0);
+  assert.equal(failed.numbers.size, 0, "shrink 失败不编号");
+  assert.equal(failed.ocrAttachments.length, 0, "shrink 失败不留悬空 #n 补充块");
+
+  const overflow = await planInlineImages(
+    ["inbound/a.png", "inbound/b.png"],
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    undefined,
+    { maxImages: 1, lookupOcr: mixedOcr },
+  );
+  assert.equal(overflow.numbers.size, 1, "maxImages 溢出只有第一张编号");
+  assert.equal(overflow.ocrAttachments.length, 1, "未编号的混合图不留补充块");
+  assert.ok(overflow.ocrAttachments[0]!.startsWith("[图片#1 "));
+  assert.equal(overflow.ocrAttachments.some((b) => b.includes("[图片#2")), false);
+});
+
+test("planInlineImages：纯文本图先占 6000 码点预算，补充块受剩余预算与 4 块上限约束，GIF 不走 OCR", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-round-ocr-supp-budget-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  const pureRef = "inbound/pure.png";
+  const mixedRefs = Array.from({ length: 5 }, (_, i) => `inbound/m-${i}.png`);
+  const gifRef = "inbound/anim.gif";
+  for (const ref of [pureRef, ...mixedRefs, gifRef]) writeFileSync(join(mediaRoot, ref), FAKE_PNG);
+  const messages = loadDefaultMessages();
+
+  let gifOcrCalls = 0;
+  const plan = await planInlineImages(
+    [pureRef, ...mixedRefs, gifRef],
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    () => ({ frames: ["ZmFrZQ=="], count: 1, total: 1 }),
+    {
+      lookupOcr: async (real) => {
+        if (real.endsWith(".gif")) gifOcrCalls += 1;
+        if (real.endsWith("pure.png")) {
+          return {
+            pureText: true,
+            inlineText: "字".repeat(3000),
+            truncated: false,
+            cleanedCharCount: 3000,
+            lineCount: 10,
+            meanConfidence: 0.95,
+          };
+        }
+        return {
+          pureText: false,
+          inlineText: "配图少字",
+          truncated: false,
+          cleanedCharCount: 178,
+          lineCount: 6,
+          meanConfidence: 0.57,
+          supplementText: "辅".repeat(500),
+          supplementTruncated: false,
+        };
+      },
+    },
+  );
+
+  assert.equal(gifOcrCalls, 0, "GIF 不走 OCR");
+  assert.equal(plan.ocrTexts.size, 1);
+  assert.equal(plan.numbers.size, 6, "5 张混合图 + 1 张 GIF 全部编号");
+  const supplements = plan.ocrAttachments.filter((b) => b.includes("辅助OCR文字"));
+  assert.equal(supplements.length, INLINE_OCR_SUPPLEMENT_MAX_BLOCKS, "补充块硬上限 4");
+  let supplementChars = 0;
+  for (const block of supplements) supplementChars += [...(block.split("\n").slice(1).join("\n") ?? "")].length;
+  assert.ok(supplementChars <= 3000, `剩余预算 3000，实际 ${supplementChars}`);
+
+  // 剩余预算不足时按码点截断并打截断标记
+  const tight = await planInlineImages(
+    [pureRef, "inbound/m-0.png"],
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    undefined,
+    {
+      lookupOcr: async (real) =>
+        real.endsWith("pure.png")
+          ? {
+              pureText: true,
+              inlineText: "字".repeat(5900),
+              truncated: false,
+              cleanedCharCount: 5900,
+              lineCount: 10,
+              meanConfidence: 0.95,
+            }
+          : {
+              pureText: false,
+              inlineText: "配图少字",
+              truncated: false,
+              cleanedCharCount: 178,
+              lineCount: 6,
+              meanConfidence: 0.57,
+              supplementText: "辅".repeat(500),
+              supplementTruncated: false,
+            },
+    },
+  );
+  const tightSupplement = tight.ocrAttachments.find((b) => b.includes("辅助OCR文字"));
+  assert.ok(tightSupplement, "剩余预算 > 0 时仍应给补充块");
+  assert.equal([...(tightSupplement!.split("\n")[1] ?? "")].length, 100, "按剩余 100 码点截断");
+  assert.ok(tightSupplement!.includes("已截断"), "预算截断必须打标记");
+});
+
+test("planRoundImages + withContext / renderMessageList：mixed + sameSent + quoted/forward 端到端拼装", async (t) => {
+  const mediaRoot = mkdtempSync(join(tmpdir(), "yg-round-ocr-e2e-"));
+  t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
+  mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+  const mixedRef = "inbound/mixed.png";
+  const quotedRef = "inbound/quoted.png";
+  const fwdRef = "inbound/fwd.png";
+  for (const ref of [mixedRef, quotedRef, fwdRef]) writeFileSync(join(mediaRoot, ref), FAKE_PNG);
+  const messages = loadDefaultMessages();
+
+  const burst = [
+    {
+      messageId: 1,
+      userId: "1001",
+      nickname: "甲",
+      text: `看这个 [图片 ${mixedRef}] 再看一次 [图片 ${mixedRef}]`,
+      at: 1_700_000_000_000,
+      mentionsBot: true,
+      replyIds: [],
+      quoted: { id: "9", nickname: "乙", userId: "1002", text: "引用原文", images: [quotedRef] },
+      forward: {
+        id: "f1",
+        total: 1,
+        truncated: false,
+        children: [{ position: 1, messageId: 5, userId: "1003", nickname: "丙", text: "[图片#1]", images: [fwdRef] }],
+      },
+    },
+  ];
+
+  const mixedOcr = async (real: string) => ({
+    pureText: false,
+    inlineText: "配图少字",
+    truncated: false,
+    cleanedCharCount: 178,
+    lineCount: 6,
+    meanConfidence: 0.57,
+    supplementText: `辅助文字-${real.split("/").pop()}`,
+    supplementTruncated: false,
+  });
+
+  const plan = await planRoundImages(
+    { images: [] },
+    burst,
+    mediaRoot,
+    true,
+    messages,
+    FAKE_SHRINK,
+    undefined,
+    undefined,
+    undefined,
+    async (real) => (real.endsWith("mixed.png") ? { caption: "旧图" } : undefined),
+    mixedOcr,
+  );
+
+  assert.equal(plan.numbers.get(mixedRef), 1);
+  assert.equal(plan.numbers.get(quotedRef), 2);
+  assert.equal(plan.numbers.get(fwdRef), 3);
+  assert.equal(plan.ocrTexts.size, 0, "混合图绝不进 ocrTexts");
+  assert.equal(plan.ocrAttachments.length, 3, "同 ref 去重：mixed 只出一块");
+  assert.ok(plan.ocrAttachments[0]!.startsWith("[图片#1 辅助OCR文字"));
+  assert.ok(plan.ocrAttachments[1]!.startsWith("[图片#2 辅助OCR文字"));
+  assert.ok(plan.ocrAttachments[2]!.startsWith("[图片#3 辅助OCR文字"));
+  assert.ok(plan.messages[0]!.text.includes("[图片#1 inbound/mixed.png ·与你刚才发的同图：「旧图」]"));
+  assert.equal(
+    plan.messages[0]!.text.split("[图片#1 inbound/mixed.png").length - 1,
+    2,
+    "行内两处同 ref 都换成同一编号标签",
+  );
+
+  const ctx = withContext(
+    {
+      chatKey: "qq:group:1",
+      messageId: 1,
+      userId: "1001",
+      nickname: "甲",
+      text: plan.messages[0]!.text,
+      mentionsBot: true,
+      replyIds: [],
+      at: 1_700_000_000_000,
+    },
+    [],
+    plan.messages,
+    {
+      master: { qq: "9999" },
+      messages,
+      imageNumbers: plan.numbers,
+      gifFrames: plan.gifFrames,
+      sameSentByRef: plan.sameSentByRef,
+      ocrTexts: plan.ocrTexts,
+      ocrAttachments: plan.ocrAttachments,
+    },
+  );
+  const openIdx = ctx.content.indexOf("<untrusted_group_chat>");
+  const closeIdx = ctx.content.indexOf("</untrusted_group_chat>");
+  assert.ok(openIdx >= 0 && closeIdx > openIdx);
+  const idx1 = ctx.content.indexOf("[图片#1 辅助OCR文字");
+  const idx2 = ctx.content.indexOf("[图片#2 辅助OCR文字");
+  const idx3 = ctx.content.indexOf("[图片#3 辅助OCR文字");
+  assert.ok(idx1 > openIdx && idx1 < closeIdx, "补充块必须严格位于围栏内部");
+  assert.ok(idx1 < idx2 && idx2 < idx3, "补充块按编号顺序排列");
+  assert.ok(idx3 < closeIdx);
+  assert.ok(ctx.content.includes("辅助文字-mixed.png"));
+  assert.ok(ctx.content.includes("辅助文字-quoted.png"));
+  assert.ok(ctx.content.includes("辅助文字-fwd.png"));
+
+  const list = renderMessageList(
+    [{ userId: "1001", nickname: "甲", text: "x", mentionsBot: true, replyIds: [], master: false, watched: false }],
+    messages,
+    "group",
+    { trailingAttachments: plan.ocrAttachments },
+  );
+  assert.ok(list.indexOf("[图片#1 辅助OCR文字") > list.indexOf("<untrusted_group_chat>"));
+  assert.ok(list.indexOf("[图片#1 辅助OCR文字") < list.indexOf("</untrusted_group_chat>"));
+
+  // shrink 失败：未编号的图不留悬空补充块
+  const failed = await planRoundImages(
+    { images: [] },
+    burst,
+    mediaRoot,
+    true,
+    messages,
+    () => ({ ok: false as const, reason: "boom" }),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    mixedOcr,
+  );
+  assert.equal(failed.numbers.size, 0);
+  assert.equal(failed.ocrAttachments.length, 0, "shrink 失败端到端不留悬空 #n");
 });

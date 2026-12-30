@@ -28,6 +28,10 @@ export interface OcrClassification {
   readonly cleanedCharCount: number;
   readonly lineCount: number;
   readonly meanConfidence: number;
+  /** 混合图（非纯文本）的有界辅助 OCR 文字：仅 !pureText 且过阈值时填充，绝不代替看图。 */
+  readonly supplementText?: string;
+  /** 辅助文字是否被逐行 LINE_CLEAN_MAX 或 600 码点总上限截断（不劈代理对）。 */
+  readonly supplementTruncated?: boolean;
 }
 
 export interface OcrCache {
@@ -57,6 +61,12 @@ const TALL_MIN_LINES = 5;
 const TALL_MAX_NON_TEXT_RATIO = 0.24;
 /** Apple Vision 中文 .accurate 模式的正常清晰截图均值在 0.40–0.65，仅拦截明显模糊/乱码图（< 0.35）。 */
 const PURE_TEXT_MIN_MEAN_CONFIDENCE = 0.35;
+/** 混合图辅助 OCR 的最小有效字数（低于此视为小水印，不给辅助文字）。 */
+export const SUPPLEMENT_MIN_CLEANED_CHARS = 20;
+/** 混合图辅助 OCR 的最小平均置信度。 */
+export const SUPPLEMENT_MIN_MEAN_CONFIDENCE = 0.35;
+/** 单张混合图辅助 OCR 文字的码点上限。 */
+export const SUPPLEMENT_TEXT_MAX_CODE_POINTS = 600;
 
 const DEFAULT_MAX_ENTRIES = 512;
 const DEFAULT_MAX_SKIP_ENTRIES = 1024;
@@ -117,16 +127,26 @@ function countNonWhitespaceCodePoints(text: string): number {
   return count;
 }
 
-function cleanOcrLine(line: string): string {
-  return neutralizeControlTags(neutralizeSpoofedHostTags(sanitizeExternalText(line, { maxLen: LINE_CLEAN_MAX }))).trim();
+/**
+ * 清洗单行 OCR 原文。`truncated` 保留逐行 LINE_CLEAN_MAX 的截断信号：
+ * sanitizeExternalText 会把超长行静默钳到 600 码点，若不留标记，单行 601 码点会被误判成「未截断」。
+ */
+function cleanOcrLine(line: string): { text: string; truncated: boolean } {
+  const truncated = [...line].length > LINE_CLEAN_MAX;
+  const text = neutralizeControlTags(
+    neutralizeSpoofedHostTags(sanitizeExternalText(line, { maxLen: LINE_CLEAN_MAX })),
+  ).trim();
+  return { text, truncated };
 }
 
 export function classifyOcrResult(raw: OcrRawResult): OcrClassification {
   const sourceLines = raw.lines.length > 0 ? raw.lines : raw.text.split(/\r?\n/);
   const cleanedLines: string[] = [];
+  let lineClamped = false;
   for (const line of sourceLines) {
     const cleaned = cleanOcrLine(line);
-    if (cleaned.length > 0) cleanedLines.push(cleaned);
+    if (cleaned.truncated) lineClamped = true;
+    if (cleaned.text.length > 0) cleanedLines.push(cleaned.text);
   }
 
   const joined = cleanedLines.join("\n");
@@ -157,8 +177,24 @@ export function classifyOcrResult(raw: OcrRawResult): OcrClassification {
     raw.faceCount === 0 &&
     raw.meanConfidence >= PURE_TEXT_MIN_MEAN_CONFIDENCE;
 
+  // 混合图（含有人脸的配图）给一份有界辅助文字：只看图容易漏小字，但绝不替代压缩图本身。
+  let supplementText: string | undefined;
+  let supplementTruncated = false;
+  if (
+    !pureText &&
+    cleanedCharCount >= SUPPLEMENT_MIN_CLEANED_CHARS &&
+    raw.meanConfidence >= SUPPLEMENT_MIN_MEAN_CONFIDENCE
+  ) {
+    const clipped = truncateCodePoints(joined, SUPPLEMENT_TEXT_MAX_CODE_POINTS);
+    if (clipped.text.length > 0) {
+      supplementText = clipped.text;
+      supplementTruncated = lineClamped || clipped.truncated;
+    }
+  }
+
   return {
     ...(routerExcerpt !== undefined ? { routerExcerpt } : {}),
+    ...(supplementText !== undefined ? { supplementText, supplementTruncated } : {}),
     pureText,
     inlineText,
     truncated,

@@ -195,6 +195,17 @@ export function ocrImageBlockOf(
   return renderTemplate(requireMessage(messages, "image_ocr_block"), { ref, text: body });
 }
 
+/** 围栏内 `[图片#N 辅助OCR文字 …]` 多行补充块：混合图已内联压缩图，只补一份有界小字。 */
+export function ocrSupplementBlockOf(
+  n: number,
+  text: string,
+  truncated: boolean,
+  messages: MessageTable,
+): string {
+  const body = truncated ? `${text}${requireMessage(messages, "image_ocr_truncated")}` : text;
+  return renderTemplate(requireMessage(messages, "image_ocr_supplement_block"), { n: String(n), text: body });
+}
+
 /** inline 模式的图片编号标签（[图片#N inbound/…]）：始终带路径——模型可直接把路径
  * 填给 draw / draw_remote 等要图片引用的工具，不需要为此再 look。 */
 export function imageTagOf(
