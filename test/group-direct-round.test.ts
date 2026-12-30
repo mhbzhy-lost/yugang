@@ -129,7 +129,7 @@ test("group-direct-round: 无 @ 拍（mustAnswer=false）即便 Router 误吐 wo
   assert.deepEqual(metas, [{ mustAnswer: false, reason: "worker_requires_mention" }]);
 });
 
-test("group-direct-round: 本拍含图（入站图 / 引用图）强制丢弃 Router hint、完整保留 directive；纯文本与纯视频拍照常透传两者", async () => {
+test("group-direct-round: hint 常驻常开——本拍含图（入站图 / 引用图）同样透传 hint 与 directive；纯视频不误判", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
   const metas: Array<{ replyHint?: string; replyDirective?: string }> = [];
   const logs: string[] = [];
@@ -152,31 +152,30 @@ test("group-direct-round: 本拍含图（入站图 / 引用图）强制丢弃 Ro
   const beat = async (message: ChannelMessage) =>
     coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [message], recentContext: [], mustAnswer: false });
 
-  // 1) 入站含图：只透传 directive
+  // 1) 入站含图：hint 与 directive 都透传（hint 只给纯文本拓扑 / 超视距前情，不猜画面）
   await beat(msg("1", "看这个", { images: [{ ref: "inbound/a.jpg" }] }));
-  assert.equal(metas[0]!.replyHint, undefined, "含图拍不得透传 hint");
+  assert.equal(metas[0]!.replyHint, hint, "含图拍照常透传 hint");
   assert.equal(metas[0]!.replyDirective, directive, "含图拍必须完整保留 directive");
-  assert.equal(logs.some((line) => line.includes("Router hint:")), false, "含图拍不得打印 Router hint 日志");
+  assert.ok(logs.some((line) => line.includes(`Router hint: ${hint}`)), "含图拍须打印 Router hint 日志");
   assert.ok(logs.some((line) => line.includes(`Router directive: ${directive}`)), "含图拍仍须打印 directive 日志");
 
-  // 2) 引用含图：同样只透传 directive
+  // 2) 引用含图：同样透传两者
   const quoted = { id: "9", nickname: "小Q", userId: "30001", text: "", images: ["inbound/b.jpg"] };
   await beat(msg("2", "这啥", { quoted }));
-  assert.equal(metas[1]!.replyHint, undefined, "引用含图拍不得透传 hint");
+  assert.equal(metas[1]!.replyHint, hint, "引用含图拍照常透传 hint");
   assert.equal(metas[1]!.replyDirective, directive, "引用含图拍必须完整保留 directive");
 
   // 3) 纯文本拍：hint + directive 照常透传
   await beat(msg("3", "吐槽"));
   assert.equal(metas[2]!.replyHint, hint, "纯文本拍照常透传 hint");
   assert.equal(metas[2]!.replyDirective, directive, "纯文本拍照常透传 directive");
-  assert.ok(logs.some((line) => line.includes(`Router hint: ${hint}`)), "纯文本拍须打印 hint 日志");
 
-  // 4) 纯视频拍：不得被误判为含图
+  // 4) 纯视频拍：与含图拍一致，不做特殊屏蔽
   await beat(msg("4", "[视频]", { videos: [{ ref: "inbound/v.mp4" } as never] }));
-  assert.equal(metas[3]!.replyHint, hint, "纯视频拍不得被当成含图，hint 照常透传");
+  assert.equal(metas[3]!.replyHint, hint, "纯视频拍照常透传 hint");
 });
 
-test("group-direct-round: 自由拍 shard 形态（无 images 字段）含图也必须丢 hint —— 正文图片占位符 / mediaOnly / 引用图；纯视频不误判", async () => {
+test("group-direct-round: 自由拍 shard 形态（无 images 字段）含图同样透传 hint —— 正文图片占位符 / mediaOnly / 引用图；纯视频不误判", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_040_000 });
   const metas: Array<{ replyHint?: string; replyDirective?: string }> = [];
   const hint = "接住这个话题往下聊";
@@ -211,20 +210,20 @@ test("group-direct-round: 自由拍 shard 形态（无 images 字段）含图也
 
   // 1) 图文混排：正文含 [图片 inbound/…] 占位符
   await beat(shardItem({ text: "看这个 [图片 inbound/a.png]" }));
-  assert.equal(metas[0]!.replyHint, undefined, "正文含图片占位符不得透传 hint");
+  assert.equal(metas[0]!.replyHint, hint, "正文含图片占位符照常透传 hint");
   assert.equal(metas[0]!.replyDirective, directive, "directive 照常保留");
 
   // 2) 纯图：mediaOnly 形态
   await beat(shardItem({ text: "", mediaOnly: "image" }));
-  assert.equal(metas[1]!.replyHint, undefined, "mediaOnly=image 不得透传 hint");
+  assert.equal(metas[1]!.replyHint, hint, "mediaOnly=image 照常透传 hint");
   assert.equal(metas[1]!.replyDirective, directive, "directive 照常保留");
 
   await beat(shardItem({ text: "", mediaOnly: "gif" }));
-  assert.equal(metas[2]!.replyHint, undefined, "mediaOnly=gif 不得透传 hint");
+  assert.equal(metas[2]!.replyHint, hint, "mediaOnly=gif 照常透传 hint");
 
   // 3) 引用含图
   await beat(shardItem({ quoted: { id: "9", nickname: "小Q", userId: "30001", text: "", images: ["inbound/b.jpg"] } }));
-  assert.equal(metas[3]!.replyHint, undefined, "引用含图不得透传 hint");
+  assert.equal(metas[3]!.replyHint, hint, "引用含图照常透传 hint");
 
   // 4) 纯文本 / 纯视频：hint 照常透传（视频不得被误判为图）
   await beat(shardItem({ text: "纯文本吐槽" }));
@@ -242,7 +241,7 @@ test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行
   assert.equal(finalizeRoundText(list, { ...base, routerDirective: undefined }), none, "undefined 零变化");
 
   const out = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句", routerDirective: "必须先用两三字极短反应起手" });
-  const hintLine = "回复参考建议，仅供参考、可按人设自由取舍：顺着吐槽接一句";
+  const hintLine = "消息关联与前情参考：顺着吐槽接一句";
   const directiveLine = "表达建议，不强制开口：必须先用两三字极短反应起手";
   assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与表达建议两行：\n${out}`);
   assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、表达建议行在后");
@@ -253,7 +252,7 @@ test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行
   assert.match(messages["round_router_directive"]!, /表达建议/, "必须为建议口吻");
   assert.match(messages["round_router_directive"]!, /不强制开口/, "必须显式声明不强制开口");
   const directiveOnly = finalizeRoundText(list, { ...base, routerDirective: "必须用短句" });
-  assert.ok(directiveOnly.includes("表达建议，不强制开口：必须用短句") && !directiveOnly.includes("回复参考建议"), "仅 directive 时只出表达建议行");
+  assert.ok(directiveOnly.includes("表达建议，不强制开口：必须用短句") && !directiveOnly.includes("消息关联与前情参考"), "仅 directive 时只出表达建议行");
 });
 
 test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {
@@ -263,20 +262,20 @@ test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=
   const none = finalizeRoundText(list, { ...base });
   assert.equal(finalizeRoundText(list, { ...base, routerReplyHint: "   " }), none, "空白 hint 零变化");
   assert.equal(finalizeRoundText(list, { ...base, routerReplyHint: undefined }), none, "undefined 零变化");
-  assert.ok(!none.includes("回复参考建议"), "无 hint 不得出现建议行");
+  assert.ok(!none.includes("消息关联与前情参考"), "无 hint 不得出现参考行");
 
   const withHint = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句" });
   const roundStart = withHint.indexOf('<system-reminder kind="round"');
   assert.ok(roundStart >= 0, "应生成 round 块");
   const roundBlock = withHint.slice(roundStart);
   assert.ok(
-    roundBlock.includes("回复参考建议，仅供参考、可按人设自由取舍：顺着吐槽接一句"),
-    `round 块应含建议行：${roundBlock}`,
+    roundBlock.includes("消息关联与前情参考：顺着吐槽接一句"),
+    `round 块应含参考行：${roundBlock}`,
   );
-  assert.match(messages["round_router_reply_hint"]!, /仅供参考/, "建议行必须显式声明仅供参考，避免被当成硬指令");
+  assert.match(messages["round_router_reply_hint"]!, /消息关联与前情参考/, "回注行须贴合拓扑 / 前情语义");
   assert.doesNotMatch(messages["round_router_reply_hint"]!, /[（）()]/, "围栏外建议行模板不得含圆括号");
   assert.equal(
-    withHint.split("\n").filter((line) => !line.startsWith("回复参考建议，")).join("\n"),
+    withHint.split("\n").filter((line) => !line.startsWith("消息关联与前情参考")).join("\n"),
     none,
     "除建议行外不得有任何其它差异",
   );
@@ -379,7 +378,7 @@ test("group-direct-round: 被 ignore 的旧拍绝不混入下一拍可用新消�
   assert.equal(r3.route, "speaker");
   assert.equal(speakerBatches.length, 1);
   assert.deepEqual(speakerBatches[0]!.map((m) => String(m.messageId)), ["4"]);
-  assert.deepEqual(speakerRefs[0]!.map((m) => String(m.messageId)), ["1", "2", "3"]);
+  assert.deepEqual(speakerRefs[0]!, [], "Speaker 零历史参考：此前 ignore 拍不再作为 referenceMessages 塞回");
   assert.equal(coord.pendingIgnoredCount("qq:group:100"), 0);
 
   // Buffer one ignored beat, then @ mention still only ships the @ beat as actionable
@@ -400,7 +399,7 @@ test("group-direct-round: 被 ignore 的旧拍绝不混入下一拍可用新消�
   });
   assert.equal(speakerBatches.length, 2);
   assert.deepEqual(speakerBatches[1]!.map((m) => String(m.messageId)), ["6"]);
-  assert.deepEqual(speakerRefs[1]!.map((m) => String(m.messageId)), ["5"]);
+  assert.deepEqual(speakerRefs[1]!, [], "Speaker 零历史参考：铺垫拍不再作为 referenceMessages 塞回");
   assert.equal(coord.pendingIgnoredCount("qq:group:100"), 0);
 });
 
@@ -455,7 +454,7 @@ test("group-direct-round: Router 与 Speaker 同源双域严格对齐 + 选项 A
   assert.equal(r2.route, "speaker");
   assert.deepEqual(routerInputs[1], { beat: ["4"], recent: ["1", "2", "3"] }, "Router 参考域与可用域零重叠");
   assert.deepEqual(speakerBatches[0]!.map((m) => String(m.messageId)), ["4"], "Speaker 主消息与 Router 本拍新消息逐条一致");
-  assert.deepEqual(speakerRefs[0]!.map((m) => String(m.messageId)), ["3"], "选项 A：已读水位 2 之前的参考条目被剔除");
+  assert.deepEqual(speakerRefs[0]!, [], "选项 A 已读水位 + 零参考域：Speaker 不收任何历史参考消息");
 
   // Beat 3: watermark already at 4 -> the whole reference window is already read, reference is empty.
   const r3 = await coord.handleGroupBeat({
@@ -1189,3 +1188,36 @@ test("group-direct-round: 结构化 ref 才查 OCR、正文假 ref 零请求、s
   assert.deepEqual(lookedRefs, []);
   assert.equal(sawReplyHintEnabled, false);
 });
+test("非对称双视野：Router 近窗拿满 20 条、Speaker 零历史参考（只拿本拍 ≤5 条），上游近窗缓冲 ≥ 25 条", async () => {
+  const stateSrc = readFileSync(join(REPO, "src/app/state.ts"), "utf8");
+  const cap = Number(/recentCap\s*=\s*\(\)\s*=>\s*(\d+)/.exec(stateSrc)?.[1] ?? 0);
+  assert.ok(cap >= 25, `上游近期消息缓冲容量须 ≥ 25（5 本拍 + 20 近窗），实际 ${cap}`);
+
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_060_000 });
+  const metas: Array<{ referenceMessages: readonly ChannelMessage[] }> = [];
+  const speakerBatches: ChannelMessage[][] = [];
+  const routerRecent: number[] = [];
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async (input) => {
+      routerRecent.push(input.recentContext.length);
+      return { route: "speaker", reason: "接梗" };
+    },
+    runSpeaker: async (_chatKey, batch, meta) => {
+      speakerBatches.push([...batch]);
+      metas.push({ referenceMessages: meta.referenceMessages });
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  const history = Array.from({ length: 25 }, (_, i) => msg(String(i + 1), `历史${i + 1}`));
+  await coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg("99", "新消息")], recentContext: history, mustAnswer: false });
+  assert.equal(routerRecent[0], 20, "Router 近窗纯文本背景拿满 20 条");
+  assert.deepEqual(metas[0]!.referenceMessages, [], "Speaker 零历史参考消息（绝不对 0 调 .slice(-0)）");
+  assert.deepEqual(speakerBatches[0]!.map((m) => m.messageId), ["99"], "Speaker 只收到本拍 ≤5 条新消息");
+});
+

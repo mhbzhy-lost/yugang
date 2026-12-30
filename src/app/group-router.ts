@@ -18,9 +18,12 @@ import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts
 /** 低思考档 reasoning_content + 单行 JSON 的余量；160 会被深度思考耗尽导致 content 为空。 */
 export const ROUTER_MAX_TOKENS = 512;
 export const ROUTER_TIMEOUT_MS = 15_000;
-export const ROUTER_RECENT_CONTEXT_MAX = 8;
+/** Router 近窗纯文本背景上限：Router 看 20 条，Speaker 零历史参考（非对称双视野，超视距前情由 hint 补齐）。 */
+export const ROUTER_RECENT_CONTEXT_MAX = 20;
 /** Actionable (new-message) domain cap shared by Router and Speaker: both sides see exactly the same <= X messages. */
-export const ROUTER_ACTIONABLE_MAX = 10;
+export const ROUTER_ACTIONABLE_MAX = 5;
+/** Speaker 参考域上限：0 = 发言层只拿本拍 ≤5 条新消息、零历史 `[参考消息]`；跨拍近窗前情统一由 5+20 视野的 Router 经 hint 补齐。 */
+export const SPEAKER_REFERENCE_MAX = 0;
 
 /** Minimal identity shape needed to dedupe / order a message domain (ChannelMessage and RecentChatMessage both satisfy it). */
 export interface GroupBeatDomainItem {
@@ -136,9 +139,7 @@ export interface RunGroupRouterInput {
   readonly snapshot: SocialSnapshot;
   readonly mustAnswer: boolean;
   readonly lastSelfLine?: { readonly text: string; readonly at: number };
-  /** 热配 routerReplyHint=true 时在 Router 输入末尾追加回复参考建议协议；省略 / false 时零字符注入。 */
-  readonly replyHintEnabled?: boolean;
-  /** 发言层近况信号行（非空时无论 replyHintEnabled 真假都按行追加在尾块；省略 / 全空白时零字符注入）。 */
+  /** 发言层近况信号行（非空时按行追加在尾块；省略 / 全空白时零字符注入）。 */
   readonly styleSignals?: readonly string[];
   readonly inflightSummary?: string;
   readonly messages: Readonly<Record<string, string>>;
@@ -169,8 +170,10 @@ function formatTime(at: number): string {
 
 const QUOTED_TEXT_MAX = 160;
 const SELF_LAST_TEXT_MAX = 80;
-/** Router 回复参考建议的码点硬上限（防模型偶尔写长失控）。 */
-const ROUTER_HINT_MAX = 120;
+/** Router hint 的码点硬上限（防模型偶尔写长失控；给消息拓扑 + 一句话超视距前情摘要留足余量）。 */
+const ROUTER_HINT_MAX = 150;
+/** Router directive 的码点硬上限（风格拐杖，仍按 120 收紧）。 */
+const ROUTER_DIRECTIVE_MAX = 120;
 const foldSafe = (s: string) => neutralizeControlTags(s).replace(/\s+/g, " ").trim();
 
 function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, string>>): string {
@@ -210,7 +213,6 @@ export function renderRouterUserPrompt(input: {
   readonly snapshot: SocialSnapshot;
   readonly mustAnswer: boolean;
   readonly lastSelfLine?: { readonly text: string; readonly at: number };
-  readonly replyHintEnabled?: boolean;
   readonly styleSignals?: readonly string[];
   readonly inflightSummary?: string;
   readonly messages: Readonly<Record<string, string>>;
@@ -257,9 +259,7 @@ export function renderRouterUserPrompt(input: {
     );
   }
   const signals = (input.styleSignals ?? []).filter((line) => line.trim().length > 0);
-  const tail: string[] = [];
-  if (input.replyHintEnabled === true) tail.push(requireMessage(messages, "router_reply_hint_instruction"));
-  tail.push(...signals);
+  const tail: string[] = [...signals];
   if (tail.length > 0) blocks.push(tail.join("\n"));
   return blocks.join("\n\n");
 }
@@ -272,6 +272,13 @@ function extractJsonObject(raw: string): string | undefined {
   const end = candidate.lastIndexOf("}");
   if (start < 0 || end <= start) return undefined;
   return candidate.slice(start, end + 1);
+}
+
+/** 未命中 styleGuardModels：directive 协议未拼入 Router systemPrompt，输出侧同样一律忽略 decision.directive（hint 常开不动）。 */
+export function stripRouterStyleDirective(decision: GroupRouterDecision): GroupRouterDecision {
+  if (decision.route !== "speaker" || decision.directive === undefined) return decision;
+  const { directive: _directive, ...rest } = decision;
+  return rest as GroupRouterDecision;
 }
 
 export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
@@ -292,12 +299,12 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
   }
   if (route === "speaker") {
     // hint（柔和建议）/ directive（强制硬要求）均为可选：非字符串 / 空串 / 清洗后为空一律静默省略，绝不因缺字段判整条 JSON 非法。
-    const pick = (value: unknown): string | undefined => {
-      const text = typeof value === "string" ? Array.from(foldSafe(value)).slice(0, ROUTER_HINT_MAX).join("").trim() : "";
+    const pick = (value: unknown, max: number): string | undefined => {
+      const text = typeof value === "string" ? Array.from(foldSafe(value)).slice(0, max).join("").trim() : "";
       return text.length > 0 ? text : undefined;
     };
-    const hint = pick(obj.hint);
-    const directive = pick(obj.directive);
+    const hint = pick(obj.hint, ROUTER_HINT_MAX);
+    const directive = pick(obj.directive, ROUTER_DIRECTIVE_MAX);
     return { route, reason, ...(hint ? { hint } : {}), ...(directive ? { directive } : {}) };
   }
   if (route === "worker" || route === "draw") {
@@ -370,7 +377,6 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     snapshot: input.snapshot,
     mustAnswer: input.mustAnswer,
     ...(input.lastSelfLine ? { lastSelfLine: input.lastSelfLine } : {}),
-    ...(input.replyHintEnabled === true ? { replyHintEnabled: true } : {}),
     ...(input.styleSignals !== undefined ? { styleSignals: input.styleSignals } : {}),
     ...(input.inflightSummary !== undefined ? { inflightSummary: input.inflightSummary } : {}),
     messages: input.messages,

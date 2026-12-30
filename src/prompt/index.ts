@@ -28,6 +28,7 @@ const AGENT_FILES = [
   "draw-model-guides.md",
   "speaker/system.md",
   "group-router/system.md",
+  "group-router/style-guard.md",
   "worker/system.md",
   "worker/tools.json",
   "worker/research-tools.json",
@@ -87,6 +88,8 @@ export interface PromptSet {
   conduct: { groupStandard: string; groupUncensored: string };
   /** 表达禁忌（去模板腔与 AI 味）：仅群聊会话注入 anti_cliche section。 */
   antiCliche: string;
+  /** 弱模型静态拐杖（prompt/style-guard.md）：仅群聊且主模型命中 styleGuardModels 时注入 style_guard section。 */
+  styleGuard: string;
   /** 记忆抽取提示词（换页后台异步抽取用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
   memoryExtract: string;
   /** 记忆去重与矛盾更新裁判提示词（压缩链路用），含 {{pairs}}。 */
@@ -101,6 +104,8 @@ export interface PromptSet {
   groupProfile: string;
   /** 群聊无状态薄 Router 提示词（agents/group-router/system.md）。 */
   groupRouter: string;
+  /** Router `directive` 协议（agents/group-router/style-guard.md）：仅命中 styleGuardModels 的群动态拼到 Router systemPrompt 末尾。 */
+  groupRouterStyleGuard: string;
   /** 运维书：管理工具（模型切换 / 重启）的使用约束，仅主人私聊注入。 */
   ops: string;
   /** 手工维护的人物档，常驻 section。 */
@@ -145,6 +150,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
       groupUncensored: read(join(root, "conduct", "group-uncensored.md")),
     },
     antiCliche: read(join(root, "anti-cliche.md")),
+    styleGuard: read(join(root, "style-guard.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
     memoryReconcile: read(join(root, "memory-reconcile.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
@@ -152,6 +158,7 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     slangWikiEnrich: read(join(root, "slang-wiki-enrich.md")),
     groupProfile: read(join(root, "group-profile.md")),
     groupRouter: readAgent(join(agentsRoot, "group-router", "system.md")),
+    groupRouterStyleGuard: readAgent(join(agentsRoot, "group-router", "style-guard.md")),
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
     memeTags: loadWordList(join(root, "meme-tags.md")),
@@ -409,6 +416,7 @@ export function parseDrawModelGuides(text: string, path = "draw-model-guides.md"
 export function auditPrompts(root: string): { file: string; bytes: number; sha256: string }[] {
   const files = [
     "anti-cliche.md",
+    "style-guard.md",
     "conduct/group-standard.md",
     "conduct/group-uncensored.md",
     "ops.md",

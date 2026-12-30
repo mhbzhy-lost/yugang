@@ -109,17 +109,16 @@ test("conciseReplyProbability：0–1 原样生效（0 关闭、1 必推），<0
   assert.equal(loadWith({ conciseReplyProbability: "0.7" }).config.conciseReplyProbability, 0.7, "数字串兼容");
 });
 
-test("routerReplyHint：缺省 false，true/false 原样生效，非布尔拦截并回落缺省", () => {
-  assert.equal(loadWith({}).config.routerReplyHint, false);
-  for (const ok of [true, false]) {
-    const { config, problems } = loadWith({ routerReplyHint: ok });
-    assert.equal(config.routerReplyHint, ok);
-    assert.deepEqual(problems.filter((p) => p.includes("routerReplyHint")), []);
-  }
-  for (const bad of ["true", 1, null, {}, []]) {
-    const { config, problems } = loadWith({ routerReplyHint: bad });
-    assert.equal(config.routerReplyHint, false, JSON.stringify(bad));
-    assert.ok(problems.some((p) => p.includes("routerReplyHint")), `${JSON.stringify(bad)}: ${problems.join(";")}`);
+test("routerReplyHint 已退役：hint 常驻常开，受控字段与缺省一并移除，存量键只给温和告警不拒启", () => {
+  assert.equal("routerReplyHint" in loadWith({}).config, false, "缺省配置不再有该键");
+  for (const stale of [true, false, "true", 1, null, {}, []]) {
+    const { config, source, problems } = loadWith({ routerReplyHint: stale });
+    assert.equal(source, "file", "存量键不得导致拒启");
+    assert.equal("routerReplyHint" in config, false, JSON.stringify(stale));
+    assert.ok(
+      problems.some((p) => p.includes("routerReplyHint 已随 hint 常驻常开下线")),
+      `${JSON.stringify(stale)}: ${problems.join(";")}`,
+    );
   }
 });
 

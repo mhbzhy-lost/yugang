@@ -51,6 +51,7 @@ const AGENT_FILES = [
   "draw-model-guides.md",
   "speaker/system.md",
   "group-router/system.md",
+  "group-router/style-guard.md",
   "worker/system.md",
   "worker/tools.json",
   "worker/research-tools.json",
@@ -1160,4 +1161,12 @@ test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承�
   for (const token of ["ignore", "speaker", "worker", "draw", "JSON"]) {
     assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
+  // hint 常驻常开：协议沉淀进基础 prompt；directive 仍归 styleGuardModels（style-guard.md）
+  assert.ok(prompts.groupRouter.includes("## 可选字段 hint"), "基础 group-router/system.md 应常驻 hint 协议");
+  for (const token of ["[输出建议]", "[发言层近况]", "directive"]) {
+    assert.equal(prompts.groupRouter.includes(token), false, `基础 group-router/system.md 不得再承载 ${token} 协议`);
+  }
+  assert.ok(prompts.groupRouterStyleGuard.includes("[发言层近况]"), "style-guard.md 应承载 directive 协议");
+  assert.ok(prompts.groupRouterStyleGuard.includes("directive"), "style-guard.md 应说明 directive 字段");
+  assert.ok(prompts.styleGuard.includes("40 字"), "prompt/style-guard.md 应承载弱模型静态字数拐杖");
 });

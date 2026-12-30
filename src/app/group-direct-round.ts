@@ -1,7 +1,7 @@
 /**
  * 群聊单轨直接协调器（Thin Router → 7-Tool Multimodal Speaker / One-Shot Worker）：
  * - 统一无开关单轨，所有群聊拍先经一次性薄 Router 判 `ignore` / `speaker` / `worker`；
- * - 显式有界 `pendingIgnored` 缓冲接住连续 `ignore` 拍（上限 `min(freeBatchMax, ROUTER_RECENT_CONTEXT_MAX)`），仅用于无水位兼容与计数，绝不再平铺进下一拍的可用新消息域；
+ * - 显式有界 `pendingIgnored` 缓冲接住连续 `ignore` 拍（上限 `min(freeBatchMax, ROUTER_RECENT_CONTEXT_MAX)`），仅保留计数接口兼容，绝不再平铺进下一拍的可用新消息域、也绝不再作为 `referenceMessages` 塞回 Speaker；
  * - Router 判 `worker` 时共用 `WorkerHostDeps.inFlightLocks` 单飞锁；撞锁一律 fail-open 放行 `speaker`，绝不向群发 busy 刷屏；
  * - 自由拍按概率分流纯闲聊 `speaker` 或后台 `worker` 寻素材回注。
  */
@@ -10,14 +10,13 @@ import { orderByArrival } from "../channel/types.ts";
 import { mentionTargetsOf, nameText } from "../channel/model-input.ts";
 import { mergeBypassPayloads } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
-import { IMAGE_REF_PATTERN } from "../qq/round-images.ts";
 import type { SocialSnapshot } from "@yugang/context";
 import type { OcrClassification } from "../media/ocr.ts";
 import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
 import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
-import { ROUTER_RECENT_CONTEXT_MAX, sliceGroupBeatDomains } from "./group-router.ts";
+import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
 export interface GroupDirectWorkerRequest {
@@ -63,6 +62,8 @@ export interface GroupDirectCoordinatorDeps {
   readonly messages: () => Readonly<Record<string, string>>;
   readonly freeBatchMax: (chatKey: string) => number;
   readonly inflightSummary?: (chatKey: string) => string;
+  /** 该群是否允许消费 Router 的 `directive`（未命中 styleGuardModels 时恒 false）；缺省允许以兼容纯协调器单测。 */
+  readonly styleDirectiveAllowed?: (chatKey: string) => boolean;
   readonly runRouter: (input: {
     readonly chatKey: string;
     readonly beatMessages: readonly RouterMessageLine[];
@@ -223,23 +224,6 @@ function overlapsDomain(item: ChannelMessage, domain: readonly ChannelMessage[])
     || (m.arrivalSeq !== undefined && item.arrivalSeq !== undefined && m.arrivalSeq === item.arrivalSeq));
 }
 
-/**
- * 本拍可用新消息是否带图（入站图、引用图、纯媒体形态或正文图片占位符）；纯视频不算图。
- *
- * 自由拍 shard 路径（`src/app/rounds.ts`）把 `EngageShardItem[]` 强转成 `ChannelMessage[]` 传进来，
- * 而 `EngageShardItem` 没有 `images` 字段：图只出现在 `mediaOnly` / `quoted.images` /
- * 正文 `[图片 inbound/…]` 占位符里，三者都必须识别，否则含图拍会漏判而透传 Router hint。
- */
-function beatHasImages(messages: readonly ChannelMessage[]): boolean {
-  return messages.some((m) => {
-    if ((m.images?.length ?? 0) > 0) return true;
-    if ((m.quoted?.images?.length ?? 0) > 0) return true;
-    if (Boolean(m.mediaOnly)) return true;
-    // IMAGE_REF_PATTERN 自带 g 标志：不复用 .test()（会推进 lastIndex 造成跨消息漏判），改用 search（规范保存并复位 lastIndex）
-    return typeof m.text === "string" && m.text.search(IMAGE_REF_PATTERN) >= 0;
-  });
-}
-
 const ROUTER_OCR_MAX_REFS = 4;
 const ROUTER_OCR_WAIT_MS = 300;
 
@@ -319,13 +303,15 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
   ): Promise<GroupBeatOutcome> => {
     const buffered = pendingIgnored.get(chatKey) ?? [];
     pendingIgnored.delete(chatKey);
-    // Option A: same-window dedupe by the Speaker read watermark; without a watermark fall back to buffered + reference.
-    const referenceMax = Math.max(1, ROUTER_RECENT_CONTEXT_MAX);
-    const speakerReference = speakerSeenSeq !== undefined
-      ? reference.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq)
-      : dedupeAndCap(buffered, reference, Number.MAX_SAFE_INTEGER)
-        .filter((m) => !overlapsDomain(m, actionable))
-        .slice(-referenceMax);
+    // 非对称双视野：Speaker 只拿本拍 ≤5 条新消息、零历史参考消息；跨拍近窗前情统一由 5+20 视野的 Router 经 hint 补齐。
+    // 严格短路：SPEAKER_REFERENCE_MAX 为 0 时直接给空数组，绝不对 0 调 .slice(-0)（那会返回整个数组）。
+    const speakerReference: readonly ChannelMessage[] = SPEAKER_REFERENCE_MAX > 0
+      ? (speakerSeenSeq !== undefined
+          ? reference.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq)
+          : dedupeAndCap(buffered, reference, Number.MAX_SAFE_INTEGER)
+            .filter((m) => !overlapsDomain(m, actionable))
+        ).slice(-SPEAKER_REFERENCE_MAX)
+      : [];
 
     if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);
     if (replyDirective) log(`${chatKey} Router directive: ${replyDirective}`);
@@ -457,8 +443,10 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         return { route: "worker", reason: decision.reason, task: decision.task, workerDone };
       }
 
-      const replyHint = decision.route === "speaker" && decision.hint && !beatHasImages(actionable) ? decision.hint : undefined;
-      const replyDirective = decision.route === "speaker" && decision.directive ? decision.directive : undefined;
+      const directiveAllowed = deps.styleDirectiveAllowed?.(chatKey) !== false;
+      // hint 常驻常开：带图拍同样放行（只给纯文本拓扑与超视距前情，不猜画面）
+      const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
+      const replyDirective = directiveAllowed && decision.route === "speaker" && decision.directive ? decision.directive : undefined;
       return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective);
     },
 

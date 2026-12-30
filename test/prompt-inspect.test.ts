@@ -160,7 +160,7 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
   const names = ["默认", ...Object.keys(prompts.personas)];
   assert.equal(names.length, 10);
   const matrix = await Promise.all(names.flatMap((persona) => (["group", "private"] as const).map(async (kind) => {
-    const report = await inspectInitialSessionPrompt({ kind, persona, includeRemind: false });
+    const report = await inspectInitialSessionPrompt({ kind, persona, includeRemind: false, styleGuard: true });
     return { persona, kind, report };
   })));
   for (const { persona, kind, report } of matrix) {
@@ -175,12 +175,20 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
     if (kind === "group") {
       assert.ok(report.collapsed.sections.some((s) => s.key === "conduct"), `${label}：群聊应包含 conduct section`);
       assert.ok(report.collapsed.sections.some((s) => s.key === "anti_cliche"), `${label}：群聊应包含 anti_cliche section`);
+      assert.ok(report.collapsed.sections.some((s) => s.key === "style_guard"), `${label}：群聊应包含 style_guard section`);
     } else {
       assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, `${label}：私聊不得包含 conduct section`);
       assert.equal(report.collapsed.sections.some((s) => s.key === "anti_cliche"), false, `${label}：私聊不得包含 anti_cliche section`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "style_guard"), false, `${label}：私聊不得包含 style_guard section`);
     }
     assert.equal(report.collapsed.sections.some((s) => /engage/i.test(s.key)), false, `${label}：不得出现独立 engage section`);
   }
+
+  // 强模型（未命中 styleGuardModels）：群聊零 anti_cliche / style_guard，仅靠静态 prompt 发挥
+  const strong = await inspectInitialSessionPrompt({ kind: "group", persona: "默认", includeRemind: false });
+  assert.equal(strong.collapsed.sections.some((s) => s.key === "anti_cliche"), false, "未命中 styleGuardModels：群聊不注入 anti_cliche");
+  assert.equal(strong.collapsed.sections.some((s) => s.key === "style_guard"), false, "未命中 styleGuardModels：群聊不注入 style_guard");
+  assert.equal(strong.route.styleGuard, false, "route.styleGuard 应为 false");
 });
 
 test("root 路由审查视图与建会话同口径：套用 sessionToolChangeFor 剔除私聊专属 config，零 group_chat_exposes_private_tools", async () => {
@@ -226,13 +234,14 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
 
 test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变、私聊 ops / 记忆隔离、memory 置于 watched 之后（绝对最末）", async () => {
   const [freeStd, legacyStd, freeUnc, priv, privNoMaster, withMemAndWatch] = await Promise.all([
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: false }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", uncensored: false }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: true }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: false, styleGuard: true }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", uncensored: false, styleGuard: true }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: true, styleGuard: true }),
     inspectInitialSessionPrompt({ kind: "private", memoryPublic: defaultMemoryFixture() }),
     inspectInitialSessionPrompt({ kind: "private", master: null }),
     inspectInitialSessionPrompt({
       kind: "group",
+      styleGuard: true,
       watched: defaultWatchedFixture(),
       memoryPublic: defaultMemoryFixture(),
       withMemoryRecall: true,
@@ -271,8 +280,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.ok(memSections.includes("watched"), "应包含 watched section");
   assert.deepEqual(
     memSections,
-    ["runtime", "people", "conduct", "anti_cliche", "persona", "group_profile", "watched", "memory"],
-    `群聊 section 顺序应为 runtime → people → conduct → anti_cliche → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
+    ["runtime", "people", "conduct", "anti_cliche", "style_guard", "persona", "group_profile", "watched", "memory"],
+    `群聊 section 顺序应为 runtime → people → conduct → anti_cliche → style_guard → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
@@ -281,8 +290,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   );
   assert.deepEqual(
     freeUnc.collapsed.sections.map((s) => s.key),
-    ["runtime", "people", "conduct", "anti_cliche", "persona", "group_profile"],
-    "无 watched/memory 时群聊拼 runtime → people → conduct → anti_cliche → persona → group_profile",
+    ["runtime", "people", "conduct", "anti_cliche", "style_guard", "persona", "group_profile"],
+    "无 watched/memory 时群聊拼 runtime → people → conduct → anti_cliche → style_guard → persona → group_profile",
   );
   assert.deepEqual(
     priv.collapsed.sections.map((s) => s.key),

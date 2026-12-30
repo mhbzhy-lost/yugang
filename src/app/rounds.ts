@@ -27,7 +27,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { createGroupDirectCoordinator } from "./group-direct-round.ts";
-import { runGroupRouter, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX } from "./group-router.ts";
+import { runGroupRouter, stripRouterStyleDirective, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX } from "./group-router.ts";
 import { renderReferenceBlock, type ReferenceMessageItem } from "./group-reference.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
@@ -126,7 +126,7 @@ const ANSWER_WAIT_MS = 60_000;
 /** 干涸游标（convKey → 各维度上次触发 hint 时的出站计数）：触发后从当前出站计数重新起算，绝不连炸。 */
 const pacingHintCursors = new Map<string, PacingHintCursors>();
 
-/** routerReplyHint=true 自由拍：Router 侧预判的节奏 / 口癖计划（chatKey → 计划）；Speaker 真正开口时消费结算，Router 判 ignore / worker 即丢弃。 */
+/** 命中 styleGuardModels 的自由拍：Router 侧预判的节奏 / 口癖计划（chatKey → 计划）；Speaker 真正开口时消费结算，Router 判 ignore / worker 即丢弃。 */
 const pendingRouterPacing = new Map<string, RoundPacingPlan>();
 
 export interface SubmitRoundInput {
@@ -179,9 +179,9 @@ export interface SubmitRoundInput {
   mediaRefs?: readonly string[];
   /** 本轮被引用消息原话（`quotedTextOfRound`，answer 轮取触发消息的引用、shard 轮取各条引用去重）：登记为 roundQuotedTextOf、轮 finally 清理。 */
   quotedText?: string;
-  /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
+  /** Router 消息拓扑 / 超视距前情参考（hint 常驻常开，本拍 Router 给出非空 hint 时并入 round 块）。 */
   routerReplyHint?: string;
-  routerDirective?: string; // Router 强制硬要求（热配 routerReplyHint=true 且本拍确有机械信号、Router 给出非空 directive 时独立成行并入 round 块）
+  routerDirective?: string; // Router 表达建议（仅命中 styleGuardModels 且本拍确有机械信号、Router 给出非空 directive 时独立成行并入 round 块）
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -229,6 +229,8 @@ export interface RoundEngineDeps {
   /** 全局唯一 OCR 缓存封装的查询回调（Speaker 内联分流与 Router 摘要共享）。 */
   lookupOcr?: (realPath: string) => Promise<OcrClassification | undefined>;
   lookupRouterOcr?: (chatKey: string, ref: string, waitMs: number) => Promise<OcrClassification | undefined>;
+  /** 该群 Speaker 主模型是否命中 styleGuardModels：命中才启用 Router 动态节奏纠偏与 `directive` 协议（缺省 false = 全部关闭）。 */
+  isStyleGuardModelOf?: (chatKey: string) => boolean;
 }
 
 export interface RoundEngine {
@@ -1340,22 +1342,27 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     drawEnabled: () => drawEnabledOf?.() !== false,
     now: replayNow,
     runRouter: async (input) => {
-      const plan = !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), pacingOf: (persona) => personaPacingOf(getFish().prompts, persona), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
+      // hint 常驻常开（协议已沉淀进 agents/group-router/system.md）；directive 与动态节奏纠偏归冷启 styleGuardModels
+      const styleGuardOn = deps.isStyleGuardModelOf?.(input.chatKey) === true;
+      const routerPrompts = getFish().prompts;
+      const plan = styleGuardOn && !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), pacingOf: (persona) => personaPacingOf(getFish().prompts, persona), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
       if (plan) pendingRouterPacing.set(input.chatKey, plan);
       const decision = await runGroupRouter({
         ...input,
-        ...(fishConfig().config.routerReplyHint === true ? { replyHintEnabled: true } : {}),
         ...(plan ? { styleSignals: formatRouterStyleSignals({ pacing: plan.pacing, catchphrase: plan.catchphrase, catchphrases: plan.catchphrases, messages: input.messages }) } : {}),
-        systemPrompt: getFish().prompts.groupRouter,
+        systemPrompt: styleGuardOn
+          ? [routerPrompts.groupRouter, routerPrompts.groupRouterStyleGuard].join("\n\n")
+          : routerPrompts.groupRouter,
         candidates: subagentRefsOfChain(resolveRouterModelChain(modelsForChat(input.chatKey))),
         circuit: modelCircuit,
         models,
       });
       if (plan && decision.route !== "speaker") pendingRouterPacing.delete(input.chatKey);
-      return decision;
+      return styleGuardOn ? decision : stripRouterStyleDirective(decision);
     },
     onRouterUsage: (chatKey, entry) => recordRouterUsage?.(chatKey, entry),
     ...(deps.lookupRouterOcr ? { lookupOcr: deps.lookupRouterOcr } : {}),
+    styleDirectiveAllowed: (chatKey) => deps.isStyleGuardModelOf?.(chatKey) === true,
     runSpeaker: async (chatKey, batch, meta) => {
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {

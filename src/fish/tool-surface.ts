@@ -8,6 +8,7 @@ import { LiveDoc, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { SubagentModelRef } from "../subagents/types.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import { requireMessage } from "../prompt/index.ts";
+import { isStyleGuardModel } from "../fish-config.ts";
 import { recordTurnSecret } from "../egress/absorb.ts";
 import { REJECTION_CODES } from "../egress/policy.ts";
 import { BASE_SANDBOX_TOOL_NAMES } from "../tools/sandbox-shared.ts";
@@ -129,6 +130,12 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.capabilitiesOf ? { capabilitiesOf: options.capabilitiesOf } : {}),
     ...(options.modelsPath === undefined ? {} : { modelsPath: options.modelsPath }),
     ...(options.chatKeyOf ? { chatKeyOf: options.chatKeyOf } : {}),
+    // 弱模型拐杖门控（styleGuardModels）：命中才启用 say_words 的自由拍字数 / 段数硬上限与机械拆气泡
+    isStyleGuardModelOf: (convKey) => {
+      const chatKey = options.chatKeyOf?.(convKey);
+      const model = (chatKey ? options.modelForChat?.(chatKey)?.model : undefined) ?? options.model;
+      return isStyleGuardModel(options.styleGuardModels?.() ?? [], model?.provider, model?.modelId);
+    },
     // say_* 校验主动 @ 的目标（`/关注` 命令的名单校验由宿主 runtime 直接注入命令路由，不再经工具面）
     ...(options.groupMembersOf ? { groupMembersOf: options.groupMembersOf, membersOf: options.groupMembersOf } : {}),
     // 远程生图（draw_remote）：热配置现读 + 适配器本体 + 异步投递与停机信号；wanImage 通道留给 wan_gif（视频转 GIF）

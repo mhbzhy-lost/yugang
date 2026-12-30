@@ -203,6 +203,8 @@ export interface ToolPackageDeps {
   modelsPath?: string;
   /** conversationId → 原始 chatKey（不带人格后缀）；config 工具用它判定「会话为主人私聊」，缺省时 fail closed。 */
   chatKeyOf?: (conversationId: string) => string | undefined;
+  /** conversationId → 该会话主模型是否命中 styleGuardModels（缺省 true 以兼容纯工具单测；生产 / 回放由 tool-surface 恒注入真实判定）。 */
+  isStyleGuardModelOf?: (conversationId: string) => boolean;
   /** 会话 → 群成员名单；say_* 用它校验主动 @ 的目标真的在群里。 */
   groupMembersOf?: (conversationId: string) => Promise<{ nickname: string; userId: string }[]>;
   /** 百炼 Token Plan Wan 通道（models.wan_image）：密钥只在内存中使用；wan_gif（视频转 GIF）消费，远程静态生图已收归 draw_remote。 */

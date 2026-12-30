@@ -5,7 +5,7 @@
  * 逐 section 与工具集做精确 diff，产出 match / drift 判定与 firstDiff 定位。
  */
 import { isPrivateChatKey } from "../../channel/address.ts";
-import { isUncensoredModel, type EngagementMode } from "../../fish-config.ts";
+import { isStyleGuardModel, isUncensoredModel, type EngagementMode } from "../../fish-config.ts";
 import { MEMORY_SNAPSHOT_SCHEMA } from "../../store.ts";
 import { extractDurablePromptFromDb, readDbInspectFixtures } from "./db.ts";
 import { inspectInitialSessionPrompt, sha256Short } from "./inspect.ts";
@@ -119,6 +119,19 @@ export async function calibratePromptFromDb(
     uncensored = false;
   }
 
+  let styleGuard: boolean;
+  if (options.styleGuard !== undefined) {
+    styleGuard = options.styleGuard;
+  } else if (fixtures.agentModel?.provider && options.styleGuardModels && options.styleGuardModels.length > 0) {
+    styleGuard = isStyleGuardModel(
+      options.styleGuardModels,
+      fixtures.agentModel.provider,
+      fixtures.agentModel.modelId,
+    );
+  } else {
+    styleGuard = false;
+  }
+
   let engageMode: EngagementMode;
   if (options.engageMode) {
     engageMode = options.engageMode;
@@ -149,6 +162,7 @@ export async function calibratePromptFromDb(
     persona: extracted.persona ?? fixtures.persona,
     engageMode,
     uncensored,
+    styleGuard,
     stage,
     ...(options.master !== undefined ? { master: options.master } : {}),
     ...(options.promptRoot ? { promptRoot: options.promptRoot } : {}),

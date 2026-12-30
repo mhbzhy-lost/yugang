@@ -15,7 +15,8 @@
 
 ## 分层拼接（稳定度递减）
 
-- **群聊 Speaker**：`runtime`（`agents/speaker/system.md`）→ `people` → `conduct`（`group-standard` / `group-uncensored`）→ `anti_cliche`（`anti-cliche.md`）→ `persona`（单文件 `personas/<名>.md`）→ `group_profile` → `watched` → `memory`
+- **群聊 Speaker**：`runtime`（`agents/speaker/system.md`）→ `people` → `conduct`（`group-standard` / `group-uncensored`）→ `anti_cliche`（`anti-cliche.md`）→ `style_guard`（`style-guard.md`）→ `persona`（单文件 `personas/<名>.md`）→ `group_profile` → `watched` → `memory`；`anti_cliche` 与 `style_guard` 仅在主模型命中冷启 `styleGuardModels` 时注入。
+- **Router 可选字段**：`hint`（本拍消息拓扑解缠 + 超视距前情摘要）常驻 `agents/group-router/system.md`，不受任何开关限制；`directive` 单独放 `agents/group-router/style-guard.md`，仅命中冷启 `styleGuardModels` 时拼到 Router systemPrompt 末尾。
 - **主人私聊**：`runtime` → `people` → `ops` → `persona` → `watched`
 - **好友私聊**：`runtime` → `people` → `persona` → `watched`
 
@@ -26,6 +27,7 @@
 | `agents/speaker/system.md` | Speaker / 主鱼极简运行时协议（场域与出口、输入标签与信任边界、沉默 `[潜水]` 边界、安全红线） |
 | `conduct/group-standard.md` / `group-uncensored.md` | 群聊尺度规则（两份互斥，按冷启 `uncensoredModels` 判定） |
 | `anti-cliche.md` | 表达禁忌（去模板腔与 AI 味），仅群聊注入 `anti_cliche` section |
+| `style-guard.md` | 弱模型静态拐杖（自由拍字数 / 切段 / 看完就接话），仅命中 `styleGuardModels` 的群注入 `style_guard` section |
 | `personas/<名>.md` | 10 份单文件报告式人格档案（含 `默认.md`） |
 | `ops.md` | 主人私聊运维工具 `config` 使用约束 |
 | `people.md` | 静态人物档（主人与基础关系） |

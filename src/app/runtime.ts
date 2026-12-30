@@ -39,7 +39,7 @@ import { createMemoryPublicizer } from "../memory/approval.ts";
 import { createWeeklyModule } from "../records/weekly.ts";
 import { createSlangModule, tryOpenSlangStore } from "../slang/runtime.ts";
 import { createMemeSuggestEnricher, MemeSuggestCache } from "../media/meme-suggest.ts";
-import { createBootRuntime, resolveDeepSeekSearchKey } from "./boot.ts";
+import { createBootRuntime, isStyleGuardForChat, resolveDeepSeekSearchKey } from "./boot.ts";
 import { createLifecycle } from "./lifecycle.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
@@ -220,6 +220,7 @@ const roundEngine = createRoundEngine({
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey), workerHostOf: () => workerHost, asyncJobsOf: () => asyncJobsModule, recordRouterUsage: (chatKey, entry) => recordSubagentUsage(chatKey, entry, "router"), drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
   lookupOcr: (realPath) => ocrCache.get(realPath, { waitMs: 300, onDemand: false }),
   lookupRouterOcr: createFencedOcrLookup({ cache: ocrCache, mediaRoot: state.config.mediaRoot, sandboxRoot: state.config.sandboxRoot, waitMs: 300, onDemand: false }),
+  isStyleGuardModelOf: (chatKey) => isStyleGuardForChat(chatKey),
 });
 // 群 / 好友撤回 → 轮引擎与私聊待合并队列同步剔除该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
 state.setRecallScrubHook((chatKey, messageId) => {

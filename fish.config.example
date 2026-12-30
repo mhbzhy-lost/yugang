@@ -89,6 +89,8 @@
   "drawMainBackend": "anima3.8b-wan",
   "_uncensoredModels": "注释：群聊开放尺度标准（conduct/group-uncensored.md）命中的主模型列表，冷启配置，改完需重启生效；支持 provider/modelId、provider/* 或 provider，缺省 []（未命中走默认 conduct/group-standard.md）",
   "uncensoredModels": [],
+  "_styleGuardModels": "注释：启用弱模型拐杖（anti_cliche + style_guard section、Router 动态节奏纠偏与 directive、say_words 自由拍字数/切段机械规则）的主模型列表，冷启配置，改完需重启生效；支持 provider/modelId、provider/* 或 provider，缺省 []（未命中的强模型全部关闭，仅靠静态 prompt）",
+  "styleGuardModels": [],
   "drawRemote": {
     "enabled": true,
     "provider": "qwen",
@@ -136,6 +138,4 @@
   "_privateWhitelist": "注释：允许私聊的非主人 QQ 号白名单（纯数字字符串数组，缺省 []，热生效不重启）。白名单好友私聊走独立会话与好友场景模板（不含运维手册）、仅开放基础聊天与理解回溯 8 个工具及 /help /new /人格 命令，绝不提权为主人"
   , "repeatEcho": true
   , "_repeatEcho": "注释：群聊机械复读（+1）彩蛋总开关（缺省 true，热生效）。两位不同群友严格相邻发同一条短纯文本（≤40 字、无图/语音/@/链接/命令）时延迟 5 秒机械复读一次；关掉后等待中的延迟发送一并取消"
-  , "routerReplyHint": false
-  , "_routerReplyHint": "注释：Router 放行 speaker 时是否附带温和回复参考建议（缺省 false，热生效，关闭态对 Router 与 Speaker 输入零字符影响）。开启后 Router 额外输出 hint 字段，Speaker 轮尾 round 块多一行回复参考建议，仅作温和建议"
 }

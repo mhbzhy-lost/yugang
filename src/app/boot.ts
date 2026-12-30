@@ -24,7 +24,7 @@ import { loadDefaultMessages } from "../prompt/index.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { loadActiveWatches } from "../qq/watch-state.ts";
 import { engageModeOf } from "../channel/engage-mode.ts";
-import { compactTokenLimitOf, isChatDrawEnabled } from "../fish-config.ts";
+import { compactTokenLimitOf, isChatDrawEnabled, isStyleGuardModel } from "../fish-config.ts";
 import { makeReminderTask } from "../tools/remind/task.ts";
 import type { RoundTrigger } from "../tools/types.ts";
 import type { AsyncJobCoordinator } from "./async-jobs.ts";
@@ -156,6 +156,15 @@ export interface BootRuntimeDeps {
   ehGroups?: ReadonlySet<string>;
 }
 
+/** styleGuardModels 冷启冻结快照（createBootRuntime 起跑时写入；未起跑 = 空数组 = 全部拐杖关闭）。 */
+let styleGuardModelsAtBoot: readonly string[] = [];
+
+/** 判定某群当前 Speaker 主模型是否命中 styleGuardModels：命中才启用弱模型拐杖（静态 section + Router 动态纠偏 + say_words 机械规则）。 */
+export function isStyleGuardForChat(chatKey: string): boolean {
+  const active = effectiveMainForChat(chatKey) ?? modelsForChat(chatKey).main;
+  return isStyleGuardModel(styleGuardModelsAtBoot, active.providerId, active.modelId);
+}
+
 export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
   const { runtimeRegistry, chatKeyFor, roundView, asyncJobs, onFishOpened } = deps;
   let embedUsageSeq = 0;
@@ -206,6 +215,8 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
 
     // uncensoredModels 跟随模型生效，启动时冻结快照，改配置需重启生效
     const uncensoredModelsAtBoot = [...fishConfig().config.uncensoredModels];
+    // styleGuardModels 同样冷启冻结：命中才启用弱模型拐杖，改配置需重启生效
+    styleGuardModelsAtBoot = [...fishConfig().config.styleGuardModels];
 
     // 异步出图成功直发（draw_remote 与 dispatch_draw 共用同一条出口）：fish.enqueue 记 fish.outbound + 立即 drain；停机信号共用 drawRemoteAbort
     const deliverDrawnOutbound: NonNullable<FishOptions["deliverOutbound"]> = async (conversationId, payloads) => {
@@ -284,6 +295,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         maxSeconds: fishConfig().config.video.audioMaxSeconds,
       }),
       uncensoredModels: () => uncensoredModelsAtBoot,
+      styleGuardModels: () => styleGuardModelsAtBoot,
       ttsOf: (conversationId) => {
         const chatKey = chatKeyFor(conversationId);
         if (chatKey !== undefined && registry.forChatKey(chatKey)?.capabilities.voice === false) return undefined;

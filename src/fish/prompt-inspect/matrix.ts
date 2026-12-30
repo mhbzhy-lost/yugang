@@ -38,6 +38,10 @@ export async function inspectPromptMatrix(options?: {
       opts: { kind: "group", engageMode: "free", uncensored: true, stage: "fresh", promptRoot, master },
     },
     {
+      label: "群(free/styleGuard/fresh)",
+      opts: { kind: "group", engageMode: "free", uncensored: false, styleGuard: true, stage: "fresh", promptRoot, master },
+    },
+    {
       label: "私聊(standard/fresh)",
       opts: { kind: "private", engageMode: "legacy", uncensored: false, stage: "fresh", promptRoot, master },
     },
@@ -70,6 +74,7 @@ export async function inspectPromptMatrix(options?: {
       persona: report.route.effectivePersona,
       engageMode: report.route.engageMode,
       uncensored: report.route.uncensored,
+      styleGuard: report.route.styleGuard,
       stage: report.route.stage,
       totalChars: report.collapsed.totalChars,
       approxTokens: report.collapsed.approxTokens,

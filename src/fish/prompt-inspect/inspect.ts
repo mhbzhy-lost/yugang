@@ -300,7 +300,7 @@ export async function inspectInitialSessionPrompt(
       : (options.chatKey ?? (kind === "private" ? DEFAULT_PRIVATE_CHAT_KEY : DEFAULT_GROUP_CHAT_KEY));
   const persona = options.persona ?? DEFAULT_PERSONA;
   const engageMode: EngagementMode = options.engageMode ?? (kind === "group" ? "free" : "legacy");
-  const uncensored = options.uncensored ?? false;
+  const uncensored = options.uncensored ?? false; const styleGuard = options.styleGuard ?? false;
   const stage: InspectStage = options.stage ?? "fresh";
   const round: InspectRoundKind = options.round ?? (kind === "private" ? "private" : "burst");
   const master = options.master === undefined ? DEFAULT_MASTER_QQ : options.master;
@@ -329,7 +329,7 @@ export async function inspectInitialSessionPrompt(
       workspaceRoot,
       ...(master ? { master } : {}),
       engagementOf: () => engageMode,
-      uncensoredModels: () => (uncensored ? [modelKey] : []),
+      uncensoredModels: () => (uncensored ? [modelKey] : []), styleGuardModels: () => (styleGuard ? [modelKey] : []),
       ...(includeRemind
         ? {
             reminderTask: makeReminderTask({
@@ -659,7 +659,7 @@ export async function inspectInitialSessionPrompt(
         persona,
         effectivePersona,
         engageMode,
-        uncensored,
+        uncensored, styleGuard,
         stage,
         round,
         hasMaster: master !== null,
@@ -682,7 +682,7 @@ export async function inspectInitialSessionPrompt(
           persona: ratioOf(sectionChars("persona")),
           scene: ratioOf(sectionChars("scene")),
           conduct: ratioOf(sectionChars("conduct")),
-          antiCliche: ratioOf(sectionChars("anti_cliche")),
+          antiCliche: ratioOf(sectionChars("anti_cliche")), styleGuard: ratioOf(sectionChars("style_guard")),
           ops: ratioOf(sectionChars("ops")),
           people: ratioOf(sectionChars("people")),
           watched: ratioOf(sectionChars("watched")),

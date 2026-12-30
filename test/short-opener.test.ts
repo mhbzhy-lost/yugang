@@ -306,7 +306,7 @@ test("接线守卫：submitRound 只消费 Router 预判、绝不直注机械提
   assert.match(ROUNDS_SRC, /fishConfig\(\)\.config\.catchphraseMaxStreak/, "口癖连发上限实时取热配");
   assert.doesNotMatch(body, /planRoundPacing\(/, "直注路径已彻底删除，submitRound 不再自行预判");
   assert.doesNotMatch(body, /extraHints/, "无直注口");
-  assert.match(body, /const routerPlan = input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/, "非必答拍消费 Router 预判（与 routerReplyHint 无关）");
+  assert.match(body, /const routerPlan = input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/, "非必答拍消费 Router 预判（与 styleGuardModels 无关）");
   assert.match(body, /if \(routerPlan\) pendingRouterPacing\.delete\(chatKey\);/, "消费即清，防跨拍复用");
   assert.match(body, /const routerMechanical = routerPlan !== undefined && \(routerPlan\.pacing\.kind !== "none" \|\| routerPlan\.catchphrase\.suppressed\);/, "机械信号命中判定");
   assert.match(body, /if \(routerPlan\) \{[\s\S]{0,200}?settleRoundPacing\(\{ chatKey, convKey, plan: routerPlan, cursors: pacingHintCursors, totalEmitted: ledgerSentCount\(ledgerOf\(convKey\)\) \}\);/, "仅 Router 预判拍结算游标与观测日志");
@@ -331,12 +331,16 @@ test("接线守卫：submitRound 只消费 Router 预判、绝不直注机械提
   assert.doesNotMatch(ROUTER_PACING_SRC, /cooledDown|isPacingGuided|PACING_HISTORY_WINDOW/, "旧滑窗 / 冷却 / 抽签代码已彻底清理");
 });
 
-test("Router 改道接线守卫：群聊非必答自由拍始终预判并喂 styleSignals（与 routerReplyHint 无关）；router_ignore / router_worker 丢弃预判、不结算游标", () => {
-  assert.match(ROUNDS_SRC, /const plan = !input\.mustAnswer \? await planRouterPacingForChat\(input\.chatKey, \{/, "非必答拍始终预判");
+test("Router 改道接线守卫：命中 styleGuardModels 的群非必答自由拍才预判并喂 styleSignals；router_ignore / router_worker 丢弃预判、不结算游标", () => {
+  assert.match(ROUNDS_SRC, /const styleGuardOn = deps\.isStyleGuardModelOf\?\.\(input\.chatKey\) === true;/, "弱模型拐杖总闸");
+  assert.match(ROUNDS_SRC, /const plan = styleGuardOn && !input\.mustAnswer \? await planRouterPacingForChat\(input\.chatKey, \{/, "仅命中 styleGuardModels 才预判");
   assert.match(ROUNDS_SRC, /totalEmittedOf: \(convKey\) => ledgerSentCount\(ledgerOf\(convKey\)\), cursorsOf: \(convKey\) => pacingHintCursors\.get\(convKey\),/, "Router 预判判据同源");
   assert.match(ROUNDS_SRC, /if \(plan\) pendingRouterPacing\.set\(input\.chatKey, plan\);/);
   assert.match(ROUNDS_SRC, /\.\.\.\(plan \? \{ styleSignals: formatRouterStyleSignals\(\{ pacing: plan\.pacing, catchphrase: plan\.catchphrase, catchphrases: plan\.catchphrases, messages: input\.messages \}\) \} : \{\}\),/, "信号只进 Router 输入");
   assert.match(ROUNDS_SRC, /if \(plan && decision\.route !== "speaker"\) pendingRouterPacing\.delete\(input\.chatKey\);/, "Router 未放行 speaker 即丢弃预判，不结算游标");
+  assert.doesNotMatch(ROUNDS_SRC, /stripRouterReplyHint/, "hint 常驻常开：不再有输出侧 hint 剥离硬闸");
+  assert.match(ROUNDS_SRC, /return styleGuardOn \? decision : stripRouterStyleDirective\(decision\);/, "未命中 styleGuardModels 时输出侧硬闸剥离 directive（hint 不动）");
+  assert.match(ROUNDS_SRC, /systemPrompt: styleGuardOn[\s\S]{0,160}?routerPrompts\.groupRouterStyleGuard/, "style-guard.md 仅命中 styleGuardModels 时动态拼入 Router systemPrompt");
 });
 
 test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单条与叠加，无信号返回空数组，空白行过滤", () => {
@@ -361,11 +365,14 @@ test("formatRouterStyleSignals：short_opener / concise_reply / 口癖压制单�
     assert.equal(text.includes("directive"), true, `${key} 必须指向硬要求字段 directive`);
     assert.doesNotMatch(text, /[（）()]/, `${key} 不得含圆括号`);
   }
-  assert.equal(messages["router_reply_hint_instruction"], "[输出建议] 本拍开启 hint。", "userPrompt 只留极短动态触发开关");
+  assert.equal(messages["router_reply_hint_instruction"], undefined, "hint 常驻常开后动态触发开关已删除");
   assert.equal(messages["router_directive_instruction"], undefined, "长协议已沉淀进静态 group-router/system.md");
+  // hint 协议常驻基础 prompt；directive 协议归 style-guard.md 按 styleGuardModels 动态拼入
+  assert.ok(prompts.groupRouter.includes("## 可选字段 hint"), "基础 group-router/system.md 常驻 hint 协议");
   for (const token of ["[输出建议]", "[发言层近况]", "directive"]) {
-    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应承载 ${token} 协议`);
+    assert.equal(prompts.groupRouter.includes(token), false, `基础 group-router/system.md 不得再承载 ${token} 协议`);
   }
+  assert.ok(prompts.groupRouterStyleGuard.includes("[发言层近况]"), "style-guard.md 承载 directive 协议");
 });
 
 test("单一 Router 链路：finalizeRoundText 已无 extraHints 直注口，routerDirective 独立成行并入 round 块", () => {

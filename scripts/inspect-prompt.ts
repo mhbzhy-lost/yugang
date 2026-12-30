@@ -26,7 +26,7 @@ import {
   type PromptInspectReport,
   type PromptMatrixRow,
 } from "../src/fish/prompt-inspect.ts";
-import { isUncensoredModel, loadFishConfig, type EngagementMode } from "../src/fish-config.ts";
+import { isStyleGuardModel, isUncensoredModel, loadFishConfig, type EngagementMode } from "../src/fish-config.ts";
 import { MEMORY_SNAPSHOT_SCHEMA } from "../src/store.ts";
 
 const HELP = `用法：npm run prompt:inspect -- [选项]
@@ -38,6 +38,7 @@ const HELP = `用法：npm run prompt:inspect -- [选项]
   --persona <名>             人格名（默认「默认」）
   --engage <free|legacy>     搭话模式（默认 free）
   --uncensored               启用群聊开放尺度标准（命中 uncensoredModels）
+  --style-guard              启用弱模型拐杖（命中 styleGuardModels：anti_cliche + style_guard section）
   --stage <fresh|compacted>  冷启动或换页后（默认 fresh）
   --round <burst|shard|browse|private|custom> 首轮用户消息形态
   --with-profile             强制注入 GroupProfile（群聊 fresh 默认开启）
@@ -90,6 +91,7 @@ const withWatched = hasFlag("--with-watched");
 const withMemory = hasFlag("--with-memory");
 const withMemoryRecall = hasFlag("--with-memory-recall");
 const uncensored = hasFlag("--uncensored");
+const styleGuard = hasFlag("--style-guard");
 
 const rawDb = valueOf("--db");
 const dbPath = rawDb ?? join(DATA_HOME, "fish.db");
@@ -418,6 +420,9 @@ if (calibrate) {
     ...(uncensored
       ? { uncensored: true }
       : { uncensoredModels: loadFishConfig().config.uncensoredModels }),
+    ...(styleGuard
+      ? { styleGuard: true }
+      : { styleGuardModels: loadFishConfig().config.styleGuardModels }),
     ...(noMaster ? { master: null } : {}),
     promptRoot: PROMPT_ROOT,
   });
@@ -456,6 +461,7 @@ const opts: PromptInspectOptions = {
   ...(rawPersona ? { persona: rawPersona } : {}),
   ...(rawEngage ? { engageMode: rawEngage } : {}),
   ...(uncensored ? { uncensored: true } : {}),
+  ...(styleGuard ? { styleGuard: true } : {}),
   ...(rawStage ? { stage: rawStage } : {}),
   ...(rawRound ? { round: rawRound } : {}),
   ...(noMaster ? { master: null } : {}),
@@ -487,6 +493,12 @@ if (fromDb && rawChat) {
     const { config } = loadFishConfig();
     if (isUncensoredModel(config.uncensoredModels, fixtures.agentModel.provider, fixtures.agentModel.modelId)) {
       opts.uncensored = true;
+    }
+  }
+  if (!styleGuard && fixtures.agentModel?.provider) {
+    const { config } = loadFishConfig();
+    if (isStyleGuardModel(config.styleGuardModels, fixtures.agentModel.provider, fixtures.agentModel.modelId)) {
+      opts.styleGuard = true;
     }
   }
   if (!rawEngage) {

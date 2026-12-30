@@ -2,7 +2,7 @@
  * 人格扩展：一个 Extension = 运行时的极简 section 清单。
  *
  * 段序按稳定度递减（零 scene / 零 group_brain）：
- *  - 群聊：runtime → people → conduct → anti_cliche → persona → group_profile → watched → memory
+ *  - 群聊：runtime → people → conduct → anti_cliche → style_guard → persona → group_profile → watched → memory
  *  - 主人私聊：runtime → people → ops → persona → watched
  *  - 好友私聊：runtime → people → persona → watched
  */
@@ -51,6 +51,8 @@ export function makeFishExtension(
     engagementOf?: (chatKey: string) => EngagementMode;
     /** chatKey + 当前会话实际运行模型 → 是否命中 uncensoredModels（缺省 false，走标准群聊尺度）。 */
     isUncensoredModelOf?: (chatKey: string, activeModel?: ModelRef) => boolean;
+    /** chatKey + 当前会话实际运行模型 → 是否命中 styleGuardModels（缺省 false，anti_cliche / style_guard 全部不注入）。 */
+    isStyleGuardModelOf?: (chatKey: string, activeModel?: ModelRef) => boolean;
   },
 ): Extension {
   const resolveChatKey = async (
@@ -59,6 +61,18 @@ export function makeFishExtension(
   ): Promise<string | undefined> => {
     const convId = String(input.conversationId);
     return parts.chatKeyOf?.(convId) ?? (await resolveRegisteredChatKey(input.read, convId, context));
+  };
+  /** 当前会话实际运行的模型（AgentDoc.model）：conduct / anti_cliche / style_guard 共用，避免重复 snapshot。 */
+  const resolveActiveModel = async (
+    read: { snapshot(doc: unknown, id: never, context: unknown): Promise<unknown> } | undefined,
+    conversationId: unknown,
+    context: unknown,
+  ): Promise<ModelRef | undefined> => {
+    if (!read) return undefined;
+    const agentDoc = (await read.snapshot(AgentDoc, conversationId as never, context)) as
+      | { model?: ModelRef }
+      | undefined;
+    return agentDoc?.model;
   };
   return defineExtension({
     name,
@@ -72,23 +86,27 @@ export function makeFishExtension(
       section("conduct", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey || !isGroupChatKey(chatKey)) return undefined;
-        let activeModel: ModelRef | undefined;
-        if (input.read) {
-          const agentDoc = (await input.read.snapshot(AgentDoc, input.conversationId as never, context)) as
-            | { model?: ModelRef }
-            | undefined;
-          activeModel = agentDoc?.model;
-        }
+        const activeModel = await resolveActiveModel(input.read as never, input.conversationId, context);
         const uncensored = parts.isUncensoredModelOf?.(chatKey, activeModel) === true;
         return uncensored ? parts.prompts.conduct.groupUncensored : parts.prompts.conduct.groupStandard;
       }, { tag: true }),
-      // 4. 表达禁忌（去模板腔与 AI 味）：仅群聊会话注入，与 ops 互斥。
+      // 4. 表达禁忌（去模板腔与 AI 味）：仅群聊且主模型命中 styleGuardModels 时注入。
       section("anti_cliche", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey || !isGroupChatKey(chatKey)) return undefined;
+        const activeModel = await resolveActiveModel(input.read as never, input.conversationId, context);
+        if (parts.isStyleGuardModelOf?.(chatKey, activeModel) !== true) return undefined;
         return parts.prompts.antiCliche;
       }, { tag: true }),
-      // 5. 运维书：仅配置了主人且为主人私聊会话时注入（群聊与好友私聊绝不注入）。
+      // 5. 弱模型静态拐杖（自由拍字数 / 切段 / 看完就接话）：门控与 anti_cliche 完全一致。
+      section("style_guard", async (input, context) => {
+        const chatKey = await resolveChatKey(input, context);
+        if (!chatKey || !isGroupChatKey(chatKey)) return undefined;
+        const activeModel = await resolveActiveModel(input.read as never, input.conversationId, context);
+        if (parts.isStyleGuardModelOf?.(chatKey, activeModel) !== true) return undefined;
+        return parts.prompts.styleGuard;
+      }, { tag: true }),
+      // 6. 运维书：仅配置了主人且为主人私聊会话时注入（群聊与好友私聊绝不注入）。
       section("ops", async (input, context) => {
         if (!parts.hasMaster) return undefined;
         const chatKey = await resolveChatKey(input, context);
@@ -96,21 +114,21 @@ export function makeFishExtension(
         if (parts.isMasterPrivateOf !== undefined && !parts.isMasterPrivateOf(chatKey)) return undefined;
         return parts.prompts.ops;
       }, { tag: true }),
-      // 6. 单文件人格档案：群聊与私聊统一注入，零 scene / lore / engage 叠层。
+      // 7. 单文件人格档案：群聊与私聊统一注入，零 scene / lore / engage 叠层。
       section("persona", () => book.body, { tag: true }),
-      // 7. 群档案：仅非 worker:* 且非私聊的群会话注入。
+      // 8. 群档案：仅非 worker:* 且非私聊的群会话注入。
       section("group_profile", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;
         const snap = await input.read.snapshot(GroupProfileDoc, input.conversationId, context);
         return snap?.text || undefined;
       }, { tag: true }),
-      // 8. 特别关注名单：置于 memory 之前保护稳定前缀，空名单不占位。
+      // 9. 特别关注名单：置于 memory 之前保护稳定前缀，空名单不占位。
       section("watched", async (input, context) => {
         const snapshot = (await input.read.snapshot(WatchDoc, input.conversationId, context)) as WatchState | undefined;
         return formatWatchedSection(snapshot?.people, parts.prompts.messages);
       }, { tag: true }),
-      // 9. 长期记忆稳定块：置于 system prompt 最末尾按时间升序追加，私聊与 worker:* 严格不注入。
+      // 10. 长期记忆稳定块：置于 system prompt 最末尾按时间升序追加，私聊与 worker:* 严格不注入。
       section("memory", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey || chatKey.startsWith("worker:") || isPrivateChatKey(chatKey)) return undefined;

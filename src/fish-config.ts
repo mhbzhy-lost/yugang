@@ -381,6 +381,11 @@ export interface FishConfig {
    */
   uncensoredModels: string[];
   /**
+   * 标记哪些主模型在群聊中启用弱模型拐杖（anti_cliche / style_guard 静态 section、Router 动态节奏纠偏与 say_words 机械字数切段）；
+   * 未命中的强模型全部关闭，仅靠静态 prompt 发挥。支持 provider/modelId、provider/* 或 provider；缺省 []，冷启配置。
+   */
+  styleGuardModels: string[];
+  /**
    * 远程生图（draw_remote）热配置（2026-11-25）：总开关、当前通道与各通道模型名。每次调用现读，
    * 改完即生效不重启；端点与凭据不在这里（仍读 config/models.json 与 config/auth.json），写进来整块拒绝。
    */
@@ -408,7 +413,7 @@ export interface FishConfig {
   /** 周报发到哪个群；空 = 不发。 */
   weeklyGroupId?: string;
   /** 允许私聊的非主人 QQ 号白名单（热生效，缺省 []）；仅放行基础聊天与有限自控命令，绝不提权为主人。 */
-  privateWhitelist: string[]; repeatEcho?: boolean; routerReplyHint?: boolean;
+  privateWhitelist: string[]; repeatEcho?: boolean;
 }
 
 export interface ConfigLoadResult {
@@ -519,11 +524,12 @@ export function checkDrawMainBackend(raw: unknown): FieldCheck {
   return checkBySchema(oneOf(DRAW_BACKEND_IDS), `drawMainBackend 仅支持 ${DRAW_BACKEND_IDS.join(" / ")}`)(raw);
 }
 
-const UNCENSORED_MODEL_ENTRY_RE = /^[^\s/]+(?:\/[^\s/]+)?$/;
+const MODEL_PATTERN_ENTRY_RE = /^[^\s/]+(?:\/[^\s/]+)?$/;
 
-export function checkUncensoredModels(raw: unknown): FieldCheck {
+/** 模型模式数组（provider / provider/* / provider/modelId）通用校验：字段名不同，语义完全一致。 */
+function checkModelPatternList(field: string, raw: unknown): FieldCheck {
   if (!Array.isArray(raw)) {
-    return { ok: false, reason: "uncensoredModels 必须是字符串数组（支持 provider / provider/* / provider/modelId）" };
+    return { ok: false, reason: `${field} 必须是字符串数组（支持 provider / provider/* / provider/modelId）` };
   }
   if (raw.length === 0) return { ok: true, value: [] };
   const valid: string[] = [];
@@ -531,12 +537,12 @@ export function checkUncensoredModels(raw: unknown): FieldCheck {
   const problems: string[] = [];
   for (const item of raw) {
     if (typeof item !== "string") {
-      problems.push(`uncensoredModels 含非字符串项（${String(item)}），已忽略`);
+      problems.push(`${field} 含非字符串项（${String(item)}），已忽略`);
       continue;
     }
     const trimmed = item.trim();
-    if (!UNCENSORED_MODEL_ENTRY_RE.test(trimmed)) {
-      problems.push(`uncensoredModels 含非法模型键「${item}」（仅支持 provider / provider/* / provider/modelId），已忽略`);
+    if (!MODEL_PATTERN_ENTRY_RE.test(trimmed)) {
+      problems.push(`${field} 含非法模型键「${item}」（仅支持 provider / provider/* / provider/modelId），已忽略`);
       continue;
     }
     if (!seen.has(trimmed)) {
@@ -545,13 +551,22 @@ export function checkUncensoredModels(raw: unknown): FieldCheck {
     }
   }
   if (valid.length === 0) {
-    return { ok: false, reason: "uncensoredModels 全部项非法（仅支持 provider / provider/* / provider/modelId）" };
+    return { ok: false, reason: `${field} 全部项非法（仅支持 provider / provider/* / provider/modelId）` };
   }
   return { ok: true, value: valid, ...(problems.length > 0 ? { problems } : {}) };
 }
 
-/** 判定当前主模型是否命中 uncensoredModels（支持 provider/modelId、provider/* 或 provider）。 */
-export function isUncensoredModel(
+export function checkUncensoredModels(raw: unknown): FieldCheck {
+  return checkModelPatternList("uncensoredModels", raw);
+}
+
+/** styleGuardModels 与 uncensoredModels 完全同构：同一套校验、同一套匹配语义。 */
+export function checkStyleGuardModels(raw: unknown): FieldCheck {
+  return checkModelPatternList("styleGuardModels", raw);
+}
+
+/** 模型模式数组通用匹配（provider/modelId、provider/* 或 provider）。 */
+function matchesModelPattern(
   list: readonly string[],
   provider: string | undefined,
   modelId?: string,
@@ -562,6 +577,24 @@ export function isUncensoredModel(
     if (modelId && entry === `${provider}/${modelId}`) return true;
   }
   return false;
+}
+
+/** 判定当前主模型是否命中 uncensoredModels（支持 provider/modelId、provider/* 或 provider）。 */
+export function isUncensoredModel(
+  list: readonly string[],
+  provider: string | undefined,
+  modelId?: string,
+): boolean {
+  return matchesModelPattern(list, provider, modelId);
+}
+
+/** 判定当前主模型是否命中 styleGuardModels（支持 provider/modelId、provider/* 或 provider）。 */
+export function isStyleGuardModel(
+  list: readonly string[],
+  provider: string | undefined,
+  modelId?: string,
+): boolean {
+  return matchesModelPattern(list, provider, modelId);
 }
 
 const PRIVATE_WHITELIST_ID_RE = /^[1-9][0-9]{0,23}$/;
@@ -1293,6 +1326,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   },
   { name: "drawMainBackend", effect: "hot", check: checkDrawMainBackend },
   { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
+  { name: "styleGuardModels", effect: "restart", check: checkStyleGuardModels },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
   { name: "asr", effect: "hot", check: checkAsrBlock },
@@ -1305,7 +1339,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "voices", effect: "hot", check: checkVoices },
   { name: "voiceHotFix", effect: "hot", check: (raw) => checkHotFix(raw, "voiceHotFix") },
   { name: "weeklyGroupId", effect: "hot", check: checkBySchema(GROUP_ID_SCHEMA, "weeklyGroupId 必须是群号（纯数字）", { preprocess: trimStringInput }) },
-  { name: "privateWhitelist", effect: "hot", check: checkPrivateWhitelist }, { name: "repeatEcho", effect: "hot", check: boolCheck("repeatEcho 必须是 true/false") }, { name: "routerReplyHint", effect: "hot", check: boolCheck("routerReplyHint 必须是 true/false") },
+  { name: "privateWhitelist", effect: "hot", check: checkPrivateWhitelist }, { name: "repeatEcho", effect: "hot", check: boolCheck("repeatEcho 必须是 true/false") },
 ];
 
 function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
@@ -1335,6 +1369,10 @@ function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
   // 旧的按群直发开关失效；存量配置只提醒清理，不报错拒启
   if (src["browserScreenshotSend"] !== undefined) {
     problems.push("browserScreenshotSend 已随浏览器截屏功能下线，可删除");
+  }
+  // Router hint 常驻常开（2026-12-30）：协议已沉淀进 agents/group-router/system.md，旧开关不再受控；存量配置只提醒清理，不报错拒启
+  if (src["routerReplyHint"] !== undefined) {
+    problems.push("routerReplyHint 已随 hint 常驻常开下线，可删除");
   }
   // 外部弹药管线与 /coding 热配置块下线（2026-12-29）：不再静默忽略，提醒清理或迁移配额
   if (src["ammo"] !== undefined) {
@@ -1376,6 +1414,7 @@ const DEFAULTS: FishConfig = {
   drawBackend: DEFAULT_DRAW_BACKEND,
   drawMainBackend: "anima3.8b-wan",
   uncensoredModels: [],
+  styleGuardModels: [],
   drawRemote: DRAW_REMOTE_DEFAULTS,
   slang: SLANG_DEFAULTS,
   asr: ASR_DEFAULTS,
@@ -1384,7 +1423,7 @@ const DEFAULTS: FishConfig = {
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
-  privateWhitelist: [], repeatEcho: true, routerReplyHint: false,
+  privateWhitelist: [], repeatEcho: true,
 };
 
 /** 读一次（不缓存），供热加载与启动各取所需。 */
