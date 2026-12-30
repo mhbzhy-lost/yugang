@@ -50,6 +50,8 @@ export interface EngageConfig {
    *  answerContextSize 截断影响，但同受已读标记过滤（不输入早于 flag 的消息），与群背景
    *  去重后按真实到达顺序合并进同一条时间线。 */
   answerSenderHistorySize?: number;
+  /** 无特殊缘由（Router trigger=casual 或漏填）的普通插嘴放行概率（0–1，缺省 0.2）：必答 / @ 我方 / 回复我方 / direct / followup 一律 100% 放行。 */
+  casualSpeakChance: number;
   /** 按群覆盖（群号 → 差异化参数）：命中键覆盖全局缺省，未命中键/群用全局值。
    *  大群降频的专用旋钮（如 freeSeconds 拉到 1200 = 20 分钟看一眼）。 */
   byGroup?: Record<string, EngageGroupOverride>;
@@ -62,6 +64,7 @@ export interface EngageGroupOverride {
   freeBatchMax?: number;
   answerContextSize?: number;
   answerSenderHistorySize?: number;
+  casualSpeakChance?: number;
 }
 
 /** engage 参数的运行侧合并视图（消费点统一走它，不各自读 config.engage）。 */
@@ -71,6 +74,7 @@ export interface EngageSettings {
   freeBatchMax: number;
   answerContextSize?: number;
   answerSenderHistorySize?: number;
+  casualSpeakChance: number;
 }
 
 /** byGroup 的键：QQ 群保持裸群号（存量配置零迁移）；其他平台为 `<platform>:<id>`（config 加载器校验键为纯数字群号，本期只会命中 QQ）。 */
@@ -94,6 +98,7 @@ export function engageSettingsOf(config: { engage: EngageConfig }, chatKey: stri
     ...(override?.answerSenderHistorySize !== undefined || config.engage.answerSenderHistorySize !== undefined
       ? { answerSenderHistorySize: override?.answerSenderHistorySize ?? config.engage.answerSenderHistorySize }
       : {}),
+    casualSpeakChance: override?.casualSpeakChance ?? config.engage.casualSpeakChance,
   };
 }
 
@@ -101,6 +106,7 @@ export const ENGAGE_DEFAULTS: EngageConfig = {
   freeSeconds: 60,
   freeBrowsePerHour: 1,
   freeBatchMax: 50,
+  casualSpeakChance: 0.2,
 };
 
 /**
@@ -837,6 +843,7 @@ const ENGAGE_RANGES = {
   freeBatchMax: [1, 200],
   answerContextSize: [1, 100],
   answerSenderHistorySize: [0, 20],
+  casualSpeakChance: [0, 1],
 } as const satisfies Record<keyof EngageGroupOverride, readonly [number, number]>;
 type EngageNumericKey = keyof typeof ENGAGE_RANGES;
 const ENGAGE_OVERRIDE_KEYS: ReadonlySet<string> = new Set(Object.keys(ENGAGE_RANGES));
@@ -847,6 +854,7 @@ const ENGAGE_RANGE_TEXT: Record<EngageNumericKey, string> = {
   freeBatchMax: "freeBatchMax 必须在 1–200",
   answerContextSize: "answerContextSize 必须在 1–100",
   answerSenderHistorySize: "answerSenderHistorySize 必须在 0–20",
+  casualSpeakChance: "casualSpeakChance 必须在 0–1",
 };
 
 /** engage 数值字段规格：`scope` 是点路径前缀（engage 或 engage.byGroup.<群号>），告警 = `${scope}.${片段}${suffix}`。 */
@@ -856,7 +864,7 @@ function engageNumericField(key: EngageNumericKey, scope: string, suffix: string
     schema: num({ minimum: lo, maximum: hi }),
     reason: `${scope}.${ENGAGE_RANGE_TEXT[key]}${suffix}`,
     preprocess: coerceNumericInput,
-    ...(key === "freeBrowsePerHour" ? {} : { normalize: Math.floor }),
+    ...(key === "freeBrowsePerHour" || key === "casualSpeakChance" ? {} : { normalize: Math.floor }),
   };
 }
 

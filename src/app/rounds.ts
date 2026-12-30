@@ -1336,6 +1336,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     socialTracker: groupSocialTracker,
     messages: () => getFish().prompts.messages,
     freeBatchMax: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).freeBatchMax,
+    casualSpeakChance: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).casualSpeakChance,
     inflightSummary: (chatKey) => inflightHint?.(chatKey) ?? "",
     inFlightLocks: () => workerHostOf?.().inFlightLocks ?? fallbackWorkerLocks,
     drawInFlightLocks,
@@ -1549,6 +1550,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const res = await runDirectShardSpeaker(conv, chatKey, fresh);
       if (!res.spoke) return "skipped";
     } finally {
+      pendingRouterPacing.delete(chatKey);
       if (preRegistered) inFlight.release(conv.id, "ambient");
       if (notifyIdle !== undefined && !isConversationBusy(convKey)) notifyIdle(chatKey);
     }

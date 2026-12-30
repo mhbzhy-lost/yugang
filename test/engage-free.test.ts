@@ -975,3 +975,64 @@ test("周期时钟 + 短冷场闸（quietMs）：零星潜水不饿死周期，�
 
   engage.stop();
 });
+
+test("engage.casualSpeakChance：缺省 0.2、小数与 0/1 边界合法、越界告警回默认、byGroup 覆盖合并", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-casual-chance-"));
+  const path = join(dir, "fish.config.json");
+  const write = (value: unknown): void => writeFileSync(path, JSON.stringify(value));
+  const load = () => loadFishConfig({ path });
+
+  // 缺省 0.2
+  write({});
+  assert.equal(load().config.engage.casualSpeakChance, 0.2, "完全不写 engage 也取缺省 0.2");
+  write({ engage: { freeSeconds: 60 } });
+  assert.equal(load().config.engage.casualSpeakChance, 0.2, "不写该键取缺省 0.2");
+  assert.equal(engageSettingsOf(load().config, "qq:group:42").casualSpeakChance, 0.2, "运行侧合并同样缺省 0.2");
+
+  // 小数不取整
+  write({ engage: { casualSpeakChance: 0.35 } });
+  let loaded = load();
+  assert.equal(loaded.config.engage.casualSpeakChance, 0.35, "小数保留不取整");
+  assert.ok(!loaded.problems.some((p) => p.includes("casualSpeakChance")), `合法值不该告警：${loaded.problems}`);
+
+  // 两端边界合法
+  write({ engage: { casualSpeakChance: 0 } });
+  loaded = load();
+  assert.equal(loaded.config.engage.casualSpeakChance, 0, "下界 0 合法（恒关）");
+  assert.ok(!loaded.problems.some((p) => p.includes("casualSpeakChance")), `0 不该告警：${loaded.problems}`);
+  write({ engage: { casualSpeakChance: 1 } });
+  loaded = load();
+  assert.equal(loaded.config.engage.casualSpeakChance, 1, "上界 1 合法（恒放行）");
+  assert.ok(!loaded.problems.some((p) => p.includes("casualSpeakChance")), `1 不该告警：${loaded.problems}`);
+
+  // 越界：告警并回默认
+  write({ engage: { freeSeconds: 60, casualSpeakChance: -0.1 } });
+  loaded = load();
+  assert.equal(loaded.config.engage.casualSpeakChance, 0.2, "越界 -0.1 回默认 0.2");
+  assert.ok(loaded.problems.some((p) => p.includes("casualSpeakChance 必须在 0–1")), `越界要有告警：${loaded.problems}`);
+  write({ engage: { freeSeconds: 60, casualSpeakChance: 1.2 } });
+  loaded = load();
+  assert.equal(loaded.config.engage.casualSpeakChance, 0.2, "越界 1.2 回默认 0.2");
+  assert.ok(loaded.problems.some((p) => p.includes("casualSpeakChance 必须在 0–1")), `越界要有告警：${loaded.problems}`);
+
+  // byGroup 覆盖合并
+  write({ engage: { casualSpeakChance: 0.5, byGroup: { "174408629": { casualSpeakChance: 0 }, "659976571": { casualSpeakChance: 0.75 } } } });
+  loaded = load();
+  assert.equal(loaded.config.engage.byGroup?.["174408629"]?.casualSpeakChance, 0, "byGroup 覆盖键合法");
+  assert.equal(loaded.config.engage.byGroup?.["659976571"]?.casualSpeakChance, 0.75, "byGroup 小数同样不取整");
+  assert.equal(engageSettingsOf(loaded.config, "qq:group:174408629").casualSpeakChance, 0, "命中群覆盖");
+  assert.equal(engageSettingsOf(loaded.config, "qq:group:174408629#长征机").casualSpeakChance, 0, "人格后缀也认");
+  assert.equal(engageSettingsOf(loaded.config, "qq:group:659976571").casualSpeakChance, 0.75, "命中另一群覆盖");
+  assert.equal(engageSettingsOf(loaded.config, "qq:group:42").casualSpeakChance, 0.5, "未命中群回落全局");
+  assert.equal(engageSettingsOf(loaded.config, "qq:private:1").casualSpeakChance, 0.5, "私聊走全局");
+
+  // byGroup 越界只剔该键并告警
+  write({ engage: { casualSpeakChance: 0.5, byGroup: { "174408629": { casualSpeakChance: 1.5 } } } });
+  loaded = load();
+  assert.equal(loaded.config.engage.byGroup?.["174408629"], undefined, "覆盖块全部非法则丢弃该群覆盖");
+  assert.ok(
+    loaded.problems.some((p) => p.includes("174408629") && p.includes("casualSpeakChance")),
+    `byGroup 越界告警要带群号：${loaded.problems}`,
+  );
+  assert.equal(engageSettingsOf(loaded.config, "qq:group:174408629").casualSpeakChance, 0.5, "丢弃覆盖后回落全局");
+});

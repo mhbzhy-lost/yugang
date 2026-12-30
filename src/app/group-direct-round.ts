@@ -64,6 +64,8 @@ export interface GroupDirectCoordinatorDeps {
   readonly inflightSummary?: (chatKey: string) => string;
   /** 该群是否允许消费 Router 的 `directive`（未命中 styleGuardModels 时恒 false）；缺省允许以兼容纯协调器单测。 */
   readonly styleDirectiveAllowed?: (chatKey: string) => boolean;
+  /** 无特殊缘由（casual）放行的概率门：返回 0–1 的放行概率；缺省按 1（100% 放行）处理。 */
+  readonly casualSpeakChance?: (chatKey: string) => number;
   readonly runRouter: (input: {
     readonly chatKey: string;
     readonly beatMessages: readonly RouterMessageLine[];
@@ -445,6 +447,31 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       }
 
       const directiveAllowed = deps.styleDirectiveAllowed?.(chatKey) !== false;
+      // 后置概率门：有特殊缘由（必答 / 机械指向我方 / Router 标 direct|followup）100% 放行，绝不硬截断连续聊天；
+      // 无特殊缘由的普通插嘴按 engage.casualSpeakChance 抽样，未抽中按 ignore 同样方式落 pendingIgnored 并记静默拍。
+      const trigger = decision.route === "speaker" ? decision.trigger : undefined;
+      const hasMechanicalTarget = mustAnswer || beatLines.some((line) => line.mentionsBot || line.repliesToBot);
+      const hasSpecialTrigger = trigger === "direct" || trigger === "followup";
+      const isCasual = !hasMechanicalTarget && !hasSpecialTrigger;
+      const rawChance = deps.casualSpeakChance?.(chatKey);
+      const chance = rawChance === undefined || !Number.isFinite(rawChance) ? 1 : Math.min(1, Math.max(0, rawChance));
+      if (isCasual && chance < 1) {
+        const roll = rng();
+        if (roll >= chance) {
+          log(`${chatKey} Router casual-gate drop (p=${chance.toFixed(2)}, trigger=${trigger ?? "none"}, reason=${decision.reason})`);
+          const cap = Math.max(1, Math.min(deps.freeBatchMax(chatKey), ROUTER_RECENT_CONTEXT_MAX));
+          pendingIgnored.set(chatKey, dedupeAndCap(pendingIgnored.get(chatKey) ?? [], actionable, cap));
+          deps.socialTracker.recordSilentBeat(chatKey);
+          return { route: "ignore", reason: `casual_gate_drop:${decision.reason}` };
+        }
+        log(`${chatKey} Router casual-gate pass (p=${chance.toFixed(2)}, trigger=${trigger ?? "none"}, reason=${decision.reason})`);
+      }
+      if (!mustAnswer && hasSpecialTrigger) {
+        log(`${chatKey} Router speaker pass (trigger=${trigger}, reason=${decision.reason})`);
+      }
+      if (!mustAnswer && !hasSpecialTrigger && hasMechanicalTarget && chance < 1) {
+        log(`${chatKey} Router speaker pass (trigger=mechanical_reply, reason=${decision.reason})`);
+      }
       // hint 常驻常开：带图拍同样放行（只给纯文本拓扑与超视距前情，不猜画面）
       const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
       const replyDirective = directiveAllowed && decision.route === "speaker" && decision.directive ? decision.directive : undefined;

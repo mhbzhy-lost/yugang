@@ -1221,3 +1221,156 @@ test("非对称双视野：Router 近窗拿满 20 条、Speaker 零历史参考�
   assert.deepEqual(speakerBatches[0]!.map((m) => m.messageId), ["99"], "Speaker 只收到本拍 ≤5 条新消息");
 });
 
+function casualGateRig(
+  decision: GroupRouterDecision,
+  options: { readonly chance?: number; readonly rng?: () => number } = {},
+): {
+  coord: ReturnType<typeof createGroupDirectCoordinator>;
+  logs: string[];
+  silentBeats: string[];
+  speakerCalls: string[];
+  metaKeys: string[][];
+} {
+  const base = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
+  const silentBeats: string[] = [];
+  const logs: string[] = [];
+  const speakerCalls: string[] = [];
+  const metaKeys: string[][] = [];
+  const socialTracker = {
+    ...base,
+    recordSilentBeat: (chatKey: string) => {
+      silentBeats.push(chatKey);
+      return base.recordSilentBeat(chatKey);
+    },
+  };
+  const coord = createGroupDirectCoordinator({
+    socialTracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    ...(options.chance === undefined ? {} : { casualSpeakChance: () => options.chance as number }),
+    ...(options.rng ? { rng: options.rng } : {}),
+    runRouter: async () => decision,
+    runSpeaker: async (_chatKey, batch, meta) => {
+      speakerCalls.push(...batch.map((m) => String(m.messageId)));
+      metaKeys.push(Object.keys(meta));
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+    log: (line) => logs.push(line),
+  });
+  return { coord, logs, silentBeats, speakerCalls, metaKeys };
+}
+
+test("group-direct-round: casual 概率门——抽中放行 / 未抽中按 ignore 落 pendingIgnored 并记静默拍", async () => {
+  // 未抽中（p=0.2，roll=0.9）
+  const dropped = casualGateRig({ route: "speaker", trigger: "casual", reason: "闲聊" }, { chance: 0.2, rng: () => 0.9 });
+  const out = await dropped.coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "今天天气不错")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(out.route, "ignore", "未抽中按 ignore 处理");
+  assert.equal(out.route === "ignore" ? out.reason : "", "casual_gate_drop:闲聊");
+  assert.deepEqual(dropped.speakerCalls, [], "未抽中绝不进 Speaker");
+  assert.equal(dropped.coord.pendingIgnoredCount("qq:group:100"), 1, "未抽中按 ignore 同样方式落 pendingIgnored");
+  assert.deepEqual(dropped.silentBeats, ["qq:group:100"], "未抽中记一次静默拍");
+  assert.ok(
+    dropped.logs.some((l) => l.includes("Router casual-gate drop") && l.includes("p=0.20") && l.includes("trigger=casual")),
+    `应打印 casual-gate drop 日志：${JSON.stringify(dropped.logs)}`,
+  );
+
+  // 抽中（p=0.2，roll=0.1）
+  const passed = casualGateRig({ route: "speaker", trigger: "casual", reason: "闲聊" }, { chance: 0.2, rng: () => 0.1 });
+  const ok = await passed.coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "今天天气不错")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(ok.route, "speaker", "抽中照常放行 Speaker");
+  assert.deepEqual(passed.speakerCalls, ["1"]);
+  assert.equal(passed.coord.pendingIgnoredCount("qq:group:100"), 0);
+  assert.deepEqual(passed.silentBeats, [], "抽中不记静默拍");
+  assert.ok(
+    passed.logs.some((l) => l.includes("Router casual-gate pass") && l.includes("p=0.20") && l.includes("trigger=casual")),
+    `应打印 casual-gate pass 日志：${JSON.stringify(passed.logs)}`,
+  );
+  assert.ok(!passed.metaKeys[0]!.includes("trigger"), "trigger 绝不透传进 runSpeaker meta");
+});
+
+test("group-direct-round: casual 概率门——direct / followup / mustAnswer / 机械回复我方一律免过（chance=0 仍 100% 放行）", async () => {
+  for (const trigger of ["direct", "followup"] as const) {
+    const rig = casualGateRig({ route: "speaker", trigger, reason: "冲我方" }, { chance: 0, rng: () => 0.99 });
+    const out = await rig.coord.handleGroupBeat({
+      chatKey: "qq:group:100",
+      messages: [msg("1", "接着说")],
+      recentContext: [],
+      mustAnswer: false,
+    });
+    assert.equal(out.route, "speaker", `${trigger} 免过概率门`);
+    assert.deepEqual(rig.speakerCalls, ["1"], `${trigger} 绝不硬截断连续聊天`);
+    assert.deepEqual(rig.silentBeats, []);
+    assert.ok(rig.logs.some((l) => l.includes(`Router speaker pass (trigger=${trigger}`)), `${trigger} 应打观测日志：${JSON.stringify(rig.logs)}`);
+    assert.ok(!rig.logs.some((l) => l.includes("casual-gate")), `${trigger} 绝不走概率门`);
+  }
+
+  // mustAnswer=true 免过
+  const must = casualGateRig({ route: "speaker", trigger: "casual", reason: "闲聊" }, { chance: 0, rng: () => 0.99 });
+  const mustOut = await must.coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "@鱼 在吗", { mentionsBot: true })],
+    recentContext: [],
+    mustAnswer: true,
+  });
+  assert.equal(mustOut.route, "speaker", "mustAnswer=true 免过概率门");
+  assert.deepEqual(must.speakerCalls, ["1"]);
+  assert.ok(!must.logs.some((l) => l.includes("casual-gate")), "必答拍绝不走概率门");
+
+  // 机械盾：引用我方消息（repliesToBot）
+  const mech = casualGateRig({ route: "speaker", trigger: "casual", reason: "闲聊" }, { chance: 0, rng: () => 0.99 });
+  const mechOut = await mech.coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [
+      msg("1", "那后来呢", {
+        quoted: { id: "7", nickname: "鱼", userId: "bot", text: "我方上一句", images: [], fromSelf: true },
+      }),
+    ],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(mechOut.route, "speaker", "回复我方的机械盾免过概率门");
+  assert.deepEqual(mech.speakerCalls, ["1"]);
+  assert.ok(mech.logs.some((l) => l.includes("trigger=mechanical_reply")), `应打 mechanical_reply 日志：${JSON.stringify(mech.logs)}`);
+  assert.ok(!mech.logs.some((l) => l.includes("casual-gate")), "机械指向我方绝不走概率门");
+});
+
+test("group-direct-round: casual 概率门——Router 漏填 trigger 按无特殊缘由拦截；未传 casualSpeakChance 缺省 100% 放行且零日志", async () => {
+  const missing = casualGateRig({ route: "speaker", reason: "接梗" }, { chance: 0, rng: () => 0.5 });
+  const out = await missing.coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "随口一句")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(out.route, "ignore", "漏填 trigger 且无机械指向按无特殊缘由处理");
+  assert.equal(out.route === "ignore" ? out.reason : "", "casual_gate_drop:接梗");
+  assert.deepEqual(missing.speakerCalls, []);
+  assert.equal(missing.coord.pendingIgnoredCount("qq:group:100"), 1);
+  assert.deepEqual(missing.silentBeats, ["qq:group:100"]);
+  assert.ok(missing.logs.some((l) => l.includes("trigger=none")), `漏填 trigger 应记为 none：${JSON.stringify(missing.logs)}`);
+
+  const dflt = casualGateRig({ route: "speaker", trigger: "casual", reason: "闲聊" }, { rng: () => 0.99 });
+  const okOut = await dflt.coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("1", "随口一句")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(okOut.route, "speaker", "未传 casualSpeakChance 缺省按 1（100% 放行）");
+  assert.deepEqual(dflt.speakerCalls, ["1"]);
+  assert.deepEqual(dflt.silentBeats, []);
+  assert.deepEqual(dflt.logs, [], "缺省全放行时不得多打 Router 日志");
+});
+

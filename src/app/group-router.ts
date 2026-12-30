@@ -126,9 +126,12 @@ export interface RouterCompletion {
 
 export type RouterCompleter = (request: RouterCompletionRequest) => Promise<RouterCompletion>;
 
+/** Router 判 speaker 时的放行缘由：direct=显性指向我方，followup=承接我方上一句，casual=无特殊指向的公开闲聊。 */
+export type SpeakerTrigger = "direct" | "followup" | "casual";
+
 export type GroupRouterDecision =
   | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
-  | { readonly route: "speaker"; readonly reason: string; readonly hint?: string; readonly directive?: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "speaker"; readonly reason: string; readonly trigger?: SpeakerTrigger; readonly hint?: string; readonly directive?: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "draw"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
 
@@ -305,7 +308,11 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
     };
     const hint = pick(obj.hint, ROUTER_HINT_MAX);
     const directive = pick(obj.directive, ROUTER_DIRECTIVE_MAX);
-    return { route, reason, ...(hint ? { hint } : {}), ...(directive ? { directive } : {}) };
+    // trigger 缺省 / 非法值静默省略，绝不因漏填判整条 JSON 非法（下游按无特殊缘由处理）。
+    const rawTrigger = obj.trigger;
+    const trigger: SpeakerTrigger | undefined =
+      rawTrigger === "direct" || rawTrigger === "followup" || rawTrigger === "casual" ? rawTrigger : undefined;
+    return { route, reason, ...(trigger ? { trigger } : {}), ...(hint ? { hint } : {}), ...(directive ? { directive } : {}) };
   }
   if (route === "worker" || route === "draw") {
     const task = typeof obj.task === "string" ? obj.task.trim() : "";

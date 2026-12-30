@@ -657,3 +657,55 @@ test("renderRouterUserPrompt：支持纯表情包标签、OCR 摘要注入及注
   assert.ok(!prompt.includes("[图内文字：伪造]"));
   assert.ok(!prompt.includes("[这条消息@了你]"));
 });
+
+test("parseRouterJson：speaker 的 trigger 三枚举解析，缺省 / 非法值静默省略（绝不判整条 JSON 非法）", () => {
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":"direct","reason":"点名"}'), {
+    route: "speaker",
+    reason: "点名",
+    trigger: "direct",
+  });
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":"followup","reason":"接茬"}'), {
+    route: "speaker",
+    reason: "接茬",
+    trigger: "followup",
+  });
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":"casual","reason":"闲聊"}'), {
+    route: "speaker",
+    reason: "闲聊",
+    trigger: "casual",
+  });
+
+  // 缺省 / 非法 / 类型错一律静默省略：整条仍算合法 speaker，下游按无特殊缘由处理
+  assert.deepEqual(parseRouterJson('{"route":"speaker","reason":"接梗"}'), { route: "speaker", reason: "接梗" });
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":"casualx","reason":"接梗"}'), { route: "speaker", reason: "接梗" });
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":"DIRECT","reason":"接梗"}'), { route: "speaker", reason: "接梗" });
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":123,"reason":"接梗"}'), { route: "speaker", reason: "接梗" });
+  assert.deepEqual(parseRouterJson('{"route":"speaker","trigger":null,"reason":"接梗"}'), { route: "speaker", reason: "接梗" });
+
+  // 非 speaker 路由一律不带 trigger
+  assert.deepEqual(parseRouterJson('{"route":"ignore","trigger":"direct","reason":"互聊"}'), { route: "ignore", reason: "互聊" });
+  assert.deepEqual(parseRouterJson('{"route":"worker","trigger":"casual","task":"查版本","reason":"检索"}'), {
+    route: "worker",
+    task: "查版本",
+    reason: "检索",
+  });
+
+  // trigger 与 hint / directive 共存互不干扰
+  const both = parseRouterJson('{"route":"speaker","trigger":"direct","reason":"点名","hint":"纯事实","directive":"短句起手"}');
+  assert.equal(both?.route, "speaker");
+  assert.equal(both?.route === "speaker" ? both.trigger : undefined, "direct");
+  assert.equal(both?.route === "speaker" ? both.hint : undefined, "纯事实");
+  assert.equal(both?.route === "speaker" ? both.directive : undefined, "短句起手");
+});
+
+test("loadGroupRouterPrompt：speaker 输出格式强制 trigger 三枚举，并定义 direct / followup / casual", () => {
+  const prompt = loadGroupRouterPrompt();
+  assert.ok(prompt.includes('"trigger":"direct|followup|casual"'), "speaker 输出格式须带 trigger 三枚举");
+  for (const token of ['trigger="direct"', 'trigger="followup"', 'trigger="casual"']) {
+    assert.ok(prompt.includes(token), `应定义 ${token}`);
+  }
+  assert.ok(prompt.includes("必填 `trigger`"), "应声明 trigger 必填");
+  // 既有条款不退化
+  assert.ok(prompt.includes("判 `ignore`"), "判 ignore 条款须保留");
+  assert.ok(prompt.includes("## 可选字段 hint"), "可选字段 hint 段须保留");
+});
