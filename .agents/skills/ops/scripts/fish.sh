@@ -53,9 +53,9 @@ case "$CMD" in
       fi
     done
     if [ "$NO_COMPACT" = "1" ]; then
-      remote "cd ~/yugang && git fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose up -d --force-recreate fish 2>&1"
+      remote "cd ~/yugang && set -a && [ -f .env ] && . ./.env; set +a && git -c http.version=HTTP/1.1 fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose up -d --force-recreate fish 2>&1"
     else
-      remote "cd ~/yugang && git fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && /usr/local/bin/docker compose up -d --force-recreate fish 2>&1"
+      remote "cd ~/yugang && set -a && [ -f .env ] && . ./.env; set +a && git -c http.version=HTTP/1.1 fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && /usr/local/bin/docker compose up -d --force-recreate fish 2>&1"
     fi
     ;;
   compact)

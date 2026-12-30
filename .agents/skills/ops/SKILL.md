@@ -54,8 +54,8 @@ cd ~/yugang
 /usr/local/bin/docker compose logs -f fish                                         # 鱼日志
 /usr/local/bin/docker compose exec -T fish node scripts/doctor.ts </dev/null       # 容器内体检
 /usr/local/bin/docker compose exec -T fish node scripts/quota.ts </dev/null        # 额度（可加 provider / --json）
-# 标准部署（每次部署前必须停鱼离线压缩换页，杜绝压缩期 QQ 入站或双进程写库）：
-git fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && /usr/local/bin/docker compose up -d --force-recreate fish
+# 标准部署（每次部署前必须停鱼离线压缩换页，杜绝压缩期 QQ 入站或双进程写库；非交互 SSH 不带代理 env，先读 .env 并强制 HTTP/1.1 走 7897 代理防直连 GitHub 超时/HTTP2 断流）：
+set -a && [ -f .env ] && . ./.env; set +a && git -c http.version=HTTP/1.1 fetch origin main && /usr/local/bin/docker compose stop fish && git reset --hard FETCH_HEAD && /usr/local/bin/docker compose run --rm --no-deps -T fish node --env-file-if-exists=.env scripts/compact-all.ts </dev/null && /usr/local/bin/docker compose up -d --force-recreate fish
 bash scripts/qq-restart.sh                     # 仅重启 native QQ 并等 3001 就绪（鱼自动重连）
 bash scripts/qq-restart.sh --scheduled         # launchd 每日 05:00 调用：距上次成功 <44h 自动跳过
 bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-restart（--uninstall-launchd 卸载）
@@ -123,4 +123,5 @@ bash scripts/qq-restart.sh --install-launchd   # 安装 / 更新 com.yugang.qq-r
 - **不要删 `var/sent.json`**（幂等表，删了崩溃恢复会重复发）、不要手改 `var/fish.db`（transcript 与 pi-durable 状态一体）。
 - `这一轮没答上来` 多数是模型 / 额度 / 网关问题，先 `ping` / `quota`，不要靠重启。
 - 协议端失联时 fish healthcheck 仍显示 healthy（它只 `pgrep` 进程），排查先探 3001。
+- **macmini 非交互 SSH `git fetch` 超时或报 `Error in the HTTP2 framing layer`**：非交互 SSH 不会加载系统代理，直接 `git fetch` 会裸连 `github.com:443` 卡 75 秒超时或 HTTP/2 断流；部署前须加载 `~/yugang/.env`（`HTTPS_PROXY=http://127.0.0.1:7897`）并加 `-c http.version=HTTP/1.1`（`fish.sh deploy` 已内置）。
 - `docker compose exec -T` 在多行命令里要加 `</dev/null`。
