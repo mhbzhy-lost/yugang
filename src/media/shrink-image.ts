@@ -23,6 +23,7 @@ import {
   shrinkViaWorkerAsync,
   sniffImageMagic,
   usesSips,
+  type StaticImageTier,
   type StaticImageMimeType,
 } from "./image-ops.ts";
 import { spawnCapture } from "./spawn-capture.ts";
@@ -72,11 +73,16 @@ async function runSipsAsync(args: string[], source: string, signal?: AbortSignal
   }
 }
 
-/** 统一静态图压缩异步版：事件循环无阻塞且支持取消信号。 */
-export async function shrinkForModelAsync(input: { file: string; signal?: AbortSignal }): Promise<ShrinkResult> {
+/** 统一静态图压缩异步版：事件循环无阻塞且支持取消信号（tier 缺省 `"detail"`，向后兼容）。 */
+export async function shrinkForModelAsync(input: {
+  file: string;
+  signal?: AbortSignal;
+  tier?: StaticImageTier;
+}): Promise<ShrinkResult> {
+  const tier = input.tier ?? "detail";
   if (input.signal?.aborted) return { ok: false, reason: "aborted" };
   if (!usesSips()) {
-    const r = await shrinkViaWorkerAsync(input.file, input.signal);
+    const r = await shrinkViaWorkerAsync(input.file, input.signal, tier);
     if (!r.ok) return { ok: false, reason: r.reason };
     const buffer = Buffer.from(r.b64, "base64");
     return { ok: true, buffer, mimeType: r.mimeType };
@@ -99,7 +105,7 @@ export async function shrinkForModelAsync(input: { file: string; signal?: AbortS
 
   if (isInputTooLarge(w, h)) return { ok: false, reason: "too_large" };
 
-  const plan = planStaticImageScale(w, h);
+  const plan = planStaticImageScale(w, h, tier);
   if (!plan.resize) {
     const directMime = sniff && !sniff.convert ? directStaticMimeOf(sniff.ext) : null;
     if (directMime && orientation <= 1) {
@@ -126,6 +132,15 @@ export async function shrinkForModelAsync(input: { file: string; signal?: AbortS
   if (input.signal?.aborted) return { ok: false, reason: "aborted" };
   if (!resized) return { ok: false, reason: "sips" };
   return { ok: true, buffer: resized, mimeType: "image/jpeg" };
+}
+
+/** inline 预览档（768）便捷入口：主鱼内联压缩图与画图产物回注共用；look 等高清路径仍走 shrinkForModelAsync。 */
+export async function shrinkForInlineAsync(input: { file: string; signal?: AbortSignal }): Promise<ShrinkResult> {
+  return shrinkForModelAsync({
+    file: input.file,
+    ...(input.signal ? { signal: input.signal } : {}),
+    tier: "inline",
+  });
 }
 
 /** inline 附图异步取图（可注入同步或异步 shrink 桩）。 */

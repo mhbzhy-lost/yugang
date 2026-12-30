@@ -58,6 +58,20 @@ export const IMAGE_SPEC = {
   avscanMaxSide: 1024,
   /** `/avscan` 上传图 JPEG 画质（avscan.cc 前端同款 85）。 */
   avscanQuality: 85,
+  /** inline 预览档：触发缩放的长边边界（px，≤768 不缩放、严禁放大）。 */
+  inlineTriggerLongSide: 768,
+  /** inline 常规图（L/S ≤ 2.5）像素预算（768×768）。 */
+  inlineNormalPixelBudget: 768 * 768,
+  /** inline 常规图短边上限（px）。 */
+  inlineNormalShortSideCap: 768,
+  /** inline 常规图长边上限（px）。 */
+  inlineNormalLongSideCap: 768,
+  /** inline 长图/宽图（L/S > 2.5）像素预算（768×1536）。 */
+  inlineLongPixelBudget: 768 * 1536,
+  /** inline 长图/宽图短边上限（px）。 */
+  inlineLongShortSideCap: 512,
+  /** inline 长图/宽图单边硬上限（px）。 */
+  inlineLongSideHardCap: 2048,
 } as const;
 
 /** `/avscan` 上传图输出上限：8MB，超限视为异常（1024px q85 JPEG 正常远到不了），明确失败而不上传。 */
@@ -72,21 +86,38 @@ export interface StaticImageScalePlan {
   scale: number;
 }
 
+/** 静态图缩放档位：`detail` = look / meme_import 等高清档（缺省，向后兼容）；`inline` = 主鱼内联预览 768 档。 */
+export type StaticImageTier = "detail" | "inline";
+
 /**
- * 静态图等比缩放规划（macOS sips、Linux sharp worker 与单测唯一事实源）：
- * - 长边 ≤ 1280：不缩放（resize: false，严禁放大）；
- * - 长边 > 1280：按常规图 / 长图两档像素预算与短长边上限取 min(1, sArea, sShort, sLong) 等比缩小。
+ * 静态图等比缩放规划（macOS sips、Linux sharp worker 与单测唯一事实源）。
+ * `tier` 缺省为 `"detail"`，look / meme_import / worker 既有行为 100% 兼容；
+ * `"inline"` 走 768 预览档（主鱼内联压缩图，控制视觉 token）。
+ * - 长边 ≤ 触发边界：不缩放（resize: false，严禁放大）；
+ * - 长边 > 触发边界：按常规图 / 长图两档像素预算与短长边上限取 min(1, sArea, sShort, sLong) 等比缩小。
  */
-export function planStaticImageScale(width: number, height: number): StaticImageScalePlan {
+export function planStaticImageScale(
+  width: number,
+  height: number,
+  tier: StaticImageTier = "detail",
+): StaticImageScalePlan {
+  const inline = tier === "inline";
+  const triggerLongSide = inline ? IMAGE_SPEC.inlineTriggerLongSide : IMAGE_SPEC.triggerLongSide;
   const long = Math.max(width, height);
   const short = Math.min(width, height);
-  if (long <= IMAGE_SPEC.triggerLongSide) {
+  if (long <= triggerLongSide) {
     return { resize: false, width, height, scale: 1 };
   }
   const isLong = short > 0 && long / short > IMAGE_SPEC.longAspectThreshold;
-  const pixelBudget = isLong ? IMAGE_SPEC.longPixelBudget : IMAGE_SPEC.normalPixelBudget;
-  const shortCap = isLong ? IMAGE_SPEC.longShortSideCap : IMAGE_SPEC.normalShortSideCap;
-  const longCap = isLong ? IMAGE_SPEC.longSideHardCap : IMAGE_SPEC.normalLongSideCap;
+  const pixelBudget = isLong
+    ? (inline ? IMAGE_SPEC.inlineLongPixelBudget : IMAGE_SPEC.longPixelBudget)
+    : (inline ? IMAGE_SPEC.inlineNormalPixelBudget : IMAGE_SPEC.normalPixelBudget);
+  const shortCap = isLong
+    ? (inline ? IMAGE_SPEC.inlineLongShortSideCap : IMAGE_SPEC.longShortSideCap)
+    : (inline ? IMAGE_SPEC.inlineNormalShortSideCap : IMAGE_SPEC.normalShortSideCap);
+  const longCap = isLong
+    ? (inline ? IMAGE_SPEC.inlineLongSideHardCap : IMAGE_SPEC.longSideHardCap)
+    : (inline ? IMAGE_SPEC.inlineNormalLongSideCap : IMAGE_SPEC.normalLongSideCap);
 
   const sArea = Math.sqrt(pixelBudget / (width * height));
   const sShort = short > 0 ? shortCap / short : 1;
@@ -360,6 +391,7 @@ async function runWorkerRawAsync(
   op: WorkerOp,
   file: string,
   signal?: AbortSignal,
+  tier?: StaticImageTier,
 ): Promise<RawWorkerResult> {
   if (signal?.aborted) return { ok: false, reason: "aborted" };
   const tempDir = mkdtempSync(join(tmpdir(), "yugang-img-"));
@@ -410,7 +442,14 @@ async function runWorkerRawAsync(
     inst.pending.set(id, { op, tempDir, timer, signal, onAbort, resolve });
 
     try {
-      const req: WorkerRequestMessage = { type: "run", id, op, file, tempDir };
+      const req: WorkerRequestMessage = {
+        type: "run",
+        id,
+        op,
+        file,
+        tempDir,
+        ...(tier !== undefined ? { tier } : {}),
+      };
       inst.worker.postMessage(req);
     } catch (err) {
       console.error(`[鱼缸] 图像任务投递失败 op=${op} ${err instanceof Error ? err.message : "unknown"}`);
@@ -419,9 +458,13 @@ async function runWorkerRawAsync(
   });
 }
 
-/** 统一静态图压缩异步版（inline 与 look 共用：≤1280 直通，>1280 按像素预算等比缩至 q88 JPEG）。 */
-export async function shrinkViaWorkerAsync(file: string, signal?: AbortSignal): Promise<WorkerResult> {
-  const r = await runWorkerRawAsync("shrink", file, signal);
+/** 统一静态图压缩异步版（tier 缺省 `"detail"`：≤1280 直通，>1280 按像素预算等比缩至 q88 JPEG）。 */
+export async function shrinkViaWorkerAsync(
+  file: string,
+  signal?: AbortSignal,
+  tier: StaticImageTier = "detail",
+): Promise<WorkerResult> {
+  const r = await runWorkerRawAsync("shrink", file, signal, tier);
   if (!r.ok) return r;
   return { ok: true, b64: r.buffer.toString("base64"), mimeType: r.mimeType ?? "image/jpeg" };
 }

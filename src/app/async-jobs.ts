@@ -28,7 +28,7 @@ import { MEMORY_SUBAGENT_RESULT_KIND } from "../compact.ts";
 import { chatSandboxRoot, effectiveSandboxRoot, resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import { sanitizeExternalText, sanitizeSubagentSummary } from "../external/sanitize.ts";
 import { extractGifFramesAsync } from "../media/gif-frames.ts";
-import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
+import { inlineImageOfAsync, shrinkForInlineAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import { renderTemplate, requireMessage } from "../prompt/index.ts";
 import { REQUESTER_LABEL_MAX, renderSubagentResultFrame, sanitizeJobBrief } from "./subagent-result-frame.ts";
 export { renderSubagentResultFrame, sanitizeJobBrief, requesterLabelOf } from "./subagent-result-frame.ts";
@@ -208,7 +208,7 @@ function resolveDeliveredGenRef(ref: string, mediaRoot: string): string | null {
 export async function loadDeliveredDrawImageBlocks(
   mediaPaths: readonly string[],
   mediaRoot: string,
-  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForInlineAsync,
   options?: { chatKey?: string; sandboxRoot?: string },
 ): Promise<readonly { type: "image"; data: string; mimeType: string }[]> {
   const blocks: Array<{ type: "image"; data: string; mimeType: string }> = [];

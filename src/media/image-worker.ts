@@ -22,6 +22,7 @@ import {
   planStaticImageScale,
   readFileHead,
   sniffImageMagic,
+  type StaticImageTier,
   type StaticImageMimeType,
 } from "./image-ops.ts";
 import { spawnCapture } from "./spawn-capture.ts";
@@ -32,7 +33,7 @@ sharp.cache(false);
 export type WorkerOp = "shrink" | "init" | "jpeg" | "avscan";
 
 export type WorkerRequestMessage =
-  | { type: "run"; id: number; op: WorkerOp; file: string; tempDir?: string }
+  | { type: "run"; id: number; op: WorkerOp; file: string; tempDir?: string; tier?: StaticImageTier }
   | { type: "cancel"; id: number };
 
 export type WorkerResponseMessage =
@@ -115,8 +116,8 @@ async function size(file: string): Promise<{ w: number; h: number; orientation: 
   return { w: swapped ? rawH : rawW, h: swapped ? rawW : rawH, orientation };
 }
 
-/** 统一静态图压缩（inline 与 look 共用）：≤1280 无旋转直收格式原字节直通；>1280 按像素预算等比缩至 q88 JPEG。 */
-async function opShrink(file: string, signal?: AbortSignal): Promise<OpOut> {
+/** 统一静态图压缩（按 tier 规划，缺省 detail）：不缩放且无旋转的直收格式原字节直通，否则转正编码为 q88 JPEG。 */
+async function opShrink(file: string, signal?: AbortSignal, tier: StaticImageTier = "detail"): Promise<OpOut> {
   if (signal?.aborted) return fail("aborted");
   let head: Buffer;
   try {
@@ -135,7 +136,7 @@ async function opShrink(file: string, signal?: AbortSignal): Promise<OpOut> {
   if (!sz) return fail("probe");
   if (isInputTooLarge(sz.w, sz.h)) return fail("too_large");
 
-  const plan = planStaticImageScale(sz.w, sz.h);
+  const plan = planStaticImageScale(sz.w, sz.h, tier);
   if (!plan.resize) {
     const sniff = sniffImageMagic(head);
     const directMime = sniff && !sniff.convert ? directStaticMimeOf(sniff.ext) : null;
@@ -248,7 +249,7 @@ if (parentPort) {
       const prepared = await prepareInput(msg.file, msg.tempDir, controller.signal);
       temp = prepared.temp;
       switch (msg.op) {
-        case "shrink": out = await opShrink(prepared.path, controller.signal); break;
+        case "shrink": out = await opShrink(prepared.path, controller.signal, msg.tier ?? "detail"); break;
         case "init": out = await opInit(prepared.path, controller.signal); break;
         case "jpeg": out = await opJpeg(prepared.path, controller.signal); break;
         case "avscan": out = await opAvscan(prepared.path, controller.signal); break;

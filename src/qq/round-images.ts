@@ -6,7 +6,7 @@ import { resolveChatOrLegacyReadable } from "../channel/chat-sandbox.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import type { BurstMessage } from "../channel/debounce.ts";
 import { extractGifFramesAsync, type GifFramePlan } from "../media/gif-frames.ts";
-import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
+import { inlineImageOfAsync, shrinkForInlineAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import type { OcrClassification } from "../media/ocr.ts";
 import {
   gifCompressedTagOf,
@@ -217,7 +217,7 @@ export async function planInlineImages(
   mediaRoot: string,
   inline: boolean,
   messages: MessageTable,
-  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForInlineAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
   limits?: InlineImageLimits & { chatRoot?: string; matchSameSent?: MatchSameSentFn; lookupOcr?: OcrLookupFn },
 ): Promise<InlineImagePlan> {
@@ -333,7 +333,7 @@ export async function planRoundImages(
   mediaRoot: string,
   inline: boolean,
   messages: MessageTable,
-  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
+  shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForInlineAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
   backgroundLines?: readonly { text: string }[],
   chatRoot?: string,

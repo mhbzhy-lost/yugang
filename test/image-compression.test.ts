@@ -8,10 +8,11 @@ import {
   IMAGE_SPEC,
   isInputTooLarge,
   planStaticImageScale,
+  readJpegExifOrientation,
   shrinkViaWorkerAsync,
   shutdownImageWorker,
 } from "../src/media/image-ops.ts";
-import { shrinkForModelAsync } from "../src/media/shrink-image.ts";
+import { shrinkForInlineAsync, shrinkForModelAsync } from "../src/media/shrink-image.ts";
 
 test("planStaticImageScale：6 类典型尺寸精确规划（≤1280 不缩放，>1280 按常规/长图预算等比缩小）", () => {
   // 1) 500x500（≤1280，不缩放、严禁放大）
@@ -169,4 +170,138 @@ test("look 工具复用统一静态图压缩管线（无独立 150KB/q70 分支�
   assert.doesNotMatch(src, /150_000/);
   assert.doesNotMatch(src, /lookShrinkViaWorkerAsync/);
   assert.doesNotMatch(src, /"formatOptions",\s*"70"/);
+});
+
+test("planStaticImageScale：inline 档（768 预览）精确规划，缺省仍为 detail 档", () => {
+  // 1) ≤768 不缩放、严禁放大
+  assert.deepEqual(planStaticImageScale(500, 500, "inline"), {
+    resize: false,
+    width: 500,
+    height: 500,
+    scale: 1,
+  });
+  assert.deepEqual(planStaticImageScale(768, 512, "inline"), {
+    resize: false,
+    width: 768,
+    height: 512,
+    scale: 1,
+  });
+
+  // 2) 16:9 常规图：受 inlineNormalLongSideCap=768 约束
+  const p169 = planStaticImageScale(1280, 720, "inline");
+  assert.equal(p169.resize, true);
+  assert.equal(p169.width, 768);
+  assert.equal(p169.height, 432);
+
+  // 3) 3:4 常规竖图
+  const p34 = planStaticImageScale(1080, 1440, "inline");
+  assert.equal(p34.resize, true);
+  assert.equal(p34.width, 576);
+  assert.equal(p34.height, 768);
+
+  // 4) 1.79:1 常规图
+  const p1466 = planStaticImageScale(1466, 817, "inline");
+  assert.equal(p1466.resize, true);
+  assert.equal(p1466.width, 768);
+  assert.equal(p1466.height, 428);
+
+  // 5) 长图（L/S > 2.5）：受 inlineLongShortSideCap=512 约束
+  const pLong = planStaticImageScale(816, 3185, "inline");
+  assert.equal(pLong.resize, true);
+  assert.equal(pLong.width, 512);
+  assert.equal(pLong.height, 1998);
+
+  // 6) 缺省 tier 必须仍是 detail 档（look / meme_import / worker 向后兼容）
+  assert.deepEqual(planStaticImageScale(1280, 720), {
+    resize: false,
+    width: 1280,
+    height: 720,
+    scale: 1,
+  });
+});
+
+test("inline 档真实缩图：1080x1440 PNG → q88 JPEG 576x768，detail 档保持原字节直通", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-img-inline-"));
+  t.after(async () => {
+    await shutdownImageWorker();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const file = join(dir, "p1080x1440.png");
+  const bytes = await sharp({
+    create: { width: 1080, height: 1440, channels: 3, background: { r: 200, g: 210, b: 220 } },
+  })
+    .png()
+    .toBuffer();
+  writeFileSync(file, bytes);
+
+  const worker = await shrinkViaWorkerAsync(file, undefined, "inline");
+  assert.equal(worker.ok, true, "sharp worker inline 档应成功");
+  if (worker.ok) {
+    assert.equal(worker.mimeType, "image/jpeg");
+    const meta = await sharp(Buffer.from(worker.b64, "base64")).metadata();
+    assert.equal(meta.width, 576);
+    assert.equal(meta.height, 768);
+  }
+
+  const local = await shrinkForInlineAsync({ file });
+  assert.equal(local.ok, true, "当前平台后端 inline 档应成功");
+  if (local.ok) {
+    assert.equal(local.mimeType, "image/jpeg");
+    const meta = await sharp(local.buffer).metadata();
+    assert.equal(meta.width, 576);
+    assert.equal(meta.height, 768);
+  }
+
+  const detail = await shrinkForModelAsync({ file });
+  assert.equal(detail.ok, true);
+  if (detail.ok) {
+    assert.equal(detail.mimeType, "image/png", "detail 档不缩放时应原字节直通");
+    assert.equal(detail.buffer.equals(bytes), true);
+  }
+});
+
+test("inline 档 EXIF orientation=6：双后端视觉尺寸一致 576x768", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "yg-img-inline-exif-"));
+  t.after(async () => {
+    await shutdownImageWorker();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 原始 1440x1080 + orientation=6 → 视觉尺寸 1080x1440
+  const file = join(dir, "o6.jpg");
+  const bytes = await sharp({
+    create: { width: 1440, height: 1080, channels: 3, background: { r: 12, g: 34, b: 56 } },
+  })
+    .withMetadata({ orientation: 6 })
+    .jpeg()
+    .toBuffer();
+  writeFileSync(file, bytes);
+  assert.equal(readJpegExifOrientation(readFileSync(file)), 6);
+
+  // Linux sharp worker：物理转正（.rotate() 剥除方向标记）
+  const worker = await shrinkViaWorkerAsync(file, undefined, "inline");
+  assert.equal(worker.ok, true);
+  if (worker.ok) {
+    const buf = Buffer.from(worker.b64, "base64");
+    const meta = await sharp(buf).metadata();
+    assert.equal(meta.width, 576, "worker 应物理转正为视觉 576x768");
+    assert.equal(meta.height, 768);
+    assert.ok(meta.orientation === undefined || meta.orientation === 1, "worker 输出不得残留 EXIF 方向标记");
+  }
+
+  // macOS sips：保留 orientation，视觉尺寸需按 5–8 交换宽高
+  if (process.platform === "darwin") {
+    const local = await shrinkForInlineAsync({ file });
+    assert.equal(local.ok, true);
+    if (local.ok) {
+      const meta = await sharp(local.buffer).metadata();
+      const orientation = meta.orientation ?? 1;
+      const swapped = orientation >= 5 && orientation <= 8;
+      const visualW = swapped ? meta.height : meta.width;
+      const visualH = swapped ? meta.width : meta.height;
+      assert.equal(visualW, 576, "sips 视觉宽度应为 576");
+      assert.equal(visualH, 768, "sips 视觉高度应为 768");
+    }
+  }
 });
