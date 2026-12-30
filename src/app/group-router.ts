@@ -22,8 +22,10 @@ export const ROUTER_TIMEOUT_MS = 15_000;
 export const ROUTER_RECENT_CONTEXT_MAX = 20;
 /** Actionable (new-message) domain cap shared by Router and Speaker: both sides see exactly the same <= X messages. */
 export const ROUTER_ACTIONABLE_MAX = 5;
-/** Speaker 参考域上限：0 = 发言层只拿本拍 ≤5 条新消息、零历史 `[参考消息]`；跨拍近窗前情统一由 5+20 视野的 Router 经 hint 补齐。 */
+/** Speaker 自由拍参考域上限：0 = 自由拍只拿本拍 ≤5 条新消息、零历史 `[参考消息]`；跨拍近窗前情统一由 5+20 视野的 Router 经 hint 补齐。 */
 export const SPEAKER_REFERENCE_MAX = 0;
+/** Speaker `@` 必答轮参考域上限：直接 `@` 从 `@` 消息往上数 5 条；引用并 `@` 从被引用消息往上数 5 条。 */
+export const SPEAKER_ANSWER_REFERENCE_MAX = 5;
 
 /** Minimal identity shape needed to dedupe / order a message domain (ChannelMessage and RecentChatMessage both satisfy it). */
 export interface GroupBeatDomainItem {

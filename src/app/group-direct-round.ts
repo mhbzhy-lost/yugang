@@ -16,7 +16,7 @@ import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
 import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
-import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
+import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_ANSWER_REFERENCE_MAX, SPEAKER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
 export interface GroupDirectWorkerRequest {
@@ -281,6 +281,38 @@ async function attachOcrExcerpts(
   return out;
 }
 
+function selectSpeakerReferenceMessages(
+  actionable: readonly ChannelMessage[],
+  reference: readonly ChannelMessage[],
+  buffered: readonly ChannelMessage[],
+  mustAnswer: boolean,
+  speakerSeenSeq: number | undefined,
+): readonly ChannelMessage[] {
+  if (mustAnswer) {
+    if (reference.length === 0 || SPEAKER_ANSWER_REFERENCE_MAX <= 0) return [];
+    // 引用并 @：从最新一条带引用的 @ 消息（若无 mentionsBot 标记则回退最新带引用消息）取被引用消息 id，
+    // 命中近窗 reference 时严格从被引用消息往上数 5 条；未命中或直接 @ 则从 @ 消息往上数 5 条。
+    const quotedTarget =
+      [...actionable].reverse().find((m) => m.mentionsBot && m.quoted?.id)
+      ?? [...actionable].reverse().find((m) => m.quoted?.id);
+    if (quotedTarget?.quoted?.id) {
+      const quotedId = String(quotedTarget.quoted.id);
+      const idx = reference.findIndex((m) => m.messageId !== undefined && m.messageId !== null && String(m.messageId) === quotedId);
+      if (idx >= 0) {
+        return reference.slice(Math.max(0, idx - SPEAKER_ANSWER_REFERENCE_MAX), idx);
+      }
+    }
+    return reference.slice(-SPEAKER_ANSWER_REFERENCE_MAX);
+  }
+  // 自由拍非对称双视野：SPEAKER_REFERENCE_MAX 为 0 时严格短路返空数组，绝不对 0 调 .slice(-0)。
+  if (SPEAKER_REFERENCE_MAX <= 0) return [];
+  return (speakerSeenSeq !== undefined
+    ? reference.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq)
+    : dedupeAndCap(buffered, reference, Number.MAX_SAFE_INTEGER)
+      .filter((m) => !overlapsDomain(m, actionable))
+  ).slice(-SPEAKER_REFERENCE_MAX);
+}
+
 export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
   const pendingIgnored = new Map<string, ChannelMessage[]>();
   const defaultDrawLocks = new Set<string>();
@@ -305,15 +337,13 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
   ): Promise<GroupBeatOutcome> => {
     const buffered = pendingIgnored.get(chatKey) ?? [];
     pendingIgnored.delete(chatKey);
-    // 非对称双视野：Speaker 只拿本拍 ≤5 条新消息、零历史参考消息；跨拍近窗前情统一由 5+20 视野的 Router 经 hint 补齐。
-    // 严格短路：SPEAKER_REFERENCE_MAX 为 0 时直接给空数组，绝不对 0 调 .slice(-0)（那会返回整个数组）。
-    const speakerReference: readonly ChannelMessage[] = SPEAKER_REFERENCE_MAX > 0
-      ? (speakerSeenSeq !== undefined
-          ? reference.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq)
-          : dedupeAndCap(buffered, reference, Number.MAX_SAFE_INTEGER)
-            .filter((m) => !overlapsDomain(m, actionable))
-        ).slice(-SPEAKER_REFERENCE_MAX)
-      : [];
+    const speakerReference = selectSpeakerReferenceMessages(
+      actionable,
+      reference,
+      buffered,
+      mustAnswer,
+      speakerSeenSeq,
+    );
 
     if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);
     if (replyDirective) log(`${chatKey} Router directive: ${replyDirective}`);

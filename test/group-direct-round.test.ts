@@ -1221,6 +1221,72 @@ test("非对称双视野：Router 近窗拿满 20 条、Speaker 零历史参考�
   assert.deepEqual(speakerBatches[0]!.map((m) => m.messageId), ["99"], "Speaker 只收到本拍 ≤5 条新消息");
 });
 
+test("group-direct-round: @ 必答轮参考窗——直接 @ 从 @ 往上数 5 条，引用并 @ 从被引用消息往上数 5 条，自由拍仍为 0", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_060_000 });
+  const seenRefs: string[][] = [];
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async () => ({ route: "speaker", trigger: "direct", reason: "被点名" }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      seenRefs.push(meta.referenceMessages.map((m) => String(m.messageId)));
+      return { spoke: true, spokenTexts: ["收到"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  const history = Array.from({ length: 15 }, (_, i) => msg(String(i + 1), `历史${i + 1}`));
+
+  // 1. 直接 @（无引用）：从 @ 消息往上数 5 条（11..15）
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("20", "看看", { mentionsBot: true })],
+    recentContext: history,
+    mustAnswer: true,
+    speakerSeenSeq: 15,
+  });
+  assert.deepEqual(seenRefs[0], ["11", "12", "13", "14", "15"], "直接 @ 应从 @ 消息往上数 5 条（不受已读水位裁空）");
+
+  // 2. 引用并 @（引用 m:10）：从 m:10 严格往上数 5 条（5..9，不含 10 本身）
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("21", "看图", { mentionsBot: true, quoted: { id: "10", userId: "20001", nickname: "阿明", text: "[图片 inbound/a.jpg]", images: ["inbound/a.jpg"] } })],
+    recentContext: history,
+    mustAnswer: true,
+    speakerSeenSeq: 20,
+  });
+  assert.deepEqual(seenRefs[1], ["5", "6", "7", "8", "9"], "引用并 @ 命中近窗时应从被引用消息往上数 5 条");
+
+  // 3. 引用并 @（引用 m:3，前面不足 5 条）：只取 1..2，不越界回绕
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("22", "看这张", { mentionsBot: true, quoted: { id: "3", userId: "20001", nickname: "阿明", text: "历史3", images: [] } })],
+    recentContext: history,
+    mustAnswer: true,
+  });
+  assert.deepEqual(seenRefs[2], ["1", "2"], "被引用消息前不足 5 条时取全部更早条目");
+
+  // 4. 引用并 @（被引用消息不在近窗 20 条内）：回落从 @ 消息往上数 5 条（11..15）
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("23", "看老图", { mentionsBot: true, quoted: { id: "999", userId: "20001", nickname: "阿明", text: "很早以前", images: [] } })],
+    recentContext: history,
+    mustAnswer: true,
+  });
+  assert.deepEqual(seenRefs[3], ["11", "12", "13", "14", "15"], "被引用消息不在近窗时回落 @ 消息往上 5 条");
+
+  // 5. 自由拍（mustAnswer=false）：仍维持零历史参考
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("24", "随便聊聊")],
+    recentContext: history,
+    mustAnswer: false,
+  });
+  assert.deepEqual(seenRefs[4], [], "自由拍保持零历史参考消息");
+});
+
 function casualGateRig(
   decision: GroupRouterDecision,
   options: { readonly chance?: number; readonly rng?: () => number } = {},
