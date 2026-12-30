@@ -86,9 +86,9 @@ function choose(body: Record<string, unknown>): { tool?: string; args?: Record<s
   if (allUserText.includes("零出口")) return { text: "我先想想。" };
 
   const names = toolNames(body);
-  // 无工具薄 Router 请求（含「本拍新增消息：」）：确定性返回放行 Speaker 的单行 JSON
+  // 无工具薄 Router 请求（含「本拍新增消息：」）：确定性返回放行 Speaker 的单行 JSON（trigger=direct 免受随机概率门抖动）
   if (names.size === 0 && userText.includes("本拍新增消息：")) {
-    return { text: JSON.stringify({ route: "speaker", reason: "itbed_faux" }) };
+    return { text: JSON.stringify({ route: "speaker", trigger: "direct", reason: "itbed_faux" }) };
   }
   const called = calledToolNames(messages);
   if (called.has("say_words") || called.has("look")) {
