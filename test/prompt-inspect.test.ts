@@ -177,7 +177,9 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
       assert.ok(report.collapsed.sections.some((s) => s.key === "anti_cliche"), `${label}：群聊应包含 anti_cliche section`);
       assert.ok(report.collapsed.sections.some((s) => s.key === "style_guard"), `${label}：群聊应包含 style_guard section`);
     } else {
-      assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, `${label}：私聊不得包含 conduct section`);
+      const privateConduct = report.collapsed.sections.find((s) => s.key === "conduct");
+      assert.ok(privateConduct, `${label}：私聊应包含 conduct section`);
+      assert.ok(privateConduct.text.includes(prompts.conduct.privateMaster), `${label}：主人私聊应注入 conduct/private.md`);
       assert.equal(report.collapsed.sections.some((s) => s.key === "anti_cliche"), false, `${label}：私聊不得包含 anti_cliche section`);
       assert.equal(report.collapsed.sections.some((s) => s.key === "style_guard"), false, `${label}：私聊不得包含 style_guard section`);
     }
@@ -250,12 +252,14 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
 
   const sceneOf = (r: typeof freeStd) => r.collapsed.sections.find((s) => s.key === "scene")?.text ?? "";
   const conductOf = (r: typeof freeStd) => r.collapsed.sections.find((s) => s.key === "conduct")?.text ?? "";
+  const prompts = loadPrompts(PROMPT_ROOT);
   assert.equal(sceneOf(freeStd), "", "群聊零 scene");
   assert.equal(sceneOf(legacyStd), "", "群聊零 scene（legacy）");
   assert.ok(conductOf(freeStd).includes("标准模式"), "群聊标准模式应注入 group-standard");
   assert.ok(conductOf(freeUnc).includes("开放模式"), "群聊开放模式应注入 group-uncensored");
   assert.equal(freeStd.collapsed.sections.some((s) => s.key === "group_brain"), false, "群聊已移除 group_brain section");
-  assert.equal(priv.collapsed.sections.some((s) => s.key === "conduct"), false, "私聊不应注入 conduct section");
+  assert.ok(conductOf(priv).includes(prompts.conduct.privateMaster), "主人私聊应注入 conduct/private.md");
+  assert.ok(conductOf(privNoMaster).includes(prompts.conduct.privateFriend), "无主私聊应注入 conduct/private-friend.md");
   assert.equal(priv.collapsed.sections.some((s) => s.key === "anti_cliche"), false, "私聊不应注入 anti_cliche section");
 
   assert.equal(priv.collapsed.leadingContent.chars, 0, "私聊不应有 GroupProfile");
@@ -295,8 +299,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   );
   assert.deepEqual(
     priv.collapsed.sections.map((s) => s.key),
-    ["runtime", "people", "ops", "persona"],
-    "主人私聊 section 顺序应为 runtime -> people -> ops -> persona",
+    ["runtime", "people", "conduct", "ops", "persona"],
+    "主人私聊 section 顺序应为 runtime -> people -> conduct -> ops -> persona",
   );
   assert.equal(
     withMemAndWatch.diagnostics.some((d) => d.code === "section_after_tail_memory"),

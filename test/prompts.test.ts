@@ -202,6 +202,8 @@ test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   assert.ok(files.includes("meme-retag.md"), "auditPrompts 缺少 meme-retag.md");
   assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
   assert.ok(files.includes("slang-wiki-enrich.md"), "auditPrompts 缺少 slang-wiki-enrich.md");
+  assert.ok(files.includes("conduct/private.md"), "auditPrompts 缺少 conduct/private.md");
+  assert.ok(files.includes("conduct/private-friend.md"), "auditPrompts 缺少 conduct/private-friend.md");
   // 画图 Agent 的 8 个文件已迁出到 agents/（见下方「独立画图 Agent」测试），auditPrompts 只审 prompt/
 });
 
@@ -887,6 +889,8 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
 
   const conductStandard = prompts.conduct.groupStandard;
   const conductUncensored = prompts.conduct.groupUncensored;
+  const conductPrivate = prompts.conduct.privateMaster;
+  const conductPrivateFriend = prompts.conduct.privateFriend;
   const antiCliche = prompts.antiCliche;
   assert.ok(antiCliche.trim().length > 0, "anti-cliche.md 不得为空");
   assert.ok(antiCliche.length <= 1200, `anti-cliche.md 应保持精简（≤1200 字），实际 ${antiCliche.length} 字`);
@@ -900,13 +904,20 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.doesNotMatch(antiCliche, /优先于|叠加生效|按当前场合规则|下方场合规则/, "anti-cliche.md 不得含层间优先级 / 转指其他层的表述");
   assert.ok(conductStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
   assert.ok(conductUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
+  assert.ok(conductPrivate.trim().length > 0, "conduct/private.md 不得为空");
+  assert.ok(conductPrivateFriend.trim().length > 0, "conduct/private-friend.md 不得为空");
   for (const [label, text] of [
     ["conduct/group-standard", conductStandard],
     ["conduct/group-uncensored", conductUncensored],
+    ["conduct/private", conductPrivate],
+    ["conduct/private-friend", conductPrivateFriend],
   ] as const) {
     assert.doesNotMatch(text, /人格书/, `${label} 不得转指「人格书」`);
     assert.doesNotMatch(text, /凯尔希|爱莉希雅|鲸鱼娘/, `${label} 不得硬编码具体人格名`);
+    assert.doesNotMatch(text, /你主人/, `${label} 不得出现「你主人」`);
   }
+  assert.match(conductPrivate, /主人/, "conduct/private.md 应面向主人私聊");
+  assert.match(conductPrivateFriend, /不是把你请到身边的 \[主人\]/, "conduct/private-friend.md 应区分好友白名单私聊不是 [主人]");
   // 任何一层都不得靠「后文覆盖前文」自圆其说
   for (const [label, text] of [
     ["runtime", prompts.runtime],
@@ -914,6 +925,8 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["anti-cliche", antiCliche],
     ["conduct/group-standard", prompts.conduct.groupStandard],
     ["conduct/group-uncensored", prompts.conduct.groupUncensored],
+    ["conduct/private", prompts.conduct.privateMaster],
+    ["conduct/private-friend", prompts.conduct.privateFriend],
     ...Object.entries(prompts.personas).map(([name, book]): [string, string] => [`personas/${name}.md`, book.body]),
   ]) {
     assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 仍含层间优先级 / 转指其他层的表述`);

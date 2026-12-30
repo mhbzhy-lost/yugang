@@ -693,7 +693,7 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
     });
     assert.equal(hint, undefined, "私聊 recallMemoryHint 必须返回 undefined");
 
-    // 验证 extension 的 section("memory") / section("conduct") / section("anti_cliche")（私聊均不注入）
+    // 验证 extension 的 section("memory") / section("anti_cliche")（私聊均不注入）与 section("conduct")（私聊注入主人尺度）
     const ext = makeFishExtension("fish", open.prompts.personas[PERSONA] ?? { body: open.prompts.persona }, {
       tools: [],
       prompts: open.prompts,
@@ -711,7 +711,7 @@ test("私聊会话创建与复用不写 MemorySnapshotDoc，且 section(memory) 
           : open.harness.snapshot(doc as never, keyOrCtx as never, maybeCtx as never),
     };
     assert.equal(await memSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
-    assert.equal(await conductSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
+    assert.equal(await conductSec.render({ conversationId: conv.id, read } as never, ctx), open.prompts.conduct.privateMaster);
     assert.equal(await antiClicheSec.render({ conversationId: conv.id, read } as never, ctx), undefined);
     const personaSec = ext.sections.find((s) => s.key === "persona")!;
     const personaText = await personaSec.render({ conversationId: conv.id, read } as never, ctx);

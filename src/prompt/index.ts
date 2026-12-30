@@ -84,8 +84,8 @@ export interface PromptSet {
   runtime: string;
   /** 默认人格档案（prompt/personas/默认.md 正文）。 */
   persona: string;
-  /** 群聊尺度规则（两份互斥）：仅群聊会话注入 conduct section，按 uncensoredModels 判定。 */
-  conduct: { groupStandard: string; groupUncensored: string };
+  /** 尺度规则：群聊两份互斥（按 uncensoredModels 判定）；私聊两份互斥（主人私聊 private / 好友白名单私聊 private-friend）。 */
+  conduct: { groupStandard: string; groupUncensored: string; privateMaster: string; privateFriend: string };
   /** 表达禁忌（去模板腔与 AI 味）：仅群聊会话注入 anti_cliche section。 */
   antiCliche: string;
   /** 弱模型静态拐杖（prompt/style-guard.md）：仅群聊且主模型命中 styleGuardModels 时注入 style_guard section。 */
@@ -148,6 +148,8 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     conduct: {
       groupStandard: read(join(root, "conduct", "group-standard.md")),
       groupUncensored: read(join(root, "conduct", "group-uncensored.md")),
+      privateMaster: read(join(root, "conduct", "private.md")),
+      privateFriend: read(join(root, "conduct", "private-friend.md")),
     },
     antiCliche: read(join(root, "anti-cliche.md")),
     styleGuard: read(join(root, "style-guard.md")),
@@ -419,6 +421,8 @@ export function auditPrompts(root: string): { file: string; bytes: number; sha25
     "style-guard.md",
     "conduct/group-standard.md",
     "conduct/group-uncensored.md",
+    "conduct/private.md",
+    "conduct/private-friend.md",
     "ops.md",
     "memory-extract.md",
     "memory-reconcile.md",

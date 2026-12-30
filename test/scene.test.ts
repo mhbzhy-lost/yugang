@@ -1,8 +1,8 @@
 /**
  * 极简段序与单文件无 scene 人格书装配测试：
  * - 群聊：runtime → people → conduct → anti_cliche → style_guard → persona → group_profile → watched → memory（零 scene / group_brain）
- * - 主人私聊：runtime → people → ops → persona → watched（零 conduct / group_profile / memory）
- * - 好友私聊：runtime → people → persona → watched（零 ops / conduct / group_profile / memory）
+ * - 主人私聊：runtime → people → conduct → ops → persona → watched（零 group_profile / memory）
+ * - 好友私聊：runtime → people → conduct → persona → watched（零 ops / group_profile / memory）
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -74,14 +74,14 @@ test("极简 section 顺序：群聊注入 runtime/people/conduct/anti_cliche/st
 
     const masterPrivate = "qq:private:10001";
     assert.equal(await renderSection(fish, masterPrivate, "runtime"), prompts.runtime);
-    assert.equal(await renderSection(fish, masterPrivate, "conduct"), undefined);
+    assert.equal(await renderSection(fish, masterPrivate, "conduct"), prompts.conduct.privateMaster);
     assert.equal(await renderSection(fish, masterPrivate, "anti_cliche"), undefined);
     assert.equal(await renderSection(fish, masterPrivate, "style_guard"), undefined);
     assert.equal(await renderSection(fish, masterPrivate, "ops"), prompts.ops);
     assert.equal(await renderSection(fish, masterPrivate, "persona"), prompts.persona);
 
     const friendPrivate = "qq:private:20002";
-    assert.equal(await renderSection(fish, friendPrivate, "conduct"), undefined);
+    assert.equal(await renderSection(fish, friendPrivate, "conduct"), prompts.conduct.privateFriend);
     assert.equal(await renderSection(fish, friendPrivate, "anti_cliche"), undefined);
     assert.equal(await renderSection(fish, friendPrivate, "style_guard"), undefined);
     assert.equal(await renderSection(fish, friendPrivate, "ops"), undefined);
@@ -142,7 +142,7 @@ test("单文件人格书：全部人格书直接渲染至 persona section，支�
   const personaSection = ext.sections?.find((s) => s.key === "persona");
   assert.ok(conductSection && personaSection);
   assert.equal(await conductSection.render({ conversationId: 1 } as never, ctx), prompts.conduct.groupUncensored);
-  assert.equal(await conductSection.render({ conversationId: 2 } as never, ctx), undefined);
+  assert.equal(await conductSection.render({ conversationId: 2 } as never, ctx), prompts.conduct.privateMaster);
   assert.equal(await personaSection.render({ conversationId: 1 } as never, ctx), book.body);
 });
 
@@ -198,7 +198,7 @@ test("cold-start ChatsDoc fallback resolves group conduct & private ops cleanly"
   const read = { snapshot: async (doc: unknown) => (doc === ChatsDoc ? fakeChats : undefined) };
 
   assert.equal(await conductSection.render({ conversationId: 101, read } as never, ctx), prompts.conduct.groupStandard);
-  assert.equal(await conductSection.render({ conversationId: 104, read } as never, ctx), undefined);
+  assert.equal(await conductSection.render({ conversationId: 104, read } as never, ctx), prompts.conduct.privateMaster);
   assert.equal(await conductSection.render({ conversationId: 105, read } as never, ctx), undefined);
   assert.equal(await opsSection.render({ conversationId: 104, read } as never, ctx), prompts.ops);
   assert.equal(await opsSection.render({ conversationId: 101, read } as never, ctx), undefined);
