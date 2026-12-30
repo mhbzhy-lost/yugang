@@ -625,3 +625,78 @@ test("say_meme 工具透传 prompts.memeTags：一级词 + 自由词时钉在该
   assert.equal(recentMemeFiles(conv)[0], "p1.png");
   assert.ok(embedCalls > 0, "池内词面 0 命中后确实走了语义兜底");
 });
+
+test("pickMemeMatch & searchMemesByMood: 词面阶梯打分，精确 tag / 完整命中严格压过短 tag 反向包含", async () => {
+  const root = makeTempMemeLib([
+    {
+      file: "fox-whale.jpg",
+      caption: "蓝紫长发狐狸耳朵女仆「狐狸鲸」，开心张嘴笑",
+      tags: ["卖萌", "开心", "狐狸", "鲸鱼", "女仆"],
+      at: 1,
+    },
+    {
+      file: "fox-bow.gif",
+      caption: "狐狸角色鞠躬致意的可爱表情",
+      tags: ["卖萌", "狐狸", "致意"],
+      at: 2,
+    },
+    {
+      file: "boil-water.gif",
+      caption: "粉发狐耳少女拿水壶往红白狐狸面具嘴里倒开水，正版「狐狸嘴里倒开水」恶作剧梗",
+      tags: ["调侃", "狐狸", "倒开水", "狐狸嘴里倒开水"],
+      at: 3,
+    },
+  ]);
+
+  // 即使随机值变化、甚至 boil-water 刚发过，精确 tag 命中也必须严格压过只含短 tag「狐狸」的图
+  for (const r of [0, 0.25, 0.5, 0.99]) {
+    const hit = await pickMemeMatch({
+      mediaRoot: root,
+      keyword: "狐狸嘴里倒开水",
+      recentFiles: ["boil-water.gif"],
+      random: () => r,
+    });
+    assert.equal(hit?.entry.file, "boil-water.gif");
+    assert.equal(hit?.mode, "lexical");
+  }
+
+  // searchMemesByMood 按标签检索同样优先返回精确命中
+  const byMood = await searchMemesByMood({
+    mediaRoot: root,
+    mood: "按标签",
+    tags: ["狐狸嘴里倒开水"],
+    random: () => 0,
+  });
+  assert.equal(byMood.mode, "exact");
+  assert.equal(byMood.entries[0]?.file, "boil-water.gif");
+
+  // 阶梯顺序：tag 精确(25) > tag 包含查询词(20) > caption 包含查询词(10) > 短 tag 反向覆盖(1..9)
+  const tierRoot = makeTempMemeLib([
+    { file: "sub-low.png", caption: "普通图", tags: ["狐狸"], at: 1 },
+    { file: "sub-high.png", caption: "普通图", tags: ["狐狸", "倒开水"], at: 2 },
+    { file: "sub-overlap.png", caption: "普通图", tags: ["开水", "倒开水"], at: 3 },
+    { file: "cap-hit.png", caption: "正版狐狸倒开水名场面", tags: ["调侃"], at: 4 },
+    { file: "tag-sup.png", caption: "普通图", tags: ["正版狐狸倒开水"], at: 5 },
+  ]);
+
+  // tag 包含查询词(20) > caption 包含查询词(10)
+  const t1 = await pickMemeMatch({ mediaRoot: tierRoot, keyword: "狐狸倒开水", random: () => 0 });
+  assert.equal(t1?.entry.file, "tag-sup.png");
+
+  // 无 tag 包含查询词时：caption 完整包含(10) > 短 tag 反向覆盖(最高 9)
+  const capRoot = makeTempMemeLib([
+    { file: "sub-full.png", caption: "普通图", tags: ["狐狸", "倒开水"], at: 1 },
+    { file: "cap-hit.png", caption: "正版狐狸倒开水名场面", tags: ["调侃"], at: 2 },
+  ]);
+  const t2 = await pickMemeMatch({ mediaRoot: capRoot, keyword: "狐狸倒开水", random: () => 0 });
+  assert.equal(t2?.entry.file, "cap-hit.png");
+
+  // 均仅短 tag 反向覆盖时：去重覆盖率更高者胜出（5/5 > 3/5 > 2/5，重叠 tag「开水」+「倒开水」不重复加倍）
+  const subRoot = makeTempMemeLib([
+    { file: "sub-low.png", caption: "普通图", tags: ["狐狸"], at: 1 },
+    { file: "sub-overlap.png", caption: "普通图", tags: ["开水", "倒开水"], at: 2 },
+    { file: "sub-high.png", caption: "普通图", tags: ["狐狸", "倒开水"], at: 3 },
+  ]);
+  const t3 = await pickMemeMatch({ mediaRoot: subRoot, keyword: "狐狸倒开水", random: () => 0 });
+  assert.equal(t3?.entry.file, "sub-high.png");
+});

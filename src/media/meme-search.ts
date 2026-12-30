@@ -217,16 +217,49 @@ function normalizedTags(entry: MemeEntry): string[] {
   return entry.tags.map((t) => t.trim().toLowerCase()).filter(Boolean);
 }
 
-/** say_meme 的词面打分：tag 命中 +2、caption 命中 +1（空串已在 normalizedTags / terms 阶段滤掉）。 */
+/** 计算被 `kw` 反向包含的所有短 tag 在 `kw` 中覆盖的去重字符数（重叠 tag 不重复计数）。 */
+function coveredCharsBySubTags(kw: string, tags: readonly string[]): number {
+  let covered: Uint8Array | undefined;
+  for (const tag of tags) {
+    if (!tag || tag.length >= kw.length) continue;
+    let idx = kw.indexOf(tag);
+    while (idx !== -1) {
+      if (!covered) covered = new Uint8Array(kw.length);
+      for (let i = idx; i < idx + tag.length; i++) covered[i] = 1;
+      idx = kw.indexOf(tag, idx + 1);
+    }
+  }
+  if (!covered) return 0;
+  let total = 0;
+  for (let i = 0; i < covered.length; i++) total += covered[i]!;
+  return total;
+}
+
+/**
+ * 词面阶梯打分（供 `say_meme` 与 `meme` 共用，空串已在 normalizedTags / terms 阶段滤掉）：
+ * - tag 精确全等：+25
+ * - tag 完整包含查询词（`t.includes(kw)`）：+20
+ * - caption 完整包含查询词（`caption.includes(kw)`）：+10
+ * - 短 tag 被长查询词反向包含（`kw.includes(t)`）：按去重字符覆盖率给 +1..+9，
+ *   绝不与精确/完整命中平分（避免 `"狐狸"` 与 `"狐狸嘴里倒开水"` 平票盲抽），
+ *   同时保持「命中两词（20+10=30）> 仅精确命中一词（25）」。
+ */
 function scoreLexical(entry: MemeEntry, kws: readonly string[]): number {
   const tags = normalizedTags(entry);
   const caption = entry.caption.toLowerCase();
   let score = 0;
   for (const kw of kws) {
-    if (tags.some((t) => t.includes(kw) || kw.includes(t))) {
-      score += 2;
+    if (tags.some((t) => t === kw)) {
+      score += 25;
+    } else if (tags.some((t) => t.includes(kw))) {
+      score += 20;
     } else if (caption.includes(kw)) {
-      score += 1;
+      score += 10;
+    } else {
+      const covered = coveredCharsBySubTags(kw, tags);
+      if (covered > 0) {
+        score += Math.max(1, Math.min(9, Math.round((covered / kw.length) * 9)));
+      }
     }
   }
   return score;
@@ -394,19 +427,7 @@ export async function searchMemesByMood(
   }
 
   const lexicalScored = pool
-    .map((entry) => {
-      const tags = normalizedTags(entry);
-      const caption = entry.caption.toLowerCase();
-      let score = 0;
-      for (const kw of extras) {
-        if (tags.some((t) => t.includes(kw) || kw.includes(t))) {
-          score += 1;
-        } else if (caption.includes(kw)) {
-          score += 1;
-        }
-      }
-      return { entry, score };
-    })
+    .map((entry) => ({ entry, score: scoreLexical(entry, extras) }))
     .filter((x) => x.score > 0);
 
   if (lexicalScored.length > 0) {
