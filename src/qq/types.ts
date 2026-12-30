@@ -7,7 +7,8 @@
  * （string | number 已归一的防抖 / 门闸 / 渲染）结构化满足 src/channel/debounce.ts 的 DebounceMessage。
  * 图片 / @ / 卡片的形状直接复用 channel 层定义（字段逐一对齐，IncomingMessage 是 ChannelMessage 的 QQ 形态）。
  */
-import type { ChannelImage, ChannelMention, ForwardAttachment, QuotedMessage, ShareCard as ChannelShareCard } from "../channel/types.ts";
+import type { ChannelImage, ChannelMention, ForwardAttachment, MediaOnlyKind, QuotedMessage, ShareCard as ChannelShareCard } from "../channel/types.ts";
+export type { MediaOnlyKind } from "../channel/types.ts";
 import type { VideoAttachment } from "../media/inbound-video.ts";
 
 /** 已落盘的入站图片（ref 为相对 mediaRoot 的引用）；形状与 channel 层 ChannelImage 一致。 */
@@ -177,7 +178,7 @@ export type IncomingMessage = {
   cards?: ShareCard[];
   /** 纯媒体消息形态（next 的积压/shard 过滤消费，legacy 不看）：正文只剩图片占位且带图。
  *  gif = 纯 GIF（交给静默收图轮），image = 纯图片无文字；解析层就能判，不依赖异步下载。 */
-  mediaOnly?: "gif" | "image";
+  mediaOnly?: MediaOnlyKind;
   /** 主消息语音的转写文本（多段用空格拼接）：统一 ASR 底座在入站水合时填入，正文同步替换为 [语音] 文本。 */
   voiceTranscript?: string;
   /** 群数据采集（Phase 1）：以下字段只采集不消费，均只在协议帧给出且有值时写入。 */

@@ -5,7 +5,7 @@
  * - Router 判 `worker` 时共用 `WorkerHostDeps.inFlightLocks` 单飞锁；撞锁一律 fail-open 放行 `speaker`，绝不向群发 busy 刷屏；
  * - 自由拍按概率分流纯闲聊 `speaker` 或后台 `worker` 寻素材回注。
  */
-import type { ChannelMessage } from "../channel/types.ts";
+import type { ChannelMessage, MediaOnlyKind } from "../channel/types.ts";
 import { orderByArrival } from "../channel/types.ts";
 import { mentionTargetsOf, nameText } from "../channel/model-input.ts";
 import { mergeBypassPayloads } from "../channel/debounce.ts";
@@ -145,7 +145,7 @@ export interface RouterInputMessage {
   readonly text: string;
   readonly eventTime?: number;
   readonly at?: number;
-  readonly mediaOnly?: "gif" | "image";
+  readonly mediaOnly?: MediaOnlyKind;
   readonly mentionsBot?: boolean;
   readonly mentions?: readonly { name: string; kind: "bot" | "other" | "all" }[];
   readonly mentionTargets?: readonly string[];
@@ -160,7 +160,7 @@ export function toRouterMessageLine(msg: RouterInputMessage, fallbackAt: number)
   const quotedText = msg.quoted
     ? msg.quoted.text.trim() || (msg.quoted.images.length > 0 ? msg.quoted.images.join(" ") : "")
     : "";
-  const mediaKind = msg.mediaOnly === "gif" ? "gif" : msg.mediaOnly === "image" ? "image" : undefined;
+  const mediaKind = msg.mediaOnly;
   let repliesToBot = false;
   let targetOther: string | undefined;
   if (msg.mentionsBot !== true) {

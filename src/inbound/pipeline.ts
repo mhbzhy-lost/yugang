@@ -539,6 +539,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
         ...(mctx.bypass ? { payload: payloadOf(mctx.bypass) } : {}),
         replyIds: msg.replyIds,
         ...(msg.quoted !== undefined ? { quoted: msg.quoted } : {}),
+        ...(msg.images.some((img) => Boolean(img.ref)) ? { imageRefs: msg.images.map((img) => img.ref).filter((ref): ref is string => Boolean(ref)) } : {}),
         ...((msg.videos?.length || msg.quoted?.videos?.length) ? { videoRefs: [...(msg.videos ?? []), ...(msg.quoted?.videos ?? [])].map((v) => v.ref) } : {}),
         ...(mentionTargetsOf(msg.mentions) !== undefined ? { mentionTargets: mentionTargetsOf(msg.mentions) } : {}),
         ...(msg.senderRole !== undefined ? { senderRole: msg.senderRole } : {}), ...(msg.mediaOnly ? { mediaOnly: msg.mediaOnly } : {}),

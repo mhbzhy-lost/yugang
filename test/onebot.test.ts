@@ -1981,3 +1981,150 @@ test("同 chatKey 串行水合：退化 @ 冷缓存查名片 RPC 挂起时不让
     },
   );
 });
+
+test("mediaOnly 识别静态表情包（sub_type / summary），且 .gif 优先与带配文排除", () => {
+  const stickerByNum = parseEvent(
+    frame([{ type: "image", data: { file: "a.png", url: "https://example.com/a.png", sub_type: 1 } }]),
+    SELF,
+  );
+  assert.equal(stickerByNum?.mediaOnly, "sticker");
+
+  const stickerByStr = parseEvent(
+    frame([{ type: "image", data: { file: "b.jpg", url: "https://example.com/b.jpg", sub_type: "1" } }]),
+    SELF,
+  );
+  assert.equal(stickerByStr?.mediaOnly, "sticker");
+
+  const stickerBySummary = parseEvent(
+    frame([{ type: "image", data: { file: "c.png", url: "https://example.com/c.png", summary: "[动画表情]" } }]),
+    SELF,
+  );
+  assert.equal(stickerBySummary?.mediaOnly, "sticker");
+
+  const gifOverrides = parseEvent(
+    frame([{ type: "image", data: { file: "d.gif", url: "https://example.com/d.gif", sub_type: 1 } }]),
+    SELF,
+  );
+  assert.equal(gifOverrides?.mediaOnly, "gif");
+
+  const stickerWithCaption = parseEvent(
+    frame([
+      { type: "image", data: { file: "e.png", url: "https://example.com/e.png", sub_type: 1 } },
+      { type: "text", data: { text: "哈哈" } },
+    ]),
+    SELF,
+  );
+  assert.equal(stickerWithCaption?.mediaOnly, undefined);
+
+  const plainImage = parseEvent(
+    frame([{ type: "image", data: { file: "f.png", url: "https://example.com/f.png", sub_type: 0 } }]),
+    SELF,
+  );
+  assert.equal(plainImage?.mediaOnly, "image");
+});
+
+test("onImageSaved 钩子覆盖主图与 quoted 图，且 .gif 与带配文静态表情包标记 skipOcr=true", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-onebot-ocr-"));
+  const savedEvents: Array<{ path: string; skipOcr: boolean }> = [];
+  const fakePng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const fakeGif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith(".gif")) return new Response(fakeGif, { status: 200, headers: { "content-type": "image/gif" } });
+    return new Response(fakePng, { status: 200, headers: { "content-type": "image/png" } });
+  }) as typeof fetch;
+
+  try {
+    await withMockWebSocket(async () => {
+      const bot = new OneBot("ws://fake", undefined, dir, {
+        reconnect: false,
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        onImageSaved: (fullPath, meta) => {
+          savedEvents.push({ path: fullPath, skipOcr: meta.skipOcr });
+        },
+      });
+      const wsPromise = new Promise<MockWebSocket>((resolve) => {
+        MockWebSocket.onCreate = (ws) => {
+          queueMicrotask(() => ws.open());
+          resolve(ws);
+        };
+      });
+      const connectP = bot.connect();
+      const ws = await wsPromise;
+      const origSend = ws.send.bind(ws);
+      ws.send = (raw: string) => {
+        origSend(raw);
+        const req = JSON.parse(raw) as { action: string; echo?: string };
+        if (req.action === "get_login_info") {
+          queueMicrotask(() => ws.emit("message", { data: JSON.stringify({ echo: req.echo, status: "ok", data: { user_id: SELF } }) }));
+        } else if (req.action === "get_msg") {
+          queueMicrotask(() =>
+            ws.emit("message", {
+              data: JSON.stringify({
+                echo: req.echo,
+                status: "ok",
+                data: {
+                  message_id: 99,
+                  sender: { nickname: "引用者", user_id: 3000 },
+                  message: [{ type: "image", data: { file: "quoted.png", url: "https://example.com/quoted.png" } }],
+                },
+              }),
+            }),
+          );
+        }
+      };
+      await connectP;
+
+      const received: IncomingMessage[] = [];
+      bot.onMessage((msg) => received.push(msg));
+
+      // 1. 普通主图
+      ws.emit("message", {
+        data: JSON.stringify(frame([{ type: "image", data: { file: "main.png", url: "https://example.com/main.png" } }])),
+      });
+      // 2. quoted 图
+      ws.emit("message", {
+        data: JSON.stringify({
+          ...frame([
+            { type: "reply", data: { id: "99" } },
+            { type: "text", data: { text: "看这个" } },
+          ]),
+          message_id: 8,
+        }),
+      });
+      // 3. gif 图
+      ws.emit("message", {
+        data: JSON.stringify({
+          ...frame([{ type: "image", data: { file: "anim.gif", url: "https://example.com/anim.gif" } }]),
+          message_id: 9,
+        }),
+      });
+      // 4. 带配文静态表情包（sub_type: 1）
+      ws.emit("message", {
+        data: JSON.stringify({
+          ...frame([
+            { type: "image", data: { file: "sticker.png", url: "https://example.com/sticker.png", sub_type: 1 } },
+            { type: "text", data: { text: "配文" } },
+          ]),
+          message_id: 10,
+        }),
+      });
+
+      await waitFor(() => (received.length >= 4 ? received : undefined));
+      bot.close();
+    });
+
+    assert.equal(savedEvents.length, 4);
+    assert.equal(savedEvents[0]!.skipOcr, false);
+    assert.equal(savedEvents[1]!.skipOcr, false);
+    assert.equal(savedEvents[2]!.skipOcr, true);
+    assert.equal(savedEvents[3]!.skipOcr, true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

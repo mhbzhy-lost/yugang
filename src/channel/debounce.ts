@@ -19,6 +19,7 @@
  * String() 归一化；群 / 私聊分支经 isGroupChatKey 判定；[主人] 标签按会话平台从 MasterMap 取。
  */
 import { isGroupChatKey, isMasterUser, normalizeMasters, parseChatAddress, type MasterMap } from "./address.ts";
+import type { MediaOnlyKind } from "./types.ts";
 import type { MessageTable } from "./gate.ts";
 import {
   gifTagOf,
@@ -55,7 +56,7 @@ export interface DebounceMessage {
   mentions?: readonly { name: string; kind: "bot" | "other" | "all" }[];
   /** 发送者在群里的身份 / 专属头衔（入站管线补齐后透传；渲染 `[群主]` / `[管理员]` / `[头衔:…]`）。 */
   senderRole?: "owner" | "admin" | "member";
-  senderTitle?: string; mediaOnly?: "gif" | "image";
+  senderTitle?: string; mediaOnly?: MediaOnlyKind;
 }
 
 /** 最近流水里的一条（背景栏与 burst 共用同一套字段）。 */
@@ -85,7 +86,7 @@ export interface RecentChatMessage {
   at: number;
   /** 纯媒体消息形态（解析层透传，自由拍过滤消费）：
  *  gif = 纯 GIF 消息，image = 纯图片无文字。undefined = 普通消息。 */
-  mediaOnly?: "gif" | "image";
+  mediaOnly?: MediaOnlyKind;
 }
 
 /** burst 里的一条：多带两个「整组语义」需要的标记。 */

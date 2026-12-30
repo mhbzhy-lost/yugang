@@ -45,7 +45,7 @@ import { parseChatAddress, type PlatformId } from "./address.ts";
 import { isCurfewAt } from "./curfew.ts";
 import { isLikelyIncompleteMessage } from "./incomplete-turn.ts";
 import { VIDEO_TOPICS } from "../external/video-browse.ts";
-import type { BypassPayload, QuotedMessage } from "./types.ts";
+import type { BypassPayload, MediaOnlyKind, QuotedMessage } from "./types.ts";
 
 /** 自主开口间隔的均匀抖动幅度（±30%）：T = M · (1 + (2r − 1) · JITTER) ∈ [0.7M, 1.3M]。 */
 export const FREE_BROWSE_JITTER = 0.3;
@@ -93,7 +93,9 @@ export interface EngageShardItem {
   text: string;
   at: number;
   /** 纯媒体消息形态（解析层透传）。 */
-  mediaOnly?: "gif" | "image";
+  mediaOnly?: MediaOnlyKind;
+  /** 结构化图片引用（由入站管线从 msg.images 填入，避免 Router 从正文正则猜路径）。 */
+  imageRefs?: readonly string[];
   payload?: BypassPayload;
   replyIds?: readonly string[];
   quoted?: QuotedMessage;

@@ -35,6 +35,8 @@ export interface ChannelMention {
 }
 
 /** 分享卡片（小程序 / 结构化分享）；文本里留 [卡片#N] 占位，由宿主按 prompt 文案渲染。 */
+export type MediaOnlyKind = "gif" | "sticker" | "image";
+
 export interface ShareCard {
   title?: string;
   desc?: string;
@@ -127,8 +129,8 @@ export interface ChannelMessage {
   /** 这条消息是否「引用了一条合并转发合集且 @ 了鱼」——只有这种组合才展开被引合集。 */
   repliedForward?: boolean;
   cards?: ShareCard[];
-  /** 纯媒体消息形态：正文只剩图片占位且带图。gif = 纯 GIF（交给静默收图轮），image = 纯图片无文字。 */
-  mediaOnly?: "gif" | "image";
+  /** 纯媒体消息形态：正文只剩图片占位且带图。gif = 纯 GIF（交给静默收图轮），sticker = 静态表情包，image = 纯图片无文字。 */
+  mediaOnly?: MediaOnlyKind;
   /** 语音转写（QQ：入站水合时经统一 ASR 底座转写并合入可见正文 `[语音] <文本>`，关闭或不支持时只有占位；微信：平台 ASR）。 */
   voiceTranscript?: string;
   /** 群数据采集（Phase 1）：以下元数据只采集不消费，由 QQ 适配器 toChannelMessage 的 ...rest 透传，均只在协议帧给出且有值时出现。 */
