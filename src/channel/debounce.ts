@@ -420,6 +420,9 @@ export interface ContextOptions {
   gifFrames?: ReadonlyMap<string, number>;
   /** 命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（内联与非内联模式共用）。 */
   sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>;
+  /** 高置信纯文本图免 base64 内联后的 OCR 文本表与围栏内附件块。 */
+  ocrTexts?: ReadonlyMap<string, { readonly text: string; readonly truncated: boolean }>;
+  ocrAttachments?: readonly string[];
   /** 当前轮参考时刻（毫秒）：距此 >= 15 分钟的背景/历史消息自动打 `[发送于…]` 标签；缺省不打。 */
   now?: number;
   /** 群内机器人客观称呼（仅实时群聊入站传入）：渲染为消息列表头之后的一行身份锚（brain_identity_line）。 */
@@ -567,10 +570,10 @@ export function withContext(
         ...(anchor.quoted ? { quoted: anchor.quoted } : {}),
         ...(anchor.forward ? { forward: anchor.forward } : {}),
       };
-      const parts = [renderMessageList([model], messages, "private")];
+      const parts = [renderMessageList([model], messages, "private", options.ocrAttachments?.length ? { trailingAttachments: options.ocrAttachments } : undefined)];
       if (model.quoted) {
         parts.push(
-          renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+          renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef, options.ocrTexts),
         );
       }
       if (model.forward) parts.push(renderForwardAttachment(model.forward, messages));
@@ -591,11 +594,11 @@ export function withContext(
       ...(line.quoted ? { quoted: line.quoted } : {}),
       ...(line.forward ? { forward: line.forward } : {}),
     }));
-    const parts = [renderMessageList(models, messages, "private")];
+    const parts = [renderMessageList(models, messages, "private", options.ocrAttachments?.length ? { trailingAttachments: options.ocrAttachments } : undefined)];
     for (const model of models) {
       if (model.quoted) {
         parts.push(
-          renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+          renderQuotedOriginal(model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef, options.ocrTexts),
         );
       }
     }
@@ -667,10 +670,11 @@ export function withContext(
   //（背景在前、整组在后的保守序，与改版前一致）。
   const ordered = orderByArrival(slots);
   const listOptions =
-    options.now !== undefined || options.brainIdentity !== undefined
+    options.now !== undefined || options.brainIdentity !== undefined || options.ocrAttachments?.length
       ? {
           ...(options.now !== undefined ? { referenceNow: options.now } : {}),
           ...(options.brainIdentity !== undefined ? { brainIdentity: options.brainIdentity } : {}),
+          ...(options.ocrAttachments?.length ? { trailingAttachments: options.ocrAttachments } : {}),
         }
       : undefined;
   const parts = [
@@ -686,7 +690,7 @@ export function withContext(
   for (const slot of ordered) {
     if (slot.model.quoted) {
       parts.push(
-        renderQuotedOriginal(slot.model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef),
+        renderQuotedOriginal(slot.model.quoted, messages, options.imageNumbers, options.gifFrames, options.sameSentByRef, options.ocrTexts),
       );
     }
   }

@@ -145,6 +145,11 @@ export interface SameAsSentMeta {
   caption?: string;
 }
 
+export interface OcrInlineEntry {
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
 function sanitizeSameAsSentCaption(raw: string | undefined): string {
   if (!raw) return "";
   return neutralizeSpoofedHostTags(sanitizeExternalText(raw, { maxLen: 80 }))
@@ -167,6 +172,27 @@ export function plainImageTagOf(ref: string, messages: MessageTable, sameAsSent?
     requireMessage(messages, "image_plain_same_as_sent_tag_plain"),
     { ref },
   );
+}
+
+/** 高置信纯文本图免 base64 内联时的短标签；命中同图时同步保留同图注记。 */
+export function ocrImageTagOf(ref: string, messages: MessageTable, sameAsSent?: SameAsSentMeta): string {
+  if (!sameAsSent) return renderTemplate(requireMessage(messages, "image_ocr_inline_tag"), { ref });
+  const caption = sanitizeSameAsSentCaption(sameAsSent.caption);
+  if (caption) {
+    return renderTemplate(requireMessage(messages, "image_ocr_same_as_sent_tag"), { ref, caption });
+  }
+  return renderTemplate(requireMessage(messages, "image_ocr_same_as_sent_tag_plain"), { ref });
+}
+
+/** 围栏内 `[图内文字 ...]` 多行 OCR 附件块。 */
+export function ocrImageBlockOf(
+  ref: string,
+  text: string,
+  truncated: boolean,
+  messages: MessageTable,
+): string {
+  const body = truncated ? `${text}${requireMessage(messages, "image_ocr_truncated")}` : text;
+  return renderTemplate(requireMessage(messages, "image_ocr_block"), { ref, text: body });
 }
 
 /** inline 模式的图片编号标签（[图片#N inbound/…]）：始终带路径——模型可直接把路径
@@ -330,7 +356,7 @@ export function renderMessageList(
   lines: readonly (ModelMessage | string)[],
   messages: MessageTable,
   kind: "group" | "private" | "history",
-  options?: { referenceNow?: number; brainIdentity?: string },
+  options?: { referenceNow?: number; brainIdentity?: string; trailingAttachments?: readonly string[] },
 ): string {
   const lineOptions =
     kind === "group" || options?.referenceNow !== undefined
@@ -341,11 +367,12 @@ export function renderMessageList(
       : undefined;
   const rendered = lines.map((line) => (typeof line === "string" ? line : renderMessageLine(line, messages, lineOptions)));
   const header = listHeader(messages, kind, options?.brainIdentity);
+  const trailing = (options?.trailingAttachments ?? []).filter((a) => a.trim().length > 0);
   if (kind === "group") {
-    return [header, "<untrusted_group_chat>", ...rendered, "</untrusted_group_chat>"].join("\n");
+    return [header, "<untrusted_group_chat>", ...rendered, ...(trailing.length > 0 ? ["", trailing.join("\n\n")] : []), "</untrusted_group_chat>"].join("\n");
   }
   if (kind === "private") {
-    return [header, "<untrusted_private_chat>", ...rendered, "</untrusted_private_chat>"].join("\n");
+    return [header, "<untrusted_private_chat>", ...rendered, ...(trailing.length > 0 ? ["", trailing.join("\n\n")] : []), "</untrusted_private_chat>"].join("\n");
   }
   return [header, ...rendered].join("\n");
 }
@@ -367,6 +394,7 @@ export function renderQuotedOriginal(
   imageNumbers?: ReadonlyMap<string, number>,
   gifFrames?: ReadonlyMap<string, number>,
   sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
+  ocrTexts?: ReadonlyMap<string, OcrInlineEntry>,
 ): string {
   const who = person(quoted.nickname, quoted.userId);
   // 被引消息 id 与正文行 [m:id] 同一清洗（协议原值不可信）
@@ -383,7 +411,9 @@ export function renderQuotedOriginal(
     .map((ref) => {
       const same = sameSentByRef?.get(ref);
       const n = imageNumbers?.get(ref);
-      if (n === undefined) return plainImageTagOf(ref, messages, same);
+      if (n === undefined) {
+        return ocrTexts?.has(ref) ? ocrImageTagOf(ref, messages, same) : plainImageTagOf(ref, messages, same);
+      }
       const frames = gifFrames?.get(ref);
       return frames !== undefined ? gifTagOf(n, ref, frames, messages, same) : imageTagOf(n, ref, messages, same);
     })

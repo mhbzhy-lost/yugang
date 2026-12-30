@@ -16,6 +16,7 @@ import { bypassAllowed, splitBypass, type BypassPayload } from "../qq/bypass.ts"
 import { chatSandboxRoot, effectiveSandboxRoot } from "../channel/chat-sandbox.ts";
 import { hasRecentSentImages, matchRecentSentImage } from "../egress/ledger.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
+import type { OcrClassification } from "../media/ocr.ts";
 import { planRoundImages } from "../qq/round-images.ts";
 import { createPrivateBacklog, type PrivateBacklogEntry } from "./private-backlog.ts";
 import { assembleRoundContent, backgroundTextOf } from "../qq/round-input.ts";
@@ -166,6 +167,8 @@ export interface InboundPipelineDeps {
   /** `/eh` 子代理以图反查 `saucenao` 的凭据（auth.json 的 saucenao.key）；未配置时不出现该键。 */
   sauceNaoKey?: string;
   codingGroups?: ReadonlySet<string>; download?: DownloadHostDeps; repeatEcho?: RepeatEchoTracker; repeatEchoDelayMs?: number;
+  /** 全局唯一 OCR 缓存查询回调（私聊 Speaker 内联分流）。 */
+  lookupOcr?: (realPath: string) => Promise<OcrClassification | undefined>;
 }
 
 export interface InboundPipeline {
@@ -636,6 +639,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       undefined,
       chatSandboxRoot(effectiveSandboxRoot(sandboxRoot, mediaRoot), chatKey),
       matchSameSent,
+      deps.lookupOcr,
     );
     if (plan.sameSentByRef.size > 0) {
       console.log(`[鱼缸] 同图命中 ${chatKey}（${plan.sameSentByRef.size} 张）`);
@@ -646,6 +650,8 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
       sameSentByRef: plan.sameSentByRef,
+      ocrTexts: plan.ocrTexts,
+      ocrAttachments: plan.ocrAttachments,
     }).content;
     const bypass = mergeBypassPayloads(entries.map((entry) => entry.bypass));
     const reply = entries.some((entry) => (entry.msg.replyIds?.length ?? 0) > 0);

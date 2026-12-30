@@ -224,6 +224,8 @@ export interface FishOptions {
   deliverOutbound?: ToolPackageDeps["deliverOutbound"];
   /** chatKey → 当前最新活跃会话数值 id（画师直发时现解析，/切换人格 后成品落新会话）；生产传 sessions.conversationFor(chatKey).id。 */
   activeConversationIdOf?: ToolPackageDeps["activeConversationIdOf"];
+  /** 全局唯一 OCR 缓存查询回调（供 look 工具在 fallback 群对纯文本图 0 费用直出）。 */
+  lookupOcr?: ToolPackageDeps["lookupOcr"];
   /** roundId → 本轮真实附过且已过围栏的 inbound/* 图与 GIF 引用（planInlineImages.verifiedRefs，随轮登记、轮 finally 清理）。 */
   roundMediaRefsOf?: ToolPackageDeps["roundMediaRefsOf"];
   /** roundId → 本轮被引用消息原话（派单宿主上下文信封来源，随轮登记、轮 finally 清理）。 */

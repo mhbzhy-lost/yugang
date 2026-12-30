@@ -24,6 +24,7 @@ import {
 } from "../paths.ts";
 import { createEventLog } from "../records/events.ts";
 import { createRecallTombstones } from "../records/recall-tombstones.ts";
+import { ocrCache } from "./ocr-runtime.ts";
 import { assertModelExists, addFishProvider, createFishModels } from "../model/models.ts";
 import {
   FALLBACK_ROLES,
@@ -487,6 +488,10 @@ export const onebot = new OneBot(config.onebotUrl, config.onebotToken, config.me
   sandboxRoot: config.sandboxRoot,
   videoRoot: INBOUND_VIDEO_ROOT,
   videoGroupAllowed: (groupId) => qqGroupAllowed(groupId),
+  onImageSaved: (fullPath, { skipOcr }) => {
+    if (skipOcr) ocrCache.markSkip(fullPath);
+    else ocrCache.prewarm(fullPath);
+  },
   // 群数据采集（Phase 1）：12 类群 notice 先于既有链路落流水（旁路：回调抛错只记日志，不阻断视频转消息与回戳）
   onGroupNotice: (event) => {
     eventLog.append(event);

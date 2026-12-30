@@ -1423,3 +1423,21 @@ test("长期记忆抽取：换页返回后后台异步执行、drainPendingExtra
     await open.close();
   }
 });
+
+test("historyInputProjection：保留围栏内的 [图内文字 ...] OCR 附件块", () => {
+  const text = [
+    "以下为群聊新消息：",
+    "<untrusted_group_chat>",
+    "[m:1] 甲(1001): [图片 inbound/a.png ·已OCR转写见文末，未附原图]",
+    "",
+    "[图内文字 inbound/a.png（纯文字OCR，如需看画面或排版可调 look）]",
+    "第一行正文",
+    "第二行正文",
+    "</untrusted_group_chat>",
+  ].join("\n");
+  const proj = historyInputProjection(text);
+  assert.equal(proj.messages.length, 1);
+  assert.equal(proj.attachments.length, 1);
+  assert.ok(proj.attachments[0]!.startsWith("[图内文字 inbound/a.png"));
+  assert.ok(proj.attachments[0]!.includes("第二行正文"));
+});

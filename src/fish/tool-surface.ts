@@ -113,6 +113,7 @@ export async function installToolSurface(base: FishBase): Promise<ToolSurfacePar
     ...(options.visionModelOf ? { visionModelOf: options.visionModelOf } : {}),
     ...(options.visionFallbackModelOf ? { visionFallbackModelOf: options.visionFallbackModelOf } : {}),
     ...(options.visionFallbacksOf ? { visionFallbacksOf: options.visionFallbacksOf } : {}),
+    ...(options.lookupOcr ? { lookupOcr: options.lookupOcr } : {}),
     drawerModel: options.drawerModel ?? options.model,
     ...(options.drawerFallbacks ? { drawerFallbacks: options.drawerFallbacks } : {}),
     ...(options.drawerModelOf ? { drawerModelOf: options.drawerModelOf } : {}),

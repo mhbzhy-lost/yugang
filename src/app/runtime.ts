@@ -43,6 +43,7 @@ import { createBootRuntime, resolveDeepSeekSearchKey } from "./boot.ts";
 import { createLifecycle } from "./lifecycle.ts";
 import { createRuntimeRegistry } from "./module.ts";
 import { createRoundEngine } from "./rounds.ts";
+import { createFencedOcrLookup, ocrCache } from "./ocr-runtime.ts";
 import { createSessionResolver } from "./sessions.ts";
 import { createAsyncJobCoordinator, loadDeliveredDrawImageBlocks, type AsyncJobCoordinator } from "./async-jobs.ts";
 import { createPersonaSwitchWatchRefresher } from "../qq/watch-state.ts";
@@ -217,6 +218,8 @@ const roundEngine = createRoundEngine({
     && Boolean(process.env.LOCAL_DRAW_LLM_URL?.trim())
     && !asyncJobsModule.listForChat(chatKey).some((job) => (job.kind === "draw" || job.kind === "worker") && job.status === "running"),
   noteActivity: (chatKey) => engageNext.noteActivity(chatKey), workerHostOf: () => workerHost, asyncJobsOf: () => asyncJobsModule, recordRouterUsage: (chatKey, entry) => recordSubagentUsage(chatKey, entry, "router"), drawEnabledOf: () => state.fishConfig().config.drawEnabled !== false,
+  lookupOcr: (realPath) => ocrCache.get(realPath, { waitMs: 300, onDemand: false }),
+  lookupRouterOcr: createFencedOcrLookup({ cache: ocrCache, mediaRoot: state.config.mediaRoot, sandboxRoot: state.config.sandboxRoot, waitMs: 300, onDemand: false }),
 });
 // 群 / 好友撤回 → 轮引擎与私聊待合并队列同步剔除该消息（state 的 OneBot 回调经此注册器接到引擎，避免 state ↔ runtime 循环依赖）
 state.setRecallScrubHook((chatKey, messageId) => {
@@ -344,6 +347,7 @@ const inbound = createInboundPipeline({
   homeDir: state.HOME,
   mediaRoot: state.config.mediaRoot,
   sandboxRoot: state.config.sandboxRoot,
+  lookupOcr: (realPath) => ocrCache.get(realPath, { waitMs: 300, onDemand: false }),
   registry: state.registry,
   isAuthorizedChatSource: state.isAuthorizedChatSource,
   rawMemoryText: state.rawMemoryText,

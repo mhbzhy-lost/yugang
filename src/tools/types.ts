@@ -6,6 +6,7 @@
  * Schema，不得再写第二份运行时参数定义；依赖不齐（无主人、无出口限额）时 factory 返回 undefined，
  * 由 loader 跳过，不进入 agent.tools / manifests。
  */
+import type { OcrClassification } from "../media/ocr.ts";
 import type { Models } from "@earendil-works/pi-ai";
 import type { AnyTask, ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
 import type { PromptSet } from "../prompt/index.ts";
@@ -168,6 +169,8 @@ export interface ToolPackageDeps {
   visionFallbacks?: readonly { provider: string; modelId: string }[];
   /** conversationId → 该会话生效的视觉描述模型（models.byGroup）；给了就盖过静态 visionModel。 */
   visionModelOf?: (conversationId: string) => { provider: string; modelId: string };
+  /** 全局唯一 OCR 缓存查询回调（供 look 工具在 fallback 群对纯文本图 0 费用直出）。 */
+  lookupOcr?: (realPath: string) => Promise<OcrClassification | undefined>;
   /** conversationId → 该会话生效的视觉兜底模型；返回 undefined = 该群显式禁用兜底（绝不回落静态值）。 */
   visionFallbackModelOf?: (conversationId: string) => { provider: string; modelId: string } | undefined;
   /** conversationId → 该会话生效的有序视觉兜底链。 */

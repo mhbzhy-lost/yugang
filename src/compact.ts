@@ -417,13 +417,15 @@ function findUntrustedChatFence(lines: readonly string[]): { open: number; close
   return undefined;
 }
 
+const OCR_ATTACHMENT_PREFIX = "[图内文字 "; // literal-guard: protocol OCR 附件围栏内前缀解析锚点
+
 /** 从模型见过的 user text 提取历史消息与附件（支持 `<untrusted_*_chat>` 围栏与旧 `> 消息起始`/`> 消息结束`）。 */
 export function historyInputProjection(text: string): { messages: string[]; attachments: string[] } {
   const lines = text.split("\n");
   const start = lines.indexOf(MESSAGE_LIST_START);
   const end = start >= 0 ? lines.indexOf(MESSAGE_LIST_END, start + 1) : -1;
   const pickAtt = (raw: string): string[] =>
-    raw.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.startsWith("[引用原文]") || p.startsWith("[转发合集"));
+    raw.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.startsWith("[引用原文]") || p.startsWith("[转发合集") || p.startsWith(OCR_ATTACHMENT_PREFIX));
   if (start >= 0 && end > start) {
     return {
       messages: lines.slice(start + 1, end).filter((l) => l.trim().length > 0),
@@ -433,7 +435,7 @@ export function historyInputProjection(text: string): { messages: string[]; atta
   const fence = findUntrustedChatFence(lines);
   if (fence) {
     const inner = lines.slice(fence.open + 1, fence.close);
-    const attIdx = inner.findIndex((l) => l.startsWith("[引用原文]") || l.startsWith("[转发合集"));
+    const attIdx = inner.findIndex((l) => l.startsWith("[引用原文]") || l.startsWith("[转发合集") || l.startsWith(OCR_ATTACHMENT_PREFIX));
     const msgLines = attIdx >= 0 ? inner.slice(0, attIdx) : inner;
     const combinedAtt = [attIdx >= 0 ? inner.slice(attIdx).join("\n").trim() : "", lines.slice(fence.close + 1).join("\n").trim()]
       .filter((p) => p.length > 0)

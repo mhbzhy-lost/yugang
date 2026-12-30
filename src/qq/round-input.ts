@@ -43,6 +43,7 @@ export function renderOpenQuotedText(
   imageNumbers?: ReadonlyMap<string, number>,
   gifFrames?: ReadonlyMap<string, number>,
   sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
+  ocrTexts?: ReadonlyMap<string, { readonly text: string; readonly truncated: boolean }>,
 ): string {
   const seen = new Set<string>();
   const lines: string[] = [];
@@ -51,7 +52,7 @@ export function renderOpenQuotedText(
     const id = String(item.quoted.id);
     if (seen.has(id)) continue;
     seen.add(id);
-    lines.push(renderQuotedOriginal(item.quoted, messages, imageNumbers, gifFrames, sameSentByRef));
+    lines.push(renderQuotedOriginal(item.quoted, messages, imageNumbers, gifFrames, sameSentByRef, ocrTexts));
   }
   return lines.join("\n");
 }

@@ -19,6 +19,7 @@ import { openFish, type Fish, type FishOptions } from "../harness.ts";
 import type { ModelRef } from "../fish/types.ts";
 import { baseChatKey, isGroupChatKey } from "../channel/address.ts";
 import { createRecentMessagesOf } from "../fish/tool-surface.ts";
+import { ocrCache } from "./ocr-runtime.ts";
 import { loadDefaultMessages } from "../prompt/index.ts";
 import { DEFAULT_PERSONA_NAME, personaOf } from "../qq/voice-route.ts";
 import { loadActiveWatches } from "../qq/watch-state.ts";
@@ -517,6 +518,7 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         chatKeys,
         registry,
       }),
+      lookupOcr: (realPath) => ocrCache.get(realPath, { waitMs: 300, onDemand: true }),
     };
 
     const fish = await openFish(runtimeRegistry.collectFishOptions(baseOptions));

@@ -16,7 +16,8 @@ import { isReplayModeAllowed, redactReplayText, replayNow } from "./replay-hooks
 import type { ReplayRoundOutcome } from "./replay-control.ts";
 import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import { type ChannelMessage } from "../channel/types.ts";
-import { gifTagOf, imageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
+import { gifTagOf, imageTagOf, ocrImageTagOf, plainImageTagOf, type ForwardAttachment } from "../channel/model-input.ts";
+import type { OcrClassification } from "../media/ocr.ts";
 import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
@@ -225,6 +226,9 @@ export interface RoundEngineDeps {
   drawEnabledOf?: () => boolean;
   /** 独立子 Agent 根目录（测试可注入；缺省 AGENTS_ROOT）。 */
   agentsRoot?: string;
+  /** 全局唯一 OCR 缓存封装的查询回调（Speaker 内联分流与 Router 摘要共享）。 */
+  lookupOcr?: (realPath: string) => Promise<OcrClassification | undefined>;
+  lookupRouterOcr?: (chatKey: string, ref: string, waitMs: number) => Promise<OcrClassification | undefined>;
 }
 
 export interface RoundEngine {
@@ -1036,6 +1040,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       undefined,
       chatSandboxRoot(config.sandboxRoot, anchor.chatKey),
       matchSameSent,
+      deps.lookupOcr,
     );
     if (plan.sameSentByRef.size > 0) {
       console.log(`[鱼缸] 同图命中 ${anchor.chatKey}（${plan.sameSentByRef.size} 张）`);
@@ -1051,6 +1056,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
       sameSentByRef: plan.sameSentByRef,
+      ocrTexts: plan.ocrTexts,
+      ocrAttachments: plan.ocrAttachments,
       watched: (userId) => watchedByChat.get(baseChatKey(burstKey))?.has(String(userId)) === true,
       now: roundNow,
       // 群内客观身份锚（你当前的身份为：…）：仅群聊注入
@@ -1068,6 +1075,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             plan.numbers,
             plan.gifFrames,
             fish.prompts.messages,
+            plan.sameSentByRef,
+            plan.ocrTexts,
+          );
             plan.sameSentByRef,
           );
           console.log(`[鱼缸] ${anchor.chatKey} 补展开最近合集`);
@@ -1186,6 +1196,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       maxGifFrames: SHARD_GIF_MAX_FRAMES,
       ...(shardChatRoot ? { chatRoot: shardChatRoot } : {}),
       matchSameSent: matchShardSameSent,
+      ...(deps.lookupOcr ? { lookupOcr: deps.lookupOcr } : {}),
     });
     const hasLookImages = !inline && fresh.some((item) =>
       [...item.text.matchAll(IMAGE_REF_PATTERN)].some((match) => {
@@ -1195,7 +1206,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     );
     const videoCtx = detectRoundVideoContext(fresh);
     const shardPersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
-    const rewriteRefs = new Set<string>([...imagePlan.numbers.keys(), ...imagePlan.sameSentByRef.keys()]);
+    const rewriteRefs = new Set<string>([...imagePlan.numbers.keys(), ...imagePlan.sameSentByRef.keys(), ...imagePlan.ocrTexts.keys()]);
     const renderFresh = rewriteRefs.size > 0
       ? fresh.map((item) => {
         let text = item.text;
@@ -1212,6 +1223,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             } else {
               tag = imageTagOf(n, ref, fish.prompts.messages, same);
             }
+          } else if (imagePlan.ocrTexts.has(ref)) {
+            tag = ocrImageTagOf(ref, fish.prompts.messages, same);
           } else {
             tag = plainImageTagOf(ref, fish.prompts.messages, same);
           }
@@ -1227,7 +1240,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       fish.prompts.messages,
       (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId),
       (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true,
-      { referenceNow: roundNow, brainIdentity: shardPersona },
+      { referenceNow: roundNow, brainIdentity: shardPersona, ...(imagePlan.ocrAttachments.length > 0 ? { trailingAttachments: imagePlan.ocrAttachments } : {}) },
     );
     const quoted = renderOpenQuotedText(
       fresh,
@@ -1235,6 +1248,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       imagePlan.numbers,
       imagePlan.gifFrames,
       imagePlan.sameSentByRef,
+      imagePlan.ocrTexts,
     );
     const shardQuotedText = quotedTextOfRound(fresh, fish.prompts.messages);
     const sections = [renderReferenceBlock(referenceMessages, fish.prompts.messages, (userId) => shardPlatform !== undefined && isMasterUser(masters, shardPlatform, userId), (userId) => watchedByChat.get(baseChatKey(chatKey))?.has(String(userId)) === true, { referenceNow: roundNow, recalledMessageIds: recallScrubber.recalledMessageIds() }), list];
@@ -1343,6 +1357,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       return decision;
     },
     onRouterUsage: (chatKey, entry) => recordRouterUsage?.(chatKey, entry),
+    ...(deps.lookupRouterOcr ? { lookupOcr: deps.lookupRouterOcr } : {}),
     runSpeaker: async (chatKey, batch, meta) => {
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {

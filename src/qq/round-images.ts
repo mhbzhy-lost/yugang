@@ -7,18 +7,27 @@ import type { IncomingMessage } from "./onebot.ts";
 import type { BurstMessage } from "../channel/debounce.ts";
 import { extractGifFramesAsync, type GifFramePlan } from "../media/gif-frames.ts";
 import { inlineImageOfAsync, shrinkForModelAsync, type ShrinkResult } from "../media/shrink-image.ts";
+import type { OcrClassification } from "../media/ocr.ts";
 import {
   gifCompressedTagOf,
   gifTagOf,
   imageCompressedTagOf,
   imageTagOf,
+  ocrImageBlockOf,
+  ocrImageTagOf,
   plainImageTagOf,
   type ForwardAttachment,
   type MessageTable,
+  type OcrInlineEntry,
   type SameAsSentMeta,
 } from "./model-input.ts";
 
+export type { OcrInlineEntry } from "./model-input.ts";
 export type MatchSameSentFn = (realPath: string) => Promise<SameAsSentMeta | undefined>;
+export type OcrLookupFn = (realPath: string) => Promise<OcrClassification | undefined>;
+
+export const INLINE_OCR_MAX_BLOCKS = 4;
+export const INLINE_OCR_TOTAL_MAX_CHARS = 6000;
 
 // inline 直读（该会话主模型原生识图）时静态图应全部直读（主人裁定 2026-11-06：不再为省额度强制 look 转述），
 // 上限只为防一轮几十张图把上下文撑爆；GIF 同样参与编号（算 1 张），帧数另算
@@ -53,6 +62,9 @@ export interface RoundImagePlan {
   verifiedRefs: readonly string[];
   /** 围栏后且命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（内联与非内联模式共用）。 */
   sameSentByRef: ReadonlyMap<string, SameAsSentMeta>;
+  /** 高置信纯文本图免 base64 内联后的 OCR 文本表与围栏内附件块。 */
+  ocrTexts: ReadonlyMap<string, OcrInlineEntry>;
+  ocrAttachments: readonly string[];
   lookHint: boolean;
   messages: BurstMessage[];
 }
@@ -63,6 +75,7 @@ function rewriteForwardImages(
   gifFrames: ReadonlyMap<string, number>,
   messages: MessageTable,
   sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
+  ocrTexts?: ReadonlyMap<string, OcrInlineEntry>,
 ): ForwardAttachment {
   let changed = false;
   const children = forward.children.map((child) => {
@@ -78,6 +91,7 @@ function rewriteForwardImages(
           ? gifTagOf(n, ref, frames, messages, same)
           : imageTagOf(n, ref, messages, same);
       }
+      if (ref.length > 0 && ocrTexts?.has(ref)) return ocrImageTagOf(ref, messages, same);
       return ref.length > 0 ? plainImageTagOf(ref, messages, same) : requireMessage(messages, "inbound_image_unexpanded");
     });
     if (text === child.text) return child;
@@ -94,8 +108,9 @@ export function rewriteRoundForwardImages(
   gifFrames: ReadonlyMap<string, number>,
   messages: MessageTable,
   sameSentByRef?: ReadonlyMap<string, SameAsSentMeta>,
+  ocrTexts?: ReadonlyMap<string, OcrInlineEntry>,
 ): ForwardAttachment {
-  return rewriteForwardImages(forward, numbers, gifFrames, messages, sameSentByRef);
+  return rewriteForwardImages(forward, numbers, gifFrames, messages, sameSentByRef, ocrTexts);
 }
 
 /**
@@ -113,6 +128,9 @@ export interface InlineImagePlan extends Pick<RoundImagePlan, "numbers" | "block
   verifiedRefs: readonly string[];
   /** 命中近期出站指纹的 `inbound/*` 引用 → 同图元数据（inline 开启与关闭均计算）。 */
   sameSentByRef: ReadonlyMap<string, SameAsSentMeta>;
+  /** 高置信纯文本图免 base64 内联后的 OCR 文本表与围栏内附件块。 */
+  ocrTexts: ReadonlyMap<string, OcrInlineEntry>;
+  ocrAttachments: readonly string[];
 }
 
 /**
@@ -201,15 +219,18 @@ export async function planInlineImages(
   messages: MessageTable,
   shrink: (input: { file: string; signal?: AbortSignal }) => ShrinkResult | Promise<ShrinkResult> = shrinkForModelAsync,
   gifFramesOf?: (file: string, maxFrames: number) => GifFramePlan | null | Promise<GifFramePlan | null>,
-  limits?: InlineImageLimits & { chatRoot?: string; matchSameSent?: MatchSameSentFn },
+  limits?: InlineImageLimits & { chatRoot?: string; matchSameSent?: MatchSameSentFn; lookupOcr?: OcrLookupFn },
 ): Promise<InlineImagePlan> {
   const numbers = new Map<string, number>();
   const blocks: RoundImageBlock[] = [];
   const tags: string[] = [];
   const gifFrames = new Map<string, number>();
   const sameSentByRef = new Map<string, SameAsSentMeta>();
+  const ocrTexts = new Map<string, OcrInlineEntry>();
+  const ocrAttachments: string[] = [];
   const chatRoot = limits?.chatRoot;
   const matchSameSent = limits?.matchSameSent;
+  const lookupOcr = limits?.lookupOcr;
   // 围栏凭据先于 inline 早退计算：look 模式（inline 关闭）的群也要有「本轮真实附图」的机械凭据
   const verifiedRefs = fencedInboundRefs(refs, mediaRoot, chatRoot);
   if (matchSameSent && verifiedRefs.length > 0) {
@@ -224,16 +245,40 @@ export async function planInlineImages(
       }
     });
   }
-  if (!inline) return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef };
+  if (!inline) return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, ocrTexts, ocrAttachments };
   const maxImages = limits?.maxImages ?? INLINE_IMAGE_MAX;
   const maxGifFrames = limits?.maxGifFrames ?? GIF_MAX_FRAMES;
   const extractGif = gifFramesOf ?? ((file: string, maxFrames: number) => extractGifFramesAsync(file, maxFrames, { shrink }));
-  // 围栏 + 限额：越界 / 非规范 / 符号链接 / 非文件的引用不读也不占编号名额
+  // 围栏 + 视觉/OCR 独立名额：纯文本 OCR 图不挤占 maxImages base64 名额
   const eligible: Array<{ ref: string; file: string }> = [];
+  let remainingOcrChars = INLINE_OCR_TOTAL_MAX_CHARS;
+  const seenRefs = new Set<string>();
   for (const ref of refs) {
-    if (eligible.length >= maxImages) break;
-    const file = ref ? resolveInlineImageRef(ref, mediaRoot, chatRoot) : null;
-    if (file !== null) eligible.push({ ref, file });
+    if (!ref || seenRefs.has(ref)) continue;
+    seenRefs.add(ref);
+    const file = resolveInlineImageRef(ref, mediaRoot, chatRoot);
+    if (file === null) continue;
+    if (lookupOcr && !ref.toLowerCase().endsWith(".gif")) {
+      let ocr: OcrClassification | undefined;
+      try {
+        ocr = await lookupOcr(file);
+      } catch {
+        ocr = undefined;
+      }
+      if (ocr?.pureText && ocr.inlineText.length > 0) {
+        if (ocrTexts.size < INLINE_OCR_MAX_BLOCKS && remainingOcrChars > 0) {
+          const chars = [...ocr.inlineText];
+          const overBudget = chars.length > remainingOcrChars;
+          const text = overBudget ? chars.slice(0, remainingOcrChars).join("") : ocr.inlineText;
+          const truncated = ocr.truncated || overBudget;
+          remainingOcrChars -= Math.min(chars.length, remainingOcrChars);
+          ocrTexts.set(ref, { text, truncated });
+          ocrAttachments.push(ocrImageBlockOf(ref, text, truncated, messages));
+        }
+        continue;
+      }
+    }
+    if (eligible.length < maxImages) eligible.push({ ref, file });
   }
 
   type PlannedItem =
@@ -268,7 +313,7 @@ export async function planInlineImages(
       tags.push(imageCompressedTagOf(n, messages));
     }
   }
-  return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef };
+  return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, ocrTexts, ocrAttachments };
 }
 
 /** 统一规划直发图与合集子图的编号、压缩 block、末尾标签和 look fallback。
@@ -285,6 +330,7 @@ export async function planRoundImages(
   backgroundLines?: readonly { text: string }[],
   chatRoot?: string,
   matchSameSent?: MatchSameSentFn,
+  lookupOcr?: OcrLookupFn,
 ): Promise<RoundImagePlan> {
   const distinct: string[] = [];
   const seen = new Set<string>();
@@ -310,14 +356,20 @@ export async function planRoundImages(
     for (const match of line.text.matchAll(IMAGE_REF_PATTERN)) push(match[1] ?? "");
   }
 
-  const { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef } = await planInlineImages(
+  const { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, ocrTexts, ocrAttachments } = await planInlineImages(
     distinct,
     mediaRoot,
     inline,
     messages,
     shrink,
     gifFramesOf,
-    chatRoot || matchSameSent ? { ...(chatRoot ? { chatRoot } : {}), ...(matchSameSent ? { matchSameSent } : {}) } : undefined,
+    chatRoot || matchSameSent || lookupOcr
+      ? {
+          ...(chatRoot ? { chatRoot } : {}),
+          ...(matchSameSent ? { matchSameSent } : {}),
+          ...(lookupOcr ? { lookupOcr } : {}),
+        }
+      : undefined,
   );
 
   // look 提示只在 fallback 模式出现（inline 模式下 look 已被机械锁死，提示反而误导）：
@@ -352,7 +404,7 @@ export async function planRoundImages(
 
   const rewritten = burst.map((line) => {
     let text = line.text;
-    const tagRefs = new Set<string>([...numbers.keys(), ...sameSentByRef.keys()]);
+    const tagRefs = new Set<string>([...numbers.keys(), ...sameSentByRef.keys(), ...ocrTexts.keys()]);
     for (const ref of tagRefs) {
       const needle = `[图片 ${ref}]`;
       if (!text.includes(needle)) continue;
@@ -362,11 +414,11 @@ export async function planRoundImages(
         ? (gifFrames.get(ref) !== undefined
           ? gifTagOf(n, ref, gifFrames.get(ref)!, messages, same)
           : imageTagOf(n, ref, messages, same))
-        : plainImageTagOf(ref, messages, same);
+        : (ocrTexts.has(ref) ? ocrImageTagOf(ref, messages, same) : plainImageTagOf(ref, messages, same));
       text = text.split(needle).join(tag);
     }
-    const forward = line.forward ? rewriteForwardImages(line.forward, numbers, gifFrames, messages, sameSentByRef) : undefined;
-    const quotedForward = line.quoted?.forward ? rewriteForwardImages(line.quoted.forward, numbers, gifFrames, messages, sameSentByRef) : undefined;
+    const forward = line.forward ? rewriteForwardImages(line.forward, numbers, gifFrames, messages, sameSentByRef, ocrTexts) : undefined;
+    const quotedForward = line.quoted?.forward ? rewriteForwardImages(line.quoted.forward, numbers, gifFrames, messages, sameSentByRef, ocrTexts) : undefined;
     if (text === line.text && forward === undefined && quotedForward === undefined) return line;
     return {
       ...line,
@@ -378,6 +430,6 @@ export async function planRoundImages(
     };
   });
 
-  return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, lookHint, messages: rewritten };
+  return { numbers, blocks, tags, gifFrames, verifiedRefs, sameSentByRef, ocrTexts, ocrAttachments, lookHint, messages: rewritten };
 }
 
