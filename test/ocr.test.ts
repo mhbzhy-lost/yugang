@@ -144,13 +144,52 @@ describe("classifyOcrResult", () => {
     assert.equal(tall.pureText, true);
   });
 
+  it("accepts Apple Vision realistic Chinese screenshot confidence (0.40-0.65) and tall dark/mixed-bg text screenshots", () => {
+    const logisticsLines = [
+      "天猫｜【崩坏：星穹铁道/尾款】昔涟周边",
+      "旧物回收＞",
+      "已签收",
+      "2026-12-30 10:20:06",
+      "物流明细＞ 快递员已将快递送达",
+      "顺丰速运派件员★4分",
+    ];
+    const logistics = classifyOcrResult(
+      baseRaw({
+        lines: logisticsLines,
+        text: logisticsLines.join("\n"),
+        lineCount: 6,
+        width: 1320,
+        height: 613,
+        textCoverage: 0.28,
+        meanConfidence: 0.41,
+        lowConfidenceRatio: 0.43,
+        faceCount: 0,
+        nonTextVisualRatio: 0.011,
+      }),
+    );
+    assert.equal(logistics.pureText, true);
+
+    const tallZhihu = classifyOcrResult(
+      baseRaw({
+        width: 662,
+        height: 1920,
+        textCoverage: 0.3,
+        meanConfidence: 0.64,
+        lowConfidenceRatio: 0.24,
+        faceCount: 0,
+        nonTextVisualRatio: 0.225,
+      }),
+    );
+    assert.equal(tallZhihu.pureText, true);
+  });
+
   it("rejects pureText when faces, non-text visual ratio, or confidence gates fail", () => {
     assert.equal(classifyOcrResult(baseRaw({ faceCount: 1 })).pureText, false);
-    assert.equal(classifyOcrResult(baseRaw({ nonTextVisualRatio: 0.25 })).pureText, false);
-    const lowConf = classifyOcrResult(baseRaw({ meanConfidence: 0.65 }));
+    assert.equal(classifyOcrResult(baseRaw({ nonTextVisualRatio: 0.2 })).pureText, false);
+    assert.equal(classifyOcrResult(baseRaw({ width: 662, height: 1920, nonTextVisualRatio: 0.3 })).pureText, false);
+    const lowConf = classifyOcrResult(baseRaw({ meanConfidence: 0.32 }));
     assert.equal(lowConf.pureText, false);
     assert.ok(lowConf.routerExcerpt);
-    assert.equal(classifyOcrResult(baseRaw({ lowConfidenceRatio: 0.3 })).pureText, false);
   });
 
   it("neutralizes prompt-injection XML and spoofed host tags and caps routerExcerpt at 180 code points", () => {

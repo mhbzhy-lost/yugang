@@ -47,14 +47,16 @@ const LINE_CLEAN_MAX = 600;
 const INLINE_TEXT_MAX_CODE_POINTS = 3000;
 const ROUTER_EXCERPT_MAX_CODE_POINTS = 180;
 const ROUTER_MIN_CLEANED_CHARS = 15;
-const PURE_TEXT_MIN_CLEANED_CHARS = 80;
-const PURE_TEXT_MIN_LINES = 5;
+const PURE_TEXT_MIN_CLEANED_CHARS = 50;
+const PURE_TEXT_MIN_LINES = 4;
 const PURE_TEXT_MIN_COVERAGE = 0.12;
+const PURE_TEXT_MAX_NON_TEXT_RATIO = 0.15;
 const TALL_RATIO = 2.2;
-const TALL_MIN_CLEANED_CHARS = 60;
-const PURE_TEXT_MAX_NON_TEXT_RATIO = 0.18;
-const PURE_TEXT_MIN_MEAN_CONFIDENCE = 0.72;
-const PURE_TEXT_MAX_LOW_CONFIDENCE_RATIO = 0.25;
+const TALL_MIN_CLEANED_CHARS = 50;
+const TALL_MIN_LINES = 5;
+const TALL_MAX_NON_TEXT_RATIO = 0.24;
+/** Apple Vision 中文 .accurate 模式的正常清晰截图均值在 0.40–0.65，仅拦截明显模糊/乱码图（< 0.35）。 */
+const PURE_TEXT_MIN_MEAN_CONFIDENCE = 0.35;
 
 const DEFAULT_MAX_ENTRIES = 512;
 const DEFAULT_MAX_SKIP_ENTRIES = 1024;
@@ -139,18 +141,21 @@ export function classifyOcrResult(raw: OcrRawResult): OcrClassification {
 
   const aspect = raw.height / Math.max(1, raw.width);
   const effectiveLines = Math.max(raw.lineCount, cleanedLines.length);
-  const meetsSize =
-    (cleanedCharCount >= PURE_TEXT_MIN_CLEANED_CHARS &&
-      effectiveLines >= PURE_TEXT_MIN_LINES &&
-      raw.textCoverage >= PURE_TEXT_MIN_COVERAGE) ||
-    (aspect >= TALL_RATIO && cleanedCharCount >= TALL_MIN_CLEANED_CHARS && effectiveLines >= PURE_TEXT_MIN_LINES);
+  const meetsStandard =
+    cleanedCharCount >= PURE_TEXT_MIN_CLEANED_CHARS &&
+    effectiveLines >= PURE_TEXT_MIN_LINES &&
+    raw.textCoverage >= PURE_TEXT_MIN_COVERAGE &&
+    raw.nonTextVisualRatio <= PURE_TEXT_MAX_NON_TEXT_RATIO;
+  const meetsTall =
+    aspect >= TALL_RATIO &&
+    cleanedCharCount >= TALL_MIN_CLEANED_CHARS &&
+    effectiveLines >= TALL_MIN_LINES &&
+    raw.nonTextVisualRatio <= TALL_MAX_NON_TEXT_RATIO;
 
   const pureText =
-    meetsSize &&
+    (meetsStandard || meetsTall) &&
     raw.faceCount === 0 &&
-    raw.nonTextVisualRatio <= PURE_TEXT_MAX_NON_TEXT_RATIO &&
-    raw.meanConfidence >= PURE_TEXT_MIN_MEAN_CONFIDENCE &&
-    raw.lowConfidenceRatio <= PURE_TEXT_MAX_LOW_CONFIDENCE_RATIO;
+    raw.meanConfidence >= PURE_TEXT_MIN_MEAN_CONFIDENCE;
 
   return {
     ...(routerExcerpt !== undefined ? { routerExcerpt } : {}),
