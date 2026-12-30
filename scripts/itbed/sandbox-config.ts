@@ -61,10 +61,16 @@ export function prepareSandboxModelConfig(opts: {
     parsed.models = parsed.models ?? {};
     parsed.models.main = { provider: ref.provider, model: ref.model };
     if (parsed.models.byGroup && typeof parsed.models.byGroup === "object") {
-      for (const groupOverride of Object.values(parsed.models.byGroup)) {
+      for (const [groupId, groupOverride] of Object.entries(parsed.models.byGroup)) {
         if (groupOverride && typeof groupOverride === "object" && "main" in groupOverride) {
           delete groupOverride.main;
         }
+        if (!groupOverride || typeof groupOverride !== "object" || Object.keys(groupOverride).length === 0) {
+          delete parsed.models.byGroup[groupId];
+        }
+      }
+      if (Object.keys(parsed.models.byGroup).length === 0) {
+        delete parsed.models.byGroup;
       }
     }
     if (parsed.models.fallbacks && typeof parsed.models.fallbacks === "object") {
