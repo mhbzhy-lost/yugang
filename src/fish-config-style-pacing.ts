@@ -55,8 +55,9 @@ export const DEFAULT_STYLE_PACING: StylePacingConfig = {
   ngramDedup: true,
   watermarkTighten: true,
   damping: 1,
+  shortClauseTarget: 0.45,
   catchphraseMaxRate: 0.55,
-  cooldown: 2,
+  cooldown: 1,
   byModel: {},
 };
 
@@ -218,7 +219,7 @@ export function checkStylePacing(raw: unknown): FieldCheck<StylePacingConfig> {
     watermarkTighten: parsed.watermarkTighten ?? DEFAULT_STYLE_PACING.watermarkTighten,
     damping: parsed.damping ?? DEFAULT_STYLE_PACING.damping,
     ...(parsed.shortOpener !== undefined ? { shortOpener: parsed.shortOpener } : {}),
-    ...(parsed.shortClauseTarget !== undefined ? { shortClauseTarget: parsed.shortClauseTarget } : {}),
+    shortClauseTarget: parsed.shortClauseTarget ?? DEFAULT_STYLE_PACING.shortClauseTarget,
     catchphraseMaxRate: parsed.catchphraseMaxRate ?? DEFAULT_STYLE_PACING.catchphraseMaxRate,
     ...(parsed.catchphraseMaxStreak !== undefined ? { catchphraseMaxStreak: parsed.catchphraseMaxStreak } : {}),
     cooldown: parsed.cooldown ?? DEFAULT_STYLE_PACING.cooldown,

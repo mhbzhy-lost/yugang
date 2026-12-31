@@ -37,7 +37,7 @@ function loadWith(raw: unknown) {
   }
 }
 
-test("stylePacing：缺省值与旧配置向下兼容（未写 stylePacing 时零告警且回落旧顶层字段）", () => {
+test("stylePacing：缺省值与旧配置向下兼容（未写 stylePacing 时零告警且开箱即用 shortClauseTarget=0.45 / cooldown=1）", () => {
   const spec = FISH_CONFIG_FIELDS.find((f) => f.name === "stylePacing");
   assert.equal(spec?.effect, "hot");
   const { config, problems } = loadWith({ shortOpenerProbability: 0.12, conciseReplyProbability: 0.22, catchphraseMaxStreak: 4 });
@@ -47,10 +47,10 @@ test("stylePacing：缺省值与旧配置向下兼容（未写 stylePacing 时�
   assert.equal(resolved.enabled, true);
   assert.equal(resolved.opportunistic, true);
   assert.equal(resolved.shortOpener, 0.12);
-  assert.equal(resolved.shortClauseTarget, 0.22);
+  assert.equal(resolved.shortClauseTarget, 0.45, "默认开箱即用 0.45");
   assert.equal(resolved.catchphraseMaxStreak, 4);
   assert.equal(resolved.catchphraseMaxRate, 0.55);
-  assert.equal(resolved.cooldown, 2);
+  assert.equal(resolved.cooldown, 1);
 });
 
 test("checkStylePacing：合法校验、凭据键拦截、非法模型键与越界 damping 拒绝", () => {
@@ -161,7 +161,7 @@ test("resolveStylePacing：模型优先级、正交合并、damping 缩放、con
       shortOpenerProbability: 0,
       conciseReplyProbability: 0,
       catchphraseMaxStreak: 0,
-      stylePacing: { ...DEFAULT_STYLE_PACING, catchphraseMaxRate: 0 },
+      stylePacing: { ...DEFAULT_STYLE_PACING, shortClauseTarget: 0, catchphraseMaxRate: 0 },
     },
     { providerId: "google-vertex", modelId: "gemini-helium" },
     { shortOpener: 0.15, shortClauseTarget: 0.2, catchphraseMaxRate: 0.45, catchphraseMaxStreak: 3 },

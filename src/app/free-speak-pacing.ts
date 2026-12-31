@@ -1,6 +1,6 @@
 /**
  * 群聊自由拍自适应风格软纠偏检测内核（零随机数、纯确定性函数）：
- *  - 篇幅/结构维：去 URL 后统计自由拍单分句短泡 EMA 与极短反应干涸（@ 必答与定时轮不污染）；
+ *  - 篇幅/结构维：去 URL 后统计自由拍单分句短泡 EMA、连续多分句打断与极短反应缺口标注（@ 必答与定时轮不污染）；
  *  - 口癖浓度维：全量文本统计 frontmatter catchphrases 的 EMA + 滞回 + 连发底线；
  *  - 动态 N-gram 维：零配置抓取高频起手叹词与语气句尾（防误杀正常主语与裸问号，带游标后鲜度检查）；
  *  - 水位自适应：按 lastPromptTokens 分低/中/高三档平滑调节灵敏度，高水位支持多模态分流提示。
@@ -11,7 +11,7 @@ import { renderTemplate } from "../prompt/index.ts";
 import type { RoundKind } from "../tools/types.ts";
 
 export type WatermarkBand = "low" | "mid" | "high";
-export type AdaptiveBrevityKind = "none" | "tiny_deficit" | "single_clause_deficit";
+export type AdaptiveBrevityKind = "none" | "single_clause_deficit";
 
 /** 极短句达标上限（含）：1..5 码点。 */
 const SHORT_MAX = 5;
@@ -23,7 +23,9 @@ const CLAUSE_MIN_CODEPOINTS = 2;
 export const SHORT_CLAUSE_ALPHA = 0.25;
 export const CP_ALPHA = 0.28;
 export const EMA_WINDOW = 12;
-export const MIN_CASUAL_SAMPLES = 4;
+export const MIN_CASUAL_SAMPLES = 2;
+/** 连续 ≥2 拍非单分句短泡即触发快通道打断（治住 17–28 字两段式漏网）。 */
+export const MULTI_CLAUSE_STREAK_TRIGGER = 2;
 export const LONG_LEN_THRESHOLD = 28;
 export const MODALITY_TEXT_RUN = 6;
 export const MODALITY_TEXT_MIN_LEN = 20;
@@ -38,7 +40,6 @@ const HIGH_WATERMARK_MIN = 15_000;
 
 /** 每群自适应风格状态（冷却游标 + 滞回武装态）。 */
 export interface StylePacingState {
-  short?: number;
   singleClause?: number;
   catchphrase?: number;
   ngram?: number;
@@ -62,7 +63,12 @@ export interface AdaptiveStyleSignals {
   readonly brevityKind: AdaptiveBrevityKind;
   readonly shortClauseEma: number;
   readonly longEma: number;
-  readonly tinyDrought: number;
+  /** 尾部连续非单分句短泡的自由拍条数。 */
+  readonly multiClauseStreak: number;
+  /** 自由拍窗口极短气泡 EMA（系数同 SHORT_CLAUSE_ALPHA）。 */
+  readonly tinyEma: number;
+  /** 极短反应缺口标注：预期占比 > 0 且近期极短 EMA 低于预期时为 true。 */
+  readonly needsTiny: boolean;
   readonly nextSingleClauseArmed: boolean;
   readonly cpSuppressed: boolean;
   readonly cpEma: number;
@@ -127,25 +133,14 @@ export function watermarkGainOf(
   return { band: "mid", gain: 1 };
 }
 
-/** 统一干涸阈值：预期占比 → 尾部连续不达标条数阈值。 */
-export function droughtThresholdOf(expectedRate: number): number | undefined {
-  if (!Number.isFinite(expectedRate) || expectedRate <= 0) return undefined;
-  if (expectedRate >= 1) return 0;
-  return Math.max(0, Math.ceil(1 / expectedRate - 1e-9) - 1);
-}
-
-/** 有效干涸：从未触发取原始干涸；触发后被「触发后新出站条数」封顶。 */
-export function effectiveDrought(raw: number, totalEmitted: number, lastHintAt: number | undefined): number {
-  return lastHintAt === undefined ? raw : Math.min(raw, Math.max(0, totalEmitted - lastHintAt));
-}
-
-function rawDroughtOf(texts: readonly string[], hit: (text: string) => boolean): number {
-  let drought = 0;
+/** 尾部连续未命中条数（遇第一条命中即停）。 */
+function tailMissStreak(texts: readonly string[], hit: (text: string) => boolean): number {
+  let streak = 0;
   for (let i = texts.length - 1; i >= 0; i -= 1) {
     if (hit(texts[i]!)) break;
-    drought += 1;
+    streak += 1;
   }
-  return drought;
+  return streak;
 }
 
 /** 口癖连发上限缺省：尾部连续 5 条出站带口癖才压制。 */
@@ -273,7 +268,9 @@ export function evaluateStyleSignals(input: {
     brevityKind: "none",
     shortClauseEma: 0,
     longEma: 0,
-    tinyDrought: 0,
+    multiClauseStreak: 0,
+    tinyEma: 0,
+    needsTiny: false,
     nextSingleClauseArmed: input.state?.singleClauseArmed === true,
     cpSuppressed: false,
     cpEma: 0,
@@ -301,48 +298,38 @@ export function evaluateStyleSignals(input: {
   const casualTexts = casualEntries.map((e) => e.text.trim());
   const cooldown = input.pacing.cooldown;
 
-  // 1. 极短反应干涸（仅自由拍）
-  const tinyThreshold = droughtThresholdOf(input.pacing.shortOpener);
-  const tinyDrought = effectiveDrought(
-    rawDroughtOf(casualTexts, isTinyBubble),
-    input.casualEmitted,
-    input.state?.short,
-  );
-  const tinyHit = tinyThreshold !== undefined && casualTexts.length > 0 && tinyDrought >= tinyThreshold;
-
-  // 2. 单分句短泡 EMA + 滞回（仅自由拍）
+  // 1. 统一篇幅/结构通道（仅自由拍）：单分句短泡 EMA + 连续多分句打断 + 极短反应缺口标注
   const casualWin = casualTexts.slice(-EMA_WINDOW);
   const isCompact = (t: string) => isTinyBubble(t) || isSingleShortClause(t);
   const shortFlags = casualWin.map((t) => (isCompact(t) ? 1 : 0));
   const longFlags = casualWin.map((t) => (codePoints(stripUrls(t)) > LONG_LEN_THRESHOLD ? 1 : 0));
   const shortClauseEma = computeEma(shortFlags, SHORT_CLAUSE_ALPHA);
   const longEma = computeEma(longFlags, SHORT_CLAUSE_ALPHA);
+  const tinyEma = computeEma(
+    casualWin.map((t) => (isTinyBubble(t) ? 1 : 0)),
+    SHORT_CLAUSE_ALPHA,
+  );
+  const multiClauseStreak = tailMissStreak(casualWin, isCompact);
+  const needsTiny =
+    input.pacing.shortOpener > 0 &&
+    casualTexts.length >= MIN_CASUAL_SAMPLES &&
+    tinyEma < clamp01(input.pacing.shortOpener * gain);
+
   let nextSingleClauseArmed = input.state?.singleClauseArmed === true;
   if (input.pacing.shortClauseTarget <= 0 || casualTexts.length < MIN_CASUAL_SAMPLES) {
     nextSingleClauseArmed = false;
   } else {
     const effShortEnter = clamp01(input.pacing.shortClauseTarget * gain);
     const effShortExit = Math.min(0.95, effShortEnter + 0.12);
-    const effLongEnter = clamp01(0.45 / gain);
-    const multiClauseTail = rawDroughtOf(casualWin, isCompact);
-    const lowWatermarkPass = band !== "low" || multiClauseTail >= MIN_CASUAL_SAMPLES;
     if (nextSingleClauseArmed) {
-      if (shortClauseEma >= effShortExit) nextSingleClauseArmed = false;
-    } else if (
-      shortClauseEma < effShortEnter &&
-      (longEma > effLongEnter || multiClauseTail >= MIN_CASUAL_SAMPLES) &&
-      lowWatermarkPass
-    ) {
+      if (shortClauseEma >= effShortExit && multiClauseStreak === 0) nextSingleClauseArmed = false;
+    } else if (multiClauseStreak >= MULTI_CLAUSE_STREAK_TRIGGER || shortClauseEma < effShortEnter) {
       nextSingleClauseArmed = true;
     }
   }
   const singleClauseHit =
     nextSingleClauseArmed && cooldownReady(input.casualEmitted, input.state?.singleClause, cooldown);
-  const brevityKind: AdaptiveBrevityKind = tinyHit
-    ? "tiny_deficit"
-    : singleClauseHit
-      ? "single_clause_deficit"
-      : "none";
+  const brevityKind: AdaptiveBrevityKind = singleClauseHit ? "single_clause_deficit" : "none";
 
   // 3. 口癖浓度 EMA + 滞回 + 连发底线（全量文本）
   const cpWin = allTexts.slice(-EMA_WINDOW);
@@ -407,7 +394,9 @@ export function evaluateStyleSignals(input: {
     brevityKind,
     shortClauseEma,
     longEma,
-    tinyDrought,
+    multiClauseStreak,
+    tinyEma,
+    needsTiny,
     nextSingleClauseArmed,
     cpSuppressed,
     cpEma,
@@ -440,18 +429,17 @@ export function formatAdaptiveRouterStyleSignals(input: {
   if (!signals.eligible) return [];
   const lines: string[] = [];
 
-  if (signals.brevityKind === "tiny_deficit") {
-    const line = opportunistic
-      ? messages["router_style_signal_tiny_opt"] ?? ""
-      : messages["router_style_signal_tiny_force"] ?? "";
-    if (line.trim()) lines.push(line.trim());
-  } else if (signals.brevityKind === "single_clause_deficit") {
-    const line = opportunistic
-      ? signals.modalityHint
-        ? messages["router_style_signal_clause_modality_opt"] ?? ""
-        : messages["router_style_signal_clause_opt"] ?? ""
-      : messages["router_style_signal_clause_force"] ?? "";
-    if (line.trim()) lines.push(line.trim());
+  if (signals.brevityKind === "single_clause_deficit") {
+    const tmpl = opportunistic
+      ? messages["router_style_signal_clause_opt"]
+      : messages["router_style_signal_clause_force"];
+    if (tmpl) {
+      let extra = "";
+      if (signals.needsTiny) extra += messages["router_style_extra_tiny"] ?? "";
+      if (opportunistic && signals.modalityHint) extra += messages["router_style_extra_modality"] ?? "";
+      const line = renderTemplate(tmpl, { extra }).trim();
+      if (line) lines.push(line);
+    }
   }
 
   const dedupItems: string[] = [];

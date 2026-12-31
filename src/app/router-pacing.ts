@@ -115,8 +115,7 @@ export function settleRoundPacing(input: {
       : ["brevity", "dedup"];
 
   if (effectiveApplied.includes("brevity")) {
-    if (signals.brevityKind === "tiny_deficit") state.short = input.casualEmitted;
-    else if (signals.brevityKind === "single_clause_deficit") state.singleClause = input.casualEmitted;
+    if (signals.brevityKind === "single_clause_deficit") state.singleClause = input.casualEmitted;
     if (signals.modalityHint) state.modality = input.casualEmitted;
   }
   if (effectiveApplied.includes("dedup")) {
@@ -135,7 +134,7 @@ export function settleRoundPacing(input: {
   ].filter(Boolean);
   const hotLabel = hotParts.length > 0 ? hotParts.join("+") : "none";
   console.log(
-    `[鱼缸] pacing ${input.chatKey} kind=${signals.brevityKind} band=${signals.watermarkBand} shortEma=${signals.shortClauseEma.toFixed(2)} cpEma=${signals.cpEma.toFixed(2)} catchphrase=${signals.cpSuppressed ? "suppress" : "none"} streak=${signals.cpStreak} ngram=${hotLabel} applied=${appliedLabel} opt=${resolved.opportunistic ? 1 : 0} hardGuard=${input.hardGuard ? 1 : 0}`,
+    `[鱼缸] pacing ${input.chatKey} kind=${signals.brevityKind} band=${signals.watermarkBand} shortEma=${signals.shortClauseEma.toFixed(2)} clauseStreak=${signals.multiClauseStreak} needsTiny=${signals.needsTiny ? 1 : 0} cpEma=${signals.cpEma.toFixed(2)} catchphrase=${signals.cpSuppressed ? "suppress" : "none"} streak=${signals.cpStreak} ngram=${hotLabel} applied=${appliedLabel} opt=${resolved.opportunistic ? 1 : 0} hardGuard=${input.hardGuard ? 1 : 0}`,
   );
 }
 

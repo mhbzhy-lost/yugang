@@ -543,7 +543,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const hardStyleGuardOn = deps.isStyleGuardModelOf?.(chatKey) === true;
       const shouldMechanicalShortOpener =
         hardStyleGuardOn &&
-        routerPlan?.signals.brevityKind === "tiny_deficit" &&
+        routerPlan?.signals.brevityKind === "single_clause_deficit" &&
+        routerPlan?.signals.needsTiny === true &&
         Boolean(input.routerDirective?.trim()) &&
         (input.routerApplied === undefined || input.routerApplied.includes("brevity"));
       let content = finalizeRoundText(input.content, {

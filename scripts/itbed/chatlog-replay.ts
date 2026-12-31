@@ -793,7 +793,8 @@ export function summarizePacingLog(fishLog: string | undefined): PacingIntervent
       const brevityApplied = appliedTags === undefined || appliedTags.has("brevity");
       const dedupApplied = appliedTags === undefined || appliedTags.has("dedup");
       if (dedupApplied && /\bcatchphrase=suppress\b/.test(raw)) stats.catchphraseSuppress += 1;
-      if (brevityApplied && (kind === "short_opener" || kind === "tiny_deficit")) stats.shortOpener += 1;
+      const needsTiny = /\bneedsTiny=1\b/.test(raw);
+      if (brevityApplied && (kind === "short_opener" || (kind === "single_clause_deficit" && needsTiny))) stats.shortOpener += 1;
       else if (brevityApplied && (kind === "concise_reply" || kind === "single_clause_deficit")) stats.conciseReply += 1;
       else if (kind === "cooldown") stats.cooldown += 1;
     } else if (PACING_SPLIT_LOG_RE.test(raw)) {

@@ -1,8 +1,8 @@
 /**
  * 群聊自适应风格软纠偏编排、闭环按维结算、接线守卫与 say_words 机械拆气泡测试：
- *  - 保留 droughtThresholdOf / effectiveDrought / hasCatchphraseToken / observeCatchphraseStreak 基础原语断言；
+ *  - 保留 hasCatchphraseToken / observeCatchphraseStreak 基础原语断言（独立干涸计数已下线）；
  *  - 验证 planRouterPacingForChat 正交合成模型与人格参数及 stylePacing.enabled=false 跳过；
- *  - 验证 settleRoundPacing 精准按 applied 落袋子维度结算（不饿死 tiny_deficit、暂缓拍零推进、换页复位滞回态）；
+ *  - 验证 settleRoundPacing 精准按 applied 统一结算篇幅维（暂缓拍零推进、换页复位滞回态）；
  *  - 验证 rounds.ts 硬/软解耦接线（强模型走软纠偏不触发硬拆气泡、弱模型仅在落袋 brevity 时挂 shortOpener、轮末落账后结算、flushBurst/reset 清理）；
  *  - 保留人格 frontmatter 解析、splitShortOpenerBubble 与 say_words 机械拆气泡守卫。
  */
@@ -13,8 +13,6 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   DEFAULT_CATCHPHRASE_MAX_STREAK,
-  droughtThresholdOf,
-  effectiveDrought,
   evaluateStyleSignals,
   hasCatchphraseToken,
   observeCatchphraseStreak,
@@ -47,26 +45,6 @@ const ROUTER_PACING_SRC = readFileSync(new URL("src/app/router-pacing.ts", ROOT)
 
 const LONG_CLAUSE = () => "前面先铺垫一句，后面再补一句凑够三十个字的长回复呀";
 
-test("droughtThresholdOf：统一干涸阈值（0.1→9 / 0.2→4 / 0.25→3 / 0.5→1 / 1→0；<=0 关闭）", () => {
-  assert.equal(droughtThresholdOf(0.1), 9);
-  assert.equal(droughtThresholdOf(0.2), 4);
-  assert.equal(droughtThresholdOf(0.25), 3);
-  assert.equal(droughtThresholdOf(0.5), 1);
-  assert.equal(droughtThresholdOf(1), 0);
-  assert.equal(droughtThresholdOf(1.5), 0);
-  assert.equal(droughtThresholdOf(0), undefined);
-  assert.equal(droughtThresholdOf(-0.2), undefined);
-  assert.equal(droughtThresholdOf(Number.NaN), undefined);
-});
-
-test("effectiveDrought：从未触发取原始干涸；触发后被新出站条数封顶，不出现负数", () => {
-  assert.equal(effectiveDrought(9, 20, undefined), 9);
-  assert.equal(effectiveDrought(9, 20, 20), 0);
-  assert.equal(effectiveDrought(9, 23, 20), 3);
-  assert.equal(effectiveDrought(2, 23, 20), 2);
-  assert.equal(effectiveDrought(5, 18, 20), 0);
-});
-
 test("hasCatchphraseToken / observeCatchphraseStreak：全角波浪归一、大小写不敏感、只数尾部连续命中", () => {
   assert.equal(DEFAULT_CATCHPHRASE_MAX_STREAK, 5);
   assert.equal(hasCatchphraseToken("好耶～", GEMINI), true);
@@ -86,7 +64,7 @@ test("账本 sentCount：recordSent 逐条累计非空文本，超过 200 条截
   assert.equal(ledgerSentCount(l), 261);
 });
 
-test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 applied 精准子维结算（不饿死 tiny_deficit）、换页复位滞回态", async () => {
+test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 applied 统一结算篇幅维、换页复位滞回态", async () => {
   const convId = "c-adaptive-settle";
   const l = ledgerOf(convId);
   l.recent.length = 0;
@@ -100,7 +78,7 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
   const states = new Map<string, StylePacingState>();
   const baseConfig = {
     stylePacing: { ...DEFAULT_STYLE_PACING, cooldown: 2 },
-    shortOpenerProbability: 0.15, // 阈值 6 -> 第 5 拍尚未达 tiny_deficit，仅 single_clause_deficit 武装
+    shortOpenerProbability: 0.15, // 连续 5 拍多分句 -> multiClauseStreak 武装 single_clause_deficit
     conciseReplyProbability: 0.25,
     catchphraseMaxStreak: 3,
     memeCooldownMinutes: 8,
@@ -136,6 +114,8 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
   }))!;
   assert.ok(plan);
   assert.equal(plan.signals.brevityKind, "single_clause_deficit");
+  assert.equal(plan.signals.multiClauseStreak, 5);
+  assert.equal(plan.signals.needsTiny, true);
   assert.equal(plan.signals.cpSuppressed, true);
   assert.equal(plan.styleLines.length, 2);
 
@@ -157,9 +137,10 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
     });
     assert.deepEqual(states.get(convId), { singleClauseArmed: true, cpArmed: true }, "暂缓拍零游标推进");
     assert.match(logs[0]!, /\[鱼缸\] pacing qq:group:1 kind=single_clause_deficit band=mid .* applied=none /);
+    assert.match(logs[0]!, /clauseStreak=5 needsTiny=1/, "日志须带连续多分句与极短缺口观测字段");
     assert.match(logs[0]!, /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) (?:shortDrought|effShort|band)=/, "兼容 chatlog-replay PACING_LOG_RE");
 
-    // 2. Router 只落袋 dedup（正经话题暂缓 brevity）：只推 catchphrase / ngram，不动 singleClause / short
+    // 2. Router 只落袋 dedup（正经话题暂缓 brevity）：只推 catchphrase / ngram，不动 singleClause
     settleRoundPacing({
       chatKey: "qq:group:1",
       convKey: convId,
@@ -175,7 +156,6 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
     assert.equal(states.get(convId)?.ngram, 6);
     assert.equal(states.get(convId)?.ngramFreshFrom, 5, "鲜度基线钉在轮前 totalEmitted，使当轮违抗气泡仍落入鲜度窗");
     assert.equal(states.get(convId)?.singleClause, undefined, "未落袋 brevity 不推 singleClause");
-    assert.equal(states.get(convId)?.short, undefined, "未触发 tiny_deficit 绝不推 short");
 
     // 2b. cooldown=0 且当轮违抗再发一条「哎呀，…」：解耦 ngramFreshFrom 后紧邻下一拍仍能抓到（F-70a465ae34e5）
     recordSent(convId, ["哎呀，当轮还是违抗继续用了哎呀开头"], 7000, undefined, undefined, true);
@@ -194,7 +174,7 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
     });
     assert.equal(nextAfterDisobey.hotNgrams.startToken, "哎呀", "cooldown=0 时当轮违抗气泡不得被排除在鲜度窗外");
 
-    // 3. Router 落袋 brevity（本拍是 single_clause_deficit，未触发 tiny_deficit）：只推 singleClause，绝不饿死 short！
+    // 3. Router 落袋 brevity：统一推进 singleClause 冷却游标
     settleRoundPacing({
       chatKey: "qq:group:1",
       convKey: convId,
@@ -207,7 +187,6 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
       hardGuard: false,
     });
     assert.equal(states.get(convId)?.singleClause, 7);
-    assert.equal(states.get(convId)?.short, undefined, "single_clause_deficit 落袋绝不可顺带清零未触发的 short 游标");
 
     // 4. 换页复位滞回态：保留游标不动，清除 singleClauseArmed / cpArmed
     resetHysteresisOnCompact(states, convId);
@@ -226,20 +205,20 @@ test("接线守卫：硬/软解耦、统一 Router systemPrompt、轮末落账�
   assert.doesNotMatch(submitBody, /extraHints/, "无直注口");
   assert.match(submitBody, /const routerPlan = input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/);
   assert.match(submitBody, /const hardStyleGuardOn = deps\.isStyleGuardModelOf\?\.\(chatKey\) === true;/);
-  assert.match(submitBody, /hardStyleGuardOn &&[\s\S]{0,160}?tiny_deficit[\s\S]{0,160}?input\.routerApplied\.includes\("brevity"\)/, "仅命中 styleGuardModels 且落袋 brevity 时才挂机械 shortOpener");
+  assert.match(submitBody, /hardStyleGuardOn &&[\s\S]{0,200}?needsTiny === true[\s\S]{0,200}?input\.routerApplied\.includes\("brevity"\)/, "仅命中 styleGuardModels 且落袋 brevity + 极短缺口时才挂机械 shortOpener");
   assert.ok(submitBody.indexOf("await drainLoop();") < submitBody.indexOf("settleRoundPacing("), "游标结算必须在 drainLoop 落账之后执行，防当轮多气泡自耗冷却");
   assert.match(submitBody, /if \(hadEgress\) \{[\s\S]{0,120}?settleRoundPacing\(/, "零出站静默拍不得推进冷却游标（F-d91127ec4217）");
 
   // summarizePacingLog 严格按 applied= 字段区分暂缓拍与真实干预（F-a3e034a522f4）
   const replayStats = summarizePacingLog([
-    "[12:00:01] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=none opt=1 hardGuard=0",
-    "[12:00:02] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=dedup opt=1 hardGuard=0",
-    "[12:00:03] [鱼缸] pacing qq:group:1 kind=tiny_deficit band=mid shortEma=0.00 cpEma=0.20 catchphrase=none streak=0 ngram=none applied=brevity opt=1 hardGuard=0",
+    "[12:00:01] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=5 needsTiny=0 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=none opt=1 hardGuard=0",
+    "[12:00:02] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=5 needsTiny=0 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=dedup opt=1 hardGuard=0",
+    "[12:00:03] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=4 needsTiny=1 cpEma=0.20 catchphrase=none streak=0 ngram=none applied=brevity opt=1 hardGuard=0",
     "[12:00:04] [鱼缸] pacing qq:group:1 kind=concise_reply shortDrought=3 conciseDrought=3 shortThreshold=4 conciseThreshold=3 n=5 catchphrase=suppress streak=5 maxStreak=5",
   ].join("\n"));
   assert.deepEqual(replayStats, {
     freeBeats: 4,
-    shortOpener: 1,
+    shortOpener: 1, // 仅第 3 条 needsTiny=1 且落袋 brevity 计入极短提示
     conciseReply: 1, // 仅第 4 条旧日志计入；前两条 applied=none / dedup 不虚增
     cooldown: 0,
     splits: 0,
