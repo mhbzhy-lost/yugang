@@ -2,11 +2,8 @@
   // 进模型 · 子代理与后台任务：定时提醒到点、在途任务尾段、子代理回注帧。
   // 左边是代码里的 key，右边是文本；一行一条，`{{var}}` 经 renderTemplate 严格替换（缺变量抛错）。跨文件重名 key 启动即报错。
   "reminder": {
-    // 发言层近况信号（src/app/free-speak-pacing.ts formatRouterStyleSignals 消费，追加到 Router 输入末尾）：
-    // 判据仍来自 Speaker 真实出站账本，由 Router 融进 directive 转递发言层。
-    "router_style_signal_short_opener": "[发言层近况] directive 须要求首条气泡先发两三字极短口语反应。",
-    "router_style_signal_concise_reply": "[发言层近况] directive 须要求一句十来字短句点到为止。",
-    "router_style_signal_catchphrase": "[发言层近况] directive 须要求不用{{tokens}}尾音、改用干净普通口语。",
+    // 发言层近况信号（src/app/free-speak-pacing.ts formatAdaptiveRouterStyleSignals 消费，追加到 Router 输入末尾）：
+    // 判据来自 Speaker 真实出站账本与水位快照，由 Router 按前缀分流择机落袋进 directive + applied。
     "router_style_signal_tiny_opt": "[发言层近况/篇幅·择机] 近期多拍缺少极短口语反应，若本拍适合轻松短接可建议首句用 5 字内极短反应",
     "router_style_signal_tiny_force": "[发言层近况/篇幅·必落] 近期多拍缺少极短口语反应，建议首条气泡先发 5 字内极短口语反应",
     "router_style_signal_clause_opt": "[发言层近况/篇幅·择机] 近期连续多拍均为多分句偏长回复，若本拍为轻松闲聊可建议只用单个短分句点到即止，不接逗号补半句",

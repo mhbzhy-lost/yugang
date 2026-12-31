@@ -10,15 +10,11 @@ import type { ResolvedStylePacing } from "../fish-config-style-pacing.ts";
 import { renderTemplate } from "../prompt/index.ts";
 import type { RoundKind } from "../tools/types.ts";
 
-export type FreeSpeakPacingKind = "none" | "short_opener" | "concise_reply";
 export type WatermarkBand = "low" | "mid" | "high";
 export type AdaptiveBrevityKind = "none" | "tiny_deficit" | "single_clause_deficit";
 
 /** 极短句达标上限（含）：1..5 码点。 */
 const SHORT_MAX = 5;
-/** 旧短句达标区间（保留至 Task 4 清理兼容）。 */
-const CONCISE_MIN_EXCLUSIVE = 5;
-const CONCISE_MAX_EXCLUSIVE = 18;
 /** 单分句短泡码点上限（含）。 */
 const SINGLE_CLAUSE_MAX = 16;
 /** 有效分句最小码点数（过滤单字残片）。 */
@@ -39,13 +35,6 @@ const END_MOOD_RE = /([\u4e00-\u9fa5A-Za-z0-9])([吗嘛啦呢哦呀吧啊呗呐�
 const TRAILING_QUOTE_RE = /["'”’」』\s]+$/;
 const LOW_WATERMARK_MAX = 8_000;
 const HIGH_WATERMARK_MIN = 15_000;
-
-/** 旧游标结构（保留至 Task 4 清理兼容）。 */
-export interface PacingHintCursors {
-  short?: number;
-  concise?: number;
-  catchphrase?: number;
-}
 
 /** 每群自适应风格状态（冷却游标 + 滞回武装态）。 */
 export interface StylePacingState {
@@ -476,90 +465,4 @@ export function formatAdaptiveRouterStyleSignals(input: {
     if (tmpl) lines.push(renderTemplate(tmpl, { items: dedupItems.join("、") }).trim());
   }
   return lines.filter((line) => line.length > 0);
-}
-
-// ---------- 以下旧接口保留至 Task 4 统一替换清理，保证 Task 3 独立编译与单测全绿 ----------
-
-const isShortLen = (len: number): boolean => len <= SHORT_MAX;
-const isConciseLen = (len: number): boolean => len > CONCISE_MIN_EXCLUSIVE && len < CONCISE_MAX_EXCLUSIVE;
-
-export interface FreeSpeakPacingDecision {
-  readonly kind: FreeSpeakPacingKind;
-  readonly eligible: boolean;
-  readonly shortDrought: number;
-  readonly conciseDrought: number;
-  readonly shortThreshold: number | undefined;
-  readonly conciseThreshold: number | undefined;
-  readonly historyCount: number;
-}
-
-export function pickFreeSpeakPacingHint(input: {
-  readonly isGroup: boolean;
-  readonly isSubagentResult: boolean;
-  readonly roundKind: RoundKind;
-  readonly mentionsBot: boolean;
-  readonly shortOpenerProbability: number;
-  readonly conciseReplyProbability: number;
-  readonly recentTexts: readonly string[];
-  readonly totalEmitted: number;
-  readonly cursors?: PacingHintCursors;
-}): FreeSpeakPacingDecision {
-  if (!input.isGroup || input.isSubagentResult || input.roundKind === "worker" || input.mentionsBot) {
-    return { kind: "none", eligible: false, shortDrought: 0, conciseDrought: 0, shortThreshold: undefined, conciseThreshold: undefined, historyCount: 0 };
-  }
-  const texts = nonEmptyTexts(input.recentTexts);
-  const shortThreshold = droughtThresholdOf(input.shortOpenerProbability);
-  const conciseThreshold = droughtThresholdOf(input.conciseReplyProbability);
-  const shortDrought = effectiveDrought(rawDroughtOf(texts, (t) => isShortLen(codePoints(t))), input.totalEmitted, input.cursors?.short);
-  const conciseDrought = effectiveDrought(rawDroughtOf(texts, (t) => isConciseLen(codePoints(t))), input.totalEmitted, input.cursors?.concise);
-  const base = { kind: "none" as FreeSpeakPacingKind, eligible: true, shortDrought, conciseDrought, shortThreshold, conciseThreshold, historyCount: texts.length };
-  if (shortThreshold !== undefined && shortDrought >= shortThreshold) return { ...base, kind: "short_opener" };
-  if (conciseThreshold !== undefined && conciseDrought >= conciseThreshold) return { ...base, kind: "concise_reply" };
-  return base;
-}
-
-export interface CatchphraseSuppressDecision {
-  readonly suppressed: boolean;
-  readonly eligible: boolean;
-  readonly streak: number;
-  readonly effStreak: number;
-  readonly historyCount: number;
-  readonly maxStreak: number;
-}
-
-export function pickCatchphraseSuppressHint(input: {
-  readonly isGroup: boolean;
-  readonly isSubagentResult: boolean;
-  readonly roundKind: RoundKind;
-  readonly mentionsBot: boolean;
-  readonly maxStreak: number;
-  readonly catchphrases: readonly string[];
-  readonly recentTexts: readonly string[];
-  readonly totalEmitted: number;
-  readonly cursors?: PacingHintCursors;
-}): CatchphraseSuppressDecision {
-  const { catchphrases } = input;
-  if (!input.isGroup || input.isSubagentResult || input.roundKind === "worker" || input.mentionsBot || catchphrases.length === 0) {
-    return { suppressed: false, eligible: false, streak: 0, effStreak: 0, historyCount: 0, maxStreak: input.maxStreak };
-  }
-  const { n, streak } = observeCatchphraseStreak(input.recentTexts, catchphrases);
-  const effStreak = effectiveDrought(streak, input.totalEmitted, input.cursors?.catchphrase);
-  const suppressed = input.maxStreak > 0 && effStreak >= input.maxStreak;
-  return { suppressed, eligible: true, streak, effStreak, historyCount: n, maxStreak: input.maxStreak };
-}
-
-export function formatRouterStyleSignals(input: {
-  readonly pacing: FreeSpeakPacingDecision;
-  readonly catchphrase: CatchphraseSuppressDecision;
-  readonly catchphrases: readonly string[];
-  readonly messages: Readonly<Record<string, string>>;
-}): string[] {
-  const { pacing, catchphrase, catchphrases, messages } = input;
-  const lines: string[] = [];
-  if (pacing.kind === "short_opener") lines.push(messages["router_style_signal_short_opener"] ?? "");
-  if (pacing.kind === "concise_reply") lines.push(messages["router_style_signal_concise_reply"] ?? "");
-  if (catchphrase.suppressed) {
-    lines.push(renderTemplate(messages["router_style_signal_catchphrase"], { tokens: catchphrases.map((t) => `「${t}」`).join("、") }));
-  }
-  return lines.filter((line) => line.trim().length > 0);
 }

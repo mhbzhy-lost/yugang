@@ -59,16 +59,15 @@ test("fish.config.json 受控字段：styleGuardModels 以 restart 生效登记"
   assert.equal(spec.effect, "restart");
 });
 
-test("Router 提示词解耦：hint 常驻基础 prompt，directive 归 styleGuardModels 独立文件", () => {
+test("Router 提示词统一与硬拐杖分离：hint 与 directive/applied 常驻 system.md，弱模型硬字数拐杖留 prompt/style-guard.md", () => {
   assert.match(prompts.groupRouter, /## 可选字段 hint/, "hint 协议常驻基础 Router prompt");
-  assert.doesNotMatch(prompts.groupRouter, /`directive`/, "directive 协议不常驻基础 prompt");
+  assert.match(prompts.groupRouter, /## 可选字段 directive 与 applied/, "directive/applied 协议常驻 Router prompt 以共享跨群前缀缓存");
   assert.doesNotMatch(prompts.groupRouter, /\[输出建议\]/, "动态触发开关已下线");
-  assert.match(prompts.groupRouterStyleGuard, /`directive`/, "directive 归 styleGuardModels 独立文件");
-  assert.match(prompts.styleGuard, /40 字/, "弱模型静态拐杖落在 prompt/style-guard.md");
+  assert.match(prompts.styleGuard, /40 字/, "弱模型静态硬拐杖落在 prompt/style-guard.md");
 });
 
-test("Router 输出侧硬闸：stripRouterStyleDirective 只剥 directive，hint 常开不受影响", () => {
-  const speaker = { route: "speaker", reason: "r", hint: "接梗", directive: "若开口，建议短句" } as const;
+test("Router 输出侧硬闸：stripRouterStyleDirective 同时剥 directive 与 applied，hint 常开不受影响", () => {
+  const speaker = { route: "speaker", reason: "r", hint: "接梗", directive: "建议短句", applied: ["brevity"] } as const;
   assert.deepEqual(stripRouterStyleDirective(speaker), { route: "speaker", reason: "r", hint: "接梗" });
   const worker = { route: "worker", reason: "r", task: "t" } as const;
   assert.equal(stripRouterStyleDirective(worker), worker);

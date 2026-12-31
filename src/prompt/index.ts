@@ -28,7 +28,6 @@ const AGENT_FILES = [
   "draw-model-guides.md",
   "speaker/system.md",
   "group-router/system.md",
-  "group-router/style-guard.md",
   "worker/system.md",
   "worker/tools.json",
   "worker/research-tools.json",
@@ -108,10 +107,8 @@ export interface PromptSet {
   slangWikiEnrich: string;
   /** 群档案模板，建会话时渲染一次。 */
   groupProfile: string;
-  /** 群聊无状态薄 Router 提示词（agents/group-router/system.md）。 */
+  /** 群聊无状态薄 Router 提示词（agents/group-router/system.md，含常驻 hint 与 directive/applied 协议）。 */
   groupRouter: string;
-  /** Router `directive` 协议（agents/group-router/style-guard.md）：仅命中 styleGuardModels 的群动态拼到 Router systemPrompt 末尾。 */
-  groupRouterStyleGuard: string;
   /** 运维书：管理工具（模型切换 / 重启）的使用约束，仅主人私聊注入。 */
   ops: string;
   /** 手工维护的人物档，常驻 section。 */
@@ -166,7 +163,6 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
     slangWikiEnrich: read(join(root, "slang-wiki-enrich.md")),
     groupProfile: read(join(root, "group-profile.md")),
     groupRouter: readAgent(join(agentsRoot, "group-router", "system.md")),
-    groupRouterStyleGuard: readAgent(join(agentsRoot, "group-router", "style-guard.md")),
     ops: read(join(root, "ops.md")),
     people: read(join(root, "people.md")),
     memeTags: loadWordList(join(root, "meme-tags.md")),

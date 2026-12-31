@@ -731,7 +731,7 @@ export interface PacingInterventionStats {
   readonly catchphraseSuppress: number;
 }
 
-const PACING_LOG_RE = /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) (?:shortDrought|effShort)=/;
+const PACING_LOG_RE = /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing \S+ kind=(\S+) (?:shortDrought|effShort|band)=/;
 const PACING_SPLIT_LOG_RE = /^(?:\[\d{2}:\d{2}:\d{2}\]\s+)?\[鱼缸\] pacing-split /;
 
 /** 单拍实时流式进度行（写 stderr，不污染 stdout 最终报告）。 */
@@ -789,8 +789,8 @@ export function summarizePacingLog(fishLog: string | undefined): PacingIntervent
     if (kind !== undefined) {
       stats.freeBeats += 1;
       if (/\bcatchphrase=suppress\b/.test(raw)) stats.catchphraseSuppress += 1;
-      if (kind === "short_opener") stats.shortOpener += 1;
-      else if (kind === "concise_reply") stats.conciseReply += 1;
+      if (kind === "short_opener" || kind === "tiny_deficit") stats.shortOpener += 1;
+      else if (kind === "concise_reply" || kind === "single_clause_deficit") stats.conciseReply += 1;
       else if (kind === "cooldown") stats.cooldown += 1;
     } else if (PACING_SPLIT_LOG_RE.test(raw)) {
       stats.splits += 1;

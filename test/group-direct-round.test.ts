@@ -54,10 +54,10 @@ test("group-direct-round: toRouterMessageLine 把引用消息挂为 quoted（昵
 
 test("group-direct-round: decision.hint / decision.directive 各自经 runSpeaker meta 透传并各打印一行日志；缺省 / worker 一律不透传", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
-  const metas: Array<{ mustAnswer: boolean; reason: string; replyHint?: string; replyDirective?: string; referenceMessages: readonly ChannelMessage[] }> = [];
+  const metas: Array<{ mustAnswer: boolean; reason: string; replyHint?: string; replyDirective?: string; replyApplied?: readonly string[]; referenceMessages: readonly ChannelMessage[] }> = [];
   const logs: string[] = [];
   const decisions: GroupRouterDecision[] = [
-    { route: "speaker", reason: "接梗", hint: "顺着吐槽接一句", directive: "必须先用两三字极短反应起手" },
+    { route: "speaker", reason: "接梗", hint: "顺着吐槽接一句", directive: "必须先用两三字极短反应起手", applied: ["brevity"] },
     { route: "speaker", reason: "默认" },
     { route: "worker", task: "查版本", reason: "检索" },
   ];
@@ -81,7 +81,7 @@ test("group-direct-round: decision.hint / decision.directive 各自经 runSpeake
 
   const hinted = await beat("1");
   assert.equal(hinted.route, "speaker");
-  assert.deepEqual(metas[0], { mustAnswer: false, reason: "接梗", referenceMessages: [], replyHint: "顺着吐槽接一句", replyDirective: "必须先用两三字极短反应起手" }, "hint 与 directive 必须各自透传到 runSpeaker meta");
+  assert.deepEqual(metas[0], { mustAnswer: false, reason: "接梗", referenceMessages: [], replyHint: "顺着吐槽接一句", replyDirective: "必须先用两三字极短反应起手", replyApplied: ["brevity"] }, "hint、directive 与 applied 必须各自透传到 runSpeaker meta");
   assert.ok(logs.includes("qq:group:100 Router hint: 顺着吐槽接一句"), `应打印一行 Router hint 日志：${JSON.stringify(logs)}`);
   assert.ok(logs.includes("qq:group:100 Router directive: 必须先用两三字极短反应起手"), `应打印一行 Router directive 日志：${JSON.stringify(logs)}`);
 

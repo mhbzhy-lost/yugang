@@ -1,61 +1,38 @@
 /**
- * 节奏 / 口癖信号的宿主侧编排：预判（Router 输入用）与结算（Speaker 真正开口时推进干涸游标 + 打观测日志）。
- *
- * 判据同源：Speaker 真实出站账本（全量 recent，不截窗口）+ 出站计数 sentCount + 当前人格口癖表。
- * 单一 Router 链路：群聊自由拍由 Router 侧预判一次、经 styleSignals -> directive 下发，Speaker 轮只消费结算，
- * 宿主绝不向 Speaker 直注机械提示（直注路径与回退兜底已彻底删除）。
+ * 自适应风格软纠偏的宿主侧编排：
+ *  - Router 侧预判：正交合成 (活跃模型, 人格 frontmatter) 参数，运行多维检测并输出最多 2 行 styleSignals；
+ *  - 轮末闭环结算：仅在 Speaker 轮结束后按 Router 实际落袋且本拍确已武装的子维度推进冷却游标；
+ *  - 换页滞回复位：换页成功重置上下文水位时同步清除高水位滞回武装态，保留单调游标不动。
  */
-import type { RoundKind } from "../tools/types.ts";
+import type { Ledger } from "../egress/ledger.ts";
+import { ledgerCasualSentCount, ledgerSentCount } from "../egress/ledger.ts";
+import { resolveStylePacing, type ResolvedStylePacing, type StylePacingConfig } from "../fish-config-style-pacing.ts";
 import type { PersonaPacingOverrides } from "../prompt/index.ts";
+import type { StyleAppliedTag } from "./group-router.ts";
 import {
-  pickCatchphraseSuppressHint,
-  pickFreeSpeakPacingHint,
-  type CatchphraseSuppressDecision,
-  type FreeSpeakPacingDecision,
-  type PacingHintCursors,
+  evaluateStyleSignals,
+  formatAdaptiveRouterStyleSignals,
+  type AdaptiveStyleSignals,
+  type StylePacingState,
 } from "./free-speak-pacing.ts";
 
 export interface RoundPacingPlan {
-  readonly pacing: FreeSpeakPacingDecision;
-  readonly catchphrase: CatchphraseSuppressDecision;
+  readonly signals: AdaptiveStyleSignals;
+  readonly resolved: ResolvedStylePacing;
   readonly catchphrases: readonly string[];
+  readonly styleLines: readonly string[];
 }
 
-export interface RoundPacingInput {
-  readonly isGroup: boolean;
-  readonly isSubagentResult: boolean;
-  readonly roundKind: RoundKind;
-  readonly mentionsBot: boolean;
+export interface RouterPacingConfigSource {
+  readonly stylePacing?: StylePacingConfig;
   readonly shortOpenerProbability: number;
   readonly conciseReplyProbability: number;
-  readonly maxStreak: number;
-  readonly catchphrases: readonly string[];
-  /** Speaker 真实出站账本 recent 全文（全量，不截窗口）。 */
-  readonly recentTexts: readonly string[];
-  /** 账本累计非空出站条数（ledgerSentCount），用于触发后重新起算。 */
-  readonly totalEmitted: number;
-  readonly cursors?: PacingHintCursors;
-}
-
-/** 同拍预判：长短句干涸（极短优先互斥）与口癖压制正交独立。 */
-export function planRoundPacing(input: RoundPacingInput): RoundPacingPlan {
-  const shared = {
-    isGroup: input.isGroup,
-    isSubagentResult: input.isSubagentResult,
-    roundKind: input.roundKind,
-    mentionsBot: input.mentionsBot,
-    recentTexts: input.recentTexts,
-    totalEmitted: input.totalEmitted,
-    cursors: input.cursors,
-  };
-  const pacing = pickFreeSpeakPacingHint({ ...shared, shortOpenerProbability: input.shortOpenerProbability, conciseReplyProbability: input.conciseReplyProbability });
-  const catchphrase = pickCatchphraseSuppressHint({ ...shared, maxStreak: input.maxStreak, catchphrases: input.catchphrases });
-  return { pacing, catchphrase, catchphrases: input.catchphrases };
+  readonly catchphraseMaxStreak: number;
+  readonly memeCooldownMinutes: number;
 }
 
 /**
- * Router 侧预判（群聊自由拍）：判据同源——真实出站账本 + 出站计数 + 当前人格口癖表；
- * 群聊非必答拍始终调用（与热配 routerReplyHint 无关）；宿主只提供取数回调，判定逻辑不复制。
+ * Router 侧预判（群聊非必答自由拍）：正交合成模型与人格参数；若软纠偏总闸关闭返回 undefined。
  */
 export async function planRouterPacingForChat(
   chatKey: string,
@@ -63,53 +40,106 @@ export async function planRouterPacingForChat(
     readonly conversationFor: (chatKey: string) => Promise<{ readonly id: unknown }>;
     readonly personaOf: (convKey: string) => string;
     readonly catchphrasesOf: (persona: string) => readonly string[];
-    readonly recentTextsOf: (convKey: string) => readonly string[];
-    readonly totalEmittedOf: (convKey: string) => number;
-    readonly cursorsOf: (convKey: string) => PacingHintCursors | undefined;
-    /** 人格 frontmatter 的宿主侧节奏覆写（未声明项回落全局缺省）。 */
     readonly pacingOf?: (persona: string) => PersonaPacingOverrides;
-    readonly shortOpenerProbability: number;
-    readonly conciseReplyProbability: number;
-    readonly maxStreak: number;
+    readonly activeModelOf?: () => { readonly providerId: string; readonly modelId: string } | undefined;
+    readonly ledgerOf: (convKey: string) => Ledger;
+    readonly stateOf: (convKey: string) => StylePacingState | undefined;
+    readonly config: RouterPacingConfigSource;
+    readonly messages: Readonly<Record<string, string>>;
+    readonly now?: number;
   },
-): Promise<RoundPacingPlan> {
+): Promise<RoundPacingPlan | undefined> {
   const convKey = String((await deps.conversationFor(chatKey)).id);
   const persona = deps.personaOf(convKey);
-  const pacingOverride = deps.pacingOf?.(persona);
-  return planRoundPacing({
+  const resolved = resolveStylePacing(deps.config, deps.activeModelOf?.(), deps.pacingOf?.(persona));
+  if (!resolved.enabled) return undefined;
+
+  const ledger = deps.ledgerOf(convKey);
+  const catchphrases = deps.catchphrasesOf(persona);
+  const signals = evaluateStyleSignals({
     isGroup: true,
     isSubagentResult: false,
     roundKind: "answer",
     mentionsBot: false,
-    shortOpenerProbability: pacingOverride?.shortOpener ?? deps.shortOpenerProbability,
-    conciseReplyProbability: pacingOverride?.conciseReply ?? deps.conciseReplyProbability,
-    maxStreak: pacingOverride?.catchphraseMaxStreak ?? deps.maxStreak,
-    catchphrases: deps.catchphrasesOf(persona),
-    recentTexts: deps.recentTextsOf(convKey),
-    totalEmitted: deps.totalEmittedOf(convKey),
-    cursors: deps.cursorsOf(convKey),
+    pacing: resolved,
+    catchphrases,
+    recentEntries: ledger.recent,
+    totalEmitted: ledgerSentCount(ledger),
+    casualEmitted: ledgerCasualSentCount(ledger),
+    promptTokens: ledger.lastPromptTokens,
+    lastMemeAt: ledger.lastMemeAt,
+    lastReactAt: ledger.lastReact?.at,
+    lastVoiceAt: ledger.lastVoiceAt,
+    memeCooldownMs: deps.config.memeCooldownMinutes * 60_000,
+    now: deps.now,
+    state: deps.stateOf(convKey),
   });
+  const styleLines = formatAdaptiveRouterStyleSignals({
+    signals,
+    opportunistic: resolved.opportunistic,
+    catchphrases,
+    messages: deps.messages,
+  });
+  return { signals, resolved, catchphrases, styleLines };
 }
 
 /**
- * 结算：只有真正进入 Speaker 的自由拍（pacing.eligible）才按实际触发维度推进游标（极短 / 短句 / 口癖各自独立），
- * 范围外轮（@ 轮 / 私聊 / 回注轮）与 Router 判 ignore / worker 的拍一律不结算、不打日志。
+ * 轮末闭环结算（Speaker 真正完成自由拍后调用）：
+ *  - 始终持久化本拍计算出的滞回武装态（singleClauseArmed / cpArmed）；
+ *  - 仅当本拍确有信号且 Router 真实输出非空 directive 时，按 applied 覆盖且本拍实触发的子维度推进冷却游标；
+ *  - Router 暂缓落袋（directive 为空）时零游标推进，状态维持 ARMED 等下一拍轻话头。
  */
 export function settleRoundPacing(input: {
   readonly chatKey: string;
   readonly convKey: string;
-  readonly plan: { readonly pacing: FreeSpeakPacingDecision; readonly catchphrase: CatchphraseSuppressDecision };
-  readonly cursors: Map<string, PacingHintCursors>;
+  readonly plan: RoundPacingPlan;
+  readonly directive?: string;
+  readonly applied?: readonly StyleAppliedTag[];
+  readonly states: Map<string, StylePacingState>;
   readonly totalEmitted: number;
+  readonly casualEmitted: number;
+  readonly hardGuard?: boolean;
 }): void {
-  const { pacing, catchphrase } = input.plan;
-  if (!pacing.eligible) return;
-  if (pacing.kind !== "none" || catchphrase.suppressed) {
-    const cursors = input.cursors.get(input.convKey) ?? {};
-    if (pacing.kind === "short_opener") cursors.short = input.totalEmitted;
-    if (pacing.kind === "concise_reply") cursors.concise = input.totalEmitted;
-    if (catchphrase.suppressed) cursors.catchphrase = input.totalEmitted;
-    input.cursors.set(input.convKey, cursors);
+  const { signals, styleLines, resolved } = input.plan;
+  if (!signals.eligible) return;
+
+  const state = input.states.get(input.convKey) ?? {};
+  state.singleClauseArmed = signals.nextSingleClauseArmed;
+  state.cpArmed = signals.nextCpArmed;
+
+  const hasDirective = styleLines.length > 0 && Boolean(input.directive?.trim());
+  const effectiveApplied: readonly StyleAppliedTag[] = !hasDirective
+    ? []
+    : input.applied && input.applied.length > 0
+      ? input.applied
+      : ["brevity", "dedup"];
+
+  if (effectiveApplied.includes("brevity")) {
+    if (signals.brevityKind === "tiny_deficit") state.short = input.casualEmitted;
+    else if (signals.brevityKind === "single_clause_deficit") state.singleClause = input.casualEmitted;
+    if (signals.modalityHint) state.modality = input.casualEmitted;
   }
-  console.log(`[鱼缸] pacing ${input.chatKey} kind=${pacing.kind} shortDrought=${pacing.shortDrought} conciseDrought=${pacing.conciseDrought} shortThreshold=${pacing.shortThreshold ?? "off"} conciseThreshold=${pacing.conciseThreshold ?? "off"} n=${pacing.historyCount} catchphrase=${catchphrase.suppressed ? "suppress" : "none"} streak=${catchphrase.streak} maxStreak=${catchphrase.maxStreak}`);
+  if (effectiveApplied.includes("dedup")) {
+    if (signals.cpSuppressed) state.catchphrase = input.totalEmitted;
+    if (signals.hotNgrams.startToken || signals.hotNgrams.endToken) state.ngram = input.totalEmitted;
+  }
+  input.states.set(input.convKey, state);
+
+  const appliedLabel = effectiveApplied.length > 0 ? effectiveApplied.join(",") : "none";
+  const hotParts = [
+    signals.hotNgrams.startToken ? `s:${signals.hotNgrams.startToken}` : "",
+    signals.hotNgrams.endToken ? `e:${signals.hotNgrams.endToken}` : "",
+  ].filter(Boolean);
+  const hotLabel = hotParts.length > 0 ? hotParts.join("+") : "none";
+  console.log(
+    `[鱼缸] pacing ${input.chatKey} kind=${signals.brevityKind} band=${signals.watermarkBand} shortEma=${signals.shortClauseEma.toFixed(2)} cpEma=${signals.cpEma.toFixed(2)} catchphrase=${signals.cpSuppressed ? "suppress" : "none"} streak=${signals.cpStreak} ngram=${hotLabel} applied=${appliedLabel} opt=${resolved.opportunistic ? 1 : 0} hardGuard=${input.hardGuard ? 1 : 0}`,
+  );
+}
+
+/** 换页成功后复位高水位锁存的滞回武装态（保留单调冷却游标不动）。 */
+export function resetHysteresisOnCompact(states: Map<string, StylePacingState>, convKey: string): void {
+  const state = states.get(convKey);
+  if (!state) return;
+  state.singleClauseArmed = false;
+  state.cpArmed = false;
 }

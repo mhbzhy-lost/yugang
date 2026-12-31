@@ -15,7 +15,7 @@ import type { OcrClassification } from "../media/ocr.ts";
 import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
-import type { GroupRouterDecision, RouterMessageLine } from "./group-router.ts";
+import type { GroupRouterDecision, RouterMessageLine, StyleAppliedTag } from "./group-router.ts";
 import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_ANSWER_REFERENCE_MAX, SPEAKER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
@@ -84,6 +84,7 @@ export interface GroupDirectCoordinatorDeps {
       readonly reason: string;
       readonly replyHint?: string;
       readonly replyDirective?: string;
+      readonly replyApplied?: readonly StyleAppliedTag[];
       readonly referenceMessages: readonly ChannelMessage[];
     },
   ) => Promise<GroupDirectSpeakerResult>;
@@ -334,6 +335,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     speakerSeenSeq: number | undefined,
     replyHint?: string,
     replyDirective?: string,
+    replyApplied?: readonly StyleAppliedTag[],
   ): Promise<GroupBeatOutcome> => {
     const buffered = pendingIgnored.get(chatKey) ?? [];
     pendingIgnored.delete(chatKey);
@@ -353,6 +355,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       referenceMessages: speakerReference,
       ...(replyHint ? { replyHint } : {}),
       ...(replyDirective ? { replyDirective } : {}),
+      ...(replyDirective && replyApplied?.length ? { replyApplied } : {}),
     });
     if (res.spoke && res.spokenTexts.length > 0) {
       deps.socialTracker.recordBotSpeak(chatKey, res.spokenTexts, clock());
@@ -505,7 +508,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       // hint 常驻常开：带图拍同样放行（只给纯文本拓扑与超视距前情，不猜画面）
       const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
       const replyDirective = directiveAllowed && decision.route === "speaker" && decision.directive ? decision.directive : undefined;
-      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective);
+      const replyApplied = replyDirective && decision.route === "speaker" ? decision.applied : undefined;
+      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective, replyApplied);
     },
 
     async handleFreeBrowse(input) {

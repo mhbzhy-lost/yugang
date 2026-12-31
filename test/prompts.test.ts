@@ -51,7 +51,6 @@ const AGENT_FILES = [
   "draw-model-guides.md",
   "speaker/system.md",
   "group-router/system.md",
-  "group-router/style-guard.md",
   "worker/system.md",
   "worker/tools.json",
   "worker/research-tools.json",
@@ -1178,12 +1177,12 @@ test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承�
   for (const token of ["ignore", "speaker", "worker", "draw", "JSON"]) {
     assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
-  // hint 常驻常开：协议沉淀进基础 prompt；directive 仍归 styleGuardModels（style-guard.md）
+  // 方案 A：hint 与 directive/applied 协议统一常驻 agents/group-router/system.md 以共享跨群 Router 前缀缓存
   assert.ok(prompts.groupRouter.includes("## 可选字段 hint"), "基础 group-router/system.md 应常驻 hint 协议");
-  for (const token of ["[输出建议]", "[发言层近况]", "directive"]) {
-    assert.equal(prompts.groupRouter.includes(token), false, `基础 group-router/system.md 不得再承载 ${token} 协议`);
-  }
-  assert.ok(prompts.groupRouterStyleGuard.includes("[发言层近况]"), "style-guard.md 应承载 directive 协议");
-  assert.ok(prompts.groupRouterStyleGuard.includes("directive"), "style-guard.md 应说明 directive 字段");
+  assert.ok(prompts.groupRouter.includes("## 可选字段 directive 与 applied"), "基础 group-router/system.md 应常驻 directive 与 applied 协议");
+  assert.ok(prompts.groupRouter.includes("[发言层近况/篇幅·择机]"), "system.md 应包含择机篇幅前缀");
+  assert.ok(prompts.groupRouter.includes("[发言层近况/篇幅·必落]"), "system.md 应包含必落篇幅前缀");
+  assert.ok(prompts.groupRouter.includes("[发言层近况/去重]"), "system.md 应包含去重前缀");
+  assert.equal(prompts.groupRouter.includes("[输出建议]"), false, "已下线动态触发开关文案不得残留");
   assert.ok(prompts.styleGuard.includes("40 字"), "prompt/style-guard.md 应承载弱模型静态字数拐杖");
 });

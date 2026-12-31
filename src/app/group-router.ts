@@ -131,9 +131,12 @@ export type RouterCompleter = (request: RouterCompletionRequest) => Promise<Rout
 /** Router 判 speaker 时的放行缘由：direct=显性指向我方，followup=承接我方上一句，casual=无特殊指向的公开闲聊。 */
 export type SpeakerTrigger = "direct" | "followup" | "casual";
 
+/** Router 在 directive 中实际落袋的软纠偏维度标签（用于宿主精准按维推进冷却游标）。 */
+export type StyleAppliedTag = "brevity" | "dedup";
+
 export type GroupRouterDecision =
   | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
-  | { readonly route: "speaker"; readonly reason: string; readonly trigger?: SpeakerTrigger; readonly hint?: string; readonly directive?: string; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "speaker"; readonly reason: string; readonly trigger?: SpeakerTrigger; readonly hint?: string; readonly directive?: string; readonly applied?: readonly StyleAppliedTag[]; readonly usage?: SubagentUsageEntry }
   | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "draw"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
 
@@ -179,7 +182,7 @@ const SELF_LAST_TEXT_MAX = 80;
 const ROUTER_HINT_MAX = 150;
 /** Router directive 的码点硬上限（风格拐杖，仍按 120 收紧）。 */
 const ROUTER_DIRECTIVE_MAX = 120;
-const foldSafe = (s: string) => neutralizeControlTags(s).replace(/\s+/g, " ").trim();
+const foldSafe = (s: string) => neutralizeSpoofedHostTags(neutralizeControlTags(s)).replace(/\s+/g, " ").trim();
 
 function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, string>>): string {
   const safeName = foldSafe(m.speakerName) || "peer";
@@ -279,11 +282,20 @@ function extractJsonObject(raw: string): string | undefined {
   return candidate.slice(start, end + 1);
 }
 
-/** 未命中 styleGuardModels：directive 协议未拼入 Router systemPrompt，输出侧同样一律忽略 decision.directive（hint 常开不动）。 */
+/** 软纠偏关闭时输出侧一律剥离 decision.directive 与 decision.applied（hint 常开不动）。 */
 export function stripRouterStyleDirective(decision: GroupRouterDecision): GroupRouterDecision {
-  if (decision.route !== "speaker" || decision.directive === undefined) return decision;
-  const { directive: _directive, ...rest } = decision;
+  if (decision.route !== "speaker" || (decision.directive === undefined && decision.applied === undefined)) return decision;
+  const { directive: _directive, applied: _applied, ...rest } = decision;
   return rest as GroupRouterDecision;
+}
+
+function parseAppliedTags(raw: unknown): readonly StyleAppliedTag[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: StyleAppliedTag[] = [];
+  for (const item of raw) {
+    if ((item === "brevity" || item === "dedup") && !out.includes(item)) out.push(item);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
@@ -310,11 +322,12 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
     };
     const hint = pick(obj.hint, ROUTER_HINT_MAX);
     const directive = pick(obj.directive, ROUTER_DIRECTIVE_MAX);
+    const applied = directive ? parseAppliedTags(obj.applied) : undefined;
     // trigger 缺省 / 非法值静默省略，绝不因漏填判整条 JSON 非法（下游按无特殊缘由处理）。
     const rawTrigger = obj.trigger;
     const trigger: SpeakerTrigger | undefined =
       rawTrigger === "direct" || rawTrigger === "followup" || rawTrigger === "casual" ? rawTrigger : undefined;
-    return { route, reason, ...(trigger ? { trigger } : {}), ...(hint ? { hint } : {}), ...(directive ? { directive } : {}) };
+    return { route, reason, ...(trigger ? { trigger } : {}), ...(hint ? { hint } : {}), ...(directive ? { directive } : {}), ...(applied ? { applied } : {}) };
   }
   if (route === "worker" || route === "draw") {
     const task = typeof obj.task === "string" ? obj.task.trim() : "";

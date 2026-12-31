@@ -16,7 +16,7 @@
 ## 分层拼接（稳定度递减）
 
 - **群聊 Speaker**：`runtime`（`agents/speaker/system.md`）→ `people` → `conduct`（`group-standard` / `group-uncensored`）→ `anti_cliche`（`anti-cliche.md`）→ `style_guard`（`style-guard.md`）→ `persona`（单文件 `personas/<名>.md`）→ `group_profile` → `watched` → `memory`；`anti_cliche` 与 `style_guard` 仅在主模型命中冷启 `styleGuardModels` 时注入。
-- **Router 可选字段**：`hint`（本拍消息拓扑解缠 + 超视距前情摘要）常驻 `agents/group-router/system.md`，不受任何开关限制；`directive` 单独放 `agents/group-router/style-guard.md`，仅命中冷启 `styleGuardModels` 时拼到 Router systemPrompt 末尾。
+- **Router 可选字段**：`hint`（本拍消息拓扑解缠 + 超视距前情摘要）与 `directive` / `applied`（软风格纠偏择机落袋协议）统一常驻 `agents/group-router/system.md` 以共享跨群 Router 前缀缓存；软纠偏信号是否注入由热配置 `stylePacing.enabled` 门控。
 - **主人私聊**：`runtime` → `people` → `ops` → `persona` → `watched`
 - **好友私聊**：`runtime` → `people` → `persona` → `watched`
 

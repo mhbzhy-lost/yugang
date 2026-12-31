@@ -27,7 +27,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { createGroupDirectCoordinator } from "./group-direct-round.ts";
-import { runGroupRouter, stripRouterStyleDirective, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX } from "./group-router.ts";
+import { runGroupRouter, stripRouterStyleDirective, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX, type StyleAppliedTag } from "./group-router.ts";
 import { renderReferenceBlock, type ReferenceMessageItem } from "./group-reference.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
@@ -37,7 +37,7 @@ import { createRouterDrawHandlers } from "./router-draw-dispatch.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
-import { hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage, recordPromptTokens, resetPromptTokens } from "../egress/ledger.ts";
+import { hasRecentSentImages, ledgerCasualSentCount, ledgerOf, ledgerSentCount, matchRecentSentImage, recordPromptTokens, resetPromptTokens } from "../egress/ledger.ts";
 import { wrapSystemReminder } from "@yugang/context";
 import { personaCatchphrasesOf, personaPacingOf, renderPromptMessage } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -48,7 +48,7 @@ import {
   buildShardRecallScope,
   type MemoryInbound,
 } from "../memory/index.ts";
-import { engageSettingsOf } from "../fish-config.ts";
+import { engageSettingsOf, resolveStylePacing } from "../fish-config.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
 import { shouldNudgeZeroEgress } from "../zero-egress-nudge.ts";
 import {
@@ -117,16 +117,16 @@ import {
   watchedByChat,
 } from "./state.ts";
 import { appendVoiceHintLines, renderPrivateMasterVoiceHint, shouldHintMasterVoice } from "../egress/voice-hint.ts";
-import { formatRouterStyleSignals, type PacingHintCursors } from "./free-speak-pacing.ts";
-import { planRouterPacingForChat, settleRoundPacing, type RoundPacingPlan } from "./router-pacing.ts";
+import { type StylePacingState } from "./free-speak-pacing.ts";
+import { planRouterPacingForChat, resetHysteresisOnCompact, settleRoundPacing, type RoundPacingPlan } from "./router-pacing.ts";
 
 /* 自由拍（shard）/ injection 轮的排队上限：超时转 busy_reply，不静默丢。 */
 const ANSWER_WAIT_MS = 60_000;
 
-/** 干涸游标（convKey → 各维度上次触发 hint 时的出站计数）：触发后从当前出站计数重新起算，绝不连炸。 */
-const pacingHintCursors = new Map<string, PacingHintCursors>();
+/** 自适应风格状态（convKey → 冷却游标 + 滞回武装态）：按真实落袋子维度独立推进，绝不连炸。 */
+const pacingStates = new Map<string, StylePacingState>();
 
-/** 命中 styleGuardModels 的自由拍：Router 侧预判的节奏 / 口癖计划（chatKey → 计划）；Speaker 真正开口时消费结算，Router 判 ignore / worker 即丢弃。 */
+/** 软纠偏启用时的群聊自由拍：Router 侧预判的节奏 / 去重计划（chatKey → 计划）；Speaker 轮末结算，非 speaker / 概率门丢弃即清除。 */
 const pendingRouterPacing = new Map<string, RoundPacingPlan>();
 
 export interface SubmitRoundInput {
@@ -181,7 +181,8 @@ export interface SubmitRoundInput {
   quotedText?: string;
   /** Router 消息拓扑 / 超视距前情参考（hint 常驻常开，本拍 Router 给出非空 hint 时并入 round 块）。 */
   routerReplyHint?: string;
-  routerDirective?: string; // Router 表达建议（仅命中 styleGuardModels 且本拍确有机械信号、Router 给出非空 directive 时独立成行并入 round 块）
+  routerDirective?: string; // Router 表达建议（软纠偏启用且本拍确有信号、Router 给出非空 directive 时独立成行并入 round 块）
+  routerApplied?: readonly StyleAppliedTag[]; // Router 实际落袋的维度标签（供轮末按维推进冷却游标）
   modelAttempts?: number;
   /**
    * 随轮预置的 seen-links 白名单（异步子代理回注轮的显式 verifiedUrls）：拿到 subId 后立即登记、轮 finally 清理；
@@ -526,14 +527,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         }
       }
       const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? chatKey);
-      // 单一 Router 链路：节奏 / 口癖信号只经 Router styleSignals -> directive 下发，Speaker 轮绝不直注机械提示
+      // 单一 Router 链路：节奏 / 去重信号只经 Router styleSignals -> directive 下发，Speaker 轮绝不直注机械提示
       const routerPlan = input.mustAnswer !== true ? pendingRouterPacing.get(chatKey) : undefined;
       if (routerPlan) pendingRouterPacing.delete(chatKey);
-      const routerMechanical = routerPlan !== undefined && (routerPlan.pacing.kind !== "none" || routerPlan.catchphrase.suppressed);
-      if (routerPlan) {
-        // 干涸游标结算与观测日志：只有真正进入 Speaker 的自由拍才按实际触发维度推进游标
-        settleRoundPacing({ chatKey, convKey, plan: routerPlan, cursors: pacingHintCursors, totalEmitted: ledgerSentCount(ledgerOf(convKey)) });
-      }
+      const routerMechanical = routerPlan !== undefined && routerPlan.styleLines.length > 0;
+      const hardStyleGuardOn = deps.isStyleGuardModelOf?.(chatKey) === true;
+      const shouldMechanicalShortOpener =
+        hardStyleGuardOn &&
+        routerPlan?.signals.brevityKind === "tiny_deficit" &&
+        Boolean(input.routerDirective?.trim()) &&
+        (input.routerApplied === undefined || input.routerApplied.includes("brevity"));
       let content = finalizeRoundText(input.content, {
         messages: fish.prompts.messages,
         isGroup,
@@ -592,7 +595,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           ...(input.quoteIds !== undefined && input.quoteIds.size > 0 ? { quoteIds: input.quoteIds } : {}),
           ...(trigger.browseWindow !== undefined ? { browseWindow: trigger.browseWindow } : {}),
           ...(trigger.browseTopic !== undefined ? { browseTopic: trigger.browseTopic } : {}),
-          ...(routerPlan?.pacing.kind === "short_opener" ? { shortOpener: true } : {}),
+          ...(shouldMechanicalShortOpener ? { shortOpener: true } : {}),
         });
         roundConv.set(subId, conv);
         if (input.bypass) bypassOf.set(subId, input.bypass);
@@ -943,6 +946,21 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       await drainLoop();
 
+      if (routerPlan) {
+        const l = ledgerOf(convKey);
+        settleRoundPacing({
+          chatKey,
+          convKey,
+          plan: routerPlan,
+          directive: input.routerDirective,
+          applied: input.routerApplied,
+          states: pacingStates,
+          totalEmitted: ledgerSentCount(l),
+          casualEmitted: ledgerCasualSentCount(l),
+          hardGuard: hardStyleGuardOn,
+        });
+      }
+
       const spoken = spokenTexts.length > 0;
       input.onOutcome?.(spoken, spokenTexts);
 
@@ -998,8 +1016,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       return await compactQueue.enqueue(conv.id, force, async () => {
         const result = await fish.compact(conv, force);
-        if (result.compacted) resetPromptTokens(String(conv.id));
-        else if (typeof result.tokens === "number" && Number.isFinite(result.tokens)) recordPromptTokens(String(conv.id), result.tokens);
+        if (result.compacted) {
+          resetPromptTokens(String(conv.id));
+          resetHysteresisOnCompact(pacingStates, String(conv.id));
+        } else if (typeof result.tokens === "number" && Number.isFinite(result.tokens)) {
+          recordPromptTokens(String(conv.id), result.tokens);
+        }
         return result;
       });
     } finally {
@@ -1016,7 +1038,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     conv: Conversation,
     burst: PendingBurst,
     batchMessages: readonly ChannelMessage[],
-    routerMeta: { readonly hint?: string; readonly directive?: string } = {},
+    routerMeta: { readonly hint?: string; readonly directive?: string; readonly applied?: readonly StyleAppliedTag[] } = {},
     referenceMessages: readonly ReferenceMessageItem[] = [],
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
@@ -1143,7 +1165,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(plan.gifFrames.size > 0 ? { gifRefs: [...plan.gifFrames.keys()] } : {}),
       ...(plan.verifiedRefs.length > 0 ? { mediaRefs: plan.verifiedRefs } : {}),
       ...(quotedText !== undefined ? { quotedText } : {}),
-      ...(routerMeta.hint || routerMeta.directive ? { ...(routerMeta.hint ? { routerReplyHint: routerMeta.hint } : {}), ...(routerMeta.directive ? { routerDirective: routerMeta.directive } : {}) } : {}),
+      ...(routerMeta.hint ? { routerReplyHint: routerMeta.hint } : {}),
+      ...(routerMeta.directive ? { routerDirective: routerMeta.directive } : {}),
+      ...(routerMeta.applied ? { routerApplied: routerMeta.applied } : {}),
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(plan.blocks.length > 0 ? { imageBlocks: plan.blocks } : {}),
       ...(plan.lookHint ? { hasLookImages: true } : {}),
@@ -1170,7 +1194,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     conv: Conversation,
     chatKey: string,
     fresh: readonly EngageShardItem[],
-    routerMeta: { readonly hint?: string; readonly directive?: string } = {},
+    routerMeta: { readonly hint?: string; readonly directive?: string; readonly applied?: readonly StyleAppliedTag[] } = {},
     referenceMessages: readonly ReferenceMessageItem[] = [],
   ): Promise<{ spoke: boolean; spokenTexts: readonly string[] }> {
     const fish = getFish();
@@ -1292,7 +1316,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(imagePlan.gifFrames.size > 0 ? { gifRefs: [...imagePlan.gifFrames.keys()] } : {}),
       ...(imagePlan.verifiedRefs.length > 0 ? { mediaRefs: imagePlan.verifiedRefs } : {}),
       ...(shardQuotedText !== undefined ? { quotedText: shardQuotedText } : {}),
-      ...(routerMeta.hint || routerMeta.directive ? { ...(routerMeta.hint ? { routerReplyHint: routerMeta.hint } : {}), ...(routerMeta.directive ? { routerDirective: routerMeta.directive } : {}) } : {}),
+      ...(routerMeta.hint ? { routerReplyHint: routerMeta.hint } : {}),
+      ...(routerMeta.directive ? { routerDirective: routerMeta.directive } : {}),
+      ...(routerMeta.applied ? { routerApplied: routerMeta.applied } : {}),
       ...(payload !== undefined ? { bypass: payload } : {}),
       ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
@@ -1345,38 +1371,53 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     drawEnabled: () => drawEnabledOf?.() !== false,
     now: replayNow,
     runRouter: async (input) => {
-      // hint 常驻常开（协议已沉淀进 agents/group-router/system.md）；directive 与动态节奏纠偏归冷启 styleGuardModels
-      const styleGuardOn = deps.isStyleGuardModelOf?.(input.chatKey) === true;
+      // 方案 A：hint 与 directive/applied 协议统一常驻 agents/group-router/system.md 以共享跨群前缀缓存；
+      // 软纠偏信号是否注入由热配置 stylePacing.enabled 门控（独立于 styleGuardModels 硬拐杖）
+      const cfg = fishConfig().config;
+      const activeMain = effectiveMainForChat(input.chatKey);
+      const softPacingOn = resolveStylePacing(cfg, activeMain).enabled;
       const routerPrompts = getFish().prompts;
-      const plan = styleGuardOn && !input.mustAnswer ? await planRouterPacingForChat(input.chatKey, { conversationFor, personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey), catchphrasesOf: (persona) => personaCatchphrasesOf(getFish().prompts, persona), recentTextsOf: (convKey) => ledgerOf(convKey).recent.map((entry) => entry.text), totalEmittedOf: (convKey) => ledgerSentCount(ledgerOf(convKey)), cursorsOf: (convKey) => pacingHintCursors.get(convKey), pacingOf: (persona) => personaPacingOf(getFish().prompts, persona), shortOpenerProbability: fishConfig().config.shortOpenerProbability, conciseReplyProbability: fishConfig().config.conciseReplyProbability, maxStreak: fishConfig().config.catchphraseMaxStreak }) : undefined;
+      const plan = softPacingOn && !input.mustAnswer
+        ? await planRouterPacingForChat(input.chatKey, {
+            conversationFor,
+            personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey),
+            catchphrasesOf: (persona) => personaCatchphrasesOf(routerPrompts, persona),
+            pacingOf: (persona) => personaPacingOf(routerPrompts, persona),
+            activeModelOf: () => activeMain,
+            ledgerOf,
+            stateOf: (convKey) => pacingStates.get(convKey),
+            config: cfg,
+            messages: input.messages,
+            now: replayNow(),
+          })
+        : undefined;
       if (plan) pendingRouterPacing.set(input.chatKey, plan);
       const decision = await runGroupRouter({
         ...input,
-        ...(plan ? { styleSignals: formatRouterStyleSignals({ pacing: plan.pacing, catchphrase: plan.catchphrase, catchphrases: plan.catchphrases, messages: input.messages }) } : {}),
-        systemPrompt: styleGuardOn
-          ? [routerPrompts.groupRouter, routerPrompts.groupRouterStyleGuard].join("\n\n")
-          : routerPrompts.groupRouter,
+        ...(plan && plan.styleLines.length > 0 ? { styleSignals: plan.styleLines } : {}),
+        systemPrompt: routerPrompts.groupRouter,
         candidates: subagentRefsOfChain(resolveRouterModelChain(modelsForChat(input.chatKey))),
         circuit: modelCircuit,
         models,
       });
       if (plan && decision.route !== "speaker") pendingRouterPacing.delete(input.chatKey);
-      return styleGuardOn ? decision : stripRouterStyleDirective(decision);
+      return softPacingOn ? decision : stripRouterStyleDirective(decision);
     },
     onRouterUsage: (chatKey, entry) => recordRouterUsage?.(chatKey, entry),
     ...(deps.lookupRouterOcr ? { lookupOcr: deps.lookupRouterOcr } : {}),
-    styleDirectiveAllowed: (chatKey) => deps.isStyleGuardModelOf?.(chatKey) === true,
+    styleDirectiveAllowed: (chatKey) => resolveStylePacing(fishConfig().config, effectiveMainForChat(chatKey)).enabled,
     runSpeaker: async (chatKey, batch, meta) => {
+      const rMeta = { hint: meta.replyHint, directive: meta.replyDirective, applied: meta.replyApplied };
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {
-        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
+        return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, rMeta, meta.referenceMessages);
       }
       const conv = pendingShardConv.get(chatKey) ?? (await conversationFor(chatKey));
       if (meta.mustAnswer && batch.length > 0) {
         const picked = [...batch].reverse().find((m) => m.mentionsBot) ?? batch[batch.length - 1]!, anchor = picked.chatKey ? picked : { ...picked, chatKey };
-        return runDirectBurstSpeaker(conv, { chatKey, userId: anchor.userId, lastReceivedAt: Date.now(), anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
+        return runDirectBurstSpeaker(conv, { chatKey, userId: anchor.userId, lastReceivedAt: Date.now(), anchor, messages: [...batch], mustAnswer: true, quoteFromReply: false }, batch, rMeta, meta.referenceMessages);
       }
-      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], { hint: meta.replyHint, directive: meta.replyDirective }, meta.referenceMessages);
+      return runDirectShardSpeaker(conv, chatKey, batch as EngageShardItem[], rMeta, meta.referenceMessages);
     },
     ...routerWorkerHandlers,
     ...routerDrawHandlers,
@@ -1455,6 +1496,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
           return;
         } finally {
           pendingBurstMeta.delete(anchor.chatKey);
+          pendingRouterPacing.delete(anchor.chatKey);
         }
       }
       await runDirectBurstSpeaker(conv, burst, burst.messages);
@@ -1571,6 +1613,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       groupDirect.scrubRecalledMessage(chatKey, messageId);
     },
     resetGroupPresence: (chatKey) => {
+      pendingRouterPacing.delete(chatKey);
       groupDirect.reset(chatKey);
     },
     lastRoundOutcomeOf: (chatKey) => lastOutcomeByChat.get(chatKey),
