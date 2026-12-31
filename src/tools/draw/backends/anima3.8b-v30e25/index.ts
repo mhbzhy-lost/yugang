@@ -26,6 +26,7 @@ import {
   renderPromptTemplate,
   stripRoleSubjectTags,
 } from "../anima-primitives.ts";
+import { assertSageConsumerTopology } from "../anima-primitives.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawLoraRef, DrawMultiPart, DrawPromptProfile, DrawRatio, DrawRoleInput } from "../types.ts";
 import { buildRegionalMultiGraph, type RegionalMultiDeps } from "./regional-multi.ts";
 
@@ -133,18 +134,7 @@ export function validateAnima38bV30e25AccelInvariants(graph: Graph): void {
   if (!sage || sage.class_type !== "PatchSageAttention" || sage.inputs.backend !== "sage") {
     throw new Error(`draw anima3.8b-v30e25 contract mismatch: node ${SAGE_ATTENTION_NODE_ID} must be PatchSageAttention(backend "sage")`);
   }
-  const sageSrc = sage.inputs.model;
-  if (!Array.isArray(sageSrc) || !unetIds.includes(String(sageSrc[0]))) {
-    throw new Error(`draw anima3.8b-v30e25 contract mismatch: node ${SAGE_ATTENTION_NODE_ID} must take UNETLoader output`);
-  }
-  for (const [id, node] of Object.entries(graph)) {
-    if (id === SAGE_ATTENTION_NODE_ID) continue;
-    for (const value of Object.values(node.inputs)) {
-      if (Array.isArray(value) && typeof value[0] === "string" && unetIds.includes(value[0])) {
-        throw new Error(`draw anima3.8b-v30e25 contract mismatch: node ${id} bypasses PatchSageAttention`);
-      }
-    }
-  }
+  assertSageConsumerTopology(graph, "draw anima3.8b-v30e25", SAGE_ATTENTION_NODE_ID, unetIds);
   const cache = graph[FIRST_BLOCK_CACHE_NODE_ID];
   if (!cache) return;
   if (

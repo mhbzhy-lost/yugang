@@ -505,11 +505,11 @@ test("anima3.8b 四模式全无 ModelSamplingAuraFlow（直连 LoRA 链 + dpmpp_
   assert.equal(cases.ref.graph["7"]?.inputs.scheduler, "sgm_uniform");
   assert.equal(cases.ref.graph["72"]?.inputs.steps, 20);
   assert.equal(cases.ref.graph["72"]?.inputs.denoise, 0.32);
-  // multi（RS 区域管线）：不同角色 LoRA 挂在 RS 节点上，RS 采样器 / Stage 2a 取加速后的底模（PatchSageAttention 输出），无 shift 节点；HD 仅净 1.5× 像素超分
+  // multi（RS 区域管线）：不同角色 LoRA 挂在 RS 节点上；RS 采样器直连未挂 901/902 的 UNETLoader（RS 侧 validate_model_patches 拒跑 attention patch），Stage 2a 才取 PatchSageAttention 输出；无 shift 节点；HD 仅净 1.5× 像素超分
   assert.equal(cases.multi.graph["11"]?.class_type, "RSMultiCharacterSampler");
   assert.equal(cases.multi.graph["98"], undefined);
   assert.equal(cases.multi.graph["99"], undefined);
-  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(cases.multi.graph["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(cases.multi.graph["27"]?.inputs.model, ["901", 0]);
   assert.equal(cases.multi.graph["11"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(cases.multi.graph["27"]?.inputs.sampler_name, "dpmpp_2m");
@@ -738,7 +738,14 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
     anima38bBackend.buildGraph({ ...base, mode: "multi", fast: true, parts }),
   ];
   for (const built of [...noCache, ...singleHq, ...fastCases]) {
-    assert.deepEqual(built.graph["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
+    assert.equal(built.graph["901"]?.class_type, "PatchSageAttention");
+    assert.equal(built.graph["901"]?.inputs.backend, "sage");
+    // 901 上游：普通图直取 UNETLoader；同 LoRA 多角色图取共享 LoRA 节点 "4"（LoRA 只加载一次）
+    const sageSrc = built.graph["901"]?.inputs.model as unknown[];
+    assert.ok(
+      (sageSrc[0] === "1" || sageSrc[0] === "4") && sageSrc[1] === 0,
+      `901 上游应为 UNETLoader 或共享 LoRA 节点，实际 ${JSON.stringify(sageSrc)}`,
+    );
     assert.equal(built.graph["1"]?.inputs.weight_dtype, "default", "BF16 无损，严禁 FP8");
     assert.doesNotThrow(() => validateAnima38bAccelInvariants(built.graph));
     assert.deepEqual(hasBrokenLinks(built.graph), []);
@@ -767,17 +774,20 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
   const fastLora = fastCases[2]!.graph;
   assert.deepEqual(fastLora["88"]?.inputs.model, ["902", 0], "fast style LoRA 接 AnimaFirstBlockCache");
   assert.deepEqual(fastLora["101"]?.inputs.model, ["93", 0]);
-  // RS 区域管线：同文件 LoRA 共享节点 "4" 挂在加速链之后，RS 采样器 / Stage 2a 取链尾
+  // RS 区域管线：同文件 LoRA 共享节点 "4" 吃未挂 901/902 的基础模型再喂 RS 采样器；Stage 2a 经 901[→902] 吃到共享 LoRA + 加速
   const multiShared = noCache[3]!.graph;
-  assert.deepEqual(multiShared["4"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(multiShared["4"]?.inputs.model, ["1", 0]);
   assert.deepEqual(multiShared["11"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(multiShared["27"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(multiShared["27"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(multiShared["901"]?.inputs.model, ["4", 0]);
   assert.equal(multiShared["902"], undefined, "multi 非 fast 不挂 AnimaFirstBlockCache");
   const multiFast = fastCases[3]!.graph;
-  assert.deepEqual(multiFast["4"]?.inputs.model, ["902", 0], "fast 共享 LoRA 接 AnimaFirstBlockCache");
+  assert.deepEqual(multiFast["4"]?.inputs.model, ["1", 0], "fast 共享 LoRA 仍吃未挂 901/902 的基础模型");
   assert.deepEqual(multiFast["11"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(multiFast["27"]?.inputs.model, ["4", 0]);
-  // 不同角色 LoRA：无共享节点，RS 采样器 / Stage 2a 直取加速链尾
+  assert.deepEqual(multiFast["27"]?.inputs.model, ["902", 0]);
+  assert.deepEqual(multiFast["901"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(multiFast["902"]?.inputs.model, ["901", 0]);
+  // 不同角色 LoRA：无共享节点，RS 采样器直取 UNETLoader，Stage 2a 直取加速链尾
   const multiSplit = anima38bBackend.buildGraph({
     ...base,
     mode: "multi",
@@ -785,8 +795,18 @@ test("anima3.8b 推理加速：全模式 PatchSageAttention(sage) 紧随 UNETLoa
     parts: [{ text: "left", role: ROLE }, { text: "right", role: { inject: "aigirls, blue hair", lora: { file: "aigirls.safetensors", weight: 0.85 } } }],
   }).graph;
   assert.equal(multiSplit["4"], undefined);
-  assert.deepEqual(multiSplit["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(multiSplit["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(multiSplit["27"]?.inputs.model, ["901", 0]);
+  // 反例：把 901 / 902 接进 RS 采样器上游一律拒跑
+  const rsSage = structuredClone(multiSplit);
+  rsSage["11"]!.inputs.model = ["901", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(rsSage), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
+  const rsCache = structuredClone(multiFast);
+  rsCache["11"]!.inputs.model = ["902", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(rsCache), /RSMultiCharacterSampler upstream must not pass AnimaFirstBlockCache/);
+  const rsSharedSage = structuredClone(multiShared);
+  rsSharedSage["4"]!.inputs.model = ["901", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(rsSharedSage), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
   // 篡改加速链必须被纯函数契约自检拒绝
   const plain = anima38bBackend.buildGraph({ ...base, mode: "single", fast: false }).graph;
   const bypass = structuredClone(plain);

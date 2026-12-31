@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
  * 本文件仅负责动态 RS 布局几何、分角色提示词/LoRA 与运行期字段注入。
  */
 import type { Graph, Link, Node } from "../../engine.ts";
-import { renderNegativeTemplate, renderPromptTemplate } from "../anima-primitives.ts";
+import { renderNegativeTemplate, renderPromptTemplate, wireRsStageModels } from "../anima-primitives.ts";
 import type {
   DrawMultiFraming,
   DrawMultiLayout,
@@ -674,15 +674,8 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   const g = structuredClone(template);
   if (input.modelFile) g["1"].inputs.unet_name = input.modelFile;
 
-  const acceleratedModel: Link = g["902"] ? ["902", 0] : ["901", 0];
-  let baseModel: Link = acceleratedModel;
-  let baseClip: Link = ["2", 0];
-  if (isSameLora) {
-    const sharedWeight = Math.min(Math.max(lora0.weight, lora1.weight), MAX_SHARED_LORA_WEIGHT);
-    g["4"] = deps.loraLoader(acceleratedModel, ["2", 0], lora0.file, sharedWeight);
-    baseModel = ["4", 0];
-    baseClip = ["4", 1];
-  }
+  // Stage 1 RS 采样器禁吃 901/902（RS 侧 validate_model_patches 拒跑 attention patch）；同 LoRA 时共享 LoRA 只加载一次
+  const { stage1Model, stage2Model, baseClip } = wireRsStageModels(g, deps.loraLoader, isSameLora ? { file: lora0.file, weight: Math.min(Math.max(lora0.weight, lora1.weight), MAX_SHARED_LORA_WEIGHT) } : undefined);
 
   const stripScoreTags = input.promptProfile?.stripScoreTags;
   const sceneSegment = buildSceneSegment(
@@ -746,7 +739,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   const passSeed = input.passSeed ?? randomBytes(4).readUInt32BE(0);
   const label = input.label ?? "sit-haystack";
 
-  g["11"].inputs.model = baseModel;
+  g["11"].inputs.model = stage1Model;
   g["11"].inputs.clip = baseClip;
   g["11"].inputs.prompt = stage1Prompt;
   g["11"].inputs.negative_prompt = negative;
@@ -761,7 +754,7 @@ export function buildRegionalMultiGraph(input: RegionalMultiInput, deps: Regiona
   g["25"].inputs.clip = baseClip;
   g["26"].inputs.text = negative;
   g["26"].inputs.clip = baseClip;
-  g["27"].inputs.model = baseModel;
+  g["27"].inputs.model = stage2Model;
   g["27"].inputs.seed = passSeed;
   g["38"].inputs.filename_prefix = `interaction/${label}/final`;
   return g;

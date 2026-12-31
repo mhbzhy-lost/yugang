@@ -24,7 +24,7 @@
     "class_type": "RSMultiCharacterSampler",
     "inputs": {
       "model": [
-        "902",
+        "1",
         0
       ],
       "clip": [

@@ -10,6 +10,7 @@ import {
   FBCACHE_PROFILES,
   joinPromptSegments,
   normalizeAnimaPrompt,
+  validateAnima38bAccelInvariants,
 } from "../src/tools/draw/backends/anima3.8b/index.ts";
 // 本文件覆盖 anima3.8b（V8）专属 RS 区域管线；2.9B 族（保留 shift 98/99）的独立副本经各后端 buildGraph 覆盖（见 draw-backends-anima.test.ts）。
 import {
@@ -481,12 +482,12 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
     assert.notEqual(node.class_type, "FaceDetailer");
   }
 
-  // V8 无 shift 节点：RS 采样器与 Stage 2a 直连 baseModel / s2ModelSrc（无共享 LoRA 时即 PatchSageAttention 输出），采样器统一 dpmpp_2m / sgm_uniform
+  // V8 无 shift 节点：RS 采样器（Stage 1）直连未挂 901/902 的 UNETLoader，Stage 2a 走 PatchSageAttention；采样器统一 dpmpp_2m / sgm_uniform
   assert.equal(gLeft["98"], undefined);
   assert.equal(gLeft["99"], undefined);
   assert.deepEqual(gLeft["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
   assert.equal(gLeft["902"], undefined, "非 fast 不挂 AnimaFirstBlockCache");
-  assert.deepEqual(gLeft["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(gLeft["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(gLeft["27"]?.inputs.model, ["901", 0]);
   assert.equal(gLeft["11"]?.inputs.sampler_name, "dpmpp_2m");
   assert.equal(gLeft["11"]?.inputs.scheduler, "sgm_uniform");
@@ -571,7 +572,7 @@ test("buildRegionalMultiGraph：2-LoRA 拓扑清理、RS 节点链、Stage 1/2a/
   assert.ok(!stage1Prompt.includes("smiling"));
   assert.ok(!stage1Prompt.includes("waving"));
   assert.deepEqual(gLeft["11"]?.inputs, {
-    model: ["901", 0],
+    model: ["1", 0],
     clip: ["2", 0],
     vae: ["3", 0],
     character_pipe: ["305", 0],
@@ -680,7 +681,7 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
     ],
   }, deps);
   assert.equal(gZero["4"], undefined);
-  assert.deepEqual(gZero["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(gZero["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(gZero["27"]?.inputs.model, ["901", 0]);
   assert.equal(gZero["98"], undefined);
   assert.equal(gZero["99"], undefined);
@@ -706,8 +707,10 @@ test("buildRegionalMultiGraph：0-LoRA、同文件共享 LoRA、1-LoRA、hd 与 
   }, deps);
   assert.equal(gSameRemap["4"]?.class_type, "AnimaLoRARemapTagLoader");
   assert.equal(gSameRemap["4"]?.inputs.text, "<lora:aigrilsV1.0.safetensors:1>");
+  assert.deepEqual(gSameRemap["4"]?.inputs.model, ["1", 0], "共享 LoRA 吃未挂 901/902 的基础模型");
+  assert.deepEqual(gSameRemap["901"]?.inputs.model, ["4", 0], "Stage 2 经 901 同时吃到共享 LoRA + SageAttention");
   assert.deepEqual(gSameRemap["11"]?.inputs.model, ["4", 0]);
-  assert.deepEqual(gSameRemap["27"]?.inputs.model, ["4", 0]);
+  assert.deepEqual(gSameRemap["27"]?.inputs.model, ["901", 0]);
   assert.equal(gSameRemap["98"], undefined);
   assert.equal(gSameRemap["99"], undefined);
   assert.deepEqual(gSameRemap["11"]?.inputs.clip, ["4", 1]);
@@ -1341,13 +1344,13 @@ test("buildRegionalMultiGraph：fast 跳过 HD 像素超分、Stage 1 22 步、S
   } as const;
 
   const gFast = buildRegionalMultiGraph({ ...base, fast: true }, deps);
-  // 推理加速：全模式 PatchSageAttention，fast 再串 AnimaFirstBlockCache（RS 采样器 / Stage 2a 取链尾）
+  // 推理加速：全模式 PatchSageAttention，fast 再串 AnimaFirstBlockCache（仅 Stage 2a 取链尾，RS 采样器不吃 patch）
   assert.deepEqual(gFast["901"], { class_type: "PatchSageAttention", inputs: { model: ["1", 0], backend: "sage" } });
   assert.deepEqual(gFast["902"], {
     class_type: "AnimaFirstBlockCache",
     inputs: { model: ["901", 0], residual_diff_threshold: 0.1, start_percent: 0.15, end_percent: 0.9, max_consecutive_skips: 2 },
   });
-  assert.deepEqual(gFast["11"]?.inputs.model, ["902", 0]);
+  assert.deepEqual(gFast["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(gFast["27"]?.inputs.model, ["902", 0]);
   // Stage 1：仅降步数，RS 隔离参数完整保留
   assert.equal(gFast["11"]?.inputs.steps, 22);
@@ -1369,7 +1372,7 @@ test("buildRegionalMultiGraph：fast 跳过 HD 像素超分、Stage 1 22 步、S
   assert.equal(gFast["38"]?.inputs.filename_prefix, "interaction/sit-haystack/final");
 
   const gSlow = buildRegionalMultiGraph({ ...base }, deps);
-  assert.deepEqual(gSlow["11"]?.inputs.model, ["901", 0]);
+  assert.deepEqual(gSlow["11"]?.inputs.model, ["1", 0]);
   assert.deepEqual(gSlow["27"]?.inputs.model, ["901", 0]);
   assert.equal(gSlow["902"], undefined);
   assert.equal(gSlow["11"]?.inputs.steps, 30);
@@ -1392,4 +1395,81 @@ test("buildRegionalMultiGraph：fast 跳过 HD 像素超分、Stage 1 22 步、S
 
   const gExplicitFalse = buildRegionalMultiGraph({ ...base, fast: false }, deps);
   assert.deepEqual(gExplicitFalse, gSlow);
+});
+
+test("RS 多角色采样器上游绝不经过 901/902（standard / fast / hd × 不同 / 零 / 同 LoRA），Stage 2 仍经 PatchSageAttention", () => {
+  const deps = makeDeps();
+  const scenarios: Record<string, readonly DrawMultiPart[]> = {
+    distinct: [
+      { text: "left", role: { inject: "girl_a", lora: { file: "claude.safetensors", weight: 1.0 } } },
+      { text: "right", role: { inject: "girl_b", lora: { file: "aigirls.safetensors", weight: 0.85 } } },
+    ],
+    zero: [
+      { text: "left", role: { inject: "girl_a" } },
+      { text: "right", role: { inject: "girl_b" } },
+    ],
+    same: [
+      { text: "left", role: { inject: "girl_a", lora: { file: "aigrilsV1.0.safetensors", weight: 0.8 } } },
+      { text: "right", role: { inject: "girl_b", lora: { file: "aigrilsV1.0.safetensors", weight: 1.05 } } },
+    ],
+  };
+  const modes = [
+    { name: "standard", fast: false, hd: false },
+    { name: "fast", fast: true, hd: false },
+    { name: "hd", fast: false, hd: true },
+  ] as const;
+  for (const mode of modes) {
+    for (const [name, parts] of Object.entries(scenarios)) {
+      const g = buildRegionalMultiGraph({
+        prompt: "talking in cafe",
+        width: 1216,
+        height: 912,
+        fast: mode.fast,
+        hd: mode.hd,
+        parts: [...parts],
+      }, deps);
+      const label = `${mode.name}/${name}`;
+      // Stage 1：RS 采样器只吃未挂 901/902 的基础模型（同 LoRA 时为共享 LoRA 装配节点）
+      assert.deepEqual(g["11"]?.inputs.model, name === "same" ? ["4", 0] : ["1", 0], `${label} RS 采样器上游`);
+      if (name === "same") {
+        assert.deepEqual(g["4"]?.inputs.model, ["1", 0], `${label} 共享 LoRA 吃未挂 901/902 的基础模型`);
+        assert.deepEqual(g["901"]?.inputs.model, ["4", 0], `${label} Stage 2 经 901 吃到共享 LoRA + Sage`);
+      } else {
+        assert.deepEqual(g["901"]?.inputs.model, ["1", 0], `${label} 901 直取 UNETLoader`);
+      }
+      // 上游链路逐跳回溯，绝不经过 901/902
+      const seen = new Set<string>();
+      const stack = [String((g["11"]?.inputs.model as Link)[0])];
+      while (stack.length > 0) {
+        const id = stack.pop()!;
+        if (seen.has(id) || g[id] === undefined) continue;
+        seen.add(id);
+        assert.notEqual(g[id].class_type, "PatchSageAttention", `${label} RS 上游不得含 901`);
+        assert.notEqual(g[id].class_type, "AnimaFirstBlockCache", `${label} RS 上游不得含 902`);
+        const src = g[id].inputs.model;
+        if (Array.isArray(src) && typeof src[0] === "string") stack.push(src[0]);
+      }
+      // Stage 2：KSampler 仍经 901（fast 再串 902）
+      assert.deepEqual(g["27"]?.inputs.model, mode.fast ? ["902", 0] : ["901", 0], `${label} Stage 2 加速链`);
+      assert.doesNotThrow(() => validateAnima38bAccelInvariants(g), label);
+    }
+  }
+
+  // 反例：把 901 / 902 接进 RS 采样器上游一律拒跑
+  const bad = buildRegionalMultiGraph({ prompt: "cafe", width: 1216, height: 912, parts: [...scenarios.zero!] }, deps);
+  const withSage = structuredClone(bad);
+  withSage["11"]!.inputs.model = ["901", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(withSage), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
+  const fastBad = buildRegionalMultiGraph({ prompt: "cafe", width: 1216, height: 912, fast: true, parts: [...scenarios.zero!] }, deps);
+  const withCache = structuredClone(fastBad);
+  withCache["11"]!.inputs.model = ["902", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(withCache), /RSMultiCharacterSampler upstream must not pass AnimaFirstBlockCache/);
+  // 反例：共享 LoRA 节点吃 901 再喂 RS 采样器
+  const sameBad = structuredClone(buildRegionalMultiGraph({ prompt: "cafe", width: 1216, height: 912, parts: [...scenarios.same!] }, deps));
+  sameBad["4"]!.inputs.model = ["901", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(sameBad), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
+  // 反例：普通 KSampler 绕过 901 仍严禁
+  const bypass = structuredClone(bad);
+  bypass["27"]!.inputs.model = ["1", 0];
+  assert.throws(() => validateAnima38bAccelInvariants(bypass), /bypasses PatchSageAttention/);
 });

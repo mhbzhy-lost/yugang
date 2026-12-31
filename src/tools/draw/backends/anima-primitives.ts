@@ -4,7 +4,7 @@
  * 红线：本文件严禁出现 workflow 模板、采样器与任何采样/构图参数、默认正负向词或构图管线工厂
  * （旧的 Anima 家族工厂已彻底删除）。所有管线参数必须内聚在 `src/tools/draw/backends/<id>/` 各自目录内。
  */
-import type { Link, Node } from "../engine.ts";
+import type { Graph, Link, Node } from "../engine.ts";
 
 /** 角色/风格 LoRA 加载方式：remap 走 AnimaLoRARemapTagLoader（28→52 层），native 走原生 LoraLoader（2B 原生 28 层）。 */
 export type AnimaLoraMode = "remap" | "native";
@@ -265,6 +265,89 @@ export function fitFastBaseSize(width: number, height: number, targetPixels: num
 }
 
 const STAGE2A_SCALE_CANDIDATES = [1.4, 1.3, 1.2] as const;
+
+/**
+ * RS 多角色采样器（Stage 1）节点类型：内部经 `installed_ops` 自替换 block attention 并用浮点 `attn_mask`，
+ * 既不走 `optimized_attention_override` 也无法吃 SageAttention，其上游链路严禁经过 901/902。
+ */
+export const RS_SAMPLER_CLASS = "RSMultiCharacterSampler";
+
+/** 会写入 `optimized_attention_override` / 非原生 Anima LLLite `patches` 的 attention 补丁节点。 */
+export const ATTENTION_PATCH_CLASSES: ReadonlySet<string> = new Set([
+  "PatchSageAttention",
+  "AnimaFirstBlockCache",
+]);
+
+const LORA_MODEL_LOADER_CLASSES: ReadonlySet<string> = new Set(["AnimaLoRARemapTagLoader", "LoraLoader"]);
+
+function modelSrcId(node: Node | undefined): string | undefined {
+  const model = node?.inputs.model;
+  return Array.isArray(model) && typeof model[0] === "string" ? model[0] : undefined;
+}
+
+/** 沿 `inputs.model` 链回溯，返回 RS 多角色采样器的全部上游节点 id（含采样器自身）。 */
+function collectRsSamplerUpstream(graph: Graph): Set<string> {
+  const upstream = new Set<string>();
+  const stack: string[] = [];
+  for (const [id, node] of Object.entries(graph)) {
+    if (node.class_type === RS_SAMPLER_CLASS) {
+      upstream.add(id);
+      stack.push(id);
+    }
+  }
+  while (stack.length > 0) {
+    const src = modelSrcId(graph[stack.pop()!]);
+    if (src === undefined || upstream.has(src) || graph[src] === undefined) continue;
+    upstream.add(src);
+    stack.push(src);
+  }
+  return upstream;
+}
+
+/** 允许合法直连 UNETLoader 的 Stage 1 节点：RS 采样器本身与其上游 LoRA 装配节点（共享 LoRA）。 */
+function rsStage1UnpatchedNodes(graph: Graph): Set<string> {
+  const out = new Set<string>();
+  for (const id of collectRsSamplerUpstream(graph)) {
+    const cls = graph[id]?.class_type;
+    if (cls === RS_SAMPLER_CLASS || (cls !== undefined && LORA_MODEL_LOADER_CLASSES.has(cls))) out.add(id);
+  }
+  return out;
+}
+
+/** RS 多角色采样器上游链路绝不经过 901/902（否则 RS 侧 `validate_model_patches` 直接拒跑）。 */
+function assertRsSamplerUpstreamUnpatched(graph: Graph, label: string): void {
+  for (const id of collectRsSamplerUpstream(graph)) {
+    const cls = graph[id]?.class_type;
+    if (cls !== undefined && ATTENTION_PATCH_CLASSES.has(cls)) {
+      throw new Error(
+        `${label} contract mismatch: ${RS_SAMPLER_CLASS} upstream must not pass ${cls} (node ${id})`,
+      );
+    }
+  }
+}
+
+/**
+ * 901 PatchSageAttention 的合法上游：UNETLoader 直出，或喂给 RS 采样器的共享 LoRA 装配节点
+ * （同 LoRA 分支只加载一次 LoRA，Stage 2 经 901[→902] 同时吃到共享 LoRA + SageAttention）。
+ */
+function isAllowedSageUpstream(
+  graph: Graph,
+  src: unknown,
+  unetIds: readonly string[],
+  allowList: ReadonlySet<string>,
+): boolean {
+  if (!Array.isArray(src) || typeof src[0] !== "string") return false;
+  let id: string | undefined = src[0];
+  const seen = new Set<string>();
+  while (id !== undefined && !seen.has(id)) {
+    seen.add(id);
+    if (unetIds.includes(id)) return true;
+    const node = graph[id];
+    if (node === undefined || !allowList.has(id) || !LORA_MODEL_LOADER_CLASSES.has(node.class_type)) return false;
+    id = modelSrcId(node);
+  }
+  return false;
+}
 const STAGE2A_MAX_LONG_EDGE = 2460;
 
 /** 按基础分辨率长边动态选择 Stage 2a 放大倍率：在 [1.4, 1.3, 1.2] 中取使长边 ≤ 2460 的最大倍率，兜底 1.2。 */
@@ -274,4 +357,48 @@ export function pickStage2aScaleByLongEdge(width: number, height: number): numbe
     if (longEdge * scale <= STAGE2A_MAX_LONG_EDGE) return scale;
   }
   return 1.2;
+}
+
+/**
+ * Stage 1 RS 多角色采样器与 Stage 2 全局采样器的模型接线：Stage 1 直连未挂 901/902 的基础模型；
+ * 同 LoRA 时共享节点 "4" 只加载一次，Stage 2 经 901[→902] 兼得共享 LoRA + SageAttention。
+ */
+export function wireRsStageModels(
+  g: Graph,
+  loraLoader: (model: Link, clip: Link, file: string, weight: number) => Node,
+  shared: { readonly file: string; readonly weight: number } | undefined,
+): { stage1Model: Link; stage2Model: Link; baseClip: Link } {
+  let stage1Model: Link = ["1", 0];
+  let baseClip: Link = ["2", 0];
+  if (shared !== undefined) {
+    g["4"] = loraLoader(stage1Model, baseClip, shared.file, shared.weight);
+    g["901"].inputs.model = ["4", 0];
+    stage1Model = ["4", 0];
+    baseClip = ["4", 1];
+  }
+  return { stage1Model, stage2Model: g["902"] ? ["902", 0] : ["901", 0], baseClip };
+}
+
+/**
+ * 加速链消费拓扑契约（各 3.8B / 2B v30e25 后端共用）：
+ * 1) RS 多角色采样器上游链路绝不经过 PatchSageAttention / AnimaFirstBlockCache；
+ * 2) PatchSageAttention 上游须回溯到 UNETLoader（允许经共享 LoRA 装配节点）；
+ * 3) 除 PatchSageAttention 与 RS Stage 1 链外，任何节点不得直接消费 UNETLoader 输出。
+ */
+export function assertSageConsumerTopology(graph: Graph, label: string, sageId: string, unetIds: readonly string[]): void {
+  const rsStage1 = rsStage1UnpatchedNodes(graph);
+  assertRsSamplerUpstreamUnpatched(graph, label);
+  const sage = graph[sageId];
+  if (sage === undefined) return;
+  if (!isAllowedSageUpstream(graph, sage.inputs.model, unetIds, rsStage1)) {
+    throw new Error(`${label} contract mismatch: node ${sageId} must take UNETLoader output`);
+  }
+  for (const [id, node] of Object.entries(graph)) {
+    if (id === sageId || rsStage1.has(id)) continue;
+    for (const value of Object.values(node.inputs)) {
+      if (Array.isArray(value) && typeof value[0] === "string" && unetIds.includes(value[0])) {
+        throw new Error(`${label} contract mismatch: node ${id} bypasses PatchSageAttention`);
+      }
+    }
+  }
 }

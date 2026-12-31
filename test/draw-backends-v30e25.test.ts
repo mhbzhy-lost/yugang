@@ -395,7 +395,8 @@ test("v30e25 双人 RS 构建：分角色 LoRA 直挂 302、同文件共享 LoRA
     assert.equal(gDistinct["302"]?.inputs.character2_lora_strength, 0.9);
     assert.equal(gDistinct["302"]?.inputs.character3_lora, "None");
     assert.equal(gDistinct["4"], undefined, "分角色 LoRA 不得额外生成共享 LoRA 节点");
-    assert.deepEqual(gDistinct["11"]?.inputs.model, ["901", 0]);
+    // Stage 1 RS 采样器直连未挂 901/902 的基础模型（RS 侧 validate_model_patches 拒跑 attention patch）
+    assert.deepEqual(gDistinct["11"]?.inputs.model, ["1", 0]);
     assert.deepEqual(gDistinct["27"]?.inputs.model, ["901", 0]);
     assert.equal(gDistinct["11"]?.inputs.sampler_name, "er_sde");
     assert.equal(gDistinct["11"]?.inputs.scheduler, "normal");
@@ -423,8 +424,19 @@ test("v30e25 双人 RS 构建：分角色 LoRA 直挂 302、同文件共享 LoRA
       assert.equal(gSame["4"]?.inputs.auto_remap, true, "52 层扩展架构共享 LoRA 走 28→52 自动映射");
       assert.equal(gSame["4"]?.inputs.extend_strength, 0.5);
     }
+    assert.deepEqual(gSame["4"]?.inputs.model, ["1", 0], "共享 LoRA 吃未挂 901/902 的基础模型");
+    assert.deepEqual(gSame["901"]?.inputs.model, ["4", 0], "Stage 2 经 901 同时吃到共享 LoRA + SageAttention");
     assert.deepEqual(gSame["11"]?.inputs.model, ["4", 0]);
-    assert.deepEqual(gSame["27"]?.inputs.model, ["4", 0]);
+    assert.deepEqual(gSame["27"]?.inputs.model, ["901", 0]);
+
+    // 反例：把 901 接进 RS 采样器上游一律拒跑
+    const validateAccel = spec.id === "anima3.8b-v30e25" ? validateAnima38bV30e25AccelInvariants : validateAnima2bV30e25AccelInvariants;
+    const rsBad = structuredClone(gDistinct);
+    rsBad["11"]!.inputs.model = ["901", 0];
+    assert.throws(() => validateAccel(rsBad), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
+    const rsSharedBad = structuredClone(gSame);
+    rsSharedBad["4"]!.inputs.model = ["901", 0];
+    assert.throws(() => validateAccel(rsSharedBad), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
     assert.deepEqual(gSame["11"]?.inputs.clip, ["4", 1]);
     assert.deepEqual(gSame["25"]?.inputs.clip, ["4", 1]);
     assert.deepEqual(gSame["26"]?.inputs.clip, ["4", 1]);

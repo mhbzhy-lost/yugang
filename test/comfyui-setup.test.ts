@@ -330,14 +330,38 @@ test("manifest.json 登记私有仓推理加速节点 yugang_inference_patch；�
       assert.ok(cur !== undefined && unetIds.has(cur), `PatchSageAttention ${sageId} model chain must start at UNETLoader, got [${chain.join(" -> ")}]`);
       for (const chainId of chain) preSageIds.add(chainId);
     }
+    // Stage 1 RS 多角色采样器（RSMultiCharacterSampler）内部自替换 block attention（installed_ops + 浮点 attn_mask），
+    // RS 侧 validate_model_patches 拒绝任何带 optimized_attention_override / 非原生 Anima LLLite patches 的模型，
+    // 故其上游链路严禁经过 PatchSageAttention / AnimaFirstBlockCache，仅允许直连 UNETLoader 或共享 LoRA 装配节点。
+    const rsStage1Ids = new Set<string>();
+    for (const [id, n] of nodes) {
+      if (n.class_type !== "RSMultiCharacterSampler") continue;
+      rsStage1Ids.add(id);
+      const stack = [id];
+      while (stack.length > 0) {
+        const src = g[stack.pop()!]?.inputs?.model;
+        const next = Array.isArray(src) && typeof src[0] === "string" ? src[0] : undefined;
+        if (next === undefined || rsStage1Ids.has(next) || g[next] === undefined) continue;
+        const cls = g[next]!.class_type;
+        assert.notEqual(cls, "PatchSageAttention", `RSMultiCharacterSampler ${id} upstream must not pass PatchSageAttention (node ${next})`);
+        assert.notEqual(cls, "AnimaFirstBlockCache", `RSMultiCharacterSampler ${id} upstream must not pass AnimaFirstBlockCache (node ${next})`);
+        if (cls === "AnimaLoRARemapTagLoader" || cls === "LoraLoader") {
+          rsStage1Ids.add(next);
+          stack.push(next);
+        }
+      }
+    }
     for (const [id, n] of nodes) {
       if (n.class_type === "PatchSageAttention") continue;
       const inp = n.inputs ?? {};
       for (const [field, value] of Object.entries(inp)) {
         if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && preSageIds.has(value[0])) {
           const inChain = preSageIds.has(id) && field === "model";
+          const rsStage1 = rsStage1Ids.has(id) && field === "model";
+          // 加速链节点（LoRA / Attach）同时输出 clip，而 Sage / FBCache 只 patch model，clip 直取链上节点合法
+          const clipFromChain = field === "clip";
           const promptFromAttach = n.class_type === "AnimaQ35V3Prompt" && g[String(value[0])]?.class_type === "AnimaQ35V3Attach";
-          if (!inChain && !promptFromAttach) {
+          if (!inChain && !rsStage1 && !clipFromChain && !promptFromAttach) {
             assert.fail(`node ${id} (${n.class_type}.${field}) bypasses PatchSageAttention: consumes ${value[0]} directly`);
           }
         }

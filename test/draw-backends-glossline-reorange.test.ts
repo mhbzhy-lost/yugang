@@ -312,7 +312,13 @@ test("glossline-3.8b：运行时 single / fast / hd / ref / multi 全模式无�
   assert.equal(multi["27"]?.inputs.denoise, 0.12);
   assert.equal(multi["213"], undefined);
   assert.equal(multi["101"], undefined);
-  assert.deepEqual(multi["11"]?.inputs.model, ["901", 0]);
+  // Stage 1 RS 采样器直连未挂 901/902 的基础模型，Stage 2a 才经 PatchSageAttention
+  assert.deepEqual(multi["11"]?.inputs.model, ["1", 0]);
+  assert.deepEqual(multi["27"]?.inputs.model, ["901", 0]);
+  validateGlossline38bAccelInvariants(multi);
+  const multiRsSage = structuredClone(multi);
+  multiRsSage["11"]!.inputs.model = ["901", 0];
+  assert.throws(() => validateGlossline38bAccelInvariants(multiRsSage), /RSMultiCharacterSampler upstream must not pass PatchSageAttention/);
 
   // LoRA 链：style 88 → role 4 均为 remap，挂在加速链尾且不绕过 901；所有采样消费者改接链尾
   const lora = glossline38bBackend.buildGraph({ ...base, mode: "single", fast: false, hd: false, role: ROLE, style: STYLE }).graph;
