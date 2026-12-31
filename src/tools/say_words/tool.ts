@@ -407,8 +407,9 @@ export function createSayWordsTool(manifest: ToolManifest, deps: ToolPackageDeps
       if (trigger?.kind !== "subagent_result" && trigger?.kind !== "worker") {
         const ledgerAt = isReplayModeAllowed() ? replayNow() : ts;
         const beatId = round !== undefined ? String(round) : api.callId;
+        const casual = isGroup && isFreeSpeakRound(trigger, chatKey);
         for (let rIdx = 0; rIdx < replies.length; rIdx++) {
-          recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`, beatId);
+          recordSent(api.conversationId, replies[rIdx]!.bubbles, ledgerAt, `${api.callId}:${rIdx}`, beatId, casual);
         }
       }
       // 消尾跳：纯出口工具成功即收束本轮（pi-durable 在本跳全部结果都 terminate 时不再发第二次模型请求）；

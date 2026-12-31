@@ -37,7 +37,7 @@ import { createRouterDrawHandlers } from "./router-draw-dispatch.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import { subagentRefsOfChain } from "../subagents/model-refs.ts";
 import type { SubagentUsageEntry } from "../subagents/types.ts";
-import { hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage } from "../egress/ledger.ts";
+import { hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage, recordPromptTokens, resetPromptTokens } from "../egress/ledger.ts";
 import { wrapSystemReminder } from "@yugang/context";
 import { personaCatchphrasesOf, personaPacingOf, renderPromptMessage } from "../prompt/index.ts";
 import { sumUsage } from "../records/usage.ts";
@@ -998,6 +998,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     try {
       return await compactQueue.enqueue(conv.id, force, async () => {
         const result = await fish.compact(conv, force);
+        if (result.compacted) resetPromptTokens(String(conv.id));
+        else if (typeof result.tokens === "number" && Number.isFinite(result.tokens)) recordPromptTokens(String(conv.id), result.tokens);
         return result;
       });
     } finally {
