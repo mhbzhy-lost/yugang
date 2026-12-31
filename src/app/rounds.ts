@@ -22,7 +22,7 @@ import { computeImageFingerprintCached } from "../media/image-fingerprint.ts";
 import type { EngageShardItem } from "../channel/engage-next.ts";
 import { mergeBurstPayload, mergeBypassPayloads, withContext, type PendingBurst, type RecentChatMessage } from "../channel/debounce.ts";
 import type { BypassPayload } from "../qq/bypass.ts";
-import { MEMORY_ENGAGE_KIND, type CompactResult } from "../compact.ts";
+import { MEMORY_ENGAGE_KIND, normalizeMemoryLine, type CompactResult } from "../compact.ts";
 import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
@@ -47,6 +47,7 @@ import {
   buildSemanticRecallQuery,
   buildShardRecallScope,
   type MemoryInbound,
+  type MemoryInboundItem,
 } from "../memory/index.ts";
 import { engageSettingsOf, resolveStylePacing } from "../fish-config.ts";
 import { clearViewedVideos } from "../external/video-browse.ts";
@@ -253,6 +254,108 @@ export interface RoundEngine {
 
 /** 近期撤回 id 兜底名单上限（按到达序淘汰最旧；名单只用于合并时二次过滤，主清理靠同步剔除）。 */
 export const RECALLED_MSG_IDS_KEEP = 1024;
+
+/** 构造结构化入站时只需用到的消息形状（ChannelMessage / EngageShardItem / ReferenceMessageItem 的公共子集）。 */
+export interface GroupMemoryMessageLike {
+  userId: string | number;
+  nickname: string;
+  text?: string;
+  messageId?: number | string | null;
+  arrivalSeq?: number;
+  eventTime?: number;
+  at?: number;
+}
+
+/**
+ * 群聊轮（@ 必答 burst / 自由拍 shard）的结构化入站：把本拍新消息与本轮带入的未读前情
+ * （此前被 Router ignore / drop 的群友消息）逐条摊成 `MemoryInbound.items`，供记忆抽取按
+ * 「谁说了什么」逐行渲染。
+ *
+ * 过滤口径（宁少不重）：
+ *  - 已撤回（messageId 命中 recalledMessageIds）的消息一律排除；
+ *  - 未读前情严格排除已进过会话的旧消息（arrivalSeq !== undefined && arrivalSeq <= seenSeq）；
+ *  - 前情与本拍新消息按 messageId / arrivalSeq 去重，顺序为「前情在前、本拍在后」；
+ *  - 每条只取 textOf(m)（绝不拼 quoted.text，避免把别人历史引用当成当页 EXPIRE 证据），
+ *    经 normalizeMemoryLine 单行归一后非空才收录。
+ *
+ * 全空时：有 anchor（burst 轮）回落为原有单条 anchor 兼容对象；无 anchor（shard 轮）返回 undefined，
+ * 纯主动拍 / 定时拍因此绝不进记忆抽取。
+ */
+export function buildGroupMemoryInbound(
+  chatKey: string,
+  primaryMessages: readonly GroupMemoryMessageLike[],
+  referenceMessages: readonly GroupMemoryMessageLike[],
+  options: {
+    readonly seenSeq: number;
+    readonly recalledMessageIds: ReadonlySet<string>;
+    readonly textOf: (msg: GroupMemoryMessageLike) => string;
+    readonly anchor?: GroupMemoryMessageLike;
+  },
+): MemoryInbound | undefined {
+  const { seenSeq, recalledMessageIds, textOf, anchor } = options;
+  const idKeyOf = (m: GroupMemoryMessageLike): string | undefined =>
+    m.messageId !== undefined && m.messageId !== null ? `id:${String(m.messageId)}` : undefined;
+  const isRecalled = (m: GroupMemoryMessageLike): boolean => {
+    const key = idKeyOf(m);
+    return key !== undefined && recalledMessageIds.has(String(m.messageId));
+  };
+  const primaryIds = new Set<string>();
+  const primarySeqs = new Set<number>();
+  for (const m of primaryMessages) {
+    const key = idKeyOf(m);
+    if (key !== undefined) primaryIds.add(key);
+    if (m.arrivalSeq !== undefined) primarySeqs.add(m.arrivalSeq);
+  }
+  const seenIds = new Set<string>();
+  const seenSeqs = new Set<number>();
+  const items: MemoryInboundItem[] = [];
+  const push = (m: GroupMemoryMessageLike): void => {
+    const key = idKeyOf(m);
+    if (key !== undefined) {
+      if (seenIds.has(key)) return;
+    }
+    if (m.arrivalSeq !== undefined) {
+      if (seenSeqs.has(m.arrivalSeq)) return;
+    }
+    if (key !== undefined) seenIds.add(key);
+    if (m.arrivalSeq !== undefined) seenSeqs.add(m.arrivalSeq);
+    const text = normalizeMemoryLine(textOf(m));
+    if (!text) return;
+    const at = m.eventTime ?? m.at;
+    items.push({
+      userId: String(m.userId),
+      nickname: m.nickname,
+      text,
+      ...(typeof at === "number" && Number.isFinite(at) ? { at } : {}),
+    });
+  };
+  for (const m of referenceMessages) {
+    if (isRecalled(m)) continue;
+    if (m.arrivalSeq !== undefined && m.arrivalSeq <= seenSeq) continue;
+    const key = idKeyOf(m);
+    if (key !== undefined && primaryIds.has(key)) continue;
+    if (m.arrivalSeq !== undefined && primarySeqs.has(m.arrivalSeq)) continue;
+    push(m);
+  }
+  for (const m of primaryMessages) {
+    if (isRecalled(m)) continue;
+    push(m);
+  }
+  const anchorText = anchor !== undefined ? normalizeMemoryLine(textOf(anchor)) : "";
+  if (items.length === 0) {
+    if (anchor === undefined) return undefined;
+    return { chatKey, userId: String(anchor.userId), nickname: anchor.nickname, text: anchorText };
+  }
+  const tail = anchor ?? items[items.length - 1]!;
+  const tailText = anchor !== undefined ? anchorText : tail.text;
+  return {
+    chatKey,
+    userId: String(tail.userId),
+    nickname: tail.nickname,
+    text: tailText,
+    items,
+  };
+}
 
 /**
  * 撤回同步清理（审查 F-c2306b40cad5）：群 / 好友撤回事件落墓碑后同步调用，把该消息从轮引擎内存里剔除——
@@ -1131,7 +1234,17 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
     const payload = mergeBurstPayload(messages);
     const bucket = recent.get(anchor.chatKey) ?? [];
-    const memoryInbound: MemoryInbound = {
+    const memoryInbound: MemoryInbound = buildGroupMemoryInbound(
+      anchor.chatKey,
+      messages,
+      referenceMessages,
+      {
+        seenSeq,
+        recalledMessageIds: recallScrubber.recalledMessageIds(),
+        textOf: (m) => rawMemoryText.get(m as ChannelMessage) ?? memoryTextOf(m.text ?? ""),
+        anchor,
+      },
+    ) ?? {
       chatKey: anchor.chatKey,
       userId: String(anchor.userId),
       nickname: anchor.nickname,
@@ -1301,6 +1414,16 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     if (quoted.length > 0) sections.push(quoted);
     if (imagePlan.tags.length > 0) sections.push(imagePlan.tags.join("\n"));
     const shardScope = buildShardRecallScope(fresh, memoryTextOf, shardPlatform ?? "qq");
+    const shardMemoryInbound = buildGroupMemoryInbound(
+      chatKey,
+      fresh,
+      referenceMessages,
+      {
+        seenSeq: seenSeqOf(conv.id),
+        recalledMessageIds: recallScrubber.recalledMessageIds(),
+        textOf: (m) => memoryTextOf(m.text ?? ""),
+      },
+    );
     const [enrichHints, memoryHint] = await Promise.all([
       enrichRound({
         kind: "shard",
@@ -1343,6 +1466,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       ...(imagePlan.blocks.length > 0 ? { imageBlocks: imagePlan.blocks } : {}),
       inlineRefs: imagePlan.blocks.length > 0 ? [...imagePlan.numbers.keys()] : [],
       peerTexts: fresh.map((m) => m.text),
+      ...(shardMemoryInbound !== undefined ? { memory: { inbound: shardMemoryInbound, speakers: shardScope.speakers } } : {}),
       roundNow,
       onOutcome: (s, texts) => {
         spoke = s;

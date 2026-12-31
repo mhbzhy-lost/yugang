@@ -15,8 +15,11 @@
  *   - 头部稳定记忆只经 system section 注入；轮内 [记忆参考] 尾段在记忆抽取
  *     （renderMemoryTranscriptFromView）、剖面摘要（stripHostRecallTail）与换页尾巴
  *     （historyInputProjection）三重排除，绝不回流成记忆；
- *   - 抽取只读结构化原始 entry（fish.inbound / fish.outbound），
- *     必须继续排除 pi.system、宿主任务文案和工具结果，否则自我污染闭环会复活；
+ *   - 抽取只读结构化原始 entry 的 data：fish.inbound 的 data.text / data.items、
+ *     fish.engage_tick 的 data.items（自由拍的群友原话）与 fish.outbound 的 data.items，
+ *     绝不读 entry.model（宿主拼装正文，含 [记忆参考] / <system-reminder> 等宿主尾段）；
+ *     必须继续排除 pi.system、fish.worker_round、fish.subagent_result、宿主任务文案和工具结果，
+ *     以及无 data.items 的纯定时 / 主动浏览 fish.engage_tick，否则自我污染闭环会复活；
  *   - renderMemory 只读，不写回任何字段（不写 lastUsedAt，不改 hits）；
  *   - 评价 fact（kind="feedback"）只由审批链机器装配（MemoryPatch.feedback 通道），
  *     抽取器不产（sanitizePatch 结构性忽略模型输出里的 feedback 键）；渲染加权置顶
@@ -219,6 +222,16 @@ export interface MemoryInbound {
   userId: string;
   nickname: string;
   text: string;
+  /** 本轮带入的全部群友原话（多条消息 / 未读前情），逐条结构化；缺省时回退顶层单条 text。 */
+  items?: MemoryInboundItem[];
+}
+
+/** 结构化入站条目里的一条群友原话（顶层字段保持向后兼容，items 承载多说话人）。 */
+export interface MemoryInboundItem {
+  userId: string;
+  nickname: string;
+  text: string;
+  at?: number;
 }
 
 export const MEMORY_INBOUND_KIND = "fish.inbound";

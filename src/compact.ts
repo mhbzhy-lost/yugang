@@ -720,15 +720,20 @@ export function memoryTextOf(text: string): string {
 }
 
 /**
- * 记忆抽取专用的原始转录：只读结构化原始 entry（fish.inbound 的 data 与
- * fish.outbound 的 items），带结构化说话人元数据；不读 pi.user / pi.system /
- * fish.gif_ingest / fish.engage_tick / 工具结果 / thinking，也不复用上面宿主拼装
- * 文案的 renderTranscript。改动这个白名单前必读 src/memory/model.ts 的安全边界注释：
+ * 记忆抽取专用的原始转录：只读结构化原始 entry 的 data（fish.inbound / fish.engage_tick 的
+ * data.items 或 data.text，fish.outbound 的 data.items），带结构化说话人元数据；绝不读 entry.model
+ * （宿主拼装正文，含 [记忆参考] / <system-reminder> 等宿主尾段），不读 pi.user / pi.system /
+ * fish.gif_ingest / 工具结果 / thinking，也不复用上面宿主拼装文案的 renderTranscript。
+ * 改动这个白名单前必读 src/memory/model.ts 的安全边界注释：
  * 混入任何宿主文案都会让「记忆 → 抽取 → 记忆」的自我污染闭环复活。
  * fish.eval（主人评价事件，T6）是唯一的有意新增：从结构化 data 渲染一行评价事实，
  * 决策 11b——评价进抽取白名单、排除换页尾巴。抽取器看到评价行后产出的任何候选照旧
  * 只进待审（savePendingMemories）；kind="feedback" 的 fact 仅由审批链机器装配（T7），
  * 不经抽取器。
+ * 多条入站：data.items 非空时逐条展开（群聊 @ 轮的多条 burst 消息与未读前情、自由拍的
+ * 多名群友原话）；fish.inbound 无 items 时回退顶层单条 data.text（私聊 / 旧库兼容）；
+ * fish.engage_tick 无有效 items（自主浏览 browse、定时提醒 remind、旧库条目）严格跳过，
+ * 绝不回退读 data.text、更绝不读 entry.model。
  * 主体 id 按 data.chatKey 所在平台派生：wechat 固定 `wechat:<userId>`（不落 name: 兜底），
  * qq（及无会话键的旧 entry）保持既有数字 `qq:<号>` + `name:昵称` 兜底。
  * 读取侧保底（F-1ab1f4f36736）：旧库残留的 fish.inbound / fish.outbound entry 可能带多行文本或多行昵称，
@@ -741,24 +746,38 @@ export function renderMemoryTranscriptFromView(view: ContextView, messages: Mess
   const inboundTexts: string[] = [];
 
   for (const entry of view.entries) {
-      // 记忆抽取只读结构化原始 entry（fish.inbound / fish.outbound）；fish.speaker_reply 自反馈绝不进转录，防我方发言双计（S1）
+      // 记忆抽取只读结构化原始 entry 的 data（fish.inbound / fish.engage_tick / fish.outbound）；fish.speaker_reply 自反馈绝不进转录，防我方发言双计（S1）
       if (entry.kind === LEGACY_SPEAKER_REPLY_KIND) continue;
-      if (entry.kind === MEMORY_INBOUND_KIND) {
+      if (entry.kind === MEMORY_INBOUND_KIND || entry.kind === MEMORY_ENGAGE_KIND) {
         const data = entry.data as Partial<MemoryInbound> | undefined;
-        const text = typeof data?.text === "string" ? normalizeMemoryLine(data.text) : "";
-        const rawNickname = typeof data?.nickname === "string" ? normalizeMemoryLine(data.nickname) : "";
-        const nickname = rawNickname || String(data?.userId ?? "");
-        const userId = typeof data?.userId === "string" ? data.userId.trim() : "";
         const platform = typeof data?.chatKey === "string" ? parseChatAddress(data.chatKey)?.platform : undefined;
-        const subject = platform === "wechat" && userId
-          ? `wechat:${userId}`
-          : /^\d{4,12}$/.test(userId) ? `qq:${userId}` : `name:${nickname.slice(0, 20)}`;
-        if (!subjects.has(subject)) subjects.set(subject, nickname);
-        // 行首 [MM-DD]（T11）：lore 候选的首次出现时间锚点需要说话日期；拿不到可靠时间戳就不标
-        if (text) {
-          const stamp = dayStamp(entryTimestamp(entry));
-          lines.push(`${stamp ? `[${stamp}] ` : ""}${nickname}(${subject}): ${text}`);
-          inboundTexts.push(text);
+        const pushInboundItem = (rawUserId: unknown, rawNickname: unknown, rawText: unknown, itemAt: number | undefined): void => {
+          const text = typeof rawText === "string" ? normalizeMemoryLine(rawText) : "";
+          const cleanedNickname = typeof rawNickname === "string" ? normalizeMemoryLine(rawNickname) : "";
+          const nickname = cleanedNickname || String(rawUserId ?? "");
+          const userId = typeof rawUserId === "string" ? rawUserId.trim() : "";
+          const subject = platform === "wechat" && userId
+            ? `wechat:${userId}`
+            : /^\d{4,12}$/.test(userId) ? `qq:${userId}` : `name:${nickname.slice(0, 20)}`;
+          if (!subjects.has(subject)) subjects.set(subject, nickname);
+          // 行首 [MM-DD]（T11）：lore 候选的首次出现时间锚点需要说话日期；拿不到可靠时间戳就不标
+          if (text) {
+            const stamp = dayStamp(itemAt ?? entryTimestamp(entry));
+            lines.push(`${stamp ? `[${stamp}] ` : ""}${nickname}(${subject}): ${text}`);
+            inboundTexts.push(text);
+          }
+        };
+        const rawItems = (data as { items?: unknown } | undefined)?.items;
+        if (Array.isArray(rawItems) && rawItems.length > 0) {
+          for (const item of rawItems) {
+            if (typeof item !== "object" || item === null) continue;
+            const record = item as { userId?: unknown; nickname?: unknown; text?: unknown; at?: unknown };
+            const itemAt = typeof record.at === "number" && Number.isFinite(record.at) ? record.at : undefined;
+            pushInboundItem(record.userId, record.nickname, record.text, itemAt);
+          }
+        } else if (entry.kind === MEMORY_INBOUND_KIND) {
+          // 旧格式 / 私聊单条兼容；fish.engage_tick 无 items 时严格跳过（不回退 data.text、不读 entry.model）
+          pushInboundItem(data?.userId, data?.nickname, data?.text, undefined);
         }
       } else if (entry.kind === "fish.outbound") {
         const data = entry.data as { items?: string[]; at?: unknown } | undefined;

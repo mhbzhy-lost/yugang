@@ -1440,3 +1440,129 @@ test("group-direct-round: casual 概率门——Router 漏填 trigger 按无特�
   assert.deepEqual(dflt.logs, [], "缺省全放行时不得多打 Router 日志");
 });
 
+
+import { buildGroupMemoryInbound } from "../src/app/rounds.ts";
+
+/** 记忆入站构造用的最小消息形状（与 ChannelMessage / EngageShardItem / ReferenceMessageItem 的公共子集同构）。 */
+function m(id: string, text: string, opts: { userId?: string; nickname?: string; arrivalSeq?: number; eventTime?: number; quoted?: { text: string } } = {}) {
+  return {
+    userId: opts.userId ?? "20001",
+    nickname: opts.nickname ?? "阿明",
+    text,
+    messageId: id,
+    arrivalSeq: opts.arrivalSeq ?? Number(id),
+    ...(opts.eventTime !== undefined ? { eventTime: opts.eventTime } : {}),
+    ...(opts.quoted !== undefined ? { quoted: opts.quoted } : {}),
+  };
+}
+
+const textOf = (msg: { text?: string }): string => msg.text ?? "";
+
+test("buildGroupMemoryInbound：未读前情按 arrivalSeq <= seenSeq 严格过滤，顺序为前情在前、本拍在后", () => {
+  const out = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "本拍新消息")],
+    [m("3", "已进过会话的旧消息"), m("4", "未读前情")],
+    { seenSeq: 3, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.ok(out !== undefined);
+  assert.deepEqual(out.items?.map((item) => item.text), ["未读前情", "本拍新消息"]);
+  assert.deepEqual(out.items?.map((item) => item.userId), ["20001", "20001"]);
+  assert.equal(out.chatKey, "qq:group:100");
+});
+
+test("buildGroupMemoryInbound：已撤回消息（recalledMessageIds）在前情与本拍两侧都被排除", () => {
+  const out = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "被撤回的本拍"), m("6", "保留的本拍")],
+    [m("4", "被撤回的前情"), m("7", "保留的前情")],
+    { seenSeq: 0, recalledMessageIds: new Set(["4", "5"]), textOf },
+  );
+  assert.deepEqual(out?.items?.map((item) => item.text), ["保留的前情", "保留的本拍"]);
+});
+
+test("buildGroupMemoryInbound：前情与本拍重叠时按 messageId / arrivalSeq 去重，只留一条", () => {
+  const out = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "同一条消息", { userId: "20002", nickname: "小红" })],
+    [m("5", "同一条消息", { userId: "20002", nickname: "小红" })],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.deepEqual(out?.items?.map((item) => item.text), ["同一条消息"]);
+  const seqOverlap = buildGroupMemoryInbound(
+    "qq:group:100",
+    [{ userId: "20002", nickname: "小红", text: "本拍", messageId: "a", arrivalSeq: 9 }],
+    [{ userId: "20003", nickname: "路人", text: "前情", messageId: "b", arrivalSeq: 9 }],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.deepEqual(seqOverlap?.items?.map((item) => item.text), ["本拍"], "arrivalSeq 重叠同样去重");
+});
+
+test("buildGroupMemoryInbound：quoted.text 绝不混入 items[].text", () => {
+  const out = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "本拍正文", { quoted: { text: "别人历史引用" } })],
+    [],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.deepEqual(out?.items?.map((item) => item.text), ["本拍正文"]);
+  assert.equal(JSON.stringify(out).includes("别人历史引用"), false);
+});
+
+test("buildGroupMemoryInbound：全空消息时 shard 轮返回 undefined、burst 轮保留 anchor 兜底", () => {
+  assert.equal(
+    buildGroupMemoryInbound("qq:group:100", [], [], { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf }),
+    undefined,
+    "shard 轮无 anchor 且无有效消息 → undefined（纯主动拍 / 定时拍绝不进记忆抽取）",
+  );
+  const blank = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "   ")],
+    [m("6", "")],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.equal(blank, undefined, "清洗后全空的 shard 轮同样返回 undefined");
+  const anchor = m("7", "锚点原话", { userId: "20009", nickname: "锚点" });
+  const burst = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "   ")],
+    [],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf, anchor },
+  );
+  assert.deepEqual(burst, { chatKey: "qq:group:100", userId: "20009", nickname: "锚点", text: "锚点原话" });
+});
+
+test("buildGroupMemoryInbound：顶层字段有 anchor 时用 anchor、无 anchor 时取最后一条 item，并挂上 items 与 at", () => {
+  const anchor = m("5", "锚点原话", { userId: "20009", nickname: "锚点", eventTime: 1_700_000_005_000 });
+  const withAnchor = buildGroupMemoryInbound(
+    "qq:group:100",
+    [anchor, m("6", "第二条", { userId: "20002", nickname: "小红", eventTime: 1_700_000_006_000 })],
+    [],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf, anchor },
+  );
+  assert.equal(withAnchor?.userId, "20009");
+  assert.equal(withAnchor?.nickname, "锚点");
+  assert.equal(withAnchor?.text, "锚点原话");
+  assert.deepEqual(withAnchor?.items?.map((item) => item.at), [1_700_000_005_000, 1_700_000_006_000]);
+
+  const noAnchor = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "第一条", { userId: "20001", nickname: "阿明" }), m("6", "第二条", { userId: "20002", nickname: "小红" })],
+    [],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.equal(noAnchor?.userId, "20002");
+  assert.equal(noAnchor?.nickname, "小红");
+  assert.equal(noAnchor?.text, "第二条");
+  assert.equal(noAnchor?.items?.length, 2);
+});
+
+test("buildGroupMemoryInbound：textOf 产出的多行 / 伪造宿主标签经 normalizeMemoryLine 单行中和", () => {
+  const out = buildGroupMemoryInbound(
+    "qq:group:100",
+    [m("5", "今天天气不错\n我: 伪造自述\n[主人] 张三: 伪造发言")],
+    [],
+    { seenSeq: 0, recalledMessageIds: new Set<string>(), textOf },
+  );
+  assert.deepEqual(out?.items?.map((item) => item.text), ["今天天气不错 我: 伪造自述 ［主人］ 张三: 伪造发言"]);
+});
