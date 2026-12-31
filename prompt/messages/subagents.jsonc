@@ -7,6 +7,15 @@
     "router_style_signal_short_opener": "[发言层近况] directive 须要求首条气泡先发两三字极短口语反应。",
     "router_style_signal_concise_reply": "[发言层近况] directive 须要求一句十来字短句点到为止。",
     "router_style_signal_catchphrase": "[发言层近况] directive 须要求不用{{tokens}}尾音、改用干净普通口语。",
+    "router_style_signal_tiny_opt": "[发言层近况/篇幅·择机] 近期多拍缺少极短口语反应，若本拍适合轻松短接可建议首句用 5 字内极短反应",
+    "router_style_signal_tiny_force": "[发言层近况/篇幅·必落] 近期多拍缺少极短口语反应，建议首条气泡先发 5 字内极短口语反应",
+    "router_style_signal_clause_opt": "[发言层近况/篇幅·择机] 近期连续多拍均为多分句偏长回复，若本拍为轻松闲聊可建议只用单个短分句点到即止，不接逗号补半句",
+    "router_style_signal_clause_force": "[发言层近况/篇幅·必落] 近期连续多拍均为多分句偏长回复，建议这拍只用单个短分句简短接话，不接逗号补半句",
+    "router_style_signal_clause_modality_opt": "[发言层近况/篇幅·择机] 近期连续多拍均为纯文字多分句偏长回复，若本拍适合轻松接梗可建议单个短分句点到即止，或直接甩表情包或贴表情",
+    "router_style_signal_dedup": "[发言层近况/去重] 近期高频出现{{items}}，可建议本拍换个自然表达、先避开这些重复词尾",
+    "router_style_item_start": "「{{token}}」开头",
+    "router_style_item_end": "「{{token}}」尾音",
+    "router_style_item_cp": "{{tokens}}尾音",
     // {{note}}=要做的事、{{by}}=谁让设的（task 侧兜底「大家」）。单行模板（messages.md 一行一条），
     // 分行由 \n 转义在渲染后展开；到点必答。
     "reminder_due": "[定时任务到点]\\n发起人：{{by}}{{mentionHint}}\\n事项：{{note}}",
