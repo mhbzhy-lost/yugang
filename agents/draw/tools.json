@@ -105,10 +105,6 @@
             "type": "boolean",
             "description": "快速模式（与 hd 互斥）"
           },
-          "nsfw": {
-            "type": "boolean",
-            "description": "可选：R18 裸露 / 露点 / 性行为画面传 true，启用底模专属 NSFW 去油配置；日常 SFW 与泳装等轻度擦边省略（默认 false）"
-          },
           "characters": {
             "type": "array",
             "items": {

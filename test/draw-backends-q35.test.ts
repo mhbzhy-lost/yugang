@@ -23,21 +23,12 @@ import {
   validateAnimaQ35Templates,
 } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
-import {
-  Q35_NSFW_NEGATIVE_TOKENS,
-  Q35_NSFW_STYLE_SUFFIX,
-  buildQ35NsfwNegative,
-  isQ35NsfwRequest,
-  resolveQ35NsfwProfile,
-  resolveQ35NsfwSlots,
-  stripExplicitRatingTag,
-} from "../src/tools/draw/backends/anima3.8b-q35/nsfw.ts";
 import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
 import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
-import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator, validateDrawArgs } from "../src/tools/draw/prepare.ts";
-import { DRAW_DIRECT_ALLOWED_KEYS, pickDrawDirectArgs } from "../src/tools/draw/local-llm.ts";
+import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
+import { DRAW_DIRECT_ALLOWED_KEYS } from "../src/tools/draw/local-llm.ts";
 import { pickCloudDrawArgs } from "../src/tools/draw/cloud-args.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -153,7 +144,7 @@ test("登记：anima3.8b-q35 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry /
   assert.doesNotThrow(() => anima38bQ35Backend.validateStartup());
 });
 
-test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.prompt，正负词以各档 JSON 为准、三档互不要求一致）；fast 912×1216 + 32/12 步 + 1.2× 无修脸；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
+test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.prompt，正负词以各档 JSON 为准、三档互不要求一致）；fast 仅 Stage 1（912×1216 + 32 步 + 单 KSampler + 零 21–28 + 9 直连 14）；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
   assert.deepEqual(readdirSync(DIR).filter((f) => f.endsWith(".json")).sort(), ["single-fast.json", "single-hd.json", "single.json"]);
   assert.doesNotThrow(() => validateAnimaQ35Templates());
   const fast = load("single-fast.json");
@@ -199,40 +190,44 @@ test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.
       model: modelSrc, positive: ["7", 0], negative: ["8", 0], latent_image: ["10", 0], seed: 1234567,
       steps: variant.fast ? 32 : 40, cfg: 4.5, sampler_name: "er_sde", scheduler: "beta", denoise: 1,
     });
-    assert.deepEqual(g["27"]!.inputs, {
-      model: modelSrc, positive: ["7", 0], negative: ["8", 0], latent_image: ["24", 0], seed: 1234568,
-      steps: variant.fast ? 12 : 20, cfg: variant.fast ? 4.5 : 3, sampler_name: "er_sde", scheduler: "beta", denoise: variant.fast ? 0.35 : 0.32,
-    });
     assert.deepEqual(g["14"], { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } });
-    assert.deepEqual(g["21"], {
-      class_type: "UpscaleModelLoader",
-      inputs: { model_name: variant.fast ? "4x-AnimeSharp.safetensors" : "4x_IllustrationJaNai_V1_DAT2_190k.pth" },
-    });
-    assert.deepEqual(g["22"], { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["21", 0], image: ["14", 0] } });
-    assert.deepEqual(g["23"], {
-      class_type: "ImageScaleBy",
-      inputs: { image: ["22", 0], upscale_method: "lanczos", scale_by: variant.fast ? 0.3 : 0.35 },
-    });
-    assert.deepEqual(g["24"], { class_type: "VAEEncode", inputs: { pixels: ["23", 0], vae: ["3", 0] } });
-    assert.deepEqual(g["28"], { class_type: "VAEDecode", inputs: { samples: ["27", 0], vae: ["3", 0] } });
+    if (variant.fast) {
+      // single-fast 仅 Stage 1：Stage 2a 的 6 个节点必须整体缺席
+      for (const id of ["21", "22", "23", "24", "27", "28"]) {
+        assert.equal(g[id], undefined, `single-fast 不得含 Stage 2a 节点 ${id}`);
+      }
+    } else {
+      assert.deepEqual(g["27"]!.inputs, {
+        model: modelSrc, positive: ["7", 0], negative: ["8", 0], latent_image: ["24", 0], seed: 1234568,
+        steps: 20, cfg: 3, sampler_name: "er_sde", scheduler: "beta", denoise: 0.32,
+      });
+      assert.deepEqual(g["21"], { class_type: "UpscaleModelLoader", inputs: { model_name: "4x_IllustrationJaNai_V1_DAT2_190k.pth" } });
+      assert.deepEqual(g["22"], { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["21", 0], image: ["14", 0] } });
+      assert.deepEqual(g["23"], { class_type: "ImageScaleBy", inputs: { image: ["22", 0], upscale_method: "lanczos", scale_by: 0.35 } });
+      assert.deepEqual(g["24"], { class_type: "VAEEncode", inputs: { pixels: ["23", 0], vae: ["3", 0] } });
+      assert.deepEqual(g["28"], { class_type: "VAEDecode", inputs: { samples: ["27", 0], vae: ["3", 0] } });
+    }
     for (const banned of BANNED_TYPES) assert.ok(!classTypes(g).includes(banned), `${label} 不得含 ${banned}`);
     for (const id of ["902", "101", "98", "25", "26", "212", "12", "301", "302"]) assert.equal(g[id], undefined, `${label} 节点 ${id} 必须缺席`);
-    assert.equal(Object.values(g).filter((n) => n.class_type === "KSampler").length, 2, `${label} 恰好两个 KSampler`);
+    const samplerCount = Object.values(g).filter((n) => n.class_type === "KSampler").length;
+    assert.equal(samplerCount, variant.fast ? 1 : 2, `${label} KSampler 数量（fast 仅 Stage 1）`);
   }
 
   // Sage 挂载策略：fast / single 挂 901 接 4；hd 不挂，采样器直连 4
   assert.deepEqual(fast["901"], { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } });
   assert.deepEqual(single["901"], fast["901"]);
   assert.equal(hd["901"], undefined, "single-hd 不挂 PatchSageAttention");
-  assert.deepEqual(samplerModels(fast), { "11": ["901", 0], "27": ["901", 0] });
+  assert.deepEqual(samplerModels(fast), { "11": ["901", 0] });
   assert.deepEqual(samplerModels(single), { "11": ["901", 0], "27": ["901", 0], "213": ["901", 0] });
   assert.deepEqual(samplerModels(hd), { "11": ["4", 0], "27": ["4", 0], "213": ["4", 0] });
 
-  // single-fast：912×1216、无修脸、PreviewImage
+  // single-fast：仅 Stage 1（912×1216、无放大重绘、无修脸、9 PreviewImage 直连 14 VAEDecode）
   assert.equal(912 * 1216, 1108992);
   assert.deepEqual(fast["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 912, height: 1216, batch_size: 1 } });
-  assert.deepEqual(fast["9"], { class_type: "PreviewImage", inputs: { images: ["28", 0] } });
-  for (const id of ["210", "211", "213", "38", "95", "96", "97"]) assert.equal(fast[id], undefined, `single-fast 不得含 ${id}`);
+  assert.deepEqual(fast["9"], { class_type: "PreviewImage", inputs: { images: ["14", 0] } });
+  for (const id of ["21", "22", "23", "24", "27", "28", "210", "211", "213", "38", "95", "96", "97"]) {
+    assert.equal(fast[id], undefined, `single-fast 不得含 ${id}`);
+  }
 
   // single：1200×1600、条件式修脸、SaveImage
   assert.deepEqual(single["10"], { class_type: "EmptySD3LatentImage", inputs: { width: 1200, height: 1600, batch_size: 1 } });
@@ -265,7 +260,7 @@ test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.
   assert.equal(hd["9"], undefined);
 });
 
-test("运行时 fast：画布按 912×1216 面积等比压缩（fitFastBaseSize）、Stage 2a 固定 1.2×、temp 预览、无修脸、Sage 在场", () => {
+test("运行时 fast：仅 Stage 1（单 KSampler 11、零 21–28、9 直连 14 VAEDecode）、画布按 912×1216 面积等比压缩（fitFastBaseSize）、temp 预览、无修脸、Sage 在场", () => {
   const built = anima38bQ35Backend.buildGraph({ mode: "fast", fast: true, hd: false, prompt: "1girl, solo, smile", width: 1200, height: 1600, seed: 42 });
   assert.equal(built.outputNode, "9");
   assert.equal(built.outputType, "temp");
@@ -274,19 +269,17 @@ test("运行时 fast：画布按 912×1216 面积等比压缩（fitFastBaseSize�
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(g, FAST));
   assert.deepEqual([g["10"]!.inputs.width, g["10"]!.inputs.height], [912, 1216]);
   assert.deepEqual([g["10"]!.inputs.width, g["10"]!.inputs.height], fitFastBaseSize(1200, 1600, 912 * 1216));
-  assert.equal(g["23"]!.inputs.scale_by, 0.3);
   assert.equal(g["11"]!.inputs.steps, 32);
   assert.equal(g["11"]!.inputs.cfg, 4.5);
   assert.equal(g["11"]!.inputs.denoise, 1);
   assert.equal(g["11"]!.inputs.seed, 42);
   assert.deepEqual(g["11"]!.inputs.model, ["901", 0]);
-  assert.equal(g["27"]!.inputs.steps, 12);
-  assert.equal(g["27"]!.inputs.cfg, 4.5);
-  assert.equal(g["27"]!.inputs.denoise, 0.35);
-  assert.deepEqual(g["27"]!.inputs.model, ["901", 0]);
   assert.deepEqual(g["901"], { class_type: "PatchSageAttention", inputs: { model: ["4", 0], backend: "sage" } });
-  for (const id of ["213", "211", "210", "902", "38", "95", "96", "97", "310"]) assert.equal(g[id], undefined, `fast 不得含 ${id}`);
-  assert.deepEqual(g["9"], { class_type: "PreviewImage", inputs: { images: ["28", 0] } });
+  for (const id of ["21", "22", "23", "24", "27", "28", "213", "211", "210", "902", "38", "95", "96", "97", "310"]) {
+    assert.equal(g[id], undefined, `fast 不得含 ${id}`);
+  }
+  assert.deepEqual(samplerModels(g), { "11": ["901", 0] }, "fast 严格只有 11 一个 KSampler");
+  assert.deepEqual(g["9"], { class_type: "PreviewImage", inputs: { images: ["14", 0] } });
   assert.equal(g["7"]!.inputs.prompt, posFast("1girl, solo, smile"), "fast 以 single-fast.json 自身模板渲染");
   assert.equal(g["8"]!.inputs.prompt, negFast(), "fast 负向以 single-fast.json 自身基线为准");
   // 其余画幅同样按 912×1216 面积等比 16 对齐压缩（只缩不放）
@@ -298,8 +291,8 @@ test("运行时 fast：画布按 912×1216 面积等比压缩（fitFastBaseSize�
     assert.equal(fh % 16, 0, `${ratio} fast height 16 对齐`);
     assert.ok(fw * fh <= w * h, `${ratio} fast 只缩不放`);
     assert.ok(Math.abs((fw * fh) / 1108992 - 1) < 0.05, `${ratio} fast ${fw}x${fh} 偏离 912×1216 面积`);
-    assert.equal(r["23"]!.inputs.scale_by, 0.3, `${ratio} fast Stage 2a 固定 1.2×`);
     assert.equal(r["11"]!.inputs.steps, 32);
+    assert.equal(r["27"], undefined, `${ratio} fast 不得有 Stage 2a 采样器`);
   }
 });
 
@@ -387,7 +380,7 @@ test("运行时 ref：LoadImage → ImageScale(目标画布) → VAEEncode 替�
   assert.deepEqual(refHd.graph["9"]!.inputs.images, ["97", 0]);
   assert.deepEqual(refHd.graph["29"]!.inputs, { image: ["19", 0], upscale_method: "lanczos", width: 1200, height: 1600, crop: "center" });
 
-  // ref + fast：single-fast 基线（固定 1.2×、无修脸、有 901），画布不压缩
+  // ref + fast：single-fast 基线（仅 Stage 1、无修脸、有 901），画布不压缩
   const refFast = anima38bQ35Backend.buildGraph({ mode: "ref", fast: true, hd: false, prompt: "red dress", width: 1200, height: 1600, refInputName: REF });
   assert.equal(refFast.outputNode, "9");
   assert.equal(refFast.outputType, "temp");
@@ -395,12 +388,10 @@ test("运行时 ref：LoadImage → ImageScale(目标画布) → VAEEncode 替�
   assert.equal(refFast.stageMap, undefined);
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(refFast.graph, FAST));
   assert.deepEqual(refFast.graph["29"]!.inputs, { image: ["19", 0], upscale_method: "lanczos", width: 1200, height: 1600, crop: "center" });
-  assert.equal(refFast.graph["23"]!.inputs.scale_by, 0.3);
   assert.equal(refFast.graph["11"]!.inputs.steps, 32);
-  assert.equal(refFast.graph["27"]!.inputs.steps, 12);
-  for (const id of ["213", "10", "38", "902"]) assert.equal(refFast.graph[id], undefined);
-  assert.deepEqual(refFast.graph["9"]!.inputs.images, ["28", 0]);
-  assert.deepEqual(samplerModels(refFast.graph), { "11": ["901", 0], "27": ["901", 0] });
+  for (const id of ["213", "10", "38", "902", "21", "22", "23", "24", "27", "28"]) assert.equal(refFast.graph[id], undefined);
+  assert.deepEqual(refFast.graph["9"]!.inputs.images, ["14", 0], "ref + fast 最终图回退到 14 VAEDecode");
+  assert.deepEqual(samplerModels(refFast.graph), { "11": ["901", 0] });
 });
 
 test("运行时 role LoRA：1 → 310 DeltaMixQ35LoraLoader → 4 Attach →（fast / single）901 Sage → 采样器；7/8 恒接 4；inject 文本并入正向", () => {
@@ -432,11 +423,11 @@ test("运行时 role LoRA：1 → 310 DeltaMixQ35LoraLoader → 4 Attach →（f
   assert.equal(hd["901"], undefined);
   assert.deepEqual(samplerModels(hd), { "11": ["4", 0], "27": ["4", 0], "213": ["4", 0] });
 
-  // fast 带 LoRA：310 → 4 → 901 → 11 / 27
+  // fast 带 LoRA：310 → 4 → 901 → 11（仅 Stage 1）
   const fast = anima38bQ35Backend.buildGraph({ ...base, mode: "fast", fast: true, hd: false, role: ROLE }).graph;
   assert.doesNotThrow(() => validateAnimaQ35RuntimeInvariants(fast, FAST));
   assert.deepEqual(fast["4"]!.inputs.model, ["310", 0]);
-  assert.deepEqual(samplerModels(fast), { "11": ["901", 0], "27": ["901", 0] });
+  assert.deepEqual(samplerModels(fast), { "11": ["901", 0] });
 
   // 仅 inject 无 LoRA：零 LoRA 节点，4 直连 1
   const injectOnly = anima38bQ35Backend.buildGraph({ ...base, hd: false, role: { inject: "claude_girl, orange hair" } }).graph;
@@ -619,9 +610,12 @@ test("反向：multi / style 明确 throw；模板篡改（挂 902 / 101 / 98 / 
   tamper(single, SINGLE, (c) => { c["11"]!.inputs.steps = 32; }, /node 11\.steps must be 40/, "single Stage 1 步数");
   tamper(fast, FAST, (c) => { c["11"]!.inputs.steps = 40; }, /node 11\.steps must be 32/, "fast Stage 1 步数");
   tamper(single, SINGLE, (c) => { c["27"]!.inputs.cfg = 4.5; }, /node 27\.cfg must be 3/, "single Stage 2a cfg");
-  tamper(fast, FAST, (c) => { c["27"]!.inputs.steps = 20; }, /node 27\.steps must be 12/, "fast Stage 2a 步数");
   tamper(single, SINGLE, (c) => { c["23"]!.inputs.scale_by = 0.3; }, /node 23\.scale_by must be 0\.35/, "single Stage 2a 倍率");
-  tamper(fast, FAST, (c) => { c["23"]!.inputs.scale_by = 0.35; }, /node 23\.scale_by must be 0\.3/, "fast Stage 2a 倍率");
+  for (const id of ["21", "22", "23", "24", "27", "28"] as const) {
+    tamper(fast, FAST, (c) => { c[id] = structuredClone(single[id]!); }, new RegExp(`node ${id} must be removed \\(single-fast\\)`), `fast 挂 Stage 2a 节点 ${id}`);
+  }
+  tamper(fast, FAST, (c) => { c["9"]!.inputs.images = ["11", 0]; }, /node 9\.images must be/, "fast 预览必须直连 14 VAEDecode");
+  tamper(fast, FAST, (c) => { c["72"] = { class_type: "KSampler", inputs: { ...c["11"]!.inputs } }; }, /exactly one KSampler/, "fast 不得有第二个 KSampler");
   tamper(fast, FAST, (c) => { c["10"]!.inputs.width = 832; c["10"]!.inputs.height = 1104; }, /node 10\.width must be 912/, "fast 分辨率不得回退 832×1104");
   tamper(single, SINGLE, (c) => { c["10"]!.inputs.width = 912; c["10"]!.inputs.height = 1216; }, /node 10\.width must be 1200/, "single 必须是 V8 1200×1600");
   tamper(single, SINGLE, (c) => { c["7"]!.inputs.prompt = "no slot"; }, /node 7\.prompt must be a non-empty string containing/, "节点 7 正向缺 {{PROMPT}} 槽位");
@@ -801,233 +795,29 @@ test("engine 模型与 LoRA 清单预检：兼容 AnimaQ35V3ClipLoader.input.opt
   }
 });
 
-test("Q35 NSFW 判定：显式 nsfw 开关优先，核心 tag 回落识别（下划线 / 加权形态归一），nude 负向前瞻防误触", () => {
-  assert.equal(isQ35NsfwRequest({ nsfw: true, prompt: "1girl, solo, smile" }), true);
-  assert.equal(isQ35NsfwRequest({ nsfw: false, prompt: "completely nude, sex" }), false, "nsfw:false 强制保持 SFW");
-  assert.equal(
-    isQ35NsfwRequest({ prompt: "sensitive, 1girl, solo, white bikini, swimsuit, beach, cleavage, blush, hug, kiss, lingerie" }),
-    false,
-    "泳装 / 轻度擦边必须留在 SFW",
-  );
-  assert.equal(
-    isQ35NsfwRequest({ prompt: "1girl, nude lipstick, nude heels, unisex jacket, sussex street" }),
-    false,
-    "nude 修饰词与 unisex / sussex 不得误触",
-  );
-  for (const prompt of ["1girl, completely_nude, 1boy, doggy_style", "spread_pussy", "upright_straddle", "(sex:1.1)", "(sex)"]) {
-    assert.equal(isQ35NsfwRequest({ prompt }), true, prompt);
+test("回归守卫：anima3.8b-q35 目录零 nsfw.ts、TS 只做 {{PROMPT}} 花括号替换（零 NSFW 动态覆盖）；三档节点 7 纯占位符、节点 8 统一 12 词负向；nsfw 参数面已彻底回撤", () => {
+  assert.deepEqual(readdirSync(DIR).sort(), ["index.ts", "single-fast.json", "single-hd.json", "single.json"]);
+  const indexSource = readFileSync(join(DIR, "index.ts"), "utf8");
+  assert.doesNotMatch(indexSource, /nsfw\.ts|resolveQ35NsfwSlots|isQ35NsfwRequest|Q35_NSFW|stripExplicitRatingTag/);
+  // TS 层零正负向质量 / 风格词字面量（正负词唯一事实源 = 各档 JSON 节点 7 / 8）
+  for (const word of ["masterpiece", "best quality", "highres", "worst quality", "flat colors", "absurdres", "shiny skin", "pubic hair"]) {
+    assert.ok(!indexSource.includes(word), `index.ts 不得内嵌正负向词 ${word}`);
   }
-  assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", description: "missionary sex" }), true);
-  assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", roleInject: "naked" }), true, "role.inject 参与回落判定");
-  assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", roleInject: "large_breasts, mature_female" }), false);
-});
-
-test("Q35 NSFW：正负向槽里的游离 explicit 评级 tag 只在 NSFW 模式被剥掉，其余 token（含 (sex) / claude_girl / inexplicit）原样保留", () => {
-  assert.equal(stripExplicitRatingTag("explicit, 1girl, completely nude, (sex)"), "1girl, completely nude, (sex)");
-  assert.equal(stripExplicitRatingTag("1girl, explicit, 1boy, (explicit:1.2), bed"), "1girl, 1boy, bed");
-  assert.equal(stripExplicitRatingTag("1girl, (sex), claude_girl, inexplicit"), "1girl, (sex), claude_girl, inexplicit");
-});
-
-test("Q35 NSFW 去油负向：13 词基线（不含 mature/adult female、dark theme、large breasts）+ 正向（含下划线形态）冲突避让，只摘掉冲突词", () => {
-  assert.equal(Q35_NSFW_STYLE_SUFFIX, "flat colors, masterpiece, absurdres");
-  assert.deepEqual(
-    [...Q35_NSFW_NEGATIVE_TOKENS],
-    [
-      "worst quality", "low quality", "score_1", "score_2", "score_3", "blurry", "jpeg artifacts", "sketch", "pubic hair",
-      "old", "early", "shiny skin", "comic",
-    ],
-  );
-  const full = Q35_NSFW_NEGATIVE_TOKENS.join(", ");
-  assert.equal(
-    buildQ35NsfwNegative("1girl, solo, completely nude"),
-    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sketch, pubic hair, old, early, shiny skin, comic",
-  );
-  assert.equal(full, buildQ35NsfwNegative("1girl, solo, completely nude"));
-  for (const removed of ["mature female", "adult female", "dark theme", "large breasts"]) {
-    assert.ok(!full.includes(removed), `${removed} 不应出现在负向基线：${full}`);
+  const NEGATIVE_12 = "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, pubic hair, old, early, sketch, shiny skin";
+  for (const file of ["single-fast.json", "single.json", "single-hd.json"]) {
+    const g = load(file);
+    assert.equal(g["7"]!.inputs.prompt, PROMPT_SLOT, `${file} 节点 7 必须是纯占位符（零前缀零尾缀）`);
+    assert.equal(g["8"]!.inputs.prompt, NEGATIVE_12, `${file} 节点 8 必须是调参台 12 词负向`);
   }
-
-  const a = buildQ35NsfwNegative("1girl, shiny_skin, completely_nude, comic");
-  assert.ok(!a.includes("shiny skin"), a);
-  assert.ok(!a.includes("comic"), a);
-  for (const kept of ["pubic hair", "old", "early", "sketch"]) assert.ok(a.includes(kept), `${kept} 应保留：${a}`);
-
-  const c = buildQ35NsfwNegative("1girl, sketch, monochrome, nude");
-  assert.ok(!c.includes("sketch"), c);
-  for (const kept of ["comic", "shiny skin"]) assert.ok(c.includes(kept), `${kept} 应保留：${c}`);
-});
-
-test("Q35 NSFW 槽位：SFW 原样返回；NSFW 剥 explicit、无 description 时 pos 并入正文（尾压恒在最后）、role.inject 参与冲突避让、调用方 promptProfile 覆盖默认", () => {
-  const sfw = resolveQ35NsfwSlots({ prompt: "1girl, solo", description: "Golden sunlight.", body: ["1girl, solo"], pos: "sunset" });
-  assert.equal(sfw.active, false);
-  assert.deepEqual(sfw.body, ["1girl, solo"]);
-  assert.equal(sfw.pos, "sunset");
-  assert.deepEqual(sfw.afterSuffix, []);
-  assert.equal(sfw.promptProfile, undefined);
-  const sfwNoDesc = resolveQ35NsfwSlots({ prompt: "1girl, solo", description: "", body: ["1girl, solo"], pos: "sunset" });
-  assert.deepEqual(sfwNoDesc.afterSuffix, ["sunset"], "SFW 无 description 时 pos 仍走 afterSuffix");
-
-  const nsfw = resolveQ35NsfwSlots({
-    nsfw: true,
-    prompt: "explicit, 1girl, completely nude",
-    description: "",
-    body: ["explicit, 1girl, completely nude"],
-    pos: "explicit, sunlight",
-  });
-  assert.equal(nsfw.active, true);
-  assert.deepEqual(nsfw.body, ["1girl, completely nude", "sunlight"], "pos 并入正文 → 落在 styleSuffix 之前");
-  assert.equal(nsfw.pos, undefined);
-  assert.deepEqual(nsfw.afterSuffix, []);
-  assert.equal(nsfw.promptProfile?.qualityPrefix, "");
-  assert.equal(nsfw.promptProfile?.styleSuffix, Q35_NSFW_STYLE_SUFFIX);
-
-  const withDesc = resolveQ35NsfwSlots({
-    nsfw: true,
-    prompt: "explicit, 1girl, completely nude",
-    description: "On a bed.",
-    body: ["explicit, 1girl, completely nude"],
-    pos: "explicit, sunlight",
-  });
-  assert.deepEqual(withDesc.body, ["1girl, completely nude"]);
-  assert.equal(withDesc.pos, "sunlight", "有 description 时 pos 留在 tag 区（Description: 之前）");
-  assert.deepEqual(withDesc.afterSuffix, []);
-
-  const guarded = resolveQ35NsfwSlots({
-    nsfw: true,
-    prompt: "1girl, completely nude",
-    description: "",
-    body: ["1girl, completely nude"],
-    roleInject: "shiny_skin",
-  });
-  assert.ok(!String(guarded.promptProfile?.negativeBaseline).includes("shiny skin"), "role.inject 的 shiny skin 不得被负向对抗");
-
-  const overridden = resolveQ35NsfwProfile({
-    nsfw: true,
-    prompt: "1girl, completely nude",
-    promptProfile: { qualityPrefix: "custom_pre", negativeBaseline: "custom_neg" },
-  });
-  assert.equal(overridden.active, true);
-  assert.equal(overridden.promptProfile?.qualityPrefix, "custom_pre");
-  assert.equal(overridden.promptProfile?.negativeBaseline, "custom_neg");
-  assert.equal(overridden.promptProfile?.styleSuffix, Q35_NSFW_STYLE_SUFFIX, "未定义的字段仍走 Q35 NSFW 默认");
-});
-
-test("双模式切换：NSFW 激活时（显式 nsfw:true 或核心 tag 回落）Q35 剥 explicit、丢默认画质前缀、挂平涂尾压并换去油负向；nsfw:false 强制 SFW 零漂移", () => {
-  const base = { mode: "single" as const, fast: false, hd: false, width: 1200, height: 1600 };
-  const sfw = anima38bQ35Backend.buildGraph({ ...base, prompt: "1girl, smile" }).graph;
-  assert.equal(sfw["7"]!.inputs.prompt, pos("1girl, smile"), "默认 SFW 逐字不变");
-  assert.equal(sfw["8"]!.inputs.prompt, neg(), "SFW 负向沿用该档 JSON 基线");
-
-  const auto = anima38bQ35Backend.buildGraph({ ...base, prompt: "explicit, 1girl, completely nude, bed" }).graph;
-  assert.equal(auto["7"]!.inputs.prompt, "1girl, completely nude, bed, flat colors, masterpiece, absurdres");
-  assert.equal(auto["8"]!.inputs.prompt, [...Q35_NSFW_NEGATIVE_TOKENS].join(", "));
-
-  const forced = anima38bQ35Backend.buildGraph({ ...base, nsfw: true, prompt: "1girl, smile" }).graph;
-  assert.equal(forced["7"]!.inputs.prompt, "1girl, smile, flat colors, masterpiece, absurdres");
-  assert.equal(forced["8"]!.inputs.prompt, [...Q35_NSFW_NEGATIVE_TOKENS].join(", "));
-
-  const off = anima38bQ35Backend.buildGraph({ ...base, nsfw: false, prompt: "explicit, 1girl, completely nude, bed" }).graph;
-  assert.equal(off["7"]!.inputs.prompt, pos("explicit, 1girl, completely nude, bed"), "nsfw:false 强制保持 SFW");
-  assert.equal(off["8"]!.inputs.prompt, neg());
-});
-
-test("双模式槽位：NSFW 下 pos 直通词与 role.inject 参与冲突避让、Description: 恒在 styleSuffix 之前、neg 直通词追加在去油负向之后", () => {
-  const base = { mode: "single" as const, fast: false, hd: false, width: 1200, height: 1600 };
-  const withDesc = anima38bQ35Backend.buildGraph({
-    ...base,
-    nsfw: true,
-    prompt: "explicit, 1girl, completely nude",
-    description: "On a bed.",
-    pos: "explicit, sunlight",
-    neg: "extra_bad",
-    role: { inject: "shiny_skin, claude_girl" },
+  // nsfw 参数面已彻底回撤：云端白名单 / /draw-direct 白名单 / resolveDrawRequest 均不再收该键
+  assert.equal(DRAW_DIRECT_ALLOWED_KEYS.has("nsfw"), false);
+  assert.equal((pickCloudDrawArgs({ prompt: "1girl", nsfw: true }, {}) as Record<string, unknown>).nsfw, undefined, "云端白名单不再收 nsfw");
+  const resolved = resolveDrawRequest({ prompt: "1girl, solo", model: "DeltaMix 3.8B Q35 V6" }, PREPARE_OPTS) as Record<string, unknown>;
+  assert.ok(!Object.hasOwn(resolved, "nsfw"), "resolved 不得出现 nsfw 键");
+  // 运行时零 NSFW 覆盖：任意 R18 tag 都逐字按该档 JSON 渲染（不剥 explicit、不换尾压、不换负向）
+  const r18 = anima38bQ35Backend.buildGraph({
+    mode: "single", fast: false, hd: false, prompt: "explicit, 1girl, completely nude, bed", width: 1200, height: 1600,
   }).graph;
-  const p = String(withDesc["7"]!.inputs.prompt);
-  assert.ok(!p.includes("explicit"), p);
-  assert.ok(p.endsWith("Description: On a bed. flat colors, masterpiece, absurdres"), p);
-  assert.ok(p.indexOf("sunlight") < p.indexOf("Description:"), p);
-  assert.ok(p.indexOf("shiny_skin") < p.indexOf("Description:"), p);
-  const n = String(withDesc["8"]!.inputs.prompt);
-  assert.ok(!n.includes("shiny skin"), n);
-  assert.ok(n.startsWith("worst quality, low quality"), n);
-  assert.ok(n.endsWith(", extra_bad"), n);
-
-  const noDesc = anima38bQ35Backend.buildGraph({ ...base, nsfw: true, prompt: "1girl, completely nude", pos: "explicit, sunlight" }).graph;
-  const p2 = String(noDesc["7"]!.inputs.prompt);
-  assert.ok(!p2.includes("explicit"), p2);
-  assert.ok(p2.endsWith(", sunlight, flat colors, masterpiece, absurdres"), p2);
-});
-
-test("nsfw 开关端到端：resolveDrawRequest 保留布尔值并透传给后端、非布尔值抛 draw_nsfw、云端 pickCloudDrawArgs 把 null 归一为省略", () => {
-  const opts = { messages: {}, animaOnly: true, allowRef: false } as const;
-  const resolved = resolveDrawRequest({ prompt: "1girl, solo", nsfw: true, model: "DeltaMix 3.8B Q35 V6" }, opts);
-  assert.equal(resolved.nsfw, true);
-  const g = buildDrawGraph(resolved).graph;
-  assert.equal(String(g["7"]!.inputs.prompt), "1girl, solo, flat colors, masterpiece, absurdres");
-  assert.equal(String(g["8"]!.inputs.prompt), [...Q35_NSFW_NEGATIVE_TOKENS].join(", "));
-
-  const off = resolveDrawRequest({ prompt: "1girl, solo", nsfw: false, model: "DeltaMix 3.8B Q35 V6" }, opts);
-  assert.equal(off.nsfw, false);
-  assert.equal(String(buildDrawGraph(off).graph["7"]!.inputs.prompt), pos("1girl, solo"), "nsfw:false 逐字保持 SFW");
-
-  const omitted = resolveDrawRequest({ prompt: "1girl, solo", model: "DeltaMix 3.8B Q35 V6" }, opts);
-  assert.ok(!Object.hasOwn(omitted, "nsfw"), "未传 nsfw 时不得凭空出现该键");
-
-  assert.throws(
-    () => resolveDrawRequest({ prompt: "1girl, solo", nsfw: "yes" as unknown as boolean, model: "DeltaMix 3.8B Q35 V6" }, opts),
-    /draw_nsfw/,
-  );
-
-  assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: null }, {}).nsfw, undefined);
-  assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: true }, {}).nsfw, true);
-  assert.equal(pickCloudDrawArgs({ prompt: "1girl", nsfw: false }, {}).nsfw, false);
-});
-
-test("nsfw 形态闸：validateDrawArgs 负责校验（null 视同未传、非布尔抛 draw_nsfw），resolveDrawRequest 只在布尔时写入", () => {
-  const opts = { messages: {}, animaOnly: true, allowRef: false } as const;
-  assert.doesNotThrow(() => validateDrawArgs({ prompt: "1girl, solo", nsfw: null as unknown as boolean }, {}));
-  assert.throws(() => validateDrawArgs({ prompt: "1girl, solo", nsfw: "yes" as unknown as boolean }, {}), /draw_nsfw/);
-
-  const resolved = resolveDrawRequest({ prompt: "1girl, solo", nsfw: null as unknown as boolean, model: "DeltaMix 3.8B Q35 V6" }, opts);
-  assert.equal(resolved.nsfw, undefined, "null 视同未传");
-  assert.ok(!Object.hasOwn(resolved, "nsfw"), "null 不得写入 nsfw 键");
-  assert.throws(
-    () => resolveDrawRequest({ prompt: "1girl, solo", nsfw: "yes" as unknown as boolean, model: "DeltaMix 3.8B Q35 V6" }, opts),
-    /draw_nsfw/,
-  );
-});
-
-test("Q35 NSFW 回落识别：连字符归一 + nude / naked 非人体短语负向前瞻不误触；doggy-style / doggystyle / cowgirl position 正确触发", () => {
-  for (const description of [
-    "A girl wears a nude-colored dress.",
-    "She applies nude-toned makeup.",
-    "Close-up of nude lips.",
-    "Naked branches stretch over the road.",
-  ]) {
-    assert.equal(isQ35NsfwRequest({ prompt: "1girl, solo", description }), false, description);
-  }
-  for (const prompt of ["1girl, doggy-style", "1girl, doggystyle", "1girl, cowgirl position"]) {
-    assert.equal(isQ35NsfwRequest({ prompt }), true, prompt);
-  }
-});
-
-test("Q35 NSFW 去油负向：pubic hair / shiny skin 冲突词在正向命中时被摘掉", () => {
-  const neg = buildQ35NsfwNegative("1girl, pubic_hair, shiny_skin, sex");
-  assert.ok(!neg.includes("pubic hair"), neg);
-  assert.ok(!neg.includes("shiny skin"), neg);
-  for (const kept of ["worst quality", "old", "comic"]) assert.ok(neg.includes(kept), `${kept} 应保留：${neg}`);
-});
-
-test("Q35 NSFW 剥 explicit：严格括号配对，半边括号段零破坏", () => {
-  const out = stripExplicitRatingTag("(explicit, completely nude:1.1), (sex, explicit), (explicit:1.2), explicit, 1girl");
-  assert.ok(out.includes("(explicit, completely nude:1.1)"), out);
-  assert.ok(out.includes("(sex, explicit)"), out);
-  assert.ok(!out.includes("(explicit:1.2)"), out);
-  assert.ok(!/(^|,\s*)explicit(,|$)/.test(out), out);
-  assert.ok(out.includes("1girl"), out);
-});
-
-test("/draw-direct 直通参数：白名单放行 nsfw 且保留 false", () => {
-  assert.equal(DRAW_DIRECT_ALLOWED_KEYS.has("nsfw"), true);
-  assert.equal(pickDrawDirectArgs({ model: "DeltaMix 3.8B Q35 V6", nsfw: false }).nsfw, false);
+  assert.equal(r18["7"]!.inputs.prompt, pos("explicit, 1girl, completely nude, bed"));
+  assert.equal(r18["8"]!.inputs.prompt, neg());
 });

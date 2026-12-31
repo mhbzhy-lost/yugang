@@ -92,10 +92,6 @@
         "type": "boolean",
         "description": "快速模式（仅单管线，与 hd、characters 互斥）"
       },
-      "nsfw": {
-        "type": "boolean",
-        "description": "可选：仅裸露 / 露点 / 性行为等 R18 画面传 true（供支持双模式的底模切换 NSFW 去油配置）；日常 SFW 与泳装轻度擦边省略"
-      },
       "framing": {
         "type": "string",
         "enum": ["normal", "wide", "very_wide"],

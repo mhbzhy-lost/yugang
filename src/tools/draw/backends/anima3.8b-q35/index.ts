@@ -2,9 +2,9 @@
  * DeltaMix 3.8B Q35 V6 独立后端（anima3.8b-q35）：`DeltaMix 3.8 1.1 V6.safetensors` + Qwen 3.5 4B（Q35 V3 节点链路）。
  *
  * 「3 份显式 WYSIWYG 0-LoRA JSON + 极薄动态注入器」（参考 krea2 的 3 份结构：无 multi-*.json、无角色卡）：
- * - `single-fast.json`：<20s 实测档（912×1216 + Sage 19.29s）。Stage 1 32 步 cfg 4.5 → 1.2×（scale_by 0.3 固定）Stage 2a 12 步 cfg 4.5
- *   denoise 0.35 → 28 VAEDecode → 9 PreviewImage；无 FaceDetailer。运行时 `mode === "fast"` 以 `fitFastBaseSize(w, h, 912 * 1216)`
- *   等比压画布（≈1.11 MP、16 对齐），Stage 2a 不做动态倍率改写；
+ * - `single-fast.json`：**仅 Stage 1**（无 Stage 2a 放大重绘、无 FaceDetailer）。912×1216 + Sage，11 KSampler（32 步 cfg 4.5 er_sde beta denoise 1）
+ *   → 14 VAEDecode → 9 PreviewImage（直连 `["14", 0]`）；运行时 `mode === "fast"` 以 `fitFastBaseSize(w, h, 912 * 1216)` 等比压画布
+ *   （≈1.11 MP、16 对齐），且不做任何 Stage 2a 倍率 / 种子注入；
  * - `single.json`：复用 V8 分辨率体系（`RATIO_SIZES` 同 anima3.8b，3:4 = 1200×1600）与 V8 Stage 2a 配置（1.4× 20 步 cfg 3 denoise 0.32，
  *   运行时按 `pickStage2aScaleByLongEdge` 动态选 1.4 / 1.3 / 1.2）+ 210/211/213 条件式远景修脸（18 步 cfg 3 denoise 0.34）→ 38 SaveImage；
  *   Stage 1 40 步 cfg 4.5；
@@ -13,9 +13,10 @@
  * 三档编码链完全一致（与用户 Web 调参输出逐字段一致）：1 UNETLoader（BF16）→ 2 AnimaQ35V3ClipLoader（qwen35_4b + Native 0.6 + q4b strong
  * + qwen_3_06b_base）→ 3 VAELoader（qwen_image_vae）→ 4 AnimaQ35V3Attach（anima_connector_only）→ 7 / 8 AnimaQ35V3Prompt（文本键为 `inputs.prompt`，
  * model 恒接 4）；fast / single 在 4 之后挂 901 PatchSageAttention（sage）供 11 / 27 / 213 采样；hd 直连 4。全档不挂 902 AnimaFirstBlockCache、
- * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。正负向词同样以各档工作流 JSON 的节点 7 / 8 `inputs.prompt` 为唯一事实源（完整 WYSIWYG、可直接执行）：
- * 本文件零字面量，`validateAnimaQ35Template` 只守结构契约（7 连线正确且非空含 `{{PROMPT}}`、不含 `{{LAYOUT_PROMPT}}`；8 连线正确且为不含
- * `{{PROMPT}}` 的任意字符串），三档互不要求一致，调任意一档或三档的正负词只改对应 `single*.json`，零 TS / 零测试改动（改完重启生效）。
+ * 不挂 101 HaDeS、不挂 ModelSamplingAuraFlow。正负向词以各档工作流 JSON 的节点 7 / 8 `inputs.prompt` 为唯一事实源（完整 WYSIWYG、可直接执行）：
+ * **不分 SFW / NSFW 动态双模式**——节点 7 是纯 `{{PROMPT}}` 占位符（零前缀、零尾缀），节点 8 是静态负向基线，TS 层只做花括号替换、零正负向词字面量；
+ * `validateAnimaQ35Template` 只守结构契约（7 连线正确且非空含 `{{PROMPT}}`、不含 `{{LAYOUT_PROMPT}}`；8 连线正确且为不含 `{{PROMPT}}` 的任意字符串），
+ * 三档互不要求一致，调任意一档或三档的正负词只改对应 `single*.json`，零 TS / 零测试改动（改完重启生效）。
  *
  * 静态采样参数、加速节点与默认正负向槽位均以 JSON 为唯一事实源；本文件仅填充运行时变量（prompt / description 双槽 / seed / 尺寸 / LoRA / ref / pos / neg 直通词），
  * 严禁 import 其它后端目录。
@@ -43,7 +44,6 @@ import {
   stripRoleSubjectTags,
 } from "../anima-primitives.ts";
 import type { DrawBackend, DrawBuildRequest, DrawBuiltGraph, DrawRatio } from "../types.ts";
-import { resolveQ35NsfwSlots } from "./nsfw.ts";
 
 export interface AnimaQ35Templates {
   readonly singleFast: Graph;
@@ -110,7 +110,7 @@ const STAGE2A_CONTRACT: ReadonlyArray<readonly [string, string]> = [
   ["24", "VAEEncode"], ["27", "KSampler"], ["28", "VAEDecode"],
 ];
 const SINGLE_FAST_CONTRACT: ReadonlyArray<readonly [string, string]> = [
-  ...ENCODER_CONTRACT, [SAGE_ATTENTION_NODE_ID, "PatchSageAttention"], ...STAGE2A_CONTRACT, [PREVIEW_NODE_ID, "PreviewImage"],
+  ...ENCODER_CONTRACT, [SAGE_ATTENTION_NODE_ID, "PatchSageAttention"], [STAGE1_DECODE_NODE_ID, "VAEDecode"], [PREVIEW_NODE_ID, "PreviewImage"],
 ];
 const SINGLE_CONTRACT: ReadonlyArray<readonly [string, string]> = [
   ...ENCODER_CONTRACT, [SAGE_ATTENTION_NODE_ID, "PatchSageAttention"], ...STAGE2A_CONTRACT,
@@ -242,7 +242,8 @@ export function validateAnimaQ35Template(g: Graph, variant: AnimaQ35Variant, exp
   assertNoBannedNodes(g, name, STATIC_BANNED_CLASS_TYPES);
   if (!variant.fast && g[PREVIEW_NODE_ID] !== undefined) throw mismatch(name, `node ${PREVIEW_NODE_ID} PreviewImage must be removed`);
   if (variant.fast) {
-    for (const id of ["210", FACE_RANGE_NODE_ID, FACE_DETAILER_NODE_ID, SAVE_IMAGE_NODE_ID]) {
+    const stage2aOrDetailer = [UPSCALE_MODEL_NODE_ID, UPSCALE_IMAGE_NODE_ID, STAGE2A_SCALE_NODE_ID, STAGE2A_ENCODE_NODE_ID, STAGE2_SAMPLER_NODE_ID, STAGE2_DECODE_NODE_ID, "210", FACE_RANGE_NODE_ID, FACE_DETAILER_NODE_ID, SAVE_IMAGE_NODE_ID];
+    for (const id of stage2aOrDetailer) {
       if (g[id] !== undefined) throw mismatch(name, `node ${id} must be removed (single-fast)`);
     }
   }
@@ -307,35 +308,35 @@ export function validateAnimaQ35Template(g: Graph, variant: AnimaQ35Variant, exp
     denoise: 1,
   });
   expectInputs(g, name, STAGE1_DECODE_NODE_ID, "VAEDecode", { samples: [K_SAMPLER_NODE_ID, 0], vae: [VAE_NODE_ID, 0] });
-  expectInputs(g, name, UPSCALE_MODEL_NODE_ID, "UpscaleModelLoader", {
-    model_name: variant.fast ? "4x-AnimeSharp.safetensors" : "4x_IllustrationJaNai_V1_DAT2_190k.pth",
-  });
-  expectInputs(g, name, UPSCALE_IMAGE_NODE_ID, "ImageUpscaleWithModel", {
-    upscale_model: [UPSCALE_MODEL_NODE_ID, 0],
-    image: [STAGE1_DECODE_NODE_ID, 0],
-  });
-  expectInputs(g, name, STAGE2A_SCALE_NODE_ID, "ImageScaleBy", {
-    image: [UPSCALE_IMAGE_NODE_ID, 0],
-    upscale_method: "lanczos",
-    scale_by: variant.fast ? FAST_STAGE2A_SCALE / 4 : 0.35,
-  });
-  expectInputs(g, name, STAGE2A_ENCODE_NODE_ID, "VAEEncode", { pixels: [STAGE2A_SCALE_NODE_ID, 0], vae: [VAE_NODE_ID, 0] });
-  expectInputs(g, name, STAGE2_SAMPLER_NODE_ID, "KSampler", {
-    model: samplerModel,
-    positive: [POSITIVE_NODE_ID, 0],
-    negative: [NEGATIVE_NODE_ID, 0],
-    latent_image: [STAGE2A_ENCODE_NODE_ID, 0],
-    steps: variant.fast ? 12 : 20,
-    cfg: variant.fast ? 4.5 : 3,
-    sampler_name: "er_sde",
-    scheduler: "beta",
-    denoise: variant.fast ? 0.35 : 0.32,
-  });
-  expectInputs(g, name, STAGE2_DECODE_NODE_ID, "VAEDecode", { samples: [STAGE2_SAMPLER_NODE_ID, 0], vae: [VAE_NODE_ID, 0] });
-  if (Number(g[STAGE2_SAMPLER_NODE_ID]?.inputs.denoise) > 0.4) throw mismatch(name, "Stage 2a denoise > 0.40");
+  if (!variant.fast) {
+    expectInputs(g, name, UPSCALE_MODEL_NODE_ID, "UpscaleModelLoader", { model_name: "4x_IllustrationJaNai_V1_DAT2_190k.pth" });
+    expectInputs(g, name, UPSCALE_IMAGE_NODE_ID, "ImageUpscaleWithModel", {
+      upscale_model: [UPSCALE_MODEL_NODE_ID, 0],
+      image: [STAGE1_DECODE_NODE_ID, 0],
+    });
+    expectInputs(g, name, STAGE2A_SCALE_NODE_ID, "ImageScaleBy", {
+      image: [UPSCALE_IMAGE_NODE_ID, 0],
+      upscale_method: "lanczos",
+      scale_by: 0.35,
+    });
+    expectInputs(g, name, STAGE2A_ENCODE_NODE_ID, "VAEEncode", { pixels: [STAGE2A_SCALE_NODE_ID, 0], vae: [VAE_NODE_ID, 0] });
+    expectInputs(g, name, STAGE2_SAMPLER_NODE_ID, "KSampler", {
+      model: samplerModel,
+      positive: [POSITIVE_NODE_ID, 0],
+      negative: [NEGATIVE_NODE_ID, 0],
+      latent_image: [STAGE2A_ENCODE_NODE_ID, 0],
+      steps: 20,
+      cfg: 3,
+      sampler_name: "er_sde",
+      scheduler: "beta",
+      denoise: 0.32,
+    });
+    expectInputs(g, name, STAGE2_DECODE_NODE_ID, "VAEDecode", { samples: [STAGE2_SAMPLER_NODE_ID, 0], vae: [VAE_NODE_ID, 0] });
+    if (Number(g[STAGE2_SAMPLER_NODE_ID]?.inputs.denoise) > 0.4) throw mismatch(name, "Stage 2a denoise > 0.40");
+  }
 
   if (variant.fast) {
-    expectInputs(g, name, PREVIEW_NODE_ID, "PreviewImage", { images: [STAGE2_DECODE_NODE_ID, 0] });
+    expectInputs(g, name, PREVIEW_NODE_ID, "PreviewImage", { images: [STAGE1_DECODE_NODE_ID, 0] });
   } else {
     expectInputs(g, name, "210", "UltralyticsDetectorProvider", { model_name: "bbox/face_yolov8m.pt" });
     expectInputs(g, name, FACE_RANGE_NODE_ID, "SEGSRangeFilterDetailerHookProvider", { target: "area(=w*h)", mode: true, min_value: 0 });
@@ -373,7 +374,11 @@ export function validateAnimaQ35Template(g: Graph, variant: AnimaQ35Variant, exp
     .filter(([, node]) => node.class_type === "KSampler")
     .map(([id]) => id)
     .sort((a, b) => Number(a) - Number(b));
-  if (samplers.length !== 2 || samplers[0] !== K_SAMPLER_NODE_ID || samplers[1] !== STAGE2_SAMPLER_NODE_ID) {
+  if (variant.fast) {
+    if (samplers.length !== 1 || samplers[0] !== K_SAMPLER_NODE_ID) {
+      throw mismatch(name, `exactly one KSampler (${K_SAMPLER_NODE_ID}) expected, got [${samplers.join(", ")}]`);
+    }
+  } else if (samplers.length !== 2 || samplers[0] !== K_SAMPLER_NODE_ID || samplers[1] !== STAGE2_SAMPLER_NODE_ID) {
     throw mismatch(name, `exactly two KSamplers (${K_SAMPLER_NODE_ID}, ${STAGE2_SAMPLER_NODE_ID}) expected, got [${samplers.join(", ")}]`);
   }
   validateModelChain(g, variant);
@@ -473,40 +478,36 @@ function descriptionTextOf(request: DrawBuildRequest): string {
 }
 
 /**
- * 正负向槽位渲染（`inputs.prompt`）：沿用当前克隆图里该档 JSON 自己的模板（7 含 {{PROMPT}} 的正向模板，8 负向基线），只替换运行时变量并透传 pos / neg 直通词与 promptProfile。
+ * 正负向槽位渲染（`inputs.prompt`）：沿用当前克隆图里该档 JSON 自己的模板（7 是纯 `{{PROMPT}}` 占位符，8 是静态负向基线），只做花括号替换并透传 pos / neg 直通词与调用方显式传入的 promptProfile。
  * 双槽：`request.description` 非空时 `Description: <description>` 是正文最后一段（`, ` 衔接，tag 区含 role.inject 在它之前），pos 直通词先并入 tag 区。
  */
 function renderTextSlots(g: Graph, request: DrawBuildRequest, body: readonly (string | undefined)[]): void {
   const description = descriptionTextOf(request);
-  const slots = resolveQ35NsfwSlots({ nsfw: request.nsfw, prompt: request.prompt, description, body, pos: request.pos, roleInject: request.role?.inject, promptProfile: request.promptProfile });
-  g[POSITIVE_NODE_ID].inputs.prompt = renderPromptTemplate(
-    String(g[POSITIVE_NODE_ID].inputs.prompt),
-    description ? appendDescriptionSegment([...slots.body, slots.pos], description) : slots.body,
-    {
-      stripScoreTags: slots.promptProfile?.stripScoreTags,
-      prefixOverride: slots.promptProfile?.qualityPrefix,
-      suffixOverride: slots.promptProfile?.styleSuffix,
-      afterSuffix: slots.afterSuffix,
-    },
-  );
+  const profile = request.promptProfile;
+  const segments = description ? appendDescriptionSegment([...body, request.pos], description) : [...body, request.pos];
+  g[POSITIVE_NODE_ID].inputs.prompt = renderPromptTemplate(String(g[POSITIVE_NODE_ID].inputs.prompt), segments, {
+    stripScoreTags: profile?.stripScoreTags,
+    prefixOverride: profile?.qualityPrefix,
+    suffixOverride: profile?.styleSuffix,
+  });
   g[NEGATIVE_NODE_ID].inputs.prompt = renderNegativeTemplate(String(g[NEGATIVE_NODE_ID].inputs.prompt), {
-    overrideBase: slots.promptProfile?.negativeBaseline,
+    overrideBase: profile?.negativeBaseline,
     neg: request.neg,
-    stripScoreTags: slots.promptProfile?.stripScoreTags,
+    stripScoreTags: profile?.stripScoreTags,
   });
 }
 
-/** 画布 / 种子 / Stage 2a 倍率 / 远景修脸面积注入：fast 固定 1.2×（scale_by 0.3）；single / hd 按 V8 长边动态选 1.4 / 1.3 / 1.2。 */
+/** 画布 / 种子 / Stage 2a 倍率 / 远景修脸面积注入：Stage 2a 倍率与种子仅在非 fast（存在 23 / 27 节点）时写入，single / hd 按 V8 长边动态选 1.4 / 1.3 / 1.2。 */
 function applyCanvas(g: Graph, request: DrawBuildRequest, canvas: readonly [number, number], fast: boolean): void {
   const [width, height] = canvas;
   const stage2aScale = fast ? FAST_STAGE2A_SCALE : pickStage2aScaleByLongEdge(width, height);
-  g[STAGE2A_SCALE_NODE_ID].inputs.scale_by = stage2aScale / 4;
+  if (g[STAGE2A_SCALE_NODE_ID]) g[STAGE2A_SCALE_NODE_ID].inputs.scale_by = stage2aScale / 4;
   if (g[EMPTY_LATENT_NODE_ID]) {
     g[EMPTY_LATENT_NODE_ID].inputs.width = width;
     g[EMPTY_LATENT_NODE_ID].inputs.height = height;
   }
   g[K_SAMPLER_NODE_ID].inputs.seed = nextSeed(request);
-  g[STAGE2_SAMPLER_NODE_ID].inputs.seed = randomBytes(4).readUInt32BE(0);
+  if (g[STAGE2_SAMPLER_NODE_ID]) g[STAGE2_SAMPLER_NODE_ID].inputs.seed = randomBytes(4).readUInt32BE(0);
   if (g[FACE_DETAILER_NODE_ID]) {
     g[FACE_DETAILER_NODE_ID].inputs.seed = randomBytes(4).readUInt32BE(0);
     g[FACE_RANGE_NODE_ID].inputs.max_value = remoteFaceMaxArea(Math.round(width * stage2aScale), Math.round(height * stage2aScale));
@@ -540,7 +541,7 @@ function renderDirectBody(request: DrawBuildRequest): readonly (string | undefin
     : [joinPromptSegments([promptText, roleInject])];
 }
 
-/** fast 注入器：克隆 single-fast.json，画布压到 912×1216 面积、Stage 2a 固定 1.2×；输出仍为 9 PreviewImage（temp）。 */
+/** fast 注入器：克隆 single-fast.json（仅 Stage 1），画布压到 912×1216 面积；输出为 9 PreviewImage（temp，直连 14 VAEDecode）。 */
 function buildFastGraph(request: DrawBuildRequest, modelFile: string): Graph {
   const g = cloneTemplate(request, modelFile, { fast: true, hd: false });
   renderTextSlots(g, request, renderDirectBody(request));
@@ -568,7 +569,9 @@ function buildRefGraph(request: DrawBuildRequest, modelFile: string): Graph {
   g[K_SAMPLER_NODE_ID].inputs.latent_image = [REF_VAE_ENCODE_NODE_ID, 0];
   g[K_SAMPLER_NODE_ID].inputs.denoise = request.refStrength ?? DEFAULT_REF_STRENGTH;
   delete g[SAVE_IMAGE_NODE_ID];
-  const finalImage = g[HD_SCALE_NODE_ID] ? HD_SCALE_NODE_ID : g[FACE_DETAILER_NODE_ID] ? FACE_DETAILER_NODE_ID : STAGE2_DECODE_NODE_ID;
+  const finalImage = g[HD_SCALE_NODE_ID] ? HD_SCALE_NODE_ID
+    : g[FACE_DETAILER_NODE_ID] ? FACE_DETAILER_NODE_ID
+      : g[STAGE2_DECODE_NODE_ID] ? STAGE2_DECODE_NODE_ID : STAGE1_DECODE_NODE_ID;
   g[PREVIEW_NODE_ID] = { class_type: "PreviewImage", inputs: { images: [finalImage, 0] } };
   return g;
 }

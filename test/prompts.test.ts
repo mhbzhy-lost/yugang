@@ -412,6 +412,9 @@ test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是
   assert.match(q35Guide, /空间方位/);
   assert.match(q35Guide, /严禁使用模糊代词/);
   assert.match(q35Guide, /512 token/);
+  assert.match(q35Guide, /35–60 词/);
+  assert.doesNotMatch(q35Guide, /nsfw: true/);
+  assert.doesNotMatch(q35Guide, /flat colors, masterpiece, absurdres/);
   assert.ok(keys.includes("DeltaMix 3.8B V8"), "缺 DeltaMix 3.8B V8 的专属指南");
   const v8Guide = guides["DeltaMix 3.8B V8"]!;
   assert.match(v8Guide, /Qwen3 0\.6B/);
@@ -480,12 +483,12 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
   const props = schema.parameters?.properties ?? {};
   // 角色部件为 clothes / shoes 两个干净标量（outfit / variant 已下线）
-  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "nsfw", "ratio", "shoes", "style"]);
-  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"], ["nsfw", "boolean"]] as const) {
+  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "ratio", "shoes", "style"]);
+  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"]] as const) {
     assert.equal(props[key]?.type, type, `/draw-direct Schema 的 ${key} 必须是 ${type}`);
     assert.equal(Object.hasOwn(props[key]!, "anyOf"), false);
   }
-  for (const forbidden of ["prompt", "characters", "ref", "layout", "framing", "spacing", "placement"]) {
+  for (const forbidden of ["prompt", "characters", "ref", "layout", "framing", "spacing", "placement", "nsfw"]) {
     assert.equal(Object.hasOwn(props, forbidden), false, `/draw-direct Schema 不得包含 ${forbidden}`);
   }
   assert.equal((schema.parameters?.required ?? []).includes("prompt"), false);
@@ -501,7 +504,7 @@ test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含
   assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
-test("云端画师 agents/draw 经 loadAgentBundle 装配：13 键直传（含可选 description、角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes）+ 前置 tags / look / search；底模写法段与角色卡库按当前底模由 prompt/frames/draw-backend-*.md 动态装配；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
+test("云端画师 agents/draw 经 loadAgentBundle 装配：12 键直传（含可选 description、角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes，无 nsfw）+ 前置 tags / look / search；底模写法段与角色卡库按当前底模由 prompt/frames/draw-backend-*.md 动态装配；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
   const prompts = loadPrompts(PROMPTS);
   // 旧二级规划器退役：PromptSet 不再有 drawer 具名字段，旧规划器提示词目录已删除；meme-ingest 不再有 Context-Fork 模板
   for (const key of ["drawer", "drawerRetry", "drawerToolSchema"]) assert.equal(Object.hasOwn(prompts, key), false, `PromptSet.${key} 应已随旧规划器退役移除`);
@@ -549,8 +552,8 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：13 键直传（含�
   assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
   assert.ok(schema.parameters && schema.parameters.properties);
   // 11 键 + reset：拍平后画师自己写双轨参数；prompt 必填，默认双轨底模下 layout_prompt 由内核校验必填；description 为可选自然语言区
-  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "nsfw", "prompt", "ratio", "ref", "reset", "shoes"]);
-  assert.equal(schema.parameters.properties.nsfw?.type, "boolean");
+  assert.deepEqual(Object.keys(schema.parameters.properties).sort(), ["character", "characters", "clothes", "description", "fast", "hd", "layout_prompt", "prompt", "ratio", "ref", "reset", "shoes"]);
+  assert.equal(Object.hasOwn(schema.parameters.properties, "nsfw"), false, "nsfw 开关已回撤");
   assert.deepEqual(schema.parameters.required, ["prompt"]);
   assert.equal(schema.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(schema.parameters.properties, "model"), false);

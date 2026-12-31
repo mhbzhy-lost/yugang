@@ -237,6 +237,11 @@ test("全量显式工作流 JSON 守卫：按 capabilities 推导的精确文件
       if (isChat) {
         assert.equal(g["72"], undefined, `${id}/${file} 单阶段 chat 不得含 Stage 2a 节点 72`);
         assert.equal(g["27"], undefined, `${id}/${file} 单阶段 chat 不得含 Stage 2a 节点 27`);
+      } else if (id === "anima3.8b-q35" && isFast) {
+        // Q35 快速档仅 Stage 1：整条 Stage 2a 放大重绘链（21–28）已下线，无第二采样器
+        for (const nodeId of ["21", "22", "23", "24", "27", "28"]) {
+          assert.equal(g[nodeId], undefined, `${id}/${file} 仅 Stage 1 快速档不得含 Stage 2a 节点 ${nodeId}`);
+        }
       } else if (id !== "krea2") {
         const s2a = g["72"] ?? g["27"];
         assert.ok(s2a && Number(s2a.inputs.denoise) <= 0.4, `${id}/${file} Stage 2a denoise 超 0.40`);
