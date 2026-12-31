@@ -124,6 +124,7 @@ test("静态 system.md 与真实输入逐字对齐（吃满前缀缓存）：方
     "严禁自行输出 `directive` 或 `applied`",
     '"brevity"',
     '"dedup"',
+    "正文未涵盖的项勿填入",
   ]) {
     assert.ok(dirSection.includes(token), `directive 与 applied 段应包含 ${token}`);
   }
