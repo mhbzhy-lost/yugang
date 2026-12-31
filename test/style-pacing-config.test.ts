@@ -84,10 +84,11 @@ test("checkStylePacing：合法校验、凭据键拦截、非法模型键与越�
   assert.equal(checkStylePacing({ byModel: { "google-vertex": { token: "x" } } }).ok, false, "嵌套凭据键整块拒绝");
   assert.equal(checkStylePacing({ damping: 0.1 }).ok, false, "damping < 0.2 且无合法键");
   assert.equal(checkStylePacing({ damping: 3.5 }).ok, false, "damping > 3 且无合法键");
-  const partial = checkStylePacing({ enabled: true, unknownKey: 1, byModel: { "bad key": { enabled: false } } });
+  const partial = checkStylePacing({ enabled: true, unknownKey: 1, byModel: { "bad key": { enabled: false }, " google-vertex ": { damping: 1.1 } } });
   assert.equal(partial.ok, true);
   if (partial.ok) {
-    assert.ok((partial.problems?.length ?? 0) >= 2, "未知键与非法模型键告警并忽略");
+    assert.ok((partial.problems?.length ?? 0) >= 3, "未知键与非法/含空白模型键告警并忽略");
+    assert.ok(partial.problems?.some((p) => p.startsWith("stylePacing.byModel.bad key ")), "非法模型键告警必须带精确键路径前缀");
     assert.deepEqual(partial.value.byModel, {});
   }
 });
@@ -182,7 +183,7 @@ test("normalizeStylePacingSetPath 与 config 工具点路径支持含点号模�
     ["byModel", "zai-coding-cn/glm-5.3-flash"],
   );
 
-  writeFileSync(CONFIG_PATH, "{}");
+  writeFileSync(CONFIG_PATH, JSON.stringify({ stylePacing: { byModel: { "bad key": { enabled: false } } } }));
   const prompts = loadPrompts(PROMPT_ROOT);
   const manifests = loadToolManifests(join(REPO_ROOT, "src/tools"), { memeTags: [] });
   mergeToolMessages(manifests, prompts.messages);

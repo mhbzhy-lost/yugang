@@ -788,9 +788,13 @@ export function summarizePacingLog(fishLog: string | undefined): PacingIntervent
     const kind = PACING_LOG_RE.exec(raw)?.[1];
     if (kind !== undefined) {
       stats.freeBeats += 1;
-      if (/\bcatchphrase=suppress\b/.test(raw)) stats.catchphraseSuppress += 1;
-      if (kind === "short_opener" || kind === "tiny_deficit") stats.shortOpener += 1;
-      else if (kind === "concise_reply" || kind === "single_clause_deficit") stats.conciseReply += 1;
+      const appliedMatch = /\bapplied=(\S+)/.exec(raw);
+      const appliedTags = appliedMatch ? new Set(appliedMatch[1]!.split(",")) : undefined;
+      const brevityApplied = appliedTags === undefined || appliedTags.has("brevity");
+      const dedupApplied = appliedTags === undefined || appliedTags.has("dedup");
+      if (dedupApplied && /\bcatchphrase=suppress\b/.test(raw)) stats.catchphraseSuppress += 1;
+      if (brevityApplied && (kind === "short_opener" || kind === "tiny_deficit")) stats.shortOpener += 1;
+      else if (brevityApplied && (kind === "concise_reply" || kind === "single_clause_deficit")) stats.conciseReply += 1;
       else if (kind === "cooldown") stats.cooldown += 1;
     } else if (PACING_SPLIT_LOG_RE.test(raw)) {
       stats.splits += 1;

@@ -188,18 +188,17 @@ export function checkStylePacing(raw: unknown): FieldCheck<StylePacingConfig> {
       } else {
         let validModelCount = 0;
         for (const [pattern, rawOv] of entries) {
-          const trimmed = pattern.trim();
-          if (!MODEL_PATTERN_RE.test(trimmed)) {
-            problems.push(`stylePacing.byModel 含非法模型键「${pattern}」（仅支持 provider / provider/* / provider/modelId），已忽略`);
+          if (!MODEL_PATTERN_RE.test(pattern)) {
+            problems.push(`stylePacing.byModel.${pattern} 模型键非法（仅支持 provider / provider/* / provider/modelId），已忽略`);
             continue;
           }
           if (!isPlainObject(rawOv)) {
-            problems.push(`stylePacing.byModel.${trimmed} 必须是对象，已忽略`);
+            problems.push(`stylePacing.byModel.${pattern} 必须是对象，已忽略`);
             continue;
           }
-          const sub = parseOverrideFields(rawOv, `stylePacing.byModel.${trimmed}`, STYLE_PACING_MODEL_KEYS, problems);
+          const sub = parseOverrideFields(rawOv, `stylePacing.byModel.${pattern}`, STYLE_PACING_MODEL_KEYS, problems);
           if (sub.inputCount === 0 || sub.validCount > 0) {
-            byModel[trimmed] = sub.parsed;
+            byModel[pattern] = sub.parsed;
             validModelCount += 1;
           }
         }

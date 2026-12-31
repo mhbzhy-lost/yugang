@@ -54,6 +54,15 @@ test("ledger：recordSent 区分 casual/非 casual 计数且 ledgerCasualSentCou
   recordSent(convId, ["兼容默认"], 500, "g3", "b3");
   assert.equal("casual" in (l.recent.at(-1) ?? {}), false);
   assert.equal(ledgerCasualSentCount(l), beforeCasual + 1);
+
+  // 200 条滑窗淘汰回归（F-238b39d2686f）：预置 200 条无 casual 旧条目后再写入非自由拍，不得因淘汰队首导致 casualSentCount 倒退
+  const convEvict = "ledger-casual-evict-200";
+  const le = ledgerOf(convEvict);
+  for (let i = 0; i < 200; i += 1) le.recent.push({ text: `旧自由拍${i}`, at: 1000 + i });
+  assert.equal(ledgerCasualSentCount(le), 200);
+  recordSent(convEvict, ["非自由拍长排障"], 5000, "ge", "be", false);
+  assert.equal(le.recent.length, 200);
+  assert.equal(ledgerCasualSentCount(le), 200, "200 条滑窗淘汰不得导致 ledgerCasualSentCount 倒退");
 });
 
 test("ledger：recordVoiceSent、recordPromptTokens 与 resetPromptTokens 正常记录并忽略非法水位", () => {

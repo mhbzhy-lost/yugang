@@ -10,6 +10,7 @@ import { resolve, sep } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { chatSandboxRoot, effectiveSandboxRoot } from "../../channel/chat-sandbox.ts";
 import { validateOutbound } from "../../egress/policy.ts";
+import { isReplayModeAllowed, replayNow } from "../../app/replay-hooks.ts";
 import { ledgerOf, recordVoiceSent } from "../../egress/ledger.ts";
 import { stripVoiceTags, synthesizeToMedia } from "../../tts.ts";
 import { renderTemplate } from "../../prompt/index.ts";
@@ -106,9 +107,9 @@ export function createSayVoiceTool(manifest: ToolManifest, deps: ToolPackageDeps
         if (voicePath.startsWith(outRoot + sep)) rmSync(voicePath, { force: true });
         throw error;
       }
-      // 真正入队成功（入队失败会在上面删音频并抛出）：记录语音时间戳并把出站摘要交给宿主
+      // 真正入队成功（入队失败会在上面删音频并抛出）：记录语音时间戳（回放态与 say_words 同源用 replayNow）并把出站摘要交给宿主
       // 摘要只记剥离标签后的纯台词：标签是给 TTS 的控制符，不进上下文 / 长期记忆
-      recordVoiceSent(convKey, ts);
+      recordVoiceSent(convKey, isReplayModeAllowed() ? replayNow() : ts);
       noteSayEnqueued(deps, round, plainSpoken);
       // 消尾跳：出口成功即收束本轮；失败一律 throw（不 terminate）。
       return {

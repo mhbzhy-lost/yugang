@@ -530,6 +530,15 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       // 单一 Router 链路：节奏 / 去重信号只经 Router styleSignals -> directive 下发，Speaker 轮绝不直注机械提示
       const routerPlan = input.mustAnswer !== true ? pendingRouterPacing.get(chatKey) : undefined;
       if (routerPlan) pendingRouterPacing.delete(chatKey);
+      const beforeLedger = routerPlan ? ledgerOf(convKey) : undefined;
+      const beforeEgressMark = beforeLedger
+        ? {
+            total: ledgerSentCount(beforeLedger),
+            reactAt: beforeLedger.lastReact?.at,
+            memeAt: beforeLedger.lastMemeAt,
+            voiceAt: beforeLedger.lastVoiceAt,
+          }
+        : undefined;
       const routerMechanical = routerPlan !== undefined && routerPlan.styleLines.length > 0;
       const hardStyleGuardOn = deps.isStyleGuardModelOf?.(chatKey) === true;
       const shouldMechanicalShortOpener =
@@ -948,17 +957,27 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
 
       if (routerPlan) {
         const l = ledgerOf(convKey);
-        settleRoundPacing({
-          chatKey,
-          convKey,
-          plan: routerPlan,
-          directive: input.routerDirective,
-          applied: input.routerApplied,
-          states: pacingStates,
-          totalEmitted: ledgerSentCount(l),
-          casualEmitted: ledgerCasualSentCount(l),
-          hardGuard: hardStyleGuardOn,
-        });
+        const afterTotal = ledgerSentCount(l);
+        const hadEgress =
+          spokenTexts.length > 0 ||
+          (beforeEgressMark !== undefined &&
+            (afterTotal > beforeEgressMark.total ||
+              l.lastReact?.at !== beforeEgressMark.reactAt ||
+              l.lastMemeAt !== beforeEgressMark.memeAt ||
+              l.lastVoiceAt !== beforeEgressMark.voiceAt));
+        if (hadEgress) {
+          settleRoundPacing({
+            chatKey,
+            convKey,
+            plan: routerPlan,
+            directive: input.routerDirective,
+            applied: input.routerApplied,
+            states: pacingStates,
+            totalEmitted: afterTotal,
+            casualEmitted: ledgerCasualSentCount(l),
+            hardGuard: hardStyleGuardOn,
+          });
+        }
       }
 
       const spoken = spokenTexts.length > 0;

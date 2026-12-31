@@ -7,6 +7,7 @@
  */
 import { join } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { isReplayModeAllowed, replayNow } from "../../app/replay-hooks.ts";
 import { validateOutbound } from "../../egress/policy.ts";
 import { ledgerOf, recentMemeFiles, recordMemeSent, recordSentImage } from "../../egress/ledger.ts";
 import { computeImageFingerprint } from "../../media/image-fingerprint.ts";
@@ -71,7 +72,8 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
           throw new Error(requireMessage(deps.prompts.messages, "say_meme_cooldown"));
         }
       };
-      checkCooldown(now());
+      const ledgerNow = () => (isReplayModeAllowed() ? replayNow() : now());
+      checkCooldown(ledgerNow());
 
       const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
       const isSuggestToken = /^\s*\[?m\d+\]?\s*$/i.test(args.meme);
@@ -135,8 +137,9 @@ export function createSayMemeTool(manifest: ToolManifest, deps: ToolPackageDeps)
       // 真正入队成功：出站摘要交给宿主（表情包记 caption）
       noteSayEnqueued(deps, round, `[表情包:${matched.entry.caption}]`);
       recordRoundQuoteSent(convId, round, claimedTarget);
-      ledger.lastMemeAt = ts;
-      recordMemeSent(convId, matched.entry.file, ts);
+      const ledgerAt = isReplayModeAllowed() ? replayNow() : ts;
+      ledger.lastMemeAt = ledgerAt;
+      recordMemeSent(convId, matched.entry.file, ledgerAt);
       try {
         const fp = await computeImageFingerprint(join(limits.mediaRoot, media));
         if (fp) {

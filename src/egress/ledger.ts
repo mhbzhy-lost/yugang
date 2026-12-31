@@ -125,6 +125,9 @@ export function recordSent(
   casual?: boolean,
 ): void {
   const l = ledgerOf(conversationId);
+  // 写入与 200 条滑窗淘汰前先对齐存量基线（兼容直接 push recent 的旧条目，防淘汰后倒退）
+  l.sentCount = ledgerSentCount(l);
+  l.casualSentCount = ledgerCasualSentCount(l);
   for (const text of texts) {
     if (text.trim().length > 0) {
       l.sentCount += 1;

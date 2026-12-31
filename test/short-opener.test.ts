@@ -15,10 +15,12 @@ import {
   DEFAULT_CATCHPHRASE_MAX_STREAK,
   droughtThresholdOf,
   effectiveDrought,
+  evaluateStyleSignals,
   hasCatchphraseToken,
   observeCatchphraseStreak,
   type StylePacingState,
 } from "../src/app/free-speak-pacing.ts";
+import { summarizePacingLog } from "../scripts/itbed/chatlog-replay.ts";
 import {
   planRouterPacingForChat,
   resetHysteresisOnCompact,
@@ -171,8 +173,26 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
     });
     assert.equal(states.get(convId)?.catchphrase, 6);
     assert.equal(states.get(convId)?.ngram, 6);
+    assert.equal(states.get(convId)?.ngramFreshFrom, 5, "鲜度基线钉在轮前 totalEmitted，使当轮违抗气泡仍落入鲜度窗");
     assert.equal(states.get(convId)?.singleClause, undefined, "未落袋 brevity 不推 singleClause");
     assert.equal(states.get(convId)?.short, undefined, "未触发 tiny_deficit 绝不推 short");
+
+    // 2b. cooldown=0 且当轮违抗再发一条「哎呀，…」：解耦 ngramFreshFrom 后紧邻下一拍仍能抓到（F-70a465ae34e5）
+    recordSent(convId, ["哎呀，当轮还是违抗继续用了哎呀开头"], 7000, undefined, undefined, true);
+    const nextAfterDisobey = evaluateStyleSignals({
+      isGroup: true,
+      isSubagentResult: false,
+      roundKind: "answer",
+      mentionsBot: false,
+      pacing: { ...plan.resolved, cooldown: 0 },
+      catchphrases: GEMINI,
+      recentEntries: ledgerOf(convId).recent,
+      totalEmitted: ledgerSentCount(ledgerOf(convId)),
+      casualEmitted: ledgerSentCount(ledgerOf(convId)),
+      promptTokens: 11_000,
+      state: states.get(convId),
+    });
+    assert.equal(nextAfterDisobey.hotNgrams.startToken, "哎呀", "cooldown=0 时当轮违抗气泡不得被排除在鲜度窗外");
 
     // 3. Router 落袋 brevity（本拍是 single_clause_deficit，未触发 tiny_deficit）：只推 singleClause，绝不饿死 short！
     settleRoundPacing({
@@ -208,6 +228,23 @@ test("接线守卫：硬/软解耦、统一 Router systemPrompt、轮末落账�
   assert.match(submitBody, /const hardStyleGuardOn = deps\.isStyleGuardModelOf\?\.\(chatKey\) === true;/);
   assert.match(submitBody, /hardStyleGuardOn &&[\s\S]{0,160}?tiny_deficit[\s\S]{0,160}?input\.routerApplied\.includes\("brevity"\)/, "仅命中 styleGuardModels 且落袋 brevity 时才挂机械 shortOpener");
   assert.ok(submitBody.indexOf("await drainLoop();") < submitBody.indexOf("settleRoundPacing("), "游标结算必须在 drainLoop 落账之后执行，防当轮多气泡自耗冷却");
+  assert.match(submitBody, /if \(hadEgress\) \{[\s\S]{0,120}?settleRoundPacing\(/, "零出站静默拍不得推进冷却游标（F-d91127ec4217）");
+
+  // summarizePacingLog 严格按 applied= 字段区分暂缓拍与真实干预（F-a3e034a522f4）
+  const replayStats = summarizePacingLog([
+    "[12:00:01] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=none opt=1 hardGuard=0",
+    "[12:00:02] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=dedup opt=1 hardGuard=0",
+    "[12:00:03] [鱼缸] pacing qq:group:1 kind=tiny_deficit band=mid shortEma=0.00 cpEma=0.20 catchphrase=none streak=0 ngram=none applied=brevity opt=1 hardGuard=0",
+    "[12:00:04] [鱼缸] pacing qq:group:1 kind=concise_reply shortDrought=3 conciseDrought=3 shortThreshold=4 conciseThreshold=3 n=5 catchphrase=suppress streak=5 maxStreak=5",
+  ].join("\n"));
+  assert.deepEqual(replayStats, {
+    freeBeats: 4,
+    shortOpener: 1,
+    conciseReply: 1, // 仅第 4 条旧日志计入；前两条 applied=none / dedup 不虚增
+    cooldown: 0,
+    splits: 0,
+    catchphraseSuppress: 2, // 第 2 条 applied=dedup + 第 4 条旧日志；第 1 条 applied=none 不计
+  });
 
   assert.match(ROUNDS_SRC, /const activeMain = effectiveMainForChat\(input\.chatKey\);/, "活跃模型解析与 isStyleGuardForChat 同源");
   assert.match(ROUNDS_SRC, /const softPacingOn = resolveStylePacing\(cfg, activeMain\)\.enabled;/, "软纠偏门控独立于 styleGuardModels");

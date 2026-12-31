@@ -121,7 +121,10 @@ export function settleRoundPacing(input: {
   }
   if (effectiveApplied.includes("dedup")) {
     if (signals.cpSuppressed) state.catchphrase = input.totalEmitted;
-    if (signals.hotNgrams.startToken || signals.hotNgrams.endToken) state.ngram = input.totalEmitted;
+    if (signals.hotNgrams.startToken || signals.hotNgrams.endToken) {
+      state.ngram = input.totalEmitted;
+      state.ngramFreshFrom = signals.totalEmittedAtPlan;
+    }
   }
   input.states.set(input.convKey, state);
 

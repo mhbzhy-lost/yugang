@@ -161,7 +161,10 @@ test("detectHotNgrams：防误杀正常句首与裸问号疑问句，去 URL 与
   assert.equal(afterObey.startToken, undefined, "旧窗历史已警告且后续已听话，不得反复惩罚");
 });
 
-test("watermarkGainOf 与高水位多模态分流：低水位宽松、高水位收紧且尊重 lastVoiceAt / lastReactAt / lastMemeAt", () => {
+test("watermarkGainOf 与高水位多模态分流：换页清零 0 属低水位，低水位宽松、高水位收紧且尊重 lastVoiceAt / lastReactAt / lastMemeAt", () => {
+  assert.deepEqual(watermarkGainOf(0, true), { band: "low", gain: 0.85 }, "换页清零 0 必须按新页低水位处理");
+  assert.deepEqual(watermarkGainOf(undefined, true), { band: "mid", gain: 1 });
+  assert.deepEqual(watermarkGainOf(-1, true), { band: "mid", gain: 1 });
   assert.deepEqual(watermarkGainOf(5_000, true), { band: "low", gain: 0.85 });
   assert.deepEqual(watermarkGainOf(11_000, true), { band: "mid", gain: 1 });
   assert.deepEqual(watermarkGainOf(18_000, true), { band: "high", gain: 1.15 });

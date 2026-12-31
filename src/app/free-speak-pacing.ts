@@ -42,6 +42,8 @@ export interface StylePacingState {
   singleClause?: number;
   catchphrase?: number;
   ngram?: number;
+  /** N-gram 鲜度基线（钉在结算拍的轮前 totalEmitted，与轮后冷却游标 ngram 解耦，使当轮违抗气泡仍落入鲜度窗且 cooldown=0 生效）。 */
+  ngramFreshFrom?: number;
   modality?: number;
   singleClauseArmed?: boolean;
   cpArmed?: boolean;
@@ -70,6 +72,8 @@ export interface AdaptiveStyleSignals {
   readonly modalityHint: boolean;
   readonly casualCount: number;
   readonly totalCount: number;
+  /** 本拍预判时的累计非空出站基线（供轮末结算 ngramFreshFrom 解耦当轮违抗气泡与轮后冷却）。 */
+  readonly totalEmittedAtPlan: number;
 }
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
@@ -110,12 +114,12 @@ export function computeEma(flags: readonly number[], alpha: number): number {
   return ema;
 }
 
-/** 上下文水位自适应增益：<8k 宽松（0.85），8k–15k 基准（1.0），>15k 收紧（1.15）。 */
+/** 上下文水位自适应增益：<8k（含换页清零 0）宽松（0.85），8k–15k 基准（1.0），>15k 收紧（1.15）；缺省或负数回落 mid。 */
 export function watermarkGainOf(
   promptTokens: number | undefined,
   enabled: boolean,
 ): { band: WatermarkBand; gain: number } {
-  if (!enabled || promptTokens === undefined || !Number.isFinite(promptTokens) || promptTokens <= 0) {
+  if (!enabled || promptTokens === undefined || !Number.isFinite(promptTokens) || promptTokens < 0) {
     return { band: "mid", gain: 1 };
   }
   if (promptTokens < LOW_WATERMARK_MAX) return { band: "low", gain: 0.85 };
@@ -279,6 +283,7 @@ export function evaluateStyleSignals(input: {
     modalityHint: false,
     casualCount: 0,
     totalCount: 0,
+    totalEmittedAtPlan: input.totalEmitted,
   };
   if (
     !input.isGroup ||
@@ -363,12 +368,13 @@ export function evaluateStyleSignals(input: {
   }
   const cpSuppressed = nextCpArmed && cooldownReady(input.totalEmitted, input.state?.catchphrase, cooldown);
 
-  // 4. 零配置动态 N-gram 过热（全量文本，带游标后鲜度）
+  // 4. 零配置动态 N-gram 过热（全量文本，冷却看 state.ngram、鲜度基线看 state.ngramFreshFrom ?? state.ngram）
   let hotNgrams: HotNgramReport = { windowCount: 0 };
   if (input.pacing.ngramDedup && cooldownReady(input.totalEmitted, input.state?.ngram, cooldown)) {
-    const sinceNgram =
-      input.state?.ngram === undefined ? allTexts.length : Math.max(0, input.totalEmitted - input.state.ngram);
-    const minNewIndex = input.state?.ngram === undefined ? 0 : Math.max(0, allTexts.length - sinceNgram);
+    const freshBaseline = input.state?.ngramFreshFrom ?? input.state?.ngram;
+    const sinceFresh =
+      freshBaseline === undefined ? allTexts.length : Math.max(0, input.totalEmitted - freshBaseline);
+    const minNewIndex = freshBaseline === undefined ? 0 : Math.max(0, allTexts.length - sinceFresh);
     hotNgrams = detectHotNgrams(allTexts, { windowSize: band === "high" ? 10 : 8, minNewIndex });
   }
 
@@ -411,6 +417,7 @@ export function evaluateStyleSignals(input: {
     modalityHint,
     casualCount: casualTexts.length,
     totalCount: allTexts.length,
+    totalEmittedAtPlan: input.totalEmitted,
   };
 }
 
