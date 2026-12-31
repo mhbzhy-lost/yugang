@@ -116,6 +116,7 @@ export const EXEMPT_NON_MODEL_FILES: readonly ExemptNonModelFile[] = [
   { glob: "src/fish-config.ts", reason: "fish.config.json 启动期校验，报错只给运维" },
   { glob: "src/fish-config-schema.ts", reason: "fish.config.json 字段 schema 启动期校验，报错只给运维" },
   { glob: "src/fish-config-download.ts", reason: "下载段热配置启动期校验，报错只给运维" },
+  { glob: "src/fish-config-style-pacing.ts", reason: "风格软纠偏段热配置启动期校验，报错只给运维" },
   { glob: "src/news-config.ts", reason: "新闻源配置启动期校验，报错只给运维" },
   { glob: "src/memory/report.ts", reason: "记忆观测报表，只进 CLI 与日志" },
   { glob: "src/slang/report.ts", reason: "梗百科观测报表，只进 CLI 与日志" },

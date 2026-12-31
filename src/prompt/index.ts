@@ -65,6 +65,10 @@ export interface PersonaBook {
   readonly shortOpener?: number;
   /** 纯宿主侧节奏覆写：短句预期占比（0..1）；未声明回落 fish.config.json，绝不进模型。 */
   readonly conciseReply?: number;
+  /** 纯宿主侧节奏覆写：单分句短泡目标下限（0..1）；未声明回落 conciseReply 或 fish.config.json，绝不进模型。 */
+  readonly shortClauseTarget?: number;
+  /** 纯宿主侧节奏覆写：口癖 EMA 浓度上限（0..1）；未声明回落 fish.config.json，绝不进模型。 */
+  readonly catchphraseMaxRate?: number;
   /** 纯宿主侧节奏覆写：口癖连发上限（0..10 整数）；未声明回落 fish.config.json，绝不进模型。 */
   readonly catchphraseMaxStreak?: number;
 }
@@ -73,6 +77,8 @@ export interface PersonaBook {
 export interface PersonaPacingOverrides {
   readonly shortOpener?: number;
   readonly conciseReply?: number;
+  readonly shortClauseTarget?: number;
+  readonly catchphraseMaxRate?: number;
   readonly catchphraseMaxStreak?: number;
 }
 
@@ -318,6 +324,8 @@ export function parsePersonaBook(text: string): PersonaBook {
   const catchphrases = parseCatchphrases(meta.catchphrases);
   const shortOpener = parsePacingNumber(meta.shortOpener, "shortOpener", 1, false);
   const conciseReply = parsePacingNumber(meta.conciseReply, "conciseReply", 1, false);
+  const shortClauseTarget = parsePacingNumber(meta.shortClauseTarget, "shortClauseTarget", 1, false);
+  const catchphraseMaxRate = parsePacingNumber(meta.catchphraseMaxRate, "catchphraseMaxRate", 1, false);
   const catchphraseMaxStreak = parsePacingNumber(meta.catchphraseMaxStreak, "catchphraseMaxStreak", 10, true);
   return {
     body: match[2].trim(),
@@ -325,6 +333,8 @@ export function parsePersonaBook(text: string): PersonaBook {
     ...(catchphrases.length > 0 ? { catchphrases } : {}),
     ...(shortOpener !== undefined ? { shortOpener } : {}),
     ...(conciseReply !== undefined ? { conciseReply } : {}),
+    ...(shortClauseTarget !== undefined ? { shortClauseTarget } : {}),
+    ...(catchphraseMaxRate !== undefined ? { catchphraseMaxRate } : {}),
     ...(catchphraseMaxStreak !== undefined ? { catchphraseMaxStreak } : {}),
   };
 }
@@ -365,6 +375,8 @@ export function personaPacingOf(prompts: PromptSet, personaName: string): Person
   return {
     ...(book.shortOpener !== undefined ? { shortOpener: book.shortOpener } : {}),
     ...(book.conciseReply !== undefined ? { conciseReply: book.conciseReply } : {}),
+    ...(book.shortClauseTarget !== undefined ? { shortClauseTarget: book.shortClauseTarget } : {}),
+    ...(book.catchphraseMaxRate !== undefined ? { catchphraseMaxRate: book.catchphraseMaxRate } : {}),
     ...(book.catchphraseMaxStreak !== undefined ? { catchphraseMaxStreak: book.catchphraseMaxStreak } : {}),
   };
 }

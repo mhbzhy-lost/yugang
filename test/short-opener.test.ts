@@ -315,7 +315,7 @@ test("接线守卫：submitRound 只消费 Router 预判、绝不直注机械提
   assert.match(body, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\);/);
   assert.match(body, /persona: activePersona,/, "同一人格用于 round 渲染");
   assert.match(ROUNDS_SRC, /const pacingHintCursors = new Map<string, PacingHintCursors>\(\);/);
-  assert.match(ROUNDS_SRC, /import \{ hasRecentSentImages, ledgerOf, ledgerSentCount, matchRecentSentImage \} from "\.\.\/egress\/ledger\.ts";/);
+  assert.match(ROUNDS_SRC, /import \{[^}]*ledgerOf[^}]*ledgerSentCount[^}]*\} from "\.\.\/egress\/ledger\.ts";/);
   assert.doesNotMatch(ROUNDS_SRC, /lastGuidedFreePacing/, "旧 1 拍冷却 Set 已彻底移除");
   assert.doesNotMatch(ROUNDS_SRC, /shortOpenerRandom/, "随机抽签入参已彻底移除");
   // 判定与日志整体外提到 router-pacing.ts（rounds.ts LOC 棘轮），判据与日志字段逐项一致
@@ -413,8 +413,9 @@ test("人格 frontmatter 节奏覆写：合法解析、缺省省略、非法 / �
   for (const bad of ["shortOpener: 1.5", "shortOpener: -0.1", "shortOpener: abc", "shortOpener: NaN", "shortOpener: Infinity", "conciseReply: 2", "conciseReply: -1", "conciseReply: nope", "catchphraseMaxStreak: 11", "catchphraseMaxStreak: -1", "catchphraseMaxStreak: 2.5", "catchphraseMaxStreak: 五"]) {
     assert.throws(() => parsePersonaBook(`---\n${bad}\n---\n# 正文`), /frontmatter/, `非法值必须抛错：${bad}`);
   }
-  assert.deepEqual(personaPacingOf(prompts, "爱莉希雅"), { shortOpener: 0.05, catchphraseMaxStreak: 7 });
-  for (const none of ["gemini", "昔涟", "鲸鱼娘", "凯尔希", "claude", "grok", "qwen", "长征机", "默认", "不存在"]) assert.deepEqual(personaPacingOf(prompts, none), {}, none);
+  assert.deepEqual(personaPacingOf(prompts, "爱莉希雅"), { shortOpener: 0.15, catchphraseMaxStreak: 3, catchphraseMaxRate: 0.45 });
+  assert.deepEqual(personaPacingOf(prompts, "gemini"), { catchphraseMaxStreak: 2, catchphraseMaxRate: 0.35 });
+  for (const none of ["昔涟", "鲸鱼娘", "凯尔希", "claude", "grok", "qwen", "长征机", "默认", "不存在"]) assert.deepEqual(personaPacingOf(prompts, none), {}, none);
 });
 
 test("planRouterPacingForChat：人格 frontmatter 节奏覆写优先于全局缺省值", async () => {

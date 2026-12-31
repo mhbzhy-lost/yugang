@@ -13,7 +13,8 @@ import { readFileSync, statSync } from "node:fs";
 import { writeJsonAtomic } from "./lib/fs.ts";
 import { checkNewsTopics, NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig } from "./news-config.ts";
 import { checkDownloadConfigBlock, DEFAULT_DOWNLOAD_CONFIG, type DownloadConfig } from "./fish-config-download.ts";
-export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig, DEFAULT_DOWNLOAD_CONFIG, type DownloadConfig };
+import { checkStylePacing, DEFAULT_STYLE_PACING, normalizeStylePacingSetPath, resolveStylePacing, type ResolvedStylePacing, type StylePacingConfig, type StylePacingModelOverride } from "./fish-config-style-pacing.ts";
+export { NEWS_DEFAULTS, NEWS_SOURCES, NEWS_TOPIC_OUTPUT_MAX, type NewsConfig, type NewsTopicConfig, DEFAULT_DOWNLOAD_CONFIG, type DownloadConfig, DEFAULT_STYLE_PACING, normalizeStylePacingSetPath, resolveStylePacing, type ResolvedStylePacing, type StylePacingConfig, type StylePacingModelOverride };
 import { FISH_CONFIG_PATH } from "./paths.ts";
 import { baseChatKey, parseChatAddress } from "./channel/address.ts";
 import { CONFIGURABLE_DRAW_BACKEND_IDS, DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS } from "./tools/draw/backends/ids.ts";
@@ -391,6 +392,8 @@ export interface FishConfig {
    * 未命中的强模型全部关闭，仅靠静态 prompt 发挥。支持 provider/modelId、provider/* 或 provider；缺省 []，冷启配置。
    */
   styleGuardModels: string[];
+  /** 群聊软纠偏热配置（支持 byModel 与人格 frontmatter 正交合成；独立于 styleGuardModels 硬拐杖）。 */
+  stylePacing: StylePacingConfig;
   /**
    * 远程生图（draw_remote）热配置（2026-11-25）：总开关、当前通道与各通道模型名。每次调用现读，
    * 改完即生效不重启；端点与凭据不在这里（仍读 config/models.json 与 config/auth.json），写进来整块拒绝。
@@ -1335,6 +1338,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "drawMainBackend", effect: "hot", check: checkDrawMainBackend },
   { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "styleGuardModels", effect: "restart", check: checkStyleGuardModels },
+  { name: "stylePacing", effect: "hot", check: checkStylePacing },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
   { name: "slang", effect: "hot", check: checkSlangBlock },
   { name: "asr", effect: "hot", check: checkAsrBlock },
@@ -1423,6 +1427,7 @@ const DEFAULTS: FishConfig = {
   drawMainBackend: "anima3.8b-wan",
   uncensoredModels: [],
   styleGuardModels: [],
+  stylePacing: DEFAULT_STYLE_PACING,
   drawRemote: DRAW_REMOTE_DEFAULTS,
   slang: SLANG_DEFAULTS,
   asr: ASR_DEFAULTS,

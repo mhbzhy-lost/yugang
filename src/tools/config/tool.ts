@@ -29,7 +29,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { renderTemplate } from "../../prompt/index.ts";
-import { loadFishConfig, FISH_CONFIG_FIELDS, type FieldCheck, type FishConfigFieldSpec } from "../../fish-config.ts";
+import { loadFishConfig, FISH_CONFIG_FIELDS, normalizeStylePacingSetPath, type FieldCheck, type FishConfigFieldSpec } from "../../fish-config.ts";
 import { getBiliClient } from "../../external/bili-client.ts";
 import { assertGroupKey, GROUP_ROLES, PRIVATE_OVERRIDE_KEY, type FallbacksFile, type GroupModelRole, type ModelsFile } from "../../model/config.ts";
 import { DEPRECATED_MODEL_ROLES as DEPRECATED_ROLE_IDS, FALLBACK_ROLES, type FallbackModelRole, type RoleRef } from "../../model/config-schema.ts";
@@ -76,7 +76,7 @@ const OBJECT_CONFIG_FIELDS = new Set([
   "asr",
   "screenshot",
   "coding",
-  "chatDraw", "download",
+  "chatDraw", "download", "stylePacing",
 ]);
 
 /** 值的回执显示：字符串裸显，其余 JSON 化。 */
@@ -796,6 +796,8 @@ export function createConfigTool(manifest: ToolManifest, deps: ToolPackageDeps):
       const top = segments.shift() ?? "";
       if (top === "compact" && segments[0] === "byModel" && segments.length > 2) {
         segments = [segments[0], segments.slice(1).join(".")];
+      } else if (top === "stylePacing") {
+        segments = normalizeStylePacingSetPath(segments);
       }
       const spec = CONFIG_FIELDS.find((candidate) => candidate.name === top);
       const invalidPath = segments.some((segment) => !segment || ["__proto__", "prototype", "constructor"].includes(segment));
