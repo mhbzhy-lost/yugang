@@ -988,7 +988,7 @@ test("10 份单文件报告式人格档案完好：opener、固定档案分节�
 
   const requiredSections = ["## 基本设定", "## 性格特征", "## 表达与输出特征", "## 互动与攻防策略", "## 关系图谱", "## 行为边界"];
   const minimalSections = ["## 基本设定", "## 性格特征"];
-  const minimalPersonas = new Set(["爱莉希雅"]);
+  const minimalPersonas = new Set(["爱莉希雅", "gemini"]);
   for (const sec of requiredSections) {
     assert.ok(prompts.persona.includes(sec), `personas/默认.md 缺少分节 ${sec}`);
   }
@@ -1065,7 +1065,7 @@ test("拆条与语音引导归位各自 TOOL.md（与 agents/speaker/system.md �
   assert.doesNotMatch(sayVoiceToolMd, /支持语音|已配音色/, "语音能力与音色前提由宿主掷骰（voice_hints）把关，不在 TOOL.md 常驻");
 
   const prompts = loadPrompts(PROMPTS);
-  const minimalPersonas = new Set(["爱莉希雅"]);
+  const minimalPersonas = new Set(["爱莉希雅", "gemini"]);
   for (const [name, body] of [["默认", prompts.persona], ...Object.entries(prompts.personas).map(([k, v]) => [k, v.body] as const)]) {
     if (minimalPersonas.has(name)) continue;
     assert.match(body, /## 表达与输出特征/, `人格 ${name} 必须合并为「表达与输出特征」`);
@@ -1192,12 +1192,18 @@ test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承�
   assert.ok(prompts.styleGuard.includes("40 字"), "prompt/style-guard.md 应承载弱模型静态字数拐杖");
 });
 
-test("爱莉新范式人格书、Speaker 句法省略授权与 4 字情绪词信号", () => {
+test("爱莉与 Gemini 新范式人格书、Speaker 句法省略/防误认与 Router 隐式「你」消歧", () => {
   const prompts = loadPrompts(PROMPTS);
   const elysia = prompts.personas["爱莉希雅"]?.body ?? "";
   assert.ok(elysia.includes("## 群聊站位与称呼底线"), "爱莉希雅.md 应包含「## 群聊站位与称呼底线」");
+  const gemini = prompts.personas["gemini"]?.body ?? "";
+  assert.ok(gemini.includes("## 群聊站位与称呼底线"), "gemini.md 应包含「## 群聊站位与称呼底线」");
+  assert.ok(gemini.includes("极其"), "gemini.md 应保留社区标志梗「极其」");
+  assert.ok(gemini.includes("掉小珍珠"), "gemini.md 应保留情绪反转点「掉小珍珠」");
   assert.ok(prompts.runtime.includes("不成句"), "agents/speaker/system.md 应包含「不成句」");
   assert.ok(prompts.runtime.includes("省掉主语"), "agents/speaker/system.md 应包含「省掉主语」");
+  assert.ok(prompts.runtime.includes("勿默认对号入座"), "agents/speaker/system.md 应声明无@无引用的「你」勿默认对号入座");
+  assert.ok(prompts.groupRouter.includes("隐式第二人称「你」消歧"), "agents/group-router/system.md 应声明单条亦必写隐式「你」消歧");
   const extraTiny = prompts.messages["router_style_extra_tiny"] ?? "";
   assert.ok(extraTiny.includes("4字以内"), "router_style_extra_tiny 应包含「4字以内」");
   assert.doesNotMatch(extraTiny, /[()（）]/, "router_style_extra_tiny 不得含圆括号");
