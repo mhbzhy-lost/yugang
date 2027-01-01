@@ -921,6 +921,75 @@ test("runGroupRouter：拼接 personaBody 并对首个视觉候选懒加载一�
   }
 });
 
+test("runGroupRouter：带图请求报 400 时同候选纯文本重试保留 ignore 闸门，且多视觉候选复用缓存只读盘一次", async () => {
+  const root = mkdtempSync(join(tmpdir(), "router-img-fallback-"));
+  const mediaRoot = join(root, "media");
+  try {
+    mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+    const picPath = join(mediaRoot, "inbound", "pic.png");
+    writeFileSync(picPath, TINY_PNG);
+
+    // 1. 首个视觉候选带图报 400 → 同候选退回纯文本重试并保留 ignore（不 fail-open 到 speaker）
+    const calls1: Array<{ model: string; hasImages: boolean }> = [];
+    const d1 = await runGroupRouter({
+      chatKey: "qq:group:1",
+      beatMessages: [{ msgId: "1", speakerName: "A", text: "[图片 inbound/pic.png]", at: 1000, hasMedia: true }],
+      recentContext: [],
+      snapshot: emptySnapshot(),
+      mustAnswer: false,
+      messages: makeMessages(),
+      systemPrompt: "base",
+      imageRefs: ["inbound/pic.png"],
+      mediaRoot,
+      candidates: [{ provider: "p", modelId: "v1" }],
+      models: { getModel: () => ({ id: "v1", provider: "p", api: "openai-completions", input: ["text", "image"] }) } as never,
+      complete: async (req) => {
+        calls1.push({ model: req.model.modelId, hasImages: (req.images?.length ?? 0) > 0 });
+        if (req.images && req.images.length > 0) throw new Error("400 invalid image payload");
+        return { text: '{"route":"ignore","reason":"纯文本判定静默"}' };
+      },
+    });
+    assert.equal(d1.route, "ignore");
+    assert.deepEqual(calls1, [
+      { model: "v1", hasImages: true },
+      { model: "v1", hasImages: false },
+    ]);
+
+    // 2. 两个视觉候选故障切换时复用 cachedImages：v1 收到图后立刻删除磁盘文件，v2 仍能收到缓存的图
+    const calls2: Array<{ model: string; hasImages: boolean }> = [];
+    const d2 = await runGroupRouter({
+      chatKey: "qq:group:1",
+      beatMessages: [{ msgId: "2", speakerName: "A", text: "[图片 inbound/pic.png]", at: 2000, hasMedia: true }],
+      recentContext: [],
+      snapshot: emptySnapshot(),
+      mustAnswer: false,
+      messages: makeMessages(),
+      systemPrompt: "base",
+      imageRefs: ["inbound/pic.png"],
+      mediaRoot,
+      candidates: [
+        { provider: "p", modelId: "v1" },
+        { provider: "p", modelId: "v2" },
+      ],
+      models: {
+        getModel: (_p: string, id: string) => ({ id, provider: "p", api: "openai-completions", input: ["text", "image"] }),
+      } as never,
+      complete: async (req) => {
+        calls2.push({ model: req.model.modelId, hasImages: (req.images?.length ?? 0) > 0 });
+        if (req.model.modelId === "v1") {
+          rmSync(picPath, { force: true });
+          throw new Error("503 upstream overloaded");
+        }
+        return { text: '{"route":"speaker","trigger":"casual","reason":"备选看图成功"}' };
+      },
+    });
+    assert.equal(d2.route, "speaker");
+    assert.equal(calls2.some((c) => c.model === "v2" && c.hasImages), true, "第二视觉候选应复用已缓存图片");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("agents/group-router/system.md：声明同源 <persona>、低清静态图预览、零内容权与 4 字情绪词收窄门槛", () => {
   const prompt = loadGroupRouterPrompt();
   assert.ok(prompt.includes("<persona>"), "应声明读取同源 <persona>");

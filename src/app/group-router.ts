@@ -455,14 +455,13 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
       },
       async (ref) => {
         const images = await loadImagesFor(ref);
-        const completion = await complete({
-          model: ref,
-          systemPrompt,
-          userPrompt,
-          ...(images && images.length > 0 ? { images } : {}),
-          maxTokens: ROUTER_MAX_TOKENS,
-          signal: controller.signal,
-        });
+        const baseReq: RouterCompletionRequest = { model: ref, systemPrompt, userPrompt, maxTokens: ROUTER_MAX_TOKENS, signal: controller.signal };
+        const completion = images && images.length > 0
+          ? await complete({ ...baseReq, images }).catch((err) => {
+              if (controller.signal.aborted) throw err;
+              return complete(baseReq);
+            })
+          : await complete(baseReq);
         const parsed = parseRouterJson(completion.text);
         if (!parsed) {
           const text = completion.text ?? "";

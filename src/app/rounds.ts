@@ -1521,7 +1521,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const activeMain = effectiveMainForChat(input.chatKey);
       const softPacingOn = resolveStylePacing(cfg, activeMain).enabled;
       const routerPrompts = getFish().prompts;
-      const conv = (input.mustAnswer ? pendingBurstMeta.get(input.chatKey)?.conv : pendingShardConv.get(input.chatKey)) ?? pendingBurstMeta.get(input.chatKey)?.conv ?? pendingShardConv.get(input.chatKey) ?? (await conversationFor(input.chatKey));
+      const conv = pendingBurstMeta.get(input.chatKey)?.conv ?? pendingShardConv.get(input.chatKey) ?? (await conversationFor(input.chatKey));
       const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? input.chatKey);
       const personaBody = routerPrompts.personas[activePersona]?.body ?? routerPrompts.persona;
       const plan = softPacingOn && !input.mustAnswer
