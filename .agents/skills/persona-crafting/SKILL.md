@@ -1,6 +1,6 @@
 ---
 name: persona-crafting
-description: Use when creating a new conversational persona from scratch, refactoring a flat or AI-sounding persona, writing a single-file report-style persona, or calibrating group-chat speaking style, length, diving rate, and model damping with mixed multimedia offline replay. 触发词：创建人格、写人设、调人格、人格调优、去AI味、去模板腔、人格书、engage量化、四轴参数、模型阻尼、离线回放调参。
+description: Use when creating a new conversational persona from scratch, refactoring a flat or AI-sounding persona, writing a single-file report-style persona, auditing live persona drift/decay or pacing suppression across context depth, or calibrating group-chat speaking style, length, diving rate, and model damping with mixed multimedia offline replay. 触发词：创建人格、写人设、调人格、人格调优、看人格表现、人格衰减、上下文衰减、节流审计、persona-audit、去AI味、去模板腔、人格书、engage量化、四轴参数、模型阻尼、离线回放调参。
 ---
 
 # 人格创建与行为调优指南（Persona Crafting）
@@ -36,6 +36,32 @@ description: Use when creating a new conversational persona from scratch, refact
    - `catchphraseMaxStreak`：限制招牌口癖连续复读拍数；
    - `engage.freeSeconds` / `engage.freeBrowsePerHour` / `engage.byGroup`：按群调控节奏与发言频次。
 3. **零成本本地尾注通道**：运行时由宿主在普通轮围栏外注入 `<system-reminder kind="round">`，不触碰 system prompt、保护前缀缓存（通常 ≥97%）。
+
+---
+
+## 线上人格表现与衰减一键审计（先拉数，再决定改配置还是改人格书）
+
+排查「体感不像某角色 / 聊久了变平 / 爱描图 / 乱站队 / 尾音消失」时，**严禁先拍脑袋往人格书里加删词表**（极易在「塞词表变模板 ↔ 删词表变路人」之间反复震荡）。先跑只读脚本 `scripts/persona-audit.mjs` 一次性拉齐四维实测数据：
+
+```bash
+# macmini 容器内全群当天一键体检（只读，不锁库、不写鱼库）
+cd ~/yugang && /usr/local/bin/docker compose exec -T fish node .agents/skills/persona-crafting/scripts/persona-audit.mjs </dev/null
+
+# 指定群 / 近 N 天 / 抽查某时刻或某 entryId 的原始 [USER]+[THINK]+[CALL] 思考链
+cd ~/yugang && /usr/local/bin/docker compose exec -T fish node .agents/skills/persona-crafting/scripts/persona-audit.mjs --group 174408629 --days 2 </dev/null
+cd ~/yugang && /usr/local/bin/docker compose exec -T fish node .agents/skills/persona-crafting/scripts/persona-audit.mjs --group 659976571 --think 16:53 </dev/null
+
+# 本地离线只读副本
+node .agents/skills/persona-crafting/scripts/persona-audit.mjs --db /path/to/fish.db.copy --day 2027-01-01
+```
+
+脚本一次输出四张对照表，按表逐层归因（先动机制，最后才动人格书）：
+1. **前置固定底噪与净群聊空间**：system 各 section 字数、工具 Schema 字数、换页摘要字数、换页首拍 token 与 `compact.maxTokens` 净留给实时对话的空间；
+2. **节流指令（`表达建议`）触发审计**：总拍数、触发占比、短句刹车次数、**避尾音（`dedup`）次数**及明细——注意 `catchphrases` 若把普通聊天常用的 `～` 算进去，会导致角色核心尾音（如 `♪`）刚恢复 3 拍就被永久留在上下文里的「避开尾音」指令按死一整个周期；
+3. **按上下文深度分桶的人格衰减曲线**（`0–10k / 10–15k / 15–20k / 20k+`）：对比尾音率、特征词率、任一人格印记率、非文字表情/`react` 率与均字数；若 `20k+` 印记腰斩且均字膨胀，优先下调 `fish.config.json` 的 `compact.maxTokens`（如 `18000`），而非改坏人格书；
+4. **换页前后对比窗口**（最近 2 次 `pi.reset` 前 3 条 vs 后 3 条）+ 按 `--think HH:MM` 直读模型思考链，一眼分辨是「高水位稀释」「节流误杀」「Router 放行了不该评的争议拍」还是「人格书本身缺特征词锚点」。
+
+> **防震荡铁律**：保留心理驱动骨架、不回塞冗长开头词表与示范台词；确需强化角色辨识度时，只补 1–2 句**角色特有词汇与招牌尾音印记**，并检查 `catchphrases` frontmatter 防止误连坐。
 
 ---
 

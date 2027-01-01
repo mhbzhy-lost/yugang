@@ -52,10 +52,13 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/inspect-prompt.ts --from-db --chat <chatKey> </dev/null
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/inspect-prompt.ts --calibrate --chat <chatKey> </dev/null
    cd ~/yugang && /usr/local/bin/docker compose exec -T fish node scripts/ops.ts digest --days 1 </dev/null
+   # 线上人格表现、前置底噪、节流触发与上下文深度衰减一键审计（可加 --group / --days / --think HH:MM）
+   cd ~/yugang && /usr/local/bin/docker compose exec -T fish node .agents/skills/persona-crafting/scripts/persona-audit.mjs </dev/null
 
    # 本地对线上拷回的只读副本执行校准（支持 --chat <chatKey> 或 --conv <id>）
    npm run prompt:inspect -- --db /path/to/fish.db.copy --list-chats
    npm run prompt:inspect -- --db /path/to/fish.db.copy --calibrate --chat <chatKey>
+   node .agents/skills/persona-crafting/scripts/persona-audit.mjs --db /path/to/fish.db.copy --day YYYY-MM-DD
    ```
 
    对照线上近期发言核查：**确定性违例**（零出口、Markdown/列表、多话题未拆分或引用错位）与**语义坏例**（多无关话题揉成一条、无 `@` 第二人称对号入座、OOC/抢戏），沉淀为下一轮修改的验收用例。
