@@ -691,8 +691,7 @@ function extractComfyNegative(promptJson: string): string | null {
   for (const raw of Object.values(graph)) {
     const node = raw as ComfyNode;
     if (!node || typeof node !== "object" || !node.inputs) continue;
-    const ct = node.class_type ?? "";
-    const isSampler = COMFY_SAMPLER_CLASSES.has(ct) || /sampler|guider/i.test(ct);
+    const isSampler = COMFY_SAMPLER_CLASSES.has(node.class_type ?? "") || /sampler|guider/i.test(node.class_type ?? "");
     if (!isSampler) continue;
     for (const key of ["negative", "negative_prompt"]) {
       const val = node.inputs[key];
@@ -702,6 +701,8 @@ function extractComfyNegative(promptJson: string): string | null {
   }
 
   const visited = new Set<string>();
+  // 负向专用键优先：节点显式带 negative / negative_prompt（TextEncodeQwenImage21 单节点双输出）时只读它们，空串也不回落 prompt / text 等通用键
+  const negativeOnlyEntries = (inputs: Record<string, unknown>): Array<[string, unknown]> => { const all = Object.entries(inputs); const only = all.filter(([k]) => /^(?:negative|negative_prompt)$/i.test(k)); return only.length > 0 ? only : all; };
   const resolveStringInput = (val: unknown, depth = 0): void => {
     if (depth > 8) return;
     if (typeof val === "string") {
@@ -714,7 +715,7 @@ function extractComfyNegative(promptJson: string): string | null {
       visited.add(targetId);
       const target = nodeOf(targetId);
       if (!target?.inputs) return;
-      for (const [k, v] of Object.entries(target.inputs)) {
+      for (const [k, v] of negativeOnlyEntries(target.inputs)) {
         if (/positive|pos/i.test(k)) continue;
         if (typeof v === "string" && /^(text|prompt|negative|negative_prompt|string|value|clip_l|t5xxl|caption|string_[a-z0-9]+)$/i.test(k)) {
           pushUnique(v);
@@ -731,9 +732,8 @@ function extractComfyNegative(promptJson: string): string | null {
     visited.add(id);
     const node = nodeOf(id);
     if (!node?.inputs) continue;
-    const ct = node.class_type ?? "";
-    const isTextNode = /TextEncode|Prompt|String|Capgen/i.test(ct);
-    for (const [k, v] of Object.entries(node.inputs)) {
+    const isTextNode = /TextEncode|Prompt|String|Capgen/i.test(node.class_type ?? "");
+    for (const [k, v] of negativeOnlyEntries(node.inputs)) {
       if (/positive|pos/i.test(k)) continue;
       if (isTextNode && /^(text|prompt|negative|negative_prompt|clip_l|t5xxl|caption|string|value|text_[a-z0-9]+)$/i.test(k)) {
         resolveStringInput(v, 0);

@@ -113,6 +113,28 @@ test("formatPngMetadata：输出正向与负向 Prompt，无 prompt 或仅 workf
   assert.match(textInvalid, /^INVALID/);
 });
 
+test("extractNegativePrompt：TextEncodeQwenImage21 单节点双输出时负向只读 negative_prompt（空串绝不回落读正向 prompt）", () => {
+  const mkGraph = (negativePrompt: string): string =>
+    JSON.stringify({
+      "1": { class_type: "UNETLoader", inputs: { unet_name: "qwen.safetensors" } },
+      "4": {
+        class_type: "TextEncodeQwenImage21",
+        inputs: { prompt: "正向描述", negative_prompt: negativePrompt, clip: ["2", 0] },
+      },
+      "7": { class_type: "KSampler", inputs: { model: ["1", 0], positive: ["4", 0], negative: ["4", 1], steps: 20 } },
+    });
+
+  // negative_prompt=""：只输出正向 Prompt，绝不把正向 prompt 当负向重复输出
+  const emptyNeg = [{ keyword: "prompt", text: mkGraph("") }];
+  assert.equal(extractPositivePrompt(emptyNeg), "正向描述");
+  assert.equal(extractNegativePrompt(emptyNeg), null);
+
+  // negative_prompt="低画质"：正向为「正向描述」，负向仅为「低画质」
+  const realNeg = [{ keyword: "prompt", text: mkGraph("低画质") }];
+  assert.equal(extractPositivePrompt(realNeg), "正向描述");
+  assert.equal(extractNegativePrompt(realNeg), "低画质");
+});
+
 test("extractNegativePrompt：兼容 A1111、ComfyUI KSampler/RS 直填、NovelAI uc/v4", () => {
   assert.equal(
     extractNegativePrompt([{ keyword: "parameters", text: "1girl\nNegative prompt: worst quality, sepia\nSteps: 30" }]),

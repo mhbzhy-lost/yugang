@@ -4,6 +4,7 @@
  * - 登记 AsyncJobCoordinator(kind: "draw")，dispatchDraw 独占 handle.settle(realOutcome, "none")，确保真实 usage 必入账；
  * - enqueue 抛 AsyncJobBusyError / AsyncJobsStoppedError 时严禁绕过登记偷偷执行，分别闭合返回 busy / aborted；
  * - 失败（非停机 / 非取消中止）由 onDrawResult 经 outbox @ 发起人发简短回执，绝不传 recordTranscript: true；
+ * - 撞单飞锁（status: "busy"）一律收口为 draw_task_busy 忙回执：同样经 outbox @ 发起人、绝不进 Speaker、绝不传 recordTranscript: true；
  * - outbox 异常在 onDrawResult 内吞掉记日志，避免上层 catch 重入造成双回执。
  */
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -241,10 +242,14 @@ export function createRouterDrawHandlers(deps: RouterDrawDispatchDeps): RouterDr
       const origin = pickDrawOriginMessage(originMessages);
       const senderId = origin !== undefined ? String(origin.userId) : "";
       try {
+        const text =
+          result.status === "busy"
+            ? renderPromptMessage(deps.messagesOf(), "draw_task_busy", {})
+            : renderPromptMessage(deps.messagesOf(), "draw_task_failed", { error: result.error ?? "draw_failed" });
         await deps.enqueueOutbox({
           chatKey,
           kind: "text",
-          text: renderPromptMessage(deps.messagesOf(), "draw_task_failed", { error: result.error ?? "draw_failed" }),
+          text,
           ...(/^\d+$/.test(senderId) ? { mentions: [senderId] } : {}),
         });
       } catch (err) {

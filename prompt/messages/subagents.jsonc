@@ -380,6 +380,7 @@
     "subagent_unknown_tool": "unknown_tool: 该工具不存在",
     "worker_task_failed": "任务执行失败：{{error}}",
     "draw_task_failed": "画图失败：{{error}}",
+    "draw_task_busy": "上一张图还在画，等出图了再喊我。",
     "worker_task_empty": "任务已执行结束，但未产出可发送的结论或文件。",
     "worker_send_file_sent_media": "已按媒体直接发送到当前会话：{{path}}（{{size}}）",
     "worker_send_file_sent_file": "已按文件直接发送到当前会话：{{path}}（文件名：{{name}}，{{size}}）",

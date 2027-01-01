@@ -271,14 +271,13 @@ export function renderRouterUserPrompt(input: {
   });
   blocks.push(socialLine);
 
+  // 在途任务行恒定渲染：Router 必须能区分「无在途任务」与「未提供」，否则会轻信 Speaker 口嗨的「图在路上」。
   const inflight = input.inflightSummary?.trim();
-  if (inflight) {
-    blocks.push(
-      renderTemplate(requireMessage(messages, "router_inflight_line"), {
-        summary: neutralizeControlTags(inflight),
-      }),
-    );
-  }
+  blocks.push(
+    renderTemplate(requireMessage(messages, "router_inflight_line"), {
+      summary: inflight ? neutralizeControlTags(inflight) : requireMessage(messages, "router_inflight_none"),
+    }),
+  );
   const signals = (input.styleSignals ?? []).filter((line) => line.trim().length > 0);
   const tail: string[] = [...signals];
   if (tail.length > 0) blocks.push(tail.join("\n"));

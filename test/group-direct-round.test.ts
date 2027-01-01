@@ -962,7 +962,7 @@ test("group-direct-round: route draw 必答拍直派并合并 bypass、不再透
   assert.deepEqual(seenResults, [{ status: "ok", delivered: ["out.png"] }]);
 });
 
-test("group-direct-round: 画图锁与 Worker 锁解耦，且撞画图锁 fail-open 回落 speaker", async () => {
+test("group-direct-round: 画图锁与 Worker 锁解耦，且撞画图锁收口为 busy 忙回执、绝不回落 speaker", async () => {
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_030_000 });
   const workerLocks = new Set<string>();
   const drawLocks = new Set<string>();
@@ -978,6 +978,7 @@ test("group-direct-round: 画图锁与 Worker 锁解耦，且撞画图锁 fail-o
     finishDraw = resolve;
   });
   const speakerReasons: string[] = [];
+  const drawResults: Array<{ status: string; delivered: readonly string[]; error?: string }> = [];
 
   const coord = createGroupDirectCoordinator({
     socialTracker: tracker,
@@ -993,6 +994,9 @@ test("group-direct-round: 画图锁与 Worker 锁解耦，且撞画图锁 fail-o
       releaseDraw();
       await drawGate;
       return { status: "ok", delivered: ["a.png"] };
+    },
+    onDrawResult: async (_chatKey, result) => {
+      drawResults.push({ status: result.status, delivered: result.delivered, ...(result.error !== undefined ? { error: result.error } : {}) });
     },
     inFlightLocks: workerLocks,
     drawInFlightLocks: drawLocks,
@@ -1013,9 +1017,10 @@ test("group-direct-round: 画图锁与 Worker 锁解耦，且撞画图锁 fail-o
     recentContext: [],
     mustAnswer: true,
   });
-  assert.equal(second.route, "speaker", "画图锁占用时第二次 draw 必须 fail-open 回落 speaker");
-  assert.equal(second.reason, "draw_lock_busy_fallback");
-  assert.deepEqual(speakerReasons, ["draw_lock_busy_fallback"]);
+  assert.equal(second.route, "draw", "画图锁占用时第二次 draw 必须收口为 busy 忙回执");
+  assert.equal(second.reason, "draw_lock_busy");
+  assert.deepEqual(speakerReasons, [], "撞锁绝不回落毫不知情的 Speaker");
+  assert.deepEqual(drawResults, [{ status: "busy", delivered: [], error: "draw_busy" }], "撞锁必须经 onDrawResult(status=busy) 回执");
 
   finishDraw();
   if (first.route === "draw") await first.drawDone;

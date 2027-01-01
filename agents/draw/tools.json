@@ -137,7 +137,7 @@
     },
     {
       "name": "qwen_draw",
-      "description": "本地 Qwen-Image 画图 / 改图（同步执行，出图后自动发到群里）：自然语言句子描述，适合要出现文字的图、2K 高清大图、按参考图重绘。与 draw 共用同一台 ComfyUI，一次只能跑一个",
+      "description": "本地 Qwen-Image 画图 / 改图（同步执行，出图后自动发到群里）：自然语言句子描述，支持 2K 高清大图与按参考图重绘。仅在群友明确点名「Qwen / qwen-image」时使用；未点名时一律优先本地 draw（含画面要出现文字、要 2K、要按参考图重绘的情况），绝不因为含文字或改图就抢跑本通道。与 draw 共用同一台 ComfyUI，一次只能跑一个",
       "parameters": {
         "type": "object",
         "properties": {

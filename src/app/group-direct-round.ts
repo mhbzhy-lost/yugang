@@ -128,7 +128,7 @@ export type GroupBeatOutcome =
   | { readonly route: "ignore"; readonly reason: string }
   | { readonly route: "speaker"; readonly reason: string; readonly spoke: boolean; readonly spokenTexts: readonly string[] }
   | { readonly route: "worker"; readonly reason: string; readonly task: string; readonly workerDone: Promise<void> }
-  | { readonly route: "draw"; readonly reason: string; readonly task: string; readonly drawDone: Promise<void> };
+  | { readonly route: "draw"; readonly reason: string; readonly task: string; readonly drawDone?: Promise<void> };
 
 export interface GroupDirectCoordinator {
   handleGroupBeat(input: GroupBeatInput): Promise<GroupBeatOutcome>;
@@ -417,8 +417,10 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         const drawLocks = drawLocksOf();
         const lockToken = acquireWorkerLock(chatKey, drawLocks);
         if (!lockToken) {
-          log(`${chatKey} Router->Draw 撞单飞锁，fail-open 回落 Speaker`);
-          return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, "draw_lock_busy_fallback", speakerSeenSeq);
+          log(`${chatKey} Router->Draw 撞单飞锁，收口为忙回执（绝不回落 Speaker）`);
+          pendingIgnored.delete(chatKey);
+          await deps.onDrawResult?.(chatKey, { status: "busy", delivered: [], error: "draw_busy" }, actionable);
+          return { route: "draw", reason: "draw_lock_busy", task: decision.task };
         }
         pendingIgnored.delete(chatKey);
         const bypass = mergeBypassPayloads(actionable.map((m) => ((m as { payload?: BypassPayload }).payload)));

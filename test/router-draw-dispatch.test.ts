@@ -233,6 +233,7 @@ test("router-draw-dispatch: AsyncJob 撞槽 / 停机严禁绕过登记执行", a
   assert.equal(busyRes.status, "busy");
   assert.equal(drawCalls, 0, "撞槽绝不能绕过登记偷偷执行");
   assert.equal(outbox.length, 1);
+  assert.equal(outbox[0]!.text, messages["draw_task_busy"], "busy 必须发忙回执而非失败回执");
   assert.deepEqual(outbox[0]!.mentions, ["20001"]);
   assert.equal(outbox[0]!.recordTranscript, undefined);
 
@@ -264,6 +265,32 @@ test("router-draw-dispatch: AsyncJob 撞槽 / 停机严禁绕过登记执行", a
   assert.equal(stoppedRes.status, "aborted");
   assert.equal(drawCalls, 0, "停机绝不能绕过登记偷偷执行");
   assert.equal(outbox.length, 0, "停机静默不发失败回执");
+});
+
+test("router-draw-dispatch: onDrawResult(status=busy) 发 draw_task_busy 忙回执（@ 发起人、绝不 recordTranscript）", async () => {
+  const messages = loadPrompts(PROMPT_ROOT).messages;
+  const outbox: Record<string, unknown>[] = [];
+  const handlers = createRouterDrawHandlers({
+    toolDepsOf: () => makeToolDeps(),
+    conversationFor: async () => ({ id: 42 }),
+    messagesOf: () => messages,
+    masters: { qq: ["99999"] },
+    agentsRoot: AGENTS_ROOT,
+    enqueueOutbox: async (item) => {
+      outbox.push(item);
+    },
+    log: () => {},
+  });
+  await handlers.onDrawResult(
+    "qq:group:100",
+    { status: "busy", delivered: [], error: "draw_busy" },
+    [msg("10", "画一只猫", { userId: "20001" })],
+  );
+  assert.equal(outbox.length, 1);
+  assert.equal(outbox[0]!.text, messages["draw_task_busy"]);
+  assert.doesNotMatch(String(outbox[0]!.text), /画图失败/);
+  assert.deepEqual(outbox[0]!.mentions, ["20001"]);
+  assert.equal(outbox[0]!.recordTranscript, undefined);
 });
 
 test("router-draw-dispatch: drawerChainOf 为空或画师失败时 @ 发起人发回执，outbox 抛错不重入不漏槽", async () => {
