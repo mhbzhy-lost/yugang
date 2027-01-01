@@ -154,23 +154,18 @@ export function qwenSizeForReference(width: number, height: number): string {
   return `${best!.w}*${best!.h}`;
 }
 
-/** 只有 qwen-image-3.5 才认 consistent_edit；旧模型名一律不发。 */
-const QWEN_CONSISTENT_EDIT_MODEL = /^qwen-image-3\.5\b/i;
-
 /**
  * 通道 → 请求参数。wan 保持改造前行为（有比例才发 size、不发 prompt_extend / consistent_edit）；
- * qwen 始终发 prompt_extend: false、必须带 size，且单图改图 + qwen-image-3.5 时发 consistent_edit。
+ * qwen 始终发 prompt_extend: false、必须带 size，且不强制 consistent_edit（走服务端默认自由度，避免草稿细化/重绘被像素级锁死）。
  */
 function resolveChannelParameters(provider: DashScopeImageProvider, request: DrawRemoteChannelRequest): {
   size: string | undefined;
   promptExtend: boolean | undefined;
-  consistentEdit: boolean | undefined;
 } {
   if (provider === "wan") {
     return {
       size: request.aspectRatio === undefined ? undefined : WAN_SIZE_BY_ASPECT_RATIO[request.aspectRatio],
       promptExtend: undefined,
-      consistentEdit: undefined,
     };
   }
   const images = request.images ?? [];
@@ -183,8 +178,7 @@ function resolveChannelParameters(provider: DashScopeImageProvider, request: Dra
   } else {
     size = QWEN_DEFAULT_SIZE;
   }
-  const consistentEdit = images.length === 1 && QWEN_CONSISTENT_EDIT_MODEL.test(request.model.trim());
-  return { size, promptExtend: false, consistentEdit: consistentEdit ? true : undefined };
+  return { size, promptExtend: false };
 }
 
 /**
@@ -229,9 +223,9 @@ export async function runDashScopeImageChannel(provider: DashScopeImageProvider,
   }
   const secrets = collectSecrets({ key: apiKey });
 
-  // 参考图转 data URI（MIME 由上层按真实字节核实过）；size / prompt_extend / consistent_edit 按通道决议
+  // 参考图转 data URI（MIME 由上层按真实字节核实过）；size / prompt_extend 按通道决议
   const images = (request.images ?? []).map((image) => `data:${image.mimeType};base64,${image.bytes.toString("base64")}`);
-  const { size, promptExtend, consistentEdit } = resolveChannelParameters(provider, request);
+  const { size, promptExtend } = resolveChannelParameters(provider, request);
 
   // 用对象装着：钩子在闭包里改它，裸变量会被控制流分析误判成恒为 prepare
   const progress: { phase: "prepare" | "submitting" | "posted" } = { phase: "prepare" };
@@ -246,7 +240,6 @@ export async function runDashScopeImageChannel(provider: DashScopeImageProvider,
       ...(images.length > 0 ? { images } : {}),
       ...(size !== undefined ? { size } : {}),
       ...(promptExtend !== undefined ? { promptExtend } : {}),
-      ...(consistentEdit !== undefined ? { consistentEdit } : {}),
       timeoutMs,
       signal: request.signal,
       onStage: request.onStage,

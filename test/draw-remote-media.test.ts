@@ -1203,7 +1203,7 @@ test("qwen：6 档 aspect_ratio 映射成十秒级 1K 档 size（W*H）且始终
   });
 });
 
-test("qwen：1–5 张参考图转成 data URI，排在 { text } 之前交给原生生图接口；size 照常带，单图改图额外带 consistent_edit", async (t) => {
+test("qwen：1–5 张参考图转成 data URI，排在 { text } 之前交给原生生图接口；size 照常带，不强制发 consistent_edit", async (t) => {
   const ws = qwenWorkspace(t);
   const fetch = dashScopeOk();
   const refs = [
@@ -1228,12 +1228,10 @@ test("qwen：1–5 张参考图转成 data URI，排在 { text } 之前交给原
         ],
       },
     ]);
-    // 单图改图 + qwen-image-3.5 才发 consistent_edit；多图融合不发
+    // 单图与多图改图均走官方默认（不强制 consistent_edit，避免草稿细化/重绘被像素级锁死）
     assert.deepEqual(
       body["parameters"],
-      count === 1
-        ? { watermark: false, size: "720*1280", prompt_extend: false, consistent_edit: true }
-        : { watermark: false, size: "720*1280", prompt_extend: false },
+      { watermark: false, size: "720*1280", prompt_extend: false },
       `${count} 张参考图`,
     );
   }
@@ -1287,7 +1285,7 @@ function pngHeader(width: number, height: number): Buffer {
   return head;
 }
 
-test("qwen：无比例单图改图按参考图真实宽高自适应算 1K size；qwen-image-3.5 单图带 consistent_edit，多图 / 旧模型不带", async (t) => {
+test("qwen：无比例单图改图按参考图真实宽高自适应算 1K size，且单图 / 多图 / 旧模型均不强制带 consistent_edit", async (t) => {
   const ws = qwenWorkspace(t);
   const fetch = dashScopeOk();
   const generations = () => fetch.calls.filter((call) => call.url === WAN_GENERATION);
@@ -1295,25 +1293,25 @@ test("qwen：无比例单图改图按参考图真实宽高自适应算 1K size�
   const ref43 = { mimeType: "image/png", bytes: pngHeader(1200, 900) };
   const ref11 = { mimeType: "image/png", bytes: pngHeader(1024, 1024) };
 
-  // 4:3 参考图 → 1152*864（约 1K 档）；单图 + qwen-image-3.5 → consistent_edit
+  // 4:3 参考图 → 1152*864（约 1K 档）
   await runDrawRemote(qwenRequest(ws, { images: [ref43], fetchImpl: fetch.impl }));
-  assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false, consistent_edit: true });
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false });
 
   // 1:1 参考图 → 1024*1024
   await runDrawRemote(qwenRequest(ws, { images: [ref11], fetchImpl: fetch.impl }));
-  assert.deepEqual(lastParameters(), { watermark: false, size: "1024*1024", prompt_extend: false, consistent_edit: true });
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1024*1024", prompt_extend: false });
 
-  // 多图融合：不发 consistent_edit；size 仍按首张参考图算
+  // 多图融合：size 按首张参考图算
   await runDrawRemote(qwenRequest(ws, { images: [ref43, ref11], fetchImpl: fetch.impl }));
   assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false });
 
-  // 旧模型（qwen-image-3.0-pro）单图改图：不发 consistent_edit
+  // 旧模型（qwen-image-3.0-pro）单图改图
   await runDrawRemote(qwenRequest(ws, { model: "qwen-image-3.0-pro", images: [ref43], fetchImpl: fetch.impl }));
   assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false });
 
   // 头字节解析不出来（只有 PNG 签名、没有 IHDR）：安全回落 1024*1024
   await runDrawRemote(qwenRequest(ws, { images: [{ mimeType: "image/png", bytes: PNG }], fetchImpl: fetch.impl }));
-  assert.deepEqual(lastParameters(), { watermark: false, size: "1024*1024", prompt_extend: false, consistent_edit: true });
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1024*1024", prompt_extend: false });
 });
 
 test("qwen：错误文案的通道名是 qwen——4xx 标 submitted=false，5xx / 空结果 / 下载失败标 submitted=true", async (t) => {
