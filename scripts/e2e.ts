@@ -66,7 +66,6 @@ export interface E2eArgs {
   model?: string;
   only?: string[];
   thinking: boolean;
-  uncensored: boolean;
   modelsConfig?: string;
   authConfig?: string;
   // tools 透传
@@ -122,7 +121,6 @@ export function parseE2eArgs(argv: readonly string[]): E2eArgs {
     model: valOf("--model"),
     ...(only && only.length > 0 ? { only } : {}),
     thinking: argv.includes("--thinking"),
-    uncensored: argv.includes("--uncensored"),
     modelsConfig: valOf("--models-config"),
     authConfig: valOf("--auth-config"),
     stages: valOf("--stages"),
@@ -221,7 +219,6 @@ async function runSuite(name: E2eSuiteName, args: E2eArgs): Promise<SuiteRunSumm
         model: args.model,
         only: args.only,
         thinking: args.thinking,
-        uncensored: args.uncensored,
         modelsConfig: args.modelsConfig,
         authConfig: args.authConfig,
       });

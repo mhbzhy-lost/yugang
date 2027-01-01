@@ -213,8 +213,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
       ? createEmbeddingClient(modelSelection.embedding, { onUsage: appendMemoryEmbedUsage })
       : undefined;
 
-    // uncensoredModels 跟随模型生效，启动时冻结快照，改配置需重启生效
-    const uncensoredModelsAtBoot = [...fishConfig().config.uncensoredModels];
     // styleGuardModels 同样冷启冻结：命中才启用弱模型拐杖，改配置需重启生效
     styleGuardModelsAtBoot = [...fishConfig().config.styleGuardModels];
 
@@ -294,7 +292,6 @@ export function createBootRuntime(deps: BootRuntimeDeps): () => Promise<void> {
         enabled: Boolean(modelSelection.asr?.apiKey) && fishConfig().config.asr.enabled && fishConfig().config.video.audioEnabled,
         maxSeconds: fishConfig().config.video.audioMaxSeconds,
       }),
-      uncensoredModels: () => uncensoredModelsAtBoot,
       styleGuardModels: () => styleGuardModelsAtBoot,
       ttsOf: (conversationId) => {
         const chatKey = chatKeyFor(conversationId);

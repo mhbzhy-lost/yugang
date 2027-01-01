@@ -1,6 +1,6 @@
 /**
  * 弱模型拐杖总闸（fish.config.json 的 styleGuardModels）：
- *  - 配置校验与匹配语义与 uncensoredModels 完全同构（provider/modelId、provider/*、provider，缺省 []）；
+ *  - 配置校验与匹配语义：provider/modelId、provider/*、provider 三形态，缺省 []（uncensoredModels 已随群聊 conduct 层退役）；
  *  - Router 提示词解耦：`hint` 常驻基础 prompt（消息拓扑解缠 + 超视距前情），`directive` 归 style-guard.md（受 styleGuardModels 门控）；
  *  - say_words 命中时才启用自由拍 40 字 / 6 段硬上限与机械拆气泡；未命中时三项全关，
  *    但 stripTrailingPeriod、链接白名单与复读拦截等硬护栏对全模型照常生效。
@@ -12,9 +12,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   FISH_CONFIG_FIELDS,
   checkStyleGuardModels,
-  checkUncensoredModels,
   isStyleGuardModel,
-  isUncensoredModel,
 } from "../src/fish-config.ts";
 import { stripRouterStyleDirective } from "../src/app/group-router.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
@@ -27,7 +25,7 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 
 const prompts = loadPrompts(PROMPT_ROOT);
 
-test("styleGuardModels：校验与 uncensoredModels 完全同构（非数组 / 空数组 / 非法项 / 去重）", () => {
+test("styleGuardModels：校验语义（非数组 / 空数组 / 非法项 / 去重）", () => {
   assert.equal(checkStyleGuardModels("x").ok, false, "非数组一律拒");
   assert.deepEqual(checkStyleGuardModels([]), { ok: true, value: [] });
   const mixed = checkStyleGuardModels(["google-vertex/gemini-helium", " google-vertex/* ", "openai", "openai"]);
@@ -39,7 +37,6 @@ test("styleGuardModels：校验与 uncensoredModels 完全同构（非数组 / �
   assert.deepEqual(partial.value, ["openai/gpt-4"]);
   assert.equal((partial.problems ?? []).length, 2);
   assert.equal(checkStyleGuardModels(["a/b/c"]).ok, false, "全部非法整块拒");
-  assert.deepEqual(checkUncensoredModels(["openai/gpt-4"]), { ok: true, value: ["openai/gpt-4"] }, "uncensored 语义未被改坏");
 });
 
 test("isStyleGuardModel：provider/modelId、provider/*、provider 三形态，缺省 [] 全部不命中", () => {
@@ -50,7 +47,6 @@ test("isStyleGuardModel：provider/modelId、provider/*、provider 三形态，�
   assert.equal(isStyleGuardModel([], "google-vertex", "gemini-helium"), false, "缺省 [] = 强模型全部关闭");
   assert.equal(isStyleGuardModel(["openai/*"], "google-vertex", "gemini-helium"), false);
   assert.equal(isStyleGuardModel(["google-vertex"], undefined, "gemini-helium"), false, "provider 缺失不命中");
-  assert.equal(isUncensoredModel(["openai"], "openai", "gpt-4"), true, "uncensored 匹配语义保持不变");
 });
 
 test("fish.config.json 受控字段：styleGuardModels 以 restart 生效登记", () => {

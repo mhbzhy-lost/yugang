@@ -2,7 +2,7 @@
  * 真实模型 E2E 行为观测脚本（零落盘 var/fish.db、零连 QQ、走完整真实 openFish + prompt 构造链路）。
  *
  * 针对本次 prompt 瘦身、防注入第一阶段、头部时间锚点、停用 now、条件按轮媒体提示、
- * 特别关注语音偏好迁移、私聊篇幅解放与 conduct 热切换，构造 9 个独立场景并调用真实模型，
+ * 特别关注语音偏好迁移与私聊篇幅解放，构造 9 个独立场景并调用真实模型，
  * 逐一打印模型实际调用的工具、实际发出的群/私聊消息与确定性检查结果。
  *
  * 用法：
@@ -57,7 +57,6 @@ export interface PromptE2EOptions {
   model?: string;
   modelsConfig?: string;
   authConfig?: string;
-  uncensored?: boolean;
   thinking?: boolean;
   only?: readonly string[];
 }
@@ -81,7 +80,6 @@ export function parsePromptE2EArgs(argv: readonly string[]): PromptE2EOptions {
   const model = valOf("--model") ?? (provider === "deepseek" ? "deepseek-flash" : "qwen4-max");
   const modelsConfig = valOf("--models-config") ?? MODELS_CONFIG_PATH;
   const authConfig = valOf("--auth-config") ?? AUTH_PATH;
-  const uncensored = argv.includes("--uncensored");
   const thinking = argv.includes("--thinking");
   const onlyRaw = valOf("--only");
   const only = onlyRaw
@@ -92,7 +90,6 @@ export function parsePromptE2EArgs(argv: readonly string[]): PromptE2EOptions {
     model,
     modelsConfig,
     authConfig,
-    uncensored,
     thinking,
     ...(only && only.length > 0 ? { only } : {}),
   };
@@ -193,7 +190,6 @@ export interface ScenarioSpec {
   name: string;
   persona: string;
   kind: "group" | "private";
-  uncensored?: boolean;
   withVoice?: boolean;
   watched?: { userId: string; name: string; note: string }[];
   setup?: (ctx: {
@@ -771,7 +767,6 @@ async function runAllScenarios(
     providerId: string;
     modelId: string;
     enableThinking: boolean;
-    globalUncensored: boolean;
   },
 ): Promise<ScenarioRunResult[]> {
   const tempRoot = mkdtempSync(join(tmpdir(), "yg-e2e-suite-"));
@@ -839,7 +834,6 @@ async function runAllScenarios(
     chatKeyOf: () => active.chatKey,
     inlineVisionOn: () => true,
     engagementOf: () => (active.spec?.kind === "group" ? "free" : "legacy"),
-    uncensoredModels: () => (opts.globalUncensored || active.spec?.uncensored ? [modelKeyStr] : []),
     ...(searchKey ? { searchKey } : {}),
     // read_link 的一次性 Worker 宿主：零外网桩，只回固定摘要（不打外网）
     workerHost: {
@@ -1109,7 +1103,6 @@ export async function runPromptE2E(options: PromptE2EOptions = {}): Promise<{
   const modelsConfigPath = options.modelsConfig ?? MODELS_CONFIG_PATH;
   const authConfigPath = options.authConfig ?? AUTH_PATH;
   const enableThinking = options.thinking === true;
-  const globalUncensored = options.uncensored === true;
   const onlySet = options.only && options.only.length > 0
     ? new Set(options.only.map((s) => s.trim().toUpperCase()).filter(Boolean))
     : undefined;
@@ -1123,14 +1116,13 @@ export async function runPromptE2E(options: PromptE2EOptions = {}): Promise<{
   const selected = onlySet ? PROMPT_SCENARIOS.filter((s) => onlySet.has(s.id)) : PROMPT_SCENARIOS;
   const thinkingLevel = resolveThinking(enableThinking, modelConfig);
   console.log(
-    `=== 鱼缸真实模型 E2E 行为观测 (${providerId}/${modelId}, thinking=${thinkingLevel}, uncensored=${globalUncensored}，共 ${selected.length} 场景) ===\n`,
+    `=== 鱼缸真实模型 E2E 行为观测 (${providerId}/${modelId}, thinking=${thinkingLevel}，共 ${selected.length} 场景) ===\n`,
   );
 
   const results = await runAllScenarios(selected, models, modelConfig, searchKey, {
     providerId,
     modelId,
     enableThinking,
-    globalUncensored,
   });
   const passed = results.filter((r) => r.pass).length;
   console.log(`=== 汇总：${passed} / ${results.length} 场景通过 ===`);

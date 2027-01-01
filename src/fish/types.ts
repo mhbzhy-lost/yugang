@@ -162,8 +162,6 @@ export interface FishOptions {
   drawBackend?: () => string;
   /** 主鱼 draw 工具使用的 ComfyUI workflow 管线（fish.config.json 的 drawMainBackend，热加载）；传函数每次现取，缺省 anima3.8b-wan。 */
   drawMainBackend?: () => string;
-  /** 群聊开放尺度标准命中的主模型列表（fish.config.json 的 uncensoredModels，冷启配置，需重启生效）；缺省 []。 */
-  uncensoredModels?: () => readonly string[];
   /** 弱模型拐杖命中的主模型列表（fish.config.json 的 styleGuardModels，冷启配置，需重启生效）；缺省 [] = 全部拐杖关闭。 */
   styleGuardModels?: () => readonly string[];
   /** 单次工具调用超时（秒），缺省 30。 */

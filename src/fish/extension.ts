@@ -2,7 +2,7 @@
  * 人格扩展：一个 Extension = 运行时的极简 section 清单。
  *
  * 段序按稳定度递减（零 scene / 零 group_brain）：
- *  - 群聊：runtime → people → conduct → anti_cliche → style_guard → persona → group_profile → watched → memory
+ *  - 群聊：runtime → people → [anti_cliche → style_guard] → persona → group_profile → watched → memory（零 conduct）
  *  - 主人私聊：runtime → people → conduct → ops → persona → watched
  *  - 好友私聊：runtime → people → conduct → persona → watched
  */
@@ -49,8 +49,6 @@ export function makeFishExtension(
     chatKeyOf: (conversationId: string) => string | undefined;
     /** 兼容保留的搭话模式回调。 */
     engagementOf?: (chatKey: string) => EngagementMode;
-    /** chatKey + 当前会话实际运行模型 → 是否命中 uncensoredModels（缺省 false，走标准群聊尺度）。 */
-    isUncensoredModelOf?: (chatKey: string, activeModel?: ModelRef) => boolean;
     /** chatKey + 当前会话实际运行模型 → 是否命中 styleGuardModels（缺省 false，anti_cliche / style_guard 全部不注入）。 */
     isStyleGuardModelOf?: (chatKey: string, activeModel?: ModelRef) => boolean;
   },
@@ -82,8 +80,8 @@ export function makeFishExtension(
       section("runtime", () => parts.prompts.runtime, { tag: true }),
       // 2. 手工维护的人物档：全局稳定块，紧跟 runtime 共享前缀。
       section("people", () => parts.prompts.people, { tag: true }),
-      // 3. 尺度规则：群聊按当前会话模型是否命中 uncensoredModels 切换两份群聊尺度；
-      //    私聊按是否主人私聊切换 private（主人）/ private-friend（好友白名单）；worker:* / root 不注入。
+      // 3. 场合协议：仅私聊注入，按是否主人私聊切换 private（主人）/ private-friend（好友白名单）；
+      //    群聊 / worker:* / root 一律不注入（群聊尺度由人格书自带）。
       section("conduct", async (input, context) => {
         const chatKey = await resolveChatKey(input, context);
         if (!chatKey) return undefined;
@@ -91,10 +89,7 @@ export function makeFishExtension(
           const isMaster = parts.isMasterPrivateOf === undefined || parts.isMasterPrivateOf(chatKey);
           return isMaster ? parts.prompts.conduct.privateMaster : parts.prompts.conduct.privateFriend;
         }
-        if (!isGroupChatKey(chatKey)) return undefined;
-        const activeModel = await resolveActiveModel(input.read as never, input.conversationId, context);
-        const uncensored = parts.isUncensoredModelOf?.(chatKey, activeModel) === true;
-        return uncensored ? parts.prompts.conduct.groupUncensored : parts.prompts.conduct.groupStandard;
+        return undefined;
       }, { tag: true }),
       // 4. 表达禁忌（去模板腔与 AI 味）：仅群聊且主模型命中 styleGuardModels 时注入。
       section("anti_cliche", async (input, context) => {

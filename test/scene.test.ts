@@ -1,6 +1,6 @@
 /**
  * 极简段序与单文件无 scene 人格书装配测试：
- * - 群聊：runtime → people → conduct → anti_cliche → style_guard → persona → group_profile → watched → memory（零 scene / group_brain）
+ * - 群聊：runtime → people → anti_cliche → style_guard → persona → group_profile → watched → memory（零 scene / group_brain / conduct）
  * - 主人私聊：runtime → people → conduct → ops → persona → watched（零 group_profile / memory）
  * - 好友私聊：runtime → people → conduct → persona → watched（零 ops / group_profile / memory）
  */
@@ -49,7 +49,7 @@ async function renderSection(fish: Fish, chatKey: string | undefined, key: strin
   return await section.render({ conversationId: conversation.id } as never, ctx);
 }
 
-test("极简 section 顺序：群聊注入 runtime/people/conduct/anti_cliche/style_guard/persona/group_profile/watched/memory，无 scene/group_brain", async () => {
+test("极简 section 顺序：群聊注入 runtime/people/anti_cliche/style_guard/persona/group_profile/watched/memory，零 conduct/scene/group_brain", async () => {
   const prompts = loadPrompts(PROMPTS);
   const fish = await boot();
   try {
@@ -66,7 +66,7 @@ test("极简 section 顺序：群聊注入 runtime/people/conduct/anti_cliche/st
 
     const groupChat = "qq:group:4242";
     assert.equal(await renderSection(fish, groupChat, "runtime"), prompts.runtime);
-    assert.equal(await renderSection(fish, groupChat, "conduct"), prompts.conduct.groupStandard);
+    assert.equal(await renderSection(fish, groupChat, "conduct"), undefined, "群聊零 conduct：尺度由人格书自带");
     assert.equal(await renderSection(fish, groupChat, "anti_cliche"), undefined, "未命中 styleGuardModels：anti_cliche 不注入");
     assert.equal(await renderSection(fish, groupChat, "style_guard"), undefined, "未命中 styleGuardModels：style_guard 不注入");
     assert.equal(await renderSection(fish, groupChat, "ops"), undefined);
@@ -113,7 +113,7 @@ test("弱模型拐杖门控：命中 styleGuardModels 才注入 anti_cliche / st
   }
 });
 
-test("单文件人格书：全部人格书直接渲染至 persona section，支持 uncensored conduct 切换", async () => {
+test("单文件人格书：全部人格书直接渲染至 persona section，群聊零 conduct、私聊按主人/好友切换", async () => {
   const prompts = loadPrompts(PROMPTS);
   const name = "凯尔希";
   const book = prompts.personas[name]!;
@@ -135,13 +135,12 @@ test("单文件人格书：全部人格书直接渲染至 persona section，支�
       memoryKeyOf: () => undefined,
       chatKeyOf: (id) => chatMap[id],
       engagementOf: () => "free",
-      isUncensoredModelOf: () => true,
     },
   );
   const conductSection = ext.sections?.find((s) => s.key === "conduct");
   const personaSection = ext.sections?.find((s) => s.key === "persona");
   assert.ok(conductSection && personaSection);
-  assert.equal(await conductSection.render({ conversationId: 1 } as never, ctx), prompts.conduct.groupUncensored);
+  assert.equal(await conductSection.render({ conversationId: 1 } as never, ctx), undefined, "群聊零 conduct");
   assert.equal(await conductSection.render({ conversationId: 2 } as never, ctx), prompts.conduct.privateMaster);
   assert.equal(await personaSection.render({ conversationId: 1 } as never, ctx), book.body);
 });
@@ -169,7 +168,7 @@ test("单文件人格目录校验：缺失默认.md、子目录残留、空正�
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("cold-start ChatsDoc fallback resolves group conduct & private ops cleanly", async () => {
+test("cold-start ChatsDoc fallback resolves group（零 conduct）& private conduct/ops cleanly", async () => {
   const prompts = loadPrompts(PROMPTS);
   const ext = makeFishExtension(
     "fish:test",
@@ -197,7 +196,7 @@ test("cold-start ChatsDoc fallback resolves group conduct & private ops cleanly"
   };
   const read = { snapshot: async (doc: unknown) => (doc === ChatsDoc ? fakeChats : undefined) };
 
-  assert.equal(await conductSection.render({ conversationId: 101, read } as never, ctx), prompts.conduct.groupStandard);
+  assert.equal(await conductSection.render({ conversationId: 101, read } as never, ctx), undefined, "群聊零 conduct");
   assert.equal(await conductSection.render({ conversationId: 104, read } as never, ctx), prompts.conduct.privateMaster);
   assert.equal(await conductSection.render({ conversationId: 105, read } as never, ctx), undefined);
   assert.equal(await opsSection.render({ conversationId: 104, read } as never, ctx), prompts.ops);

@@ -5,7 +5,6 @@
   "groups": ["424242"],
   "masterQq": "1000002",
   "configOverride": {
-    "uncensoredModels": [],
     "engage": {
       "freeBrowsePerHour": 0,
       "freeSeconds": 300

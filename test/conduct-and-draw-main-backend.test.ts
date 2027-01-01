@@ -1,62 +1,41 @@
+/**
+ * 群聊 conduct 层退役（uncensoredModels 下线）：
+ *  ① 存量 fish.config.json 里的旧键只告警不拒启、不进受控配置（参照 test/browser-screenshot-send.test.ts）；
+ *  ② 同文件其它受控字段（styleGuardModels）照常生效，匹配语义见 test/style-guard-models.test.ts；
+ *  ③ drawMainBackend 校验照旧。
+ */
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  checkDrawMainBackend,
-  checkUncensoredModels,
-  FISH_CONFIG_FIELDS,
-  isUncensoredModel,
-  loadFishConfig,
-} from "../src/fish-config.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkDrawMainBackend, FISH_CONFIG_FIELDS, loadFishConfig } from "../src/fish-config.ts";
 import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 
-test("isUncensoredModel：支持 provider/modelId、provider/* 与 provider 匹配", () => {
-  assert.equal(isUncensoredModel([], "local-vllm", "qwen"), false);
-  assert.equal(isUncensoredModel(["local-vllm"], undefined, "qwen"), false);
+const RETIRED_KEY = "uncensoredModels";
 
-  // 精确匹配
-  assert.equal(isUncensoredModel(["local-vllm/qwen-32b"], "local-vllm", "qwen-32b"), true);
-  assert.equal(isUncensoredModel(["local-vllm/qwen-32b"], "local-vllm", "qwen-7b"), false);
-  assert.equal(isUncensoredModel(["local-vllm/qwen-32b"], "local-vllm"), false);
+test("存量 fish.config.json 含 uncensoredModels：不拒启、不进受控字段、只告警退役可删除", () => {
+  const work = mkdtempSync(join(tmpdir(), "yg-uncensored-retired-"));
+  try {
+    const path = join(work, "fish.config.json");
+    assert.equal(FISH_CONFIG_FIELDS.some((f) => f.name === RETIRED_KEY), false, `${RETIRED_KEY} 不得再是受控字段`);
 
-  // 通配匹配
-  assert.equal(isUncensoredModel(["local-vllm/*"], "local-vllm", "anything"), true);
-  assert.equal(isUncensoredModel(["local-vllm/*"], "local-vllm"), true);
-  assert.equal(isUncensoredModel(["local-vllm/*"], "other", "anything"), false);
-
-  // 整 provider 匹配
-  assert.equal(isUncensoredModel(["local-vllm"], "local-vllm", "anything"), true);
-  assert.equal(isUncensoredModel(["local-vllm"], "local-vllm"), true);
-  assert.equal(isUncensoredModel(["local-vllm"], "local-vllm-2", "anything"), false);
-});
-
-test("checkUncensoredModels：空数组合法、去重保序、部分非法剔除记 problems、全非法整块拒收", () => {
-  assert.deepEqual(checkUncensoredModels([]), { ok: true, value: [] });
-  const loaded = loadFishConfig("/nonexistent/fish.config.json");
-  assert.deepEqual(loaded.config.uncensoredModels, []);
-
-  // 去重保序 + trim
-  const dedup = checkUncensoredModels(["  p1/m1 ", "p2/*", "p1/m1", "p3", "p2/*"]);
-  assert.deepEqual(dedup, { ok: true, value: ["p1/m1", "p2/*", "p3"] });
-
-  // 部分非法：保留合法项并报告 problems
-  const partial = checkUncensoredModels(["p1/m1", "bad/a/b", "", 123, "p2/*"]);
-  assert.equal(partial.ok, true);
-  if (partial.ok) {
-    assert.deepEqual(partial.value, ["p1/m1", "p2/*"]);
-    assert.equal(partial.problems?.length, 3);
+    for (const legacy of [[], ["local-vllm/qwen-32b"], "local-vllm/*"]) {
+      writeFileSync(path, JSON.stringify({ styleGuardModels: ["local-vllm/*"], [RETIRED_KEY]: legacy }), "utf8");
+      const { config, source, problems } = loadFishConfig({ path });
+      assert.equal(source, "file");
+      assert.equal(Object.hasOwn(config, RETIRED_KEY), false, "退役键不得进入受控配置");
+      assert.deepEqual(config.styleGuardModels, ["local-vllm/*"], "同文件其它受控字段照常生效");
+      const retired = problems.filter((p) => p.includes(RETIRED_KEY));
+      assert.equal(retired.length, 1, `必须恰好一条 ${RETIRED_KEY} 退役告警：${JSON.stringify(problems)}`);
+      assert.match(retired[0]!, /下线/);
+      assert.match(retired[0]!, /可删除/);
+      assert.doesNotMatch(retired[0]!, /已忽略|非法/, "退役键不得被当作非法值告警");
+      assert.deepEqual(problems.filter((p) => !p.includes(RETIRED_KEY)), [], "退役键不产生其它告警");
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
-
-  // 非空且全部非法：整块拒绝
-  const allBad = checkUncensoredModels(["", "   ", "a/b/c", "has space", 42]);
-  assert.equal(allBad.ok, false);
-
-  // 非数组：拒绝
-  assert.equal(checkUncensoredModels("p1/m1").ok, false);
-  assert.equal(checkUncensoredModels(null).ok, false);
-
-  // 冷启生效（跟随模型，改完需重启）
-  const spec = FISH_CONFIG_FIELDS.find((f) => f.name === "uncensoredModels");
-  assert.equal(spec?.effect, "restart");
 });
 
 test("checkDrawMainBackend：全部内置后端均合法，非法值拒收", () => {

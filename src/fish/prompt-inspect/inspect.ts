@@ -98,7 +98,7 @@ function previewText(text: string, max = 120): string {
 
 /**
  * 构造捕获型 Models：注册 inspect-cloud 虚拟 provider，
- * 配合 uncensoredModels 热配置走真实 isUncensoredModel() 判定标准 vs 开放 conduct。
+ * 配合 styleGuardModels 热配置走真实 isStyleGuardModel() 判定是否注入弱模型拐杖。
  */
 function createCapturingModels(): {
   models: Models;
@@ -300,7 +300,7 @@ export async function inspectInitialSessionPrompt(
       : (options.chatKey ?? (kind === "private" ? DEFAULT_PRIVATE_CHAT_KEY : DEFAULT_GROUP_CHAT_KEY));
   const persona = options.persona ?? DEFAULT_PERSONA;
   const engageMode: EngagementMode = options.engageMode ?? (kind === "group" ? "free" : "legacy");
-  const uncensored = options.uncensored ?? false; const styleGuard = options.styleGuard ?? false;
+  const styleGuard = options.styleGuard ?? false;
   const stage: InspectStage = options.stage ?? "fresh";
   const round: InspectRoundKind = options.round ?? (kind === "private" ? "private" : "burst");
   const master = options.master === undefined ? DEFAULT_MASTER_QQ : options.master;
@@ -329,7 +329,7 @@ export async function inspectInitialSessionPrompt(
       workspaceRoot,
       ...(master ? { master } : {}),
       engagementOf: () => engageMode,
-      uncensoredModels: () => (uncensored ? [modelKey] : []), styleGuardModels: () => (styleGuard ? [modelKey] : []),
+      styleGuardModels: () => (styleGuard ? [modelKey] : []),
       ...(includeRemind
         ? {
             reminderTask: makeReminderTask({
@@ -659,7 +659,7 @@ export async function inspectInitialSessionPrompt(
         persona,
         effectivePersona,
         engageMode,
-        uncensored, styleGuard,
+        styleGuard,
         stage,
         round,
         hasMaster: master !== null,

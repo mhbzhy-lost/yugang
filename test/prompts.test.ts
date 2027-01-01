@@ -880,7 +880,7 @@ test("schema.json：parameters 顶层拒绝 oneOf/allOf/anyOf，允许属性内�
   assert.equal(nested.name, "demo");
 });
 
-test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自成文件并保留自由活动群稳定锚", () => {
+test("三层拼接：runtime 与场合无关，私聊场合规则各自成文件（群聊零 conduct）并保留自由活动群稳定锚", () => {
   const prompts = loadPrompts(PROMPTS);
   // runtime：极简指导式协议层，零工具参数冗余、零场景叠层
   assert.doesNotMatch(prompts.runtime, /\[潜水\]/, "runtime 不得再提供 [潜水] 沉默出口");
@@ -889,8 +889,6 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.match(prompts.runtime, /出口工具/);
   assert.ok(prompts.runtime.length <= 600, `runtime.md 应保持极简（≤600 字），实际 ${prompts.runtime.length} 字`);
 
-  const conductStandard = prompts.conduct.groupStandard;
-  const conductUncensored = prompts.conduct.groupUncensored;
   const conductPrivate = prompts.conduct.privateMaster;
   const conductPrivateFriend = prompts.conduct.privateFriend;
   const antiCliche = prompts.antiCliche;
@@ -904,13 +902,9 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
   assert.doesNotMatch(antiCliche, /人格书/, "anti-cliche.md 不得转指「人格书」");
   assert.doesNotMatch(antiCliche, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "anti-cliche.md 不得硬编码具体人格名");
   assert.doesNotMatch(antiCliche, /优先于|叠加生效|按当前场合规则|下方场合规则/, "anti-cliche.md 不得含层间优先级 / 转指其他层的表述");
-  assert.ok(conductStandard.trim().length > 0, "conduct/group-standard.md 不得为空");
-  assert.ok(conductUncensored.trim().length > 0, "conduct/group-uncensored.md 不得为空");
   assert.ok(conductPrivate.trim().length > 0, "conduct/private.md 不得为空");
   assert.ok(conductPrivateFriend.trim().length > 0, "conduct/private-friend.md 不得为空");
   for (const [label, text] of [
-    ["conduct/group-standard", conductStandard],
-    ["conduct/group-uncensored", conductUncensored],
     ["conduct/private", conductPrivate],
     ["conduct/private-friend", conductPrivateFriend],
   ] as const) {
@@ -925,8 +919,6 @@ test("三层拼接：runtime 与场合无关，群聊 / 私聊场合规则各自
     ["runtime", prompts.runtime],
     ["persona", prompts.persona],
     ["anti-cliche", antiCliche],
-    ["conduct/group-standard", prompts.conduct.groupStandard],
-    ["conduct/group-uncensored", prompts.conduct.groupUncensored],
     ["conduct/private", prompts.conduct.privateMaster],
     ["conduct/private-friend", prompts.conduct.privateFriend],
     ...Object.entries(prompts.personas).map(([name, book]): [string, string] => [`personas/${name}.md`, book.body]),

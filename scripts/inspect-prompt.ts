@@ -26,7 +26,7 @@ import {
   type PromptInspectReport,
   type PromptMatrixRow,
 } from "../src/fish/prompt-inspect.ts";
-import { isStyleGuardModel, isUncensoredModel, loadFishConfig, type EngagementMode } from "../src/fish-config.ts";
+import { isStyleGuardModel, loadFishConfig, type EngagementMode } from "../src/fish-config.ts";
 import { MEMORY_SNAPSHOT_SCHEMA } from "../src/store.ts";
 
 const HELP = `用法：npm run prompt:inspect -- [选项]
@@ -37,7 +37,6 @@ const HELP = `用法：npm run prompt:inspect -- [选项]
   --kind <group|private|root> 会话类型（默认按 --chat 推断或 group）
   --persona <名>             人格名（默认「默认」）
   --engage <free|legacy>     搭话模式（默认 free）
-  --uncensored               启用群聊开放尺度标准（命中 uncensoredModels）
   --style-guard              启用弱模型拐杖（命中 styleGuardModels：anti_cliche + style_guard section）
   --stage <fresh|compacted>  冷启动或换页后（默认 fresh）
   --round <burst|shard|browse|private|custom> 首轮用户消息形态
@@ -90,7 +89,6 @@ const noProfile = hasFlag("--no-profile");
 const withWatched = hasFlag("--with-watched");
 const withMemory = hasFlag("--with-memory");
 const withMemoryRecall = hasFlag("--with-memory-recall");
-const uncensored = hasFlag("--uncensored");
 const styleGuard = hasFlag("--style-guard");
 
 const rawDb = valueOf("--db");
@@ -186,7 +184,7 @@ function formatSingleReport(report: PromptInspectReport): string {
 
   lines.push("=== 同源初始会话 Prompt 观测报告 ===");
   lines.push(
-    `路由：kind=${route.kind} chatKey=${route.chatKey ?? "(root)"} persona=${route.effectivePersona} engage=${route.engageMode} conduct=${route.uncensored ? "uncensored" : "standard"} stage=${route.stage} round=${route.round} master=${route.hasMaster ? "on" : "off"}`,
+    `路由：kind=${route.kind} chatKey=${route.chatKey ?? "(root)"} persona=${route.effectivePersona} engage=${route.engageMode} stage=${route.stage} round=${route.round} master=${route.hasMaster ? "on" : "off"}`,
   );
   lines.push(
     `汇总：systemPrompt=${collapsed.totalChars} 字（约 ${collapsed.approxTokens} tokens），前导 content=${collapsed.leadingContent.chars} 字（${collapsed.leadingContent.sharePct}%），sections=${collapsed.sections.length} 段`,
@@ -417,9 +415,6 @@ if (calibrate) {
     ...(convId !== undefined ? { conversationId: convId } : {}),
     ...(rawPersona ? { persona: rawPersona } : {}),
     ...(rawEngage ? { engageMode: rawEngage } : {}),
-    ...(uncensored
-      ? { uncensored: true }
-      : { uncensoredModels: loadFishConfig().config.uncensoredModels }),
     ...(styleGuard
       ? { styleGuard: true }
       : { styleGuardModels: loadFishConfig().config.styleGuardModels }),
@@ -460,7 +455,6 @@ const opts: PromptInspectOptions = {
   ...(rawKind ? { kind: rawKind } : {}),
   ...(rawPersona ? { persona: rawPersona } : {}),
   ...(rawEngage ? { engageMode: rawEngage } : {}),
-  ...(uncensored ? { uncensored: true } : {}),
   ...(styleGuard ? { styleGuard: true } : {}),
   ...(rawStage ? { stage: rawStage } : {}),
   ...(rawRound ? { round: rawRound } : {}),
@@ -489,12 +483,6 @@ if (fromDb && rawChat) {
   if (fixtures.memoryPublic) opts.memoryPublic = fixtures.memoryPublic;
   if (fixtures.memoryPrivate) opts.memoryPrivate = fixtures.memoryPrivate;
   if (fixtures.watched.length > 0) opts.watched = fixtures.watched;
-  if (!uncensored && fixtures.agentModel?.provider) {
-    const { config } = loadFishConfig();
-    if (isUncensoredModel(config.uncensoredModels, fixtures.agentModel.provider, fixtures.agentModel.modelId)) {
-      opts.uncensored = true;
-    }
-  }
   if (!styleGuard && fixtures.agentModel?.provider) {
     const { config } = loadFishConfig();
     if (isStyleGuardModel(config.styleGuardModels, fixtures.agentModel.provider, fixtures.agentModel.modelId)) {

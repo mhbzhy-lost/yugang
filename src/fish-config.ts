@@ -383,11 +383,6 @@ export interface FishConfig {
    */
   drawMainBackend: string;
   /**
-   * 标记哪些主模型在群聊中启用开放尺度标准（conduct/group-uncensored.md）；未命中走默认标准（conduct/group-standard.md）。
-   * 支持 provider/modelId、provider/* 或 provider；缺省 []，热生效。
-   */
-  uncensoredModels: string[];
-  /**
    * 标记哪些主模型在群聊中启用弱模型拐杖（anti_cliche / style_guard 静态 section、Router 动态节奏纠偏与 say_words 机械字数切段）；
    * 未命中的强模型全部关闭，仅靠静态 prompt 发挥。支持 provider/modelId、provider/* 或 provider；缺省 []，冷启配置。
    */
@@ -565,11 +560,7 @@ function checkModelPatternList(field: string, raw: unknown): FieldCheck {
   return { ok: true, value: valid, ...(problems.length > 0 ? { problems } : {}) };
 }
 
-export function checkUncensoredModels(raw: unknown): FieldCheck {
-  return checkModelPatternList("uncensoredModels", raw);
-}
-
-/** styleGuardModels 与 uncensoredModels 完全同构：同一套校验、同一套匹配语义。 */
+/** 主模型模式列表校验（styleGuardModels 用；uncensoredModels 已随群聊 conduct 层下线）。 */
 export function checkStyleGuardModels(raw: unknown): FieldCheck {
   return checkModelPatternList("styleGuardModels", raw);
 }
@@ -586,15 +577,6 @@ function matchesModelPattern(
     if (modelId && entry === `${provider}/${modelId}`) return true;
   }
   return false;
-}
-
-/** 判定当前主模型是否命中 uncensoredModels（支持 provider/modelId、provider/* 或 provider）。 */
-export function isUncensoredModel(
-  list: readonly string[],
-  provider: string | undefined,
-  modelId?: string,
-): boolean {
-  return matchesModelPattern(list, provider, modelId);
 }
 
 /** 判定当前主模型是否命中 styleGuardModels（支持 provider/modelId、provider/* 或 provider）。 */
@@ -1336,7 +1318,6 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
     check: checkBySchema(oneOf(CONFIGURABLE_DRAW_BACKEND_IDS), `drawBackend 仅支持 ${CONFIGURABLE_DRAW_BACKEND_IDS.join(" / ")}`),
   },
   { name: "drawMainBackend", effect: "hot", check: checkDrawMainBackend },
-  { name: "uncensoredModels", effect: "restart", check: checkUncensoredModels },
   { name: "styleGuardModels", effect: "restart", check: checkStyleGuardModels },
   { name: "stylePacing", effect: "hot", check: checkStylePacing },
   { name: "drawRemote", effect: "hot", check: checkDrawRemote },
@@ -1393,6 +1374,10 @@ function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
   if (src["coding"] !== undefined) {
     problems.push("coding 热配置块已随 /coding 下线，可删除（模型角色 models.coding 也已一并退役）");
   }
+  // 群聊 conduct 层下线：群聊尺度改由人格书自带，旧模型名单不再受控；存量配置只提醒清理，不报错拒启
+  if (src["uncensoredModels"] !== undefined) {
+    problems.push("uncensoredModels 已随群聊 conduct 层下线，可删除");
+  }
 
   // 白名单循环：不在 FISH_CONFIG_FIELDS 里的顶层键一律不认；字段校验与告警文案只有这一份
   for (const spec of FISH_CONFIG_FIELDS) {
@@ -1425,7 +1410,6 @@ const DEFAULTS: FishConfig = {
   drawEnabled: true,
   drawBackend: DEFAULT_DRAW_BACKEND,
   drawMainBackend: "anima3.8b-wan",
-  uncensoredModels: [],
   styleGuardModels: [],
   stylePacing: DEFAULT_STYLE_PACING,
   drawRemote: DRAW_REMOTE_DEFAULTS,

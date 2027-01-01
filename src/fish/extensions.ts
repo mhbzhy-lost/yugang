@@ -7,7 +7,7 @@ import { hasAnyMasterConfigured } from "../tools/fs-shared.ts";
 import { isMasterPrivateChat, normalizeMasters } from "../channel/address.ts";
 import type { FishBase } from "./base.ts";
 import type { ModelRef } from "./types.ts";
-import { isStyleGuardModel, isUncensoredModel } from "../fish-config.ts";
+import { isStyleGuardModel } from "../fish-config.ts";
 import { makeFishExtension } from "./extension.ts";
 import type { ToolSurfaceParts } from "./tool-surface.ts";
 
@@ -35,10 +35,6 @@ export function installExtensions(
   const chatKeyOfConversation = (conversationId: string): string | undefined =>
     state.chatKeyByConversation.get(conversationId);
   const engagementOf = (chatKey: string) => options.engagementOf?.(chatKey) ?? "legacy";
-  const isUncensoredModelOf = (chatKey: string, activeModel?: ModelRef): boolean => {
-    const model = activeModel ?? options.modelForChat?.(chatKey)?.model ?? options.model;
-    return isUncensoredModel(options.uncensoredModels?.() ?? [], model?.provider, model?.modelId);
-  };
   const isStyleGuardModelOf = (chatKey: string, activeModel?: ModelRef): boolean => {
     const model = activeModel ?? options.modelForChat?.(chatKey)?.model ?? options.model;
     return isStyleGuardModel(options.styleGuardModels?.() ?? [], model?.provider, model?.modelId);
@@ -55,7 +51,6 @@ export function installExtensions(
     memoryKeyOf: memoryKeyOfConversation,
     chatKeyOf: chatKeyOfConversation,
     engagementOf,
-    isUncensoredModelOf,
     isStyleGuardModelOf,
   });
   const personaExtensions = new Map<string, Extension>();
@@ -69,7 +64,6 @@ export function installExtensions(
       memoryKeyOf: memoryKeyOfConversation,
       chatKeyOf: chatKeyOfConversation,
       engagementOf,
-      isUncensoredModelOf,
       isStyleGuardModelOf,
     }));
     if (book.opener) openers[name] = book.opener;

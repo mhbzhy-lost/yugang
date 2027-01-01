@@ -17,7 +17,6 @@ test("parseE2eArgs: 缺省值与全参数透传解析", () => {
   assert.equal(def.list, false);
   assert.deepEqual(def.suites, ["prompt"]);
   assert.equal(def.thinking, false);
-  assert.equal(def.uncensored, false);
   assert.equal(def.keep, false);
 
   const full = parseE2eArgs([
@@ -29,7 +28,6 @@ test("parseE2eArgs: 缺省值与全参数透传解析", () => {
     "--only",
     "s1, s2",
     "--thinking",
-    "--uncensored",
     "--models-config",
     "/tmp/m.json",
     "--auth-config",
@@ -45,7 +43,6 @@ test("parseE2eArgs: 缺省值与全参数透传解析", () => {
   assert.equal(full.model, "deepseek-flash");
   assert.deepEqual(full.only, ["S1", "S2"]);
   assert.equal(full.thinking, true);
-  assert.equal(full.uncensored, true);
   assert.equal(full.modelsConfig, "/tmp/m.json");
   assert.equal(full.authConfig, "/tmp/a.json");
   assert.equal(full.stages, "s1,s3");

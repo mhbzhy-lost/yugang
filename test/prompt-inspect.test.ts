@@ -93,7 +93,6 @@ test("同源性：inspectInitialSessionPrompt 与直接拦截真实 openFish 逐
     chatKey,
     kind: "group",
     engageMode: "free",
-    uncensored: false,
     stage: "fresh",
     round: "custom",
     customUserText: "你好",
@@ -173,7 +172,7 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
     assert.equal(report.collapsed.sections.some((s) => s.key === "scene"), false, `${label}：不得出现 scene section`);
     assert.equal(report.collapsed.sections.some((s) => s.key === "group_brain"), false, `${label}：不得出现 group_brain section`);
     if (kind === "group") {
-      assert.ok(report.collapsed.sections.some((s) => s.key === "conduct"), `${label}：群聊应包含 conduct section`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, `${label}：群聊不得包含 conduct section（尺度由人格书自带）`);
       assert.ok(report.collapsed.sections.some((s) => s.key === "anti_cliche"), `${label}：群聊应包含 anti_cliche section`);
       assert.ok(report.collapsed.sections.some((s) => s.key === "style_guard"), `${label}：群聊应包含 style_guard section`);
     } else {
@@ -208,7 +207,6 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   const fresh = await inspectInitialSessionPrompt({
     kind: "group",
     engageMode: "free",
-    uncensored: false,
     stage: "fresh",
   });
   assert.equal(fresh.collapsed.leadingContent.chars, 0, "fresh 群聊不应有前导非 section content");
@@ -223,7 +221,6 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
   const compacted = await inspectInitialSessionPrompt({
     kind: "group",
     engageMode: "free",
-    uncensored: false,
     stage: "compacted",
   });
   assert.equal(compacted.collapsed.leadingContent.chars, 0);
@@ -235,10 +232,9 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
 });
 
 test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变、私聊 ops / 记忆隔离、memory 置于 watched 之后（绝对最末）", async () => {
-  const [freeStd, legacyStd, freeUnc, priv, privNoMaster, withMemAndWatch] = await Promise.all([
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: false, styleGuard: true }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", uncensored: false, styleGuard: true }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", uncensored: true, styleGuard: true }),
+  const [freeStd, legacyStd, priv, privNoMaster, withMemAndWatch] = await Promise.all([
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", styleGuard: true }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", styleGuard: true }),
     inspectInitialSessionPrompt({ kind: "private", memoryPublic: defaultMemoryFixture() }),
     inspectInitialSessionPrompt({ kind: "private", master: null }),
     inspectInitialSessionPrompt({
@@ -255,8 +251,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   const prompts = loadPrompts(PROMPT_ROOT);
   assert.equal(sceneOf(freeStd), "", "群聊零 scene");
   assert.equal(sceneOf(legacyStd), "", "群聊零 scene（legacy）");
-  assert.ok(conductOf(freeStd).includes("标准模式"), "群聊标准模式应注入 group-standard");
-  assert.ok(conductOf(freeUnc).includes("开放模式"), "群聊开放模式应注入 group-uncensored");
+  assert.equal(conductOf(freeStd), "", "群聊零 conduct section（尺度由人格书自带）");
+  assert.equal(conductOf(legacyStd), "", "群聊零 conduct section（legacy）");
   assert.equal(freeStd.collapsed.sections.some((s) => s.key === "group_brain"), false, "群聊已移除 group_brain section");
   assert.ok(conductOf(priv).includes(prompts.conduct.privateMaster), "主人私聊应注入 conduct/private.md");
   assert.ok(conductOf(privNoMaster).includes(prompts.conduct.privateFriend), "无主私聊应注入 conduct/private-friend.md");
@@ -284,8 +280,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.ok(memSections.includes("watched"), "应包含 watched section");
   assert.deepEqual(
     memSections,
-    ["runtime", "people", "conduct", "anti_cliche", "style_guard", "persona", "group_profile", "watched", "memory"],
-    `群聊 section 顺序应为 runtime → people → conduct → anti_cliche → style_guard → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
+    ["runtime", "people", "anti_cliche", "style_guard", "persona", "group_profile", "watched", "memory"],
+    `群聊 section 顺序应为 runtime → people → anti_cliche → style_guard → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
@@ -293,9 +289,9 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
     `群聊 memory 应位于 system prompt 最末尾，实际：${memSections.join(" -> ")}`,
   );
   assert.deepEqual(
-    freeUnc.collapsed.sections.map((s) => s.key),
-    ["runtime", "people", "conduct", "anti_cliche", "style_guard", "persona", "group_profile"],
-    "无 watched/memory 时群聊拼 runtime → people → conduct → anti_cliche → style_guard → persona → group_profile",
+    freeStd.collapsed.sections.map((s) => s.key),
+    ["runtime", "people", "anti_cliche", "style_guard", "persona", "group_profile"],
+    "无 watched/memory 时群聊拼 runtime → people → anti_cliche → style_guard → persona → group_profile",
   );
   assert.deepEqual(
     priv.collapsed.sections.map((s) => s.key),
@@ -718,9 +714,9 @@ test("DB 只读校准：检出 prompt 漂移（drift）并定位变更 section �
     await fish.close();
 
     cpSync(PROMPT_ROOT, patchedPromptRoot, { recursive: true });
-    const conductPath = join(patchedPromptRoot, "conduct", "group-standard.md");
+    const peoplePath = join(patchedPromptRoot, "people.md");
     const extraLine = "\n<!-- drift-calibration-probe -->";
-    writeFileSync(conductPath, `${readFileSync(conductPath, "utf8").trimEnd()}${extraLine}\n`, "utf8");
+    writeFileSync(peoplePath, `${readFileSync(peoplePath, "utf8").trimEnd()}${extraLine}\n`, "utf8");
 
     const cal = await calibratePromptFromDb({
       dbPath,
@@ -733,12 +729,12 @@ test("DB 只读校准：检出 prompt 漂移（drift）并定位变更 section �
 
     assert.equal(cal.status, "drift");
     assert.equal(cal.diff?.systemPromptExactMatch, false);
-    const conductDiff = cal.diff?.sections.find((s) => s.key === "conduct");
-    assert.ok(conductDiff, "应包含 conduct section diff");
-    assert.equal(conductDiff.status, "changed");
-    assert.equal(conductDiff.charsDelta, extraLine.length);
-    assert.ok(conductDiff.firstDiff, "变更 section 应提供 firstDiff");
-    assert.ok(conductDiff.firstDiff.reconstructedLine.includes("drift-calibration-probe"));
+    const peopleDiff = cal.diff?.sections.find((s) => s.key === "people");
+    assert.ok(peopleDiff, "应包含 people section diff");
+    assert.equal(peopleDiff.status, "changed");
+    assert.equal(peopleDiff.charsDelta, extraLine.length);
+    assert.ok(peopleDiff.firstDiff, "变更 section 应提供 firstDiff");
+    assert.ok(peopleDiff.firstDiff.reconstructedLine.includes("drift-calibration-probe"));
 
     const runtimeDiff = cal.diff?.sections.find((s) => s.key === "runtime");
     const personaDiff = cal.diff?.sections.find((s) => s.key === "persona");

@@ -121,11 +121,11 @@ for (const [name, book] of Object.entries(prompts.personas)) {
   console.log(`  ${name}: ${book.body.length} 字${opener}，首行「${book.body.split("\n")[0]}」`);
 }
 
-console.log("\n== 群聊尺度规则（prompt/conduct/，人格无关；仅群聊会话注入 conduct section，按冷启配置 uncensoredModels 判定）\n");
-console.log(`  -- conduct/group-standard.md（${prompts.conduct.groupStandard.length} 字）\n`);
-for (const paragraph of prompts.conduct.groupStandard.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
-console.log(`  -- conduct/group-uncensored.md（${prompts.conduct.groupUncensored.length} 字）\n`);
-for (const paragraph of prompts.conduct.groupUncensored.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+console.log("\n== 私聊场合协议（prompt/conduct/，人格无关；仅私聊会话注入 conduct section，群聊零 conduct）\n");
+console.log(`  -- conduct/private.md（${prompts.conduct.privateMaster.length} 字）\n`);
+for (const paragraph of prompts.conduct.privateMaster.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
+console.log(`  -- conduct/private-friend.md（${prompts.conduct.privateFriend.length} 字）\n`);
+for (const paragraph of prompts.conduct.privateFriend.split("\n\n")) console.log(`  ${paragraph.replaceAll("\n", "\n  ")}\n`);
 
 console.log("\n== pi-durable 注入的 prompt\n");
 console.log("  compaction: 已禁用（默认会注入一段库自带的总结提示词）");
