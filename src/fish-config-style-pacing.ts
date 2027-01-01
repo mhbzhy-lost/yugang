@@ -57,7 +57,7 @@ export const DEFAULT_STYLE_PACING: StylePacingConfig = {
   damping: 1,
   shortClauseTarget: 0.45,
   catchphraseMaxRate: 0.55,
-  cooldown: 1,
+  cooldown: 3,
   byModel: {},
 };
 

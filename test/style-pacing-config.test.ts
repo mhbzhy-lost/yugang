@@ -37,7 +37,7 @@ function loadWith(raw: unknown) {
   }
 }
 
-test("stylePacing：缺省值与旧配置向下兼容（未写 stylePacing 时零告警且开箱即用 shortClauseTarget=0.45 / cooldown=1）", () => {
+test("stylePacing：缺省值与旧配置向下兼容（未写 stylePacing 时零告警且开箱即用 shortClauseTarget=0.45 / cooldown=3，byModel 可热覆写 cooldown）", () => {
   const spec = FISH_CONFIG_FIELDS.find((f) => f.name === "stylePacing");
   assert.equal(spec?.effect, "hot");
   const { config, problems } = loadWith({ shortOpenerProbability: 0.12, conciseReplyProbability: 0.22, catchphraseMaxStreak: 4 });
@@ -50,7 +50,19 @@ test("stylePacing：缺省值与旧配置向下兼容（未写 stylePacing 时�
   assert.equal(resolved.shortClauseTarget, 0.45, "默认开箱即用 0.45");
   assert.equal(resolved.catchphraseMaxStreak, 4);
   assert.equal(resolved.catchphraseMaxRate, 0.55);
-  assert.equal(resolved.cooldown, 1);
+  assert.equal(resolved.cooldown, 3);
+
+  const overrideCfg = {
+    stylePacing: {
+      ...DEFAULT_STYLE_PACING,
+      byModel: {
+        "google-vertex/gemini-helium": { cooldown: 1 },
+        "qwen-token-plan-cn/*": { cooldown: 0 },
+      },
+    },
+  };
+  assert.equal(resolveStylePacing(overrideCfg, { providerId: "google-vertex", modelId: "gemini-helium" }).cooldown, 1);
+  assert.equal(resolveStylePacing(overrideCfg, { providerId: "qwen-token-plan-cn", modelId: "qwen3.8-flash" }).cooldown, 0);
 });
 
 test("checkStylePacing：合法校验、凭据键拦截、非法模型键与越界 damping 拒绝", () => {
@@ -227,12 +239,14 @@ test("parsePersonaBook 与真实人格档案：支持 shortClauseTarget 与 catc
   for (const bad of ["shortClauseTarget: -0.1", "shortClauseTarget: 1.1", "shortClauseTarget: abc", "catchphraseMaxRate: -0.2", "catchphraseMaxRate: 1.5", "catchphraseMaxRate: NaN"]) {
     assert.throws(() => parsePersonaBook(`---\n${bad}\n---\n# 正文`), /frontmatter/);
   }
-  const prompts = loadPrompts(PROMPT_ROOT);
-  assert.deepEqual(personaPacingOf(prompts, "爱莉希雅"), {
-    shortOpener: 0.15,
+  const synthetic = parsePersonaBook("---\nshortOpener: 0.05\ncatchphraseMaxStreak: 3\ncatchphraseMaxRate: 0.45\n---\n# 合成角色正文");
+  assert.deepEqual(synthetic, {
+    body: "# 合成角色正文",
+    shortOpener: 0.05,
     catchphraseMaxStreak: 3,
     catchphraseMaxRate: 0.45,
   });
+  const prompts = loadPrompts(PROMPT_ROOT);
   assert.deepEqual(personaPacingOf(prompts, "gemini"), {
     catchphraseMaxStreak: 2,
     catchphraseMaxRate: 0.35,

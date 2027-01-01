@@ -92,7 +92,7 @@
   "uncensoredModels": [],
   "_styleGuardModels": "注释：启用弱模型硬拐杖（anti_cliche + style_guard section、say_words 自由拍 40 字/6 段硬拒收与机械拆气泡）的主模型列表，冷启配置，改完需重启生效；支持 provider/modelId、provider/* 或 provider，缺省 []（未命中的强模型关闭硬拦截）",
   "styleGuardModels": [],
-  "_stylePacing": "注释：群聊自适应风格软纠偏热配置（独立于 styleGuardModels 硬拐杖，热生效）：enabled=总开关(缺省true)、opportunistic=Router语境择机落袋(缺省true；false=弱模型到点必落袋)、ngramDedup=零配置动态起手/句尾N-gram去重(缺省true)、watermarkTighten=高水位自动收紧与多模态分流(缺省true)、damping=模型阻尼倍率(0.2-3，缺省1)、shortClauseTarget=单分句短泡目标占比(0-1，缺省0.45)、catchphraseMaxRate=口癖EMA上限(0-1，缺省0.55)、cooldown=落袋冷却条数(0-10，缺省1)、byModel=按 provider/provider/*/provider/modelId 覆写；目标数值与人格 frontmatter 正交合成，任一侧写 0 一票关闭",
+  "_stylePacing": "注释：群聊自适应风格软纠偏热配置（独立于 styleGuardModels 硬拐杖，热生效）：enabled=总开关(缺省true)、opportunistic=Router语境择机落袋(缺省true；false=弱模型到点必落袋)、ngramDedup=零配置动态起手/句尾N-gram去重(缺省true)、watermarkTighten=高水位自动收紧与多模态分流(缺省true)、damping=模型阻尼倍率(0.2-3，缺省1)、shortClauseTarget=单分句短泡目标占比(0-1，缺省0.45)、catchphraseMaxRate=口癖EMA上限(0-1，缺省0.55)、cooldown=落袋冷却条数(0-10，缺省3)、byModel=按 provider/provider/*/provider/modelId 覆写；目标数值与人格 frontmatter 正交合成，任一侧写 0 一票关闭",
   "stylePacing": {
     "enabled": true,
     "opportunistic": true,
@@ -101,7 +101,7 @@
     "damping": 1,
     "shortClauseTarget": 0.45,
     "catchphraseMaxRate": 0.55,
-    "cooldown": 1,
+    "cooldown": 3,
     "byModel": {}
   },
   "drawRemote": {

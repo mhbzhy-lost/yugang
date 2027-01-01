@@ -24,8 +24,8 @@ export const SHORT_CLAUSE_ALPHA = 0.25;
 export const CP_ALPHA = 0.28;
 export const EMA_WINDOW = 12;
 export const MIN_CASUAL_SAMPLES = 2;
-/** 连续 ≥2 拍非单分句短泡即触发快通道打断（治住 17–28 字两段式漏网）。 */
-export const MULTI_CLAUSE_STREAK_TRIGGER = 2;
+/** 连续 ≥4 拍非单分句短泡即触发快通道打断（放宽干预频率，避免高频打断）。 */
+export const MULTI_CLAUSE_STREAK_TRIGGER = 4;
 export const LONG_LEN_THRESHOLD = 28;
 export const MODALITY_TEXT_RUN = 6;
 export const MODALITY_TEXT_MIN_LEN = 20;

@@ -4,7 +4,9 @@ import {
   REPLAY_DEFAULT_STEP_SECONDS,
   REPLAY_DEFAULT_WARMUP,
   REPLAY_DEFAULT_WINDOW,
+  buildInjectPayload,
   buildSlidingWindowPlan,
+  parseChatlogLine,
   formatBeatDoneLine,
   formatBeatStartLine,
   formatBeatToolSummary,
@@ -386,4 +388,63 @@ it("流式进度日志：格式化每拍开始与完成行（发言截断/沉默
   assert.equal(isChatStyleSpokenBeatRun({ status: "router_worker" }), false);
   assert.equal(isChatStyleSpokenBeatRun({ status: "router_draw" }), false);
   assert.equal(isChatStyleSpokenBeatRun({ status: "error" }), false);
+});
+
+it("chatlog-replay：引用历史 fish 出站消息保留 fromSelf=true 且命中 PROTOCOL_QQ 的 mentions 还原为 @bot", () => {
+  const outLine = parseChatlogLine(
+    JSON.stringify({ at: 1000, chat: "qq:group:659976571", from: "fish", text: "我刚说的", kind: "out", msgId: "m-out" }),
+  )!;
+  const peerLine = parseChatlogLine(
+    JSON.stringify({ at: 1500, chat: "qq:group:659976571", from: "甲", userId: "20001", text: "别人说的", kind: "in", msgId: "m-peer" }),
+  )!;
+  const replySelfAndMention = parseChatlogLine(
+    JSON.stringify({
+      at: 2000,
+      chat: "qq:group:659976571",
+      from: "乙",
+      userId: "20002",
+      text: "你的正当防卫就是这样吗",
+      kind: "in",
+      msgId: "m-2",
+      quotedMsgId: "m-out",
+      mentions: ["3768557204"],
+    }),
+  )!;
+  const replyPeer = parseChatlogLine(
+    JSON.stringify({
+      at: 2500,
+      chat: "qq:group:659976571",
+      from: "丙",
+      userId: "20003",
+      text: "回别人",
+      kind: "in",
+      msgId: "m-3",
+      quotedMsgId: "m-peer",
+      mentions: ["20001"],
+    }),
+  )!;
+  const plan = buildSlidingWindowPlan([outLine, peerLine, replySelfAndMention, replyPeer], {
+    chatKey: "qq:group:659976571",
+    botSelfId: "3768557204",
+    windowSize: 10,
+    warmupSize: 0,
+    stepSeconds: 90,
+  });
+  const msgs = plan.beats.flatMap((b) => b.messages);
+  const m2 = msgs.find((m) => m.messageId === "m-2")!;
+  const m3 = msgs.find((m) => m.messageId === "m-3")!;
+  assert.equal(m2.mentionsBot, true);
+  assert.equal(m2.quoted?.fromSelf, true);
+  assert.equal(m3.mentionsBot, undefined);
+  assert.equal(m3.quoted?.fromSelf, false);
+
+  const p2 = buildInjectPayload(659976571, m2, 3001, new Map()) as { at?: string[]; seedQuoted?: { userId?: string; fromSelf?: boolean } };
+  assert.deepEqual(p2.at, ["bot"]);
+  assert.equal(p2.seedQuoted?.userId, "bot");
+  assert.equal(p2.seedQuoted?.fromSelf, true);
+
+  const p3 = buildInjectPayload(659976571, m3, 3001, new Map()) as { at?: string[]; seedQuoted?: { userId?: string; fromSelf?: boolean } };
+  assert.equal(p3.at, undefined);
+  assert.equal(p3.seedQuoted?.userId, "20001");
+  assert.equal(p3.seedQuoted?.fromSelf, undefined);
 });

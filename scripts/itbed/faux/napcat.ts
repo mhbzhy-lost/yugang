@@ -481,7 +481,7 @@ interface InjectBody {
   eventAt?: number;
   senderRole?: "owner" | "admin" | "member";
   senderTitle?: string;
-  seedQuoted?: { id: string | number; userId?: number | string; nickname?: string; text: string };
+  seedQuoted?: { id: string | number; userId?: number | string; fromSelf?: boolean; nickname?: string; text: string };
   image?: string;
   imageFromLastOutbound?: ImageFromLastOutbound;
   gif?: boolean;
@@ -583,7 +583,10 @@ function buildEvent(body: InjectBody): { event: Record<string, unknown>; message
   const kind = body.kind ?? "group";
 
   if (body.seedQuoted) {
-    const qUserId = coerceUserId(body.seedQuoted.userId ?? 1000101);
+    const qUserId =
+      body.seedQuoted.fromSelf === true || body.seedQuoted.userId === "bot"
+        ? SELF_ID
+        : coerceUserId(body.seedQuoted.userId ?? 1000101);
     const qNick = body.seedQuoted.nickname ?? memberName(qUserId) ?? `群友${qUserId}`;
     rememberMessage(body.seedQuoted.id, {
       sender: { user_id: qUserId, nickname: qNick, card: qNick },

@@ -5,15 +5,18 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AssistantMessage, ModelThinkingLevel, Models } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ModelThinkingLevel, Models, UserMessage } from "@earendil-works/pi-ai";
 import { neutralizeControlTags, type SocialSnapshot } from "@yugang/context";
 import { neutralizeSpoofedHostTags } from "../channel/prompt-guard.ts";
 import type { MediaOnlyKind } from "../channel/types.ts";
 import { AGENTS_ROOT } from "../paths.ts";
 import { renderTemplate, requireMessage } from "../prompt/index.ts";
+import type { RoundImageBlock } from "../qq/round-images.ts";
 import { runWithModelFallback, type ModelCircuitBreaker } from "../model/fallback.ts";
 import { getStreamTiming, shouldInjectTemperature } from "../model/models.ts";
+import { activeModelSupportsImage } from "../subagents/runner.ts";
 import type { SubagentModelRef, SubagentUsageEntry } from "../subagents/types.ts";
+import { loadRouterImageBlocks } from "./router-images.ts";
 
 /** 低思考档 reasoning_content + 单行 JSON 的余量；160 会被深度思考耗尽导致 content 为空。 */
 export const ROUTER_MAX_TOKENS = 512;
@@ -117,6 +120,7 @@ export interface RouterCompletionRequest {
   readonly model: SubagentModelRef;
   readonly systemPrompt: string;
   readonly userPrompt: string;
+  readonly images?: readonly RoundImageBlock[];
   readonly maxTokens: number;
   readonly signal?: AbortSignal;
 }
@@ -152,6 +156,10 @@ export interface RunGroupRouterInput {
   readonly inflightSummary?: string;
   readonly messages: Readonly<Record<string, string>>;
   readonly systemPrompt?: string;
+  readonly personaBody?: string;
+  readonly imageRefs?: readonly string[];
+  readonly mediaRoot?: string;
+  readonly chatSandboxRoot?: string;
   readonly agentsRoot?: string;
   readonly candidates: readonly SubagentModelRef[];
   readonly circuit?: ModelCircuitBreaker;
@@ -162,6 +170,11 @@ export interface RunGroupRouterInput {
 }
 
 let cachedRouterPrompt: string | undefined;
+
+export function composeRouterSystemPrompt(basePrompt: string, personaBody?: string): string {
+  const body = personaBody?.trim();
+  return body ? `${basePrompt}\n\n<persona>\n${body}\n</persona>` : basePrompt;
+}
 
 export function loadGroupRouterPrompt(agentsRoot?: string): string {
   const root = agentsRoot ?? AGENTS_ROOT;
@@ -371,11 +384,15 @@ export function createRouterCompleter(models: Models): RouterCompleter {
       ...(thinking !== undefined && thinking !== "off" ? { reasoning: thinking } : {}),
     };
     if (shouldInjectTemperature(baseOpts, model.api)) baseOpts.temperature = 0;
+    const content: UserMessage["content"] =
+      request.images && request.images.length > 0 && activeModelSupportsImage(model)
+        ? [{ type: "text", text: request.userPrompt }, ...request.images]
+        : request.userPrompt;
     const message = await models.streamSimple(
       model,
       {
         systemPrompt: request.systemPrompt,
-        messages: [{ role: "user", content: request.userPrompt, timestamp: Date.now() }],
+        messages: [{ role: "user", content, timestamp: Date.now() }],
       },
       baseOpts,
     ).result();
@@ -392,7 +409,8 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
     return { route: "speaker", reason: "router_fallback" };
   }
 
-  const systemPrompt = input.systemPrompt ?? loadGroupRouterPrompt(input.agentsRoot);
+  const baseSystemPrompt = input.systemPrompt ?? loadGroupRouterPrompt(input.agentsRoot);
+  const systemPrompt = composeRouterSystemPrompt(baseSystemPrompt, input.personaBody);
   const userPrompt = renderRouterUserPrompt({
     beatMessages: input.beatMessages,
     recentContext: input.recentContext,
@@ -414,6 +432,19 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
   }
 
   try {
+    let cachedImages: Promise<readonly RoundImageBlock[]> | undefined;
+    const loadImagesFor = (ref: SubagentModelRef): Promise<readonly RoundImageBlock[]> | undefined => {
+      if (!input.mediaRoot || !input.imageRefs || input.imageRefs.length === 0) return undefined;
+      const supportsVision = input.models
+        ? activeModelSupportsImage(input.models.getModel(ref.provider, ref.modelId))
+        : Boolean(input.complete);
+      if (!supportsVision) return undefined;
+      cachedImages ??= loadRouterImageBlocks(input.imageRefs, input.mediaRoot, {
+        ...(input.chatSandboxRoot ? { chatRoot: input.chatSandboxRoot } : {}),
+        signal: controller.signal,
+      });
+      return cachedImages;
+    };
     const res = await runWithModelFallback<{ decision: GroupRouterDecision; usage?: SubagentUsageEntry }, SubagentModelRef>(
       {
         role: "router",
@@ -423,13 +454,14 @@ export async function runGroupRouter(input: RunGroupRouterInput): Promise<GroupR
         label: "router",
       },
       async (ref) => {
-        const completion = await complete({
-          model: ref,
-          systemPrompt,
-          userPrompt,
-          maxTokens: ROUTER_MAX_TOKENS,
-          signal: controller.signal,
-        });
+        const images = await loadImagesFor(ref);
+        const baseReq: RouterCompletionRequest = { model: ref, systemPrompt, userPrompt, maxTokens: ROUTER_MAX_TOKENS, signal: controller.signal };
+        const completion = images && images.length > 0
+          ? await complete({ ...baseReq, images }).catch((err) => {
+              if (controller.signal.aborted) throw err;
+              return complete(baseReq);
+            })
+          : await complete(baseReq);
         const parsed = parseRouterJson(completion.text);
         if (!parsed) {
           const text = completion.text ?? "";

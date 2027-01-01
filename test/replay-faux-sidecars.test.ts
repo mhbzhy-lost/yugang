@@ -119,6 +119,24 @@ describe("faux sidecars", () => {
       assert.equal(quotedMsg.retcode, 0);
       assert.equal((quotedMsg.data.sender as { nickname?: string }).nickname, "甲");
 
+      const selfInjectRes = await fetch(`http://127.0.0.1:${port}/inject`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "group",
+          groupId: 424242,
+          userId: "20001",
+          nickname: "乙",
+          text: "回复你",
+          seedQuoted: { id: "q-self", userId: "bot", fromSelf: true, nickname: "fish", text: "我刚说的" },
+          quote: "q-self",
+        }),
+      });
+      assert.equal(selfInjectRes.status, 200);
+      const selfQuotedMsg = await rpc("get_msg", { message_id: "q-self" }, "e1b");
+      assert.equal(selfQuotedMsg.retcode, 0);
+      assert.equal((selfQuotedMsg.data.sender as { user_id?: number }).user_id, 1000001);
+
       const memberInfo = await rpc("get_group_member_info", { group_id: 424242, user_id: injected.event.user_id }, "e2");
       assert.equal(memberInfo.retcode, 0);
       assert.equal(memberInfo.data.nickname, "老友");

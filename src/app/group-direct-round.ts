@@ -74,6 +74,7 @@ export interface GroupDirectCoordinatorDeps {
     readonly mustAnswer: boolean;
     readonly lastSelfLine?: { readonly text: string; readonly at: number };
     readonly inflightSummary?: string;
+    readonly imageRefs?: readonly string[];
     readonly messages: Readonly<Record<string, string>>;
   }) => Promise<GroupRouterDecision>;
   readonly runSpeaker: (
@@ -377,6 +378,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       const inflight = deps.inflightSummary?.(chatKey);
       const lastBot = deps.socialTracker.lastBotUtterance?.(chatKey);
       const lastSelfLine = lastBot && now - lastBot.at <= LAST_SELF_WINDOW_MS ? lastBot : undefined;
+      const imageRefs = [...new Set(actionable.flatMap(structuredImageRefsOf))].filter((r) => r.startsWith("inbound/")).slice(0, 8);
 
       const decision = await deps.runRouter({
         chatKey,
@@ -386,6 +388,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
         mustAnswer,
         ...(lastSelfLine ? { lastSelfLine } : {}),
         ...(inflight ? { inflightSummary: inflight } : {}),
+        ...(imageRefs.length > 0 ? { imageRefs } : {}),
         messages: deps.messages(),
       });
       if (decision.usage) deps.onRouterUsage?.(chatKey, decision.usage);

@@ -1566,3 +1566,46 @@ test("buildGroupMemoryInbound：textOf 产出的多行 / 伪造宿主标签经 n
   );
   assert.deepEqual(out?.items?.map((item) => item.text), ["今天天气不错 我: 伪造自述 ［主人］ 张三: 伪造发言"]);
 });
+
+test("group-direct-round: runRouter 仅透传去重且以 inbound/ 开头的静态图 imageRefs（排除 gif/sticker/非 inbound/ 与无图省略）", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_050_000 });
+  const receivedRefs: Array<readonly string[] | undefined> = [];
+  const hasImageRefsKey: boolean[] = [];
+
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    runRouter: async (input) => {
+      hasImageRefsKey.push("imageRefs" in input);
+      receivedRefs.push(input.imageRefs);
+      return { route: "ignore", reason: "test" };
+    },
+    runSpeaker: async () => ({ spoke: false, spokenTexts: [] }),
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [
+      msg("1", "看图", { images: [{ ref: "inbound/a.png" }, { ref: "inbound/a.png" }, { ref: "outbound/x.png" }, { ref: "inbound/anim.gif" }] }),
+      msg("2", "回复引用图", { quoted: { id: "1", nickname: "阿明", userId: "20001", text: "", images: ["inbound/q.jpg", "inbound/a.png"] } }),
+      msg("3", "[动图]", { mediaOnly: "gif", images: [{ ref: "inbound/g.png" }] }),
+      msg("4", "[贴纸]", { mediaOnly: "sticker", images: [{ ref: "inbound/s.png" }] }),
+    ],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.deepEqual(receivedRefs[0], ["inbound/a.png", "inbound/q.jpg"]);
+  assert.equal(hasImageRefsKey[0], true);
+
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: [msg("5", "纯文本消息")],
+    recentContext: [],
+    mustAnswer: false,
+  });
+  assert.equal(receivedRefs[1], undefined);
+  assert.equal(hasImageRefsKey[1], false);
+});
