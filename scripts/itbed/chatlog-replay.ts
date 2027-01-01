@@ -314,6 +314,7 @@ export interface ReplayChatlogLine {
   readonly targetMsgId?: string;
   readonly topic?: string;
   readonly mentionsBot?: boolean;
+  readonly mentions?: readonly string[];
   readonly senderRole?: "owner" | "admin" | "member";
   readonly senderTitle?: string;
   readonly eventAt?: number;
@@ -341,6 +342,9 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
     typeof parsed.eventAt === "number" && Number.isFinite(parsed.eventAt) && parsed.eventAt > 0
       ? (parsed.eventAt < 1e11 ? parsed.eventAt * 1000 : parsed.eventAt)
       : undefined;
+  const mentions = Array.isArray(parsed.mentions)
+    ? parsed.mentions.map((v) => String(v).trim()).filter(Boolean)
+    : undefined;
   return {
     at: parsed.at,
     chat: parsed.chat,
@@ -354,6 +358,7 @@ export function parseChatlogLine(line: string): ReplayChatlogLine | undefined {
     ...(typeof parsed.targetMsgId === "string" && parsed.targetMsgId.length > 0 ? { targetMsgId: parsed.targetMsgId } : {}),
     ...(typeof parsed.topic === "string" && parsed.topic.length > 0 ? { topic: parsed.topic } : {}),
     ...(parsed.mentionsBot === true ? { mentionsBot: true } : {}),
+    ...(mentions && mentions.length > 0 ? { mentions } : {}),
     ...(parsed.role === "owner" || parsed.role === "admin" || parsed.role === "member" ? { senderRole: parsed.role } : {}),
     ...(typeof parsed.title === "string" ? { senderTitle: parsed.title } : {}),
     ...(rawEventAt !== undefined ? { eventAt: rawEventAt } : {}),
@@ -463,6 +468,7 @@ export interface ReplayBeat {
 export interface SlidingWindowPlanOptions {
   readonly chatKey?: string;
   readonly excludeFrom?: RegExp;
+  readonly botSelfId?: string;
   readonly windowSize: number;
   readonly warmupSize: number;
   readonly stepSeconds: number;
@@ -506,6 +512,7 @@ function toReplayMessage(
   line: ReplayChatlogLine,
   fallbackIndex: number,
   byMsgId: ReadonlyMap<string, ReplayChatlogLine>,
+  botSelfId?: string,
 ): ReplayMessage {
   const userId = line.userId ?? line.from;
   const nickname = line.nickname ?? line.from;
@@ -520,6 +527,8 @@ function toReplayMessage(
         images: [...qTarget.text.matchAll(IMAGE_REF_PATTERN)].map((m) => m[1]!).filter(Boolean),
       }
     : undefined;
+  const mentionsBot =
+    line.mentionsBot === true || (botSelfId !== undefined && botSelfId.length > 0 && line.mentions?.includes(botSelfId) === true);
   return {
     messageId: line.msgId ?? `${line.at}-${userId}-${fallbackIndex}`,
     userId,
@@ -529,7 +538,7 @@ function toReplayMessage(
     ...(line.kind === "recall" || line.kind === "free_browse" ? { kind: line.kind } : {}),
     ...(line.targetMsgId !== undefined ? { targetMsgId: line.targetMsgId } : {}),
     ...(line.topic !== undefined ? { topic: line.topic } : {}),
-    ...(line.mentionsBot === true ? { mentionsBot: true } : {}),
+    ...(mentionsBot ? { mentionsBot: true } : {}),
     ...(line.eventAt !== undefined ? { eventAt: line.eventAt } : {}),
     ...(line.senderRole !== undefined ? { senderRole: line.senderRole } : {}),
     ...(line.senderTitle !== undefined ? { senderTitle: line.senderTitle } : {}),
@@ -558,7 +567,7 @@ export function buildSlidingWindowPlan(
   const warmupCount = windowLines.length <= 1
     ? 0
     : Math.min(Math.max(0, Math.floor(opts.warmupSize)), windowLines.length - 1);
-  const warmup = windowLines.slice(0, warmupCount).map((line, i) => toReplayMessage(line, i, byMsgId));
+  const warmup = windowLines.slice(0, warmupCount).map((line, i) => toReplayMessage(line, i, byMsgId, opts.botSelfId));
   const stepLines = windowLines.slice(warmupCount);
   const stepMs = Math.max(1, opts.stepSeconds) * 1000;
   const beats: ReplayBeat[] = [];
@@ -579,7 +588,7 @@ export function buildSlidingWindowPlan(
       currentAt = line.at;
       currentChat = line.chat;
     }
-    current.push(toReplayMessage(line, warmupCount + i, byMsgId));
+    current.push(toReplayMessage(line, warmupCount + i, byMsgId, opts.botSelfId));
   }
   flush();
   const finalBeats = opts.maxBeats !== undefined && beats.length > opts.maxBeats ? beats.slice(0, opts.maxBeats) : beats;
@@ -1075,7 +1084,7 @@ function extractSpokenFromOutbound(entries: readonly { action?: string; params?:
   return { spoken, spokeCount, topicBurstCounts, reactedCount };
 }
 
-function buildInjectPayload(
+export function buildInjectPayload(
   groupId: number,
   msg: ReplayMessage,
   napcatPort: number,
@@ -1113,7 +1122,8 @@ function buildInjectPayload(
           quote: msg.quoted.id,
           seedQuoted: {
             id: msg.quoted.id,
-            userId: msg.quoted.userId,
+            userId: msg.quoted.fromSelf ? "bot" : msg.quoted.userId,
+            ...(msg.quoted.fromSelf ? { fromSelf: true } : {}),
             nickname: msg.quoted.nickname,
             text: msg.quoted.text,
           },
@@ -1146,9 +1156,11 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   const excludeFrom = excludeRegexOf(args.excludeFrom);
   const inboundCount = filterReplayInbound(lines, { chatKey, excludeFrom }).length;
   const effectiveWarmup = !args.warmupExplicit && inboundCount <= args.warmup ? 0 : args.warmup;
+  const botSelfId = process.env.PROTOCOL_QQ?.trim() || undefined;
   const plan = buildSlidingWindowPlan(lines, {
     chatKey,
     excludeFrom,
+    ...(botSelfId ? { botSelfId } : {}),
     windowSize: args.window,
     warmupSize: effectiveWarmup,
     stepSeconds: args.stepSeconds,
