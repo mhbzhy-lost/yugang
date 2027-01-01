@@ -33,7 +33,7 @@
 6. **`draw_remote`**：远程在线画图，通道（GPT Image / Wan / Qwen / Gemini）由主人在配置里热配置，你不选通道、不填模型名。比例用 `aspect_ratio` 传；只有它能一次吃多张参考图。
 7. **`wan_gif`**：固定低规格动图（280×280、5fps）。只有任务明确要动图时才用。
 
-`draw` / `qwen_draw` / `wan_gif` 的 `ref` 只能填一张；参考图有多张时，挑最贴近期望构图的那张，其余的信息用文字补进描述。只有 `draw_remote` 的 `images` 能收多张（最多 5 张，当前通道是 Qwen 时最多 3 张）。
+`draw` / `qwen_draw` / `wan_gif` 的 `ref` 只能填一张；参考图有多张时，挑最贴近期望构图的那张，其余的信息用文字补进描述。只有 `draw_remote` 的 `images` 能收多张（最多 5 张）。
 
 ## 怎么选通道（仅 `auto` 模式）
 

@@ -190,7 +190,7 @@
               "type": "string"
             },
             "maxItems": 5,
-            "description": "参考图路径列表，填任务给出的 inbound/… 或 gen/… 路径（可带方括号），最多 5 张（qwen 通道最多 3 张），单张 10MB 以内；传了就是改图，不传是纯文生图"
+            "description": "参考图路径列表，填任务给出的 inbound/… 或 gen/… 路径（可带方括号），最多 5 张，单张 10MB 以内；传了就是改图，不传是纯文生图"
           },
           "aspect_ratio": {
             "type": "string",

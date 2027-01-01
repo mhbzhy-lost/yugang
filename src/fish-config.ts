@@ -231,7 +231,7 @@ export const DRAW_REMOTE_DEFAULTS: DrawRemoteConfig = Object.freeze<DrawRemoteCo
   models: Object.freeze<Record<DrawRemoteProvider, string>>({
     gpt: "gpt-image-2.6-flare",
     wan: "wan2.7-image",
-    qwen: "qwen-image-3.0-pro",
+    qwen: "qwen-image-3.5",
     gemini: "gemini-3.1-flash-image",
   }),
 });

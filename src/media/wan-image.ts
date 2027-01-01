@@ -71,6 +71,10 @@ export interface WanImageRequest {
   prompt: string;
   /** 像素尺寸串 `宽*高`（如 `1280*1280`）；不传就不发 size，由模型按提示词自选尺寸。 */
   size?: string;
+  /** 是否让服务端改写/扩写提示词（prompt_extend）；不传就不发该字段，由服务端默认决定。 */
+  promptExtend?: boolean;
+  /** 单图改图时是否走一致性改图（consistent_edit）；只有显式 true 才发该字段。 */
+  consistentEdit?: boolean;
   /** 参考图（图生图 / 改图）：`data:{mime};base64,...` 或公网 URL，按给定顺序排在提示词之前。 */
   images?: readonly string[];
   mediaRoot: string;
@@ -119,8 +123,14 @@ export async function generateWanImage(request: WanImageRequest): Promise<string
         input: {
           messages: [{ role: "user", content: [...(request.images ?? []).map((image) => ({ image })), { text: request.prompt }] }],
         },
-        // 水印默认关；思考 / 提示词改写这类定制不开放，也不替后端编造组图（n / enable_sequential）参数
-        parameters: { watermark: false, ...(request.size ? { size: request.size } : {}) },
+        // 水印默认关；思考 / 组图（n / enable_sequential）这类定制不开放，不替后端编造参数。
+        // prompt_extend / consistent_edit 只有调用方显式给出时才发（wan 通道一个都不发，逐字段与改造前一致）。
+        parameters: {
+          watermark: false,
+          ...(request.size ? { size: request.size } : {}),
+          ...(typeof request.promptExtend === "boolean" ? { prompt_extend: request.promptExtend } : {}),
+          ...(request.consistentEdit === true ? { consistent_edit: true } : {}),
+        },
       }),
       signal,
     });

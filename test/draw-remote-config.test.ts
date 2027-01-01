@@ -39,8 +39,8 @@ after(() => rmSync(WORK, { recursive: true, force: true }));
 /** FieldCheck 取类型不取值：reasonOf 里显式收窄用。 */
 type FieldCheck = import("../src/fish-config.ts").FieldCheck;
 
-/** Spec §4 钉死的缺省值（测试里写字面量，不从生产常量反推）：缺省通道 qwen（qwen-image-3.0-pro）。 */
-const DEFAULT_MODELS = { gpt: "gpt-image-2.6-flare", wan: "wan2.7-image", qwen: "qwen-image-3.0-pro", gemini: "gemini-3.1-flash-image" };
+/** Spec §4 钉死的缺省值（测试里写字面量，不从生产常量反推）：缺省通道 qwen（qwen-image-3.5）。 */
+const DEFAULT_MODELS = { gpt: "gpt-image-2.6-flare", wan: "wan2.7-image", qwen: "qwen-image-3.5", gemini: "gemini-3.1-flash-image" };
 const DEFAULT_BLOCK = { enabled: true, provider: "qwen", models: DEFAULT_MODELS };
 
 /** 受控字段表里的 drawRemote 规格：config 工具与 parseFile 共用的那一份校验。 */
@@ -401,7 +401,7 @@ test("TOOL.md 字段表与 fish.config.example 同步登记 drawRemote", () => {
     "缺省 qwen",
     "models",
     "四个键",
-    "qwen-image-3.0-pro",
+    "qwen-image-3.5",
     "drawRemote.models.qwen",
     "apiKey",
     "整块拒绝",

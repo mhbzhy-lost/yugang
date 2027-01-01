@@ -6,7 +6,7 @@
  *
  * 顺序有意如此——越便宜的检查越靠前，且全部在 onSubmitted 之前：
  *   1. prompt（去首尾空白后非空；四通道同一个上限 ≤ 4000 字）
- *   2. 通道能力（参考图：qwen 最多 3 张、其余最多 5 张）
+ *   2. 通道能力（参考图：四通道统一最多 5 张）
  *   3. models.json 里有没有这条通道的 provider 与合法 baseUrl
  *   4. auth.json 里有没有这条通道的非空 API key
  * 以上任何一步失败都不会触发 onSubmitted，也不会发出任何 HTTP 请求；修正后同一个请求可直接重试。
@@ -45,7 +45,7 @@ const COMPAT_PREFIX = /\/compatible-mode\/v1$/i;
 export const MAX_REFERENCE_IMAGES_BY_PROVIDER: Readonly<Record<DrawRemoteProviderId, number>> = Object.freeze({
   gpt: 5,
   wan: 5,
-  qwen: 3,
+  qwen: 5,
   gemini: 5,
 });
 

@@ -517,7 +517,7 @@ test("热切配置：通道与模型随 fish.config.json 现值切换，不传�
   await fixture.tool.execute({ prompt: "第一张" } as never, fixture.api(1), ctx());
   await s1;
   assert.equal(fixture.calls[0]?.provider, "qwen");
-  assert.equal(fixture.calls[0]?.model, "qwen-image-3.0-pro");
+  assert.equal(fixture.calls[0]?.model, "qwen-image-3.5");
   assert.equal(fixture.calls[0]?.aspectRatio, undefined);
 
   fixture.setConfig({ provider: "gemini", models: { ...DRAW_REMOTE_DEFAULTS.models, gemini: "gemini-custom" } });
@@ -678,9 +678,9 @@ test("gemini 通道的参考图能力：gif 与聚合超过 15MiB 拒掉；同�
   assert.equal(fixture.calls[1]?.images?.length, 2);
 });
 
-test("参考图张数与类型按通道：qwen 最多 3 张且认 gif，gpt/wan/gemini 最多 5 张且 wan/gemini 不认 gif", async () => {
+test("参考图张数与类型按通道：四通道统一最多 5 张，gpt/qwen 认 gif 而 wan/gemini 不认 gif", async () => {
   for (const [provider, limit] of [
-    ["qwen", 3],
+    ["qwen", 5],
     ["gpt", 5],
     ["wan", 5],
     ["gemini", 5],
@@ -703,7 +703,7 @@ test("参考图张数与类型按通道：qwen 最多 3 张且认 gif，gpt/wan/
       fixture.tool.execute({ prompt: "拼起来", images: refs.slice(0, limit + 1) } as never, fixture.api(2), ctx()),
     );
     assert.match(rejected, new RegExp(`${over.replaceAll(".", "\\.")}.*用不了`), `${provider}：第 ${limit + 1} 张起拒`);
-    assert.match(rejected, provider === "qwen" ? /qwen 通道最多 3 张/ : /最多 5 张（qwen 通道最多 3 张）/, provider);
+    assert.match(rejected, /最多 5 张/, provider);
     assert.equal(fixture.calls.length, 1);
   }
 
@@ -757,7 +757,7 @@ test("文案与 TOOL.md 契约：异步受理文案含通道名/say_words/say_me
     assert.equal(messages[removed], undefined, `不应残留旧同步文案 ${removed}`);
   }
   assert.match(messages["draw_remote_bad_ref"], /\{\{ref\}\}.*用不了/);
-  assert.match(messages["draw_remote_bad_ref"], /最多 5 张（qwen 通道最多 3 张）/);
+  assert.match(messages["draw_remote_bad_ref"], /最多 5 张/);
 
   const properties = manifest.parameters.properties as Record<string, Record<string, unknown>>;
   assert.deepEqual(manifest.parameters.required, ["prompt"]);

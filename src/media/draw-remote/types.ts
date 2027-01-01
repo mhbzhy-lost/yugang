@@ -112,7 +112,7 @@ export type DrawRemoteErrorCode =
   | "unconfigured"
   /** prompt 为空或超长（四通道同一上限 4000 字）。 */
   | "prompt"
-  /** 参考图张数超出该通道上限（qwen 最多 3 张，其余最多 5 张）。 */
+  /** 参考图张数超出该通道上限（四通道统一最多 5 张）。 */
   | "bad_ref"
   /** 上游请求失败：是否已提交看 submitted。 */
   | "failed";

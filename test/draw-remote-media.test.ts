@@ -971,7 +971,7 @@ function qwenWorkspace(t: TestContext): Workspace {
 }
 
 function qwenRequest(ws: Workspace, overrides: Partial<DrawRemoteRunRequest> = {}): DrawRemoteRunRequest {
-  return runRequest(ws, { provider: "qwen", model: "qwen-image-3.0-pro", prompt: "一只戴草帽的猫", ...overrides });
+  return runRequest(ws, { provider: "qwen", model: "qwen-image-3.5", prompt: "一只戴草帽的猫", ...overrides });
 }
 
 function dashScopeOk(): ReturnType<typeof fakeFetch> {
@@ -1048,7 +1048,7 @@ test("wan：下载字节按真实魔数校验并决定落盘后缀——JPEG 存
   assert.deepEqual(ws.files(), [String(result.files[0])]);
 });
 
-test("能力预检在 onSubmitted 前拒绝——prompt 超 4000 字、参考图超通道张数上限（qwen > 3 张，其余 > 5 张）；均不发请求", async (t) => {
+test("能力预检在 onSubmitted 前拒绝——prompt 超 4000 字、参考图超通道张数上限（四通道统一 > 5 张）；均不发请求", async (t) => {
   const ws = workspace();
   t.after(() => ws.cleanup());
   ws.models({ [QWEN]: { baseUrl: "https://dashscope.test/compatible-mode/v1" }, [GEMINI_PROVIDER_ID]: GEMINI_PROVIDER });
@@ -1064,7 +1064,7 @@ test("能力预检在 onSubmitted 前拒绝——prompt 超 4000 字、参考图
     [{ provider: "wan", prompt: "猫".repeat(4001) }, "prompt"],
     [{ provider: "qwen", prompt: "猫".repeat(4001) }, "prompt"],
     [{ provider: "wan", prompt: "   " }, "prompt"],
-    [{ provider: "qwen", images: four }, "bad_ref"],
+    [{ provider: "qwen", images: six }, "bad_ref"],
     [{ provider: "wan", images: six }, "bad_ref"],
     [{ provider: "gpt", images: six }, "bad_ref"],
     [{ provider: "gemini", prompt: "猫".repeat(4001) }, "prompt"],
@@ -1082,7 +1082,7 @@ test("能力预检在 onSubmitted 前拒绝——prompt 超 4000 字、参考图
   const ok = fakeFetch((url) => (url === WAN_GENERATION ? jsonResponse({ output: { choices: [{ message: { content: [{ image: "https://img.test/a.png" }] } }] } }) : bytesResponse(PNG, "image/png")));
   for (const [provider, images] of [
     ["wan", six.slice(0, 5)],
-    ["qwen", four.slice(0, 3)],
+    ["qwen", six.slice(0, 5)],
   ] as const) {
     const result = await runDrawRemote(
       runRequest(ws, { provider, prompt: "猫".repeat(4000), images, onSubmitted: submitted.hook, fetchImpl: ok.impl }),
@@ -1120,7 +1120,7 @@ test("wan：生成 4xx 标 submitted=false，生成 5xx/空结果与下载失败
   assert.deepEqual(ws.files(), []);
 });
 
-test("qwen：读 qwen-token-plan-cn 的 key 与 baseUrl，请求体只带 model / input / parameters（watermark=false）", async (t) => {
+test("qwen：读 qwen-token-plan-cn 的 key 与 baseUrl，请求体只带 model / input / parameters（watermark=false + 1K 默认 size + prompt_extend=false）", async (t) => {
   const ws = qwenWorkspace(t);
   const submitted = submitTracker();
   const fetch = fakeFetch((url, init) => {
@@ -1138,16 +1138,16 @@ test("qwen：读 qwen-token-plan-cn 的 key 与 baseUrl，请求体只带 model 
 
   assert.equal(fetch.calls.length, 2);
   assert.deepEqual(bodyOf(fetch.calls[0]?.init), {
-    model: "qwen-image-3.0-pro",
+    model: "qwen-image-3.5",
     input: { messages: [{ role: "user", content: [{ text: "一只戴草帽的猫" }] }] },
-    parameters: { watermark: false },
+    parameters: { watermark: false, size: "1024*1024", prompt_extend: false },
   });
-  assert.deepEqual(result, { provider: "qwen", model: "qwen-image-3.0-pro", files: ws.files() });
+  assert.deepEqual(result, { provider: "qwen", model: "qwen-image-3.5", files: ws.files() });
   assert.equal(submitted.count(), 1);
 });
 
-test("qwen / wan：aspect_ratio 映射成 1K 计费档内的高清像素 size（W*H）；不传比例就不传 size", async (t) => {
-  const ws = qwenWorkspace(t);
+test("wan：6 档 aspect_ratio 原样映射成 1K 计费档高清像素 size（W*H）；不传比例不传 size，且从不发 prompt_extend / consistent_edit（零回归）", async (t) => {
+  const ws = wanWorkspace(t);
   const sizes: Record<DrawRemoteAspectRatio, string> = {
     "1:1": "1280*1280",
     "3:4": "1080*1440",
@@ -1158,28 +1158,60 @@ test("qwen / wan：aspect_ratio 映射成 1K 计费档内的高清像素 size（
   };
   const fetch = dashScopeOk();
   const generations = () => fetch.calls.filter((call) => call.url === WAN_GENERATION);
-  for (const [provider, model] of [
-    ["qwen", "qwen-image-3.0-pro"],
-    ["wan", "wan2.7-image"],
-  ] as const) {
-    for (const [aspectRatio, size] of Object.entries(sizes) as [DrawRemoteAspectRatio, string][]) {
-      await runDrawRemote(runRequest(ws, { provider, model, aspectRatio, fetchImpl: fetch.impl }));
-      const body = bodyOf(generations().at(-1)?.init);
-      assert.equal(body["model"], model);
-      assert.deepEqual(body["parameters"], { watermark: false, size }, `${provider} ${aspectRatio}`);
-    }
-    await runDrawRemote(runRequest(ws, { provider, model, fetchImpl: fetch.impl }));
-    assert.deepEqual(bodyOf(generations().at(-1)?.init)["parameters"], { watermark: false }, `${provider}：不传 aspect_ratio 不发 size`);
+  for (const [aspectRatio, size] of Object.entries(sizes) as [DrawRemoteAspectRatio, string][]) {
+    await runDrawRemote(runRequest(ws, { provider: "wan", model: "wan2.7-image", aspectRatio, fetchImpl: fetch.impl }));
+    const body = bodyOf(generations().at(-1)?.init);
+    assert.equal(body["model"], "wan2.7-image");
+    assert.deepEqual(body["parameters"], { watermark: false, size }, `wan ${aspectRatio}`);
   }
+  await runDrawRemote(runRequest(ws, { provider: "wan", model: "wan2.7-image", fetchImpl: fetch.impl }));
+  assert.deepEqual(bodyOf(generations().at(-1)?.init)["parameters"], { watermark: false }, "wan：不传 aspect_ratio 不发 size");
+  await runDrawRemote(
+    runRequest(ws, { provider: "wan", model: "wan2.7-image", images: [{ mimeType: "image/png", bytes: PNG }], fetchImpl: fetch.impl }),
+  );
+  assert.deepEqual(
+    bodyOf(generations().at(-1)?.init)["parameters"],
+    { watermark: false },
+    "wan：单图改图也不发 prompt_extend / consistent_edit",
+  );
 });
 
-test("qwen：1–3 张参考图转成 data URI，排在 { text } 之前交给原生生图接口；size 照常带", async (t) => {
+test("qwen：6 档 aspect_ratio 映射成十秒级 1K 档 size（W*H）且始终带 prompt_extend=false；不传比例的纯文生图默认 1024*1024", async (t) => {
+  const ws = qwenWorkspace(t);
+  const sizes: Record<DrawRemoteAspectRatio, string> = {
+    "1:1": "1024*1024",
+    "3:4": "864*1152",
+    "4:3": "1152*864",
+    "9:16": "720*1280",
+    "16:9": "1280*720",
+    "9:19.5": "720*1560",
+  };
+  const fetch = dashScopeOk();
+  const generations = () => fetch.calls.filter((call) => call.url === WAN_GENERATION);
+  for (const [aspectRatio, size] of Object.entries(sizes) as [DrawRemoteAspectRatio, string][]) {
+    await runDrawRemote(runRequest(ws, { provider: "qwen", model: "qwen-image-3.5", aspectRatio, fetchImpl: fetch.impl }));
+    const body = bodyOf(generations().at(-1)?.init);
+    assert.equal(body["model"], "qwen-image-3.5");
+    assert.deepEqual(body["parameters"], { watermark: false, size, prompt_extend: false }, `qwen ${aspectRatio}`);
+  }
+  // 不传比例的纯文生图不能省略 size（否则 qwen-image-3.5 默认按 2K 计费并慢 2–3 倍）
+  await runDrawRemote(runRequest(ws, { provider: "qwen", model: "qwen-image-3.5", fetchImpl: fetch.impl }));
+  assert.deepEqual(bodyOf(generations().at(-1)?.init)["parameters"], {
+    watermark: false,
+    size: "1024*1024",
+    prompt_extend: false,
+  });
+});
+
+test("qwen：1–5 张参考图转成 data URI，排在 { text } 之前交给原生生图接口；size 照常带，单图改图额外带 consistent_edit", async (t) => {
   const ws = qwenWorkspace(t);
   const fetch = dashScopeOk();
   const refs = [
     { mimeType: "image/png", bytes: PNG },
     { mimeType: "image/jpeg", bytes: JPEG },
     { mimeType: "image/gif", bytes: GIF },
+    { mimeType: "image/webp", bytes: WEBP },
+    { mimeType: "image/png", bytes: PNG },
   ];
   for (let count = 1; count <= refs.length; count++) {
     const result = await runDrawRemote(
@@ -1196,7 +1228,14 @@ test("qwen：1–3 张参考图转成 data URI，排在 { text } 之前交给原
         ],
       },
     ]);
-    assert.deepEqual(body["parameters"], { watermark: false, size: "1080*1920" });
+    // 单图改图 + qwen-image-3.5 才发 consistent_edit；多图融合不发
+    assert.deepEqual(
+      body["parameters"],
+      count === 1
+        ? { watermark: false, size: "720*1280", prompt_extend: false, consistent_edit: true }
+        : { watermark: false, size: "720*1280", prompt_extend: false },
+      `${count} 张参考图`,
+    );
   }
 });
 
@@ -1215,26 +1254,66 @@ test("wan：参考图改图同样走原生生图接口（data URI 在 { text } �
   assert.deepEqual(body["parameters"], { watermark: false });
 });
 
-test("qwen：参考图超 3 张在 onSubmitted 前拒绝（submitted=false），不发请求", async (t) => {
+test("qwen：参考图超 5 张在 onSubmitted 前拒绝（submitted=false），不发请求", async (t) => {
   const ws = qwenWorkspace(t);
   const submitted = submitTracker();
   const silent = fakeFetch(() => {
     throw new Error("预检拒绝的请求不得发出");
   });
-  const refs = [PNG, JPEG, PNG, JPEG].map((bytes) => ({ mimeType: bytes === JPEG ? "image/jpeg" : "image/png", bytes }));
+  const refs = [PNG, JPEG, PNG, JPEG, PNG, JPEG].map((bytes) => ({ mimeType: bytes === JPEG ? "image/jpeg" : "image/png", bytes }));
 
-  const fine = await runDrawRemote(qwenRequest(ws, { images: refs.slice(0, 3), onSubmitted: submitted.hook, fetchImpl: dashScopeOk().impl }));
+  const fine = await runDrawRemote(qwenRequest(ws, { images: refs.slice(0, 5), onSubmitted: submitted.hook, fetchImpl: dashScopeOk().impl }));
   assert.equal(fine.files.length, 1);
   assert.equal(submitted.count(), 1);
 
-  const four = await runDrawRemote(qwenRequest(ws, { images: refs, onSubmitted: submitted.hook, fetchImpl: silent.impl })).then(
+  const six = await runDrawRemote(qwenRequest(ws, { images: refs, onSubmitted: submitted.hook, fetchImpl: silent.impl })).then(
     () => assert.fail("应当被预检拒绝"),
     (reason: unknown) => reason,
   );
-  assert.ok(expectDrawRemoteError("qwen", "bad_ref", false, ["qwen", "3 张", "4 张"])(four));
+  assert.ok(expectDrawRemoteError("qwen", "bad_ref", false, ["qwen", "5 张", "6 张"])(six));
   assert.equal(silent.calls.length, 0);
   assert.equal(submitted.count(), 1);
   assert.deepEqual(ws.files(), [String(fine.files[0])]);
+});
+
+/** 真实 PNG 文件头（签名 + IHDR 宽高），让通道能读出参考图的真实宽高。 */
+function pngHeader(width: number, height: number): Buffer {
+  const head = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+  head.writeUInt32BE(13, 8);
+  head.write("IHDR", 12, "ascii");
+  head.writeUInt32BE(width, 16);
+  head.writeUInt32BE(height, 20);
+  return head;
+}
+
+test("qwen：无比例单图改图按参考图真实宽高自适应算 1K size；qwen-image-3.5 单图带 consistent_edit，多图 / 旧模型不带", async (t) => {
+  const ws = qwenWorkspace(t);
+  const fetch = dashScopeOk();
+  const generations = () => fetch.calls.filter((call) => call.url === WAN_GENERATION);
+  const lastParameters = () => bodyOf(generations().at(-1)?.init)["parameters"] as Record<string, unknown>;
+  const ref43 = { mimeType: "image/png", bytes: pngHeader(1200, 900) };
+  const ref11 = { mimeType: "image/png", bytes: pngHeader(1024, 1024) };
+
+  // 4:3 参考图 → 1152*864（约 1K 档）；单图 + qwen-image-3.5 → consistent_edit
+  await runDrawRemote(qwenRequest(ws, { images: [ref43], fetchImpl: fetch.impl }));
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false, consistent_edit: true });
+
+  // 1:1 参考图 → 1024*1024
+  await runDrawRemote(qwenRequest(ws, { images: [ref11], fetchImpl: fetch.impl }));
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1024*1024", prompt_extend: false, consistent_edit: true });
+
+  // 多图融合：不发 consistent_edit；size 仍按首张参考图算
+  await runDrawRemote(qwenRequest(ws, { images: [ref43, ref11], fetchImpl: fetch.impl }));
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false });
+
+  // 旧模型（qwen-image-3.0-pro）单图改图：不发 consistent_edit
+  await runDrawRemote(qwenRequest(ws, { model: "qwen-image-3.0-pro", images: [ref43], fetchImpl: fetch.impl }));
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1152*864", prompt_extend: false });
+
+  // 头字节解析不出来（只有 PNG 签名、没有 IHDR）：安全回落 1024*1024
+  await runDrawRemote(qwenRequest(ws, { images: [{ mimeType: "image/png", bytes: PNG }], fetchImpl: fetch.impl }));
+  assert.deepEqual(lastParameters(), { watermark: false, size: "1024*1024", prompt_extend: false, consistent_edit: true });
 });
 
 test("qwen：错误文案的通道名是 qwen——4xx 标 submitted=false，5xx / 空结果 / 下载失败标 submitted=true", async (t) => {
@@ -1658,7 +1737,7 @@ test("preflightDrawRemote：四通道统一校验合法 baseUrl 与非空 api_ke
     expectDrawRemoteError("qwen", "prompt", false),
   );
   assert.throws(
-    () => preflightDrawRemote({ provider: "qwen", prompt: "ok", imagesCount: 4, modelsPath: ws.modelsPath }),
+    () => preflightDrawRemote({ provider: "qwen", prompt: "ok", imagesCount: 6, modelsPath: ws.modelsPath }),
     expectDrawRemoteError("qwen", "bad_ref", false),
   );
   assert.throws(
