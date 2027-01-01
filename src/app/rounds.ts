@@ -1521,10 +1521,13 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
       const activeMain = effectiveMainForChat(input.chatKey);
       const softPacingOn = resolveStylePacing(cfg, activeMain).enabled;
       const routerPrompts = getFish().prompts;
+      const conv = (input.mustAnswer ? pendingBurstMeta.get(input.chatKey)?.conv : pendingShardConv.get(input.chatKey)) ?? pendingBurstMeta.get(input.chatKey)?.conv ?? pendingShardConv.get(input.chatKey) ?? (await conversationFor(input.chatKey));
+      const activePersona = personaOf(mappingKeys.get(String(conv.id)) ?? input.chatKey);
+      const personaBody = routerPrompts.personas[activePersona]?.body ?? routerPrompts.persona;
       const plan = softPacingOn && !input.mustAnswer
         ? await planRouterPacingForChat(input.chatKey, {
-            conversationFor,
-            personaOf: (convKey) => personaOf(mappingKeys.get(convKey) ?? input.chatKey),
+            conversationFor: async () => conv,
+            personaOf: () => activePersona,
             catchphrasesOf: (persona) => personaCatchphrasesOf(routerPrompts, persona),
             pacingOf: (persona) => personaPacingOf(routerPrompts, persona),
             activeModelOf: () => activeMain,
@@ -1540,6 +1543,9 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
         ...input,
         ...(plan && plan.styleLines.length > 0 ? { styleSignals: plan.styleLines } : {}),
         systemPrompt: routerPrompts.groupRouter,
+        personaBody,
+        mediaRoot: config.mediaRoot,
+        chatSandboxRoot: chatSandboxRoot(config.sandboxRoot, input.chatKey),
         candidates: subagentRefsOfChain(resolveRouterModelChain(modelsForChat(input.chatKey))),
         circuit: modelCircuit,
         models,
