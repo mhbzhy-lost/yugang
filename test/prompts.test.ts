@@ -1191,3 +1191,15 @@ test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承�
   assert.equal(prompts.groupRouter.includes("[输出建议]"), false, "已下线动态触发开关文案不得残留");
   assert.ok(prompts.styleGuard.includes("40 字"), "prompt/style-guard.md 应承载弱模型静态字数拐杖");
 });
+
+test("爱莉新范式人格书、Speaker 句法省略授权与 4 字情绪词信号", () => {
+  const prompts = loadPrompts(PROMPTS);
+  const elysia = prompts.personas["爱莉希雅"]?.body ?? "";
+  assert.ok(elysia.includes("## 群聊站位与称呼底线"), "爱莉希雅.md 应包含「## 群聊站位与称呼底线」");
+  assert.ok(prompts.runtime.includes("不成句"), "agents/speaker/system.md 应包含「不成句」");
+  assert.ok(prompts.runtime.includes("省掉主语"), "agents/speaker/system.md 应包含「省掉主语」");
+  const extraTiny = prompts.messages["router_style_extra_tiny"] ?? "";
+  assert.ok(extraTiny.includes("4字以内"), "router_style_extra_tiny 应包含「4字以内」");
+  assert.doesNotMatch(extraTiny, /[()（）]/, "router_style_extra_tiny 不得含圆括号");
+  assert.equal(extraTiny.includes("——"), false, "router_style_extra_tiny 不得含破折号「——」");
+});
