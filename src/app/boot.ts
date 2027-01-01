@@ -159,7 +159,7 @@ export interface BootRuntimeDeps {
 /** styleGuardModels 冷启冻结快照（createBootRuntime 起跑时写入；未起跑 = 空数组 = 全部拐杖关闭）。 */
 let styleGuardModelsAtBoot: readonly string[] = [];
 
-/** 判定某群当前 Speaker 主模型是否命中 styleGuardModels：命中才启用弱模型拐杖（静态 section + Router 动态纠偏 + say_words 机械规则）。 */
+/** 判定某群当前 Speaker 主模型是否命中 styleGuardModels：命中才启用弱模型拐杖（Router 动态纠偏 + say_words 机械规则）。 */
 export function isStyleGuardForChat(chatKey: string): boolean {
   const active = effectiveMainForChat(chatKey) ?? modelsForChat(chatKey).main;
   return isStyleGuardModel(styleGuardModelsAtBoot, active.providerId, active.modelId);

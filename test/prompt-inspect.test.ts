@@ -159,7 +159,7 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
   const names = ["默认", ...Object.keys(prompts.personas)];
   assert.equal(names.length, 10);
   const matrix = await Promise.all(names.flatMap((persona) => (["group", "private"] as const).map(async (kind) => {
-    const report = await inspectInitialSessionPrompt({ kind, persona, includeRemind: false, styleGuard: true });
+    const report = await inspectInitialSessionPrompt({ kind, persona, includeRemind: false });
     return { persona, kind, report };
   })));
   for (const { persona, kind, report } of matrix) {
@@ -173,23 +173,18 @@ test("人格书与 engage.md：群聊 system prompt 零人格残留、私聊拼�
     assert.equal(report.collapsed.sections.some((s) => s.key === "group_brain"), false, `${label}：不得出现 group_brain section`);
     if (kind === "group") {
       assert.equal(report.collapsed.sections.some((s) => s.key === "conduct"), false, `${label}：群聊不得包含 conduct section（尺度由人格书自带）`);
-      assert.ok(report.collapsed.sections.some((s) => s.key === "anti_cliche"), `${label}：群聊应包含 anti_cliche section`);
-      assert.ok(report.collapsed.sections.some((s) => s.key === "style_guard"), `${label}：群聊应包含 style_guard section`);
+      assert.equal(report.collapsed.sections.some((s) => s.key === "style_guard"), false, `${label}：style_guard section 已下线`);
     } else {
       const privateConduct = report.collapsed.sections.find((s) => s.key === "conduct");
       assert.ok(privateConduct, `${label}：私聊应包含 conduct section`);
       assert.ok(privateConduct.text.includes(prompts.conduct.privateMaster), `${label}：主人私聊应注入 conduct/private.md`);
-      assert.equal(report.collapsed.sections.some((s) => s.key === "anti_cliche"), false, `${label}：私聊不得包含 anti_cliche section`);
-      assert.equal(report.collapsed.sections.some((s) => s.key === "style_guard"), false, `${label}：私聊不得包含 style_guard section`);
     }
     assert.equal(report.collapsed.sections.some((s) => /engage/i.test(s.key)), false, `${label}：不得出现独立 engage section`);
   }
 
-  // 强模型（未命中 styleGuardModels）：群聊零 anti_cliche / style_guard，仅靠静态 prompt 发挥
+  // style_guard section 已彻底下线：群聊只靠静态 prompt 与工具侧机械规则发挥
   const strong = await inspectInitialSessionPrompt({ kind: "group", persona: "默认", includeRemind: false });
-  assert.equal(strong.collapsed.sections.some((s) => s.key === "anti_cliche"), false, "未命中 styleGuardModels：群聊不注入 anti_cliche");
-  assert.equal(strong.collapsed.sections.some((s) => s.key === "style_guard"), false, "未命中 styleGuardModels：群聊不注入 style_guard");
-  assert.equal(strong.route.styleGuard, false, "route.styleGuard 应为 false");
+  assert.equal(strong.collapsed.sections.some((s) => s.key === "style_guard"), false, "群聊不再注入 style_guard section");
 });
 
 test("root 路由审查视图与建会话同口径：套用 sessionToolChangeFor 剔除私聊专属 config，零 group_chat_exposes_private_tools", async () => {
@@ -233,13 +228,12 @@ test("冷启动群聊与换页后（compacted）均零 P0/P1，GroupProfile 归�
 
 test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变、私聊 ops / 记忆隔离、memory 置于 watched 之后（绝对最末）", async () => {
   const [freeStd, legacyStd, priv, privNoMaster, withMemAndWatch] = await Promise.all([
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "free", styleGuard: true }),
-    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy", styleGuard: true }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "free" }),
+    inspectInitialSessionPrompt({ kind: "group", engageMode: "legacy" }),
     inspectInitialSessionPrompt({ kind: "private", memoryPublic: defaultMemoryFixture() }),
     inspectInitialSessionPrompt({ kind: "private", master: null }),
     inspectInitialSessionPrompt({
       kind: "group",
-      styleGuard: true,
       watched: defaultWatchedFixture(),
       memoryPublic: defaultMemoryFixture(),
       withMemoryRecall: true,
@@ -256,7 +250,6 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.equal(freeStd.collapsed.sections.some((s) => s.key === "group_brain"), false, "群聊已移除 group_brain section");
   assert.ok(conductOf(priv).includes(prompts.conduct.privateMaster), "主人私聊应注入 conduct/private.md");
   assert.ok(conductOf(privNoMaster).includes(prompts.conduct.privateFriend), "无主私聊应注入 conduct/private-friend.md");
-  assert.equal(priv.collapsed.sections.some((s) => s.key === "anti_cliche"), false, "私聊不应注入 anti_cliche section");
 
   assert.equal(priv.collapsed.leadingContent.chars, 0, "私聊不应有 GroupProfile");
   assert.equal(priv.rawMessages[0]?.entryKind, "pi.system", "私聊 leadWithSystem 重排后首条应标注为 pi.system");
@@ -280,8 +273,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   assert.ok(memSections.includes("watched"), "应包含 watched section");
   assert.deepEqual(
     memSections,
-    ["runtime", "people", "anti_cliche", "style_guard", "persona", "group_profile", "watched", "memory"],
-    `群聊 section 顺序应为 runtime → people → anti_cliche → style_guard → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
+    ["runtime", "people", "persona", "group_profile", "watched", "memory"],
+    `群聊 section 顺序应为 runtime → people → persona → group_profile → watched → memory，实际：${memSections.join(" -> ")}`,
   );
   assert.equal(
     memSections[memSections.length - 1],
@@ -290,8 +283,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
   );
   assert.deepEqual(
     freeStd.collapsed.sections.map((s) => s.key),
-    ["runtime", "people", "anti_cliche", "style_guard", "persona", "group_profile"],
-    "无 watched/memory 时群聊拼 runtime → people → anti_cliche → style_guard → persona → group_profile",
+    ["runtime", "people", "persona", "group_profile"],
+    "无 watched/memory 时群聊拼 runtime → people → persona → group_profile",
   );
   assert.deepEqual(
     priv.collapsed.sections.map((s) => s.key),
@@ -518,7 +511,7 @@ test("CLI scripts/inspect-prompt.ts --json 与 --matrix --json 可正常输出�
     encoding: "utf8",
   });
   const matrixJson = JSON.parse(matrixOut) as { label: string; totalChars: number }[];
-  assert.ok(Array.isArray(matrixJson) && matrixJson.length >= 5);
+  assert.ok(Array.isArray(matrixJson) && matrixJson.length >= 4);
   assert.ok(matrixJson.every((r) => typeof r.label === "string" && r.totalChars > 0));
 });
 

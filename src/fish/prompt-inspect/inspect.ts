@@ -97,8 +97,7 @@ function previewText(text: string, max = 120): string {
 }
 
 /**
- * 构造捕获型 Models：注册 inspect-cloud 虚拟 provider，
- * 配合 styleGuardModels 热配置走真实 isStyleGuardModel() 判定是否注入弱模型拐杖。
+ * 构造捕获型 Models：注册 inspect-cloud 虚拟 provider，捕获真实送模消息。
  */
 function createCapturingModels(): {
   models: Models;
@@ -300,7 +299,6 @@ export async function inspectInitialSessionPrompt(
       : (options.chatKey ?? (kind === "private" ? DEFAULT_PRIVATE_CHAT_KEY : DEFAULT_GROUP_CHAT_KEY));
   const persona = options.persona ?? DEFAULT_PERSONA;
   const engageMode: EngagementMode = options.engageMode ?? (kind === "group" ? "free" : "legacy");
-  const styleGuard = options.styleGuard ?? false;
   const stage: InspectStage = options.stage ?? "fresh";
   const round: InspectRoundKind = options.round ?? (kind === "private" ? "private" : "burst");
   const master = options.master === undefined ? DEFAULT_MASTER_QQ : options.master;
@@ -309,7 +307,6 @@ export async function inspectInitialSessionPrompt(
   const nowTs = options.now ?? 1_700_000_000_000;
 
   const { models, modelRef, captured } = createCapturingModels();
-  const modelKey = `${modelRef.provider}/${modelRef.modelId}`;
 
   const tempRoot = mkdtempSync(join(tmpdir(), "yg-prompt-inspect-"));
   const mediaRoot = join(tempRoot, "media");
@@ -329,7 +326,6 @@ export async function inspectInitialSessionPrompt(
       workspaceRoot,
       ...(master ? { master } : {}),
       engagementOf: () => engageMode,
-      styleGuardModels: () => (styleGuard ? [modelKey] : []),
       ...(includeRemind
         ? {
             reminderTask: makeReminderTask({
@@ -659,7 +655,6 @@ export async function inspectInitialSessionPrompt(
         persona,
         effectivePersona,
         engageMode,
-        styleGuard,
         stage,
         round,
         hasMaster: master !== null,
@@ -682,7 +677,6 @@ export async function inspectInitialSessionPrompt(
           persona: ratioOf(sectionChars("persona")),
           scene: ratioOf(sectionChars("scene")),
           conduct: ratioOf(sectionChars("conduct")),
-          antiCliche: ratioOf(sectionChars("anti_cliche")), styleGuard: ratioOf(sectionChars("style_guard")),
           ops: ratioOf(sectionChars("ops")),
           people: ratioOf(sectionChars("people")),
           watched: ratioOf(sectionChars("watched")),

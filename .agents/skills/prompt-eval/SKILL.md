@@ -39,7 +39,7 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 
    **基于拼装后的真实全文**（而非孤立单文件）逐项排查：
    - **构造与缓存**：检查 `rawMessages` 顺序、`leadingContent`、`watched` 与 `memory` 相对位置；
-   - **跨层语义冲突**：同一条拼好链路内是否存在互相打架的规则（重点查 `runtime`（`agents/speaker/system.md`）× `people` × `conduct/group-*` × `anti_cliche` × 单文件 `prompt/personas/<名>.md` × `group_profile` × `ops`（私聊）× eager 工具 `TOOL.md`，核查标点、篇幅、私聊尺度与群聊纪律是否打架；零 `scene` 层、零多文件子目录人格）；
+   - **跨层语义冲突**：同一条拼好链路内是否存在互相打架的规则（重点查 `runtime`（`agents/speaker/system.md`）× `people` × `conduct/group-*` × 单文件 `prompt/personas/<名>.md` × `group_profile` × `ops`（私聊）× eager 工具 `TOOL.md`，核查标点、篇幅、私聊尺度与群聊纪律是否打架；零 `scene` 层、零多文件子目录人格）；
    - **信噪比与体量配比**：核对 `persona` 占比与基础协议/工具目录/无关常驻段（如群聊 `<ops>`）体量，标出可删减的「模型已知常识」或重复约束。
 
 3. **L3 线上真实状态与发言坏例抽样**（按需：评估线上效果或排查群聊怪话时执行，严格只读）：
@@ -68,7 +68,7 @@ description: Use when evaluating, auditing, inspecting, or analyzing 鱼缸's in
 | 维度 | 健康判据 | 异常处置 |
 | --- | --- | --- |
 | 构造同构与缓存稳定性 | `P0 === 0`，无 `baseline_displaced` / `system_content_precedes_sections`，易变 section（`watched`）不排在冻结 `memory` 前 | 调整 `src/fish/` section 注册或将前导 entry 迁为普通 section |
-| 分层边界与零指令冲突 | `runtime`（`agents/speaker/system.md`）管极简协议、单文件 `prompt/personas/<名>.md` 管人格与输出风格、`conduct/group-*` 管群聊尺度、`anti_cliche` 管去模板腔（零 `scene` 层）；拼好后的单链全文零自相矛盾 | 遵守单一权威源，拆清边界并禁止写「优先于」 |
+| 分层边界与零指令冲突 | `runtime`（`agents/speaker/system.md`）管极简协议与去模板腔、单文件 `prompt/personas/<名>.md` 管人格与输出风格、`conduct/group-*` 管群聊尺度（零 `scene` 层）；拼好后的单链全文零自相矛盾 | 遵守单一权威源，拆清边界并禁止写「优先于」 |
 | 信噪比与体量配比 | 群聊无无关段（如 `<ops>`），核心 `persona` 不被海量协议淹没，只保留私有约束而非通用常识 | 路由分流无关 section、合并重复规则、用极简正反例替代反复吼叫 |
 | 群聊行为与话题切分 | 窗口内无关话题拆条或取舍、带 `quoteMsgId` 仅回该条、无指向性误认、无零出口 | 精调 `agents/speaker/system.md` / `prompt/personas/<名>.md` 并记录坏例作为回归基线 |
 | 安全与工具面隔离 | 私聊零 `memory`、群聊不暴露主人专属工具面、`npm run prompts` 与守卫单测全绿 | 补齐工具面按场合/权限过滤与守卫断言 |

@@ -91,10 +91,6 @@ export interface PromptSet {
   persona: string;
   /** 场合协议：仅私聊两份互斥（主人私聊 private / 好友白名单私聊 private-friend）；群聊不再有 conduct 层。 */
   conduct: { privateMaster: string; privateFriend: string };
-  /** 表达禁忌（去模板腔与 AI 味）：仅群聊会话注入 anti_cliche section。 */
-  antiCliche: string;
-  /** 弱模型静态拐杖（prompt/style-guard.md）：仅群聊且主模型命中 styleGuardModels 时注入 style_guard section。 */
-  styleGuard: string;
   /** 记忆抽取提示词（换页后台异步抽取用），含 {{transcript}} / {{known}} / {{subjects}} / {{today}}。 */
   memoryExtract: string;
   /** 记忆去重与矛盾更新裁判提示词（压缩链路用），含 {{pairs}}。 */
@@ -152,8 +148,6 @@ export function loadPrompts(root: string, agentsRoot: string = AGENTS_ROOT): Pro
       privateMaster: read(join(root, "conduct", "private.md")),
       privateFriend: read(join(root, "conduct", "private-friend.md")),
     },
-    antiCliche: read(join(root, "anti-cliche.md")),
-    styleGuard: read(join(root, "style-guard.md")),
     memoryExtract: read(join(root, "memory-extract.md")),
     memoryReconcile: read(join(root, "memory-reconcile.md")),
     memoryPublicize: read(join(root, "memory-publicize.md")),
@@ -423,8 +417,6 @@ export function parseDrawModelGuides(text: string, path = "draw-model-guides.md"
 /** 审查用：列出 prompt/ 下所有文件、大小与 sha256。 */
 export function auditPrompts(root: string): { file: string; bytes: number; sha256: string }[] {
   const files = [
-    "anti-cliche.md",
-    "style-guard.md",
     "conduct/private.md",
     "conduct/private-friend.md",
     "ops.md",

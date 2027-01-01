@@ -84,7 +84,7 @@ test("renderRouterUserPrompt：styleSignals 非空即追加，缺省 / 全空白
   const off = renderRouterUserPrompt(base);
   assert.equal(messages["router_reply_hint_instruction"], undefined, "hint 常驻常开后动态触发开关已删除");
   assert.equal(off.includes("[输出建议]"), false, "输入侧零 hint 协议注入");
-  // 发言层近况信号：非空（过滤空白行）即追加；其 directive 协议仍归 styleGuardModels（style-guard.md）
+  // 发言层近况信号：非空（过滤空白行）即追加；其 directive 协议仍归 styleGuardModels 门控
   const signals = ["发言层近况：信号甲", "   ", "发言层近况：信号乙"];
   const signalTail = "发言层近况：信号甲\n发言层近况：信号乙";
   assert.equal(renderRouterUserPrompt({ ...base, styleSignals: signals }), `${off}\n\n${signalTail}`, "信号非空即注入且空白行过滤");

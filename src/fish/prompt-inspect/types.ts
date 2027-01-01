@@ -25,8 +25,6 @@ export interface PromptInspectOptions {
   kind?: InspectChatKind;
   persona?: string;
   engageMode?: EngagementMode;
-  /** 群聊主模型是否命中 styleGuardModels（命中才注入 anti_cliche / style_guard section）；缺省 false。 */
-  styleGuard?: boolean;
   stage?: InspectStage;
   round?: InspectRoundKind;
   master?: string | null;
@@ -83,7 +81,6 @@ export interface PromptInspectReport {
     persona: string;
     effectivePersona: string;
     engageMode: EngagementMode;
-    styleGuard: boolean;
     stage: InspectStage;
     round: InspectRoundKind;
     hasMaster: boolean;
@@ -106,8 +103,6 @@ export interface PromptInspectReport {
       persona: RatioEntry;
       scene: RatioEntry;
       conduct: RatioEntry;
-      antiCliche: RatioEntry;
-      styleGuard: RatioEntry;
       ops: RatioEntry;
       people: RatioEntry;
       watched: RatioEntry;
@@ -245,8 +240,6 @@ export interface PromptCalibrationOptions {
   conversationId?: number;
   persona?: string;
   engageMode?: EngagementMode;
-  styleGuard?: boolean;
-  styleGuardModels?: readonly string[];
   master?: string | null;
   promptRoot?: string;
   includeRemind?: boolean;
@@ -302,7 +295,6 @@ export interface PromptMatrixRow {
   kind: InspectChatKind;
   persona: string;
   engageMode: EngagementMode;
-  styleGuard: boolean;
   stage: InspectStage;
   totalChars: number;
   approxTokens: number;

@@ -1289,7 +1289,7 @@ test("协议锚点对齐：消息起始/结束与出口必答令牌在 round-inp
   assert.equal(messages["message_list_end"], MESSAGE_LIST_END);
   const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
   assert.ok(!runtimeMd.includes("[潜水]"), "agents/speaker/system.md 不得再提供 [潜水] 沉默协议");
-  assert.ok(runtimeMd.includes("不得沉默不回"), "agents/speaker/system.md 必须明确出口必答");
+  assert.ok(runtimeMd.includes("须调出口工具"), "agents/speaker/system.md 必须明确经出口工具发言");
   assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
 });
 

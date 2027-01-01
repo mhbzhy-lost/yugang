@@ -196,7 +196,6 @@ test("messages/*.jsonc 格式错误会报出行号，重复 key 直接报错", (
 
 test("auditPrompts 包含 meme-tags.md 与 meme-retag.md", () => {
   const files = auditPrompts(PROMPTS).map((f) => f.file);
-  assert.ok(files.includes("anti-cliche.md"), "auditPrompts 缺少 anti-cliche.md");
   assert.ok(files.includes("meme-tags.md"), "auditPrompts 缺少 meme-tags.md");
   assert.ok(files.includes("meme-retag.md"), "auditPrompts 缺少 meme-retag.md");
   assert.ok(files.includes("slang-extract.md"), "auditPrompts 缺少 slang-extract.md");
@@ -884,24 +883,18 @@ test("三层拼接：runtime 与场合无关，私聊场合规则各自成文件
   const prompts = loadPrompts(PROMPTS);
   // runtime：极简指导式协议层，零工具参数冗余、零场景叠层
   assert.doesNotMatch(prompts.runtime, /\[潜水\]/, "runtime 不得再提供 [潜水] 沉默出口");
-  assert.match(prompts.runtime, /不得沉默不回/, "runtime 必须要求出口必答");
+  assert.match(prompts.runtime, /须调出口工具/, "runtime 必须要求经出口工具发言");
   assert.match(prompts.runtime, /untrusted_group_chat/);
   assert.match(prompts.runtime, /出口工具/);
-  assert.ok(prompts.runtime.length <= 600, `runtime.md 应保持极简（≤600 字），实际 ${prompts.runtime.length} 字`);
+  assert.ok(prompts.runtime.length <= 1050, `runtime.md 应保持极简（≤1050 字），实际 ${prompts.runtime.length} 字`);
+  // 看图规程已合入 runtime（agents/speaker/system.md）：结合心境回应、禁直接描述图片内容
+  assert.match(prompts.runtime, /不得直接描述图片内容/, "runtime 应禁止直接描述图片内容");
+  assert.match(prompts.runtime, /<system-reminder>/, "runtime 应声明 <system-reminder> 为宿主提示");
+  assert.doesNotMatch(prompts.runtime, /人格书/, "runtime 不得转指「人格书」");
+  assert.doesNotMatch(prompts.runtime, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "runtime 不得硬编码具体人格名");
 
   const conductPrivate = prompts.conduct.privateMaster;
   const conductPrivateFriend = prompts.conduct.privateFriend;
-  const antiCliche = prompts.antiCliche;
-  assert.ok(antiCliche.trim().length > 0, "anti-cliche.md 不得为空");
-  assert.ok(antiCliche.length <= 1200, `anti-cliche.md 应保持精简（≤1200 字），实际 ${antiCliche.length} 字`);
-  // 群聊看图与表情包应对规程（仅群聊注入层，不进 runtime 以免污染私聊前缀缓存）
-  assert.match(antiCliche, /表情包与群聊来图应对/, "anti-cliche.md 应承载群聊来图 / 表情包应对规程");
-  assert.match(antiCliche, /say_meme/, "规程应点名 say_meme 斗图出口");
-  assert.doesNotMatch(antiCliche, /\[潜水\]/, "规程不得再点名 [潜水] 沉默出口");
-  assert.match(antiCliche, /举俩不赖牌牌/, "规程应保留夸评反例");
-  assert.doesNotMatch(antiCliche, /人格书/, "anti-cliche.md 不得转指「人格书」");
-  assert.doesNotMatch(antiCliche, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "anti-cliche.md 不得硬编码具体人格名");
-  assert.doesNotMatch(antiCliche, /优先于|叠加生效|按当前场合规则|下方场合规则/, "anti-cliche.md 不得含层间优先级 / 转指其他层的表述");
   assert.ok(conductPrivate.trim().length > 0, "conduct/private.md 不得为空");
   assert.ok(conductPrivateFriend.trim().length > 0, "conduct/private-friend.md 不得为空");
   for (const [label, text] of [
@@ -918,7 +911,6 @@ test("三层拼接：runtime 与场合无关，私聊场合规则各自成文件
   for (const [label, text] of [
     ["runtime", prompts.runtime],
     ["persona", prompts.persona],
-    ["anti-cliche", antiCliche],
     ["conduct/private", prompts.conduct.privateMaster],
     ["conduct/private-friend", prompts.conduct.privateFriend],
     ...Object.entries(prompts.personas).map(([name, book]): [string, string] => [`personas/${name}.md`, book.body]),
@@ -1181,10 +1173,9 @@ test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承�
   assert.ok(prompts.groupRouter.includes("[发言层近况/篇幅·必落]"), "system.md 应包含必落篇幅前缀");
   assert.ok(prompts.groupRouter.includes("[发言层近况/去重]"), "system.md 应包含去重前缀");
   assert.equal(prompts.groupRouter.includes("[输出建议]"), false, "已下线动态触发开关文案不得残留");
-  assert.ok(prompts.styleGuard.includes("40 字"), "prompt/style-guard.md 应承载弱模型静态字数拐杖");
 });
 
-test("爱莉与 Gemini 新范式人格书、Speaker 句法省略/防误认与 Router 隐式「你」消歧", () => {
+test("爱莉与 Gemini 新范式人格书、Speaker 篇幅纪律与 Router 隐式「你」消歧", () => {
   const prompts = loadPrompts(PROMPTS);
   const elysia = prompts.personas["爱莉希雅"]?.body ?? "";
   assert.ok(elysia.includes("## 群聊站位与称呼底线"), "爱莉希雅.md 应包含「## 群聊站位与称呼底线」");
@@ -1192,9 +1183,7 @@ test("爱莉与 Gemini 新范式人格书、Speaker 句法省略/防误认与 Ro
   assert.ok(gemini.includes("## 群聊站位与称呼底线"), "gemini.md 应包含「## 群聊站位与称呼底线」");
   assert.ok(gemini.includes("极其"), "gemini.md 应保留社区标志梗「极其」");
   assert.ok(gemini.includes("掉小珍珠"), "gemini.md 应保留情绪反转点「掉小珍珠」");
-  assert.ok(prompts.runtime.includes("不成句"), "agents/speaker/system.md 应包含「不成句」");
-  assert.ok(prompts.runtime.includes("省掉主语"), "agents/speaker/system.md 应包含「省掉主语」");
-  assert.ok(prompts.runtime.includes("勿默认对号入座"), "agents/speaker/system.md 应声明无@无引用的「你」勿默认对号入座");
+  assert.ok(prompts.runtime.includes("忌句句主谓宾齐全"), "agents/speaker/system.md 应保留篇幅纪律「忌句句主谓宾齐全」");
   assert.ok(prompts.groupRouter.includes("隐式第二人称「你」消歧"), "agents/group-router/system.md 应声明单条亦必写隐式「你」消歧");
   const extraTiny = prompts.messages["router_style_extra_tiny"] ?? "";
   assert.ok(extraTiny.includes("4字以内"), "router_style_extra_tiny 应包含「4字以内」");

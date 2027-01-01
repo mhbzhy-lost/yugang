@@ -383,7 +383,7 @@ export interface FishConfig {
    */
   drawMainBackend: string;
   /**
-   * 标记哪些主模型在群聊中启用弱模型拐杖（anti_cliche / style_guard 静态 section、Router 动态节奏纠偏与 say_words 机械字数切段）；
+   * 标记哪些主模型在群聊中启用弱模型拐杖（Router 动态节奏纠偏与 say_words 机械字数切段）；
    * 未命中的强模型全部关闭，仅靠静态 prompt 发挥。支持 provider/modelId、provider/* 或 provider；缺省 []，冷启配置。
    */
   styleGuardModels: string[];

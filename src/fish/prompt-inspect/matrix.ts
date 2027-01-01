@@ -1,7 +1,7 @@
 /**
  * 同源初始会话 Prompt 观测 · 典型路由矩阵一键扫描。
  *
- * 以典型 kind × engageMode × styleGuard × stage 组合（可选叠加全部人格）批量跑
+ * 以典型 kind × engageMode × stage 组合（可选叠加全部人格）批量跑
  * `inspectInitialSessionPrompt`，返回紧凑对比数组供 `npm run prompts` 门禁与 CLI `--matrix` 使用。
  */
 import { PROMPT_ROOT } from "../../paths.ts";
@@ -34,10 +34,6 @@ export async function inspectPromptMatrix(options?: {
       opts: { kind: "group", engageMode: "legacy", stage: "fresh", promptRoot, master },
     },
     {
-      label: "群(free/styleGuard/fresh)",
-      opts: { kind: "group", engageMode: "free", styleGuard: true, stage: "fresh", promptRoot, master },
-    },
-    {
       label: "私聊(fresh)",
       opts: { kind: "private", engageMode: "legacy", stage: "fresh", promptRoot, master },
     },
@@ -68,7 +64,6 @@ export async function inspectPromptMatrix(options?: {
       kind: report.route.kind,
       persona: report.route.effectivePersona,
       engageMode: report.route.engageMode,
-      styleGuard: report.route.styleGuard,
       stage: report.route.stage,
       totalChars: report.collapsed.totalChars,
       approxTokens: report.collapsed.approxTokens,

@@ -1,6 +1,6 @@
 /**
  * 极简段序与单文件无 scene 人格书装配测试：
- * - 群聊：runtime → people → anti_cliche → style_guard → persona → group_profile → watched → memory（零 scene / group_brain / conduct）
+ * - 群聊：runtime → people → persona → group_profile → watched → memory（零 scene / group_brain / conduct）
  * - 主人私聊：runtime → people → conduct → ops → persona → watched（零 group_profile / memory）
  * - 好友私聊：runtime → people → conduct → persona → watched（零 ops / group_profile / memory）
  */
@@ -22,7 +22,7 @@ import { ChatsDoc } from "../src/store.ts";
 const ctx = BACKGROUND_CONTEXT;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 
-async function boot(promptRoot: string = PROMPTS, styleGuardModels: readonly string[] = []): Promise<Fish> {
+async function boot(promptRoot: string = PROMPTS): Promise<Fish> {
   return openFish({
     storage: new MemoryStorage(),
     models: (() => {
@@ -37,7 +37,6 @@ async function boot(promptRoot: string = PROMPTS, styleGuardModels: readonly str
     workspaceRoot: mkdtempSync(join(tmpdir(), "yg-scene-work-")),
     emit: () => {},
     react: () => {},
-    styleGuardModels: () => styleGuardModels,
   });
 }
 
@@ -49,7 +48,7 @@ async function renderSection(fish: Fish, chatKey: string | undefined, key: strin
   return await section.render({ conversationId: conversation.id } as never, ctx);
 }
 
-test("极简 section 顺序：群聊注入 runtime/people/anti_cliche/style_guard/persona/group_profile/watched/memory，零 conduct/scene/group_brain", async () => {
+test("极简 section 顺序：群聊注入 runtime/people/persona/group_profile/watched/memory，零 conduct/scene/group_brain", async () => {
   const prompts = loadPrompts(PROMPTS);
   const fish = await boot();
   try {
@@ -57,7 +56,7 @@ test("极简 section 顺序：群聊注入 runtime/people/anti_cliche/style_guar
     const keys = (await root.agent(ctx)).sections.map((s) => s.key);
     assert.deepEqual(
       keys,
-      ["runtime", "people", "conduct", "anti_cliche", "style_guard", "ops", "persona", "group_profile", "watched", "memory"],
+      ["runtime", "people", "conduct", "ops", "persona", "group_profile", "watched", "memory"],
       `section 顺序不符：${keys.join(" -> ")}`,
     );
     assert.equal(keys.includes("scene"), false);
@@ -67,49 +66,21 @@ test("极简 section 顺序：群聊注入 runtime/people/anti_cliche/style_guar
     const groupChat = "qq:group:4242";
     assert.equal(await renderSection(fish, groupChat, "runtime"), prompts.runtime);
     assert.equal(await renderSection(fish, groupChat, "conduct"), undefined, "群聊零 conduct：尺度由人格书自带");
-    assert.equal(await renderSection(fish, groupChat, "anti_cliche"), undefined, "未命中 styleGuardModels：anti_cliche 不注入");
-    assert.equal(await renderSection(fish, groupChat, "style_guard"), undefined, "未命中 styleGuardModels：style_guard 不注入");
     assert.equal(await renderSection(fish, groupChat, "ops"), undefined);
     assert.equal(await renderSection(fish, groupChat, "persona"), prompts.persona);
 
     const masterPrivate = "qq:private:10001";
     assert.equal(await renderSection(fish, masterPrivate, "runtime"), prompts.runtime);
     assert.equal(await renderSection(fish, masterPrivate, "conduct"), prompts.conduct.privateMaster);
-    assert.equal(await renderSection(fish, masterPrivate, "anti_cliche"), undefined);
-    assert.equal(await renderSection(fish, masterPrivate, "style_guard"), undefined);
     assert.equal(await renderSection(fish, masterPrivate, "ops"), prompts.ops);
     assert.equal(await renderSection(fish, masterPrivate, "persona"), prompts.persona);
 
     const friendPrivate = "qq:private:20002";
     assert.equal(await renderSection(fish, friendPrivate, "conduct"), prompts.conduct.privateFriend);
-    assert.equal(await renderSection(fish, friendPrivate, "anti_cliche"), undefined);
-    assert.equal(await renderSection(fish, friendPrivate, "style_guard"), undefined);
     assert.equal(await renderSection(fish, friendPrivate, "ops"), undefined);
     assert.equal(await renderSection(fish, friendPrivate, "persona"), prompts.persona);
   } finally {
     await fish.close();
-  }
-});
-
-test("弱模型拐杖门控：命中 styleGuardModels 才注入 anti_cliche / style_guard，强模型与私聊零注入", async () => {
-  const prompts = loadPrompts(PROMPTS);
-  const groupChat = "qq:group:5151";
-  const off = await boot(PROMPTS, []);
-  try {
-    assert.equal(await renderSection(off, groupChat, "anti_cliche"), undefined, "空数组：anti_cliche 不注入");
-    assert.equal(await renderSection(off, groupChat, "style_guard"), undefined, "空数组：style_guard 不注入");
-  } finally {
-    await off.close();
-  }
-
-  const on = await boot(PROMPTS, ["faux/faux-1"]);
-  try {
-    assert.equal(await renderSection(on, groupChat, "anti_cliche"), prompts.antiCliche, "命中：anti_cliche 注入");
-    assert.equal(await renderSection(on, groupChat, "style_guard"), prompts.styleGuard, "命中：style_guard 注入");
-    assert.equal(await renderSection(on, "qq:private:10001", "style_guard"), undefined, "私聊永不注入 style_guard");
-    assert.equal(await renderSection(on, "qq:private:10001", "anti_cliche"), undefined, "私聊永不注入 anti_cliche");
-  } finally {
-    await on.close();
   }
 });
 
