@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
 import {
+  composeRouterSystemPrompt,
   createRouterCompleter,
   loadGroupRouterPrompt,
   parseRouterJson,
@@ -16,6 +17,10 @@ import {
   type RouterCompleter,
   type RouterMessageLine,
 } from "../src/app/group-router.ts";
+import { loadRouterImageBlocks, ROUTER_IMAGE_MAX } from "../src/app/router-images.ts";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import type { SocialSnapshot } from "@yugang/context";
@@ -746,4 +751,181 @@ test("loadGroupRouterPrompt：speaker 输出格式强制 trigger 三枚举，并
   // 既有条款不退化
   assert.ok(prompt.includes("判 `ignore`"), "判 ignore 条款须保留");
   assert.ok(prompt.includes("## 可选字段 hint"), "可选字段 hint 段须保留");
+});
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const FAKE_GIF = Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "binary");
+
+test("composeRouterSystemPrompt：空/空白 personaBody 原样返回，非空追加 <persona> 段", () => {
+  const base = "base-router-prompt";
+  assert.equal(composeRouterSystemPrompt(base, undefined), base);
+  assert.equal(composeRouterSystemPrompt(base, ""), base);
+  assert.equal(composeRouterSystemPrompt(base, "   \n\t  "), base);
+  assert.equal(
+    composeRouterSystemPrompt(base, "  # 角色\n爱莉  "),
+    `${base}\n\n<persona>\n# 角色\n爱莉\n</persona>`,
+  );
+});
+
+test("loadRouterImageBlocks：严格 inbound/ 围栏、防中间层软链、挡伪装 GIF、坏图 fail-open 不吞名额与取消信号", async () => {
+  assert.equal(ROUTER_IMAGE_MAX, 4);
+  const root = mkdtempSync(join(tmpdir(), "router-img-"));
+  const mediaRoot = join(root, "media");
+  const chatRoot = join(root, "chat");
+  const outside = join(root, "outside");
+  try {
+    mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+    mkdirSync(join(chatRoot, "inbound"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    // 有效静态 PNG（chatRoot 优先，mediaRoot legacy 兜底）
+    writeFileSync(join(chatRoot, "inbound", "corrupt.png"), Buffer.from("not-an-image"));
+    writeFileSync(join(chatRoot, "inbound", "ok1.png"), TINY_PNG);
+    writeFileSync(join(mediaRoot, "inbound", "ok2.png"), TINY_PNG);
+    writeFileSync(join(chatRoot, "inbound", "anim.gif"), FAKE_GIF);
+    writeFileSync(join(chatRoot, "inbound", "disguised.png"), FAKE_GIF);
+    writeFileSync(join(outside, "secret.png"), TINY_PNG);
+    symlinkSync(join(outside, "secret.png"), join(chatRoot, "inbound", "leaf-link.png"));
+    symlinkSync(outside, join(chatRoot, "inbound", "sub"));
+
+    // maxImages <= 0 返回空数组
+    assert.deepEqual(
+      await loadRouterImageBlocks(["inbound/ok1.png"], mediaRoot, { chatRoot, maxImages: 0 }),
+      [],
+    );
+
+    // 已 abort 的 signal 返回空数组
+    const aborted = new AbortController();
+    aborted.abort("cancelled");
+    assert.deepEqual(
+      await loadRouterImageBlocks(["inbound/ok1.png"], mediaRoot, { chatRoot, signal: aborted.signal }),
+      [],
+    );
+
+    // 围栏过滤 + 去重 + 坏图不吞 maxImages=2 名额
+    const blocks = await loadRouterImageBlocks(
+      [
+        "inbound/corrupt.png",
+        "inbound/../outside/secret.png",
+        "meme-inbox/ok1.png",
+        "inbound/anim.gif",
+        "inbound/disguised.png",
+        "inbound/leaf-link.png",
+        "inbound/sub/secret.png",
+        "inbound\\ok1.png",
+        "inbound/ok1.png",
+        "inbound/ok1.png",
+        "inbound/ok2.png",
+      ],
+      mediaRoot,
+      { chatRoot, maxImages: 2 },
+    );
+    assert.equal(blocks.length, 2, "损坏/越界/伪装图不得吞掉有效名额");
+    assert.equal(blocks[0]!.type, "image");
+    assert.equal(blocks[1]!.type, "image");
+    assert.ok(blocks[0]!.data.length > 0 && blocks[1]!.data.length > 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("createRouterCompleter：按 activeModelSupportsImage 逐候选门控多模态 content，兼容 input=undefined", async () => {
+  const seenContents: unknown[] = [];
+  const fakeModels = (input: string[] | undefined) =>
+    ({
+      getModel: () => ({ id: "m", provider: "p", api: "openai-completions", name: "m", ...(input !== undefined ? { input } : {}) }),
+      streamSimple: (_model: unknown, ctx: { messages: Array<{ content: unknown }> }) => ({
+        result: async () => {
+          seenContents.push(ctx.messages[0]!.content);
+          return { role: "assistant", content: [{ type: "text", text: '{"route":"speaker","reason":"ok"}' }], stopReason: "stop" };
+        },
+      }),
+    }) as never;
+
+  const imgBlock = { type: "image" as const, data: TINY_PNG.toString("base64"), mimeType: "image/png" };
+  const baseReq = {
+    model: { provider: "p", modelId: "m" },
+    systemPrompt: "s",
+    userPrompt: "u",
+    maxTokens: ROUTER_MAX_TOKENS,
+    images: [imgBlock],
+  };
+
+  // 支持视觉的候选：发送多模态数组
+  await createRouterCompleter(fakeModels(["text", "image"]))(baseReq);
+  assert.ok(Array.isArray(seenContents.at(-1)), "支持视觉的候选应收到多模态 content 数组");
+  assert.deepEqual(seenContents.at(-1), [{ type: "text", text: "u" }, imgBlock]);
+
+  // 纯文本候选：降级为纯字符串
+  await createRouterCompleter(fakeModels(["text"]))(baseReq);
+  assert.equal(seenContents.at(-1), "u", "纯文本候选应收到纯字符串 content");
+
+  // model.input === undefined：安全降级为纯字符串，不抛 TypeError
+  await createRouterCompleter(fakeModels(undefined))(baseReq);
+  assert.equal(seenContents.at(-1), "u", "input=undefined 候选应安全降级为纯字符串 content");
+
+  // 无图时：即使支持视觉也保持纯字符串
+  await createRouterCompleter(fakeModels(["text", "image"]))({ ...baseReq, images: [] });
+  assert.equal(seenContents.at(-1), "u", "无图拍应保持纯字符串 content");
+});
+
+test("runGroupRouter：拼接 personaBody 并对首个视觉候选懒加载一次图片，纯文本降级不含 images", async () => {
+  const root = mkdtempSync(join(tmpdir(), "router-run-"));
+  const mediaRoot = join(root, "media");
+  try {
+    mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
+    writeFileSync(join(mediaRoot, "inbound", "pic.png"), TINY_PNG);
+
+    const calls: Array<{ model: string; systemPrompt: string; hasImages: boolean }> = [];
+    const d = await runGroupRouter({
+      chatKey: "qq:group:1",
+      beatMessages: [{ msgId: "1", speakerName: "A", text: "[图片 inbound/pic.png]", at: 1000, hasMedia: true }],
+      recentContext: [],
+      snapshot: emptySnapshot(),
+      mustAnswer: false,
+      messages: makeMessages(),
+      systemPrompt: "base",
+      personaBody: "# 角色\n爱莉希雅",
+      imageRefs: ["inbound/pic.png"],
+      mediaRoot,
+      candidates: [
+        { provider: "p", modelId: "text-only" },
+        { provider: "p", modelId: "vision" },
+      ],
+      models: {
+        getModel: (_provider: string, modelId: string) =>
+          modelId === "vision"
+            ? { id: modelId, provider: "p", api: "openai-completions", input: ["text", "image"] }
+            : { id: modelId, provider: "p", api: "openai-completions", input: ["text"] },
+      } as never,
+      complete: async (req) => {
+        calls.push({
+          model: req.model.modelId,
+          systemPrompt: req.systemPrompt,
+          hasImages: (req.images?.length ?? 0) > 0,
+        });
+        if (req.model.modelId === "text-only") throw new Error("failover");
+        return { text: '{"route":"speaker","trigger":"casual","reason":"看图"}' };
+      },
+    });
+    assert.equal(d.route, "speaker");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]!.systemPrompt, "base\n\n<persona>\n# 角色\n爱莉希雅\n</persona>");
+    assert.equal(calls[0]!.hasImages, false, "纯文本候选不应触发携带 images");
+    assert.equal(calls[1]!.hasImages, true, "视觉候选应收到懒加载的 images");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("agents/group-router/system.md：声明同源 <persona>、低清静态图预览、零内容权与 4 字情绪词收窄门槛", () => {
+  const prompt = loadGroupRouterPrompt();
+  assert.ok(prompt.includes("<persona>"), "应声明读取同源 <persona>");
+  assert.ok(prompt.includes("低清静态图预览"), "应声明低清静态图预览");
+  assert.ok(prompt.includes("零内容权与零情绪权"), "应声明零内容权与零情绪权红线");
+  assert.ok(prompt.includes("4 字情绪词收窄门槛"), "应声明 4 字情绪词收窄门槛");
+  assert.ok(prompt.includes("仅当 `trigger=\"casual\"`"), "应明确 4 字情绪词仅限 casual 轻拍");
 });
