@@ -268,10 +268,17 @@ test("formatAdaptiveRouterStyleSignals：最多 2 行，startToken/endToken 均�
   assert.ok(forceLines[0]!.startsWith("[发言层近况/篇幅·必落]"));
 });
 
-test("统一篇幅通道：连续 2 拍两段式即武装，needsTiny 标注与 extra 拼接", () => {
+test("统一篇幅通道：连续 4 拍两段式即武装（3 拍不触发），needsTiny 标注与 extra 拼接", () => {
   assert.equal(MIN_CASUAL_SAMPLES, 2);
-  assert.equal(MULTI_CLAUSE_STREAK_TRIGGER, 2);
-  const twoClause = ["确实挺离谱的，回头我再仔细看看情况吧", "我也觉得离谱，回头再慢慢看后续吧"];
+  assert.equal(MULTI_CLAUSE_STREAK_TRIGGER, 4);
+  // 前置 6 条单分句短泡（非极短）垫高 shortClauseEma，确保 3/4 连复句走快通道边界而非 shortClauseEma < effShortEnter 短路
+  const shortPad = Array.from({ length: 6 }, () => "这个看起来挺不错的呀");
+  const twoClause = [
+    "确实挺离谱的，回头我再仔细看看情况吧",
+    "我也觉得离谱，回头再慢慢看后续吧",
+    "这事确实有点意思，晚点再接着看吧",
+    "听起来不太对劲，还是先观望一下吧",
+  ];
   const mk = (texts: readonly string[], pacing: ResolvedStylePacing = BASE_PACING) => {
     const entries = makeEntries(texts);
     return evaluateStyleSignals({
@@ -294,26 +301,33 @@ test("统一篇幅通道：连续 2 拍两段式即武装，needsTiny 标注与 
   assert.equal(one.brevityKind, "none");
   assert.equal(one.needsTiny, false);
 
-  // 连续 2 拍两段式（17–28 字）立即武装，治住旧门槛漏网
-  const two = mk(twoClause);
-  assert.equal(two.multiClauseStreak, 2);
-  assert.equal(two.tinyEma, 0);
-  assert.equal(two.needsTiny, true);
-  assert.equal(two.brevityKind, "single_clause_deficit");
+  // 垫高 EMA 后连续 3 拍两段式（shortClauseEma ≈ 0.422 >= 0.2）不触发
+  const three = mk([...shortPad, ...twoClause.slice(0, 3)]);
+  assert.equal(three.multiClauseStreak, 3);
+  assert.ok(three.shortClauseEma >= BASE_PACING.shortClauseTarget);
+  assert.equal(three.brevityKind, "none");
+
+  // 垫高 EMA 后连续 4 拍两段式（shortClauseEma ≈ 0.316 >= 0.2）经快通道武装
+  const four = mk([...shortPad, ...twoClause]);
+  assert.equal(four.multiClauseStreak, 4);
+  assert.ok(four.shortClauseEma >= BASE_PACING.shortClauseTarget);
+  assert.equal(four.tinyEma, 0);
+  assert.equal(four.needsTiny, true);
+  assert.equal(four.brevityKind, "single_clause_deficit");
 
   // shortOpener = 0 一票否决 needsTiny
-  const veto = mk(twoClause, { ...BASE_PACING, shortOpener: 0 });
+  const veto = mk([...shortPad, ...twoClause], { ...BASE_PACING, shortOpener: 0 });
   assert.equal(veto.needsTiny, false);
 
   // 槽位 A 拼接：择机档 + 极短缺口语
-  const opt = formatAdaptiveRouterStyleSignals({ signals: two, opportunistic: true, catchphrases: [], messages });
+  const opt = formatAdaptiveRouterStyleSignals({ signals: four, opportunistic: true, catchphrases: [], messages });
   assert.ok(opt[0]!.startsWith("[发言层近况/篇幅·择机]"));
   assert.ok(opt[0]!.includes(messages["router_style_extra_tiny"]!), "needsTiny 须追加极短档");
   assert.ok(!opt[0]!.includes(messages["router_style_extra_modality"]!), "非高水位不加多模态档");
 
   // 必落档不追加多模态档
   const force = formatAdaptiveRouterStyleSignals({
-    signals: { ...two, modalityHint: true },
+    signals: { ...four, modalityHint: true },
     opportunistic: false,
     catchphrases: [],
     messages,
@@ -323,7 +337,7 @@ test("统一篇幅通道：连续 2 拍两段式即武装，needsTiny 标注与 
 
   // 择机档 + 高水位多模态分流：极短与多模态两档同时给出
   const both = formatAdaptiveRouterStyleSignals({
-    signals: { ...two, modalityHint: true },
+    signals: { ...four, modalityHint: true },
     opportunistic: true,
     catchphrases: [],
     messages,
