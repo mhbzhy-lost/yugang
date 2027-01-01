@@ -24,6 +24,8 @@ export const SHORT_CLAUSE_ALPHA = 0.25;
 export const CP_ALPHA = 0.28;
 export const EMA_WINDOW = 12;
 export const MIN_CASUAL_SAMPLES = 2;
+/** 口癖浓度 EMA 最小样本数：避免重启/换页首拍仅 1 次口癖因首样本未零稀释直接误触发压制（连发仍由 streakHit 即时兜底）。 */
+export const MIN_CP_SAMPLES = 5;
 /** 连续 ≥4 拍非单分句短泡即触发快通道打断（放宽干预频率，避免高频打断）。 */
 export const MULTI_CLAUSE_STREAK_TRIGGER = 4;
 export const LONG_LEN_THRESHOLD = 28;
@@ -335,6 +337,7 @@ export function evaluateStyleSignals(input: {
   const cpWin = allTexts.slice(-EMA_WINDOW);
   const cpFlags = cpWin.map((t) => (hasCatchphraseToken(t, input.catchphrases) ? 1 : 0));
   const cpEma = computeEma(cpFlags, CP_ALPHA);
+  const cpHits = cpFlags.reduce((sum, f) => sum + f, 0);
   const { streak: cpStreak } = observeCatchphraseStreak(allTexts, input.catchphrases);
   let nextCpArmed = input.state?.cpArmed === true;
   const cpActive =
@@ -346,7 +349,7 @@ export function evaluateStyleSignals(input: {
     const effCpEnter = input.pacing.catchphraseMaxRate > 0 ? clamp01(input.pacing.catchphraseMaxRate / gain) : 2;
     const effCpExit = Math.max(0.05, effCpEnter - 0.25);
     const streakHit = input.pacing.catchphraseMaxStreak > 0 && cpStreak >= input.pacing.catchphraseMaxStreak;
-    const emaHit = allTexts.length >= MIN_CASUAL_SAMPLES && cpEma >= effCpEnter;
+    const emaHit = allTexts.length >= MIN_CP_SAMPLES && cpHits >= 2 && cpEma >= effCpEnter;
     if (nextCpArmed) {
       if (cpEma <= effCpExit && cpStreak === 0) nextCpArmed = false;
     } else if (streakHit || emaHit) {

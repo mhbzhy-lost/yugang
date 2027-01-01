@@ -4,6 +4,7 @@ import type { LedgerEntry } from "../src/egress/ledger.ts";
 import type { ResolvedStylePacing } from "../src/fish-config-style-pacing.ts";
 import {
   MIN_CASUAL_SAMPLES,
+  MIN_CP_SAMPLES,
   MULTI_CLAUSE_STREAK_TRIGGER,
   computeEma,
   detectHotNgrams,
@@ -124,6 +125,78 @@ test("口癖 EMA + 滞回：10 条里第 6 条干净但其余 9 条挂 ♪（str
     state: { catchphrase: 9, cpArmed: true },
   });
   assert.equal(cooled.cpSuppressed, false, "冷却期内不连炸");
+});
+
+test("口癖 EMA 冷启动防误杀：首拍仅 1 次口癖不得触发浓度压制，连发仍由 streakHit 拦截", () => {
+  assert.equal(MIN_CP_SAMPLES, 5);
+  const geminiPacing: ResolvedStylePacing = {
+    ...BASE_PACING,
+    catchphraseMaxRate: 0.35,
+    catchphraseMaxStreak: 2,
+  };
+
+  // 重启/换页后首拍 2 条仅第 1 条带「喵」：cpEma=0.72，但样本数不足且仅命中 1 次，严禁误杀
+  const coldTwo = evaluateStyleSignals({
+    isGroup: true,
+    isSubagentResult: false,
+    roundKind: "answer",
+    mentionsBot: false,
+    pacing: geminiPacing,
+    catchphrases: ["喵"],
+    recentEntries: makeEntries(["名分没有，先把五小时额度续上再说喵", "那猫娘嘴真甜，回头让她替我上夜班"]),
+    totalEmitted: 2,
+    casualEmitted: 2,
+    promptTokens: 8_800,
+  });
+  assert.ok(coldTwo.cpEma > 0.7);
+  assert.equal(coldTwo.cpSuppressed, false, "首拍仅 1 次口癖不得因冷启动 EMA 飙高而误压");
+  assert.equal(coldTwo.nextCpArmed, false);
+
+  // 即使满 5 条样本，整个窗口仅出现 1 次口癖也不应触发浓度超标
+  const fiveOneHit = evaluateStyleSignals({
+    isGroup: true,
+    isSubagentResult: false,
+    roundKind: "answer",
+    mentionsBot: false,
+    pacing: geminiPacing,
+    catchphrases: ["喵"],
+    recentEntries: makeEntries(["先续上额度喵", "第二条正常说", "第三条正常说", "第四条正常说", "第五条正常说"]),
+    totalEmitted: 5,
+    casualEmitted: 5,
+    promptTokens: 10_000,
+  });
+  assert.equal(fiveOneHit.cpSuppressed, false, "窗口内仅 1 次口癖不应触发浓度压制");
+
+  // 连续 2 条都带「喵」时（哪怕总条数 < MIN_CP_SAMPLES），仍由 streakHit 立即拦截
+  const coldStreak = evaluateStyleSignals({
+    isGroup: true,
+    isSubagentResult: false,
+    roundKind: "answer",
+    mentionsBot: false,
+    pacing: geminiPacing,
+    catchphrases: ["喵"],
+    recentEntries: makeEntries(["先续上额度喵", "回头替我上夜班喵"]),
+    totalEmitted: 2,
+    casualEmitted: 2,
+    promptTokens: 8_800,
+  });
+  assert.equal(coldStreak.cpStreak, 2);
+  assert.equal(coldStreak.cpSuppressed, true, "连发达到 maxStreak 须照常拦截");
+
+  // 满 5 条且命中 >=2 次、EMA 超阈值时正常触发
+  const fiveTwoHits = evaluateStyleSignals({
+    isGroup: true,
+    isSubagentResult: false,
+    roundKind: "answer",
+    mentionsBot: false,
+    pacing: geminiPacing,
+    catchphrases: ["喵"],
+    recentEntries: makeEntries(["第一条正常说", "第二条正常说", "第三条带尾音喵", "第四条正常说", "第五条又带尾音喵"]),
+    totalEmitted: 5,
+    casualEmitted: 5,
+    promptTokens: 10_000,
+  });
+  assert.equal(fiveTwoHits.cpSuppressed, true, "满窗口且命中多次超阈值应触发压制");
 });
 
 test("detectHotNgrams：防误杀正常句首与裸问号疑问句，去 URL 与 ~ 归一，旧窗已听话不重复惩罚", () => {
