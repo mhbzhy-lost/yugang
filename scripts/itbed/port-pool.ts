@@ -9,6 +9,8 @@ export interface AllocatePortBlocksOptions {
   readonly endPort?: number;
   /** 已知在途占用的端口块起点（或任意端口）。 */
   readonly exclude?: ReadonlySet<number>;
+  /** 是否随机化扫描起点以降低跨进程并发竞态（默认 true）。 */
+  readonly randomize?: boolean;
 }
 
 function isPortFree(port: number): Promise<boolean> {
@@ -53,8 +55,13 @@ export async function allocatePortBlocks(
 
   const allocated: number[] = [];
   const taken = new Set<number>(opts?.exclude ?? []);
+  const slotCount = Math.floor((endPort - startPort) / stride);
+  const startSlot = opts?.randomize === false ? 0 : Math.floor(Math.random() * slotCount);
 
-  for (let base = startPort; base + stride <= endPort && allocated.length < count; base += stride) {
+  for (let i = 0; i < slotCount && allocated.length < count; i++) {
+    const slot = (startSlot + i) % slotCount;
+    const base = startPort + slot * stride;
+    if (base + stride > endPort) continue;
     if (overlapsExcluded(base, stride, taken)) continue;
     let allFree = true;
     for (let offset = 0; offset < stride; offset++) {
