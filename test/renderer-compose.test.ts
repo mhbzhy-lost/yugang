@@ -155,3 +155,15 @@ test("renderer-server 零第三方依赖：仅 node: 内置模块与同目录相
     assert.doesNotMatch(src, /import\s*\{[^}]*\b(exec|execSync|execFile|spawnSync)\b[^}]*\}\s*from\s*["']node:child_process["']/, `renderer-server/${file} 只能从 child_process 导入 spawn`);
   }
 });
+
+test("compose.yaml fish 服务已接线 pi-worker sidecar 与 NO_PROXY", () => {
+  const compose = readFileSync(join(ROOT, "compose.yaml"), "utf8");
+  const fishBlock = extractServiceBlock(compose, "fish");
+  assert.ok(fishBlock, "必须能切出 fish 服务块");
+  assert.match(fishBlock, /-\s+pi-worker\b/, "fish.depends_on 必须包含 pi-worker");
+  assert.match(fishBlock, /PI_WORKER_SIDECAR_URL:\s*http:\/\/pi-worker:9350/, "fish 必须注入 PI_WORKER_SIDECAR_URL");
+  assert.match(fishBlock, /PI_WORKER_SIDECAR_TOKEN:\s*\$\{PI_WORKER_SIDECAR_TOKEN:-\}/, "fish 必须注入 PI_WORKER_SIDECAR_TOKEN");
+  assert.match(fishBlock, /PI_WORKER_BRIDGE_PORT:\s*["']?9351["']?/, "fish 必须注入 PI_WORKER_BRIDGE_PORT");
+  assert.match(fishBlock, /NO_PROXY:.*pi-worker/, "NO_PROXY 必须包含 pi-worker");
+  assert.match(fishBlock, /NO_PROXY:.*fish\.internal/, "NO_PROXY 必须包含 fish.internal");
+});

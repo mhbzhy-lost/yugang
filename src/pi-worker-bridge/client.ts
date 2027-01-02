@@ -7,6 +7,7 @@
  */
 import { redactSecrets } from "../lib/redact.ts";
 import type { WorkerRunInput, WorkerRunResult } from "../worker/types.ts";
+import { readOwnChatlogSlice } from "./chatlog-slice.ts";
 import type { PiWorkerHostBridge } from "./host-bridge.ts";
 import type { PiWorkerExecRequest, PiWorkerStreamEvent } from "./protocol.ts";
 
@@ -14,6 +15,7 @@ export interface PiSrtWorkerClientOptions {
   readonly bridgeOf: () => PiWorkerHostBridge | undefined;
   readonly sidecarUrlOf: () => string | undefined;
   readonly sidecarTokenOf: () => string | undefined;
+  readonly chatlogRootOf?: () => string | undefined;
   readonly skills?: readonly string[];
   readonly systemPromptPath?: string;
   readonly extensionPath?: string;
@@ -64,16 +66,17 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
     const chatKey = input.chatKey ?? input.conversationId;
     const chatDir = input.chatDir ?? chatKey.replace(/[^a-zA-Z0-9._-]/g, "_");
 
+    const secrets = [...(input.extraSecrets ?? []), ...(sidecarToken ? [sidecarToken] : [])];
     const reg = bridge.registerJob({
       jobId: input.jobId,
       chatKey,
       tools: input.tools,
       candidates: input.candidateModels,
       signal: input.signal,
-      extraSecrets: input.extraSecrets,
+      extraSecrets: secrets,
     });
 
-    const secrets = [...(input.extraSecrets ?? []), reg.token, sidecarToken];
+    const redactList = [...secrets, reg.token];
     const cancelUrl = `${sidecarUrl}/cancel/${encodeURIComponent(input.jobId)}`;
     const onAbort = () => {
       void fetchImpl(cancelUrl, {
@@ -90,6 +93,7 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
     }
     input.signal.addEventListener("abort", onAbort, { once: true });
 
+    const chatlogRecent = readOwnChatlogSlice(opts.chatlogRootOf?.(), chatKey);
     const reqBody: PiWorkerExecRequest = {
       jobId: input.jobId,
       chatKey,
@@ -103,6 +107,7 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
       extensionPath,
       modelId: "worker",
       ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
+      ...(chatlogRecent ? { chatlogRecent } : {}),
     };
 
     try {
@@ -113,6 +118,7 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
           authorization: `Bearer ${sidecarToken}`,
         },
         body: JSON.stringify(reqBody),
+        signal: input.signal,
       });
       if (!res.ok || !res.body) {
         return emptyFailed(startedAt, `sidecar_http_${res.status}`);
@@ -142,6 +148,17 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
           }
         }
       }
+      buf += decoder.decode();
+      if (buf.trim()) {
+        try {
+          const ev = JSON.parse(buf.trim()) as PiWorkerStreamEvent;
+          if (ev.type === "result" || ev.type === "error") {
+            finalResult = ev;
+          }
+        } catch {
+          // ignore malformed trailing line
+        }
+      }
 
       const usage = reg.getUsage();
       if (input.onUsage) {
@@ -153,7 +170,7 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
       }
       if (finalResult.type === "error") {
         return {
-          ...emptyFailed(startedAt, redactSecrets(finalResult.error, secrets)),
+          ...emptyFailed(startedAt, redactSecrets(finalResult.error, redactList)),
           usage,
         };
       }
@@ -161,8 +178,8 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
       const data = finalResult.data;
       return {
         status: data.status,
-        summary: redactSecrets(data.summary, secrets),
-        rawText: redactSecrets(data.rawText, secrets),
+        summary: redactSecrets(data.summary, redactList),
+        rawText: redactSecrets(data.rawText, redactList),
         verifiedUrls: [],
         mediaPaths: [],
         filePaths: [],
@@ -170,7 +187,7 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
         ehFiles: [],
         ehPasswords: [],
         usage,
-        ...(data.error ? { error: redactSecrets(data.error, secrets) } : {}),
+        ...(data.error ? { error: redactSecrets(data.error, redactList) } : {}),
         steps: data.steps,
         durationMs: Date.now() - startedAt,
         firstParagraphSent: false,
@@ -178,7 +195,7 @@ export function createPiSrtWorkerTurnRunner(opts: PiSrtWorkerClientOptions) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return {
-        ...emptyFailed(startedAt, redactSecrets(msg, secrets)),
+        ...emptyFailed(startedAt, redactSecrets(msg, redactList)),
         status: input.signal.aborted ? "aborted" : "failed",
         usage: reg.getUsage(),
       };

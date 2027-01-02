@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,8 @@ import {
   parsePiJsonStream,
   runPiUnderSrt,
 } from "../src/pi-worker-bridge/srt-runner.ts";
+import { readOwnChatlogSlice } from "../src/pi-worker-bridge/chatlog-slice.ts";
+import { localDay } from "../src/records/usage.ts";
 import { startPiWorkerSidecarServer } from "../src/pi-worker-bridge/sidecar-server.ts";
 
 function writeExecScript(dir: string, name: string, source: string): string {
@@ -236,6 +238,206 @@ setInterval(() => {}, 1000);
       assert.equal(alive, false, "child PID must be terminated after cancel");
     } finally {
       await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates jobHomeDir under jobsBaseDir, mounts read-only chatlog/recent.jsonl, rejects skill traversal, and strips reserved envOverrides", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-srt-sec-"));
+    try {
+      const cfg = buildSrtConfig({
+        chatDirPath: "/sandboxes/qq_group_123",
+        jobHomeDir: "/tmp/pi-jobs/job-1",
+        jobsBaseDir: "/tmp/pi-jobs",
+        bridgeHostPort: "fish.internal:9351",
+        allowWriteDirs: ["/sandboxes/qq_group_123", "/tmp/pi-jobs/job-1/work", "/tmp/pi-jobs/job-1/.pi"],
+      });
+      assert.deepEqual(cfg.filesystem.denyRead, ["/sandboxes", "/tmp/pi-jobs"]);
+      assert.deepEqual(cfg.filesystem.allowWrite, [
+        "/sandboxes/qq_group_123",
+        "/tmp/pi-jobs/job-1/work",
+        "/tmp/pi-jobs/job-1/.pi",
+      ]);
+
+      // Reject ../ traversal in extensionPath / skills
+      const srtStub = writeExecScript(
+        dir,
+        "srt-inspect",
+        `
+const fs = require("node:fs");
+const home = process.env.HOME;
+const chatlogPath = home + "/chatlog/recent.jsonl";
+const chatlogMode = fs.existsSync(chatlogPath) ? (fs.statSync(chatlogPath).mode & 0o777).toString(8) : "missing";
+const chatlogDirMode = fs.existsSync(home + "/chatlog") ? (fs.statSync(home + "/chatlog").mode & 0o777).toString(8) : "missing";
+const chatlogContent = fs.existsSync(chatlogPath) ? fs.readFileSync(chatlogPath, "utf8") : "";
+const srtCfg = JSON.parse(fs.readFileSync(home + "/srt.json", "utf8"));
+process.stdout.write(JSON.stringify({
+  type: "message_end",
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{
+      type: "text",
+      text: JSON.stringify({
+        home,
+        chatlogMode,
+        chatlogDirMode,
+        chatlogContent,
+        denyRead: srtCfg.filesystem.denyRead,
+        allowWrite: srtCfg.filesystem.allowWrite,
+        nodeOptions: process.env.NODE_OPTIONS,
+        safeCustom: process.env.SAFE_CUSTOM,
+      }),
+    }],
+  },
+}) + "\\n");
+`,
+      );
+
+      const badExt = await runPiUnderSrt(
+        {
+          jobId: "job-bad-ext",
+          chatKey: "qq:group:1",
+          chatDir: "qq_group_1",
+          task: "hi",
+          bridgeUrl: "http://fish.internal:9351",
+          bridgeHostPort: "fish.internal:9351",
+          bridgeToken: "tok",
+          skills: [],
+          extensionPath: "../outside.ts",
+        },
+        {
+          sandboxesRoot: join(dir, "sb"),
+          skillsRoot: join(dir, "skills"),
+          srtBin: srtStub,
+          tmpBaseDir: dir,
+        },
+      );
+      assert.equal(badExt.status, "failed");
+      assert.equal(badExt.error, "invalid_skill_path");
+
+      const okRes = await runPiUnderSrt(
+        {
+          jobId: "job-good-1",
+          chatKey: "qq:group:1",
+          chatDir: "qq_group_1",
+          task: "check",
+          bridgeUrl: "http://fish.internal:9351",
+          bridgeHostPort: "fish.internal:9351",
+          bridgeToken: "tok",
+          skills: [],
+          chatlogRecent: '{"chat":"qq:group:1","text":"hi"}\n',
+          envOverrides: {
+            HOME: "/evil/home",
+            NODE_OPTIONS: "--require /evil.js",
+            YUGANG_BRIDGE_CONFIG_FILE: "/evil/cfg.json",
+            HTTP_PROXY: "http://evil:8080",
+            SAFE_CUSTOM: "kept",
+          },
+        },
+        {
+          sandboxesRoot: join(dir, "sb"),
+          skillsRoot: join(dir, "skills"),
+          srtBin: srtStub,
+          tmpBaseDir: dir,
+        },
+      );
+      assert.equal(okRes.status, "ok");
+      const info = JSON.parse(okRes.rawText) as {
+        home: string;
+        chatlogMode: string;
+        chatlogDirMode: string;
+        chatlogContent: string;
+        denyRead: string[];
+        allowWrite: string[];
+        nodeOptions: string;
+        safeCustom: string;
+      };
+      assert.ok(info.home.includes("/pi-jobs/pi-job-job-good-1-"));
+      assert.equal(info.chatlogMode, "400");
+      assert.equal(info.chatlogDirMode, "500");
+      assert.equal(info.chatlogContent, '{"chat":"qq:group:1","text":"hi"}\n');
+      assert.ok(info.denyRead.includes(join(dir, "pi-jobs")));
+      assert.equal(info.allowWrite.some((p) => p === info.home), false);
+      assert.equal(info.nodeOptions, "--use-env-proxy");
+      assert.equal(info.safeCustom, "kept");
+      // Job home directory must be cleaned up cleanly even with 0500 chatlog subdir
+      assert.equal(existsSync(info.home), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles immediate child exit (stdin EPIPE) without crashing and returns 400 for malformed /cancel/%ZZ", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-srt-epipe-"));
+    try {
+      const srtFastExit = writeExecScript(dir, "srt-exit", "process.exit(2);");
+      const res = await runPiUnderSrt(
+        {
+          jobId: "job-fast-exit",
+          chatKey: "qq:group:1",
+          chatDir: "qq_group_1",
+          task: "x".repeat(64 * 1024),
+          bridgeUrl: "http://fish.internal:9351",
+          bridgeHostPort: "fish.internal:9351",
+          bridgeToken: "tok",
+          skills: [],
+        },
+        {
+          sandboxesRoot: join(dir, "sb"),
+          skillsRoot: dir,
+          srtBin: srtFastExit,
+          tmpBaseDir: dir,
+        },
+      );
+      assert.equal(res.status, "failed");
+
+      const server = await startPiWorkerSidecarServer({
+        host: "127.0.0.1",
+        port: 0,
+        token: "sidecar-tok",
+        sandboxesRoot: join(dir, "sb"),
+        skillsRoot: dir,
+        srtBin: srtFastExit,
+      });
+      try {
+        const badRes = await fetch(`${server.baseUrl}/cancel/%ZZ`, {
+          method: "POST",
+          headers: { authorization: "Bearer sidecar-tok" },
+        });
+        assert.equal(badRes.status, 400);
+        const health = await fetch(`${server.baseUrl}/health`);
+        assert.equal(health.status, 200);
+      } finally {
+        await server.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("readOwnChatlogSlice isolates by exact chatKey and caps lines/bytes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-chatlog-slice-"));
+    try {
+      const now = Date.now();
+      const today = localDay(now);
+      const dayDir = join(dir, today);
+      writeFileSync(join(dir, ".keep"), "");
+      mkdirSync(dayDir, { recursive: true });
+      const lines = [
+        JSON.stringify({ chat: "qq:group:1", from: "A", text: "mine-1" }),
+        JSON.stringify({ chat: "qq:group:1_other", from: "B", text: "other-group" }),
+        JSON.stringify({ chat: "qq:private:999", from: "C", text: "other-private" }),
+        JSON.stringify({ chat: "qq:group:1", from: "A", text: "mine-2" }),
+      ];
+      writeFileSync(join(dayDir, "qq_group_1.jsonl"), `${lines.join("\n")}\n`);
+      const slice = readOwnChatlogSlice(dir, "qq:group:1", { now, maxLines: 10 });
+      assert.ok(slice);
+      assert.ok(slice.includes("mine-1"));
+      assert.ok(slice.includes("mine-2"));
+      assert.equal(slice.includes("other-group"), false);
+      assert.equal(slice.includes("other-private"), false);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

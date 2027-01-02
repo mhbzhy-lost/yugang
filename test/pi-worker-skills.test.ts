@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yugangBridgeExtension, {
+  fetchBridgeTools,
+  formatToolCatalog,
   invokeBridgeRpc,
   loadBridgeConfig,
   type PiExtensionApi,
@@ -99,5 +101,46 @@ describe("agents/pi-worker assets and bridge extension", () => {
     assert.equal(res200.isError, false);
     assert.equal(res200.content[0]!.text, "found");
     assert.deepEqual(res200.details.verifiedUrls, ["https://example.com"]);
+  });
+
+  it("preserves images and terminalSummary from invokeBridgeRpc and formats /tools catalog", async () => {
+    const cfg = { bridgeUrl: "http://127.0.0.1:9999", bridgeToken: "tok" };
+    const resImg = await invokeBridgeRpc(cfg, "look", {}, async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          text: "image text",
+          terminalSummary: "final summary",
+          images: [{ data: "QUJD", mimeType: "image/png" }],
+        }),
+        { status: 200 },
+      ),
+    );
+    assert.equal(resImg.content.length, 2);
+    assert.deepEqual(resImg.content[1], { type: "image", data: "QUJD", mimeType: "image/png" });
+    assert.ok(resImg.content[0]!.type === "text" && resImg.content[0]!.text.includes("final summary"));
+    assert.equal(resImg.details.terminalSummary, "final summary");
+
+    const tools = await fetchBridgeTools(cfg, async () =>
+      new Response(
+        JSON.stringify({
+          tools: [
+            { name: "magnet_download", parameters: { properties: { uri: {}, dir: {} }, required: ["uri"] } },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    assert.equal(tools.length, 1);
+    assert.match(formatToolCatalog(tools), /magnet_download\(uri, dir\?\)/);
+
+    const ehSkill = readFileSync(join(ROOT, "skills", "eh-and-download", "SKILL.md"), "utf8");
+    assert.ok(ehSkill.includes("magnet_download"));
+    assert.ok(ehSkill.includes("http_download"));
+    assert.ok(ehSkill.includes('read_guide'));
+
+    const qqSkill = readFileSync(join(ROOT, "skills", "qq-group-ops", "SKILL.md"), "utf8");
+    assert.ok(qqSkill.includes("$HOME/chatlog/recent.jsonl"));
+    assert.ok(qqSkill.includes('topic: "meme"'));
   });
 });

@@ -5,6 +5,7 @@
  * - `start()` / `stop()` 供 src/index.ts 经 app.onStart / app.onStop 注册。
  */
 import type { Models } from "@earendil-works/pi-ai";
+import { CHATLOG_DIR } from "../paths.ts";
 import { createPiSrtWorkerTurnRunner } from "../pi-worker-bridge/client.ts";
 import { startPiWorkerHostBridge, type PiWorkerHostBridge } from "../pi-worker-bridge/host-bridge.ts";
 import type { ModelCircuitBreaker } from "../model/fallback.ts";
@@ -28,6 +29,7 @@ export function createPiWorkerWiring(deps: PiWorkerWiringDeps): PiWorkerWiring {
     bridgeOf: () => bridge,
     sidecarUrlOf: () => process.env.PI_WORKER_SIDECAR_URL,
     sidecarTokenOf: () => process.env.PI_WORKER_SIDECAR_TOKEN,
+    chatlogRootOf: () => CHATLOG_DIR,
   });
 
   return {

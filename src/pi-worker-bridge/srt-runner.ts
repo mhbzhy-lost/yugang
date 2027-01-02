@@ -8,7 +8,7 @@
  *   `denyWrite: []`、`NODE_OPTIONS=--use-env-proxy`。
  */
 import { spawn } from "node:child_process";
-import { accessSync, constants, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { PiWorkerExecRequest, PiWorkerExecResult } from "./protocol.ts";
@@ -35,6 +35,8 @@ export interface BuildSrtConfigOptions {
   readonly jobHomeDir: string;
   readonly bridgeHostPort: string;
   readonly sandboxesRoot?: string;
+  readonly jobsBaseDir?: string;
+  readonly allowWriteDirs?: readonly string[];
 }
 
 export interface SrtRunnerOptions {
@@ -51,22 +53,65 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
 const DEFAULT_KILL_GRACE_MS = 3_000;
 const DEFAULT_MAX_STEPS = 24;
+const MAX_STDERR_BYTES = 2 * 1024 * 1024;
+const MAX_LINE_BUF_BYTES = 2 * 1024 * 1024;
+const RESERVED_ENV_KEYS = new Set([
+  "path",
+  "lang",
+  "tz",
+  "home",
+  "tmpdir",
+  "yugang_bridge_config_file",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "node_options",
+]);
 
 export function buildSrtConfig(opts: BuildSrtConfigOptions): SrtConfig {
   const sandboxesRoot = opts.sandboxesRoot ?? "/sandboxes";
+  const denyRead = opts.jobsBaseDir ? [sandboxesRoot, opts.jobsBaseDir] : [sandboxesRoot];
+  const allowWrite = opts.allowWriteDirs ? [...opts.allowWriteDirs] : [opts.chatDirPath, opts.jobHomeDir];
   return {
     network: {
       allowedDomains: [opts.bridgeHostPort],
       deniedDomains: [],
     },
     filesystem: {
-      denyRead: [sandboxesRoot],
+      denyRead,
       allowRead: [opts.chatDirPath, opts.jobHomeDir],
-      allowWrite: [opts.chatDirPath, opts.jobHomeDir],
+      allowWrite,
       denyWrite: [],
     },
     enableWeakerNestedSandbox: false,
   };
+}
+
+function resolveInsideRoot(root: string, relPath: string): string | undefined {
+  const rootAbs = resolve(root);
+  const target = resolve(rootAbs, relPath);
+  if (!target.startsWith(`${rootAbs}/`)) return undefined;
+  if (existsSync(rootAbs) && existsSync(target)) {
+    try {
+      const rootReal = realpathSync(rootAbs);
+      const targetReal = realpathSync(target);
+      if (!targetReal.startsWith(`${rootReal}/`)) return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return target;
+}
+
+function filterSafeEnvOverrides(overrides?: Readonly<Record<string, string>>): Record<string, string> {
+  const safe: Record<string, string> = {};
+  if (!overrides) return safe;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (RESERVED_ENV_KEYS.has(key.toLowerCase())) continue;
+    safe[key] = value;
+  }
+  return safe;
 }
 
 function isExecutableFile(path: string): boolean {
@@ -203,11 +248,81 @@ export async function runPiUnderSrt(
       error: "invalid_chat_dir",
     };
   }
+  const piArgs: string[] = [
+    "--mode", "json",
+    "--no-session",
+    "-ns",
+    "-nc",
+    "-na",
+    "-ne",
+    "--no-mcp",
+    "-np",
+    "--offline",
+    "--provider", "yugang-bridge",
+    "--model", req.modelId ?? "worker",
+  ];
+  for (const skill of req.skills) {
+    const resolvedSkill = resolveInsideRoot(opts.skillsRoot, skill);
+    if (!resolvedSkill) {
+      return {
+        status: "failed",
+        summary: "",
+        rawText: "",
+        steps: 0,
+        durationMs: Date.now() - startedAt,
+        error: "invalid_skill_path",
+      };
+    }
+    piArgs.push("--skill", resolvedSkill);
+  }
+  if (req.systemPromptPath) {
+    const resolvedSys = resolveInsideRoot(opts.skillsRoot, req.systemPromptPath);
+    if (!resolvedSys) {
+      return {
+        status: "failed",
+        summary: "",
+        rawText: "",
+        steps: 0,
+        durationMs: Date.now() - startedAt,
+        error: "invalid_skill_path",
+      };
+    }
+    piArgs.push("--system-prompt", resolvedSys);
+  }
+  if (req.extensionPath) {
+    const resolvedExt = resolveInsideRoot(opts.skillsRoot, req.extensionPath);
+    if (!resolvedExt) {
+      return {
+        status: "failed",
+        summary: "",
+        rawText: "",
+        steps: 0,
+        durationMs: Date.now() - startedAt,
+        error: "invalid_skill_path",
+      };
+    }
+    piArgs.push("-e", resolvedExt);
+  }
+
   mkdirSync(chatDirPath, { recursive: true, mode: 0o700 });
 
   const baseTmp = resolve(opts.tmpBaseDir ?? tmpdir());
-  const jobHomeDir = join(baseTmp, `pi-job-${req.jobId}-${process.pid}-${Date.now().toString(36)}`);
+  const jobsBaseDir = join(baseTmp, "pi-jobs");
+  mkdirSync(jobsBaseDir, { recursive: true, mode: 0o700 });
+  const jobHomeDir = join(jobsBaseDir, `pi-job-${req.jobId}-${process.pid}-${Date.now().toString(36)}`);
+  const jobWorkDir = join(jobHomeDir, "work");
+  const jobPiDir = join(jobHomeDir, ".pi");
   mkdirSync(jobHomeDir, { recursive: true, mode: 0o700 });
+  mkdirSync(jobWorkDir, { recursive: true, mode: 0o700 });
+  mkdirSync(jobPiDir, { recursive: true, mode: 0o700 });
+
+  let chatlogDir: string | undefined;
+  if (req.chatlogRecent && req.chatlogRecent.length > 0) {
+    chatlogDir = join(jobHomeDir, "chatlog");
+    mkdirSync(chatlogDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(chatlogDir, "recent.jsonl"), req.chatlogRecent, { mode: 0o400 });
+    chmodSync(chatlogDir, 0o500);
+  }
 
   const bridgeConfigPath = join(jobHomeDir, "bridge-config.json");
   const srtConfigPath = join(jobHomeDir, "srt.json");
@@ -226,41 +341,20 @@ export async function runPiUnderSrt(
     jobHomeDir,
     bridgeHostPort: req.bridgeHostPort,
     sandboxesRoot,
+    jobsBaseDir,
+    allowWriteDirs: [chatDirPath, jobWorkDir, jobPiDir],
   });
   writeFileSync(srtConfigPath, JSON.stringify(srtConfig, null, 2), { mode: 0o600 });
 
-  const piArgs: string[] = [
-    "--mode", "json",
-    "--no-session",
-    "-ns",
-    "-nc",
-    "-na",
-    "-ne",
-    "--no-mcp",
-    "-np",
-    "--offline",
-    "--provider", "yugang-bridge",
-    "--model", req.modelId ?? "worker",
-  ];
-  for (const skill of req.skills) {
-    piArgs.push("--skill", resolve(opts.skillsRoot, skill));
-  }
-  if (req.systemPromptPath) {
-    piArgs.push("--system-prompt", resolve(opts.skillsRoot, req.systemPromptPath));
-  }
-  if (req.extensionPath) {
-    piArgs.push("-e", resolve(opts.skillsRoot, req.extensionPath));
-  }
-
   const childEnv: NodeJS.ProcessEnv = {
+    ...filterSafeEnvOverrides(req.envOverrides),
     PATH: hostEnv().PATH ?? "/usr/local/bin:/usr/bin:/bin",
     LANG: hostEnv().LANG ?? "C.UTF-8",
     TZ: hostEnv().TZ ?? "Asia/Shanghai",
     HOME: jobHomeDir,
-    TMPDIR: jobHomeDir,
+    TMPDIR: jobWorkDir,
     YUGANG_BRIDGE_CONFIG_FILE: bridgeConfigPath,
     NODE_OPTIONS: "--use-env-proxy",
-    ...(req.envOverrides ?? {}),
   };
 
   const maxSteps = req.maxSteps ?? DEFAULT_MAX_STEPS;
@@ -277,8 +371,10 @@ export async function runPiUnderSrt(
         stdio: ["pipe", "pipe", "pipe"],
       });
 
-      const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let stderrBytes = 0;
+      let rawText = "";
+      let lastError: string | undefined;
       let settled = false;
       let aborted = false;
       let abortReason = "";
@@ -308,6 +404,38 @@ export async function runPiUnderSrt(
         }
       };
 
+      const consumeLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line) return;
+        let ev: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(line);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+          ev = parsed as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const type = typeof ev.type === "string" ? ev.type : "";
+        if (type === "message_end") {
+          const msg = ev.message && typeof ev.message === "object" ? (ev.message as Record<string, unknown>) : undefined;
+          if (!msg || msg.role !== "assistant") return;
+          if (ev.willRetry === true || msg.willRetry === true) return;
+          stepsSeen += 1;
+          const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
+          if (stopReason === "error") {
+            lastError = typeof msg.errorMessage === "string" ? msg.errorMessage : "upstream_error";
+          } else {
+            const text = extractAssistantText(msg).trim();
+            if (text) rawText = text;
+          }
+          if (stepsSeen > maxSteps) terminate("max_steps_exceeded");
+        } else if (type === "agent_settled") {
+          if (typeof ev.error === "string" && ev.error.trim()) lastError = ev.error.trim();
+          if (typeof ev.summary === "string" && ev.summary.trim() && !rawText) rawText = ev.summary.trim();
+          if (typeof ev.text === "string" && ev.text.trim() && !rawText) rawText = ev.text.trim();
+        }
+      };
+
       const totalTimer = setTimeout(() => terminate("timeout"), timeoutMs);
       totalTimer.unref?.();
       resetIdleTimer();
@@ -318,30 +446,30 @@ export async function runPiUnderSrt(
         else opts.signal.addEventListener("abort", onAbort, { once: true });
       }
 
+      // 防止子进程早退时 stdin EPIPE 击穿 sidecar 进程
+      child.stdin?.on("error", () => {});
+
       child.stdout?.on("data", (chunk: Buffer) => {
         resetIdleTimer();
-        stdoutChunks.push(chunk);
         lineBuf += chunk.toString("utf8");
         let idx: number;
         while ((idx = lineBuf.indexOf("\n")) >= 0) {
-          const line = lineBuf.slice(0, idx).trim();
+          const line = lineBuf.slice(0, idx);
           lineBuf = lineBuf.slice(idx + 1);
-          if (!line) continue;
-          try {
-            const ev = JSON.parse(line) as { type?: string; message?: { role?: string }; willRetry?: boolean };
-            if (ev.type === "message_end" && ev.message?.role === "assistant" && ev.willRetry !== true) {
-              stepsSeen += 1;
-              if (stepsSeen > maxSteps) terminate("max_steps_exceeded");
-            }
-          } catch {
-            // ignore non-JSON stdout lines
-          }
+          consumeLine(line);
+        }
+        if (lineBuf.length > MAX_LINE_BUF_BYTES) {
+          lineBuf = "";
         }
       });
 
       child.stderr?.on("data", (chunk: Buffer) => {
         resetIdleTimer();
-        stderrChunks.push(chunk);
+        if (stderrBytes >= MAX_STDERR_BYTES) return;
+        const remain = MAX_STDERR_BYTES - stderrBytes;
+        const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+        stderrChunks.push(slice);
+        stderrBytes += slice.length;
       });
 
       const cleanupTimers = () => {
@@ -369,27 +497,27 @@ export async function runPiUnderSrt(
         if (settled) return;
         settled = true;
         cleanupTimers();
-        const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+        if (lineBuf.trim()) consumeLine(lineBuf);
         const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
-        const parsed = parsePiJsonStream(stdout);
+        const parsedError = lastError && !rawText ? lastError : undefined;
         if (aborted) {
           resolveResult({
             status: abortReason === "aborted" ? "aborted" : "failed",
-            summary: parsed.summary,
-            rawText: parsed.rawText,
-            steps: parsed.steps || stepsSeen,
+            summary: rawText,
+            rawText,
+            steps: stepsSeen,
             durationMs: Date.now() - startedAt,
             error: abortReason,
           });
           return;
         }
-        if (code !== 0 || parsed.error) {
-          const errMsg = parsed.error || stderr.slice(0, 400) || `exit_${code ?? signal ?? "unknown"}`;
+        if (code !== 0 || parsedError) {
+          const errMsg = parsedError || stderr.slice(0, 400) || `exit_${code ?? signal ?? "unknown"}`;
           resolveResult({
             status: "failed",
-            summary: parsed.summary,
-            rawText: parsed.rawText,
-            steps: parsed.steps || stepsSeen,
+            summary: rawText,
+            rawText,
+            steps: stepsSeen,
             durationMs: Date.now() - startedAt,
             error: errMsg,
           });
@@ -397,9 +525,9 @@ export async function runPiUnderSrt(
         }
         resolveResult({
           status: "ok",
-          summary: parsed.summary,
-          rawText: parsed.rawText,
-          steps: parsed.steps || stepsSeen,
+          summary: rawText,
+          rawText,
+          steps: stepsSeen,
           durationMs: Date.now() - startedAt,
         });
       });
@@ -408,6 +536,13 @@ export async function runPiUnderSrt(
       child.stdin?.end(req.task);
     });
   } finally {
+    if (chatlogDir) {
+      try {
+        chmodSync(chatlogDir, 0o700);
+      } catch {
+        // ignore if already removed
+      }
+    }
     rmSync(jobHomeDir, { recursive: true, force: true });
   }
 }

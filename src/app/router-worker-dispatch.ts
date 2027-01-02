@@ -23,7 +23,7 @@ import {
   renderContextEnvelopeBlock,
 } from "../subagents/context-envelope.ts";
 
-const EH_LINK_RE = /https?:\/\/(?:exhentai\.org|e-hentai\.org)\S*/gi;
+const EH_LINK_RE = /https?:\/\/(?:[a-z0-9-]+\.)*(?:exhentai\.org|e-hentai\.org)(?:[/?#:]\S*|\b)/gi;
 
 /** 清洗 Worker 前情信封（引用原文 + 最近 6 条群聊原话，EH 链接脱敏）。 */
 export function buildWorkerContextEnvelope(input: {
@@ -135,10 +135,6 @@ export function createRouterWorkerHandlers(deps: RouterWorkerDispatchDeps): Rout
         }
       }
       const roundMediaRefs = roundMediaRefsOf(req.messages);
-      const envelope = buildWorkerContextEnvelope({
-        recentMessages: deps.recentMessagesOf?.(req.chatKey),
-      });
-      const taskWithEnvelope = envelope ? `${req.task}\n\n${envelope}` : req.task;
       const outcome = await run(
         {
           conversationId: String(conv.id),
@@ -149,7 +145,9 @@ export function createRouterWorkerHandlers(deps: RouterWorkerDispatchDeps): Rout
           ...(origin ? { senderId: String(origin.userId) } : {}),
           isMaster,
           deliveryMode: isDirect ? "direct" : "inject",
-          task: taskWithEnvelope,
+          // task 保持纯净单句自然语言，绝不把历史群聊前情信封拼进 task（防外链洗白进 seen-links）
+          task: req.task,
+          ...(origin?.quoted?.text ? { quotedText: origin.quoted.text } : {}),
           jobId: handle?.jobId ?? `router-worker-${Date.now().toString(36)}`,
           drawScopeId: `draw-${handle?.jobId ?? Date.now().toString(36)}`,
           gifAutoCollect: host.gifAutoCollectOf?.(req.chatKey),

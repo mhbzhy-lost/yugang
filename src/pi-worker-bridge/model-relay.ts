@@ -118,19 +118,39 @@ export function convertOpenAiMessagesToPi(rawMessages: readonly Record<string, u
     if (role === "tool") {
       const toolCallId = typeof msg.tool_call_id === "string" ? msg.tool_call_id : "";
       const toolName = (typeof msg.name === "string" && msg.name) || toolNameByCallId.get(toolCallId) || "tool";
-      const text =
-        typeof msg.content === "string"
-          ? msg.content
-          : Array.isArray(msg.content)
-            ? msg.content
-                .map((p) => (p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string" ? (p as { text: string }).text : ""))
-                .join("\n")
-            : JSON.stringify(msg.content ?? "");
+      const contentBlocks: unknown[] = [];
+      if (typeof msg.content === "string") {
+        contentBlocks.push({ type: "text", text: msg.content });
+      } else if (Array.isArray(msg.content)) {
+        for (const p of msg.content) {
+          if (!p || typeof p !== "object") continue;
+          const part = p as Record<string, unknown>;
+          if (part.type === "text" && typeof part.text === "string") {
+            contentBlocks.push({ type: "text", text: part.text });
+          } else if (part.type === "image_url") {
+            const rawUrl =
+              typeof part.image_url === "string"
+                ? part.image_url
+                : typeof (part.image_url as { url?: unknown })?.url === "string"
+                  ? (part.image_url as { url: string }).url
+                  : "";
+            const parsed = parseDataUrl(rawUrl);
+            if (parsed) {
+              contentBlocks.push({ type: "image", data: parsed.data, mimeType: parsed.mimeType });
+            }
+          }
+        }
+      } else {
+        contentBlocks.push({ type: "text", text: JSON.stringify(msg.content ?? "") });
+      }
+      if (contentBlocks.length === 0) {
+        contentBlocks.push({ type: "text", text: "" });
+      }
       messages.push({
         role: "toolResult",
         toolCallId,
         toolName,
-        content: [{ type: "text", text }],
+        content: contentBlocks,
         isError: false,
         timestamp: Date.now(),
       });
@@ -202,8 +222,166 @@ function extractToolCallsFromAssistant(msg: AssistantMessage): Array<{ id: strin
   return calls;
 }
 
-function writeSseChunk(res: ServerResponse, payload: unknown): void {
-  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+export function writeSseChunk(res: ServerResponse, payload: unknown): void {
+  if (!res.writableEnded) {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  }
+}
+
+export function writeSseHeaders(res: ServerResponse): void {
+  if (!res.headersSent) {
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    res.flushHeaders?.();
+  }
+}
+
+export function writeSseKeepalive(res: ServerResponse): void {
+  if (!res.writableEnded && res.headersSent) {
+    res.write(": ping\n\n");
+  }
+}
+
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return Boolean(value && typeof value === "object" && Symbol.asyncIterator in value);
+}
+
+/**
+ * 真正增量消费 pi `streamSimple` 异步流并实时写出 OpenAI SSE 帧。
+ * 若上游是仅提供 `.result()` 的轻量桩对象，则回退到 `emitOpenAiCompletionFromMessage`。
+ * 返回 `{ msg, headersSent }` 供调用方判定是否已向外发送字节（已发字节则禁止切换备选模型）。
+ */
+export async function streamOpenAiCompletion(
+  res: ServerResponse,
+  stream: boolean,
+  modelName: string,
+  eventStream: unknown,
+  onHeadersSent: () => void,
+): Promise<{ readonly msg: AssistantMessage; readonly headersSent: boolean }> {
+  if (!stream || !isAsyncIterable(eventStream)) {
+    const resultMsg = await (eventStream as { result(): Promise<AssistantMessage> }).result();
+    return { msg: resultMsg, headersSent: false };
+  }
+
+  const id = `chatcmpl-${randomBytes(6).toString("hex")}`;
+  const created = Math.floor(Date.now() / 1000);
+  let headersSent = false;
+  let roleSent = false;
+  let toolCallIndex = 0;
+  let finalMsg: AssistantMessage | undefined;
+
+  const ensureHeadersAndRole = () => {
+    if (!headersSent) {
+      headersSent = true;
+      onHeadersSent();
+      writeSseHeaders(res);
+    }
+    if (!roleSent) {
+      roleSent = true;
+      writeSseChunk(res, {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model: modelName,
+        choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
+      });
+    }
+  };
+
+  for await (const rawEv of eventStream) {
+    if (!rawEv || typeof rawEv !== "object") continue;
+    const ev = rawEv as Record<string, unknown>;
+    const type = typeof ev.type === "string" ? ev.type : "";
+    if (type === "text_delta" && typeof ev.delta === "string" && ev.delta.length > 0) {
+      ensureHeadersAndRole();
+      writeSseChunk(res, {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model: modelName,
+        choices: [{ index: 0, delta: { content: ev.delta }, finish_reason: null }],
+      });
+    } else if (type === "thinking_delta" || type === "thinking_start" || type === "thinking_end") {
+      if (!headersSent) {
+        headersSent = true;
+        onHeadersSent();
+        writeSseHeaders(res);
+      }
+      writeSseKeepalive(res);
+    } else if (type === "toolcall_end") {
+      const tc = ev.toolCall as { id?: unknown; name?: unknown; arguments?: unknown } | undefined;
+      if (tc && typeof tc.name === "string") {
+        ensureHeadersAndRole();
+        const tcArgs = tc.arguments && typeof tc.arguments === "object" && !Array.isArray(tc.arguments)
+          ? tc.arguments
+          : {};
+        writeSseChunk(res, {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model: modelName,
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: toolCallIndex,
+                    id: typeof tc.id === "string" ? tc.id : `call_${toolCallIndex}`,
+                    type: "function",
+                    function: { name: tc.name, arguments: JSON.stringify(tcArgs) },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        });
+        toolCallIndex += 1;
+      }
+    } else if (type === "done" && ev.message && typeof ev.message === "object") {
+      finalMsg = ev.message as AssistantMessage;
+    } else if (type === "error" && ev.error && typeof ev.error === "object") {
+      finalMsg = ev.error as AssistantMessage;
+    }
+  }
+
+  const msg = finalMsg ?? (await (eventStream as { result(): Promise<AssistantMessage> }).result());
+  if (!headersSent) {
+    return { msg, headersSent: false };
+  }
+
+  ensureHeadersAndRole();
+  const toolCalls = extractToolCallsFromAssistant(msg);
+  const finishReason =
+    msg.stopReason === "error"
+      ? "stop"
+      : toolCalls.length > 0
+        ? "tool_calls"
+        : msg.stopReason === "length"
+          ? "length"
+          : "stop";
+  const usage = {
+    prompt_tokens: msg.usage?.input ?? 0,
+    completion_tokens: msg.usage?.output ?? 0,
+    total_tokens: (msg.usage?.input ?? 0) + (msg.usage?.output ?? 0),
+  };
+  writeSseChunk(res, {
+    id,
+    object: "chat.completion.chunk",
+    created,
+    model: modelName,
+    choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+    usage,
+  });
+  if (!res.writableEnded) {
+    res.write("data: [DONE]\n\n");
+    res.end();
+  }
+  return { msg, headersSent: true };
 }
 
 export function emitOpenAiCompletionFromMessage(

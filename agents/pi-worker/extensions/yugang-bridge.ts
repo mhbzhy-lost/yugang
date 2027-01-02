@@ -40,13 +40,70 @@ export function loadBridgeConfig(env: NodeJS.ProcessEnv = process.env): BridgeCo
   return { bridgeUrl, bridgeToken, ...(modelId ? { modelId } : {}) };
 }
 
+export interface BridgeToolSpec {
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters?: Record<string, unknown>;
+}
+
+export type BridgeContentBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string };
+
+const BASE_YUGANG_CALL_DESCRIPTION =
+  "调用宿主提供的受控 QQ 域内工具（如 search、browser_browse、send_file、send_message、remind、screenshot_messages、look、video、meme_*、eh_browse、magnet_download、http_download、read_guide 等）。eh_browse、magnet_download、http_download 与 meme_add/update/remove/inbox_scan 调用前必须先调用 read_guide。权限由宿主严格判定，禁止绕过。";
+
+function compactToolSignature(spec: BridgeToolSpec): string {
+  const params = spec.parameters && typeof spec.parameters === "object" ? spec.parameters : undefined;
+  const props = params && params.properties && typeof params.properties === "object"
+    ? (params.properties as Record<string, unknown>)
+    : undefined;
+  const required = Array.isArray(params?.required)
+    ? new Set(params.required.filter((k): k is string => typeof k === "string"))
+    : new Set<string>();
+  const keys = props ? Object.keys(props) : [];
+  const sig = keys
+    .slice(0, 8)
+    .map((k) => (required.has(k) ? k : `${k}?`))
+    .join(", ");
+  return sig ? `${spec.name}(${sig})` : `${spec.name}()`;
+}
+
+export function formatToolCatalog(tools: readonly BridgeToolSpec[]): string {
+  if (tools.length === 0) return "";
+  const lines = tools
+    .filter((t) => typeof t.name === "string" && t.name.trim().length > 0)
+    .map((t) => compactToolSignature(t));
+  return lines.length > 0 ? `\n当前会话已授权工具：${lines.join("、")}` : "";
+}
+
+export async function fetchBridgeTools(
+  cfg: BridgeConfigFile,
+  fetchImpl: typeof fetch = fetch,
+): Promise<BridgeToolSpec[]> {
+  try {
+    const res = await fetchImpl(`${cfg.bridgeUrl}/tools`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${cfg.bridgeToken}` },
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { tools?: unknown };
+    if (!Array.isArray(json?.tools)) return [];
+    return json.tools.filter(
+      (t): t is BridgeToolSpec => Boolean(t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
 export async function invokeBridgeRpc(
   cfg: BridgeConfigFile,
   tool: string,
   args: Record<string, unknown> = {},
   fetchImpl: typeof fetch = fetch,
 ): Promise<{
-  content: Array<{ type: "text"; text: string }>;
+  content: BridgeContentBlock[];
   isError: boolean;
   details: Record<string, unknown>;
 }> {
@@ -101,14 +158,35 @@ export async function invokeBridgeRpc(
     };
   }
 
-  const outText = typeof json?.text === "string" ? json.text : textBody;
+  const rawText = typeof json?.text === "string" ? json.text : textBody;
+  const terminalSummary =
+    typeof json?.terminalSummary === "string" && json.terminalSummary.trim().length > 0
+      ? json.terminalSummary.trim()
+      : undefined;
+  const outText =
+    terminalSummary && !rawText.includes(terminalSummary)
+      ? rawText
+        ? `${rawText}\n${terminalSummary}`
+        : terminalSummary
+      : rawText;
+  const content: BridgeContentBlock[] = [{ type: "text", text: outText }];
+  if (Array.isArray(json?.images)) {
+    for (const img of json.images) {
+      if (!img || typeof img !== "object") continue;
+      const rec = img as { data?: unknown; mimeType?: unknown };
+      if (typeof rec.data === "string" && rec.data.length > 0 && typeof rec.mimeType === "string" && rec.mimeType.length > 0) {
+        content.push({ type: "image", data: rec.data, mimeType: rec.mimeType });
+      }
+    }
+  }
   const isError = json?.isError === true || json?.ok === false;
   return {
-    content: [{ type: "text", text: outText }],
+    content,
     isError,
     details: {
       status: res.status,
       tool: safeTool,
+      ...(terminalSummary ? { terminalSummary } : {}),
       ...(Array.isArray(json?.verifiedUrls) ? { verifiedUrls: json.verifiedUrls } : {}),
       ...(Array.isArray(json?.mediaPaths) ? { mediaPaths: json.mediaPaths } : {}),
       ...(json?.stop === true ? { stop: true } : {}),
@@ -136,11 +214,10 @@ export default function yugangBridgeExtension(pi: PiExtensionApi): void {
     ],
   });
 
-  pi.registerTool({
+  const toolDef: Record<string, unknown> = {
     name: "yugang_call",
     label: "Yugang Host Tool",
-    description:
-      "调用宿主提供的受控 QQ 域内工具（如 search、browser_browse、send_file、send_message、remind、recall_messages、screenshot_messages、meme_*、eh_browse、download 等）。权限由宿主严格判定，禁止绕过。",
+    description: BASE_YUGANG_CALL_DESCRIPTION,
     parameters: {
       type: "object",
       properties: {
@@ -164,5 +241,14 @@ export default function yugangBridgeExtension(pi: PiExtensionApi): void {
         : {};
       return invokeBridgeRpc(cfg, toolName, toolArgs);
     },
+  };
+  pi.registerTool(toolDef);
+
+  // 初始化时动态拉取当前会话真实可用工具名与精简参数签名，失败时优雅降级
+  void fetchBridgeTools(cfg).then((specs) => {
+    const catalog = formatToolCatalog(specs);
+    if (catalog) {
+      toolDef.description = `${BASE_YUGANG_CALL_DESCRIPTION}${catalog}`;
+    }
   });
 }
