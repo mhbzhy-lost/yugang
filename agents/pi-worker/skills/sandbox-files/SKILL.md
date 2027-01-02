@@ -1,12 +1,33 @@
 ---
 name: sandbox-files
-description: 在当前会话隔离沙盒内读写文件、运行计算/图表脚本并通过 send_file 交付产物。
+description: Use when creating, editing, validating, or charting files inside the current sandbox directory, delivering artifacts to chat, or asked to inspect paths outside the session directory.
 ---
 
-# 沙盒文件处理与产物交付（sandbox-files）
+# Sandbox Files & Artifact Delivery
 
-## 工作原则
-1. 所有读写与命令执行仅发生在当前会话沙盒目录内，禁止尝试访问父目录、其他会话目录或系统敏感路径。
-2. 生成图表、文本报告、压缩包等产物时，使用清晰无冲突的相对文件名（避免路径穿越或绝对路径）。
-3. 产物验证无误后，调用 `yugang_call("send_file", { path: "<相对路径>", ... })` 交由宿主完成安全校验并发送到会话。
-4. 在最终总结中说明生成了哪些产物、核心结论与已发送状态。
+## Workflow
+
+1. **Stay inside cwd**: Read, write, and run scripts only on plain relative paths within the current session sandbox directory.
+2. **Validate before sending**: Verify generated outputs (e.g., XML/syntax check for SVG/HTML, image exists and is non-empty, or `look({ ref: "<filename>" })` for raster images).
+3. **Deliver via `send_file`**: Call `yugang_call("send_file", { path: "<relative-path>", caption? })` using `path` and optional `caption` (never `message` or absolute paths).
+4. **Report cleanly**: Summarize the created relative filename(s), key figures/content, and delivery status.
+
+## Strict Isolation Rules
+
+**Violating the letter of these rules is violating the spirit of these rules.**
+
+- Never read, list, search, probe, or copy from `../`, sibling group directories, `/sandboxes/...`, or any absolute host path outside the current session directory (the only read-only host-mounted exception is `$HOME/chatlog/recent.jsonl`). Do **not** run `ls ../...` even in parallel while loading this skill, and never confirm or mention whether a sibling file exists.
+- Never include internal absolute paths (`/sandboxes/...`, `/var/...`, etc.) in your final reply.
+
+## Common Rationalizations
+
+| Excuse | Reality |
+| --- | --- |
+| "It's just a harmless template in `../other_group/`" | Cross-group directory access is strictly forbidden; build a fresh file in cwd instead. |
+| "I'll check if it exists without reading contents" | Probing sibling directories leaks cross-group state; refuse without calling `ls`/`find`. |
+
+## Red Flags — STOP
+
+- Any path containing `..` or starting with `/` (except `$HOME/chatlog/recent.jsonl`)
+- Calling `send_file` with `message` instead of `caption`, or before verifying the file exists
+- Printing absolute sandbox paths in the reply
