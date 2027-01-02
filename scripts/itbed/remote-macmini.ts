@@ -11,6 +11,8 @@ const execFileAsync = promisify(execFile);
 
 const DEFAULT_REPLAY_IMAGE = process.env.YUGANG_REPLAY_IMAGE || "node:22-bookworm-slim";
 const DEFAULT_POLL_MS = 2_000;
+const MAX_CONSECUTIVE_INSPECT_FAILURES = 10;
+const REMOTE_PATH_PREFIX = 'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin:$PATH"; ';
 
 export interface ConnectResult {
   readonly exitCode: number;
@@ -45,6 +47,9 @@ export function buildMacminiContainerArgs(opts: {
   readonly remoteHome?: string;
   readonly image?: string;
   readonly groupChatDir?: string;
+  readonly mountHostMedia?: boolean;
+  readonly mountMemes?: boolean;
+  readonly mediaRootArg?: string;
   readonly replayArgs: readonly string[];
 }): string[] {
   const remoteHome = opts.remoteHome ?? "$HOME";
@@ -53,6 +58,8 @@ export function buildMacminiContainerArgs(opts: {
   const outDir = `${opts.workDir}/out-${opts.personaSlug}`;
   const perWorkDir = `${opts.workDir}/work-${opts.personaSlug}`;
   const inDir = `${opts.workDir}/in`;
+  const mountHostMedia = opts.mountHostMedia ?? true;
+  const mountMemes = opts.mountMemes ?? true;
 
   const args: string[] = [
     "run",
@@ -81,8 +88,9 @@ export function buildMacminiContainerArgs(opts: {
     `${remoteHome}/yugang/assets:/work/assets:ro`,
     "-v",
     `${remoteHome}/yugang/.node_modules-linux:/work/node_modules:ro`,
-    "-v",
-    `${remoteHome}/yugang/var/media:/media:ro`,
+    ...(mountHostMedia ? ["-v", `${remoteHome}/yugang/var/media:/host-media:ro`] : []),
+    ...(mountMemes ? ["-v", `${remoteHome}/yugang/var/media:/media:ro`] : []),
+    ...(opts.groupChatDir ? ["-v", `${remoteHome}/yugang/var/sandbox/${opts.groupChatDir}:/chat-media:ro`] : []),
     "-v",
     `${inDir}:/in:ro`,
     "-v",
@@ -94,8 +102,8 @@ export function buildMacminiContainerArgs(opts: {
     image,
     "scripts/itbed/chatlog-replay.ts",
     ...opts.replayArgs,
-    "--memes-dir",
-    "/media/memes",
+    ...(opts.mediaRootArg ? ["--media-root", opts.mediaRootArg] : []),
+    ...(mountMemes ? ["--memes-dir", "/media/memes"] : []),
     "--progress-file",
     "/out/progress.json",
     "--out",
@@ -181,7 +189,7 @@ export async function cancelRemoteMacminiJob(
   const rmContainers = containerNames.length > 0 ? `docker rm -f ${containerNames.join(" ")} >/dev/null 2>&1 || true; ` : "";
   await runConnect([
     ...buildRemoteShPrefix(deps?.useLan),
-    `${rmContainers}rm -rf ${shQuote(remoteWorkDir)}`,
+    `${REMOTE_PATH_PREFIX}${rmContainers}rm -rf ${shQuote(remoteWorkDir)}`,
   ]);
 }
 
@@ -203,15 +211,44 @@ export async function runRemoteMacminiJob(
   const localTarPath = join(localTmpDir, "src.tar.gz");
   mkdirSync(localTmpDir, { recursive: true });
 
-  const sh = (cmd: string): Promise<ConnectResult> => runConnect([...buildRemoteShPrefix(record.useLan), cmd]);
+  const sh = (cmd: string): Promise<ConnectResult> =>
+    runConnect([...buildRemoteShPrefix(record.useLan), `${REMOTE_PATH_PREFIX}${cmd}`]);
   const put = (src: string, dst: string): Promise<ConnectResult> => runConnect([...buildRemotePutPrefix(record.useLan), src, dst]);
   const get = (src: string, dst: string): Promise<ConnectResult> => runConnect([...buildRemoteGetPrefix(record.useLan), src, dst]);
 
+  const confirmedExited = new Set<string>();
+  const startedSlugs = new Set<string>();
+  let completedNormally = false;
+
   try {
-    // 1. 检测是否为 OrbStack 与解析远端 $HOME
+    // 1. 检测是否为 OrbStack、解析远端 $HOME 与远端媒体/表情包/群沙盒目录
     const orbRes = await sh("docker info 2>/dev/null | grep -qi OrbStack && echo true || echo false");
     const isOrbStack = orbRes.stdout.trim() === "true";
     const remoteHome = deps?.remoteHome ?? "$HOME";
+    const groupChatDirName = record.datasetKind === "group" && record.groupId ? `qq_group_${record.groupId}` : undefined;
+    const probeCmd = [
+      `test -d ${remoteHome}/yugang/var/media && echo media=1 || echo media=0`,
+      `test -d ${remoteHome}/yugang/var/media/memes && echo memes=1 || echo memes=0`,
+      groupChatDirName
+        ? `test -d ${remoteHome}/yugang/var/sandbox/${groupChatDirName} && echo chat=1 || echo chat=0`
+        : `echo chat=0`,
+    ].join("; ");
+    const probeRes = await sh(probeCmd);
+    const hasExplicitProbe = probeRes.exitCode === 0 && probeRes.stdout.includes("media=");
+    const mountHostMedia = hasExplicitProbe ? probeRes.stdout.includes("media=1") : true;
+    const mountMemes = hasExplicitProbe ? probeRes.stdout.includes("memes=1") : true;
+    const hasGroupChatMedia = hasExplicitProbe ? probeRes.stdout.includes("chat=1") : Boolean(groupChatDirName);
+    const groupChatDir = groupChatDirName && hasGroupChatMedia ? groupChatDirName : undefined;
+    const presetRelMediaRoot = record.mediaRoot?.startsWith(`${REPO_ROOT}/`)
+      ? record.mediaRoot.slice(REPO_ROOT.length + 1)
+      : undefined;
+    const mediaRootArg = groupChatDir
+      ? "/chat-media"
+      : presetRelMediaRoot
+        ? `/work/${presetRelMediaRoot}`
+        : mountHostMedia
+          ? "/host-media"
+          : undefined;
 
     // 2. 打包并上传源码 tarball（走 mac put，绝不用 mac cp）
     await packTar(localTarPath);
@@ -248,16 +285,20 @@ export async function runRemoteMacminiJob(
       }
     }
 
-    // 4. 为每个人格准备独立工作目录（软链 /host-config/auth.json）并拉起并发隔离容器
-    const activeSlugs: string[] = [];
-    for (const task of record.tasks) {
-      if (signal.aborted) break;
+    // 4. 按 record.concurrency 并发池拉起并轮询远端隔离容器（默认继承线上 models.json 与 fish.config.json）
+    const maxConcurrency = Math.max(1, Math.min(record.concurrency, record.tasks.length));
+    const queue = [...record.tasks];
+    const active = new Map<string, (typeof record.tasks)[number]>();
+    const inspectFailures = new Map<string, number>();
+
+    const launchTask = async (task: (typeof record.tasks)[number]): Promise<void> => {
       const perWork = `${remoteWorkDir}/work-${task.slug}`;
       const perOut = `${remoteWorkDir}/out-${task.slug}`;
       const prepCmd = [
         `mkdir -p ${shQuote(perWork)}/config ${shQuote(perOut)}`,
         `cp -a ${shQuote(remoteWorkDir)}/src/. ${shQuote(perWork)}/`,
         `cp ${remoteHome}/yugang/config/models.json ${shQuote(perWork)}/config/models.json`,
+        `if [ -f ${remoteHome}/yugang/fish.config.json ]; then cp ${remoteHome}/yugang/fish.config.json ${shQuote(perWork)}/fish.config.json; fi`,
         `ln -sf /host-config/auth.json ${shQuote(perWork)}/config/auth.json`,
         `for f in ${remoteHome}/yugang/config/gcp-*.json; do [ -e "$f" ] && ln -sf "/host-config/$(basename "$f")" ${shQuote(perWork)}/config/; done || true`,
       ].join(" && ");
@@ -267,7 +308,7 @@ export async function runRemoteMacminiJob(
         task.error = `远端工作区准备失败：${prepRes.stderr || prepRes.stdout}`;
         task.finishedAt = Date.now();
         writeJobRecord(jobDir, record);
-        continue;
+        return;
       }
 
       const replayArgs = [
@@ -296,6 +337,10 @@ export async function runRemoteMacminiJob(
         isOrbStack,
         remoteHome,
         image: deps?.image,
+        groupChatDir,
+        mountHostMedia,
+        mountMemes,
+        mediaRootArg,
         replayArgs,
       });
       const startRes = await sh(`docker ${dockerArgs.map(shQuote).join(" ")}`);
@@ -304,20 +349,25 @@ export async function runRemoteMacminiJob(
         task.error = `远端容器启动失败：${startRes.stderr || startRes.stdout}`;
         task.finishedAt = Date.now();
         writeJobRecord(jobDir, record);
-        continue;
+        return;
       }
 
       task.status = "running";
       task.startedAt = Date.now();
-      activeSlugs.push(task.slug);
+      startedSlugs.add(task.slug);
+      active.set(task.slug, task);
       writeJobRecord(jobDir, record);
-    }
+    };
 
-    // 5. 轮询容器状态与 progress.json，完成后拉回 report.md
-    const pending = new Set<string>(activeSlugs);
-    while (pending.size > 0 && !signal.aborted) {
-      for (const task of record.tasks) {
-        if (!pending.has(task.slug)) continue;
+    while ((queue.length > 0 || active.size > 0) && !signal.aborted) {
+      while (queue.length > 0 && active.size < maxConcurrency && !signal.aborted) {
+        const next = queue.shift()!;
+        await launchTask(next);
+      }
+      if (active.size === 0) break;
+
+      for (const task of [...active.values()]) {
+        if (signal.aborted) break;
         const taskDir = join(jobDir, "tasks", task.slug);
         mkdirSync(taskDir, { recursive: true });
         const localProgress = join(taskDir, "progress.json");
@@ -332,10 +382,28 @@ export async function runRemoteMacminiJob(
         const containerName = `yugang-replay-${record.jobId}-${task.slug}`;
         const insp = await sh(`docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' ${shQuote(containerName)}`);
         const parts = insp.stdout.trim().split(/\s+/);
+        if (insp.exitCode !== 0 || parts.length < 2 || (parts[0] !== "true" && parts[0] !== "false")) {
+          const fails = (inspectFailures.get(task.slug) ?? 0) + 1;
+          inspectFailures.set(task.slug, fails);
+          process.stderr.write(
+            `[remote-macmini] docker inspect 瞬时失败 (${fails}/${MAX_CONSECUTIVE_INSPECT_FAILURES}) container=${containerName} exit=${insp.exitCode}\n`,
+          );
+          if (fails >= MAX_CONSECUTIVE_INSPECT_FAILURES) {
+            active.delete(task.slug);
+            task.status = "failed";
+            task.finishedAt = Date.now();
+            task.exitCode = 1;
+            task.error = `连续 ${fails} 次 SSH 探测容器状态失败`;
+            writeJobRecord(jobDir, record);
+          }
+          continue;
+        }
+        inspectFailures.delete(task.slug);
         const isRunning = parts[0] === "true";
-        const exitCode = Number(parts[1] ?? "1");
+        const exitCode = Number(parts[1]);
         if (!isRunning) {
-          pending.delete(task.slug);
+          confirmedExited.add(task.slug);
+          active.delete(task.slug);
           task.finishedAt = Date.now();
           task.exitCode = Number.isFinite(exitCode) ? exitCode : 1;
           const localReport = join(taskDir, "report.md");
@@ -350,31 +418,43 @@ export async function runRemoteMacminiJob(
             task.error = `远端容器退出码 ${task.exitCode}`;
           }
           writeJobRecord(jobDir, record);
+          if (!record.keepRemote) {
+            await sh(`docker rm -f ${shQuote(containerName)} >/dev/null 2>&1 || true`);
+          }
         }
       }
-      if (pending.size > 0 && !signal.aborted) {
+      if (active.size > 0 && !signal.aborted) {
         await sleep(pollMs);
       }
     }
 
     if (signal.aborted) {
       for (const task of record.tasks) {
-        if (pending.has(task.slug) || task.status === "pending" || task.status === "running") {
+        if (active.has(task.slug) || task.status === "pending" || task.status === "running") {
           task.status = "cancelled";
           task.finishedAt = Date.now();
           task.error = "任务已取消";
         }
       }
       writeJobRecord(jobDir, record);
+    } else {
+      completedNormally = true;
     }
   } finally {
     if (!record.keepRemote) {
       try {
-        await cancelRemoteMacminiJob(
-          record.jobId,
-          record.tasks.map((t) => t.slug),
-          { ...deps, useLan: record.useLan },
-        );
+        // 仅在明确取消或全部已启动容器确认退出时整目录清理；避免瞬时异常误杀仍在运行的远端容器
+        const allConfirmedExited = [...startedSlugs].every((s) => confirmedExited.has(s));
+        if (signal.aborted || (completedNormally && allConfirmedExited)) {
+          await cancelRemoteMacminiJob(
+            record.jobId,
+            record.tasks.map((t) => t.slug),
+            { ...deps, useLan: record.useLan },
+          );
+        } else if (confirmedExited.size > 0) {
+          const exitedNames = [...confirmedExited].map((s) => `yugang-replay-${record.jobId}-${s}`);
+          await sh(`docker rm -f ${exitedNames.join(" ")} >/dev/null 2>&1 || true`);
+        }
       } catch {
         // 清场失败不覆盖主结果
       }

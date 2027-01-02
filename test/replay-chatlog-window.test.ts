@@ -10,6 +10,7 @@ import {
   formatBeatDoneLine,
   formatBeatStartLine,
   formatBeatToolSummary,
+  inferReplayGroupId,
   isChatStyleBeatRun,
   isChatStyleSpokenBeatRun,
   parseReplayArgs,
@@ -447,4 +448,18 @@ it("chatlog-replay：引用历史 fish 出站消息保留 fromSelf=true 且命�
   assert.equal(p3.at, undefined);
   assert.equal(p3.seedQuoted?.userId, "20001");
   assert.equal(p3.seedQuoted?.fromSelf, undefined);
+});
+
+it("inferReplayGroupId falls back to first inbound chat when single file name has no digits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yugang-replay-infer-"));
+  try {
+    const file = join(dir, "adult-innuendo.jsonl");
+    const line = parseChatlogLine(
+      JSON.stringify({ at: 1_700_000_000_000, chat: "qq:group:659976572", from: "10001", text: "hi", kind: "in" }),
+    )!;
+    writeFileSync(file, "{}\n", "utf8");
+    assert.equal(inferReplayGroupId(file, [file], [line]), "659976572");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

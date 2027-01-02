@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REPO_ROOT } from "../../src/paths.ts";
 import type { ReplayProgressSnapshot } from "./chatlog-replay.ts";
 import {
+  isTerminalJobStatus,
   readJobRecord,
   renderJobSummaryMarkdown,
   writeJobRecord,
@@ -104,13 +105,28 @@ async function defaultRunLocalTask(ctx: LocalTaskContext): Promise<LocalTaskResu
   mkdirSync(ctx.sandboxDir, { recursive: true });
   const logFd = openSync(ctx.logPath, "a");
   const args = buildChatlogReplayArgs(ctx);
-  const child = spawn(process.execPath, args, {
-    cwd: REPO_ROOT,
-    env: process.env,
-    detached: true,
-    stdio: ["ignore", logFd, logFd],
-  });
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(process.execPath, args, {
+      cwd: REPO_ROOT,
+      env: process.env,
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+    });
+  } finally {
+    closeSync(logFd);
+  }
   ctx.task.pid = child.pid;
+  if (child.pid !== undefined) {
+    try {
+      const disk = readJobRecord(ctx.jobDir);
+      if (!isTerminalJobStatus(disk.status)) {
+        writeJobRecord(ctx.jobDir, ctx.record);
+      }
+    } catch {
+      // ignore if job.json missing in synthetic unit tests
+    }
+  }
 
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const onAbort = (): void => {
@@ -161,16 +177,21 @@ export function spawnDetachedSupervisor(jobDir: string): number {
   const logPath = join(jobDir, "supervisor.log");
   const logFd = openSync(logPath, "a");
   const record = readJobRecord(jobDir);
-  const child = spawn(
-    process.execPath,
-    [ORCHESTRATOR_TS, "--supervise", jobDir, "--job-id", record.jobId],
-    {
-      cwd: REPO_ROOT,
-      env: process.env,
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-    },
-  );
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(
+      process.execPath,
+      [ORCHESTRATOR_TS, "--supervise", jobDir, "--job-id", record.jobId],
+      {
+        cwd: REPO_ROOT,
+        env: process.env,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      },
+    );
+  } finally {
+    closeSync(logFd);
+  }
   if (!child.pid) {
     throw new Error("启动 detached supervisor 失败：未获得 PID");
   }
@@ -180,6 +201,21 @@ export function spawnDetachedSupervisor(jobDir: string): number {
   writeJobRecord(jobDir, record);
   child.unref();
   return child.pid;
+}
+
+function safePersistRecord(jobDir: string, record: ReplayJobRecord): void {
+  try {
+    if (existsSync(join(jobDir, "job.json"))) {
+      const latest = readJobRecord(jobDir);
+      // 终态不可逆：已 cancelled / done 的磁盘账本不被滞后写盘逆向覆盖
+      if (isTerminalJobStatus(latest.status) && latest.status !== record.status) {
+        return;
+      }
+    }
+  } catch {
+    // ignore read race
+  }
+  writeJobRecord(jobDir, record);
 }
 
 export async function runJobSupervisor(
@@ -269,7 +305,7 @@ export async function runJobSupervisor(
                 // 清理沙盒失败不影响报告归档
               }
             }
-            writeJobRecord(jobDir, record);
+            safePersistRecord(jobDir, record);
           }
         }
       };
@@ -288,7 +324,8 @@ export async function runJobSupervisor(
 
     const doneCount = record.tasks.filter((t) => t.status === "done").length;
     const failedCount = record.tasks.filter((t) => t.status === "failed" || t.status === "crashed").length;
-    if (ac.signal.aborted) {
+    const diskBeforeFinalize = existsSync(join(jobDir, "job.json")) ? readJobRecord(jobDir) : undefined;
+    if (diskBeforeFinalize?.status === "cancelled" || ac.signal.aborted) {
       record.status = "cancelled";
     } else if (doneCount === record.tasks.length) {
       record.status = "done";
@@ -298,16 +335,17 @@ export async function runJobSupervisor(
       record.status = "failed";
     }
     record.finishedAt = Date.now();
-    writeJobRecord(jobDir, record);
+    safePersistRecord(jobDir, record);
 
     const summary = renderJobSummaryMarkdown(record, jobDir);
     writeFileSync(join(jobDir, "summary.md"), summary, "utf8");
     return record;
   } catch (err) {
-    record.status = ac.signal.aborted ? "cancelled" : "failed";
+    const diskOnErr = existsSync(join(jobDir, "job.json")) ? readJobRecord(jobDir) : undefined;
+    record.status = diskOnErr?.status === "cancelled" || ac.signal.aborted ? "cancelled" : "failed";
     record.error = err instanceof Error ? err.message : String(err);
     record.finishedAt = Date.now();
-    writeJobRecord(jobDir, record);
+    safePersistRecord(jobDir, record);
     try {
       writeFileSync(join(jobDir, "summary.md"), renderJobSummaryMarkdown(record, jobDir), "utf8");
     } catch {

@@ -95,6 +95,10 @@ export interface ParsedReportMetrics {
 
 const JOB_ID_RE = /^[A-Za-z0-9._-]+$/;
 
+export function isTerminalJobStatus(status: ReplayJobStatus): boolean {
+  return status === "done" || status === "partial" || status === "failed" || status === "cancelled" || status === "crashed";
+}
+
 export function isValidJobId(jobId: string): boolean {
   return jobId.length > 0 && jobId.length <= 96 && JOB_ID_RE.test(jobId) && !jobId.includes("..");
 }
@@ -246,17 +250,23 @@ export function readJobWithLiveness(
   if (record.status === "running" || record.status === "pending") {
     const pid = record.supervisorPid;
     if (pid !== undefined && !checkProcess(pid, record.jobId)) {
-      record.status = "crashed";
-      record.finishedAt = Date.now();
-      record.error = record.error ?? `supervisor 进程 ${pid} 已退出或 PID 被复用`;
-      for (const task of record.tasks) {
+      // TOCTOU 防护：ps 检活期间 supervisor 可能已写完终态并正常退出，重读最新账本确认
+      const latest = readJobRecord(jobDir);
+      if (latest.status !== "running" && latest.status !== "pending") {
+        return latest;
+      }
+      latest.status = "crashed";
+      latest.finishedAt = Date.now();
+      latest.error = latest.error ?? `supervisor 进程 ${pid} 已退出或 PID 被复用`;
+      for (const task of latest.tasks) {
         if (task.status === "pending" || task.status === "running") {
           task.status = "crashed";
-          task.finishedAt = record.finishedAt;
+          task.finishedAt = latest.finishedAt;
           task.error = task.error ?? "supervisor 异常退出";
         }
       }
-      writeJobRecord(jobDir, record);
+      writeJobRecord(jobDir, latest);
+      return latest;
     }
   }
   return record;

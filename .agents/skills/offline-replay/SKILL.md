@@ -14,6 +14,7 @@ description: Use when running production-parity offline replays of 鱼缸 (src/i
 
 - **Node 版本**：需 Node `>=22.13`（如本机默认 PATH 命中旧版 Node，前置 `PATH="/usr/bin:$PATH"`）。
 - **真模型模式（`--model real` 或 `<provider>/<model>`）**：本机仓库须具备 gitignored 的 `config/models.json` 与 `config/auth.json`（回放器仅拷贝 `models.json` 并软链 `auth.json`，不修改仓库文件）。
+- **默认与线上配置同构**：除非显式传入 `--model`、`--thinking` 或 `--config-patch`，回放沙盒默认完整保留源 `config/models.json` 的 `models` 与 `models.byGroup`（含各群专属主模型与 `thinking` 档位），并以源 `fish.config.json`（`macmini` 上为 `~/yugang/fish.config.json`，本地存在时为仓根 `fish.config.json`，缺失时回退 `parity-manifest.json`）作为基线再叠加回放必需安全覆写与显式 `--config-patch`。仅在显式传 `--model` 时覆写目标群（`byGroup[group].main` 与 `models.main`）的模型；未传 `--thinking` 且同模型时保留原线上思考档。
 - **假模型模式（`--model faux`，缺省）**：无需 API key，自动拉起本地确定性 `faux/model.ts`。
 
 ## 常用命令

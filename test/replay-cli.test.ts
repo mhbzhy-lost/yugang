@@ -25,6 +25,8 @@ describe("replay-cli preflight and target auto-selection", () => {
         ["run", ["--data", "/etc/passwd", "--persona", "爱莉希雅", "--model", "faux"]],
         ["run", ["--data", "adult", "--persona", "爱莉希雅", "--model", "faux", "--thinking", "turbo"]],
         ["run", ["--data", "adult", "--persona", "爱莉希雅", "--model", "bad-model-no-slash"]],
+        ["run", ["--data", "feature-suite", "--persona", "爱莉希雅", "--model", "faux", "--warmup", "10", "--window", "10"]],
+        ["run", ["--data", "adult", "--persona", "爱莉希雅", "--model", "faux", "--mock-tools", "say_words", "--real-tools", "say_words"]],
         ["status", ["../evil"]],
         ["report", ["../evil"]],
         ["cancel", ["../evil"]],
@@ -77,6 +79,18 @@ describe("replay-cli preflight and target auto-selection", () => {
           authPath,
         }),
         "local",
+      );
+      // Present auth.json but missing target provider key → macmini
+      writeFileSync(authPath, JSON.stringify({ other: { type: "api_key", key: "k" } }));
+      assert.equal(
+        resolveReplayTarget({
+          requested: "auto",
+          datasetKind: "preset",
+          model: "alpha/m1",
+          modelsPath,
+          authPath,
+        }),
+        "macmini",
       );
       // Missing model ref → macmini
       assert.equal(

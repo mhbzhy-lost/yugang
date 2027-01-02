@@ -1,5 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
 import { AUTH_PATH, MODELS_CONFIG_PATH, PROMPT_ROOT } from "../../src/paths.ts";
 import type { RoleThinkingLevel } from "../../src/model/config-schema.ts";
 import { listPresetDatasets, parseReplayThinking, resolveReplayDataset } from "./datasets.ts";
@@ -7,9 +9,11 @@ import {
   createInitialJobRecord,
   defaultCheckSupervisorProcess,
   generateJobId,
+  isTerminalJobStatus,
   isValidJobId,
   jobDirOf,
   listJobRecords,
+  readJobRecord,
   readJobWithLiveness,
   renderJobSummaryMarkdown,
   writeJobRecord,
@@ -39,7 +43,7 @@ export const REPLAY_ORCHESTRATOR_SUBCOMMANDS = new Set<ReplayOrchestratorSubcomm
 ]);
 
 function isTerminalStatus(status: ReplayJobRecord["status"]): boolean {
-  return status === "done" || status === "partial" || status === "failed" || status === "cancelled" || status === "crashed";
+  return isTerminalJobStatus(status);
 }
 
 function listAvailablePersonas(promptRoot: string = PROMPT_ROOT): Set<string> {
@@ -54,22 +58,34 @@ function listAvailablePersonas(promptRoot: string = PROMPT_ROOT): Set<string> {
   return names;
 }
 
-function hasLocalModelRef(modelsPath: string, model: string): boolean {
+function hasLocalModelAndAuth(modelsPath: string, authPath: string, model: string): boolean {
   if (!existsSync(modelsPath)) return false;
   try {
     const parsed = JSON.parse(readFileSync(modelsPath, "utf8")) as {
       models?: { main?: { provider?: string; model?: string } };
-      providers?: Record<string, { models?: Array<{ id?: string }> }>;
+      providers?: Record<string, { api?: string; models?: Array<{ id?: string }> }>;
     };
+    let provider: string | undefined;
     if (model === "real") {
-      return Boolean(parsed.models?.main?.provider && parsed.models?.main?.model);
+      provider = parsed.models?.main?.provider;
+      if (!provider || !parsed.models?.main?.model) return false;
+    } else {
+      const slash = model.indexOf("/");
+      if (slash <= 0 || slash === model.length - 1) return false;
+      provider = model.slice(0, slash);
+      const modelId = model.slice(slash + 1);
+      const list = parsed.providers?.[provider]?.models;
+      if (!Array.isArray(list) || !list.some((m) => m?.id === modelId)) return false;
     }
-    const slash = model.indexOf("/");
-    if (slash <= 0 || slash === model.length - 1) return false;
-    const provider = model.slice(0, slash);
-    const modelId = model.slice(slash + 1);
-    const list = parsed.providers?.[provider]?.models;
-    return Array.isArray(list) && list.some((m) => m?.id === modelId);
+    if (parsed.providers?.[provider]?.api === "google-vertex") {
+      const adc = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      if (adc && existsSync(adc)) return true;
+      return existsSync(join(homedir(), ".config", "gcloud", "application_default_credentials.json"));
+    }
+    if (!existsSync(authPath)) return false;
+    const auth = JSON.parse(readFileSync(authPath, "utf8")) as Record<string, unknown>;
+    const entry = auth?.[provider];
+    return Boolean(entry && (typeof entry === "string" ? entry.length > 0 : typeof entry === "object" && Object.keys(entry).length > 0));
   } catch {
     return false;
   }
@@ -84,15 +100,12 @@ export function resolveReplayTarget(opts: {
 }): ReplayTarget {
   if (opts.requested === "local") return "local";
   if (opts.requested === "macmini") return "macmini";
-  // auto 选路规则：group:* 走 macmini；faux 走 local；真模型同时核本地 models.json 与 auth.json
+  // auto 选路规则：group:* 走 macmini；faux 走 local；真模型核本地 models.json 与对应 provider 凭据
   if (opts.datasetKind === "group") return "macmini";
   if (opts.model === "faux") return "local";
   const modelsPath = opts.modelsPath ?? MODELS_CONFIG_PATH;
   const authPath = opts.authPath ?? AUTH_PATH;
-  if (existsSync(authPath) && hasLocalModelRef(modelsPath, opts.model)) {
-    return "local";
-  }
-  return "macmini";
+  return hasLocalModelAndAuth(modelsPath, authPath, opts.model) ? "local" : "macmini";
 }
 
 function takeOpt(args: readonly string[], i: number, flag: string): { value: string; next: number } {
@@ -326,13 +339,17 @@ async function handleRun(args: readonly string[]): Promise<number> {
   if (!dataSpec) throw new Error("缺少 --data <preset|path|group:<id>[@day[:N]]>");
   if (!personaRaw) throw new Error("缺少 --persona <p1,p2,...>");
 
-  // 同步预检：模型格式、人格存在性与去重、数据集有效性
+  // 同步预检：模型格式、人格存在性与去重、数据集有效性、warmup/window 与工具策略冲突
   if (model !== "faux" && model !== "real") {
     const slash = model.indexOf("/");
     if (slash <= 0 || slash === model.length - 1) {
       throw new Error(`无效的 --model：${model}（期望 faux | real | <provider>/<model>）`);
     }
   }
+  if (warmup !== undefined && windowSize !== undefined && warmup >= windowSize) {
+    throw new Error(`--warmup 必须小于 --window（收到 warmup=${warmup}, window=${windowSize}）`);
+  }
+  parseReplayToolPolicy({ default: toolDefault ?? "mock", mock: mockTools ?? [], real: realTools ?? [] });
   const personas = parsePersonas(personaRaw);
   const dataset = resolveReplayDataset(dataSpec);
   const target = resolveReplayTarget({
@@ -354,7 +371,7 @@ async function handleRun(args: readonly string[]): Promise<number> {
     model,
     thinking,
     beats: beats ?? (dataset.kind !== "group" ? dataset.defaultBeats : undefined),
-    warmup: warmup ?? (dataset.kind !== "group" ? dataset.defaultWarmup : undefined),
+    ...(warmup !== undefined ? { warmup } : {}),
     window: windowSize,
     stepSeconds,
     toolDefault,
@@ -473,29 +490,47 @@ async function handleCancel(args: readonly string[]): Promise<number> {
   }
   const record = readJobWithLiveness(jobDir);
   if (record.supervisorPid && defaultCheckSupervisorProcess(record.supervisorPid, record.jobId)) {
+    const pid = record.supervisorPid;
     try {
-      process.kill(record.supervisorPid, "SIGTERM");
+      process.kill(pid, "SIGTERM");
     } catch {
       // ignore
     }
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && defaultCheckSupervisorProcess(pid, record.jobId)) {
+      await sleep(100);
+    }
+    if (defaultCheckSupervisorProcess(pid, record.jobId)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // ignore
+      }
+      await sleep(200);
+    }
   }
-  if (record.target === "macmini") {
+  const latest = readJobRecord(jobDir);
+  if (latest.target === "macmini") {
     await cancelRemoteMacminiJob(
-      record.jobId,
-      record.tasks.map((t) => t.slug),
-      { useLan: record.useLan },
+      latest.jobId,
+      latest.tasks.map((t) => t.slug),
+      { useLan: latest.useLan },
     );
   }
-  record.status = "cancelled";
-  record.finishedAt = Date.now();
-  for (const task of record.tasks) {
+  if (isTerminalJobStatus(latest.status) && latest.status !== "cancelled") {
+    console.log(`任务 ${jobId} 已进入终态 ${latest.status}，未覆盖。`);
+    return 0;
+  }
+  latest.status = "cancelled";
+  latest.finishedAt = latest.finishedAt ?? Date.now();
+  for (const task of latest.tasks) {
     if (task.status === "pending" || task.status === "running") {
       task.status = "cancelled";
-      task.finishedAt = record.finishedAt;
+      task.finishedAt = latest.finishedAt;
       task.error = "用户取消";
     }
   }
-  writeJobRecord(jobDir, record);
+  writeJobRecord(jobDir, latest);
   console.log(`已取消任务：${jobId}`);
   return 0;
 }

@@ -15,6 +15,7 @@ export function prepareSandboxModelConfig(opts: {
   runtimeConfigDir: string;
   fauxModelPort: number;
   thinking?: RoleThinkingLevel;
+  targetGroups?: readonly string[];
 }): { mode: "faux" | "real"; mainModelId: string; startFauxModel: boolean } {
   mkdirSync(opts.runtimeConfigDir, { recursive: true });
   const dstModels = join(opts.runtimeConfigDir, "models.json");
@@ -57,22 +58,53 @@ export function prepareSandboxModelConfig(opts: {
     providers?: Record<string, unknown>;
   };
 
+  const normalizeGroupKey = (g: string): string => {
+    const trimmed = g.trim();
+    return /^\d+$/.test(trimmed) ? `qq:group:${trimmed}` : trimmed;
+  };
+  const targetGroupKeys = opts.targetGroups && opts.targetGroups.length > 0
+    ? new Set(opts.targetGroups.map(normalizeGroupKey))
+    : undefined;
+
   let mainModelId = parsed.models?.main?.model ?? "unknown";
   if (rawMode !== "real") {
     const ref = resolveReplayModelRef(parsed, rawMode);
     parsed.models = parsed.models ?? {};
-    parsed.models.main = { provider: ref.provider, model: ref.model };
+    const prevMain = parsed.models.main;
+    const sameMain = prevMain?.provider === ref.provider && prevMain?.model === ref.model;
+    const preservedMainThinking = opts.thinking === undefined && sameMain ? prevMain?.thinking : undefined;
+    parsed.models.main = {
+      provider: ref.provider,
+      model: ref.model,
+      ...(preservedMainThinking !== undefined ? { thinking: preservedMainThinking } : {}),
+    };
     if (parsed.models.byGroup && typeof parsed.models.byGroup === "object") {
-      for (const [groupId, groupOverride] of Object.entries(parsed.models.byGroup)) {
-        if (groupOverride && typeof groupOverride === "object" && "main" in groupOverride) {
-          delete groupOverride.main;
+      if (targetGroupKeys) {
+        for (const groupKey of targetGroupKeys) {
+          const groupOverride = parsed.models.byGroup[groupKey];
+          if (groupOverride && typeof groupOverride === "object") {
+            const prevGMain = groupOverride.main as { provider?: string; model?: string; thinking?: RoleThinkingLevel } | undefined;
+            const sameG = prevGMain?.provider === ref.provider && prevGMain?.model === ref.model;
+            const preservedGThinking = opts.thinking === undefined && sameG ? prevGMain?.thinking : undefined;
+            groupOverride.main = {
+              provider: ref.provider,
+              model: ref.model,
+              ...(preservedGThinking !== undefined ? { thinking: preservedGThinking } : {}),
+            };
+          }
         }
-        if (!groupOverride || typeof groupOverride !== "object" || Object.keys(groupOverride).length === 0) {
-          delete parsed.models.byGroup[groupId];
+      } else {
+        for (const [groupId, groupOverride] of Object.entries(parsed.models.byGroup)) {
+          if (groupOverride && typeof groupOverride === "object" && "main" in groupOverride) {
+            delete groupOverride.main;
+          }
+          if (!groupOverride || typeof groupOverride !== "object" || Object.keys(groupOverride).length === 0) {
+            delete parsed.models.byGroup[groupId];
+          }
         }
-      }
-      if (Object.keys(parsed.models.byGroup).length === 0) {
-        delete parsed.models.byGroup;
+        if (Object.keys(parsed.models.byGroup).length === 0) {
+          delete parsed.models.byGroup;
+        }
       }
     }
     if (parsed.models.fallbacks && typeof parsed.models.fallbacks === "object") {
@@ -87,7 +119,8 @@ export function prepareSandboxModelConfig(opts: {
       parsed.models.main.thinking = opts.thinking;
     }
     if (parsed.models.byGroup && typeof parsed.models.byGroup === "object") {
-      for (const groupOverride of Object.values(parsed.models.byGroup)) {
+      for (const [groupId, groupOverride] of Object.entries(parsed.models.byGroup)) {
+        if (targetGroupKeys && !targetGroupKeys.has(groupId)) continue;
         if (groupOverride && typeof groupOverride === "object" && groupOverride.main && typeof groupOverride.main === "object") {
           (groupOverride.main as { thinking?: RoleThinkingLevel }).thinking = opts.thinking;
         }
@@ -120,6 +153,8 @@ export interface BuildIsolatedFishEnvOpts {
   explicitSandboxUrl?: string;
   explicitBrowserServerUrl?: string;
   explicitBrowserServerToken?: string;
+  explicitPiWorkerSidecarUrl?: string;
+  explicitPiWorkerSidecarToken?: string;
   replayEnabled?: boolean;
   replayManualBeats?: boolean;
   replayToolPolicyJson?: string;
@@ -160,6 +195,10 @@ export function buildIsolatedFishEnv(opts: BuildIsolatedFishEnvOpts): NodeJS.Pro
     SANDBOX_URL: opts.explicitSandboxUrl ?? "",
     BROWSER_SERVER_URL: opts.explicitBrowserServerUrl ?? "",
     BROWSER_SERVER_TOKEN: opts.explicitBrowserServerToken ?? "",
+    PI_WORKER_SIDECAR_URL: opts.explicitPiWorkerSidecarUrl ?? "",
+    PI_WORKER_SIDECAR_TOKEN: opts.explicitPiWorkerSidecarToken ?? "",
+    PI_WORKER_BRIDGE_PORT: "",
+    PI_WORKER_PORT: "",
     // Replay hooks & control plane
     ...(opts.replayEnabled ? { YUGANG_REPLAY: "1" } : {}),
     ...(opts.replayManualBeats ? { YUGANG_REPLAY_MANUAL_BEATS: "1" } : {}),
