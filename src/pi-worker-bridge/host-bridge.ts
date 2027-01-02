@@ -24,6 +24,7 @@ import {
   convertOpenAiToolsToPi,
   emitOpenAiCompletionFromMessage,
   sendJson,
+  streamOpenAiCompletion,
   usageEntryFromMessage,
 } from "./model-relay.ts";
 
@@ -71,6 +72,8 @@ interface ActiveJob {
   readonly tokenBuf: Buffer;
   readonly toolMap: Map<string, SubagentTool>;
   readonly usage: SubagentUsageEntry[];
+  readonly activeAborts: Set<AbortController>;
+  lockedCandidate?: WorkerBridgeCandidateModel;
   stepCounter: number;
   executedTool: boolean;
   revoked: boolean;
@@ -158,76 +161,131 @@ export async function startPiWorkerHostBridge(
     const { systemPrompt, messages } = convertOpenAiMessagesToPi(rawMessages);
     const tools = convertOpenAiToolsToPi(body.tools);
 
-    const refs = job.reg.candidates.map((c) => ({ provider: c.provider, modelId: c.id, candidate: c }));
-    if (refs.length === 0) {
+    const allRefs = job.reg.candidates.map((c) => ({ provider: c.provider, modelId: c.id, candidate: c }));
+    if (allRefs.length === 0) {
       sendJson(res, 502, { error: { message: "no_candidate_models" } });
       return;
     }
 
-    const selected = opts.modelCircuit
-      ? opts.modelCircuit.selectCandidates(refs)
-      : refs.map((ref) => ({ candidate: ref, isFallback: false, isHalfOpenProbe: false, probeToken: undefined, releaseProbe: () => {} }));
+    // 工具执行后锁定首次已生效模型；禁止中途跨模型跳变
+    const refs =
+      job.executedTool && job.lockedCandidate
+        ? allRefs.filter(
+            (r) =>
+              r.provider === job.lockedCandidate!.provider
+              && r.modelId === job.lockedCandidate!.id,
+          )
+        : allRefs;
+    const effectiveRefs = refs.length > 0 ? refs : allRefs.slice(0, 1);
 
-    // 严守 AGENTS.md §4：执行过任意工具后禁止 failover（只尝试首选候选）
+    const selected = opts.modelCircuit
+      ? opts.modelCircuit.selectCandidates(effectiveRefs)
+      : effectiveRefs.map((ref) => ({
+          candidate: ref,
+          isFallback: false,
+          isHalfOpenProbe: false,
+          probeToken: undefined,
+          releaseProbe: () => {},
+        }));
+
+    // 严守 AGENTS.md §4：执行过任意工具后禁止 failover（只尝试首选/已锁定候选）
     const attempts = job.executedTool ? selected.slice(0, 1) : selected;
     let lastError = "upstream_error";
 
-    for (const sel of attempts) {
-      const cand = sel.candidate.candidate;
-      const model = opts.models.getModel(cand.provider, cand.id);
-      if (!model) {
-        sel.releaseProbe();
-        lastError = `model_missing:${cand.provider}/${cand.id}`;
-        if (job.executedTool) break;
-        continue;
-      }
+    const reqAbort = new AbortController();
+    job.activeAborts.add(reqAbort);
+    const onClientClose = () => {
+      if (!res.writableEnded) reqAbort.abort("client_disconnected");
+    };
+    res.once("close", onClientClose);
+    const combinedSignal =
+      typeof AbortSignal.any === "function"
+        ? AbortSignal.any([job.reg.signal, reqAbort.signal])
+        : job.reg.signal;
 
-      try {
-        const eventStream = opts.models.streamSimple(
-          model as never,
-          { systemPrompt, messages, ...(tools ? { tools } : {}) } as never,
-          {
-            signal: job.reg.signal,
-            ...(cand.thinkingLevel ? { reasoning: cand.thinkingLevel } : {}),
-            ...(typeof body.max_tokens === "number" && body.max_tokens > 0 ? { maxTokens: body.max_tokens } : {}),
-          } as never,
-        );
-        const resultMsg = await (eventStream as unknown as { result(): Promise<AssistantMessage> }).result();
-        job.usage.push(usageEntryFromMessage(cand, resultMsg.usage));
+    try {
+      for (const sel of attempts) {
+        const cand = sel.candidate.candidate;
+        const model = opts.models.getModel(cand.provider, cand.id);
+        if (!model) {
+          sel.releaseProbe();
+          lastError = `model_missing:${cand.provider}/${cand.id}`;
+          if (job.executedTool) break;
+          continue;
+        }
 
-        if (resultMsg.stopReason === "error") {
-          const detail = safeErrorMessage(resultMsg.errorMessage ?? "upstream error", job.reg.extraSecrets);
+        const reasoning = cand.thinkingLevel === "off" ? undefined : cand.thinkingLevel;
+        let headersSent = false;
+        try {
+          const eventStream = opts.models.streamSimple(
+            model as never,
+            { systemPrompt, messages, ...(tools ? { tools } : {}) } as never,
+            {
+              signal: combinedSignal,
+              ...(reasoning !== undefined ? { reasoning } : {}),
+              ...(typeof body.max_tokens === "number" && body.max_tokens > 0 ? { maxTokens: body.max_tokens } : {}),
+            } as never,
+          );
+          const streamed = await streamOpenAiCompletion(res, stream, modelName, eventStream, () => {
+            headersSent = true;
+            if (!job.lockedCandidate) job.lockedCandidate = cand;
+          });
+          const resultMsg = streamed.msg;
+          job.usage.push(usageEntryFromMessage(cand, resultMsg.usage));
+
+          if (resultMsg.stopReason === "error") {
+            const detail = safeErrorMessage(resultMsg.errorMessage ?? "upstream error", job.reg.extraSecrets);
+            lastError = detail;
+            const classification = classifyFallbackError(detail, undefined, { aborted: combinedSignal.aborted });
+            opts.modelCircuit?.recordFailure(
+              { provider: cand.provider, modelId: cand.id },
+              classification,
+              sel.probeToken ? { probeToken: sel.probeToken } : undefined,
+            );
+            sel.releaseProbe();
+            if (headersSent) {
+              if (!res.writableEnded) res.end();
+              return;
+            }
+            if (job.executedTool || !classification.failover) break;
+            continue;
+          }
+
+          opts.modelCircuit?.recordSuccess({ provider: cand.provider, modelId: cand.id });
+          sel.releaseProbe();
+          if (!job.lockedCandidate) job.lockedCandidate = cand;
+          if (!streamed.headersSent) {
+            emitOpenAiCompletionFromMessage(res, stream, modelName, resultMsg);
+          }
+          return;
+        } catch (err) {
+          const detail = safeErrorMessage(err, job.reg.extraSecrets);
           lastError = detail;
-          const classification = classifyFallbackError(detail, undefined, { aborted: job.reg.signal.aborted });
+          const classification = classifyFallbackError(detail, undefined, { aborted: combinedSignal.aborted });
           opts.modelCircuit?.recordFailure(
             { provider: cand.provider, modelId: cand.id },
             classification,
             sel.probeToken ? { probeToken: sel.probeToken } : undefined,
           );
           sel.releaseProbe();
+          if (headersSent) {
+            if (!res.writableEnded) res.end();
+            return;
+          }
           if (job.executedTool || !classification.failover) break;
-          continue;
         }
-
-        opts.modelCircuit?.recordSuccess({ provider: cand.provider, modelId: cand.id });
-        sel.releaseProbe();
-        emitOpenAiCompletionFromMessage(res, stream, modelName, resultMsg);
-        return;
-      } catch (err) {
-        const detail = safeErrorMessage(err, job.reg.extraSecrets);
-        lastError = detail;
-        const classification = classifyFallbackError(detail, undefined, { aborted: job.reg.signal.aborted });
-        opts.modelCircuit?.recordFailure(
-          { provider: cand.provider, modelId: cand.id },
-          classification,
-          sel.probeToken ? { probeToken: sel.probeToken } : undefined,
-        );
-        sel.releaseProbe();
-        if (job.executedTool || !classification.failover) break;
       }
+    } finally {
+      res.removeListener("close", onClientClose);
+      job.activeAborts.delete(reqAbort);
+      for (const s of selected) s.releaseProbe();
     }
 
-    sendJson(res, 502, { error: { message: lastError } });
+    if (!res.headersSent) {
+      sendJson(res, 502, { error: { message: lastError } });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 
   async function handleRpc(
@@ -259,14 +317,16 @@ export async function startPiWorkerHostBridge(
     try {
       const result = await tool.execute(
         body.args && typeof body.args === "object" && !Array.isArray(body.args) ? body.args : {},
-        { signal: job.reg.signal, step: job.stepCounter },
+        { signal: job.reg.signal, step: job.stepCounter, supportsImage: true },
       );
       const response: BridgeRpcResponse = {
         ok: !result.isError,
-        text: result.text,
+        text: redactSecrets(result.text, job.reg.extraSecrets),
         ...(result.isError ? { isError: true } : {}),
         ...(result.stop ? { stop: true } : {}),
-        ...(result.terminalSummary !== undefined ? { terminalSummary: result.terminalSummary } : {}),
+        ...(result.terminalSummary !== undefined
+          ? { terminalSummary: redactSecrets(result.terminalSummary, job.reg.extraSecrets) }
+          : {}),
         ...(result.verifiedUrls ? { verifiedUrls: [...result.verifiedUrls] } : {}),
         ...(result.mediaPaths ? { mediaPaths: [...result.mediaPaths] } : {}),
         ...(result.images ? { images: result.images.map((i) => ({ data: i.data, mimeType: i.mimeType })) } : {}),
@@ -309,7 +369,18 @@ export async function startPiWorkerHostBridge(
     }
 
     if (req.method === "POST" && url.pathname.startsWith("/rpc/")) {
-      const toolName = decodeURIComponent(url.pathname.slice("/rpc/".length));
+      let toolName: string;
+      try {
+        toolName = decodeURIComponent(url.pathname.slice("/rpc/".length));
+      } catch {
+        sendJson(res, 400, {
+          ok: false,
+          text: "invalid_tool_path",
+          isError: true,
+          error: "invalid_tool_path",
+        } satisfies BridgeRpcResponse);
+        return;
+      }
       void handleRpc(job, toolName, req, res).catch((err) => {
         if (!res.headersSent) sendJson(res, 500, { ok: false, text: safeErrorMessage(err, job.reg.extraSecrets), isError: true, error: "internal_error" });
       });
@@ -352,6 +423,7 @@ export async function startPiWorkerHostBridge(
         tokenBuf: Buffer.from(token, "utf8"),
         toolMap,
         usage: [],
+        activeAborts: new Set<AbortController>(),
         stepCounter: 0,
         executedTool: false,
         revoked: false,
@@ -363,6 +435,8 @@ export async function startPiWorkerHostBridge(
         hasExecutedTool: () => active.executedTool,
         revoke: () => {
           active.revoked = true;
+          for (const ctrl of active.activeAborts) ctrl.abort("job_revoked");
+          active.activeAborts.clear();
           jobs.delete(reg.jobId);
         },
       };

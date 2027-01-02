@@ -26,6 +26,7 @@ export interface PiWorkerExecRequest {
   readonly maxSteps?: number;
   readonly timeoutMs?: number;
   readonly idleTimeoutMs?: number;
+  readonly chatlogRecent?: string;
   readonly envOverrides?: Readonly<Record<string, string>>;
 }
 
@@ -114,6 +115,12 @@ export function parsePiWorkerExecRequest(raw: unknown): PiWorkerExecRequest | { 
   const maxSteps = asPositiveInt(obj.maxSteps);
   const timeoutMs = asPositiveInt(obj.timeoutMs);
   const idleTimeoutMs = asPositiveInt(obj.idleTimeoutMs);
+  const chatlogRecent =
+    typeof obj.chatlogRecent === "string"
+    && obj.chatlogRecent.length > 0
+    && Buffer.byteLength(obj.chatlogRecent, "utf8") <= 256 * 1024
+      ? obj.chatlogRecent
+      : undefined;
 
   return {
     jobId,
@@ -130,5 +137,6 @@ export function parsePiWorkerExecRequest(raw: unknown): PiWorkerExecRequest | { 
     ...(maxSteps !== undefined ? { maxSteps } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+    ...(chatlogRecent ? { chatlogRecent } : {}),
   };
 }

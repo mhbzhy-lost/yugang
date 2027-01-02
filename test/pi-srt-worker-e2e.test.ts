@@ -276,11 +276,15 @@ setInterval(() => {}, 1000);
       assert.equal(inFlightLocks.size, 0);
 
       const childPid = Number(readFileSync(pidFile, "utf8").trim());
+      const killDeadline = Date.now() + 2000;
       let alive = true;
-      try {
-        process.kill(childPid, 0);
-      } catch {
-        alive = false;
+      while (alive && Date.now() < killDeadline) {
+        try {
+          process.kill(childPid, 0);
+          await new Promise((r) => setTimeout(r, 20));
+        } catch {
+          alive = false;
+        }
       }
       assert.equal(alive, false);
 

@@ -188,7 +188,13 @@ export async function startPiWorkerSidecarServer(
     }
 
     if (req.method === "POST" && url.pathname.startsWith("/cancel/")) {
-      const jobId = decodeURIComponent(url.pathname.slice("/cancel/".length));
+      let jobId: string;
+      try {
+        jobId = decodeURIComponent(url.pathname.slice("/cancel/".length));
+      } catch {
+        sendJson(res, 400, { error: "invalid_job_id" });
+        return;
+      }
       if (!isSafeJobId(jobId)) {
         sendJson(res, 400, { error: "invalid_job_id" });
         return;
