@@ -376,7 +376,9 @@ async function handleRun(args: readonly string[], deps?: ReplayOrchestratorCliDe
     model,
     thinking,
     beats: beats ?? (dataset.kind !== "group" ? dataset.defaultBeats : undefined),
-    ...(warmup !== undefined ? { warmup } : {}),
+    ...((warmup ?? (dataset.kind !== "group" ? dataset.defaultWarmup : undefined)) !== undefined
+      ? { warmup: warmup ?? (dataset.kind !== "group" ? dataset.defaultWarmup : undefined) }
+      : {}),
     window: windowSize,
     stepSeconds,
     toolDefault,

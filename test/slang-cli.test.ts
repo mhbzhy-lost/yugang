@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { runSlangCli as runSlangCliInProcess, type SlangCliContext } from "../scripts/slang.ts";
@@ -44,18 +44,24 @@ function buildSlangContext(
   outLines: string[],
   errLines: string[],
 ): SlangCliContext {
-  const repoRoot = envOverrides.YUGANG_ROOT ?? ROOT;
-  const dataHome = envOverrides.YUGANG_HOME ?? join(repoRoot, "var");
-  const slangDbPath = envOverrides.SLANG_DB_PATH ?? join(dataHome, "slang.db");
-  const syncLogPath = envOverrides.SLANG_SYNC_LOG_PATH ?? join(dataHome, "slang-sync.jsonl");
-  const promptRoot = envOverrides.PROMPT_ROOT ?? join(repoRoot, "prompt");
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [k, v] of Object.entries(envOverrides)) {
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
+  const repoRoot = resolve(env.YUGANG_ROOT ?? ROOT);
+  const defaultDataHome =
+    envOverrides.YUGANG_ROOT !== undefined
+      ? join(repoRoot, "var")
+      : join(WORK, "isolated-var");
+  const dataHome = resolve(env.YUGANG_HOME ?? defaultDataHome);
+  const slangDbPath = resolve(env.SLANG_DB_PATH ?? join(dataHome, "slang.db"));
+  const syncLogPath = resolve(env.SLANG_SYNC_LOG_PATH ?? join(dataHome, "slang-sync.jsonl"));
+  const promptRoot = resolve(env.PROMPT_ROOT ?? join(repoRoot, "prompt"));
+  const agentsRoot = resolve(env.AGENTS_ROOT ?? join(repoRoot, "agents"));
+  const fishConfigPath = resolve(env.YUGANG_FISH_CONFIG ?? join(repoRoot, "fish.config.json"));
   return {
-    paths: { repoRoot, dataHome, slangDbPath, syncLogPath, promptRoot },
+    paths: { repoRoot, dataHome, slangDbPath, syncLogPath, promptRoot, agentsRoot, fishConfigPath },
     env,
     stdout: (line) => outLines.push(line),
     stderr: (line) => errLines.push(line),

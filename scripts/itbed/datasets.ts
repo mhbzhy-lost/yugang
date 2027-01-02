@@ -63,6 +63,14 @@ const PRESET_DATASETS: readonly PresetDatasetEntry[] = Object.freeze([
     defaultWarmup: 0,
     description: "薄 Router 路由分流黄金集",
   },
+  {
+    name: "curfew-gap-smoke",
+    aliases: ["curfew"],
+    relPath: "scripts/itbed/datasets/curfew-gap-smoke.jsonl",
+    defaultBeats: 2,
+    defaultWarmup: 1,
+    description: "凌晨宵禁窗口 + 跨预热引用 + 2h 间隔防自动冲刷冒烟集",
+  },
 ]);
 
 export function parseReplayThinking(raw: string): RoleThinkingLevel {

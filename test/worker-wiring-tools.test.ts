@@ -334,13 +334,37 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
       { status: 200, headers: { "content-type": "application/json" } },
     )) as typeof fetch;
 
+  let connectHits = 0;
+  const heldConnectSockets: import("node:stream").Duplex[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushHeldConnects = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+    while (heldConnectSockets.length > 0) {
+      const sock = heldConnectSockets.pop()!;
+      try {
+        sock.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+        sock.end();
+      } catch {
+        sock.destroy();
+      }
+    }
+  };
   const proxyServer = createServer((_req, res) => {
     res.writeHead(502);
     res.end("bad gateway");
   });
   proxyServer.on("connect", (_req, clientSocket) => {
-    clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-    clientSocket.end();
+    connectHits += 1;
+    heldConnectSockets.push(clientSocket);
+    if (heldConnectSockets.length >= 5) {
+      flushHeldConnects();
+    } else if (!flushTimer) {
+      flushTimer = setTimeout(flushHeldConnects, 400);
+      flushTimer.unref();
+    }
   });
   await new Promise<void>((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
   const proxyPort = (proxyServer.address() as AddressInfo).port;
@@ -417,12 +441,18 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
     }
     assert.equal(slangCalls, 5);
 
-    // x_search: 通过直拉推文链接避开外网 proxy 配置，验证第 4、5 次绝不报额度拒绝（x_search_used）
-    for (let i = 1; i <= 5; i += 1) {
-      const xRes = await xSearch.execute({ query: `https://x.com/tester/status/${1000000000 + i}` } as never, ctx);
-      assert.doesNotMatch(xRes.text, /x_search_used|搜满|上限|额度/, `x_search #${i} hit quota limit: ${xRes.text}`);
+    // x_search: 并发发起 5 次直拉（在 settle 前使 inFlight 达到 5），若 unlimitedQuotas 未生效第 4、5 次必在入代理前报 x_search_used
+    const xResults = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) =>
+        xSearch.execute({ query: `https://x.com/tester/status/${1000000001 + idx}` } as never, ctx),
+      ),
+    );
+    for (const [idx, xRes] of xResults.entries()) {
+      assert.doesNotMatch(xRes.text, /x_search_used|搜满|上限|额度/, `x_search #${idx + 1} hit quota limit: ${xRes.text}`);
     }
+    assert.equal(connectHits, 5, "5 次并发 x_search 调用必须全部越过额度闸到达代理");
   } finally {
+    flushHeldConnects();
     globalThis.fetch = prevFetch;
     proxyServer.closeAllConnections?.();
     await new Promise<void>((resolve) => proxyServer.close(() => resolve()));

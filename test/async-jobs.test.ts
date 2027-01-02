@@ -1102,8 +1102,7 @@ test("集成·停机：stopAsyncJobs 中止在途、零回注；停机后迟到 
   trackSubmits(conv);
   const before = submitLog.length;
   const job = runtime.asyncJobs.enqueue({ chatKey: "qq:group:111", kind: "browser", brief: "逛网页" });
-  await runtime.asyncJobs.stop(30);
-  await runtime.stopAsyncJobs();
+  await runtime.stopAsyncJobs(30);
   assert.equal(job.signal.aborted, true);
   assert.equal(runtime.asyncJobs.inflightCount(), 0);
   await job.settle(outcome("ok", "迟到结果", [], USAGE), "inject");

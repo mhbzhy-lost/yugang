@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { loadFishModels, type EmbeddingModelConfig } from "../src/model/config.ts";
 import { assertModelExists, createFishModels } from "../src/model/models.ts";
-import { DATA_HOME, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
+import { AGENTS_ROOT, DATA_HOME, FISH_CONFIG_PATH, PROMPT_ROOT, REPO_ROOT, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import {
   createEmbeddingClient,
@@ -75,6 +75,8 @@ export interface SlangCliContext {
     readonly slangDbPath: string;
     readonly syncLogPath: string;
     readonly promptRoot: string;
+    readonly agentsRoot?: string;
+    readonly fishConfigPath?: string;
   };
   readonly env?: NodeJS.ProcessEnv;
   readonly stdout?: (line: string) => void;
@@ -82,22 +84,60 @@ export interface SlangCliContext {
 }
 
 interface ResolvedSlangCliContext {
-  readonly paths: SlangCliContext["paths"];
+  readonly paths: {
+    readonly repoRoot: string;
+    readonly dataHome: string;
+    readonly slangDbPath: string;
+    readonly syncLogPath: string;
+    readonly promptRoot: string;
+    readonly agentsRoot: string;
+    readonly fishConfigPath: string;
+  };
   readonly env: NodeJS.ProcessEnv;
   readonly stdout: (line: string) => void;
   readonly stderr: (line: string) => void;
 }
 
 function resolveSlangCliContext(ctx?: Partial<SlangCliContext>): ResolvedSlangCliContext {
-  return {
-    paths: ctx?.paths ?? {
+  const env = ctx?.env ?? process.env;
+  let paths: ResolvedSlangCliContext["paths"];
+  if (ctx?.paths) {
+    const repoRoot = resolve(ctx.paths.repoRoot);
+    paths = {
+      repoRoot,
+      dataHome: resolve(ctx.paths.dataHome),
+      slangDbPath: resolve(ctx.paths.slangDbPath),
+      syncLogPath: resolve(ctx.paths.syncLogPath),
+      promptRoot: resolve(ctx.paths.promptRoot),
+      agentsRoot: resolve(ctx.paths.agentsRoot ?? env.AGENTS_ROOT ?? join(repoRoot, "agents")),
+      fishConfigPath: resolve(ctx.paths.fishConfigPath ?? env.YUGANG_FISH_CONFIG ?? join(repoRoot, "fish.config.json")),
+    };
+  } else if (ctx?.env) {
+    const repoRoot = resolve(env.YUGANG_ROOT ?? REPO_ROOT);
+    const dataHome = resolve(env.YUGANG_HOME ?? join(repoRoot, "var"));
+    paths = {
+      repoRoot,
+      dataHome,
+      slangDbPath: resolve(env.SLANG_DB_PATH ?? join(dataHome, "slang.db")),
+      syncLogPath: resolve(env.SLANG_SYNC_LOG_PATH ?? join(dataHome, "slang-sync.jsonl")),
+      promptRoot: resolve(env.PROMPT_ROOT ?? join(repoRoot, "prompt")),
+      agentsRoot: resolve(env.AGENTS_ROOT ?? join(repoRoot, "agents")),
+      fishConfigPath: resolve(env.YUGANG_FISH_CONFIG ?? join(repoRoot, "fish.config.json")),
+    };
+  } else {
+    paths = {
       repoRoot: REPO_ROOT,
       dataHome: DATA_HOME,
       slangDbPath: SLANG_DB_PATH,
       syncLogPath: SLANG_SYNC_LOG_PATH,
       promptRoot: PROMPT_ROOT,
-    },
-    env: ctx?.env ?? process.env,
+      agentsRoot: AGENTS_ROOT,
+      fishConfigPath: FISH_CONFIG_PATH,
+    };
+  }
+  return {
+    paths,
+    env,
     stdout: ctx?.stdout ?? ((line) => console.log(line)),
     stderr: ctx?.stderr ?? ((line) => console.error(line)),
   };
@@ -112,7 +152,7 @@ function loadModelsForCtx(ctx: ResolvedSlangCliContext) {
 
 function loadConfigForCtx(ctx: ResolvedSlangCliContext) {
   return loadFishConfig({
-    path: join(ctx.paths.repoRoot, "fish.config.json"),
+    path: ctx.paths.fishConfigPath,
   });
 }
 
@@ -398,7 +438,7 @@ async function cmdSearch(args: readonly string[], ctx: ResolvedSlangCliContext):
 
 async function cmdSync(ctx: ResolvedSlangCliContext): Promise<number> {
   const selection = loadModelsForCtx(ctx);
-  const prompts = loadPrompts(ctx.paths.promptRoot);
+  const prompts = loadPrompts(ctx.paths.promptRoot, ctx.paths.agentsRoot);
   const slangConfig = loadConfigForCtx(ctx).config.slang;
   const usage = createUsageLedger(join(ctx.paths.dataHome, "usage"));
   const tokens = createEmptyTokenSummary();
@@ -570,7 +610,7 @@ async function cmdImportChime(args: readonly string[], ctx: ResolvedSlangCliCont
   }
   ctx.stdout(`数据集就绪：${dataset.length} 条（去重后），来源 ${source}`);
 
-  const prompts = loadPrompts(ctx.paths.promptRoot);
+  const prompts = loadPrompts(ctx.paths.promptRoot, ctx.paths.agentsRoot);
   const enrichBatch = skipLlm ? undefined : createMainExtractJson(ctx);
   let embedder: EmbeddingClient | undefined;
   if (!noEmbed) {
@@ -614,7 +654,7 @@ async function cmdImportMoegirl(args: readonly string[], ctx: ResolvedSlangCliCo
   const categories = splitCsv(flagValue(args, "--categories"));
   const api = flagValue(args, "--api");
 
-  const prompts = loadPrompts(ctx.paths.promptRoot);
+  const prompts = loadPrompts(ctx.paths.promptRoot, ctx.paths.agentsRoot);
   const enrichBatch = skipLlm ? undefined : createMainExtractJson(ctx);
   let embedder: EmbeddingClient | undefined;
   if (!noEmbed) {
@@ -883,7 +923,7 @@ async function cmdReEnrichBroken(args: readonly string[], ctx: ResolvedSlangCliC
     let failedBatches = 0;
     let vectorized = 0;
     if (selected.length > 0) {
-      const prompts = loadPrompts(ctx.paths.promptRoot);
+      const prompts = loadPrompts(ctx.paths.promptRoot, ctx.paths.agentsRoot);
       const enrichBatch = createMainExtractJson(ctx);
       let embedder: EmbeddingClient | undefined;
       if (!noEmbed) {

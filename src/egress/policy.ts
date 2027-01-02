@@ -544,8 +544,8 @@ function maskUrls(text: string): string {
 
 /** 经典 DP，使用 Uint32Array 防超长输入溢出，达到 stopAt 立即早退。 */
 export function longestCommonSubstring(a: string, b: string, stopAt?: number): number {
-  if (a.length === 0 || b.length === 0) return 0;
-  if (a === b) return stopAt !== undefined ? Math.min(a.length, stopAt) : a.length;
+  if (a.length === 0 || b.length === 0 || (stopAt !== undefined && stopAt <= 0)) return 0;
+  if (a === b) return stopAt !== undefined && Number.isFinite(stopAt) ? Math.min(a.length, stopAt) : a.length;
   let prev = new Uint32Array(b.length + 1);
   let cur = new Uint32Array(b.length + 1);
   let best = 0;

@@ -145,6 +145,9 @@ test("longestCommonSubstring 支持早退与超长输入不溢出，validateMedi
   const big = "x".repeat(70_000);
   assert.equal(longestCommonSubstring(big, big), 70_000);
   assert.equal(longestCommonSubstring(big, big, 24), 24);
+  assert.equal(longestCommonSubstring("abc", "abc", 0), 0);
+  assert.equal(longestCommonSubstring("abc", "abc", -1), 0);
+  assert.equal(longestCommonSubstring("abc", "abc", Number.NaN), 3);
   assert.equal(longestCommonSubstring("前缀" + "a".repeat(200), "后缀" + "a".repeat(200), 24), 24);
   assert.equal(longestCommonSubstring("a".repeat(200), "a".repeat(200), 24), 24);
 
