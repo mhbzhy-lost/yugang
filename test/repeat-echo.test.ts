@@ -267,6 +267,10 @@ function makeRig(opts: { repeatEcho?: boolean; delayMs?: number } = {}) {
     shards,
     setRepeatEcho: (value: boolean) => { config = { repeatEcho: value }; },
     echoPayloads: () => enqueued.filter((entry) => String(entry.payload.key ?? "").startsWith("repeat-echo:")),
+    dispose: () => {
+      pipeline.repeatEcho.dispose();
+      pipeline.debouncer.dropAll();
+    },
   };
 }
 
@@ -299,7 +303,7 @@ test("端到端：相邻同文经 fish.enqueue 出站（quote:false、无 record
   assert.equal("recordTranscript" in echoes[0]!.payload, false, "机械复读绝不写 transcript");
   assert.equal(echoes[0]!.conversationId, "conv-1");
   assert.deepEqual(rig.shards.map((item) => item.text), ["草", "草"], "零侵入：自由拍收集逻辑不受影响");
-  rig.pipeline.repeatEcho.dispose();
+  rig.dispose();
 });
 
 test("端到端：热配置 repeatEcho:false 关闭生效", async () => {
@@ -307,7 +311,7 @@ test("端到端：热配置 repeatEcho:false 关闭生效", async () => {
   await runChain(rig.pipeline, groupMsg("20001", "草"));
   await runChain(rig.pipeline, groupMsg("20002", "草"));
   assert.equal(rig.echoPayloads().length, 0);
-  rig.pipeline.repeatEcho.dispose();
+  rig.dispose();
 });
 
 test("端到端：命令命中正确打断相邻（草 → /help → 草 不触发）", async () => {
@@ -316,7 +320,7 @@ test("端到端：命令命中正确打断相邻（草 → /help → 草 不触�
   await runChain(rig.pipeline, groupMsg(MASTER, "/help"));
   await runChain(rig.pipeline, groupMsg("20002", "草"));
   assert.equal(rig.echoPayloads().length, 0, "命令必须打断相邻 streak");
-  rig.pipeline.repeatEcho.dispose();
+  rig.dispose();
 });
 
 test("端到端：@ 必答拍打断相邻", async () => {
@@ -325,37 +329,37 @@ test("端到端：@ 必答拍打断相邻", async () => {
   await runChain(rig.pipeline, groupMsg("20003", "@鱼 在吗", { mentionsBot: true }));
   await runChain(rig.pipeline, groupMsg("20002", "草"));
   assert.equal(rig.echoPayloads().length, 0);
-  rig.pipeline.repeatEcho.dispose();
+  rig.dispose();
 });
 
 test("端到端：延迟发送——刚触发不出站，到期后精确 1 次，等待窗口内第 3/4 条不重复调度", async () => {
-  const rig = makeRig({ delayMs: 40 });
+  const rig = makeRig({ delayMs: 15 });
   await runChain(rig.pipeline, groupMsg("20001", "草"));
   await runChain(rig.pipeline, groupMsg("20002", "草"));
   assert.equal(rig.echoPayloads().length, 0, "延迟窗口内不得出站");
   await runChain(rig.pipeline, groupMsg("20003", "草"));
   await runChain(rig.pipeline, groupMsg("20004", "草"));
-  await sleep(120);
+  await sleep(45);
   assert.equal(rig.echoPayloads().length, 1, "到期后精确出站 1 次");
   assert.deepEqual(rig.echoPayloads()[0]!.payload.items, ["草"]);
-  rig.pipeline.repeatEcho.dispose();
+  rig.dispose();
 });
 
 test("端到端：延迟等待期间热关 → 取消出站", async () => {
-  const rig = makeRig({ delayMs: 40 });
+  const rig = makeRig({ delayMs: 15 });
   await runChain(rig.pipeline, groupMsg("20001", "草"));
   await runChain(rig.pipeline, groupMsg("20002", "草"));
   rig.setRepeatEcho(false);
-  await sleep(120);
+  await sleep(45);
   assert.equal(rig.echoPayloads().length, 0, "等待期间热关必须取消");
-  rig.pipeline.repeatEcho.dispose();
+  rig.dispose();
 });
 
 test("端到端：dispose 清掉待发定时器（不挂进程）", async () => {
-  const rig = makeRig({ delayMs: 40 });
+  const rig = makeRig({ delayMs: 15 });
   await runChain(rig.pipeline, groupMsg("20001", "草"));
   await runChain(rig.pipeline, groupMsg("20002", "草"));
-  rig.pipeline.repeatEcho.dispose();
-  await sleep(120);
+  rig.dispose();
+  await sleep(45);
   assert.equal(rig.echoPayloads().length, 0);
 });

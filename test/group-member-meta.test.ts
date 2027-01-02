@@ -891,15 +891,19 @@ test("pipeline：resolve 返回 undefined / 抛错 / 未配置 → 不补齐、�
 
 test("pipeline：debounce 路径（@ 轮进 15 秒窗口）的 burst 也带上身份与头衔", async () => {
   const rig = makeRig({ resolveGroupSenderMeta: () => ({ role: "admin", title: "谷孝子" }) });
-  // @鱼 → gate 判为必答（非 free_pass）→ groupWindowStage 进 debouncer.push
-  const msg = groupMsg({ mentionsBot: true, text: "@鱼 在吗" });
-  await rig.run(msg, "window");
-  assert.equal(rig.shards.length, 0, "@ 轮不进 shard");
-  const burst = rig.pipeline.debouncer.pending(CHAT, "20002");
-  assert.ok(burst, "应在 debounce 窗口里");
-  assert.equal(burst?.messages[0]?.senderRole, "admin");
-  assert.equal(burst?.messages[0]?.senderTitle, "谷孝子");
-  assert.equal(burst?.anchor.senderRole, "admin", "anchor 是原始 msg，同样已被补齐");
+  try {
+    // @鱼 → gate 判为必答（非 free_pass）→ groupWindowStage 进 debouncer.push
+    const msg = groupMsg({ mentionsBot: true, text: "@鱼 在吗" });
+    await rig.run(msg, "window");
+    assert.equal(rig.shards.length, 0, "@ 轮不进 shard");
+    const burst = rig.pipeline.debouncer.pending(CHAT, "20002");
+    assert.ok(burst, "应在 debounce 窗口里");
+    assert.equal(burst?.messages[0]?.senderRole, "admin");
+    assert.equal(burst?.messages[0]?.senderTitle, "谷孝子");
+    assert.equal(burst?.anchor.senderRole, "admin", "anchor 是原始 msg，同样已被补齐");
+  } finally {
+    rig.pipeline.debouncer.dropAll();
+  }
 });
 
 // ───────────────────────── prompt 文案与装配守卫 ─────────────────────────

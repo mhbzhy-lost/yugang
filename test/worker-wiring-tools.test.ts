@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { createProductionWorkerToolset } from "../src/app/worker-wiring-tools.ts";
 import { createHarnessRemindStore, createRuntimeToolsetDeps } from "../src/app/worker-wiring-runtime.ts";
@@ -332,6 +334,18 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
       { status: 200, headers: { "content-type": "application/json" } },
     )) as typeof fetch;
 
+  const proxyServer = createServer((_req, res) => {
+    res.writeHead(502);
+    res.end("bad gateway");
+  });
+  proxyServer.on("connect", (_req, clientSocket) => {
+    clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    clientSocket.end();
+  });
+  await new Promise<void>((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+  const proxyPort = (proxyServer.address() as AddressInfo).port;
+  const xSearchProxy = `http://127.0.0.1:${proxyPort}`;
+
   try {
     const policy = resolveWorkerPolicy({
       kind: "group",
@@ -353,6 +367,7 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
         mediaRoot: "/tmp/m",
         toolPackage: stubToolPackage({
           searchKey: "test-key",
+          xSearchProxy,
           geminiSearch: { apiKey: "g-key", baseUrl: "https://example.invalid/v1beta", model: "gemini" },
           slangEnabled: () => true,
           slangLookup: async () => {
@@ -409,6 +424,8 @@ test("createProductionWorkerToolset: search / bili_search / x_search / slang_loo
     }
   } finally {
     globalThis.fetch = prevFetch;
+    proxyServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
   }
 });
 

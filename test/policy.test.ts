@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -144,7 +144,15 @@ test("absorbSecrets 感知 headId 换页重置游标、截断 thinking 且支持
 test("longestCommonSubstring 支持早退与超长输入不溢出，validateMedia 只读文件头 16B", () => {
   const big = "x".repeat(70_000);
   assert.equal(longestCommonSubstring(big, big), 70_000);
+  assert.equal(longestCommonSubstring(big, big, 24), 24);
+  assert.equal(longestCommonSubstring("前缀" + "a".repeat(200), "后缀" + "a".repeat(200), 24), 24);
   assert.equal(longestCommonSubstring("a".repeat(200), "a".repeat(200), 24), 24);
+
+  const policySrc = readFileSync(new URL("../src/egress/policy.ts", import.meta.url), "utf8");
+  const lcsStart = policySrc.indexOf("export function longestCommonSubstring(");
+  const lcsBody = policySrc.slice(lcsStart, policySrc.indexOf("\nconst DUPLICATE_CONTAIN_MIN_CHARS", lcsStart));
+  assert.match(lcsBody, /new Uint32Array\(/, "longestCommonSubstring 必须使用 Uint32Array 防超长输入溢出");
+  assert.doesNotMatch(lcsBody, /Uint16Array/, "longestCommonSubstring 不得退回 Uint16Array");
 
   const root = mkdtempSync(join(tmpdir(), "yg-head-"));
   const file = join(root, "big.png");
