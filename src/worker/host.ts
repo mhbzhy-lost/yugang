@@ -142,12 +142,17 @@ export async function executeWorkerTurn(
     if (input.deliveryMode === "direct") {
       await input.onAccepted?.();
       if (deps.enqueueOutbox) {
-        await deps.enqueueOutbox({
-          chatKey: input.chatKey,
-          kind: "text",
-          text: renderPromptMessage(undefined, "worker_task_started", {}),
-          ...(startMentions ? { mentions: startMentions } : {}),
-        } as never);
+        const startedText = renderPromptMessage(undefined, "worker_task_started", {});
+        try {
+          await deps.enqueueOutbox({
+            chatKey: input.chatKey,
+            kind: "text",
+            text: startedText,
+            ...(startMentions ? { mentions: startMentions } : {}),
+          } as never);
+        } catch {
+          // 开工回执失败不阻塞主任务执行
+        }
       }
     }
 
