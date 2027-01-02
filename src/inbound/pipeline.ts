@@ -252,11 +252,16 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     if (platform !== "qq") return false;
     return fishConfig().config.privateWhitelist.includes(userId);
   };
+  const isIgnoredGroupUser = (platform: string, userId: string): boolean => {
+    if (platform !== "qq") return false;
+    return fishConfig().config.ignoredUsers?.includes(userId) === true;
+  };
 
   const gate = createGate({
     masters,
     groupsByPlatform,
     isWhitelistedPrivate,
+    isIgnoredGroupUser,
   });
 
   const localDrawStore = new LocalDrawSessionStore();
@@ -511,7 +516,7 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
     mctx.decision = decision;
 
     if (!decision.enter) {
-      if (isGroupChatKey(msg.chatKey) && (repeatEcho.interrupt(msg.chatKey), debouncer.pending(msg.chatKey, msg.userId))) {
+      if (isGroupChatKey(msg.chatKey) && (repeatEcho.interrupt(msg.chatKey), decision.reason !== "ignored_user" && debouncer.pending(msg.chatKey, msg.userId))) {
         debouncer.push({
           msg,
           text: mctx.burstText,

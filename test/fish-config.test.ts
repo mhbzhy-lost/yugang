@@ -140,3 +140,13 @@ test("repeatEcho：缺省 true，true/false 原样生效，非布尔拦截并回
     assert.ok(problems.some((p) => p.includes("repeatEcho")), `${JSON.stringify(bad)}: ${problems.join(";")}`);
   }
 });
+
+test("ignoredUsers：缺省 []，纯数字 QQ 号去重保留顺序，非法项告警并忽略", () => {
+  assert.deepEqual(loadWith({}).config.ignoredUsers, []);
+  const ok = loadWith({ ignoredUsers: ["3984152511", 1066598141, "3984152511", "bad-id"] });
+  assert.deepEqual(ok.config.ignoredUsers, ["3984152511", "1066598141"]);
+  assert.ok(ok.problems.some((p) => p.includes("ignoredUsers")));
+  const bad = loadWith({ ignoredUsers: "3984152511" });
+  assert.deepEqual(bad.config.ignoredUsers, []);
+  assert.ok(bad.problems.some((p) => p.includes("ignoredUsers")));
+});

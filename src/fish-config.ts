@@ -417,7 +417,7 @@ export interface FishConfig {
   /** 周报发到哪个群；空 = 不发。 */
   weeklyGroupId?: string;
   /** 允许私聊的非主人 QQ 号白名单（热生效，缺省 []）；仅放行基础聊天与有限自控命令，绝不提权为主人。 */
-  privateWhitelist: string[]; repeatEcho?: boolean;
+  privateWhitelist: string[]; ignoredUsers: string[]; repeatEcho?: boolean;
 }
 
 export interface ConfigLoadResult {
@@ -590,9 +590,9 @@ export function isStyleGuardModel(
 
 const PRIVATE_WHITELIST_ID_RE = /^[1-9][0-9]{0,23}$/;
 
-export function checkPrivateWhitelist(raw: unknown): FieldCheck {
+function checkQqIdList(raw: unknown, field: string): FieldCheck {
   if (!Array.isArray(raw)) {
-    return { ok: false, reason: "privateWhitelist 必须是 QQ 号字符串数组" };
+    return { ok: false, reason: `${field} 必须是 QQ 号字符串数组` };
   }
   if (raw.length === 0) return { ok: true, value: [] };
   const valid: string[] = [];
@@ -600,12 +600,12 @@ export function checkPrivateWhitelist(raw: unknown): FieldCheck {
   const problems: string[] = [];
   for (const item of raw) {
     if (typeof item !== "string" && typeof item !== "number") {
-      problems.push(`privateWhitelist 含非法项（${String(item)}），已忽略`);
+      problems.push(`${field} 含非法项（${String(item)}），已忽略`);
       continue;
     }
     const trimmed = String(item).trim();
     if (!PRIVATE_WHITELIST_ID_RE.test(trimmed)) {
-      problems.push(`privateWhitelist 含非法 QQ 号「${String(item)}」（仅支持纯数字），已忽略`);
+      problems.push(`${field} 含非法 QQ 号「${String(item)}」（仅支持纯数字），已忽略`);
       continue;
     }
     if (!seen.has(trimmed)) {
@@ -614,9 +614,17 @@ export function checkPrivateWhitelist(raw: unknown): FieldCheck {
     }
   }
   if (valid.length === 0) {
-    return { ok: false, reason: "privateWhitelist 全部项非法（仅支持纯数字 QQ 号）" };
+    return { ok: false, reason: `${field} 全部项非法（仅支持纯数字 QQ 号）` };
   }
   return { ok: true, value: valid, ...(problems.length > 0 ? { problems } : {}) };
+}
+
+export function checkPrivateWhitelist(raw: unknown): FieldCheck {
+  return checkQqIdList(raw, "privateWhitelist");
+}
+
+export function checkIgnoredUsers(raw: unknown): FieldCheck {
+  return checkQqIdList(raw, "ignoredUsers");
 }
 
 /** drawRemote 的局部覆盖（checkSoftObjectBlock 的解析中间态）：只有写到的字段才有值。 */
@@ -1332,7 +1340,7 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "voices", effect: "hot", check: checkVoices },
   { name: "voiceHotFix", effect: "hot", check: (raw) => checkHotFix(raw, "voiceHotFix") },
   { name: "weeklyGroupId", effect: "hot", check: checkBySchema(GROUP_ID_SCHEMA, "weeklyGroupId 必须是群号（纯数字）", { preprocess: trimStringInput }) },
-  { name: "privateWhitelist", effect: "hot", check: checkPrivateWhitelist }, { name: "repeatEcho", effect: "hot", check: boolCheck("repeatEcho 必须是 true/false") },
+  { name: "privateWhitelist", effect: "hot", check: checkPrivateWhitelist }, { name: "ignoredUsers", effect: "hot", check: checkIgnoredUsers }, { name: "repeatEcho", effect: "hot", check: boolCheck("repeatEcho 必须是 true/false") },
 ];
 
 function parseFile(raw: unknown, problems: string[]): Partial<FishConfig> {
@@ -1420,7 +1428,7 @@ const DEFAULTS: FishConfig = {
   browserEnabled: false,
   browserMaxSteps: 12,
   browserMaxPerRound: 2,
-  privateWhitelist: [], repeatEcho: true,
+  privateWhitelist: [], ignoredUsers: [], repeatEcho: true,
 };
 
 /** 读一次（不缓存），供热加载与启动各取所需。 */

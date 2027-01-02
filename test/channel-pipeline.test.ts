@@ -218,3 +218,27 @@ test("src/channel/ 零 ../qq/ 导入（严格单向依赖）", () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+test("createGate：ignoredUsers 命中发送者在群聊普通消息与 @ 均返回 ignored_user，不影响私聊与未命中者", async () => {
+  const gate = createGate({
+    masters: { qq: "10001" },
+    groupsByPlatform: { qq: ["659976571"] },
+    isIgnoredGroupUser: (platform, userId) => platform === "qq" && userId === "3984152511",
+  });
+  assert.deepEqual(
+    await gate.decide({ msg: { chatKey: "qq:group:659976571", userId: "3984152511", mentionsBot: false } }),
+    { enter: false, reason: "ignored_user" },
+  );
+  assert.deepEqual(
+    await gate.decide({ msg: { chatKey: "qq:group:659976571", userId: "3984152511", mentionsBot: true } }),
+    { enter: false, reason: "ignored_user" },
+  );
+  assert.deepEqual(
+    await gate.decide({ msg: { chatKey: "qq:group:659976571", userId: "10002", mentionsBot: false } }),
+    { enter: true, reason: "free_pass" },
+  );
+  assert.deepEqual(
+    await gate.decide({ msg: { chatKey: "qq:private:10001", userId: "10001", mentionsBot: false } }),
+    { enter: true, reason: "private" },
+  );
+});

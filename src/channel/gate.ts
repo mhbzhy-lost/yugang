@@ -23,6 +23,7 @@ export type GroupsByPlatform = Partial<Record<PlatformId, readonly string[]>>;
 /** 闸只读这几项；QQ 的 IncomingMessage 与平台无关的 ChannelMessage 都结构化满足。 */
 export interface GateMessage {
   chatKey: string;
+  userId?: string;
   groupId?: string | number;
   mentionsBot: boolean;
   repliedForward?: boolean;
@@ -35,6 +36,8 @@ export interface GateOptions {
   groupsByPlatform: GroupsByPlatform;
   /** 可选：非主人私聊白名单动态判定（热配置现读，绝不提权为主人）。 */
   isWhitelistedPrivate?: (platform: PlatformId, userId: string) => boolean;
+  /** 可选：群聊忽略发送者黑名单（如群内其他机器人账号，热配置现读，命中则连同 @ 一律不接茬）。 */
+  isIgnoredGroupUser?: (platform: PlatformId, userId: string) => boolean;
 }
 
 export interface GateInput {
@@ -43,7 +46,7 @@ export interface GateInput {
 
 export type GateDecision =
   | { enter: true; reason: "private" | "friend_private" | "mentioned" | "free_pass" }
-  | { enter: false; reason: "stranger_private" | "group_not_allowed" | "next_pending" | "curfew" };
+  | { enter: false; reason: "stranger_private" | "group_not_allowed" | "ignored_user" | "next_pending" | "curfew" };
 
 export interface Gate {
   decide(input: GateInput): Promise<GateDecision>;
@@ -53,6 +56,7 @@ export function createGate(options: GateOptions): Gate {
   const masters: MasterMap = normalizeMasters(options.masters);
   const groupsByPlatform: GroupsByPlatform = options.groupsByPlatform;
   const isWhitelistedPrivate = options.isWhitelistedPrivate;
+  const isIgnoredGroupUser = options.isIgnoredGroupUser;
 
   return {
     async decide({ msg }) {
@@ -72,6 +76,11 @@ export function createGate(options: GateOptions): Gate {
       const allowed = groupsByPlatform[address.platform];
       if (allowed === undefined || (allowed.length > 0 && !allowed.includes(address.id))) {
         return { enter: false, reason: "group_not_allowed" };
+      }
+
+      // 群聊忽略黑名单（其他机器人等）：命中则连同 @ 一律零成本跳过，不接茬
+      if (msg.userId !== undefined && isIgnoredGroupUser?.(address.platform, msg.userId) === true) {
+        return { enter: false, reason: "ignored_user" };
       }
 
       // 任何人 @（含裸 @）必答，零模型调用
