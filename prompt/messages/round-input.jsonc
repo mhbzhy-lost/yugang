@@ -76,10 +76,10 @@
   },
   "engage_browse": {
     // 自由活动群静默计时到点打开的 engage.freeBrowsePerHour 自主门——门开时提交「主动交流机会」轮。
-    // `{{topic}}` 为掷门随机选定的参考方向（src/external/video-browse.ts 的 VIDEO_TOPICS），经 renderTemplate 严格替换；
+    // 文字与语音主动轮不再塞固定 topic，让发言层顺着最近聊过的话题或自身性格自由起话头；
     // 时间与人格由 finalizeRoundText 拼在前面（round_browse_prefix）。
-    "ctx_browse_active_line": "群里现在比较安静，你可以结合「{{topic}}」或最近聊过的话题，用 say_words 随便发句短随感活跃下气氛。",
-    "ctx_browse_active_line_voice": "群里现在比较安静，你可以结合「{{topic}}」或最近聊过的话题，用 say_voice 发句短随感活跃下气氛。",
+    "ctx_browse_active_line": "群里现在比较安静，你可以结合最近聊过的话题或随手想到的事，用 say_words 随便发句短随感活跃下气氛。",
+    "ctx_browse_active_line_voice": "群里现在比较安静，你可以结合最近聊过的话题或随手想到的事，用 say_voice 发句短随感活跃下气氛。",
   },
   "draw_placeholder": {
     "bypass_placeholder": "（一条画图指令：画面细节已由发送者通过精确参数单独指定。）",

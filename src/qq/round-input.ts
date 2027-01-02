@@ -115,12 +115,12 @@ export function renderOpenMessageList(
 }
 
 /**
- * 主动交流机会模板（2026-12-24）：`{{topic}}` 为宿主掷门选定的参考方向（VIDEO_TOPICS 之一），经 renderTemplate
- * 严格替换（缺变量抛错）；指定 `mode` 时只出对应出口（text=say_words / voice=say_voice）。
+ * 主动交流机会模板（2027-01-02）：文字与语音主动轮不预设固定 topic，由发言层结合最近话题或自身性格自由起话头；
+ * 指定 `mode` 时只出对应出口（text=say_words / voice=say_voice）。
  * 时间与人格前缀由 finalizeRoundText 拼上（round_browse_prefix）。
  */
-export function renderBrowseOpportunity(messages: MessageTable, topic: string, mode?: "text" | "voice"): string {
-  return renderPromptMessage(messages, mode === "voice" ? "ctx_browse_active_line_voice" : "ctx_browse_active_line", { topic });
+export function renderBrowseOpportunity(messages: MessageTable, _topic?: string, mode?: "text" | "voice"): string {
+  return requireMessage(messages, mode === "voice" ? "ctx_browse_active_line_voice" : "ctx_browse_active_line");
 }
 
 /** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签（已下线）→ 热梗参考 → 相关记忆（看图提示统一走 finalizeRoundText 的参考信息列表）。 */
@@ -183,11 +183,12 @@ function personaLabelOf(persona: string, messages: MessageTable): string {
   return !persona || persona === "默认" ? requireMessage(messages, "persona_current_fallback") : persona;
 }
 
-/** 主动交流拍的静态前缀（模板 `{{topic}}` 之前的部分）：finalizeRoundText 据此识别 browse 正文并补时间 / 人格前缀。 */
-function browseStaticPrefix(messages: MessageTable): string {
-  const tpl = requireMessage(messages, "ctx_browse_active_line");
-  const idx = tpl.indexOf("{{topic}}");
-  return idx > 0 ? tpl.slice(0, idx) : tpl;
+/** 判定是否为文字/语音主动交流拍正文：finalizeRoundText 据此补时间与人格前缀。 */
+function isBrowseOpportunityContent(content: string, messages: MessageTable): boolean {
+  return (
+    content.includes(requireMessage(messages, "ctx_browse_active_line")) ||
+    content.includes(requireMessage(messages, "ctx_browse_active_line_voice"))
+  );
 }
 
 /** 定位 `参考信息：` 头部行与其后的条目行区间。 */
@@ -588,7 +589,7 @@ export function finalizeRoundText(content: string, options: FinalizeRoundTextOpt
     ? (options.isGroup
         ? renderPromptMessage(messages, "round_group_header", { time, persona: personaLabel })
         : renderPromptMessage(messages, "round_private_header", { time }))
-    : (options.isGroup && content.includes(browseStaticPrefix(messages))
+    : (options.isGroup && isBrowseOpportunityContent(content, messages)
         ? renderPromptMessage(messages, "round_browse_prefix", { time, persona: personaLabel })
         : renderPromptMessage(messages, "round_time_hint", { time }));
 

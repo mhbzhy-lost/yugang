@@ -770,7 +770,7 @@ test("自由拍 shard 由真实路径触发；静默自主轮走 onFreeIdle", ()
   const browse = triggerFreeBrowse();
   assert.equal(browse.gateOpenEarly, false, "静默未满抖动下界 10.5 分钟前不得开门（不再是空拍掷骰）");
   assert.equal(browse.gateOpen, true, "静默计时到点时自主门应打开");
-  assert.match(browse.text, /群里现在比较安静，你可以结合「.+」或最近聊过的话题/, "自主轮模板未渲染");
+  assert.match(browse.text, /群里现在比较安静，你可以结合最近聊过的话题或随手想到的事/, "自主轮模板未渲染");
 });
 
 /**
