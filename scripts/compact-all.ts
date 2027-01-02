@@ -12,7 +12,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
@@ -23,6 +23,7 @@ import {
   MEDIA_ROOT,
   MEMORY_VECTORS_PATH,
   PROMPT_ROOT,
+  REPO_ROOT,
   WORKSPACE_ROOT,
 } from "../src/paths.ts";
 import { openFish } from "../src/harness.ts";
@@ -162,22 +163,41 @@ export function detectHostLiveFish(): string[] {
   }
 }
 
+function canonicalDataPath(target: string): string {
+  const resolved = resolve(target);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    try {
+      return join(realpathSync(dirname(resolved)), basename(resolved));
+    } catch {
+      return resolved;
+    }
+  }
+}
+
 /** 宿主机态检测 OrbStack/Docker 中的 yugang-fish 容器。 */
 export function detectContainerLiveFish(): string[] {
+  if (canonicalDataPath(DATA_HOME) !== canonicalDataPath(join(REPO_ROOT, "var"))) {
+    return [];
+  }
   for (const bin of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "docker"]) {
     if (bin.startsWith("/") && !existsSync(bin)) continue;
     try {
       const out = execFileSync(bin, ["ps", "--filter", "name=yugang-fish", "--format", "{{.Names}}"], {
         encoding: "utf8",
-        timeout: 8000,
+        timeout: 2500,
+        stdio: ["ignore", "pipe", "ignore"],
       });
       return out
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean)
         .map((name) => `docker: ${name}（容器鱼）`);
-    } catch {
-      continue;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT" || code === "EACCES") continue;
+      return [];
     }
   }
   return [];

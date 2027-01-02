@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/provid
 import { createSession } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { openFish, type Fish } from "../src/harness.ts";
-import { assertNoLiveFishForMemoryWrite } from "../scripts/memory.ts";
+import { assertNoLiveFishForMemoryWrite, detectContainerLiveFish } from "../scripts/memory.ts";
 import {
   aggregatePendingItems,
   applyPatch,
@@ -536,6 +536,49 @@ test("assertNoLiveFishForMemoryWrite: import 零副作用、活鱼 fail-closed �
   });
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /--force/);
+
+  // 隔离 YUGANG_HOME（非 <REPO_ROOT>/var）不触发 docker 探测；命中仓库 var 时守护进程超时不再对 PATH 同名候选重复等待
+  const repoRoot = mkdtempSync(join(tmpdir(), "yg-mem-repo-"));
+  const isolatedHome = mkdtempSync(join(tmpdir(), "yg-mem-iso-"));
+  let dockerCalls = 0;
+  assert.deepEqual(
+    detectContainerLiveFish({
+      repoRoot,
+      dataHome: isolatedHome,
+      exists: () => true,
+      execDocker: () => {
+        dockerCalls++;
+        return "yugang-fish\n";
+      },
+    }),
+    [],
+  );
+  assert.equal(dockerCalls, 0);
+
+  const triedBins: string[] = [];
+  assert.deepEqual(
+    detectContainerLiveFish({
+      repoRoot,
+      dataHome: join(repoRoot, "var"),
+      exists: (p) => p === "/opt/homebrew/bin/docker",
+      execDocker: (bin) => {
+        triedBins.push(bin);
+        throw Object.assign(new Error("daemon hung"), { code: "ETIMEDOUT" });
+      },
+    }),
+    [],
+  );
+  assert.deepEqual(triedBins, ["/opt/homebrew/bin/docker"]);
+
+  assert.deepEqual(
+    detectContainerLiveFish({
+      repoRoot,
+      dataHome: join(repoRoot, "var"),
+      exists: () => false,
+      execDocker: (bin) => (bin === "docker" ? "yugang-fish\n" : ""),
+    }),
+    ["docker: yugang-fish（容器鱼）"],
+  );
 });
 
 test("publicSafeText 拦截零宽字符绕过且 publicizePatch 透传超时 signal", async () => {

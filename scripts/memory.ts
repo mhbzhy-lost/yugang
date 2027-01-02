@@ -43,10 +43,10 @@
  * 脱敏只在内存 prepare，最终事务校验原始 patch fingerprint 后直接应用，不写回待审；
  * 日志只带 id 与结果状态，不打印内容。私有批准不经脱敏。
  */
-import { DATA_HOME as HOME, MEMORY_VECTORS_PATH, PROMPT_ROOT } from "../src/paths.ts";
+import { DATA_HOME as HOME, MEMORY_VECTORS_PATH, PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -102,17 +102,51 @@ export function detectHostLiveFish(): string[] {
  * 容器鱼在跑时宿主跑 --approve/--delete 会看到 0 条活鱼、不要 --force 就直写库，
  * 正好触发上面那个 id 计数器撞号事故。与 compact-all.ts / deploy.ts / up.ts 同款检测。
  */
-export function detectContainerLiveFish(): string[] {
-  for (const bin of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "docker"]) {
-    if (bin.startsWith("/") && !existsSync(bin)) continue;
+export interface DetectContainerLiveFishDeps {
+  dataHome?: string;
+  repoRoot?: string;
+  exists?: (path: string) => boolean;
+  execDocker?: (bin: string, args: readonly string[]) => string;
+}
+
+function canonicalDataPath(target: string): string {
+  const resolved = resolve(target);
+  try {
+    return realpathSync(resolved);
+  } catch {
     try {
-      const out = execFileSync(bin, ["ps", "--filter", "name=yugang-fish", "--format", "{{.Names}}"], {
-        encoding: "utf8",
-        timeout: 8000,
-      });
-      return out.split("\n").map((s) => s.trim()).filter(Boolean).map((n) => `docker: ${n}（容器鱼）`);
+      return join(realpathSync(dirname(resolved)), basename(resolved));
     } catch {
-      continue; // 没装 docker 或 daemon 没跑，换下一个候选
+      return resolved;
+    }
+  }
+}
+
+export function detectContainerLiveFish(deps: DetectContainerLiveFishDeps = {}): string[] {
+  const dataHome = deps.dataHome ?? HOME;
+  const repoRoot = deps.repoRoot ?? REPO_ROOT;
+  // compose.yaml 固定挂载 <REPO_ROOT>/var:/data；YUGANG_HOME 指向外部隔离目录时与容器库物理不共享
+  if (canonicalDataPath(dataHome) !== canonicalDataPath(join(repoRoot, "var"))) {
+    return [];
+  }
+  const exists = deps.exists ?? existsSync;
+  const execDocker =
+    deps.execDocker ??
+    ((bin: string, args: readonly string[]) =>
+      execFileSync(bin, args, {
+        encoding: "utf8",
+        timeout: 2500,
+        stdio: ["ignore", "pipe", "ignore"],
+      }));
+  for (const bin of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "docker"]) {
+    if (bin.startsWith("/") && !exists(bin)) continue;
+    try {
+      const out = execDocker(bin, ["ps", "--filter", "name=yugang-fish", "--format", "{{.Names}}"]);
+      return out.split("\n").map((s) => s.trim()).filter(Boolean).map((n) => `docker: ${n}（容器鱼）`);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT" || code === "EACCES") continue; // 未安装或不可执行，尝试下一个候选
+      return []; // 已命中真实 docker CLI 但守护进程未启动或无响应，不再对同名 PATH 候选重复等待超时
     }
   }
   return [];
