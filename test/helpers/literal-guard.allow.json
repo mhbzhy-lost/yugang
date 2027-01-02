@@ -2492,13 +2492,6 @@
     "preview": "列表"
   },
   {
-    "file": "src/worker/specs.ts",
-    "sha1": "c7273e128a80048206de26a564aa1cf29b51daea",
-    "category": "human",
-    "reason": "Worker 工具声明启动期校验（运维日志）",
-    "preview": "agents/worker/tools.json 缺少 Worker 专属工具："
-  },
-  {
     "file": "src/worker/tools.ts",
     "sha1": "40c7e1d0d7ff49cf552ab029dd6eaa2ce556d219",
     "category": "human",
