@@ -162,7 +162,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise((res) => setTimeout(res, ms));
 }
 
-async function handleRun(args: readonly string[]): Promise<number> {
+export interface ReplayOrchestratorCliDeps {
+  readonly spawnDetachedSupervisor?: (jobDir: string) => number | undefined;
+  readonly runJobSupervisor?: (jobDir: string) => Promise<ReplayJobRecord | void>;
+}
+
+async function handleRun(args: readonly string[], deps?: ReplayOrchestratorCliDeps): Promise<number> {
   let dataSpec: string | undefined;
   let personaRaw: string | undefined;
   let model = "real";
@@ -388,12 +393,16 @@ async function handleRun(args: readonly string[]): Promise<number> {
   writeJobRecord(jobDir, record);
 
   if (sync) {
-    const finalRec = await runJobSupervisor(jobDir);
+    const finalRec = deps?.runJobSupervisor
+      ? (await deps.runJobSupervisor(jobDir)) ?? readJobWithLiveness(jobDir)
+      : await runJobSupervisor(jobDir);
     console.log(formatStatusLine(finalRec));
     return finalRec.status === "done" ? 0 : 1;
   }
 
-  const pid = spawnDetachedSupervisor(jobDir);
+  const pid = deps?.spawnDetachedSupervisor
+    ? deps.spawnDetachedSupervisor(jobDir)
+    : spawnDetachedSupervisor(jobDir);
   console.log(`jobId: ${jobId}`);
   console.log(`target: ${target}  supervisorPid: ${pid}  dir: ${jobDir}`);
   console.log(`查看进度：npm run replay -- status ${jobId}`);
@@ -546,11 +555,12 @@ async function handleDatasets(): Promise<number> {
 export async function runReplayOrchestratorCli(
   subcommand: ReplayOrchestratorSubcommand,
   args: readonly string[],
+  deps?: ReplayOrchestratorCliDeps,
 ): Promise<number> {
   try {
     switch (subcommand) {
       case "run":
-        return await handleRun(args);
+        return await handleRun(args, deps);
       case "status":
         return await handleStatus(args);
       case "report":

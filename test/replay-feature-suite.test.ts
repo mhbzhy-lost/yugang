@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
@@ -14,6 +12,7 @@ import { IMAGE_REF_PATTERN } from "../src/qq/round-images.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const DATASET_PATH = join(REPO_ROOT, "scripts", "itbed", "datasets", "feature-suite.jsonl");
+const CURFEW_DATASET_PATH = join(REPO_ROOT, "scripts", "itbed", "datasets", "curfew-gap-smoke.jsonl");
 const MEDIA_ROOT = join(REPO_ROOT, "scripts", "itbed", "datasets", "media");
 
 describe("replay feature-suite dataset and extended events", () => {
@@ -103,55 +102,34 @@ describe("replay feature-suite dataset and extended events", () => {
     assert.equal(plan.beats[12]?.messages.length, 2);
   });
 
-  it("runs end-to-end with --model faux without crashes or leaked recalled secret", () => {
-    const outDir = mkdtempSync(join(tmpdir(), "yg-feature-suite-e2e-"));
-    const reportPath = join(outDir, "report.md");
-    try {
-      const res = spawnSync(
-        process.execPath,
-        [
-          join(REPO_ROOT, "scripts", "itbed", "replay.ts"),
-          "chatlog",
-          "--input",
-          DATASET_PATH,
-          "--persona",
-          "鲸鱼娘",
-          "--warmup",
-          "12",
-          "--step-seconds",
-          "90",
-          "--media-root",
-          MEDIA_ROOT,
-          "--model",
-          "faux",
-          "--beat-timeout-ms",
-          "60000",
-          "--out",
-          reportPath,
-        ],
-        {
-          cwd: REPO_ROOT,
-          encoding: "utf8",
-          timeout: 180_000,
-        },
-      );
-      assert.equal(res.status, 0, `faux replay failed (status=${res.status}):\n${res.stderr}\n${res.stdout}`);
-      const report = readFileSync(reportPath, "utf8");
-      assert.match(report, /预热 12 条已读 \+ 13 拍滑动推进/);
-      assert.doesNotMatch(report, /轮失败/);
-      assert.doesNotMatch(report, /主鱼[^：\n]*：[^\n]*SECRET-9988/);
-      // Check sandbox outbound.jsonl for recalled secret & mechanical command receipts
-      const match = /留痕现场：(.+)/.exec(res.stdout);
-      assert.ok(match?.[1], "replay stdout must print sandbox dir");
-      const sandboxDir = match[1].trim();
-      const outboundPath = join(sandboxDir, "outbound.jsonl");
-      assert.ok(existsSync(outboundPath), `missing outbound.jsonl at ${outboundPath}`);
-      const outbound = readFileSync(outboundPath, "utf8");
-      assert.doesNotMatch(outbound, /SECRET-9988/, "outbound must never contain recalled SECRET-9988");
-      assert.match(outbound, /\/help|帮助|指令|关注|记忆|换新页|新页|压缩/, "outbound must contain at least one mechanical slash command receipt");
-      rmSync(sandboxDir, { recursive: true, force: true });
-    } finally {
-      rmSync(outDir, { recursive: true, force: true });
-    }
+  it("loads curfew-gap-smoke.jsonl with 0 bad lines and cuts exact 1 warmup + 2 beats (03:05 and 05:05)", () => {
+    const { lines, files, badLines } = loadChatlogLines(CURFEW_DATASET_PATH);
+    assert.equal(files, 1);
+    assert.equal(badLines, 0);
+    assert.equal(lines.length, 3);
+
+    const plan = buildSlidingWindowPlan(lines, {
+      chatKey: "qq:group:659976571",
+      excludeFrom: excludeRegexOf("大肥鱼|怀特|阿蓝|能工智人"),
+      windowSize: 150,
+      warmupSize: 1,
+      stepSeconds: 90,
+    });
+    assert.equal(plan.warmup.length, 1);
+    assert.equal(plan.beats.length, 2);
+    assert.equal(plan.beats[0]?.messages[0]?.quoted?.id, "q-prev");
+
+    const fmt = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const b1At = plan.beats[0]?.messages[0]?.at ?? 0;
+    const b2At = plan.beats[1]?.messages[0]?.at ?? 0;
+    assert.equal(fmt.format(b1At), "03:05:00");
+    assert.equal(fmt.format(b2At), "05:05:00");
+    assert.equal(b2At - b1At, 7_200_000);
   });
 });

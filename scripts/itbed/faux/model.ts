@@ -152,6 +152,21 @@ const server = createServer(async (req, res) => {
   if (req.method !== "POST" || req.url !== "/v1/chat/completions") return json(res, 404, { error: "not_found" });
   try {
     const body = await bodyOf(req);
+    const messages = messagesOf(body);
+    const names = toolNames(body);
+    const currentUserText = lastUserText(messages);
+    if (
+      names.size > 0
+      && /不可重试400故障/.test(currentUserText)
+      && !/故障后恢复提问/.test(currentUserText)
+    ) {
+      return json(res, 400, {
+        error: {
+          message: "400 invalid_request_error",
+          type: "invalid_request_error",
+        },
+      });
+    }
     sse(res, body);
   } catch (error) {
     json(res, 500, { error: error instanceof Error ? error.message : String(error) });

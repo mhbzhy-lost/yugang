@@ -109,7 +109,13 @@ for (const [k, v] of Object.entries(savedEnv)) {
 }
 
 after(async () => {
+  runtime.debouncer.dropAll();
   await runtime.stopAsyncJobs();
+  await runtime.stopEngage();
+  await runtime.stopNews();
+  await runtime.stopSlang();
+  await runtime.stopPiWorkerBridge();
+  await runtime.closeAdapters();
   await runtime.closeFish();
   rmSync(WORK, { recursive: true, force: true });
 });

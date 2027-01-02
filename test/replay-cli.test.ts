@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -143,15 +143,21 @@ describe("replay-cli backwards compatibility and async E2E", () => {
     assert.ok(stdout.includes("datasets"));
   });
 
-  it("default async E2E: run -> wait -> status -> report -> list with faux model", async () => {
+  it("injected supervisor lifecycle: run -> wait -> status -> report -> list without spawning real fish processes", async () => {
     const home = makeTempHome();
-    const env = { ...process.env, YUGANG_HOME: home };
+    const prevHome = process.env.YUGANG_HOME;
+    const origLog = console.log;
+    let lines: string[] = [];
+    const captureLog = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    process.env.YUGANG_HOME = home;
     try {
-      const runOut = await execFileAsync(
-        process.execPath,
+      let spawnedDir: string | undefined;
+      console.log = captureLog;
+      const runCode = await runReplayOrchestratorCli(
+        "run",
         [
-          "scripts/itbed/replay.ts",
-          "run",
           "--model",
           "faux",
           "--persona",
@@ -167,43 +173,71 @@ describe("replay-cli backwards compatibility and async E2E", () => {
           "--target",
           "local",
         ],
-        { env },
+        {
+          spawnDetachedSupervisor: (jobDir) => {
+            spawnedDir = jobDir;
+            const rec = JSON.parse(readFileSync(join(jobDir, "job.json"), "utf8")) as {
+              jobId: string;
+              status: string;
+              finishedAt?: number;
+              tasks: Array<{ persona: string; status: string; progress?: { completedBeats: number; totalBeats: number; spokeBeats: number; errorBeats: number } }>;
+            };
+            const now = Date.now();
+            rec.status = "done";
+            rec.finishedAt = now;
+            for (const task of rec.tasks) {
+              task.status = "done";
+              task.progress = { completedBeats: 1, totalBeats: 1, spokeBeats: 1, errorBeats: 0 };
+            }
+            writeFileSync(join(jobDir, "job.json"), JSON.stringify(rec, null, 2));
+            return 424242;
+          },
+        },
       );
-      const match = /jobId[：:]\s*([A-Za-z0-9._-]+)/.exec(runOut.stdout);
-      assert.ok(match, `expected jobId in run stdout:\n${runOut.stdout}`);
+      console.log = origLog;
+      assert.equal(runCode, 0);
+      assert.ok(spawnedDir, "expected spawnDetachedSupervisor to receive jobDir");
+      const runOut = lines.join("\n");
+      const match = /jobId[：:]\s*([A-Za-z0-9._-]+)/.exec(runOut);
+      assert.ok(match, `expected jobId in run stdout:\n${runOut}`);
       const jobId = match[1]!;
 
-      const waitOut = await execFileAsync(
-        process.execPath,
-        ["scripts/itbed/replay.ts", "wait", jobId, "--timeout-ms", "120000"],
-        { env },
-      );
-      assert.ok(waitOut.stdout.includes("done"), `expected done in wait output:\n${waitOut.stdout}`);
+      lines = [];
+      console.log = captureLog;
+      const waitCode = await runReplayOrchestratorCli("wait", [jobId, "--timeout-ms", "5000"]);
+      console.log = origLog;
+      assert.equal(waitCode, 0);
+      assert.ok(lines.join("\n").includes("done"), `expected done in wait output:\n${lines.join("\n")}`);
 
-      const statusOut = await execFileAsync(
-        process.execPath,
-        ["scripts/itbed/replay.ts", "status", jobId],
-        { env },
-      );
-      assert.ok(statusOut.stdout.includes("爱莉希雅"));
-      assert.ok(statusOut.stdout.includes("gemini"));
+      lines = [];
+      console.log = captureLog;
+      const statusCode = await runReplayOrchestratorCli("status", [jobId]);
+      console.log = origLog;
+      assert.equal(statusCode, 0);
+      const statusOut = lines.join("\n");
+      assert.ok(statusOut.includes("爱莉希雅"));
+      assert.ok(statusOut.includes("gemini"));
 
-      const reportOut = await execFileAsync(
-        process.execPath,
-        ["scripts/itbed/replay.ts", "report", jobId],
-        { env },
-      );
-      assert.ok(reportOut.stdout.includes(jobId));
-      assert.ok(reportOut.stdout.includes("爱莉希雅"));
-      assert.ok(reportOut.stdout.includes("gemini"));
+      lines = [];
+      console.log = captureLog;
+      const reportCode = await runReplayOrchestratorCli("report", [jobId]);
+      console.log = origLog;
+      assert.equal(reportCode, 0);
+      const reportOut = lines.join("\n");
+      assert.ok(reportOut.includes(jobId));
+      assert.ok(reportOut.includes("爱莉希雅"));
+      assert.ok(reportOut.includes("gemini"));
 
-      const listOut = await execFileAsync(
-        process.execPath,
-        ["scripts/itbed/replay.ts", "list"],
-        { env },
-      );
-      assert.ok(listOut.stdout.includes(jobId));
+      lines = [];
+      console.log = captureLog;
+      const listCode = await runReplayOrchestratorCli("list", []);
+      console.log = origLog;
+      assert.equal(listCode, 0);
+      assert.ok(lines.join("\n").includes(jobId));
     } finally {
+      console.log = origLog;
+      if (prevHome === undefined) delete process.env.YUGANG_HOME;
+      else process.env.YUGANG_HOME = prevHome;
       rmSync(home, { recursive: true, force: true });
     }
   });

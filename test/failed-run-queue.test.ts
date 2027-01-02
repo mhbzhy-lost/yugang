@@ -31,12 +31,9 @@ test("afterFailedRun=continue: 上一轮 model_error 失败后，排队的 queue
     assert.equal(open.settings.afterFailedRun, "continue", "Harness settings 必须启用 afterFailedRun=continue");
 
     const conv = await open.group("qq:group:659976571");
-    // 第一轮模型连续报错（耗尽重试变为 unanswered），第二轮正常返回
+    // 第一轮模型返回不可重试 400 错误（不触发 5xx 退避重试，立即变为 unanswered），第二轮正常返回
     faux.setResponses([
-      fauxAssistantMessage("err1", { stopReason: "error", errorMessage: "upstream 502" }),
-      fauxAssistantMessage("err2", { stopReason: "error", errorMessage: "upstream 502" }),
-      fauxAssistantMessage("err3", { stopReason: "error", errorMessage: "upstream 502" }),
-      fauxAssistantMessage("err4", { stopReason: "error", errorMessage: "upstream 502" }),
+      fauxAssistantMessage("err1", { stopReason: "error", errorMessage: "400 invalid_request_error" }),
       fauxAssistantMessage("第二轮正常回复"),
     ]);
 
@@ -47,10 +44,15 @@ test("afterFailedRun=continue: 上一轮 model_error 失败后，排队的 queue
     assert.equal(firstRes.status, "unanswered");
 
     // 关键断言：第二轮不得永久卡在 queued，应在短时间内被自动拉起并完成
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const secondRes = await Promise.race([
       second.wait(ctx),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("second submission stuck in queued")), 3_000)),
-    ]);
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error("second submission stuck in queued")), 3_000);
+      }),
+    ]).finally(() => {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    });
     assert.equal(secondRes.status, "done");
   } finally {
     await open.close();
