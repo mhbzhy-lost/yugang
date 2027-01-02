@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAgentBundle, loadDefaultMessages } from "../src/prompt/index.ts";
+import { loadAgentToolSpecs, loadDefaultMessages } from "../src/prompt/index.ts";
 import { AGENTS_ROOT } from "../src/paths.ts";
 import {
   WORKER_SEND_MESSAGE_MAX,
@@ -12,7 +12,7 @@ import {
   type WorkerDirectMessageDelivery,
 } from "../src/worker/send-message.ts";
 
-const workerSpecs = loadAgentBundle(AGENTS_ROOT, "worker").tools;
+const workerSpecs = loadAgentToolSpecs(AGENTS_ROOT, "pi-worker/tools.json");
 const messages: Record<string, string> = { ...loadDefaultMessages() };
 const ctx = { signal: new AbortController().signal, step: 1 };
 

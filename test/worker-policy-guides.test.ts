@@ -182,10 +182,4 @@ test("createReadGuideTool reads 3 domain SOPs (reusing agents/{meme-ingest,eh,do
   assert.equal(dlRes.isError, undefined);
   assert.ok(masterLoaded.has("download"));
   assert.ok(dlRes.text.includes("magnet_download"));
-
-  const systemMd = readFileSync(join(AGENTS_ROOT, "worker/system.md"), "utf8");
-  assert.ok(systemMd.length <= 2000, `agents/worker/system.md too long: ${systemMd.length}`);
-  assert.ok(systemMd.includes("{{currentDate}}"), "agents/worker/system.md must include {{currentDate}}");
-  assert.ok(!systemMd.includes("draw-model-guides"), "system.md must not inline draw-model-guides");
-  assert.ok(!systemMd.includes("meme-tags"), "system.md must not inline meme-tags");
 });

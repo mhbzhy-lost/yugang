@@ -19,7 +19,7 @@ test("CodingSessionStore 已彻底移除（全一次性无跨轮历史与 epoch�
   assert.equal(existsSync(join(process.cwd(), "src/tools/dispatch_meme_ingest/tool.ts")), false);
   assert.equal(existsSync(join(process.cwd(), "src/tools/job_control/tool.ts")), false);
   assert.equal(existsSync(join(process.cwd(), "src/worker/host.ts")), true);
-  assert.equal(existsSync(join(process.cwd(), "src/worker/runner.ts")), true);
+  assert.equal(existsSync(join(process.cwd(), "src/worker/runner.ts")), false);
   assert.equal(existsSync(join(process.cwd(), "src/worker/policy.ts")), true);
   assert.equal(existsSync(join(process.cwd(), "src/worker/guides.ts")), true);
   assert.equal(existsSync(join(process.cwd(), "src/tools/dispatch/tool.ts")), true);

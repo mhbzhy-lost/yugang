@@ -4,7 +4,6 @@
  */
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { buildOutboundFilePayloads } from "../subagents/eh/outbound-files.ts";
-import { runWorkerTurn } from "../worker/runner.ts";
 import type { ExecuteWorkerTurnInput, WorkerHostDeps } from "../worker/types.ts";
 import { createProductionWorkerToolset, type ProductionWorkerToolsetDeps } from "./worker-wiring-tools.ts";
 
@@ -77,8 +76,6 @@ export interface WorkerWiringInput {
   readonly onUsage?: WorkerHostDeps["onUsage"];
   readonly now?: WorkerHostDeps["now"];
   readonly log?: WorkerHostDeps["log"];
-  /** 热读后端选择（legacy | pi-srt），每次 runTurn 调用现求值。 */
-  readonly workerBackendOf?: () => "legacy" | "pi-srt";
   /** pi-srt 后端运行器（缺省 fail-closed 返回 worker_backend_unavailable）。 */
   readonly piSrtRunTurn?: WorkerHostDeps["runTurn"];
 }
@@ -151,27 +148,23 @@ export function createWorkerHostDeps(wiring: WorkerWiringInput): WorkerHostDeps 
     ...(wiring.extraSecrets ? { extraSecrets: wiring.extraSecrets } : {}),
     buildToolset: wiring.buildToolset ?? defaultBuildToolset,
     runTurn: (input) => {
-      const backend = wiring.workerBackendOf?.() ?? "legacy";
-      if (backend === "pi-srt") {
-        if (wiring.piSrtRunTurn) return wiring.piSrtRunTurn(input);
-        return Promise.resolve({
-          status: "failed",
-          summary: "",
-          rawText: "",
-          verifiedUrls: [],
-          mediaPaths: [],
-          filePaths: [],
-          drawDeliveredPaths: [],
-          ehFiles: [],
-          ehPasswords: [],
-          usage: [],
-          error: "worker_backend_unavailable",
-          steps: 0,
-          durationMs: 0,
-          firstParagraphSent: false,
-        });
-      }
-      return runWorkerTurn(input);
+      if (wiring.piSrtRunTurn) return wiring.piSrtRunTurn(input);
+      return Promise.resolve({
+        status: "failed",
+        summary: "",
+        rawText: "",
+        verifiedUrls: [],
+        mediaPaths: [],
+        filePaths: [],
+        drawDeliveredPaths: [],
+        ehFiles: [],
+        ehPasswords: [],
+        usage: [],
+        error: "worker_backend_unavailable",
+        steps: 0,
+        durationMs: 0,
+        firstParagraphSent: false,
+      });
     },
     models: wiring.models,
     resolveCandidates: wiring.resolveCandidates,

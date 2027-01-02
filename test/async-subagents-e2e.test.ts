@@ -12,7 +12,6 @@ import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
 import { createAsyncJobCoordinator, AsyncJobBusyError, renderSubagentResultFrame } from "../src/app/async-jobs.ts";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 import { buildWorkerToolset } from "../src/worker/tools.ts";
-import { runWorkerTurn } from "../src/worker/runner.ts";
 import { executeWorkerTurn, tryAcquireWorkerLock, releaseWorkerLock } from "../src/worker/host.ts";
 import { createBlackboxBrowserTool } from "../src/worker/blackbox-browser.ts";
 import { execRecallKernel, execScreenshotKernel, execRemindKernel } from "../src/worker/kernels.ts";
@@ -269,42 +268,13 @@ test("③ 全链路权限、防洗白、黑盒 EH 封锁、密钥脱敏与单飞
     assert.equal(names.has("meme_remove"), false);
     assert.equal(names.has("meme_inbox_scan"), false);
 
-    let step = 0;
-    const runRes = await runWorkerTurn({
-      conversationId: "conv-e2e",
-      jobId: "job-e2e",
-      task: "查一下",
-      policy: memberPolicy,
-      deliveryMode: "inject",
-      currentDate: "2026-12-26",
-      signal: new AbortController().signal,
-      tools: toolset.tools,
-      systemPrompt: "date={{currentDate}}",
-      models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
-      candidateModels: [{ provider: "p1", id: "m1" }],
-      extraSecrets: [secret],
-      streamFn: async function* () {
-        step += 1;
-        if (step === 1) {
-          yield { type: "tool_call", id: "c1", name: "search", args: {} };
-          yield { type: "done", text: "" };
-        } else if (step === 2) {
-          yield { type: "tool_call", id: "c2", name: "browser_browse", args: { task: "read", startUrl: "https://ok.example.com/1" } };
-          yield { type: "done", text: "" };
-        } else if (step === 3) {
-          yield { type: "tool_call", id: "c3", name: "bash", args: {} };
-          yield { type: "done", text: "" };
-        } else {
-          yield { type: "done", text: `完成 ${secret}` };
-        }
-      },
-    });
-    assert.equal(runRes.status, "ok");
-    assert.equal(runRes.rawText.includes(secret), false);
-    assert.equal(runRes.summary.includes(secret), false);
-    assert.equal(runRes.summary.includes("<untrusted_subagent_result>"), true);
+    const byName = new Map(toolset.tools.map((t) => [t.name, t]));
+    const ctx = { signal: new AbortController().signal, step: 1 };
+    await byName.get("search")!.execute({}, ctx);
+    await byName.get("browser_browse")!.execute({ task: "read", startUrl: "https://ok.example.com/1" }, ctx);
+    await byName.get("bash")!.execute({}, ctx);
     assert.deepEqual(
-      runRes.verifiedUrls,
+      [...toolset.verifiedUrls],
       ["https://search.example.com/a", "https://ok.example.com/1"],
     );
     assert.equal(toolset.verifiedUrls.has("https://spoof.example.com/x"), false);

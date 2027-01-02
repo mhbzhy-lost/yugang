@@ -9,7 +9,6 @@ import { chatSandboxRoot } from "../channel/chat-sandbox.ts";
 import type { RecentChatMessage } from "../channel/debounce.ts";
 import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
-import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
 import { createPiWorkerWiring } from "./pi-worker-wiring.ts";
 import { createWorkerOutboxEnqueuer } from "./worker-outbox.ts";
@@ -260,10 +259,9 @@ const piWorkerWiring = createPiWorkerWiring({ models: state.models, modelCircuit
 const piSrtRunTurn = piWorkerWiring.turnRunner;
 
 const workerHost = createWorkerHostDeps({
-  workerBackendOf: () => state.fishConfig().config.workerBackend ?? "legacy",
   piSrtRunTurn,
   models: state.models,
-  systemTemplate: loadAgentBundle(AGENTS_ROOT, "worker").systemPrompt,
+  systemTemplate: "",
   ehGroups: state.config.ehGroups,
   aria2Configured: resolveDownloadBackends().configured,
   toolsetDeps: createRuntimeToolsetDeps({ getToolDeps: () => state.getFish().toolDeps, harnessOf: () => state.getFish().harness as unknown as HarnessRemindFacade, ctx: state.ctx,

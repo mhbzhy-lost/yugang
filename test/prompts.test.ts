@@ -51,11 +51,10 @@ const AGENT_FILES = [
   "draw-model-guides.md",
   "speaker/system.md",
   "group-router/system.md",
-  "worker/system.md",
-  "worker/tools.json",
-  "worker/research-tools.json",
-  "worker/meme-ingest-tools.json",
-  "worker/meme-guide.md",
+  "pi-worker/tools.json",
+  "pi-worker/research-tools.json",
+  "pi-worker/meme-ingest-tools.json",
+  "pi-worker/meme-guide.md",
   "local-draw/system.md",
   "local-draw/retry.md",
   "local-draw/tool.json",
@@ -76,7 +75,7 @@ const AGENT_FILES = [
 ];
 /** agents/ 下的全部活跃 Agent 目录。 */
 const AGENT_DIRS = [
-  "browser", "download", "draw", "eh", "group-router", "local-draw", "news", "pi-worker", "speaker", "worker",
+  "browser", "download", "draw", "eh", "group-router", "local-draw", "news", "pi-worker", "speaker",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */

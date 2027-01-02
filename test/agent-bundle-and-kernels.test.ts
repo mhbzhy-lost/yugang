@@ -157,9 +157,9 @@ test("loadAgentBundle：缺文件 / 空文件 / 非法 JSON / Schema 形状不�
   assert.throws(() => loadAgentBundle(AGENTS_ROOT(), "badshape4"), /parameters/);
 });
 
-test("agents/ 清单：meme-ingest 工具 Schema 收编至 agents/worker/meme-ingest-tools.json，旧二级规划器目录与内核已退役，local-draw/look-tool.json 必加载", () => {
+test("agents/ 清单：meme-ingest 工具 Schema 收编至 agents/pi-worker/meme-ingest-tools.json，旧二级规划器目录与内核已退役，local-draw/look-tool.json 必加载", () => {
   const agentsRoot = join(ROOT, "agents");
-  const memeTools = loadAgentToolSpecs(agentsRoot, "worker/meme-ingest-tools.json");
+  const memeTools = loadAgentToolSpecs(agentsRoot, "pi-worker/meme-ingest-tools.json");
   assert.deepEqual(
     memeTools.map((tool) => tool.name),
     ["look", "meme_search", "meme_list", "meme_inbox_scan", "meme_add", "meme_update", "meme_remove", "slang_lookup", "search"],

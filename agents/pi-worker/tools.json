@@ -8,7 +8,7 @@
         "properties": {
           "topic": {
             "type": "string",
-            "description": "指南主题：领域 SOP（meme / eh / download）或已授权工具名（如 remind / screenshot_messages / recall_messages / bash）"
+            "description": "指南主题：领域 SOP（meme / eh / download）或已授权工具名（如 remind / screenshot_messages / video）"
           }
         },
         "required": [

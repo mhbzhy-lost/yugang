@@ -8,7 +8,6 @@ import { AGENTS_ROOT, PROMPT_ROOT } from "../paths.ts";
 import { loadAgentBundle, loadAgentToolSpecs, loadPrompts, requireMessage } from "../prompt/index.ts";
 import { loadToolManifests } from "../tools/manifest.ts";
 import { createSandboxClient, type SandboxClient } from "../sandbox/client.ts";
-import { createBaseSandboxTools } from "../subagents/sandbox-base.ts";
 import { createDownloadSubagentTools } from "../subagents/download/tools.ts";
 import { createResearchSubagentTools } from "../subagents/research/tools.ts";
 import { createEhSubagentTools } from "../subagents/eh/tools.ts";
@@ -22,8 +21,8 @@ import {
   createWorkerImageSearchTool,
   createWorkerLookTool,
 } from "../worker/image-tools.ts";
-import { execRecallKernel, execRemindKernel, execScreenshotKernel } from "../worker/kernels.ts";
-import { createWorkerStreamTools, createWorkerVideoTool } from "../worker/stream-video-tools.ts";
+import { execRemindKernel, execScreenshotKernel } from "../worker/kernels.ts";
+import { createWorkerVideoTool } from "../worker/stream-video-tools.ts";
 import { buildWorkerToolset, requireToolManifest, type WorkerToolset } from "../worker/tools.ts";
 import { loadWorkerToolSpecs } from "../worker/specs.ts";
 import { createWorkerSendFileTool, type WorkerArtifactDelivery } from "../worker/send-file.ts";
@@ -109,7 +108,7 @@ function defaultPromptMeta(promptRoot: string, toolsRoot: string): { memeTags: s
 /** 真实检索内核（search / bili_search / x_search / slang_lookup）：复用调研子代理的 createResearchSubagentTools，按通道探测自动裁剪未就绪腿。 */
 function realResearchTools(deps: ToolPackageDeps, agentsRoot: string, input: ExecuteWorkerTurnInput): SubagentTool[] {
   const names = new Set(["search", "bili_search", "x_search", "slang_lookup"]);
-  const specs = loadAgentToolSpecs(agentsRoot, "worker/research-tools.json");
+  const specs = loadAgentToolSpecs(agentsRoot, "pi-worker/research-tools.json");
   const { tools } = createResearchSubagentTools({
     deps,
     specs,
@@ -143,7 +142,7 @@ function realMemeTools(
   messages: Record<string, string>,
   memeTags: readonly string[],
 ): SubagentTool[] {
-  const specs = loadAgentToolSpecs(agentsRoot, "worker/meme-ingest-tools.json");
+  const specs = loadAgentToolSpecs(agentsRoot, "pi-worker/meme-ingest-tools.json");
   const allowed = new Set<string>();
   if (policy.memeRead) allowed.add("meme_search").add("meme_list");
   if (policy.memeAdd || policy.memeMasterManage) allowed.add("meme_add").add("meme_update");
@@ -182,20 +181,17 @@ export function createProductionWorkerToolset({
     deps.memeTags && deps.messages && deps.manifests
       ? { memeTags: [...deps.memeTags], messages: deps.messages, manifests: [...deps.manifests] }
       : defaultPromptMeta(promptRoot, toolsRoot);
-  // 双源清零：Worker 专属工具 Schema 取 agents/worker/tools.json；已有工具包者取 ToolManifest，代码不手写。
+  // 双源清零：Worker 专属工具 Schema 取 agents/pi-worker/tools.json；已有工具包者取 ToolManifest，代码不手写。
   const workerSpecs = loadWorkerToolSpecs(agentsRoot);
   const manifestByName = new Map<string, ToolManifest>(meta.manifests.map((m) => [m.name, m]));
 
   // 子代理视图：中心文案 + 内部包文案（search / eh_browse / look 等内核的回执 key 不得缺）
   const pkg = deps.toolPackage ? withSubagentMessages(deps.toolPackage) : undefined;
-  // 1. 沙盒五件套（policy.sandbox && SANDBOX_URL / sandboxClient）
+  // 1. 沙盒五件套已由 Pi 原生 + srt 提供，宿主 /rpc/:tool 不再挂载
   const sandboxClient =
     policy.sandbox
       ? (deps.sandboxClient ?? pkg?.sandboxClient ?? (deps.sandboxUrl?.trim() ? createSandboxClient({ baseUrl: deps.sandboxUrl.trim() }) : undefined))
       : undefined;
-  const sandboxTools: SubagentTool[] = sandboxClient
-    ? createBaseSandboxTools({ client: sandboxClient, scopeDir: input.chatDir }).tools
-    : [];
 
   // 2. 检索工具（search / bili_search / x_search / slang_lookup + image_search + fetch_image）
   const researchTools: SubagentTool[] =
@@ -261,7 +257,7 @@ export function createProductionWorkerToolset({
       ? [...(deps.memeToolsOverride ?? (pkg ? realMemeTools(pkg, agentsRoot, policy, input, meta.messages, meta.memeTags) : []))]
       : [];
 
-  // 8. 脱耦内核工具（recall_messages / screenshot_messages / remind），共享回合级 recalledMessageIds
+  // 8. 脱耦内核工具（screenshot_messages / remind）；read_stream / grep_stream / recall_messages 已由 $HOME/chatlog/recent.jsonl 原生 grep/read 替代
   const recalledMessageIds = new Set<string>();
   const extraTools: SubagentTool[] = [];
   if (!policy.chatDrawFastOnly && pkg) {
@@ -276,25 +272,9 @@ export function createProductionWorkerToolset({
       }),
     );
   }
-  if (policy.streamRead && deps.chatlogRoot) {
-    extraTools.push(
-      ...createWorkerStreamTools({
-        chatKey: input.chatKey,
-        chatlogRoot: deps.chatlogRoot,
-        manifests: manifestByName,
-      }),
-    );
-  }
   const videoManifest = manifestByName.get("video");
   if (policy.videoWatch && !policy.chatDrawFastOnly && videoManifest) {
     extraTools.push(createWorkerVideoTool({ manifest: videoManifest }));
-  }
-  if (policy.recall) {
-    extraTools.push({
-      ...manifestSchema(requireToolManifest(manifestByName, "recall_messages")),
-      execute
-: (args) => execRecallKernel(args, { chatKey: input.chatKey, chatlogRoot: deps.chatlogRoot, recalledMessageIds, messages: meta.messages }),
-    });
   }
   if (policy.screenshot) {
     extraTools.push({
@@ -304,6 +284,7 @@ export function createProductionWorkerToolset({
         deps.renderQqScreenshot
           ? execScreenshotKernel(args, {
               chatKey: input.chatKey,
+              ...(deps.chatlogRoot ? { chatlogRoot: deps.chatlogRoot } : {}),
               isMaster: input.isMaster,
               master: deps.master,
               senderId: input.senderId,
@@ -390,7 +371,7 @@ export function createProductionWorkerToolset({
     mediaRoot: deps.mediaRoot,
     memeTags: meta.memeTags,
     messages: meta.messages,
-    sandboxTools,
+    sandboxTools: [],
     researchTools,
     ...(browserTool ? { browserTool } : {}),
     ehTools,

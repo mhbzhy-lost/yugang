@@ -20,7 +20,7 @@ export interface ReadGuideToolOptions {
   readonly promptRoot?: string;
   readonly manifests?: readonly ToolManifest[];
   readonly loadedGuides?: Set<string>;
-  /** Worker 专属工具 Schema（agents/worker/tools.json）；缺省读 AGENTS_ROOT。 */
+  /** Worker 专属工具 Schema（agents/pi-worker/tools.json）；缺省读 AGENTS_ROOT。 */
   readonly specs?: readonly AgentToolSpec[];
 }
 
@@ -79,7 +79,7 @@ export function createReadGuideTool(opts: ReadGuideToolOptions): SubagentTool {
         }
         const rel =
           rawTopic === "meme"
-            ? "worker/meme-guide.md"
+            ? "pi-worker/meme-guide.md"
             : rawTopic === "eh"
               ? "eh/system.md"
               : "download/system.md";

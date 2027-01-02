@@ -229,7 +229,7 @@ async function execTool(
   jobId: string,
   withKernel = false,
 ): Promise<SubagentToolResult> {
-  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
+  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "pi-worker/research-tools.json");
   const kernelOptions = (fixture.deps as { researchKernelOptions?: ResearchKernelOptions }).researchKernelOptions;
   const { tools } = createResearchSubagentTools({
     deps: fixture.deps,
@@ -249,8 +249,8 @@ async function execTool(
 // 0. agents/research 装配包、通道探测与派单 Schema
 // =====================================================================================
 
-test("agents/worker/research-tools.json：精确装配 4 个领域工具（search / x_search / bili_search / slang_lookup），零 sandbox_* 与五件套重名声明", () => {
-  const tools = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
+test("agents/pi-worker/research-tools.json：精确装配 4 个领域工具（search / x_search / bili_search / slang_lookup），零 sandbox_* 与五件套重名声明", () => {
+  const tools = loadAgentToolSpecs(join(ROOT, "agents"), "pi-worker/research-tools.json");
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
     ["bili_search", "search", "slang_lookup", "x_search"],
@@ -395,7 +395,7 @@ test("search / x_search 内核：未注入内核级代理桩时回退读 deps.xS
   // 1. 代理回退：deps.xSearchProxy 给一个非法代理 → 两条分支都必须在请求前拒绝，而不是静默走默认 7897 / 直连
   const badProxy = makeFixture({ deps: { xSearchProxy: "socks5://127.0.0.1:7897" } });
   const noProxyStubs = { ...badProxy.kernel, xSearchProxyFetch: undefined, xSearchProxyUrl: undefined, searchFetch: undefined, searchRedirectFetch: undefined, searchProxyUrl: undefined } as ResearchKernelOptions;
-  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "worker/research-tools.json");
+  const specs = loadAgentToolSpecs(join(ROOT, "agents"), "pi-worker/research-tools.json");
   const make = (kernelOptions: ResearchKernelOptions, deps: ToolPackageDeps) =>
     createResearchSubagentTools({ deps: deps as never, specs, conversationId: "conv-research-1", jobId: `job-proxy-${Math.random()}`, visibleTools: RESEARCH_SUBAGENT_TOOL_NAMES, kernelOptions });
   const direct = make(noProxyStubs, badProxy.deps as unknown as ToolPackageDeps);

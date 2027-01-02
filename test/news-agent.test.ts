@@ -281,7 +281,7 @@ test("agents/news bundle：system.md 渲染 {{persona}}/{{max}} 无残留占位�
     };
     assert.deepEqual(
       shape(loaded.tools.find((tool) => tool.name === name)!),
-      shape(loadAgentToolSpecs(AGENTS_ROOT, "worker/research-tools.json").find((tool) => tool.name === name)!),
+      shape(loadAgentToolSpecs(AGENTS_ROOT, "pi-worker/research-tools.json").find((tool) => tool.name === name)!),
       `${name} 的参数 Schema 与调研子代理同形`,
     );
   }

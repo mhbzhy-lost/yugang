@@ -40,7 +40,7 @@ after(() => {
 });
 
 const prompts = loadPrompts(join(ROOT, "prompt"));
-const BUNDLE = { tools: loadAgentToolSpecs(AGENTS, "worker/meme-ingest-tools.json") };
+const BUNDLE = { tools: loadAgentToolSpecs(AGENTS, "pi-worker/meme-ingest-tools.json") };
 const PNG = readFileSync(fileURLToPath(new URL("./fixtures/dot.png", import.meta.url)));
 /** 回执文案直接读中心文案表 prompt/messages/subagents.jsonc（2026-12-29 随闲置 meme 工具包删除迁入），不在测试里复制。 */
 const RECEIPTS: Readonly<Record<string, string>> = Object.fromEntries(
@@ -237,7 +237,7 @@ const ctx = { signal: new AbortController().signal, step: 1 };
 // 1. 装配包 / Schema / 任务帧
 // =====================================================================================
 
-test("agents/worker/meme-ingest-tools.json：精确 9 个工具且顺序固定", () => {
+test("agents/pi-worker/meme-ingest-tools.json：精确 9 个工具且顺序固定", () => {
   assert.deepEqual(BUNDLE.tools.map((t) => t.name), [...MEME_MANAGER_TOOL_NAMES]);
   for (const spec of BUNDLE.tools) {
     assert.ok(spec.description.trim().length > 0, `${spec.name} 要有描述`);

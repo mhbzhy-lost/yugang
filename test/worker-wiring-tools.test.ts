@@ -100,15 +100,17 @@ test("createProductionWorkerToolset mounts full real toolset for master group wh
   assert.ok(names.size > 15, `expected full toolset, got ${names.size}: ${[...names].join(",")}`);
   for (const expected of [
     "read_guide",
-    "read", "write", "edit", "grep", "bash",
     "search", "bili_search", "x_search", "slang_lookup",
     "browser_browse",
     "eh_browse",
     "magnet_download", "http_download",
     "meme_search", "meme_list", "meme_add", "meme_update", "meme_remove", "meme_inbox_scan",
-    "recall_messages", "screenshot_messages", "remind",
+    "screenshot_messages", "remind",
   ]) {
     assert.ok(names.has(expected), `missing tool: ${expected}`);
+  }
+  for (const retired of ["read", "write", "edit", "grep", "bash", "read_stream", "grep_stream", "recall_messages"]) {
+    assert.equal(names.has(retired), false, `${retired} must not mount on host /rpc/:tool`);
   }
   // 真实内核装配：检索 / EH / 表情工具来自生产工厂（描述非空、schema 为 object），不是占位 stub
   const search = toolset.tools.find((t) => t.name === "search")!;
@@ -158,7 +160,7 @@ test("createProductionWorkerToolset: no toolPackage -> kernels stay unmounted (f
   for (const absent of ["search", "eh_browse", "meme_search", "browser_browse", "generate_image", "magnet_download", "remind"]) {
     assert.equal(names.has(absent), false, `${absent} must not mount without its real kernel deps`);
   }
-  assert.equal(names.has("recall_messages"), true);
+  assert.equal(names.has("recall_messages"), false);
   assert.equal(names.has("screenshot_messages"), true);
   await assertNoPlaceholderStubs(toolset);
 });

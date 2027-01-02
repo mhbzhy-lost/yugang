@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadAgentBundle, loadPromptText } from "../src/prompt/index.ts";
+import { loadAgentToolSpecs, loadPromptText } from "../src/prompt/index.ts";
 import { AGENTS_ROOT, PROMPT_ROOT } from "../src/paths.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { lookupGuide } from "../src/tools/tags/guides.ts";
@@ -22,22 +22,21 @@ import {
 } from "../src/worker/image-tools.ts";
 import { buildWorkerToolset, loadDomainToolSpecs } from "../src/worker/tools.ts";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
-import { runWorkerTurn } from "../src/worker/runner.ts";
 
-const workerSpecs = loadAgentBundle(AGENTS_ROOT, "worker").tools;
+const workerSpecs = loadAgentToolSpecs(AGENTS_ROOT, "pi-worker/tools.json");
 const specOf = (name: string) => {
   const spec = workerSpecs.find((t) => t.name === name);
-  assert.ok(spec, `agents/worker/tools.json 缺 ${name}`);
+  assert.ok(spec, `agents/pi-worker/tools.json 缺 ${name}`);
   return spec;
 };
 
 function expectSameAsSpec(tool: { name: string; description: string; parameters: unknown }, name: string): void {
   const spec = specOf(name);
-  assert.equal(tool.description, spec.description, `${name} description 必须逐字来自 agents/worker/tools.json`);
-  assert.deepEqual(tool.parameters, spec.parameters, `${name} parameters 必须逐字来自 agents/worker/tools.json`);
+  assert.equal(tool.description, spec.description, `${name} description 必须逐字来自 agents/pi-worker/tools.json`);
+  assert.deepEqual(tool.parameters, spec.parameters, `${name} parameters 必须逐字来自 agents/pi-worker/tools.json`);
 }
 
-test("agents/worker/tools.json：含 Worker 专属 look / image_search / fetch_image，不含已有工具包的 meme_add、generate_image 与悬空的 meme_update", () => {
+test("agents/pi-worker/tools.json：含 Worker 专属 look / image_search / fetch_image，不含已有工具包的 meme_add、generate_image 与悬空的 meme_update", () => {
   const names = workerSpecs.map((t) => t.name);
   for (const required of ["look", "read_guide", "browser_browse", "saucenao", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "magnet_download", "http_download", "image_search", "fetch_image"]) {
     assert.ok(names.includes(required), `缺 ${required}`);
@@ -171,48 +170,6 @@ test("Worker 图片工具：注入的 messages 贯穿渲染，且不再被空表
   }
 });
 
-test("Worker 回报帧与超轮收尾 prompt 读 prompt/ 资产（不硬编码）", async () => {
-  const { loadDefaultMessages } = await import("../src/prompt/index.ts");
-  assert.equal(loadDefaultMessages()["worker_draw_delivered"], undefined, "worker_draw_delivered 已随 generate_image 摘除");
-
-  const policy = resolveWorkerPolicy({ kind: "group", groupId: "1", isMaster: false, aria2Configured: false })!;
-  const seenToolCounts: number[] = [];
-  let wrapUser: unknown;
-  const res = await runWorkerTurn({
-    conversationId: "conv-wrap-frame",
-    jobId: "job-wrap-frame",
-    task: "调研任务",
-    policy,
-    deliveryMode: "inject",
-    currentDate: "2026-12-26",
-    maxSteps: 1,
-    signal: new AbortController().signal,
-    systemPrompt: "date={{currentDate}}",
-    tools: [{ name: "search", description: "search", parameters: { type: "object", properties: {} }, execute: async () => ({ text: "result" }) }],
-    models: { getModel: (p: string, id: string) => ({ provider: p, id }) } as never,
-    candidateModels: [{ provider: "p1", id: "m1" }],
-    streamFn: async function* (_model: unknown, ctx: unknown) {
-      const c = ctx as { tools: unknown[]; messages: { role: string; content: unknown }[] };
-      seenToolCounts.push(c.tools.length);
-      if (c.tools.length > 0) {
-        const call = { type: "toolCall" as const, id: "c1", name: "search", arguments: {} };
-        yield { type: "toolcall_end", toolCall: call };
-        yield { type: "done", message: { role: "assistant", content: [call], stopReason: "toolUse", usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 } } };
-      } else {
-        wrapUser = c.messages.at(-1);
-        yield { type: "text_delta", delta: "收尾。" };
-        yield { type: "done", message: { role: "assistant", content: [{ type: "text", text: "收尾。" }], stopReason: "stop", usage: { input: 6, output: 4, cacheRead: 0, cacheWrite: 0 } } };
-      }
-    },
-  });
-  assert.deepEqual(seenToolCounts, [1, 0]);
-  assert.equal(res.status, "ok");
-  assert.equal(
-    (wrapUser as { role: string; content: string }).role === "user" && (wrapUser as { content: string }).content,
-    loadPromptText("frames/worker-max-turns.md"),
-  );
-});
-
 test("lookupGuide(keyword, promptRoot) 读自定义根下的 guides/draw-composition.md", () => {
   const root = mkdtempSync(join(tmpdir(), "yg-guide-"));
   try {
@@ -271,5 +228,5 @@ test("ReviewFix(F-bbd5af432f3e & F-6b6cd7b6584d): buildWorkerToolset 透传 stal
   const search = byName.get("search")!;
   assert.doesNotMatch(search.description, /最多成功 3 次|EH 标签/, "Worker search 描述不得被 agents/eh/tools.json 覆盖");
   const scopeDesc = ((search.parameters.properties as Record<string, { description?: string }>)?.scope?.description) ?? "";
-  assert.match(scopeDesc, /自动回落 DeepSeek/, "Worker search scope 必须来自 agents/worker/research-tools.json");
+  assert.match(scopeDesc, /自动回落 DeepSeek/, "Worker search scope 必须来自 agents/pi-worker/research-tools.json");
 });

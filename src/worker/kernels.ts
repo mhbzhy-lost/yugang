@@ -123,6 +123,7 @@ export async function execRecallKernel(
 
 export interface ScreenshotKernelDeps {
   readonly chatKey: string;
+  readonly chatlogRoot?: string;
   readonly isMaster: boolean;
   readonly master?: string;
   readonly senderId?: string;
@@ -166,7 +167,15 @@ export async function execScreenshotKernel(
     const allowed =
       deps.triggerQuoteIds?.has(id) === true ||
       deps.recentMessageIds?.has(id) === true ||
-      deps.recalledMessageIds.has(id) === true;
+      deps.recalledMessageIds.has(id) === true ||
+      (deps.chatlogRoot !== undefined &&
+        queryChatlogHistory({
+          chatlogRoot: deps.chatlogRoot,
+          chatKey: baseChatKey(deps.chatKey),
+          aroundMessageId: id,
+          days: 3,
+          limit: 1,
+        }).foundAnchor);
     if (!id || !allowed) {
       return {
         isError: true,
