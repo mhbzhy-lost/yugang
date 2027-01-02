@@ -1,7 +1,8 @@
 {
   "name": "worker_lock_busy",
   "configOverride": {
-    "engage": { "freeBrowsePerHour": 0 }
+    "engage": { "freeBrowsePerHour": 0 },
+    "sendPacingSeconds": 1
   },
   "steps": [
     {
@@ -11,7 +12,7 @@
         "at": ["bot"],
         "text": "/do 帮我做一次耗时较长的全量梳理任务"
       },
-      "awaitMs": 200
+      "awaitMs": 150
     },
     {
       "inject": {
@@ -20,15 +21,15 @@
         "at": ["bot"],
         "text": "/do 再并发跑第二个梳理任务"
       },
-      "awaitMs": 1000
+      "awaitMs": 2800
     }
   ],
   "expects": [
     {
       "kind": "outbound",
-      "match": "忙|正在处理|稍后|IT bed",
-      "withinMs": 60000,
-      "desc": "撞单飞锁时经 outbox 回忙回执或正常完成首单"
+      "match": { "regex": "已有后台任务在运行|稍后再试" },
+      "withinMs": 4000,
+      "desc": "撞单飞锁时经 outbox 回忙回执"
     }
   ]
 }

@@ -1,7 +1,8 @@
 {
   "name": "model_failure_recover",
   "configOverride": {
-    "engage": { "freeBrowsePerHour": 0 }
+    "engage": { "freeBrowsePerHour": 0 },
+    "sendPacingSeconds": 0
   },
   "steps": [
     {
@@ -27,13 +28,11 @@
     {
       "kind": "log",
       "match": "invalid_request_error",
-      "withinMs": 60000,
       "desc": "不可重试400故障留在 fish 日志中"
     },
     {
       "kind": "outbound",
       "match": "故障后恢复提问",
-      "withinMs": 60000,
       "desc": "故障拍后下一拍正常恢复回复"
     }
   ]
