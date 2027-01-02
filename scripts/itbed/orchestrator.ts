@@ -12,6 +12,7 @@ import {
   type ReplayTaskState,
 } from "./job-store.ts";
 import { allocatePortBlocks } from "./port-pool.ts";
+import { runRemoteMacminiJob } from "./remote-macmini.ts";
 
 const ORCHESTRATOR_TS = resolve(import.meta.filename);
 const CHATLOG_REPLAY_TS = join(REPO_ROOT, "scripts", "itbed", "chatlog-replay.ts");
@@ -200,10 +201,8 @@ export async function runJobSupervisor(
 
   try {
     if (record.target === "macmini") {
-      if (!deps?.runRemote) {
-        throw new Error("macmini 远端执行器未注入");
-      }
-      await deps.runRemote(record, jobDir, ac.signal);
+      const remoteRunner = deps?.runRemote ?? runRemoteMacminiJob;
+      await remoteRunner(record, jobDir, ac.signal);
     } else {
       const runner = deps?.runLocalTask ?? defaultRunLocalTask;
       const stride = deps?.portStride ?? 10;
