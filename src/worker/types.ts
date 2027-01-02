@@ -134,6 +134,7 @@ export interface ExecuteWorkerTurnInput {
   readonly abortTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly onFirstParagraph?: (text: string) => Promise<void> | void;
+  readonly onAccepted?: () => Promise<void> | void;
 }
 
 export interface ExecuteWorkerTurnResult {

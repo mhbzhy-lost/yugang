@@ -372,6 +372,7 @@ export interface FishConfig {
    * 不再兼作停用手段。G0/G1 实验期用它原子让出/收回鱼的 GPU 使用权。
    */
   drawEnabled: boolean;
+  workerBackend: "legacy" | "pi-srt";
   /**
    * 本地画图模型后端标识（2026-11-27 新增，热生效）：缺省 anima3.8b，仅用于 /draw 与 /draw-direct（10 个本地单轨底模）。
    * 每次画图现读，改完下一次生效不重启；同进程热切多套 ComfyUI 管线时可能出现显存驻留/it/s 漂移（ComfyUI dynamic VRAM 特性，见 AGENTS.md 排障规程）。
@@ -1313,6 +1314,11 @@ export const FISH_CONFIG_FIELDS: readonly FishConfigFieldSpec[] = [
   { name: "gifAutoCollect", effect: "hot", check: boolCheck("gifAutoCollect 必须是 true/false") },
   { name: "drawEnabled", effect: "hot", check: boolCheck("drawEnabled 必须是 true/false") },
   {
+    name: "workerBackend",
+    effect: "hot",
+    check: checkBySchema(oneOf(["legacy", "pi-srt"]), "workerBackend 仅支持 legacy / pi-srt"),
+  },
+  {
     name: "drawBackend",
     effect: "hot",
     check: checkBySchema(oneOf(CONFIGURABLE_DRAW_BACKEND_IDS), `drawBackend 仅支持 ${CONFIGURABLE_DRAW_BACKEND_IDS.join(" / ")}`),
@@ -1408,6 +1414,7 @@ const DEFAULTS: FishConfig = {
   toolTimeoutSeconds: 30,
   gifAutoCollect: false,
   drawEnabled: true,
+  workerBackend: "legacy",
   drawBackend: DEFAULT_DRAW_BACKEND,
   drawMainBackend: "anima3.8b-wan",
   styleGuardModels: [],
