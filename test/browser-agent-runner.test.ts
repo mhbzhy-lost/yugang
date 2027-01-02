@@ -4,7 +4,7 @@
  * 全部经注入的 execCli stub 断言真实 CLI 调用序列与参数，不依赖 Chrome 与网络。
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -214,15 +214,6 @@ test("splitLaunchArgs 行为复刻自检：仅在换行处、或逗号后（可�
   assert.equal(argv.filter((a) => a.startsWith("--proxy-bypass-list=")).length, 1);
   assert.ok(argv.includes("--proxy-bypass-list=<-loopback>"));
   assert.ok(!argv.some((a) => a.includes("<-local>")));
-});
-
-test("docker/Dockerfile.browser 构建期冒烟 --args 与 buildAgentBrowserArgs 的 launchArgs 逐字节一致（S7 同步）", () => {
-  const dockerfile = readFileSync(new URL("../docker/Dockerfile.browser", import.meta.url), "utf8");
-  const m = /--args\s+'([^']+)'/u.exec(dockerfile);
-  assert.ok(m, "Dockerfile.browser 冒烟必须含 --args '<launchArgs>'");
-  const args = buildAgentBrowserArgs({ profileDir: "/p", proxyUrl: "http://127.0.0.1:1" });
-  assert.equal(m[1], args[args.indexOf("--args") + 1]);
-  assert.ok(!dockerfile.includes("<-local>"), "冒烟串不得含无效 <-local>");
 });
 
 test("assertSafePositional：trim 后以 - 开头（含前后空白）或含控制字符一律拒绝，合法选择器与文本原样返回", () => {

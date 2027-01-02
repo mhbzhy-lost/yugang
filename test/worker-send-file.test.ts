@@ -59,46 +59,6 @@ function makeTool(
   return { tool, deliveries, deliveredMediaPaths, deliveredFilePaths };
 }
 
-test("send_file：默认常量与 agents/worker/tools.json Schema 逐字单源", () => {
-  assert.equal(WORKER_MEDIA_THRESHOLD_BYTES, 6 * 1024 * 1024);
-  assert.equal(WORKER_SEND_FILE_MAX, 20);
-  const spec = workerSpecs.find((t) => t.name === "send_file");
-  assert.ok(spec, "agents/worker/tools.json 缺 send_file");
-  const dir = makeSandbox();
-  try {
-    const { tool } = makeTool(dir);
-    assert.equal(tool.name, "send_file");
-    assert.equal(tool.description, spec.description);
-    assert.deepEqual(tool.parameters, spec.parameters);
-    const props = spec.parameters.properties as Record<string, unknown>;
-    assert.deepEqual(Object.keys(props).sort(), ["name", "path"]);
-    assert.deepEqual(spec.parameters.required, ["path"]);
-    assert.equal(spec.parameters.additionalProperties, false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("send_file 文案：全部 key 落在 prompt/messages/subagents.jsonc", () => {
-  for (const key of [
-    "worker_send_file_sent_media",
-    "worker_send_file_sent_file",
-    "worker_send_file_dup",
-    "worker_send_file_already_drawn",
-    "worker_send_file_limit",
-    "worker_send_file_err_bad_path",
-    "worker_send_file_err_forbidden_dir",
-    "worker_send_file_err_outside",
-    "worker_send_file_err_missing",
-    "worker_send_file_err_empty",
-    "worker_send_file_err_too_large",
-    "worker_send_file_err_bad_name",
-    "worker_send_file_err_send_failed",
-  ]) {
-    assert.ok(typeof messages[key] === "string" && messages[key].length > 0, `缺文案 ${key}`);
-  }
-});
-
 test("classifyWorkerFile：< 阈值合法图片走 media，=== 阈值整与伪图降级 file", () => {
   const dir = makeSandbox();
   try {

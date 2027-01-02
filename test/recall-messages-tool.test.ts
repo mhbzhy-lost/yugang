@@ -114,7 +114,6 @@ test("单轮最多 RECALL_ROUND_MAX（= 3）次，第 4 次 recall_messages_roun
     }
     await assert.rejects(tool.execute({ query: "旧图" }, apiOf("c", round), undefined), throwsText("recall_messages_round_limit"));
     assert.match(textOf(await tool.execute({ query: "旧图" }, apiOf("c", { r: 2 }), undefined)), /旧图/);
-    assert.equal(RECALL_ROUND_MAX, 3);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

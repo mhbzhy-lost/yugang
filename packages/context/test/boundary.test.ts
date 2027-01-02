@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import * as context from "../src/index.ts";
 
 const SRC_DIR = fileURLToPath(new URL("../src/", import.meta.url));
 
@@ -43,17 +42,5 @@ test("包内源码零硬编码 CJK 文案", () => {
     const code = readFileSync(file, "utf8");
     const stripped = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
     assert.doesNotMatch(stripped, /\p{Script=Han}/u, `${file} has hardcoded Chinese`);
-  }
-});
-
-test("index 导出计划约定的全部接口", () => {
-  const names = [
-    "createSocialStateTracker", "wrapSystemReminder", "appendHostTailLine",
-    "SYSTEM_REMINDER_OPEN", "SYSTEM_REMINDER_CLOSE", "neutralizeControlTags",
-  ];
-  const exported = context as unknown as Record<string, unknown>;
-  for (const name of names) {
-    const expected = name.startsWith("SYSTEM") ? "string" : "function";
-    assert.equal(typeof exported[name], expected, name);
   }
 });

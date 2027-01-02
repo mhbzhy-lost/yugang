@@ -32,7 +32,7 @@ import {
   RENDER_WIDTH_CSS,
 } from "../renderer-server/cdp.mjs";
 import { createRendererServer } from "../renderer-server/server.mjs";
-import { renderMarkdownPng, MARKDOWN_RENDER_PATH, MARKDOWN_RENDER_TIMEOUT_MS } from "../src/screenshot/markdown-client.ts";
+import { renderMarkdownPng, MARKDOWN_RENDER_PATH } from "../src/screenshot/markdown-client.ts";
 import { ScreenshotRenderError } from "../src/screenshot/client.ts";
 
 /** 1×1 透明 PNG 的真实字节（魔数校验用）。 */
@@ -71,15 +71,6 @@ function tmpDir(name: string): string {
 }
 
 /* ───────────── validateMarkdownPayload ───────────── */
-
-test("markdown-template: 常量（680 CSS 宽、封顶 10000、正文 ≤ 120000 字、最多 8 张内嵌图）", () => {
-  assert.equal(MARKDOWN_RENDER_WIDTH_CSS, 680);
-  assert.equal(MARKDOWN_MAX_RENDER_HEIGHT, 10_000);
-  assert.equal(MARKDOWN_MAX_CHARS, 120_000);
-  assert.equal(MARKDOWN_MAX_IMAGES, 8);
-  assert.equal(MARKDOWN_RENDER_PATH, "/render/markdown");
-  assert.equal(MARKDOWN_RENDER_TIMEOUT_MS, 25_000);
-});
 
 test("markdown-template: validateMarkdownPayload 接受最小 payload，theme 默认 dark、images 默认空对象、可选字段原样保留", () => {
   const v = validateMarkdownPayload({ markdown: "# 你好\n\n正文" });

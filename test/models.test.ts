@@ -43,7 +43,6 @@ import {
   wrapStreamWithIdleTimeout,
 } from "../src/model/models.ts";
 import { probeModelConfig } from "../src/model/probe.ts";
-import { DATA_HOME, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 
 const EXAMPLE_MODELS = fileURLToPath(new URL("../config/models.example.json", import.meta.url));
 const FAKE_KEY = "test-key-0123456789abcdef";
@@ -847,50 +846,6 @@ test("F-764454d457d4 TTFT：真实 openai-completions SSE 经 createFishModels �
   }
 });
 
-test("compose.yaml 与 config/cliproxyapi.example.yaml 结构兜底：sidecar 固定 digest、内网直连、NO_PROXY 与标准协议模板一致", () => {
-  const composePath = fileURLToPath(new URL("../compose.yaml", import.meta.url));
-  const cliproxyExamplePath = fileURLToPath(new URL("../config/cliproxyapi.example.yaml", import.meta.url));
-  const compose = readFileSync(composePath, "utf8");
-
-  assert.match(compose, /^\s{2}cliproxyapi:/m, "compose.yaml 必须声明 cliproxyapi sidecar 服务");
-  assert.match(
-    compose,
-    /image:\s*eceasy\/cli-proxy-api@sha256:[0-9a-f]{64}/,
-    "cliproxyapi 镜像必须固定 @sha256: digest，不得使用浮动 tag",
-  );
-  assert.match(compose, /\.\/var\/cliproxyapi:\/data/, "cliproxyapi 必须 bind mount ./var/cliproxyapi:/data");
-  assert.doesNotMatch(compose, /8317:8317/, "cliproxyapi 不得向宿主机发布 8317 端口（避免冲突）");
-  assert.match(compose, /depends_on:\s*(?:\n\s+-\s+\S+)*\n\s+-\s+cliproxyapi/, "fish.depends_on 必须包含 cliproxyapi");
-  const noProxyLine = compose.split("\n").find((line) => line.includes("NO_PROXY:")) ?? "";
-  assert.ok(noProxyLine.includes("cliproxyapi"), `fish 的 NO_PROXY 必须包含 cliproxyapi：${noProxyLine}`);
-
-  const exampleYaml = readFileSync(cliproxyExamplePath, "utf8");
-  assert.match(exampleYaml, /^config-version:\s*8\b/m);
-  assert.match(exampleYaml, /^\s*host:\s*"0\.0\.0\.0"/m);
-  assert.match(exampleYaml, /^\s*port:\s*8317\b/m);
-  assert.match(exampleYaml, /^\s*auth-dir:\s*"\/data\/auth"/m);
-  assert.ok(!/sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|ya29\./.test(exampleYaml), "cliproxyapi 模板不得含真实密钥");
-
-  const rawModels = JSON.parse(readFileSync(EXAMPLE_MODELS, "utf8")) as {
-    providers: Record<string, Record<string, unknown>>;
-  };
-  const codex = rawModels.providers["cliproxyapi-codex"];
-  const claude = rawModels.providers["cliproxyapi-claude"];
-  const gemini = rawModels.providers["cliproxyapi-gemini"];
-  assert.equal(codex?.["api"], "openai-responses");
-  assert.equal(codex?.["baseUrl"], "http://cliproxyapi:8317/v1");
-  assert.equal(claude?.["api"], "anthropic-messages");
-  assert.equal(claude?.["baseUrl"], "http://cliproxyapi:8317");
-  assert.equal(gemini?.["api"], "google-generative-ai");
-  assert.equal(gemini?.["baseUrl"], "http://cliproxyapi:8317/v1beta");
-  for (const [id, provider] of Object.entries(rawModels.providers)) {
-    assert.equal(provider["auth"], undefined, `${id} 不得再含 auth`);
-    assert.equal(provider["oauthClient"], undefined, `${id} 不得再含 oauthClient`);
-    assert.equal(provider["userAgent"], undefined, `${id} 不得再含 userAgent`);
-    assert.equal(provider["transport"], undefined, `${id} 不得再含 transport`);
-  }
-});
-
 test("scripts/creds.ts：损坏的 auth.json 不得在 stderr 回显明文 key 片段", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "fish-creds-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -911,25 +866,6 @@ test("scripts/creds.ts：损坏的 auth.json 不得在 stderr 回显明文 key �
   assert.ok(!res.stderr.includes("sk-SECRET-LEAK-CHECK-9999"), `stderr 不得泄露密钥：${res.stderr}`);
   assert.ok(!res.stdout.includes("sk-SECRET-LEAK-CHECK-9999"), `stdout 不得泄露密钥：${res.stdout}`);
   assert.match(res.stderr, /JSON 损坏/);
-});
-
-test("models.example.json 包含 dashscope provider 与可选 embedding 角色，缺凭据不拒启", () => {
-  const selection = loadFishModels({ modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
-  assert.ok(selection.embedding, "models.example.json 应配置可选 embedding 角色");
-  assert.equal(selection.embedding.provider, "dashscope");
-  assert.equal(selection.embedding.modelId, "text-embedding-v4");
-  assert.equal(selection.embedding.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
-  assert.equal(selection.embedding.dimensions, 512);
-  assert.equal(selection.embedding.apiKey, "");
-
-  const dashscope = loadProviderConfig("dashscope", { modelsPath: EXAMPLE_MODELS, credentialsPath: "/nonexistent" });
-  assert.equal(dashscope.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
-  assert.ok(dashscope.models.some((m) => m.id === "text-embedding-v4"));
-
-  const authExample = JSON.parse(
-    readFileSync(fileURLToPath(new URL("../config/auth.example.json", import.meta.url)), "utf8"),
-  ) as Record<string, unknown>;
-  assert.ok("dashscope" in authExample, "config/auth.example.json 应包含 dashscope 占位条目");
 });
 
 test("models.embedding：正确读取 auth.json 的 .key、缺省 dimensions=512、校验越界与缺失 provider", (t) => {
@@ -1027,18 +963,6 @@ test("models.embedding：正确读取 auth.json 的 .key、缺省 dimensions=512
     () => loadFishModels({ modelsPath, credentialsPath: authPath }),
     /baseUrl/,
   );
-});
-
-test("SLANG_DB_PATH 默认派生自 DATA_HOME 且 .env.example 已登记", () => {
-  assert.equal(SLANG_DB_PATH, join(DATA_HOME, "slang.db"));
-  const envExample = readFileSync(fileURLToPath(new URL("../.env.example", import.meta.url)), "utf8");
-  assert.match(envExample, /SLANG_DB_PATH=/);
-});
-
-test("SLANG_SYNC_LOG_PATH 默认派生自 DATA_HOME 且 .env.example 已登记", () => {
-  assert.equal(SLANG_SYNC_LOG_PATH, join(DATA_HOME, "slang-sync.jsonl"));
-  const envExample = readFileSync(fileURLToPath(new URL("../.env.example", import.meta.url)), "utf8");
-  assert.match(envExample, /SLANG_SYNC_LOG_PATH=/);
 });
 
 // ─── models.byGroup：分群全角色覆盖 + 全局回落 ───

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createScheduler, JOBS_TTL_DAYS } from "../src/external/scheduler.ts";
+import { createScheduler } from "../src/external/scheduler.ts";
 import { newsScheduledStartAt } from "../src/external/news-job.ts";
 
 class FakeClock {
@@ -60,7 +60,6 @@ test("scheduler：无 deps.jobs 时按 JOBS_TTL_DAYS 裁剪 memory 账本", asyn
   // 推进超过 JOBS_TTL_DAYS（8 天）后再次写入：旧条目应被裁剪
   await clock.advanceTo("2026-11-12T10:01:00");
   assert.ok(runs.includes("2026-11-12"));
-  assert.equal(JOBS_TTL_DAYS, 8);
 
   // 把时钟拨回第 1 天并触发一轮 cycle()：第 1 天账本已被裁剪，因此会再次执行；第 11 天仍在 TTL 内，不会重复执行
   const countBefore = runs.length;

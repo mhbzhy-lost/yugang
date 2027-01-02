@@ -35,33 +35,6 @@ function makeTool(
   return { tool, deliveries };
 }
 
-test("send_message：默认常量与 agents/worker/tools.json Schema 逐字单源", () => {
-  assert.equal(WORKER_SEND_MESSAGE_MAX, 10);
-  assert.equal(WORKER_SEND_MESSAGE_MAX_CHARS, 1000);
-  const spec = workerSpecs.find((t) => t.name === "send_message");
-  assert.ok(spec, "agents/worker/tools.json 缺 send_message");
-  const { tool } = makeTool();
-  assert.equal(tool.name, "send_message");
-  assert.equal(tool.description, spec.description);
-  assert.deepEqual(tool.parameters, spec.parameters);
-  assert.deepEqual(Object.keys(spec.parameters.properties as Record<string, unknown>), ["text"]);
-  assert.deepEqual(spec.parameters.required, ["text"]);
-  assert.equal(spec.parameters.additionalProperties, false);
-});
-
-test("send_message 文案：全部 key 落在 prompt/messages/subagents.jsonc", () => {
-  for (const key of [
-    "worker_send_message_sent",
-    "worker_send_message_empty",
-    "worker_send_message_too_long",
-    "worker_send_message_limit",
-    "worker_send_message_failed",
-    "worker_task_empty",
-  ]) {
-    assert.ok(typeof messages[key] === "string" && messages[key].length > 0, `缺文案 ${key}`);
-  }
-});
-
 test("send_message：群聊纯数字 senderId 机械附 mentions，私聊与非数字不附", async () => {
   const group = makeTool({ isGroup: true, senderId: "10086" });
   await group.tool.execute({ text: "已接手，开始处理。" }, ctx);

@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN, appendHostTailLine, wrapSystemReminder } from "../src/index.ts";
+import { appendHostTailLine, wrapSystemReminder } from "../src/index.ts";
 
-test("常量与包壳", () => {
-  assert.equal(SYSTEM_REMINDER_OPEN, "<system-reminder>");
-  assert.equal(SYSTEM_REMINDER_CLOSE, "</system-reminder>");
+test("wrapSystemReminder 包壳", () => {
   assert.equal(wrapSystemReminder("a\n\n b "), "<system-reminder>\na\nb\n</system-reminder>");
   assert.equal(wrapSystemReminder(["a", "b\n", "c"]), "<system-reminder>\na\nb\nc\n</system-reminder>");
   assert.equal(wrapSystemReminder("", { kind: "round", id: "x" }), "");

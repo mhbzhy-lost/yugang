@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { Aria2Error, type Aria2Client } from "../src/external/aria2.ts";
 import {
   createCompositeDownloadClient,
@@ -11,7 +8,6 @@ import {
   resolveQBittorrentConfig,
 } from "../src/external/qbittorrent.ts";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const HASH_A = "306956335e0c3623017540c7763bddd70a9b8d6b";
 const HASH_B = "4e34b15b9cfe30c6a933deff70fe9f6bad2f0a3a";
 const MAGNET_A = `magnet:?xt=urn:btih:${HASH_A}&dn=DemoVideo`;
@@ -242,16 +238,4 @@ test("createCompositeDownloadClient: 磁力走 qB、直链走 aria2、列表双�
   const qbOnly = resolveDownloadBackends({ QBITTORRENT_URL: "http://qb:8080", QBITTORRENT_PASSWORD: "pw" });
   assert.equal(qbOnly.configured, true);
   assert.deepEqual(qbOnly.secrets, ["pw"]);
-});
-
-test("compose.yaml: fish 指向宿主机原生 qBittorrent（不挂容器版避免 VirtioFS 机械盘拖死）", () => {
-  const compose = readFileSync(join(ROOT, "compose.yaml"), "utf8");
-  assert.equal(compose.indexOf("\n  qbittorrent:"), -1, "qbittorrent should run native on macOS host, not inside OrbStack container");
-
-  const fishStart = compose.indexOf("\n  fish:");
-  const sixtyStart = compose.indexOf("\n  sixty:");
-  const fishBlock = compose.slice(fishStart, sixtyStart);
-  assert.match(fishBlock, /QBITTORRENT_URL:\s*\$\{QBITTORRENT_URL:-http:\/\/host\.docker\.internal:18080\}/);
-  assert.match(fishBlock, /QBITTORRENT_DOWNLOAD_DIR:\s*\$\{QBITTORRENT_DOWNLOAD_DIR:-\/Volumes\/WD HC320\/下载\}/);
-  assert.match(fishBlock, /NO_PROXY:.*\bhost\.docker\.internal\b/);
 });

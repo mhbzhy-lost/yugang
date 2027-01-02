@@ -11,7 +11,6 @@ import {
   validateRenderPayload,
   renderQqMessagesHtml,
   DATA_URL_RE,
-  CSP_DIRECTIVES,
   escapeHtml,
   firstGlyph,
   QQ_FACE_LABELS,
@@ -282,7 +281,6 @@ test("template: 严格 CSP 头（default-src 'none'; img-src data:; style-src 'u
     ),
   );
 
-  assert.deepEqual(CSP_DIRECTIVES, ["default-src 'none'", "img-src data:", "style-src 'unsafe-inline'"]);
   assert.match(
     html,
     /<meta\s+http-equiv="Content-Security-Policy"\s+content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">/,

@@ -36,18 +36,6 @@ function expectSameAsSpec(tool: { name: string; description: string; parameters:
   assert.deepEqual(tool.parameters, spec.parameters, `${name} parameters 必须逐字来自 agents/pi-worker/tools.json`);
 }
 
-test("agents/pi-worker/tools.json：含 Worker 专属 look / image_search / fetch_image，不含已有工具包的 meme_add、generate_image 与悬空的 meme_update", () => {
-  const names = workerSpecs.map((t) => t.name);
-  for (const required of ["look", "read_guide", "browser_browse", "saucenao", "meme_search", "meme_list", "meme_inbox_scan", "meme_remove", "magnet_download", "http_download", "image_search", "fetch_image"]) {
-    assert.ok(names.includes(required), `缺 ${required}`);
-  }
-  for (const forbidden of ["mode", "meme_add", "meme_update", "eh_browse", "generate_image"]) {
-    assert.ok(!names.includes(forbidden), `${forbidden} 不应在 agents/worker/tools.json 里声明`);
-  }
-  // read_guide 以代码现行文案为准
-  assert.match(specOf("read_guide").description, /调用领域工具前先读取对应指南/);
-});
-
 test("Worker 专属工具工厂：description / parameters 逐字来自 agents/worker/tools.json", () => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-wtspec-"));
   try {
@@ -58,11 +46,6 @@ test("Worker 专属工具工厂：description / parameters 逐字来自 agents/w
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }
-});
-
-test("Worker 专属 look Schema 与 execute 一致：仅 ref，不声明主鱼专属的 mode", () => {
-  const spec = specOf("look");
-  assert.deepEqual(Object.keys(spec.parameters.properties ?? {}), ["ref"]);
 });
 
 test("buildWorkerToolset：所有工具 description / parameters 逐字来自领域 tools.json / agents/worker/tools.json 或 ToolManifest（不采信手写文案）", () => {

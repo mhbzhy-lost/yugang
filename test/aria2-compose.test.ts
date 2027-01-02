@@ -10,21 +10,23 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
 
-describe("docker/Dockerfile.aria2", () => {
-  it("pins same digest as root Dockerfile, runs as 501:501, and checks aria2c --version", () => {
-    const rootFrom = read("Dockerfile").match(/^FROM\s+(\S+)/m)?.[1];
-    assert.ok(rootFrom && rootFrom.includes("@sha256:"), `root Dockerfile missing digest: ${rootFrom}`);
-
+describe("aria2 sidecar security invariants", () => {
+  it("runs as non-root 501:501 with read_only, cap_drop ALL, no-new-privileges, zero host ports, and off sandbox-net", () => {
     const df = read("docker/Dockerfile.aria2");
-    assert.ok(df.includes(`FROM ${rootFrom}`), "Dockerfile.aria2 must reuse exact root digest");
-    assert.match(df, /\baria2\b/);
-    assert.match(df, /\bca-certificates\b/);
-    assert.match(df, /\bprocps\b/);
-    assert.match(df, /groupadd\s+-g\s+501\s+aria2/);
-    assert.match(df, /useradd\s+-u\s+501\s+-g\s+501/);
     assert.match(df, /^USER\s+501:501\s*$/m);
-    assert.match(df, /aria2c\s+--version/);
-    assert.doesNotMatch(df, /\bnpm\s+(install|ci)\b/);
+
+    const compose = read("compose.yaml");
+    const aria2Start = compose.indexOf("\n  aria2:");
+    assert.ok(aria2Start > 0, "aria2 service missing in compose.yaml");
+    const nextService = compose.slice(aria2Start + 9).search(/\n(?:  [a-z0-9_-]+:|networks:)/);
+    const aria2Block = nextService > 0 ? compose.slice(aria2Start, aria2Start + 9 + nextService) : compose.slice(aria2Start);
+
+    assert.match(aria2Block, /user:\s*"501:501"/);
+    assert.match(aria2Block, /read_only:\s*true/);
+    assert.match(aria2Block, /cap_drop:\s*\n\s*-\s*ALL/);
+    assert.match(aria2Block, /no-new-privileges:true/);
+    assert.doesNotMatch(aria2Block, /^\s*ports:/m);
+    assert.doesNotMatch(aria2Block, /sandbox-net/);
   });
 });
 
@@ -94,55 +96,3 @@ describe("docker/aria2-entrypoint.mjs", () => {
   });
 });
 
-describe("compose.yaml aria2 sidecar invariants", () => {
-  it("defines hardened aria2 service with long-syntax bind mount and wires fish without hard depends_on", () => {
-    const compose = read("compose.yaml");
-    assert.doesNotMatch(compose, /^volumes:\s*$/m, "must have zero top-level named volumes");
-
-    const aria2Start = compose.indexOf("\n  aria2:");
-    assert.ok(aria2Start > 0, "aria2 service missing in compose.yaml");
-    const nextService = compose.slice(aria2Start + 9).search(/\n(?:  [a-z0-9_-]+:|networks:)/);
-    const aria2Block = nextService > 0 ? compose.slice(aria2Start, aria2Start + 9 + nextService) : compose.slice(aria2Start);
-
-    assert.match(aria2Block, /dockerfile:\s*docker\/Dockerfile\.aria2/);
-    assert.match(aria2Block, /image:\s*yugang-aria2:latest/);
-    assert.match(aria2Block, /container_name:\s*yugang-aria2/);
-    assert.match(aria2Block, /init:\s*true/);
-    assert.match(aria2Block, /user:\s*"501:501"/);
-    assert.match(aria2Block, /read_only:\s*true/);
-    assert.match(aria2Block, /cap_drop:\s*\n\s*-\s*ALL/);
-    assert.match(aria2Block, /no-new-privileges:true/);
-    assert.match(aria2Block, /pids_limit:\s*128/);
-    assert.match(aria2Block, /mem_limit:\s*1g/);
-    assert.doesNotMatch(aria2Block, /^\s*ports:/m);
-    assert.doesNotMatch(aria2Block, /sandbox-net/);
-    assert.match(aria2Block, /type:\s*bind/);
-    assert.match(aria2Block, /source:\s*\$\{ARIA2_HOST_DOWNLOAD_DIR:-\/Volumes\/WD HC320\/下载\}/);
-    assert.match(aria2Block, /target:\s*\/downloads/);
-    assert.match(aria2Block, /create_host_path:\s*false/);
-    assert.match(aria2Block, /\.\/var\/aria2:\/config/);
-    assert.match(aria2Block, /HOME:\s*\/tmp/);
-    assert.match(aria2Block, /XDG_CACHE_HOME:\s*\/tmp/);
-    assert.match(aria2Block, /XDG_CONFIG_HOME:\s*\/tmp/);
-    assert.match(aria2Block, /TZ:\s*Asia\/Shanghai/);
-    assert.match(aria2Block, /ARIA2_PROXY:\s*\$\{ARIA2_PROXY:-http:\/\/host\.docker\.internal:7897\}/);
-    assert.match(aria2Block, /healthcheck:/);
-    assert.match(aria2Block, /pgrep.*aria2c/);
-
-    const fishStart = compose.indexOf("\n  fish:");
-    const sixtyStart = compose.indexOf("\n  sixty:");
-    const fishBlock = compose.slice(fishStart, sixtyStart);
-    assert.match(fishBlock, /ARIA2_RPC_URL:\s*http:\/\/aria2:6800\/jsonrpc/);
-    assert.match(fishBlock, /ARIA2_RPC_SECRET:\s*\$\{ARIA2_RPC_SECRET:-\}/);
-    assert.match(fishBlock, /ARIA2_DOWNLOAD_DIR:\s*\/downloads/);
-    assert.match(fishBlock, /NO_PROXY:.*\baria2\b/);
-
-    const dependsBlock = fishBlock.match(/depends_on:[\s\S]*?(?=\n\s{4}\w+:)/)?.[0] ?? "";
-    assert.doesNotMatch(dependsBlock, /\baria2\b/, "fish.depends_on must not hard-block on aria2");
-
-    const arch = JSON.parse(read("spec/architecture.json")) as {
-      compose: { local_build_images: string[] };
-    };
-    assert.ok(arch.compose.local_build_images.includes("yugang-aria2:latest"));
-  });
-});

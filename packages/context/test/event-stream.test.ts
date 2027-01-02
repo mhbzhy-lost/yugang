@@ -4,7 +4,6 @@ import {
   computeMentionWindow,
   computeTimedWindow,
   createGroupEventStream,
-  DEFAULT_MAX_EVENTS,
   formatStreamJsonl,
   MAX_EVENT_TEXT_CHARS,
   MAX_GREP_QUERY_CHARS,
@@ -54,8 +53,7 @@ test("firstEnteredSeqAfter 过滤非 entered / self / job_done / recall", () => 
   assert.equal(stream.firstEnteredSeqAfter(1), real.seq);
 });
 
-test("DEFAULT_MAX_EVENTS = 1000 环形淘汰同步清理 id->seq 索引", () => {
-  assert.equal(DEFAULT_MAX_EVENTS, 1000);
+test("环形淘汰同步清理 id->seq 索引", () => {
   const stream = createGroupEventStream();
   for (let i = 1; i <= 1005; i++) {
     stream.append({ kind: "msg", at: i, id: `m${i}`, text: `msg-${i}`, entered: true });

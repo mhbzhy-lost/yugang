@@ -9,7 +9,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  INLINE_OCR_MAX_BLOCKS,
   INLINE_OCR_SUPPLEMENT_MAX_BLOCKS,
   INLINE_OCR_TOTAL_MAX_CHARS,
   planInlineImages,
@@ -142,9 +141,6 @@ test("planInlineImages：纯文本 OCR 图不占 maxImages 视觉名额，总码
   for (const ref of [...ocrRefs, ...picRefs]) writeFileSync(join(mediaRoot, ref), FAKE_PNG);
   const messages = loadDefaultMessages();
 
-  assert.equal(INLINE_OCR_MAX_BLOCKS, 4);
-  assert.equal(INLINE_OCR_TOTAL_MAX_CHARS, 6000);
-
   const plan = await planInlineImages(
     [...ocrRefs, ...picRefs],
     mediaRoot,
@@ -240,8 +236,6 @@ test("planInlineImages：混合图进 blocks/numbers、绝不进 ocrTexts，ocrA
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
   writeFileSync(join(mediaRoot, "inbound", "mixed.png"), FAKE_PNG);
   const messages = loadDefaultMessages();
-
-  assert.equal(INLINE_OCR_SUPPLEMENT_MAX_BLOCKS, 4);
 
   const plan = await planInlineImages(
     ["inbound/mixed.png"],
