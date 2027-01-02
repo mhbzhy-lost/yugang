@@ -225,8 +225,9 @@ function describeAction(action: string, params: Record<string, unknown>): string
   if (params.group_id !== undefined) parts.push(`group=${params.group_id}`);
   if (params.user_id !== undefined) parts.push(`user=${params.user_id}`);
   if (params.message_id !== undefined) parts.push(`message_id=${params.message_id}`);
+  if (params.name !== undefined) parts.push(`name=${params.name}`);
   if (params.message !== undefined) parts.push(`segs=${summarizeMessage(params.message)}`);
-  else if (Object.keys(params).length > 0) parts.push(JSON.stringify(params).slice(0, 80));
+  else if (params.name === undefined && Object.keys(params).length > 0) parts.push(JSON.stringify(params).slice(0, 80));
   return `${action} ${parts.join(" ")}`;
 }
 
@@ -426,6 +427,12 @@ function dispatchAction(action: string, params: Record<string, unknown>, echo: u
     case "set_msg_emoji_like":
       recordOutbound(action, params, echo);
       return {};
+    case "upload_group_file":
+    case "upload_private_file": {
+      const id = nextMessageId();
+      recordOutbound(action, params, echo, id);
+      return { file_id: `file_${id}` };
+    }
     case "get_login_info":
       return { user_id: SELF_ID, nickname: "鱼" };
     case "get_version_info":

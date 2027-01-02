@@ -1647,10 +1647,10 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             outcomeSeq += 1;
             lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_ignore", spokeCount: 0, assistantCalls: 0 });
           } else if (outcome.route === "worker") {
-            outcomeSeq += 1;
+            advanceSeenSeq(conv.id, maxArrivalSeq(burst.messages)); outcomeSeq += 1;
             lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
           } else if (outcome.route === "draw") {
-            outcomeSeq += 1;
+            advanceSeenSeq(conv.id, maxArrivalSeq(burst.messages)); outcomeSeq += 1;
             lastOutcomeByChat.set(anchor.chatKey, { seq: outcomeSeq, status: "router_draw", spokeCount: 0, assistantCalls: 0 });
           }
           return;
@@ -1736,12 +1736,12 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
             return "skipped";
           }
           if (outcome.route === "worker") {
-            outcomeSeq += 1;
+            advanceSeenSeq(conv.id, maxArrivalSeq(fresh)); outcomeSeq += 1;
             lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_worker", spokeCount: 0, assistantCalls: 0 });
             return;
           }
           if (outcome.route === "draw") {
-            outcomeSeq += 1;
+            advanceSeenSeq(conv.id, maxArrivalSeq(fresh)); outcomeSeq += 1;
             lastOutcomeByChat.set(chatKey, { seq: outcomeSeq, status: "router_draw", spokeCount: 0, assistantCalls: 0 });
             return;
           }

@@ -705,6 +705,11 @@ test("runtime.ts 接线契约：停止轮末扣图、改为仅纯文本候选切
   assert.doesNotMatch(shardBody, /maxArrivalSeq: maxArrivalSeq\(/, "ambient 轮不再传 maxArrivalSeq");
   assert.match(burstBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(\[\.\.\.messages, \.\.\.roundContext\.seen\]\)\)/, "answer 轮仍按 messages + 注入背景的最大 arrivalSeq 推进水位");
   assert.match(shardBody, /advanceSeenSeq\(conv\.id, maxArrivalSeq\(fresh\)\)/, "ambient 轮仍按本拍 fresh 的最大 arrivalSeq 推进水位");
+  const fullFlushFn = src.slice(src.indexOf("async function flushBurst(", shardStart), src.indexOf("async function submitBrowseOpportunity(", shardStart));
+  assert.match(fullFlushFn, /outcome\.route === "worker"\) \{\s*advanceSeenSeq\(conv\.id, maxArrivalSeq\(burst\.messages\)\)/, "burst 轮派发 Worker 必须推进已读水位防下一拍重复回补");
+  assert.match(fullFlushFn, /outcome\.route === "draw"\) \{\s*advanceSeenSeq\(conv\.id, maxArrivalSeq\(burst\.messages\)\)/, "burst 轮派发 Draw 必须推进已读水位防下一拍重复回补");
+  assert.match(fullShardFn, /outcome\.route === "worker"\) \{\s*advanceSeenSeq\(conv\.id, maxArrivalSeq\(fresh\)\)/, "shard 轮派发 Worker 必须推进已读水位");
+  assert.match(fullShardFn, /outcome\.route === "draw"\) \{\s*advanceSeenSeq\(conv\.id, maxArrivalSeq\(fresh\)\)/, "shard 轮派发 Draw 必须推进已读水位");
 
   // ── 跳拍待补齐队列与水位联动（保留撤回清理与水位推进）──
   assert.match(engineHead, /const skippedBacklog = new Map<string, EngageShardItem\[\]>\(\)/, "按会话隔离的内存待补齐队列");
