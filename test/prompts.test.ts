@@ -76,7 +76,7 @@ const AGENT_FILES = [
 ];
 /** agents/ 下的全部活跃 Agent 目录。 */
 const AGENT_DIRS = [
-  "browser", "download", "draw", "eh", "group-router", "local-draw", "news", "speaker", "worker",
+  "browser", "download", "draw", "eh", "group-router", "local-draw", "news", "pi-worker", "speaker", "worker",
 ];
 
 /** 已从 prompt/ 迁出的 8 个旧文件，prompt/ 不得再出现。 */

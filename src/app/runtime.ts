@@ -11,8 +11,7 @@ import { createMarkdownCardRendererFromEnv } from "./screenshot-wiring.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
 import { loadAgentBundle } from "../prompt/index.ts";
 import { createWorkerHostDeps, pickWorkerCandidateModel, resolveUnifiedWorkerCandidates } from "./worker-wiring.ts";
-import { startPiWorkerHostBridge, type PiWorkerHostBridge } from "../pi-worker-bridge/host-bridge.ts";
-import { createPiSrtWorkerTurnRunner } from "../pi-worker-bridge/client.ts";
+import { createPiWorkerWiring } from "./pi-worker-wiring.ts";
 import { createWorkerOutboxEnqueuer } from "./worker-outbox.ts";
 import { createRuntimeToolsetDeps, type HarnessRemindFacade } from "./worker-wiring-runtime.ts"; // 生产内核接线（browser / draw / remind / download）
 import { createQqDownloadFetcher } from "../commands/download-input.ts";
@@ -257,12 +256,8 @@ export const asyncJobs: AsyncJobCoordinator = asyncJobsModule;
 export const stopAsyncJobs = asyncJobsModule.stop;
 
 // ── 统一全能一次性 Worker 宿主装配（主鱼 dispatch 与人类 /do 共享；无多轮 CodingSessionStore）──
-let piWorkerBridge: PiWorkerHostBridge | undefined;
-const piSrtRunTurn = createPiSrtWorkerTurnRunner({
-  bridgeOf: () => piWorkerBridge,
-  sidecarUrlOf: () => process.env.PI_WORKER_SIDECAR_URL,
-  sidecarTokenOf: () => process.env.PI_WORKER_SIDECAR_TOKEN,
-});
+const piWorkerWiring = createPiWorkerWiring({ models: state.models, modelCircuit: state.modelCircuit });
+const piSrtRunTurn = piWorkerWiring.turnRunner;
 
 const workerHost = createWorkerHostDeps({
   workerBackendOf: () => state.fishConfig().config.workerBackend ?? "legacy",
@@ -544,33 +539,9 @@ export async function stopEngage(): Promise<void> {
   engageNext.stop();
   inbound.clearPrivateBacklog();
 }
-export async function startNews(): Promise<void> {
-  await newsModule.onStart?.();
-}
-export async function stopNews(): Promise<void> {
-  await newsModule.onStop?.();
-}
-export async function startSlang(): Promise<void> {
-  await slangModule.onStart?.();
-}
-export async function stopSlang(): Promise<void> {
-  await slangModule.onStop?.();
-}
-export async function startPiWorkerBridge(): Promise<void> {
-  if (!process.env.PI_WORKER_SIDECAR_URL?.trim()) return;
-  const port = Number(process.env.PI_WORKER_BRIDGE_PORT ?? "9351");
-  piWorkerBridge = await startPiWorkerHostBridge({
-    host: "0.0.0.0",
-    advertiseHost: "fish.internal",
-    port: Number.isFinite(port) && port > 0 ? port : 9351,
-    models: state.models,
-    modelCircuit: state.modelCircuit,
-  });
-  console.log(`[鱼缸] pi-worker bridge listening on ${piWorkerBridge.baseUrl}`);
-}
-export async function stopPiWorkerBridge(): Promise<void> {
-  if (!piWorkerBridge) return;
-  const bridge = piWorkerBridge;
-  piWorkerBridge = undefined;
-  await bridge.close();
-}
+export async function startNews(): Promise<void> { await newsModule.onStart?.(); }
+export async function stopNews(): Promise<void> { await newsModule.onStop?.(); }
+export async function startSlang(): Promise<void> { await slangModule.onStart?.(); }
+export async function stopSlang(): Promise<void> { await slangModule.onStop?.(); }
+export async function startPiWorkerBridge(): Promise<void> { await piWorkerWiring.start(); }
+export async function stopPiWorkerBridge(): Promise<void> { await piWorkerWiring.stop(); }

@@ -242,7 +242,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const srv = await startPiWorkerSidecarServer({ port, token, sandboxesRoot, skillsRoot });
   console.log(`[pi-worker] listening on :${srv.port}`);
   const stop = () => {
-    void srv.close().then(() => process.exit(0));
+    void srv.close().then(() => {
+      process.exitCode = 0;
+    });
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

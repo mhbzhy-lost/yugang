@@ -248,21 +248,12 @@ export function createInboundPipeline(deps: InboundPipelineDeps): InboundPipelin
 
   const repeatEcho = createRepeatEchoHost({ enabled: () => fishConfig().config.repeatEcho !== false, ...(deps.repeatEcho ? { tracker: deps.repeatEcho } : {}), ...(deps.repeatEchoDelayMs !== undefined ? { delayMs: deps.repeatEchoDelayMs } : {}), send: (msg, text) => { void (async () => { try { const conv = await conversationFor(msg.chatKey); await getFish().enqueue(conv.id, { items: [text], quote: false, at: Date.now(), key: `repeat-echo:${msg.chatKey}:${msg.messageId ?? Date.now()}` }); void drainLoop(); } catch (error) { console.warn("[fish] repeat-echo enqueue failed", error instanceof Error ? error.message : error); } })(); } });
 
-  const isWhitelistedPrivate = (platform: string, userId: string): boolean => {
-    if (platform !== "qq") return false;
-    return fishConfig().config.privateWhitelist.includes(userId);
-  };
-  const isIgnoredGroupUser = (platform: string, userId: string): boolean => {
-    if (platform !== "qq") return false;
-    return fishConfig().config.ignoredUsers?.includes(userId) === true;
-  };
+  const isWhitelistedPrivate = (platform: string, userId: string): boolean =>
+    platform === "qq" && fishConfig().config.privateWhitelist.includes(userId);
+  const isIgnoredGroupUser = (platform: string, userId: string): boolean =>
+    platform === "qq" && fishConfig().config.ignoredUsers?.includes(userId) === true;
 
-  const gate = createGate({
-    masters,
-    groupsByPlatform,
-    isWhitelistedPrivate,
-    isIgnoredGroupUser,
-  });
+  const gate = createGate({ masters, groupsByPlatform, isWhitelistedPrivate, isIgnoredGroupUser });
 
   const localDrawStore = new LocalDrawSessionStore();
   const privateBacklog = createPrivateBacklog();

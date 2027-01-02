@@ -193,11 +193,15 @@ test("runDoCommand 缺 host / lockAcquired 零自锁 / busy / 失败收口 / 零
   assert.equal(locks.has("qq:group:500"), true, "宿主不得释放调用方持有的锁");
   releaseWorkerLock("qq:group:500", locks);
   assert.equal(locks.has("qq:group:500"), false);
-  assert.equal(outbox.length, 1);
+  // direct 路径先发一条开工回执（worker_task_started），再发结果正文
+  assert.equal(outbox.length, 2);
   assert.equal(outbox[0]!.recordTranscript, undefined);
   assert.equal(outbox[0]!.chatKey, "qq:group:500");
   assert.equal(outbox[0]!.kind, "text");
-  assert.equal(outbox[0]!.text, "ok-500");
+  assert.equal(outbox[1]!.recordTranscript, undefined);
+  assert.equal(outbox[1]!.chatKey, "qq:group:500");
+  assert.equal(outbox[1]!.kind, "text");
+  assert.equal(outbox[1]!.text, "ok-500");
 
   // busy 且不误释他人锁
   const busyLocks = new Set<string>();
@@ -271,10 +275,11 @@ test("runDoCommand 缺 host / lockAcquired 零自锁 / busy / 失败收口 / 零
   );
   assert.equal(failedStatus, "failed");
   assert.equal(failLocks.has("qq:group:fail"), false);
-  assert.equal(failOutbox.length, 1);
-  assert.ok(String(failOutbox[0]!.text).includes("boom"));
-  assert.equal(failOutbox[0]!.recordTranscript, undefined);
-  assert.equal(failOutbox[0]!.chatKey, "qq:group:fail");
+  // direct 路径先发一条开工回执（worker_task_started），再发失败回执
+  assert.equal(failOutbox.length, 2);
+  assert.ok(String(failOutbox[1]!.text).includes("boom"));
+  assert.equal(failOutbox[1]!.recordTranscript, undefined);
+  assert.equal(failOutbox[1]!.chatKey, "qq:group:fail");
 
   // 好友私聊未开 /chat-draw 拒绝
   const friendLocks = new Set<string>();
@@ -343,9 +348,10 @@ test("runDoCommand 缺 host / lockAcquired 零自锁 / busy / 失败收口 / 零
   );
   assert.equal(memberStatus, "ok");
   assert.equal(memberLocks.size, 0);
-  assert.equal(memberOutbox.length, 1);
-  assert.equal(memberOutbox[0]!.text, "member ok");
-  assert.equal(memberOutbox[0]!.recordTranscript, undefined);
+  // direct 路径先发一条开工回执（worker_task_started），再发结果正文
+  assert.equal(memberOutbox.length, 2);
+  assert.equal(memberOutbox[1]!.text, "member ok");
+  assert.equal(memberOutbox[1]!.recordTranscript, undefined);
 });
 
 test("parseDoCommand 与 doCommandAllowed 补充边界全覆盖", () => {

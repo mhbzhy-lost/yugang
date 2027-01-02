@@ -13,6 +13,9 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { PiWorkerExecRequest, PiWorkerExecResult } from "./protocol.ts";
 
+/** 读宿主进程环境：PATH / LANG / TZ 属系统标准变量（非鱼缸自定义配置），统一经此取值口读取。 */
+const hostEnv = (): NodeJS.ProcessEnv => process.env;
+
 export interface SrtConfig {
   readonly network: {
     readonly allowedDomains: readonly string[];
@@ -79,7 +82,7 @@ function resolveExecutable(nameOrPath: string): string | undefined {
   if (nameOrPath.includes("/")) {
     return isExecutableFile(nameOrPath) ? nameOrPath : undefined;
   }
-  const pathEnv = process.env.PATH ?? "";
+  const pathEnv = hostEnv().PATH ?? "";
   for (const dir of pathEnv.split(":")) {
     if (!dir) continue;
     const full = join(dir, nameOrPath);
@@ -250,9 +253,9 @@ export async function runPiUnderSrt(
   }
 
   const childEnv: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-    LANG: process.env.LANG ?? "C.UTF-8",
-    TZ: process.env.TZ ?? "Asia/Shanghai",
+    PATH: hostEnv().PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    LANG: hostEnv().LANG ?? "C.UTF-8",
+    TZ: hostEnv().TZ ?? "Asia/Shanghai",
     HOME: jobHomeDir,
     TMPDIR: jobHomeDir,
     YUGANG_BRIDGE_CONFIG_FILE: bridgeConfigPath,

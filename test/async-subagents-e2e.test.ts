@@ -458,9 +458,11 @@ test("⑤ 停机：stopAsyncJobs 中止全部在途任务且零回注", async ()
     },
   );
   assert.equal(hostRes.status, "ok");
-  assert.equal(outbox.length, 1);
+  // direct 路径先发一条开工回执（worker_task_started），再发结果正文
+  assert.equal(outbox.length, 2);
   assert.equal(outbox[0]!.recordTranscript, undefined);
-  assert.equal(outbox[0]!.text, "ok");
+  assert.equal(outbox[1]!.recordTranscript, undefined);
+  assert.equal(outbox[1]!.text, "ok");
   assert.equal(hostRes.steps, 1);
   assert.equal(hostRes.verifiedUrls.length, 0);
   assert.equal(hostRes.mediaPaths.length, 0);

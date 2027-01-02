@@ -125,8 +125,11 @@ test("compose.yaml fish 服务接入 renderer：NO_PROXY 包含 renderer、RENDE
   assert.match(fishBlock, /RENDERER_URL:\s*http:\/\/renderer:9340/, "fish 必须注入 RENDERER_URL=http://renderer:9340");
   assert.match(fishBlock, /RENDERER_TOKEN:\s*\$\{RENDERER_TOKEN:-\}/, "fish 必须透传 RENDERER_TOKEN");
   assert.match(fishBlock, /depends_on:\s*(?:\n\s+-\s+\S+)*\n\s+-\s+renderer\b/, "fish.depends_on 必须包含 renderer");
-  // fish 已接 sandbox-net（与 renderer 同网段才能互通）
-  assert.match(fishBlock, /networks:\s*\n\s+-\s+default\s*\n\s+-\s+sandbox-net/, "fish 必须同时接 default 与 sandbox-net");
+  // fish 已接 sandbox-net（与 renderer 同网段才能互通）；列表式与映射式（sandbox-net 需 fish.internal 别名）都算接入
+  const fishNetworks = fishBlock.slice(Math.max(0, fishBlock.indexOf("networks:"))).split("\n").slice(0, 6).join("\n");
+  assert.match(fishNetworks, /networks:/, "fish 必须声明 networks");
+  assert.match(fishNetworks, /(?:^|\n)\s+(?:-\s+)?default\b/, "fish 必须接 default");
+  assert.match(fishNetworks, /(?:^|\n)\s+(?:-\s+)?sandbox-net\b/, "fish 必须接 sandbox-net");
 });
 
 test(".env.example 包含 RENDERER_URL 与 RENDERER_TOKEN", () => {
