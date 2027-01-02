@@ -256,6 +256,13 @@ function readVectorsFile(vectorsPath: string | undefined): {
  * 离线报表无 embedder 可用，故显式走 `selectRuleDynamicMemory` 规则近似，
  * 仅用于量化同页冷却去重与 ambient 预算收益，绝不代表线上召回口径。
  */
+/** 召回正文长度（不含 header）：去标签化后召回渲染为单行 `header + 条目；条目`，按行切分会把正文算成 0。 */
+function recallBodyChars(hint: string | undefined, header: string): number {
+  if (!hint) return 0;
+  if (header.length > 0 && hint.startsWith(header)) return hint.slice(header.length).length;
+  return hint.split("\n").slice(1).join("\n").length;
+}
+
 function replayRuleMemoryHint(
   state: MemoryState,
   scope: RoundScope,
@@ -440,7 +447,7 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
 
     replayRounds += 1;
     const rawHint = replayRuleMemoryHint(merged, scope, options.messages);
-    const rawBodyLen = rawHint ? rawHint.split("\n").slice(1).join("\n").length : 0;
+    const rawBodyLen = recallBodyChars(rawHint, options.messages["memory_recall_header"] ?? "");
     if (rawHint) {
       withoutRounds += 1;
       withoutChars += rawBodyLen;
@@ -453,7 +460,7 @@ export async function buildMemoryReport(options: MemoryReportOptions): Promise<M
       cooldownByConv.set(entry.conversationId, cd);
     }
     const cooledHint = replayRuleMemoryHint(merged, scope, options.messages, cd);
-    const cooledBodyLen = cooledHint ? cooledHint.split("\n").slice(1).join("\n").length : 0;
+    const cooledBodyLen = recallBodyChars(cooledHint, options.messages["memory_recall_header"] ?? "");
     if (cooledHint) {
       withRounds += 1;
       withChars += cooledBodyLen;

@@ -26,8 +26,10 @@ export const EMA_WINDOW = 12;
 export const MIN_CASUAL_SAMPLES = 2;
 /** 口癖浓度 EMA 最小样本数：避免重启/换页首拍仅 1 次口癖因首样本未零稀释直接误触发压制（连发仍由 streakHit 即时兜底）。 */
 export const MIN_CP_SAMPLES = 5;
-/** 连续 ≥4 拍非单分句短泡即触发快通道打断（放宽干预频率，避免高频打断）。 */
-export const MULTI_CLAUSE_STREAK_TRIGGER = 4;
+/** 连续 ≥2 拍非单分句短泡即触发快通道脉冲（保留静态基线自由度，只靠间歇单拍脉冲拉出长短参差）。 */
+export const MULTI_CLAUSE_STREAK_TRIGGER = 2;
+/** 连续 ≥2 条无极短泡（≤5 字）且极短 EMA 低于预期时，亦触发篇幅脉冲，避免 10–16 字中庸句清零计数器导致 IQR 塌缩。 */
+export const TINY_MISS_STREAK_TRIGGER = 2;
 export const LONG_LEN_THRESHOLD = 28;
 export const MODALITY_TEXT_RUN = 6;
 export const MODALITY_TEXT_MIN_LEN = 20;
@@ -312,10 +314,15 @@ export function evaluateStyleSignals(input: {
     SHORT_CLAUSE_ALPHA,
   );
   const multiClauseStreak = tailMissStreak(casualWin, isCompact);
+  const tinyMissStreak = tailMissStreak(casualWin, isTinyBubble);
   const needsTiny =
     input.pacing.shortOpener > 0 &&
     casualTexts.length >= MIN_CASUAL_SAMPLES &&
     tinyEma < clamp01(input.pacing.shortOpener * gain);
+  const tinyDeficitHit =
+    needsTiny &&
+    tinyMissStreak >= TINY_MISS_STREAK_TRIGGER &&
+    cooldownReady(input.casualEmitted, input.state?.singleClause, cooldown);
 
   let nextSingleClauseArmed = input.state?.singleClauseArmed === true;
   if (input.pacing.shortClauseTarget <= 0 || casualTexts.length < MIN_CASUAL_SAMPLES) {
@@ -331,7 +338,7 @@ export function evaluateStyleSignals(input: {
   }
   const singleClauseHit =
     nextSingleClauseArmed && cooldownReady(input.casualEmitted, input.state?.singleClause, cooldown);
-  const brevityKind: AdaptiveBrevityKind = singleClauseHit ? "single_clause_deficit" : "none";
+  const brevityKind: AdaptiveBrevityKind = singleClauseHit || tinyDeficitHit ? "single_clause_deficit" : "none";
 
   // 3. 口癖浓度 EMA + 滞回 + 连发底线（全量文本）
   const cpWin = allTexts.slice(-EMA_WINDOW);
@@ -421,6 +428,29 @@ function coveredByCatchphrases(token: string, catchphrases: readonly string[]): 
   });
 }
 
+/** 去重信号涉及的具体词项（起手词 / 句尾语气 / 已压制口癖）；Router 输入行与宿主自然口语渲染共用同一份。 */
+export function formatAdaptiveDedupItems(input: {
+  readonly signals: AdaptiveStyleSignals;
+  readonly catchphrases: readonly string[];
+  readonly messages: Readonly<Record<string, string>>;
+}): string[] {
+  const { signals, catchphrases, messages } = input;
+  const dedupItems: string[] = [];
+  if (signals.hotNgrams.startToken && (!signals.cpSuppressed || !coveredByCatchphrases(signals.hotNgrams.startToken, catchphrases))) {
+    const item = messages["router_style_item_start"];
+    if (item) dedupItems.push(renderTemplate(item, { token: signals.hotNgrams.startToken }));
+  }
+  if (signals.hotNgrams.endToken && (!signals.cpSuppressed || !coveredByCatchphrases(signals.hotNgrams.endToken, catchphrases))) {
+    const item = messages["router_style_item_end"];
+    if (item) dedupItems.push(renderTemplate(item, { token: signals.hotNgrams.endToken }));
+  }
+  if (signals.cpSuppressed && catchphrases.length > 0) {
+    const item = messages["router_style_item_cp"];
+    if (item) dedupItems.push(renderTemplate(item, { tokens: catchphrases.map((t) => `「${t}」`).join("、") }));
+  }
+  return dedupItems;
+}
+
 /** 将自适应体征渲染为最多 2 条给 Router 的近况行（槽位 A 篇幅/多模态 + 槽位 B 去重/口癖）。 */
 export function formatAdaptiveRouterStyleSignals(input: {
   readonly signals: AdaptiveStyleSignals;
@@ -445,19 +475,7 @@ export function formatAdaptiveRouterStyleSignals(input: {
     }
   }
 
-  const dedupItems: string[] = [];
-  if (signals.hotNgrams.startToken && (!signals.cpSuppressed || !coveredByCatchphrases(signals.hotNgrams.startToken, catchphrases))) {
-    const item = messages["router_style_item_start"];
-    if (item) dedupItems.push(renderTemplate(item, { token: signals.hotNgrams.startToken }));
-  }
-  if (signals.hotNgrams.endToken && (!signals.cpSuppressed || !coveredByCatchphrases(signals.hotNgrams.endToken, catchphrases))) {
-    const item = messages["router_style_item_end"];
-    if (item) dedupItems.push(renderTemplate(item, { token: signals.hotNgrams.endToken }));
-  }
-  if (signals.cpSuppressed && catchphrases.length > 0) {
-    const item = messages["router_style_item_cp"];
-    if (item) dedupItems.push(renderTemplate(item, { tokens: catchphrases.map((t) => `「${t}」`).join("、") }));
-  }
+  const dedupItems = formatAdaptiveDedupItems({ signals, catchphrases, messages });
   if (dedupItems.length > 0) {
     const tmpl = messages["router_style_signal_dedup"];
     if (tmpl) lines.push(renderTemplate(tmpl, { items: dedupItems.join("、") }).trim());

@@ -17,6 +17,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import { openFish } from "../src/harness.ts";
 import { GroupProfileDoc, OutboxDoc } from "../src/store.ts";
 import { withContext } from "../src/channel/debounce.ts";
+import { loadDefaultMessages } from "../src/prompt/index.ts";
 import type { IncomingMessage } from "../src/qq/onebot.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -189,13 +190,8 @@ test("发送失败后队首保持 sending：不重试、不重复、不跳过它
 });
 
 test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「不是在叫你」", () => {
-  // 文案表用 prompt/messages.md 的真实值（decisions §2–§5 的共享消息模板 key）
-  const messages: Record<string, string> = {
-    message_group_header: "以下为群聊新消息：",
-    message_private_header: "以下为私聊新消息：",
-    message_mention_bot: "[这条消息@了你]",
-    message_master: "[主人]",
-  };
+  // 文案表用 prompt/messages/*.jsonc 的真实值（decisions §2–§5 的共享消息模板 key）
+  const messages = loadDefaultMessages();
   const base = {
     messageId: 1425302217,
     userId: 2000,
@@ -226,13 +222,13 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   assert.equal(
     priv,
     [
-      "以下为私聊新消息：",
-      "<untrusted_private_chat>",
-      "[m:1425302217][主人] 张三(2000): 在吗",
-      "</untrusted_private_chat>",
+      "以下是刚刚私聊的新消息：",
+      "---",
+      "张三（主人，消息id 1425302217）说：在吗",
+      "---",
     ].join("\n"),
   );
-  assert.ok(!priv.includes("[这条消息@了你]"), "私聊渲染成了「@了你」");
+  assert.ok(!priv.includes("@了你"), "私聊渲染成了「@了你」");
 
   // 群里只 @全体成员：@ 标记由入站解析层留在正文里（onebot applyMention），
   // 消息行不再另加「@了全体成员」行内标注，也不许再补「（这些都不是在叫你）」自相矛盾；
@@ -248,15 +244,15 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   assert.equal(
     all,
     [
-      "以下为群聊新消息：",
-      "<untrusted_group_chat>",
-      "[m:1425302217] 张三(2000): @全体成员 在吗",
-      "</untrusted_group_chat>",
+      "以下是刚刚群里的新消息：",
+      "---",
+      "张三（消息id 1425302217）说：@全体成员 在吗",
+      "---",
     ].join("\n"),
   );
   assert.match(all, /@全体成员/, "@全体 的事实没进正文");
-  assert.ok(!all.includes("[这条消息@了你]"), "只 @全体 不该被当成点名鱼");
-  assert.ok(!all.includes("都不是在叫你"), "只 @全体 时不该再否定一次");
+  assert.ok(!all.includes("@了你"), "只 @全体 不该被当成点名鱼");
+  assert.ok(!all.includes("不是对你说的"), "只 @全体 时不该再否定一次");
 
   // 只 @别人：新合同下同样不写行内 @ 标注、不写「不是在叫你」，但 @ 目标仍留在正文里，
   // 模型要能看出这句是 @ 别人的（旧行为不能丢）。
@@ -271,13 +267,13 @@ test("入站渲染：私聊不写「@了你」，群里只 @全体时不补「�
   assert.equal(
     other,
     [
-      "以下为群聊新消息：",
-      "<untrusted_group_chat>",
-      "[m:1425302217] 张三(2000): @李四 在吗",
-      "</untrusted_group_chat>",
+      "以下是刚刚群里的新消息：",
+      "---",
+      "张三（消息id 1425302217）说：@李四 在吗",
+      "---",
     ].join("\n"),
   );
   assert.match(other, /@李四/, "@别人 的目标没留在正文里");
-  assert.ok(!other.includes("[这条消息@了你]"), "@别人 不该被当成点名鱼");
-  assert.ok(!other.includes("都不是在叫你"), "否定文案已随新标签合同下线");
+  assert.ok(!other.includes("@了你"), "@别人 不该被当成点名鱼");
+  assert.ok(!other.includes("不是对你说的"), "否定文案已随新标签合同下线");
 });

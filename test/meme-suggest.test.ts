@@ -139,7 +139,7 @@ describe("createMemeSuggestEnricher 脱敏日志", () => {
         log: (msg: string) => logs.push(msg),
       };
       const hit = createMemeSuggestEnricher({ ...base, cache: new MemeSuggestCache(), invokeModel: async () => "无语 熊猫头" });
-      assert.match(await hit({ kind: "burst", chatKey: "qq:group:1", conversationId: "log-hit", texts: [secretText] }) ?? "", /手头备选/);
+      assert.match(await hit({ kind: "burst", chatKey: "qq:group:1", conversationId: "log-hit", texts: [secretText] }) ?? "", /手头有贴题的表情包/);
       assert.equal(logs.pop(), "meme-suggest 命中 qq:group:1（0ms，候选 1 张：m1）");
 
       const skip = createMemeSuggestEnricher({ ...base, cache: new MemeSuggestCache(), invokeModel: async () => "NONE" });
@@ -288,9 +288,9 @@ describe("createMemeSuggestEnricher", () => {
         texts: ["他刚才说要把生产库删了重装"],
       });
       assert.ok(out);
-      assert.ok(out.startsWith("[手头备选表情包"));
+    assert.ok(out.startsWith("手头有贴题的表情包"));
       assert.equal(out.includes("\n\n"), false, "候选段内部必须是单换行无空行");
-      assert.ok(out.includes("[m1]"));
+      assert.ok(out.includes("m1 是「"));
       assert.ok(out.includes("熊猫头捂脸写着无语了｜群友说离谱话时敷衍接茬"));
       assert.equal(cache.resolve("conv-hit", "m1")?.file, "a1.png");
     } finally {

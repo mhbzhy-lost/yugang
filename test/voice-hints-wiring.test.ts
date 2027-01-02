@@ -32,8 +32,8 @@ test("voice_hints 缺省概率 0.2，文案为第二人称命令式且不含括�
     assert.ok(!/[（(]/.test(line), `${key} 不得含括号动作`);
     assert.ok(!line.includes("人格"), `${key} 统一用「身份」而非旧「人格」措辞`);
   }
-  assert.ok(messages["engage_policy_watched_voice"]!.includes("[特别关注]"));
-  assert.ok(messages["engage_policy_master_voice"]!.includes("[主人]"));
+  assert.ok(messages["engage_policy_watched_voice"]!.includes("特别关注"));
+  assert.ok(messages["engage_policy_master_voice"]!.includes("主人"));
 });
 
 test("群聊 [特别关注]：缺省 0.2 掷骰（0.19 中、0.21 不中），热配 0 关闭、1 必中；无语音能力 fail-closed", () => {
@@ -69,16 +69,16 @@ test("私聊 [主人]：shouldHintMasterVoice 同一概率口径（缺省 0.2、
   assert.equal(shouldHintMasterVoice({ ...base(), hasMasterSpeaker: false, probability: 1 }), false);
 });
 
-test("finalizeRoundText：voiceHints 并入 <system-reminder kind=\"round\">，位于 round_action_directive 之前；空数组不插行", () => {
-  const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 晚上吃啥\n> 消息结束";
+test("finalizeRoundText：voiceHints 并入参考信息列表（分隔线之外），位于 round_action_directive 之前；空数组不插行", () => {
+  const list = "以下是刚刚群里的新消息：\n---\n张三（消息id 1）说：晚上吃啥\n---";
   const withHint = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01", voiceHints: [messages["engage_policy_master_voice"]!] });
-  const roundOpen = withHint.indexOf('<system-reminder kind="round"');
-  const roundClose = withHint.indexOf("</system-reminder>", roundOpen);
+  const fenceEnd = withHint.lastIndexOf(messages["message_list_end"]!);
+  const refIdx = withHint.indexOf(messages["round_reference_header"]!);
   const hintIdx = withHint.indexOf(messages["engage_policy_master_voice"]!);
   const directiveIdx = withHint.indexOf(messages["round_action_directive"]!);
-  assert.ok(roundOpen > 0 && hintIdx > roundOpen && hintIdx < roundClose, `语音提醒必须在 round 块内：\n${withHint}`);
+  assert.ok(refIdx > fenceEnd, `参考信息段必须在分隔线之外：\n${withHint}`);
+  assert.ok(hintIdx > refIdx, `语音提醒必须在参考信息段内：\n${withHint}`);
   assert.ok(hintIdx < directiveIdx, "语音提醒排在 round_action_directive 之前");
-  assert.ok(withHint.indexOf("</untrusted_group_chat>") < roundOpen, "round 块在非信任围栏之外");
 
   const none = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01", voiceHints: [] });
   assert.equal(none.includes(messages["engage_policy_master_voice"]!), false);
@@ -100,7 +100,7 @@ test("接线守卫：submitRound 实时读热配 voiceHintProbability，群聊�
   assert.match(privateCall, /hasLookImages: true \} : \{\}\)/, "私聊入站 look 提示走 hasLookImages");
 });
 
-test("生产态群聊 burst / shard 补传 brainIdentity，输出含「你当前的身份为：…」；私聊不传", () => {
+test("生产态群聊 burst / shard 补传 brainIdentity，身份锚改由 finalizeRoundText 头部行 + 身份锚点承担", () => {
   const burstBody = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function runDirectBurstSpeaker("), ROUNDS_SRC.indexOf("async function runDirectShardSpeaker("));
   assert.match(burstBody, /\.\.\.\(isGroupChatKey\(burstKey\) \? \{ brainIdentity: personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? burstKey\) \} : \{\}\)/);
   assert.match(burstBody, /hasWatchedSpeaker: messages\.some\(/, "burst 必须按本批判定特别关注发言者");
@@ -113,12 +113,16 @@ test("生产态群聊 burst / shard 补传 brainIdentity，输出含「你当前
   assert.ok(!shardBody.includes('messages["image_look_hint"]'), "shard 不再外置拼 image_look_hint，统一走 hasLookImages");
   assert.match(shardBody, /\.\.\.\(hasLookImages \? \{ hasLookImages: true \} : \{\}\),/);
 
-  // 渲染真源：brainIdentity → brain_identity_line
+  // 渲染真源：去标签化后身份锚由 finalizeRoundText 的头部行 + 身份锚点承担（round_group_header / round_identity_anchor）
   const anchor = { chatKey: "qq:group:42", messageId: 1, userId: 2000, nickname: "张三", text: "早上好", at: 1_700_000_000_000 } as never;
   const rendered = withContext(anchor, [], [], { master: "1000", messages, now: 1_700_000_000_000, brainIdentity: "爱莉希雅" }).content;
-  assert.ok(rendered.includes(`你当前的身份为：爱莉希雅`), rendered);
-  const plain = withContext(anchor, [], [], { master: "1000", messages, now: 1_700_000_000_000 }).content;
-  assert.ok(!plain.includes("你当前的身份为"), "私聊（不传 brainIdentity）不出现身份行");
+  assert.ok(!rendered.includes("你当前的身份为"), "列表层不再输出旧身份行");
+  const fenced = finalizeRoundText(rendered, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01" });
+  assert.ok(fenced.includes("你在群里当前的身份是 爱莉希雅"), fenced);
+  assert.ok(fenced.includes("请保持 爱莉希雅 身份自然回应"), fenced);
+  const fallback = finalizeRoundText(rendered, { messages, isGroup: true, persona: "", nonce: "v01" });
+  assert.ok(fallback.includes("你在群里当前的身份是 当前人格"), fallback);
   const list = renderOpenMessageList([{ messageId: "1", userId: "2000", nickname: "张三", text: "早上好" }], messages, () => false, () => false, { referenceNow: 1_700_000_000_000, brainIdentity: "claude" });
-  assert.ok(list.includes("你当前的身份为：claude"));
+  assert.ok(!list.includes("你当前的身份为"), "列表层不再输出旧身份行");
+  assert.ok(list.includes("张三（消息id 1）说：早上好"), list);
 });

@@ -189,17 +189,17 @@ test("engage-next：字符串 userId 的微信 shard 照常收集并在拍到期
 });
 
 test("model-input：平台无关渲染接受字符串与数字 userId", () => {
-  const messages = { ...loadDefaultMessages(), message_master: "[主人]" };
+  const messages = loadDefaultMessages();
   const text = renderMessageList(
     [
-      { userId: "wxid_abc", nickname: "A", text: "hi", mentionsBot: false, replyIds: [], master: false, watched: false },
-      { userId: 10001, nickname: "B", text: "yo", mentionsBot: true, replyIds: [], master: true, watched: false },
+      { userId: "wxid_abc", messageId: 1, nickname: "A", text: "hi", mentionsBot: false, replyIds: [], master: false, watched: false },
+      { userId: 10001, messageId: 2, nickname: "B", text: "yo", mentionsBot: true, replyIds: [], master: true, watched: false },
     ],
     messages,
     "group",
   );
-  assert.ok(text.includes("A(wxid_abc): hi"));
-  assert.ok(text.includes("[主人] B(10001): yo"));
+  assert.ok(text.includes("A（消息id 1）说：hi"));
+  assert.ok(text.includes("B（主人，消息id 2）@了你：yo"));
   assert.equal(isCurfewAt(new Date(2026, 11, 8, 3, 0).getTime()), true);
   assert.equal(isCurfewAt(new Date(2026, 11, 8, 10, 0).getTime()), false);
 });

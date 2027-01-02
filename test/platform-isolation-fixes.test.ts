@@ -207,7 +207,7 @@ function privateChat(platform: "qq" | "wechat", partial: Partial<ChannelMessage>
   };
 }
 
-test("私聊图片（inline）：QQ / 微信私聊的直发图都换成 [图片#1] 编号 + 压缩 block，引用图按编号对齐", async (t) => {
+test("私聊图片（inline）：QQ / 微信私聊的直发图都换成（图片N，见末尾附图）编号，引用图按编号对齐", async (t) => {
   const mediaRoot = tempDir("yg-private-img-");
   t.after(() => rm(mediaRoot));
   mkdirSync(join(mediaRoot, "inbound"), { recursive: true });
@@ -225,7 +225,7 @@ test("私聊图片（inline）：QQ / 微信私聊的直发图都换成 [图片#
     assert.equal(plan.blocks.length, 2, `${platform}：直发图 + 引用图各一个 block`);
     assert.equal(plan.numbers.get("inbound/a.jpg"), 1, `${platform}：直发图优先占 1 号`);
     assert.equal(plan.numbers.get("inbound/q.jpg"), 2);
-    assert.match(plan.anchor.text, /\[图片#1[^\]]*inbound\/a\.jpg[^\]]*\]/, `${platform}：anchor 正文已换编号标签`);
+    assert.match(plan.anchor.text, /（图片1，见末尾附图）/, `${platform}：anchor 正文已换编号标签`);
     assert.equal(plan.anchor.chatKey, msg.chatKey, "重写后的 anchor 保留会话键等原字段");
     const round = withContext(plan.anchor, [], [], {
       master: {},
@@ -233,8 +233,8 @@ test("私聊图片（inline）：QQ / 微信私聊的直发图都换成 [图片#
       imageNumbers: plan.numbers,
       gifFrames: plan.gifFrames,
     });
-    assert.match(round.content, /\[图片#1/, `${platform}：私聊上下文里出现编号图`);
-    assert.match(round.content, /\[图片#2/, `${platform}：引用原文里的图也按编号对齐`);
+    assert.match(round.content, /（图片1，见末尾附图）/, `${platform}：私聊上下文里出现编号图`);
+    assert.match(round.content, /（图片2，见末尾附图）/, `${platform}：引用原文里的图也按编号对齐`);
     assert.doesNotMatch(round.content, /\[图片 inbound\/a\.jpg\]/, "原 inbound 引用不再裸露");
   }
 });

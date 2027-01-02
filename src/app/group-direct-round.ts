@@ -15,7 +15,7 @@ import type { OcrClassification } from "../media/ocr.ts";
 import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
-import type { GroupRouterDecision, RouterMessageLine, StyleAppliedTag } from "./group-router.ts";
+import type { GroupRouterDecision, RouterMessageLine, RouterPace, StyleAppliedTag } from "./group-router.ts";
 import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_ANSWER_REFERENCE_MAX, SPEAKER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
@@ -86,6 +86,8 @@ export interface GroupDirectCoordinatorDeps {
       readonly replyHint?: string;
       readonly replyDirective?: string;
       readonly replyApplied?: readonly StyleAppliedTag[];
+      readonly replyPace?: RouterPace;
+      readonly replyDedup?: boolean;
       readonly referenceMessages: readonly ChannelMessage[];
     },
   ) => Promise<GroupDirectSpeakerResult>;
@@ -337,6 +339,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     replyHint?: string,
     replyDirective?: string,
     replyApplied?: readonly StyleAppliedTag[],
+    replyPace?: RouterPace,
+    replyDedup?: boolean,
   ): Promise<GroupBeatOutcome> => {
     const buffered = pendingIgnored.get(chatKey) ?? [];
     pendingIgnored.delete(chatKey);
@@ -350,6 +354,7 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
 
     if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);
     if (replyDirective) log(`${chatKey} Router directive: ${replyDirective}`);
+    if (replyPace || replyDedup) log(`${chatKey} Router style enum: pace=${replyPace ?? "none"} dedup=${replyDedup ? 1 : 0}`);
     const res = await deps.runSpeaker(chatKey, actionable, {
       mustAnswer,
       reason,
@@ -357,6 +362,8 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       ...(replyHint ? { replyHint } : {}),
       ...(replyDirective ? { replyDirective } : {}),
       ...(replyDirective && replyApplied?.length ? { replyApplied } : {}),
+      ...(replyPace ? { replyPace } : {}),
+      ...(replyDedup ? { replyDedup: true } : {}),
     });
     if (res.spoke && res.spokenTexts.length > 0) {
       deps.socialTracker.recordBotSpeak(chatKey, res.spokenTexts, clock());
@@ -513,8 +520,11 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
       // hint 常驻常开：带图拍同样放行（只给纯文本拓扑与超视距前情，不猜画面）
       const replyHint = decision.route === "speaker" && decision.hint ? decision.hint : undefined;
       const replyDirective = directiveAllowed && decision.route === "speaker" && decision.directive ? decision.directive : undefined;
-      const replyApplied = replyDirective && decision.route === "speaker" ? decision.applied : undefined;
-      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective, replyApplied);
+      // 极简枚举通道：Router 只吐 pace / dedup，宿主渲染自然口语（legacy directive 仅作向后兼容）。
+      const replyPace = directiveAllowed && decision.route === "speaker" ? decision.pace : undefined;
+      const replyDedup = directiveAllowed && decision.route === "speaker" && decision.dedup === true ? true : undefined;
+      const replyApplied = decision.route === "speaker" && (replyDirective || replyPace || replyDedup) ? decision.applied : undefined;
+      return runSpeakerWithDrain(chatKey, actionable, reference, mustAnswer, decision.reason, speakerSeenSeq, replyHint, replyDirective, replyApplied, replyPace, replyDedup);
     },
 
     async handleFreeBrowse(input) {

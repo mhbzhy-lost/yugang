@@ -244,8 +244,8 @@ test("单一 Router 链路：finalizeRoundText 已无 extraHints 直注口，rou
     routerReplyHint: "回应阿蓝",
     routerDirective: "建议这拍单分句简短接梗",
   });
-  assert.ok(out.includes("消息关联与前情参考：回应阿蓝"));
-  assert.ok(out.includes("表达建议：建议这拍单分句简短接梗"));
+  assert.ok(out.includes("上下文说明：回应阿蓝"));
+  assert.ok(out.includes("表达提示：建议这拍单分句简短接梗"));
 });
 
 test("人格 frontmatter catchphrases 与节奏覆写：合法解析、缺省省略、非法抛错", () => {
@@ -262,8 +262,8 @@ test("人格 frontmatter catchphrases 与节奏覆写：合法解析、缺省省
     assert.throws(() => parsePersonaBook(`---\n${bad}\n---\n# 正文`), /frontmatter/);
   }
   assert.deepEqual(personaCatchphrasesOf(prompts, "gemini"), ["喵"]);
-  assert.deepEqual(personaPacingOf(prompts, "爱莉希雅"), { shortOpener: 0.05, catchphraseMaxStreak: 3, catchphraseMaxRate: 0.45 });
-  assert.deepEqual(personaPacingOf(prompts, "gemini"), { catchphraseMaxStreak: 2, catchphraseMaxRate: 0.35 });
+  assert.deepEqual(personaPacingOf(prompts, "爱莉希雅"), { shortOpener: 0.15, shortClauseTarget: 0.15, catchphraseMaxStreak: 3, catchphraseMaxRate: 0.45 });
+  assert.deepEqual(personaPacingOf(prompts, "gemini"), { shortOpener: 0.3, shortClauseTarget: 0.45, catchphraseMaxStreak: 2, catchphraseMaxRate: 0.35 });
   for (const none of ["昔涟", "鲸鱼娘", "凯尔希", "claude", "grok", "qwen", "长征机", "默认", "不存在"]) {
     assert.deepEqual(personaPacingOf(prompts, none), {}, none);
   }

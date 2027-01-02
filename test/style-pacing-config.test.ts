@@ -248,6 +248,8 @@ test("parsePersonaBook 与真实人格档案：支持 shortClauseTarget 与 catc
   });
   const prompts = loadPrompts(PROMPT_ROOT);
   assert.deepEqual(personaPacingOf(prompts, "gemini"), {
+    shortOpener: 0.3,
+    shortClauseTarget: 0.45,
     catchphraseMaxStreak: 2,
     catchphraseMaxRate: 0.35,
   });

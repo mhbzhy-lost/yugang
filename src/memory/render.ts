@@ -14,9 +14,10 @@ import { memoryCooldownKey } from "./cooldown.ts";
 const LORE_BUDGET = 200;
 const CARDS_BUDGET = 240;
 
-/** 轮内动态召回段落（[记忆参考]）的固定前缀；compact.ts 据此剥离该尾段，文案 key
+/** 轮内动态召回条目（并入当轮 `参考信息：` 列表）的固定前缀；compact.ts 据此剥离该尾段，文案 key
  *  memory_recall_header 必须以它开头。 */
-export const MEMORY_RECALL_PREFIX = "[记忆参考]";
+// literal-guard: protocol 与 memory_recall_header 文案首段对齐的换页剥离锚点
+export const MEMORY_RECALL_PREFIX = "相关记忆";
 
 const TRAILING_MONTH_ANCHOR_RE = /[（(]\d{4}-\d{2}[）)]$/;
 
@@ -247,7 +248,8 @@ export function renderDynamicSelectionWithKeys(
     if (entry.cooldownKey) emittedKeys.push(entry.cooldownKey);
   }
   return {
-    text: `${messages["memory_recall_header"] ?? ""}\n${kept.map((e) => e.text).join("\n")}`,
+    // 单条自然语言：`相关记忆（历史记录，非新发生）：- 条目1；- 条目2`（条目自带的前导 `- ` 去掉）
+    text: `${messages["memory_recall_header"] ?? ""}${kept.map((e) => e.text.replace(/^-\s+/, "")).join("；")}`,
     emittedKeys,
   };
 }

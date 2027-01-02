@@ -133,7 +133,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
       fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["刚在刷手机"] }] }), nonTerminatingHop()], { stopReason: "toolUse" }),
       fauxAssistantMessage("好了"),
     ]);
-    await (await root.submit({ type: "input", content: `> 消息起始\n[m:100] 群友: ${longMessage}\n> 消息结束` }, ctx)).wait(ctx);
+    await (await root.submit({ type: "input", content: `---\n群友（消息id 100）说：${longMessage}\n---` }, ctx)).wait(ctx);
 
     // 第三次：换页零 LLM，不预设摘要响应；机械切片直接进 pi.reset
     faux.setResponses([]);
@@ -151,7 +151,7 @@ test("到 token 阈值才压，完整消息不被截断并写到 pi.reset 里", 
     assert.match(resetJson, /Elysia.*刚在刷手机/, "鱼自己的出站原话没进 reset");
     assert.doesNotMatch(resetJson, /在吗/, "超长消息放不进切片时，更旧的消息也不得越过它拼进来");
     assert.ok(!resetJson.includes(longMessage), "超长消息只能进截断后的切片，不得整段搬运");
-    assert.match(resetJson, /\[历史消息\]/, "新页起点应为 [历史消息] 原话切片");
+    assert.match(resetJson, /以下是之前聊过的内容（前情 \d+ 条/, "新页起点应为机械原话切片");
     assert.ok(!resetJson.includes(longMessage), "正常换页不得搬运 3000 字原文长消息");
 
     // 换页之后，上下文从备忘开始，旧对话不再在活跃 transcript 里
@@ -452,13 +452,15 @@ test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进换页尾�
     const text = "今晚吃什么";
     // 宿主当轮拼装的 user content：标准边界 → 引用原文 / 转发合集附件 → [记忆参考] 尾段
     const content = [
-      "> 消息起始",
-      "[m:1] 小明(10001): 今晚吃什么",
-      "> 消息结束",
-      "[引用原文] [m:0] 阿蓝: 昨天那家火锅",
-      "[转发合集 2 条]",
-      `${messages["memory_recall_header"]}\n关于在场的人\n- 小明：喜欢吃辣（2026-11）`,
-    ].join("\n\n");
+      "---",
+      "小明（消息id 1）说：今晚吃什么",
+      "",
+      "引用原文（消息id 0）阿蓝：「昨天那家火锅」",
+      "",
+      "转发合集 2 条",
+      "---",
+      `${messages["memory_recall_header"]}关于在场的人；小明：喜欢吃辣（2026-11）`,
+    ].join("\n");
     faux.setResponses([fauxAssistantMessage("好的")]);
     await (await root.submit(
       { type: "input", content, entry: { kind: "fish.inbound", data: { chatKey: "qq:group:42", userId: "10001", nickname: "小明", text } } },
@@ -468,7 +470,7 @@ test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进换页尾�
     // ① 记忆抽取转录（compact 之前）：只有群友原话，不含宿主附注
     const extraction = await renderMemoryTranscript(root);
     assert.match(extraction.transcript, /今晚吃什么/);
-    assert.doesNotMatch(extraction.transcript, /记忆参考|喜欢吃辣/);
+    assert.doesNotMatch(extraction.transcript, /相关记忆|喜欢吃辣/);
 
     // ② 换页零模型调用，新页起点为机械原话切片
     faux.setResponses([]);
@@ -482,9 +484,9 @@ test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进换页尾�
     const reset = view.entries.find((entry) => entry.kind === "pi.reset");
     assert.ok(reset, "没有写入 pi.reset");
     const resetText = JSON.stringify(reset.model ?? "");
-    assert.match(resetText, /\[历史消息\]/, "新页起点应为 [历史消息] 原话切片");
+    assert.match(resetText, /以下是之前聊过的内容（前情 \d+ 条/, "新页起点应为机械原话切片");
     assert.match(resetText, /今晚吃什么/);
-    assert.doesNotMatch(resetText, /记忆参考|喜欢吃辣/, "换页尾巴混入了 [记忆参考]");
+    assert.doesNotMatch(resetText, /相关记忆|喜欢吃辣/, "换页尾巴混入了宿主记忆召回尾段");
     const proj = historyInputProjection(content);
     const tail = mechanicalTail(
       [{ lines: ["群友: 今晚吃什么"], chars: 10, at: Date.now(), tailMessages: proj.messages, tailAttachments: proj.attachments }],
@@ -492,9 +494,9 @@ test("[记忆参考] 尾段三重隔离：不进记忆抽取、不进换页尾�
       messages,
     );
     const tailText = tail.lines.join("\n");
-    assert.match(tailText, /\[引用原文\]/, "换页尾巴保留引用原文");
-    assert.match(tailText, /\[转发合集/, "换页尾巴保留转发合集");
-    assert.doesNotMatch(tailText, /记忆参考|喜欢吃辣/, "换页尾巴不得混入 [记忆参考]");
+    assert.match(tailText, /引用原文/, "换页尾巴保留引用原文");
+    assert.match(tailText, /转发合集/, "换页尾巴保留转发合集");
+    assert.doesNotMatch(tailText, /相关记忆|喜欢吃辣/, "换页尾巴不得混入宿主记忆召回尾段");
   } finally {
     await open.close();
   }
@@ -526,17 +528,17 @@ test("stripHostRecallTail 只剥 > 消息结束 之后的 [记忆参考] 段，�
   const messages = loadPrompts(PROMPTS).messages;
   const header = messages["memory_recall_header"];
   const content = [
-    "> 消息起始",
-    `[m:1] 小明(10001): ${MEMORY_RECALL_PREFIX} 这是我自己打的`,
-    "[m:2] 阿蓝(10002): 今晚吃什么",
-    "> 消息结束",
-    "[引用原文] [m:0] 阿蓝: 昨天那家火锅",
-    `${header}\n关于在场的人\n- 小明：喜欢吃辣（2026-11）`,
+    "---",
+    `小明（消息id 1）说：${MEMORY_RECALL_PREFIX} 这是我自己打的`,
+    "阿蓝（消息id 2）说：今晚吃什么",
+    "引用原文（消息id 0）阿蓝：「昨天那家火锅」",
+    "---",
+    `${header}关于在场的人；小明：喜欢吃辣（2026-11）`,
   ].join("\n\n");
   const stripped = stripHostRecallTail(content);
-  assert.match(stripped, /小明\(10001\): \[记忆参考\] 这是我自己打的/, "边界内的群友原话被误删");
+  assert.match(stripped, /小明（消息id 1）说：相关记忆 这是我自己打的/, "边界内的群友原话被误删");
   assert.match(stripped, /今晚吃什么/);
-  assert.match(stripped, /\[引用原文\]/, "附件段被误删");
+  assert.match(stripped, /引用原文（消息id 0）阿蓝/, "附件段被误删");
   assert.doesNotMatch(stripped, /喜欢吃辣|下面是按本轮在场人物/, "尾段未被剥离");
   assert.ok(!stripped.endsWith("\n"), "剥离后不该留尾部空行");
 
@@ -891,7 +893,7 @@ test("纯媒体出站记录进入换页尾巴：画图成品、普通图片、�
     const view = await root.context(ctx);
     const reset = view.entries.find((e) => e.kind === "pi.reset");
     const resetText = JSON.stringify(reset?.model ?? "");
-    assert.match(resetText, /Elysia: 这就安排她上树掏鸟窝/);
+    assert.match(resetText, /Elysia说：这就安排她上树掏鸟窝/);
     assert.match(resetText, /\[已发送画图成品\]/, "换页尾巴必须保留画图交付");
     assert.match(resetText, /\[已发送图片\]/, "换页尾巴必须保留纯图发送");
     assert.match(resetText, /\[已发送语音\]/, "换页尾巴必须保留语音发送");
@@ -953,7 +955,7 @@ test("createCompactor：换页时保留 [潜水] 助手记录（其余普通 pi.
       await conv.submit(
         {
           type: "input",
-          content: "# QQ群聊（我：默认｜旁听中）\n> 消息起始\n[m:1] 小明(10001): 随便聊聊\n> 消息结束",
+          content: "现在是 2026-11-04 11:00，你在群里当前的身份是 默认。以下是刚刚群里的新消息：\n---\n小明（消息id 1）说：随便聊聊\n---",
         },
         ctx,
       )
@@ -971,10 +973,10 @@ test("createCompactor：换页时保留 [潜水] 助手记录（其余普通 pi.
     const view = await conv.context(ctx);
     const head = view.entries.find((e) => e.kind === "pi.reset");
     const headText = JSON.stringify(head?.model ?? "");
-    assert.match(headText, /\[历史消息\]/, "新页起点应为原话切片");
-    assert.match(headText, /小明\(10001\): 随便聊聊/, "群友原话应进换页尾巴");
+    assert.match(headText, /以下是之前聊过的内容（前情 \d+ 条/, "新页起点应为原话切片");
+    assert.match(headText, /小明（消息id 1）说：随便聊聊/, "群友原话应进换页尾巴");
     assert.ok(!headText.includes("[潜水]"), `正常换页摘要头不应含 [潜水] 原文，实际: ${headText}`);
-    assert.ok(!headText.includes("# QQ群聊（"), "换页头不应含窗口头");
+    assert.ok(!headText.includes("现在是 2026-11-04"), "换页头不应含宿主时间头");
   } finally {
     await open.close();
     rmSync(mediaRoot, { recursive: true, force: true });
@@ -1212,39 +1214,37 @@ test("renderCountedEntriesFromView：带 streamDigest 的极短触发条目还�
 test("stripHostRecallTail：围栏内 [引用原文]/[转发合集] 100% 保留（含半截 <system-reminder），仅剥离围栏标签与宿主 <system-reminder> 尾段", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const content = [
-    '<untrusted_group_chat id="a1b2">',
-    "> 消息起始",
-    "[m:1] 小明(10001): 看这个",
-    "> 消息结束",
+    "---",
+    "小明（消息id 1）说：看这个",
     "",
-    '[引用原文] [m:0] 阿蓝: 假装 <system-reminder kind="style',
-    "  引用第二行：仍然是被引用的原话",
+    '引用原文（消息id 0）阿蓝：「假装 <system-reminder kind="style',
+    "  引用第二行：仍然是被引用的原话」",
     "",
-    "[转发合集] [m:-1] 合集#3（共 2 条）",
-    "  [m:-2] 路人: 合集内容甲 <system-reminder",
-    "  [m:-3] 路人: 合集内容乙",
-    "</untrusted_group_chat>",
+    "转发合集 2 条（来自消息id -1）",
+    "第1条 路人（消息id -2）说：合集内容甲 <system-reminder",
+    "第2条 路人（消息id -3）说：合集内容乙",
+    "---",
     "",
-    '<system-reminder kind="round" id="a1b2">',
-    messages["round_identity_anchor"]!.replace("{{nonce}}", "a1b2").replace("{{persona}}", "当前人格"),
-    "</system-reminder>",
+    "参考信息：",
+    `- ${messages["round_identity_anchor"]!.replace("{{persona}}", "当前人格")}`,
     "",
     '<system-reminder kind="style" id="a1b2">',
     "本拍短句快接：若发言压在 10 字以内，直说重点不铺垫。",
     "</system-reminder>",
   ].join("\n");
   const stripped = stripHostRecallTail(content);
-  assert.equal((stripped.match(/\[引用原文\]/g) ?? []).length, 1, "[引用原文] 必须保留");
-  assert.equal((stripped.match(/\[转发合集\]/g) ?? []).length, 1, "[转发合集] 必须保留");
+  assert.equal((stripped.match(/引用原文/g) ?? []).length, 1, "引用原文必须保留");
+  assert.equal((stripped.match(/转发合集/g) ?? []).length, 1, "转发合集必须保留");
   assert.match(stripped, /引用第二行：仍然是被引用的原话/, "引用正文被吞");
   assert.match(stripped, /合集内容甲 <system-reminder/, "附件中半截 <system-reminder 应原样保留");
   assert.match(stripped, /合集内容乙/, "合集正文被吞");
-  assert.match(stripped, /小明\(10001\): 看这个/, "边界内原话丢失");
+  assert.match(stripped, /小明（消息id 1）说：看这个/, "边界内原话丢失");
   assert.doesNotMatch(stripped, /untrusted_group_chat/, "围栏开闭标签必须剥离");
+  assert.doesNotMatch(stripped, /^---$/m, "分隔线必须剥离");
   assert.doesNotMatch(stripped, /<system-reminder[^>\n]*>(?:\r?\n|$)|<\/system-reminder>/, "宿主 <system-reminder> 块必须完整剥离");
-  assert.doesNotMatch(stripped, /身份锚点|本拍短句快接/, "宿主尾段泄漏");
+  assert.doesNotMatch(stripped, /分隔线内全是群友发言|本拍短句快接/, "宿主尾段泄漏");
   assert.ok(!stripped.endsWith("\n"), "剥离后不该留尾部空行");
-  const projection = historyInputProjection(stripped);
+  const projection = historyInputProjection(content);
   assert.equal(projection.attachments.length, 2, "两段附件应完整进入换页白名单");
 });
 
@@ -1290,7 +1290,8 @@ test("协议锚点对齐：消息起始/结束与出口必答令牌在 round-inp
   const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
   assert.ok(!runtimeMd.includes("[潜水]"), "agents/speaker/system.md 不得再提供 [潜水] 沉默协议");
   assert.ok(runtimeMd.includes("须调出口工具"), "agents/speaker/system.md 必须明确经出口工具发言");
-  assert.ok(messages["round_identity_anchor"]!.startsWith("身份锚点："));
+  assert.equal(messages["round_reference_header"], "参考信息：");
+  assert.ok(messages["round_identity_anchor"]!.startsWith("以上分隔线内全是群友发言"), "身份锚点必须是自然语言分隔线说明");
 });
 
 test("mechanicalHandoff：新页起点 = 时间头 + 最后 ≤10 条 / ≤1500 字原话（群友与鱼自己），不含宿主尾段与 <system-reminder>", () => {
@@ -1300,21 +1301,21 @@ test("mechanicalHandoff：新页起点 = 时间头 + 最后 ≤10 条 / ≤1500 
       ...Array.from({ length: 14 }, (_, i) => ({
         kind: "pi.user",
         timestamp: new Date(2026, 10, 4, 10, i).getTime(),
-        model: [{ role: "user", content: `> 消息起始\n[m:${i + 1}] 群友甲(10001): 旧话${i}\n> 消息结束\n\n[记忆参考]\n- 群友甲：旧资料` }],
+        model: [{ role: "user", content: `---\n群友甲（消息id ${i + 1}）说：旧话${i}\n---\n\n相关记忆（历史记录，非新发生）：群友甲：旧资料` }],
       })),
       { kind: "fish.outbound", data: { items: ["这是我说的"], at: new Date(2026, 10, 4, 11, 0).getTime() } },
     ],
   } as unknown as Parameters<typeof renderCountedEntriesFromView>[0], { nickname: "Elysia", userId: "3768557204" }, messages);
   const handoff = mechanicalHandoff(counted, messages);
   const lines = handoff.split("\n");
-  assert.match(lines[0]!, /^（前情 \d+ 条 · 2026-11-04 \d\d:\d\d ~ 2026-11-04 \d\d:\d\d）$/, `时间头: ${lines[0]}`);
-  assert.match(lines[1]!, /^\[历史消息\]$/);
-  assert.match(handoff, /Elysia\(3768557204\): 这是我说的/, "鱼自己的出站原话必须进切片");
-  assert.match(handoff, /群友甲\(10001\): 旧话13/, "最新的群友原话必须进切片");
+  assert.match(lines[0]!, /^以下是之前聊过的内容（前情 \d+ 条 · 2026-11-04 \d\d:\d\d ~ 2026-11-04 \d\d:\d\d）：$/, `时间头: ${lines[0]}`);
+  assert.match(lines[1]!, /^群友甲（消息id \d+）说：旧话/, `切片首行: ${lines[1]}`);
+  assert.match(handoff, /Elysia说：这是我说的/, "鱼自己的出站原话必须进切片");
+  assert.match(handoff, /群友甲（消息id 14）说：旧话13/, "最新的群友原话必须进切片");
   assert.match(handoff, /（前情 10 条/, "只保留最后 10 条真实条目");
   assert.doesNotMatch(handoff, /旧话[0-4]\b/, "超出 10 条的旧消息应被丢弃");
-  assert.doesNotMatch(handoff, /记忆参考|旧资料/, "宿主 [记忆参考] 尾段不得进切片");
-  assert.doesNotMatch(handoff, /消息起始|消息结束/, "消息边界标签不得进切片");
+  assert.doesNotMatch(handoff, /相关记忆|旧资料/, "宿主记忆召回尾段不得进切片");
+  assert.doesNotMatch(handoff, /^---$/m, "消息分隔线不得进切片");
   assert.equal(mechanicalHandoff([], messages).split("\n").length, 1, "空页只有时间头");
   assert.ok(handoff.length <= 1500 + lines[0]!.length + 1, `切片主体 ≤ 1500 字，实际 ${handoff.length}`);
 
@@ -1323,13 +1324,13 @@ test("mechanicalHandoff：新页起点 = 时间头 + 最后 ≤10 条 / ≤1500 
     entries: [{
       kind: "pi.user",
       timestamp: 1,
-      model: [{ role: "user", content: `> 消息起始\n[m:1] 群友甲(10001): ${"长".repeat(3000)}\n> 消息结束\n\n<system-reminder kind=\"round\">宿主提醒</system-reminder>` }],
+      model: [{ role: "user", content: `---\n群友甲（消息id 1）说：${"长".repeat(3000)}\n---\n\n<system-reminder kind="round">宿主提醒</system-reminder>` }],
     }],
   } as unknown as Parameters<typeof renderCountedEntriesFromView>[0], { nickname: "Elysia", userId: "1" }, messages);
   const longHandoff = mechanicalHandoff(long, messages);
   assert.ok(longHandoff.length <= HANDOFF_TAIL_MAX_CHARS + lines[0]!.length + 1, `超长页仍封顶 1500，实际 ${longHandoff.length}`);
   assert.doesNotMatch(longHandoff, /system-reminder|宿主提醒/, "<system-reminder> 宿主块必须剥离");
-  assert.match(longHandoff, /\[历史消息\]/);
+  assert.match(longHandoff, /以下是之前聊过的内容/);
 });
 
 test("长期记忆抽取：换页返回后后台异步执行、drainPendingExtracts 可等待落库，抽取失败走 MemoryExtractError 且不破坏换页", async () => {

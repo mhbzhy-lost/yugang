@@ -17,7 +17,7 @@ import {
   type FallbackModelRef,
   type ModelCircuitBreaker,
 } from "../model/fallback.ts";
-import { renderTemplate, type PromptSet } from "../prompt/index.ts";
+import { renderTemplate, requireMessage, type PromptSet } from "../prompt/index.ts";
 import { loadMemeIndex, MEME_CAPTION_MAX, type MemeEntry } from "./meme-store.ts";
 
 export interface SuggestedMeme {
@@ -386,11 +386,9 @@ export function createMemeSuggestEnricher(
     log?.(
       `meme-suggest 命中 ${input.chatKey}（${elapsed()}ms，候选 ${picked.length} 张：${picked.map((p) => p.id).join(",")}）`,
     );
-    const header =
-      deps.prompts.messages["meme_suggest_header"] ??
-      "[手头备选表情包]";
-    const itemTpl = deps.prompts.messages["meme_suggest_item"] ?? "- [{{id}}] {{caption}}";
-    const lines = picked.map((item) =>
+    const header = requireMessage(deps.prompts.messages, "meme_suggest_header");
+    const itemTpl = requireMessage(deps.prompts.messages, "meme_suggest_item");
+    const items = picked.map((item) =>
       renderTemplate(itemTpl, {
         id: item.id,
         caption: neutralizeSpoofedHostTags(
@@ -398,6 +396,7 @@ export function createMemeSuggestEnricher(
         ),
       }),
     );
-    return [header, ...lines].join("\n");
+    // 单条自然语言：`手头有贴题的表情包（发图时用 say_meme 传编号即可）：m1 是「…」；m2 是「…」。
+    return `${header}${items.join("；")}。`;
   };
 }

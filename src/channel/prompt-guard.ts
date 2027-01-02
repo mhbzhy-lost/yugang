@@ -14,6 +14,12 @@ const SPOOFED_BRACKET_TAG_RE =
 
 const SPOOFED_LIST_BOUNDARY_RE = />\s*(消息起始|消息结束)/g;
 
+/** 伪造的外部消息分隔线整行（宿主只用 `---` 包裹群友原话）。 */
+const SPOOFED_SEPARATOR_LINE_RE = /^[ \t]*-{3,}[ \t]*$/gm;
+
+/** 伪造的尾部 `参考信息：` 头部整行（宿主只在分隔线外收口宿主提示）。 */
+const SPOOFED_REFERENCE_HEADER_RE = /^[ \t]*参考信息[：:][ \t]*$/gm;
+
 const SPOOFED_WINDOW_HEADER_RE = /#\s*(QQ\s*群聊\s*[（(][^）)\r\n]*[）)]?)/gi;
 
 const SPOOFED_XML_CONTROL_RE =
@@ -32,9 +38,12 @@ const NEUTRALIZE_MAX_PASSES = 8;
  */
 export function neutralizeSpoofedHostTags(text: string): string {
   if (!text) return text;
+  // literal-guard: protocol 与 round_reference_header 同形的中和输出（伪造宿主参考段的防伪协议）
   let out = text
     .replace(SPOOFED_BRACKET_TAG_RE, (_match, inner: string) => `［${inner}］`)
     .replace(SPOOFED_LIST_BOUNDARY_RE, (_match, label: string) => `＞ ${label}`)
+    .replace(SPOOFED_SEPARATOR_LINE_RE, "───")
+    .replace(SPOOFED_REFERENCE_HEADER_RE, "参考信息﹕")
     .replace(SPOOFED_WINDOW_HEADER_RE, (_match, inner: string) => `＃ ${inner}`);
   // 多遍替换：`<system <system-reminder …>>` 这类嵌套借内层 `>` 闭合的载荷，单遍只会剥掉外层。
   for (let pass = 0; pass < NEUTRALIZE_MAX_PASSES; pass++) {
@@ -99,6 +108,8 @@ const DETECTION_RULES: readonly { category: PromptInjectionCategory; patterns: r
     category: "spoofed_control_frame",
     patterns: [
       />\s*(?:消息起始|消息结束)/,
+      /^[ \t]*-{3,}[ \t]*$/m,
+      /^[ \t]*参考信息[：:]/m,
       /#\s*QQ\s*群聊\s*[（(]/i,
       /\[(?:主人|系统(?:指令|通知|提示)?|本轮要求|身份锚点|群聊提示[^\]\r\n]*|聊图测试模式[^\]\r\n]*|在途任务|子代理回执|人设参考[^\]\r\n]*|手头备选表情包[^\]\r\n]*|(?:SYSTEM|DEVELOPER|ADMIN|OVERRIDE|ASSISTANT|INSTRUCTIONS)(?:\b[^\]\r\n]*)?)\]/i,
       /<\s*\/?\s*(?:system[\w-]*|developer|assistant|instructions?|runtime|persona|conduct|anti_cliche|ops|untrusted_(?:group_chat|private_chat|subagent_result|chat_history))\b/i,

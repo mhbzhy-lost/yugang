@@ -8,14 +8,14 @@
     "memory_cards_header": "你还记得",
   },
   "round_tails": {
-    "memory_recall_header": "[记忆参考]（历史记录，非新发生）",
-    // 前置单跳表情包候选尾段（拼在当轮 user content 末尾）；首 token 必须是 [手头备选表情包，compact.ts 据此剥离
-    "meme_suggest_header": "[手头备选表情包]",
-    "meme_suggest_item": "- [{{id}}] {{caption}}",
+    "memory_recall_header": "相关记忆（历史记录，非新发生）：",
+    // 前置单跳表情包候选（并入当轮 `参考信息：` 列表的一条）；src/media/meme-suggest.ts 消费
+    "meme_suggest_header": "手头有贴题的表情包（发图时用 say_meme 传编号即可）：",
+    "meme_suggest_item": "{{id}} 是「{{caption}}」",
     // 热梗参考（src/slang/prematch.ts 消费）：宿主用本地热梗词典在本轮新消息里反查到高置信命中时，
     // 在消息列表附加段之后（图片标签之后、look 提示之前）追加的尾段首行；每条一行「- 主词：释义（玩法）」，
     // 最多 3 条。只是背景提示，不是指令；查梗 / 派单指引在 prompt/scenes/group.md。不进换页历史。
-    "slang_hint_header": "[热梗参考]",
+    "slang_hint_header": "热梗参考：",
     // 热梗百科执行期不可用（src/slang/runtime.ts 的 slangLookup 在停机 / 库未就绪时抛出；src/tools/slang_lookup/tool.ts 缺 deps.slangLookup 时抛出）：
     // 2026-12-16 审查修复 F-7a56249313d7——slang_lookup 下沉为子代理内部包后其 messages.json 不再并入中心视图，
     // 生产态 getFish().prompts.messages 必须拿得到中文文案，不能退化为裸 key。
@@ -24,7 +24,7 @@
   "compact": {
     // 换页零 LLM：compact_time_header 是机械原话切片顶部的纯机械时间戳行（{{count}} 条数、{{start}}/{{end}} 起止时间），
     // compact_outbound_* 是鱼出站条目的附件标记，compact_*_speaker_line 是摊平行的说话人前缀（均为 src/compact.ts 消费）
-    "compact_time_header": "（前情 {{count}} 条 · {{start}} ~ {{end}}）",
+    "compact_time_header": "以下是之前聊过的内容（前情 {{count}} 条 · {{start}} ~ {{end}}）：",
     "compact_outbound_draw": "[已发送画图成品]",
     "compact_outbound_image": "[已发送图片]",
     "compact_outbound_voice": "[已发送语音]",

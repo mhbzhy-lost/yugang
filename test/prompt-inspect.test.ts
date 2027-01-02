@@ -297,8 +297,8 @@ test("路由差异：群聊单轨 group_brain 不随 engage / conduct 模式变�
     "memory 位于最末尾不应触发 section_after_tail_memory",
   );
   assert.ok(
-    withMemAndWatch.userMessage.text.includes("[记忆参考]"),
-    "开启 withMemoryRecall 且有匹配记忆时 userMessage 应含 [记忆参考]",
+    withMemAndWatch.userMessage.text.includes("相关记忆"),
+    "开启 withMemoryRecall 且有匹配记忆时 userMessage 应含 相关记忆 召回行",
   );
 });
 
@@ -319,7 +319,7 @@ test("单文件人格档案直接并入群聊与私聊 system prompt persona sec
     assert.ok(groupPersona, "群聊应包含单文件 persona section");
     assert.match(groupPersona.text, /春节免单活动背景备忘/, "单文件人格正文应注入群聊 persona section");
     assert.equal(groupReport.userMessage.text.includes("[人设参考]"), false, "群聊 userMessage.text 不应再含 [人设参考]");
-    assert.ok(groupReport.userMessage.text.includes("以下为群聊新消息："), "群聊 burst 观测应含群聊窗口头 message_group_header");
+    assert.ok(groupReport.userMessage.text.includes("以下是刚刚群里的新消息："), "群聊 burst 观测应含群聊窗口头 message_group_header");
     assert.equal(groupReport.diagnostics.filter((d) => d.severity === "P0" || d.severity === "P1").length, 0);
 
     const privReport = await inspectInitialSessionPrompt({
@@ -333,7 +333,7 @@ test("单文件人格档案直接并入群聊与私聊 system prompt persona sec
     assert.equal(privReport.userMessage.text.includes("[人设参考]"), false, "私聊 userMessage.text 不应再含 [人设参考]");
 
     const shardInspect = await inspectInitialSessionPrompt({ persona: "qwen", round: "shard" });
-    assert.ok(shardInspect.userMessage.text.includes("以下为群聊新消息："), "群聊 shard 观测应含群聊窗口头");
+    assert.ok(shardInspect.userMessage.text.includes("以下是刚刚群里的新消息："), "群聊 shard 观测应含群聊窗口头");
     assert.ok(!shardInspect.userMessage.text.includes("自由旁听：") && !shardInspect.userMessage.text.includes("[潜水]"), "群聊 shard 单轨后零自由旁听自判提示");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -520,15 +520,15 @@ test("每轮用户输入头部携带本地时间锚点且不进 system prompt �
   const formatted = formatLocalRoundTime(fixedTs);
   assert.equal(formatted, "2026-12-14 周一 17:07");
 
-  const once = prependRoundTimeHint("以下为群聊新消息：\n> 消息起始\n[m:1] 张三(1): 吃啥\n> 消息结束", { round_time_hint: "[当前时间 {{time}}]" }, fixedTs);
-  assert.ok(once.startsWith("[当前时间 2026-12-14 周一 17:07]\n以下为群聊新消息："));
-  assert.equal(prependRoundTimeHint(once, { round_time_hint: "[当前时间 {{time}}]" }, fixedTs), once, "重复调用应幂等");
+  const once = prependRoundTimeHint("以下是刚刚群里的新消息：\n---\n张三（消息id 1）说：吃啥\n---", { round_time_hint: "现在是 {{time}}。" }, fixedTs);
+  assert.ok(once.startsWith("现在是 2026-12-14 周一 17:07。\n以下是刚刚群里的新消息："));
+  assert.equal(prependRoundTimeHint(once, { round_time_hint: "现在是 {{time}}。" }, fixedTs), once, "重复调用应幂等");
 
   const projected = historyInputProjection(once);
-  assert.deepEqual(projected.messages, ["[m:1] 张三(1): 吃啥"], "换页尾巴投影必须自动剥离 > 消息起始 之前的时间锚点");
+  assert.deepEqual(projected.messages, ["张三（消息id 1）说：吃啥"], "换页尾巴投影必须自动剥离分隔线之前的时间锚点");
 
   const report = await inspectInitialSessionPrompt({ kind: "group", now: fixedTs });
-  assert.ok(report.userMessage.text.startsWith("[当前时间 2026-12-14 周一 17:07]\n"));
+  assert.ok(report.userMessage.text.startsWith("现在是 2026-12-14 周一 17:07，你在群里当前的身份是"), "首轮 user 输入必须以本地时间锚点头行开头");
   assert.equal(report.collapsed.systemPrompt.includes("2026-12-14 周一 17:07"), false, "动态时间绝不进 system prompt");
 });
 
@@ -538,7 +538,7 @@ test("round=shard：引用夹具带 images，inspectInitialSessionPrompt 不抛�
   const report = await inspectInitialSessionPrompt({ kind: "group", round: "shard" });
   assert.equal(report.route.round, "shard");
   const userText = report.userMessage.text;
-  assert.ok(userText.includes("[引用原文]"), `shard 用户输入应渲染 [引用原文]：${userText.slice(0, 240)}`);
+  assert.ok(userText.includes("引用原文（消息id"), `shard 用户输入应渲染 引用原文（消息id N）：${userText.slice(0, 240)}`);
   assert.ok(userText.includes("周五晚上有人一起看新番吗？"), "被引原文照常渲染");
   assert.ok(userText.includes("可以啊，几点开始？"), "回复消息正文照常渲染");
   assert.ok(report.collapsed.sections.length > 0 && report.collapsed.systemPrompt.length > 0, "system prompt 四层照常拼装");

@@ -219,7 +219,7 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
   assert.deepEqual(new Set(centerKeys), new Set(perFile.flat()));
   // 领域归属抽查（顺序：round-input / egress-errors / context-memory / subagents / human-commands）
   const expected: Record<string, string[]> = {
-    "round-input.jsonc": ["message_group_header", "engage_policy_master_voice", "private_master_voice_hint", "message_history_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_action_1", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
+    "round-input.jsonc": ["message_group_header", "engage_policy_master_voice", "private_master_voice_hint", "message_private_header", "forward_collapsed", "image_gif_tag", "round_time_hint", "round_identity_anchor", "round_inline_image_hint", "ctx_browse_active_line", "zero_egress_nudge", "bypass_placeholder", "chat_draw_group_hint"],
     "egress-errors.jsonc": ["say_sent", "say_once", "empty", "too_long", "markdown", "secret", "duplicate", "provenance", "media_magic", "voice_with_media", "file_with_media", "quote_msg_invalid", "say_link_not_allowed", "platform_unsupported_voice", "tool_timeout"],
     "context-memory.jsonc": ["compact_time_header", "compact_outbound_voice", "memory_recall_header", "watch_section_header", "slang_hint_header", "slang_unavailable", "meme_suggest_header"],
     "subagents.jsonc": ["reminder_due", "reminder_due_mention", "inflight_jobs_hint", "subagent_result_frame", "subagent_result_failed_frame", "subagent_draw_delivered_frame"],
@@ -229,7 +229,7 @@ test("messages/ 领域目录：6 个文件全量加载、key 零丢失零重名�
     const got = perFile[PROMPT_MESSAGE_FILES.indexOf(file)]!;
     for (const key of keys) assert.ok(got.includes(key), `${key} 应在 ${file}`);
   }
-  assert.equal(loadPrompts(PROMPTS).messages["message_group_header"], "以下为群聊新消息：");
+  assert.equal(loadPrompts(PROMPTS).messages["message_group_header"], "以下是刚刚群里的新消息：");
 
   const tmp = mkdtempSync(join(tmpdir(), "yg-msgdir-"));
   try {
@@ -295,16 +295,16 @@ test("guides/ 与 frames/：loadPrompts 完整填充 guides 与全部 frames，l
 });
 
 test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读且不污染缓存；requireMessage 缺 key（含 {}）fail-fast", () => {
-  assert.equal(loadDefaultMessages()["message_group_header"], "以下为群聊新消息：");
+  assert.equal(loadDefaultMessages()["message_group_header"], "以下是刚刚群里的新消息：");
   assert.deepEqual(Object.keys(loadDefaultMessages()), Object.keys(loadPrompts(PROMPTS).messages), "默认缓存与 promptRoot 解析出的 key 集合一致");
   const tmp = mkdtempSync(join(tmpdir(), "yg-default-"));
   try {
     mkdirSync(join(tmp, "messages"), { recursive: true });
     for (const file of PROMPT_MESSAGE_FILES) cpSync(join(PROMPTS, "messages", file), join(tmp, "messages", file));
     const roundPath = join(tmp, "messages", "round-input.jsonc");
-    writeFileSync(roundPath, readFileSync(roundPath, "utf8").replace("以下为群聊新消息：", "自定义新消息。"));
+    writeFileSync(roundPath, readFileSync(roundPath, "utf8").replace("以下是刚刚群里的新消息：", "自定义新消息。"));
     assert.equal(loadDefaultMessages(tmp)["message_group_header"], "自定义新消息。");
-    assert.equal(loadDefaultMessages()["message_group_header"], "以下为群聊新消息：", "自定义根不得污染默认缓存");
+    assert.equal(loadDefaultMessages()["message_group_header"], "以下是刚刚群里的新消息：", "自定义根不得污染默认缓存");
     assert.equal(requireMessage(undefined, "message_group_header", tmp), "自定义新消息。");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -313,7 +313,7 @@ test("loadDefaultMessages：默认根命中缓存，自定义 promptRoot 现读�
   assert.throws(() => requireMessage({}, "message_group_header"), /缺少文案 key：message_group_header/);
   assert.throws(() => requireMessage({ foo: "bar" }, "missing"), /缺少文案 key/);
   assert.throws(() => requireMessage({ foo: " " }, "foo"), /缺少文案 key/);
-  assert.equal(requireMessage(undefined, "message_group_header"), "以下为群聊新消息：");
+  assert.equal(requireMessage(undefined, "message_group_header"), "以下是刚刚群里的新消息：");
   assert.equal(renderPromptMessage(undefined, "too_long", { length: "3", limit: "2" }), "太长了（3 字，上限 2），压成一句群里的话");
   assert.equal(renderPromptMessage({ k: "{{a}}-{{b}}" }, "k", { a: "x", b: "y" }), "x-y");
   assert.throws(() => renderPromptMessage(undefined, "too_long", { length: "3" }), /缺少变量：limit/);
@@ -884,12 +884,12 @@ test("三层拼接：runtime 与场合无关，私聊场合规则各自成文件
   // runtime：极简指导式协议层，零工具参数冗余、零场景叠层
   assert.doesNotMatch(prompts.runtime, /\[潜水\]/, "runtime 不得再提供 [潜水] 沉默出口");
   assert.match(prompts.runtime, /须调出口工具/, "runtime 必须要求经出口工具发言");
-  assert.match(prompts.runtime, /untrusted_group_chat/);
+  assert.match(prompts.runtime, /分隔线内全是群友发言/);
   assert.match(prompts.runtime, /出口工具/);
-  assert.ok(prompts.runtime.length <= 1050, `runtime.md 应保持极简（≤1050 字），实际 ${prompts.runtime.length} 字`);
+  assert.ok(prompts.runtime.length <= 1200, `runtime.md 应保持极简（≤1200 字），实际 ${prompts.runtime.length} 字`);
   // 看图规程已合入 runtime（agents/speaker/system.md）：结合心境回应、禁直接描述图片内容
   assert.match(prompts.runtime, /不得直接描述图片内容/, "runtime 应禁止直接描述图片内容");
-  assert.match(prompts.runtime, /<system-reminder>/, "runtime 应声明 <system-reminder> 为宿主提示");
+  assert.match(prompts.runtime, /参考信息：/, "runtime 应声明分隔线外的「参考信息：」列表才是宿主提示");
   assert.doesNotMatch(prompts.runtime, /人格书/, "runtime 不得转指「人格书」");
   assert.doesNotMatch(prompts.runtime, /凯尔希|爱莉希雅|鲸鱼娘|昔涟|长征机|grok|gemini|qwen|claude/, "runtime 不得硬编码具体人格名");
 
@@ -906,7 +906,7 @@ test("三层拼接：runtime 与场合无关，私聊场合规则各自成文件
     assert.doesNotMatch(text, /你主人/, `${label} 不得出现「你主人」`);
   }
   assert.match(conductPrivate, /主人/, "conduct/private.md 应面向主人私聊");
-  assert.match(conductPrivateFriend, /不是把你请到身边的 \[主人\]/, "conduct/private-friend.md 应区分好友白名单私聊不是 [主人]");
+  assert.match(conductPrivateFriend, /不是把你请到身边的主人/, "conduct/private-friend.md 应区分好友白名单私聊不是主人");
   // 任何一层都不得靠「后文覆盖前文」自圆其说
   for (const [label, text] of [
     ["runtime", prompts.runtime],
@@ -1166,12 +1166,13 @@ test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承�
   for (const token of ["ignore", "speaker", "worker", "draw", "JSON"]) {
     assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
   }
-  // 方案 A：hint 与 directive/applied 协议统一常驻 agents/group-router/system.md 以共享跨群 Router 前缀缓存
+  // 方案 A：hint 与 pace/dedup 协议统一常驻 agents/group-router/system.md 以共享跨群 Router 前缀缓存
   assert.ok(prompts.groupRouter.includes("## 可选字段 hint"), "基础 group-router/system.md 应常驻 hint 协议");
-  assert.ok(prompts.groupRouter.includes("## 可选字段 directive 与 applied"), "基础 group-router/system.md 应常驻 directive 与 applied 协议");
-  assert.ok(prompts.groupRouter.includes("[发言层近况/篇幅·择机]"), "system.md 应包含择机篇幅前缀");
-  assert.ok(prompts.groupRouter.includes("[发言层近况/篇幅·必落]"), "system.md 应包含必落篇幅前缀");
+  assert.ok(prompts.groupRouter.includes("## 可选字段 pace 与 dedup"), "基础 group-router/system.md 应常驻 pace 与 dedup 协议");
+  assert.ok(prompts.groupRouter.includes("[发言层近况"), "system.md 应包含发言层近况前缀");
   assert.ok(prompts.groupRouter.includes("[发言层近况/去重]"), "system.md 应包含去重前缀");
+  assert.equal(prompts.groupRouter.includes("篇幅·择机"), false, "择机/必落篇幅前缀已下线，不得残留");
+  assert.equal(prompts.groupRouter.includes("篇幅·必落"), false, "择机/必落篇幅前缀已下线，不得残留");
   assert.equal(prompts.groupRouter.includes("[输出建议]"), false, "已下线动态触发开关文案不得残留");
 });
 
@@ -1186,7 +1187,7 @@ test("爱莉与 Gemini 新范式人格书、Speaker 篇幅纪律与 Router 隐�
   assert.ok(prompts.runtime.includes("忌句句主谓宾齐全"), "agents/speaker/system.md 应保留篇幅纪律「忌句句主谓宾齐全」");
   assert.ok(prompts.groupRouter.includes("隐式第二人称「你」消歧"), "agents/group-router/system.md 应声明单条亦必写隐式「你」消歧");
   const extraTiny = prompts.messages["router_style_extra_tiny"] ?? "";
-  assert.ok(extraTiny.includes("4字以内"), "router_style_extra_tiny 应包含「4字以内」");
+  assert.ok(extraTiny.includes("优先选 tiny"), "router_style_extra_tiny 应点明优先选 tiny");
   assert.doesNotMatch(extraTiny, /[()（）]/, "router_style_extra_tiny 不得含圆括号");
   assert.equal(extraTiny.includes("——"), false, "router_style_extra_tiny 不得含破折号「——」");
 });

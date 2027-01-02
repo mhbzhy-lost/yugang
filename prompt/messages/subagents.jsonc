@@ -3,12 +3,12 @@
   // 左边是代码里的 key，右边是文本；一行一条，`{{var}}` 经 renderTemplate 严格替换（缺变量抛错）。跨文件重名 key 启动即报错。
   "reminder": {
     // 发言层近况信号（src/app/free-speak-pacing.ts formatAdaptiveRouterStyleSignals 消费，追加到 Router 输入末尾）：
-    // 判据来自 Speaker 真实出站账本与水位快照，由 Router 按前缀分流择机落袋进 directive + applied。
-    "router_style_signal_clause_opt": "[发言层近况/篇幅·择机] 近期连续出现多分句或偏长回复，若本拍为轻松闲聊或接梗，请结合语境选一档建议：只用单个短分句点到即止、不接逗号补半句{{extra}}",
-    "router_style_signal_clause_force": "[发言层近况/篇幅·必落] 近期连续出现多分句或偏长回复，请结合语境选一档建议：只用单个短分句点到即止、不接逗号补半句{{extra}}",
-    "router_style_extra_tiny": "；近期每句都是主谓完整的句子，梗图、惊叹或轻吐槽拍优先只发1条4字以内不成句的纯情绪反应词，不带主语动词、不必说全意思",
-    "router_style_extra_modality": "；或直接甩表情包或贴表情代替长文字",
-    "router_style_signal_dedup": "[发言层近况/去重] 近期高频出现{{items}}，可建议本拍换个自然表达、先避开这些重复词尾",
+    // 判据来自 Speaker 真实出站账本与水位快照；Router 只需回枚举字段 pace / dedup，不自己造句，宿主按自然口语模板渲染。
+    "router_style_signal_clause_opt": "[发言层近况/篇幅·择机] 近期连续出现多分句或偏长回复，若本拍为轻松闲聊或接梗，只在输出里附 `\"pace\": \"tiny\"|\"short\"|\"opener\"|\"modality\"` 四档中最贴合的一档，不自己造句{{extra}}",
+    "router_style_signal_clause_force": "[发言层近况/篇幅·必落] 近期连续出现多分句或偏长回复，只在输出里附 `\"pace\": \"tiny\"|\"short\"|\"opener\"|\"modality\"` 四档中最贴合的一档，不自己造句{{extra}}",
+    "router_style_extra_tiny": "；近期每句都偏完整，梗图、惊叹或轻吐槽拍优先选 tiny",
+    "router_style_extra_modality": "；或改选 modality，用表情包或贴表情代替长文字",
+    "router_style_signal_dedup": "[发言层近况/去重] 近期高频出现{{items}}，若本拍语境合适，只在输出里附 `\"dedup\": true`，不自己造句",
     "router_style_item_start": "「{{token}}」开头",
     "router_style_item_end": "「{{token}}」尾音",
     "router_style_item_cp": "{{tokens}}尾音",
@@ -249,6 +249,9 @@
   },
   "referee": {
     "engage_attach_section": "[本拍附图]",
+    // 纯文本兜底剥图后的裸占位（裁判任务帧协议）：编号标签必须回退成不带编号的形态
+    "engage_image_stripped_tag": "[图片 {{ref}}]",
+    "engage_image_stripped_inline_tag": "（图片已剥离，纯文本兜底看不到这张图）",
   },
   "worker_kernels": {
     "reminder_by_everyone": "大家",

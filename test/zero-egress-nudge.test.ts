@@ -41,13 +41,13 @@ test("shouldNudgeZeroEgress：仅在 answer 轮正常结束且零出口时补跑
     false,
   );
 
-  // Router 已放行即必答：mustAnswer 不再影响判定（answer 轮一律补跑）
+  // 群聊非必答 answer 轮（mustAnswer=false）：不补跑；@ 必答拍（mustAnswer=true）补跑
   assert.equal(
-    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, mustAnswer: false }),
-    true,
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer: false }),
+    false,
   );
   assert.equal(
-    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, mustAnswer: true }),
+    shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer: true }),
     true,
   );
 });
@@ -114,13 +114,13 @@ test("runtime.ts：draw_remote 改为异步投递（取消 working_draw_remote �
   assert.ok(!/\bgptImage\b/.test(boot), "boot 不应再构造 gptImage 通道");
 });
 
-test("shouldNudgeZeroEgress 群聊与私聊：Router 放行的群聊 answer / ambient 自由拍一律补跑，injection 与私聊自由拍不补跑", () => {
-  // 群聊 ambient 自由拍（shard 主路径）必经 Router 放行 → 零出口补跑 1 次
+test("shouldNudgeZeroEgress 群聊与私聊：群聊自由拍 / injection 绝不补跑，仅群聊 @ 必答拍与私聊补跑", () => {
+  // 群聊 ambient 自由拍（shard 主路径）：尊重发言层自主沉默，零出口合法，绝不补跑
   for (const mustAnswer of [true, false]) {
     assert.equal(
       shouldNudgeZeroEgress({ roundKind: "ambient", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer }),
-      true,
-      `群聊 ambient 自由拍 mustAnswer=${mustAnswer} 须补跑`,
+      false,
+      `群聊 ambient 自由拍 mustAnswer=${mustAnswer} 不得补跑`,
     );
   }
   // 已 say_* / 已 react / 已补跑过 → 不补跑
@@ -151,8 +151,8 @@ test("shouldNudgeZeroEgress 群聊与私聊：Router 放行的群聊 answer / am
   );
   assert.equal(
     shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer: false }),
-    true,
-    "Router 放行的群聊非必答 answer 轮同样补跑",
+    false,
+    "群聊非必答 answer 轮（mustAnswer=false）不得补跑",
   );
   assert.equal(
     shouldNudgeZeroEgress({ roundKind: "answer", status: "done", sayCount: 0, alreadyNudged: false, chatKey: "qq:group:123", mustAnswer: true }),
@@ -199,5 +199,5 @@ test("zero_egress_nudge 文案已在 round-input.jsonc 定义并接入 rounds.ts
   assert.ok(rounds.includes('messages["zero_egress_nudge"]'));
   assert.ok(!rounds.includes('messages["zero_egress_nudge_ambient"]'));
   assert.ok(rounds.includes("reacted: reactedBeforeNudge"), "私聊 reacted 状态须传入补跑判定");
-  assert.ok(prompts.messages["brain_identity_line"]?.includes("{{persona}}"));
+  assert.ok(prompts.messages["round_group_header"]?.includes("{{persona}}"), "群聊轮次头须声明当前人格身份");
 });

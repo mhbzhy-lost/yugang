@@ -867,6 +867,11 @@ test("downgradeStrippedImageTags：剥除尾部 [本拍附图] 段，[图片#N i
   assert.equal(downgradeStrippedImageTags(""), "");
   // 段落头只剥宿主自己追加的尾段：中间出现的同名字面（群友手打的已被裁判层全角化，不会出现在这里）不动
   assert.equal(downgradeStrippedImageTags("[本拍附图]\n甲\n\n[客观场感]\n统计"), "[本拍附图]\n甲\n\n[客观场感]\n统计");
+  // 自然语言入站的内联编号标签同样指向已剥离的缩略图：纯文本候选不得看到编号
+  assert.equal(
+    downgradeStrippedImageTags("甲说：看 （图片1，见末尾附图） 和 （图片2，见末尾附图，动图4帧，与你刚才发的同图：「猫」）"),
+    "甲说：看 （图片已剥离，纯文本兜底看不到这张图） 和 （图片已剥离，纯文本兜底看不到这张图）",
+  );
 });
 
 test("Clean：主识图候选 503 切纯文本兜底时，裁判任务帧的 [图片#N inbound/…] 回退裸占位、尾部 [本拍附图] 段剥除——纯文本候选不得看到指向不存在缩略图的标签", async () => {

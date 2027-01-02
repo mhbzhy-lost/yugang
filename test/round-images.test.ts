@@ -34,6 +34,12 @@ test("resolveInlineImageRef：meme-inbox/* 待收目录的真实文件可过读�
   assert.notEqual(resolveInlineImageRef("meme-inbox/a.png", mediaRoot), null, "待收目录的真实文件可过读盘围栏");
 });
 
+/** 补充块「附图N里的文字：「…」」的正文（去掉预算截断标记），供码点预算断言。 */
+function ocrSupplementBody(block: string): string {
+  const matched = /「([\s\S]*)」/.exec(block);
+  return (matched?.[1] ?? "").replace(/…（已截断）$/, "");
+}
+
 test("planRoundImages + withContext：高置信纯文本图免 base64、不占 numbers、围栏内落位且兼容 sameSent", async (t) => {
   const mediaRoot = mkdtempSync(join(tmpdir(), "yg-round-ocr-"));
   t.after(() => rmSync(mediaRoot, { recursive: true, force: true }));
@@ -90,7 +96,10 @@ test("planRoundImages + withContext：高置信纯文本图免 base64、不占 n
   assert.equal(plan.numbers.get("inbound/mixed.png"), 1);
   assert.ok(plan.verifiedRefs.includes("inbound/pure.png"));
   assert.equal(plan.ocrAttachments.length, 1);
-  assert.ok(plan.messages[0]!.text.includes("已OCR转写见文末，未附原图"));
+  assert.ok(
+    plan.messages[0]!.text.includes("（发了一张图片，未附原图，如需看画面可调 look 查看 inbound/pure.png"),
+    `纯文本图应渲染未附原图描述：${plan.messages[0]!.text}`,
+  );
   assert.ok(plan.messages[0]!.text.includes("与你刚才发的同图：「旧图」"));
 
   const ctx = withContext(
@@ -116,9 +125,10 @@ test("planRoundImages + withContext：高置信纯文本图免 base64、不占 n
       ocrAttachments: plan.ocrAttachments,
     },
   );
-  const openIdx = ctx.content.indexOf("<untrusted_group_chat>");
-  const closeIdx = ctx.content.indexOf("</untrusted_group_chat>");
-  const ocrIdx = ctx.content.indexOf("[图内文字 inbound/pure.png");
+  const fenceLines = ctx.content.split("\n");
+  const openIdx = fenceLines.indexOf("---");
+  const closeIdx = fenceLines.lastIndexOf("---");
+  const ocrIdx = fenceLines.findIndex((l) => l.startsWith("未附原图 inbound/pure.png 里的文字："));
   assert.ok(openIdx >= 0 && closeIdx > openIdx);
   assert.ok(ocrIdx > openIdx && ocrIdx < closeIdx, "OCR 附件块必须严格位于围栏内部");
 });
@@ -259,7 +269,7 @@ test("planInlineImages：混合图进 blocks/numbers、绝不进 ocrTexts，ocrA
   assert.equal(plan.ocrTexts.size, 0, "混合图绝不进 ocrTexts");
   assert.equal(plan.ocrAttachments.length, 1);
   assert.ok(
-    plan.ocrAttachments[0]!.startsWith("[图片#1 辅助OCR文字（供核对小字，画面以压缩图为准）]"),
+    plan.ocrAttachments[0]!.startsWith("附图1里的文字："),
     `实际: ${plan.ocrAttachments[0]!.slice(0, 40)}`,
   );
   assert.ok(plan.ocrAttachments[0]!.includes("角落小字一"));
@@ -307,8 +317,8 @@ test("planInlineImages：shrink 失败或 maxImages 溢出的混合图不编号�
   );
   assert.equal(overflow.numbers.size, 1, "maxImages 溢出只有第一张编号");
   assert.equal(overflow.ocrAttachments.length, 1, "未编号的混合图不留补充块");
-  assert.ok(overflow.ocrAttachments[0]!.startsWith("[图片#1 "));
-  assert.equal(overflow.ocrAttachments.some((b) => b.includes("[图片#2")), false);
+  assert.ok(overflow.ocrAttachments[0]!.startsWith("附图1里的文字："));
+  assert.equal(overflow.ocrAttachments.some((b) => b.includes("附图2")), false);
 });
 
 test("planInlineImages：纯文本图先占 6000 码点预算，补充块受剩余预算与 4 块上限约束，GIF 不走 OCR", async (t) => {
@@ -359,10 +369,10 @@ test("planInlineImages：纯文本图先占 6000 码点预算，补充块受剩�
   assert.equal(gifOcrCalls, 0, "GIF 不走 OCR");
   assert.equal(plan.ocrTexts.size, 1);
   assert.equal(plan.numbers.size, 6, "5 张混合图 + 1 张 GIF 全部编号");
-  const supplements = plan.ocrAttachments.filter((b) => b.includes("辅助OCR文字"));
+  const supplements = plan.ocrAttachments.filter((b) => b.startsWith("附图"));
   assert.equal(supplements.length, INLINE_OCR_SUPPLEMENT_MAX_BLOCKS, "补充块硬上限 4");
   let supplementChars = 0;
-  for (const block of supplements) supplementChars += [...(block.split("\n").slice(1).join("\n") ?? "")].length;
+  for (const block of supplements) supplementChars += [...ocrSupplementBody(block)].length;
   assert.ok(supplementChars <= 3000, `剩余预算 3000，实际 ${supplementChars}`);
 
   // 剩余预算不足时按码点截断并打截断标记
@@ -396,9 +406,9 @@ test("planInlineImages：纯文本图先占 6000 码点预算，补充块受剩�
             },
     },
   );
-  const tightSupplement = tight.ocrAttachments.find((b) => b.includes("辅助OCR文字"));
+  const tightSupplement = tight.ocrAttachments.find((b) => b.startsWith("附图"));
   assert.ok(tightSupplement, "剩余预算 > 0 时仍应给补充块");
-  assert.equal([...(tightSupplement!.split("\n")[1] ?? "")].length, 100, "按剩余 100 码点截断");
+  assert.equal([...ocrSupplementBody(tightSupplement!)].length, 100, "按剩余 100 码点截断");
   assert.ok(tightSupplement!.includes("已截断"), "预算截断必须打标记");
 });
 
@@ -461,15 +471,12 @@ test("planRoundImages + withContext / renderMessageList：mixed + sameSent + quo
   assert.equal(plan.numbers.get(fwdRef), 3);
   assert.equal(plan.ocrTexts.size, 0, "混合图绝不进 ocrTexts");
   assert.equal(plan.ocrAttachments.length, 3, "同 ref 去重：mixed 只出一块");
-  assert.ok(plan.ocrAttachments[0]!.startsWith("[图片#1 辅助OCR文字"));
-  assert.ok(plan.ocrAttachments[1]!.startsWith("[图片#2 辅助OCR文字"));
-  assert.ok(plan.ocrAttachments[2]!.startsWith("[图片#3 辅助OCR文字"));
-  assert.ok(plan.messages[0]!.text.includes("[图片#1 inbound/mixed.png ·与你刚才发的同图：「旧图」]"));
-  assert.equal(
-    plan.messages[0]!.text.split("[图片#1 inbound/mixed.png").length - 1,
-    2,
-    "行内两处同 ref 都换成同一编号标签",
-  );
+  assert.ok(plan.ocrAttachments[0]!.startsWith("附图1里的文字："));
+  assert.ok(plan.ocrAttachments[1]!.startsWith("附图2里的文字："));
+  assert.ok(plan.ocrAttachments[2]!.startsWith("附图3里的文字："));
+  const mixedTag = "（图片1，见末尾附图，与你刚才发的同图：「旧图」）";
+  assert.ok(plan.messages[0]!.text.includes(mixedTag));
+  assert.equal(plan.messages[0]!.text.split(mixedTag).length - 1, 2, "行内两处同 ref 都换成同一编号标签");
 
   const ctx = withContext(
     {
@@ -494,12 +501,12 @@ test("planRoundImages + withContext / renderMessageList：mixed + sameSent + quo
       ocrAttachments: plan.ocrAttachments,
     },
   );
-  const openIdx = ctx.content.indexOf("<untrusted_group_chat>");
-  const closeIdx = ctx.content.indexOf("</untrusted_group_chat>");
+  const openIdx = ctx.content.indexOf("---");
+  const closeIdx = ctx.content.lastIndexOf("---");
   assert.ok(openIdx >= 0 && closeIdx > openIdx);
-  const idx1 = ctx.content.indexOf("[图片#1 辅助OCR文字");
-  const idx2 = ctx.content.indexOf("[图片#2 辅助OCR文字");
-  const idx3 = ctx.content.indexOf("[图片#3 辅助OCR文字");
+  const idx1 = ctx.content.indexOf("附图1里的文字：");
+  const idx2 = ctx.content.indexOf("附图2里的文字：");
+  const idx3 = ctx.content.indexOf("附图3里的文字：");
   assert.ok(idx1 > openIdx && idx1 < closeIdx, "补充块必须严格位于围栏内部");
   assert.ok(idx1 < idx2 && idx2 < idx3, "补充块按编号顺序排列");
   assert.ok(idx3 < closeIdx);
@@ -513,8 +520,8 @@ test("planRoundImages + withContext / renderMessageList：mixed + sameSent + quo
     "group",
     { trailingAttachments: plan.ocrAttachments },
   );
-  assert.ok(list.indexOf("[图片#1 辅助OCR文字") > list.indexOf("<untrusted_group_chat>"));
-  assert.ok(list.indexOf("[图片#1 辅助OCR文字") < list.indexOf("</untrusted_group_chat>"));
+  assert.ok(list.indexOf("附图1里的文字：") > list.indexOf("---"));
+  assert.ok(list.indexOf("附图1里的文字：") < list.lastIndexOf("---"));
 
   // shrink 失败：未编号的图不留悬空补充块
   const failed = await planRoundImages(

@@ -1,7 +1,5 @@
 /** 可导入的轮级输入拼装入口：index.ts 与权威模板机械测试共用，无副作用。 */
-import { randomBytes } from "node:crypto";
 import { renderPromptMessage, requireMessage } from "../prompt/index.ts";
-import { wrapSystemReminder } from "@yugang/context";
 import { hasBiliVideoLink, hasOtherExternalHttpLink } from "../external/video-links.ts";
 import type { IncomingMessage } from "./onebot.ts";
 import {
@@ -21,22 +19,22 @@ export interface OpenMessage {
   userId: string | number;
   nickname: string;
   text: string;
-  /** 这一条在回复谁（渲染 [回复了m:id]）；批内与 injection 共用，缺省空。 */
+  /** 这一条在回复谁（渲染 `回复了消息 N` / `回复了你之前的消息（消息id N）`）；批内与 injection 共用，缺省空。 */
   replyIds?: readonly string[];
-  /** 被引消息的结构化原文（列表后附 [引用原文]）；批内与 injection 共用，缺省无。 */
+  /** 被引消息的结构化原文（列表后附 `引用原文…`）；批内与 injection 共用，缺省无。 */
   quoted?: QuotedMessage;
-  /** 这条 @ 的其他人（不含 @鱼/@全体）：渲染「接收对象是…，不是你」。 */
+  /** 这条 @ 的其他人（不含 @鱼/@全体）：渲染 `对X说（不是对你说的）`。 */
   mentionTargets?: readonly string[];
-  /** 发言人在本群的管理身份 / 专属头衔：渲染 `[群主]` / `[管理员]` / `[头衔:…]`（injection 与 shard 共用）。 */
+  /** 发言人在本群的管理身份 / 专属头衔：渲染 `群主` / `管理员` / `头衔：…`（injection 与 shard 共用）。 */
   senderRole?: "owner" | "admin" | "member";
   senderTitle?: string;
-  /** 消息实际发送时间戳（毫秒）：距本轮 referenceNow >= 15 分钟时按需渲染 `[发送于…]`。 */
+  /** 消息实际发送时间戳（毫秒）：距本轮 referenceNow >= 15 分钟时按需渲染 `发送于…`。 */
   at?: number;
 }
 
-/** 批内引用原文附加段：把各条 quoted 用 @ 轮同款渲染器渲染成 `[引用原文]` 行，按 id 去重；
+/** 批内引用原文附加段：把各条 quoted 用 @ 轮同款渲染器渲染成 `引用原文…` 行，按 id 去重；
  *  inline 开启时传编号表（vision==main 时引用图同样走 base64 直读，不再留给 look 转述），
- *  关闭时缺省——被引图保持 `[图片 inbound/…]` 交给 look。 */
+ *  关闭时缺省——被引图保留 inbound 路径交给 look。 */
 export function renderOpenQuotedText(
   items: readonly OpenMessage[],
   messages: MessageTable,
@@ -108,7 +106,7 @@ export function renderOpenMessageList(
     ...(item.mentionTargets !== undefined ? { mentionTargets: item.mentionTargets } : {}),
     ...(item.senderRole !== undefined ? { senderRole: item.senderRole } : {}),
     ...(item.senderTitle !== undefined ? { senderTitle: item.senderTitle } : {}),
-    // quoted 只用于「接收对象」标签（引用原文由 renderOpenQuotedText 在列表后另渲染）：
+    // quoted 只用于「这句话在回谁」的动词判断（引用原文由 renderOpenQuotedText 在列表后另渲染）：
     // 行内不重复输出被引内容，只借 nickname / fromSelf 判断这句话是不是在回鱼
     ...(item.quoted !== undefined ? { quoted: item.quoted } : {}),
     ...(item.at !== undefined ? { at: item.at } : {}),
@@ -118,33 +116,22 @@ export function renderOpenMessageList(
 
 /**
  * 主动交流机会模板（2026-12-24）：`{{topic}}` 为宿主掷门选定的参考方向（VIDEO_TOPICS 之一），经 renderTemplate
- * 严格替换（缺变量抛错）；指定 `mode` 时仅保留对应单条出口（text=文字发言 / voice=语音搭话），缺省列出全部 2 条。
+ * 严格替换（缺变量抛错）；指定 `mode` 时只出对应出口（text=say_words / voice=say_voice）。
+ * 时间与人格前缀由 finalizeRoundText 拼上（round_browse_prefix）。
  */
 export function renderBrowseOpportunity(messages: MessageTable, topic: string, mode?: "text" | "voice"): string {
-  const actions =
-    mode === "text"
-      ? [requireMessage(messages, "ctx_browse_action_1")]
-      : mode === "voice"
-        ? [requireMessage(messages, "ctx_browse_action_2")]
-        : [requireMessage(messages, "ctx_browse_action_1"), requireMessage(messages, "ctx_browse_action_2")];
-  return [
-    requireMessage(messages, "ctx_browse_active_header"),
-    renderPromptMessage(messages, "ctx_browse_active_line", { topic }),
-    "",
-    requireMessage(messages, "ctx_browse_actions_header"),
-    ...actions,
-  ].join("\n");
+  return renderPromptMessage(messages, mode === "voice" ? "ctx_browse_active_line_voice" : "ctx_browse_active_line", { topic });
 }
 
-/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签 → [热梗参考] → [记忆参考]（look 提示统一走 finalizeRoundText 的 round 块）。 */
+/** answer 列表后的附加段统一顺序：最近合集 → 压缩图标签（已下线）→ 热梗参考 → 相关记忆（看图提示统一走 finalizeRoundText 的参考信息列表）。 */
 export function assembleRoundContent(
   base: string,
   options: {
     recentForward?: ForwardAttachment;
     tags?: readonly string[];
-    /** 宿主热梗预匹配尾段（已含首行 header）；空或不传不插段。 */
+    /** 宿主热梗预匹配尾段（单行，已含 `热梗参考：` 前缀）；空或不传不插段。 */
     slangHint?: string;
-    /** 宿主轮内动态记忆召回尾段（fish.recallMemoryHint，已含 [记忆参考] 首行）；空或不传不插段。 */
+    /** 宿主轮内动态记忆召回尾段（fish.recallMemoryHint，单行，已含 `相关记忆：` 前缀）；空或不传不插段。 */
     memoryHint?: string;
   },
   messages: MessageTable,
@@ -166,7 +153,7 @@ export function formatLocalRoundTime(at: number = Date.now()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${WEEKDAYS[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** 为每轮 user 输入头部附加本地时间锚点（只进当轮 user message，不进 system prompt，零前缀缓存损耗）。 */
+/** 为每轮 user 输入头部附加本地时间锚点（独立辅助入口；生产三端统一走 finalizeRoundText 的头部行）。 */
 export function prependRoundTimeHint(
   content: string,
   messages: MessageTable,
@@ -178,62 +165,86 @@ export function prependRoundTimeHint(
   return `${hint}\n${content}`;
 }
 
-const ROUND_REMINDER_BLOCK_RE = /<system-reminder\s+kind="round"(?:\s+id="([^"]*)")?\s*>\n([\s\S]*?)\n<\/system-reminder>/;
-const ANY_SYSTEM_REMINDER_OPEN_RE = /^<system-reminder\b/i;
+/** 尾部 `参考信息：` 列表里的条目前缀。 */
+const REFERENCE_BULLET_PREFIX = "- ";
 
-/** 提取当前文本中已有的 `<system-reminder kind="round"...>` 块正文行（仅扫宿主块，绝不扫群友引用原文）。 */
-function existingRoundReminderLines(text: string): string[] {
-  const match = text.match(ROUND_REMINDER_BLOCK_RE);
-  if (!match?.[2]) return [];
-  return match[2].split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+/** 历史兼容锚点（旧格式宿主段落，非当前文案表内容）。 */
+const LEGACY_INLINE_IMAGE_HINT_OPEN = "[图片提示]";
+
+/** 从文案首个全角冒号前动态派生行首前缀（去重判定用，不硬写双份前缀）。 */
+function hintPrefixOf(messages: MessageTable, key: string): string {
+  const text = requireMessage(messages, key);
+  const colon = text.indexOf("：");
+  return colon > 0 ? text.slice(0, colon + 1) : text;
 }
 
-/** 仅按 `<system-reminder kind="round">` 块内行首判断前缀是否已存在。 */
-function hasRoundLinePrefix(text: string, prefix: string): boolean {
-  return existingRoundReminderLines(text).some((line) => line.startsWith(prefix));
+/** 身份锚点用的人格名：空或「默认」时回落 `persona_current_fallback`。 */
+function personaLabelOf(persona: string, messages: MessageTable): string {
+  return !persona || persona === "默认" ? requireMessage(messages, "persona_current_fallback") : persona;
 }
 
-/** 仅按 `<system-reminder kind="round">` 块内整行精确判断某条提示是否已存在。 */
-function hasRoundLineExact(text: string, line: string): boolean {
-  return existingRoundReminderLines(text).some((item) => item === line);
+/** 主动交流拍的静态前缀（模板 `{{topic}}` 之前的部分）：finalizeRoundText 据此识别 browse 正文并补时间 / 人格前缀。 */
+function browseStaticPrefix(messages: MessageTable): string {
+  const tpl = requireMessage(messages, "ctx_browse_active_line");
+  const idx = tpl.indexOf("{{topic}}");
+  return idx > 0 ? tpl.slice(0, idx) : tpl;
 }
 
-/** round 块内是否已有内联图片提示：`图片：` 前缀行但排除同为 `图片：` 开头的 image_look_hint。 */
-function hasRoundInlineImageLine(text: string, messages: MessageTable): boolean {
-  const prefix = hintPrefixOf(messages, "round_inline_image_hint");
-  const lookHint = requireMessage(messages, "image_look_hint");
-  return existingRoundReminderLines(text).some((line) => line.startsWith(prefix) && line !== lookHint);
+/** 定位 `参考信息：` 头部行与其后的条目行区间。 */
+function referenceBlockRange(
+  lines: readonly string[],
+  messages: MessageTable,
+): { headerIndex: number; bullets: string[]; endIndex: number } | undefined {
+  const header = requireMessage(messages, "round_reference_header");
+  const headerIndex = lines.findIndex((line) => line.trim() === header);
+  if (headerIndex < 0) return undefined;
+  const bullets: string[] = [];
+  let endIndex = headerIndex + 1;
+  for (; endIndex < lines.length; endIndex += 1) {
+    const trimmed = lines[endIndex]!.trim();
+    if (!trimmed.startsWith(REFERENCE_BULLET_PREFIX)) break;
+    bullets.push(trimmed.slice(REFERENCE_BULLET_PREFIX.length).trim());
+  }
+  return { headerIndex, bullets, endIndex };
 }
 
-/** round 块内是否为内联图片提示行（`图片：` 前缀，排除 image_look_hint）。 */
-function isInlineImageHintLine(line: string, messages: MessageTable): boolean {
-  return line.startsWith(hintPrefixOf(messages, "round_inline_image_hint")) && line !== requireMessage(messages, "image_look_hint");
+/** 读取既有 `参考信息：` 列表里的条目（没有头部则返回空数组）。 */
+function referenceBullets(content: string, messages: MessageTable): string[] {
+  return referenceBlockRange(content.split("\n"), messages)?.bullets ?? [];
 }
 
-/** 往既有文本追加（或合并进唯一 `<system-reminder kind="round"...>` 块，仅匹配文本末尾的真实宿主块，防 `[记忆参考]` 劫持）。 */
-function appendToRoundReminderBlock(content: string, newLines: readonly string[], id?: string): string {
-  const clean = newLines
+/** 重建 `参考信息：` 块（条目全空时连头部一起移除），其余文本原样保留。 */
+function rebuildReferenceBlock(
+  lines: readonly string[],
+  messages: MessageTable,
+  range: { headerIndex: number; endIndex: number },
+  bullets: readonly string[],
+): string {
+  const header = requireMessage(messages, "round_reference_header");
+  const head = lines.slice(0, range.headerIndex);
+  const rest = lines.slice(range.endIndex);
+  const block = bullets.length > 0
+    ? [header, ...bullets.map((bullet) => `${REFERENCE_BULLET_PREFIX}${bullet}`)]
+    : [];
+  return [...head, ...block, ...rest].join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
+/** 往既有文本追加（或合并进唯一 `参考信息：` 列表）若干条宿主提示；已有同文条目不重复。 */
+function appendReferenceBullets(content: string, newBullets: readonly string[], messages: MessageTable): string {
+  const clean = newBullets
     .flatMap((item) => item.split(/\r?\n/))
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   if (clean.length === 0) return content;
-
-  const parts = content.trimEnd().split(/\n\s*\n/);
-  const lastIdx = parts.length - 1;
-  if (lastIdx >= 0) {
-    const m = parts[lastIdx]!.match(/^<system-reminder\s+kind="round"(?:\s+id="([^"]*)")?\s*>\n([\s\S]*?)\n<\/system-reminder>$/);
-    if (m) {
-      const merged = [
-        ...m[2]!.split("\n").map((l) => l.trim()).filter((l) => l.length > 0),
-        ...clean,
-      ];
-      const block = wrapSystemReminder(merged, { kind: "round", ...((id ?? m[1]) ? { id: id ?? m[1] } : {}) });
-      parts[lastIdx] = block;
-      return parts.join("\n\n");
-    }
+  const lines = content.split("\n");
+  const range = referenceBlockRange(lines, messages);
+  if (!range) {
+    const header = requireMessage(messages, "round_reference_header");
+    return `${content.trimEnd()}\n\n${header}\n${clean.map((bullet) => `${REFERENCE_BULLET_PREFIX}${bullet}`).join("\n")}`;
   }
-  const block = wrapSystemReminder(clean, { kind: "round", ...(id ? { id } : {}) });
-  return `${content.trimEnd()}\n\n${block}`;
+  const merged = [...range.bullets];
+  for (const bullet of clean) if (!merged.includes(bullet)) merged.push(bullet);
+  return rebuildReferenceBlock(lines, messages, range, merged);
 }
 
 export interface ConditionalRoundHintOptions {
@@ -256,23 +267,7 @@ const UNTRUSTED_CHAT_OPEN_RE = /^<(untrusted_(?:group|private)_chat)(?:\s+id="([
 
 interface ChatBounds { start: number; end: number; tag?: "untrusted_group_chat" | "untrusted_private_chat"; existingId?: string }
 
-/** 历史兼容锚点（旧格式宿主段落，非当前文案表内容）。 */
-const LEGACY_INLINE_IMAGE_HINT_OPEN = "[图片提示]";
-const LEGACY_IDENTITY_ANCHOR_OPEN = "[身份锚点";
-
-/** 从文案首个全角冒号前动态派生行首前缀（去重 / 剥离判定用，不硬写双份前缀）。 */
-function hintPrefixOf(messages: MessageTable, key: string): string {
-  const text = requireMessage(messages, key);
-  const colon = text.indexOf("：");
-  return colon > 0 ? text.slice(0, colon + 1) : text;
-}
-
-/** 身份锚点用的人格名：空或「默认」时回落 `persona_current_fallback`。 */
-function personaLabelOf(persona: string, messages: MessageTable): string {
-  return !persona || persona === "默认" ? requireMessage(messages, "persona_current_fallback") : persona;
-}
-
-/** 定位消息列表主块边界：优先识别 `<untrusted_*_chat>`，兼容旧 `> 消息起始` / `> 消息结束`。 */
+/** 定位外部消息分隔线边界：优先 `---` 成对分隔线，兼容历史 `<untrusted_*_chat>` 围栏。 */
 function findChatBounds(lines: readonly string[], messages: MessageTable): ChatBounds | undefined {
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i]!.trim().match(UNTRUSTED_CHAT_OPEN_RE);
@@ -283,12 +278,14 @@ function findChatBounds(lines: readonly string[], messages: MessageTable): ChatB
       if (lines[j]!.trim() === closeTag) return { start: i, end: j, tag, ...(m[2] ? { existingId: m[2] } : {}) };
     }
   }
-  const start = lines.indexOf(requireMessage(messages, "message_list_start"));
-  const end = start >= 0 ? lines.indexOf(requireMessage(messages, "message_list_end"), start + 1) : -1;
+  const startMarker = requireMessage(messages, "message_list_start");
+  const endMarker = requireMessage(messages, "message_list_end");
+  const start = lines.findIndex((line) => line.trim() === startMarker);
+  const end = start >= 0 ? lines.findIndex((line, index) => index > start && line.trim() === endMarker) : -1;
   return start >= 0 && end > start ? { start, end } : undefined;
 }
 
-/** 取消息列表主块闭合边界之后的附加尾段；无消息列表边界时返回空串，避免扫描非信任正文。 */
+/** 取消息列表闭合边界之后的附加尾段；无消息列表边界时返回空串，避免扫描非信任正文。 */
 function tailAfterMessageList(content: string, messages: MessageTable): string {
   const lines = content.split("\n");
   const bounds = findChatBounds(lines, messages);
@@ -296,37 +293,60 @@ function tailAfterMessageList(content: string, messages: MessageTable): string {
   return lines.slice(bounds.end + 1).join("\n");
 }
 
-/** 收集本轮条件性媒体/附件护栏行（供 appendConditionalRoundHints 与 finalizeRoundText 共用）。 */
+/** 宿主参考信息尾段起点（表情包建议 / 热梗参考 / 相关记忆），兼容旧方括号前缀。 */
+const HOST_TAIL_START_RE =
+  /^(?:手头有贴题的表情包|热梗参考|相关记忆|\[手头备选表情包|\[热梗参考\]|\[记忆参考\]|参考信息|<system-reminder)/;
+
+/**
+ * 吸收闭合分隔线之后的尾段：除宿主参考段（表情包建议 / 热梗参考 / 相关记忆 / 参考信息）之外，
+ * 引用原文、转发合集及其子消息、OCR 附件等一律并入分隔线内（宁可多包，不可漏包）。
+ */
+function absorbUntrustedTail(lines: readonly string[]): { untrusted: string[]; trusted: string[] } {
+  const untrusted: string[] = [];
+  let i = 0;
+  for (; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed.length > 0 && HOST_TAIL_START_RE.test(trimmed)) break;
+    untrusted.push(lines[i]!);
+  }
+  while (untrusted.length > 0 && untrusted[untrusted.length - 1]!.trim().length === 0) untrusted.pop();
+  return { untrusted, trusted: lines.slice(i) };
+}
+
+/** 收集本轮条件性媒体/附件护栏条目（供 appendConditionalRoundHints 与 finalizeRoundText 共用）。 */
 function collectConditionalRoundHintLines(
   content: string,
   options: ConditionalRoundHintOptions,
-  checkExistingIn: string,
+  existing: readonly string[],
 ): string[] {
   const hints: string[] = [];
-  const tail = tailAfterMessageList(content, options.messages);
+  const messages = options.messages;
+  const hasPrefix = (prefix: string): boolean => existing.some((line) => line.startsWith(prefix));
+  const hasExact = (line: string): boolean => existing.includes(line);
+  const tail = tailAfterMessageList(content, messages);
 
   const hasInlineImage =
     options.hasInlineImages !== undefined
       ? options.hasInlineImages
-      : /\[图片#\d+\s+inbound\//.test(content);
-  if (hasInlineImage && !hasRoundInlineImageLine(checkExistingIn, options.messages)) {
-    const hint = requireMessage(options.messages, "round_inline_image_hint");
-    if (hint) hints.push(hint);
+      : /（图片\d+，见末尾附图）/.test(content);
+  if (hasInlineImage) {
+    const hint = requireMessage(messages, "round_inline_image_hint");
+    if (hint && !hasExact(hint)) hints.push(hint);
   }
-  // 内联图与非内联图可同时存在：两条各判各的，同为 图片： 前缀靠整行精确区分
+  // 内联图与非内联图可同时存在：两条各判各的
   if (options.hasLookImages === true) {
-    const hint = requireMessage(options.messages, "image_look_hint");
-    if (hint && !hasRoundLineExact(checkExistingIn, hint)) hints.push(hint);
+    const hint = requireMessage(messages, "image_look_hint");
+    if (hint && !hasExact(hint)) hints.push(hint);
   }
 
-  if (options.hasOtherExternalLinks === true && !hasRoundLinePrefix(checkExistingIn, hintPrefixOf(options.messages, "round_external_link_hint"))) {
-    const hint = requireMessage(options.messages, "round_external_link_hint");
+  if (options.hasOtherExternalLinks === true && !hasPrefix(hintPrefixOf(messages, "round_external_link_hint"))) {
+    const hint = requireMessage(messages, "round_external_link_hint");
     if (hint) hints.push(hint);
   }
 
-  const hasExpandedForward = tail.length > 0 && /(?:^|\n)\[合集#\d+\]/.test(tail);
-  if (hasExpandedForward && !hasRoundLinePrefix(checkExistingIn, hintPrefixOf(options.messages, "round_forward_attachment_hint"))) {
-    const hint = requireMessage(options.messages, "round_forward_attachment_hint");
+  const hasExpandedForward = tail.length > 0 && /(?:^|\n)第\d+条 /.test(tail);
+  if (hasExpandedForward && !hasPrefix(hintPrefixOf(messages, "round_forward_attachment_hint"))) {
+    const hint = requireMessage(messages, "round_forward_attachment_hint");
     if (hint) hints.push(hint);
   }
 
@@ -341,120 +361,68 @@ export function appendConditionalRoundHints(
   options: ConditionalRoundHintOptions,
 ): string {
   if (!content) return content;
-  const hints = collectConditionalRoundHintLines(content, options, tailAfterMessageList(content, options.messages) || content);
+  const hints = collectConditionalRoundHintLines(content, options, referenceBullets(content, options.messages));
   if (hints.length === 0) return content;
-  return appendToRoundReminderBlock(content, hints);
-}
-
-
-/** 判断一段尾块是否为 `<system-reminder kind="round"...>` 块（绝不匹配 `kind="style"`）。 */
-function parseRoundReminderPart(part: string): { id?: string; lines: string[] } | undefined {
-  const m = part.trim().match(/^<system-reminder\s+kind="round"(?:\s+id="([^"]*)")?\s*>\n([\s\S]*?)\n<\/system-reminder>$/);
-  if (!m) return undefined;
-  return {
-    ...(m[1] ? { id: m[1] } : {}),
-    lines: m[2]!.split("\n").map((l) => l.trim()).filter((l) => l.length > 0),
-  };
+  return appendReferenceBullets(content, hints, options.messages);
 }
 
 /**
  * 多模态主模型轮内降级纯文本兜底时，同步改写文本中的宿主图片提示：
- * 只操作 `<system-reminder kind="round"...>` 内的内联 `图片：…` 行与历史旧 `[图片提示]` 段落（原位换成 `image_look_hint`，
- * 无 round 块则新建一个），绝不碰 `<system-reminder kind="style"...>` 动态块；新建的 round 块插在任何
- * `<system-reminder` 块之前（兼容私聊仅有 `kind="style"` 块时也守住 Block 2 绝对末尾位置）。幂等。
+ * 只操作 `参考信息：` 列表里的内联图片条目与历史旧 `[图片提示]` 段落（原位换成 `image_look_hint`，
+ * 没有参考信息列表则新建一个），绝不碰 `kind="style"` 动态块。幂等。
  */
 export function rewriteInlineHintToLookFallback(content: string, messages: MessageTable): string {
   const lookHint = requireMessage(messages, "image_look_hint");
-  const nonce = content.match(/<untrusted_(?:group|private)_chat id="([^"]*)">/)?.[1];
-  const lines = content.split("\n");
-  const bounds = findChatBounds(lines, messages);
-
-  const rewriteTail = (tail: string): string => {
-    const parts = tail
-      .split(/\n\s*\n/)
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0 && !part.startsWith(LEGACY_INLINE_IMAGE_HINT_OPEN));
-
-    // 1. 首个 round 块：内联图片行原位换成 image_look_hint（已有则不重复）；其余 round 块只剥内联图片行
-    let placed = false;
-    for (let i = 0; i < parts.length; i++) {
-      const parsed = parseRoundReminderPart(parts[i]!);
-      if (!parsed) continue;
-      if (!placed) placed = parsed.lines.includes(lookHint);
-      const kept: string[] = [];
-      for (const line of parsed.lines) {
-        if (!isInlineImageHintLine(line, messages)) kept.push(line);
-        else if (!placed) {
-          kept.push(lookHint);
-          placed = true;
-        }
-      }
-      if (!placed) {
-        kept.push(lookHint);
-        placed = true;
-      }
-      parts[i] = wrapSystemReminder(kept, { kind: "round", ...(parsed.id ? { id: parsed.id } : {}) });
+  const inlineHint = requireMessage(messages, "round_inline_image_hint");
+  const withoutLegacy = content
+    .split(/\n\s*\n/)
+    .filter((part) => !part.trim().startsWith(LEGACY_INLINE_IMAGE_HINT_OPEN))
+    .join("\n\n");
+  const lines = withoutLegacy.split("\n");
+  const range = referenceBlockRange(lines, messages);
+  if (!range) return appendReferenceBullets(withoutLegacy, [lookHint], messages);
+  const next: string[] = [];
+  let placed = range.bullets.includes(lookHint);
+  for (const bullet of range.bullets) {
+    if (bullet !== inlineHint) {
+      next.push(bullet);
+      continue;
     }
-    const cleaned = parts.filter((part) => part.length > 0);
-
-    // 2. 原本无 round 块：新建 round 块放 image_look_hint，插在任何 <system-reminder 或旧 [身份锚点 之前（守住 Block 2 绝对末尾）
     if (!placed) {
-      const block = wrapSystemReminder([lookHint], { kind: "round", ...(nonce ? { id: nonce } : {}) });
-      const insertBeforeIdx = cleaned.findIndex(
-        (part) => ANY_SYSTEM_REMINDER_OPEN_RE.test(part) || part.startsWith(LEGACY_IDENTITY_ANCHOR_OPEN),
-      );
-      if (insertBeforeIdx >= 0) cleaned.splice(insertBeforeIdx, 0, block);
-      else cleaned.push(block);
+      next.push(lookHint);
+      placed = true;
     }
-
-    return cleaned.join("\n\n");
-  };
-
-  if (bounds) {
-    const head = lines.slice(0, bounds.end + 1).join("\n");
-    const rest = rewriteTail(lines.slice(bounds.end + 1).join("\n").replace(/^\n+/, ""));
-    return rest.length > 0 ? `${head}\n\n${rest}` : head;
   }
-  return rewriteTail(content);
+  if (!placed) next.push(lookHint);
+  return rebuildReferenceBlock(lines, messages, range, next);
 }
 
 /**
- * 全页剥图清理历史已结算轮次的 user 消息时，仅移除 `<system-reminder kind="round"...>` 内的
- * 内联 `图片：…` 行（同前缀的 `image_look_hint` 不删；若删空则移除整块）与旧格式 `[图片提示]` 段落，绝不触碰 `kind="style"` 块，
- * 也绝不注入 `[本轮要求]`。
+ * 全页剥图清理历史已结算轮次的 user 消息时，仅移除 `参考信息：` 列表里的内联图片条目
+ * （`image_look_hint` 不删）与旧格式 `[图片提示]` 段落，绝不触碰 `kind="style"` 块。
  */
 export function stripInlineImageHintOnly(content: string, messages: MessageTable): string {
-  const lines = content.split("\n");
-  const bounds = findChatBounds(lines, messages);
-  const stripTail = (tail: string): string =>
-    tail
-      .split(/\n\s*\n/)
-      .map((part) => {
-        const trimmed = part.trim();
-        if (!trimmed || trimmed.startsWith(LEGACY_INLINE_IMAGE_HINT_OPEN)) return "";
-        const parsed = parseRoundReminderPart(trimmed);
-        if (!parsed) return part;
-        const kept = parsed.lines.filter((line) => !isInlineImageHintLine(line, messages));
-        return kept.length > 0
-          ? wrapSystemReminder(kept, { kind: "round", ...(parsed.id ? { id: parsed.id } : {}) })
-          : "";
-      })
-      .filter((part) => part.trim().length > 0)
-      .join("\n\n");
-
-  if (bounds) {
-    const head = lines.slice(0, bounds.end + 1).join("\n");
-    const rest = stripTail(lines.slice(bounds.end + 1).join("\n").replace(/^\n+/, ""));
-    return rest.length > 0 ? `${head}\n\n${rest}` : head;
-  }
-  return stripTail(content);
+  const inlineHint = requireMessage(messages, "round_inline_image_hint");
+  const withoutLegacy = content
+    .split(/\n\s*\n/)
+    .filter((part) => !part.trim().startsWith(LEGACY_INLINE_IMAGE_HINT_OPEN))
+    .join("\n\n");
+  const lines = withoutLegacy.split("\n");
+  const range = referenceBlockRange(lines, messages);
+  if (!range) return withoutLegacy;
+  return rebuildReferenceBlock(
+    lines,
+    messages,
+    range,
+    range.bullets.filter((bullet) => bullet !== inlineHint),
+  );
 }
 
 /** detectRoundVideoContext 的输入条目：宿主从结构化消息抽出的最小事实（不解析渲染后的正文）。 */
 export interface RoundVideoContextItem {
   /** 发送者 id：QQ 为 number、跨平台为 string，按 String() 比较。 */
   readonly userId: string | number;
-  /** 渲染进列表的正文（含 [视频 qqvideo:…] / [图片#N …] 占位与 B 站分享文案）。 */
+  /** 渲染进列表的正文（含视频 / 图片占位与 B 站分享文案）。 */
   readonly text: string;
   /** 已授权的群视频附件 ref；非空即视为视频。 */
   readonly videoRefs?: readonly string[];
@@ -485,11 +453,14 @@ export function hasCommentaryText(text: string): boolean {
     text
       // QQ 群视频附件占位
       .replace(/\[视频 qqvideo:[^\]]*\]/g, "")
-      // 图片占位（[图片#N inbound/…] 与 [图片 inbound/…]）
+      // 图片占位（原始入站 `[图片 inbound/…]` 与渲染后的自然语言描述）
       .replace(/\[图片[^\]]*\]/g, "")
-      // 宿主机械占位：裸 @ 占位（onebot-parse）与转发合集折叠 / 条数 / 标签（messages.md forward_*）
+      .replace(/（图片\d+，见末尾附图[^）]*）/g, "")
+      .replace(/（发了一张图片[^）]*）/g, "")
+      // 宿主机械占位：裸 @ 占位（onebot-parse）与转发合集折叠 / 条数
       .replace(/（被\s*@\s*了一下，没说话）/g, "")
       .replace(/\[转发合集(?:（内容略）|\s+\d+\s*条)?\]/g, "")
+      .replace(/（转发了一个合集[^）]*）/g, "")
       // 渲染后的 B 站卡片（card_bilibili：[B站视频卡片] {desc} {url}）：描述可能多行，整段到链接末尾
       .replace(/\[B站视频卡片\][\s\S]*?https?:\/\/[^\s<>"')\]\u0080-\uFFFF]+/gi, "")
       // 标准 B 站分享前缀「【标题-哔哩哔哩】」（标题内可再嵌【…】，如【【原神】演示-哔哩哔哩】）
@@ -563,116 +534,12 @@ export function detectRoundVideoContext(items: readonly RoundVideoContextItem[])
   };
 }
 
-
-/**
- * 群聊防注入 Spotlighting 随机边界 + 轮尾三明治身份锚点：
- * - 无独立行 `> 消息起始` … `> 消息结束` 时（如 [主动交流机会]）原样返回；
- * - 在 `> 消息起始` 上一行插 `<untrusted_group_chat id="${nonce}">`；`> 消息结束` 之后紧跟的不可信附件尾段
- *   （[引用原文] 行、[转发合集] 附件及其内部 [合集#N] 子消息）同样是群友原话，一并并入包裹（F-e1b6d9932adf），
- *   并对其逐行跑 detectPromptInjection 打软标签；闭合标签插在附件尾段之后、宿主提示 / 身份锚点之前，
- *   保留 `> 消息起始` / `> 消息结束` 独立整行，并确保闭合标签与后续附加段之间保留空行（下游按空行分段）；
- * - 轮尾追加常规身份锚点或注入告警锚点。
- */
-/** 正则元字符转义（把模板文本安全地拼进 RegExp）。 */
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** 吸收主块之后的不可信附件尾段：[引用原文]、[转发合集]、[合集#N] 子消息与截断行（兼容旧合集内 `> 消息起始`/`> 消息结束`）。 */
-function absorbUntrustedTail(
-  lines: readonly string[],
-  from: number,
-  markers: { start: string; end: string; truncated: RegExp },
-): { untrusted: string[]; trusted: string[] } {
-  const untrusted: string[] = [];
-  let lastSolid = -1;
-  let i = from;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.trim().length === 0) {
-      untrusted.push(line);
-      i += 1;
-      continue;
-    }
-    if (line.startsWith("[引用原文]") || line.startsWith("[转发合集") || line.startsWith("[合集#")) {
-      untrusted.push(line);
-      lastSolid = untrusted.length - 1;
-      i += 1;
-      continue;
-    }
-    if (markers.truncated.test(line)) {
-      untrusted.push(line);
-      lastSolid = untrusted.length - 1;
-      i += 1;
-      continue;
-    }
-    if (line === markers.start) {
-      const close = lines.indexOf(markers.end, i + 1);
-      if (close < 0) break;
-      for (let j = i + 1; j < close; j++) {
-        untrusted.push(lines[j]!);
-      }
-      lastSolid = untrusted.length - 1;
-      i = close + 1;
-      continue;
-    }
-    break;
-  }
-  return {
-    untrusted: untrusted.slice(0, lastSolid + 1),
-    trusted: [...untrusted.slice(lastSolid + 1), ...lines.slice(i)],
-  };
-}
-
-/** 统一把群聊 / 私聊消息列表（含紧跟的 `[引用原文]` / `[转发合集]`）封装为带 `id` 的 XML 围栏。 */
-function fenceUntrustedChat(
-  content: string,
-  options: {
-    tag: "untrusted_group_chat" | "untrusted_private_chat";
-    messages: MessageTable;
-    nonce?: string;
-  },
-): { text: string; nonce: string } | undefined {
-  const lines = content.split("\n");
-  const bounds = findChatBounds(lines, options.messages);
-  if (!bounds) return undefined;
-
-  const nonce = options.nonce ?? bounds.existingId ?? randomBytes(2).toString("hex");
-  const bodyLines = lines.slice(bounds.start + 1, bounds.end);
-  const truncatedTpl = requireMessage(options.messages, "forward_truncated");
-  const tail = absorbUntrustedTail(
-    lines,
-    bounds.end + 1,
-    {
-      start: requireMessage(options.messages, "message_list_start"),
-      end: requireMessage(options.messages, "message_list_end"),
-      truncated: new RegExp(`^${truncatedTpl.split("{{count}}").map(escapeRegExp).join("\\d+")}$`),
-    },
-  );
-
-  const wrapped: string[] = [
-    ...lines.slice(0, bounds.start),
-    `<${options.tag} id="${nonce}">`,
-    ...bodyLines,
-  ];
-  if (tail.untrusted.length > 0) {
-    if (bodyLines.length > 0 && tail.untrusted[0]!.trim().length > 0) wrapped.push("");
-    wrapped.push(...tail.untrusted);
-  }
-  wrapped.push(`</${options.tag}>`);
-  if (tail.trusted.length > 0) {
-    if (tail.trusted[0]!.trim().length > 0) wrapped.push("");
-    wrapped.push(...tail.trusted);
-  }
-  return { text: wrapped.join("\n").trimEnd(), nonce };
-}
-
 export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
-  /** 是否为群聊会话：群聊包裹 `<untrusted_group_chat id="...">` 并附加身份锚点；私聊包裹 `<untrusted_private_chat id="...">`。 */
+  /** 是否为群聊会话：群聊头部带人格，尾部带分隔线信任声明。 */
   isGroup: boolean;
-  /** 当前群聊生效人格名（用于身份锚点）。 */
+  /** 当前群聊生效人格名（用于头部与信任声明）。 */
   persona: string;
-  /** 可选固定 nonce（测试 / prompt-inspect 使用）；缺省随机 4 位 hex。 */
+  /** 可选固定 nonce（历史兼容参数，现行格式不再使用）。 */
   nonce?: string;
   /** 本轮参考墙钟（毫秒）。 */
   roundNow?: number;
@@ -682,82 +549,110 @@ export interface FinalizeRoundTextOptions extends ConditionalRoundHintOptions {
   chatDrawEnabled?: boolean;
   /** 是否为子代理回注轮。 */
   isSubagentResult?: boolean;
-  /** 群聊三触发极短唤醒句：跳过 `<untrusted_group_chat>` 围栏与身份锚点。 */
+  /** 群聊三触发极短唤醒句：不追加媒体护栏与信任声明。 */
   skipChatFence?: boolean;
-  /** 本轮语音轻推行（宿主按概率掷出的 voice_hints 文案）：并入 round 块，排在 round_action_directive 之前；空或不传不插行。 */
+  /** 本轮语音轻推行（宿主按概率掷出的 voice_hints 文案）：并入参考信息列表；空或不传不插条。 */
   voiceHints?: readonly string[];
-  /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入 round 块；关闭态零字符注入）。 */
+  /** Router 回复参考建议（热配 routerReplyHint=true 且本拍 Router 给出非空 hint 时并入参考信息；关闭态零字符注入）。 */
   routerReplyHint?: string;
-  /** Router 强制硬要求（本拍确有机械信号且 Router 给出非空 directive 时独立成行并入 round 块；无信号 / 缺省零字符注入）。 */
+  /** Router 强制硬要求（本拍确有机械信号且 Router 给出非空 directive 时独立成条并入参考信息；无信号 / 缺省零字符注入）。 */
   routerDirective?: string;
 }
 
-/** 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）。 */
+/**
+ * 生产 / prompt-inspect / e2e 三端共享的唯一轮文本终装纯函数（消除拼装漂移）：
+ * - 顶部一行自然语言头部（时间 + 人格 + 引导语）；
+ * - 外部消息正文与紧随的引用原文 / 转发合集 / OCR 附件用 `---` 分隔线包裹；
+ * - 尾部宿主提示统一收口为一段 `参考信息：` 列表。
+ */
 export function finalizeRoundText(content: string, options: FinalizeRoundTextOptions): string {
-  const timed = prependRoundTimeHint(content, options.messages, options.roundNow);
+  const messages = options.messages;
   const isSubagentResult = options.isSubagentResult === true;
   const skipFence = isSubagentResult || options.skipChatFence === true;
+  const time = formatLocalRoundTime(options.roundNow);
+  const personaLabel = personaLabelOf(options.persona, messages);
 
-  let body = timed;
-  let nonce: string | undefined;
-  let anchorLine: string | undefined;
+  const lines = content.split("\n");
+  const bounds = findChatBounds(lines, messages);
+  const groupHeader = requireMessage(messages, "message_group_header");
+  const privateHeader = requireMessage(messages, "message_private_header");
+
+  const head = bounds ? lines.slice(0, bounds.start).filter((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && trimmed !== groupHeader && trimmed !== privateHeader;
+  }) : [];
+  const bodyLines = bounds ? lines.slice(bounds.start + 1, bounds.end) : lines;
+  const { untrusted, trusted } = bounds ? absorbUntrustedTail(lines.slice(bounds.end + 1)) : { untrusted: [] as string[], trusted: [] as string[] };
+
+  const header = bounds
+    ? (options.isGroup
+        ? renderPromptMessage(messages, "round_group_header", { time, persona: personaLabel })
+        : renderPromptMessage(messages, "round_private_header", { time }))
+    : (options.isGroup && content.includes(browseStaticPrefix(messages))
+        ? renderPromptMessage(messages, "round_browse_prefix", { time, persona: personaLabel })
+        : renderPromptMessage(messages, "round_time_hint", { time }));
+
+  const bullets: string[] = [];
+  const push = (line: string | undefined): void => {
+    const trimmed = line?.trim();
+    if (trimmed && !bullets.includes(trimmed)) bullets.push(trimmed);
+  };
+
+  const routerHint = options.routerReplyHint?.trim();
+  if (routerHint) push(renderPromptMessage(messages, "round_router_reply_hint", { hint: routerHint }));
+  const routerDirective = options.routerDirective?.trim();
+  if (routerDirective) push(renderPromptMessage(messages, "round_router_directive", { directive: routerDirective }));
 
   if (!skipFence) {
-    const fenced = fenceUntrustedChat(timed, {
-      tag: options.isGroup ? "untrusted_group_chat" : "untrusted_private_chat",
-      messages: options.messages,
-      nonce: options.nonce,
-    });
-    if (fenced) {
-      body = fenced.text;
-      nonce = fenced.nonce;
-      if (options.isGroup) {
-        const personaLabel = personaLabelOf(options.persona, options.messages);
-        anchorLine = renderPromptMessage(options.messages, "round_identity_anchor", { nonce, persona: personaLabel });
-      }
-    }
-  }
-
-  const roundLines: string[] = [];
-  if (!skipFence) {
-    roundLines.push(...collectConditionalRoundHintLines(timed, {
-      messages: options.messages,
+    for (const hint of collectConditionalRoundHintLines(content, {
+      messages,
       hasInlineImages: options.hasInlineImages,
       hasLookImages: options.hasLookImages,
       hasVideoAttachments: options.hasVideoAttachments,
       hasBiliVideoLinks: options.hasBiliVideoLinks,
       hasVideoCommentary: options.hasVideoCommentary,
       hasOtherExternalLinks: options.isGroup && options.hasOtherExternalLinks === true,
-    }, ""));
-    for (const hint of options.voiceHints ?? []) {
-      const line = hint.trim();
-      if (line.length > 0 && !roundLines.includes(line)) roundLines.push(line);
-    }
+    }, [])) push(hint);
+    for (const hint of options.voiceHints ?? []) push(hint);
   }
-  if (anchorLine) roundLines.push(anchorLine);
-  if (options.inflightHint && options.inflightHint.trim().length > 0) {
-    roundLines.push(options.inflightHint.trim());
+
+  // 宿主参考尾段（表情包建议 / 热梗参考 / 相关记忆）：多行旧格式折叠成单条
+  for (const segment of trusted.join("\n").split(/\n\s*\n/)) {
+    const folded = segment
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .join("；")
+      .replace(/^-\s+/, "");
+    push(folded);
   }
-  const routerHint = options.routerReplyHint?.trim();
-  if (routerHint) roundLines.push(renderPromptMessage(options.messages, "round_router_reply_hint", { hint: routerHint }));
-  const routerDirective = options.routerDirective?.trim();
-  if (routerDirective) roundLines.push(renderPromptMessage(options.messages, "round_router_directive", { directive: routerDirective }));
+
+  if (options.inflightHint && options.inflightHint.trim().length > 0) push(options.inflightHint);
   if (options.chatDrawEnabled === true && !isSubagentResult) {
     const chatDrawHint = options.isGroup
-      ? options.messages["chat_draw_group_hint"]
-      : options.messages["chat_draw_private_hint"];
-    if (chatDrawHint) roundLines.push(chatDrawHint);
+      ? messages["chat_draw_group_hint"]
+      : messages["chat_draw_private_hint"];
+    push(chatDrawHint);
   }
-  const actionDirective = options.messages["round_action_directive"];
-  if (actionDirective) roundLines.push(actionDirective);
+  push(messages["round_action_directive"]);
+  if (bounds && options.isGroup && !skipFence) {
+    push(renderPromptMessage(messages, "round_identity_anchor", { persona: personaLabel }));
+  }
 
-  let out = body.trimEnd();
-  if (roundLines.length > 0) {
-    const roundBlock = wrapSystemReminder(roundLines, {
-      kind: "round",
-      ...(nonce ? { id: nonce } : {}),
-    });
-    if (roundBlock) out = `${out}\n\n${roundBlock}`;
+  const fenced: string[] = [header, ...head];
+  // 无分隔线边界（主动交流拍 / 子代理回执 / 显式跳过围栏）：正文必须原样保留，只补头部与尾部参考信息
+  if (bounds) fenced.push(requireMessage(messages, "message_list_start"), ...bodyLines);
+  else fenced.push(...bodyLines);
+  if (untrusted.length > 0) {
+    if (bodyLines.length > 0 && untrusted[0]!.trim().length > 0) fenced.push("");
+    fenced.push(...untrusted);
+  }
+  if (bounds) fenced.push(requireMessage(messages, "message_list_end"));
+
+  let out = fenced.join("\n").trimEnd();
+  if (bullets.length > 0) {
+    const referenceHeader = requireMessage(messages, "round_reference_header");
+    out = `${out}\n\n${referenceHeader}\n${bullets.map((bullet) => `${REFERENCE_BULLET_PREFIX}${bullet}`).join("\n")}`;
   }
   return out;
 }
@@ -768,4 +663,3 @@ export interface RoundContentBlock { type: "text" | "image"; text?: string; data
 export function submitContentOf(content: string, imageBlocks: readonly { type: "image"; data: string; mimeType: string }[]): string | RoundContentBlock[] {
   return imageBlocks.length > 0 ? [{ type: "text", text: content }, ...imageBlocks] : content;
 }
-

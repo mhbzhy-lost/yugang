@@ -366,7 +366,7 @@ test("withContext：未读的发送者历史落在 backgroundLimit 之外，补�
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "按 arrivalSeq 排回群消息真实到达顺序");
   assert.ok(!content.includes("甲-已读"), "早于 flag 的绝不注入");
   // 背景最近 5 条（seq 6–10）加发送者历史补回的 seq 3/5，合并去重后恰为 seq 3/5/6–10 + 整组
-  const seqs = [...content.matchAll(/^\[m:(\d+)\]/gm)].map((m) => Number(m[1]));
+  const seqs = [...content.matchAll(/消息id (\d+)/g)].map((m) => Number(m[1]));
   assert.deepEqual(seqs, [3, 5, 6, 7, 8, 9, 10, 11], "严格按到达顺序，一条不多一条不少");
 
   // 独立发送者历史源（宿主 recentBySender）同样生效
@@ -392,7 +392,7 @@ test("withContext：早于或等于 seenSeq（flag）的发送者历史绝不被
   assert.ok(!content.includes("甲-a") && !content.includes("甲-b") && !content.includes("甲-c"), `≤ flag 的绝不注入：\n${content}`);
   const idx = ["甲-d", "乙", "@鱼 嗯"].map((t) => content.indexOf(t));
   assert.ok(idx.every((i) => i >= 0) && idx.every((i, n) => n === 0 || i > idx[n - 1]!), `剩余按真实到达顺序：\n${content}`);
-  assert.equal((content.match(/u7\(7\)/g) ?? []).length, 2, "甲-d 一次 + 整组一次");
+  assert.equal((content.match(/^u7（/gm) ?? []).length, 2, "甲-d 一次 + 整组一次");
 });
 
 test("withContext：发送者历史与群背景重叠去重，0 或未设不注入", () => {
@@ -409,8 +409,8 @@ test("withContext：发送者历史与群背景重叠去重，0 或未设不注�
   const order = ["甲-b", "甲-c", "甲-d", "乙", "@鱼 嗯"].map((t) => content.indexOf(t));
   assert.ok(order.every((i) => i >= 0), `都要出现：\n${content}`);
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "合并后仍是真实时间线顺序");
-  assert.deepEqual([...content.matchAll(/^\[m:(\d+)\]/gm)].map((m) => Number(m[1])), [2, 3, 4, 5, 6], "甲-c 两边都有只渲染一次；整组内那条（m:6）不重复进历史");
-  assert.equal((content.match(/u9\(9\)/g) ?? []).length, 1);
+  assert.deepEqual([...content.matchAll(/消息id (\d+)/g)].map((m) => Number(m[1])), [2, 3, 4, 5, 6], "甲-c 两边都有只渲染一次；整组内那条（消息id 6）不重复进历史");
+  assert.equal((content.match(/^u9（/gm) ?? []).length, 1);
 
   for (const limit of [0, undefined]) {
     const off = withContext(anchor, bucket, burst, { master: "", messages: loadDefaultMessages(), backgroundLimit: 1, senderHistoryLimit: limit, senderHistory: history }).content;
@@ -418,12 +418,12 @@ test("withContext：发送者历史与群背景重叠去重，0 或未设不注�
   }
 });
 
-test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这条消息回复了你]；@鱼 同时引用不重复标；引用鱼但 @ 别人指向别人", () => {
+test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染「回复了你之前的消息」；@鱼 同时引用合成单一动词不重复标；引用鱼但 @ 别人指向别人", () => {
   const messages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
   const quotedSelf: QuotedMessage = { id: "1", nickname: "鱼", userId: "bot", text: "我之前说的", images: [], fromSelf: true };
   const line = (m: BurstMessage): string => renderMessageLine({ ...m, master: false, watched: false }, messages);
 
-  // 1. quoted.fromSelf=true 且无 @ → mustAnswer=false（必答闸严格只有 @），行内仍保留 [这条消息回复了你] 且不含 [这条消息@了你]
+  // 1. quoted.fromSelf=true 且无 @ → mustAnswer=false（必答闸严格只有 @），行内仍保留「回复了你之前的消息」且不含 @ 标记
   {
     const { clock, flushed, debouncer } = setup();
     debouncer.push({ msg: msg({ userId: 1, text: "这句怎么讲", quoted: quotedSelf }), text: "这句怎么讲" });
@@ -431,23 +431,24 @@ test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这�
     assert.equal(flushed.length, 1);
     assert.equal(flushed[0]!.mustAnswer, false, "非 @ 的引用回复鱼不再置必答");
     const out = line(flushed[0]!.messages[0]!);
-    assert.match(out, /\[这条消息回复了你\]/);
-    assert.doesNotMatch(out, /\[这条消息@了你\]/);
-    assert.doesNotMatch(out, /接收对象是/, "引用鱼不得被标成「接收对象是别人」");
+    assert.match(out, /回复了你之前的消息/);
+    assert.doesNotMatch(out, /@了你/);
+    assert.doesNotMatch(out, /不是对你说的/, "引用鱼不得被标成「不是对你说的」");
   }
 
-  // 2. mentionsBot=true 且 quoted.fromSelf=true → 只含 [这条消息@了你]，绝不重复出现 [这条消息回复了你]
+  // 2. mentionsBot=true 且 quoted.fromSelf=true → 合成单一动词「回复了你之前的消息并@了你」，两个标记各只出现一次
   {
     const { clock, flushed, debouncer } = setup();
     debouncer.push({ msg: msg({ userId: 1, text: "鱼你看", mentionsBot: true, quoted: quotedSelf }), text: "鱼你看" });
     clock.fireAll();
     assert.equal(flushed[0]!.mustAnswer, true);
     const out = line(flushed[0]!.messages[0]!);
-    assert.match(out, /\[这条消息@了你\]/);
-    assert.doesNotMatch(out, /\[这条消息回复了你\]/, "@鱼 同时引用鱼不重复标");
+    assert.match(out, /回复了你之前的消息并@了你/);
+    assert.equal((out.match(/回复了你之前的消息/g) ?? []).length, 1, "@鱼 同时引用鱼不重复标");
+    assert.equal((out.match(/@了你/g) ?? []).length, 1, "@ 标记只出现一次");
   }
 
-  // 3. Review Focus #2：quoted.fromSelf=true 且 @ 别人 → mustAnswer=false，行内含 [此消息的接收对象是张三，不是你] 且不含 [这条消息回复了你]
+  // 3. Review Focus #2：quoted.fromSelf=true 且 @ 别人 → mustAnswer=false，行内含「对张三说（不是对你说的）」且不含回复鱼标记
   {
     const { clock, flushed, debouncer } = setup();
     const mentions = [{ name: "张三", kind: "other" as const }];
@@ -458,11 +459,11 @@ test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这�
     clock.fireAll();
     assert.equal(flushed[0]!.mustAnswer, false, "引用鱼但明确 @ 别人 → 不是对鱼说，不置必答");
     const out = line(flushed[0]!.messages[0]!);
-    assert.match(out, /\[此消息的接收对象是张三，不是你\]/);
-    assert.doesNotMatch(out, /\[这条消息回复了你\]/);
+    assert.match(out, /对张三说（不是对你说的）/);
+    assert.doesNotMatch(out, /回复了你之前的消息/);
   }
 
-  // 4. 引用别人（fromSelf 缺省）且无 @ → 沿用原「接收对象是别人」逻辑，不置必答
+  // 4. 引用别人（fromSelf 缺省）且无 @ → 沿用原「不是对你说的」逻辑，不置必答
   {
     const { clock, flushed, debouncer } = setup();
     const quotedOther: QuotedMessage = { id: "2", nickname: "李四", userId: "4", text: "原文", images: [] };
@@ -470,8 +471,8 @@ test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这�
     clock.fireAll();
     assert.equal(flushed[0]!.mustAnswer, false);
     const out = line(flushed[0]!.messages[0]!);
-    assert.match(out, /\[此消息的接收对象是李四，不是你\]/);
-    assert.doesNotMatch(out, /\[这条消息回复了你\]/);
+    assert.match(out, /对李四说（不是对你说的）/);
+    assert.doesNotMatch(out, /回复了你之前的消息/);
   }
 
   // 5. 背景行只带 quotedAuthorIsSelf（无完整 quoted）同样渲染回复标签
@@ -480,11 +481,11 @@ test("引用回复鱼且未 @ 别人：burst.mustAnswer=false 但仍渲染 [这�
       { userId: 1, nickname: "张三", text: "这句怎么讲", mentionsBot: false, replyIds: ["1"], master: false, watched: false, quotedAuthor: "鱼", quotedAuthorIsSelf: true },
       messages,
     );
-    assert.match(out, /\[这条消息回复了你\]/);
+    assert.match(out, /回复了你之前的消息（消息id 1）/);
   }
 });
 
-test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 分钟打 [发送于…]，当拍实时消息零额外标签，[m:id] 锚点保持句首", () => {
+test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 分钟打「发送于 HH:mm」，当拍实时消息零额外标签，消息id 锚点保持在括号内", () => {
   const messages = loadPrompts(fileURLToPath(new URL("../prompt", import.meta.url))).messages;
   const refSameDay = new Date(2026, 11, 22, 8, 40, 0).getTime(); // 本地 2026-12-22 08:40
   const sentMidnight = new Date(2026, 11, 22, 0, 10, 33).getTime(); // 同日 00:10
@@ -503,7 +504,7 @@ test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 
   assert.equal(formatMessageSentTime(sentPrevDay, refSameDay), "12-21 23:50", "同年跨日渲染 MM-DD HH:mm");
   assert.equal(formatMessageSentTime(sentPrevYear, refSameDay), "2025-12-31 23:50", "跨年渲染 YYYY-MM-DD HH:mm");
 
-  // 标签顺序：[m:id] 必须在句首，[发送于…] 位于身份/头衔之后、昵称之前
+  // 属性顺序：身份 / 头衔 → 消息id → 发送于，全部收进昵称后的圆括号
   const oldLine = renderMessageLine(
     {
       messageId: 101,
@@ -521,9 +522,9 @@ test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 
     messages,
     { referenceNow: refSameDay },
   );
-  assert.equal(oldLine, "[m:101][群主][头衔:谷孝子][发送于00:10] 夜猫子(7): 我想夜宵");
+  assert.equal(oldLine, "夜猫子（群主，头衔：谷孝子，消息id 101，发送于 00:10）说：我想夜宵");
 
-  // withContext：背景旧消息打 [发送于…]，当拍实时消息不打
+  // withContext：背景旧消息打「发送于 HH:mm」，当拍实时消息不打
   const anchor = msg({ userId: 8, nickname: "早起鸟", text: "@鱼 早安", mentionsBot: true, messageId: 102, arrivalSeq: 2 });
   const recentBucket: RecentChatMessage[] = [
     { userId: 7, nickname: "夜猫子", text: "我想夜宵", at: sentMidnight, messageId: 101, arrivalSeq: 1 },
@@ -538,8 +539,8 @@ test("formatMessageSentTime / renderMessageLine / withContext：距当轮 >= 15 
     backgroundLimit: 5,
     now: refSameDay,
   }).content;
-  assert.match(ctxOut, /^\[m:101\]\[发送于00:10\] 夜猫子\(7\): 我想夜宵$/m);
-  assert.match(ctxOut, /^\[m:102\]\[这条消息@了你\] 早起鸟\(8\): @鱼 早安$/m, "当拍新消息不带 [发送于…]");
+  assert.match(ctxOut, /^夜猫子（消息id 101，发送于 00:10）说：我想夜宵$/m);
+  assert.match(ctxOut, /^早起鸟（消息id 102）@了你：@鱼 早安$/m, "当拍新消息不带发送于");
 });
 
 // ───────────────── 撤回同步清理（审查 F-c2306b40cad5）─────────────────

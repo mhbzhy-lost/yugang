@@ -20,7 +20,7 @@ const WORK = mkdtempSync(join(tmpdir(), "yg-slang-prematch-"));
 after(() => rmSync(WORK, { recursive: true, force: true }));
 
 const HEADER = loadPrompts(join(ROOT, "prompt")).messages["slang_hint_header"];
-assert.ok(HEADER?.startsWith("[热梗参考]"), "prompt/messages.md 必须提供 slang_hint_header");
+assert.ok(HEADER?.startsWith("热梗参考："), "prompt/messages/*.jsonc 必须提供 slang_hint_header");
 
 function entry(id: string, patch: Partial<SlangEntryInput> = {}): SlangEntryInput {
   return {
@@ -153,20 +153,20 @@ test("formatSlangPreMatchHint：无命中返回空串；有命中首行用传入
   ]);
   const hits = new SlangPreMatcher(store).match(["哈基米 超长释义梗"]);
   const hint = formatSlangPreMatchHint(hits, HEADER);
-  const lines = hint.split("\n");
-  assert.equal(lines[0], HEADER);
-  assert.equal(lines[1], `- 哈基米：原指蜂蜜， 后成为猫咪代称（用来称呼可爱的猫 不要乱用）`);
-  assert.ok(lines[2]!.startsWith("- 超长释义梗：释"));
-  assert.ok(lines[2]!.includes("释…（玩"), "释义截断后仍接玩法");
-  assert.ok(lines[2]!.endsWith("…）"), "玩法同样截断");
-  const body = hint.slice(HEADER.length);
-  assert.equal(body.split("\n").length, 3, "首行 header + 两条单行命中，命中行内不得有换行");
+  assert.ok(hint.startsWith(HEADER), "首段用传入 header");
+  assert.equal(hint.includes("\n"), false, "去标签化后整段单行，命中行内不得有换行");
+  const parts = hint.slice(HEADER.length).split("；");
+  assert.equal(parts.length, 2, "两条命中以「；」分隔");
+  assert.equal(parts[0], `哈基米：原指蜂蜜， 后成为猫咪代称（用来称呼可爱的猫 不要乱用）`);
+  assert.ok(parts[1]!.startsWith("超长释义梗：释"));
+  assert.ok(parts[1]!.includes("释…（玩"), "释义截断后仍接玩法");
+  assert.ok(hint.endsWith("…）"), "玩法同样截断");
   store.close();
 });
 
-test("assembleRoundContent 把 [热梗参考] 放在 tags 之后（不再外置 lookHint）；未命中不留空行", () => {
+test("assembleRoundContent 把 热梗参考 放在 tags 之后（不再外置 lookHint）；未命中不留空行", () => {
   const messages = { forward_header: "[转发合集 {{count}} 条]" };
-  const hint = `${HEADER}\n- 哈基米：猫咪代称`;
+  const hint = `${HEADER}哈基米：猫咪代称`;
   const withHint = assembleRoundContent("列表", { tags: ["[图片#1 a]"], slangHint: hint }, messages);
   assert.equal(withHint, `列表\n\n[图片#1 a]\n\n${hint}`);
   for (const empty of [undefined, ""]) {
@@ -180,17 +180,17 @@ test("assembleRoundContent 把 [热梗参考] 放在 tags 之后（不再外置 
   );
 });
 
-test("[热梗参考] 尾段不在换页历史附件白名单内（只认引用原文与合集）", () => {
-  const hint = `${HEADER}\n- 哈基米：猫咪代称`;
-  assert.ok(!hint.startsWith("[引用原文]") && !hint.startsWith("[转发合集"));
-  assert.ok(!hint.split("\n").some((line) => line.startsWith("[引用原文]") || line.startsWith("[转发合集")));
+test("热梗参考 尾段不在换页历史附件白名单内（只认引用原文与合集）", () => {
+  const hint = `${HEADER}哈基米：猫咪代称`;
+  assert.ok(!hint.startsWith("引用原文") && !hint.startsWith("转发合集"));
+  assert.ok(!hint.split("\n").some((line) => line.startsWith("引用原文") || line.startsWith("转发合集")));
   // 与 compact.ts historyInputProjection 同式的白名单判定
-  const rest = [`[引用原文][m:1] 某人：「原话」`, hint].join("\n\n").trim();
+  const rest = [`引用原文（消息id 1）某人：「原话」`, hint].join("\n\n").trim();
   const attachments = rest
     .split(/\n\s*\n/)
     .map((part) => part.trim())
-    .filter((part) => part.startsWith("[引用原文]") || part.startsWith("[转发合集"));
-  assert.deepEqual(attachments, [`[引用原文][m:1] 某人：「原话」`]);
+    .filter((part) => part.startsWith("引用原文") || part.startsWith("转发合集"));
+  assert.deepEqual(attachments, [`引用原文（消息id 1）某人：「原话」`]);
 });
 
 test("pair 自重叠：同词或子串重叠的 entity/association 只算一个线索，两个独立线索才触发", () => {

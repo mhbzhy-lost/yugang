@@ -1,7 +1,7 @@
 /**
  * 弱模型拐杖总闸（fish.config.json 的 styleGuardModels）：
  *  - 配置校验与匹配语义：provider/modelId、provider/*、provider 三形态，缺省 []（uncensoredModels 已随群聊 conduct 层退役）；
- *  - Router 提示词解耦：`hint` 与 `directive` / `applied` 均常驻 agents/group-router/system.md（`directive` 受 styleGuardModels 门控）；
+ *  - Router 提示词解耦：`hint` 与 `pace` / `dedup` 均常驻 agents/group-router/system.md（只回枚举、不造句，宿主按自然口语渲染）；
  *  - say_words 命中时才启用自由拍 40 字 / 6 段硬上限与机械拆气泡；未命中时三项全关，
  *    但 stripTrailingPeriod、链接白名单与复读拦截等硬护栏对全模型照常生效。
  */
@@ -56,9 +56,12 @@ test("fish.config.json 受控字段：styleGuardModels 以 restart 生效登记"
   assert.equal(spec.effect, "restart");
 });
 
-test("Router 提示词统一：hint 与 directive/applied 常驻 system.md（style_guard 静态 section 已下线）", () => {
+test("Router 提示词统一：hint 与 pace/dedup 常驻 system.md（style_guard 静态 section 已下线）", () => {
   assert.match(prompts.groupRouter, /## 可选字段 hint/, "hint 协议常驻基础 Router prompt");
-  assert.match(prompts.groupRouter, /## 可选字段 directive 与 applied/, "directive/applied 协议常驻 Router prompt 以共享跨群前缀缓存");
+  assert.match(prompts.groupRouter, /## 可选字段 pace 与 dedup/, "pace/dedup 协议常驻 Router prompt 以共享跨群前缀缓存");
+  for (const tier of ["tiny", "short", "opener", "modality"]) {
+    assert.match(prompts.groupRouter, new RegExp(`\`${tier}\``), `${tier} 档必须写进 Router 协议`);
+  }
   assert.doesNotMatch(prompts.groupRouter, /\[输出建议\]/, "动态触发开关已下线");
   assert.equal(existsSync(join(PROMPT_ROOT, "style-guard.md")), false, "prompt/style-guard.md 已彻底删除");
 });

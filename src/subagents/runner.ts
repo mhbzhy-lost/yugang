@@ -102,19 +102,27 @@ export function activeModelSupportsImage(model: unknown): boolean {
 /**
  * 纯文本兜底剥图时的任务帧降级（裁判 `[本拍附图]` 协议，F-2534c14bb205）：缩略图 block 已被剥离，正文里宿主渲染的
  * `[图片#N inbound/…]`（可带 `·GIFKf` 后缀）必须回退为裸 `[图片 inbound/…]`（裁判按「不可见」处理、不脑补），尾部
- * `\n\n[本拍附图]\n…` 段整体剥除——否则纯文本候选会看到指向不存在缩略图的编号标签与段落头。非裁判任务帧不含这些形态，零影响。
+ * `\n\n[本拍附图]\n…` 段整体剥除；自然语言入站的 `（图片N，见末尾附图…）` 内联编号标签同样指向已剥离的缩略图，
+ * 一并降级为「图片已剥离」占位——否则纯文本候选会看到指向不存在缩略图的编号标签与段落头。
  */
 export function downgradeStrippedImageTags(text: string): string {
-  // 纯文本降级只在切换候选模型时发生：按需读中心文案表（裁判段头 + 引用图占位模板）
+  // 纯文本降级只在切换候选模型时发生：按需读中心文案表（裁判段头 + 剥图后的裸占位模板）
   const section = requireMessage(undefined, "engage_attach_section");
-  const plainImage = requireMessage(undefined, "quoted_image");
+  const plainImage = requireMessage(undefined, "engage_image_stripped_tag");
+  const inlineStripped = requireMessage(undefined, "engage_image_stripped_inline_tag");
+  const inlineGroup = requireMessage(undefined, "image_tag").split("{{n}}");
   const refGroup = plainImage.split("{{ref}}");
   const tailRe = new RegExp(`\\n\\n${escapeRe(section)}\\n[\\s\\S]*$`);
   const refPattern = refGroup.length === 2
     ? `${escapeRe(refGroup[0]!.trimEnd())}#\\d+ (inbound\\/[^\\s\\]]+?)(?:\\s*·GIF\\d+f)?${escapeRe(refGroup[1]!)}`
     : "(inbound\\/[^\\s\\]]+?)(?:\\s*·GIF\\d+f)?\\]";
   const tagRe = new RegExp(refPattern, "g");
-  return text.replace(tailRe, "").replace(tagRe, (_whole, ref) => renderTemplate(plainImage, { ref }));
+  const inlineRe =
+    inlineGroup.length === 2
+      ? new RegExp(`${escapeRe(inlineGroup[0]!)}\\d+${escapeRe(inlineGroup[1]!.replace(/）$/, ""))}[^）]*）`, "g")
+      : null;
+  const downgraded = text.replace(tailRe, "").replace(tagRe, (_whole, ref) => renderTemplate(plainImage, { ref }));
+  return inlineRe ? downgraded.replace(inlineRe, inlineStripped) : downgraded;
 }
 
 function escapeRe(text: string): string {

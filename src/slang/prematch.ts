@@ -246,17 +246,17 @@ function cleanLine(text: string, maxChars: number): string {
 }
 
 /**
- * 把命中渲染成消息尾段：首行用传入的 header（文案归 prompt/messages.md），每条一行
- * `- 主词：释义（玩法）`。无命中返回空串（调用方据此不插段，不留空行）。
+ * 把命中渲染成单行参考条目：header（文案归 prompt/messages/*.jsonc）后接
+ * `主词：释义（玩法）`，多条用「；」连接。无命中返回空串（调用方据此不插条，不留空行）。
  */
 export function formatSlangPreMatchHint(hits: readonly SlangPreMatchHit[], header: string): string {
   if (hits.length === 0) return "";
-  const lines = [header.trim()];
+  const parts: string[] = [];
   for (const { entry } of hits.slice(0, SLANG_PREMATCH_MAX_HITS)) {
-    let line = `- ${cleanLine(entry.canonicalName, SLANG_PREMATCH_LINE_MAX_CHARS)}：${cleanLine(entry.meaning, SLANG_PREMATCH_LINE_MAX_CHARS)}`;
+    let line = `${cleanLine(entry.canonicalName, SLANG_PREMATCH_LINE_MAX_CHARS)}：${cleanLine(entry.meaning, SLANG_PREMATCH_LINE_MAX_CHARS)}`;
     const usageHint = cleanLine(entry.usageHint, SLANG_PREMATCH_LINE_MAX_CHARS);
     if (usageHint.length > 0) line += `（${usageHint}）`;
-    lines.push(line);
+    parts.push(line);
   }
-  return lines.join("\n");
+  return `${header.trim()}${parts.join("；")}`;
 }

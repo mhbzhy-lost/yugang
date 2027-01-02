@@ -11,6 +11,7 @@ import type { PersonaPacingOverrides } from "../prompt/index.ts";
 import type { StyleAppliedTag } from "./group-router.ts";
 import {
   evaluateStyleSignals,
+  formatAdaptiveDedupItems,
   formatAdaptiveRouterStyleSignals,
   type AdaptiveStyleSignals,
   type StylePacingState,
@@ -21,6 +22,8 @@ export interface RoundPacingPlan {
   readonly resolved: ResolvedStylePacing;
   readonly catchphrases: readonly string[];
   readonly styleLines: readonly string[];
+  /** 本拍去重信号涉及的具体词项（宿主渲染自然口语去重提示用）。 */
+  readonly dedupItems: readonly string[];
 }
 
 export interface RouterPacingConfigSource {
@@ -80,7 +83,8 @@ export async function planRouterPacingForChat(
     catchphrases,
     messages: deps.messages,
   });
-  return { signals, resolved, catchphrases, styleLines };
+  const dedupItems = formatAdaptiveDedupItems({ signals, catchphrases, messages: deps.messages });
+  return { signals, resolved, catchphrases, styleLines, dedupItems };
 }
 
 /**

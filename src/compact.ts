@@ -389,17 +389,17 @@ export interface CountedEntry {
   speakers?: readonly { userId: string; nickname: string }[];
 }
 
-const MESSAGE_LINE_SPEAKER_RE = /^(?:\[[^\]]+\])*\s*(.+?)\((\d+)\):/;
+const MESSAGE_LINE_SPEAKER_RE = /^(\S+?)（[^）]*）/;
 
-/** 从标准群聊消息行（`[m:id][可选标签] 昵称(QQ): 正文`）提取真实群友发言者，供自由拍活跃成员统计。 */
+/** 从标准群聊消息行（`昵称（身份，消息id N）动词：正文`）提取群友发言者昵称，供自由拍活跃成员统计。 */
 function extractSpeakersFromMessageLines(lines: readonly string[]): { userId: string; nickname: string }[] {
   const out: { userId: string; nickname: string }[] = [];
   for (const line of lines) {
     const m = MESSAGE_LINE_SPEAKER_RE.exec(line.trim());
     if (!m) continue;
     const nickname = m[1]!.trim();
-    const userId = m[2]!.trim();
-    if (nickname && userId) out.push({ userId, nickname });
+    // 纯自然语言入站格式不再带 QQ 号：userId 留空，活跃成员统计只按昵称去重
+    if (nickname) out.push({ userId: "", nickname });
   }
   return out;
 }
@@ -417,25 +417,34 @@ function findUntrustedChatFence(lines: readonly string[]): { open: number; close
   return undefined;
 }
 
-const OCR_ATTACHMENT_PREFIX = "[图内文字 "; // literal-guard: protocol OCR 附件围栏内前缀解析锚点
+/** 附件段起点前缀（新自然语言格式 + 旧方括号格式）；附件随外部消息一起放在 `---` 分隔线内。 */
+// literal-guard: protocol 匹配模型输入渲染出的附件段前缀（换页投影协议锚点）
+const ATTACHMENT_PREFIXES = [
+  "引用原文", "[引用原文]", "转发合集", "[转发合集", "[图内文字 ", "未附原图 ", "附图",
+] as const;
 
-/** 从模型见过的 user text 提取历史消息与附件（支持 `<untrusted_*_chat>` 围栏与旧 `> 消息起始`/`> 消息结束`）。 */
+const isAttachmentLine = (line: string): boolean =>
+  ATTACHMENT_PREFIXES.some((prefix) => line.startsWith(prefix));
+
+/** 定位外部消息分隔线边界：`---` 成对分隔线优先，兼容历史 `<untrusted_*_chat>` 围栏。 */
+function findListBounds(lines: readonly string[]): { open: number; close: number } | undefined {
+  const start = lines.findIndex((line) => line.trim() === MESSAGE_LIST_START);
+  if (start >= 0) {
+    const end = lines.findIndex((line, index) => index > start && line.trim() === MESSAGE_LIST_END);
+    if (end > start) return { open: start, close: end };
+  }
+  return findUntrustedChatFence(lines);
+}
+
+/** 从模型见过的 user text 提取历史消息与附件（支持 `---` 分隔线与历史 `<untrusted_*_chat>` 围栏）。 */
 export function historyInputProjection(text: string): { messages: string[]; attachments: string[] } {
   const lines = text.split("\n");
-  const start = lines.indexOf(MESSAGE_LIST_START);
-  const end = start >= 0 ? lines.indexOf(MESSAGE_LIST_END, start + 1) : -1;
   const pickAtt = (raw: string): string[] =>
-    raw.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.startsWith("[引用原文]") || p.startsWith("[转发合集") || p.startsWith(OCR_ATTACHMENT_PREFIX));
-  if (start >= 0 && end > start) {
-    return {
-      messages: lines.slice(start + 1, end).filter((l) => l.trim().length > 0),
-      attachments: pickAtt(lines.slice(end + 1).join("\n").trim()),
-    };
-  }
-  const fence = findUntrustedChatFence(lines);
+    raw.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => isAttachmentLine(p));
+  const fence = findListBounds(lines);
   if (fence) {
     const inner = lines.slice(fence.open + 1, fence.close);
-    const attIdx = inner.findIndex((l) => l.startsWith("[引用原文]") || l.startsWith("[转发合集") || l.startsWith(OCR_ATTACHMENT_PREFIX));
+    const attIdx = inner.findIndex((l) => isAttachmentLine(l.trim()));
     const msgLines = attIdx >= 0 ? inner.slice(0, attIdx) : inner;
     const combinedAtt = [attIdx >= 0 ? inner.slice(attIdx).join("\n").trim() : "", lines.slice(fence.close + 1).join("\n").trim()]
       .filter((p) => p.length > 0)
@@ -452,17 +461,19 @@ const GROUP_WINDOW_HEADER_LINE_RE = /^#\s*QQ群聊[（(].*$/;
 const SYSTEM_REMINDER_BLOCK_RE = /^[ \t]*<system-reminder\b[^\r\n<>]*>[\s\S]*?^[ \t]*<\/system-reminder\s*>$/gim;
 const SYSTEM_REMINDER_CLOSE_LINE_RE = /^<\/system-reminder\s*>$/i;
 const LEGACY_PERSONA_LORE_PREFIX = "[人设参考]";
+// literal-guard: protocol 宿主尾段剥离前缀，必须与 prompt/messages 各尾段文案首行对齐（换页剥离协议锚点）
 const HOST_TAIL_STRIP_PREFIXES = [
   "<system-reminder", MEMORY_RECALL_PREFIX, LEGACY_PERSONA_LORE_PREFIX,
+  "参考信息", "手头有贴题的表情包", "热梗参考", "看图：", "外链：", "合集：", "上下文说明：", "表达提示：",
   "[身份锚点", "[图片提示]", "[视频提示]", "[语音提示]", "[外链提示]", "[合集提示]", "[收图提示]",
   "[群聊提示]", "[在途任务]", "[子代理回执]", "[群聊旁听状态]", "[聊图测试模式]", "[手头备选表情包",
 ] as const;
+/** 宿主头部行（时间 + 人格引导语）与分隔线：换页前情与记忆抽取一律不带走。 */
+const HOST_HEADER_LINE_RE = /^现在是 \d{4}-\d{2}-\d{2} /;
 
 /** 剥离 user content 尾部的宿主召回与防注入脚手架；围栏或旧边界内部原话与附件一字不动。 */
 export function stripHostRecallTail(text: string): string {
   const lines = text.split("\n");
-  const start = lines.indexOf(MESSAGE_LIST_START);
-  const end = start >= 0 ? lines.indexOf(MESSAGE_LIST_END, start + 1) : -1;
   const dropHostSegments = (tail: string): string =>
     tail
       .replace(SYSTEM_REMINDER_BLOCK_RE, "")
@@ -481,28 +492,27 @@ export function stripHostRecallTail(text: string): string {
         return t.length > 0 && !HOST_TAIL_STRIP_PREFIXES.some((p) => t.startsWith(p));
       })
       .join("\n\n");
-  if (start >= 0 && end > start) {
-    const beforeStart = lines
-      .slice(0, start)
-      .filter((l) => !UNTRUSTED_CHAT_OPEN_LINE_RE.test(l.trim()) && !GROUP_WINDOW_HEADER_LINE_RE.test(l.trim()));
-    const head = [...beforeStart, ...lines.slice(start, end + 1)].join("\n");
-    const afterEnd = lines.slice(end + 1);
-    const untrustedClose = afterEnd.findIndex((l) => UNTRUSTED_CHAT_CLOSE_LINE_RE.test(l.trim()));
-    const fenced = untrustedClose >= 0 ? afterEnd.slice(0, untrustedClose) : [];
-    const hostTail = untrustedClose >= 0 ? afterEnd.slice(untrustedClose + 1) : afterEnd;
-    const rest = [fenced.join("\n").replace(/^\n+/, "").trimEnd(), dropHostSegments(hostTail.join("\n").replace(/^\n+/, ""))]
-      .filter((p) => p.trim().length > 0)
-      .join("\n\n");
-    return rest.trim().length > 0 ? `${head}\n\n${rest}` : head;
-  }
-  const fence = findUntrustedChatFence(lines);
+  const fence = findListBounds(lines);
   if (fence) {
     const before = lines.slice(0, fence.open).filter((l) => !GROUP_WINDOW_HEADER_LINE_RE.test(l.trim()));
-    const head = [...before, ...lines.slice(fence.open + 1, fence.close)].join("\n").trimEnd();
+    const head = [...before, ...lines.slice(fence.open + 1, fence.close)]
+      .filter((l) => {
+        const t = l.trim();
+        return t.length > 0
+          && t !== MESSAGE_LIST_START
+          && t !== MESSAGE_LIST_END
+          && !UNTRUSTED_CHAT_OPEN_LINE_RE.test(t)
+          && !UNTRUSTED_CHAT_CLOSE_LINE_RE.test(t)
+          && !HOST_HEADER_LINE_RE.test(t);
+      })
+      .join("\n")
+      .trimEnd();
     const cleanedTail = dropHostSegments(lines.slice(fence.close + 1).join("\n").replace(/^\n+/, ""));
     return cleanedTail.trim().length > 0 ? (head ? `${head}\n\n${cleanedTail}` : cleanedTail) : head;
   }
-  return dropHostSegments(text);
+  return dropHostSegments(
+    lines.filter((l) => l.trim() !== MESSAGE_LIST_START && l.trim() !== MESSAGE_LIST_END && !HOST_HEADER_LINE_RE.test(l.trim())).join("\n"),
+  );
 }
 
 /** entry 时间戳：pi.user / fish.inbound 取首条 user message，fish.outbound 取 payload 的 at。 */

@@ -138,9 +138,12 @@ export type SpeakerTrigger = "direct" | "followup" | "casual";
 /** Router 在 directive 中实际落袋的软纠偏维度标签（用于宿主精准按维推进冷却游标）。 */
 export type StyleAppliedTag = "brevity" | "dedup";
 
+/** Router 极简篇幅档位：Router 只吐枚举，宿主按自然口语模板渲染，Router 本身零造句。 */
+export type RouterPace = "tiny" | "short" | "opener" | "modality";
+
 export type GroupRouterDecision =
   | { readonly route: "ignore"; readonly reason: string; readonly usage?: SubagentUsageEntry }
-  | { readonly route: "speaker"; readonly reason: string; readonly trigger?: SpeakerTrigger; readonly hint?: string; readonly directive?: string; readonly applied?: readonly StyleAppliedTag[]; readonly usage?: SubagentUsageEntry }
+  | { readonly route: "speaker"; readonly reason: string; readonly trigger?: SpeakerTrigger; readonly hint?: string; readonly directive?: string; readonly applied?: readonly StyleAppliedTag[]; readonly pace?: RouterPace; readonly dedup?: boolean; readonly usage?: SubagentUsageEntry }
   | { readonly route: "worker"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry }
   | { readonly route: "draw"; readonly task: string; readonly reason: string; readonly usage?: SubagentUsageEntry };
 
@@ -200,15 +203,27 @@ const foldSafe = (s: string) => neutralizeSpoofedHostTags(neutralizeControlTags(
 function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, string>>): string {
   const safeName = foldSafe(m.speakerName) || "peer";
   const safeText = foldSafe(m.text);
-  const tags: string[] = [];
-  if (m.mentionsBot) tags.push(requireMessage(messages, "message_mention_bot"));
-  if (m.repliesToBot) tags.push(requireMessage(messages, "message_replied_to_bot"));
+  const attrs: string[] = [];
+  const safeId = neutralizeControlTags(String(m.msgId)).trim();
+  if (safeId) attrs.push(renderTemplate(requireMessage(messages, "message_attr_id"), { id: safeId }));
+  attrs.push(renderTemplate(requireMessage(messages, "message_attr_sent_at"), { time: formatTime(m.at) }));
+  const verbs: string[] = [];
+  if (m.repliesToBot) verbs.push(requireMessage(messages, "message_reply_self_no_id"));
+  if (m.mentionsBot) {
+    verbs.push(requireMessage(messages, verbs.length > 0 ? "message_mention_bot_conj" : "message_mention_bot"));
+  }
   if (m.targetOther) {
     const who = foldSafe(m.targetOther);
-    if (who) tags.push(renderTemplate(requireMessage(messages, "message_target_other"), { who }));
+    if (who) {
+      verbs.push(renderTemplate(requireMessage(messages, verbs.length > 0 ? "message_target_other_conj" : "message_target_other"), { who }));
+    }
   }
-  if (m.mediaKind === "gif") tags.push(requireMessage(messages, "router_tag_pure_gif"));
-  if (m.mediaKind === "sticker") tags.push(requireMessage(messages, "router_tag_pure_sticker"));
+  if (verbs.length === 0) verbs.push(requireMessage(messages, "message_say"));
+  const mediaSuffix = m.mediaKind === "gif"
+    ? requireMessage(messages, "router_tag_pure_gif")
+    : m.mediaKind === "sticker"
+      ? requireMessage(messages, "router_tag_pure_sticker")
+      : "";
   let quotedPrefix = "";
   if (m.quoted && m.quoted.text.trim()) {
     const chars = Array.from(foldSafe(m.quoted.text));
@@ -225,7 +240,7 @@ function formatLine(m: RouterMessageLine, messages: Readonly<Record<string, stri
     })
     .filter(Boolean)
     .join("");
-  return `[m:${m.msgId}]${tags.join("")} ${safeName} (${formatTime(m.at)}): ${quotedPrefix}${safeText}${ocrSuffix}`;
+  return `${safeName}（${attrs.join("，")}）${verbs.join("")}：${quotedPrefix}${safeText}${mediaSuffix}${ocrSuffix}`;
 }
 
 export function renderRouterUserPrompt(input: {
@@ -294,10 +309,13 @@ function extractJsonObject(raw: string): string | undefined {
   return candidate.slice(start, end + 1);
 }
 
-/** 软纠偏关闭时输出侧一律剥离 decision.directive 与 decision.applied（hint 常开不动）。 */
+/** 软纠偏关闭时输出侧一律剥离 decision.directive / decision.applied / decision.pace / decision.dedup（hint 常开不动）。 */
 export function stripRouterStyleDirective(decision: GroupRouterDecision): GroupRouterDecision {
-  if (decision.route !== "speaker" || (decision.directive === undefined && decision.applied === undefined)) return decision;
-  const { directive: _directive, applied: _applied, ...rest } = decision;
+  if (
+    decision.route !== "speaker"
+    || (decision.directive === undefined && decision.applied === undefined && decision.pace === undefined && decision.dedup === undefined)
+  ) return decision;
+  const { directive: _directive, applied: _applied, pace: _pace, dedup: _dedup, ...rest } = decision;
   return rest as GroupRouterDecision;
 }
 
@@ -334,12 +352,30 @@ export function parseRouterJson(raw: string): GroupRouterDecision | undefined {
     };
     const hint = pick(obj.hint, ROUTER_HINT_MAX);
     const directive = pick(obj.directive, ROUTER_DIRECTIVE_MAX);
-    const applied = directive ? parseAppliedTags(obj.applied) : undefined;
+    // 极简枚举通道：pace 严格四枚举、dedup 仅认 true；宿主按自然口语模板渲染，Router 零造句。
+    const rawPace = obj.pace;
+    const pace: RouterPace | undefined =
+      rawPace === "tiny" || rawPace === "short" || rawPace === "opener" || rawPace === "modality" ? rawPace : undefined;
+    const dedup = obj.dedup === true ? true : undefined;
+    // 输出 pace / dedup 时自动派生 applied，保证下游统计 / 冷却 / 节奏计数与旧 directive 通道完全同构。
+    const derived: StyleAppliedTag[] = [];
+    if (pace) derived.push("brevity");
+    if (dedup) derived.push("dedup");
+    const applied = derived.length > 0 ? derived : directive ? parseAppliedTags(obj.applied) : undefined;
     // trigger 缺省 / 非法值静默省略，绝不因漏填判整条 JSON 非法（下游按无特殊缘由处理）。
     const rawTrigger = obj.trigger;
     const trigger: SpeakerTrigger | undefined =
       rawTrigger === "direct" || rawTrigger === "followup" || rawTrigger === "casual" ? rawTrigger : undefined;
-    return { route, reason, ...(trigger ? { trigger } : {}), ...(hint ? { hint } : {}), ...(directive ? { directive } : {}), ...(applied ? { applied } : {}) };
+    return {
+      route,
+      reason,
+      ...(trigger ? { trigger } : {}),
+      ...(hint ? { hint } : {}),
+      ...(directive ? { directive } : {}),
+      ...(applied ? { applied } : {}),
+      ...(pace ? { pace } : {}),
+      ...(dedup ? { dedup } : {}),
+    };
   }
   if (route === "worker" || route === "draw") {
     const task = typeof obj.task === "string" ? obj.task.trim() : "";

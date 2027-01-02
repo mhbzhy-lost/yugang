@@ -365,7 +365,8 @@ test("多图 + bypass + 秒撤回：剔除撤回项后仅保留有效图片编�
   assert.equal(rig.submitted.length, 1);
   const round = rig.submitted[0]!;
   assert.deepEqual(round.mediaRefs, ["inbound/a.png"]);
-  assert.match(round.content, /\[图片#1 inbound\/a\.png\]/);
+  assert.match(round.content, /（图片1，见末尾附图）/);
+  assert.equal(round.content.includes("（图片2"), false, "被撤回的图片不得占用编号");
   assert.equal(round.content.includes("撤回消息"), false);
   assert.equal(round.content.includes("inbound/b.png"), false);
   assert.deepEqual(round.bypass, { pos: "smile", neg: "blurry" });

@@ -27,10 +27,8 @@
  *     场景 id 仅作历史标识保留，不再比对语音段。
  *  2. news：2026-12-15 起改为独立 Agent（agents/news/）候选清单任务，不再借用主鱼会话；2026-12-17 起
  *     候选行带来源 / 日期 / 简介（`[sourceRef] (来源 · 日期) 标题 — 简介`），配了沙盒时降级清单才进 user 任务；
- *  3. history_forward：换页尾巴是被压缩页输入的**逐字投影**，合集父消息行带
- *     `[转发合集][这条消息@了你]` 机械标签（renderMessageLine；自带合集只有在 @ 时才会被
- *     展开，所以这一行必然同时带 @ 标签），decisions §7.2 的 history-forward-tail 该行
- *     没有任何标签。
+ *  3. history_forward：换页尾巴是被压缩页输入的**逐字投影**；自然语言入站契约下合集父消息行
+ *     统一渲染为 `昵称（消息id N）@了你：（转发了一个合集，内容见后）`，权威模板已同步。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -752,7 +750,7 @@ test("helper 严格性：缺标记 / 重复标记 / 非法 JSON / 缺场景 / �
     "缺标记没有失败",
   );
   assert.throws(
-    () => loadAuthoritativeTemplate("group-reply", tempDoc((raw) => raw.replace("以下为群聊新消息：", "<开场白>"))),
+    () => loadAuthoritativeTemplate("group-reply", tempDoc((raw) => raw.replace("最聪明的鱼（消息id 556542960）说：", "<开场白>"))),
     /残留占位符/,
     "占位符残留没有失败",
   );
@@ -772,7 +770,7 @@ test("自由拍 shard 由真实路径触发；静默自主轮走 onFreeIdle", ()
   const browse = triggerFreeBrowse();
   assert.equal(browse.gateOpenEarly, false, "静默未满抖动下界 10.5 分钟前不得开门（不再是空拍掷骰）");
   assert.equal(browse.gateOpen, true, "静默计时到点时自主门应打开");
-  assert.match(browse.text, /主动交流|自由决定/, "自主轮模板未渲染");
+  assert.match(browse.text, /群里现在比较安静，你可以结合「.+」或最近聊过的话题/, "自主轮模板未渲染");
 });
 
 /**
@@ -823,16 +821,16 @@ test("assembleRoundContent 段序：base → recentForward → tags → slangHin
   const forward: ForwardAttachment = { id: "f1", children: [{ text: "合集子条" }] } as ForwardAttachment;
   const full = assembleRoundContent(
     "列表",
-    { recentForward: forward, tags: ["[图片#1 a]"], slangHint: "[热梗参考] xx", memoryHint: hint },
+    { recentForward: forward, tags: ["看图：本轮消息含未内联图片，需看图时调用 look 工具读取。"], slangHint: "热梗参考：xx", memoryHint: hint },
     messages,
   );
-  const order = ["列表", "[转发合集", "[图片#1 a]", "[热梗参考]", MEMORY_RECALL_PREFIX].map((token) => full.indexOf(token));
+  const order = ["列表", "转发合集", "看图：", "热梗参考：", MEMORY_RECALL_PREFIX].map((token) => full.indexOf(token));
   assert.ok(order.every((index) => index >= 0), `缺少段落：${JSON.stringify(order)}\n${full}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, `段序错误：\n${full}`);
 
   // memoryHint 为 undefined 或空串时不产生多余空行
   for (const empty of [undefined, ""]) {
-    const content = assembleRoundContent("列表", { slangHint: "[热梗参考] xx", memoryHint: empty }, messages);
+    const content = assembleRoundContent("列表", { slangHint: "热梗参考：xx", memoryHint: empty }, messages);
     assert.equal(content.split("\n\n").length, 2, JSON.stringify(content));
     assert.doesNotMatch(content, /\n{3,}/);
   }

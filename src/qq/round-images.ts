@@ -9,9 +9,7 @@ import { extractGifFramesAsync, type GifFramePlan } from "../media/gif-frames.ts
 import { inlineImageOfAsync, shrinkForInlineAsync, type ShrinkResult } from "../media/shrink-image.ts";
 import type { OcrClassification } from "../media/ocr.ts";
 import {
-  gifCompressedTagOf,
   gifTagOf,
-  imageCompressedTagOf,
   imageTagOf,
   ocrImageBlockOf,
   ocrImageTagOf,
@@ -323,10 +321,9 @@ export async function planInlineImages(
     if (item.kind === "gif") {
       for (const frame of item.frames) blocks.push({ type: "image", data: frame, mimeType: "image/jpeg" });
       gifFrames.set(item.ref, item.frames.length);
-      tags.push(gifCompressedTagOf(n, item.frames.length, messages));
+      // 末尾压缩图标签块已整体下线：编号直接写在正文处的「（图片N，见末尾附图）」里
     } else {
       blocks.push({ type: "image", data: item.buffer.toString("base64"), mimeType: item.mimeType });
-      tags.push(imageCompressedTagOf(n, messages));
       // 只对已成功编号的静态图补辅助块：shrink 失败 / maxImages 溢出的图绝不留下悬空 #n
       const supplement = supplementByRef.get(item.ref);
       if (supplement && supplementBlocks < INLINE_OCR_SUPPLEMENT_MAX_BLOCKS && remainingOcrChars > 0) {

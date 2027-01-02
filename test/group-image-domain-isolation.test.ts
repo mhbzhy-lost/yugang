@@ -139,13 +139,15 @@ test("群聊 @ 拍：参考消息域图片绝不自动内联（不编号 / 不�
   assert.equal(plan.numbers.has(REF_ONLY), false, "参考域图片不得编号");
   assert.equal(inlineRefs.includes(REF_ONLY), false, "参考域图片不得进 roundInlineRefs");
   assert.equal(plan.blocks.length, 2, "只内联新消息域的 2 张图（直发图 + 新消息引用的旧图）");
-  assert.ok(!new RegExp(`\\[图片#\\d+ ${REF_ONLY.replace("/", "\\/")}`).test(content), "参考域图片正文不得出现 #N 编号");
+  const inlineTags = content.match(/（图片\d+，见末尾附图[^）]*）/g) ?? [];
+  assert.equal(inlineTags.length, 2, "只渲染新消息域的 2 个内联编号标签");
+  assert.ok(inlineTags.every((tag) => !tag.includes(REF_ONLY)), "参考域图片正文绝不得出现内联编号");
 
   // 新消息域：直发图 + 新消息引用的旧图都正常内联
   assert.equal(plan.numbers.has(NEW_OWN), true, "新消息直发图必须内联");
   assert.equal(plan.numbers.has(REF_QUOTED), true, "新消息 quoted.images 引用的旧图属新消息域，必须内联");
   assert.ok(inlineRefs.includes(NEW_OWN) && inlineRefs.includes(REF_QUOTED));
-  assert.ok(/\[图片#1 /.test(content) && /\[图片#2 /.test(content), "新消息域图片按编号渲染");
+  assert.ok(content.includes("（图片1，见末尾附图）") && content.includes("（图片2，见末尾附图）"), "新消息域图片按编号渲染");
 
   // 历史未读不得混入新消息域
   assert.equal(round.seen.every((line) => (line.arrivalSeq ?? 0) >= 3), true, "withContext 不得注入历史未读行");

@@ -195,25 +195,25 @@ describe("same-as-sent tags and round-images", () => {
   it("renders same-as-sent tags with fullwidth brackets and clean commentary stripping", () => {
     const messages = loadPrompts(PROMPT_ROOT).messages;
 
-    assert.equal(imageTagOf(1, "inbound/a.png", messages), "[图片#1 inbound/a.png]");
-    assert.equal(gifTagOf(2, "inbound/b.gif", 4, messages), "[图片#2 inbound/b.gif ·动图4帧]");
-    assert.equal(plainImageTagOf("inbound/c.png", messages), "[图片 inbound/c.png]");
+    assert.equal(imageTagOf(1, "inbound/a.png", messages), "（图片1，见末尾附图）");
+    assert.equal(gifTagOf(2, "inbound/b.gif", 4, messages), "（图片2，见末尾附图，动图4帧）");
+    assert.equal(plainImageTagOf("inbound/c.png", messages), "（发了一张图片，如需查看可调 look 查看 inbound/c.png）");
 
     const tagged = imageTagOf(1, "inbound/a.png", messages, { caption: "熊猫头[无语]捂脸" });
-    assert.equal(tagged, "[图片#1 inbound/a.png ·与你刚才发的同图：「熊猫头［无语］捂脸」]");
+    assert.equal(tagged, "（图片1，见末尾附图，与你刚才发的同图：「熊猫头［无语］捂脸」）");
     assert.equal(hasCommentaryText(tagged), false);
 
     const gifTagged = gifTagOf(2, "inbound/b.gif", 4, messages, { caption: "狗头[笑哭]" });
-    assert.equal(gifTagged, "[图片#2 inbound/b.gif ·动图4帧 ·与你刚才发的同图：「狗头［笑哭］」]");
+    assert.equal(gifTagged, "（图片2，见末尾附图，动图4帧，与你刚才发的同图：「狗头［笑哭］」）");
     assert.equal(hasCommentaryText(gifTagged), false);
 
     const plainTagged = plainImageTagOf("inbound/c.png", messages, { caption: "黑猫[盯]" });
-    assert.equal(plainTagged, "[图片 inbound/c.png ·与你刚才发的同图：「黑猫［盯］」]");
+    assert.equal(plainTagged, "（发了一张图片，如需查看可调 look 查看 inbound/c.png，与你刚才发的同图：「黑猫［盯］」）");
     assert.equal(hasCommentaryText(plainTagged), false);
 
-    assert.equal(imageTagOf(1, "inbound/a.png", messages, {}), "[图片#1 inbound/a.png ·与你刚才发的同图]");
-    assert.equal(gifTagOf(2, "inbound/b.gif", 4, messages, {}), "[图片#2 inbound/b.gif ·动图4帧 ·与你刚才发的同图]");
-    assert.equal(plainImageTagOf("inbound/c.png", messages, {}), "[图片 inbound/c.png ·与你刚才发的同图]");
+    assert.equal(imageTagOf(1, "inbound/a.png", messages, {}), "（图片1，见末尾附图，与你刚才发的同图）");
+    assert.equal(gifTagOf(2, "inbound/b.gif", 4, messages, {}), "（图片2，见末尾附图，动图4帧，与你刚才发的同图）");
+    assert.equal(plainImageTagOf("inbound/c.png", messages, {}), "（发了一张图片，如需查看可调 look 查看 inbound/c.png，与你刚才发的同图）");
   });
 
   it("annotates matching inbound images in both inline and non-inline planRoundImages modes", async () => {
@@ -271,7 +271,7 @@ describe("same-as-sent tags and round-images", () => {
         undefined,
         matchSameSent,
       );
-      assert.ok(inlinePlan.messages[0]!.text.includes("·与你刚才发的同图：「震惊［猫猫］」"));
+      assert.ok(inlinePlan.messages[0]!.text.includes("，与你刚才发的同图：「震惊［猫猫］」"));
 
       const plainPlan = await planRoundImages(
         { images: [{ ref: "inbound/repeat.png", path: imgPath }] } as never,
@@ -285,7 +285,7 @@ describe("same-as-sent tags and round-images", () => {
         undefined,
         matchSameSent,
       );
-      assert.ok(plainPlan.messages[0]!.text.includes("·与你刚才发的同图：「震惊［猫猫］」"));
+      assert.ok(plainPlan.messages[0]!.text.includes("，与你刚才发的同图：「震惊［猫猫］」"));
       assert.equal(plainPlan.sameSentByRef.get("inbound/repeat.png")?.caption, "震惊[猫猫]");
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -27,7 +27,7 @@ import type { RoundKind, RoundTrigger } from "../tools/types.ts";
 import { absorbSecrets } from "../egress/absorb.ts";
 import { clearSeenLinks, recordSeenLinks } from "../egress/seen-links.ts";
 import { createGroupDirectCoordinator } from "./group-direct-round.ts";
-import { runGroupRouter, stripRouterStyleDirective, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX, type StyleAppliedTag } from "./group-router.ts";
+import { runGroupRouter, stripRouterStyleDirective, ROUTER_ACTIONABLE_MAX, ROUTER_RECENT_CONTEXT_MAX, type RouterPace, type StyleAppliedTag } from "./group-router.ts";
 import { renderReferenceBlock, type ReferenceMessageItem } from "./group-reference.ts";
 import { groupSocialTracker } from "./group-social-tracker.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
@@ -129,6 +129,14 @@ const pacingStates = new Map<string, StylePacingState>();
 
 /** 软纠偏启用时的群聊自由拍：Router 侧预判的节奏 / 去重计划（chatKey → 计划）；Speaker 轮末结算，非 speaker / 概率门丢弃即清除。 */
 const pendingRouterPacing = new Map<string, RoundPacingPlan>();
+
+/** Router 极简枚举（pace / dedup）→ 宿主自然口语一句话；模板全在 prompt/messages/round-input.jsonc，src 侧零内嵌文案。 */
+function renderRouterStyleDirective(input: { readonly pace?: RouterPace; readonly dedup?: boolean; readonly dedupItems: readonly string[]; readonly messages: Readonly<Record<string, string>> }): string | undefined {
+  const parts: string[] = [];
+  if (input.pace) parts.push(renderPromptMessage(input.messages, { tiny: "router_pace_tiny", short: "router_pace_short", opener: "router_pace_opener", modality: "router_pace_modality" }[input.pace], {}));
+  if (input.dedup && input.dedupItems.length > 0) parts.push(renderPromptMessage(input.messages, "router_dedup_hint", { items: input.dedupItems.join("、") }));
+  return parts.length > 0 ? parts.join("") : undefined;
+}
 
 export interface SubmitRoundInput {
   chatKey: string;
@@ -1557,7 +1565,8 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     ...(deps.lookupRouterOcr ? { lookupOcr: deps.lookupRouterOcr } : {}),
     styleDirectiveAllowed: (chatKey) => resolveStylePacing(fishConfig().config, effectiveMainForChat(chatKey)).enabled,
     runSpeaker: async (chatKey, batch, meta) => {
-      const rMeta = { hint: meta.replyHint, directive: meta.replyDirective, applied: meta.replyApplied };
+      const rendered = renderRouterStyleDirective({ pace: meta.replyPace, dedup: meta.replyDedup, dedupItems: pendingRouterPacing.get(chatKey)?.dedupItems ?? [], messages: getFish().prompts.messages });
+      const rMeta = { hint: meta.replyHint, directive: rendered ?? meta.replyDirective, applied: meta.replyApplied };
       const burstCtx = pendingBurstMeta.get(chatKey);
       if (burstCtx) {
         return runDirectBurstSpeaker(burstCtx.conv, burstCtx.burst, batch, rMeta, meta.referenceMessages);

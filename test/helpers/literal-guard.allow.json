@@ -175,20 +175,6 @@
     "preview": "[图片"
   },
   {
-    "file": "src/channel/model-input.ts",
-    "sha1": "0bcea322c4f0c456436e58a62b3cfa7bb379cca1",
-    "category": "protocol",
-    "reason": "消息列表 / 潜水协议定界符",
-    "preview": "> 消息结束"
-  },
-  {
-    "file": "src/channel/model-input.ts",
-    "sha1": "200b7614a39dd36b891da619452b371a4ed3ef3a",
-    "category": "protocol",
-    "reason": "消息列表 / 潜水协议定界符",
-    "preview": "> 消息起始"
-  },
-  {
     "file": "src/commands/group-mention.ts",
     "sha1": "f4e38bf9e08c5d45d30e43afef9f7050c8f7ab67",
     "category": "protocol",
@@ -959,13 +945,6 @@
     "preview": "按标签"
   },
   {
-    "file": "src/media/meme-suggest.ts",
-    "sha1": "f258f253c211fabec938da15b65434ee730a977c",
-    "category": "protocol",
-    "reason": "手头备选表情包围栏定界符",
-    "preview": "[手头备选表情包]"
-  },
-  {
     "file": "src/memory/extract.ts",
     "sha1": "1d57c0fe68f233805661a0f67e74524a25213d4c",
     "category": "data",
@@ -1090,13 +1069,6 @@
     "category": "human",
     "reason": "/记忆 主人指令解析（回执直发人类）",
     "preview": "私有"
-  },
-  {
-    "file": "src/memory/render.ts",
-    "sha1": "cf59d81f3ce994e15cf7eac42811adadb2de78b1",
-    "category": "protocol",
-    "reason": "记忆参考围栏定界符",
-    "preview": "[记忆参考]"
   },
   {
     "file": "src/memory/scope.ts",
@@ -1401,20 +1373,6 @@
   },
   {
     "file": "src/qq/round-input.ts",
-    "sha1": "5a49cd28bc695d31a7ccdcc5cb5be0c464622dc6",
-    "category": "data",
-    "reason": "默认人格目录名",
-    "preview": "[转发合集"
-  },
-  {
-    "file": "src/qq/round-input.ts",
-    "sha1": "7544ec9bb3f3c729427b6a5d5075ba7adc8c9048",
-    "category": "data",
-    "reason": "默认人格目录名",
-    "preview": "[合集#"
-  },
-  {
-    "file": "src/qq/round-input.ts",
     "sha1": "792c34e70d1f5b19b0f7ce424ec69ba5295e4cf4",
     "category": "data",
     "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
@@ -1426,20 +1384,6 @@
     "category": "data",
     "reason": "本地日期星期格式化表（formatLocalRoundTime 的 WEEKDAYS，按进程 TZ 取星期）",
     "preview": "周二"
-  },
-  {
-    "file": "src/qq/round-input.ts",
-    "sha1": "91a0156e0d1f323452180f9eb814427faecdbc86",
-    "category": "data",
-    "reason": "默认人格目录名",
-    "preview": "[身份锚点"
-  },
-  {
-    "file": "src/qq/round-input.ts",
-    "sha1": "9adc6a25d230cb52a7500dce63d08d36192be527",
-    "category": "data",
-    "reason": "默认人格目录名",
-    "preview": "[引用原文]"
   },
   {
     "file": "src/qq/round-input.ts",

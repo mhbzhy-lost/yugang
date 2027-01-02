@@ -232,7 +232,7 @@ test("group-direct-round: 自由拍 shard 形态（无 images 字段）含图同
   assert.equal(metas[5]!.replyHint, hint, "纯视频拍不得被误判为含图");
 });
 
-test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行（柔和建议 + 表达建议），模板零圆括号；空 / 缺省零注入", () => {
+test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行（上下文说明 + 表达提示），模板零圆括号；空 / 缺省零注入", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 在吗\n> 消息结束";
   const base = { messages, isGroup: true, persona: "爱莉希雅", nonce: "d01" } as const;
@@ -241,41 +241,41 @@ test("finalizeRoundText：routerDirective 与 routerReplyHint 各自独立成行
   assert.equal(finalizeRoundText(list, { ...base, routerDirective: undefined }), none, "undefined 零变化");
 
   const out = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句", routerDirective: "必须先用两三字极短反应起手" });
-  const hintLine = "消息关联与前情参考：顺着吐槽接一句";
-  const directiveLine = "表达建议：必须先用两三字极短反应起手";
-  assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染柔和建议与表达建议两行：\n${out}`);
-  assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "建议行在前、表达建议行在后");
-  assert.equal(out.split("\n").filter((line) => line !== hintLine && line !== directiveLine).join("\n"), none, "除两行外不得有其它差异");
+  const hintLine = "上下文说明：顺着吐槽接一句";
+  const directiveLine = "表达提示：必须先用两三字极短反应起手";
+  assert.ok(out.includes(hintLine) && out.includes(directiveLine), `应同时渲染上下文说明与表达提示两行：\n${out}`);
+  assert.ok(out.indexOf(hintLine) < out.indexOf(directiveLine), "上下文说明在前、表达提示在后");
+  assert.equal(out.split("\n").filter((line) => line !== `- ${hintLine}` && line !== `- ${directiveLine}`).join("\n"), none, "除两行外不得有其它差异");
   assert.doesNotMatch(messages["round_router_directive"]!, /[（）()]/, "围栏外表达建议行模板不得含圆括号");
   // 表达建议行只给表达形式建议：Router 放行后发言层必答，外壳不再声明「不强制开口」
-  assert.equal(messages["round_router_directive"], "表达建议：{{directive}}", "外壳为建议口吻");
-  assert.match(messages["round_router_directive"]!, /表达建议/, "必须为建议口吻");
+  assert.equal(messages["round_router_directive"], "表达提示：{{directive}}", "外壳为建议口吻");
+  assert.match(messages["round_router_directive"]!, /表达提示/, "必须为建议口吻");
   assert.doesNotMatch(messages["round_router_directive"]!, /不强制开口|潜水/, "不得再声明允许沉默");
   const directiveOnly = finalizeRoundText(list, { ...base, routerDirective: "必须用短句" });
-  assert.ok(directiveOnly.includes("表达建议：必须用短句") && !directiveOnly.includes("消息关联与前情参考"), "仅 directive 时只出表达建议行");
+  assert.ok(directiveOnly.includes("表达提示：必须用短句") && !directiveOnly.includes("上下文说明"), "仅 directive 时只出表达提示行");
 });
 
-test("finalizeRoundText：routerReplyHint 非空时并入 <system-reminder kind=\"round\"> 且模板无圆括号；undefined / 空白时字节级零变化", () => {
+test("finalizeRoundText：routerReplyHint 非空时并入「参考信息：」段且模板无圆括号；undefined / 空白时字节级零变化", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const list = "以下为群聊新消息：\n> 消息起始\n[m:1] 张三(10001): 在吗\n> 消息结束";
   const base = { messages, isGroup: true, persona: "爱莉希雅", nonce: "h01" } as const;
   const none = finalizeRoundText(list, { ...base });
   assert.equal(finalizeRoundText(list, { ...base, routerReplyHint: "   " }), none, "空白 hint 零变化");
   assert.equal(finalizeRoundText(list, { ...base, routerReplyHint: undefined }), none, "undefined 零变化");
-  assert.ok(!none.includes("消息关联与前情参考"), "无 hint 不得出现参考行");
+  assert.ok(!none.includes("上下文说明"), "无 hint 不得出现参考行");
 
   const withHint = finalizeRoundText(list, { ...base, routerReplyHint: "顺着吐槽接一句" });
-  const roundStart = withHint.indexOf('<system-reminder kind="round"');
-  assert.ok(roundStart >= 0, "应生成 round 块");
+  const roundStart = withHint.indexOf("参考信息：");
+  assert.ok(roundStart >= 0, "应生成参考信息段");
   const roundBlock = withHint.slice(roundStart);
   assert.ok(
-    roundBlock.includes("消息关联与前情参考：顺着吐槽接一句"),
-    `round 块应含参考行：${roundBlock}`,
+    roundBlock.includes("- 上下文说明：顺着吐槽接一句"),
+    `参考信息段应含上下文说明行：${roundBlock}`,
   );
-  assert.match(messages["round_router_reply_hint"]!, /消息关联与前情参考/, "回注行须贴合拓扑 / 前情语义");
+  assert.match(messages["round_router_reply_hint"]!, /上下文说明/, "回注行须贴合拓扑 / 前情语义");
   assert.doesNotMatch(messages["round_router_reply_hint"]!, /[（）()]/, "围栏外建议行模板不得含圆括号");
   assert.equal(
-    withHint.split("\n").filter((line) => !line.startsWith("消息关联与前情参考")).join("\n"),
+    withHint.split("\n").filter((line) => !line.startsWith("- 上下文说明")).join("\n"),
     none,
     "除建议行外不得有任何其它差异",
   );
@@ -469,7 +469,7 @@ test("group-direct-round: Router 与 Speaker 同源双域严格对齐 + 选项 A
   assert.deepEqual(speakerRefs[1]!, [], "全部已读时参考域为空");
 });
 
-test("group-direct-round: [参考消息] 段与「以下为群聊新消息：」清晰分离，无未读参考时不出现段头", () => {
+test("group-direct-round: 参考消息段与「以下是刚刚群里的新消息：」清晰分离，无未读参考时不出现段头", () => {
   const messages = loadPrompts(PROMPTS).messages;
   const masterOf = () => false;
   const watchedOf = () => false;
@@ -477,7 +477,7 @@ test("group-direct-round: [参考消息] 段与「以下为群聊新消息：」
     { messageId: "1", userId: "20001", nickname: "阿明", text: "前置背景", arrivalSeq: 1 },
   ];
   const block = renderReferenceBlock(reference, messages, masterOf, watchedOf, { referenceNow: 1_700_000_000_000 });
-  assert.ok(block.startsWith("[参考消息]"), `参考段应以托管段头开头：${block}`);
+  assert.ok(block.startsWith("以下是更早的群聊消息（只供了解前情，不是本轮新消息）："), `参考段应以托管段头开头：${block}`);
   assert.ok(block.includes("前置背景"));
 
   const list = renderOpenMessageList(
@@ -488,7 +488,7 @@ test("group-direct-round: [参考消息] 段与「以下为群聊新消息：」
     { referenceNow: 1_700_000_000_000 },
   );
   const content = [block, list].filter((s) => s.length > 0).join("\n\n");
-  assert.ok(content.indexOf("[参考消息]") < content.indexOf("以下为群聊新消息："), "参考段必须排在新消息列表之前");
+  assert.ok(content.indexOf("以下是更早的群聊消息") < content.indexOf("以下是刚刚群里的新消息："), "参考段必须排在新消息列表之前");
   assert.equal(renderReferenceBlock([], messages, masterOf, watchedOf), "", "空参考域零输出");
   assert.equal(
     renderReferenceBlock(reference, messages, masterOf, watchedOf, { recalledMessageIds: new Set(["1"]) }),
@@ -619,7 +619,7 @@ test("group-direct-round: handleFreeBrowse 模板渲染抛错后锁必定释放"
   assert.equal(locks.has("qq:group:100"), false, "渲染抛错也必须释放该群锁");
 });
 
-test("zero-egress-nudge: Router 放行的 group ambient 自由拍与 answer 轮均补跑 1 次", () => {
+test("zero-egress-nudge: 仅群聊 @ 必答拍与私聊 answer 轮补跑 1 次；ambient 自由拍与 mustAnswer=false 绝不补跑", () => {
   assert.equal(
     shouldNudgeZeroEgress({
       roundKind: "ambient",
@@ -629,7 +629,8 @@ test("zero-egress-nudge: Router 放行的 group ambient 自由拍与 answer 轮�
       chatKey: "qq:group:100",
       mustAnswer: false,
     }),
-    true,
+    false,
+    "群聊自由拍绝不补跑",
   );
   assert.equal(
     shouldNudgeZeroEgress({
@@ -662,7 +663,20 @@ test("zero-egress-nudge: Router 放行的 group ambient 自由拍与 answer 轮�
       chatKey: "qq:group:100",
       mustAnswer: false,
     }),
+    false,
+    "群聊非 @ 必答拍绝不补跑",
+  );
+  assert.equal(
+    shouldNudgeZeroEgress({
+      roundKind: "answer",
+      status: "done",
+      sayCount: 0,
+      alreadyNudged: false,
+      chatKey: "qq:private:10001",
+      mustAnswer: false,
+    }),
     true,
+    "私聊 answer 轮一律补跑",
   );
 });
 

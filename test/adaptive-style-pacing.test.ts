@@ -341,9 +341,9 @@ test("formatAdaptiveRouterStyleSignals：最多 2 行，startToken/endToken 均�
   assert.ok(forceLines[0]!.startsWith("[发言层近况/篇幅·必落]"));
 });
 
-test("统一篇幅通道：连续 4 拍两段式即武装（3 拍不触发），needsTiny 标注与 extra 拼接", () => {
+test("统一篇幅通道：连续 2 拍两段式即武装（1 拍不触发），needsTiny 标注与 extra 拼接", () => {
   assert.equal(MIN_CASUAL_SAMPLES, 2);
-  assert.equal(MULTI_CLAUSE_STREAK_TRIGGER, 4);
+  assert.equal(MULTI_CLAUSE_STREAK_TRIGGER, 2);
   // 前置 6 条单分句短泡（非极短）垫高 shortClauseEma，确保 3/4 连复句走快通道边界而非 shortClauseEma < effShortEnter 短路
   const shortPad = Array.from({ length: 6 }, () => "这个看起来挺不错的呀");
   const twoClause = [
@@ -374,15 +374,20 @@ test("统一篇幅通道：连续 4 拍两段式即武装（3 拍不触发），
   assert.equal(one.brevityKind, "none");
   assert.equal(one.needsTiny, false);
 
-  // 垫高 EMA 后连续 3 拍两段式（shortClauseEma ≈ 0.422 >= 0.2）不触发
-  const three = mk([...shortPad, ...twoClause.slice(0, 3)]);
-  assert.equal(three.multiClauseStreak, 3);
-  assert.ok(three.shortClauseEma >= BASE_PACING.shortClauseTarget);
-  assert.equal(three.brevityKind, "none");
+  // 垫高 EMA 后仅 1 拍两段式不触发（关闭 shortOpener 以隔离单分句通道边界）
+  const oneAfterPad = mk([...shortPad, twoClause[0]!], { ...BASE_PACING, shortOpener: 0 });
+  assert.equal(oneAfterPad.multiClauseStreak, 1);
+  assert.ok(oneAfterPad.shortClauseEma >= BASE_PACING.shortClauseTarget);
+  assert.equal(oneAfterPad.brevityKind, "none");
 
-  // 垫高 EMA 后连续 4 拍两段式（shortClauseEma ≈ 0.316 >= 0.2）经快通道武装
-  const four = mk([...shortPad, ...twoClause]);
-  assert.equal(four.multiClauseStreak, 4);
+  // 开启 shortOpener 时，连续非极短单分句亦会经极短缺口快通道武装
+  const tinyDeficit = mk([...shortPad, twoClause[0]!]);
+  assert.equal(tinyDeficit.needsTiny, true);
+  assert.equal(tinyDeficit.brevityKind, "single_clause_deficit");
+
+  // 垫高 EMA 后连续 2 拍两段式经快通道武装
+  const four = mk([...shortPad, ...twoClause.slice(0, 2)]);
+  assert.equal(four.multiClauseStreak, 2);
   assert.ok(four.shortClauseEma >= BASE_PACING.shortClauseTarget);
   assert.equal(four.tinyEma, 0);
   assert.equal(four.needsTiny, true);

@@ -844,7 +844,7 @@ test("readExpire 拒绝极短引用词且 personBlock 码点安全截断 emoji",
 
 test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 feedback 后暂返回 undefined）", () => {
   const messages = loadPrompts(PROMPTS).messages;
-  assert.ok(messages["memory_recall_header"]?.startsWith(MEMORY_RECALL_PREFIX), "memory_recall_header 必须以 [记忆参考] 开头");
+  assert.ok(messages["memory_recall_header"]?.startsWith(MEMORY_RECALL_PREFIX), "memory_recall_header 必须以 相关记忆 开头");
   assert.equal(MEMORY_CAPS.dynamicRenderChars, 600);
   assert.equal(MEMORY_CAPS.stableRenderChars, 2500);
   assert.equal(MEMORY_CAPS.stableFactsPerPerson, 5);
@@ -924,10 +924,10 @@ test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 f
 
   // 动态召回：仅含 lore + cards，不输出人物画像块（cards 仍可通过 subjects 命中在场发言人）
   const hint = renderDynamicSelectionWithKeys(selectRuleDynamicMemory(state, scope), messages)!.text;
-  const lines = hint.split("\n");
-  assert.equal(lines[0], messages["memory_recall_header"]);
-  assert.match(hint, /群里的说法\n- 火锅/);
-  assert.match(hint, /你还记得\n- （2026-11）上次约火锅/);
+  assert.ok(hint.startsWith(messages["memory_recall_header"]!), "动态召回必须以 memory_recall_header 开头");
+  assert.equal(hint.includes("\n"), false, "去标签化后动态召回渲染为单行");
+  assert.match(hint, /群里的说法；火锅：「辣」是方言/);
+  assert.match(hint, /你还记得；（2026-11）上次约火锅/);
   assert.doesNotMatch(hint, /关于在场的人|提到的其他人|喜欢吃辣|\u200b|<memory>|<system>/);
   assert.ok(hint.length <= MEMORY_CAPS.dynamicRenderChars + messages["memory_recall_header"].length);
 
@@ -943,10 +943,10 @@ test("轮内动态召回只渲染命中的 people/lore/cards（稳定块移除 f
     subjects: ["qq:10001"],
   }));
   const crowded = renderDynamicSelectionWithKeys(selectRuleDynamicMemory({ ...state, cards: manyCards }, scope), messages)!.text;
-  const body = crowded.slice(messages["memory_recall_header"].length).replace(/^\n/, "");
+  const body = crowded.slice(messages["memory_recall_header"]!.length);
   assert.ok(body.length <= MEMORY_CAPS.dynamicRenderChars, `正文 ${body.length} 超 600`);
-  assert.match(body, /- 火锅/);
-  assert.doesNotMatch(body, /你还记得\s*$/, "裁完只剩孤立小标题");
+  assert.match(body, /火锅/);
+  assert.doesNotMatch(body, /你还记得；?$/, "裁完只剩孤立小标题");
 
 });
 
