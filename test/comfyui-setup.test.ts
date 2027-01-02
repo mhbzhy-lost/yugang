@@ -407,10 +407,38 @@ import { spawn, spawnSync } from "node:child_process";
 
 const SETUP_SH = join(REPO_ROOT, "scripts", "comfyui", "setup.sh");
 const MANIFEST_TOOL = join(REPO_ROOT, "scripts", "comfyui", "lib", "manifest_tool.py");
+const MANIFEST_TOOL_DIR = join(REPO_ROOT, "scripts", "comfyui", "lib");
 const PYTHON_BIN = spawnSync("python3", ["--version"], { encoding: "utf8" }).status === 0 ? "python3" : "";
 
 function runCmd(cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {}) {
   return spawnSync(cmd, args, { encoding: "utf8", env: opts.env ?? process.env, cwd: opts.cwd });
+}
+
+function runManifestToolBatch(
+  calls: Array<{ argv: string[]; cwd?: string }>,
+  opts: { env?: NodeJS.ProcessEnv } = {},
+): Array<{ status: number; stdout: string; stderr: string }> {
+  const py = [
+    "import contextlib, io, json, os, sys",
+    `sys.path.insert(0, ${JSON.stringify(MANIFEST_TOOL_DIR)})`,
+    "import manifest_tool",
+    "calls = json.loads(sys.argv[1])",
+    "results = []",
+    "for item in calls:",
+    "  out, err = io.StringIO(), io.StringIO()",
+    "  prev_cwd = os.getcwd()",
+    "  try:",
+    "    if item.get('cwd'): os.chdir(item['cwd'])",
+    "    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):",
+    "      rc = manifest_tool.main(item['argv'])",
+    "  finally:",
+    "    os.chdir(prev_cwd)",
+    "  results.append({'status': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()})",
+    "print(json.dumps(results))",
+  ].join("\n");
+  const res = runCmd(PYTHON_BIN, ["-c", py, JSON.stringify(calls)], { env: opts.env });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  return JSON.parse(res.stdout) as Array<{ status: number; stdout: string; stderr: string }>;
 }
 
 function runCmdAsync(
@@ -513,17 +541,21 @@ test("manifest_tool.py render-extra-paths 映射标准/兼容目录与叶子目�
 });
 
 test("manifest_tool.py check-launch-args 拦截裸 --fast 与禁用加速标志", { skip: !PYTHON_BIN }, () => {
+  // 保留 1 次真实 manifest_tool.py CLI 子进程调用，其余非法参数批测收敛进单次 python 进程
   const ok = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "check-launch-args", "--manifest", MANIFEST_PATH, "--", "--listen", "0.0.0.0", "--port", "8188"]);
   assert.equal(ok.status, 0, ok.stderr);
-  for (const badArgs of [
+  const badCases = [
     ["--fast"],
     ["--fast", "cublas_ops"],
     ["--use-sage-attention"],
     ["fp16_accumulation"],
-  ]) {
-    const r = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "check-launch-args", "--manifest", MANIFEST_PATH, "--", ...badArgs]);
-    assert.notEqual(r.status, 0, `expected forbidden args ${badArgs.join(" ")} to fail`);
-  }
+  ];
+  const results = runManifestToolBatch(
+    badCases.map((badArgs) => ({ argv: ["check-launch-args", "--manifest", MANIFEST_PATH, "--", ...badArgs] })),
+  );
+  badCases.forEach((badArgs, idx) => {
+    assert.notEqual(results[idx]!.status, 0, `expected forbidden args ${badArgs.join(" ")} to fail`);
+  });
 });
 
 test("manifest_tool.py fingerprint 确定性且随依赖变化更新", { skip: !PYTHON_BIN }, () => {
@@ -531,17 +563,33 @@ test("manifest_tool.py fingerprint 确定性且随依赖变化更新", { skip: !
   try {
     mkdirSync(join(tmp, "ComfyUI", "custom_nodes", "ComfyUI-Impact-Pack"), { recursive: true });
     writeFileSync(join(tmp, "ComfyUI", "requirements.txt"), "numpy>=1.25.0\n");
-    writeFileSync(join(tmp, "ComfyUI", "custom_nodes", "ComfyUI-Impact-Pack", "requirements.txt"), "dill\n");
-    const r1 = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "fingerprint", "--manifest", MANIFEST_PATH, "--root", tmp]);
-    const r2 = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "fingerprint", "--manifest", MANIFEST_PATH, "--root", tmp]);
-    assert.equal(r1.status, 0, r1.stderr);
-    assert.equal(r1.stdout.trim(), r2.stdout.trim());
-    assert.match(r1.stdout.trim(), /^[0-9a-f]{64}$/);
-
-    writeFileSync(join(tmp, "ComfyUI", "custom_nodes", "ComfyUI-Impact-Pack", "requirements.txt"), "dill>=0.3\n");
-    const r3 = runCmd(PYTHON_BIN, [MANIFEST_TOOL, "fingerprint", "--manifest", MANIFEST_PATH, "--root", tmp]);
-    assert.equal(r3.status, 0, r3.stderr);
-    assert.notEqual(r1.stdout.trim(), r3.stdout.trim());
+    const nodeReq = join(tmp, "ComfyUI", "custom_nodes", "ComfyUI-Impact-Pack", "requirements.txt");
+    writeFileSync(nodeReq, "dill\n");
+    const py = [
+      "import contextlib, io, json, sys",
+      `sys.path.insert(0, ${JSON.stringify(MANIFEST_TOOL_DIR)})`,
+      "import manifest_tool",
+      "def run(argv):",
+      "  out = io.StringIO()",
+      "  with contextlib.redirect_stdout(out):",
+      "    rc = manifest_tool.main(argv)",
+      "  return {'status': rc, 'stdout': out.getvalue().strip()}",
+      "argv = ['fingerprint', '--manifest', sys.argv[1], '--root', sys.argv[2]]",
+      "r1 = run(argv)",
+      "r2 = run(argv)",
+      "open(sys.argv[3], 'w', encoding='utf-8').write('dill>=0.3\\n')",
+      "r3 = run(argv)",
+      "print(json.dumps([r1, r2, r3]))",
+    ].join("\n");
+    const res = runCmd(PYTHON_BIN, ["-c", py, MANIFEST_PATH, tmp, nodeReq]);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const [r1, r2, r3] = JSON.parse(res.stdout) as Array<{ status: number; stdout: string }>;
+    assert.equal(r1.status, 0);
+    assert.equal(r2.status, 0);
+    assert.equal(r3.status, 0);
+    assert.equal(r1.stdout, r2.stdout);
+    assert.match(r1.stdout, /^[0-9a-f]{64}$/);
+    assert.notEqual(r1.stdout, r3.stdout);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -588,6 +636,12 @@ test("manifest_tool.py verify-online 对 mock HTTP 服务核验版本/参数/节
 
   const server = createServer((req, res) => {
     const url = req.url ?? "/";
+    const testCase = Number(req.headers["x-test-case"] ?? "0");
+    omitClass = testCase === 2 ? "RSMultiCharacterInteraction" : "";
+    omitModel = testCase === 3 ? "bbox/face_yolov8m.pt" : "";
+    statsPayload = testCase === 4
+      ? { system: { pytorch_version: "2.11.0+cu130", argv: ["/opt/test-comfy/ComfyUI/main.py", "--fast"] } }
+      : { system: { pytorch_version: "2.11.0+cu130", argv: ["/opt/test-comfy/ComfyUI/main.py", "--listen", "0.0.0.0", "--port", "8188"] } };
     res.setHeader("content-type", "application/json");
     if (url === "/system_stats") {
       res.end(JSON.stringify(statsPayload));
@@ -608,47 +662,49 @@ test("manifest_tool.py verify-online 对 mock HTTP 服务核验版本/参数/节
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    // 1. 完整正常夹具必须通过（含 tags LoRA 与 --root 归属检查）
-    const ok = await runCmdAsync(PYTHON_BIN, [
-      MANIFEST_TOOL, "verify-online",
-      "--manifest", MANIFEST_PATH,
-      "--url", baseUrl,
-      "--root", "/opt/test-comfy",
-      "--tags-dir", tagsDir,
+    const r1 = await runCmdAsync(PYTHON_BIN, [
+      "-c",
+      [
+        "import contextlib, io, json, sys",
+        `sys.path.insert(0, ${JSON.stringify(MANIFEST_TOOL_DIR)})`,
+        "import manifest_tool",
+        "base_url, tags_dir, manifest = sys.argv[1], sys.argv[2], sys.argv[3]",
+        "cases = [",
+        "  ['verify-online', '--manifest', manifest, '--url', base_url, '--root', '/opt/test-comfy', '--tags-dir', tags_dir],",
+        "  ['verify-online', '--manifest', manifest, '--url', base_url, '--root', '/opt/other-comfy'],",
+        "  ['verify-online', '--manifest', manifest, '--url', base_url],",
+        "  ['verify-online', '--manifest', manifest, '--url', base_url],",
+        "  ['verify-online', '--manifest', manifest, '--url', base_url],",
+        "]",
+        "import urllib.request",
+        "orig_open = urllib.request.OpenerDirector.open",
+        "def run_case(i, argv):",
+        "  out, err = io.StringIO(), io.StringIO()",
+        "  def patched(self, fullurl, *a, **kw):",
+        "    req = urllib.request.Request(fullurl) if isinstance(fullurl, str) else fullurl",
+        "    req.add_header('X-Test-Case', str(i))",
+        "    return orig_open(self, req, *a, **kw)",
+        "  urllib.request.OpenerDirector.open = patched",
+        "  try:",
+        "    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):",
+        "      rc = manifest_tool.main(argv)",
+        "  finally:",
+        "    urllib.request.OpenerDirector.open = orig_open",
+        "  return {'status': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()}",
+        "print(json.dumps([run_case(i, c) for i, c in enumerate(cases)]))",
+      ].join("\n"),
+      baseUrl,
+      tagsDir,
+      MANIFEST_PATH,
     ]);
+    assert.equal(r1.status, 0, r1.stderr + r1.stdout);
+    const [ok, wrongRoot, missCls, missModel, badFast] = JSON.parse(r1.stdout) as Array<{ status: number; stdout: string; stderr: string }>;
     assert.equal(ok.status, 0, ok.stderr + ok.stdout);
-
-    // 2. 端口属于另一个 root 必须失败
-    const wrongRoot = await runCmdAsync(PYTHON_BIN, [
-      MANIFEST_TOOL, "verify-online",
-      "--manifest", MANIFEST_PATH,
-      "--url", baseUrl,
-      "--root", "/opt/other-comfy",
-    ]);
     assert.notEqual(wrongRoot.status, 0);
-
-    // 3. 缺少必填 class_type 必须失败
-    omitClass = "RSMultiCharacterInteraction";
-    const missCls = await runCmdAsync(PYTHON_BIN, [MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl]);
     assert.notEqual(missCls.status, 0);
     assert.ok((missCls.stderr + missCls.stdout).includes("RSMultiCharacterInteraction"));
-    omitClass = "";
-
-    // 4. 缺少 bbox/face_yolov8m.pt 必须失败
-    omitModel = "bbox/face_yolov8m.pt";
-    const missModel = await runCmdAsync(PYTHON_BIN, [MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl]);
     assert.notEqual(missModel.status, 0);
     assert.ok((missModel.stderr + missModel.stdout).includes("bbox/face_yolov8m.pt"));
-    omitModel = "";
-
-    // 5. 混入禁用参数 --fast 必须失败
-    statsPayload = {
-      system: {
-        pytorch_version: "2.11.0+cu130",
-        argv: ["/opt/test-comfy/ComfyUI/main.py", "--fast"],
-      },
-    };
-    const badFast = await runCmdAsync(PYTHON_BIN, [MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl]);
     assert.notEqual(badFast.status, 0);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -733,19 +789,32 @@ test("setup.sh sync_git_repo 离线 file:// bare repo 覆盖 5 种同步场景",
     GIT_COMMITTER_EMAIL: "test@example.com",
   };
   try {
-    // 建本地 bare repo 与 2 个 commit
+    // 单次 bash 脚本批建本地 bare repo 与 2 个仓库克隆
     const bare = join(tmp, "origin.git");
     const bare2 = join(tmp, "origin2.git");
     const work = join(tmp, "work");
-    assert.equal(runCmd("git", ["init", "--bare", bare], { env: gitEnv }).status, 0);
-    assert.equal(runCmd("git", ["init", work], { env: gitEnv }).status, 0);
-    writeFileSync(join(work, "a.txt"), "v1\n");
-    assert.equal(runCmd("git", ["-C", work, "add", "."], { env: gitEnv }).status, 0);
-    assert.equal(runCmd("git", ["-C", work, "commit", "-m", "v1"], { env: gitEnv }).status, 0);
-    const sha1 = runCmd("git", ["-C", work, "rev-parse", "HEAD"], { env: gitEnv }).stdout.trim();
-    assert.equal(runCmd("git", ["-C", work, "remote", "add", "origin", `file://${bare}`], { env: gitEnv }).status, 0);
-    assert.equal(runCmd("git", ["-C", work, "push", "origin", "HEAD:refs/heads/main"], { env: gitEnv }).status, 0);
-    assert.equal(runCmd("git", ["clone", "--bare", `file://${bare}`, bare2], { env: gitEnv }).status, 0);
+    const initRes = runCmd(
+      "bash",
+      [
+        "-ec",
+        `git init --bare "$1" >/dev/null
+         git init "$2" >/dev/null
+         printf 'v1\\n' > "$2/a.txt"
+         git -C "$2" add .
+         git -C "$2" commit -m v1 >/dev/null
+         git -C "$2" remote add origin "file://$1"
+         git -C "$2" push origin HEAD:refs/heads/main >/dev/null 2>&1
+         git clone --bare "file://$1" "$3" >/dev/null 2>&1
+         git -C "$2" rev-parse HEAD`,
+        "_",
+        bare,
+        work,
+        bare2,
+      ],
+      { env: gitEnv },
+    );
+    assert.equal(initRes.status, 0, initRes.stderr + initRes.stdout);
+    const sha1 = initRes.stdout.trim();
 
     // 简单假 patch 脚本（给 a.txt 追加 "# patched\n"）
     const patchScript = join(tmp, "apply.py");
@@ -762,82 +831,96 @@ test("setup.sh sync_git_repo 离线 file:// bare repo 覆盖 5 种同步场景",
     );
 
     const dest = join(tmp, "repo");
-    const callSync = (url: string, sha: string, patch = "") =>
-      runCmd("bash", ["-c", `source "${SETUP_SH}"; sync_git_repo "$1" "$2" "$3" "$4"`, "_", url, dest, sha, patch], { env: gitEnv });
 
-    // 1. 首次 clone + 干净二次重入跳过
-    assert.equal(callSync(`file://${bare}`, sha1).status, 0);
-    assert.equal(callSync(`file://${bare}`, sha1).status, 0);
-
-    // 2. untracked 运行时文件不触发误报
-    writeFileSync(join(dest, "runtime-untracked.ini"), "ok\n");
-    assert.equal(callSync(`file://${bare}`, sha1).status, 0);
-
-    // 3. origin URL 变更自动 set-url
-    assert.equal(callSync(`file://${bare2}`, sha1).status, 0);
-    assert.equal(runCmd("git", ["-C", dest, "remote", "get-url", "origin"]).stdout.trim(), `file://${bare2}`);
-
-    // 4. 已跟踪文件脏改（无补丁仓库）必须 fail closed
-    writeFileSync(join(dest, "a.txt"), "dirty\n");
-    assert.notEqual(callSync(`file://${bare2}`, sha1).status, 0);
-
-    // 5. 补丁仓库：半补丁/脏态自动 reset + 重打补丁，二次重入通过 --check 跳过
-    const rPatch1 = callSync(`file://${bare2}`, sha1, patchScript);
-    assert.equal(rPatch1.status, 0, rPatch1.stderr + rPatch1.stdout);
-    assert.ok(readFileSync(join(dest, "a.txt"), "utf8").includes("# patched"));
-    assert.equal(callSync(`file://${bare2}`, sha1, patchScript).status, 0);
-
-    // 6. 残缺 clone（目录无 .git 或 HEAD 损坏）自动清理重拉
-    rmSync(join(dest, ".git"), { recursive: true, force: true });
-    const rRecover = callSync(`file://${bare2}`, sha1);
-    assert.equal(rRecover.status, 0, rRecover.stderr + rRecover.stdout);
-    assert.equal(runCmd("git", ["-C", dest, "rev-parse", "HEAD"]).stdout.trim(), sha1);
-
-    // 7. 目标为软链（悬空或指向外部仓库）时移除软链并不篡改外部仓
+    // 1. 首次 clone + 干净二次重入跳过 + untracked + set-url + dirty fail + patch + recover + symlink + badSha + ynUpgrade
+    // 在单次 bash 会话内 source setup.sh 一次顺序跑完 10 组场景，消除十余次 bash/source 冷启动开销
     const externalRepo = join(tmp, "external_repo");
-    assert.equal(runCmd("git", ["clone", `file://${bare}`, externalRepo], { env: gitEnv }).status, 0);
-    rmSync(dest, { recursive: true, force: true });
-    symlinkSync(externalRepo, dest);
-    const rSymLive = callSync(`file://${bare2}`, sha1);
-    assert.equal(rSymLive.status, 0, rSymLive.stderr + rSymLive.stdout);
-    assert.ok(!runCmd("test", ["-L", dest]).status || runCmd("test", ["-L", dest]).status !== 0);
-    assert.equal(runCmd("test", ["-L", dest]).status, 1, "dest must not remain a symlink");
-    assert.equal(
-      runCmd("git", ["-C", externalRepo, "remote", "get-url", "origin"]).stdout.trim(),
-      `file://${bare}`,
-      "external repo behind symlink must not be mutated",
-    );
-
-    rmSync(dest, { recursive: true, force: true });
-    symlinkSync(join(tmp, "nonexistent_target"), dest);
-    const rSymDangling = callSync(`file://${bare2}`, sha1);
-    assert.equal(rSymDangling.status, 0, rSymDangling.stderr + rSymDangling.stdout);
-    assert.equal(runCmd("test", ["-L", dest]).status, 1);
-
-    // 8. checkout 失败（不存在 SHA）必须返回非 0 且不残留非隐藏 .tmp-clone-* 目录
-    rmSync(dest, { recursive: true, force: true });
+    const ynDest = join(tmp, "yn_dest");
     const badSha = "0000000000000000000000000000000000000000";
-    const rBadSha = callSync(`file://${bare}`, badSha);
-    assert.notEqual(rBadSha.status, 0, "checkout of nonexistent SHA must fail");
+    const batchRes = runCmd(
+      "bash",
+      [
+        "-c",
+        `set -u
+         source "${SETUP_SH}"
+         BARE="$1"; BARE2="$2"; WORK="$3"; DEST="$4"; PATCH="$5"; SHA1="$6"; EXT="$7"; YN="$8"; BAD="$9"; TMP="\${10}"
+         run_step() { local name="$1"; shift; local rc=0; ("$@") >/dev/null 2>&1 || rc=$?; printf '%s=%d\\n' "$name" "$rc"; }
+         run_step c1_clone sync_git_repo "file://$BARE" "$DEST" "$SHA1" ""
+         run_step c1_reenter sync_git_repo "file://$BARE" "$DEST" "$SHA1" ""
+         printf 'ok\\n' > "$DEST/runtime-untracked.ini"
+         run_step c2_untracked sync_git_repo "file://$BARE" "$DEST" "$SHA1" ""
+         run_step c3_seturl sync_git_repo "file://$BARE2" "$DEST" "$SHA1" ""
+         printf 'ORIGIN=%s\\n' "$(git -C "$DEST" remote get-url origin)"
+         printf 'dirty\\n' > "$DEST/a.txt"
+         run_step c4_dirty sync_git_repo "file://$BARE2" "$DEST" "$SHA1" ""
+         run_step c5_patch1 sync_git_repo "file://$BARE2" "$DEST" "$SHA1" "$PATCH"
+         printf 'PATCHED=%s\\n' "$(grep -c '# patched' "$DEST/a.txt" 2>/dev/null || true)"
+         run_step c5_patch2 sync_git_repo "file://$BARE2" "$DEST" "$SHA1" "$PATCH"
+         rm -rf "$DEST/.git"
+         run_step c6_recover sync_git_repo "file://$BARE2" "$DEST" "$SHA1" ""
+         printf 'RECOVER_HEAD=%s\\n' "$(git -C "$DEST" rev-parse HEAD)"
+         git clone "file://$BARE" "$EXT" >/dev/null 2>&1
+         rm -rf "$DEST"
+         ln -s "$EXT" "$DEST"
+         run_step c7_symlive sync_git_repo "file://$BARE2" "$DEST" "$SHA1" ""
+         if [ -L "$DEST" ]; then printf 'SYMLIVE_IS_LINK=1\\n'; else printf 'SYMLIVE_IS_LINK=0\\n'; fi
+         printf 'EXT_ORIGIN=%s\\n' "$(git -C "$EXT" remote get-url origin)"
+         rm -rf "$DEST"
+         ln -s "$TMP/nonexistent_target" "$DEST"
+         run_step c7_symdang sync_git_repo "file://$BARE2" "$DEST" "$SHA1" ""
+         if [ -L "$DEST" ]; then printf 'SYMDANG_IS_LINK=1\\n'; else printf 'SYMDANG_IS_LINK=0\\n'; fi
+         rm -rf "$DEST"
+         run_step c8_badsha sync_git_repo "file://$BARE" "$DEST" "$BAD" ""
+         printf 'v2\\n' > "$WORK/a.txt"
+         git -C "$WORK" commit -am v2 >/dev/null
+         SHA2="$(git -C "$WORK" rev-parse HEAD)"
+         git -C "$WORK" push origin HEAD:refs/heads/main >/dev/null 2>&1
+         printf 'SHA2=%s\\n' "$SHA2"
+         YUGANG_NODES_REPO="" run_step c9_yn1 sync_yugang_nodes_repo "file://$TMP/no-such-ssh.git" "file://$BARE" "$YN" "$SHA1"
+         YUGANG_NODES_REPO="" run_step c9_yn2 sync_yugang_nodes_repo "file://$TMP/no-such-ssh.git" "file://$BARE" "$YN" "$SHA2"
+         printf 'YN_HEAD=%s\\n' "$(git -C "$YN" rev-parse HEAD)"`,
+        "_",
+        bare,
+        bare2,
+        work,
+        dest,
+        patchScript,
+        sha1,
+        externalRepo,
+        ynDest,
+        badSha,
+        tmp,
+      ],
+      { env: gitEnv },
+    );
+    assert.equal(batchRes.status, 0, batchRes.stderr + batchRes.stdout);
+    const kv = new Map<string, string>();
+    for (const line of batchRes.stdout.trim().split("\n")) {
+      const eq = line.indexOf("=");
+      if (eq > 0) kv.set(line.slice(0, eq), line.slice(eq + 1));
+    }
+    assert.equal(kv.get("c1_clone"), "0", batchRes.stdout);
+    assert.equal(kv.get("c1_reenter"), "0", batchRes.stdout);
+    assert.equal(kv.get("c2_untracked"), "0", batchRes.stdout);
+    assert.equal(kv.get("c3_seturl"), "0", batchRes.stdout);
+    assert.equal(kv.get("ORIGIN"), `file://${bare2}`);
+    assert.notEqual(kv.get("c4_dirty"), "0", "dirty tracked file without patch must fail closed");
+    assert.equal(kv.get("c5_patch1"), "0", batchRes.stdout);
+    assert.equal(kv.get("PATCHED"), "1", batchRes.stdout);
+    assert.equal(kv.get("c5_patch2"), "0", batchRes.stdout);
+    assert.equal(kv.get("c6_recover"), "0", batchRes.stdout);
+    assert.equal(kv.get("RECOVER_HEAD"), sha1);
+    assert.equal(kv.get("c7_symlive"), "0", batchRes.stdout);
+    assert.equal(kv.get("SYMLIVE_IS_LINK"), "0", "dest must not remain a symlink");
+    assert.equal(kv.get("EXT_ORIGIN"), `file://${bare}`, "external repo behind symlink must not be mutated");
+    assert.equal(kv.get("c7_symdang"), "0", batchRes.stdout);
+    assert.equal(kv.get("SYMDANG_IS_LINK"), "0");
+    assert.notEqual(kv.get("c8_badsha"), "0", "checkout of nonexistent SHA must fail");
     const leftovers = readdirSync(tmp).filter((n) => n.includes("tmp-clone"));
     assert.deepEqual(leftovers, [], `must not leave tmp-clone dirs behind: ${leftovers.join(", ")}`);
-
-    // 9. sync_yugang_nodes_repo 在已有仓库升级 SHA 且 SSH 不可达时必须回退 HTTPS 成功
-    writeFileSync(join(work, "a.txt"), "v2\n");
-    assert.equal(runCmd("git", ["-C", work, "commit", "-am", "v2"], { env: gitEnv }).status, 0);
-    const sha2 = runCmd("git", ["-C", work, "rev-parse", "HEAD"], { env: gitEnv }).stdout.trim();
-    assert.equal(runCmd("git", ["-C", work, "push", "origin", "HEAD:refs/heads/main"], { env: gitEnv }).status, 0);
-    const ynDest = join(tmp, "yn_dest");
-    const callYn = (sshUrl: string, httpsUrl: string, sha: string) =>
-      runCmd(
-        "bash",
-        ["-c", `source "${SETUP_SH}"; sync_yugang_nodes_repo "$1" "$2" "$3" "$4"`, "_", sshUrl, httpsUrl, ynDest, sha],
-        { env: { ...gitEnv, YUGANG_NODES_REPO: "" } },
-      );
-    assert.equal(callYn(`file://${join(tmp, "no-such-ssh.git")}`, `file://${bare}`, sha1).status, 0);
-    const rYnUpgrade = callYn(`file://${join(tmp, "no-such-ssh.git")}`, `file://${bare}`, sha2);
-    assert.equal(rYnUpgrade.status, 0, rYnUpgrade.stderr + rYnUpgrade.stdout);
-    assert.equal(runCmd("git", ["-C", ynDest, "rev-parse", "HEAD"]).stdout.trim(), sha2);
+    assert.equal(kv.get("c9_yn1"), "0", batchRes.stdout);
+    assert.equal(kv.get("c9_yn2"), "0", batchRes.stdout);
+    assert.equal(kv.get("YN_HEAD"), kv.get("SHA2"));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -1043,19 +1126,28 @@ test("manifest_tool.py 回归守卫：相对模型路径绝对化、verify-offli
     assert.ok(addr && typeof addr === "object");
     const baseUrl = `http://127.0.0.1:${addr.port}`;
     try {
-      const rMissingDir = await runCmdAsync(PYTHON_BIN, [
-        MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", join(tmp, "nope"),
-      ]);
+      const batchPy = [
+        "import contextlib, io, json, sys",
+        `sys.path.insert(0, ${JSON.stringify(MANIFEST_TOOL_DIR)})`,
+        "import manifest_tool",
+        "results = []",
+        "for argv in json.loads(sys.argv[1]):",
+        "  out, err = io.StringIO(), io.StringIO()",
+        "  with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):",
+        "    rc = manifest_tool.main(argv)",
+        "  results.append({'status': rc, 'stdout': out.getvalue(), 'stderr': err.getvalue()})",
+        "print(json.dumps(results))",
+      ].join("\n");
+      const batchArgs = [
+        ["verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", join(tmp, "nope")],
+        ["verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", emptyTags],
+        ["verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", specialTags],
+      ];
+      const batchRes = await runCmdAsync(PYTHON_BIN, ["-c", batchPy, JSON.stringify(batchArgs)]);
+      assert.equal(batchRes.status, 0, batchRes.stderr + batchRes.stdout);
+      const [rMissingDir, rEmptyDir, rSpecial] = JSON.parse(batchRes.stdout) as Array<{ status: number; stdout: string; stderr: string }>;
       assert.notEqual(rMissingDir.status, 0, "missing --tags-dir must fail closed");
-
-      const rEmptyDir = await runCmdAsync(PYTHON_BIN, [
-        MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", emptyTags,
-      ]);
       assert.notEqual(rEmptyDir.status, 0, "empty --tags-dir must fail closed");
-
-      const rSpecial = await runCmdAsync(PYTHON_BIN, [
-        MANIFEST_TOOL, "verify-online", "--manifest", MANIFEST_PATH, "--url", baseUrl, "--tags-dir", specialTags,
-      ]);
       assert.notEqual(rSpecial.status, 0, "missing alt'v2.safetensors from structured loras must fail");
       assert.ok(rSpecial.stderr.includes("alt'v2.safetensors"), rSpecial.stderr);
     } finally {

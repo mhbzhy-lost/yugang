@@ -68,8 +68,56 @@ const VALID_KINDS = new Set<SlangKind>(["slang", "entity_trope", "template", "ev
 const VALID_VOLATILITY = new Set<SlangVolatility>(["evergreen", "seasonal", "ephemeral"]);
 const VALID_SOURCE_KINDS = new Set<SlangSourceKind>(["seed", "wiki", "hotlist", "web_feedback", "manual"]);
 
-function printHelp(): void {
-  console.log(`用法：npm run slang -- <命令> [选项]
+export interface SlangCliContext {
+  readonly paths: {
+    readonly repoRoot: string;
+    readonly dataHome: string;
+    readonly slangDbPath: string;
+    readonly syncLogPath: string;
+    readonly promptRoot: string;
+  };
+  readonly env?: NodeJS.ProcessEnv;
+  readonly stdout?: (line: string) => void;
+  readonly stderr?: (line: string) => void;
+}
+
+interface ResolvedSlangCliContext {
+  readonly paths: SlangCliContext["paths"];
+  readonly env: NodeJS.ProcessEnv;
+  readonly stdout: (line: string) => void;
+  readonly stderr: (line: string) => void;
+}
+
+function resolveSlangCliContext(ctx?: Partial<SlangCliContext>): ResolvedSlangCliContext {
+  return {
+    paths: ctx?.paths ?? {
+      repoRoot: REPO_ROOT,
+      dataHome: DATA_HOME,
+      slangDbPath: SLANG_DB_PATH,
+      syncLogPath: SLANG_SYNC_LOG_PATH,
+      promptRoot: PROMPT_ROOT,
+    },
+    env: ctx?.env ?? process.env,
+    stdout: ctx?.stdout ?? ((line) => console.log(line)),
+    stderr: ctx?.stderr ?? ((line) => console.error(line)),
+  };
+}
+
+function loadModelsForCtx(ctx: ResolvedSlangCliContext) {
+  return loadFishModels({
+    modelsPath: join(ctx.paths.repoRoot, "config", "models.json"),
+    credentialsPath: join(ctx.paths.repoRoot, "config", "auth.json"),
+  });
+}
+
+function loadConfigForCtx(ctx: ResolvedSlangCliContext) {
+  return loadFishConfig({
+    path: join(ctx.paths.repoRoot, "fish.config.json"),
+  });
+}
+
+function printHelp(ctx: ResolvedSlangCliContext): void {
+  ctx.stdout(`用法：npm run slang -- <命令> [选项]
 
 命令：
   --probe                                探测 models.embedding (dashscope) 连通性（脱敏零 key）
@@ -116,9 +164,11 @@ function buildEntryViewTexts(entry: SlangEntryInput): [string, string, string] {
   return [entityAlias || entry.canonicalName, association || entry.canonicalName, meaning || entry.canonicalName];
 }
 
-function tryCreateEmbedder(): { embedder?: EmbeddingClient; config?: EmbeddingModelConfig; note?: string } {
+function tryCreateEmbedder(
+  ctx: ResolvedSlangCliContext,
+): { embedder?: EmbeddingClient; config?: EmbeddingModelConfig; note?: string } {
   try {
-    const selection = loadFishModels();
+    const selection = loadModelsForCtx(ctx);
     if (!selection.embedding) {
       return { note: "models.json 未配置 models.embedding" };
     }
@@ -203,40 +253,40 @@ function validateSeedEntries(raw: unknown, filePath: string): SlangEntryInput[] 
   });
 }
 
-async function cmdProbe(): Promise<number> {
+async function cmdProbe(ctx: ResolvedSlangCliContext): Promise<number> {
   let embCfg: EmbeddingModelConfig | undefined;
   try {
-    embCfg = loadFishModels().embedding;
+    embCfg = loadModelsForCtx(ctx).embedding;
   } catch (err) {
-    console.error(`探测失败：${err instanceof Error ? err.message : String(err)}`);
+    ctx.stderr(`探测失败：${err instanceof Error ? err.message : String(err)}`);
     return 1;
   }
   if (!embCfg) {
-    console.error("探测失败：config/models.json 未配置 models.embedding 角色");
+    ctx.stderr("探测失败：config/models.json 未配置 models.embedding 角色");
     return 1;
   }
   const client = createEmbeddingClient(embCfg);
   const res = await client.probe();
-  console.log(`provider: ${embCfg.provider}`);
-  console.log(`model: ${embCfg.modelId}`);
-  console.log(`configuredDimensions: ${embCfg.dimensions}`);
+  ctx.stdout(`provider: ${embCfg.provider}`);
+  ctx.stdout(`model: ${embCfg.modelId}`);
+  ctx.stdout(`configuredDimensions: ${embCfg.dimensions}`);
   if (res.ok) {
-    console.log(`status: ok`);
-    console.log(`dimensions: ${res.dimensions}`);
-    console.log(`latencyMs: ${res.latencyMs}`);
+    ctx.stdout(`status: ok`);
+    ctx.stdout(`dimensions: ${res.dimensions}`);
+    ctx.stdout(`latencyMs: ${res.latencyMs}`);
     return 0;
   }
-  console.log(`status: fail`);
-  console.error(`reason: ${res.reason}`);
+  ctx.stdout(`status: fail`);
+  ctx.stderr(`reason: ${res.reason}`);
   return 1;
 }
 
-async function cmdSeed(args: readonly string[]): Promise<number> {
+async function cmdSeed(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const noEmbed = args.includes("--no-embed");
   const customPath = flagValue(args, "--seed");
-  const seedPath = customPath ? resolve(customPath) : join(REPO_ROOT, "config", "slang-seed.json");
+  const seedPath = customPath ? resolve(customPath) : join(ctx.paths.repoRoot, "config", "slang-seed.json");
   if (!existsSync(seedPath)) {
-    console.error(`找不到种子文件：${seedPath}`);
+    ctx.stderr(`找不到种子文件：${seedPath}`);
     return 1;
   }
 
@@ -246,9 +296,9 @@ async function cmdSeed(args: readonly string[]): Promise<number> {
   let vectorsByIndex: (Partial<Record<SlangVectorView, Float32Array>> | undefined)[] | undefined;
   let usedEmbedder: EmbeddingClient | undefined;
   if (!noEmbed) {
-    const loaded = tryCreateEmbedder();
+    const loaded = tryCreateEmbedder(ctx);
     if (!loaded.embedder) {
-      console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
+      ctx.stderr(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
     } else {
       usedEmbedder = loaded.embedder;
       const flatTexts: string[] = [];
@@ -266,12 +316,12 @@ async function cmdSeed(args: readonly string[]): Promise<number> {
         }
       } catch (err) {
         const reason = err instanceof EmbeddingUnavailableError ? `${err.reason}: ${err.message}` : "向量请求失败";
-        console.warn(`[slang] 向量批量计算失败（${reason}），降级为纯词面导入`);
+        ctx.stderr(`[slang] 向量批量计算失败（${reason}），降级为纯词面导入`);
       }
     }
   }
 
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   let inserted = 0;
   let updated = 0;
   let vectorized = 0;
@@ -290,17 +340,17 @@ async function cmdSeed(args: readonly string[]): Promise<number> {
       store.setMeta("embedding_dim", String(usedEmbedder.dimensions));
     }
     const stats = store.stats();
-    console.log(
+    ctx.stdout(
       `种子导入完成：共 ${entries.length} 条（新增 ${inserted} / 更新 ${updated} / 向量化 ${vectorized}），库内总计 ${stats.totalEntries} 条（vectors_rev=${stats.vectorsRev}）`,
     );
-    console.log(OPS_WRITE_HINT);
+    ctx.stdout(OPS_WRITE_HINT);
     return 0;
   } finally {
     store.close();
   }
 }
 
-async function cmdSearch(args: readonly string[]): Promise<number> {
+async function cmdSearch(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const query = (flagValue(args, "--search") ?? "").trim();
   const entities = splitCsv(flagValue(args, "--entities"));
   const clues = splitCsv(flagValue(args, "--clues"));
@@ -308,12 +358,12 @@ async function cmdSearch(args: readonly string[]): Promise<number> {
   const limit = limitRaw !== undefined ? Number(limitRaw) : undefined;
 
   if (!query && entities.length === 0 && clues.length === 0) {
-    console.error('请至少提供 --search "<query>"、--entities 或 --clues 之一');
+    ctx.stderr('请至少提供 --search "<query>"、--entities 或 --clues 之一');
     return 1;
   }
 
-  const { embedder } = tryCreateEmbedder();
-  const store = new SlangStore(SLANG_DB_PATH);
+  const { embedder } = tryCreateEmbedder(ctx);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const res = await retrieveSlang(store, embedder, {
       ...(query ? { query } : {}),
@@ -322,23 +372,23 @@ async function cmdSearch(args: readonly string[]): Promise<number> {
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
     });
 
-    console.log(`matchLevel: ${res.matchLevel}`);
-    console.log(`bridgeMatched: ${String(res.bridgeMatched)}`);
-    console.log(`degraded: ${String(res.degraded)}${res.degradedReason ? ` (${res.degradedReason})` : ""}`);
-    console.log(
+    ctx.stdout(`matchLevel: ${res.matchLevel}`);
+    ctx.stdout(`bridgeMatched: ${String(res.bridgeMatched)}`);
+    ctx.stdout(`degraded: ${String(res.degraded)}${res.degradedReason ? ` (${res.degradedReason})` : ""}`);
+    ctx.stdout(
       `suggestedSearchQueries: ${res.suggestedSearchQueries.length > 0 ? res.suggestedSearchQueries.join(" | ") : "(none)"}`,
     );
-    console.log(`hits (${res.hits.length}):`);
+    ctx.stdout(`hits (${res.hits.length}):`);
     res.hits.forEach((hit, idx) => {
-      console.log(
+      ctx.stdout(
         `  ${idx + 1}. ${hit.entry.canonicalName} [${hit.entry.id}] (${hit.entry.kind}) score=${hit.score.toFixed(4)}`,
       );
-      console.log(
+      ctx.stdout(
         `     entityMatched=${String(hit.entityMatched)} bridgeMatched=${String(hit.bridgeMatched)} sources=${hit.sources.join(",")}`,
       );
-      console.log(`     matchedAssociations=${hit.matchedAssociations.join(",") || "(none)"}`);
-      console.log(`     meaning: ${hit.entry.meaning}`);
-      console.log(`     usageHint: ${hit.entry.usageHint}`);
+      ctx.stdout(`     matchedAssociations=${hit.matchedAssociations.join(",") || "(none)"}`);
+      ctx.stdout(`     meaning: ${hit.entry.meaning}`);
+      ctx.stdout(`     usageHint: ${hit.entry.usageHint}`);
     });
     return 0;
   } finally {
@@ -346,11 +396,11 @@ async function cmdSearch(args: readonly string[]): Promise<number> {
   }
 }
 
-async function cmdSync(): Promise<number> {
-  const selection = loadFishModels();
-  const prompts = loadPrompts(PROMPT_ROOT);
-  const slangConfig = loadFishConfig().config.slang;
-  const usage = createUsageLedger(join(DATA_HOME, "usage"));
+async function cmdSync(ctx: ResolvedSlangCliContext): Promise<number> {
+  const selection = loadModelsForCtx(ctx);
+  const prompts = loadPrompts(ctx.paths.promptRoot);
+  const slangConfig = loadConfigForCtx(ctx).config.slang;
+  const usage = createUsageLedger(join(ctx.paths.dataHome, "usage"));
   const tokens = createEmptyTokenSummary();
   const startedAt = Date.now();
   let usageSeq = 0;
@@ -371,12 +421,12 @@ async function cmdSync(): Promise<number> {
         })
       : undefined;
 
-  const extractJson = createMainExtractJson((u) => {
+  const extractJson = createMainExtractJson(ctx, (u) => {
     addLlmUsage(tokens, u);
     usage.append("system:slang", u, Date.now(), `slang-${Date.now()}-${++usageSeq}`);
   });
 
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   let report: SlangSyncReport | undefined;
   let errorMessage: string | undefined;
   try {
@@ -387,15 +437,16 @@ async function cmdSync(): Promise<number> {
       promptTemplate: prompts.slangExtract,
       hotlistSources: slangConfig.hotlistSources,
       maxMissPerSync: slangConfig.maxMissPerSync,
+      ...(ctx.env.SIXTY_BASE_URL ? { api60sRoot: ctx.env.SIXTY_BASE_URL } : {}),
     });
-    console.log("SlangSyncReport:");
-    console.log(`  missesProcessed: ${report.missesProcessed}`);
-    console.log(`  hotlistFetched:  ${report.hotlistFetched}`);
-    console.log(`  ingested:        ${report.ingested}`);
-    console.log(`  merged:          ${report.merged}`);
-    console.log(`  rejected:        ${report.rejected}`);
-    console.log(`  archived:        ${report.archived}`);
-    console.log(OPS_WRITE_HINT);
+    ctx.stdout("SlangSyncReport:");
+    ctx.stdout(`  missesProcessed: ${report.missesProcessed}`);
+    ctx.stdout(`  hotlistFetched:  ${report.hotlistFetched}`);
+    ctx.stdout(`  ingested:        ${report.ingested}`);
+    ctx.stdout(`  merged:          ${report.merged}`);
+    ctx.stdout(`  rejected:        ${report.rejected}`);
+    ctx.stdout(`  archived:        ${report.archived}`);
+    ctx.stdout(OPS_WRITE_HINT);
     return 0;
   } catch (error) {
     errorMessage = error instanceof Error ? error.message : String(error);
@@ -418,14 +469,17 @@ async function cmdSync(): Promise<number> {
       tokens,
       ...(errorMessage !== undefined ? { error: errorMessage } : {}),
     };
-    console.log(formatSyncLogLine(record));
-    appendSlangSyncLog(SLANG_SYNC_LOG_PATH, record);
+    ctx.stdout(formatSyncLogLine(record));
+    appendSlangSyncLog(ctx.paths.syncLogPath, record);
   }
 }
 
 /** models.main 纯文本 JSON 调用器（--sync 与 --import-chime 共用；onUsage 仅 --sync 传入记账）。 */
-function createMainExtractJson(onUsage?: (usage: UsageSnapshot) => void): (prompt: string, signal?: AbortSignal) => Promise<string> {
-  const selection = loadFishModels();
+function createMainExtractJson(
+  ctx: ResolvedSlangCliContext,
+  onUsage?: (usage: UsageSnapshot) => void,
+): (prompt: string, signal?: AbortSignal) => Promise<string> {
+  const selection = loadModelsForCtx(ctx);
   const models = createFishModels(selection.main);
   assertModelExists(models, selection.main.providerId, selection.main.modelId);
   const mainModel = models.getModel(selection.main.providerId, selection.main.modelId)!;
@@ -468,20 +522,20 @@ function positiveIntFlag(args: readonly string[], flag: string): number | undefi
   return value;
 }
 
-function printWikiImportReport(report: WikiImportReport): void {
-  console.log("WikiImportReport:");
-  console.log(`  total:         ${report.total}`);
-  console.log(`  batches:       ${report.batches}`);
-  console.log(`  ingested:      ${report.ingested}`);
-  console.log(`  merged:        ${report.merged}`);
-  console.log(`  skipped:       ${report.skipped}`);
-  console.log(`  rejected:      ${report.rejected}`);
-  console.log(`  failedBatches: ${report.failedBatches}`);
-  console.log(`  vectorized:    ${report.vectorized}`);
-  console.log(OPS_WRITE_HINT);
+function printWikiImportReport(report: WikiImportReport, ctx: ResolvedSlangCliContext): void {
+  ctx.stdout("WikiImportReport:");
+  ctx.stdout(`  total:         ${report.total}`);
+  ctx.stdout(`  batches:       ${report.batches}`);
+  ctx.stdout(`  ingested:      ${report.ingested}`);
+  ctx.stdout(`  merged:        ${report.merged}`);
+  ctx.stdout(`  skipped:       ${report.skipped}`);
+  ctx.stdout(`  rejected:      ${report.rejected}`);
+  ctx.stdout(`  failedBatches: ${report.failedBatches}`);
+  ctx.stdout(`  vectorized:    ${report.vectorized}`);
+  ctx.stdout(OPS_WRITE_HINT);
 }
 
-async function cmdImportChime(args: readonly string[]): Promise<number> {
+async function cmdImportChime(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const source = flagValue(args, "--import-chime") ?? CHIME_DEFAULT_URL;
   const skipLlm = args.includes("--skip-llm");
   const noEmbed = args.includes("--no-embed");
@@ -497,38 +551,38 @@ async function cmdImportChime(args: readonly string[]): Promise<number> {
       headers: { accept: "application/json" },
     });
     if (!res.ok) {
-      console.error(`拉取 CHIME 数据集失败：HTTP ${res.status} ${source}`);
+      ctx.stderr(`拉取 CHIME 数据集失败：HTTP ${res.status} ${source}`);
       return 1;
     }
     rawJson = await res.json();
   } else {
     const filePath = resolve(source);
     if (!existsSync(filePath)) {
-      console.error(`找不到 CHIME 数据集文件：${filePath}`);
+      ctx.stderr(`找不到 CHIME 数据集文件：${filePath}`);
       return 1;
     }
     rawJson = JSON.parse(readFileSync(filePath, "utf8"));
   }
   const dataset = parseChimeDataset(rawJson);
   if (dataset.length === 0) {
-    console.error("CHIME 数据集为空或无合法词条");
+    ctx.stderr("CHIME 数据集为空或无合法词条");
     return 1;
   }
-  console.log(`数据集就绪：${dataset.length} 条（去重后），来源 ${source}`);
+  ctx.stdout(`数据集就绪：${dataset.length} 条（去重后），来源 ${source}`);
 
-  const prompts = loadPrompts(PROMPT_ROOT);
-  const enrichBatch = skipLlm ? undefined : createMainExtractJson();
+  const prompts = loadPrompts(ctx.paths.promptRoot);
+  const enrichBatch = skipLlm ? undefined : createMainExtractJson(ctx);
   let embedder: EmbeddingClient | undefined;
   if (!noEmbed) {
-    const loaded = tryCreateEmbedder();
+    const loaded = tryCreateEmbedder(ctx);
     if (!loaded.embedder) {
-      console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
+      ctx.stderr(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
     } else {
       embedder = loaded.embedder;
     }
   }
 
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const report = await importWikiDataset({
       store,
@@ -541,16 +595,16 @@ async function cmdImportChime(args: readonly string[]): Promise<number> {
       ...(concurrency !== undefined ? { concurrency } : {}),
       force,
       skipLlm,
-      onProgress: (line) => console.log(line),
+      onProgress: (line) => ctx.stdout(line),
     });
-    printWikiImportReport(report);
+    printWikiImportReport(report, ctx);
     return 0;
   } finally {
     store.close();
   }
 }
 
-async function cmdImportMoegirl(args: readonly string[]): Promise<number> {
+async function cmdImportMoegirl(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const skipLlm = args.includes("--skip-llm");
   const noEmbed = args.includes("--no-embed");
   const force = args.includes("--force");
@@ -560,19 +614,19 @@ async function cmdImportMoegirl(args: readonly string[]): Promise<number> {
   const categories = splitCsv(flagValue(args, "--categories"));
   const api = flagValue(args, "--api");
 
-  const prompts = loadPrompts(PROMPT_ROOT);
-  const enrichBatch = skipLlm ? undefined : createMainExtractJson();
+  const prompts = loadPrompts(ctx.paths.promptRoot);
+  const enrichBatch = skipLlm ? undefined : createMainExtractJson(ctx);
   let embedder: EmbeddingClient | undefined;
   if (!noEmbed) {
-    const loaded = tryCreateEmbedder();
+    const loaded = tryCreateEmbedder(ctx);
     if (!loaded.embedder) {
-      console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
+      ctx.stderr(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面导入`);
     } else {
       embedder = loaded.embedder;
     }
   }
 
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     // 断点续传前置闸：已完整导入的标题根本不发 revisions 正文请求，保护公益镜像站
     const dataset = await fetchMoegirlDataset({
@@ -590,10 +644,10 @@ async function cmdImportMoegirl(args: readonly string[]): Promise<number> {
       },
     });
     if (dataset.length === 0) {
-      console.log("萌娘百科：无需要导入的新词条（已完整导入的标题均在拉取正文前跳过）");
+      ctx.stdout("萌娘百科：无需要导入的新词条（已完整导入的标题均在拉取正文前跳过）");
       return 0;
     }
-    console.log(`数据集就绪：${dataset.length} 条（去重与残页过滤后），来源 ${api ?? "moegirl.uk"}`);
+    ctx.stdout(`数据集就绪：${dataset.length} 条（去重与残页过滤后），来源 ${api ?? "moegirl.uk"}`);
     const report = await importWikiDataset({
       store,
       dataset,
@@ -605,45 +659,45 @@ async function cmdImportMoegirl(args: readonly string[]): Promise<number> {
       force,
       skipLlm,
       idPrefix: "moegirl",
-      onProgress: (line) => console.log(line),
+      onProgress: (line) => ctx.stdout(line),
     });
-    printWikiImportReport(report);
+    printWikiImportReport(report, ctx);
     return 0;
   } finally {
     store.close();
   }
 }
 
-function cmdStats(): number {
-  const store = new SlangStore(SLANG_DB_PATH);
+function cmdStats(ctx: ResolvedSlangCliContext): number {
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const s = store.stats();
     const coverage = s.activeEntries > 0 ? ((s.vectorizedEntries / s.activeEntries) * 100).toFixed(1) : "0.0";
-    console.log(`dbPath: ${SLANG_DB_PATH}`);
-    console.log(`totalEntries: ${s.totalEntries}`);
-    console.log(`activeEntries: ${s.activeEntries}`);
-    console.log(`archivedEntries: ${s.archivedEntries}`);
-    console.log(`vectorCoverage: ${s.vectorizedEntries}/${s.activeEntries} (${coverage}%), vectorCount=${s.vectorCount}`);
-    console.log(`vectorsRev: ${s.vectorsRev}`);
+    ctx.stdout(`dbPath: ${ctx.paths.slangDbPath}`);
+    ctx.stdout(`totalEntries: ${s.totalEntries}`);
+    ctx.stdout(`activeEntries: ${s.activeEntries}`);
+    ctx.stdout(`archivedEntries: ${s.archivedEntries}`);
+    ctx.stdout(`vectorCoverage: ${s.vectorizedEntries}/${s.activeEntries} (${coverage}%), vectorCount=${s.vectorCount}`);
+    ctx.stdout(`vectorsRev: ${s.vectorsRev}`);
     if (s.embeddingModel) {
-      console.log(`embedding: ${s.embeddingModel} (dim=${s.embeddingDim ?? "?"})`);
+      ctx.stdout(`embedding: ${s.embeddingModel} (dim=${s.embeddingDim ?? "?"})`);
     }
     if (s.lastSyncAt !== undefined) {
-      console.log(`lastSyncAt: ${new Date(s.lastSyncAt).toISOString()}`);
+      ctx.stdout(`lastSyncAt: ${new Date(s.lastSyncAt).toISOString()}`);
     }
-    console.log(`missLog: pending=${s.pendingMisses}, ingested=${s.ingestedMisses}, ignored=${s.ignoredMisses}`);
+    ctx.stdout(`missLog: pending=${s.pendingMisses}, ingested=${s.ingestedMisses}, ignored=${s.ignoredMisses}`);
     if (s.topHits.length === 0) {
-      console.log("topHits: (none)");
+      ctx.stdout("topHits: (none)");
     } else {
-      console.log("topHits:");
+      ctx.stdout("topHits:");
       for (const hit of s.topHits) {
-        console.log(`  - ${hit.canonicalName} [${hit.id}] hits=${hit.hitCount}`);
+        ctx.stdout(`  - ${hit.canonicalName} [${hit.id}] hits=${hit.hitCount}`);
       }
     }
     // 最近一次同步的 token 消耗摘要（同步日志缺失/为空时静默略过）
-    const lastSync = readLastSlangSyncLog(SLANG_SYNC_LOG_PATH);
+    const lastSync = readLastSlangSyncLog(ctx.paths.syncLogPath);
     if (lastSync) {
-      console.log(
+      ctx.stdout(
         `lastSyncTokens: day=${lastSync.day} llmTotal=${lastSync.tokens.llm.total} embedTokens=${lastSync.tokens.embed.totalTokens} (trigger=${lastSync.trigger}, ok=${lastSync.ok})`,
       );
     }
@@ -653,47 +707,47 @@ function cmdStats(): number {
   }
 }
 
-function cmdReport(args: readonly string[]): number {
+function cmdReport(args: readonly string[], ctx: ResolvedSlangCliContext): number {
   const daysRaw = flagValue(args, "--days");
   let days: number | undefined;
   if (args.includes("--days") && daysRaw === undefined) {
-    console.error("--days 需要一个 1–30 的整数值");
+    ctx.stderr("--days 需要一个 1–30 的整数值");
     return 1;
   }
   if (daysRaw !== undefined) {
     days = Number(daysRaw);
     if (!Number.isInteger(days) || days < 1 || days > 30) {
-      console.error(`--days 需要 1–30 的整数，收到：${daysRaw}`);
+      ctx.stderr(`--days 需要 1–30 的整数，收到：${daysRaw}`);
       return 1;
     }
   }
   try {
     const report = buildSlangReport({
-      fishDbPath: join(DATA_HOME, "fish.db"),
-      slangDbPath: SLANG_DB_PATH,
-      syncLogPath: SLANG_SYNC_LOG_PATH,
+      fishDbPath: join(ctx.paths.dataHome, "fish.db"),
+      slangDbPath: ctx.paths.slangDbPath,
+      syncLogPath: ctx.paths.syncLogPath,
       ...(days !== undefined ? { days } : {}),
     });
     if (args.includes("--json")) {
-      console.log(JSON.stringify(report, null, 2));
+      ctx.stdout(JSON.stringify(report, null, 2));
     } else {
-      console.log(formatSlangReport(report));
+      ctx.stdout(formatSlangReport(report));
     }
     return 0;
   } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+    ctx.stderr(err instanceof Error ? err.message : String(err));
     return 1;
   }
 }
 
-async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
+async function cmdCleanBroadTags(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const dryRun = args.includes("--dry-run");
   const noEmbed = args.includes("--no-embed");
-  if (!existsSync(SLANG_DB_PATH)) {
-    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+  if (!existsSync(ctx.paths.slangDbPath)) {
+    ctx.stderr(`热梗库不存在：${ctx.paths.slangDbPath}`);
     return 1;
   }
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const entries = store.listActiveEntries();
     let removedTotal = 0;
@@ -731,9 +785,9 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
     let vectorsByIndex: (Partial<Record<SlangVectorView, Float32Array>> | undefined)[] | undefined;
     let usedEmbedder: EmbeddingClient | undefined;
     if (!dryRun && !noEmbed && changed > 0) {
-      const loaded = tryCreateEmbedder();
+      const loaded = tryCreateEmbedder(ctx);
       if (!loaded.embedder) {
-        console.warn(`[slang] 未启用向量重算（${loaded.note ?? "无可用 embedding"}），变更词条将清空旧向量防漂移`);
+        ctx.stderr(`[slang] 未启用向量重算（${loaded.note ?? "无可用 embedding"}），变更词条将清空旧向量防漂移`);
       } else {
         usedEmbedder = loaded.embedder;
         try {
@@ -747,7 +801,7 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
           }
         } catch (err) {
           const reason = err instanceof EmbeddingUnavailableError ? `${err.reason}: ${err.message}` : "向量请求失败";
-          console.warn(`[slang] 向量批量重算失败（${reason}），降级为清空旧向量防漂移`);
+          ctx.stderr(`[slang] 向量批量重算失败（${reason}），降级为清空旧向量防漂移`);
         }
       }
     }
@@ -765,25 +819,25 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
       }
     }
 
-    console.log(`泛化 tag 清理${dryRun ? "预览（--dry-run，未写库）" : "完成"}：`);
-    console.log(`  扫描条数：${entries.length}`);
-    console.log(`  变更条数：${changed}`);
-    console.log(`  清理 tag 总数：${removedTotal}`);
+    ctx.stdout(`泛化 tag 清理${dryRun ? "预览（--dry-run，未写库）" : "完成"}：`);
+    ctx.stdout(`  扫描条数：${entries.length}`);
+    ctx.stdout(`  变更条数：${changed}`);
+    ctx.stdout(`  清理 tag 总数：${removedTotal}`);
     if (samples.length > 0) {
-      console.log(`  样例（前 ${samples.length} 条）：`);
-      for (const line of samples) console.log(line);
+      ctx.stdout(`  样例（前 ${samples.length} 条）：`);
+      for (const line of samples) ctx.stdout(line);
     }
     if (!dryRun) {
       if (changed > 0) {
         if (vectorized > 0) {
-          console.log(`已重算 ${vectorized}/${changed} 条变更词条的三视图向量（未重算的旧向量已清空防漂移）；vectors_rev 已自增，容器侧零重启热刷新。`);
+          ctx.stdout(`已重算 ${vectorized}/${changed} 条变更词条的三视图向量（未重算的旧向量已清空防漂移）；vectors_rev 已自增，容器侧零重启热刷新。`);
         } else {
-          console.log("变更词条的旧向量已清空防漂移，可经 --seed / 重新导入重建；vectors_rev 已自增，容器侧零重启热刷新。");
+          ctx.stdout("变更词条的旧向量已清空防漂移，可经 --seed / 重新导入重建；vectors_rev 已自增，容器侧零重启热刷新。");
         }
       }
       const edgeStats = store.rebuildEdges();
-      console.log(`边重建：edges=${edgeStats.edges} entriesWithEdges=${edgeStats.entriesWithEdges}`);
-      if (changed > 0) console.log(OPS_WRITE_HINT);
+      ctx.stdout(`边重建：edges=${edgeStats.edges} entriesWithEdges=${edgeStats.entriesWithEdges}`);
+      if (changed > 0) ctx.stdout(OPS_WRITE_HINT);
     }
     return 0;
   } finally {
@@ -791,33 +845,33 @@ async function cmdCleanBroadTags(args: readonly string[]): Promise<number> {
   }
 }
 
-async function cmdReEnrichBroken(args: readonly string[]): Promise<number> {
+async function cmdReEnrichBroken(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const dryRun = args.includes("--dry-run");
   const noEmbed = args.includes("--no-embed");
   const limit = positiveIntFlag(args, "--limit");
   const batchSize = positiveIntFlag(args, "--batch-size");
-  if (!existsSync(SLANG_DB_PATH)) {
-    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+  if (!existsSync(ctx.paths.slangDbPath)) {
+    ctx.stderr(`热梗库不存在：${ctx.paths.slangDbPath}`);
     return 1;
   }
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const entries = store.listActiveEntries();
     const broken = entries.filter(isBrokenSlangEntry);
 
     if (dryRun) {
-      console.log("半成品词条重富化预览（--dry-run，不调 LLM、不写库）：");
-      console.log(`  扫描总数：${entries.length}`);
-      console.log(`  半成品条数：${broken.length}`);
+      ctx.stdout("半成品词条重富化预览（--dry-run，不调 LLM、不写库）：");
+      ctx.stdout(`  扫描总数：${entries.length}`);
+      ctx.stdout(`  半成品条数：${broken.length}`);
       const samples = broken.slice(0, 15);
       if (samples.length > 0) {
-        console.log(`  样例（前 ${samples.length} 条）：`);
+        ctx.stdout(`  样例（前 ${samples.length} 条）：`);
         for (const entry of samples) {
           const reasons: string[] = [];
           if (entry.entities.length === 0 && entry.associations.length === 0) reasons.push("entities/associations 全空");
           if (entry.usageHint.trim().length === 0) reasons.push("usageHint 为空");
           if (BROKEN_MEANING_NOISE_RE.test(entry.meaning)) reasons.push("meaning 含 wiki 模板噪声");
-          console.log(`  - ${entry.canonicalName} [${entry.id}]：${reasons.join("；")}`);
+          ctx.stdout(`  - ${entry.canonicalName} [${entry.id}]：${reasons.join("；")}`);
         }
       }
       return 0;
@@ -829,13 +883,13 @@ async function cmdReEnrichBroken(args: readonly string[]): Promise<number> {
     let failedBatches = 0;
     let vectorized = 0;
     if (selected.length > 0) {
-      const prompts = loadPrompts(PROMPT_ROOT);
-      const enrichBatch = createMainExtractJson();
+      const prompts = loadPrompts(ctx.paths.promptRoot);
+      const enrichBatch = createMainExtractJson(ctx);
       let embedder: EmbeddingClient | undefined;
       if (!noEmbed) {
-        const loaded = tryCreateEmbedder();
+        const loaded = tryCreateEmbedder(ctx);
         if (!loaded.embedder) {
-          console.warn(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面重富化`);
+          ctx.stderr(`[slang] 未启用向量化（${loaded.note ?? "无可用 embedding"}），将执行纯词面重富化`);
         } else {
           embedder = loaded.embedder;
         }
@@ -847,7 +901,7 @@ async function cmdReEnrichBroken(args: readonly string[]): Promise<number> {
         enrichBatch,
         ...(embedder ? { embedder } : {}),
         batchSize: batchSize ?? 10,
-        onProgress: (line) => console.log(line),
+        onProgress: (line) => ctx.stdout(line),
       });
       fixed = report.fixed;
       rejected = report.rejected;
@@ -856,62 +910,62 @@ async function cmdReEnrichBroken(args: readonly string[]): Promise<number> {
     }
 
     const edgeStats = store.rebuildEdges();
-    console.log("半成品词条重富化完成：");
-    console.log(`  scanned: ${entries.length}`);
-    console.log(`  broken: ${broken.length}`);
-    console.log(`  selected: ${selected.length}`);
-    console.log(`  fixed: ${fixed}`);
-    console.log(`  rejected: ${rejected}`);
-    console.log(`  failed: ${failedBatches}`);
-    console.log(`  vectorized: ${vectorized}`);
-    console.log(`  edges: ${edgeStats.edges}`);
-    console.log(`  entriesWithEdges: ${edgeStats.entriesWithEdges}`);
-    console.log(OPS_WRITE_HINT);
+    ctx.stdout("半成品词条重富化完成：");
+    ctx.stdout(`  scanned: ${entries.length}`);
+    ctx.stdout(`  broken: ${broken.length}`);
+    ctx.stdout(`  selected: ${selected.length}`);
+    ctx.stdout(`  fixed: ${fixed}`);
+    ctx.stdout(`  rejected: ${rejected}`);
+    ctx.stdout(`  failed: ${failedBatches}`);
+    ctx.stdout(`  vectorized: ${vectorized}`);
+    ctx.stdout(`  edges: ${edgeStats.edges}`);
+    ctx.stdout(`  entriesWithEdges: ${edgeStats.entriesWithEdges}`);
+    ctx.stdout(OPS_WRITE_HINT);
     return 0;
   } finally {
     store.close();
   }
 }
 
-function cmdRebuildEdges(): number {
-  if (!existsSync(SLANG_DB_PATH)) {
-    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+function cmdRebuildEdges(ctx: ResolvedSlangCliContext): number {
+  if (!existsSync(ctx.paths.slangDbPath)) {
+    ctx.stderr(`热梗库不存在：${ctx.paths.slangDbPath}`);
     return 1;
   }
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const res = store.rebuildEdges();
-    console.log("关联词条边重建完成：");
-    console.log(`  edges: ${res.edges}`);
-    console.log(`  entriesWithEdges: ${res.entriesWithEdges}`);
+    ctx.stdout("关联词条边重建完成：");
+    ctx.stdout(`  edges: ${res.edges}`);
+    ctx.stdout(`  entriesWithEdges: ${res.entriesWithEdges}`);
     const hubs = store.topEdgeHubs(10);
     if (hubs.length > 0) {
-      console.log("枢纽词条（边数 Top 10）：");
+      ctx.stdout("枢纽词条（边数 Top 10）：");
       for (const hub of hubs) {
-        console.log(`  - ${hub.canonicalName} [${hub.id}] edges=${hub.edgeCount}`);
+        ctx.stdout(`  - ${hub.canonicalName} [${hub.id}] edges=${hub.edgeCount}`);
       }
     }
-    console.log(OPS_WRITE_HINT);
+    ctx.stdout(OPS_WRITE_HINT);
     return 0;
   } finally {
     store.close();
   }
 }
 
-async function cmdRollback(args: readonly string[]): Promise<number> {
+async function cmdRollback(args: readonly string[], ctx: ResolvedSlangCliContext): Promise<number> {
   const entryId = flagValue(args, "--rollback")?.trim();
   if (!entryId) {
-    console.error("--rollback 需要传入 <entryId>");
+    ctx.stderr("--rollback 需要传入 <entryId>");
     return 1;
   }
-  if (!existsSync(SLANG_DB_PATH)) {
-    console.error(`热梗库不存在：${SLANG_DB_PATH}`);
+  if (!existsSync(ctx.paths.slangDbPath)) {
+    ctx.stderr(`热梗库不存在：${ctx.paths.slangDbPath}`);
     return 1;
   }
 
   // 在写事务外先读取上一版历史快照并按需计算向量，防止长事务持锁或旧向量漂移 (C4 + S11)
   let snapshot: SlangEntryInput | undefined;
-  const ro = new DatabaseSync(SLANG_DB_PATH, { readOnly: true, timeout: 5000 });
+  const ro = new DatabaseSync(ctx.paths.slangDbPath, { readOnly: true, timeout: 5000 });
   try {
     const row = ro
       .prepare("SELECT snapshot_json FROM entry_history WHERE entry_id = ? ORDER BY id DESC LIMIT 1")
@@ -922,12 +976,12 @@ async function cmdRollback(args: readonly string[]): Promise<number> {
   }
 
   if (!snapshot) {
-    console.error(`未找到词条「${entryId}」的可回滚历史快照`);
+    ctx.stderr(`未找到词条「${entryId}」的可回滚历史快照`);
     return 1;
   }
 
   let vectors: Partial<Record<SlangVectorView, Float32Array>> | undefined;
-  const { embedder } = tryCreateEmbedder();
+  const { embedder } = tryCreateEmbedder(ctx);
   if (embedder) {
     try {
       const vecs = await embedder.embedTexts(buildEntryViewTexts(snapshot));
@@ -940,94 +994,87 @@ async function cmdRollback(args: readonly string[]): Promise<number> {
       }
     } catch (err) {
       const reason = err instanceof EmbeddingUnavailableError ? `${err.reason}: ${err.message}` : "向量请求失败";
-      console.warn(`[slang] 回滚向量重算失败（${reason}），将清空旧向量防漂移`);
+      ctx.stderr(`[slang] 回滚向量重算失败（${reason}），将清空旧向量防漂移`);
     }
   }
 
-  const store = new SlangStore(SLANG_DB_PATH);
+  const store = new SlangStore(ctx.paths.slangDbPath);
   try {
     const restored = store.rollbackEntry(entryId, vectors);
     if (!restored) {
-      console.error(`未找到词条「${entryId}」的可回滚历史快照`);
+      ctx.stderr(`未找到词条「${entryId}」的可回滚历史快照`);
       return 1;
     }
     if (embedder && vectors) {
       store.setMeta("embedding_model", embedder.modelId);
       store.setMeta("embedding_dim", String(embedder.dimensions));
     }
-    console.log(
+    ctx.stdout(
       `已回滚词条：${restored.canonicalName} [${restored.id}]，向量状态=${vectors ? "已重算" : "已清空防漂移"}`,
     );
-    console.log(OPS_WRITE_HINT);
+    ctx.stdout(OPS_WRITE_HINT);
     return 0;
   } finally {
     store.close();
   }
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  if (args.includes("--help") || args.includes("-h")) {
-    printHelp();
-    process.exit(0);
-  }
+export async function runSlangCli(
+  argv: readonly string[],
+  ctx?: Partial<SlangCliContext>,
+): Promise<number> {
+  const resolved = resolveSlangCliContext(ctx);
+  try {
+    if (argv.includes("--help") || argv.includes("-h")) {
+      printHelp(resolved);
+      return 0;
+    }
 
-  const modes = (
-    ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--report", "--clean-broad-tags", "--re-enrich-broken", "--rebuild-edges", "--rollback"] as const
-  ).filter((m) => args.includes(m));
-  if (modes.length === 0) {
-    printHelp();
-    process.exit(1);
-  }
-  if (modes.length > 1) {
-    console.error(`以下子命令互斥，一次只能执行一个：${modes.join(" ")}`);
-    process.exit(1);
-  }
+    const modes = (
+      ["--probe", "--seed", "--search", "--sync", "--import-chime", "--import-moegirl", "--stats", "--report", "--clean-broad-tags", "--re-enrich-broken", "--rebuild-edges", "--rollback"] as const
+    ).filter((m) => argv.includes(m));
+    if (modes.length === 0) {
+      printHelp(resolved);
+      return 1;
+    }
+    if (modes.length > 1) {
+      resolved.stderr(`以下子命令互斥，一次只能执行一个：${modes.join(" ")}`);
+      return 1;
+    }
 
-  const mode = modes[0]!;
-  let code = 1;
-  switch (mode) {
-    case "--probe":
-      code = await cmdProbe();
-      break;
-    case "--seed":
-      code = await cmdSeed(args);
-      break;
-    case "--search":
-      code = await cmdSearch(args);
-      break;
-    case "--sync":
-      code = await cmdSync();
-      break;
-    case "--import-chime":
-      code = await cmdImportChime(args);
-      break;
-    case "--import-moegirl":
-      code = await cmdImportMoegirl(args);
-      break;
-    case "--stats":
-      code = cmdStats();
-      break;
-    case "--report":
-      code = cmdReport(args);
-      break;
-    case "--clean-broad-tags":
-      code = await cmdCleanBroadTags(args);
-      break;
-    case "--re-enrich-broken":
-      code = await cmdReEnrichBroken(args);
-      break;
-    case "--rebuild-edges":
-      code = cmdRebuildEdges();
-      break;
-    case "--rollback":
-      code = await cmdRollback(args);
-      break;
+    const mode = modes[0]!;
+    switch (mode) {
+      case "--probe":
+        return await cmdProbe(resolved);
+      case "--seed":
+        return await cmdSeed(argv, resolved);
+      case "--search":
+        return await cmdSearch(argv, resolved);
+      case "--sync":
+        return await cmdSync(resolved);
+      case "--import-chime":
+        return await cmdImportChime(argv, resolved);
+      case "--import-moegirl":
+        return await cmdImportMoegirl(argv, resolved);
+      case "--stats":
+        return cmdStats(resolved);
+      case "--report":
+        return cmdReport(argv, resolved);
+      case "--clean-broad-tags":
+        return await cmdCleanBroadTags(argv, resolved);
+      case "--re-enrich-broken":
+        return await cmdReEnrichBroken(argv, resolved);
+      case "--rebuild-edges":
+        return cmdRebuildEdges(resolved);
+      case "--rollback":
+        return await cmdRollback(argv, resolved);
+    }
+  } catch (err) {
+    resolved.stderr(`slang CLI 执行失败：${err instanceof Error ? err.message : String(err)}`);
+    return 1;
   }
-  process.exit(code);
 }
 
-main().catch((err) => {
-  console.error(`slang CLI 执行失败：${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+if (import.meta.main) {
+  process.exitCode = await runSlangCli(process.argv.slice(2));
+}

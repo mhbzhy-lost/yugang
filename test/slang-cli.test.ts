@@ -1,12 +1,13 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { runSlangCli as runSlangCliInProcess, type SlangCliContext } from "../scripts/slang.ts";
 import { l2Normalize } from "../src/slang/embed.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangEntryInput } from "../src/slang/types.ts";
@@ -16,8 +17,15 @@ const CLI_PATH = join(ROOT, "scripts", "slang.ts");
 const SEED_PATH = join(ROOT, "config", "slang-seed.json");
 const PKG_PATH = join(ROOT, "package.json");
 
+const ROOT_SLANG_DB = join(ROOT, "var", "slang.db");
+const ROOT_SLANG_DB_BEFORE = existsSync(ROOT_SLANG_DB) ? statSync(ROOT_SLANG_DB).mtimeMs : undefined;
+
 const WORK = mkdtempSync(join(tmpdir(), "yg-slang-cli-"));
-after(() => rmSync(WORK, { recursive: true, force: true }));
+after(() => {
+  const afterMtime = existsSync(ROOT_SLANG_DB) ? statSync(ROOT_SLANG_DB).mtimeMs : undefined;
+  assert.equal(afterMtime, ROOT_SLANG_DB_BEFORE, "测试不得创建或改写仓库根 var/slang.db");
+  rmSync(WORK, { recursive: true, force: true });
+});
 
 const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 const ZERO_WIDTH_RE = /[\u00AD\u200B\u200C\u200D\u2060\uFEFF]/;
@@ -31,63 +39,40 @@ function codepointLength(text: string): number {
   return [...text].length;
 }
 
-function runSlangCli(
-  args: string[],
-  envOverrides: Record<string, string | undefined> = {},
-): { status: number | null; stdout: string; stderr: string } {
+function buildSlangContext(
+  envOverrides: Record<string, string | undefined>,
+  outLines: string[],
+  errLines: string[],
+): SlangCliContext {
+  const repoRoot = envOverrides.YUGANG_ROOT ?? ROOT;
+  const dataHome = envOverrides.YUGANG_HOME ?? join(repoRoot, "var");
+  const slangDbPath = envOverrides.SLANG_DB_PATH ?? join(dataHome, "slang.db");
+  const syncLogPath = envOverrides.SLANG_SYNC_LOG_PATH ?? join(dataHome, "slang-sync.jsonl");
+  const promptRoot = envOverrides.PROMPT_ROOT ?? join(repoRoot, "prompt");
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [k, v] of Object.entries(envOverrides)) {
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
-  const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
-    cwd: ROOT,
+  return {
+    paths: { repoRoot, dataHome, slangDbPath, syncLogPath, promptRoot },
     env,
-    encoding: "utf8",
-    timeout: 30_000,
-  });
-  return { status: res.status, stdout: res.stdout, stderr: res.stderr };
+    stdout: (line) => outLines.push(line),
+    stderr: (line) => errLines.push(line),
+  };
 }
 
-function runSlangCliAsync(
+async function runSlangCli(
   args: string[],
   envOverrides: Record<string, string | undefined> = {},
-): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const [k, v] of Object.entries(envOverrides)) {
-    if (v === undefined) delete env[k];
-    else env[k] = v;
-  }
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_PATH, ...args], {
-      cwd: ROOT,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`CLI timed out: ${args.join(" ")}`));
-    }, 30_000);
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ status: code, stdout, stderr });
-    });
-  });
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  const outLines: string[] = [];
+  const errLines: string[] = [];
+  const status = await runSlangCliInProcess(args, buildSlangContext(envOverrides, outLines, errLines));
+  return { status, stdout: outLines.join("\n"), stderr: errLines.join("\n") };
 }
+
+const runSlangCliAsync = runSlangCli;
 
 test("package.json 登记 slang 脚本且 engines.node >= 22.13", () => {
   const pkg = JSON.parse(readFileSync(PKG_PATH, "utf8")) as {
@@ -191,10 +176,10 @@ test("config/slang-seed.json 未被 gitignore、合法且含 >= 60 条完整实�
   }
 });
 
-test("子进程 CLI：--seed --no-embed 幂等、--stats 准确、--search 命中朝鲜太阳梗 high、--rollback 恢复快照", () => {
+test("子进程 CLI：--seed --no-embed 幂等、--stats 准确、--search 命中朝鲜太阳梗 high、--rollback 恢复快照", async () => {
   const dbPath = join(WORK, "cli-basic.db");
 
-  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  const helpRes = await runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
   assert.equal(helpRes.status, 0);
   assert.match(helpRes.stdout, /--probe/);
   assert.match(helpRes.stdout, /--seed/);
@@ -203,34 +188,30 @@ test("子进程 CLI：--seed --no-embed 幂等、--stats 准确、--search 命�
   assert.match(helpRes.stdout, /--stats/);
   assert.match(helpRes.stdout, /--rollback/);
 
-  const seed1 = runSlangCli(["--seed", "--no-embed"], { SLANG_DB_PATH: dbPath });
+  const seed1 = await runSlangCli(["--seed", "--no-embed"], { SLANG_DB_PATH: dbPath });
   assert.equal(seed1.status, 0, seed1.stderr);
   assert.match(seed1.stdout, /docker compose exec fish node scripts\/slang\.ts/);
   assert.match(seed1.stdout, /meta\.vectors_rev/);
 
-  const seed2 = runSlangCli(["--seed", "--no-embed"], { SLANG_DB_PATH: dbPath });
+  const seed2 = await runSlangCli(["--seed", "--no-embed"], { SLANG_DB_PATH: dbPath });
   assert.equal(seed2.status, 0, seed2.stderr);
 
   const seedEntries = JSON.parse(readFileSync(SEED_PATH, "utf8")) as SlangEntryInput[];
-  const statsRes = runSlangCli(["--stats"], { SLANG_DB_PATH: dbPath });
+  const statsRes = await runSlangCli(["--stats"], { SLANG_DB_PATH: dbPath });
   assert.equal(statsRes.status, 0, statsRes.stderr);
   assert.ok(statsRes.stdout.includes(String(seedEntries.length)), `stats 应包含总数 ${seedEntries.length}:\n${statsRes.stdout}`);
 
-  const searchOut = execFileSync(
-    process.execPath,
-    [CLI_PATH, "--search", "金正恩访华 华北普遍升温", "--entities", "金正恩", "--clues", "访华,升温"],
-    {
-      cwd: ROOT,
-      env: { ...process.env, SLANG_DB_PATH: dbPath },
-      encoding: "utf8",
-      timeout: 30_000,
-    },
+  const searchRes = await runSlangCli(
+    ["--search", "金正恩访华 华北普遍升温", "--entities", "金正恩", "--clues", "访华,升温"],
+    { SLANG_DB_PATH: dbPath },
   );
+  assert.equal(searchRes.status, 0, searchRes.stderr);
+  const searchOut = searchRes.stdout;
   assert.match(searchOut, /朝鲜太阳梗/);
   assert.match(searchOut, /matchLevel:\s*high/);
   assert.match(searchOut, /bridgeMatched:\s*true/);
 
-  // 制造一条修改历史并通过子进程 --rollback 回滚
+  // 制造一条修改历史并通过 --rollback 回滚
   const store = new SlangStore(dbPath);
   const original = store.findByCanonicalName("朝鲜太阳梗")!;
   store.upsertEntry(
@@ -247,7 +228,7 @@ test("子进程 CLI：--seed --no-embed 幂等、--stats 准确、--search 命�
   );
   store.close();
 
-  const rollbackRes = runSlangCli(["--rollback", original.id], { SLANG_DB_PATH: dbPath });
+  const rollbackRes = await runSlangCli(["--rollback", original.id], { SLANG_DB_PATH: dbPath });
   assert.equal(rollbackRes.status, 0, rollbackRes.stderr);
   assert.match(rollbackRes.stdout, /docker compose exec fish node scripts\/slang\.ts/);
 
@@ -469,7 +450,7 @@ test("子进程 CLI：--probe、--seed（带向量）、--sync 与 --rollback（
   }
 });
 
-test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 子进程导入与断点续传", () => {
+test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 进程内导入与断点续传", async () => {
   const dbPath = join(WORK, "cli-chime.db");
   const dataPath = join(WORK, "chime-mini.json");
   writeFileSync(
@@ -482,11 +463,11 @@ test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 子进程导入�
     "utf8",
   );
 
-  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  const helpRes = await runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
   assert.equal(helpRes.status, 0);
   assert.match(helpRes.stdout, /--import-chime/);
 
-  const res = runSlangCli(["--import-chime", dataPath, "--no-embed", "--skip-llm"], {
+  const res = await runSlangCli(["--import-chime", dataPath, "--no-embed", "--skip-llm"], {
     SLANG_DB_PATH: dbPath,
   });
   assert.equal(res.status, 0, res.stderr);
@@ -509,7 +490,7 @@ test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 子进程导入�
   }
 
   // 再次运行：--no-embed 下已有 wiki 条目视为完整，秒级断点续传全部跳过
-  const rerun = runSlangCli(["--import-chime", dataPath, "--no-embed", "--skip-llm"], {
+  const rerun = await runSlangCli(["--import-chime", dataPath, "--no-embed", "--skip-llm"], {
     SLANG_DB_PATH: dbPath,
   });
   assert.equal(rerun.status, 0, rerun.stderr);
@@ -517,7 +498,7 @@ test("CLI --import-chime: 本地数据集 --no-embed --skip-llm 子进程导入�
   assert.match(rerun.stdout, /ingested:\s+0/);
 });
 
-test("子进程 CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 --dry-run 才真正清洗", () => {
+test("CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 --dry-run 才真正清洗", async () => {
   const dbPath = join(WORK, "cli-clean-broad.db");
   const store = new SlangStore(dbPath);
   store.upsertEntry({
@@ -550,11 +531,11 @@ test("子进程 CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 -
   });
   store.close();
 
-  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  const helpRes = await runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
   assert.equal(helpRes.status, 0);
   assert.match(helpRes.stdout, /--clean-broad-tags/);
 
-  const dry = runSlangCli(["--clean-broad-tags", "--dry-run"], { SLANG_DB_PATH: dbPath });
+  const dry = await runSlangCli(["--clean-broad-tags", "--dry-run"], { SLANG_DB_PATH: dbPath });
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /--dry-run，未写库/);
   assert.match(dry.stdout, /扫描条数：2/);
@@ -569,7 +550,7 @@ test("子进程 CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 -
     afterDry.close();
   }
 
-  const wet = runSlangCli(["--clean-broad-tags"], { SLANG_DB_PATH: dbPath });
+  const wet = await runSlangCli(["--clean-broad-tags"], { SLANG_DB_PATH: dbPath });
   assert.equal(wet.status, 0, wet.stderr);
   assert.match(wet.stdout, /变更条数：1/);
   const after = new SlangStore(dbPath);
@@ -584,7 +565,7 @@ test("子进程 CLI：--clean-broad-tags --dry-run 只预览不写库，去掉 -
   }
 });
 
-test("子进程 CLI：--rebuild-edges 建边并输出枢纽词条样例", () => {
+test("CLI：--rebuild-edges 建边并输出枢纽词条样例", async () => {
   const dbPath = join(WORK, "cli-edges.db");
   const store = new SlangStore(dbPath);
   store.upsertEntry({
@@ -617,12 +598,12 @@ test("子进程 CLI：--rebuild-edges 建边并输出枢纽词条样例", () => 
   });
   store.close();
 
-  const helpRes = runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
+  const helpRes = await runSlangCli(["--help"], { SLANG_DB_PATH: dbPath });
   assert.equal(helpRes.status, 0);
   assert.match(helpRes.stdout, /--rebuild-edges/);
   assert.match(helpRes.stdout, /--re-enrich-broken/);
 
-  const res = runSlangCli(["--rebuild-edges"], { SLANG_DB_PATH: dbPath });
+  const res = await runSlangCli(["--rebuild-edges"], { SLANG_DB_PATH: dbPath });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /edges:\s*2/);
   assert.match(res.stdout, /entriesWithEdges:\s*2/);
@@ -639,7 +620,7 @@ test("子进程 CLI：--rebuild-edges 建边并输出枢纽词条样例", () => 
   }
 });
 
-test("子进程 CLI：--clean-broad-tags --no-embed 清 tag、清旧向量、保命中计数并重建边", () => {
+test("CLI：--clean-broad-tags --no-embed 清 tag、清旧向量、保命中计数并重建边", async () => {
   const dbPath = join(WORK, "cli-clean-noembed.db");
   const store = new SlangStore(dbPath);
   store.upsertEntry(
@@ -683,7 +664,7 @@ test("子进程 CLI：--clean-broad-tags --no-embed 清 tag、清旧向量、保
   assert.equal(store.hasVectors("dirty-entry"), true);
   store.close();
 
-  const res = runSlangCli(["--clean-broad-tags", "--no-embed"], { SLANG_DB_PATH: dbPath });
+  const res = await runSlangCli(["--clean-broad-tags", "--no-embed"], { SLANG_DB_PATH: dbPath });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /变更条数：1/);
   assert.match(res.stdout, /清理 tag 总数：5/);
@@ -708,7 +689,7 @@ test("子进程 CLI：--clean-broad-tags --no-embed 清 tag、清旧向量、保
   }
 });
 
-test("子进程 CLI：--re-enrich-broken --dry-run 只扫描不调 LLM 不写库", () => {
+test("CLI：--re-enrich-broken --dry-run 只扫描不调 LLM 不写库", async () => {
   const dbPath = join(WORK, "cli-re-enrich-dry.db");
   const base = {
     kind: "slang" as const,
@@ -748,7 +729,7 @@ test("子进程 CLI：--re-enrich-broken --dry-run 只扫描不调 LLM 不写库
   });
   store.close();
 
-  const res = runSlangCli(["--re-enrich-broken", "--dry-run"], { SLANG_DB_PATH: dbPath });
+  const res = await runSlangCli(["--re-enrich-broken", "--dry-run"], { SLANG_DB_PATH: dbPath });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /--dry-run，不调 LLM、不写库/);
   assert.match(res.stdout, /扫描总数：3/);
@@ -809,11 +790,11 @@ function buildReportFixture(name: string): { home: string; slangDbPath: string; 
   return { home, slangDbPath, fishDbPath };
 }
 
-test("--report --json 输出结构化报表且不改任何 DB 文件", () => {
+test("--report --json 输出结构化报表且不改任何 DB 文件", async () => {
   const { home, slangDbPath, fishDbPath } = buildReportFixture("report-json");
   const fishBefore = readFileSync(fishDbPath);
   const slangBefore = readFileSync(slangDbPath);
-  const res = runSlangCli(["--report", "--json"], {
+  const res = await runSlangCli(["--report", "--json"], {
     YUGANG_HOME: home,
     SLANG_DB_PATH: slangDbPath,
     SLANG_SYNC_LOG_PATH: join(home, "slang-sync.jsonl"),
@@ -839,14 +820,14 @@ test("--report --json 输出结构化报表且不改任何 DB 文件", () => {
   assert.deepEqual(readFileSync(slangDbPath), slangBefore, "--report 不得写 slang.db");
 });
 
-test("--report 文本报表与 --days 生效", () => {
+test("--report 文本报表与 --days 生效", async () => {
   const { home, slangDbPath } = buildReportFixture("report-text");
   const env = {
     YUGANG_HOME: home,
     SLANG_DB_PATH: slangDbPath,
     SLANG_SYNC_LOG_PATH: join(home, "slang-sync.jsonl"),
   };
-  const res = runSlangCli(["--report", "--days", "1"], env);
+  const res = await runSlangCli(["--report", "--days", "1"], env);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /热梗百科召回评估（近 1 天/);
   assert.match(res.stdout, /【词库底盘】/);
@@ -854,7 +835,7 @@ test("--report 文本报表与 --days 生效", () => {
   assert.match(res.stdout, /泰酷辣 ×1/);
 });
 
-test("--report 非法 --days 与缺库均以退出码 1 明确报错", () => {
+test("--report 非法 --days 与缺库均以退出码 1 明确报错", async () => {
   const { home, slangDbPath } = buildReportFixture("report-errors");
   const env = {
     YUGANG_HOME: home,
@@ -862,27 +843,43 @@ test("--report 非法 --days 与缺库均以退出码 1 明确报错", () => {
     SLANG_SYNC_LOG_PATH: join(home, "slang-sync.jsonl"),
   };
   for (const days of ["0", "31", "abc"]) {
-    const res = runSlangCli(["--report", "--days", days], env);
+    const res = await runSlangCli(["--report", "--days", days], env);
     assert.equal(res.status, 1, `--days ${days} 应拒绝`);
     assert.match(res.stderr, /--days/);
   }
-  const noValue = runSlangCli(["--report", "--days"], env);
+  const noValue = await runSlangCli(["--report", "--days"], env);
   assert.equal(noValue.status, 1);
   assert.match(noValue.stderr, /--days/);
 
   const emptyHome = join(WORK, "report-no-fish");
   mkdirSync(emptyHome, { recursive: true });
-  const noFish = runSlangCli(["--report"], { ...env, YUGANG_HOME: emptyHome });
+  const noFish = await runSlangCli(["--report"], { ...env, YUGANG_HOME: emptyHome });
   assert.equal(noFish.status, 1);
   assert.match(noFish.stderr, /fish\.db 不存在/);
 
-  const noSlang = runSlangCli(["--report"], { ...env, SLANG_DB_PATH: join(home, "absent-slang.db") });
+  const noSlang = await runSlangCli(["--report"], { ...env, SLANG_DB_PATH: join(home, "absent-slang.db") });
   assert.equal(noSlang.status, 1);
   assert.match(noSlang.stderr, /slang\.db 不存在/);
 });
 
-test("--help 登记 --report 子命令", () => {
-  const res = runSlangCli(["--help"]);
+test("--help 登记 --report 子命令", async () => {
+  const res = await runSlangCli(["--help"]);
   assert.equal(res.status, 0);
   assert.match(res.stdout, /--report \[--days N\] \[--json\]/);
+});
+
+test("子进程 CLI 冒烟：import.meta.main 直跑 --stats 退出码 0 且不污染宿主 var/slang.db", () => {
+  const dbPath = join(WORK, "cli-smoke.db");
+  const syncLogPath = join(WORK, "cli-smoke-sync.jsonl");
+  const res = spawnSync(process.execPath, [CLI_PATH, "--stats"], {
+    cwd: ROOT,
+    env: { ...process.env, SLANG_DB_PATH: dbPath, SLANG_SYNC_LOG_PATH: syncLogPath },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /totalEntries:\s*0/);
+  assert.ok(res.stdout.includes(dbPath), `stats 应输出隔离 dbPath:\n${res.stdout}`);
+  const afterMtime = existsSync(ROOT_SLANG_DB) ? statSync(ROOT_SLANG_DB).mtimeMs : undefined;
+  assert.equal(afterMtime, ROOT_SLANG_DB_BEFORE, "子进程冒烟不得创建或改写仓库根 var/slang.db");
 });
