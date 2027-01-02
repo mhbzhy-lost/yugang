@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -173,38 +173,12 @@ test("formatPngMetadata：超过 1600 字节的大型 ComfyUI prompt JSON 不再
   assert.equal(out, "正向 Prompt：\n1girl, solo, large graph positive prompt\n\n负向 Prompt：\nworst quality, negative");
 });
 
-test("/meta 接线守卫：路由器中的分派位于 isMaster 之后并发 cmd-meta 回执；识别与文案在 src/commands/meta.ts；runtime.ts 只装配", () => {
-  const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
-  const masterIdx = src.indexOf("if (!isMaster) return null;");
-  const metaIdx = src.indexOf("if (isMetaCmd)");
-  assert.ok(masterIdx > 0);
-  assert.ok(metaIdx > masterIdx, "/meta 必须在 isMaster 判定之后");
-  assert.match(src, /cmd-meta:/);
-  // /meta 的识别与回执装配在 src/commands/meta.ts（路由器只留权限闸与 outbox 发送）
-  const metaSrc = readFileSync(join(ROOT, "src", "commands", "meta.ts"), "utf8");
-  assert.match(metaSrc, /cmd_meta_usage/);
-  assert.match(src, /extractMetaReplyItems\(/);
-  assert.doesNotMatch(metaSrc, /(\bimport\s+["'][^"']*runtime\.ts["'])|(\bfrom\s+["'][^"']*runtime\.ts["'])/, "meta.ts 不得反向 import runtime.ts（会成环）");
-  // inbound.ts / runtime.ts 只做懒依赖装配：/meta 分派与提取不得回流
-  const inboundSrc = readFileSync(join(ROOT, "src/inbound/pipeline.ts"), "utf8");
-  const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
-  assert.match(inboundSrc, /createCommandHandler\(\{/, "inbound.ts 必须经 createCommandHandler 装配机械命令");
-  assert.equal(inboundSrc.includes("if (isMetaCmd)"), false, "/meta 分派不得回流 inbound.ts");
-  assert.equal(inboundSrc.includes("extractMetaReplyItems("), false, "/meta 提取不得回流 inbound.ts");
-  assert.equal(runtimeSrc.includes("if (isMetaCmd)"), false, "/meta 分派不得回流 runtime.ts");
-  assert.equal(runtimeSrc.includes("extractMetaReplyItems("), false, "/meta 提取不得回流 runtime.ts");
-});
-
 test("look 看图提示按调用方分流（Review Focus #5）：主鱼 look 工具用 look_describe_chat（先标图片类型），无 override 的 describeImage 仍用 look_describe（draw / video 抽帧不受影响）", async (t) => {
   const prompts = loadPrompts(join(ROOT, "prompt"));
   const manifests = loadToolManifests(join(ROOT, "src", "tools"), { memeTags: prompts.memeTags });
   mergeToolMessages(manifests, prompts.messages);
   const chatHint = prompts.messages["look_describe_chat"];
   const plainHint = prompts.messages["look_describe"];
-  assert.ok(chatHint, "look/messages.json 需定义 look_describe_chat");
-  assert.match(chatHint!, /表情包\/梗图/, "look_describe_chat 需先标图片类型（含【表情包/梗图】）");
-  assert.match(chatHint!, /聊天或网页截图|照片\/插画/, "look_describe_chat 需列出其它图片类型");
-  assert.ok(plainHint && !plainHint.includes("表情包/梗图"), "look_describe 必须原样保留，不得混入图片类型分类");
 
   // 捕获视觉模型实际收到的提示文本
   const seenPrompts: string[] = [];

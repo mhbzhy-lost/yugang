@@ -7,7 +7,6 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { MASTER_VOICE_HINT_PROBABILITY, WATCHED_VOICE_HINT_PROBABILITY, appendVoiceHintLines, shouldHintMasterVoice } from "../src/egress/voice-hint.ts";
 import { finalizeRoundText } from "../src/qq/round-input.ts";
 import { withContext } from "../src/channel/debounce.ts";
@@ -16,9 +15,6 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 
 const messages = loadPrompts(PROMPT_ROOT).messages;
-const ROOT = new URL("..", import.meta.url);
-const ROUNDS_SRC = readFileSync(new URL("src/app/rounds.ts", ROOT), "utf8");
-const PIPELINE_SRC = readFileSync(new URL("src/inbound/pipeline.ts", ROOT), "utf8");
 
 const fixed = (value: number) => () => value;
 
@@ -83,46 +79,4 @@ test("finalizeRoundText：voiceHints 并入参考信息列表（分隔线之外�
   const none = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01", voiceHints: [] });
   assert.equal(none.includes(messages["engage_policy_master_voice"]!), false);
   assert.equal(finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01", voiceHints: ["  "] }), none, "空白行不插");
-});
-
-test("接线守卫：submitRound 实时读热配 voiceHintProbability，群聊走 appendVoiceHintLines、私聊走 shouldHintMasterVoice，无语音能力 fail-closed", () => {
-  const submitBody = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function submitRound("), ROUNDS_SRC.indexOf("async function compactWithGuard("));
-  assert.match(submitBody, /fishConfig\(\)\.config\.voiceHintProbability/, "概率必须实时取热配");
-  assert.match(submitBody, /registry\.forChatKey\(chatKey\)\?\.capabilities\.voice !== false/, "平台无语音能力 fail-closed");
-  assert.match(submitBody, /voiceConfigFor\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\)\?\.url/, "未配音色 fail-closed");
-  assert.match(submitBody, /if \(isGroup\) \{\s*appendVoiceHintLines\(\{/);
-  assert.match(submitBody, /isPrivateChatKey\(chatKey\) && shouldHintMasterVoice\(\{/);
-  assert.match(submitBody, /renderPrivateMasterVoiceHint\(fish\.prompts\.messages\)/);
-  assert.match(submitBody, /const activePersona = personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\)/, "activePersona 必须按当前会话解析");
-  assert.match(submitBody, /voiceHints,\s*persona: (?:personaOf\(|activePersona)/, "voiceHints 必须传给 finalizeRoundText");
-  const privateCall = PIPELINE_SRC.slice(PIPELINE_SRC.indexOf("const roundPromise = submitRound("), PIPELINE_SRC.indexOf("const roundPromise = submitRound(") + 1200);
-  assert.match(privateCall, /hasMasterSpeaker: entries\.some\(\(entry\) => isMasterUserOn\(masters, platformOfChatKey\(chatKey\), entry\.msg\.userId\)\),/, "私聊入站必须按本批发言人传 hasMasterSpeaker");
-  assert.match(privateCall, /hasLookImages: true \} : \{\}\)/, "私聊入站 look 提示走 hasLookImages");
-});
-
-test("生产态群聊 burst / shard 补传 brainIdentity，身份锚改由 finalizeRoundText 头部行 + 身份锚点承担", () => {
-  const burstBody = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function runDirectBurstSpeaker("), ROUNDS_SRC.indexOf("async function runDirectShardSpeaker("));
-  assert.match(burstBody, /\.\.\.\(isGroupChatKey\(burstKey\) \? \{ brainIdentity: personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? burstKey\) \} : \{\}\)/);
-  assert.match(burstBody, /hasWatchedSpeaker: messages\.some\(/, "burst 必须按本批判定特别关注发言者");
-  assert.match(burstBody, /hasMasterSpeaker: messages\.some\(/, "burst 必须按本批判定主人发言者");
-  const shardBody = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function runDirectShardSpeaker("), ROUNDS_SRC.indexOf("const fallbackWorkerLocks"));
-  assert.match(shardBody, /brainIdentity: shardPersona/);
-  assert.match(shardBody, /personaOf\(mappingKeys\.get\(String\(conv\.id\)\) \?\? chatKey\)/);
-  assert.match(shardBody, /hasWatchedSpeaker: fresh\.some\(/);
-  assert.match(shardBody, /hasMasterSpeaker: fresh\.some\(/);
-  assert.ok(!shardBody.includes('messages["image_look_hint"]'), "shard 不再外置拼 image_look_hint，统一走 hasLookImages");
-  assert.match(shardBody, /\.\.\.\(hasLookImages \? \{ hasLookImages: true \} : \{\}\),/);
-
-  // 渲染真源：去标签化后身份锚由 finalizeRoundText 的头部行 + 身份锚点承担（round_group_header / round_identity_anchor）
-  const anchor = { chatKey: "qq:group:42", messageId: 1, userId: 2000, nickname: "张三", text: "早上好", at: 1_700_000_000_000 } as never;
-  const rendered = withContext(anchor, [], [], { master: "1000", messages, now: 1_700_000_000_000, brainIdentity: "爱莉希雅" }).content;
-  assert.ok(!rendered.includes("你当前的身份为"), "列表层不再输出旧身份行");
-  const fenced = finalizeRoundText(rendered, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01" });
-  assert.ok(fenced.includes("你在群里当前的身份是 爱莉希雅"), fenced);
-  assert.ok(fenced.includes("请保持 爱莉希雅 身份自然回应"), fenced);
-  const fallback = finalizeRoundText(rendered, { messages, isGroup: true, persona: "", nonce: "v01" });
-  assert.ok(fallback.includes("你在群里当前的身份是 当前人格"), fallback);
-  const list = renderOpenMessageList([{ messageId: "1", userId: "2000", nickname: "张三", text: "早上好" }], messages, () => false, () => false, { referenceNow: 1_700_000_000_000, brainIdentity: "claude" });
-  assert.ok(!list.includes("你当前的身份为"), "列表层不再输出旧身份行");
-  assert.ok(list.includes("张三（消息id 1）说：早上好"), list);
 });

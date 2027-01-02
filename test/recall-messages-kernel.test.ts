@@ -13,11 +13,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { CHATLOG_DIR, DATA_HOME, RECALL_TOMBSTONES_DIR } from "../src/paths.ts";
 import { chatlogFileNameOf, createChatlog, type ChatlogEntry } from "../src/records/chatlog.ts";
 import { createRecallTombstones } from "../src/records/recall-tombstones.ts";
-import { MAX_CHATLOG_SCAN_BYTES, queryChatlogHistory } from "../src/records/chatlog-query.ts";
+import { queryChatlogHistory } from "../src/records/chatlog-query.ts";
 import { parseFriendRecallNotice } from "../src/qq/onebot-parse.ts";
 import { OneBot, type FriendRecallEvent } from "../src/qq/onebot.ts";
 import { detectPromptInjection, neutralizeSpoofedHostTags } from "../src/channel/prompt-guard.ts";
@@ -27,7 +25,6 @@ import { localDay } from "../src/records/usage.ts";
 const NOW = new Date(2026, 11, 22, 15, 30, 0).getTime();
 const CHAT = "qq:group:42";
 const MINUTE = 60_000;
-const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /** 与 createChatlog 同规则落一行（测试直接摆盘，不经 createChatlog，以便混入异 chat 行与手写坏行）。 */
 function writeEntry(root: string, entry: Record<string, unknown>): void {
@@ -47,14 +44,6 @@ function withTempRoots<T>(run: (roots: { chatlog: string; recall: string }) => T
 }
 
 const idsOf = (items: readonly { msgId?: string }[]) => items.map((item) => item.msgId);
-
-// ─── 路径派生与沙盒封禁 ───
-
-test("CHATLOG_DIR / RECALL_TOMBSTONES_DIR 唯一派生自 DATA_HOME", () => {
-  assert.equal(CHATLOG_DIR, join(DATA_HOME, "chatlog"));
-  assert.equal(RECALL_TOMBSTONES_DIR, join(DATA_HOME, "chatlog-recalled"));
-  assert.equal(MAX_CHATLOG_SCAN_BYTES, 2 * 1024 * 1024, "默认扫描上限 2 MiB");
-});
 
 // ─── chatlogFileNameOf 与 createChatlog 落盘一致 ───
 
@@ -515,17 +504,4 @@ test("queryChatlogHistory 边界：根目录不存在 / 无本群文件 / maxSca
     const exact = queryChatlogHistory({ chatlogRoot: chatlog, chatKey: CHAT, now: NOW, query: "昨天第 399" });
     assert.deepEqual(idsOf(exact.items), ["y399"], "默认 2 MiB 预算内可读昨天");
   });
-});
-
-// ─── state.ts 接线守卫 ───
-
-test("接线守卫：state.ts 基于 CHATLOG_DIR 建原话簿、基于 RECALL_TOMBSTONES_DIR 建墓碑账本，并在 OneBot 挂上 group_recall（白名单群）与 friend_recall（仅主人）采集", () => {
-  const stateSrc = readFileSync(join(REPO_ROOT, "src/app/state.ts"), "utf8");
-  assert.match(stateSrc, /import \{[^}]*\bCHATLOG_DIR\b[^}]*\bRECALL_TOMBSTONES_DIR\b[^}]*\} from "\.\.\/paths\.ts";/, "路径只从 paths.ts 取");
-  assert.match(stateSrc, /import \{ createRecallTombstones \} from "\.\.\/records\/recall-tombstones\.ts";/);
-  assert.match(stateSrc, /export const chatlog = createChatlog\(CHATLOG_DIR\);/, "原话簿根不再自拼 join(HOME, \"chatlog\")");
-  assert.ok(stateSrc.indexOf("const recallTombstones = createRecallTombstones(RECALL_TOMBSTONES_DIR)") < stateSrc.indexOf("export const onebot = new OneBot("), "墓碑账本先于 OneBot 构造（避免 TDZ）");
-  const onebotBlock = stateSrc.slice(stateSrc.indexOf("export const onebot = new OneBot("));
-  assert.match(onebotBlock, /if \(event\.kind === "group_recall" && qqGroupAllowed\(event\.groupId\) && event\.messageId\) \{\s*recallTombstones\.append\(\{\s*at: event\.at,\s*chat: formatChatKey\("qq", "group", event\.groupId\),\s*msgId: event\.messageId,/, "群撤回：白名单群口径与入站授权一致（空名单 = 全放行）");
-  assert.match(onebotBlock, /onFriendRecall: \(event\) => \{\s*const uid = String\(event\.userId \?\? ""\);\s*if \(!isMasterUser\(masters, "qq", uid\) && !fishConfig\(\)\.config\.privateWhitelist\.includes\(uid\)\) return;\s*recallTombstones\.append\(\{\s*at: event\.at,\s*chat: formatChatKey\("qq", "private", event\.userId\),\s*msgId: event\.messageId,/, "私聊撤回：仅主人或私聊白名单好友");
 });

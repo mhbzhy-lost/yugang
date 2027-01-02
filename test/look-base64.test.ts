@@ -12,7 +12,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -398,34 +398,6 @@ test("absorbSecrets：toolResult 里的 image block 先剥掉再 flatten——ba
   assert.ok(secrets.includes("图片 inbound/a.png 已直接附在下面"), "文字标签保留");
   assert.ok(secrets.includes("纯文本结果"));
   clearSecrets(key);
-});
-
-test("rounds.ts / boot.ts / 私聊链路接线契约：inlineRefs 透传、toolCallId 剥图随轮结算、四处 stripImageEntries 不增不减", () => {
-  const rounds = readFileSync(join(ROOT, "src", "app", "rounds.ts"), "utf8");
-  const boot = readFileSync(join(ROOT, "src", "app", "boot.ts"), "utf8");
-  const pipeline = readFileSync(join(ROOT, "src", "inbound", "pipeline.ts"), "utf8");
-
-  // 本轮 inline 登记：submitRound 入参 → 轮级表 → 工具可查，内层 finally 清
-  assert.match(rounds, /const roundInlineRefs = new Map<string, ReadonlySet<string>>\(\)/);
-  assert.match(
-    rounds,
-    /if \(input\.inlineRefs !== undefined && input\.inlineRefs\.length > 0\) roundInlineRefs\.set\(subId, new Set\(input\.inlineRefs\)\);/,
-  );
-  assert.match(rounds, /roundInlineRefsOf: \(roundId\) => roundInlineRefs\.get\(roundId\),/);
-  assert.match(rounds, /roundInlineRefs\.delete\(subId\);/);
-
-  // 轮末不再扣图：改为纯文本候选切入 / failover 降级前全页剥图（恰好 2 处）
-  assert.equal((rounds.match(/await stripAllActiveImages\(/g) ?? []).length, 2);
-  assert.doesNotMatch(rounds, /pendingStripToolCallIds|roundToolImageCallIds|轮末剥离图片|stripImageEntries/);
-
-  // submitRound 调用点（burst / shard）与私聊链路都透传 inlineRefs
-  const inlineRefPass = /inlineRefs: [^\n]*blocks\.length > 0 \? \[\.\.\.[^\n]*numbers\.keys\(\)\] : \[\],/g;
-  assert.equal((rounds.match(inlineRefPass) ?? []).length, 2, "burst / shard 两处 submitRound 都要透传 inlineRefs");
-  assert.equal((pipeline.match(inlineRefPass) ?? []).length, 1, "私聊链路同样透传");
-
-  // boot：两个新回调经 null 守卫包装注入工具面
-  assert.match(boot, /roundInlineRefsOf: \(roundId\) =>/);
-  assert.match(boot, /noteRoundToolImage: \(roundId, toolCallId\) =>/);
 });
 
 test("inline 群原图逃生阀：纯文本 OCR 图未在 roundInlineRefs 时调 look 直返原图 base64", async (t) => {

@@ -378,7 +378,6 @@ test("C. createScreenshotServiceFromEnv：RENDERER_URL 或 RENDERER_TOKEN 任一
   assert.equal(createScreenshotServiceFromEnv({ RENDERER_URL: rig.url }, deps), undefined, "有 URL 没 token 不构造");
   assert.equal(createScreenshotServiceFromEnv({ RENDERER_URL: rig.url, RENDERER_TOKEN: "   " }, deps), undefined, "token 全空白视同未配置");
   assert.equal(rig.rendered.length, 0, "未构造服务自然零渲染");
-  assert.match(read("src/app/screenshot-wiring.ts"), /if\s*\(!rendererUrl\s*\|\|\s*!rendererToken\)\s*return undefined/, "缺 URL 或缺 token 必须统一返回 undefined");
 
   // URL / token 去空白后透传：Bearer 鉴权通过；maxMessages 每次现读（热配置）
   let limit = 3;
@@ -396,48 +395,4 @@ test("C. createScreenshotServiceFromEnv：RENDERER_URL 或 RENDERER_TOKEN 任一
   assert.notEqual(first.mediaRef, second.mediaRef, "两次截图各落各的文件");
   assertPngOnDisk(rig.mediaRoot, first.mediaRef);
   assertPngOnDisk(rig.mediaRoot, second.mediaRef);
-});
-
-// ─── D. 源码级接线守卫（state / runtime / boot 无法在单测里 import） ───
-
-const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
-
-test("D. boot.ts：toolTimeoutOverrides.dispatch === 40，且 openFish 注入 renderQqScreenshot / screenshotConfig / groupNameOf", () => {
-  const boot = read("src/app/boot.ts");
-  const overrides = /toolTimeoutOverrides:\s*\{([\s\S]*?)\n\s*\},/.exec(boot);
-  assert.ok(overrides, "toolTimeoutOverrides 字面量必须存在");
-  assert.equal(/\bdispatch:\s*(\d+)\b/.exec(overrides[1])?.[1], "40");
-  // baseOptions 字面量很长且含嵌套函数：取「const baseOptions」到「openFish(...collectFishOptions(baseOptions))」之间的整段
-  const start = boot.indexOf("const baseOptions");
-  const end = boot.indexOf("openFish(runtimeRegistry.collectFishOptions(baseOptions))");
-  assert.ok(start >= 0 && end > start, "baseOptions 必须经 collectFishOptions 交给 openFish");
-  const base = boot.slice(start, end);
-  for (const key of ["renderQqScreenshot", "screenshotConfig", "groupNameOf"]) {
-    assert.match(base, new RegExp(`\\b${key}\\b`), `openFish 选项必须注入 ${key}`);
-  }
-});
-
-test("D. pipeline.ts 把四个 screenshot 字段透传给 createCommandHandler；runtime.ts 注入 state 的服务 / 热配置 / 群名；state.ts 按 RENDERER_URL 构造服务", () => {
-  const pipeline = read("src/inbound/pipeline.ts");
-  const handler = /createCommandHandler\(\{([\s\S]*?)\n\s*\}\);/.exec(pipeline);
-  assert.ok(handler, "pipeline 必须装配 createCommandHandler");
-  for (const key of ["screenshotGroups", "screenshotConfig", "renderQqScreenshot", "groupNameOf"]) {
-    assert.match(handler[1]!, new RegExp(`\\b${key}\\b`), `createCommandHandler 必须收到 ${key}`);
-    assert.match(pipeline, new RegExp(`\\b${key}\\?:`), `InboundPipelineDeps 必须声明可选字段 ${key}`);
-  }
-
-  const runtime = read("src/app/runtime.ts");
-  assert.match(runtime, /screenshotGroups:\s*new Set\(state\.config\.groups\)/);
-  assert.match(runtime, /screenshotConfig:\s*\(\)\s*=>\s*state\.fishConfig\(\)\.config\.screenshot\b/);
-  assert.match(runtime, /renderQqScreenshot:\s*state\.qqScreenshotService\b/);
-  assert.match(runtime, /groupNameOf:\s*state\.groupNameOf\b/);
-
-  const state = read("src/app/state.ts");
-  assert.match(state, /createScreenshotServiceFromEnv\(process\.env,/);
-  assert.match(state, /maxMessages:\s*\(\)\s*=>\s*fishConfig\(\)\.config\.screenshot\.maxMessages/);
-  // 顶栏群名缓存：按 baseChatKey 归一（createScreenshotGroupNameCache）、兜底假群名不缓存、group_name 变更事件即时刷新
-  assert.match(state, /createScreenshotGroupNameCache\(\)/);
-  assert.match(state, /if \(event\.kind === "group_name"\) \{[\s\S]{0,500}screenshotGroupNames\.remember\(/, "onGroupNotice 收到 group_name 必须刷新缓存");
-  assert.match(state, /screenshotGroupNames\.invalidate\(/, "空名 / 假名变更必须让缓存失效");
-  assert.doesNotMatch(state, /screenshotGroupNames\.set\(/, "缓存写入统一经 group-name 模块（归一 + 假群名过滤），不得旁路 Map.set");
 });

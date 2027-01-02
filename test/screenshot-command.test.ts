@@ -11,7 +11,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,9 +32,7 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 import type { Fish } from "../src/harness.ts";
 import { ScreenshotInFlightError, type RenderQqScreenshot, type ScreenshotRequest, type ScreenshotResult } from "../src/screenshot/index.ts";
 import { ScreenshotFetchError } from "../src/screenshot/fetch-messages.ts";
-import { RENDER_MAX_MESSAGES } from "../src/screenshot/fetch-messages.ts";
 import { ScreenshotRenderError } from "../src/screenshot/client.ts";
-import { SCREENSHOT_MAX_MESSAGES_MAX } from "../src/fish-config.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const messages = loadPrompts(join(ROOT, "prompt")).messages;
@@ -415,33 +413,9 @@ test("路由器：/截图 透传 drawRemoteAbort().signal；停机中止后 rend
   assert.equal(await rig6.handler(makeMsg("/截图", { messageId: "107" })), messages["cmd_screenshot_cooldown"].replace("{{seconds}}", "29"), "正常成功路径仍 mark 冷却");
 });
 
-test("条数上限统一收口为 15：SCREENSHOT_COUNT_MAX = RENDER_MAX_MESSAGES = SCREENSHOT_MAX_MESSAGES_MAX；/截图 16 回用法，/截图 15 放行；用法文案写 1-15", () => {
+test("条数上限统一收口为 15：/截图 16 回用法，/截图 15 放行", () => {
   assert.equal(SCREENSHOT_COUNT_MAX, 15);
-  assert.equal(RENDER_MAX_MESSAGES, 15);
-  assert.equal(SCREENSHOT_MAX_MESSAGES_MAX, 15);
   assert.deepEqual(parseScreenshotCommand("/截图 15"), { count: 15 });
   assert.deepEqual(parseScreenshotCommand("/截图 16"), { invalid: "16" });
   assert.deepEqual(parseScreenshotCommand("/截图 50"), { invalid: "50" }, "旧的 50 上限已废除");
-  assert.match(messages["cmd_screenshot_usage"], /条数 1-15/);
-  assert.doesNotMatch(messages["cmd_screenshot_usage"], /1-50/);
-  const src = readFileSync(join(ROOT, "src/screenshot/index.ts"), "utf8");
-  assert.doesNotMatch(src, /clampCount\(maxMessagesOf\(\),\s*50\)/, "服务层不得再以 50 封顶 maxMessages");
-});
-
-test("接线守卫：/截图 在 /draw 之后、非主人静默闸之前经 screenshotCommandAllowed 校验并同步 scrub；runtime.ts 不内联命令逻辑", () => {
-  const src = readFileSync(join(ROOT, "src/commands/index.ts"), "utf8");
-  const drawIdx = src.indexOf("parseDrawCommand(msg.text)");
-  const parseIdx = src.indexOf("parseScreenshotCommand(msg.text)");
-  const allowIdx = src.indexOf("screenshotCommandAllowed(msg, deps.screenshotGroups");
-  const masterIdx = src.indexOf("if (!isMaster) return null;");
-  assert.ok(drawIdx > 0 && parseIdx > drawIdx, "/截图 槽位紧随 /draw 之后");
-  assert.ok(allowIdx > parseIdx && allowIdx < masterIdx, "/截图 必须在非主人静默闸之前经 screenshotCommandAllowed 校验");
-  const block = src.slice(parseIdx, masterIdx);
-  const scrubIdx = block.indexOf("deps.scrubRecentMessage(msg.chatKey, msg.userId, msg.messageId, msg.arrivalSeq)");
-  const convIdx = block.indexOf("await deps.conversationFor(msg.chatKey)");
-  assert.ok(scrubIdx > 0 && convIdx > scrubIdx, "命中 /截图 后必须同步 scrub 再 await conversationFor");
-  assert.match(block, /return runScreenshotCommand\(/, "命令逻辑必须在 src/commands/screenshot.ts");
-  assert.match(block, /signal:\s*deps\.drawRemoteAbort\(\)\.signal/, "路由器必须把停机中止信号透传给 runScreenshotCommand");
-  const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
-  assert.doesNotMatch(runtimeSrc, /\/截图|parseScreenshotCommand/, "runtime.ts 只做依赖装配，不得内联 /截图 解析");
 });

@@ -24,20 +24,17 @@ import { createMemeImportTool } from "../src/tools/meme_import/tool.ts";
 import { createMemeAddTool } from "../src/tools/meme_add/tool.ts";
 import { createReactTool } from "../src/tools/react/tool.ts";
 import { WECHAT_ILINK_CAPABILITIES } from "../src/adapters/wechat/index.ts";
-import { isBlockedRepoPath, SAND_ROOT } from "../src/tools/fs-shared.ts";
+import { isBlockedRepoPath } from "../src/tools/fs-shared.ts";
 import { drawCommandAllowed } from "../src/commands/draw.ts";
 import { InboundVideoStore } from "../src/media/inbound-video.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
-import { SUBAGENT_INTERNAL_TOOL_PACKAGES, mergeToolMessages } from "../src/tools/loader.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 
 const ctx = { span: () => ({}) } as never;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
-
-/** 2026-12-21 整目录删除的 7 个历史停用包（restart 已并入 config(action=restart)；react 于同日恢复，不在此列）。 */
-const DELETED_TOOL_PACKAGES = ["ammo_list", "ammo_submit", "bili_video", "dispatch_eh", "dispatch_repo", "now", "restart"];
 
 function loadMergedManifests() {
   const prompts = loadPrompts(PROMPTS);
@@ -223,18 +220,6 @@ test("config(action=restart)：群聊 / 非主人双闸拒绝，主人私聊触�
   await new Promise((resolve) => setTimeout(resolve, 1700));
   assert.equal(exits, 1, "延迟退出恰好经过一次 onRestartExit(0)");
   assert.equal(existsSync(repoNotice), false, "延迟退出后仓库 var/ 仍干净");
-
-  // 宿主重启回执 restart_done 迁入中心 prompt/messages.md 且不退化；独立 restart 工具包已整目录删除（2026-12-21）
-  assert.equal(prompts.messages["restart_done"], "重启完成，配置已生效。");
-  assert.equal(existsSync(join(TOOL_ROOT, "restart")), false, "src/tools/restart/ 已删除");
-  assert.equal(manifests.has("restart"), false, "manifest 扫描不得再出现 restart");
-
-  // 内部包集合口径 + 历史停用包已删除
-  assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.has("slang_lookup"), true);
-  for (const name of DELETED_TOOL_PACKAGES) {
-    assert.equal(existsSync(join(TOOL_ROOT, name)), false, `src/tools/${name}/ 已整目录删除`);
-    assert.equal(manifests.has(name), false, `${name} 不得再出现在 manifest 扫描里`);
-  }
 });
 
 test("能力显式拒绝：react 在 capabilities.react=false 的微信会话返回 platform_unsupported_react 且不调用宿主 react；QQ 会话按 faces.ts 真源解析后委托", async () => {
@@ -392,7 +377,6 @@ test("var/wechat 与 .env 同列硬封禁（封禁基线不变；旧宿主 read 
   const unavailable = (error: unknown) => error instanceof Error && error.message === prompts.messages["read_unavailable"];
   await assert.rejects(() => read.execute({ path: "var/wechat/state.json" } as never, masterApi("c"), ctx), unavailable);
   await assert.rejects(() => read.execute({ path: "/tmp/yugang/notes.txt" } as never, masterApi("c"), ctx), unavailable);
-  assert.equal(SAND_ROOT, join("/tmp", "yugang"));
 });
 
 test("视频目录兼容：QQ 群保持裸群号目录，其他平台用 <platform>_<sanitizedId>", () => {

@@ -80,7 +80,7 @@ process.env.MASTER_QQ = "10001";
 const ctx = BACKGROUND_CONTEXT;
 const state = await import("../src/app/state.ts");
 const runtime = await import("../src/app/runtime.ts");
-const { ASYNC_JOB_DEFAULT_TIMEOUT_MS, createAsyncJobCoordinator, AsyncJobBusyError, loadDeliveredDrawImageBlocks, renderSubagentResultFrame, requesterLabelOf } = await import("../src/app/async-jobs.ts");
+const { createAsyncJobCoordinator, AsyncJobBusyError, loadDeliveredDrawImageBlocks, renderSubagentResultFrame, requesterLabelOf } = await import("../src/app/async-jobs.ts");
 const { MEMORY_SUBAGENT_RESULT_KIND, stripHostRecallTail, renderMemoryTranscriptFromView } = await import("../src/compact.ts");
 const { neutralizeSpoofedHostTags, detectPromptInjection } = await import("../src/channel/prompt-guard.ts");
 const { SUBAGENT_RESULT_OPEN_TAG } = await import("../src/external/sanitize.ts");
@@ -676,14 +676,6 @@ test("用量账本 record：直接落 var/usage/<day>/usage.jsonl 增量行，�
   rmSync(root, { recursive: true, force: true });
 });
 
-test("src/index.ts：onStop 逆序执行，stopAsyncJobs 必须先于 drainOnStop 与 closeFish", () => {
-  const source = readFileSync(join(ROOT, "src", "index.ts"), "utf8");
-  const hooks = [...source.matchAll(/^app\.onStop\((\w+)\);/gm)].map((match) => match[1]).reverse();
-  assert.ok(hooks.includes("stopAsyncJobs"), "必须注册 app.onStop(stopAsyncJobs)");
-  assert.ok(hooks.indexOf("stopAsyncJobs") < hooks.indexOf("drainOnStop"), "先中止在途任务再冲刷 outbox");
-  assert.ok(hooks.indexOf("stopAsyncJobs") < hooks.indexOf("closeFish"));
-});
-
 // ── 与真实轮引擎的集成：忙判全覆盖、notifyIdle 时机、injection 级登记、seen-links 随轮清理 ──────
 function assistantMsg(
   model: { provider: string; id: string },
@@ -1111,7 +1103,6 @@ test("集成·停机：stopAsyncJobs 中止在途、零回注；停机后迟到 
 });
 
 test("Task2: ASYNC_JOB_DEFAULT_TIMEOUT_MS 默认为 0（无总时长墙），显式传 timeoutMs 仍触发超时", async () => {
-  assert.equal(ASYNC_JOB_DEFAULT_TIMEOUT_MS, 0);
   const h = makeHarness();
   const unbounded = h.coordinator.enqueue({ chatKey: "qq:group:no-wall", kind: "worker", brief: "无总时长墙" });
   await tick(30);

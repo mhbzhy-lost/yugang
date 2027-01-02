@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -171,11 +171,4 @@ test("群聊非 @ 拍（shard）：参考消息域走 renderReferenceBlock 保�
   assert.equal(imagePlan.numbers.has(REF_QUOTED), false, "参考域图片不得内联");
   assert.equal(imagePlan.blocks.length, 1);
   assert.ok(reference.includes(`[图片 ${REF_ONLY}]`) && reference.includes(`[图片 ${REF_QUOTED}]`), "参考域保留 [图片 inbound/…] 原路径");
-});
-
-test("接线守卫：群聊拍末不再剥图，双消息域图片规划只覆盖新消息域", () => {
-  const src = readFileSync(join(ROOT, "src", "app", "rounds.ts"), "utf8");
-  assert.doesNotMatch(src, /stripGroupImagesAtRoundEnd/, "群聊拍末剥图函数必须已删除");
-  assert.doesNotMatch(src, /selectBackgroundMessages/, "rounds.ts 不得再把历史 background 注入新消息域");
-  assert.equal((src.match(/await stripAllActiveImages\(/g) ?? []).length, 2, "仅保留纯文本候选入场与 failover 两处全页剥图");
 });

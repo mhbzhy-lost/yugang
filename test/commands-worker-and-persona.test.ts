@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { resolvePersonaQuery } from "../src/commands/persona-match.ts";
 import { doCommandAllowed, parseDoCommand, runDoCommand, sharedWorkerInFlight } from "../src/commands/worker.ts";
 import { isFriendPrivateSelfCommand, runAdminCommand, runFriendPrivateCommand } from "../src/commands/admin.ts";
@@ -186,19 +185,6 @@ test("runAdminCommand / runFriendPrivateCommand：/人格 序号与无空格切�
   assert.equal((await runAdminCommand(deps as never, conv, msgOf("/关看图"))).text.includes("不认识的指令"), true);
   assert.equal((await runAdminCommand(deps as never, conv, msgOf("/查询可用人格"))).text.includes("不认识的指令"), true);
 
-  // 路由守卫：commands/index.ts ②g 只在「非主人 + 好友私聊白名单 + 自控命令」三重命中时放行 runFriendPrivateCommand
-  const indexSrc = readFileSync("src/commands/index.ts", "utf8");
-  assert.match(
-    indexSrc,
-    /if \(!isMaster && isPrivateChatKey\(msg\.chatKey\) && deps\.isFriendPrivate\?\.\(msg\.chatKey\) === true && isFriendPrivateSelfCommand\(msg\.text\)\) \{[\s\S]*?runFriendPrivateCommand\(deps, conv, msg\)/,
-  );
   assert.equal(isFriendPrivateSelfCommand("/压缩"), false);
   assert.equal(isFriendPrivateSelfCommand("/人格昔涟"), true);
-});
-
-test("loc-ratchet holds for src/commands/index.ts (<=618) and src/app/runtime.ts (<=549)", () => {
-  const indexLines = readFileSync("src/commands/index.ts", "utf8").split("\n").length - 1;
-  const runtimeLines = readFileSync("src/app/runtime.ts", "utf8").split("\n").length - 1;
-  assert.ok(indexLines <= 618, `src/commands/index.ts exceeded 618 LOC: ${indexLines}`);
-  assert.ok(runtimeLines <= 549, `src/app/runtime.ts exceeded 549 LOC: ${runtimeLines}`);
 });

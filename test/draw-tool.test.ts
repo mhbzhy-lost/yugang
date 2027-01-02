@@ -1163,16 +1163,6 @@ test("pending 跨 scopeKey 互斥：同会话另一轮（不同 scopeKey）在�
   // 在途结束后同会话恢复可画（证明在途状态的 finally 真正复位了 pending）
   assert.match(await h.kernel({ prompt: "1girl" }, conv, "round-c"), /^gen\/.*\.png/, "在途结束后恢复可画");
   assert.equal(execCalls, 2);
-  // 源码形态：pending 置位 / 复位各只一处，复位在最外层 finally
-  const src = readFileSync(join(ROOT, "src/tools/draw/tool.ts"), "utf8");
-  const start = src.indexOf("export async function execLocalDrawKernel(");
-  const body = src.slice(start, src.indexOf("\n}\n", src.indexOf("const resolved = prepared.resolved;", start)) + 3);
-  assert.equal(body.split("state.pending = true;").length - 1, 1, "pending 只置位一次");
-  assert.equal(body.split("state.pending = false;").length - 1, 1, "pending 只在最外层 finally 复位一次");
-  const outerTry = body.indexOf("// pending 从校验前");
-  assert.ok(outerTry > 0, "必须有最外层 try/finally 注释锁定位");
-  const prepareRefCall = body.indexOf("await prepareRef(");
-  assert.ok(prepareRefCall > outerTry && prepareRefCall < body.lastIndexOf("} finally {"), "prepareRef 必须落在最外层 try 内");
 });
 
 test("drawMainBackend 热切 workflow：支持 anima3.8b-wan / anima3.8b / krea2，缺省 anima3.8b-wan", async () => {

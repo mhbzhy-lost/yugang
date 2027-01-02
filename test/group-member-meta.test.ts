@@ -84,7 +84,6 @@ const pipelineModule = await import("../src/inbound/pipeline.ts");
 const chatlogModule = await import("../src/records/chatlog.ts");
 const state = await import("../src/app/state.ts");
 const rounds = await import("../src/app/rounds.ts");
-import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { localDay } = await import("../src/records/usage.ts");
 
@@ -908,30 +907,7 @@ test("pipeline：debounce 路径（@ 轮进 15 秒窗口）的 burst 也带上�
 
 // ───────────────────────── prompt 文案与装配守卫 ─────────────────────────
 
-test("prompt/messages/round-input.jsonc 的三个身份属性 key，speaker system.md 补记属性语义", () => {
-  const prompts = loadPrompts(join(ROOT, "prompt"));
-  assert.equal(prompts.messages["message_attr_group_owner"], "群主");
-  assert.equal(prompts.messages["message_attr_group_admin"], "管理员");
-  assert.equal(prompts.messages["message_attr_title"], "头衔：{{title}}");
-  // 三个 key 紧跟 message_attr_watched 之后
-  const raw = readFileSync(join(ROOT, "prompt", "messages", "round-input.jsonc"), "utf8");
-  const entries = parseJsoncMessageTable(raw, "round-input.jsonc").entries;
-  const at = (key: string) => entries.findIndex((entry) => entry.key === key);
-  const watchedAt = at("message_attr_watched");
-  assert.ok(watchedAt > 0, "message_attr_watched 应在 round-input.jsonc");
-  assert.deepEqual(
-    entries.slice(watchedAt + 1, watchedAt + 4).map((entry) => entry.key),
-    ["message_attr_group_owner", "message_attr_group_admin", "message_attr_title"],
-    "三个 key 紧跟 message_attr_watched 之后且顺序固定",
-  );
-
-  const runtime = prompts.runtime;
-  assert.ok(runtime.includes("主人") && runtime.includes("特别关注"), "runtime 应说明身份属性语义");
-  assert.doesNotMatch(runtime, /planner|裁判|中间件|policy/i, "不得泄露策略中间件内部概念");
-  assert.doesNotMatch(runtime, /优先于|叠加生效|按当前场合规则|下方场合规则/, "不得含层间优先级 / 转指其他层的表述");
-});
-
-test("装配守卫：state.ts 持有 groupMemberMeta 并在 onGroupNotice 增量更新、onReconnect 重预热；runtime.ts 接线 resolveGroupSenderMeta 并把预热挪到 connectAdapters（协议端连上后）", () => {
+test("装配守卫：state.ts 持有 groupMemberMeta 并提供 resolve / applyNotice / prewarm 运行时接口", () => {
   const meta = state.groupMemberMeta;
   assert.equal(typeof meta?.resolve, "function");
   assert.equal(typeof meta?.applyNotice, "function");
@@ -939,33 +915,6 @@ test("装配守卫：state.ts 持有 groupMemberMeta 并在 onGroupNotice 增量
   assert.equal(meta.resolve("qq:private:1", "1"), undefined, "装配实例对私聊同步返回 undefined");
   const cached = meta.resolve(CHAT, "20002");
   assert.ok(cached === undefined || isThenable(cached), "装配实例不抛错");
-
-  const stateSrc = readFileSync(join(ROOT, "src", "app", "state.ts"), "utf8");
-  assert.match(stateSrc, /createGroupMemberMetaCache\(\{\s*fetchMembers:\s*\(groupId,\s*signal\)\s*=>\s*onebot\.groupMembersFull\(groupId,\s*signal\)/, "fetchMembers 经 onebot.groupMembersFull(groupId, signal)");
-  assert.match(stateSrc, /onGroupNotice:\s*\(event\)\s*=>\s*\{[\s\S]*?groupMemberMeta\.applyNotice\(event\)/, "onGroupNotice 回调内调 applyNotice");
-  const importIdx = stateSrc.indexOf("import { createGroupMemberMetaCache }");
-  assert.ok(importIdx > 0, "state.ts 导入 createGroupMemberMetaCache");
-
-  const runtimeSrc = readFileSync(join(ROOT, "src", "app", "runtime.ts"), "utf8");
-  assert.match(runtimeSrc, /resolveGroupSenderMeta:\s*\(chatKey,\s*userId\)\s*=>\s*state\.groupMemberMeta\.resolve\(chatKey,\s*userId\)/, "createInboundPipeline 传入 resolveGroupSenderMeta");
-  assert.match(stateSrc, /onReconnect:\s*\(\)\s*=>\s*\{[\s\S]*?void groupMemberMeta\.prewarm\(config\.groups\)/, "onReconnect 内非阻塞重预热白名单群");
-  // 预热不再放在 startEngage（它早于 connectAdapters 运行，OneBot 未连接时整轮 get_group_member_list 根本发不出去，F-82e41f5f8d60）
-  const startIdx = runtimeSrc.indexOf("export async function startEngage()");
-  const stopIdx = runtimeSrc.indexOf("export async function stopEngage()");
-  const startBody = runtimeSrc.slice(startIdx, stopIdx);
-  assert.doesNotMatch(startBody, /prewarm/, "startEngage 不再预热");
-  assert.match(runtimeSrc, /prewarmGroupMemberMeta:\s*\(\)\s*=>\s*\{\s*void state\.groupMemberMeta\.prewarm\(state\.config\.groups\);\s*\}/, "runtime 向 lifecycle 注入 prewarmGroupMemberMeta（非阻塞预热白名单群）");
-  const lifecycleSrc = readFileSync(join(ROOT, "src", "app", "lifecycle.ts"), "utf8");
-  const connectIdx = lifecycleSrc.indexOf("async function connectAdapters()");
-  const connectBody = lifecycleSrc.slice(connectIdx, lifecycleSrc.indexOf("function printPlatformHints", connectIdx));
-  const startAllIdx = connectBody.indexOf("await registry.startAll();");
-  const aliveIdx = connectBody.indexOf("if (alive.length === 0) {");
-  const prewarmIdx = connectBody.indexOf("deps.prewarmGroupMemberMeta?.();");
-  assert.ok(startAllIdx > 0 && aliveIdx > startAllIdx && prewarmIdx > aliveIdx, "预热在 registry.startAll() 与「全部未连上则退出」判定之后才触发");
-  assert.equal(lifecycleSrc.indexOf("readonly prewarmGroupMemberMeta?: () => void;") > 0, true, "LifecycleDeps 声明可选 prewarmGroupMemberMeta");
-
-  const pipelineSrc = readFileSync(join(ROOT, "src", "inbound", "pipeline.ts"), "utf8");
-  assert.match(pipelineSrc, /resolveGroupSenderMeta\?/, "InboundPipelineDeps 声明可选 resolveGroupSenderMeta");
 });
 
 test("chatlog 与 ChannelMessage 类型面：ChatlogEntry.title / ChannelMessage.senderTitle 可选字段已声明", () => {

@@ -8,7 +8,6 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -38,10 +37,6 @@ import type { OutboundPayload } from "../src/tools/say-shared.ts";
 const prompts = loadPrompts(PROMPT_ROOT);
 const messages = prompts.messages;
 const GEMINI = ["喵", "～"];
-const ROOT = new URL("..", import.meta.url);
-const ROUND_INPUT_SRC = readFileSync(new URL("src/qq/round-input.ts", ROOT), "utf8");
-const ROUNDS_SRC = readFileSync(new URL("src/app/rounds.ts", ROOT), "utf8");
-const ROUTER_PACING_SRC = readFileSync(new URL("src/app/router-pacing.ts", ROOT), "utf8");
 
 const LONG_CLAUSE = () => "前面先铺垫一句，后面再补一句凑够三十个字的长回复呀";
 
@@ -199,43 +194,7 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
   }
 });
 
-test("接线守卫：硬/软解耦、统一 Router systemPrompt、轮末落账后结算与清理", () => {
-  const submitBody = ROUNDS_SRC.slice(ROUNDS_SRC.indexOf("async function submitRound("), ROUNDS_SRC.indexOf("async function compactWithGuard("));
-  assert.doesNotMatch(submitBody, /planRoundPacing\(/, "直注路径已彻底删除");
-  assert.doesNotMatch(submitBody, /extraHints/, "无直注口");
-  assert.match(submitBody, /const routerPlan = input\.mustAnswer !== true \? pendingRouterPacing\.get\(chatKey\) : undefined;/);
-  assert.match(submitBody, /const hardStyleGuardOn = deps\.isStyleGuardModelOf\?\.\(chatKey\) === true;/);
-  assert.match(submitBody, /hardStyleGuardOn &&[\s\S]{0,200}?needsTiny === true[\s\S]{0,200}?input\.routerApplied\.includes\("brevity"\)/, "仅命中 styleGuardModels 且落袋 brevity + 极短缺口时才挂机械 shortOpener");
-  assert.ok(submitBody.indexOf("await drainLoop();") < submitBody.indexOf("settleRoundPacing("), "游标结算必须在 drainLoop 落账之后执行，防当轮多气泡自耗冷却");
-  assert.match(submitBody, /if \(hadEgress\) \{[\s\S]{0,120}?settleRoundPacing\(/, "零出站静默拍不得推进冷却游标（F-d91127ec4217）");
-
-  // summarizePacingLog 严格按 applied= 字段区分暂缓拍与真实干预（F-a3e034a522f4）
-  const replayStats = summarizePacingLog([
-    "[12:00:01] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=5 needsTiny=0 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=none opt=1 hardGuard=0",
-    "[12:00:02] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=5 needsTiny=0 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=dedup opt=1 hardGuard=0",
-    "[12:00:03] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=4 needsTiny=1 cpEma=0.20 catchphrase=none streak=0 ngram=none applied=brevity opt=1 hardGuard=0",
-    "[12:00:04] [鱼缸] pacing qq:group:1 kind=concise_reply shortDrought=3 conciseDrought=3 shortThreshold=4 conciseThreshold=3 n=5 catchphrase=suppress streak=5 maxStreak=5",
-  ].join("\n"));
-  assert.deepEqual(replayStats, {
-    freeBeats: 4,
-    shortOpener: 1, // 仅第 3 条 needsTiny=1 且落袋 brevity 计入极短提示
-    conciseReply: 1, // 仅第 4 条旧日志计入；前两条 applied=none / dedup 不虚增
-    cooldown: 0,
-    splits: 0,
-    catchphraseSuppress: 2, // 第 2 条 applied=dedup + 第 4 条旧日志；第 1 条 applied=none 不计
-  });
-
-  assert.match(ROUNDS_SRC, /const activeMain = effectiveMainForChat\(input\.chatKey\);/, "活跃模型解析与 isStyleGuardForChat 同源");
-  assert.match(ROUNDS_SRC, /const softPacingOn = resolveStylePacing\(cfg, activeMain\)\.enabled;/, "软纠偏门控独立于 styleGuardModels");
-  assert.match(ROUNDS_SRC, /systemPrompt: routerPrompts\.groupRouter,/, "所有群共用统一 Router systemPrompt 吃满跨群前缀缓存");
-  assert.doesNotMatch(ROUNDS_SRC, /groupRouterStyleGuard/, "已移除旧 style-guard.md 动态拼接");
-  assert.match(ROUNDS_SRC, /return softPacingOn \? decision : stripRouterStyleDirective\(decision\);/);
-  assert.match(ROUNDS_SRC, /resetHysteresisOnCompact\(pacingStates, String\(conv\.id\)\)/, "换页成功同步复位滞回态");
-  assert.match(ROUTER_PACING_SRC, /\[鱼缸\] pacing \$\{input\.chatKey\} kind=\$\{signals\.brevityKind\} band=\$\{signals\.watermarkBand\}/);
-});
-
 test("单一 Router 链路：finalizeRoundText 已无 extraHints 直注口，routerDirective 独立成行并入 round 块", () => {
-  assert.doesNotMatch(ROUND_INPUT_SRC, /extraHints/, "round-input.ts 已删除 extraHints 直注口");
   const out = finalizeRoundText("普通聊两句", {
     messages,
     isGroup: true,

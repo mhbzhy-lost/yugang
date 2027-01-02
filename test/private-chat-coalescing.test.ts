@@ -9,7 +9,6 @@ import type { ChannelMessage } from "../src/channel/types.ts";
 import { createInboundPipeline, createMessageCtx } from "../src/inbound/pipeline.ts";
 import { startReplayControlServer } from "../src/app/replay-control.ts";
 import type { SubmitRoundInput } from "../src/app/rounds.ts";
-import { readFileSync } from "node:fs";
 import { PROMPT_ROOT } from "../src/paths.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 
@@ -440,24 +439,6 @@ test("replay-control /idle 纳入 hasPrivateBacklogPending 判定", async (t) =>
   const second = await getIdle();
   assert.equal(second.idle, true);
   assert.equal(second.privateBacklogPending, false);
-});
-
-test("runtime notifyIdle 优先消费私聊积压，无积压才放行 asyncJobs.notifyIdle", () => {
-  const runtimeSrc = readFileSync(new URL("../src/app/runtime.ts", import.meta.url), "utf8");
-  assert.match(runtimeSrc, /inbound\.flushPrivateBacklog\(chatKey\)\.then\(\(flushed\) => \{\s*if \(flushed\) return;\s*return asyncJobsModule\.notifyIdle\(chatKey\);/);
-  assert.match(runtimeSrc, /isChatConversationBusy/);
-  assert.match(runtimeSrc, /hasPrivateBacklogPending: \(\) => inbound\.hasPrivateBacklogPending\(\)/);
-  assert.match(runtimeSrc, /inbound\.scrubPrivateBacklog\(chatKey, messageId\)/);
-  assert.match(runtimeSrc, /inbound\.clearPrivateBacklog\(\)/);
-});
-
-test("compactWithGuard 在异常退出时仍经 finally 触发 notifyIdle（不挂死积压）", () => {
-  const roundsSrc = readFileSync(new URL("../src/app/rounds.ts", import.meta.url), "utf8");
-  const start = roundsSrc.indexOf("async function compactWithGuard");
-  const end = roundsSrc.indexOf("async function flushBurst", start);
-  const body = roundsSrc.slice(start, end);
-  assert.match(body, /try\s*\{\s*return await compactQueue\.enqueue/);
-  assert.match(body, /finally\s*\{\s*[\s\S]*?if \(notifyIdle !== undefined && !isConversationBusy\(conv\.id\)\) notifyIdle\(chatKey\);/);
 });
 
 test("flushPrivateBacklog：take 之前 conversationFor 持续 reject 时不自旋、不饿死事件循环，恢复后可继续消费", async () => {

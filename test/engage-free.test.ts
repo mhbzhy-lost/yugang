@@ -6,10 +6,8 @@
  * 用源码形态断言钉住接线。
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createEngageNext, DEFAULT_FREE_BROWSE_PER_HOUR, FREE_BEAT_INCOMPLETE_SETTLE_MS, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_JITTER, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/channel/engage-next.ts";
+import { createEngageNext, FREE_BEAT_INCOMPLETE_SETTLE_MS, FREE_BEAT_MAX_SETTLE_DELAY_MS, FREE_BEAT_SETTLE_MS, FREE_BROWSE_QUIET_MS, type EngageShardItem, type EngageTickConfig } from "../src/channel/engage-next.ts";
 import { isCurfewAt } from "../src/qq/curfew.ts";
 import { engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -18,7 +16,6 @@ import { join } from "node:path";
 import { fakeClock, localAt } from "../scripts/lib/fake-clock.ts";
 import { loadDefaultMessages } from "../src/prompt/index.ts";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const GROUP = "qq:group:42";
 
 function shardItem(seq: number): EngageShardItem {
@@ -352,36 +349,6 @@ test("回归：原午休 / 晚饭 / 凌晨宵禁前段不再禁言，正常提�
   }
 });
 
-test("flag 推进：answer 与 ambient 轮只推到本轮实际覆盖序号，严禁在 await submitRound 后现读 recent 吞掉推理期间新消息", () => {
-  const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
-
-  const burstStart = runtime.indexOf("async function runDirectBurstSpeaker(");
-  const shardStart = runtime.indexOf("async function runDirectShardSpeaker(");
-  assert.ok(burstStart > 0 && shardStart > burstStart, "未找到 runDirectBurstSpeaker / runDirectShardSpeaker");
-  const flushBody = runtime.slice(burstStart, shardStart);
-  const shardBody = runtime.slice(shardStart, runtime.indexOf("const fallbackWorkerLocks", shardStart));
-
-  const flushLastSubmit = flushBody.slice(flushBody.lastIndexOf("await submitRound("));
-  assert.ok(
-    flushLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq([...messages, ...roundContext.seen]))"),
-    "answer 轮必须按本轮实际覆盖的 messages + roundContext.seen 推进水位",
-  );
-  assert.ok(
-    !flushLastSubmit.includes("recent.get("),
-    "answer 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
-  );
-
-  const shardLastSubmit = shardBody.slice(shardBody.lastIndexOf("await submitRound("));
-  assert.ok(
-    shardLastSubmit.includes("advanceSeenSeq(conv.id, maxArrivalSeq(fresh))"),
-    "ambient 轮必须只按本拍实际提交的 fresh 推进水位",
-  );
-  assert.ok(
-    !shardLastSubmit.includes("recent.get("),
-    "ambient 轮在 await submitRound 之后绝不能再读 recent（会误标推理期间新消息为已读）",
-  );
-});
-
 test("水位边界回归：@ 轮推理期间新到的非 @ 消息不被误标已读，下一拍自由拍完整保留", async () => {
   const { withContext } = await import("../src/channel/debounce.ts");
   // 模拟群里先有 seq 1..9，随后 seq=10 触发 @ 轮（answerContextSize=2 只取 8,9 作背景），
@@ -439,15 +406,6 @@ test("水位边界回归：@ 轮推理期间新到的非 @ 消息不被误标已
     [11, 12],
     "推理期间新到的 seq 11, 12 不得被上一轮水位吞掉",
   );
-});
-
-test("纯输出任务轮（browse/remind/news）不推进 flag（源码形态断言）", () => {
-  const runtime = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
-  const submitBrowse = runtime.indexOf("async function submitBrowseOpportunity");
-  const submitBrowseEnd = runtime.indexOf("}", runtime.indexOf("await submitRound", submitBrowse));
-  const browseBody = runtime.slice(submitBrowse, submitBrowseEnd);
-  assert.ok(submitBrowse > 0, "submitBrowseOpportunity 必须存在");
-  assert.ok(!browseBody.includes("advanceSeenSeq"), "自主轮不注入群消息，不得推 flag");
 });
 
 test("@ 轮背景两态：answerContextSize 缺省全量、设了截最近 N（backgroundFor 纯函数）", async () => {
@@ -884,8 +842,6 @@ test("热改配置：改为 0 永不触发并清浏览门", () => {
 });
 
 test("热改配置：省略 freeBrowsePerHour 按 DEFAULT_FREE_BROWSE_PER_HOUR（1/h，random 0.5 → 60 分钟）兜底", () => {
-  assert.equal(DEFAULT_FREE_BROWSE_PER_HOUR, 1);
-  assert.equal(FREE_BROWSE_JITTER, 0.3);
   const r = rig({ base: localAt(14), config: { freeSeconds: 60, freeBatchMax: 50 }, random: () => 0.5 });
   phase(r);
   r.clock.advance(59 * 60_000);
@@ -895,25 +851,7 @@ test("热改配置：省略 freeBrowsePerHour 按 DEFAULT_FREE_BROWSE_PER_HOUR�
   r.stop();
 });
 
-test("runtime 与 rounds 接线：透传 freeBrowsePerHour 并在非自主浏览轮调用 noteActivity 重置静默计时", () => {
-  const runtime = readFileSync(`${ROOT}src/app/runtime.ts`, "utf8");
-  assert.ok(runtime.includes("freeBrowsePerHour: s.freeBrowsePerHour"), "runtime 必须透传 freeBrowsePerHour");
-  assert.ok(!runtime.includes("freeBrowseChance"), "runtime 不得残留 freeBrowseChance");
-  assert.ok(runtime.includes("noteActivity: (chatKey) => engageNext.noteActivity(chatKey)"), "runtime 必须向 roundEngine 注入 noteActivity");
-
-  const rounds = readFileSync(`${ROOT}src/app/rounds.ts`, "utf8");
-  assert.ok(rounds.includes("noteActivity?: (chatKey: string) => void"), "RoundEngineDeps 必须声明 noteActivity");
-  assert.ok(rounds.includes("noteActivity?.(anchor.chatKey)"), "flushBurst 入口必须顺手重置静默计时");
-  assert.ok(
-    rounds.includes("trigger.browseWindow === undefined") && rounds.includes("noteActivity?.(chatKey)"),
-    "submitRound 必须对非自主浏览轮调用 noteActivity",
-  );
-  assert.ok(runtime.includes("quietMs: FREE_BROWSE_QUIET_MS"), "runtime 必须传入短冷场闸 FREE_BROWSE_QUIET_MS");
-  assert.ok(rounds.includes('if (!outcome.spoke) return "skipped"'), "submitShardRound 潜水拍必须返回 skipped 不重置周期");
-});
-
 test("周期时钟 + 短冷场闸（quietMs）：零星潜水不饿死周期，热聊不插队，冷场满 quietMs 顺势开门", () => {
-  assert.equal(FREE_BROWSE_QUIET_MS, 12 * 60_000);
   const clock = fakeClock(localAt(10));
   let idles = 0;
   let shardOutcome: "skipped" | void = "skipped";

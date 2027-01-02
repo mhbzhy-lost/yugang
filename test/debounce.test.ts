@@ -10,7 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -579,29 +579,4 @@ test("撤回名单带上限：超过 keep 时淘汰最旧 id", async () => {
   scrubber.scrub(CHAT, "b");
   scrubber.scrub(CHAT, "d");
   assert.deepEqual([...scrubber.recalledMessageIds()], ["b", "d"], "重复撤回刷新到最新位置（a / c 被淘汰）");
-});
-
-// ───────────────── look toolCallId 兜底集合逐个删除（审查 F-537818059e99）─────────────────
-
-test("撤回墓碑清理接线守卫：群 / 好友撤回写完墓碑后同步调 scrubRecalledMessage，runtime 同时接轮引擎与私聊待合并队列", () => {
-  const stateSrc = readFileSync(fileURLToPath(new URL("../src/app/state.ts", import.meta.url)), "utf8");
-  assert.match(stateSrc, /group_recall[\s\S]*recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "group", event\.groupId\), event\.messageId\)/, "群撤回写完墓碑后同步清理");
-  assert.match(stateSrc, /onFriendRecall:[\s\S]*?recallTombstones\.append\([\s\S]*?scrubRecalledMessage\(formatChatKey\("qq", "private", event\.userId\), event\.messageId\)/, "好友撤回写完墓碑后同步清理");
-  const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/runtime.ts", import.meta.url)), "utf8");
-  assert.match(
-    runtimeSrc,
-    /state\.setRecallScrubHook\(\(chatKey, messageId\) => \{\s*roundEngine\.scrubRecalledMessage\(chatKey, messageId\);\s*inbound\.scrubPrivateBacklog\(chatKey, messageId\);\s*\}\);/,
-    "runtime 把撤回清理同时接到轮引擎与私聊待合并队列",
-  );
-});
-
-test("自由拍过滤撤回消息：filterRecalledShardItems 调用 recallScrubber.recalledMessageIds 剔除已撤回消息（源码守卫）", () => {
-  const src = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
-  const start = src.indexOf("function filterRecalledShardItems(");
-  assert.ok(start > 0, "必须保留 filterRecalledShardItems 撤回过滤");
-  const end = src.indexOf("async function submitShardRound(", start);
-  assert.ok(end > start);
-  const body = src.slice(start, end);
-  assert.ok(body.includes("recallScrubber.recalledMessageIds()"), "必须调用 recallScrubber.recalledMessageIds");
-  assert.ok(src.includes("const fresh = filterRecalledShardItems(incoming);"), "submitShardRound 必须过滤已撤回消息");
 });

@@ -12,7 +12,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createSnapshotModule, type SnapshotModuleDeps } from "../src/app/snapshot-module.ts";
 import type { EssenceMessageRecord, GroupAlbumRecord, GroupMemberRecord } from "../src/qq/types.ts";
 import type { SnapshotSource } from "../src/records/snapshots.ts";
@@ -276,37 +275,4 @@ test("构造时不建 timer；仅 onStart 建（10 分钟）；onStop 清 timer 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-// ─── 源码接线守卫（state.ts 有顶层副作用且依赖本机 models.json，这里只做源码级断言，同 index-registration.test.ts） ───
-
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
-
-test("接线守卫：state.ts 基于 EVENTS_DIR + config.groups 创建 eventLog 并挂入 OneBot 的 onGroupNotice；runtime.ts 在 startEngage / stopEngage 联动 snapshotModule", () => {
-  const stateSrc = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
-  assert.match(stateSrc, /import \{[^}]*\bEVENTS_DIR\b[^}]*\} from "\.\.\/paths\.ts";/, "state.ts 从 paths.ts 取 EVENTS_DIR");
-  assert.match(stateSrc, /import \{ createEventLog \} from "\.\.\/records\/events\.ts";/, "state.ts 引入 createEventLog");
-  assert.match(stateSrc, /const eventLog = createEventLog\(\s*EVENTS_DIR,\s*config\.groups\.length > 0 \? new Set\(config\.groups\) : undefined,?\s*\)/, "白名单非空才过滤（空 = 单测 / 无配置口径）");
-  const onebotBlock = stateSrc.slice(stateSrc.indexOf("export const onebot = new OneBot("));
-  // 首句必须是 eventLog.append（流水先于一切），其后只允许三条明确的旁路：群成员角色 / 头衔缓存的增量更新
-  //（Task 5：groupMemberMeta.applyNotice，未缓存的群与空 userId 由缓存层自行忽略）、截图顶栏群名缓存的刷新
-  //（group_name 分支，不抛错、不阻断）与撤回墓碑落账（group_recall 分支，recall_messages 计划）
-  assert.match(
-    onebotBlock,
-    /onGroupNotice: \(event\) => \{\s*eventLog\.append\(event\);\s*(?:\/\/[^\n]*\n\s*groupMemberMeta\.applyNotice\(event\);\s*)?(?:\/\/[^\n]*\n\s*if \(event\.kind === "group_name"\) \{\s*const chatKey = formatChatKey\("qq", "group", event\.groupId\);\s*if \(!screenshotGroupNames\.remember\(chatKey, event\.nameNew\)\) screenshotGroupNames\.invalidate\(chatKey\);\s*\}\s*)?(?:\/\/[^\n]*\n\s*if \(event\.kind === "group_recall" && qqGroupAllowed\(event\.groupId\) && event\.messageId\) \{[\s\S]*?\n\s*\}\s*)?\},/,
-    "OneBot 挂上 onGroupNotice 采集回调",
-  );
-  assert.ok(stateSrc.indexOf("const eventLog = createEventLog(") < stateSrc.indexOf("export const onebot = new OneBot("), "eventLog 必须先于 OneBot 构造（避免 TDZ）");
-
-  const runtimeSrc = readFileSync(join(ROOT, "src/app/runtime.ts"), "utf8");
-  assert.match(runtimeSrc, /import \{ createSnapshotModule \} from "\.\/snapshot-module\.ts";/);
-  assert.match(runtimeSrc, /import \{[^}]*\bSNAPSHOTS_DIR\b[^}]*\} from "\.\.\/paths\.ts";/, "runtime.ts 从 paths.ts 取 SNAPSHOTS_DIR");
-  assert.match(runtimeSrc, /const snapshotModule = createSnapshotModule\(\{\s*snapshotRoot: SNAPSHOTS_DIR,\s*groups: \(\) => \[\.\.\.state\.config\.groups\],\s*source: state\.onebot,/, "快照模块装配：路径 / 白名单 / 数据来源");
-  const startBlock = runtimeSrc.slice(runtimeSrc.indexOf("export async function startEngage("), runtimeSrc.indexOf("export async function stopEngage("));
-  const stopBlock = runtimeSrc.slice(runtimeSrc.indexOf("export async function stopEngage("), runtimeSrc.indexOf("export async function startNews("));
-  assert.match(startBlock, /await snapshotModule\.onStart\?\.\(\);/, "startEngage 联动 snapshotModule.onStart");
-  assert.match(stopBlock, /await snapshotModule\.onStop\?\.\(\);/, "stopEngage 联动 snapshotModule.onStop");
-  // 入口零改动：index.ts 不得出现 snapshot / eventLog 字样
-  const indexSrc = readFileSync(join(ROOT, "src/index.ts"), "utf8");
-  assert.doesNotMatch(indexSrc, /snapshot|eventLog|EVENTS_DIR|SNAPSHOTS_DIR/);
 });

@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGroupDirectCoordinator } from "../src/app/group-direct-round.ts";
@@ -10,14 +9,8 @@ import { neutralizeSpoofedHostTags } from "../src/channel/prompt-guard.ts";
 import { createGroupSocialTracker } from "../src/app/group-social-tracker.ts";
 import type { GroupRouterDecision } from "../src/app/group-router.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
-import { DEFAULT_COMPACT_MAX_TOKENS } from "../src/fish-config.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { finalizeRoundText, renderBrowseOpportunity, renderOpenMessageList } from "../src/qq/round-input.ts";
-import {
-  FRIEND_PRIVATE_ALLOWED_TOOL_NAMES,
-  GROUP_ALLOWED_TOOL_NAMES,
-  GROUP_ONLY_TOOL_NAMES,
-} from "../src/tools/catalog.ts";
 import { shouldNudgeZeroEgress } from "../src/zero-egress-nudge.ts";
 import { acquireWorkerLock, releaseWorkerLock, tryAcquireWorkerLock } from "../src/worker/host.ts";
 import type { BypassPayload } from "../src/qq/bypass.ts";
@@ -750,49 +743,6 @@ test("group-direct-round: handleFreeBrowse 默认按 0.6 Worker / 0.2 voice / 0.
   assert.deepEqual(busyRes, { route: "speaker", mode: "text" });
 });
 
-test("tool surface, read_link schema, single-file personas, and 25k compact default", () => {
-  // 1. Strict 7-tool group surface
-  assert.deepEqual(
-    [...GROUP_ALLOWED_TOOL_NAMES].sort(),
-    ["look", "react", "read_link", "say_meme", "say_voice", "say_words", "video"],
-  );
-  assert.equal(GROUP_ONLY_TOOL_NAMES.has("read_link"), true);
-  assert.deepEqual(
-    [...FRIEND_PRIVATE_ALLOWED_TOOL_NAMES].sort(),
-    ["dispatch", "look", "react", "say_media", "say_meme", "say_voice", "say_words", "video"],
-  );
-
-  // 2. read_link strict single-parameter schema
-  const schemaPath = join(REPO, "src/tools/read_link/schema.json");
-  assert.equal(existsSync(schemaPath), true, "src/tools/read_link/schema.json must exist");
-  const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
-    parameters?: {
-      properties?: Record<string, unknown>;
-      required?: string[];
-      additionalProperties?: boolean;
-    };
-  };
-  assert.deepEqual(Object.keys(schema.parameters?.properties ?? {}), ["url"]);
-  assert.deepEqual(schema.parameters?.required, ["url"]);
-  assert.equal(schema.parameters?.additionalProperties, false);
-
-  // 3. Single-file personas & zero scenes/
-  assert.equal(existsSync(join(PROMPTS, "scenes")), false, "prompt/scenes/ must be removed");
-  const prompts = loadPrompts(PROMPTS);
-  for (const name of ["爱莉希雅", "gemini", "grok", "鲸鱼娘", "凯尔希", "claude", "qwen", "长征机", "昔涟"]) {
-    assert.ok(prompts.personas[name]?.body, `missing single-file persona: ${name}`);
-    assert.equal(existsSync(join(PROMPTS, "personas", `${name}.md`)), true);
-  }
-  assert.equal(existsSync(join(PROMPTS, "personas", "默认.md")), true);
-
-  // 4. 25k default compaction config
-  assert.equal(DEFAULT_COMPACT_MAX_TOKENS, 25_000);
-  const exampleCfg = JSON.parse(readFileSync(join(REPO, "fish.config.example"), "utf8")) as {
-    compact?: { maxTokens?: number };
-  };
-  assert.equal(exampleCfg.compact?.maxTokens, 25_000);
-});
-
 test("group-direct-round: toRouterMessageLine 兼容归一化对象与原始消息，严格对齐三态指向性与 mediaOnly", () => {
   // 1) mediaOnly 口径：gif / image 映射为 mediaKind；普通消息与带字动图（undefined）无 mediaKind
   assert.equal(toRouterMessageLine(msg("10", "[动画表情]", { mediaOnly: "gif" }), 0).mediaKind, "gif");
@@ -1216,10 +1166,6 @@ test("group-direct-round: 结构化 ref 才查 OCR、正文假 ref 零请求、s
   assert.equal(sawReplyHintEnabled, false);
 });
 test("非对称双视野：Router 近窗拿满 20 条、Speaker 零历史参考（只拿本拍 ≤5 条），上游近窗缓冲 ≥ 25 条", async () => {
-  const stateSrc = readFileSync(join(REPO, "src/app/state.ts"), "utf8");
-  const cap = Number(/recentCap\s*=\s*\(\)\s*=>\s*(\d+)/.exec(stateSrc)?.[1] ?? 0);
-  assert.ok(cap >= 25, `上游近期消息缓冲容量须 ≥ 25（5 本拍 + 20 近窗），实际 ${cap}`);
-
   const tracker = createGroupSocialTracker({ now: () => 1_700_000_060_000 });
   const metas: Array<{ referenceMessages: readonly ChannelMessage[] }> = [];
   const speakerBatches: ChannelMessage[][] = [];

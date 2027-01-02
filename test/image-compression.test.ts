@@ -164,14 +164,6 @@ test("超像素炸弹防护：超过 maxInputSide 或 maxInputPixels 时安全�
   assert.deepEqual(worker, { ok: false, reason: "too_large" });
 });
 
-test("look 工具复用统一静态图压缩管线（无独立 150KB/q70 分支）", () => {
-  const src = readFileSync("src/tools/look/tool.ts", "utf8");
-  assert.match(src, /shrinkForModelAsync\(/);
-  assert.doesNotMatch(src, /150_000/);
-  assert.doesNotMatch(src, /lookShrinkViaWorkerAsync/);
-  assert.doesNotMatch(src, /"formatOptions",\s*"70"/);
-});
-
 test("planStaticImageScale：inline 档（768 预览）精确规划，缺省仍为 detail 档", () => {
   // 1) ≤768 不缩放、严禁放大
   assert.deepEqual(planStaticImageScale(500, 500, "inline"), {

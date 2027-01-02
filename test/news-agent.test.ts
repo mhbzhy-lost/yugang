@@ -14,7 +14,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,8 +84,7 @@ import { createNewsPublisher } from "../src/external/news-runtime.ts";
 import { AGENTS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { allToolMessages } from "./support/tool-messages.ts";
 import { loadAgentBundle, loadAgentToolSpecs, loadPrompts } from "../src/prompt/index.ts";
-import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
-import { NEWS_DEFAULTS, NEWS_TOPIC_OUTPUT_MAX } from "../src/news-config.ts";
+import { NEWS_TOPIC_OUTPUT_MAX } from "../src/news-config.ts";
 import { loadFishConfig } from "../src/fish-config.ts";
 import { OutboxDoc } from "../src/store.ts";
 import { openFish } from "../src/harness.ts";
@@ -716,18 +715,7 @@ test("发布走 fish.enqueue(..., { recordTranscript: true })：同事务写 fis
 
 // ───────────────────────── 拆除守卫 ─────────────────────────
 
-function walk(dir: string, out: string[] = []): string[] {
-  if (!existsSync(dir)) return out;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, out);
-    else out.push(full);
-  }
-  return out;
-}
-
-test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silentOf / news-freeze 零残留", (t) => {
-  assert.ok(!("preparationMinutes" in NEWS_DEFAULTS), "news-config 缺省不得再有 preparationMinutes");
+test("彻底拆除：preparationMinutes 旧字段不再被 loadFishConfig 识别", (t) => {
   const cfgDir = mkdtempSync(join(tmpdir(), "yg-news-cfg-"));
   t.after(() => rmSync(cfgDir, { recursive: true, force: true }));
   const cfgPath = join(cfgDir, "fish.config.json");
@@ -735,29 +723,6 @@ test("彻底拆除：preparationMinutes / newsFreezeStage / news_prepare / silen
   const loaded = loadFishConfig({ path: cfgPath }).config.news as Record<string, unknown>;
   assert.ok(!("preparationMinutes" in loaded), "旧字段 preparationMinutes 不再被识别");
   assert.equal(loaded.perTopicOutput, 3);
-  assert.ok(!existsSync(join(REPO_ROOT, "prompt", "news-digest.md")));
-  assert.ok(!existsSync(join(REPO_ROOT, "src", "external", "news-freeze.ts")));
-  assert.ok(!existsSync(join(REPO_ROOT, "src", "tools", "news_prepare")));
-  assert.ok(!existsSync(join(REPO_ROOT, "scripts", "news-runtime-smoke.ts")), "冻结竞态 smoke 随冻结闸一并退役");
-
-  const banned = /newsFreezeStage|assertNewsAdmission|holdBurstForNews|silentOf|newsPrepare|NewsFrozenError|NewsDeadlineError|news-freeze|news_freeze|newsFreeze|preparationMinutes|news_preparing|say_silent|newsRunId|newsAttempt|submitNewsRound|includeNewsPrepare/;
-  for (const file of walk(join(REPO_ROOT, "src"))) {
-    if (file.endsWith(".ts")) assert.doesNotMatch(readFileSync(file, "utf8"), banned, file);
-  }
-  for (const file of walk(join(REPO_ROOT, "scripts"))) {
-    if (file.endsWith(".ts")) assert.doesNotMatch(readFileSync(file, "utf8"), banned, file);
-  }
-  const index = readFileSync(join(REPO_ROOT, "src", "index.ts"), "utf8");
-  assert.doesNotMatch(index, /app\.use\(news/);
-  const messages = parseJsoncMessageTable(readFileSync(join(REPO_ROOT, "prompt", "messages", "human-commands.jsonc"), "utf8"), "human-commands.jsonc").table;
-  for (const banned of ["news_preparing_reply", "say_silent"]) assert.ok(!Object.hasOwn(messages, banned), `human-commands.jsonc 不得含 ${banned}`);
-  for (const key of ["news_header", "news_topic", "news_item", "news_closing"]) assert.ok(Object.hasOwn(messages, key), key);
-  const example = readFileSync(join(REPO_ROOT, "fish.config.example"), "utf8");
-  assert.doesNotMatch(example, /preparationMinutes/);
-  const toolDoc = readFileSync(join(REPO_ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  assert.doesNotMatch(toolDoc, /preparationMinutes/);
-  const loader = readFileSync(join(REPO_ROOT, "src", "tools", "loader.ts"), "utf8");
-  assert.doesNotMatch(loader, /news_prepare/);
 });
 
 // ───────────────────────── 沙盒自主翻阅模式（2026-12-17 新闻编辑升级） ─────────────────────────

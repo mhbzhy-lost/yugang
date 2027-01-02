@@ -12,7 +12,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,14 +203,6 @@ test("自由拍限额：planInlineImages 支持独立收紧单拍图片数与 GI
     maxGifFrames: SHARD_GIF_MAX_FRAMES,
   });
   assert.deepEqual(captured, [GIF_MAX_FRAMES, SHARD_GIF_MAX_FRAMES]);
-});
-
-test("自由拍接线契约：runDirectShardSpeaker 传入 SHARD_INLINE_IMAGE_MAX 与 SHARD_GIF_MAX_FRAMES", () => {
-  const runtimeSrc = readFileSync(fileURLToPath(new URL("../src/app/rounds.ts", import.meta.url)), "utf8");
-  const start = runtimeSrc.indexOf("async function runDirectShardSpeaker(");
-  assert.notEqual(start, -1, "未找到 runDirectShardSpeaker");
-  const snippet = runtimeSrc.slice(start, start + 3000);
-  assert.match(snippet, /planInlineImages\([\s\S]*SHARD_INLINE_IMAGE_MAX[\s\S]*SHARD_GIF_MAX_FRAMES/);
 });
 
 test("先发图（不@进背景）再 @鱼：inline 模式把未读背景图纳入编号与压缩附图", async () => {

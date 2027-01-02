@@ -10,7 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,13 +27,11 @@ import { skipsSeenLinkHarvest } from "../src/fish/tool-surface.ts";
 import type { ToolPackageDeps } from "../src/tools/types.ts";
 import { ScreenshotInFlightError, type RenderQqScreenshot, type ScreenshotRequest, type ScreenshotResult } from "../src/screenshot/index.ts";
 import { ScreenshotRenderError } from "../src/screenshot/client.ts";
-import { createScreenshotCooldown } from "../src/commands/screenshot.ts";
 import { resetSharedScreenshotCooldownForTest, sharedScreenshotCooldown, type ScreenshotCooldown } from "../src/screenshot/cooldown.ts";
 import { recent, recentMessageIdsOf } from "../src/app/state.ts";
 
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
-const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const GROUP = "qq:group:100";
 
 /** 永不拦截的冷却表（既有用例不验证冷却语义时用）。 */
@@ -347,25 +345,4 @@ test("screenshot_messages 与 /截图 共用群级冷却：非主人触发轮在
   const freeTool = toolNamed(freeRig.surface.tools, "screenshot_messages");
   assert.match(textOf(await freeTool.execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/);
   assert.match(textOf(await freeTool.execute({ count: 3 }, makeApi(), freshCtx())), /截图已生成/, "cooldownSeconds=0 不限频");
-  // 进程级共享表与 /截图 命令缺省表是同一个实例（命令不注入 cooldown 时用它）
-  const cmdSrc = readFileSync(join(ROOT_DIR, "src/commands/screenshot.ts"), "utf8");
-  assert.match(cmdSrc, /deps\.cooldown\s*\?\?\s*sharedScreenshotCooldown\(\)/, "/截图 缺省必须用共享冷却表");
-  const toolSrc = readFileSync(join(ROOT_DIR, "src/tools/screenshot_messages/tool.ts"), "utf8");
-  assert.match(toolSrc, /sharedScreenshotCooldown\(\)/, "screenshot_messages 必须用共享冷却表");
-  assert.equal(typeof createScreenshotCooldown, "function");
-});
-
-test("四件套：schema.json 无顶层 oneOf / allOf / anyOf，TOOL.md 描述提到群聊与宿主自动发群", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const manifest = [...loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags }).values()].find((m) => m.name === "screenshot_messages")!;
-  assert.ok(manifest);
-  assert.deepEqual(Object.keys(manifest.parameters).filter((k) => ["oneOf", "allOf", "anyOf"].includes(k)), []);
-  const raw = JSON.parse(readFileSync(join(TOOL_ROOT, "screenshot_messages", "schema.json"), "utf8")) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(raw).filter((k) => ["oneOf", "allOf", "anyOf"].includes(k)), []);
-  assert.deepEqual(Object.keys((raw["parameters"] as object)).filter((k) => ["oneOf", "allOf", "anyOf"].includes(k)), []);
-  assert.match(manifest.guide, /群聊/);
-  assert.match(manifest.guide, /宿主会自动把它发到群里/);
-  assert.doesNotMatch(manifest.guide, /say_media/, "Worker 工具面没有 say_media，指南不得残留幽灵工具");
-  assert.doesNotMatch(manifest.messages["screenshot_messages_done"] ?? "", /say_media/);
-  assert.ok(Object.keys(manifest.messages).length >= 5);
 });

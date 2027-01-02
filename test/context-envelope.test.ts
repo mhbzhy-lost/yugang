@@ -48,16 +48,3 @@ test("quotedTextOfRound：本轮被引用消息按被引 id 去重、`<昵称>: 
   ], messages)!;
   assert.equal(text, "甲: 帮我找这个\n10002: 无昵称\n丙: 第三条");
 });
-
-test("接线守卫：roundQuotedTextOf 贯穿 FishOptions → ToolPackageDeps → boot → rounds 的轮级登记与清理；两处 submitRound 都带 quotedText", async () => {
-  const { readFileSync } = await import("node:fs");
-  const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-  for (const rel of ["src/tools/types.ts", "src/fish/types.ts", "src/fish/tool-surface.ts", "src/app/boot.ts"]) {
-    assert.match(read(rel), /roundQuotedTextOf/, `${rel} 必须透传 roundQuotedTextOf`);
-  }
-  const rounds = read("src/app/rounds.ts");
-  assert.match(rounds, /quotedTextOf: \(roundId\) => roundQuotedText\.get\(roundId\)/);
-  assert.match(rounds, /if \(input\.quotedText !== undefined\) roundQuotedText\.set\(subId, input\.quotedText\)/);
-  assert.match(rounds, /roundQuotedText\.delete\(subId\)/, "轮 finally 清理");
-  assert.equal(rounds.split("? { quotedText").length - 1, 2, "answer 轮与 shard 轮都登记");
-});

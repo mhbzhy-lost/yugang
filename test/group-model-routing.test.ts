@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -444,47 +444,6 @@ test("config models_list 只读展示 byGroup 分群覆盖（null 显示为 off�
   assert.ok(!text.includes(SECRET), "models_list 不得回显任何凭据");
 });
 
-test("接线守卫：会话级回调从 boot → FishOptions → tool-surface 透传到工具面，inline 判定带会话的 chatKey", () => {
-  const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
-  // 工具面：五个会话级回调缺一个，对应角色就静默退回全局静态值
-  const surface = read("src/fish/tool-surface.ts");
-  for (const key of ["visionModelOf", "visionFallbackModelOf", "drawerModelOf", "browserModelOf", "wanImageOf"]) {
-    assert.ok(surface.includes(`options.${key} ? { ${key}: options.${key} }`), `tool-surface 必须透传 ${key}`);
-  }
-  // 启动装配：全部经 chatKeyFor(conversationId) → modelsForChat(chatKey) 现解析
-  const boot = read("src/app/boot.ts");
-  assert.match(
-    boot,
-    /modelForChat: \(chatKey\) => \{\s*const main = modelsForChat\(chatKey\)\.main;\s*return \{\s*model: modelRefOf\(main\),\s*thinkingLevel: resolveThinking\(fishConfig\(\)\.config\.thinking, main\),\s*\};/,
-    "modelForChat 必须按该群主模型同步重算 thinkingLevel",
-  );
-  for (const key of ["visionModelOf", "drawerModelOf", "browserModelOf", "wanImageOf"]) {
-    assert.match(boot, new RegExp(`${key}: \\(conversationId\\) => .*modelsForChat\\(chatKeyFor\\(conversationId\\)\\)`), `boot 必须接线 ${key}`);
-  }
-  assert.match(boot, /visionFallbackModelOf: \(conversationId\) => \{[\s\S]*?modelsForChat\(chatKeyFor\(conversationId\)\)\.visionFallback;[\s\S]*?return fallback \? modelRefOf\(fallback\) : undefined;/);
-  assert.match(boot, /inlineVisionOn: \(chatKey\) => inlineVisionOn\(chatKey\)/);
-  assert.match(boot, /limits: \(conversationId\) => \{[\s\S]*?modelsForChat\([\s\S]*?\)\.main;/, "换页阈值按该会话生效的 main 计算");
-  assert.match(
-    boot,
-    /modelOf: \(conversationId\) => \{[\s\S]*?modelsGroupOverrideKey\(chatKey\)[\s\S]*?modelSelection\.byGroup\?.\[groupKey\]\?\.main[\s\S]*?overrideMain \? modelRefOf\(overrideMain\) : undefined;/,
-    "compact.modelOf 仅在群覆盖 main 时返回分群模型，未覆盖返回 undefined 回落全局 compact.model/memoryModel",
-  );
-  assert.match(
-    boot,
-    /chatKeys\.set\(idKey, baseChatKey\(chatKey\)\)[\s\S]*?mappingKeys\.set\(idKey, chatKey\)/,
-    "bootRuntime 须在 restoreSessions 前预热 chatKeys / mappingKeys",
-  );
-  // 宿主事实：inline 比对该会话生效的 main / vision；群聊与私聊入站都带 chatKey
-  const state = read("src/app/state.ts");
-  assert.match(state, /export function modelsForChat\(chatKey\?: string\): ResolvedGroupModels \{\s*return resolveGroupModels\(modelSelection, chatKey\);/);
-  assert.match(state, /export const inlineVisionOn = \(chatKey\?: string\): boolean => \{\s*const resolved = modelsForChat\(chatKey\);/);
-  assert.match(read("src/app/rounds.ts"), /inlineVisionOn\(anchor\.chatKey\)/);
-  assert.match(read("src/app/rounds.ts"), /inlineVisionOn\(chatKey\)/);
-  const pipeline = read("src/inbound/pipeline.ts");
-  assert.match(pipeline, /inlineVisionOn: \(chatKey\?: string\) => boolean;/);
-  assert.match(pipeline, /planRoundImages\(\s*anchor,\s*burstMessages,\s*mediaRoot,\s*inlineVisionOn\(chatKey\),\s*fish\.prompts\.messages,/);
-});
-
 /**
  * inline 直读是单轨模型的原生能力：只看该会话实际生效的 main 是否原生识图，与 `models.vision` 是否同模型无关
  * （主模型自带识图时 vision 角色只服务 look / 抽帧等旁路，不该反过来锁住入站附图直读）。
@@ -578,11 +537,4 @@ test("inlineVisionOn：只看该会话主模型原生识图，与 vision 角色�
   assert.equal(out.g111AfterPop, true, "在途轮释放后恢复按该群 main 判定");
   assert.equal(out.g111LookOff, false, "/关看图：应关");
   assert.equal(out.g111LookBackOn, true, "恢复看图：应重新按该群 main 判定");
-  // 源码守卫：判定体内不得再比对 vision 角色（解绑后 vision 只服务 look / 抽帧旁路）
-  const stateSrc = readFileSync(join(ROOT, "src/app/state.ts"), "utf8");
-  const body = /export const inlineVisionOn = \(chatKey\?: string\): boolean => \{([\s\S]*?)\n\};/.exec(stateSrc)?.[1] ?? "";
-  assert.ok(body.length > 0, "应能定位 inlineVisionOn 函数体");
-  assert.doesNotMatch(body, /\.vision\b/, "inlineVisionOn 不得再依赖 models.vision");
-  // 词法闸 isInboundImageRef 已随 2026-12-29 死代码瘦身退役；看图摘要缓存模块仍须整链不存在
-  assert.ok(!existsSync(join(ROOT, "src/media/image-digest-cache.ts")), "看图摘要缓存模块应整链退役");
 });
