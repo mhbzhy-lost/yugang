@@ -36,6 +36,7 @@ export interface BuildSrtConfigOptions {
   readonly bridgeHostPort: string;
   readonly sandboxesRoot?: string;
   readonly jobsBaseDir?: string;
+  readonly allowReadPaths?: readonly string[];
   readonly allowWriteDirs?: readonly string[];
 }
 
@@ -72,18 +73,11 @@ const RESERVED_ENV_KEYS = new Set([
 export function buildSrtConfig(opts: BuildSrtConfigOptions): SrtConfig {
   const sandboxesRoot = opts.sandboxesRoot ?? "/sandboxes";
   const denyRead = opts.jobsBaseDir ? [sandboxesRoot, opts.jobsBaseDir] : [sandboxesRoot];
+  const allowRead = opts.allowReadPaths ? [...opts.allowReadPaths] : [opts.chatDirPath, opts.jobHomeDir];
   const allowWrite = opts.allowWriteDirs ? [...opts.allowWriteDirs] : [opts.chatDirPath, opts.jobHomeDir];
   return {
-    network: {
-      allowedDomains: [opts.bridgeHostPort],
-      deniedDomains: [],
-    },
-    filesystem: {
-      denyRead,
-      allowRead: [opts.chatDirPath, opts.jobHomeDir],
-      allowWrite,
-      denyWrite: [],
-    },
+    network: { allowedDomains: [opts.bridgeHostPort], deniedDomains: [] },
+    filesystem: { denyRead, allowRead, allowWrite, denyWrite: [] },
     enableWeakerNestedSandbox: false,
   };
 }
@@ -314,7 +308,7 @@ export async function runPiUnderSrt(
   const jobPiDir = join(jobHomeDir, ".pi");
   mkdirSync(jobHomeDir, { recursive: true, mode: 0o700 });
   mkdirSync(jobWorkDir, { recursive: true, mode: 0o700 });
-  mkdirSync(jobPiDir, { recursive: true, mode: 0o700 });
+  mkdirSync(join(jobPiDir, "agent"), { recursive: true, mode: 0o700 });
 
   let chatlogDir: string | undefined;
   if (req.chatlogRecent && req.chatlogRecent.length > 0) {
@@ -336,12 +330,15 @@ export async function runPiUnderSrt(
     { mode: 0o600 },
   );
 
+  // srt pushReadDenyDirMounts 先 --bind allowWrite 再 --ro-bind allowRead：allowRead 只能列只读叶路径，禁放祖先 jobHomeDir 覆盖 .pi/work
+  const allowReadPaths = [chatDirPath, bridgeConfigPath, ...(chatlogDir ? [chatlogDir] : [])];
   const srtConfig = buildSrtConfig({
     chatDirPath,
     jobHomeDir,
     bridgeHostPort: req.bridgeHostPort,
     sandboxesRoot,
     jobsBaseDir,
+    allowReadPaths,
     allowWriteDirs: [chatDirPath, jobWorkDir, jobPiDir],
   });
   writeFileSync(srtConfigPath, JSON.stringify(srtConfig, null, 2), { mode: 0o600 });

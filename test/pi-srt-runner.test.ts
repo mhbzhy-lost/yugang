@@ -271,6 +271,7 @@ const chatlogMode = fs.existsSync(chatlogPath) ? (fs.statSync(chatlogPath).mode 
 const chatlogDirMode = fs.existsSync(home + "/chatlog") ? (fs.statSync(home + "/chatlog").mode & 0o777).toString(8) : "missing";
 const chatlogContent = fs.existsSync(chatlogPath) ? fs.readFileSync(chatlogPath, "utf8") : "";
 const srtCfg = JSON.parse(fs.readFileSync(home + "/srt.json", "utf8"));
+const hasPiAgentDir = fs.existsSync(home + "/.pi/agent");
 process.stdout.write(JSON.stringify({
   type: "message_end",
   message: {
@@ -280,10 +281,12 @@ process.stdout.write(JSON.stringify({
       type: "text",
       text: JSON.stringify({
         home,
+        hasPiAgentDir,
         chatlogMode,
         chatlogDirMode,
         chatlogContent,
         denyRead: srtCfg.filesystem.denyRead,
+        allowRead: srtCfg.filesystem.allowRead,
         allowWrite: srtCfg.filesystem.allowWrite,
         nodeOptions: process.env.NODE_OPTIONS,
         safeCustom: process.env.SAFE_CUSTOM,
@@ -345,19 +348,26 @@ process.stdout.write(JSON.stringify({
       assert.equal(okRes.status, "ok");
       const info = JSON.parse(okRes.rawText) as {
         home: string;
+        hasPiAgentDir: boolean;
         chatlogMode: string;
         chatlogDirMode: string;
         chatlogContent: string;
         denyRead: string[];
+        allowRead: string[];
         allowWrite: string[];
         nodeOptions: string;
         safeCustom: string;
       };
       assert.ok(info.home.includes("/pi-jobs/pi-job-job-good-1-"));
+      assert.equal(info.hasPiAgentDir, true);
       assert.equal(info.chatlogMode, "400");
       assert.equal(info.chatlogDirMode, "500");
       assert.equal(info.chatlogContent, '{"chat":"qq:group:1","text":"hi"}\n');
       assert.ok(info.denyRead.includes(join(dir, "pi-jobs")));
+      // allowRead must NOT include ancestor jobHomeDir (which would ro-bind over .pi and work in srt bwrap)
+      assert.equal(info.allowRead.includes(info.home), false);
+      assert.equal(info.allowRead.includes(join(info.home, "bridge-config.json")), true);
+      assert.equal(info.allowRead.includes(join(info.home, "chatlog")), true);
       assert.equal(info.allowWrite.some((p) => p === info.home), false);
       assert.equal(info.nodeOptions, "--use-env-proxy");
       assert.equal(info.safeCustom, "kept");
