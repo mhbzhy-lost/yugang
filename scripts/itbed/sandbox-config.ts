@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
+import type { RoleThinkingLevel } from "../../src/model/config-schema.ts";
 import { resolveReplayModelRef } from "./replay-pricing.ts";
 
 export function prepareSandboxModelConfig(opts: {
@@ -13,6 +14,7 @@ export function prepareSandboxModelConfig(opts: {
   repoAuthPath: string;
   runtimeConfigDir: string;
   fauxModelPort: number;
+  thinking?: RoleThinkingLevel;
 }): { mode: "faux" | "real"; mainModelId: string; startFauxModel: boolean } {
   mkdirSync(opts.runtimeConfigDir, { recursive: true });
   const dstModels = join(opts.runtimeConfigDir, "models.json");
@@ -48,7 +50,7 @@ export function prepareSandboxModelConfig(opts: {
   // Real model mode: copy models.json (never mutate repo copy), symlink auth.json (never copy secrets).
   const parsed = JSON.parse(readFileSync(opts.repoModelsPath, "utf8")) as {
     models?: {
-      main?: { provider?: string; model?: string };
+      main?: { provider?: string; model?: string; thinking?: RoleThinkingLevel };
       byGroup?: Record<string, Record<string, unknown>>;
       fallbacks?: Record<string, unknown>;
     };
@@ -77,6 +79,20 @@ export function prepareSandboxModelConfig(opts: {
       parsed.models.fallbacks.main = [];
     }
     mainModelId = ref.model;
+  }
+
+  if (opts.thinking !== undefined) {
+    parsed.models = parsed.models ?? {};
+    if (parsed.models.main && typeof parsed.models.main === "object") {
+      parsed.models.main.thinking = opts.thinking;
+    }
+    if (parsed.models.byGroup && typeof parsed.models.byGroup === "object") {
+      for (const groupOverride of Object.values(parsed.models.byGroup)) {
+        if (groupOverride && typeof groupOverride === "object" && groupOverride.main && typeof groupOverride.main === "object") {
+          (groupOverride.main as { thinking?: RoleThinkingLevel }).thinking = opts.thinking;
+        }
+      }
+    }
   }
 
   writeFileSync(dstModels, `${JSON.stringify(parsed, null, 2)}\n`);
