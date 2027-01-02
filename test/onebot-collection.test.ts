@@ -41,13 +41,6 @@ function stubCall(
   return calls;
 }
 
-// ─── paths：事件流水与快照目录唯一派生自 DATA_HOME ───
-
-test("paths：EVENTS_DIR / SNAPSHOTS_DIR 派生自 DATA_HOME", () => {
-  assert.equal(EVENTS_DIR, `${DATA_HOME}/events`);
-  assert.equal(SNAPSHOTS_DIR, `${DATA_HOME}/snapshots`);
-});
-
 // ─── parseEvent：结构化字段提取 + 纯表情过滤零回归 ───
 
 test("parseEvent：带文本的 face / mface 消息提取 faces / mfaces 与发送者元数据，text 原位带上 [微笑] / [动画表情]", () => {

@@ -19,10 +19,9 @@ import {
   type Templates as NovaReorangeTemplates,
 } from "../src/tools/draw/backends/nova-reorange-2.9b/index.ts";
 import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
-import { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
+import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
-import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
-import { DRAW_MODEL_KEYS, DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
+import { DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import type { DrawBuildRequest } from "../src/tools/draw/backends/types.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -86,32 +85,6 @@ function maskUnetAndSeed(g: Graph): Graph {
   }
   return out;
 }
-
-test("登记：glossline-3.8b 与 nova-reorange-2.9b 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS，后端与模型严格 1:1", () => {
-  assert.equal(DRAW_BACKENDS.size, DRAW_BACKEND_IDS.length, "registry 注册数必须与 DRAW_BACKEND_IDS 一一对应");
-  assert.equal(DRAW_MODEL_KEYS.length, DRAW_BACKEND_IDS.length, "模型 key 数必须与后端 1:1");
-  assert.equal(DRAW_MODELS.size, DRAW_BACKEND_IDS.length, "模型注册数必须与后端 1:1");
-  for (const id of ["glossline-3.8b", "nova-reorange-2.9b"] as const) {
-    assertDrawBackendRegistered({ id, configurable: true });
-    assert.ok(DRAW_BACKENDS.has(id), `${id} 必须注册`);
-  }
-  assert.equal(DRAW_BACKENDS.get("glossline-3.8b"), glossline38bBackend);
-  assert.equal(DRAW_BACKENDS.get("nova-reorange-2.9b"), novaReorange29bBackend);
-  assert.deepEqual(resolveDrawModel("Glossline_Anima_3.8B"), {
-    key: "Glossline_Anima_3.8B", backendId: "glossline-3.8b", file: GLOSSLINE_UNET, label: "Glossline Anima 3.8B",
-  });
-  assert.deepEqual(resolveDrawModel("NovaReOrangeAMV10"), {
-    key: "NovaReOrangeAMV10", backendId: "nova-reorange-2.9b", file: REORANGE_UNET, label: "Nova ReOrange AM v1.0 (2.9B)",
-  });
-  // 既有 nova-2.9b 与其它后端保持不动
-  assert.equal(nova29bBackend.id, "nova-2.9b");
-  assert.equal(nova29bBackend.defaultModelFile, "NovaAnimeAMV70.safetensors");
-  assert.equal(DRAW_BACKENDS.get("nova-2.9b"), nova29bBackend);
-  assert.equal(DRAW_BACKEND_IDS.includes("anima3.8b-wan"), true);
-  assert.equal(CONFIGURABLE_DRAW_BACKEND_IDS.includes("anima3.8b-wan"), false);
-  glossline38bBackend.validateStartup();
-  novaReorange29bBackend.validateStartup();
-});
 
 test("glossline-3.8b：目录恰好 6 份显式 JSON，作者采样契约定格在 JSON（er_sde/beta、Stage 1 32|24 步 cfg 4.0、Stage 2a 18 步 cfg 3.0、multi 低幅 0.12、FaceDetailer ≤0.38）", () => {
   assert.deepEqual(

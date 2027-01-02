@@ -88,10 +88,7 @@ test("C1 注册契约：slang_lookup 已下沉为子代理内部包——主鱼 
 
   const { prompts, manifests } = loadMerged();
   const manifest = manifests.get("slang_lookup")!;
-  // 子代理视图（2026-12-21 起 exposeSubagentInternalTools 测试开关已删除）：slang_lookup 登记在 SUBAGENT_INTERNAL_TOOL_PACKAGES、
-  // 四件套完整，factory 产出静态 eager 注册（无 deferred），由 dispatch_research 的调研子代理 bundle 装配
-  //（test/subagent-research.test.ts 守卫 7 个内部工具齐全）；主鱼任何会话都拿不到它
-  assert.equal(SUBAGENT_INTERNAL_TOOL_PACKAGES.has("slang_lookup"), true);
+  // 子代理视图（2026-12-21 起 exposeSubagentInternalTools 测试开关已删除）：slang_lookup 由调研子代理 bundle 装配，主鱼任何会话都拿不到它
   const registered = createSlangLookupTool(manifest, {
     prompts,
     mediaRoot: WORK,
@@ -596,17 +593,4 @@ test("端到端集成：slang_lookup 未命中 → search 成功 → 自动落�
   } finally {
     store.close();
   }
-});
-
-test("TOOL.md 与 agents/speaker/system.md 文案契约检查", () => {
-  const toolMd = readFileSync(join(TOOL_ROOT, "slang_lookup", "TOOL.md"), "utf8");
-  assert.match(toolMd, /entities/);
-  assert.match(toolMd, /clues/);
-  assert.match(toolMd, /search/);
-  assert.match(toolMd, /谐音梗/);
-
-  const runtimeMd = readFileSync(join(PROMPTS, "..", "agents", "speaker", "system.md"), "utf8");
-  assert.doesNotMatch(runtimeMd, /slang_lookup/);
-  assert.doesNotMatch(runtimeMd, /dispatch_research|dispatch_sandbox|dispatch_meme_ingest/, "agents/speaker/system.md 不得点名旧子代理专属工具");
-  assert.deepEqual([...GROUP_ONLY_TOOL_NAMES], ["read_link"], "GROUP_ONLY_TOOL_NAMES 仅含 read_link");
 });

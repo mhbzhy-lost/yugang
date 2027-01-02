@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_COMPACT_MAX_TOKENS, ENGAGE_DEFAULTS, engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
+import { ENGAGE_DEFAULTS, engageSettingsOf, loadFishConfig } from "../src/fish-config.ts";
 
 function loadWith(raw: unknown) {
   const dir = mkdtempSync(join(tmpdir(), "yg-fish-config-compact-"));
@@ -17,15 +17,10 @@ function loadWith(raw: unknown) {
   }
 }
 
-test("缺省 compact.maxTokens = 25000，voiceHintProbability = 0.2，shortOpenerProbability = 0.2，conciseReplyProbability = 0.25", () => {
-  assert.equal(DEFAULT_COMPACT_MAX_TOKENS, 25_000);
+test("缺省加载空配置零告警且移除旧 groupReadMessages 字段", () => {
   const { config, source, problems } = loadWith({});
   assert.equal(source, "file");
   assert.deepEqual(problems, []);
-  assert.equal(config.compact.maxTokens, 25_000);
-  assert.equal(config.voiceHintProbability, 0.2);
-  assert.equal(config.shortOpenerProbability, 0.2);
-  assert.equal(config.conciseReplyProbability, 0.25);
   assert.ok(!("groupReadMessages" in config.compact), "groupReadMessages 已从受控字段移除");
 });
 

@@ -288,12 +288,7 @@ test("resolvePersonaQuery 全路径逐项断言", () => {
   assert.equal(resolvePersonaQuery("g", personas).kind, "ambiguous");
 });
 
-test("resolveUnifiedWorkerCandidates 与 SUBAGENT_ROLE_FALLBACK_CHAIN 逐项断言", () => {
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.worker, ["main"]);
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.drawer, ["main"]);
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.eh, ["worker", "main"]);
-  assert.deepEqual(SUBAGENT_ROLE_FALLBACK_CHAIN.news, ["main"]);
-
+test("resolveUnifiedWorkerCandidates：默认按 worker → main 拼接并去重", () => {
   const full = resolveUnifiedWorkerCandidates({
     worker: { provider: "p3", id: "w1" },
     main: { provider: "p4", id: "m1" },

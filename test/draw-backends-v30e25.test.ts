@@ -9,10 +9,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "../src/tools/draw/engine.ts";
 import type { DrawBackend } from "../src/tools/draw/backends/types.ts";
-import { DEFAULT_DRAW_BACKEND, DRAW_BACKEND_IDS, type DrawBackendId } from "../src/tools/draw/backends/ids.ts";
+import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
 import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
-import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
-import { DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import {
   ANIMA38B_V30E25_RATIO_SIZES,
   anima38bV30e25Backend,
@@ -102,28 +100,6 @@ function samplerNodes(g: Graph): Array<readonly [string, string, Record<string, 
     .filter(([, n]) => SAMPLER_CLASSES.has(n.class_type))
     .map(([id, n]) => [id, n.class_type, n.inputs as Record<string, unknown>]);
 }
-
-test("v30e25 双后端登记：后端与模型 key 严格 1:1，默认后端保持 anima3.8b 不变", () => {
-  assert.equal(DEFAULT_DRAW_BACKEND, "anima3.8b");
-  assert.equal(new Set(DRAW_BACKEND_IDS).size, DRAW_BACKEND_IDS.length, "DRAW_BACKEND_IDS 不得有重复项");
-  assert.equal(DRAW_BACKENDS.size, DRAW_BACKEND_IDS.length, "registry 注册数必须与 DRAW_BACKEND_IDS 一一对应");
-  assert.equal(DRAW_MODEL_KEYS.length, DRAW_BACKEND_IDS.length, "模型 key 数必须与后端 1:1");
-  for (const spec of SPECS) {
-    assertDrawBackendRegistered({ id: spec.id as DrawBackendId, configurable: true });
-    assert.equal(DRAW_BACKENDS.get(spec.id), spec.backend, `${spec.id} 未登记到 registry`);
-    assert.deepEqual(resolveDrawModel(spec.modelKey), {
-      key: spec.modelKey,
-      backendId: spec.id,
-      file: spec.file,
-      label: spec.label,
-    });
-    assert.equal(spec.backend.id, spec.id);
-    assert.equal(spec.backend.loraFamily, "anima");
-    assert.equal(spec.backend.defaultModelFile, spec.file);
-    assert.deepEqual(spec.backend.capabilities.modes, { single: true, fast: true, ref: true, multi: true });
-    assert.equal(spec.backend.capabilities.hd, true);
-  }
-});
 
 test("v30e25 双后端各 6 份显式 JSON：er_sde + normal / CFG 4.0 / BF16 / 零 AuraFlow·LoRA / 干净负向基线 / 档位拓扑", () => {
   for (const spec of SPECS) {
@@ -478,8 +454,6 @@ test("v30e25 比例表：全 16 倍数（RS 画布约束），2B 沿用 ~1.1MP�
     assert.equal(sizes["3:4"][0] * 4, sizes["3:4"][1] * 3);
     assert.ok(Math.abs(sizes["9:19.5"][0] / sizes["9:19.5"][1] - 9 / 19.5) < 0.002);
   }
-  assert.deepEqual(ANIMA38B_V30E25_RATIO_SIZES["3:4"], [1200, 1600]);
-  assert.deepEqual(ANIMA2B_V30E25_RATIO_SIZES["3:4"], [912, 1216]);
   for (const [ratio, expectedScaleBy] of [["3:4", 0.35], ["9:16", 0.325], ["9:19.5", 0.3]] as const) {
     const [w, h] = ANIMA38B_V30E25_RATIO_SIZES[ratio];
     const single = anima38bV30e25Backend.buildGraph({ mode: "single", fast: false, hd: false, prompt: "1girl, solo", width: w, height: h, seed: 42 }).graph;

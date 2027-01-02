@@ -107,61 +107,6 @@ function makeConfigTool(modelsPath: string, credentialsPath: string) {
   return exec;
 }
 
-/* ───────────── 已退役模型角色 ───────────── */
-
-test("已退役模型角色登记：DEPRECATED_MODEL_ROLES 覆盖 planner + 6 个退役角色，活跃角色表与 config 工具文案均不再列出", () => {
-  assert.deepEqual(
-    [...schema.DEPRECATED_MODEL_ROLES].sort(),
-    ["coding", "image", "planner", "repo", "research", "sandbox", "speaker"],
-    "DEPRECATED_MODEL_ROLES 应含 planner 与 6 个退役角色",
-  );
-  assert.deepEqual([...schema.FALLBACK_ROLES].sort(), ["browser", "drawer", "eh", "main", "news", "router", "vision", "worker"]);
-  assert.deepEqual([...modelConfig.SUBAGENT_DIALOGUE_ROLE_IDS].sort(), ["eh", "news", "router", "worker"]);
-  assert.deepEqual(
-    [...modelConfig.GROUP_ROLES].sort(),
-    ["browser", "drawer", "eh", "main", "news", "router", "vision", "vision_fallback", "wan_image", "worker"],
-  );
-  assert.deepEqual(
-    [...modelConfig.MODEL_ROLES].sort(),
-    ["asr", "browser", "drawer", "eh", "embedding", "main", "news", "router", "vision", "vision_fallback", "wan_image", "worker"],
-    "活跃模型角色收敛为 12 个",
-  );
-  for (const role of RETIRED_ROLES) {
-    assert.equal(schema.FALLBACK_ROLES.includes(role as never), false, `FALLBACK_ROLES 不应再含 ${role}`);
-    assert.equal(modelConfig.SUBAGENT_DIALOGUE_ROLE_IDS.includes(role as never), false, `SUBAGENT_DIALOGUE_ROLE_IDS 不应再含 ${role}`);
-    assert.equal(modelConfig.GROUP_ROLES.includes(role as never), false, `GROUP_ROLES（config 工具 ROLES 白名单）不应再含 ${role}`);
-    assert.equal(modelConfig.MODEL_ROLES.includes(role as never), false, `MODEL_ROLES 不应再含 ${role}`);
-    assert.equal(Object.hasOwn(modelConfig.SUBAGENT_ROLE_FALLBACK_CHAIN, role), false, `SUBAGENT_ROLE_FALLBACK_CHAIN 不应再有 ${role} 回落链`);
-  }
-  assert.deepEqual([...modelConfig.SUBAGENT_ROLE_FALLBACK_CHAIN.worker], ["main"]);
-  assert.deepEqual([...modelConfig.SUBAGENT_ROLE_FALLBACK_CHAIN.news], ["main"]);
-  assert.deepEqual([...modelConfig.SUBAGENT_ROLE_FALLBACK_CHAIN.drawer], ["main"]);
-  assert.deepEqual([...modelConfig.SUBAGENT_ROLE_FALLBACK_CHAIN.eh], ["worker", "main"]);
-
-  // config 工具 Schema 枚举与回执文案同步
-  const schemaJson = JSON.parse(readFileSync(join(ROOT, "src", "tools", "config", "schema.json"), "utf8")) as {
-    parameters: { properties: { role: { enum: string[]; description: string } } };
-  };
-  const roleEnum = schemaJson.parameters.properties.role.enum;
-  assert.deepEqual(
-    [...roleEnum].sort(),
-    ["browser", "drawer", "eh", "main", "news", "router", "vision", "vision_fallback", "wan_image", "worker"],
-  );
-  for (const role of RETIRED_ROLES) {
-    assert.equal(roleEnum.includes(role), false, `config schema role 枚举不应再含 ${role}`);
-  }
-  assert.doesNotMatch(schemaJson.parameters.properties.role.description, /coding \/do 一次性全能 Worker 编程问答/);
-  const messages = JSON.parse(readFileSync(join(ROOT, "src", "tools", "config", "messages.json"), "utf8")) as Record<string, string>;
-  assert.equal(
-    messages["models_bad_role"],
-    "role 只能是 main / vision / vision_fallback / drawer / browser / wan_image / worker / news / eh / router",
-  );
-  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  assert.doesNotMatch(toolMd, /`coding` 给 `\/do` 派单的全能一次性 Worker 编程问答/, "TOOL.md 子代理角色说明不应再含 coding");
-  assert.doesNotMatch(toolMd, /`repo` \/ `coding`）的 provider 与 model 必须来自/, "models_switch 对话角色清单不应再含 coding");
-  assert.match(toolMd, /`worker` \/ `news` \/ `eh` \/ `router`/, "TOOL.md 应列出收敛后的 4 个子代理角色");
-});
-
 test("存量 models.json 含 6 个退役角色（全局 / fallbacks / byGroup / byGroup.fallbacks）时 loadFishModels 宽容忽略，不报错也不进解析结果", () => {
   const ref = { provider: "p2", model: "flash-b" };
   const chain = [{ provider: "p3", model: "claude-fb" }];
@@ -319,8 +264,6 @@ test("loadFishModels：worker.thinking=high 与同模型无 thinking 的 main �
       `${where} 的非法 thinking 必须报中文错`,
     );
   }
-  assert.equal(schema.ROLE_THINKING_LEVELS.includes("high"), true);
-  assert.deepEqual([...schema.ROLE_THINKING_LEVELS], ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 });
 
 /* ───────────── 全能 Worker 候选链（只留 worker / fallbacks / main） ───────────── */

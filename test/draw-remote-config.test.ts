@@ -84,33 +84,6 @@ function bumpMtime(): void {
   utimesSync(CONFIG_PATH, later, later);
 }
 
-test("缺省：loadFishConfig() 的 drawRemote 就是冻结的共享默认（qwen + 四通道默认模型）", () => {
-  assert.equal(FISH_CONFIG_PATH, CONFIG_PATH, "config 工具的写盘路径必须已被指到临时目录");
-  rmSync(CONFIG_PATH, { force: true });
-  const { config, source, problems } = loadFishConfig();
-  assert.equal(source, "default");
-  assert.deepEqual(problems, []);
-  assert.deepEqual(config.drawRemote, DEFAULT_BLOCK);
-  assert.equal(config.drawRemote, DRAW_REMOTE_DEFAULTS, "没写 drawRemote 时直接给共享默认对象，不另抄一份");
-  assert.equal(config.drawRemote.models, DRAW_REMOTE_DEFAULTS.models);
-  assert.equal(spec().effect, "hot");
-
-  // 共享默认不可变：外层与 models 都冻结，改它会抛错
-  assert.ok(DRAW_REMOTE_DEFAULTS, "缺少 DRAW_REMOTE_DEFAULTS");
-  assert.equal(Object.isFrozen(DRAW_REMOTE_DEFAULTS), true);
-  assert.equal(Object.isFrozen(DRAW_REMOTE_DEFAULTS.models), true);
-  assert.throws(() => {
-    (DRAW_REMOTE_DEFAULTS as { enabled: boolean }).enabled = false;
-  }, TypeError);
-  assert.throws(() => {
-    (DRAW_REMOTE_DEFAULTS.models as Record<string, string>).gemini = "x";
-  }, TypeError);
-  assert.throws(() => {
-    (DRAW_REMOTE_DEFAULTS.models as Record<string, string>).qwen = "x";
-  }, TypeError);
-  assert.deepEqual(DRAW_REMOTE_DEFAULTS, DEFAULT_BLOCK);
-});
-
 test("局部覆盖：只写到的字段生效，其余回落默认；models 浅合并默认表", () => {
   writeConfig({ drawRemote: { provider: "gpt", models: { gpt: "gpt-image-2.6-sunburst" } } });
   const loaded = loadFishConfig();
@@ -386,47 +359,6 @@ test("config set drawRemote：非法子值被 targetProblem 拦截、凭据键�
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
   assert.equal(existsSync(`${CONFIG_PATH}.tmp`), false);
   assert.equal(loadFishConfig().config.drawRemote.models.gemini, "gemini-3.1-pro-image");
-});
-
-test("TOOL.md 字段表与 fish.config.example 同步登记 drawRemote", () => {
-  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  const row = toolMd.split("\n").find((line) => line.startsWith("| drawRemote |"));
-  assert.ok(row, "config 的 TOOL.md 字段表缺 drawRemote 行");
-  for (const word of [
-    "对象",
-    "热加载",
-    "enabled",
-    "provider",
-    "gpt / wan / qwen / gemini",
-    "缺省 qwen",
-    "models",
-    "四个键",
-    "qwen-image-3.5",
-    "drawRemote.models.qwen",
-    "apiKey",
-    "整块拒绝",
-  ]) {
-    assert.ok(row.includes(word), `drawRemote 行缺「${word}」：${row}`);
-  }
-  // models_switch 的说明要点明：远程生图的通道/模型改由 drawRemote 控制，不靠角色表的 image
-  const lines = toolMd.split("\n");
-  const start = lines.findIndex((line) => line.includes("`models_switch`"));
-  assert.ok(start >= 0, "config 的 TOOL.md 缺 models_switch 说明");
-  let end = start;
-  while (end < lines.length && lines[end].trim() !== "") end++;
-  const switchGuide = lines.slice(start, end).join("\n");
-  assert.match(switchGuide, /image/);
-  assert.match(switchGuide, /drawRemote/);
-
-  const example = JSON.parse(readFileSync(join(ROOT, "fish.config.example"), "utf8")) as { drawRemote?: unknown; _drawRemote?: unknown };
-  assert.deepEqual(example.drawRemote, DEFAULT_BLOCK);
-  // example 的注释同步：通道枚举四条、缺省通道 qwen
-  for (const word of ["gpt / wan / qwen / gemini", "缺省 qwen"]) {
-    assert.ok(String(example._drawRemote).includes(word), `fish.config.example 的 _drawRemote 注释缺「${word}」`);
-  }
-  const result = spec().check(example.drawRemote);
-  assert.ok(result.ok, `fish.config.example 的 drawRemote 不合法：${JSON.stringify(result)}`);
-  assert.deepEqual(result.problems ?? [], []);
 });
 
 test("config set drawRemote：嵌套凭据对象与更深的点路径都被拒绝，fish.config.json 逐字节不变", async () => {

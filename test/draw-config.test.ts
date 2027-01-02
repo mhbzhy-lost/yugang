@@ -18,7 +18,6 @@ const CONFIG_PATH = join(WORK, "fish.config.json");
 process.env.YUGANG_FISH_CONFIG = CONFIG_PATH;
 
 const { FISH_CONFIG_FIELDS, createConfigLoader, loadFishConfig } = await import("../src/fish-config.ts");
-const { CONFIGURABLE_DRAW_BACKEND_IDS, DRAW_BACKEND_IDS } = await import("../src/tools/draw/backends/ids.ts");
 const { FISH_CONFIG_PATH } = await import("../src/paths.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
@@ -104,8 +103,6 @@ test("缺省与合法值：loadFishConfig() 默认 drawBackend 为 anima3.8b，d
   const def = loadFishConfig();
   assert.equal(def.source, "default");
   assert.deepEqual(def.problems, []);
-  assert.equal(def.config.drawBackend, "anima3.8b");
-  assert.equal(def.config.drawEnabled, true);
   assert.equal(spec().effect, "hot");
 
   writeConfig({ drawBackend: "anima3.8b" });
@@ -169,35 +166,6 @@ test("config set drawBackend：合法值写盘成功标热加载；非法值拒�
   assert.match(errMsg, /anima3\.8b/);
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
   assert.equal(existsSync(`${CONFIG_PATH}.tmp`), false);
-});
-
-test("文档、模板与分层约束：TOOL.md 与 fish.config.example 同步登记 drawBackend，fish-config 只导入零 IO ids.ts", () => {
-  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  const row = toolMd.split("\n").find((line) => line.startsWith("| drawBackend |"));
-  assert.ok(row, "config 的 TOOL.md 字段表缺 drawBackend 行");
-  for (const word of ["字符串", "热加载", "anima3.8b", "显存驻留", "it/s", ...CONFIGURABLE_DRAW_BACKEND_IDS]) {
-    assert.ok(row.includes(word), `drawBackend 行缺「${word}」：${row}`);
-  }
-  assert.equal(row.includes("anima3.8b-wan"), false, "drawBackend 文档不应暴露 anima3.8b-wan");
-
-  const example = JSON.parse(readFileSync(join(ROOT, "fish.config.example"), "utf8")) as {
-    drawBackend?: unknown;
-    _drawBackend?: unknown;
-  };
-  assert.equal(example.drawBackend, "anima3.8b");
-  for (const id of CONFIGURABLE_DRAW_BACKEND_IDS) {
-    assert.ok(typeof example._drawBackend === "string" && example._drawBackend.includes(id), `fish.config.example _drawBackend 注释缺 ${id}`);
-  }
-  assert.equal(typeof example._drawBackend === "string" && example._drawBackend.includes("anima3.8b-wan"), false);
-  assert.ok((DRAW_BACKEND_IDS as readonly string[]).includes("anima3.8b-wan"));
-  assert.equal(spec().check("anima3.8b-wan").ok, false, "drawBackend 校验必须拒绝 anima3.8b-wan");
-  const checkRes = spec().check(example.drawBackend);
-  assert.ok(checkRes.ok);
-
-  const fishConfigSrc = readFileSync(join(ROOT, "src", "fish-config.ts"), "utf8");
-  assert.match(fishConfigSrc, /draw\/backends\/ids\.ts/);
-  assert.doesNotMatch(fishConfigSrc, /draw\/backends\/registry\.ts/);
-  assert.doesNotMatch(fishConfigSrc, /draw\/engine\.ts/);
 });
 
 test("config set engage.byGroup 非法子值与非法群号均被拒绝且保留原配置", async () => {

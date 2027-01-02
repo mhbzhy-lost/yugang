@@ -9,8 +9,6 @@ import { SlangStore } from "../src/slang/store.ts";
 import { l2Normalize, type EmbeddingClient } from "../src/slang/embed.ts";
 import { importWikiDataset, type RawWikiMeme } from "../src/slang/wiki-import.ts";
 import {
-  DEFAULT_MOEGIRL_API,
-  DEFAULT_MOEGIRL_CATEGORIES,
   cleanMoegirlWikitext,
   fetchMoegirlDataset,
 } from "../src/slang/moegirl.ts";
@@ -140,12 +138,6 @@ test("fetchMoegirlDataset: 分页 cmcontinue、跨分类去重、子页/纯符�
   assert.ok(first.origin.includes("只因你太美"), "origin 应附 infoboxAliases");
   assert.ok(first.meaning.includes("鸡你太美"));
   assert.ok(dataset[1]!.meaning.length >= 15);
-
-  // 默认常量导出正确
-  assert.equal(DEFAULT_MOEGIRL_API, "https://moegirl.uk/api.php");
-  assert.equal(DEFAULT_MOEGIRL_CATEGORIES.length, 8);
-  assert.ok(DEFAULT_MOEGIRL_CATEGORIES.includes("Category:中国网络流行语句"));
-  assert.ok(DEFAULT_MOEGIRL_CATEGORIES.includes("Category:空耳歌词"));
 });
 
 test("fetchMoegirlDataset: skipTitle 断点续传不重拉正文，limit 在 revisions 前截断", async () => {

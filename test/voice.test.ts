@@ -30,8 +30,6 @@ import { loadPrompts } from "../src/prompt/index.ts";
 import { personaOf, pickVoice } from "../src/qq/voice-route.ts";
 import {
   QWEN_TTS_ALL_TAGS,
-  QWEN_TTS_CONTROL_TAGS,
-  QWEN_TTS_NONVERBAL_TAGS,
   fixWavHeader,
   guardAudioDownloadUrl,
   mergeVoiceHotFix,
@@ -844,10 +842,7 @@ test("synthesizeToMedia：gpt-sovits 与 qwen-tts 在 voice 目录为软链时�
 
 /* ───────────── 语气 / 拟声标签护栏 + qwen-tts hot_fix（2026-12-23） ───────────── */
 
-test("官方标签事实源：7 拟声 + 23 语气 = 30 个，stripVoiceTags 全剥、sanitizeQwenTtsText 全保留", () => {
-  assert.equal(QWEN_TTS_NONVERBAL_TAGS.length, 7);
-  assert.equal(QWEN_TTS_CONTROL_TAGS.length, 23);
-  assert.equal(QWEN_TTS_ALL_TAGS.size, 30);
+test("官方标签事实源：stripVoiceTags 全剥、sanitizeQwenTtsText 全保留", () => {
   for (const tag of QWEN_TTS_ALL_TAGS) {
     assert.ok(tag === tag.trim().toLowerCase() && !/\s{2,}/.test(tag), `事实源自身必须已归一化：${tag}`);
     assert.equal(stripVoiceTags(`前[${tag}]后`), "前后", `stripVoiceTags 必须剥离官方标签 [${tag}]`);

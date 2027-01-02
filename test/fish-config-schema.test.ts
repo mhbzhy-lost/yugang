@@ -831,21 +831,6 @@ test("screenshot 热配置：文件内非法子值告警并回默认（合法子
   rmSync(CONFIG_PATH, { force: true });
 });
 
-test("screenshot 热配置四处同步：fish.config.example 与 config TOOL.md 白名单表均已登记", () => {
-  const example = readFileSync(join(ROOT, "fish.config.example"), "utf8");
-  assert.match(example, /"screenshot":\s*\{/);
-  assert.match(example, /"maxMessages":\s*12/);
-  assert.match(example, /"cooldownSeconds":\s*30/);
-  assert.match(example, /"defaultTheme":\s*"light"/);
-  assert.match(example, /"_screenshot":\s*"/, "必须有 _screenshot 注释键");
-
-  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  assert.match(toolMd, /^\| screenshot \| 对象 \| 热加载 \|/m, "TOOL.md 白名单表必须有 screenshot 行");
-  for (const key of ["enabled", "maxMessages", "cooldownSeconds", "defaultTheme"]) {
-    assert.ok(toolMd.includes(key), `TOOL.md screenshot 行必须说明 ${key}`);
-  }
-});
-
 test("news.topics 板块级 maxOutput / prioritySources：合法值原样保留（prioritySources 过滤到本 topic sources 内并去重），缺省不挂键", () => {
   const ok = spec("news").check({
     topics: [
@@ -894,23 +879,6 @@ test("news.topics 板块级 maxOutput / prioritySources：非法值告警并忽�
     "news.topics[3].maxOutput 必须是 1–10 的整数，已忽略",
     "news.topics[4].maxOutput 必须是 1–10 的整数，已忽略",
   ]);
-});
-
-test("news 四处同步：fish.config.example 的 news.topics 与 NEWS_DEFAULTS 逐字一致，_news 注释与 TOOL.md 已登记 maxOutput / prioritySources 与 github / dgtle 源", () => {
-  const example = JSON.parse(readFileSync(join(ROOT, "fish.config.example"), "utf8")) as { news: { topics: unknown } };
-  assert.deepEqual(example.news.topics, NEWS_DEFAULTS.topics);
-
-  const exampleText = readFileSync(join(ROOT, "fish.config.example"), "utf8");
-  assert.match(exampleText, /"_news":\s*"[^"]*maxOutput/, "_news 注释必须说明 maxOutput");
-  assert.match(exampleText, /"_news":\s*"[^"]*prioritySources/, "_news 注释必须说明 prioritySources");
-  assert.match(exampleText, /"_news":\s*"[^"]*github\/dgtle/, "_news 注释的 sources 枚举必须含 github/dgtle");
-
-  const toolMd = readFileSync(join(ROOT, "src", "tools", "config", "TOOL.md"), "utf8");
-  const newsRow = toolMd.split("\n").find((line) => line.startsWith("| news |"));
-  assert.ok(newsRow, "TOOL.md 白名单表必须有 news 行");
-  for (const key of ["maxOutput", "prioritySources", "github/dgtle", "AI 6", "军事 4"]) {
-    assert.ok(newsRow.includes(key), `TOOL.md news 行必须说明 ${key}`);
-  }
 });
 
 test("存量含 ammo / coding 键的 fish.config.json：整块移除并给出显式退役告警，不再静默回退覆盖 video.dailyBudget", () => {

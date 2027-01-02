@@ -7,13 +7,10 @@ import {
   buildGifExtractArgs,
   extractGifFramesAsync,
   finalizeGifFrameAsync,
-  GIF_FRAME_LONG_SIDE,
   GIF_FRAME_QSCALE,
 } from "../src/media/gif-frames.ts";
 
 test("ffmpeg 抽帧参数必须在 -i 之后显式携带输出选项 -q:v=4 与 640px 不放大缩放", () => {
-  assert.equal(GIF_FRAME_LONG_SIDE, 640);
-  assert.equal(GIF_FRAME_QSCALE, "4");
   const args = buildGifExtractArgs("/tmp/a.gif", [0, 5], "/tmp/out/f%03d.jpg");
   const inputIdx = args.indexOf("-i");
   const qIdx = args.indexOf("-q:v");

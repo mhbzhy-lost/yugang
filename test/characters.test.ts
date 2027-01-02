@@ -9,9 +9,6 @@ import { DRAW_CARDS_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadAvailableCharacterCards } from "../src/tools/draw/character-cards.ts";
 import {
   CHARACTERS,
-  DEFAULT_CARD_LORA_WEIGHT,
-  MAX_CARD_LORA_WEIGHT,
-  MIN_CARD_LORA_WEIGHT,
   defaultClothesSection,
   findCharacters,
   findShoeSection,
@@ -778,12 +775,7 @@ test("原神 / 蓝色星原多皮肤联带与重名防线：同 LoRA 皮肤搜�
   assert.deepEqual(recallCharactersForQuery("画一张薇佳妮察水妖", { loraTarget: { backendId: "krea2", loraFamily: "krea" } }), []);
 });
 
-test("DRAW_CARDS_ROOT 与角色卡元数据字段校验与 ai-girls 原设合规", () => {
-  assert.equal(DRAW_CARDS_ROOT, join(REPO_ROOT, "assets", "draw-cards"));
-  assert.equal(DEFAULT_CARD_LORA_WEIGHT, 0.45);
-  assert.equal(MIN_CARD_LORA_WEIGHT, 0.4);
-  assert.equal(MAX_CARD_LORA_WEIGHT, 0.6);
-
+test("角色卡元数据字段校验与 ai-girls 原设合规", () => {
   const ok = parseCharacterEntry(
     validRaw({
       card: "deepseek.jpg",

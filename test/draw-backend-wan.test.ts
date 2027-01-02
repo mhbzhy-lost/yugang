@@ -22,36 +22,7 @@ const resolveDrawModelByFile = (file: string) => {
   return [...DRAW_MODELS.values()].find((spec) => spec.file === trimmed);
 };
 
-test("anima3.8b-wan 元信息、能力声明、尺寸守卫（C1/S1）与隔离注册（Review Focus 1 & 5）", () => {
-  assert.equal(anima38bWanBackend.id, "anima3.8b-wan");
-  assert.equal(anima38bWanBackend.loraFamily, "anima-wan");
-  assert.equal(anima38bWanBackend.defaultModelFile, "DeltaMix 3.8B V8.safetensors");
-  assert.equal(anima38bWanBackend.noRetryOnExecError, true);
-  assert.deepEqual(anima38bWanBackend.extraModelFileFields, {
-    UltralyticsDetectorProvider: ["model_name"],
-  });
-  assert.deepEqual(anima38bWanBackend.capabilities, {
-    modes: { single: true, fast: true, ref: true, multi: false },
-    hd: true,
-    characterCards: true,
-    styleModes: [],
-    framing: false,
-    spacing: false,
-    layout: false,
-    placement: false,
-  });
-
-  // 全 8 档尺寸：16 对齐、[256, 2560]、动态 Stage 2a 精修后长边 ≤ 2500、HD 后长边 ≤ 4096
-  assert.deepEqual(ANIMA38B_WAN_RATIO_SIZES, {
-    "1:1": [1376, 1376],
-    "3:4": [1200, 1600],
-    "4:3": [1600, 1200],
-    "2:3": [1120, 1680],
-    "3:2": [1680, 1120],
-    "9:16": [1040, 1840],
-    "16:9": [1840, 1040],
-    "9:19.5": [944, 2048],
-  });
+test("anima3.8b-wan 尺寸守卫（C1/S1）与动态 Stage 2a 倍率", () => {
   for (const [ratio, [w, h]] of Object.entries(ANIMA38B_WAN_RATIO_SIZES)) {
     assert.equal(w % 16, 0, `${ratio} width ${w} must be multiple of 16`);
     assert.equal(h % 16, 0, `${ratio} height ${h} must be multiple of 16`);

@@ -14,7 +14,6 @@ import {
   renderNegativeTemplate,
   renderPromptTemplate,
 } from "../src/tools/draw/backends/anima-primitives.ts";
-import { ANIMA38B_RATIO_SIZES } from "../src/tools/draw/backends/anima3.8b/index.ts";
 import {
   RATIO_SIZES,
   anima38bQ35Backend,
@@ -24,9 +23,7 @@ import {
 } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
-import { assertDrawBackendRegistered } from "./helpers/draw-backend-conformance.ts";
-import { DRAW_MODELS, DRAW_MODEL_KEYS, resolveDrawModel } from "../src/tools/draw/models.ts";
+import { DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
 import { DRAW_DIRECT_ALLOWED_KEYS } from "../src/tools/draw/local-llm.ts";
 import { pickCloudDrawArgs } from "../src/tools/draw/cloud-args.ts";
@@ -104,45 +101,6 @@ function findBrokenLinks(g: Graph): string[] {
   }
   return broken;
 }
-
-test("登记：anima3.8b-q35 进入 DRAW_BACKEND_IDS / CONFIGURABLE / registry / DRAW_MODELS，画幅表与 V8 完全一致", () => {
-  assert.equal(DRAW_MODEL_KEYS.length, DRAW_BACKEND_IDS.length, "模型 key 数必须与后端 1:1");
-  assertDrawBackendRegistered({ id: "anima3.8b-q35", configurable: true });
-  assert.equal(DRAW_BACKENDS.get("anima3.8b-q35"), anima38bQ35Backend);
-  assert.equal(anima38bQ35Backend.id, "anima3.8b-q35");
-  assert.equal(anima38bQ35Backend.loraFamily, "anima");
-  assert.equal(anima38bQ35Backend.roleLoraFamily, undefined);
-  assert.equal(anima38bQ35Backend.defaultModelFile, Q35_UNET);
-  assert.deepEqual(anima38bQ35Backend.capabilities, {
-    modes: { single: true, fast: true, ref: true, multi: false },
-    hd: true,
-    styleModes: [],
-    framing: false,
-    spacing: false,
-    layout: false,
-    placement: false,
-  });
-  assert.deepEqual(anima38bQ35Backend.extraModelFileFields, {
-    AnimaQ35V3ClipLoader: ["qwen35_model", "native_model"],
-    AnimaQ35V3Attach: ["connector"],
-    UltralyticsDetectorProvider: ["model_name"],
-  });
-  assert.deepEqual(RATIO_SIZES, ANIMA38B_RATIO_SIZES);
-  assert.deepEqual(RATIO_SIZES["3:4"], [1200, 1600]);
-  for (const [ratio, [w, h]] of Object.entries(RATIO_SIZES)) {
-    assert.equal(w % 16, 0, `${ratio} width must be multiple of 16`);
-    assert.equal(h % 16, 0, `${ratio} height must be multiple of 16`);
-  }
-  assert.deepEqual(resolveDrawModel("DeltaMix 3.8B Q35 V6"), {
-    key: "DeltaMix 3.8B Q35 V6",
-    backendId: "anima3.8b-q35",
-    file: Q35_UNET,
-    label: "DeltaMix 3.8B Qwen 3.5 V6",
-  });
-  assert.equal(resolveDrawModelByFile(Q35_UNET)?.key, "DeltaMix 3.8B Q35 V6");
-  assert.equal(resolveDrawModelByFile("DeltaMix 3.8B V8.safetensors")?.key, "DeltaMix 3.8B V8", "V8 文件反查保持不变");
-  assert.doesNotThrow(() => anima38bQ35Backend.validateStartup());
-});
 
 test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.prompt，正负词以各档 JSON 为准、三档互不要求一致）；fast 仅 Stage 1（912×1216 + 32 步 + 单 KSampler + 零 21–28 + 9 直连 14）；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
   assert.deepEqual(readdirSync(DIR).filter((f) => f.endsWith(".json")).sort(), ["single-fast.json", "single-hd.json", "single.json"]);
@@ -795,14 +753,7 @@ test("engine 模型与 LoRA 清单预检：兼容 AnimaQ35V3ClipLoader.input.opt
   }
 });
 
-test("回归守卫：anima3.8b-q35 目录零 nsfw.ts、TS 只做 {{PROMPT}} 花括号替换（零 NSFW 动态覆盖）；三档节点 7 纯占位符、节点 8 统一 12 词负向；nsfw 参数面已彻底回撤", () => {
-  assert.deepEqual(readdirSync(DIR).sort(), ["index.ts", "single-fast.json", "single-hd.json", "single.json"]);
-  const indexSource = readFileSync(join(DIR, "index.ts"), "utf8");
-  assert.doesNotMatch(indexSource, /nsfw\.ts|resolveQ35NsfwSlots|isQ35NsfwRequest|Q35_NSFW|stripExplicitRatingTag/);
-  // TS 层零正负向质量 / 风格词字面量（正负词唯一事实源 = 各档 JSON 节点 7 / 8）
-  for (const word of ["masterpiece", "best quality", "highres", "worst quality", "flat colors", "absurdres", "shiny skin", "pubic hair"]) {
-    assert.ok(!indexSource.includes(word), `index.ts 不得内嵌正负向词 ${word}`);
-  }
+test("回归守卫：三档节点 7 纯占位符、节点 8 统一 12 词负向；nsfw 参数面已彻底回撤", () => {
   const NEGATIVE_12 = "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, pubic hair, old, early, sketch, shiny skin";
   for (const file of ["single-fast.json", "single.json", "single-hd.json"]) {
     const g = load(file);

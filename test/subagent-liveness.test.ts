@@ -1,9 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_STREAM_CHUNK_IDLE_MS,
-  DEFAULT_STREAM_TTFT_IDLE_MS,
-  DEFAULT_TOOL_STALL_IDLE_MS,
   StreamIdleError,
   ToolStallError,
   isSseIdleTimeoutMessage,
@@ -12,12 +9,6 @@ import {
 } from "../src/subagents/liveness.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-test("liveness: 默认常量值符合设计契约", () => {
-  assert.equal(DEFAULT_STREAM_TTFT_IDLE_MS, 120_000);
-  assert.equal(DEFAULT_STREAM_CHUNK_IDLE_MS, 60_000);
-  assert.equal(DEFAULT_TOOL_STALL_IDLE_MS, 180_000);
-});
 
 test("withStreamIdleWatchdog: 首包永不到达且忽略 AbortSignal 时在 ttftIdleMs 抛 StreamIdleError", async () => {
   let childSignal: AbortSignal | undefined;

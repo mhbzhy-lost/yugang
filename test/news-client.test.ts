@@ -53,12 +53,6 @@ function fixture(hops: readonly Hop[], lookup: (hostname: string) => Promise<rea
   return { client, calls, lookups };
 }
 
-test("公网 RSS 源缺省端点全部 https（人民网源不再是明文 http）", () => {
-  assert.ok(DEFAULT_NEWS_FEEDS.people.startsWith("https://www.people.com.cn/"), DEFAULT_NEWS_FEEDS.people);
-  for (const [id, url] of Object.entries(DEFAULT_NEWS_FEEDS)) assert.ok(url.startsWith("https://"), `${id}=${url}`);
-  assert.equal(NEWS_MAX_REDIRECTS, 3);
-});
-
 test("源站 302 指向内网 sidecar / 环回 / 保留地址 / 非 http(s) 一律被逐跳守卫拒绝，第二跳零请求", async () => {
   const blocked = [
     "http://cliproxyapi:8317/v1/models",

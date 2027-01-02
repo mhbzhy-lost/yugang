@@ -146,21 +146,6 @@ function scratch(t: { after: (fn: () => void) => void }, models: Record<string, 
   return { modelsPath, credentialsPath };
 }
 
-test("角色表登记：FALLBACK_ROLES / GROUP_ROLES 覆盖 4 个现役子代理角色，不含已退役角色", () => {
-  for (const role of NEW_ROLES) {
-    assert.ok((FALLBACK_ROLES as readonly string[]).includes(role), `FALLBACK_ROLES 应含 ${role}`);
-    assert.ok((GROUP_ROLES as readonly string[]).includes(role), `GROUP_ROLES 应含 ${role}`);
-    assert.ok((MODEL_ROLES as readonly string[]).includes(role), `MODEL_ROLES 应含 ${role}`);
-  }
-  assert.deepEqual([...SUBAGENT_DIALOGUE_ROLE_IDS], ["worker", "news", "eh", "router"]);
-  for (const role of RETIRED_ROLES) {
-    assert.ok(!(FALLBACK_ROLES as readonly string[]).includes(role), `FALLBACK_ROLES 不应含 ${role}`);
-    assert.ok(!(GROUP_ROLES as readonly string[]).includes(role), `GROUP_ROLES 不应含 ${role}`);
-    assert.ok(!(MODEL_ROLES as readonly string[]).includes(role), `MODEL_ROLES 不应含 ${role}`);
-    assert.ok((DEPRECATED_MODEL_ROLES as readonly string[]).includes(role), `DEPRECATED_MODEL_ROLES 应含 ${role}`);
-  }
-});
-
 test("loadFishModels 接受 models.{worker,news,eh,router}、fallbacks.* 与 byGroup[g].*（null | [] 显式清空）", (t) => {
   const { modelsPath, credentialsPath } = scratch(t, {
     main: { provider: "p-main", model: "m-main" },

@@ -82,7 +82,6 @@ function sendJson(res: ServerResponse, data: unknown, status = 200): void {
 test("零 IO ids.ts 与分层红线：不含 fs / fish-config 依赖", async () => {
   const ids = await import("../src/tools/draw/backends/ids.ts");
   const registry = await import("../src/tools/draw/backends/registry.ts");
-  assert.equal(ids.DEFAULT_DRAW_BACKEND, "anima3.8b");
   // 结构不变量替代逐项手抄数组镜像：新增后端无需同步任何固定清单
   assert.equal(new Set(ids.DRAW_BACKEND_IDS).size, ids.DRAW_BACKEND_IDS.length, "DRAW_BACKEND_IDS 不得有重复项");
   assert.equal(

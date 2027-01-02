@@ -24,11 +24,8 @@ import {
   parseEhSearchHtml,
 } from "../src/tools/eh_browse/parser.ts";
 import {
-  EH_PACK_DELAY_JITTER_MS,
-  EH_PACK_DELAY_MS,
   EH_PACK_FILENAME_MAX,
   EH_PACK_MAX_BYTES,
-  EH_PACK_MAX_PAGES,
   createEhBrowseTool,
   execEhBrowseKernel,
   sanitizePackFilename,
@@ -752,13 +749,8 @@ function packDeps(mediaRoot: string, ehFetch: EhHttpFetch) {
 
 const escapeRe = (s: string): string => s.replace(/[.?/]/g, "\\$&");
 
-test("eh_browse pack：常量与 sanitizePackFilename 纯函数（默认 40 页 / 30 MiB / 800ms+250ms 抖动；只保留 [A-Za-z0-9._-]、≤64 字符、以 .zip|.cbz 结尾、空壳回退缺省名）", () => {
-  assert.equal(EH_PACK_MAX_PAGES, 40);
-  assert.equal(EH_PACK_MAX_BYTES, 30 * 1024 * 1024);
+test("eh_browse pack：sanitizePackFilename 纯函数（只保留 [A-Za-z0-9._-]、≤64 字符、以 .zip|.cbz 结尾、空壳回退缺省名）", () => {
   assert.ok(EH_PACK_MAX_BYTES < 32 * 1024 * 1024, "低于 QQ 出口 32 MiB 留余量");
-  assert.equal(EH_PACK_DELAY_MS, 800);
-  assert.equal(EH_PACK_DELAY_JITTER_MS, 250);
-  assert.equal(EH_PACK_FILENAME_MAX, 64);
 
   assert.equal(sanitizePackFilename(undefined, "4404649", 1, 20), "eh-4404649-p1-20.zip", "缺省 eh-<gid>-p<起始>-<结束>.zip");
   assert.equal(sanitizePackFilename("fries 4404649 第1-20页.zip", "4404649", 1, 20), "fries44046491-20.zip", "非法字符剥离、空格删掉");

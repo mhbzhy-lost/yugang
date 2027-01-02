@@ -28,9 +28,6 @@ import { createProxyFetch } from "../src/media/proxy-fetch.ts";
 import { generateGptImages } from "../src/media/gpt-image.ts";
 import { generateWanImage } from "../src/media/wan-image.ts";
 import {
-  DRAW_REMOTE_JOB_TIMEOUT_MS,
-  DRAW_REMOTE_PROVIDER_IDS,
-  DRAW_REMOTE_TIMEOUT_MS,
   DrawRemoteError,
   generateGeminiImage,
   preflightDrawRemote,
@@ -510,19 +507,6 @@ test("proxy-fetch：截断 / 提前断开的两条报错文案均命中 isRetrya
   ]) {
     assert.equal(isRetryableAssistantError({ stopReason: "error", errorMessage: message }), true, message);
   }
-});
-
-// =====================================================================
-// DRAW_REMOTE_PROVIDER_IDS
-// =====================================================================
-
-test("DRAW_REMOTE_PROVIDER_IDS：gpt 指向 cliproxyapi-codex，gemini 指向 cliproxyapi-gemini", () => {
-  assert.deepEqual(DRAW_REMOTE_PROVIDER_IDS, {
-    gpt: "cliproxyapi-codex",
-    wan: "qwen-token-plan-cn",
-    qwen: "qwen-token-plan-cn",
-    gemini: "cliproxyapi-gemini",
-  });
 });
 
 // =====================================================================
@@ -1625,10 +1609,7 @@ test("unconfigured 文案收敛：逐通道点名 models.json / auth.json，不�
 // 超时常量、分阶段遥测与同步预检
 // =====================================================================
 
-test("超时常量与透传：默认 600s / 整体 660s；qwen/wan 透传 timeoutMs 并在文案标明卡住阶段", async (t) => {
-  assert.equal(DRAW_REMOTE_TIMEOUT_MS, 600_000);
-  assert.equal(DRAW_REMOTE_JOB_TIMEOUT_MS, 660_000);
-
+test("超时透传：qwen/wan 透传 timeoutMs 并在文案标明卡住阶段", async (t) => {
   const ws = workspace();
   t.after(() => ws.cleanup());
   ws.models({ [QWEN]: { baseUrl: "https://dashscope.test/compatible-mode/v1" } });

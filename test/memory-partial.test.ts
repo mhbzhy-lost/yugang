@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createSession } from "@earendil-works/pi-durable";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { createSession, MemoryStorage } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { openFish, type Fish } from "../src/harness.ts";
 import { assertNoLiveFishForMemoryWrite, detectContainerLiveFish } from "../scripts/memory.ts";
@@ -757,13 +757,44 @@ test("公共化脱敏覆盖资料字段：AI 必须显式回传资料字段，�
   assert.deepEqual(added, { status: "failed", reason: "shape_mismatch" }, "模型不得为输入没有的资料字段凭空添加结构");
 });
 
-test("MEMORY_PENDING_CAP 为有限值 200 且超限时淘汰最旧待审", async () => {
-  assert.equal(MEMORY_PENDING_CAP, 200);
-  const fish = await boot(join(mkdtempSync(join(tmpdir(), "yg-mp-cap-")), "fish.db"));
+test("MEMORY_PENDING_CAP 为有限正整数且超限时生产 compactor FIFO 淘汰最旧待审", async () => {
+  assert.ok(Number.isInteger(MEMORY_PENDING_CAP) && MEMORY_PENDING_CAP > 0);
+  const chatKey = "qq:group:100";
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const fish = await openFish({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.provider.id, modelId: faux.models[0].id },
+    promptRoot: PROMPTS,
+    mediaRoot: mkdtempSync(join(tmpdir(), "yg-mp-cap-m-")),
+    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-mp-cap-w-")),
+    compact: { maxTokens: 1 },
+    emit: () => {},
+    react: () => {},
+  });
   try {
-    await fish.harness.commit(async (tx) => {
-      const pending = await tx.doc(MemoryPendingDoc, persona, persona);
-      for (let i = 0; i < MEMORY_PENDING_CAP + 5; i++) {
+    const harness = fish.harness as unknown as {
+      commit(
+        fn: (tx: { doc(token: unknown, key: string, seed?: string): Promise<unknown> }) => Promise<void>,
+        context: unknown,
+      ): Promise<void>;
+      snapshot(token: unknown, key: unknown, context: unknown): Promise<unknown>;
+    };
+    await harness.commit(async (tx) => {
+      const pub = (await tx.doc(MemoryDoc, persona, persona)) as MemoryState;
+      pub.people["qq:1001"] = {
+        subject: "qq:1001",
+        names: ["小明"],
+        facts: [{ id: "f-pubcapseed01", subject: "qq:1001", text: "住在杭州", at: 1_700_000_000_000, source: "stated", hits: 0 }],
+        catchphrases: [],
+        updatedAt: 1,
+      };
+      const pending = (await tx.doc(MemoryPendingDoc, persona, persona)) as {
+        entries: PendingMemoryEntry[];
+      };
+      for (let i = 0; i < MEMORY_PENDING_CAP; i++) {
         pending.entries.push({
           id: `p-cap-${i}`,
           patch: { lore: [{ keys: [`k${i}`], text: `t${i}`, kind: "word" }] },
@@ -771,13 +802,43 @@ test("MEMORY_PENDING_CAP 为有限值 200 且超限时淘汰最旧待审", async
           at: i + 1,
         });
       }
-      while (pending.entries.length > MEMORY_PENDING_CAP) {
-        pending.entries.shift();
-      }
     }, ctx);
-    const pending = await fish.harness.snapshot(MemoryPendingDoc, persona, ctx);
-    assert.equal(pending?.entries.length, 200);
-    assert.equal(pending?.entries[0]?.id, "p-cap-5");
+
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("say_words", { replies: [{ messages: ["记下了"] }] })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("好了"),
+    ]);
+    const conv = await fish.group(chatKey);
+    await (
+      await conv.submit(
+        {
+          type: "input",
+          content: "> 消息起始\n[m:1] 小明(1001): 现在搬去上海了\n> 消息结束",
+          entry: { kind: "fish.inbound", data: { chatKey, userId: "1001", nickname: "小明", text: "现在搬去上海了" } },
+        },
+        ctx,
+      )
+    ).wait(ctx);
+
+    faux.setResponses([
+      fauxAssistantMessage(
+        JSON.stringify({
+          candidates: [
+            { action: "SUPERSEDE", type: "fact", factId: "f-pubcapseed01", text: "搬去上海了", source: "stated", confidence: "high" },
+          ],
+          skipped: 0,
+        }),
+      ),
+    ]);
+
+    const res = await fish.compact(conv, true);
+    assert.equal(res.compacted, true);
+    await fish.drainCompactionExtracts();
+
+    const pending = (await harness.snapshot(MemoryPendingDoc, persona, ctx)) as { entries: PendingMemoryEntry[] } | undefined;
+    assert.equal(pending?.entries.length, MEMORY_PENDING_CAP);
+    assert.equal(pending?.entries[0]?.id, "p-cap-1");
+    assert.ok(JSON.stringify(pending?.entries.at(-1)).includes("搬去上海了"));
   } finally {
     await fish.close();
   }

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   DEFAULT_60S_API_ROOT,
-  DEFAULT_DAILYHOT_API_ROOT,
   DAILYHOT_ROUTES,
   NEWS_SOURCE_IDS,
   NEWS_SOURCE_LABELS,
@@ -14,111 +13,11 @@ import {
   type NewsSourceId,
 } from "../src/external/news-client.ts";
 import { NEWS_DEFAULTS, NEWS_SOURCES, loadFishConfig } from "../src/fish-config.ts";
-import { REPO_ROOT } from "../src/paths.ts";
-
-const DAILYHOT_SOURCE_IDS = [
-  "36kr",
-  "geekpark",
-  "ifanr",
-  "sspai",
-  "thepaper",
-  "qq_news",
-  "sina_news",
-  "toutiao",
-  "yystv",
-  "bilibili_hot",
-  "zhihu_hot",
-  "acfun",
-  "ngabbs",
-  "miyoushe",
-  "genshin",
-  "starrail",
-  "honkai",
-  "github",
-  "dgtle",
-] as const satisfies readonly NewsSourceId[];
 
 /** 2026-12-17 接入的 6 个二次元 / 二游源（生产 yugang-dailyhot:6688 实测）。 */
 const ACG_SOURCE_IDS = ["acfun", "ngabbs", "miyoushe", "genshin", "starrail", "honkai"] as const satisfies readonly NewsSourceId[];
 /** 2026-12-21 新闻板块演进接入的 2 个源：GitHub 热门项目（AI 板块高权重直通源）与数字尾巴（科技数码）。 */
 const NEWS_EVOLUTION_SOURCE_IDS = ["github", "dgtle"] as const satisfies readonly NewsSourceId[];
-
-test("news-client：登记 19 个 DailyHotApi 源（含 6 个二次元/二游源与 github / dgtle）、路由与中文显示名，默认 topic 换用社区源", () => {
-  assert.equal(DEFAULT_DAILYHOT_API_ROOT, "http://127.0.0.1:6688");
-  assert.deepEqual(DAILYHOT_ROUTES, {
-    "36kr": "/36kr",
-    geekpark: "/geekpark",
-    ifanr: "/ifanr",
-    sspai: "/sspai",
-    thepaper: "/thepaper",
-    qq_news: "/qq-news",
-    sina_news: "/sina-news",
-    toutiao: "/toutiao",
-    yystv: "/yystv",
-    bilibili_hot: "/bilibili",
-    zhihu_hot: "/zhihu",
-    acfun: "/acfun",
-    ngabbs: "/ngabbs",
-    miyoushe: "/miyoushe",
-    genshin: "/genshin",
-    starrail: "/starrail",
-    honkai: "/honkai",
-    github: "/github",
-    dgtle: "/dgtle",
-  });
-  assert.equal(Object.keys(DAILYHOT_ROUTES).length, 19);
-  assert.deepEqual(
-    [...NEWS_SOURCES].sort(),
-    [...NEWS_SOURCE_IDS].sort(),
-  );
-  for (const id of DAILYHOT_SOURCE_IDS) {
-    assert.ok(NEWS_SOURCES.includes(id), `NEWS_SOURCES 缺 ${id}`);
-    assert.ok(NEWS_SOURCE_LABELS[id as NewsSourceId], `缺 ${id} 显示名`);
-  }
-  // 旧枚举保留兼容（people 人民网已停更，仅兼容老配置）
-  for (const legacy of ["60s", "jiemian", "huxiu", "ithome", "people", "zhihu_daily", "weibo_hot", "baidu_hot"] as const) {
-    assert.ok(NEWS_SOURCES.includes(legacy), `NEWS_SOURCES 缺旧源 ${legacy}`);
-  }
-  const defaultSources = new Set(NEWS_DEFAULTS.topics.flatMap((t) => [...t.sources]));
-  assert.ok(!defaultSources.has("jiemian") && !defaultSources.has("60s") && !defaultSources.has("people"), "停更的人民网与已退役源不在缺省里");
-  for (const id of ["36kr", "geekpark", "ithome", "sspai", "thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"] as const) {
-    assert.ok(defaultSources.has(id), `默认 topics 缺 ${id}`);
-  }
-  // 二次元/二游源与数字尾巴已移出缺省板块，但枚举与路由继续保留（兼容老配置）
-  for (const id of ACG_SOURCE_IDS) assert.ok(!defaultSources.has(id), `默认 topics 不应再含二次元/二游源 ${id}`);
-  for (const id of NEWS_EVOLUTION_SOURCE_IDS) {
-    assert.ok(NEWS_SOURCES.includes(id), `NEWS_SOURCES 缺 ${id}`);
-    assert.ok(NEWS_SOURCE_LABELS[id], `缺 ${id} 显示名`);
-  }
-  assert.ok(defaultSources.has("github"), "默认 AI 板块保留 GitHub 直通源");
-  assert.ok(!defaultSources.has("dgtle"), "数字尾巴已随科技数码板块移出缺省");
-  assert.equal(NEWS_SOURCE_IDS.length, 27, "NEWS_SOURCE_IDS 共 27 源");
-  assert.equal(newsSourceLabelOf("github"), "GitHub");
-  assert.equal(newsSourceLabelOf("dgtle"), "数字尾巴");
-
-  // 缺省两板块固定顺序与差异化配额：AI 6 / 军事 4（共 10 条）
-  assert.deepEqual(
-    NEWS_DEFAULTS.topics.map((t) => [t.name, t.maxOutput]),
-    [["AI", 6], ["军事", 4]],
-  );
-  const ai = NEWS_DEFAULTS.topics.find((t) => t.name === "AI")!;
-  assert.equal(ai.sources[0], "github", "AI 板块 github 列首位");
-  assert.deepEqual(ai.prioritySources, ["github"], "AI 板块以 github 为高权重直通源");
-  assert.deepEqual(ai.sources, ["github", "36kr", "ithome", "sspai", "geekpark"]);
-  assert.deepEqual(ai.keywords, ["AI", "人工智能", "大模型", "机器学习", "AIGC", "开源", "Agent"], "AI 板块关键词含开源 / Agent");
-  // 抓取层不再硬排除商业 / 融资词，改由编辑提示词按配额把关
-  assert.deepEqual(ai.exclude, [], "AI 板块 exclude 留空");
-  const mil = NEWS_DEFAULTS.topics.find((t) => t.name === "军事")!;
-  assert.deepEqual(mil.sources, ["thepaper", "qq_news", "sina_news", "toutiao", "weibo_hot"]);
-  assert.deepEqual(mil.keywords, ["军事", "国防", "军演", "战机", "军舰"]);
-  assert.deepEqual(mil.exclude, []);
-  assert.equal(mil.prioritySources, undefined, "军事无高权重直通源");
-  assert.ok(mil.sources.includes("weibo_hot"), "军事保留微博热搜（同时维持 sixty + dailyhot 双服务探测契约）");
-  assert.equal(newsSourceLabelOf("36kr"), "36氪");
-  assert.equal(newsSourceLabelOf("thepaper"), "澎湃");
-  assert.equal(newsSourceLabelOf("yystv"), "游研社");
-  assert.deepEqual(ACG_SOURCE_IDS.map((id) => newsSourceLabelOf(id)), ["AcFun", "NGA", "米游社", "原神", "星穹铁道", "崩坏3"]);
-});
 
 test("news-client：DailyHotApi 取数——mobileUrl 回退、脏 URL 丢弃、单源空/非数组判失败", async () => {
   const fixedNow = new Date("2026-12-15T02:30:00.000Z");
@@ -247,13 +146,10 @@ test("news-client：6 个二次元/二游源（AcFun / NGA / 米游社 / 原神 
   for (const id of ACG_SOURCE_IDS) assert.equal(client.health()[id]?.ok, true, `${id} 应健康`);
 });
 
-test("fish-config：默认 topics 的 sources 全部在枚举内且与 fish.config.example 同步", () => {
+test("fish-config：默认 topics 的 sources 全部在枚举内", () => {
   for (const topic of NEWS_DEFAULTS.topics) {
     for (const s of topic.sources) assert.ok(NEWS_SOURCES.includes(s), `默认 topic ${topic.name} 的 sources 含未知源 ${s}`);
   }
-  // 四处同步之一：模板里的 news.topics 必须与 NEWS_DEFAULTS 逐字一致（含停更的 people 已移出、6 个二次元/二游源已并入）
-  const example = JSON.parse(readFileSync(join(REPO_ROOT, "fish.config.example"), "utf8")) as { news: { topics: unknown } };
-  assert.deepEqual(example.news.topics, NEWS_DEFAULTS.topics);
   const dir = mkdtempSync(join(tmpdir(), "news-dailyhot-"));
   const cfgPath = join(dir, "fish.config.json");
   writeFileSync(

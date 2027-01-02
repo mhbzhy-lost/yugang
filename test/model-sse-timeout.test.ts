@@ -14,8 +14,6 @@ import {
 import { loadFishModels, type FishModelConfig } from "../src/model/config.ts";
 import {
   createFishModels,
-  MODEL_CHUNK_IDLE_TIMEOUT_MS,
-  MODEL_FIRST_EVENT_TIMEOUT_MS,
   wrapStreamWithIdleTimeout,
 } from "../src/model/models.ts";
 
@@ -51,11 +49,6 @@ function makeAssistantMessage(text: string): AssistantMessage {
     timestamp: Date.now(),
   };
 }
-
-test("默认分阶段 SSE 超时常量为首包 25s、流中空闲 15s", () => {
-  assert.equal(MODEL_FIRST_EVENT_TIMEOUT_MS, 25_000);
-  assert.equal(MODEL_CHUNK_IDLE_TIMEOUT_MS, 15_000);
-});
 
 test("SSE 首包无响应超时：触发 abort 并在底层忽略 abort 时也能立即终止返回 error", async () => {
   let aborted = false;

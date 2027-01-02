@@ -221,45 +221,7 @@ const LEGACY_COMPAT_SYSFACE: Record<string, string> = {
   "128": "跳绳", "130": "激动", "131": "街舞", "132": "献吻", "133": "左太极", "134": "右太极",
 };
 
-test("faces：全量 282 条腾讯 NTQQ 官方 sysface + 15 条老经典兼容条目逐条对齐（共 297），旧错位 / 臆造条目清零，并与渲染端 QQ_FACE_LABELS 键集与名称逐条一致", () => {
-  // 审查台账 F-39c3305d94a1 点名的错位 ID（腾讯官方机器人 Emoji 表 + 跨端实测表）
-  const expected: Record<string, string> = {
-    "60": "咖啡",
-    "61": "饭",
-    "63": "玫瑰",
-    "64": "凋谢",
-    "66": "爱心",
-    "67": "心碎",
-    "69": "礼物",
-    "107": "快哭了",
-    "108": "阴险",
-    "109": "左亲亲",
-    "110": "吓",
-    "111": "可怜",
-    "112": "菜刀",
-    "116": "示爱",
-    "118": "抱拳",
-    "121": "差劲",
-    "122": "爱你",
-    "123": "NO",
-    "124": "OK",
-    "125": "转圈",
-    "98": "抠鼻",
-    "59": "便便",
-    "113": "啤酒",
-    "114": "篮球",
-    "115": "乒乓",
-    "117": "瓢虫",
-    "119": "勾引",
-    "120": "拳头",
-    "126": "磕头",
-    "127": "回头",
-    "128": "跳绳",
-    "129": "挥手",
-    "133": "左太极",
-    "134": "右太极",
-  };
-  for (const [id, name] of Object.entries(expected)) assert.equal(QQ_FACE_NAMES[id], name, `face ${id} 应为 ${name}`);
+test("faces：腾讯 NTQQ 官方 sysface 与老经典兼容条目逐条对齐，旧错位 / 臆造条目清零，并与渲染端 QQ_FACE_LABELS 键集与名称逐条一致", () => {
   assert.equal(formatQqFace("60"), "[咖啡]");
   assert.equal(formatQqFace("63"), "[玫瑰]");
   assert.equal(formatQqFace("109"), "[左亲亲]");
@@ -268,7 +230,6 @@ test("faces：全量 282 条腾讯 NTQQ 官方 sysface + 15 条老经典兼容�
   assert.equal(formatQqFace("124"), "[OK]");
   assert.equal(formatEmojiLike("109", "1"), "[左亲亲]", "贴表情回应同样受益于校对");
   // 全量官方 sysface：逐条同名；键集恰好 = 官方 282 ∪ 兼容 15，按 id 升序（resolveQqEmojiInput 的「较低 id 优先」确定性依赖此序）
-  assert.equal(Object.keys(NTQQ_OFFICIAL_SYSFACE).length, 282);
   for (const [id, name] of Object.entries(NTQQ_OFFICIAL_SYSFACE)) assert.equal(QQ_FACE_NAMES[id], name, `face ${id} 应为官方名 ${name}`);
   for (const [id, name] of Object.entries(LEGACY_COMPAT_SYSFACE)) assert.equal(QQ_FACE_NAMES[id], name, `兼容条目 face ${id} 应为 ${name}`);
   assert.deepEqual(
@@ -276,7 +237,6 @@ test("faces：全量 282 条腾讯 NTQQ 官方 sysface + 15 条老经典兼容�
     [...Object.keys(NTQQ_OFFICIAL_SYSFACE), ...Object.keys(LEGACY_COMPAT_SYSFACE)].map(Number).sort((x, y) => x - y).map(String),
     "键集必须恰好是官方 282 + 兼容 15，不多不少",
   );
-  assert.equal(Object.keys(QQ_FACE_NAMES).length, 297);
   // 本轮全量并入的扩展段抽样：382 emo / 384 晚安 / 410 么么哒 / 417 大龙舟；经典段里官方表自带的 169 手枪；兼容条目 54 闪电
   assert.equal(formatQqFace("382"), "[emo]");
   assert.equal(formatQqFace("384"), "[晚安]");

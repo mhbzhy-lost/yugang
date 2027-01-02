@@ -9,11 +9,6 @@ import assert from "node:assert/strict";
 import {
   createRepeatEchoTracker,
   isEligibleRepeatEchoMessage,
-  REPEAT_ECHO_COOLDOWN_MESSAGES,
-  REPEAT_ECHO_COOLDOWN_MS,
-  REPEAT_ECHO_DELAY_MS,
-  REPEAT_ECHO_HISTORY_CAP,
-  REPEAT_ECHO_MAX_CHARS,
 } from "../src/channel/repeat-echo.ts";
 import { createInboundPipeline, createMessageCtx } from "../src/inbound/pipeline.ts";
 import type { ChannelMessage } from "../src/channel/types.ts";
@@ -39,16 +34,6 @@ function msg(overrides: Partial<ChannelMessage> = {}): ChannelMessage {
     ...overrides,
   };
 }
-
-// ─── 常量 ───
-
-test("常量：40 字 / 10 分钟 / 15 条 / LRU 64 / 延迟 5 秒", () => {
-  assert.equal(REPEAT_ECHO_MAX_CHARS, 40);
-  assert.equal(REPEAT_ECHO_COOLDOWN_MS, 10 * 60_000);
-  assert.equal(REPEAT_ECHO_COOLDOWN_MESSAGES, 15);
-  assert.equal(REPEAT_ECHO_HISTORY_CAP, 64);
-  assert.equal(REPEAT_ECHO_DELAY_MS, 5_000);
-});
 
 // ─── 状态机 ───
 

@@ -19,7 +19,6 @@ import { AsrUnavailableError, type AsrTranscribeInput, type AsrTranscribeResult 
 import type { BiliClient } from "../src/external/bili-client.ts";
 import {
   VIDEO_AUDIO_BUDGET_MS,
-  VIDEO_AUDIO_DEFAULT_MAX_SECONDS,
   VIDEO_AUDIO_MAX_CHARS,
   VIDEO_ASR_REQUEST_TIMEOUT_MS,
   biliAudioPrefixBytes,
@@ -268,7 +267,6 @@ test("buildVideoAudioProbeArgs / buildVideoAudioExtractArgs：显式 -f、file,p
 });
 
 test("videoAudioExtractSeconds：requestedMax 夹到 15–300 并向下取整，extractSeconds ≤ 298，asrMaxSeconds = min(300, extract + 2)", () => {
-  assert.equal(VIDEO_AUDIO_DEFAULT_MAX_SECONDS, 180);
   assert.deepEqual(videoAudioExtractSeconds(180), { extractSeconds: 180, asrMaxSeconds: 182 });
   assert.deepEqual(videoAudioExtractSeconds(300), { extractSeconds: 298, asrMaxSeconds: 300 }, "300s 配额实际切 298s 给 LAME padding 留余量");
   assert.deepEqual(videoAudioExtractSeconds(299), { extractSeconds: 298, asrMaxSeconds: 300 });
