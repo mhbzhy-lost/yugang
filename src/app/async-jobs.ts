@@ -116,6 +116,8 @@ export interface AsyncJobCoordinatorDeps {
   defaultTimeoutMs?: number;
   /** abort 后仍未 settle 时强制释放槽位的宽限（缺省 ASYNC_JOB_FORCE_RELEASE_GRACE_MS；单测可注入）。 */
   forceReleaseGraceMs?: number;
+  /** stop() 等待在途 settle 排空的上限毫秒数（缺省 STOP_GRACE_MS=3000；单测可注入）。 */
+  stopGraceMs?: number;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -133,7 +135,7 @@ export interface AsyncJobCoordinator extends AsyncJobControl {
   inflightCount(): number;
   isIdle(): boolean;
   /** 停机：中止全部在途、清空排队、释放槽位；之后 enqueue 拒绝、迟到 settle 不回注。 */
-  stop(): Promise<void>;
+  stop(graceMs?: number): Promise<void>;
 }
 
 interface Job {
@@ -516,7 +518,7 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
     return task;
   }
 
-  async function stop(): Promise<void> {
+  async function stop(graceOverrideMs?: number): Promise<void> {
     if (shutdown) return;
     shutdown = true;
     for (const job of [...jobs.values()]) {
@@ -526,10 +528,12 @@ export function createAsyncJobCoordinator(deps: AsyncJobCoordinatorDeps): AsyncJ
     }
     pending.clear();
     const drains = [...settleDone.values()];
+    const rawGrace = graceOverrideMs ?? deps.stopGraceMs;
+    const effectiveStopGraceMs = rawGrace !== undefined && Number.isFinite(rawGrace) && rawGrace > 0 ? rawGrace : STOP_GRACE_MS;
     await Promise.race([
       Promise.allSettled(drains),
       new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, STOP_GRACE_MS);
+        const timer = setTimeout(resolve, effectiveStopGraceMs);
         timer.unref?.();
       }),
     ]);
