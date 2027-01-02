@@ -34,7 +34,6 @@ import { mergeToolMessages } from "../src/tools/loader.ts";
 const ctx = { span: () => ({}) } as never;
 const PROMPTS = fileURLToPath(new URL("../prompt", import.meta.url));
 const TOOL_ROOT = fileURLToPath(new URL("../src/tools/", import.meta.url));
-const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 function loadMergedManifests() {
   const prompts = loadPrompts(PROMPTS);

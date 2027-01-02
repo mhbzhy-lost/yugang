@@ -11,7 +11,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { OneBot, parseEvent, type OneBotEvent, type OneBotSegment } from "../src/qq/onebot.ts";
-import { EVENTS_DIR, SNAPSHOTS_DIR, DATA_HOME } from "../src/paths.ts";
 
 const SELF = 1000;
 

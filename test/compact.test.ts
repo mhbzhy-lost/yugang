@@ -36,7 +36,6 @@ import { assembleRoundContent } from "../src/qq/round-input.ts";
 import type { MemoryState } from "../src/memory/index.ts";
 import { compactTokenLimitOf, loadFishConfig } from "../src/fish-config.ts";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
-import { MESSAGE_LIST_END, MESSAGE_LIST_START } from "../src/channel/model-input.ts";
 import { localDay } from "../src/records/usage.ts";
 import { weeklyStats, weeklyStatsAsync } from "../src/records/stats.ts";
 

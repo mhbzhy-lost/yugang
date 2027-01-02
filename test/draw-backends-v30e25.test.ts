@@ -9,8 +9,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "../src/tools/draw/engine.ts";
 import type { DrawBackend } from "../src/tools/draw/backends/types.ts";
-import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
 import {
   ANIMA38B_V30E25_RATIO_SIZES,
   anima38bV30e25Backend,

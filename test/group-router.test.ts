@@ -12,7 +12,6 @@ import {
   ROUTER_MAX_TOKENS,
   ROUTER_ACTIONABLE_MAX,
   ROUTER_RECENT_CONTEXT_MAX,
-  SPEAKER_REFERENCE_MAX,
   sliceGroupBeatDomains,
   type RouterCompleter,
   type RouterMessageLine,

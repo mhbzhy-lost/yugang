@@ -4,12 +4,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AGENTS_ROOT } from "../src/paths.ts";
-import { auditAgents, loadAgentBundle } from "../src/prompt/index.ts";
+import { loadAgentBundle } from "../src/prompt/index.ts";
 import { renderPromptMessage } from "../src/prompt/messages.ts";
 import type { Aria2Client } from "../src/external/aria2.ts";
 import { DirectLinkError } from "../src/external/direct-link.ts";
 import {
-  DOWNLOAD_SUBAGENT_TOOL_NAMES,
   createDownloadSubagentTools,
 } from "../src/subagents/download/tools.ts";
 import {

@@ -23,7 +23,7 @@ import {
 } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import type { AnimaQ35Variant } from "../src/tools/draw/backends/anima3.8b-q35/index.ts";
 import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
+import { resolveDrawModel } from "../src/tools/draw/models.ts";
 import { DESCRIPTION_SEPARATOR_BACKEND_IDS, buildDrawGraph, resolveDrawRequest, usesDescriptionSeparator } from "../src/tools/draw/prepare.ts";
 import { DRAW_DIRECT_ALLOWED_KEYS } from "../src/tools/draw/local-llm.ts";
 import { pickCloudDrawArgs } from "../src/tools/draw/cloud-args.ts";
@@ -31,12 +31,6 @@ import { pickCloudDrawArgs } from "../src/tools/draw/cloud-args.ts";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DIR = join(ROOT, "src", "tools", "draw", "backends", "anima3.8b-q35");
 
-/** 按模型文件反查默认底模（等价于已退役的 resolveDrawModelByFile）：按注册顺序先到先得。 */
-const resolveDrawModelByFile = (file: string) => {
-  const trimmed = file.trim();
-  if (!trimmed) return undefined;
-  return [...DRAW_MODELS.values()].find((spec) => spec.file === trimmed);
-};
 const Q35_UNET = "DeltaMix 3.8 1.1 V6.safetensors";
 const REF = `yugang-ref-${"c".repeat(36)}.png`;
 const ROLE = { inject: "claude_girl, orange hair, 1girl", lora: { file: "claude_girl_anima_lora_clean.safetensors", weight: 0.8 } } as const;
@@ -105,6 +99,7 @@ function findBrokenLinks(g: Graph): string[] {
 test("静态三份 JSON 契约：编码链 / 节点 7 / 8 结构契约（inputs.prompt，正负词以各档 JSON 为准、三档互不要求一致）；fast 仅 Stage 1（912×1216 + 32 步 + 单 KSampler + 零 21–28 + 9 直连 14）；single 1200×1600 + 40/20 步 + 1.4× + 修脸；hd 追加 95–97 且不挂 Sage", () => {
   assert.deepEqual(readdirSync(DIR).filter((f) => f.endsWith(".json")).sort(), ["single-fast.json", "single-hd.json", "single.json"]);
   assert.doesNotThrow(() => validateAnimaQ35Templates());
+  assert.doesNotThrow(() => anima38bQ35Backend.validateStartup());
   const fast = load("single-fast.json");
   const single = load("single.json");
   const hd = load("single-hd.json");

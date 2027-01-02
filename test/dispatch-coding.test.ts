@@ -8,7 +8,6 @@ import {runDispatchAction} from "../src/tools/dispatch/tool.ts";
 import {resolvePersonaQuery, formatNumberedPersonaList} from "../src/commands/persona-match.ts";
 import {resolveWorkerPolicy} from "../src/worker/policy.ts";
 import {resolveUnifiedWorkerCandidates} from "../src/app/worker-wiring.ts";
-import {SUBAGENT_ROLE_FALLBACK_CHAIN} from "../src/model/config.ts";
 import type {AsyncJobInfo} from "../src/tools/types.ts";
 
 test("skipsSeenLinkHarvest 逐工具显式断言（防外链洗白）", () => {

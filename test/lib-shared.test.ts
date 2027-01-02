@@ -141,10 +141,6 @@ test("redact: *** 掩码、双遍脱敏、保留 \\t/\\n 与无状态 hasInvisib
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-function readSource(relativePath: string): string {
-  return readFileSync(join(REPO_ROOT, relativePath), "utf8");
-}
-
 test("侧车隔离: src/sandbox 除 client.ts 外零 ../ 跨目录 import、零第三方包（含动态 import）", () => {
   const dir = join(REPO_ROOT, "src", "sandbox");
   const files = readdirSync(dir).filter((file) => file.endsWith(".ts") && file !== "client.ts");

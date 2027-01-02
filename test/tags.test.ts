@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGENTS_ROOT, PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
+import { PROMPT_ROOT, REPO_ROOT } from "../src/paths.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { CHARACTERS, findCharacter, listCharacters } from "../src/tools/characters.ts";

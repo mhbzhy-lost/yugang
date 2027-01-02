@@ -27,7 +27,6 @@ process.env.YUGANG_FISH_CONFIG = CONFIG_PATH;
 test.after(() => rmSync(WORK, { recursive: true, force: true }));
 
 const modelConfig = await import("../src/model/config.ts");
-const schema = await import("../src/model/config-schema.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");

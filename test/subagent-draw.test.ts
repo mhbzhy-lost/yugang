@@ -33,8 +33,8 @@ import type {RoundTrigger, ToolPackageDeps} from "../src/tools/types.ts";
 import type {SubagentToolContext} from "../src/subagents/types.ts";
 import {createDrawSubagentTools} from "../src/subagents/draw/tools.ts";
 import type {DrawSubagentInput, DrawSubagentResult} from "../src/subagents/draw/index.ts";
-import {DRAW_DISPATCH_ASPECT_RATIOS, DRAW_DISPATCH_MODES} from "../src/subagents/draw/tools.ts";
-import {DRAW_SUBAGENT_MAX_STEPS, DRAW_SUBAGENT_TOOL_NAMES, renderDrawSystemPrompt, renderDrawTask, runDrawSubagent} from "../src/subagents/draw/index.ts";
+import {DRAW_DISPATCH_MODES} from "../src/subagents/draw/tools.ts";
+import {DRAW_SUBAGENT_TOOL_NAMES, renderDrawSystemPrompt, renderDrawTask, runDrawSubagent} from "../src/subagents/draw/index.ts";
 import {DRAW_LOOK_MAX_PER_JOB, DRAW_SEARCH_MAX_PER_JOB, drawToolNamesForMode, probeDrawChannels, type DrawSubagentToolName} from "../src/subagents/draw/tools.ts";
 import {loadAvailableCharacterCards} from "../src/tools/draw/character-cards.ts";
 import {snapshotDrawSession, resetDrawSessionForTest} from "../src/tools/draw/tool.ts";
@@ -67,19 +67,6 @@ const RECEIPTS: Readonly<Record<string, string>> = {
   draw_dispatch_no_output: "画师没有产出任何图片",
 };
 const MESSAGES: Readonly<Record<string, string>> = { ...prompts.messages, ...RECEIPTS };
-
-/** Spec §2.2 精确参数 Schema（防跨波次漂移）。 */
-const DISPATCH_SCHEMA = {
-  type: "object",
-  properties: {
-    prompt: { type: "string", description: "画面描述" },
-    mode: { type: "string", enum: ["auto", "local", "remote", "qwen", "gif"], description: "画图模式" },
-    refs: { type: "array", items: { type: "string" }, maxItems: 5, description: "参考图路径" },
-    aspect_ratio: { type: "string", description: "画面比例" },
-  },
-  required: ["prompt"],
-  additionalProperties: false,
-} as const;
 
 const PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,

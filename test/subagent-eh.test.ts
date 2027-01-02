@@ -39,7 +39,7 @@ import {type SandboxClient, type SandboxExecRequest} from "../src/sandbox/client
 import type {RoundTrigger, ToolPackageDeps} from "../src/tools/types.ts";
 import type {SubagentToolContext} from "../src/subagents/types.ts";
 import {EH_PACK_FILE_RE, EH_SAUCENAO_MAX_PER_JOB, EH_SUBAGENT_TOOL_NAMES, createEhSubagentTools, extractEhMediaPaths, extractEhPackFiles} from "../src/subagents/eh/tools.ts";
-import {EH_IMAGES_HEADER, EH_MEDIA_FOOTER, EH_SUBAGENT_MAX_STEPS, EH_SUBAGENT_KIND, renderEhSummary, runEhSubagent, type EhSubagentInput, type EhSubagentResult} from "../src/subagents/eh/index.ts";
+import {EH_IMAGES_HEADER, EH_MEDIA_FOOTER, EH_SUBAGENT_KIND, renderEhSummary, runEhSubagent, type EhSubagentInput, type EhSubagentResult} from "../src/subagents/eh/index.ts";
 import {EH_DISPATCH_TASK_MAX} from "../src/subagents/eh/url.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

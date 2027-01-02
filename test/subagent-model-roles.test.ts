@@ -104,11 +104,6 @@ process.env.WORKSPACE_ROOT = join(RT_HOME, "workspace");
 
 const modelConfig = await import("../src/model/config.ts");
 const {
-  DEPRECATED_MODEL_ROLES,
-  FALLBACK_ROLES,
-  GROUP_ROLES,
-  MODEL_ROLES,
-  SUBAGENT_DIALOGUE_ROLE_IDS,
   loadFishModels,
   resolveGroupModels,
   resolveSubagentModelChain,

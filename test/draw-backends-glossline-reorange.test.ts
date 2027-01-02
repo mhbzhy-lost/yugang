@@ -19,9 +19,6 @@ import {
   type Templates as NovaReorangeTemplates,
 } from "../src/tools/draw/backends/nova-reorange-2.9b/index.ts";
 import { nova29bBackend } from "../src/tools/draw/backends/nova-2.9b/index.ts";
-import { DRAW_BACKEND_IDS } from "../src/tools/draw/backends/ids.ts";
-import { DRAW_BACKENDS } from "../src/tools/draw/backends/registry.ts";
-import { DRAW_MODELS, resolveDrawModel } from "../src/tools/draw/models.ts";
 import type { DrawBuildRequest } from "../src/tools/draw/backends/types.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -316,6 +313,7 @@ test("glossline-3.8b：运行时 single / fast / hd / ref / multi 全模式无�
 
 test("glossline-3.8b：validateGlossline38bTemplates / Accel / Sampler 纯函数自检拒绝篡改（错 unet、非 fast 档挂 902、绕过 901、normal 调度、负向含 shiny skin）", () => {
   validateGlossline38bTemplates();
+  assert.doesNotThrow(() => glossline38bBackend.validateStartup());
   const mk = (): Glossline38bTemplates => ({
     singleFast: loadJson("glossline-3.8b", "single-fast.json"),
     single: loadJson("glossline-3.8b", "single.json"),

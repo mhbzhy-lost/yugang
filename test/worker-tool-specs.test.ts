@@ -20,6 +20,8 @@ import {
   createWorkerImageSearchTool,
   createWorkerLookTool,
 } from "../src/worker/image-tools.ts";
+import { createWorkerSendFileTool } from "../src/worker/send-file.ts";
+import { createWorkerSendMessageTool } from "../src/worker/send-message.ts";
 import { buildWorkerToolset, loadDomainToolSpecs } from "../src/worker/tools.ts";
 import { resolveWorkerPolicy } from "../src/worker/policy.ts";
 
@@ -43,6 +45,29 @@ test("Worker 专属工具工厂：description / parameters 逐字来自 agents/w
     expectSameAsSpec(createBlackboxBrowserTool({ runBrowse: async () => ({ text: "ok" }) }), "browser_browse");
     expectSameAsSpec(createWorkerImageSearchTool({ apiKey: "k", mediaRoot }), "image_search");
     expectSameAsSpec(createWorkerFetchImageTool({ mediaRoot }), "fetch_image");
+    expectSameAsSpec(
+      createWorkerSendFileTool({
+        jobId: "job-1",
+        sandboxDir: mediaRoot,
+        specs: workerSpecs,
+        messages: {},
+        deliver: () => {},
+        deliveredMediaPaths: new Set<string>(),
+        deliveredFilePaths: new Set<string>(),
+      }),
+      "send_file",
+    );
+    expectSameAsSpec(
+      createWorkerSendMessageTool({
+        jobId: "job-1",
+        isGroup: true,
+        specs: workerSpecs,
+        messages: {},
+        verifiedUrls: new Set<string>(),
+        deliver: () => {},
+      }),
+      "send_message",
+    );
   } finally {
     rmSync(mediaRoot, { recursive: true, force: true });
   }

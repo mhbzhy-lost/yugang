@@ -26,7 +26,6 @@ const CONFIG_PATH = join(WORK, "fish.config.json");
 process.env.YUGANG_FISH_CONFIG = CONFIG_PATH;
 
 const { DRAW_REMOTE_DEFAULTS, FISH_CONFIG_FIELDS, createConfigLoader, loadFishConfig } = await import("../src/fish-config.ts");
-const { FISH_CONFIG_PATH } = await import("../src/paths.ts");
 const { loadPrompts } = await import("../src/prompt/index.ts");
 const { loadToolManifests } = await import("../src/tools/manifest.ts");
 const { mergeToolMessages } = await import("../src/tools/loader.ts");
@@ -83,6 +82,29 @@ function bumpMtime(): void {
   const later = (Date.now() + 60_000) / 1000;
   utimesSync(CONFIG_PATH, later, later);
 }
+
+test("缺省：loadFishConfig() 的 drawRemote 就是冻结的共享默认对象", () => {
+  rmSync(CONFIG_PATH, { force: true });
+  const { config, source, problems } = loadFishConfig();
+  assert.equal(source, "default");
+  assert.deepEqual(problems, []);
+  assert.equal(config.drawRemote, DRAW_REMOTE_DEFAULTS, "没写 drawRemote 时直接给共享默认对象，不另抄一份");
+  assert.equal(config.drawRemote.models, DRAW_REMOTE_DEFAULTS.models);
+  assert.equal(spec().effect, "hot");
+
+  // 共享默认不可变：外层与 models 都冻结，改它会抛错
+  assert.equal(Object.isFrozen(DRAW_REMOTE_DEFAULTS), true);
+  assert.equal(Object.isFrozen(DRAW_REMOTE_DEFAULTS.models), true);
+  assert.throws(() => {
+    (DRAW_REMOTE_DEFAULTS as { enabled: boolean }).enabled = false;
+  }, TypeError);
+  assert.throws(() => {
+    (DRAW_REMOTE_DEFAULTS.models as Record<string, string>).gemini = "x";
+  }, TypeError);
+  assert.throws(() => {
+    (DRAW_REMOTE_DEFAULTS.models as Record<string, string>).qwen = "x";
+  }, TypeError);
+});
 
 test("局部覆盖：只写到的字段生效，其余回落默认；models 浅合并默认表", () => {
   writeConfig({ drawRemote: { provider: "gpt", models: { gpt: "gpt-image-2.6-sunburst" } } });

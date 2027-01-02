@@ -8,13 +8,11 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { loadPrompts, renderTemplate } from "../src/prompt/index.ts";
-import { parseJsoncMessageTable } from "../src/prompt/jsonc.ts";
 import { createCommandHandler, type CommandHandlerDeps } from "../src/commands/index.ts";
 import { parseWatchCommand, runWatchCommand } from "../src/commands/watch.ts";
 import { WatchDoc, type WatchedPerson } from "../src/store.ts";

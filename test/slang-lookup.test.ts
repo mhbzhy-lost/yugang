@@ -1,6 +1,6 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,11 +11,10 @@ import { LiveDoc, MemoryStorage, type ConversationId } from "@earendil-works/pi-
 import { openFish } from "../src/harness.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { createSlangFeedbackTracker, isSlangLookupGap } from "../src/slang/feedback.ts";
-import { GROUP_ONLY_TOOL_NAMES } from "../src/tools/catalog.ts";
 import { retrieveSlang } from "../src/slang/retrieve.ts";
 import { SlangStore } from "../src/slang/store.ts";
 import type { SlangLookupResult, SlangQueryInput } from "../src/slang/types.ts";
-import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
+import { mergeToolMessages } from "../src/tools/loader.ts";
 import { loadToolManifests } from "../src/tools/manifest.ts";
 import { createSearchTool } from "../src/tools/search/tool.ts";
 import { createSlangLookupTool, execSlangLookupKernel, SLANG_MAX_PER_ROUND } from "../src/tools/slang_lookup/tool.ts";

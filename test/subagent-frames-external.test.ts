@@ -14,8 +14,6 @@ import {renderContextEnvelopeBlock} from "../src/subagents/context-envelope.ts";
 import {renderDownloadTask} from "../src/subagents/download/index.ts";
 import {buildDrawHistoryBlock} from "../src/tools/draw/cloud-args.ts";
 import {buildNewsSandboxTask, type NewsSandboxLayout} from "../src/external/news-sandbox.ts";
-import {renderTemplate} from "../src/prompt/index.ts";
-import {parseJsoncMessageTable} from "../src/prompt/jsonc.ts";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const PROMPTS = join(ROOT, "prompt");
