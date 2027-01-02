@@ -452,7 +452,8 @@ test("createWorkerHostDeps provides real default buildToolset/deliverEhFiles, fo
   assert.ok(cardTexts[0]!.includes("https://verified.example.com/ok"));
   assert.ok(cardTexts[0]!.includes("https://user-link.example.com/a"));
   assert.ok(!cardTexts[0]!.includes("https://evil.unverified.example/phish"));
-  assert.equal(outbox.length, 1);
+  assert.equal(outbox.length, 2);
+  assert.equal(outbox[0]!.text, "收到，后台处理中……");
 });
 
 test("runWorkerTurn maxSteps wrap-up: (a) non-empty summary returns ok preserving verifiedUrls; (b) empty wrap-up falls back to failed max_steps", async () => {

@@ -276,9 +276,11 @@ test("direct 管线：send_message / send_file / 媒体兜底 / 卡片按序直�
   }
 
   const texts = outbox.filter((i) => i.kind === "text");
-  assert.equal(texts.length, 1);
-  assert.equal(texts[0]!.text, "收到，马上做鹈鹕蹬自行车");
+  assert.equal(texts.length, 2);
+  assert.equal(texts[0]!.text, "收到，后台处理中……");
   assert.deepEqual(texts[0]!.mentions, [SENDER_ID]);
+  assert.equal(texts[1]!.text, "收到，马上做鹈鹕蹬自行车");
+  assert.deepEqual(texts[1]!.mentions, [SENDER_ID]);
 
   const mediaItems = outbox.filter((i) => i.kind === "image");
   const medias = mediaItems.map((i) => (i.media ?? i.mediaRef) as string);
@@ -317,10 +319,12 @@ test("direct 管线：renderMarkdownCard 返回 undefined 或抛错时降级纯�
       runTurn: async () => okRun({ rawText: "## 完成\n- 好了" }),
     });
     await executeWorkerTurn(directInput(), harness.deps);
-    assert.equal(outbox.length, 1);
+    assert.equal(outbox.length, 2);
     assert.equal(outbox[0]!.kind, "text");
-    assert.equal(outbox[0]!.text, "## 完成\n- 好了");
-    assert.deepEqual(outbox[0]!.mentions, [SENDER_ID]);
+    assert.equal(outbox[0]!.text, "收到，后台处理中……");
+    assert.equal(outbox[1]!.kind, "text");
+    assert.equal(outbox[1]!.text, "## 完成\n- 好了");
+    assert.deepEqual(outbox[1]!.mentions, [SENDER_ID]);
   }
 });
 
@@ -342,9 +346,10 @@ test("direct 管线：失败 / 中止一律直发 worker_task_failed 且带 ment
     const res = await executeWorkerTurn(directInput(), harness.deps);
     assert.equal(res.status, run.status);
     const texts = outbox.filter((i) => i.kind === "text");
-    assert.equal(texts.length, 1, "失败必须直发回执防静默");
-    assert.ok(String(texts[0]!.text).includes(run.error ?? run.status));
-    assert.deepEqual(texts[0]!.mentions, [SENDER_ID]);
+    assert.equal(texts.length, 2, "失败必须直发回执防静默（含开工回执）");
+    assert.equal(texts[0]!.text, "收到，后台处理中……");
+    assert.ok(String(texts[1]!.text).includes(run.error ?? run.status));
+    assert.deepEqual(texts[1]!.mentions, [SENDER_ID]);
   }
 });
 
@@ -360,10 +365,12 @@ test("direct 管线：ok 且空结论零交付直发 worker_task_empty；已发�
     runTurn: async () => okRun({ rawText: "   " }),
   });
   await executeWorkerTurn(directInput(), emptyHarness.deps);
-  assert.equal(emptyOutbox.length, 1);
+  assert.equal(emptyOutbox.length, 2);
   assert.equal(emptyOutbox[0]!.kind, "text");
-  assert.deepEqual(emptyOutbox[0]!.mentions, [SENDER_ID]);
-  assert.ok(String(emptyOutbox[0]!.text).length > 0);
+  assert.equal(emptyOutbox[0]!.text, "收到，后台处理中……");
+  assert.equal(emptyOutbox[1]!.kind, "text");
+  assert.deepEqual(emptyOutbox[1]!.mentions, [SENDER_ID]);
+  assert.ok(String(emptyOutbox[1]!.text).length > 0);
 
   const busyOutbox: WorkerOutboxItem[] = [];
   const busyHarness = makeDirectHarness({
@@ -379,8 +386,9 @@ test("direct 管线：ok 且空结论零交付直发 worker_task_empty；已发�
     },
   });
   await executeWorkerTurn(directInput(), busyHarness.deps);
-  assert.equal(busyOutbox.length, 1);
-  assert.equal(busyOutbox[0]!.text, "开工");
+  assert.equal(busyOutbox.length, 2);
+  assert.equal(busyOutbox[0]!.text, "收到，后台处理中……");
+  assert.equal(busyOutbox[1]!.text, "开工");
 });
 
 test("chatSandboxRoot 解析失败严格 fail-closed：不挂载 send_file、不回退全局 mediaRoot", async () => {
@@ -670,7 +678,7 @@ test("direct 模式 send_message 投递抛错且最终正文为空时仍补发 w
     ...h.deps,
     enqueueOutbox: (item) => {
       calls += 1;
-      if (calls === 1) throw new Error("outbox_down");
+      if (calls === 2) throw new Error("outbox_down");
       outbox.push(item);
     },
   };
@@ -690,9 +698,10 @@ test("direct 模式 send_message 投递抛错且最终正文为空时仍补发 w
     },
     deps,
   );
-  assert.equal(outbox.length, 1, "首次 send_message 失败且正文为空时必须补发 worker_task_empty");
-  assert.equal(outbox[0]!.kind, "text");
-  assert.deepEqual(outbox[0]!.mentions, [SENDER_ID]);
+  assert.equal(outbox.length, 2, "首次 send_message 失败且正文为空时必须补发 worker_task_empty（含开工回执）");
+  assert.equal(outbox[0]!.text, "收到，后台处理中……");
+  assert.equal(outbox[1]!.kind, "text");
+  assert.deepEqual(outbox[1]!.mentions, [SENDER_ID]);
 });
 
 test("direct 模式仅自动媒体兜底成功且正文为空时不追加 worker_task_empty 并计入 deliveredMediaPaths (F-54311be35c37)", async () => {
@@ -722,8 +731,10 @@ test("direct 模式仅自动媒体兜底成功且正文为空时不追加 worker
     },
     h.deps,
   );
-  assert.equal(outbox.length, 1, "自动媒体已发成功，不得再追加 worker_task_empty");
-  assert.equal(outbox[0]!.kind, "image");
-  assert.equal(outbox[0]!.media, "screenshots/shot.png");
+  assert.equal(outbox.length, 2, "自动媒体已发成功，不得再追加 worker_task_empty（仅开工回执 + 媒体）");
+  assert.equal(outbox[0]!.kind, "text");
+  assert.equal(outbox[0]!.text, "收到，后台处理中……");
+  assert.equal(outbox[1]!.kind, "image");
+  assert.equal(outbox[1]!.media, "screenshots/shot.png");
   assert.ok(outcome.deliveredMediaPaths.includes("screenshots/shot.png"), "自动媒体应记入 deliveredMediaPaths");
 });

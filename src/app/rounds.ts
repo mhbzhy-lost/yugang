@@ -1495,6 +1495,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
     masters,
     sandboxRoot: config.sandboxRoot,
     mediaRoot: config.mediaRoot,
+    recentMessagesOf: (chatKey) => (recent.get(chatKey) ?? []).map((m) => m.text),
     enqueueTranscript: async (chatKey, payload) => {
       const conv = await conversationFor(chatKey);
       await getFish().enqueue(conv.id, payload, { recordTranscript: true });

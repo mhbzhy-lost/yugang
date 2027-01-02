@@ -60,6 +60,8 @@ export interface WorkerPolicyInput {
 export interface WorkerRunInput {
   readonly conversationId: string;
   readonly jobId: string;
+  readonly chatKey?: string;
+  readonly chatDir?: string;
   readonly task: string;
   readonly policy: WorkerCapabilityPolicy;
   readonly deliveryMode: WorkerDeliveryMode;
@@ -132,6 +134,7 @@ export interface ExecuteWorkerTurnInput {
   readonly abortTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly onFirstParagraph?: (text: string) => Promise<void> | void;
+  readonly onAccepted?: () => Promise<void> | void;
 }
 
 export interface ExecuteWorkerTurnResult {

@@ -35,9 +35,11 @@ import {
   startEngage,
   startNews,
   startSlang,
+  startPiWorkerBridge,
   stopEngage,
   stopNews,
   stopSlang,
+  stopPiWorkerBridge,
   stopAsyncJobs,
   type MessageCtx,
 } from "./app/runtime.ts";
@@ -60,6 +62,7 @@ setFlushSink((burst) => app.flush(burst));
 app.onStart(startEngage);
 app.onStart(startNews);
 app.onStart(startSlang);
+app.onStart(startPiWorkerBridge);
 app.onStart(listenMessages(app));
 app.onStart(connectAdapters);
 app.onStart(restoreSessions);
@@ -71,6 +74,7 @@ app.onStop(closeAdapters);
 app.onStop(drainOnStop);
 // 逆序执行：注册在 drainOnStop 之后 = 先于它执行——先中止全部在途异步任务（零回注），再冲刷 outbox
 app.onStop(stopAsyncJobs);
+app.onStop(stopPiWorkerBridge);
 app.onStop(stopEngage);
 app.onStop(stopSlang);
 app.onStop(stopNews);

@@ -16,6 +16,33 @@ import type { GroupDirectWorkerRequest, GroupDirectWorkerResult } from "./group-
 import { executeWorkerTurn } from "../worker/host.ts";
 import { deliverWorkerProducedMedia } from "../worker/media-delivery.ts";
 import type { WorkerHostDeps } from "../worker/types.ts";
+import {
+  cleanEnvelopeText,
+  DISPATCH_RECENT_MESSAGES_DEFAULT,
+  EH_LINK_REDACTED,
+  renderContextEnvelopeBlock,
+} from "../subagents/context-envelope.ts";
+
+const EH_LINK_RE = /https?:\/\/(?:exhentai\.org|e-hentai\.org)\S*/gi;
+
+/** 清洗 Worker 前情信封（引用原文 + 最近 6 条群聊原话，EH 链接脱敏）。 */
+export function buildWorkerContextEnvelope(input: {
+  readonly quotedText?: string;
+  readonly recentMessages?: readonly string[];
+  readonly maxRecent?: number;
+}): string {
+  const cap = input.maxRecent ?? DISPATCH_RECENT_MESSAGES_DEFAULT;
+  const redactEh = (s: string) => s.replace(EH_LINK_RE, EH_LINK_REDACTED);
+  const quotedText = input.quotedText ? redactEh(cleanEnvelopeText(input.quotedText)) : undefined;
+  const recentMessages = (input.recentMessages ?? [])
+    .slice(-cap)
+    .map((line) => redactEh(cleanEnvelopeText(line)))
+    .filter((line) => line.length > 0);
+  return renderContextEnvelopeBlock({
+    ...(quotedText ? { quotedText } : {}),
+    ...(recentMessages.length > 0 ? { recentMessages } : {}),
+  });
+}
 
 export interface RouterWorkerDispatchDeps {
   readonly workerHostOf?: () => WorkerHostDeps | undefined;
@@ -27,6 +54,8 @@ export interface RouterWorkerDispatchDeps {
   readonly mediaRoot: string;
   /** inject 模式产物图入账（回注 Speaker 的群历史）：由宿主包好 recordTranscript + drain。 */
   readonly enqueueTranscript: (chatKey: string, payload: OutboundPayload) => Promise<void>;
+  /** 可选：读取该群近期原话供 Worker 前情信封清洗注入。 */
+  readonly recentMessagesOf?: (chatKey: string) => readonly string[];
   /** 测试接缝：缺省走真实 executeWorkerTurn。 */
   readonly executeWorkerTurn?: typeof executeWorkerTurn;
 }
@@ -106,6 +135,10 @@ export function createRouterWorkerHandlers(deps: RouterWorkerDispatchDeps): Rout
         }
       }
       const roundMediaRefs = roundMediaRefsOf(req.messages);
+      const envelope = buildWorkerContextEnvelope({
+        recentMessages: deps.recentMessagesOf?.(req.chatKey),
+      });
+      const taskWithEnvelope = envelope ? `${req.task}\n\n${envelope}` : req.task;
       const outcome = await run(
         {
           conversationId: String(conv.id),
@@ -116,7 +149,7 @@ export function createRouterWorkerHandlers(deps: RouterWorkerDispatchDeps): Rout
           ...(origin ? { senderId: String(origin.userId) } : {}),
           isMaster,
           deliveryMode: isDirect ? "direct" : "inject",
-          task: req.task,
+          task: taskWithEnvelope,
           jobId: handle?.jobId ?? `router-worker-${Date.now().toString(36)}`,
           drawScopeId: `draw-${handle?.jobId ?? Date.now().toString(36)}`,
           gifAutoCollect: host.gifAutoCollectOf?.(req.chatKey),

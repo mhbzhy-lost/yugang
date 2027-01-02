@@ -1,0 +1,38 @@
+# 鱼缸无头 Pi + Skills + @anthropic-ai/sandbox-runtime (srt) 隔离 Worker 镜像（linux/arm64）。
+#
+# 关键设计：
+#   • 复用与 sandbox / fish 同源的固定 digest 基础镜像（node:26-slim）
+#   • 安装 bubblewrap / socat / ripgrep 供 srt 实现内层进程级文件系统与网络沙盒
+#   • 预装 @anthropic-ai/sandbox-runtime (srt) 与 @earendil-works/pi-coding-agent (pi)
+#   • 仅接入 internal: true 的 sandbox-net，零凭据、只读 rootfs、非特权 501:501
+#
+FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bubblewrap socat ripgrep ca-certificates bash coreutils tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+# 安装固定版本的 srt 与无头 pi CLI
+RUN npm install -g --no-audit --no-fund \
+      @anthropic-ai/sandbox-runtime@0.0.84 \
+      @earendil-works/pi-coding-agent@1.12.0 \
+ && which srt && which pi \
+ && srt --version || true \
+ && pi --version
+
+RUN groupadd -g 501 yugang || true \
+ && useradd -u 501 -g 501 -M -s /usr/sbin/nologin yugang || true \
+ && mkdir -p /sandboxes /skills /app/src/pi-worker-bridge \
+ && chown 501:501 /sandboxes
+
+WORKDIR /app
+
+ENV NODE_ENV=production \
+    TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    PI_WORKER_PORT=9350
+
+USER 501:501
+
+CMD ["node", "/app/src/pi-worker-bridge/sidecar-server.ts"]

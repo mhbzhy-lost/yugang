@@ -135,6 +135,27 @@ export async function executeWorkerTurn(
   watchdog?.unref?.();
 
   try {
+    const startMentions =
+      input.kind === "group" && typeof input.senderId === "string" && /^\d+$/.test(input.senderId)
+        ? [input.senderId]
+        : undefined;
+    if (input.deliveryMode === "direct") {
+      await input.onAccepted?.();
+      if (deps.enqueueOutbox) {
+        const startedText = renderPromptMessage(undefined, "worker_task_started", {});
+        try {
+          await deps.enqueueOutbox({
+            chatKey: input.chatKey,
+            kind: "text",
+            text: startedText,
+            ...(startMentions ? { mentions: startMentions } : {}),
+          } as never);
+        } catch {
+          // 开工回执失败不阻塞主任务执行
+        }
+      }
+    }
+
     const currentDate = input.currentDate ?? localDay((deps.now ?? (() => new Date()))().getTime());
     const loadedGuides = new Set<string>();
     const deliveredMediaPaths = new Set<string>();
@@ -191,6 +212,8 @@ export async function executeWorkerTurn(
     const runRes = await deps.runTurn({
       conversationId: input.conversationId,
       jobId: input.jobId,
+      chatKey: input.chatKey,
+      chatDir: input.chatDir,
       task: input.task,
       policy,
       deliveryMode: input.deliveryMode,
