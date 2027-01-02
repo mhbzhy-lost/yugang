@@ -191,6 +191,8 @@ export async function executeWorkerTurn(
     const runRes = await deps.runTurn({
       conversationId: input.conversationId,
       jobId: input.jobId,
+      chatKey: input.chatKey,
+      chatDir: input.chatDir,
       task: input.task,
       policy,
       deliveryMode: input.deliveryMode,

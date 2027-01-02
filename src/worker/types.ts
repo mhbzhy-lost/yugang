@@ -60,6 +60,8 @@ export interface WorkerPolicyInput {
 export interface WorkerRunInput {
   readonly conversationId: string;
   readonly jobId: string;
+  readonly chatKey?: string;
+  readonly chatDir?: string;
   readonly task: string;
   readonly policy: WorkerCapabilityPolicy;
   readonly deliveryMode: WorkerDeliveryMode;
