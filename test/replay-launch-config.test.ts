@@ -145,6 +145,54 @@ describe("sandbox-config", () => {
     }
   });
 
+  it("prepareSandboxModelConfig with targetGroups preserves other groups and keeps thinking for same model", () => {
+    const dir = mkdtempSync(join(tmpdir(), "yugang-replay-parity-"));
+    const repoConfig = join(dir, "repo-config");
+    const runtimeConfig = join(dir, "runtime-config");
+    mkdirSync(repoConfig, { recursive: true });
+    mkdirSync(runtimeConfig, { recursive: true });
+    const modelsPath = join(repoConfig, "models.json");
+    const authPath = join(repoConfig, "auth.json");
+    writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        models: {
+          main: { provider: "alpha", model: "m1", thinking: "medium" },
+          byGroup: {
+            "qq:group:111111": { main: { provider: "alpha", model: "m1", thinking: "high" } },
+            "qq:group:222222": { main: { provider: "beta", model: "b1", thinking: "low" } },
+          },
+        },
+        providers: {
+          alpha: { api: "openai-completions", baseUrl: "https://example.invalid/v1", models: [{ id: "m1" }, { id: "m2" }] },
+          beta: { api: "openai-completions", baseUrl: "https://example.invalid/v1", models: [{ id: "b1" }] },
+        },
+      }),
+    );
+    writeFileSync(authPath, JSON.stringify({ alpha: { type: "api_key", key: "k" } }));
+    try {
+      prepareSandboxModelConfig({
+        modelMode: "alpha/m1",
+        repoModelsPath: modelsPath,
+        repoAuthPath: authPath,
+        runtimeConfigDir: runtimeConfig,
+        fauxModelPort: 4403,
+        targetGroups: ["111111"],
+      });
+      const written = JSON.parse(readFileSync(join(runtimeConfig, "models.json"), "utf8")) as {
+        models: {
+          main: { provider: string; model: string; thinking?: string };
+          byGroup: Record<string, { main: { provider: string; model: string; thinking?: string } }>;
+        };
+      };
+      assert.equal(written.models.main.thinking, "medium");
+      assert.equal(written.models.byGroup["qq:group:111111"]?.main.thinking, "high");
+      assert.deepEqual(written.models.byGroup["qq:group:222222"]?.main, { provider: "beta", model: "b1", thinking: "low" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("buildIsolatedFishEnv strips leaked host sidecar env vars unless explicitly passed", () => {
     const env = buildIsolatedFishEnv({
       baseEnv: {
@@ -155,6 +203,10 @@ describe("sandbox-config", () => {
         SANDBOX_URL: "http://leaked-sandbox:8091",
         BROWSER_SERVER_URL: "http://leaked-browser:8092",
         BROWSER_SERVER_TOKEN: "leaked-tok",
+        PI_WORKER_SIDECAR_URL: "http://leaked-pi:9350",
+        PI_WORKER_SIDECAR_TOKEN: "leaked-pi-tok",
+        PI_WORKER_BRIDGE_PORT: "9351",
+        PI_WORKER_PORT: "9350",
       },
       runtimeDir: "/tmp/rt",
       sbVar: "/tmp/sb/var",
@@ -174,6 +226,10 @@ describe("sandbox-config", () => {
     assert.equal(env.SANDBOX_URL, "");
     assert.equal(env.BROWSER_SERVER_URL, "");
     assert.equal(env.BROWSER_SERVER_TOKEN, "");
+    assert.equal(env.PI_WORKER_SIDECAR_URL, "");
+    assert.equal(env.PI_WORKER_SIDECAR_TOKEN, "");
+    assert.equal(env.PI_WORKER_BRIDGE_PORT, "");
+    assert.equal(env.PI_WORKER_PORT, "");
 
     const realBiliEnv = buildIsolatedFishEnv({
       runtimeDir: "/tmp/rt",

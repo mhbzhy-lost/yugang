@@ -103,6 +103,36 @@ describe("job-store", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("readJobWithLiveness re-reads job.json after dead PID check to avoid overwriting done with crashed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "yugang-job-toctou-"));
+    try {
+      const rec = createInitialJobRecord({
+        jobId: "toctou-test-1",
+        target: "local",
+        datasetSpec: "adult",
+        datasetKind: "preset",
+        datasetInputPath: "/tmp/adult.jsonl",
+        personas: ["爱莉希雅"],
+        model: "faux",
+        concurrency: 1,
+        keepSandbox: false,
+      });
+      rec.status = "running";
+      rec.supervisorPid = 88888;
+      writeJobRecord(dir, rec);
+
+      const res = readJobWithLiveness(dir, () => {
+        // Simulate supervisor finishing right before ps returns false
+        const finished = { ...rec, status: "done" as const, finishedAt: Date.now() };
+        writeJobRecord(dir, finished);
+        return false;
+      });
+      assert.equal(res.status, "done");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("orchestrator", () => {

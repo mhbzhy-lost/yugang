@@ -406,6 +406,7 @@ async function main(): Promise<number> {
     repoAuthPath: join(REPO_ROOT, "config", "auth.json"),
     runtimeConfigDir: join(runtimeDir, "config"),
     fauxModelPort: MODEL_PORT,
+    targetGroups: ACTIVE_GROUPS,
     ...(THINKING_OVERRIDE !== undefined ? { thinking: THINKING_OVERRIDE } : {}),
   });
   symlinkSync(join("..", "var"), join(runtimeDir, "var"), "dir"); // cwd 相对 var/ 写入（restart/draw/look 等）落 sandbox
@@ -413,15 +414,25 @@ async function main(): Promise<number> {
   console.log(`[itbed] sandbox：${SANDBOX_DIR}`);
   console.log(`[itbed] 出站记录：${outboundPath}（faux NapCat 落盘）`);
 
-  // —— 1. fish.config 覆盖层：parity fishConfig < --config-patch，落盘 + 环境镜像 ——
+  // —— 1. fish.config 覆盖层：优先以源 fish.config.json（线上同构）为基线，不存在时回退 parity fishConfig，再叠加 --config-patch ——
   const configPatch = loadConfigPatch();
-  const fishConfig = deepMerge(parity.fishConfig, configPatch);
+  const repoFishConfigPath = join(REPO_ROOT, "fish.config.json");
+  let baseFishConfig: Record<string, unknown> = parity.fishConfig;
+  let baseSource = "parity manifest";
+  if (existsSync(repoFishConfigPath)) {
+    const parsed: unknown = JSON.parse(readFileSync(repoFishConfigPath, "utf8"));
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      baseFishConfig = parsed as Record<string, unknown>;
+      baseSource = repoFishConfigPath;
+    }
+  }
+  const fishConfig = deepMerge(baseFishConfig, configPatch);
   const overlayText = `${JSON.stringify(fishConfig, null, 2)}\n`;
   const runtimeOverlayPath = join(runtimeDir, "fish.config.json"); // 鱼真正读的（cwd/runtime）
   const overlayPath = join(SANDBOX_DIR, "fish.config.json"); // sandbox 根的审计副本（launch 视角快照）
   writeFileSync(runtimeOverlayPath, overlayText);
   writeFileSync(overlayPath, overlayText);
-  console.log(`[itbed] fish.config 覆盖层：${runtimeOverlayPath}（鱼按 cwd 读取）${Object.keys(configPatch).length > 0 ? "（含 --config-patch）" : ""}；审计副本 ${overlayPath}`);
+  console.log(`[itbed] fish.config 覆盖层：${runtimeOverlayPath}（基线=${baseSource}）${Object.keys(configPatch).length > 0 ? "（含 --config-patch）" : ""}；审计副本 ${overlayPath}`);
 
   // —— 2. 注入 env（spawn env 优先级高于 npm start 的 env-file；真实 token 一律不进 sandbox）——
   const compact = (fishConfig["compact"] ?? {}) as Record<string, unknown>;

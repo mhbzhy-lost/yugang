@@ -458,7 +458,10 @@ function groupOfChatKey(chat: string): string | undefined {
  */
 export function inferReplayGroupId(input: string, files: readonly string[], lines: readonly ReplayChatlogLine[]): string | undefined {
   const fromName = (file: string): string | undefined => (/^\d{4}-?\d{2}-?\d{2}(?:[-_.].*)?$/.test(basename(file).replace(/\.jsonl$/i, "")) ? undefined : groupOfFileName(file));
-  if (existsSync(input) && statSync(input).isFile()) return fromName(input);
+  if (existsSync(input) && statSync(input).isFile()) {
+    const hit = fromName(input);
+    if (hit !== undefined) return hit;
+  }
   for (const file of files) {
     const hit = fromName(file);
     if (hit !== undefined) return hit;
@@ -1373,78 +1376,82 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       })()
     : mkdtempSync(join(tmpdir(), "yugang-chatlog-replay-"));
   // launch.ts 启动时会清空 --sandbox-dir，故媒体暂存目录必须建在 sandboxDir 之外，避免被 launch.ts 删空导致 [图片 读不到]
-  const assetsDir = args.mediaRoot ? mkdtempSync(join(tmpdir(), "yugang-chatlog-assets-")) : "";
-  writeProgressSnapshot(args.progressFile, {
-    persona: args.persona,
-    phase: "starting",
-    completedBeats: 0,
-    totalBeats: beats.length,
-    spokeBeats: 0,
-    errorBeats: 0,
-    updatedAt: Date.now(),
-  });
-  const stagedMedia = new Map<string, string>();
-  if (args.mediaRoot) {
-    const refs: string[] = [];
-    for (const beat of beats) {
-      for (const msg of beat.messages) {
-        for (const m of msg.text.matchAll(IMAGE_REF_PATTERN)) if (m[1]) refs.push(m[1]);
-      }
-    }
-    const copied = stageReferencedMediaAssets({
-      sourceMediaRoot: resolve(args.mediaRoot),
-      refs,
-      targetAssetsDir: assetsDir,
-    });
-    for (const [k, v] of copied.entries()) stagedMedia.set(k, v);
-    const uniqueRefs = new Set(refs);
-    console.log(`[replay-chatlog] 媒体暂存：${stagedMedia.size}/${uniqueRefs.size}`);
-  }
-
-  const portBase = args.portBase ?? (await allocatePortBlocks(1))[0]!;
-  const configPatch: Record<string, unknown> = {
-    engage: { freeBrowsePerHour: 0, freeSeconds: 3600 },
-    sendPacingSeconds: 0,
-    slang: { enabled: false },
-    asr: { enabled: false },
-    ...(args.configPatch ?? {}),
-  };
-  const launchArgs = [
-    LAUNCH_TS,
-    "--serve",
-    "--manual-beats",
-    "--port-base",
-    String(portBase),
-    "--sandbox-dir",
-    sandboxDir,
-    "--groups",
-    groupIdStr,
-    "--model",
-    args.model ?? "real",
-    "--tool-default",
-    args.toolDefault,
-    "--config-patch",
-    JSON.stringify(configPatch),
-    "--serve-max-ms",
-    String(Math.max(600_000, beats.length * 30_000)),
-  ];
-  if (args.thinking !== undefined) launchArgs.push("--thinking", args.thinking);
-  if (args.mockTools.length > 0) launchArgs.push("--mock-tools", args.mockTools.join(","));
-  if (args.realTools.length > 0) launchArgs.push("--real-tools", args.realTools.join(","));
-  if (args.memesDir) launchArgs.push("--memes-dir", resolve(args.memesDir));
-  if (stagedMedia.size > 0) launchArgs.push("--assets-dir", assetsDir);
-
-  const proc = spawn(process.execPath, launchArgs, { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
+  let assetsDir = "";
+  const runs: ReplayBeatRun[] = [];
+  const evalSamples: StyleEvalSample[] = [];
+  let proc: ReturnType<typeof spawn> | undefined;
   let signalStopPromise: Promise<void> | undefined;
   const onSignal = (): void => {
-    if (!signalStopPromise) {
+    if (proc && !signalStopPromise) {
       signalStopPromise = stopLaunch(proc).catch(() => {});
     }
   };
-  process.once("SIGTERM", onSignal);
-  process.once("SIGINT", onSignal);
   let ready: ReadyInfo | undefined;
   try {
+    assetsDir = args.mediaRoot ? mkdtempSync(join(tmpdir(), "yugang-chatlog-assets-")) : "";
+    writeProgressSnapshot(args.progressFile, {
+      persona: args.persona,
+      phase: "starting",
+      completedBeats: 0,
+      totalBeats: beats.length,
+      spokeBeats: 0,
+      errorBeats: 0,
+      updatedAt: Date.now(),
+    });
+    const stagedMedia = new Map<string, string>();
+    if (args.mediaRoot) {
+      const refs: string[] = [];
+      for (const beat of beats) {
+        for (const msg of beat.messages) {
+          for (const m of msg.text.matchAll(IMAGE_REF_PATTERN)) if (m[1]) refs.push(m[1]);
+        }
+      }
+      const copied = stageReferencedMediaAssets({
+        sourceMediaRoot: resolve(args.mediaRoot),
+        refs,
+        targetAssetsDir: assetsDir,
+      });
+      for (const [k, v] of copied.entries()) stagedMedia.set(k, v);
+      const uniqueRefs = new Set(refs);
+      console.log(`[replay-chatlog] 媒体暂存：${stagedMedia.size}/${uniqueRefs.size}`);
+    }
+
+    const portBase = args.portBase ?? (await allocatePortBlocks(1))[0]!;
+    const configPatch: Record<string, unknown> = {
+      engage: { freeBrowsePerHour: 0, freeSeconds: 3600 },
+      sendPacingSeconds: 0,
+      slang: { enabled: false },
+      asr: { enabled: false },
+      ...(args.configPatch ?? {}),
+    };
+    const launchArgs = [
+      LAUNCH_TS,
+      "--serve",
+      "--manual-beats",
+      "--port-base",
+      String(portBase),
+      "--sandbox-dir",
+      sandboxDir,
+      "--groups",
+      groupIdStr,
+      "--model",
+      args.model ?? "real",
+      "--tool-default",
+      args.toolDefault,
+      "--config-patch",
+      JSON.stringify(configPatch),
+      "--serve-max-ms",
+      String(Math.max(600_000, beats.length * 30_000)),
+    ];
+    if (args.thinking !== undefined) launchArgs.push("--thinking", args.thinking);
+    if (args.mockTools.length > 0) launchArgs.push("--mock-tools", args.mockTools.join(","));
+    if (args.realTools.length > 0) launchArgs.push("--real-tools", args.realTools.join(","));
+    if (args.memesDir) launchArgs.push("--memes-dir", resolve(args.memesDir));
+    if (stagedMedia.size > 0) launchArgs.push("--assets-dir", assetsDir);
+
+    proc = spawn(process.execPath, launchArgs, { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
     ready = await waitReady(proc, 120_000);
     if (!ready.controlUrl) throw new Error("launch 未返回 controlUrl");
     const ctrlHeaders: Record<string, string> = { "content-type": "application/json" };
@@ -1535,8 +1542,6 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       if (!warmRes.ok) throw new Error(`POST /warm-read 失败：HTTP ${warmRes.status}`);
     }
 
-    const runs: ReplayBeatRun[] = [];
-    const evalSamples: StyleEvalSample[] = [];
     for (const beat of beats) {
       const beatStartedAt = Date.now();
       const wallAt = beat.messages[beat.messages.length - 1]?.eventAt ?? beat.at;
@@ -1779,10 +1784,10 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     writeProgressSnapshot(args.progressFile, {
       persona: args.persona,
       phase: "error",
-      completedBeats: 0,
+      completedBeats: runs.length,
       totalBeats: beats.length,
-      spokeBeats: 0,
-      errorBeats: 1,
+      spokeBeats: runs.filter(isSpokeBeatRun).length,
+      errorBeats: Math.max(1, runs.filter((r) => r.status === "error").length),
       updatedAt: Date.now(),
       lastError: err instanceof Error ? err.message : String(err),
     });
@@ -1790,7 +1795,9 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
   } finally {
     process.removeListener("SIGTERM", onSignal);
     process.removeListener("SIGINT", onSignal);
-    await (signalStopPromise ?? stopLaunch(proc));
+    if (proc) {
+      await (signalStopPromise ?? stopLaunch(proc));
+    }
     if (assetsDir) {
       try {
         rmSync(assetsDir, { recursive: true, force: true });

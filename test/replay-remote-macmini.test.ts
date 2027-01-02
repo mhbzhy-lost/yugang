@@ -134,4 +134,75 @@ describe("remote-macmini", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("runRemoteMacminiJob retries transient SSH inspect errors without killing container and respects concurrency pool", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "yugang-macmini-pool-"));
+    try {
+      const rec = createInitialJobRecord({
+        jobId: "rm-pool-1",
+        target: "macmini",
+        datasetSpec: "adult",
+        datasetKind: "preset",
+        datasetInputPath: join(dir, "adult.jsonl"),
+        personas: ["爱莉希雅", "鲸鱼娘", "gemini"],
+        model: "real",
+        concurrency: 2,
+        keepSandbox: false,
+        keepRemote: false,
+      });
+      writeFileSync(join(dir, "adult.jsonl"), "{}\n", "utf8");
+      writeJobRecord(dir, rec);
+
+      const running = new Set<string>();
+      let peakRunning = 0;
+      const inspectCounts = new Map<string, number>();
+      const sawCommands: string[] = [];
+
+      const deps: RemoteMacminiDeps = {
+        connectScript: "/fake/connect.sh",
+        pollIntervalMs: 1,
+        packSourceTarball: async (tarPath) => {
+          writeFileSync(tarPath, "fake-tar", "utf8");
+        },
+        runConnect: async (args) => {
+          const joined = args.join(" ");
+          sawCommands.push(joined);
+          if (joined.includes("mac sh") && !joined.includes("export PATH=")) {
+            throw new Error(`missing PATH prefix: ${joined}`);
+          }
+          if (joined.includes("OrbStack")) return { exitCode: 0, stdout: "true\n", stderr: "" };
+          if (joined.includes("echo media=")) return { exitCode: 0, stdout: "media=1\nmemes=1\nchat=0\n", stderr: "" };
+          if (joined.includes("docker 'run'") || joined.includes("docker run")) {
+            const nameMatch = /yugang-replay-rm-pool-1-(p\d+-[a-z0-9-]+)/.exec(joined);
+            if (nameMatch) {
+              running.add(nameMatch[1]!);
+              peakRunning = Math.max(peakRunning, running.size);
+            }
+            return { exitCode: 0, stdout: "cid\n", stderr: "" };
+          }
+          if (joined.includes("docker inspect")) {
+            const nameMatch = /yugang-replay-rm-pool-1-(p\d+-[a-z0-9-]+)/.exec(joined);
+            const slug = nameMatch?.[1] ?? "unknown";
+            const count = (inspectCounts.get(slug) ?? 0) + 1;
+            inspectCounts.set(slug, count);
+            // Simulate transient SSH failure on first inspect
+            if (count === 1) return { exitCode: 255, stdout: "", stderr: "Connection reset" };
+            running.delete(slug);
+            return { exitCode: 0, stdout: "false 0\n", stderr: "" };
+          }
+          return { exitCode: 0, stdout: "ok\n", stderr: "" };
+        },
+      };
+
+      const ac = new AbortController();
+      await runRemoteMacminiJob(rec, dir, ac.signal, deps);
+
+      assert.equal(peakRunning, 2, "must cap concurrent remote containers to record.concurrency");
+      assert.ok(rec.tasks.every((t) => t.status === "done"), "transient SSH inspect error must not kill healthy containers");
+      assert.ok(sawCommands.some((c) => c.includes("fish.config.json")), "must copy online fish.config.json when present");
+      assert.ok(sawCommands.some((c) => c.includes("/host-media:ro")), "must mount host media directory");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
