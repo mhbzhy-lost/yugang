@@ -14,11 +14,24 @@ import yugangBridgeExtension, {
 const SKILLS = ["web-research", "qq-group-ops", "sandbox-files", "eh-and-download"] as const;
 const ROOT = join(import.meta.dirname, "..", "agents", "pi-worker");
 
-function hasValidFrontmatter(content: string, expectedName: string): boolean {
+function parseFrontmatter(content: string): { raw: string; name?: string; description?: string } | undefined {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(content);
-  if (!m) return false;
-  const fm = m[1]!;
-  return fm.includes(`name: ${expectedName}`) && /description:\s*\S+/.test(fm);
+  if (!m) return undefined;
+  const raw = m[1]!;
+  const name = /^name:\s*(.+)$/m.exec(raw)?.[1]?.trim();
+  const description = /^description:\s*(.+)$/m.exec(raw)?.[1]?.trim();
+  return { raw, name, description };
+}
+
+function hasValidFrontmatter(content: string, expectedName: string): boolean {
+  const fm = parseFrontmatter(content);
+  if (!fm) return false;
+  return (
+    fm.raw.length <= 1024 &&
+    fm.name === expectedName &&
+    Boolean(fm.description) &&
+    fm.description!.startsWith("Use when ")
+  );
 }
 
 describe("agents/pi-worker assets and bridge extension", () => {
@@ -134,13 +147,32 @@ describe("agents/pi-worker assets and bridge extension", () => {
     assert.equal(tools.length, 1);
     assert.match(formatToolCatalog(tools), /magnet_download\(uri, dir\?\)/);
 
+    const webSkill = readFileSync(join(ROOT, "skills", "web-research", "SKILL.md"), "utf8");
+    assert.ok(webSkill.includes("image_search"));
+    assert.ok(webSkill.includes("fetch_image"));
+    assert.ok(webSkill.includes("saucenao"));
+    assert.ok(webSkill.includes("startUrl"));
+    assert.ok(webSkill.includes("send_file"));
+
+    const sandboxSkill = readFileSync(join(ROOT, "skills", "sandbox-files", "SKILL.md"), "utf8");
+    assert.ok(sandboxSkill.includes("send_file"));
+    assert.ok(sandboxSkill.includes("../"));
+    assert.ok(sandboxSkill.includes("caption"));
+
     const ehSkill = readFileSync(join(ROOT, "skills", "eh-and-download", "SKILL.md"), "utf8");
     assert.ok(ehSkill.includes("magnet_download"));
     assert.ok(ehSkill.includes("http_download"));
-    assert.ok(ehSkill.includes('read_guide'));
+    assert.ok(ehSkill.includes("read_guide"));
+    assert.ok(ehSkill.includes('topic: "eh"'));
+    assert.ok(ehSkill.includes('topic: "download"'));
+    assert.ok(ehSkill.includes("uri"));
+    assert.ok(ehSkill.includes("403"));
 
     const qqSkill = readFileSync(join(ROOT, "skills", "qq-group-ops", "SKILL.md"), "utf8");
     assert.ok(qqSkill.includes("$HOME/chatlog/recent.jsonl"));
     assert.ok(qqSkill.includes('topic: "meme"'));
+    assert.ok(qqSkill.includes("anchor_message_id"));
+    assert.ok(qqSkill.includes('action: "add"'));
+    assert.ok(qqSkill.includes("offset_minutes"));
   });
 });
