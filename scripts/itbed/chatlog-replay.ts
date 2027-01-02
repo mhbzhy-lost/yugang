@@ -5,7 +5,7 @@
  * 零 MemoryStorage 旁路，100% 线上对等。
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -30,6 +30,9 @@ import {
   type ReplayToolCall,
   type ReplayUsageSummary,
 } from "./replay-pricing.ts";
+import type { RoleThinkingLevel } from "../../src/model/config-schema.ts";
+import { parseReplayThinking } from "./datasets.ts";
+import { allocatePortBlocks } from "./port-pool.ts";
 import { stageReferencedMediaAssets } from "./sandbox-config.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
@@ -61,6 +64,10 @@ export interface ReplayArgs {
   readonly mediaRoot?: string;
   readonly memesDir?: string;
   readonly model?: string;
+  readonly thinking?: RoleThinkingLevel;
+  readonly portBase?: number;
+  readonly sandboxDir?: string;
+  readonly progressFile?: string;
   readonly toolDefault: "real" | "mock";
   readonly mockTools: readonly string[];
   readonly realTools: readonly string[];
@@ -97,6 +104,10 @@ export function replayUsage(): string {
   --media-root <dir>       可选媒体根目录（仅拷贝被引图片进 sandbox 私有 assets，绝不软链）
   --memes-dir <dir>        可选表情包源目录（含 index.json；单向拷贝进 sandbox 表情库）
   --model <spec>           faux | real | <provider>/<model>（缺省 real）
+  --thinking <level>       强制覆写思考强度（off|minimal|low|medium|high|xhigh|max）
+  --port-base <N>          显式指定 faux 端口块起点（1024..65000，缺省自动分配）
+  --sandbox-dir <dir>      显式指定隔离 sandbox 目录（缺省创建临时目录）
+  --progress-file <path>   实时写入 JSON 进度快照（供并发编排器消费）
   --tool-default <mode>    real | mock（缺省 mock）
   --mock-tools <csv>       显式 mock 的工具列表
   --real-tools <csv>       显式 real 的工具列表（缺省 ${REPLAY_DEFAULT_REAL_TOOLS.join(",")}；带 --media-root 时含 look）
@@ -126,6 +137,10 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
   let mediaRoot: string | undefined;
   let memesDir: string | undefined;
   let model: string | undefined;
+  let thinking: RoleThinkingLevel | undefined;
+  let portBase: number | undefined;
+  let sandboxDir: string | undefined;
+  let progressFile: string | undefined;
   let toolDefault: "real" | "mock" = "mock";
   let mockTools: string[] = [];
   let realToolsExplicit = false;
@@ -206,6 +221,23 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
         break;
       case "--model":
         model = takeValue();
+        break;
+      case "--thinking":
+        thinking = parseReplayThinking(takeValue());
+        break;
+      case "--port-base": {
+        const raw = Number(takeValue());
+        if (!Number.isInteger(raw) || raw < 1024 || raw > 65_000) {
+          throw new Error(`--port-base 必须是 1024..65000 的整数，收到：${raw}`);
+        }
+        portBase = raw;
+        break;
+      }
+      case "--sandbox-dir":
+        sandboxDir = takeValue();
+        break;
+      case "--progress-file":
+        progressFile = takeValue();
         break;
       case "--tool-default": {
         const v = takeValue();
@@ -289,6 +321,10 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs {
     ...(mediaRoot !== undefined ? { mediaRoot } : {}),
     ...(memesDir !== undefined ? { memesDir } : {}),
     ...(model !== undefined ? { model } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+    ...(portBase !== undefined ? { portBase } : {}),
+    ...(sandboxDir !== undefined ? { sandboxDir } : {}),
+    ...(progressFile !== undefined ? { progressFile } : {}),
     toolDefault,
     mockTools,
     realTools: finalRealTools,
@@ -819,6 +855,98 @@ export function renderPacingInterventionLine(stats: PacingInterventionStats): st
   return `- 节奏引导干预率：${guided} / ${stats.freeBeats} 自由拍（${pct(guided, stats.freeBeats)}，极短词起手 ${stats.shortOpener} 次 / 中句引导 ${stats.conciseReply} 次 / 冷却跳过 ${stats.cooldown} 次 / 机械拆气泡 ${stats.splits} 次${catchphrase}）`;
 }
 
+export interface ReplayAnomalyAlert {
+  readonly level: "error" | "warn";
+  readonly code: string;
+  readonly detail: string;
+}
+
+export interface ReplayProgressSnapshot {
+  readonly persona: string;
+  readonly phase: "starting" | "running" | "done" | "error";
+  readonly completedBeats: number;
+  readonly totalBeats: number;
+  readonly spokeBeats: number;
+  readonly errorBeats: number;
+  readonly updatedAt: number;
+  readonly lastError?: string;
+}
+
+function writeProgressSnapshot(path: string | undefined, snap: ReplayProgressSnapshot): void {
+  if (!path) return;
+  try {
+    mkdirSync(resolve(path, ".."), { recursive: true });
+    writeFileSync(path, `${JSON.stringify(snap, null, 2)}\n`, "utf8");
+  } catch {
+    // 进度上报失败不阻断回放主流程
+  }
+}
+
+export function detectReplayAnomalies(opts: {
+  readonly beats: readonly unknown[];
+  readonly styleMetrics?: Record<string, number>;
+  readonly fishLog?: string;
+}): ReplayAnomalyAlert[] {
+  const alerts: ReplayAnomalyAlert[] = [];
+
+  let turnLimitHits = 0;
+  for (const beat of opts.beats) {
+    if (beat && typeof beat === "object") {
+      const err = (beat as { error?: unknown }).error;
+      if (typeof err === "string" && /turn[_\s-]?limit/i.test(err)) {
+        turnLimitHits += 1;
+      }
+    }
+  }
+  if (turnLimitHits > 0) {
+    alerts.push({
+      level: "error",
+      code: "turn_limit",
+      detail: `命中 turn_limit ${turnLimitHits} 拍`,
+    });
+  }
+
+  const log = opts.fishLog ?? "";
+  if (log.length > 0) {
+    const dupMatches = log.match(/(?:reject|拒收|跳过)[^\n]*(?:duplicate|重复)/gi) ?? [];
+    if (dupMatches.length >= 2) {
+      alerts.push({
+        level: "warn",
+        code: "duplicate_reject",
+        detail: `检测到 duplicate 拒收 ${dupMatches.length} 次`,
+      });
+    }
+    const hintMatches = log.match(/router[^\n]*hint[^\n]*(?:画面|一只|白猫|女孩|图中)/gi) ?? [];
+    if (hintMatches.length > 0) {
+      alerts.push({
+        level: "warn",
+        code: "router_visual_hint",
+        detail: `检测到 Router hint 疑似画面白描 ${hintMatches.length} 次`,
+      });
+    }
+  }
+
+  const multiMsgRate = opts.styleMetrics?.multiMsgRate;
+  if (typeof multiMsgRate === "number" && Number.isFinite(multiMsgRate) && multiMsgRate > 0.75) {
+    alerts.push({
+      level: "warn",
+      code: "high_multi_msg_rate",
+      detail: `多条率 ${(multiMsgRate * 100).toFixed(1)}% 高于阈值 75%`,
+    });
+  }
+
+  const iqrRatio = opts.styleMetrics?.iqrRatio;
+  if (typeof iqrRatio === "number" && Number.isFinite(iqrRatio) && iqrRatio < 0.25) {
+    alerts.push({
+      level: "warn",
+      code: "low_iqr_ratio",
+      detail: `字数参差度(IQR比) ${iqrRatio.toFixed(2)} 低于阈值 0.25`,
+    });
+  }
+
+  return alerts;
+}
+
 export interface ReplayWindowMeta {
   readonly totalWindowMessages: number;
   readonly warmupCount: number;
@@ -858,6 +986,30 @@ export function renderReplayReport(input: {
   };
   out.push(`# 风格回放报告（真进程 · 线上对等）：${input.persona} @ ${input.chatKey}`);
   out.push("");
+  const styleMetricsMap: Record<string, number> = {};
+  const styleAny = input.group as unknown as {
+    multiMsgRate?: number;
+    iqrRatio?: number;
+    stats?: { multiMsgRate?: number; iqrRatio?: number };
+    metrics?: { multiMsgRate?: number; iqrRatio?: number };
+  };
+  const mmr = styleAny.multiMsgRate ?? styleAny.stats?.multiMsgRate ?? styleAny.metrics?.multiMsgRate;
+  const iqr = styleAny.iqrRatio ?? styleAny.stats?.iqrRatio ?? styleAny.metrics?.iqrRatio;
+  if (typeof mmr === "number") styleMetricsMap.multiMsgRate = mmr;
+  if (typeof iqr === "number") styleMetricsMap.iqrRatio = iqr;
+  const anomalies = detectReplayAnomalies({
+    beats: runs,
+    styleMetrics: styleMetricsMap,
+    fishLog: input.fishLog,
+  });
+  if (anomalies.length > 0) {
+    out.push("## ⚠ 自动异常哨兵");
+    out.push("");
+    for (const alert of anomalies) {
+      out.push(`- [${alert.level.toUpperCase()}] \`${alert.code}\`：${alert.detail}`);
+    }
+    out.push("");
+  }
   if (input.windowMeta) {
     out.push(`- 滑窗模式：连续 ${input.windowMeta.totalWindowMessages} 条（预热 ${input.windowMeta.warmupCount} 条已读 + ${runs.length} 拍滑动推进，步长 ${input.windowMeta.stepSeconds}s）`);
   }
@@ -917,6 +1069,19 @@ export function renderReplayReport(input: {
   if (input.usage) {
     out.push("");
     out.push(renderReplayUsageSection(input.usage));
+  }
+  const sampleBeats = input.beats.slice(0, 2);
+  if (sampleBeats.length > 0) {
+    out.push("");
+    out.push("## 真实入站帧抽样（前 2 拍 Router/Speaker 原文）");
+    out.push("");
+    for (const beat of sampleBeats) {
+      out.push(`### 拍 ${beat.index}（${fmtTime(beat.at)}，${beat.messages.length} 条）`);
+      for (const msg of beat.messages.slice(0, 6)) {
+        out.push(`- [${msg.nickname}] ${msg.text.replace(/\s+/g, " ").slice(0, 160)}`);
+      }
+      if (beat.messages.length > 6) out.push(`- …另有 ${beat.messages.length - 6} 条`);
+    }
   }
   return out.join("\n");
 }
@@ -1200,9 +1365,24 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     return 0;
   }
 
-  const sandboxDir = mkdtempSync(join(tmpdir(), "yugang-chatlog-replay-"));
+  const sandboxDir = args.sandboxDir
+    ? (() => {
+        const resolved = resolve(args.sandboxDir);
+        mkdirSync(resolved, { recursive: true });
+        return resolved;
+      })()
+    : mkdtempSync(join(tmpdir(), "yugang-chatlog-replay-"));
   // launch.ts 启动时会清空 --sandbox-dir，故媒体暂存目录必须建在 sandboxDir 之外，避免被 launch.ts 删空导致 [图片 读不到]
   const assetsDir = args.mediaRoot ? mkdtempSync(join(tmpdir(), "yugang-chatlog-assets-")) : "";
+  writeProgressSnapshot(args.progressFile, {
+    persona: args.persona,
+    phase: "starting",
+    completedBeats: 0,
+    totalBeats: beats.length,
+    spokeBeats: 0,
+    errorBeats: 0,
+    updatedAt: Date.now(),
+  });
   const stagedMedia = new Map<string, string>();
   if (args.mediaRoot) {
     const refs: string[] = [];
@@ -1221,7 +1401,7 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     console.log(`[replay-chatlog] 媒体暂存：${stagedMedia.size}/${uniqueRefs.size}`);
   }
 
-  const portBase = await findFreePortBase();
+  const portBase = args.portBase ?? (await allocatePortBlocks(1))[0]!;
   const configPatch: Record<string, unknown> = {
     engage: { freeBrowsePerHour: 0, freeSeconds: 3600 },
     sendPacingSeconds: 0,
@@ -1248,12 +1428,21 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
     "--serve-max-ms",
     String(Math.max(600_000, beats.length * 30_000)),
   ];
+  if (args.thinking !== undefined) launchArgs.push("--thinking", args.thinking);
   if (args.mockTools.length > 0) launchArgs.push("--mock-tools", args.mockTools.join(","));
   if (args.realTools.length > 0) launchArgs.push("--real-tools", args.realTools.join(","));
   if (args.memesDir) launchArgs.push("--memes-dir", resolve(args.memesDir));
   if (stagedMedia.size > 0) launchArgs.push("--assets-dir", assetsDir);
 
   const proc = spawn(process.execPath, launchArgs, { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
+  let signalStopPromise: Promise<void> | undefined;
+  const onSignal = (): void => {
+    if (!signalStopPromise) {
+      signalStopPromise = stopLaunch(proc).catch(() => {});
+    }
+  };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
   let ready: ReadyInfo | undefined;
   try {
     ready = await waitReady(proc, 120_000);
@@ -1491,6 +1680,16 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
         ...(toolSummary ? { toolSummary } : {}),
         ...(error ? { error } : {}),
       }));
+      writeProgressSnapshot(args.progressFile, {
+        persona: args.persona,
+        phase: "running",
+        completedBeats: runs.length,
+        totalBeats: beats.length,
+        spokeBeats: runs.filter(isSpokeBeatRun).length,
+        errorBeats: runs.filter((r) => r.status === "error").length,
+        updatedAt: Date.now(),
+        ...(error ? { lastError: error } : {}),
+      });
       if (isChatStyleSpokenBeatRun({ status })) {
         const peerTexts = beat.messages.map((m) => m.text);
         for (const text of validStyleTexts(parsedOut.spoken)) {
@@ -1564,11 +1763,41 @@ export async function runChatlogReplayCli(argv: readonly string[]): Promise<numb
       mkdirSync(resolve(args.out, ".."), { recursive: true });
       writeFileSync(resolve(args.out), `${report}\n`, "utf8");
     }
+    writeProgressSnapshot(args.progressFile, {
+      persona: args.persona,
+      phase: "done",
+      completedBeats: runs.length,
+      totalBeats: beats.length,
+      spokeBeats: runs.filter(isSpokeBeatRun).length,
+      errorBeats: runs.filter((r) => r.status === "error").length,
+      updatedAt: Date.now(),
+    });
     if (usageSummary) console.log(`[replay-chatlog] ${formatReplayUsage(usageSummary)}`);
     console.log(report);
     return 0;
+  } catch (err) {
+    writeProgressSnapshot(args.progressFile, {
+      persona: args.persona,
+      phase: "error",
+      completedBeats: 0,
+      totalBeats: beats.length,
+      spokeBeats: 0,
+      errorBeats: 1,
+      updatedAt: Date.now(),
+      lastError: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
   } finally {
-    await stopLaunch(proc);
+    process.removeListener("SIGTERM", onSignal);
+    process.removeListener("SIGINT", onSignal);
+    await (signalStopPromise ?? stopLaunch(proc));
+    if (assetsDir) {
+      try {
+        rmSync(assetsDir, { recursive: true, force: true });
+      } catch {
+        // 清理临时媒体暂存失败不覆盖主结果
+      }
+    }
     console.log(`[replay-chatlog] 留痕现场：${sandboxDir}`);
   }
 }

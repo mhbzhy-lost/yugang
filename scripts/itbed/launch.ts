@@ -61,6 +61,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import { join, resolve } from "node:path";
 import { parseReplayToolPolicy } from "../../src/app/replay-tool-policy.ts";
 import { buildIsolatedFishEnv, prepareSandboxModelConfig, stageMemesDir } from "./sandbox-config.ts";
+import { parseReplayThinking } from "./datasets.ts";
 import { exitSummaryOf, resolveFauxDrawSidecars } from "./draw-sidecars.ts";
 
 // ── 常量：faux 世界观（与 faux NapCat 的固定名单/测试群对齐；一律不用生产值）──
@@ -124,6 +125,8 @@ const LOCAL_DRAW_LLM_PORT = PORT_BASE + 5;
 const DEFAULT_CONTROL_PORT = PORT_BASE + 6;
 
 const MODEL_MODE = argValue("model") ?? "faux";
+const THINKING_ARG = argValue("thinking");
+const THINKING_OVERRIDE = THINKING_ARG !== undefined ? parseReplayThinking(THINKING_ARG) : undefined;
 const TOOL_DEFAULT = argValue("tool-default");
 const MOCK_TOOLS_CSV = argValue("mock-tools");
 const REAL_TOOLS_CSV = argValue("real-tools");
@@ -403,6 +406,7 @@ async function main(): Promise<number> {
     repoAuthPath: join(REPO_ROOT, "config", "auth.json"),
     runtimeConfigDir: join(runtimeDir, "config"),
     fauxModelPort: MODEL_PORT,
+    ...(THINKING_OVERRIDE !== undefined ? { thinking: THINKING_OVERRIDE } : {}),
   });
   symlinkSync(join("..", "var"), join(runtimeDir, "var"), "dir"); // cwd 相对 var/ 写入（restart/draw/look 等）落 sandbox
   console.log(`[itbed] runtime cwd：${runtimeDir}（仓库符号链接 + sandbox/var，零复制）`);

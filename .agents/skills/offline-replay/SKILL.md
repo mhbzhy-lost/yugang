@@ -18,6 +18,21 @@ description: Use when running production-parity offline replays of 鱼缸 (src/i
 
 ## 常用命令
 
+### 0. 一句话异步并发回放（推荐）
+
+```bash
+# 默认异步启动多人口并发回放（自动按本机/macmini 选路）
+npm run replay -- run --persona 爱莉希雅,鲸鱼娘 --data adult --model real --thinking low --concurrency 2
+
+# 常用子命令
+npm run replay -- datasets                    # 列出内置命名数据集（adult / private-rp / feature-suite / router-golden）
+npm run replay -- status <jobId>              # 查看任务与逐人格进度
+npm run replay -- wait <jobId>                # 等待收敛（仅 done 返回 0）
+npm run replay -- report <jobId>              # 打印汇总对比表
+npm run replay -- list                        # 列出近期任务
+npm run replay -- cancel <jobId>              # 取消本地或 macmini 任务并清场
+```
+
 ### 1. 消息流场景回放（文件或 `stdin`）
 
 ```bash
@@ -80,7 +95,7 @@ npm run itbed:smoke       # 最小冒烟闭环
    - 非交互 bash 必须前置 `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"`（否则找不到 `docker` / `node`）。
    - 镜像内置 `ENV YUGANG_CONTAINER=1`：容器启动**必须传 `-e YUGANG_CONTAINER=`**（紧跟在 `--env-file` 之后）才允许 `YUGANG_REPLAY=1`，否则会触发 fail-closed 拒启。
    - 必须用 `--entrypoint bash` 覆写镜像默认启鱼入口，并以只读方式挂载宿主机 Linux 依赖 `-v "$HOME/yugang/.node_modules-linux:/work/node_modules:ro"`、表情库 `-v "$HOME/yugang/var/media:/media:ro"` 与对应群的沙盒入站图 `-v "$HOME/yugang/var/sandbox/<chatDir>:/chat-media:ro"`（分群沙盒化后新入站图在 `var/sandbox/<chatDir>/inbound/`，`--media-root /chat-media` 才能读到实图；`--memes-dir /media/memes`）。
-   - 本地源码打包须同时包含 `src prompt agents scripts browser-server package.json tsconfig.json fish.config.example`。
+   - 本地源码打包须同时包含 `src prompt agents packages scripts browser-server package.json tsconfig.json fish.config.example`（`assets` 在 macmini 侧只读挂载 `-v "$HOME/yugang/assets:/work/assets:ro"`）。
    - **原话簿路径与时间字段**：位于 `$HOME/yugang/var/chatlog/<YYYY-MM-DD>/<chatKey>.jsonl`（日期目录在前），时间戳字段为毫秒整数 `at`（非 ISO 字符串）。
    - **测试未上线模型（如 `qwen3.8-flash`）**：只修改 `/tmp/yugang-<tag>/work/config/models.json` 临时副本（顶层键是 `providers` 与 `models.*`，不是 `roles`），严禁修改 `$HOME/yugang/config/models.json`；**对混合思考模型（如 `qwen3.8-flash`）务必保持 `"reasoning": true` + `"compat": { "thinkingFormat": "qwen", "supportsReasoningEffort": true }`**，切忌设成 `"reasoning": false`，否则 `pi-ai` 不会发 `enable_thinking: false`，服务端会默认全功率开深度思考拖慢换页。
    - **Sandbox 产物位置**：传 `-e TMPDIR=/out/tmp` + `--keep-sandbox` 时，沙盒落在 `/out/tmp/yugang-chatlog-replay-*`（含 `logs/fish.log` 与 `logs/tool-calls.jsonl`）；结束后务必 `rm -rf /tmp/yugang-<tag>*` 清场。
