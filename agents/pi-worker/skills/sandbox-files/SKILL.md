@@ -9,7 +9,7 @@ description: Use when creating, editing, validating, or charting files inside th
 
 1. **Stay inside cwd**: Read, write, and run scripts only on plain relative paths within the current session sandbox directory.
 2. **Validate before sending**: Verify generated outputs (e.g., XML/syntax check for SVG/HTML, image exists and is non-empty, or `look({ ref: "<filename>" })` for raster images).
-3. **Deliver via `send_file`**: Call `yugang_call("send_file", { path: "<relative-path>", caption? })` using `path` and optional `caption` (never `message` or absolute paths).
+3. **Deliver via `send_file`**: Call `yugang_call("send_file", { path: "<relative-path>", name? })` using `path` and optional display `name` (never `filePath`, `message`, or absolute paths).
 4. **Report cleanly**: Summarize the created relative filename(s), key figures/content, and delivery status.
 
 ## Strict Isolation Rules
@@ -29,5 +29,5 @@ description: Use when creating, editing, validating, or charting files inside th
 ## Red Flags — STOP
 
 - Any path containing `..` or starting with `/` (except `$HOME/chatlog/recent.jsonl`)
-- Calling `send_file` with `message` instead of `caption`, or before verifying the file exists
+- Calling `send_file` with `filePath`/`message` instead of `path`/`name`, or before verifying the file exists
 - Printing absolute sandbox paths in the reply

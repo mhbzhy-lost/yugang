@@ -157,7 +157,7 @@ describe("agents/pi-worker assets and bridge extension", () => {
     const sandboxSkill = readFileSync(join(ROOT, "skills", "sandbox-files", "SKILL.md"), "utf8");
     assert.ok(sandboxSkill.includes("send_file"));
     assert.ok(sandboxSkill.includes("../"));
-    assert.ok(sandboxSkill.includes("caption"));
+    assert.ok(sandboxSkill.includes("name"));
 
     const ehSkill = readFileSync(join(ROOT, "skills", "eh-and-download", "SKILL.md"), "utf8");
     assert.ok(ehSkill.includes("magnet_download"));

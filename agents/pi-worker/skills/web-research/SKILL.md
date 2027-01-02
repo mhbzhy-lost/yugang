@@ -21,7 +21,7 @@ All external lookup and image retrieval go through `yugang_call`. Do **not** cal
 | Find images by keywords | `image_search({ query, limit? })` | `search` or `http_download` |
 | Save an image URL into sandbox | `fetch_image({ url, filename? })` | HTML web pages |
 | Visually inspect reference or saved image | `look({ ref, mode? })` | Built-in `read` on binary images |
-| Deliver verified local image to chat | `send_file({ path, caption? })` | Unverified URLs or remote paths |
+| Deliver verified local image to chat | `send_file({ path, name? })` | Unverified URLs or remote paths |
 
 ## Reference-Based Image Workflow
 
@@ -32,7 +32,7 @@ Execute in this exact order:
 3. **Search candidates**: Call `yugang_call("image_search", { query, limit? })` with concrete style/character keywords derived from step 2.
 4. **Download locally**: Call `yugang_call("fetch_image", { url, filename? })` to save candidate images into the current working directory using plain relative filenames.
 5. **Visual verification gate**: Call `yugang_call("look", { ref: "<filename>" })` on **every** downloaded image before sending. Drop any broken, corrupt, or off-topic image.
-6. **Deliver**: Call `yugang_call("send_file", { path: "<filename>", caption? })` only for images that passed step 5.
+6. **Deliver**: Call `yugang_call("send_file", { path: "<filename>", name? })` only for images that passed step 5.
 
 ## Untrusted Content & URL Rules
 

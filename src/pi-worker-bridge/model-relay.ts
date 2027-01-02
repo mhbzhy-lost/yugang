@@ -109,6 +109,17 @@ export function convertOpenAiMessagesToPi(rawMessages: readonly Record<string, u
       messages.push({
         role: "assistant",
         content: blocks,
+        api: "openai-completions",
+        provider: "yugang-bridge",
+        model: "worker",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
         stopReason: Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 ? "toolUse" : "stop",
         timestamp: Date.now(),
       });
