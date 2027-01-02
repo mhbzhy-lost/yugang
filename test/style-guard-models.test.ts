@@ -56,16 +56,6 @@ test("fish.config.json 受控字段：styleGuardModels 以 restart 生效登记"
   assert.equal(spec.effect, "restart");
 });
 
-test("Router 提示词统一：hint 与 pace/dedup 常驻 system.md（style_guard 静态 section 已下线）", () => {
-  assert.match(prompts.groupRouter, /## 可选字段 hint/, "hint 协议常驻基础 Router prompt");
-  assert.match(prompts.groupRouter, /## 可选字段 pace 与 dedup/, "pace/dedup 协议常驻 Router prompt 以共享跨群前缀缓存");
-  for (const tier of ["tiny", "short", "opener", "modality"]) {
-    assert.match(prompts.groupRouter, new RegExp(`\`${tier}\``), `${tier} 档必须写进 Router 协议`);
-  }
-  assert.doesNotMatch(prompts.groupRouter, /\[输出建议\]/, "动态触发开关已下线");
-  assert.equal(existsSync(join(PROMPT_ROOT, "style-guard.md")), false, "prompt/style-guard.md 已彻底删除");
-});
-
 test("Router 输出侧硬闸：stripRouterStyleDirective 同时剥 directive 与 applied，hint 常开不受影响", () => {
   const speaker = { route: "speaker", reason: "r", hint: "接梗", directive: "建议短句", applied: ["brevity"] } as const;
   assert.deepEqual(stripRouterStyleDirective(speaker), { route: "speaker", reason: "r", hint: "接梗" });

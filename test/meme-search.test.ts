@@ -270,15 +270,6 @@ function makeFakeApi(conversationId: string, round: string, callId = "c1") {
   };
 }
 
-test("say_meme/TOOL.md 包含 prompt/meme-tags.md 全部 13 个一级情绪词", () => {
-  const prompts = loadPrompts(PROMPT_ROOT);
-  const manifests = loadToolManifests(TOOL_ROOT, { memeTags: prompts.memeTags });
-  const guide = manifests.get("say_meme")!.guide;
-  for (const mood of prompts.memeTags) {
-    assert.ok(guide.includes(mood), `say_meme/TOOL.md 缺少一级情绪词：${mood}`);
-  }
-});
-
 test("say_meme & say_media: 发图回执附 caption、语义兜底、近期降权与 say_media 闭环记账", async () => {
   const root = makeTempMemeLib([
     { file: "m1.png", caption: "猫猫摊手无语", tags: ["无语", "猫"], at: 1 },

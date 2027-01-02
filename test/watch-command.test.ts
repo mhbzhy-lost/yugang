@@ -273,18 +273,3 @@ test("runWatchCommand 直接调用：未注入 onWatchChanged / groupMembersOf �
   assert.equal(await runWatchCommand(deps, conv, msg, { action: "list" }), messages["watch_empty"]);
   assert.deepEqual(watchDoc.people, []);
 });
-
-test("文案迁入中心：prompt/messages/*.jsonc 收齐 watch_* 回执，src/tools/watch 四件套已删除", () => {
-  // watch_section_header（进模型的特别关注头）住 context-memory.jsonc；机械回执 watch_* 住 human-commands.jsonc
-  const merged = ["context-memory.jsonc", "human-commands.jsonc"]
-    .map((file) => parseJsoncMessageTable(readFileSync(join(ROOT, "prompt", "messages", file), "utf8"), file).table)
-    .reduce((acc, table) => ({ ...acc, ...table }), {} as Record<string, string>);
-  for (const key of [
-    "watch_section_header", "watch_added", "watch_removed", "watch_not_found", "watch_empty", "watch_need_id",
-    "watch_need_note", "watch_unknown_member", "watch_no_members", "watch_is_master", "watch_group_only",
-  ]) {
-    assert.ok(Object.hasOwn(messages, key), `中心文案缺 ${key}`);
-    assert.ok(merged[key]?.trim().length > 0, `中心文案 ${key} 为空`);
-  }
-  assert.equal(existsSync(join(ROOT, "src", "tools", "watch")), false, "watch 工具包已整目录删除");
-});

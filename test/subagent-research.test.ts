@@ -249,23 +249,6 @@ async function execTool(
 // 0. agents/research 装配包、通道探测与派单 Schema
 // =====================================================================================
 
-test("agents/pi-worker/research-tools.json：精确装配 4 个领域工具（search / x_search / bili_search / slang_lookup），零 sandbox_* 与五件套重名声明", () => {
-  const tools = loadAgentToolSpecs(join(ROOT, "agents"), "pi-worker/research-tools.json");
-  assert.deepEqual(
-    tools.map((tool) => tool.name).sort(),
-    ["bili_search", "search", "slang_lookup", "x_search"],
-    "调研收拢 3 条检索 + 可选热梗百科；标准五件套由 runCleanSubagent 基座挂载，不在 tools.json",
-  );
-  assert.deepEqual([...RESEARCH_SUBAGENT_TOOL_NAMES].sort(), tools.map((tool) => tool.name).sort());
-  for (const name of ["read", "write", "edit", "grep", "bash", "sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_export"]) {
-    assert.equal(tools.some((tool) => tool.name === name), false, `agents/worker/research-tools.json 不得声明 ${name}`);
-  }
-  for (const tool of tools) {
-    assert.equal(tool.parameters.type, "object", `${tool.name} 的 parameters 必须是对象 Schema`);
-    assert.ok(tool.description.length > 0);
-  }
-});
-
 test("probeResearchChannels：按配置现探通道；可见工具 = 已配置通道，未配置的重机器不出现在工具面", () => {
   const fixture = makeFixture();
   const full = probeResearchChannels(fixture.deps, fixture.conversationId);

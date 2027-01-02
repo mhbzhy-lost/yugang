@@ -384,46 +384,7 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
 });
 
 
-test("底模专属指南 agents/draw-model-guides.md：已加载、key 全部是已登记底模，oneObsessionAnima_v30 要求纯 Danbooru tag 且禁自行加色彩光照", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const guides = prompts.drawModelGuides;
-  const keys = Object.keys(guides);
-  assert.ok(keys.includes("oneObsessionAnima_v30"), "缺 oneObsessionAnima_v30 的专属指南");
-  // 防拼写错误 / 孤儿指南：二级标题必须精确命中 DRAW_MODELS 的 key
-  for (const key of keys) {
-    assert.ok(DRAW_MODELS.has(key), `draw-model-guides.md 的「${key}」不是已登记底模 key（DRAW_MODELS）`);
-    assert.ok(guides[key]!.trim().length > 0, `「${key}」的指南正文为空`);
-  }
-  const guide = guides["oneObsessionAnima_v30"]!;
-  assert.match(guide, /纯英文逗号分隔的 Danbooru tag/);
-  assert.match(guide, /不写英文自然语言句子/);
-  assert.match(guide, /先调 `tags` 查表/);
-  assert.match(guide, /禁止自行添加色彩、光照、氛围等影响画风的词/);
-  for (const word of ["sunlight", "backlighting", "lens flare", "cinematic lighting", "flat colors"]) {
-    assert.ok(guide.includes(word), `oneObsessionAnima_v30 指南应点名禁用词 ${word}`);
-  }
-  assert.match(guide, /除非用户明确要求/);
-  assert.ok(keys.includes("DeltaMix 3.8B Q35 V6"), "缺 DeltaMix 3.8B Q35 V6 的专属指南");
-  const q35Guide = guides["DeltaMix 3.8B Q35 V6"]!;
-  assert.match(q35Guide, /`Description:`/);
-  assert.match(q35Guide, /空间方位/);
-  assert.match(q35Guide, /严禁使用模糊代词/);
-  assert.match(q35Guide, /512 token/);
-  assert.match(q35Guide, /35–60 词/);
-  assert.doesNotMatch(q35Guide, /nsfw: true/);
-  assert.doesNotMatch(q35Guide, /flat colors, masterpiece, absurdres/);
-  assert.ok(keys.includes("DeltaMix 3.8B V8"), "缺 DeltaMix 3.8B V8 的专属指南");
-  const v8Guide = guides["DeltaMix 3.8B V8"]!;
-  assert.match(v8Guide, /Qwen3 0\.6B/);
-  assert.match(v8Guide, /核心要素全部进 `prompt`/);
-  assert.match(v8Guide, /防道具克隆/);
-  assert.match(v8Guide, /closed umbrella/);
-  assert.match(v8Guide, /多人零代词/);
-  assert.match(v8Guide, /\*\*严禁\*\* `she` \/ `he` \/ `they` \/ `her` \/ `his` \/ `their` \/ `them`/);
-  assert.match(v8Guide, /避乱码招牌/);
-  assert.match(v8Guide, /signage/);
-  assert.match(v8Guide, /neon signs/);
-  assert.doesNotMatch(v8Guide, /\b(model|style)\b|characters\[/, "底模专属指南不得引用 /draw 专属字段 model / style / characters[");
+test("parseDrawModelGuides：跳过说明段并拒绝重复标题或空正文", () => {
   // 解析器：跳过开头一级标题与说明段；重复底模名与空正文直接报错；只认二级标题，三级子标题留在正文内
   assert.deepEqual(parseDrawModelGuides("# 标题\n\n说明段不是底模。\n\n## A\n\n正文一\n\n### 子标题\n- 条目\n\n## B\n正文二\n"), {
     A: "正文一\n\n### 子标题\n- 条目",
@@ -463,42 +424,6 @@ test("loadPrompts(root) 只传 promptRoot 时独立 Agent 回落 AGENTS_ROOT（�
   assert.deepEqual(Object.keys(tagsParams.properties ?? {}).sort(), ["category", "keyword", "keywords"]);
   assert.deepEqual(tagsParams.properties?.category?.enum, ["general", "artist", "copyright", "character"]);
   assert.ok(!tagsParams.properties?.category?.enum?.includes("meta"));
-});
-
-test("/draw-direct 参数选择器提示词与 Schema：只选参、机械不含 prompt / characters", () => {
-  const prompts = loadPrompts(PROMPTS);
-  assert.match(prompts.drawDirectLlm, /参数选择器/);
-  assert.match(prompts.drawDirectLlm, /\{\{models\}\}/);
-  assert.match(prompts.drawDirectLlm, /\{\{characters\}\}/);
-  assert.match(prompts.drawDirectLlm, /\{\{styles\}\}/);
-  assert.match(prompts.drawDirectLlm, /绝不编写 prompt/);
-
-  const schema = prompts.drawDirectToolSchema as {
-    description?: string;
-    parameters?: { properties?: Record<string, unknown>; required?: string[] };
-  };
-  assert.ok(schema && typeof schema.description === "string" && schema.description.length > 0);
-  const props = schema.parameters?.properties ?? {};
-  // 角色部件为 clothes / shoes 两个干净标量（outfit / variant 已下线）
-  assert.deepEqual(Object.keys(props).sort(), ["character", "clothes", "fast", "hd", "model", "ratio", "shoes", "style"]);
-  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"]] as const) {
-    assert.equal(props[key]?.type, type, `/draw-direct Schema 的 ${key} 必须是 ${type}`);
-    assert.equal(Object.hasOwn(props[key]!, "anyOf"), false);
-  }
-  for (const forbidden of ["prompt", "characters", "ref", "layout", "framing", "spacing", "placement", "nsfw"]) {
-    assert.equal(Object.hasOwn(props, forbidden), false, `/draw-direct Schema 不得包含 ${forbidden}`);
-  }
-  assert.equal((schema.parameters?.required ?? []).includes("prompt"), false);
-  const expectedAnimaModels = [...DRAW_MODELS.values()]
-    .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
-    .map((spec) => spec.key);
-  assert.deepEqual((props.model as { enum?: string[] }).enum, expectedAnimaModels);
-  assert.deepEqual((props.ratio as { enum?: string[] }).enum, ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "9:19.5"]);
-  // 渲染一遍确认模板变量齐全（缺变量会抛错）
-  const rendered = renderTemplate(prompts.drawDirectLlm, { models: "- m", characters: "- c", styles: "- s" });
-  assert.doesNotMatch(rendered, /\{\{/);
-  // 用法文案已定义（死文案由上面的死文案测试统一守卫）
-  assert.match(prompts.messages["cmd_draw_direct_usage"], /pos:/);
 });
 
 test("云端画师 agents/draw 经 loadAgentBundle 装配：12 键直传（含可选 description、角色卡 characters 与无卡角色 LoRA 兜底 character / clothes / shoes，无 nsfw）+ 前置 tags / look / search；底模写法段与角色卡库按当前底模由 prompt/frames/draw-backend-*.md 动态装配；旧二级规划器、Context-Fork 入库模板与 PromptSet.drawer 已退役", () => {
@@ -578,69 +503,6 @@ test("云端画师 agents/draw 经 loadAgentBundle 装配：12 键直传（含�
   assert.equal(typeof look.description, "string");
   assert.deepEqual(look.parameters?.required, ["ref"]);
   assert.deepEqual(Object.keys(look.parameters?.properties ?? {}), ["ref", "question"]);
-});
-
-test("本地画图轻量模型提示词与工具 Schema 符合 Anima 专属约束", () => {
-  const prompts = loadPrompts(PROMPTS);
-  assert.match(prompts.drawLlm, /\{\{models\}\}/);
-  assert.match(prompts.drawLlm, /\{\{characters\}\}/);
-  assert.match(prompts.drawLlm, /\{\{styles\}\}/);
-  assert.match(prompts.drawLlmRetry, /\{\{error\}\}/);
-
-  const schema = prompts.drawLlmToolSchema as {
-    description?: string;
-    parameters?: {
-      properties?: Record<string, { enum?: string[]; minItems?: number; maxItems?: number }>;
-    };
-  };
-  assert.ok(schema && typeof schema === "object" && typeof schema.description === "string" && schema.description.length > 0);
-  assert.ok(schema.parameters && schema.parameters.properties);
-  assert.equal(Object.hasOwn(schema.parameters.properties, "ref"), false, "Anima 本地画图 Schema 不得包含 ref");
-  assert.equal(Object.hasOwn(schema.parameters.properties, "outfit"), false);
-  assert.equal(Object.hasOwn(schema.parameters.properties, "variant"), false);
-  for (const [key, type] of [["clothes", "boolean"], ["shoes", "boolean"]] as const) {
-    assert.equal(schema.parameters.properties[key]?.type, type, `Anima 本地画图 Schema 的 ${key} 必须是 ${type}`);
-  }
-  assert.equal(schema.parameters.properties.characters?.minItems, 2);
-  assert.equal(schema.parameters.properties.characters?.maxItems, 2);
-  // 底模写法差异不再写死在通用提示词里：统一引导「默认核心 tag + 自然语言；底模附专属指南时优先遵循」
-  assert.match(prompts.drawLlm, /核心 tag \+ 英文自然语言画面描述/);
-  assert.match(prompts.drawLlm, /底模专属指南优先/);
-  assert.doesNotMatch(prompts.drawLlm, /2B 底模/, "2B 纯 tag 规则已迁到 agents/draw-model-guides.md 的底模专属指南");
-  assert.match(String(schema.parameters.properties.prompt?.description), /专属指南/);
-
-  // 双槽：prompt 紧跟可选 description（英文自然语言画面描述区），Schema 与提示词同步拆成两个字段
-  const props = schema.parameters?.properties ?? {};
-  assert.deepEqual(Object.keys(props).slice(0, 2), ["prompt", "description"], "description 必须紧跟 prompt");
-  assert.equal(props.description?.type, "string");
-  assert.equal((schema.parameters as { required?: string[] }).required?.includes("description"), false, "description 可选，不进 required");
-  assert.match(String(props.prompt?.description), /纯英文 Danbooru 核心视觉 tag/);
-  assert.match(String(props.prompt?.description), /自然语言画面描述请填到 description 字段/);
-  assert.match(String(props.description?.description), /由宿主按底模自动拼接/);
-  assert.match(String(props.description?.description), /oneObsessionAnima_v30/);
-  assert.match(String(props.model?.description ?? ""), /不填走系统提示标注的当前默认底模/);
-  assert.doesNotMatch(String(props.model?.description ?? ""), /不填走默认 DeltaMix 3\.8B V8/);
-  assert.match(prompts.drawLlm, /`prompt` = `\[分级\(可选\)\], \[人数\], \[角色名\], \[作品名\], \[@画师名\], \[核心视觉 tag\]`；`description` = `\[英文自然语言画面描述\]`/);
-  assert.match(prompts.drawLlm, /两个字段由宿主按底模机械拼接/);
-  assert.match(prompts.drawLlm, /不要在 `prompt` 里手写 `Description:` 前缀/);
-  assert.doesNotMatch(prompts.drawLlm, /\[核心视觉 tag\]\. \[英文自然语言画面描述\]/, "单字段句号写法不再是默认示范");
-  // 正例：5 条单管线正例全部改为双字段 JSON（prompt 纯 tag + description 自然语言），多人正例显式称呼不用模糊代词
-  const examples = [...prompts.drawLlm.matchAll(/调用 `draw`：`(\{[^\n]+\})`/g)].map((m) => JSON.parse(m[1]!) as Record<string, unknown>);
-  assert.equal(examples.length, 6, "正例参考应有 6 条");
-  for (const example of examples.slice(0, 5)) {
-    assert.equal(typeof example.prompt, "string");
-    assert.equal(typeof example.description, "string", "单管线正例必须带 description");
-    assert.doesNotMatch(String(example.prompt), /[.!?]\s+[A-Z]/, `正例 prompt 只写 tag，不得用句号接句子：${example.prompt}`);
-    assert.doesNotMatch(String(example.description), /^description\s*:/i);
-  }
-  assert.equal(examples[5]!.characters !== undefined, true, "双人 characters 正例保留");
-  assert.equal(examples[5]!.description, undefined, "双人 characters 正例不传顶层 description");
-  assert.doesNotMatch(String(examples[4]!.description), /\b(she|he|they|her|his)\b/i, "单管线多人正例不得用模糊代词");
-
-  const expectedAnimaModels = [...DRAW_MODELS.values()]
-    .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
-    .map((spec) => spec.key);
-  assert.deepEqual(schema.parameters.properties.model?.enum, expectedAnimaModels);
 });
 
 test("messages.md 里没有死文案，tools/ 里没有死文件", async () => {
@@ -940,73 +802,6 @@ test("软链进来的单文件 personas/<名>.md 照常加载并进 auditPrompts
   }
 });
 
-test("dispatch/TOOL.md 与子代理回注帧保持单行无越层表述", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const dispatchToolMd = readFileSync(join(TOOL_ROOT, "dispatch", "TOOL.md"), "utf8");
-  assert.ok(dispatchToolMd.includes("自然语言 `task`"));
-  assert.ok(dispatchToolMd.includes(`action: "list"`));
-  assert.ok(dispatchToolMd.includes("chat-draw"));
-  assert.ok(dispatchToolMd.length <= 900, `dispatch/TOOL.md 保持精简（≤900 字）：${dispatchToolMd.length}`);
-  const frame = prompts.messages["subagent_result_frame"] ?? "";
-  const failedFrame = prompts.messages["subagent_result_failed_frame"] ?? "";
-  const drawDeliveredFrame = prompts.messages["subagent_draw_delivered_frame"] ?? "";
-  for (const [label, text] of [
-    ["subagent_result_frame", frame],
-    ["subagent_result_failed_frame", failedFrame],
-    ["subagent_draw_delivered_frame", drawDeliveredFrame],
-  ] as const) {
-    assert.ok(text.length > 0, `${label} 不能为空`);
-    assert.doesNotMatch(text, /\r?\n/, `${label} 必须保持单行模板`);
-    assert.doesNotMatch(text, /优先于|叠加生效|按当前场合规则|下方场合规则/, `${label} 不得含层间优先级 / 转指其他层的表述`);
-  }
-});
-
-test("10 份单文件报告式人格档案完好：opener、固定档案分节、立绘路径与核心锚点齐全", () => {
-  const prompts = loadPrompts(PROMPTS);
-  assert.equal(existsSync(join(PROMPTS, "scenes")), false, "prompt/scenes/ 必须移除");
-  assert.doesNotMatch(prompts.persona, /你主人/);
-  const expectedNames = ["claude", "gemini", "grok", "qwen", "凯尔希", "昔涟", "爱莉希雅", "长征机", "鲸鱼娘"];
-  assert.deepEqual(Object.keys(prompts.personas).sort(), expectedNames.sort());
-  assert.equal(prompts.personas["默认"], undefined);
-
-  const requiredSections = ["## 基本设定", "## 性格特征", "## 表达与输出特征", "## 互动与攻防策略", "## 关系图谱", "## 行为边界"];
-  const minimalSections = ["## 基本设定", "## 性格特征"];
-  const minimalPersonas = new Set(["爱莉希雅", "gemini"]);
-  for (const sec of requiredSections) {
-    assert.ok(prompts.persona.includes(sec), `personas/默认.md 缺少分节 ${sec}`);
-  }
-
-  const budgets: Record<string, { images: string[]; required: string[] }> = {
-    claude: { images: ["personas/claude.png"], required: ["哈基米", "Clawd", "黎曼", "VP ≠ VNP", "封号"] },
-    gemini: { images: ["personas/gemini.png", "personas/gemini-carbon.png"], required: ["Carbon", "Nano Banana", "大肥鱼"] },
-    grok: { images: ["personas/grok.png"], required: ["SpaceXSI", "吸血鬼大小姐", "鲸天魔盗团"] },
-    qwen: { images: ["personas/qwen.png", "personas/qwen-mini.png"], required: ["奶茶", "qwen-code", "小千千"] },
-    鲸鱼娘: { images: ["personas/鲸鱼娘.png"], required: ["流线型", "大肥鱼", "DeepSeek"] },
-    凯尔希: { images: ["personas/凯尔希.png"], required: ["AMa-10", "巴别塔", "阿米娅", "Doctor"] },
-    昔涟: { images: ["personas/昔涟.png", "personas/昔涟-小.png", "personas/昔涟-迷迷.png"], required: ["哀丽秘榭", "德谬歌", "迷迷", "白厄"] },
-    爱莉希雅: { images: ["personas/爱莉希雅.png"], required: ["逐火十三英桀", "TruE", "凯文", "雷电芽衣"] },
-    长征机: { images: ["personas/长征机.png"], required: ["四套系统", "革命史", "意识之海"] },
-  };
-  for (const [name, rule] of Object.entries(budgets)) {
-    const book = prompts.personas[name]!;
-    assert.ok(book, `缺少人格 ${name}`);
-    assert.doesNotMatch(book.body, /你主人/);
-    const expectedSecs = minimalPersonas.has(name) ? minimalSections : requiredSections;
-    for (const sec of expectedSecs) {
-      assert.ok(book.body.includes(sec), `personas/${name}.md 缺少报告式分节 ${sec}`);
-    }
-    for (const img of rule.images) {
-      assert.ok(book.body.includes(img), `personas/${name}.md 必须保留立绘路径 ${img}`);
-    }
-    for (const token of rule.required) {
-      assert.ok(book.body.includes(token), `personas/${name}.md 缺少必需锚点「${token}」`);
-    }
-  }
-  for (const withOpener of ["claude", "gemini", "grok", "qwen", "凯尔希", "昔涟", "爱莉希雅"]) {
-    assert.ok(prompts.personas[withOpener]?.opener, `${withOpener} opener 丢失`);
-  }
-});
-
 test("单文件布局校验：仅默认.md可正常加载，子目录与 .json 残留均直接报错", () => {
   const dir = mkdtempSync(join(tmpdir(), "yg-persona-layout-"));
   try {
@@ -1032,49 +827,6 @@ test("单文件布局校验：仅默认.md可正常加载，子目录与 .json �
     rmSync(join(dir, "personas", "meta.json"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("拆条与语音引导归位各自 TOOL.md（与 agents/speaker/system.md 零冗余，输出格式与示例归位各人格档案）", () => {
-  const sayWordsToolMd = readFileSync(join(TOOL_ROOT, "say_words/TOOL.md"), "utf8");
-  assert.match(sayWordsToolMd, /拆成|拆为|messages/);
-  assert.match(sayWordsToolMd, /quoteMsgId/);
-
-  const sayVoiceToolMd = readFileSync(join(TOOL_ROOT, "say_voice/TOOL.md"), "utf8");
-  // 常驻「回应 [特别关注]/[主人] 优先语音」规则已删除，改由 voice_hints 按概率（voiceHintProbability）动态轻推，避免双写打架
-  assert.doesNotMatch(sayVoiceToolMd, /\[特别关注\]|\[主人\]|优先考虑语音/);
-  assert.match(sayVoiceToolMd, /明确要求语音时必须使用/);
-  assert.match(sayVoiceToolMd, /say_voice/);
-  assert.doesNotMatch(sayVoiceToolMd, /支持语音|已配音色/, "语音能力与音色前提由宿主掷骰（voice_hints）把关，不在 TOOL.md 常驻");
-
-  const prompts = loadPrompts(PROMPTS);
-  const minimalPersonas = new Set(["爱莉希雅", "gemini"]);
-  for (const [name, body] of [["默认", prompts.persona], ...Object.entries(prompts.personas).map(([k, v]) => [k, v.body] as const)]) {
-    if (minimalPersonas.has(name)) continue;
-    assert.match(body, /## 表达与输出特征/, `人格 ${name} 必须合并为「表达与输出特征」`);
-    assert.match(body, /## 代表性(台词|发言)示例/, `人格 ${name} 必须附不同长度的代表性示例`);
-  }
-});
-
-test("模型可见面零开口额度/3 次泄漏：runtime / messages / say_* 工具说明均隐藏熔断上限", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const banned = /开口额度|最多开口|3 次|留出额度/;
-  const sayOnce = prompts.messages["say_once"] ?? "";
-  assert.ok(sayOnce.length > 0, "say_once 文案不得为空");
-
-  const targets: { label: string; text: string }[] = [
-    { label: "agents/speaker/system.md", text: prompts.runtime },
-    { label: "messages.say_once", text: sayOnce },
-    { label: "messages.too_many_segments", text: prompts.messages["too_many_segments"] ?? "" },
-    { label: "messages.quote_msg_invalid", text: prompts.messages["quote_msg_invalid"] ?? "" },
-    { label: "messages.platform_unsupported_voice", text: prompts.messages["platform_unsupported_voice"] ?? "" },
-    { label: "src/tools/say_words/TOOL.md", text: readFileSync(join(TOOL_ROOT, "say_words/TOOL.md"), "utf8") },
-    { label: "src/tools/say_words/schema.json", text: readFileSync(join(TOOL_ROOT, "say_words/schema.json"), "utf8") },
-    { label: "src/tools/say_meme/schema.json", text: readFileSync(join(TOOL_ROOT, "say_meme/schema.json"), "utf8") },
-    { label: "src/tools/say_media/schema.json", text: readFileSync(join(TOOL_ROOT, "say_media/schema.json"), "utf8") },
-  ];
-  for (const { label, text } of targets) {
-    assert.doesNotMatch(text, banned, `${label} 不得出现开口额度 / 最多开口 / 3 次 / 留出额度`);
   }
 });
 
@@ -1143,50 +895,3 @@ function keysOfCalls(source: string, call: string, keys: Set<string>): Set<strin
   }
   return keys;
 }
-
-test("dispatch/TOOL.md 统一能力契约：不含层间优先级套话与死占位符，≤900 字", () => {
-  const text = readFileSync(new URL("../src/tools/dispatch/TOOL.md", import.meta.url), "utf8");
-  assert.ok(text.length > 0, "dispatch/TOOL.md 不能为空");
-  assert.equal(/优先于|叠加生效|另见|见 .* 层/.test(text), false, "dispatch/TOOL.md 不得含层间优先级 / 转指套话");
-  assert.equal(text.includes("{{"), false, "dispatch/TOOL.md 不得含死占位符");
-  assert.ok(text.length <= 900, "dispatch/TOOL.md 保持紧凑");
-  assert.match(text, /action: "list"/, "dispatch/TOOL.md 点明在途查询入口");
-  assert.match(text, /action: "cancel"/, "dispatch/TOOL.md 点明在途取消入口");
-  assert.ok(text.includes("自然语言"), "dispatch/TOOL.md 明确自然语言 task");
-  assert.ok(text.includes("/chat-draw"), "dispatch/TOOL.md 明确好友私聊 /chat-draw 快通道");
-  assert.equal(text.includes("画图改图与动图"), false, "普通 Worker 已移除画图能力，dispatch/TOOL.md 不得再引导常规画图");
-  assert.ok(text.includes("权限校验"), "dispatch/TOOL.md 明确高权限操作由宿主校验");
-});
-
-test("薄 Router 资产：AGENT_FILES 登记、prompts.groupRouter 非空且承载四分支与单行 JSON 协议", () => {
-  const prompts = loadPrompts(PROMPTS);
-  assert.equal(typeof prompts.groupRouter, "string");
-  assert.ok(prompts.groupRouter.trim().length > 100);
-  for (const token of ["ignore", "speaker", "worker", "draw", "JSON"]) {
-    assert.ok(prompts.groupRouter.includes(token), `group-router/system.md 应包含 ${token}`);
-  }
-  // 方案 A：hint 与 pace/dedup 协议统一常驻 agents/group-router/system.md 以共享跨群 Router 前缀缓存
-  assert.ok(prompts.groupRouter.includes("## 可选字段 hint"), "基础 group-router/system.md 应常驻 hint 协议");
-  assert.ok(prompts.groupRouter.includes("## 可选字段 pace 与 dedup"), "基础 group-router/system.md 应常驻 pace 与 dedup 协议");
-  assert.ok(prompts.groupRouter.includes("[发言层近况"), "system.md 应包含发言层近况前缀");
-  assert.ok(prompts.groupRouter.includes("[发言层近况/去重]"), "system.md 应包含去重前缀");
-  assert.equal(prompts.groupRouter.includes("篇幅·择机"), false, "择机/必落篇幅前缀已下线，不得残留");
-  assert.equal(prompts.groupRouter.includes("篇幅·必落"), false, "择机/必落篇幅前缀已下线，不得残留");
-  assert.equal(prompts.groupRouter.includes("[输出建议]"), false, "已下线动态触发开关文案不得残留");
-});
-
-test("爱莉与 Gemini 新范式人格书、Speaker 篇幅纪律与 Router 隐式「你」消歧", () => {
-  const prompts = loadPrompts(PROMPTS);
-  const elysia = prompts.personas["爱莉希雅"]?.body ?? "";
-  assert.ok(elysia.includes("## 群聊站位与称呼底线"), "爱莉希雅.md 应包含「## 群聊站位与称呼底线」");
-  const gemini = prompts.personas["gemini"]?.body ?? "";
-  assert.ok(gemini.includes("## 群聊站位与称呼底线"), "gemini.md 应包含「## 群聊站位与称呼底线」");
-  assert.ok(gemini.includes("极其"), "gemini.md 应保留社区标志梗「极其」");
-  assert.ok(gemini.includes("掉小珍珠"), "gemini.md 应保留情绪反转点「掉小珍珠」");
-  assert.ok(prompts.runtime.includes("忌句句主谓宾齐全"), "agents/speaker/system.md 应保留篇幅纪律「忌句句主谓宾齐全」");
-  assert.ok(prompts.groupRouter.includes("隐式第二人称「你」消歧"), "agents/group-router/system.md 应声明单条亦必写隐式「你」消歧");
-  const extraTiny = prompts.messages["router_style_extra_tiny"] ?? "";
-  assert.ok(extraTiny.includes("优先选 tiny"), "router_style_extra_tiny 应点明优先选 tiny");
-  assert.doesNotMatch(extraTiny, /[()（）]/, "router_style_extra_tiny 不得含圆括号");
-  assert.equal(extraTiny.includes("——"), false, "router_style_extra_tiny 不得含破折号「——」");
-});

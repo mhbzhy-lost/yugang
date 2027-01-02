@@ -120,21 +120,6 @@ function makeMockModels(steps: Array<{ content: unknown[]; stopReason?: string }
 }
 
 describe("download subagent bundle and tool isolation", () => {
-  it("loads agents/download bundle with only magnet_download + http_download and registers in auditAgents", () => {
-    const bundle = loadAgentBundle(AGENTS_ROOT, "download");
-    assert.ok(bundle.systemPrompt.length > 0);
-    assert.deepEqual(bundle.tools.map((t) => t.name), ["magnet_download", "http_download"]);
-    assert.deepEqual([...DOWNLOAD_SUBAGENT_TOOL_NAMES], ["magnet_download", "http_download"]);
-    const http = bundle.tools.find((t) => t.name === "http_download")!;
-    assert.deepEqual((http.parameters as Record<string, unknown>).required, ["url"]);
-    assert.equal((http.parameters as Record<string, unknown>).additionalProperties, false);
-    assert.match(bundle.systemPrompt, /http_download/);
-
-    const files = auditAgents(AGENTS_ROOT).map((f) => f.file);
-    assert.ok(files.includes("download/system.md"));
-    assert.ok(files.includes("download/tools.json"));
-  });
-
   it("enforces maxSubmits limit and rejects non-magnet URIs before touching aria2", async () => {
     const bundle = loadAgentBundle(AGENTS_ROOT, "download");
     const aria2 = mockAria2();

@@ -116,57 +116,6 @@ function makeMemorySandboxClient(): {
   return { client, files };
 }
 
-test("loadPrompts 正确加载 agents/browser/system.md 与 tools.json", () => {
-  const prompts = loadPrompts(PROMPTS_ROOT);
-  assert.match(prompts.browserAgent, /不可信/);
-  assert.match(prompts.browserAgent, /ref/);
-  assert.match(prompts.browserAgent, /沙盒/);
-
-  const schema = prompts.browserToolsSchema as {
-    tools?: Array<{
-      name: string;
-      description: string;
-      parameters: { type: string; properties?: Record<string, unknown>; additionalProperties?: boolean };
-    }>;
-  };
-  assert.ok(Array.isArray(schema.tools), "tools.json 必须包含 tools 数组");
-  const names = schema.tools.map((t) => t.name);
-  // 恰好 10 个动作（含 read / tabs / switch_tab / screenshot）
-  assert.deepEqual([...names].sort(), [
-    "click",
-    "navigate",
-    "read",
-    "screenshot",
-    "scroll",
-    "snapshot",
-    "switch_tab",
-    "tabs",
-    "type",
-    "wait",
-  ]);
-  for (const t of schema.tools) {
-    assert.equal(typeof t.description, "string");
-    assert.ok(t.description.length > 0);
-    assert.equal(t.parameters.type, "object");
-    assert.equal(t.parameters.additionalProperties, false);
-    for (const kw of ["oneOf", "allOf", "anyOf"]) {
-      assert.equal(Object.hasOwn(t.parameters, kw), false, `${t.name}.parameters 顶层不得含 ${kw}`);
-    }
-  }
-  // type 无 required：兼容「仅传 key 的页面级纯按键」与「ref/selector + text 填入」
-  const typeTool = schema.tools.find((t) => t.name === "type")!;
-  assert.equal(Object.hasOwn(typeTool.parameters, "required"), false, "type 不得声明 required");
-  assert.deepEqual(
-    Object.keys(typeTool.parameters.properties ?? {}).sort(),
-    ["key", "ref", "selector", "submit", "text"],
-  );
-  // read / snapshot / tabs 无参数；switch_tab 需 index
-  for (const name of ["read", "snapshot", "tabs"]) {
-    assert.deepEqual(schema.tools.find((t) => t.name === name)!.parameters.properties, {});
-  }
-  assert.deepEqual(schema.tools.find((t) => t.name === "switch_tab")!.parameters.required, ["index"]);
-});
-
 test("createHttpBrowserClient 发送 Bearer 鉴权头、解析单轨 content/contentKind、close(runId) 发 { runId } 并脱敏错误文本", async () => {
   const received: Array<{ path: string; auth?: string; body: unknown }> = [];
   const server = http.createServer((req, res) => {

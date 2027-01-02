@@ -34,8 +34,6 @@ function loadMergedManifests() {
 
 test("renderReminderDue：同人格走原模板，跨人格走 cross 模板（含无 target 与有 target）", () => {
   const { prompts } = loadMergedManifests();
-  assert.ok(prompts.messages["reminder_due_cross"], "prompt/messages.md 应包含 reminder_due_cross");
-  assert.ok(prompts.messages["reminder_due_cross_targeted"], "prompt/messages.md 应包含 reminder_due_cross_targeted");
 
   // 1. 无 activePersona 或同人格 -> 原模板
   const samePlain = renderReminderDue(

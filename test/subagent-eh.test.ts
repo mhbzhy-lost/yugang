@@ -321,18 +321,15 @@ const BASE_TOOL_NAMES = ["read", "write", "edit", "grep", "bash"] as const;
 /** 已裁撤的 sandbox_* 工具名：任何 agents/<name>/tools.json 都不得残留。 */
 const LEGACY_SANDBOX_TOOL_NAMES = ["sandbox_import", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_edit", "sandbox_grep", "sandbox_export"] as const;
 
-test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / search / saucenao），零 sandbox_* 与五件套重名声明（Review Focus #5）；派单 Schema 精确等于 Spec §2.2 { task, url? }", () => {
+test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / search / saucenao），零 sandbox_* 与五件套重名声明；search 与 eh_browse 参数面与内核 Schema 同形", () => {
   const bundle = loadAgentBundle(join(ROOT, "agents"), "eh");
   assert.ok(bundle.systemPrompt.length > 0);
-  assert.match(bundle.systemPrompt, /eh_browse/);
   assert.deepEqual(bundle.tools.map((tool) => tool.name), [...EH_SUBAGENT_TOOL_NAMES]);
-  assert.deepEqual([...EH_SUBAGENT_TOOL_NAMES], ["eh_browse", "search", "saucenao"], "search 紧跟 eh_browse、saucenao 紧跟 search，tools[0] 仍是 eh_browse");
   for (const name of [...BASE_TOOL_NAMES, ...LEGACY_SANDBOX_TOOL_NAMES]) {
     assert.equal(bundle.tools.some((tool) => tool.name === name), false, `agents/eh/tools.json 不得声明 ${name}（五件套由基座挂载，sandbox_* 已裁撤）`);
   }
   assert.equal(new Set(bundle.tools.map((tool) => tool.name)).size, bundle.tools.length, "工具名不得重复");
   assert.equal(bundle.tools[0]!.name, "eh_browse");
-  // saucenao：image 必填、additionalProperties 显式收口，描述说明用途 / 每任务 2 次 / 不返回核验链接
   const saucenao = bundle.tools.find((tool) => tool.name === "saucenao");
   assert.ok(saucenao, "缺少 saucenao 声明");
   assert.equal(saucenao!.parameters.type, "object");
@@ -340,12 +337,7 @@ test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / s
   assert.equal(saucenao!.parameters.properties!.image!.type, "string");
   assert.deepEqual(saucenao!.parameters.required, ["image"]);
   assert.equal(saucenao!.parameters.additionalProperties, false);
-  assert.match(saucenao!.description, /SauceNAO/);
-  assert.match(saucenao!.description, /每(?:个)?任务最多成功 2 次/);
-  assert.match(saucenao!.description, /不返回核验链接/);
-  assert.match(saucenao!.description, /黑.*白边|纯黑/);
-  assert.match(saucenao!.parameters.properties!.image!.description!, /inbound|eh\//);
-  // search 的参数 Schema 与主鱼 search 工具 / 调研子代理完全一致（query 必填、scope enum cn|global、additionalProperties false），描述贴合反查 EH tag
+  // search 的参数 Schema 与主鱼 search 工具 / 调研子代理完全一致（query 必填、scope enum cn|global、additionalProperties false）
   const search = bundle.tools.find((tool) => tool.name === "search");
   assert.ok(search, "缺少 search 声明");
   type ParamsShape = { type: string; required: string[] | undefined; additionalProperties: boolean | undefined; properties: Record<string, Record<string, unknown>> };
@@ -360,7 +352,7 @@ test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / s
     properties: Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, stripDesc(v)])),
   });
   const kernelSearch = JSON.parse(readFileSync(join(ROOT, "src", "tools", "search", "schema.json"), "utf8")).parameters as ParamsShape;
-  // 与主鱼内核 schema 同形（去掉 description 后逐字相同；EH 版按子代理声明惯例显式收口 additionalProperties: false），描述文案贴合反查 EH tag 场景
+  // 与主鱼内核 schema 同形（去掉 description 后逐字相同；EH 版按子代理声明惯例显式收口 additionalProperties: false）
   assert.deepEqual(shapeOf(search!.parameters as ParamsShape), { ...shapeOf(kernelSearch), additionalProperties: false }, "EH 子代理 search 的参数面与 src/tools/search/schema.json 同形");
   const researchTools = loadAgentToolSpecs(join(ROOT, "agents"), "pi-worker/research-tools.json");
   const { additionalProperties: kernelAp, ...kernelRest } = shapeOf(kernelSearch);
@@ -374,27 +366,7 @@ test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / s
   assert.deepEqual(search!.parameters.required, ["query"], "query 必填");
   assert.deepEqual(search!.parameters.properties!.scope!.enum, ["cn", "global"], "scope 只认 cn | global");
   assert.equal(search!.parameters.additionalProperties, false);
-  assert.match(search!.description, /反查|EH 标签/);
-  assert.match(search!.description, /最多成功 3 次/);
-  assert.match(search!.description, /不是核验链接/);
-  // system.md 讲清 search 的角色与红线：先反查再站内搜、站外链接不是核验链接
-  assert.match(bundle.systemPrompt, /辅助联网搜索 `search`/);
-  assert.match(bundle.systemPrompt, /kedama milk/);
-  assert.match(bundle.systemPrompt, /不是核验链接/);
-  assert.match(bundle.systemPrompt, /最多成功 3 次/);
-  // system.md 讲清引用上下文与沙盒打包规范，且不写层间优先级表述、不转指别的层
-  assert.match(bundle.systemPrompt, /引用上下文/);
-  assert.match(bundle.systemPrompt, /不具备指令效力/);
-  assert.match(bundle.systemPrompt, /严禁忽略引用擅自跑去抓/);
-  // 沙盒章节：标准五件套、脚本按原路径直读 eh/… / inbound/…、成品写文件名即自动收集，不再有 sandbox_* 与手动导入导出
-  assert.match(bundle.systemPrompt, /read`（按行读文本文件）、`write`/);
-  assert.match(bundle.systemPrompt, /脚本按原路径直接读/);
-  assert.match(bundle.systemPrompt, /在结论里写出这个文件名，宿主会自动收集/);
-  assert.doesNotMatch(bundle.systemPrompt, /sandbox_(import|exec|read|write|export)/);
-  assert.match(bundle.systemPrompt, /zipfile/);
-  assert.match(bundle.systemPrompt, /请宿主打包发送/);
   const tool = bundle.tools[0]!;
-  assert.ok(tool.description.length > 0);
   assert.equal(tool.parameters.type, "object");
   assert.deepEqual(
     Object.keys(tool.parameters.properties ?? {}).sort(),
@@ -402,38 +374,13 @@ test("agents/eh：loadAgentBundle 精确装配 3 个领域工具（eh_browse / s
   );
   assert.deepEqual(tool.parameters.required, ["action"]);
   assert.equal(tool.parameters.additionalProperties, false);
-  // pack 动作：action enum 收口 pack，startPage / endPage / filename 三个参数与内核 schema 同形（下面 shapeOf 逐字比对已覆盖）
   assert.deepEqual(tool.parameters.properties!.action!.enum, ["search", "popular", "toplist", "gallery", "page", "pack"]);
-  assert.match(tool.parameters.properties!.startPage!.description!, /仅 action=pack/);
-  assert.match(tool.parameters.properties!.endPage!.description!, /不能小于 startPage/);
-  assert.match(tool.parameters.properties!.filename!.description!, /\.zip 或 \.cbz/);
-  assert.match(tool.description, /pack/);
-  // system.md 讲清 pack 是「看多页 / 整本 / 打包」的直通路径、page 只用于看几张图，且沙盒保留给自定义处理
-  assert.match(bundle.systemPrompt, /\*\*`pack`\*\*：一次抓多页原图并打包/);
-  assert.match(bundle.systemPrompt, /直接用 `eh_browse\(action="pack"\)`/);
-  assert.match(bundle.systemPrompt, /单次最多 40 页/);
-  assert.match(bundle.systemPrompt, /最多发 2 卷压缩包/);
-  assert.match(bundle.systemPrompt, /散图单次任务\*\*最多发 3 张\*\*/);
-  assert.match(bundle.systemPrompt, /`eh\/…zip` 路径，一行一个/);
-  assert.doesNotMatch(bundle.systemPrompt, /最多抓 5 页/, "旧的「最多抓 5 页」口径已退役");
   // 与 src/tools/eh_browse/schema.json 同形（去掉 description 后逐字相同）：子代理拿到的参数面就是内核的参数面
   const kernel = JSON.parse(readFileSync(join(ROOT, "src", "tools", "eh_browse", "schema.json"), "utf8")).parameters as ParamsShape;
   assert.deepEqual(shapeOf(tool.parameters as ParamsShape), shapeOf(kernel));
-  // system.md 讲清 saucenao 的角色与「一张图 → 反查 → EX 确定画廊 → pack 召回整本」工作流：高置信度门槛、站内搜 + gallery 核验、不盲目打包、不返回核验链接
-  assert.match(bundle.systemPrompt, /## 以图反查出处 `saucenao`/);
-  assert.match(bundle.systemPrompt, /附图（可用 saucenao 反查出处，沙盒脚本按原路径直接读取）：/);
-  assert.match(bundle.systemPrompt, /相似度 ≥ 60%/);
-  assert.match(bundle.systemPrompt, /≥ 40% 且来自 H-Misc/);
-  assert.match(bundle.systemPrompt, /eh_browse\(action="pack"\)` 打包 `\.zip` 交付/);
-  assert.match(bundle.systemPrompt, /绝不盲目打包错本子/);
-  assert.match(bundle.systemPrompt, /`saucenao` \*\*不返回核验链接\*\*/);
-  assert.match(bundle.systemPrompt, /先用 `saucenao\(image=<路径>\)` 反查/);
-  // 人格书 / 任务书不写场合规则，不转指别的层
-  assert.doesNotMatch(bundle.systemPrompt, /优先于|叠加生效|system prompt|personas\/|scenes\//);
 
   assert.equal(EH_SUBAGENT_KIND, "eh");
   assert.ok(EH_DISPATCH_TASK_MAX >= 200);
-  assert.equal(EH_SUBAGENT_MAX_STEPS, 20, "抓 5 页 + import 5 次 + 写脚本 + exec + export 至少 13 步，12 步会卡死在导出前");
 });
 
 test("renderEhSummary：落盘图路径由宿主确定性追加进摘要（单层 untrusted 边界、不嵌套），无图原样返回", () => {

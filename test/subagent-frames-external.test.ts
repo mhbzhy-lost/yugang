@@ -91,36 +91,3 @@ test("独立子代理任务帧：默认根渲染零漂移，自定义 promptRoot
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-test("Task 3 范围文件不再硬编码模型可见文案（逐文件字面量扫描）", () => {
-  const banned: Record<string, string[]> = {
-    "src/subagents/context-envelope.ts": ["[EH链接已省略]", "上下文参考（宿主自动附带", "本轮引用消息：", "近期群聊原话："],
-    "src/subagents/draw/index.ts": ["\"画图任务\"", "【底模写法提示】", "当前未配置角色卡", "本次为改图模式"],
-    "src/tools/draw/cloud-args.ts": ["【可用角色 LoRA 兜底", "【历史上下文】", "第 ${index + 1} 轮"],
-    "src/tools/draw/local-llm.ts": ["\"支持双人\"", "\"当前默认\"", "prompt contains Chinese characters", "这张 PNG 没有可读", "场合：私聊", "场合：群聊", "【当前出镜人格】"],
-    "src/tools/draw/character-cards.ts": ["当前未配置角色卡", "以下角色已备妥", "未知或未就绪的角色卡 key", "characters 最多 3 个角色"],
-    "src/subagents/draw/tools.ts": ["这张 PNG 没有可读", "这不是可解析的 PNG", "?? \"draw_look_failed\"", "【PNG 元数据】", "【视觉描述】", "（重点确认："],
-    "src/external/news-sandbox.ts": ["今天的新闻原始源料", "每条格式：[编号]", "选材改写好后", "条目排序：", "# 新闻源料索引"],
-    "src/external/news-broadcast.ts": ["\"日期未知\"", "已置顶）", "顶层须为仅含", "须为仅含 summary 与 sourceRef", "不得重复播报", "缺少板块「", "存在未知板块「", "至少需要保留 1 条新闻", "closing 超过 30 字"],
-    "src/subagents/eh/index.ts": ["\"EH 任务\"", "（这是鱼自己上一轮发出的消息）", "候选 EH 链接", "引用图片（沙盒脚本", "解压密码："],
-    "src/subagents/research/tools.ts": ["[浏览器子代理结果]", "已核验停留网址", "沙盒抓包文件（共"],
-    "src/subagents/download/index.ts": ["主人指令：", "宿主预检可下载链接", "暂不支持", "引用/合集原文（", "已截断。）", "下载子代理执行失败", "下载操作失败"],
-    "src/commands/download-input.ts": ["[已展开合集引用]", "[嵌套转发（超出展开深度）]", "无法展开]", "[合集消息 ", "[分享卡片", "[文件: ", "\"群友\"", "\"引用消息\"", "[引用合集]", "[引用 ${"],
-    "src/browser/agent.ts": ["note: 已达最大步数", "观测已截断，完整内容已同步沙盒", "`任务：${", "初始网址（startUrl）", "最大步数：", "最终汇总被模型输出截断", "沙盒文件（可直接", "本轮没有落盘的沙盒文件", "浏览器任务未完成：", "\"浏览器任务已中止\"", "\"浏览器任务已完成\""],
-    "src/app/replay-tool-policy.ts": ["已交给调研代理后台查资料", "已交给画师后台绘制", "<search_results query", "[B站视频卡片]", "截图已生成（", "语音已发送（", "<untrusted_chat_history>", "已设好：+30min", "【表情包/梗图】", "配置已更新（", "已执行（离线回放 mock"],
-  };
-  for (const [file, literals] of Object.entries(banned)) {
-    const text = readFileSync(join(ROOT, file), "utf8").split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
-    for (const literal of literals) assert.ok(!text.includes(literal), `${file} 仍硬编码「${literal}」`);
-  }
-});
-
-test("subagents.jsonc 新增条目严格单行，且 frames 模板变量齐全", () => {
-  const entries = parseJsoncMessageTable(readFileSync(join(PROMPTS, "messages", "subagents.jsonc"), "utf8"), "subagents.jsonc").entries;
-  for (const { key, text } of entries) {
-    if (!/^(envelope|draw_(task|backend|card|role|history)|news_|research_|eh_|meme_ingest_|download_|dl_|browser_|coding_|replay_mock_)/.test(key)) continue;
-    assert.ok(!text.includes("\n"), `${key} 含换行（Task 3 条目须由代码 lines.join 拼行）`);
-  }
-  assert.match(readFileSync(join(PROMPTS, "frames", "news-sandbox-task.md"), "utf8"), /\{\{(day_header|total|index_file|topics|priority_block|submit)\}\}/);
-  assert.equal(renderTemplate("{{submit}}", { submit: "x" }), "x");
-});

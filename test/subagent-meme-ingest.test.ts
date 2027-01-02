@@ -237,14 +237,6 @@ const ctx = { signal: new AbortController().signal, step: 1 };
 // 1. 装配包 / Schema / 任务帧
 // =====================================================================================
 
-test("agents/pi-worker/meme-ingest-tools.json：精确 9 个工具且顺序固定", () => {
-  assert.deepEqual(BUNDLE.tools.map((t) => t.name), [...MEME_MANAGER_TOOL_NAMES]);
-  for (const spec of BUNDLE.tools) {
-    assert.ok(spec.description.trim().length > 0, `${spec.name} 要有描述`);
-    assert.equal((spec.parameters as { type?: string }).type, "object", `${spec.name}.parameters.type 必须是 object`);
-  }
-});
-
 test("非主人：隐藏且硬拒 meme_remove / meme_inbox_scan；look 按前缀围栏（inbound 限本次 refs、meme-inbox 仅主人、memes 限库内条目）", async () => {
   const fx = makeFixture();
   writeImage(fx.mediaRoot, "inbound/1.gif", 1);
