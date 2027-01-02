@@ -420,3 +420,89 @@ test("onPolicyInbound：传递 userId 且排除合集父消息（repliedForward 
   assert.equal(seen.length, 1);
   assert.equal(seen[0]!.event.userId, "20002");
 });
+
+test("normalizeInbound：群聊命中 ignoredUsers 时仅写原话簿并打 skip:ignored_user 日志，绝不污染内存流水与下游", async () => {
+  const entries: ChatlogEntry[] = [];
+  const logs: string[] = [];
+  let remembered = 0;
+  let tracked = 0;
+  let policyCalls = 0;
+  let nextCalls = 0;
+  const recent = new Map<string, ReturnType<typeof Array>>();
+  const nameToQq = new Map<string, Map<string, string>>();
+  const origLog = console.log;
+  console.log = (...args: unknown[]) => {
+    logs.push(args.map(String).join(" "));
+  };
+  try {
+    const pipeline = createInboundPipeline({
+      getFish: () => ({
+        prompts: { messages: { ...loadDefaultMessages() } },
+        enqueue: async () => {},
+        drainLoop: async () => {},
+      }) as never,
+      ctx: {} as never,
+      masters: { qq: MASTER },
+      groupsByPlatform: { qq: ["100000"] },
+      bypassGroups: [],
+      drawGroups: [],
+      homeDir: "/tmp/yugang-inbound-test",
+      mediaRoot: "/tmp/yugang-inbound-media",
+      registry: { onMessage: () => {} } as never,
+      isAuthorizedChatSource: () => true,
+      rawMemoryText: new WeakMap(),
+      memoryTextOf: (t) => t,
+      recent: recent as never,
+      recentCap: () => 30,
+      rememberBySender: () => { remembered += 1; },
+      recordPeerMessage: () => { tracked += 1; },
+      onPolicyInbound: () => { policyCalls += 1; },
+      scrubRecentMessage: () => {},
+      nameToQq,
+      chatlog: { append: (entry) => { entries.push(entry); } },
+      fishConfig: () => ({ config: { drawEnabled: true, drawBackend: "default", ignoredUsers: ["88888"] } } as never),
+      drawRemoteAbort: new AbortController(),
+      workingTextOf: () => "",
+      drawStageTextOf: () => "",
+      chatKeyFor: () => undefined,
+      mappingKeys: new Map(),
+      publicizePendingForApproval: async () => ({ status: "missing" as const }),
+      conversationFor: async () => ({ id: "conv-1" }) as never,
+      conversationBusy: () => false,
+      sendBusyReplies: async () => {},
+      compactWithGuard: async () => { throw new Error("unused"); },
+      drainLoop: async () => {},
+      collectShard: () => true,
+      inlineVisionOn: () => false,
+      submitRound: async () => "done",
+      onFlushBurst: async () => {},
+    });
+
+    await pipeline.normalizeInbound(
+      createMessageCtx(fakeMsg({ chatKey: GROUP, groupId: "100000", userId: "88888", nickname: "坏机器人", text: "刷屏" })),
+      async () => { nextCalls += 1; },
+    );
+    assert.equal(entries.length, 1, "仅保留原话簿记录供人类查账");
+    assert.equal(entries[0]!.userId, "88888");
+    assert.equal(recent.get(GROUP), undefined, "不得写入 recent");
+    assert.equal(remembered, 0, "不得写入 rememberBySender");
+    assert.equal(tracked, 0, "不得写入 recordPeerMessage");
+    assert.equal(policyCalls, 0, "不得触发 onPolicyInbound");
+    assert.equal(nameToQq.get(GROUP), undefined, "不得写入 nameToQq");
+    assert.equal(nextCalls, 0, "不得进入后续中间件阶段");
+    assert.ok(
+      logs.some((line) => line.includes("[fish] gate qq:group:100000 坏机器人 -> skip:ignored_user")),
+      `应打印 skip:ignored_user 日志，实际：${JSON.stringify(logs)}`,
+    );
+
+    // 私聊同 userId 不受群聊黑名单影响
+    const dmKey = "qq:private:88888";
+    await pipeline.normalizeInbound(
+      createMessageCtx(fakeMsg({ chatKey: dmKey, groupId: undefined, userId: "88888", nickname: "好友", text: "嗨" })),
+      async () => { nextCalls += 1; },
+    );
+    assert.equal(nextCalls, 1, "私聊不应被群聊 ignoredUsers 拦截");
+  } finally {
+    console.log = origLog;
+  }
+});

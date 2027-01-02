@@ -16,7 +16,7 @@ import { renderPromptMessage } from "../prompt/index.ts";
 import type { SubagentOutcome, SubagentUsageEntry } from "../subagents/types.ts";
 import { acquireWorkerLock, releaseWorkerLock } from "../worker/host.ts";
 import type { GroupRouterDecision, RouterMessageLine, RouterPace, StyleAppliedTag } from "./group-router.ts";
-import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_ANSWER_REFERENCE_MAX, SPEAKER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
+import { ROUTER_RECENT_CONTEXT_MAX, SPEAKER_ANSWER_REFERENCE_MAX, sliceGroupBeatDomains } from "./group-router.ts";
 import type { GroupSocialTracker } from "./group-social-tracker.ts";
 
 export interface GroupDirectWorkerRequest {
@@ -66,6 +66,8 @@ export interface GroupDirectCoordinatorDeps {
   readonly styleDirectiveAllowed?: (chatKey: string) => boolean;
   /** 无特殊缘由（casual）放行的概率门：返回 0–1 的放行概率；缺省按 1（100% 放行）处理。 */
   readonly casualSpeakChance?: (chatKey: string) => number;
+  /** 按发言人查询历史流水（含已挤出近窗的前序消息，如先发图后打字的 inbound/...）。 */
+  readonly senderHistoryOf?: (chatKey: string, userId: string | number) => readonly ChannelMessage[];
   readonly runRouter: (input: {
     readonly chatKey: string;
     readonly beatMessages: readonly RouterMessageLine[];
@@ -285,12 +287,16 @@ async function attachOcrExcerpts(
   return out;
 }
 
+const SPEAKER_PER_SENDER_UNREAD_MAX = 2;
+
 function selectSpeakerReferenceMessages(
+  chatKey: string,
   actionable: readonly ChannelMessage[],
   reference: readonly ChannelMessage[],
   buffered: readonly ChannelMessage[],
   mustAnswer: boolean,
   speakerSeenSeq: number | undefined,
+  senderHistoryOf?: (chatKey: string, userId: string | number) => readonly ChannelMessage[],
 ): readonly ChannelMessage[] {
   if (mustAnswer) {
     if (reference.length === 0 || SPEAKER_ANSWER_REFERENCE_MAX <= 0) return [];
@@ -308,13 +314,20 @@ function selectSpeakerReferenceMessages(
     }
     return reference.slice(-SPEAKER_ANSWER_REFERENCE_MAX);
   }
-  // 自由拍非对称双视野：SPEAKER_REFERENCE_MAX 为 0 时严格短路返空数组，绝不对 0 调 .slice(-0)。
-  if (SPEAKER_REFERENCE_MAX <= 0) return [];
-  return (speakerSeenSeq !== undefined
-    ? reference.filter((m) => m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq)
-    : dedupeAndCap(buffered, reference, Number.MAX_SAFE_INTEGER)
-      .filter((m) => !overlapsDomain(m, actionable))
-  ).slice(-SPEAKER_REFERENCE_MAX);
+  // 自由拍：对本拍全部唯一发言人（不限人数，一拍最多 5 条）各自回补本人最近 ≤2 条未读消息（保住先发图后打字的 inbound/...）。
+  const speakerIds = [...new Set(actionable.map((m) => String(m.userId)))];
+  if (speakerIds.length === 0) return [];
+  const picked: ChannelMessage[] = [];
+  for (const uid of speakerIds) {
+    const senderHistory = senderHistoryOf?.(chatKey, uid) ?? [];
+    const pool = [...buffered, ...reference, ...senderHistory].filter((m) =>
+      String(m.userId) === uid
+      && !overlapsDomain(m, actionable)
+      && (speakerSeenSeq === undefined || m.arrivalSeq === undefined || m.arrivalSeq > speakerSeenSeq));
+    const ordered = dedupeAndCap(pool, [], Number.MAX_SAFE_INTEGER);
+    picked.push(...ordered.slice(-SPEAKER_PER_SENDER_UNREAD_MAX));
+  }
+  return dedupeAndCap(picked, [], Number.MAX_SAFE_INTEGER);
 }
 
 export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): GroupDirectCoordinator {
@@ -345,11 +358,13 @@ export function createGroupDirectCoordinator(deps: GroupDirectCoordinatorDeps): 
     const buffered = pendingIgnored.get(chatKey) ?? [];
     pendingIgnored.delete(chatKey);
     const speakerReference = selectSpeakerReferenceMessages(
+      chatKey,
       actionable,
       reference,
       buffered,
       mustAnswer,
       speakerSeenSeq,
+      deps.senderHistoryOf,
     );
 
     if (replyHint) log(`${chatKey} Router hint: ${replyHint}`);

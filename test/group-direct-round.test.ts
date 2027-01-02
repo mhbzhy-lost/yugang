@@ -378,7 +378,11 @@ test("group-direct-round: 被 ignore 的旧拍绝不混入下一拍可用新消�
   assert.equal(r3.route, "speaker");
   assert.equal(speakerBatches.length, 1);
   assert.deepEqual(speakerBatches[0]!.map((m) => String(m.messageId)), ["4"]);
-  assert.deepEqual(speakerRefs[0]!, [], "Speaker 零历史参考：此前 ignore 拍不再作为 referenceMessages 塞回");
+  assert.deepEqual(
+    speakerRefs[0]!.map((m) => String(m.messageId)),
+    ["2", "3"],
+    "自由拍按本拍发言人补本人最近 ≤2 条未读（含 pendingIgnored）",
+  );
   assert.equal(coord.pendingIgnoredCount("qq:group:100"), 0);
 
   // Buffer one ignored beat, then @ mention still only ships the @ beat as actionable
@@ -454,7 +458,11 @@ test("group-direct-round: Router 与 Speaker 同源双域严格对齐 + 选项 A
   assert.equal(r2.route, "speaker");
   assert.deepEqual(routerInputs[1], { beat: ["4"], recent: ["1", "2", "3"] }, "Router 参考域与可用域零重叠");
   assert.deepEqual(speakerBatches[0]!.map((m) => String(m.messageId)), ["4"], "Speaker 主消息与 Router 本拍新消息逐条一致");
-  assert.deepEqual(speakerRefs[0]!, [], "选项 A 已读水位 + 零参考域：Speaker 不收任何历史参考消息");
+  assert.deepEqual(
+    speakerRefs[0]!.map((m) => String(m.messageId)),
+    ["3"],
+    "选项 A 已读水位：本拍发言人仅回补 arrivalSeq > speakerSeenSeq 的本人未读",
+  );
 
   // Beat 3: watermark already at 4 -> the whole reference window is already read, reference is empty.
   const r3 = await coord.handleGroupBeat({
@@ -1236,7 +1244,11 @@ test("非对称双视野：Router 近窗拿满 20 条、Speaker 零历史参考�
   const history = Array.from({ length: 25 }, (_, i) => msg(String(i + 1), `历史${i + 1}`));
   await coord.handleGroupBeat({ chatKey: "qq:group:100", messages: [msg("99", "新消息")], recentContext: history, mustAnswer: false });
   assert.equal(routerRecent[0], 20, "Router 近窗纯文本背景拿满 20 条");
-  assert.deepEqual(metas[0]!.referenceMessages, [], "Speaker 零历史参考消息（绝不对 0 调 .slice(-0)）");
+  assert.deepEqual(
+    metas[0]!.referenceMessages.map((m) => String(m.messageId)),
+    ["24", "25"],
+    "自由拍按本拍发言人回补本人最近 ≤2 条未读（不带全局 20 条）",
+  );
   assert.deepEqual(speakerBatches[0]!.map((m) => m.messageId), ["99"], "Speaker 只收到本拍 ≤5 条新消息");
 });
 
@@ -1296,14 +1308,75 @@ test("group-direct-round: @ 必答轮参考窗——直接 @ 从 @ 往上数 5 �
   });
   assert.deepEqual(seenRefs[3], ["11", "12", "13", "14", "15"], "被引用消息不在近窗时回落 @ 消息往上 5 条");
 
-  // 5. 自由拍（mustAnswer=false）：仍维持零历史参考
+  // 5. 自由拍（mustAnswer=false）：只补本拍发言人本人最近 ≤2 条未读
   await coord.handleGroupBeat({
     chatKey: "qq:group:100",
     messages: [msg("24", "随便聊聊")],
     recentContext: history,
     mustAnswer: false,
   });
-  assert.deepEqual(seenRefs[4], [], "自由拍保持零历史参考消息");
+  assert.deepEqual(seenRefs[4], ["14", "15"], "自由拍按本拍发言人回补本人最近 ≤2 条未读");
+});
+
+test("group-direct-round: 自由拍对本拍全部唯一发言人各自补本人最近 ≤2 条未读，可经 senderHistoryOf 捞回跨 10 人前序图片且按到达序去重", async () => {
+  const tracker = createGroupSocialTracker({ now: () => 1_700_000_060_000 });
+  const seenRefs: Array<Array<{ id: string; userId: string; text: string }>> = [];
+  const aliceCat = msg("1", "[图片 inbound/cat.jpg]", { userId: "alice", nickname: "爱丽丝", arrivalSeq: 1 });
+  const bySender: Record<string, ChannelMessage[]> = {
+    alice: [
+      msg("0", "太早且已读", { userId: "alice", nickname: "爱丽丝", arrivalSeq: 0 }),
+      aliceCat,
+      msg("16", "补发猫图文字", { userId: "alice", nickname: "爱丽丝", arrivalSeq: 16 }),
+    ],
+    u2: [
+      msg("2", "u2第一条", { userId: "u2", nickname: "二号", arrivalSeq: 2 }),
+      msg("3", "u2第二条", { userId: "u2", nickname: "二号", arrivalSeq: 3 }),
+      msg("4", "u2第三条", { userId: "u2", nickname: "二号", arrivalSeq: 4 }),
+    ],
+    u3: [msg("5", "u3一条", { userId: "u3", nickname: "三号", arrivalSeq: 5 })],
+    u4: [msg("6", "u4一条", { userId: "u4", nickname: "四号", arrivalSeq: 6 })],
+    u5: [msg("7", "u5一条", { userId: "u5", nickname: "五号", arrivalSeq: 7 })],
+  };
+  const coord = createGroupDirectCoordinator({
+    socialTracker: tracker,
+    messages: () => loadPrompts(PROMPTS).messages,
+    freeBatchMax: () => 5,
+    senderHistoryOf: (_chatKey, userId) => bySender[String(userId)] ?? [],
+    runRouter: async () => ({ route: "speaker", trigger: "casual", reason: "接梗" }),
+    runSpeaker: async (_chatKey, _batch, meta) => {
+      seenRefs.push(meta.referenceMessages.map((m) => ({ id: String(m.messageId), userId: String(m.userId), text: m.text })));
+      return { spoke: true, spokenTexts: ["好"] };
+    },
+    dispatchWorker: async () => ({ status: "ok", summary: "", verifiedUrls: [], mediaPaths: [] }),
+    inFlightLocks: new Set<string>(),
+  });
+
+  // 10 个路人插话把 alice 的猫图挤出 recentContext；本拍含 5 个不同发言人
+  const passersby = Array.from({ length: 10 }, (_, i) =>
+    msg(String(100 + i), `路人${i}`, { userId: `p${i}`, nickname: `路人${i}`, arrivalSeq: 10 + i }),
+  );
+  const beat = [
+    msg("20", "u2开口", { userId: "u2", nickname: "二号", arrivalSeq: 20 }),
+    msg("21", "u3开口", { userId: "u3", nickname: "三号", arrivalSeq: 21 }),
+    msg("22", "u4开口", { userId: "u4", nickname: "四号", arrivalSeq: 22 }),
+    msg("23", "u5开口", { userId: "u5", nickname: "五号", arrivalSeq: 23 }),
+    msg("24", "看我猫", { userId: "alice", nickname: "爱丽丝", arrivalSeq: 24 }),
+  ];
+  // reference 里故意也带一条 aliceCat 的重复拷贝 + 路人消息，验证去重与排除路人
+  await coord.handleGroupBeat({
+    chatKey: "qq:group:100",
+    messages: beat,
+    recentContext: [...passersby, aliceCat],
+    mustAnswer: false,
+    speakerSeenSeq: 0,
+  });
+
+  assert.deepEqual(
+    seenRefs[0]!.map((m) => m.id),
+    ["1", "3", "4", "5", "6", "7", "16"],
+    "全部 5 名发言人各取本人最近 ≤2 条未读（u2 丢弃最旧的 2），排除路人且排除已读 0，按到达顺序去重返回",
+  );
+  assert.equal(seenRefs[0]![0]!.text, "[图片 inbound/cat.jpg]", "跨 10 人插话仍保住前序猫图 inbound/...");
 });
 
 function casualGateRig(

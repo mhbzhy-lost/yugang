@@ -110,7 +110,7 @@ import {
   pushActiveMainForChat,
   rawMemoryText,
   recent,
-  recentBySender,
+  recentBySender, senderHistoryKey,
   registry,
   usage,
   voiceConfigFor,
@@ -1516,7 +1516,7 @@ export function createRoundEngine(deps: RoundEngineDeps): RoundEngine {
   const groupDirect = createGroupDirectCoordinator({
     socialTracker: groupSocialTracker,
     messages: () => getFish().prompts.messages,
-    freeBatchMax: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).freeBatchMax,
+    freeBatchMax: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).freeBatchMax, senderHistoryOf: (chatKey, userId) => (recentBySender.get(senderHistoryKey(chatKey, userId)) ?? []) as readonly ChannelMessage[],
     casualSpeakChance: (chatKey) => engageSettingsOf(fishConfig().config, chatKey).casualSpeakChance,
     inflightSummary: (chatKey) => inflightHint?.(chatKey) ?? "",
     inFlightLocks: () => workerHostOf?.().inFlightLocks ?? fallbackWorkerLocks,

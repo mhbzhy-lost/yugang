@@ -1016,4 +1016,9 @@ test("agents/group-router/system.md：声明同源 <persona>、低清静态图�
   assert.ok(prompt.includes("零内容权与零情绪权"), "应声明零内容权与零情绪权红线");
   assert.ok(prompt.includes("4 字以内情绪词"), "应声明 4 字以内情绪词收窄门槛");
   assert.ok(prompt.includes("仅限 `trigger=\"casual\"`"), "应明确 4 字以内情绪词仅限 casual 轻拍");
+  assert.ok(
+    prompt.includes("- 纯动图无配文:仅 `（纯动图）`/`（纯表情包）`."),
+    "硬噪声只拦纯动图/纯表情包，不盲拦真人单发静态图",
+  );
+  assert.equal(prompt.includes("单图无配文"), false, "不得将单张无配文静态图列为硬噪声");
 });
