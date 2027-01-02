@@ -275,14 +275,14 @@ test("超时杀掉整个进程组（含后台孙进程）且输出超限时截�
     body: JSON.stringify({
       scopeDir: SID_A,
       command: "sleep 30 & sleep 30",
-      timeoutMs: 1000,
+      timeoutMs: 250,
     }),
   });
   const elapsed = Date.now() - t0;
   assert.equal(timeoutRes.status, 200);
   const timeoutBody = (await timeoutRes.json()) as { timedOut: boolean };
   assert.equal(timeoutBody.timedOut, true);
-  assert.ok(elapsed < 5000, `超时后应尽快返回，实际耗时 ${elapsed}ms`);
+  assert.ok(elapsed < 2500, `超时后应尽快返回，实际耗时 ${elapsed}ms`);
 
   // 2. 海量输出截断并继续排空不阻塞
   if (PYTHON3) {
@@ -350,9 +350,9 @@ test("HTTP 边界校验：400 / 413 / 429 并发上限与 symlink 穿越", async
   const slow = fetch(`${baseUrl}/exec`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ scopeDir: SID_A, command: "sleep 2", timeoutMs: 4000 }),
+    body: JSON.stringify({ scopeDir: SID_A, command: "sleep 0.4", timeoutMs: 2000 }),
   });
-  await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 50));
   const busy = await fetch(`${baseUrl}/exec`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -477,7 +477,7 @@ test("execInSandbox 配置 landlockBin 时超时与 abort 先发 SIGTERM（供�
     `const fs = require("node:fs");\nprocess.on("SIGTERM", () => { fs.writeFileSync(${JSON.stringify(marker1)}, "got_sigterm"); process.exit(42); });\nsetInterval(() => {}, 1000);\n`,
   );
   const res1 = await execInSandbox(
-    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 1200 },
+    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 800 },
     { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: trappingWrapper },
   );
   assert.equal(res1.timedOut, true);
@@ -516,13 +516,13 @@ test("execInSandbox 配置 landlockBin 时超时与 abort 先发 SIGTERM（供�
   );
   const t0 = Date.now();
   const res3 = await execInSandbox(
-    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 1200 },
+    { scopeDir: "qq_group_998", command: "sleep 30", files: [], timeoutMs: 500 },
     { policy, binDir, manager, bashPath: "/bin/bash", landlockBin: ignoringWrapper },
   );
   const elapsed = Date.now() - t0;
   assert.equal(res3.timedOut, true);
   assert.equal(res3.signal, "SIGKILL", "忽略 SIGTERM 时应由 80ms 兜底定时器发 SIGKILL");
-  assert.ok(elapsed < 3000, `忽略 SIGTERM 时应迅速兜底强杀，实际耗时 ${elapsed}ms`);
+  assert.ok(elapsed < 2000, `忽略 SIGTERM 时应迅速兜底强杀，实际耗时 ${elapsed}ms`);
 });
 
 test("exec 产物受 maxWorkspaceBytes 约束：超限新增文件被自动清理、宿主 inbound/ 完好、返回非 0 exitCode 与配额 stderr", async (t) => {
@@ -662,7 +662,7 @@ test("F-c312f574d131 / F-185b058461ca exec 向 gen/ 写入超配额（单次与�
 test("F-47e2392b6443 同一会话目录并发 exec 串行化：临界区互斥、日志顺序不交错，不同会话目录仍并发", async (t) => {
   const { baseUrl, workRoot, instance } = await startTestServer(t); // maxConcurrent = 2
   const wsDir = join(workRoot, SID_A);
-  const logCmd = (tag: string): string => `printf '${tag}-start\\n' >> log.txt; sleep 0.4; printf '${tag}-end\\n' >> log.txt`;
+  const logCmd = (tag: string): string => `printf '${tag}-start\\n' >> log.txt; sleep 0.08; printf '${tag}-end\\n' >> log.txt`;
   const t0 = Date.now();
   const [a, b] = await Promise.all([execBody(baseUrl, SID_A, logCmd("a")), execBody(baseUrl, SID_A, logCmd("b"))]);
   assert.equal(a.exitCode, 0, a.stderr);
@@ -674,14 +674,14 @@ test("F-47e2392b6443 同一会话目录并发 exec 串行化：临界区互斥�
   assert.ok(aIdx[0] >= 0 && aIdx[1] > aIdx[0] && bIdx[0] >= 0 && bIdx[1] > bIdx[0], "各自 start 在 end 之前");
   const serialized = aIdx[1] < bIdx[0] || bIdx[1] < aIdx[0];
   assert.ok(serialized, `同目录两个 exec 必须串行（不出现 a-start,b,a-end 交错），实际 ${JSON.stringify(lines)}`);
-  assert.ok(Date.now() - t0 >= 700, "两段 0.4s 临界区应顺序执行");
+  assert.ok(Date.now() - t0 >= 140, "两段 0.08s 临界区应顺序执行");
 
   // 不同会话目录互不阻塞：B 目录的长 sleep 不影响 A 目录
   const t1 = Date.now();
-  const [slow, quick] = await Promise.all([execBody(baseUrl, SID_B, "sleep 0.6"), execBody(baseUrl, SID_A, "printf q")]);
+  const [slow, quick] = await Promise.all([execBody(baseUrl, SID_B, "sleep 0.12"), execBody(baseUrl, SID_A, "printf q")]);
   assert.equal(slow.exitCode, 0);
   assert.equal(quick.stdout, "q");
-  assert.ok(Date.now() - t1 < 1500, "不同目录仍并发");
+  assert.ok(Date.now() - t1 < 800, "不同目录仍并发");
 
   // 锁链不泄漏：全部 exec 结束后 Map 为空
   assert.equal(instance.manager.execLockCount(), 0, "exec 互斥链在释放后自动摘除");

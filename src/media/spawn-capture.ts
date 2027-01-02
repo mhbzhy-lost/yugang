@@ -20,12 +20,20 @@ const CLOSE_GRACE_MS = 2000;
 export function spawnCapture(
   command: string,
   args: readonly string[],
-  options: { timeoutMs: number; signal?: AbortSignal; maxBytes?: number },
+  options: { timeoutMs: number; signal?: AbortSignal; maxBytes?: number; killGraceMs?: number; closeGraceMs?: number },
 ): Promise<CaptureResult> {
   if (options.signal?.aborted) {
     return Promise.resolve({ status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
   }
   const maxBytes = options.maxBytes ?? 8 * 1024 * 1024;
+  const killGraceMs =
+    options.killGraceMs !== undefined && Number.isFinite(options.killGraceMs) && options.killGraceMs > 0
+      ? options.killGraceMs
+      : SIGKILL_GRACE_MS;
+  const closeGraceMs =
+    options.closeGraceMs !== undefined && Number.isFinite(options.closeGraceMs) && options.closeGraceMs > 0
+      ? options.closeGraceMs
+      : CLOSE_GRACE_MS;
   return new Promise((resolve) => {
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
@@ -77,7 +85,7 @@ export function spawnCapture(
             /* 忽略 */
           }
         }
-      }, SIGKILL_GRACE_MS);
+      }, killGraceMs);
       killTimer.unref?.();
     };
 
@@ -132,7 +140,7 @@ export function spawnCapture(
           child.stdout.destroy();
           child.stderr.destroy();
           finish(exitCode);
-        }, CLOSE_GRACE_MS);
+        }, closeGraceMs);
         closeGraceTimer.unref?.();
       }
     });

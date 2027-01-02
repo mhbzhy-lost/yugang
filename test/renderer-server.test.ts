@@ -53,8 +53,19 @@ async function until(cond: () => boolean, timeoutMs = 4_000, stepMs = 20): Promi
 }
 
 /** 给 Promise 套硬超时：验证「立即 settle」时用。 */
-function within<T>(p: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([p, new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error(`超过 ${ms}ms 未 settle`)), ms))]);
+async function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`超过 ${ms}ms 未 settle`)), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**
@@ -62,19 +73,34 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
  * 本机无 Chromium 时复现「CDP 已连上、命令一直挂起」的在途渲染形态，用来验证 abort 能立即打断。
  */
 function createFakeDevtools(opts: { delayListMs?: number } = {}) {
-  const state = { port: 0, upgraded: 0, sockets: [] as import("node:net").Socket[] };
+  const state = { port: 0, upgraded: 0, listHits: 0, sockets: [] as import("node:net").Socket[] };
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   const server = createServer((req, res) => {
     if (req.url === "/json/list") {
+      state.listHits += 1;
       const reply = () => {
+        if (res.writableEnded || res.destroyed) return;
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify([{ type: "page", webSocketDebuggerUrl: `ws://127.0.0.1:${state.port}/devtools/page/1` }]));
       };
-      if (opts.delayListMs) setTimeout(reply, opts.delayListMs);
-      else reply();
+      if (opts.delayListMs) {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          reply();
+        }, opts.delayListMs);
+        timer.unref?.();
+        timers.add(timer);
+      } else {
+        reply();
+      }
       return;
     }
     res.writeHead(404);
     res.end();
+  });
+  server.on("close", () => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   });
   server.on("upgrade", (req, socket) => {
     const key = String(req.headers["sec-websocket-key"] ?? "");
@@ -1072,7 +1098,13 @@ test("cdp: 渲染中 abort 立即 reject（不等命令回包），关 WS、杀�
     const bin = writeFakeChromium(dir, { devtoolsPort: fake.state.port });
     const before = cdpDirs();
     const controller = new AbortController();
-    const pending = cdp.renderHtmlToPngViaCdp("<html><body>x</body></html>", { executablePath: bin.executablePath, signal: controller.signal });
+    const pending = cdp.renderHtmlToPngViaCdp("<html><body>x</body></html>", {
+      executablePath: bin.executablePath,
+      signal: controller.signal,
+      killGraceMs: 60,
+      devtoolsReadyTimeoutMs: 2_000,
+      httpConnectTimeoutMs: 2_000,
+    });
     // 等到 CDP WebSocket 握手完成（此时 runCdpRenderSteps 的首条命令正挂着等回包）
     assert.ok(await until(() => fake.state.upgraded >= 1), "假 DevTools 必须完成握手");
     const pid = await readPid(bin.pidFile);
@@ -1095,7 +1127,13 @@ test("cdp: 启动阶段（等 DevTools 就绪）/ 取 /json/list 阶段 abort �
     // 1) 假 Chromium 永不打 DevTools 行：启动等待中 abort
     const silent = writeFakeChromium(dir, { devtoolsPort: 0, silent: true });
     const c1 = new AbortController();
-    const p1 = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: silent.executablePath, signal: c1.signal });
+    const p1 = cdp.renderHtmlToPngViaCdp("<html></html>", {
+      executablePath: silent.executablePath,
+      signal: c1.signal,
+      killGraceMs: 60,
+      devtoolsReadyTimeoutMs: 2_000,
+      httpConnectTimeoutMs: 2_000,
+    });
     const pid1 = await readPid(silent.pidFile);
     c1.abort();
     await assert.rejects(within(p1, 1_500), /中止/);
@@ -1111,9 +1149,15 @@ test("cdp: 启动阶段（等 DevTools 就绪）/ 取 /json/list 阶段 abort �
     try {
       const noisy = writeFakeChromium(dir, { devtoolsPort: slow.state.port });
       const c2 = new AbortController();
-      const p2 = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: noisy.executablePath, signal: c2.signal });
+      const p2 = cdp.renderHtmlToPngViaCdp("<html></html>", {
+        executablePath: noisy.executablePath,
+        signal: c2.signal,
+        killGraceMs: 60,
+        devtoolsReadyTimeoutMs: 2_000,
+        httpConnectTimeoutMs: 2_000,
+      });
       const pid2 = await readPid(noisy.pidFile);
-      await sleep(50);
+      assert.ok(await until(() => slow.state.listHits >= 1, 1_000, 10), "假 DevTools 必须收到 /json/list 请求");
       c2.abort();
       await assert.rejects(within(p2, 1_500), /中止/, "取 /json/list 阻塞中 abort 也必须立即拒绝");
       assert.ok(await until(() => !pidAlive(pid2), 4_000));
@@ -1128,12 +1172,18 @@ test("cdp: 启动阶段（等 DevTools 就绪）/ 取 /json/list 阶段 abort �
     try {
       const stubborn = writeFakeChromium(dir, { devtoolsPort: fake.state.port, ignoreSigterm: true });
       const c3 = new AbortController();
-      const p3 = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: stubborn.executablePath, signal: c3.signal });
+      const p3 = cdp.renderHtmlToPngViaCdp("<html></html>", {
+        executablePath: stubborn.executablePath,
+        signal: c3.signal,
+        killGraceMs: 60,
+        devtoolsReadyTimeoutMs: 2_000,
+        httpConnectTimeoutMs: 2_000,
+      });
       assert.ok(await until(() => fake.state.upgraded >= 1));
       const pid3 = await readPid(stubborn.pidFile);
       c3.abort();
       await assert.rejects(within(p3, 1_500), /中止/, "拒绝不被 SIGKILL 宽限期拖慢");
-      assert.ok(await until(() => !pidAlive(pid3), 6_000), "宽限期后 SIGKILL 必须收掉顽固进程");
+      assert.ok(await until(() => !pidAlive(pid3), 2_000), "宽限期后 SIGKILL 必须收掉顽固进程");
     } finally {
       for (const s of fake.state.sockets) s.destroy();
       fake.server.closeAllConnections?.();
@@ -1151,7 +1201,13 @@ test("cdp: maxTimeoutMs 到点关 WS 使挂起的 CDP 命令失败（硬超时�
   const dir = mkdtempSync(join(tmpdir(), "renderer-timeout-"));
   try {
     const bin = writeFakeChromium(dir, { devtoolsPort: fake.state.port });
-    const pending = cdp.renderHtmlToPngViaCdp("<html></html>", { executablePath: bin.executablePath, maxTimeoutMs: 200 });
+    const pending = cdp.renderHtmlToPngViaCdp("<html></html>", {
+      executablePath: bin.executablePath,
+      maxTimeoutMs: 200,
+      killGraceMs: 60,
+      devtoolsReadyTimeoutMs: 2_000,
+      httpConnectTimeoutMs: 2_000,
+    });
     assert.ok(await until(() => fake.state.upgraded >= 1));
     const pid = await readPid(bin.pidFile);
     await assert.rejects(within(pending, 3_000), /CDP 连接已关闭|中止/, "maxTimeoutMs 到点必须让挂起命令失败");

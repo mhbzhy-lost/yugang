@@ -48,6 +48,48 @@ import { DATA_HOME, SLANG_DB_PATH, SLANG_SYNC_LOG_PATH } from "../src/paths.ts";
 const EXAMPLE_MODELS = fileURLToPath(new URL("../config/models.example.json", import.meta.url));
 const FAKE_KEY = "test-key-0123456789abcdef";
 
+let cachedSelfSignedCert: { dir: string; key: Buffer; cert: Buffer } | null | undefined;
+function getSelfSignedCert(): { key: Buffer; cert: Buffer } | null {
+  if (cachedSelfSignedCert !== undefined) return cachedSelfSignedCert;
+  const dir = mkdtempSync(join(tmpdir(), "fish-models-cert-"));
+  const keyPath = join(dir, "key.pem");
+  const certPath = join(dir, "cert.pem");
+  const cert = spawnSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+    ],
+    { encoding: "utf8" },
+  );
+  if (cert.status !== 0) {
+    rmSync(dir, { recursive: true, force: true });
+    cachedSelfSignedCert = null;
+    return null;
+  }
+  cachedSelfSignedCert = { dir, key: readFileSync(keyPath), cert: readFileSync(certPath) };
+  return cachedSelfSignedCert;
+}
+test.after(() => {
+  if (cachedSelfSignedCert?.dir) {
+    rmSync(cachedSelfSignedCert.dir, { recursive: true, force: true });
+    cachedSelfSignedCert = undefined;
+  }
+});
+
 function scratch(): { modelsPath: string; credentialsPath: string } {
   const dir = mkdtempSync(join(tmpdir(), "fish-model-"));
   const modelsPath = join(dir, "models.json");
@@ -417,23 +459,15 @@ test("resolveThinking：角色引用显式 thinkingLevel 优先于全局开关�
 });
 
 test("probeModelConfig：不覆写全局 scopedProxies、通过局部代理发请求且 safeError 抹除 api key 与引号密钥", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "fish-probe-proxy-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const keyPath = join(dir, "key.pem");
-  const certPath = join(dir, "cert.pem");
-  const cert = spawnSync(
-    "openssl",
-    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", keyPath, "-out", certPath],
-    { encoding: "utf8" },
-  );
-  if (cert.status !== 0) {
+  const certPair = getSelfSignedCert();
+  if (!certPair) {
     t.skip("需要 openssl");
     return;
   }
 
   let proxyHits = 0;
   let directHits = 0;
-  const tlsServer = https.createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (req, res) => {
+  const tlsServer = https.createServer({ key: certPair.key, cert: certPair.cert }, (req, res) => {
     req.resume();
     if (req.headers["x-via-proxy-check"] === "direct") directHits += 1;
     res.writeHead(500, { "content-type": "application/json" });
@@ -521,22 +555,15 @@ test("probeModelConfig：不覆写全局 scopedProxies、通过局部代理发�
 });
 
 test("F-d4a2aea55424：probeModelConfig 对带 proxy 的 google-generative-ai provider 经代理探活且结束后零残留", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "fish-probe-gemini-"));
-  const keyPath = join(dir, "key.pem");
-  const certPath = join(dir, "cert.pem");
-  const cert = spawnSync(
-    "openssl",
-    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", keyPath, "-out", certPath],
-    { encoding: "utf8" },
-  );
-  if (cert.status !== 0) {
+  const certPair = getSelfSignedCert();
+  if (!certPair) {
     t.skip("需要 openssl");
     return;
   }
 
   let proxyHits = 0;
   let directHits = 0;
-  const tlsServer = https.createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (req, res) => {
+  const tlsServer = https.createServer({ key: certPair.key, cert: certPair.cert }, (req, res) => {
     req.resume();
     if (req.headers["x-via-proxy-check"] === "direct") directHits += 1;
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -592,7 +619,6 @@ test("F-d4a2aea55424：probeModelConfig 对带 proxy 的 google-generative-ai pr
     tlsServer.closeAllConnections();
     await new Promise<void>((r) => proxyServer.close(() => r()));
     await new Promise<void>((r) => tlsServer.close(() => r()));
-    rmSync(dir, { recursive: true, force: true });
   });
 
   const result = await probeModelConfig({
@@ -661,9 +687,22 @@ function partialAssistant(): AssistantMessage {
 /** 只实现 for-await 的假事件流：每步先睡 delayMs 再吐 event，用于确定性地制造首包延迟。 */
 function fakeEventStream(steps: Array<[delayMs: number, event: AssistantMessageEvent]>): AssistantMessageEventStream {
   async function* gen(): AsyncIterableIterator<AssistantMessageEvent> {
-    for (const [delayMs, event] of steps) {
-      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
-      yield event;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      for (const [delayMs, event] of steps) {
+        if (delayMs > 0) {
+          await new Promise<void>((r) => {
+            timer = setTimeout(() => {
+              timer = undefined;
+              r();
+            }, delayMs);
+            timer.unref?.();
+          });
+        }
+        yield event;
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
   return { [Symbol.asyncIterator]: () => gen() } as unknown as AssistantMessageEventStream;

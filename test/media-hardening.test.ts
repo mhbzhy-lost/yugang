@@ -34,6 +34,8 @@ import { generateWanGif, readWanGifRef } from "../src/media/wan-video.ts";
 
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+test.after(() => shutdownImageWorker());
+
 function makePngBytes(size = 2048): Buffer {
   const buf = Buffer.alloc(size, 0x42);
   PNG_HEAD.copy(buf, 0);
@@ -80,7 +82,11 @@ test("spawnCapture：忽略 SIGTERM 的子进程超时/取消后升级 SIGKILL�
     setInterval(() => {}, 1000);
   `;
   const ac = new AbortController();
-  const promise = spawnCapture(process.execPath, ["-e", script], { timeoutMs: 10_000, signal: ac.signal });
+  const promise = spawnCapture(process.execPath, ["-e", script], {
+    timeoutMs: 10_000,
+    signal: ac.signal,
+    killGraceMs: 80,
+  });
   // 等子进程完成 SIGTERM 处理器注册后再中止，避免并发重负载下在 V8 启动期即被默认 SIGTERM 杀掉
   while (!existsSync(pidFile)) await new Promise((r) => setTimeout(r, 15));
   const started = Date.now();
@@ -89,7 +95,7 @@ test("spawnCapture：忽略 SIGTERM 的子进程超时/取消后升级 SIGKILL�
   const elapsed = Date.now() - started;
 
   assert.equal(res.status, null);
-  assert.ok(elapsed >= 1300, `应等 SIGTERM 宽限再 SIGKILL（实际 ${elapsed}ms）`);
+  assert.ok(elapsed >= 60, `应等 SIGTERM 宽限再 SIGKILL（实际 ${elapsed}ms）`);
   const pid = Number(readFileSync(pidFile, "utf8").trim());
   assert.ok(Number.isInteger(pid) && pid > 0);
   assert.equal(isPidAlive(pid), false, "resolve 时子进程必须已被 SIGKILL 彻底结束");
@@ -120,11 +126,14 @@ test("spawnCapture：子进程 exit 后若孙进程占住 stdio 超过 2s，销�
     process.exit(0);
   `;
   const started = Date.now();
-  const res = await spawnCapture(process.execPath, ["-e", script], { timeoutMs: 15_000 });
+  const res = await spawnCapture(process.execPath, ["-e", script], {
+    timeoutMs: 15_000,
+    closeGraceMs: 100,
+  });
   const elapsed = Date.now() - started;
   assert.equal(res.status, 0);
   assert.equal(res.stdout.toString(), "hi");
-  assert.ok(elapsed < 5000, `exit 后应在 ~2s 内销毁 stdio 返回，不得等满 10s（实际 ${elapsed}ms）`);
+  assert.ok(elapsed < 1500, `exit 后应在 ~100ms 内销毁 stdio 返回，不得等满 10s（实际 ${elapsed}ms）`);
 });
 
 // =====================================================================

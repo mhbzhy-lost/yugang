@@ -35,6 +35,7 @@ const KILL_GRACE_MS = 2000;
 const KILL_KILL_WAIT_MS = 1000;
 const DEVTOOLS_READY_TIMEOUT_MS = 15_000;
 const HTTP_CONNECT_TIMEOUT_MS = 5_000;
+const posOr = (v, d) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d);
 /** 临时目录清理的默认重试次数（进程刚退出时目录可能仍被占用：EBUSY / ENOTEMPTY）。 */
 export const USER_DATA_DIR_CLEANUP_RETRIES = 3;
 export const USER_DATA_DIR_PREFIX = "yugang-cdp-";
@@ -307,9 +308,9 @@ export async function killProcessGroup(child, graceMs = KILL_GRACE_MS) {
 }
 
 /** 渲染收尾：先关 WS，再等进程组彻底退出，最后清临时目录（带重试）；顺序保证目录不会在进程仍在用时被删。永不 reject。 */
-export async function teardownRenderProcess(child, conn, userDataDir) {
+export async function teardownRenderProcess(child, conn, userDataDir, killGraceMs) {
   conn?.close();
-  if (child) await killProcessGroup(child);
+  if (child) await killProcessGroup(child, posOr(killGraceMs, KILL_GRACE_MS));
   await cleanupUserDataDir(userDataDir, { maxRetries: USER_DATA_DIR_CLEANUP_RETRIES });
 }
 
@@ -409,6 +410,7 @@ export function buildCdpRenderPlan(width = RENDER_WIDTH_CSS) {
 
 /** 用 Node 26 内置 WebSocket 连接 DevTools 端点；`signal` 触发时立即关闭并拒绝。 */
 function openWebSocket(url, timeoutMs = DEVTOOLS_READY_TIMEOUT_MS, signal) {
+  const effectiveTimeoutMs = posOr(timeoutMs, DEVTOOLS_READY_TIMEOUT_MS);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new RenderAbortError());
@@ -438,7 +440,7 @@ function openWebSocket(url, timeoutMs = DEVTOOLS_READY_TIMEOUT_MS, signal) {
     const timer = setTimeout(() => settle(() => {
       closeQuietly();
       reject(new Error("CDP WebSocket 连接超时"));
-    }), timeoutMs);
+    }), effectiveTimeoutMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     ws.addEventListener("open", () => settle(() => resolve(ws)));
     ws.addEventListener("error", () => settle(() => reject(new Error("CDP WebSocket 连接失败"))));
@@ -447,7 +449,7 @@ function openWebSocket(url, timeoutMs = DEVTOOLS_READY_TIMEOUT_MS, signal) {
 
 /** 在 `http://127.0.0.1:<port>/json/list` 中取首个 page target 的 webSocketDebuggerUrl；`signal` 触发时一并中止 fetch。 */
 async function fetchPageWsUrl(port, timeoutMs = HTTP_CONNECT_TIMEOUT_MS, signal) {
-  const timeout = AbortSignal.timeout(timeoutMs);
+  const timeout = AbortSignal.timeout(posOr(timeoutMs, HTTP_CONNECT_TIMEOUT_MS));
   const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
   if (!res.ok) throw new Error(`CDP /json/list 返回 ${res.status}`);
   const targets = /** @type {Array<{ type?: string, webSocketDebuggerUrl?: string }>} */ (await res.json());
@@ -459,9 +461,10 @@ async function fetchPageWsUrl(port, timeoutMs = HTTP_CONNECT_TIMEOUT_MS, signal)
 /**
  * 启动 Chromium 并等待 DevTools 就绪，返回 `{ child, port }`。
  * 子进程一经 spawn 即经 `onSpawn` 交给调用方：启动失败 / 超时 / abort 时这里只拒绝，进程组回收与目录清理由调用方 finally 统一按序完成。
- * @param {{ executablePath: string, userDataDir: string, signal?: AbortSignal, onSpawn: (child: import("node:child_process").ChildProcess) => void }} opts
+ * @param {{ executablePath: string, userDataDir: string, signal?: AbortSignal, devtoolsReadyTimeoutMs?: number, onSpawn: (child: import("node:child_process").ChildProcess) => void }} opts
  */
-function launchChromium({ executablePath, userDataDir, signal, onSpawn }) {
+function launchChromium({ executablePath, userDataDir, signal, devtoolsReadyTimeoutMs, onSpawn }) {
+  const readyTimeoutMs = posOr(devtoolsReadyTimeoutMs, DEVTOOLS_READY_TIMEOUT_MS);
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -488,7 +491,7 @@ function launchChromium({ executablePath, userDataDir, signal, onSpawn }) {
       else resolve(value);
     };
     const onAbort = () => finish(new RenderAbortError());
-    const timer = setTimeout(() => finish(new Error("等待 Chromium DevTools 就绪超时")), DEVTOOLS_READY_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(new Error("等待 Chromium DevTools 就绪超时")), readyTimeoutMs);
     if (signal?.aborted) {
       finish(new RenderAbortError());
       return;
@@ -568,11 +571,14 @@ async function runCdpRenderSteps(conn, html, width = RENDER_WIDTH_CSS, maxHeight
  * 进程彻底退出与临时目录清理在后台按序完成，不拖慢本次 settle。
  * `opts.width` / `opts.maxHeight` 按路由参数化（QQ 消息截图 440 / 8000，Markdown 卡片 680 / 10000），非法值回退缺省。
  * @param {string} html
- * @param {{ executablePath?: string, width?: number, maxHeight?: number, signal?: AbortSignal, maxTimeoutMs?: number }} [opts]
+ * @param {{ executablePath?: string, width?: number, maxHeight?: number, signal?: AbortSignal, maxTimeoutMs?: number, killGraceMs?: number, devtoolsReadyTimeoutMs?: number, httpConnectTimeoutMs?: number }} [opts]
  * @returns {Promise<{ png: Buffer, height: number, truncated: boolean }>}
  */
 export async function renderHtmlToPngViaCdp(html, opts = {}) {
   const executablePath = opts.executablePath ?? process.env.CHROMIUM_EXECUTABLE_PATH ?? "/usr/bin/chromium";
+  const graceMs = posOr(opts.killGraceMs, KILL_GRACE_MS);
+  const readyMs = posOr(opts.devtoolsReadyTimeoutMs, DEVTOOLS_READY_TIMEOUT_MS);
+  const connectMs = posOr(opts.httpConnectTimeoutMs, HTTP_CONNECT_TIMEOUT_MS);
   const userDataDir = makeUserDataDir();
   const signal = opts.signal;
   /** @type {import("node:child_process").ChildProcess | undefined} */
@@ -580,17 +586,17 @@ export async function renderHtmlToPngViaCdp(html, opts = {}) {
   let conn;
   const onAbort = () => {
     conn?.close();
-    if (child) void killProcessGroup(child);
+    if (child) void killProcessGroup(child, graceMs);
   };
   try {
     if (signal?.aborted) throw new RenderAbortError();
     signal?.addEventListener("abort", onAbort, { once: true });
     const launched = await raceAbort(
-      launchChromium({ executablePath, userDataDir, signal, onSpawn: (c) => { child = c; } }),
+      launchChromium({ executablePath, userDataDir, signal, devtoolsReadyTimeoutMs: readyMs, onSpawn: (c) => { child = c; } }),
       signal,
     );
-    const wsUrl = await raceAbort(fetchPageWsUrl(launched.port, HTTP_CONNECT_TIMEOUT_MS, signal), signal);
-    const ws = await raceAbort(openWebSocket(wsUrl, DEVTOOLS_READY_TIMEOUT_MS, signal), signal);
+    const wsUrl = await raceAbort(fetchPageWsUrl(launched.port, connectMs, signal), signal);
+    const ws = await raceAbort(openWebSocket(wsUrl, readyMs, signal), signal);
     conn = new CdpConnection(ws);
     // 硬超时兜底：到点关 WS 让未决命令全部失败（调用方的 signal 超时另有 abort 路径）
     const timer = setTimeout(() => conn?.close(), opts.maxTimeoutMs ?? 30_000);
@@ -602,6 +608,6 @@ export async function renderHtmlToPngViaCdp(html, opts = {}) {
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
-    void teardownRenderProcess(child, conn, userDataDir);
+    void teardownRenderProcess(child, conn, userDataDir, graceMs);
   }
 }
