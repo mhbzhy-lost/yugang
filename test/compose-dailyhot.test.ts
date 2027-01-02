@@ -36,7 +36,7 @@ test("compose.yaml dailyhot 侧车安全隔离：零宿主端口、零卷、不�
 
   assert.doesNotMatch(dailyhotBlock, /^\s+ports:/m, "dailyhot 不得发布宿主机端口（仅内网访问）");
   assert.doesNotMatch(dailyhotBlock, /^\s+volumes:/m, "dailyhot 不得声明任何卷");
-  assert.doesNotMatch(dailyhotBlock, /networks:\s*\n\s+-\s*sandbox-net/, "dailyhot 需出公网抓取热榜，不得接入 internal 的 sandbox-net");
+  assert.doesNotMatch(dailyhotBlock, /\bsandbox-net\b/, "dailyhot 需出公网抓取热榜，不得接入 internal 的 sandbox-net");
 
   const fishBlock = stripComments(extractServiceBlock(compose, "fish") ?? "");
   assert.ok(fishBlock.length > 0, "compose.yaml 必须能切出 fish 服务块");

@@ -158,3 +158,15 @@ test("每个底模声明的 backendId 都已登记在 DRAW_BACKEND_IDS 中", () 
     assert.ok(allowed.has(spec.backendId), `unknown backendId: ${spec.backendId}`);
   }
 });
+
+test("agents/draw/tools.json 的 draw.parameters 与 src/tools/draw/schema.json 严格同形", () => {
+  const toolSchema = JSON.parse(readFileSync(join(ROOT, "src", "tools", "draw", "schema.json"), "utf8")) as {
+    parameters?: unknown;
+  };
+  const drawTools = JSON.parse(readFileSync(join(ROOT, "agents", "draw", "tools.json"), "utf8")) as {
+    tools: Array<{ name: string; parameters?: unknown }>;
+  };
+  const drawTool = drawTools.tools.find((t) => t.name === "draw");
+  assert.ok(drawTool, "agents/draw/tools.json 必须声明 draw");
+  assert.deepEqual(drawTool.parameters, toolSchema.parameters, "agents/draw/tools.json 的 draw.parameters 必须与 src/tools/draw/schema.json 严格一致");
+});

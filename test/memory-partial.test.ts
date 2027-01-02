@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -763,13 +763,18 @@ test("MEMORY_PENDING_CAP 为有限正整数且超限时生产 compactor FIFO 淘
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
+  const capWork = mkdtempSync(join(tmpdir(), "yg-mp-cap-"));
+  const capMedia = join(capWork, "media");
+  const capWs = join(capWork, "ws");
+  mkdirSync(capMedia, { recursive: true });
+  mkdirSync(capWs, { recursive: true });
   const fish = await openFish({
     storage: new MemoryStorage(),
     models,
     model: { provider: faux.provider.id, modelId: faux.models[0].id },
     promptRoot: PROMPTS,
-    mediaRoot: mkdtempSync(join(tmpdir(), "yg-mp-cap-m-")),
-    workspaceRoot: mkdtempSync(join(tmpdir(), "yg-mp-cap-w-")),
+    mediaRoot: capMedia,
+    workspaceRoot: capWs,
     compact: { maxTokens: 1 },
     emit: () => {},
     react: () => {},
@@ -841,6 +846,7 @@ test("MEMORY_PENDING_CAP 为有限正整数且超限时生产 compactor FIFO 淘
     assert.ok(JSON.stringify(pending?.entries.at(-1)).includes("搬去上海了"));
   } finally {
     await fish.close();
+    rmSync(capWork, { recursive: true, force: true });
   }
 });
 

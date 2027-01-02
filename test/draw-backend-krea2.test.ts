@@ -20,8 +20,9 @@ test("krea2 模板契约校验与 16 倍数比例尺寸约束", () => {
     assert.equal(h % 16, 0, `${ratio} height ${h} must be multiple of 16`);
   }
   // 9:19.5（手机竖屏壁纸）：16 倍数、1.735MP 与 9:16 同档、单边 ≤ 2048；16 倍数下精确 9:19.5（= 6:13，需 m 为 16 倍数）必超 2048，故取宽高比最接近的规整尺寸
-  assert.ok(Math.abs(896 / 1936 - 9 / 19.5) < 0.004);
-  assert.ok(KREA2_RATIO_SIZES["9:19.5"][1] <= 2048 && KREA2_RATIO_SIZES["9:19.5"][0] <= 2048);
+  const [w9195, h9195] = KREA2_RATIO_SIZES["9:19.5"];
+  assert.ok(Math.abs(w9195 / h9195 - 9 / 19.5) < 0.004);
+  assert.ok(h9195 <= 2048 && w9195 <= 2048);
 });
 
 test("krea2 能力声明与 Hybrid / fast / ref / hd / role 构图", () => {

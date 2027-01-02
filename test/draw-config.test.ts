@@ -114,7 +114,7 @@ test("缺省与合法值：loadFishConfig() 默认 drawBackend 为 anima3.8b，d
 });
 
 test("非法值：非受控模型名、非字符串与空串均记告警（含可用值列表）并回落默认 anima3.8b", () => {
-  for (const badRaw of ["unknown_model", 123, ""]) {
+  for (const badRaw of ["unknown_model", "anima3.8b-wan", 123, ""]) {
     const reason = reasonOf(badRaw);
     assert.match(reason, /drawBackend 仅支持/);
     assert.match(reason, /anima3\.8b/);
@@ -218,4 +218,10 @@ test("createConfigLoader 文件被删除不抛 ENOENT，重建后下一次读取
   const afterRecreate = load();
   assert.equal(afterRecreate.source, "file");
   assert.equal(afterRecreate.config.drawEnabled, false);
+});
+
+test("分层守卫：src/fish-config.ts 不导入 draw/backends/registry 与 draw/engine", () => {
+  const src = readFileSync(join(ROOT, "src", "fish-config.ts"), "utf8");
+  assert.doesNotMatch(src, /draw\/backends\/registry/, "fish-config.ts 不得导入 draw/backends/registry");
+  assert.doesNotMatch(src, /draw\/engine/, "fish-config.ts 不得导入 draw/engine");
 });

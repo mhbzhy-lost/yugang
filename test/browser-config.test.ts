@@ -176,3 +176,39 @@ test("models.browser 缺省回退 main、显式配置优先，且 config 工具 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function extractComposeBlock(compose: string, service: string): string | undefined {
+  const headerRe = new RegExp(`^ {2}${service}:[ \\t]*$`, "m");
+  const match = headerRe.exec(compose);
+  if (!match) return undefined;
+  const rest = compose.slice(match.index + match[0].length);
+  const nextTop = rest.search(/^(?:\S| {2}[a-z][a-z0-9_-]*:)/m);
+  const block = nextTop >= 0 ? rest.slice(0, nextTop) : rest;
+  return block
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
+test("compose.yaml browser 侧车安全隔离与 Dockerfile 非特权 501:501", () => {
+  const dockerfile = readFileSync(join(ROOT, "docker/Dockerfile.browser"), "utf8");
+  assert.match(dockerfile, /^USER\s+501:501\s*$/m, "Dockerfile.browser 必须以非特权 USER 501:501 运行");
+
+  const compose = readFileSync(join(ROOT, "compose.yaml"), "utf8");
+  const browserBlock = extractComposeBlock(compose, "browser");
+  assert.ok(browserBlock, "compose.yaml 必须能切出 browser 服务块");
+  assert.match(browserBlock, /user:\s*["']?501:501["']?/, "browser 必须以 501:501 运行");
+  assert.match(browserBlock, /read_only:\s*true/, "browser 必须设置 read_only: true");
+  assert.match(browserBlock, /cap_drop:\s*\n\s+-\s+ALL/, "browser 必须 cap_drop ALL");
+  assert.match(browserBlock, /no-new-privileges:true/, "browser 必须禁用提权");
+  assert.doesNotMatch(browserBlock, /^\s+ports:/m, "browser 不得发布宿主机端口");
+  assert.doesNotMatch(browserBlock, /\bsandbox-net\b/, "browser 不得接入 internal 的 sandbox-net");
+  for (const forbidden of [".env", "./config", "fish.db", ".:/app", "./var:/data"]) {
+    assert.ok(!browserBlock.includes(forbidden), `browser 严禁挂载 ${forbidden}`);
+  }
+
+  const fishBlock = extractComposeBlock(compose, "fish");
+  assert.ok(fishBlock, "compose.yaml 必须能切出 fish 服务块");
+  const noProxyLine = fishBlock.split("\n").find((line) => line.includes("NO_PROXY:")) ?? "";
+  assert.ok(noProxyLine.includes("browser"), `fish.NO_PROXY 必须包含 browser：${noProxyLine}`);
+});

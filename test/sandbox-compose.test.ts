@@ -24,16 +24,55 @@ test("Dockerfile.sandbox 非特权 501:501 并自检 landlock-exec，landlock-ex
   assert.match(cSrc, /exit\(126\)|return\s+126/, "Landlock 失败必须 fail-closed 返回 126");
 });
 
+function extractServiceBlock(compose: string, service: string): string | undefined {
+  const headerRe = new RegExp(`^ {2}${service}:[ \\t]*$`, "m");
+  const match = headerRe.exec(compose);
+  if (!match) return undefined;
+  const rest = compose.slice(match.index + match[0].length);
+  const nextTop = rest.search(/^(?:\S| {2}[a-z][a-z0-9_-]*:)/m);
+  const block = nextTop >= 0 ? rest.slice(0, nextTop) : rest;
+  return block
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
+function extractTopLevelBlock(compose: string, section: string): string | undefined {
+  const headerRe = new RegExp(`^${section}:[ \\t]*$`, "m");
+  const match = headerRe.exec(compose);
+  if (!match) return undefined;
+  const rest = compose.slice(match.index + match[0].length);
+  const nextTop = rest.search(/^\S/m);
+  const block = nextTop >= 0 ? rest.slice(0, nextTop) : rest;
+  return block
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
+function extractSubBlockLines(block: string, key: string): string[] {
+  const headerRe = new RegExp(`^ {4}${key}:[ \\t]*$`, "m");
+  const match = headerRe.exec(block);
+  if (!match) return [];
+  const rest = block.slice(match.index + match[0].length).replace(/^\n/, "");
+  const lines: string[] = [];
+  for (const line of rest.split("\n")) {
+    if (line.trim() === "") continue;
+    if (!/^ {6,}\S/.test(line)) break;
+    lines.push(line.trim());
+  }
+  return lines;
+}
+
 test("compose.yaml 满足 sandbox 非特权 Landlock 隔离不变量（internal sandbox-net、501:501、只读、cap_drop ALL、零 cap_add、/tmp noexec）", () => {
   const compose = readFileSync(`${ROOT}compose.yaml`, "utf8");
 
-  assert.match(compose, /^\s{2}sandbox-net:\s*\n\s{4}internal:\s*true/m, "必须声明 internal: true 的 sandbox-net");
+  const networksBlock = extractTopLevelBlock(compose, "networks");
+  assert.ok(networksBlock, "compose.yaml 必须声明顶层 networks 块");
+  assert.match(networksBlock, /^ {2}sandbox-net:[ \t]*\n {4}internal:\s*true/m, "必须声明 internal: true 的 sandbox-net");
 
-  const sandboxIdx = compose.search(/^\s{2}sandbox:/m);
-  assert.ok(sandboxIdx >= 0, "compose.yaml 必须声明 sandbox 服务");
-  const afterSandbox = compose.slice(sandboxIdx);
-  const nextTop = afterSandbox.slice(10).search(/^(?:networks:|\s{2}[a-z][a-z0-9_-]*:)/m);
-  const sandboxBlock = nextTop >= 0 ? afterSandbox.slice(0, nextTop + 10) : afterSandbox;
+  const sandboxBlock = extractServiceBlock(compose, "sandbox");
+  assert.ok(sandboxBlock, "compose.yaml 必须声明 sandbox 服务");
 
   assert.match(sandboxBlock, /user:\s*"501:501"/, "sandbox 必须以 user: \"501:501\" 运行");
   assert.match(sandboxBlock, /read_only:\s*true/, "sandbox 必须设置 read_only: true");
@@ -42,5 +81,20 @@ test("compose.yaml 满足 sandbox 非特权 Landlock 隔离不变量（internal 
   assert.match(sandboxBlock, /no-new-privileges:true/, "sandbox 必须禁用提权");
   assert.match(sandboxBlock, /\/tmp:rw,noexec,nosuid,nodev/, "sandbox /tmp 必须为 noexec tmpfs");
   assert.doesNotMatch(sandboxBlock, /ports:/, "sandbox 不得发布宿主机端口");
-  assert.doesNotMatch(sandboxBlock, /-\s+default\b/, "sandbox 只能接 sandbox-net，严禁接入 default 外网");
+  assert.doesNotMatch(sandboxBlock, /network_mode:/, "sandbox 不得使用 network_mode");
+  assert.deepEqual(extractSubBlockLines(sandboxBlock, "networks"), ["- sandbox-net"], "sandbox 只能接 sandbox-net");
+  for (const [pattern, label] of [
+    [/\.\/?:\/app\b/, ".:/app"],
+    [/\.\/var:\/data\b/, "./var:/data"],
+    [/\.\/config(?!\/sandbox\b)/, "./config"],
+    [/\.env\b/, ".env"],
+    [/fish\.db\b/, "fish.db"],
+  ] as const) {
+    assert.doesNotMatch(sandboxBlock, pattern, `sandbox 严禁挂载 ${label}`);
+  }
+
+  const fishBlock = extractServiceBlock(compose, "fish");
+  assert.ok(fishBlock, "compose.yaml 必须能切出 fish 服务块");
+  const noProxyLine = fishBlock.split("\n").find((line) => line.includes("NO_PROXY:")) ?? "";
+  assert.ok(noProxyLine.includes("sandbox"), `fish.NO_PROXY 必须包含 sandbox：${noProxyLine}`);
 });

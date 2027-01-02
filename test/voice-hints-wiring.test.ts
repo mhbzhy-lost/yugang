@@ -9,8 +9,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { MASTER_VOICE_HINT_PROBABILITY, WATCHED_VOICE_HINT_PROBABILITY, appendVoiceHintLines, shouldHintMasterVoice } from "../src/egress/voice-hint.ts";
 import { finalizeRoundText } from "../src/qq/round-input.ts";
-import { withContext } from "../src/channel/debounce.ts";
-import { renderOpenMessageList } from "../src/qq/round-input.ts";
 import { loadPrompts } from "../src/prompt/index.ts";
 import { PROMPT_ROOT } from "../src/paths.ts";
 
@@ -79,4 +77,7 @@ test("finalizeRoundText：voiceHints 并入参考信息列表（分隔线之外�
   const none = finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01", voiceHints: [] });
   assert.equal(none.includes(messages["engage_policy_master_voice"]!), false);
   assert.equal(finalizeRoundText(list, { messages, isGroup: true, persona: "爱莉希雅", nonce: "v01", voiceHints: ["  "] }), none, "空白行不插");
+
+  const emptyPersona = finalizeRoundText(list, { messages, isGroup: true, persona: "", nonce: "v01" });
+  assert.ok(emptyPersona.includes("当前人格"), `persona 为空串时应回退「当前人格」：\n${emptyPersona}`);
 });

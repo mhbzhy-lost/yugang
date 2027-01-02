@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yugangBridgeExtension, {
@@ -11,7 +11,33 @@ import yugangBridgeExtension, {
   type PiExtensionApi,
 } from "../agents/pi-worker/extensions/yugang-bridge.ts";
 
+const PI_WORKER_ROOT = join(import.meta.dirname, "..", "agents", "pi-worker");
+
+function hasValidSkillFrontmatter(content: string): boolean {
+  const m = /^---\n([\s\S]*?)\n---\n/.exec(content);
+  if (!m) return false;
+  const raw = m[1]!;
+  const name = /^name:\s*(.+)$/m.exec(raw)?.[1]?.trim();
+  const description = /^description:\s*(.+)$/m.exec(raw)?.[1]?.trim();
+  return raw.length > 0 && Boolean(name) && Boolean(description);
+}
+
 describe("agents/pi-worker assets and bridge extension", () => {
+  it("keeps SKILL.md frontmatter valid and strips host paths or secrets from system.md and skills", () => {
+    const sys = readFileSync(join(PI_WORKER_ROOT, "system.md"), "utf8");
+    assert.ok(sys.length > 0);
+    assert.doesNotMatch(sys, /\/Users\/|\/home\/|sk-[A-Za-z0-9]{16,}/);
+
+    const skillsDir = join(PI_WORKER_ROOT, "skills");
+    const entries = readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+    assert.ok(entries.length > 0, "agents/pi-worker/skills 应包含至少一个 skill 目录");
+    for (const entry of entries) {
+      const content = readFileSync(join(skillsDir, entry.name, "SKILL.md"), "utf8");
+      assert.ok(hasValidSkillFrontmatter(content), `${entry.name}/SKILL.md 缺少合法的 name/description YAML frontmatter`);
+      assert.doesNotMatch(content, /\/Users\/|\/home\/|sk-[A-Za-z0-9]{16,}/, `${entry.name}/SKILL.md 不得包含宿主路径或密钥`);
+    }
+  });
+
   it("reads bridge config from 0600 file and fails closed when missing", () => {
     assert.throws(() => loadBridgeConfig({}), /bridge_config_missing/);
 

@@ -23,6 +23,33 @@ function extractServiceBlock(compose: string, service: string): string | undefin
     .join("\n");
 }
 
+function extractTopLevelBlock(compose: string, section: string): string | undefined {
+  const headerRe = new RegExp(`^${section}:[ \\t]*$`, "m");
+  const match = headerRe.exec(compose);
+  if (!match) return undefined;
+  const rest = compose.slice(match.index + match[0].length);
+  const nextTop = rest.search(/^\S/m);
+  const block = nextTop >= 0 ? rest.slice(0, nextTop) : rest;
+  return block
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
+function extractSubBlockLines(block: string, key: string): string[] {
+  const headerRe = new RegExp(`^ {4}${key}:[ \\t]*$`, "m");
+  const match = headerRe.exec(block);
+  if (!match) return [];
+  const rest = block.slice(match.index + match[0].length).replace(/^\n/, "");
+  const lines: string[] = [];
+  for (const line of rest.split("\n")) {
+    if (line.trim() === "") continue;
+    if (!/^ {6,}\S/.test(line)) break;
+    lines.push(line.trim());
+  }
+  return lines;
+}
+
 test("renderer 镜像与 compose 服务满足无网非特权强隔离不变量", () => {
   const dockerfile = readFileSync(join(ROOT, "docker/Dockerfile.renderer"), "utf8");
   assert.match(dockerfile, /^USER 501:501/m, "必须以非特权 501:501 运行");
@@ -41,10 +68,11 @@ test("renderer 镜像与 compose 服务满足无网非特权强隔离不变量",
   assert.match(block, /no-new-privileges:true/, "必须禁用提权");
 
   // 网络：仅 sandbox-net（internal: true），绝不接入 default 外网
-  assert.match(compose, /^ {2}sandbox-net:\s*\n\s{4}internal:\s*true/m, "sandbox-net 必须保持 internal: true");
-  assert.match(block, /networks:\s*\n\s+-\s*sandbox-net\s*(?:\n|$)/, "只能接 sandbox-net");
-  const networkLines = block.match(/^\s+-\s+(default|sandbox-net)\s*$/gm) ?? [];
-  assert.deepEqual(networkLines.map((l) => l.trim()), ["- sandbox-net"], "网络列表只能是 sandbox-net 一项");
+  const networksBlock = extractTopLevelBlock(compose, "networks");
+  assert.ok(networksBlock, "compose.yaml 必须声明顶层 networks 块");
+  assert.match(networksBlock, /^ {2}sandbox-net:[ \t]*\n {4}internal:\s*true/m, "sandbox-net 必须保持 internal: true");
+  assert.doesNotMatch(block, /network_mode:/, "renderer 不得使用 network_mode");
+  assert.deepEqual(extractSubBlockLines(block, "networks"), ["- sandbox-net"], "网络列表只能是 sandbox-net 一项");
   assert.doesNotMatch(block, /-\s+default\b/, "严禁接入 default 外网");
   assert.doesNotMatch(block, /ports:/, "不得发布宿主机端口");
 

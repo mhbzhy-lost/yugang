@@ -33,7 +33,6 @@ import {
 } from "../src/prompt/index.ts";
 import { loadToolManifests, parseToolManifest, toolFullDescription } from "../src/tools/manifest.ts";
 import { mergeToolMessages, SUBAGENT_INTERNAL_TOOL_PACKAGES } from "../src/tools/loader.ts";
-import { BASE_SANDBOX_TOOL_NAMES } from "../src/tools/sandbox-shared.ts";
 import { makeReminderTask } from "../src/tools/remind/task.ts";
 import { DRAW_MODEL_KEYS, DRAW_MODELS } from "../src/tools/draw/models.ts";
 import { getDrawBackend } from "../src/tools/draw/backends/registry.ts";
@@ -383,6 +382,22 @@ test("独立子 Agent 文件统一收口在 agents/：auditAgents 列全且非�
   }
 });
 
+
+test("跨表一致性：drawModelGuides 均命中 DRAW_MODELS 且 local-draw 工具 model.enum 与 anima 族底模同步", () => {
+  const prompts = loadPrompts(PROMPTS);
+  for (const key of Object.keys(prompts.drawModelGuides)) {
+    assert.ok(DRAW_MODELS.has(key), `draw-model-guides.md 的「${key}」不是已登记底模 key（DRAW_MODELS）`);
+  }
+  const expectedAnimaModels = [...DRAW_MODELS.values()]
+    .filter((spec) => getDrawBackend(spec.backendId)?.loraFamily === "anima")
+    .map((spec) => spec.key);
+  for (const rel of ["local-draw/tool.json", "local-draw/direct-tool.json"] as const) {
+    const schema = JSON.parse(readFileSync(join(AGENTS_ROOT, rel), "utf8")) as {
+      parameters?: { properties?: { model?: { enum?: string[] } } };
+    };
+    assert.deepEqual(schema.parameters?.properties?.model?.enum, expectedAnimaModels, `${rel} 的 model.enum 必须与 anima 族底模严格一致`);
+  }
+});
 
 test("parseDrawModelGuides：跳过说明段并拒绝重复标题或空正文", () => {
   // 解析器：跳过开头一级标题与说明段；重复底模名与空正文直接报错；只认二级标题，三级子标题留在正文内

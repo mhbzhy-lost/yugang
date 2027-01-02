@@ -382,3 +382,9 @@ test("同源同 url+title 不同简介跨层只留 1 条：命中层与兜底层
   );
   assert.equal(feed!.items[0]!.summary, "AI 推理提速三倍");
 });
+
+test("DEFAULT_NEWS_FEEDS 全部缺省 RSS 端点均强制使用 https", () => {
+  for (const [id, url] of Object.entries(DEFAULT_NEWS_FEEDS)) {
+    assert.ok(url.startsWith("https://"), `${id}=${url}`);
+  }
+});

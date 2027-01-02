@@ -194,6 +194,23 @@ test("planRouterPacingForChat 与 settleRoundPacing：暂缓零结算、按 appl
   }
 });
 
+test("summarizePacingLog：严格按 applied= 字段区分暂缓拍与真实干预", () => {
+  const replayStats = summarizePacingLog([
+    "[12:00:01] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=5 needsTiny=0 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=none opt=1 hardGuard=0",
+    "[12:00:02] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=5 needsTiny=0 cpEma=0.80 catchphrase=suppress streak=4 ngram=s:哎呀 applied=dedup opt=1 hardGuard=0",
+    "[12:00:03] [鱼缸] pacing qq:group:1 kind=single_clause_deficit band=mid shortEma=0.00 clauseStreak=4 needsTiny=1 cpEma=0.20 catchphrase=none streak=0 ngram=none applied=brevity opt=1 hardGuard=0",
+    "[12:00:04] [鱼缸] pacing qq:group:1 kind=concise_reply shortDrought=3 conciseDrought=3 shortThreshold=4 conciseThreshold=3 n=5 catchphrase=suppress streak=5 maxStreak=5",
+  ].join("\n"));
+  assert.deepEqual(replayStats, {
+    freeBeats: 4,
+    shortOpener: 1,
+    conciseReply: 1,
+    cooldown: 0,
+    splits: 0,
+    catchphraseSuppress: 2,
+  });
+});
+
 test("单一 Router 链路：finalizeRoundText 已无 extraHints 直注口，routerDirective 独立成行并入 round 块", () => {
   const out = finalizeRoundText("普通聊两句", {
     messages,

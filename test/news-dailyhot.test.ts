@@ -9,15 +9,12 @@ import {
   NEWS_SOURCE_IDS,
   NEWS_SOURCE_LABELS,
   createNewsClient,
-  newsSourceLabelOf,
   type NewsSourceId,
 } from "../src/external/news-client.ts";
 import { NEWS_DEFAULTS, NEWS_SOURCES, loadFishConfig } from "../src/fish-config.ts";
 
 /** 2026-12-17 接入的 6 个二次元 / 二游源（生产 yugang-dailyhot:6688 实测）。 */
 const ACG_SOURCE_IDS = ["acfun", "ngabbs", "miyoushe", "genshin", "starrail", "honkai"] as const satisfies readonly NewsSourceId[];
-/** 2026-12-21 新闻板块演进接入的 2 个源：GitHub 热门项目（AI 板块高权重直通源）与数字尾巴（科技数码）。 */
-const NEWS_EVOLUTION_SOURCE_IDS = ["github", "dgtle"] as const satisfies readonly NewsSourceId[];
 
 test("news-client：DailyHotApi 取数——mobileUrl 回退、脏 URL 丢弃、单源空/非数组判失败", async () => {
   const fixedNow = new Date("2026-12-15T02:30:00.000Z");
@@ -147,6 +144,8 @@ test("news-client：6 个二次元/二游源（AcFun / NGA / 米游社 / 原神 
 });
 
 test("fish-config：默认 topics 的 sources 全部在枚举内", () => {
+  assert.deepEqual([...NEWS_SOURCES].sort(), [...NEWS_SOURCE_IDS].sort(), "NEWS_SOURCES 必须与 NEWS_SOURCE_IDS 严格一致");
+  for (const id of NEWS_SOURCE_IDS) assert.ok(NEWS_SOURCE_LABELS[id], `NEWS_SOURCE_LABELS 缺少 ${id}`);
   for (const topic of NEWS_DEFAULTS.topics) {
     for (const s of topic.sources) assert.ok(NEWS_SOURCES.includes(s), `默认 topic ${topic.name} 的 sources 含未知源 ${s}`);
   }
