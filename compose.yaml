@@ -44,8 +44,10 @@ services:
       - browser
       - renderer
     networks:
-      - default
-      - sandbox-net
+      default:
+      sandbox-net:
+        aliases:
+          - fish.internal
     # .env 提供必填项（MASTER_QQ / GROUPS / ONEBOT_TOKEN / PROTOCOL_QQ / COMFYUI_URL …）。
     # 下面 environment 的值**胜过** env_file，用于覆盖容器内必须不同的地址。
     env_file: .env
@@ -316,6 +318,49 @@ services:
       - ./var/aria2:/config
     healthcheck:
       test: ["CMD", "pgrep", "-x", "aria2c"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  pi-worker:
+    # 无头 Pi + Skills + srt/bwrap 隔离 Worker sidecar（仅接 internal: true 的 sandbox-net，零凭据、只读 rootfs、501:501）。
+    # OrbStack arm64 Task 0 实测：enableWeakerNestedSandbox=false 需 seccomp=unconfined + systempaths=unconfined。
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.pi-worker
+    image: yugang-pi-worker:latest
+    container_name: yugang-pi-worker
+    restart: unless-stopped
+    init: true
+    user: "501:501"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=unconfined
+      - systempaths=unconfined
+    pids_limit: 256
+    mem_limit: 1g
+    networks:
+      - sandbox-net
+    environment:
+      TZ: Asia/Shanghai
+      LANG: C.UTF-8
+      PI_WORKER_PORT: "9350"
+      PI_WORKER_SIDECAR_TOKEN: ${PI_WORKER_SIDECAR_TOKEN:-}
+      PI_WORKER_SANDBOX_ROOT: /sandboxes
+      PI_WORKER_SKILLS_ROOT: /skills
+      PI_WORKER_BRIDGE_HOST: fish.internal
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=512m,uid=501,gid=501,mode=0700
+    volumes:
+      - ./var/sandbox:/sandboxes
+      - ./agents/pi-worker:/skills:ro
+      - ./src/pi-worker-bridge:/app/src/pi-worker-bridge:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9350/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
